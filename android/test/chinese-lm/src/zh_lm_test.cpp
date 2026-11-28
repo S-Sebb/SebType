@@ -4,6 +4,7 @@
 // MIT, SebType.
 //
 //   zh_lm_test MODEL.gguf
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -31,9 +32,9 @@ int main(int argc, char **argv) {
     int failed = 0;
     for (size_t t = 0; t < texts.size(); t++) {
         const float alone = model.score(context, typed, {texts[t]})[0];
-        // Batch shapes move a score by about 0.01 nats a token (0.4 for one of these 41 tokens); a node read
-        // with another's logits moves it by several.
-        if (!(std::fabs(together[t] - alone) < 1.0f)) {
+        // Batch shapes move a score by up to about 1 % (#557's checkpoints: 2.5 nats of -286 for one of these 41
+        // tokens; r2: 0.07); a node read with another's logits moves it by several nats, and a text's every node.
+        if (!(std::fabs(together[t] - alone) < std::max(2.0f, 0.01f * std::fabs(alone)))) {
             fprintf(stderr, "text %zu: %.3f in the tree, %.3f alone\n", t, together[t], alone);
             failed++;
         }
@@ -48,16 +49,23 @@ int main(int argc, char **argv) {
     printf("%s: a text over the tree's room is left out\n", left ? "PASS" : "FAIL");
     failed += !left;
     // plain() after score() decodes aside, keeping score()'s example in the cache (#502): it scores as it does
-    // right after prime(), and score() then scores as before.
+    // right after prime(), and score() then scores as before. "Before" is score()'s second call: its first decodes
+    // the example, in other batch shapes than a cached example's, which moves an unlikely text's score by about
+    // 0.1 nats (#557's checkpoints).
     const std::vector<std::string> short_{"我们", "我门", "握们去"};
     model.prime(context);
     const auto fresh = model.plain(context, short_);
+    model.score(context, typed, short_);
     const auto before = model.score(context, typed, short_);
     const auto aside = model.plain(context, short_);
     const auto after = model.score(context, typed, short_);
     bool same = true;
-    for (size_t t = 0; t < short_.size(); t++)
-        same = same && std::fabs(fresh[t] - aside[t]) < 0.1f && std::fabs(before[t] - after[t]) < 0.1f;
+    for (size_t t = 0; t < short_.size(); t++) {
+        if (std::fabs(fresh[t] - aside[t]) < 0.1f && std::fabs(before[t] - after[t]) < 0.1f) continue;
+        fprintf(stderr, "%s: plain %.3f fresh, %.3f aside; score %.3f before, %.3f after\n", short_[t].c_str(),
+                fresh[t], aside[t], before[t], after[t]);
+        same = false;
+    }
     printf("%s: plain() beside score()'s example changes neither\n", same ? "PASS" : "FAIL");
     failed += !same;
     return failed ? 1 : 0;
