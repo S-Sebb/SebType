@@ -350,14 +350,14 @@ class Chinese final : public Engine {
       // its own instead. Paging keys are rime-ice's: Page Up/Down and - =.
       const int size = std::max(rime_->pageSize(), 1), start = highlight_ / size * size;
       const int digit = static_cast<int>(k.sym) - '1';
-      Candidate c;
       if (k.sym == ks::space) {
         pick(highlight_);
         return true;
       }
-      // A digit past the last page's end picks nothing: Rime's own page isn't the one showing.
+      // A digit past the last page's end picks nothing: Rime's own page isn't the one showing. From the list
+      // shown, not one a correction that came since replaced (#627).
       if (digit >= 0 && digit < size) {
-        if (candidateAt(start + digit, c)) pick(start + digit);
+        if (start + digit < static_cast<int>(shown_.size())) pick(start + digit);
         return true;
       }
       if (k.sym == ks::Up || k.sym == ks::Down) {
@@ -408,11 +408,23 @@ class Chinese final : public Engine {
   }
 
   int pageSize() override { return rime_->pageSize(); }
+  // The PCs' box, read a candidate at a time from one list: not partly from Rime's and partly from the model's
+  // that came while it was read, which Space would then pick from (#627).
+  Page page() override {
+    Candidate c;
+    candidateAt(0, c);  // the list for now
+    const int size = std::max(rime_->pageSize(), 1);
+    if (const int need = std::max(highlighted(), 0) / size * size + size + 1; int(shown_.size()) < need) list(need);
+    paging_ = true;
+    Page page = Engine::page();
+    paging_ = false;
+    return page;
+  }
   bool candidateAt(int index, Candidate &out) override {
     if (index < 0) return false;
     // The turn for Rime's corrections (#478) is a list made again: the PCs' hosts read the box only through here.
-    if (static_cast<int>(shown_.size()) <= index || shownRev_ != rev_ || shownResult_ != results_ ||
-        (fixDue_ == rev_ && fixAsked_ != rev_))
+    if (!paging_ && (static_cast<int>(shown_.size()) <= index || shownRev_ != rev_ || shownResult_ != results_ ||
+                     (fixDue_ == rev_ && fixAsked_ != rev_)))
       list(index + 1 + std::max(rime_->pageSize(), 1));
     if (index >= static_cast<int>(shown_.size())) return false;
     out = shown_[index].candidate;
@@ -925,6 +937,7 @@ class Chinese final : public Engine {
   std::vector<Item> shown_;
   uint64_t shownRev_ = ~uint64_t{0};
   bool modelShown_ = false;  // shown_ is the model's
+  bool paging_ = false;      // page() reads shown_ as it is
   bool shownComposing_ = false;  // shown_ was made for something being typed
   std::string shownInput_;       // Rime's input shown_ was made for
   int highlight_ = 0;        // in shown_, while it is the model's

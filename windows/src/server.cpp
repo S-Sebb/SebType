@@ -149,6 +149,8 @@ Reply state(bool taken, std::string commit = {}) {
   r.commit = commit + core->takeCommit();
   r.deleteBefore = core->takeEdit().deleteBefore;
   r.preedit = core->preedit();
+  // Before the page: a list that comes while the page is read is then still refreshed for (#627).
+  if (Engine *e = core->running(core->language())) r.updating = e->updating();
   r.page = core->page();
   r.aux = core->aux();
   r.lang = core->language();
@@ -157,7 +159,6 @@ Reply state(bool taken, std::string commit = {}) {
   r.notice = core->takeNotice(true);
   r.busy = core->choresWait();
   core->forEachEngine([&](Engine &e) { r.busy = r.busy || e.busy(); });
-  if (Engine *e = core->running(core->language())) r.updating = e->updating();
   return r;
 }
 

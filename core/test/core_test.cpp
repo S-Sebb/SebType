@@ -1836,12 +1836,12 @@ TEST_F(ChineseTest, OnThePCsSpaceAndDigitsCommitTheListShownWhileTheModelsIsPend
   start(50ms, {}, true);
   for (const auto [sym, index] : {std::pair{uint32_t(' '), 0}, {uint32_t('2'), 1}}) {
     typeAndWait("woain");
-    list();  // the box, with the model's list for woain
+    zh->page();  // the box, with the model's list for woain
     type("i");
-    const auto shown = list();
+    const auto shown = zh->page().items;  // read as the PCs' hosts read it
     ASSERT_GT(shown.size(), size_t(index));
     zh->key({sym, 0, false});
-    EXPECT_TRUE((zh->takeCommit() + zh->preedit().text()).starts_with(shown[index])) << shown[index];
+    EXPECT_TRUE((zh->takeCommit() + zh->preedit().text()).starts_with(shown[index].text)) << shown[index].text;
     zh->clear();
   }
 }
