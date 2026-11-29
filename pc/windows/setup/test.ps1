@@ -25,6 +25,8 @@ nobody's own input settings change, then removes the user and its profile:
 
 -Only picnic: only a silent install, the Picnic window's pictures and a silent uninstall (#162).
 -Only alt-grave: only a silent install, 日本語's Alt+` and Shift tap sequence in Notepad 20 times (#640), and a silent uninstall.
+-Only per-app: only a silent install, an input method per app window, keys-pass-when-keyboard-closed and
+   per-app-language (#665), and a silent uninstall.
 -Only quick-english: only a silent install, a switch into 中文 and 日本語 ending the Shift tap's English (#489),
    and a silent uninstall.
 -Only upgrade: only the update from the SebType before #190 (#190, #192): that one installed silently with
@@ -395,6 +397,43 @@ if ($Typing) {
       Keys 'Alt_L+grave'  # 日本語 back to あ
       $seen -join ', '
     }
+    # #665: a game's signals that no text field has the keys, the thread's keyboard closed (ImmSetOpenStatus) or
+    # its context disabled (Unreal's), give it the keys as typed.
+    $keysPass = {
+      Field zh
+      if (-not (Wait-Until 90 { (First zh) -eq '你' })) { throw "中文 never typed 你 for ni" }
+      function Seen { $tsf::Clear(); TypeText 'ni '; Start-Sleep 1; $tsf::Text().Trim() }
+      $tsf::KeyboardOpen = $false; $closed = Seen
+      $tsf::KeyboardOpen = $true; $open = Seen
+      $tsf::ContextDisabled = $true; $disabled = Seen
+      $tsf::ContextDisabled = $false; $enabled = Seen
+      if ("$closed|$open|$disabled|$enabled" -ne 'ni|你|ni|你') { throw "ni + Space: closed '$closed', open '$open', disabled '$disabled', enabled '$enabled'" }
+      'closed and disabled: ni as typed; open and enabled again: 你'
+    }
+    # Each app window keeps its own language and a new one starts in English, the first (#665): the field in
+    # 日本語, a new Notepad in English, switched there to 中文, and the field still in 日本語.
+    $perApp = {
+      Field ja
+      $other = Start-Process notepad -PassThru
+      try {
+        $null = $other.WaitForInputIdle(10000); $oh = $other.MainWindowHandle
+        $start = '{0:x4}' -f $tsf::Language($oh)
+        To-Front $oh 'the new Notepad'
+        Keys 'Super_L+space'; $null = Wait-Until 5 { ('{0:x4}' -f $tsf::Language($oh)) -ne $start }
+        $switched = '{0:x4}' -f $tsf::Language($oh)
+        if (-not $tsf::Focus()) { throw "the field didn't come back to the front ($(Front-Note 'the text field'))" }
+        $field = ($tsf::Active() -split ' ')[0]; $kept = '{0:x4}' -f $tsf::Language($oh)
+        if ("$start $switched $field $kept" -ne '0409 0804 0411 0804') {
+          throw "new Notepad started $start, Win+Space there gave $switched; the field then $field, Notepad $kept (want 0409 0804 0411 0804)"
+        }
+        'a new Notepad starts in English; its Win+Space to 中文 leaves the field in 日本語'
+      } finally { $other | Stop-Process -Force -ErrorAction SilentlyContinue }
+    }
+    if ($Typing -eq 'per-app') {
+      $tsf::Start()
+      try { Check 'keys-pass-when-keyboard-closed' $keysPass; Check 'per-app-language' $perApp } finally { $tsf::Stop() }
+      return
+    }
     if ($Typing -eq 'quick-english') {
       $tsf::Start()
       try { Check 'quick-english-ends-on-switch' $quickEnglish } finally { $tsf::Stop() }
@@ -653,38 +692,8 @@ if ($Typing) {
           if ($first -ne ('あいうえお' * 7) -or $t -ne '') { throw "35 kana + Enter gave '$first', then Ctrl+Backspace and Escape '$t' (want nothing)" }
           "35 kana, undone"
         }
-        # #665: a game's signals that no text field has the keys, the thread's keyboard closed (ImmSetOpenStatus) or
-        # its context disabled (Unreal's), give it the keys as typed.
-        Check 'keys-pass-when-keyboard-closed' {
-          Field zh
-          if (-not (Wait-Until 90 { (First zh) -eq '你' })) { throw "中文 never typed 你 for ni" }
-          function Seen { $tsf::Clear(); TypeText 'ni '; Start-Sleep 1; $tsf::Text().Trim() }
-          $tsf::KeyboardOpen = $false; $closed = Seen
-          $tsf::KeyboardOpen = $true; $open = Seen
-          $tsf::ContextDisabled = $true; $disabled = Seen
-          $tsf::ContextDisabled = $false; $enabled = Seen
-          if ("$closed|$open|$disabled|$enabled" -ne 'ni|你|ni|你') { throw "ni + Space: closed '$closed', open '$open', disabled '$disabled', enabled '$enabled'" }
-          'closed and disabled: ni as typed; open and enabled again: 你'
-        }
-        # Each app window keeps its own language and a new one starts in English, the first (#665): the field in
-        # 日本語, a new Notepad in English, switched there to 中文, and the field still in 日本語.
-        Check 'per-app-language' {
-          Field ja
-          $other = Start-Process notepad -PassThru
-          try {
-            $null = $other.WaitForInputIdle(10000); $oh = $other.MainWindowHandle
-            $start = '{0:x4}' -f $tsf::Language($oh)
-            To-Front $oh 'the new Notepad'
-            Keys 'Super_L+space'; $null = Wait-Until 5 { ('{0:x4}' -f $tsf::Language($oh)) -ne $start }
-            $switched = '{0:x4}' -f $tsf::Language($oh)
-            if (-not $tsf::Focus()) { throw "the field didn't come back to the front ($(Front-Note 'the text field'))" }
-            $field = ($tsf::Active() -split ' ')[0]; $kept = '{0:x4}' -f $tsf::Language($oh)
-            if ("$start $switched $field $kept" -ne '0409 0804 0411 0804') {
-              throw "new Notepad started $start, Win+Space there gave $switched; the field then $field, Notepad $kept (want 0409 0804 0411 0804)"
-            }
-            'a new Notepad starts in English; its Win+Space to 中文 leaves the field in 日本語'
-          } finally { $other | Stop-Process -Force -ErrorAction SilentlyContinue }
-        }
+        Check 'keys-pass-when-keyboard-closed' $keysPass
+        Check 'per-app-language' $perApp
         Check 'picnic-window' $picnic
         Check 'quick-english-ends-on-switch' $quickEnglish
       } finally { $tsf::Stop() }
@@ -1185,6 +1194,19 @@ namespace SebTypeSetupTest {
       Check "$Only-install" { Silent "$Only-install" @(); 'silent, all languages' }
       Typing $Only 900
       Silent-Uninstall $Only
+      return
+    }
+    if ($Only -eq 'per-app') {
+      # Only #665's checks: a silent install, an input method per app window, the keys a game's closed keyboard
+      # or disabled context gives back, each window's own language, and a silent uninstall.
+      Check 'per-app-install' { Silent per-app-install @(); 'silent, all languages' }
+      Check 'per-app-only-win-space' {
+        $t = (Snapshot).toggle
+        if ($t -ne 'Hotkey=3 Language Hotkey=3 Layout Hotkey=3' -or -not (Get-WinLanguageBarOption).IsLegacySwitchingMode) { throw "switch keys $t, per-window $((Get-WinLanguageBarOption).IsLegacySwitchingMode)" }
+        'Alt+Shift and Ctrl+Shift off, an input method per app window (#665)'
+      }
+      Typing per-app
+      Silent-Uninstall per-app
       return
     }
     if ($Only -eq 'quick-english') {

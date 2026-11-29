@@ -5,6 +5,8 @@
 # PERF_RUN=1 adds the timing check (round1-rime-p95), for the final performance run only (#54).
 # ONLY=picnic runs only the Picnic candidate window's pictures (#162), with TCSBackEnd's own checks.
 # ONLY=alt-grave runs only 日本語's Alt+` and Shift tap sequence in Notepad, 20 times (#640).
+# ONLY=per-app runs only an input method per app window, a game's closed keyboard or disabled context getting
+# its keys as typed, and each window's own language (#665).
 # ONLY=quick-english runs only a switch into 中文 and 日本語 ending the Shift tap's English (#489).
 # ONLY=upgrade runs only the update from the SebType before #190 (Weasel and Mozc; its setup from the
 # newest successful "Windows setup" run on main without windows/build.ps1), typing and uninstall, with
