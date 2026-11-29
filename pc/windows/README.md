@@ -141,16 +141,22 @@ optional floating language bar, Windows' own buttons (Help, Options, Restore).
 ### Test
 
 ```sh
-pc/windows/setup/test-tcsbackend.sh   # from nobara-pc; this commit's sebtype-setup artifact, or build/SebType-setup-*.exe
-ONLY=upgrade pc/windows/setup/test-tcsbackend.sh   # the update from the SebType before #190
-ONLY=forget pc/windows/setup/test-tcsbackend.sh    # forgetting learned words while the server runs (#375)
-ONLY=deploy-race pc/windows/setup/test-tcsbackend.sh  # two /deploy at once with no server (#641)
-PERF_RUN=1 SETUP_RUN=<main's run> pc/windows/setup/test-tcsbackend.sh   # the performance run: SebType next to Microsoft's (#659)
+systemctl --user start tcs-vpn                                   # on yanglab16; stop it after the run
+tcs-run bash pc/windows/setup/test-tcsbackend.sh                 # this commit's sebtype-setup artifact, or build/SebType-setup-*.exe
+tcs-run env ONLY=upgrade bash pc/windows/setup/test-tcsbackend.sh   # the update from the SebType before #190
+tcs-run env ONLY=forget bash pc/windows/setup/test-tcsbackend.sh    # forgetting learned words while the server runs (#375)
+tcs-run env ONLY=deploy-race bash pc/windows/setup/test-tcsbackend.sh  # two /deploy at once with no server (#641)
+tcs-run env ISSUE=<n> PERF_RUN=1 SETUP_RUN=<main's run> bash pc/windows/setup/test-tcsbackend.sh   # the performance run: SebType next to Microsoft's (#659)
 ```
+
+The tests run from yanglab16: `tcs-run` runs them in the VPN's network namespace, with gamescope, FreeRDP and
+the other tools in its image, and only there does `ssh TCSBackEnd` reach the machine. `tcs-run` finds the VPN's
+container in podman's default store, so run it with `CONTAINERS_STORAGE_CONF` unset where SebType's own
+store is set (`env -u CONTAINERS_STORAGE_CONF tcs-run …`). Its output goes to `~/scratch/SebType/<issue>/`.
 
 It runs on TCSBackEnd under its device lock, in the background, and puts TCSBackEnd back as it found it
 (the typing needs a Windows Server, which allows a second Remote Desktop session). `setup/test.ps1` creates a local admin, `sebtype-test` (the person
-installing SebType is an admin), whose Remote Desktop session nobara-pc opens in a headless gamescope; a
+installing SebType is an admin), whose Remote Desktop session yanglab16 opens in a headless gamescope; a
 logon task there runs Setup elevated, as UAC would, and drives its pages through their window messages.
 The typing runs in a second task, not elevated, as apps run. The keys are real (`setup/rdp-keys.py`, below).
 

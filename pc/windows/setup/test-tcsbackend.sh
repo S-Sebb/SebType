@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tests SebType's installer (#73) on TCSBackEnd (Windows Server 2022) from nobara-pc, in the background,
-# and puts TCSBackEnd back as found. One command, no arguments:
-#   pc/windows/setup/test-tcsbackend.sh
+# Tests SebType's installer (#73) on TCSBackEnd (Windows Server 2022) from yanglab16, in the background,
+# and puts TCSBackEnd back as found. One command, no arguments, in tcs-vpn's namespace (devices skill):
+#   systemctl --user start tcs-vpn; tcs-run bash pc/windows/setup/test-tcsbackend.sh
+# (settings go through env: tcs-run env PERF_RUN=1 bash …; stop the VPN after).
 # PERF_RUN=1 is the performance run (#54, #659), the same as ONLY=compare: SebType's 中文 and 日本語 next to
 # Microsoft Pinyin and the Microsoft Japanese IME, the same keys through each, COMPARE_RUNS runs (default 5)
 # each, interleaved; compare-table.py turns them into the side-by-side table ($out/compare.md, and
