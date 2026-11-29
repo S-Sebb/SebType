@@ -302,37 +302,24 @@ SECURITY_ATTRIBUTES *pipeSecurity() {
   return &sa;
 }
 
+// One app's connection: its requests in turn, until it closes it (pipe.h's Guarded keeps it for its next keys).
 void serve(HANDLE pipe) {
-  std::string in;
-  char buf[4096];
-  DWORD n = 0;
-  for (bool more = true; more;) {
-    more = false;
-    if (ReadFile(pipe, buf, sizeof(buf), &n, nullptr)) {
-      in.append(buf, n);
-    } else if (GetLastError() == ERROR_MORE_DATA) {
-      in.append(buf, n);
-      more = true;
-    } else {
-      in.clear();
-    }
-  }
-  Request q;
-  if (!in.empty() && decode(in, q)) {
-    const std::string out = encode(handle(q, pipe));
-    if (WriteFile(pipe, out.data(), static_cast<DWORD>(out.size()), &n, nullptr)) FlushFileBuffers(pipe);
-    if (q.op == Op::Quit) {
-      std::lock_guard<std::mutex> hold(lock);
-      note(q.client ? "quit, asked by app " + std::to_string(q.client) : "quit, asked by /quit");
-      core->forEachEngine([](Engine &e) { e.save(); });
-      // Not ExitProcess: its DLL detach and librime's static destructors run after the other threads are
-      // gone and could wait for one forever. A process stuck exiting can't be terminated (taskkill fails)
-      // and keeps the Rime tables mapped, so Setup couldn't replace them (#190).
-      TerminateProcess(GetCurrentProcess(), 0);
-    }
-  }
-  DisconnectNamedPipe(pipe);
-  CloseHandle(pipe);
+  uint32_t quitBy = 0;
+  bool quit = false;
+  serveConnection(pipe, [&](const Request &q, std::string &out) {
+    out = encode(handle(q, pipe));
+    quit = q.op == Op::Quit;
+    quitBy = q.client;
+    return !quit;
+  });
+  if (!quit) return;
+  std::lock_guard<std::mutex> hold(lock);
+  note(quitBy ? "quit, asked by app " + std::to_string(quitBy) : "quit, asked by /quit");
+  core->forEachEngine([](Engine &e) { e.save(); });
+  // Not ExitProcess: its DLL detach and librime's static destructors run after the other threads are
+  // gone and could wait for one forever. A process stuck exiting can't be terminated (taskkill fails)
+  // and keeps the Rime tables mapped, so Setup couldn't replace them (#190).
+  TerminateProcess(GetCurrentProcess(), 0);
 }
 
 int run() {
@@ -381,7 +368,7 @@ int run() {
   for (HANDLE pipe = instance(); pipe != INVALID_HANDLE_VALUE;) {
     const bool connected = ConnectNamedPipe(pipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED;
     HANDLE next = instance();
-    if (connected) std::thread(serve, pipe).detach();  // an app that stops mid-call holds up only its own thread
+    if (connected) std::thread(serve, pipe).detach();  // an app that stops mid-call holds up only its own connection
     else CloseHandle(pipe);
     pipe = next;
   }

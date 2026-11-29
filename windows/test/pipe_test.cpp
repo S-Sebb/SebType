@@ -2,7 +2,8 @@
 // #275): one key waits, the following ones don't and never reach it, and once it answers keys go through
 // again, first dropping what the keys it stopped waiting for began, and the server sees those requests'
 // apps gone; another app's typing since then is kept (Composer); a server that is gone while waited for lets
-// the text service start a new one. Uses the real pipe
+// the text service start a new one. An app's calls share one connection, and one the server closed is replaced
+// with the request sent once (#674). Uses the real pipe
 // name, so it skips while a SebType server runs. windows/build.ps1 runs it; it also builds with MinGW:
 //   x86_64-w64-mingw32-g++ -std=c++20 -O2 -static -I windows/src -I core/include windows/test/pipe_test.cpp -o pipe-test.exe
 // MIT, SebType.
@@ -33,21 +34,15 @@ std::atomic<int> keys{0};    // Key requests the server got
 std::atomic<int> resets{0};  // Reset requests
 std::atomic<int> gone{0};    // requests whose app had stopped waiting once the server got to them
 std::atomic<int> cleared{0};  // Resets that dropped what was being typed
+std::atomic<int> connections{0};  // connections the server took
+std::atomic<bool> closeAfter{false};  // the server closes each connection after its reply
 std::mutex lock;
 Composer composer;  // as the server's
 
-// Each connection: reads the request and replies, unless it hangs, then only once it no longer does.
+// Each connection, through the server's own loop: each request answered, unless it hangs, then only once it no
+// longer does.
 void serve(HANDLE pipe) {
-  std::string in;
-  char buf[4096];
-  DWORD n = 0;
-  for (bool more = true; more;) {
-    more = false;
-    if (ReadFile(pipe, buf, sizeof(buf), &n, nullptr)) in.append(buf, n);
-    else if (GetLastError() == ERROR_MORE_DATA) in.append(buf, n), more = true;
-  }
-  Request q;
-  if (decode(in, q)) {
+  serveConnection(pipe, [&](const Request &q, std::string &out) {
     if (q.op == Op::Key) ++keys;
     if (q.op == Op::Reset) ++resets;
     while (hang && !stop) Sleep(10);
@@ -59,12 +54,9 @@ void serve(HANDLE pipe) {
     }
     Reply r;
     r.taken = true;
-    const std::string out = encode(r);
-    WriteFile(pipe, out.data(), static_cast<DWORD>(out.size()), &n, nullptr);
-    FlushFileBuffers(pipe);
-  }
-  DisconnectNamedPipe(pipe);
-  CloseHandle(pipe);
+    out = encode(r);
+    return !closeAfter;
+  });
 }
 
 HANDLE instance() {
@@ -79,6 +71,7 @@ void server() {
   while (!stop) {
     if (ConnectNamedPipe(pipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED) {
       HANDLE next = instance();
+      ++connections;
       if (stop) {
         CloseHandle(pipe);
         pipe = next;
@@ -173,6 +166,20 @@ int main() {
 
   Took t = timed(g);
   CHECK(t.ok && !g.down() && gone == 0);
+
+  // The next keys go over the same connection; one the server closed (as a restarted server's are) is
+  // replaced, each key reaching it once.
+  int took = connections, reachedBefore = keys;
+  for (int i = 0; i < 10; ++i) CHECK(timed(g).ok);
+  std::printf("10 keys: %d new connections (before #674: 10)\n", connections - took);
+  CHECK(connections == took && keys == reachedBefore + 10);
+  closeAfter = true;
+  CHECK(timed(g).ok);
+  closeAfter = false;
+  Sleep(50);
+  took = connections, reachedBefore = keys;
+  CHECK(timed(g).ok && timed(g).ok);
+  CHECK(connections == took + 1 && keys == reachedBefore + 2);
 
   // It stops answering: the first key waits replyMs, the next ones fail at once and don't reach it.
   hang = true;
