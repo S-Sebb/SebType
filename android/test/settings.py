@@ -3341,6 +3341,7 @@ WORDS = "content://user_dictionary/words"
 # Made-up personal words (#14): the other device's, then the phone's own (reading, word for Japanese).
 OTHER_JA, OTHER_EN = ("ぷるもに", "プルモニ語"), "Plonkravit"
 OTHER_ZH = ("pumolici", "噗莫哩词")  # pinyin, word: 中文's My words (#272)
+OTHER_ZH_HANT = "噗莫哩詞"  # as 繁 on offers it (#36), which zh-hant-on in a run of some checks leaves on (#663)
 ZH_FILE = "zh_my_words.userdb.txt"
 PHONE_JA, PHONE_EN = ("ぴよぽん", "ピヨポン丸"), "Quindlewump"
 
@@ -3444,7 +3445,7 @@ def sync_personal_dictionaries():
     if (
         OTHER_JA[1] not in ja
         or (en is not None and OTHER_EN.lower() not in en)
-        or OTHER_ZH[1] not in zh_got
+        or not {OTHER_ZH[1], OTHER_ZH_HANT} & set(zh_got)
     ):
         raise Fail(detail)
     return detail
