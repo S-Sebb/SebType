@@ -142,8 +142,14 @@ struct PicnicLock {
 // Writes text to path whole: Fcitx5 never reads half of it.
 bool writeFile(const fs::path &path, const std::string &text) {
   const fs::path tmp = fs::path(path) += ".sebtype-tmp";
-  std::ofstream(tmp) << text;
+  std::ofstream out(tmp);
+  out << text;
+  out.close();
   std::error_code ec;
+  if (!out) {  // a full disk: the file there stays whole
+    fs::remove(tmp, ec);
+    return false;
+  }
   fs::rename(tmp, path, ec);
   return !ec;
 }
@@ -526,9 +532,10 @@ void SebTypeEngine::setPill(const std::string &icon) {
   std::error_code ec;
   const PicnicLock lock;
   // theme.conf itself says whether it is the pill's, not this process: one the Configurator wrote during a
-  // popup stays, its theme.box gone, and after a crash the next start finds the pill and the box (#628).
+  // popup stays, its theme.box gone, and after a crash the next start finds the pill and the box (#628). One
+  // it can't read keeps the box's, which goes back.
   const std::string current = readFile(picnicTheme());
-  const bool pill = current.find("Image=pill.svg") != std::string::npos;
+  const bool pill = current.empty() || current.find("Image=pill.svg") != std::string::npos;
   if (icon.empty()) {
     if (!fs::exists(picnicBox())) return;
     if (!pill) {

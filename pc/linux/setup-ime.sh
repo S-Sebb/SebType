@@ -142,12 +142,13 @@ kwin_runs_fcitx() {
 
 # on|off config: prints Fcitx5's config (one not there: empty) with sebtype out of [Behavior/DisabledAddons],
 # or last in it, which --undo-all and setup's step 6a write (#628). Read as Fcitx5 reads it: CRLF, spaces round
-# names and keys, and quoted values. Fails for a config it can't read.
+# names and keys, quoted values, and the section more than once (one list, numbered on). Fails for a config it
+# can't read.
 sebtype_addon() {
   local s='[Behavior/DisabledAddons]'
   awk -v s="$s" -v off="$([[ $1 == off ]] && echo 1)" '
     function trim(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); return x }
-    function last() { if (off) print n + 0 "=sebtype"; off = 0; printf "%s", blanks; blanks = "" }
+    function last() { if (off) print n++ "=sebtype"; off = 0; printf "%s", blanks; blanks = "" }
     { sub(/\r$/, "") }
     /^[ \t]*\[/ { if (sec == s) last(); sec = trim($0) }
     sec == s && !NF { blanks = blanks "\n"; next }  # kept for the end of the section
@@ -347,7 +348,7 @@ PY
       mkdir -p "${f%/*}" || return 1
       cp -pT "$b" "$f" || return 1  # -T: a folder there fails, not a copy into it
     done
-    f=$config/fcitx5/config
+    f=$(readlink -m "$config/fcitx5/config")  # a link's target, as cp above writes it
     [[ -d $f ]] && return 1
     want=$(sebtype_addon off "$f") || return 1
     if [[ $want != "$(cat "$f" 2>/dev/null)" ]]; then
@@ -358,6 +359,7 @@ PY
     if grep -qx 'Library=sebtype' "$f" 2>/dev/null; then echo "change: remove SebType's tray $f"; rm "$f" || return 1; fi
   }
   failed="error: not all of Fcitx5's and Mozc's files went back: the backups stay in $backups"
+  ((${#undos_failed[@]})) && failed+=" (${undos_failed[*]} failed too, above)"
   if kwin_runs_fcitx; then
     echo "change: stop Fcitx5 under KWin while its files go back, then start it again"
     kwin_restart_fcitx5 put_back || {

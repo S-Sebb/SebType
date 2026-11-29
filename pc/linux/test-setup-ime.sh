@@ -1987,7 +1987,8 @@ undo_all() {
   # named at the end and the backups stay for the undo's rerun.
   touch "$fake/sudo-fails"; : > "$fake/kcm-fcitx5"; : > "$fake/fcitx5-configtool"  # removed, as setup leaves them
   o=$(fake_run --undo-all < /dev/null 2>&1) && { rm "$fake/sudo-fails"; echo "a failed sudo succeeded"; return 1; }; rm "$fake/sudo-fails"; echo "$o"
-  [[ $(grep -cx 'Name=sebtype' "$c/profile") == 1 ]] && grep -qx 'Name=rime' "$c/profile" &&  # the group of that name [[ -d $b ]] && ! grep -q 'changes are undone' <<<"$o" &&
+  # The one Name=sebtype left is the group of that name.
+  [[ $(grep -cx 'Name=sebtype' "$c/profile") == 1 ]] && grep -qx 'Name=rime' "$c/profile" && [[ -d $b ]] && ! grep -q 'changes are undone' <<<"$o" &&
     [[ $(tail -1 <<<"$o") == 'error: --undo-fcitx5 failed (above); the rest is undone. Run '*' --undo-all again before removing SebType: the backups stay in '* ]] || return 1
   cp "$fake/profile-before" "$c/profile"
   # Run as bash setup-ime.sh, with no slash in its name, the undos still find it. The undos' advice to restart
