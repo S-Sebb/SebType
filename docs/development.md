@@ -392,7 +392,8 @@ It never touches the running Fcitx5 session:
   with the model and after 日本語 too, with the 中文 figure split into anonymous memory, Rime's mapped files
   and libraries. A row checks it against the budget (Fcitx5 RSS after typing ≤ 60 MB); each smaps is kept.
 
-It needs gcc, python3 with dbus and gobject, bwrap, unzip, fcitx5, devq, and librime with librime-lua; it unpacks SebType's input method and librime
+It needs gcc, python3 with dbus and gobject, bwrap, rpm2cpio, unzip, fcitx5, devq, and librime with
+librime-lua; it unpacks SebType's input method and librime
 (built first when they aren't cached) and times their Rime and Mozc. It compiles against
 `engines/librime`'s headers. Results: `~/scratch/SebType/<issue>/pc-perf.md` and
 `pc-perf-results.txt`.

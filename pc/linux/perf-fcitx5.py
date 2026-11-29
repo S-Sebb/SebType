@@ -21,14 +21,13 @@ def status(fcitx):
     return (int(fields[k].split()[0]) for k in ("VmRSS", "VmHWM"))
 
 
-def kinds(pid):
-    """Resident kB per kind of mapping."""
+def kinds(fcitx):
+    """Its resident kB per kind of mapping."""
     sums, name = {}, ""
-    for line in open(f"/proc/{pid}/smaps"):
+    for line in open(f"/proc/{fcitx.p.pid}/smaps"):
         head = line.split()
-        if not head[0].endswith(
-            ":"
-        ):  # a mapping's first line: range perms offset dev inode [path]
+        # A mapping's first line: range perms offset dev inode [path]
+        if not head[0].endswith(":"):
             name = head[5] if len(head) > 5 else ""
         elif head[0] == "Rss:":
             if "/rime/" in name or name.endswith((".bin", ".gram")):
@@ -60,7 +59,7 @@ f = Fcitx(f"{out}/pc-perf-fcitx5.log")
 rss, hwm = status(f)
 print(f"start_rss_kb={rss}", flush=True)
 run("zh", "zh", zh, f)
-for kind, kb in sorted(kinds(f.p.pid).items()):
+for kind, kb in sorted(kinds(f).items()):
     print(f"zh_{kind}_kb={kb}")
 run("ja", "ja", ja, f)
 f.stop()
