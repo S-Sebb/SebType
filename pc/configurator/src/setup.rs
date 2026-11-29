@@ -908,4 +908,32 @@ mod tests {
         assert!(can_submit_sync("sync.example.com", "alice", "pw"));
         assert!(can_submit_sync("https://sync.example.com", "alice", " "));
     }
+
+    #[test]
+    fn sync_fields_are_greyed_while_the_check_and_save_run() {
+        use crate::{SetupState, SetupWindow};
+        use i_slint_backend_testing::ElementHandle;
+        use slint::ComponentHandle;
+        i_slint_backend_testing::init_no_event_loop();
+        let win = SetupWindow::new().unwrap();
+        win.global::<SetupState>().set_step(Step::Sync as i32);
+        // The field, not the Text above it of the same words.
+        let field = |label| {
+            ElementHandle::find_by_accessible_label(&win, label)
+                .find(|e| e.accessible_value().is_some())
+                .unwrap()
+        };
+        for busy in [true, false] {
+            win.global::<SetupState>().set_sync_busy(busy);
+            for label in ["Server address", "Username", "Password"] {
+                field(label).set_accessible_value("edited");
+                assert_eq!(field(label).accessible_enabled(), Some(!busy), "{label}");
+                assert_eq!(
+                    field(label).accessible_value().as_deref(),
+                    Some(if busy { "" } else { "edited" }),
+                    "{label} busy: {busy}"
+                );
+            }
+        }
+    }
 }

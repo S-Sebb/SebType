@@ -6,7 +6,10 @@ fn main() {
         slint_build::CompilerConfiguration::new()
             .with_style("fluent-light".into())
             .with_bundled_translations("lang")
-            .with_default_translation_context(slint_build::DefaultTranslationContext::None),
+            .with_default_translation_context(slint_build::DefaultTranslationContext::None)
+            // The elements' names, for the unit tests' ElementHandle (#631). The tests build in release
+            // with this same script, so the app carries them too.
+            .with_debug_info(true),
     )
     .unwrap();
     // The .exe's icon: CI makes it from the phone's pig (.github/workflows/configurator.yml) and passes its path.

@@ -255,16 +255,19 @@ export component Field inherits PixelFrame {
     in-out property <string> text;
     in property <string> placeholder;
     in property <InputType> input-type: InputType.text;
+    in property <bool> enabled: true;
     callback accepted;
     height: 36px;
     fill: white;
+    opacity: enabled ? 1 : 0.6;
     shadow: false;
     outline: input.has-focus ? Theme.key : Theme.outline;
     padding-x: 8px;
     accessible-role: text-input;
     accessible-label: placeholder;
     accessible-value: text;
-    accessible-action-set-value(v) => { text = v; }
+    accessible-enabled: enabled;
+    accessible-action-set-value(v) => { if enabled { text = v; } }
     Rectangle {
         input := TextInput {
             text <=> root.text;
@@ -272,6 +275,7 @@ export component Field inherits PixelFrame {
             font-size: 14px;
             vertical-alignment: center;
             single-line: true;
+            enabled: root.enabled;
             input-type: root.input-type;
             accepted => { root.accepted(); }
         }
