@@ -548,7 +548,7 @@ if ($Typing) {
         $en = Tapped 'a'; Keys 'Alt_L+grave'; $still = Committed 'a'
         $back = Tapped 'あ'
         if ("$kata $hira $en $still $back" -ne 'ア あ a a あ') {
-          throw "Alt+`` gave '$kata', again '$hira'; a Shift tap '$en', then Alt+`` '$still', a Shift tap '$back' (keys: $($tsf::RawKeys()))"
+          throw "Alt+`` gave '$kata', again '$hira'; a Shift tap '$en', then Alt+`` '$still', a Shift tap '$back'$(if ($script:retaps) { "; tapped again: Windows got Shift held $($script:retaps -join ', ')" }) (keys: $($tsf::RawKeys()))"
         }
         "あ → ア → あ; in English Alt+`` stays English and a Shift tap is あ again$(if ($script:retaps) { " (tapped again: Windows got Shift held $($script:retaps -join ', '))" })"
       }
@@ -557,10 +557,10 @@ if ($Typing) {
         Check 'japanese-alt-grave-repeated' {
           $retapped = 0
           $failed = @(foreach ($i in 1..$AltGraveRuns) {
-            try { if ((AltGrave) -match 'tapped again') { $retapped++ } } catch {
+            try { $null = AltGrave; if ($script:retaps) { $retapped++ } } catch {
               "$i`: $($_.Exception.Message)"
               # Back to あ for the next run: a Shift tap from English, Alt+` from ア.
-              $t = Committed 'a'; if ($t -eq 'a') { Keys Shift_L } elseif ($t -eq 'ア') { Keys 'Alt_L+grave' }
+              $t = Committed 'a'; if ($t -eq 'a') { $null = Tapped 'あ' } elseif ($t -eq 'ア') { Keys 'Alt_L+grave' }
             }
           })
           if ($failed) { throw "$($failed.Count) of $AltGraveRuns failed: $($failed -join ' | ')" }
