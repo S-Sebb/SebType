@@ -433,11 +433,12 @@ export component ScrollView inherits Rectangle {
     }
 }
 
-// A sync check's outcome (#452): a green tick when it works, a berry X when it doesn't.
+// A sync check's outcome (#452): a green tick when it works, a berry X when it doesn't (in the System
+// style, its red: the key there is the accent blue).
 export component StatusMark inherits Image {
     in property <bool> ok;
     source: root.ok ? @image-url("icons/tick.svg") : @image-url("icons/cross.svg");
     width: 18px;
     height: 18px;
-    colorize: root.ok ? Theme.good : Theme.key;
+    colorize: root.ok ? Theme.good : Theme.plain ? Theme.danger : Theme.key;
 }
