@@ -233,6 +233,15 @@ bool hasCaret(fcitx::InputContext *ic) {
   return ic->frontendName().starts_with("wayland") || ic->cursorRect() != fcitx::Rect();
 }
 
+// The app whose language an input context has (#665): its program, as Fcitx5's per-program input state, or the
+// input context itself when the frontend can't name the program.
+std::string appOf(fcitx::InputContext *ic) {
+  if (!ic->program().empty()) return ic->program();
+  std::string id = "ic:";
+  for (const uint8_t b : ic->uuid()) id += "0123456789abcdef"[b >> 4], id += "0123456789abcdef"[b & 15];
+  return id;
+}
+
 }  // namespace
 
 // Nothing typed in a password field or one the app calls sensitive is learned (#270), and the field keeps
@@ -281,6 +290,11 @@ SebTypeEngine::SebTypeEngine(fcitx::Instance *instance)
   keepFcitx5RimeOff(instance_->addonManager());
   core_->setUiLanguage(systemLanguage());
   setPill("");
+  icGone_ = instance_->watchEvent(fcitx::EventType::InputContextDestroyed, fcitx::EventWatcherPhase::Default,
+                                  [this](fcitx::Event &event) {
+                                    auto *ic = static_cast<fcitx::InputContextEvent &>(event).inputContext();
+                                    if (ic->program().empty()) core_->forgetApp(appOf(ic));
+                                  });
   if (auto *dbus = instance_->addonManager().addon("dbus")) {
     auto *bus = dbus->call<fcitx::IDBusModule::bus>();
     service_ = std::make_unique<Service>(this);
@@ -344,6 +358,7 @@ void SebTypeEngine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &e
 }
 
 void SebTypeEngine::activate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
+  core_->focusApp(appOf(event.inputContext()));
   followField(event.inputContext());
   update(event.inputContext());
 }

@@ -42,7 +42,8 @@ class TextService final : public ITfTextInputProcessorEx,
                           public ITfKeyEventSink,
                           public ITfCompositionSink,
                           public ITfDisplayAttributeProvider,
-                          public ITfInputProcessorProfileActivationSink {
+                          public ITfInputProcessorProfileActivationSink,
+                          public ITfCompartmentEventSink {
  public:
   TextService();
   ~TextService();
@@ -86,6 +87,9 @@ class TextService final : public ITfTextInputProcessorEx,
   STDMETHODIMP OnActivated(DWORD profileType, LANGID langid, REFCLSID clsid, REFGUID catid, REFGUID profile,
                            HKL hkl, DWORD flags) override;
 
+  // ITfCompartmentEventSink: the thread's keyboard opened or closed.
+  STDMETHODIMP OnChange(REFGUID compartment) override;
+
   // The candidate window's clicks and wheel, and the tray menu's picks.
   void select(int indexOnPage);
   void page(bool next);
@@ -127,6 +131,11 @@ class TextService final : public ITfTextInputProcessorEx,
   // An undo that can't edit the app's text: its conversion goes, here and in the server.
   void dropUndo();
   void setOpen();
+  // Keys go to the app untouched (#665), as Mozc and Microsoft's TSF sample let them: while the thread's keyboard
+  // is closed (KEYBOARD_OPENCLOSE 0: an app's ImmSetOpenStatus(FALSE), as games do) or the context is disabled
+  // (KEYBOARD_DISABLED: Unreal's focus outside a text field). EMPTYCONTEXT alone isn't: World of Warcraft types
+  // into an empty one (DIME #155).
+  bool bypassed(ITfContext *context);
   void focus(ITfDocumentMgr *focus);
   // The server didn't take a key (#275): the key in grey with "!", and the popup at the first typed key.
   // True when it took the key itself: while composing, every key but a modifier (#330). The character it
@@ -158,7 +167,7 @@ class TextService final : public ITfTextInputProcessorEx,
   std::atomic<long> refs_{1};
   ITfThreadMgr *threadMgr_ = nullptr;
   TfClientId clientId_ = TF_CLIENTID_NULL;
-  DWORD threadMgrCookie_ = TF_INVALID_COOKIE, activationCookie_ = TF_INVALID_COOKIE;
+  DWORD threadMgrCookie_ = TF_INVALID_COOKIE, activationCookie_ = TF_INVALID_COOKIE, openCookie_ = TF_INVALID_COOKIE;
   ITfComposition *composition_ = nullptr;
   ITfContext *context_ = nullptr;  // the focused one, for clicks and menu picks
   Field field_ = Field::Unknown;

@@ -122,9 +122,14 @@ void Core::setSettings(Settings settings) {
   if (settings_.languages.empty()) settings_.languages.push_back(Lang::English);
   const auto &on = settings_.languages;
   const Lang home = on.front();
-  if (lastOther_ == home || std::ranges::find(on, lastOther_) == on.end())
-    lastOther_ = on.size() > 1 ? on[1] : home;
+  if (!isOther(recentOther_)) recentOther_ = on.size() > 1 ? on[1] : home;
+  if (!isOther(lastOther_)) lastOther_ = recentOther_;
   if (std::ranges::find(on, lang_) == on.end()) switchTo(home);
+}
+
+bool Core::isOther(Lang lang) const {
+  const auto &on = settings_.languages;
+  return lang != on.front() && std::ranges::find(on, lang) != on.end();
 }
 
 Engine *Core::engine(Lang lang) {
@@ -157,9 +162,31 @@ void Core::switchTo(Lang lang) {
   if (auto *e = running(lang_)) e->clear();
   endLatin(lang_);
   lang_ = lang;
-  if (lang != settings_.languages.front()) lastOther_ = lang;
+  if (lang != settings_.languages.front()) lastOther_ = recentOther_ = lang;
   notice_ = true;
   warned_ = false;  // the new language says its own state
+}
+
+void Core::focusApp(const std::string &app) {
+  if (app == app_) return;
+  if (!app_.empty()) apps_[app_] = {lang_, lastOther_};
+  app_ = app;
+  const Lang home = settings_.languages.front();
+  AppLanguages next{home, recentOther_};
+  if (auto it = apps_.find(app); it != apps_.end()) next = it->second;
+  // Languages turned off or made home since the app was left.
+  if (std::ranges::find(settings_.languages, next.lang) == settings_.languages.end()) next.lang = home;
+  if (!isOther(next.lastOther)) next.lastOther = recentOther_;
+  lastOther_ = next.lastOther;
+  if (next.lang == lang_) return;
+  if (auto *e = running(lang_)) e->clear();
+  lang_ = next.lang;
+  warned_ = false;
+}
+
+void Core::forgetApp(const std::string &app) {
+  apps_.erase(app);
+  if (app == app_) app_.clear();
 }
 
 void Core::endLatin(Lang lang) {

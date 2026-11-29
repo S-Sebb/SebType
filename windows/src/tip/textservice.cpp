@@ -174,6 +174,29 @@ thread_local TextService *refreshing = nullptr;
 
 bool notReady(const std::string &icon) { return icon.ends_with("-wait") || icon.ends_with("-off"); }
 
+// A compartment of the thread manager or of a context, for the caller to release; nullptr when there is none.
+ITfCompartment *compartment(IUnknown *owner, REFGUID guid) {
+  ITfCompartmentMgr *mgr = nullptr;
+  ITfCompartment *c = nullptr;
+  if (owner && SUCCEEDED(owner->QueryInterface(IID_ITfCompartmentMgr, reinterpret_cast<void **>(&mgr)))) {
+    mgr->GetCompartment(guid, &c);
+    mgr->Release();
+  }
+  return c;
+}
+
+// Its value; fallback while nothing set it.
+long compartmentValue(IUnknown *owner, REFGUID guid, long fallback) {
+  ITfCompartment *c = compartment(owner, guid);
+  if (!c) return fallback;
+  VARIANT v;
+  VariantInit(&v);
+  const long value = c->GetValue(&v) == S_OK && v.vt == VT_I4 ? v.lVal : fallback;
+  VariantClear(&v);
+  c->Release();
+  return value;
+}
+
 // The server next to this DLL, or one folder up from the 32-bit one in x86\.
 std::filesystem::path serverPath() {
   wchar_t p[MAX_PATH];
@@ -202,6 +225,8 @@ STDMETHODIMP TextService::QueryInterface(REFIID riid, void **out) {
     *out = static_cast<ITfDisplayAttributeProvider *>(this);
   else if (riid == IID_ITfInputProcessorProfileActivationSink)
     *out = static_cast<ITfInputProcessorProfileActivationSink *>(this);
+  else if (riid == IID_ITfCompartmentEventSink)
+    *out = static_cast<ITfCompartmentEventSink *>(this);
   else {
     *out = nullptr;
     return E_NOINTERFACE;
@@ -257,6 +282,14 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr *threadMgr, TfClientId clientI
     items->Release();
   }
   setOpen();
+  if (ITfCompartment *open = compartment(threadMgr_, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)) {
+    ITfSource *openSource = nullptr;
+    if (SUCCEEDED(open->QueryInterface(IID_ITfSource, reinterpret_cast<void **>(&openSource)))) {
+      openSource->AdviseSink(IID_ITfCompartmentEventSink, static_cast<ITfCompartmentEventSink *>(this), &openCookie_);
+      openSource->Release();
+    }
+    open->Release();
+  }
 
   // The profile Windows activated us with: 中文 or 日本語.
   ITfInputProcessorProfileMgr *profiles = nullptr;
@@ -306,6 +339,15 @@ STDMETHODIMP TextService::Deactivate() {
     keys->UnadviseKeyEventSink(clientId_);
     keys->Release();
   }
+  if (ITfCompartment *open = compartment(threadMgr_, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)) {
+    ITfSource *openSource = nullptr;
+    if (SUCCEEDED(open->QueryInterface(IID_ITfSource, reinterpret_cast<void **>(&openSource)))) {
+      openSource->UnadviseSink(openCookie_);
+      openSource->Release();
+    }
+    open->Release();
+  }
+  openCookie_ = TF_INVALID_COOKIE;
   ITfSource *source = nullptr;
   if (SUCCEEDED(threadMgr_->QueryInterface(IID_ITfSource, reinterpret_cast<void **>(&source)))) {
     source->UnadviseSink(threadMgrCookie_);
@@ -321,17 +363,28 @@ STDMETHODIMP TextService::Deactivate() {
 
 // Windows' "IME on": the input indicator shows the button's icon, not a crossed-out one.
 void TextService::setOpen() {
-  ITfCompartmentMgr *mgr = nullptr;
-  ITfCompartment *open = nullptr;
-  if (SUCCEEDED(threadMgr_->QueryInterface(IID_ITfCompartmentMgr, reinterpret_cast<void **>(&mgr))) &&
-      SUCCEEDED(mgr->GetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, &open))) {
+  if (ITfCompartment *open = compartment(threadMgr_, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)) {
     VARIANT v;
     v.vt = VT_I4;
     v.lVal = 1;
     open->SetValue(clientId_, &v);
+    open->Release();
   }
-  if (open) open->Release();
-  if (mgr) mgr->Release();
+}
+
+bool TextService::bypassed(ITfContext *context) {
+  return !compartmentValue(threadMgr_, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, 1) ||
+         (context && compartmentValue(context, GUID_COMPARTMENT_KEYBOARD_DISABLED, 0));
+}
+
+// The keyboard closing while a word is being typed types it in, as focus moving away does (#277).
+STDMETHODIMP TextService::OnChange(REFGUID guid) {
+  if (guid != GUID_COMPARTMENT_KEYBOARD_OPENCLOSE || !threadMgr_) return S_OK;
+  if (bypassed(nullptr) && composition_ && context_) {
+    if (send({Op::FocusOut})) typeIn(utf16(std::exchange(reply_.commit, {})));
+    if (window_) window_->hide();
+  }
+  return S_OK;
 }
 
 // Switching to another keyboard drops what was being typed (the user's choice in #301). TSF can end the
@@ -775,7 +828,7 @@ bool TextService::keyEvent(ITfContext *context, WPARAM wParam, LPARAM lParam, bo
     return true;
   }
   tested_.pending = false;
-  if (replaying_ || !context) return true;
+  if (replaying_ || !context || bypassed(context)) return true;
   const Field f = field(context);
   if (f == Field::Password) return true;
   followLayout();
@@ -848,7 +901,9 @@ void TextService::menu(int index) {
   if (send(q)) apply(context_);
 }
 
+// A click on the button while the app closed the keyboard opens it again, as Microsoft's IMEs do.
 void TextService::toggleLatin() {
+  if (!compartmentValue(threadMgr_, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, 1)) return setOpen();
   if (send({Op::Latin})) apply(context_);
 }
 
