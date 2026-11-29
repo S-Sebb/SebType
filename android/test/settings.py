@@ -1228,16 +1228,20 @@ def forget(language):
 
 def forget_chinese():
     to_language("ni", "你")
-    # 灵魂, not 厉害: the Chinese model puts 厉害 first unlearned (#369).
-    got = candidates_for("lh", expand=True)
-    if got[0] != "灵魂":
-        tap_candidate("灵魂")
+    # From what the model gives unlearned, as for 日本語: chinese.py's learning (and 繁, #36) may be left over.
+    forget(labels("中文"))
+    to_language("ni", "你")
+    fresh = candidates_for("lh", expand=True)
+    pick = next(w for w in fresh[1:] if "\u4e00" <= w[0] <= "\u9fff")
+    tap_candidate(pick)
     learned = candidates_for("lh")[:3]
     forget(labels("中文"))
     after = candidates_for("lh")[:3]
-    if learned[0] != "灵魂" or after[0] == "灵魂":
-        raise Fail(f"lh -> {learned} learned, {after} after forgetting")
-    return f"lh -> {learned} learned, {after} after forgetting 中文"
+    if learned[0] != pick or after[0] != fresh[0]:
+        raise Fail(
+            f"lh -> {fresh[:3]}, {learned} after picking {pick}, {after} after forgetting"
+        )
+    return f"lh -> {fresh[:3]}, {learned} after picking {pick}, {after} after forgetting 中文"
 
 
 def forget_japanese():
@@ -2885,12 +2889,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SYNC_USER, SYNC_PASSWORD = "sebtype-test", "made-up-pass-4821"
 OTHER_DEVICE = "5e5e5e5e-0000-4000-8000-000000000012"  # a made-up second device
 OTHER_CODE, OTHER_WORD = "lu lu", "鹿芦"
-# The words the offline check learns for the code it types: the model's own guess 猫狗就要, which reads jiya
-# otherwise, so Rime has no pieces for it and the model stores it under the syllables typed (#518), and
+# The words the offline check learns for the code it types: the model's own guess 猫狗急眼, which reads ya as
+# yan, so Rime has no pieces for it and the model stores it under the syllables typed (#518; r12's, #663), and
 # Rime's 猫狗挤压. 繁 on shows each converted where the file keeps the first spelling (zh-hant-on in another
 # run of the suite may leave it on, #36).
 SYNC_CODE = "maogoujiya"
-SYNC_PICKS = {"model": ("猫狗就要", "貓狗就要"), "rime": ("猫狗挤压", "貓狗擠壓")}
+SYNC_PICKS = {"model": ("猫狗急眼", "貓狗急眼"), "rime": ("猫狗挤压", "貓狗擠壓")}
 SYNC = {}  # the server process, its port and data dir, the CA's file name on the emulator, airplane mode before
 NO_BACKUP = f"/data/data/{PKG}/no_backup"
 RIME_USER = f"/data/data/{PKG}/files/rime/user"
@@ -3202,35 +3206,43 @@ def sync_offline_learns():
     SYNC["airplane"] = adb(
         "shell", "settings", "get", "global", "airplane_mode_on"
     ).strip()
-    airplane(True)
-    # Rime's word first (it leaves the bar once the model's is learned), then the model's once its list shows.
-    for kind in ("rime", "model"):
-        open_field()
-        type_keys(SYNC_CODE)
-        words = SYNC_PICKS[kind]
-        SYNC[kind] = wait_for(
-            f"one of {words} for {SYNC_CODE}",
-            lambda: next((w for w in candidates(nodes()) if w in words), None),
-            60,
+    # Online again if this fails: sync-online-uploads, which would turn it off, doesn't run then, and the
+    # other checks need the server (#663).
+    try:
+        airplane(True)
+        # Rime's word first (it leaves the bar once the model's is learned), then the model's once its list shows.
+        for kind in ("rime", "model"):
+            open_field()
+            type_keys(SYNC_CODE)
+            words = SYNC_PICKS[kind]
+            SYNC[kind] = wait_for(
+                f"one of {words} for {SYNC_CODE}",
+                lambda: next((w for w in candidates(nodes()) if w in words), None),
+                60,
+            )
+            tap_candidate(SYNC[kind])
+        after = candidates_for(SYNC_CODE)
+        if after[0] != SYNC["model"]:
+            raise Fail(
+                f"picked {SYNC['rime']}, then {SYNC['model']}; then {SYNC_CODE} -> {after[:8]}"
+            )
+        sync_by_hiding()
+        go(HOME["backup"])
+        wait_for(
+            "the status 'Can't reach the server'",
+            lambda: screen_contains(SYNC_OFFLINE),
+            30,
         )
-        tap_candidate(SYNC[kind])
-    after = candidates_for(SYNC_CODE)
-    if after[0] != SYNC["model"]:
-        raise Fail(
-            f"picked {SYNC['rime']}, then {SYNC['model']}; then {SYNC_CODE} -> {after[:8]}"
+        screenshot("12-sync-offline")
+        if entry_line(server_snapshot(SYNC["device"])):
+            raise Fail(f"{SYNC_CODE}'s words reached the server in airplane mode")
+        return (
+            f"offline: picked Rime's {SYNC['rime']} for {SYNC_CODE}, then the model's {SYNC['model']}, first the "
+            f"next time; status Can't reach the server; not on the server"
         )
-    sync_by_hiding()
-    go(HOME["backup"])
-    wait_for(
-        "the status 'Can't reach the server'", lambda: screen_contains(SYNC_OFFLINE), 30
-    )
-    screenshot("12-sync-offline")
-    if entry_line(server_snapshot(SYNC["device"])):
-        raise Fail(f"{SYNC_CODE}'s words reached the server in airplane mode")
-    return (
-        f"offline: picked Rime's {SYNC['rime']} for {SYNC_CODE}, then the model's {SYNC['model']}, first the "
-        f"next time; status Can't reach the server; not on the server"
-    )
+    except Exception:
+        airplane(False)
+        raise
 
 
 def sync_online_uploads():
@@ -3329,6 +3341,7 @@ WORDS = "content://user_dictionary/words"
 # Made-up personal words (#14): the other device's, then the phone's own (reading, word for Japanese).
 OTHER_JA, OTHER_EN = ("ぷるもに", "プルモニ語"), "Plonkravit"
 OTHER_ZH = ("pumolici", "噗莫哩词")  # pinyin, word: 中文's My words (#272)
+OTHER_ZH_HANT = "噗莫哩詞"  # as 繁 on offers it (#36), which zh-hant-on in a run of some checks leaves on (#663)
 ZH_FILE = "zh_my_words.userdb.txt"
 PHONE_JA, PHONE_EN = ("ぴよぽん", "ピヨポン丸"), "Quindlewump"
 
@@ -3432,7 +3445,7 @@ def sync_personal_dictionaries():
     if (
         OTHER_JA[1] not in ja
         or (en is not None and OTHER_EN.lower() not in en)
-        or OTHER_ZH[1] not in zh_got
+        or not {OTHER_ZH[1], OTHER_ZH_HANT} & set(zh_got)
     ):
         raise Fail(detail)
     return detail
