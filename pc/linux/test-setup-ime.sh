@@ -1695,12 +1695,16 @@ def app(program):
     seen[ic] = {'commit': '', 'preedit': ''}
     def on(_c, _s, _p, _i, name, params):
         if name == 'CommitString': seen[ic]['commit'] += params.unpack()[0]
-        elif name == 'UpdateFormattedPreedit': seen[ic]['preedit'] = ''.join(s for s, _ in params.unpack()[0])
+        # in the app's text or the pinyin row (#464)
+        elif name in ('UpdateFormattedPreedit', 'UpdateClientSideUI'):
+            seen[ic]['preedit'] = ''.join(s for s, _ in params.unpack()[0])
     bus.signal_subscribe(None, IC, None, ic, None, 0, on)
     call(ic, IC, 'SetCapability', '(t)', 1 << 1 | 1 << 4 | 1 << 39)
     return ic
-def focus(ic):
-    call(ic, IC, 'FocusIn'); wait(lambda: False, 0.1)
+focused = [None]
+def focus(ic):  # as a window manager moves it: these contexts share no focus group, so the last one is let go
+    if focused[0]: call(focused[0], IC, 'FocusOut')
+    focused[0] = ic; call(ic, IC, 'FocusIn'); wait(lambda: False, 0.1)
 def key(ic, sym, code, state=0):  # pressed and let go: whether the press was taken
     taken = call(ic, IC, 'ProcessKeyEvent', '(uuubu)', sym, code, state, False, 0)[0]
     call(ic, IC, 'ProcessKeyEvent', '(uuubu)', sym, code, state, True, 0); wait(lambda: False, 0.05)

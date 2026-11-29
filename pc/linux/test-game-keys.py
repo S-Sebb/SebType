@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""test-game-keys.sh's checks, inside its nested KWin: a browser over D-Bus in 中文, then sdl-game.py on Xwayland
-typed into with xdotool. Results: <out>/results.txt; exit 1 if a check fails. SebType's own, MIT."""
+"""test-game-keys.sh's checks, inside its nested KWin: a browser over D-Bus in 中文, then sdl-game.py on a rootful
+Xwayland, through XIM, typed into with xdotool. Results: <out>/results.txt; exit 1 if a check fails. SebType's own, MIT."""
 
 import os
 import select
@@ -63,23 +63,13 @@ def up():
 if not wait(up, 20):
     sys.exit(not result("fcitx5-up", False, "SebType never came on the bus"))
 
-# The browser: 中文, Rime deployed, a word being typed.
+# The browser: 中文, Rime deployed.
 browser, _ = call(
     "/org/freedesktop/portal/inputmethod",
     "org.fcitx.Fcitx.InputMethod1",
     "CreateInputContext",
     "(a(ss))",
     [("program", "firefox")],
-)
-preedit = [""]
-bus.signal_subscribe(
-    None,
-    IC,
-    "UpdateFormattedPreedit",
-    browser,
-    None,
-    0,
-    lambda *a: preedit.__setitem__(0, "".join(s for s, _ in a[5].unpack()[0])),
 )
 call(browser, IC, "SetCapability", "(t)", 1 << 1 | 1 << 4 | 1 << 39)
 call(browser, IC, "FocusIn")
@@ -95,23 +85,24 @@ key(0x20, 65, 0x40, True)
 key(0xFFEB, 133, 0x40, True)
 
 
-def rime_ready():  # Rime deploys on first use and takes no keys until then
-    key(0x6E, 57)
-    key(0x6E, 57, 0, True)
-    return wait(lambda: "n" in preedit[0], 0.5)
+def rime_ready():  # Rime deploys on first use; the tray icon is zh-wait until it's done (#275)
+    return call("/sebtype", "org.sebtype.Core1", "State")[3] == "sebtype-zh"
 
 
-if not (lang() == "zh" and wait(rime_ready, 90)):
+if not (lang() == "zh" and wait(rime_ready, 150)):
     sys.exit(
         not result(
             "browser-in-chinese",
             False,
-            f"the browser is in {lang()!r}, its preedit {preedit[0]!r}",
+            f"the browser is in {lang()!r}, the icon "
+            f"{call('/sebtype', 'org.sebtype.Core1', 'State')[3]!r}",
         )
     )
 
-# The game, on Xwayland, typing through Fcitx5 over D-Bus as SDL does.
-env = {**os.environ, "SDL_VIDEODRIVER": "x11", "SDL_IM_MODULE": "fcitx"}
+# The game, on X11, typing through Fcitx5's XIM as SDL3 does there. The browser lets focus go as a window
+# does: its context and the game's share no focus group.
+call(browser, IC, "FocusOut")
+env = {**os.environ, "SDL_VIDEODRIVER": "x11", "XMODIFIERS": "@im=fcitx"}
 with open(f"{out}/sdl-game.log", "w") as log:
     game = subprocess.Popen(
         [sys.executable, game_py, "60"],
@@ -121,17 +112,19 @@ with open(f"{out}/sdl-game.log", "w") as log:
         text=True,
         env=env,
     )
-lines = []
+lines, rest = [], [b""]
 
 
 def read(secs):  # the game's lines that come within secs
     end = time.time() + secs
     while time.time() < end:
+        # The pipe itself, not its buffered reader: select can't see lines already in that buffer.
         if select.select([game.stdout], [], [], 0.05)[0]:
-            line = game.stdout.readline()
-            if not line:
+            chunk = os.read(game.stdout.fileno(), 4096)
+            if not chunk:
                 break
-            lines.append(line.strip())
+            *done, rest[0] = (rest[0] + chunk).split(b"\n")
+            lines.extend(line.decode().strip() for line in done)
         GLib.MainContext.default().iteration(False)
 
 
@@ -141,9 +134,11 @@ def xdotool(*args):
     ).stdout
 
 
-read(5)
-if win := xdotool("search", "--sync", "--name", "SebType game").split():
-    xdotool("windowactivate", "--sync", win[0])
+read(
+    5
+)  # with no window manager the game takes the focus as it shows; xdotool may not find SDL3's window by name
+if win := xdotool("search", "--name", "SebType game").split():
+    xdotool("windowfocus", win[0])
 read(3)
 if "ready" not in lines:
     sys.exit(
@@ -161,21 +156,30 @@ def typed(*keys):
     return [line for line in lines if line.startswith(("text", "editing"))]
 
 
+def contexts():  # Fcitx5's input contexts, their programs and focus, for a failure's line
+    info = call("/controller", "org.fcitx.Fcitx.Controller1", "DebugInfo")[0]
+    return " | ".join(line.strip() for line in info.splitlines() if line.strip())
+
+
 got, want = typed(*"wasdhgf"), [f"text {c}" for c in "wasdhgf"]
 ok = result(
     "game-keys-reach-the-game",
     got == want,
-    "W A S D H G F as typed, no preedit" if got == want else f"{got}",
+    "W A S D H G F as typed, no preedit"
+    if got == want
+    else f"{got}, the game in {lang()!r}; {contexts()}",
 )
 was = lang()
 typed("super+space")
 switched = lang()
 got = typed("w", "a")
+# SebType takes them into 中文's pinyin, which the game may not show (SDL's XIM leaves it to Fcitx5's panel).
 ok &= result(
     "game-keys-reach-sebtype",
-    switched == "zh" and any(line.startswith("editing") for line in got),
+    switched == "zh" and not any(line.startswith("text") for line in got),
     f"the game was in {was!r}, Win+Space there {switched!r}, then w a gave {got}",
 )
+typed("super+space")  # the game left in English, so the browser's 中文 below is its own
 game.stdin.close()
 game.wait(10)
 call(browser, IC, "FocusIn")

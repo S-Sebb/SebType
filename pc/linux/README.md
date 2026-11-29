@@ -292,7 +292,7 @@ Chinese data, the install and undo of that data over an account's own rime-ice, 
 icons, switches and picks in a private Fcitx5 with a stand-in for Plasma's tray, and each app's own language, a new one in English (`per-app-language`, #665)). The private Fcitx5s run SebType's input method, with its own librime, without installing it:
 Fcitx5 finds the add-on through `FCITX_ADDON_DIRS`. It doesn't touch the session. Check names as arguments run only those checks, after `fresh-apply` (`./test-setup-ime.sh page-size-kept`).
 
-`test-game-keys.sh` types into a game, an SDL2 window with text input on (`sdl-game.py`), on Xwayland in a nested KWin with a private Fcitx5, while a browser over D-Bus types 中文: the game gets W A S D H G F as typed, its own Win+Space turns 中文 on there, and the browser stays in 中文 (#665). Native Wayland games aren't covered: nothing there can type into the nested KWin's Wayland clients.
+`test-game-keys.sh` types into a game, an SDL2 window with text input on (`sdl-game.py`), on a rootful Xwayland in a nested KWin, typing through a private Fcitx5's XIM as SDL3 does on X11, while a browser over D-Bus types 中文: the game gets W A S D H G F as typed, its own Win+Space turns 中文 on there and SebType takes its keys, and the browser stays in 中文 (#665). The Xwayland is its own, with no window manager: SDL3 waits for its window to be mapped, which KWin's Xwayland never did in a kde-emu session. Native Wayland games aren't covered: nothing there can type into the nested KWin's Wayland clients.
 
 `test-removal.sh`, on yanglab16, removes SebType end to end in a kde-emu session of its own: an account with
 Fcitx5 groups of its own, this tree's RPM installed and set up, a group and an input method added, then
