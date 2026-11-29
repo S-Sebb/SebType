@@ -123,7 +123,7 @@ std::unique_ptr<Engine> makeEngine(Lang lang) {
     ChineseModelPaths paths{model, u8(exeDir() / L"data" / L"opencc"), std::thread::hardware_concurrency() >= 4 ? 2 : 1};
     paths.nextWords = false;  // the box shows only while typing, as with Rime alone
     paths.fieldText = false;  // the context is what was typed since the last key the app took itself
-    paths.hold = false;       // Space commits Rime's first until the model's list comes: the box shows Rime's (#627)
+    paths.pickWaits = true;   // Space commits from the list for what is typed, not the box's from before (#627)
     paths.readings = u8(knownFolder(FOLDERID_RoamingAppData) / L"Rime" / L"sebtype_readings.txt");  // setup unzips SebType's Chinese data there
     return withChineseModel(std::move(rime), paths, nullptr);
   }

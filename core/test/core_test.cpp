@@ -1577,7 +1577,8 @@ struct ChineseTest : testing::Test {
     }
     ChineseModelPaths paths{ZH_MODEL, ZH_OPENCC, 1, delay};
     paths.readings = readings;
-    paths.nextWords = paths.fieldText = paths.hold = !pc;
+    paths.nextWords = paths.fieldText = !pc;
+    paths.pickWaits = pc;
     zh = withChineseModel(std::move(r), paths, [this] {
       std::lock_guard g(mutex);
       readies++;
@@ -1830,26 +1831,30 @@ TEST_F(ChineseTest, ATapWhileTheListIsKeptPicksTheWordShown) {
   EXPECT_TRUE((zh->takeCommit() + zh->preedit().text()).starts_with(shown[i])) << shown[i];
 }
 
-// On the PCs, Space and the digits commit from the box shown while the model's list is pending (#627): Rime's
-// list for the letters typed, not one kept from the letters before, which showed 我爱你 and committed 握挨泥.
-TEST_F(ChineseTest, OnThePCsSpaceAndDigitsCommitTheListShownWhileTheModelsIsPending) {
-  start(50ms, {}, true);
-  for (const auto [sym, index] : {std::pair{uint32_t(' '), 0}, {uint32_t('2'), 1}}) {
+// On the PCs, Space, the digits and the keypad's commit from the model's list for the letters typed (#627): the
+// box keeps the list for woain until it comes (#450), once, and the key waits for it. Without the wait the
+// box showed 我爱你 and Space committed Rime's 握挨泥.
+TEST_F(ChineseTest, OnThePCsAKeyThatPicksWaitsForTheModelsList) {
+  const auto box = [&] {
+    std::vector<std::string> out;
+    for (const auto &c : zh->page().items) out.push_back(c.text);  // read as the PCs' hosts read it
+    return out;
+  };
+  for (const auto [sym, index] : {std::pair{uint32_t(' '), 0}, {uint32_t('2'), 1}, {0xffb2u, 1}}) {
+    start(50ms, {}, true);  // a Rime that learned nothing
+    typeAndWait("woaini");
+    const auto model = box();  // the model's list for woaini
+    ASSERT_GT(model.size(), 1u);
+    ASSERT_NE(model[index], rime->candidates(index + 1).at(index).text);  // Rime's would commit another
+    zh->clear();
     typeAndWait("woain");
-    zh->page();  // the box, with the model's list for woain
+    const auto before = box();  // with the model's list for woain
     type("i");
-    const auto shown = zh->page().items;  // read as the PCs' hosts read it
-    ASSERT_GT(shown.size(), size_t(index));
+    ASSERT_EQ(box(), before);  // kept until the model's for woaini, not Rime's in between
     zh->key({sym, 0, false});
-    EXPECT_TRUE((zh->takeCommit() + zh->preedit().text()).starts_with(shown[index].text)) << shown[index].text;
+    EXPECT_TRUE((zh->takeCommit() + zh->preedit().text()).starts_with(model[index])) << model[index];
     zh->clear();
   }
-  // Once the model's list shows, the keypad's 2 picks its second too, not Rime's.
-  typeAndWait("woaini");
-  const auto shown = zh->page().items;
-  ASSERT_GT(shown.size(), 1u);
-  zh->key({0xffb2, 0, false});
-  EXPECT_TRUE((zh->takeCommit() + zh->preedit().text()).starts_with(shown[1].text)) << shown[1].text;
 }
 
 // Typos that read as valid pinyin (#478). The model's list shows first, untouched; on the turn its second
