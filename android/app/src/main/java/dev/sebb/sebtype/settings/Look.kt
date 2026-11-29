@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.times
 import dev.sebb.sebtype.Picnic
 import dev.sebb.sebtype.PixelFrame
+import dev.sebb.sebtype.R
 import kotlin.math.roundToInt
 
 // The settings' look (#87, "C, pixel frames"), the keyboard's Picnic in light and dark mode alike (#111):
@@ -203,7 +204,7 @@ fun Screen(title: String?, onBack: (() -> Unit)?, content: @Composable () -> Uni
             if (onBack != null) {
                 Spacer(Modifier.width(4.dp))
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(android.R.string.cancel), tint = Ink)
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.sebtype_settings_navigate_up), tint = Ink)
                 }
                 Spacer(Modifier.width(6.dp))
             } else Spacer(Modifier.width(16.dp))

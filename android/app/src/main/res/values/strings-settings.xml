@@ -3,6 +3,8 @@
     <!-- Settings (#41): the five groups and their options. -->
     <!-- Under SebType on the settings home: its three languages, the same in every locale. -->
     <string name="sebtype_settings_subtitle" translatable="false">中文 · 日本語 · English</string>
+    <!-- TalkBack: every screen's back arrow, in Android's own words (#649) -->
+    <string name="sebtype_settings_navigate_up">Navigate up</string>
     <string name="sebtype_settings_languages">Languages</string>
     <string name="sebtype_settings_autocorrect_on">autocorrect on</string>
     <string name="sebtype_settings_autocorrect_off">autocorrect off</string>
