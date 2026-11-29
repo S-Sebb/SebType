@@ -1665,12 +1665,22 @@ Set-Content '$out\cred-delete.txt' "`$ok `$e"
     # A page size of the user's own (the Configurator's line) stays through the upgrade (#163), from where
     # setups before 0.3.0 wrote it and Ctrl+Shift+F, default.custom.yaml: both move to rime_ice.custom.yaml (#666).
     $schemaPatch = "$env:APPDATA\Rime\rime_ice.custom.yaml"
-    [IO.File]::WriteAllLines($schemaPatch, @(@(Get-Content $schemaPatch -Encoding utf8) -notmatch '^  (menu/page_size:|# SebType: Ctrl\+Shift\+F|key_binder/bindings/\+:$|  - \{ when: always, toggle: traditionalization)'))
+    # The person's own key bindings there too: SebType's go into their block, as YAML allows one.
+    $ownBinding = '    - { when: composing, accept: Control+j, send: Down }'
+    [IO.File]::WriteAllLines($schemaPatch, @(@(@(Get-Content $schemaPatch -Encoding utf8) -notmatch '^  (menu/page_size:|# SebType: Ctrl\+Shift\+F|key_binder/bindings/\+:$|  - \{ when: always, toggle: traditionalization)') + '  key_binder/bindings/+:' + $ownBinding))
     [IO.File]::WriteAllLines("$env:APPDATA\Rime\default.custom.yaml", @('patch:', '  menu/page_size: 8', '  # SebType: Ctrl+Shift+F switches 简/繁 (#36)',
         '  key_binder/bindings/+:', '    - { when: always, toggle: traditionalization, accept: Control+Shift+f }',
         '    - { when: always, toggle: traditionalization, accept: Control+Shift+F }'))
     Check 'round2-upgrade-drops-japanese' { Silent round2-upgrade @('/TASKS="en,zh"'); 'silent, English and 中文' }
     Check-Installed round2-upgraded en, zh "en-US[0409:00000409] zh-Hans-CN[$ZhTip]" 8
+    Check 'round2-own-bindings-kept' {
+      $patch = @(Get-Content $schemaPatch -Encoding utf8)
+      $at = @(0..($patch.Count - 1) | Where-Object { $patch[$_] -eq '  key_binder/bindings/+:' })
+      if ($at.Count -ne 1) { throw "$($at.Count) key_binder/bindings/+ entries in rime_ice.custom.yaml" }
+      $block = @($patch[($at[0] + 1)..($patch.Count - 1)] | ForEach-Object -Begin { $in = $true } { if ($_ -notmatch '^    ') { $in = $false }; if ($in) { $_ } })
+      if ($ownBinding -notin $block -or @($block -match 'toggle: traditionalization').Count -ne 2) { throw "the bindings block: $($block -join ' | ')" }
+      'the person''s Control+j and SebType''s Ctrl+Shift+F in one block'
+    }
     Check 'round2-japanese-words-deleted' { if (Test-Path $learned[1]) { throw "kept: $($learned[1])" }; 'Japanese left out: its learned words gone' }
     Check 'round2-uninstall' {
       Start-Process "$App\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$out\uninstall-round2.log`""
