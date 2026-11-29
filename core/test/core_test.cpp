@@ -193,8 +193,7 @@ TEST_F(CoreTest, EachAppKeepsItsLanguageAndANewOneStartsHome) {
   core.focusApp("browser");
   shiftTap();  // 日本語's English letters, left on in the browser
   EXPECT_TRUE(core.latin());
-  core.focusApp("game");
-  winSpace();
+  core.focusApp("chat");
   winSpace();
   EXPECT_EQ(core.language(), Lang::Japanese);
   EXPECT_FALSE(core.latin());  // the switch into it types the language (#489)
