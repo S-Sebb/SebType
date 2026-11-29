@@ -570,8 +570,11 @@ class Chinese final : public Engine {
       else if (!holding()) outcome = "skipped";
       else if (done_.wait_for(l, kHold, [&] { return !holding(); })) outcome = "waited";
       else {
+        // The model's lists take longer now than the last one that came: until one comes again, keys neither
+        // hold the list nor wait for it. On a slow phone typed on fast, every list after a quick one is dropped
+        // for the next key, and every Space waited in vain (#639).
         outcome = "late";
-        gaveUp_ = rev_;
+        jobTime_ = kHold + std::chrono::milliseconds(1);
       }
       TraceSection mark(outcome);
     }
@@ -579,7 +582,7 @@ class Chinese final : public Engine {
   }
   // Under mutex_: the list shown stays, as the model's for this revision is expected within kHold (#450).
   bool holding() const {
-    return resultRev_ != rev_ && askedRev_ == rev_ && model_ && jobTime_ <= kHold && gaveUp_ != rev_;
+    return resultRev_ != rev_ && askedRev_ == rev_ && model_ && jobTime_ <= kHold;
   }
 
   // Keys Rime takes as "commit the first candidate, then this": printable ASCII but letters, digits, the
@@ -997,7 +1000,6 @@ class Chinese final : public Engine {
   std::atomic<uint64_t> fixDue_{~uint64_t{0}};   // the revision whose corrections the worker asked for (#478)
   uint64_t fixDone_ = ~uint64_t{0};             // the revision whose corrections were weighed, or had none
   uint64_t askedRev_ = ~uint64_t{0};          // the last revision the model was asked a list for
-  uint64_t gaveUp_ = ~uint64_t{0};            // the revision a key waited for the model's list in vain
   std::chrono::steady_clock::duration jobTime_{};  // how long the last list that came took
   std::atomic<uint64_t> revNow_{0};
   std::atomic<uint64_t> working_{~uint64_t{0}};
