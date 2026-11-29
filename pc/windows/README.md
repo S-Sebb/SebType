@@ -146,7 +146,7 @@ tcs-run bash pc/windows/setup/test-tcsbackend.sh                 # this commit's
 tcs-run env ONLY=upgrade bash pc/windows/setup/test-tcsbackend.sh   # the update from the SebType before #190
 tcs-run env ONLY=forget bash pc/windows/setup/test-tcsbackend.sh    # forgetting learned words while the server runs (#375)
 tcs-run env ONLY=deploy-race bash pc/windows/setup/test-tcsbackend.sh  # two /deploy at once with no server (#641)
-tcs-run env ISSUE=<n> PERF_RUN=1 SETUP_RUN=<main's run> bash pc/windows/setup/test-tcsbackend.sh   # the performance run: SebType next to Microsoft's (#659)
+tcs-run env ISSUE=<n> PERF_RUN=1 SETUP_RUN=<main's run> bash pc/windows/setup/test-tcsbackend.sh   # the performance run: SebType next to Weixin IME and the Microsoft Japanese IME (#659, #674)
 ```
 
 The tests run from yanglab16: `tcs-run` runs them in the VPN's network namespace, with gamescope, FreeRDP and
@@ -185,20 +185,30 @@ needs a PC that can be restarted after.
 | `round1-uninstall-pages`, `-uninstall-deletes-learned-words`, `round1-everything-as-before` | The uninstaller's confirm, progress and done; the account's input methods, switch keys, per-window setting, hotkeys and folders as before; SebType gone |
 | `round2-*` | Silent: install with 中文 and 日本語 only (English after them), upgrade to English and 中文 (Japanese's words go) keeping a page size of 8 set before it, uninstall; as before |
 | `upgrade-*` (`ONLY=upgrade`) | The SebType before #190 (Weasel and Mozc, from main's last setup before it) with learned words, then this one over it: Weasel and Mozc gone with their registrations, the learned words kept; typing as in round 1; uninstall; as before |
-| `compare-*` (`PERF_RUN=1`, or `ONLY=compare`) | SebType next to its reference keyboard, below: no row worse than Microsoft's by more than the run-to-run noise; each run typed its word into 中文 or 日本語; 0 server restarts in the mixed typing |
+| `compare-*` (`PERF_RUN=1`, or `ONLY=compare`) | SebType next to its reference keyboard, below: no row worse than the reference's by more than the run-to-run noise; each run typed its word into 中文 or 日本語; 0 server restarts in the mixed typing |
 | `zh-*`, `ja-*`, `configurator-forgets-*` (`ONLY=forget`) | `setup/test-forget.ps1` as the test user: a picked 4th candidate of shishi and kisha is learned; the Configurator's Forget (`sebtype-configurator.exe --forget zh`, `ja`) while both engines are open, Mozc's history in memory only and its DLL's next read held 8 s as an antivirus scan holds it; the first candidate is the original one again at once and after the server restarts; so is きし's first prediction (Tab) and a digit's width Mozc learned; Forget zh answers while a sync's deploy waits for idle typing, and Forget ja is still going while Mozc's DLL is held (#375) |
 | `deploy-race` (`ONLY=deploy-race`) | With no server and Rime's prisms removed, `sebtype-server.exe /deploy` and a second one a second later, as Setup's own deploy and the setup wizard's Next: both exit 0, the second waiting for the first to let go of the server's mutex rather than failing with exit 3 (#641) |
 | `uninstall-open-*` (`ONLY=uninstall-open`) | The uninstaller with the Configurator open (started in SebType's folder, as Setup starts it) says SebType was removed, and leaves no folder and nothing running from it (#642) |
 | `update-*` (`ONLY=update`) | The "SebType update check" task after Setup (daily, as the test user); `setup/test-update.ps1` as the test user: `--check-updates` against a release served on TCSBackEnd finds it, shows one toast and not a second, and `sebtype-configurator:update` opens the Configurator with `--update`; after the uninstall the task and the link are gone (#422) |
 | `machine-as-before`, `admin-input-as-before`, `tcsbackend-as-found` | No SebType, Weasel or Mozc registration left; the Administrator's input methods and TCSBackEnd's users, sessions and game backend as found |
 
-### Performance: next to Microsoft Pinyin and the Microsoft Japanese IME (#659)
+### Performance: next to Weixin IME and the Microsoft Japanese IME (#659, #674)
 
 Windows has no speed or memory budget of its own: SebType ships when it's no worse than its reference
 keyboard on the same PC on every row, within run-to-run noise (Decisions #2, 2026-11-29). The reference
-is Microsoft Pinyin for 中文 and the Microsoft Japanese IME for 日本語, both built into Windows (Windows
-Server 2022 too). `PERF_RUN=1 pc/windows/setup/test-tcsbackend.sh` installs SebType silently for the
-test user and puts Microsoft's two next to SebType's in its language list. The same keys then go through
+is Weixin IME (微信输入法, Tencent's WeType) for 中文 (Decisions #2, 2026-11-29: not Microsoft Pinyin, which
+Windows may favour) and the Microsoft Japanese IME for 日本語, built into Windows (Windows Server 2022 too).
+`PERF_RUN=1 pc/windows/setup/test-tcsbackend.sh` installs SebType silently for the test user and puts the
+two references next to SebType's in its language list (Microsoft Pinyin too, which `COMPARE_IMES` can add
+as `mspinyin`).
+
+Weixin IME is installed on the test PC once, by hand, with its default settings: its full installer from
+Tencent's page (`https://z.weixin.qq.com/`, the Windows download, `WeTypeSetup_<version>_2.exe`), fetched
+with `curl.exe --limit-rate 35M`, its Authenticode signer checked to be Tencent Technology (Shenzhen),
+run with `/S`, then its text service registered for every user, which the silent install leaves undone:
+`regsvr32 /s "C:\Program Files\Tencent\WeType\<version>\wetype_tip_x64.dll"` and the same for
+`wetype_tip_x86.dll` with `%windir%\SysWOW64\regsvr32`. TCSBackEnd has 3.0.3.11 (2026-11-29). The test
+stops at its start when it isn't registered. The same keys then go through
 each one, real keys as above, into the test's TSF text field (`setup/TsfHost.cs`): 14 pinyin words (rime-ice's
 common ones, a sentence among them) and 7 romaji words, three passes per run. The timed words end with
 Escape (Japanese: Space converts first), so they teach nothing; each run then commits one word, as the
@@ -206,31 +216,31 @@ warm-up does, to check it typed in that input method, the same for all four.
 
 - **One untimed word of each first**, so each input method's own process is up and ready, as from a
   person's logon (SebType's server deploys Rime when it starts).
-- **Then `COMPARE_RUNS` runs (default 5) of each, interleaved** (SebType 中文, Microsoft Pinyin, SebType
+- **Then `COMPARE_RUNS` runs (default 5) of each, interleaved** (SebType 中文, Weixin IME, SebType
   日本語, Microsoft Japanese, then again), so what drifts on the machine falls on all of them alike. Each run
   is a fresh app process: its in-app memory is that input method's alone, and its first pass is cold there.
 - **Per key**: from the key entering the session (a low-level hook) to the input method's first change of
   the field's text, its composition. SebType's 中文 types its pinyin inline for this (`PinyinRow=0`, the
-  Configurator's "Pinyin above the candidates" off), as Microsoft Pinyin does: in the default pinyin row
+  Configurator's "Pinyin above the candidates" off), as Weixin IME does: in the default pinyin row
   its keys change no text, and inline does the window's work and the field's. The first key of each run is
   timed alone, with a second to answer. A key the field didn't change for before the next key came is
   no time but a **missed key**: its own row, the share of a run's keys, so a slow tail can't drop out
   of the percentiles unseen (Space's conversions alike).
 - **Memory** is private bytes: the app's growth from before the input method was switched on to after its
   typing, and the input method's own processes after typing (SebType's `sebtype-server`, which holds both
-  languages; Microsoft Pinyin's `ChsIME`; Microsoft's Japanese IME runs inside the app). The
+  languages; Weixin IME's `wetype_*`; Microsoft's Japanese IME runs inside the app). The
   both-languages row adds each round's own processes and both in-app parts.
 - **The noise rule** (`setup/compare-table.py`): each side's value is the median of its runs, and a row's
   noise is the larger of the two sides' spreads, slowest run minus fastest. SebType is **worse** when its
-  median is above Microsoft's by more than the noise, **better** when below by more, else **the same**. A
+  median is above the reference's by more than the noise, **better** when below by more, else **the same**. A
   worse row is a FAIL line; the table, with each side's median and range, goes to
   `~/scratch/SebType/<issue>/compare-windows-<time>.md`.
 - A row without 2 or more runs of each side with a value fails, as does one whose input method's own
-  process wasn't found (SebType's server, Microsoft Pinyin's ChsIME).
+  process wasn't found (SebType's server, Weixin IME's).
 - After the runs, 12 minutes of mixed SebType typing (`SOAK_MIN`) check for server restarts: 0 crashes stay
   absolute, so a restart fails.
 
-`COMPARE_IMES` (comma-separated: `sebtype-zh`, `mspinyin`, `sebtype-ja`, `msime`) narrows a run, for a
+`COMPARE_IMES` (comma-separated: `sebtype-zh`, `weixin`, `sebtype-ja`, `msime`, and `mspinyin`) narrows a run, for a
 look at one input method. A table needs all four. TCSBackEnd has 2 vCPU and 1.9 GB, so compare the columns,
 not the absolute numbers with another PC. The results of each release are in `docs/perf/`.
 

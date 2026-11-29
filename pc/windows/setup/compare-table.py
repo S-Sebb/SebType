@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""SebType next to Microsoft's input methods on Windows (#659): the side-by-side table of test.ps1's
+"""SebType next to its reference input methods on Windows (#659, #674: Weixin IME for 中文): the side-by-side table of test.ps1's
 -Only compare runs (compare-<ime>-r<n>.txt, key=value lines), and one PASS or FAIL line per row.
 
     compare-table.py <logs folder> <table.md>
 
 Every row is lower-is-better and is taken over the runs: each side's value is the median of its runs, and
 the row's noise is the larger of the two sides' run-to-run spreads (slowest run minus fastest). SebType is
-worse when its median is above Microsoft's by more than the noise, better when below by more, else the
+worse when its median is above the reference's by more than the noise, better when below by more, else the
 same (Decisions #2, 2026-11-29: SebType ships when no row is worse). Exit 0 when no row is worse.
 """
 
@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 PAIRS = {
-    "中文": ("sebtype-zh", "mspinyin", "Microsoft Pinyin"),
+    "中文": ("sebtype-zh", "weixin", "Weixin IME"),
     "日本語": ("sebtype-ja", "msime", "Microsoft Japanese IME"),
 }
 KEY_ROWS = [  # (row id, label, key in the run's file, unit)
@@ -137,12 +137,12 @@ def main(logs, table):
     # All three languages in use: both languages' in-app parts and the input methods' own processes, per round.
     # SebType's 中文 and 日本語 share one sebtype-server, measured after each round's 日本語 run.
     zh, ja, py, ms = (
-        runs(logs, i) for i in ("sebtype-zh", "sebtype-ja", "mspinyin", "msime")
+        runs(logs, i) for i in ("sebtype-zh", "sebtype-ja", "weixin", "msime")
     )
     kb = lambda r, k: int(r.get(k) or 0)
     total, own = ([], []), ([], [])
     for n in sorted(set(zh) & set(ja) & set(py) & set(ms)):
-        # A round counts only with SebType's server and Microsoft Pinyin's ChsIME found: none would read as 0 MB.
+        # A round counts only with SebType's server and Weixin IME's processes found: none would read as 0 MB.
         if all("in_app_private_kb" in r[n] for r in (zh, ja, py, ms)) and all(
             r[n].get("own_procs") for r in (zh, ja, py)
         ):
@@ -169,7 +169,7 @@ def main(logs, table):
     names = lambda rs: (
         ", ".join(sorted({r.get("own_procs") or "none" for r in rs.values()})) or "none"
     )
-    ref = f"Microsoft's ({names(py)}; {names(ms)})"
+    ref = f"the references' ({names(py)}; {names(ms)})"
     rows.append(
         (
             "own-process-memory",
@@ -195,7 +195,7 @@ def main(logs, table):
 
     worse = False
     lines = [
-        "| Row | SebType | Microsoft | Noise | SebType is |",
+        "| Row | SebType | Reference | Noise | SebType is |",
         "|---|---|---|---|---|",
     ]
     for rid, label, ours, theirs, unit, fmt, ref in rows:

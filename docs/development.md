@@ -274,7 +274,7 @@ Next to other IMEs, the same way (#54), with a 12-minute mixed-typing run (`SOAK
 - Two SebType APKs (e.g. the last release and a change): `android/perf/compare-apks.sh OLD_APK NEW_APK`, their
   `--compare-device` rows alternately on the emulator, `RUNS` times each (default 2).
 - Linux: `pc/linux/compare.sh` (SebType's input method next to Fedora's fcitx5-rime and fcitx5-mozc, each in a private Fcitx5).
-- Windows: `ONLY=compare pc/windows/setup/test-tcsbackend.sh` (Microsoft Pinyin and Japanese IME;
+- Windows: `ONLY=compare pc/windows/setup/test-tcsbackend.sh` (Weixin IME and Microsoft's Japanese IME;
   `COMPARE_IMES` narrows it).
 
 ### Android: `android/perf/perf.sh`
