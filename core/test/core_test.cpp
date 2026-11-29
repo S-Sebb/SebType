@@ -156,6 +156,58 @@ TEST_F(CoreTest, WinSpaceTogglesHomeAndLastOtherLanguage) {
   EXPECT_EQ(core.language(), Lang::Japanese);
 }
 
+// #665: a game focused while another app types 中文 gets English, and each app keeps its language.
+TEST_F(CoreTest, EachAppKeepsItsLanguageAndANewOneStartsHome) {
+  core.focusApp("browser");
+  winSpace();
+  EXPECT_EQ(core.language(), Lang::Chinese);
+  core.takeNotice(false);
+  type("ni");
+  core.focusApp("game");
+  EXPECT_EQ(core.language(), Lang::English);
+  EXPECT_EQ(core.takeNotice(false), "");  // focus switches with no popup
+  EXPECT_EQ(core.takeCommit(), "");  // the browser's typing isn't typed into the game
+  EXPECT_FALSE(engines[Lang::Chinese]->composing());
+  EXPECT_FALSE(press('w'));  // the game's keys reach it
+  winSpace();
+  EXPECT_EQ(core.language(), Lang::Chinese);  // a new app's other language is the one last used
+  core.selectLanguage(Lang::Japanese);
+  core.focusApp("browser");
+  EXPECT_EQ(core.language(), Lang::Chinese);
+  winSpace();
+  winSpace();
+  EXPECT_EQ(core.language(), Lang::Chinese);  // the browser's own other language
+  core.focusApp("game");
+  EXPECT_EQ(core.language(), Lang::Japanese);
+  core.focusApp("editor");
+  winSpace();
+  EXPECT_EQ(core.language(), Lang::Chinese);  // used last, in the browser
+  core.focusApp("notes");  // left before it used another language
+  core.focusApp("browser");
+  winSpace();
+  core.selectLanguage(Lang::Japanese);
+  core.focusApp("notes");
+  winSpace();
+  EXPECT_EQ(core.language(), Lang::Japanese);  // still the one last used, not the one when it was left
+
+  core.focusApp("browser");
+  shiftTap();  // 日本語's English letters, left on in the browser
+  EXPECT_TRUE(core.latin());
+  core.focusApp("chat");
+  winSpace();
+  EXPECT_EQ(core.language(), Lang::Japanese);
+  EXPECT_FALSE(core.latin());  // the switch into it types the language (#489)
+
+  core.setSettings(Settings::parse("[Languages]\nOrder=en,zh\n"));  // 日本語 off
+  core.focusApp("game");
+  EXPECT_EQ(core.language(), Lang::English);
+  winSpace();
+  EXPECT_EQ(core.language(), Lang::Chinese);
+  core.forgetApp("browser");
+  core.focusApp("browser");
+  EXPECT_EQ(core.language(), Lang::English);  // gone, so new again
+}
+
 // The keys that end the popup on Linux and Windows (#449): a typed key, not the switch's own keys or a modifier.
 TEST(TypesText, TypedKeysButNotModifiersShortcutsOrReleases) {
   EXPECT_TRUE(typesText({'a'}));

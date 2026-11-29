@@ -10,6 +10,8 @@
 # Microsoft's by more than the run-to-run noise. SOAK_MIN and COMPARE_IMES (comma-separated) narrow it.
 # ONLY=picnic runs only the Picnic candidate window's pictures (#162), with TCSBackEnd's own checks.
 # ONLY=alt-grave runs only 日本語's Alt+` and Shift tap sequence in Notepad, 20 times (#640).
+# ONLY=per-app runs only an input method per app window, a game's closed keyboard or disabled context getting
+# its keys as typed, and each window's own language (#665).
 # ONLY=quick-english runs only a switch into 中文 and 日本語 ending the Shift tap's English (#489).
 # ONLY=upgrade runs only the update from the SebType before #190 (Weasel and Mozc; its setup from the
 # newest successful "Windows setup" run on main without windows/build.ps1), typing and uninstall, with
@@ -165,7 +167,10 @@ if ($u = Get-LocalUser sebtype-test -ErrorAction SilentlyContinue) {
     Remove-LocalUser sebtype-test
 }
 if (-not (Test-Path $app)) { Remove-Item -Recurse -Force "$env:ProgramFiles\SebType" -ErrorAction SilentlyContinue }
-if (-not $kept) { Remove-Item -Recurse -Force C:\sebtype-setup-test -ErrorAction SilentlyContinue }
+# A process stopped above can hold a file in it for a moment yet (#665's run left the folder): tried again.
+if (-not $kept) {
+  foreach ($i in 1..10) { Remove-Item -Recurse -Force C:\sebtype-setup-test -ErrorAction SilentlyContinue; if (-not (Test-Path C:\sebtype-setup-test)) { break }; Start-Sleep 2 }
+}
 Remove-Item -Recurse -Force "$env:LOCALAPPDATA\SebType-setup-test" -ErrorAction SilentlyContinue
 if ((((Get-WinUserLanguageList) | ForEach-Object { "$($_.LanguageTag)=$($_.InputMethodTips -join ',')" }) -join '; ') -ne $adminLanguages) {
     $list = $null

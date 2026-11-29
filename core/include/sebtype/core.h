@@ -12,6 +12,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -39,6 +40,13 @@ class Core {
   void selectLanguage(Lang lang);
   // Win+Space: the home language ⇄ the last other one.
   void toggleLanguage();
+  // Each app keeps its own language (Linux, #665): focus moving to another app puts back the language it was
+  // left in, with no popup, and an app focused for the first time starts in the home language. Its Win+Space
+  // returns to the other language it last used, or, until it has used one, to the one last used in any app.
+  // What is being typed belongs to the app focus left: a change of language drops it. The phone never calls it.
+  void focusApp(const std::string &app);
+  // An app that is gone (Linux: an input context with no program name) is forgotten.
+  void forgetApp(const std::string &app);
   // Ends a language's Shift tap English (#489), so a switch into it types the language at once (あ/ア stays).
   // Every switch of the core does it for the language left; Windows also when it switches into SebType from
   // another keyboard, which the core never sees.
@@ -132,6 +140,7 @@ class Core {
   Engine *current() { return engine(lang_); }
   std::string icon(Lang lang, Engine *e);
   void switchTo(Lang lang);
+  bool isOther(Lang lang) const;  // on, and not the home language
 
   EngineFactory factory_;
   Settings settings_;
@@ -139,7 +148,15 @@ class Core {
   std::map<Lang, std::unique_ptr<Engine>> engines_;
   Lang lang_ = Lang::English;
   Lang ui_ = Lang::English;
-  Lang lastOther_ = Lang::English;
+  Lang lastOther_ = Lang::English;  // the focused app's
+  Lang recentOther_ = Lang::English;  // in any app: a new app's
+  bool ownOther_ = false;  // lastOther_ is the focused app's own choice, not recentOther_ lent to it
+  struct AppLanguages {
+    Lang lang;
+    std::optional<Lang> lastOther;  // until the app uses one, recentOther_
+  };
+  std::map<std::string, AppLanguages> apps_;  // the apps focus left
+  std::string app_;                           // the focused one
   bool capsLock_ = false;
   uint32_t shiftDown_ = 0;  // the Shift key pressed alone, until another key comes
   std::chrono::steady_clock::time_point shiftAt_;

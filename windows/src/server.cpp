@@ -1,7 +1,7 @@
 // SebType on Windows: the one server per user and session. It hosts the core (librime and Mozc in this
 // process; Mozc in sebtype-mozc.dll, loaded at the first 日本語 key) for the text service in every app, which
-// reach it over a named pipe: one process, so the learned words have one writer, and one language and state
-// for every window. MIT, SebType.
+// reach it over a named pipe: one process, so the learned words have one writer. Each app window has its own
+// language (#665), which its text service sends with each request. MIT, SebType.
 //
 //   sebtype-server.exe [/error:N]                 serves (started at logon, or by the text service, with the
 //                                                 error its call met, for server.log)
@@ -177,6 +177,15 @@ void reloadMozc() {
   if (Engine *mozc = core->running(Lang::Japanese)) mozc->reload();
 }
 
+// The language of the app that asks: Windows keeps one per app window (#665). What another app was typing in
+// another language isn't this one's to type in: it is dropped, not committed here.
+void follow(Lang lang) {
+  if (core->language() == lang) return;
+  core->clear();
+  core->selectLanguage(lang);
+  core->takeNotice(true);  // Windows shows its own switcher
+}
+
 Reply handle(const Request &q, HANDLE pipe) {
   const DWORD asked = GetTickCount();
   std::lock_guard<std::mutex> hold(lock);
@@ -202,10 +211,7 @@ Reply handle(const Request &q, HANDLE pipe) {
   std::string commit;
   switch (q.op) {
     case Op::Key:  // in the app's language: the apps share one core, and another app's focus may have moved it
-      if (core->language() != q.lang) {
-        core->selectLanguage(q.lang);
-        core->takeNotice(true);
-      }
+      follow(q.lang);
       followField(q.learning);
       if (!q.before.empty()) core->setContext(q.before);
       taken = core->key(q.key);
@@ -213,10 +219,10 @@ Reply handle(const Request &q, HANDLE pipe) {
     case Op::Select: core->select(q.index); break;
     case Op::Page: core->changePage(q.next); break;
     case Op::FocusOut: core->focusOut(); break;
-    case Op::FocusIn:  // each app may have its own language (Windows' per-app input setting)
+    case Op::FocusIn:
       followField(q.learning);
-      if (core->language() != q.lang) core->selectLanguage(q.lang);
-      core->takeNotice(true);  // Windows shows its own switcher
+      follow(q.lang);
+      core->takeNotice(true);
       break;
     case Op::Language:  // also from another keyboard, which the core never saw: the language starts fresh (#489)
       if (core->language() != q.lang) core->selectLanguage(q.lang);

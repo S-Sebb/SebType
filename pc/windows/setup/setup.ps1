@@ -428,8 +428,9 @@ if ('ja' -in $removed) {
 }
 
 if (-not $Undo) {
-  # Win+Space is the only language switch: no Alt+Shift / Ctrl+Shift switch keys (3 = none), and one
-  # language for every window, not one per window.
+  # Win+Space is the only language switch: no Alt+Shift / Ctrl+Shift switch keys (3 = none). Each app
+  # window keeps its own input method, and a new one starts with the first in the list, the home language
+  # (#665): a game started while another app types 中文 gets English keys.
   if ($ToggleNames | Where-Object { "$(Get-RegValue $ToggleKey $_)" -ne '3' }) {
     Write-Output 'user: Alt+Shift and Ctrl+Shift switch keys off'
     New-Item $ToggleKey -Force | Out-Null
@@ -437,7 +438,7 @@ if (-not $Undo) {
     Update-ToggleKeys
   }
   $bar = Get-WinLanguageBarOption
-  if ($bar.IsLegacySwitchingMode) { Set-WinLanguageBarOption -UseLegacySwitchMode:$false -UseLegacyLanguageBar:$bar.IsLegacyLanguageBar }
+  if (-not $bar.IsLegacySwitchingMode) { Set-WinLanguageBarOption -UseLegacySwitchMode:$true -UseLegacyLanguageBar:$bar.IsLegacyLanguageBar }
 
   # Learning off from before #374 hid what was learned (rime-ice's enable_user_dict, Mozc's NO_HISTORY): the
   # Configurator moves it to sebtype.conf, which keeps using it, before the engines next start.

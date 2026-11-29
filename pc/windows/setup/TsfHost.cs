@@ -127,7 +127,7 @@ namespace SebType {
 
   [ComImport, Guid("bb08f7a9-607a-4384-8623-056892b64371"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
   interface ITfCompartment {
-    void SetValue(uint clientId, ref object value);  // unused; keeps GetValue's vtable slot
+    void SetValue(uint clientId, ref object value);
     void GetValue(out object value);
   }
 
@@ -507,6 +507,18 @@ namespace SebType {
       object v; c.GetValue(out v); return v is int ? (int)v : 0;
     }
     public static int Mode() { return OnUi(ConversionMode); }
+    // What a game sets outside its text fields (#665): the thread's keyboard closed (KEYBOARD_OPENCLOSE 0, as
+    // ImmSetOpenStatus(FALSE) gives it), and the field's context disabled (KEYBOARD_DISABLED 1, Unreal's way).
+    static readonly Guid GUID_COMPARTMENT_KEYBOARD_OPENCLOSE = new Guid("58273aad-01bb-4164-95c6-755ba0b5162d");
+    static readonly Guid GUID_COMPARTMENT_KEYBOARD_DISABLED = new Guid("71a5b253-1951-466b-9fbc-9c8808fa84f2");
+    static void SetCompartment(object owner, Guid guid, int value) {
+      ITfCompartment c; ((ITfCompartmentMgr)owner).GetCompartment(ref guid, out c);
+      object v = value; c.SetValue(clientId, ref v);
+    }
+    public static bool KeyboardOpen { set { OnUi(() => { SetCompartment(threadMgr, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, value ? 1 : 0); return 0; }); } }
+    public static bool ContextDisabled {
+      set { OnUi(() => { SetCompartment(Marshal.GetObjectForIUnknown(context), GUID_COMPARTMENT_KEYBOARD_DISABLED, value ? 1 : 0); return 0; }); }
+    }
     // The key-down and text-change times since the last call, in ms on one clock: "keys|edits", comma-separated.
     public static string TakeTimes() {
       Func<List<long>, string> f = l => {
@@ -529,6 +541,7 @@ namespace SebType {
     static readonly List<string> pumped = new List<string>();
     public static string Pumped() { return OnUi(() => { var t = string.Join(" ", pumped); pumped.Clear(); return t; }); }
     static ITfThreadMgr threadMgr;
+    static uint clientId;
     static ITfDocumentMgr docMgr;
     static IntPtr context;
 
@@ -543,7 +556,7 @@ namespace SebType {
           // WS_OVERLAPPEDWINDOW | WS_VISIBLE: TSF passes keys on only while this thread has the keyboard focus
           store.Hwnd = CreateWindowExW(0, "STATIC", "SebType Mozc test", 0x10CF0000, 0, 0, 640, 200, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
           threadMgr = (ITfThreadMgr)Activator.CreateInstance(System.Type.GetTypeFromCLSID(CLSID_TF_ThreadMgr));
-          uint clientId, ec;
+          uint ec;
           threadMgr.Activate(out clientId);
           threadMgr.CreateDocumentMgr(out docMgr);
           docMgr.CreateContext(clientId, 0, store, out context, out ec);
