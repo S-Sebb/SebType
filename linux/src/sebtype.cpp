@@ -26,6 +26,10 @@
 #include <sstream>
 #include <thread>
 
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+
 #include "dbus_public.h"
 #include "tray.h"
 
@@ -122,6 +126,18 @@ fs::path picnicDir() {
 }
 fs::path picnicTheme() { return picnicDir() / "theme.conf"; }
 fs::path picnicBox() { return picnicDir() / "theme.box"; }
+
+// The Configurator writes Picnic's files under the same lock (linux.rs, set_candidates), so neither swaps a
+// theme.conf the other is writing (#628). Taken where the folder is: without it there is no Picnic to swap.
+struct PicnicLock {
+  int fd = ::open((picnicDir() / "theme.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+  PicnicLock() {
+    if (fd >= 0) ::flock(fd, LOCK_EX);
+  }
+  ~PicnicLock() {
+    if (fd >= 0) ::close(fd);
+  }
+};
 
 // Writes text to path whole: Fcitx5 never reads half of it.
 bool writeFile(const fs::path &path, const std::string &text) {
@@ -508,6 +524,7 @@ void SebTypeEngine::setPill(const std::string &icon) {
   pill_ = icon;
   auto *ui = instance_->addonManager().addon("classicui");
   std::error_code ec;
+  const PicnicLock lock;
   // theme.conf itself says whether it is the pill's, not this process: one the Configurator wrote during a
   // popup stays, its theme.box gone, and after a crash the next start finds the pill and the box (#628).
   const std::string current = readFile(picnicTheme());

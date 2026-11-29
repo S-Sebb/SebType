@@ -278,9 +278,14 @@ pub fn set_candidates(c: &Candidates) -> io::Result<bool> {
     let mut theme_changed = false;
     if c.picnic {
         fs::create_dir_all(theme_dir())?;
+        // SebType's input method swaps theme.conf for the switch popup's pill under the same lock
+        // (linux/src/sebtype.cpp, setPill), so neither writes over the other's (#628).
+        let lock = fs::File::create(theme_dir().join("theme.lock"))?;
+        lock.lock()?;
         for (name, text) in picnic_files(c.font_size) {
             theme_changed |= write_file(&theme_dir().join(name), &text)?;
         }
+        drop(lock);
         if current.0.as_deref() != Some(PICNIC) {
             // Remember the system look, for 系统样式 and for setup-ime.sh --undo-configurator.
             let (t, d) = (

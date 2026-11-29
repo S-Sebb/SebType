@@ -141,16 +141,21 @@ kwin_runs_fcitx() {
 }
 
 # on|off config: prints Fcitx5's config (one not there: empty) with sebtype out of [Behavior/DisabledAddons],
-# or last in it, which --undo-all and setup's step 6a write (#628).
+# or last in it, which --undo-all and setup's step 6a write (#628). Read as Fcitx5 reads it: CRLF, spaces round
+# names and keys, and quoted values. Fails for a config it can't read.
 sebtype_addon() {
   local s='[Behavior/DisabledAddons]'
   awk -v s="$s" -v off="$([[ $1 == off ]] && echo 1)" '
+    function trim(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); return x }
     function last() { if (off) print n + 0 "=sebtype"; off = 0; printf "%s", blanks; blanks = "" }
-    /^\[/ { if (sec == s) last(); sec = $0 }
+    { sub(/\r$/, "") }
+    /^[ \t]*\[/ { if (sec == s) last(); sec = trim($0) }
     sec == s && !NF { blanks = blanks "\n"; next }  # kept for the end of the section
-    sec == s && /^[0-9]+=/ { v = substr($0, index($0, "=") + 1); if (v != "sebtype") print blanks n++ "=" v; blanks = ""; next }
-    { print }
-    END { if (off && sec != s) print (NR ? "\n" : "") s; last() }' "$([[ -f $2 ]] && echo "$2" || echo /dev/null)"
+    sec == s && /^[ \t]*[0-9]+[ \t]*=/ {
+      v = trim(substr($0, index($0, "=") + 1)); u = v; if (u ~ /^".*"$/) u = substr(u, 2, length(u) - 2)
+      if (u != "sebtype") print blanks n++ "=" v; blanks = ""; next }
+    { print; last_line = $0 }
+    END { if (off && sec != s) print (last_line != "" ? "\n" : "") s; last() }' "$([[ -e $2 ]] && echo "$2" || echo /dev/null)"
 }
 
 # --undo-all (#582), before `dnf remove sebtype`: the undos below, then, with Fcitx5 stopped (it writes its
@@ -329,7 +334,7 @@ except BaseException:
 PY
   }
   put_back() {
-    local f b
+    local f b want
     undo_profile || return 1
     for f in "$config/fcitx5/config" "$config/fcitx5/conf/"{clipboard,unicode,quickphrase}.conf "$mozc/config1.db"; do
       b=$(oldest "${f##*/}")
@@ -339,9 +344,11 @@ PY
       cp -pT "$b" "$f" || return 1  # -T: a folder there fails, not a copy into it
     done
     f=$config/fcitx5/config
-    if [[ $(sebtype_addon off "$f") != "$(cat "$f" 2>/dev/null)" ]]; then
+    [[ -d $f ]] && return 1
+    want=$(sebtype_addon off "$f") || return 1
+    if [[ $want != "$(cat "$f" 2>/dev/null)" ]]; then
       echo "change: turn SebType's add-on off in $f, so Fcitx5 loads fcitx5-rime"
-      mkdir -p "${f%/*}" && sebtype_addon off "$f" > "$f.sebtype-tmp" && mv "$f.sebtype-tmp" "$f" || return 1
+      mkdir -p "${f%/*}" && printf '%s\n' "$want" > "$f.sebtype-tmp" && mv -T "$f.sebtype-tmp" "$f" || return 1
     fi
     f=$data/fcitx5/addon/notificationitem.conf
     if grep -qx 'Library=sebtype' "$f" 2>/dev/null; then echo "change: remove SebType's tray $f"; rm "$f" || return 1; fi
@@ -777,7 +784,7 @@ PY
 # 6a. SebType's add-on, which an --undo-all turned off in Fcitx5's config (#628), on again: Fcitx5 restarts to
 # load it (6b).
 addon_on=0
-src=$config/fcitx5/config want=$(sebtype_addon on "$config/fcitx5/config")
+src=$config/fcitx5/config; want=$(sebtype_addon on "$src")
 if [[ $want != "$(cat "$src" 2>/dev/null)" ]] && change "turn SebType's add-on on again in $src"; then
   printf '%s\n' "$want" > "$src"
   addon_on=1
