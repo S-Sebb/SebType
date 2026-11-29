@@ -386,9 +386,9 @@ first run's headline results were (run 2 latencies in brackets):
 | Check | r12 | Bar (vs r2 beam 2) |
 |---|---:|---:|
 | Slips top-1 / top-3 | 88.1 / 90.7 % | 85.0 / 89.2 % |
-| News abbreviations top-1 / top-3 | 57.5 / 68.2 % | 50.0 / 61.0 % |
-| Per-key p95 | 139.26 ms (137.10 ms) | 151.55 ms (147.55 ms) |
-| Next-word p95 | 19.60 ms (18.44 ms) | 23.24 ms (20.64 ms) |
+| News abbreviations top-1 / top-3 | 50.8 / 63.2 % | 45.5 / 58.0 % |
+| Per-key p95 | 132.22 ms (126.07 ms) | 138.80 ms (133.52 ms) |
+| Next-word p95 | 13.97 ms (14.32 ms) | 16.55 ms (16.84 ms) |
 
 All three reported rows ranked first, including bare `linyutou` and `linyutou` after 洗澡 (#612). 健个身
 ranked first for `jiangeshen` after 我再去 (#502), and 大指挥家 ranked second for `dazhihuijia` (#574).

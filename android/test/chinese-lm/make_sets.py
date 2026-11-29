@@ -4,7 +4,7 @@ the 200 newest published articles of Chinese Wikinews (news). The dev sets, for 
 the dev documents and the 400 Wikinews articles before those. Training sees none of them
 (tools/chinese-lm/corpus.py leaves them out; overlap.py checks).
 
-  make_sets.py SRC_DIR READINGS OUT_DIR [--dev]
+  make_sets.py SRC_DIR READINGS OUT_DIR [--dev] [--exclude-corpus CORPUS_DIR]
 
 SRC_DIR is a training run's data/src (tools/chinese-lm/fetch.sh), READINGS its data/readings.tsv
 (common.py readings). Each set is a TSV of `context<TAB>keys<TAB>target<TAB>note`: the field's text before the
@@ -26,6 +26,7 @@ Seed 259; the same sources give the same sets. The pinyin is read for the item's
 """
 
 import itertools
+import multiprocessing as mp
 import random
 import sys
 from pathlib import Path
@@ -149,10 +150,13 @@ def fuzzy(sy):
     return "".join(out), sum(x != y for x, y in zip(sy, out))
 
 
-def unique(items, n, key, partial=False):
-    """The first N items with distinct KEYs (with PARTIAL, as many as there are, up to N)."""
+def unique(items, n, key, partial=False, skip=()):
+    """The first N items with distinct KEYs (with PARTIAL, as many as there are, up to N), skipping any item
+    whose context + target is in SKIP."""
     seen, out = set(), []
     for it in items:
+        if skip and (it[0] + it[1]) in skip:
+            continue
         k = key(it)
         if k not in seen:
             seen.add(k)
@@ -164,18 +168,71 @@ def unique(items, n, key, partial=False):
     raise SystemExit(f"only {len(out)} items for a set of {n}")
 
 
+_SCAN_GRAMS = None
+
+
+def _scan_part(part):
+    path, start, end = part
+    hits = set()
+    with open(path, "rb") as f:
+        f.seek(start)
+        if start:
+            f.readline()
+        while f.tell() <= end:
+            line = f.readline()
+            if not line:
+                break
+            s = line.decode().rstrip("\n")
+            for n in range(6, 11):
+                for i in range(len(s) - n + 1):
+                    g = s[i : i + n]
+                    if g in _SCAN_GRAMS:
+                        hits |= _SCAN_GRAMS[g]
+    return hits
+
+
+def find_overlaps(corpus_dir, out_dir):
+    """Return the set of (ctx + target) strings in OUT_DIR's TSVs that share a 10-char substring (or whole
+    6-9 char string) with any training corpus file in CORPUS_DIR (same rule as overlap.py)."""
+    global _SCAN_GRAMS
+    texts = []
+    for f in sorted(out_dir.glob("*.tsv")):
+        if "wikinews-articles" in f.name:
+            continue
+        for line in f.read_text(encoding="utf-8").splitlines():
+            ctx, _, target = line.split("\t")[:3]
+            t = ctx + target
+            if len(t) >= 6:
+                texts.append(t)
+    grams = {}
+    for t in texts:
+        n = min(10, len(t))
+        for i in range(len(t) - n + 1):
+            grams.setdefault(t[i : i + n], set()).add(t)
+    _SCAN_GRAMS = grams
+    files = sorted(
+        f for f in Path(corpus_dir).glob("*.txt") if not f.name.endswith(".dev.txt")
+    )
+    size = 64 << 20
+    parts = [
+        (f, s, min(s + size, f.stat().st_size))
+        for f in files
+        for s in range(0, f.stat().st_size, size)
+    ]
+    hits = set()
+    with mp.Pool(16) as pool:
+        for h in pool.imap_unordered(_scan_part, parts):
+            hits |= h
+    return hits
+
+
 def write(path, rows):
     path.write_text("".join("\t".join(r) + "\n" for r in rows), encoding="utf-8")
 
 
-def main():
-    src, readings, out = sys.argv[1:4]
-    dev = "--dev" in sys.argv
-    common.use_readings(readings)
-    out = Path(out)
-    out.mkdir(parents=True, exist_ok=True)
+def build(pools, arts, out, dev, skip):
     rng = random.Random(2590 if dev else 259)
-    pools, arts = texts(src, dev)
+    typo_rng = random.Random(2591 if dev else 2592)
     prefix = "dev-" if dev else ""
     scale = 0.5 if dev else 1
     write(out / f"{prefix}wikinews-articles.tsv", [(str(i), t) for i, t in arts])
@@ -199,7 +256,7 @@ def main():
         else:
             clauses = clause_items(rng, pools[src], 2, 12)
             short_rev = [x for x in clauses[::-1] if len(x[1]) <= 8]
-        sent = unique(clauses, int(800 * scale), lambda x: x[1])
+        sent = unique(clauses, int(800 * scale), lambda x: x[1], skip=skip)
         sents[src] = sent
         # The note: the clause's words (jieba), for the word accuracy.
         write(
@@ -216,25 +273,30 @@ def main():
             ],
         )
         words = pooled(rng, pools[src], word_items)
-        abbr = unique(words, int(400 * scale), lambda x: x[1])
+        abbr = unique(words, int(400 * scale), lambda x: x[1], skip=skip)
         write(
             out / f"{prefix}abbr-{src}.tsv",
             [(c, common.abbreviated(sy), t, "") for c, t, sy in abbr],
         )
-        part = unique(words[len(words) // 2 :], int(400 * scale), lambda x: x[1])
+        part = unique(
+            words[len(words) // 2 :], int(400 * scale), lambda x: x[1], skip=skip
+        )
         write(
             out / f"{prefix}partial-{src}.tsv",
             [(c, common.partial(sy), t, "") for c, t, sy in part],
         )
         short = [x for x in clauses if len(x[1]) <= 8]
-        for c, t, sy in unique(short_rev, int(n_typo * scale), lambda x: x[1]):
-            keys, kind = with_typo(rng, sy)
+        for c, t, sy in unique(
+            short_rev, int(n_typo * scale), lambda x: x[1], skip=skip
+        ):
+            keys, kind = with_typo(typo_rng, sy)
             if keys != "".join(sy):
                 typos.append((c, keys, t, kind))
         nxt = unique(
             pooled(rng, pools[src], next_items, per_text),
             int(n_next * scale),
             lambda x: x,
+            skip=skip,
         )
         write(out / f"{prefix}next-{src}.tsv", [(c, "", w, "") for c, w in nxt])
         words_all += words
@@ -249,6 +311,7 @@ def main():
             spread(pooled(rng, pools[src], clause_items, 13, 25), 13, 25),
             int(200 * scale),
             lambda x: x[1],
+            skip=skip,
         )
         write(
             out / f"{prefix}long-{src}.tsv",
@@ -276,18 +339,46 @@ def main():
     chsh = [x for x in words_all if any(y[:2] in ("zh", "ch", "sh") for y in x[2])]
     rows = [
         (c, common.ue("".join(sy)), t, "ue")
-        for c, t, sy in unique(ue, n, lambda x: x[1], partial=True)
+        for c, t, sy in unique(ue, n, lambda x: x[1], partial=True, skip=skip)
     ]
     rows += [
         (c, common.abbreviated(sy, True), t, "zh/ch/sh abbreviated")
-        for c, t, sy in unique(chsh, n, lambda x: x[1], partial=True)
+        for c, t, sy in unique(chsh, n, lambda x: x[1], partial=True, skip=skip)
     ]
     fz = [(c, t, f) for c, t, sy in short_all if (f := common.fuzzy(rng, sy))]
     rows += [
         (c, "".join(f), t, "fuzzy")
-        for c, t, f in unique(fz, n, lambda x: x[1], partial=True)
+        for c, t, f in unique(fz, n, lambda x: x[1], partial=True, skip=skip)
     ]
     write(out / f"{prefix}variants.tsv", rows)
+
+
+def main():
+    src, readings, out = sys.argv[1:4]
+    rest = sys.argv[4:]
+    dev = "--dev" in rest
+    exclude = None
+    if "--exclude-corpus" in rest:
+        exclude = rest[rest.index("--exclude-corpus") + 1]
+    common.use_readings(readings)
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    pools, arts = texts(src, dev)
+    skip = set()
+    for round_no in range(1, 10):
+        build(pools, arts, out, dev, skip)
+        if not exclude:
+            break
+        hits = find_overlaps(exclude, out)
+        print(
+            f"exclude-corpus round {round_no}: {len(hits)} overlapping items",
+            flush=True,
+        )
+        if not hits:
+            break
+        skip |= hits
+    else:
+        raise SystemExit("exclude-corpus did not converge")
 
 
 if __name__ == "__main__":
