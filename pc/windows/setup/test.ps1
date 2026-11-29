@@ -68,6 +68,9 @@ nobody's own input settings change, then removes the user and its profile:
 -Only update: the daily update check (#422): a silent install, its task, test-update.ps1 (in the folder too) as
    the test user, not elevated, the update's admin side (the installed start-setup.ps1) refusing a changed
    setup and upgrading from its checked copy in Program Files, a silent uninstall and the task and copies gone.
+-Only uninstall-open: the uninstall with the Configurator open (#642): a silent install, the Configurator
+   started in its folder as Setup starts it, the uninstaller's Yes and its done message (73-642-uninstalled)
+   saying removed, then the folder gone, nothing running from it, and the account as before.
 -Only private: private fields and the Configurator's learning off (#270, #374): a silent install,
    test-private.ps1 (in the folder too) as the test user, not elevated, with -AnyDisplay, a silent uninstall.
 -Only deploy-race: two deploys with no server (#641), as Setup's own and the setup wizard's Next: a silent
@@ -1077,6 +1080,37 @@ namespace SebTypeSetupTest {
         if ($left) { throw "left: $($left -join ', ')" }
         'the task, the link and the copies gone'
       }
+      return
+    }
+    if ($Only -eq 'uninstall-open') {
+      # The uninstall with the Configurator open (#642): a silent install, then the uninstaller, in English
+      # (its buttons and the done message are read by their English text).
+      Check 'uninstall-open-install' { Silent uninstall-open-install @('/LANG=en'); 'silent, all languages, in English' }
+      Check 'uninstall-open-configurator' {
+        # In {app}, as Setup's [Run] starts it after the wizard.
+        Start-Process "$App\sebtype-configurator.exe" -WorkingDirectory $App
+        if (-not (Configurator-Process)) { throw 'the Configurator opened no window' }
+        'open, in its folder'
+      }
+      Check 'uninstall-open-uninstall' {
+        $log = "$out\uninstall-open.log"
+        Start-Process "$App\unins000.exe" "/LOG=`"$log`""
+        Click (Message) 'Yes'
+        $h = Message 600
+        $win::Shot($h, "$out\73-642-uninstalled.png")
+        Click $h 'OK'
+        if (-not (Wait-Until 120 { Uninstalled })) { throw 'the uninstaller did not finish' }
+        # The box's text, from the log: a box that draws its text itself has no window text to read.
+        $said = (Select-String -Path $log -Pattern 'was removed|could not be removed' | Select-Object -Last 1).Line
+        $left = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$App\*" } | ForEach-Object { "$($_.Name) $($_.ProcessId)" })
+        $problems = @(if ($said -notlike '*was removed*') { "the uninstaller says: $(if ($said) { $said } else { 'no done message in its log' })" }) +
+          @(if (Test-Path $App) { "$App is still there: $(@(Get-ChildItem -Recurse -Name $App) -join ', ')" }) +
+          @(if ($left) { "still running from it: $($left -join ', ')" })
+        if ($problems) { throw ($problems -join '; ') }
+        "says removed, $App gone, nothing running from it (73-642-uninstalled.png)"
+      }
+      Stop-Setup
+      Check-AsBefore uninstall-open
       return
     }
     if ($Only -in 'forget', 'learned', 'deploy-race') {

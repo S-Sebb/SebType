@@ -63,11 +63,12 @@ their learned words are in the same folders and stay. The candidate window start
 there; the Configurator sets it again.
 
 **Uninstall** removes the text service, SebType's folder and the Start menu entry, then puts the account back
-as it was before the first install. The first install saves, before the engines' installers run
-(`-User -Save`), to `%LOCALAPPDATA%\SebType\setup.json` and `backup\` the language list, the default input
-method, the switch keys, the per-window setting, the input hotkeys and text service settings, and copies
-of the Rime and Mozc folders if there were any. Uninstall
-restores those and deletes what SebType learned on this PC (Decisions #2): Setup's message says so.
+as it was before the first install. It stops what runs from the folder first, every user's: the servers
+(which save the learned words) and then the Configurator and its sync (#642). The first install saves,
+before the engines' installers run (`-User -Save`), to `%LOCALAPPDATA%\SebType\setup.json` and `backup\`
+the language list, the default input method, the switch keys, the per-window setting, the input hotkeys
+and text service settings, and copies of the Rime and Mozc folders if there were any. Uninstall restores
+those and deletes what SebType learned on this PC (Decisions #2): Setup's message says so.
 
 **Sync (#180)** is the Configurator's (Sync & backup, [sync-server/README.md](../../sync-server/README.md)).
 Setup packs Python's embeddable package into `{app}\python` for it, since Windows has no Python: the
@@ -178,6 +179,7 @@ needs a PC that can be restarted after.
 | `upgrade-*` (`ONLY=upgrade`) | The SebType before #190 (Weasel and Mozc, from main's last setup before it) with learned words, then this one over it: Weasel and Mozc gone with their registrations, the learned words kept; typing as in round 1; uninstall; as before |
 | `zh-*`, `ja-*`, `configurator-forgets-*` (`ONLY=forget`) | `setup/test-forget.ps1` as the test user: a picked 4th candidate of shishi and kisha is learned; the Configurator's Forget (`sebtype-configurator.exe --forget zh`, `ja`) while both engines are open, Mozc's history in memory only and its DLL's next read held 8 s as an antivirus scan holds it; the first candidate is the original one again at once and after the server restarts; so is きし's first prediction (Tab) and a digit's width Mozc learned; Forget zh answers while a sync's deploy waits for idle typing, and Forget ja is still going while Mozc's DLL is held (#375) |
 | `deploy-race` (`ONLY=deploy-race`) | With no server and Rime's prisms removed, `sebtype-server.exe /deploy` and a second one a second later, as Setup's own deploy and the setup wizard's Next: both exit 0, the second waiting for the first to let go of the server's mutex rather than failing with exit 3 (#641) |
+| `uninstall-open-*` (`ONLY=uninstall-open`) | The uninstaller with the Configurator open (started in SebType's folder, as Setup starts it) says SebType was removed, and leaves no folder and nothing running from it (#642) |
 | `update-*` (`ONLY=update`) | The "SebType update check" task after Setup (daily, as the test user); `setup/test-update.ps1` as the test user: `--check-updates` against a release served on TCSBackEnd finds it, shows one toast and not a second, and `sebtype-configurator:update` opens the Configurator with `--update`; after the uninstall the task and the link are gone (#422) |
 | `machine-as-before`, `admin-input-as-before`, `tcsbackend-as-found` | No SebType, Weasel or Mozc registration left; the Administrator's input methods and TCSBackEnd's users, sessions and game backend as found |
 

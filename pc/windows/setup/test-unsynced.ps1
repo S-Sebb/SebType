@@ -8,8 +8,9 @@ or no server at all ("offline"). One command, elevated, with Windows PowerShell 
     powershell -NoProfile -ExecutionPolicy Bypass -File test-unsynced.ps1
 
 Its folder holds this script, sebtype_sync.py (sync-server/), test-sync.py, python\ (Python's embeddable
-package, python.ps1), fix\ (setup.ps1 and sebtype-configurator.exe to check) and optionally main\ (the
-same from main: shows the words lost before the fix, as INFO). Results: one line per check in
+package, python.ps1), fix\ (setup.ps1 and sebtype-configurator.exe to check, with the sebtype-server.exe
+and rime.dll a sync runs, #384) and optionally main\ (the same from main: shows the words lost before the
+fix, as INFO). Results: one line per check in
 out\unsynced-results.txt, logs next to it; exit 0 only if all pass. The user and its tasks are removed at
 the end; Windows keeps its profile loaded until a restart, so a cleanup line names the profile to delete
 after one. Not on a PC someone can't restart (YukaROG).
@@ -68,7 +69,7 @@ function Result($name, $status, $why = '') {
 }
 # Preflight
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
-$missing = @("$python", "$root\sebtype_sync.py", "$root\test-sync.py", "$root\fix\setup.ps1", "$root\fix\sebtype-configurator.exe" | Where-Object { -not (Test-Path $_) })
+$missing = @("$python", "$root\sebtype_sync.py", "$root\test-sync.py", "$root\fix\setup.ps1", "$root\fix\sebtype-configurator.exe", "$root\fix\sebtype-server.exe", "$root\fix\rime.dll" | Where-Object { -not (Test-Path $_) })
 $why = if (-not $admin) { 'not elevated' } elseif ($missing) { "missing $($missing -join ', ')" }
   elseif (Get-ScheduledTask -TaskName 'SebType sync' -ErrorAction SilentlyContinue) { "this PC has a SebType sync task: SebType is installed" }
 if ($why) { Write-Host "preflight: $why"; exit 1 }

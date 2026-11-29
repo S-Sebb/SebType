@@ -595,12 +595,33 @@ begin
   end;
 end;
 
+// What else runs from {app}, for every user: the Configurator, its sync's Python, a scheduled --sync or
+// --check-updates. A running exe can't be deleted, and the Configurator works in {app} ([Run]), which keeps
+// the folder from going (#642). The uninstaller has no Restart Manager step to close them, so this stops
+// them; the servers stop first, with /quit, so that they save the learned words. Not the uninstaller's
+// unins000.exe.
+procedure StopApps;
+var
+  Code: Integer;
+  App: String;
+begin
+  App := ExpandConstant('{app}');
+  StringChangeEx(App, '''', '''''', True);  // in a PowerShell string: ' doubled
+  ExecAndLogOutput('powershell.exe', '-NoProfile -NonInteractive -Command "$app = ''' + App + '\'';' +
+    ' $p = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($app, ''OrdinalIgnoreCase'') -and $_.Name -notlike ''unins*'' });' +
+    ' foreach ($x in $p) { ''stopping '' + $x.Name + '' '' + $x.ProcessId; Stop-Process -Id $x.ProcessId -Force -ErrorAction SilentlyContinue };' +
+    ' foreach ($x in $p) { Wait-Process -Id $x.ProcessId -Timeout 10 -ErrorAction SilentlyContinue }"',
+    '', SW_HIDE, ewWaitUntilTerminated, Code, nil);
+end;
+
 // The uninstaller runs elevated as the person removing SebType, whose account it puts back. The servers
 // stop first: a running one writes its folder again, so the account is put back only once they are gone.
+// So does the Configurator: one left open would make the sync task again (#642).
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usPostUninstall then begin
     StopServers(False);
+    StopApps;
     DeleteFile(ExpandConstant('{app}\uninstalling'));
     MoveOut(ExpandConstant('{app}\x86'));
     MoveOut(ExpandConstant('{app}'));
@@ -615,6 +636,7 @@ begin
   // server and Mozc's were running when their files were deleted).
   SaveStringToFile(ExpandConstant('{app}\uninstalling'), '', False);
   StopServers(False);
+  StopApps;
   UninstallProgressForm.ProgressBar.Position := UninstallProgressForm.ProgressBar.Max div 3;
   Step('-Machine -Undo', '-Machine -Undo -Log "' + ExpandConstant('{app}\setup.log') + '"', ExpandConstant('{app}\setup.log'), False);
   UninstallProgressForm.ProgressBar.Position := UninstallProgressForm.ProgressBar.Max * 2 div 3;
