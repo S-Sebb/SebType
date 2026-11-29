@@ -166,6 +166,12 @@ for lang, d, name in (("en", en, "EN"), ("zh", zh, "中"), ("ja", ja, "日")):
         "frame that drew the last new list before the next key",
     )
     row(
+        f"{name} key → first candidates drawn, median / p95",
+        p(column(lang, "first_ms")),
+        lang,
+        "frame that drew the key's first new list: 中 redraws it when a pause brings a typo correction (#478)",
+    )
+    row(
         f"{name} key → keyboard idle, median / p95",
         p(column(lang, "settle_ms")),
         lang,

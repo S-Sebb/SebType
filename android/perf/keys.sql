@@ -4,6 +4,8 @@
 --   text_ms    until the test field's frame showing the changed text is presented (null: no change)
 --   cand_ms    until the frame that drew the candidate bar's last new list before the next tap is
 --              presented (its "SebType candidates" section; null: the key left the list as it was)
+--   first_ms   the same for the key's first new list: 中 redraws its list when typing pauses and a
+--              typo correction wins (kFixPause, #478), which cand_ms then counts (#624)
 --   settle_ms  until the keyboard's last frame before the next tap is presented (incl. the key
 --              preview's animation)
 --   space      what a space or Enter found (its "SebType space" section): the model's ranking "ready" or
@@ -68,6 +70,9 @@ select
   round(((select min(f.end_ts) from frames f where f.is_ime and f.end_ts >= (
       select max(cand.ts) from cand where cand.ts >= taps.ts and cand.ts < taps.next_ts))
     - taps.ts) / 1e6, 1) as cand_ms,
+  round(((select min(f.end_ts) from frames f where f.is_ime and f.end_ts >= (
+      select min(cand.ts) from cand where cand.ts >= taps.ts and cand.ts < taps.next_ts))
+    - taps.ts) / 1e6, 1) as first_ms,
   round(((select max(f.end_ts) from frames f where f.is_ime and f.ts >= taps.ts and f.ts < taps.next_ts)
     - taps.ts) / 1e6, 1) as settle_ms,
   (select sp.outcome from sections sp where sp.name = 'SebType space' and sp.ts >= taps.ts and sp.ts < taps.next_ts)

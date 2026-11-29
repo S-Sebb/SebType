@@ -387,14 +387,16 @@ phase_compare-setup() { # the test field and the keyboard to measure, its APK si
   echo "version=$(sh dumpsys package "$pkg" | sed -n 's/.*versionName=//p' | head -1)"
   local f size=0; for f in $(sh pm path "$pkg" | cut -d: -f2); do size=$(( size + $(sh stat -c %s "$f") )); done
   echo "apk_mb=$(( size / 1048576 ))"
-  # A stopped keyboard stops being the selected one (the emulator falls back to Gboard): select it again.
-  sh am force-stop "$pkg"; sleep 1
-  sh ime set "$ime_id" > /dev/null
+  # A keyboard stopped while selected stops being the selected one, on HyperOS seconds after it was selected
+  # again (#624): stop it while the other keyboard is selected.
+  restart_keyboard
+  [[ $(sh settings get secure default_input_method) == "$ime_id" ]] || { echo "$ime_id isn't selected after its restart" >&2; return 1; }
 }
 phase_idle() { # opened in a fresh process, settled
   open_field
   # A keyboard whose process was just stopped can come up without showing: a tap on the field shows it.
   sh input tap 540 400; sleep 5
+  [[ -n $(sh pidof "$pkg") ]] || { echo "$pkg isn't running: another keyboard is open" >&2; return 1; }
   geometry
   sleep "$settle"; echo "pss_idle_kb=$(pss_kb idle)"
 }
