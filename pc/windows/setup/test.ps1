@@ -521,38 +521,54 @@ if ($Typing) {
       function Committed($s) { Keys 'Control_L+a' BackSpace; TypeText $s; Keys Return; Start-Sleep 1; $tsf::EditText($h).Trim() }
       Check "japanese-$Typing" {
         To-Language '0411'
+        # Right after an install Mozc starts with 日本語's first key: until it is ready, keys reach Notepad (#275).
+        if ($Typing -eq 'alt-grave') { $null = Wait-Until 30 { (Committed 'a') -eq 'あ' } }
         $t = Committed 'nihongo '
         if ($t -ne '日本語') { throw "nihongo + Space + Enter gave '$t'" }
         $t
       }
       # Alt+` is あ ⇄ ア, and the Shift tap the only way to English letters, where Alt+` switches nothing (#117).
-      # Throws with what each step typed, and the modifiers and ` as the session got them (#640).
+      # The key path (FreeRDP on a busy PC, the tunnel over the VPN) can hold a tap's release back past the 500 ms
+      # limit, and Windows then gets Shift held, which rightly switches nothing (#222, #588; 951 ms in #640's runs):
+      # only then the tap goes again, up to 3 times. A tap Windows got as one must switch.
+      function Tapped($want) {
+        foreach ($try in 1..3) {
+          Keys Shift_L; $t = Committed 'a'
+          $held = $tsf::ShiftHeld()
+          if ($t -eq $want -or $held -le 500) { return $t }
+          $script:retaps += "$held ms"
+        }
+        $t
+      }
+      # Throws with what each step typed and the modifiers and ` as Windows got them (#640).
       function AltGrave {
-        $tsf::StartTiming(); $null = $tsf::RawKeys()
+        $tsf::StartTiming(); $null = $tsf::RawKeys(); $script:retaps = @()
         Keys 'Alt_L+grave'; $kata = Committed 'a'
         Keys 'Alt_L+grave'; $hira = Committed 'a'
-        Keys Shift_L; Keys 'Alt_L+grave'; $en = Committed 'a'
-        Keys Shift_L; $back = Committed 'a'
-        if ("$kata $hira $en $back" -ne 'ア あ a あ') {
-          throw "Alt+`` gave '$kata', again '$hira'; Shift tap and Alt+`` '$en', Shift tap '$back' (keys: $($tsf::RawKeys()))"
+        $en = Tapped 'a'; Keys 'Alt_L+grave'; $still = Committed 'a'
+        $back = Tapped 'あ'
+        if ("$kata $hira $en $still $back" -ne 'ア あ a a あ') {
+          throw "Alt+`` gave '$kata', again '$hira'; a Shift tap '$en', then Alt+`` '$still', a Shift tap '$back' (keys: $($tsf::RawKeys()))"
         }
+        "あ → ア → あ; in English Alt+`` stays English and a Shift tap is あ again$(if ($script:retaps) { " (tapped again: Windows got Shift held $($script:retaps -join ', '))" })"
       }
       if ($Typing -eq 'alt-grave') {
-        # -Only alt-grave (#640): the sequence $AltGraveRuns times, each from あ, for a fault that shows 1 time in 3.
+        # -Only alt-grave (#640): the sequence $AltGraveRuns times, each from あ, for a fault seen 1 time in 3.
         Check 'japanese-alt-grave-repeated' {
+          $retapped = 0
           $failed = @(foreach ($i in 1..$AltGraveRuns) {
-            try { AltGrave } catch {
+            try { if ((AltGrave) -match 'tapped again') { $retapped++ } } catch {
               "$i`: $($_.Exception.Message)"
               # Back to あ for the next run: a Shift tap from English, Alt+` from ア.
               $t = Committed 'a'; if ($t -eq 'a') { Keys Shift_L } elseif ($t -eq 'ア') { Keys 'Alt_L+grave' }
             }
           })
           if ($failed) { throw "$($failed.Count) of $AltGraveRuns failed: $($failed -join ' | ')" }
-          "${AltGraveRuns} of ${AltGraveRuns}: あ → ア → あ, English stays English with Alt+``, the Shift tap brings あ back"
+          "${AltGraveRuns} of ${AltGraveRuns} as AltGrave says$(if ($retapped) { "; $retapped needed a tap again, Windows having got Shift held" })"
         }
       }
       if ($Typing -eq 'all') {
-        Check 'japanese-alt-grave' { AltGrave; 'あ → ア → あ; in English Alt+` stays English' }
+        Check 'japanese-alt-grave' { AltGrave }
         # Ctrl+Backspace right after a commit (#376): undone where Notepad gives the text before the caret (記者
         # goes and converts again, Escape gives きしゃ, which Enter commits), else nothing; never typed twice.
         Check 'japanese-undo-commit-notepad' {
@@ -1149,7 +1165,7 @@ namespace SebTypeSetupTest {
     if ($Only -eq 'alt-grave') {
       # Only 日本語's Alt+` and Shift tap, repeated (#640): a silent install, the check, a silent uninstall.
       Check 'alt-grave-install' { Silent alt-grave-install @(); 'silent, all languages' }
-      Typing alt-grave (120 + 25 * $AltGraveRuns)
+      Typing alt-grave (120 + 40 * $AltGraveRuns)
       Silent-Uninstall alt-grave
       return
     }
