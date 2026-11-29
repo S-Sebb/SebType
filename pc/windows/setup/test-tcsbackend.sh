@@ -122,9 +122,21 @@ again timeout 30 ssh -o BatchMode=yes TCSBackEnd 'echo ok' >/dev/null 2>&1 || mi
 [ -n "$missing" ] && { echo "BLOCKED preflight: $missing"; exit 1; }
 
 tps() {  # Windows PowerShell 5.1 on TCSBackEnd, script on stdin; output as text (not CLIXML), UTF-8
-  local enc
-  enc=$( (echo '[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference="SilentlyContinue"'; cat) | iconv -t UTF-16LE | base64 -w0)
-  again timeout "${T:-120}" ssh TCSBackEnd "powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $enc" | grep -av '^#< CLIXML\|^<Objs' | tr -d '\r'
+  local script enc file
+  script=$(echo '[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference="SilentlyContinue"'; cat)
+  enc=$(printf '%s\n' "$script" | iconv -t UTF-16LE | base64 -w0)
+  local ps="powershell -NoProfile -NonInteractive -OutputFormat Text"
+  if [ "${#enc}" -le 8000 ]; then
+    again timeout "${T:-120}" ssh TCSBackEnd "$ps -EncodedCommand $enc" | grep -av '^#< CLIXML\|^<Objs' | tr -d '\r'
+    return
+  fi
+  # Over cmd.exe's 8191 characters the command never starts (命令行太长, #677): a file instead, UTF-16 with its
+  # BOM as PowerShell 5.1 reads it, which deletes itself first (PowerShell has read it by then).
+  file=sebtype-tps-$$-$RANDOM.ps1
+  { printf '\xff\xfe'; printf 'Remove-Item -LiteralPath $PSCommandPath\n%s\n' "$script" | iconv -t UTF-16LE; } > "$out/$file"
+  again scp -q "$out/$file" "TCSBackEnd:C:/Windows/Temp/$file" >/dev/null || { rm -f "$out/$file"; return 1; }
+  rm -f "$out/$file"
+  again timeout "${T:-120}" ssh TCSBackEnd "$ps -ExecutionPolicy Bypass -File C:\\Windows\\Temp\\$file" | grep -av '^#< CLIXML\|^<Objs' | tr -d '\r'
 }
 state() {
   tps <<'EOF'
