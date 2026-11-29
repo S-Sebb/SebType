@@ -103,6 +103,7 @@ std::unique_ptr<Engine> SebTypeEngine::makeEngine(Lang lang) {
     ChineseModelPaths paths{model, (rimeUser / "opencc").string(), std::thread::hardware_concurrency() >= 4 ? 2 : 1};
     paths.nextWords = false;  // the box shows only while typing, as with Rime alone
     paths.fieldText = false;  // the context is what was typed since the last key the app took itself
+    paths.hold = false;       // Space commits Rime's first until the model's list comes: the box shows Rime's (#627)
     paths.readings = (rimeUser / "sebtype_readings.txt").string();  // from SebType's Chinese data, as OpenCC's
     // The model's list arrives on its worker: drawn from Fcitx5's loop, in the box as it is (#495).
     return withChineseModel(std::move(rime), paths, [this] {

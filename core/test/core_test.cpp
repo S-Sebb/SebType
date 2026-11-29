@@ -1468,6 +1468,7 @@ struct FakeRime : Engine {
     if (k.sym >= 'a' && k.sym <= 'z') return in += char(k.sym), true;
     if (k.sym == 0xff08 && !in.empty()) return in.pop_back(), true;
     if (k.sym == ' ' && composing()) return selectAt(0), true;
+    if (k.sym >= '1' && k.sym < uint32_t('1' + pageSize()) && composing()) return selectAt(int(k.sym - '1')), true;
     if (k.sym == ',' && composing()) selectAt(0);
     if (k.sym == ',') return commit += "，", true;
     return false;
@@ -1576,7 +1577,7 @@ struct ChineseTest : testing::Test {
     }
     ChineseModelPaths paths{ZH_MODEL, ZH_OPENCC, 1, delay};
     paths.readings = readings;
-    paths.nextWords = paths.fieldText = !pc;
+    paths.nextWords = paths.fieldText = paths.hold = !pc;
     zh = withChineseModel(std::move(r), paths, [this] {
       std::lock_guard g(mutex);
       readies++;
@@ -1829,6 +1830,22 @@ TEST_F(ChineseTest, ATapWhileTheListIsKeptPicksTheWordShown) {
   EXPECT_TRUE((zh->takeCommit() + zh->preedit().text()).starts_with(shown[i])) << shown[i];
 }
 
+// On the PCs, Space and the digits commit from the box shown while the model's list is pending (#627): Rime's
+// list for the letters typed, not one kept from the letters before, which showed 我爱你 and committed 握挨泥.
+TEST_F(ChineseTest, OnThePCsSpaceAndDigitsCommitTheListShownWhileTheModelsIsPending) {
+  start(50ms, {}, true);
+  for (const auto [sym, index] : {std::pair{uint32_t(' '), 0}, {uint32_t('2'), 1}}) {
+    typeAndWait("woain");
+    list();  // the box, with the model's list for woain
+    type("i");
+    const auto shown = list();
+    ASSERT_GT(shown.size(), size_t(index));
+    zh->key({sym, 0, false});
+    EXPECT_TRUE((zh->takeCommit() + zh->preedit().text()).starts_with(shown[index])) << shown[index];
+    zh->clear();
+  }
+}
+
 // Typos that read as valid pinyin (#478). The model's list shows first, untouched; on the turn its second
 // READY asks for, Rime's corrections are looked up, and once the model has weighed them the list changes
 // again if the correction moves. yu for yue: the model reads 越来越小 itself. xing for xiang: the model misses 想方设法
@@ -2033,6 +2050,10 @@ TEST_F(ChineseTest, OnThePCsAKeyTheAppTakesEndsTheContext) {
   ASSERT_EQ(list().at(0), "国");
   for (int i = 0; i < 3; i++) zh->key({0xff08, 0, false});
   ASSERT_FALSE(zh->composing());
+  zh->key({0xfe03, 0, false});  // AltGr, as Shift, keeps it (#627)
+  typeAndWait("guo");
+  ASSERT_EQ(list().at(0), "国");
+  for (int i = 0; i < 3; i++) zh->key({0xff08, 0, false});
   zh->key({0xff08, 0, false});  // the app's: it deletes 和, and with it what came before is unknown
   typeAndWait("guo");
   EXPECT_EQ(list().at(0), "过");

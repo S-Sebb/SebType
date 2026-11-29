@@ -4,7 +4,8 @@
 // Threads: keys go to Rime on the caller's thread (the phone's engine thread). The model loads on a worker
 // thread when the engine starts, and after each change reranks Rime's first candidates, adds its own and,
 // with nothing typed, predicts the next words there, as English's model does. Until its list comes, the
-// list shown stays, so a key changes it once (#450); Rime's shows at once while the model takes longer.
+// phone's list shown stays, so a key changes it once (#450); Rime's shows at once while the model takes longer,
+// and always on the PCs, where Space and the digits are Rime's until the model's list shows (#627).
 // The worker announces its list through READY; the frontend reads it with candidates(). Each list carries the
 // revision it was asked for, which every change (a key, a pick, the field's text, the settings) moves on,
 // so a list that comes late never shows.
@@ -370,7 +371,7 @@ class Chinese final : public Engine {
       if (commitsFirst(k.sym)) pick(highlight_);
     }
     const bool composing = rime_->composing(), taken = rime_->key(k);
-    if (!k.release && !taken && !composing && !paths_.fieldText && (k.sym < 0xffe1 || k.sym > 0xffee)) {
+    if (!k.release && !taken && !composing && !paths_.fieldText && !isModifier(k.sym)) {
       if (k.sym >= 0x20 && k.sym < 0x7f && !(k.mods & (mod::Ctrl | mod::Alt | mod::Super))) remember(std::string(1, char(k.sym)));
       else context_.clear();
     }
@@ -550,8 +551,8 @@ class Chinese final : public Engine {
       shownResult_ = results_;
       if (resultRev_ == rev_) model = result_;
       // Until the model's list comes the one shown stays, while it is expected within kHold: a key changes the
-      // list once, not to Rime's and then to the model's (#450).
-      else if (askedRev_ == rev_ && model_ && jobTime_ <= kHold) return;
+      // list once, not to Rime's and then to the model's (#450). Not on the PCs (#627).
+      else if (paths_.hold && askedRev_ == rev_ && model_ && jobTime_ <= kHold) return;
     }
     // Two of Rime's pages (10): about what the phone's bar and its expanded view's first row show, so the
     // common characters of what was typed come first (淡 is Rime's 6th for dan).

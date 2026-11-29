@@ -83,6 +83,10 @@ struct ChineseModelPaths {
   // this engine committed and the characters it let through, and any other key it lets through with nothing
   // composing (Backspace, an arrow, Ctrl+A) or a focus change ends it, as the app's text is no longer known.
   bool fieldText = true;
+  // The phone's strip keeps the list shown after a change until the model's comes, so a key changes it once
+  // (#450). The PCs' box shows Rime's list at once: Space and the digits are Rime's until the model's comes,
+  // and must pick from the list shown (#627).
+  bool hold = true;
 };
 // READY runs on the worker when the model's list for what is typed (or the next words) has come: the
 // frontend posts it to its own thread and reads candidates() there, as for English.
