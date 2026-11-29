@@ -300,6 +300,104 @@ that stops earlier, or a smaller or more quantized model, and both change the re
    40.2 % with the model's own. A few measures fell by up to 1 point: abbreviations in chat re-ranked
    (31.2 → 30.2 %), typos with a neighbouring key (64.6 → 63.7 %).
 
+## The retrain without LCCC (#557, 2026-11-26)
+
+LCCC, the shipped model r2's chat source, is research-only by its authors' terms, so #557 retrained without it
+on the sources in `tools/chinese-lm/SOURCES.md`. The bar (`score.py --bar`): each set's first and top 3 at most
+2 points below the default branch's model, run beside it with the same code, and the per-key and next-word p95
+at most 1.25 times its own. The dev sets chose every change; the test sets were run only on candidates.
+
+| Round | Change | Dev slips first | What it found |
+|---|---|---|---|
+| r3 | the new chat sources, uncapped passes | 70.8 (r2 79.8) | the meetings read 47 times, Tatoeba 37: their dev loss rose from step 1500 (3.8 → 7.1 nats per character for the meetings), and the news and slips sets fell with it |
+| r4 | at most 1.5 passes per pack over a chat source, each line's first clause typed alone too | 75.6 | dev loss falls to the end (2.71); every test row passes but the slips (78.2 / 81.9 against 85.0 / 89.2) |
+| r5 | every chat clause typed alone, twice | 75.6 | no gain: the clauses typed alone weren't what was missing |
+| r6a | half the loader-shaped examples in an empty field (`EMPTY`) | 78.0 | the slips are typed in an empty field, and without LCCC only the chat clauses, 5 % of the text, ever came so |
+| r6 (r6b) | and up to 4 passes over a chat source | 81.0 | no source's dev loss rises (meetings 3.79, r2 4.40) |
+| r7a | up to 8 passes | 80.4 | no further gain; partial-news first 2.5 below r2 |
+| r7b | half the empty-field examples with a typo | 78.6 | worse |
+| r8 | r6's mix on 8B tokens (6 packs) instead of 4B | 79.8 | news up (abbr-news 47.0 → 53.5, long-news 33 → 40); slips as r6 |
+| r9 | r8 with Chinese Wiktionary's headwords and examples (0.9M characters, its 4 passes under 1 %) | 81.0 | mean first 60.7 against r8's 62.8, news 3–5 lower, 大指挥家 off the first page; it has 莫名其妙 3 times, 淋浴头 never |
+
+The next-word latency that seemed to rise was the machine's load: the same r2 measured 13.2 and 16.9 ms p95
+in two runs, r3 20.4 and then 14.3. So the bar now measures the reference beside the candidate.
+
+**#574 (dazhihuijia → 大指挥家) and the beam.** r6 scores 大指挥家 above 大致回家 for `dazhihuijia`, but the beam
+of 2 drops it after two syllables, its 大指 behind 大致 and 大智. A beam of 3 puts it on the first page (third),
+scores no dev set more than a point lower and raised long-typo-news by 3, at about 14 % more time per key (dev:
+p95 103 → 117 ms; on the test sets 117.8 ms beside the reference's 114.9 with the same beam). 40 other prefix +
+3-syllable words, built for this check, rank as with r2: 38 first.
+
+**r6 and r8 on the test sets, beside r2** (beam 3 for all; both passed every dev row):
+
+| Set | r6 first / top 3 | r8 first / top 3 | r2 first / top 3 |
+|---|---|---|---|
+| sent-chat | 82.0 / 92.1 | 82.6 / 92.2 | 74.2 / 82.3 |
+| sent-news | 81.2 / 89.6 | 81.1 / 89.8 | 79.0 / 86.8 |
+| abbr-news | **47.5** / 62.8 | 48.5 / **60.5** | 50.5 / 63.5 |
+| slips | **80.8 / 85.0** | **83.4 / 87.0** | 87.6 / 91.2 |
+| typo | 79.7 / 85.1 | 80.1 / 85.1 | 67.6 / 75.0 |
+| next-chat, next-news top 3 | 35.9, 26.2 | 35.6, 26.2 | 25.7, 26.8 |
+
+Every other row passes, latency included. The slips they miss are idioms and 一X就Y phrases typed with a slip
+(莫名其妙, 无可奈何, 心不在焉, 一看就懂, 一学就会), which neither the beam nor Rime's correction offers: the dev
+slips, other everyday phrases, have fewer idioms. Wikipedia, 94 % of the text, has few of them, and the chat
+sources are too small to read more often (r7a).
+
+**The owner's reported clauses** (`reported.tsv`, in sent-chat; the bar wants each first, #612): `chidesha` →
+吃的啥 is first on r2, r6 and r8. `linyutou` → 淋浴头 after 洗澡 is first on r6 and r8 (third on r2). Typed alone,
+r8 put 林宇滔 first, a Macau legislator Wikipedia names 88 times (淋浴头: 5): the model's own beam guess, read as
+2 edits from the letters (tao with its a left out and a u added), whose plain-text log probability (−14.4,
+against −23.2) carried it past Rime's first. Neither edit is a slip: u is two keys from o, and the typos the
+model learns (common.py's, #46's phone data) are neighbouring keys or a key doubled. So `Readings::edits` now
+counts a letter typed for another, or in excess, as 1 only on a neighbouring key and else 2, and 林宇滔 is 3
+edits away and dropped. On the dev sets no set lost a first or a top 3 (variants +1.7, the fuzzy and long chat
+sets +1), and on the test sets every reported row passes. r9 (Wiktionary) put 淋浴头 first too, before this
+fix, but by its other scores, not by knowing the word.
+
+**r8 with that fix on the test sets** (both runs equal): every row passes, latency included (key p95 124.3 ms
+beside the reference's 125.8), but three:
+
+| Row | r8 | bar |
+|---|---|---|
+| slips first | 83.4 | 85.6 |
+| slips top 3 | 87.0 | 89.2 |
+| abbr-news top 3 | 60.5 | 61.5 |
+
+A later correction (Rime's offered when the model trails it by up to 1 or 1.5 rather than 0.5) gains no dev
+slips. One core test still fails with r8 (`RimesSplitWordOutranksTheModelsMisreading`, #502): it scores
+Rime's 健个身 after 我再去 at −10.4 for `jiangeshen` (r2: −4.5), below its own 见个生 and 讲个声.
+
+### r12 release (2026-11-28)
+
+r10 added four Wikimedia corpora. r11 added synthetic colloquial Chinese with Qwen2.5-7B-Instruct
+(Apache-2.0) and THUOCL idiom seeds (MIT). r12 used a 64 % sample of the validated idiom, 一…就…, 越…越…
+and split-verb categories from r11, dropping generic chat. The sampled text made up 1.0 % of the training
+characters across the six packs. Training used an 8B-token budget and no LCCC. The full corpus overlap
+check found zero matches across 10,649 held-out items. Wikimedia and synthetic source credits are in
+`tools/chinese-lm/SOURCES.md` and `NOTICE`.
+
+The final checkpoint won selection across 11 checkpoints with 62.75 % mean typed dev top-1. Export parity
+passed with 0.115 nats median difference and agreement on 199 of 200 first choices. Both full harness runs
+passed reproducibility and all 37 bar rows against r2 (at r2's shipped beam of 2). The committed test sets
+were filtered against `run12`'s corpus (`make_sets.py --exclude-corpus`), with `overlap.py` confirming 0
+overlapping corpus lines and 0 of 10,579 items. The chat sets are held-out documents of r12's own sources,
+which r2 never saw, so the chat gains partly reflect that. The first run's headline results were (run 2
+latencies in brackets):
+
+| Check | r12 | Bar (vs r2 beam 2) |
+|---|---:|---:|
+| Slips top-1 / top-3 | 88.1 / 90.7 % | 85.0 / 89.2 % |
+| News abbreviations top-1 / top-3 | 50.8 / 63.2 % | 45.5 / 58.0 % |
+| Per-key p95 | 132.22 ms (126.07 ms) | 138.80 ms (133.52 ms) |
+| Next-word p95 | 13.97 ms (14.32 ms) | 16.55 ms (16.84 ms) |
+
+All three reported rows ranked first, including bare `linyutou` and `linyutou` after 洗澡 (#612). 健个身
+ranked first for `jiangeshen` after 我再去 (#502), and 大指挥家 ranked second for `dazhihuijia` (#574).
+The owner approved r12 for 0.3.0 with a known miss in real Rime (#620): `wozaisengzen` ranks 我在等着呢
+first and leaves 我在深圳 outside the first ten (r2 ranked 我在深圳 first on the same input), while
+`zesinisengri` ranks 这是你生日 first in real Rime. Both are tracked as non-bar rows in `reported.tsv`.
+
 ## Recommendation
 
 **Go on with the model, with its own candidates.** The gain is too big to leave: typos fixed 4 times as
@@ -341,7 +439,7 @@ plugin or a Rime filter or translator in C++:
    - the user's typo mix measured on the PCs' keyboard (this one is the phone's);
    - a larger model, only if the faster search leaves room for it.
 
-**Licence.** The model file isn't committed and doesn't ship. If it ever does, it follows Decisions 6's reasoning
-for the English model: CC BY-SA 4.0, because part of its text (Wikipedia) is share-alike, and NOTICE credits
-every source in `tools/chinese-lm/SOURCES.md`. The harness and training scripts are MIT. The best checkpoint and
-GGUF (`r1`) stay in yanglab16's `~/scratch/SebType/259/`.
+**Licence.** The shipped model follows Decisions 6's reasoning for the English model. It uses CC BY-SA 4.0
+because part of its training text is share-alike. NOTICE credits the sources in `tools/chinese-lm/SOURCES.md`.
+The harness and training scripts are MIT. The original r1 checkpoint and GGUF stay in yanglab16's
+`~/scratch/SebType/259/`.
