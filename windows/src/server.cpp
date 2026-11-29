@@ -417,7 +417,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // second engine from starting meanwhile; an app's next key starts the server after.
     HANDLE single = CreateMutexW(nullptr, TRUE, kServerMutex);
     if (!single) return failed(2, "no mutex");
-    if (GetLastError() != ERROR_ALREADY_EXISTS) {
+    bool mine = GetLastError() != ERROR_ALREADY_EXISTS;
+    // Taken: by a server starting, until it answers, or by another of these standing in for one, which never
+    // answers but lets go when done (setup.ps1's /deploy while the setup wizard's Next asks for its own, #641).
+    // Then this one stands in too: the settings may have changed since that one read them.
+    for (const DWORD start = GetTickCount(); !mine;) {
+      if (call(Request{Op::State}, r, 0)) break;
+      const DWORD waited = WaitForSingleObject(single, 200);
+      mine = waited == WAIT_OBJECT_0 || waited == WAIT_ABANDONED;  // abandoned: it exited holding it
+      if (!mine && GetTickCount() - start > 300000) return failed(3, "the server didn't answer");
+    }
+    if (mine) {
       // None runs: the next one reads sebtype.conf, and Mozc its files, when it starts.
       if (q.op == Op::Settings || q.op == Op::MozcWhenIdle) return 0;
       const DWORD start = GetTickCount();
@@ -429,14 +439,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       r.forgetError = e->forgetError();
       return r.forgetError.empty() ? 0 : failed(6, r.forgetError.c_str());
     }
-    // A server is starting: until it answers.
     CloseHandle(single);
-    bool up = false;
-    for (int i = 0; i < 100 && !up; ++i) {
-      Sleep(100);
-      up = call(Request{Op::State}, r, 5000);
-    }
-    if (!up) return failed(3, "the server didn't answer");
   }
   if (!call(q, r, 5000, 60000)) return failed(4, "the server didn't take the request");
   if (q.op == Op::Forget && !r.forgets) return failed(7, "the server can't forget (one before #375 still runs)");

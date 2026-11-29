@@ -70,6 +70,9 @@ nobody's own input settings change, then removes the user and its profile:
    setup and upgrading from its checked copy in Program Files, a silent uninstall and the task and copies gone.
 -Only private: private fields and the Configurator's learning off (#270, #374): a silent install,
    test-private.ps1 (in the folder too) as the test user, not elevated, with -AnyDisplay, a silent uninstall.
+-Only deploy-race: two deploys with no server (#641), as Setup's own and the setup wizard's Next: a silent
+   install; as the test user, not elevated, the server quit, Rime's prisms removed (so the first deploy takes
+   seconds), sebtype-server.exe /deploy and, a second later, another; both must exit 0; a silent uninstall.
 
 Results: one line per check in out\setup-results.txt, pictures in out\*.png; exit 0 only if all pass.
 -Driver and -Typing are the test user's own parts (elevated, and not elevated as apps run).
@@ -128,6 +131,29 @@ if ($Typing) {
       Set-Content -Encoding utf8 "$out\$Typing.log" $log
       $lines = @(Get-Content -Encoding utf8 "$out\$dir\$file" -ErrorAction SilentlyContinue | Where-Object { $_ })
       if ($lines) { $lines | ForEach-Object { Add-Content -Encoding utf8 $results $_ } } else { Result $Typing FAIL "no results: $($log.Trim())" }
+      return
+    }
+    if ($Typing -eq 'deploy-race') {
+      # The first stands in for the server and holds its mutex while Rime deploys; the second, finding the mutex
+      # taken, used to wait 10 s for a server that never comes and exit 3 (#641).
+      Check 'deploy-race' {
+        $server = "$App\sebtype-server.exe"
+        $mine = { Get-Process sebtype-server -ErrorAction SilentlyContinue | Where-Object SessionId -EQ (Get-Process -Id $PID).SessionId }
+        & $server /quit | Out-Null
+        if (-not (Wait-Until 30 { -not (& $mine) })) { throw 'the server still runs 30 s after /quit' }
+        Remove-Item "$env:APPDATA\Rime\build\*.prism.bin"
+        # .Handle held from the start: without it, Start-Process's ExitCode is empty once the process is gone.
+        $first = Start-Process $server '/deploy' -PassThru; $null = $first.Handle
+        Start-Sleep 1
+        if ($first.HasExited) { throw "the first /deploy was over within 1 s (exit $($first.ExitCode)): nothing raced" }
+        $second = Start-Process $server '/deploy' -PassThru; $null = $second.Handle
+        if (-not $first.WaitForExit(300000) -or -not $second.WaitForExit(300000)) { throw 'a /deploy still runs after 5 minutes' }
+        $took = { param($p) [int]($p.ExitTime - $p.StartTime).TotalSeconds }
+        $what = "first exit $($first.ExitCode) in $(& $took $first) s, second exit $($second.ExitCode) in $(& $took $second) s"
+        if ($first.ExitCode -or $second.ExitCode) { throw $what }
+        if (-not (Test-Path "$env:APPDATA\Rime\build\*.prism.bin")) { throw "$what, but no prism was rebuilt" }
+        $what
+      }
       return
     }
     # Scripts whose keys go to TSF's keystroke manager: no key server.
@@ -1053,7 +1079,7 @@ namespace SebTypeSetupTest {
       }
       return
     }
-    if ($Only -in 'forget', 'learned') {
+    if ($Only -in 'forget', 'learned', 'deploy-race') {
       Check "$Only-install" { Silent "$Only-install" @(); 'silent, all languages' }
       Typing $Only 900
       Silent-Uninstall $Only
