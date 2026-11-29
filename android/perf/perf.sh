@@ -275,18 +275,21 @@ phase_zh-deploy() { # the first-run Chinese setup (install and Rime's check) sin
     echo "built_on_device=$(sh su 0 ls "$rime_user/build" | grep -c '\.bin$')"
   fi
 }
+zh_text='nihao women jintiantianqihenhao ranhou zhongguo '
 phase_zh() {
   . "$work/geometry"
-  local text='nihao women jintiantianqihenhao ranhou zhongguo '
-  typing zh 700 "$text" | tee "$work/zh.part"
-  landed zh "${#text}" 10 60
+  typing zh 700 "$zh_text" | tee "$work/zh.part"
+  landed zh "${#zh_text}" 10 60
   echo "pss_kb=$(pss_kb zh)"
 }
-phase_zh-fast() { # zh's text, a key every 60 ms: each space comes while the list for its letters is pending (#639)
+phase_zh-fast() { # zh's text, a key every 60 ms: a space can come while the list for its letters is pending (#639)
   . "$work/geometry"
-  local text='nihao women jintiantianqihenhao ranhou zhongguo '
-  typing zh-fast 60 "$text" | tee "$work/zh-fast.part"
-  landed zh-fast "${#text}" 10 60
+  typing zh-fast 60 "$zh_text" | tee "$work/zh-fast.part"
+  landed zh-fast "${#zh_text}" 10 60
+  # Without a space that waited, the run measured no wait at all
+  awk -F, 'NR == 1 { for (i = 1; i <= NF; i++) if ($i ~ /^"?space"?$/) c = i; next }
+      c && $c ~ /waited|late/ { found = 1; exit } END { exit !found }' "$work/zh-fast.csv" ||
+    { echo "zh-fast: no space waited for the model's list" >&2; return 1; }
 }
 phase_ja() {
   . "$work/geometry"

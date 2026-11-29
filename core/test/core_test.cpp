@@ -1850,8 +1850,7 @@ TEST_F(ChineseTest, ATapWhileTheListIsKeptPicksTheWordShown) {
 // box and the phone's strip keep the list for woain until it comes (#450), once, and the key waits for it.
 // Without the wait they showed 我爱你 and Space committed Rime's 握挨泥.
 TEST_F(ChineseTest, AKeyThatPicksWaitsForTheModelsList) {
-  bool pc = false;
-  const auto box = [&] {
+  const auto box = [&](bool pc) {
     if (!pc) return list();  // the phone's strip
     std::vector<std::string> out;
     for (const auto &c : zh->page().items) out.push_back(c.text);  // read as the PCs' hosts read it
@@ -1859,17 +1858,16 @@ TEST_F(ChineseTest, AKeyThatPicksWaitsForTheModelsList) {
   };
   for (const auto [sym, index, onPc] : {std::tuple{uint32_t(' '), 0, false}, {uint32_t('2'), 1, false},
                                         {uint32_t(' '), 0, true}, {uint32_t('2'), 1, true}, {0xffb2u, 1, true}}) {
-    pc = onPc;
-    start(50ms, {}, pc);  // a Rime that learned nothing
+    start(50ms, {}, onPc);  // a Rime that learned nothing
     typeAndWait("woaini");
-    const auto model = box();  // the model's list for woaini
+    const auto model = box(onPc);  // the model's list for woaini
     ASSERT_GT(model.size(), 1u);
     ASSERT_NE(model[index], rime->candidates(index + 1).at(index).text);  // Rime's would commit another
     zh->clear();
     typeAndWait("woain");
-    const auto before = box();  // with the model's list for woain
+    const auto before = box(onPc);  // with the model's list for woain
     type("i");
-    ASSERT_EQ(box(), before);  // kept until the model's for woaini, not Rime's in between
+    ASSERT_EQ(box(onPc), before);  // kept until the model's for woaini, not Rime's in between
     zh->key({sym, 0, false});
     EXPECT_TRUE((zh->takeCommit() + zh->preedit().text()).starts_with(model[index])) << model[index];
     zh->clear();

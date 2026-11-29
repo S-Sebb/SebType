@@ -558,21 +558,24 @@ class Chinese final : public Engine {
   // if it hasn't come, Rime's. What the key commits is then from what shows next (#627, #639). Keys typed
   // meanwhile wait in the host's queue: every host hands keys to the engine one at a time, the phone's on its
   // engine thread, not the main one (NativeCore.post).
-  // Traced as English's space is, which android/perf/perf.sh reads per key: as long as the wait and the list,
-  // holding one named by what the key found, the model's list "ready", "waited" for or "late" (#639).
+  // The wait is traced as English's space is, which android/perf/perf.sh reads per key: a "SebType space"
+  // section as long as the wait, holding one named by what the key found: the model's list "ready", "waited"
+  // for, "late" (the wait timed out), or "skipped" (not expected within kHold, or no model) (#639).
   void catchUp() {
-    TraceSection section("SebType space");
-    const char *outcome = "ready";
     {
+      TraceSection section("SebType space");
+      const char *outcome;
       std::unique_lock l(mutex_);
-      if (holding()) {
-        const bool came = done_.wait_for(l, kHold, [&] { return !holding(); });
-        if (!came) gaveUp_ = rev_;
-        outcome = came ? "waited" : "late";
+      if (resultRev_ == rev_) outcome = "ready";
+      else if (!holding()) outcome = "skipped";
+      else if (done_.wait_for(l, kHold, [&] { return !holding(); })) outcome = "waited";
+      else {
+        outcome = "late";
+        gaveUp_ = rev_;
       }
+      TraceSection mark(outcome);
     }
     list(std::max(rime_->pageSize(), 1) + 1);
-    TraceSection mark(outcome);
   }
   // Under mutex_: the list shown stays, as the model's for this revision is expected within kHold (#450).
   bool holding() const {
