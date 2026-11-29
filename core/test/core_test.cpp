@@ -1846,7 +1846,7 @@ struct ChineseFixTest : ChineseTest {
                       {"fang", {"方"}}});
       r.full["yuelaiyuxiao"] = "越来鱼小";
       r.fixes["yuelaiyuxiao"] = {"越来越小", "越来越少"};
-      r.full["xingfangshefa"] = "行房设法";
+      r.full["xingfangshefa"] = "行方设法";
       r.spelled["xingfangshefa"] = "xing fang she fa";
       r.fixes["xingfangshefa"] = {"想方设法"};
     });
@@ -1935,17 +1935,17 @@ TEST_F(ChineseFixTest, ACorrectionIsASlipOfNeighbouringKeys) {
 
 // A learned first stays ahead of a correction the model is surer of (#510: 我们 for wm over 我没, picked before).
 TEST_F(ChineseFixTest, ALearnedFirstStaysAheadOfACorrection) {
-  rime->userWords = {"行房设法"};
+  rime->userWords = {"行方设法"};
   const int before = readyCount();
   type("xingfangshefa");
   ASSERT_TRUE(ready(before + 1));
-  EXPECT_EQ(list().at(0), "行房设法");
+  EXPECT_EQ(list().at(0), "行方设法");
   const int asked = readyCount();
   list();  // the turn: the corrections looked up
   ASSERT_EQ(rime->corrected, 1);
   ASSERT_TRUE(ready(asked));
   const auto l = list();
-  EXPECT_EQ(l.at(0), "行房设法");
+  EXPECT_EQ(l.at(0), "行方设法");
   EXPECT_EQ(l.at(1), "想方设法");
 }
 

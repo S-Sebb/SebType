@@ -26,7 +26,6 @@ Seed 259; the same sources give the same sets. The pinyin is read for the item's
 """
 
 import itertools
-import multiprocessing as mp
 import random
 import sys
 from pathlib import Path
@@ -34,6 +33,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools/chinese-lm"))
 import common
 import jieba
+import overlap
 
 jieba.setLogLevel(60)
 CONTEXT = 64  # characters of the field's text kept before an item
@@ -168,62 +168,11 @@ def unique(items, n, key, partial=False, skip=()):
     raise SystemExit(f"only {len(out)} items for a set of {n}")
 
 
-_SCAN_GRAMS = None
-
-
-def _scan_part(part):
-    path, start, end = part
-    hits = set()
-    with open(path, "rb") as f:
-        f.seek(start)
-        if start:
-            f.readline()
-        while f.tell() <= end:
-            line = f.readline()
-            if not line:
-                break
-            s = line.decode().rstrip("\n")
-            for n in range(6, 11):
-                for i in range(len(s) - n + 1):
-                    g = s[i : i + n]
-                    if g in _SCAN_GRAMS:
-                        hits |= _SCAN_GRAMS[g]
-    return hits
-
-
 def find_overlaps(corpus_dir, out_dir):
-    """Return the set of (ctx + target) strings in OUT_DIR's TSVs that share a 10-char substring (or whole
-    6-9 char string) with any training corpus file in CORPUS_DIR (same rule as overlap.py)."""
-    global _SCAN_GRAMS
-    texts = []
-    for f in sorted(out_dir.glob("*.tsv")):
-        if "wikinews-articles" in f.name:
-            continue
-        for line in f.read_text(encoding="utf-8").splitlines():
-            ctx, _, target = line.split("\t")[:3]
-            t = ctx + target
-            if len(t) >= 6:
-                texts.append(t)
-    grams = {}
-    for t in texts:
-        n = min(10, len(t))
-        for i in range(len(t) - n + 1):
-            grams.setdefault(t[i : i + n], set()).add(t)
-    _SCAN_GRAMS = grams
-    files = sorted(
-        f for f in Path(corpus_dir).glob("*.txt") if not f.name.endswith(".dev.txt")
-    )
-    size = 64 << 20
-    parts = [
-        (f, s, min(s + size, f.stat().st_size))
-        for f in files
-        for s in range(0, f.stat().st_size, size)
-    ]
-    hits = set()
-    with mp.Pool(16) as pool:
-        for h in pool.imap_unordered(_scan_part, parts):
-            hits |= h
-    return hits
+    """Return the set of (ctx + target) strings in OUT_DIR's TSVs that overlap CORPUS_DIR (using overlap.py)."""
+    items, _ = overlap.harness([out_dir])
+    _, hit_items, _ = overlap.scan_corpus(corpus_dir, items)
+    return {items[k][1] for k in hit_items}
 
 
 def write(path, rows):

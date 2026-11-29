@@ -362,10 +362,18 @@ def bar(path):
         keys = fields[2] if len(fields) > 2 and fields[2] else None
         tracked = len(fields) > 3 and fields[3] == "track"
         row = next(
-            r
-            for i, r in zip(items, rows)
-            if i[0] == context and i[2] == text and (keys is None or i[1] == keys)
+            (
+                r
+                for i, r in zip(items, rows)
+                if i[0] == context and i[2] == text and (keys is None or i[1] == keys)
+            ),
+            None,
         )
+        if row is None:
+            ok = False
+            label = f"{context + ' | ' if context else ''}{keys + ' → ' if keys else ''}{text}"
+            print(f"FAIL reported {label} not in sent-chat")
+            continue
         passed = row[0] == "0"
         if tracked:
             status = "PASS" if passed else "INFO"

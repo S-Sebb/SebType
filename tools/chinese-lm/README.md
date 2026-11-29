@@ -45,11 +45,10 @@ On yanglab16, with the corpus, checkpoints and logs in `~/scratch/SebType/<issue
 ```sh
 tools/chinese-lm/fetch.sh RUN_DIR                       # venv, llama.cpp's gguf, the sources (~14 GB kept; the
                                                         # meetings' archives stream by, ~100 GB, once)
-python tools/chinese-lm/common.py readings RUN_DIR/data/src/rime-frost-schemas.zip RUN_DIR/data/readings.tsv
-python android/test/chinese-lm/make_sets.py RUN_DIR/data/src RUN_DIR/data/readings.tsv android/test/chinese-lm/sets
-                                                        # only when the test sets change (they are committed)
 tools/chinese-lm/prepare.sh RUN_DIR                     # readings, dev sets, corpus (overlap.py checks it),
                                                         # tokenizer, packed tokens; a step reruns when its inputs change
+python android/test/chinese-lm/make_sets.py RUN_DIR/data/src RUN_DIR/data/readings.tsv android/test/chinese-lm/sets \
+    --exclude-corpus RUN_DIR/data/corpus                # only when rebuilding the committed test sets against an existing corpus
 python tools/chinese-lm/train.py RUN_DIR tools/chinese-lm/config.json   # one GPU; a checkpoint every save_every steps
 tools/chinese-lm/select.sh RUN_DIR NAME                 # the best checkpoint on the dev sets, and its export's parity
 cp RUN_DIR/select/NAME/BEST.gguf engines/sebtype-lm/chinese.gguf

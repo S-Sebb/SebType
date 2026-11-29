@@ -379,9 +379,11 @@ check found zero matches across 10,649 held-out items. Wikimedia and synthetic s
 
 The final checkpoint won selection across 11 checkpoints with 62.75 % mean typed dev top-1. Export parity
 passed with 0.115 nats median difference and agreement on 199 of 200 first choices. Both full harness runs
-passed reproducibility and all 37 bar rows against r2 (at r2's shipped beam of 2). The chat sets are
-held-out documents of r12's own sources, which r2 never saw, so the chat gains partly reflect that. The
-first run's headline results were (run 2 latencies in brackets):
+passed reproducibility and all 37 bar rows against r2 (at r2's shipped beam of 2). The committed test sets
+were filtered against `run12`'s corpus (`make_sets.py --exclude-corpus`), with `overlap.py` confirming 0
+overlapping corpus lines and 0 of 10,579 items. The chat sets are held-out documents of r12's own sources,
+which r2 never saw, so the chat gains partly reflect that. The first run's headline results were (run 2
+latencies in brackets):
 
 | Check | r12 | Bar (vs r2 beam 2) |
 |---|---:|---:|

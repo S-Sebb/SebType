@@ -68,6 +68,8 @@ def main(run, config_path):
     cfg = json.loads(Path(config_path).read_text())
     run = Path(run)
     out = run / "ckpt" / cfg["name"]
+    if out.exists() and any(out.iterdir()):
+        raise SystemExit(f"checkpoint directory already exists and is non-empty: {out}")
     out.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(cfg["seed"])
     gen = torch.Generator().manual_seed(cfg["seed"])

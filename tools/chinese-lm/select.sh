@@ -23,9 +23,11 @@ repo=$(realpath "$here/../..")
 stamp_inputs() {
   local ckpt=$1
   {
+    local tok=$ckpt/tokenizer.model
+    [[ -f $tok ]] || tok=$run/data/tokenizer.model
     for f in \
       "$ckpt/model.safetensors" "$ckpt/config.json" \
-      "$run/data/tokenizer.model" \
+      "$tok" "$ckpt/tokenizer.json" \
       "$here/export.sh" "$repo/tools/english-lm/export.sh" \
       "$bench" "$repo/android/test/chinese-lm/score.py" \
       "$repo/core/src/chinese.cpp" "$repo/core/include/sebtype/hosts.h" \
@@ -45,9 +47,9 @@ for ckpt in "$run"/ckpt/"$name"/step-* "$run/ckpt/$name"; do
   [[ -s $ckpt/model.safetensors ]] || continue
   c=$(basename "$ckpt")
   gguf=$sel/$c.gguf
-  # A rerun keeps the results for this checkpoint only while the checkpoint, dev sets, benchmark code, and export inputs match.
+  # A rerun keeps the results for this checkpoint only while the summary, GGUF, parity dump, and input stamp match.
   stamp=$(stamp_inputs "$ckpt")
-  if [[ ! -s $sel/$c/summary.json || $(cat "$sel/$c/summary.json.stamp" 2>/dev/null) != "$stamp" ]]; then
+  if [[ ! -s $sel/$c/summary.json || ! -s $gguf || ! -s $sel/$c/model.dev-sent-chat.tsv.dump || $(cat "$sel/$c/summary.json.stamp" 2>/dev/null) != "$stamp" ]]; then
     rm -f "$sel/$c/summary.json.stamp"
     "$here/export.sh" "$ckpt" "$gguf" > /dev/null
     # dump=1: the model stack's scores, for parity.py.

@@ -33,14 +33,10 @@ def harness(dirs):
     return items, tails
 
 
-# The pool's workers inherit these (fork).
-ITEMS, TAILS = harness([SETS, Path(sys.argv[1]) / "dev"])
+# The pool's workers inherit these (fork), populated by scan_corpus().
 GRAMS = {}
-for k, (_, t) in enumerate(ITEMS):
-    n = min(N, len(t))
-    for i in range(len(t) - n + 1):
-        GRAMS.setdefault(t[i : i + n], set()).add(k)
-TAIL_LENS = sorted({len(t) for t in TAILS})
+TAILS = set()
+TAIL_LENS = []
 
 
 def scan(part):
@@ -70,35 +66,53 @@ def scan(part):
     return lines, hit_items, hit_tails
 
 
-def main(run):
+def scan_corpus(corpus_dir, items, tails=()):
+    """Scan all non-empty training corpus files in CORPUS_DIR against ITEMS and TAILS.
+    Raises ValueError if CORPUS_DIR contains no non-empty training .txt files."""
+    global GRAMS, TAILS, TAIL_LENS
     files = sorted(
         f
-        for f in (Path(run) / "data/corpus").glob("*.txt")
-        if not f.name.endswith(".dev.txt")
+        for f in Path(corpus_dir).glob("*.txt")
+        if not f.name.endswith(".dev.txt") and f.stat().st_size > 0
     )
+    if not files:
+        raise ValueError(f"no non-empty training corpus files in {corpus_dir}")
+    GRAMS = {}
+    for k, (_, t) in enumerate(items):
+        n = min(N, len(t))
+        for i in range(len(t) - n + 1):
+            GRAMS.setdefault(t[i : i + n], set()).add(k)
+    TAILS = set(tails)
+    TAIL_LENS = sorted({len(t) for t in TAILS})
     size = 64 << 20
     parts = [
         (f, s, min(s + size, f.stat().st_size))
         for f in files
         for s in range(0, f.stat().st_size, size)
     ]
-    lines, items, tails = 0, set(), set()
+    lines, hit_items, hit_tails = 0, set(), set()
     # yanglab16 is shared: 16 of its 96 CPUs.
     with mp.Pool(16) as pool:
         for n, i, t in pool.imap_unordered(scan, parts):
-            lines, items, tails = lines + n, items | i, tails | t
+            lines, hit_items, hit_tails = lines + n, hit_items | i, hit_tails | t
+    return lines, hit_items, hit_tails
+
+
+def main(run):
+    items, tails = harness([SETS, Path(run) / "dev"])
+    lines, hit_items, hit_tails = scan_corpus(Path(run) / "data/corpus", items, tails)
     print(
         f"corpus lines sharing 10 characters in a row (or a whole short item) with an item: {lines}"
     )
     by_set = {}
-    for k in items:
-        by_set[ITEMS[k][0]] = by_set.get(ITEMS[k][0], 0) + 1
+    for k in hit_items:
+        by_set[items[k][0]] = by_set.get(items[k][0], 0) + 1
     print(
-        f"items sharing 10 characters in a row with the corpus: {len(items)} of {len(ITEMS)} {by_set}"
+        f"items sharing 10 characters in a row with the corpus: {len(hit_items)} of {len(items)} {by_set}"
     )
     print(
         f"next-word items whose last 4 context characters and the word occur in the corpus: "
-        f"{len(tails)} of {len(TAILS)} distinct (ordinary Chinese, not a leak)"
+        f"{len(hit_tails)} of {len(tails)} distinct (ordinary Chinese, not a leak)"
     )
     return lines
 

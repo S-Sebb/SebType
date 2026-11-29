@@ -75,6 +75,7 @@ rpm -q librime librime-lua librime-octagram > "$out/build.log" || : # which libr
 cmake -S $here -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLAMA_DIR="$LLAMA_DIR" >> "$out/build.log"
 ninja -C "$build" -j "$BUILD_JOBS" zhbench zh_lm_test >> "$out/build.log"
 [[ $model ]] && "$build/zh_lm_test" "$model" | tee -a "$out/test.log" >&2
+[[ ${CHINESE_REF:-} ]] && "$build/zh_lm_test" "$CHINESE_REF" | tee -a "$out/test.log" >&2
 
 # Rime deploys into the user folder on its first start (unzip keeps mtimes only to 2 s, so it rebuilds the
 # schema); every job then starts from a copy of that folder, so none of them measures the deploy.

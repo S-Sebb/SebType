@@ -55,10 +55,12 @@ for d in film music travel; do
 done
 # Tatoeba replaces its export every week and keeps no old ones: the checked export is kept in the cache.
 tatoeba=$cache/chinese-lm/tatoeba-cmn_sentences_detailed-20261124.tsv.bz2
+mkdir -p "$(dirname "$tatoeba")"
 [[ -s $tatoeba ]] ||
-  { mkdir -p "$(dirname "$tatoeba")" &&
-    curl --limit-rate 35M -sfo "$tatoeba.part" https://downloads.tatoeba.org/exports/per_language/cmn/cmn_sentences_detailed.tsv.bz2 &&
-    mv "$tatoeba.part" "$tatoeba"; }
+  { curl --limit-rate 35M -sfo "$tatoeba.part" https://downloads.tatoeba.org/exports/per_language/cmn/cmn_sentences_detailed.tsv.bz2 &&
+    echo "48b42fd1531c8a75c1f586a9b287c07910f3dbc719219e62970bef70cfcd42eb  $tatoeba.part" | sha256sum -c --status &&
+    mv "$tatoeba.part" "$tatoeba" ||
+    { echo "fetch: Tatoeba's export changed since 2026-11-24; check its licence and pin the new one" >&2; exit 1; }; }
 mkdir -p tatoeba && ln -sf "$tatoeba" tatoeba/cmn_sentences_detailed.tsv.bz2
 # 白霜's dictionary, the one the apps ship (data/rime/build.sh's pin): its readings correct pypinyin's.
 eval "$(grep -E '^RIME_FROST_(VERSION|URL|SHA256)=' "$here/../../data/rime/build.sh")"
