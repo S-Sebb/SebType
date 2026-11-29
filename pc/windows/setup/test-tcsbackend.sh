@@ -2,7 +2,11 @@
 # Tests SebType's installer (#73) on TCSBackEnd (Windows Server 2022) from nobara-pc, in the background,
 # and puts TCSBackEnd back as found. One command, no arguments:
 #   pc/windows/setup/test-tcsbackend.sh
-# PERF_RUN=1 adds the timing check (round1-rime-p95), for the final performance run only (#54).
+# PERF_RUN=1 is the performance run (#54, #659), the same as ONLY=compare: SebType's 中文 and 日本語 next to
+# Microsoft Pinyin and the Microsoft Japanese IME, the same keys through each, COMPARE_RUNS runs (default 5)
+# each, interleaved; compare-table.py turns them into the side-by-side table ($out/compare.md, and
+# ~/scratch/SebType/<issue>/compare-windows-<time>.md), one line per row: FAIL where SebType is worse than
+# Microsoft's by more than the run-to-run noise. SOAK_MIN and COMPARE_IMES (comma-separated) narrow it.
 # ONLY=picnic runs only the Picnic candidate window's pictures (#162), with TCSBackEnd's own checks.
 # ONLY=alt-grave runs only 日本語's Alt+` and Shift tap sequence in Notepad, 20 times (#640).
 # ONLY=quick-english runs only a switch into 中文 and 日本語 ending the Shift tap's English (#489).
@@ -20,8 +24,6 @@
 # chosen and saved by Next, each read back from the Configurator, with
 # pictures (73-4-common-zh*, 73-6-ready-zh) and each page in both themes and languages (73-wizard-*), and the
 # ready page's step with SebType's 日本語 taken off the language list, its button putting it back (#445).
-# ONLY=compare runs the final performance run's comparison with Microsoft's input methods (#54);
-# SOAK_MIN and COMPARE_IMES (comma-separated) narrow it.
 # ONLY=not-ready runs only the tray key while 中文 or 日本語 isn't ready (#275): test-not-ready.ps1 in the
 # test user's Remote Desktop session, its pictures in ~/scratch/SebType/<issue>/screens/windows-<SCALE>-<time>.
 # ONLY=forget runs only forgetting learned words while the server runs (#375): test-forget.ps1 as the test user.
@@ -35,8 +37,9 @@
 # ONLY=deploy-race runs only two /deploy at once with no server (#641), as Setup's own and the setup wizard's
 # Next: test.ps1's deploy-race as the test user.
 # SCALE=150 (100 to 500) sets the session's display scaling (Remote Desktop's desktop scale factor).
-# It takes SebType-setup-*.exe (and for PERF_RUN perf-rime.exe) from the "Windows setup" CI run of this
-# commit (gh), or else from build/, and pushes them (TCSBackEnd's downloads are fast, its uploads capped),
+# It takes SebType-setup-*.exe from the "Windows setup" CI run of this commit (gh; SETUP_RUN=<run id> for
+# another run's, such as main's for a release), or else from build/, and pushes them (TCSBackEnd's downloads
+# are fast, its uploads capped),
 # runs test.ps1 elevated in the Administrator session (disconnected; the game backend there is never
 # touched) and opens the test user's Remote Desktop session in FreeRDP inside headless gamescope (no
 # window here, no sound) through an SSH tunnel, typing the typing checks' keys into FreeRDP
@@ -52,9 +55,13 @@ source "$repo/tools/lib.sh"
 stamp=$(date +%Y%m%d-%H%M%S)
 out=$TASK_OUT/73-setup-tcsbackend-$stamp  # each run its own: none deletes another's
 lock=/tmp/agent-locks/devices/tcsbackend.lock
+[ -n "${PERF_RUN:-}" ] && export ONLY=compare
+# How long test.ps1 may take: the comparison's runs and soak take longer (test.ps1 waits as long for its driver).
+minutes=60
+[ "${ONLY:-}" = compare ] && minutes=$(( 35 + 2 * ${COMPARE_RUNS:-5} * $(tr ',' '\n' <<<"${COMPARE_IMES:-sebtype-zh,mspinyin,sebtype-ja,msime}" | wc -l) + ${SOAK_MIN:-12} ))
 branch=$(git -C "$repo" branch --show-current)
 if [ -z "${HOLDING:-}" ]; then
-  exec env HOLDING=1 devq -w 3600 -m 75 -n "sebtype installer test on TCSBackEnd ($branch)" "$lock" bash "$0"
+  exec env HOLDING=1 devq -w 3600 -m $((minutes + 15)) -n "sebtype installer test on TCSBackEnd ($branch)" "$lock" bash "$0"
 fi
 mkdir -p "$out"
 # Where a run's time goes: $out/times.txt here, logs/*-times.txt from test.ps1.
@@ -69,21 +76,17 @@ command -v gamescope >/dev/null && command -v xfreerdp >/dev/null && command -v 
 # artifacts) while CI's Mozc build still runs.
 head=$(git -C "$repo" rev-parse HEAD)
 # Success is picked in -q, not with --status success, which can leave out a successful run for hours (#511).
-run=$(gh run list -R S-Sebb/SebType --workflow windows-setup.yml --commit "$head" --json databaseId,conclusion \
-  -q '[.[] | select(.conclusion == "success")][0].databaseId // empty' 2>/dev/null)
-perf=
+run=${SETUP_RUN:-$(gh run list -R S-Sebb/SebType --workflow windows-setup.yml --commit "$head" --json databaseId,conclusion \
+  -q '[.[] | select(.conclusion == "success")][0].databaseId // empty' 2>/dev/null)}
 if [ -n "$run" ]; then
   gh run download -R S-Sebb/SebType "$run" -n sebtype-setup -D "$out/in" >/dev/null 2>&1 || missing=${missing:-"downloading sebtype-setup from run $run failed"}
   exe=$(ls "$out"/in/SebType-setup-*.exe 2>/dev/null | head -1)
   # The Configurator's test build, which takes test-update.ps1's release on 127.0.0.1 (#422)
   [ "${ONLY:-}" = update ] && { gh run download -R S-Sebb/SebType "$run" -n sebtype-configurator-update-test -D "$out/in" >/dev/null 2>&1 ||
     missing=${missing:-"downloading sebtype-configurator-update-test from run $run failed"}; }
-  # perf-rime.exe (from the librime build), for the Rime per-key check against the librime the setup installed (#133)
-  [ -n "${PERF_RUN:-}" ] && gh run download -R S-Sebb/SebType "$run" -n perf-rime -D "$out/in" >/dev/null 2>&1
 else
   exe=$(ls -t "$repo"/build/SebType-setup-*.exe 2>/dev/null | head -1)
 fi
-[ -n "${PERF_RUN:-}" ] && perf=$(ls "$out"/in/perf-rime.exe "$repo"/build/rime/perf-rime.exe 2>/dev/null | head -1)
 update_test=
 [ "${ONLY:-}" = update ] && { update_test=$(ls "$out"/in/sebtype-configurator-update-test.exe 2>/dev/null) || missing=${missing:-'no sebtype-configurator-update-test.exe: CI builds it'}; }
 [ -n "$exe" ] || missing=${missing:-"no SebType-setup-*.exe: no successful Windows setup run for $head yet, none in build/"}
@@ -184,7 +187,7 @@ grep -qE '^users: \S*\bsebtype-test\b' "$out/before.txt" && { echo "BLOCKED pref
 grep -qE "^pending renames in SebType's folder: [1-9]" "$out/before.txt" && { echo "BLOCKED preflight: renames pending in C:\\Program Files\\SebType until a restart (Setup would ask for one)"; exit 1; }
 
 # shellcheck disable=SC2016
-sed "s/ PERFRUN/${PERF_RUN:+ -PerfRun}${ONLY:+ -Only $ONLY}${SOAK_MIN:+ -SoakMinutes $SOAK_MIN}${COMPARE_IMES:+ -CompareImes $COMPARE_IMES}/" > "$out/run.ps1" <<'EOF'
+sed "s/ PERFRUN/${ONLY:+ -Only $ONLY}${SOAK_MIN:+ -SoakMinutes $SOAK_MIN}${COMPARE_IMES:+ -CompareImes $COMPARE_IMES}${COMPARE_RUNS:+ -CompareRuns $COMPARE_RUNS}/" > "$out/run.ps1" <<'EOF'
 $d = 'C:\sebtype-setup-test'
 Start-Transcript "$d\run.log" | Out-Null
 try {
@@ -199,7 +202,7 @@ echo 'New-Item -ItemType Directory C:\sebtype-setup-test, C:\sebtype-setup-test\
 if [ -n "$old" ] && ! again scp -q "$old" TCSBackEnd:C:/sebtype-setup-test/old/; then
   echo "FAIL prepare: copying the old setup to TCSBackEnd failed"; cleanup; exit 1
 fi
-if ! again scp -q "$here/test.ps1" "$here/test-not-ready.ps1" "$here/test-forget.ps1" "$here/test-learned-sync.ps1" "$here/test-private.ps1" "$here/test-update.ps1" "$here/test-update-user.ps1" ${update_test:+"$update_test"} "$here/TsfHost.cs" "$here/../perf-rime.ps1" ${perf:+"$perf"} "$exe" "$out/run.ps1" \
+if ! again scp -q "$here/test.ps1" "$here/test-not-ready.ps1" "$here/test-forget.ps1" "$here/test-learned-sync.ps1" "$here/test-private.ps1" "$here/test-update.ps1" "$here/test-update-user.ps1" ${update_test:+"$update_test"} "$here/TsfHost.cs" "$exe" "$out/run.ps1" \
   "$repo/sync-server/sebtype_sync.py" "$here/test-sync.py" TCSBackEnd:C:/sebtype-setup-test/; then
   echo "FAIL prepare: copying the inputs to TCSBackEnd failed"; cleanup; exit 1
 fi
@@ -240,7 +243,8 @@ if [ -n "${logon:-}" ]; then
 fi
 mark 'Remote Desktop started'
 finished=
-for i in $(seq 1 720); do
+deadline=$(( $(date +%s) + minutes * 60 ))
+while [ "$(date +%s)" -lt "$deadline" ]; do
   [ "$(echo 'Test-Path C:\sebtype-setup-test\done' | tps | tr -d '\r')" = True ] && { finished=1; break; }
   sleep 5
 done
@@ -256,7 +260,7 @@ if again scp -q TCSBackEnd:C:/sebtype-setup-test/logs.tar "$out/" >/dev/null 2>&
 else
   kept=1; echo 'FAIL logs: fetching logs.tar failed, so the run folder stays on TCSBackEnd: C:\sebtype-setup-test (the next run is blocked until it is removed)'
 fi
-[ -z "$finished" ] && echo "FAIL test-run: test.ps1 didn't finish in 60 minutes (logs: $out/logs)"
+[ -z "$finished" ] && echo "FAIL test-run: test.ps1 didn't finish in $minutes minutes (logs: $out/logs)"
 for png in "$out"/logs/73-*.png "$out"/logs/117-*.png "$out"/logs/162-*.png "$out"/logs/205-*.png; do
   [ -e "$png" ] && magick "$png" -resize '1000x1000>' "$TASK_OUT/$(basename "$png")"
 done
@@ -267,6 +271,10 @@ if [ -d "$out/logs/275" ]; then
 fi
 iconv -f UTF-8 "$out/logs/setup-results.txt" 2>/dev/null | sed 's/^\xef\xbb\xbf//' | grep -aE '^(PASS|FAIL|SKIP|BLOCKED|INFO) ' | tee "$out/results.txt"
 [ -s "$out/results.txt" ] || echo "FAIL results: test.ps1 wrote no results (logs: $out/logs)"
+if [ "${ONLY:-}" = compare ]; then
+  python3 "$here/compare-table.py" "$out/logs" "$out/compare.md" | tee -a "$out/results.txt"
+  cp "$out/compare.md" "$TASK_OUT/compare-windows-$stamp.md" 2>/dev/null
+fi
 mark 'logs fetched'
 cleanup > "$out/cleanup.txt"
 mark 'cleaned up'

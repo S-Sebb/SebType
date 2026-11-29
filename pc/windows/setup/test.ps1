@@ -5,8 +5,7 @@ session (test-tcsbackend.sh does that on TCSBackEnd and opens the Remote Desktop
 
     powershell -File C:\sebtype-setup-test\test.ps1
 
-The folder holds this script, TsfHost.cs, perf-rime.ps1 (../) and perf-rime.exe (from the librime
-build) and SebType-setup-*.exe; for -Only upgrade also old\SebType-setup-*.exe, the SebType before
+The folder holds this script, TsfHost.cs and SebType-setup-*.exe; for -Only upgrade also old\SebType-setup-*.exe, the SebType before
 #190 (Weasel and Mozc's own text services). The test creates a local
 admin user, sebtype-test, and runs everything as that user in a Remote Desktop session of its own, so
 nobody's own input settings change, then removes the user and its profile:
@@ -15,8 +14,7 @@ nobody's own input settings change, then removes the user and its profile:
    the welcome page in English, 中文 and 日本語, then a whole install in English with the uninstaller.
 2. Round 1 (that install, all languages): what it installed and set, typing in Notepad with real keys
    (rdp-keys.py: Win+Space EN → 中 → 日, pinyin, the Shift tap, Ctrl+Shift+F, typo correction, Japanese and its Ctrl+Backspace undo),
-   Rime's time per key (p95 ≤ 16 ms, only with -PerfRun: the final performance run, #54) and Chinese's
-   tray menu in a TSF text field of the test's own (TsfHost.cs, with a picture of the menu) and its
+   Chinese's tray menu in a TSF text field of the test's own (TsfHost.cs, with a picture of the menu) and its
    Picnic candidate window with the pig (pictures, horizontal and vertical), a silent
    upgrade that keeps learned words, Japanese still working after the language list changes, then the
    uninstall: everything back as before, learned words gone.
@@ -55,10 +53,12 @@ nobody's own input settings change, then removes the user and its profile:
    the language list, in both themes and languages (73-wizard-<lang>-4-<theme>-step), its 添加 putting it back
    (#445); a silent uninstall; then a silent
    install with /TASKS="en,ja" and the same language checks, and its silent uninstall.
--Only compare: the final performance run's comparison (#54): a silent install, what it put in the Start
-   menu, then SebType's Chinese and Japanese, Microsoft Pinyin and Microsoft Japanese IME each typed in
-   the TSF text field and timed per key, with their memory; 10+ minutes of mixed SebType typing
-   (-SoakMinutes, default 12; 0 for none); a silent uninstall. -CompareImes picks the input methods. Numbers in out\compare-*.txt.
+-Only compare: the performance run (#54, #659): a silent install, what it put in the Start menu, then
+   SebType's 中文 and 日本語 next to Microsoft Pinyin and the Microsoft Japanese IME, the same keys typed in
+   the TSF text field, timed per key, with their memory: one untimed word of each, then -CompareRuns runs
+   (default 5) of each, interleaved, each in a fresh process; 10+ minutes of mixed SebType typing
+   (-SoakMinutes, default 12; 0 for none); a silent uninstall. -CompareImes picks the input methods.
+   Numbers in out\compare-<ime>-r<n>.txt, which compare-table.py turns into the side-by-side table.
 -Only not-ready: the tray key while 中文 or 日本語 isn't ready (#275): a silent install, test-not-ready.ps1
    (in the folder too) as the test user, not elevated, with -AnyDisplay (its pictures in out\275), a silent
    uninstall.
@@ -81,7 +81,7 @@ nobody's own input settings change, then removes the user and its profile:
 Results: one line per check in out\setup-results.txt, pictures in out\*.png; exit 0 only if all pass.
 -Driver and -Typing are the test user's own parts (elevated, and not elevated as apps run).
 #>
-param([string]$Driver, [string]$Typing, [switch]$PerfRun, [string]$Only, [int]$SoakMinutes = 12, [string]$CompareImes = 'sebtype-zh,mspinyin,sebtype-ja,msime')
+param([string]$Driver, [string]$Typing, [string]$Only, [int]$SoakMinutes = 12, [string]$CompareImes = 'sebtype-zh,mspinyin,sebtype-ja,msime', [int]$CompareRuns = 5)
 $ErrorActionPreference = 'Stop'
 $AltGraveRuns = 20  # -Only alt-grave's runs (#640)
 $root = Split-Path $PSCommandPath
@@ -203,22 +203,28 @@ if ($Typing) {
       if ($tsf::LastFront) { $why = Front-Note $what }
       if (-not $ok) { throw "$what did not come to the front ($why)" }
     }
-    # -Only compare (#54): SebType's Chinese and Japanese next to Microsoft's, typed the same way into
-    # the test's own TSF text field, one fresh process per input method so each one's in-process share of
-    # memory is its own. Per key: from the key entering the session (a low-level hook) to the input
-    # method's first change of the field's text (its composition). Words end with Escape (Mozc and
-    # Microsoft Japanese: Space converts first), so nothing is learned. compare-<ime>.txt: key=value lines.
+    # -Only compare (#54, #659): SebType's Chinese and Japanese next to Microsoft Pinyin and the Microsoft
+    # Japanese IME, the same keys typed the same way into the test's own TSF text field. Each run
+    # (compare-<ime>-r<n>) is a fresh process, so each input method's in-process memory is its own and its
+    # first pass is cold there; the input methods' own processes (sebtype-server, ChsIME) stay up, as they do
+    # from a person's logon, warmed once by compare-warmup. Per key: from the key entering the session (a
+    # low-level hook) to the input method's first change of the field's text (its composition). SebType's
+    # 中文 types its pinyin inline here (the driver sets PinyinRow=0): its default pinyin row in the window
+    # changes no text, and inline does the window's work and the field's. Words end with Escape (Japanese:
+    # Space converts first), so nothing is learned. compare-<ime>-r<n>.txt: key=value lines for compare-table.py.
     if ($Typing -like 'compare-*') {
-      $ime = $Typing -replace '^compare-'
-      $IMES = @{
+      $null = $Typing -match '^compare-(.+?)(-r\d+)?$'; $ime = $Matches[1]
+      $IMES = [ordered]@{
         'sebtype-zh' = 0x804, $Clsid, $ZhProfile
         mspinyin = 0x804, '{81D4E9C9-1D3B-41BC-9E6C-4B40BF79E35E}', '{FA550B04-5AD7-411F-A5AC-CA038EC515D7}'
         'sebtype-ja' = 0x411, $Clsid, $JaProfile
         msime = 0x411, '{03B5835F-F03C-411B-9CE2-AA23E1171E36}', '{A76C93D9-5523-4E90-AAFA-4DB112F9AC76}'
       }
+      # Each input method's own processes, outside the app (Microsoft's Japanese IME runs inside it).
+      $OWN = @{ 'sebtype-zh' = '^(sebtype-server|mozc_server)$'; 'sebtype-ja' = '^(sebtype-server|mozc_server)$'; mspinyin = '^ChsIME$'; msime = '^IMEJP' }
       $pinyin = -split 'nihao ranhou ranh lh zhongguo women xiexie zaijian shurufa dianhua kaihui wozhidaole meiguanxi jintiantianqizenmeyang'
       $romaji = -split 'nihongo konnichiha arigatou toukyou shinkansen watashihagakuseidesu kyouhaiitenkidesune'
-      $f = "$out\compare-$ime.txt"; Set-Content -Encoding utf8 $f ''
+      $f = "$out\$Typing.txt"; Set-Content -Encoding utf8 $f ''
       function Out($k, $v) { Add-Content -Encoding utf8 $f "$k=$v" }
       $session = (Get-Process -Id $PID).SessionId
       function Mem($tag) {  # this process (the IME's in-process part) and the input methods' own processes
@@ -232,11 +238,14 @@ if ($Typing) {
         $tsf::Activate($l, [Guid]$c, [Guid]$p); $tsf::Open(); $tsf::Settle(500)
         $want = '{0:x4} {1}' -f $l, $c.ToUpperInvariant()
         if ($tsf::Active() -ne $want) { throw "$name isn't active: $($tsf::Active())" }
+        # Microsoft Pinyin on TCSBackEnd starts in English and ignores Open and a write of TSF's conversion
+        # mode; Shift, its own 中/英 key, switches it.
+        if ($name -eq 'mspinyin' -and -not ($tsf::Mode() -band 1)) { Keys Shift_L; $tsf::Settle(300) }
       }
       function Ms([string]$s) { if ($s) { @($s -split ',' | ForEach-Object { [double]::Parse($_, [Globalization.CultureInfo]::InvariantCulture) }) } else { @() } }
       # One word: its keys and the ones that end it; returns each key's ms until the field first changed
       # after it, -1 when it didn't before the next key.
-      function Word($w, $tail) {
+      function Word($w, $tail, $pass) {
         $tsf::Clear(); $null = $tsf::TakeTimes()
         $sent = @($w.ToCharArray() | ForEach-Object { "$_" }) + $tail
         Keys $sent; $tsf::Settle(200)
@@ -246,12 +255,16 @@ if ($Typing) {
         for ($i = 0; $i -lt $k.Count; $i++) {
           $next = if ($i + 1 -lt $k.Count) { $k[$i + 1] } else { $k[$i] + 1000 }
           $first = @($e | Where-Object { $_ -ge $k[$i] -and $_ -lt $next } | Select-Object -First 1)
-          [pscustomobject]@{ key = $sent[$i]; ms = $(if ($first) { $first[0] - $k[$i] } else { -1 }) }
+          [pscustomobject]@{ key = $sent[$i]; pass = $pass; ms = $(if ($first) { $first[0] - $k[$i] } else { -1 }) }
         }
       }
       function Pct($v, $q) { $s = @($v | Sort-Object); if ($s) { '{0:F1}' -f $s[[math]::Min($s.Count - 1, [math]::Round($q * ($s.Count - 1)))] } }
-      # SebType's Chinese shows the pinyin in its own window, not in the field, so its keys change the
-      # field less than Microsoft Pinyin's.
+      # One word committed gives Chinese or Japanese: it was really this input method, and it is ready.
+      function Commits($name) {
+        $w = if ($name -in 'sebtype-zh', 'mspinyin') { $pinyin[0] } else { $romaji[0] }
+        $tsf::Clear(); Keys (@($w.ToCharArray() | ForEach-Object { "$_" }) + $(if ($name -in 'sebtype-zh', 'mspinyin') { 'space' } else { 'space', 'Return' })); $tsf::Settle(500)
+        $tsf::Text().Trim()
+      }
       $zh = $ime -in 'sebtype-zh', 'mspinyin'
       $words = if ($zh) { $pinyin } else { $romaji }
       $tail = if ($zh) { @('Escape') } else { @('space', 'Escape', 'Escape') }
@@ -259,6 +272,19 @@ if ($Typing) {
       try {
         if (-not $tsf::Focus()) { throw "the text field did not get the keyboard focus ($(Front-Note 'the text field'))" }
         if ($tsf::LastFront) { $null = Front-Note 'the text field' }
+        if ($ime -eq 'warmup') {
+          # Each input method's own process started and ready before the timed runs: a word of each committed,
+          # tried for up to 60 s (SebType's server deploys Rime when it starts).
+          $said = foreach ($name in $IMES.Keys) {
+            Use $name
+            $text = $null; $until = (Get-Date).AddSeconds(60)
+            while ((Get-Date) -lt $until -and ($text = Commits $name) -notmatch '[぀-ヿ一-鿿]') { Start-Sleep 3 }
+            if ($text -notmatch '[぀-ヿ一-鿿]') { throw "$name committed '$text' after 60 s, not Chinese or Japanese" }
+            "$name $text"
+          }
+          Result $Typing PASS ($said -join ', ')
+          return
+        }
         if ($ime -eq 'soak') {
           # 10+ minutes of mixed SebType typing, words committed, with memory every 30 s and any server restart.
           $minutes = [double](Get-Content "$out\soak-minutes.txt"); $end = (Get-Date).AddMinutes($minutes); $start = Get-Date
@@ -281,30 +307,38 @@ if ($Typing) {
           Result $Typing PASS "$n words in $minutes min, $($restarts.Count) server restarts"
           return
         }
+        $base = (Get-Process -Id $PID).PrivateMemorySize64
         Mem base
         Use $ime
-        # Microsoft Pinyin on TCSBackEnd starts in English and ignores Open and a write of TSF's conversion
-        # mode; Shift, its own 中/英 key, switches it.
         Out conversion_mode $tsf::Mode()  # TSF's: its low bit is 中 or かな
-        if ($ime -eq 'mspinyin' -and -not ($tsf::Mode() -band 1)) { Keys Shift_L; $tsf::Settle(300); Out conversion_mode_after_shift $tsf::Mode() }
-        $first = @(Word $words[0] $tail)
-        Out first_key_ms ('{0:F1}' -f $first[0].ms)
-        $all = @()
-        foreach ($r in 1..3) { foreach ($w in $words) { $all += Word $w $tail } }
-        $letters = @($all | Where-Object { $_.key -match '^[a-z]$' })
-        $shown = @($letters | Where-Object { $_.ms -ge 0 } | ForEach-Object { $_.ms })
-        Out keys $letters.Count; Out keys_changed_text $shown.Count
-        Out key_p50_ms (Pct $shown 0.5); Out key_p95_ms (Pct $shown 0.95); Out key_max_ms (Pct $shown 1)
+        # The first key alone, given a second: a cold input method may take longer than the gap to the next key.
+        $null = $tsf::TakeTimes(); Keys $words[0].Substring(0, 1); $tsf::Settle(1000)
+        $k, $e = $tsf::TakeTimes() -split '\|'; $k = Ms $k; $e = Ms $e
+        $fe = @($e | Where-Object { $_ -ge $k[0] } | Select-Object -First 1)
+        Out first_key_ms $(if ($fe) { '{0:F1}' -f ($fe[0] - $k[0]) } else { -1 })
+        Keys Escape; $tsf::Settle(200)
+        # Three passes over the words; the first is the cold one.
+        $all = @(foreach ($pass in 1..3) { foreach ($w in $words) { Word $w $tail $pass } })
+        foreach ($set in @{ tag = ''; keys = $all }, @{ tag = 'cold_'; keys = @($all | Where-Object pass -EQ 1) }) {
+          $letters = @($set.keys | Where-Object { $_.key -match '^[a-z]$' })
+          $shown = @($letters | Where-Object { $_.ms -ge 0 } | ForEach-Object { $_.ms })
+          $t = $set.tag
+          Out "${t}keys" $letters.Count; Out "${t}keys_changed_text" $shown.Count
+          Out "${t}key_p50_ms" (Pct $shown 0.5); Out "${t}key_p95_ms" (Pct $shown 0.95); Out "${t}key_max_ms" (Pct $shown 1)
+        }
         if (-not $zh) {
           $conv = @($all | Where-Object { $_.key -eq 'space' -and $_.ms -ge 0 } | ForEach-Object { $_.ms })
           Out convert_p50_ms (Pct $conv 0.5); Out convert_p95_ms (Pct $conv 0.95); Out convert_max_ms (Pct $conv 1)
         }
         Mem typed
-        # It was really this input method: one word committed gives Chinese or Japanese.
-        $tsf::Clear(); Keys (@($words[0].ToCharArray() | ForEach-Object { "$_" }) + $(if ($zh) { 'space' } else { 'space', 'Return' })); $tsf::Settle(500)
-        $text = $tsf::Text().Trim(); Out committed $text
+        Out in_app_private_kb ([int](((Get-Process -Id $PID).PrivateMemorySize64 - $base) / 1KB))
+        $own = @(Get-Process | Where-Object { $_.SessionId -eq $session -and $_.Name -match $OWN[$ime] })
+        Out own_procs (($own | ForEach-Object Name) -join ',')
+        Out own_private_kb ([int](($own | Measure-Object PrivateMemorySize64 -Sum).Sum / 1KB))
+        $text = Commits $ime; Out committed $text
         if ($text -notmatch '[぀-ヿ一-鿿]') { throw "$ime committed '$text', not Chinese or Japanese" }
-        Result $Typing PASS "$($letters.Count) keys, p95 $(Pct $shown 0.95) ms; '$($words[0])' gave $text"
+        $shown = @($all | Where-Object { $_.key -match '^[a-z]$' -and $_.ms -ge 0 } | ForEach-Object { $_.ms })
+        Result $Typing PASS "$($shown.Count) keys timed, p95 $(Pct $shown 0.95) ms; '$($words[0])' gave $text"
       } finally { $tsf::Stop() }
       return
     }
@@ -1030,9 +1064,9 @@ namespace SebTypeSetupTest {
 
   try {
     if ($Only -eq 'compare') {
-      # SebType next to Microsoft Pinyin and Microsoft Japanese IME (#54): a silent install of all three
+      # SebType next to Microsoft Pinyin and Microsoft Japanese IME (#54, #659): a silent install of all three
       # languages, what it left in the Start menu (#53 D10), each input method typed in a process of its
-      # own, 10+ minutes of mixed SebType typing, a silent uninstall.
+      # own, run after run, 10+ minutes of mixed SebType typing, a silent uninstall.
       Check 'compare-install' { Silent compare-install @(); 'silent, all languages' }
       Check 'compare-start-menu' {
         $menus = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
@@ -1047,7 +1081,18 @@ namespace SebTypeSetupTest {
       $ll.Add((New-Object Microsoft.InternationalSettings.Commands.WinUserLanguage ja)); $ll[2].InputMethodTips.Clear(); $ll[2].InputMethodTips.Add($JaTip); $ll[2].InputMethodTips.Add('0411:{03B5835F-F03C-411B-9CE2-AA23E1171E36}{A76C93D9-5523-4E90-AAFA-4DB112F9AC76}')
       Set-WinUserLanguageList $ll -Force -WarningAction SilentlyContinue
       Result compare-languages INFO (Languages)
-      foreach ($ime in $CompareImes -split ',') { Typing "compare-$ime" }
+      # 中文's pinyin inline in the text, as Microsoft Pinyin types it, so its keys change the field (the typing
+      # part says why); the Configurator's "Pinyin above the candidates" off.
+      $conf = "$env:APPDATA\SebType\sebtype.conf"
+      $c = if (Test-Path $conf) { [IO.File]::ReadAllText($conf) } else { '' }
+      if ($c -match '(?m)^PinyinRow=') { $c = $c -replace '(?m)^PinyinRow=.*$', 'PinyinRow=0' }
+      elseif ($c -match '(?m)^\[Candidates\]') { $c = $c -replace '(?m)^\[Candidates\]\r?$', "[Candidates]`r`nPinyinRow=0" }
+      else { $c += "`r`n[Candidates]`r`nPinyinRow=0`r`n" }
+      New-Item -ItemType Directory -Force (Split-Path $conf) | Out-Null
+      [IO.File]::WriteAllText($conf, $c)
+      Typing compare-warmup
+      # Interleaved, so what drifts on the machine during the run falls on every input method alike.
+      foreach ($r in 1..$CompareRuns) { foreach ($ime in $CompareImes -split ',') { Typing "compare-$ime-r$r" } }
       if ($SoakMinutes) {
         Set-Content "$out\soak-minutes.txt" $SoakMinutes
         Typing compare-soak ($SoakMinutes * 60 + 300)
@@ -1564,22 +1609,6 @@ Set-Content '$out\cred-delete.txt' "`$ok `$e"
     Save-MachineLog round1-install; Stop-Setup
     Check-Installed round1 en, zh, ja "en-US[0409:00000409] zh-Hans-CN[$ZhTip] ja[$JaTip]"
     Typing all
-    # Rime per key on the installed librime and data (perf-rime.exe from the librime build; #133). A timing
-    # check: only in the final performance run (Decisions #2, 2026-11-11).
-    if ($PerfRun) {
-    Check 'round1-rime-p95' {
-      if (-not (Test-Path "$root\perf-rime.exe")) { throw 'no perf-rime.exe next to test.ps1' }
-      # The child's stderr says why when it says nothing else; 'Stop' here would drop it.
-      $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-      $said = powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\perf-rime.ps1" -Root $App -Rime "$App\rime-data.zip" 2>&1
-      $code = $LASTEXITCODE
-      $ErrorActionPreference = $eap
-      $line = "$(@($said) | Where-Object { "$_" -like '*rime-p95-under-16ms*' } | Select-Object -Last 1)"
-      # Fails on a nonzero exit, and on no such line: an empty result's -notlike 'PASS *' isn't true.
-      if ($code -or $line -notlike 'PASS *') { throw "perf-rime.ps1 (librime in '$App') exit $code said: $($said -join ' | ')" }
-      $line -replace '^PASS rime-p95-under-16ms: '
-    }
-    }
     # What it learned stays through an upgrade: a mark in each learned-words folder.
     $learned | ForEach-Object { New-Item -Force $_ | Out-Null }
     Check 'round1-upgrade' { Silent round1-upgrade @(); 'silent, same languages' }
@@ -1667,7 +1696,7 @@ try {
   Add-LocalGroupMember -SID S-1-5-32-555 -Member $user  # Remote Desktop Users
   & icacls.exe $root /grant "${user}:(OI)(CI)M" | Out-Null
   $run = { param($mode, $level) New-ScheduledTaskAction -Execute powershell.exe -WorkingDirectory $root `
-      -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$root\test.ps1`" -$mode $mode$(if ($PerfRun) { ' -PerfRun' })$(if ($Only) { " -Only $Only -SoakMinutes $SoakMinutes -CompareImes $CompareImes" })" }
+      -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$root\test.ps1`" -$mode $mode$(if ($Only) { " -Only $Only -SoakMinutes $SoakMinutes -CompareImes $CompareImes -CompareRuns $CompareRuns" })" }
   Register-ScheduledTask SebType-setup-driver -Action (& $run Driver) -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $user) `
     -Principal (New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest) -Force | Out-Null
   # The typing runs as apps do, not elevated; the driver starts it, its phase in out\typing-phase.txt.
@@ -1678,8 +1707,10 @@ try {
   New-Item -ItemType Directory -Force (Split-Path $rdp) | Out-Null
   Set-Content $rdp $user, $password
   Mark 'test user made, its logon written'
-  if (-not (Wait-Until 3000 { Test-Path "$out\driver-done" })) {
-    Result driver FAIL $(if (Test-Path "$out\driver-results.txt") { 'the run took over 50 minutes' } else { "no Remote Desktop logon of $user in 50 minutes" })
+  # The comparison's runs and soak take longer than the other modes (#659).
+  $minutes = if ($Only -eq 'compare') { 25 + 2 * $CompareRuns * @($CompareImes -split ',').Count + $SoakMinutes } else { 50 }
+  if (-not (Wait-Until ($minutes * 60) { Test-Path "$out\driver-done" })) {
+    Result driver FAIL $(if (Test-Path "$out\driver-results.txt") { "the run took over $minutes minutes" } else { "no Remote Desktop logon of $user in $minutes minutes" })
   }
 } catch { Result admin FAIL $_.Exception.Message } finally {
   Mark 'driver done'
