@@ -8,8 +8,10 @@
 --   settle_ms  until the keyboard's last frame before the next tap is presented (incl. the key
 --              preview's animation)
 --   space      what a space or Enter found (its "SebType space" section): the model's ranking "ready" or
---              "waited" for, or the decoder's rule because the ranking was "late", "skipped" or "none"
---   space_ms   how long that space waited for the ranking
+--              "waited" for, or the decoder's rule because the ranking was "late", "skipped" or "none";
+--              in 中, a key that picks while the list is kept: the model's list "ready", "waited" for, "late"
+--              or "skipped" (#639)
+--   space_ms   how long that space waited for the ranking or list
 -- The model's rankings and next words, one row per job, are in jobs.sql.
 --   app_jank   the field's or the keyboard's frames in the window that missed their deadline
 --              because of the app itself (SurfaceFlinger-side misses are left out)

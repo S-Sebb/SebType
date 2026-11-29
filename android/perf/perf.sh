@@ -110,10 +110,14 @@ key_xy() { # key -> "x y". SebType's uniform layout has 10 key columns in every 
   [[ -n ${col:-} ]] || { echo "unknown key $k" >&2; return 1; }
   echo "$(( W * col / 100 )) $(( top + y * dpi / 160 ))"
 }
-taps() { # gap_ms text: types the text with monkey (G = globe, E = enter), one tap per gap
+taps() { # gap_ms text [space_gap_ms]: types the text with monkey (G = globe, E = enter), one tap per gap, a
+  # space space_gap after the key before it
   local gap=$1 text=$2 i
   { printf 'type= raw events\ncount= 1\nspeed= 1.0\nstart data >>\n'
-    for (( i = 0; i < ${#text}; i++ )); do echo "Tap($(key_xy "${text:i:1}" | tr ' ' ','))"; echo "UserWait($gap)"; done
+    for (( i = 0; i < ${#text}; i++ )); do
+      echo "Tap($(key_xy "${text:i:1}" | tr ' ' ','))"
+      echo "UserWait($([[ ${text:i+1:1} == ' ' ]] && echo "${3:-$gap}" || echo "$gap"))"
+    done
   } > "$work/taps.txt"
   "$adb" push "$work/taps.txt" /data/local/tmp/sebtype-perf-taps.txt > /dev/null
   sh monkey -f /data/local/tmp/sebtype-perf-taps.txt 1 > /dev/null 2>&1
@@ -173,10 +177,10 @@ per_key() { # trace: the per-key CSV, the English model's jobs, and the characte
   # Nothing in a typing trace restarts the keyboard, so each keyboard process started in it means one died.
   echo "crashes=$(query "$1" "$opens_sql" | grep -c '^"cold"' || true)"
 }
-typing() { # trace gap text: under one trace, types the text RUNS times, each into a fresh test field
+typing() { # trace gap text [space_gap]: under one trace, types the text RUNS times, each into a fresh test field
   local r
   trace_start "$1"
-  for (( r = 0; r < runs; r++ )); do open_field; taps "$2" "$3"; sleep 5; done
+  for (( r = 0; r < runs; r++ )); do open_field; taps "$2" "$3" "${4:-}"; sleep 5; done
   trace_stop "$1"
   per_key "$1"
   # Android 14 tells a tap's DOWN from its UP only by timing (keys.sql), so a miscount must fail here
@@ -275,12 +279,28 @@ phase_zh-deploy() { # the first-run Chinese setup (install and Rime's check) sin
     echo "built_on_device=$(sh su 0 ls "$rime_user/build" | grep -c '\.bin$')"
   fi
 }
+zh_text='nihao women jintiantianqihenhao ranhou zhongguo '
 phase_zh() {
   . "$work/geometry"
-  local text='nihao women jintiantianqihenhao ranhou zhongguo '
-  typing zh 700 "$text" | tee "$work/zh.part"
-  landed zh "${#text}" 10 60
+  typing zh 700 "$zh_text" | tee "$work/zh.part"
+  landed zh "${#zh_text}" 10 60
   echo "pss_kb=$(pss_kb zh)"
+}
+phase_zh-fast() { # zh's text, a key every 60 ms and each space 15 ms after its last letter, as with two thumbs:
+  # the space comes while the model's list for the letters is pending (#639)
+  # Android 14 tells a tap's DOWN from its UP only by a gap of 50 ms or more (keys.sql)
+  [[ $(sh getprop ro.build.version.sdk) != 34 ]] || { echo "skip=Android 14: keys.sql can't tell taps 15 ms apart"; return; }
+  . "$work/geometry"
+  typing zh-fast 60 "$zh_text" 15 | tee "$work/zh-fast.part"
+  landed zh-fast "${#zh_text}" 10 60
+  # Each space's wait as its section has it, not per tap: the engine thread can reach a space after the next tap.
+  echo "select (select c.name from slice c where c.parent_id = s.id) as outcome, round(s.dur / 1e6, 1) as ms
+    from slice s join thread_track tt on s.track_id = tt.id join thread t using (utid)
+    where s.name = 'SebType space' and s.dur >= 0 and t.upid in (select p.upid from process p
+      left join thread m on m.upid = p.upid and m.tid = p.pid where p.name = 'dev.sebb.sebtype' or m.name = 'ev.sebb.sebtype');" \
+    > "$work/spaces.sql"
+  query zh-fast "$work/spaces.sql" > "$work/zh-fast.spaces.csv"
+  echo "waits=$(grep -cE '^"?(waited|late)' "$work/zh-fast.spaces.csv" || true)"
 }
 phase_ja() {
   . "$work/geometry"
@@ -484,6 +504,7 @@ device_steps() { # under the device lock
   if [[ -n ${english:-} ]]; then check fast 300; check long 300; return; fi
   (. "$work/geometry"; taps 0 G); sleep 5 # EN → 中 (--compare's zh starts in its Chinese layout)
   check zh 600
+  check zh-fast 300
   [[ -n ${chinese:-} ]] && return
   check ja 600
   check fast 300

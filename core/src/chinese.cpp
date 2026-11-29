@@ -4,8 +4,8 @@
 // Threads: keys go to Rime on the caller's thread (the phone's engine thread). The model loads on a worker
 // thread when the engine starts, and after each change reranks Rime's first candidates, adds its own and,
 // with nothing typed, predicts the next words there, as English's model does. Until its list comes, the
-// list shown stays, so a key changes it once (#450); Rime's shows at once while the model takes longer. On the
-// PCs a key that picks meanwhile waits for it, briefly, and picks from it (#627).
+// list shown stays, so a key changes it once (#450); Rime's shows at once while the model takes longer. A key
+// that picks meanwhile waits for it, briefly, and picks from it (#627, #639).
 // The worker announces its list through READY; the frontend reads it with candidates(). Each list carries the
 // revision it was asked for, which every change (a key, a pick, the field's text, the settings) moves on,
 // so a list that comes late never shows.
@@ -347,7 +347,7 @@ class Chinese final : public Engine {
 
   bool key(const Key &k) override {
     const bool plain = !k.release && !(k.mods & (mod::Ctrl | mod::Alt | mod::Super));
-    if (plain && paths_.pickWaits && rime_->composing() && shownRev_ != rev_ && picks(k.sym)) catchUp();
+    if (plain && rime_->composing() && shownRev_ != rev_ && picks(k.sym)) catchUp();
     if (plain && rime_->composing() && modelShown_) {
       // What Rime would commit or highlight is in its own order: the model's list picks and highlights in
       // its own instead. Paging keys are rime-ice's: Page Up/Down and - =.
@@ -553,20 +553,36 @@ class Chinese final : public Engine {
   // Keys that pick from the list or commit its first.
   static bool picks(uint32_t sym) { return sym == ks::space || digitOf(sym) > 0 || commitsFirst(sym); }
 
-  // The PCs' box shows the list from before the last key until the model's comes (#450): a key that picks
-  // meanwhile waits for it, up to the hold's own bound, and the list is made again, the model's or, if it
-  // hasn't come, Rime's. What the key commits is then what the box shows next (#627). Keys typed meanwhile wait
-  // in the host's queue: both PCs' hosts hand keys to the engine one at a time.
+  // The box or the phone's strip shows the list from before the last key until the model's comes (#450): a key
+  // that picks meanwhile waits for it, up to the hold's own bound, and the list is made again, the model's or,
+  // if it hasn't come, Rime's. What the key commits is then from what shows next (#627, #639). Keys typed
+  // meanwhile wait in the host's queue: every host hands keys to the engine one at a time, the phone's on its
+  // engine thread, not the main one (NativeCore.post).
+  // The wait is traced as English's space is, which android/perf/perf.sh reads per key: a "SebType space"
+  // section as long as the wait, holding one named by what the key found: the model's list "ready", "waited"
+  // for, "late" (the wait timed out), or "skipped" (not expected within kHold, or no model) (#639).
   void catchUp() {
     {
+      TraceSection section("SebType space");
+      const char *outcome;
       std::unique_lock l(mutex_);
-      if (!done_.wait_for(l, kHold, [&] { return !holding(); })) gaveUp_ = rev_;
+      if (resultRev_ == rev_) outcome = "ready";
+      else if (!holding()) outcome = "skipped";
+      else if (done_.wait_for(l, kHold, [&] { return !holding(); })) outcome = "waited";
+      else {
+        // The model's lists take longer now than the last one that came: until one comes again, keys neither
+        // hold the list nor wait for it. On a slow phone typed on fast, every list after a quick one is dropped
+        // for the next key, and every Space waited in vain (#639).
+        outcome = "late";
+        jobTime_ = kHold + std::chrono::milliseconds(1);
+      }
+      TraceSection mark(outcome);
     }
     list(std::max(rime_->pageSize(), 1) + 1);
   }
   // Under mutex_: the list shown stays, as the model's for this revision is expected within kHold (#450).
   bool holding() const {
-    return resultRev_ != rev_ && askedRev_ == rev_ && model_ && jobTime_ <= kHold && gaveUp_ != rev_;
+    return resultRev_ != rev_ && askedRev_ == rev_ && model_ && jobTime_ <= kHold;
   }
 
   // Keys Rime takes as "commit the first candidate, then this": printable ASCII but letters, digits, the
@@ -861,7 +877,8 @@ class Chinese final : public Engine {
       resultFirst_ = first;
       resultRev_ = job.rev;
       results_++;
-      if (job.fix.empty()) jobTime_ = std::chrono::steady_clock::now() - start;
+      // Rankings only: the next words come faster, and would undo a wait's finding that rankings are late (#639)
+      if (job.fix.empty() && !job.input.empty()) jobTime_ = std::chrono::steady_clock::now() - start;
       else fixDone_ = job.rev;
       // A list for the input: once it has shown, the caller's thread looks up the corrections (askFixes).
       const bool fixes = job.fixable && job.fix.empty() && first;
@@ -984,8 +1001,7 @@ class Chinese final : public Engine {
   std::atomic<uint64_t> fixDue_{~uint64_t{0}};   // the revision whose corrections the worker asked for (#478)
   uint64_t fixDone_ = ~uint64_t{0};             // the revision whose corrections were weighed, or had none
   uint64_t askedRev_ = ~uint64_t{0};          // the last revision the model was asked a list for
-  uint64_t gaveUp_ = ~uint64_t{0};            // the revision a key waited for the model's list in vain
-  std::chrono::steady_clock::duration jobTime_{};  // how long the last list that came took
+  std::chrono::steady_clock::duration jobTime_{};  // how long the last ranking that came took, or past kHold after a wait timed out
   std::atomic<uint64_t> revNow_{0};
   std::atomic<uint64_t> working_{~uint64_t{0}};
 };

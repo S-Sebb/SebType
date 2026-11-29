@@ -221,6 +221,21 @@ for job, what in (
         "zh",
         f"{len(times)} done; budget 20 ms p95 (#264)",
     )
+# A 中 space typed while the model's list for its letters is pending waits for it, up to 100 ms (#639): the same
+# "SebType space" section as English's.
+spaces = rows("zh-fast", ".spaces")
+n = {
+    k: sum(r["outcome"] == k for r in spaces)
+    for k in ("ready", "waited", "late", "skipped")
+}
+row(
+    "中 fast: a space's wait for the model's list, median / p95",
+    p([float(r["ms"]) for r in spaces if r["outcome"] in ("waited", "late")]),
+    "zh-fast",
+    f"60 ms per key, a space 15 ms after its last letter; the {n['waited'] + n['late']} spaces that waited: the list came {n['waited']}, "
+    f"not within 100 ms {n['late']}; of {len(spaces)} that found the list kept, it had come {n['ready']}, "
+    f"wasn't expected in time {n['skipped']}",
+)
 for name, d, ph, note in (
     ("Fast typing", fast, "fast", "100 ms per key"),
     ("Long field", long_, "long", "20,000 characters, 100 ms per key"),
