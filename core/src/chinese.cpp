@@ -809,7 +809,7 @@ class Chinese final : public Engine {
     {
       TraceSection section("SebType zh load");
       try {
-        if (!paths_.model.empty()) model = std::make_unique<zh_lm::Model>(paths_.model, paths_.threads);
+        if (!paths_.model.empty()) model = std::make_unique<zh_lm::Model>(paths_.model, paths_.threads, paths_.polling);
       } catch (const std::exception &e) {
         std::fprintf(stderr, "sebtype: %s\n", e.what());
       }

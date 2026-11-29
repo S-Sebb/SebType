@@ -385,29 +385,42 @@ FCITX_RUNS=5 pc/linux/perf.sh       # runs of each private Fcitx5 (default 3, at
 It never touches the running Fcitx5 session:
 
 - **Rime with rime-ice:** times each key followed by reading the candidate menu (as Fcitx5 does)
-  through SebType's librime, on a temporary copy of `~/.local/share/fcitx5/rime` (or `RIME_DIR`), deleted on
-  exit. Then it times the first deploy of SebType's Chinese data (`data/rime/build.sh`) with setup's patches,
-  what a new PC or an update costs, with its peak memory: the tables come compiled and the patched schemas'
-  prisms are built; the row fails if the deploy built no prism for rime_ice. (The user's folder holds no
-  dictionary sources, so a deploy of it without `build/` compiled nothing, #656.)
+  through SebType's librime, on a temporary copy of `~/.local/share/fcitx5/rime` (or `RIME_DIR`; without
+  rime-ice there, SebType's data with setup's patches), deleted on exit. Then it times the first deploy of
+  SebType's Chinese data (`data/rime/build.sh`) with setup's patches, what a new PC or an update costs, with
+  its peak memory: the tables come compiled and rime_ice's prism is built, as setup's patches change only its
+  schema; the row fails if the deploy built no prism for rime_ice (the user's folder holds no dictionary
+  sources, so a deploy of it without `build/` compiled nothing, #656), or another one too (a patch in
+  `default.custom.yaml` goes into every schema, and rebuilt all four prisms, #666).
 - **Mozc:** loads SebType's `libsebtype-mozc.so` into Python, with its own empty profile, as the add-on runs
   it (`pc/linux/perf-mozc.py`): suggestions per key, and conversion with Space. Each word is
   reverted, so nothing is learned.
 - **Next to the reference keyboards (#659):** the same 中文 and 日本語 typing in a private Fcitx5 running this
-  tree's build (#655) and in one running Fcitx5's own Pinyin (fcitx5-chinese-addons) and fcitx5-mozc, each in
-  its own D-Bus session with a throwaway profile, never the desktop's (`pc/linux/perf-fcitx5.py`, all runs
-  under nobara-pc's lock), `FCITX_RUNS` times each, in turn. Each run starts Fcitx5 twice: the first start
-  (SebType's deploys Rime) gives its peak, the second is typed into. Rows: key → box p50 and p95 per language
-  (from the key's press until the panel's last update with none for 250 ms after it, so SebType's model's
-  list counts, its correction after a 300 ms pause doesn't), and RSS at start, after 中文, after 日本語 too
-  (with the reference's mozc_server, which fcitx5-mozc runs apart; SebType runs Mozc inside Fcitx5) and the
-  first start's peak. A row compares the medians of the runs: SebType is worse when its median is above the
-  reference's by more than the noise, the larger spread (max − min) of either keyboard's runs in the same
-  perf.sh, and better when it is below by more; a worse row fails. SebType's RSS after 中文 is also split into
-  anonymous memory, Rime's mapped files and libraries; each run's smaps is kept.
+  tree's build (#655), in one running the same build without its 中文 model (Rime alone), and in one running
+  Fcitx5's own Pinyin (fcitx5-chinese-addons) and fcitx5-mozc, each in its own D-Bus session with a throwaway
+  profile, never the desktop's (`pc/linux/perf-fcitx5.py`; on nobara-pc under its lock, in a yanglab16 kde-emu
+  session without one), `FCITX_RUNS` times each, in turn. Each run starts Fcitx5 twice: the first start
+  (SebType's deploys Rime) gives its peak, the second is typed into. A key's time runs from its press until the
+  panel's last update with none for 250 ms after it, so SebType's model's list counts, its correction after a
+  300 ms pause doesn't. RSS counts the reference's mozc_server, which fcitx5-mozc runs apart; SebType runs Mozc
+  inside Fcitx5. `pc/linux/perf-compare.py` makes the rows:
+  - Like for like (Decisions #2 2026-11-29, #666): 中文 key → box p50 and p95 with Rime alone, 日本語's, RSS at
+    start, RSS after 中文 and 日本語 without the model, and the first start's peak with it. A row compares the
+    medians of the runs: SebType is worse when its median is above the reference's by more than the noise, the
+    larger spread (max − min) of either keyboard's runs in the same perf.sh, and better when it is below by
+    more; a worse row fails.
+  - The 中文 model's own cost: what it adds to the 中文 key → box p50 and p95, to the RSS after 中文 and 日本語 and
+    to Fcitx5's CPU time (user and system) while 中文 is typed, each run's value with the model less the same run's without it, the median. 0.3.0's, per machine, is in
+    `pc/linux/perf-baseline.tsv`; the cost grew, and the row fails, when it is above 0.3.0's by more than the
+    larger noise of the two. `PERF_BASELINE=1 pc/linux/perf.sh` writes the run's cost in for its machine (a
+    kde-emu session counts as its host).
+
+  SebType's RSS after 中文 is also split into anonymous memory, Rime's mapped files and libraries; each run's
+  smaps is kept. The table gives the load average before and after the runs, as yanglab16 is shared.
 
 It needs gcc, python3 with dbus and gobject, bwrap, rpm2cpio, unzip, fcitx5, devq, librime with librime-lua,
-and fcitx5-chinese-addons and fcitx5-mozc for the reference; it unpacks SebType's input method and librime
+and fcitx5-chinese-addons and fcitx5-mozc for the reference (in a kde-emu session: `kde-emu <session> root dnf
+install fcitx5-chinese-addons fcitx5-mozc librime-lua gcc`, with the builds made on the host first); it unpacks SebType's input method and librime
 (built first when they aren't cached) and times their Rime and Mozc. It compiles against
 `engines/librime`'s headers. Results: `~/scratch/SebType/<issue>/pc-perf.md` and
 `pc-perf-results.txt`.

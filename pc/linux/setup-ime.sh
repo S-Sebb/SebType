@@ -1157,9 +1157,13 @@ done
 # 13. Ctrl+Shift+F switches Chinese between simplified and traditional output at any time (#36), as on
 # Windows; Ctrl+F alone stays Find. It toggles rime-ice's traditionalization option, which converts only
 # what Rime outputs, so learned words stay shared. Both keysyms, because Shift may send either. The
-# bindings are appended to default.yaml's, keeping the file's other patches.
-default_custom=$rime_dir/default.custom.yaml
-src=$default_custom; [[ -f $src ]] || src=/dev/null
+# bindings are appended to the schema's, keeping the file's other patches. They and 13a's page size go in
+# rime_ice.custom.yaml, not default.custom.yaml: Rime puts default.yaml's menu and key bindings into every
+# schema, so a patch there rebuilt all four of the data's prisms on a first start, 11 s and 109 MB instead
+# of 0.5 s and 23 MB (#666).
+# save_once FILE: the backup of FILE as it was before this run, when an earlier step hasn't made one.
+save_once() { [[ ! -f $1 || -f $backup/${1##*/} ]] || save "$1"; }
+src=$rime_custom; [[ -f $src ]] || src=/dev/null
 if ! grep -q 'toggle: traditionalization, accept: Control+Shift+f }' "$src" ||
   ! grep -q 'toggle: traditionalization, accept: Control+Shift+F }' "$src"; then
   want_custom=$(awk '
@@ -1168,23 +1172,44 @@ if ! grep -q 'toggle: traditionalization, accept: Control+Shift+f }' "$src" ||
     { print } /^  key_binder\/bindings\/\+:/ && !done { binds(); done = 1 }
     END { if (!done) { print (NR ? "" : "patch:") "\n  # SebType: Ctrl+Shift+F switches 简/繁 (#36)\n  key_binder/bindings/+:"; binds() } }' "$src")
   # A file without key_binder/bindings/+ gets it at its end, which is inside its patch: block.
-  if change "Ctrl+Shift+F switches Chinese 简/繁 in $default_custom (backup in $backup)"; then
-    [[ -f $default_custom ]] && save "$default_custom"
-    mkdir -p "$rime_dir"; printf '%s\n' "$want_custom" > "$default_custom"
+  if change "Ctrl+Shift+F switches Chinese 简/繁 in $rime_custom (backup in $backup)"; then
+    save_once "$rime_custom"
+    mkdir -p "$rime_dir"; printf '%s\n' "$want_custom" > "$rime_custom"
     rime_changed=1
   fi
 fi
 
 # 13a. 6 candidates per page (Decisions #2, #163; rime-ice has 5), as on Windows. Only when the user has no
 # page size of their own: the Configurator writes theirs here too, and shows 6 when there is none.
-src=$default_custom; [[ -f $src ]] || src=/dev/null
-if ! grep -q '^  menu/page_size:' "$src" &&
-  change "6 Chinese candidates per page in $default_custom (backup in $backup)"; then
-  want_custom=$(awk '{ print } /^patch:/ && !done { print line; done = 1 }
-    END { if (!done) print "patch:\n" line }' line='  menu/page_size: 6  # SebType: 6 candidates per page (#163)' "$src")
-  # Step 13 may have saved the file as it was already.
-  [[ -f $default_custom && ! -f $backup/default.custom.yaml ]] && save "$default_custom"
-  mkdir -p "$rime_dir"; printf '%s\n' "$want_custom" > "$default_custom"
+# Setups and Configurators before 0.3.0 wrote the page size and 13's bindings in default.custom.yaml: they
+# leave it, the page size for rime_ice.custom.yaml, and the file goes when nothing else is left in it.
+default_custom=$rime_dir/default.custom.yaml
+old_page=$(grep -m1 '^  menu/page_size:' "$default_custom" 2>/dev/null || :)
+# The page size is in rime_ice.custom.yaml before it leaves default.custom.yaml, so a setup stopped between
+# the two keeps it.
+src=$rime_custom; [[ -f $src ]] || src=/dev/null
+line=$old_page what="move the page size of $default_custom to"
+[[ -n $line ]] || line='  menu/page_size: 6  # SebType: 6 candidates per page (#163)' what="6 Chinese candidates per page in"
+if ! grep -q '^  menu/page_size:' "$src" && change "$what $rime_custom (backup in $backup)"; then
+  # At the end, as step 12's lines go right under patch: and would otherwise swap places with it every run.
+  want_custom=$(awk '{ print } END { if (!NR) print "patch:"; print line }' line="$line" "$src")
+  save_once "$rime_custom"
+  mkdir -p "$rime_dir"; printf '%s\n' "$want_custom" > "$rime_custom"
+  rime_changed=1
+fi
+if grep -q '^  menu/page_size:\|toggle: traditionalization, accept: Control+Shift+[fF] }' "$default_custom" 2>/dev/null &&
+  change "move SebType's Ctrl+Shift+F and page size out of $default_custom, so a deploy rebuilds only rime_ice's prism (backup in $backup)"; then
+  # A bindings entry goes when SebType's were all it had: its header waits, past blank and comment lines,
+  # for an item of the person's own.
+  want_default=$(awk '
+    /^  menu\/page_size:|^  # SebType: Ctrl\+Shift\+F|toggle: traditionalization, accept: Control\+Shift\+[fF] }/ { next }
+    held != "" { if (/^ *(#.*)?$/) { kept = kept $0 "\n"; next }; if (/^ *- /) print held; printf "%s", kept; held = kept = "" }
+    /^  key_binder\/bindings\/\+:$/ { held = $0; next }
+    { print }
+    END { printf "%s", kept }' "$default_custom")
+  save_once "$default_custom"
+  if grep -qv -e '^patch:$' -e '^ *$' <<<"$want_default"; then printf '%s\n' "$want_default" > "$default_custom"
+  else rm "$default_custom"; fi
   rime_changed=1
 fi
 

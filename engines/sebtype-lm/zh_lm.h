@@ -36,7 +36,8 @@ struct Text {
 
 class Model {
 public:
-    explicit Model(const std::string &path, int threads = 1);
+    // POLLING: the threads spin for the next decode (llama.cpp's default) instead of sleeping between them.
+    explicit Model(const std::string &path, int threads = 1, bool polling = true);
     ~Model();
     Model(const Model &) = delete;
     Model &operator=(const Model &) = delete;

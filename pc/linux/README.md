@@ -86,9 +86,9 @@ Already ran `dnf remove`? Install SebType again, then run the two commands: inst
 copies, so the oldest are still the ones from before SebType.
 
 These stay: KWin's virtual keyboard (Fcitx 5), XMODIFIERS, the WeChat launcher fix, Alt+\` taken from Plasma's
-"Walk Through Windows of Current Application" (System Settings → Shortcuts → KWin), and Rime's Ctrl+Shift+F and 6
-candidates per page in `~/.local/share/fcitx5/rime/default.custom.yaml` and `sebtype_typo/keyboard: pc` in
-`rime_ice.custom.yaml`, which only SebType reads.
+"Walk Through Windows of Current Application" (System Settings → Shortcuts → KWin), and Rime's Ctrl+Shift+F, 6
+candidates per page and `sebtype_typo/keyboard: pc` (which only SebType reads) in
+`~/.local/share/fcitx5/rime/rime_ice.custom.yaml`.
 
 ## What it does, and why
 
@@ -116,8 +116,8 @@ candidates per page in `~/.local/share/fcitx5/rime/default.custom.yaml` and `seb
 | Japanese and English names | `mozc.conf` named 日本語 and `keyboard-us.conf` named English in the same `inputmethod` folder. Setup restarts a running Fcitx5 under KWin to show them (#445) | The tray menu and the Super+Space popup read English · 中文 · 日本語 instead of Keyboard - English (US) · Rime · Mozc (#92). An entry there also renames the keyboard addon's built-in `keyboard-us`; its layout still comes from the id |
 | Typo correction | `sebtype_typo/keyboard: pc` in the same `rime_ice.custom.yaml` | Chinese typo correction (#46) weighs a PC keyboard's neighbour keys instead of the phone's touch grid |
 | Chinese data | Builds SebType's Chinese data with `data/rime/build.sh` (cached in `~/scratch/SebType/cache`; the first build needs gcc, g++ and OpenCC and takes about a minute) and unzips it into `~/.local/share/fcitx5/rime` over the files of the same name, then removes the dictionary sources (`*.dict.yaml`) it has prebuilt tables for. Learned words, `*.custom.yaml` and an existing `custom_phrase.txt` stay. Every file it replaces or removes is kept first in `~/.local/share/sebtype/rime-before`, and `sebtype-data.txt` in Rime's folder names the data installed. Rime then deploys it (Rime deploy, below) | Chinese on Linux types with the same data as the phone and Windows: rime-ice's schemas and Lua with 白霜's dictionary, and SebType's typo correction (#46, #102), so `xoaoshi` gives 小时 first. Full pinyin is its only scheme, and 简 → 繁 its only menu switch: punctuation, emoji, half-width and the other switches stay at their defaults (#117) |
-| 简/繁 key | Ctrl+Shift+F toggles rime-ice's `traditionalization` option at any time, added to `key_binder/bindings` in `~/.local/share/fcitx5/rime/default.custom.yaml`, keeping the file's other patches | Chinese switches between simplified and traditional output, as with Weasel on Windows. Only the output changes, so learned words stay shared; Ctrl+F alone stays Find in apps |
-| Candidates per page | `menu/page_size: 6` in the same `default.custom.yaml`, only when it has no page size yet | 6 Chinese candidates per page instead of rime-ice's 5 (Decisions #2, #163). A page size of the user's own, which the Configurator writes there too, stays |
+| 简/繁 key | Ctrl+Shift+F toggles rime-ice's `traditionalization` option at any time, added to `key_binder/bindings` in `~/.local/share/fcitx5/rime/rime_ice.custom.yaml`, keeping the file's other patches. Not in `default.custom.yaml`: Rime puts `default.yaml`'s keys and menu into every schema, so a patch there rebuilds all four of the data's prisms when Rime deploys (11 s and 109 MB on a first start instead of 0.5 s and 23 MB, #666). Setups and Configurators before 0.3.0 wrote this and the page size there: they move, and the file goes when nothing else is left in it | Chinese switches between simplified and traditional output, as with Weasel on Windows. Only the output changes, so learned words stay shared; Ctrl+F alone stays Find in apps |
+| Candidates per page | `menu/page_size: 6` in the same `rime_ice.custom.yaml`, only when it has no page size yet | 6 Chinese candidates per page instead of rime-ice's 5 (Decisions #2, #163). A page size of the user's own, which the Configurator writes there too, stays |
 | Rime deploy | When any of the Chinese steps changed something and Fcitx5 runs, asks it over D-Bus to redeploy Rime, which it does in the background | The changes apply without a Deploy menu entry, which SebType's tray menu doesn't have |
 | SebType Configurator | Builds `pc/configurator` with Rust's `cargo` when its sources changed, and installs it in `~/.local/share/sebtype/configurator` with the app-menu entry **SebType Configurator** (`sebtype-configurator.desktop`) and the phone's pig as its icon. Without Rust it only warns | SebType's settings without editing YAML: see [SebType Configurator](#sebtype-configurator) |
 
@@ -175,7 +175,7 @@ settings and own words) and About. It shows them in English, 中文
 or 日本語, following the system language (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`; Windows' display
 language), English for any other (#118): the English is in `ui/*.slint` inside `@tr`, and
 `lang/{zh,ja}/LC_MESSAGES/sebtype-configurator.po` are built into the program. It writes the same files the
-engines read (`rime_ice.custom.yaml`, `default.custom.yaml`, `custom_phrase.txt`, Mozc's `config1.db` and
+engines read (`rime_ice.custom.yaml`, `custom_phrase.txt`, Mozc's `config1.db` and
 `user_dictionary.db`, Fcitx5's `classicui.conf` and group) and tells a running Fcitx5 over D-Bus, so a
 change shows at the next key; Chinese changes redeploy Rime.
 

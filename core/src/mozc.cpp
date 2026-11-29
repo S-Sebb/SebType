@@ -328,7 +328,7 @@ class Mozc final : public Engine {
 
  private:
   int rimePageSize() const {
-    std::ifstream f(std::filesystem::u8path(rimeUserDir_ + "/default.custom.yaml"));
+    std::ifstream f(std::filesystem::u8path(rimeUserDir_ + "/rime_ice.custom.yaml"));
     for (std::string line; std::getline(f, line);) {
       const auto at = line.find("menu/page_size:");
       if (at != std::string::npos && line.find_first_not_of(' ') == at) {
