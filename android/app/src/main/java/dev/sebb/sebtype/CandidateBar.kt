@@ -360,8 +360,8 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
 /** The header's title, shrunk to fit, is drawn while at least this big */
 private const val MIN_TITLE_DP = 11f
 
-/** The action bar button's pig reaches this far from the centre of its 16 dp circle */
-private const val PIG_RADIUS_DP = 14f
+/** The action bar button's pig reaches this far from its centre: to the edge of its 16 dp circle */
+private const val PIG_RADIUS_DP = 16f
 
 /** An English slot's room on each side of its word: the chip's 5 dp inset and its padding around the word */
 private const val SLOT_PAD_DP = 13f
