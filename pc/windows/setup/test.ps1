@@ -965,8 +965,11 @@ namespace SebTypeSetupTest {
   # 'all' takes about 5 minutes (#503's dan check added 40 s); past the limit the driver goes on under it.
   function Typing($phase, [int]$seconds = 420) {
     Set-Content "$out\typing-phase.txt" $phase
+    # The last phase writes its done file before its process exits, and a start while it still runs is
+    # ignored, so the phase would never run (#659: 日本語's TSF host can take seconds to exit).
+    if (-not (Wait-Until 60 { (Get-ScheduledTask SebType-setup-typing).State -ne 'Running' })) { Result "typing-$phase" FAIL 'the last typing phase still ran 60 s after it was done'; return }
     Start-ScheduledTask SebType-setup-typing
-    if (-not (Wait-Until $seconds { Test-Path "$out\typing-$phase-done" })) { Result "typing-$phase" FAIL "the typing checks took over $seconds s" }
+    if (-not (Wait-Until $seconds { Test-Path "$out\typing-$phase-done" })) { Result "typing-$phase" FAIL "the typing checks took over $seconds s"; return }
     Get-Content -Encoding utf8 "$out\typing-$phase-results.txt" | Where-Object { $_ } | ForEach-Object { Add-Content -Encoding utf8 $results $_; Write-Host $_ }
   }
 
