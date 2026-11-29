@@ -192,8 +192,9 @@ is Microsoft Pinyin for 中文 and the Microsoft Japanese IME for 日本語, bot
 Server 2022 too). `PERF_RUN=1 pc/windows/setup/test-tcsbackend.sh` installs SebType silently for the
 test user and puts Microsoft's two next to SebType's in its language list. The same keys then go through
 each one, real keys as above, into the test's TSF text field (`setup/TsfHost.cs`): 14 pinyin words (rime-ice's
-common ones, a sentence among them) and 7 romaji words, three passes per run, each word ended with Escape
-(Japanese: Space converts first), so nothing is learned.
+common ones, a sentence among them) and 7 romaji words, three passes per run. The timed words end with
+Escape (Japanese: Space converts first), so they teach nothing; each run then commits one word, as the
+warm-up does, to check it typed in that input method, the same for all four.
 
 - **One untimed word of each first**, so each input method's own process is up and ready, as from a
   person's logon (SebType's server deploys Rime when it starts).
@@ -204,7 +205,9 @@ common ones, a sentence among them) and 7 romaji words, three passes per run, ea
   the field's text, its composition. SebType's 中文 types its pinyin inline for this (`PinyinRow=0`, the
   Configurator's "Pinyin above the candidates" off), as Microsoft Pinyin does: in the default pinyin row
   its keys change no text, and inline does the window's work and the field's. The first key of each run is
-  timed alone, with a second to answer.
+  timed alone, with a second to answer. A key the field didn't change for before the next key came is
+  no time but a **missed key**: its own row, the share of a run's keys, so a slow tail can't drop out
+  of the percentiles unseen (Space's conversions alike).
 - **Memory** is private bytes: the app's growth from before the input method was switched on to after its
   typing, and the input method's own processes after typing (SebType's `sebtype-server`, which holds both
   languages; Microsoft Pinyin's `ChsIME`; Microsoft's Japanese IME runs inside the app). The
@@ -214,6 +217,8 @@ common ones, a sentence among them) and 7 romaji words, three passes per run, ea
   median is above Microsoft's by more than the noise, **better** when below by more, else **the same**. A
   worse row is a FAIL line; the table, with each side's median and range, goes to
   `~/scratch/SebType/<issue>/compare-windows-<time>.md`.
+- A row without 2 or more runs of each side with a value fails, as does one whose input method's own
+  process wasn't found (SebType's server, Microsoft Pinyin's ChsIME).
 - After the runs, 12 minutes of mixed SebType typing (`SOAK_MIN`) check for server restarts: 0 crashes stay
   absolute, so a restart fails.
 

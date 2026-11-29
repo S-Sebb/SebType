@@ -275,7 +275,7 @@ if ($Typing) {
         if ($ime -eq 'warmup') {
           # Each input method's own process started and ready before the timed runs: a word of each committed,
           # tried for up to 60 s (SebType's server deploys Rime when it starts).
-          $said = foreach ($name in $IMES.Keys) {
+          $said = foreach ($name in (Get-Content "$out\compare-imes.txt") -split ',') {
             Use $name
             $text = $null; $until = (Get-Date).AddSeconds(60)
             while ((Get-Date) -lt $until -and ($text = Commits $name) -notmatch '[぀-ヿ一-鿿]') { Start-Sleep 3 }
@@ -304,7 +304,9 @@ if ($Typing) {
           }
           Out words $n; Out restarts $restarts.Count; $restarts | ForEach-Object { Out restart $_ }
           Out text_chars $tsf::Text().Length; Out text_sample ($tsf::Text().Substring(0, [math]::Min(40, $tsf::Text().Length)))
-          Result $Typing PASS "$n words in $minutes min, $($restarts.Count) server restarts"
+          # 0 crashes stay absolute (Decisions #2): a restart, or a server gone at the end, fails.
+          $alive = @(Get-Process sebtype-server -ErrorAction SilentlyContinue | Where-Object SessionId -EQ $session).Count
+          Result $Typing $(if ($restarts.Count -or -not $alive) { 'FAIL' } else { 'PASS' }) "$n words in $minutes min, $($restarts.Count) server restarts$(if (-not $alive) { ', no sebtype-server running at the end' })"
           return
         }
         $base = (Get-Process -Id $PID).PrivateMemorySize64
@@ -314,6 +316,7 @@ if ($Typing) {
         # The first key alone, given a second: a cold input method may take longer than the gap to the next key.
         $null = $tsf::TakeTimes(); Keys $words[0].Substring(0, 1); $tsf::Settle(1000)
         $k, $e = $tsf::TakeTimes() -split '\|'; $k = Ms $k; $e = Ms $e
+        if ($k.Count -ne 1) { throw "the hook saw $($k.Count) keys for the first key" }
         $fe = @($e | Where-Object { $_ -ge $k[0] } | Select-Object -First 1)
         Out first_key_ms $(if ($fe) { '{0:F1}' -f ($fe[0] - $k[0]) } else { -1 })
         Keys Escape; $tsf::Settle(200)
@@ -327,7 +330,9 @@ if ($Typing) {
           Out "${t}key_p50_ms" (Pct $shown 0.5); Out "${t}key_p95_ms" (Pct $shown 0.95); Out "${t}key_max_ms" (Pct $shown 1)
         }
         if (-not $zh) {
-          $conv = @($all | Where-Object { $_.key -eq 'space' -and $_.ms -ge 0 } | ForEach-Object { $_.ms })
+          $spaces = @($all | Where-Object key -EQ 'space')
+          $conv = @($spaces | Where-Object { $_.ms -ge 0 } | ForEach-Object { $_.ms })
+          Out converts $spaces.Count; Out converts_changed_text $conv.Count
           Out convert_p50_ms (Pct $conv 0.5); Out convert_p95_ms (Pct $conv 0.95); Out convert_max_ms (Pct $conv 1)
         }
         Mem typed
@@ -1090,6 +1095,7 @@ namespace SebTypeSetupTest {
       else { $c += "`r`n[Candidates]`r`nPinyinRow=0`r`n" }
       New-Item -ItemType Directory -Force (Split-Path $conf) | Out-Null
       [IO.File]::WriteAllText($conf, $c)
+      Set-Content "$out\compare-imes.txt" $CompareImes  # for the typing part's warm-up
       Typing compare-warmup
       # Interleaved, so what drifts on the machine during the run falls on every input method alike.
       foreach ($r in 1..$CompareRuns) { foreach ($ime in $CompareImes -split ',') { Typing "compare-$ime-r$r" } }

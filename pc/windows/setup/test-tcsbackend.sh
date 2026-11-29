@@ -272,7 +272,9 @@ fi
 iconv -f UTF-8 "$out/logs/setup-results.txt" 2>/dev/null | sed 's/^\xef\xbb\xbf//' | grep -aE '^(PASS|FAIL|SKIP|BLOCKED|INFO) ' | tee "$out/results.txt"
 [ -s "$out/results.txt" ] || echo "FAIL results: test.ps1 wrote no results (logs: $out/logs)"
 if [ "${ONLY:-}" = compare ]; then
-  python3 "$here/compare-table.py" "$out/logs" "$out/compare.md" | tee -a "$out/results.txt"
+  # Its exit says only whether a row is worse, which its FAIL lines say too; no table at all is a FAIL of its own.
+  { python3 "$here/compare-table.py" "$out/logs" "$out/compare.md" || [ -s "$out/compare.md" ] ||
+    echo "FAIL compare-table: compare-table.py wrote no table (logs: $out/logs)"; } | tee -a "$out/results.txt"
   cp "$out/compare.md" "$TASK_OUT/compare-windows-$stamp.md" 2>/dev/null
 fi
 mark 'logs fetched'

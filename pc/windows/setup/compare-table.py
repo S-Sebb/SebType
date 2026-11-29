@@ -18,17 +18,32 @@ PAIRS = {
     "中文": ("sebtype-zh", "mspinyin", "Microsoft Pinyin"),
     "日本語": ("sebtype-ja", "msime", "Microsoft Japanese IME"),
 }
-KEY_ROWS = [  # (row id, label, key in the run's file)
-    ("key-p50", "per key p50, all passes", "key_p50_ms"),
-    ("key-p95", "per key p95, all passes", "key_p95_ms"),
-    ("cold-p50", "per key p50, cold first pass", "cold_key_p50_ms"),
-    ("cold-p95", "per key p95, cold first pass", "cold_key_p95_ms"),
-    ("first-key", "first key in a fresh app", "first_key_ms"),
+KEY_ROWS = [  # (row id, label, key in the run's file, unit)
+    ("key-p50", "per key p50, all passes", "key_p50_ms", "ms"),
+    ("key-p95", "per key p95, all passes", "key_p95_ms", "ms"),
+    (
+        "missed",
+        "keys missed (no change before the next key), all passes",
+        "missed_pct",
+        "%",
+    ),
+    ("cold-p50", "per key p50, cold first pass", "cold_key_p50_ms", "ms"),
+    ("cold-p95", "per key p95, cold first pass", "cold_key_p95_ms", "ms"),
+    ("cold-missed", "keys missed, cold first pass", "cold_missed_pct", "%"),
+    ("first-key", "first key in a fresh app", "first_key_ms", "ms"),
 ]
 JA_ROWS = [
-    ("convert-p50", "conversion (Space) p50", "convert_p50_ms"),
-    ("convert-p95", "conversion (Space) p95", "convert_p95_ms"),
+    ("convert-p50", "conversion (Space) p50", "convert_p50_ms", "ms"),
+    ("convert-p95", "conversion (Space) p95", "convert_p95_ms", "ms"),
+    ("convert-missed", "conversions missed", "convert_missed_pct", "%"),
 ]
+# The missed share: the keys that changed no text before the next key are left out of the percentiles,
+# so a slow tail shows here instead (#659).
+MISSED = {
+    "missed_pct": ("keys", "keys_changed_text"),
+    "cold_missed_pct": ("cold_keys", "cold_keys_changed_text"),
+    "convert_missed_pct": ("converts", "converts_changed_text"),
+}
 
 
 def runs(logs, ime):
@@ -40,6 +55,9 @@ def runs(logs, ime):
             k, sep, v = line.partition("=")
             if sep:
                 values.setdefault(k, v)
+        for key, (sent, changed) in MISSED.items():
+            if values.get(sent, "0") not in ("", "0") and values.get(changed):
+                values[key] = str(100 * (1 - int(values[changed]) / int(values[sent])))
         out[int(f.stem.rsplit("-r", 1)[1])] = values
     return out
 
@@ -84,14 +102,14 @@ def main(logs, table):
 
     for lang, (ours_ime, theirs_ime, ref) in PAIRS.items():
         ours, theirs = runs(logs, ours_ime), runs(logs, theirs_ime)
-        for rid, label, key in KEY_ROWS + (JA_ROWS if lang == "日本語" else []):
+        for rid, label, key, unit in KEY_ROWS + (JA_ROWS if lang == "日本語" else []):
             rows.append(
                 (
                     f"{ours_ime[8:]}-{rid}",
                     f"{lang} {label}",
                     values(ours, key),
                     values(theirs, key),
-                    "ms",
+                    unit,
                     ".1f",
                     ref,
                 )
@@ -124,7 +142,10 @@ def main(logs, table):
     kb = lambda r, k: int(r.get(k) or 0)
     total, own = ([], []), ([], [])
     for n in sorted(set(zh) & set(ja) & set(py) & set(ms)):
-        if all("in_app_private_kb" in r[n] for r in (zh, ja, py, ms)):
+        # A round counts only with SebType's server and Microsoft Pinyin's ChsIME found: none would read as 0 MB.
+        if all("in_app_private_kb" in r[n] for r in (zh, ja, py, ms)) and all(
+            r[n].get("own_procs") for r in (zh, ja, py)
+        ):
             ours_own = max(kb(zh[n], "own_private_kb"), kb(ja[n], "own_private_kb"))
             theirs_own = kb(py[n], "own_private_kb") + kb(ms[n], "own_private_kb")
             own[0].append(ours_own / 1024)
