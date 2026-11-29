@@ -99,12 +99,13 @@ bool translate(const Key &k, KeyEvent &out) {
 }
 
 // A touch keyboard's key as Mozc's Android client sent it: a character's code point, or one of the keys it
-// has, Enter and the arrows being the virtual ones.
+// has, the arrows being the virtual ones. Enter is the PCs' Enter: the keymap's VirtualEnter commits only a
+// conversion's first segment, Enter all of it, as Gboard and the PCs do (#646).
 bool translateTouch(const Key &k, KeyEvent &out) {
   switch (k.sym) {
     case 0x20: out.set_special_key(KeyEvent::SPACE); return true;
     case 0xff08: out.set_special_key(KeyEvent::BACKSPACE); return true;
-    case 0xff0d: out.set_special_key(KeyEvent::VIRTUAL_ENTER); return true;
+    case 0xff0d: out.set_special_key(KeyEvent::ENTER); return true;
     case 0xff51: out.set_special_key(KeyEvent::VIRTUAL_LEFT); return true;
     case 0xff53: out.set_special_key(KeyEvent::VIRTUAL_RIGHT); return true;
   }

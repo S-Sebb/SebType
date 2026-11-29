@@ -2971,6 +2971,30 @@ def custom_enter_action():
     return "Enter -> performEditorAction(42)"
 
 
+def enter_commits_conversion():
+    """#646: Enter during a conversion of two segments (私は｜学生です) commits both, as on Gboard and the PCs.
+    The field shows the composition too, so the bar tells: with only 私は committed it still offers 学生です."""
+    to_japanese()
+    type_keys("watashihagakuseidesu")
+    tap_key("Space")
+    got = candidates(nodes())
+    if got[:1] != ["私は"]:  # a single segment would pass with either Enter
+        raise Fail(
+            f"watashihagakuseidesu, Space: the bar {got[:3]}: the first segment isn't 私は"
+        )
+    tap_key("Enter")
+    text = field_text()
+    # With only 私は committed the field doesn't change, so settle() may return before the bar does.
+    left = wait_for(
+        "the bar after Enter", lambda: (c := candidates(nodes())) != got and (c,), 10
+    )[0]
+    if text != "私は学生です" or "学生です" in left:
+        raise Fail(
+            f"Space -> {got[:3]}, Enter: the field shows {text!r}, the bar {left[:3]}"
+        )
+    return f"Space -> {got[:3]}, Enter -> {text!r}"
+
+
 # --- A hardware (Bluetooth, USB) keyboard's keys, sent as key events (#284) ---
 
 
@@ -3067,6 +3091,7 @@ check("en-reopen-word", reopen_word, needs=["first-install"])
 check("en-emoji-suggestion", emoji_suggestion, needs=["first-install"])
 check("settings-action", settings_action, needs=["first-install"])
 check("custom-enter-action", custom_enter_action, needs=["first-install"])
+check("ja-enter-commits-conversion", enter_commits_conversion, needs=["ja-chip"])
 check("clipboard-paste", clipboard_paste, needs=["first-install"])
 check("quick-clip", quick_clip, needs=["first-install"])
 check("quick-clip-secret", quick_clip_secret, needs=["first-install"])
