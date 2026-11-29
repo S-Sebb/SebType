@@ -3687,12 +3687,13 @@ check(
 check("incognito-auto-fields", incognito_auto_fields)
 check("incognito-private-en", incognito_private_en)
 check("incognito-private-ja", incognito_private_ja)
+# The checks while incognito need it on: named alone, they typed with it off (#664).
 check("incognito-toggle-on", incognito_toggle)
-check("incognito-en", incognito_en)
-check("incognito-after-restart", incognito_after_restart)
+check("incognito-en", incognito_en, needs=["incognito-toggle-on"])
+check("incognito-after-restart", incognito_after_restart, needs=["incognito-toggle-on"])
 check("incognito-privacy-switch", incognito_privacy_switch)
-check("incognito-zh", incognito_zh)
-check("incognito-ja", incognito_ja)
+check("incognito-zh", incognito_zh, needs=["incognito-toggle-on"])
+check("incognito-ja", incognito_ja, needs=["incognito-toggle-on"])
 check("incognito-clipboard", incognito_clipboard)
 check(
     "incognito-badge-tap-off",
