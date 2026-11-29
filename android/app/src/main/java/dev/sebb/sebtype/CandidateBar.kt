@@ -12,9 +12,8 @@ import dev.sebb.sebtype.Icons.Icon
 /**
  * The bar over the keys, as today's keyboard draws it. From the left: 日本語's あ|ア chip (#38), the action
  * bar's button (SebType's pig in a cream circle, pink while the action bar is open; hidden while 中文 or 日本語
- * is typed),
- * the incognito badge (#31), then the candidates. 中文 and 日本語 put them in cells at least 58 dp wide (日本語's
- * first 122 dp) with lines between them, scrolling sideways, the first on a pink chip (#28), and the chevron
+ * is typed), the incognito badge (#31), then the candidates. 中文 and 日本語 put them in cells at least 58 dp
+ * wide (日本語's first 122 dp) with lines between them, scrolling sideways, the first on a pink chip (#28), and the chevron
  * at the right end opens all of them. English has three equal slots, the first candidate in the middle on
  * the chip; a word typed that a space would correct shows on the right, in quotes. While 中文 sets itself up, or after its setup
  * failed, a notice takes the candidates' place; with nothing typed, the text or image just copied is offered
@@ -66,7 +65,8 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
     }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     // The launcher's pig, a 108 dp canvas with the subject centred inside a 32 dp radius (art/make-icon.py),
-    // shrunk about 2.3 times: mipmaps keep its pixel art from shimmering, as plain bilinear sampling would.
+    // drawn at half that size so the pig's radius becomes 16 dp. Shrunk that far, plain bilinear sampling
+    // would make its pixel art shimmer; mipmaps keep it smooth.
     private val pig = BitmapFactory.decodeResource(resources, R.mipmap.ic_launcher_pig, BitmapFactory.Options().apply { inScaled = false })
         .apply { setHasMipMap(true) }
     private val pigPaint = Paint(Paint.FILTER_BITMAP_FLAG)
