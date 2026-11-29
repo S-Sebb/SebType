@@ -336,18 +336,17 @@ component JaWordsPage inherits Page {
     }
 }
 
-// The Picnic box's page arrow (fcitx5-theme/prev.svg, next.svg), its image as wide for the font.
+// The Picnic box's page arrow (fcitx5-theme/prev.svg, next.svg) at 3/4 size: the same at any font size.
 component Arrow inherits Path {
-    in property <length> size;
     in property <color> ink;
     in property <bool> next;
-    width: root.size * 1.28;
-    height: root.size * 0.75;
+    width: 18px;
+    height: 10.5px;
     viewbox-width: 24;
     viewbox-height: 14;
     commands: root.next ? "M8.5 0L15.5 7L8.5 14" : "M15.5 0L8.5 7L15.5 14";
     stroke: root.ink;
-    stroke-width: 1px;
+    stroke-width: 1.5px;
     fill: transparent;
 }
 
@@ -362,7 +361,7 @@ component CandidateSample inherits Rectangle {
     property <[string]> words: ["你好", "你号", "拟好", "你", "呢", "泥", "尼", "妮", "倪"];
     in property <length> size: State.font-size * 1px;
     property <string> label: picnic ? ". " : " ";
-    property <length> pad-x: picnic ? 2px : 5px;
+    property <length> pad-x: picnic ? 3px : 5px;
     property <length> pad-y: picnic ? 3px : 0;
     property <color> pick: picnic ? #c2506a : #808080;
     property <color> ink: picnic ? #4a2f22 : black;
@@ -377,13 +376,14 @@ component CandidateSample inherits Rectangle {
         padding-left: root.picnic ? 9px : 6px;
         padding-right: root.picnic ? 8px : 6px;
         spacing: 9px;
-        // As tall as the real box's pig (linux.rs picnic_files) at this scale.
+        // As tall as the real box's pig (linux.rs picnic_files) at this scale. pig.png is
+        // windows/data/sebtype-logo.png made smaller with smoothing, which Slint doesn't do.
         if root.picnic: VerticalLayout {
             padding-top: 3px;
             alignment: start;
             Image {
-                source: @image-url("../../../windows/data/sebtype-logo.png");
-                height: root.size * 1.448 + 7.5px;
+                source: @image-url("pig.png");
+                height: (root.size * 1.448 + 7.5px) * 10 / 7;
                 width: self.height * 158 / 160;
             }
         }
@@ -408,11 +408,11 @@ component CandidateSample inherits Rectangle {
                 }
                 Rectangle { horizontal-stretch: 1; }
                 // The first page: no page before it.
-                if root.picnic: VerticalLayout { alignment: center; Arrow { size: root.size; ink: root.ink; opacity: 0.4; } }
-                if root.picnic: VerticalLayout { alignment: center; Arrow { size: root.size; ink: root.ink; next: true; } }
+                if root.picnic: VerticalLayout { alignment: center; Arrow { ink: root.ink; opacity: 0.4; } }
+                if root.picnic: VerticalLayout { alignment: center; Arrow { ink: root.ink; next: true; } }
             }
             if !root.vertical: HorizontalLayout {
-                spacing: root.picnic ? 0 : 6px;
+                spacing: root.picnic ? 2px : 6px;
                 alignment: start;
                 for w[i] in root.words: Rectangle {
                     visible: i < root.count;
@@ -453,7 +453,7 @@ component KeyboardPage inherits Page {
     Card {
         HorizontalLayout {
             padding: Theme.row-padding-x;
-            height: State.vertical ? 300px : 80px;
+            min-height: State.vertical ? 300px : 80px;
             alignment: start;
             VerticalLayout { alignment: start; CandidateSample { } }
         }
@@ -525,10 +525,14 @@ component ThemeChoice inherits PixelFrame {
         VerticalLayout {
             padding: 12px;
             spacing: 10px;
-            alignment: start;
             // The style, not the size: at any font size both cards fit side by side, down to the
             // narrowest window (#643).
-            HorizontalLayout { alignment: center; CandidateSample { picnic: root.picnic; vertical: false; count: 3; size: 10px; } }
+            // The taller Picnic sample is centred in the space both cards share, so the names line up.
+            HorizontalLayout {
+                alignment: center;
+                vertical-stretch: 1;
+                VerticalLayout { alignment: center; CandidateSample { picnic: root.picnic; vertical: false; count: 3; size: 10px; } }
+            }
             Text { text: (root.selected ? "● " : "○ ") + root.title; color: Theme.ink; font-size: Theme.body-size; horizontal-alignment: center; }
         }
         TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
