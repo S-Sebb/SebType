@@ -7,7 +7,6 @@ import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -82,12 +81,11 @@ internal val SETUP_SWITCHES = listOf(
  * Today's layout: the launcher icon's pig fills the top three quarters of the height the rest leaves (step 4
  * slightly less; the settings and tips steps, less than half), and the rest of that height stays empty under the
  * buttons. When the screen is too short for that (step 3 since Quick switch, landscape, large text) the pig keeps
- * a small size and scrolls with the step, and the buttons stay at the bottom (#632), so they always show.
+ * a small size and scrolls with the step, the buttons stay at the bottom (#632), so they always show, and the step
+ * takes some of the empty space above its title and under the buttons.
  */
 @Composable
-fun Setup(state: Pair<Boolean, Boolean>, done: () -> Unit) = Box(
-    Modifier.fillMaxSize().cloth().windowInsetsPadding(WindowInsets.systemBars),
-) {
+fun Setup(state: Pair<Boolean, Boolean>, done: () -> Unit) {
     val context = LocalContext.current
     var commonPassed by rememberSaveable { mutableStateOf(false) }
     var syncPassed by rememberSaveable { mutableStateOf(false) }
@@ -96,6 +94,8 @@ fun Setup(state: Pair<Boolean, Boolean>, done: () -> Unit) = Box(
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { SyncAccountStore.load(context) } }
     val step = setupStep(state.first, state.second, commonPassed, syncPassed)
     val minPig = with(LocalDensity.current) { 96.dp.roundToPx() }
+    // A step that doesn't fit takes this much of the empty space above its title and under the buttons
+    val squeeze = with(LocalDensity.current) { 32.dp.roundToPx() }
     // Its bitmap is loaded unscaled and scaled without smoothing so the pixel art's edges stay crisp.
     val pig = remember {
         BitmapFactory.decodeResource(context.resources, R.mipmap.ic_launcher_pig, BitmapFactory.Options().apply { inScaled = false })
@@ -110,8 +110,8 @@ fun Setup(state: Pair<Boolean, Boolean>, done: () -> Unit) = Box(
         else -> 0.75f
     }
     // The buttons are measured first so the pig and the step know the room left above them.
-    SubcomposeLayout(Modifier.fillMaxSize()) { c ->
-        val loose = c.copy(minHeight = 0)
+    SubcomposeLayout(Modifier.fillMaxSize().cloth().windowInsetsPadding(WindowInsets.systemBars)) { c ->
+        val loose = c.copy(minHeight = 0, maxHeight = Constraints.Infinity)
         val buttons = subcompose("buttons") {
             Column(Modifier.fillMaxWidth()) {
                 val primaryLabel = when (step) {
@@ -194,12 +194,15 @@ fun Setup(state: Pair<Boolean, Boolean>, done: () -> Unit) = Box(
                 val g = group.measure(inner.copy(minHeight = 0))
                 val pigHeight = maxOf(minPig, ((room - g.height).coerceAtLeast(0) * pigShare).toInt())
                 val p = image.measure(Constraints.fixed(inner.maxWidth, pigHeight))
-                layout(inner.maxWidth, pigHeight + g.height) {
+                // Too tall: the title moves up over the pig's own empty padding
+                val top = if (pigHeight + g.height > room) pigHeight - squeeze else pigHeight
+                layout(inner.maxWidth, top + g.height) {
                     p.place(0, 0)
-                    g.place(0, pigHeight)
+                    g.place(0, top)
                 }
             }
-        }.single().measure(loose.copy(maxHeight = room))
+        }.single().measure(c.copy(minHeight = 0, maxHeight = minOf(c.maxHeight, room + squeeze)))
+        // The buttons follow the step; one that doesn't fit pushes the empty space under them past the screen's edge
         layout(c.maxWidth, c.maxHeight) {
             page.place(0, 0)
             buttons.place(0, page.height)
