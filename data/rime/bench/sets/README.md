@@ -1,7 +1,7 @@
 # Chinese benchmark sets (#40)
 
 Each line is `keys<TAB>expected`: what is typed and the text that should come first. 800 items per
-set, drawn with seed 40 (the typo sets: `make-typos.py`, seed 46, from the even clauses; the odd ones are for tuning); the pinyin comes from pypinyin. None of this text is in any dictionary tested.
+set, drawn with seed 40 (the chat sets: `make-chat.py`, seed 622; the typo sets: `make-typos.py`, seed 46, from the even clauses; the odd ones are for tuning); the pinyin comes from pypinyin. None of this text is in any dictionary tested.
 
 | Set | What is typed |
 |---|---|
@@ -16,9 +16,11 @@ set, drawn with seed 40 (the typo sets: `make-typos.py`, seed 46, from the even 
 
 Sources:
 
-- `chat-*`: the test split of LCCC-base, Weibo-style dialogues ([thu-coai/lccc](https://huggingface.co/datasets/thu-coai/lccc),
-  by thu-coai, MIT licence).
-- `news-*`: the 250 newest articles of Chinese Wikinews, 2025 to May 2026, in the zh-cn variant
+- `chat-*`, and the chat items in `typo-*`: the test split of KdConv, crowd workers' dialogues about films, music and
+  travel ([thu-coai/KdConv](https://github.com/thu-coai/KdConv) at `653db764`, Zhou et al. 2020,
+  [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)), without the titles in 《》. Until #622 they were
+  LCCC's, dropped because its authors allow research use only.
+- `news-*`, and the news items in `typo-*`: the 250 newest articles of Chinese Wikinews, 2025 to May 2026, in the zh-cn variant
   ([zh.wikinews.org](https://zh.wikinews.org), [CC BY 2.5](https://creativecommons.org/licenses/by/2.5/)).
 - `words`: wordfreq 3.2's large Chinese list ([rspeer/wordfreq](https://github.com/rspeer/wordfreq), data
   [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)), pinyin from pypinyin.
