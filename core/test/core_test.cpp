@@ -600,6 +600,16 @@ TEST_F(EnglishTest, ALearnedWordTypedAgainStaysWithTheModel) {
     EXPECT_EQ(again(learned, "I met "), learned + " ");
   }
   EXPECT_EQ(again("Iphone", ""), "iPhone ");
+  // A learned word is among the 3 shown for its first letters: scored to its end, the model, which has never
+  // seen it, put it below Zorro and Sorbonne (#664).
+  for (const std::string context : {"", "Zorbleq "}) {
+    word(context.empty() ? "Zorbleq" : "zorbleq", context);
+    en->selectAt(indexOf(context.empty() ? "Zorbleq" : "zorbleq"));
+    en->takeCommit();
+  }
+  word("Zorbl", "");
+  EXPECT_GE(indexOf("Zorbleq"), 0) << testing::PrintToString(list());
+  EXPECT_LT(indexOf("Zorbleq"), 3) << testing::PrintToString(list());
   // A word learned only in capitals says nothing of its small letters' spelling (#568).
   word("ZORPS");
   en->selectAt(indexOf("ZORPS"));

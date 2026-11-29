@@ -104,6 +104,7 @@ private:
 struct Candidate {
     std::string word;
     float decoderScore;  // the decoder's normalised score for the typed letters
+    bool learned = false;  // only the user's learned or personal words have it, not the dictionary
 };
 struct Ranked {
     std::vector<std::string> strip;  // best first, without the typed word itself

@@ -751,8 +751,18 @@ Ranked decide(const std::string &typed, const std::vector<Candidate> &candidates
     std::vector<size_t> order(words.size() - 1);  // the typed word is last
     for (size_t i = 0; i < order.size(); i++) order[i] = i;
     std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return score[a] > score[b]; });
+    // A word only learned keeps the decoder's place in the strip: the model has never seen it, and scored to
+    // its end it fell below every likely word, out of the 3 shown for its first letters (zorbl: zorbleq, #664).
+    // A space still corrects to it only by the model's score.
+    const auto learned = [&](size_t i) {
+        return std::any_of(candidates.begin(), candidates.end(),
+                           [&](const Candidate &c) { return c.learned && c.word == words[i]; });
+    };
     Ranked out{{}, typed};
-    for (size_t i : order) out.strip.push_back(words[i]);
+    for (size_t i : order)
+        if (!learned(i)) out.strip.push_back(words[i]);
+    for (size_t i = 0; i + 1 < words.size(); i++)
+        if (learned(i)) out.strip.insert(out.strip.begin() + std::min(i, out.strip.size()), words[i]);
     const auto best = std::max_element(commit.begin(), commit.end() - 1) - commit.begin();
     // Typed letters that aren't a word but are a contraction's are that contraction ("Please dont", "so Dont"):
     // the model reads them as likely as it after their hint, and they fell short of the margin (#568).
