@@ -821,13 +821,14 @@ class English : public Engine {
   }
   // Whether the list shown stays as it is, so a key changes it once, to the model's list (#450): until
   // settle() decodes the letters typed, then until the model's ranking or next words come, while they are
-  // expected within kHold. A model known to be slower shows the decoder's list or the dictionaries' first.
+  // asked for and expected within kHold (punctuation asks for no next words, #629). A model known to be
+  // slower shows the decoder's list or the dictionaries' first.
   bool holding() {
     if (!typed_.empty() && decodePending_) return true;
     if (!model_ready_) return false;
     std::lock_guard g(mutex_);
     if (!typed_.empty()) return rankPending_ && rankedGen_ != gen_ && expectedIn(rankTime_) <= kHold;
-    return nextGen_ != gen_ && field_ == Field::Text && main_ && !atEmail() &&
+    return nextAsked_ == gen_ && nextGen_ != gen_ && field_ == Field::Text && main_ && !atEmail() &&
            expectedIn(nextTime_) <= kHold;
   }
   // Whether a dictionary has WORD, the model's next word, as it is, in small letters, or with only its first
@@ -1254,6 +1255,7 @@ class English : public Engine {
     next_.clear();
     if (field_ != Field::Text || !typed_.empty() || !(context_.empty() || context_.back() == ' ')) return;
     nextWanted_ = {context_, gen_};
+    nextAsked_ = gen_;
     if (model_ready_) wake_.notify_all();
   }
 
@@ -1398,7 +1400,7 @@ class English : public Engine {
   bool stop_ = false, loadAsked_ = false, loadTried_ = false;
   std::atomic<bool> model_ready_ = false;
   std::unique_ptr<sebtype_lm::Model> model_;
-  uint64_t gen_ = 0, nextGen_ = ~uint64_t{0};
+  uint64_t gen_ = 0, nextGen_ = ~uint64_t{0}, nextAsked_ = ~uint64_t{0};  // nextAsked_: the gen next words were last asked for
   std::optional<std::pair<std::string, uint64_t>> nextWanted_;
   std::vector<sebtype_lm::Word> next_;
 };
