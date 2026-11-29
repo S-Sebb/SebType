@@ -33,7 +33,7 @@ mkdir "$work/librime" && librime_unpack "$work/librime" 2> "$work/librime.log" |
 librime=$work/librime/usr/lib64/librime.so.1 lua=$work/librime/usr/lib64/rime-plugins/librime-lua.so
 octagram=$work/librime/usr/lib64/rime-plugins/librime-octagram.so
 # SebType's data and rime-ice as bundled before.
-data=$(timeout 600 data/rime/build.sh "$work/assets" 2> "$work/build.log") ||
+data=$(rime_bench_data 2> "$work/build.log") ||
   { echo "preflight: data/rime/build.sh failed, see below"; tail -3 "$work/build.log"; exit 1; }
 old=$cache/rime-ice-2026.06.30-full_compiled.zip
 if ! echo "$OLD_SHA256  $old" | sha256sum -c --status 2>/dev/null; then

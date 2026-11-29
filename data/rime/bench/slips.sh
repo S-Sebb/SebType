@@ -29,7 +29,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/librime" && librime_unpack "$work/librime" 2> "$out/librime.log" ||
   { echo "preflight: linux/build-librime.sh failed, see $out/librime.log"; exit 1; }
 librime=$work/librime/usr/lib64/librime.so.1 plugins=$work/librime/usr/lib64/rime-plugins
-data=$(timeout 600 data/rime/build.sh "$work/assets" 2> "$out/build.log") ||
+data=$(rime_bench_data 2> "$out/build.log") ||
   { echo "preflight: data/rime/build.sh failed, see $out/build.log"; exit 1; }
 gcc -O2 -I"$headers" -o "$work/rimebench" "$here/rimebench.c" "$librime" -Wl,--disable-new-dtags,-rpath,"${librime%/*}" -ldl 2> "$out/gcc.log" ||
   { echo "preflight: rimebench doesn't build, see $out/gcc.log"; exit 1; }

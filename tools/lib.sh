@@ -88,15 +88,28 @@ RUN dnf -y --setopt=throttle=35M install $rpms && dnf clean all" >/dev/null
     "${mounts[@]}" -v "$CACHE:$CACHE" -v "$root:$root" "$@" "$image")
 }
 
+# rime_bench_data: prints the Chinese data's ZIP for a librime bench (data/rime/bench/): RIME_BENCH_DATA's, or
+# data/rime/build.sh's, built in the build lock (tools/build.sh): concurrent builds share its .part file.
+# Its log goes to stderr.
+rime_bench_data() {
+  [[ -n ${RIME_BENCH_DATA:-} ]] && { echo "$RIME_BENCH_DATA"; return; }
+  "$(dirname "${BASH_SOURCE[0]}")/build.sh" 10 "rime data for bench" data/rime/build.sh
+}
+
 # rime_bench_container SCRIPT [ARG...]: on yanglab16, outside a container, runs the librime bench SCRIPT
 # (data/rime/bench/) in the pinned Fedora with cpio for librime_unpack, and exits with its status: Ubuntu
-# has none of librime's libraries. SebType's librime RPMs are built out here first: their build needs podman.
-# Elsewhere it returns.
+# has none of librime's libraries. SebType's librime RPMs and the Chinese data (RIME_BENCH_DATA) are built
+# out here first: their builds need podman and the build lock. Elsewhere it returns.
 rime_bench_container() {
-  local image
+  local image log
   fedora_container -w "$(pwd -P)"
   ((${#container[@]})) || return 0
   librime_built > /dev/null || { echo "preflight: linux/build-librime.sh failed"; exit 1; }
+  log=$(mktemp)
+  RIME_BENCH_DATA=$(rime_bench_data 2> "$log") ||
+    { echo "preflight: data/rime/build.sh failed, see below"; tail -3 "$log"; rm -f "$log"; exit 1; }
+  rm -f "$log"
+  export RIME_BENCH_DATA
   image=localhost/sebtype-fedora-bench:$(sha256sum <<<"${container[-1]} cpio" | head -c 12)
   podman image exists "$image" ||
     podman build -q -t "$image" -f - "$CACHE" <<<"FROM ${container[-1]}

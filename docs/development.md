@@ -55,7 +55,7 @@ Test scripts build through `tools/build.sh MINUTES NAME SCRIPT`, which runs SCRI
 yanglab16 in that Fedora container) and prints the files it made: the Configurator and its unit tests'
 executable (`pc/configurator/build.sh`, for `pc/configurator/test.sh` and `pc/linux/test-setup-ime.sh`,
 which run that executable instead of `cargo test`), and the Chinese data (`data/rime/build.sh`, for
-`test-setup-ime.sh`, `pc/linux/compare.sh` and `data/rime/bench/bench.sh`).
+`test-setup-ime.sh`, `pc/linux/compare.sh`, `data/rime/bench/bench.sh` and `slips.sh`).
 
 CI stays on GitHub's runners: SebType is public, and a fork's PR must not run on the lab's machine. The
 Windows build runs only in CI (MSVC on GitHub's Windows runners).
