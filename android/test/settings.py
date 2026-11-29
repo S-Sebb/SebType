@@ -2672,7 +2672,8 @@ def step3_again():
 
 def setup_tips():
     """A new user: steps 1 and 2 of 5, then the common settings as step 3 (#444: number row off, in English and
-    中文), account sync as step 4, then the tips as step 5, which an interruption keeps; Done ends setup for good. At large text each step's button can be reached and pressed."""
+    中文) with its Continue on the screen unscrolled (#632), account sync as step 4, then the tips as step 5, which
+    an interruption keeps; Done ends setup for good. At large text each step's button can be reached and pressed."""
     forget_setup()
     adb("shell", "ime", "disable", IME)
     try:
@@ -2687,6 +2688,8 @@ def setup_tips():
         adb("shell", "ime", "set", IME)
         wait_step(3)
         screenshot("setup-common")
+        if not screen_has(CONTINUE):
+            raise Fail("step 3's Continue is below the screen (#632)")
         if is_checked(labels("显示数字行", "Show number row")):
             raise Fail("the common settings step's number row isn't shown off")
         system_locale("zh-CN")
