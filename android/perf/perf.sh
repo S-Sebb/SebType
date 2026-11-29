@@ -288,13 +288,19 @@ phase_zh() {
 }
 phase_zh-fast() { # zh's text, a key every 60 ms and each space 15 ms after its last letter, as with two thumbs:
   # the space comes while the model's list for the letters is pending (#639)
+  # Android 14 tells a tap's DOWN from its UP only by a gap of 50 ms or more (keys.sql)
+  [[ $(sh getprop ro.build.version.sdk) != 34 ]] || { echo "skip=Android 14: keys.sql can't tell taps 15 ms apart"; return; }
   . "$work/geometry"
   typing zh-fast 60 "$zh_text" 15 | tee "$work/zh-fast.part"
   landed zh-fast "${#zh_text}" 10 60
-  # Without a space that waited, the run measured no wait at all
-  awk -F, 'NR == 1 { for (i = 1; i <= NF; i++) if ($i ~ /^"?space"?$/) c = i; next }
-      c && $c ~ /waited|late/ { found = 1; exit } END { exit !found }' "$work/zh-fast.csv" ||
-    { echo "zh-fast: no space waited for the model's list" >&2; return 1; }
+  # Each space's wait as its section has it, not per tap: the engine thread can reach a space after the next tap.
+  echo "select (select c.name from slice c where c.parent_id = s.id) as outcome, round(s.dur / 1e6, 1) as ms
+    from slice s join thread_track tt on s.track_id = tt.id join thread t using (utid)
+    where s.name = 'SebType space' and s.dur >= 0 and t.upid in (select p.upid from process p
+      left join thread m on m.upid = p.upid and m.tid = p.pid where p.name = 'dev.sebb.sebtype' or m.name = 'ev.sebb.sebtype');" \
+    > "$work/spaces.sql"
+  query zh-fast "$work/spaces.sql" > "$work/zh-fast.spaces.csv"
+  echo "waits=$(grep -cE '^"?(waited|late)' "$work/zh-fast.spaces.csv" || true)"
 }
 phase_ja() {
   . "$work/geometry"

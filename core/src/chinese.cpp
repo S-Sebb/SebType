@@ -877,7 +877,8 @@ class Chinese final : public Engine {
       resultFirst_ = first;
       resultRev_ = job.rev;
       results_++;
-      if (job.fix.empty()) jobTime_ = std::chrono::steady_clock::now() - start;
+      // Rankings only: the next words come faster, and would undo a wait's finding that rankings are late (#639)
+      if (job.fix.empty() && !job.input.empty()) jobTime_ = std::chrono::steady_clock::now() - start;
       else fixDone_ = job.rev;
       // A list for the input: once it has shown, the caller's thread looks up the corrections (askFixes).
       const bool fixes = job.fixable && job.fix.empty() && first;
@@ -1000,7 +1001,7 @@ class Chinese final : public Engine {
   std::atomic<uint64_t> fixDue_{~uint64_t{0}};   // the revision whose corrections the worker asked for (#478)
   uint64_t fixDone_ = ~uint64_t{0};             // the revision whose corrections were weighed, or had none
   uint64_t askedRev_ = ~uint64_t{0};          // the last revision the model was asked a list for
-  std::chrono::steady_clock::duration jobTime_{};  // how long the last list that came took
+  std::chrono::steady_clock::duration jobTime_{};  // how long the last ranking that came took, or past kHold after a wait timed out
   std::atomic<uint64_t> revNow_{0};
   std::atomic<uint64_t> working_{~uint64_t{0}};
 };
