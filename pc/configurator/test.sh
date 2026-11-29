@@ -75,6 +75,8 @@ check every-string-translated 300 "$tests" every_string_is_translated
 release_build() { ldd "$bin" && ! ldd "$bin" | grep -q 'not found'; }
 export -f release_build; export bin
 check release-build 60 release_build
+# Picnic's files wait for SebType's input method's theme.lock, and a killed holder's doesn't hold them up (#628).
+check theme-lock 60 "$tests" --ignored --exact linux::tests::picnic_write_waits_for_the_input_methods_lock
 
 # A sandbox account: SebType's Chinese data, settings files written here and made-up My words (#410).
 # Nothing of this account's comes in: no dictionary, learned words, snapshot, backup or settings file,

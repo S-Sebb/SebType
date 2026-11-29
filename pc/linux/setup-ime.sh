@@ -140,15 +140,40 @@ kwin_runs_fcitx() {
     [[ $(kreadconfig6 --file kwinrc --group Wayland --key InputMethod) == "$fcitx_desktop" ]]
 }
 
+# on|off config: prints Fcitx5's config (one not there: empty) with sebtype out of [Behavior/DisabledAddons],
+# or last in it, which --undo-all and setup's step 6a write (#628). Read as Fcitx5 reads it: CRLF, spaces round
+# names and keys, quoted values, and the section more than once (one list, numbered on). Fails for a config it
+# can't read.
+sebtype_addon() {
+  local s='[Behavior/DisabledAddons]'
+  awk -v s="$s" -v off="$([[ $1 == off ]] && echo 1)" '
+    function trim(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); return x }
+    function last() { if (off) print n++ "=sebtype"; off = 0; printf "%s", blanks; blanks = "" }
+    { sub(/\r$/, "") }
+    /^[ \t]*\[/ { if (sec == s) last(); sec = trim($0) }
+    sec == s && !NF { blanks = blanks "\n"; next }  # kept for the end of the section
+    sec == s && /^[ \t]*[0-9]+[ \t]*=/ {
+      v = trim(substr($0, index($0, "=") + 1)); u = v; if (u ~ /^".*"$/) u = substr(u, 2, length(u) - 2)
+      if (u != "sebtype") print blanks n++ "=" v; blanks = ""; next }
+    { print; last_line = $0 }
+    END { if (off && sec != s) print (last_line != "" ? "\n" : "") s; last() }' "$([[ -e $2 ]] && echo "$2" || echo /dev/null)"
+}
+
 # --undo-all (#582), before `dnf remove sebtype`: the undos below, then, with Fcitx5 stopped (it writes its
 # groups over profile as it quits), SebType taken out of Fcitx5's groups, Fcitx5's other files and Mozc's back
 # from the oldest backup that has each (later ones hold files SebType had already changed) and Fcitx5's own
 # tray. A file no backup has stays: it was new with setup or already as setup wanted it. The backups move
 # aside, so a later install's oldest are its own.
-# fcitx5-rime's Rime stays in the groups while SebType is installed, so Fcitx5 starts again at once.
+# fcitx5-rime's Rime stays in the groups while SebType is installed, so Fcitx5 starts again at once, with
+# SebType's add-on off in config (DisabledAddons): SebType keeps fcitx5-rime off in the Fcitx5 that loads it
+# (#542), which would leave Rime unusable until the next start after `dnf remove` (#628). Setup turns it on again.
 if ((undo_all)); then
-  # Their advice to restart Fcitx5 stays quiet: this restarts it.
-  for u in configurator names chinese-data fcitx5 librime; do SEBTYPE_UNDO_ALL=1 "$self" "--undo-$u"; done
+  # Their advice to restart Fcitx5 stays quiet: this restarts it. One that fails (--undo-fcitx5's sudo dnf
+  # install, without a password or network) doesn't keep the groups from going back: named at the end (#654).
+  undos_failed=()
+  for u in configurator names chinese-data fcitx5 librime; do
+    SEBTYPE_UNDO_ALL=1 "$self" "--undo-$u" || undos_failed+=("--undo-$u")
+  done
   mozc=$config/mozc; [[ -d $HOME/.mozc ]] && mozc=$HOME/.mozc
   backups=$data/sebtype/backup
   # Run where set -e doesn't hold (kwin_restart_fcitx5's ||): each step returns its failure itself.
@@ -314,7 +339,7 @@ except BaseException:
 PY
   }
   put_back() {
-    local f b
+    local f b want
     undo_profile || return 1
     for f in "$config/fcitx5/config" "$config/fcitx5/conf/"{clipboard,unicode,quickphrase}.conf "$mozc/config1.db"; do
       b=$(oldest "${f##*/}")
@@ -323,10 +348,18 @@ PY
       mkdir -p "${f%/*}" || return 1
       cp -pT "$b" "$f" || return 1  # -T: a folder there fails, not a copy into it
     done
+    f=$(readlink -m "$config/fcitx5/config")  # a link's target, as cp above writes it
+    [[ -d $f ]] && return 1
+    want=$(sebtype_addon off "$f") || return 1
+    if [[ $want != "$(cat "$f" 2>/dev/null)" ]]; then
+      echo "change: turn SebType's add-on off in $f, so Fcitx5 loads fcitx5-rime"
+      mkdir -p "${f%/*}" && printf '%s\n' "$want" > "$f.sebtype-tmp" && mv -T "$f.sebtype-tmp" "$f" || return 1
+    fi
     f=$data/fcitx5/addon/notificationitem.conf
     if grep -qx 'Library=sebtype' "$f" 2>/dev/null; then echo "change: remove SebType's tray $f"; rm "$f" || return 1; fi
   }
   failed="error: not all of Fcitx5's and Mozc's files went back: the backups stay in $backups"
+  ((${#undos_failed[@]})) && failed+=" (${undos_failed[*]} failed too, above)"
   if kwin_runs_fcitx; then
     echo "change: stop Fcitx5 under KWin while its files go back, then start it again"
     kwin_restart_fcitx5 put_back || {
@@ -341,6 +374,10 @@ PY
     fi
     wait_fcitx_gone "$pid" || { echo "error: Fcitx5 didn't quit: nothing put back" >&2; exit 1; }
     put_back || { echo "$failed" >&2; exit 1; }
+  fi
+  if ((${#undos_failed[@]})); then
+    echo "error: ${undos_failed[*]} failed (above); the rest is undone. Run $0 --undo-all again before removing SebType: the backups stay in $backups" >&2
+    exit 1
   fi
   if [[ -d $backups ]]; then
     # <time>_2 for a second undo within the same second, as the Configurator names its backups.
@@ -754,12 +791,22 @@ print('\n'.join(out))
 PY
 }
 
+# 6a. SebType's add-on, which an --undo-all turned off in Fcitx5's config (#628), on again: Fcitx5 restarts to
+# load it (6b).
+addon_on=0
+src=$config/fcitx5/config; want=$(sebtype_addon on "$src")
+if [[ $want != "$(cat "$src" 2>/dev/null)" ]] && change "turn SebType's add-on on again in $src"; then
+  printf '%s\n' "$want" > "$src"
+  addon_on=1
+  restart_later "SebType input method"  # without KWin
+fi
+
 # 6b. If KDE KWin is managing Fcitx5 and Fcitx5 isn't running yet, doesn't know sebtype yet, or still
 # holds deleted sebtype/librime libraries from an upgrade, toggle KWin's Virtual Keyboard off and back on
 # so Fcitx5 starts fresh and loads SebType immediately without requiring a re-login (#442).
 if ((!dry)) && kwin_runs_fcitx; then
   need_restart=0
-  if ! fcitx_on_dbus; then
+  if ! fcitx_on_dbus || ((addon_on)); then
     need_restart=1
   elif [[ -n $(installed sebtype) || -f /usr/lib64/fcitx5/sebtype.so ]] &&
     ! busctl --user call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 AvailableInputMethods 2>/dev/null | grep -q '"sebtype"'; then

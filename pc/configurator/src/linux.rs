@@ -278,9 +278,14 @@ pub fn set_candidates(c: &Candidates) -> io::Result<bool> {
     let mut theme_changed = false;
     if c.picnic {
         fs::create_dir_all(theme_dir())?;
+        // SebType's input method swaps theme.conf for the switch popup's pill under the same lock
+        // (linux/src/sebtype.cpp, setPill), so neither writes over the other's (#628).
+        let lock = fs::File::create(theme_dir().join("theme.lock"))?;
+        lock.lock()?;
         for (name, text) in picnic_files(c.font_size) {
             theme_changed |= write_file(&theme_dir().join(name), &text)?;
         }
+        drop(lock);
         if current.0.as_deref() != Some(PICNIC) {
             // Remember the system look, for 系统样式 and for setup-ime.sh --undo-configurator.
             let (t, d) = (
@@ -1682,6 +1687,89 @@ mod tests {
         );
         assert_eq!(ini_get(t, "Font").as_deref(), Some("Noto Sans 10"));
         assert!(ini_set(t, "DarkTheme", "x").ends_with("DarkTheme=x\n"));
+    }
+
+    /// Picnic's files are written under theme.lock, which SebType's input method takes with flock(2) while it
+    /// swaps theme.conf for the switch popup's pill (#628); flock(1) stands in for it. A write waits while the
+    /// lock is held and then goes through whole, and a lock file its killed holder left doesn't hold one up.
+    /// Run alone (test.sh's theme-lock): it points XDG_DATA_HOME and XDG_CONFIG_HOME at a folder of its own.
+    #[test]
+    #[ignore]
+    fn picnic_write_waits_for_the_input_methods_lock() {
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "target/test-tmp/theme-lock-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&d);
+        env::set_var("XDG_DATA_HOME", d.join("data"));
+        env::set_var("XDG_CONFIG_HOME", d.join("config"));
+        fs::create_dir_all(theme_dir()).unwrap();
+        let (lock, held) = (theme_dir().join("theme.lock"), d.join("held"));
+        // -o: the lock is flock's own, as the input method's is its process's, so a kill frees it.
+        let hold = |secs: &str| {
+            let _ = fs::remove_file(&held);
+            let holder = Command::new("flock")
+                .arg("-o")
+                .arg(&lock)
+                .args(["sh", "-c"])
+                .arg(format!("touch '{}'; sleep {secs}", held.display()))
+                .spawn()
+                .unwrap();
+            let start = Instant::now();
+            while !held.exists() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "flock never held it"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            holder
+        };
+        let theme = |size| {
+            picnic_files(size)
+                .into_iter()
+                .find(|(n, _)| *n == "theme.conf")
+                .unwrap()
+                .1
+        };
+        let mut picnic = Candidates {
+            vertical: false,
+            font_size: 12,
+            picnic: true,
+            pinyin_row: true,
+        };
+
+        let mut holder = hold("2");
+        let start = Instant::now();
+        assert!(set_candidates(&picnic).unwrap());
+        let waited = start.elapsed();
+        holder.wait().unwrap();
+        assert!(
+            waited >= Duration::from_millis(1500),
+            "wrote under the held lock after {waited:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(theme_dir().join("theme.conf")).unwrap(),
+            theme(12)
+        );
+
+        let mut holder = hold("30");
+        holder.kill().unwrap();
+        holder.wait().unwrap();
+        assert!(lock.exists());
+        picnic.font_size = 14;
+        let start = Instant::now();
+        assert!(set_candidates(&picnic).unwrap());
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "a killed holder's lock held it {:?}",
+            start.elapsed()
+        );
+        assert_eq!(
+            fs::read_to_string(theme_dir().join("theme.conf")).unwrap(),
+            theme(14)
+        );
+        fs::remove_dir_all(&d).unwrap();
     }
 
     /// The real Fcitx5 and Rime take what the app writes: run by test.sh in a private D-Bus session with

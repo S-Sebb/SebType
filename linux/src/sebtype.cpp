@@ -26,6 +26,10 @@
 #include <sstream>
 #include <thread>
 
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+
 #include "dbus_public.h"
 #include "tray.h"
 
@@ -115,7 +119,7 @@ std::unique_ptr<Engine> SebTypeEngine::makeEngine(Lang lang) {
 namespace {
 
 // The Configurator's Picnic theme (pc/configurator/src/linux.rs). While a popup shows, its theme.conf is the
-// pill's and the box's waits beside it, so a restart after a crash puts the box's back.
+// pill's and the box's waits beside it (theme.box), so a restart after a crash puts the box's back.
 fs::path picnicDir() {
   return fcitx::StandardPaths::global().userDirectory(fcitx::StandardPathsType::PkgData) / "themes" /
          "sebtype-picnic";
@@ -123,11 +127,29 @@ fs::path picnicDir() {
 fs::path picnicTheme() { return picnicDir() / "theme.conf"; }
 fs::path picnicBox() { return picnicDir() / "theme.box"; }
 
+// The Configurator writes Picnic's files under the same lock (linux.rs, set_candidates), so neither swaps a
+// theme.conf the other is writing (#628). Taken where the folder is: without it there is no Picnic to swap.
+struct PicnicLock {
+  int fd = ::open((picnicDir() / "theme.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+  PicnicLock() {
+    if (fd >= 0) ::flock(fd, LOCK_EX);
+  }
+  ~PicnicLock() {
+    if (fd >= 0) ::close(fd);
+  }
+};
+
 // Writes text to path whole: Fcitx5 never reads half of it.
 bool writeFile(const fs::path &path, const std::string &text) {
   const fs::path tmp = fs::path(path) += ".sebtype-tmp";
-  std::ofstream(tmp) << text;
+  std::ofstream out(tmp);
+  out << text;
+  out.close();
   std::error_code ec;
+  if (!out) {  // a full disk: the file there stays whole
+    fs::remove(tmp, ec);
+    return false;
+  }
   fs::rename(tmp, path, ec);
   return !ec;
 }
@@ -508,8 +530,18 @@ void SebTypeEngine::setPill(const std::string &icon) {
   pill_ = icon;
   auto *ui = instance_->addonManager().addon("classicui");
   std::error_code ec;
+  const PicnicLock lock;
+  // theme.conf itself says whether it is the pill's, not this process: one the Configurator wrote during a
+  // popup stays, its theme.box gone, and after a crash the next start finds the pill and the box (#628). One
+  // it can't read keeps the box's, which goes back.
+  const std::string current = readFile(picnicTheme());
+  const bool pill = current.empty() || current.find("Image=pill.svg") != std::string::npos;
   if (icon.empty()) {
     if (!fs::exists(picnicBox())) return;
+    if (!pill) {
+      fs::remove(picnicBox(), ec);
+      return;
+    }
     fs::rename(picnicBox(), picnicTheme(), ec);
   } else {
     fcitx::RawConfig config;
@@ -517,7 +549,7 @@ void SebTypeEngine::setPill(const std::string &icon) {
     ui->getConfig()->save(config);
     const auto *theme = config.valueByPath("Theme");
     if (!theme || *theme != "sebtype-picnic") return;
-    if (!fs::exists(picnicBox()) && !writeFile(picnicBox(), readFile(picnicTheme()))) return;
+    if (!pill && !writeFile(picnicBox(), current)) return;
     const std::string box = readFile(picnicBox()), panel = readFile(picnicDir() / "panel.svg");
     if (box.empty() || panel.empty()) return;
     char stroke[24];

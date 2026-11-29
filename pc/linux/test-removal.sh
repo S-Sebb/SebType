@@ -4,7 +4,8 @@
 # and Fcitx5 with fcitx5-rime; stopped at the end): the account has Fcitx5 groups of its own, this tree's RPM
 # is installed and sebtype-setup run, a group and an input method are added after setup, then sebtype-setup
 # --undo-all and dnf remove sebtype. Fcitx5's groups and keys must be the ones from before SebType with those
-# added since (#611), in the running Fcitx5 and on disk, and Fcitx5's settings apps back. The RPM is built on
+# added since (#611), in the running Fcitx5 and on disk, Fcitx5's settings apps back, and fcitx5-rime loading in
+# the Fcitx5 --undo-all restarted (#628); then installed and set up again, SebType's add-on loads. The RPM is built on
 # the host first (the session builds nothing).
 # One line per check in ~/t3-apps/SebType/scratch/<issue>/test-removal/results.txt, logs beside it.
 set -uo pipefail
@@ -42,7 +43,9 @@ groups() { call --json=short InputMethodGroups | python3 -c "import json, sys; p
   while IFS= read -r g; do echo "$g: $(call --json=short InputMethodGroupInfo s "$g" | python3 -c "import json, sys; print(*(i for i, _ in json.load(sys.stdin)[\"data\"][1]))")"; done; }
 own=$'"'"'Default: keyboard-us rime\nDeutsch: keyboard-de'"'"'
 want=$'"'"'Default: keyboard-us rime keyboard-fr\nDeutsch: keyboard-de\nLater: keyboard-us'"'"'
-f=~/.config/fcitx5'
+f=~/.config/fcitx5
+# fcitx5-rime loads in the running Fcitx5 (its config read loads it; SebType keeps it off beside itself, #542).
+rime_loads() { call GetConfig s fcitx://config/addon/rime >/dev/null && [[ $(busctl --user tree org.fcitx.Fcitx5) == *"/rime"* ]]; }'
 
 # Setup's sudo asks no password here.
 if ! kde-emu "$session" root bash -c "echo '$USER ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/test-removal" > "$out/session.log" 2>&1; then
@@ -58,19 +61,27 @@ im /usr/share/applications/org.fcitx.Fcitx5.desktop; up
 [[ $(groups) == "$own" ]]'
 check install-and-setup "sudo dnf install -y $rpm
 "'sebtype-setup < <(yes)
-up; groups; [[ $(groups | head -1) == "Default: sebtype" ]] && ls ~/.local/share/fcitx5/addon/notificationitem.conf && ! rpm -q kcm-fcitx5'
+up; groups; [[ $(groups | head -1) == "Default: sebtype" ]] && ls ~/.local/share/fcitx5/addon/notificationitem.conf && ! rpm -q kcm-fcitx5 &&
+  ! rime_loads'
 check added-after-setup 'call AddInputMethodGroup s Later; call SetInputMethodGroupInfo "ssa(ss)" Later us 1 keyboard-us ""
 call SetInputMethodGroupInfo "ssa(ss)" Default us 2 sebtype "" keyboard-fr ""; call Save
 g=$(groups); echo "$g"; grep -qx "Later: keyboard-us" <<<"$g" && grep -qx "Default: sebtype keyboard-fr" <<<"$g"'
 check undo-all 'o=$(sebtype-setup --undo-all < /dev/null) || { echo "$o"; exit 1; }; echo "$o"; up; groups
 grep -q "^change: stop Fcitx5 under KWin" <<<"$o" && [[ $(groups) == "$want" ]] && rpm -q kcm-fcitx5 fcitx5-configtool &&
   [[ ! -e ~/.local/share/fcitx5/addon/notificationitem.conf && ! -e ~/.local/share/sebtype/configurator ]] &&
-  grep -qx "0=Control+space" "$f/config"'
+  grep -qx "0=Control+space" "$f/config" && rime_loads'
 # A Fcitx5 that loaded SebType keeps it until it restarts: as at the next login, after dnf remove.
 check dnf-remove 'sudo dnf remove -y sebtype; im ""; down; im /usr/share/applications/org.fcitx.Fcitx5.desktop; up; sleep 2
 groups; [[ $(groups) == "$want" ]] && call AvailableInputMethods | grep -q "\"rime\"" && ! call AvailableInputMethods | grep -q "\"sebtype\""'
 check groups-on-disk 'im ""; down; cat "$f/profile"
 [[ $(grep -c "^\[Groups/[0-9]*\]$" "$f/profile") == 3 ]] && grep -qx "Name=Deutsch" "$f/profile" && grep -qx "Name=rime" "$f/profile" &&
   grep -qx "Name=Later" "$f/profile" && grep -qx "Name=keyboard-fr" "$f/profile" && ! grep -q sebtype "$f/profile"'
+
+# --undo-all turned SebType's add-on off in config, so Rime typed at once (#628): installed again, setup turns it
+# on and restarts Fcitx5, which loads it.
+check install-again "sudo dnf install -y $rpm
+"'im /usr/share/applications/org.fcitx.Fcitx5.desktop; up; o=$(sebtype-setup < <(yes)) || { echo "$o"; exit 1; }; echo "$o"; up; cat "$f/config"
+grep -q "^change: turn SebType.s add-on on again" <<<"$o" && ! grep -q sebtype "$f/config" &&
+  [[ $(call AvailableInputMethods) == *"\"sebtype\""* && $(busctl --user tree org.fcitx.Fcitx5) == *"/sebtype"* ]]'
 
 ! grep -q '^FAIL' "$results"

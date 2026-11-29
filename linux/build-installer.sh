@@ -134,9 +134,9 @@ fi
 if [ "\$(id -u)" -eq 0 ]; then
   install_rpms
   if [ -n "\${SUDO_USER:-}" ]; then
-    echo "SebType \$SEBTYPE_VERSION packages installed. Run 'sebtype-setup' (without sudo) as \$SUDO_USER to finish setting up your account, then log out and back in (or toggle Virtual Keyboard off and on in KDE System Settings)."
+    echo "SebType \$SEBTYPE_VERSION packages installed. Run 'sebtype-setup' (without sudo) as \$SUDO_USER to finish setting up your account."
   else
-    echo "SebType \$SEBTYPE_VERSION packages installed. Run 'sebtype-setup' as your normal user to finish setting up your account, then log out and back in (or toggle Virtual Keyboard off and on in KDE System Settings)."
+    echo "SebType \$SEBTYPE_VERSION packages installed. Run 'sebtype-setup' as your normal user to finish setting up your account."
   fi
   exit 0
 fi
