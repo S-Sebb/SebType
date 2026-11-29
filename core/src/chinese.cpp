@@ -107,7 +107,8 @@ constexpr std::chrono::milliseconds kHold{100};
 constexpr float kFixLead = 0.5f, kFixFloor = 4;
 constexpr std::chrono::milliseconds kFixPause{300};
 namespace ks {
-constexpr uint32_t space = 0x20, BackSpace = 0xff08, Up = 0xff52, Down = 0xff54, Page_Up = 0xff55, Page_Down = 0xff56;
+constexpr uint32_t space = 0x20, BackSpace = 0xff08, Up = 0xff52, Down = 0xff54, Page_Up = 0xff55, Page_Down = 0xff56,
+                   KP_0 = 0xffb0;
 }
 
 bool han(char32_t c) { return (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) || (c >= 0x20000 && c <= 0x3134f); }
@@ -349,7 +350,8 @@ class Chinese final : public Engine {
       // What Rime would commit or highlight is in its own order: the model's list picks and highlights in
       // its own instead. Paging keys are rime-ice's: Page Up/Down and - =.
       const int size = std::max(rime_->pageSize(), 1), start = highlight_ / size * size;
-      const int digit = static_cast<int>(k.sym) - '1';
+      // The digits on the top row or the keypad, with which Rime picks too.
+      const int digit = static_cast<int>(k.sym >= ks::KP_0 && k.sym <= ks::KP_0 + 9 ? k.sym - ks::KP_0 : k.sym - '0') - 1;
       if (k.sym == ks::space) {
         pick(highlight_);
         return true;

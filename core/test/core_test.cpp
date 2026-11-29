@@ -1844,6 +1844,12 @@ TEST_F(ChineseTest, OnThePCsSpaceAndDigitsCommitTheListShownWhileTheModelsIsPend
     EXPECT_TRUE((zh->takeCommit() + zh->preedit().text()).starts_with(shown[index].text)) << shown[index].text;
     zh->clear();
   }
+  // Once the model's list shows, the keypad's 2 picks its second too, not Rime's.
+  typeAndWait("woaini");
+  const auto shown = zh->page().items;
+  ASSERT_GT(shown.size(), 1u);
+  zh->key({0xffb2, 0, false});
+  EXPECT_TRUE((zh->takeCommit() + zh->preedit().text()).starts_with(shown[1].text)) << shown[1].text;
 }
 
 // Typos that read as valid pinyin (#478). The model's list shows first, untouched; on the turn its second
