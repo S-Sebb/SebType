@@ -181,6 +181,7 @@ Nothing goes to `/tmp` or `~/.cache`, on either machine.
 | `linux/build.sh` | The core's unit tests (`core/test/`: switching, Shift tap, 简/繁, あ ⇄ ア, popups, paging), in the RPM build |
 | `linux/test-parallel-build.sh` | Two RPM builds from different checkouts at once each package their own code (#305); the cache keeps an RPM per sources, so a checkout reuses its own and a changed one builds another (#326) |
 | `pc/linux/test-setup-ime.sh` | `setup-ime.sh` on a fake fresh account, and SebType's input method in private Fcitx5s ([pc/linux/README.md](../pc/linux/README.md)) |
+| `pc/linux/test-game-keys.sh` | A game's keys while another app types 中文 (#665): an SDL2 window with text input on, on Xwayland in a nested KWin, gets W A S D H G F as typed through a private Fcitx5 running SebType, and its own Win+Space turns 中文 on there only |
 | `pc/linux/test-removal.sh` | On yanglab16, in a kde-emu session of its own: this tree's RPM installed and set up, then `sebtype-setup --undo-all` and `dnf remove sebtype` leave the account's own Fcitx5 groups and keys, and the groups and input methods added after setup (#582, #611) |
 | `pc/configurator/test.sh` | The Configurator in nested sessions |
 | `pc/windows/setup/test-tcsbackend.sh` | SebType's installer and input methods on TCSBackEnd ([pc/windows/README.md](../pc/windows/README.md)) |

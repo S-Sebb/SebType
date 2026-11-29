@@ -1,7 +1,7 @@
 // SebType on Windows: the one server per user and session. It hosts the core (librime and Mozc in this
 // process; Mozc in sebtype-mozc.dll, loaded at the first 日本語 key) for the text service in every app, which
-// reach it over a named pipe: one process, so the learned words have one writer, and one language and state
-// for every window. MIT, SebType.
+// reach it over a named pipe: one process, so the learned words have one writer. Each app window has its own
+// language (#665), which its text service sends with each request. MIT, SebType.
 //
 //   sebtype-server.exe [/error:N]                 serves (started at logon, or by the text service, with the
 //                                                 error its call met, for server.log)

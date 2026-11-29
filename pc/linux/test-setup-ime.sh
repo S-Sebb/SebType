@@ -57,7 +57,7 @@ sebtype_rpm=$(sebtype_rpm "$(sebtype_key)")  # the RPM setup-ime.sh installs fro
 librime_unpack "$own" || { echo "preflight: linux/build-librime.sh failed"; exit 1; }
 read -ra own_fcitx <<<"$(sebtype_run "$own")"
 
-check shellcheck uvx --from shellcheck-py shellcheck -x setup-ime.sh test-setup-ime.sh test-removal.sh perf.sh compare.sh \
+check shellcheck uvx --from shellcheck-py shellcheck -x setup-ime.sh test-setup-ime.sh test-removal.sh test-game-keys.sh perf.sh compare.sh \
   ../../linux/build.sh ../../linux/build-librime.sh ../../linux/build-installer.sh ../../linux/test-rpms.sh
 
 # No two icon files differ only by case: a Windows checkout would keep one of them (#77).
@@ -1655,6 +1655,102 @@ PY
 if command -v fcitx5 dbus-run-session >/dev/null && python3 -c 'from gi.repository import Gio' 2>/dev/null; then
   check win-space-and-tray-menu win_space
 else result SKIP win-space-and-tray-menu "needs fcitx5, dbus-run-session and python3-gobject"
+fi
+
+# Each app keeps its own language (#665), by its program name as Fcitx5's per-program state: a browser switched
+# to 中文 with a word typed, then an editor focused, which starts in English and gets its keys and none of the
+# browser's typing; the browser is in 中文 again, an editor switched to 中文 stays so, and a
+# new app (a game) starts in English. Win+Space in an app that used none returns to the language last used.
+per_app() {
+  local h=$fake/menu
+  mkdir -p "$h/.config/fcitx5"
+  fake_run < /dev/null > /dev/null || return 1
+  printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=sebtype\n\n[Groups/0/Items/0]\nName=sebtype\nLayout=\n\n[GroupOrder]\n0=Default\n' \
+    > "$h/.config/fcitx5/profile"
+  private_bus "$h" 120 "${own_fcitx[@]}" python3 -W ignore - "$fake/fcitx5-per-app.log" <<'PY'
+import subprocess, sys, time
+from gi.repository import Gio, GLib
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+fcitx = subprocess.Popen(['fcitx5', '-k', '--disable=all', '--enable=dbus,dbusfrontend,keyboard,sebtype'],
+                         stdout=subprocess.DEVNULL, stderr=open(sys.argv[1], 'w'))
+def wait(cond, secs):
+    end = time.time() + secs
+    while True:
+        if cond(): return True
+        if time.time() >= end: return False
+        GLib.MainContext.default().iteration(False); time.sleep(0.01)
+FCITX, IC = 'org.fcitx.Fcitx5', 'org.fcitx.Fcitx.InputContext1'
+def call(path, iface, method, sig=None, *args):
+    return bus.call_sync(FCITX, path, iface, method, GLib.Variant(sig, args) if sig else None,
+                         None, Gio.DBusCallFlags.NO_AUTO_START, 10000, None).unpack()
+def up():
+    try: call('/sebtype', 'org.sebtype.Core1', 'State'); return True
+    except GLib.Error: return False
+wait(up, 10)
+seen = {}  # per app: its commits and whether a popup showed
+def app(program):
+    ic, _ = call('/org/freedesktop/portal/inputmethod', 'org.fcitx.Fcitx.InputMethod1', 'CreateInputContext',
+                 '(a(ss))', [('program', program)])
+    seen[ic] = {'commit': '', 'preedit': ''}
+    def on(_c, _s, _p, _i, name, params):
+        if name == 'CommitString': seen[ic]['commit'] += params.unpack()[0]
+        elif name == 'UpdateFormattedPreedit': seen[ic]['preedit'] = ''.join(s for s, _ in params.unpack()[0])
+    bus.signal_subscribe(None, IC, None, ic, None, 0, on)
+    call(ic, IC, 'SetCapability', '(t)', 1 << 1 | 1 << 4 | 1 << 39)
+    return ic
+def focus(ic):
+    call(ic, IC, 'FocusIn'); wait(lambda: False, 0.1)
+def key(ic, sym, code, state=0):  # pressed and let go: whether the press was taken
+    taken = call(ic, IC, 'ProcessKeyEvent', '(uuubu)', sym, code, state, False, 0)[0]
+    call(ic, IC, 'ProcessKeyEvent', '(uuubu)', sym, code, state, True, 0); wait(lambda: False, 0.05)
+    return taken
+def win_space(ic):
+    call(ic, IC, 'ProcessKeyEvent', '(uuubu)', 0xffeb, 133, 0, False, 0)
+    key(ic, 0x20, 65, 0x40)
+    call(ic, IC, 'ProcessKeyEvent', '(uuubu)', 0xffeb, 133, 0x40, True, 0)
+lang = lambda: call('/sebtype', 'org.sebtype.Core1', 'State')[0]
+ok = True
+def check(name, got, want):
+    global ok
+    ok &= got == want
+    print('PASS' if got == want else 'FAIL', name, '' if got == want else f'got {got!r}, want {want!r}')
+
+browser, editor = app('firefox'), app('kate')
+focus(browser); win_space(browser)
+check('the browser switches to 中文', lang(), 'zh')
+def rime_ready():  # Rime deploys on first use and takes no keys until then
+    key(browser, 0x6e, 57)
+    return wait(lambda: 'n' in seen[browser]['preedit'], 0.5)
+check('Rime deployed', wait(rime_ready, 60), True)
+focus(editor)
+check('a new app starts in English', lang(), 'en')
+check('its keys reach it: w a s d', [key(editor, s, c) for s, c in ((0x77, 25), (0x61, 38), (0x73, 39), (0x64, 40))], [False] * 4)
+check("none of the browser's typing goes into it", seen[editor]['commit'], '')
+focus(browser)
+check('the browser is in 中文 again', lang(), 'zh')
+focus(editor); win_space(editor)
+check("Win+Space in the editor goes to the language last used", lang(), 'zh')
+focus(browser); win_space(browser)
+check('the browser back in English', lang(), 'en')
+focus(editor)
+check('the editor stays in 中文', lang(), 'zh')
+game = app('game')
+focus(game)
+check('a game started now is in English', lang(), 'en')
+check('its H G F reach it', [key(game, s, c) for s, c in ((0x68, 43), (0x67, 42), (0x66, 41))], [False] * 3)
+fcitx.terminate(); fcitx.wait(10)
+sys.exit(0 if ok else 1)
+PY
+  local rc=$? p
+  for p in $(pgrep -x fcitx5); do
+    grep -qzx "HOME=$h" "/proc/$p/environ" 2>/dev/null && kill "$p"
+  done
+  return $rc
+}
+if command -v fcitx5 dbus-run-session >/dev/null && python3 -c 'from gi.repository import Gio' 2>/dev/null; then
+  check per-app-language per_app
+else result SKIP per-app-language "needs fcitx5, dbus-run-session and python3-gobject"
 fi
 
 rerun() {

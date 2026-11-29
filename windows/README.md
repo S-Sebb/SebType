@@ -6,8 +6,8 @@ says what it sets up.
 
 - `sebtype-server.exe` (`src/server.cpp`): one per user and session, started at logon (or by the text
   service at the first key). It hosts the core, so librime and Mozc (`sebtype-mozc.dll`, #233) run in it, and every app reaches it over a named pipe, `\\.\pipe\SebType.<session>.<user>` (`src/pipe.h`,
-  `src/protocol.h`). One process means one writer for Rime's learned words and one language for every
-  window. `sebtype-server.exe /deploy`, `/sync`, `/mozc` (restart Mozc, which reads its files again) and `/quit`
+  `src/protocol.h`). One process means one writer for Rime's learned words; the language is each app window's own (Windows' per-window input setting, #665), which the text service sends with every request.
+  `sebtype-server.exe /deploy`, `/sync`, `/mozc` (restart Mozc, which reads its files again) and `/quit`
   are for Setup and the Configurator. `/sync`, `/deploy-when-idle` and `/mozc-when-idle` (a sync's pull) wait
   until typing is idle (no word being typed, no key for 5 s; #373), as they drop what is being typed; `/deploy`
   and `/sync` return when Rime is done, and run Rime themselves when no server runs (as Weasel's deployer
