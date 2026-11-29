@@ -99,6 +99,7 @@ stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" > "$fake/bin/$1"; chmod +x "$fa
 stub rpm 'p=${*: -1}; [[ $p == sebtype || $p == kcm-fcitx5 || $p == fcitx5-configtool || -f $FAKE/$p ]] || exit 0
 [[ -s $FAKE/$p ]] || { [[ $* == *--quiet* ]] || echo "package $p is not installed"; exit 1; }; [[ $2 == --qf ]] && cat "$FAKE/$p"; true'
 stub sudo "echo \"sudo \$*\" >> \"\$FAKE/sudo.log\"
+[[ -e \$FAKE/sudo-fails ]] && { echo 'sudo: a password is required' >&2; exit 1; }
 case \"\$*\" in
   'dnf install -y '*/sebtype-$SEBTYPE_VERSION-*) echo -n '$SEBTYPE_VERSION-$SEBTYPE_RPM_RELEASE' > \"\$FAKE/sebtype\" ;;
   'dnf remove -y '*) for p in \"\${@:4}\"; do : > \"\$FAKE/\$p\"; done ;;
@@ -1982,6 +1983,13 @@ undo_all() {
   chmod 555 "$c"
   o=$(fake_run --undo-all < /dev/null 2>&1) && { echo "a failed write succeeded"; return 1; }; chmod 755 "$c"; echo "$o"
   cmp "$c/profile" "$fake/profile-before" && grep -q "^error: not all of" <<<"$o" && [[ -d $b && -z $(find "$c" -name '.profile.*') ]] || return 1
+  # sudo failing (no password, #654): --undo-fcitx5 fails, the groups and files still go back, the failed undo is
+  # named at the end and the backups stay for the undo's rerun.
+  touch "$fake/sudo-fails"
+  o=$(fake_run --undo-all < /dev/null 2>&1) && { rm "$fake/sudo-fails"; echo "a failed sudo succeeded"; return 1; }; rm "$fake/sudo-fails"; echo "$o"
+  ! grep -qx 'Name=sebtype' "$c/profile" && grep -qx 'Name=rime' "$c/profile" && [[ -d $b ]] && ! grep -q 'changes are undone' <<<"$o" &&
+    [[ $(tail -1 <<<"$o") == 'error: --undo-fcitx5 failed (above); the rest is undone. Run '*' --undo-all again before removing SebType: the backups stay in '* ]] || return 1
+  cp "$fake/profile-before" "$c/profile"
   # Run as bash setup-ime.sh, with no slash in its name, the undos still find it. The undos' advice to restart
   # Fcitx5 stays quiet, --undo-names' too (a name to undo again: the runs above undid them): --undo-all restarts it.
   # Another account's Fcitx5 under KWin doesn't hold the undo up.

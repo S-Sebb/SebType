@@ -167,8 +167,12 @@ sebtype_addon() {
 # SebType's add-on off in config (DisabledAddons): SebType keeps fcitx5-rime off in the Fcitx5 that loads it
 # (#542), which would leave Rime unusable until the next start after `dnf remove` (#628). Setup turns it on again.
 if ((undo_all)); then
-  # Their advice to restart Fcitx5 stays quiet: this restarts it.
-  for u in configurator names chinese-data fcitx5 librime; do SEBTYPE_UNDO_ALL=1 "$self" "--undo-$u"; done
+  # Their advice to restart Fcitx5 stays quiet: this restarts it. One that fails (--undo-fcitx5's sudo dnf
+  # install, without a password or network) doesn't keep the groups from going back: named at the end (#654).
+  undos_failed=()
+  for u in configurator names chinese-data fcitx5 librime; do
+    SEBTYPE_UNDO_ALL=1 "$self" "--undo-$u" || undos_failed+=("--undo-$u")
+  done
   mozc=$config/mozc; [[ -d $HOME/.mozc ]] && mozc=$HOME/.mozc
   backups=$data/sebtype/backup
   # Run where set -e doesn't hold (kwin_restart_fcitx5's ||): each step returns its failure itself.
@@ -368,6 +372,10 @@ PY
     fi
     wait_fcitx_gone "$pid" || { echo "error: Fcitx5 didn't quit: nothing put back" >&2; exit 1; }
     put_back || { echo "$failed" >&2; exit 1; }
+  fi
+  if ((${#undos_failed[@]})); then
+    echo "error: ${undos_failed[*]} failed (above); the rest is undone. Run $0 --undo-all again before removing SebType: the backups stay in $backups" >&2
+    exit 1
   fi
   if [[ -d $backups ]]; then
     # <time>_2 for a second undo within the same second, as the Configurator names its backups.
