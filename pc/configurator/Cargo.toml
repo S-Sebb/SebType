@@ -19,10 +19,17 @@ yaml-rust2 = "0.13"
 # An update's files, checked against the release's SHA-256 (#422).
 sha2 = "0.10"
 
+[dev-dependencies]
+# The wizard's widgets in a unit test, headless (#631); the same release as slint.
+i-slint-backend-testing = { version = "=1.18.1", default-features = false }
+
 [features]
 # The tests' builds only (build.sh's sebtype-configurator-update-test): SEBTYPE_UPDATE_URL, a release
 # served on 127.0.0.1, in place of GitHub's (#422).
 update-test = []
+# The unit tests' builds only (build.sh, configurator.yml): Slint's element names, which the tests that find
+# widgets in a window need (#631).
+ui-test = []
 
 # The sync password (#180): Secret Service on Linux (libdbus built in, so no dbus-devel is needed),
 # Credential Manager on Windows.

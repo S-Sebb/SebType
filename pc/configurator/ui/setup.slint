@@ -489,17 +489,19 @@ export component SetupWindow inherits Window {
                             wrap: word-wrap;
                         }
                         Text { text: @tr("Server address"); color: Theme.ink; font-size: Theme.body-size; }
-                        Field { text <=> root.sync-server; placeholder: "sync.example.com"; accessible-label: @tr("Server address"); }
+                        // Greyed while the check and save run (#631): they keep the submitted login, not one edited meanwhile.
+                        Field { text <=> root.sync-server; enabled: !SetupState.sync-busy; placeholder: "sync.example.com"; accessible-label: @tr("Server address"); }
                         if root.sync-server != "" && !SetupState.server-valid(root.sync-server): Text {
                             text: @tr("An https:// address");
                             color: Theme.danger;
                             font-size: Theme.detail-size;
                         }
                         Text { text: @tr("Username"); color: Theme.ink; font-size: Theme.body-size; }
-                        Field { text <=> root.sync-user; accessible-label: @tr("Username"); }
+                        Field { text <=> root.sync-user; enabled: !SetupState.sync-busy; accessible-label: @tr("Username"); }
                         Text { text: @tr("Password"); color: Theme.ink; font-size: Theme.body-size; }
                         Field {
                             text <=> root.sync-password;
+                            enabled: !SetupState.sync-busy;
                             input-type: InputType.password;
                             accessible-label: @tr("Password");
                             accepted => {
