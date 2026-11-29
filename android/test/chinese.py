@@ -2978,9 +2978,16 @@ def enter_commits_conversion():
     type_keys("watashihagakuseidesu")
     tap_key("Space")
     got = candidates(nodes())
+    if got[:1] != ["私は"]:  # a single segment would pass with either Enter
+        raise Fail(
+            f"watashihagakuseidesu, Space: the bar {got[:3]}: the first segment isn't 私は"
+        )
     tap_key("Enter")
     text = field_text()
-    left = candidates(nodes())
+    # With only 私は committed the field doesn't change, so settle() may return before the bar does.
+    left = wait_for(
+        "the bar after Enter", lambda: (c := candidates(nodes())) != got and (c,), 10
+    )[0]
     if text != "私は学生です" or "学生です" in left:
         raise Fail(
             f"Space -> {got[:3]}, Enter: the field shows {text!r}, the bar {left[:3]}"
