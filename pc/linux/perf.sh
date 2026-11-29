@@ -14,8 +14,9 @@
 #     RSS after 中文 and 日本語 without the model, and the first start's peak, with the model. A row is worse when
 #     SebType's median is above the reference's by more than the noise: the larger spread (max - min) of either
 #     keyboard's runs. The model's own cost, what it adds to the 中文 key's p50 / p95, to the RSS after 中文 and
-#     日本語 and to Fcitx5's CPU time while 中文 is typed (each run's with less without), is compared with 0.3.0's on the same machine (perf-baseline.tsv):
-#     it grew when it is above by more than the larger noise of the two. PERF_BASELINE=1 writes this run's in.
+#     日本語 and to Fcitx5's CPU time while 中文 is typed (each run's with less without), is compared with
+#     0.3.0's on the same machine (perf-baseline.tsv): it grew when it is above by more than the larger noise
+#     of the two. PERF_BASELINE=1 writes this run's in, after a whole batch with the model loaded in each run.
 # SebType's builds (linux/build.sh, build-librime.sh) are unpacked here, librime mounted over Fedora's with
 # bwrap for perf-rime alone, as compare.sh does.
 # One line per check in ~/scratch/SebType/<issue>/pc-perf-results.txt, the table in pc-perf.md next to it.
@@ -132,11 +133,17 @@ machine=${SEBTYPE_HOST%%-kde-*}  # a kde-emu session runs on its host's hardware
 load_before=$(cut -d' ' -f1-3 /proc/loadavg)
 check fcitx5-runs $((fcitx_runs * 1800 + 1200)) "${lock[@]}" bash "$work/fcitx5-runs.sh"
 load_after=$(cut -d' ' -f1-3 /proc/loadavg)
+# The baseline only from a whole batch of runs.
+write=; [[ ${PERF_BASELINE-} == 1 ]] && grep -q '^PASS fcitx5-runs' "$results" && write=write
+[[ ${PERF_BASELINE-} == 1 && -z $write ]] && result FAIL perf-baseline "not written: the Fcitx5 runs failed"
 python3 -I "$here/perf-compare.py" "$work" "$fcitx_runs" "$here/perf-baseline.tsv" "$machine" \
-  "$(git -C "$here" rev-parse --short HEAD)" ${PERF_BASELINE:+write} > "$work/compare.out" 2> "$out/pc-perf-compare.log" ||
-  result FAIL fcitx5-compare "see $out/pc-perf-compare.log"
+  "$(git -C "$here" rev-parse --short HEAD)" "$(stat -c %s "$own/usr/share/sebtype/chinese.gguf")" $write \
+  > "$work/compare.out" 2> "$out/pc-perf-compare.log" || result FAIL fcitx5-compare "see $out/pc-perf-compare.log"
 while IFS=$'\t' read -r kind name _ a b c d e f; do
-  if [[ $kind == ref ]]; then
+  if [[ $kind == loaded ]]; then
+    # Without the model the model rows below would pass on a cost of about 0.
+    result "$([[ $a == yes ]] && echo PASS || echo FAIL)" fcitx5-model-loaded "the model's RSS per run: $name"
+  elif [[ $kind == ref ]]; then
     result "$([[ $d == worse ]] && echo FAIL || echo PASS)" "fcitx5-$name" "SebType $a, reference $b, noise $c: $d"
   elif [[ $f == "no baseline" ]]; then
     result SKIP "fcitx5-$name" "the model costs $c; perf-baseline.tsv has no 0.3.0 cost for $machine (PERF_BASELINE=1 writes it)"

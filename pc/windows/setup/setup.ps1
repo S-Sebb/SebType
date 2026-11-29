@@ -362,7 +362,7 @@ if ('zh' -in $want) {
   $own = $false; $in = $false
   foreach ($l in @(Get-Content (Join-Path $RimeUser 'rime_ice.custom.yaml') -Encoding utf8 -ErrorAction SilentlyContinue)) {
     if ($l -eq '  key_binder/bindings/+:') { $in = $true }
-    elseif ($in -and $l -match '^    ') { if ($l -match '^    - ' -and $l -notmatch $ours) { $own = $true } }
+    elseif ($in -and $l -match '^(    | *(#.*)?$)') { if ($l -match '^    - ' -and $l -notmatch $ours) { $own = $true } }
     else { $in = $false }
   }
   $names = @('  schema/name: 中文  # SebType: Chinese reads 中文, not 雾凇拼音 (#69)'
@@ -376,15 +376,22 @@ if ('zh' -in $want) {
         $names + '  # SebType: Ctrl+Shift+F switches 简/繁 (#36)' + '  key_binder/bindings/+:' + $binds)) -or $redeploy
   }
   if ($old -match $sebtypeDefaults) {
-    # A bindings entry goes when SebType's were all it had.
+    # A bindings entry goes when SebType's were all it had: its header waits, past blank and comment lines,
+    # for an item of the person's own.
     $keep = [Collections.Generic.List[string]]::new()
+    $kept = [Collections.Generic.List[string]]::new()
     $held = $null
     foreach ($l in $old) {
       if ($l -match $sebtypeDefaults) { continue }
-      if ($held) { if ($l -match '^ *- ') { $keep.Add($held) }; $held = $null }
+      if ($held) {
+        if ($l -match '^ *(#.*)?$') { $kept.Add($l); continue }
+        if ($l -match '^ *- ') { $keep.Add($held) }
+        $keep.AddRange($kept); $kept.Clear(); $held = $null
+      }
       if ($l -eq '  key_binder/bindings/+:') { $held = $l; continue }
       $keep.Add($l)
     }
+    $keep.AddRange($kept)
     if (@($keep | Where-Object { $_ -notmatch '^(patch:)? *$' })) { [IO.File]::WriteAllLines($defaults, $keep) } else { Remove-Item $defaults }
     $redeploy = $true
   }

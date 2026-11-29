@@ -1185,19 +1185,8 @@ fi
 # leave it, the page size for rime_ice.custom.yaml, and the file goes when nothing else is left in it.
 default_custom=$rime_dir/default.custom.yaml
 old_page=$(grep -m1 '^  menu/page_size:' "$default_custom" 2>/dev/null || :)
-if grep -q '^  menu/page_size:\|toggle: traditionalization, accept: Control+Shift+[fF] }' "$default_custom" 2>/dev/null &&
-  change "move SebType's Ctrl+Shift+F and page size out of $default_custom, so a deploy rebuilds only rime_ice's prism (backup in $backup)"; then
-  # A bindings entry goes when SebType's were all it had.
-  want_default=$(awk '
-    /^  menu\/page_size:|^  # SebType: Ctrl\+Shift\+F|toggle: traditionalization, accept: Control\+Shift\+[fF] }/ { next }
-    held != "" { if (/^ *- /) print held; held = "" }
-    /^  key_binder\/bindings\/\+:$/ { held = $0; next }
-    { print }' "$default_custom")
-  save_once "$default_custom"
-  if grep -qv -e '^patch:$' -e '^ *$' <<<"$want_default"; then printf '%s\n' "$want_default" > "$default_custom"
-  else rm "$default_custom"; fi
-  rime_changed=1
-fi
+# The page size is in rime_ice.custom.yaml before it leaves default.custom.yaml, so a setup stopped between
+# the two keeps it.
 src=$rime_custom; [[ -f $src ]] || src=/dev/null
 line=$old_page what="move the page size of $default_custom to"
 [[ -n $line ]] || line='  menu/page_size: 6  # SebType: 6 candidates per page (#163)' what="6 Chinese candidates per page in"
@@ -1206,6 +1195,21 @@ if ! grep -q '^  menu/page_size:' "$src" && change "$what $rime_custom (backup i
   want_custom=$(awk '{ print } END { if (!NR) print "patch:"; print line }' line="$line" "$src")
   save_once "$rime_custom"
   mkdir -p "$rime_dir"; printf '%s\n' "$want_custom" > "$rime_custom"
+  rime_changed=1
+fi
+if grep -q '^  menu/page_size:\|toggle: traditionalization, accept: Control+Shift+[fF] }' "$default_custom" 2>/dev/null &&
+  change "move SebType's Ctrl+Shift+F and page size out of $default_custom, so a deploy rebuilds only rime_ice's prism (backup in $backup)"; then
+  # A bindings entry goes when SebType's were all it had: its header waits, past blank and comment lines,
+  # for an item of the person's own.
+  want_default=$(awk '
+    /^  menu\/page_size:|^  # SebType: Ctrl\+Shift\+F|toggle: traditionalization, accept: Control\+Shift\+[fF] }/ { next }
+    held != "" { if (/^ *(#.*)?$/) { kept = kept $0 "\n"; next }; if (/^ *- /) print held; printf "%s", kept; held = kept = "" }
+    /^  key_binder\/bindings\/\+:$/ { held = $0; next }
+    { print }
+    END { printf "%s", kept }' "$default_custom")
+  save_once "$default_custom"
+  if grep -qv -e '^patch:$' -e '^ *$' <<<"$want_default"; then printf '%s\n' "$want_default" > "$default_custom"
+  else rm "$default_custom"; fi
   rime_changed=1
 fi
 

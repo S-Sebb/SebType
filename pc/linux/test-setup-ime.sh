@@ -295,10 +295,10 @@ old_rime_patches() {
   sed -i -e '/^  menu\/page_size:/d' -e '/Ctrl+Shift+F\|toggle: traditionalization/d' -e '/^  key_binder\/bindings\/+:$/d' "$r/rime_ice.custom.yaml"
   printf '%s\n' patch: '  menu/page_size: 8' '  schema_list: [{schema: rime_ice}]' '  # SebType: Ctrl+Shift+F switches 简/繁 (#36)' \
     '  key_binder/bindings/+:' '    - { when: always, toggle: traditionalization, accept: Control+Shift+f }' \
-    '    - { when: always, toggle: traditionalization, accept: Control+Shift+F }' '    - { when: composing, accept: Control+j, send: Down }' \
+    '    - { when: always, toggle: traditionalization, accept: Control+Shift+F }' '    # mine' '    - { when: composing, accept: Control+j, send: Down }' \
     > "$r/default.custom.yaml"
   o=$(fake_run < /dev/null) || return 1; echo "$o"
-  [[ $(cat "$r/default.custom.yaml") == $'patch:\n  schema_list: [{schema: rime_ice}]\n  key_binder/bindings/+:\n    - { when: composing, accept: Control+j, send: Down }' ]] &&
+  [[ $(cat "$r/default.custom.yaml") == $'patch:\n  schema_list: [{schema: rime_ice}]\n  key_binder/bindings/+:\n    # mine\n    - { when: composing, accept: Control+j, send: Down }' ]] &&
     grep -qx '  menu/page_size: 8' "$r/rime_ice.custom.yaml" &&
     [[ $(grep -c 'toggle: traditionalization, accept: Control+Shift+[fF] }' "$r/rime_ice.custom.yaml") == 2 ]] || return 1
   printf 'patch:\n  menu/page_size: 6  # SebType: 6 candidates per page (#163)\n' > "$r/default.custom.yaml"

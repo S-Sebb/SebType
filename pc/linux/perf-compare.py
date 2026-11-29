@@ -1,18 +1,21 @@
 # perf.sh's rows from perf-fcitx5.py's runs (#659, #666):
-#   python3 perf-compare.py <work> <runs> <perf-baseline.tsv> <machine> <commit> [write]
+#   python3 perf-compare.py <work> <runs> <perf-baseline.tsv> <machine> <commit> <model bytes> [write]
 # Like for like with the reference (Decisions #2 2026-11-29): the medians of the runs' values; SebType is worse
 # when its median is above the reference's by more than the noise, the larger spread (max - min) of either's
 # runs. The 中文 model's own cost: each run's value with the model less the same run's without it, the median,
 # against 0.3.0's on the same machine; it grew when it is above by more than the larger noise of the two.
-# "write" puts this run's cost in the baseline file in place of the machine's.
-# Prints a tab-separated line per row: ref, name, label, SebType, reference, noise, verdict; or model, name,
-# label, with the model, without, the cost, 0.3.0's, noise, verdict.
+# "write" puts this run's cost in the baseline file in place of the machine's, unless a run's model didn't
+# load: with it Fcitx5's RSS grows by more than chinese.gguf's size (its weights and buffers), without it
+# the costs would all be about 0, and smaller than 0.3.0's.
+# Prints a tab-separated line per row: ref, name, label, SebType, reference, noise, verdict; model, name,
+# label, with the model, without, the cost, 0.3.0's, noise, verdict; or loaded, the runs' RSS costs, -, verdict.
 import datetime
 import statistics
 import sys
 
 work, runs, baseline, machine, commit = sys.argv[1], int(sys.argv[2]), *sys.argv[3:6]
-write = sys.argv[6:] == ["write"]
+model_mb = int(sys.argv[6]) / 2**20
+write = sys.argv[7:] == ["write"]
 
 
 def load(which, run):
@@ -124,6 +127,14 @@ for name, label, unit, value in model:
         f"model\t{name}\t{label}\t{statistics.median(with_):.1f} {unit}\t{statistics.median(without):.1f} {unit}\t"
         f"{m:.1f} {unit}\t{was}\t±{noise:.1f} {unit}\t{verdict}"
     )
-if write:
+rss = [
+    (int(a["ja_rss_kb"]) - int(b["ja_rss_kb"])) / 1024
+    for a, b in zip(data["sebtype"], data["sebtype-rime"])
+]
+loaded = min(rss) > model_mb
+print(
+    f"loaded\t{', '.join(f'{x:.1f}' for x in rss)} MB, chinese.gguf {model_mb:.1f} MB\t-\t{'yes' if loaded else 'no'}"
+)
+if write and loaded:
     kept = [l for l in lines if l[0].startswith("#") or l[0] != machine]
     open(baseline, "w").write("".join("\t".join(l) + "\n" for l in kept + new))

@@ -1667,7 +1667,7 @@ Set-Content '$out\cred-delete.txt' "`$ok `$e"
     $schemaPatch = "$env:APPDATA\Rime\rime_ice.custom.yaml"
     # The person's own key bindings there too: SebType's go into their block, as YAML allows one.
     $ownBinding = '    - { when: composing, accept: Control+j, send: Down }'
-    [IO.File]::WriteAllLines($schemaPatch, @(@(@(Get-Content $schemaPatch -Encoding utf8) -notmatch '^  (menu/page_size:|# SebType: Ctrl\+Shift\+F|key_binder/bindings/\+:$|  - \{ when: always, toggle: traditionalization)') + '  key_binder/bindings/+:' + $ownBinding))
+    [IO.File]::WriteAllLines($schemaPatch, @(@(@(Get-Content $schemaPatch -Encoding utf8) -notmatch '^  (menu/page_size:|# SebType: Ctrl\+Shift\+F|key_binder/bindings/\+:$|  - \{ when: always, toggle: traditionalization)') + '  key_binder/bindings/+:' + '    # mine' + $ownBinding))
     [IO.File]::WriteAllLines("$env:APPDATA\Rime\default.custom.yaml", @('patch:', '  menu/page_size: 8', '  # SebType: Ctrl+Shift+F switches 简/繁 (#36)',
         '  key_binder/bindings/+:', '    - { when: always, toggle: traditionalization, accept: Control+Shift+f }',
         '    - { when: always, toggle: traditionalization, accept: Control+Shift+F }'))
