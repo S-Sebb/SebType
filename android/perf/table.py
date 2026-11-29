@@ -202,7 +202,7 @@ for name, ph in (("EN", "en"), ("Fast typing", "fast"), ("Long field", "long")):
     )
     row(
         f"{name}: a space's wait for the ranking, median / p95",
-        p([float(r["ms"]) for r in spaces if r["outcome"] in ("waited", "late")]),
+        p([float(r["space_ms"]) for r in spaces if r["space"] in ("waited", "late")]),
         ph,
         f"the {n['waited'] + n['late']} spaces that waited",
     )
