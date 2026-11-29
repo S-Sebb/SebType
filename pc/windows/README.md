@@ -143,6 +143,7 @@ optional floating language bar, Windows' own buttons (Help, Options, Restore).
 pc/windows/setup/test-tcsbackend.sh   # from nobara-pc; this commit's sebtype-setup artifact, or build/SebType-setup-*.exe
 ONLY=upgrade pc/windows/setup/test-tcsbackend.sh   # the update from the SebType before #190
 ONLY=forget pc/windows/setup/test-tcsbackend.sh    # forgetting learned words while the server runs (#375)
+ONLY=deploy-race pc/windows/setup/test-tcsbackend.sh  # two /deploy at once with no server (#641)
 ```
 
 It runs on TCSBackEnd under its device lock, in the background, and puts TCSBackEnd back as it found it
@@ -176,6 +177,7 @@ needs a PC that can be restarted after.
 | `round2-*` | Silent: install with 中文 and 日本語 only (English after them), upgrade to English and 中文 (Japanese's words go) keeping a page size of 8 set before it, uninstall; as before |
 | `upgrade-*` (`ONLY=upgrade`) | The SebType before #190 (Weasel and Mozc, from main's last setup before it) with learned words, then this one over it: Weasel and Mozc gone with their registrations, the learned words kept; typing as in round 1; uninstall; as before |
 | `zh-*`, `ja-*`, `configurator-forgets-*` (`ONLY=forget`) | `setup/test-forget.ps1` as the test user: a picked 4th candidate of shishi and kisha is learned; the Configurator's Forget (`sebtype-configurator.exe --forget zh`, `ja`) while both engines are open, Mozc's history in memory only and its DLL's next read held 8 s as an antivirus scan holds it; the first candidate is the original one again at once and after the server restarts; so is きし's first prediction (Tab) and a digit's width Mozc learned; Forget zh answers while a sync's deploy waits for idle typing, and Forget ja is still going while Mozc's DLL is held (#375) |
+| `deploy-race` (`ONLY=deploy-race`) | With no server and Rime's prisms removed, `sebtype-server.exe /deploy` and a second one a second later, as Setup's own deploy and the setup wizard's Next: both exit 0, the second waiting for the first to let go of the server's mutex rather than failing with exit 3 (#641) |
 | `update-*` (`ONLY=update`) | The "SebType update check" task after Setup (daily, as the test user); `setup/test-update.ps1` as the test user: `--check-updates` against a release served on TCSBackEnd finds it, shows one toast and not a second, and `sebtype-configurator:update` opens the Configurator with `--update`; after the uninstall the task and the link are gone (#422) |
 | `machine-as-before`, `admin-input-as-before`, `tcsbackend-as-found` | No SebType, Weasel or Mozc registration left; the Administrator's input methods and TCSBackEnd's users, sessions and game backend as found |
 

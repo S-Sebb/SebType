@@ -30,6 +30,8 @@
 # a changed setup and upgrading from its checked copy, and the task and copies gone after uninstall.
 # ONLY=private runs only private fields and the Configurator's learning off (#270, #374): test-private.ps1 in
 # the test user's Remote Desktop session.
+# ONLY=deploy-race runs only two /deploy at once with no server (#641), as Setup's own and the setup wizard's
+# Next: test.ps1's deploy-race as the test user.
 # SCALE=150 (100 to 500) sets the session's display scaling (Remote Desktop's desktop scale factor).
 # It takes SebType-setup-*.exe (and for PERF_RUN perf-rime.exe) from the "Windows setup" CI run of this
 # commit (gh), or else from build/, and pushes them (TCSBackEnd's downloads are fast, its uploads capped),
