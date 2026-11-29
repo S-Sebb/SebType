@@ -6,8 +6,9 @@
 # Memory is Fcitx5's with the sandbox's mozc_server (fcitx5-mozc runs Mozc there; SebType runs it in
 # Fcitx5): RSS at the second start, after 中文 and after 日本語, and the first start's peak (the sum of each
 # process's peak). A key's time is from its press until the panel's last update (UpdateClientSideUI) with
-# none for QUIET_S after it: what the box shows for the key, SebType's model's list included. Later updates,
-# such as SebType's correction after a 300 ms pause, are a second step, not the key's.
+# none for QUIET_S after it: what the box shows for the key, SebType's model's list included. QUIET_S stays
+# under the 300 ms pause after which SebType's correction comes (core/src/chinese.cpp's kFixPause): that is a
+# second step, not the key's. A list later than QUIET_S would count on the next key.
 # Prints key=value lines, kB and microseconds; the RSS after 中文 also by kind of mapping (smaps) for SebType.
 # Saves each smaps in <out>.
 import os
@@ -22,7 +23,7 @@ from private_fcitx import SYMS, Fcitx
 out, which, run, zh_file, ja_file = sys.argv[1:6]
 zh, ja = (open(f).read().split() for f in (zh_file, ja_file))
 reference = which == "reference"
-QUIET_S = 0.1
+QUIET_S = 0.25
 # Preedit, formatted preedit and the panel drawn by the app: Fcitx5 sends the candidates over D-Bus.
 CAPABILITY = (1 << 1) | (1 << 4) | (1 << 39)
 
@@ -78,7 +79,7 @@ def timed(fcitx, keys):
     context, times = GLib.MainContext.default(), []
     for ch in keys:
         sym = dbus.UInt32(SYMS.get(ch, ord(ch)))
-        start = time.monotonic()
+        start = last[0] = time.monotonic()
         fcitx.ic.ProcessKeyEvent(
             sym, dbus.UInt32(0), dbus.UInt32(0), False, dbus.UInt32(0)
         )
@@ -93,18 +94,18 @@ def timed(fcitx, keys):
     return times
 
 
-def typing(name, lang, inputs, fcitx):
+def typing(lang, inputs, fcitx):
     if not fcitx.language(lang):
         sys.exit(f"{lang} didn't take keys")
     times = timed(fcitx, "".join(i + " " for i in inputs))
     print(
-        f"{name}_rss_kb={memory()[0]}\n{name}_keys_us={','.join(map(str, times))}",
+        f"{lang}_rss_kb={memory()[0]}\n{lang}_keys_us={','.join(map(str, times))}",
         flush=True,
     )
     # Not shutil.copy: it would give the copy /proc's read-only mode, and the next run couldn't overwrite it.
     shutil.copyfile(
         f"/proc/{fcitx.p.pid}/smaps",
-        f"{out}/pc-perf-fcitx5-{which}-{run}-smaps-{name}.txt",
+        f"{out}/pc-perf-fcitx5-{which}-{run}-smaps-{lang}.txt",
     )
 
 
@@ -117,9 +118,9 @@ print(f"first_hwm_kb={memory()[1]}", flush=True)
 first.stop()
 f = Fcitx(f"{log}.log", reference, CAPABILITY)
 print(f"start_rss_kb={memory()[0]}", flush=True)
-typing("zh", "zh", zh, f)
+typing("zh", zh, f)
 if not reference:
     for kind, kb in sorted(kinds(f).items()):
         print(f"zh_{kind}_kb={kb}")
-typing("ja", "ja", ja, f)
+typing("ja", ja, f)
 f.stop()

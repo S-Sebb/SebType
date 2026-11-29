@@ -88,11 +88,9 @@ export -f private_dbus
 export RIME_DATA
 sandbox() { # [dir], $sb by default
   local sb=${1:-$sb} rime=${1:-$sb}/data/fcitx5/rime
-  mkdir -p "$sb/config/fcitx5" "$sb/config/mozc" "$rime"
-  unzip -q "$RIME_DATA" -d "$rime"
-  # setup-ime.sh's patches as compare.sh writes them; a made-up installation without a sync folder.
-  printf 'patch:\n  sebtype_typo/keyboard: pc\n' > "$rime/rime_ice.custom.yaml"
-  printf 'patch:\n  menu/page_size: 6\n' > "$rime/default.custom.yaml"
+  mkdir -p "$sb/config/mozc"
+  rime_folder "$RIME_DATA" "$rime"
+  # A made-up installation without a sync folder.
   printf 'installation_id: "sebtype-test-pc"\n' > "$rime/installation.yaml"
   printf '# SebType: My words\n小明\txiaoming\n张伟\tzhangwei\n' > "$sb/data/fcitx5/rime/custom_phrase.txt"
   python3 - "$sb/config/mozc/user_dictionary.db" <<'PY'
@@ -108,8 +106,7 @@ for reading, word in (("せぶ", "SebType"), ("もふ", "モフ")):
     d += field(4, field(1, reading.encode()) + field(2, word.encode()) + number(5, 1))
 open(sys.argv[1], "wb").write(field(2, d))
 PY
-  printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=sebtype\n\n[Groups/0/Items/0]\nName=sebtype\nLayout=\n\n[GroupOrder]\n0=Default\n' \
-    > "$sb/config/fcitx5/profile"
+  fcitx5_profile "$sb/config/fcitx5/profile" sebtype
 }
 sandbox
 
@@ -423,7 +420,7 @@ PY
       ls -lR --time-style=+%T "$XDG_DATA_HOME/fcitx5/rime/sync" "$XDG_DATA_HOME/fcitx5/rime" > "$4/configurator-test-private-sync-rime.txt" 2>&1
       exit $rc' _ "$d" "$PWD" "$port" "$out"
 }
-export -f private_sync sandbox
+export -f private_sync sandbox rime_folder fcitx5_profile
 check private-sync 300 private_sync
 
 # Forget learned words while Rime and Mozc are open, then type, then restart (#375): a sandbox of its own

@@ -34,19 +34,13 @@ printf '%s\n' nihongo konnichiha arigatou toukyou shinkansen watashihagakuseides
 { cat "$work/pinyin.txt"; sed 's/^/ja:/' "$work/romaji.txt"; } > "$work/mixed.txt"
 
 profile() { # setup -> a throwaway HOME with that setup's Fcitx5 profile and Rime data
-  local h=$work/$1 r ims=(keyboard-us rime mozc) i
+  local h=$work/$1 r ims=(keyboard-us rime mozc)
   r=$h/.local/share/fcitx5/rime
-  mkdir -p "$h/.config/fcitx5" "$r"
+  mkdir -p "$r"
   [[ $1 == stock* ]] || ims=(sebtype)  # setup-ime.sh's group: SebType's one input method
-  { printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=%s\n' "${ims[0]}"
-    for i in "${!ims[@]}"; do printf '\n[Groups/0/Items/%s]\nName=%s\nLayout=\n' "$i" "${ims[i]}"; done
-    printf '\n[GroupOrder]\n0=Default\n'; } > "$h/.config/fcitx5/profile"
+  fcitx5_profile "$h/.config/fcitx5/profile" "${ims[@]}"
   if [[ $1 == stock* ]]; then unzip -q "$ice" -d "$r"
-  else
-    unzip -q "$data" -d "$r"
-    printf 'patch:\n  sebtype_typo/keyboard: pc\n' > "$r/rime_ice.custom.yaml"
-    printf 'patch:\n  menu/page_size: 6\n' > "$r/default.custom.yaml"
-  fi
+  else rime_folder "$data" "$r"; fi
   echo "$h"
 }
 private() { # home timeout command...: a private D-Bus session (tools/lib.sh)

@@ -26,6 +26,7 @@ out=$TASK_OUT; mkdir -p "$out"
 results=$out/pc-perf-results.txt; : > "$results"
 table=$out/pc-perf.md
 runs=${RUNS:-5}
+fcitx_runs=${FCITX_RUNS:-3}
 rime_dir=${RIME_DIR:-$HOME/.local/share/fcitx5/rime}
 librime=/usr/lib64/librime.so.1
 # The copy holds the user's learned words: it stays in a private temp dir, removed on exit.
@@ -49,6 +50,8 @@ for x in gcc python3 bwrap rpm2cpio unzip fcitx5 devq; do command -v $x >/dev/nu
 [[ -f $librime ]] || { echo "preflight: $librime missing (install librime)"; exit 1; }
 [[ -f $rime_dir/rime_ice.schema.yaml ]] || { echo "preflight: no rime-ice in $rime_dir (set RIME_DIR)"; exit 1; }
 python3 -c 'import dbus, gi' 2>/dev/null || { echo "preflight: python3-dbus or python3-gobject missing"; exit 1; }
+# One run has no noise: any difference would be a verdict.
+((fcitx_runs >= 2)) || { echo "preflight: FCITX_RUNS must be 2 or more, to measure the noise"; exit 1; }
 [[ -f /usr/share/fcitx5/addon/pinyin.conf && -f /usr/share/fcitx5/addon/mozc.conf ]] ||
   { echo "preflight: the reference keyboards are missing: sudo dnf install fcitx5-chinese-addons fcitx5-mozc"; exit 1; }
 rime_data=$("$here/../../tools/build.sh" 10 "rime data for pc perf" data/rime/build.sh 2>> "$out/pc-perf-build.log" | tail -1)
@@ -68,19 +71,13 @@ printf '%s\n' nihongo konnichiha arigatou toukyou shinkansen watashihagakuseides
 
 cp -a "$rime_dir" "$work/rime"
 check rime-keys 300 "${own_rime[@]}" "$work/perf-rime" /usr/share/rime-data "$work/rime" rime_ice "$runs" < "$work/pinyin.txt"
-rime_folder() { # dir: SebType's Chinese data as setup installs it, with its patches (pc/configurator/test.sh's sandbox)
-  mkdir -p "$1"
-  unzip -q "$rime_data" -d "$1"
-  printf 'patch:\n  sebtype_typo/keyboard: pc\n' > "$1/rime_ice.custom.yaml"
-  printf 'patch:\n  menu/page_size: 6\n' > "$1/default.custom.yaml"
-}
 # The user's own folder holds no dictionary sources (SebType's data ships them compiled): without its build/, a
 # deploy of it compiled nothing and passed in 53 ms (#656). The cap keeps a deploy from pushing the desktop into swap.
-rime_folder "$work/deploy"; touch "$work/deploy.start"
+rime_folder "$rime_data" "$work/deploy"; touch "$work/deploy.start"
 check rime-deploy 600 systemd-run --user --scope -q -p MemoryMax=3G \
   "${own_rime[@]}" "$work/perf-rime" /usr/share/rime-data "$work/deploy" rime_ice 1 < "$work/pinyin.txt"
 built=$(find "$work/deploy/build" -name '*.prism.bin' -newer "$work/deploy.start" -printf '%f\n' | sort | xargs)
-if [[ $built == *rime_ice.prism.bin* && -f $work/deploy/build/rime_ice.table.bin ]]; then
+if [[ $built == *rime_ice.prism.bin* ]]; then  # the tables come in the zip
   result PASS rime-deploy-builds "built $built"
 else result FAIL rime-deploy-builds "the deploy built no prism for rime_ice: it measured nothing (built: ${built:-none})"; fi
 check mozc-keys 120 python3 -I "$here/perf-mozc.py" "$mozc_lib" "$work/mozc-profile" "$runs" < "$work/romaji.txt"
@@ -88,19 +85,12 @@ check mozc-keys 120 python3 -I "$here/perf-mozc.py" "$mozc_lib" "$work/mozc-prof
 # SebType and the reference in private Fcitx5s: the desktop's may run another version, or none (#655). Each
 # run has its own profile, so each SebType run's first start deploys Rime. The runs take nobara-pc's lock, as
 # a first start fills the CPU while Rime deploys, and timings want the machine quiet.
-fcitx_runs=${FCITX_RUNS:-3}
 printf '%s\n' nihao ranhou ranh lh hh zhongguo women xiexie zaijian shurufa dianhua kaihui wozhidaole meiguanxi \
   jintiantianqizenmeyang youkuaiyouhao xianzai mingtian pengyou gongzuo diannao shouji > "$work/zh-inputs.txt"
-profile() { # home, input methods...: Fcitx5's one group with them, the first its default
-  local i=0 im
-  mkdir -p "$1/config/fcitx5"
-  { printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=%s\n\n' "$2"; shift
-    for im in "$@"; do printf '[Groups/0/Items/%d]\nName=%s\nLayout=\n\n' $((i++)) "$im"; done
-    printf '[GroupOrder]\n0=Default\n'; } > "$1/config/fcitx5/profile"
-}
 for run in $(seq "$fcitx_runs"); do
-  profile "$work/home-sebtype-$run" sebtype; rime_folder "$work/home-sebtype-$run/data/fcitx5/rime"
-  profile "$work/home-reference-$run" pinyin mozc
+  fcitx5_profile "$work/home-sebtype-$run/config/fcitx5/profile" sebtype
+  rime_folder "$rime_data" "$work/home-sebtype-$run/data/fcitx5/rime"
+  fcitx5_profile "$work/home-reference-$run/config/fcitx5/profile" pinyin mozc
 done
 read -ra env <<<"$(sebtype_env "$own")"
 cat > "$work/fcitx5-runs.sh" <<EOF

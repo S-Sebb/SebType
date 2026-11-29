@@ -376,7 +376,7 @@ Against the budgets in Decisions #2. All phases passed; the full tables, before 
 
 ```
 pc/linux/perf.sh                    # RUNS (default 5) repeats the engines' typing sets
-FCITX_RUNS=5 pc/linux/perf.sh       # runs of each private Fcitx5 (default 3)
+FCITX_RUNS=5 pc/linux/perf.sh       # runs of each private Fcitx5 (default 3, at least 2: one has no noise)
 ```
 
 It never touches the running Fcitx5 session:
@@ -395,7 +395,7 @@ It never touches the running Fcitx5 session:
   its own D-Bus session with a throwaway profile, never the desktop's (`pc/linux/perf-fcitx5.py`, all runs
   under nobara-pc's lock), `FCITX_RUNS` times each, in turn. Each run starts Fcitx5 twice: the first start
   (SebType's deploys Rime) gives its peak, the second is typed into. Rows: key → box p50 and p95 per language
-  (from the key's press until the panel's last update with none for 100 ms after it, so SebType's model's
+  (from the key's press until the panel's last update with none for 250 ms after it, so SebType's model's
   list counts, its correction after a 300 ms pause doesn't), and RSS at start, after 中文, after 日本語 too
   (with the reference's mozc_server, which fcitx5-mozc runs apart; SebType runs Mozc inside Fcitx5) and the
   first start's peak. A row compares the medians of the runs: SebType is worse when its median is above the

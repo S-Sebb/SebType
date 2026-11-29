@@ -16,7 +16,8 @@ REFERENCE = {"zh": "pinyin", "ja": "mozc"}  # the reference's input method per l
 
 
 class Fcitx:
-    def __init__(self, log_path, reference=False, capability=1 << 1):  # preedit
+    # The capability is preedit unless the caller asks for more.
+    def __init__(self, log_path, reference=False, capability=1 << 1):
         self.reference = reference
         addons = "pinyin,punctuation,mozc" if reference else "sebtype"
         with open(log_path, "w") as log:
