@@ -379,14 +379,20 @@ It never touches the running Fcitx5 session:
 
 - **Rime with rime-ice:** times each key followed by reading the candidate menu (as Fcitx5 does)
   through SebType's librime, on a temporary copy of `~/.local/share/fcitx5/rime` (or `RIME_DIR`), deleted on
-  exit. Then it deletes the copy's `build/` and times a full deploy with its peak memory.
+  exit. Then it times the first deploy of SebType's Chinese data (`data/rime/build.sh`) with setup's patches,
+  what a new PC or an update costs, with its peak memory: the tables come compiled and the patched schemas'
+  prisms are built; the row fails if the deploy built no prism for rime_ice. (The user's folder holds no
+  dictionary sources, so a deploy of it without `build/` compiled nothing, #656.)
 - **Mozc:** loads SebType's `libsebtype-mozc.so` into Python, with its own empty profile, as the add-on runs
   it (`pc/linux/perf-mozc.py`): suggestions per key, and conversion with Space. Each word is
   reverted, so nothing is learned.
-- **Memory:** RSS, PSS and swapped-out size of the running `fcitx5` (Mozc included), read from
-  `ps` and `/proc`; skipped while the session runs another input method than SebType's.
+- **Memory:** RSS of a private Fcitx5 running this tree's build (#655), in its own D-Bus session with a
+  throwaway profile and SebType's Chinese data, never the desktop's (`pc/linux/perf-fcitx5.py`, under
+  nobara-pc's lock): its first start while Rime deploys, with its peak, then a second start, after 中文 typing
+  with the model and after 日本語 too, with the 中文 figure split into anonymous memory, Rime's mapped files
+  and libraries. A row checks it against the budget (Fcitx5 RSS after typing ≤ 60 MB); each smaps is kept.
 
-It needs gcc, python3, bwrap, and librime with librime-lua; it unpacks SebType's input method and librime
+It needs gcc, python3 with dbus and gobject, bwrap, unzip, fcitx5, devq, and librime with librime-lua; it unpacks SebType's input method and librime
 (built first when they aren't cached) and times their Rime and Mozc. It compiles against
 `engines/librime`'s headers. Results: `~/scratch/SebType/<issue>/pc-perf.md` and
 `pc-perf-results.txt`.
