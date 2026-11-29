@@ -1,5 +1,6 @@
 """A private Fcitx5 with SebType's input method, for the tests that type into it (test-forget.py,
-test-learned-sync.py): run inside a private D-Bus session, never the desktop's."""
+test-learned-sync.py), or with the reference keyboards perf-fcitx5.py compares it with (#659): Fcitx5's own
+Pinyin (fcitx5-chinese-addons) and fcitx5-mozc. Run inside a private D-Bus session, never the desktop's."""
 
 import signal
 import subprocess
@@ -11,17 +12,21 @@ from gi.repository import GLib
 
 bus = dbus.SessionBus(mainloop=DBusGMainLoop())
 SYMS = {" ": 0x20, "\n": 0xFF0D, "\x1b": 0xFF1B, "\t": 0xFF09}
+REFERENCE = {"zh": "pinyin", "ja": "mozc"}  # the reference's input method per language
 
 
 class Fcitx:
-    def __init__(self, log_path):
+    # The capability is preedit unless the caller asks for more.
+    def __init__(self, log_path, reference=False, capability=1 << 1):
+        self.reference = reference
+        addons = "pinyin,punctuation,mozc" if reference else "sebtype"
         with open(log_path, "w") as log:
             self.p = subprocess.Popen(
                 [
                     "fcitx5",
                     "-k",
                     "--disable=all",
-                    "--enable=dbus,dbusfrontend,keyboard,sebtype",
+                    f"--enable=dbus,dbusfrontend,keyboard,{addons}",
                 ],
                 stdout=log,
                 stderr=subprocess.STDOUT,
@@ -34,19 +39,27 @@ class Fcitx:
                 time.sleep(0.2)
                 continue
             try:
-                self.core = dbus.Interface(self.obj("/sebtype"), "org.sebtype.Core1")
-                self.core.State()
+                if reference:
+                    self.controller = dbus.Interface(
+                        self.obj("/controller"), "org.fcitx.Fcitx.Controller1"
+                    )
+                    self.controller.CurrentInputMethod()
+                else:
+                    self.core = dbus.Interface(
+                        self.obj("/sebtype"), "org.sebtype.Core1"
+                    )
+                    self.core.State()
                 break
             except dbus.DBusException:
                 time.sleep(0.2)
         else:
-            raise RuntimeError("SebType's input method didn't come up")
+            raise RuntimeError("the input method didn't come up")
         path, _ = dbus.Interface(
             self.obj("/org/freedesktop/portal/inputmethod"),
             "org.fcitx.Fcitx.InputMethod1",
         ).CreateInputContext([("program", "sebtype-test")])
         self.ic = dbus.Interface(self.obj(path), "org.fcitx.Fcitx.InputContext1")
-        self.ic.SetCapability(dbus.UInt64(1 << 1))  # preedit
+        self.ic.SetCapability(dbus.UInt64(capability))
         self.ic.FocusIn()
         self.typed = []
         self.ic.connect_to_signal(
@@ -91,7 +104,10 @@ class Fcitx:
 
     def language(self, lang):
         """Switches to it and waits until its engine takes keys (Rime deploys at its first start)."""
-        self.core.SetLanguage(lang)
+        if self.reference:
+            self.controller.SetCurrentIM(REFERENCE[lang])
+        else:
+            self.core.SetLanguage(lang)
         for _ in range(600):
             taken = self.key("n" if lang == "zh" else "a")
             # Escape cancels a taken key's composition. After one the engine didn't take, which an app would

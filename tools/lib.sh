@@ -170,6 +170,23 @@ build_lock() {
     -p MemorySwapMax=0 nice -n 19 ionice -c 3 "$@"
 }
 
+# rime_folder ZIP DIR: SebType's Chinese data (data/rime/build.sh's ZIP) in a Rime folder DIR with
+# setup-ime.sh's patches, as a PC has it after setup: for the private Fcitx5s and the benches.
+rime_folder() {
+  mkdir -p "$2"
+  unzip -q "$1" -d "$2"
+  printf 'patch:\n  sebtype_typo/keyboard: pc\n' > "$2/rime_ice.custom.yaml"
+  printf 'patch:\n  menu/page_size: 6\n' > "$2/default.custom.yaml"
+}
+# fcitx5_profile FILE IM...: a Fcitx5 profile with one group of these input methods, the first its default.
+fcitx5_profile() {
+  local file=$1 i=0 im; shift
+  mkdir -p "$(dirname "$file")"
+  { printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=%s\n' "$1"
+    for im in "$@"; do printf '\n[Groups/0/Items/%d]\nName=%s\nLayout=\n' $((i++)) "$im"; done
+    printf '\n[GroupOrder]\n0=Default\n'; } > "$file"
+}
+
 # private_dbus DIR [ENV...] -- CMD...: CMD in a private D-Bus session that can't reach the user's desktop.
 # Every test that starts its own D-Bus (a private Fcitx5, a nested KWin) goes through it. ENV goes to env
 # (-i, -u NAME, NAME=VALUE). DIR is a throwaway directory the caller removes; the session's files go in it.
