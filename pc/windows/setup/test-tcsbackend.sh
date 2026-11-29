@@ -28,6 +28,7 @@
 # ONLY=update runs only the daily update check (#422): its task after Setup, test-update.ps1 as the test user
 # against a release served on TCSBackEnd (nothing downloaded), the update's admin side (start-setup.ps1) refusing
 # a changed setup and upgrading from its checked copy, and the task and copies gone after uninstall.
+# ONLY=uninstall-open runs only the uninstall with the Configurator open (#642).
 # ONLY=private runs only private fields and the Configurator's learning off (#270, #374): test-private.ps1 in
 # the test user's Remote Desktop session.
 # ONLY=deploy-race runs only two /deploy at once with no server (#641), as Setup's own and the setup wizard's
