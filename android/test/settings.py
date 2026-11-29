@@ -1057,6 +1057,17 @@ SCREENS = [
 ]
 
 
+# Every screen but home and forget's dialog: TalkBack reads its back arrow in Android's words, not "Cancel" (#649)
+NAVIGATE_UP = labels("转到上一层级", "Navigate up", "上へ移動")
+
+
+def back_arrow_fault(name, ns, want):
+    if name in ("home", "forget") or any(label == want for label, *_ in ns):
+        return None
+    corner = sorted({label for label, x, y, *_ in ns if label and x < 300 and y < 500})
+    return f"{name}: no back arrow read as {want} (top left reads {corner})"
+
+
 def every_screen():
     opened = []
     failed = []
@@ -1067,6 +1078,8 @@ def every_screen():
                 f"{name} ({marker[0]})", lambda marker=marker: screen_has(marker), 10
             )
             screenshot(name)
+            if fault := back_arrow_fault(name, nodes(), NAVIGATE_UP[1]):
+                failed.append(fault)
             opened.append(name)
         except Fail as e:
             screenshot(name)
@@ -3625,6 +3638,8 @@ def japanese_ui():
         try:
             go(*path)
             wait_for(f"{name} ({marker[-1]})", lambda m=marker: screen_has(m), 10)
+            if fault := back_arrow_fault(name, nodes(), NAVIGATE_UP[2]):
+                failed.append(fault)
         except Fail as e:
             failed.append(f"{name}: {e}")
         screenshot(f"ja-{name}")
@@ -3673,6 +3688,43 @@ check(
 check("incognito-off-learns-en", learns_again_en)
 check("incognito-off-learns-zh", learns_again("ni", "你", "sx"))
 check("incognito-off-learns-ja", learns_again("nihongo", "日本語", "hashi"))
+
+
+# The action bar's buttons are icons; TalkBack reads their labels, in the keyboard's language (#648)
+BAR_LABELS = {
+    "すべての操作": "All Actions",
+    "絵文字": "Emojis",
+    "元に戻す": "Undo",
+    "やり直し": "Redo",
+    "クリップボード": "Clipboard Manager",
+    "シークレットモード": "Incognito",
+    "キーボードモード": "Keyboard Modes",
+}
+
+
+def action_bar_language():
+    """Open in 日本語, the action bar's labels are Japanese; after the globe picks English, English."""
+    open_field()
+    hold_globe("日本語")
+    if not screen_has(CLOSE_BAR):
+        tap_text(OPEN_BAR)
+    try:
+        wait_for("the action bar in 日本語", lambda: screen_has(("すべての操作",)), 10)
+        hold_globe("English")
+        if marked(hold_globe()) != ["English"]:
+            raise Fail("the globe's list didn't pick English")
+        shown = {label for label, *_ in nodes()}
+        if stale := sorted(shown & BAR_LABELS.keys()):
+            raise Fail(f"in English the action bar still reads {stale}")
+        if missing := [en for en in BAR_LABELS.values() if en not in shown]:
+            raise Fail(f"in English the action bar has no {missing}")
+    finally:
+        if screen_has(CLOSE_BAR):
+            tap_text(CLOSE_BAR)
+    return "日本語 → English: the bar's seven labels in English"
+
+
+check("settings-action-bar-language", action_bar_language)
 try:
     check("sync-setup", sync_setup)
     check("sync-status", sync_status)
