@@ -1,2 +1,7 @@
 SebType's own code, under the MIT licence in ../../LICENSE-SebType. The rime-ice and 白霜 (rime-frost) data that
 build.sh fetches and bundles is not in this folder and stays under its own licence (GPL-3.0).
+
+The benchmark sets' chat items (bench/sets/chat-*.tsv, and the chat items in bench/sets/typo-*.tsv) are
+text from KdConv's test dialogues (https://github.com/thu-coai/KdConv at 653db764, thu-coai, Zhou et al.
+2020), under the Apache License 2.0 (the licence's text: ../../android/native/src/main/assets/licenses/OpenCC-LICENSE.txt),
+with their pinyin and typos generated; bench/sets/README.md lists every set's source and licence.

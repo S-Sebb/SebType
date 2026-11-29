@@ -7,8 +7,9 @@
 #   data/rime/bench/bench.sh      table in ~/scratch/SebType/<issue>/rime-bench.md, ranks in rime-bench/ next to it
 # Runs SebType's librime and plugins (linux/build-librime.sh's, from the engines/librime the add-on builds in), not the ones
 # installed: a system update can put Fedora's back (#522). Needs gcc, unzip, rpm2cpio and Fedora's librime's
-# libraries; it builds the RPMs first (in podman) when the cached ones are from another
-# engines/librime or librime.spec (linux/versions.sh's librime_unpack).
+# libraries (on yanglab16 it runs in the pinned Fedora: tools/lib.sh's rime_bench_container); it builds the
+# RPMs first (in podman) when the cached ones are from another engines/librime or librime.spec
+# (linux/versions.sh's librime_unpack).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/../../.."
@@ -16,6 +17,7 @@ headers=$PWD/engines/librime/src
 
 source tools/lib.sh
 source linux/versions.sh
+rime_bench_container data/rime/bench/bench.sh
 out=$TASK_OUT/rime-bench
 cache=$SCRATCH/cache; mkdir -p "$out" "$cache"
 OLD_URL=https://github.com/iDvel/rime-ice/releases/download/2026.06.30/full_compiled.zip
@@ -31,7 +33,7 @@ mkdir "$work/librime" && librime_unpack "$work/librime" 2> "$work/librime.log" |
 librime=$work/librime/usr/lib64/librime.so.1 lua=$work/librime/usr/lib64/rime-plugins/librime-lua.so
 octagram=$work/librime/usr/lib64/rime-plugins/librime-octagram.so
 # SebType's data and rime-ice as bundled before.
-data=$(tools/build.sh 10 "rime data for bench" data/rime/build.sh 2> "$work/build.log") ||
+data=$(rime_bench_data 2> "$work/build.log") ||
   { echo "preflight: data/rime/build.sh failed, see below"; tail -3 "$work/build.log"; exit 1; }
 old=$cache/rime-ice-2026.06.30-full_compiled.zip
 if ! echo "$OLD_SHA256  $old" | sha256sum -c --status 2>/dev/null; then

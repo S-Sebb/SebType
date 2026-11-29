@@ -12,12 +12,13 @@
 #   data/rime/bench/slips.sh     one line per check; ranks in ~/scratch/SebType/<issue>/slips/
 # Runs SebType's librime and plugins (linux/build-librime.sh's, from the engines/librime the add-on builds in), not the ones
 # installed: a system update can put Fedora's back (#522). Needs gcc, unzip, rpm2cpio and Fedora's librime's
-# libraries. About a minute, plus librime's build the first time (see bench.sh).
+# libraries (on yanglab16 it runs in the pinned Fedora, as bench.sh). About a minute, plus librime's build the first time (see bench.sh).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/../../.."
 source tools/lib.sh
 source linux/versions.sh
+rime_bench_container data/rime/bench/slips.sh
 out=$TASK_OUT/slips
 headers=$PWD/engines/librime/src
 mkdir -p "$out" "$SCRATCH/cache"
@@ -28,7 +29,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/librime" && librime_unpack "$work/librime" 2> "$out/librime.log" ||
   { echo "preflight: linux/build-librime.sh failed, see $out/librime.log"; exit 1; }
 librime=$work/librime/usr/lib64/librime.so.1 plugins=$work/librime/usr/lib64/rime-plugins
-data=$(timeout 600 data/rime/build.sh "$work/assets" 2> "$out/build.log") ||
+data=$(rime_bench_data 2> "$out/build.log") ||
   { echo "preflight: data/rime/build.sh failed, see $out/build.log"; exit 1; }
 gcc -O2 -I"$headers" -o "$work/rimebench" "$here/rimebench.c" "$librime" -Wl,--disable-new-dtags,-rpath,"${librime%/*}" -ldl 2> "$out/gcc.log" ||
   { echo "preflight: rimebench doesn't build, see $out/gcc.log"; exit 1; }
@@ -54,11 +55,11 @@ check() { # set top1_floor page1_floor [p95_ceiling_us]; with DEPTH=n, among the
   if awk -v a="$top1" -v b="$page1" -v x="$2" -v y="$3" -v t="$p95" -v c="${4:-0}" \
     'BEGIN { exit !(a >= x && b >= y && (c == 0 || t <= c)) }'; then echo "PASS $line"; else echo "FAIL $line"; failed=1; fi
 }
-# Floors: #478's measurements (news-sent, words: #482's) less 0.5 points (slips: before #478, 25.9 % top-1 and 33.2 % on page 1).
+# Floors: #478's measurements (news-sent, words: #482's; the chat sets: #622's, on KdConv) less 0.5 points (slips: before #478, 25.9 % top-1 and 33.2 % on page 1).
 check slips 50.0 60.0
-check chat-sent 59.7 61.4 5000
+check chat-sent 63.4 64.6 5000
 check news-sent 65.1 66.0 5000
-check chat-partial 68.7 87.9
+check chat-partial 51.1 75.0
 check news-partial 53.6 82.1
 # Common words typed alone (#482, make-words.py): the spelling mainland text uses comes first, and the
 # reported ones each come first.
