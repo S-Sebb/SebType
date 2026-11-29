@@ -4,8 +4,8 @@
 // Threads: keys go to Rime on the caller's thread (the phone's engine thread). The model loads on a worker
 // thread when the engine starts, and after each change reranks Rime's first candidates, adds its own and,
 // with nothing typed, predicts the next words there, as English's model does. Until its list comes, the
-// list shown stays, so a key changes it once (#450); Rime's shows at once while the model takes longer. On the
-// PCs a key that picks meanwhile waits for it, briefly, and picks from it (#627).
+// list shown stays, so a key changes it once (#450); Rime's shows at once while the model takes longer. A key
+// that picks meanwhile waits for it, briefly, and picks from it (#627, #639).
 // The worker announces its list through READY; the frontend reads it with candidates(). Each list carries the
 // revision it was asked for, which every change (a key, a pick, the field's text, the settings) moves on,
 // so a list that comes late never shows.
@@ -347,7 +347,7 @@ class Chinese final : public Engine {
 
   bool key(const Key &k) override {
     const bool plain = !k.release && !(k.mods & (mod::Ctrl | mod::Alt | mod::Super));
-    if (plain && paths_.pickWaits && rime_->composing() && shownRev_ != rev_ && picks(k.sym)) catchUp();
+    if (plain && rime_->composing() && shownRev_ != rev_ && picks(k.sym)) catchUp();
     if (plain && rime_->composing() && modelShown_) {
       // What Rime would commit or highlight is in its own order: the model's list picks and highlights in
       // its own instead. Paging keys are rime-ice's: Page Up/Down and - =.
@@ -553,16 +553,26 @@ class Chinese final : public Engine {
   // Keys that pick from the list or commit its first.
   static bool picks(uint32_t sym) { return sym == ks::space || digitOf(sym) > 0 || commitsFirst(sym); }
 
-  // The PCs' box shows the list from before the last key until the model's comes (#450): a key that picks
-  // meanwhile waits for it, up to the hold's own bound, and the list is made again, the model's or, if it
-  // hasn't come, Rime's. What the key commits is then what the box shows next (#627). Keys typed meanwhile wait
-  // in the host's queue: both PCs' hosts hand keys to the engine one at a time.
+  // The box or the phone's strip shows the list from before the last key until the model's comes (#450): a key
+  // that picks meanwhile waits for it, up to the hold's own bound, and the list is made again, the model's or,
+  // if it hasn't come, Rime's. What the key commits is then from what shows next (#627, #639). Keys typed
+  // meanwhile wait in the host's queue: every host hands keys to the engine one at a time, the phone's on its
+  // engine thread, not the main one (NativeCore.post).
+  // Traced as English's space is, which android/perf/perf.sh reads per key: as long as the wait and the list,
+  // holding one named by what the key found, the model's list "ready", "waited" for or "late" (#639).
   void catchUp() {
+    TraceSection section("SebType space");
+    const char *outcome = "ready";
     {
       std::unique_lock l(mutex_);
-      if (!done_.wait_for(l, kHold, [&] { return !holding(); })) gaveUp_ = rev_;
+      if (holding()) {
+        const bool came = done_.wait_for(l, kHold, [&] { return !holding(); });
+        if (!came) gaveUp_ = rev_;
+        outcome = came ? "waited" : "late";
+      }
     }
     list(std::max(rime_->pageSize(), 1) + 1);
+    TraceSection mark(outcome);
   }
   // Under mutex_: the list shown stays, as the model's for this revision is expected within kHold (#450).
   bool holding() const {

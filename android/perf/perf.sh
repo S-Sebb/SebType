@@ -282,6 +282,12 @@ phase_zh() {
   landed zh "${#text}" 10 60
   echo "pss_kb=$(pss_kb zh)"
 }
+phase_zh-fast() { # zh's text, a key every 60 ms: each space comes while the list for its letters is pending (#639)
+  . "$work/geometry"
+  local text='nihao women jintiantianqihenhao ranhou zhongguo '
+  typing zh-fast 60 "$text" | tee "$work/zh-fast.part"
+  landed zh-fast "${#text}" 10 60
+}
 phase_ja() {
   . "$work/geometry"
   taps 0 G; sleep 5 # 中 → 日; Mozc starts
@@ -484,6 +490,7 @@ device_steps() { # under the device lock
   if [[ -n ${english:-} ]]; then check fast 300; check long 300; return; fi
   (. "$work/geometry"; taps 0 G); sleep 5 # EN → 中 (--compare's zh starts in its Chinese layout)
   check zh 600
+  check zh-fast 300
   [[ -n ${chinese:-} ]] && return
   check ja 600
   check fast 300
