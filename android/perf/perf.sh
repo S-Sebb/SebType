@@ -110,10 +110,14 @@ key_xy() { # key -> "x y". SebType's uniform layout has 10 key columns in every 
   [[ -n ${col:-} ]] || { echo "unknown key $k" >&2; return 1; }
   echo "$(( W * col / 100 )) $(( top + y * dpi / 160 ))"
 }
-taps() { # gap_ms text: types the text with monkey (G = globe, E = enter), one tap per gap
+taps() { # gap_ms text [space_gap_ms]: types the text with monkey (G = globe, E = enter), one tap per gap, a
+  # space space_gap after the key before it
   local gap=$1 text=$2 i
   { printf 'type= raw events\ncount= 1\nspeed= 1.0\nstart data >>\n'
-    for (( i = 0; i < ${#text}; i++ )); do echo "Tap($(key_xy "${text:i:1}" | tr ' ' ','))"; echo "UserWait($gap)"; done
+    for (( i = 0; i < ${#text}; i++ )); do
+      echo "Tap($(key_xy "${text:i:1}" | tr ' ' ','))"
+      echo "UserWait($([[ ${text:i+1:1} == ' ' ]] && echo "${3:-$gap}" || echo "$gap"))"
+    done
   } > "$work/taps.txt"
   "$adb" push "$work/taps.txt" /data/local/tmp/sebtype-perf-taps.txt > /dev/null
   sh monkey -f /data/local/tmp/sebtype-perf-taps.txt 1 > /dev/null 2>&1
@@ -173,10 +177,10 @@ per_key() { # trace: the per-key CSV, the English model's jobs, and the characte
   # Nothing in a typing trace restarts the keyboard, so each keyboard process started in it means one died.
   echo "crashes=$(query "$1" "$opens_sql" | grep -c '^"cold"' || true)"
 }
-typing() { # trace gap text: under one trace, types the text RUNS times, each into a fresh test field
+typing() { # trace gap text [space_gap]: under one trace, types the text RUNS times, each into a fresh test field
   local r
   trace_start "$1"
-  for (( r = 0; r < runs; r++ )); do open_field; taps "$2" "$3"; sleep 5; done
+  for (( r = 0; r < runs; r++ )); do open_field; taps "$2" "$3" "${4:-}"; sleep 5; done
   trace_stop "$1"
   per_key "$1"
   # Android 14 tells a tap's DOWN from its UP only by timing (keys.sql), so a miscount must fail here
@@ -282,9 +286,10 @@ phase_zh() {
   landed zh "${#zh_text}" 10 60
   echo "pss_kb=$(pss_kb zh)"
 }
-phase_zh-fast() { # zh's text, a key every 60 ms: a space can come while the list for its letters is pending (#639)
+phase_zh-fast() { # zh's text, a key every 60 ms and each space 15 ms after its last letter, as with two thumbs:
+  # the space comes while the model's list for the letters is pending (#639)
   . "$work/geometry"
-  typing zh-fast 60 "$zh_text" | tee "$work/zh-fast.part"
+  typing zh-fast 60 "$zh_text" 15 | tee "$work/zh-fast.part"
   landed zh-fast "${#zh_text}" 10 60
   # Without a space that waited, the run measured no wait at all
   awk -F, 'NR == 1 { for (i = 1; i <= NF; i++) if ($i ~ /^"?space"?$/) c = i; next }

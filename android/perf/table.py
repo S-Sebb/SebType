@@ -232,7 +232,7 @@ row(
     "中 fast: a space's wait for the model's list, median / p95",
     p([float(r["space_ms"]) for r in spaces if r["space"] in ("waited", "late")]),
     "zh-fast",
-    f"60 ms per key; the {n['waited'] + n['late']} spaces that waited: the list came {n['waited']}, "
+    f"60 ms per key, a space 15 ms after its last letter; the {n['waited'] + n['late']} spaces that waited: the list came {n['waited']}, "
     f"not within 100 ms {n['late']}; of {len(spaces)} that found the list kept, it had come {n['ready']}, "
     f"wasn't expected in time {n['skipped']}",
 )
