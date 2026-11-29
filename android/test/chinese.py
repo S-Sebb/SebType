@@ -633,13 +633,17 @@ def rq_date():
     return f"rq -> {got[:6]}"
 
 
-# The word learn-picked-word teaches for lh: 2nd with the model, which puts 厉害 first by itself (#369), so
-# the checks after it see the learned word first only if Rime learned it and the model kept it there.
-LEARNED = "灵魂"
+# The word learn-picked-word teaches for lh: the first Chinese one after the model's own first, whichever
+# word that is (厉害 after 灵魂 with r12, the other way round before it, #369, #647), so the checks after it see
+# it first only if Rime learned it and the model kept it there.
+LEARNED = None
 
 
-def learn_lower_candidate(word=LEARNED):
+def learn_lower_candidate(word=None):
+    global LEARNED
     got = candidates_for("lh", expand=True)
+    if word is None:
+        word = LEARNED = next(w for w in got[1:] if "\u4e00" <= w[0] <= "\u9fff")
     if got.index(word) == 0:
         raise Fail(f"lh -> {got}: {word} is already first, nothing to learn")
     tap_candidate(word)
@@ -1133,12 +1137,15 @@ def traditional_off():
     got = candidates_for("houlai")
     if not got or got[0] != "后来":
         raise Fail(f"繁 off: houlai -> {got[:6]}")
+    if not passed.get("learn-picked-word"):
+        return f"繁 off: houlai -> {got[:6]}"
     return f"繁 off: houlai -> {got[:6]}; learned {LEARNED} still first: {expect_first('lh', LEARNED)()}"
 
 
 check("zh-hant-on", traditional_on, needs=["first-install"])
 check("zh-hant-after-restart", traditional_after_restart, needs=["zh-hant-on"])
-check("zh-hant-off", traditional_off, needs=["zh-hant-on", "learn-picked-word"])
+# Turns 繁 off even when zh-hant-on failed partway, so 繁 isn't left on for the checks after it (#647).
+check("zh-hant-off", traditional_off, needs=["first-install"])
 
 
 def chip(ns):
@@ -3303,12 +3310,12 @@ def update_from_futo_app():
         open_field()
         tap_globe()  # a fresh install starts in EN
         wait_set_up()
-        # The old app has no model and puts 灵魂 first already, and the new one's model puts 厉害 first by
-        # itself (#369): it learns another of its lh candidates, which only the carried-over learning puts first.
+        # The old app has no model and puts 灵魂 first, and the new one's model puts 灵魂 or 厉害 first by itself
+        # (#369, #647): it learns another of its lh candidates, which only the carried-over learning puts first.
         zh_word = next(
             w
             for w in candidates_for("lh", expand=True)[2:]
-            if w != "厉害" and "\u4e00" <= w[0] <= "\u9fff"
+            if w not in ("灵魂", "厉害") and "\u4e00" <= w[0] <= "\u9fff"
         )
         learn_lower_candidate(zh_word)
         ja = learn_japanese()
