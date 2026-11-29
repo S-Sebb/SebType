@@ -1232,7 +1232,7 @@ def forget_chinese():
     forget(labels("中文"))
     to_language("ni", "你")
     fresh = candidates_for("lh", expand=True)
-    pick = fresh[1]
+    pick = next(w for w in fresh[1:] if "\u4e00" <= w[0] <= "\u9fff")
     tap_candidate(pick)
     learned = candidates_for("lh")[:3]
     forget(labels("中文"))
@@ -3206,10 +3206,10 @@ def sync_offline_learns():
     SYNC["airplane"] = adb(
         "shell", "settings", "get", "global", "airplane_mode_on"
     ).strip()
-    airplane(True)
     # Online again if this fails: sync-online-uploads, which would turn it off, doesn't run then, and the
     # other checks need the server (#663).
     try:
+        airplane(True)
         # Rime's word first (it leaves the bar once the model's is learned), then the model's once its list shows.
         for kind in ("rime", "model"):
             open_field()
@@ -3240,7 +3240,7 @@ def sync_offline_learns():
             f"offline: picked Rime's {SYNC['rime']} for {SYNC_CODE}, then the model's {SYNC['model']}, first the "
             f"next time; status Can't reach the server; not on the server"
         )
-    except BaseException:
+    except Exception:
         airplane(False)
         raise
 

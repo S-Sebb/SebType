@@ -422,9 +422,9 @@ def wanted():
         for node in ast.walk(ast.parse(f.read())):
             if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "check":
                 kw = {k.arg: k.value for k in node.keywords}
-                needs[node.args[0].value] = (
-                    [e.value for e in kw["needs"].elts] if "needs" in kw else []
-                )
+                needs[node.args[0].value] = [
+                    e.value for k in ("needs", "after") if k in kw for e in kw[k].elts
+                ]
     todo = [n for n in needs if any(n.startswith(c) for c in PREFIXES)]
     run = set()
     while todo:
@@ -444,7 +444,8 @@ if WANTED == set():  # none of the named checks is here
     sys.exit()
 
 
-def check(name, fn, needs=()):
+def check(name, fn, needs=(), after=()):
+    """AFTER: checks that run before this one when it is named, but whose failure doesn't skip it."""
     if WANTED is not None and name not in WANTED:
         return
     missing = [n for n in needs if not passed.get(n)]
@@ -1145,7 +1146,12 @@ def traditional_off():
 check("zh-hant-on", traditional_on, needs=["first-install"])
 check("zh-hant-after-restart", traditional_after_restart, needs=["zh-hant-on"])
 # Turns 繁 off even when zh-hant-on failed partway, so 繁 isn't left on for the checks after it (#647).
-check("zh-hant-off", traditional_off, needs=["first-install"])
+check(
+    "zh-hant-off",
+    traditional_off,
+    needs=["first-install"],
+    after=["zh-hant-on", "learn-picked-word"],
+)
 
 
 def chip(ns):
