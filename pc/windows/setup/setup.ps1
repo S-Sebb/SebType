@@ -218,13 +218,13 @@ function Set-Keymap([byte[]]$data, [byte[]]$table) {
 }
 
 # Writes a *.custom.yaml patch, keeping the file's other patches: drops lines matching $drop, then puts
-# $lines right under "patch:". Returns whether it changed the file.
-function Set-RimePatch([string]$file, [string]$drop, [string[]]$lines) {
+# $lines right under the first line matching $after ("patch:"). Returns whether it changed the file.
+function Set-RimePatch([string]$file, [string]$drop, [string[]]$lines, [string]$after = '^patch:') {
   $path = Join-Path $RimeUser $file
   $old = if (Test-Path $path) { @(Get-Content $path -Encoding utf8) } else { @() }
   $new = [Collections.Generic.List[string]]::new()
   $done = $false
-  foreach ($l in @($old | Where-Object { $_ -notmatch $drop })) { $new.Add($l); if (-not $done -and $l -match '^patch:') { $new.AddRange($lines); $done = $true } }
+  foreach ($l in @($old | Where-Object { $_ -notmatch $drop })) { $new.Add($l); if (-not $done -and $l -match $after) { $new.AddRange($lines); $done = $true } }
   if (-not $done) { $new.Add('patch:'); $new.AddRange($lines) }
   if (($old -join "`n") -eq ($new -join "`n")) { return $false }
   [IO.File]::WriteAllLines($path, $new)  # UTF-8 without BOM, as Rime expects
@@ -348,20 +348,33 @@ if ('zh' -in $want) {
   # default.yaml's menu and key bindings into every schema, so a patch in default.custom.yaml rebuilt all four
   # of the data's prisms on a first start (#666). Setups and Configurators before 0.3.0 wrote the page size
   # and the keys there: they leave it, the page size for rime_ice.custom.yaml, and the file goes when nothing
-  # else is left in it. One patch, as two would each put their lines first, and change the file every run.
+  # else is left in it. One patch, as two would each put their lines first, and change the file every run;
+  # only when the person has key bindings of their own in rime_ice.custom.yaml do SebType's two go into
+  # their block, as YAML allows one bindings/+ key.
   $defaults = Join-Path $RimeUser 'default.custom.yaml'
   $old = @(Get-Content $defaults -Encoding utf8 -ErrorAction SilentlyContinue)
   $sebtypeDefaults = '^  menu/page_size:|^  # SebType: Ctrl\+Shift\+F|toggle: traditionalization, accept: Control\+Shift\+[fF] \}'
   $page = @(@(Get-Content (Join-Path $RimeUser 'rime_ice.custom.yaml') -Encoding utf8 -ErrorAction SilentlyContinue) + $old) -match '^  menu/page_size:' | Select-Object -First 1
   if (-not $page) { $page = '  menu/page_size: 6  # SebType: 6 candidates per page (#163)' }
-  $redeploy = (Set-RimePatch 'rime_ice.custom.yaml' '^  (schema/name:|sebtype_typo/keyboard:|menu/page_size:|# SebType: Ctrl\+Shift\+F|key_binder/bindings/\+:$|  - \{ when: always, toggle: traditionalization, accept: Control\+Shift\+[fF] \})' @(
-      '  schema/name: 中文  # SebType: Chinese reads 中文, not 雾凇拼音 (#69)'
-      '  sebtype_typo/keyboard: pc  # SebType: typo correction for a PC keyboard (#46)'
-      $page
-      '  # SebType: Ctrl+Shift+F switches 简/繁 (#36)'
-      '  key_binder/bindings/+:'
-      '    - { when: always, toggle: traditionalization, accept: Control+Shift+f }'
-      '    - { when: always, toggle: traditionalization, accept: Control+Shift+F }')) -or $redeploy
+  $ours = '^    - \{ when: always, toggle: traditionalization, accept: Control\+Shift\+[fF] \}$'
+  $binds = @('    - { when: always, toggle: traditionalization, accept: Control+Shift+f }'
+    '    - { when: always, toggle: traditionalization, accept: Control+Shift+F }')
+  $own = $false; $in = $false
+  foreach ($l in @(Get-Content (Join-Path $RimeUser 'rime_ice.custom.yaml') -Encoding utf8 -ErrorAction SilentlyContinue)) {
+    if ($l -eq '  key_binder/bindings/+:') { $in = $true }
+    elseif ($in -and $l -match '^    ') { if ($l -match '^    - ' -and $l -notmatch $ours) { $own = $true } }
+    else { $in = $false }
+  }
+  $names = @('  schema/name: 中文  # SebType: Chinese reads 中文, not 雾凇拼音 (#69)'
+    '  sebtype_typo/keyboard: pc  # SebType: typo correction for a PC keyboard (#46)'
+    $page)
+  if ($own) {
+    $redeploy = (Set-RimePatch 'rime_ice.custom.yaml' '^  (schema/name:|sebtype_typo/keyboard:|menu/page_size:|# SebType: Ctrl\+Shift\+F)' $names) -or $redeploy
+    $redeploy = (Set-RimePatch 'rime_ice.custom.yaml' $ours $binds '^  key_binder/bindings/\+:$') -or $redeploy
+  } else {
+    $redeploy = (Set-RimePatch 'rime_ice.custom.yaml' "^  (schema/name:|sebtype_typo/keyboard:|menu/page_size:|# SebType: Ctrl\+Shift\+F|key_binder/bindings/\+:$)|$ours" @(
+        $names + '  # SebType: Ctrl+Shift+F switches 简/繁 (#36)' + '  key_binder/bindings/+:' + $binds)) -or $redeploy
+  }
   if ($old -match $sebtypeDefaults) {
     # A bindings entry goes when SebType's were all it had.
     $keep = [Collections.Generic.List[string]]::new()

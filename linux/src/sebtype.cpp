@@ -104,13 +104,14 @@ std::unique_ptr<Engine> SebTypeEngine::makeEngine(Lang lang) {
     // OpenCC's s2t and t2s for 繁 come with SebType's Chinese data (data/rime/build.sh), in Rime's user folder.
     // Two threads: on a laptop's i7-11800H they took the model's list from 12 / 23 ms per key (p50 / p95) with one
     // to 8 / 18 ms, for a third more CPU (#495). Four with 16 hardware threads or more: on yanglab16 the keyboard's
-    // own code (zhbench core=1, 550 items, the same candidates) took 43 / 108 ms with two and 29 / 73 ms with four,
-    // and the box 12.1 / 19.8 and 10.7 / 18.1 ms with their polling off (#666).
+    // own code (zhbench core=1, 550 items, the same candidates) took 43 / 108 ms with two and 29 / 73 ms with four
+    // (#666).
     const unsigned cpus = std::thread::hardware_concurrency();
     ChineseModelPaths paths{model, (rimeUser / "opencc").string(), cpus >= 16 ? 4 : cpus >= 4 ? 2 : 1};
-    // Polling, the threads spin for each next decode: while 中文 was typed they kept a core busy each, 23 s of
-    // Fcitx5's CPU with two threads and 64 s with four, against 3.7 s and 4.9 s without, for box times within
-    // the noise (#666).
+    // No polling: the threads spin for each next decode by default, and while 中文 was typed on yanglab16 they
+    // kept a core busy each. Fcitx5's CPU then: 23 s with two threads, 64 s with four; without, 3.7 s and 4.9 s.
+    // The box, p50 / p95: two threads 12.1 / 19.8 ms polling, 13.0 / 22.0 ms not; four 9.9 / 16.3 and 10.7 /
+    // 18.1 ms; each within the runs' spread (±1–2 / ±2–4 ms), so a little slower, for a sixth of the CPU (#666).
     paths.polling = false;
     paths.nextWords = false;  // the box shows only while typing, as with Rime alone
     paths.fieldText = false;  // the context is what was typed since the last key the app took itself
