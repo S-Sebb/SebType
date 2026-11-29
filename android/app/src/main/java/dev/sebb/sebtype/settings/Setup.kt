@@ -7,13 +7,13 @@ import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
@@ -78,15 +78,14 @@ internal val SETUP_SWITCHES = listOf(
  * offers optional account sync with the user's own server. Step 5 (#285) shows the tips, and its Done calls [done].
  * [state] is (on, chosen).
  *
- * Today's layout: the launcher icon's pig fills the top three quarters of the height the rest leaves (step 3
+ * Today's layout: the launcher icon's pig fills the top three quarters of the height the rest leaves (step 4
  * slightly less; the settings and tips steps, less than half), and the rest of that height stays empty under the
- * button. When the screen is too short for that (landscape, large text) the pig keeps a small size and the
- * page scrolls, so the button can always be reached.
+ * buttons. When the screen is too short for that (step 3 since Quick switch, landscape, large text) the pig keeps
+ * a small size and scrolls with the step, the buttons stay at the bottom (#632), so they always show, and the step
+ * takes some of the empty space above its title and under the buttons.
  */
 @Composable
-fun Setup(state: Pair<Boolean, Boolean>, done: () -> Unit) = BoxWithConstraints(
-    Modifier.fillMaxSize().cloth().windowInsetsPadding(WindowInsets.systemBars),
-) {
+fun Setup(state: Pair<Boolean, Boolean>, done: () -> Unit) {
     val context = LocalContext.current
     var commonPassed by rememberSaveable { mutableStateOf(false) }
     var syncPassed by rememberSaveable { mutableStateOf(false) }
@@ -94,51 +93,27 @@ fun Setup(state: Pair<Boolean, Boolean>, done: () -> Unit) = BoxWithConstraints(
     val account by SyncAccountStore.current.collectAsState()
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { SyncAccountStore.load(context) } }
     val step = setupStep(state.first, state.second, commonPassed, syncPassed)
-    val viewport = constraints.maxHeight
     val minPig = with(LocalDensity.current) { 96.dp.roundToPx() }
+    // A step that doesn't fit takes this much of the empty space above its title and under the buttons
+    val squeeze = with(LocalDensity.current) { 32.dp.roundToPx() }
     // Its bitmap is loaded unscaled and scaled without smoothing so the pixel art's edges stay crisp.
     val pig = remember {
         BitmapFactory.decodeResource(context.resources, R.mipmap.ic_launcher_pig, BitmapFactory.Options().apply { inScaled = false })
             .asImageBitmap()
     }
-    Layout(
-        content = {
-            Image(pig, null, filterQuality = FilterQuality.None)
+    val signedIn = account
+    val showSkip = step == SETUP_SYNC && signedIn == null
+    val scroll = rememberScrollState()
+    val pigShare = when (step) {
+        SETUP_COMMON, SETUP_TIPS -> 0.45f
+        SETUP_SYNC -> 0.55f
+        else -> 0.75f
+    }
+    // The buttons are measured first so the pig and the step know the room left above them.
+    SubcomposeLayout(Modifier.fillMaxSize().cloth().windowInsetsPadding(WindowInsets.systemBars)) { c ->
+        val loose = c.copy(minHeight = 0, maxHeight = Constraints.Infinity)
+        val buttons = subcompose("buttons") {
             Column(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(start = 32.dp, top = 32.dp, end = 32.dp)) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(stringResource(R.string.setup_step, step, SETUP_STEPS), fontSize = 14.sp, lineHeight = 20.sp, color = Ink)
-                        LinearProgressIndicator({ step / SETUP_STEPS.toFloat() }, Modifier.fillMaxWidth(), color = Berry, gapSize = 0.dp, drawStopIndicator = {})
-                    }
-                    // The tips' lead-in without letter spacing, as the tips below it, so it keeps to one line
-                    Text(stringResource(listOf(R.string.setup_enable_text, R.string.setup_choose_text, R.string.setup_common_text,
-                        R.string.setup_sync_text, R.string.setup_tips_text)[step - 1]),
-                        Modifier.fillMaxWidth(), color = Ink, textAlign = TextAlign.Center,
-                        letterSpacing = if (step == SETUP_TIPS) 0.sp else TextUnit.Unspecified)
-                }
-                val signedIn = account
-                if (step == SETUP_COMMON) {
-                    Spacer(Modifier.height(12.dp))
-                    GlobeOrder()
-                    Card {
-                        ConfSwitch(stringResource(R.string.setup_traditional), stringResource(R.string.setup_traditional_subtitle),
-                            "Chinese", "Traditional", false)
-                        SETUP_SWITCHES.forEach { (title, subtitle, option) ->
-                            PrefSwitch(stringResource(title), subtitle?.let { stringResource(it) }, option)
-                        }
-                    }
-                }
-                if (step == SETUP_SYNC && signedIn != null) {
-                    Spacer(Modifier.height(12.dp))
-                    Card {
-                        NavItem(stringResource(R.string.setup_sync_signed_in), signedIn.summary()) { loginOpen = true }
-                    }
-                }
-                if (step == SETUP_TIPS) {
-                    Spacer(Modifier.height(12.dp))
-                    TipsCard()
-                }
-                val showSkip = step == SETUP_SYNC && signedIn == null
                 val primaryLabel = when (step) {
                     1 -> R.string.setup_enable
                     2 -> R.string.setup_choose
@@ -172,21 +147,65 @@ fun Setup(state: Pair<Boolean, Boolean>, done: () -> Unit) = BoxWithConstraints(
                     ) { Text(stringResource(R.string.setup_sync_skip)) }
                 }
             }
-        },
-        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-    ) { (image, group), c ->
-        val g = group.measure(c.copy(minHeight = 0))
-        val free = (viewport - g.height).coerceAtLeast(0)
-        val pigShare = when (step) {
-            SETUP_COMMON, SETUP_TIPS -> 0.45f
-            SETUP_SYNC -> 0.55f
-            else -> 0.75f
-        }
-        val pigHeight = maxOf(minPig, (free * pigShare).toInt())
-        val p = image.measure(Constraints.fixed(c.maxWidth, pigHeight))
-        layout(c.maxWidth, maxOf(viewport, pigHeight + g.height)) {
-            p.place(0, 0)
-            g.place(0, pigHeight)
+        }.single().measure(loose)
+        val room = (c.maxHeight - buttons.height).coerceAtLeast(0)
+        val page = subcompose("step") {
+            Layout(
+                content = {
+                    Image(pig, null, filterQuality = FilterQuality.None)
+                    Column(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(start = 32.dp, top = 32.dp, end = 32.dp)) {
+                            Column(Modifier.padding(16.dp)) {
+                                Text(stringResource(R.string.setup_step, step, SETUP_STEPS), fontSize = 14.sp, lineHeight = 20.sp, color = Ink)
+                                LinearProgressIndicator({ step / SETUP_STEPS.toFloat() }, Modifier.fillMaxWidth(), color = Berry,
+                                    trackColor = Line, gapSize = 0.dp, drawStopIndicator = {})
+                            }
+                            // The tips' lead-in without letter spacing, as the tips below it, so it keeps to one line
+                            Text(stringResource(listOf(R.string.setup_enable_text, R.string.setup_choose_text, R.string.setup_common_text,
+                                R.string.setup_sync_text, R.string.setup_tips_text)[step - 1]),
+                                Modifier.fillMaxWidth(), color = Ink, textAlign = TextAlign.Center,
+                                letterSpacing = if (step == SETUP_TIPS) 0.sp else TextUnit.Unspecified)
+                        }
+                        if (step == SETUP_COMMON) {
+                            Spacer(Modifier.height(12.dp))
+                            GlobeOrder()
+                            Card {
+                                ConfSwitch(stringResource(R.string.setup_traditional), stringResource(R.string.setup_traditional_subtitle),
+                                    "Chinese", "Traditional", false)
+                                SETUP_SWITCHES.forEach { (title, subtitle, option) ->
+                                    PrefSwitch(stringResource(title), subtitle?.let { stringResource(it) }, option)
+                                }
+                            }
+                        }
+                        if (step == SETUP_SYNC && signedIn != null) {
+                            Spacer(Modifier.height(12.dp))
+                            Card {
+                                NavItem(stringResource(R.string.setup_sync_signed_in), signedIn.summary()) { loginOpen = true }
+                            }
+                        }
+                        if (step == SETUP_TIPS) {
+                            Spacer(Modifier.height(12.dp))
+                            TipsCard()
+                        }
+                    }
+                },
+                modifier = Modifier.verticalScroll(scroll),
+            ) { (image, group), inner ->
+                val g = group.measure(inner.copy(minHeight = 0))
+                val pigHeight = maxOf(minPig, ((room - g.height).coerceAtLeast(0) * pigShare).toInt())
+                val p = image.measure(Constraints.fixed(inner.maxWidth, pigHeight))
+                // Too tall: the title moves up over the pig's own empty padding
+                val top = if (pigHeight + g.height > room) pigHeight - squeeze else pigHeight
+                layout(inner.maxWidth, top + g.height) {
+                    p.place(0, 0)
+                    g.place(0, top)
+                }
+            }
+        }.single().measure(c.copy(minHeight = 0, maxHeight = minOf(c.maxHeight, room + squeeze)))
+        // The buttons follow the step; one that doesn't fit pushes the empty space under them past the screen's edge
+        layout(c.maxWidth, c.maxHeight) {
+            page.place(0, 0)
+            buttons.place(0, page.height)
         }
     }
     if (loginOpen) SyncLoginDialog { loginOpen = false }

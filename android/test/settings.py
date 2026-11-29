@@ -2562,9 +2562,9 @@ def focus():
 
 
 def large_text(name, button, pressed):
-    """At font scale 2 and the largest display size, in portrait and then landscape, setup's page scrolls to
-    its real end, where the whole button is on the screen and clear of the system bars; in landscape it is
-    pressed and pressed() says what that did (settings-<name>-large-*.png)."""
+    """At font scale 2 and the largest display size, in portrait and then landscape, setup's step scrolls to
+    its real end above the buttons pinned under it (#632), and the whole button is on the screen and clear of
+    the system bars; in landscape it is pressed and pressed() says what that did (settings-<name>-large-*.png)."""
     if not has_root():
         # A phone (someone's own): its auto-rotate turned itself on during a run, so its display can't be
         # promised back exactly as it was; the button is only pressed, at the phone's own settings.
@@ -2606,21 +2606,22 @@ def large_text(name, button, pressed):
                     "input",
                     "swipe",
                     str(width // 2),
-                    str(height * 3 // 4),
+                    str(height * 2 // 5),  # in the step, above the pinned buttons
                     str(width // 2),
-                    str(height // 4),
+                    str(height // 20),
                     "300",
                 )
                 time.sleep(1)
             else:
                 raise Fail(f"{side}: the page didn't come to an end")
             screenshot(f"{name}-large-{side}-end")
-            # At the end the page's 48 dp under the button show too, which no system bar is as tall as: a
-            # button the screen's edge or a bar clipped would end lower. A Material button is 40 dp at least.
+            # The button ends at least 16 dp above the screen's edge: the setup keeps clear of the system bars
+            # and 16 dp of the space under the button stay when the step doesn't fit (#632). A Material button is
+            # 40 dp at least.
             if (
                 not box
                 or box[1] <= 0
-                or box[3] + 48 * dp > height
+                or box[3] + 16 * dp > height
                 or box[3] - box[1] < 40 * dp
             ):
                 raise Fail(
@@ -2672,7 +2673,8 @@ def step3_again():
 
 def setup_tips():
     """A new user: steps 1 and 2 of 5, then the common settings as step 3 (#444: number row off, in English and
-    中文), account sync as step 4, then the tips as step 5, which an interruption keeps; Done ends setup for good. At large text each step's button can be reached and pressed."""
+    中文) with its Continue on the screen unscrolled (#632), account sync as step 4, then the tips as step 5, which
+    an interruption keeps; Done ends setup for good. At large text each step's button can be reached and pressed."""
     forget_setup()
     adb("shell", "ime", "disable", IME)
     try:
@@ -2687,6 +2689,8 @@ def setup_tips():
         adb("shell", "ime", "set", IME)
         wait_step(3)
         screenshot("setup-common")
+        if not screen_has(CONTINUE):
+            raise Fail("step 3's Continue is below the screen (#632)")
         if is_checked(labels("显示数字行", "Show number row")):
             raise Fail("the common settings step's number row isn't shown off")
         system_locale("zh-CN")
