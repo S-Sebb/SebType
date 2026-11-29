@@ -1,19 +1,26 @@
-"""Generate training-only chat from THUOCL idioms and general Chinese patterns (#557).
+"""Generate or subsample training-only colloquial Chinese from THUOCL idioms and patterns (#557).
 
   generate_colloquial.py MODEL_DIR THUOCL_CHENGYU OUTPUT_TSV SENTENCES SEED
+  generate_colloquial.py --subsample SOURCE_TSV VALIDATED_TXT OUTPUT_TSV [--keep 0.64] [--seed 55712]
 
 MODEL_DIR is the local Qwen2.5-7B-Instruct snapshot pinned in SOURCES.md. The
 corpus builder separately checks the output against the held-out benchmarks.
+--subsample reproduces r12's subsampling of a validated r11 TSV (drops the chat
+category, samples KEEP of each remaining category in order, and shuffles).
 """
 
 import argparse
 import itertools
 import random
 import re
-from collections import Counter
+import sys
+from collections import Counter, defaultdict
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 CATEGORIES = ("idiom", "yi-jiu", "yue-yue", "split-verb", "chat")
+R12_CATEGORIES = ("idiom", "yi-jiu", "yue-yue", "split-verb")
 SPLIT_VERBS = [
     "健个身",
     "洗个澡",
@@ -191,11 +198,52 @@ def generate(model_path, idiom_path, output, target, seed):
     partial.replace(output)
 
 
+def subsample(
+    source, validated, output, keep=0.64, seed=55712, categories=R12_CATEGORIES
+):
+    import common
+
+    allowed = set(validated.read_text(encoding="utf-8").splitlines())
+    groups = defaultdict(list)
+    seen = set()
+    for row in source.read_text(encoding="utf-8").splitlines():
+        category, text = row.split("\t", 1)
+        text = common.clean(text)
+        if text in allowed and text not in seen:
+            groups[category].append(text)
+            seen.add(text)
+    if seen != allowed:
+        raise ValueError(f"{validated} has lines not found in {source}")
+    rng = random.Random(seed)
+    filtered = [
+        (category, text)
+        for category in categories
+        for text in rng.sample(groups[category], round(len(groups[category]) * keep))
+    ]
+    rng.shuffle(filtered)
+    output.write_text(
+        "".join(f"{category}\t{text}\n" for category, text in filtered),
+        encoding="utf-8",
+    )
+    print(f"SUBSAMPLE {len(filtered)} {dict(Counter(c for c, _ in filtered))}")
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("model_path", metavar="MODEL_DIR", type=Path)
-    parser.add_argument("idiom_path", metavar="THUOCL_CHENGYU", type=Path)
-    parser.add_argument("output", type=Path)
-    parser.add_argument("target", metavar="SENTENCES", type=int)
-    parser.add_argument("seed", type=int)
-    generate(**vars(parser.parse_args()))
+    if len(sys.argv) > 1 and sys.argv[1] == "--subsample":
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("--subsample", action="store_true")
+        parser.add_argument("source", metavar="SOURCE_TSV", type=Path)
+        parser.add_argument("validated", metavar="VALIDATED_TXT", type=Path)
+        parser.add_argument("output", metavar="OUTPUT_TSV", type=Path)
+        parser.add_argument("--keep", type=float, default=0.64)
+        parser.add_argument("--seed", type=int, default=55712)
+        args = parser.parse_args()
+        subsample(args.source, args.validated, args.output, args.keep, args.seed)
+    else:
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("model_path", metavar="MODEL_DIR", type=Path)
+        parser.add_argument("idiom_path", metavar="THUOCL_CHENGYU", type=Path)
+        parser.add_argument("output", type=Path)
+        parser.add_argument("target", metavar="SENTENCES", type=int)
+        parser.add_argument("seed", type=int)
+        generate(**vars(parser.parse_args()))

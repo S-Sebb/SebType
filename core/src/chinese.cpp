@@ -855,7 +855,8 @@ class Chinese final : public Engine {
       score[i] -= rankWeight * std::log1p(float(job.rimeIndex[i]));
       items.push_back({{job.rime[i], {}}, job.rimeIndex[i], texts[i]});
     }
-    const auto generated = model.generate(context, letters, kBeam, static_cast<int>(letters.size()));
+    const int beam = paths_.beam > 0 ? paths_.beam : kBeam;
+    const auto generated = model.generate(context, letters, beam, static_cast<int>(letters.size()));
     if (revNow_ != job.rev) return {};
     for (const auto &g : generated) {
       if (std::ranges::any_of(items, [&](const Item &it) { return it.simplified == g.text; }) ||

@@ -47,7 +47,7 @@ RUN rpm -e --nodeps \$(rpm -qa 'librime*') && dnf -y --setopt=throttle=35M insta
   # llama.cpp (MIT) is fetched at its pinned commit out here, before the build lock.
   llama=$(engines/sebtype-lm/fetch-llama.sh)
   # Only the results' paths go to stdout: each set's, which score.py --compare reads, and the summary's last.
-  build_lock 120 chinese-harness "${container[@]}" env CHINESE_IN_CONTAINER=1 ISSUE="${ISSUE:-}" LLAMA_DIR="$llama" CHINESE_CORE="${CHINESE_CORE:-}" CHINESE_REF="${CHINESE_REF:-}" \
+  build_lock 120 chinese-harness "${container[@]}" env CHINESE_IN_CONTAINER=1 ISSUE="${ISSUE:-}" LLAMA_DIR="$llama" CHINESE_CORE="${CHINESE_CORE:-}" CHINESE_REF="${CHINESE_REF:-}" CHINESE_REF_BEAM="${CHINESE_REF_BEAM:-}" \
     $here/bench.sh "$@" >&2
   [[ $1 == --dev ]] && exit
   printf '%s\n' "$TASK_OUT/chinese/$1"/*.tsv "$TASK_OUT/chinese/$1/summary.json"
@@ -98,7 +98,7 @@ for set in "${sets[@]}"; do
     [[ $stack == model ]] && args+=("$model" "${options[@]}")
     [[ $stack == gen ]] && args+=("$model" "${options[@]}" "${gen[@]}")
     [[ $stack == core ]] && args+=("$model" core=1 "${options[@]}")
-    [[ $stack == ref ]] && args+=("$CHINESE_REF" core=1 "${options[@]}")
+    [[ $stack == ref ]] && args+=("$CHINESE_REF" core=1 "${options[@]}" ${CHINESE_REF_BEAM:+generate="$CHINESE_REF_BEAM"})
     jobs+=("cp -r $work/user $work/user-$stack-$name && $build/zhbench ${args[*]}")
   done
 done

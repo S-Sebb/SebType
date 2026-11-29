@@ -4,11 +4,11 @@
 24 verb–object words split by 个 (我再去 + `jiangeshen` → 健个身), 8 whose reading depends on the context
 (好困，我想 + `shuijiao` → 睡觉; 好饿，我想吃 → 水饺) and 18 other everyday phrases. `dev-nocontext.tsv` is
 the same without the context. Librime alone checks `data/rime/bench/sets/spoken.tsv`, the same phrases, in
-`slips.sh`. With the model, as the keyboard ranks (Rime's first 4, a beam of 2, the first 3 re-ordered with the
+`slips.sh`. With the model, as the keyboard ranks (Rime's first 4, a beam of 3, the first 3 re-ordered with the
 plain-text term):
 
     android/test/chinese-lm/bench.sh --dev android/test/chinese-lm/spoken OUT_DIR engines/sebtype-lm/chinese.gguf \
-      rerank=4 generate=2 rankWeight=0.5 generatedRank=4 plain=0.4 ownPlain=0.5 dump=1
+      rerank=4 generate=3 rankWeight=0.5 generatedRank=4 plain=0.4 ownPlain=0.5 dump=1
 
 The harness runs only on yanglab16 (`bench.sh`), so OUT_DIR is a folder there, such as one under
 ~/scratch/SebType/<issue>/.

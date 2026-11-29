@@ -14,7 +14,7 @@
 // when Rime has it too, so tune.py can try fewer of Rime's), the model's log probability, the text. profile=1 writes each key's time per step (zh_lm::Profile) to OUT.prof.
 // core=1 runs the keyboard's own code instead (#264): core/'s Chinese engine, the model around Rime
 // (src/chinese.cpp, withChineseModel), each key timed until the model's list for it has come; the weights
-// are its own then, and of the options only threads counts.
+// are its own then, and of the options only threads and generate (beam width) count.
 #include <sebtype/hosts.h>
 #include <unistd.h>
 
@@ -149,6 +149,7 @@ int main(int argc, char **argv) {
     if (core) {
         sebtype::ChineseModelPaths zh{argv[5], std::string(argv[1]) + "/opencc", opt.threads};
         zh.synchronous = true;
+        if (opt.generate > 0) zh.beam = opt.generate;
         zh.readings = std::string(argv[1]) + "/sebtype_readings.txt";
         rime = sebtype::withChineseModel(std::move(rime), zh, nullptr);
     }

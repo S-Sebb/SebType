@@ -379,19 +379,22 @@ check found zero matches across 10,649 held-out items. Wikimedia and synthetic s
 
 The final checkpoint won selection across 11 checkpoints with 62.75 % mean typed dev top-1. Export parity
 passed with 0.115 nats median difference and agreement on 199 of 200 first choices. Both full harness runs
-passed reproducibility and all 37 bar rows against r2. The first run's headline results were:
+passed reproducibility and all 37 bar rows against r2 (at r2's shipped beam of 2). The chat sets are
+held-out documents of r12's own sources, which r2 never saw, so the chat gains partly reflect that. The
+first run's headline results were (run 2 latencies in brackets):
 
-| Check | r12 | Bar |
+| Check | r12 | Bar (vs r2 beam 2) |
 |---|---:|---:|
-| Slips top-1 / top-3 | 88.1 / 90.7 % | 85.6 / 89.2 % |
-| News abbreviations top-1 / top-3 | 49.2 / 61.8 % | 48.5 / 61.5 % |
-| Per-key p95 | 120.41 ms | 149.10 ms |
-| Next-word p95 | 14.39 ms | 17.34 ms |
+| Slips top-1 / top-3 | 88.1 / 90.7 % | 85.0 / 89.2 % |
+| News abbreviations top-1 / top-3 | 57.5 / 68.2 % | 50.0 / 61.0 % |
+| Per-key p95 | 139.26 ms (137.10 ms) | 151.55 ms (147.55 ms) |
+| Next-word p95 | 19.60 ms (18.44 ms) | 23.24 ms (20.64 ms) |
 
 All three reported rows ranked first, including bare `linyutou` and `linyutou` after 洗澡 (#612). 健个身
 ranked first for `jiangeshen` after 我再去 (#502), and 大指挥家 ranked second for `dazhihuijia` (#574).
-The owner approved r12 for 0.3.0 with a known miss in real Rime. `wozaisengzen` ranks 我在等着呢 first
-and leaves 我在深圳 outside the first ten. r2 ranked 我在深圳 first on the same input.
+The owner approved r12 for 0.3.0 with a known miss in real Rime (#620): `wozaisengzen` ranks 我在等着呢
+first and leaves 我在深圳 outside the first ten (r2 ranked 我在深圳 first on the same input), while
+`zesinisengri` ranks 这是你生日 first in real Rime. Both are tracked as non-bar rows in `reported.tsv`.
 
 ## Recommendation
 

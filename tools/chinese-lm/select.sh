@@ -19,16 +19,41 @@ sel=$run/select/$name  # a folder per run: its exports, their results and result
 mkdir -p "$sel"
 results=$sel/results.txt
 : > "$results"
+repo=$(realpath "$here/../..")
+stamp_inputs() {
+  local ckpt=$1
+  {
+    for f in \
+      "$ckpt/model.safetensors" "$ckpt/config.json" \
+      "$run/data/tokenizer.model" \
+      "$here/export.sh" "$repo/tools/english-lm/export.sh" \
+      "$bench" "$repo/android/test/chinese-lm/score.py" \
+      "$repo/core/src/chinese.cpp" "$repo/core/include/sebtype/hosts.h" \
+      "$repo/engines/sebtype-lm/zh_lm.h" "$repo/engines/sebtype-lm/zh_lm.cpp"; do
+      [[ -f $f ]] && sha256sum "$f"
+    done
+    for d in "$run/dev" "$repo/android/test/chinese-lm/src" "$repo/data/rime"; do
+      [[ -d $d ]] || continue
+      find -L "$d" -type f | LC_ALL=C sort | while IFS= read -r p; do
+        printf '%s\n' "${p#"$d"/}"
+        sha256sum "$p"
+      done
+    done
+  } | sha256sum | cut -c1-16
+}
 for ckpt in "$run"/ckpt/"$name"/step-* "$run/ckpt/$name"; do
   [[ -s $ckpt/model.safetensors ]] || continue
   c=$(basename "$ckpt")
   gguf=$sel/$c.gguf
-  # A rerun (after a failed bench) keeps the results it already has for this checkpoint.
-  if [[ ! $sel/$c/summary.json -nt $ckpt/model.safetensors ]]; then
+  # A rerun keeps the results for this checkpoint only while the checkpoint, dev sets, benchmark code, and export inputs match.
+  stamp=$(stamp_inputs "$ckpt")
+  if [[ ! -s $sel/$c/summary.json || $(cat "$sel/$c/summary.json.stamp" 2>/dev/null) != "$stamp" ]]; then
+    rm -f "$sel/$c/summary.json.stamp"
     "$here/export.sh" "$ckpt" "$gguf" > /dev/null
     # dump=1: the model stack's scores, for parity.py.
     CHINESE_CORE=1 "$bench" --dev "$run/dev" "$sel/$c" "$gguf" dump=1 > "$sel/$c.log" 2>&1 ||
       { echo "select.sh: bench.sh failed on $ckpt; the end of $sel/$c.log:" >&2; tail -n 20 "$sel/$c.log" >&2; exit 1; }
+    echo "$stamp" > "$sel/$c/summary.json.stamp"
   fi
   python3 -I -c '
 import json, sys

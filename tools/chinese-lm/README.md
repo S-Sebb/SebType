@@ -60,9 +60,16 @@ android/test/chinese-lm/run.sh                          # from nobara-pc: the ha
 A pilot leaves one chat source out (`pack.py RUN_DIR train 0 -SOURCE`, then a short training run on the
 packed file) to see what the source does on the dev sets.
 
-For r12, reuse r11's validated synthetic output. Drop the `chat` rows, then sample 64 % of each of
-`idiom`, `yi-jiu`, `yue-yue` and `split-verb`, in that order, using `random.Random(55712)`. Shuffle the
-combined rows with the same generator before writing `RUN_DIR/data/src/synthetic-colloquial.tsv`.
+For r12, subsample r11's validated synthetic output (drops `chat`, samples 64 % of each of `idiom`,
+`yi-jiu`, `yue-yue` and `split-verb` in order with seed 55712, and shuffles):
+
+```sh
+python tools/chinese-lm/generate_colloquial.py --subsample \
+    R11_RUN_DIR/data/src/synthetic-colloquial.tsv \
+    R11_RUN_DIR/data/corpus/synthetic-colloquial.txt \
+    RUN_DIR/data/src/synthetic-colloquial.tsv --keep 0.64 --seed 55712
+```
+
 [SOURCES.md](SOURCES.md) records the source revisions and final counts.
 
 For a separate r11-style generation run, use the pinned local Qwen snapshot and THUOCL idiom list:

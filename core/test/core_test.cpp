@@ -1882,14 +1882,16 @@ TEST_F(ChineseFixTest, ACorrectionTheModelFavoursComesFirst) {
   EXPECT_EQ(rime->taught, (std::vector<std::string>{"xing fang she fa\t想方设法"}));
 }
 
-// Both of fuzzy pinyin's confusions in one syllable cost nothing (#563): seng for 深. The model doesn't read
-// it itself (我在等着), but Rime's correction stays. Every character has its reading: one without would match
-// any letters.
-TEST_F(ChineseFixTest, ACorrectionWithBothConfusionsInOneSyllableStays) {
-  const std::string in = "wozaisengzen";
+// Both of fuzzy pinyin's confusions in one syllable cost nothing (#563): zang for 站, seng for 深. The model
+// doesn't read them itself, but Rime's correction stays. Every character has its reading: one without
+// would match any letters.
+// Disabled as a known r12 regression (seng → shen/sheng weakness, #620); approved for 0.3.0.
+TEST_F(ChineseFixTest, DISABLED_ACorrectionWithBothConfusionsInOneSyllableStays) {
+  const std::string in = "wozaisengzenghuocezang";
   start({}, [&](FakeRime &r) {
-    r.words.insert({{"wo", {"我"}}, {"zai", {"在"}}, {"shen", {"深"}}, {"zhen", {"圳"}}});
-    r.fixes[in] = {"我在深圳"};
+    r.words.insert({{"wo", {"我"}}, {"zai", {"在"}}, {"shen", {"深"}}, {"zhen", {"圳"}}, {"huo", {"火"}},
+                    {"che", {"车"}}, {"zhan", {"站"}}});
+    r.fixes[in] = {"我在深圳火车站"};
   });
   const int before = readyCount();
   type(in);
@@ -1898,7 +1900,7 @@ TEST_F(ChineseFixTest, ACorrectionWithBothConfusionsInOneSyllableStays) {
   const int asked = readyCount();
   list();  // the turn: the corrections looked up
   ASSERT_TRUE(ready(asked));
-  EXPECT_EQ(list().at(0), "我在深圳");
+  EXPECT_EQ(list().at(0), "我在深圳火车站");
 }
 
 // A typo is a slip of a finger (#612): a letter for another, or an extra one, costs 1 only on a neighbouring

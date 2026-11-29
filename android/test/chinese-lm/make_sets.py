@@ -14,7 +14,7 @@ Seed 259; the same sources give the same sets. The pinyin is read for the item's
 
 | Set | Items | What is typed |
 |---|---|---|
-| sent-chat, sent-news | 800 each (sent-chat 803: REPORTED) | a clause of 2-12 Han characters in full pinyin |
+| sent-chat, sent-news | 800 each (sent-chat 805: REPORTED) | a clause of 2-12 Han characters in full pinyin |
 | long-chat, long-news | 200 each | a clause of 13-25 Han characters in full pinyin, about as many of each length (#563) |
 | long-typo-chat, long-typo-news | 199-200 | long-chat's and long-news's clauses with typos as typo's (an item a typo leaves as it was is left out) |
 | fuzzy-chat, fuzzy-news | 300 each at most | sent's and long's clauses with 2 or more of zh, ch, sh, each typed as z, c, s, as fuzzy pinyin's users type them |
@@ -185,7 +185,20 @@ def main():
         ("chat", 500, 1500, 2),
         ("news", 300, 1000, 8),
     ):
-        clauses = pooled(rng, pools[src], clause_items, 2, 12)
+        if isinstance(pools[src], dict):
+            clause_lists = {
+                s: clause_items(rng, p, 2, 12) for s, p in pools[src].items()
+            }
+            clauses = mix(clause_lists)
+            short_rev = mix(
+                {
+                    s: [x for x in lst[::-1] if len(x[1]) <= 8]
+                    for s, lst in clause_lists.items()
+                }
+            )
+        else:
+            clauses = clause_items(rng, pools[src], 2, 12)
+            short_rev = [x for x in clauses[::-1] if len(x[1]) <= 8]
         sent = unique(clauses, int(800 * scale), lambda x: x[1])
         sents[src] = sent
         # The note: the clause's words (jieba), for the word accuracy.
@@ -193,8 +206,13 @@ def main():
             out / f"{prefix}sent-{src}.tsv",
             [(c, "".join(sy), t, " ".join(jieba.cut(t))) for c, t, sy in sent]
             + [
-                (c, "".join(common.reading(t)), t, " ".join(jieba.cut(t)))
-                for c, t in (REPORTED if src == "chat" and not dev else [])
+                (
+                    r[0],
+                    r[2] if len(r) > 2 and r[2] else "".join(common.reading(r[1])),
+                    r[1],
+                    " ".join(jieba.cut(r[1])),
+                )
+                for r in (REPORTED if src == "chat" and not dev else [])
             ],
         )
         words = pooled(rng, pools[src], word_items)
@@ -209,7 +227,7 @@ def main():
             [(c, common.partial(sy), t, "") for c, t, sy in part],
         )
         short = [x for x in clauses if len(x[1]) <= 8]
-        for c, t, sy in unique(short[::-1], int(n_typo * scale), lambda x: x[1]):
+        for c, t, sy in unique(short_rev, int(n_typo * scale), lambda x: x[1]):
             keys, kind = with_typo(rng, sy)
             if keys != "".join(sy):
                 typos.append((c, keys, t, kind))

@@ -5,8 +5,9 @@
 Writes RUN_DIR/data/SPLIT.SEED.bin (uint16 token ids, each segment as <s> text </s>) and SPLIT.SEED.wb (one
 byte per token: 1 when a word ends at that token, 0 when it doesn't, 2 when it doesn't count); a pilot's names
 end in -without-SOURCE. The corpus files are mixed by passes over each: Wikipedia's BASE samples it, Wikinews
-takes BASE's passes, and each chat source SHARE of the training characters (#557's mix), but no more than
-MAX_PASSES over it. Each pass draws its own examples.
+takes BASE's passes, and each SHARE source (chat, the extra Wikimedia corpora, and the synthetic colloquial
+source) takes its SHARE of the training characters (#557's mix), but no more than MAX_PASSES over it. Each pass
+draws its own examples.
 
 A pinyin example sits in the text in front of a span of words: <T>, the letters typed for the span, <S>, the
 span's characters, <E>, then the text goes on. About one span per EVERY characters starts one, at a word
@@ -25,7 +26,8 @@ stop at the same character, and the rest of the word follows <E> as text. The sp
 teaches the <B> logit whether the text there ends a word (#502).
 LOADER of the examples also come as a segment of their own, as the loader writes one (zh_lm.cpp
 contextTokens()): <s>, the field's text before the span, its last CONTEXT characters (none in EMPTY of them),
-and the example, with no earlier example in it. Each clause of a chat line also comes typed alone, ALONE times with letters of their own:
+and the example, with no earlier example in it. Each clause of a SHARE source line also comes typed alone, ALONE
+times with letters of their own:
 <s> and its example, as the loader writes one in an empty field.
 train.py doesn't train the model to predict the typed letters, only the span after <S> and the <E> closing it.
 Word boundaries are jieba's; they teach the <B> logit (tokenizer.py) for the next words after a commit.
@@ -59,12 +61,12 @@ SHARE = {
     "wikivoyage": 0.0025,
     common.SYNTHETIC: 0.02,
 }
-# A chat source is read at most this often per pack, its share falling short: r8 reads its 6 packs about 1.5
-# times, so up to 36 times in all (r3-r7: 3 packs, 1.6 times). #557's r3, uncapped, read the meetings 47 times
-# per run and Tatoeba 37: their dev loss rose from step 1500 (3.8 to 7.1 nats per character for the meetings,
-# above a model's that never read them), and with it the slips and news sets fell. At 1.5 (r4) the slips stayed
-# 4 points below r2's on the dev sets; at 4 (r6) they passed r2's, the news sets within a point, and no source's
-# dev loss rose; at 8 (r7a), nothing more.
+# A SHARE source (chat, extra Wikimedia corpora, synthetic) is read at most this often per pack, its share
+# falling short: r8 reads its 6 packs about 1.5 times, so up to 36 times in all (r3-r7: 3 packs, 1.6 times).
+# #557's r3, uncapped, read the meetings 47 times per run and Tatoeba 37: their dev loss rose from step 1500
+# (3.8 to 7.1 nats per character for the meetings, above a model's that never read them), and with it the slips
+# and news sets fell. At 1.5 (r4) the slips stayed 4 points below r2's on the dev sets; at 4 (r6) they passed
+# r2's, the news sets within a point, and no source's dev loss rose; at 8 (r7a), nothing more.
 MAX_PASSES = 4
 EVERY = 30
 MAX_SPAN = 25
@@ -73,13 +75,14 @@ CONTEXT = 64  # zh_lm.cpp's CONTEXT_CHARS
 CUT = 0.2
 LOADER = 0.15
 # A share of the loader-shaped examples come with an empty field, the span alone (#557): the slips set's phrases
-# are typed so, and without LCCC only the chat sources' clauses (ALONE), 5 % of the text, ever came so.
+# are typed so, and without LCCC only the SHARE sources' clauses (ALONE) ever came so.
 EMPTY = 0.5
-# How often each chat clause also comes typed alone, in an empty field, each time typed anew. Without them 3 % of
-# the examples have no text before them, almost all Wikipedia's; LCCC's tens of millions of short turns gave r2
-# those of everyday phrases, and #557's r3 lost the slips set's (buaoyisi → 不要太, not 不好意思) typed so. Its r4,
-# each line's first clause once, won back half of the dev slips it lost; these examples repeat no text, so
-# don't make the text-only training overfit as more passes over the chat sources did (MAX_PASSES).
+# How often each clause of a SHARE source also comes typed alone, in an empty field, each time typed anew.
+# Without them 3 % of the examples have no text before them, almost all Wikipedia's; LCCC's tens of millions of
+# short turns gave r2 those of everyday phrases, and #557's r3 lost the slips set's (buaoyisi → 不要太, not
+# 不好意思) typed so. Its r4, each line's first clause once, won back half of the dev slips it lost; these
+# examples repeat no text, so don't make the text-only training overfit as more passes over the SHARE sources
+# did (MAX_PASSES).
 ALONE = 2
 WORKERS = 12
 

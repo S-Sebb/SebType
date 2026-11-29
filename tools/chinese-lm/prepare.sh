@@ -19,8 +19,22 @@ d=$run/data harness=../../android/test/chinese-lm
 step() {
   local out=$1 inputs=() hash; shift
   while [[ $1 != -- ]]; do inputs+=("$1"); shift; done; shift
+  for f in "${inputs[@]}"; do
+    [[ -e $f ]] || { echo "prepare.sh: missing input $f" >&2; return 1; }
+  done
   hash=$(for f in "${inputs[@]}"; do
-    if [[ -d $f ]]; then find -L "$f" -type f -printf '%P %s %T@\n' | sort; else cat "$f"; fi
+    if [[ -d $f ]]; then
+      if [[ $f == "$d/src" ]]; then
+        find -L "$f" -type f -printf '%P %s %T@\n' | LC_ALL=C sort
+      else
+        find -L "$f" -type f | LC_ALL=C sort | while IFS= read -r p; do
+          printf '%s\n' "${p#"$f"/}"
+          sha256sum "$p"
+        done
+      fi
+    else
+      cat "$f"
+    fi
   done | sha256sum | cut -c1-16)
   [[ -s $out && $(cat "$out.stamp" 2>/dev/null) == "$hash" ]] && return
   rm -f "$out.stamp"

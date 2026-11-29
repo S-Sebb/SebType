@@ -142,6 +142,9 @@ def main(run):
     run = Path(run)
     src, corpus = run / "data/src", run / "data/corpus"
     corpus.mkdir(parents=True, exist_ok=True)
+    # Remove retired LCCC files if reusing an older run directory so tokenizer.py cannot sample them.
+    for retired in ("lccc.txt", "lccc.dev.txt"):
+        (corpus / retired).unlink(missing_ok=True)
     news = common.news_split(src)
     assert len(news["test"]) == 200 and len(news["dev"]) == 400
     with mp.Pool(WORKERS, init, (run,)) as pool:

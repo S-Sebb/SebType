@@ -29,14 +29,17 @@ for s in sent-chat sent-news long-chat long-news long-typo-chat long-typo-news f
 done
 
 model=${SEBTYPE_ZH_MODEL:-engines/sebtype-lm/chinese.gguf}
+ref_rev=${SEBTYPE_ZH_REF:-origin/main}
 ref=$out/chinese/reference.gguf
-git show "${SEBTYPE_ZH_REF:-origin/main}:engines/sebtype-lm/chinese.gguf" > "$ref" ||
-  { echo "preflight: no reference model at ${SEBTYPE_ZH_REF:-origin/main}"; exit 1; }
+git show "$ref_rev:engines/sebtype-lm/chinese.gguf" > "$ref" ||
+  { echo "preflight: no reference model at $ref_rev"; exit 1; }
+ref_beam=$(git show "$ref_rev:core/src/chinese.cpp" | sed -n 's/.*kBeam = \([0-9][0-9]*\).*/\1/p' | head -1)
+[[ $ref_beam ]] || { echo "preflight: could not read kBeam at $ref_rev"; exit 1; }
 read -ra options <<< "${SEBTYPE_ZH_OPTIONS:-}"
 read -ra gen <<< "${SEBTYPE_ZH_GEN_OPTIONS:-}"
 ((${#gen[@]})) && options+=(-- "${gen[@]}")
 bench() { # timeout: the build lock's wait (3 h for its 120 minutes) and the run
-  CHINESE_CORE=1 CHINESE_REF=$ref timeout 18000 $here/bench.sh "$1" $model "${options[@]}"
+  CHINESE_CORE=1 CHINESE_REF=$ref CHINESE_REF_BEAM=$ref_beam timeout 18000 $here/bench.sh "$1" $model "${options[@]}"
 }
 for run in run1 run2; do
   if bench $run > "$out/chinese/$run.log" 2>&1 && [[ -s $out/chinese/$run/summary.json ]]; then
@@ -55,9 +58,16 @@ if [[ -s $s1 && -s $s2 ]]; then
   fi
   python3 -I $here/score.py --table "$s1" "$s2" > "$out/chinese/table.md" &&
     result PASS table "$out/chinese/table.md" || result FAIL table
-  python3 -I $here/score.py --bar "$s1" > "$out/chinese/bar.txt" &&
-    result PASS bar "$out/chinese/bar.txt" ||
-    result FAIL bar "$(grep -c ^FAIL "$out/chinese/bar.txt") rows miss, $out/chinese/bar.txt"
+  bar1=0 bar2=0
+  python3 -I $here/score.py --bar "$s1" > "$out/chinese/bar.txt" || bar1=$?
+  python3 -I $here/score.py --bar "$s2" > "$out/chinese/bar2.txt" || bar2=$?
+  if ((bar1 == 0 && bar2 == 0)); then
+    result PASS bar "$out/chinese/bar.txt (run2: $out/chinese/bar2.txt)"
+  else
+    m1=$(grep -c ^FAIL "$out/chinese/bar.txt" || true)
+    m2=$(grep -c ^FAIL "$out/chinese/bar2.txt" || true)
+    result FAIL bar "run1: $m1 miss ($out/chinese/bar.txt), run2: $m2 miss ($out/chinese/bar2.txt)"
+  fi
 else
   result FAIL reproducible "a run has no summary"
 fi
