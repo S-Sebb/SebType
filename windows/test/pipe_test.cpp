@@ -211,16 +211,18 @@ int main() {
 
   // Two apps: A stops waiting, B types once the server answers again, then A's next call (even Ready) probes.
   // Its Reset must keep B's typing: A's own was dropped with its key.
-  Guarded a(500, 300, 50, 1), b(500, 300, 50, 2);
-  CHECK(timed(a).ok);
-  hang = true;
-  CHECK(!timed(a).ok && a.down());
-  hang = false;
-  CHECK(timed(b).ok);
-  Sleep(350);
-  before = resets, clearedBefore = cleared;
-  t = timed(a, Op::Ready);
-  CHECK(t.ok && resets == before + 1 && cleared == clearedBefore);
+  {
+    Guarded a(500, 300, 50, 1), b(500, 300, 50, 2);
+    CHECK(timed(a).ok);
+    hang = true;
+    CHECK(!timed(a).ok && a.down());
+    hang = false;
+    CHECK(timed(b).ok);
+    Sleep(350);
+    before = resets, clearedBefore = cleared;
+    t = timed(a, Op::Ready);
+    CHECK(t.ok && resets == before + 1 && cleared == clearedBefore);
+  }  // the apps quit: their connections close, as all of them do when the server is gone
 
   // It hangs, then is gone: the text service may start a new one (no ERROR_TIMEOUT).
   hang = true;
