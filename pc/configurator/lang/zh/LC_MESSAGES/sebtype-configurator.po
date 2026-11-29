@@ -541,7 +541,7 @@ msgstr "注销并重新登录一次，Steam、WINE 等应用也能用 SebType �
 msgid "Turned off: {}"
 msgstr "已停用：{}"
 
-msgid "“{0}” in {1} (line {2}) keeps apps from using SebType"
+msgid "\"{0}\" in {1} (line {2}) keeps apps from using SebType"
 msgstr "{1}（第 {2} 行）里的“{0}”会让应用用不了 SebType"
 
 msgid "SebType is in Windows' input methods"

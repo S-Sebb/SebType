@@ -71,7 +71,7 @@ component CheckRow inherits HorizontalLayout {
     Text {
         text: root.check.kind == 0 ? (root.check.ok ? @tr("SebType's input method is on in every app") : @tr("SebType's input method isn't on in every app yet"))
             : root.check.kind == 1 ? (root.check.ok ? @tr("Apps start with SebType's settings") : @tr("Log out and back in once, so apps like Steam and WINE type with SebType too"))
-            : root.check.kind == 2 ? (root.check.ok ? @tr("Turned off: {}", root.check.text) : @tr("“{0}” in {1} (line {2}) keeps apps from using SebType", root.check.text, root.check.file, root.check.line))
+            : root.check.kind == 2 ? (root.check.ok ? @tr("Turned off: {}", root.check.text) : @tr("\"{0}\" in {1} (line {2}) keeps apps from using SebType", root.check.text, root.check.file, root.check.line))
             : root.check.kind == 3 ? (root.check.ok ? @tr("SebType is in Windows' input methods") : @tr("SebType is missing from Windows' input methods for 中文 or 日本語"))
             : root.check.ok ? @tr("SebType types Chinese where Rime was")
             : root.check.line == 0 ? @tr("SebType couldn't read Fcitx5's input method groups to check them for Rime: {}", root.check.text)

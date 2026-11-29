@@ -1442,10 +1442,12 @@ mod tests {
     const SAME_IN_EVERY_LANGUAGE: &[&str] = &[
         "SebType", "English", "中文", "日本語", " · 中文", " · 日本語", "zh", "ja", "Windows", "简体", "繁體", "Picnic",
         "Mozc", "Nunito", "Win+Space", "Shift", "Alt+`", "Ctrl+Shift+F", "日本語 あ ↔ ア", "中文 简 ↔ 繁", "Win+V",
-        "Klipper", "A−", "A+", "小明", "xiaoming", "せぶ → SebType", "ni hao", "你好", "拟好", "你", "呢", "泥", "尼",
+        "Klipper", "A−", "A+", "小明", "xiaoming", "せぶ → SebType", "ni hao", "你好", "你号", "拟好", "你", "呢", "泥", "尼",
         "妮", "倪", "雾凇拼音 rime-ice · 白霜拼音 rime-frost", "Rime (librime)",
         "Rime (librime) · Fcitx5 · fcitx5-rime", "GPL-3.0", "BSD-3-Clause",
         "BSD-3-Clause · LGPL-2.1+", "SIL Open Font License 1.1", ".json", "sync.example.com",
+        // The Picnic box's page arrows, drawn (pages.slint).
+        "M8.5 0L15.5 7L8.5 14", "M15.5 0L8.5 7L15.5 14",
     ];
 
     /// The string literals of a .slint file that the window can show, each with whether it is the

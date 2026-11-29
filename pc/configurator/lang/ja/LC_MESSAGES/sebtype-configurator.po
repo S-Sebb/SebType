@@ -541,7 +541,7 @@ msgstr "一度ログアウトしてログインし直すと、Steam や WINE な
 msgid "Turned off: {}"
 msgstr "オフにしました：{}"
 
-msgid "“{0}” in {1} (line {2}) keeps apps from using SebType"
+msgid "\"{0}\" in {1} (line {2}) keeps apps from using SebType"
 msgstr "{1}（{2} 行目）の「{0}」があると、アプリで SebType が使えません"
 
 msgid "SebType is in Windows' input methods"
