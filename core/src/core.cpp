@@ -122,11 +122,14 @@ void Core::setSettings(Settings settings) {
   if (settings_.languages.empty()) settings_.languages.push_back(Lang::English);
   const auto &on = settings_.languages;
   const Lang h = home();
-  if (lastOther_ == h || std::ranges::find(on, lastOther_) == on.end()) {
+  const bool langOn = std::ranges::find(on, lang_) != on.end();
+  // The language in use is the last other one, also when turning English on makes it one (#630).
+  if (langOn && lang_ != h) lastOther_ = lang_;
+  else if (lastOther_ == h || std::ranges::find(on, lastOther_) == on.end()) {
     auto other = std::ranges::find_if(on, [&](Lang l) { return l != h; });
     lastOther_ = other == on.end() ? h : *other;
   }
-  if (std::ranges::find(on, lang_) == on.end()) switchTo(on.front());
+  if (!langOn) switchTo(on.front());
 }
 
 Lang Core::home() const {

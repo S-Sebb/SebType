@@ -130,8 +130,8 @@ msgstr "US キーボード"
 msgid "Win+Space switches between the languages that are on, in this order. Drag ≡ to reorder."
 msgstr "Win+Space で、オンの言語をこの順に切り替えます。≡ をドラッグして並べ替えます。"
 
-msgid "Win+Space switches between English and the other language you used last; pick another from the tray menu. Drag ≡ to reorder."
-msgstr "Win+Space で、英語と前回使ったもう 1 つの言語を切り替えます。ほかの言語はトレイのメニューから選びます。≡ をドラッグして並べ替えます。"
+msgid "Win+Space switches between English (or the first language, when English is off) and the other language you used last; pick another from the tray menu. Drag ≡ to reorder."
+msgstr "Win+Space で、英語（英語がオフのときは最初の言語）と前回使ったもう 1 つの言語を切り替えます。ほかの言語はトレイのメニューから選びます。≡ をドラッグして並べ替えます。"
 
 msgid "Move {}"
 msgstr "{} を移動"

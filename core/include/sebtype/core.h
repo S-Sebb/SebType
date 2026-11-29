@@ -37,7 +37,8 @@ class Core {
   Lang language() const { return lang_; }
   // A pick in the tray menu: it also becomes the language Win+Space returns to.
   void selectLanguage(Lang lang);
-  // Win+Space: English ⇄ the last other language used, whatever the order, as the phone's 🌐 (#93, #526).
+  // Win+Space: English (the first language when English is off) ⇄ the last other language used, whatever the
+  // order, as the phone's 🌐 (#93, #526).
   void toggleLanguage();
   // Ends a language's Shift tap English (#489), so a switch into it types the language at once (あ/ア stays).
   // Every switch of the core does it for the language left; Windows also when it switches into SebType from

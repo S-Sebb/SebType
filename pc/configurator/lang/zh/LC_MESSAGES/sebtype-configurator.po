@@ -130,8 +130,8 @@ msgstr "美式键盘"
 msgid "Win+Space switches between the languages that are on, in this order. Drag ≡ to reorder."
 msgstr "按 Win+Space 在已开启的语言之间按此顺序切换。拖动 ≡ 可调整顺序。"
 
-msgid "Win+Space switches between English and the other language you used last; pick another from the tray menu. Drag ≡ to reorder."
-msgstr "按 Win+Space 在英语和上次用的另一种语言之间切换，其他语言从托盘菜单选。拖动 ≡ 可调整顺序。"
+msgid "Win+Space switches between English (or the first language, when English is off) and the other language you used last; pick another from the tray menu. Drag ≡ to reorder."
+msgstr "按 Win+Space 在英语（关闭英语时为第一个语言）和上次用的另一种语言之间切换，其他语言从托盘菜单选。拖动 ≡ 可调整顺序。"
 
 msgid "Move {}"
 msgstr "移动 {}"

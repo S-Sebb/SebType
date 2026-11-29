@@ -172,6 +172,11 @@ TEST_F(CoreTest, WinSpaceTogglesEnglishAndTheLastOtherLanguageInAnyOrder) {
   EXPECT_EQ(core.language(), Lang::Japanese);
   winSpace();
   EXPECT_EQ(core.language(), Lang::Chinese);
+  core.setSettings(Settings::parse("[Languages]\nOrder=zh,ja,en\n"));  // English back on: 中文 was just used
+  winSpace();
+  EXPECT_EQ(core.language(), Lang::English);
+  winSpace();
+  EXPECT_EQ(core.language(), Lang::Chinese);
 }
 
 // The keys that end the popup on Linux and Windows (#449): a typed key, not the switch's own keys or a modifier.
@@ -208,6 +213,7 @@ TEST_F(CoreTest, SwitchingCommitsWhatIsTypedOnThePCsOnly) {
   core.selectLanguage(Lang::English);
   EXPECT_EQ(core.takeCommit(), "");
   EXPECT_FALSE(engines[Lang::Chinese]->composing());
+  EXPECT_FALSE(engines.contains(Lang::Japanese));  // a language that is off never starts
 }
 
 // #277: on the PCs, focus moving away types in what is being typed, as it shows, and leaves nothing behind;

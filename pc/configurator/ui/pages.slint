@@ -41,7 +41,7 @@ component LanguagesPage inherits Page {
 
     // Linux: Win+Space reaches SebType's input method, English ⇄ the last other language in any order (#93).
     Info { text: State.system == "Windows" ? @tr("Win+Space switches between the languages that are on, in this order. Drag ≡ to reorder.")
-        : @tr("Win+Space switches between English and the other language you used last; pick another from the tray menu. Drag ≡ to reorder."); }
+        : @tr("Win+Space switches between English (or the first language, when English is off) and the other language you used last; pick another from the tray menu. Drag ≡ to reorder."); }
     Card {
         for l[i] in State.langs: Rectangle {
             height: root.lang-row;
