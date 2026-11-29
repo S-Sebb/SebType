@@ -131,6 +131,7 @@ std::unique_ptr<Engine> makeEngine(Lang lang) {
   if (lang == Lang::Japanese) {
     MozcPaths paths{u8(knownFolder(FOLDERID_LocalAppDataLow) / L"Mozc"), u8(knownFolder(FOLDERID_RoamingAppData) / L"Rime")};
     paths.preload = u8(exeDir() / L"sebtype-mozc.dll");
+    paths.laterSuggestions = true;
     return makeMozc(paths);
   }
   return nullptr;
@@ -306,12 +307,23 @@ SECURITY_ATTRIBUTES *pipeSecurity() {
 void serve(HANDLE pipe) {
   uint32_t quitBy = 0;
   bool quit = false;
-  serveConnection(pipe, [&](const Request &q, std::string &out) {
-    out = encode(handle(q, pipe));
-    quit = q.op == Op::Quit;
-    quitBy = q.client;
-    return !quit;
-  });
+  bool updating = false;
+  serveConnection(
+      pipe,
+      [&](const Request &q, std::string &out) {
+        const Reply r = handle(q, pipe);
+        out = encode(r);
+        updating = r.updating;
+        quit = q.op == Op::Quit;
+        quitBy = q.client;
+        return !quit;
+      },
+      // Mozc's suggestions for the key just answered (#674): the text service's Refresh reads them.
+      [&] {
+        if (!updating) return;
+        std::lock_guard<std::mutex> hold(lock);
+        if (Engine *e = core->running(core->language())) e->update();
+      });
   if (!quit) return;
   std::lock_guard<std::mutex> hold(lock);
   note(quitBy ? "quit, asked by app " + std::to_string(quitBy) : "quit, asked by /quit");

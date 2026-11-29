@@ -108,9 +108,10 @@ inline bool call(const Request &request, Reply &reply, DWORD connectMs = 1000, D
 }
 
 // The server's side of a connection: each request in turn, answered by handle(request), until the app closes
-// it; one app keeps its connections for its next keys (Guarded). False from handle ends it after its reply.
-template <class Handle>
-void serveConnection(HANDLE pipe, Handle handle) {
+// it; one app keeps its connections for its next keys (Guarded). False from handle ends it after its reply;
+// after() runs once each reply is out, while the app reads it.
+template <class Handle, class After>
+void serveConnection(HANDLE pipe, Handle handle, After after) {
   for (bool open = true; open;) {
     std::string in;
     char buf[4096];
@@ -132,6 +133,7 @@ void serveConnection(HANDLE pipe, Handle handle) {
     std::string out;
     open = handle(q, out);
     if (!WriteFile(pipe, out.data(), static_cast<DWORD>(out.size()), &n, nullptr)) break;
+    after();
   }
   FlushFileBuffers(pipe);  // the last reply read before the connection goes
   DisconnectNamedPipe(pipe);

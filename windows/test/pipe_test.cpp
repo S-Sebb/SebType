@@ -56,7 +56,7 @@ void serve(HANDLE pipe) {
     r.taken = true;
     out = encode(r);
     return !closeAfter;
-  });
+  }, [] {});
 }
 
 HANDLE instance() {

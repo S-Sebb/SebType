@@ -43,6 +43,9 @@ struct MozcPaths {
   // file), and inside the system's loader that wait held every new thread of the process, so every app's
   // request too. Empty: Mozc loads in makeMozc.
   std::string preload;
+  // Windows' server (#674): a key goes without its suggestions, which were nearly all of its time in Mozc, and
+  // update() adds them once the app has the key's reply.
+  bool laterSuggestions = false;
 };
 std::unique_ptr<Engine> makeMozc(const MozcPaths &paths);
 // The phone's user dictionaries: a file in any format Mozc imports (Mozc, MS-IME, ATOK, Kotoeri), as a

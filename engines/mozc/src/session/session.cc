@@ -402,6 +402,17 @@ bool Session::SendCommand(commands::Command* command) {
       }
       break;
     }
+    // SebType (#674): the keys' suggestions, after their replies; unlike
+    // MoveCursorTo the composer stays as it is (a pending "n" still joins the
+    // next key), and unlike REQUEST_NWP the converter keeps its history.
+    case commands::SessionCommand::SEBTYPE_SUGGEST:
+      command->mutable_output()->set_consumed(true);
+      if (context_->state() == ImeContext::COMPOSITION) {
+        Suggest(command->input());
+      }
+      Output(command);
+      result = true;
+      break;
     default:
       LOG(WARNING) << "Unknown command" << *command;
       result = DoNothing(command);

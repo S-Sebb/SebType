@@ -139,7 +139,8 @@ const TouchKeyboard &touchKeyboard(Keys keys) {
 class Mozc final : public Engine {
  public:
   explicit Mozc(const MozcPaths &paths)
-      : mozc_(makeMozcTransport(paths)), rimeUserDir_(paths.rimeUserDir), touch_(paths.touch) {}
+      : mozc_(makeMozcTransport(paths)), rimeUserDir_(paths.rimeUserDir), touch_(paths.touch),
+        later_(paths.laterSuggestions) {}
 
   ~Mozc() override {
     if (!session_) return;
@@ -164,7 +165,14 @@ class Mozc final : public Engine {
     // The PCs: Mozc's undo may delete its last commit only where it is, just before the caret (#376).
     const std::string before = std::exchange(before_, {});
     undoable_ = !lastCommit_.empty() && before.ends_with(lastCommit_);
-    return send(in);
+    if (later_) in.set_request_suggestion(false);
+    const bool taken = send(in);
+    suggesting_ = later_ && taken && composing() && page_.empty();
+    return taken;
+  }
+  bool updating() override { return suggesting_; }
+  void update() override {
+    if (suggesting_) command(SessionCommand::SEBTYPE_SUGGEST);
   }
   // The PCs give the text before the caret for Ctrl+Backspace alone, and none where the app can't delete it.
   void setContext(const std::string &before, const std::string &, bool selection) override {
@@ -444,6 +452,7 @@ class Mozc final : public Engine {
 
   // Sends with this session, starting one (and the server) when there is none or the server restarted.
   bool send(Input &in) {
+    suggesting_ = false;  // what Mozc says now is the whole state
     for (int attempt = 0; attempt < 2; ++attempt) {
       if (!ensureSession()) return false;
       in.set_id(session_);
@@ -583,6 +592,9 @@ class Mozc final : public Engine {
   std::unique_ptr<MozcTransport> mozc_;
   std::string rimeUserDir_;
   const bool touch_;
+  // MozcPaths::laterSuggestions, and whether the last key's are still to come
+  const bool later_;
+  bool suggesting_ = false;
   uint64_t session_ = 0;
   bool direct_ = false;
   CompositionMode kana_ = mozc::commands::HIRAGANA;
