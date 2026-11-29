@@ -162,7 +162,7 @@ was; learned words stay. Rime uses the old data once it redeploys.
 ### SebType Configurator
 
 SebType's settings app (`pc/configurator`, Rust with Slint), the PC counterpart of the phone's settings
-with the same groups and wording: Languages (which languages are on and their order in the tray menu; Super+Space toggles the first one and the
+with the same groups and wording: Languages (which languages are on and their order in the tray menu; Super+Space toggles English and the
 last other one; Chinese's
 简/繁 start, punctuation, emoji, fuzzy pinyin and own words; Japanese's half-width space and own words),
 Keyboard (candidates per page, row or column, text size, 中文's pinyin in a row over the candidates or in

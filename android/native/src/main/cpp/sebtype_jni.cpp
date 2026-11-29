@@ -36,8 +36,8 @@ RimePaths rimePaths;
 MozcPaths mozcPaths;
 EnglishPaths englishPaths;
 ChineseModelPaths chineseModel;  // no model: Rime alone
-// The phone's own options over sebtype.conf's: 🌐 drops what is typed (the user, 2026-11-15), and English's
-// (setEnglishOptions).
+// The phone's own options over sebtype.conf's: a switch leaves what is typed, which SebTypeIme types in as its
+// letters before it switches (#492), and English's (setEnglishOptions).
 Settings phoneOptions;
 
 Settings forPhone(Settings s) {

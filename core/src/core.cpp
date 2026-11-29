@@ -121,10 +121,17 @@ void Core::setSettings(Settings settings) {
   forEachEngine([&](Engine &e) { e.applySettings(settings_, settings_.learning && fieldLearning_); });
   if (settings_.languages.empty()) settings_.languages.push_back(Lang::English);
   const auto &on = settings_.languages;
-  const Lang home = on.front();
-  if (lastOther_ == home || std::ranges::find(on, lastOther_) == on.end())
-    lastOther_ = on.size() > 1 ? on[1] : home;
-  if (std::ranges::find(on, lang_) == on.end()) switchTo(home);
+  const Lang h = home();
+  if (lastOther_ == h || std::ranges::find(on, lastOther_) == on.end()) {
+    auto other = std::ranges::find_if(on, [&](Lang l) { return l != h; });
+    lastOther_ = other == on.end() ? h : *other;
+  }
+  if (std::ranges::find(on, lang_) == on.end()) switchTo(on.front());
+}
+
+Lang Core::home() const {
+  const auto &on = settings_.languages;
+  return std::ranges::find(on, Lang::English) != on.end() ? Lang::English : on.front();
 }
 
 Engine *Core::engine(Lang lang) {
@@ -157,7 +164,7 @@ void Core::switchTo(Lang lang) {
   if (auto *e = running(lang_)) e->clear();
   endLatin(lang_);
   lang_ = lang;
-  if (lang != settings_.languages.front()) lastOther_ = lang;
+  if (lang != home()) lastOther_ = lang;
   notice_ = true;
   warned_ = false;  // the new language says its own state
 }
@@ -169,15 +176,9 @@ void Core::endLatin(Lang lang) {
 void Core::selectLanguage(Lang lang) { switchTo(lang); }
 
 void Core::toggleLanguage() {
-  const Lang home = settings_.languages.front();
-  if (lang_ != home) switchTo(home);
-  else if (lastOther_ != home) switchTo(lastOther_);
-}
-
-void Core::cycleLanguage() {
-  const auto &on = settings_.languages;
-  auto it = std::ranges::find(on, lang_);
-  switchTo(it == on.end() || ++it == on.end() ? on.front() : *it);
+  const Lang h = home();
+  if (lang_ != h) switchTo(h);
+  else if (lastOther_ != h) switchTo(lastOther_);
 }
 
 void Core::flush() {

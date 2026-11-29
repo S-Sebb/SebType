@@ -39,9 +39,9 @@ component LanguagesPage inherits Page {
         return id == "zh" ? @tr("rime-ice pinyin · rime-frost dictionary") : id == "ja" ? @tr("Mozc romaji") : @tr("The US keyboard");
     }
 
-    // Linux: Win+Space is Fcitx5's trigger key, English ⇄ the last other language (#93).
+    // Linux: Win+Space reaches SebType's input method, English ⇄ the last other language in any order (#93).
     Info { text: State.system == "Windows" ? @tr("Win+Space switches between the languages that are on, in this order. Drag ≡ to reorder.")
-        : @tr("Win+Space switches between the first language and the other one you used last; pick the others from the tray menu. Drag ≡ to reorder."); }
+        : @tr("Win+Space switches between English and the other language you used last; pick another from the tray menu. Drag ≡ to reorder."); }
     Card {
         for l[i] in State.langs: Rectangle {
             height: root.lang-row;

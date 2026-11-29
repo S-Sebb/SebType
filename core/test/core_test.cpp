@@ -131,7 +131,7 @@ struct CoreTest : testing::Test {
   }
 };
 
-TEST_F(CoreTest, WinSpaceTogglesHomeAndLastOtherLanguage) {
+TEST_F(CoreTest, WinSpaceTogglesEnglishAndTheLastOtherLanguageInAnyOrder) {
   EXPECT_EQ(core.language(), Lang::English);
   winSpace();
   EXPECT_EQ(core.language(), Lang::Chinese);
@@ -154,6 +154,24 @@ TEST_F(CoreTest, WinSpaceTogglesHomeAndLastOtherLanguage) {
   core.selectLanguage(Lang::English);
   winSpace();
   EXPECT_EQ(core.language(), Lang::Japanese);
+
+  // English is home wherever it is in the order (#93, #630): never 中文 ⇄ 日本語.
+  core.setSettings(Settings::parse("[Languages]\nOrder=zh,ja,en\n"));
+  winSpace();
+  EXPECT_EQ(core.language(), Lang::English);
+  winSpace();
+  EXPECT_EQ(core.language(), Lang::Japanese);
+  core.selectLanguage(Lang::Chinese);
+  winSpace();
+  EXPECT_EQ(core.language(), Lang::English);
+  winSpace();
+  EXPECT_EQ(core.language(), Lang::Chinese);
+
+  core.setSettings(Settings::parse("[Languages]\nOrder=zh,ja\n"));  // English off: the first is home
+  winSpace();
+  EXPECT_EQ(core.language(), Lang::Japanese);
+  winSpace();
+  EXPECT_EQ(core.language(), Lang::Chinese);
 }
 
 // The keys that end the popup on Linux and Windows (#449): a typed key, not the switch's own keys or a modifier.
@@ -168,7 +186,7 @@ TEST(TypesText, TypedKeysButNotModifiersShortcutsOrReleases) {
   EXPECT_FALSE(typesText({'c', mod::Ctrl}));
 }
 
-TEST_F(CoreTest, SwitchingCommitsWhatIsTypedAndTheFirstLanguageIsHome) {
+TEST_F(CoreTest, SwitchingCommitsWhatIsTypedOnThePCsOnly) {
   core.setSettings(Settings::parse("[Languages]\nOrder=zh,en\n"));
   EXPECT_EQ(core.language(), Lang::English);  // still on: kept
   winSpace();
@@ -181,6 +199,15 @@ TEST_F(CoreTest, SwitchingCommitsWhatIsTypedAndTheFirstLanguageIsHome) {
   core.setSettings(Settings::parse("[Languages]\nOrder=ja\n"));
   EXPECT_EQ(core.language(), Lang::Japanese);  // English went off
   EXPECT_EQ(Settings::parse("[Languages]\nOrder=ja,en,zh\n").serialize(), "[Languages]\nOrder=ja,en,zh\n");
+
+  Settings phone = Settings::parse("[Languages]\nOrder=en,zh\n");
+  phone.commitOnSwitch = false;  // the phone types the letters in itself before it switches (#492)
+  core.setSettings(phone);
+  core.selectLanguage(Lang::Chinese);
+  type("ni");
+  core.selectLanguage(Lang::English);
+  EXPECT_EQ(core.takeCommit(), "");
+  EXPECT_FALSE(engines[Lang::Chinese]->composing());
 }
 
 // #277: on the PCs, focus moving away types in what is being typed, as it shows, and leaves nothing behind;
@@ -409,29 +436,6 @@ TEST_F(CoreTest, PagesSixCandidatesAndAClickPicksOnThePage) {
 }
 
 }  // namespace
-
-TEST_F(CoreTest, GlobeCyclesTheLanguagesThatAreOnAndDropsWhatIsTyped) {
-  Settings phone = Settings::parse("[Languages]\nOrder=en,ja,zh\n");
-  phone.commitOnSwitch = false;  // the user's choice: 🌐 throws unchosen pinyin away
-  core.setSettings(phone);
-  core.cycleLanguage();
-  EXPECT_EQ(core.language(), Lang::Japanese);
-  core.cycleLanguage();
-  EXPECT_EQ(core.language(), Lang::Chinese);
-  type("ni");
-  core.cycleLanguage();  // after the last back to the first
-  EXPECT_EQ(core.language(), Lang::English);
-  EXPECT_EQ(core.takeCommit(), "");
-  EXPECT_FALSE(engines[Lang::Chinese]->composing());
-
-  phone.languages = {Lang::Chinese, Lang::English};
-  core.setSettings(phone);
-  core.cycleLanguage();
-  EXPECT_EQ(core.language(), Lang::Chinese);
-  core.cycleLanguage();
-  EXPECT_EQ(core.language(), Lang::English);
-  EXPECT_FALSE(engines.contains(Lang::Japanese));  // a language that is off never starts
-}
 
 TEST_F(CoreTest, TheBarListsCandidatesUnpagedAndATapCommitsOne) {
   core.selectLanguage(Lang::Chinese);
