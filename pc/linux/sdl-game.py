@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A game's window for test-setup-ime.sh's per-app-language check (#665): SDL2 with text input on, as SDL2 starts it
+"""A game's window for test-game-keys.sh (#665): SDL2 with text input on, as SDL2 starts it
 on a desktop, and no text field. It prints each key's text as SDL gives it, one line each: "text w" when the input
 method let the key through, "editing w" when it took it into a preedit. "ready" once its window has the keyboard
 focus; it stops after `seconds` or on stdin's end. SebType's own, MIT."""
