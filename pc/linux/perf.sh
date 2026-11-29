@@ -5,13 +5,17 @@
 #     what a new PC or an update costs: its tables come compiled, its patched schemas' prisms are built (#656);
 #   - Mozc: per-key and conversion time through SebType's Mozc library, in this process as in Fcitx5, with its
 #     own empty profile;
-#   - memory of a private Fcitx5 running this tree's build (#655), in its own D-Bus session with a throwaway
-#     profile and that Chinese data, never the desktop's: its first start (Rime deploys) and its second, after
-#     中文 typing with the model and after 日本語 (perf-fcitx5.py), under nobara-pc's lock.
+#   - SebType next to the reference keyboards (#659, Decisions #2 2026-11-29: SebType ships when it's no worse on
+#     any row, within run-to-run noise): the same 中文 and 日本語 typing in a private Fcitx5 with this tree's build
+#     (#655) and in one with Fcitx5's Pinyin (fcitx5-chinese-addons) and fcitx5-mozc, each in its own D-Bus
+#     session with a throwaway profile, never the desktop's, FCITX_RUNS times each (default 3), in turn, under
+#     nobara-pc's lock (perf-fcitx5.py): key → box p50 / p95 per language, RSS at start, after 中文 and after
+#     日本語 too, and the first start's peak. A row is worse when SebType's median is above the reference's by
+#     more than the noise: the larger spread (max - min) of either keyboard's runs.
 # SebType's builds (linux/build.sh, build-librime.sh) are unpacked here, librime mounted over Fedora's with
 # bwrap for perf-rime alone, as compare.sh does.
 # One line per check in ~/scratch/SebType/<issue>/pc-perf-results.txt, the table in pc-perf.md next to it.
-# Exit 0 unless a check fails. RUNS (default 5) repeats each typing set.
+# Exit 0 unless a check fails or SebType is worse on a row. RUNS (default 5) repeats the engines' typing sets.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
@@ -45,6 +49,8 @@ for x in gcc python3 bwrap rpm2cpio unzip fcitx5 devq; do command -v $x >/dev/nu
 [[ -f $librime ]] || { echo "preflight: $librime missing (install librime)"; exit 1; }
 [[ -f $rime_dir/rime_ice.schema.yaml ]] || { echo "preflight: no rime-ice in $rime_dir (set RIME_DIR)"; exit 1; }
 python3 -c 'import dbus, gi' 2>/dev/null || { echo "preflight: python3-dbus or python3-gobject missing"; exit 1; }
+[[ -f /usr/share/fcitx5/addon/pinyin.conf && -f /usr/share/fcitx5/addon/mozc.conf ]] ||
+  { echo "preflight: the reference keyboards are missing: sudo dnf install fcitx5-chinese-addons fcitx5-mozc"; exit 1; }
 rime_data=$("$here/../../tools/build.sh" 10 "rime data for pc perf" data/rime/build.sh 2>> "$out/pc-perf-build.log" | tail -1)
 [[ -f $rime_data ]] || { echo "preflight: data/rime/build.sh failed, see $out/pc-perf-build.log"; exit 1; }
 sebtype_unpack "$own" || { echo "preflight: linux/build.sh failed"; exit 1; }
@@ -62,12 +68,6 @@ printf '%s\n' nihongo konnichiha arigatou toukyou shinkansen watashihagakuseides
 
 cp -a "$rime_dir" "$work/rime"
 check rime-keys 300 "${own_rime[@]}" "$work/perf-rime" /usr/share/rime-data "$work/rime" rime_ice "$runs" < "$work/pinyin.txt"
-# The budget (Decisions #2, 2026-11-24): p95 ≤ 16 ms over every key, the cold first pass included, as perf-rime.ps1.
-p95=$(val rime-keys key_p95_us)
-if [[ -z $p95 ]]; then result FAIL rime-p95-under-16ms "perf-rime printed no key_p95_us"
-else
-  result "$( ((p95 <= 16000)) && echo PASS || echo FAIL)" rime-p95-under-16ms "$(awk -v u="$p95" 'BEGIN { printf "p95 %.3f ms", u / 1000 }') over all keys; p95 warm $(ms "$(val rime-keys warm_p95_us)"), cold $(ms "$(val rime-keys cold_p95_us)"); keys over 10 ms per pass $(val rime-keys slow_keys_per_pass)"
-fi
 rime_folder() { # dir: SebType's Chinese data as setup installs it, with its patches (pc/configurator/test.sh's sandbox)
   mkdir -p "$1"
   unzip -q "$rime_data" -d "$1"
@@ -85,32 +85,86 @@ if [[ $built == *rime_ice.prism.bin* && -f $work/deploy/build/rime_ice.table.bin
 else result FAIL rime-deploy-builds "the deploy built no prism for rime_ice: it measured nothing (built: ${built:-none})"; fi
 check mozc-keys 120 python3 -I "$here/perf-mozc.py" "$mozc_lib" "$work/mozc-profile" "$runs" < "$work/romaji.txt"
 
-# A private Fcitx5 with this tree's build: the desktop's may run another version, or none (#655). It takes
-# nobara-pc's lock, as its first start fills the CPU while Rime deploys; devq runs a program, so private_dbus
-# and stop_sandbox go in with their definitions.
-h=$work/fcitx5-home
-mkdir -p "$h/config/fcitx5"
-rime_folder "$h/data/fcitx5/rime"
-printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=sebtype\n\n[Groups/0/Items/0]\nName=sebtype\nLayout=\n\n[GroupOrder]\n0=Default\n' \
-  > "$h/config/fcitx5/profile"
+# SebType and the reference in private Fcitx5s: the desktop's may run another version, or none (#655). Each
+# run has its own profile, so each SebType run's first start deploys Rime. The runs take nobara-pc's lock, as
+# a first start fills the CPU while Rime deploys, and timings want the machine quiet.
+fcitx_runs=${FCITX_RUNS:-3}
 printf '%s\n' nihao ranhou ranh lh hh zhongguo women xiexie zaijian shurufa dianhua kaihui wozhidaole meiguanxi \
   jintiantianqizenmeyang youkuaiyouhao xianzai mingtian pengyou gongzuo diannao shouji > "$work/zh-inputs.txt"
+profile() { # home, input methods...: Fcitx5's one group with them, the first its default
+  local i=0 im
+  mkdir -p "$1/config/fcitx5"
+  { printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=%s\n\n' "$2"; shift
+    for im in "$@"; do printf '[Groups/0/Items/%d]\nName=%s\nLayout=\n\n' $((i++)) "$im"; done
+    printf '[GroupOrder]\n0=Default\n'; } > "$1/config/fcitx5/profile"
+}
+for run in $(seq "$fcitx_runs"); do
+  profile "$work/home-sebtype-$run" sebtype; rime_folder "$work/home-sebtype-$run/data/fcitx5/rime"
+  profile "$work/home-reference-$run" pinyin mozc
+done
 read -ra env <<<"$(sebtype_env "$own")"
-session="$(declare -f private_dbus in_sandbox stop_sandbox); private_dbus ${work@Q} -i PATH=${PATH@Q} ${env[*]@Q} \
-  HOME=${h@Q} XDG_CONFIG_HOME=${h@Q}/config XDG_DATA_HOME=${h@Q}/data -- \
-  python3 ${here@Q}/perf-fcitx5.py ${out@Q} ${work@Q}/zh-inputs.txt ${work@Q}/romaji.txt; rc=\$?; stop_sandbox ${h@Q}; exit \$rc"
-check fcitx5-memory 1500 devq -w 1200 -m 8 -n "sebtype pc perf fcitx5 memory" /tmp/agent-locks/devices/nobara-pc.lock bash -c "$session"
-# The budget (Decisions #2, 2026-11-20): Fcitx5 RSS after typing ≤ 60 MB, here after 中文 with the model.
-rss=$(val fcitx5-memory zh_rss_kb)
-if [[ -z $rss ]]; then result FAIL fcitx5-rss-under-60mb "perf-fcitx5.py printed no zh_rss_kb"
-else result "$( ((rss <= 60 * 1024)) && echo PASS || echo FAIL)" fcitx5-rss-under-60mb "$(mb "$rss") after 中文"; fi
+cat > "$work/fcitx5-runs.sh" <<EOF
+source ${here@Q}/../../tools/lib.sh
+for run in \$(seq $fcitx_runs); do
+  for which in sebtype reference; do
+    h=${work@Q}/home-\$which-\$run env=()
+    [[ \$which == sebtype ]] && env=(${env[*]@Q})
+    private_dbus ${work@Q} -i PATH=${PATH@Q} "\${env[@]}" HOME="\$h" XDG_CONFIG_HOME="\$h/config" XDG_DATA_HOME="\$h/data" -- \
+      timeout 600 python3 ${here@Q}/perf-fcitx5.py ${out@Q} \$which \$run ${work@Q}/zh-inputs.txt ${work@Q}/romaji.txt \
+      > ${work@Q}/fcitx5-\$which-\$run.out
+    rc=\$?
+    stop_sandbox "\$h"
+    ((rc == 0)) || { echo "\$which run \$run failed, see ${out@Q}/pc-perf-fcitx5-\$which-\$run.log"; exit 1; }
+  done
+done
+EOF
+check fcitx5-runs $((fcitx_runs * 1200 + 1200)) devq -w 1200 -m $((fcitx_runs * 4)) -n "sebtype pc perf fcitx5 vs reference" \
+  /tmp/agent-locks/devices/nobara-pc.lock bash "$work/fcitx5-runs.sh"
+# Each row: the medians of the runs' values; worse when SebType's is above the reference's by more than the noise.
+python3 -I - "$work" "$fcitx_runs" > "$work/compare.out" 2> "$out/pc-perf-compare.log" <<'PY' || result FAIL fcitx5-compare "see $out/pc-perf-compare.log"
+import statistics
+import sys
+
+work, runs = sys.argv[1], int(sys.argv[2])
+
+
+def load(which, run):
+    return dict(line.strip().split("=", 1) for line in open(f"{work}/fcitx5-{which}-{run}.out") if "=" in line)
+
+
+def pct(keys, p):
+    v = sorted(int(x) for x in keys.split(","))
+    return v[min(len(v) - 1, round(p * (len(v) - 1)))]
+
+
+data = {w: [load(w, r) for r in range(1, runs + 1)] for w in ("sebtype", "reference")}
+rows = [  # name, label, unit, a run's value
+    ("zh-key-p50", "中文 key → box, p50", "ms", lambda d: pct(d["zh_keys_us"], 0.5) / 1000),
+    ("zh-key-p95", "中文 key → box, p95", "ms", lambda d: pct(d["zh_keys_us"], 0.95) / 1000),
+    ("ja-key-p50", "日本語 key → box, p50", "ms", lambda d: pct(d["ja_keys_us"], 0.5) / 1000),
+    ("ja-key-p95", "日本語 key → box, p95", "ms", lambda d: pct(d["ja_keys_us"], 0.95) / 1000),
+    ("rss-start", "RSS at start", "MB", lambda d: int(d["start_rss_kb"]) / 1024),
+    ("rss-zh", "RSS after 中文", "MB", lambda d: int(d["zh_rss_kb"]) / 1024),
+    ("rss-zh-ja", "RSS after 中文 and 日本語", "MB", lambda d: int(d["ja_rss_kb"]) / 1024),
+    ("rss-first-peak", "Peak RSS, first start", "MB", lambda d: int(d["first_hwm_kb"]) / 1024),
+]
+for name, label, unit, value in rows:
+    s, r = ([value(d) for d in data[w]] for w in ("sebtype", "reference"))
+    noise = max(max(s) - min(s), max(r) - min(r))
+    ms, mr = statistics.median(s), statistics.median(r)
+    verdict = "worse" if ms > mr + noise else "better" if ms < mr - noise else "same"
+    print(f"{name}\t{label}\t{ms:.1f} {unit}\t{mr:.1f} {unit}\t±{noise:.1f} {unit}\t{verdict}")
+PY
+while IFS=$'\t' read -r name _ s r noise verdict; do
+  result "$([[ $verdict == worse ]] && echo FAIL || echo PASS)" "fcitx5-$name" "SebType $s, reference $r, noise $noise: $verdict"
+done < "$work/compare.out"
 
 {
   echo "SebType PC baseline ($(hostname), $(date -I), $runs runs; Rime keys from $(val rime-keys keys) keystrokes)"
   echo
   echo "| Metric | Value |"
   echo "|---|---|"
-  echo "| Rime (rime-ice) key → candidates, all keys (the budget), median / p95 / max | $(ms "$(val rime-keys key_p50_us)") / $(ms "$(val rime-keys key_p95_us)") / $(ms "$(val rime-keys key_max_us)") |"
+  echo "| Rime (rime-ice) key → candidates, all keys, median / p95 / max | $(ms "$(val rime-keys key_p50_us)") / $(ms "$(val rime-keys key_p95_us)") / $(ms "$(val rime-keys key_max_us)") |"
   echo "| Rime p95, warm (passes after the first) / cold (first pass) | $(ms "$(val rime-keys warm_p95_us)") / $(ms "$(val rime-keys cold_p95_us)") |"
   echo "| Rime keys over 10 ms, per pass | $(val rime-keys slow_keys_per_pass) |"
   echo "| Rime first key after start | $(ms "$(val rime-keys first_key_us)") |"
@@ -120,9 +174,14 @@ else result "$( ((rss <= 60 * 1024)) && echo PASS || echo FAIL)" fcitx5-rss-unde
   echo "| Mozc key → suggestions, median / p95 / max | $(val mozc-keys key_p50_ms) / $(val mozc-keys key_p95_ms) / $(val mozc-keys key_max_ms) ms |"
   echo "| Mozc Space → conversion, median / p95 / max | $(val mozc-keys convert_p50_ms) / $(val mozc-keys convert_p95_ms) / $(val mozc-keys convert_max_ms) ms |"
   echo "| Mozc start (empty profile) / RSS of Python with it | $(val mozc-keys start_ms) ms / $(mb "$(val mozc-keys rss_kb)") |"
-  echo "| Private Fcitx5 RSS: first start (Rime deploys) after 中文, its peak | $(mb "$(val fcitx5-memory first_zh_rss_kb)"), peak $(mb "$(val fcitx5-memory first_zh_hwm_kb)") |"
-  echo "| Private Fcitx5 RSS: start / after 中文 (the budget) / after 日本語 too | $(mb "$(val fcitx5-memory start_rss_kb)") / $(mb "$(val fcitx5-memory zh_rss_kb)") / $(mb "$(val fcitx5-memory ja_rss_kb)") |"
-  echo "| Its RSS after 中文: anonymous (heap, model, llama.cpp's buffers) / Rime's mapped files / libraries | $(mb "$(val fcitx5-memory zh_anon_kb)") / $(mb "$(val fcitx5-memory zh_rime_files_kb)") / $(mb "$(val fcitx5-memory zh_other_files_kb)") |"
+  echo
+  echo "SebType next to the reference (Fcitx5's Pinyin and fcitx5-mozc) in private Fcitx5s: medians of $fcitx_runs runs each; noise is the larger spread of either's runs"
+  echo
+  echo "| Row | SebType | Reference | Noise | SebType is |"
+  echo "|---|---|---|---|---|"
+  while IFS=$'\t' read -r _ label s r noise verdict; do echo "| $label | $s | $r | $noise | $verdict |"; done < "$work/compare.out"
+  echo
+  echo "SebType's RSS after 中文 in its first run, by kind: anonymous (heap, model, llama.cpp's buffers) $(mb "$(val fcitx5-sebtype-1 zh_anon_kb)"), Rime's mapped files $(mb "$(val fcitx5-sebtype-1 zh_rime_files_kb)"), libraries $(mb "$(val fcitx5-sebtype-1 zh_other_files_kb)")"
 } > "$table"
 cat "$table"
 

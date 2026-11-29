@@ -257,7 +257,10 @@ Take its lock while you use it (`devq -m <minutes> /tmp/agent-locks/devices/emul
 ## Measuring size, memory and speed
 
 Two scripts measure SebType the same way every time (#45). They run in the final performance run of a
-batch (#54), after its clean-up, not before every merge. The budgets in Decisions #2 are provisional.
+batch (#54), after its clean-up, not before every merge. There are no fixed budgets (Decisions #2,
+2026-11-29, #659): each platform is measured next to a reference keyboard on the same device, and SebType
+ships when it is no worse on any row within run-to-run noise. 0 crashes and every typed character arriving
+stay absolute.
 Each final run's report is in `docs/perf/`; the first, next to other IMEs, is
 [2026-11-12](perf/2026-11-12.md), Linux's SebType add-on (#190) is in [2026-11-15](perf/2026-11-15.md), and the English model's rankings
 and what a space gets (`perf.sh --english`, #320) in [2026-11-18-english-ranking](perf/2026-11-18-english-ranking.md).
@@ -372,7 +375,8 @@ Against the budgets in Decisions #2. All phases passed; the full tables, before 
 ### PC (Linux): `pc/linux/perf.sh`
 
 ```
-pc/linux/perf.sh                    # RUNS (default 5) repeats each typing set
+pc/linux/perf.sh                    # RUNS (default 5) repeats the engines' typing sets
+FCITX_RUNS=5 pc/linux/perf.sh       # runs of each private Fcitx5 (default 3)
 ```
 
 It never touches the running Fcitx5 session:
@@ -386,14 +390,21 @@ It never touches the running Fcitx5 session:
 - **Mozc:** loads SebType's `libsebtype-mozc.so` into Python, with its own empty profile, as the add-on runs
   it (`pc/linux/perf-mozc.py`): suggestions per key, and conversion with Space. Each word is
   reverted, so nothing is learned.
-- **Memory:** RSS of a private Fcitx5 running this tree's build (#655), in its own D-Bus session with a
-  throwaway profile and SebType's Chinese data, never the desktop's (`pc/linux/perf-fcitx5.py`, under
-  nobara-pc's lock): its first start while Rime deploys, with its peak, then a second start, after 中文 typing
-  with the model and after 日本語 too, with the 中文 figure split into anonymous memory, Rime's mapped files
-  and libraries. A row checks it against the budget (Fcitx5 RSS after typing ≤ 60 MB); each smaps is kept.
+- **Next to the reference keyboards (#659):** the same 中文 and 日本語 typing in a private Fcitx5 running this
+  tree's build (#655) and in one running Fcitx5's own Pinyin (fcitx5-chinese-addons) and fcitx5-mozc, each in
+  its own D-Bus session with a throwaway profile, never the desktop's (`pc/linux/perf-fcitx5.py`, all runs
+  under nobara-pc's lock), `FCITX_RUNS` times each, in turn. Each run starts Fcitx5 twice: the first start
+  (SebType's deploys Rime) gives its peak, the second is typed into. Rows: key → box p50 and p95 per language
+  (from the key's press until the panel's last update with none for 100 ms after it, so SebType's model's
+  list counts, its correction after a 300 ms pause doesn't), and RSS at start, after 中文, after 日本語 too
+  (with the reference's mozc_server, which fcitx5-mozc runs apart; SebType runs Mozc inside Fcitx5) and the
+  first start's peak. A row compares the medians of the runs: SebType is worse when its median is above the
+  reference's by more than the noise, the larger spread (max − min) of either keyboard's runs in the same
+  perf.sh, and better when it is below by more; a worse row fails. SebType's RSS after 中文 is also split into
+  anonymous memory, Rime's mapped files and libraries; each run's smaps is kept.
 
-It needs gcc, python3 with dbus and gobject, bwrap, rpm2cpio, unzip, fcitx5, devq, and librime with
-librime-lua; it unpacks SebType's input method and librime
+It needs gcc, python3 with dbus and gobject, bwrap, rpm2cpio, unzip, fcitx5, devq, librime with librime-lua,
+and fcitx5-chinese-addons and fcitx5-mozc for the reference; it unpacks SebType's input method and librime
 (built first when they aren't cached) and times their Rime and Mozc. It compiles against
 `engines/librime`'s headers. Results: `~/scratch/SebType/<issue>/pc-perf.md` and
 `pc-perf-results.txt`.
