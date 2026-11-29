@@ -83,6 +83,9 @@ struct ChineseModelPaths {
   // this engine committed and the characters it let through, and any other key it lets through with nothing
   // composing (Backspace, an arrow, Ctrl+A) or a focus change ends it, as the app's text is no longer known.
   bool fieldText = true;
+  // The PCs: Space, a digit or punctuation typed while the box still shows the list from before the last key
+  // (#450) waits for the model's list for the letters typed, briefly, and commits from it (#627).
+  bool pickWaits = false;
 };
 // READY runs on the worker when the model's list for what is typed (or the next words) has come: the
 // frontend posts it to its own thread and reads candidates() there, as for English.

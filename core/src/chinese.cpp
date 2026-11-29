@@ -4,7 +4,8 @@
 // Threads: keys go to Rime on the caller's thread (the phone's engine thread). The model loads on a worker
 // thread when the engine starts, and after each change reranks Rime's first candidates, adds its own and,
 // with nothing typed, predicts the next words there, as English's model does. Until its list comes, the
-// list shown stays, so a key changes it once (#450); Rime's shows at once while the model takes longer.
+// list shown stays, so a key changes it once (#450); Rime's shows at once while the model takes longer. On the
+// PCs a key that picks meanwhile waits for it, briefly, and picks from it (#627).
 // The worker announces its list through READY; the frontend reads it with candidates(). Each list carries the
 // revision it was asked for, which every change (a key, a pick, the field's text, the settings) moves on,
 // so a list that comes late never shows.
@@ -106,7 +107,8 @@ constexpr std::chrono::milliseconds kHold{100};
 constexpr float kFixLead = 0.5f, kFixFloor = 4;
 constexpr std::chrono::milliseconds kFixPause{300};
 namespace ks {
-constexpr uint32_t space = 0x20, BackSpace = 0xff08, Up = 0xff52, Down = 0xff54, Page_Up = 0xff55, Page_Down = 0xff56;
+constexpr uint32_t space = 0x20, BackSpace = 0xff08, Up = 0xff52, Down = 0xff54, Page_Up = 0xff55, Page_Down = 0xff56,
+                   KP_0 = 0xffb0;
 }
 
 bool han(char32_t c) { return (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) || (c >= 0x20000 && c <= 0x3134f); }
@@ -344,19 +346,21 @@ class Chinese final : public Engine {
   }
 
   bool key(const Key &k) override {
-    if (!k.release && !(k.mods & (mod::Ctrl | mod::Alt | mod::Super)) && rime_->composing() && modelShown_) {
+    const bool plain = !k.release && !(k.mods & (mod::Ctrl | mod::Alt | mod::Super));
+    if (plain && paths_.pickWaits && rime_->composing() && shownRev_ != rev_ && picks(k.sym)) catchUp();
+    if (plain && rime_->composing() && modelShown_) {
       // What Rime would commit or highlight is in its own order: the model's list picks and highlights in
       // its own instead. Paging keys are rime-ice's: Page Up/Down and - =.
       const int size = std::max(rime_->pageSize(), 1), start = highlight_ / size * size;
-      const int digit = static_cast<int>(k.sym) - '1';
-      Candidate c;
+      const int digit = digitOf(k.sym) - 1;
       if (k.sym == ks::space) {
         pick(highlight_);
         return true;
       }
-      // A digit past the last page's end picks nothing: Rime's own page isn't the one showing.
+      // A digit past the last page's end picks nothing: Rime's own page isn't the one showing. From the list
+      // shown, not one a correction that came since replaced (#627).
       if (digit >= 0 && digit < size) {
-        if (candidateAt(start + digit, c)) pick(start + digit);
+        if (start + digit < static_cast<int>(shown_.size())) pick(start + digit);
         return true;
       }
       if (k.sym == ks::Up || k.sym == ks::Down) {
@@ -370,7 +374,7 @@ class Chinese final : public Engine {
       if (commitsFirst(k.sym)) pick(highlight_);
     }
     const bool composing = rime_->composing(), taken = rime_->key(k);
-    if (!k.release && !taken && !composing && !paths_.fieldText && (k.sym < 0xffe1 || k.sym > 0xffee)) {
+    if (!k.release && !taken && !composing && !paths_.fieldText && !isModifier(k.sym)) {
       if (k.sym >= 0x20 && k.sym < 0x7f && !(k.mods & (mod::Ctrl | mod::Alt | mod::Super))) remember(std::string(1, char(k.sym)));
       else context_.clear();
     }
@@ -407,11 +411,23 @@ class Chinese final : public Engine {
   }
 
   int pageSize() override { return rime_->pageSize(); }
+  // The PCs' box, read a candidate at a time from one list: not partly from Rime's and partly from the model's
+  // that came while it was read, which Space would then pick from (#627).
+  Page page() override {
+    Candidate c;
+    candidateAt(0, c);  // the list for now
+    const int size = std::max(rime_->pageSize(), 1);
+    if (const int need = std::max(highlighted(), 0) / size * size + size + 1; int(shown_.size()) < need) list(need);
+    paging_ = true;
+    Page page = Engine::page();
+    paging_ = false;
+    return page;
+  }
   bool candidateAt(int index, Candidate &out) override {
     if (index < 0) return false;
     // The turn for Rime's corrections (#478) is a list made again: the PCs' hosts read the box only through here.
-    if (static_cast<int>(shown_.size()) <= index || shownRev_ != rev_ || shownResult_ != results_ ||
-        (fixDue_ == rev_ && fixAsked_ != rev_))
+    if (!paging_ && (static_cast<int>(shown_.size()) <= index || shownRev_ != rev_ || shownResult_ != results_ ||
+                     (fixDue_ == rev_ && fixAsked_ != rev_)))
       list(index + 1 + std::max(rime_->pageSize(), 1));
     if (index >= static_cast<int>(shown_.size())) return false;
     out = shown_[index].candidate;
@@ -529,6 +545,30 @@ class Chinese final : public Engine {
     bool word = false;                   // Rime's first is a dictionary word for all of it (#503)
   };
 
+  // A digit on the top row or the keypad, with which Rime picks too; -1: none.
+  static int digitOf(uint32_t sym) {
+    if (sym >= '0' && sym <= '9') return int(sym - '0');
+    return sym >= ks::KP_0 && sym <= ks::KP_0 + 9 ? int(sym - ks::KP_0) : -1;
+  }
+  // Keys that pick from the list or commit its first.
+  static bool picks(uint32_t sym) { return sym == ks::space || digitOf(sym) > 0 || commitsFirst(sym); }
+
+  // The PCs' box shows the list from before the last key until the model's comes (#450): a key that picks
+  // meanwhile waits for it, up to the hold's own bound, and the list is made again, the model's or, if it
+  // hasn't come, Rime's. What the key commits is then what the box shows next (#627). Keys typed meanwhile wait
+  // in the host's queue: both PCs' hosts hand keys to the engine one at a time.
+  void catchUp() {
+    {
+      std::unique_lock l(mutex_);
+      if (!done_.wait_for(l, kHold, [&] { return !holding(); })) gaveUp_ = rev_;
+    }
+    list(std::max(rime_->pageSize(), 1) + 1);
+  }
+  // Under mutex_: the list shown stays, as the model's for this revision is expected within kHold (#450).
+  bool holding() const {
+    return resultRev_ != rev_ && askedRev_ == rev_ && model_ && jobTime_ <= kHold && gaveUp_ != rev_;
+  }
+
   // Keys Rime takes as "commit the first candidate, then this": printable ASCII but letters, digits, the
   // syllable separator ' and rime-ice's bindings - = [ ] (paging, a candidate's first or last character).
   static bool commitsFirst(uint32_t sym) {
@@ -551,7 +591,7 @@ class Chinese final : public Engine {
       if (resultRev_ == rev_) model = result_;
       // Until the model's list comes the one shown stays, while it is expected within kHold: a key changes the
       // list once, not to Rime's and then to the model's (#450).
-      else if (askedRev_ == rev_ && model_ && jobTime_ <= kHold) return;
+      else if (holding()) return;
     }
     // Two of Rime's pages (10): about what the phone's bar and its expanded view's first row show, so the
     // common characters of what was typed come first (淡 is Rime's 6th for dan).
@@ -924,6 +964,7 @@ class Chinese final : public Engine {
   std::vector<Item> shown_;
   uint64_t shownRev_ = ~uint64_t{0};
   bool modelShown_ = false;  // shown_ is the model's
+  bool paging_ = false;      // page() reads shown_ as it is
   bool shownComposing_ = false;  // shown_ was made for something being typed
   std::string shownInput_;       // Rime's input shown_ was made for
   int highlight_ = 0;        // in shown_, while it is the model's
@@ -943,6 +984,7 @@ class Chinese final : public Engine {
   std::atomic<uint64_t> fixDue_{~uint64_t{0}};   // the revision whose corrections the worker asked for (#478)
   uint64_t fixDone_ = ~uint64_t{0};             // the revision whose corrections were weighed, or had none
   uint64_t askedRev_ = ~uint64_t{0};          // the last revision the model was asked a list for
+  uint64_t gaveUp_ = ~uint64_t{0};            // the revision a key waited for the model's list in vain
   std::chrono::steady_clock::duration jobTime_{};  // how long the last list that came took
   std::atomic<uint64_t> revNow_{0};
   std::atomic<uint64_t> working_{~uint64_t{0}};
