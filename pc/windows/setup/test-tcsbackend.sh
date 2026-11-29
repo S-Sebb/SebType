@@ -163,7 +163,10 @@ if ($u = Get-LocalUser sebtype-test -ErrorAction SilentlyContinue) {
     Remove-LocalUser sebtype-test
 }
 if (-not (Test-Path $app)) { Remove-Item -Recurse -Force "$env:ProgramFiles\SebType" -ErrorAction SilentlyContinue }
-if (-not $kept) { Remove-Item -Recurse -Force C:\sebtype-setup-test -ErrorAction SilentlyContinue }
+# A process stopped above can hold a file in it for a moment yet (#665's run left the folder): tried again.
+if (-not $kept) {
+  foreach ($i in 1..10) { Remove-Item -Recurse -Force C:\sebtype-setup-test -ErrorAction SilentlyContinue; if (-not (Test-Path C:\sebtype-setup-test)) { break }; Start-Sleep 2 }
+}
 Remove-Item -Recurse -Force "$env:LOCALAPPDATA\SebType-setup-test" -ErrorAction SilentlyContinue
 if ((((Get-WinUserLanguageList) | ForEach-Object { "$($_.LanguageTag)=$($_.InputMethodTips -join ',')" }) -join '; ') -ne $adminLanguages) {
     $list = $null
