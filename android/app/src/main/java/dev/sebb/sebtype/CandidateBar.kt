@@ -2,6 +2,7 @@ package dev.sebb.sebtype
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
@@ -10,9 +11,9 @@ import dev.sebb.sebtype.Icons.Icon
 
 /**
  * The bar over the keys, as today's keyboard draws it. From the left: 日本語's あ|ア chip (#38), the action
- * bar's button (› in a cream circle, ^ while the action bar is open; hidden while 中文 or 日本語 is typed),
- * the incognito badge (#31), then the candidates. 中文 and 日本語 put them in cells at least 58 dp wide (日本語's
- * first 122 dp) with lines between them, scrolling sideways, the first on a pink chip (#28), and the chevron
+ * bar's button (SebType's pig in a cream circle, pink while the action bar is open; hidden while 中文 or 日本語
+ * is typed), the incognito badge (#31), then the candidates. 中文 and 日本語 put them in cells at least 58 dp
+ * wide (日本語's first 122 dp) with lines between them, scrolling sideways, the first on a pink chip (#28), and the chevron
  * at the right end opens all of them. English has three equal slots, the first candidate in the middle on
  * the chip; a word typed that a space would correct shows on the right, in quotes. While 中文 sets itself up, or after its setup
  * failed, a notice takes the candidates' place; with nothing typed, the text or image just copied is offered
@@ -63,6 +64,13 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         color = Picnic.MUTED
     }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    // The launcher's pig, a 108 dp canvas with the subject centred inside a 32 dp radius (art/make-icon.py),
+    // drawn at half that size so the pig's radius becomes 16 dp. Shrunk that far, plain bilinear sampling
+    // would make its pixel art shimmer; mipmaps keep it smooth.
+    private val pig = BitmapFactory.decodeResource(resources, R.mipmap.ic_launcher_pig, BitmapFactory.Options().apply { inScaled = false })
+        .apply { setHasMipMap(true) }
+    private val pigPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val pigRect = RectF()
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.5f * density }
     private val title = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 17 * density; color = Picnic.INK }
     /** The header's title and button, their text shrunk to fit a narrow keyboard (floating, resized, #283) */
@@ -277,8 +285,11 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                 val name = header?.title.orEmpty()
                 if (fit(name, titleRoom) >= MIN_TITLE_DP * density) canvas.drawText(name, r.right + 6 * density, cy + fitted.textSize * 0.35f, fitted)
             } else {
-                canvas.drawCircle(r.right - 22.5f * density, cy, 16 * density, fill.apply { color = Picnic.CREAM })
-                Icons.draw(canvas, if (barOpen) Icon.COLLAPSE else Icon.MENU, r.right - 22.5f * density, cy, 16 * density, Picnic.INK)
+                val cx = r.right - 22.5f * density
+                canvas.drawCircle(cx, cy, 16 * density, fill.apply { color = if (barOpen) Picnic.PINK else Picnic.CREAM })
+                val half = 54 * PIG_RADIUS_DP / 32 * density
+                pigRect.set(cx - half, cy - half, cx + half, cy + half)
+                canvas.drawBitmap(pig, null, pigRect, pigPaint)
             }
             // An outlined pill, as today's Edit actions
             Kind.HEADER_BUTTON -> {
@@ -348,6 +359,9 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
 
 /** The header's title, shrunk to fit, is drawn while at least this big */
 private const val MIN_TITLE_DP = 11f
+
+/** The action bar button's pig reaches this far from its centre: to the edge of its 16 dp circle */
+private const val PIG_RADIUS_DP = 16f
 
 /** An English slot's room on each side of its word: the chip's 5 dp inset and its padding around the word */
 private const val SLOT_PAD_DP = 13f

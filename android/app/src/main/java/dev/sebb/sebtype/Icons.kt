@@ -7,7 +7,7 @@ import android.graphics.RectF
 
 /** The keyboard's icons, drawn as square-cornered strokes on a 24-unit grid, so they suit the pixel look. */
 object Icons {
-    enum class Icon { SHIFT, SHIFT_ON, SHIFT_LOCKED, DELETE, ENTER, GLOBE, SEARCH, SEND, NEXT, PREVIOUS, DONE, MENU, MENU_OPEN, EXPAND, COLLAPSE, INCOGNITO,
+    enum class Icon { SHIFT, SHIFT_ON, SHIFT_LOCKED, DELETE, ENTER, GLOBE, SEARCH, SEND, NEXT, PREVIOUS, DONE, EXPAND, COLLAPSE, INCOGNITO,
         MORE, EMOJI, UNDO, REDO, CLIPBOARD, MODES, SELECT_ALL, COPY, CUT, PASTE, PIN, CLOSE, RECENT,
         STANDARD, ONE_HANDED, SPLIT, FLOATING, SWAP, PLUS, MINUS, DRAG, SETTINGS, IMAGE }
 
@@ -82,11 +82,6 @@ object Icons {
             }
             Icon.DONE -> {
                 path.moveTo(4f, 12.5f); path.lineTo(9.5f, 18f); path.lineTo(20f, 6.5f)
-                canvas.drawPath(path, paint)
-            }
-            Icon.MENU, Icon.MENU_OPEN -> {
-                if (icon == Icon.MENU_OPEN) canvas.scale(-1f, 1f, 12f, 12f)
-                path.moveTo(9f, 5f); path.lineTo(16f, 12f); path.lineTo(9f, 19f)
                 canvas.drawPath(path, paint)
             }
             Icon.EXPAND, Icon.COLLAPSE -> {
