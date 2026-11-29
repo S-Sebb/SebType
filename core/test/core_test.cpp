@@ -1468,7 +1468,9 @@ struct FakeRime : Engine {
     if (k.sym >= 'a' && k.sym <= 'z') return in += char(k.sym), true;
     if (k.sym == 0xff08 && !in.empty()) return in.pop_back(), true;
     if (k.sym == ' ' && composing()) return selectAt(0), true;
-    if (k.sym >= '1' && k.sym < uint32_t('1' + pageSize()) && composing()) return selectAt(int(k.sym - '1')), true;
+    // A digit, on the top row or the keypad, picks on the page
+    const uint32_t digit = k.sym >= 0xffb0 && k.sym <= 0xffb9 ? k.sym - 0xffb0 + '0' : k.sym;
+    if (digit >= '1' && digit < uint32_t('1' + pageSize()) && composing()) return selectAt(int(digit - '1')), true;
     if (k.sym == ',' && composing()) selectAt(0);
     if (k.sym == ',') return commit += "，", true;
     return false;
