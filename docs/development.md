@@ -207,11 +207,12 @@ depends on (its `needs`, so `SEBTYPE_CHECKS=ranh` also runs `first-install`). `S
 all of `chinese.py`, and of `settings.py` only `settings-locale-back`, which every run ends with. The settings checks (`android/test/settings.py`) declare no such needs: a settings
 check that relies on Chinese being set up runs with `first-install` named too.
 
-Timing checks (`settings-smooth-scrolling` here; `round1-rime-p95` in
-`pc/windows/setup/test-tcsbackend.sh`) measure
-speed, so they run only in the final performance run (#54, Decisions #2 2026-11-11), with `PERF_RUN=1`
-(`-PerfRun` for the PowerShell scripts). Without it they write no result line, unless `SEBTYPE_CHECKS` names
-one: then it reports SKIP and says why. `android/perf/perf.sh` is a measurement of its own, run only then too.
+Timing checks (`settings-smooth-scrolling` here) measure
+speed, so they run only in the final performance run (#54, Decisions #2 2026-11-11), with `PERF_RUN=1`.
+Without it they write no result line, unless `SEBTYPE_CHECKS` names
+one: then it reports SKIP and says why. `android/perf/perf.sh` is a measurement of its own, run only then too,
+and so is `PERF_RUN=1 pc/windows/setup/test-tcsbackend.sh`: SebType next to Microsoft's input methods
+([pc/windows](../pc/windows/README.md#performance-next-to-microsoft-pinyin-and-the-microsoft-japanese-ime-659)).
 
 ### The emulator
 
