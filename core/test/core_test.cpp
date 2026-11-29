@@ -181,6 +181,16 @@ TEST_F(CoreTest, SwitchingCommitsWhatIsTypedAndTheFirstLanguageIsHome) {
   core.setSettings(Settings::parse("[Languages]\nOrder=ja\n"));
   EXPECT_EQ(core.language(), Lang::Japanese);  // English went off
   EXPECT_EQ(Settings::parse("[Languages]\nOrder=ja,en,zh\n").serialize(), "[Languages]\nOrder=ja,en,zh\n");
+
+  Settings phone = Settings::parse("[Languages]\nOrder=en,zh\n");
+  phone.commitOnSwitch = false;  // the phone types the letters in itself before it switches (#492)
+  core.setSettings(phone);
+  core.selectLanguage(Lang::Chinese);
+  type("ni");
+  core.selectLanguage(Lang::English);
+  EXPECT_EQ(core.takeCommit(), "");
+  EXPECT_FALSE(engines[Lang::Chinese]->composing());
+  EXPECT_FALSE(engines.contains(Lang::Japanese));  // a language that is off never starts
 }
 
 // #277: on the PCs, focus moving away types in what is being typed, as it shows, and leaves nothing behind;
@@ -409,29 +419,6 @@ TEST_F(CoreTest, PagesSixCandidatesAndAClickPicksOnThePage) {
 }
 
 }  // namespace
-
-TEST_F(CoreTest, GlobeCyclesTheLanguagesThatAreOnAndDropsWhatIsTyped) {
-  Settings phone = Settings::parse("[Languages]\nOrder=en,ja,zh\n");
-  phone.commitOnSwitch = false;  // the user's choice: 🌐 throws unchosen pinyin away
-  core.setSettings(phone);
-  core.cycleLanguage();
-  EXPECT_EQ(core.language(), Lang::Japanese);
-  core.cycleLanguage();
-  EXPECT_EQ(core.language(), Lang::Chinese);
-  type("ni");
-  core.cycleLanguage();  // after the last back to the first
-  EXPECT_EQ(core.language(), Lang::English);
-  EXPECT_EQ(core.takeCommit(), "");
-  EXPECT_FALSE(engines[Lang::Chinese]->composing());
-
-  phone.languages = {Lang::Chinese, Lang::English};
-  core.setSettings(phone);
-  core.cycleLanguage();
-  EXPECT_EQ(core.language(), Lang::Chinese);
-  core.cycleLanguage();
-  EXPECT_EQ(core.language(), Lang::English);
-  EXPECT_FALSE(engines.contains(Lang::Japanese));  // a language that is off never starts
-}
 
 TEST_F(CoreTest, TheBarListsCandidatesUnpagedAndATapCommitsOne) {
   core.selectLanguage(Lang::Chinese);

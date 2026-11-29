@@ -174,12 +174,6 @@ void Core::toggleLanguage() {
   else if (lastOther_ != home) switchTo(lastOther_);
 }
 
-void Core::cycleLanguage() {
-  const auto &on = settings_.languages;
-  auto it = std::ranges::find(on, lang_);
-  switchTo(it == on.end() || ++it == on.end() ? on.front() : *it);
-}
-
 void Core::flush() {
   if (auto *e = running(lang_)) {
     e->flush();
