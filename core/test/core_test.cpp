@@ -827,6 +827,14 @@ TEST_F(EnglishTest, AKeyChangesTheListOnceToTheModelsRanking) {
   const auto next = list();
   std::this_thread::sleep_for(300ms);
   EXPECT_EQ(list(), next);  // one change, not the dictionaries' words and then the model's
+  // Punctuation asks for no next words, so nothing is waited for: the word's list goes at once (#629).
+  type("ok");
+  for (int i = 0; i < 100 && !lists("ok"); i++) std::this_thread::sleep_for(20ms);
+  const auto ok = list();
+  ASSERT_TRUE(lists("ok"));
+  type(".");
+  EXPECT_EQ(en->takeCommit(), "ok.");
+  EXPECT_NE(list(), ok);
 }
 
 // A tap picks the word shown, even when the model's ranking has come since and moved another word there.
