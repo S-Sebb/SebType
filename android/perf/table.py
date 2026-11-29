@@ -169,7 +169,7 @@ for lang, d, name in (("en", en, "EN"), ("zh", zh, "中"), ("ja", ja, "日")):
         f"{name} key → first candidates drawn, median / p95",
         p(column(lang, "first_ms")),
         lang,
-        "frame that drew the key's first new list: 中 redraws it when a pause brings a typo correction (#478)",
+        "frame that drew the key's first new list (中 can redraw it after a pause, #478)",
     )
     row(
         f"{name} key → keyboard idle, median / p95",

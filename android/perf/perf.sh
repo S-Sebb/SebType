@@ -388,15 +388,17 @@ phase_compare-setup() { # the test field and the keyboard to measure, its APK si
   local f size=0; for f in $(sh pm path "$pkg" | cut -d: -f2); do size=$(( size + $(sh stat -c %s "$f") )); done
   echo "apk_mb=$(( size / 1048576 ))"
   # A keyboard stopped while selected stops being the selected one, on HyperOS seconds after it was selected
-  # again (#624): stop it while the other keyboard is selected.
-  restart_keyboard
-  [[ $(sh settings get secure default_input_method) == "$ime_id" ]] || { echo "$ime_id isn't selected after its restart" >&2; return 1; }
+  # again (#624): stop it while the other keyboard is selected. With none to switch from it keeps running,
+  # as cold-open skips.
+  [[ -s $work/other-ime ]] && restart_keyboard
+  [[ $(sh settings get secure default_input_method) == "$ime_id" ]] || { echo "$ime_id isn't the selected keyboard" >&2; return 1; }
 }
 phase_idle() { # opened in a fresh process, settled
   open_field
   # A keyboard whose process was just stopped can come up without showing: a tap on the field shows it.
   sh input tap 540 400; sleep 5
-  [[ -n $(sh pidof "$pkg") ]] || { echo "$pkg isn't running: another keyboard is open" >&2; return 1; }
+  [[ $(sh settings get secure default_input_method) == "$ime_id" && -n $(sh pidof "$pkg") ]] ||
+    { echo "$ime_id isn't the selected, running keyboard: another keyboard is open" >&2; return 1; }
   geometry
   sleep "$settle"; echo "pss_idle_kb=$(pss_kb idle)"
 }
@@ -442,7 +444,7 @@ compare_steps() { # under the device lock: another keyboard (IME_PKG, IME_ID, KE
   { sh ime list -s | grep -v "^$pkg/" | grep -m1 -e '^com.google.android.inputmethod.latin/' -e '^org.futo.inputmethod.latin/' -e '^dev.sebb.sebtype/'; } > "$work/other-ime"
   rotation_keep
   on_exit 'sh ime set "$(cat "$work/prev-ime")" > /dev/null'
-  check compare-setup 300 || return 1
+  check compare-setup 300; passed compare-setup || return 1
   check idle 120; passed idle || return 1 # its grid aims every tap after it
   # COMPARE_ZH=1: the keyboard is in its Chinese (pinyin) layout now, as its owner left it; 中 first,
   # then English, then back to Chinese at the end.

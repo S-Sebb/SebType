@@ -4,8 +4,7 @@
 --   text_ms    until the test field's frame showing the changed text is presented (null: no change)
 --   cand_ms    until the frame that drew the candidate bar's last new list before the next tap is
 --              presented (its "SebType candidates" section; null: the key left the list as it was)
---   first_ms   the same for the key's first new list: 中 redraws its list when typing pauses and a
---              typo correction wins (kFixPause, #478), which cand_ms then counts (#624)
+--   first_ms   the same for the key's first new list (中 can redraw its list after a pause, #478)
 --   settle_ms  until the keyboard's last frame before the next tap is presented (incl. the key
 --              preview's animation)
 --   space      what a space or Enter found (its "SebType space" section): the model's ranking "ready" or
@@ -45,8 +44,13 @@ len as (
   select c.ts from counter c join process_counter_track pct on c.track_id = pct.id
   where pct.name = 'sebperf_len' and pct.upid in (select upid from field)
 ),
+-- Each draw with its frame's token, the vsync id of the Choreographer#doFrame it ran in. A draw is on screen
+-- when that frame is presented, or the next one that is when it never was (dur -1); the first frame presented
+-- after the draw can be an earlier one still in flight (#624).
 cand as (
-  select s.ts from slice s join thread_track tt on s.track_id = tt.id join thread t using (utid)
+  select s.ts, (select cast(substr(a.name, 23) as int) from ancestor_slice(s.id) a
+      where a.name like 'Choreographer#doFrame %') as token
+  from slice s join thread_track tt on s.track_id = tt.id join thread t using (utid)
   where t.upid in (select upid from ime) and s.name = 'SebType candidates'
 ),
 sections as (
@@ -56,7 +60,7 @@ sections as (
     and s.dur >= 0  -- -1: still open when the trace ended
 ),
 frames as (
-  select a.ts, a.ts + a.dur as end_ts, a.upid in (select upid from ime) as is_ime,
+  select a.ts, a.ts + a.dur as end_ts, a.upid in (select upid from ime) as is_ime, cast(a.name as int) as token, a.dur >= 0 as presented,
     a.jank_type like '%App Deadline Missed%' as app_late
   from actual_frame_timeline_slice a
   where a.upid in (select upid from ime) or a.upid in (select upid from field)
@@ -67,11 +71,11 @@ select
   round(((select min(f.end_ts) from frames f where not f.is_ime and f.ts >= (
       select min(len.ts) from len where len.ts >= taps.ts and len.ts < taps.next_ts))
     - taps.ts) / 1e6, 1) as text_ms,
-  round(((select min(f.end_ts) from frames f where f.is_ime and f.end_ts >= (
-      select max(cand.ts) from cand where cand.ts >= taps.ts and cand.ts < taps.next_ts))
+  round(((select min(f.end_ts) from frames f where f.is_ime and f.presented and f.token >= (
+      select cand.token from cand where cand.ts >= taps.ts and cand.ts < taps.next_ts order by cand.ts desc limit 1))
     - taps.ts) / 1e6, 1) as cand_ms,
-  round(((select min(f.end_ts) from frames f where f.is_ime and f.end_ts >= (
-      select min(cand.ts) from cand where cand.ts >= taps.ts and cand.ts < taps.next_ts))
+  round(((select min(f.end_ts) from frames f where f.is_ime and f.presented and f.token >= (
+      select cand.token from cand where cand.ts >= taps.ts and cand.ts < taps.next_ts order by cand.ts limit 1))
     - taps.ts) / 1e6, 1) as first_ms,
   round(((select max(f.end_ts) from frames f where f.is_ime and f.ts >= taps.ts and f.ts < taps.next_ts)
     - taps.ts) / 1e6, 1) as settle_ms,
