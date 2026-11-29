@@ -457,6 +457,10 @@ namespace SebType {
     public static int ShiftHeld() {
       lock (shiftLock) return shiftPressed == 0 || shiftDown ? -1 : (int)(shiftReleased - shiftPressed);
     }
+    // The modifier keys and the grave key as Windows got them since the last call (vk, down or up, time in ms):
+    // says whether a check's Alt+` or Shift tap reached the session whole and in order (#640).
+    static readonly List<string> rawKeys = new List<string>();
+    public static string RawKeys() { lock (rawKeys) { var t = string.Join(" ", rawKeys); rawKeys.Clear(); return t; } }
     public static void StartTiming() {
       if (hookProc != null) return;
       var ready = new ManualResetEvent(false);
@@ -466,6 +470,8 @@ namespace SebType {
             bool down = (int)w == 0x100 || (int)w == 0x104;  // WM_KEYDOWN, WM_SYSKEYDOWN
             if (down) Mark(keys);
             int vk = Marshal.ReadInt32(l);
+            if ((vk >= 0xA0 && vk <= 0xA5) || vk == 0xC0 || vk == 0x19 || vk == 0xF3 || vk == 0xF4)
+              lock (rawKeys) rawKeys.Add(string.Format("{0:x2}{1}@{2}", vk, down ? "v" : "^", (uint)Marshal.ReadInt32(l, 12) % 100000));
             if (vk == 0xA0 || vk == 0xA1) {  // VK_LSHIFT, VK_RSHIFT
               uint at = (uint)Marshal.ReadInt32(l, 12);
               lock (shiftLock) {

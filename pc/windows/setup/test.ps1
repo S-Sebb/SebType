@@ -24,6 +24,7 @@ nobody's own input settings change, then removes the user and its profile:
    Chinese (Japanese and its learned words go), uninstall.
 
 -Only picnic: only a silent install, the Picnic window's pictures and a silent uninstall (#162).
+-Only alt-grave: only a silent install, 日本語's Alt+` and Shift tap sequence in Notepad 20 times (#640), and a silent uninstall.
 -Only quick-english: only a silent install, a switch into 中文 and 日本語 ending the Shift tap's English (#489),
    and a silent uninstall.
 -Only upgrade: only the update from the SebType before #190 (#190, #192): that one installed silently with
@@ -82,6 +83,7 @@ Results: one line per check in out\setup-results.txt, pictures in out\*.png; exi
 #>
 param([string]$Driver, [string]$Typing, [switch]$PerfRun, [string]$Only, [int]$SoakMinutes = 12, [string]$CompareImes = 'sebtype-zh,mspinyin,sebtype-ja,msime')
 $ErrorActionPreference = 'Stop'
+$AltGraveRuns = 20  # -Only alt-grave's runs (#640)
 $root = Split-Path $PSCommandPath
 $out = "$root\out"
 New-Item -ItemType Directory -Force $out | Out-Null
@@ -523,16 +525,34 @@ if ($Typing) {
         if ($t -ne '日本語') { throw "nihongo + Space + Enter gave '$t'" }
         $t
       }
-      if ($Typing -eq 'all') {
-        # Alt+` is あ ⇄ ア, and the Shift tap the only way to English letters, where Alt+` switches nothing (#117).
-        Check 'japanese-alt-grave' {
-          Keys 'Alt_L+grave'; $kata = Committed 'a'
-          Keys 'Alt_L+grave'; $hira = Committed 'a'
-          Keys Shift_L; Keys 'Alt_L+grave'; $en = Committed 'a'
-          Keys Shift_L; $back = Committed 'a'
-          if ("$kata $hira $en $back" -ne 'ア あ a あ') { throw "Alt+`` gave '$kata', again '$hira'; Shift tap and Alt+`` '$en', Shift tap '$back'" }
-          'あ → ア → あ; in English Alt+` stays English'
+      # Alt+` is あ ⇄ ア, and the Shift tap the only way to English letters, where Alt+` switches nothing (#117).
+      # Throws with what each step typed, and the modifiers and ` as the session got them (#640).
+      function AltGrave {
+        $tsf::StartTiming(); $null = $tsf::RawKeys()
+        Keys 'Alt_L+grave'; $kata = Committed 'a'
+        Keys 'Alt_L+grave'; $hira = Committed 'a'
+        Keys Shift_L; Keys 'Alt_L+grave'; $en = Committed 'a'
+        Keys Shift_L; $back = Committed 'a'
+        if ("$kata $hira $en $back" -ne 'ア あ a あ') {
+          throw "Alt+`` gave '$kata', again '$hira'; Shift tap and Alt+`` '$en', Shift tap '$back' (keys: $($tsf::RawKeys()))"
         }
+      }
+      if ($Typing -eq 'alt-grave') {
+        # -Only alt-grave (#640): the sequence $AltGraveRuns times, each from あ, for a fault that shows 1 time in 3.
+        Check 'japanese-alt-grave-repeated' {
+          $failed = @(foreach ($i in 1..$AltGraveRuns) {
+            try { AltGrave } catch {
+              "$i`: $($_.Exception.Message)"
+              # Back to あ for the next run: a Shift tap from English, Alt+` from ア.
+              $t = Committed 'a'; if ($t -eq 'a') { Keys Shift_L } elseif ($t -eq 'ア') { Keys 'Alt_L+grave' }
+            }
+          })
+          if ($failed) { throw "$($failed.Count) of $AltGraveRuns failed: $($failed -join ' | ')" }
+          "${AltGraveRuns} of ${AltGraveRuns}: あ → ア → あ, English stays English with Alt+``, the Shift tap brings あ back"
+        }
+      }
+      if ($Typing -eq 'all') {
+        Check 'japanese-alt-grave' { AltGrave; 'あ → ア → あ; in English Alt+` stays English' }
         # Ctrl+Backspace right after a commit (#376): undone where Notepad gives the text before the caret (記者
         # goes and converts again, Escape gives きしゃ, which Enter commits), else nothing; never typed twice.
         Check 'japanese-undo-commit-notepad' {
@@ -1124,6 +1144,13 @@ namespace SebTypeSetupTest {
       Check 'quick-english-install' { Silent quick-english-install @(); 'silent, all languages' }
       Typing quick-english
       Silent-Uninstall quick-english
+      return
+    }
+    if ($Only -eq 'alt-grave') {
+      # Only 日本語's Alt+` and Shift tap, repeated (#640): a silent install, the check, a silent uninstall.
+      Check 'alt-grave-install' { Silent alt-grave-install @(); 'silent, all languages' }
+      Typing alt-grave (120 + 25 * $AltGraveRuns)
+      Silent-Uninstall alt-grave
       return
     }
     if ($Only -eq 'picnic') {
