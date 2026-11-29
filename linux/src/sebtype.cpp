@@ -115,7 +115,7 @@ std::unique_ptr<Engine> SebTypeEngine::makeEngine(Lang lang) {
 namespace {
 
 // The Configurator's Picnic theme (pc/configurator/src/linux.rs). While a popup shows, its theme.conf is the
-// pill's and the box's waits beside it, so a restart after a crash puts the box's back.
+// pill's and the box's waits beside it (theme.box), so a restart after a crash puts the box's back.
 fs::path picnicDir() {
   return fcitx::StandardPaths::global().userDirectory(fcitx::StandardPathsType::PkgData) / "themes" /
          "sebtype-picnic";
@@ -508,8 +508,16 @@ void SebTypeEngine::setPill(const std::string &icon) {
   pill_ = icon;
   auto *ui = instance_->addonManager().addon("classicui");
   std::error_code ec;
+  // theme.conf itself says whether it is the pill's, not this process: one the Configurator wrote during a
+  // popup stays, its theme.box gone, and after a crash the next start finds the pill and the box (#628).
+  const std::string current = readFile(picnicTheme());
+  const bool pill = current.find("Image=pill.svg") != std::string::npos;
   if (icon.empty()) {
     if (!fs::exists(picnicBox())) return;
+    if (!pill) {
+      fs::remove(picnicBox(), ec);
+      return;
+    }
     fs::rename(picnicBox(), picnicTheme(), ec);
   } else {
     fcitx::RawConfig config;
@@ -517,7 +525,7 @@ void SebTypeEngine::setPill(const std::string &icon) {
     ui->getConfig()->save(config);
     const auto *theme = config.valueByPath("Theme");
     if (!theme || *theme != "sebtype-picnic") return;
-    if (!fs::exists(picnicBox()) && !writeFile(picnicBox(), readFile(picnicTheme()))) return;
+    if (!pill && !writeFile(picnicBox(), current)) return;
     const std::string box = readFile(picnicBox()), panel = readFile(picnicDir() / "panel.svg");
     if (box.empty() || panel.empty()) return;
     char stroke[24];

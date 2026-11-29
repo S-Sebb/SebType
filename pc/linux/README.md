@@ -68,7 +68,9 @@ method). Each time they put SebType's input method in a group, once the change i
 before and after. `--undo-all` puts back everything those lines name, and the default if the group still has the
 one the change left. Groups and input methods added since setup stay (#611). A group setup made goes if nothing
 else is in it. It puts back `config` and the add-ons' keys in `conf/`, and Mozc's `config1.db`, each from its
-oldest copy (#582), and Fcitx5's own tray; a file with no copy stays.
+oldest copy (#582), and Fcitx5's own tray; a file with no copy stays. It turns SebType's add-on off in
+`config` (`[Behavior/DisabledAddons]`), so the Fcitx5 it starts again loads fcitx5-rime and Rime types Chinese
+at once, before `dnf remove` (#628); setup turns it on again if you install SebType later.
 
 SebType 0.2.0 and older kept no such record. For their groups `--undo-all` also puts back English, Rime and Mozc
 from the newest copy of `profile` in `backup/` that has the group without SebType in it, and the default from it
@@ -187,9 +189,9 @@ the release's download address into a new folder only this account can use (`$XD
 checking GitHub's size and SHA-256 (the asset's `digest`; a release without one installs nothing). One admin
 prompt (`pkexec`) then runs, as root, a script that copies the installer into a new folder only root can write,
 checks its SHA-256 there again and runs `/bin/sh "$copy" --install-rpms-only`, so a file changed after the
-check isn't run. Then `sebtype-setup </dev/null` does this account's part, without a prompt. The new input
-method runs once Fcitx5 restarts: log out and in again, or turn Virtual Keyboard off and on; the Configurator
-never restarts it, and its own window is the old one until it is reopened. About's "Check for updates
+check isn't run. Then `sebtype-setup </dev/null` does this account's part, without a prompt, and restarts
+Fcitx5 under KWin, so the new input method runs at once (#445; Fcitx5 not started by KWin loads it at the next
+login). The Configurator's own window is the old one until it is reopened. About's "Check for updates
 automatically" turns the daily check off, Check now checks at once.
 
 To undo: `pc/linux/setup-ime.sh --undo-configurator`. It removes the app, its entry and its daily update

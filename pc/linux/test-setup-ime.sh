@@ -632,6 +632,78 @@ if command -v fcitx5 dbus-run-session >/dev/null && python3 -c 'from gi.reposito
 else result SKIP popup-words "needs fcitx5, dbus-run-session and python3-gobject"
 fi
 
+# The switch popup's pill (#476) swaps Picnic's theme.conf and keeps the box's in theme.box (#628): a theme.conf
+# the Configurator writes during a popup stays when the popup ends, and after a crash during a popup the next
+# start puts the box's back. A private Fcitx5 drawing with classicui on this session's X display.
+pill_theme() {
+  local h=$fake/pill t
+  t=$h/.local/share/fcitx5/themes/sebtype-picnic
+  mkdir -p "$h/.config/fcitx5/conf" "$t"
+  printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=sebtype\n\n[Groups/0/Items/0]\nName=sebtype\nLayout=\n\n[GroupOrder]\n0=Default\n' \
+    > "$h/.config/fcitx5/profile"
+  printf 'Theme=sebtype-picnic\nDarkTheme=sebtype-picnic\n' > "$h/.config/fcitx5/conf/classicui.conf"
+  printf '[InputPanel/ContentMargin]\nLeft=30\nRight=9\n\n[InputPanel/Background]\nImage=panel.svg\n' > "$t/theme.conf"
+  printf '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" stroke="#000000"/></svg>\n' > "$t/panel.svg"
+  private_bus "$h" 90 env DISPLAY="$DISPLAY" XAUTHORITY="${XAUTHORITY-}" "${own_fcitx[@]}" python3 - "$t" "$fake/fcitx5-pill.log" <<'PY'
+import os, signal, subprocess, sys, time
+from gi.repository import Gio, GLib
+
+theme, log = sys.argv[1:]
+conf, box = f'{theme}/theme.conf', f'{theme}/theme.box'
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+def call(path, iface, method, sig=None, *args):
+    return bus.call_sync('org.fcitx.Fcitx5', path, iface, method, GLib.Variant(sig, args) if sig else None,
+                         None, Gio.DBusCallFlags.NO_AUTO_START, 10000, None).unpack()
+def wait(cond, secs):
+    end = time.time() + secs
+    while time.time() < end and not cond(): time.sleep(0.05)
+    return cond()
+def up():
+    try: call('/controller', 'org.fcitx.Fcitx.Controller1', 'CurrentInputMethod'); return True
+    except GLib.Error: return False
+def start():
+    fcitx = subprocess.Popen(['fcitx5', '-k', '--disable=all', '--enable=dbus,dbusfrontend,xcb,classicui,keyboard,sebtype'],
+                             stdout=subprocess.DEVNULL, stderr=open(log, 'a'))
+    if not wait(up, 10): sys.exit('FAIL Fcitx5 did not start')
+    return fcitx
+def popup(language):  # a switch's popup by a text field's caret: the pill's theme.conf, the box's in theme.box
+    ic, _ = call('/org/freedesktop/portal/inputmethod', 'org.fcitx.Fcitx.InputMethod1', 'CreateInputContext',
+                 '(a(ss))', [('program', 'sebtype-test')])
+    IC = 'org.fcitx.Fcitx.InputContext1'
+    call(ic, IC, 'SetCapability', '(t)', 1 << 1 | 1 << 4 | 1 << 39)
+    call(ic, IC, 'FocusIn')
+    call(ic, IC, 'SetCursorRect', '(iiii)', 120, 640, 1, 20)
+    time.sleep(1)  # past Fcitx5's own popup after its start
+    call('/sebtype', 'org.sebtype.Core1', 'SetLanguage', '(s)', language)
+    return wait(lambda: os.path.exists(box) and 'Image=pill.svg' in open(conf).read(), 5)
+def read(path): return open(path).read()
+
+ok = True
+def result(name, passed, why=''):
+    global ok; ok &= passed
+    print('PASS' if passed else 'FAIL', name, '' if passed else why)
+
+fcitx = start()
+result('popup shows the pill', popup('ja'), 'no theme.box or pill theme.conf')
+# The Configurator writes Picnic's theme.conf (linux.rs, set_candidates) while the pill shows.
+mine = '[InputPanel/ContentMargin]\nLeft=31\nRight=9\n\n[InputPanel/Background]\nImage=panel.svg\n'
+open(conf + '.tmp', 'w').write(mine); os.replace(conf + '.tmp', conf)
+wait(lambda: not os.path.exists(box), 5)
+result("the Configurator's theme stays after the popup", read(conf) == mine and not os.path.exists(box), repr(read(conf)))
+result('a second popup shows the pill', popup('en'), 'no theme.box or pill theme.conf')
+fcitx.send_signal(signal.SIGKILL); fcitx.wait(10)
+fcitx = start()
+wait(lambda: not os.path.exists(box), 5)
+result("the box's theme is back after a crash during the popup", read(conf) == mine and not os.path.exists(box), repr(read(conf)))
+fcitx.terminate(); fcitx.wait(10)
+sys.exit(0 if ok else 1)
+PY
+}
+if [[ -n ${DISPLAY-} ]] && command -v fcitx5 dbus-run-session >/dev/null && python3 -c 'from gi.repository import Gio' 2>/dev/null; then
+  check pill-theme pill_theme
+else result SKIP pill-theme "needs an X display, fcitx5, dbus-run-session and python3-gobject"
+fi
+
 # Upgrade from mozc_server (#233): a profile that SebType's last release with Mozc's own server learned in
 # (a conversion's second candidate, picked once) and a word in SebType's user dictionary still convert the
 # same in Mozc in Fcitx5's process. Both runs: a private Fcitx5 (as above) on a fourth fake account. The old
@@ -1924,7 +1996,7 @@ undo_all() {
   mine+=$'[Groups/5]\nName=Solo\nDefault Layout=fr\nDefaultIM=keyboard-fr\n\n[Groups/5/Items/0]\nName=keyboard-fr\nLayout=\n\n'
   mine+=$'[GroupOrder]\n0=Mine\n1=sebtype\n2=Later\n3=Chinese\n4=Deutsch\n5=Solo'
   ! grep -q 'Virtual Keyboard\|log in again' <<<"$o" &&
-  [[ $(cat "$c/profile") == "$mine" && $(cat "$c/config") == $'[Hotkey]\nTriggerKeys=mine' ]] &&
+  [[ $(cat "$c/profile") == "$mine" && $(cat "$c/config") == $'[Hotkey]\nTriggerKeys=mine\n\n[Behavior/DisabledAddons]\n0=sebtype' ]] &&
     [[ $(wc -c < "$h/.config/mozc/config1.db") == 11 ]] && grep -qx 'TriggerKey=' "$c/conf/clipboard.conf" &&
     [[ ! -e $h/.local/share/fcitx5/addon/notificationitem.conf && ! -e $b ]] && ls -d "$b"-until-* &&
     [[ ! -e $h/.local/share/sebtype/configurator && ! -e $h/.local/share/fcitx5/inputmethod/mozc.conf && ! -e $h/.local/share/fcitx5/rime/sebtype-data.txt ]] &&
@@ -1944,7 +2016,13 @@ undo_all() {
   for s in $(seq 0 59); do mkdir "$b-until-$(date -d "+$s sec" +%Y%m%d-%H%M%S)"; done
   o=$(fake_run --undo-all < /dev/null) || return 1; echo "$o"
   cmp "$c/profile" "$fake/profile-before" && ! grep -q "warning: no backup has" <<<"$o" &&
-    [[ $(find "$b"-until-* -mindepth 1 | sed "s|^$b-until-[0-9-]*_2/||") == 20000101-000000$'\n'20000101-000000/profile ]]
+    [[ $(find "$b"-until-* -mindepth 1 | sed "s|^$b-until-[0-9-]*_2/||") == 20000101-000000$'\n'20000101-000000/profile ]] || return 1
+  # The add-on the undo turned off (#628) is on again after setup, with the user's other off add-ons kept,
+  # and Fcitx5 restarted to load it.
+  printf '[Behavior/DisabledAddons]\n0=sebtype\n1=cloudpinyin\n' >> "$c/config"
+  o=$(fake_run < /dev/null) || return 1; echo "$o"; cat "$c/config"
+  grep -q "^change: turn SebType's add-on on again" <<<"$o" && grep -q '^change: restart Fcitx5 under KWin so it loads SebType$' <<<"$o" &&
+    ! grep -q sebtype "$c/config" && grep -qx '0=cloudpinyin' "$c/config"
 }
 check undo-all undo_all
 # In a locale that sorts <time>_2/ before <time>/ (en_US: punctuation counts last), <time>/ is still the oldest:
@@ -1958,7 +2036,7 @@ undo_all_locale() {
   printf '[Groups/0]\nName=Mine\n\n[Groups/0/Items/0]\nName=rime\n' > "$b/20000103-000000_2/profile"
   printf '[Groups/0]\nName=Mine\n\n[Groups/0/Items/0]\nName=sebtype\n' > "$c/profile"
   o=$(setup_cmd='env LANG=en_US.UTF-8 ./setup-ime.sh' fake_run --undo-all < /dev/null) || return 1; echo "$o"
-  [[ $(cat "$c/config") == first ]] && grep -qx 'Name=rime' "$c/profile" && ! grep -qx 'Name=keyboard-us' "$c/profile"
+  [[ $(head -1 "$c/config") == first ]] && grep -qx 'Name=rime' "$c/profile" && ! grep -qx 'Name=keyboard-us' "$c/profile"
 }
 if locale -a 2>/dev/null | grep -qix 'en_US.utf-\?8'; then check undo-all-in-en-us-locale undo_all_locale
 else result SKIP undo-all-in-en-us-locale "needs the en_US.UTF-8 locale (glibc-langpack-en)"; fi
