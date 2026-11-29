@@ -51,7 +51,7 @@ jobs:
           python -m pip install --quiet pillow numpy
           python ../../art/make-icon.py --windows ../../out
           Move-Item -Force ../../out/sebtype.ico $env:SEBTYPE_ICO
-      - run: cargo test --release --locked
+      - run: cargo test --release --locked --features ui-test
       # The tests' build (#422), which takes a release served on 127.0.0.1: before the shipping one, so
       # target/release keeps that.
       - run: |

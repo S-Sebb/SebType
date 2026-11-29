@@ -909,31 +909,42 @@ mod tests {
         assert!(can_submit_sync("https://sync.example.com", "alice", " "));
     }
 
+    #[cfg(feature = "ui-test")]
     #[test]
     fn sync_fields_are_greyed_while_the_check_and_save_run() {
         use crate::{SetupState, SetupWindow};
         use i_slint_backend_testing::ElementHandle;
+        use slint::platform::{PointerEventButton, WindowEvent};
         use slint::ComponentHandle;
         i_slint_backend_testing::init_no_event_loop();
         let win = SetupWindow::new().unwrap();
-        win.global::<SetupState>().set_step(Step::Sync as i32);
+        win.show().unwrap();
+        let g = win.global::<SetupState>();
+        g.set_step(Step::Sync as i32);
         // The field, not the Text above it of the same words.
         let field = |label| {
             ElementHandle::find_by_accessible_label(&win, label)
                 .find(|e| e.accessible_value().is_some())
                 .unwrap()
         };
-        for busy in [true, false] {
-            win.global::<SetupState>().set_sync_busy(busy);
-            for label in ["Server address", "Username", "Password"] {
-                field(label).set_accessible_value("edited");
-                assert_eq!(field(label).accessible_enabled(), Some(!busy), "{label}");
-                assert_eq!(
-                    field(label).accessible_value().as_deref(),
-                    Some(if busy { "" } else { "edited" }),
-                    "{label} busy: {busy}"
-                );
-            }
+        let value = |label| field(label).accessible_value().unwrap();
+        // Focused before the check starts, then typed into and set (as a screen reader does) meanwhile.
+        let edit = |label| {
+            win.window().dispatch_event(WindowEvent::KeyPressed { text: "a".into() });
+            win.window().dispatch_event(WindowEvent::KeyReleased { text: "a".into() });
+            field(label).set_accessible_value(value(label).to_string() + "b");
+        };
+        for label in ["Server address", "Username", "Password"] {
+            field(label).mock_single_click(PointerEventButton::Left);
+            g.set_sync_busy(true);
+            edit(label);
+            assert_eq!(field(label).accessible_enabled(), Some(false), "{label}");
+            assert_eq!(value(label), "", "{label} edited while busy");
+            g.set_sync_busy(false);
+            field(label).mock_single_click(PointerEventButton::Left);
+            edit(label);
+            assert_eq!(field(label).accessible_enabled(), Some(true), "{label}");
+            assert_eq!(value(label), "ab", "{label} not editable again");
         }
     }
 }
