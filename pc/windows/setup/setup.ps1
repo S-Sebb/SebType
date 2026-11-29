@@ -342,20 +342,39 @@ if ('zh' -in $want) {
   }
   # Chinese reads 中文, not 雾凇拼音, in Rime's schema menu (#69). The schema id stays
   # rime_ice, so learned words stay. Typo correction (#46) weighs a PC keyboard's neighbour keys.
-  $redeploy = (Set-RimePatch 'rime_ice.custom.yaml' '^  (schema/name|sebtype_typo/keyboard):' @(
+  # 6 candidates per page (Decisions #2, #163; rime-ice has 5), unless the user has a page size of their own:
+  # the Configurator writes theirs here too, and shows 6 when there is none. Ctrl+Shift+F switches 简/繁 at
+  # any time (Decisions #2, #36), both keysyms, as Shift may send either. All in rime_ice.custom.yaml: Rime puts
+  # default.yaml's menu and key bindings into every schema, so a patch in default.custom.yaml rebuilt all four
+  # of the data's prisms on a first start (#666). Setups and Configurators before 0.3.0 wrote the page size
+  # and the keys there: they leave it, the page size for rime_ice.custom.yaml, and the file goes when nothing
+  # else is left in it. One patch, as two would each put their lines first, and change the file every run.
+  $defaults = Join-Path $RimeUser 'default.custom.yaml'
+  $old = @(Get-Content $defaults -Encoding utf8 -ErrorAction SilentlyContinue)
+  $sebtypeDefaults = '^  menu/page_size:|^  # SebType: Ctrl\+Shift\+F|toggle: traditionalization, accept: Control\+Shift\+[fF] \}'
+  $page = @(@(Get-Content (Join-Path $RimeUser 'rime_ice.custom.yaml') -Encoding utf8 -ErrorAction SilentlyContinue) + $old) -match '^  menu/page_size:' | Select-Object -First 1
+  if (-not $page) { $page = '  menu/page_size: 6  # SebType: 6 candidates per page (#163)' }
+  $redeploy = (Set-RimePatch 'rime_ice.custom.yaml' '^  (schema/name:|sebtype_typo/keyboard:|menu/page_size:|# SebType: Ctrl\+Shift\+F|key_binder/bindings/\+:$|  - \{ when: always, toggle: traditionalization, accept: Control\+Shift\+[fF] \})' @(
       '  schema/name: 中文  # SebType: Chinese reads 中文, not 雾凇拼音 (#69)'
-      '  sebtype_typo/keyboard: pc  # SebType: typo correction for a PC keyboard (#46)')) -or $redeploy
-  # 6 candidates per page (Decisions #2, #163; rime-ice has 5). Only when the user has no page size of their
-  # own: the Configurator writes theirs here too. The Configurator shows 6 when there is none.
-  if (-not (@(Get-Content (Join-Path $RimeUser 'default.custom.yaml') -Encoding utf8 -ErrorAction SilentlyContinue) -match '^  menu/page_size:')) {
-    $redeploy = (Set-RimePatch 'default.custom.yaml' '^  menu/page_size:' @('  menu/page_size: 6  # SebType: 6 candidates per page (#163)')) -or $redeploy
-  }
-  # Ctrl+Shift+F switches 简/繁 at any time (Decisions #2, #36). Both keysyms, as Shift may send either.
-  $redeploy = (Set-RimePatch 'default.custom.yaml' '^  (# SebType: Ctrl\+Shift\+F|key_binder/bindings/\+:$|  - \{ when: always, toggle: traditionalization, accept: Control\+Shift\+[fF] \})' @(
+      '  sebtype_typo/keyboard: pc  # SebType: typo correction for a PC keyboard (#46)'
+      $page
       '  # SebType: Ctrl+Shift+F switches 简/繁 (#36)'
       '  key_binder/bindings/+:'
       '    - { when: always, toggle: traditionalization, accept: Control+Shift+f }'
       '    - { when: always, toggle: traditionalization, accept: Control+Shift+F }')) -or $redeploy
+  if ($old -match $sebtypeDefaults) {
+    # A bindings entry goes when SebType's were all it had.
+    $keep = [Collections.Generic.List[string]]::new()
+    $held = $null
+    foreach ($l in $old) {
+      if ($l -match $sebtypeDefaults) { continue }
+      if ($held) { if ($l -match '^ *- ') { $keep.Add($held) }; $held = $null }
+      if ($l -eq '  key_binder/bindings/+:') { $held = $l; continue }
+      $keep.Add($l)
+    }
+    if (@($keep | Where-Object { $_ -notmatch '^(patch:)? *$' })) { [IO.File]::WriteAllLines($defaults, $keep) } else { Remove-Item $defaults }
+    $redeploy = $true
+  }
 }
 
 # Japanese: Mozc's keymap gets a Shift tap for あ ⇄ English and Alt+` for あ ⇄ ア (pc/linux/mozc-keymap.tsv,

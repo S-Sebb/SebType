@@ -175,8 +175,9 @@ build_lock() {
 rime_folder() {
   mkdir -p "$2"
   unzip -q "$1" -d "$2"
-  printf 'patch:\n  sebtype_typo/keyboard: pc\n' > "$2/rime_ice.custom.yaml"
-  printf 'patch:\n  menu/page_size: 6\n' > "$2/default.custom.yaml"
+  printf '%s\n' patch: '  sebtype_typo/keyboard: pc' '  menu/page_size: 6' '  key_binder/bindings/+:' \
+    '    - { when: always, toggle: traditionalization, accept: Control+Shift+f }' \
+    '    - { when: always, toggle: traditionalization, accept: Control+Shift+F }' > "$2/rime_ice.custom.yaml"
 }
 # fcitx5_profile FILE IM...: a Fcitx5 profile with one group of these input methods, the first its default.
 fcitx5_profile() {

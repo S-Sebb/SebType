@@ -66,8 +66,8 @@ check icon-names-differ-beyond-case icon_case
 
 # Live dry run: must not touch the account, and on a set-up PC only the agreed cleanups remain (the typo
 # keyboard line, #46; #92/#93's Win+Space toggle, 日本語 and English names and Japanese's menu icon; #102/#117's
-# Chinese data and Alt+` keymap; #182's add-on hotkeys and the removal of Fcitx5's own settings; and #190's
-# input method, its Super+Space and its tray, until setup reruns).
+# Chinese data and Alt+` keymap; #182's add-on hotkeys and the removal of Fcitx5's own settings; #190's
+# input method, its Super+Space and its tray; and #666's Rime patches moving to rime_ice.custom.yaml, until setup reruns).
 live_dry() {
   local before after
   before=$(find ~/.config/kwinrc ~/.config/kdeglobals ~/.config/environment.d ~/.config/fcitx5/config ~/.config/mozc/config1.db ~/.local/share/applications ~/.local/share/flatpak/overrides \
@@ -78,7 +78,8 @@ live_dry() {
     -e 'English ⇄ the last other language' -e 'remove the old SebType icon theme' -e '^would: name \(mozc 日本語\|keyboard-us English\) ' \
     -e "turn off Fcitx5's .* hotkeys" -e "^would: remove .*, Fcitx5's own settings" -e "^would: install SebType's input method" \
     -e "^would: show SebType's tray menu" -e '^would: give Rime (fcitx5-rime) its own name back' \
-    -e "^would: schedule SebType's daily update check"; } && return 1
+    -e "^would: schedule SebType's daily update check" -e "^would: move SebType's Ctrl+Shift+F and page size out of" \
+    -e '^would: move the page size of' -e '^would: Ctrl+Shift+F switches Chinese'; } && return 1
   after=$(find ~/.config/kwinrc ~/.config/kdeglobals ~/.config/environment.d ~/.config/fcitx5/config ~/.config/mozc/config1.db ~/.local/share/applications ~/.local/share/flatpak/overrides \
     ~/.local/share/icons/SebType ~/.local/share/sebtype ~/.local/share/fcitx5/inputmethod ~/.local/share/fcitx5/addon ~/.local/share/fcitx5/rime/rime_ice.custom.yaml -type f -exec md5sum {} + 2>/dev/null | sort)
   [[ $before == "$after" ]]
@@ -181,7 +182,9 @@ fresh_apply() {
     grep -qx 'Name=English' "$h/.local/share/fcitx5/inputmethod/keyboard-us.conf" &&
     grep -q '^  schema/name: ".中文"' "$h/.local/share/fcitx5/rime/rime_ice.custom.yaml" &&
     grep -q '^  sebtype_typo/keyboard: pc' "$h/.local/share/fcitx5/rime/rime_ice.custom.yaml" &&
-    grep -q '^  menu/page_size: 6 ' "$h/.local/share/fcitx5/rime/default.custom.yaml" &&
+    grep -q '^  menu/page_size: 6 ' "$h/.local/share/fcitx5/rime/rime_ice.custom.yaml" &&
+    grep -q 'toggle: traditionalization, accept: Control+Shift+F }' "$h/.local/share/fcitx5/rime/rime_ice.custom.yaml" &&
+    [[ ! -e $h/.local/share/fcitx5/rime/default.custom.yaml ]] &&
     [[ -f $h/.local/share/fcitx5/rime/lua/sebtype_typo.lua && -f $h/.local/share/fcitx5/rime/sebtype-data.txt && -f $h/.local/share/fcitx5/rime/sebtype_readings.txt ]] && grep -q 'setForeignShortcutKeys asa(ai) 4 kwin .* 1 4 268435552 0 0 0$' "$fake/kga.log" && configurator && rime_data &&
     restarted_once "$o"
 }
@@ -277,12 +280,34 @@ check deleted-libs-of-session-fcitx5-only deleted_libs_restart
 
 # A page size of the user's own (as the Configurator writes it) stays when setup runs again (#163).
 page_size_kept() {
-  local f=$h/.local/share/fcitx5/rime/default.custom.yaml o
+  local f=$h/.local/share/fcitx5/rime/rime_ice.custom.yaml o
   sed -i 's|^  menu/page_size: .*|  menu/page_size: 8|' "$f"
   o=$(fake_run < /dev/null) || return 1; echo "$o"
   ! grep -q 'candidates per page' <<<"$o" && [[ $(grep -c '^  menu/page_size:' "$f") == 1 ]] && grep -qx '  menu/page_size: 8' "$f"
 }
 check page-size-kept page_size_kept
+
+# Setups before 0.3.0 wrote the page size and Ctrl+Shift+F in default.custom.yaml, which rebuilt all the
+# data's prisms (#666): they move to rime_ice.custom.yaml, the person's page size with them, and the file's
+# other patches and bindings stay; a file with only SebType's goes. A rerun changes nothing.
+old_rime_patches() {
+  local r=$h/.local/share/fcitx5/rime o
+  sed -i -e '/^  menu\/page_size:/d' -e '/Ctrl+Shift+F\|toggle: traditionalization/d' -e '/^  key_binder\/bindings\/+:$/d' "$r/rime_ice.custom.yaml"
+  printf '%s\n' patch: '  menu/page_size: 8' '  schema_list: [{schema: rime_ice}]' '  # SebType: Ctrl+Shift+F switches 简/繁 (#36)' \
+    '  key_binder/bindings/+:' '    - { when: always, toggle: traditionalization, accept: Control+Shift+f }' \
+    '    - { when: always, toggle: traditionalization, accept: Control+Shift+F }' '    - { when: composing, accept: Control+j, send: Down }' \
+    > "$r/default.custom.yaml"
+  o=$(fake_run < /dev/null) || return 1; echo "$o"
+  [[ $(cat "$r/default.custom.yaml") == $'patch:\n  schema_list: [{schema: rime_ice}]\n  key_binder/bindings/+:\n    - { when: composing, accept: Control+j, send: Down }' ]] &&
+    grep -qx '  menu/page_size: 8' "$r/rime_ice.custom.yaml" &&
+    [[ $(grep -c 'toggle: traditionalization, accept: Control+Shift+[fF] }' "$r/rime_ice.custom.yaml") == 2 ]] || return 1
+  printf 'patch:\n  menu/page_size: 6  # SebType: 6 candidates per page (#163)\n' > "$r/default.custom.yaml"
+  o=$(fake_run < /dev/null) || return 1; echo "$o"
+  [[ ! -e $r/default.custom.yaml ]] && grep -qx '  menu/page_size: 8' "$r/rime_ice.custom.yaml" || return 1
+  o=$(fake_run < /dev/null) || return 1; echo "$o"
+  ! grep -q 'Ctrl+Shift+F\|page size\|per page' <<<"$o"
+}
+check old-rime-patches-move old_rime_patches
 
 # Upgrade from the icon theme of an older setup (#278): the theme goes, and the theme it inherits is active
 # again; without an Inherits line the Theme key goes; a theme the user picked since stays. A rerun changes nothing.
@@ -359,13 +384,15 @@ fi
 # Japanese keys, typed into a private Fcitx5 (its own D-Bus session, no display, so the live session
 # can't see it) running SebType's input method (#190) on a second fake account set up by setup-ime.sh: Shift tap toggles
 # あ ⇄ English in every Mozc state, Shift+K and Ctrl+Shift don't, and Alt+` toggles あ ⇄ ア and leaves
-# English alone (#117), a switch back to 日本語 ends the Shift tap's English and keeps ア (#489), Ctrl+Backspace right after a commit undoes it only there (#376); the tray (a stand-in for Plasma's kimpanel on that bus) gets the icon of each mode. Caps Lock (A) has no D-Bus way in: it is
+# English alone (#117), a switch back to 日本語 ends the Shift tap's English and keeps ア (#489), a page of candidates holds
+# rime_ice.custom.yaml's page size, set to 7 here (Decisions #2, "6 on both"; #666), Ctrl+Backspace right after a commit undoes it only there (#376); the tray (a stand-in for Plasma's kimpanel on that bus) gets the icon of each mode. Caps Lock (A) has no D-Bus way in: it is
 # checked on the desktop (pc/linux/README.md). Its fcitx5 is found by the fake HOME in its environment and
 # stopped afterwards.
 mozc_keys() {
   local h=$fake/jp
   mkdir -p "$h/.config/fcitx5"
   fake_run < /dev/null > /dev/null || return 1
+  sed -i 's|^  menu/page_size: .*|  menu/page_size: 7|' "$h/.local/share/fcitx5/rime/rime_ice.custom.yaml"
   printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=sebtype\n\n[Groups/0/Items/0]\nName=sebtype\nLayout=\n\n[GroupOrder]\n0=Default\n' \
     > "$h/.config/fcitx5/profile"
   private_bus "$h" 60 "${own_fcitx[@]}" python3 - "$fake/fcitx5.log" <<'PY'
@@ -491,7 +518,9 @@ def wheel_pages(name):
 for k in 'kisha': tap(k)
 one = shown()  # Mozc's suggestions: one page
 check('the wheel over one page changes nothing', (one[1:3], wheel(True), wheel(False)), ((False, False), one, one))
-tap('space'); tap('space'); wheel_pages('converting kisha')  # the second space shows the candidates
+tap('space'); tap('space')  # the second space shows the candidates
+check("a page holds rime_ice.custom.yaml's page size", len(shown()[0]), 7)
+wheel_pages('converting kisha')
 tap('Escape'); tap('Escape')
 # Ctrl+Backspace right after a commit (#376), in fields that keep their text as an app does (the caret at its
 # end) and say it to Fcitx5 (surrounding text) or not: the commit goes and converts again as before Enter, and
@@ -788,7 +817,7 @@ fi
 # (#46) with a PC keyboard: xoaoshi (o for its neighbour i) gives 小时 first, and so does xkaoshi (k for
 # the i above it), which only SebType's librime corrects (#101), and nihap (p for o) 你好 (#135); and the
 # grammar plugin (#127): beirendingwei gives 被认定为, not 被人定位 as without the grammar file. The account's
-# default.custom.yaml has no page size, so setup's 6 is added to it and a page shows 6 candidates (#163). 中文's
+# rime_ice.custom.yaml has no page size, so setup's 6 is added to it and a page shows 6 candidates (#163). 中文's
 # model (#495) puts 是的 first for shide, where Rime alone puts 使得, in the box as it shows, and with Rime's
 # corrections (#478) 又快又好 on page 1 for youkuaiyoouhao, and dan's characters before its 当 (#503).
 # Focus moving away mid-word types the pinyin in (#277), and so does switching to 日本語 (#301); a switch back to 中文
@@ -804,7 +833,7 @@ rime_label() {
   fake_run < /dev/null > /dev/null || return 1
   grep -qx '  translator/spelling_hints: 9' "$r/rime_ice.custom.yaml" || { echo "rime_ice.custom.yaml lost its patch"; return 1; }
   grep -q '^  schema_list:' "$r/default.custom.yaml" || { echo "default.custom.yaml lost its patch"; return 1; }
-  grep -q '^  menu/page_size: 6 ' "$r/default.custom.yaml" || { echo "default.custom.yaml has no page size 6"; return 1; }
+  grep -q '^  menu/page_size: 6 ' "$r/rime_ice.custom.yaml" || { echo "rime_ice.custom.yaml has no page size 6"; return 1; }
   printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=sebtype\n\n[Groups/0/Items/0]\nName=sebtype\nLayout=\n\n[GroupOrder]\n0=Default\n' \
     > "$h/.config/fcitx5/profile"
   private_bus "$h" 120 "${own_fcitx[@]}" python3 - "$fake/fcitx5-rime.log" "$r" "$h/.config/fcitx5/config" <<'PY'

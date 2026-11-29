@@ -9,7 +9,8 @@
 # none for QUIET_S after it: what the box shows for the key, SebType's model's list included. QUIET_S stays
 # under the 300 ms pause after which SebType's correction comes (core/src/chinese.cpp's kFixPause): that is a
 # second step, not the key's. A list later than QUIET_S would count on the next key.
-# Prints key=value lines, kB and microseconds; the RSS after 中文 also by kind of mapping (smaps) for SebType.
+# CPU time is Fcitx5's own (user and system) while each language is typed: SebType's model works on threads in it.
+# Prints key=value lines, kB, microseconds and ms; the RSS after 中文 also by kind of mapping (smaps) for SebType.
 # Saves each smaps in <out>.
 import os
 import shutil
@@ -94,12 +95,20 @@ def timed(fcitx, keys):
     return times
 
 
+def cpu_ms(fcitx):
+    fields = open(f"/proc/{fcitx.p.pid}/stat").read().rsplit(")", 1)[1].split()
+    return (
+        (int(fields[11]) + int(fields[12])) * 1000 // os.sysconf("SC_CLK_TCK")
+    )  # utime, stime
+
+
 def typing(lang, inputs, fcitx):
     if not fcitx.language(lang):
         sys.exit(f"{lang} didn't take keys")
+    cpu = cpu_ms(fcitx)
     times = timed(fcitx, "".join(i + " " for i in inputs))
     print(
-        f"{lang}_rss_kb={memory()[0]}\n{lang}_keys_us={','.join(map(str, times))}",
+        f"{lang}_rss_kb={memory()[0]}\n{lang}_keys_us={','.join(map(str, times))}\n{lang}_cpu_ms={cpu_ms(fcitx) - cpu}",
         flush=True,
     )
     # Not shutil.copy: it would give the copy /proc's read-only mode, and the next run couldn't overwrite it.

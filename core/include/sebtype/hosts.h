@@ -30,7 +30,7 @@ std::unique_ptr<Engine> makeRime(const RimePaths &paths);
 // last one went (Core::stop) reads the profile's files again.
 struct MozcPaths {
   std::string profileDir;  // Mozc's profile: ~/.mozc if it exists, else ~/.config/mozc on Linux
-  // Rime's user folder: its default.custom.yaml's menu/page_size (setup's 6, the Configurator's setting) is
+  // Rime's user folder: its rime_ice.custom.yaml's menu/page_size (setup's 6, the Configurator's setting) is
   // 日本語's candidates per page too (Decisions #2, "6 on both"); read again at each deploy.
   std::string rimeUserDir;
   // The phone: Mozc's dictionary, a region of a file (the APK's uncompressed resource; length 0: all of it;
@@ -83,6 +83,8 @@ struct ChineseModelPaths {
   // this engine committed and the characters it let through, and any other key it lets through with nothing
   // composing (Backspace, an arrow, Ctrl+A) or a focus change ends it, as the app's text is no longer known.
   bool fieldText = true;
+  // The model's threads spin between decodes (llama.cpp's polling) instead of sleeping: Linux turns it off (#666).
+  bool polling = true;
 };
 // READY runs on the worker when the model's list for what is typed (or the next words) has come: the
 // frontend posts it to its own thread and reads candidates() there, as for English.

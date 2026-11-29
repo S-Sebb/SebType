@@ -66,7 +66,7 @@ float logSigmoid(float x) { return x >= 0 ? -std::log1p(std::exp(-x)) : x - std:
 
 }  // namespace
 
-Model::Model(const std::string &path, int threads) {
+Model::Model(const std::string &path, int threads, bool polling) {
     static std::once_flag backend;
     std::call_once(backend, [] {
         llama_log_set([](ggml_log_level level, const char *text, void *) {
@@ -102,6 +102,8 @@ Model::Model(const std::string &path, int threads) {
             auto make = reinterpret_cast<decltype(&ggml_threadpool_new)>(ggml_backend_reg_get_proc_address(cpu, "ggml_threadpool_new"));
             mFreePool = reinterpret_cast<void (*)(ggml_threadpool *)>(ggml_backend_reg_get_proc_address(cpu, "ggml_threadpool_free"));
             auto params = ggml_threadpool_params_default(threads);
+            // Polling, the workers spin for about 300 ms after each decode, waiting for the next one (#666).
+            if (!polling) params.poll = 0;
             mPool = make && mFreePool ? make(&params) : nullptr;
             if (mPool) llama_attach_threadpool(mCtx, mPool, nullptr);
         }

@@ -10,7 +10,6 @@ use std::{
 use yaml_rust2::{Yaml, YamlLoader};
 
 const SCHEMA_PATCH: &str = "rime_ice.custom.yaml";
-const DEFAULT_PATCH: &str = "default.custom.yaml";
 pub const PHRASES: &str = "custom_phrase.txt";
 const MARKER: &str = "# SebType: My words"; // as the phone writes it (ChineseMyWords)
 /// The sync's record of My words (sebtype_sync.py's ZH_FILE, #272): named like Rime's snapshots, but
@@ -26,7 +25,8 @@ const ALGEBRA: &str = "speller/algebra/+";
 const OLD_LEARNING_OFF: &str = "translator/enable_user_dict: false  # SebType: don't learn";
 const PAGE_SIZE: &str = "menu/page_size";
 /// SebType's page size on the PCs (Decisions #2, #163), which the setup scripts write into
-/// default.custom.yaml; rime-ice's default.yaml has 5.
+/// rime_ice.custom.yaml; rime-ice's default.yaml has 5. Not default.custom.yaml: Rime puts its menu into every
+/// schema, so a change there rebuilds all the data's prisms (#666).
 const DEFAULT_PAGE_SIZE: i32 = 6;
 
 /// The phone's fuzzy pinyin pairs (ChineseIMESettings.FuzzyPinyinModes): initial or final, two-way.
@@ -94,7 +94,6 @@ fn read(path: &Path) -> String {
 pub fn load(dir: &Path) -> Chinese {
     let schema = read(&dir.join(SCHEMA_PATCH));
     let rules = patch::block(&schema, ALGEBRA);
-    let page_size = page_size(&read(&dir.join(DEFAULT_PATCH)));
     Chinese {
         full_width_punctuation: patch::value(&schema, ASCII_PUNCT) != Some("1"),
         traditional: patch::value(&schema, TRADITIONAL) == Some("1"),
@@ -106,7 +105,7 @@ pub fn load(dir: &Path) -> Chinese {
                     .all(|r| rules.contains(&format!("- {r}")))
             })
             .collect(),
-        page_size,
+        page_size: page_size(&schema),
     }
 }
 
@@ -132,8 +131,8 @@ pub fn drop_old_learning(dir: &Path) -> io::Result<bool> {
     write_file(&path, &format!("{}\n", kept.join("\n")))
 }
 
-fn page_size(defaults_patch: &str) -> i32 {
-    patch::value(defaults_patch, PAGE_SIZE)
+fn page_size(schema_patch: &str) -> i32 {
+    patch::value(schema_patch, PAGE_SIZE)
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEFAULT_PAGE_SIZE)
 }
@@ -163,25 +162,20 @@ pub fn save(dir: &Path, c: &Chinese) -> io::Result<bool> {
         entries.push(format!("  {ALGEBRA}:  # SebType: fuzzy pinyin"));
         entries.extend(rules.iter().map(|r| format!("    - {r}")));
     }
-    let schema = read(&path);
-    let mut changed = false;
-    if path.exists() || !entries.is_empty() {
-        changed |= write_file(
-            &path,
-            &patch::set(
-                &schema,
-                &[ASCII_PUNCT, TRADITIONAL, EMOJI, ALGEBRA],
-                &entries,
-            ),
-        )?;
-    }
-    let path = dir.join(DEFAULT_PATCH);
-    let defaults = read(&path);
-    if page_size(&defaults) != c.page_size {
+    let mut schema = read(&path);
+    // Setup's 6 or the person's own, rewritten only when it changes. Before the entries, which then go
+    // above it, as they were, so saving the same settings again changes nothing.
+    if page_size(&schema) != c.page_size {
         let line = format!("  {PAGE_SIZE}: {}", c.page_size);
-        changed |= write_file(&path, &patch::set(&defaults, &[PAGE_SIZE], &[line]))?;
+        schema = patch::set(&schema, &[PAGE_SIZE], &[line]);
     }
-    Ok(changed)
+    if schema.is_empty() && entries.is_empty() {
+        return Ok(false);
+    }
+    write_file(
+        &path,
+        patch::set(&schema, &[ASCII_PUNCT, TRADITIONAL, EMOJI, ALGEBRA], &entries),
+    )
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -494,7 +488,7 @@ mod tests {
     #[test]
     fn settings_round_trip_and_keep_setup_entries() {
         let d = temp("rime");
-        let setup = "patch:\n  schema/name: \".中文\"  # SebType (#69)\n";
+        let setup = "patch:\n  schema/name: \".中文\"  # SebType (#69)\n  menu/page_size: 6  # SebType: 6 candidates per page (#163)\n";
         fs::write(d.join(SCHEMA_PATCH), setup).unwrap();
         fs::write(
             d.join("default.yaml"),
@@ -505,7 +499,7 @@ mod tests {
         assert_eq!(load(&d).page_size, 6, "SebType's 6, not rime-ice's 5");
         // Defaults write nothing new.
         assert!(!save(&d, &Chinese::default()).unwrap());
-        assert!(!d.join(DEFAULT_PATCH).exists());
+        assert_eq!(read(&d.join(SCHEMA_PATCH)), setup);
 
         let mut c = Chinese {
             traditional: true,
@@ -531,10 +525,13 @@ mod tests {
             }
         )
         .unwrap());
-        assert_eq!(read(&d.join(SCHEMA_PATCH)), setup);
+        // In the schema's patch, not default.custom.yaml, which Rime puts into every schema (#666).
+        let sized = "patch:\n  menu/page_size: 7\n  schema/name: \".中文\"  # SebType (#69)\n";
+        assert_eq!(read(&d.join(SCHEMA_PATCH)), sized);
+        assert!(!d.join("default.custom.yaml").exists());
         // An older Configurator's learning off (#374): another setting's save keeps it, as learning may
         // not be in sebtype.conf yet; drop_old_learning removes it.
-        let old = format!("{setup}  {OLD_LEARNING_OFF}\n");
+        let old = format!("{sized}  {OLD_LEARNING_OFF}\n");
         fs::write(d.join(SCHEMA_PATCH), &old).unwrap();
         assert!(old_learning_off(&d));
         assert!(!save(
@@ -549,7 +546,7 @@ mod tests {
         assert!(drop_old_learning(&d).unwrap());
         assert!(!old_learning_off(&d));
         assert!(!drop_old_learning(&d).unwrap());
-        assert_eq!(read(&d.join(SCHEMA_PATCH)), setup);
+        assert_eq!(read(&d.join(SCHEMA_PATCH)), sized);
         // One written by hand, without SebType's comment, is the person's own: kept (#374).
         let own = format!("{setup}  translator/enable_user_dict: false\n");
         fs::write(d.join(SCHEMA_PATCH), &own).unwrap();
