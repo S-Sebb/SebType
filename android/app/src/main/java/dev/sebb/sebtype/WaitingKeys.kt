@@ -163,8 +163,8 @@ fun endTyping(lang: Int, composing: Boolean, undo: Boolean) = when {
 }
 
 /**
- * The language 🌐's tap goes to from [lang], of those on in globe [order]. [quick] (#526, as Win+Space on the PCs):
- * English ⇄ the [last] other language used, the first other one on until one was used. Off, or with English off:
+ * The language 🌐's tap goes to from [lang], of those on in globe [order]. [quick] (#526): English ⇄ the [last]
+ * other language used, wherever English is in the order (Win+Space on the PCs toggles the first one instead), the first other one on until one was used. Off, or with English off:
  * the next one in the order.
  */
 fun globeTarget(order: List<Int>, lang: Int, quick: Boolean, last: Int): Int {

@@ -37,8 +37,7 @@ class Core {
   Lang language() const { return lang_; }
   // A pick in the tray menu: it also becomes the language Win+Space returns to.
   void selectLanguage(Lang lang);
-  // Win+Space: English (the first language when English is off) ⇄ the last other language used, whatever the
-  // order, as the phone's 🌐 (#93, #526).
+  // Win+Space: the home language ⇄ the last other one.
   void toggleLanguage();
   // Ends a language's Shift tap English (#489), so a switch into it types the language at once (あ/ア stays).
   // Every switch of the core does it for the language left; Windows also when it switches into SebType from
@@ -133,8 +132,6 @@ class Core {
   Engine *current() { return engine(lang_); }
   std::string icon(Lang lang, Engine *e);
   void switchTo(Lang lang);
-  // Win+Space's home: English, or the first language when English is off.
-  Lang home() const;
 
   EngineFactory factory_;
   Settings settings_;

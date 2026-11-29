@@ -192,7 +192,7 @@ dev.sebb.sebtype (Kotlin, MIT)                         libsebtype.so (C++, NDK)
 - **English in `core/`.** A new `Engine` for `Lang::English` on Android only. The PCs keep plain English
   (Decisions #2).
 - **What `core/` gains for touch:**
-  - 🌐 went through every language in order (#1). Since #526 its tap toggles English ⇄ the last other language, as Win+Space on the PCs, held it lists the languages; the cycle stays as Quick switch off. Both live in the app (`WaitingKeys.kt`), so the core keeps only Win+Space's `toggleLanguage()` (#630).
+  - 🌐 went through every language in order (#1). Since #526 its tap toggles English ⇄ the last other language (as Win+Space on the PCs while English is first), held it lists the languages; the cycle stays as Quick switch off. Both live in the app (`WaitingKeys.kt`), so the core keeps only Win+Space's `toggleLanguage()` (#630).
   - A candidate list that is not paged (the phone scrolls up to 128). This reuses `Engine::candidateAt`.
   - Keys sent as characters: a tap of "a" is keysym `a`.
   - The phone's field kinds: password and private disable learning.
@@ -221,7 +221,7 @@ dev.sebb.sebtype (Kotlin, MIT)                         libsebtype.so (C++, NDK)
   Next-word suggestions are computed on one worker thread and posted back, so a key never waits for them.
 - **Settings shared with the PCs.** `core::Settings` grows from `[Languages] Order=` to everything both
   sides set:
-  - which languages are on and their order (the PCs' order is the one they start in; the phone's is the 🌐 cycle);
+  - which languages are on and their order (the PCs' order is Win+Space's home; the phone's is the 🌐 cycle);
   - 简/繁;
   - 中文 full-width punctuation;
   - emoji in 中文 candidates;

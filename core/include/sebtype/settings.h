@@ -21,8 +21,8 @@ struct PersonalWord {
 };
 
 struct Settings {
-  // Languages that are on, in order: the first is the one the PCs start in, and the phone's 🌐 with Quick
-  // switch off goes through them in this order. Win+Space returns to English wherever it is (#93).
+  // Languages that are on, in order. The first is Win+Space's home language on the PCs (#93); the phone's
+  // 🌐 goes through them in this order.
   std::vector<Lang> languages{Lang::English, Lang::Chinese, Lang::Japanese};
   // 中文's options. Unset leaves the engine's own (the PCs still keep them in Rime's files).
   std::optional<bool> traditional, fullWidthPunctuation, emoji;

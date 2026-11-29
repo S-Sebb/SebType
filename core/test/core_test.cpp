@@ -131,7 +131,7 @@ struct CoreTest : testing::Test {
   }
 };
 
-TEST_F(CoreTest, WinSpaceTogglesEnglishAndTheLastOtherLanguageInAnyOrder) {
+TEST_F(CoreTest, WinSpaceTogglesHomeAndLastOtherLanguage) {
   EXPECT_EQ(core.language(), Lang::English);
   winSpace();
   EXPECT_EQ(core.language(), Lang::Chinese);
@@ -154,29 +154,6 @@ TEST_F(CoreTest, WinSpaceTogglesEnglishAndTheLastOtherLanguageInAnyOrder) {
   core.selectLanguage(Lang::English);
   winSpace();
   EXPECT_EQ(core.language(), Lang::Japanese);
-
-  // English is home wherever it is in the order (#93, #630): never 中文 ⇄ 日本語.
-  core.setSettings(Settings::parse("[Languages]\nOrder=zh,ja,en\n"));
-  winSpace();
-  EXPECT_EQ(core.language(), Lang::English);
-  winSpace();
-  EXPECT_EQ(core.language(), Lang::Japanese);
-  core.selectLanguage(Lang::Chinese);
-  winSpace();
-  EXPECT_EQ(core.language(), Lang::English);
-  winSpace();
-  EXPECT_EQ(core.language(), Lang::Chinese);
-
-  core.setSettings(Settings::parse("[Languages]\nOrder=zh,ja\n"));  // English off: the first is home
-  winSpace();
-  EXPECT_EQ(core.language(), Lang::Japanese);
-  winSpace();
-  EXPECT_EQ(core.language(), Lang::Chinese);
-  core.setSettings(Settings::parse("[Languages]\nOrder=zh,ja,en\n"));  // English back on: 中文 was just used
-  winSpace();
-  EXPECT_EQ(core.language(), Lang::English);
-  winSpace();
-  EXPECT_EQ(core.language(), Lang::Chinese);
 }
 
 // The keys that end the popup on Linux and Windows (#449): a typed key, not the switch's own keys or a modifier.
@@ -191,7 +168,7 @@ TEST(TypesText, TypedKeysButNotModifiersShortcutsOrReleases) {
   EXPECT_FALSE(typesText({'c', mod::Ctrl}));
 }
 
-TEST_F(CoreTest, SwitchingCommitsWhatIsTypedOnThePCsOnly) {
+TEST_F(CoreTest, SwitchingCommitsWhatIsTypedAndTheFirstLanguageIsHome) {
   core.setSettings(Settings::parse("[Languages]\nOrder=zh,en\n"));
   EXPECT_EQ(core.language(), Lang::English);  // still on: kept
   winSpace();
