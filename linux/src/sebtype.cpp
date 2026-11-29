@@ -111,7 +111,9 @@ std::unique_ptr<Engine> SebTypeEngine::makeEngine(Lang lang) {
     // No polling: the threads spin for each next decode by default, and while 中文 was typed on yanglab16 they
     // kept a core busy each. Fcitx5's CPU then: 23 s with two threads, 64 s with four; without, 3.7 s and 4.9 s.
     // The box, p50 / p95: two threads 12.1 / 19.8 ms polling, 13.0 / 22.0 ms not; four 9.9 / 16.3 and 10.7 /
-    // 18.1 ms; each within the runs' spread (±1–2 / ±2–4 ms), so a little slower, for a sixth of the CPU (#666).
+    // 18.1 ms; each within the runs' spread (±1–2 / ±2–4 ms), so a little slower, for a sixth of the CPU. On 16
+    // of its cores, as on a 16-thread PC: two 10.7 / 16.9 ms polling, 10.7 / 17.4 not (22.6 s and 2.9 s of CPU);
+    // four 8.7 / 13.2 and 8.6 / 15.1 (63.0 s and 3.8 s) (#666).
     paths.polling = false;
     paths.nextWords = false;  // the box shows only while typing, as with Rime alone
     paths.fieldText = false;  // the context is what was typed since the last key the app took itself

@@ -134,10 +134,10 @@ load_before=$(cut -d' ' -f1-3 /proc/loadavg)
 check fcitx5-runs $((fcitx_runs * 1800 + 1200)) "${lock[@]}" bash "$work/fcitx5-runs.sh"
 load_after=$(cut -d' ' -f1-3 /proc/loadavg)
 # The baseline only from a whole batch of runs.
-write=; [[ ${PERF_BASELINE-} == 1 ]] && grep -q '^PASS fcitx5-runs' "$results" && write=write
-[[ ${PERF_BASELINE-} == 1 && -z $write ]] && result FAIL perf-baseline "not written: the Fcitx5 runs failed"
+write=(); [[ ${PERF_BASELINE-} == 1 ]] && grep -q '^PASS fcitx5-runs' "$results" && write=(write)
+[[ ${PERF_BASELINE-} == 1 && -z ${write[*]} ]] && result FAIL perf-baseline "not written: the Fcitx5 runs failed"
 python3 -I "$here/perf-compare.py" "$work" "$fcitx_runs" "$here/perf-baseline.tsv" "$machine" \
-  "$(git -C "$here" rev-parse --short HEAD)" "$(stat -c %s "$own/usr/share/sebtype/chinese.gguf")" $write \
+  "$(git -C "$here" rev-parse --short HEAD)" "$(stat -c %s "$own/usr/share/sebtype/chinese.gguf")" "${write[@]}" \
   > "$work/compare.out" 2> "$out/pc-perf-compare.log" || result FAIL fcitx5-compare "see $out/pc-perf-compare.log"
 while IFS=$'\t' read -r kind name _ a b c d e f; do
   if [[ $kind == loaded ]]; then
