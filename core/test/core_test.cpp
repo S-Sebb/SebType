@@ -610,6 +610,10 @@ TEST_F(EnglishTest, ALearnedWordTypedAgainStaysWithTheModel) {
   word("Zorbl", "");
   EXPECT_GE(indexOf("Zorbleq"), 0) << testing::PrintToString(list());
   EXPECT_LT(indexOf("Zorbleq"), 3) << testing::PrintToString(list());
+  EXPECT_EQ(again("Zorbl", ""), "Zorbl ");  // still never a correction
+  // Reached by a typo, it is ranked by the model as before.
+  word("Zorbk", "");
+  EXPECT_FALSE(indexOf("Zorbleq") >= 0 && indexOf("Zorbleq") < 3) << testing::PrintToString(list());
   // A word learned only in capitals says nothing of its small letters' spelling (#568).
   word("ZORPS");
   en->selectAt(indexOf("ZORPS"));

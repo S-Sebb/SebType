@@ -751,9 +751,10 @@ Ranked decide(const std::string &typed, const std::vector<Candidate> &candidates
     std::vector<size_t> order(words.size() - 1);  // the typed word is last
     for (size_t i = 0; i < order.size(); i++) order[i] = i;
     std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return score[a] > score[b]; });
-    // A word only learned keeps the decoder's place in the strip: the model has never seen it, and scored to
-    // its end it fell below every likely word, out of the 3 shown for its first letters (zorbl: zorbleq, #664).
-    // A space still corrects to it only by the model's score.
+    // A word only learned that the typed letters start keeps the decoder's place in the strip: the model has
+    // never seen it, and scored to its end it fell below every likely word, out of the 3 shown for its first
+    // letters (zorbl: zorbleq, #664).
+    // A space still corrects to it only by the model's score, and one reached by a typo is ranked by it.
     const auto learned = [&](size_t i) {
         return std::any_of(candidates.begin(), candidates.end(),
                            [&](const Candidate &c) { return c.learned && c.word == words[i]; });

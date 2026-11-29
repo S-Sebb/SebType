@@ -1011,7 +1011,8 @@ class English : public Engine {
         continue;
       rank.candidates.push_back({same ? word : w.word,
                                  normalizedScore(typed != typedLowerText ? typedLower : letters, w.word, w.score),
-                                 !same && !main_->has(w.word) && userHas(w.word)});
+                                 !same && small.starts_with(typedLowerText) && !main_->has(w.word) &&
+                                     userHas(w.word)});
     }
     std::lock_guard g(mutex_);
     rank.gen = gen_;
