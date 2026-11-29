@@ -182,6 +182,22 @@ TEST_F(CoreTest, EachAppKeepsItsLanguageAndANewOneStartsHome) {
   core.focusApp("editor");
   winSpace();
   EXPECT_EQ(core.language(), Lang::Chinese);  // used last, in the browser
+  core.focusApp("notes");  // left before it used another language
+  core.focusApp("browser");
+  winSpace();
+  core.selectLanguage(Lang::Japanese);
+  core.focusApp("notes");
+  winSpace();
+  EXPECT_EQ(core.language(), Lang::Japanese);  // still the one last used, not the one when it was left
+
+  core.focusApp("browser");
+  shiftTap();  // 日本語's English letters, left on in the browser
+  EXPECT_TRUE(core.latin());
+  core.focusApp("game");
+  winSpace();
+  winSpace();
+  EXPECT_EQ(core.language(), Lang::Japanese);
+  EXPECT_FALSE(core.latin());  // the switch into it types the language (#489)
 
   core.setSettings(Settings::parse("[Languages]\nOrder=en,zh\n"));  // 日本語 off
   core.focusApp("game");

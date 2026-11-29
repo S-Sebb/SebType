@@ -136,6 +136,7 @@ class TextService final : public ITfTextInputProcessorEx,
   // (KEYBOARD_DISABLED: Unreal's focus outside a text field). EMPTYCONTEXT alone isn't: World of Warcraft types
   // into an empty one (DIME #155).
   bool bypassed(ITfContext *context);
+  void dropComposition();
   void focus(ITfDocumentMgr *focus);
   // The server didn't take a key (#275): the key in grey with "!", and the popup at the first typed key.
   // True when it took the key itself: while composing, every key but a modifier (#330). The character it

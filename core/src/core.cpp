@@ -162,24 +162,25 @@ void Core::switchTo(Lang lang) {
   if (auto *e = running(lang_)) e->clear();
   endLatin(lang_);
   lang_ = lang;
-  if (lang != settings_.languages.front()) lastOther_ = recentOther_ = lang;
+  if (lang != settings_.languages.front()) lastOther_ = recentOther_ = lang, ownOther_ = true;
   notice_ = true;
   warned_ = false;  // the new language says its own state
 }
 
 void Core::focusApp(const std::string &app) {
   if (app == app_) return;
-  if (!app_.empty()) apps_[app_] = {lang_, lastOther_};
+  if (!app_.empty()) apps_[app_] = {lang_, ownOther_ ? std::optional(lastOther_) : std::nullopt};
   app_ = app;
   const Lang home = settings_.languages.front();
-  AppLanguages next{home, recentOther_};
+  AppLanguages next{home, std::nullopt};
   if (auto it = apps_.find(app); it != apps_.end()) next = it->second;
   // Languages turned off or made home since the app was left.
   if (std::ranges::find(settings_.languages, next.lang) == settings_.languages.end()) next.lang = home;
-  if (!isOther(next.lastOther)) next.lastOther = recentOther_;
-  lastOther_ = next.lastOther;
+  ownOther_ = next.lastOther && isOther(*next.lastOther);
+  lastOther_ = ownOther_ ? *next.lastOther : recentOther_;
   if (next.lang == lang_) return;
   if (auto *e = running(lang_)) e->clear();
+  endLatin(lang_);  // as a switch ends it (#489): the engine is every app's
   lang_ = next.lang;
   warned_ = false;
 }

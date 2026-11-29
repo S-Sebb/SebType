@@ -237,9 +237,8 @@ bool hasCaret(fcitx::InputContext *ic) {
 // input context itself when the frontend can't name the program.
 std::string appOf(fcitx::InputContext *ic) {
   if (!ic->program().empty()) return ic->program();
-  std::string id = "ic:";
-  for (const uint8_t b : ic->uuid()) id += "0123456789abcdef"[b >> 4], id += "0123456789abcdef"[b & 15];
-  return id;
+  const auto &uuid = ic->uuid();
+  return "ic:" + std::string(uuid.begin(), uuid.end());
 }
 
 }  // namespace
@@ -377,8 +376,10 @@ void SebTypeEngine::reset(const fcitx::InputMethodEntry &, fcitx::InputContextEv
   update(event.inputContext());
 }
 
+// The popup stays with the app it was for: the next app's panel would show it again (update's reshown).
 void SebTypeEngine::deactivate(const fcitx::InputMethodEntry &entry, fcitx::InputContextEvent &event) {
   reset(entry, event);
+  hidePopup(event.inputContext());
 }
 
 std::string SebTypeEngine::subModeIconImpl(const fcitx::InputMethodEntry &, fcitx::InputContext &) {

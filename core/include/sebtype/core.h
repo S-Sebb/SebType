@@ -12,6 +12,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -149,8 +150,10 @@ class Core {
   Lang ui_ = Lang::English;
   Lang lastOther_ = Lang::English;  // the focused app's
   Lang recentOther_ = Lang::English;  // in any app: a new app's
+  bool ownOther_ = false;  // lastOther_ is the focused app's own choice, not recentOther_ lent to it
   struct AppLanguages {
-    Lang lang, lastOther;
+    Lang lang;
+    std::optional<Lang> lastOther;  // until the app uses one, recentOther_
   };
   std::map<std::string, AppLanguages> apps_;  // the apps focus left
   std::string app_;                           // the focused one

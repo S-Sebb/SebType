@@ -361,7 +361,8 @@ STDMETHODIMP TextService::Deactivate() {
   return S_OK;
 }
 
-// Windows' "IME on": the input indicator shows the button's icon, not a crossed-out one.
+// Windows' "IME on": the input indicator shows the button's icon, not a crossed-out one. Also over a game's closed
+// keyboard: with a language per window (#665) SebType comes active in a game only when the person picks it there.
 void TextService::setOpen() {
   if (ITfCompartment *open = compartment(threadMgr_, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)) {
     VARIANT v;
@@ -377,13 +378,17 @@ bool TextService::bypassed(ITfContext *context) {
          (context && compartmentValue(context, GUID_COMPARTMENT_KEYBOARD_DISABLED, 0));
 }
 
-// The keyboard closing while a word is being typed types it in, as focus moving away does (#277).
+// What was being typed when keys start going to the app as typed goes, as the research on #665 and Mozc have it:
+// the app closed the keyboard or disabled the field, so nothing is typed in for it. Not FocusOut, whose commit
+// could be another app's word typed since; the server's Reset drops it only when it is this app's.
+void TextService::dropComposition() {
+  if (composition_ && context_) typeIn(L"");
+  if (!reply_.preedit.empty() || !reply_.page.empty() || !reply_.aux.empty()) dropUndo();
+  if (window_) window_->hide();
+}
+
 STDMETHODIMP TextService::OnChange(REFGUID guid) {
-  if (guid != GUID_COMPARTMENT_KEYBOARD_OPENCLOSE || !threadMgr_) return S_OK;
-  if (bypassed(nullptr) && composition_ && context_) {
-    if (send({Op::FocusOut})) typeIn(utf16(std::exchange(reply_.commit, {})));
-    if (window_) window_->hide();
-  }
+  if (guid == GUID_COMPARTMENT_KEYBOARD_OPENCLOSE && threadMgr_ && bypassed(nullptr)) dropComposition();
   return S_OK;
 }
 
@@ -828,7 +833,11 @@ bool TextService::keyEvent(ITfContext *context, WPARAM wParam, LPARAM lParam, bo
     return true;
   }
   tested_.pending = false;
-  if (replaying_ || !context || bypassed(context)) return true;
+  if (replaying_ || !context) return true;
+  if (bypassed(context)) {  // a field disabled while a word was typed in it: there's no event for it, only the key
+    dropComposition();
+    return true;
+  }
   const Field f = field(context);
   if (f == Field::Password) return true;
   followLayout();
