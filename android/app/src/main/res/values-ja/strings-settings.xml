@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SebType's Japanese strings, in the PC Configurator's terms (pc/configurator/lang/ja). -->
 <resources>
+    <string name="sebtype_settings_navigate_up">上へ移動</string>
     <string name="sebtype_settings_languages">言語</string>
     <string name="sebtype_settings_autocorrect_on">自動修正オン</string>
     <string name="sebtype_settings_autocorrect_off">自動修正オフ</string>

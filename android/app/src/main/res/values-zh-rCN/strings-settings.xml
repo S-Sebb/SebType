@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="sebtype_settings_navigate_up">转到上一层级</string>
     <string name="sebtype_settings_languages">语言</string>
     <string name="sebtype_settings_autocorrect_on">自动纠正已开</string>
     <string name="sebtype_settings_autocorrect_off">自动纠正已关</string>

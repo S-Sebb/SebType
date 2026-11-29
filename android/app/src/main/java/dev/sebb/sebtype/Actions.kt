@@ -91,6 +91,7 @@ class ActionRow(context: Context, private val texts: Texts, private val listener
     private var actions = emptyList<Action>()
     private var on = emptySet<Action>()
     private var traditional: Boolean? = null
+    private var language = -1
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
         setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), (HEIGHT_DP * density).toInt())
@@ -99,10 +100,12 @@ class ActionRow(context: Context, private val texts: Texts, private val listener
 
     /** [on]: actions drawn as turned on (incognito); [traditional]: null outside 中文 */
     fun show(actions: List<Action>, on: Set<Action>, traditional: Boolean?) {
-        if (actions == this.actions && on == this.on && traditional == this.traditional) return
+        // The labels are the keyboard language's (#648): 日本語 → English changes nothing else here
+        if (actions == this.actions && on == this.on && traditional == this.traditional && texts.language == language) return
         this.actions = actions
         this.on = on
         this.traditional = traditional
+        language = texts.language
         rebuild()
     }
 
