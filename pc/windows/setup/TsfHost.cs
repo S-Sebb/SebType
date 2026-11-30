@@ -630,7 +630,6 @@ namespace SebType {
         else if (name == "space") vk = 0x20;
         else if (name == "Escape") vk = 0x1B;
         else if (name == "Return") vk = 0x0D;
-        else if (name == "Shift_L") vk = 0xA0;
         else throw new ArgumentException("no key " + name);
         var scan = (byte)MapVirtualKeyW(vk, 0 /* MAPVK_VK_TO_VSC */);
         keybd_event(vk, scan, 0, UIntPtr.Zero);
@@ -755,7 +754,12 @@ namespace SebType {
     // The text field's window in front, with the keyboard focus, and TSF's focus on its document.
     public static bool Focus() {
       if (!Foreground(store.Hwnd)) return false;
-      if (OnUi(() => { SetWindowFocus(store.Hwnd); bool f; threadMgr.IsThreadFocus(out f); return f; })) return true;
+      // TSF can take the thread's focus a moment after the window is in front (#689's run: 5 of 26 checks
+      // found it without), so it gets 2 s, with the thread's messages handled in between.
+      for (int i = 0; i < 10; i++) {
+        if (OnUi(() => { SetWindowFocus(store.Hwnd); bool f; threadMgr.IsThreadFocus(out f); return f; })) return true;
+        Settle(200);
+      }
       LastFront += (LastFront == "" ? "" : "; ") + "in front, but TSF's thread has no focus";
       return false;
     }
