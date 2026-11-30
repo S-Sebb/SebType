@@ -10,6 +10,7 @@ worse when its median is above the reference's by more than the noise, better wh
 same (Decisions #2, 2026-11-29: SebType ships when no row is worse). Exit 0 when no row is worse.
 """
 
+import re
 import statistics
 import sys
 from pathlib import Path
@@ -55,6 +56,10 @@ def runs(logs, ime):
             k, sep, v = line.partition("=")
             if sep:
                 values.setdefault(k, v)
+        # A run whose input method typed English letters (Weixin IME, at times, in a fresh app, #674) timed no
+        # Chinese or Japanese: its typing step fails, and it is left out here.
+        if "committed" in values and not re.search("[぀-ヿ一-鿿]", values["committed"]):
+            continue
         for key, (sent, changed) in MISSED.items():
             if values.get(sent, "0") not in ("", "0") and values.get(changed):
                 values[key] = str(100 * (1 - int(values[changed]) / int(values[sent])))
