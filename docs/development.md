@@ -263,16 +263,32 @@ batch (#54), after its clean-up, not before every merge. There are no fixed budg
 2026-11-29, #659): each platform is measured next to a reference keyboard on the same device, and SebType
 ships when it is no worse on any row within run-to-run noise. 0 crashes and every typed character arriving
 stay absolute.
+
+The reference keyboard's numbers are stored, one file per platform and device (#684): the phone's in
+`android/perf/reference/<model>.tsv` (Gboard on the Redmi K50 Pro, `22011211C.tsv`), Linux's in
+`pc/linux/perf-reference/<machine>.tsv` (Fcitx5's Pinyin and fcitx5-mozc). Each holds what the numbers depend on
+(`depends` lines: the device, its OS build, the keyboard's version), when and with which harness they were
+measured, and per row each run's value, so the noise is known. A comparison run measures SebType alone and
+compares each row with the stored values: the noise is the larger spread of SebType's values in this run and
+the stored ones. The reference is measured again only when a `depends` value changed, or a row's version (how
+the harness measures it: bump it in `android/perf/reference.py` or `pc/linux/perf-compare.py` when a change
+measures that row another way), or with `PERF_REFERENCE=1`. The run then says why, measures the reference once
+and rewrites its file, to be committed with the change. `tools/perf_reference.py` reads and writes the files;
+`python3 -I tools/test-perf-reference.py` checks it offline.
 Each final run's report is in `docs/perf/`; the first, next to other IMEs, is
 [2026-11-12](perf/2026-11-12.md), Linux's SebType add-on (#190) is in [2026-11-15](perf/2026-11-15.md), and the English model's rankings
 and what a space gets (`perf.sh --english`, #320) in [2026-11-18-english-ranking](perf/2026-11-18-english-ranking.md).
 
 Next to other IMEs, the same way (#54), with a 12-minute mixed-typing run (`SOAK_MIN`) for leaks and crashes:
 
-- Android: `android/perf/perf.sh --compare` (another installed keyboard: `IME_PKG`, `IME_ID`, `KEY_ROWS`,
-  `KEY_SPACE`; `COMPARE_ZH=1` and `COMPARE_JA=1` add 中 and 日, with `JA_KEY_FIRST` and `JA_KEY_SPACE` where its
-  日 layout's keys sit elsewhere) and `--soak` (SebType as installed, or another keyboard with the same
-  settings); `--compare-device` and `--soak-device` on a phone. Each keyboard reaches 中 and 日 by picking
+- Android: `ANDROID_SERIAL=<serial> android/perf/perf.sh --compare` measures SebType as installed on that phone
+  in 中, 日 and EN (`RUNS` times each set, default 3) and compares each row with the phone's stored reference; a
+  stale one is measured first, `REF_RUNS` times (default 3), with the settings its file's `setting` lines give.
+  A new phone's file starts with those lines alone, set for its keyboard. `IME_PKG=<package> perf.sh --compare`
+  measures one installed keyboard alone (`IME_ID`, `KEY_ROWS`, `KEY_SPACE`; `COMPARE_ZH=1` and `COMPARE_JA=1`
+  add 中 and 日, with `JA_KEY_FIRST` and `JA_KEY_SPACE` where its 日 layout's keys sit elsewhere). `--soak` is
+  SebType as installed, or another keyboard with the same settings; `--compare-device` and `--soak-device` on a
+  phone. Each keyboard reaches 中 and 日 by picking
   them from the list its held globe shows.
 - Two SebType APKs (e.g. the last release and a change): `android/perf/compare-apks.sh OLD_APK NEW_APK`, their
   `--compare-device` rows alternately on the emulator, `RUNS` times each (default 2).
@@ -399,7 +415,8 @@ It never touches the running Fcitx5 session:
   it (`pc/linux/perf-mozc.py`): suggestions per key, and conversion with Space. Each word is
   reverted, so nothing is learned.
 - **Next to the reference keyboards (#659):** the same 中文 and 日本語 typing in a private Fcitx5 running this
-  tree's build (#655), in one running the same build without its 中文 model (Rime alone), and in one running
+  tree's build (#655), in one running the same build without its 中文 model (Rime alone), and, when the stored
+  reference (`pc/linux/perf-reference/<machine>.tsv`, above) is stale or with `PERF_REFERENCE=1`, in one running
   Fcitx5's own Pinyin (fcitx5-chinese-addons) and fcitx5-mozc, each in its own D-Bus session with a throwaway
   profile, never the desktop's (`pc/linux/perf-fcitx5.py`; on nobara-pc under its lock, in a yanglab16 kde-emu
   session without one), `FCITX_RUNS` times each, in turn. Each run starts Fcitx5 twice: the first start
@@ -410,8 +427,9 @@ It never touches the running Fcitx5 session:
   - Like for like (Decisions #2 2026-11-29, #666): 中文 key → box p50 and p95 with Rime alone, 日本語's, RSS at
     start, RSS after 中文 and 日本語 without the model, and the first start's peak with it. A row compares the
     medians of the runs: SebType is worse when its median is above the reference's by more than the noise, the
-    larger spread (max − min) of either keyboard's runs in the same perf.sh, and better when it is below by
-    more; a worse row fails.
+    larger spread (max − min) of SebType's runs and the stored reference runs, and better when it is below by
+    more; a worse row fails. Its `depends` lines are the machine (a kde-emu session counts as its host), the OS
+    and kernel, and the fcitx5, fcitx5-chinese-addons and fcitx5-mozc packages' versions.
   - The 中文 model's own cost: what it adds to the 中文 key → box p50 and p95, to the RSS after 中文 and 日本語 and
     to Fcitx5's CPU time (user and system) while 中文 is typed, each run's value with the model less the same run's without it, the median. 0.3.0's, per machine, is in
     `pc/linux/perf-baseline.tsv`; the cost grew, and the row fails, when it is above 0.3.0's by more than the
