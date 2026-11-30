@@ -7,13 +7,16 @@
 #     own empty profile;
 #   - SebType next to the reference keyboards (#659, Decisions #2 2026-11-29: SebType ships when it's no worse on
 #     any row, within run-to-run noise): the same 中文 and 日本語 typing in a private Fcitx5 with this tree's build
-#     (#655), in one with the same build without its 中文 model (Rime alone), and in one with Fcitx5's Pinyin
-#     (fcitx5-chinese-addons) and fcitx5-mozc, each in its own D-Bus session with a throwaway profile, never the
-#     desktop's, FCITX_RUNS times each (default 3), in turn, under nobara-pc's lock there (perf-fcitx5.py). Like
+#     (#655) and in one with the same build without its 中文 model (Rime alone), each in its own D-Bus session with
+#     a throwaway profile, never the desktop's, FCITX_RUNS times each (default 3), in turn, under nobara-pc's lock
+#     there (perf-fcitx5.py), against the reference's numbers stored for the machine: Fcitx5's Pinyin
+#     (fcitx5-chinese-addons) and fcitx5-mozc, typed the same way (perf-reference/<machine>.tsv, #684). When they
+#     are stale (another OS, kernel or package version, or a row measured another way) or with PERF_REFERENCE=1,
+#     the reference runs in turn with SebType's, and the file is rewritten from those runs, to be committed. Like
 #     for like (Decisions #2 2026-11-29, #666): 中文 key → box p50 / p95 with Rime alone, 日本語's, RSS at start,
 #     RSS after 中文 and 日本語 without the model, and the first start's peak, with the model. A row is worse when
-#     SebType's median is above the reference's by more than the noise: the larger spread (max - min) of either
-#     keyboard's runs. The model's own cost, what it adds to the 中文 key's p50 / p95, to the RSS after 中文 and
+#     SebType's median is above the reference's by more than the noise: the larger spread (max - min) of SebType's
+#     runs and the stored ones. The model's own cost, what it adds to the 中文 key's p50 / p95, to the RSS after 中文 and
 #     日本語 and to Fcitx5's CPU time while 中文 is typed (each run's with less without), is compared with
 #     0.3.0's on the same machine (perf-baseline.tsv): it grew when it is above by more than the larger noise
 #     of the two. PERF_BASELINE=1 writes this run's in, after a whole batch with the model loaded in each run.
@@ -96,6 +99,17 @@ check mozc-keys 120 python3 -I "$here/perf-mozc.py" "$mozc_lib" "$work/mozc-prof
 # machine quiet; a kde-emu session on yanglab16 has its own desktop and takes none (device-testing skill).
 printf '%s\n' nihao ranhou ranh lh hh zhongguo women xiexie zaijian shurufa dianhua kaihui wozhidaole meiguanxi \
   jintiantianqizenmeyang youkuaiyouhao xianzai mingtian pengyou gongzuo diannao shouji > "$work/zh-inputs.txt"
+# The reference only when its stored numbers can't be compared with
+machine=${SEBTYPE_HOST%%-kde-*}  # a kde-emu session runs on its host's hardware
+reference=$here/perf-reference/$machine.tsv
+os="$(. /etc/os-release && echo "$PRETTY_NAME"), kernel $(uname -r)"
+keyboards=$(rpm -q fcitx5 fcitx5-chinese-addons fcitx5-mozc | paste -sd ' ')
+# A reference measured with uncommitted harness changes says so
+harness=$(git -C "$here" rev-parse --short HEAD)$([[ -z $(git -C "$here" status --porcelain -- . ../../tools/perf_reference.py ':!perf-reference') ]] || echo +changes)
+stale=$(python3 -I "$here/perf-compare.py" stale "$reference" "$machine" "$os" "$keyboards")
+[[ ${PERF_REFERENCE-} == 1 ]] && stale=${stale:-PERF_REFERENCE=1}
+variants="sebtype sebtype-rime${stale:+ reference}"
+[[ -n $stale ]] && echo "measuring the reference keyboards too: ${stale//$'\n'/; }"
 for run in $(seq "$fcitx_runs"); do
   for which in sebtype sebtype-rime; do
     fcitx5_profile "$work/home-$which-$run/config/fcitx5/profile" sebtype
@@ -112,7 +126,7 @@ read -ra env_rime <<<"$(sebtype_env "$work/own-rime")"
 cat > "$work/fcitx5-runs.sh" <<EOF
 source ${here@Q}/../../tools/lib.sh
 for run in \$(seq $fcitx_runs); do
-  for which in sebtype sebtype-rime reference; do
+  for which in $variants; do
     h=${work@Q}/home-\$which-\$run env=() cmd=()
     case \$which in
       sebtype) env=(${env_model[*]@Q}) ;;
@@ -129,16 +143,23 @@ done
 EOF
 lock=(devq -w 1200 -m $((fcitx_runs * 6)) -n "sebtype pc perf fcitx5 vs reference" /tmp/agent-locks/devices/nobara-pc.lock)
 [[ $SEBTYPE_HOST == *-kde-* ]] && lock=()
-machine=${SEBTYPE_HOST%%-kde-*}  # a kde-emu session runs on its host's hardware
 load_before=$(cut -d' ' -f1-3 /proc/loadavg)
 check fcitx5-runs $((fcitx_runs * 1800 + 1200)) "${lock[@]}" bash "$work/fcitx5-runs.sh"
 load_after=$(cut -d' ' -f1-3 /proc/loadavg)
 # The baseline only from a whole batch of runs.
 write=(); [[ ${PERF_BASELINE-} == 1 ]] && grep -q '^PASS fcitx5-runs' "$results" && write=(write)
 [[ ${PERF_BASELINE-} == 1 && -z ${write[*]} ]] && result FAIL perf-baseline "not written: the Fcitx5 runs failed"
-python3 -I "$here/perf-compare.py" "$work" "$fcitx_runs" "$here/perf-baseline.tsv" "$machine" \
-  "$(git -C "$here" rev-parse --short HEAD)" "$(stat -c %s "$own/usr/share/sebtype/chinese.gguf")" "${write[@]}" \
-  > "$work/compare.out" 2> "$out/pc-perf-compare.log" || result FAIL fcitx5-compare "see $out/pc-perf-compare.log"
+# A stale reference is stored only from a whole batch of runs, and never compared with
+measured=(); : > "$work/compare.out"
+if [[ -n $stale ]]; then
+  if grep -q '^PASS fcitx5-runs' "$results"; then
+    measured=(measured); result PASS fcitx5-reference "measured (${stale//$'\n'/; }); $reference rewritten: commit it"
+  else result FAIL fcitx5-reference "stale (${stale//$'\n'/; }) and not measured: the Fcitx5 runs failed"; fi
+fi
+[[ -n $stale && -z ${measured[*]} ]] ||
+  python3 -I "$here/perf-compare.py" "$work" "$fcitx_runs" "$here/perf-baseline.tsv" "$reference" "$machine" "$os" \
+    "$keyboards" "$harness" "$(stat -c %s "$own/usr/share/sebtype/chinese.gguf")" "${write[@]}" "${measured[@]}" \
+    > "$work/compare.out" 2> "$out/pc-perf-compare.log" || result FAIL fcitx5-compare "see $out/pc-perf-compare.log"
 while IFS=$'\t' read -r kind name _ a b c d e f; do
   if [[ $kind == loaded ]]; then
     # Without the model the model rows below would pass on a cost of about 0.
@@ -166,7 +187,7 @@ done < "$work/compare.out"
   echo "| Mozc Space → conversion, median / p95 / max | $(val mozc-keys convert_p50_ms) / $(val mozc-keys convert_p95_ms) / $(val mozc-keys convert_max_ms) ms |"
   echo "| Mozc start (empty profile) / RSS of Python with it | $(val mozc-keys start_ms) ms / $(mb "$(val mozc-keys rss_kb)") |"
   echo
-  echo "SebType next to the reference (Fcitx5's Pinyin and fcitx5-mozc) in private Fcitx5s on $machine: medians of $fcitx_runs runs each; noise is the larger spread of either's runs. Load average (1, 5, 15 min) before the runs $load_before, after $load_after"
+  echo "SebType next to the reference (Fcitx5's Pinyin and fcitx5-mozc) in private Fcitx5s on $machine: medians of $fcitx_runs runs of SebType and of the reference's runs in ${reference#"$here/"} ($(sed -n 's/^measured\t\([a-z]*\)\t/\1 /p' "$reference" 2>/dev/null | paste -sd ';' | sed 's/;/; /g')); noise is the larger spread of either's runs. Load average (1, 5, 15 min) before the runs $load_before, after $load_after"
   echo
   echo "| Row | SebType | Reference | Noise | SebType is |"
   echo "|---|---|---|---|---|"

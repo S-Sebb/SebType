@@ -4,8 +4,14 @@
 # APK=<path> skips the build; ANDROID_SERIAL=<serial> measures on that device instead (the only way to
 # pick a phone); RUNS (default 3) repeats each typing set. PERF_STOP="<package> ..." force-stops those apps on
 # the device under its lock first, so a phone's own busy apps don't share the CPU with the run (#353).
-#   android/perf/perf.sh --compare   another installed keyboard (IME_PKG, IME_ID, KEY_ROWS) the same way: idle
-#                                    memory, typing, fast typing, opens (#54); COMPARE_ZH=1 adds 中, COMPARE_JA=1 日
+#   android/perf/perf.sh --compare   SebType as installed on the phone ANDROID_SERIAL names, row by row against the
+#                                    reference keyboard's numbers stored for it (android/perf/reference/<model>.tsv,
+#                                    #684): 中, 日, EN, fast typing, opens and memory. A stale reference (another OS
+#                                    build or keyboard version, a row measured another way) or PERF_REFERENCE=1 is
+#                                    measured first, REF_RUNS (default 3) times, and its file rewritten to be committed
+#                                    IME_PKG=<package> (IME_ID, KEY_ROWS ...) measures that installed keyboard alone the
+#                                    same way: idle memory, typing, fast typing, opens (#54); COMPARE_ZH=1 adds 中,
+#                                    COMPARE_JA=1 日
 #   android/perf/perf.sh --english   SebType in English only: install, first open, EN, fast and long, so
 #                                    the English model's rankings and spaces (#320) take minutes, not half an hour
 #   android/perf/perf.sh --chinese   SebType in 中文 only: install, first open with the Chinese setup, EN and 中, for
@@ -677,6 +683,64 @@ if [[ ${1:-} == --device ]]; then device_steps; exit; fi
 if [[ ${1:-} == --compare-device ]]; then compare_steps; exit; fi
 if [[ ${1:-} == --soak-device ]]; then soak_steps; exit; fi
 
+# ---- SebType against the phone's stored reference keyboard (--compare without IME_PKG, #684) ----
+# Each side is a run of this script with IME_PKG, in its own folder: the reference's REF_RUNS times with the
+# stored file's settings when it is stale, then SebType's. The rows are reference.py's: a change to a phase here (or
+# to keys.sql or opens.sql) that measures a row another way bumps that row's version there.
+reference_runs() {
+  local n
+  for (( n = 1; n <= ${REF_RUNS:-3}; n++ )); do
+    env "${settings[@]}" COMPARE_ZH=1 COMPARE_JA=1 PERF_OUT="$out/reference-$n" "$self" --compare > "$out/reference-$n.log" 2>&1 ||
+      { result FAIL reference "$ref_pkg's run $n failed, see $out/reference-$n.log"; return 1; }
+  done
+  python3 -I android/perf/reference.py write "$ref" "$model" "$os" "$keyboard" "$harness" "$out"/reference-*/run ||
+    { result FAIL reference "its rows couldn't be written to $ref"; return 1; }
+}
+compare_reference() {
+  local model os keyboard ref ref_pkg settings harness why name label s r noise verdict d
+  [[ -n ${ANDROID_SERIAL:-} ]] ||
+    { echo "preflight: --compare compares with a phone's stored reference: name the phone (ANDROID_SERIAL), or measure one keyboard alone with IME_PKG"; return 1; }
+  model=$(sh getprop ro.product.model) os=$(sh getprop ro.build.fingerprint)
+  ref=android/perf/reference/$model.tsv
+  [[ -f $ref ]] || { echo "preflight: no $ref: start it with another phone's setting lines, set for this one's keyboard; the next run measures it"; return 1; }
+  mapfile -t settings < <(python3 -I android/perf/reference.py settings "$ref")
+  ref_pkg=$(printf '%s\n' "${settings[@]}" | sed -n 's/^IME_PKG=//p')
+  [[ -n $ref_pkg && $ref_pkg != dev.sebb.sebtype ]] || { echo "preflight: $ref names no other keyboard (setting IME_PKG)"; return 1; }
+  d=$(sh dumpsys package "$ref_pkg")
+  keyboard="$ref_pkg $(sed -n 's/.*versionName=//p' <<<"$d" | head -1) (versionCode $(sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' <<<"$d" | head -1))"
+  [[ $keyboard != *" (versionCode )" ]] || { echo "preflight: $ref_pkg isn't installed on $model"; return 1; }
+  # A reference measured with uncommitted harness changes says so
+  harness=$(git rev-parse --short HEAD)$([[ -z $(git status --porcelain -- android/perf tools/perf_reference.py ':!android/perf/reference') ]] || echo +changes)
+  rm -rf "$out"/reference-* "$out/sebtype"
+  why=$(python3 -I android/perf/reference.py stale "$ref" "$model" "$os" "$keyboard")
+  if [[ -n $why || ${PERF_REFERENCE-} == 1 ]]; then
+    why=${why:-PERF_REFERENCE=1}; why=${why//$'\n'/; }
+    echo "measuring $ref_pkg ${REF_RUNS:-3} times first: $why"
+    reference_runs || return 1
+    result PASS reference "$ref_pkg measured (${why}); $ref rewritten: commit it"
+  fi
+  # SebType with all three languages, as the reference was: its own phases' lines join this run's
+  IME_PKG=dev.sebb.sebtype COMPARE_ZH=1 COMPARE_JA=1 PERF_OUT="$out/sebtype" "$self" --compare > "$out/sebtype.log" 2>&1
+  cat "$out/sebtype/results.txt" >> "$results" 2>/dev/null || result FAIL sebtype "no results, see $out/sebtype.log"
+  python3 -I android/perf/reference.py compare "$ref" "$out/sebtype/run" > "$out/compare.tsv" ||
+    { result FAIL compare "see $out/compare.tsv"; return 1; }
+  while IFS=$'\t' read -r name label s r noise verdict; do
+    if [[ $name == crashes ]]; then
+      result "$( (( label == 0 )) && echo PASS || echo FAIL)" crashes "SebType's typing traces: $label keyboard restarts"
+    elif [[ $verdict == "not measured" ]]; then result SKIP "vs-$name" "not measured: its phase failed"
+    else result "$([[ $verdict == worse ]] && echo FAIL || echo PASS)" "vs-$name" "SebType $s, $ref_pkg $r, noise $noise: $verdict"; fi
+  done < "$out/compare.tsv"
+  { echo "SebType next to $ref_pkg on $model: SebType's run now (RUNS=$runs), the reference's as stored in $ref"
+    echo "($(sed -n 's/^measured\t\([a-z]*\)\t/\1 /p' "$ref" | paste -sd ';' | sed 's/;/; /g')). Medians; the noise is the larger spread of either side's values."
+    echo
+    echo "| Row | SebType | $ref_pkg | Noise | SebType is |"
+    echo "|---|---|---|---|---|"
+    awk -F'\t' 'NF == 6 { print "| " $2 " | " $3 " | " $4 " | " $5 " | " $6 " |" }' "$out/compare.tsv"
+  } > "$out/perf.md"
+  cat "$out/perf.md"; echo; cat "$results"
+  ! grep -q '^FAIL' "$results"
+}
+
 # ---- Preflight ----
 mkdir -p "$out"; rm -rf "$work"; mkdir -p "$work"; : > "$results"
 [[ -x $adb ]] || { echo "preflight: adb missing in $sdk"; exit 1; }
@@ -684,6 +748,7 @@ mkdir -p "$out"; rm -rf "$work"; mkdir -p "$work"; : > "$results"
 if [[ -n ${ANDROID_SERIAL:-} ]]; then
   [[ $("$adb" -s "$ANDROID_SERIAL" get-state 2>/dev/null) == device ]] || { echo "preflight: $ANDROID_SERIAL not connected"; exit 1; }
 fi
+if [[ ${1:-} == --compare && -z ${IME_PKG:-} ]]; then compare_reference; exit; fi
 for x in python3 curl unzip; do command -v $x >/dev/null || { echo "preflight: $x missing"; exit 1; }; done
 if [[ ! -x $tp ]]; then # Perfetto's trace processor, pinned
   mkdir -p "$(dirname "$tp")"

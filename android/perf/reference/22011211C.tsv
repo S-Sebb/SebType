@@ -1,0 +1,67 @@
+# The reference keyboard's numbers on this phone, which android/perf/perf.sh --compare compares SebType with (#684).
+# perf.sh measures it again (and rewrites this file, to be committed) when a depends line or a row's version no
+# longer matches, or with PERF_REFERENCE=1. Its setting lines say how: they are kept, and a new phone's file starts
+# with them alone. Typing rows hold one value per test field, the rest one per run (android/perf/reference.py).
+depends	device	22011211C
+depends	os	Redmi/matisse/matisse:12/SP1A.210812.016/V816.0.13.0.ULKCNXM:user/release-keys
+depends	keyboard	com.google.android.inputmethod.latin 18.6.7.1002251336-release-arm64-v8a (versionCode 176071990)
+setting	IME_PKG	com.google.android.inputmethod.latin
+setting	IME_ID	com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME
+setting	KEY_ROWS	124 177 232 286
+setting	JA_KEY_FIRST	5 5 20
+setting	JA_KEY_SPACE	45
+measured	date	2026-11-30
+measured	harness	#680 (2a3730faa3)
+measured	runs	3 perf.sh --compare runs, RUNS=3
+# row	name	version	unit	values	label
+row	zh-handle-p50	1	ms	3.305,3.22,3.055,3.355,3.145,3,3.375,3.07,3.21	中 (700 ms a key): key handling (main thread), p50
+row	zh-handle-p95	1	ms	5.37,5.08,4.6,5.4,4.23,4.82,5.35,4.59,4.89	中 (700 ms a key): key handling (main thread), p95
+row	zh-idle-p50	1	ms	49.5,48.75,47.35,48.3,47.65,51.25,50.45,48.95,50.2	中 (700 ms a key): key → keyboard idle, p50
+row	zh-idle-p95	1	ms	76.3,67.3,58.5,71.1,66.4,73.1,68.9,68.2,68.2	中 (700 ms a key): key → keyboard idle, p95
+row	zh-late	1	%	22.4576,20.8511,15.9483,22.0339,17.9487,21.25,22.1739,19.7479,21.1864	中 (700 ms a key): frames late because of the app
+row	ja-handle-p50	1	ms	3.53,3.38,3.23,3.32,3.61,3.36,3.58,3.31,3.48	日 (700 ms a key): key handling (main thread), p50
+row	ja-handle-p95	1	ms	5.51,5.26,4.14,4.62,5,4.89,4.27,4.62,5.03	日 (700 ms a key): key handling (main thread), p95
+row	ja-text-p50	1	ms	33.1,29.7,28.3,31.4,30.2,30.9,33.9,29,30.7	日 (700 ms a key): key → text on screen, p50
+row	ja-text-p95	1	ms	48.1,42.4,43.4,55.8,44.5,42.3,46.4,44.6,45.2	日 (700 ms a key): key → text on screen, p95
+row	ja-idle-p50	1	ms	148.7,148.6,144,161.4,140.9,144.8,159.9,145.1,148.8	日 (700 ms a key): key → keyboard idle, p50
+row	ja-idle-p95	1	ms	226.2,210.9,213.1,241.7,221.3,217,217.6,202.5,203	日 (700 ms a key): key → keyboard idle, p95
+row	ja-late	1	%	62.5,61.2903,62.9496,59.6491,63.6691,61.3475,59.7938,62.4113,64.2857	日 (700 ms a key): frames late because of the app
+row	ja-fast-handle-p50	1	ms	1.96,2.09,2.14,2.07,2.18,2.09,1.98,2.23,2.04	日 fast (100 ms a key): key handling (main thread), p50
+row	ja-fast-handle-p95	1	ms	3.3,3.69,2.91,3.16,3.69,3.02,2.93,3.18,3.35	日 fast (100 ms a key): key handling (main thread), p95
+row	ja-fast-text-p50	1	ms	43.8,42.3,45.2,41.8,42.1,41.9,45.9,45.7,40.5	日 fast (100 ms a key): key → text on screen, p50
+row	ja-fast-text-p95	1	ms	67.7,66.1,70.7,73.5,68.3,76.7,66.1,71,70.8	日 fast (100 ms a key): key → text on screen, p95
+row	ja-fast-idle-p50	1	ms	104.4,100.9,105.4,104.4,105.1,101.7,101.7,105.3,101.9	日 fast (100 ms a key): key → keyboard idle, p50
+row	ja-fast-idle-p95	1	ms	118.2,115.1,118.4,115.3,113.8,118.4,116.1,114.2,118.4	日 fast (100 ms a key): key → keyboard idle, p95
+row	ja-fast-late	1	%	71.2963,67.7885,69.3396,69.9531,69.1589,68.5714,69.7115,70.5314,67.907	日 fast (100 ms a key): frames late because of the app
+row	en-handle-p50	1	ms	4.505,4.25,4.26,4.3,4.25,4.09,4.315,4.425,4.285	EN (700 ms a key): key handling (main thread), p50
+row	en-handle-p95	1	ms	6.05,5.33,5.6,6.12,6.26,5.74,5.49,6.46,5.79	EN (700 ms a key): key handling (main thread), p95
+row	en-text-p50	1	ms	16.85,16.6,17.25,17.45,16.05,16.2,17,16.5,16.6	EN (700 ms a key): key → text on screen, p50
+row	en-text-p95	1	ms	20.3,21.7,22.5,22.1,27.1,21.3,22.5,23.6,23.2	EN (700 ms a key): key → text on screen, p95
+row	en-idle-p50	1	ms	29.7,27.95,27.8,29.85,28.5,27.8,30.35,28.8,28.95	EN (700 ms a key): key → keyboard idle, p50
+row	en-idle-p95	1	ms	36.8,34.7,36.8,44.2,41.1,36,42,38.2,38.5	EN (700 ms a key): key → keyboard idle, p95
+row	en-late	1	%	12.7907,10,10.7143,12.5714,12.7907,11.8343,12.9944,11.6959,12.2093	EN (700 ms a key): frames late because of the app
+row	fast-handle-p50	1	ms	4.9,4.625,4.805	Fast typing (100 ms a key): key handling (main thread), p50
+row	fast-handle-p95	1	ms	6.9,6.53,6.34	Fast typing (100 ms a key): key handling (main thread), p95
+row	fast-text-p50	1	ms	20.85,20.05,19.65	Fast typing (100 ms a key): key → text on screen, p50
+row	fast-text-p95	1	ms	25.7,25.2,24.3	Fast typing (100 ms a key): key → text on screen, p95
+row	fast-idle-p50	1	ms	31.8,32.5,30.95	Fast typing (100 ms a key): key → keyboard idle, p50
+row	fast-idle-p95	1	ms	43,44.2,44.4	Fast typing (100 ms a key): key → keyboard idle, p95
+row	fast-late	1	%	36.6569,37.069,37.6471	Fast typing (100 ms a key): frames late because of the app
+row	long-handle-p50	1	ms	5.34,5.01,5.335	Long field (20,000 characters, 100 ms a key): key handling (main thread), p50
+row	long-handle-p95	1	ms	7.15,7.73,7.52	Long field (20,000 characters, 100 ms a key): key handling (main thread), p95
+row	long-text-p50	1	ms	23.6,23.15,26.2	Long field (20,000 characters, 100 ms a key): key → text on screen, p50
+row	long-text-p95	1	ms	48.3,47.5,49.1	Long field (20,000 characters, 100 ms a key): key → text on screen, p95
+row	long-idle-p50	1	ms	29.55,24.4,28	Long field (20,000 characters, 100 ms a key): key → keyboard idle, p50
+row	long-idle-p95	1	ms	42,41.4,38.9	Long field (20,000 characters, 100 ms a key): key → keyboard idle, p95
+row	long-late	1	%	49.8462,53.681,49.6951	Long field (20,000 characters, 100 ms a key): frames late because of the app
+row	warm-open-p50	1	ms	46,48,48	Keyboard open, warm, p50
+row	warm-open-p95	1	ms	51,50,50	Keyboard open, warm, p95
+row	cold-open-p50	1	ms	614,559,584	Keyboard open, cold, p50
+row	cold-open-p95	1	ms	617,571,627	Keyboard open, cold, p95
+row	pss-idle	1	MB	166.572,166.173,142.939	Memory (PSS) idle, fresh process
+row	pss-zh	1	MB	224.45,250.693,247.163	Memory (PSS) after 中
+row	pss-ja	1	MB	338.74,336.797,330.047	Memory (PSS) after 中 and then 日
+row	pss-en	1	MB	362.7,357.835,365.213	Memory (PSS) after EN, all three used
+row	pss-fast	1	MB	373.178,366.582,368.034	Memory (PSS) after fast EN, all three used
+row	pss-cold-open	1	MB	143.191,140.583,140.465	Memory (PSS) idle, fresh process after the cold opens
+row	apk	1	MB	127,127,127	APK size
