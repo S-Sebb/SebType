@@ -289,7 +289,9 @@ Next to other IMEs, the same way (#54), with a 12-minute mixed-typing run (`SOAK
   add 中 and 日, with `JA_KEY_FIRST` and `JA_KEY_SPACE` where its 日 layout's keys sit elsewhere). `--soak` is
   SebType as installed, or another keyboard with the same settings; `--compare-device` and `--soak-device` on a
   phone. Each keyboard reaches 中 and 日 by picking
-  them from the list its held globe shows.
+  them from the list its held globe shows. SebType's 中 key → idle stops before a correction's redraw: once
+  typing pauses for 300 ms, 中 weighs typo corrections (#478) and redraws the list when one wins, after its
+  "SebType zh fixed" trace section. That redraw is a row of its own, SebType's alone and not compared (#687).
 - Two SebType APKs (e.g. the last release and a change): `android/perf/compare-apks.sh OLD_APK NEW_APK`, their
   `--compare-device` rows alternately on the emulator, `RUNS` times each (default 2).
 - Linux: `pc/linux/compare.sh` (SebType's input method next to Fedora's fcitx5-rime and fcitx5-mozc, each in a private Fcitx5).
