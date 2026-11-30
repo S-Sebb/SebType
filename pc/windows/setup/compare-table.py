@@ -47,8 +47,9 @@ MISSED = {
 }
 
 
-def runs(logs, ime):
-    """{run number: {key: value}} of an input method's runs whose typing step passed."""
+def runs(logs, ime, base):
+    """{run number: {key: value}} of an input method's runs whose typing step passed; base: the app's
+    private kB before any input method, from base()."""
     # A run that failed timed something else, or only part of it (an input method that typed English
     # letters, Weixin IME at times in a fresh app; a word the hook missed, #674): the driver's outcome decides.
     results = (
@@ -66,8 +67,26 @@ def runs(logs, ime):
         for key, (sent, changed) in MISSED.items():
             if values.get(sent, "0") not in ("", "0") and values.get(changed):
                 values[key] = str(100 * (1 - int(values[changed]) / int(values[sent])))
+        if values.get("typed_host_private_kb"):
+            values["in_app_private_kb"] = str(
+                int(values["typed_host_private_kb"]) - base
+            )
         out[int(f.stem.rsplit("-r", 1)[1])] = values
     return out
+
+
+def base(logs):
+    """The app's private kB before it turns to any input method: the median over every run."""
+    # The same program at the same step for every input method, yet a run's own reading jumps by about 3 MB
+    # (68.5 or 71.5 MB on TCSBackEnd) while its memory after typing doesn't: a run's own base would put
+    # that jump in the row (#674).
+    return statistics.median_low(
+        int(v)
+        for f in Path(logs).glob("compare-*-r*.txt")
+        for line in f.read_text(encoding="utf-8-sig").splitlines()
+        for k, _, v in [line.partition("=")]
+        if k == "base_host_private_kb" and v
+    )
 
 
 def number(run, key):
@@ -104,9 +123,10 @@ def cell(values, unit, fmt):
 
 def main(logs, table):
     rows = []  # (row id, label, ours, theirs, unit, fmt, reference)
+    b = base(logs)
 
     for lang, (ours_ime, theirs_ime, ref) in PAIRS.items():
-        ours, theirs = runs(logs, ours_ime), runs(logs, theirs_ime)
+        ours, theirs = runs(logs, ours_ime, b), runs(logs, theirs_ime, b)
         for rid, label, key, unit in KEY_ROWS + (JA_ROWS if lang == "日本語" else []):
             rows.append(
                 (
@@ -142,7 +162,7 @@ def main(logs, table):
     # All three languages in use: both languages' in-app parts and the input methods' own processes, per round.
     # SebType's 中文 and 日本語 share one sebtype-server, measured after each round's 日本語 run.
     zh, ja, wx, ms = (
-        runs(logs, i) for i in ("sebtype-zh", "sebtype-ja", "weixin", "msime")
+        runs(logs, i, b) for i in ("sebtype-zh", "sebtype-ja", "weixin", "msime")
     )
     kb = lambda r, k: int(r.get(k) or 0)
     total, own = ([], []), ([], [])
