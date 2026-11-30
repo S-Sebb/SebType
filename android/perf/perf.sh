@@ -129,8 +129,10 @@ taps() { # gap_ms text [space_gap_ms]: types the text with monkey (G = globe, E 
       echo "UserWait($([[ ${text:i+1:1} == ' ' ]] && echo "${3:-$gap}" || echo "$gap"))"
     done
   } > "$work/taps.txt"
-  "$adb" push "$work/taps.txt" /data/local/tmp/sebtype-perf-taps.txt > /dev/null
-  sh monkey -f /data/local/tmp/sebtype-perf-taps.txt 1 > /dev/null 2>&1
+  # The old script goes first: a failed push mustn't replay it
+  sh rm -f /data/local/tmp/sebtype-perf-taps.txt || return 1
+  "$adb" push "$work/taps.txt" /data/local/tmp/sebtype-perf-taps.txt > /dev/null || { echo "taps: push failed" >&2; return 1; }
+  sh monkey -f /data/local/tmp/sebtype-perf-taps.txt 1 > /dev/null 2>&1 || { echo "taps: monkey failed" >&2; return 1; }
   on_field
 }
 on_field() { # the taps went to the test field; another app on top means something else drives the device (#76)
@@ -218,11 +220,13 @@ restart_keyboard() { # stop SebType while another keyboard is active, then switc
   sh am force-stop "$pkg"; sleep 1
   sh ime set "$ime_id" > /dev/null; sleep 5 # the emulator's cold open takes up to 2 s
 }
-field_text() { # the test field's text, from a UI dump
-  sh uiautomator dump /data/local/tmp/sebtype-ui.xml > /dev/null
-  sh cat /data/local/tmp/sebtype-ui.xml |
-    grep -o '<node [^>]*class="android.widget.EditText"' | sed -n 's/.* text="\([^"]*\)".*/\1/p'
+field_text() { # the test field's text, from a fresh UI dump; fails when the dump or the field is missing
+  local xml
+  sh rm -f /data/local/tmp/sebtype-ui.xml || return 1
+  sh uiautomator dump /data/local/tmp/sebtype-ui.xml > /dev/null || { echo "field_text: UI dump failed" >&2; return 1; }
+  xml=$(sh cat /data/local/tmp/sebtype-ui.xml) || { echo "field_text: no UI dump to read" >&2; return 1; }
   sh rm -f /data/local/tmp/sebtype-ui.xml
+  grep -o '<node [^>]*class="android.widget.EditText"' <<<"$xml" | sed -n 's/.* text="\([^"]*\)".*/\1/p'
 }
 globe_pick() { # label...: picks a language from the list that holding the globe shows. SebType's globe tap
   # toggles English ⇄ the last other language (#526) and Gboard's follows recent use, so a tap can't reach
@@ -246,7 +250,7 @@ list_spot() { # label...: the centre of the measured keyboard's node with one of
   local i xml spot err
   for (( i = 1; i <= ${tries:-3}; i++ )); do
     err=
-    if sh uiautomator dump --windows /data/local/tmp/sebtype-ui.xml > /dev/null &&
+    if sh rm -f /data/local/tmp/sebtype-ui.xml && sh uiautomator dump --windows /data/local/tmp/sebtype-ui.xml > /dev/null &&
         xml=$(sh cat /data/local/tmp/sebtype-ui.xml) && spot=$(python3 -I -c '
 import re, sys, xml.etree.ElementTree as ET
 x = sys.stdin.read()
@@ -319,6 +323,7 @@ phase_first-open() { # the first keyboard open after install
   trace_stop first-open
   geometry
   opens first-open first
+  save_pid
   sleep "$settle"; local m; m=$(pss_kb idle); echo "pss_idle_kb=$m"
 }
 phase_en() {
@@ -528,7 +533,13 @@ phase_lang() { . "$work/geometry"; local l; l=$(probe_lang); echo "lang=$l"; } #
 phase_to-en() { . "$work/geometry"; globe_to en; }
 phase_to-zh() { . "$work/geometry"; globe_to zh; }
 phase_to-ja() { . "$work/geometry"; globe_to ja; }
-phase_to-start() { . "$work/geometry"; globe_to "$(val lang lang)"; }
+phase_to-start() { # the measured keyboard selected first (a stopped run may have left another), then its owner's language
+  . "$work/geometry"
+  sh ime set "$ime_id" > /dev/null; sleep 3
+  [[ $(sh settings get secure default_input_method) == "$ime_id" ]] ||
+    { echo "$ime_id couldn't be selected to put its language back" >&2; return 1; }
+  globe_to "$(val lang lang)"
+}
 typed_in() { # en, zh or ja: the soak's field so far holds the script that language's text adds last (Latin
   # only, then Han, then kana)
   local text; text=$(field_text) || return 1
@@ -543,7 +554,7 @@ phase_soak() { # SOAK_MIN (default 12) minutes of EN, 中 and 日 in turn, words
   . "$work/geometry"
   local end=$(( SECONDS + 60 * ${SOAK_MIN:-12} )) start=$SECONDS n=0 p pid0 changes=0 m
   globe_to en > /dev/null
-  save_pid; pid0=$(cat "$work/pid")
+  same_process; pid0=$(cat "$work/pid") # still idle's process
   while (( SECONDS < end )); do
     open_field
     # Each language's text must come out in its script: a pick that didn't switch fails the cycle
@@ -557,7 +568,8 @@ phase_soak() { # SOAK_MIN (default 12) minutes of EN, 中 and 日 in turn, words
     m=$(pss_kb soak); echo "sample=t$(( SECONDS - start ))s pss_kb=$m"
   done
   echo "cycles=$n"; echo "pid_changes_seen=$changes"
-  [[ $(probe_lang) == en ]] || echo "note=not back in EN after the last cycle"
+  local last; last=$(probe_lang)
+  [[ $last == en ]] || { echo "the soak's last cycle didn't end in EN but in $last: its samples don't count" >&2; return 1; }
 }
 
 on_exit() { # [command]: when the device steps end, however they end, the phone is left as the run found it:
@@ -581,14 +593,15 @@ keyboard_setup() { # --compare and --soak, under the device lock: the test field
   check idle 120; passed idle || return 1 # its grid aims every tap after it
   check lang 120; passed lang || return 1
 }
-put_back() { # the measured keyboard selected again first, so to-start switches its language, not another's
-  if passed lang && ! passed to-start; then
-    sh ime set "$ime_id" > /dev/null; sleep 3
-    if [[ $(sh settings get secure default_input_method) == "$ime_id" ]]; then check to-start 300
-    else result FAIL to-start "$ime_id couldn't be selected again to put its language back"; fi
+put_back() { # the keyboard's language (to-start, if the run didn't get there), then the selected and enabled keyboards
+  if passed lang && ! passed to-start; then check to-start 300; fi
+  local prev; prev=$(cat "$work/prev-ime")
+  sh ime set "$prev" > /dev/null
+  [[ $(sh settings get secure default_input_method) == "$prev" ]] || result FAIL put-back "$prev isn't selected again"
+  if [[ $(cat "$work/was-enabled") == 0 ]]; then
+    sh ime disable "$ime_id" > /dev/null
+    ! sh ime list -s | grep -qxF "$ime_id" || result FAIL put-back "$ime_id is still enabled"
   fi
-  sh ime set "$(cat "$work/prev-ime")" > /dev/null
-  [[ $(cat "$work/was-enabled") == 1 ]] || sh ime disable "$ime_id" > /dev/null
 }
 
 compare_steps() { # under the device lock: another keyboard (IME_PKG, IME_ID, KEY_ROWS)
