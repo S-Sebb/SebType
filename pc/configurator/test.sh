@@ -113,10 +113,12 @@ PY
 sandbox
 
 # A made-up Fcitx5 for the Rime row (#542): groups "Rime" and "Work" have fcitx5-rime's Rime beside "Default",
-# the current group, which starts on SebType's as setup leaves it; the last text field focused was a password
-# field (the install's admin prompt), for which Fcitx5's current input method is keyboard-us (#693). It knows keyboard-us, sebtype and rime (a real Fcitx5 drops others from its
-# groups); Work's first write fails. With FAKE_FCITX5_PROFILE it saves its groups there as Fcitx5 does: at its
-# start, at Save and at each write. FAKE_FCITX5_MODE: no-sebtype (doesn't know SebType's yet), list-fails or group-fails (Work).
+# the current group, which starts on SebType's as setup leaves it, not switched to its other input method;
+# the last text field focused was a password field (the install's admin prompt), for which Fcitx5's current
+# input method is keyboard-us (#693). It knows keyboard-us, sebtype and rime (a real Fcitx5 drops others from
+# its groups); Work's first write fails. With FAKE_FCITX5_PROFILE it saves its groups there as Fcitx5 does:
+# at its start, at Save and at each write. FAKE_FCITX5_MODE: no-sebtype (doesn't know SebType's yet),
+# list-fails or group-fails (Work).
 cat > "$sb/fake-fcitx5.py" <<'PY'
 import os, dbus, dbus.service, dbus.mainloop.glib
 from gi.repository import GLib
@@ -138,6 +140,8 @@ class Controller(dbus.service.Object):
     def CurrentInputMethod(self): return "keyboard-us"
     @dbus.service.method(C, out_signature="s")
     def CurrentInputMethodGroup(self): return "Default"
+    @dbus.service.method(C, out_signature="i")
+    def State(self): return 1
     @dbus.service.method(C, out_signature="a(ssssssb)")
     def AvailableInputMethods(self):
         known = ("keyboard-us", "rime") if mode == "no-sebtype" else ("keyboard-us", "sebtype", "rime")
