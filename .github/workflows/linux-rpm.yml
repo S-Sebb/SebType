@@ -5,7 +5,7 @@
 # nobara-pc runs (linux/versions.sh), here with the runner to itself (tools/lib.sh). linux/test-rpms.sh
 # installs it as an update does, also over 0.2.0. The run's artifact "sebtype-linux-setup" holds the installer;
 # android/release.sh attaches it.
-# Kept 14 days from main, 3 from PRs, like the Windows setup (#418).
+# Kept 3 days from main and 1 from PRs, like the Windows setup: the account's artifact storage is shared (#418).
 name: Linux RPM
 
 on:
@@ -116,4 +116,4 @@ jobs:
           name: sebtype-linux-setup
           path: out/${{ steps.inputs.outputs.setup }}
           if-no-files-found: error
-          retention-days: ${{ github.ref == 'refs/heads/main' && 14 || 3 }}
+          retention-days: ${{ github.ref == 'refs/heads/main' && 3 || 1 }}
