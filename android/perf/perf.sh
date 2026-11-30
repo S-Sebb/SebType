@@ -721,7 +721,7 @@ compare_reference() {
   fi
   # SebType with all three languages, as the reference was: its own phases' lines join this run's
   IME_PKG=dev.sebb.sebtype COMPARE_ZH=1 COMPARE_JA=1 PERF_OUT="$out/sebtype" "$self" --compare > "$out/sebtype.log" 2>&1
-  cat "$out/sebtype/results.txt" >> "$results" 2>/dev/null || result FAIL sebtype "no results, see $out/sebtype.log"
+  [[ -s $out/sebtype/results.txt ]] && tee -a "$results" < "$out/sebtype/results.txt" || result FAIL sebtype "no results, see $out/sebtype.log"
   python3 -I android/perf/reference.py compare "$ref" "$out/sebtype/run" > "$out/compare.tsv" ||
     { result FAIL compare "see $out/compare.tsv"; return 1; }
   while IFS=$'\t' read -r name label s r noise verdict; do
@@ -737,7 +737,7 @@ compare_reference() {
     echo "|---|---|---|---|---|"
     awk -F'\t' 'NF == 6 { print "| " $2 " | " $3 " | " $4 " | " $5 " | " $6 " |" }' "$out/compare.tsv"
   } > "$out/perf.md"
-  cat "$out/perf.md"; echo; cat "$results"
+  echo; cat "$out/perf.md"
   ! grep -q '^FAIL' "$results"
 }
 
