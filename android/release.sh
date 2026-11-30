@@ -4,13 +4,40 @@
 # from the same commit (docs/install.md): the Windows setup and the Linux installer.
 # Run from a clean checkout of origin/main, after the PR that bumps VERSION has merged and its Windows
 # setup and Linux RPM runs have passed.
-#   android/release.sh            build, check and publish
-#   android/release.sh --dry-run  check the tag and download the PC installers, then stop: no build, no release
+#   android/release.sh --notes-file NOTES            build, check and publish
+#   android/release.sh --notes-file NOTES --dry-run  show the key folder and the release body, check the tag and
+#                                                    download the PC installers, then stop: no build, no release
+# NOTES is the owner-approved patch notes (Decisions #2, 2026-11-21 format); the release body is NOTES up to its
+# "<!-- not included -->" line, which starts the internal list of changes left out. Keep NOTES outside the
+# checkout (e.g. the release's scratch folder): an untracked file in it stops the release as uncommitted changes.
+# The release key is in ~/.config/sebtype-release (SEBTYPE_KEY_DIR overrides it), not ~/.config/sebtype, where
+# tools/lib.sh's test_key would sign every test build with it (#603, #692).
 set -euo pipefail
 source "$(dirname "$0")/../tools/lib.sh"
 source "$(dirname "$0")/../linux/versions.sh"
 cd "$(dirname "$0")/.."
-dry=; [[ ${1:-} == --dry-run ]] && dry=1
+dry= notes=
+while (($#)); do
+  case $1 in
+    --dry-run) dry=1 ;;
+    --notes-file) notes=${2:?--notes-file needs a file}; shift ;;
+    *) echo "usage: android/release.sh --notes-file NOTES [--dry-run]" >&2; exit 1 ;;
+  esac
+  shift
+done
+[[ -f $notes ]] || { echo "release: --notes-file NOTES (the approved patch notes) is required" >&2; exit 1; }
+version=$(cat VERSION)
+# Up to the "not included" marker, trailing blank lines dropped.
+body=$(sed '/^<!-- not included -->/,$d' "$notes")
+[[ $body == *"SebType $version"* ]] ||
+  { echo "release: $notes doesn't say \"SebType $version\" before <!-- not included -->: not this release's notes?" >&2; exit 1; }
+export SEBTYPE_KEY_DIR=${SEBTYPE_KEY_DIR:-$HOME/.config/sebtype-release}
+[[ -f $SEBTYPE_KEY_DIR/sebtype-release.jks && -f $SEBTYPE_KEY_DIR/keystore.password ]] ||
+  { echo "release: SebType's release key isn't in $SEBTYPE_KEY_DIR (sebtype-release.jks, keystore.password)" >&2; exit 1; }
+if [[ -n $dry ]]; then
+  echo "release: key folder $SEBTYPE_KEY_DIR" >&2
+  printf 'release: body (%s lines):\n%s\n' "$(wc -l <<<"$body")" "$body" >&2
+fi
 
 git fetch -q --tags origin main
 [[ -z $(git status --porcelain --ignore-submodules=none) ]] || { echo "release: uncommitted changes" >&2; exit 1; }
@@ -18,7 +45,6 @@ git fetch -q --tags origin main
   { echo "release: HEAD is not origin/main; the version code counts main's commits" >&2; exit 1; }
 gh auth status >/dev/null 2>&1 || { echo "release: gh is not logged in" >&2; exit 1; }
 
-version=$(cat VERSION)
 tag="v$version"
 head=$(git rev-parse HEAD)
 # Each release bumps VERSION in its own PR, so a tag that exists means this version is out already.
@@ -70,5 +96,5 @@ apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | tail -1)
   { echo "release: APK not signed with SebType's release key (certificate SHA-256 $release_cert)" >&2; exit 1; }
 
 gh release create "$tag" "$asset" "$setup" "$linux_setup" --target "$head" --title "SebType $version" \
-  --notes "SebType $version: the Android app (arm64-v8a, $(du -h "$asset" | cut -f1)), the Windows setup ($(du -h "$setup" | cut -f1)), and the Linux installer for Fedora and Nobara ($SEBTYPE_LINUX_SETUP, $(du -h "$linux_setup" | cut -f1); run \`sh $SEBTYPE_LINUX_SETUP\`, see pc/linux/README.md). It installs as an update over the earlier releases, 0.1.30-sebtype.<n>, from when the Android app was based on FUTO Keyboard 0.1.30 (until #262); it now contains none of FUTO's code. SebType's own code (MIT) with the components README.md lists under their licences."
+  --notes "$body"
 echo "release: published $tag"

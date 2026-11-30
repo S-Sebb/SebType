@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests android/release.sh without publishing (#420), and the release APK's version.
+# Tests android/release.sh without publishing (#420, #692), and the release APK's version.
 #   ISSUE=<n> android/test/release.sh   one line per check; logs in ~/scratch/SebType/<ISSUE>/test-release-*.log
 # release.sh --dry-run runs in a clone whose origin/main is main's latest commit with successful Windows setup
 # and Linux RPM runs (origin is a local repo, gh talks to GitHub through GH_REPO), with this checkout's release.sh laid
@@ -40,7 +40,8 @@ trap 'rm -rf "$tmp"' EXIT
 git init -q --bare "$tmp/origin.git"
 echo "$(git rev-parse --path-format=absolute --git-common-dir)/objects" > "$tmp/origin.git/objects/info/alternates"
 printf '/VERSION\n' > "$tmp/excludes"
-# dry_run <commit> <version> <log>: release.sh --dry-run where main is <commit> and VERSION is <version>.
+# dry_run <commit> <version> <log>: release.sh --dry-run where main is <commit> and VERSION is <version>, with
+# notes for <version> whose "not included" list must not reach the body.
 # A VERSION that <commit> tracks with another value is committed over it, and the local origin's main moved
 # there. Commits from before VERSION existed get it untracked, kept out of git status by core.excludesFile.
 dry_run() {
@@ -54,8 +55,9 @@ dry_run() {
       git -C "$tmp/origin.git" fetch -q "$tmp/clone" HEAD &&
       git -C "$tmp/origin.git" update-ref refs/heads/main FETCH_HEAD || return 1
   fi
+  printf 'SebType %s: test notes.\n\n### Fixed\n- A test fix.\n\n<!-- not included -->\n- internal-only line\n' "$2" > "$tmp/notes.md"
   GH_REPO=S-Sebb/SebType GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.excludesFile GIT_CONFIG_VALUE_0="$tmp/excludes" \
-    timeout 300 "$tmp/clone/android/release.sh" --dry-run > "$out/test-release-$3.log" 2>&1
+    timeout 300 "$tmp/clone/android/release.sh" --notes-file "$tmp/notes.md" --dry-run > "$out/test-release-$3.log" 2>&1
 }
 
 # The Windows setup and the single Linux installer (#427).
@@ -68,6 +70,8 @@ both_dry() {
 }
 if [[ -z $both_sha ]]; then
   result SKIP dry-run "no main commit has both a Windows setup and a Linux installer run yet (once #427 is on main)"
+elif gh release view "v$(git show "$both_sha:VERSION")" >/dev/null 2>&1; then
+  result SKIP dry-run "${both_sha:0:10}'s version is published already, so it stops at the tag check (until the next VERSION bump)"
 elif both_dry; then result PASS dry-run "the Windows setup and Linux installer from ${both_sha:0:10}'s runs"
 else result FAIL dry-run "see $out/test-release-dry-run.log"; fi
 rm -f "$out"/SebType-setup-*.exe "$out"/SebType-setup-*-linux-x86_64.sh
@@ -87,6 +91,16 @@ published=$(gh release list --limit 1 --exclude-drafts --json tagName -q '.[0].t
 if ! dry_run "$(git rev-parse HEAD)" "${published#v}" tag-exists && grep -q "release: $published exists" "$out/test-release-tag-exists.log"; then
   result PASS tag-exists "refuses $published"
 else result FAIL tag-exists "see $out/test-release-tag-exists.log"; fi
+# The dry run shows the key folder and the body, cut at "<!-- not included -->" (#692).
+log=$out/test-release-tag-exists.log
+if grep -q "^release: key folder $SEBTYPE_KEY_DIR\$" "$log" && grep -q "^- A test fix\.\$" "$log" && ! grep -q "internal-only" "$log"; then
+  result PASS notes-body "the key folder and the notes up to <!-- not included -->"
+else result FAIL notes-body "see $log"; fi
+# Without the approved notes nothing goes further.
+if ! GH_REPO=S-Sebb/SebType timeout 60 android/release.sh --dry-run > "$out/test-release-no-notes.log" 2>&1 &&
+  grep -q "notes-file NOTES (the approved patch notes) is required" "$out/test-release-no-notes.log"; then
+  result PASS no-notes "refuses a release without --notes-file"
+else result FAIL no-notes "see $out/test-release-no-notes.log"; fi
 
 # An unpublished version so release.sh passes the tag check and reaches the CI run checks.
 unpublished=99.99.99

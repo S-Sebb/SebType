@@ -44,8 +44,9 @@ on first use by `tools/android-tools.sh`. Bazel's output roots (Mozc's builds) a
 user. `BAZEL_CACHE=<folder on a local disk>` names another, for a cold-cache build.
 
 A release APK is built unsigned and signed with `apksigner` (scheme v2 alone, RSA), so two builds of a
-commit are the same file. The key is only on nobara-pc, so a release is built there; elsewhere
-`SEBTYPE_UNSIGNED=1` builds one unsigned. On a machine without the real key, the test scripts that build a
+commit are the same file. The key is on yanglab16 in `~/.config/sebtype-release`, which only
+`android/release.sh` reads, so a release is built there; `SEBTYPE_UNSIGNED=1` builds one unsigned. On a
+machine without a key in `~/.config/sebtype` (yanglab16 included), the test scripts that build a
 release (`android/test/emulator.sh`, `privacy.sh` and the others) sign it with that machine's own test key,
 `CN=SebType test key`, which `tools/lib.sh`'s `test_key` makes once in the tests' cache
 (`scratch/cache/test-key`) and every run shares: don't make keys by hand or delete that one.
@@ -100,7 +101,7 @@ time and memory:
 ### Android
 
 ```
-android/build.sh release        # signed arm64-v8a release APK (keystore in ~/.config/sebtype)
+android/build.sh release        # signed arm64-v8a release APK (keystore in ~/.config/sebtype or SEBTYPE_KEY_DIR)
 android/build.sh debug          # debug arm64-v8a APK, the one the emulator tests run
 android/build.sh debug-x86_64   # debug APK for an x86_64 emulator
 android/build.sh unit-tests     # the app's JVM unit tests
