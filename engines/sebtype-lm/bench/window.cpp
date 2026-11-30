@@ -29,14 +29,13 @@ struct Rule {
 
 std::string window(const std::string &line, Rule r, std::string &last) {
     if (line.size() <= r.max) return last = line;
-    const size_t latest = line.size() - (r.max - r.step);
-    if (r.step && !last.empty()) {
-        const auto at = line.rfind(last, latest);
-        if (at != std::string::npos && at >= line.size() - r.max && line[at - 1] == ' ')
-            return last = line.substr(at);
-    }
-    const auto space = r.step ? line.rfind(' ', latest - 1) : line.find(' ', latest);
-    return last = space == std::string::npos || space + 1 < line.size() - r.max ? "" : line.substr(space + 1);
+    const size_t earliest = line.size() - r.max, latest = line.size() - (r.max - r.step);
+    if (r.step && !last.empty())
+        for (auto at = line.rfind(last, latest); at != std::string::npos && at >= earliest; at = line.rfind(last, at - 1))
+            if (line[at - 1] == ' ') return last = line.substr(at);
+    auto space = r.step ? line.rfind(' ', latest - 1) : std::string::npos;
+    if (space == std::string::npos || space + 1 < earliest) space = line.find(' ', latest);
+    return last = space == std::string::npos ? "" : line.substr(space + 1);
 }
 
 std::string lower(std::string s) {
