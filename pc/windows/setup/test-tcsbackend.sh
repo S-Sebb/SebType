@@ -328,8 +328,8 @@ if [ "${ONLY:-}" = compare ]; then
   # Its exit says only whether a row is worse, which its FAIL lines say too; no table at all is a FAIL of its own.
   # A stale reference is compared with this run's reference runs, and stored from them.
   measured=(); [ -n "$stale" ] && measured=(measured TCSBackEnd "${versions[@]:0:3}" "$harness" "COMPARE_RUNS=${COMPARE_RUNS:-5}")
-  { echo "$reference_info"
-    python3 -I "$here/compare-table.py" "$out/logs" "$out/compare.md" "$reference" "${measured[@]}" || [ -s "$out/compare.md" ] ||
+  echo "$reference_info" >> "$out/results.txt"  # shown at the start already
+  { python3 -I "$here/compare-table.py" "$out/logs" "$out/compare.md" "$reference" "${measured[@]}" || [ -s "$out/compare.md" ] ||
     echo "FAIL compare-table: compare-table.py wrote no table (logs: $out/logs)"; } | tee -a "$out/results.txt"
   cp "$out/compare.md" "$TASK_OUT/compare-windows-$stamp.md" 2>/dev/null
 fi
