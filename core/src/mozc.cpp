@@ -168,7 +168,7 @@ class Mozc final : public Engine {
     undoable_ = !lastCommit_.empty() && before.ends_with(lastCommit_);
     if (later_) in.set_request_suggestion(false);
     const bool taken = send(in);
-    suggesting_ = later_ && taken && composing() && page_.empty();
+    suggesting_ = later_ && taken && composing() && !converting_;
     return taken;
   }
   bool updating() override { return suggesting_; }
@@ -176,11 +176,14 @@ class Mozc final : public Engine {
     if (suggesting_) command(SessionCommand::SEBTYPE_SUGGEST);
   }
   // On TCSBackEnd an idle Mozc's first key took 150 ms, its suggestions 260 more, paging Mozc back in (#674): a
-  // word typed and converted in a session of its own brings that back, leaving this one's typing and undo as
-  // they are. Nothing is committed, so nothing is learned.
+  // word typed and converted in a session of its own brings that back, leaving this one's typing as it is.
+  // Nothing is committed, so nothing is learned. A new session clears every session's undo (Mozc's
+  // SessionHandler::UpdateSessions), so not while the last commit can be undone.
   void warm() override {
     using namespace std::chrono;
-    if (touch_ || mozc_->loading() || !mozc_->open() || steady_clock::now() - lastCall_ < seconds(10)) return;
+    if (touch_ || !lastCommit_.empty() || mozc_->loading() || !mozc_->open() ||
+        steady_clock::now() - lastCall_ < seconds(10))
+      return;
     lastCall_ = steady_clock::now();
     Input in;
     Output out;
@@ -552,6 +555,7 @@ class Mozc final : public Engine {
     ids_.clear();
     aux_.clear();
     if (out.has_candidate_window()) parseCandidates(out.candidate_window());
+    converting_ = out.has_all_candidate_words();  // conversion, or suggestions: none to come
     // Ctrl+Backspace only asks for the undo (Session::RequestUndo): it comes with this command, as
     // fcitx5-mozc sends it, where the commit is still just before the caret (key()). Only the last one.
     if (!touch_ && out.has_callback() && out.callback().session_command().type() == SessionCommand::UNDO &&
@@ -628,7 +632,7 @@ class Mozc final : public Engine {
   const bool touch_;
   // MozcPaths::laterSuggestions, and whether the last key's are still to come
   const bool later_;
-  bool suggesting_ = false;
+  bool suggesting_ = false, converting_ = false;
   std::chrono::steady_clock::time_point lastCall_;  // warm(): how long Mozc has been idle
   uint64_t session_ = 0;
   bool direct_ = false;

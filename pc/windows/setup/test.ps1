@@ -209,7 +209,7 @@ if ($Typing) {
       if (-not $ok) { throw "$what did not come to the front ($why)" }
     }
     # -Only compare (#54, #659): SebType's Chinese and Japanese next to Weixin IME (the owner's 中文 reference since
-    # #674; Microsoft Pinyin stays as mspinyin, for a look) and the Microsoft
+    # #674; Microsoft Pinyin is mspinyin, typed only when COMPARE_IMES names it) and the Microsoft
     # Japanese IME, the same keys typed the same way into the test's own TSF text field. Each run
     # (compare-<ime>-r<n>) is a fresh process, so each input method's in-process memory is its own and its
     # first pass is cold there; the input methods' own processes (sebtype-server, wetype_*) stay up, as they do
@@ -1137,7 +1137,7 @@ namespace SebTypeSetupTest {
       }
       # The reference input methods back next to SebType's, in each language's list.
       $ll = New-WinUserLanguageList en-US
-      $ll.Add((New-Object Microsoft.InternationalSettings.Commands.WinUserLanguage zh-Hans-CN)); $ll[1].InputMethodTips.Clear(); $ll[1].InputMethodTips.Add($ZhTip); $ll[1].InputMethodTips.Add("0804:$WeixinClsid$WeixinProfile"); $ll[1].InputMethodTips.Add('0804:{81D4E9C9-1D3B-41BC-9E6C-4B40BF79E35E}{FA550B04-5AD7-411F-A5AC-CA038EC515D7}')
+      $ll.Add((New-Object Microsoft.InternationalSettings.Commands.WinUserLanguage zh-Hans-CN)); $ll[1].InputMethodTips.Clear(); $ll[1].InputMethodTips.Add($ZhTip); if ($CompareImes -match 'weixin') { $ll[1].InputMethodTips.Add("0804:$WeixinClsid$WeixinProfile") }; if ($CompareImes -match 'mspinyin') { $ll[1].InputMethodTips.Add('0804:{81D4E9C9-1D3B-41BC-9E6C-4B40BF79E35E}{FA550B04-5AD7-411F-A5AC-CA038EC515D7}') }
       $ll.Add((New-Object Microsoft.InternationalSettings.Commands.WinUserLanguage ja)); $ll[2].InputMethodTips.Clear(); $ll[2].InputMethodTips.Add($JaTip); $ll[2].InputMethodTips.Add('0411:{03B5835F-F03C-411B-9CE2-AA23E1171E36}{A76C93D9-5523-4E90-AAFA-4DB112F9AC76}')
       Set-WinUserLanguageList $ll -Force -WarningAction SilentlyContinue
       Result compare-languages INFO (Languages)

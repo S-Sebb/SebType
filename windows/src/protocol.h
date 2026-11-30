@@ -1,5 +1,6 @@
 // SebType on Windows: what the text service in each app and the one SebType server per session say to each
-// other over the server's named pipe. One request and one reply per connection. MIT, SebType.
+// other over the server's named pipe: one reply to each request, on a connection the app keeps while the reply
+// says so (#674). MIT, SebType.
 #pragma once
 
 #include <sebtype/types.h>
@@ -84,6 +85,9 @@ struct Reply {
   // and the reply to a Refresh is this app's state (another app may have typed since).
   bool updating = false;
   bool refreshed = false;
+  // From #674: the server keeps the connection for the app's next request (pipe.h's Guarded); one before it
+  // closes it after each reply.
+  bool keeps = false;
 };
 
 // Little-endian lengths and values, strings as UTF-8.
@@ -168,7 +172,7 @@ inline std::string encode(const Reply &r) {
     w.u32(m.kind), w.s(m.label), w.s(m.icon), w.b(m.checked), w.u32(static_cast<uint32_t>(m.lang));
   }
   w.s(r.notice), w.b(r.busy), w.b(r.forgets), w.b(r.langBusy), w.s(r.forgetError), w.i32(r.deleteBefore), w.b(r.settings);
-  w.b(r.updating), w.b(r.refreshed);
+  w.b(r.updating), w.b(r.refreshed), w.b(r.keeps);
   return w.out;
 }
 
@@ -195,6 +199,7 @@ inline bool decode(const std::string &in, Reply &r) {
   r.deleteBefore = rd.atEnd() ? 0 : rd.i32();
   if (!rd.atEnd()) r.settings = rd.b();
   if (!rd.atEnd()) r.updating = rd.b(), r.refreshed = rd.b();
+  r.keeps = !rd.atEnd() && rd.b();
   return rd.ok();
 }
 

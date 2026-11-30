@@ -177,6 +177,8 @@ class TextService final : public ITfTextInputProcessorEx,
   Reply reply_;
   bool leaving_ = false;  // another keyboard is being activated: what was typed is dropped (#301)
   bool pinyinRow_ = true;  // pinyinRowSetting(), read as each word starts
+  // What is typed shows in the app's text, not the window's pinyin row: 日本語's always.
+  bool inlinePreedit() const { return reply_.lang == Lang::Japanese || !pinyinRow_; }
   RECT caret_{};
   // OnTestKeyDown already sent this key; OnKeyDown takes its answer instead of sending it again.
   struct Tested {

@@ -312,7 +312,8 @@ void serve(HANDLE pipe) {
   serveConnection(
       pipe,
       [&](const Request &q, std::string &out) {
-        const Reply r = handle(q, pipe);
+        Reply r = handle(q, pipe);
+        r.keeps = q.op != Op::Quit;
         out = encode(r);
         updating = r.updating;
         warm = q.op == Op::Language || q.op == Op::FocusIn ? q.lang : Lang::English;

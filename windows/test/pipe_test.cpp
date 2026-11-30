@@ -35,7 +35,8 @@ std::atomic<int> resets{0};  // Reset requests
 std::atomic<int> gone{0};    // requests whose app had stopped waiting once the server got to them
 std::atomic<int> cleared{0};  // Resets that dropped what was being typed
 std::atomic<int> connections{0};  // connections the server took
-std::atomic<bool> closeAfter{false};  // the server closes each connection after its reply
+std::atomic<bool> closeAfter{false};  // the server closes each connection after its reply, said to be kept
+std::atomic<bool> older{false};       // and says so, as a server before #674
 std::mutex lock;
 Composer composer;  // as the server's
 
@@ -54,8 +55,9 @@ void serve(HANDLE pipe) {
     }
     Reply r;
     r.taken = true;
+    r.keeps = !older;
     out = encode(r);
-    return !closeAfter;
+    return !closeAfter && !older;
   }, [] {});
 }
 
@@ -168,11 +170,17 @@ int main() {
   CHECK(t.ok && !g.down() && gone == 0);
 
   // The next keys go over the same connection; one the server closed (as a restarted server's are) is
-  // replaced, each key reaching it once.
+  // replaced, each key reaching it once. An older server's, closed after each reply, isn't kept.
   int took = connections, reachedBefore = keys;
   for (int i = 0; i < 10; ++i) CHECK(timed(g).ok);
   std::printf("10 keys: %d new connections (before #674: 10)\n", connections - took);
   CHECK(connections == took && keys == reachedBefore + 10);
+  older = true;
+  took = connections, reachedBefore = keys;
+  CHECK(timed(g).ok && timed(g).ok);
+  older = false;
+  CHECK(timed(g).ok);
+  CHECK(connections == took + 2 && keys == reachedBefore + 3);
   closeAfter = true;
   CHECK(timed(g).ok);
   closeAfter = false;

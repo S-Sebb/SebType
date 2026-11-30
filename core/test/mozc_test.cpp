@@ -30,7 +30,15 @@ struct FakeMozc : MozcTransport {
     const bool suggest = in.type() == Input::SEND_COMMAND && in.command().type() == SessionCommand::SEBTYPE_SUGGEST;
     if ((in.type() == Input::SEND_KEY && in.key().key_code() == 'k') || suggest) {
       out.mutable_preedit()->add_segment()->set_value("か");
-      if (in.request_suggestion() || suggest) out.mutable_candidate_window()->add_candidate()->set_value("蚊");
+      if (in.request_suggestion() || suggest) {
+        out.mutable_candidate_window()->add_candidate()->set_value("蚊");
+        out.mutable_all_candidate_words()->add_candidates()->set_value("蚊");
+      }
+    }
+    // Space converts か, its window hidden as Mozc's first conversion keeps it on the PCs.
+    if (in.type() == Input::SEND_KEY && in.key().special_key() == mozc::commands::KeyEvent::SPACE) {
+      out.mutable_preedit()->add_segment()->set_value("蚊");
+      out.mutable_all_candidate_words()->add_candidates()->set_value("蚊");
     }
     if (in.type() == Input::SEND_KEY && in.key().special_key() == mozc::commands::KeyEvent::ENTER) {
       out.mutable_result()->set_value("記者");
@@ -73,7 +81,7 @@ std::unique_ptr<MozcTransport> makeMozcTransport(const MozcPaths &) {
 }  // namespace sebtype
 
 namespace {
-constexpr Key Return{0xff0d}, CtrlBackspace{0xff08, mod::Ctrl}, K{'k'};
+constexpr Key Return{0xff0d}, CtrlBackspace{0xff08, mod::Ctrl}, K{'k'}, Space{0x20};
 }
 
 // Windows' server answers a key before its suggestions, which were nearly all of Mozc's time for it (#674).
@@ -95,7 +103,11 @@ TEST(MozcTest, LaterSuggestionsComeWithUpdate) {
   ASSERT_EQ(later->page().items.size(), 1u);
   EXPECT_EQ(later->page().items[0].text, "蚊");
   EXPECT_EQ(later->preedit().text(), "か");
-  // Nothing to come after a key that leaves nothing typed, or once another request answered.
+  // Nothing to come after a key that converts, one that leaves nothing typed, or once another request answered.
+  later->key(Space);
+  EXPECT_EQ(later->preedit().text(), "蚊");
+  EXPECT_FALSE(later->updating());
+  later->clear();
   later->key(K);
   later->clear();
   EXPECT_FALSE(later->updating());

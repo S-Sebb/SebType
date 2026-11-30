@@ -199,8 +199,8 @@ keyboard on the same PC on every row, within run-to-run noise (Decisions #2, 202
 is Weixin IME (微信输入法, Tencent's WeType) for 中文 (Decisions #2, 2026-11-29: not Microsoft Pinyin, which
 Windows may favour) and the Microsoft Japanese IME for 日本語, built into Windows (Windows Server 2022 too).
 `PERF_RUN=1 pc/windows/setup/test-tcsbackend.sh` installs SebType silently for the test user and puts the
-two references next to SebType's in its language list (Microsoft Pinyin too, which `COMPARE_IMES` can add
-as `mspinyin`).
+two references next to SebType's in its language list (Microsoft Pinyin too when `COMPARE_IMES` names
+`mspinyin`).
 
 Weixin IME is installed on the test PC once, by hand, with its default settings: its full installer from
 Tencent's page (`https://z.weixin.qq.com/`, the Windows download, `WeTypeSetup_<version>_2.exe`), fetched

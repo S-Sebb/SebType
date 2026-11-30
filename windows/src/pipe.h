@@ -198,8 +198,8 @@ class Guarded {
   bool down() const { return down_; }
 
  private:
-  // On a kept connection, else on a new one: a kept one the server closed (it quit, or restarted) fails before
-  // the request goes out.
+  // On a kept connection, else on a new one, kept while the server says it keeps it (an older one closes each
+  // after its reply): a kept one the server closed (it quit, or restarted) fails before the request goes out.
   bool send(const Request &request, Reply &reply) {
     HANDLE pipe = INVALID_HANDLE_VALUE;
     {
@@ -208,7 +208,7 @@ class Guarded {
     }
     bool sent = false;
     if (pipe != INVALID_HANDLE_VALUE) {
-      if (exchange(pipe, request, reply, replyMs_, sent)) return keep(pipe), true;
+      if (exchange(pipe, request, reply, replyMs_, sent)) return keep(pipe, reply.keeps), true;
       const DWORD error = GetLastError();
       CloseHandle(pipe);
       SetLastError(error);
@@ -216,13 +216,14 @@ class Guarded {
     }
     pipe = connect(1000);
     if (pipe == INVALID_HANDLE_VALUE) return false;
-    if (exchange(pipe, request, reply, replyMs_, sent)) return keep(pipe), true;
+    if (exchange(pipe, request, reply, replyMs_, sent)) return keep(pipe, reply.keeps), true;
     const DWORD error = GetLastError();
     CloseHandle(pipe);  // the server sees the app gone (clientGone) when it gets to the request
     SetLastError(error);
     return false;
   }
-  void keep(HANDLE pipe) {
+  void keep(HANDLE pipe, bool kept) {
+    if (!kept) return void(CloseHandle(pipe));
     std::lock_guard<std::mutex> hold(idleLock_);
     idle_.push_back(pipe);
   }

@@ -136,18 +136,18 @@ def main(logs, table):
 
     # All three languages in use: both languages' in-app parts and the input methods' own processes, per round.
     # SebType's 中文 and 日本語 share one sebtype-server, measured after each round's 日本語 run.
-    zh, ja, py, ms = (
+    zh, ja, wx, ms = (
         runs(logs, i) for i in ("sebtype-zh", "sebtype-ja", "weixin", "msime")
     )
     kb = lambda r, k: int(r.get(k) or 0)
     total, own = ([], []), ([], [])
-    for n in sorted(set(zh) & set(ja) & set(py) & set(ms)):
+    for n in sorted(set(zh) & set(ja) & set(wx) & set(ms)):
         # A round counts only with SebType's server and Weixin IME's processes found: none would read as 0 MB.
-        if all("in_app_private_kb" in r[n] for r in (zh, ja, py, ms)) and all(
-            r[n].get("own_procs") for r in (zh, ja, py)
+        if all("in_app_private_kb" in r[n] for r in (zh, ja, wx, ms)) and all(
+            r[n].get("own_procs") for r in (zh, ja, wx)
         ):
             ours_own = max(kb(zh[n], "own_private_kb"), kb(ja[n], "own_private_kb"))
-            theirs_own = kb(py[n], "own_private_kb") + kb(ms[n], "own_private_kb")
+            theirs_own = kb(wx[n], "own_private_kb") + kb(ms[n], "own_private_kb")
             own[0].append(ours_own / 1024)
             own[1].append(theirs_own / 1024)
             total[0].append(
@@ -161,7 +161,7 @@ def main(logs, table):
             total[1].append(
                 (
                     theirs_own
-                    + kb(py[n], "in_app_private_kb")
+                    + kb(wx[n], "in_app_private_kb")
                     + kb(ms[n], "in_app_private_kb")
                 )
                 / 1024
@@ -169,7 +169,7 @@ def main(logs, table):
     names = lambda rs: (
         ", ".join(sorted({r.get("own_procs") or "none" for r in rs.values()})) or "none"
     )
-    ref = f"the references' ({names(py)}; {names(ms)})"
+    ref = f"the references' ({names(wx)}; {names(ms)})"
     rows.append(
         (
             "own-process-memory",
