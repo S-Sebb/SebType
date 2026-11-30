@@ -1093,6 +1093,15 @@ TEST(EnglishModel, ALongContextPredictsAsItsWindowAloneAndEditsEarlierTextAgain)
   };
   std::string filler;
   while (filler.size() < 20000) filler += "The quick brown fox jumps over the lazy dog. ";
+  // Also in text that repeats itself, where an earlier copy of the window started one 135 characters longer,
+  // whose words the next job decoded again (#681).
+  sebtype_lm::Model repeated(EN_MODEL);
+  repeated.nextWords(filler, 5);
+  EXPECT_EQ(repeated.window(filler + "the quick"), repeated.window(filler) + " the quick");
+  repeated.nextWords(filler + "the quick", 5);
+  EXPECT_EQ(repeated.window(filler + "the quick brown"), repeated.window(filler) + " the quick brown");
+  // After a word longer than the window (a pasted link), the words after it.
+  EXPECT_EQ(model.window("see " + std::string(320, 'a') + " thanks for the"), "thanks for the");
   const std::string text = filler + "Thank you very";
   const std::string window = model.window(text);
   EXPECT_LE(window.size(), 300u);
