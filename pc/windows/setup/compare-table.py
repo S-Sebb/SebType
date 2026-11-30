@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """SebType next to its reference input methods on Windows (#659, #674: Weixin IME for 中文): the side-by-side table of test.ps1's
--Only compare runs (compare-<ime>-r<n>.txt, key=value lines), and one PASS or FAIL line per row.
+-Only compare runs (compare-<ime>-r<n>.txt, key=value lines) whose typing step passed (driver-results.txt),
+and one PASS or FAIL line per row.
 
     compare-table.py <logs folder> <table.md>
 
@@ -10,7 +11,6 @@ worse when its median is above the reference's by more than the noise, better wh
 same (Decisions #2, 2026-11-29: SebType ships when no row is worse). Exit 0 when no row is worse.
 """
 
-import re
 import statistics
 import sys
 from pathlib import Path
@@ -48,18 +48,21 @@ MISSED = {
 
 
 def runs(logs, ime):
-    """{run number: {key: value}} of an input method's runs."""
+    """{run number: {key: value}} of an input method's runs whose typing step passed."""
+    # A run that failed timed something else, or only part of it (an input method that typed English
+    # letters, Weixin IME at times in a fresh app; a word the hook missed, #674): the driver's outcome decides.
+    results = (
+        (Path(logs) / "driver-results.txt").read_text(encoding="utf-8-sig").splitlines()
+    )
     out = {}
     for f in sorted(Path(logs).glob(f"compare-{ime}-r*.txt")):
+        if not any(line.startswith(f"PASS {f.stem}:") for line in results):
+            continue
         values = {}
         for line in f.read_text(encoding="utf-8-sig").splitlines():
             k, sep, v = line.partition("=")
             if sep:
                 values.setdefault(k, v)
-        # A run whose input method typed English letters (Weixin IME, at times, in a fresh app, #674) timed no
-        # Chinese or Japanese: its typing step fails, and it is left out here.
-        if "committed" in values and not re.search("[぀-ヿ一-鿿]", values["committed"]):
-            continue
         for key, (sent, changed) in MISSED.items():
             if values.get(sent, "0") not in ("", "0") and values.get(changed):
                 values[key] = str(100 * (1 - int(values[changed]) / int(values[sent])))
@@ -94,12 +97,9 @@ def verdict(ours, theirs):
 
 
 def cell(values, unit, fmt):
+    """The median, the range and the number of runs it is over."""
     m = statistics.median(values)
-    return (
-        f"{m:{fmt}} {unit} ({min(values):{fmt}}–{max(values):{fmt}})"
-        if len(values) > 1
-        else f"{m:{fmt}} {unit}"
-    )
+    return f"{m:{fmt}} {unit} ({min(values):{fmt}}–{max(values):{fmt}}, {len(values)} runs)"
 
 
 def main(logs, table):
