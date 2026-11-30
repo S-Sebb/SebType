@@ -246,8 +246,9 @@ if ($Typing) {
         $want = '{0:x4} {1}' -f $l, $c.ToUpperInvariant()
         if ($tsf::Active() -ne $want) { throw "$name isn't active: $($tsf::Active())" }
         # Microsoft Pinyin on TCSBackEnd starts in English and ignores Open and a write of TSF's conversion
-        # mode; Shift, its own 中/英 key, switches it. Weixin IME the same, should it start in English.
-        if ($name -in 'mspinyin', 'weixin' -and -not ($tsf::Mode() -band 1)) { Keys Shift_L; $tsf::Settle(300) }
+        # mode; Shift, its own 中/英 key, switches it. Weixin IME's mode reads 0 in 中 too, so what it types
+        # decides there (Latin, below).
+        if ($name -eq 'mspinyin' -and -not ($tsf::Mode() -band 1)) { Keys Shift_L; $tsf::Settle(300) }
       }
       function Ms([string]$s) { if ($s) { @($s -split ',' | ForEach-Object { [double]::Parse($_, [Globalization.CultureInfo]::InvariantCulture) }) } else { @() } }
       # One word: its keys and the ones that end it; returns each key's ms until the field first changed
@@ -272,6 +273,8 @@ if ($Typing) {
         $tsf::Clear(); Keys (@($w.ToCharArray() | ForEach-Object { "$_" }) + $(if ($name -in 'sebtype-zh', 'weixin', 'mspinyin') { 'space' } else { 'space', 'Return' })); $tsf::Settle(500)
         $tsf::Text().Trim()
       }
+      # Weixin IME typing English: its 中/英 isn't TSF's mode (always 0 there), so the letters it committed tell.
+      function Latin($name, $text) { $name -eq 'weixin' -and $text -cmatch '^[a-z]+$' }
       $zh = $ime -in 'sebtype-zh', 'weixin', 'mspinyin'
       $words = if ($zh) { $pinyin } else { $romaji }
       $tail = if ($zh) { @('Escape') } else { @('space', 'Escape', 'Escape') }
@@ -285,7 +288,11 @@ if ($Typing) {
           $said = foreach ($name in (Get-Content "$out\compare-imes.txt") -split ',') {
             Use $name
             $text = $null; $until = (Get-Date).AddSeconds(60)
-            while ((Get-Date) -lt $until -and ($text = Commits $name) -notmatch '[぀-ヿ一-鿿]') { Start-Sleep 3 }
+            while ((Get-Date) -lt $until -and ($text = Commits $name) -notmatch '[぀-ヿ一-鿿]') {
+              # A word left composing (its Space lost on the way) is dropped; Weixin IME's English letters, Shift.
+              Keys Escape; if (Latin $name $text) { Keys Shift_L }
+              Start-Sleep 3
+            }
             if ($text -notmatch '[぀-ヿ一-鿿]') { throw "$name committed '$text' after 60 s, not Chinese or Japanese" }
             "$name $text"
           }
@@ -325,8 +332,15 @@ if ($Typing) {
         $k, $e = $tsf::TakeTimes() -split '\|'; $k = Ms $k; $e = Ms $e
         if ($k.Count -ne 1) { throw "the hook saw $($k.Count) keys for the first key" }
         $fe = @($e | Where-Object { $_ -ge $k[0] } | Select-Object -First 1)
-        Out first_key_ms $(if ($fe) { '{0:F1}' -f ($fe[0] - $k[0]) } else { -1 })
+        $first = if ($fe) { '{0:F1}' -f ($fe[0] - $k[0]) } else { -1 }
         Keys Escape; $tsf::Settle(200)
+        # Weixin IME's English letter outlasts Escape: Shift, its 中/英 key, until a letter composes. That
+        # first key then timed no composition: the run gives none (-1).
+        for ($n = 0; Latin $ime ($tsf::Text().Trim()); $n++) {
+          if ($n -eq 3) { throw "$ime still typed English letters after Shift $n times" }
+          $first = -1; $tsf::Clear(); Keys Shift_L; Keys n Escape; $tsf::Settle(200)
+        }
+        Out first_key_ms $first
         # Three passes over the words; the first is the cold one.
         $all = @(foreach ($pass in 1..3) { foreach ($w in $words) { Word $w $tail $pass } })
         foreach ($set in @{ tag = ''; keys = $all }, @{ tag = 'cold_'; keys = @($all | Where-Object pass -EQ 1) }) {
