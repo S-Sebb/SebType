@@ -245,17 +245,21 @@ std::string Model::window(const std::string &context) const {
     // window each time, 8x a short field's cost on the phone (#359). It is found by the last window's text,
     // not by its offset: the engine's context is the field's last 1,000 characters, cut again whenever it
     // reads the field. engines/sebtype-lm/bench/bench.sh chose 300 and 150: as good as a fixed 300.
+    // The last window's latest copy: in text that repeats itself, an earlier one started a longer window,
+    // whose tokens up to the last window's start were decoded again, 50 ms on the phone (#681). So a moved
+    // start leaves CONTEXT_CHARS - CONTEXT_STEP or more too, or the next call took an earlier copy.
     const auto newline = context.rfind('\n');
     std::string line = context.substr(newline == std::string::npos ? 0 : newline + 1);
     line.erase(line.find_last_not_of(' ') + 1);
     if (line.size() <= CONTEXT_CHARS) return line;
+    const size_t latest = line.size() - (CONTEXT_CHARS - CONTEXT_STEP);
     if (!mWindow.empty()) {
-        const auto at = line.find(mWindow, line.size() - CONTEXT_CHARS);
-        if (at != std::string::npos && line.size() - at >= CONTEXT_CHARS - CONTEXT_STEP && line[at - 1] == ' ')
+        const auto at = line.rfind(mWindow, latest);
+        if (at != std::string::npos && at >= line.size() - CONTEXT_CHARS && line[at - 1] == ' ')
             return line.substr(at);
     }
-    const auto space = line.find(' ', line.size() - (CONTEXT_CHARS - CONTEXT_STEP));
-    return space == std::string::npos ? "" : line.substr(space + 1);
+    const auto space = line.rfind(' ', latest - 1);
+    return space == std::string::npos || space + 1 < line.size() - CONTEXT_CHARS ? "" : line.substr(space + 1);
 }
 
 std::vector<int> Model::contextTokens(const std::string &context) {
