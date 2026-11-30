@@ -198,9 +198,15 @@ Windows has no speed or memory budget of its own: SebType ships when it's no wor
 keyboard on the same PC on every row, within run-to-run noise (Decisions #2, 2026-11-29). The reference
 is Weixin IME (微信输入法, Tencent's WeType) for 中文 (Decisions #2, 2026-11-29: not Microsoft Pinyin, which
 Windows may favour) and the Microsoft Japanese IME for 日本語, built into Windows (Windows Server 2022 too).
-`PERF_RUN=1 pc/windows/setup/test-tcsbackend.sh` installs SebType silently for the test user and puts the
-two references next to SebType's in its language list (Microsoft Pinyin too when `COMPARE_IMES` names
-`mspinyin`).
+`PERF_RUN=1 pc/windows/setup/test-tcsbackend.sh` installs SebType silently for the test user and measures
+its 中文 and 日本語 against the references' numbers stored for TCSBackEnd, `pc/windows/perf-reference/TCSBackEnd.tsv`
+(#685, the format in `docs/development.md`'s Performance): each reference row's value per run, the Windows
+build and both references' text service versions it depends on, and `app-start-kb`, the app's private memory
+before any input method in the run that measured them. When the file is stale (another Windows build or
+reference version, or a row whose version in `setup/compare-table.py` changed) or with `PERF_REFERENCE=1`,
+the run says why, puts both references next to SebType's in the test user's language list (Microsoft Pinyin
+too when `COMPARE_IMES` names `mspinyin`) and types them too, compares SebType with those runs and rewrites
+the file from them, when every row has 2 or more, to be committed with the change.
 
 Weixin IME is installed on the test PC once, by hand, with its default settings: its full installer from
 Tencent's page (`https://z.weixin.qq.com/`, the Windows download, `WeTypeSetup_<version>_2.exe`), fetched
@@ -217,7 +223,8 @@ warm-up does, to check it typed in that input method, the same for all four.
 - **One untimed word of each first**, so each input method's own process is up and ready, as from a
   person's logon (SebType's server deploys Rime when it starts).
 - **Then `COMPARE_RUNS` runs (default 5) of each, interleaved** (SebType 中文, Weixin IME, SebType
-  日本語, Microsoft Japanese, then again), so what drifts on the machine falls on all of them alike. Each run
+  日本語, Microsoft Japanese, then again, the references only when they are measured), so what drifts on the
+  machine falls on all of them alike. Each run
   is a fresh app process: its in-app memory is that input method's alone, and its first pass is cold there.
 - **Per key**: from the key entering the session (a low-level hook) to the input method's first change of
   the field's text, its composition. SebType's 中文 types its pinyin inline for this (`PinyinRow=0`, the
@@ -226,12 +233,14 @@ warm-up does, to check it typed in that input method, the same for all four.
   timed alone, with a second to answer. A key the field didn't change for before the next key came is
   no time but a **missed key**: its own row, the share of a run's keys, so a slow tail can't drop out
   of the percentiles unseen (Space's conversions alike).
-- **Memory** is private bytes: the app's growth from before the input method was switched on to after its
-  typing, and the input method's own processes after typing (SebType's `sebtype-server`, which holds both
+- **Memory** is private bytes: the app's growth from before any input method was switched on to after the
+  input method's typing (one starting memory for every run, the median of the measuring run's, stored with
+  the references: a run's own reading jumps by about 3 MB, #674), and the input method's own processes after typing (SebType's `sebtype-server`, which holds both
   languages; Weixin IME's `wetype_*`; Microsoft's Japanese IME runs inside the app). The
   both-languages row adds each round's own processes and both in-app parts.
 - **The noise rule** (`setup/compare-table.py`): each side's value is the median of its runs, and a row's
-  noise is the larger of the two sides' spreads, slowest run minus fastest. SebType is **worse** when its
+  noise is the larger of the two sides' spreads, slowest run minus fastest: SebType's in this run and the
+  reference's stored ones. SebType is **worse** when its
   median is above the reference's by more than the noise, **better** when below by more, else **the same**. A
   worse row is a FAIL line; the table, with each side's median and range, goes to
   `~/scratch/SebType/<issue>/compare-windows-<time>.md`.
@@ -241,7 +250,7 @@ warm-up does, to check it typed in that input method, the same for all four.
   absolute, so a restart fails.
 
 `COMPARE_IMES` (comma-separated: `sebtype-zh`, `weixin`, `sebtype-ja`, `msime`, and `mspinyin`) narrows a run, for a
-look at one input method. A table needs all four. TCSBackEnd has 2 vCPU and 1.9 GB, so compare the columns,
+look at one input method; a table needs both of SebType's, and, when the references are measured, both of theirs. TCSBackEnd has 2 vCPU and 1.9 GB, so compare the columns,
 not the absolute numbers with another PC. The results of each release are in `docs/perf/`.
 
 `setup/test-focus-out.ps1` checks, on a PC with SebType installed and in the logged-on person's session,

@@ -1,7 +1,8 @@
 """A reference keyboard's stored numbers, which the perf harnesses compare SebType with (#684).
 
-The reference (Gboard on a phone, Fcitx5's Pinyin and fcitx5-mozc on Linux) is measured once per device and kept
-in the repo, one file per platform and device: android/perf/reference/<model>.tsv, pc/linux/perf-reference/<machine>.tsv.
+The reference (Gboard on a phone, Fcitx5's Pinyin and fcitx5-mozc on Linux, Weixin IME and the Microsoft Japanese
+IME on Windows) is measured once per device and kept in the repo, one file per platform and device:
+android/perf/reference/<model>.tsv, pc/linux/perf-reference/<machine>.tsv, pc/windows/perf-reference/<device>.tsv.
 Tab-separated, "#" starts a comment; each line's first column says what it holds:
 
   depends   <what> <value>   what the numbers depend on: the device, its OS build, the keyboard's version. A run

@@ -3,9 +3,12 @@
 # and puts TCSBackEnd back as found. One command, no arguments, in tcs-vpn's namespace (devices skill):
 #   systemctl --user start tcs-vpn; tcs-run bash pc/windows/setup/test-tcsbackend.sh
 # (settings go through env: tcs-run env PERF_RUN=1 bash …; stop the VPN after).
-# PERF_RUN=1 is the performance run (#54, #659), the same as ONLY=compare: SebType's 中文 and 日本語 next to
-# Weixin IME (#674) and the Microsoft Japanese IME, the same keys through each, COMPARE_RUNS runs (default 5)
-# each, interleaved; compare-table.py turns them into the side-by-side table ($out/compare.md, and
+# PERF_RUN=1 is the performance run (#54, #659), the same as ONLY=compare: SebType's 中文 and 日本語,
+# COMPARE_RUNS runs (default 5) each, interleaved, against the numbers of Weixin IME (#674) and the Microsoft
+# Japanese IME stored for TCSBackEnd (pc/windows/perf-reference/TCSBackEnd.tsv, #685). When they are stale
+# (another Windows build or IME version, or a row measured another way) or with PERF_REFERENCE=1, both
+# references run in turn with SebType's, the same keys through each, and the file is rewritten from their
+# runs, to be committed. compare-table.py turns them into the side-by-side table ($out/compare.md, and
 # ~/scratch/SebType/<issue>/compare-windows-<time>.md), one line per row: FAIL where SebType is worse than
 # the reference by more than the run-to-run noise. SOAK_MIN and COMPARE_IMES (comma-separated) narrow it.
 # ONLY=picnic runs only the Picnic candidate window's pictures (#162), with TCSBackEnd's own checks.
@@ -60,8 +63,13 @@ out=$TASK_OUT/73-setup-tcsbackend-$stamp  # each run its own: none deletes anoth
 lock=/tmp/agent-locks/devices/tcsbackend.lock
 [ -n "${PERF_RUN:-}" ] && export ONLY=compare
 # How long test.ps1 may take: the comparison's runs and soak take longer (test.ps1 waits as long for its driver).
-minutes=60
-[ "${ONLY:-}" = compare ] && minutes=$(( 35 + 2 * ${COMPARE_RUNS:-5} * $(tr ',' '\n' <<<"${COMPARE_IMES:-sebtype-zh,weixin,sebtype-ja,msime}" | wc -l) + ${SOAK_MIN:-12} ))
+# The lock is taken for all four input methods; the wait is set again once the stored references are read.
+compare_imes=${COMPARE_IMES:-sebtype-zh,weixin,sebtype-ja,msime}
+timeout_min() {
+  minutes=60
+  [ "${ONLY:-}" = compare ] && minutes=$(( 35 + 2 * ${COMPARE_RUNS:-5} * $(tr ',' '\n' <<<"$compare_imes" | wc -l) + ${SOAK_MIN:-12} ))
+}
+timeout_min
 branch=$(git -C "$repo" branch --show-current)
 if [ -z "${HOLDING:-}" ]; then
   exec env HOLDING=1 devq -w 3600 -m $((minutes + 15)) -n "sebtype installer test on TCSBackEnd ($branch)" "$lock" bash "$0"
@@ -204,8 +212,35 @@ grep -q '^folders: .*True' "$out/before.txt" && { echo "BLOCKED preflight: a Seb
 grep -qE '^users: \S*\bsebtype-test\b' "$out/before.txt" && { echo "BLOCKED preflight: a sebtype-test user exists on TCSBackEnd already"; exit 1; }
 grep -qE "^pending renames in SebType's folder: [1-9]" "$out/before.txt" && { echo "BLOCKED preflight: renames pending in C:\\Program Files\\SebType until a restart (Setup would ask for one)"; exit 1; }
 
+reference=$repo/pc/windows/perf-reference/TCSBackEnd.tsv stale=
+if [ "${ONLY:-}" = compare ]; then
+  # What the stored references depend on: the Windows build and each one's registered text service's version.
+  tps <<'EOF' > "$out/versions.txt"
+$v = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+"$($v.ProductName) $($v.DisplayVersion) build $($v.CurrentBuild).$($v.UBR)"
+foreach ($c in '{86598FB9-66A2-463E-B9C2-AEB906D477AD}', '{03B5835F-F03C-411B-9CE2-AA23E1171E36}') {
+  $dll = (Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\CLSID\$c\InprocServer32" -ErrorAction SilentlyContinue).'(default)'
+  if ($dll -and (Test-Path $dll)) { "$(Split-Path -Leaf $dll) $((Get-Item $dll).VersionInfo.ProductVersion)" } else { 'not installed' }
+}
+EOF
+  mapfile -t versions < "$out/versions.txt"
+  stale=$(python3 -I "$here/compare-table.py" stale "$reference" TCSBackEnd "${versions[@]:0:3}")
+  [ "${PERF_REFERENCE:-}" = 1 ] && stale=${stale:-PERF_REFERENCE=1}
+  if [ -n "$stale" ]; then
+    reference_info="INFO compare-reference: stale (${stale//$'\n'/; }): Weixin IME and the Microsoft Japanese IME run too"
+  else
+    reference_info="INFO compare-reference: SebType against the stored references (${reference#"$repo/"})"
+    [ -z "${COMPARE_IMES:-}" ] && compare_imes=sebtype-zh,sebtype-ja
+  fi
+  echo "$reference_info"
+  imes_arg=" -CompareImes $compare_imes"
+  timeout_min
+  # A reference measured with uncommitted harness changes says so
+  harness=$(git -C "$repo" rev-parse --short HEAD)$([ -z "$(git -C "$repo" status --porcelain -- pc/windows/setup tools/perf_reference.py)" ] || echo +changes)
+fi
+
 # shellcheck disable=SC2016
-sed "s/ PERFRUN/${ONLY:+ -Only $ONLY}${SOAK_MIN:+ -SoakMinutes $SOAK_MIN}${COMPARE_IMES:+ -CompareImes $COMPARE_IMES}${COMPARE_RUNS:+ -CompareRuns $COMPARE_RUNS}/" > "$out/run.ps1" <<'EOF'
+sed "s/ PERFRUN/${ONLY:+ -Only $ONLY}${SOAK_MIN:+ -SoakMinutes $SOAK_MIN}${imes_arg:-}${COMPARE_RUNS:+ -CompareRuns $COMPARE_RUNS}/" > "$out/run.ps1" <<'EOF'
 $d = 'C:\sebtype-setup-test'
 Start-Transcript "$d\run.log" | Out-Null
 try {
@@ -291,7 +326,10 @@ iconv -f UTF-8 "$out/logs/setup-results.txt" 2>/dev/null | sed 's/^\xef\xbb\xbf/
 [ -s "$out/results.txt" ] || echo "FAIL results: test.ps1 wrote no results (logs: $out/logs)"
 if [ "${ONLY:-}" = compare ]; then
   # Its exit says only whether a row is worse, which its FAIL lines say too; no table at all is a FAIL of its own.
-  { python3 "$here/compare-table.py" "$out/logs" "$out/compare.md" || [ -s "$out/compare.md" ] ||
+  # A stale reference is compared with this run's reference runs, and stored from them.
+  measured=(); [ -n "$stale" ] && measured=(measured TCSBackEnd "${versions[@]:0:3}" "$harness" "COMPARE_RUNS=${COMPARE_RUNS:-5}")
+  { echo "$reference_info"
+    python3 -I "$here/compare-table.py" "$out/logs" "$out/compare.md" "$reference" "${measured[@]}" || [ -s "$out/compare.md" ] ||
     echo "FAIL compare-table: compare-table.py wrote no table (logs: $out/logs)"; } | tee -a "$out/results.txt"
   cp "$out/compare.md" "$TASK_OUT/compare-windows-$stamp.md" 2>/dev/null
 fi

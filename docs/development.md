@@ -266,15 +266,17 @@ stay absolute.
 
 The reference keyboard's numbers are stored, one file per platform and device (#684): the phone's in
 `android/perf/reference/<model>.tsv` (Gboard on the Redmi K50 Pro, `22011211C.tsv`), Linux's in
-`pc/linux/perf-reference/<machine>.tsv` (Fcitx5's Pinyin and fcitx5-mozc). Each holds what the numbers depend on
+`pc/linux/perf-reference/<machine>.tsv` (Fcitx5's Pinyin and fcitx5-mozc), Windows' in
+`pc/windows/perf-reference/<device>.tsv` (Weixin IME and the Microsoft Japanese IME on TCSBackEnd, #685). Each holds what the numbers depend on
 (`depends` lines: the device, its OS build, the keyboard's version), when and with which harness they were
 measured, and per row each run's value, so the noise is known. A comparison run measures SebType alone and
 compares each row with the stored values: the noise is the larger spread of SebType's values in this run and
 the stored ones. The reference is measured again only when a `depends` value changed, or a row's version (how
-the harness measures it: bump it in `android/perf/reference.py` or `pc/linux/perf-compare.py` when a change
-measures that row another way), or with `PERF_REFERENCE=1`. The run then says why, measures the reference once
-and rewrites its file, to be committed with the change. `tools/perf_reference.py` reads and writes the files;
-`python3 -I tools/test-perf-reference.py` checks it offline.
+the harness measures it: bump it in `android/perf/reference.py`, `pc/linux/perf-compare.py` or
+`pc/windows/setup/compare-table.py` when a change measures that row another way), or with `PERF_REFERENCE=1`.
+The run then says why, measures the reference once and rewrites its file, to be committed with the change.
+`tools/perf_reference.py` reads and writes the files; `python3 -I tools/test-perf-reference.py` checks it, and
+Windows' `compare-table.py` with it, offline.
 Each final run's report is in `docs/perf/`; the first, next to other IMEs, is
 [2026-11-12](perf/2026-11-12.md), Linux's SebType add-on (#190) is in [2026-11-15](perf/2026-11-15.md), and the English model's rankings
 and what a space gets (`perf.sh --english`, #320) in [2026-11-18-english-ranking](perf/2026-11-18-english-ranking.md).
