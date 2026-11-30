@@ -44,7 +44,7 @@ tap as (
   select ts, min(coalesce(lead(ts) over (order by ts), ts + 1000000000), ts + 1000000000) as next_ts
   from ev where down
 ),
--- A correction that won (中, #478): its redraw comes after this section, the key's own work before it. The
+-- A correction that won (中, #478): its redraw comes after this section starts, the key's own work before. The
 -- correction's own "SebType zh fix" section can't tell: one that a key made stale still runs after that key.
 fixed as (
   select s.ts from slice s join thread_track tt on s.track_id = tt.id join thread t using (utid)

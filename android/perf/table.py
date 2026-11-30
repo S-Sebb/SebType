@@ -172,11 +172,11 @@ for lang, d, name in (("en", en, "EN"), ("zh", zh, "中"), ("ja", ja, "日")):
         "frame that drew the key's first new list (中 can redraw it after a pause, #478)",
     )
     row(
-        f"{name} key → keyboard idle, median / p95",
+        f"{name} key → {'first list' if lang == 'zh' else 'keyboard'} idle, median / p95",
         p(column(lang, "settle_ms")),
         lang,
         "last keyboard frame before the next key (700 ms apart), incl. key preview animation"
-        + (", before a correction's redraw" if lang == "zh" else ""),
+        + (", or before a correction's redraw" if lang == "zh" else ""),
     )
 # 中 weighs typo corrections once typing pauses for 300 ms (#478) and redraws the list when one wins (#687)
 fixed = column("zh", "fix_ms")
