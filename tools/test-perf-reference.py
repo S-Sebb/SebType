@@ -151,18 +151,20 @@ with tempfile.TemporaryDirectory() as d:
         and len(rows) == len(table.versions()),
         (lines[:2], meta, rows.get("zh-key-p50")),
     )
-    got = perf_reference.stale(ref, dict(zip(table.DEPENDS, DEPENDS)), table.versions())
+    got = table.stale(ref, *DEPENDS)
     check("windows-current", got == [], got)
-    got = perf_reference.stale(
-        ref,
-        dict(zip(table.DEPENDS, DEPENDS[:2] + ["wetype 3.1", DEPENDS[3]])),
-        table.versions(),
-    )
+    got = table.stale(ref, *DEPENDS[:2], "wetype 3.1", DEPENDS[3])
     check(
         "windows-new-ime",
         got == ["weixin: stored wetype 3.0.3.11, now wetype 3.1"],
         got,
     )
+    # The versions not read (an ssh that failed): never "current"
+    try:
+        got = table.stale(ref, "TCSBackEnd")
+    except ValueError:
+        got = "refused"
+    check("windows-versions-unread", got == "refused", got)
 
     # SebType alone against the stored references: its in-app memory less the stored base, not this run's
     alone = f"{d}/alone"

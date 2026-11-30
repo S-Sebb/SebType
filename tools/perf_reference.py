@@ -25,18 +25,20 @@ KINDS = ("depends", "setting", "measured")
 def read(path):
     """-> ({kind: {name: value}} for depends, setting and measured; {row: (version, unit, [values], label)})"""
     meta, rows = {k: {} for k in KINDS}, {}
-    for line in open(path, encoding="utf-8"):
-        f = line.rstrip("\n").split("\t")
-        if f[0] in KINDS:
-            meta[f[0]][f[1]] = f[2]
-        elif f[0] == "row":
-            rows[f[1]] = (f[2], f[3], [float(v) for v in f[4].split(",")], f[5])
+    with open(path, encoding="utf-8") as lines:
+        for line in lines:
+            f = line.rstrip("\n").split("\t")
+            if f[0] in KINDS:
+                meta[f[0]][f[1]] = f[2]
+            elif f[0] == "row":
+                rows[f[1]] = (f[2], f[3], [float(v) for v in f[4].split(",")], f[5])
     return meta, rows
 
 
 def stale(path, depends, versions):
     """Why the stored reference can't be compared with ([] when it can): a changed depends value, or a row that
-    is missing or was measured another way. depends: {what: value now}; versions: {row: its version now}."""
+    is missing or was measured another way. depends: {what: value now}; versions: {row: its version now}.
+    """
     try:
         meta, rows = read(path)
     except FileNotFoundError:

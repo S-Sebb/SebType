@@ -224,6 +224,7 @@ def main(logs, table, reference, *measured):
     if measured:
         # This run measured the references too: compared with them, and stored when every row has 2 or more runs.
         _, *depends, harness, nruns = measured
+        depends = dict(zip(DEPENDS, depends, strict=True))
         b = base(logs)
         theirs = measure(logs, 1, b)
         short = [f"{name} ({len(v)})" for name, _, _, _, v, _ in theirs if len(v) < 2]
@@ -236,7 +237,7 @@ def main(logs, table, reference, *measured):
             perf_reference.write(
                 reference,
                 COMMENT,
-                dict(zip(DEPENDS, depends)),
+                depends,
                 {},
                 {
                     "date": datetime.date.today().isoformat(),
@@ -290,11 +291,16 @@ def main(logs, table, reference, *measured):
     return 1 if worse else 0
 
 
+def stale(reference, *depends):
+    """Why the stored references can't be compared with; every depends value is needed, so that one not read
+    can't leave the stored numbers unchecked."""
+    return perf_reference.stale(
+        reference, dict(zip(DEPENDS, depends, strict=True)), versions()
+    )
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "stale":
-        why = perf_reference.stale(
-            sys.argv[2], dict(zip(DEPENDS, sys.argv[3:7])), versions()
-        )
-        print("\n".join(why))
+        print("\n".join(stale(*sys.argv[2:])))
         sys.exit()
     sys.exit(main(*sys.argv[1:]))

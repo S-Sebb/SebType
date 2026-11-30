@@ -224,7 +224,9 @@ foreach ($c in '{86598FB9-66A2-463E-B9C2-AEB906D477AD}', '{03B5835F-F03C-411B-9C
 }
 EOF
   mapfile -t versions < "$out/versions.txt"
-  stale=$(python3 -I "$here/compare-table.py" stale "$reference" TCSBackEnd "${versions[@]:0:3}")
+  # Unread, they would leave the stored numbers unchecked (or store an error as a version)
+  [ "${#versions[@]}" = 3 ] || { echo "BLOCKED preflight: the Windows build and the references' versions not read ($(paste -sd' ' "$out/versions.txt"))"; exit 1; }
+  stale=$(python3 -I "$here/compare-table.py" stale "$reference" TCSBackEnd "${versions[@]}")
   [ "${PERF_REFERENCE:-}" = 1 ] && stale=${stale:-PERF_REFERENCE=1}
   if [ -n "$stale" ]; then
     reference_info="INFO compare-reference: stale (${stale//$'\n'/; }): Weixin IME and the Microsoft Japanese IME run too"
@@ -327,7 +329,7 @@ iconv -f UTF-8 "$out/logs/setup-results.txt" 2>/dev/null | sed 's/^\xef\xbb\xbf/
 if [ "${ONLY:-}" = compare ]; then
   # Its exit says only whether a row is worse, which its FAIL lines say too; no table at all is a FAIL of its own.
   # A stale reference is compared with this run's reference runs, and stored from them.
-  measured=(); [ -n "$stale" ] && measured=(measured TCSBackEnd "${versions[@]:0:3}" "$harness" "COMPARE_RUNS=${COMPARE_RUNS:-5}")
+  measured=(); [ -n "$stale" ] && measured=(measured TCSBackEnd "${versions[@]}" "$harness" "COMPARE_RUNS=${COMPARE_RUNS:-5}")
   echo "$reference_info" >> "$out/results.txt"  # shown at the start already
   { python3 -I "$here/compare-table.py" "$out/logs" "$out/compare.md" "$reference" "${measured[@]}" || [ -s "$out/compare.md" ] ||
     echo "FAIL compare-table: compare-table.py wrote no table (logs: $out/logs)"; } | tee -a "$out/results.txt"
