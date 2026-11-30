@@ -26,6 +26,7 @@
 #include <sebtype/core.h>
 #include <sebtype/hosts.h>
 
+#include "gate.h"
 #include "pipe.h"
 
 #include <sddl.h>
@@ -142,6 +143,7 @@ std::unique_ptr<Engine> makeEngine(Lang lang) {
 constexpr wchar_t kServerMutex[] = L"Local\\SebType.Server";
 std::mutex lock;
 Core *core = nullptr;
+CoreGate *gate = nullptr;  // the requests' turns at core, under lock
 Composer composer;  // under lock
 
 Reply state(bool taken, std::string commit = {}) {
@@ -188,23 +190,14 @@ void follow(Lang lang) {
   core->takeNotice(true);  // Windows shows its own switcher
 }
 
-// Requests waiting for the core: what serve() does after a reply waits for them.
-std::atomic<int> waiting{0};
-
 Reply handle(const Request &q, HANDLE pipe) {
   const DWORD asked = GetTickCount();
-  std::unique_lock<std::mutex> hold(lock, std::defer_lock);
+  const auto hold = gate->enter(q);
   // A Refresh, which the app's thread waits for, doesn't wait for the core (#674): it asks again in a frame.
-  if (q.op == Op::Refresh) {
-    if (!hold.try_lock()) {
-      Reply r;
-      r.pending = true;
-      return r;
-    }
-  } else {
-    ++waiting;
-    hold.lock();
-    --waiting;
+  if (!hold.owns_lock()) {
+    Reply r;
+    r.pending = true;
+    return r;
   }
   const DWORD started = GetTickCount();
   // The app stopped waiting (pipe.h's Guarded) and typed the key itself: done now, it would go in twice (#275).
@@ -322,29 +315,17 @@ SECURITY_ATTRIBUTES *pipeSecurity() {
 void serve(HANDLE pipe) {
   uint32_t quitBy = 0;
   bool quit = false;
-  bool updating = false;
-  Lang warm = Lang::English;
-  serveConnection(
-      pipe,
-      [&](const Request &q, std::string &out) {
-        Reply r = handle(q, pipe);
-        r.keeps = q.op != Op::Quit;
-        out = encode(r);
-        updating = r.updating;
-        warm = q.op == Op::Language || q.op == Op::FocusIn ? q.lang : Lang::English;
-        quit = q.op == Op::Quit;
-        quitBy = q.client;
-        return !quit;
-      },
-      // Once the app has its reply (#674): Mozc's suggestions for the key, which the text service's Refresh
-      // reads, and the language an app turned to, ready for its first key. Not while another request waits for
-      // the core: it goes first, and a later reply's turn here does these if they are still wanted.
-      [&] {
-        if ((!updating && warm == Lang::English) || waiting) return;
-        std::lock_guard<std::mutex> hold(lock);
-        if (Engine *e = updating ? core->running(core->language()) : nullptr) e->update();
-        if (Engine *e = core->running(warm)) e->warm();
-      });
+  serveConnection(pipe, [&](const Request &q, std::string &out) {
+    Reply r = handle(q, pipe);
+    r.keeps = q.op != Op::Quit;
+    out = encode(r);
+    // For the worker (#674): Mozc's suggestions for the key, which the text service's Refresh reads, and the
+    // language an app turned to, ready for its first key.
+    gate->later(r.updating, q.op == Op::Language || q.op == Op::FocusIn ? q.lang : Lang::English);
+    quit = q.op == Op::Quit;
+    quitBy = q.client;
+    return !quit;
+  });
   if (!quit) return;
   std::lock_guard<std::mutex> hold(lock);
   note(quitBy ? "quit, asked by app " + std::to_string(quitBy) : "quit, asked by /quit");
@@ -377,6 +358,11 @@ int run() {
   note("server started (" + origin + "): " + utf8(GetCommandLineW()));
   Core host(makeEngine, readSettings());
   core = &host;
+  static CoreGate turns(lock, [](bool suggest, Lang warm) {
+    if (Engine *e = suggest ? core->running(core->language()) : nullptr) e->update();
+    if (Engine *e = warm != Lang::English ? core->running(warm) : nullptr) e->warm();
+  });
+  gate = &turns;
   // The popup's words in Windows' display language when it is 中文 or 日本語 (#205).
   const LANGID ui = PRIMARYLANGID(GetUserDefaultUILanguage());
   host.setUiLanguage(ui == LANG_CHINESE ? Lang::Chinese : ui == LANG_JAPANESE ? Lang::Japanese : Lang::English);

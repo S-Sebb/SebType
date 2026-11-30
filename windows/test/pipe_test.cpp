@@ -3,10 +3,12 @@
 // again, first dropping what the keys it stopped waiting for began, and the server sees those requests'
 // apps gone; another app's typing since then is kept (Composer); a server that is gone while waited for lets
 // the text service start a new one. An app's calls share one connection, and one the server closed is replaced
-// with the request sent once (#674). Uses the real pipe
+// with the request sent once (#674); what a reply leaves for later holds up neither that connection nor a
+// Refresh (gate.h, #674). Uses the real pipe
 // name, so it skips while a SebType server runs. windows/build.ps1 runs it; it also builds with MinGW:
 //   x86_64-w64-mingw32-g++ -std=c++20 -O2 -static -I windows/src -I core/include windows/test/pipe_test.cpp -o pipe-test.exe
 // MIT, SebType.
+#include "gate.h"
 #include "pipe.h"
 
 #include <algorithm>
@@ -37,8 +39,16 @@ std::atomic<int> cleared{0};  // Resets that dropped what was being typed
 std::atomic<int> connections{0};  // connections the server took
 std::atomic<bool> closeAfter{false};  // the server closes each connection after its reply, said to be kept
 std::atomic<bool> older{false};       // and says so, as a server before #674
+std::atomic<bool> slowLater{false};   // a key's reply leaves slow work for later, as 日本語's suggestions
+HANDLE laterStarted = CreateEventW(nullptr, FALSE, FALSE, nullptr), laterDone = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 std::mutex lock;
 Composer composer;  // as the server's
+// The server's turns at its core, and its worker: the slow work holds the core until laterDone.
+CoreGate &gate = *new CoreGate(lock, [](bool suggest, Lang) {
+  if (!suggest) return;
+  SetEvent(laterStarted);
+  WaitForSingleObject(laterDone, 5000);
+});
 
 // Each connection, through the server's own loop: each request answered, unless it hangs, then only once it no
 // longer does.
@@ -47,18 +57,21 @@ void serve(HANDLE pipe) {
     if (q.op == Op::Key) ++keys;
     if (q.op == Op::Reset) ++resets;
     while (hang && !stop) Sleep(10);
+    Reply r;
     if (clientGone(pipe)) {
       ++gone;
+    } else if (const auto hold = gate.enter(q); !hold.owns_lock()) {
+      r.pending = true;  // as the server's handle()
     } else {
-      std::lock_guard<std::mutex> hold(lock);
       if (composer.resets(q)) ++cleared;
+      r.refreshed = q.op == Op::Refresh;
     }
-    Reply r;
     r.taken = true;
     r.keeps = !older;
     out = encode(r);
+    gate.later(q.op == Op::Key && slowLater, Lang::English);
     return !closeAfter && !older;
-  }, [] {});
+  });
 }
 
 HANDLE instance() {
@@ -163,41 +176,9 @@ void refreshOnlyForTheTypingApp() {
   CHECK(c.resets(mine) && !c.resets(other) && !c.resets(otherWindow) && c.resets(reset));
 }
 
-// What the server does after a reply (Mozc's suggestions, #674) is skipped when the app's next request is already
-// there: that one doesn't wait behind work for the last.
-void afterSkippedForAWaitingRequest() {
-  const std::wstring name = pipeName() + L".after";
-  HANDLE pipe = CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
-                                 1, 65536, 65536, 0, nullptr);
-  HANDLE written = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  int handled = 0, afters = 0;
-  std::thread serving([&] {
-    ConnectNamedPipe(pipe, nullptr);
-    serveConnection(pipe, [&](const Request &, std::string &out) {
-      if (handled++ == 0) WaitForSingleObject(written, 5000);  // both keys sent before the first reply
-      out = encode(Reply{});
-      return true;
-    }, [&] { ++afters; });
-  });
-  HANDLE app = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
-  DWORD mode = PIPE_READMODE_MESSAGE, n = 0;
-  SetNamedPipeHandleState(app, &mode, nullptr, nullptr);
-  const std::string q = encode(key());
-  for (int i = 0; i < 2; ++i) WriteFile(app, q.data(), static_cast<DWORD>(q.size()), &n, nullptr);
-  SetEvent(written);
-  char buf[4096];
-  for (int i = 0; i < 2; ++i) ReadFile(app, buf, sizeof(buf), &n, nullptr);
-  CloseHandle(app);
-  serving.join();
-  CloseHandle(written);
-  std::printf("2 keys, the second sent before the first's reply: after() ran %d times (before the fix: 2)\n", afters);
-  CHECK(handled == 2 && afters == 1);
-}
-
 int main() {
   replySuffix();
   refreshOnlyForTheTypingApp();
-  afterSkippedForAWaitingRequest();
   Reply r;
   if (call(Request{Op::State}, r, 0, 200)) {
     std::printf("SKIP a SebType server runs\n");
@@ -229,6 +210,32 @@ int main() {
   took = connections, reachedBefore = keys;
   CHECK(timed(g).ok && timed(g).ok);
   CHECK(connections == took + 1 && keys == reachedBefore + 2);
+
+  // What a key's reply leaves for later (日本語's suggestions, #674) runs on the server's worker, holding the
+  // core: a Refresh meanwhile, on the app's same kept connection, is told at once to ask again; a key waits only
+  // for the work under way; a text service before #674 (no thread) still waits for its Refresh.
+  slowLater = true;
+  CHECK(timed(g).ok);
+  slowLater = false;
+  CHECK(WaitForSingleObject(laterStarted, 1000) == WAIT_OBJECT_0);
+  Reply refreshed;
+  DWORD start = GetTickCount();
+  CHECK(g.call(Request{Op::Refresh}, refreshed) && refreshed.pending && !refreshed.refreshed);
+  const DWORD refreshMs = GetTickCount() - start;
+  std::thread([] { Sleep(200); SetEvent(laterDone); }).detach();
+  t = timed(g);
+  std::printf("while the later work runs: a Refresh %lu ms (before: until it ends), the next key %lu ms (it ends at 200)\n",
+              refreshMs, t.ms);
+  CHECK(refreshMs < 100 && t.ok && t.ms < 450);
+  slowLater = true;
+  CHECK(timed(g).ok);
+  slowLater = false;
+  CHECK(WaitForSingleObject(laterStarted, 1000) == WAIT_OBJECT_0);
+  std::thread([] { Sleep(200); SetEvent(laterDone); }).detach();
+  start = GetTickCount();
+  Request older674{Op::Refresh};
+  older674.client = GetCurrentProcessId();
+  CHECK(call(older674, refreshed, 1000, 1000) && !refreshed.pending && GetTickCount() - start >= 150);
 
   // It stops answering: the first key waits replyMs, the next ones fail at once and don't reach it.
   hang = true;
