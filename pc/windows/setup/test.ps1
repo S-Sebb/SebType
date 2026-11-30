@@ -270,8 +270,11 @@ if ($Typing) {
       # One word committed gives Chinese or Japanese: it was really this input method, and it is ready.
       function Commits($name) {
         $w = if ($name -in 'sebtype-zh', 'weixin', 'mspinyin') { $pinyin[0] } else { $romaji[0] }
-        $tsf::Clear(); Keys (@($w.ToCharArray() | ForEach-Object { "$_" }) + $(if ($name -in 'sebtype-zh', 'weixin', 'mspinyin') { 'space' } else { 'space', 'Return' })); $tsf::Settle(500)
-        $tsf::Text().Trim()
+        $tsf::Clear(); Keys (@($w.ToCharArray() | ForEach-Object { "$_" }) + $(if ($name -in 'sebtype-zh', 'weixin', 'mspinyin') { 'space' } else { 'space', 'Return' }))
+        # Up to 5 s for the word to commit: Weixin IME's first words in an app took about a second.
+        $until = (Get-Date).AddSeconds(5)
+        while (($t = $tsf::Text().Trim()) -notmatch '[぀-ヿ一-鿿]' -and (Get-Date) -lt $until) { $tsf::Settle(200) }
+        $t
       }
       # Weixin IME typing English: its 中/英 isn't TSF's mode (always 0 there), so the letters it committed tell.
       function Latin($name, $text) { $name -eq 'weixin' -and $text -cmatch '^[a-z]+$' }
@@ -285,18 +288,22 @@ if ($Typing) {
         if ($ime -eq 'warmup') {
           # Each input method's own process started and ready before the timed runs: a word of each committed,
           # tried for up to 60 s (SebType's server deploys Rime when it starts).
-          $said = foreach ($name in (Get-Content "$out\compare-imes.txt") -split ',') {
-            Use $name
-            $text = $null; $until = (Get-Date).AddSeconds(60)
-            while ((Get-Date) -lt $until -and ($text = Commits $name) -notmatch '[぀-ヿ一-鿿]') {
-              # A word left composing (its Space lost on the way) is dropped; Weixin IME's English letters, Shift.
-              Keys Escape; if (Latin $name $text) { Keys Shift_L }
-              Start-Sleep 3
-            }
-            if ($text -notmatch '[぀-ヿ一-鿿]') { throw "$name committed '$text' after 60 s, not Chinese or Japanese" }
-            "$name $text"
+          # Each its own check: one that fails leaves the others' warm-ups to run.
+          foreach ($name in (Get-Content "$out\compare-imes.txt") -split ',') {
+            try {
+              Use $name
+              $text = $null; $until = (Get-Date).AddSeconds(60)
+              while ((Get-Date) -lt $until -and ($text = Commits $name) -notmatch '[぀-ヿ一-鿿]') {
+                # A word left in the field, composing (its Space lost on the way) or Weixin IME's English
+                # letters, is dropped; for the letters, Shift too.
+                if ($text) { Keys Escape }
+                if (Latin $name $text) { Keys Shift_L }
+                Start-Sleep 3
+              }
+              if ($text -notmatch '[぀-ヿ一-鿿]') { throw "committed '$text' after 60 s, not Chinese or Japanese" }
+              Result "$Typing-$name" PASS $text
+            } catch { Result "$Typing-$name" FAIL $_.Exception.Message }
           }
-          Result $Typing PASS ($said -join ', ')
           return
         }
         if ($ime -eq 'soak') {

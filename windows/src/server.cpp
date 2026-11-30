@@ -319,9 +319,10 @@ void serve(HANDLE pipe) {
     Reply r = handle(q, pipe);
     r.keeps = q.op != Op::Quit;
     out = encode(r);
-    // For the worker (#674): Mozc's suggestions for the key, which the text service's Refresh reads, and the
-    // language an app turned to, ready for its first key.
-    gate->later(r.updating, q.op == Op::Language || q.op == Op::FocusIn ? q.lang : Lang::English);
+    // For the worker (#674): Mozc's suggestions for the key, which the text service's Refresh reads (中文's
+    // list comes from its model's own worker, update() has none to make), and the language an app turned to,
+    // ready for its first key.
+    gate->later(r.updating && r.lang == Lang::Japanese, q.op == Op::Language || q.op == Op::FocusIn ? q.lang : Lang::English);
     quit = q.op == Op::Quit;
     quitBy = q.client;
     return !quit;
@@ -358,7 +359,7 @@ int run() {
   note("server started (" + origin + "): " + utf8(GetCommandLineW()));
   Core host(makeEngine, readSettings());
   core = &host;
-  static CoreGate turns(lock, [](bool suggest, Lang warm) {
+  CoreGate turns(lock, [](bool suggest, Lang warm) {
     if (Engine *e = suggest ? core->running(core->language()) : nullptr) e->update();
     if (Engine *e = warm != Lang::English ? core->running(warm) : nullptr) e->warm();
   });

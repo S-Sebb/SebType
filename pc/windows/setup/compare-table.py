@@ -151,7 +151,7 @@ def main(logs, table):
         rows.append(
             (
                 f"{ours_ime[8:]}-in-app-memory",
-                f"{lang} in the app (private, after typing − before)",
+                f"{lang} in the app (private, after typing − the run's median starting memory)",
                 *mb,
                 "MB",
                 ".1f",
