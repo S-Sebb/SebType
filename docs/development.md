@@ -270,7 +270,10 @@ and what a space gets (`perf.sh --english`, #320) in [2026-11-18-english-ranking
 Next to other IMEs, the same way (#54), with a 12-minute mixed-typing run (`SOAK_MIN`) for leaks and crashes:
 
 - Android: `android/perf/perf.sh --compare` (another installed keyboard: `IME_PKG`, `IME_ID`, `KEY_ROWS`,
-  `KEY_SPACE`) and `--soak` (SebType as installed); `--compare-device` and `--soak-device` on a phone.
+  `KEY_SPACE`; `COMPARE_ZH=1` and `COMPARE_JA=1` add 中 and 日, with `JA_KEY_FIRST` and `JA_KEY_SPACE` where its
+  日 layout's keys sit elsewhere) and `--soak` (SebType as installed, or another keyboard with the same
+  settings); `--compare-device` and `--soak-device` on a phone. Each keyboard reaches 中 and 日 by picking
+  them from the list its held globe shows.
 - Two SebType APKs (e.g. the last release and a change): `android/perf/compare-apks.sh OLD_APK NEW_APK`, their
   `--compare-device` rows alternately on the emulator, `RUNS` times each (default 2).
 - Linux: `pc/linux/compare.sh` (SebType's input method next to Fedora's fcitx5-rime and fcitx5-mozc, each in a private Fcitx5).
