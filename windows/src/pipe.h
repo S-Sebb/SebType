@@ -109,7 +109,8 @@ inline bool call(const Request &request, Reply &reply, DWORD connectMs = 1000, D
 
 // The server's side of a connection: each request in turn, answered by handle(request), until the app closes
 // it; one app keeps its connections for its next keys (Guarded). False from handle ends it after its reply;
-// after() runs once each reply is out, while the app reads it.
+// after() runs once each reply is out, while the app reads it, unless the app's next request is already there:
+// what after() does for the last one would only hold that one up (#674).
 template <class Handle, class After>
 void serveConnection(HANDLE pipe, Handle handle, After after) {
   for (bool open = true; open;) {
@@ -133,7 +134,8 @@ void serveConnection(HANDLE pipe, Handle handle, After after) {
     std::string out;
     open = handle(q, out);
     if (!WriteFile(pipe, out.data(), static_cast<DWORD>(out.size()), &n, nullptr)) break;
-    after();
+    DWORD waiting = 0;
+    if (!(PeekNamedPipe(pipe, nullptr, 0, nullptr, &waiting, nullptr) && waiting)) after();
   }
   FlushFileBuffers(pipe);  // the last reply read before the connection goes
   DisconnectNamedPipe(pipe);
@@ -168,6 +170,7 @@ class Guarded {
 
   bool call(Request request, Reply &reply) {
     request.client = client_;
+    request.thread = GetCurrentThreadId();
     if (down_) {
       const DWORD now = GetTickCount();
       DWORD last = tried_;

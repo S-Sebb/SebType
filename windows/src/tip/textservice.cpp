@@ -728,7 +728,9 @@ void TextService::refresh() {
   // A key's edit runs when the app lets it (TF_ES_ASYNCDONTCARE) and takes its commit from reply_ then: until it
   // has, this tick waits, as replacing reply_ would drop the commit.
   if (!reply_.commit.empty()) return;
-  if (!server.call(q, r) || !r.refreshed) return stopRefreshing();
+  if (!server.call(q, r)) return stopRefreshing();
+  if (r.pending) return;  // the server was busy: the next tick asks again
+  if (!r.refreshed) return stopRefreshing();
   // Only the list came (日本語's suggestions after each key, #674): the window shows it, and the app's text, as it
   // is, isn't written again.
   const bool listOnly = composition_ && window_ && r.commit.empty() && !r.deleteBefore && r.notice.empty() &&
@@ -736,6 +738,8 @@ void TextService::refresh() {
   reply_ = std::move(r);
   if (listOnly) {
     window_->show(reply_, !inlinePreedit(), caret_);
+    if (button_) button_->update();
+    watchReadiness();
     watchUpdates();
   } else {
     apply(context_);

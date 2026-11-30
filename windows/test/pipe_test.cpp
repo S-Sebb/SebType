@@ -113,19 +113,20 @@ Took timed(Guarded &g, Op op = Op::Key) {
 }  // namespace
 
 // A reply from a server before #375 (no forgets, langBusy, forgetError), #376 (no deleteBefore), #374 (no
-// settings), #495 (no updating, refreshed) or #674 (no keeps) still decodes, with what it lacks 0 or false, so the caller can tell;
-// one from a newer one carries them. So does a request from a text service before #376 (no before).
+// settings), #495 (no updating, refreshed) or #674 (no keeps, pending) still decodes, with what it lacks 0 or false, so the
+// caller can tell; one from a newer one carries them. So does a request from a text service before #376 (no
+// before) or #674 (no thread).
 void replySuffix() {
   Reply now;
   now.commit = "x", now.busy = true, now.forgets = true, now.langBusy = true, now.forgetError = "segment.db: denied";
-  now.deleteBefore = 2, now.settings = true, now.updating = true, now.refreshed = true, now.keeps = true;
+  now.deleteBefore = 2, now.settings = true, now.updating = true, now.refreshed = true, now.keeps = true, now.pending = true;
   const std::string full = encode(now);
   Reply r;
   CHECK(decode(full, r) && r.commit == "x" && r.busy && r.forgets && r.langBusy && r.forgetError == now.forgetError &&
-        r.deleteBefore == 2 && r.settings && r.updating && r.refreshed && r.keeps);
-  const std::string before674 = full.substr(0, full.size() - 1);
+        r.deleteBefore == 2 && r.settings && r.updating && r.refreshed && r.keeps && r.pending);
+  const std::string before674 = full.substr(0, full.size() - 2);
   Reply k;
-  CHECK(decode(before674, k) && k.updating && k.refreshed && !k.keeps);
+  CHECK(decode(before674, k) && k.updating && k.refreshed && !k.keeps && !k.pending);
   const std::string before495 = before674.substr(0, before674.size() - 2);
   Reply u;
   CHECK(decode(before495, u) && u.settings && !u.updating && !u.refreshed && !u.keeps);
@@ -141,25 +142,62 @@ void replySuffix() {
   CHECK(!decode(before374.substr(0, before374.size() - 1), o));  // cut short within the suffix
 
   Request q = key();
-  q.before = "今日の記者";
+  q.before = "今日の記者", q.thread = 42;
   const std::string asked = encode(q);
   Request d;
-  CHECK(decode(asked, d) && d.before == q.before && d.key.sym == q.key.sym);
-  CHECK(decode(asked.substr(0, asked.size() - 4 - q.before.size()), d) && d.before.empty());
+  CHECK(decode(asked, d) && d.before == q.before && d.key.sym == q.key.sym && d.thread == 42);
+  const std::string before674q = asked.substr(0, asked.size() - 4);
+  CHECK(decode(before674q, d) && d.before == q.before && d.thread == 0);
+  CHECK(decode(before674q.substr(0, before674q.size() - 4 - q.before.size()), d) && d.before.empty());
 }
 
-// A Refresh reads the typing only for the app that typed last (#495): another app's would take its commit.
+// A Refresh reads the typing only for the app that typed last (#495): another app's would take its commit. Nor
+// for the same app's window on another thread (#674): its text service would write this one's typing into its
+// own field. A Reset, which drops what the app's unanswered keys began, is the app's, from whichever thread.
 void refreshOnlyForTheTypingApp() {
   Composer c;
-  Request k{Op::Key}, mine{Op::Refresh}, other{Op::Refresh};
-  k.client = mine.client = 1, other.client = 2;
+  Request k{Op::Key}, mine{Op::Refresh}, other{Op::Refresh}, otherWindow{Op::Refresh}, reset{Op::Reset};
+  k.client = mine.client = otherWindow.client = reset.client = 1, other.client = 2;
+  k.thread = mine.thread = 10, otherWindow.thread = reset.thread = 11;
   c.resets(k);
-  CHECK(c.resets(mine) && !c.resets(other));
+  CHECK(c.resets(mine) && !c.resets(other) && !c.resets(otherWindow) && c.resets(reset));
+}
+
+// What the server does after a reply (Mozc's suggestions, #674) is skipped when the app's next request is already
+// there: that one doesn't wait behind work for the last.
+void afterSkippedForAWaitingRequest() {
+  const std::wstring name = pipeName() + L".after";
+  HANDLE pipe = CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+                                 1, 65536, 65536, 0, nullptr);
+  HANDLE written = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  int handled = 0, afters = 0;
+  std::thread serving([&] {
+    ConnectNamedPipe(pipe, nullptr);
+    serveConnection(pipe, [&](const Request &, std::string &out) {
+      if (handled++ == 0) WaitForSingleObject(written, 5000);  // both keys sent before the first reply
+      out = encode(Reply{});
+      return true;
+    }, [&] { ++afters; });
+  });
+  HANDLE app = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+  DWORD mode = PIPE_READMODE_MESSAGE, n = 0;
+  SetNamedPipeHandleState(app, &mode, nullptr, nullptr);
+  const std::string q = encode(key());
+  for (int i = 0; i < 2; ++i) WriteFile(app, q.data(), static_cast<DWORD>(q.size()), &n, nullptr);
+  SetEvent(written);
+  char buf[4096];
+  for (int i = 0; i < 2; ++i) ReadFile(app, buf, sizeof(buf), &n, nullptr);
+  CloseHandle(app);
+  serving.join();
+  CloseHandle(written);
+  std::printf("2 keys, the second sent before the first's reply: after() ran %d times (before the fix: 2)\n", afters);
+  CHECK(handled == 2 && afters == 1);
 }
 
 int main() {
   replySuffix();
   refreshOnlyForTheTypingApp();
+  afterSkippedForAWaitingRequest();
   Reply r;
   if (call(Request{Op::State}, r, 0, 200)) {
     std::printf("SKIP a SebType server runs\n");

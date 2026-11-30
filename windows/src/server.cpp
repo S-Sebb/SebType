@@ -188,9 +188,24 @@ void follow(Lang lang) {
   core->takeNotice(true);  // Windows shows its own switcher
 }
 
+// Requests waiting for the core: what serve() does after a reply waits for them.
+std::atomic<int> waiting{0};
+
 Reply handle(const Request &q, HANDLE pipe) {
   const DWORD asked = GetTickCount();
-  std::lock_guard<std::mutex> hold(lock);
+  std::unique_lock<std::mutex> hold(lock, std::defer_lock);
+  // A Refresh, which the app's thread waits for, doesn't wait for the core (#674): it asks again in a frame.
+  if (q.op == Op::Refresh) {
+    if (!hold.try_lock()) {
+      Reply r;
+      r.pending = true;
+      return r;
+    }
+  } else {
+    ++waiting;
+    hold.lock();
+    --waiting;
+  }
   const DWORD started = GetTickCount();
   // The app stopped waiting (pipe.h's Guarded) and typed the key itself: done now, it would go in twice (#275).
   if (clientGone(pipe)) {
@@ -322,9 +337,10 @@ void serve(HANDLE pipe) {
         return !quit;
       },
       // Once the app has its reply (#674): Mozc's suggestions for the key, which the text service's Refresh
-      // reads, and the language an app turned to, ready for its first key.
+      // reads, and the language an app turned to, ready for its first key. Not while another request waits for
+      // the core: it goes first, and a later reply's turn here does these if they are still wanted.
       [&] {
-        if (!updating && warm == Lang::English) return;
+        if ((!updating && warm == Lang::English) || waiting) return;
         std::lock_guard<std::mutex> hold(lock);
         if (Engine *e = updating ? core->running(core->language()) : nullptr) e->update();
         if (Engine *e = core->running(warm)) e->warm();
