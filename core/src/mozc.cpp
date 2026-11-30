@@ -11,6 +11,7 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -139,7 +140,8 @@ const TouchKeyboard &touchKeyboard(Keys keys) {
 class Mozc final : public Engine {
  public:
   explicit Mozc(const MozcPaths &paths)
-      : mozc_(makeMozcTransport(paths)), rimeUserDir_(paths.rimeUserDir), touch_(paths.touch) {}
+      : mozc_(makeMozcTransport(paths)), rimeUserDir_(paths.rimeUserDir), touch_(paths.touch),
+        later_(paths.laterSuggestions) {}
 
   ~Mozc() override {
     if (!session_) return;
@@ -164,7 +166,49 @@ class Mozc final : public Engine {
     // The PCs: Mozc's undo may delete its last commit only where it is, just before the caret (#376).
     const std::string before = std::exchange(before_, {});
     undoable_ = !lastCommit_.empty() && before.ends_with(lastCommit_);
-    return send(in);
+    if (later_) in.set_request_suggestion(false);
+    const bool taken = send(in);
+    suggesting_ = later_ && taken && composing() && !converting_;
+    return taken;
+  }
+  bool updating() override { return suggesting_; }
+  void update() override {
+    if (suggesting_) command(SessionCommand::SEBTYPE_SUGGEST);
+  }
+  // On TCSBackEnd an idle Mozc's first key took 150 ms, its suggestions 260 more, paging Mozc back in (#674): a
+  // word typed and converted in a session of its own brings that back, leaving this one's typing as it is.
+  // Nothing is committed, so nothing is learned. A new session clears every session's undo (Mozc's
+  // SessionHandler::UpdateSessions), so not while the last commit can be undone.
+  void warm() override {
+    using namespace std::chrono;
+    if (touch_ || !lastCommit_.empty() || mozc_->loading() || !mozc_->open() ||
+        steady_clock::now() - lastCall_ < seconds(10))
+      return;
+    lastCall_ = steady_clock::now();
+    Input in;
+    Output out;
+    in.set_type(Input::CREATE_SESSION);
+    if (!mozc_->call(in, out) || !out.has_id()) return;
+    const uint64_t id = out.id();
+    in.Clear();
+    in.set_id(id);
+    in.set_type(Input::SEND_COMMAND);
+    in.mutable_command()->set_type(SessionCommand::TURN_ON_IME);
+    in.mutable_command()->set_composition_mode(mozc::commands::HIRAGANA);
+    mozc_->call(in, out);
+    in.clear_command();
+    in.set_type(Input::SEND_KEY);
+    for (const char c : std::string("nihongo")) {
+      in.mutable_key()->set_key_code(c);
+      mozc_->call(in, out);
+    }
+    in.mutable_key()->Clear();
+    in.mutable_key()->set_special_key(mozc::commands::KeyEvent::SPACE);
+    mozc_->call(in, out);
+    in.Clear();
+    in.set_id(id);
+    in.set_type(Input::DELETE_SESSION);
+    mozc_->call(in, out);
   }
   // The PCs give the text before the caret for Ctrl+Backspace alone, and none where the app can't delete it.
   void setContext(const std::string &before, const std::string &, bool selection) override {
@@ -444,6 +488,8 @@ class Mozc final : public Engine {
 
   // Sends with this session, starting one (and the server) when there is none or the server restarted.
   bool send(Input &in) {
+    suggesting_ = false;  // what Mozc says now is the whole state
+    lastCall_ = std::chrono::steady_clock::now();
     for (int attempt = 0; attempt < 2; ++attempt) {
       if (!ensureSession()) return false;
       in.set_id(session_);
@@ -509,6 +555,7 @@ class Mozc final : public Engine {
     ids_.clear();
     aux_.clear();
     if (out.has_candidate_window()) parseCandidates(out.candidate_window());
+    converting_ = out.has_all_candidate_words();  // conversion, or suggestions: none to come
     // Ctrl+Backspace only asks for the undo (Session::RequestUndo): it comes with this command, as
     // fcitx5-mozc sends it, where the commit is still just before the caret (key()). Only the last one.
     if (!touch_ && out.has_callback() && out.callback().session_command().type() == SessionCommand::UNDO &&
@@ -583,6 +630,10 @@ class Mozc final : public Engine {
   std::unique_ptr<MozcTransport> mozc_;
   std::string rimeUserDir_;
   const bool touch_;
+  // MozcPaths::laterSuggestions, and whether the last key's are still to come
+  const bool later_;
+  bool suggesting_ = false, converting_ = false;
+  std::chrono::steady_clock::time_point lastCall_;  // warm(): how long Mozc has been idle
   uint64_t session_ = 0;
   bool direct_ = false;
   CompositionMode kana_ = mozc::commands::HIRAGANA;

@@ -4,10 +4,10 @@
 #   systemctl --user start tcs-vpn; tcs-run bash pc/windows/setup/test-tcsbackend.sh
 # (settings go through env: tcs-run env PERF_RUN=1 bash …; stop the VPN after).
 # PERF_RUN=1 is the performance run (#54, #659), the same as ONLY=compare: SebType's 中文 and 日本語 next to
-# Microsoft Pinyin and the Microsoft Japanese IME, the same keys through each, COMPARE_RUNS runs (default 5)
+# Weixin IME (#674) and the Microsoft Japanese IME, the same keys through each, COMPARE_RUNS runs (default 5)
 # each, interleaved; compare-table.py turns them into the side-by-side table ($out/compare.md, and
 # ~/scratch/SebType/<issue>/compare-windows-<time>.md), one line per row: FAIL where SebType is worse than
-# Microsoft's by more than the run-to-run noise. SOAK_MIN and COMPARE_IMES (comma-separated) narrow it.
+# the reference by more than the run-to-run noise. SOAK_MIN and COMPARE_IMES (comma-separated) narrow it.
 # ONLY=picnic runs only the Picnic candidate window's pictures (#162), with TCSBackEnd's own checks.
 # ONLY=alt-grave runs only 日本語's Alt+` and Shift tap sequence in Notepad, 20 times (#640).
 # ONLY=per-app runs only an input method per app window, a game's closed keyboard or disabled context getting
@@ -61,7 +61,7 @@ lock=/tmp/agent-locks/devices/tcsbackend.lock
 [ -n "${PERF_RUN:-}" ] && export ONLY=compare
 # How long test.ps1 may take: the comparison's runs and soak take longer (test.ps1 waits as long for its driver).
 minutes=60
-[ "${ONLY:-}" = compare ] && minutes=$(( 35 + 2 * ${COMPARE_RUNS:-5} * $(tr ',' '\n' <<<"${COMPARE_IMES:-sebtype-zh,mspinyin,sebtype-ja,msime}" | wc -l) + ${SOAK_MIN:-12} ))
+[ "${ONLY:-}" = compare ] && minutes=$(( 35 + 2 * ${COMPARE_RUNS:-5} * $(tr ',' '\n' <<<"${COMPARE_IMES:-sebtype-zh,weixin,sebtype-ja,msime}" | wc -l) + ${SOAK_MIN:-12} ))
 branch=$(git -C "$repo" branch --show-current)
 if [ -z "${HOLDING:-}" ]; then
   exec env HOLDING=1 devq -w 3600 -m $((minutes + 15)) -n "sebtype installer test on TCSBackEnd ($branch)" "$lock" bash "$0"

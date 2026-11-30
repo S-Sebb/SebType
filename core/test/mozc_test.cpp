@@ -18,12 +18,28 @@ namespace sebtype {
 namespace {
 
 // As Mozc's session answers: Enter commits 記者, Ctrl+Backspace only asks for UNDO in its callback (Session::
-// RequestUndo), and UNDO deletes the commit and converts it again (Session::Undo).
+// RequestUndo), and UNDO deletes the commit and converts it again (Session::Undo); k is か, with 蚊 suggested
+// unless the key asks for none, until SEBTYPE_SUGGEST.
 struct FakeMozc : MozcTransport {
   std::vector<SessionCommand::CommandType> commands;
+  std::vector<Input::CommandType> types;
   bool call(const Input &in, Output &out) override {
-    out.set_id(1);
+    types.push_back(in.type());
+    out.set_id(in.type() == Input::CREATE_SESSION ? static_cast<uint64_t>(++sessions) : in.id());
     out.set_consumed(true);
+    const bool suggest = in.type() == Input::SEND_COMMAND && in.command().type() == SessionCommand::SEBTYPE_SUGGEST;
+    if ((in.type() == Input::SEND_KEY && in.key().key_code() == 'k') || suggest) {
+      out.mutable_preedit()->add_segment()->set_value("か");
+      if (in.request_suggestion() || suggest) {
+        out.mutable_candidate_window()->add_candidate()->set_value("蚊");
+        out.mutable_all_candidate_words()->add_candidates()->set_value("蚊");
+      }
+    }
+    // Space converts か, its window hidden as Mozc's first conversion keeps it on the PCs.
+    if (in.type() == Input::SEND_KEY && in.key().special_key() == mozc::commands::KeyEvent::SPACE) {
+      out.mutable_preedit()->add_segment()->set_value("蚊");
+      out.mutable_all_candidate_words()->add_candidates()->set_value("蚊");
+    }
     if (in.type() == Input::SEND_KEY && in.key().special_key() == mozc::commands::KeyEvent::ENTER) {
       out.mutable_result()->set_value("記者");
     } else if (in.type() == Input::SEND_KEY && in.key().special_key() == mozc::commands::KeyEvent::BACKSPACE) {
@@ -49,6 +65,7 @@ struct FakeMozc : MozcTransport {
   void forget() override {}
   void forgetRecord() override {}
   std::string forgetError() const override { return {}; }
+  int sessions = 0;
   int undos() const { return static_cast<int>(std::count(commands.begin(), commands.end(), SessionCommand::UNDO)); }
 };
 FakeMozc *fake = nullptr;
@@ -64,7 +81,60 @@ std::unique_ptr<MozcTransport> makeMozcTransport(const MozcPaths &) {
 }  // namespace sebtype
 
 namespace {
-constexpr Key Return{0xff0d}, CtrlBackspace{0xff08, mod::Ctrl};
+constexpr Key Return{0xff0d}, CtrlBackspace{0xff08, mod::Ctrl}, K{'k'}, Space{0x20};
+}
+
+// Windows' server answers a key before its suggestions, which were nearly all of Mozc's time for it (#674).
+TEST(MozcTest, LaterSuggestionsComeWithUpdate) {
+  auto now = makeMozc({});
+  now->key(K);
+  EXPECT_FALSE(now->updating());
+  ASSERT_EQ(now->page().items.size(), 1u);
+
+  MozcPaths paths;
+  paths.laterSuggestions = true;
+  auto later = makeMozc(paths);
+  later->key(K);
+  EXPECT_EQ(later->preedit().text(), "か");
+  EXPECT_TRUE(later->page().items.empty());
+  EXPECT_TRUE(later->updating());
+  later->update();
+  EXPECT_FALSE(later->updating());
+  ASSERT_EQ(later->page().items.size(), 1u);
+  EXPECT_EQ(later->page().items[0].text, "蚊");
+  EXPECT_EQ(later->preedit().text(), "か");
+  // Nothing to come after a key that converts, one that leaves nothing typed, or once another request answered.
+  later->key(Space);
+  EXPECT_EQ(later->preedit().text(), "蚊");
+  EXPECT_FALSE(later->updating());
+  later->clear();
+  later->key(K);
+  later->clear();
+  EXPECT_FALSE(later->updating());
+  later->key(Return);
+  EXPECT_FALSE(later->updating());
+}
+
+// An app turning to 日本語 after a while brings Mozc back into memory in a session of its own (#674), and Mozc
+// used just now isn't touched.
+TEST(MozcTest, WarmTypesInASessionOfItsOwn) {
+  auto mozc = makeMozc({});
+  mozc->warm();
+  const auto &t = fake->types;
+  ASSERT_GE(t.size(), 3u);
+  EXPECT_EQ(t.front(), Input::CREATE_SESSION);
+  EXPECT_EQ(t.back(), Input::DELETE_SESSION);
+  EXPECT_GE(std::count(t.begin(), t.end(), Input::SEND_KEY), 7);
+  EXPECT_EQ(mozc->preedit().text(), "");
+  EXPECT_TRUE(mozc->page().items.empty());
+  const size_t calls = t.size();
+  mozc->warm();
+  EXPECT_EQ(t.size(), calls);
+  mozc->key(K);  // its own session, not the one warm() deleted
+  EXPECT_EQ(fake->sessions, 2);
+  mozc->warm();
+  EXPECT_EQ(mozc->preedit().text(), "か");
+  EXPECT_EQ(std::count(t.begin(), t.end(), Input::CREATE_SESSION), 2);
 }
 
 TEST(MozcTest, CtrlBackspaceDeletesTheCommitJustBeforeTheCaretAndConvertsItAgain) {

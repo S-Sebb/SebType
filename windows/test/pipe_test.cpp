@@ -2,10 +2,13 @@
 // #275): one key waits, the following ones don't and never reach it, and once it answers keys go through
 // again, first dropping what the keys it stopped waiting for began, and the server sees those requests'
 // apps gone; another app's typing since then is kept (Composer); a server that is gone while waited for lets
-// the text service start a new one. Uses the real pipe
+// the text service start a new one. An app's calls share one connection, and one the server closed is replaced
+// with the request sent once (#674); what a reply leaves for later holds up neither that connection nor a
+// Refresh (gate.h, #674). Uses the real pipe
 // name, so it skips while a SebType server runs. windows/build.ps1 runs it; it also builds with MinGW:
 //   x86_64-w64-mingw32-g++ -std=c++20 -O2 -static -I windows/src -I core/include windows/test/pipe_test.cpp -o pipe-test.exe
 // MIT, SebType.
+#include "gate.h"
 #include "pipe.h"
 
 #include <algorithm>
@@ -33,38 +36,42 @@ std::atomic<int> keys{0};    // Key requests the server got
 std::atomic<int> resets{0};  // Reset requests
 std::atomic<int> gone{0};    // requests whose app had stopped waiting once the server got to them
 std::atomic<int> cleared{0};  // Resets that dropped what was being typed
+std::atomic<int> connections{0};  // connections the server took
+std::atomic<bool> closeAfter{false};  // the server closes each connection after its reply, said to be kept
+std::atomic<bool> older{false};       // and says so, as a server before #674
+std::atomic<bool> slowLater{false};   // a key's reply leaves slow work for later, as 日本語's suggestions
+HANDLE laterStarted = CreateEventW(nullptr, FALSE, FALSE, nullptr), laterDone = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 std::mutex lock;
 Composer composer;  // as the server's
+// The server's turns at its core, and its worker: the slow work holds the core until laterDone.
+CoreGate &gate = *new CoreGate(lock, [](bool suggest, Lang) {
+  if (!suggest) return;
+  SetEvent(laterStarted);
+  WaitForSingleObject(laterDone, 5000);
+});
 
-// Each connection: reads the request and replies, unless it hangs, then only once it no longer does.
+// Each connection, through the server's own loop: each request answered, unless it hangs, then only once it no
+// longer does.
 void serve(HANDLE pipe) {
-  std::string in;
-  char buf[4096];
-  DWORD n = 0;
-  for (bool more = true; more;) {
-    more = false;
-    if (ReadFile(pipe, buf, sizeof(buf), &n, nullptr)) in.append(buf, n);
-    else if (GetLastError() == ERROR_MORE_DATA) in.append(buf, n), more = true;
-  }
-  Request q;
-  if (decode(in, q)) {
+  serveConnection(pipe, [&](const Request &q, std::string &out) {
     if (q.op == Op::Key) ++keys;
     if (q.op == Op::Reset) ++resets;
     while (hang && !stop) Sleep(10);
+    Reply r;
     if (clientGone(pipe)) {
       ++gone;
+    } else if (const auto hold = gate.enter(q); !hold.owns_lock()) {
+      r.pending = true;  // as the server's handle()
     } else {
-      std::lock_guard<std::mutex> hold(lock);
       if (composer.resets(q)) ++cleared;
+      r.refreshed = q.op == Op::Refresh;
     }
-    Reply r;
     r.taken = true;
-    const std::string out = encode(r);
-    WriteFile(pipe, out.data(), static_cast<DWORD>(out.size()), &n, nullptr);
-    FlushFileBuffers(pipe);
-  }
-  DisconnectNamedPipe(pipe);
-  CloseHandle(pipe);
+    r.keeps = !older;
+    out = encode(r);
+    gate.later(q.op == Op::Key && slowLater, Lang::English);
+    return !closeAfter && !older;
+  });
 }
 
 HANDLE instance() {
@@ -79,6 +86,7 @@ void server() {
   while (!stop) {
     if (ConnectNamedPipe(pipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED) {
       HANDLE next = instance();
+      ++connections;
       if (stop) {
         CloseHandle(pipe);
         pipe = next;
@@ -118,19 +126,23 @@ Took timed(Guarded &g, Op op = Op::Key) {
 }  // namespace
 
 // A reply from a server before #375 (no forgets, langBusy, forgetError), #376 (no deleteBefore), #374 (no
-// settings) or #495 (no updating, refreshed) still decodes, with what it lacks 0 or false, so the caller can tell;
-// one from a newer one carries them. So does a request from a text service before #376 (no before).
+// settings), #495 (no updating, refreshed) or #674 (no keeps, pending) still decodes, with what it lacks 0 or false, so the
+// caller can tell; one from a newer one carries them. So does a request from a text service before #376 (no
+// before) or #674 (no thread).
 void replySuffix() {
   Reply now;
   now.commit = "x", now.busy = true, now.forgets = true, now.langBusy = true, now.forgetError = "segment.db: denied";
-  now.deleteBefore = 2, now.settings = true, now.updating = true, now.refreshed = true;
+  now.deleteBefore = 2, now.settings = true, now.updating = true, now.refreshed = true, now.keeps = true, now.pending = true;
   const std::string full = encode(now);
   Reply r;
   CHECK(decode(full, r) && r.commit == "x" && r.busy && r.forgets && r.langBusy && r.forgetError == now.forgetError &&
-        r.deleteBefore == 2 && r.settings && r.updating && r.refreshed);
-  const std::string before495 = full.substr(0, full.size() - 2);
+        r.deleteBefore == 2 && r.settings && r.updating && r.refreshed && r.keeps && r.pending);
+  const std::string before674 = full.substr(0, full.size() - 2);
+  Reply k;
+  CHECK(decode(before674, k) && k.updating && k.refreshed && !k.keeps && !k.pending);
+  const std::string before495 = before674.substr(0, before674.size() - 2);
   Reply u;
-  CHECK(decode(before495, u) && u.settings && !u.updating && !u.refreshed);
+  CHECK(decode(before495, u) && u.settings && !u.updating && !u.refreshed && !u.keeps);
   const std::string before374 = before495.substr(0, before495.size() - 1);
   Reply b;
   CHECK(decode(before374, b) && b.deleteBefore == 2 && !b.settings);
@@ -143,20 +155,25 @@ void replySuffix() {
   CHECK(!decode(before374.substr(0, before374.size() - 1), o));  // cut short within the suffix
 
   Request q = key();
-  q.before = "今日の記者";
+  q.before = "今日の記者", q.thread = 42;
   const std::string asked = encode(q);
   Request d;
-  CHECK(decode(asked, d) && d.before == q.before && d.key.sym == q.key.sym);
-  CHECK(decode(asked.substr(0, asked.size() - 4 - q.before.size()), d) && d.before.empty());
+  CHECK(decode(asked, d) && d.before == q.before && d.key.sym == q.key.sym && d.thread == 42);
+  const std::string before674q = asked.substr(0, asked.size() - 4);
+  CHECK(decode(before674q, d) && d.before == q.before && d.thread == 0);
+  CHECK(decode(before674q.substr(0, before674q.size() - 4 - q.before.size()), d) && d.before.empty());
 }
 
-// A Refresh reads the typing only for the app that typed last (#495): another app's would take its commit.
+// A Refresh reads the typing only for the app that typed last (#495): another app's would take its commit. Nor
+// for the same app's window on another thread (#674): its text service would write this one's typing into its
+// own field. A Reset, which drops what the app's unanswered keys began, is the app's, from whichever thread.
 void refreshOnlyForTheTypingApp() {
   Composer c;
-  Request k{Op::Key}, mine{Op::Refresh}, other{Op::Refresh};
-  k.client = mine.client = 1, other.client = 2;
+  Request k{Op::Key}, mine{Op::Refresh}, other{Op::Refresh}, otherWindow{Op::Refresh}, reset{Op::Reset};
+  k.client = mine.client = otherWindow.client = reset.client = 1, other.client = 2;
+  k.thread = mine.thread = 10, otherWindow.thread = reset.thread = 11;
   c.resets(k);
-  CHECK(c.resets(mine) && !c.resets(other));
+  CHECK(c.resets(mine) && !c.resets(other) && !c.resets(otherWindow) && c.resets(reset));
 }
 
 int main() {
@@ -173,6 +190,52 @@ int main() {
 
   Took t = timed(g);
   CHECK(t.ok && !g.down() && gone == 0);
+
+  // The next keys go over the same connection; one the server closed (as a restarted server's are) is
+  // replaced, each key reaching it once. An older server's, closed after each reply, isn't kept.
+  int took = connections, reachedBefore = keys;
+  for (int i = 0; i < 10; ++i) CHECK(timed(g).ok);
+  std::printf("10 keys: %d new connections (before #674: 10)\n", connections - took);
+  CHECK(connections == took && keys == reachedBefore + 10);
+  older = true;
+  took = connections, reachedBefore = keys;
+  CHECK(timed(g).ok && timed(g).ok);
+  older = false;
+  CHECK(timed(g).ok);
+  CHECK(connections == took + 2 && keys == reachedBefore + 3);
+  closeAfter = true;
+  CHECK(timed(g).ok);
+  closeAfter = false;
+  Sleep(50);
+  took = connections, reachedBefore = keys;
+  CHECK(timed(g).ok && timed(g).ok);
+  CHECK(connections == took + 1 && keys == reachedBefore + 2);
+
+  // What a key's reply leaves for later (日本語's suggestions, #674) runs on the server's worker, holding the
+  // core: a Refresh meanwhile, on the app's same kept connection, is told at once to ask again; a key waits only
+  // for the work under way; a text service before #674 (no thread) still waits for its Refresh.
+  slowLater = true;
+  CHECK(timed(g).ok);
+  slowLater = false;
+  CHECK(WaitForSingleObject(laterStarted, 1000) == WAIT_OBJECT_0);
+  Reply refreshed;
+  DWORD start = GetTickCount();
+  CHECK(g.call(Request{Op::Refresh}, refreshed) && refreshed.pending && !refreshed.refreshed);
+  const DWORD refreshMs = GetTickCount() - start;
+  std::thread([] { Sleep(200); SetEvent(laterDone); }).detach();
+  t = timed(g);
+  std::printf("while the later work runs: a Refresh %lu ms (before: until it ends), the next key %lu ms (it ends at 200)\n",
+              refreshMs, t.ms);
+  CHECK(refreshMs < 100 && t.ok && t.ms < 450);
+  slowLater = true;
+  CHECK(timed(g).ok);
+  slowLater = false;
+  CHECK(WaitForSingleObject(laterStarted, 1000) == WAIT_OBJECT_0);
+  std::thread([] { Sleep(200); SetEvent(laterDone); }).detach();
+  start = GetTickCount();
+  Request older674{Op::Refresh};
+  older674.client = GetCurrentProcessId();
+  CHECK(call(older674, refreshed, 1000, 1000) && !refreshed.pending && GetTickCount() - start >= 150);
 
   // It stops answering: the first key waits replyMs, the next ones fail at once and don't reach it.
   hang = true;
@@ -204,16 +267,18 @@ int main() {
 
   // Two apps: A stops waiting, B types once the server answers again, then A's next call (even Ready) probes.
   // Its Reset must keep B's typing: A's own was dropped with its key.
-  Guarded a(500, 300, 50, 1), b(500, 300, 50, 2);
-  CHECK(timed(a).ok);
-  hang = true;
-  CHECK(!timed(a).ok && a.down());
-  hang = false;
-  CHECK(timed(b).ok);
-  Sleep(350);
-  before = resets, clearedBefore = cleared;
-  t = timed(a, Op::Ready);
-  CHECK(t.ok && resets == before + 1 && cleared == clearedBefore);
+  {
+    Guarded a(500, 300, 50, 1), b(500, 300, 50, 2);
+    CHECK(timed(a).ok);
+    hang = true;
+    CHECK(!timed(a).ok && a.down());
+    hang = false;
+    CHECK(timed(b).ok);
+    Sleep(350);
+    before = resets, clearedBefore = cleared;
+    t = timed(a, Op::Ready);
+    CHECK(t.ok && resets == before + 1 && cleared == clearedBefore);
+  }  // the apps quit: their connections close, as all of them do when the server is gone
 
   // It hangs, then is gone: the text service may start a new one (no ERROR_TIMEOUT).
   hang = true;

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""SebType next to Microsoft's input methods on Windows (#659): the side-by-side table of test.ps1's
--Only compare runs (compare-<ime>-r<n>.txt, key=value lines), and one PASS or FAIL line per row.
+"""SebType next to its reference input methods on Windows (#659, #674: Weixin IME for 中文): the side-by-side table of test.ps1's
+-Only compare runs (compare-<ime>-r<n>.txt, key=value lines) whose typing step passed (driver-results.txt),
+and one PASS or FAIL line per row.
 
     compare-table.py <logs folder> <table.md>
 
 Every row is lower-is-better and is taken over the runs: each side's value is the median of its runs, and
 the row's noise is the larger of the two sides' run-to-run spreads (slowest run minus fastest). SebType is
-worse when its median is above Microsoft's by more than the noise, better when below by more, else the
+worse when its median is above the reference's by more than the noise, better when below by more, else the
 same (Decisions #2, 2026-11-29: SebType ships when no row is worse). Exit 0 when no row is worse.
 """
 
@@ -15,7 +16,7 @@ import sys
 from pathlib import Path
 
 PAIRS = {
-    "中文": ("sebtype-zh", "mspinyin", "Microsoft Pinyin"),
+    "中文": ("sebtype-zh", "weixin", "Weixin IME"),
     "日本語": ("sebtype-ja", "msime", "Microsoft Japanese IME"),
 }
 KEY_ROWS = [  # (row id, label, key in the run's file, unit)
@@ -46,10 +47,18 @@ MISSED = {
 }
 
 
-def runs(logs, ime):
-    """{run number: {key: value}} of an input method's runs."""
+def runs(logs, ime, base):
+    """{run number: {key: value}} of an input method's runs whose typing step passed; base: the app's
+    private kB before any input method, from base()."""
+    # A run that failed timed something else, or only part of it (an input method that typed English
+    # letters, Weixin IME at times in a fresh app; a word the hook missed, #674): the driver's outcome decides.
+    results = (
+        (Path(logs) / "driver-results.txt").read_text(encoding="utf-8-sig").splitlines()
+    )
     out = {}
     for f in sorted(Path(logs).glob(f"compare-{ime}-r*.txt")):
+        if not any(line.startswith(f"PASS {f.stem}:") for line in results):
+            continue
         values = {}
         for line in f.read_text(encoding="utf-8-sig").splitlines():
             k, sep, v = line.partition("=")
@@ -58,8 +67,26 @@ def runs(logs, ime):
         for key, (sent, changed) in MISSED.items():
             if values.get(sent, "0") not in ("", "0") and values.get(changed):
                 values[key] = str(100 * (1 - int(values[changed]) / int(values[sent])))
+        if values.get("typed_host_private_kb"):
+            values["in_app_private_kb"] = str(
+                int(values["typed_host_private_kb"]) - base
+            )
         out[int(f.stem.rsplit("-r", 1)[1])] = values
     return out
+
+
+def base(logs):
+    """The app's private kB before it turns to any input method: the median over every run."""
+    # The same program at the same step for every input method, yet a run's own reading jumps by about 3 MB
+    # (68.5 or 71.5 MB on TCSBackEnd) while its memory after typing doesn't: a run's own base would put
+    # that jump in the row (#674).
+    return statistics.median_low(
+        int(v)
+        for f in Path(logs).glob("compare-*-r*.txt")
+        for line in f.read_text(encoding="utf-8-sig").splitlines()
+        for k, _, v in [line.partition("=")]
+        if k == "base_host_private_kb" and v
+    )
 
 
 def number(run, key):
@@ -89,19 +116,17 @@ def verdict(ours, theirs):
 
 
 def cell(values, unit, fmt):
+    """The median, the range and the number of runs it is over."""
     m = statistics.median(values)
-    return (
-        f"{m:{fmt}} {unit} ({min(values):{fmt}}–{max(values):{fmt}})"
-        if len(values) > 1
-        else f"{m:{fmt}} {unit}"
-    )
+    return f"{m:{fmt}} {unit} ({min(values):{fmt}}–{max(values):{fmt}}, {len(values)} runs)"
 
 
 def main(logs, table):
     rows = []  # (row id, label, ours, theirs, unit, fmt, reference)
+    b = base(logs)
 
     for lang, (ours_ime, theirs_ime, ref) in PAIRS.items():
-        ours, theirs = runs(logs, ours_ime), runs(logs, theirs_ime)
+        ours, theirs = runs(logs, ours_ime, b), runs(logs, theirs_ime, b)
         for rid, label, key, unit in KEY_ROWS + (JA_ROWS if lang == "日本語" else []):
             rows.append(
                 (
@@ -126,7 +151,7 @@ def main(logs, table):
         rows.append(
             (
                 f"{ours_ime[8:]}-in-app-memory",
-                f"{lang} in the app (private, after typing − before)",
+                f"{lang} in the app (private, after typing − the run's median starting memory)",
                 *mb,
                 "MB",
                 ".1f",
@@ -136,18 +161,18 @@ def main(logs, table):
 
     # All three languages in use: both languages' in-app parts and the input methods' own processes, per round.
     # SebType's 中文 and 日本語 share one sebtype-server, measured after each round's 日本語 run.
-    zh, ja, py, ms = (
-        runs(logs, i) for i in ("sebtype-zh", "sebtype-ja", "mspinyin", "msime")
+    zh, ja, wx, ms = (
+        runs(logs, i, b) for i in ("sebtype-zh", "sebtype-ja", "weixin", "msime")
     )
     kb = lambda r, k: int(r.get(k) or 0)
     total, own = ([], []), ([], [])
-    for n in sorted(set(zh) & set(ja) & set(py) & set(ms)):
-        # A round counts only with SebType's server and Microsoft Pinyin's ChsIME found: none would read as 0 MB.
-        if all("in_app_private_kb" in r[n] for r in (zh, ja, py, ms)) and all(
-            r[n].get("own_procs") for r in (zh, ja, py)
+    for n in sorted(set(zh) & set(ja) & set(wx) & set(ms)):
+        # A round counts only with SebType's server and Weixin IME's processes found: none would read as 0 MB.
+        if all("in_app_private_kb" in r[n] for r in (zh, ja, wx, ms)) and all(
+            r[n].get("own_procs") for r in (zh, ja, wx)
         ):
             ours_own = max(kb(zh[n], "own_private_kb"), kb(ja[n], "own_private_kb"))
-            theirs_own = kb(py[n], "own_private_kb") + kb(ms[n], "own_private_kb")
+            theirs_own = kb(wx[n], "own_private_kb") + kb(ms[n], "own_private_kb")
             own[0].append(ours_own / 1024)
             own[1].append(theirs_own / 1024)
             total[0].append(
@@ -161,7 +186,7 @@ def main(logs, table):
             total[1].append(
                 (
                     theirs_own
-                    + kb(py[n], "in_app_private_kb")
+                    + kb(wx[n], "in_app_private_kb")
                     + kb(ms[n], "in_app_private_kb")
                 )
                 / 1024
@@ -169,7 +194,7 @@ def main(logs, table):
     names = lambda rs: (
         ", ".join(sorted({r.get("own_procs") or "none" for r in rs.values()})) or "none"
     )
-    ref = f"Microsoft's ({names(py)}; {names(ms)})"
+    ref = f"the references' ({names(wx)}; {names(ms)})"
     rows.append(
         (
             "own-process-memory",
@@ -195,7 +220,7 @@ def main(logs, table):
 
     worse = False
     lines = [
-        "| Row | SebType | Microsoft | Noise | SebType is |",
+        "| Row | SebType | Reference | Noise | SebType is |",
         "|---|---|---|---|---|",
     ]
     for rid, label, ours, theirs, unit, fmt, ref in rows:

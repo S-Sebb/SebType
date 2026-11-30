@@ -1,5 +1,6 @@
 // SebType on Windows: what the text service in each app and the one SebType server per session say to each
-// other over the server's named pipe. One request and one reply per connection. MIT, SebType.
+// other over the server's named pipe: one reply to each request, on a connection the app keeps while the reply
+// says so (#674). MIT, SebType.
 #pragma once
 
 #include <sebtype/types.h>
@@ -46,17 +47,22 @@ struct Request {
   bool learning = true;  // false in a private field (a browser's private window): nothing typed is learned
   uint32_t client = 0;   // the app (its process id), from pipe.h's Guarded; 0 from a text service before #275
   std::string before;    // Ctrl+Backspace in 日本語: the app's text just before the caret, if it can say (#376)
+  // From #674: the app's thread that asks (Guarded), so a Refresh reads the typing only for the text service that
+  // typed it: an app's windows on other threads have text services of their own. 0 from an older one.
+  uint32_t thread = 0;
 };
 
-// Which app's typing the server's one core holds: the last to send a key or a pick. A Reset (pipe.h's Guarded)
-// drops what is being typed only when it is that app's, never what another app typed since (#275).
+// Which app's typing the server's one core holds: the last to send a key or a pick, and its thread. A Reset
+// (pipe.h's Guarded) drops what is being typed only when it is that app's, never what another app typed since
+// (#275); a Refresh reads it only for that thread's text service, not another window's of the same app (#674).
 struct Composer {
-  uint32_t client = 0;
+  uint32_t client = 0, thread = 0;
   // Whether q is a Reset that may drop what is being typed, or a Refresh that may read it; a key or a pick makes
-  // q's app the one typing.
+  // q's app and thread the ones typing.
   bool resets(const Request &q) {
-    if (q.op == Op::Key || q.op == Op::Select || q.op == Op::Page || q.op == Op::Latin) client = q.client;
-    return (q.op == Op::Reset || q.op == Op::Refresh) && q.client == client;
+    if (q.op == Op::Key || q.op == Op::Select || q.op == Op::Page || q.op == Op::Latin) client = q.client, thread = q.thread;
+    if (q.op == Op::Reset) return q.client == client;
+    return q.op == Op::Refresh && q.client == client && q.thread == thread;
   }
 };
 
@@ -84,6 +90,13 @@ struct Reply {
   // and the reply to a Refresh is this app's state (another app may have typed since).
   bool updating = false;
   bool refreshed = false;
+  // From #674: the server keeps the connection for the app's next request (pipe.h's Guarded); one before it
+  // closes it after each reply.
+  bool keeps = false;
+  // From #674: a Refresh that came while the server's core was busy (日本語's suggestions, another app's request)
+  // read nothing, so the app's thread doesn't wait: it asks again at its next tick. refreshed is false with it,
+  // so a text service before it stops asking.
+  bool pending = false;
 };
 
 // Little-endian lengths and values, strings as UTF-8.
@@ -134,7 +147,7 @@ inline std::string encode(const Request &r) {
   w.u32(static_cast<uint32_t>(r.op));
   w.u32(r.key.sym), w.u32(r.key.mods), w.b(r.key.release);
   w.i32(r.index), w.b(r.next), w.u32(static_cast<uint32_t>(r.lang)), w.b(r.learning), w.u32(r.client);
-  w.s(r.before);
+  w.s(r.before), w.u32(r.thread);
   return w.out;
 }
 
@@ -148,6 +161,7 @@ inline bool decode(const std::string &in, Request &r) {
   r.learning = rd.atEnd() || rd.b();
   r.client = rd.atEnd() ? 0 : rd.u32();
   r.before = rd.atEnd() ? std::string{} : rd.s();
+  r.thread = rd.atEnd() ? 0 : rd.u32();
   return rd.ok();
 }
 
@@ -168,7 +182,7 @@ inline std::string encode(const Reply &r) {
     w.u32(m.kind), w.s(m.label), w.s(m.icon), w.b(m.checked), w.u32(static_cast<uint32_t>(m.lang));
   }
   w.s(r.notice), w.b(r.busy), w.b(r.forgets), w.b(r.langBusy), w.s(r.forgetError), w.i32(r.deleteBefore), w.b(r.settings);
-  w.b(r.updating), w.b(r.refreshed);
+  w.b(r.updating), w.b(r.refreshed), w.b(r.keeps), w.b(r.pending);
   return w.out;
 }
 
@@ -195,6 +209,8 @@ inline bool decode(const std::string &in, Reply &r) {
   r.deleteBefore = rd.atEnd() ? 0 : rd.i32();
   if (!rd.atEnd()) r.settings = rd.b();
   if (!rd.atEnd()) r.updating = rd.b(), r.refreshed = rd.b();
+  r.keeps = !rd.atEnd() && rd.b();
+  r.pending = !rd.atEnd() && rd.b();
   return rd.ok();
 }
 

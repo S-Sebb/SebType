@@ -56,7 +56,7 @@ nobody's own input settings change, then removes the user and its profile:
    (#445); a silent uninstall; then a silent
    install with /TASKS="en,ja" and the same language checks, and its silent uninstall.
 -Only compare: the performance run (#54, #659): a silent install, what it put in the Start menu, then
-   SebType's 中文 and 日本語 next to Microsoft Pinyin and the Microsoft Japanese IME, the same keys typed in
+   SebType's 中文 and 日本語 next to Weixin IME (微信输入法, #674) and the Microsoft Japanese IME, the same keys typed in
    the TSF text field, timed per key, with their memory: one untimed word of each, then -CompareRuns runs
    (default 5) of each, interleaved, each in a fresh process; 10+ minutes of mixed SebType typing
    (-SoakMinutes, default 12; 0 for none); a silent uninstall. -CompareImes picks the input methods.
@@ -83,7 +83,7 @@ nobody's own input settings change, then removes the user and its profile:
 Results: one line per check in out\setup-results.txt, pictures in out\*.png; exit 0 only if all pass.
 -Driver and -Typing are the test user's own parts (elevated, and not elevated as apps run).
 #>
-param([string]$Driver, [string]$Typing, [string]$Only, [int]$SoakMinutes = 12, [string]$CompareImes = 'sebtype-zh,mspinyin,sebtype-ja,msime', [int]$CompareRuns = 5)
+param([string]$Driver, [string]$Typing, [string]$Only, [int]$SoakMinutes = 12, [string]$CompareImes = 'sebtype-zh,weixin,sebtype-ja,msime', [int]$CompareRuns = 5)
 $ErrorActionPreference = 'Stop'
 $AltGraveRuns = 20  # -Only alt-grave's runs (#640)
 $root = Split-Path $PSCommandPath
@@ -120,6 +120,9 @@ $ZhProfile = '{8AA7DDAC-A4B8-4437-9C0B-8698879EC987}'
 $JaProfile = '{B148FB02-C235-45D6-996C-672C783ECD48}'
 $ZhTip = "0804:$Clsid$ZhProfile"
 $JaTip = "0411:$Clsid$JaProfile"
+# Weixin IME (微信输入法, WeType), the 中文 reference of -Only compare (#674): installed on the test PC beforehand
+# (pc/windows/README.md says how), not by this test.
+$WeixinClsid = '{86598FB9-66A2-463E-B9C2-AEB906D477AD}'; $WeixinProfile = '{607FDF85-FCC8-4DBD-A365-41296F980C9C}'
 $WeaselClsid = '{A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}'
 $MozcClsid = '{10A67BC8-22FA-4A59-90DC-2546652C56BF}'
 $WeaselKey = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Weasel'
@@ -205,10 +208,11 @@ if ($Typing) {
       if ($tsf::LastFront) { $why = Front-Note $what }
       if (-not $ok) { throw "$what did not come to the front ($why)" }
     }
-    # -Only compare (#54, #659): SebType's Chinese and Japanese next to Microsoft Pinyin and the Microsoft
+    # -Only compare (#54, #659): SebType's Chinese and Japanese next to Weixin IME (the owner's 中文 reference since
+    # #674; Microsoft Pinyin is mspinyin, typed only when COMPARE_IMES names it) and the Microsoft
     # Japanese IME, the same keys typed the same way into the test's own TSF text field. Each run
     # (compare-<ime>-r<n>) is a fresh process, so each input method's in-process memory is its own and its
-    # first pass is cold there; the input methods' own processes (sebtype-server, ChsIME) stay up, as they do
+    # first pass is cold there; the input methods' own processes (sebtype-server, wetype_*) stay up, as they do
     # from a person's logon, warmed once by compare-warmup. Per key: from the key entering the session (a
     # low-level hook) to the input method's first change of the field's text (its composition). SebType's
     # 中文 types its pinyin inline here (the driver sets PinyinRow=0): its default pinyin row in the window
@@ -218,12 +222,13 @@ if ($Typing) {
       $null = $Typing -match '^compare-(.+?)(-r\d+)?$'; $ime = $Matches[1]
       $IMES = [ordered]@{
         'sebtype-zh' = 0x804, $Clsid, $ZhProfile
+        weixin = 0x804, $WeixinClsid, $WeixinProfile
         mspinyin = 0x804, '{81D4E9C9-1D3B-41BC-9E6C-4B40BF79E35E}', '{FA550B04-5AD7-411F-A5AC-CA038EC515D7}'
         'sebtype-ja' = 0x411, $Clsid, $JaProfile
         msime = 0x411, '{03B5835F-F03C-411B-9CE2-AA23E1171E36}', '{A76C93D9-5523-4E90-AAFA-4DB112F9AC76}'
       }
       # Each input method's own processes, outside the app (Microsoft's Japanese IME runs inside it).
-      $OWN = @{ 'sebtype-zh' = '^(sebtype-server|mozc_server)$'; 'sebtype-ja' = '^(sebtype-server|mozc_server)$'; mspinyin = '^ChsIME$'; msime = '^IMEJP' }
+      $OWN = @{ 'sebtype-zh' = '^(sebtype-server|mozc_server)$'; 'sebtype-ja' = '^(sebtype-server|mozc_server)$'; weixin = '^wetype_'; mspinyin = '^ChsIME$'; msime = '^IMEJP' }
       $pinyin = -split 'nihao ranhou ranh lh zhongguo women xiexie zaijian shurufa dianhua kaihui wozhidaole meiguanxi jintiantianqizenmeyang'
       $romaji = -split 'nihongo konnichiha arigatou toukyou shinkansen watashihagakuseidesu kyouhaiitenkidesune'
       $f = "$out\$Typing.txt"; Set-Content -Encoding utf8 $f ''
@@ -232,7 +237,7 @@ if ($Typing) {
       function Mem($tag) {  # this process (the IME's in-process part) and the input methods' own processes
         $me = Get-Process -Id $PID
         Out "${tag}_host_private_kb" ([int]($me.PrivateMemorySize64 / 1KB)); Out "${tag}_host_ws_kb" ([int]($me.WorkingSet64 / 1KB))
-        Get-Process | Where-Object { $_.SessionId -eq $session -and $_.Name -match '^(sebtype-server|mozc_server|mozc_renderer|mozc_broker|ChsIME|IMEJP.*|TextInputHost|InputApp|ctfmon)$' } |
+        Get-Process | Where-Object { $_.SessionId -eq $session -and $_.Name -match '^(sebtype-server|mozc_server|mozc_renderer|mozc_broker|ChsIME|IMEJP.*|wetype_.*|TextInputHost|InputApp|ctfmon)$' } |
           ForEach-Object { Out "${tag}_proc" "$($_.Name) pid $($_.Id) ws_kb $([int]($_.WorkingSet64 / 1KB)) private_kb $([int]($_.PrivateMemorySize64 / 1KB))" }
       }
       function Use($name) {
@@ -241,7 +246,8 @@ if ($Typing) {
         $want = '{0:x4} {1}' -f $l, $c.ToUpperInvariant()
         if ($tsf::Active() -ne $want) { throw "$name isn't active: $($tsf::Active())" }
         # Microsoft Pinyin on TCSBackEnd starts in English and ignores Open and a write of TSF's conversion
-        # mode; Shift, its own 中/英 key, switches it.
+        # mode; Shift, its own 中/英 key, switches it. Weixin IME's mode reads 0 in 中 too, so what it types
+        # decides there (Latin, below).
         if ($name -eq 'mspinyin' -and -not ($tsf::Mode() -band 1)) { Keys Shift_L; $tsf::Settle(300) }
       }
       function Ms([string]$s) { if ($s) { @($s -split ',' | ForEach-Object { [double]::Parse($_, [Globalization.CultureInfo]::InvariantCulture) }) } else { @() } }
@@ -263,11 +269,16 @@ if ($Typing) {
       function Pct($v, $q) { $s = @($v | Sort-Object); if ($s) { '{0:F1}' -f $s[[math]::Min($s.Count - 1, [math]::Round($q * ($s.Count - 1)))] } }
       # One word committed gives Chinese or Japanese: it was really this input method, and it is ready.
       function Commits($name) {
-        $w = if ($name -in 'sebtype-zh', 'mspinyin') { $pinyin[0] } else { $romaji[0] }
-        $tsf::Clear(); Keys (@($w.ToCharArray() | ForEach-Object { "$_" }) + $(if ($name -in 'sebtype-zh', 'mspinyin') { 'space' } else { 'space', 'Return' })); $tsf::Settle(500)
-        $tsf::Text().Trim()
+        $w = if ($name -in 'sebtype-zh', 'weixin', 'mspinyin') { $pinyin[0] } else { $romaji[0] }
+        $tsf::Clear(); Keys (@($w.ToCharArray() | ForEach-Object { "$_" }) + $(if ($name -in 'sebtype-zh', 'weixin', 'mspinyin') { 'space' } else { 'space', 'Return' }))
+        # Up to 5 s for the word to commit: Weixin IME's first words in an app took about a second.
+        $until = (Get-Date).AddSeconds(5)
+        while (($t = $tsf::Text().Trim()) -notmatch '[぀-ヿ一-鿿]' -and (Get-Date) -lt $until) { $tsf::Settle(200) }
+        $t
       }
-      $zh = $ime -in 'sebtype-zh', 'mspinyin'
+      # Weixin IME typing English: its 中/英 isn't TSF's mode (always 0 there), so the letters it committed tell.
+      function Latin($name, $text) { $name -eq 'weixin' -and $text -cmatch '^[a-z]+$' }
+      $zh = $ime -in 'sebtype-zh', 'weixin', 'mspinyin'
       $words = if ($zh) { $pinyin } else { $romaji }
       $tail = if ($zh) { @('Escape') } else { @('space', 'Escape', 'Escape') }
       $tsf::Start(); $tsf::StartTiming()
@@ -277,14 +288,22 @@ if ($Typing) {
         if ($ime -eq 'warmup') {
           # Each input method's own process started and ready before the timed runs: a word of each committed,
           # tried for up to 60 s (SebType's server deploys Rime when it starts).
-          $said = foreach ($name in (Get-Content "$out\compare-imes.txt") -split ',') {
-            Use $name
-            $text = $null; $until = (Get-Date).AddSeconds(60)
-            while ((Get-Date) -lt $until -and ($text = Commits $name) -notmatch '[぀-ヿ一-鿿]') { Start-Sleep 3 }
-            if ($text -notmatch '[぀-ヿ一-鿿]') { throw "$name committed '$text' after 60 s, not Chinese or Japanese" }
-            "$name $text"
+          # Each its own check: one that fails leaves the others' warm-ups to run.
+          foreach ($name in (Get-Content "$out\compare-imes.txt") -split ',') {
+            try {
+              Use $name
+              $text = $null; $until = (Get-Date).AddSeconds(60)
+              while ((Get-Date) -lt $until -and ($text = Commits $name) -notmatch '[぀-ヿ一-鿿]') {
+                # A word left in the field, composing (its Space lost on the way) or Weixin IME's English
+                # letters, is dropped; for the letters, Shift too.
+                if ($text) { Keys Escape }
+                if (Latin $name $text) { Keys Shift_L }
+                Start-Sleep 3
+              }
+              if ($text -notmatch '[぀-ヿ一-鿿]') { throw "committed '$text' after 60 s, not Chinese or Japanese" }
+              Result "$Typing-$name" PASS $text
+            } catch { Result "$Typing-$name" FAIL $_.Exception.Message }
           }
-          Result $Typing PASS ($said -join ', ')
           return
         }
         if ($ime -eq 'soak') {
@@ -320,8 +339,15 @@ if ($Typing) {
         $k, $e = $tsf::TakeTimes() -split '\|'; $k = Ms $k; $e = Ms $e
         if ($k.Count -ne 1) { throw "the hook saw $($k.Count) keys for the first key" }
         $fe = @($e | Where-Object { $_ -ge $k[0] } | Select-Object -First 1)
-        Out first_key_ms $(if ($fe) { '{0:F1}' -f ($fe[0] - $k[0]) } else { -1 })
+        $first = if ($fe) { '{0:F1}' -f ($fe[0] - $k[0]) } else { -1 }
         Keys Escape; $tsf::Settle(200)
+        # Weixin IME's English letter outlasts Escape: Shift, its 中/英 key, until a letter composes. That
+        # first key then timed no composition: the run gives none (-1).
+        for ($n = 0; Latin $ime ($tsf::Text().Trim()); $n++) {
+          if ($n -eq 3) { throw "$ime still typed English letters after Shift $n times" }
+          $first = -1; $tsf::Clear(); Keys Shift_L; Keys n Escape; $tsf::Settle(200)
+        }
+        Out first_key_ms $first
         # Three passes over the words; the first is the cold one.
         $all = @(foreach ($pass in 1..3) { foreach ($w in $words) { Word $w $tail $pass } })
         foreach ($set in @{ tag = ''; keys = $all }, @{ tag = 'cold_'; keys = @($all | Where-Object pass -EQ 1) }) {
@@ -1116,7 +1142,7 @@ namespace SebTypeSetupTest {
 
   try {
     if ($Only -eq 'compare') {
-      # SebType next to Microsoft Pinyin and Microsoft Japanese IME (#54, #659): a silent install of all three
+      # SebType next to Weixin IME and Microsoft Japanese IME (#54, #659, #674): a silent install of all three
       # languages, what it left in the Start menu (#53 D10), each input method typed in a process of its
       # own, run after run, 10+ minutes of mixed SebType typing, a silent uninstall.
       Check 'compare-install' { Silent compare-install @(); 'silent, all languages' }
@@ -1127,13 +1153,16 @@ namespace SebTypeSetupTest {
         if ($items -match '小狼毫|Weasel|Rime') { throw "Weasel's own Start menu entries are installed: $($items -join ', ')" }
         "$($items -join ', ')"
       }
-      # Microsoft's input methods back next to SebType's, in each language's list.
+      if ($CompareImes -match 'weixin' -and -not (Test-Path "Registry::HKEY_CLASSES_ROOT\CLSID\$WeixinClsid\InprocServer32")) {
+        throw "Weixin IME isn't installed and registered on this PC (pc/windows/README.md says how)"
+      }
+      # The reference input methods back next to SebType's, in each language's list.
       $ll = New-WinUserLanguageList en-US
-      $ll.Add((New-Object Microsoft.InternationalSettings.Commands.WinUserLanguage zh-Hans-CN)); $ll[1].InputMethodTips.Clear(); $ll[1].InputMethodTips.Add($ZhTip); $ll[1].InputMethodTips.Add('0804:{81D4E9C9-1D3B-41BC-9E6C-4B40BF79E35E}{FA550B04-5AD7-411F-A5AC-CA038EC515D7}')
+      $ll.Add((New-Object Microsoft.InternationalSettings.Commands.WinUserLanguage zh-Hans-CN)); $ll[1].InputMethodTips.Clear(); $ll[1].InputMethodTips.Add($ZhTip); if ($CompareImes -match 'weixin') { $ll[1].InputMethodTips.Add("0804:$WeixinClsid$WeixinProfile") }; if ($CompareImes -match 'mspinyin') { $ll[1].InputMethodTips.Add('0804:{81D4E9C9-1D3B-41BC-9E6C-4B40BF79E35E}{FA550B04-5AD7-411F-A5AC-CA038EC515D7}') }
       $ll.Add((New-Object Microsoft.InternationalSettings.Commands.WinUserLanguage ja)); $ll[2].InputMethodTips.Clear(); $ll[2].InputMethodTips.Add($JaTip); $ll[2].InputMethodTips.Add('0411:{03B5835F-F03C-411B-9CE2-AA23E1171E36}{A76C93D9-5523-4E90-AAFA-4DB112F9AC76}')
       Set-WinUserLanguageList $ll -Force -WarningAction SilentlyContinue
       Result compare-languages INFO (Languages)
-      # 中文's pinyin inline in the text, as Microsoft Pinyin types it, so its keys change the field (the typing
+      # 中文's pinyin inline in the text, as Weixin IME and Microsoft Pinyin type it, so its keys change the field (the typing
       # part says why); the Configurator's "Pinyin above the candidates" off.
       $conf = "$env:APPDATA\SebType\sebtype.conf"
       $c = if (Test-Path $conf) { [IO.File]::ReadAllText($conf) } else { '' }

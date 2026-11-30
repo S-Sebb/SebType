@@ -26,6 +26,7 @@
 #include <sebtype/core.h>
 #include <sebtype/hosts.h>
 
+#include "gate.h"
 #include "pipe.h"
 
 #include <sddl.h>
@@ -131,6 +132,7 @@ std::unique_ptr<Engine> makeEngine(Lang lang) {
   if (lang == Lang::Japanese) {
     MozcPaths paths{u8(knownFolder(FOLDERID_LocalAppDataLow) / L"Mozc"), u8(knownFolder(FOLDERID_RoamingAppData) / L"Rime")};
     paths.preload = u8(exeDir() / L"sebtype-mozc.dll");
+    paths.laterSuggestions = true;
     return makeMozc(paths);
   }
   return nullptr;
@@ -141,6 +143,7 @@ std::unique_ptr<Engine> makeEngine(Lang lang) {
 constexpr wchar_t kServerMutex[] = L"Local\\SebType.Server";
 std::mutex lock;
 Core *core = nullptr;
+CoreGate *gate = nullptr;  // the requests' turns at core, under lock
 Composer composer;  // under lock
 
 Reply state(bool taken, std::string commit = {}) {
@@ -189,7 +192,13 @@ void follow(Lang lang) {
 
 Reply handle(const Request &q, HANDLE pipe) {
   const DWORD asked = GetTickCount();
-  std::lock_guard<std::mutex> hold(lock);
+  const auto hold = gate->enter(q);
+  // A Refresh, which the app's thread waits for, doesn't wait for the core (#674): it asks again in a frame.
+  if (!hold.owns_lock()) {
+    Reply r;
+    r.pending = true;
+    return r;
+  }
   const DWORD started = GetTickCount();
   // The app stopped waiting (pipe.h's Guarded) and typed the key itself: done now, it would go in twice (#275).
   if (clientGone(pipe)) {
@@ -302,37 +311,30 @@ SECURITY_ATTRIBUTES *pipeSecurity() {
   return &sa;
 }
 
+// One app's connection: its requests in turn, until it closes it (pipe.h's Guarded keeps it for its next keys).
 void serve(HANDLE pipe) {
-  std::string in;
-  char buf[4096];
-  DWORD n = 0;
-  for (bool more = true; more;) {
-    more = false;
-    if (ReadFile(pipe, buf, sizeof(buf), &n, nullptr)) {
-      in.append(buf, n);
-    } else if (GetLastError() == ERROR_MORE_DATA) {
-      in.append(buf, n);
-      more = true;
-    } else {
-      in.clear();
-    }
-  }
-  Request q;
-  if (!in.empty() && decode(in, q)) {
-    const std::string out = encode(handle(q, pipe));
-    if (WriteFile(pipe, out.data(), static_cast<DWORD>(out.size()), &n, nullptr)) FlushFileBuffers(pipe);
-    if (q.op == Op::Quit) {
-      std::lock_guard<std::mutex> hold(lock);
-      note(q.client ? "quit, asked by app " + std::to_string(q.client) : "quit, asked by /quit");
-      core->forEachEngine([](Engine &e) { e.save(); });
-      // Not ExitProcess: its DLL detach and librime's static destructors run after the other threads are
-      // gone and could wait for one forever. A process stuck exiting can't be terminated (taskkill fails)
-      // and keeps the Rime tables mapped, so Setup couldn't replace them (#190).
-      TerminateProcess(GetCurrentProcess(), 0);
-    }
-  }
-  DisconnectNamedPipe(pipe);
-  CloseHandle(pipe);
+  uint32_t quitBy = 0;
+  bool quit = false;
+  serveConnection(pipe, [&](const Request &q, std::string &out) {
+    Reply r = handle(q, pipe);
+    r.keeps = q.op != Op::Quit;
+    out = encode(r);
+    // For the worker (#674): Mozc's suggestions for the key, which the text service's Refresh reads (中文's
+    // list comes from its model's own worker, update() has none to make), and the language an app turned to,
+    // ready for its first key.
+    gate->later(r.updating && r.lang == Lang::Japanese, q.op == Op::Language || q.op == Op::FocusIn ? q.lang : Lang::English);
+    quit = q.op == Op::Quit;
+    quitBy = q.client;
+    return !quit;
+  });
+  if (!quit) return;
+  std::lock_guard<std::mutex> hold(lock);
+  note(quitBy ? "quit, asked by app " + std::to_string(quitBy) : "quit, asked by /quit");
+  core->forEachEngine([](Engine &e) { e.save(); });
+  // Not ExitProcess: its DLL detach and librime's static destructors run after the other threads are
+  // gone and could wait for one forever. A process stuck exiting can't be terminated (taskkill fails)
+  // and keeps the Rime tables mapped, so Setup couldn't replace them (#190).
+  TerminateProcess(GetCurrentProcess(), 0);
 }
 
 int run() {
@@ -357,6 +359,11 @@ int run() {
   note("server started (" + origin + "): " + utf8(GetCommandLineW()));
   Core host(makeEngine, readSettings());
   core = &host;
+  CoreGate turns(lock, [](bool suggest, Lang warm) {
+    if (Engine *e = suggest ? core->running(core->language()) : nullptr) e->update();
+    if (Engine *e = warm != Lang::English ? core->running(warm) : nullptr) e->warm();
+  });
+  gate = &turns;
   // The popup's words in Windows' display language when it is 中文 or 日本語 (#205).
   const LANGID ui = PRIMARYLANGID(GetUserDefaultUILanguage());
   host.setUiLanguage(ui == LANG_CHINESE ? Lang::Chinese : ui == LANG_JAPANESE ? Lang::Japanese : Lang::English);
@@ -381,7 +388,7 @@ int run() {
   for (HANDLE pipe = instance(); pipe != INVALID_HANDLE_VALUE;) {
     const bool connected = ConnectNamedPipe(pipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED;
     HANDLE next = instance();
-    if (connected) std::thread(serve, pipe).detach();  // an app that stops mid-call holds up only its own thread
+    if (connected) std::thread(serve, pipe).detach();  // an app that stops mid-call holds up only its own connection
     else CloseHandle(pipe);
     pipe = next;
   }

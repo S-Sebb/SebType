@@ -174,6 +174,14 @@ thread_local TextService *refreshing = nullptr;
 
 bool notReady(const std::string &icon) { return icon.ends_with("-wait") || icon.ends_with("-off"); }
 
+bool samePreedit(const Preedit &a, const Preedit &b) {
+  return a.cursor == b.cursor &&
+         std::equal(a.segments.begin(), a.segments.end(), b.segments.begin(), b.segments.end(),
+                    [](const Segment &x, const Segment &y) {
+                      return x.text == y.text && x.underline == y.underline && x.highlight == y.highlight;
+                    });
+}
+
 // A compartment of the thread manager or of a context, for the caller to release; nullptr when there is none.
 ITfCompartment *compartment(IUnknown *owner, REFGUID guid) {
   ITfCompartmentMgr *mgr = nullptr;
@@ -720,9 +728,22 @@ void TextService::refresh() {
   // A key's edit runs when the app lets it (TF_ES_ASYNCDONTCARE) and takes its commit from reply_ then: until it
   // has, this tick waits, as replacing reply_ would drop the commit.
   if (!reply_.commit.empty()) return;
-  if (!server.call(q, r) || !r.refreshed) return stopRefreshing();
+  if (!server.call(q, r)) return stopRefreshing();
+  if (r.pending) return;  // the server was busy: the next tick asks again
+  if (!r.refreshed) return stopRefreshing();
+  // Only the list came (日本語's suggestions after each key, #674): the window shows it, and the app's text, as it
+  // is, isn't written again.
+  const bool listOnly = composition_ && window_ && r.commit.empty() && !r.deleteBefore && r.notice.empty() &&
+                        samePreedit(r.preedit, reply_.preedit);
   reply_ = std::move(r);
-  apply(context_);
+  if (listOnly) {
+    window_->show(reply_, !inlinePreedit(), caret_);
+    if (button_) button_->update();
+    watchReadiness();
+    watchUpdates();
+  } else {
+    apply(context_);
+  }
   refreshUntil_ = until;  // two seconds from the key, not from each ask
 }
 

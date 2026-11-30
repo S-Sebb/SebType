@@ -173,7 +173,6 @@ HRESULT TextService::update(TfEditCookie ec, ITfContext *context, const std::wst
   leaving_ = false;  // SebType is typing: a notice of its profile going was for its other language
   const std::wstring commit = utf16(reply_.commit);
   reply_.commit.clear();  // applied once
-  const bool japanese = reply_.lang == Lang::Japanese;
 
   // Where the commit isn't just before the caret any more, or the app refuses its composition, the undo stops: its
   // conversion would type it again.
@@ -218,10 +217,9 @@ HRESULT TextService::update(TfEditCookie ec, ITfContext *context, const std::wst
       if (range) range->Release();
       if (insert) insert->Release();
     }
-    const bool inlinePreedit = japanese || !pinyinRow_;
     ITfRange *range = nullptr;
     if (composition_ && SUCCEEDED(composition_->GetRange(&range))) {
-      if (inlinePreedit) {
+      if (inlinePreedit()) {
         std::string text;
         for (const Segment &seg : reply_.preedit.segments) text += seg.text;
         const std::wstring text16 = utf16(text);
@@ -269,7 +267,7 @@ HRESULT TextService::update(TfEditCookie ec, ITfContext *context, const std::wst
       }
       range->Release();
     }
-    if (window_) window_->show(reply_, !inlinePreedit, caret_);
+    if (window_) window_->show(reply_, !inlinePreedit(), caret_);
   }
 
   // 中文's English mode switch says so for a moment, as Weasel's tip did. Not where the app gives no caret: it

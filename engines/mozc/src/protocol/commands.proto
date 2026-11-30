@@ -452,6 +452,11 @@ message SessionCommand {
     // Note: This command resets the internal states (history segments) of the
     // converter.
     REQUEST_NWP = 27;
+
+    // SebType (#674): the suggestions for what is being typed, which the keys
+    // sent with request_suggestion false left out, and the output as it is;
+    // nothing else changes. Far from Mozc's own numbers.
+    SEBTYPE_SUGGEST = 1000;
   }
   required CommandType type = 1;
 
