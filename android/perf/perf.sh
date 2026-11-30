@@ -729,6 +729,7 @@ compare_reference() {
     if [[ $name == crashes ]]; then
       result "$( (( label == 0 )) && echo PASS || echo FAIL)" crashes "SebType's typing traces: $label keyboard restarts"
     elif [[ $verdict == "not measured" ]]; then result FAIL "vs-$name" "not measured: its phase failed or skipped"
+    elif [[ $verdict == "not compared" ]]; then : # SebType's own row, in the table only
     else result "$([[ $verdict == worse ]] && echo FAIL || echo PASS)" "vs-$name" "SebType $s, $ref_pkg $r, noise $noise: $verdict"; fi
   done < "$out/compare.tsv"
   { echo "SebType next to $ref_pkg on $model: SebType's run now (RUNS=$runs), the reference's as stored in $ref"

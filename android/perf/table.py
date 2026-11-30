@@ -172,11 +172,20 @@ for lang, d, name in (("en", en, "EN"), ("zh", zh, "中"), ("ja", ja, "日")):
         "frame that drew the key's first new list (中 can redraw it after a pause, #478)",
     )
     row(
-        f"{name} key → keyboard idle, median / p95",
+        f"{name} key → {'first list' if lang == 'zh' else 'keyboard'} idle, median / p95",
         p(column(lang, "settle_ms")),
         lang,
-        "last keyboard frame before the next key (700 ms apart), incl. key preview animation",
+        "last keyboard frame before the next key (700 ms apart), incl. key preview animation"
+        + (", or before a correction's redraw" if lang == "zh" else ""),
     )
+# 中 weighs typo corrections once typing pauses for 300 ms (#478) and redraws the list when one wins (#687)
+fixed = column("zh", "fix_ms")
+row(
+    "中 correction redraw: key → keyboard idle, median / p95",
+    p(fixed),
+    "zh",
+    f"{len(fixed)} of {zh.get('keys', 0)} keys; only after a pause in typing",
+)
 # The English model's rankings and what each space found (#320): the "SebType rank" and "SebType space"
 # trace sections: each job's own time from jobs.sql, the spaces per key from keys.sql.
 for name, ph in (("EN", "en"), ("Fast typing", "fast"), ("Long field", "long")):

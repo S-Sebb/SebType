@@ -885,7 +885,13 @@ class Chinese final : public Engine {
       if (fixes) fixDue_ = job.rev;
       done_.notify_all();
       l.unlock();
-      if (ready_ && changed) ready_();  // a correction that changed nothing redraws nothing
+      if (ready_ && changed) {  // a correction that changed nothing redraws nothing
+        // Marks a winning correction's redraw for android/perf/keys.sql (#687): ready_ only posts it, so its frames
+        // start after this section begins. The correction's own "zh fix" section can't: a stale one leaves it too.
+        std::optional<TraceSection> fixed;
+        if (!job.fix.empty()) fixed.emplace("SebType zh fixed");
+        ready_();
+      }
       if (ready_ && fixes) ready_();
       l.lock();
     }

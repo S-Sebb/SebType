@@ -16,8 +16,8 @@ measured	runs	3 perf.sh --compare runs, RUNS=3
 # row	name	version	unit	values	label
 row	zh-handle-p50	1	ms	3.305,3.22,3.055,3.355,3.145,3,3.375,3.07,3.21	中 (700 ms a key): key handling (main thread), p50
 row	zh-handle-p95	1	ms	5.37,5.08,4.6,5.4,4.23,4.82,5.35,4.59,4.89	中 (700 ms a key): key handling (main thread), p95
-row	zh-idle-p50	1	ms	49.5,48.75,47.35,48.3,47.65,51.25,50.45,48.95,50.2	中 (700 ms a key): key → keyboard idle, p50
-row	zh-idle-p95	1	ms	76.3,67.3,58.5,71.1,66.4,73.1,68.9,68.2,68.2	中 (700 ms a key): key → keyboard idle, p95
+row	zh-idle-p50	2	ms	49.5,48.75,47.35,48.3,47.65,51.25,50.45,48.95,50.2	中 (700 ms a key): key → first list idle, p50
+row	zh-idle-p95	2	ms	76.3,67.3,58.5,71.1,66.4,73.1,68.9,68.2,68.2	中 (700 ms a key): key → first list idle, p95
 row	zh-late	1	%	22.4576,20.8511,15.9483,22.0339,17.9487,21.25,22.1739,19.7479,21.1864	中 (700 ms a key): frames late because of the app
 row	ja-handle-p50	1	ms	3.53,3.38,3.23,3.32,3.61,3.36,3.58,3.31,3.48	日 (700 ms a key): key handling (main thread), p50
 row	ja-handle-p95	1	ms	5.51,5.26,4.14,4.62,5,4.89,4.27,4.62,5.03	日 (700 ms a key): key handling (main thread), p95

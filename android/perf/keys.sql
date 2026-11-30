@@ -6,7 +6,9 @@
 --              presented (its "SebType candidates" section; null: the key left the list as it was)
 --   first_ms   the same for the key's first new list (中 can redraw its list after a pause, #478)
 --   settle_ms  until the keyboard's last frame before the next tap is presented (incl. the key
---              preview's animation)
+--              preview's animation), or in 中 before a correction's redraw (#687)
+--   fix_ms     in 中, a key whose list a correction redrew once typing paused (#478): until the keyboard's
+--              last frame before the next tap is presented (null: no correction redrew it)
 --   space      what a space or Enter found (its "SebType space" section): the model's ranking "ready" or
 --              "waited" for, or the decoder's rule because the ranking was "late", "skipped" or "none";
 --              in 中, a key that picks while the list is kept: the model's list "ready", "waited" for, "late"
@@ -37,10 +39,21 @@ ev as (
         or s.name like 'dispatchInputEvent MotionEvent ACTION_UP%'
         or s.name like 'deliverInputEvent src=0x1002 %'))
 ),
-taps as (
+tap as (
   -- until the next tap, at most 1 s: the last tap of a run must not take in the next field's start
   select ts, min(coalesce(lead(ts) over (order by ts), ts + 1000000000), ts + 1000000000) as next_ts
   from ev where down
+),
+-- A correction that won (中, #478): its redraw comes after this section starts, the key's own work before. The
+-- correction's own "SebType zh fix" section can't tell: one that a key made stale still runs after that key.
+fixed as (
+  select s.ts from slice s join thread_track tt on s.track_id = tt.id join thread t using (utid)
+  where t.upid in (select upid from ime) and s.name = 'SebType zh fixed'
+),
+taps as (
+  select ts, next_ts,
+    (select min(x.ts) from fixed x where x.ts >= tap.ts and x.ts < tap.next_ts) as fixed_ts
+  from tap
 ),
 len as (
   select c.ts from counter c join process_counter_track pct on c.track_id = pct.id
@@ -85,12 +98,15 @@ select
     - taps.ts) / 1e6, 1) as cand_ms,
   round(((select sh.end_ts from shown sh where sh.ts >= taps.ts and sh.ts < taps.next_ts order by sh.ts limit 1)
     - taps.ts) / 1e6, 1) as first_ms,
-  round(((select max(f.end_ts) from frames f where f.is_ime and f.ts >= taps.ts and f.ts < taps.next_ts)
+  round(((select max(f.end_ts) from frames f where f.is_ime and f.ts >= taps.ts
+      and f.ts < coalesce(taps.fixed_ts, taps.next_ts))
     - taps.ts) / 1e6, 1) as settle_ms,
   (select sp.outcome from sections sp where sp.name = 'SebType space' and sp.ts >= taps.ts and sp.ts < taps.next_ts)
     as space,
   round((select sp.dur from sections sp where sp.name = 'SebType space' and sp.ts >= taps.ts and sp.ts < taps.next_ts)
     / 1e6, 1) as space_ms,
   (select count(*) from frames f where f.app_late and f.ts >= taps.ts and f.ts < taps.next_ts) as app_jank,
-  (select count(*) from frames f where f.ts >= taps.ts and f.ts < taps.next_ts) as frames
+  (select count(*) from frames f where f.ts >= taps.ts and f.ts < taps.next_ts) as frames,
+  round(((select max(f.end_ts) from frames f where f.is_ime and f.ts >= taps.fixed_ts and f.ts < taps.next_ts)
+    - taps.ts) / 1e6, 1) as fix_ms
 from taps order by taps.ts;
