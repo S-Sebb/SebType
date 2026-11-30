@@ -1,7 +1,8 @@
 """A reference keyboard's stored numbers, which the perf harnesses compare SebType with (#684).
 
-The reference (Gboard on a phone, Fcitx5's Pinyin and fcitx5-mozc on Linux) is measured once per device and kept
-in the repo, one file per platform and device: android/perf/reference/<model>.tsv, pc/linux/perf-reference/<machine>.tsv.
+The reference (Gboard on a phone, Fcitx5's Pinyin and fcitx5-mozc on Linux, Weixin IME and the Microsoft Japanese
+IME on Windows) is measured once per device and kept in the repo, one file per platform and device:
+android/perf/reference/<model>.tsv, pc/linux/perf-reference/<machine>.tsv, pc/windows/perf-reference/<device>.tsv.
 Tab-separated, "#" starts a comment; each line's first column says what it holds:
 
   depends   <what> <value>   what the numbers depend on: the device, its OS build, the keyboard's version. A run
@@ -24,18 +25,20 @@ KINDS = ("depends", "setting", "measured")
 def read(path):
     """-> ({kind: {name: value}} for depends, setting and measured; {row: (version, unit, [values], label)})"""
     meta, rows = {k: {} for k in KINDS}, {}
-    for line in open(path, encoding="utf-8"):
-        f = line.rstrip("\n").split("\t")
-        if f[0] in KINDS:
-            meta[f[0]][f[1]] = f[2]
-        elif f[0] == "row":
-            rows[f[1]] = (f[2], f[3], [float(v) for v in f[4].split(",")], f[5])
+    with open(path, encoding="utf-8") as lines:
+        for line in lines:
+            f = line.rstrip("\n").split("\t")
+            if f[0] in KINDS:
+                meta[f[0]][f[1]] = f[2]
+            elif f[0] == "row":
+                rows[f[1]] = (f[2], f[3], [float(v) for v in f[4].split(",")], f[5])
     return meta, rows
 
 
 def stale(path, depends, versions):
     """Why the stored reference can't be compared with ([] when it can): a changed depends value, or a row that
-    is missing or was measured another way. depends: {what: value now}; versions: {row: its version now}."""
+    is missing or was measured another way. depends: {what: value now}; versions: {row: its version now}.
+    """
     try:
         meta, rows = read(path)
     except FileNotFoundError:
