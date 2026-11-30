@@ -51,6 +51,10 @@ def fields(work, phase):
 def pct(p, column):
     def value(rows):
         v = sorted(float(r[column]) for r in rows if r[column] not in ("", "[NULL]"))
+        if (
+            not v
+        ):  # a field without this time: the row isn't measured, the others still are
+            raise ValueError(f"no {column} in a test field")
         return (
             statistics.median(v)
             if p == 50

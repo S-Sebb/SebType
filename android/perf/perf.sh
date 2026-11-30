@@ -690,7 +690,7 @@ if [[ ${1:-} == --soak-device ]]; then soak_steps; exit; fi
 reference_runs() {
   local n
   for (( n = 1; n <= ${REF_RUNS:-3}; n++ )); do
-    env "${settings[@]}" COMPARE_ZH=1 COMPARE_JA=1 PERF_OUT="$out/reference-$n" "$self" --compare > "$out/reference-$n.log" 2>&1 ||
+    env -u SETTLE_S "${settings[@]}" COMPARE_ZH=1 COMPARE_JA=1 PERF_OUT="$out/reference-$n" "$self" --compare > "$out/reference-$n.log" 2>&1 ||
       { result FAIL reference "$ref_pkg's run $n failed, see $out/reference-$n.log"; return 1; }
   done
   python3 -I android/perf/reference.py write "$ref" "$model" "$os" "$keyboard" "$harness" "$out"/reference-*/run ||
@@ -720,14 +720,15 @@ compare_reference() {
     result PASS reference "$ref_pkg measured (${why}); $ref rewritten: commit it"
   fi
   # SebType with all three languages, as the reference was: its own phases' lines join this run's
-  IME_PKG=dev.sebb.sebtype COMPARE_ZH=1 COMPARE_JA=1 PERF_OUT="$out/sebtype" "$self" --compare > "$out/sebtype.log" 2>&1
+  # The stored reference read memory after the default settle (SETTLE_S): so does SebType here
+  env -u SETTLE_S IME_PKG=dev.sebb.sebtype COMPARE_ZH=1 COMPARE_JA=1 PERF_OUT="$out/sebtype" "$self" --compare > "$out/sebtype.log" 2>&1
   [[ -s $out/sebtype/results.txt ]] && tee -a "$results" < "$out/sebtype/results.txt" || result FAIL sebtype "no results, see $out/sebtype.log"
   python3 -I android/perf/reference.py compare "$ref" "$out/sebtype/run" > "$out/compare.tsv" ||
     { result FAIL compare "see $out/compare.tsv"; return 1; }
   while IFS=$'\t' read -r name label s r noise verdict; do
     if [[ $name == crashes ]]; then
       result "$( (( label == 0 )) && echo PASS || echo FAIL)" crashes "SebType's typing traces: $label keyboard restarts"
-    elif [[ $verdict == "not measured" ]]; then result SKIP "vs-$name" "not measured: its phase failed"
+    elif [[ $verdict == "not measured" ]]; then result FAIL "vs-$name" "not measured: its phase failed or skipped"
     else result "$([[ $verdict == worse ]] && echo FAIL || echo PASS)" "vs-$name" "SebType $s, $ref_pkg $r, noise $noise: $verdict"; fi
   done < "$out/compare.tsv"
   { echo "SebType next to $ref_pkg on $model: SebType's run now (RUNS=$runs), the reference's as stored in $ref"

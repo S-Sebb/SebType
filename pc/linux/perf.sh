@@ -153,13 +153,17 @@ write=(); [[ ${PERF_BASELINE-} == 1 ]] && grep -q '^PASS fcitx5-runs' "$results"
 measured=(); : > "$work/compare.out"
 if [[ -n $stale ]]; then
   if grep -q '^PASS fcitx5-runs' "$results"; then
-    measured=(measured); result PASS fcitx5-reference "measured (${stale//$'\n'/; }); $reference rewritten: commit it"
+    measured=(measured)
   else result FAIL fcitx5-reference "stale (${stale//$'\n'/; }) and not measured: the Fcitx5 runs failed"; fi
 fi
 [[ -n $stale && -z ${measured[*]} ]] ||
   python3 -I "$here/perf-compare.py" "$work" "$fcitx_runs" "$here/perf-baseline.tsv" "$reference" "$machine" "$os" \
     "$keyboards" "$harness" "$(stat -c %s "$own/usr/share/sebtype/chinese.gguf")" "${write[@]}" "${measured[@]}" \
     > "$work/compare.out" 2> "$out/pc-perf-compare.log" || result FAIL fcitx5-compare "see $out/pc-perf-compare.log"
+# perf-compare.py writes the file before it compares: its last line means it did
+if [[ -n ${measured[*]} ]] && grep -q '^loaded' "$work/compare.out"; then
+  result PASS fcitx5-reference "measured (${stale//$'\n'/; }); $reference rewritten: commit it"
+elif [[ -n ${measured[*]} ]]; then result FAIL fcitx5-reference "measured, but not written: see $out/pc-perf-compare.log"; fi
 while IFS=$'\t' read -r kind name _ a b c d e f; do
   if [[ $kind == loaded ]]; then
     # Without the model the model rows below would pass on a cost of about 0.

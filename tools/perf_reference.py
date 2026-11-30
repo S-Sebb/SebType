@@ -14,6 +14,7 @@ Tab-separated, "#" starts a comment; each line's first column says what it holds
             the reference is measured again.
 """
 
+import os
 import statistics
 from pathlib import Path
 
@@ -65,8 +66,10 @@ def write(path, comment, depends, settings, measured, rows):
             f"row\t{name}\t{version}\t{unit}\t{','.join(f'{v:g}' for v in values)}\t{label}"
         )
     Path(path).parent.mkdir(exist_ok=True)  # a platform's first device
-    with open(path, "w", encoding="utf-8") as f:
+    # Whole or not at all: a run stopped while writing keeps the old file
+    with open(f"{path}.part", "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
+    os.replace(f"{path}.part", path)
 
 
 def compare(sebtype, reference):
