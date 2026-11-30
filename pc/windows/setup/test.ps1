@@ -63,7 +63,7 @@ nobody's own input settings change, then removes the user and its profile:
    install with /TASKS="en,ja" and the same language checks, and its silent uninstall.
 -Only compare: the performance run (#54, #659): a silent install, what it put in the Start menu, then
    SebType's 中文 and 日本語 next to Weixin IME (微信输入法, #674) and the Microsoft Japanese IME, the same keys typed in
-   the TSF text field, timed per key, with their memory: one untimed word of each, then -CompareRuns runs
+   the TSF text field (in the session, TsfHost.Type, not through FreeRDP: #689), timed per key, with their memory: one untimed word of each, then -CompareRuns runs
    (default 5) of each, interleaved, each in a fresh process; 10+ minutes of mixed SebType typing
    (-SoakMinutes, default 12; 0 for none); a silent uninstall. -CompareImes picks the input methods.
    Numbers in out\compare-<ime>-r<n>.txt, which compare-table.py turns into the side-by-side table.
@@ -186,15 +186,22 @@ if ($Typing) {
     $tsf = [SebType.TsfHost]
     $tsf::StopToastHost = $true  # the throwaway test user's session: a toast left in front may be closed (#562)
     # Keys come from the Remote Desktop client (rdp-keys.py through test-tcsbackend.sh's tunnel), as a person's.
-    $keys = Wait-Until 30 { try { New-Object Net.Sockets.TcpClient '127.0.0.1', 47812 } catch { $null } }
-    if (-not $keys) { throw 'no key server at 127.0.0.1:47812 (rdp-keys.py, through the SSH tunnel)' }
-    $kw = New-Object IO.StreamWriter $keys.GetStream(); $kw.AutoFlush = $true
-    $kr = New-Object IO.StreamReader $keys.GetStream()
+    # The compare runs time each key, so theirs are typed here instead (TsfHost.Type, #689): over the VPN at
+    # its peak they arrived bunched. The other checks need only the keys' order, which the tunnel keeps.
+    $keys = $null
+    if ($Typing -notlike 'compare-*') {
+      $keys = Wait-Until 30 { try { New-Object Net.Sockets.TcpClient '127.0.0.1', 47812 } catch { $null } }
+      if (-not $keys) { throw 'no key server at 127.0.0.1:47812 (rdp-keys.py, through the SSH tunnel)' }
+      $kw = New-Object IO.StreamWriter $keys.GetStream(); $kw.AutoFlush = $true
+      $kr = New-Object IO.StreamReader $keys.GetStream()
+    }
     function Keys {  # X keysym names or chords (Alt_L+grave), pressed in order
       $line = ($args | ForEach-Object { $_ }) -join ' '
       Add-Content "$out\keys-$Typing.txt" "$(Get-Date -f HH:mm:ss.fff) $line"
-      $kw.WriteLine($line); $r = $kr.ReadLine()
-      if ($r -ne 'ok') { throw "keys $line`: $r" }
+      if ($keys) {
+        $kw.WriteLine($line); $r = $kr.ReadLine()
+        if ($r -ne 'ok') { throw "keys $line`: $r" }
+      } else { $tsf::Type($line) }
       Start-Sleep -Milliseconds 500
     }
     function TypeText($s) { Keys ($s.ToCharArray() | ForEach-Object { if ($_ -eq ' ') { 'space' } else { "$_" } }) }
