@@ -6,11 +6,12 @@
 Runs inside a nested KWin with Xwayland, where Fcitx5 draws with X11 (classicui on xcb). It talks to Fcitx5
 as an app would (an input context with inline preedit, in SebType's LANG; with KEYS "", the popup of a switch
 to LANG; with SWITCH=1, KEYS typed at once after that switch), waits for the window's size to settle, saves
-its pixels over a light desktop and prints `WIDTHxHEIGHT LOGO_PIXELS FLAT GAP BORDER FILL ICON`: the pink pixels where the
-Picnic theme draws SebType's pig, left of the candidates, 1 if the window is one flat rectangle (#461): its
+its pixels over a light desktop and prints `WIDTHxHEIGHT LOGO_PIXELS FLAT GAP BORDER FILL ICON ROUND`: the pink pixels
+where the Picnic theme draws SebType's pig, left of the candidates, 1 if the window is one flat rectangle (#461): its
 top border drawn at the left and the right, as no tab rising above it is, and how many px more room the
 text has at its left than at its right (about 0 for the switch popup's pill, #476), the left border's colour
-and the fill's inside it, and the tray's icon (sebtype-zh) then.
+and the fill's inside it, the tray's icon (sebtype-zh) then, and 1 if the box has 0.2.0's round corners and
+shadow (#695): nothing drawn 2 px in from its top corners, and the shadow's tan along its bottom.
 """
 
 import os
@@ -103,9 +104,17 @@ Image.fromarray(rgb.astype(np.uint8)).save(out)
 r, g, b = (rgb[:, :40, i] for i in range(3))
 pink = int(((r > 220) & (g > 120) & (g < 200) & (b > 140) & (r - g > 40)).sum())
 flat = int(a[1, 14] > 0 and a[1, size[0] - 14] > 0)
-# The text's dark pixels inside the 3 px border: how much wider the room left of it is than the room right.
-dark = np.flatnonzero((rgb[4:-4, 4:-4].max(axis=2) < 150).any(axis=0))
+# The text's dark pixels inside the 3 px border, between the corners and above the bottom border and its
+# shadow: how much wider the room left of it is than the room right.
+dark = np.flatnonzero((rgb[12:-14, 4:-4].max(axis=2) < 150).any(axis=0))
 gap = int(dark[0] - (size[0] - 9 - dark[-1])) if dark.size else 0
 # The left border and the fill inside it: the pill's border is the tray key's colour (#476).
 border, fill = ("%02x%02x%02x" % tuple(rgb[size[1] // 2, x]) for x in (1, 5))
-print(f"{size[0]}x{size[1]} {pink} {flat} {gap} {border} {fill} {core.State()[3]}")
+# 12 px corners leave the window's (2, 2) bare, where #464's 4 px ones drew their border (#695).
+shadow = rgb[-1, size[0] // 2]
+round_ = int(
+    a[2, 2] == 0 and a[2, -3] == 0 and abs(shadow - (0xE7, 0xC9, 0xA4)).max() < 8
+)
+print(
+    f"{size[0]}x{size[1]} {pink} {flat} {gap} {border} {fill} {core.State()[3]} {round_}"
+)
