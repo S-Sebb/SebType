@@ -277,15 +277,7 @@ pub fn set_candidates(c: &Candidates) -> io::Result<bool> {
     let current = (ini_get(&ui, "Theme"), ini_get(&ui, "DarkTheme"));
     let mut theme_changed = false;
     if c.picnic {
-        fs::create_dir_all(theme_dir())?;
-        // SebType's input method swaps theme.conf for the switch popup's pill under the same lock
-        // (linux/src/sebtype.cpp, setPill), so neither writes over the other's (#628).
-        let lock = fs::File::create(theme_dir().join("theme.lock"))?;
-        lock.lock()?;
-        for (name, text) in picnic_files(c.font_size) {
-            theme_changed |= write_file(&theme_dir().join(name), &text)?;
-        }
-        drop(lock);
+        theme_changed = write_picnic(c.font_size)?;
         if current.0.as_deref() != Some(PICNIC) {
             // Remember the system look, for 系统样式 and for setup-ime.sh --undo-configurator.
             let (t, d) = (
@@ -314,6 +306,31 @@ pub fn set_candidates(c: &Candidates) -> io::Result<bool> {
         reload_addon("classicui");
     }
     Ok(changed)
+}
+
+/// Picnic's files for the font size; whether any changed.
+fn write_picnic(font_size: i32) -> io::Result<bool> {
+    fs::create_dir_all(theme_dir())?;
+    // SebType's input method swaps theme.conf for the switch popup's pill under the same lock
+    // (linux/src/sebtype.cpp, setPill), so neither writes over the other's (#628).
+    let lock = fs::File::create(theme_dir().join("theme.lock"))?;
+    lock.lock()?;
+    let mut changed = false;
+    for (name, text) in picnic_files(font_size) {
+        changed |= write_file(&theme_dir().join(name), &text)?;
+    }
+    Ok(changed)
+}
+
+/// Setup's step on an upgrade (--migrate): a window already in Picnic takes this version's files, which
+/// the Configurator otherwise writes only when its style or size is applied, so 0.2.0's corners came
+/// back only on Apply (#695).
+pub fn refresh_picnic() -> io::Result<()> {
+    let c = candidates();
+    if c.picnic && write_picnic(c.font_size)? {
+        reload_addon("classicui");
+    }
+    Ok(())
 }
 
 // --- Engines ---
@@ -1777,6 +1794,21 @@ mod tests {
             fs::read_to_string(theme_dir().join("theme.conf")).unwrap(),
             theme(14)
         );
+
+        // An upgrade's setup step rewrites an older version's files (#695), and leaves a window that
+        // isn't Picnic alone.
+        let panel = theme_dir().join("panel.svg");
+        fs::write(&panel, "0.3.0's").unwrap();
+        refresh_picnic().unwrap();
+        assert_eq!(
+            fs::read_to_string(&panel).unwrap(),
+            include_str!("../fcitx5-theme/panel.svg")
+        );
+        picnic.picnic = false;
+        set_candidates(&picnic).unwrap();
+        fs::write(&panel, "0.3.0's").unwrap();
+        refresh_picnic().unwrap();
+        assert_eq!(fs::read_to_string(&panel).unwrap(), "0.3.0's");
         fs::remove_dir_all(&d).unwrap();
     }
 
