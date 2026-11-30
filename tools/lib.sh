@@ -129,10 +129,11 @@ sccache_env() {
     SCCACHE_DIRECT=false SCCACHE_SERVER_UDS
 }
 
-# test_key: for the test scripts that build a release. Where SebType's key isn't (it stays on nobara-pc,
-# Decisions #2), SEBTYPE_KEY_DIR points at this machine's test key, CN=SebType test key, in the tests'
+# test_key: for the test scripts that build a release. Unless SEBTYPE_KEY_DIR or ~/.config/sebtype holds a key,
+# SEBTYPE_KEY_DIR points at this machine's test key, CN=SebType test key, in the tests'
 # cache: made once, renamed into place whole so runs at the same time keep whichever got there first, and
-# never deleted, since parallel runs sign with it (#603). android/release.sh doesn't call it and refuses
+# never deleted, since parallel runs sign with it (#603). SebType's own key is on yanglab16 in
+# ~/.config/sebtype-release, which only android/release.sh reads (#692); it doesn't call test_key and refuses
 # that key. A key is its keystore and its password file. Prints the caller's preflight line when it fails.
 test_key() {
   local dir=${SEBTYPE_KEY_DIR:-$HOME/.config/sebtype} tmp

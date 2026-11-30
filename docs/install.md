@@ -73,22 +73,27 @@ uninstall it from Windows' Apps. What it changes, and the silent install:
 ## Signing key
 
 Releases are signed with SebType's own key, which never goes into the repo or a release.
-`android/build.sh` reads it from `~/.config/sebtype/` (or `SEBTYPE_KEY_DIR`): `sebtype-release.jks`
-(alias `sebtype`) and its password in `keystore.password`. Keep an offline backup of that folder.
+It is on yanglab16 in `~/.config/sebtype-release/` (mode 700, its files 600), which `android/release.sh`
+reads (or `SEBTYPE_KEY_DIR`): `sebtype-release.jks` (alias `sebtype`) and its password in `keystore.password`.
+Not `~/.config/sebtype/`, `android/build.sh`'s own default, where the test scripts would sign every test build
+with it. Keep an offline backup of that folder.
 Android only accepts updates signed with the same key: losing it means uninstalling SebType and
 reinstalling it, which wipes its learned words and settings.
 
 Gradle builds a release unsigned, never with Android's public test key (`android/app/shared.keystore`).
-`android/build.sh release` then signs it with `apksigner` on nobara-pc, where the key is, so two builds
-of a commit are the same file.
+`android/build.sh release` then signs it with `apksigner`, so two builds of a commit are the same file.
 
 ## Publishing a release
 
-From a clean checkout of `origin/main`:
+From a clean checkout of `origin/main` on yanglab16, with the owner-approved patch notes in a file:
 
 ```
-android/release.sh
+android/release.sh --notes-file <notes.md>
 ```
+
+The notes file is the release's body, in the patch notes format (Decisions #2, 2026-11-21: New, Improved
+and Fixed, bold lead-ins first), and must name `SebType <version>`. Everything from a
+`<!-- not included -->` line on is the internal list of changes left out and isn't published.
 
 It publishes SebType `<version>` from the repo's `VERSION` file, the one version of the phone app, Windows
 setup and Linux installer: a release tagged `v<version>` with one installer per platform: the signed arm64
@@ -100,7 +105,8 @@ same commit. Each release bumps `VERSION` in its own PR, whose merge runs those 
 script refuses a tag that already exists, and stops before publishing anything when that commit has no
 successful run or its `sebtype-setup` / `sebtype-linux-setup` artifact has expired (**Run workflow** on
 `main` builds it again).
-`android/release.sh --dry-run` checks the tag and downloads the PC installers without building or publishing, and
+`android/release.sh --notes-file <notes.md> --dry-run` shows the key folder and the body, checks the tag and
+downloads the PC installers without building or publishing, and
 `android/test/release.sh` tests the script without publishing. The APK's version code is the number of
 commits on main, so every release from main upgrades the previous one, the `0.1.30-sebtype.<n>` releases
 from when the app was based on FUTO Keyboard included. Needs JDK 21 in `~/.local/share/jdks/` (or
