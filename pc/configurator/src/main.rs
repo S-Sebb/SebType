@@ -686,6 +686,10 @@ fn main() -> Result<(), slint::PlatformError> {
         eprintln!("learning: {e}");
     }
     if std::env::args().any(|a| a == "--migrate") {
+        #[cfg(target_os = "linux")]
+        if let Err(e) = platform::refresh_picnic() {
+            eprintln!("picnic: {e}");
+        }
         std::process::exit(i32::from(migrated.is_err()));
     }
     // The schedule's sync (platform::schedule), and Setup's before it deletes learned words: no window.
