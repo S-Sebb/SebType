@@ -8,7 +8,8 @@
 #   android/release.sh --notes-file NOTES --dry-run  show the key folder and the release body, check the tag and
 #                                                    download the PC installers, then stop: no build, no release
 # NOTES is the owner-approved patch notes (Decisions #2, 2026-11-21 format); the release body is NOTES up to its
-# "<!-- not included -->" line, which starts the internal list of changes left out.
+# "<!-- not included -->" line, which starts the internal list of changes left out. Keep NOTES outside the
+# checkout (e.g. the release's scratch folder): an untracked file in it stops the release as uncommitted changes.
 # The release key is in ~/.config/sebtype-release (SEBTYPE_KEY_DIR overrides it), not ~/.config/sebtype, where
 # tools/lib.sh's test_key would sign every test build with it (#603, #692).
 set -euo pipefail

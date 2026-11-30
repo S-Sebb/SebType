@@ -93,7 +93,9 @@ android/release.sh --notes-file <notes.md>
 
 The notes file is the release's body, in the patch notes format (Decisions #2, 2026-11-21: New, Improved
 and Fixed, bold lead-ins first), and must name `SebType <version>`. Everything from a
-`<!-- not included -->` line on is the internal list of changes left out and isn't published.
+`<!-- not included -->` line on is the internal list of changes left out and isn't published. Keep the file
+outside the checkout, e.g. in the release's scratch folder (`~/t3-apps/SebType/scratch/<issue>/notes.md` on
+yanglab16): inside it, it shows as an untracked file and the script stops at "uncommitted changes".
 
 It publishes SebType `<version>` from the repo's `VERSION` file, the one version of the phone app, Windows
 setup and Linux installer: a release tagged `v<version>` with one installer per platform: the signed arm64
