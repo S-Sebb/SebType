@@ -33,25 +33,26 @@ PAIRS = {  # language: (SebType's, the reference's, its name)
     "中文": ("sebtype-zh", "weixin", "Weixin IME"),
     "日本語": ("sebtype-ja", "msime", "Microsoft Japanese IME"),
 }
+# Version 2 (#689): the keys typed in the session (TsfHost.Type), not through FreeRDP over the VPN.
 KEY_ROWS = [  # (row id, version, label, key in the run's file, unit)
-    ("key-p50", "1", "per key p50, all passes", "key_p50_ms", "ms"),
-    ("key-p95", "1", "per key p95, all passes", "key_p95_ms", "ms"),
+    ("key-p50", "2", "per key p50, all passes", "key_p50_ms", "ms"),
+    ("key-p95", "2", "per key p95, all passes", "key_p95_ms", "ms"),
     (
         "missed",
-        "1",
+        "2",
         "keys missed (no change before the next key), all passes",
         "missed_pct",
         "%",
     ),
-    ("cold-p50", "1", "per key p50, cold first pass", "cold_key_p50_ms", "ms"),
-    ("cold-p95", "1", "per key p95, cold first pass", "cold_key_p95_ms", "ms"),
-    ("cold-missed", "1", "keys missed, cold first pass", "cold_missed_pct", "%"),
-    ("first-key", "1", "first key in a fresh app", "first_key_ms", "ms"),
+    ("cold-p50", "2", "per key p50, cold first pass", "cold_key_p50_ms", "ms"),
+    ("cold-p95", "2", "per key p95, cold first pass", "cold_key_p95_ms", "ms"),
+    ("cold-missed", "2", "keys missed, cold first pass", "cold_missed_pct", "%"),
+    ("first-key", "2", "first key in a fresh app", "first_key_ms", "ms"),
 ]
 JA_ROWS = [
-    ("convert-p50", "1", "conversion (Space) p50", "convert_p50_ms", "ms"),
-    ("convert-p95", "1", "conversion (Space) p95", "convert_p95_ms", "ms"),
-    ("convert-missed", "1", "conversions missed", "convert_missed_pct", "%"),
+    ("convert-p50", "2", "conversion (Space) p50", "convert_p50_ms", "ms"),
+    ("convert-p95", "2", "conversion (Space) p95", "convert_p95_ms", "ms"),
+    ("convert-missed", "2", "conversions missed", "convert_missed_pct", "%"),
 ]
 # The memory rows' versions; a change to TsfHost.cs that changes the app's own memory measures them another way.
 MEMORY_VERSION = "1"

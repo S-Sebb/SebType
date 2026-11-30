@@ -618,6 +618,27 @@ namespace SebType {
       return false;
     }
     public static bool StopToastHost;
+    // The compare runs' keys (#689), typed here in the session rather than through FreeRDP, whose keys the
+    // congested VPN delivered bunched, so no input method could change the text between them. Each key as
+    // rdp-keys.py types it: its virtual key and scancode, held 80 ms, 50 ms before and after the release.
+    // Windows marks them injected, which only the low-level hook sees; the input methods get them as keys.
+    // Key names are rdp-keys.py's X keysym names, the ones the compare runs use.
+    public static void Type(string line) {
+      foreach (var name in line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)) {
+        byte vk;
+        if (name.Length == 1 && name[0] >= 'a' && name[0] <= 'z') vk = (byte)char.ToUpperInvariant(name[0]);
+        else if (name == "space") vk = 0x20;
+        else if (name == "Escape") vk = 0x1B;
+        else if (name == "Return") vk = 0x0D;
+        else if (name == "Shift_L") vk = 0xA0;
+        else throw new ArgumentException("no key " + name);
+        var scan = (byte)MapVirtualKeyW(vk, 0 /* MAPVK_VK_TO_VSC */);
+        keybd_event(vk, scan, 0, UIntPtr.Zero);
+        Thread.Sleep(130);
+        keybd_event(vk, scan, 2 /* KEYEVENTF_KEYUP */, UIntPtr.Zero);
+        Thread.Sleep(50);
+      }
+    }
     static bool TryFront(IntPtr h) {
       // Up to 6 s: right after another window closes, Windows can refuse for a while (seen on TCSBackEnd).
       for (int i = 0; i < 20 && GetForegroundWindow() != h; i++) {
