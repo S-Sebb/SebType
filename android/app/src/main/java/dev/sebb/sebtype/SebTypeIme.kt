@@ -1120,7 +1120,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     // --- Inline autofill (#53 B9): the password manager's chips over the bar ---
 
     override fun onCreateInlineSuggestionsRequest(uiExtras: Bundle): InlineSuggestionsRequest? =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && views) autofill.request(bar.height.takeIf { it > 0 } ?: (40 * BAR_SCALE * resources.displayMetrics.density).toInt())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && views) autofill.request(bar.height.takeIf { it > 0 } ?: CandidateBar.height(resources.displayMetrics.density))
         else null
 
     override fun onInlineSuggestionsResponse(response: InlineSuggestionsResponse): Boolean {

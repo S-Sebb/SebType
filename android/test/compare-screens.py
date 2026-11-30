@@ -66,6 +66,7 @@ STATES = [
     ("long-press", "Long press on e"),
     ("zh", "中文: nihao"),
     ("zh-menu", "中文's menu with 简/繁"),
+    ("ja-empty", "日本語, nothing typed"),
     ("ja", "日本語: nihongo"),
 ]
 
@@ -141,6 +142,20 @@ class Keys:
         for ch in text:
             tap(*self.letter(ch))
         time.sleep(1.5)
+
+    def pick(self, language):
+        """Holds 🌐 until its list shows and lets go on language (#526): a tap goes only to the next one,
+        and Android's language order differs between devices."""
+        at = (int(self.l + 3 * self.w), int(self.row(3)))
+        adb("shell", "input", "motionevent", "DOWN", *map(str, at))
+        time.sleep(1)
+        b = next((b for t, b, _ in nodes() if t == language), None)
+        to = ((b[0] + b[2]) // 2, (b[1] + b[3]) // 2) if b else at
+        adb("shell", "input", "motionevent", "MOVE", *map(str, to))
+        adb("shell", "input", "motionevent", "UP", *map(str, to))
+        time.sleep(2)
+        if not b:
+            raise SystemExit(f"no {language} in the globe's list")
 
     def bottom(self, column):
         tap(self.l + column * self.w, self.row(3))
@@ -315,16 +330,16 @@ def run(app, mode):
     step("resize", lambda: pick_mode("Resize Keyboard"))
     step("quick-clip", lambda: (open_field(app, clip="sebclip-quick"), time.sleep(3)))
 
-    def incognito(on):
+    def incognito():
         open_field(app)
         action_bar()
         tap_label(*INCOGNITO)
         close_action_bar()
 
     if not ONLY or "incognito" in ONLY:
-        step("incognito", lambda: incognito(True))
+        step("incognito", incognito)
         try:
-            incognito(False)
+            incognito()
         except SystemExit as e:
             print(f"incognito: back off: {e}", flush=True)
     k = open_field(app)
@@ -346,14 +361,13 @@ def run(app, mode):
     )
     step("long-press", lambda: time.sleep(1.4))
     hold.wait()
-    open_field(app)
-    k.bottom(3)  # 🌐: EN -> 中
+    open_field(app).pick("中文")
     step("zh", lambda: chinese_ready(app, k))
     step("zh-menu", lambda: (open_field(app), menu(app)))
-    open_field(app)  # a new field closes the menu
-    k.bottom(3)  # 中 -> 日
+    open_field(app).pick("日本語")  # a new field closes the menu
+    step("ja-empty", lambda: open_field(app))
     step("ja", lambda: (open_field(app).type("nihongo"), time.sleep(2)))
-    open_field(app).bottom(3)  # 日 -> EN for the next run
+    open_field(app).pick("English")  # for the next run
 
 
 failed = {}
@@ -369,7 +383,8 @@ try:
                 break
             time.sleep(2)
         adb("shell", "ime", "enable", f"{pkg}/{ime}")
-        for mode in ("light", "dark"):
+        # SebType has one look in light and dark mode (Picnic.kt); MODES=light leaves dark out
+        for mode in os.environ.get("MODES", "light,dark").split(","):
             adb("shell", "cmd", "uimode", "night", "yes" if mode == "dark" else "no")
             time.sleep(2)
             run(app, mode)

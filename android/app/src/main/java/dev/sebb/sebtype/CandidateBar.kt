@@ -42,14 +42,23 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
 
     enum class Style { CELLS, WIDE_FIRST, SLOTS }
 
+    companion object {
+        /** The bar's height in its own dp; on screen it is [BAR_SCALE] times that */
+        const val HEIGHT_DP = 40
+        /** The bar's height on screen, in pixels */
+        fun height(density: Float) = (HEIGHT_DP * BAR_SCALE * density).toInt()
+    }
+
     /** One dp of the bar: the screen's dp, scaled up so candidates are easy to read */
     private val dp = resources.displayMetrics.density * BAR_SCALE
     private val px = Picnic.pixel(context).toFloat()
-    private val barHeight = (40 * dp).toInt()
+    private val barHeight = height(resources.displayMetrics.density)
     private val button = 45 * dp
     private val chipWidth = 78.5f * dp
-    private val cellWidth = 58 * dp
-    private val wideWidth = 122 * dp
+    // The cells' minimum widths stay in the screen's dp: they grow with the bigger text, not by themselves,
+    // so the bar still shows as many candidates (#697).
+    private val cellWidth = 58 * resources.displayMetrics.density
+    private val wideWidth = 122 * resources.displayMetrics.density
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Picnic.fonts(context).first
         textSize = 18 * dp
@@ -347,7 +356,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
 }
 
 /** The bar's scale over its sizes in dp: 40 dp tall, drawn 48 dp (#697) */
-internal const val BAR_SCALE = 1.2f
+private const val BAR_SCALE = 1.2f
 
 /** The header's title, shrunk to fit, is drawn while at least this big */
 private const val MIN_TITLE_DP = 11f

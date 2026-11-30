@@ -1681,6 +1681,15 @@ def nav_bar_clear():
 
 INCOGNITO = labels("无痕模式", "Incognito", "シークレットモード")
 OPEN_BAR = labels("打开操作栏", "Open Action Bar", "アクションバーを開く")
+# The bar's copied text or image, offered after a copy (#281)
+QUICK_CLIP = labels(
+    "粘贴复制的文字",
+    "Paste copied text",
+    "コピーしたテキストを貼り付け",
+    "粘贴复制的图片",
+    "Paste copied image",
+    "コピーした画像を貼り付け",
+)
 CLOSE_BAR = labels("关闭操作栏", "Close Action Bar", "アクションバーを閉じる")
 CLIPBOARD_FILE = f"/data/data/{PKG}/files/clipboard.json"
 CLIPBOARD_ACTION = labels("剪贴板管理器", "Clipboard Manager", "クリップボード")
@@ -1713,7 +1722,7 @@ def bar_extras():
     if not pig:
         raise Fail("no Open Action Bar button")
     y = pig[0][0]
-    known = {*OPEN_BAR, "あ", "ア", *MORE_CANDIDATES}
+    known = {*OPEN_BAR, "あ", "ア", *MORE_CANDIDATES, *QUICK_CLIP}
     return sorted(
         label
         for label, _, ny, _, cls in ns
