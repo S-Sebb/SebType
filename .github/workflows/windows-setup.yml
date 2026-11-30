@@ -237,20 +237,6 @@ jobs:
           path: pc/windows/setup/out/*.exe
           if-no-files-found: error
           retention-days: ${{ github.ref == 'refs/heads/main' && 3 || 1 }}
-      # The parts are in the setup now. A fork's PR gets a read-only token: its parts expire after a day.
-      - name: Delete the packed parts
-        if: github.event.pull_request.head.repo.fork != true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $ids = gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" --jq '.artifacts[] |
-            select(.name | IN("sebtype-rime", "sebtype-service", "rime-data", "setup-pictures", "mozc")) | .id'
-          if ($LASTEXITCODE) { throw "listing the run's artifacts failed ($LASTEXITCODE)" }
-          foreach ($id in $ids) {
-            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id"
-            if ($LASTEXITCODE) { throw "deleting artifact $id failed ($LASTEXITCODE)" }
-          }
-          "deleted $(@($ids).Count) artifacts"
       # Setup run from a PowerShell 7 shell, as this step's is: the Windows PowerShell 5.1 its steps start
       # must not take PowerShell 7's PSModulePath and fail to load its own modules (#299).
       - name: Install from pwsh
@@ -319,3 +305,18 @@ jobs:
             if ((Get-Date) -gt $end) { throw 'Uninstaller still running after 5 minutes' }
             Start-Sleep 5
           }
+      # The parts are in the setup now. Last, so that rerunning a failed setup job still finds them. A fork's
+      # PR gets a read-only token: its parts expire after a day.
+      - name: Delete the packed parts
+        if: github.event.pull_request.head.repo.fork != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ids = gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" --jq '.artifacts[] |
+            select(.name | IN("sebtype-rime", "sebtype-service", "rime-data", "setup-pictures", "mozc")) | .id'
+          if ($LASTEXITCODE) { throw "listing the run's artifacts failed ($LASTEXITCODE)" }
+          foreach ($id in $ids) {
+            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id"
+            if ($LASTEXITCODE) { throw "deleting artifact $id failed ($LASTEXITCODE)" }
+          }
+          "deleted $(@($ids).Count) artifacts"
