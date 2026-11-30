@@ -1,0 +1,17 @@
+# Fcitx5's Pinyin and fcitx5-mozc on this machine, which pc/linux/perf.sh compares SebType with (#684): each
+# row's value per private Fcitx5 run. perf.sh measures them again (and rewrites this file, to be committed) when
+# a depends line or a row's version no longer matches, or with PERF_REFERENCE=1 (pc/linux/perf-compare.py).
+depends	machine	yanglab16
+depends	os	Fedora Linux 44 (Container Image), kernel 7.0.0-43-generic
+depends	keyboards	fcitx5-5.1.23-1.fc44.x86_64 fcitx5-chinese-addons-5.1.15-1.fc44.x86_64 fcitx5-mozc-2.30.5618.102^20250124gitc0ed34e-6.fc44.x86_64
+measured	date	2026-11-30
+measured	harness	463579cfe2
+measured	runs	FCITX_RUNS=3
+# row	name	version	unit	values	label
+row	zh-key-p50	1	ms	2.279,2.297,2.131	中文 key → box, p50, Rime alone
+row	zh-key-p95	1	ms	6.393,6.67,5.542	中文 key → box, p95, Rime alone
+row	ja-key-p50	1	ms	1.178,1.125,1.159	日本語 key → box, p50
+row	ja-key-p95	1	ms	1.881,1.804,1.876	日本語 key → box, p95
+row	rss-start	1	MB	77.0039,77.0195,76.6914	RSS at start
+row	rss-zh-ja	1	MB	92.3867,92.1719,92.1719	RSS after 中文 and 日本語, without the model
+row	rss-first-peak	1	MB	80.2305,80.1484,80.1641	Peak RSS, first start (the model loading too)
