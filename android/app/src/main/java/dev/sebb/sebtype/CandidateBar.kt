@@ -12,13 +12,14 @@ import dev.sebb.sebtype.Icons.Icon
 /**
  * The bar over the keys, as today's keyboard draws it. From the left: 日本語's あ|ア chip (#38), the action
  * bar's button (SebType's pig in a cream circle, pink while the action bar is open; hidden while 中文 or 日本語
- * is typed), the incognito badge (#31), then the candidates. 中文 and 日本語 put them in cells at least 58 dp
- * wide (日本語's first 122 dp) with lines between them, scrolling sideways, the first on a pink chip (#28), and the chevron
- * at the right end opens all of them. English has three equal slots, the first candidate in the middle on
+ * is typed), then the candidates; incognito shows no badge here (#698). 中文 and 日本語 put them in cells at
+ * least 58 dp wide (日本語's first 122 dp) with lines between them, scrolling sideways, the first on a pink chip
+ * (#28), and the chevron at the right end opens all of them. English has three equal slots, the first candidate in the middle on
  * the chip; a word typed that a space would correct shows on the right, in quotes. While 中文 sets itself up, or after its setup
  * failed, a notice takes the candidates' place; with nothing typed, the text or image just copied is offered
  * (#53 B8). Over a panel (All Actions, emoji, …) it shows ← and the panel's title instead, and All Actions'
- * button, or the emoji and clipboard panels' search (#281).
+ * button, or the emoji and clipboard panels' search (#281). Every size below is in the bar's dp, [BAR_SCALE]
+ * times the screen's (#697).
  */
 @SuppressLint("ViewConstructor")
 class CandidateBar(context: Context, private val texts: Texts, private val listener: Listener) : ItemsView(context, vertical = false) {
@@ -26,7 +27,6 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         fun onCandidate(index: Int)
         fun onMenu()
         fun onChip()
-        fun onIncognito()
         fun onExpand()
         fun onNotice()
         fun onClip()
@@ -40,27 +40,26 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
      */
     data class Header(val title: String, val button: String?, val search: String? = null, val pill: Boolean = false)
 
-    enum class Badge { NONE, FIELD, TOGGLE }
-
     enum class Style { CELLS, WIDE_FIRST, SLOTS }
 
-    private val density = resources.displayMetrics.density
+    /** One dp of the bar: the screen's dp, scaled up so candidates are easy to read */
+    private val dp = resources.displayMetrics.density * BAR_SCALE
     private val px = Picnic.pixel(context).toFloat()
-    private val barHeight = (40 * density).toInt()
-    private val button = 45 * density
-    private val chipWidth = 78.5f * density
-    private val cellWidth = 58 * density
-    private val wideWidth = 122 * density
+    private val barHeight = (40 * dp).toInt()
+    private val button = 45 * dp
+    private val chipWidth = 78.5f * dp
+    private val cellWidth = 58 * dp
+    private val wideWidth = 122 * dp
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Picnic.fonts(context).first
-        textSize = 18 * density
+        textSize = 18 * dp
         color = Picnic.INK
     }
     /** An English slot's word, shrunk to fit (#454) */
     private val slotText = Paint(text)
     private val small = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Picnic.fonts(context).first
-        textSize = 14 * density
+        textSize = 14 * dp
         color = Picnic.MUTED
     }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -71,17 +70,16 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         .apply { setHasMipMap(true) }
     private val pigPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val pigRect = RectF()
-    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.5f * density }
-    private val title = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 17 * density; color = Picnic.INK }
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.5f * dp }
+    private val title = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 17 * dp; color = Picnic.INK }
     /** The header's title and button, their text shrunk to fit a narrow keyboard (floating, resized, #283) */
     private val fitted = Paint(title)
     /** The header title's room, between ← and the header's button */
     private var titleRoom = 0f
-    private val kana = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 17 * density; textAlign = Paint.Align.CENTER }
+    private val kana = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 17 * dp; textAlign = Paint.Align.CENTER }
 
     private var candidates = emptyList<String>()
     private var chip: String? = null
-    private var badge = Badge.NONE
     private var notice: String? = null
     private var header: Header? = null
     private var clip: Clipboard.Quick? = null
@@ -103,7 +101,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         const val BUTTON = "android.widget.Button"
     }
 
-    private enum class Kind { MENU, CHIP, BADGE, NOTICE, EXPAND, CLIP, HEADER_BUTTON, SEARCH }
+    private enum class Kind { MENU, CHIP, NOTICE, EXPAND, CLIP, HEADER_BUTTON, SEARCH }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
         setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), barHeight)
@@ -115,10 +113,10 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
      * [corrected]: English's first candidate is what a space commits instead of the word typed, the second.
      */
     fun show(candidates: List<String>, typing: Boolean, style: Style, corrected: Boolean, barOpen: Boolean, chip: String?,
-             badge: Badge, notice: String?, header: Header?, expanded: Boolean, clip: Clipboard.Quick?) {
+             notice: String?, header: Header?, expanded: Boolean, clip: Clipboard.Quick?) {
         val same = candidates == this.candidates
         if (same && typing == this.typing && style == this.style && corrected == this.corrected && barOpen == this.barOpen &&
-            chip == this.chip && badge == this.badge && notice == this.notice && header == this.header &&
+            chip == this.chip && notice == this.notice && header == this.header &&
             expanded == this.expanded && clip == this.clip) return
         this.typing = typing
         this.style = style
@@ -126,7 +124,6 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         this.barOpen = barOpen
         this.candidates = candidates
         this.chip = chip
-        this.badge = badge
         this.notice = notice
         this.header = header
         this.expanded = expanded
@@ -157,16 +154,16 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
             out += Item(RectF(x, 0f, x + button, h), texts[R.string.back], Role.BUTTON, fixed = true, tag = Kind.MENU)
             var end = width.toFloat()
             header.button?.let {
-                val w = minOf(title.measureText(it) + 32 * density, width - button - 8 * density)
-                out += Item(RectF(width - w - 8 * density, 0f, width.toFloat(), h), it, Role.BUTTON, fixed = true, tag = Kind.HEADER_BUTTON)
-                end = width - w - 8 * density
+                val w = minOf(title.measureText(it) + 32 * dp, width - button - 8 * dp)
+                out += Item(RectF(width - w - 8 * dp, 0f, width.toFloat(), h), it, Role.BUTTON, fixed = true, tag = Kind.HEADER_BUTTON)
+                end = width - w - 8 * dp
             }
             header.search?.let {
-                val w = if (header.pill) 128 * density else button
-                out += Item(RectF(width - w - 4 * density, 0f, width - 4 * density, h), it, Role.BUTTON, fixed = true, tag = Kind.SEARCH)
-                end = minOf(end, width - w - 4 * density)
+                val w = if (header.pill) 128 * dp else button
+                out += Item(RectF(width - w - 4 * dp, 0f, width - 4 * dp, h), it, Role.BUTTON, fixed = true, tag = Kind.SEARCH)
+                end = minOf(end, width - w - 4 * dp)
             }
-            titleRoom = end - button - 6 * density - 8 * density
+            titleRoom = end - button - 6 * dp - 8 * dp
             showExpand = false
             start = width.toFloat()
             setItems(out, 0f)
@@ -181,11 +178,6 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                 Role.BUTTON, fixed = true, tag = Kind.MENU)
             x += button
         }
-        if (badge != Badge.NONE) {
-            val label = texts[if (badge == Badge.TOGGLE) R.string.incognito_on else R.string.incognito_field]
-            out += Item(RectF(x, 0f, x + button, h), label, Role.BUTTON, fixed = true, tag = Kind.BADGE)
-            x += button
-        }
         start = x
         val slots = style == Style.SLOTS
         var extent = 0f
@@ -197,7 +189,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         } else {
             // The copied text on a chip, up to a third of the bar, before any next words
             if (clip != null) {
-                val w = (clip.text?.let { small.measureText(clipLabel(it)) } ?: (24 * density)) + 52 * density
+                val w = (clip.text?.let { small.measureText(clipLabel(it)) } ?: (24 * dp)) + 52 * dp
                 out += Item(RectF(x, 0f, x + w, h), texts[if (clip.text != null) R.string.quick_clip else R.string.quick_clip_image],
                     Role.BUTTON, fixed = true, tag = Kind.CLIP)
                 x += w
@@ -216,7 +208,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                 cx = width.toFloat()
             } else candidates.forEachIndexed { i, c ->
                 val min = if (i == 0 && style == Style.WIDE_FIRST) wideWidth else cellWidth
-                val w = maxOf(min, text.measureText(c) + 16 * density)
+                val w = maxOf(min, text.measureText(c) + 16 * dp)
                 out += Item(RectF(cx, 0f, cx + w, h), c, Role.CANDIDATE, tag = i)
                 cx += w
             }
@@ -249,7 +241,6 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
             is Int -> listener.onCandidate(tag)
             Kind.MENU -> listener.onMenu()
             Kind.CHIP -> listener.onChip()
-            Kind.BADGE -> listener.onIncognito()
             Kind.EXPAND -> listener.onExpand()
             Kind.NOTICE -> listener.onNotice()
             Kind.CLIP -> listener.onClip()
@@ -265,66 +256,64 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
             is Int -> {
                 // English's slots shrink a long word to fit, or cut it, and the chip hugs it inside the slot (#454)
                 val slots = style == Style.SLOTS
-                val (label, size) = if (slots) fitSlot(item.label, r.width() - 2 * SLOT_PAD_DP * density, text.textSize, MIN_SLOT_DP * density) {
+                val (label, size) = if (slots) fitSlot(item.label, r.width() - 2 * SLOT_PAD_DP * dp, text.textSize, MIN_SLOT_DP * dp) {
                     text.measureText(it)
                 } else item.label to text.textSize
                 slotText.textSize = size
                 val w = slotText.measureText(label)
-                val half = if (slots) maxOf(24 * density, w / 2 + (SLOT_PAD_DP - 5) * density) else r.width() / 2 - 5 * density
-                if (tag == 0) PixelFrame.CHIP.draw(canvas, r.centerX() - half, r.top + 7 * density, r.centerX() + half, r.bottom - 7 * density, px)
+                val half = if (slots) maxOf(24 * dp, w / 2 + (SLOT_PAD_DP - 5) * dp) else r.width() / 2 - 5 * dp
+                if (tag == 0) PixelFrame.CHIP.draw(canvas, r.centerX() - half, r.top + 7 * dp, r.centerX() + half, r.bottom - 7 * dp, px)
                 // A thin line between candidates; English's slots have one before the middle and the right one.
                 val line = if (style == Style.SLOTS) r.left > 0.5f else tag != 0
-                if (line) fill.apply { color = Picnic.OUTLINE }.let { canvas.drawRect(r.left, cy - 12.5f * density, r.left + density, cy + 12.5f * density, it) }
+                if (line) fill.apply { color = Picnic.OUTLINE }.let { canvas.drawRect(r.left, cy - 12.5f * dp, r.left + dp, cy + 12.5f * dp, it) }
                 canvas.drawText(label, r.centerX() - w / 2, cy + size * 0.35f, slotText)
             }
-            Kind.NOTICE -> canvas.drawText(item.label, r.left + 8 * density, cy + small.textSize * 0.35f, small)
+            Kind.NOTICE -> canvas.drawText(item.label, r.left + 8 * dp, cy + small.textSize * 0.35f, small)
             // Over a panel: ← and its title, as today's action panel
             Kind.MENU -> if (header != null) {
-                Icons.draw(canvas, Icon.PREVIOUS, r.centerX(), cy, 22 * density, Picnic.INK)
+                Icons.draw(canvas, Icon.PREVIOUS, r.centerX(), cy, 22 * dp, Picnic.INK)
                 // Too small to read beside the button, the title goes: ← and the button say enough.
                 val name = header?.title.orEmpty()
-                if (fit(name, titleRoom) >= MIN_TITLE_DP * density) canvas.drawText(name, r.right + 6 * density, cy + fitted.textSize * 0.35f, fitted)
+                if (fit(name, titleRoom) >= MIN_TITLE_DP * dp) canvas.drawText(name, r.right + 6 * dp, cy + fitted.textSize * 0.35f, fitted)
             } else {
-                val cx = r.right - 22.5f * density
-                canvas.drawCircle(cx, cy, 16 * density, fill.apply { color = if (barOpen) Picnic.PINK else Picnic.CREAM })
-                val half = 54 * PIG_RADIUS_DP / 32 * density
+                val cx = r.right - 22.5f * dp
+                canvas.drawCircle(cx, cy, 16 * dp, fill.apply { color = if (barOpen) Picnic.PINK else Picnic.CREAM })
+                val half = 54 * PIG_RADIUS_DP / 32 * dp
                 pigRect.set(cx - half, cy - half, cx + half, cy + half)
                 canvas.drawBitmap(pig, null, pigRect, pigPaint)
             }
             // An outlined pill, as today's Edit actions
             Kind.HEADER_BUTTON -> {
-                val half = 16 * density
+                val half = 16 * dp
                 stroke.color = Picnic.OUTLINE
-                canvas.drawRoundRect(r.left, cy - half, r.right - 8 * density, cy + half, half, half, stroke)
-                fit(item.label, r.width() - 8 * density - 24 * density)
-                canvas.drawText(item.label, (r.left + r.right - 8 * density) / 2 - fitted.measureText(item.label) / 2, cy + fitted.textSize * 0.35f, fitted)
+                canvas.drawRoundRect(r.left, cy - half, r.right - 8 * dp, cy + half, half, half, stroke)
+                fit(item.label, r.width() - 8 * dp - 24 * dp)
+                canvas.drawText(item.label, (r.left + r.right - 8 * dp) / 2 - fitted.measureText(item.label) / 2, cy + fitted.textSize * 0.35f, fitted)
             }
             Kind.CLIP -> {
-                val half = 14 * density
+                val half = 14 * dp
                 fill.color = Picnic.CREAM
-                canvas.drawRoundRect(r.left + 6 * density, cy - half, r.right - 6 * density, cy + half, half, half, fill)
-                Icons.draw(canvas, Icon.CLIPBOARD, r.left + 22 * density, cy, 16 * density, Picnic.INK)
+                canvas.drawRoundRect(r.left + 6 * dp, cy - half, r.right - 6 * dp, cy + half, half, half, fill)
+                Icons.draw(canvas, Icon.CLIPBOARD, r.left + 22 * dp, cy, 16 * dp, Picnic.INK)
                 val text = clip?.text
-                if (text != null) canvas.drawText(clipLabel(text), r.left + 36 * density, cy + small.textSize * 0.35f, small)
-                else Icons.draw(canvas, Icon.IMAGE, r.left + 48 * density, cy, 18 * density, Picnic.INK)
+                if (text != null) canvas.drawText(clipLabel(text), r.left + 36 * dp, cy + small.textSize * 0.35f, small)
+                else Icons.draw(canvas, Icon.IMAGE, r.left + 48 * dp, cy, 18 * dp, Picnic.INK)
             }
             // Today's search: a cream pill with the magnifier and "Search" (emoji), or the magnifier alone
             Kind.SEARCH -> if (header?.pill == true) {
-                val half = 18 * density
+                val half = 18 * dp
                 fill.color = Picnic.CREAM
                 canvas.drawRoundRect(r.left, cy - half, r.right, cy + half, half, half, fill)
-                Icons.draw(canvas, Icon.SEARCH, r.left + 20 * density, cy, 20 * density, Picnic.INK)
-                canvas.drawText(item.label, r.left + 36 * density, cy + small.textSize * 0.35f, small)
-            } else Icons.draw(canvas, Icon.SEARCH, r.centerX(), cy, 22 * density, Picnic.INK)
+                Icons.draw(canvas, Icon.SEARCH, r.left + 20 * dp, cy, 20 * dp, Picnic.INK)
+                canvas.drawText(item.label, r.left + 36 * dp, cy + small.textSize * 0.35f, small)
+            } else Icons.draw(canvas, Icon.SEARCH, r.centerX(), cy, 22 * dp, Picnic.INK)
             // ^ opens all the candidates, v closes them again
-            Kind.EXPAND -> Icons.draw(canvas, if (expanded) Icon.EXPAND else Icon.COLLAPSE, r.centerX(), cy, 18 * density, Picnic.INK)
-            Kind.BADGE -> Icons.draw(canvas, Icon.INCOGNITO, r.centerX(), cy, 22 * density,
-                if (badge == Badge.TOGGLE) Picnic.BERRY else Picnic.MUTED)
+            Kind.EXPAND -> Icons.draw(canvas, if (expanded) Icon.EXPAND else Icon.COLLAPSE, r.centerX(), cy, 18 * dp, Picnic.INK)
             // A pill: あ and ア side by side, the one in use on berry
             Kind.CHIP -> {
-                val l = r.left + 8 * density
-                val w = 70.5f * density
-                val half = 13 * density
+                val l = r.left + 8 * dp
+                val w = 70.5f * dp
+                val half = 13 * dp
                 val hiragana = item.label == "あ"
                 fill.color = Picnic.CREAM
                 canvas.drawRoundRect(l, cy - half, l + w, cy + half, half, half, fill)
@@ -356,6 +345,9 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         return fitted.textSize
     }
 }
+
+/** The bar's scale over its sizes in dp: 40 dp tall, drawn 48 dp (#697) */
+internal const val BAR_SCALE = 1.2f
 
 /** The header's title, shrunk to fit, is drawn while at least this big */
 private const val MIN_TITLE_DP = 11f

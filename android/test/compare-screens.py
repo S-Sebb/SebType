@@ -61,6 +61,7 @@ STATES = [
     ("floating", "Floating mode"),
     ("resize", "Keyboard modes: Resize Keyboard"),
     ("quick-clip", "Text just copied, in the bar"),
+    ("incognito", "Incognito on, nothing typed"),
     ("symbols", "Symbols"),
     ("long-press", "Long press on e"),
     ("zh", "中文: nihao"),
@@ -185,6 +186,7 @@ def chinese_ready(app, k):
     raise SystemExit(f"{app}: no 你好 for nihao")
 
 
+INCOGNITO = ("Incognito", "无痕模式", "シークレットモード")
 ALL_ACTIONS = ("All Actions", "所有操作项", "アクションリスト", "すべての操作")
 
 
@@ -312,6 +314,19 @@ def run(app, mode):
             print(f"{state}: back to Standard: {e}", flush=True)
     step("resize", lambda: pick_mode("Resize Keyboard"))
     step("quick-clip", lambda: (open_field(app, clip="sebclip-quick"), time.sleep(3)))
+
+    def incognito(on):
+        open_field(app)
+        action_bar()
+        tap_label(*INCOGNITO)
+        close_action_bar()
+
+    if not ONLY or "incognito" in ONLY:
+        step("incognito", lambda: incognito(True))
+        try:
+            incognito(False)
+        except SystemExit as e:
+            print(f"incognito: back off: {e}", flush=True)
     k = open_field(app)
     close_action_bar()
     step("symbols", lambda: k.bottom(0.75))  # ?123

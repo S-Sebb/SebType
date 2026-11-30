@@ -4,8 +4,6 @@
     <string name="close_menu">アクションバーを閉じる</string>
     <string name="menu_title">すべての操作</string>
     <string name="incognito">シークレットモード</string>
-    <string name="incognito_on">シークレットモード オン。タップでオフ</string>
-    <string name="incognito_field">この入力欄はシークレットモード</string>
     <string name="more_candidates">候補をもっと見る</string>
     <string name="fewer_candidates">候補を閉じる</string>
     <string name="chinese_preparing">中国語を準備中…</string>

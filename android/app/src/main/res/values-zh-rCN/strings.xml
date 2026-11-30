@@ -4,8 +4,6 @@
     <string name="close_menu">关闭操作栏</string>
     <string name="menu_title">所有操作项</string>
     <string name="incognito">无痕模式</string>
-    <string name="incognito_on">无痕模式已开，点按关闭</string>
-    <string name="incognito_field">此输入框为无痕模式</string>
     <string name="more_candidates">更多候选词</string>
     <string name="fewer_candidates">收起候选词</string>
     <string name="chinese_preparing">正在准备中文…</string>
