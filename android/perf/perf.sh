@@ -11,7 +11,7 @@
 #   android/perf/perf.sh --chinese   SebType in 中文 only: install, first open with the Chinese setup, EN and 中, for
 #                                    the Chinese model's rankings and next words (#264)
 #   android/perf/perf.sh --soak      SOAK_MIN (default 12) minutes of mixed typing in SebType as installed, or
-#                                    another keyboard as with --compare: memory over time and keyboard restarts
+#                                    another keyboard as with --compare: memory over time and keyboard process changes
 # It reinstalls SebType (all its data is lost) and types into its own test field with monkey taps.
 # One line per check in results.txt, the table in perf.md, traces and logs in run/, all in
 # ~/scratch/SebType/<issue>/perf/ (PERF_OUT=<dir> to put them elsewhere: a run writes ~350 MB of traces),
@@ -57,9 +57,17 @@ val() { sed -n "s/^$2=//p" "$work/$1.out" 2>/dev/null | tail -1; } # phase key -
 
 # ---- Device helpers (run inside phases) ----
 sh() { "$adb" shell "$@" | tr -d '\r'; }
-pss_kb() { # [label]: total PSS; the full breakdown stays in run/meminfo-<label>.txt
-  local f=$work/meminfo-${1:-last}.txt
-  sh dumpsys meminfo "$pkg" > "$f"; awk '/TOTAL PSS:/ {print $3; exit}' "$f"
+pss_kb() { # [label]: total PSS of the keyboard's process (run/pid once a phase saved it, then still the
+  # same process afterwards); the full breakdown stays in run/meminfo-<label>.txt
+  local f=$work/meminfo-${1:-last}.txt who=$pkg kb
+  [[ -s $work/pid ]] && who=$(cat "$work/pid")
+  sh dumpsys meminfo "$who" > "$f"; kb=$(awk '/TOTAL PSS:/ {print $3; exit}' "$f")
+  [[ $kb =~ ^[0-9]+$ ]] || { echo "no memory read for $who" >&2; return 1; }
+  if [[ -s $work/pid ]]; then same_process || return 1; fi
+  echo "$kb"
+}
+save_pid() { # the keyboard's process that the next phases measure (same_process)
+  sh pidof "$pkg" > "$work/pid" && [[ -s $work/pid ]] || { echo "the keyboard isn't running" >&2; return 1; }
 }
 open_field() {
   # FIELD_ARGS: --compare types into a private field (no personalized learning), so a keyboard the
@@ -216,33 +224,30 @@ field_text() { # the test field's text, from a UI dump
     grep -o '<node [^>]*class="android.widget.EditText"' | sed -n 's/.* text="\([^"]*\)".*/\1/p'
   sh rm -f /data/local/tmp/sebtype-ui.xml
 }
-probe_len() { # length of what "ka " types into a fresh test field: 3 in EN, 1 or 2 in 中 and 日
-  open_field; taps 300 "ka "; sleep 2
-  local text; text=$(field_text)
-  echo "${#text}"
-}
 globe_pick() { # label...: picks a language from the list that holding the globe shows. SebType's globe tap
   # toggles English ⇄ the last other language (#526) and Gboard's follows recent use, so a tap can't reach
   # every language. SebType picks where the finger lets go; Gboard's list stays up for a tap.
   local at to still
   at=$(key_xy G)
-  trap 'sh input motionevent UP $at' EXIT # the held touch is let go however this phase ends
+  # shellcheck disable=SC2064 # expanded now: the trap fires after this function's locals are gone
+  trap "sh input motionevent UP $at" EXIT # the held touch is let go however this phase ends
   sh input motionevent DOWN $at; sleep 1
   to=$(list_spot "$@") || to=
   sh input motionevent MOVE ${to:-$at}; sh input motionevent UP ${to:-$at}; sleep 1
   trap - EXIT
   [[ -n $to ]] || { echo "none of $* in the globe's list, or the UI dump failed" >&2; return 1; }
-  still=$(list_spot "$@") || return 1
+  still=$(tries=1 list_spot "$@") || return 1 # SebType's list is closed by now: one look
   [[ $still != "$to" ]] || sh input tap $to
   sleep 2
 }
 list_spot() { # label...: the centre of the measured keyboard's node with one of these labels, a button first;
-  # nothing when none shows within 3 dumps
-  local i xml spot
-  for i in 1 2 3; do
-    sh uiautomator dump --windows /data/local/tmp/sebtype-ui.xml > /dev/null || { echo "UI dump failed" >&2; return 1; }
-    xml=$(sh cat /data/local/tmp/sebtype-ui.xml) || return 1
-    spot=$(python3 -I -c '
+  # nothing when none shows within $tries (default 3) dumps. A failed dump or parse is retried too; the last
+  # one's failure is returned.
+  local i xml spot err
+  for (( i = 1; i <= ${tries:-3}; i++ )); do
+    err=
+    if sh uiautomator dump --windows /data/local/tmp/sebtype-ui.xml > /dev/null &&
+        xml=$(sh cat /data/local/tmp/sebtype-ui.xml) && spot=$(python3 -I -c '
 import re, sys, xml.etree.ElementTree as ET
 x = sys.stdin.read()
 pkg, labels = sys.argv[1], set(sys.argv[2:])
@@ -250,25 +255,29 @@ hits = [n for n in ET.fromstring(x[x.index("<"):]).iter("node")
         if n.get("package") == pkg and {n.get("text"), n.get("content-desc")} & labels]
 for n in sorted(hits, key=lambda n: n.get("class") != "android.widget.Button")[:1]:
     a, b, c, d = map(int, re.findall(r"\d+", n.get("bounds")))
-    print((a + c) // 2, (b + d) // 2)' "$pkg" "$@" <<<"$xml") || return 1
-    [[ -n $spot ]] && break
-    sleep 0.5
+    print((a + c) // 2, (b + d) // 2)' "$pkg" "$@" <<<"$xml"); then
+      [[ -n $spot ]] && break
+    else
+      err="the UI dump or its parse failed"; spot=
+    fi
+    (( i < ${tries:-3} )) && sleep 0.5
   done
   sh rm -f /data/local/tmp/sebtype-ui.xml
+  [[ -z $err ]] || { echo "$err" >&2; return 1; }
   echo "$spot"
 }
-probe_lang() { # en, zh or ja: the language the keyboard types in now, or an error. Only 日 commits kana for "mo"
-  # and Enter; "ka " alone can't tell 中 from 日 (each gives 1 or 2 characters).
-  local text n
-  open_field; taps 300 moE; sleep 2
-  text=$(field_text)
+probe_lang() { # en, zh or ja: the language the keyboard types in now, from the script of what it types, or an
+  # error. "mo" and Enter: kana only in 日. Then "ka ": Han in 中 (space picks the first candidate), ka in EN.
+  local text
+  open_field || return 1; taps 300 moE || return 1; sleep 2
+  text=$(field_text) || return 1
   [[ -n $text ]] || { echo "the language probe typed nothing: the keyboard didn't show or the taps missed" >&2; return 1; }
   if LC_ALL=C.UTF-8 grep -qP '\p{Hiragana}' <<<"$text"; then echo ja; return; fi
-  n=$(probe_len)
-  case $n in
-    3) echo en ;; 1 | 2) echo zh ;;
-    *) echo "the language probe's \"ka \" typed ${n:-no} characters: neither EN, 中 nor 日" >&2; return 1 ;;
-  esac
+  open_field || return 1; taps 300 "ka " || return 1; sleep 2
+  text=$(field_text) || return 1
+  if LC_ALL=C.UTF-8 grep -qP '\p{Han}' <<<"$text"; then echo zh
+  elif [[ $text =~ ^[A-Za-z]{2}\ $ ]]; then echo en # the field may capitalise it
+  else echo "the language probe's \"ka \" typed \"$text\": neither EN, 中 nor 日" >&2; return 1; fi
 }
 install_field() {
   local err
@@ -279,10 +288,10 @@ install_field() {
   fi
   echo "field install failed: $(grep -m1 -i fail <<<"$err")" >&2; return 1
 }
-same_process() { # in --compare and --soak: the keyboard's process is still the one idle opened
+same_process() { # the keyboard's process is still the one save_pid saved
   local now; now=$(sh pidof "$pkg") || now=
   [[ -n $now && $now == "$(cat "$work/pid")" ]] ||
-    { echo "the keyboard's process changed since idle ($(cat "$work/pid") -> ${now:-none})" >&2; return 1; }
+    { echo "the keyboard's process changed ($(cat "$work/pid") -> ${now:-none})" >&2; return 1; }
 }
 rime_user=/data/user/0/$pkg/files/rime/user # private (#32): readable only from a root shell (emulator)
 
@@ -310,7 +319,7 @@ phase_first-open() { # the first keyboard open after install
   trace_stop first-open
   geometry
   opens first-open first
-  sleep "$settle"; echo "pss_idle_kb=$(pss_kb idle)"
+  sleep "$settle"; local m; m=$(pss_kb idle); echo "pss_idle_kb=$m"
 }
 phase_en() {
   . "$work/geometry"
@@ -320,8 +329,8 @@ phase_en() {
   local text='the quick brown fox jumps over the lazy dog '
   typing en 700 "$text" | tee "$work/en.part"
   landed en "${#text}" 80 101
-  [[ -z ${compare:-} ]] || same_process
-  echo "pss_kb=$(pss_kb en)"
+  [[ -n ${compare:-} ]] || save_pid # the second process, which 中, 日 and fast typing then measure
+  local m; m=$(pss_kb en); echo "pss_kb=$m"
 }
 phase_zh-deploy() { # the first-run Chinese setup (install and Rime's check) since install selected SebType (#358)
   # SebType sets 中文 up ahead of its first use as its process starts (Engines.setUpChineseAhead), so this
@@ -351,8 +360,7 @@ phase_zh() {
   . "$work/geometry"
   typing zh 700 "$zh_text" | tee "$work/zh.part"
   landed zh "${#zh_text}" 10 60
-  echo "pss_kb=$(pss_kb zh)"
-  [[ -z ${compare:-} ]] || same_process
+  local m; m=$(pss_kb zh); echo "pss_kb=$m"
 }
 phase_zh-fast() { # zh's text, a key every 60 ms and each space 15 ms after its last letter, as with two thumbs:
   # the space comes while the model's list for the letters is pending (#639)
@@ -376,8 +384,7 @@ phase_ja() { # after to-ja proved the keyboard types in 日
   key_first=$ja_key_first key_space=$ja_key_space
   typing ja 700 "$ja_text" | tee "$work/ja.part"
   landed ja "${#ja_text}" 10 80
-  echo "pss_kb=$(pss_kb ja)"
-  [[ -z ${compare:-} ]] || same_process
+  local m; m=$(pss_kb ja); echo "pss_kb=$m"
 }
 phase_ja-fast() { # 日's text at 100 ms a key, RUNS times: each field must end as the one typed at 700 ms a key
   # did (the reference, typed last), so a lost or swapped key shows as a different conversion
@@ -398,7 +405,7 @@ phase_ja-fast() { # 日's text at 100 ms a key, RUNS times: each field must end 
     cmp -s "$work/ja-fast.$r.text" "$work/ja-fast.ref.text" ||
       { echo "ja-fast: field $r got \"$(cat "$work/ja-fast.$r.text")\", at 700 ms a key \"$(cat "$work/ja-fast.ref.text")\"" >&2; return 1; }
   done
-  [[ -z ${compare:-} ]] || same_process
+  same_process
 }
 gfx() { # package -> janky frames and frame-time percentiles since the last reset
   sh dumpsys gfxinfo "$1" | awk -v p="$2" '
@@ -430,13 +437,12 @@ fast() { # name [--ei chars N]: fast typing (100 ms per key) with gfxinfo jank f
 }
 phase_fast() { # right after 中 and 日: all three engines are loaded
   fast fast
-  echo "pss_kb=$(pss_kb all)"
-  [[ -z ${compare:-} ]] || same_process
+  local m; m=$(pss_kb all); echo "pss_kb=$m"
 }
 phase_long() { fast long --ei chars 20000; }
 phase_unload() { # idle in EN: the engines unload after IDLE_UNLOAD_S (the app's ENGINE_IDLE_MS)
   sleep "${IDLE_UNLOAD_S:-200}"
-  echo "pss_kb=$(pss_kb unloaded)"
+  local m; m=$(pss_kb unloaded); echo "pss_kb=$m"
 }
 phase_warm-open() { # hide the keyboard and tap the field again, 5 times
   . "$work/geometry"
@@ -463,7 +469,8 @@ phase_cold-open() { # switch to another keyboard and back with SebType's process
   done
   trace_stop cold-open
   opens cold-open cold
-  sleep "$settle"; echo "pss_idle_kb=$(pss_kb fresh)" # a fresh process, EN, idle
+  save_pid # a fresh process by design
+  sleep "$settle"; local m; m=$(pss_kb fresh); echo "pss_idle_kb=$m" # a fresh process, EN, idle
 }
 phase_ja-alone() { # 日 with only Mozc loaded: in a fresh process, through 中 to 日, then past Rime's idle stop
   . "$work/geometry"
@@ -472,7 +479,7 @@ phase_ja-alone() { # 日 with only Mozc loaded: in a fresh process, through 中 
   open_field; taps 300 'nihongo konnichiha E'
   sleep "${IDLE_UNLOAD_S:-200}" # Rime stops ENGINE_IDLE_MS after 中 was left; Mozc stays while 日 is in use
   open_field; taps 300 'arigatou toukyou E'
-  sleep "$settle"; echo "pss_kb=$(pss_kb ja-alone)"
+  sleep "$settle"; local m; m=$(pss_kb ja-alone); echo "pss_kb=$m"
 }
 phase_sizes() { # needs a root shell (emulator): app code, internal data, external data
   [[ $(sh id -u) == 0 ]] || { echo "skip=needs a root adb shell to read app data (emulator: adb root)"; return; }
@@ -503,8 +510,8 @@ phase_idle() { # opened in a fresh process, settled
   [[ $(sh settings get secure default_input_method) == "$ime_id" && -n $(sh pidof "$pkg") ]] ||
     { echo "$ime_id isn't the selected, running keyboard: another keyboard is open" >&2; return 1; }
   geometry
-  sh pidof "$pkg" > "$work/pid"
-  sleep "$settle"; echo "pss_idle_kb=$(pss_kb idle)"
+  save_pid
+  sleep "$settle"; local m; m=$(pss_kb idle); echo "pss_idle_kb=$m"
 }
 globe_to() { # en, zh or ja: the keyboard types in that language, picked from the globe's list if it doesn't
   local now; now=$(probe_lang) || return 1
@@ -522,22 +529,32 @@ phase_to-en() { . "$work/geometry"; globe_to en; }
 phase_to-zh() { . "$work/geometry"; globe_to zh; }
 phase_to-ja() { . "$work/geometry"; globe_to ja; }
 phase_to-start() { . "$work/geometry"; globe_to "$(val lang lang)"; }
+typed_in() { # en, zh or ja: the soak's field so far holds the script that language's text adds last (Latin
+  # only, then Han, then kana)
+  local text; text=$(field_text) || return 1
+  case $1 in
+    en) ! LC_ALL=C.UTF-8 grep -qP '[\p{Han}\p{Hiragana}]' <<<"$text" && [[ $text == *dog* ]] ;;
+    zh) LC_ALL=C.UTF-8 grep -qP '\p{Han}' <<<"$text" && ! LC_ALL=C.UTF-8 grep -qP '\p{Hiragana}' <<<"$text" ;;
+    ja) LC_ALL=C.UTF-8 grep -qP '\p{Hiragana}' <<<"$text" ;;
+  esac || { echo "the soak's $1 text didn't come out in $1: \"$text\"" >&2; return 1; }
+}
 phase_soak() { # SOAK_MIN (default 12) minutes of EN, 中 and 日 in turn, words committed: memory and crashes. Typed into
   # the private field with --compare's settings (IME_PKG and the rest), so another keyboard learns nothing
   . "$work/geometry"
-  local end=$(( SECONDS + 60 * ${SOAK_MIN:-12} )) start=$SECONDS n=0 p pid0 changes=0
+  local end=$(( SECONDS + 60 * ${SOAK_MIN:-12} )) start=$SECONDS n=0 p pid0 changes=0 m
   globe_to en > /dev/null
-  pid0=$(sh pidof "$pkg") || { echo "the keyboard isn't running" >&2; return 1; }
+  save_pid; pid0=$(cat "$work/pid")
   while (( SECONDS < end )); do
     open_field
-    taps 150 'the quick brown fox jumps over the lazy dog '; globe_pick 中文 简体中文
-    taps 150 'nihao women jintiantianqihenhao '; globe_pick 日本語
-    (key_first=$ja_key_first key_space=$ja_key_space; taps 150 'nihongo konnichiha arigatou E')
+    # Each language's text must come out in its script: a pick that didn't switch fails the cycle
+    taps 150 'the quick brown fox jumps over the lazy dog '; typed_in en; globe_pick 中文 简体中文
+    taps 150 'nihao women jintiantianqihenhao '; typed_in zh; globe_pick 日本語
+    (key_first=$ja_key_first key_space=$ja_key_space; taps 150 'nihongo konnichiha arigatou E'); typed_in ja
     globe_pick English 'English (US)'
     (( ++n ))
-    p=$(sh pidof "$pkg") || p= # none running: counted as a change
-    [[ $p == "$pid0" ]] || { echo "pid_change=cycle $n: $pid0 -> ${p:-none}"; (( ++changes )); pid0=$p; }
-    echo "sample=t$(( SECONDS - start ))s pss_kb=$(pss_kb soak)"
+    p=$(sh pidof "$pkg") || { echo "the keyboard isn't running after cycle $n" >&2; return 1; }
+    [[ $p == "$pid0" ]] || { echo "pid_change=cycle $n: $pid0 -> $p"; (( ++changes )); pid0=$p; echo "$p" > "$work/pid"; }
+    m=$(pss_kb soak); echo "sample=t$(( SECONDS - start ))s pss_kb=$m"
   done
   echo "cycles=$n"; echo "pid_changes_seen=$changes"
   [[ $(probe_lang) == en ]] || echo "note=not back in EN after the last cycle"
@@ -564,8 +581,12 @@ keyboard_setup() { # --compare and --soak, under the device lock: the test field
   check idle 120; passed idle || return 1 # its grid aims every tap after it
   check lang 120; passed lang || return 1
 }
-put_back() {
-  if passed lang && ! passed to-start; then check to-start 300; fi
+put_back() { # the measured keyboard selected again first, so to-start switches its language, not another's
+  if passed lang && ! passed to-start; then
+    sh ime set "$ime_id" > /dev/null; sleep 3
+    if [[ $(sh settings get secure default_input_method) == "$ime_id" ]]; then check to-start 300
+    else result FAIL to-start "$ime_id couldn't be selected again to put its language back"; fi
+  fi
   sh ime set "$(cat "$work/prev-ime")" > /dev/null
   [[ $(cat "$work/was-enabled") == 1 ]] || sh ime disable "$ime_id" > /dev/null
 }
