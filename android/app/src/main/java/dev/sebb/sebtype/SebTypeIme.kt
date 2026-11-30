@@ -840,12 +840,6 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             Engines.Chinese.FAILED -> getString(R.string.chinese_failed)
             Engines.Chinese.READY -> null
         }
-        val badge = when {
-            searching != null -> CandidateBar.Badge.NONE
-            incognito -> CandidateBar.Badge.TOGGLE
-            kind.incognito -> CandidateBar.Badge.FIELD
-            else -> CandidateBar.Badge.NONE
-        }
         val chip = if (lang == JAPANESE && kind.pad == null) (if (katakana) "ア" else "あ") else null
         val header = if (searching != null) null else when (shown) {
             Panel.NONE -> null
@@ -865,7 +859,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             JAPANESE -> CandidateBar.Style.WIDE_FIRST
             else -> CandidateBar.Style.CELLS
         }
-        bar.show(candidates, composing, style, lang == ENGLISH && composing && st?.selected == 0, barOpen, chip, badge, notice,
+        bar.show(candidates, composing, style, lang == ENGLISH && composing && st?.selected == 0, barOpen, chip, notice,
             header, expanded, clip)
         val on = if (incognito) setOf(Action.INCOGNITO) else emptySet()
         val traditional = if (lang == CHINESE) Engines.setting("Chinese", "Traditional") == true else null
@@ -1126,7 +1120,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     // --- Inline autofill (#53 B9): the password manager's chips over the bar ---
 
     override fun onCreateInlineSuggestionsRequest(uiExtras: Bundle): InlineSuggestionsRequest? =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && views) autofill.request(bar.height.takeIf { it > 0 } ?: (40 * resources.displayMetrics.density).toInt())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && views) autofill.request(bar.height.takeIf { it > 0 } ?: CandidateBar.height(resources.displayMetrics.density))
         else null
 
     override fun onInlineSuggestionsResponse(response: InlineSuggestionsResponse): Boolean {
@@ -1371,8 +1365,6 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             state().recorded()
         }) { show(it) }
     }
-
-    override fun onIncognito() = onIncognito(!incognito)
 
     override fun onExpand() {
         expanded = !expanded

@@ -7,8 +7,6 @@
     <string name="close_menu">Close Action Bar</string>
     <string name="menu_title">All Actions</string>
     <string name="incognito">Incognito</string>
-    <string name="incognito_on">Incognito on. Tap to turn off</string>
-    <string name="incognito_field">Incognito in this field</string>
     <string name="more_candidates">More candidates</string>
     <string name="fewer_candidates">Fewer candidates</string>
     <string name="chinese_preparing">Preparing Chinese…</string>

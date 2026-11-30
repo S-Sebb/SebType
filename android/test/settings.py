@@ -1676,55 +1676,72 @@ def nav_bar_clear():
     return f"the keys clear of the navigation bar in all {looked} looks, 3-button and gesture"
 
 
-# --- Incognito (#31): the action bar button, its badge, and what is learned and copied meanwhile ---
+# --- Incognito (#31): the action bar button, and what is learned and copied meanwhile. The candidate bar
+# shows no badge for it (#698). ---
 
 INCOGNITO = labels("无痕模式", "Incognito", "シークレットモード")
-INCOGNITO_ON = labels(
-    "无痕模式已开，点按关闭",
-    "Incognito on. Tap to turn off",
-    "シークレットモード オン。タップでオフ",
-)
-INCOGNITO_FIELD = labels(
-    "此输入框为无痕模式", "Incognito in this field", "この入力欄はシークレットモード"
-)
 OPEN_BAR = labels("打开操作栏", "Open Action Bar", "アクションバーを開く")
+# The bar's copied text or image, offered after a copy (#281)
+QUICK_CLIP = labels(
+    "粘贴复制的文字",
+    "Paste copied text",
+    "コピーしたテキストを貼り付け",
+    "粘贴复制的图片",
+    "Paste copied image",
+    "コピーした画像を貼り付け",
+)
 CLOSE_BAR = labels("关闭操作栏", "Close Action Bar", "アクションバーを閉じる")
 CLIPBOARD_FILE = f"/data/data/{PKG}/files/clipboard.json"
 CLIPBOARD_ACTION = labels("剪贴板管理器", "Clipboard Manager", "クリップボード")
 KEEP_CLIPBOARD = labels(
     "保留剪贴板历史", "Keep clipboard history", "クリップボード履歴を残す"
 )
-BAR_CONTROLS.update((*INCOGNITO_ON, *INCOGNITO_FIELD, *OPEN_BAR, *CLOSE_BAR))
+BAR_CONTROLS.update((*OPEN_BAR, *CLOSE_BAR))
 # The new keyboard's bar: its expand button
 MORE_CANDIDATES = labels("更多候选词", "More candidates", "候補をもっと見る")
 BAR_CONTROLS.update(MORE_CANDIDATES)
 BAR_CONTROLS.update(labels("收起候选词", "Fewer candidates", "候補を閉じる"))
 
 
-def badge():
-    """The incognito badge in the suggestion bar: "toggle", "field" or None."""
+def incognito_on():
+    """Whether incognito is on, as the action bar's Incognito button shows it, the action bar left as found."""
+    opened = not screen_has(CLOSE_BAR)
+    if opened:
+        tap_text(OPEN_BAR)
+    on = is_checked(INCOGNITO, windows=True)
+    if opened:
+        tap_text(CLOSE_BAR)
+    return on
+
+
+def bar_extras():
+    """The candidate bar's buttons, in the row of its pig (the action bar closed), other than the pig,
+    日本語's あ|ア chip and the expand button."""
     ns = nodes()
-    if find_all(ns, INCOGNITO_ON):
-        return "toggle"
-    return "field" if find_all(ns, INCOGNITO_FIELD) else None
+    pig = find_all(ns, OPEN_BAR)
+    if not pig:
+        raise Fail("no Open Action Bar button")
+    y = pig[0][0]
+    known = {*OPEN_BAR, "あ", "ア", *MORE_CANDIDATES, *QUICK_CLIP}
+    return sorted(
+        label
+        for label, _, ny, _, cls in ns
+        if abs(ny - y) < 10 and cls == "android.widget.Button" and label not in known
+    )
 
 
 def set_incognito(on, shot=None):
-    """On through the action bar's Incognito button, off through a tap on the badge."""
+    """On or off through the action bar's Incognito button."""
     open_field()
-    if (badge() == "toggle") == on:
+    if incognito_on() == on:
         return
-    if on:
-        if not screen_has(CLOSE_BAR):  # the bar stays open from before
-            tap_text(OPEN_BAR)
-        if shot:
-            screenshot(shot)
-        tap_text(INCOGNITO)
-        tap_text(CLOSE_BAR)
-    else:
-        tap_text(INCOGNITO_ON)
-    want = "toggle" if on else None
-    wait_for(f"the badge to show {want}", lambda: badge() == want, 10)
+    if not screen_has(CLOSE_BAR):  # the bar stays open from before
+        tap_text(OPEN_BAR)
+    if shot:
+        screenshot(shot)
+    tap_text(INCOGNITO)
+    tap_text(CLOSE_BAR)
+    wait_for(f"incognito {'on' if on else 'off'}", lambda: incognito_on() == on, 10)
 
 
 def commit_twice(word):
@@ -1751,11 +1768,15 @@ def suggested_after(word, kind=None):
 def incognito_toggle():
     to_language("hello", "hello")
     set_incognito(True, shot="31-action-bar.png")
-    screenshot("31-badge-toggle.png")
     open_field()
-    if badge() != "toggle":
-        raise Fail(f"a new field after turning incognito on shows the badge {badge()}")
-    return "the action bar's Incognito button turns it on; a new field still shows the badge"
+    screenshot("698-incognito-on.png")
+    if not incognito_on():
+        raise Fail("a new field after turning incognito on has it off")
+    if shown := bar_extras():
+        raise Fail(
+            f"the candidate bar shows {shown} beside the pig while incognito (#698)"
+        )
+    return "the action bar's Incognito button turns it on; a new field keeps it on, with no badge in the bar"
 
 
 def incognito_en():
@@ -1868,7 +1889,7 @@ def incognito_clipboard():
 def incognito_after_restart():
     adb("shell", "am", "force-stop", PKG)
     open_field()
-    wait_for("the badge after a restart", lambda: badge() == "toggle", 15)
+    wait_for("incognito on after a restart", incognito_on, 15)
     return "incognito still on after the keyboard restarted"
 
 
@@ -1880,17 +1901,16 @@ def incognito_privacy_switch():
     return "Privacy shows the Incognito switch"
 
 
-def incognito_auto_fields():
+def incognito_no_badge():
+    """#698: fields that learn nothing show no badge either; what they learn is the private checks'."""
     shown = {}
-    for kind in ("password", "private"):
+    for kind in ("password", "private", None):
         open_field(kind)
-        shown[kind] = badge()
-        screenshot(f"31-badge-{kind}.png")
-    open_field()
-    shown["normal"] = badge()
-    if shown != {"password": "field", "private": "field", "normal": None}:
-        raise Fail(f"badge per field: {shown}")
-    return f"badge per field: {shown}"
+        shown[kind or "normal"] = bar_extras()
+        screenshot(f"698-bar-{kind or 'normal'}.png")
+    if any(shown.values()):
+        raise Fail(f"the candidate bar's buttons beside the pig, per field: {shown}")
+    return "no buttons beside the pig in a password, a private or a normal field"
 
 
 def incognito_private_en():
@@ -1985,10 +2005,16 @@ CLIP_JSON = (
 )
 
 
-def is_checked(texts):
+def is_checked(texts, windows=False):
     """The state of the checkbox or switch row showing one of texts (the new app's row carries its label
-    in a child node, not on the switch)."""
-    adb("shell", "uiautomator", "dump", "/sdcard/sebtype-ui.xml")
+    in a child node, not on the switch); [windows]: the keyboard's too."""
+    adb(
+        "shell",
+        "uiautomator",
+        "dump",
+        *(["--windows"] if windows else []),
+        "/sdcard/sebtype-ui.xml",
+    )
     xml = adb("shell", "cat", "/sdcard/sebtype-ui.xml")
     for n in ET.fromstring(xml[xml.index("<") :]).iter("node"):
         if n.get("checkable") != "true":
@@ -3684,7 +3710,7 @@ check(
     lambda: system_locale("en-US") or "the system is back in en-US",
 )
 
-check("incognito-auto-fields", incognito_auto_fields)
+check("incognito-no-badge", incognito_no_badge)
 check("incognito-private-en", incognito_private_en)
 check("incognito-private-ja", incognito_private_ja)
 # The checks while incognito need it on, and those after it need it off again: named alone, they typed with
@@ -3697,19 +3723,19 @@ check("incognito-zh", incognito_zh, needs=["incognito-toggle-on"])
 check("incognito-ja", incognito_ja, needs=["incognito-toggle-on"])
 check("incognito-clipboard", incognito_clipboard)
 check(
-    "incognito-badge-tap-off",
-    lambda: set_incognito(False) or "a tap on the badge turns incognito off",
+    "incognito-toggle-off",
+    lambda: set_incognito(False) or "the action bar's Incognito button turns it off",
 )
-check("incognito-off-learns-en", learns_again_en, needs=["incognito-badge-tap-off"])
+check("incognito-off-learns-en", learns_again_en, needs=["incognito-toggle-off"])
 check(
     "incognito-off-learns-zh",
     learns_again("ni", "你", "sx"),
-    needs=["incognito-badge-tap-off"],
+    needs=["incognito-toggle-off"],
 )
 check(
     "incognito-off-learns-ja",
     learns_again("nihongo", "日本語", "hashi"),
-    needs=["incognito-badge-tap-off"],
+    needs=["incognito-toggle-off"],
 )
 
 
