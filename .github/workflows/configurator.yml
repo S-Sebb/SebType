@@ -96,7 +96,7 @@ jobs:
             pc/configurator/target/release/sebtype-configurator.exe
             pc/configurator/target/release/crates-LICENSE.txt
           if-no-files-found: error
-          retention-days: ${{ github.ref == 'refs/heads/main' && 14 || 3 }}
+          retention-days: 1
       - uses: actions/upload-artifact@v4
         with:
           name: sebtype-configurator-update-test

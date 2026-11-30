@@ -4,8 +4,8 @@
 # (data/rime/build.sh), Mozc (sebtype-mozc.dll from engines/mozc, by pc/windows/mozc/build.ps1), the Configurator
 # (configurator.yml) and the installer's pictures (pc/windows/setup/pictures.py). The setup is the
 # run's artifact "sebtype-setup"; pc/windows/setup/test-tcsbackend.sh tests it.
-# The account's artifact storage is shared (#418): what only the setup job packs is kept 1 day; the setup,
-# perf-rime and the Configurator (the tests and docs/install.md download them) 14 days from main, 3 from PRs.
+# The account's artifact storage is shared with other repos (#418): every artifact is kept 1 day, main's setup
+# 3 (android/release.sh attaches it after the VERSION bump's run), and the setup job deletes the parts it packed.
 name: Windows setup
 
 on:
@@ -74,7 +74,7 @@ jobs:
           name: perf-rime
           path: out/rime/perf-rime.exe
           if-no-files-found: error
-          retention-days: ${{ github.ref == 'refs/heads/main' && 14 || 3 }}
+          retention-days: 1
 
   configurator:
     uses: ./.github/workflows/configurator.yml
@@ -201,6 +201,9 @@ jobs:
   setup:
     needs: [rime, configurator, rime-data, pictures, mozc, service]
     runs-on: windows-2022
+    permissions:
+      contents: read
+      actions: write  # deletes the parts it packed
     defaults:
       run:
         shell: pwsh
@@ -233,7 +236,21 @@ jobs:
           name: sebtype-setup
           path: pc/windows/setup/out/*.exe
           if-no-files-found: error
-          retention-days: ${{ github.ref == 'refs/heads/main' && 14 || 3 }}
+          retention-days: ${{ github.ref == 'refs/heads/main' && 3 || 1 }}
+      # The parts are in the setup now. A fork's PR gets a read-only token: its parts expire after a day.
+      - name: Delete the packed parts
+        if: github.event.pull_request.head.repo.fork != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ids = gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" --jq '.artifacts[] |
+            select(.name | IN("sebtype-rime", "sebtype-service", "rime-data", "setup-pictures", "mozc")) | .id'
+          if ($LASTEXITCODE) { throw "listing the run's artifacts failed ($LASTEXITCODE)" }
+          foreach ($id in $ids) {
+            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id"
+            if ($LASTEXITCODE) { throw "deleting artifact $id failed ($LASTEXITCODE)" }
+          }
+          "deleted $(@($ids).Count) artifacts"
       # Setup run from a PowerShell 7 shell, as this step's is: the Windows PowerShell 5.1 its steps start
       # must not take PowerShell 7's PSModulePath and fail to load its own modules (#299).
       - name: Install from pwsh
