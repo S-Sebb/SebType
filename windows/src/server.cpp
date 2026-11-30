@@ -308,21 +308,25 @@ void serve(HANDLE pipe) {
   uint32_t quitBy = 0;
   bool quit = false;
   bool updating = false;
+  Lang warm = Lang::English;
   serveConnection(
       pipe,
       [&](const Request &q, std::string &out) {
         const Reply r = handle(q, pipe);
         out = encode(r);
         updating = r.updating;
+        warm = q.op == Op::Language || q.op == Op::FocusIn ? q.lang : Lang::English;
         quit = q.op == Op::Quit;
         quitBy = q.client;
         return !quit;
       },
-      // Mozc's suggestions for the key just answered (#674): the text service's Refresh reads them.
+      // Once the app has its reply (#674): Mozc's suggestions for the key, which the text service's Refresh
+      // reads, and the language an app turned to, ready for its first key.
       [&] {
-        if (!updating) return;
+        if (!updating && warm == Lang::English) return;
         std::lock_guard<std::mutex> hold(lock);
-        if (Engine *e = core->running(core->language())) e->update();
+        if (Engine *e = updating ? core->running(core->language()) : nullptr) e->update();
+        if (Engine *e = core->running(warm)) e->warm();
       });
   if (!quit) return;
   std::lock_guard<std::mutex> hold(lock);

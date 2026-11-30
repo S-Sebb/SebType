@@ -11,6 +11,7 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -173,6 +174,38 @@ class Mozc final : public Engine {
   bool updating() override { return suggesting_; }
   void update() override {
     if (suggesting_) command(SessionCommand::SEBTYPE_SUGGEST);
+  }
+  // On TCSBackEnd an idle Mozc's first key took 150 ms, its suggestions 260 more, paging Mozc back in (#674): a
+  // word typed and converted in a session of its own brings that back, leaving this one's typing and undo as
+  // they are. Nothing is committed, so nothing is learned.
+  void warm() override {
+    using namespace std::chrono;
+    if (touch_ || mozc_->loading() || !mozc_->open() || steady_clock::now() - lastCall_ < seconds(10)) return;
+    lastCall_ = steady_clock::now();
+    Input in;
+    Output out;
+    in.set_type(Input::CREATE_SESSION);
+    if (!mozc_->call(in, out) || !out.has_id()) return;
+    const uint64_t id = out.id();
+    in.Clear();
+    in.set_id(id);
+    in.set_type(Input::SEND_COMMAND);
+    in.mutable_command()->set_type(SessionCommand::TURN_ON_IME);
+    in.mutable_command()->set_composition_mode(mozc::commands::HIRAGANA);
+    mozc_->call(in, out);
+    in.clear_command();
+    in.set_type(Input::SEND_KEY);
+    for (const char c : std::string("nihongo")) {
+      in.mutable_key()->set_key_code(c);
+      mozc_->call(in, out);
+    }
+    in.mutable_key()->Clear();
+    in.mutable_key()->set_special_key(mozc::commands::KeyEvent::SPACE);
+    mozc_->call(in, out);
+    in.Clear();
+    in.set_id(id);
+    in.set_type(Input::DELETE_SESSION);
+    mozc_->call(in, out);
   }
   // The PCs give the text before the caret for Ctrl+Backspace alone, and none where the app can't delete it.
   void setContext(const std::string &before, const std::string &, bool selection) override {
@@ -453,6 +486,7 @@ class Mozc final : public Engine {
   // Sends with this session, starting one (and the server) when there is none or the server restarted.
   bool send(Input &in) {
     suggesting_ = false;  // what Mozc says now is the whole state
+    lastCall_ = std::chrono::steady_clock::now();
     for (int attempt = 0; attempt < 2; ++attempt) {
       if (!ensureSession()) return false;
       in.set_id(session_);
@@ -595,6 +629,7 @@ class Mozc final : public Engine {
   // MozcPaths::laterSuggestions, and whether the last key's are still to come
   const bool later_;
   bool suggesting_ = false;
+  std::chrono::steady_clock::time_point lastCall_;  // warm(): how long Mozc has been idle
   uint64_t session_ = 0;
   bool direct_ = false;
   CompositionMode kana_ = mozc::commands::HIRAGANA;

@@ -109,6 +109,9 @@ class Engine {
   // Makes the list updating() waits for where the engine leaves that to its frontend: 日本語's suggestions,
   // after Windows' server answered the key (MozcPaths::laterSuggestions).
   virtual void update() {}
+  // An app turned to this language: what its first key needs, back in memory if Windows paged it out while the
+  // engine was idle (Windows' server, after its reply; #674).
+  virtual void warm() {}
 };
 
 }  // namespace sebtype

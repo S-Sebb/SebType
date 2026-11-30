@@ -22,8 +22,10 @@ namespace {
 // unless the key asks for none, until SEBTYPE_SUGGEST.
 struct FakeMozc : MozcTransport {
   std::vector<SessionCommand::CommandType> commands;
+  std::vector<Input::CommandType> types;
   bool call(const Input &in, Output &out) override {
-    out.set_id(1);
+    types.push_back(in.type());
+    out.set_id(in.type() == Input::CREATE_SESSION ? static_cast<uint64_t>(++sessions) : in.id());
     out.set_consumed(true);
     const bool suggest = in.type() == Input::SEND_COMMAND && in.command().type() == SessionCommand::SEBTYPE_SUGGEST;
     if ((in.type() == Input::SEND_KEY && in.key().key_code() == 'k') || suggest) {
@@ -55,6 +57,7 @@ struct FakeMozc : MozcTransport {
   void forget() override {}
   void forgetRecord() override {}
   std::string forgetError() const override { return {}; }
+  int sessions = 0;
   int undos() const { return static_cast<int>(std::count(commands.begin(), commands.end(), SessionCommand::UNDO)); }
 };
 FakeMozc *fake = nullptr;
@@ -98,6 +101,28 @@ TEST(MozcTest, LaterSuggestionsComeWithUpdate) {
   EXPECT_FALSE(later->updating());
   later->key(Return);
   EXPECT_FALSE(later->updating());
+}
+
+// An app turning to 日本語 after a while brings Mozc back into memory in a session of its own (#674), and Mozc
+// used just now isn't touched.
+TEST(MozcTest, WarmTypesInASessionOfItsOwn) {
+  auto mozc = makeMozc({});
+  mozc->warm();
+  const auto &t = fake->types;
+  ASSERT_GE(t.size(), 3u);
+  EXPECT_EQ(t.front(), Input::CREATE_SESSION);
+  EXPECT_EQ(t.back(), Input::DELETE_SESSION);
+  EXPECT_GE(std::count(t.begin(), t.end(), Input::SEND_KEY), 7);
+  EXPECT_EQ(mozc->preedit().text(), "");
+  EXPECT_TRUE(mozc->page().items.empty());
+  const size_t calls = t.size();
+  mozc->warm();
+  EXPECT_EQ(t.size(), calls);
+  mozc->key(K);  // its own session, not the one warm() deleted
+  EXPECT_EQ(fake->sessions, 2);
+  mozc->warm();
+  EXPECT_EQ(mozc->preedit().text(), "か");
+  EXPECT_EQ(std::count(t.begin(), t.end(), Input::CREATE_SESSION), 2);
 }
 
 TEST(MozcTest, CtrlBackspaceDeletesTheCommitJustBeforeTheCaretAndConvertsItAgain) {
