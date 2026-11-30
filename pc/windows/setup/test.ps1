@@ -187,21 +187,23 @@ if ($Typing) {
     $tsf::StopToastHost = $true  # the throwaway test user's session: a toast left in front may be closed (#562)
     # Keys come from the Remote Desktop client (rdp-keys.py through test-tcsbackend.sh's tunnel), as a person's.
     # The compare runs time each key, so theirs are typed here instead (TsfHost.Type, #689): over the VPN at
-    # its peak they arrived bunched. The other checks need only the keys' order, which the tunnel keeps.
-    $keys = $null
-    if ($Typing -notlike 'compare-*') {
-      $keys = Wait-Until 30 { try { New-Object Net.Sockets.TcpClient '127.0.0.1', 47812 } catch { $null } }
-      if (-not $keys) { throw 'no key server at 127.0.0.1:47812 (rdp-keys.py, through the SSH tunnel)' }
-      $kw = New-Object IO.StreamWriter $keys.GetStream(); $kw.AutoFlush = $true
-      $kr = New-Object IO.StreamReader $keys.GetStream()
-    }
+    # its peak they arrived bunched. Their lone Shift taps, which switch modes and are never timed, still come
+    # from the client: Weixin IME's 中/英 ignored an injected Shift. The other checks need only the keys' order,
+    # which the tunnel keeps.
+    $keys = Wait-Until 30 { try { New-Object Net.Sockets.TcpClient '127.0.0.1', 47812 } catch { $null } }
+    if (-not $keys) { throw 'no key server at 127.0.0.1:47812 (rdp-keys.py, through the SSH tunnel)' }
+    $kw = New-Object IO.StreamWriter $keys.GetStream(); $kw.AutoFlush = $true
+    $kr = New-Object IO.StreamReader $keys.GetStream()
     function Keys {  # X keysym names or chords (Alt_L+grave), pressed in order
       $line = ($args | ForEach-Object { $_ }) -join ' '
       Add-Content "$out\keys-$Typing.txt" "$(Get-Date -f HH:mm:ss.fff) $line"
-      if ($keys) {
+      if ($Typing -like 'compare-*' -and $line -ne 'Shift_L') { $tsf::Type($line) } else {
+        if ($Typing -like 'compare-*') { $null = $tsf::RawKeys() }
         $kw.WriteLine($line); $r = $kr.ReadLine()
         if ($r -ne 'ok') { throw "keys $line`: $r" }
-      } else { $tsf::Type($line) }
+        # Its release seen by the hook (a0^) first: keys typed here could overtake it on the link.
+        if ($Typing -like 'compare-*' -and -not (Wait-Until 10 { $tsf::RawKeys() -match 'a0\^' })) { throw "Shift_L didn't reach the session in 10 s" }
+      }
       Start-Sleep -Milliseconds 500
     }
     function TypeText($s) { Keys ($s.ToCharArray() | ForEach-Object { if ($_ -eq ' ') { 'space' } else { "$_" } }) }

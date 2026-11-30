@@ -281,7 +281,8 @@ The compare runs (`ONLY=compare`, the performance run) are the exception: they t
 evening peak the VPN delivered FreeRDP's keys bunched, so 15–25 % changed no text before the next arrived
 (#689). Their keys are typed in the test user's session instead (`TsfHost.Type`: `keybd_event` with each
 key's virtual key and scancode, held and spaced as `rdp-keys.py` does), which still takes the session's input
-queue and TSF's keystroke manager; only the low-level hook sees them marked injected.
+queue and TSF's keystroke manager; only the low-level hook sees them marked injected. Their lone Shift taps
+(mode switches, never timed) still come through FreeRDP: Weixin IME's 中/英 ignored an injected Shift.
 The window in front gets the keys: Notepad, read back through its edit control, or a text field of the
 test's own (`setup/TsfHost.cs`), whose text store shows what was composed and committed and whose
 language bar item shows the tray icon. Both run in the test user's own Remote Desktop session, started by
