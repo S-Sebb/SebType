@@ -91,6 +91,30 @@ impl WizardState {
             self.step = Step::Ready;
         }
     }
+
+    /// An upgrade over SebType set up in this account (#703) keeps its settings and sync login: once its
+    /// files are in, the last page shows only when a ready check needs something done; else setup is done (false).
+    pub fn upgraded(&mut self, ready: bool) -> bool {
+        self.install_error = None;
+        if !ready {
+            self.step = Step::Ready;
+        }
+        !ready
+    }
+}
+
+/// Whether every ready check passes, asked for up to 10 s: an upgrade has just restarted what they ask about.
+fn ready_after_upgrade() -> bool {
+    let t = std::time::Instant::now();
+    loop {
+        if platform::ready_checks().iter().all(|(_, ok)| *ok) {
+            return true;
+        }
+        if t.elapsed() > std::time::Duration::from_secs(10) {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }
 
 /// The Common settings page (#444): what it shows first is what the Configurator would, and Next saves it
@@ -348,6 +372,21 @@ pub fn run(start: Start, lang: &str) -> Result<(), slint::PlatformError> {
     use slint::ComponentHandle;
     use std::{cell::RefCell, process::Command, rc::Rc};
 
+    let after_install = matches!(start, Start::AfterInstall);
+    // Windows Setup says so; Linux's installer hasn't run yet.
+    #[cfg(target_os = "linux")]
+    let update = platform::set_up();
+    #[cfg(not(target_os = "linux"))]
+    let update = std::env::args().any(|a| a == "--upgrade");
+    let state = Rc::new(RefCell::new(WizardState::new()));
+    if after_install {
+        // Only the languages page is Setup's own.
+        state.borrow_mut().step = Step::Common;
+        // An upgrade's Setup copied the files without its pages: no window unless a check needs one (#703).
+        if update && !state.borrow_mut().upgraded(ready_after_upgrade()) {
+            return Ok(());
+        }
+    }
     #[cfg(target_os = "linux")]
     let _launcher = WizardLauncher::write(&platform::data()).ok();
     slint::BackendSelector::new().select()?;
@@ -357,17 +396,6 @@ pub fn run(start: Start, lang: &str) -> Result<(), slint::PlatformError> {
     win.global::<Chrome>().set_frameless(crate::own_title_bar());
     let _ = slint::select_bundled_translation(lang);
 
-    let after_install = matches!(start, Start::AfterInstall);
-    // Windows Setup says so; Linux's installer hasn't run yet.
-    #[cfg(target_os = "linux")]
-    let update = platform::installed_configurator().exists();
-    #[cfg(not(target_os = "linux"))]
-    let update = std::env::args().any(|a| a == "--upgrade");
-    let state = Rc::new(RefCell::new(WizardState::new()));
-    if after_install {
-        // Only the languages page is Setup's own.
-        state.borrow_mut().step = Step::Common;
-    }
     let sync_ui = |win: &SetupWindow, st: &WizardState| {
         let g = win.global::<SetupState>();
         g.set_step(st.step as i32);
@@ -384,6 +412,8 @@ pub fn run(start: Start, lang: &str) -> Result<(), slint::PlatformError> {
         g.set_show_langs(false);
         show_common(&win, &Common::load_for(update), &[]);
     }
+    // An upgrade's pages are the install and, if a check needs something, the last: no step count.
+    g.set_upgrade(update);
 
     g.on_server_valid(|server| server_input_valid(&server));
     g.on_can_submit(|server, user, password| can_submit_sync(&server, &user, &password));
@@ -422,6 +452,20 @@ pub fn run(start: Start, lang: &str) -> Result<(), slint::PlatformError> {
                             .set_install_phase(InstallPhase::UserSetup as i32);
                     });
                     match platform::run_user_setup() {
+                        Ok(()) if update => {
+                            let ready = ready_after_upgrade();
+                            let _ = weak_bg.upgrade_in_event_loop(move |win| {
+                                let mut st = WizardState::new();
+                                if !st.upgraded(ready) {
+                                    let _ = slint::quit_event_loop();
+                                    return;
+                                }
+                                let g = win.global::<SetupState>();
+                                g.set_install_error("".into());
+                                g.set_step(st.step as i32);
+                                g.invoke_recheck();
+                            });
+                        }
                         Ok(()) => {
                             let (common, langs) = (
                                 Common::load_for(update),
@@ -620,6 +664,9 @@ pub fn run(start: Start, lang: &str) -> Result<(), slint::PlatformError> {
         }
     };
     g.on_recheck(recheck.clone());
+    if state.borrow().step == Step::Ready {
+        recheck();
+    }
     g.on_fix({
         let weak = win.as_weak();
         move |i| {
@@ -661,6 +708,9 @@ pub fn run(start: Start, lang: &str) -> Result<(), slint::PlatformError> {
         );
         g.set_step(step);
         recheck();
+    } else if update && matches!(start, Start::Install { .. }) {
+        // An upgrade on Linux starts installing at once: Welcome's only button is Install (#703).
+        g.invoke_start_install();
     }
     if let Some(theme) = std::env::args().skip_while(|a| a != "--theme").nth(1) {
         g.set_picnic(theme != "system");
@@ -736,6 +786,20 @@ mod tests {
         st.sync_succeeded();
         assert_eq!(st.step, Step::Ready);
         assert!(st.sync_signed_in);
+    }
+
+    /// #703: an upgrade keeps the settings and the sync login: no Common settings or Account sync page,
+    /// only the last page when a check needs something done.
+    #[test]
+    fn upgrade_skips_the_choices() {
+        let mut st = WizardState::new();
+        st.start_install();
+        assert!(!st.upgraded(true), "ready: setup is done, no page");
+        let mut st = WizardState::new();
+        st.start_install();
+        assert!(st.upgraded(false));
+        assert_eq!(st.step, Step::Ready);
+        assert!(!st.sync_signed_in);
     }
 
     #[test]

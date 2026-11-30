@@ -270,7 +270,8 @@ const
 
 var
   FailCode: Integer;
-  // SebType was here before this Setup: the setup wizard keeps its candidate window style (#471).
+  // SebType was here before this Setup: an upgrade, which skips the pages (#703) and keeps the candidate
+  // window style (#471).
   WasInstalled: Boolean;
 
 function AddFontResourceEx(Name: String; Flags: Cardinal; Reserved: Cardinal): Integer;
@@ -436,6 +437,19 @@ begin
     Result := '';
 end;
 
+function InitializeSetup: Boolean;
+begin
+  WasInstalled := RegKeyExists(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{5C1E7A52-3D8B-4F7E-9E0B-7B3B5A1C7354}_is1');
+  Result := True;
+end;
+
+// An upgrade just upgrades (#703): no Welcome and no languages page, the languages chosen last time
+// (UsePreviousTasks), and the setup wizard only if its ready check finds something to do.
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := WasInstalled and ((PageID = wpWelcome) or (PageID = wpSelectTasks));
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
@@ -492,7 +506,6 @@ begin
 end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  WasInstalled := RegKeyExists(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{5C1E7A52-3D8B-4F7E-9E0B-7B3B5A1C7354}_is1');
   StopServers(True);
   MoveAside(ExpandConstant('{app}\sebtype.dll'));
   MoveAside(ExpandConstant('{app}\x86\sebtype.dll'));

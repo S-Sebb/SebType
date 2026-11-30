@@ -15,6 +15,7 @@ export global SetupState {
     in property <string> ui-font;
     in property <int> first-step;            // 2 after Windows Setup, which welcomes and installs itself
     in property <bool> show-langs: true;     // Windows Setup has its own languages page
+    in property <bool> upgrade;              // over SebType set up before: no choices, so no step count (#703)
     in-out property <int> step;              // 0 Welcome, 1 Installing, 2 Common settings, 3 Account Sync, 4 Ready
     in-out property <int> install-phase;     // 0 packages (pkexec), 1 user setup, 2 failed
     in-out property <string> install-error;
@@ -194,7 +195,7 @@ export component SetupWindow inherits Window {
                     }
                     VerticalLayout {
                         alignment: center;
-                        PixelFrame {
+                        if !SetupState.upgrade: PixelFrame {
                             fill: Theme.pink;
                             shadow: false;
                             padding-x: 10px;

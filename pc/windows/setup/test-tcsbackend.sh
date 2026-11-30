@@ -25,6 +25,10 @@
 # it, Inno handing over to the Configurator's wizard, its sync page given a wrong password (the status in the
 # page, Save anyway), a closed port and then a local sebtype_sync.py's throwaway login, with pictures
 # (73-5-*, 73-6-*), then a silent uninstall.
+# ONLY=setup-upgrade runs only Setup over SebType (#703): an install as a person does it (its pages, then the
+# setup wizard's), Common settings changed and a local sebtype_sync.py's throwaway login saved and synced, then
+# Setup again, which must show only its progress, its setup wizard end without a window, and keep the settings
+# and the login (a sync with it), then a silent uninstall.
 # ONLY=common-page runs only the setup wizard's Common settings page (#444, #471) in 中文: a new account's
 # settings shown (Picnic), English and 日本語 only kept through the wizard (and through a silent /TASKS), others
 # chosen and saved by Next, each read back from the Configurator, with
