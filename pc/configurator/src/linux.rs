@@ -850,18 +850,30 @@ pub(crate) fn run_root_installer(installer: &Path) -> io::Result<()> {
     }
 }
 
-/// Parses `busctl --json=short call ... CurrentInputMethod` output (`{"type":"s","data":["sebtype"]}`).
-fn parse_current_im(json: &str) -> Option<String> {
+/// Parses a string reply, e.g. `busctl --json=short call ... CurrentInputMethodGroup`
+/// (`{"type":"s","data":["Default"]}`).
+fn parse_string(json: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
     v.get("data")?.get(0)?.as_str().map(str::to_string)
 }
 
-/// True when Fcitx5 is running on the session bus and its active input method is `sebtype` (#442).
+/// True when Fcitx5 is running on the session bus and every app types with `sebtype` (#442): its current
+/// group starts on it, and Fcitx5's state, which all apps share (setup-ime.sh, step 8), isn't switched to the
+/// group's other input methods. Not CurrentInputMethod: it answers for the last text field focused,
+/// keyboard-us for a password field such as the install's admin prompt, until another takes focus (#693).
 pub(crate) fn sebtype_active() -> bool {
-    controller("CurrentInputMethod", &[])
+    let Some(ims) = controller("CurrentInputMethodGroup", &[])
         .ok()
-        .and_then(|out| parse_current_im(&out))
-        .is_some_and(|im| im == "sebtype")
+        .and_then(|out| parse_string(&out))
+        .and_then(|g| controller("InputMethodGroupInfo", &["s", &g]).ok())
+        .and_then(|out| parse_group(&out))
+        .map(|(_, ims)| ims)
+    else {
+        return false;
+    };
+    // State 2: switched to another input method of the group, which every app then types with.
+    let other = || controller("State", &[]).is_ok_and(|out| out.contains(r#""data":[2]"#));
+    ims.first().is_some_and(|(im, _)| im == "sebtype") && (ims.len() == 1 || !other())
 }
 
 /// Parses `busctl --json=short call ... InputMethodGroups` (`{"type":"as","data":[["Default","Rime"]]}`).
@@ -1566,17 +1578,13 @@ mod tests {
     }
 
     #[test]
-    fn parses_current_input_method_from_busctl_json() {
+    fn parses_a_string_from_busctl_json() {
         assert_eq!(
-            parse_current_im(r#"{"type":"s","data":["sebtype"]}"#).as_deref(),
-            Some("sebtype")
+            parse_string(r#"{"type":"s","data":["Default"]}"#).as_deref(),
+            Some("Default")
         );
-        assert_eq!(
-            parse_current_im(r#"{"type":"s","data":["keyboard-us"]}"#).as_deref(),
-            Some("keyboard-us")
-        );
-        assert_eq!(parse_current_im(r#"{"type":"s","data":[]}"#), None);
-        assert_eq!(parse_current_im("not json"), None);
+        assert_eq!(parse_string(r#"{"type":"s","data":[]}"#), None);
+        assert_eq!(parse_string("not json"), None);
     }
 
     /// The network coming back plans a sync (#377): the path unit's service only plans it, so it never
@@ -1887,6 +1895,8 @@ mod tests {
     fn private_fake_fcitx5_puts_sebtype_first_in_rime_groups() {
         let profile = || fs::read_to_string(config().join("fcitx5/profile")).unwrap();
         let before = profile();
+        // SebType's input method is on though the last text field focused was a password field (#693).
+        assert!(sebtype_active());
         assert_eq!(
             rime_group_names(),
             Ok(Some(vec!["Rime".into(), "Work".into()]))

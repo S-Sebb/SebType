@@ -112,14 +112,17 @@ PY
 }
 sandbox
 
-# A made-up Fcitx5 for the Rime row (#542): groups "Rime" and "Work" have fcitx5-rime's Rime beside "Default"
-# with SebType. It knows keyboard-us, sebtype and rime (a real Fcitx5 drops others from its groups); Work's first
-# write fails. With FAKE_FCITX5_PROFILE it saves its groups there as Fcitx5 does: at its start, at Save and at
-# each write. FAKE_FCITX5_MODE: no-sebtype (doesn't know SebType's yet), list-fails or group-fails (Work).
+# A made-up Fcitx5 for the Rime row (#542): groups "Rime" and "Work" have fcitx5-rime's Rime beside "Default",
+# the current group, which starts on SebType's as setup leaves it, not switched to its other input method;
+# the last text field focused was a password field (the install's admin prompt), for which Fcitx5's current
+# input method is keyboard-us (#693). It knows keyboard-us, sebtype and rime (a real Fcitx5 drops others from
+# its groups); Work's first write fails. With FAKE_FCITX5_PROFILE it saves its groups there as Fcitx5 does:
+# at its start, at Save and at each write. FAKE_FCITX5_MODE: no-sebtype (doesn't know SebType's yet),
+# list-fails or group-fails (Work).
 cat > "$sb/fake-fcitx5.py" <<'PY'
 import os, dbus, dbus.service, dbus.mainloop.glib
 from gi.repository import GLib
-groups = {"Default": ("us", [("keyboard-us", ""), ("sebtype", "")]), "Rime": ("us", [("keyboard-us", ""), ("rime", "")]),
+groups = {"Default": ("us", [("sebtype", ""), ("keyboard-us", "")]), "Rime": ("us", [("keyboard-us", ""), ("rime", "")]),
           "Work": ("us", [("rime", "")])}
 mode, path, failed = os.environ.get("FAKE_FCITX5_MODE", ""), os.environ.get("FAKE_FCITX5_PROFILE"), set()
 C = "org.fcitx.Fcitx.Controller1"
@@ -135,6 +138,10 @@ def fail(what): raise dbus.exceptions.DBusException(f"made-up failure: {what}")
 class Controller(dbus.service.Object):
     @dbus.service.method(C, out_signature="s")
     def CurrentInputMethod(self): return "keyboard-us"
+    @dbus.service.method(C, out_signature="s")
+    def CurrentInputMethodGroup(self): return "Default"
+    @dbus.service.method(C, out_signature="i")
+    def State(self): return 1
     @dbus.service.method(C, out_signature="a(ssssssb)")
     def AvailableInputMethods(self):
         known = ("keyboard-us", "rime") if mode == "no-sebtype" else ("keyboard-us", "sebtype", "rime")
@@ -233,8 +240,8 @@ SH
   printf '{"auto": true, "checked": %s, "latest": "99.0.0", "notified": "", "notes": "%s"}\n' "$(date +%s)" "$notes" > "$sb/data/sebtype/update.json"
   # The wizard's last page (#445) with a global IM module to turn off, in the sandbox's own profile, and no
   # Fcitx5 on the private bus: its two steps left, each with its button; setupready-rime with the made-up
-  # Fcitx5 above, whose groups "Rime" and "Work" have Rime, a third; setupready-rime-error with Work unread;
-  # about-rime with it, without an update.
+  # Fcitx5 above, its input method row done, whose groups "Rime" and "Work" have Rime, another step;
+  # setupready-rime-error with Work unread; about-rime with it, without an update.
   echo 'export GTK_IM_MODULE=fcitx' > "$sb/.profile"
   private_dbus "$sb" -u WAYLAND_DISPLAY -u DISPLAY HOME="$sb" XDG_CONFIG_HOME="$sb/config" XDG_DATA_HOME="$sb/data" -- \
     kwin_wayland --virtual --no-lockscreen --socket "wl$$" --width 1000 --height 700 --exit-with-session \
