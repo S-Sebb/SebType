@@ -328,7 +328,11 @@ if [ -d "$out/logs/275" ]; then
   mkdir -p "$screens"
   cp "$out"/logs/275/*.png "$out/logs/275/not-ready-results.txt" "$screens/" 2>/dev/null
 fi
-iconv -f UTF-8 "$out/logs/setup-results.txt" 2>/dev/null | sed 's/^\xef\xbb\xbf//' | grep -aE '^(PASS|FAIL|SKIP|BLOCKED|INFO) ' | tee "$out/results.txt"
+# A check's line is in the driver's own file (the test user's side) and copied into setup-results.txt when it
+# ends: a run cut short by the driver's time limit never copies them, so its file is read too, once each.
+for f in setup-results driver-results; do
+  iconv -f UTF-8 "$out/logs/$f.txt" 2>/dev/null | sed 's/^\xef\xbb\xbf//'
+done | grep -aE '^(PASS|FAIL|SKIP|BLOCKED|INFO) ' | awk '!seen[$0]++' | tee "$out/results.txt"
 [ -s "$out/results.txt" ] || echo "FAIL results: test.ps1 wrote no results (logs: $out/logs)"
 if [ "${ONLY:-}" = compare ]; then
   # Its exit says only whether a row is worse, which its FAIL lines say too; no table at all is a FAIL of its own.

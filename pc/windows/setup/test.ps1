@@ -1014,8 +1014,9 @@ namespace SebTypeSetupTest {
     $h = Window TWizardForm
     Page $h $next; Click $h $next; Page $h $langs  # the form shows before its buttons
     Click $h $install
-    if (-not (Wait-Until 900 { -not (Get-Process | Where-Object { $_.Path -like "$env:TEMP\is-*" }) })) { throw 'Setup did not close after Install' }
-    Save-MachineLog $what
+    # Its logs are kept even when it doesn't close (a message box, a page left showing).
+    try { if (-not (Wait-Until 900 { -not (Get-Process | Where-Object { $_.Path -like "$env:TEMP\is-*" }) })) { throw "Setup did not close after Install; windows: $($win::Visible())" } }
+    finally { Save-MachineLog $what }
     $null = Ui-Find $common 60
   }
   function Silent($what, [string[]]$arguments, $exe = $setup) {
@@ -1441,6 +1442,7 @@ namespace SebTypeSetupTest {
     }
     if ($Only -eq 'setup-upgrade') {
       # #703: Setup over SebType keeps its settings and sync login and shows none of its pages but the progress.
+      Stop-Setup  # a Setup left by a run cut short, whose window Install-Then-Wizard would take for this one's
       $syncUser = 'sebtype-sync-test'
       $syncPassword = -join ((48..57 + 65..90 + 97..122) | Get-Random -Count 24 | ForEach-Object { [char]$_ })
       $syncJson = "$env:LOCALAPPDATA\SebType\sync.json"
