@@ -135,7 +135,8 @@ class PopupLayer(context: Context) : View(context) {
             if (list && cells.size > 1) {
                 val y = ((cells[cells.size - 2].first.bottom + cells.last().first.top) / 2 - px / 2).roundToInt().toFloat()
                 mark.color = Picnic.LINE
-                canvas.drawRect(frame.left + 3 * px, y, frame.right - 4 * px, y + px, mark)
+                val inset = 3 * px + 8 * resources.displayMetrics.density   // as the settings' dashed lines, clear of the frame
+                canvas.drawRect(frame.left + inset, y, frame.right - px - inset, y + px, mark)
             }
             cells.forEachIndexed { i, (r, label) ->
                 if (i == chosen) selected.draw(canvas, r.left, r.top, r.right, r.bottom, px)

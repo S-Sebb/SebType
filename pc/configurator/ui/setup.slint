@@ -130,7 +130,7 @@ export component SetupWindow inherits Window {
     default-font-family: SetupState.ui-font;
     default-font-size: 14px;
     no-frame: Chrome.frameless;
-    resize-border-width: Chrome.frameless ? max(6px, Chrome.inset) : 0;   // the whole frame, shadow and all
+    resize-border-width: Chrome.inset;   // the whole frame, shadow and all
     maximized <=> Chrome.maximized;
 
     property <string> sync-server;
