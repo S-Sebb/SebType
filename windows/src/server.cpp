@@ -124,7 +124,7 @@ std::unique_ptr<Engine> makeEngine(Lang lang) {
     // turns it off and uses four with more; neither is measured on Windows yet, #666).
     ChineseModelPaths paths{model, u8(exeDir() / L"data" / L"opencc"), std::thread::hardware_concurrency() >= 4 ? 2 : 1};
     {  // EXPERIMENT #676: C:\Users\Public\sebtype-zh-exp.txt holds "<threads> <polling>"
-      std::ifstream x("C:\\Users\\Public\\sebtype-zh-exp.txt");
+      std::ifstream x("C:\\Users\\Public\\sebtype-exp\\zh.txt");
       int t, p;
       if (x >> t >> p) {
         paths.threads = t;

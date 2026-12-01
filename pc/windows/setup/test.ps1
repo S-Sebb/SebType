@@ -349,7 +349,11 @@ if ($Typing) {
         }
         Out first_key_ms $first
         # Three passes over the words; the first is the cold one.
+        $srv0 = @(Get-Process sebtype-server -ErrorAction SilentlyContinue | Where-Object SessionId -EQ $session); $cpu0 = ($srv0 | Measure-Object -Sum { $_.TotalProcessorTime.TotalMilliseconds }).Sum; $w0 = Get-Date
         $all = @(foreach ($pass in 1..3) { foreach ($w in $words) { Word $w $tail $pass } })
+        $srv1 = @(Get-Process sebtype-server -ErrorAction SilentlyContinue | Where-Object SessionId -EQ $session)
+        Out server_cpu_ms ([int](($srv1 | Measure-Object -Sum { $_.TotalProcessorTime.TotalMilliseconds }).Sum - $cpu0)); Out typing_wall_ms ([int]((Get-Date) - $w0).TotalMilliseconds)
+        Out server_pids (($srv0.Id -join ',') + '->' + ($srv1.Id -join ','))
         foreach ($set in @{ tag = ''; keys = $all }, @{ tag = 'cold_'; keys = @($all | Where-Object pass -EQ 1) }) {
           $letters = @($set.keys | Where-Object { $_.key -match '^[a-z]$' })
           $shown = @($letters | Where-Object { $_.ms -ge 0 } | ForEach-Object { $_.ms })
@@ -1174,7 +1178,24 @@ namespace SebTypeSetupTest {
       Set-Content "$out\compare-imes.txt" $CompareImes  # for the typing part's warm-up
       Typing compare-warmup
       # Interleaved, so what drifts on the machine during the run falls on every input method alike.
+      if ($CompareImes -eq 'sebtype-zh') {  # EXPERIMENT #676: threads x polling, interleaved, a fresh server each
+        $configs = '2 1', '4 1', '2 0', '4 0'
+        New-Item -ItemType Directory -Force 'C:\Users\Public\sebtype-exp' | Out-Null; icacls 'C:\Users\Public\sebtype-exp' /grant 'Everyone:(OI)(CI)F' | Out-Null
+        foreach ($r in 1..$CompareRuns) {
+          for ($i = 0; $i -lt $configs.Count; $i++) {
+            Set-Content -Encoding ascii 'C:\Users\Public\sebtype-exp\zh.txt' $configs[$i]
+            Get-Process sebtype-server -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
+            Add-Content 'C:\Users\Public\sebtype-exp\zh.log' "zhexp config=$($configs[$i]) round=$r"
+            Typing compare-warmup
+            Typing "compare-sebtype-zh-r$($r * 10 + $i)"
+          }
+        }
+        Get-Process sebtype-server -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
+        Copy-Item 'C:\Users\Public\sebtype-exp\zh.log' "$out\zh-exp.log"
+        Remove-Item -Recurse 'C:\Users\Public\sebtype-exp' -ErrorAction SilentlyContinue
+      } else {
       foreach ($r in 1..$CompareRuns) { foreach ($ime in $CompareImes -split ',') { Typing "compare-$ime-r$r" } }
+      }
       if ($SoakMinutes) {
         Set-Content "$out\soak-minutes.txt" $SoakMinutes
         Typing compare-soak ($SoakMinutes * 60 + 300)

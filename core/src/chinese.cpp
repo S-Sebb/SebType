@@ -864,7 +864,7 @@ class Chinese final : public Engine {
       if (paths_.rankDelay.count()) std::this_thread::sleep_for(paths_.rankDelay);
       if (job.fix.empty() && !job.input.empty()) {  // EXPERIMENT #676: each ranking's time and its first three
 #ifdef _WIN32
-        static std::FILE *xlog = std::fopen("C:\\Users\\Public\\sebtype-zh-exp.log", "a");
+        static std::FILE *xlog = std::fopen("C:\\Users\\Public\\sebtype-exp\\zh.log", "a");
 #else
         static std::FILE *xlog = stderr;
 #endif
