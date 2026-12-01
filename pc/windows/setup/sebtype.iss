@@ -464,6 +464,12 @@ procedure CurPageChanged(CurPageID: Integer);
 begin
   if CurPageID = wpSelectTasks then
     WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
+  // With every page before it skipped, Setup stops on Ready despite DisableReadyPage (the wizard is still hidden
+  // then, and Inno's ClickToStartPage never goes past Ready): an upgrade clicks its Install itself (#703). Posted,
+  // so it's handled once the wizard shows; the click a button tells its parent (WM_COMMAND), which VCL takes
+  // in the background too, unlike BM_CLICK's mouse messages.
+  if WasInstalled and (CurPageID = wpReady) then
+    PostMessage(WizardForm.NextButton.Parent.Handle, $0111, 0, WizardForm.NextButton.Handle);
 end;
 
 // The servers stop so their files can be replaced: SebType's saves the learned words first, for the

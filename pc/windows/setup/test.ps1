@@ -1489,9 +1489,19 @@ namespace SebTypeSetupTest {
           $p = Start-Process $setup -PassThru "/LANG=en", "/LOG=`"$out\setup-setup-upgrade.log`""
           $seen = @()
           while (-not $p.HasExited) {
-            $h = $win::Find('TWizardForm'); if ($h -ne [IntPtr]::Zero) { $seen += $win::Texts($h) }
-            if ($seen -like "*Your languages*" -or $seen -like "*Hi! Let's set up SebType*") { Stop-Setup; throw "Setup showed its pages: $($seen | Select-Object -Last 1)" }
-            if (((Get-Date) - $p.StartTime).TotalSeconds -gt 900) { Stop-Setup; throw 'Setup ran over 15 minutes' }
+            $h = $win::Find('TWizardForm'); $t = if ($h -ne [IntPtr]::Zero) { $win::Texts($h) }
+            if ($t) { $seen += $t }
+            # Installing shows no Next or Install button: a page still showing one after 5 s waits for a click
+            # (Welcome, languages; Ready shows for a moment before Setup clicks its Install itself).
+            if ($t -match 'Button:&?(Next|Install)') {
+              Start-Sleep 5
+              $t = $win::Texts($h)
+              if ($t -match 'Button:&?(Next|Install)') { $v = $win::Visible(); Stop-Setup; throw "Setup waits on a page: $t (visible windows: $v)" }
+            }
+            if (((Get-Date) - $p.StartTime).TotalSeconds -gt 900) {
+              $v = $win::Visible(); Stop-Setup
+              throw "Setup ran over 15 minutes; last wizard texts: $($seen | Select-Object -Last 1) (visible windows: $v)"
+            }
             Start-Sleep -Milliseconds 300
           }
           Save-MachineLog setup-upgrade
