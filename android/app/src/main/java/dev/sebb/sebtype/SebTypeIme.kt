@@ -127,7 +127,11 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     /** 中文's list for the last key is coming and core keeps the one shown till then: [listWaitOver] is posted, or has run, since (#711) */
     private var listWaiting = false
     /** At core's kListWait the list shown gives way: Rime's, if the model's still hasn't come */
-    private val listWaitOver = Runnable { NativeCore.onChineseReady?.run() }
+    private val listWaitOver = Runnable {
+        // A state still coming then, for a key typed meanwhile, waits anew
+        listWaiting = false
+        NativeCore.onChineseReady?.run()
+    }
     /** Keyboard Modes shows the height in place of the modes (Resize Keyboard) */
     private var resizing = false
     /** What the last shown result was typing; keys still on the engine thread may have changed it. */

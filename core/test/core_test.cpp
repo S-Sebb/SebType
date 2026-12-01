@@ -2168,34 +2168,26 @@ TEST_F(ChineseTest, UpdatingUntilTheModelsListComes) {
 
 // A model slower than the hold (#639): the PCs' box and the phone's strip still wait for its list, rather than
 // show Rime's and then reorder it (#694, #711).
-TEST_F(ChineseTest, TheStripWaitsForALateModelsList) {
-  start(150ms);
-  typeAndWait("woain");  // the last list took longer than the hold
-  const auto before = list();
-  const int readies = readyCount();
-  type("i");
-  EXPECT_TRUE(zh->listComing());
-  EXPECT_EQ(list(), before);  // not Rime's, 握挨泥 first
-  ASSERT_TRUE(ready(readies));
-  EXPECT_EQ(list().at(0), "我爱你");
-}
-
 TEST_F(ChineseTest, ALateModelsListIsWaitedFor) {
-  start(150ms, {}, true);
-  typeAndWait("woain");  // the last list took longer than the hold
-  const int before = readyCount();
-  type("i");
-  EXPECT_TRUE(zh->listComing());
-  ASSERT_TRUE(ready(before));
-  EXPECT_FALSE(zh->listComing());
-  EXPECT_EQ(list().at(0), "我爱你");
-  // A Space meanwhile commits from the list the box shows next, the model's, not Rime's it never showed.
-  ASSERT_NE(rime->candidates(1).at(0).text, "我爱你");
-  zh->clear();
-  typeAndWait("woain");
-  type("i");
-  zh->key({' ', 0, false});
-  EXPECT_EQ(zh->takeCommit(), "我爱你");
+  for (const bool pc : {true, false}) {
+    start(150ms, {}, pc);
+    typeAndWait("woain");  // the last list took longer than the hold
+    const auto before = list();
+    const int readies = readyCount();
+    type("i");
+    EXPECT_TRUE(zh->listComing()) << pc;
+    EXPECT_EQ(list(), before) << pc;  // not Rime's, 握挨泥 first
+    ASSERT_TRUE(ready(readies));
+    EXPECT_FALSE(zh->listComing()) << pc;
+    EXPECT_EQ(list().at(0), "我爱你") << pc;
+    // A Space meanwhile commits from the list shown next, the model's, not Rime's that never showed.
+    ASSERT_NE(rime->candidates(1).at(0).text, "我爱你");
+    zh->clear();
+    typeAndWait("woain");
+    type("i");
+    zh->key({' ', 0, false});
+    EXPECT_EQ(zh->takeCommit(), "我爱你") << pc;
+  }
   // Also once Windows' server read the page for the key's reply (Rime's, which the window holds back). A fresh
   // Rime: the Space above taught it 我爱你.
   start(150ms, {}, true);
@@ -2205,6 +2197,27 @@ TEST_F(ChineseTest, ALateModelsListIsWaitedFor) {
   (void)zh->page();
   zh->key({' ', 0, false});
   EXPECT_EQ(zh->takeCommit(), "我爱你");
+}
+
+// Past kListWait the list shown gives way to Rime's though the model's is still coming, and a Space waits no
+// longer than that either (#711).
+TEST_F(ChineseTest, TheWaitEndsAtTheCap) {
+  start(400ms);
+  typeAndWait("woain");
+  const auto before = list();
+  type("i");
+  EXPECT_EQ(list(), before);
+  std::this_thread::sleep_for(kListWait + 10ms);
+  EXPECT_TRUE(zh->listComing());
+  EXPECT_EQ(list().at(0), "握挨泥");  // Rime's
+  zh->clear();
+  typeAndWait("woain");
+  const auto typed = std::chrono::steady_clock::now();
+  type("i");
+  std::this_thread::sleep_for(200ms);
+  zh->key({' ', 0, false});
+  EXPECT_LT(std::chrono::steady_clock::now() - typed, kListWait + 50ms);
+  EXPECT_EQ(zh->takeCommit(), "握挨泥");
 }
 
 // The PCs never pass the field's text: a key the app takes with nothing composing ends the context, which
