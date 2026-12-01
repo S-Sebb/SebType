@@ -3,8 +3,8 @@
 # Installing SebType over itself just upgrades (#703), on yanglab16, in a fresh kde-emu session of its own (stopped
 # at the end): this tree's self-extracting installer, as a person runs it, first on a new account, where the setup
 # wizard shows Welcome and, after Install, Common settings; then, with Common settings changed and a sync login
-# saved (a local sebtype_sync.py with a throwaway login), again: it must finish by itself with no wizard page but
-# Installing, keep the settings and the login, and the login must still sync. Read through AT-SPI
+# saved (a local sebtype_sync.py with a throwaway login, in an unencrypted gnome-keyring), again: it must finish by
+# itself with no wizard page but Installing, keep the settings and the login, and the login must still sync. Read through AT-SPI
 # (setup-wizard.py). The admin prompt (pkexec) is sudo without a password here, and systemd's user manager, which
 # a kde-emu session lacks, a stub for the login's save. The RPM and installer are built on the host first.
 # One line per check in ~/t3-apps/SebType/scratch/<issue>/test-upgrade/results.txt, logs beside it.
@@ -46,17 +46,34 @@ texts() { python3 "$wizard" texts; }
 shows() { for _ in $(seq "$2"); do texts | grep -qxF "$1" && return; sleep 1; done; echo "no \"$1\" in $2 s; it shows:"; texts; return 1; }
 # The installer in the background, as a person starts it; its exit code in $out/$1.exit once it ends.
 start() { rm -f "$out/$1.exit"; (sh "$installer" > "$out/$1-installer.log" 2>&1; echo $? > "$out/$1.exit") & }
+# The installer run again as $1: what the wizard showed until it ended or its last page showed, in $out/$1-texts.txt;
+# fails on any page but Installing and the last.
+upgrade() {
+  start "$1"; : > "$out/$1-texts.txt"
+  while [[ ! -f $out/$1.exit ]] && ! grep -qxF "Almost ready" "$out/$1-texts.txt"; do texts >> "$out/$1-texts.txt"; sleep 0.5; done
+  sort -u "$out/$1-texts.txt"
+  for page in "Hi! Let'"'"'s set up SebType" "Common settings" "Account sync" "Step 1 of 5"; do
+    ! grep -qxF "$page" "$out/$1-texts.txt" || { echo "the upgrade showed \"$page\""; return 1; }
+  done
+}
 # The login works: a sync with it goes through (sync.json says synced).
 syncs() { "$app" --sync && grep -q "\"status\": *\"synced\"" ~/.local/share/sebtype/sync.json; }'
 
 # Setup's admin prompt and sudo ask nothing here.
 if ! kde-emu "$session" root bash -c "echo '$USER ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/test-upgrade &&
-  printf '#!/bin/sh\nexec sudo -n \"\$@\"\n' > /usr/local/bin/pkexec && chmod 755 /usr/local/bin/pkexec" > "$out/session.log" 2>&1; then
+  printf '#!/bin/sh\nexec sudo -n \"\$@\"\n' > /usr/local/bin/pkexec && chmod 755 /usr/local/bin/pkexec &&
+  dnf install -y -q gnome-keyring" > "$out/session.log" 2>&1; then
   echo "preflight: the session's setup failed (see $out/session.log)"; exit 1
 fi
 
-# Fcitx5 under KWin, as a Plasma login starts it; the sync server with its throwaway login.
-check session 60 'kwriteconfig6 --notify --file kwinrc --group Wayland --key InputMethod /usr/share/applications/org.fcitx.Fcitx5.desktop
+# Fcitx5 under KWin, as a Plasma login starts it; apps' accessibility on, as a screen reader turns it on (Slint
+# shows its window there only then); a Secret Service with an open keyring (the session's ksecretd asks for a
+# wallet password first): gnome-keyring's, unencrypted; the sync server with its throwaway login.
+check session 60 'busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true
+k=~/.local/share/keyrings; mkdir -p "$k"; echo -n login > "$k/default"
+printf "[keyring]\ndisplay-name=login\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n" > "$k/login.keyring"
+pgrep -x ksecretd | xargs -r kill; gnome-keyring-daemon --replace --components=secrets -d
+kwriteconfig6 --notify --file kwinrc --group Wayland --key InputMethod /usr/share/applications/org.fcitx.Fcitx5.desktop
 rm -rf "$out/sync-server"; head -c 18 /dev/urandom | base64 > "$out/password"
 python3 -I "$server" adduser --data "$out/sync-server" --password-stdin "$user" < "$out/password"
 setsid python3 -I "$server" serve --data "$out/sync-server" --port 8765 > "$out/sync-server.log" 2>&1 < /dev/null &
@@ -67,23 +84,21 @@ python3 "$wizard" click Install
 shows "Common settings" 600
 texts
 # Installed by now: the wizard ends here (its own pages are the setup wizard'"'"'s tests, pc/configurator/test.sh).
-kill "$(pgrep -f "sebtype-configurator --setup ")"'
+kill "$(pgrep -f "sebtype-configurato[r] --setup ")"  # [r]: not this shell, whose line has it too'
 check settings-and-login-saved 120 '"$app" --common-settings set picnic=0 page-size=8
 mkdir -p "$out/stub"; printf "#!/bin/sh\nexit 0\n" > "$out/stub/systemctl"; chmod 755 "$out/stub/systemctl"
 { echo "$url"; echo "$user"; cat "$out/password"; } | PATH=$out/stub:$PATH "$app" --save-login
 cat ~/.local/share/sebtype/sync.json; syncs'
-check upgrade-shows-no-wizard 900 'start upgrade
-# A check that needs something done shows the last page: here every one should pass.
-while [[ ! -f $out/upgrade.exit ]]; do
-  texts >> "$out/upgrade-texts.txt"
-  ! grep -qxF "Almost ready" "$out/upgrade-texts.txt" || { echo "a ready check failed:"; texts; exit 1; }
-  sleep 0.5
-done
-sort -u "$out/upgrade-texts.txt"
-[[ $(cat "$out/upgrade.exit") == 0 ]] || { echo "the installer exited with $(cat "$out/upgrade.exit")"; cat "$out/upgrade-installer.log"; exit 1; }
-for page in "Hi! Let'"'"'s set up SebType" "Common settings" "Account sync" "SebType is ready!"; do
-  ! grep -qxF "$page" "$out/upgrade-texts.txt" || { echo "the upgrade showed \"$page\""; exit 1; }
-done'
+# The session's /etc/profile.d/fcitx5.sh sets global IM modules, which the last page asks to turn off: only it shows.
+check upgrade-shows-only-what-is-left 900 'upgrade left
+grep -qxF "Almost ready" "$out/left-texts.txt" && grep -q "GTK_IM_MODULE" "$out/left-texts.txt"
+kill "$(pgrep -f "sebtype-configurato[r] --setup ")"'
+# With them off, as the page's button would have the person do, every check passes: no page at all.
+check fix-im-modules 60 'f=/etc/profile.d/fcitx5.sh; sudo sed -i -E "s/^([[:space:]]*)(export (GTK|QT)_IM_MODULE)/\1# \2/" $f; cat $f
+! grep -Eq "^[[:space:]]*export (GTK|QT)_IM_MODULE" $f'
+check upgrade-shows-no-wizard 900 'upgrade upgrade
+! grep -qxF "Almost ready" "$out/upgrade-texts.txt" || { echo "a ready check failed:"; texts; exit 1; }
+[[ $(cat "$out/upgrade.exit") == 0 ]] || { echo "the installer exited with $(cat "$out/upgrade.exit")"; cat "$out/upgrade-installer.log"; exit 1; }'
 check upgrade-kept-settings-and-login 120 '"$app" --common-settings get "$out/common.txt"; cat "$out/common.txt"
 grep -qx picnic=0 "$out/common.txt" && grep -qx page-size=8 "$out/common.txt"
 cat ~/.local/share/sebtype/sync.json; grep -q "\"enabled\": *true" ~/.local/share/sebtype/sync.json
