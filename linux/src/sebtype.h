@@ -62,7 +62,8 @@ class SebTypeEngine final : public fcitx::InputMethodEngineV2 {
   fcitx::Instance *instance() { return instance_; }
   Core &core() { return *core_; }
   // Draws what the core says into ic, shows its notice and tells the tray.
-  void update(fcitx::InputContext *ic);
+  // showCurrent: also show the current language indicator (e.g. an explicit switch into SebType from another IM).
+  void update(fcitx::InputContext *ic, bool showCurrent = false);
   // Engine::forget, then its forgetError.
   std::string forget(Lang lang);
   static std::string iconName(const std::string &icon) { return "sebtype-" + icon; }
@@ -83,7 +84,7 @@ class SebTypeEngine final : public fcitx::InputMethodEngineV2 {
   // Hides the popup (shown_) when its second is over or its language is ready again, if it still shows: the
   // re-set of it at a key's release has no timer of Fcitx5's to hide it (#275).
   void hidePopupLater(fcitx::InputContext *ic);
-  void hidePopup(fcitx::InputContext *ic);
+  void hidePopup(fcitx::InputContext *ic, bool immediate = false);
   // Picnic draws the popup as a pill bordered in the tray key's colour (icon: pc/icons' name), without the
   // pig's room the candidate box keeps; "" puts the box back (#476).
   void setPill(const std::string &icon);
@@ -95,6 +96,7 @@ class SebTypeEngine final : public fcitx::InputMethodEngineV2 {
   std::string lastIcon_;
   std::string shown_;        // the last popup by the caret (Instance::showCustomInputMethodInformation)
   uint64_t shownUntil_ = 0;  // and when Fcitx5 hides it (CLOCK_MONOTONIC, µs)
+  fcitx::TrackableObjectReference<fcitx::InputContext> shownIc_;  // the input context showing it
   std::string pill_ = "?";   // so the constructor's setPill("") puts back a pill a crash left
   std::unique_ptr<Service> service_;
   std::unique_ptr<fcitx::EventSourceTime> poll_;
@@ -103,6 +105,8 @@ class SebTypeEngine final : public fcitx::InputMethodEngineV2 {
   std::unique_ptr<fcitx::dbus::Slot> refreshWatch_;  // fcitx5-rime installed since Fcitx5 started stays off (#542)
   std::unique_ptr<fcitx::EventSource> refresh_;
   std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> icGone_;  // forgets an unnamed app's language
+  std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> uiWatch_;  // suppresses Fcitx5's own popups (#717)
+  std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> cursorWatch_;  // hides popup if caret goes invalid (#717)
 };
 
 }  // namespace sebtype
