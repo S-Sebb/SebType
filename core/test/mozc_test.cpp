@@ -98,8 +98,10 @@ TEST(MozcTest, LaterSuggestionsComeWithUpdate) {
   EXPECT_EQ(later->preedit().text(), "か");
   EXPECT_TRUE(later->page().items.empty());
   EXPECT_TRUE(later->updating());
+  EXPECT_TRUE(later->listComing());  // the box keeps its list until the suggestions come (#694)
   later->update();
   EXPECT_FALSE(later->updating());
+  EXPECT_FALSE(later->listComing());
   ASSERT_EQ(later->page().items.size(), 1u);
   EXPECT_EQ(later->page().items[0].text, "蚊");
   EXPECT_EQ(later->preedit().text(), "か");

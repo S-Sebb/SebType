@@ -27,6 +27,8 @@ nobody's own input settings change, then removes the user and its profile:
    per-app-language (#665), and a silent uninstall.
 -Only quick-english: only a silent install, a switch into 中文 and 日本語 ending the Shift tap's English (#489),
    and a silent uninstall.
+-Only box-per-key: only a silent install, each 中文 and 日本語 key drawing the candidate window once (#694), and a
+   silent uninstall.
 -Only upgrade: only the update from the SebType before #190 (#190, #192): that one installed silently with
    all languages and learned words, then this one over it: Weasel and Mozc gone with their Start menu
    entries, SebType's text service in their place, the learned words kept; then typing and a silent
@@ -498,6 +500,59 @@ if ($Typing) {
         'a new Notepad starts in English; its Win+Space to 中文 leaves the field in 日本語'
       } finally { $other | Stop-Process -Force -ErrorAction SilentlyContinue }
     }
+    # #694: a key draws the candidate window once, as the reference keyboards do: 中文's pinyin row with the model's
+    # list for it, never Rime's first; 日本語's window not hidden while its suggestions come after the key (#674).
+    # TsfHost's watcher records each picture the window showed; between one key and the next there is at most
+    # one, and none hidden once the word's window showed. Pictures of each language's last word: 162-694-*.png.
+    $boxPerKey = {
+      $tsf::StartTiming(); $tsf::WatchWindow()
+      $words = [ordered]@{ zh = -split 'zhongguo women shurufa jintiantianqi'; ja = -split 'nihongo arigatou toukyou' }
+      $inv = [Globalization.CultureInfo]::InvariantCulture
+      $failed = @()
+      $said = foreach ($lang in $words.Keys) {
+        Field $lang
+        # The first use deploys Rime or starts Mozc: until then keys reach the field (#275). Both get 90 s: a slow
+        # start isn't what this check is for, and its time is in the result.
+        $since = Get-Date
+        if ($lang -eq 'zh') { if (-not (Wait-Until 90 { (First zh) -eq '你' })) { throw '中文 never typed 你 for ni' } }
+        elseif (-not (Wait-Until 90 { ($script:firstJa = First ja) -match '[あア]' })) {
+          # What tells a language that never came (the field holds a, or Rime's 中文) from a Mozc that never loaded
+          # (sebtype-mozc.dll not in the server) or never opened (nothing in its profile folder)
+          $server = @(Get-Process sebtype-server -ErrorAction SilentlyContinue | Where-Object SessionId -EQ (Get-Process -Id $PID).SessionId)
+          $dll = try { [bool]($server.Modules | Where-Object ModuleName -EQ 'sebtype-mozc.dll') } catch { "unknown ($($_.Exception.Message))" }
+          $profile = (Get-ChildItem "$env:USERPROFILE\AppData\LocalLow\Mozc" -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Length)" }) -join ', '
+          $log = (Get-Content "$env:TEMP\rime.sebtype\server.log" -Tail 5 -ErrorAction SilentlyContinue) -join ' | '
+          throw "日本語 never typed kana for a in 90 s: the field held '$script:firstJa', active $($tsf::Active()), mode $($tsf::Mode()), sebtype-server $(if ($server) { "running (sebtype-mozc.dll loaded: $dll, CPU $([int]($server | Measure-Object CPU -Sum).Sum) s)" } else { 'not running' }), LocalLow\Mozc: $(if ($profile) { $profile } else { 'empty or missing' }); server.log: $log"
+        }
+        $ready = [int]((Get-Date) - $since).TotalSeconds
+        $drawn = @{}; $hides = @()
+        foreach ($w in $words[$lang]) {
+          $tsf::Clear(); $tsf::Settle(300); $null = $tsf::TakeTimes(); $null = $tsf::TakeFrames()
+          foreach ($c in $w.ToCharArray()) { Keys "$c" }
+          if ($w -eq $words[$lang][-1] -and -not $tsf::CandidateWindow("$out\162-694-$lang.png")) { $failed += "$lang $w`: no candidate window to take a picture of" }
+          Keys Escape; if ($lang -eq 'ja') { Keys Escape }
+          $k = @((($tsf::TakeTimes() -split '\|')[0] -split ',') | Where-Object { $_ } | ForEach-Object { [double]::Parse($_, $inv) })
+          $f = @($tsf::TakeFrames() -split ';' | Where-Object { $_ } | ForEach-Object { $t, $p = $_ -split ' ', 2; [pscustomobject]@{ t = [double]::Parse($t, $inv); p = $p } })
+          if ($k.Count -le $w.Length) { throw "the hook saw $($k.Count) keys for $($w.Length + 1) sent ($w)" }
+          $shown = $false
+          for ($i = 0; $i -lt $w.Length; $i++) {
+            $mine = @($f | Where-Object { $_.t -ge $k[$i] -and $_.t -lt $k[$i + 1] })
+            $drawn[$mine.Count] = 1 + [int]$drawn[$mine.Count]
+            if ($mine.Count -gt 1) { $failed += "$lang $w key $($i + 1) ($($w[$i])) drew $($mine.Count) times: $(($mine | ForEach-Object { '{0:F0} ms {1}' -f ($_.t - $k[$i]), $_.p }) -join ', ')" }
+            foreach ($x in $mine) {
+              if ($x.p -eq 'hidden' -and $shown) { $hides += "$w key $($i + 1)" }
+              if ($x.p -ne 'hidden') { $shown = $true }
+            }
+          }
+          # A key may draw nothing (its list the same), but a word that never showed the window tests nothing.
+          if (-not $shown) { $failed += "$lang $w`: the window never showed" }
+        }
+        if ($hides) { $failed += "$lang hid the window mid-word: $($hides -join ', ')" }
+        "$lang (typing after $ready s) $(($words[$lang] | ForEach-Object Length | Measure-Object -Sum).Sum) keys, drawings per key $(($drawn.Keys | Sort-Object | ForEach-Object { "${_}x$($drawn[$_])" }) -join ' '), $($hides.Count) hidden mid-word"
+      }
+      if ($failed) { throw "$($said -join '; '): $($failed -join '; ')" }
+      "each key draws the window at most once and it never hides mid-word: $($said -join '; ')"
+    }
     if ($Typing -eq 'per-app') {
       $tsf::Start()
       try { Check 'keys-pass-when-keyboard-closed' $keysPass; Check 'per-app-language' $perApp } finally { $tsf::Stop() }
@@ -506,6 +561,11 @@ if ($Typing) {
     if ($Typing -eq 'quick-english') {
       $tsf::Start()
       try { Check 'quick-english-ends-on-switch' $quickEnglish } finally { $tsf::Stop() }
+      return
+    }
+    if ($Typing -eq 'box-per-key') {
+      $tsf::Start()
+      try { Check 'box-once-per-key' $boxPerKey } finally { $tsf::Stop() }
       return
     }
     $np = Start-Process notepad -PassThru
@@ -765,6 +825,7 @@ if ($Typing) {
         Check 'per-app-language' $perApp
         Check 'picnic-window' $picnic
         Check 'quick-english-ends-on-switch' $quickEnglish
+        Check 'box-once-per-key' $boxPerKey
       } finally { $tsf::Stop() }
     }
   } catch { Result "typing-$Typing" FAIL $_.Exception.Message } finally {
@@ -1305,6 +1366,13 @@ namespace SebTypeSetupTest {
       Check 'quick-english-install' { Silent quick-english-install @(); 'silent, all languages' }
       Typing quick-english
       Silent-Uninstall quick-english
+      return
+    }
+    if ($Only -eq 'box-per-key') {
+      # Only #694's check: a silent install, each key's drawings of the candidate window, a silent uninstall.
+      Check 'box-per-key-install' { Silent box-per-key-install @(); 'silent, all languages' }
+      Typing box-per-key
+      Silent-Uninstall box-per-key
       return
     }
     if ($Only -eq 'alt-grave') {
@@ -1958,7 +2026,7 @@ Check 'admin-input-as-before' {
   if ((Languages) -ne $adminBefore.languages) { throw "this admin's input methods are $(Languages), were $($adminBefore.languages)" }
   'this admin''s input methods untouched'
 }
-foreach ($c in 'language-follows-windows', 'welcome-zh', 'welcome-ja', 'round1-install-pages', 'win-space-cycle', 'chinese-pinyin', 'chinese-focus-out', 'japanese-all', 'japanese-alt-grave', 'chinese-tray-menu', 'japanese-tray-menu', 'picnic-window', 'quick-english-ends-on-switch',
+foreach ($c in 'language-follows-windows', 'welcome-zh', 'welcome-ja', 'round1-install-pages', 'win-space-cycle', 'chinese-pinyin', 'chinese-focus-out', 'japanese-all', 'japanese-alt-grave', 'chinese-tray-menu', 'japanese-tray-menu', 'picnic-window', 'quick-english-ends-on-switch', 'box-once-per-key',
   'keys-pass-when-keyboard-closed', 'per-app-language',
   'round1-upgrade', 'japanese-after-language-change', 'round1-uninstall-pages', 'round1-everything-as-before', 'round2-upgrade-drops-japanese', 'round2-everything-as-before') {
   if (-not $Only -and -not (Select-String -Quiet -SimpleMatch " $c" $results)) { Result $c SKIP 'did not run' }

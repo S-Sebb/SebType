@@ -384,7 +384,7 @@ fi
 # Japanese keys, typed into a private Fcitx5 (its own D-Bus session, no display, so the live session
 # can't see it) running SebType's input method (#190) on a second fake account set up by setup-ime.sh: Shift tap toggles
 # あ ⇄ English in every Mozc state, Shift+K and Ctrl+Shift don't, and Alt+` toggles あ ⇄ ア and leaves
-# English alone (#117), a switch back to 日本語 ends the Shift tap's English and keeps ア (#489), a page of candidates holds
+# English alone (#117), a switch back to 日本語 ends the Shift tap's English and keeps ア (#489), each key draws the box once (#694), a page of candidates holds
 # rime_ice.custom.yaml's page size, set to 7 here (Decisions #2, "6 on both"; #666), Ctrl+Backspace right after a commit undoes it only there (#376); the tray (a stand-in for Plasma's kimpanel on that bus) gets the icon of each mode. Caps Lock (A) has no D-Bus way in: it is
 # checked on the desktop (pc/linux/README.md). Its fcitx5 is found by the fake HOME in its environment and
 # stopped afterwards.
@@ -461,6 +461,14 @@ def check(name, got, want):
     print('PASS' if got == want else 'FAIL', name, '' if got == want else f'got {got!r}, want {want!r}')
 
 check('starts in あ', mode(), 'あ')
+# #694: a key draws the box once, as fcitx5-mozc does: not again as it is at the key's release.
+def frames_per_key(keys):
+    counts = []
+    for k in keys:
+        n = len(ui); tap(k); counts.append(len(ui) - n)
+    tap('Escape')
+    return counts
+check('each key draws the box once (shika)', frames_per_key('shika'), [1] * 5)
 check('tray icon in あ', tray[0], 'sebtype-hira')
 tap('Shift_L'); check('tray icon in English', tray[0], 'sebtype-ja-a'); tap('Shift_L')
 tap('Katakana'); check('tray icon in ア', tray[0], 'sebtype-kata'); tap('Hiragana')
@@ -819,7 +827,9 @@ fi
 # grammar plugin (#127): beirendingwei gives 被认定为, not 被人定位 as without the grammar file. The account's
 # rime_ice.custom.yaml has no page size, so setup's 6 is added to it and a page shows 6 candidates (#163). 中文's
 # model (#495) puts 是的 first for shide, where Rime alone puts 使得, in the box as it shows, and with Rime's
-# corrections (#478) 又快又好 on page 1 for youkuaiyoouhao, and dan's characters before its 当 (#503).
+# corrections (#478) 又快又好 on page 1 for youkuaiyoouhao, and dan's characters before its 当 (#503). Each key
+# draws the box once, its pinyin with the model's list, as Fcitx5's Pinyin does, and the list never reorders
+# for that key (#694).
 # Focus moving away mid-word types the pinyin in (#277), and so does switching to 日本語 (#301); a switch back to 中文
 # ends the Shift tap's English (#489). A sync's save and
 # a deploy wait until typing is idle (#373). The pinyin shows in a row over the candidates, or in the app's text
@@ -858,7 +868,7 @@ def up():
 wait(up, 10)
 ic, _ = call('/org/freedesktop/portal/inputmethod', 'org.fcitx.Fcitx.InputMethod1', 'CreateInputContext',
              '(a(ss))', [('program', 'sebtype-test')])
-popups, candidates, shown, ui, panel = [], [[]], [''], [], ['']
+popups, candidates, shown, ui, ui_at, panel = [], [[]], [''], [], [], ['']
 def on_signal(_c, _s, _p, _i, name, params):
     if name == 'UpdateClientSideUI':
         panel[0] = ''.join(s for s, _ in params.unpack()[0])  # the pinyin row (#447)
@@ -866,6 +876,7 @@ def on_signal(_c, _s, _p, _i, name, params):
         if text: popups.append(text)
         candidates[0] = params.unpack()[4]
         ui.append(params.unpack())
+        ui_at.append(time.monotonic())
 committed = []
 def on_commit(_c, _s, _p, _i, name, params):
     if name == 'CommitString': committed.append(params.unpack()[0])
@@ -983,6 +994,28 @@ def model_first(keys, want):
     tap('Escape')
     return got
 check("the model's list: shide gives 是的 first, the box shown throughout", model_first('shide', '是的'), ('是的', True))
+# #694: a key draws the box once, as Fcitx5's Pinyin does: its pinyin with the model's list, not first over the
+# last key's list, nor again at the key's release: at most one frame within 0.15 s of each key, typed 0.2 s apart.
+# None is no flash: a model slower than that on a busy machine, whose next key's list comes instead.
+def frames_per_key(keys):
+    most = 0
+    for c in keys:
+        start, n = time.monotonic(), len(ui)
+        tap(c); wait(lambda: False, start + 0.2 - time.monotonic())
+        most = max(most, sum(at < start + 0.15 for at in ui_at[n:]))
+    wait(lambda: panel[0] == 'zhong guo', 1)
+    got = most, panel[0]
+    tap('Escape')
+    return got
+check('each key draws the box at most once (zhongguo)', frames_per_key('zhongguo'), (1, 'zhong guo'))
+# Nor does a key's list reorder once it shows: Rime's correction (#478) is weighed in it, not after a pause.
+def lists_after_last_key(keys):  # the lists the box shows for the last key, and whether the last has 又快又好
+    for c in keys[:-1]: tap(c)
+    n = len(ui); tap(keys[-1]); wait(lambda: False, 0.8)
+    lists = [tuple(t for _, t in u[4]) for u in ui[n:] if u[4]]
+    tap('Escape')
+    return len(set(lists)), bool(lists) and '又快又好' in lists[-1]
+check("the last key's list never reorders, Rime's correction in it (youkuaiyoouhao)", lists_after_last_key('youkuaiyoouhao'), (1, True))
 def on_page(keys, want):  # whether want is on the first page once Rime's corrections are weighed too (0.3 s after)
     for c in keys: tap(c)
     quiet(0.6)
@@ -1040,7 +1073,7 @@ check('back to 中文 from 日本語 after a Shift tap types Chinese', back_from
 # text, at once.
 def where_typed():  # (the pinyin row, the app's text) while ni is typed
     for c in 'ni': tap(c)
-    wait(lambda: candidates[0], 2); got = (panel[0], preedit[0]); tap('Escape'); return got
+    wait(lambda: candidates[0] and typing() == 'ni', 2); got = (panel[0], preedit[0]); tap('Escape'); return got
 check('ni shows in the pinyin row', where_typed(), ('ni', ''))
 def reset():
     committed.clear()

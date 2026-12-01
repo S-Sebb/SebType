@@ -126,18 +126,22 @@ Took timed(Guarded &g, Op op = Op::Key) {
 }  // namespace
 
 // A reply from a server before #375 (no forgets, langBusy, forgetError), #376 (no deleteBefore), #374 (no
-// settings), #495 (no updating, refreshed) or #674 (no keeps, pending) still decodes, with what it lacks 0 or false, so the
+// settings), #495 (no updating, refreshed), #674 (no keeps, pending) or #694 (no listComing) still decodes, with what it lacks 0 or false, so the
 // caller can tell; one from a newer one carries them. So does a request from a text service before #376 (no
 // before) or #674 (no thread).
 void replySuffix() {
   Reply now;
   now.commit = "x", now.busy = true, now.forgets = true, now.langBusy = true, now.forgetError = "segment.db: denied";
   now.deleteBefore = 2, now.settings = true, now.updating = true, now.refreshed = true, now.keeps = true, now.pending = true;
+  now.listComing = true;
   const std::string full = encode(now);
   Reply r;
   CHECK(decode(full, r) && r.commit == "x" && r.busy && r.forgets && r.langBusy && r.forgetError == now.forgetError &&
-        r.deleteBefore == 2 && r.settings && r.updating && r.refreshed && r.keeps && r.pending);
-  const std::string before674 = full.substr(0, full.size() - 2);
+        r.deleteBefore == 2 && r.settings && r.updating && r.refreshed && r.keeps && r.pending && r.listComing);
+  const std::string before694 = full.substr(0, full.size() - 1);
+  Reply l;
+  CHECK(decode(before694, l) && l.pending && !l.listComing);
+  const std::string before674 = before694.substr(0, before694.size() - 2);
   Reply k;
   CHECK(decode(before674, k) && k.updating && k.refreshed && !k.keeps && !k.pending);
   const std::string before495 = before674.substr(0, before674.size() - 2);

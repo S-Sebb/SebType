@@ -97,6 +97,9 @@ struct Reply {
   // read nothing, so the app's thread doesn't wait: it asks again at its next tick. refreshed is false with it,
   // so a text service before it stops asking.
   bool pending = false;
+  // From #694: the key's list is still to come (Engine::listComing): the window keeps what it shows until it
+  // does, so a key changes it once. A server before it never says so, and the window shows each reply.
+  bool listComing = false;
 };
 
 // Little-endian lengths and values, strings as UTF-8.
@@ -182,7 +185,7 @@ inline std::string encode(const Reply &r) {
     w.u32(m.kind), w.s(m.label), w.s(m.icon), w.b(m.checked), w.u32(static_cast<uint32_t>(m.lang));
   }
   w.s(r.notice), w.b(r.busy), w.b(r.forgets), w.b(r.langBusy), w.s(r.forgetError), w.i32(r.deleteBefore), w.b(r.settings);
-  w.b(r.updating), w.b(r.refreshed), w.b(r.keeps), w.b(r.pending);
+  w.b(r.updating), w.b(r.refreshed), w.b(r.keeps), w.b(r.pending), w.b(r.listComing);
   return w.out;
 }
 
@@ -211,6 +214,7 @@ inline bool decode(const std::string &in, Reply &r) {
   if (!rd.atEnd()) r.updating = rd.b(), r.refreshed = rd.b();
   r.keeps = !rd.atEnd() && rd.b();
   r.pending = !rd.atEnd() && rd.b();
+  r.listComing = !rd.atEnd() && rd.b();
   return rd.ok();
 }
 

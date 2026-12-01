@@ -200,6 +200,7 @@ HRESULT TextService::update(TfEditCookie ec, ITfContext *context, const std::wst
   }
 
   if (!composing) {
+    listWaiting_ = false;
     endComposition(ec, context);
     // A notice stays its moment: the release of the key that showed it comes with nothing to show (#275).
     if (window_ && !window_->noticing()) window_->hide();
@@ -267,7 +268,7 @@ HRESULT TextService::update(TfEditCookie ec, ITfContext *context, const std::wst
       }
       range->Release();
     }
-    if (window_) window_->show(reply_, !inlinePreedit(), caret_);
+    if (window_ && !windowWaits(!commit.empty() || !undone.empty())) window_->show(reply_, !inlinePreedit(), caret_);
   }
 
   // 中文's English mode switch says so for a moment, as Weasel's tip did. Not where the app gives no caret: it

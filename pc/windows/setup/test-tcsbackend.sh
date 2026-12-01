@@ -16,6 +16,7 @@
 # ONLY=per-app runs only an input method per app window, a game's closed keyboard or disabled context getting
 # its keys as typed, and each window's own language (#665).
 # ONLY=quick-english runs only a switch into 中文 and 日本語 ending the Shift tap's English (#489).
+# ONLY=box-per-key runs only each 中文 and 日本語 key drawing the candidate window once (#694).
 # ONLY=upgrade runs only the update from the SebType before #190 (Weasel and Mozc; its setup from the
 # newest successful "Windows setup" run on main without windows/build.ps1), typing and uninstall, with
 # TCSBackEnd's own checks.
@@ -119,20 +120,34 @@ fi
 echo "setup: ${exe:-none}${run:+ (CI run $run)}" > "$out/input.txt"
 mark 'CI artifacts downloaded'
 # The VPN resets about one SSH handshake in ten (#570). A reset handshake ran nothing on TCSBackEnd, so it is
-# tried again; a connection that drops later isn't, as its command may have run. sshd refusing a connection over
-# its MaxStartups is a reset handshake too, which scp -q reports only as "scp: Connection closed" (#573).
-handshake_reset() { [ -n "$1" ] && ! grep -qvE '^(kex_exchange_identification: .*|Connection (reset|closed) by .*|scp: Connection closed)$' <<<"$1"; }
-again() {  # COMMAND...: runs it, with its stderr in its stdout, again (up to 5 times) while all it said was a reset handshake
+# tried again; a connection that drops later with output isn't, as its command may have run. sshd refusing a
+# connection over its MaxStartups is a reset handshake too, which scp -q reports only as "scp: Connection closed"
+# (#573). On a lossy route into China a handshake can also take over a minute and time out (RemoteVibe #214).
+# "Connection to ... timed out" is also OpenSSH's packet timeout after a command ran, so a command that prints
+# nothing may run twice: every tps without output must be safe to repeat. A copy is tried again however it
+# failed: copying again changes nothing, and the route also resets copies midway.
+handshake_reset() { [ -n "$1" ] && ! grep -qvE '^(kex_exchange_identification: .*|Connection (reset|closed) by .*|scp: Connection closed|ssh: connect to host .*|Connection timed out during banner exchange|Connection to .* timed out)$' <<<"$1"; }
+again() {  # COMMAND...: runs it, with its stderr in its stdout, again (up to 5 times) while all it said was a reset handshake, or while scp fails
   local res r i
   for i in 1 2 3 4 5; do
     res=$("$@" 2>&1); r=$?
-    [ "$r" -ne 0 ] && [ "$i" -lt 5 ] && handshake_reset "$res" && { sleep 5; continue; }
+    [ "$r" -ne 0 ] && [ "$i" -lt 5 ] && { [ "$1" = scp ] || handshake_reset "$res"; } && { sleep 30; continue; }
     break
   done
   [ -n "$res" ] && printf '%s\n' "$res"
   return "$r"
 }
-again timeout 30 ssh -o BatchMode=yes TCSBackEnd 'echo ok' >/dev/null 2>&1 || missing=${missing:-'ssh TCSBackEnd fails: connect the SoftEther VPN'}
+# Every ssh and scp to TCSBackEnd: a slow handshake gets a minute, and a connection silent for 2 minutes ends.
+so=(-o ConnectTimeout=60 -o ServerAliveInterval=15 -o ServerAliveCountMax=8)
+ssh_up() {  # TCSBackEnd answers, tried for up to about 5 minutes: the route can degrade for minutes
+  local end=$((SECONDS + 300))
+  until timeout 75 ssh "${so[@]}" -o BatchMode=yes TCSBackEnd 'echo ok' 2>/dev/null | grep -q '^ok'; do
+    [ "$SECONDS" -lt "$end" ] || return 1
+    echo "$(date -u +%T) ssh TCSBackEnd: no answer yet" >&2
+    sleep 30
+  done
+}
+ssh_up || missing=${missing:-'ssh TCSBackEnd fails: connect the SoftEther VPN'}
 [ -n "$missing" ] && { echo "BLOCKED preflight: $missing"; exit 1; }
 
 tps() {  # Windows PowerShell 5.1 on TCSBackEnd, script on stdin; output as text (not CLIXML), UTF-8
@@ -141,16 +156,16 @@ tps() {  # Windows PowerShell 5.1 on TCSBackEnd, script on stdin; output as text
   enc=$(printf '%s\n' "$script" | iconv -t UTF-16LE | base64 -w0)
   local ps="powershell -NoProfile -NonInteractive -OutputFormat Text"
   if [ "${#enc}" -le 8000 ]; then
-    again timeout "${T:-120}" ssh TCSBackEnd "$ps -EncodedCommand $enc" | grep -av '^#< CLIXML\|^<Objs' | tr -d '\r'
+    again timeout "${T:-180}" ssh "${so[@]}" TCSBackEnd "$ps -EncodedCommand $enc" | grep -av '^#< CLIXML\|^<Objs' | tr -d '\r'
     return
   fi
   # Over cmd.exe's 8191 characters the command never starts (命令行太长, #677): a file instead, UTF-16 with its
   # BOM as PowerShell 5.1 reads it, which deletes itself first (PowerShell has read it by then).
   file=sebtype-tps-$$-$RANDOM.ps1
   { printf '\xff\xfe'; printf 'Remove-Item -LiteralPath $PSCommandPath\n%s\n' "$script" | iconv -t UTF-16LE; } > "$out/$file"
-  again scp -q "$out/$file" "TCSBackEnd:C:/Windows/Temp/$file" >/dev/null || { rm -f "$out/$file"; return 1; }
+  again scp "${so[@]}" -q "$out/$file" "TCSBackEnd:C:/Windows/Temp/$file" >/dev/null || { rm -f "$out/$file"; return 1; }
   rm -f "$out/$file"
-  again timeout "${T:-120}" ssh TCSBackEnd "$ps -ExecutionPolicy Bypass -File C:\\Windows\\Temp\\$file" | grep -av '^#< CLIXML\|^<Objs' | tr -d '\r'
+  again timeout "${T:-180}" ssh "${so[@]}" TCSBackEnd "$ps -ExecutionPolicy Bypass -File C:\\Windows\\Temp\\$file" | grep -av '^#< CLIXML\|^<Objs' | tr -d '\r'
 }
 state() {
   tps <<'EOF'
@@ -161,7 +176,7 @@ $u = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWAR
 "hkcu tip sha: $((reg.exe query 'HKCU\Software\Microsoft\CTF\TIP' /s | Out-String).GetHashCode())"
 "hklm tip: $((Get-ChildItem HKLM:\SOFTWARE\Microsoft\CTF\TIP).PSChildName -join ',')"
 "hotkeys sha: $((reg.exe query 'HKCU\Control Panel\Input Method\Hot Keys' /s | Out-String).GetHashCode())"
-"folders: $(("$env:ProgramFiles\SebType", 'C:\sebtype-setup-test', "$env:LOCALAPPDATA\SebType-setup-test", "$env:LOCALAPPDATA\SebType", 'HKLM:\SOFTWARE\SebType', 'HKLM:\SOFTWARE\WOW6432Node\Rime' | ForEach-Object { Test-Path $_ }) -join ' ')"
+"folders: $(("$env:ProgramFiles\SebType", 'C:\sebtype-setup-test', "$env:LOCALAPPDATA\SebType-setup-test", "$env:LOCALAPPDATA\SebType", 'HKLM:\SOFTWARE\SebType', 'HKLM:\SOFTWARE\WOW6432Node\Rime', 'C:\Windows\Temp\sebtype-tps-*.ps1' | ForEach-Object { Test-Path $_ }) -join ' ')"
 "backend: $((Get-Process TaikoLocalServer -ErrorAction SilentlyContinue | ForEach-Object { "pid $($_.Id) session $($_.SessionId)" }) -join ', ')"
 "users: $((Get-LocalUser).Name -join ',')  profiles: $((Get-CimInstance Win32_UserProfile).LocalPath -join ',')"
 "administrators: $((Get-LocalGroupMember -SID S-1-5-32-544).Name -join ',')  remote desktop users: $((Get-LocalGroupMember -SID S-1-5-32-555).Name -join ',')"
@@ -169,6 +184,14 @@ $u = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWAR
 # A rename left pending in SebType's folder makes the next Setup ask for a restart, which TCSBackEnd never gets.
 "pending renames in SebType's folder: $(@((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PendingFileRenameOperations | Where-Object { $_ -like '*\Program Files\SebType*' }).Count)"
 EOF
+}
+read_state() {  # state into $1, read again (up to 3 times) while a dropped connection cut it short: it only reads
+  local i
+  for i in 1 2 3; do
+    state > "$1"
+    grep -q "^pending renames in SebType's folder: " "$1" && return
+  done
+  return 1
 }
 cleanup() {  # what a run that died may leave: its session, user, profile, SebType, Weasel, Mozc, tasks and files
   # Uninstalling a text service late can change the Administrator's language list: it goes back as found.
@@ -196,6 +219,8 @@ if (-not $kept) {
   foreach ($i in 1..10) { Remove-Item -Recurse -Force C:\sebtype-setup-test -ErrorAction SilentlyContinue; if (-not (Test-Path C:\sebtype-setup-test)) { break }; Start-Sleep 2 }
 }
 Remove-Item -Recurse -Force "$env:LOCALAPPDATA\SebType-setup-test" -ErrorAction SilentlyContinue
+# tps's script files whose ssh failed after their copy (each removes itself once it runs)
+Remove-Item -Force C:\Windows\Temp\sebtype-tps-*.ps1 -ErrorAction SilentlyContinue
 if ((((Get-WinUserLanguageList) | ForEach-Object { "$($_.LanguageTag)=$($_.InputMethodTips -join ',')" }) -join '; ') -ne $adminLanguages) {
     $list = $null
     foreach ($e in $adminLanguages -split '; ') {
@@ -209,10 +234,11 @@ if ((((Get-WinUserLanguageList) | ForEach-Object { "$($_.LanguageTag)=$($_.Input
 EOF
 }
 
-state > "$out/before.txt"
+# An empty or cut state would pass every check below, and leave the cleanup nothing to put back.
+read_state "$out/before.txt" || { echo "BLOCKED preflight: TCSBackEnd's state could not be read in full (3 tries)"; exit 1; }
 mark 'state before read'
 grep -q '^installed: .' "$out/before.txt" && { echo "BLOCKED preflight: SebType, Weasel or Mozc is installed on TCSBackEnd already ($(grep '^installed:' "$out/before.txt"))"; exit 1; }
-grep -q '^folders: .*True' "$out/before.txt" && { echo "BLOCKED preflight: a SebType or test folder exists on TCSBackEnd already ($(grep '^folders:' "$out/before.txt"))"; exit 1; }
+grep -q '^folders: .*True' "$out/before.txt" && { echo "BLOCKED preflight: a SebType or test folder, or a tps script in C:\\Windows\\Temp, exists on TCSBackEnd already ($(grep '^folders:' "$out/before.txt"))"; exit 1; }
 grep -qE '^users: \S*\bsebtype-test\b' "$out/before.txt" && { echo "BLOCKED preflight: a sebtype-test user exists on TCSBackEnd already"; exit 1; }
 grep -qE "^pending renames in SebType's folder: [1-9]" "$out/before.txt" && { echo "BLOCKED preflight: renames pending in C:\\Program Files\\SebType until a restart (Setup would ask for one)"; exit 1; }
 
@@ -258,10 +284,10 @@ try {
 }
 EOF
 echo 'New-Item -ItemType Directory C:\sebtype-setup-test, C:\sebtype-setup-test\old | Out-Null' | tps
-if [ -n "$old" ] && ! again scp -q "$old" TCSBackEnd:C:/sebtype-setup-test/old/; then
+if [ -n "$old" ] && ! again scp "${so[@]}" -q "$old" TCSBackEnd:C:/sebtype-setup-test/old/; then
   echo "FAIL prepare: copying the old setup to TCSBackEnd failed"; cleanup; exit 1
 fi
-if ! again scp -q "$here/test.ps1" "$here/test-not-ready.ps1" "$here/test-forget.ps1" "$here/test-learned-sync.ps1" "$here/test-private.ps1" "$here/test-update.ps1" "$here/test-update-user.ps1" ${update_test:+"$update_test"} "$here/TsfHost.cs" "$exe" "$out/run.ps1" \
+if ! again scp "${so[@]}" -q "$here/test.ps1" "$here/test-not-ready.ps1" "$here/test-forget.ps1" "$here/test-learned-sync.ps1" "$here/test-private.ps1" "$here/test-update.ps1" "$here/test-update-user.ps1" ${update_test:+"$update_test"} "$here/TsfHost.cs" "$exe" "$out/run.ps1" \
   "$repo/sync-server/sebtype_sync.py" "$here/test-sync.py" TCSBackEnd:C:/sebtype-setup-test/; then
   echo "FAIL prepare: copying the inputs to TCSBackEnd failed"; cleanup; exit 1
 fi
@@ -276,7 +302,9 @@ EOF
 
 # The test user's session, once test.ps1 has made the user and written its logon.
 tunnel= rdp=
+end=$((SECONDS + 600))  # each tps can take minutes on a slow route: bounded by time too
 for i in $(seq 1 60); do
+  [ "$SECONDS" -lt "$end" ] || break
   logon=$(echo 'Get-Content "$env:LOCALAPPDATA\SebType-setup-test\rdp-logon.txt" -ErrorAction SilentlyContinue' | tps | tr -d '\r')
   [ -n "$logon" ] && break
   [ "$(echo 'Test-Path C:\sebtype-setup-test\done' | tps | tr -d '\r')" = True ] && break
@@ -287,24 +315,44 @@ if [ -n "${logon:-}" ]; then
   # Remote Desktop one way; the other way, the typing checks reach rdp-keys.py, which types into FreeRDP
   # on gamescope's display, so the keys reach Windows as a keyboard's scancodes.
   # Retried: a forward can fail for a few seconds, e.g. while the last run's sshd still holds the port.
-  for try in 1 2 3 4 5; do
-    ssh -N -o ExitOnForwardFailure=yes -L 13389:127.0.0.1:3389 -R 127.0.0.1:47812:127.0.0.1:47812 TCSBackEnd 2>>"$out/tunnel.log" & tunnel=$!
-    for i in $(seq 1 20); do ss -ltn | grep -q '127.0.0.1:13389 ' && break; kill -0 "$tunnel" 2>/dev/null || break; sleep 0.5; done
-    sleep 2  # the remote forward is set up after the local one
-    kill -0 "$tunnel" 2>/dev/null && ss -ltn | grep -q '127.0.0.1:13389 ' && break
-    kill "$tunnel" 2>/dev/null; tunnel=; sleep 5
-  done
-  # The password is this run's own, for a user test.ps1 removes when it ends.
-  gamescope --backend headless -W 1280 -H 800 -- bash -c 'python3 "$1" 47812 >"$2" 2>&1 & shift 2; exec xfreerdp "$@"' \
-    _ "$here/rdp-keys.py" "$out/rdp-keys.log" /v:127.0.0.1:13389 /u:"$(sed -n 1p <<<"$logon")" \
-    /p:"$(sed -n 2p <<<"$logon")" /cert:ignore /size:1280x800 /scale-desktop:"${SCALE:-100}" /audio-mode:none -clipboard \
-    >"$out/freerdp.log" 2>&1 & rdp=$!
+  tunnel_start() {
+    local try i
+    for try in 1 2 3 4 5; do
+      ssh "${so[@]}" -N -o ExitOnForwardFailure=yes -L 13389:127.0.0.1:3389 -R 127.0.0.1:47812:127.0.0.1:47812 TCSBackEnd 2>>"$out/tunnel.log" & tunnel=$!
+      for i in $(seq 1 20); do ss -ltn | grep -q '127.0.0.1:13389 ' && break; kill -0 "$tunnel" 2>/dev/null || break; sleep 0.5; done
+      sleep 2  # the remote forward is set up after the local one
+      kill -0 "$tunnel" 2>/dev/null && ss -ltn | grep -q '127.0.0.1:13389 ' && return
+      kill "$tunnel" 2>/dev/null; tunnel=; sleep 5
+    done
+    return 1
+  }
+  tunnel_start
+  # The password is this run's own, for a user test.ps1 removes when it ends. /timeout: the test user's first
+  # logon may take longer than FreeRDP's 9 s wait for the session's activation (#694's runs, from 1 December).
+  rdp_start() {
+    rdp_tries=$((${rdp_tries:-0} + 1))
+    gamescope --backend headless -W 1280 -H 800 -- bash -c 'python3 "$1" 47812 >"$2" 2>&1 & shift 2; exec xfreerdp "$@"' \
+      _ "$here/rdp-keys.py" "$out/rdp-keys.log" /v:127.0.0.1:13389 /u:"$(sed -n 1p <<<"$logon")" \
+      /p:"$(sed -n 2p <<<"$logon")" /cert:ignore /timeout:60000 /size:1280x800 /scale-desktop:"${SCALE:-100}" /audio-mode:none -clipboard \
+      >>"$out/freerdp.log" 2>&1 & rdp=$!
+  }
+  rdp_start
 fi
 mark 'Remote Desktop started'
 finished=
 deadline=$(( $(date +%s) + minutes * 60 ))
 while [ "$(date +%s)" -lt "$deadline" ]; do
   [ "$(echo 'Test-Path C:\sebtype-setup-test\done' | tps | tr -d '\r')" = True ] && { finished=1; break; }
+  # FreeRDP gone before the test is done (its connection failed or dropped, as on a VPN gap): connected again,
+  # up to 3 times, with its keys server. Without it the test user never logs on and test.ps1 waits 50 minutes.
+  if [ -n "$rdp" ] && ! kill -0 "$rdp" 2>/dev/null && [ "$rdp_tries" -lt 4 ]; then
+    pkill -f "$here/rdp-keys.py"
+    for i in $(seq 1 25); do pgrep -f "$here/rdp-keys.py" >/dev/null || break; sleep 0.2; done  # its port is bound again
+    # A VPN gap of over 2 minutes ends the tunnel too (ServerAlive): FreeRDP would find only a dead port.
+    kill -0 "$tunnel" 2>/dev/null || { mark 'tunnel ended: started again'; tunnel_start; }
+    mark "Remote Desktop ended: started again (try $((rdp_tries + 1)))"
+    rdp_start
+  fi
   sleep 5
 done
 [ -n "$rdp" ] && { pkill -f "$here/rdp-keys.py"; pkill -P "$rdp" 2>/dev/null; kill "$rdp" 2>/dev/null; }
@@ -314,7 +362,7 @@ mark 'test.ps1 done'
 mkdir -p "$out/logs"
 # One file: scp pays a round trip per file, which made 60 files take a minute.
 echo 'tar -cf C:\sebtype-setup-test\logs.tar -C C:\sebtype-setup-test\out . -C C:\sebtype-setup-test run.log' | tps >/dev/null
-if again scp -q TCSBackEnd:C:/sebtype-setup-test/logs.tar "$out/" >/dev/null 2>&1 && tar -xf "$out/logs.tar" -C "$out/logs"; then
+if again scp "${so[@]}" -q TCSBackEnd:C:/sebtype-setup-test/logs.tar "$out/" >/dev/null 2>&1 && tar -xf "$out/logs.tar" -C "$out/logs"; then
   rm "$out/logs.tar"
 else
   kept=1; echo 'FAIL logs: fetching logs.tar failed, so the run folder stays on TCSBackEnd: C:\sebtype-setup-test (the next run is blocked until it is removed)'
@@ -346,7 +394,7 @@ fi
 mark 'logs fetched'
 cleanup > "$out/cleanup.txt"
 mark 'cleaned up'
-state > "$out/after.txt"
+read_state "$out/after.txt" || echo "FAIL state-after: TCSBackEnd's state could not be read in full"
 mark 'state after read'
 if diff <(grep -v '^tasks' "$out/before.txt") <(grep -v '^tasks' "$out/after.txt") > "$out/state.diff"; then
   echo "PASS tcsbackend-as-found"
