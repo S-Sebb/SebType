@@ -1452,7 +1452,7 @@ namespace SebTypeSetupTest {
         $f = "$out\login"
         [IO.File]::WriteAllText("$f-in.txt", "$url`n$syncUser`n$syncPassword`n")
         $text = @(if ($save) { "Get-Content -Raw '$f-in.txt' | & '$App\sebtype-configurator.exe' --save-login 2>&1 | Out-File -Encoding utf8 '$f-out.txt'; `$s = `$LASTEXITCODE" } else { '$s = 0' }) +
-          "& '$App\sebtype-configurator.exe' --sync; Set-Content '$f-code.txt' `"`$s `$LASTEXITCODE`""
+          "& '$App\sebtype-configurator.exe' --sync | Out-Null; Set-Content '$f-code.txt' `"`$s `$LASTEXITCODE`""
         Remove-Item "$f-code.txt" -ErrorAction SilentlyContinue
         try { Plain ($text -join "`n") "$f-code.txt" } finally { Remove-Item "$f-in.txt" -ErrorAction SilentlyContinue }  # a throwaway password
         $code = "$(Get-Content "$f-code.txt" -Raw)".Trim()
@@ -1480,8 +1480,9 @@ namespace SebTypeSetupTest {
           $script:server = Start-Process "$out\python\python.exe" -PassThru -NoNewWindow -RedirectStandardError "$out\sync-server.log" `
             -ArgumentList '-I', "`"$root\sebtype_sync.py`"", 'serve', '--data', "`"$out\sync-server`"", '--port', $port
           if (-not (Wait-Until 30 { try { (New-Object Net.Sockets.TcpClient '127.0.0.1', $port).Close(); $true } catch { $false } })) { throw "no server on $url" }
-          & "$App\sebtype-configurator.exe" --common-settings set picnic=0 page-size=8
-          if ($LASTEXITCODE) { throw "--common-settings set exited with $LASTEXITCODE" }
+          # A GUI program: & returns before it ends; Start-Process -Wait waits for it.
+          $p = Start-Process -PassThru -Wait "$App\sebtype-configurator.exe" '--common-settings', 'set', 'picnic=0', 'page-size=8'
+          if ($p.ExitCode) { throw "--common-settings set exited with $($p.ExitCode)" }
           Login-Syncs save
           'Common settings changed (System style, 8), a throwaway login saved and synced with a local sebtype_sync.py'
         }
@@ -1514,7 +1515,8 @@ namespace SebTypeSetupTest {
           'Setup''s progress only, then the setup wizard ended by itself without a window'
         }
         Check 'setup-upgrade-kept-settings-and-login' {
-          & "$App\sebtype-configurator.exe" --common-settings get "$out\common.txt"
+          $p = Start-Process -PassThru -Wait "$App\sebtype-configurator.exe" '--common-settings', 'get', "`"$out\common.txt`""
+          if ($p.ExitCode) { throw "--common-settings get exited with $($p.ExitCode)" }
           $c = Get-Content "$out\common.txt"
           if ('picnic=0' -notin $c -or 'page-size=8' -notin $c) { throw "Common settings after the upgrade: $($c -join ' ')" }
           $j = Get-Content $syncJson -Raw -Encoding utf8 | ConvertFrom-Json
