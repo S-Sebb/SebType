@@ -349,9 +349,11 @@ if ($Typing) {
         Mem base
         Use $ime
         Out conversion_mode $tsf::Mode()  # TSF's: its low bit is 中 or かな
-        # The first key alone, given a second: a cold input method may take longer than the gap to the next key.
-        $null = $tsf::TakeTimes(); Keys $words[0].Substring(0, 1); $tsf::Settle(1000)
-        $k, $e = $tsf::TakeTimes() -split '\|'; $k = Ms $k; $e = Ms $e
+        # The first key alone, given up to 10 s to change the text: a cold input method may take longer than the
+        # gap to the next key (Weixin IME's first key in a fresh app took 2 s and more, #689).
+        $null = $tsf::TakeTimes(); Keys $words[0].Substring(0, 1)
+        $k = @(); $e = @(); $until = (Get-Date).AddSeconds(10)
+        do { $tsf::Settle(200); $tk, $te = $tsf::TakeTimes() -split '\|'; $k += Ms $tk; $e += Ms $te } until ($e.Count -or (Get-Date) -gt $until)
         if ($k.Count -ne 1) { throw "the hook saw $($k.Count) keys for the first key" }
         $fe = @($e | Where-Object { $_ -ge $k[0] } | Select-Object -First 1)
         $first = if ($fe) { '{0:F1}' -f ($fe[0] - $k[0]) } else { -1 }
@@ -1998,7 +2000,7 @@ try {
   Set-Content $rdp $user, $password
   Mark 'test user made, its logon written'
   # The comparison's runs and soak take longer than the other modes (#659).
-  $minutes = if ($Only -eq 'compare') { 25 + 2 * $CompareRuns * @($CompareImes -split ',').Count + $SoakMinutes } else { 50 }
+  $minutes = if ($Only -eq 'compare') { 25 + 3 * $CompareRuns * @($CompareImes -split ',').Count + $SoakMinutes } else { 50 }
   if (-not (Wait-Until ($minutes * 60) { Test-Path "$out\driver-done" })) {
     Result driver FAIL $(if (Test-Path "$out\driver-results.txt") { "the run took over $minutes minutes" } else { "no Remote Desktop logon of $user in $minutes minutes" })
   }
