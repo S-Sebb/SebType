@@ -118,7 +118,8 @@ s = http.server.HTTPServer(("127.0.0.1", 0), H)
 print(s.server_port, flush=True)
 s.serve_forever()
 EOF2
-coproc server { python3 -I "$dir/server.py"; }
+coproc server { exec python3 -I "$dir/server.py"; }
+trap 'kill "$server_PID"; rm -rf "$dir"' EXIT
 read -r -t 10 port <&"${server[0]}"
 fetch() { (unset -f curl; fetch_url "http://127.0.0.1:$port/$1" "$dir/$1") 2> "$dir/$1.err"; }
 if fetch flaky && [[ $(cat "$dir/flaky") == ok ]] && grep -q "flaky (HTTP 618), trying again" "$dir/flaky.err"
@@ -126,5 +127,4 @@ then result PASS retry-618; else result FAIL retry-618 "$(tail -1 "$dir/flaky.er
 start=$SECONDS
 if ! fetch missing && ((SECONDS - start < 5)) && grep -q "download failed: http://127.0.0.1:$port/missing (HTTP 404)$" "$dir/missing.err"
 then result PASS no-retry-404; else result FAIL no-retry-404 "$(tail -1 "$dir/missing.err")"; fi
-kill "$server_PID"
 exit $status
