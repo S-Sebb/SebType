@@ -95,6 +95,9 @@ class SebTypeEngine final : public fcitx::InputMethodEngineV2 {
   std::string lastIcon_;
   std::string shown_;        // the last popup by the caret (Instance::showCustomInputMethodInformation)
   uint64_t shownUntil_ = 0;  // and when Fcitx5 hides it (CLOCK_MONOTONIC, µs)
+  fcitx::TrackableObjectReference<fcitx::InputContext> shownIc_;  // the input context showing it
+  bool showingOwnNotice_ = false;  // true while showCustomInputMethodInformation runs
+  bool ownOverlay_ = false;        // true while shownIc_'s overlayMessage is SebType's own
   std::string pill_ = "?";   // so the constructor's setPill("") puts back a pill a crash left
   std::unique_ptr<Service> service_;
   std::unique_ptr<fcitx::EventSourceTime> poll_;
@@ -103,6 +106,7 @@ class SebTypeEngine final : public fcitx::InputMethodEngineV2 {
   std::unique_ptr<fcitx::dbus::Slot> refreshWatch_;  // fcitx5-rime installed since Fcitx5 started stays off (#542)
   std::unique_ptr<fcitx::EventSource> refresh_;
   std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> icGone_;  // forgets an unnamed app's language
+  std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> uiWatch_;  // suppresses Fcitx5's own popups (#717)
 };
 
 }  // namespace sebtype

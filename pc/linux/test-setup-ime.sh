@@ -142,7 +142,7 @@ echo 'export QT_IM_MODULE=fcitx' > "$h/.profile"
 # Fcitx5's own switchers as an older setup left them, and a Mozc config with settings to keep:
 # general_config (1), session_keymap (41) = MSIME, custom_roman_table (43).
 mkdir -p "$h/.config/fcitx5" "$h/.config/mozc"
-printf '[Hotkey]\nEnumerateWithTriggerKeys=True\n\n[Hotkey/TriggerKeys]\n0=Super+space\n\n[Hotkey/AltTriggerKeys]\n0=Shift_L\n\n[Hotkey/EnumerateForwardKeys]\n0=Control+Shift+Shift_L\n\n[Behavior]\nActiveByDefault=False\nShareInputState=No\n' > "$h/.config/fcitx5/config"
+printf '[Hotkey]\nEnumerateWithTriggerKeys=True\n\n[Hotkey/TriggerKeys]\n0=Super+space\n\n[Hotkey/AltTriggerKeys]\n0=Shift_L\n\n[Hotkey/EnumerateForwardKeys]\n0=Control+Shift+Shift_L\n\n[Behavior]\nActiveByDefault=False\nShareInputState=No\nshowInputMethodInformationWhenFocusIn=True\n' > "$h/.config/fcitx5/config"
 printf '\x0a\x02\x08\x01\xc8\x02\x02\xda\x02\x01x' > "$h/.config/mozc/config1.db"
 printf '[Icons]\nTheme=Fluent-dark\n' > "$h/.config/kdeglobals"
 # The fake account has no Rust either: the Configurator built above is newer than its sources, so
@@ -217,6 +217,7 @@ fcitx_hotkeys() {
     grep -qx 'EnumerateWithTriggerKeys=False' "$c" &&
     grep -qx 'EnumerateGroupForwardKeys=' "$c" && grep -qx 'ActiveByDefault=False' "$c" &&
     [[ $(grep -c '^ShareInputState=' "$c") == 1 ]] && grep -qx 'ShareInputState=All' "$c" &&
+    [[ $(grep -c '^showInputMethodInformationWhenFocusIn=' "$c") == 1 ]] && grep -qx 'showInputMethodInformationWhenFocusIn=False' "$c" &&
     grep -qx 'TriggerKey=' "${c%/*}/conf/clipboard.conf" && grep -qx 'TriggerKey=' "${c%/*}/conf/quickphrase.conf" &&
     [[ $(grep -cxE 'TriggerKey=|DirectUnicodeMode=' "${c%/*}/conf/unicode.conf") == 2 ]] &&
     ls "$h"/.local/share/sebtype/backup/*/config && [[ -e $fake/reload.log ]]
@@ -937,10 +938,23 @@ check('the popup stays after the Win+Space keys', after(lambda: None), '中文')
 check('it hides by itself after its second', wait(lambda: not shown[0], 1.5), True)
 check('a key that goes to the app ends it at once', after(lambda: tap('1')), '')
 check('a word committed ends it at once', after(lambda: first('ni')), '')
-# #446: Win+Space where the app gives no caret (no text field) shows no popup at the screen's corner.
+# #446, #717: Win+Space where the app gives no caret (or a degenerate one at the corner) shows no popup.
 call(ic, IC, 'SetCursorRect', '(iiii)', 0, 0, 0, 0)
 check('no popup without a caret', after(lambda: None), '')
+call(ic, IC, 'SetCursorRect', '(iiii)', 0, 0, 1, 1)
+check('no popup for a (0,0,1,1) caret', after(lambda: None), '')
+call(ic, IC, 'SetCursorRect', '(iiii)', -1, -1, 0, 0)
+check('no popup for a (-1,-1,0,0) caret', after(lambda: None), '')
 call(ic, IC, 'SetCursorRect', '(iiii)', *CARET)
+# #717: no popup when unfocused, and Fcitx5's own focus-in popup is suppressed even if enabled in config.
+call(ic, IC, 'FocusOut'); wait(lambda: False, 0.2)
+popups.clear(); call(*SEBTYPE, 'SetLanguage', '(s)', 'en'); wait(lambda: False, 0.3)
+check('no popup when unfocused', popups, [])
+with open(sys.argv[3], 'a') as f: f.write('\n[Behavior]\nshowInputMethodInformationWhenFocusIn=True\n')
+call(*CONTROLLER, 'ReloadConfig'); wait(lambda: False, 0.2)
+popups.clear(); call(ic, IC, 'FocusIn'); wait(lambda: False, 0.3)
+check('no Fcitx5 focus-in popup', popups, [])
+call(*SEBTYPE, 'SetLanguage', '(s)', 'zh'); wait(lambda: False, 0.2)
 check('simplified at first', houlai(), '后来')
 check('Ctrl+Shift+F is taken', ctrl('F', shift=True), True)
 check('traditional after Ctrl+Shift+F', houlai(), '後來')

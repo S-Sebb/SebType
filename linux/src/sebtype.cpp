@@ -236,10 +236,17 @@ uint32_t coreMods(fcitx::KeyStates s) {
 }
 
 // Where the popup can go. Fcitx5 places it at the cursor the app gave, and at the screen's top-left corner
-// when there is none (#446: Win+Space in a window with no text field); the tray's icon says the switch then.
-// On Wayland's input method protocols the compositor places it and the app's cursor is never Fcitx5's.
+// when there is none (#446: Win+Space in a window with no text field; #717: unfocused Wayland IC or bogus
+// cursor rect); the tray's icon says the switch then. On Wayland's input method protocols the compositor
+// places it while the input context has focus, and the app's cursor is never Fcitx5's.
 bool hasCaret(fcitx::InputContext *ic) {
-  return ic->frontendName().starts_with("wayland") || ic->cursorRect() != fcitx::Rect();
+  if (!ic || !ic->hasFocus() || ic->capabilityFlags().test(fcitx::CapabilityFlag::Disable)) return false;
+  if (ic->frontendName().starts_with("wayland")) return true;
+  const fcitx::Rect r = ic->cursorRect();
+  if (r == fcitx::Rect()) return false;
+  if (r.left() == 0 && r.top() == 0 && r.width() <= 1 && r.height() <= 1) return false;
+  if (r.left() == -1 && r.top() == -1) return false;
+  return true;
 }
 
 // The app whose language an input context has (#665): its program, as Fcitx5's per-program input state, or the
@@ -303,6 +310,30 @@ SebTypeEngine::SebTypeEngine(fcitx::Instance *instance)
                                     auto *ic = static_cast<fcitx::InputContextEvent &>(event).inputContext();
                                     if (ic->program().empty()) core_->forgetApp(appOf(ic));
                                   });
+  // Fcitx5's own showInputMethodInformation (focus-in, group/layout change, switch events) bypasses hasCaret
+  // and Picnic's pill and pops up "English"/"中文" unprompted, often at (0, 0) (#717). SebType shows its own
+  // notices via showCustomInputMethodInformation; clear any other overlayMessage before flush() draws it.
+  uiWatch_ = instance_->watchEvent(
+      fcitx::EventType::InputContextUpdateUI, fcitx::EventWatcherPhase::Default, [this](fcitx::Event &event) {
+        auto &ui = static_cast<fcitx::InputContextUpdateUIEvent &>(event);
+        if (ui.component() != fcitx::UserInterfaceComponent::InputPanel) return;
+        auto *ic = ui.inputContext();
+        if (!ic || instance_->inputMethod(ic) != "sebtype") return;
+        if (showingOwnNotice_) {
+          ownOverlay_ = true;
+          return;
+        }
+        auto &panel = ic->inputPanel();
+        if (panel.overlayMessage().empty()) {
+          if (ic == shownIc_.get()) ownOverlay_ = false;
+          return;
+        }
+        if (!ownOverlay_ || ic != shownIc_.get() || fcitx::now(CLOCK_MONOTONIC) >= shownUntil_ || !hasCaret(ic) ||
+            panel.overlayMessage().toString() != shown_) {
+          panel.setOverlayMessage(fcitx::Text());
+          if (ic == shownIc_.get()) ownOverlay_ = false;
+        }
+      });
   if (auto *dbus = instance_->addonManager().addon("dbus")) {
     auto *bus = dbus->call<fcitx::IDBusModule::bus>();
     service_ = std::make_unique<Service>(this);
@@ -387,8 +418,8 @@ void SebTypeEngine::reset(const fcitx::InputMethodEntry &, fcitx::InputContextEv
 
 // The popup stays with the app it was for: the next app's panel would show it again (update's reshown).
 void SebTypeEngine::deactivate(const fcitx::InputMethodEntry &entry, fcitx::InputContextEvent &event) {
-  reset(entry, event);
   hidePopup(event.inputContext());
+  reset(entry, event);
 }
 
 std::string SebTypeEngine::subModeIconImpl(const fcitx::InputMethodEntry &, fcitx::InputContext &) {
@@ -465,9 +496,12 @@ void SebTypeEngine::update(fcitx::InputContext *ic) {
   if (const auto *current = instance_->inputMethodManager().entry("sebtype");
       current && current->languageCode() != langId(core_->language()))
     const_cast<fcitx::InputMethodEntry &>(*current) = entry();
+  const auto &config = instance_->globalConfig();
+  auto notice = core_->takeNotice(config.compactInputMethodInformation());
   if (ic) {
     auto &panel = ic->inputPanel();
     panel.reset();
+    if (ic == shownIc_.get()) ownOverlay_ = false;
     const Preedit p = core_->preedit();
     // What focus moving away types in leaves out some of what shows (Rime's spaces between syllables): those
     // bytes don't commit. It is the rest of the preedit, in order.
@@ -500,10 +534,9 @@ void SebTypeEngine::update(fcitx::InputContext *ic) {
     // second (Fcitx5 hides it only while it is the panel's sole text). A new popup replaces it: Fcitx5
     // shows its popup (the overlay message) only over an empty panel (#387).
     const uint64_t now = fcitx::now(CLOCK_MONOTONIC);
-    const auto &config = instance_->globalConfig();
-    auto notice = core_->takeNotice(config.compactInputMethodInformation());
     if (!config.showInputMethodInformation() || !hasCaret(ic)) notice.clear();
-    const bool reshown = notice.empty() && aux.empty() && page.empty() && p.segments.empty() && now < shownUntil_;
+    const bool reshown = notice.empty() && aux.empty() && page.empty() && p.segments.empty() && now < shownUntil_ &&
+                         ic == shownIc_.get() && hasCaret(ic);
     if (reshown) {
       panel.setAuxUp(fcitx::Text(shown_));
       hidePopupLater(ic);
@@ -515,9 +548,12 @@ void SebTypeEngine::update(fcitx::InputContext *ic) {
     ic->updatePreedit();
     ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
     if (!notice.empty()) {
-      instance_->showCustomInputMethodInformation(ic, notice);
       shown_ = notice;
+      shownIc_ = ic->watch();
       shownUntil_ = now + 1000000;
+      showingOwnNotice_ = true;
+      instance_->showCustomInputMethodInformation(ic, notice);
+      showingOwnNotice_ = false;
       hidePopupLater(ic);
     }
   }
@@ -539,10 +575,21 @@ void SebTypeEngine::hidePopupLater(fcitx::InputContext *ic) {
 
 void SebTypeEngine::hidePopup(fcitx::InputContext *ic) {
   shownUntil_ = 0;
+  shownIc_.unwatch();
+  ownOverlay_ = false;
   setPill("");
-  if (!ic || shown_.empty() || ic->inputPanel().auxUp().toString() != shown_) return;
-  ic->inputPanel().setAuxUp(fcitx::Text());
-  ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+  if (!ic || shown_.empty()) return;
+  auto &panel = ic->inputPanel();
+  bool changed = false;
+  if (panel.auxUp().toString() == shown_) {
+    panel.setAuxUp(fcitx::Text());
+    changed = true;
+  }
+  if (panel.overlayMessage().toString() == shown_) {
+    panel.setOverlayMessage(fcitx::Text());
+    changed = true;
+  }
+  if (changed) ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
 }
 
 // Fcitx5's theme has one content margin for every popup, so its left one, the pig's room, would stay blank
