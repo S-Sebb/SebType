@@ -123,6 +123,15 @@ std::unique_ptr<Engine> makeEngine(Lang lang) {
     // Two threads, as on Linux with fewer than 16 hardware threads, and llama.cpp's polling (linux/src/sebtype.cpp
     // turns it off and uses four with more; neither is measured on Windows yet, #666).
     ChineseModelPaths paths{model, u8(exeDir() / L"data" / L"opencc"), std::thread::hardware_concurrency() >= 4 ? 2 : 1};
+    {  // EXPERIMENT #676: C:\Users\Public\sebtype-zh-exp.txt holds "<threads> <polling>"
+      std::ifstream x("C:\\Users\\Public\\sebtype-zh-exp.txt");
+      int t, p;
+      if (x >> t >> p) {
+        paths.threads = t;
+        paths.polling = p;
+      }
+      note("中文: experiment threads " + std::to_string(paths.threads) + " polling " + std::to_string(paths.polling));
+    }
     paths.nextWords = false;  // the box shows only while typing, as with Rime alone
     paths.fieldText = false;  // the context is what was typed since the last key the app took itself
     paths.readings = u8(knownFolder(FOLDERID_RoamingAppData) / L"Rime" / L"sebtype_readings.txt");  // setup unzips SebType's Chinese data there

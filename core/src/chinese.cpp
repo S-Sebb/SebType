@@ -862,6 +862,21 @@ class Chinese final : public Engine {
         items.clear();
       }
       if (paths_.rankDelay.count()) std::this_thread::sleep_for(paths_.rankDelay);
+      if (job.fix.empty() && !job.input.empty()) {  // EXPERIMENT #676: each ranking's time and its first three
+#ifdef _WIN32
+        static std::FILE *xlog = std::fopen("C:\\Users\\Public\\sebtype-zh-exp.log", "a");
+#else
+        static std::FILE *xlog = stderr;
+#endif
+        if (xlog) {
+          std::string top;
+          for (size_t i = 0; i < items.size() && i < 3; ++i) top += (i ? "|" : "") + items[i].candidate.text;
+          std::fprintf(xlog, "zhexp t=%d p=%d ms=%.2f stale=%d in=%s top=%s\n", paths_.threads, int(paths_.polling),
+                       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(),
+                       int(job.rev != revNow_.load()), job.input.c_str(), top.c_str());
+          std::fflush(xlog);
+        }
+      }
       l.lock();
       if (job.rev != revNow_) continue;  // typed on meanwhile
       // A pick of the model's own is learned under the syllables typed (#518): only whole ones (not initials,

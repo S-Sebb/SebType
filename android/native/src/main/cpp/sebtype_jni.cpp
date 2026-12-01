@@ -6,6 +6,7 @@
 #include <dlfcn.h>
 #include <ggml-backend.h>
 #include <jni.h>
+#include <sys/system_properties.h>
 #include <unistd.h>
 #include <sebtype/core.h>
 #include <sebtype/hosts.h>
@@ -234,6 +235,14 @@ void setChineseModel(JNIEnv *env, jclass, jstring model, jstring opencc, jstring
   // 2 threads: on the A001 (#264) they took 中's ranking from 16 / 26 ms per key (p50 / p95) with 4 to 9 / 15 ms.
   // 4 left no big core for the keyboard's own threads, which the model's then waited for at every step.
   chineseModel.threads = std::thread::hardware_concurrency() > 1 ? 2 : 1;
+  {  // EXPERIMENT #676: adb shell setprop debug.sebtype.zh "<threads> <polling>"
+    char v[PROP_VALUE_MAX] = {};
+    int t = 0, p = 1;
+    if (__system_property_get("debug.sebtype.zh", v) > 0 && std::sscanf(v, "%d %d", &t, &p) == 2) {
+      chineseModel.threads = t;
+      chineseModel.polling = p;
+    }
+  }
   core->stop(Lang::Chinese);
 }
 
