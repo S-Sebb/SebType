@@ -84,7 +84,7 @@ class SebTypeEngine final : public fcitx::InputMethodEngineV2 {
   // Hides the popup (shown_) when its second is over or its language is ready again, if it still shows: the
   // re-set of it at a key's release has no timer of Fcitx5's to hide it (#275).
   void hidePopupLater(fcitx::InputContext *ic);
-  void hidePopup(fcitx::InputContext *ic);
+  void hidePopup(fcitx::InputContext *ic, bool immediate = false);
   // Picnic draws the popup as a pill bordered in the tray key's colour (icon: pc/icons' name), without the
   // pig's room the candidate box keeps; "" puts the box back (#476).
   void setPill(const std::string &icon);
@@ -106,6 +106,7 @@ class SebTypeEngine final : public fcitx::InputMethodEngineV2 {
   std::unique_ptr<fcitx::EventSource> refresh_;
   std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> icGone_;  // forgets an unnamed app's language
   std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> uiWatch_;  // suppresses Fcitx5's own popups (#717)
+  std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> cursorWatch_;  // hides popup if caret goes invalid (#717)
 };
 
 }  // namespace sebtype

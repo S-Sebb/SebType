@@ -126,6 +126,8 @@ class Core {
   // (compact: its CompactInputMethodInformation), or at the first key typed while the language isn't ready;
   // empty when there is none.
   std::string takeNotice(bool compact);
+  // Marks the current language/mode to be announced by the next takeNotice().
+  void announce() { notice_ = true; }
   // The language the popup's words are in (#205); English until set.
   void setUiLanguage(Lang lang) { ui_ = lang; }
 

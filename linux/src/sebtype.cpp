@@ -328,6 +328,14 @@ SebTypeEngine::SebTypeEngine(fcitx::Instance *instance)
         }
         panel.setOverlayMessage(fcitx::Text());
       });
+  // If a client invalidates its cursor rect while a popup is showing, hide it immediately before classicui
+  // repositions the window to (0, 0) (#717).
+  cursorWatch_ = instance_->watchEvent(
+      fcitx::EventType::InputContextCursorRectChanged, fcitx::EventWatcherPhase::PreInputMethod,
+      [this](fcitx::Event &event) {
+        auto *ic = static_cast<fcitx::InputContextEvent &>(event).inputContext();
+        if (ic && ic == shownIc_.get() && !hasCaret(ic)) hidePopup(ic, /*immediate=*/true);
+      });
   if (auto *dbus = instance_->addonManager().addon("dbus")) {
     auto *bus = dbus->call<fcitx::IDBusModule::bus>();
     service_ = std::make_unique<Service>(this);
@@ -396,9 +404,12 @@ void SebTypeEngine::activate(const fcitx::InputMethodEntry &, fcitx::InputContex
   bool explicitSwitch = false;
   if (event.type() == fcitx::EventType::InputContextSwitchInputMethod) {
     const auto &sw = static_cast<const fcitx::InputContextSwitchInputMethodEvent &>(event);
+    const auto &list = instance_->inputMethodManager().currentGroup().inputMethodList();
+    const bool isFirst = !list.empty() && list.front().name() == "sebtype";
     explicitSwitch = !sw.oldInputMethod().empty() && sw.oldInputMethod() != "sebtype" &&
                      sw.reason() != fcitx::InputMethodSwitchedReason::GroupChange &&
-                     sw.reason() != fcitx::InputMethodSwitchedReason::CapabilityChanged;
+                     sw.reason() != fcitx::InputMethodSwitchedReason::CapabilityChanged &&
+                     (!isFirst || instance_->globalConfig().showFirstInputMethodInformation());
   }
   update(event.inputContext(), explicitSwitch);
 }
@@ -498,13 +509,8 @@ void SebTypeEngine::update(fcitx::InputContext *ic, bool showCurrent) {
       current && current->languageCode() != langId(core_->language()))
     const_cast<fcitx::InputMethodEntry &>(*current) = entry();
   const auto &config = instance_->globalConfig();
+  if (showCurrent) core_->announce();
   auto notice = core_->takeNotice(config.compactInputMethodInformation());
-  if (showCurrent && notice.empty()) {
-    const Lang lang = core_->language();
-    notice = config.compactInputMethodInformation()
-                 ? (lang == Lang::English ? "en" : lang == Lang::Japanese ? "あ" : "中文")
-                 : langName(lang);
-  }
   if (ic) {
     auto &panel = ic->inputPanel();
     panel.reset();
@@ -577,7 +583,7 @@ void SebTypeEngine::hidePopupLater(fcitx::InputContext *ic) {
       });
 }
 
-void SebTypeEngine::hidePopup(fcitx::InputContext *ic) {
+void SebTypeEngine::hidePopup(fcitx::InputContext *ic, bool immediate) {
   shownUntil_ = 0;
   shownIc_.unwatch();
   setPill("");
@@ -592,7 +598,7 @@ void SebTypeEngine::hidePopup(fcitx::InputContext *ic) {
     panel.setOverlayMessage(fcitx::Text());
     changed = true;
   }
-  if (changed) ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+  if (changed) ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel, immediate);
 }
 
 // Fcitx5's theme has one content margin for every popup, so its left one, the pig's room, would stay blank

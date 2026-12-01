@@ -945,6 +945,9 @@ check('no popup for a (0,0,1,1) caret', after(lambda: None), '')
 call(ic, IC, 'SetCursorRect', '(iiii)', -1, -1, 0, 0)
 check('no popup for a (-1,-1,0,0) caret', after(lambda: None), '')
 call(ic, IC, 'SetCursorRect', '(iiii)', *CARET)
+# #717: an active popup hides at once if the caret becomes invalid mid-display.
+check('invalid caret hides an active popup', after(lambda: call(ic, IC, 'SetCursorRect', '(iiii)', -1, -1, 0, 0)), '')
+call(ic, IC, 'SetCursorRect', '(iiii)', *CARET)
 # #717: no popup when unfocused, and Fcitx5's own focus-in popup is suppressed even if enabled in config.
 call(ic, IC, 'FocusOut'); wait(lambda: False, 0.2)
 popups.clear(); call(*SEBTYPE, 'SetLanguage', '(s)', 'en'); wait(lambda: False, 0.3)
