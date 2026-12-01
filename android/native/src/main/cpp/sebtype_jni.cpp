@@ -164,15 +164,19 @@ jobject state(JNIEnv *env, bool taken) {
     texts.push_back(c.text);
     comments.push_back(c.comment);
   }
+  // Read after the candidates, which may make the list it asks about (#711)
+  Engine *engine = core->running(core->language());
+  const bool listComing = engine && engine->listComing();
   jbooleanArray highlighted = env->NewBooleanArray(static_cast<jsize>(highlights.size()));
   env->SetBooleanArrayRegion(highlighted, 0, static_cast<jsize>(highlights.size()), highlights.data());
 
   jclass cls = env->FindClass("dev/sebb/sebtype/core/NativeState");
   jmethodID init = env->GetMethodID(
-      cls, "<init>", "(ZLjava/lang/String;IIIZII[Ljava/lang/String;[ZI[Ljava/lang/String;[Ljava/lang/String;I)V");
+      cls, "<init>", "(ZLjava/lang/String;IIIZII[Ljava/lang/String;[ZI[Ljava/lang/String;[Ljava/lang/String;IZ)V");
   return env->NewObject(cls, init, taken, jstr(env, commit), edit.deleteBefore, edit.deleteAfter, edit.cursor,
                         jboolean(edit.recompose), edit.composeBefore, edit.composeAfter, jstrings(env, segments),
-                        highlighted, cursor, jstrings(env, texts), jstrings(env, comments), core->highlighted());
+                        highlighted, cursor, jstrings(env, texts), jstrings(env, comments), core->highlighted(),
+                        jboolean(listComing));
 }
 
 void configure(JNIEnv *env, jclass, jstring rimeShared, jstring rimeUser, jstring rimeLog, jstring mozcProfile,
@@ -239,6 +243,7 @@ void setChineseModel(JNIEnv *env, jclass, jstring model, jstring opencc, jstring
   // 中 is typed (11.6 s against 13.5 s) and no change in the battery's temperature. 4 threads: 34.7 / 48.8 ms for
   // 30 s of CPU with polling, 36.1 / 51.5 ms for 19.5 s without (#676).
   chineseModel.threads = std::thread::hardware_concurrency() > 1 ? 2 : 1;
+  chineseModel.boxWaits = true;  // a list never reorders once it shows, as on the PCs (#711)
   core->stop(Lang::Chinese);
 }
 

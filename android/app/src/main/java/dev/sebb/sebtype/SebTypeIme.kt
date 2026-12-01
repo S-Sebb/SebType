@@ -124,6 +124,10 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         get() = prefs.getFloat(heightKey, 1f)
         set(value) = prefs.edit().putFloat(heightKey, value).apply()
     private val refreshClip = Runnable { refresh() }
+    /** 中文's list for the last key is coming and core keeps the one shown till then: [listWaitOver] is posted, or has run, since (#711) */
+    private var listWaiting = false
+    /** At core's kListWait the list shown gives way: Rime's, if the model's still hasn't come */
+    private val listWaitOver = Runnable { NativeCore.onChineseReady?.run() }
     /** Keyboard Modes shows the height in place of the modes (Resize Keyboard) */
     private var resizing = false
     /** What the last shown result was typing; keys still on the engine thread may have changed it. */
@@ -775,6 +779,13 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             if (st.commit.isNotEmpty() && lang == CHINESE) Sync.onChineseCommit(this)
         }
         state = st
+        if (!st.listComing) {
+            listWaiting = false
+            bar.removeCallbacks(listWaitOver)
+        } else if (!listWaiting) {
+            listWaiting = true
+            bar.postDelayed(listWaitOver, NativeCore.LIST_WAIT_MS)
+        }
         if (expanded && st.candidates.isEmpty()) expanded = false
         refresh()
         return true

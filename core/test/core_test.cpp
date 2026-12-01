@@ -1627,6 +1627,10 @@ struct ChineseTest : testing::Test {
   FakeRime *rime = nullptr;
   std::unique_ptr<Engine> zh;
 
+  // Off: Rime's list shows past the hold and the correction comes once typing pauses (#478), as before the hosts
+  // set boxWaits (#694, #711).
+  bool boxWaits = true;
+
   void SetUp() override { start(); }
   // pc: as the PCs' hosts set it up (#495), with no next words and no field text.
   void start(std::chrono::milliseconds delay = {}, std::function<void(FakeRime &)> setUp = {}, bool pc = false) {
@@ -1655,7 +1659,7 @@ struct ChineseTest : testing::Test {
     ChineseModelPaths paths{ZH_MODEL, ZH_OPENCC, 1, delay};
     paths.readings = readings;
     paths.nextWords = paths.fieldText = !pc;
-    paths.boxWaits = pc;
+    paths.boxWaits = boxWaits;
     zh = withChineseModel(std::move(r), paths, [this] {
       std::lock_guard g(mutex);
       readies++;
@@ -1843,6 +1847,7 @@ TEST_F(ChineseTest, PickingRimesCandidateSelectsItByRimesIndex) {
 }
 
 TEST_F(ChineseTest, ALateListNeverShows) {
+  boxWaits = false;
   start(300ms);  // each list takes 0.3 s longer
   typeAndWait("nihao");
   zh->clear();
@@ -1941,7 +1946,10 @@ TEST_F(ChineseTest, AKeyThatPicksWaitsForTheModelsList) {
 // again if the correction moves. yu for yue: the model reads 越来越小 itself. xing for xiang: the model misses 想方设法
 // on its first pass, then promotes it when Rime offers the correction.
 struct ChineseFixTest : ChineseTest {
-  void SetUp() override { startFixing(); }
+  void SetUp() override {
+    boxWaits = false;
+    startFixing();
+  }
   void startFixing(std::chrono::milliseconds delay = {}, bool pc = false) {
     start(delay, [](FakeRime &r) {
       r.words.insert({{"yue", {"越"}}, {"lai", {"来"}}, {"yu", {"鱼"}}, {"xiao", {"小"}}, {"xiang", {"想"}},
@@ -1955,22 +1963,25 @@ struct ChineseFixTest : ChineseTest {
   }
 };
 
-// The PCs weigh the correction in the key's own list (#694): it shows first at once, and the list never changes
-// after it for that key, as it would after a pause on the phone.
-TEST_F(ChineseFixTest, OnThePCsTheCorrectionIsInTheKeysOwnList) {
-  startFixing({}, true);
-  typeAndWait("xing");  // the model loads first
-  zh->clear();
-  type("xingfangshefa");
-  for (int i = 0; i < 500 && zh->listComing(); i++) std::this_thread::sleep_for(20ms);
-  ASSERT_FALSE(zh->listComing());
-  const auto shown = list();
-  EXPECT_EQ(shown.at(0), "想方设法");
-  EXPECT_FALSE(zh->updating());
-  const int after = readyCount();
-  std::this_thread::sleep_for(400ms);  // past the phone's pause
-  EXPECT_EQ(readyCount(), after);
-  EXPECT_EQ(list(), shown);
+// The PCs and the phone weigh the correction in the key's own list (#694, #711): it shows first at once, and the
+// list never changes after it for that key, as it did after a pause.
+TEST_F(ChineseFixTest, TheCorrectionIsInTheKeysOwnList) {
+  boxWaits = true;
+  for (const bool pc : {true, false}) {
+    startFixing({}, pc);
+    typeAndWait("xing");  // the model loads first
+    zh->clear();
+    type("xingfangshefa");
+    for (int i = 0; i < 500 && zh->listComing(); i++) std::this_thread::sleep_for(20ms);
+    ASSERT_FALSE(zh->listComing());
+    const auto shown = list();
+    EXPECT_EQ(shown.at(0), "想方设法") << pc;
+    EXPECT_FALSE(zh->updating());
+    const int after = readyCount();
+    std::this_thread::sleep_for(400ms);  // past the pause
+    EXPECT_EQ(readyCount(), after) << pc;
+    EXPECT_EQ(list(), shown) << pc;
+  }
 }
 
 TEST_F(ChineseFixTest, TheReportedSlipReadsAsMeant) {
@@ -2155,8 +2166,20 @@ TEST_F(ChineseTest, UpdatingUntilTheModelsListComes) {
   EXPECT_FALSE(zh->listComing());
 }
 
-// A model slower than the hold (#639): the PCs' box still waits for its list, rather than show Rime's and then
-// reorder it (#694).
+// A model slower than the hold (#639): the PCs' box and the phone's strip still wait for its list, rather than
+// show Rime's and then reorder it (#694, #711).
+TEST_F(ChineseTest, TheStripWaitsForALateModelsList) {
+  start(150ms);
+  typeAndWait("woain");  // the last list took longer than the hold
+  const auto before = list();
+  const int readies = readyCount();
+  type("i");
+  EXPECT_TRUE(zh->listComing());
+  EXPECT_EQ(list(), before);  // not Rime's, 握挨泥 first
+  ASSERT_TRUE(ready(readies));
+  EXPECT_EQ(list().at(0), "我爱你");
+}
+
 TEST_F(ChineseTest, ALateModelsListIsWaitedFor) {
   start(150ms, {}, true);
   typeAndWait("woain");  // the last list took longer than the hold
