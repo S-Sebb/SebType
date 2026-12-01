@@ -30,7 +30,9 @@ trap 'rm -rf "$tmp" "$stage"' EXIT
 if [[ -f $dir/sebtype-configurator ]]; then
   cp -- "$dir/sebtype-configurator" "$stage/sebtype-configurator"
 elif command -v rpm2cpio >/dev/null 2>&1 && command -v cpio >/dev/null 2>&1; then
-  rpm2cpio "$dir/$SEBTYPE_RPM" | cpio -i --to-stdout --quiet ./usr/libexec/sebtype/sebtype-configurator > "$stage/sebtype-configurator"
+  # Through a file: cpio stops reading once it has the file, and rpm2cpio's SIGPIPE would fail the pipe.
+  rpm2cpio "$dir/$SEBTYPE_RPM" > "$stage/payload.cpio"
+  cpio -i --to-stdout --quiet ./usr/libexec/sebtype/sebtype-configurator < "$stage/payload.cpio" > "$stage/sebtype-configurator"
 elif command -v bsdtar >/dev/null 2>&1; then
   bsdtar -xOf "$dir/$SEBTYPE_RPM" ./usr/libexec/sebtype/sebtype-configurator > "$stage/sebtype-configurator"
 elif command -v podman >/dev/null 2>&1; then
