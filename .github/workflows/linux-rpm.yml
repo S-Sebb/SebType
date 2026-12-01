@@ -86,7 +86,10 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true'
         run: |
           touch "$RUNNER_TEMP/start"
-          rpm=$(linux/build.sh) || { tail -50 "$WORK/sebtype-build.log"; exit 1; }
+          # The spec's log starts only in the container: a failure before it (a download, the builder image) said
+          # what failed above.
+          rpm=$(linux/build.sh) || { tail -50 "$WORK/sebtype-build.log" 2>/dev/null ||
+            echo "linux/build.sh failed before the RPM build started its log (see above)"; exit 1; }
           mkdir -p out
           cp "$rpm" "out/${{ steps.inputs.outputs.rpm }}"
           linux/build-installer.sh out "out/${{ steps.inputs.outputs.setup }}"

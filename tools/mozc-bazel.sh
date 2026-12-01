@@ -58,7 +58,7 @@ mozc_prefetch() {
     fi
     mkdir -p "$(dirname "$file")"
     tmp=$(mktemp --suffix=.part "$file.XXXXXX")
-    curl -fsSL --retry 3 --limit-rate 35M -o "$tmp" "$url" && echo "$sha  $tmp" | sha256sum -c --status ||
+    fetch_url "$url" "$tmp" && echo "$sha  $tmp" | sha256sum -c --status ||
       { rm -f "$tmp"; echo "mozc_prefetch: $url failed or changed (sha256)" >&2; return 1; }
     [[ $where != bazel ]] || chmod +x "$tmp"
     mozc_place "$1" "$tmp" "$file" "$url" "$where" "$sha" "$(mozc_identity "$tmp")"

@@ -70,7 +70,7 @@ version="rime-ice $RIME_ICE_VERSION + rime-frost $RIME_FROST_VERSION, sebtype $B
 fetch() { # url sha256 -> prints cached path
   local f=$cache/$2-$(basename "$1")
   if ! echo "$2  $f" | sha256sum -c --status 2>/dev/null; then
-    curl --limit-rate 35M -fsSL -o "$f.part" "$1"
+    fetch_url "$1" "$f.part"
     echo "$2  $f.part" | sha256sum -c --status || { echo "rime-data: checksum mismatch for $1" >&2; exit 1; }
     mv "$f.part" "$f"
   fi
