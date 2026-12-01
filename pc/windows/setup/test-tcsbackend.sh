@@ -72,7 +72,7 @@ lock=/tmp/agent-locks/devices/tcsbackend.lock
 compare_imes=${COMPARE_IMES:-sebtype-zh,weixin,sebtype-ja,msime}
 timeout_min() {
   minutes=60
-  [ "${ONLY:-}" = compare ] && minutes=$(( 35 + 2 * ${COMPARE_RUNS:-5} * $(tr ',' '\n' <<<"$compare_imes" | wc -l) + ${SOAK_MIN:-12} ))
+  [ "${ONLY:-}" = compare ] && minutes=$(( 35 + 3 * ${COMPARE_RUNS:-5} * $(tr ',' '\n' <<<"$compare_imes" | wc -l) + ${SOAK_MIN:-12} ))
 }
 timeout_min
 branch=$(git -C "$repo" branch --show-current)
