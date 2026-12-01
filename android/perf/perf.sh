@@ -369,7 +369,13 @@ phase_zh-deploy() { # the first-run Chinese setup (install and Rime's check) sin
 zh_text='nihao women jintiantianqihenhao ranhou zhongguo '
 phase_zh() {
   . "$work/geometry"
+  # EXPERIMENT #676: the keyboard process's CPU (utime+stime, ticks) and the battery's temperature around 中's typing
+  local p0 c0 c1; p0=$(sh pidof "$pkg"); c0=$(sh cat /proc/$p0/stat | awk '{print $14 + $15}')
+  echo "battery_temp_before=$(sh dumpsys battery | sed -n 's/^ *temperature: //p')"
   typing zh 700 "$zh_text" | tee "$work/zh.part"
+  c1=$(sh cat /proc/$p0/stat | awk '{print $14 + $15}')
+  echo "cpu_ticks=$(( c1 - c0 )) same_pid=$([[ $(sh pidof "$pkg") == "$p0" ]] && echo 1 || echo 0)"
+  echo "battery_temp_after=$(sh dumpsys battery | sed -n 's/^ *temperature: //p')"
   landed zh "${#zh_text}" 10 60
   local m; m=$(pss_kb zh); echo "pss_kb=$m"
 }
