@@ -620,7 +620,8 @@ namespace SebType {
     public static bool StopToastHost;
     // The compare runs' keys (#689), typed here in the session rather than through FreeRDP, whose keys the
     // congested VPN delivered bunched, so no input method could change the text between them. Each key as
-    // rdp-keys.py types it: its virtual key and scancode, held 80 ms, 50 ms before and after the release.
+    // rdp-keys.py types it: its virtual key and scancode, held 130 ms (rdp-keys.py's 50 ms gap plus 80 ms
+    // hold), then 50 ms.
     // Windows marks them injected, which only the low-level hook sees; the input methods get them as keys.
     // Key names are rdp-keys.py's X keysym names, the ones the compare runs use.
     public static void Type(string line) {

@@ -54,8 +54,9 @@
 # runs test.ps1 elevated in the Administrator session (disconnected; the game backend there is never
 # touched) and opens the test user's Remote Desktop session in FreeRDP inside headless gamescope (no
 # window here, no sound) through an SSH tunnel, typing the typing checks' keys into FreeRDP
-# (rdp-keys.py) so they arrive as a keyboard's (the compare runs' keys are typed in the session: test.ps1, #689). Needs gh, gamescope, xfreerdp, python3-xlib,
-# ImageMagick and `ssh TCSBackEnd`. Output: one line per check; logs in $out, the installer's pages in
+# (rdp-keys.py) so they arrive as a keyboard's (the compare runs' keys are typed in the session:
+# test.ps1, #689). Needs gh, gamescope, xfreerdp, python3-xlib, ImageMagick and `ssh TCSBackEnd`.
+# Output: one line per check; logs in $out, the installer's pages in
 # ~/scratch/SebType/<issue>/73-*.png (117-*, 162-*, 205-*: the tray menus, the candidate window, the popup).
 # Where the time went: $out/times.txt and logs/*-times.txt. Takes the device lock; exit 0 only if every check
 # passes and TCSBackEnd ends as found.
