@@ -3,7 +3,7 @@
 import "../../../android/app/src/main/res/font/sebtype_nunito_extrabold.ttf";
 import { Theme } from "theme.slint";
 import { State, Lang, Fuzzy, ZhWord, JaWord, Msg, SyncStatus, SyncCheck, UpdateNote } from "state.slint";
-import { Button, PageTitle, PixelFrame, Chrome, MoveArea, WindowControls, WindowEdge } from "widgets.slint";
+import { Button, PageTitle, PixelFrame, Chrome, MoveArea, WindowControls, WindowFrame } from "widgets.slint";
 import { Nav, Pages } from "pages.slint";
 import { SetupState, SetupWindow, ReadyCheck } from "setup.slint";
 
@@ -45,58 +45,17 @@ component NavItem inherits Rectangle {
 export component AppWindow inherits Window {
     title: @tr("SebType Configurator");
     icon: @image-url("../../../android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png");
-    preferred-width: 780px;
-    preferred-height: 600px;
-    min-width: 640px;
-    min-height: 440px;
-    background: Theme.page;
+    preferred-width: 780px + Chrome.room;
+    preferred-height: 600px + Chrome.room;
+    min-width: 640px + Chrome.room;
+    min-height: 440px + Chrome.room;
+    background: Chrome.frameless ? transparent : Theme.page;
     default-font-family: State.ui-font;
     default-font-size: 14px;
     no-frame: Chrome.frameless;
-    resize-border-width: Chrome.frameless ? 6px : 0;
+    resize-border-width: Chrome.frameless ? max(6px, Chrome.inset) : 0;   // the whole frame, shadow and all
     maximized <=> Chrome.maximized;
 
-    HorizontalLayout {
-        // As wide as its longest item: 同期とバックアップ is longer than 210 px in its pink tag.
-        sidebar := Rectangle {
-            min-width: 210px;
-            horizontal-stretch: 0;
-            background: Theme.card;
-            MoveArea { height: header.y + header.height; }
-            VerticalLayout {
-                padding: 12px;
-                spacing: 4px;
-                alignment: start;
-                header := HorizontalLayout {
-                    padding-left: 4px;
-                    padding-bottom: 12px;
-                    spacing: 10px;
-                    Rectangle {
-                        width: 42px; height: 42px; border-radius: 21px; background: #FFE4EC; clip: true;
-                        Image { source: @image-url("../../../android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png"); width: 42px; height: 42px; }
-                    }
-                    PageTitle { text: "SebType"; font-size: 19px; vertical-alignment: center; }
-                }
-                NavItem { index: 0; text: @tr("Languages"); icon: @image-url("icons/globe.svg"); }
-                NavItem { index: 1; text: @tr("Keyboard"); icon: @image-url("icons/keyboard.svg"); dark: true; }
-                NavItem { index: 2; text: @tr("Theme"); icon: @image-url("icons/palette.svg"); }
-                NavItem { index: 3; text: @tr("Privacy"); icon: @image-url("icons/lock.svg"); }
-                NavItem { index: 4; text: @tr("Sync & backup"); icon: @image-url("icons/sync.svg"); dark: true; }
-                NavItem { index: 5; text: @tr("About"); icon: @image-url("icons/info.svg"); }
-            }
-            Rectangle { x: parent.width - Theme.frame; width: Theme.frame; background: Theme.outline; }
-        }
-        Pages { horizontal-stretch: 1; }
-    }
-
-    if Chrome.frameless: WindowControls {
-        x: parent.width - Theme.controls-width - Theme.controls-margin;
-        y: (Theme.title-bar-height - Theme.frame - self.height) / 2;
-        width: Theme.controls-width;
-        height: 30px;
-        minimize => { root.minimized = true; }
-        close => { root.close(); }
-    }
     // Wayland never says the window came back from the task bar: forget it was minimized, so the next
     // click minimizes it again (un-minimizing does nothing there).
     Timer { interval: 500ms; running: Chrome.frameless && root.minimized; triggered => { root.minimized = false; } }
@@ -125,71 +84,120 @@ export component AppWindow inherits Window {
         return "";
     }
 
-    if State.toast != Msg.none: Rectangle {
-        x: sidebar.width + (parent.width - sidebar.width - self.width) / 2;
-        y: parent.height - self.height - 18px;
-        width: toast-text.preferred-width + 32px;
-        height: 34px;
-        border-radius: 17px;
-        background: Theme.ink;
-        accessible-role: text;
-        accessible-label: toast-text.text;
-        toast-text := Text { text: root.message(State.toast, State.toast-arg); color: Theme.card; font-size: 13px; }
-    }
-
-    if Nav.confirm-lang != "": Rectangle {
-        background: #4A2F2266;
-        TouchArea { }   // keeps clicks off the page behind
-        PixelFrame {
-            width: 380px;
-            height: 190px;
-            VerticalLayout {
-                padding: 18px;
-                spacing: 12px;
-                PageTitle { text: Nav.confirm-lang == "zh" ? @tr("Forget the words 中文 learned?") : @tr("Forget 日本語's typing history?"); font-size: 18px; }
-                Text {
-                    text: Nav.confirm-lang == "zh"
-                        ? @tr("The words and order Rime learned are deleted for good. Your own words stay.")
-                        : @tr("The words and order Mozc learned are deleted for good. The user dictionary stays.");
-                    color: Theme.ink;
-                    wrap: word-wrap;
-                    vertical-stretch: 1;
+    WindowFrame { }
+    Rectangle {
+        x: Chrome.inset;
+        y: Chrome.inset;
+        width: root.width - Chrome.room;
+        height: root.height - Chrome.room;
+        background: Theme.page;
+        clip: true;
+        HorizontalLayout {
+            // As wide as its longest item: 同期とバックアップ is longer than 210 px in its pink tag.
+            sidebar := Rectangle {
+                min-width: 210px;
+                horizontal-stretch: 0;
+                background: Theme.card;
+                MoveArea { height: header.y + header.height; }
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 4px;
+                    alignment: start;
+                    header := HorizontalLayout {
+                        padding-left: 4px;
+                        padding-bottom: 12px;
+                        spacing: 10px;
+                        Rectangle {
+                            width: 42px; height: 42px; border-radius: 21px; background: #FFE4EC; clip: true;
+                            Image { source: @image-url("../../../android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png"); width: 42px; height: 42px; }
+                        }
+                        PageTitle { text: "SebType"; font-size: 19px; vertical-alignment: center; }
+                    }
+                    NavItem { index: 0; text: @tr("Languages"); icon: @image-url("icons/globe.svg"); }
+                    NavItem { index: 1; text: @tr("Keyboard"); icon: @image-url("icons/keyboard.svg"); dark: true; }
+                    NavItem { index: 2; text: @tr("Theme"); icon: @image-url("icons/palette.svg"); }
+                    NavItem { index: 3; text: @tr("Privacy"); icon: @image-url("icons/lock.svg"); }
+                    NavItem { index: 4; text: @tr("Sync & backup"); icon: @image-url("icons/sync.svg"); dark: true; }
+                    NavItem { index: 5; text: @tr("About"); icon: @image-url("icons/info.svg"); }
                 }
-                HorizontalLayout {
-                    alignment: end;
-                    spacing: 10px;
-                    Button { text: @tr("Cancel"); clicked => { Nav.confirm-lang = ""; } }
-                    Button { text: @tr("Forget"); danger: true; clicked => { State.forget(Nav.confirm-lang); Nav.confirm-lang = ""; } }
+                Rectangle { x: parent.width - Theme.frame; width: Theme.frame; background: Theme.outline; }
+            }
+            Pages { horizontal-stretch: 1; }
+        }
+
+        if Chrome.frameless: WindowControls {
+            x: parent.width - Theme.controls-width - Theme.controls-margin;
+            y: (Theme.title-bar-height - Theme.frame - self.height) / 2;
+            width: Theme.controls-width;
+            height: 30px;
+            minimize => { root.minimized = true; }
+            close => { root.close(); }
+        }
+
+        if State.toast != Msg.none: Rectangle {
+            x: sidebar.width + (parent.width - sidebar.width - self.width) / 2;
+            y: parent.height - self.height - 18px;
+            width: toast-text.preferred-width + 32px;
+            height: 34px;
+            border-radius: 17px;
+            background: Theme.ink;
+            accessible-role: text;
+            accessible-label: toast-text.text;
+            toast-text := Text { text: root.message(State.toast, State.toast-arg); color: Theme.card; font-size: 13px; }
+        }
+
+        if Nav.confirm-lang != "": Rectangle {
+            background: #4A2F2266;
+            TouchArea { }   // keeps clicks off the page behind
+            PixelFrame {
+                width: 380px;
+                height: 190px;
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 12px;
+                    PageTitle { text: Nav.confirm-lang == "zh" ? @tr("Forget the words 中文 learned?") : @tr("Forget 日本語's typing history?"); font-size: 18px; }
+                    Text {
+                        text: Nav.confirm-lang == "zh"
+                            ? @tr("The words and order Rime learned are deleted for good. Your own words stay.")
+                            : @tr("The words and order Mozc learned are deleted for good. The user dictionary stays.");
+                        color: Theme.ink;
+                        wrap: word-wrap;
+                        vertical-stretch: 1;
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 10px;
+                        Button { text: @tr("Cancel"); clicked => { Nav.confirm-lang = ""; } }
+                        Button { text: @tr("Forget"); danger: true; clicked => { State.forget(Nav.confirm-lang); Nav.confirm-lang = ""; } }
+                    }
+                }
+            }
+        }
+
+        if Nav.confirm-delete: Rectangle {
+            background: #4A2F2266;
+            TouchArea { }   // keeps clicks off the page behind
+            PixelFrame {
+                width: 420px;
+                height: 240px;
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 12px;
+                    PageTitle { text: @tr("Delete learned words and dictionaries on the server"); font-size: 18px; wrap: word-wrap; }
+                    Text {
+                        text: @tr("Deletes the learned words and dictionaries of all your devices from the server and turns sync off. The learned words and dictionaries on this PC and your other devices stay. Turning sync on again uploads this PC's learned words and dictionaries.");
+                        color: Theme.ink;
+                        wrap: word-wrap;
+                        vertical-stretch: 1;
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 10px;
+                        Button { text: @tr("Cancel"); clicked => { Nav.confirm-delete = false; } }
+                        Button { text: @tr("Delete"); danger: true; clicked => { State.delete-on-server(); Nav.confirm-delete = false; } }
+                    }
                 }
             }
         }
     }
-
-    if Nav.confirm-delete: Rectangle {
-        background: #4A2F2266;
-        TouchArea { }   // keeps clicks off the page behind
-        PixelFrame {
-            width: 420px;
-            height: 240px;
-            VerticalLayout {
-                padding: 18px;
-                spacing: 12px;
-                PageTitle { text: @tr("Delete learned words and dictionaries on the server"); font-size: 18px; wrap: word-wrap; }
-                Text {
-                    text: @tr("Deletes the learned words and dictionaries of all your devices from the server and turns sync off. The learned words and dictionaries on this PC and your other devices stay. Turning sync on again uploads this PC's learned words and dictionaries.");
-                    color: Theme.ink;
-                    wrap: word-wrap;
-                    vertical-stretch: 1;
-                }
-                HorizontalLayout {
-                    alignment: end;
-                    spacing: 10px;
-                    Button { text: @tr("Cancel"); clicked => { Nav.confirm-delete = false; } }
-                    Button { text: @tr("Delete"); danger: true; clicked => { State.delete-on-server(); Nav.confirm-delete = false; } }
-                }
-            }
-        }
-    }
-
-    WindowEdge { }
 }

@@ -212,13 +212,15 @@ for lang in en_US zh_CN ja_JP; do
     kill $pid; wait $pid 2>/dev/null
     [[ -n $fake ]] && { kill $fake; wait $fake 2>/dev/null; }
     [[ -s $d/$name.png ]] || { echo "$name: no screenshot"; exit 1; }
-    # SebType's own title bar on Wayland (#439): no KWin frame, the window edged in the Picnic outline, or
-    # the System style's grey one (the setup wizard's, #471).
-    edge=5B331C; [[ $name == *-system ]] && edge=B4B4B4
+    # SebType's own title bar on Wayland (#439): no KWin frame, SebType's own (#701) with its shadow showing
+    # through: the Picnic outline at the window's top and left edges, its white edge inside, and the shadow
+    # at the right; or the System style's grey line (the setup wizard's, #471) 10 px in, with its shadow below.
     python3 -c 'import sys; from PIL import Image
-i = Image.open(sys.argv[1]).convert("RGB"); w, h = i.size; e = bytes.fromhex(sys.argv[2])
-sys.exit(any(i.getpixel(p) != tuple(e) for p in ((0, 0), (w // 2, 0), (0, h // 2), (w - 1, h - 1))))' "$d/$name.png" "$edge" ||
-      { echo "$name: not in SebType's own frame"; exit 1; }
+i = Image.open(sys.argv[1]).convert("RGBA"); w, h = i.size
+if sys.argv[2] == "system": want = {(w // 2, 10): "B4B4B4", (10, h // 2): "B4B4B4"}; shadow = (w // 2, h - 1)
+else: want = {(w // 2, 0): "5B331C", (0, h // 2): "5B331C", (w // 2, 6): "FFFFFF"}; shadow = (w - 1, h // 2)
+sys.exit(any(i.getpixel(p) != (*bytes.fromhex(c), 255) for p, c in want.items()) or not 0 < i.getpixel(shadow)[3] < 255)' \
+      "$d/$name.png" "${name##*-}" || { echo "$name: not in SebType's own frame"; exit 1; }
     # The wizard's window finds the pig in its own hidden launcher, there while it runs.
     [[ ${spec%%:*} != setup || -f $XDG_DATA_HOME/applications/sebtype-setup.desktop ]] ||
       { echo "$name: no launcher for the wizard's icon"; exit 1; }

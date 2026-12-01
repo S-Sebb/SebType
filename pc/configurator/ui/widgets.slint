@@ -248,7 +248,7 @@ export component Kbd inherits PixelFrame {
     in property <string> text;
     height: 30px;
     padding-x: 8px;
-    Text { text: root.text; color: Theme.ink; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+    Text { text: root.text; color: Theme.ink; font-size: 12px; font-weight: 700; vertical-alignment: center; horizontal-alignment: center; }
 }
 
 export component Field inherits PixelFrame {
@@ -296,6 +296,13 @@ export component Field inherits PixelFrame {
 export global Chrome {
     in-out property <bool> frameless;
     in-out property <bool> maximized;   // two-way bound to the window's
+    // WindowFrame's sizes: SebChat's, a 6 px pixel and a 9 px drop; the System style's shadow blur.
+    out property <length> frame-pixel: 6px;
+    out property <length> frame-drop: 9px;
+    out property <length> frame-blur: 10px;
+    // Where the contents start, and how much wider and taller than them WindowFrame makes the window.
+    out property <length> inset: !frameless || maximized ? 0 : Theme.plain ? frame-blur + 1px : 2 * frame-pixel;
+    out property <length> room: !frameless || maximized ? 0 : Theme.plain ? 2 * inset : 5 * frame-pixel + frame-drop;
 }
 
 // Drags the window by a title bar, under the bar's buttons.
@@ -335,11 +342,38 @@ export component WindowControls inherits HorizontalLayout {
     ChromeKey { icon: @image-url("icons/close.svg"); label: @tr("Close"); close: true; clicked => { root.close(); } }
 }
 
-// The window's edge without a frame: the frames' outline all round, unless maximized.
-export component WindowEdge inherits Rectangle {
-    visible: Chrome.frameless && !Chrome.maximized;
-    border-width: Theme.frame;
-    border-color: Theme.outline;
+// The window without a system frame (#701), drawn behind its contents, which sit Chrome.inset in from
+// its top left and are Chrome.room smaller. Picnic: as SebChat's window, a thick notched outline, a white
+// top and left edge, a deeper base and a hard shadow right and below. The System style: a thin grey line
+// with a soft shadow. Maximized, there is none and the contents fill the window.
+export component WindowFrame inherits Rectangle {
+    property <bool> framed: Chrome.frameless && !Chrome.maximized;
+    property <length> p: Chrome.frame-pixel;
+    property <length> drop: Chrome.frame-drop;
+    property <length> w: self.width - self.drop;
+    property <length> h: self.height - self.drop;
+
+    if root.framed && !Theme.plain: Rectangle {
+        Rectangle { x: root.w; y: root.drop + root.p; width: root.drop; height: root.h - root.drop - root.p; background: Theme.drop; }
+        Rectangle { x: root.drop + root.p; y: root.h; width: root.w - 2 * root.p; height: root.drop; background: Theme.drop; }
+        Rectangle { x: root.w + root.drop - root.p; y: root.h; width: root.p; height: root.drop - root.p; background: Theme.drop; }
+        Rectangle { x: root.w - root.p; y: root.h - root.p; width: root.p; height: root.p; background: Theme.drop; }
+        Rectangle { x: root.p; y: 0; width: root.w - 2 * root.p; height: root.h; background: Theme.outline; }
+        Rectangle { x: 0; y: root.p; width: root.w; height: root.h - 2 * root.p; background: Theme.outline; }
+        Rectangle { x: root.p; y: root.p; width: root.w - 2 * root.p; height: root.h - 2 * root.p; background: Theme.button; }
+        Rectangle { x: root.p; y: root.p; width: root.w - 4 * root.p; height: root.h - 4 * root.p; background: white; }
+    }
+    if root.framed && Theme.plain: Rectangle {
+        x: Chrome.frame-blur;
+        y: Chrome.frame-blur;
+        width: root.width - 2 * Chrome.frame-blur;
+        height: root.height - 2 * Chrome.frame-blur;
+        border-width: 1px;
+        border-color: Theme.outline;
+        drop-shadow-blur: Chrome.frame-blur;
+        drop-shadow-color: #00000066;
+        drop-shadow-offset-y: 3px;
+    }
 }
 
 // The bar with a page's title, as the phone's: cream, with the frames' outline under it. Without a frame

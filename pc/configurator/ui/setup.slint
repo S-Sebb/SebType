@@ -2,7 +2,7 @@
 // settings (#444) -> Account Sync -> Ready/Tips), launched by Linux's self-extracting installer. Windows
 // Setup copies the files itself and opens it at Common settings (#471).
 import { Theme } from "theme.slint";
-import { Switch, Segmented, PixelFrame, Card, Row, Divider, PageTitle, Button, Kbd, Field, Chrome, MoveArea, WindowControls, WindowEdge, StatusMark } from "widgets.slint";
+import { Switch, Segmented, PixelFrame, Card, Row, Divider, PageTitle, Button, Kbd, Field, Chrome, MoveArea, WindowControls, WindowFrame, StatusMark } from "widgets.slint";
 import { SyncCheck, SyncText } from "state.slint";
 
 // One of the last page's checks (#445). kind: 0 SebType's input method runs where apps reach it (Linux),
@@ -122,15 +122,15 @@ component TipRow inherits HorizontalLayout {
 export component SetupWindow inherits Window {
     title: @tr("SebType Setup");
     icon: @image-url("../../../android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png");
-    preferred-width: 580px;
-    preferred-height: 560px;  // the sync page with its status and a two-line error (#471)
-    min-width: 520px;
-    min-height: 500px;
-    background: Theme.page;
+    preferred-width: 580px + Chrome.room;
+    preferred-height: 560px + Chrome.room;  // the sync page with its status and a two-line error (#471)
+    min-width: 520px + Chrome.room;
+    min-height: 500px + Chrome.room;
+    background: Chrome.frameless ? transparent : Theme.page;
     default-font-family: SetupState.ui-font;
     default-font-size: 14px;
     no-frame: Chrome.frameless;
-    resize-border-width: Chrome.frameless ? 6px : 0;
+    resize-border-width: Chrome.frameless ? max(6px, Chrome.inset) : 0;   // the whole frame, shadow and all
     maximized <=> Chrome.maximized;
 
     property <string> sync-server;
@@ -145,488 +145,499 @@ export component SetupWindow inherits Window {
     init => { Theme.plain = self.plain; }
     changed plain => { Theme.plain = self.plain; }
 
-    // Picnic checkered cloth background.
-    if !Theme.plain: Image {
-        width: 100%;
-        height: 100%;
-        source: @image-url("cloth.svg");
-        horizontal-tiling: repeat;
-        vertical-tiling: repeat;
-        image-rendering: pixelated;
-    }
-
-    VerticalLayout {
-        // Cream title bar with pig icon and step indicator; without a frame it moves the window (#439).
-        Rectangle {
-            height: 58px;
-            background: Theme.card;
-            MoveArea { }
-            HorizontalLayout {
-                padding-left: 18px;
-                padding-right: 18px;
-                spacing: 12px;
-                Rectangle {
-                    width: 38px;
-                    height: 38px;
-                    y: (parent.height - self.height) / 2;
-                    border-radius: 19px;
-                    background: Theme.plain ? transparent : #FFE4EC;
-                    clip: true;
-                    Image {
-                        source: @image-url("../../../android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png");
-                        width: 38px;
-                        height: 38px;
-                    }
-                }
-                PageTitle {
-                    text: "SebType";
-                    font-size: 20px;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                }
-                VerticalLayout {
-                    alignment: center;
-                    PixelFrame {
-                        fill: Theme.pink;
-                        shadow: false;
-                        padding-x: 10px;
-                        padding-y: 3px;
-                        Text {
-                            text: @tr("Step {} of {}", SetupState.step - SetupState.first-step + 1, 5 - SetupState.first-step);
-                            color: Theme.ink;
-                            font-size: 12.5px;
-                            font-weight: 700;
-                        }
-                    }
-                }
-                if Chrome.frameless: WindowControls {
-                    y: (parent.height - Theme.frame - self.height) / 2;
-                    height: 30px;
-                    minimize => { root.minimized = true; }
-                    close => { root.close(); }
-                }
-            }
-            Rectangle {
-                y: parent.height - Theme.frame;
-                width: parent.width;
-                height: Theme.frame;
-                background: Theme.outline;
-            }
+    WindowFrame { }
+    Rectangle {
+        x: Chrome.inset;
+        y: Chrome.inset;
+        width: root.width - Chrome.room;
+        height: root.height - Chrome.room;
+        background: Theme.page;
+        clip: true;
+        // Picnic checkered cloth background.
+        if !Theme.plain: Image {
+            width: 100%;
+            height: 100%;
+            source: @image-url("cloth.svg");
+            horizontal-tiling: repeat;
+            vertical-tiling: repeat;
+            image-rendering: pixelated;
         }
 
-        // Main wizard card.
         VerticalLayout {
-            padding: 20px;
-            spacing: 14px;
-            vertical-stretch: 1;
-
-            // Step 0: Welcome
-            if SetupState.step == 0: VerticalLayout {
-                spacing: 14px;
-                vertical-stretch: 1;
-                Card {
-                    vertical-stretch: 1;
-                    VerticalLayout {
-                        padding: 20px;
-                        spacing: 12px;
-                        alignment: center;
-                        HorizontalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 72px;
-                                height: 72px;
-                                border-radius: 36px;
-                                background: #FFE4EC;
-                                border-width: 2px;
-                                border-color: Theme.outline;
-                                clip: true;
-                                Image {
-                                    source: @image-url("../../../android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png");
-                                    width: 72px;
-                                    height: 72px;
-                                }
-                            }
-                        }
-                        PageTitle {
-                            text: @tr("Hi! Let's set up SebType");
-                            color: Theme.key;
-                            font-size: 24px;
-                            horizontal-alignment: center;
-                        }
-                        Text {
-                            text: @tr("SebType types Chinese, Japanese and English on this PC, just like on your phone.");
-                            color: Theme.ink;
-                            font-size: Theme.body-size;
-                            horizontal-alignment: center;
-                            wrap: word-wrap;
-                        }
-                        Divider { }
-                        Text {
-                            text: @tr("This installs Chinese (Rime with SebType's dictionary), Japanese (SebType's Mozc), and the SebType Configurator.");
-                            color: Theme.ink;
-                            font-size: 14px;
-                            wrap: word-wrap;
-                        }
-                        Text {
-                            text: @tr("Already have SebType? This updates it and keeps every word it has learned.");
-                            color: Theme.muted;
-                            font-size: Theme.detail-size;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
+            // Cream title bar with pig icon and step indicator; without a frame it moves the window (#439).
+            Rectangle {
+                height: 58px;
+                background: Theme.card;
+                MoveArea { }
                 HorizontalLayout {
-                    alignment: end;
-                    Button {
-                        text: @tr("Install");
-                        primary: true;
-                        min-width: 120px;
-                        clicked => { SetupState.start-install(); }
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    spacing: 12px;
+                    Rectangle {
+                        width: 38px;
+                        height: 38px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 19px;
+                        background: Theme.plain ? transparent : #FFE4EC;
+                        clip: true;
+                        Image {
+                            source: @image-url("../../../android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png");
+                            width: 38px;
+                            height: 38px;
+                        }
                     }
-                }
-            }
-
-            // Step 1: Installing
-            if SetupState.step == 1: VerticalLayout {
-                spacing: 14px;
-                vertical-stretch: 1;
-                Card {
-                    vertical-stretch: 1;
+                    PageTitle {
+                        text: "SebType";
+                        font-size: 20px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
                     VerticalLayout {
-                        padding: 24px;
-                        spacing: 14px;
                         alignment: center;
-                        PageTitle {
-                            text: @tr("Setting up SebType");
-                            color: Theme.key;
-                            font-size: 22px;
-                            horizontal-alignment: center;
-                        }
-                        Text {
-                            text: SetupState.install-phase == 0 ? @tr("Installing SebType packages…")
-                                : SetupState.install-phase == 1 ? @tr("Setting up your account…")
-                                : @tr("Installation didn't finish");
-                            color: SetupState.install-phase == 2 ? Theme.danger : Theme.ink;
-                            font-size: 16px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            wrap: word-wrap;
-                        }
-                        if SetupState.install-phase != 2: Text {
-                            text: SetupState.install-phase == 0
-                                ? @tr("Approve the administrator prompt when asked. The words SebType has learned stay.")
-                                : @tr("Configuring Fcitx5, Rime, Mozc, and SebType Configurator…");
-                            color: Theme.muted;
-                            font-size: Theme.detail-size;
-                            horizontal-alignment: center;
-                            wrap: word-wrap;
-                        }
-                        if SetupState.install-phase != 2: PixelFrame {
-                            height: 20px;
-                            fill: Theme.off-track;
-                            shadow: false;
-                            Rectangle {
-                                height: 10px;
-                                clip: true;
-                                Rectangle {
-                                    x: 0;
-                                    width: SetupState.install-phase == 0 ? parent.width * 0.45 : parent.width * 0.85;
-                                    height: parent.height;
-                                    background: Theme.key;
-                                    animate width { duration: 250ms; }
-                                }
-                            }
-                        }
-                        if SetupState.install-phase == 2 && SetupState.install-error != "": PixelFrame {
+                        PixelFrame {
                             fill: Theme.pink;
                             shadow: false;
-                            padding-x: 12px;
-                            padding-y: 10px;
+                            padding-x: 10px;
+                            padding-y: 3px;
                             Text {
-                                text: SetupState.install-error;
-                                color: Theme.danger;
-                                font-size: Theme.detail-size;
-                                wrap: word-wrap;
+                                text: @tr("Step {} of {}", SetupState.step - SetupState.first-step + 1, 5 - SetupState.first-step);
+                                color: Theme.ink;
+                                font-size: 12.5px;
+                                font-weight: 700;
                             }
                         }
                     }
-                }
-                HorizontalLayout {
-                    alignment: end;
-                    if SetupState.install-phase == 2: Button {
-                        text: @tr("Retry");
-                        primary: true;
-                        min-width: 110px;
-                        clicked => { SetupState.start-install(); }
+                    if Chrome.frameless: WindowControls {
+                        y: (parent.height - Theme.frame - self.height) / 2;
+                        height: 30px;
+                        minimize => { root.minimized = true; }
+                        close => { root.close(); }
                     }
+                }
+                Rectangle {
+                    y: parent.height - Theme.frame;
+                    width: parent.width;
+                    height: Theme.frame;
+                    background: Theme.outline;
                 }
             }
 
-            // Step 2: Common settings (#444), shown as installed; Next keeps what isn't changed.
-            if SetupState.step == 2: VerticalLayout {
+            // Main wizard card.
+            VerticalLayout {
+                padding: 20px;
                 spacing: 14px;
                 vertical-stretch: 1;
-                // One language always stays on, as on the Languages page.
-                property <int> langs-on: (SetupState.lang-en ? 1 : 0) + (SetupState.lang-zh ? 1 : 0) + (SetupState.lang-ja ? 1 : 0);
-                Card {
+
+                // Step 0: Welcome
+                if SetupState.step == 0: VerticalLayout {
+                    spacing: 14px;
                     vertical-stretch: 1;
-                    VerticalLayout {
-                        padding-top: 14px;
-                        padding-bottom: 6px;
+                    Card {
+                        vertical-stretch: 1;
                         VerticalLayout {
-                            padding-left: Theme.row-padding-x;
-                            padding-right: Theme.row-padding-x;
-                            padding-bottom: 4px;
-                            spacing: 4px;
+                            padding: 20px;
+                            spacing: 12px;
+                            alignment: center;
+                            HorizontalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 72px;
+                                    height: 72px;
+                                    border-radius: 36px;
+                                    background: #FFE4EC;
+                                    border-width: 2px;
+                                    border-color: Theme.outline;
+                                    clip: true;
+                                    Image {
+                                        source: @image-url("../../../android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png");
+                                        width: 72px;
+                                        height: 72px;
+                                    }
+                                }
+                            }
                             PageTitle {
-                                text: @tr("Common settings");
+                                text: @tr("Hi! Let's set up SebType");
                                 color: Theme.key;
-                                font-size: 21px;
+                                font-size: 24px;
+                                horizontal-alignment: center;
                             }
                             Text {
-                                text: @tr("You can change all of these later in SebType Configurator.");
+                                text: @tr("SebType types Chinese, Japanese and English on this PC, just like on your phone.");
+                                color: Theme.ink;
+                                font-size: Theme.body-size;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                            Divider { }
+                            Text {
+                                text: @tr("This installs Chinese (Rime with SebType's dictionary), Japanese (SebType's Mozc), and the SebType Configurator.");
+                                color: Theme.ink;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: @tr("Already have SebType? This updates it and keeps every word it has learned.");
                                 color: Theme.muted;
                                 font-size: Theme.detail-size;
                                 wrap: word-wrap;
                             }
                         }
-                        if SetupState.show-langs: Row {
-                            title: @tr("Languages");
-                            HorizontalLayout {
-                                spacing: 12px;
-                                alignment: end;
-                                LangSwitch { name: "English"; checked <=> SetupState.lang-en; enabled: !SetupState.lang-en || langs-on > 1; }
-                                LangSwitch { name: "中文"; checked <=> SetupState.lang-zh; enabled: !SetupState.lang-zh || langs-on > 1; }
-                                LangSwitch { name: "日本語"; checked <=> SetupState.lang-ja; enabled: !SetupState.lang-ja || langs-on > 1; }
-                            }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        Button {
+                            text: @tr("Install");
+                            primary: true;
+                            min-width: 120px;
+                            clicked => { SetupState.start-install(); }
                         }
-                        if SetupState.show-langs: Divider { }
-                        Row {
-                            title: "中文";
-                            VerticalLayout { alignment: center;
-                                Segmented {
-                                    options: ["简体", "繁體"];
-                                    current: SetupState.traditional ? 1 : 0;
-                                    selected(i) => { SetupState.traditional = i == 1; }
-                                }
+                    }
+                }
+
+                // Step 1: Installing
+                if SetupState.step == 1: VerticalLayout {
+                    spacing: 14px;
+                    vertical-stretch: 1;
+                    Card {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            padding: 24px;
+                            spacing: 14px;
+                            alignment: center;
+                            PageTitle {
+                                text: @tr("Setting up SebType");
+                                color: Theme.key;
+                                font-size: 22px;
+                                horizontal-alignment: center;
                             }
-                        }
-                        Divider { }
-                        Row {
-                            title: @tr("Theme");
-                            VerticalLayout { alignment: center;
-                                Segmented {
-                                    options: ["Picnic", @tr("System style")];
-                                    current: SetupState.picnic ? 0 : 1;
-                                    selected(i) => { SetupState.picnic = i == 0; }
-                                }
-                            }
-                        }
-                        Divider { }
-                        Row {
-                            title: @tr("Layout");
-                            VerticalLayout { alignment: center;
-                                Segmented {
-                                    options: [@tr("Horizontal"), @tr("Vertical")];
-                                    current: SetupState.vertical ? 1 : 0;
-                                    selected(i) => { SetupState.vertical = i == 1; }
-                                }
-                            }
-                        }
-                        Divider { }
-                        Row {
-                            title: @tr("Candidates per page");
-                            VerticalLayout { alignment: center;
-                                Segmented {
-                                    options: ["5", "6", "7", "8", "9"];
-                                    current: SetupState.page-size - 5;
-                                    selected(i) => { SetupState.page-size = i + 5; }
-                                }
-                            }
-                        }
-                        if SetupState.common-error != "": HorizontalLayout {
-                            padding-left: Theme.row-padding-x;
-                            padding-right: Theme.row-padding-x;
                             Text {
-                                text: SetupState.common-error;
+                                text: SetupState.install-phase == 0 ? @tr("Installing SebType packages…")
+                                    : SetupState.install-phase == 1 ? @tr("Setting up your account…")
+                                    : @tr("Installation didn't finish");
+                                color: SetupState.install-phase == 2 ? Theme.danger : Theme.ink;
+                                font-size: 16px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                            if SetupState.install-phase != 2: Text {
+                                text: SetupState.install-phase == 0
+                                    ? @tr("Approve the administrator prompt when asked. The words SebType has learned stay.")
+                                    : @tr("Configuring Fcitx5, Rime, Mozc, and SebType Configurator…");
+                                color: Theme.muted;
+                                font-size: Theme.detail-size;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                            if SetupState.install-phase != 2: PixelFrame {
+                                height: 20px;
+                                fill: Theme.off-track;
+                                shadow: false;
+                                Rectangle {
+                                    height: 10px;
+                                    clip: true;
+                                    Rectangle {
+                                        x: 0;
+                                        width: SetupState.install-phase == 0 ? parent.width * 0.45 : parent.width * 0.85;
+                                        height: parent.height;
+                                        background: Theme.key;
+                                        animate width { duration: 250ms; }
+                                    }
+                                }
+                            }
+                            if SetupState.install-phase == 2 && SetupState.install-error != "": PixelFrame {
+                                fill: Theme.pink;
+                                shadow: false;
+                                padding-x: 12px;
+                                padding-y: 10px;
+                                Text {
+                                    text: SetupState.install-error;
+                                    color: Theme.danger;
+                                    font-size: Theme.detail-size;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        if SetupState.install-phase == 2: Button {
+                            text: @tr("Retry");
+                            primary: true;
+                            min-width: 110px;
+                            clicked => { SetupState.start-install(); }
+                        }
+                    }
+                }
+
+                // Step 2: Common settings (#444), shown as installed; Next keeps what isn't changed.
+                if SetupState.step == 2: VerticalLayout {
+                    spacing: 14px;
+                    vertical-stretch: 1;
+                    // One language always stays on, as on the Languages page.
+                    property <int> langs-on: (SetupState.lang-en ? 1 : 0) + (SetupState.lang-zh ? 1 : 0) + (SetupState.lang-ja ? 1 : 0);
+                    Card {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            padding-top: 14px;
+                            padding-bottom: 6px;
+                            VerticalLayout {
+                                padding-left: Theme.row-padding-x;
+                                padding-right: Theme.row-padding-x;
+                                padding-bottom: 4px;
+                                spacing: 4px;
+                                PageTitle {
+                                    text: @tr("Common settings");
+                                    color: Theme.key;
+                                    font-size: 21px;
+                                }
+                                Text {
+                                    text: @tr("You can change all of these later in SebType Configurator.");
+                                    color: Theme.muted;
+                                    font-size: Theme.detail-size;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            if SetupState.show-langs: Row {
+                                title: @tr("Languages");
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    alignment: end;
+                                    LangSwitch { name: "English"; checked <=> SetupState.lang-en; enabled: !SetupState.lang-en || langs-on > 1; }
+                                    LangSwitch { name: "中文"; checked <=> SetupState.lang-zh; enabled: !SetupState.lang-zh || langs-on > 1; }
+                                    LangSwitch { name: "日本語"; checked <=> SetupState.lang-ja; enabled: !SetupState.lang-ja || langs-on > 1; }
+                                }
+                            }
+                            if SetupState.show-langs: Divider { }
+                            Row {
+                                title: "中文";
+                                VerticalLayout { alignment: center;
+                                    Segmented {
+                                        options: ["简体", "繁體"];
+                                        current: SetupState.traditional ? 1 : 0;
+                                        selected(i) => { SetupState.traditional = i == 1; }
+                                    }
+                                }
+                            }
+                            Divider { }
+                            Row {
+                                title: @tr("Theme");
+                                VerticalLayout { alignment: center;
+                                    Segmented {
+                                        options: ["Picnic", @tr("System style")];
+                                        current: SetupState.picnic ? 0 : 1;
+                                        selected(i) => { SetupState.picnic = i == 0; }
+                                    }
+                                }
+                            }
+                            Divider { }
+                            Row {
+                                title: @tr("Layout");
+                                VerticalLayout { alignment: center;
+                                    Segmented {
+                                        options: [@tr("Horizontal"), @tr("Vertical")];
+                                        current: SetupState.vertical ? 1 : 0;
+                                        selected(i) => { SetupState.vertical = i == 1; }
+                                    }
+                                }
+                            }
+                            Divider { }
+                            Row {
+                                title: @tr("Candidates per page");
+                                VerticalLayout { alignment: center;
+                                    Segmented {
+                                        options: ["5", "6", "7", "8", "9"];
+                                        current: SetupState.page-size - 5;
+                                        selected(i) => { SetupState.page-size = i + 5; }
+                                    }
+                                }
+                            }
+                            if SetupState.common-error != "": HorizontalLayout {
+                                padding-left: Theme.row-padding-x;
+                                padding-right: Theme.row-padding-x;
+                                Text {
+                                    text: SetupState.common-error;
+                                    color: Theme.danger;
+                                    font-size: Theme.detail-size;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        Button {
+                            text: @tr("Next");
+                            primary: true;
+                            enabled: !SetupState.common-busy;
+                            min-width: 110px;
+                            clicked => { SetupState.save-common(); }
+                        }
+                    }
+                }
+
+                // Step 3: Account Sync (optional)
+                if SetupState.step == 3: VerticalLayout {
+                    spacing: 14px;
+                    vertical-stretch: 1;
+                    Card {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            padding: 20px;
+                            spacing: 8px;
+                            PageTitle {
+                                text: @tr("Account sync");
+                                color: Theme.key;
+                                font-size: 21px;
+                            }
+                            Text {
+                                text: @tr("Sync your learned words and dictionaries across devices with your own sync server. You can also set this up later in SebType Configurator.");
+                                color: Theme.muted;
+                                font-size: Theme.detail-size;
+                                wrap: word-wrap;
+                            }
+                            Text { text: @tr("Server address"); color: Theme.ink; font-size: Theme.body-size; }
+                            // Greyed while the check and save run (#631): they keep the submitted login, not one edited meanwhile.
+                            Field { text <=> root.sync-server; enabled: !SetupState.sync-busy; placeholder: "sync.example.com"; accessible-label: @tr("Server address"); }
+                            if root.sync-server != "" && !SetupState.server-valid(root.sync-server): Text {
+                                text: @tr("An https:// address");
+                                color: Theme.danger;
+                                font-size: Theme.detail-size;
+                            }
+                            Text { text: @tr("Username"); color: Theme.ink; font-size: Theme.body-size; }
+                            Field { text <=> root.sync-user; enabled: !SetupState.sync-busy; accessible-label: @tr("Username"); }
+                            Text { text: @tr("Password"); color: Theme.ink; font-size: Theme.body-size; }
+                            Field {
+                                text <=> root.sync-password;
+                                enabled: !SetupState.sync-busy;
+                                input-type: InputType.password;
+                                accessible-label: @tr("Password");
+                                accepted => {
+                                    if !SetupState.sync-busy && SetupState.can-submit(root.sync-server, root.sync-user, root.sync-password) {
+                                        SetupState.save-sync(root.sync-server, root.sync-user, root.sync-password);
+                                    }
+                                }
+                            }
+                            if SetupState.sync-check != SyncCheck.none: HorizontalLayout {
+                                spacing: 6px;
+                                if SetupState.sync-check == SyncCheck.connected || SyncText.failed(SetupState.sync-check): StatusMark {
+                                    ok: SetupState.sync-check == SyncCheck.connected;
+                                }
+                                Text {
+                                    text: SyncText.check(SetupState.sync-check);
+                                    color: SyncText.failed(SetupState.sync-check) ? Theme.danger : Theme.muted;
+                                    font-size: Theme.detail-size;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            if SetupState.sync-error != "": Text {
+                                text: SetupState.sync-error;
                                 color: Theme.danger;
                                 font-size: Theme.detail-size;
                                 wrap: word-wrap;
                             }
                         }
                     }
-                }
-                HorizontalLayout {
-                    alignment: end;
-                    Button {
-                        text: @tr("Next");
-                        primary: true;
-                        enabled: !SetupState.common-busy;
-                        min-width: 110px;
-                        clicked => { SetupState.save-common(); }
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Button {
+                            text: @tr("Skip");
+                            enabled: !SetupState.sync-busy;
+                            min-width: 96px;
+                            clicked => {
+                                root.sync-password = "";
+                                SetupState.skip-sync();
+                            }
+                        }
+                        Button {
+                            text: SyncText.failed(SetupState.sync-check) ? @tr("Save anyway & continue") : @tr("Sign in & continue");
+                            primary: true;
+                            enabled: !SetupState.sync-busy && SetupState.can-submit(root.sync-server, root.sync-user, root.sync-password);
+                            clicked => {
+                                SetupState.save-sync(root.sync-server, root.sync-user, root.sync-password);
+                            }
+                        }
                     }
                 }
-            }
 
-            // Step 3: Account Sync (optional)
-            if SetupState.step == 3: VerticalLayout {
-                spacing: 14px;
-                vertical-stretch: 1;
-                Card {
+                // Step 4: Ready / Tips
+                if SetupState.step == 4: VerticalLayout {
+                    spacing: 12px;
                     vertical-stretch: 1;
-                    VerticalLayout {
-                        padding: 20px;
-                        spacing: 8px;
-                        PageTitle {
-                            text: @tr("Account sync");
-                            color: Theme.key;
-                            font-size: 21px;
-                        }
-                        Text {
-                            text: @tr("Sync your learned words and dictionaries across devices with your own sync server. You can also set this up later in SebType Configurator.");
-                            color: Theme.muted;
-                            font-size: Theme.detail-size;
-                            wrap: word-wrap;
-                        }
-                        Text { text: @tr("Server address"); color: Theme.ink; font-size: Theme.body-size; }
-                        // Greyed while the check and save run (#631): they keep the submitted login, not one edited meanwhile.
-                        Field { text <=> root.sync-server; enabled: !SetupState.sync-busy; placeholder: "sync.example.com"; accessible-label: @tr("Server address"); }
-                        if root.sync-server != "" && !SetupState.server-valid(root.sync-server): Text {
-                            text: @tr("An https:// address");
-                            color: Theme.danger;
-                            font-size: Theme.detail-size;
-                        }
-                        Text { text: @tr("Username"); color: Theme.ink; font-size: Theme.body-size; }
-                        Field { text <=> root.sync-user; enabled: !SetupState.sync-busy; accessible-label: @tr("Username"); }
-                        Text { text: @tr("Password"); color: Theme.ink; font-size: Theme.body-size; }
-                        Field {
-                            text <=> root.sync-password;
-                            enabled: !SetupState.sync-busy;
-                            input-type: InputType.password;
-                            accessible-label: @tr("Password");
-                            accepted => {
-                                if !SetupState.sync-busy && SetupState.can-submit(root.sync-server, root.sync-user, root.sync-password) {
-                                    SetupState.save-sync(root.sync-server, root.sync-user, root.sync-password);
-                                }
-                            }
-                        }
-                        if SetupState.sync-check != SyncCheck.none: HorizontalLayout {
+                    // As tall as its steps (#634): the room left goes above the buttons.
+                    Card {
+                        vertical-stretch: 0;
+                        VerticalLayout {
+                            padding: 18px;
                             spacing: 6px;
-                            if SetupState.sync-check == SyncCheck.connected || SyncText.failed(SetupState.sync-check): StatusMark {
-                                ok: SetupState.sync-check == SyncCheck.connected;
+                            alignment: start;
+                            PageTitle {
+                                text: SetupState.ready ? @tr("SebType is ready!") : SetupState.ready-checks.length == 0 ? @tr("Checking…") : @tr("Almost ready");
+                                color: Theme.key;
+                                font-size: 22px;
                             }
-                            Text {
-                                text: SyncText.check(SetupState.sync-check);
-                                color: SyncText.failed(SetupState.sync-check) ? Theme.danger : Theme.muted;
+                            if !SetupState.ready && SetupState.ready-checks.length > 0: Text {
+                                text: @tr("Still to do, so SebType types in every app:");
+                                color: Theme.muted;
                                 font-size: Theme.detail-size;
-                                vertical-alignment: center;
-                                horizontal-stretch: 1;
+                                wrap: word-wrap;
+                            }
+                            for check[i] in SetupState.ready-checks: CheckRow {
+                                check: check;
+                                busy: SetupState.fixing == i;
+                                fix => { SetupState.fix(i); }
+                            }
+                            if SetupState.ready-error != "": Text {
+                                text: SetupState.ready-error;
+                                color: Theme.danger;
+                                font-size: Theme.detail-size;
                                 wrap: word-wrap;
                             }
                         }
-                        if SetupState.sync-error != "": Text {
-                            text: SetupState.sync-error;
-                            color: Theme.danger;
-                            font-size: Theme.detail-size;
-                            wrap: word-wrap;
-                        }
                     }
-                }
-                HorizontalLayout {
-                    alignment: space-between;
-                    Button {
-                        text: @tr("Skip");
-                        enabled: !SetupState.sync-busy;
-                        min-width: 96px;
-                        clicked => {
-                            root.sync-password = "";
-                            SetupState.skip-sync();
-                        }
-                    }
-                    Button {
-                        text: SyncText.failed(SetupState.sync-check) ? @tr("Save anyway & continue") : @tr("Sign in & continue");
-                        primary: true;
-                        enabled: !SetupState.sync-busy && SetupState.can-submit(root.sync-server, root.sync-user, root.sync-password);
-                        clicked => {
-                            SetupState.save-sync(root.sync-server, root.sync-user, root.sync-password);
-                        }
-                    }
-                }
-            }
-
-            // Step 4: Ready / Tips
-            if SetupState.step == 4: VerticalLayout {
-                spacing: 12px;
-                vertical-stretch: 1;
-                Card {
-                    vertical-stretch: 1;
-                    VerticalLayout {
-                        padding: 18px;
-                        spacing: 6px;
-                        alignment: start;
-                        PageTitle {
-                            text: SetupState.ready ? @tr("SebType is ready!") : SetupState.ready-checks.length == 0 ? @tr("Checking…") : @tr("Almost ready");
-                            color: Theme.key;
-                            font-size: 22px;
-                        }
-                        if !SetupState.ready && SetupState.ready-checks.length > 0: Text {
-                            text: @tr("Still to do, so SebType types in every app:");
-                            color: Theme.muted;
-                            font-size: Theme.detail-size;
-                            wrap: word-wrap;
-                        }
-                        for check[i] in SetupState.ready-checks: CheckRow {
-                            check: check;
-                            busy: SetupState.fixing == i;
-                            fix => { SetupState.fix(i); }
-                        }
-                        if SetupState.ready-error != "": Text {
-                            text: SetupState.ready-error;
-                            color: Theme.danger;
-                            font-size: Theme.detail-size;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
-                // The keys once there is nothing left to do: until then the steps have the room.
-                if SetupState.ready: Card {
-                    VerticalLayout {
-                        padding-left: 18px;
-                        padding-right: 18px;
-                        padding-top: 10px;
-                        padding-bottom: 10px;
-                        spacing: 2px;
-                        TipRow { key: "Win+Space"; text: @tr("Switch EN → 中 → あ"); }
-                        TipRow { key: "Shift"; text: @tr("Tap for quick English in 中文 or 日本語"); }
-                        TipRow { key: "Ctrl+Shift+F"; text: @tr("Switch 简 ↔ 繁"); }
-                        TipRow { key: "Alt+`"; text: @tr("Switch あ ↔ ア"); }
-                    }
-                }
-                HorizontalLayout {
-                    alignment: space-between;
-                    padding-top: 4px;
-                    HorizontalLayout {
-                        spacing: 10px;
-                        alignment: start;
+                    // The keys once there is nothing left to do: until then the steps have the room.
+                    if SetupState.ready: Card {
                         VerticalLayout {
-                            alignment: center;
-                            Switch {
-                                checked <=> SetupState.open-configurator;
-                                label: @tr("Open SebType Configurator");
+                            padding-left: 18px;
+                            padding-right: 18px;
+                            padding-top: 10px;
+                            padding-bottom: 10px;
+                            spacing: 2px;
+                            TipRow { key: "Win+Space"; text: @tr("Switch EN → 中 → あ"); }
+                            TipRow { key: "Shift"; text: @tr("Tap for quick English in 中文 or 日本語"); }
+                            TipRow { key: "Ctrl+Shift+F"; text: @tr("Switch 简 ↔ 繁"); }
+                            TipRow { key: "Alt+`"; text: @tr("Switch あ ↔ ア"); }
+                        }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    HorizontalLayout {
+                        alignment: space-between;
+                        padding-top: 4px;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            VerticalLayout {
+                                alignment: center;
+                                Switch {
+                                    checked <=> SetupState.open-configurator;
+                                    label: @tr("Open SebType Configurator");
+                                }
+                            }
+                            Text {
+                                text: @tr("Open SebType Configurator");
+                                color: Theme.ink;
+                                font-size: Theme.body-size;
+                                vertical-alignment: center;
                             }
                         }
-                        Text {
-                            text: @tr("Open SebType Configurator");
-                            color: Theme.ink;
-                            font-size: Theme.body-size;
-                            vertical-alignment: center;
+                        Button {
+                            text: @tr("Finish");
+                            primary: true;
+                            min-width: 110px;
+                            clicked => { SetupState.finish(); }
                         }
-                    }
-                    Button {
-                        text: @tr("Finish");
-                        primary: true;
-                        min-width: 110px;
-                        clicked => { SetupState.finish(); }
                     }
                 }
             }
@@ -640,5 +651,4 @@ export component SetupWindow inherits Window {
 
     // As AppWindow's: Wayland never says the window came back from the task bar.
     Timer { interval: 500ms; running: Chrome.frameless && root.minimized; triggered => { root.minimized = false; } }
-    WindowEdge { }
 }

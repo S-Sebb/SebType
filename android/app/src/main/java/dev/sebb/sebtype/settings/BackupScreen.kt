@@ -107,7 +107,9 @@ private fun SyncSection() {
                 Sync.Status.NotYet -> stringResource(R.string.sebtype_settings_sync_not_yet)
                 Sync.Status.Syncing -> stringResource(R.string.sebtype_settings_sync_syncing)
                 Sync.Status.Offline -> stringResource(R.string.sebtype_settings_sync_offline)
-                Sync.Status.LoginFailed -> stringResource(R.string.sebtype_settings_sync_login_failed)
+                // Said once (#634): the connection check below says it too once it has run.
+                Sync.Status.LoginFailed ->
+                    if (connection == Sync.Check.LoginFailed) null else stringResource(R.string.sebtype_settings_sync_login_failed)
                 is Sync.Status.Synced -> stringResource(R.string.sebtype_settings_sync_synced, DateUtils.formatDateTime(context,
                     s.atMillis, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_ALL))
             },
