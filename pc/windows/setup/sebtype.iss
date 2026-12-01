@@ -468,7 +468,9 @@ begin
   // then, and Inno's ClickToStartPage never goes past Ready): an upgrade clicks its Install itself (#703). Posted,
   // so it's handled once the wizard shows; the click a button tells its parent (WM_COMMAND), which VCL takes
   // in the background too, unlike BM_CLICK's mouse messages.
-  if WasInstalled and (CurPageID = wpReady) then
+  // Not silently: Setup clicks through every page itself then, and the posted click would be handled while
+  // PrepareToInstall's Exec waits, starting the install again inside it.
+  if WasInstalled and not WizardSilent and (CurPageID = wpReady) then
     PostMessage(WizardForm.NextButton.Parent.Handle, $0111, 0, WizardForm.NextButton.Handle);
 end;
 

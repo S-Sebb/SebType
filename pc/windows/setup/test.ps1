@@ -1507,7 +1507,11 @@ namespace SebTypeSetupTest {
           }
           Save-MachineLog setup-upgrade
           if ($p.ExitCode) { throw "Setup exited with $($p.ExitCode)" }
-          # The setup wizard Setup starts finds every check passing and ends without a window.
+          # The setup wizard Setup starts finds every check passing and ends without a window. Started at all:
+          # Inno logs each [Run] entry's parameters.
+          if (-not (Select-String -Quiet -Path "$out\setup-setup-upgrade.log" -Pattern 'Parameters: --setup-after-install .*--upgrade')) {
+            throw "Setup's log has no start of the setup wizard with --upgrade"
+          }
           $wizard = { Get-CimInstance Win32_Process -Filter "Name = 'sebtype-configurator.exe'" | Where-Object CommandLine -like '*--setup-after-install*' }
           $gone = Wait-Until 60 { if (Wizard-Process) { 'shown' } elseif (-not (& $wizard)) { 'gone' } }
           if ($gone -eq 'shown') { $null = Wizard-Shot 'setup-upgrade-wizard'; $t = Ui-Texts; Stop-Wizard; throw "the setup wizard showed: $t" }

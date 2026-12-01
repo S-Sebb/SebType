@@ -98,7 +98,8 @@ mkdir -p "$out/stub"; printf "#!/bin/sh\nexit 0\n" > "$out/stub/systemctl"; chmo
 cat ~/.local/share/sebtype/sync.json; syncs'
 # The session's /etc/profile.d/fcitx5.sh sets global IM modules, which the last page asks to turn off: only it shows.
 check upgrade-shows-only-what-is-left 900 'upgrade left
-grep -qxF "Almost ready" "$out/left-texts.txt" && grep -q "GTK_IM_MODULE" "$out/left-texts.txt"
+grep -qxF "Almost ready" "$out/left-texts.txt"
+grep -q "GTK_IM_MODULE" "$out/left-texts.txt"
 kill "$(pgrep -f "sebtype-configurato[r] --setup ")"'
 # With them off, as the page's button would have the person do, every check passes: no page at all.
 check fix-im-modules 60 'f=/etc/profile.d/fcitx5.sh; sudo sed -i -E "s/^([[:space:]]*)(export (GTK|QT)_IM_MODULE)/\1# \2/" $f; cat $f
@@ -107,7 +108,8 @@ check upgrade-shows-no-wizard 900 'upgrade upgrade
 ! grep -qxF "Almost ready" "$out/upgrade-texts.txt" || { echo "a ready check failed:"; texts; exit 1; }
 [[ $(cat "$out/upgrade.exit") == 0 ]] || { echo "the installer exited with $(cat "$out/upgrade.exit")"; cat "$out/upgrade-installer.log"; exit 1; }'
 check upgrade-kept-settings-and-login 120 '"$app" --common-settings get "$out/common.txt"; cat "$out/common.txt"
-grep -qx picnic=0 "$out/common.txt" && grep -qx page-size=8 "$out/common.txt"
+grep -qx picnic=0 "$out/common.txt"
+grep -qx page-size=8 "$out/common.txt"
 cat ~/.local/share/sebtype/sync.json; grep -q "\"enabled\": *true" ~/.local/share/sebtype/sync.json
 sed -i "s/\"status\": *\"synced\"/\"status\": \"not-yet\"/" ~/.local/share/sebtype/sync.json; syncs'
 

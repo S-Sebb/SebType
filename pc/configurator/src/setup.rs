@@ -559,7 +559,13 @@ pub fn run(start: Start, lang: &str) -> Result<(), slint::PlatformError> {
                     match saved {
                         Ok(()) => {
                             g.set_common_error("".into());
-                            g.set_step(Step::Sync as i32);
+                            // A login saved since (in the Configurator, after quitting setup) isn't asked for again.
+                            if sync::load().enabled {
+                                mark("done");
+                                g.set_step(Step::Ready as i32);
+                            } else {
+                                g.set_step(Step::Sync as i32);
+                            }
                         }
                         Err(e) => g.set_common_error(e.to_string().into()),
                     }
