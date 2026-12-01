@@ -142,7 +142,7 @@ echo 'export QT_IM_MODULE=fcitx' > "$h/.profile"
 # Fcitx5's own switchers as an older setup left them, and a Mozc config with settings to keep:
 # general_config (1), session_keymap (41) = MSIME, custom_roman_table (43).
 mkdir -p "$h/.config/fcitx5" "$h/.config/mozc"
-printf '[Hotkey]\nEnumerateWithTriggerKeys=True\n\n[Hotkey/TriggerKeys]\n0=Super+space\n\n[Hotkey/AltTriggerKeys]\n0=Shift_L\n\n[Hotkey/EnumerateForwardKeys]\n0=Control+Shift+Shift_L\n\n[Behavior]\nActiveByDefault=False\nShareInputState=No\nshowInputMethodInformationWhenFocusIn=True\n' > "$h/.config/fcitx5/config"
+printf '[Hotkey]\nEnumerateWithTriggerKeys=True\n\n[Hotkey/TriggerKeys]\n0=Super+space\n\n[Hotkey/AltTriggerKeys]\n0=Shift_L\n\n[Hotkey/EnumerateForwardKeys]\n0=Control+Shift+Shift_L\n\n[Behavior]\nActiveByDefault=False\nShareInputState=No\n' > "$h/.config/fcitx5/config"
 printf '\x0a\x02\x08\x01\xc8\x02\x02\xda\x02\x01x' > "$h/.config/mozc/config1.db"
 printf '[Icons]\nTheme=Fluent-dark\n' > "$h/.config/kdeglobals"
 # The fake account has no Rust either: the Configurator built above is newer than its sources, so
@@ -217,7 +217,6 @@ fcitx_hotkeys() {
     grep -qx 'EnumerateWithTriggerKeys=False' "$c" &&
     grep -qx 'EnumerateGroupForwardKeys=' "$c" && grep -qx 'ActiveByDefault=False' "$c" &&
     [[ $(grep -c '^ShareInputState=' "$c") == 1 ]] && grep -qx 'ShareInputState=All' "$c" &&
-    [[ $(grep -c '^showInputMethodInformationWhenFocusIn=' "$c") == 1 ]] && grep -qx 'showInputMethodInformationWhenFocusIn=False' "$c" &&
     grep -qx 'TriggerKey=' "${c%/*}/conf/clipboard.conf" && grep -qx 'TriggerKey=' "${c%/*}/conf/quickphrase.conf" &&
     [[ $(grep -cxE 'TriggerKey=|DirectUnicodeMode=' "${c%/*}/conf/unicode.conf") == 2 ]] &&
     ls "$h"/.local/share/sebtype/backup/*/config && [[ -e $fake/reload.log ]]

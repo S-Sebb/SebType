@@ -978,12 +978,12 @@ fcitx_global() { # prints the config with those settings, keeping everything els
       gsub(" ", "=\n", cleared); cleared = cleared "=\nEnumerateWithTriggerKeys=False" }
     /^\[/ { sec = $0; skip = (sec in own) }
     skip || (sec == "[Hotkey]" && (substr($0, 1, index($0, "=") - 1) in own)) { next }
-    sec == "[Behavior]" && /^(ShareInputState|showInputMethodInformationWhenFocusIn)=/ { next }
+    sec == "[Behavior]" && /^ShareInputState=/ { next }
     { print }
     $0 == "[Hotkey]" { hotkey = 1; print cleared }
-    $0 == "[Behavior]" { behavior = 1; print "ShareInputState=All\nshowInputMethodInformationWhenFocusIn=False" }
+    $0 == "[Behavior]" { behavior = 1; print "ShareInputState=All" }
     END { if (!hotkey) print "[Hotkey]\n" cleared
-      if (!behavior) print "\n[Behavior]\nShareInputState=All\nshowInputMethodInformationWhenFocusIn=False" }' "$@"
+      if (!behavior) print "\n[Behavior]\nShareInputState=All" }' "$@"
 }
 src=$fcitx_conf; [[ -f $src ]] || src=/dev/null
 want=$(fcitx_global "$src")

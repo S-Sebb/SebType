@@ -240,7 +240,7 @@ uint32_t coreMods(fcitx::KeyStates s) {
 // cursor rect); the tray's icon says the switch then. On Wayland's input method protocols the compositor
 // places it while the input context has focus, and the app's cursor is never Fcitx5's.
 bool hasCaret(fcitx::InputContext *ic) {
-  if (!ic || !ic->hasFocus() || ic->capabilityFlags().test(fcitx::CapabilityFlag::Disable)) return false;
+  if (!ic->hasFocus() || ic->capabilityFlags().test(fcitx::CapabilityFlag::Disable)) return false;
   if (ic->frontendName().starts_with("wayland")) return true;
   const fcitx::Rect r = ic->cursorRect();
   if (r == fcitx::Rect()) return false;
@@ -312,27 +312,21 @@ SebTypeEngine::SebTypeEngine(fcitx::Instance *instance)
                                   });
   // Fcitx5's own showInputMethodInformation (focus-in, group/layout change, switch events) bypasses hasCaret
   // and Picnic's pill and pops up "English"/"中文" unprompted, often at (0, 0) (#717). SebType shows its own
-  // notices via showCustomInputMethodInformation; clear any other overlayMessage before flush() draws it.
+  // notices via showCustomInputMethodInformation; before flush() draws it, restore an active SebType popup if
+  // Fcitx5 overwrote it, and clear any other foreign overlayMessage.
   uiWatch_ = instance_->watchEvent(
       fcitx::EventType::InputContextUpdateUI, fcitx::EventWatcherPhase::Default, [this](fcitx::Event &event) {
         auto &ui = static_cast<fcitx::InputContextUpdateUIEvent &>(event);
         if (ui.component() != fcitx::UserInterfaceComponent::InputPanel) return;
         auto *ic = ui.inputContext();
         if (!ic || instance_->inputMethod(ic) != "sebtype") return;
-        if (showingOwnNotice_) {
-          ownOverlay_ = true;
-          return;
-        }
         auto &panel = ic->inputPanel();
-        if (panel.overlayMessage().empty()) {
-          if (ic == shownIc_.get()) ownOverlay_ = false;
+        if (panel.overlayMessage().empty()) return;
+        if (ic == shownIc_.get() && fcitx::now(CLOCK_MONOTONIC) < shownUntil_ && hasCaret(ic) && !shown_.empty()) {
+          if (panel.overlayMessage().toString() != shown_) panel.setOverlayMessage(fcitx::Text(shown_));
           return;
         }
-        if (!ownOverlay_ || ic != shownIc_.get() || fcitx::now(CLOCK_MONOTONIC) >= shownUntil_ || !hasCaret(ic) ||
-            panel.overlayMessage().toString() != shown_) {
-          panel.setOverlayMessage(fcitx::Text());
-          if (ic == shownIc_.get()) ownOverlay_ = false;
-        }
+        panel.setOverlayMessage(fcitx::Text());
       });
   if (auto *dbus = instance_->addonManager().addon("dbus")) {
     auto *bus = dbus->call<fcitx::IDBusModule::bus>();
@@ -399,7 +393,14 @@ void SebTypeEngine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &e
 void SebTypeEngine::activate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
   core_->focusApp(appOf(event.inputContext()));
   followField(event.inputContext());
-  update(event.inputContext());
+  bool explicitSwitch = false;
+  if (event.type() == fcitx::EventType::InputContextSwitchInputMethod) {
+    const auto &sw = static_cast<const fcitx::InputContextSwitchInputMethodEvent &>(event);
+    explicitSwitch = !sw.oldInputMethod().empty() && sw.oldInputMethod() != "sebtype" &&
+                     sw.reason() != fcitx::InputMethodSwitchedReason::GroupChange &&
+                     sw.reason() != fcitx::InputMethodSwitchedReason::CapabilityChanged;
+  }
+  update(event.inputContext(), explicitSwitch);
 }
 
 bool SebTypeEngine::preeditInPanel(fcitx::InputContext *ic) const {
@@ -491,17 +492,22 @@ std::string SebTypeEngine::forget(Lang lang) {
   return e->forgetError();
 }
 
-void SebTypeEngine::update(fcitx::InputContext *ic) {
+void SebTypeEngine::update(fcitx::InputContext *ic, bool showCurrent) {
   // Fcitx5 has no setter for an entry's language, so the entry it keeps is replaced in place.
   if (const auto *current = instance_->inputMethodManager().entry("sebtype");
       current && current->languageCode() != langId(core_->language()))
     const_cast<fcitx::InputMethodEntry &>(*current) = entry();
   const auto &config = instance_->globalConfig();
   auto notice = core_->takeNotice(config.compactInputMethodInformation());
+  if (showCurrent && notice.empty()) {
+    const Lang lang = core_->language();
+    notice = config.compactInputMethodInformation()
+                 ? (lang == Lang::English ? "en" : lang == Lang::Japanese ? "あ" : "中文")
+                 : langName(lang);
+  }
   if (ic) {
     auto &panel = ic->inputPanel();
     panel.reset();
-    if (ic == shownIc_.get()) ownOverlay_ = false;
     const Preedit p = core_->preedit();
     // What focus moving away types in leaves out some of what shows (Rime's spaces between syllables): those
     // bytes don't commit. It is the rest of the preedit, in order.
@@ -551,9 +557,7 @@ void SebTypeEngine::update(fcitx::InputContext *ic) {
       shown_ = notice;
       shownIc_ = ic->watch();
       shownUntil_ = now + 1000000;
-      showingOwnNotice_ = true;
       instance_->showCustomInputMethodInformation(ic, notice);
-      showingOwnNotice_ = false;
       hidePopupLater(ic);
     }
   }
@@ -576,7 +580,6 @@ void SebTypeEngine::hidePopupLater(fcitx::InputContext *ic) {
 void SebTypeEngine::hidePopup(fcitx::InputContext *ic) {
   shownUntil_ = 0;
   shownIc_.unwatch();
-  ownOverlay_ = false;
   setPill("");
   if (!ic || shown_.empty()) return;
   auto &panel = ic->inputPanel();
