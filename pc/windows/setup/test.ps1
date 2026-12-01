@@ -353,7 +353,7 @@ if ($Typing) {
         # gap to the next key (Weixin IME's first key in a fresh app took 2 s and more, #689).
         $null = $tsf::TakeTimes(); Keys $words[0].Substring(0, 1)
         $k = @(); $e = @(); $until = (Get-Date).AddSeconds(10)
-        do { $tsf::Settle(200); $tk, $te = $tsf::TakeTimes() -split '\|'; $k += Ms $tk; $e += Ms $te } until ($e.Count -or (Get-Date) -gt $until)
+        do { $tsf::Settle(200); $tk, $te = $tsf::TakeTimes() -split '\|'; $k += Ms $tk; $e += Ms $te } until (@($e | Where-Object { $_ -ge $k[0] }).Count -or (Get-Date) -gt $until)
         if ($k.Count -ne 1) { throw "the hook saw $($k.Count) keys for the first key" }
         $fe = @($e | Where-Object { $_ -ge $k[0] } | Select-Object -First 1)
         $first = if ($fe) { '{0:F1}' -f ($fe[0] - $k[0]) } else { -1 }
