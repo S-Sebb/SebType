@@ -2,8 +2,9 @@
 # shellcheck disable=SC2016  # the checks are single-quoted; they expand in the session
 # Installing SebType over itself just upgrades (#703), on yanglab16, in a fresh kde-emu session of its own (stopped
 # at the end): this tree's self-extracting installer, as a person runs it, first on a new account, where the setup
-# wizard shows Welcome and, after Install, Common settings; then, with Common settings changed and a sync login
-# saved (a local sebtype_sync.py with a throwaway login, in an unencrypted gnome-keyring), again: it must finish by
+# wizard shows Welcome and, after Install, Common settings, where the person quits; again, which shows the wizard
+# from Welcome, setup not being done; then, with setup as 0.3.0 left it once finished (Common settings changed and
+# a sync login: a local sebtype_sync.py's throwaway login, in an unencrypted gnome-keyring), again: it must finish by
 # itself with no wizard page but Installing, keep the settings and the login, and the login must still sync. Read through AT-SPI
 # (setup-wizard.py). The admin prompt (pkexec) is sudo without a password here, and systemd's user manager, which
 # a kde-emu session lacks, a stub for the login's save. The RPM and installer are built on the host first.
@@ -83,9 +84,15 @@ shows "Hi! Let'"'"'s set up SebType" 60
 python3 "$wizard" click Install
 shows "Common settings" 600
 texts
-# Installed by now: the wizard ends here (its own pages are the setup wizard'"'"'s tests, pc/configurator/test.sh).
+# Installed by now: the person quits here, setup half done (its own pages: pc/configurator/test.sh).
 kill "$(pgrep -f "sebtype-configurato[r] --setup ")"  # [r]: not this shell, whose line has it too'
-check settings-and-login-saved 120 '"$app" --common-settings set picnic=0 page-size=8
+# Not finished: the installer again is the whole wizard.
+check half-done-shows-wizard 900 'cat ~/.local/share/sebtype/setup; start half
+shows "Hi! Let'"'"'s set up SebType" 60
+kill "$(pgrep -f "sebtype-configurato[r] --setup ")"'
+# Setup as 0.3.0 left it once finished: no record of its own (setup.rs, done), Common settings changed and a sync login.
+check finished-0-3-0-setup 120 'rm ~/.local/share/sebtype/setup
+"$app" --common-settings set picnic=0 page-size=8
 mkdir -p "$out/stub"; printf "#!/bin/sh\nexit 0\n" > "$out/stub/systemctl"; chmod 755 "$out/stub/systemctl"
 { echo "$url"; echo "$user"; cat "$out/password"; } | PATH=$out/stub:$PATH "$app" --save-login
 cat ~/.local/share/sebtype/sync.json; syncs'

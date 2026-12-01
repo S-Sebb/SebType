@@ -47,7 +47,7 @@ nobody's own input settings change, then removes the user and its profile:
    right one (the tick, the ready page, sync on in sync.json; the save, which needs Credential Manager, is INFO
    where the driver's elevated token lacks it), with pictures (73-4-common-en, 73-5-*, 73-6-*); a silent uninstall.
 -Only setup-upgrade: only Setup over SebType (#703): an install in English as a person does it (Welcome, Your
-   languages, the setup wizard's Common settings); Common settings changed and a throwaway login saved and synced
+   languages, the setup wizard's Common settings, Account sync skipped, its last page and Finish); Common settings changed and a throwaway login saved and synced
    with sebtype_sync.py on localhost; Setup again: no page but its progress, and the setup wizard it starts ending
    by itself without a window; the settings, sync.json and the login (a sync) kept; a silent uninstall.
 -Only common-page: only the setup wizard's Common settings page (#444, #471): an install in 中文 as a person
@@ -1462,8 +1462,14 @@ namespace SebTypeSetupTest {
       try {
         Check 'setup-upgrade-new-install-shows-wizard' {
           Install-Then-Wizard en setup-upgrade-install
-          Stop-Wizard
-          'Welcome and Your languages, then the setup wizard''s Common settings'
+          # Finished, as a person does without sync: only a finished setup skips the wizard on an upgrade.
+          Ui-Click 'Next'; $null = Ui-Find 'Account sync' 120
+          Ui-Click 'Skip'
+          if (-not (Wait-Until 60 { (Ui-Find-Now 'SebType is ready!') -or (Ui-Find-Now 'Almost ready') })) { throw "no last page after Skip: $(Ui-Texts)" }
+          $null = Wizard-Finish 'Finish'; Stop-Wizard
+          $record = "$(Get-Content "$env:LOCALAPPDATA\SebType\setup" -ErrorAction SilentlyContinue)".Trim()
+          if ($record -ne 'done') { throw "setup's record after Finish: '$record'" }
+          'Welcome and Your languages, then the setup wizard''s Common settings, Account sync (Skip) and last page; its record done'
         }
         Check 'setup-upgrade-settings-and-login-saved' {
           # The server runs from a copy of Setup's Python: the uninstall removes {app}\python.

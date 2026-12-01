@@ -1351,18 +1351,8 @@ pub(crate) fn run_user_setup() -> io::Result<()> {
 }
 
 /// The installed Configurator binary (not the temporary one extracted during `--setup`).
-fn user_configurator() -> PathBuf {
-    data().join("sebtype/configurator/sebtype-configurator")
-}
-
-/// SebType is set up in this account: sebtype-setup has installed its Configurator here, which only
-/// `--undo-all` removes (#703). Not just the packages: another account's install leaves this one new.
-pub(crate) fn set_up() -> bool {
-    user_configurator().is_file()
-}
-
 pub(crate) fn installed_configurator() -> PathBuf {
-    let user_bin = user_configurator();
+    let user_bin = data().join("sebtype/configurator/sebtype-configurator");
     if user_bin.is_file() {
         user_bin
     } else {
