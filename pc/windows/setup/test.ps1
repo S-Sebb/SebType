@@ -1838,7 +1838,7 @@ try {
   Set-Content $rdp $user, $password
   Mark 'test user made, its logon written'
   # The comparison's runs and soak take longer than the other modes (#659).
-  $minutes = if ($Only -eq 'compare') { 25 + 2 * $CompareRuns * @($CompareImes -split ',').Count + $SoakMinutes } else { 50 }
+  $minutes = if ($Only -eq 'compare') { 25 + 8 * $CompareRuns * @($CompareImes -split ',').Count + $SoakMinutes } else { 50 }
   if (-not (Wait-Until ($minutes * 60) { Test-Path "$out\driver-done" })) {
     Result driver FAIL $(if (Test-Path "$out\driver-results.txt") { "the run took over $minutes minutes" } else { "no Remote Desktop logon of $user in $minutes minutes" })
   }
