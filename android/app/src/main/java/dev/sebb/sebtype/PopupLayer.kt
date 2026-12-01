@@ -131,6 +131,13 @@ class PopupLayer(context: Context) : View(context) {
         }
         panel?.let { (frame, cells, chosen) ->
             PixelFrame.CREAM.draw(canvas, frame.left, frame.top, frame.right, frame.bottom, px)
+            // A list's last row, Other keyboards…, under a line in the gap above it (#634)
+            if (list && cells.size > 1) {
+                val y = ((cells[cells.size - 2].first.bottom + cells.last().first.top) / 2 - px / 2).roundToInt().toFloat()
+                mark.color = Picnic.LINE
+                val inset = 3 * px + 8 * resources.displayMetrics.density   // as the settings' dashed lines, clear of the frame
+                canvas.drawRect(frame.left + inset, y, frame.right - px - inset, y + px, mark)
+            }
             cells.forEachIndexed { i, (r, label) ->
                 if (i == chosen) selected.draw(canvas, r.left, r.top, r.right, r.bottom, px)
                 text.textSize = r.height() * 0.45f

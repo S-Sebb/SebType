@@ -645,8 +645,14 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         val (dx, dy) = layerOffset()
         val left = min(cell.rect.left, width - sidePadding - 3 * px - w).coerceAtLeast(sidePadding + 2 * px) + dx
         val n = listShown.size + 1
-        val top = (cell.rect.top + dy - 17 * density - n * rowH).coerceAtLeast(2 * px)
-        return List(n) { RectF(left, top + it * rowH, left + w, top + (it + 1) * rowH) }
+        // A gap for the line between the languages and Other keyboards… (#634), and a pixel's room above the
+        // first row and below the last, so both sit as far from the frame.
+        val gap = 3 * px
+        val top = (cell.rect.top + dy - 17 * density - n * rowH - gap - 2 * px).coerceAtLeast(3 * px)
+        return List(n) {
+            val y = top + it * rowH + if (it == n - 1) gap else 0f
+            RectF(left, y, left + w, y + rowH)
+        }
     }
 
     private fun listLabels() = listShown.map { it.second } + context.getString(R.string.key_other_keyboards)
@@ -656,7 +662,7 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
      * list takes it too, so its rows can be found; such a pick ends the hold, so the finger's lift doesn't pick again.
      */
     private fun showList(rows: List<RectF>, chosen: Int, onChoose: (Int) -> Unit = { endHolds(); pick(it) }) {
-        val frame = RectF(rows.first().left - 2 * px, rows.first().top - 2 * px, rows.last().right + 3 * px, rows.last().bottom + 3 * px)
+        val frame = RectF(rows.first().left - 2 * px, rows.first().top - 3 * px, rows.last().right + 3 * px, rows.last().bottom + 4 * px)
         popups.showPanel(frame, rows.zip(listLabels()), chosen, onChoose, list = true, marked = listMarked,
             descriptions = listShown.map { it.second } + context.getString(R.string.key_other_keyboards_description))
     }
