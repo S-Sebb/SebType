@@ -49,7 +49,7 @@ for build in "${builds[@]}"; do
     [[ -n $missing ]] || { tail -20 <<<"$log" >&2; echo "mozc-downloads: Bazel failed, and not for a file the list lacks" >&2; exit 1; }
     while read -r url where want; do
       tmp=$(mktemp "$cache/download.XXXXXX")
-      curl -fsSL --retry 3 --limit-rate 35M -o "$tmp" "$url" || { rm -f "$tmp"; echo "mozc-downloads: $url failed" >&2; exit 1; }
+      fetch_url "$url" "$tmp" || { rm -f "$tmp"; exit 1; }
       sha=$(sha256sum "$tmp" | cut -d' ' -f1) file=$(mozc_file "$cache" "$sha" "$url" "$where")
       [[ -z ${want:-} || $want == "$sha" ]] || { rm "$tmp"; echo "mozc-downloads: $url isn't what its rule pins" >&2; exit 1; }
       mkdir -p "$(dirname "$file")" &&

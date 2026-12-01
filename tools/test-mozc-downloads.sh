@@ -5,7 +5,9 @@
 # - a cached file that was replaced after its stamp was written, or deleted with its stamp kept, is
 #   fetched again;
 # - two prefetches at once into one empty cache both succeed;
-# - with two versions of a module in the registry's copy, the one Bazel selected is taken.
+# - with two versions of a module in the registry's copy, the one Bazel selected is taken;
+# - the downloads' fetch_url (linux/versions.sh), with the real curl and a local server, tries again after a
+#   status outside HTTP's (618, #708) and gives up on a 404 at once, naming its URL.
 #   tools/test-mozc-downloads.sh
 # One line per check; exit 0 only if all pass.
 set -uo pipefail
@@ -35,7 +37,7 @@ list() { printf '%s\n' "$@" > "$MOZC_DOWNLOADS"; }
 # prefetch CACHE: mozc_prefetch as the builds run it, under set -e, in a bash of its own: in a check, after
 # && or as a job, set -e would be off
 prefetch() { bash -ec 'mozc_prefetch "$1"' _ "$1"; }
-export -f curl mozc_prefetch mozc_identity mozc_file mozc_place
+export -f curl fetch_url mozc_prefetch mozc_identity mozc_file mozc_place
 
 # A pinned digest changes: the registry file's path stays, its cached bytes must not
 cache=$dir/stale
@@ -100,4 +102,29 @@ graph='{"name": "mozc", "dependencies": [{"name": "protobuf", "version": "34.1"}
 got=$(python3 -I tools/mozc-repo-urls.py "$reg" protobuf+ <<<"$graph" | head -1)
 [[ $got == "https://example.com/protobuf-34.1.tar.gz repos 000000" ]] && result PASS selected-version ||
   result FAIL selected-version "$got"
+
+# fetch_url against a local server: /flaky answers 618 once, then its file; /missing 404s
+cat > "$dir/server.py" <<'EOF2'
+import http.server
+seen = set()
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        code = 404 if self.path == "/missing" else 200 if self.path in seen else 618
+        seen.add(self.path)
+        self.send_response(code); self.end_headers()
+        if code == 200: self.wfile.write(b"ok")
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+print(s.server_port, flush=True)
+s.serve_forever()
+EOF2
+coproc server { exec python3 -I "$dir/server.py"; }
+trap 'kill "$server_PID"; rm -rf "$dir"' EXIT
+read -r -t 10 port <&"${server[0]}"
+fetch() { (unset -f curl; fetch_url "http://127.0.0.1:$port/$1" "$dir/$1") 2> "$dir/$1.err"; }
+if fetch flaky && [[ $(cat "$dir/flaky") == ok ]] && grep -q "flaky (HTTP 618), trying again" "$dir/flaky.err"
+then result PASS retry-618; else result FAIL retry-618 "$(tail -1 "$dir/flaky.err")"; fi
+start=$SECONDS
+if ! fetch missing && ((SECONDS - start < 5)) && grep -q "download failed: http://127.0.0.1:$port/missing (HTTP 404)$" "$dir/missing.err"
+then result PASS no-retry-404; else result FAIL no-retry-404 "$(tail -1 "$dir/missing.err")"; fi
 exit $status

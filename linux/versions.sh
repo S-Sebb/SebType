@@ -94,6 +94,23 @@ LIBRIME_PACKAGES=(librime librime-lua librime-octagram librime-predict librime-t
 LIBRIME_CACHE=$CACHE/librime
 librime_rpm() { echo "$LIBRIME_CACHE/$1/$2-$LIBRIME_VERSION-$LIBRIME_SEBTYPE_RELEASE.x86_64.rpm"; } # key package
 
+# fetch_url URL FILE: URL into FILE, capped at 35 MB/s like every download (tools/check-downloads.py). A
+# failure that may pass is tried again, 4 times 10 s apart: no answer or a dropped connection, a 5xx, 408, 429,
+# or a status outside HTTP's, like the 618 GitHub's downloads gave CI now and then (#708), which curl's
+# --retry doesn't count. Another 4xx fails at once. A failure names the URL.
+fetch_url() {
+  local try code
+  for try in 1 2 3 4 5; do
+    code=$(curl --limit-rate 35M -sSfL -w '%{response_code}' -o "$2" "$1") && return
+    if [[ $code == 4?? && $code != 408 && $code != 429 ]] || ((try == 5)); then
+      echo "download failed: $1 (HTTP $code)" >&2
+      return 1
+    fi
+    echo "download failed: $1 (HTTP $code), trying again in 10 s" >&2
+    sleep 10
+  done
+}
+
 # sources_key <path>...: a hash of those paths of the tree as they are now, committed or not (new and deleted
 # files too), but not what git ignores. git hashes the files into a copy of the tree's index, so it reads again
 # only the files changed since the index was written.
