@@ -194,15 +194,20 @@ if ($Typing) {
     if (-not $keys) { throw 'no key server at 127.0.0.1:47812 (rdp-keys.py, through the SSH tunnel)' }
     $kw = New-Object IO.StreamWriter $keys.GetStream(); $kw.AutoFlush = $true
     $kr = New-Object IO.StreamReader $keys.GetStream()
+    $keys.ReceiveTimeout = 60000  # a key server that never answers fails the check, not the phase's time limit
     function Keys {  # X keysym names or chords (Alt_L+grave), pressed in order
       $line = ($args | ForEach-Object { $_ }) -join ' '
       Add-Content "$out\keys-$Typing.txt" "$(Get-Date -f HH:mm:ss.fff) $line"
       if ($Typing -like 'compare-*' -and $line -ne 'Shift_L') { $tsf::Type($line) } else {
         if ($Typing -like 'compare-*') { $null = $tsf::RawKeys() }
-        $kw.WriteLine($line); $r = $kr.ReadLine()
+        $deadline = (Get-Date).AddSeconds(60)
+        $kw.WriteLine($line)
+        try { $r = $kr.ReadLine() } catch [IO.IOException] { throw "keys $line`: no answer from the key server in 60 s" }
         if ($r -ne 'ok') { throw "keys $line`: $r" }
-        # Its release seen by the hook (a0^) first: keys typed here could overtake it on the link.
-        if ($Typing -like 'compare-*' -and -not (Wait-Until 10 { $tsf::RawKeys() -match 'a0\^' })) { throw "Shift_L didn't reach the session in 10 s" }
+        # Its release seen by the hook (a0^) first: keys typed here could overtake it on the link. Within the
+        # same 60 s as the answer.
+        $left = [int][math]::Max(1, ($deadline - (Get-Date)).TotalSeconds)
+        if ($Typing -like 'compare-*' -and -not (Wait-Until $left { $tsf::RawKeys() -match 'a0\^' })) { throw "Shift_L didn't reach the session in 60 s" }
       }
       Start-Sleep -Milliseconds 500
     }
@@ -351,11 +356,14 @@ if ($Typing) {
         Out conversion_mode $tsf::Mode()  # TSF's: its low bit is 中 or かな
         # The first key alone, given up to 10 s to change the text: a cold input method may take longer than the
         # gap to the next key (Weixin IME's first key in a fresh app took 2 s and more, #689).
+        # Polled with a plain sleep, not Settle, which waits up to 60 s for a stalled field: only a change within
+        # 10 s of the key's down counts.
         $null = $tsf::TakeTimes(); Keys $words[0].Substring(0, 1)
         $k = @(); $e = @(); $until = (Get-Date).AddSeconds(10)
-        do { $tsf::Settle(200); $tk, $te = $tsf::TakeTimes() -split '\|'; $k += Ms $tk; $e += Ms $te } until (@($e | Where-Object { $_ -ge $k[0] }).Count -or (Get-Date) -gt $until)
+        $inTime = { @($e | Where-Object { $k.Count -and $_ -ge $k[0] -and $_ - $k[0] -le 10000 }) }
+        do { Start-Sleep -Milliseconds 100; $tk, $te = $tsf::TakeTimes() -split '\|'; $k += Ms $tk; $e += Ms $te } until ((& $inTime).Count -or (Get-Date) -gt $until)
         if ($k.Count -ne 1) { throw "the hook saw $($k.Count) keys for the first key" }
-        $fe = @($e | Where-Object { $_ -ge $k[0] } | Select-Object -First 1)
+        $fe = @(& $inTime | Select-Object -First 1)
         $first = if ($fe) { '{0:F1}' -f ($fe[0] - $k[0]) } else { -1 }
         Keys Escape; $tsf::Settle(200)
         # Weixin IME's English letter outlasts Escape: Shift, its 中/英 key, until a letter composes. That
