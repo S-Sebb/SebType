@@ -2042,7 +2042,10 @@ TEST_F(ChineseFixTest, ALearnedFirstStaysAheadOfACorrection) {
 
 // Windows' text service asks again until the list (with any correction weighed) has come (#495, #694).
 TEST_F(ChineseFixTest, UpdatingUntilTheCorrectionIsWeighed) {
+  startFixing(150ms, true);
   rime->words["xing"] = {"行", "形", "型", "星", "兴", "性", "醒", "姓"};  // a full page, as Rime's
+  typeAndWait("xing");  // the model loads first
+  zh->clear();
   const int before = readyCount();
   type("xingfangshefa");
   EXPECT_TRUE(zh->updating());
