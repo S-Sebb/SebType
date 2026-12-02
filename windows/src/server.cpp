@@ -70,6 +70,8 @@ std::filesystem::path logDir() {
 
 // One line in server.log: starts, slow requests and the command line's failures, for bug reports.
 void note(const std::string &line) {
+  static std::mutex logLock;
+  std::lock_guard<std::mutex> hold(logLock);
   SYSTEMTIME t;
   GetLocalTime(&t);
   char stamp[32];
@@ -133,9 +135,11 @@ std::unique_ptr<Engine> makeEngine(Lang lang) {
   }
   // Mozc loads in its own thread, and 日本語 is grey until then (#312).
   if (lang == Lang::Japanese) {
+    note("日本語: loading Mozc");
     MozcPaths paths{u8(knownFolder(FOLDERID_LocalAppDataLow) / L"Mozc"), u8(knownFolder(FOLDERID_RoamingAppData) / L"Rime")};
     paths.preload = u8(exeDir() / L"sebtype-mozc.dll");
     paths.laterSuggestions = true;
+    paths.log = [](const std::string &line) { note("日本語: " + line); };
     return makeMozc(paths);
   }
   return nullptr;
