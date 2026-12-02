@@ -120,9 +120,12 @@ std::unique_ptr<Engine> makeEngine(Lang lang) {
     // OpenCC's s2t and t2s for 繁 are in Rime's shared data, under Program Files: OpenCC opens its files by
     // narrow paths, which a user folder's non-ASCII name would break. The text service asks for the model's
     // list (Op::Refresh) while the reply says updating, so the engine needs no READY.
-    // Two threads, as on Linux with fewer than 16 hardware threads, and llama.cpp's polling (linux/src/sebtype.cpp
-    // turns it off and uses four with more; neither is measured on Windows yet, #666).
+    // Two threads, as on Linux with fewer than 16 hardware threads (Linux uses four with more, #666; no Windows PC
+    // with that many was measured). Never more than the cores: on TCSBackEnd's 2 vCPU each ranking took 46 s with
+    // four. No polling, as on Linux: on TCSBackEnd with two threads, the model's ranking took 20.4 / 65 ms (p50 / p95)
+    // without it and 20.0 / 143 ms with it, the same candidates (#676).
     ChineseModelPaths paths{model, u8(exeDir() / L"data" / L"opencc"), std::thread::hardware_concurrency() >= 4 ? 2 : 1};
+    paths.polling = false;
     paths.nextWords = false;  // the box shows only while typing, as with Rime alone
     paths.fieldText = false;  // the context is what was typed since the last key the app took itself
     paths.readings = u8(knownFolder(FOLDERID_RoamingAppData) / L"Rime" / L"sebtype_readings.txt");  // setup unzips SebType's Chinese data there
