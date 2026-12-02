@@ -995,15 +995,32 @@ LRESULT CALLBACK TextService::replayProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
     // a host that dispatches it without TSF's keystroke manager would type it as a letter. Only one SebType
     // declines goes to the app.
     if (h.own) {
+      ITfContext *context = self->context_;
+      if (!context) {  // no field to type in: the next key
+        PostMessageW(hwnd, kReplayNext, 0, 0);
+        return 0;
+      }
+      context->AddRef();
+      const uint32_t generation = self->drawGen_;
       BOOL eaten = FALSE;
-      if (self->context_) {
-        self->replayOwn_ = true;
-        self->keyEvent(self->context_, h.wParam, h.lParam & ~0xc0000000, false, false, &eaten);
+      self->replayOwn_ = true;
+      self->keyEvent(context, h.wParam, h.lParam & ~0xc0000000, false, false, &eaten);
+      self->replayOwn_ = false;
+      // The key-down can call into the app, which can move the focus meanwhile: the rest are dropped then, as when
+      // the focus moved between keys.
+      const bool still = self->drawGen_ == generation && self->context_ == context && GetFocus() == self->heldFor_;
+      if (still && eaten) {
         BOOL up = FALSE;
-        if (eaten) self->keyEvent(self->context_, h.wParam, h.lParam | 0xc0000000, true, false, &up);
+        self->replayOwn_ = true;
+        self->keyEvent(context, h.wParam, h.lParam | 0xc0000000, true, false, &up);
         self->replayOwn_ = false;
       }
-      if (eaten || !self->context_) {  // taken, or no field to type in: the next key
+      context->Release();
+      if (!still) {
+        self->endReplay();
+        return 0;
+      }
+      if (eaten) {  // taken: the next key
         PostMessageW(hwnd, kReplayNext, 0, 0);
         return 0;
       }
