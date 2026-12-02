@@ -176,6 +176,15 @@ Reply state(bool taken, std::string commit = {}) {
   return r;
 }
 
+// For an app that isn't the one typing: its language's icon, not state(), which would take the notice and the
+// commit, and show the preedit, meant for the app that typed.
+Reply idle(Lang lang) {
+  Reply r;
+  r.lang = lang;
+  r.icon = core->icon(lang);
+  return r;
+}
+
 // A private field (#270) learns nothing new. server.log notes each change, which the tests read.
 void followField(bool learning) {
   if (core->fieldLearning() == learning) return;
@@ -194,11 +203,12 @@ void reloadMozc() {
 
 // The language of the app that asks: Windows keeps one per app window (#665). What another app was typing in
 // another language isn't this one's to type in: it is dropped, not committed here.
-void follow(Lang lang) {
-  if (core->language() == lang) return;
+bool follow(Lang lang) {
+  if (core->language() == lang) return false;
   core->clear();
   core->selectLanguage(lang);
   core->takeNotice(true);  // Windows shows its own switcher
+  return true;
 }
 
 Reply handle(const Request &q, HANDLE pipe) {
@@ -227,6 +237,10 @@ Reply handle(const Request &q, HANDLE pipe) {
              ": waited " + std::to_string(started - asked) + " ms, took " + std::to_string(done - started) + " ms");
     }
   } slow{q, asked, started};
+  // Another app's or window's typing isn't carried on in this one's field (#688): it starts fresh; a late key-up
+  // from the app typed in before doesn't touch it.
+  if (composer.ignores(q)) return idle(q.lang);
+  if (composer.takesOver(q)) core->clear();
   const bool reset = composer.resets(q);
   bool taken = false;
   std::string commit;
@@ -239,14 +253,26 @@ Reply handle(const Request &q, HANDLE pipe) {
       break;
     case Op::Select: core->select(q.index); break;
     case Op::Page: core->changePage(q.next); break;
-    case Op::FocusOut: core->focusOut(); break;
-    case Op::FocusIn:
+    case Op::FocusOut:  // another app's typing since stays its own: a late FocusOut neither commits nor drops it
+      if (!reset) {
+        Reply r = idle(q.lang);
+        r.pending = true;  // its text service keeps what it showed (leftInField)
+        return r;
+      }
+      core->focusOut();
+      break;
+    case Op::FocusIn:  // another app's typing, in another language, goes: its FocusOut keeps what it showed (#688)
       followField(q.learning);
-      follow(q.lang);
+      if (follow(q.lang)) composer.drop();
       core->takeNotice(true);
       break;
     case Op::Language:  // also from another keyboard, which the core never saw: the language starts fresh (#489)
-      if (core->language() != q.lang) core->selectLanguage(q.lang);
+      if (core->language() != q.lang) {
+        // The switch commits what was typed into the app that typed it, not another app's: that one's is dropped,
+        // and its FocusOut keeps what it showed (#688).
+        if (!composer.mine(q)) core->clear(), composer.drop();
+        core->selectLanguage(q.lang);
+      }
       core->endLatin(q.lang);
       core->takeNotice(true);
       break;
@@ -263,12 +289,7 @@ Reply handle(const Request &q, HANDLE pipe) {
       }
       break;
     case Op::State: break;
-    case Op::Ready: {  // not state(): it would take the notice, and the commit, meant for the app that typed
-      Reply r;
-      r.lang = q.lang;
-      r.icon = core->icon(q.lang);
-      return r;
-    }
+    case Op::Ready: return idle(q.lang);
     case Op::Reset:
       if (reset) core->clear();
       else note("reset: kept, another app has typed since");

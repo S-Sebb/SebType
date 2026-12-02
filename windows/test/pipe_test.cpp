@@ -170,7 +170,10 @@ void replySuffix() {
 
 // A Refresh reads the typing only for the app that typed last (#495): another app's would take its commit. Nor
 // for the same app's window on another thread (#674): its text service would write this one's typing into its
-// own field. A Reset, which drops what the app's unanswered keys began, is the app's, from whichever thread.
+// own field. A Reset, which drops what the app's unanswered keys began, is the app's, from whichever thread. A
+// FocusOut commits it only for the thread that typed it: one that comes late from the app typed in before, after
+// another began typing, would commit that one's typing into its own field (#688). That one's first key drops what
+// the other typed, which goes into the other's field as it showed.
 void refreshOnlyForTheTypingApp() {
   Composer c;
   Request k{Op::Key}, mine{Op::Refresh}, other{Op::Refresh}, otherWindow{Op::Refresh}, reset{Op::Reset};
@@ -178,11 +181,84 @@ void refreshOnlyForTheTypingApp() {
   k.thread = mine.thread = 10, otherWindow.thread = reset.thread = 11;
   c.resets(k);
   CHECK(c.resets(mine) && !c.resets(other) && !c.resets(otherWindow) && c.resets(reset));
+
+  Request a{Op::Key}, b{Op::Key}, aOut{Op::FocusOut}, bOut{Op::FocusOut}, bOtherWindowOut{Op::FocusOut};
+  a.client = aOut.client = 1, b.client = bOut.client = bOtherWindowOut.client = 2;
+  a.thread = aOut.thread = 10, b.thread = bOut.thread = 20, bOtherWindowOut.thread = 21;
+  CHECK(!c.takesOver(a));  // app 1's thread 10 typed above: A goes on with its own typing
+  c.resets(a);
+  CHECK(c.resets(aOut));
+  // A typed ni; B types h before A's FocusOut comes: B's composition starts afresh, and A's FocusOut is told
+  // it isn't the one typing (as the server's reply says), so A's field gets the ni it showed.
+  CHECK(c.takesOver(b));
+  c.resets(b);
+  CHECK(!c.takesOver(b) && !c.resets(aOut) && !c.resets(bOtherWindowOut) && c.resets(bOut));
+  Preedit ni;
+  ni.segments.push_back({"ni"});
+  Reply notTyping;
+  notTyping.pending = true;
+  CHECK(leftInField(true, notTyping, "", ni) == "ni");
+  Reply typing;
+  typing.commit = "你";
+  CHECK(leftInField(true, typing, "", ni) == "你" && leftInField(false, typing, "我", ni) == "我ni");
+  // A commit whose edit hasn't run yet goes in before the FocusOut's.
+  CHECK(leftInField(true, typing, "我", ni) == "我你" && leftInField(true, notTyping, "我", ni) == "我ni");
+
+  // A late key-up from A, after B began typing, neither reaches the core nor takes B's typing over; B's own does.
+  Request aUp = a, bUp = b;
+  aUp.key.release = bUp.key.release = true;
+  CHECK(c.ignores(aUp) && !c.ignores(bUp) && !c.ignores(a));
+  CHECK(c.resets(bOut));
+
+  // B's FocusIn in another language drops what A types (the server's follow): A's FocusOut, coming after it, is
+  // then no longer the typing app's, and A keeps what it showed rather than an empty commit.
+  c.resets(a);
+  CHECK(c.resets(aOut));
+  c.drop();  // B's FocusIn turned the core to 日本語
+  CHECK(!c.resets(aOut) && !c.resets(bOut));
+
+  // A language switch commits what was typed only for the app typing (the server's Op::Language): from B, while A
+  // types, A's typing is dropped, not committed into B, and A's FocusOut keeps what A showed.
+  Request aLang{Op::Language}, bLang{Op::Language};
+  aLang.client = 1, aLang.thread = 10, bLang.client = 2, bLang.thread = 20;
+  c.resets(a);
+  CHECK(c.mine(aLang) && !c.mine(bLang));
+  c.drop();  // B's switch
+  CHECK(!c.mine(aLang) && !c.resets(aOut) && leftInField(true, notTyping, "", ni) == "ni");
+}
+
+// While the window has yet to draw a key's reply (its edit pending in the app), a key that acts on the list waits
+// and so does every key after it, in order, each with its key message (the extra) to hand the app one the server
+// didn't take; letters before it go at once; a modifier stays the app's; past the wait, or once drawn, nothing
+// waits. The wait starts on any tick, even ones and zeros (#662).
+void keysWaitForTheDrawing() {
+  DrawQueue<int> d;
+  const auto k = [](uint32_t sym, bool release = false) {
+    Request q{Op::Key};
+    q.key = {sym, 0, release};
+    return q;
+  };
+  CHECK(!d.holds(k(' '), 0, 100));  // nothing pending
+  d.ask(100);
+  CHECK(!d.holds(k('n'), 1, 110) && !d.holds(k('n', true), 2, 110));  // a letter goes at once
+  CHECK(d.holds(k(' '), 3, 120));                                      // Space waits for the drawing
+  CHECK(d.holds(k(' ', true), 4, 125) && d.holds(k('h'), 5, 130));     // and what follows, in order
+  CHECK(!d.holds(k(0xffe1), 6, 135));                                  // Shift: the app's
+  CHECK(!DrawQueue<int>::actsOnList({'a', 0, false}) && DrawQueue<int>::actsOnList({'1', 0, false}) &&
+        DrawQueue<int>::actsOnList({0xffb1, 0, false}) && DrawQueue<int>::actsOnList({0xff56, 0, false}) &&
+        !DrawQueue<int>::actsOnList({' ', mod::Ctrl, false}));
+  const auto keys = d.drawn();
+  CHECK(keys.size() == 3 && keys[0].first.key.sym == ' ' && keys[0].second == 3 && keys[1].first.key.release &&
+        keys[2].first.key.sym == 'h' && keys[2].second == 5);
+  CHECK(!d.pending && d.keys.empty() && !d.holds(k(' '), 7, 140));
+  d.ask(0);  // a tick of 0, as GetTickCount wraps
+  CHECK(d.holds(k(' '), 8, 0) && !d.expired(999) && d.expired(1000) && !d.holds(k('n'), 9, 1000));
 }
 
 int main() {
   replySuffix();
   refreshOnlyForTheTypingApp();
+  keysWaitForTheDrawing();
   Reply r;
   if (call(Request{Op::State}, r, 0, 200)) {
     std::printf("SKIP a SebType server runs\n");
