@@ -522,7 +522,9 @@ if ($Typing) {
           $dll = try { [bool]($server.Modules | Where-Object ModuleName -EQ 'sebtype-mozc.dll') } catch { "unknown ($($_.Exception.Message))" }
           $profile = (Get-ChildItem "$env:USERPROFILE\AppData\LocalLow\Mozc" -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Length)" }) -join ', '
           $log = (Get-Content "$env:TEMP\rime.sebtype\server.log" -Tail 5 -ErrorAction SilentlyContinue) -join ' | '
-          throw "日本語 never typed kana for a in 90 s: the field held '$script:firstJa', active $($tsf::Active()), mode $($tsf::Mode()), sebtype-server $(if ($server) { "running (sebtype-mozc.dll loaded: $dll, CPU $([int]($server | Measure-Object CPU -Sum).Sum) s)" } else { 'not running' }), LocalLow\Mozc: $(if ($profile) { $profile } else { 'empty or missing' }); server.log: $log"
+          # A failure, but 中文's words, typed already, still say what they drew.
+          $failed += "日本語 never typed kana for a in 90 s: the field held '$script:firstJa', active $($tsf::Active()), mode $($tsf::Mode()), sebtype-server $(if ($server) { "running (sebtype-mozc.dll loaded: $dll, CPU $([int]($server | Measure-Object CPU -Sum).Sum) s)" } else { 'not running' }), LocalLow\Mozc: $(if ($profile) { $profile } else { 'empty or missing' }); server.log: $log"
+          continue
         }
         $ready = [int]((Get-Date) - $since).TotalSeconds
         $drawn = @{}; $hides = @()
