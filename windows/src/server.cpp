@@ -122,8 +122,8 @@ std::unique_ptr<Engine> makeEngine(Lang lang) {
     // list (Op::Refresh) while the reply says updating, so the engine needs no READY.
     // Two threads, as on Linux with fewer than 16 hardware threads (Linux uses four with more, #666; no Windows PC
     // with that many was measured). Never more than the cores: on TCSBackEnd's 2 vCPU each ranking took 46 s with
-    // four. No polling, as on Linux: on TCSBackEnd with two threads, the model's ranking took 20.4 / 65 ms (p50 / p95)
-    // without it and 20.0 / 143 ms with it, the same candidates (#676).
+    // four. No polling, as on Linux: on TCSBackEnd with two threads, the rankings that were shown took 20.4 / 65 ms
+    // (p50 / p95) without it and 20.0 / 143 ms with it; the candidates are the same either way (#676).
     ChineseModelPaths paths{model, u8(exeDir() / L"data" / L"opencc"), std::thread::hardware_concurrency() >= 4 ? 2 : 1};
     paths.polling = false;
     paths.nextWords = false;  // the box shows only while typing, as with Rime alone
