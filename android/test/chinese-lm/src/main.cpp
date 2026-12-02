@@ -14,7 +14,7 @@
 // when Rime has it too, so tune.py can try fewer of Rime's), the model's log probability, the text. profile=1 writes each key's time per step (zh_lm::Profile) to OUT.prof.
 // core=1 runs the keyboard's own code instead (#264): core/'s Chinese engine, the model around Rime
 // (src/chinese.cpp, withChineseModel), each key timed until the model's list for it has come; the weights
-// are its own then, and of the options only threads and generate (beam width) count.
+// are its own then, and of the options only threads, polling and generate (beam width) count.
 #include <sebtype/hosts.h>
 #include <unistd.h>
 
@@ -46,6 +46,7 @@ struct Options {
     int dump = 0;
     int profile = 0;
     int threads = 1;       // the model's
+    int polling = 1;       // core=1: llama.cpp's polling (ChineseModelPaths::polling, #676)
     int core = 0;
     int fix = 0;           // Rime's corrections (sebtype_corr, #478) the model scores after the last key, dumped as -2
 };
@@ -133,7 +134,7 @@ int main(int argc, char **argv) {
         const std::map<std::string, float *> floats{{"rankWeight", &opt.rankWeight}, {"generatedRank", &opt.generatedRank},
                                                 {"plain", &opt.plain}, {"ownPlain", &opt.ownPlain}};
         const std::map<std::string, int *> ints{{"rerank", &opt.rerank}, {"generate", &opt.generate}, {"dump", &opt.dump},
-                                              {"profile", &opt.profile}, {"threads", &opt.threads},
+                                              {"profile", &opt.profile}, {"threads", &opt.threads}, {"polling", &opt.polling},
                                               {"core", &opt.core}, {"fix", &opt.fix},
                                               {"plainTop", &opt.plainTop}};
         if (floats.count(kv[0])) *floats.at(kv[0]) = std::stof(kv[1]);
@@ -149,6 +150,7 @@ int main(int argc, char **argv) {
     if (core) {
         sebtype::ChineseModelPaths zh{argv[5], std::string(argv[1]) + "/opencc", opt.threads};
         zh.synchronous = true;
+        zh.polling = opt.polling;
         if (opt.generate > 0) zh.beam = opt.generate;
         zh.readings = std::string(argv[1]) + "/sebtype_readings.txt";
         rime = sebtype::withChineseModel(std::move(rime), zh, nullptr);

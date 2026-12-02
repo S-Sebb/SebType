@@ -233,6 +233,11 @@ void setChineseModel(JNIEnv *env, jclass, jstring model, jstring opencc, jstring
   chineseModel.readings = r;
   // 2 threads: on the A001 (#264) they took 中's ranking from 16 / 26 ms per key (p50 / p95) with 4 to 9 / 15 ms.
   // 4 left no big core for the keyboard's own threads, which the model's then waited for at every step.
+  // llama.cpp's polling stays on (Linux turns it off): on the Redmi K50 Pro, 2 runs each, the same candidates,
+  // 中 key → first list p50 / p95 was 35.1 / 49.0 ms with it and 37.5 / 50.7 ms without (±1.3 / ±1.5), and the
+  // model's ranking p95 24 against 26 ms, over its 20 ms budget already, for 14% less of the keyboard's CPU while
+  // 中 is typed (11.6 s against 13.5 s) and no change in the battery's temperature. 4 threads: 34.7 / 48.8 ms for
+  // 30 s of CPU with polling, 36.1 / 51.5 ms for 19.5 s without (#676).
   chineseModel.threads = std::thread::hardware_concurrency() > 1 ? 2 : 1;
   core->stop(Lang::Chinese);
 }

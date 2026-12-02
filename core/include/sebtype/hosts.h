@@ -86,7 +86,7 @@ struct ChineseModelPaths {
   // this engine committed and the characters it let through, and any other key it lets through with nothing
   // composing (Backspace, an arrow, Ctrl+A) or a focus change ends it, as the app's text is no longer known.
   bool fieldText = true;
-  // The model's threads spin between decodes (llama.cpp's polling) instead of sleeping: Linux turns it off (#666).
+  // The model's threads spin between decodes (llama.cpp's polling) instead of sleeping: Linux and Windows turn it off (#666, #676).
   bool polling = true;
 };
 // READY runs on the worker when the model's list for what is typed (or the next words) has come: the
