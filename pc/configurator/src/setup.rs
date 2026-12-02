@@ -93,6 +93,50 @@ impl WizardState {
     }
 }
 
+/// This account's setup record (#703): "started" once the wizard shows its first choice, "done" once it
+/// reaches its last page. An install over a done setup only upgrades: no choices again.
+fn record() -> std::path::PathBuf {
+    platform::sebtype_dir().join("setup")
+}
+
+fn mark(state: &str) {
+    let r = record();
+    let _ = std::fs::create_dir_all(r.parent().unwrap());
+    let _ = std::fs::write(r, state);
+}
+
+pub fn done() -> bool {
+    done_from(
+        std::fs::read_to_string(record()).ok().as_deref(),
+        platform::candidates_chosen(),
+        platform::sebtype_dir().join("sync.json").exists(),
+    )
+}
+
+/// Setups before the record (0.3.0 and earlier) count as done when they left a choice of the wizard's
+/// last two pages behind: a candidate window style chosen (Common settings' Next on Windows; Picnic, the
+/// default, on Linux) or a sync login.
+fn done_from(record: Option<&str>, candidates_chosen: bool, sync_login: bool) -> bool {
+    match record {
+        Some(r) => r.trim() == "done",
+        None => candidates_chosen || sync_login,
+    }
+}
+
+/// Whether every ready check passes, asked for up to 10 s: an upgrade has just restarted what they ask about.
+fn ready_after_upgrade() -> bool {
+    let t = std::time::Instant::now();
+    loop {
+        if platform::ready_checks().iter().all(|(_, ok)| *ok) {
+            return true;
+        }
+        if t.elapsed() > std::time::Duration::from_secs(10) {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}
+
 /// The Common settings page (#444): what it shows first is what the Configurator would, and Next saves it
 /// as the Configurator's Keyboard and Theme pages do, so a Next without a change keeps everything.
 #[derive(Clone, Debug, PartialEq)]
@@ -348,6 +392,27 @@ pub fn run(start: Start, lang: &str) -> Result<(), slint::PlatformError> {
     use slint::ComponentHandle;
     use std::{cell::RefCell, process::Command, rc::Rc};
 
+    let after_install = matches!(start, Start::AfterInstall);
+    // Windows Setup says so; Linux's installer hasn't run yet.
+    #[cfg(target_os = "linux")]
+    let update = platform::installed_configurator().exists();
+    #[cfg(not(target_os = "linux"))]
+    let update = std::env::args().any(|a| a == "--upgrade");
+    // Over a setup this account finished, an install only upgrades (#703).
+    let upgrade = update && done();
+    let state = Rc::new(RefCell::new(WizardState::new()));
+    if after_install {
+        // Only the languages page is Setup's own. An upgrade's Setup showed none: no window unless a check
+        // needs one.
+        state.borrow_mut().step = if !upgrade {
+            mark("started");
+            Step::Common
+        } else if ready_after_upgrade() {
+            return Ok(());
+        } else {
+            Step::Ready
+        };
+    }
     #[cfg(target_os = "linux")]
     let _launcher = WizardLauncher::write(&platform::data()).ok();
     slint::BackendSelector::new().select()?;
@@ -357,17 +422,6 @@ pub fn run(start: Start, lang: &str) -> Result<(), slint::PlatformError> {
     win.global::<Chrome>().set_frameless(crate::own_title_bar());
     let _ = slint::select_bundled_translation(lang);
 
-    let after_install = matches!(start, Start::AfterInstall);
-    // Windows Setup says so; Linux's installer hasn't run yet.
-    #[cfg(target_os = "linux")]
-    let update = platform::installed_configurator().exists();
-    #[cfg(not(target_os = "linux"))]
-    let update = std::env::args().any(|a| a == "--upgrade");
-    let state = Rc::new(RefCell::new(WizardState::new()));
-    if after_install {
-        // Only the languages page is Setup's own.
-        state.borrow_mut().step = Step::Common;
-    }
     let sync_ui = |win: &SetupWindow, st: &WizardState| {
         let g = win.global::<SetupState>();
         g.set_step(st.step as i32);
@@ -384,6 +438,8 @@ pub fn run(start: Start, lang: &str) -> Result<(), slint::PlatformError> {
         g.set_show_langs(false);
         show_common(&win, &Common::load_for(update), &[]);
     }
+    // An upgrade's pages are the install and, if a check needs something, the last: no step count.
+    g.set_upgrade(upgrade);
 
     g.on_server_valid(|server| server_input_valid(&server));
     g.on_can_submit(|server, user, password| can_submit_sync(&server, &user, &password));
@@ -422,7 +478,18 @@ pub fn run(start: Start, lang: &str) -> Result<(), slint::PlatformError> {
                             .set_install_phase(InstallPhase::UserSetup as i32);
                     });
                     match platform::run_user_setup() {
+                        Ok(()) if upgrade => {
+                            let ready = ready_after_upgrade();
+                            let _ = weak_bg.upgrade_in_event_loop(move |win| {
+                                if ready {
+                                    let _ = slint::quit_event_loop();
+                                } else {
+                                    win.global::<SetupState>().set_step(Step::Ready as i32);
+                                }
+                            });
+                        }
                         Ok(()) => {
+                            mark("started");
                             let (common, langs) = (
                                 Common::load_for(update),
                                 platform::langs().unwrap_or_default(),
@@ -492,7 +559,13 @@ pub fn run(start: Start, lang: &str) -> Result<(), slint::PlatformError> {
                     match saved {
                         Ok(()) => {
                             g.set_common_error("".into());
-                            g.set_step(Step::Sync as i32);
+                            // A login saved since (in the Configurator, after quitting setup) isn't asked for again.
+                            if sync::load().enabled {
+                                mark("done");
+                                g.set_step(Step::Ready as i32);
+                            } else {
+                                g.set_step(Step::Sync as i32);
+                            }
                         }
                         Err(e) => g.set_common_error(e.to_string().into()),
                     }
@@ -508,6 +581,7 @@ pub fn run(start: Start, lang: &str) -> Result<(), slint::PlatformError> {
             let mut st = state.borrow_mut();
             st.step = Step::Sync;
             st.skip_sync();
+            mark("done");
             if let Some(win) = weak.upgrade() {
                 let g = win.global::<SetupState>();
                 g.set_sync_error("".into());
@@ -561,6 +635,7 @@ pub fn run(start: Start, lang: &str) -> Result<(), slint::PlatformError> {
                     g.set_sync_busy(false);
                     match res {
                         Ok(_) => {
+                            mark("done");
                             g.set_sync_error("".into());
                             g.set_step(Step::Ready as i32);
                         }
@@ -661,6 +736,9 @@ pub fn run(start: Start, lang: &str) -> Result<(), slint::PlatformError> {
         );
         g.set_step(step);
         recheck();
+    } else if upgrade && matches!(start, Start::Install { .. }) {
+        // An upgrade on Linux starts installing at once: Welcome's only button is Install (#703).
+        g.invoke_start_install();
     }
     if let Some(theme) = std::env::args().skip_while(|a| a != "--theme").nth(1) {
         g.set_picnic(theme != "system");
@@ -736,6 +814,17 @@ mod tests {
         st.sync_succeeded();
         assert_eq!(st.step, Step::Ready);
         assert!(st.sync_signed_in);
+    }
+
+    /// #703: an upgrade skips the wizard only over a setup this account finished; one from before the
+    /// record counts as finished when it left a choice behind.
+    #[test]
+    fn setup_done() {
+        assert!(done_from(Some("done"), false, false));
+        assert!(!done_from(Some("started"), true, true), "quit before the last page");
+        assert!(done_from(None, true, false), "0.3.0's, with a candidate window style chosen");
+        assert!(done_from(None, false, true), "0.3.0's, with a sync login");
+        assert!(!done_from(None, false, false), "a new account");
     }
 
     #[test]

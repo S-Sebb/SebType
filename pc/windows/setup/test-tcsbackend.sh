@@ -25,6 +25,10 @@
 # it, Inno handing over to the Configurator's wizard, its sync page given a wrong password (the status in the
 # page, Save anyway), a closed port and then a local sebtype_sync.py's throwaway login, with pictures
 # (73-5-*, 73-6-*), then a silent uninstall.
+# ONLY=setup-upgrade runs only Setup over SebType (#703): an install as a person does it (its pages, then the
+# setup wizard's), Common settings changed and a local sebtype_sync.py's throwaway login saved and synced, then
+# Setup again, which must show only its progress, its setup wizard end without a window, and keep the settings
+# and the login (a sync with it), then a silent uninstall.
 # ONLY=common-page runs only the setup wizard's Common settings page (#444, #471) in 中文: a new account's
 # settings shown (Picnic), English and 日本語 only kept through the wizard (and through a silent /TASKS), others
 # chosen and saved by Next, each read back from the Configurator, with
@@ -324,7 +328,11 @@ if [ -d "$out/logs/275" ]; then
   mkdir -p "$screens"
   cp "$out"/logs/275/*.png "$out/logs/275/not-ready-results.txt" "$screens/" 2>/dev/null
 fi
-iconv -f UTF-8 "$out/logs/setup-results.txt" 2>/dev/null | sed 's/^\xef\xbb\xbf//' | grep -aE '^(PASS|FAIL|SKIP|BLOCKED|INFO) ' | tee "$out/results.txt"
+# A check's line is in the driver's own file (the test user's side) and copied into setup-results.txt when it
+# ends: a run cut short by the driver's time limit never copies them, so its file is read too, once each.
+for f in setup-results driver-results; do
+  iconv -f UTF-8 "$out/logs/$f.txt" 2>/dev/null | sed 's/^\xef\xbb\xbf//'
+done | grep -aE '^(PASS|FAIL|SKIP|BLOCKED|INFO) ' | awk '!seen[$0]++' | tee "$out/results.txt"
 [ -s "$out/results.txt" ] || echo "FAIL results: test.ps1 wrote no results (logs: $out/logs)"
 if [ "${ONLY:-}" = compare ]; then
   # Its exit says only whether a row is worse, which its FAIL lines say too; no table at all is a FAIL of its own.

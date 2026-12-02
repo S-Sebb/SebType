@@ -270,7 +270,8 @@ const
 
 var
   FailCode: Integer;
-  // SebType was here before this Setup: the setup wizard keeps its candidate window style (#471).
+  // SebType was here before this Setup: an upgrade, which skips the pages (#703) and keeps the candidate
+  // window style (#471).
   WasInstalled: Boolean;
 
 function AddFontResourceEx(Name: String; Flags: Cardinal; Reserved: Cardinal): Integer;
@@ -436,6 +437,19 @@ begin
     Result := '';
 end;
 
+function InitializeSetup: Boolean;
+begin
+  WasInstalled := RegKeyExists(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{5C1E7A52-3D8B-4F7E-9E0B-7B3B5A1C7354}_is1');
+  Result := True;
+end;
+
+// An upgrade just upgrades (#703): no Welcome and no languages page, the languages chosen last time
+// (UsePreviousTasks), and the setup wizard only if its ready check finds something to do.
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := WasInstalled and ((PageID = wpWelcome) or (PageID = wpSelectTasks));
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
@@ -450,6 +464,14 @@ procedure CurPageChanged(CurPageID: Integer);
 begin
   if CurPageID = wpSelectTasks then
     WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
+  // With every page before it skipped, Setup stops on Ready despite DisableReadyPage (the wizard is still hidden
+  // then, and Inno's ClickToStartPage never goes past Ready): an upgrade clicks its Install itself (#703). Posted,
+  // so it's handled once the wizard shows; the click a button tells its parent (WM_COMMAND), which VCL takes
+  // in the background too, unlike BM_CLICK's mouse messages.
+  // Not silently: Setup clicks through every page itself then, and the posted click would be handled while
+  // PrepareToInstall's Exec waits, starting the install again inside it.
+  if WasInstalled and not WizardSilent and (CurPageID = wpReady) then
+    PostMessage(WizardForm.NextButton.Parent.Handle, $0111, 0, WizardForm.NextButton.Handle);
 end;
 
 // The servers stop so their files can be replaced: SebType's saves the learned words first, for the
@@ -492,7 +514,6 @@ begin
 end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  WasInstalled := RegKeyExists(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{5C1E7A52-3D8B-4F7E-9E0B-7B3B5A1C7354}_is1');
   StopServers(True);
   MoveAside(ExpandConstant('{app}\sebtype.dll'));
   MoveAside(ExpandConstant('{app}\x86\sebtype.dll'));

@@ -46,6 +46,10 @@ nobody's own input settings change, then removes the user and its profile:
    anyway & continue in the page, cleared by a field change), a closed port (Can't reach the server), then the
    right one (the tick, the ready page, sync on in sync.json; the save, which needs Credential Manager, is INFO
    where the driver's elevated token lacks it), with pictures (73-4-common-en, 73-5-*, 73-6-*); a silent uninstall.
+-Only setup-upgrade: only Setup over SebType (#703): an install in English as a person does it (Welcome, Your
+   languages, the setup wizard's Common settings, Account sync skipped, its last page and Finish); Common settings changed and a throwaway login saved and synced
+   with sebtype_sync.py on localhost; Setup again: no page but its progress, and the setup wizard it starts ending
+   by itself without a window; the settings, sync.json and the login (a sync) kept; a silent uninstall.
 -Only common-page: only the setup wizard's Common settings page (#444, #471): an install in 中文 as a person
    does it, with English and 日本語 ticked only; the page showing a new account's settings (简体, Picnic, Vertical, 6; 73-4-common-zh), then 繁體,
    System style (the wizard turning plain at once), Horizontal and 8 chosen and Next, each read back with
@@ -1010,8 +1014,9 @@ namespace SebTypeSetupTest {
     $h = Window TWizardForm
     Page $h $next; Click $h $next; Page $h $langs  # the form shows before its buttons
     Click $h $install
-    if (-not (Wait-Until 900 { -not (Get-Process | Where-Object { $_.Path -like "$env:TEMP\is-*" }) })) { throw 'Setup did not close after Install' }
-    Save-MachineLog $what
+    # Its logs are kept even when it doesn't close (a message box, a page left showing).
+    try { if (-not (Wait-Until 900 { -not (Get-Process | Where-Object { $_.Path -like "$env:TEMP\is-*" }) })) { throw "Setup did not close after Install; windows: $($win::Visible())" } }
+    finally { Save-MachineLog $what }
     $null = Ui-Find $common 60
   }
   function Silent($what, [string[]]$arguments, $exe = $setup) {
@@ -1419,6 +1424,119 @@ namespace SebTypeSetupTest {
       Silent-Uninstall 'common-page-silent'
       return
     }
+    # A script as this admin, not elevated, in a one-off task as the Configurator's tray runs: the elevated
+    # driver's token from Task Scheduler has an empty Credential Manager (its cmdkey /list lists none).
+    # $ScriptText is the script's text, $Answer a file it writes before it ends.
+    function Plain([string]$ScriptText, [string]$Answer, [int]$Seconds = 120) {
+      $f = "$out\plain-$(Get-Random)"
+      [IO.File]::WriteAllText("$f.ps1", $ScriptText)
+      Register-ScheduledTask SebType-setup-plain -Force `
+        -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$f.ps1`"") `
+        -Principal (New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited) | Out-Null
+      try {
+        Start-ScheduledTask SebType-setup-plain
+        if (-not (Wait-Until $Seconds { (Test-Path $Answer) -and (Get-ScheduledTask SebType-setup-plain).State -eq 'Ready' })) {
+          throw "not elevated: nothing in $Answer after $Seconds s"
+        }
+      } finally { Unregister-ScheduledTask SebType-setup-plain -Confirm:$false }
+    }
+    if ($Only -eq 'setup-upgrade') {
+      # #703: Setup over SebType keeps its settings and sync login and shows none of its pages but the progress.
+      Stop-Setup  # a Setup left by a run cut short, whose window Install-Then-Wizard would take for this one's
+      $syncUser = 'sebtype-sync-test'
+      $syncPassword = -join ((48..57 + 65..90 + 97..122) | Get-Random -Count 24 | ForEach-Object { [char]$_ })
+      $syncJson = "$env:LOCALAPPDATA\SebType\sync.json"
+      $server = $null
+      # The login saved, then a sync with it, as this admin not elevated (Credential Manager): their exit codes.
+      function Login-Syncs([string]$save) {
+        $f = "$out\login"
+        [IO.File]::WriteAllText("$f-in.txt", "$url`n$syncUser`n$syncPassword`n")
+        $text = @(if ($save) { "Get-Content -Raw '$f-in.txt' | & '$App\sebtype-configurator.exe' --save-login 2>&1 | Out-File -Encoding utf8 '$f-out.txt'; `$s = `$LASTEXITCODE" } else { '$s = 0' }) +
+          "& '$App\sebtype-configurator.exe' --sync | Out-Null; Set-Content '$f-code.txt' `"`$s `$LASTEXITCODE`""
+        Remove-Item "$f-code.txt" -ErrorAction SilentlyContinue
+        try { Plain ($text -join "`n") "$f-code.txt" } finally { Remove-Item "$f-in.txt" -ErrorAction SilentlyContinue }  # a throwaway password
+        $code = "$(Get-Content "$f-code.txt" -Raw)".Trim()
+        $j = Get-Content $syncJson -Raw -Encoding utf8 | ConvertFrom-Json
+        if ($code -ne '0 0' -or $j.status -ne 'synced') { throw "save and sync exited '$code' $(Get-Content "$f-out.txt" -Raw -ErrorAction SilentlyContinue); sync.json: $($j | ConvertTo-Json -Compress)" }
+      }
+      try {
+        Check 'setup-upgrade-new-install-shows-wizard' {
+          Install-Then-Wizard en setup-upgrade-install
+          # Finished, as a person does without sync: only a finished setup skips the wizard on an upgrade.
+          Ui-Click 'Next'; $null = Ui-Find 'Account sync' 120
+          Ui-Click 'Skip'
+          if (-not (Wait-Until 60 { (Ui-Find-Now 'SebType is ready!') -or (Ui-Find-Now 'Almost ready') })) { throw "no last page after Skip: $(Ui-Texts)" }
+          $null = Wizard-Finish 'Finish'; Stop-Wizard
+          $record = "$(Get-Content "$env:LOCALAPPDATA\SebType\setup" -ErrorAction SilentlyContinue)".Trim()
+          if ($record -ne 'done') { throw "setup's record after Finish: '$record'" }
+          'Welcome and Your languages, then the setup wizard''s Common settings, Account sync (Skip) and last page; its record done'
+        }
+        Check 'setup-upgrade-settings-and-login-saved' {
+          # The server runs from a copy of Setup's Python: the uninstall removes {app}\python.
+          Copy-Item -Recurse "$App\python" "$out\python"
+          $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $listener.Start()
+          $script:url = "http://127.0.0.1:$($listener.LocalEndpoint.Port)"; $port = $listener.LocalEndpoint.Port; $listener.Stop()
+          $null = $syncPassword | & "$out\python\python.exe" -I "$root\sebtype_sync.py" adduser --data "$out\sync-server" --password-stdin $syncUser
+          $script:server = Start-Process "$out\python\python.exe" -PassThru -NoNewWindow -RedirectStandardError "$out\sync-server.log" `
+            -ArgumentList '-I', "`"$root\sebtype_sync.py`"", 'serve', '--data', "`"$out\sync-server`"", '--port', $port
+          if (-not (Wait-Until 30 { try { (New-Object Net.Sockets.TcpClient '127.0.0.1', $port).Close(); $true } catch { $false } })) { throw "no server on $url" }
+          # A GUI program: & returns before it ends; Start-Process -Wait waits for it.
+          $p = Start-Process -PassThru -Wait "$App\sebtype-configurator.exe" '--common-settings', 'set', 'picnic=0', 'page-size=8'
+          if ($p.ExitCode) { throw "--common-settings set exited with $($p.ExitCode)" }
+          Login-Syncs save
+          'Common settings changed (System style, 8), a throwaway login saved and synced with a local sebtype_sync.py'
+        }
+        Check 'setup-upgrade-shows-no-pages' {
+          $p = Start-Process $setup -PassThru "/LANG=en", "/LOG=`"$out\setup-setup-upgrade.log`""
+          $seen = @()
+          while (-not $p.HasExited) {
+            $h = $win::Find('TWizardForm'); $t = if ($h -ne [IntPtr]::Zero) { $win::Texts($h) }
+            if ($t) { $seen += $t }
+            # Installing shows no Next or Install button: a page still showing one after 5 s waits for a click
+            # (Welcome, languages; Ready shows for a moment before Setup clicks its Install itself).
+            if ($t -match 'Button:&?(Next|Install)') {
+              Start-Sleep 5
+              $t = $win::Texts($h)
+              if ($t -match 'Button:&?(Next|Install)') { $v = $win::Visible(); Stop-Setup; throw "Setup waits on a page: $t (visible windows: $v)" }
+            }
+            if (((Get-Date) - $p.StartTime).TotalSeconds -gt 900) {
+              $v = $win::Visible(); Stop-Setup
+              throw "Setup ran over 15 minutes; last wizard texts: $($seen | Select-Object -Last 1) (visible windows: $v)"
+            }
+            Start-Sleep -Milliseconds 300
+          }
+          Save-MachineLog setup-upgrade
+          if ($p.ExitCode) { throw "Setup exited with $($p.ExitCode)" }
+          # The setup wizard Setup starts finds every check passing and ends without a window. Started at all:
+          # Inno logs each [Run] entry's parameters.
+          if (-not (Select-String -Quiet -Path "$out\setup-setup-upgrade.log" -Pattern 'Parameters: --setup-after-install .*--upgrade')) {
+            throw "Setup's log has no start of the setup wizard with --upgrade"
+          }
+          $wizard = { Get-CimInstance Win32_Process -Filter "Name = 'sebtype-configurator.exe'" | Where-Object CommandLine -like '*--setup-after-install*' }
+          $gone = Wait-Until 60 { if (Wizard-Process) { 'shown' } elseif (-not (& $wizard)) { 'gone' } }
+          if ($gone -eq 'shown') { $null = Wizard-Shot 'setup-upgrade-wizard'; $t = Ui-Texts; Stop-Wizard; throw "the setup wizard showed: $t" }
+          if (-not $gone) { Stop-Wizard; throw 'the setup wizard was still running after 60 s, without a window' }
+          'Setup''s progress only, then the setup wizard ended by itself without a window'
+        }
+        Check 'setup-upgrade-kept-settings-and-login' {
+          $p = Start-Process -PassThru -Wait "$App\sebtype-configurator.exe" '--common-settings', 'get', "`"$out\common.txt`""
+          if ($p.ExitCode) { throw "--common-settings get exited with $($p.ExitCode)" }
+          $c = Get-Content "$out\common.txt"
+          if ('picnic=0' -notin $c -or 'page-size=8' -notin $c) { throw "Common settings after the upgrade: $($c -join ' ')" }
+          $j = Get-Content $syncJson -Raw -Encoding utf8 | ConvertFrom-Json
+          if (-not $j.enabled -or $j.server -ne $url -or $j.user -ne $syncUser) { throw "sync.json after the upgrade: $($j | ConvertTo-Json -Compress)" }
+          $j.status = 'not-yet'; [IO.File]::WriteAllText($syncJson, ($j | ConvertTo-Json))
+          Login-Syncs
+          'Common settings, sync on with the same server and user, and the login in Credential Manager syncs'
+        }
+        Silent-Uninstall 'setup-upgrade'
+      } finally {
+        Stop-Wizard
+        if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
+        Remove-Item -Recurse -Force "$out\python", "$out\sync-server" -ErrorAction SilentlyContinue
+      }
+      return
+    }
     if ($Only -eq 'sync-page') {
       $syncUser = 'sebtype-sync-test'
       $syncPassword = -join ((48..57 + 65..90 + 97..122) | Get-Random -Count 24 | ForEach-Object { [char]$_ })
@@ -1519,22 +1637,6 @@ namespace SebTypeSetupTest {
       function Rime-Sync {  # Rime's 用户资料同步 in SebType's server, as the Configurator runs it
         $p = Start-Process -PassThru "$App\sebtype-server.exe" '/sync'
         if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; throw "Rime's sync took over 2 minutes" }
-      }
-      # A script as this admin, not elevated, in a one-off task as the Configurator's tray runs: the elevated
-      # driver's token from Task Scheduler has an empty Credential Manager (its cmdkey /list lists none).
-      # $ScriptText is the script's text, $Answer a file it writes before it ends.
-      function Plain([string]$ScriptText, [string]$Answer, [int]$Seconds = 120) {
-        $f = "$out\plain-$(Get-Random)"
-        [IO.File]::WriteAllText("$f.ps1", $ScriptText)
-        Register-ScheduledTask SebType-setup-plain -Force `
-          -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$f.ps1`"") `
-          -Principal (New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited) | Out-Null
-        try {
-          Start-ScheduledTask SebType-setup-plain
-          if (-not (Wait-Until $Seconds { (Test-Path $Answer) -and (Get-ScheduledTask SebType-setup-plain).State -eq 'Ready' })) {
-            throw "not elevated: nothing in $Answer after $Seconds s"
-          }
-        } finally { Unregister-ScheduledTask SebType-setup-plain -Confirm:$false }
       }
       $server = $loginLeft = $null
       try {
