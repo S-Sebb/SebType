@@ -149,8 +149,22 @@ class TextService final : public ITfTextInputProcessorEx,
     WPARAM wParam;
     LPARAM lParam;
     BYTE state[256];
+    bool own = false;  // SebType's again when replayed: keyEvent takes it as typed (after a key the server declined)
   };
-  void hold(WPARAM wParam, LPARAM lParam);
+  void hold(WPARAM wParam, LPARAM lParam, bool own);
+  Held heldKey(WPARAM wParam, LPARAM lParam);  // with the keyboard state now
+  // The keys that waited for the window's drawing (drawQueue_), to the server in order, their commits and the last
+  // undo together in reply_. From a key the server didn't take on, or one it didn't answer, they wait behind a
+  // settling edit: that key goes to the app, the ones after it come back to SebType. False when none waited.
+  bool sendHeld();
+  void releaseHeld();  // drawTimer_: the wait is over, the keys go and what they bring is applied
+  // A focus change, a language switch, a dropped composition: the keys waiting are dropped, and a drawing edit
+  // asked for before it draws nothing (drawGen_).
+  void forgetHeld();
+  void dropHeld();  // the keys waiting and their timer only: the app going to the back, its composition ended
+  void stopDrawTimer();
+  // How much longer the window waits for the key's list (Request::boxWaitMs).
+  uint32_t boxWait() const;
   void replay();
   void endReplay();  // the keyboard state as it was, and nothing more replayed
   static LRESULT CALLBACK replayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -201,15 +215,21 @@ class TextService final : public ITfTextInputProcessorEx,
   HWND replayWindow_ = nullptr;        // sets each replayed key's keyboard state, and paces them
   BYTE realState_[256]{};              // the keyboard state before the replay, put back after it
   bool settling_ = false;               // an edit committing what showed when the server stopped answering
+  bool settleOwn_ = false;              // keys held behind it come back to SebType (sendHeld), not to the app
   std::wstring committed_;             // the last text committed, for textBefore and the undo
   bool rejected_ = false;              // the app refused that edit: asked for again at the next key
   bool replaying_ = false;             // the replayed keys are the app's: the text service lets them by
+  bool replayOwn_ = false;             // except the one being replayed now, Held::own
   bool warned_ = false;      // the popup said the server doesn't answer, once until it does
   UINT_PTR poll_ = 0;        // watchReadiness's timer
   UINT_PTR refresh_ = 0;     // watchUpdates's
   DWORD refreshUntil_ = 0;   // its GetTickCount deadline
   bool listWaiting_ = false;  // the window keeps what it shows until the list comes (windowWaits)
   DWORD listWaitSince_ = 0;   // since when (GetTickCount)
+  DrawQueue<Held> drawQueue_;  // keys waiting for the window to draw a key's reply (#662)
+  uint32_t drawGen_ = 0;       // forgetHeld's count, which a drawing edit checks when it runs
+  UINT_PTR drawTimer_ = 0;     // ends the keys' wait at DrawQueue::kWait
+  ITfContext *drawContext_ = nullptr;  // the field the keys were typed in, which the timer's edit draws in
 };
 
 }  // namespace sebtype::win

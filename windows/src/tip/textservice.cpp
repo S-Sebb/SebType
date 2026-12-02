@@ -173,6 +173,7 @@ Guarded server;
 // candidates are asked for again.
 thread_local TextService *watching = nullptr;
 thread_local TextService *refreshing = nullptr;
+thread_local TextService *drawWaiting = nullptr;  // its keys wait for a drawing (drawTimer_)
 
 bool notReady(const std::string &icon) { return icon.ends_with("-wait") || icon.ends_with("-off"); }
 
@@ -320,11 +321,12 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr *threadMgr, TfClientId clientI
 
 STDMETHODIMP TextService::Deactivate() {
   leaving_ = true;
+  forgetHeld();
   if (composition_ && context_) {
     editSession(context_, clientId_, [this](TfEditCookie ec) { return endComposition(ec, context_); });
   }
   if (context_) {
-    send({Op::FocusOut});
+    if (send({.op = Op::FocusOut, .lang = lang_})) reply_.commit.clear();  // dropped (#301), never typed in later
     context_->Release();
     context_ = nullptr;
   }
@@ -392,6 +394,9 @@ bool TextService::bypassed(ITfContext *context) {
 // the app closed the keyboard or disabled the field, so nothing is typed in for it. Not FocusOut, whose commit
 // could be another app's word typed since; the server's Reset drops it only when it is this app's.
 void TextService::dropComposition() {
+  forgetHeld();
+  rejected_ = false;
+  if (std::exchange(settling_, false)) replay();  // its edit, asked for before, now draws nothing
   if (composition_ && context_) typeIn(L"");
   if (!reply_.preedit.empty() || !reply_.page.empty() || !reply_.aux.empty()) dropUndo();
   if (window_) window_->hide();
@@ -422,7 +427,12 @@ STDMETHODIMP TextService::OnActivated(DWORD profileType, LANGID, REFCLSID clsid,
 void TextService::setLanguage(REFGUID profile) {
   const Lang lang = profile == kProfileJa ? Lang::Japanese : Lang::Chinese;
   const bool switched = lang != lang_;
-  if (switched) warned_ = false;  // the popup says it for each language
+  if (switched) {
+    warned_ = false;  // the popup says it for each language
+    forgetHeld();
+    rejected_ = false;
+    if (std::exchange(settling_, false)) replay();  // its edit, asked for before, now draws nothing
+  }
   lang_ = lang;
   Request q{Op::Language};
   q.lang = lang;
@@ -471,20 +481,22 @@ STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr *focused, ITfDocumentMgr *) 
 // The thread's keyboard focus: only the app in front watches whether its language is ready again.
 STDMETHODIMP TextService::OnSetFocus(BOOL foreground) {
   if (foreground) watchReadiness();
-  else stopWatching(), stopRefreshing();
+  else stopWatching(), stopRefreshing(), dropHeld();
   return S_OK;
 }
 
 void TextService::focus(ITfDocumentMgr *focused) {
   // What was being typed goes into the field it was typed in (#277), as Microsoft's IMEs and Mozc do: the
   // core gives it on FocusOut (pinyin as its letters, Japanese as converted), and it replaces the composition.
+  forgetHeld();
   if (context_) {
-    // A server that doesn't answer: what showed, with what a settling edit that hasn't run yet would commit.
-    std::string commit = std::exchange(reply_.commit, {});
-    if (send({Op::FocusOut})) commit = std::exchange(reply_.commit, {});
-    else
-      for (const Segment &seg : reply_.preedit.segments) commit += seg.text;
-    std::wstring typed = utf16(commit);
+    // A server that doesn't answer, or another app typed since: what showed, with what a settling edit that hasn't
+    // run yet would commit.
+    const std::string unsent = std::exchange(reply_.commit, {});
+    const Preedit shown = reply_.preedit;
+    const bool answered = send({.op = Op::FocusOut, .lang = lang_});
+    std::wstring typed = utf16(leftInField(answered, reply_, unsent, shown));
+    reply_.commit.clear();  // typed in here, once
     if (leaving_) typed.clear();
     typeIn(typed);
     context_->Release();
@@ -681,7 +693,8 @@ bool TextService::unavailable(ITfContext *context, const Key &k, WPARAM wParam, 
   // Any other key (Enter, Backspace, a shortcut, AltGr's characters) goes to the app once that edit is done:
   // given to it now, it could act before the commit too. Modifiers stay the app's.
   const bool held = settling && !k.release && !ch && !(k.sym >= 0xffe1 && k.sym <= 0xffee);
-  if (held) hold(wParam, lParam);
+  if (held) hold(wParam, lParam, false);
+  if (settling) settleOwn_ = false;  // the server is gone: the keys behind it are the app's
   apply(context);
   return settling && !k.release && (ch || held);
 }
@@ -798,15 +811,35 @@ void TextService::apply(ITfContext *context) {
   if (deleting > 0 && commit.empty()) dropUndo();
   // A settling edit the app refused (a field read-only for a moment) is asked for again at the next key:
   // dropping it would let the server's next reply replace what it commits.
+  // Keys acting on the list wait for this drawing while something is typed (DrawQueue, #662).
+  if (context && (composition_ || !reply_.page.empty())) drawQueue_.ask(GetTickCount());
+  const uint32_t generation = drawGen_;
   if (context && FAILED(editSession(
                      context, clientId_,
-                     [this, context, commit](TfEditCookie ec) {
-                       const HRESULT hr = update(ec, context, commit);
+                     [this, context, commit, generation](TfEditCookie ec) {
+                       // Run late, after a focus change or a language switch: reply_ is another field's by now, and
+                       // what it settled is theirs (forgetHeld's callers).
+                       if (generation != drawGen_) return S_OK;
+                       HRESULT hr = update(ec, context, commit);
+                       // Drawing can call into the app, which can move the focus meanwhile.
+                       if (generation != drawGen_) return hr;
+                       // The keys that waited for this drawing go now, and what they bring is drawn here: from one
+                       // the server declined, the rest wait for this commit (settling_).
+                       if (sendHeld()) {
+                         const int deleting = std::exchange(reply_.deleteBefore, 0);
+                         const std::wstring undo = deleting > 0 ? undone(deleting) : std::wstring{};
+                         if (deleting > 0 && undo.empty()) dropUndo();
+                         hr = update(ec, context, undo);
+                         if (button_) button_->update();
+                         watchReadiness();
+                         watchUpdates();
+                       }
                        rejected_ = false;
                        if (std::exchange(settling_, false)) replay();
                        return hr;
                      },
                      !commit.empty()))) {
+    drawQueue_.pending = false;  // no drawing to wait for: the timer or the next key sends what waited
     rejected_ = settling_;
     if (!commit.empty()) dropUndo();
   }
@@ -815,10 +848,91 @@ void TextService::apply(ITfContext *context) {
   watchUpdates();
 }
 
-void TextService::hold(WPARAM wParam, LPARAM lParam) {
-  if (held_.empty()) heldFor_ = GetFocus();
-  Held h{wParam, lParam, {}};
+bool TextService::sendHeld() {
+  auto keys = drawQueue_.drawn();
+  stopDrawTimer();
+  if (keys.empty()) return false;
+  std::string commit = std::exchange(reply_.commit, {});
+  int deleting = std::exchange(reply_.deleteBefore, 0);
+  size_t i = 0;
+  bool answered = true;
+  for (; i < keys.size(); ++i) {
+    Request q = keys[i].first;
+    // A list the window waited for in vain shows before a key picks from it, as for a key typed now.
+    if (DrawQueue<Held>::actsOnList(q.key) && listWaiting_ && !boxWait()) showWaited();
+    q.boxWaitMs = boxWait();
+    if (!(answered = send(q))) break;
+    commit += std::exchange(reply_.commit, {});
+    if (reply_.deleteBefore) deleting = std::exchange(reply_.deleteBefore, 0);
+    if (!reply_.taken && !q.key.release) break;
+  }
+  if (i < keys.size()) {
+    // The server stopped answering: what showed goes in first, as unavailable() has it.
+    if (!answered) {
+      for (const Segment &seg : reply_.preedit.segments) commit += seg.text;
+      reply_.preedit = {};
+      reply_.page = {};
+      reply_.aux.clear();
+      reply_.icon = notReadyIcon(lang_, Readiness::Unavailable);
+    }
+    // The rest wait behind this edit's commit, as behind a settling edit: the key the server declined goes to the
+    // app, and the keys after it, or all of them when it didn't answer, come back to SebType, which takes each as
+    // typed then (never a letter to the app while composing).
+    for (size_t j = i; j < keys.size(); ++j) {
+      if (keys[j].first.key.release) continue;  // replayed with its key-down
+      Held h = keys[j].second;
+      h.own = !answered || j > i;
+      if (held_.empty()) heldFor_ = GetFocus();
+      held_.push_back(h);
+    }
+    settling_ = settleOwn_ = true;
+  }
+  reply_.commit = std::move(commit);
+  reply_.deleteBefore = deleting;
+  return true;
+}
+
+// The keys' own field, not the one focused now: a focus change drops them anyway (forgetHeld).
+void TextService::releaseHeld() {
+  ITfContext *context = drawContext_;
+  if (!context) return stopDrawTimer();
+  context->AddRef();  // sendHeld's stopDrawTimer lets go of drawContext_
+  if (sendHeld()) apply(context);
+  context->Release();
+}
+
+void TextService::forgetHeld() {
+  ++drawGen_;
+  dropHeld();
+}
+
+void TextService::dropHeld() {
+  drawQueue_ = {};
+  stopDrawTimer();
+}
+
+void TextService::stopDrawTimer() {
+  if (drawTimer_) KillTimer(nullptr, drawTimer_);
+  drawTimer_ = 0;
+  if (drawWaiting == this) drawWaiting = nullptr;
+  if (drawContext_) std::exchange(drawContext_, nullptr)->Release();
+}
+
+TextService::Held TextService::heldKey(WPARAM wParam, LPARAM lParam) {
+  Held h{wParam, lParam, {}, false};
   GetKeyboardState(h.state);
+  return h;
+}
+
+uint32_t TextService::boxWait() const {
+  const DWORD waited = GetTickCount() - listWaitSince_, wait = static_cast<DWORD>(kListWait.count());
+  return listWaiting_ && waited < wait ? wait - waited : 0;
+}
+
+void TextService::hold(WPARAM wParam, LPARAM lParam, bool own) {
+  if (held_.empty()) heldFor_ = GetFocus();
+  Held h = heldKey(wParam, lParam);
+  h.own = own;
   held_.push_back(h);
 }
 
@@ -837,7 +951,8 @@ void TextService::replay() {
     replayWindow_ = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, dllInstance, nullptr);
     SetWindowLongPtrW(replayWindow_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
   }
-  replayed_.insert(replayed_.end(), held_.begin(), held_.end());
+  // Keys held during a replay were held as a replayed key of SebType's came (Held::own): they go before the rest.
+  replayed_.insert(replayed_.begin(), held_.begin(), held_.end());
   held_.clear();
   if (replayWindow_ && !replayed_.empty() && !std::exchange(replaying_, true)) {
     GetKeyboardState(realState_);
@@ -846,6 +961,7 @@ void TextService::replay() {
 }
 
 void TextService::endReplay() {
+  replayOwn_ = false;
   if (std::exchange(replaying_, false)) {
     KillTimer(replayWindow_, 1);
     // The modifiers as they are now: the person may have let go of one meanwhile, and an app's modal loop
@@ -865,7 +981,7 @@ LRESULT CALLBACK TextService::replayProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
   // The key's WM_CHAR is posted as the app translates the key: this goes after it.
   if (msg == WM_TIMER)
     self->endReplay();  // a key the app hasn't finished with in a second: the person's keys are SebType's again
-  else if (msg == kReplayAfter) PostMessageW(hwnd, kReplayNext, 0, 0);
+  else if (msg == kReplayAfter) self->replayOwn_ = false, PostMessageW(hwnd, kReplayNext, 0, 0);
   else if (self->replayed_.empty() || GetFocus() != self->heldFor_)
     self->endReplay();  // the rest is dropped: not typed into another field
   else {
@@ -873,6 +989,7 @@ LRESULT CALLBACK TextService::replayProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
     self->replayed_.erase(self->replayed_.begin());
     SetTimer(hwnd, 1, 1000, nullptr);
     SetKeyboardState(h.state);
+    self->replayOwn_ = h.own;  // posted messages come before the keyboard's: the next key event is this one
     const bool sys = (h.state[VK_MENU] & 0x80) && !(h.state[VK_CONTROL] & 0x80);
     PostMessageW(self->heldFor_, sys ? WM_SYSKEYDOWN : WM_KEYDOWN, h.wParam, h.lParam & ~0xc0000000);
     PostMessageW(self->heldFor_, sys ? WM_SYSKEYUP : WM_KEYUP, h.wParam, h.lParam | 0xc0000000);
@@ -891,7 +1008,7 @@ bool TextService::keyEvent(ITfContext *context, WPARAM wParam, LPARAM lParam, bo
     return true;
   }
   tested_.pending = false;
-  if (replaying_ || !context) return true;
+  if ((replaying_ && !replayOwn_) || !context) return true;
   if (bypassed(context)) {  // a field disabled while a word was typed in it: there's no event for it, only the key
     dropComposition();
     return true;
@@ -907,17 +1024,56 @@ bool TextService::keyEvent(ITfContext *context, WPARAM wParam, LPARAM lParam, bo
   if (typesText(q.key) && window_ && window_->noticing()) window_->hide();
   if (q.key.sym == 0xff08 && (q.key.mods & mod::Ctrl) && !release && lang_ == Lang::Japanese)
     q.before = textBefore(context);
+  q.boxWaitMs = boxWait();
   // Behind a settling edit, every key waits its turn, whether or not the server answers again: its reply would
   // replace what the edit commits. Key-ups and modifiers are the app's.
   if (settling_) {
     if (release || (q.key.sym >= 0xffe1 && q.key.sym <= 0xffee)) return true;
-    hold(wParam, lParam);
+    hold(wParam, lParam, settleOwn_);
     if (rejected_) apply(context);
     *eaten = TRUE;
     if (test) tested_ = {wParam, release, true, true};
     return true;
   }
-  if (!send(q)) {
+  // While the window has yet to draw a key's reply, a key that acts on its list waits for it, and the keys after it
+  // wait too (DrawQueue, #662); a modifier meanwhile is the app's.
+  const DWORD now = GetTickCount();
+  if (drawQueue_.holds(q, heldKey(wParam, lParam), now)) {
+    if (!drawTimer_) {  // the keys go when the wait is over, even with no key after them
+      drawWaiting = this;
+      context->AddRef();
+      drawContext_ = context;
+      drawTimer_ = SetTimer(nullptr, 0, std::max<DWORD>(1, DrawQueue<Held>::kWait - (now - drawQueue_.since)),
+                            [](HWND, UINT, UINT_PTR, DWORD) {
+                              if (drawWaiting) drawWaiting->releaseHeld();
+                            });
+    }
+    *eaten = TRUE;
+    if (test) tested_ = {wParam, release, true, true};
+    return true;
+  }
+  if (!drawQueue_.keys.empty() && DrawQueue<Held>::modifier(q.key)) return true;
+  // The drawing never came: the keys that waited go first. From one the server didn't take on, they wait behind
+  // what they commit, and this key-down after them; a key-up is the app's.
+  std::string earlier;
+  int earlierDelete = 0;
+  if (sendHeld()) {
+    if (settling_) {
+      const bool held = !release && !DrawQueue<Held>::modifier(q.key);
+      if (held) hold(wParam, lParam, true);
+      apply(context);
+      *eaten = held;
+      if (test) tested_ = {wParam, release, held, true};
+      return true;
+    }
+    earlier = std::exchange(reply_.commit, {}), earlierDelete = std::exchange(reply_.deleteBefore, 0);
+  }
+  // A list the window waited for in vain shows before a key picks from it (the refresh shows it at its next tick).
+  if (DrawQueue<Held>::actsOnList(q.key) && listWaiting_ && !boxWait()) showWaited();
+  const bool answered = send(q);
+  reply_.commit.insert(0, earlier);
+  if (!reply_.deleteBefore) reply_.deleteBefore = earlierDelete;
+  if (!answered) {
     *eaten = unavailable(context, q.key, wParam, lParam);
     if (test) tested_ = {wParam, release, *eaten != FALSE, true};
     return true;
@@ -983,8 +1139,11 @@ void TextService::toggleLatin() {
 
 STDMETHODIMP TextService::OnCompositionTerminated(TfEditCookie ec, ITfComposition *composition) {
   if (composition == composition_) {
-    std::wstring typed;
-    if (send({Op::FocusOut})) typed = utf16(std::exchange(reply_.commit, {}));
+    dropHeld();  // they were for the list that showed
+    const Preedit shown = reply_.preedit;
+    const bool answered = send({.op = Op::FocusOut, .lang = lang_});
+    std::wstring typed = utf16(leftInField(answered, reply_, {}, shown));
+    reply_.commit.clear();  // typed in here, once
     if (!leaving_ && !active()) leaving_ = true;
     if (leaving_) typed.clear();  // the text goes, kana and all, for the next keyboard (#301)
     ITfRange *range = nullptr;

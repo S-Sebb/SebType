@@ -5,10 +5,12 @@
 
 #include <sebtype/types.h>
 
+#include <cctype>
 #include <cstdint>
 #include <algorithm>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace sebtype::win {
@@ -50,19 +52,36 @@ struct Request {
   // From #674: the app's thread that asks (Guarded), so a Refresh reads the typing only for the text service that
   // typed it: an app's windows on other threads have text services of their own. 0 from an older one.
   uint32_t thread = 0;
+  // From #662: how much longer the window keeps what it showed before the last key, waiting for that key's list
+  // (#694), in ms: a key that picks waits for that list as long, rather than pick from Rime's the server read
+  // meanwhile, which the window doesn't show. 0 when it doesn't wait, and from an older one.
+  uint32_t boxWaitMs = 0;
 };
 
 // Which app's typing the server's one core holds: the last to send a key or a pick, and its thread. A Reset
 // (pipe.h's Guarded) drops what is being typed only when it is that app's, never what another app typed since
-// (#275); a Refresh reads it only for that thread's text service, not another window's of the same app (#674).
+// (#275); a Refresh reads it, and a FocusOut commits it, only for that thread's text service, not another window's
+// of the same app (#674), nor an app whose FocusOut came after another app began typing (#688).
 struct Composer {
   uint32_t client = 0, thread = 0;
-  // Whether q is a Reset that may drop what is being typed, or a Refresh that may read it; a key or a pick makes
-  // q's app and thread the ones typing.
+  bool mine(const Request &q) const { return q.client == client && q.thread == thread; }
+  // A key-up from another app or thread than the one typing, late from the app typed in before: it neither takes
+  // the typing over nor reaches the core, where it would drop what the one typing has typed.
+  bool ignores(const Request &q) const { return q.op == Op::Key && q.key.release && !mine(q); }
+  // Whether q is a key or a pick from another app or thread than the one typing: what that one typed is dropped
+  // first, not carried on in q's field (#688); its own text service keeps what it showed (leftInField).
+  bool takesOver(const Request &q) const {
+    return (q.op == Op::Key || q.op == Op::Select || q.op == Op::Page || q.op == Op::Latin) && !mine(q);
+  }
+  // What was typed was dropped for another app (its focus turned the core to its language): no one's is typing,
+  // and the FocusOut of the app that typed it leaves in its field what it showed (leftInField).
+  void drop() { client = thread = 0; }
+  // Whether q is a Reset that may drop what is being typed, or a Refresh or FocusOut that may read or commit it;
+  // a key or a pick makes q's app and thread the ones typing.
   bool resets(const Request &q) {
     if (q.op == Op::Key || q.op == Op::Select || q.op == Op::Page || q.op == Op::Latin) client = q.client, thread = q.thread;
     if (q.op == Op::Reset) return q.client == client;
-    return q.op == Op::Refresh && q.client == client && q.thread == thread;
+    return (q.op == Op::Refresh || q.op == Op::FocusOut) && mine(q);
   }
 };
 
@@ -96,10 +115,56 @@ struct Reply {
   // From #674: a Refresh that came while the server's core was busy (日本語's suggestions, another app's request)
   // read nothing, so the app's thread doesn't wait: it asks again at its next tick. refreshed is false with it,
   // so a text service before it stops asking.
+  // Also a FocusOut's from an app that isn't the one typing (#688): what it is typing is another app's now.
   bool pending = false;
   // From #694: the key's list is still to come (Engine::listComing): the window keeps what it shows until it
   // does, so a key changes it once. A server before it never says so, and the window shows each reply.
   bool listComing = false;
+};
+
+// What a text service types into the field its focus or composition leaves (#277): the server's commit from its
+// FocusOut; or, from no server or one that says another app typed since (Reply::pending, #688), what the text
+// service has yet to commit and what it showed.
+inline std::string leftInField(bool answered, const Reply &reply, const std::string &unsent, const Preedit &shown) {
+  if (answered && !reply.pending) return reply.commit;
+  std::string text = unsent;
+  for (const Segment &seg : shown.segments) text += seg.text;
+  return text;
+}
+
+// Keys that wait for the window to draw what a key's reply brought (#662): the app runs that reply's edit, which
+// draws it, when it lets the text service write (TF_ES_ASYNCDONTCARE). Meanwhile, while something is typed, a key
+// that acts on the list (picks from it, pages it, moves its highlight) waits, and so does every key after it, in
+// order: they go to the server once the window has drawn, so a key picks from the list it showed. Not for more
+// than kWait: an app that never runs the edit doesn't keep the keys. Each key carries Extra: the text service's
+// key message, to hand the app a key the server didn't take.
+template <class Extra>
+struct DrawQueue {
+  static constexpr uint32_t kWait = 1000;  // ms
+  bool pending = false;  // a drawing edit is asked for and hasn't run
+  uint32_t since = 0;    // when it was asked for (GetTickCount)
+  std::vector<std::pair<Request, Extra>> keys;
+  static bool actsOnList(const Key &k) {
+    const uint32_t s = k.sym;
+    return !k.release && !(k.mods & (mod::Ctrl | mod::Alt)) &&
+           (s == ' ' || (s > 0x20 && s < 0x7f && !std::isalpha(static_cast<int>(s)) && s != '\'') ||
+            (s >= 0xffb0 && s <= 0xffb9) ||                       // the keypad's digits
+            s == 0xff52 || s == 0xff54 || s == 0xff55 || s == 0xff56);  // Up, Down, Page Up, Page Down
+  }
+  static bool modifier(const Key &k) { return k.sym >= 0xffe1 && k.sym <= 0xffee; }
+  void ask(uint32_t now) { pending = true, since = now; }
+  bool expired(uint32_t now) const { return now - since >= kWait; }
+  // Whether q waits (it is then in keys); a modifier never does, it stays the app's.
+  bool holds(const Request &q, const Extra &extra, uint32_t now) {
+    if (!pending || expired(now) || modifier(q.key) || (keys.empty() && !actsOnList(q.key))) return false;
+    keys.emplace_back(q, extra);
+    return true;
+  }
+  // The window drew (or won't): the keys that waited, in order.
+  std::vector<std::pair<Request, Extra>> drawn() {
+    pending = false;
+    return std::exchange(keys, {});
+  }
 };
 
 // Little-endian lengths and values, strings as UTF-8.
@@ -150,7 +215,7 @@ inline std::string encode(const Request &r) {
   w.u32(static_cast<uint32_t>(r.op));
   w.u32(r.key.sym), w.u32(r.key.mods), w.b(r.key.release);
   w.i32(r.index), w.b(r.next), w.u32(static_cast<uint32_t>(r.lang)), w.b(r.learning), w.u32(r.client);
-  w.s(r.before), w.u32(r.thread);
+  w.s(r.before), w.u32(r.thread), w.u32(r.boxWaitMs);
   return w.out;
 }
 
@@ -165,6 +230,7 @@ inline bool decode(const std::string &in, Request &r) {
   r.client = rd.atEnd() ? 0 : rd.u32();
   r.before = rd.atEnd() ? std::string{} : rd.s();
   r.thread = rd.atEnd() ? 0 : rd.u32();
+  r.boxWaitMs = rd.atEnd() ? 0 : rd.u32();
   return rd.ok();
 }
 

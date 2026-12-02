@@ -347,10 +347,10 @@ class Chinese final : public Engine {
 
   bool key(const Key &k) override {
     const bool plain = !k.release && !(k.mods & (mod::Ctrl | mod::Alt | mod::Super));
-    // The PCs' box may have read Rime's list for this key (Windows' server reads the page for every reply) while it
-    // still shows the last key's and waits for the model's: that list is no more shown than one never read.
-    if (plain && rime_->composing() && (shownRev_ != rev_ || (paths_.boxWaits && !modelShown_)) && picks(k.sym))
-      catchUp();
+    // The box still waits for this key's list (#662): what the host read meanwhile isn't what shows.
+    // A host that doesn't say (Linux, which doesn't read the list while its box waits) is taken as still waiting.
+    const bool boxWaits = boxLeft_ ? *boxLeft_ > std::chrono::milliseconds::zero() : paths_.boxWaits;
+    if (plain && rime_->composing() && (shownRev_ != rev_ || (boxWaits && !modelShown_)) && picks(k.sym)) catchUp();
     if (plain && rime_->composing() && modelShown_) {
       // What Rime would commit or highlight is in its own order: the model's list picks and highlights in
       // its own instead. Paging keys are rime-ice's: Page Up/Down and - =.
@@ -538,6 +538,9 @@ class Chinese final : public Engine {
     const auto left = std::chrono::ceil<std::chrono::milliseconds>(*heldUntil_ - std::chrono::steady_clock::now());
     return std::max(left, std::chrono::milliseconds(1));
   }
+  void setBoxWait(std::chrono::milliseconds left) override {
+    if (paths_.boxWaits) boxLeft_ = left;
+  }
   std::string input() override { return rime_->input(); }
 
  private:
@@ -585,7 +588,11 @@ class Chinese final : public Engine {
       TraceSection section(name);
       const char *outcome;
       std::unique_lock l(mutex_);
-      const auto until = paths_.boxWaits && waitFrom_ ? *waitFrom_ + kListWait : std::chrono::steady_clock::now() + kHold;
+      const auto now = std::chrono::steady_clock::now();
+      auto until = paths_.boxWaits && waitFrom_ ? *waitFrom_ + kListWait : now + kHold;
+      // A host that says how much longer its box waits (Windows', #662) waits no longer: past that the box shows
+      // Rime's list, which the key then picks from.
+      if (boxLeft_) until = std::min(until, now + *boxLeft_);
       if (resultRev_ == rev_) outcome = "ready";
       else if (!holding()) outcome = "skipped";
       else if (done_.wait_until(l, until, [&] { return !holding(); })) outcome = "waited";
@@ -1045,6 +1052,7 @@ class Chinese final : public Engine {
   std::vector<Item> shown_;
   uint64_t shownRev_ = ~uint64_t{0};
   bool modelShown_ = false;  // shown_ is the model's
+  std::optional<std::chrono::milliseconds> boxLeft_;  // setBoxWait's, from a host that says
   bool paging_ = false;      // page() reads shown_ as it is
   bool shownComposing_ = false;  // shown_ was made for something being typed
   std::string shownInput_;       // Rime's input shown_ was made for
