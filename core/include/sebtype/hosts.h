@@ -89,12 +89,6 @@ struct ChineseModelPaths {
   // this engine committed and the characters it let through, and any other key it lets through with nothing
   // composing (Backspace, an arrow, Ctrl+A) or a focus change ends it, as the app's text is no longer known.
   bool fieldText = true;
-  // A key's list never changes once it shows (#694, #711): each key's list weighs Rime's correction of what is
-  // typed (#478) in it, and the list shown stays until the model's comes, up to kListWait (not just kHold), as
-  // does a key that picks. The PCs' box also keeps what it shows while listComing(); the phone's strip asks again
-  // at kListWait. Without it Rime's list shows past kHold and the correction is weighed once typing pauses
-  // (kFixPause), redrawing the list when it moves.
-  bool boxWaits = false;
   // The model's threads spin between decodes (llama.cpp's polling) instead of sleeping: Linux and Windows turn it off (#666, #676).
   bool polling = true;
 };

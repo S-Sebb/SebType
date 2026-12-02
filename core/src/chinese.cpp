@@ -38,11 +38,11 @@
 // 繁: Rime converts its own candidates (rime-ice's traditionalization); the model reads simplified text, so
 // OpenCC's t2s turns Rime's candidates and the field's text into it, and s2t the model's into 繁.
 //
-// Typos that read as valid pinyin (#478: yuelaiyuxiao, 越来越小 meant): once the model's list for the input
-// has shown, the worker asks READY again, and on that turn of the caller's thread Rime reads the input with
-// typo corrections in a session of its own (Engine::corrections). The model scores those on the worker, and
-// the list changes once more: the correction first when the model is about as sure of it as of the list's
-// first, else on the first page when nearly as sure. Keys never wait for either.
+// Typos that read as valid pinyin (#478: yuelaiyuxiao, 越来越小 meant): when Rime has typo corrections enabled
+// (Engine::corrects), the caller's thread reads Rime's best correction in a session of its own
+// (Engine::corrections) and passes it to the worker. The model weighs it against its list before the list
+// shows (#694, #711): first when the model is about as sure of it as of the list's first, else on the first
+// page when nearly as sure.
 #include <sebtype/hosts.h>
 
 #include <opencc.h>
@@ -94,18 +94,13 @@ constexpr size_t kNextWords = 5;
 constexpr int kTypos = 2;
 constexpr size_t kContextBytes = 1000;  // the field's text before the cursor kept; the model reads 64 characters
 constexpr int kTeachCandidates = 60;    // Rime's candidates searched for each piece of a model's candidate
-// How long the list shown waits for the model's after a change, so a key changes it once (#450): the phone's
-// rankings and next words take 14-107 ms at p95, by its cores (docs/perf/2026-11-19-chinese-model.md).
-constexpr std::chrono::milliseconds kHold{100};
 // Phrase-level correction (#478): how far (log probability) Rime's best correction may trail the list's first
 // and still go first, or go last on the first page. Tuned on the slip set with the clean sets as the guard
 // (android/test/chinese-lm/tune_fix.py, with #482's weights for text typed alone): the model's own beam already
 // finds most of what it is surer of, and trailing by more than 0.5 cost the partial-pinyin and abbreviation sets
 // their first places; weighing Rime's next corrections too gained nothing. The correction counts as Rime's 5th
-// candidate, also alone: it is Rime's reading, where the beam's guesses get kAloneOwnPenalty. The model weighs it
-// once typing pauses for kFixPause.
+// candidate, also alone: it is Rime's reading, where the beam's guesses get kAloneOwnPenalty.
 constexpr float kFixLead = 0.5f, kFixFloor = 4;
-constexpr std::chrono::milliseconds kFixPause{300};
 namespace ks {
 constexpr uint32_t space = 0x20, BackSpace = 0xff08, Up = 0xff52, Down = 0xff54, Page_Up = 0xff55, Page_Down = 0xff56,
                    KP_0 = 0xffb0;
@@ -349,7 +344,7 @@ class Chinese final : public Engine {
     const bool plain = !k.release && !(k.mods & (mod::Ctrl | mod::Alt | mod::Super));
     // The PCs' box may have read Rime's list for this key (Windows' server reads the page for every reply) while it
     // still shows the last key's and waits for the model's: that list is no more shown than one never read.
-    if (plain && rime_->composing() && (shownRev_ != rev_ || (paths_.boxWaits && !modelShown_)) && picks(k.sym))
+    if (plain && rime_->composing() && (shownRev_ != rev_ || !modelShown_) && picks(k.sym))
       catchUp();
     if (plain && rime_->composing() && modelShown_) {
       // What Rime would commit or highlight is in its own order: the model's list picks and highlights in
@@ -400,7 +395,7 @@ class Chinese final : public Engine {
   // composing.
   // Commits what shows first, as Space does: the phone's long-press punctuation (？) waits as it does (#711).
   void flush() override {
-    if (rime_->composing() && (shownRev_ != rev_ || (paths_.boxWaits && !modelShown_))) catchUp("SebType flush");
+    if (rime_->composing() && (shownRev_ != rev_ || !modelShown_)) catchUp("SebType flush");
     if (rime_->composing() && modelShown_ && shownRev_ == rev_ && !shown_.empty()) pick(highlight_);
     rime_->flush();
     changed();
@@ -430,9 +425,7 @@ class Chinese final : public Engine {
   }
   bool candidateAt(int index, Candidate &out) override {
     if (index < 0) return false;
-    // The turn for Rime's corrections (#478) is a list made again: the PCs' hosts read the box only through here.
-    if (!paging_ && (static_cast<int>(shown_.size()) <= index || shownRev_ != rev_ || shownResult_ != results_ ||
-                     (fixDue_ == rev_ && fixAsked_ != rev_)))
+    if (!paging_ && (static_cast<int>(shown_.size()) <= index || shownRev_ != rev_ || shownResult_ != results_))
       list(index + 1 + std::max(rime_->pageSize(), 1));
     if (index >= static_cast<int>(shown_.size())) return false;
     out = shown_[index].candidate;
@@ -523,8 +516,7 @@ class Chinese final : public Engine {
   bool available() override { return rime_->available(); }
   bool updating() override {
     std::lock_guard g(mutex_);
-    if (askedRev_ == rev_ && resultRev_ != rev_ && (loading_ || model_)) return true;
-    return fixDue_ == rev_ && fixDone_ != rev_;  // Rime's corrections are still to be weighed (#478)
+    return coming();
   }
   // Also a list later than the hold: the box waits for it rather than show Rime's and then reorder (#694).
   bool listComing() override {
@@ -555,10 +547,7 @@ class Chinese final : public Engine {
     std::vector<std::string> rime;  // Rime's candidates the model scores
     std::vector<int> rimeIndex;     // their indexes in Rime's list
     bool traditional;
-    bool fixable = false;           // Rime can correct the input (#478)
-    // Rime's best correction of the input, for the list made already (#478); with the input on the PCs, weighed
-    // in the list it makes (#694)
-    std::string fix;
+    std::string fix;                     // Rime's best correction of the input, weighed in the list (#478, #694, #711)
     int pageSize = 0;
     std::vector<std::string> syllables;  // Rime's, for the input
     bool word = false;                   // Rime's first is a dictionary word for all of it (#503)
@@ -579,23 +568,16 @@ class Chinese final : public Engine {
   // engine thread, not the main one (NativeCore.post).
   // The wait is traced as English's space is, which android/perf/perf.sh reads per key: a "SebType space"
   // section as long as the wait, holding one named by what the key found: the model's list "ready", "waited"
-  // for, "late" (the wait timed out), or "skipped" (not expected within kHold, or no model) (#639).
+  // for, "late" (the wait timed out), or "skipped" (hold already expired, or no model) (#639).
   void catchUp(const char *name = "SebType space") {
     {
       TraceSection section(name);
       const char *outcome;
       std::unique_lock l(mutex_);
-      const auto until = paths_.boxWaits && waitFrom_ ? *waitFrom_ + kListWait : std::chrono::steady_clock::now() + kHold;
       if (resultRev_ == rev_) outcome = "ready";
       else if (!holding()) outcome = "skipped";
-      else if (done_.wait_until(l, until, [&] { return !holding(); })) outcome = "waited";
-      else {
-        // The model's lists take longer now than the last one that came: until one comes again, keys neither
-        // hold the list nor wait for it. On a slow phone typed on fast, every list after a quick one is dropped
-        // for the next key, and every Space waited in vain (#639).
-        outcome = "late";
-        jobTime_ = kHold + std::chrono::milliseconds(1);
-      }
+      else if (done_.wait_until(l, *waitFrom_ + kListWait, [&] { return !holding(); })) outcome = "waited";
+      else outcome = "late";
       TraceSection mark(outcome);
     }
     list(std::max(rime_->pageSize(), 1) + 1);
@@ -603,13 +585,11 @@ class Chinese final : public Engine {
   // Under mutex_: the model's list for this revision is still to come, also while the model loads (after the
   // phone's idle stop): a load that fails ends it.
   bool coming() const { return askedRev_ == rev_ && resultRev_ != rev_ && (model_ || loading_); }
-  // Under mutex_: the list shown stays, as the model's for this revision is expected within kHold (#450). With
-  // boxWaits it stays until the model's comes, up to kListWait from the first list asked for since one came (#694,
-  // #711): past that, Rime's shows at each key until the model's comes.
+  // Under mutex_: the list shown stays until the model's comes, up to kListWait from the first list asked for
+  // since one came (#450, #694, #711): past that, Rime's shows at each key until the model's comes.
   bool holding() const {
     if (!coming()) return false;
-    if (paths_.boxWaits) return waitFrom_ && std::chrono::steady_clock::now() - *waitFrom_ < kListWait;
-    return jobTime_ <= kHold;
+    return waitFrom_ && std::chrono::steady_clock::now() - *waitFrom_ < kListWait;
   }
 
   // Keys Rime takes as "commit the first candidate, then this": printable ASCII but letters, digits, the
@@ -624,18 +604,16 @@ class Chinese final : public Engine {
   // Makes the list shown for the current revision, up to MAX of Rime's: the model's first when it has come,
   // then Rime's others in Rime's order. A candidate of the model's own that Rime has too is Rime's.
   void list(int max) {
-    // The model's list for the input has shown, and the worker asked for this turn: Rime's corrections (#478).
-    if (modelShown_ && shownRev_ == rev_ && fixDue_ == rev_ && fixAsked_ != rev_) askFixes();
     std::vector<Item> items;
     std::optional<std::vector<Item>> model;
     {
       std::lock_guard g(mutex_);
       shownResult_ = results_;
       if (resultRev_ == rev_) model = result_;
-      // Until the model's list comes the one shown stays, while it is expected within kHold: a key changes the
-      // list once, not to Rime's and then to the model's (#450).
+      // Until the model's list comes the one shown stays, up to kListWait: a key changes the list once, not to
+      // Rime's and then to the model's (#450, #694, #711).
       else if (holding()) {
-        if (paths_.boxWaits) heldUntil_ = *waitFrom_ + kListWait;
+        heldUntil_ = *waitFrom_ + kListWait;
         return;
       }
       heldUntil_.reset();
@@ -682,25 +660,11 @@ class Chinese final : public Engine {
     shownComposing_ = rime_->composing();
     shownInput_ = rime_->input();
     modelShown_ = model.has_value();
-    // The harness waits for the corrected list too.
-    if (paths_.synchronous && modelShown_ && fixDue_ == rev_ && fixAsked_ != rev_) list(max);
   }
 
-  // The second job for this revision: Rime's corrections of its input, which the model weighs against the
-  // list it made.
-  void askFixes() {
-    fixAsked_ = rev_;
-    TraceSection section("SebType zh fixes");
-    Job job{rev_, context_, rime_->input(), {}, {}, rime_->alternate()};
-    job.pageSize = rime_->pageSize();
-    job.syllables = syllableList(rime_->preedit().text());  // to learn a correction picked under (#518)
-    job.fix = correction(job.input);
-    if (!job.fix.empty()) return want(std::move(job));
-    std::lock_guard g(mutex_);
-    fixDone_ = rev_;  // none to weigh
-  }
   // Rime's best correction of INPUT that is all Han, or "".
   std::string correction(const std::string &input) {
+    TraceSection section("SebType zh fixes");
     for (auto &c : rime_->corrections(input, 4))
       if (const auto cps = codePoints(c.text); !cps.empty() && std::ranges::all_of(cps, han)) return std::move(c.text);
     return {};
@@ -817,9 +781,7 @@ class Chinese final : public Engine {
       for (size_t i = 0; i < rime.size(); i++)
         if (wholeInput(rime[i].text, n)) job.rime.push_back(rime[i].text), job.rimeIndex.push_back(int(i));
       job.word = !rime.empty() && !rime[0].sentence && wholeInput(rime[0].text, n);
-      job.fixable = rime_->corrects();
-      if (job.fixable && paths_.boxWaits) {
-        job.fixable = false;
+      if (rime_->corrects()) {
         job.pageSize = rime_->pageSize();
         job.fix = correction(job.input);
       }
@@ -874,34 +836,13 @@ class Chinese final : public Engine {
       if (stop_) return;
       Job job = std::move(*wanted_);
       wanted_.reset();
-      // Corrections weigh against the list made for the same revision, which must have come.
-      std::vector<Item> made;
-      std::optional<float> first;  // the score of the list's first, which a correction must beat
-      const bool fixing = !job.fix.empty() && !paths_.boxWaits;  // a second job, for the list made already
-      if (fixing) {
-        // A key meanwhile drops it, so the next key's list never waits behind it.
-        if (!paths_.synchronous && wake_.wait_for(l, kFixPause, [&] { return stop_ || wanted_ || revNow_ != job.rev; }))
-          continue;
-        if (resultRev_ != job.rev || !resultFirst_) {
-          fixDone_ = job.rev;
-          continue;
-        }
-        made = result_;
-        first = resultFirst_;
-      }
       working_ = job.rev;
-      const auto start = std::chrono::steady_clock::now();
-      std::chrono::steady_clock::duration fixTime{};  // the PCs' inline correction, which the hold doesn't measure
       l.unlock();
       std::vector<Item> items;
-      bool changed = true;
+      std::optional<float> first;  // the score of the list's first, which a correction must beat
       std::string context = job.traditional ? t2s(job.context) : job.context;
       try {
-        if (fixing) {
-          TraceSection section("SebType zh fix");
-          items = std::move(made);
-          changed = fix(*model, readings, job, context, items, *first, s2t);
-        } else if (job.input.empty()) {
+        if (job.input.empty()) {
           TraceSection section("SebType zh next");
           for (const auto &w : model->nextWords(context, kNextWords)) items.push_back(own(w.text, job.traditional, s2t));
         } else {
@@ -909,9 +850,7 @@ class Chinese final : public Engine {
           items = rank(*model, readings, job, context, t2s, s2t, first);
           if (!job.fix.empty() && first) {
             TraceSection fixSection("SebType zh fix");
-            const auto from = std::chrono::steady_clock::now();
             fix(*model, readings, job, context, items, *first, s2t);
-            fixTime = std::chrono::steady_clock::now() - from;
           }
         }
       } catch (const std::exception &e) {
@@ -931,26 +870,12 @@ class Chinese final : public Engine {
           if (it.rime < 0 && wholeInput(it.simplified, job.syllables.size())) it.code = code;
       }
       result_ = std::move(items);
-      resultFirst_ = first;
       resultRev_ = job.rev;
       if (job.rev == askedRev_) waitFrom_.reset();  // the list asked for last has come: the next one waits anew
       results_++;
-      // Rankings only: the next words come faster, and would undo a wait's finding that rankings are late (#639)
-      if (!fixing && !job.input.empty()) jobTime_ = std::chrono::steady_clock::now() - start - fixTime;
-      else fixDone_ = job.rev;
-      // A list for the input: once it has shown, the caller's thread looks up the corrections (askFixes).
-      const bool fixes = job.fixable && !fixing && first;
-      if (fixes) fixDue_ = job.rev;
       done_.notify_all();
       l.unlock();
-      if (ready_ && changed) {  // a correction that changed nothing redraws nothing
-        // Marks a winning correction's redraw for android/perf/keys.sql (#687): ready_ only posts it, so its frames
-        // start after this section begins. The correction's own "zh fix" section can't: a stale one leaves it too.
-        std::optional<TraceSection> fixed;
-        if (fixing) fixed.emplace("SebType zh fixed");
-        ready_();
-      }
-      if (ready_ && fixes) ready_();
+      if (ready_) ready_();
       l.lock();
     }
   }
@@ -1007,29 +932,27 @@ class Chinese final : public Engine {
   }
 
   // Puts Rime's correction into the model's list ITEMS, whose first scored FIRST: first when the model is
-  // at most kFixLead less sure of it, last on the first page when at most kFixFloor less sure. False if it
-  // stays where it is.
-  bool fix(zh_lm::Model &model, const Readings &readings, const Job &job, const std::string &context,
+  // at most kFixLead less sure of it, last on the first page when at most kFixFloor less sure.
+  void fix(zh_lm::Model &model, const Readings &readings, const Job &job, const std::string &context,
            std::vector<Item> &items, float first, Converter &s2t) {
     std::string letters;
     for (char c : job.input)
       if (c != '\'') letters += c;
-    if (readings.edits(job.fix, letters) > kTypos) return false;  // as the model's own (#563)
+    if (readings.edits(job.fix, letters) > kTypos) return;  // as the model's own (#563)
     const float lp = model.score(context, letters, {job.fix})[0] - kRankWeight * std::log1p(kOwnRank) +
                      kPlainWeight * model.plain(context, {job.fix})[0];
     size_t at;
     if (lp > first - kFixLead) at = 0;
     else if (lp > first - kFixFloor) at = std::max(job.pageSize, 1) - 1;
-    else return false;
+    else return;
     Item item = own(job.fix, job.traditional, s2t);
     if (const auto same = std::ranges::find(items, job.fix, &Item::simplified); same != items.end()) {
-      if (size_t(same - items.begin()) <= at) return false;  // as high already
+      if (size_t(same - items.begin()) <= at) return;  // as high already
       item = std::move(*same);
       item.misread = false;  // Rime's reading
       items.erase(same);
     }
     items.insert(items.begin() + std::min(at, items.size()), std::move(item));
-    return true;
   }
 
   std::unique_ptr<Engine> rime_;
@@ -1049,9 +972,8 @@ class Chinese final : public Engine {
   bool shownComposing_ = false;  // shown_ was made for something being typed
   std::string shownInput_;       // Rime's input shown_ was made for
   int highlight_ = 0;        // in shown_, while it is the model's
-  // With boxWaits: when the hold that kept shown_ the last time list() ran ends
+  // When the hold that kept shown_ the last time list() ran ends
   std::optional<std::chrono::steady_clock::time_point> heldUntil_;
-  uint64_t fixAsked_ = ~uint64_t{0};  // the revision whose corrections were looked up
   uint64_t shownResult_ = 0;          // results_ when shown_ was made
 
   // Shared with the worker, under mutex_ (revNow_ also read in the model's steps).
@@ -1061,15 +983,11 @@ class Chinese final : public Engine {
   bool stop_ = false, loading_ = true, model_ = false;
   std::optional<Job> wanted_;
   std::vector<Item> result_;
-  std::optional<float> resultFirst_;  // the model's score of result_'s first
   uint64_t resultRev_ = ~uint64_t{0};
   std::atomic<uint64_t> results_{0};             // lists that came, ever
-  std::atomic<uint64_t> fixDue_{~uint64_t{0}};   // the revision whose corrections the worker asked for (#478)
-  uint64_t fixDone_ = ~uint64_t{0};             // the revision whose corrections were weighed, or had none
   uint64_t askedRev_ = ~uint64_t{0};          // the last revision the model was asked a list for
-  // With boxWaits: since when lists have been asked for with none come since, which holding() bounds (#711)
+  // Since when lists have been asked for with none come since, which holding() bounds (#711)
   std::optional<std::chrono::steady_clock::time_point> waitFrom_;
-  std::chrono::steady_clock::duration jobTime_{};  // how long the last ranking that came took, or past kHold after a wait timed out
   std::atomic<uint64_t> revNow_{0};
   std::atomic<uint64_t> working_{~uint64_t{0}};
 };

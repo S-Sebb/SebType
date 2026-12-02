@@ -130,7 +130,6 @@ std::unique_ptr<Engine> makeEngine(Lang lang) {
     paths.polling = false;
     paths.nextWords = false;  // the box shows only while typing, as with Rime alone
     paths.fieldText = false;  // the context is what was typed since the last key the app took itself
-    paths.boxWaits = true;   // the box never reorders a key's list (#694)
     paths.readings = u8(knownFolder(FOLDERID_RoamingAppData) / L"Rime" / L"sebtype_readings.txt");  // setup unzips SebType's Chinese data there
     return withChineseModel(std::move(rime), paths, nullptr);
   }

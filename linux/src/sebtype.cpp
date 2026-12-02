@@ -118,7 +118,6 @@ std::unique_ptr<Engine> SebTypeEngine::makeEngine(Lang lang) {
     paths.polling = false;
     paths.nextWords = false;  // the box shows only while typing, as with Rime alone
     paths.fieldText = false;  // the context is what was typed since the last key the app took itself
-    paths.boxWaits = true;   // the box never reorders a key's list (#694)
     paths.readings = (rimeUser / "sebtype_readings.txt").string();  // from SebType's Chinese data, as OpenCC's
     // The model's list arrives on its worker: drawn from Fcitx5's loop, in the box as it is (#495).
     return withChineseModel(std::move(rime), paths, [this] {
