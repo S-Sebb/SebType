@@ -124,6 +124,8 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         get() = prefs.getFloat(heightKey, 1f)
         set(value) = prefs.edit().putFloat(heightKey, value).apply()
     private val refreshClip = Runnable { refresh() }
+    /** When core stops holding 中文's list shown for the model's, Rime's shows if that hasn't come (#711) */
+    private val listWaitOver = Runnable { NativeCore.onChineseReady?.run() }
     /** Keyboard Modes shows the height in place of the modes (Resize Keyboard) */
     private var resizing = false
     /** What the last shown result was typing; keys still on the engine thread may have changed it. */
@@ -579,18 +581,9 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             return
         }
         // A long-press choice the engine has no key for (？, …): what is typed goes first. In 中文 that is
-        // the first candidate, as Rime's own punctuation does.
-        val chinese = lang == CHINESE
-        post({
-            buildList {
-                if (engineComposing) {
-                    add(if (chinese && state().candidates.isNotEmpty()) selectCandidate(0) else flush())
-                    if (last().preedit.isNotEmpty()) add(flush())
-                    last().recorded()
-                }
-            }
-        }) { states ->
-            states.forEach { show(it) }
+        // the first candidate of the list for all of it, as Rime's own punctuation and Space commit (#711).
+        post({ if (engineComposing) flush().recorded() else null }) { st ->
+            if (st != null) show(st)
             editor.commit(text)
         }
     }
@@ -775,6 +768,8 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             if (st.commit.isNotEmpty() && lang == CHINESE) Sync.onChineseCommit(this)
         }
         state = st
+        bar.removeCallbacks(listWaitOver)
+        if (st.listHeldMs > 0) bar.postDelayed(listWaitOver, maxOf(0, st.heldUntil - android.os.SystemClock.uptimeMillis()))
         if (expanded && st.candidates.isEmpty()) expanded = false
         refresh()
         return true

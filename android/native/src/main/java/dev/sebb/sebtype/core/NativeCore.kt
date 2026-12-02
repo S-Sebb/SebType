@@ -208,6 +208,11 @@ class NativeState(
     @JvmField val comments: Array<String>,
     /** The highlighted candidate, -1 for none */
     @JvmField val selected: Int,
+    /** For how many ms more the candidates stay as they were, waiting for 中文's model's list for this key (#711) */
+    @JvmField val listHeldMs: Int = 0,
 ) {
+    /** When to ask again for the list ([listHeldMs]), from when the state was read, not shown (#711) */
+    val heldUntil = if (listHeldMs > 0) android.os.SystemClock.uptimeMillis() + listHeldMs else 0L
+
     val preedit: String get() = segments.joinToString("")
 }

@@ -398,7 +398,9 @@ class Chinese final : public Engine {
   // candidate, taught to Rime as a pick would be; Rime's own preview when the model's list isn't shown. A
   // Rime candidate for part of the input leaves the rest, which Rime's flush commits after it: nothing stays
   // composing.
+  // Commits what shows first, as Space does: the phone's long-press punctuation (？) waits as it does (#711).
   void flush() override {
+    if (rime_->composing() && (shownRev_ != rev_ || (paths_.boxWaits && !modelShown_))) catchUp("SebType flush");
     if (rime_->composing() && modelShown_ && shownRev_ == rev_ && !shown_.empty()) pick(highlight_);
     rime_->flush();
     changed();
@@ -529,6 +531,13 @@ class Chinese final : public Engine {
     std::lock_guard g(mutex_);
     return coming();
   }
+  // Of the list last made (candidates()), not read apart from it: a hold that ended between the two still asks
+  // again, at once.
+  std::chrono::milliseconds listHeld() override {
+    if (!heldUntil_) return {};
+    const auto left = std::chrono::ceil<std::chrono::milliseconds>(*heldUntil_ - std::chrono::steady_clock::now());
+    return std::max(left, std::chrono::milliseconds(1));
+  }
   std::string input() override { return rime_->input(); }
 
  private:
@@ -564,23 +573,22 @@ class Chinese final : public Engine {
   static bool picks(uint32_t sym) { return sym == ks::space || digitOf(sym) > 0 || commitsFirst(sym); }
 
   // The box or the phone's strip shows the list from before the last key until the model's comes (#450): a key
-  // that picks meanwhile waits for it, up to the hold's own bound (the PCs' box's, kListWait, #694), and the list is made again, the model's or,
-  // if it hasn't come, Rime's. What the key commits is then from what shows next (#627, #639). Keys typed
+  // that picks meanwhile waits for it, while the hold lasts, and the list is made again, the model's or, if it
+  // hasn't come, Rime's. What the key commits is then from what shows next (#627, #639). Keys typed
   // meanwhile wait in the host's queue: every host hands keys to the engine one at a time, the phone's on its
   // engine thread, not the main one (NativeCore.post).
   // The wait is traced as English's space is, which android/perf/perf.sh reads per key: a "SebType space"
   // section as long as the wait, holding one named by what the key found: the model's list "ready", "waited"
   // for, "late" (the wait timed out), or "skipped" (not expected within kHold, or no model) (#639).
-  void catchUp() {
+  void catchUp(const char *name = "SebType space") {
     {
-      TraceSection section("SebType space");
+      TraceSection section(name);
       const char *outcome;
       std::unique_lock l(mutex_);
-      // The PCs' box waits for the list longer than the hold (#694): the key commits from that list too.
-      const auto waits = [&] { return paths_.boxWaits ? coming() : holding(); };
+      const auto until = paths_.boxWaits && waitFrom_ ? *waitFrom_ + kListWait : std::chrono::steady_clock::now() + kHold;
       if (resultRev_ == rev_) outcome = "ready";
-      else if (!waits()) outcome = "skipped";
-      else if (done_.wait_for(l, paths_.boxWaits ? kListWait : kHold, [&] { return !waits(); })) outcome = "waited";
+      else if (!holding()) outcome = "skipped";
+      else if (done_.wait_until(l, until, [&] { return !holding(); })) outcome = "waited";
       else {
         // The model's lists take longer now than the last one that came: until one comes again, keys neither
         // hold the list nor wait for it. On a slow phone typed on fast, every list after a quick one is dropped
@@ -592,10 +600,17 @@ class Chinese final : public Engine {
     }
     list(std::max(rime_->pageSize(), 1) + 1);
   }
-  // Under mutex_: the model's list for this revision is still to come.
-  bool coming() const { return askedRev_ == rev_ && resultRev_ != rev_ && model_; }
-  // Under mutex_: the list shown stays, as the model's for this revision is expected within kHold (#450).
-  bool holding() const { return coming() && jobTime_ <= kHold; }
+  // Under mutex_: the model's list for this revision is still to come, also while the model loads (after the
+  // phone's idle stop): a load that fails ends it.
+  bool coming() const { return askedRev_ == rev_ && resultRev_ != rev_ && (model_ || loading_); }
+  // Under mutex_: the list shown stays, as the model's for this revision is expected within kHold (#450). With
+  // boxWaits it stays until the model's comes, up to kListWait from the first list asked for since one came (#694,
+  // #711): past that, Rime's shows at each key until the model's comes.
+  bool holding() const {
+    if (!coming()) return false;
+    if (paths_.boxWaits) return waitFrom_ && std::chrono::steady_clock::now() - *waitFrom_ < kListWait;
+    return jobTime_ <= kHold;
+  }
 
   // Keys Rime takes as "commit the first candidate, then this": printable ASCII but letters, digits, the
   // syllable separator ' and rime-ice's bindings - = [ ] (paging, a candidate's first or last character).
@@ -619,7 +634,12 @@ class Chinese final : public Engine {
       if (resultRev_ == rev_) model = result_;
       // Until the model's list comes the one shown stays, while it is expected within kHold: a key changes the
       // list once, not to Rime's and then to the model's (#450).
-      else if (holding()) return;
+      else if (holding()) {
+        if (paths_.boxWaits) heldUntil_ = *waitFrom_ + kListWait;
+        return;
+      }
+      heldUntil_.reset();
+      if (!coming()) waitFrom_.reset();
     }
     // Two of Rime's pages (10): about what the phone's bar and its expanded view's first row show, so the
     // common characters of what was typed come first (淡 is Rime's 6th for dan).
@@ -814,8 +834,12 @@ class Chinese final : public Engine {
     const bool asked = job.has_value();
     wanted_ = std::move(job);
     revNow_ = rev_;
-    if (!asked) return;
+    if (!asked) {
+      waitFrom_.reset();
+      return;
+    }
     askedRev_ = rev_;
+    if (!waitFrom_) waitFrom_ = std::chrono::steady_clock::now();
     const uint64_t before = results_;
     wake_.notify_all();
     if (paths_.synchronous)
@@ -838,7 +862,12 @@ class Chinese final : public Engine {
     loading_ = false;
     model_ = model != nullptr;
     done_.notify_all();
-    if (!model) return;  // Rime alone
+    if (!model) {  // Rime alone: a list held while it loaded shows Rime's now
+      const bool held = askedRev_ == revNow_;
+      l.unlock();
+      if (held && ready_) ready_();
+      return;
+    }
     model->stale = [this] { return revNow_.load() != working_; };
     for (;;) {
       wake_.wait(l, [&] { return stop_ || wanted_; });
@@ -904,6 +933,7 @@ class Chinese final : public Engine {
       result_ = std::move(items);
       resultFirst_ = first;
       resultRev_ = job.rev;
+      if (job.rev == askedRev_) waitFrom_.reset();  // the list asked for last has come: the next one waits anew
       results_++;
       // Rankings only: the next words come faster, and would undo a wait's finding that rankings are late (#639)
       if (!fixing && !job.input.empty()) jobTime_ = std::chrono::steady_clock::now() - start - fixTime;
@@ -1019,6 +1049,8 @@ class Chinese final : public Engine {
   bool shownComposing_ = false;  // shown_ was made for something being typed
   std::string shownInput_;       // Rime's input shown_ was made for
   int highlight_ = 0;        // in shown_, while it is the model's
+  // With boxWaits: when the hold that kept shown_ the last time list() ran ends
+  std::optional<std::chrono::steady_clock::time_point> heldUntil_;
   uint64_t fixAsked_ = ~uint64_t{0};  // the revision whose corrections were looked up
   uint64_t shownResult_ = 0;          // results_ when shown_ was made
 
@@ -1035,6 +1067,8 @@ class Chinese final : public Engine {
   std::atomic<uint64_t> fixDue_{~uint64_t{0}};   // the revision whose corrections the worker asked for (#478)
   uint64_t fixDone_ = ~uint64_t{0};             // the revision whose corrections were weighed, or had none
   uint64_t askedRev_ = ~uint64_t{0};          // the last revision the model was asked a list for
+  // With boxWaits: since when lists have been asked for with none come since, which holding() bounds (#711)
+  std::optional<std::chrono::steady_clock::time_point> waitFrom_;
   std::chrono::steady_clock::duration jobTime_{};  // how long the last ranking that came took, or past kHold after a wait timed out
   std::atomic<uint64_t> revNow_{0};
   std::atomic<uint64_t> working_{~uint64_t{0}};

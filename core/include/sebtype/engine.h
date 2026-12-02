@@ -11,7 +11,7 @@
 
 namespace sebtype {
 
-// The longest the PCs' box waits for a list listComing() says is coming (#694): past it, it shows what it has.
+// The longest a list waits for one listComing() says is coming (#694, #711): past it, it shows what it has.
 inline constexpr std::chrono::milliseconds kListWait{300};
 
 class Engine {
@@ -112,8 +112,11 @@ class Engine {
   virtual bool updating() { return false; }
   // The list for the last key is still to come, part of what updating() waits for: the PCs' box keeps what it
   // shows until it does, so a key changes the box once and its list never reorders, as the reference keyboards'
-  // (#694). Not the phone's correction (#478), which comes only once typing pauses.
+  // (#694). Not a correction weighed only once typing pauses (#478).
   virtual bool listComing() { return false; }
+  // How much longer the list candidates() last made waits for the one coming (at least 1 ms if it was held, though
+  // the hold ended since): the phone's strip asks again then (#711).
+  virtual std::chrono::milliseconds listHeld() { return {}; }
   // Makes the list updating() waits for where the engine leaves that to its frontend: 日本語's suggestions,
   // after Windows' server answered the key (MozcPaths::laterSuggestions).
   virtual void update() {}
