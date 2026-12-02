@@ -2213,17 +2213,20 @@ TEST_F(ChineseTest, ALateModelsListIsWaitedFor) {
 TEST_F(ChineseTest, AListAskedForWhileTheModelLoadsIsHeld) {
   type("woaini");
   EXPECT_TRUE(zh->listComing());
-  EXPECT_GT(zh->listHeld(), 0ms);
   const auto shown = list();
+  EXPECT_GT(zh->listHeld(), 0ms);
   EXPECT_EQ(std::ranges::find(shown, "握挨泥"), shown.end());
   ASSERT_TRUE(ready(0));
   EXPECT_EQ(list().at(0), "我爱你");
   model = "/nonexistent/chinese.gguf";
   start();
+  const int before = readyCount();
   type("woaini");
-  for (int i = 0; i < 100 && zh->listComing(); i++) std::this_thread::sleep_for(10ms);
+  (void)list();  // held while the model loads
+  ASSERT_TRUE(ready(before, 1s));  // the strip is told at once, not at the hold's end
   EXPECT_FALSE(zh->listComing());
   EXPECT_EQ(list().at(0), "握挨泥");
+  EXPECT_EQ(zh->listHeld(), 0ms);
 }
 
 // Past kListWait the list shown gives way to Rime's though the model's is still coming, and a Space waits no
@@ -2241,11 +2244,14 @@ TEST_F(ChineseTest, TheWaitEndsAtTheCap) {
   std::this_thread::sleep_for(100ms);
   type("w");
   zh->key({0xff08, 0, false});  // BackSpace: woaini again, two lists asked for since
+  EXPECT_EQ(list(), before);
   EXPECT_LE(zh->listHeld(), held - 100ms);
   std::this_thread::sleep_for(kListWait - 90ms);
-  EXPECT_EQ(zh->listHeld(), 0ms);
+  // The hold ended after the list was last made: asked again at once, never left as it is
+  EXPECT_EQ(zh->listHeld(), 1ms);
   EXPECT_TRUE(zh->listComing());
   EXPECT_EQ(list().at(0), "握挨泥");  // Rime's
+  EXPECT_EQ(zh->listHeld(), 0ms);
   zh->clear();
   typeAndWait("woain");
   const auto typed = std::chrono::steady_clock::now();

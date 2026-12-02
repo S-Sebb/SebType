@@ -114,7 +114,8 @@ class Engine {
   // shows until it does, so a key changes the box once and its list never reorders, as the reference keyboards'
   // (#694). Not a correction weighed only once typing pauses (#478).
   virtual bool listComing() { return false; }
-  // How much longer the list shown waits for the one coming, while it does: the phone's strip asks again then (#711).
+  // How much longer the list candidates() last made waits for the one coming (at least 1 ms if it was held, though
+  // the hold ended since): the phone's strip asks again then (#711).
   virtual std::chrono::milliseconds listHeld() { return {}; }
   // Makes the list updating() waits for where the engine leaves that to its frontend: 日本語's suggestions,
   // after Windows' server answered the key (MozcPaths::laterSuggestions).

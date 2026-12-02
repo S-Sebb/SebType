@@ -164,7 +164,7 @@ jobject state(JNIEnv *env, bool taken) {
     texts.push_back(c.text);
     comments.push_back(c.comment);
   }
-  // Read after the candidates, which may make the list it asks about (#711)
+  // Of the list just made: a hold that ended since still asks again (#711)
   Engine *engine = core->running(core->language());
   const int listHeld = engine ? static_cast<int>(engine->listHeld().count()) : 0;
   jbooleanArray highlighted = env->NewBooleanArray(static_cast<jsize>(highlights.size()));

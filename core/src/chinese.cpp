@@ -400,7 +400,7 @@ class Chinese final : public Engine {
   // composing.
   // Commits what shows first, as Space does: the phone's long-press punctuation (？) waits as it does (#711).
   void flush() override {
-    if (rime_->composing() && (shownRev_ != rev_ || (paths_.boxWaits && !modelShown_))) catchUp();
+    if (rime_->composing() && (shownRev_ != rev_ || (paths_.boxWaits && !modelShown_))) catchUp("SebType flush");
     if (rime_->composing() && modelShown_ && shownRev_ == rev_ && !shown_.empty()) pick(highlight_);
     rime_->flush();
     changed();
@@ -531,11 +531,12 @@ class Chinese final : public Engine {
     std::lock_guard g(mutex_);
     return coming();
   }
+  // Of the list last made (candidates()), not read apart from it: a hold that ended between the two still asks
+  // again, at once.
   std::chrono::milliseconds listHeld() override {
-    std::lock_guard g(mutex_);
-    if (!paths_.boxWaits || !holding()) return {};
-    // Rounded up: at the end the list shown no longer waits.
-    return std::chrono::ceil<std::chrono::milliseconds>(*waitFrom_ + kListWait - std::chrono::steady_clock::now());
+    if (!heldUntil_) return {};
+    const auto left = std::chrono::ceil<std::chrono::milliseconds>(*heldUntil_ - std::chrono::steady_clock::now());
+    return std::max(left, std::chrono::milliseconds(1));
   }
   std::string input() override { return rime_->input(); }
 
@@ -579,9 +580,9 @@ class Chinese final : public Engine {
   // The wait is traced as English's space is, which android/perf/perf.sh reads per key: a "SebType space"
   // section as long as the wait, holding one named by what the key found: the model's list "ready", "waited"
   // for, "late" (the wait timed out), or "skipped" (not expected within kHold, or no model) (#639).
-  void catchUp() {
+  void catchUp(const char *name = "SebType space") {
     {
-      TraceSection section("SebType space");
+      TraceSection section(name);
       const char *outcome;
       std::unique_lock l(mutex_);
       const auto until = paths_.boxWaits && waitFrom_ ? *waitFrom_ + kListWait : std::chrono::steady_clock::now() + kHold;
@@ -633,7 +634,11 @@ class Chinese final : public Engine {
       if (resultRev_ == rev_) model = result_;
       // Until the model's list comes the one shown stays, while it is expected within kHold: a key changes the
       // list once, not to Rime's and then to the model's (#450).
-      else if (holding()) return;
+      else if (holding()) {
+        if (paths_.boxWaits) heldUntil_ = *waitFrom_ + kListWait;
+        return;
+      }
+      heldUntil_.reset();
       if (!coming()) waitFrom_.reset();
     }
     // Two of Rime's pages (10): about what the phone's bar and its expanded view's first row show, so the
@@ -829,7 +834,10 @@ class Chinese final : public Engine {
     const bool asked = job.has_value();
     wanted_ = std::move(job);
     revNow_ = rev_;
-    if (!asked) return;
+    if (!asked) {
+      waitFrom_.reset();
+      return;
+    }
     askedRev_ = rev_;
     if (!waitFrom_) waitFrom_ = std::chrono::steady_clock::now();
     const uint64_t before = results_;
@@ -854,7 +862,12 @@ class Chinese final : public Engine {
     loading_ = false;
     model_ = model != nullptr;
     done_.notify_all();
-    if (!model) return;  // Rime alone
+    if (!model) {  // Rime alone: a list held while it loaded shows Rime's now
+      const bool held = askedRev_ == revNow_;
+      l.unlock();
+      if (held && ready_) ready_();
+      return;
+    }
     model->stale = [this] { return revNow_.load() != working_; };
     for (;;) {
       wake_.wait(l, [&] { return stop_ || wanted_; });
@@ -1036,6 +1049,8 @@ class Chinese final : public Engine {
   bool shownComposing_ = false;  // shown_ was made for something being typed
   std::string shownInput_;       // Rime's input shown_ was made for
   int highlight_ = 0;        // in shown_, while it is the model's
+  // With boxWaits: when the hold that kept shown_ the last time list() ran ends
+  std::optional<std::chrono::steady_clock::time_point> heldUntil_;
   uint64_t fixAsked_ = ~uint64_t{0};  // the revision whose corrections were looked up
   uint64_t shownResult_ = 0;          // results_ when shown_ was made
 

@@ -769,7 +769,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         }
         state = st
         bar.removeCallbacks(listWaitOver)
-        if (st.listHeldMs > 0) bar.postDelayed(listWaitOver, st.listHeldMs.toLong())
+        if (st.listHeldMs > 0) bar.postDelayed(listWaitOver, maxOf(0, st.heldUntil - android.os.SystemClock.uptimeMillis()))
         if (expanded && st.candidates.isEmpty()) expanded = false
         refresh()
         return true
