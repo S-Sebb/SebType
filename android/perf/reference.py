@@ -7,8 +7,7 @@ python3 -I reference.py write FILE DEVICE OS KEYBOARD HARNESS RUN_DIR...
                                                        reference keyboard, its setting lines kept
 python3 -I reference.py compare FILE RUN_DIR           SebType's --compare run against FILE: a tab-separated line
                                                        a row (name, label, SebType, reference, noise, verdict),
-                                                       then SebType's 中 correction redraw ("not compared"), then
-                                                       "crashes" with the typing traces' sum
+                                                       then "crashes" with the typing traces' sum
 
 A RUN_DIR is a perf.sh --compare run's run/ folder, with COMPARE_ZH=1 COMPARE_JA=1. Typing rows have a value per
 test field (RUNS a set; fast and long type one), the rest one per run. A row's version is how perf.sh measures
@@ -99,15 +98,13 @@ for phase, label in SETS:
     ):
         if phase == "zh" and what == "text":  # 中 commits text at a space only
             continue
-        # 2: SebType's 中 idle stops before a correction's redraw (#687); the reference has none, its values hold
-        zh_idle = phase == "zh" and what == "idle"
         for p in (50, 95):
             ROWS.append(
                 (
                     f"{phase}-{what}-p{p}",
-                    "2" if zh_idle else "1",
+                    "1",
                     "ms",
-                    f"{label}: {'key → first list idle' if zh_idle else text}, p{p}",
+                    f"{label}: {text}, p{p}",
                     per_field(phase, pct(p, column)),
                 )
             )
@@ -185,19 +182,5 @@ elif cmd == "compare":
         print(
             f"{name}\t{label}\t{s:.1f} {unit}\t{r:.1f} {unit}\t±{noise:.1f} {unit}\t{verdict}"
         )
-    # 中's correction redraw comes only once typing pauses (#478), and the reference has none to compare with (#687)
-    try:
-        keys = [r for rows in fields(work, "zh") for r in rows]
-        fixed = [r for r in keys if r["fix_ms"] not in ("", "[NULL]")]
-        value = (
-            f"{pct(50, 'fix_ms')(fixed):.1f} / {pct(95, 'fix_ms')(fixed):.1f} ms, {len(fixed)} of {len(keys)} keys"
-            if fixed
-            else f"none of {len(keys)} keys"
-        )
-    except (FileNotFoundError, KeyError):
-        value = "–"
-    print(
-        f"zh-fix\t中 (700 ms a key): correction redraw after a 300 ms pause, key → idle p50 / p95\t{value}\t–\t–\tnot compared"
-    )
     crashes = sum(int(out(work, p).get("crashes", 0)) for p, _ in SETS)
     print(f"crashes\t{crashes}")

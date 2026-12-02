@@ -1626,10 +1626,6 @@ struct ChineseTest : testing::Test {
   int readies = 0;
   FakeRime *rime = nullptr;
   std::unique_ptr<Engine> zh;
-
-  // Off: Rime's list shows past the hold and the correction comes once typing pauses (#478), as before the hosts
-  // set boxWaits (#694, #711).
-  bool boxWaits = true;
   std::string model = ZH_MODEL;
 
   void SetUp() override { start(); }
@@ -1660,7 +1656,6 @@ struct ChineseTest : testing::Test {
     ChineseModelPaths paths{model, ZH_OPENCC, 1, delay};
     paths.readings = readings;
     paths.nextWords = paths.fieldText = !pc;
-    paths.boxWaits = boxWaits;
     zh = withChineseModel(std::move(r), paths, [this] {
       std::lock_guard g(mutex);
       readies++;
@@ -1848,7 +1843,6 @@ TEST_F(ChineseTest, PickingRimesCandidateSelectsItByRimesIndex) {
 }
 
 TEST_F(ChineseTest, ALateListNeverShows) {
-  boxWaits = false;
   start(300ms);  // each list takes 0.3 s longer
   typeAndWait("nihao");
   zh->clear();
@@ -1857,7 +1851,7 @@ TEST_F(ChineseTest, ALateListNeverShows) {
   type("a");  // asked for "wo", then "woa": only the last comes
   zh->clear();
   type("woaini");
-  EXPECT_EQ(list().at(0), "握挨泥");  // Rime's, until the model's for these letters
+  EXPECT_TRUE(list().empty());  // held until the model's for these letters
   ASSERT_TRUE(ready(before));
   EXPECT_EQ(readyCount(), before + 1);
   EXPECT_EQ(list().at(0), "我爱你");
@@ -1942,15 +1936,11 @@ TEST_F(ChineseTest, AKeyThatPicksWaitsForTheModelsList) {
   }
 }
 
-// Typos that read as valid pinyin (#478). The model's list shows first, untouched; on the turn its second
-// READY asks for, Rime's corrections are looked up, and once the model has weighed them the list changes
-// again if the correction moves. yu for yue: the model reads 越来越小 itself. xing for xiang: the model misses 想方设法
-// on its first pass, then promotes it when Rime offers the correction.
+// Typos that read as valid pinyin (#478). Rime's correction is looked up for each key and weighed in the
+// key's own list before it shows (#694, #711). yu for yue: the model reads 越来越小 itself. xing for xiang:
+// Rime offers 想方设法 and the model promotes it in the same list.
 struct ChineseFixTest : ChineseTest {
-  void SetUp() override {
-    boxWaits = false;
-    startFixing();
-  }
+  void SetUp() override { startFixing(); }
   void startFixing(std::chrono::milliseconds delay = {}, bool pc = false) {
     start(delay, [](FakeRime &r) {
       r.words.insert({{"yue", {"越"}}, {"lai", {"来"}}, {"yu", {"鱼"}}, {"xiao", {"小"}}, {"xiang", {"想"}},
@@ -1965,9 +1955,8 @@ struct ChineseFixTest : ChineseTest {
 };
 
 // The PCs and the phone weigh the correction in the key's own list (#694, #711): it shows first at once, and the
-// list never changes after it for that key, as it did after a pause.
+// list never changes after it for that key.
 TEST_F(ChineseFixTest, TheCorrectionIsInTheKeysOwnList) {
-  boxWaits = true;
   for (const bool pc : {true, false}) {
     startFixing({}, pc);
     typeAndWait("xing");  // the model loads first
@@ -1979,35 +1968,25 @@ TEST_F(ChineseFixTest, TheCorrectionIsInTheKeysOwnList) {
     EXPECT_EQ(shown.at(0), "想方设法") << pc;
     EXPECT_FALSE(zh->updating());
     const int after = readyCount();
-    std::this_thread::sleep_for(400ms);  // past the pause
+    std::this_thread::sleep_for(400ms);
     EXPECT_EQ(readyCount(), after) << pc;
     EXPECT_EQ(list(), shown) << pc;
   }
 }
 
 TEST_F(ChineseFixTest, TheReportedSlipReadsAsMeant) {
-  const int before = readyCount();
-  type("yuelaiyuxiao");
-  ASSERT_TRUE(ready(before + 1));
+  typeAndWait("yuelaiyuxiao");
   EXPECT_EQ(list().at(0), "越来越小");
   zh->key({' ', 0, false});
   EXPECT_EQ(zh->takeCommit(), "越来越小");
 }
 
 TEST_F(ChineseFixTest, ACorrectionTheModelFavoursComesFirst) {
-  const int before = readyCount();
-  type("xingfangshefa");
-  ASSERT_TRUE(ready(before + 1));  // the model's list, then the turn for corrections
-  const auto shown = list();
-  EXPECT_EQ(rime->corrected, 0);  // not while making the list that shows first
-  ASSERT_NE(shown.at(0), "想方设法");
-  const int asked = readyCount();
-  EXPECT_EQ(list(), shown);  // the turn: the same list, and the corrections looked up
-  EXPECT_EQ(rime->corrected, 1);
-  ASSERT_TRUE(ready(asked));
+  typeAndWait("xingfangshefa");
+  EXPECT_GT(rime->corrected, 0);
   const auto l = list();
   EXPECT_EQ(l.at(0), "想方设法");
-  EXPECT_NE(std::ranges::find(l, shown[0]), l.end());
+  EXPECT_NE(std::ranges::find(l, "行方设法"), l.end());
   zh->key({' ', 0, false});
   EXPECT_EQ(zh->takeCommit(), "想方设法");
   // Rime has no pieces that spell it: stored under the syllables typed, as the model's own are (#518)
@@ -2025,13 +2004,7 @@ TEST_F(ChineseFixTest, DISABLED_ACorrectionWithBothConfusionsInOneSyllableStays)
                     {"che", {"车"}}, {"zhan", {"站"}}});
     r.fixes[in] = {"我在深圳火车站"};
   });
-  const int before = readyCount();
-  type(in);
-  ASSERT_TRUE(ready(before + 1));
-  list();
-  const int asked = readyCount();
-  list();  // the turn: the corrections looked up
-  ASSERT_TRUE(ready(asked));
+  typeAndWait(in);
   EXPECT_EQ(list().at(0), "我在深圳火车站");
 }
 
@@ -2048,16 +2021,9 @@ TEST_F(ChineseFixTest, ACorrectionIsASlipOfNeighbouringKeys) {
       r.full["xinbuzauyam"] = "新不早压", r.spelled["xinbuzauyam"] = "xin bu zao ya m";
       r.fixes["xinbuzauyam"] = {"心不在焉"};
     });
-    const int before = readyCount();
-    type(in);
-    ASSERT_TRUE(ready(before + 1));
-    list();  // the model's list
-    const int asked = readyCount();
-    list();  // the turn: the corrections looked up
-    const bool moved = ready(asked, std::chrono::seconds(2));
+    typeAndWait(in);
     const auto l = list();
     if (in == "linyutou") {
-      EXPECT_FALSE(moved);
       EXPECT_EQ(std::ranges::find(l, "林宇滔"), l.end()) << testing::PrintToString(l);
     } else {
       EXPECT_EQ(l.at(0), "心不在焉") << testing::PrintToString(l);
@@ -2068,50 +2034,39 @@ TEST_F(ChineseFixTest, ACorrectionIsASlipOfNeighbouringKeys) {
 // A learned first stays ahead of a correction the model is surer of (#510: 我们 for wm over 我没, picked before).
 TEST_F(ChineseFixTest, ALearnedFirstStaysAheadOfACorrection) {
   rime->userWords = {"行方设法"};
-  const int before = readyCount();
-  type("xingfangshefa");
-  ASSERT_TRUE(ready(before + 1));
-  EXPECT_EQ(list().at(0), "行方设法");
-  const int asked = readyCount();
-  list();  // the turn: the corrections looked up
-  ASSERT_EQ(rime->corrected, 1);
-  ASSERT_TRUE(ready(asked));
+  typeAndWait("xingfangshefa");
   const auto l = list();
   EXPECT_EQ(l.at(0), "行方设法");
   EXPECT_EQ(l.at(1), "想方设法");
 }
 
-// Windows' text service asks again until the correction has been weighed too (#495), not only the model's list;
-// the PCs' hosts read the box through page(), whose next read is the turn for corrections.
+// Windows' text service asks again until the list (with any correction weighed) has come (#495, #694).
 TEST_F(ChineseFixTest, UpdatingUntilTheCorrectionIsWeighed) {
+  startFixing(150ms, true);
   rime->words["xing"] = {"行", "形", "型", "星", "兴", "性", "醒", "姓"};  // a full page, as Rime's
+  typeAndWait("xing");  // the model loads first
+  zh->clear();
   const int before = readyCount();
   type("xingfangshefa");
   EXPECT_TRUE(zh->updating());
-  ASSERT_TRUE(ready(before + 1));
-  ASSERT_NE(zh->page().items.at(0).text, "想方设法");
-  EXPECT_TRUE(zh->updating());
-  EXPECT_FALSE(zh->listComing());  // the correction comes only once typing pauses (#694)
-  const int asked = readyCount();
-  zh->page();  // the text service's next ask looks the corrections up
-  EXPECT_EQ(rime->corrected, 1);
-  EXPECT_TRUE(zh->updating());
-  ASSERT_TRUE(ready(asked));
+  EXPECT_TRUE(zh->listComing());
+  ASSERT_TRUE(ready(before));
+  EXPECT_GT(rime->corrected, 0);
   EXPECT_EQ(zh->page().items.at(0).text, "想方设法");
   EXPECT_FALSE(zh->updating());
+  EXPECT_FALSE(zh->listComing());
 }
 
-// Space before the corrected list comes commits the list shown, and the correction never shows after it.
+// Space when a list with a correction takes longer than kListWait commits Rime's list, and the stale
+// correction never shows after it.
 TEST_F(ChineseFixTest, SpaceBeforeTheCorrectionCommitsWhatIsShown) {
-  startFixing(300ms);
-  const int before = readyCount();
+  startFixing(400ms);
+  typeAndWait("xing");  // the model loads first
+  zh->clear();
   type("xingfangshefa");
-  ASSERT_TRUE(ready(before + 1));
-  const auto shown = list();
-  list();  // corrections asked, their list 0.3 s away
   zh->key({' ', 0, false});
-  EXPECT_EQ(zh->takeCommit(), shown.at(0));
-  std::this_thread::sleep_for(400ms);
+  EXPECT_EQ(zh->takeCommit(), "行方设法");
+  std::this_thread::sleep_for(450ms);
   const auto after = list();
   EXPECT_EQ(std::ranges::find(after, "想方设法"), after.end());
 }

@@ -243,7 +243,6 @@ void setChineseModel(JNIEnv *env, jclass, jstring model, jstring opencc, jstring
   // 中 is typed (11.6 s against 13.5 s) and no change in the battery's temperature. 4 threads: 34.7 / 48.8 ms for
   // 30 s of CPU with polling, 36.1 / 51.5 ms for 19.5 s without (#676).
   chineseModel.threads = std::thread::hardware_concurrency() > 1 ? 2 : 1;
-  chineseModel.boxWaits = true;  // a list never reorders once it shows, as on the PCs (#711)
   core->stop(Lang::Chinese);
 }
 

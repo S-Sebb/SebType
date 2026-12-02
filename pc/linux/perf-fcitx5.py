@@ -6,9 +6,8 @@
 # Memory is Fcitx5's with the sandbox's mozc_server (fcitx5-mozc runs Mozc there; SebType runs it in
 # Fcitx5): RSS at the second start, after 中文 and after 日本語, and the first start's peak (the sum of each
 # process's peak). A key's time is from its press until the panel's last update (UpdateClientSideUI) with
-# none for QUIET_S after it: what the box shows for the key, SebType's model's list included. QUIET_S stays
-# under the 300 ms pause after which SebType's correction comes (core/src/chinese.cpp's kFixPause): that is a
-# second step, not the key's. A list later than QUIET_S would count on the next key.
+# none for QUIET_S after it: what the box shows for the key, SebType's model's list included. A list later
+# than QUIET_S would count on the next key.
 # CPU time is Fcitx5's own (user and system) while each language is typed: SebType's model works on threads in it.
 # Prints key=value lines, kB, microseconds and ms; the RSS after 中文 also by kind of mapping (smaps) for SebType.
 # Saves each smaps in <out>.

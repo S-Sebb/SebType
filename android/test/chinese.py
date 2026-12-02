@@ -966,7 +966,7 @@ check("zh-model-split-word", split_word_after_context, needs=["first-install"])
 
 def correction_on_first_page():
     """A slip that reads as pinyin (#478): youkuaiyoouhao, 又快又好 meant, which Rime doesn't read. Rime's
-    correction, which the model weighs once typing pauses (since #502 the model's own beam reads it too),
+    correction, which the model weighs in the key's own list (since #502 the model's own beam reads it too),
     comes on the first page (5) within the seconds type_keys waits, and picking it writes it."""
     open_field()
     got = candidates_for("youkuaiyoouhao", expand=True)

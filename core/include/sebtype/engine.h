@@ -112,7 +112,7 @@ class Engine {
   virtual bool updating() { return false; }
   // The list for the last key is still to come, part of what updating() waits for: the PCs' box keeps what it
   // shows until it does, so a key changes the box once and its list never reorders, as the reference keyboards'
-  // (#694). Not a correction weighed only once typing pauses (#478).
+  // (#694).
   virtual bool listComing() { return false; }
   // How much longer the list candidates() last made waits for the one coming (at least 1 ms if it was held, though
   // the hold ended since): the phone's strip asks again then (#711).
