@@ -2,10 +2,8 @@
 // Mozc built into a library (sebtype_mozc.h): the same serialized commands the IPC carries, without the
 // server. MIT, SebType.
 #include <atomic>
-#include <cerrno>
 #include <chrono>
 #include <cstddef>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -325,8 +323,9 @@ class InProcess final : public MozcTransport {
 
   // Reads the DLL through first (see MozcPaths::preload), then loads it explicitly on Windows so a missing or
   // broken sebtype-mozc.dll is logged with its Win32 error instead of crashing via /DELAYLOAD (#721).
-  bool loadLibrary() {
-    if (libraryLoaded_) return true;
+  // Empty on success, else the error message.
+  std::string loadLibrary() {
+    if (libraryLoaded_) return {};
     {
       std::ifstream f(fs::u8path(preload_), std::ios::binary);
       if (f) {
@@ -335,28 +334,41 @@ class InProcess final : public MozcTransport {
       }
 #ifndef _WIN32
       else {
-        emit("Mozc failed to load " + preload_ + " (" + std::strerror(errno) + ")");
-        return false;
+        return "Mozc failed to load " + preload_ + " (missing)";
       }
 #endif
     }
 #ifdef _WIN32
     const HMODULE mod = LoadLibraryW(fs::u8path(preload_).c_str());
-    if (!mod || !GetProcAddress(mod, "sebtype_mozc_open")) {
-      const DWORD err = GetLastError();
-      if (mod) FreeLibrary(mod);
-      emit("Mozc failed to load " + preload_ + " (error " + std::to_string(err) + ")");
-      return false;
+    if (!mod) {
+      return "Mozc failed to load " + preload_ + " (error " + std::to_string(GetLastError()) + ")";
+    }
+    for (const char *sym : {"sebtype_mozc_open", "sebtype_mozc_eval", "sebtype_mozc_free", "sebtype_mozc_close",
+                            "sebtype_mozc_set_learning", "sebtype_mozc_take_learned", "sebtype_mozc_learn",
+                            "sebtype_mozc_import_user_dictionary"}) {
+      if (!GetProcAddress(mod, sym)) {
+        const DWORD err = GetLastError();
+        FreeLibrary(mod);
+        return "Mozc failed to load " + preload_ + ": missing " + sym + " (error " + std::to_string(err) + ")";
+      }
     }
 #endif
     libraryLoaded_ = true;
-    return true;
+    return {};
   }
 
   void loadInBackground() {
     for (;;) {
       const auto start = Clock::now();
-      if (loadLibrary()) load(start);
+      if (const std::string error = loadLibrary(); error.empty()) {
+        load(start);
+      } else {
+        emit(error);
+        if (forget_.exchange(false)) {
+          std::lock_guard<std::mutex> hold(state_);
+          forgetError_ = error;
+        }
+      }
       std::lock_guard<std::mutex> hold(state_);
       if (!std::exchange(reload_, false)) {
         loading_ = false;

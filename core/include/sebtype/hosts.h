@@ -47,7 +47,7 @@ struct MozcPaths {
   // update() adds them once the app has the key's reply.
   bool laterSuggestions = false;
   // Windows' server (#721): startup and reload status (ready with elapsed time, or load/open failure), called
-  // from the loading thread when preload is set. Empty: silent.
+  // from the loading thread when preload is set, else from the caller's thread. Empty: silent.
   std::function<void(const std::string &)> log;
 };
 std::unique_ptr<Engine> makeMozc(const MozcPaths &paths);

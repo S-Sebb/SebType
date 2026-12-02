@@ -132,3 +132,20 @@ TEST(MozcInProcessTest, MissingPreloadLogsFailureWithoutCallingOpen) {
   EXPECT_NE(logs[0].find("Mozc failed to load"), std::string::npos) << logs[0];
   EXPECT_NE(logs[0].find(paths.preload), std::string::npos) << logs[0];
 }
+
+TEST(MozcInProcessTest, ForgetWithMissingPreloadReportsError) {
+  resetStub(1);
+  MozcPaths paths;
+  paths.profileDir = "/tmp/sebtype-mozc-inprocess-test-unused";
+  paths.preload = "/nonexistent/sebtype-mozc.dll";
+  auto t = makeMozcTransport(paths);
+  waitLoaded(*t);
+  EXPECT_TRUE(t->forgetError().empty());
+  t->forget();
+  waitLoaded(*t);
+  EXPECT_FALSE(t->loading());
+  EXPECT_FALSE(t->open());
+  EXPECT_EQ(g_openCalls.load(), 0);
+  EXPECT_NE(t->forgetError().find("Mozc failed to load"), std::string::npos) << t->forgetError();
+  EXPECT_NE(t->forgetError().find(paths.preload), std::string::npos) << t->forgetError();
+}
