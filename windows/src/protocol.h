@@ -52,10 +52,6 @@ struct Request {
   // From #674: the app's thread that asks (Guarded), so a Refresh reads the typing only for the text service that
   // typed it: an app's windows on other threads have text services of their own. 0 from an older one.
   uint32_t thread = 0;
-  // From #662: how much longer the window keeps what it showed before the last key, waiting for that key's list
-  // (#694), in ms: a key that picks waits for that list as long, rather than pick from Rime's the server read
-  // meanwhile, which the window doesn't show. 0 when it doesn't wait, and from an older one.
-  uint32_t boxWaitMs = 0;
 };
 
 // Which app's typing the server's one core holds: the last to send a key or a pick, and its thread. A Reset
@@ -215,7 +211,7 @@ inline std::string encode(const Request &r) {
   w.u32(static_cast<uint32_t>(r.op));
   w.u32(r.key.sym), w.u32(r.key.mods), w.b(r.key.release);
   w.i32(r.index), w.b(r.next), w.u32(static_cast<uint32_t>(r.lang)), w.b(r.learning), w.u32(r.client);
-  w.s(r.before), w.u32(r.thread), w.u32(r.boxWaitMs);
+  w.s(r.before), w.u32(r.thread);
   return w.out;
 }
 
@@ -230,7 +226,6 @@ inline bool decode(const std::string &in, Request &r) {
   r.client = rd.atEnd() ? 0 : rd.u32();
   r.before = rd.atEnd() ? std::string{} : rd.s();
   r.thread = rd.atEnd() ? 0 : rd.u32();
-  r.boxWaitMs = rd.atEnd() ? 0 : rd.u32();
   return rd.ok();
 }
 

@@ -863,7 +863,6 @@ bool TextService::sendHeld() {
     Request q = keys[i].first;
     // A list the window waited for in vain shows before a key picks from it, as for a key typed now.
     if (DrawQueue<Held>::actsOnList(q.key) && listWaiting_ && !boxWait()) showWaited();
-    q.boxWaitMs = boxWait();
     if (!(answered = send(q))) break;
     commit += std::exchange(reply_.commit, {});
     if (reply_.deleteBefore) deleting = std::exchange(reply_.deleteBefore, 0);
@@ -1088,7 +1087,6 @@ bool TextService::keyEvent(ITfContext *context, WPARAM wParam, LPARAM lParam, bo
   }
   // A list the window waited for in vain shows before a key picks from it (the refresh shows it at its next tick).
   if (DrawQueue<Held>::actsOnList(q.key) && listWaiting_ && !boxWait()) showWaited();
-  q.boxWaitMs = boxWait();  // what is left once the keys before it went and the window showed what waited
   const bool answered = send(q);
   reply_.commit.insert(0, earlier);
   if (!reply_.deleteBefore) reply_.deleteBefore = earlierDelete;

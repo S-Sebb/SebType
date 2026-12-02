@@ -163,7 +163,7 @@ class TextService final : public ITfTextInputProcessorEx,
   void forgetHeld();
   void dropHeld();  // the keys waiting and their timer only: the app going to the back, its composition ended
   void stopDrawTimer();
-  // How much longer the window waits for the key's list (Request::boxWaitMs).
+  // How much longer the window waits for the key's list.
   uint32_t boxWait() const;
   void replay();
   void endReplay();  // the keyboard state as it was, and nothing more replayed

@@ -2197,23 +2197,15 @@ TEST_F(ChineseTest, ALateModelsListIsWaitedFor) {
     zh->flush();
     EXPECT_EQ(zh->takeCommit(), "我爱你") << pc;
   }
-  // Also once Windows' server read the page for the key's reply (Rime's, which the box holds back): the Space
-  // waits as long as the box still does. Past that (20 ms left, the model's taking 150), or once the box stopped
-  // waiting and shows Rime's, it picks from Rime's. A host that doesn't say waits as the box does. A new engine
-  // each: Rime learns what is picked.
-  for (const std::optional<std::chrono::milliseconds> left : {std::optional(300ms), std::optional(20ms),
-                                                             std::optional(0ms), std::optional<std::chrono::milliseconds>()}) {
-    start(150ms, {}, true);
-    typeAndWait("woain");
-    type("i");
-    ASSERT_TRUE(zh->listComing());
-    const std::string rimes = zh->page().items.at(0).text;
-    ASSERT_NE(rimes, "我爱你");
-    if (left) zh->setBoxWait(*left);
-    zh->key({' ', 0, false});
-    EXPECT_EQ(zh->takeCommit(), !left || *left == 300ms ? "我爱你" : rimes)
-        << "box waits " << (left ? left->count() : -1) << " ms more";
-  }
+  // Also once Windows' server read the page for the key's reply (Rime's, which the window holds back). A fresh
+  // Rime: the Space above taught it 我爱你.
+  start(150ms, {}, true);
+  typeAndWait("woain");
+  type("i");
+  ASSERT_NE(rime->candidates(1).at(0).text, "我爱你");
+  (void)zh->page();
+  zh->key({' ', 0, false});
+  EXPECT_EQ(zh->takeCommit(), "我爱你");
 }
 
 // A key while the model loads (the phone stops 中文 when idle, and starts it again at the next key): the list for

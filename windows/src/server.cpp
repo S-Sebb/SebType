@@ -249,7 +249,6 @@ Reply handle(const Request &q, HANDLE pipe) {
       follow(q.lang);
       followField(q.learning);
       if (!q.before.empty()) core->setContext(q.before);
-      if (Engine *e = core->running(q.lang)) e->setBoxWait(std::chrono::milliseconds(q.boxWaitMs));
       taken = core->key(q.key);
       break;
     case Op::Select: core->select(q.index); break;

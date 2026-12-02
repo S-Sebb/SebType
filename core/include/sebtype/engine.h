@@ -117,12 +117,6 @@ class Engine {
   // How much longer the list candidates() last made waits for the one coming (at least 1 ms if it was held, though
   // the hold ended since): the phone's strip asks again then (#711).
   virtual std::chrono::milliseconds listHeld() { return {}; }
-  // How much longer the PCs' box keeps what it showed before the last key, waiting for its list, after the host read
-  // the list made meanwhile (Windows' server reads it with each reply, #662): a key that picks then waits for the
-  // list to come as long, rather than pick from that one, which the box doesn't show; 0: the box shows what the
-  // host read, and the key picks from that. The host says so before each key. Linux, which doesn't read the list
-  // while its box waits, doesn't: a key that picks waits kListWait for a list the box hasn't shown.
-  virtual void setBoxWait(std::chrono::milliseconds /*left*/) {}
   // Makes the list updating() waits for where the engine leaves that to its frontend: 日本語's suggestions,
   // after Windows' server answered the key (MozcPaths::laterSuggestions).
   virtual void update() {}
