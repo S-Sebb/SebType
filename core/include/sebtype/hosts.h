@@ -46,6 +46,9 @@ struct MozcPaths {
   // Windows' server (#674): a key goes without its suggestions, which were nearly all of its time in Mozc, and
   // update() adds them once the app has the key's reply.
   bool laterSuggestions = false;
+  // Windows' server (#721): startup and reload status (ready with elapsed time, or load/open failure), called
+  // from the loading thread when preload is set, else from the caller's thread. Empty: silent.
+  std::function<void(const std::string &)> log;
 };
 std::unique_ptr<Engine> makeMozc(const MozcPaths &paths);
 // The phone's user dictionaries: a file in any format Mozc imports (Mozc, MS-IME, ATOK, Kotoeri), as a

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <mutex>
 #include <optional>
@@ -17,6 +18,16 @@
 #include "mozc_learned.h"
 #include "mozc_transport.h"
 #include "sebtype_mozc.h"
+
+#ifdef _WIN32  // after protobuf headers in mozc_transport.h
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace sebtype {
 
@@ -78,6 +89,12 @@ bool eval(const mozc::commands::Input &in, mozc::commands::Output &out) {
   return out.ParseFromString(take(reply, size));
 }
 
+std::string formatElapsed(Clock::duration d) {
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(d).count();
+  if (ms < 1000) return std::to_string(ms) + " ms";
+  return std::to_string(ms / 1000) + "." + std::to_string((ms % 1000) / 100) + " s";
+}
+
 // One engine per process, the 日本語 engine's: loaded with it and closed when the core stops it (the phone
 // frees an idle Mozc); the PCs reload one whose files the Configurator changed. With paths.preload it loads,
 // and reloads, in its own thread (#312).
@@ -85,9 +102,9 @@ class InProcess final : public MozcTransport {
  public:
   explicit InProcess(const MozcPaths &paths)
       : preload_(paths.preload), profile_(paths.profileDir), data_(paths.dataFile), offset_(paths.dataOffset),
-        length_(paths.dataLength) {
+        length_(paths.dataLength), log_(paths.log) {
     if (preload_.empty()) {
-      load();
+      load(Clock::now());
     } else {
       loading_ = true;
       loader_ = std::thread([this] { loadInBackground(); });
@@ -171,13 +188,17 @@ class InProcess final : public MozcTransport {
       }
       loading_ = !preload_.empty();
     }
-    if (preload_.empty()) return load();
+    if (preload_.empty()) return load(Clock::now());
     if (loader_.joinable()) loader_.join();  // done: loading_ was false
     loader_ = std::thread([this] { loadInBackground(); });
   }
 
+  void emit(const std::string &line) const {
+    if (log_) log_(line);
+  }
+
   // Opens Mozc, or opens it again: it saves and reads its files again; after forget() without its history.
-  void load() {
+  void load(Clock::time_point start) {
     const bool forget = forget_.exchange(false);
     if (open_ && forget) clearHistory();
     if (open_) sebtype_mozc_close();
@@ -193,6 +214,11 @@ class InProcess final : public MozcTransport {
       forgetRecord();
     } else if (open_) {
       learnOthers();
+    }
+    if (open_) {
+      emit("Mozc ready in " + formatElapsed(Clock::now() - start));
+    } else {
+      emit("Mozc failed to open (profile " + profile_ + (data_.empty() ? "" : ", data " + data_) + ")");
     }
   }
 
@@ -295,15 +321,54 @@ class InProcess final : public MozcTransport {
     return {};
   }
 
-  // Reads the DLL through first: see MozcPaths::preload.
-  void loadInBackground() {
+  // Reads the DLL through first (see MozcPaths::preload), then loads it explicitly on Windows so a missing or
+  // broken sebtype-mozc.dll is logged with its Win32 error instead of crashing via /DELAYLOAD (#721).
+  // Empty on success, else the error message.
+  std::string loadLibrary() {
+    if (libraryLoaded_) return {};
     {
-      std::ifstream f(std::filesystem::u8path(preload_), std::ios::binary);
-      std::vector<char> buf(1 << 20);
-      while (f.read(buf.data(), buf.size())) {}
+      std::ifstream f(fs::u8path(preload_), std::ios::binary);
+      if (f) {
+        std::vector<char> buf(1 << 20);
+        while (f.read(buf.data(), buf.size())) {}
+      }
+#ifndef _WIN32
+      else {
+        return "Mozc failed to load " + preload_ + " (missing)";
+      }
+#endif
     }
+#ifdef _WIN32
+    const HMODULE mod = LoadLibraryW(fs::u8path(preload_).c_str());
+    if (!mod) {
+      return "Mozc failed to load " + preload_ + " (error " + std::to_string(GetLastError()) + ")";
+    }
+    for (const char *sym : {"sebtype_mozc_open", "sebtype_mozc_eval", "sebtype_mozc_free", "sebtype_mozc_close",
+                            "sebtype_mozc_set_learning", "sebtype_mozc_take_learned", "sebtype_mozc_learn",
+                            "sebtype_mozc_import_user_dictionary"}) {
+      if (!GetProcAddress(mod, sym)) {
+        const DWORD err = GetLastError();
+        FreeLibrary(mod);
+        return "Mozc failed to load " + preload_ + ": missing " + sym + " (error " + std::to_string(err) + ")";
+      }
+    }
+#endif
+    libraryLoaded_ = true;
+    return {};
+  }
+
+  void loadInBackground() {
     for (;;) {
-      load();
+      const auto start = Clock::now();
+      if (const std::string error = loadLibrary(); error.empty()) {
+        load(start);
+      } else {
+        emit(error);
+        if (forget_.exchange(false)) {
+          std::lock_guard<std::mutex> hold(state_);
+          forgetError_ = error;
+        }
+      }
       std::lock_guard<std::mutex> hold(state_);
       if (!std::exchange(reload_, false)) {
         loading_ = false;
@@ -314,6 +379,8 @@ class InProcess final : public MozcTransport {
 
   const std::string preload_, profile_, data_;
   const int64_t offset_, length_;
+  const std::function<void(const std::string &)> log_;
+  bool libraryLoaded_ = false;
   mutable std::mutex state_;  // loading_, reload_ and forgetError_ between the loading thread and the rest
   std::atomic<bool> open_{false}, loading_{false}, forget_{false};
   bool reload_ = false;
