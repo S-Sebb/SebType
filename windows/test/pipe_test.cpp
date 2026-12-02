@@ -203,6 +203,8 @@ void refreshOnlyForTheTypingApp() {
   Reply typing;
   typing.commit = "你";
   CHECK(leftInField(true, typing, "", ni) == "你" && leftInField(false, typing, "我", ni) == "我ni");
+  // A commit whose edit hasn't run yet goes in before the FocusOut's.
+  CHECK(leftInField(true, typing, "我", ni) == "我你" && leftInField(true, notTyping, "我", ni) == "我ni");
 
   // A late key-up from A, after B began typing, neither reaches the core nor takes B's typing over; B's own does.
   Request aUp = a, bUp = b;

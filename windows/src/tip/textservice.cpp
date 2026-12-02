@@ -436,11 +436,13 @@ void TextService::setLanguage(REFGUID profile) {
   lang_ = lang;
   Request q{Op::Language};
   q.lang = lang;
+  const std::string unsent = std::exchange(reply_.commit, {});  // an edit's that hasn't run: it goes in first
   if (!send(q)) {  // no server: the button shows the language, unavailable
     reply_ = {};
     reply_.lang = lang;
     reply_.icon = notReadyIcon(lang, Readiness::Unavailable);
   }
+  reply_.commit.insert(0, unsent);
   // Between 中 and 日 what was being typed goes in as on focus loss (#301): the core's switch commits it,
   // and it replaces the composition. Switching to another input method comes as Deactivate instead, which drops it.
   if (switched && context_) typeIn(utf16(std::exchange(reply_.commit, {})));
@@ -830,6 +832,7 @@ void TextService::apply(ITfContext *context) {
                          const std::wstring undo = deleting > 0 ? undone(deleting) : std::wstring{};
                          if (deleting > 0 && undo.empty()) dropUndo();
                          hr = update(ec, context, undo);
+                         if (generation != drawGen_) return hr;
                          if (button_) button_->update();
                          watchReadiness();
                          watchUpdates();
@@ -981,7 +984,7 @@ LRESULT CALLBACK TextService::replayProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
   // The key's WM_CHAR is posted as the app translates the key: this goes after it.
   if (msg == WM_TIMER)
     self->endReplay();  // a key the app hasn't finished with in a second: the person's keys are SebType's again
-  else if (msg == kReplayAfter) self->replayOwn_ = false, PostMessageW(hwnd, kReplayNext, 0, 0);
+  else if (msg == kReplayAfter) PostMessageW(hwnd, kReplayNext, 0, 0);
   else if (self->replayed_.empty() || GetFocus() != self->heldFor_)
     self->endReplay();  // the rest is dropped: not typed into another field
   else {
@@ -989,7 +992,23 @@ LRESULT CALLBACK TextService::replayProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
     self->replayed_.erase(self->replayed_.begin());
     SetTimer(hwnd, 1, 1000, nullptr);
     SetKeyboardState(h.state);
-    self->replayOwn_ = h.own;  // posted messages come before the keyboard's: the next key event is this one
+    // A key of SebType's (Held::own) goes through its key handling here, in the focused field: posted to the app,
+    // a host that dispatches it without TSF's keystroke manager would type it as a letter. Only one SebType
+    // declines goes to the app.
+    if (h.own) {
+      BOOL eaten = FALSE;
+      if (self->context_) {
+        self->replayOwn_ = true;
+        self->keyEvent(self->context_, h.wParam, h.lParam & ~0xc0000000, false, false, &eaten);
+        BOOL up = FALSE;
+        if (eaten) self->keyEvent(self->context_, h.wParam, h.lParam | 0xc0000000, true, false, &up);
+        self->replayOwn_ = false;
+      }
+      if (eaten || !self->context_) {  // taken, or no field to type in: the next key
+        PostMessageW(hwnd, kReplayNext, 0, 0);
+        return 0;
+      }
+    }
     const bool sys = (h.state[VK_MENU] & 0x80) && !(h.state[VK_CONTROL] & 0x80);
     PostMessageW(self->heldFor_, sys ? WM_SYSKEYDOWN : WM_KEYDOWN, h.wParam, h.lParam & ~0xc0000000);
     PostMessageW(self->heldFor_, sys ? WM_SYSKEYUP : WM_KEYUP, h.wParam, h.lParam | 0xc0000000);
@@ -1024,7 +1043,6 @@ bool TextService::keyEvent(ITfContext *context, WPARAM wParam, LPARAM lParam, bo
   if (typesText(q.key) && window_ && window_->noticing()) window_->hide();
   if (q.key.sym == 0xff08 && (q.key.mods & mod::Ctrl) && !release && lang_ == Lang::Japanese)
     q.before = textBefore(context);
-  q.boxWaitMs = boxWait();
   // Behind a settling edit, every key waits its turn, whether or not the server answers again: its reply would
   // replace what the edit commits. Key-ups and modifiers are the app's.
   if (settling_) {
@@ -1070,6 +1088,7 @@ bool TextService::keyEvent(ITfContext *context, WPARAM wParam, LPARAM lParam, bo
   }
   // A list the window waited for in vain shows before a key picks from it (the refresh shows it at its next tick).
   if (DrawQueue<Held>::actsOnList(q.key) && listWaiting_ && !boxWait()) showWaited();
+  q.boxWaitMs = boxWait();  // what is left once the keys before it went and the window showed what waited
   const bool answered = send(q);
   reply_.commit.insert(0, earlier);
   if (!reply_.deleteBefore) reply_.deleteBefore = earlierDelete;
@@ -1140,9 +1159,10 @@ void TextService::toggleLatin() {
 STDMETHODIMP TextService::OnCompositionTerminated(TfEditCookie ec, ITfComposition *composition) {
   if (composition == composition_) {
     dropHeld();  // they were for the list that showed
+    const std::string unsent = std::exchange(reply_.commit, {});  // an edit's that hasn't run
     const Preedit shown = reply_.preedit;
     const bool answered = send({.op = Op::FocusOut, .lang = lang_});
-    std::wstring typed = utf16(leftInField(answered, reply_, {}, shown));
+    std::wstring typed = utf16(leftInField(answered, reply_, unsent, shown));
     reply_.commit.clear();  // typed in here, once
     if (!leaving_ && !active()) leaving_ = true;
     if (leaving_) typed.clear();  // the text goes, kana and all, for the next keyboard (#301)

@@ -122,12 +122,12 @@ struct Reply {
   bool listComing = false;
 };
 
-// What a text service types into the field its focus or composition leaves (#277): the server's commit from its
-// FocusOut; or, from no server or one that says another app typed since (Reply::pending, #688), what the text
-// service has yet to commit and what it showed.
+// What a text service types into the field its focus or composition leaves (#277): what it has yet to commit (an
+// edit that hasn't run), then the server's commit from its FocusOut; or, from no server or one that says another
+// app typed since (Reply::pending, #688), what it showed.
 inline std::string leftInField(bool answered, const Reply &reply, const std::string &unsent, const Preedit &shown) {
-  if (answered && !reply.pending) return reply.commit;
   std::string text = unsent;
+  if (answered && !reply.pending) return text + reply.commit;
   for (const Segment &seg : shown.segments) text += seg.text;
   return text;
 }

@@ -219,7 +219,7 @@ class TextService final : public ITfTextInputProcessorEx,
   std::wstring committed_;             // the last text committed, for textBefore and the undo
   bool rejected_ = false;              // the app refused that edit: asked for again at the next key
   bool replaying_ = false;             // the replayed keys are the app's: the text service lets them by
-  bool replayOwn_ = false;             // except the one being replayed now, Held::own
+  bool replayOwn_ = false;             // except a replayed Held::own one, which replayProc hands keyEvent itself
   bool warned_ = false;      // the popup said the server doesn't answer, once until it does
   UINT_PTR poll_ = 0;        // watchReadiness's timer
   UINT_PTR refresh_ = 0;     // watchUpdates's
