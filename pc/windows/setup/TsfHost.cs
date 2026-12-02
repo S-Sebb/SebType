@@ -622,7 +622,8 @@ namespace SebType {
     // congested VPN delivered bunched, so no input method could change the text between them. Each key as
     // rdp-keys.py types it: its virtual key and scancode, held 130 ms (rdp-keys.py's 50 ms gap plus 80 ms
     // hold), then 50 ms.
-    // Windows marks them injected, which only the low-level hook sees; the input methods get them as keys.
+    // The session's input queue and TSF's keystroke manager deliver them as they do a keyboard's. Lone Shift
+    // taps stay on FreeRDP (test.ps1's Keys): Weixin IME's 中/英 ignored an injected Shift.
     // Key names are rdp-keys.py's X keysym names, the ones the compare runs use.
     public static void Type(string line) {
       foreach (var name in line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)) {
