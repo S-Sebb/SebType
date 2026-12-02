@@ -398,7 +398,7 @@ void TextService::dropComposition() {
 }
 
 STDMETHODIMP TextService::OnChange(REFGUID guid) {
-  if (guid == GUID_COMPARTMENT_KEYBOARD_OPENCLOSE && threadMgr_ && bypassed(nullptr)) dropComposition();
+  if (!leaving_ && guid == GUID_COMPARTMENT_KEYBOARD_OPENCLOSE && threadMgr_ && bypassed(nullptr)) dropComposition();
   return S_OK;
 }
 
@@ -410,7 +410,12 @@ STDMETHODIMP TextService::OnActivated(DWORD profileType, LANGID, REFCLSID clsid,
                                       DWORD flags) {
   if (profileType != TF_PROFILETYPE_INPUTPROCESSOR || clsid != kClsid) return S_OK;
   leaving_ = !(flags & TF_IPSINK_FLAG_ACTIVE);
-  if (!leaving_) setLanguage(profile);
+  if (!leaving_) {
+    // Windows keeps KEYBOARD_OPENCLOSE per language and starts 日本語 (0411) closed: switching 中文 → 日本語
+    // reuses this text service (OnActivated, not ActivateEx), so open it on the confirmed profile switch (#723).
+    setOpen();
+    setLanguage(profile);
+  }
   return S_OK;
 }
 
