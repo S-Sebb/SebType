@@ -398,7 +398,9 @@ class Chinese final : public Engine {
   // candidate, taught to Rime as a pick would be; Rime's own preview when the model's list isn't shown. A
   // Rime candidate for part of the input leaves the rest, which Rime's flush commits after it: nothing stays
   // composing.
+  // Commits what shows first, as Space does: the phone's long-press punctuation (？) waits as it does (#711).
   void flush() override {
+    if (rime_->composing() && (shownRev_ != rev_ || (paths_.boxWaits && !modelShown_))) catchUp();
     if (rime_->composing() && modelShown_ && shownRev_ == rev_ && !shown_.empty()) pick(highlight_);
     rime_->flush();
     changed();
@@ -529,6 +531,12 @@ class Chinese final : public Engine {
     std::lock_guard g(mutex_);
     return coming();
   }
+  std::chrono::milliseconds listHeld() override {
+    std::lock_guard g(mutex_);
+    if (!paths_.boxWaits || !holding()) return {};
+    // Rounded up: at the end the list shown no longer waits.
+    return std::chrono::ceil<std::chrono::milliseconds>(*waitFrom_ + kListWait - std::chrono::steady_clock::now());
+  }
   std::string input() override { return rime_->input(); }
 
  private:
@@ -591,8 +599,9 @@ class Chinese final : public Engine {
     }
     list(std::max(rime_->pageSize(), 1) + 1);
   }
-  // Under mutex_: the model's list for this revision is still to come.
-  bool coming() const { return askedRev_ == rev_ && resultRev_ != rev_ && model_; }
+  // Under mutex_: the model's list for this revision is still to come, also while the model loads (after the
+  // phone's idle stop): a load that fails ends it.
+  bool coming() const { return askedRev_ == rev_ && resultRev_ != rev_ && (model_ || loading_); }
   // Under mutex_: the list shown stays, as the model's for this revision is expected within kHold (#450). With
   // boxWaits it stays until the model's comes, up to kListWait from the first list asked for since one came (#694,
   // #711): past that, Rime's shows at each key until the model's comes.

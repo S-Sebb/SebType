@@ -178,9 +178,6 @@ object NativeCore {
     /** X11's keysym for a character: Latin-1 as it is, the rest as Unicode keysyms. */
     @JvmStatic fun charSym(codePoint: Int) = if(codePoint < 0x100) codePoint else 0x1000000 + codePoint
 
-    /** core's kListWait (engine.h): the longest 中文's list shown waits for the model's (#711) */
-    const val LIST_WAIT_MS = 300L
-
     const val XK_BackSpace = 0xff08
     const val XK_Tab = 0xff09
     const val XK_Return = 0xff0d
@@ -211,8 +208,8 @@ class NativeState(
     @JvmField val comments: Array<String>,
     /** The highlighted candidate, -1 for none */
     @JvmField val selected: Int,
-    /** 中文's model's list for this key is still to come: the candidates stay as they were until it does, up to core's kListWait (#711) */
-    @JvmField val listComing: Boolean = false,
+    /** For how many ms more the candidates stay as they were, waiting for 中文's model's list for this key (#711) */
+    @JvmField val listHeldMs: Int = 0,
 ) {
     val preedit: String get() = segments.joinToString("")
 }

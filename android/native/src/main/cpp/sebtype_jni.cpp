@@ -166,17 +166,17 @@ jobject state(JNIEnv *env, bool taken) {
   }
   // Read after the candidates, which may make the list it asks about (#711)
   Engine *engine = core->running(core->language());
-  const bool listComing = engine && engine->listComing();
+  const int listHeld = engine ? static_cast<int>(engine->listHeld().count()) : 0;
   jbooleanArray highlighted = env->NewBooleanArray(static_cast<jsize>(highlights.size()));
   env->SetBooleanArrayRegion(highlighted, 0, static_cast<jsize>(highlights.size()), highlights.data());
 
   jclass cls = env->FindClass("dev/sebb/sebtype/core/NativeState");
   jmethodID init = env->GetMethodID(
-      cls, "<init>", "(ZLjava/lang/String;IIIZII[Ljava/lang/String;[ZI[Ljava/lang/String;[Ljava/lang/String;IZ)V");
+      cls, "<init>", "(ZLjava/lang/String;IIIZII[Ljava/lang/String;[ZI[Ljava/lang/String;[Ljava/lang/String;II)V");
   return env->NewObject(cls, init, taken, jstr(env, commit), edit.deleteBefore, edit.deleteAfter, edit.cursor,
                         jboolean(edit.recompose), edit.composeBefore, edit.composeAfter, jstrings(env, segments),
                         highlighted, cursor, jstrings(env, texts), jstrings(env, comments), core->highlighted(),
-                        jboolean(listComing));
+                        listHeld);
 }
 
 void configure(JNIEnv *env, jclass, jstring rimeShared, jstring rimeUser, jstring rimeLog, jstring mozcProfile,

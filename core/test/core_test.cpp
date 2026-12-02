@@ -1630,6 +1630,7 @@ struct ChineseTest : testing::Test {
   // Off: Rime's list shows past the hold and the correction comes once typing pauses (#478), as before the hosts
   // set boxWaits (#694, #711).
   bool boxWaits = true;
+  std::string model = ZH_MODEL;
 
   void SetUp() override { start(); }
   // pc: as the PCs' hosts set it up (#495), with no next words and no field text.
@@ -1656,7 +1657,7 @@ struct ChineseTest : testing::Test {
         for (size_t at = 0; at + 3 <= text.size() && each >> one; at += 3) out << text.substr(at, 3) << '\t' << one << '\n';
       }
     }
-    ChineseModelPaths paths{ZH_MODEL, ZH_OPENCC, 1, delay};
+    ChineseModelPaths paths{model, ZH_OPENCC, 1, delay};
     paths.readings = readings;
     paths.nextWords = paths.fieldText = !pc;
     paths.boxWaits = boxWaits;
@@ -2187,6 +2188,14 @@ TEST_F(ChineseTest, ALateModelsListIsWaitedFor) {
     type("i");
     zh->key({' ', 0, false});
     EXPECT_EQ(zh->takeCommit(), "我爱你") << pc;
+    // As does a flush: the phone's long-press punctuation (？), not the last key's first. A fresh Rime: the Space
+    // above taught it 我爱你.
+    start(150ms, {}, pc);
+    typeAndWait("woain");
+    type("i");
+    ASSERT_NE(rime->candidates(1).at(0).text, "我爱你");
+    zh->flush();
+    EXPECT_EQ(zh->takeCommit(), "我爱你") << pc;
   }
   // Also once Windows' server read the page for the key's reply (Rime's, which the window holds back). A fresh
   // Rime: the Space above taught it 我爱你.
@@ -2199,6 +2208,24 @@ TEST_F(ChineseTest, ALateModelsListIsWaitedFor) {
   EXPECT_EQ(zh->takeCommit(), "我爱你");
 }
 
+// A key while the model loads (the phone stops 中文 when idle, and starts it again at the next key): the list for
+// it is held as a late one is, never Rime's and then the model's (#711), and a model that fails to load holds none.
+TEST_F(ChineseTest, AListAskedForWhileTheModelLoadsIsHeld) {
+  type("woaini");
+  EXPECT_TRUE(zh->listComing());
+  EXPECT_GT(zh->listHeld(), 0ms);
+  const auto shown = list();
+  EXPECT_EQ(std::ranges::find(shown, "握挨泥"), shown.end());
+  ASSERT_TRUE(ready(0));
+  EXPECT_EQ(list().at(0), "我爱你");
+  model = "/nonexistent/chinese.gguf";
+  start();
+  type("woaini");
+  for (int i = 0; i < 100 && zh->listComing(); i++) std::this_thread::sleep_for(10ms);
+  EXPECT_FALSE(zh->listComing());
+  EXPECT_EQ(list().at(0), "握挨泥");
+}
+
 // Past kListWait the list shown gives way to Rime's though the model's is still coming, and a Space waits no
 // longer than that either (#711).
 TEST_F(ChineseTest, TheWaitEndsAtTheCap) {
@@ -2207,7 +2234,16 @@ TEST_F(ChineseTest, TheWaitEndsAtTheCap) {
   const auto before = list();
   type("i");
   EXPECT_EQ(list(), before);
-  std::this_thread::sleep_for(kListWait + 10ms);
+  // The phone's strip asks again when the hold ends, from the first key it held over, however many came since.
+  const auto held = zh->listHeld();
+  EXPECT_GT(held, 0ms);
+  EXPECT_LE(held, kListWait);
+  std::this_thread::sleep_for(100ms);
+  type("w");
+  zh->key({0xff08, 0, false});  // BackSpace: woaini again, two lists asked for since
+  EXPECT_LE(zh->listHeld(), held - 100ms);
+  std::this_thread::sleep_for(kListWait - 90ms);
+  EXPECT_EQ(zh->listHeld(), 0ms);
   EXPECT_TRUE(zh->listComing());
   EXPECT_EQ(list().at(0), "握挨泥");  // Rime's
   zh->clear();

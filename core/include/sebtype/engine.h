@@ -112,8 +112,10 @@ class Engine {
   virtual bool updating() { return false; }
   // The list for the last key is still to come, part of what updating() waits for: the PCs' box keeps what it
   // shows until it does, so a key changes the box once and its list never reorders, as the reference keyboards'
-  // (#694); the phone's strip asks again at kListWait (#711). Not a correction weighed only once typing pauses (#478).
+  // (#694). Not a correction weighed only once typing pauses (#478).
   virtual bool listComing() { return false; }
+  // How much longer the list shown waits for the one coming, while it does: the phone's strip asks again then (#711).
+  virtual std::chrono::milliseconds listHeld() { return {}; }
   // Makes the list updating() waits for where the engine leaves that to its frontend: 日本語's suggestions,
   // after Windows' server answered the key (MozcPaths::laterSuggestions).
   virtual void update() {}
