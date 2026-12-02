@@ -18,6 +18,7 @@
 #include <sebtype/keycap.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -117,6 +118,7 @@ std::unique_ptr<Engine> SebTypeEngine::makeEngine(Lang lang) {
     paths.polling = false;
     paths.nextWords = false;  // the box shows only while typing, as with Rime alone
     paths.fieldText = false;  // the context is what was typed since the last key the app took itself
+    paths.boxWaits = true;   // the box never reorders a key's list (#694)
     paths.readings = (rimeUser / "sebtype_readings.txt").string();  // from SebType's Chinese data, as OpenCC's
     // The model's list arrives on its worker: drawn from Fcitx5's loop, in the box as it is (#495).
     return withChineseModel(std::move(rime), paths, [this] {
@@ -255,6 +257,32 @@ std::string appOf(fcitx::InputContext *ic) {
   if (!ic->program().empty()) return ic->program();
   const auto &uuid = ic->uuid();
   return "ic:" + std::string(uuid.begin(), uuid.end());
+}
+
+// What a panel shows, to draw it only when that changed: its texts with their formats and cursors, its popup and
+// its page.
+std::string drawn(const fcitx::InputPanel &panel) {
+  std::string s;
+  const auto add = [&s](const fcitx::Text &t) {
+    for (size_t i = 0; i < t.size(); ++i)
+      s += t.stringAt(static_cast<int>(i)) + '\x1f' + std::to_string(t.formatAt(static_cast<int>(i)).toInteger()) + '\x1f';
+    s += std::to_string(t.cursor()) + '\x1e';
+  };
+  add(panel.preedit());
+  add(panel.clientPreedit());
+  add(panel.auxUp());
+  add(panel.auxDown());
+  add(panel.overlayMessage());  // the popup (#387)
+  if (const auto list = panel.candidateList()) {
+    for (int i = 0; i < list->size(); ++i) {
+      add(list->label(i));
+      add(list->candidate(i).text());
+      add(list->candidate(i).comment());
+    }
+    s += std::to_string(list->cursorIndex());
+    if (const auto *pages = list->toPageable()) s += std::to_string(pages->hasPrev()) + std::to_string(pages->hasNext());
+  }
+  return s;
 }
 
 }  // namespace
@@ -513,27 +541,73 @@ void SebTypeEngine::update(fcitx::InputContext *ic, bool showCurrent) {
   auto notice = core_->takeNotice(config.compactInputMethodInformation());
   if (ic) {
     auto &panel = ic->inputPanel();
-    panel.reset();
-    const Preedit p = core_->preedit();
-    // What focus moving away types in leaves out some of what shows (Rime's spaces between syllables): those
-    // bytes don't commit. It is the rest of the preedit, in order.
-    const std::string typed = core_->unfinished();
-    const bool inPanel = preeditInPanel(ic), pinyinRow = inPanel && core_->language() == Lang::Chinese;
-    size_t at = 0;
-    fcitx::Text text;
-    for (const auto &s : p.segments) {
-      fcitx::TextFormatFlags flags;
-      if (s.underline && !pinyinRow) flags |= fcitx::TextFormatFlag::Underline;
-      if (s.highlight) flags |= fcitx::TextFormatFlag::HighLight;
-      for (size_t from = 0, to; from < s.text.size(); from = to) {
-        const bool kept = at < typed.size() && s.text[from] == typed[at];
-        for (to = from; to < s.text.size() && (at < typed.size() && s.text[to] == typed[at]) == kept; ++to)
-          if (kept) ++at;
-        text.append(s.text.substr(from, to - from), kept ? flags : flags | fcitx::TextFormatFlag::DontCommit);
+    const uint64_t now = fcitx::now(CLOCK_MONOTONIC);
+    if (!config.showInputMethodInformation() || !hasCaret(ic)) notice.clear();
+    // 日本語's undo of a commit (Ctrl+Backspace) deletes it: the characters before the cursor.
+    const int deleteBefore = core_->takeEdit().deleteBefore;
+    const std::string commit = core_->takeCommit();
+    const bool app = deleteBefore || !commit.empty() || !notice.empty();  // the app's text, or the popup: at once
+    // The preedit's text: in the panel (the pinyin row) or the app's own (the client preedit).
+    const auto preeditText = [&](bool pinyinRow) {
+      const Preedit p = core_->preedit();
+      // What focus moving away types in leaves out some of what shows (Rime's spaces between syllables): those
+      // bytes don't commit. It is the rest of the preedit, in order.
+      const std::string typed = core_->unfinished();
+      size_t at = 0;
+      fcitx::Text text;
+      for (const auto &s : p.segments) {
+        fcitx::TextFormatFlags flags;
+        if (s.underline && !pinyinRow) flags |= fcitx::TextFormatFlag::Underline;
+        if (s.highlight) flags |= fcitx::TextFormatFlag::HighLight;
+        for (size_t from = 0, to; from < s.text.size(); from = to) {
+          const bool kept = at < typed.size() && s.text[from] == typed[at];
+          for (to = from; to < s.text.size() && (at < typed.size() && s.text[to] == typed[at]) == kept; ++to)
+            if (kept) ++at;
+          text.append(s.text.substr(from, to - from), kept ? flags : flags | fcitx::TextFormatFlag::DontCommit);
+        }
       }
+      // The pinyin row is Windows' (#447): no underline, nor the cursor Rime keeps at the start.
+      text.setCursor(pinyinRow ? -1 : p.cursor);
+      return text;
+    };
+    // The list a key's change gets is coming (中文's model): until it does the panel shows what it showed, then
+    // the key's pinyin and list together, as the reference keyboards draw a key once and never reorder its list
+    // (#694). Not past kListWait, which only a machine short of CPU takes.
+    constexpr uint64_t hold = std::chrono::microseconds(kListWait).count();
+    if (Engine *e = core_->running(core_->language()); !app && e && e->listComing() && !waitOver_) {
+      if (!waiting_) {
+        waiting_ = true;
+        if (!waitEnd_) {
+          // Due within a millisecond: sd-event's default slack is 250 ms.
+          waitEnd_ = instance_->eventLoop().addTimeEvent(CLOCK_MONOTONIC, now + hold, 1000, [this](fcitx::EventSourceTime *, uint64_t) {
+            auto *ic = instance_->mostRecentInputContext();
+            if (ic && ic->hasFocus()) {
+              waitOver_ = true;
+              update(ic);
+            } else {
+              waiting_ = false;  // focus went: its change drew the panel
+            }
+            return true;
+          });
+        } else {
+          waitEnd_->setNextInterval(hold);
+          waitEnd_->setOneShot();
+        }
+      }
+      // Only the panel waits: the app's own preedit is its text, which focus moving away commits, so it takes
+      // the key at once.
+      if (!preeditInPanel(ic)) {
+        panel.setClientPreedit(preeditText(false));
+        ic->updatePreedit();
+      }
+      return updateStatus(ic);
     }
-    // The pinyin row is Windows' (#447): no underline, nor the cursor Rime keeps at the start.
-    text.setCursor(pinyinRow ? -1 : p.cursor);
+    waiting_ = waitOver_ = false;
+    if (waitEnd_) waitEnd_->setEnabled(false);
+    const std::string before = drawn(panel);
+    panel.reset();
+    const bool inPanel = preeditInPanel(ic), pinyinRow = inPanel && core_->language() == Lang::Chinese;
+    const fcitx::Text text = preeditText(pinyinRow);
     if (inPanel) panel.setPreedit(text);
     else panel.setClientPreedit(text);
     const auto aux = core_->aux();
@@ -545,20 +619,19 @@ void SebTypeEngine::update(fcitx::InputContext *ic, bool showCurrent) {
     // The key's release resets the panel too: a popup still showing over an empty panel stays for its
     // second (Fcitx5 hides it only while it is the panel's sole text). A new popup replaces it: Fcitx5
     // shows its popup (the overlay message) only over an empty panel (#387).
-    const uint64_t now = fcitx::now(CLOCK_MONOTONIC);
-    if (!config.showInputMethodInformation() || !hasCaret(ic)) notice.clear();
-    const bool reshown = notice.empty() && aux.empty() && page.empty() && p.segments.empty() && now < shownUntil_ &&
-                         ic == shownIc_.get() && hasCaret(ic);
+    const bool reshown = notice.empty() && aux.empty() && page.empty() && core_->preedit().segments.empty() &&
+                         now < shownUntil_ && ic == shownIc_.get() && hasCaret(ic);
     if (reshown) {
       panel.setAuxUp(fcitx::Text(shown_));
       hidePopupLater(ic);
     }
     setPill(reshown || !notice.empty() ? core_->icon() : "");
-    // 日本語's undo of a commit (Ctrl+Backspace) deletes it: the characters before the cursor.
-    if (const int n = core_->takeEdit().deleteBefore) ic->deleteSurroundingText(-n, n);
-    if (auto commit = core_->takeCommit(); !commit.empty()) ic->commitString(commit);
-    ic->updatePreedit();
-    ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+    if (deleteBefore) ic->deleteSurroundingText(-deleteBefore, deleteBefore);
+    if (!commit.empty()) ic->commitString(commit);
+    if (app || drawn(panel) != before) {
+      ic->updatePreedit();
+      ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+    }
     if (!notice.empty()) {
       shown_ = notice;
       shownIc_ = ic->watch();

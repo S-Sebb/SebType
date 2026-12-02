@@ -1655,6 +1655,7 @@ struct ChineseTest : testing::Test {
     ChineseModelPaths paths{ZH_MODEL, ZH_OPENCC, 1, delay};
     paths.readings = readings;
     paths.nextWords = paths.fieldText = !pc;
+    paths.boxWaits = pc;
     zh = withChineseModel(std::move(r), paths, [this] {
       std::lock_guard g(mutex);
       readies++;
@@ -1941,7 +1942,7 @@ TEST_F(ChineseTest, AKeyThatPicksWaitsForTheModelsList) {
 // on its first pass, then promotes it when Rime offers the correction.
 struct ChineseFixTest : ChineseTest {
   void SetUp() override { startFixing(); }
-  void startFixing(std::chrono::milliseconds delay = {}) {
+  void startFixing(std::chrono::milliseconds delay = {}, bool pc = false) {
     start(delay, [](FakeRime &r) {
       r.words.insert({{"yue", {"越"}}, {"lai", {"来"}}, {"yu", {"鱼"}}, {"xiao", {"小"}}, {"xiang", {"想"}},
                       {"fang", {"方"}}});
@@ -1950,9 +1951,27 @@ struct ChineseFixTest : ChineseTest {
       r.full["xingfangshefa"] = "行方设法";
       r.spelled["xingfangshefa"] = "xing fang she fa";
       r.fixes["xingfangshefa"] = {"想方设法"};
-    });
+    }, pc);
   }
 };
+
+// The PCs weigh the correction in the key's own list (#694): it shows first at once, and the list never changes
+// after it for that key, as it would after a pause on the phone.
+TEST_F(ChineseFixTest, OnThePCsTheCorrectionIsInTheKeysOwnList) {
+  startFixing({}, true);
+  typeAndWait("xing");  // the model loads first
+  zh->clear();
+  type("xingfangshefa");
+  for (int i = 0; i < 500 && zh->listComing(); i++) std::this_thread::sleep_for(20ms);
+  ASSERT_FALSE(zh->listComing());
+  const auto shown = list();
+  EXPECT_EQ(shown.at(0), "想方设法");
+  EXPECT_FALSE(zh->updating());
+  const int after = readyCount();
+  std::this_thread::sleep_for(400ms);  // past the phone's pause
+  EXPECT_EQ(readyCount(), after);
+  EXPECT_EQ(list(), shown);
+}
 
 TEST_F(ChineseFixTest, TheReportedSlipReadsAsMeant) {
   const int before = readyCount();
@@ -2060,6 +2079,7 @@ TEST_F(ChineseFixTest, UpdatingUntilTheCorrectionIsWeighed) {
   ASSERT_TRUE(ready(before + 1));
   ASSERT_NE(zh->page().items.at(0).text, "想方设法");
   EXPECT_TRUE(zh->updating());
+  EXPECT_FALSE(zh->listComing());  // the correction comes only once typing pauses (#694)
   const int asked = readyCount();
   zh->page();  // the text service's next ask looks the corrections up
   EXPECT_EQ(rime->corrected, 1);
@@ -2116,18 +2136,52 @@ TEST_F(ChineseTest, WithoutNextWordsACommitEmptiesTheList) {
   EXPECT_TRUE(list().empty());
 }
 
-// Windows' text service asks again while the model's list is still to come (#495).
+// Windows' text service asks again while the model's list is still to come (#495), and the PCs' box waits for it
+// (#694).
 TEST_F(ChineseTest, UpdatingUntilTheModelsListComes) {
-  start(100ms, {}, true);
+  start(50ms, {}, true);
   typeAndWait("woaini");
   EXPECT_FALSE(zh->updating());
+  EXPECT_FALSE(zh->listComing());
   const int before = readyCount();
   type("w");
   EXPECT_TRUE(zh->updating());
+  EXPECT_TRUE(zh->listComing());
   ASSERT_TRUE(ready(before));
   EXPECT_FALSE(zh->updating());
+  EXPECT_FALSE(zh->listComing());
   zh->clear();  // nothing typed, no next words: nothing to come
   EXPECT_FALSE(zh->updating());
+  EXPECT_FALSE(zh->listComing());
+}
+
+// A model slower than the hold (#639): the PCs' box still waits for its list, rather than show Rime's and then
+// reorder it (#694).
+TEST_F(ChineseTest, ALateModelsListIsWaitedFor) {
+  start(150ms, {}, true);
+  typeAndWait("woain");  // the last list took longer than the hold
+  const int before = readyCount();
+  type("i");
+  EXPECT_TRUE(zh->listComing());
+  ASSERT_TRUE(ready(before));
+  EXPECT_FALSE(zh->listComing());
+  EXPECT_EQ(list().at(0), "我爱你");
+  // A Space meanwhile commits from the list the box shows next, the model's, not Rime's it never showed.
+  ASSERT_NE(rime->candidates(1).at(0).text, "我爱你");
+  zh->clear();
+  typeAndWait("woain");
+  type("i");
+  zh->key({' ', 0, false});
+  EXPECT_EQ(zh->takeCommit(), "我爱你");
+  // Also once Windows' server read the page for the key's reply (Rime's, which the window holds back). A fresh
+  // Rime: the Space above taught it 我爱你.
+  start(150ms, {}, true);
+  typeAndWait("woain");
+  type("i");
+  ASSERT_NE(rime->candidates(1).at(0).text, "我爱你");
+  (void)zh->page();
+  zh->key({' ', 0, false});
+  EXPECT_EQ(zh->takeCommit(), "我爱你");
 }
 
 // The PCs never pass the field's text: a key the app takes with nothing composing ends the context, which

@@ -172,6 +172,7 @@ class Mozc final : public Engine {
     return taken;
   }
   bool updating() override { return suggesting_; }
+  bool listComing() override { return suggesting_; }
   void update() override {
     if (suggesting_) command(SessionCommand::SEBTYPE_SUGGEST);
   }

@@ -924,6 +924,51 @@ namespace SebType {
         return (r.R - r.L) + "x" + (r.B - r.T) + (pointer ? " (pointer over it at " + (p.X - r.L) + "," + (p.Y - r.T) + ")" : "");
       });
     }
+    // What SebType's candidate window in this thread showed, sampled every few ms on TakeTimes' clock (#694):
+    // "ms picture" at each change, the picture its size and a hash of its pixels, or "hidden". A picture counts
+    // once two samples in a row saw it, so a capture never splits one drawing in two.
+    static readonly List<string> frames = new List<string>();
+    static volatile bool watching;
+    public static void WatchWindow() {
+      if (watching) return;
+      watching = true;
+      var t = new Thread(() => {
+        string shown = null, seen = null;
+        while (watching) {
+          IntPtr w = IntPtr.Zero;
+          EnumThreadWindows(threadId, (h, l) => {
+            var cls = new StringBuilder(64); GetClassNameW(h, cls, cls.Capacity);
+            if (IsWindowVisible(h) && cls.ToString() == "SebType.Candidates") w = h;
+            return w == IntPtr.Zero;
+          }, IntPtr.Zero);
+          var at = System.Diagnostics.Stopwatch.GetTimestamp();
+          string now = w == IntPtr.Zero ? "hidden" : Physical(() => Picture(w));
+          if (now == seen && now != shown) {
+            shown = now;
+            lock (frames) frames.Add((at * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + " " + now);
+          }
+          seen = now;
+          Thread.Sleep(2);
+        }
+      });
+      t.IsBackground = true;
+      t.Start();
+    }
+    public static string TakeFrames() { lock (frames) { var s = string.Join(";", frames); frames.Clear(); return s; } }
+    static string Picture(IntPtr w) {
+      RECT r; GetWindowRect(w, out r);
+      if (r.R <= r.L || r.B <= r.T) return "0x0";
+      using (var bmp = new System.Drawing.Bitmap(r.R - r.L, r.B - r.T, System.Drawing.Imaging.PixelFormat.Format32bppArgb)) {
+        using (var g = System.Drawing.Graphics.FromImage(bmp)) g.CopyFromScreen(r.L, r.T, 0, 0, bmp.Size);
+        var d = bmp.LockBits(new System.Drawing.Rectangle(0, 0, bmp.Width, bmp.Height), System.Drawing.Imaging.ImageLockMode.ReadOnly, bmp.PixelFormat);
+        var px = new byte[d.Stride * d.Height];
+        Marshal.Copy(d.Scan0, px, 0, px.Length);
+        bmp.UnlockBits(d);
+        ulong hash = 14695981039346656037;  // FNV-1a
+        foreach (var b in px) hash = (hash ^ b) * 1099511628211;
+        return bmp.Width + "x" + bmp.Height + ":" + hash.ToString("x16");
+      }
+    }
     // Where two captures of one window differ (#348): the pixels inside an inset (leaving out the round
     // corners, which show what is behind) whose colour is off by more than 32 in a channel, and the box
     // around them ("l,t-r,b"); "" when they match, the sizes when they aren't the same.

@@ -164,6 +164,14 @@ class TextService final : public ITfTextInputProcessorEx,
   void watchUpdates();
   void refresh();
   void stopRefreshing();
+  // A reply whose list is coming (Reply::listComing) and that commits nothing leaves the window as it shows, for
+  // up to kListWait from the first such reply: the key's pinyin and list then show at once, as the reference
+  // keyboards draw a key once and never reorder its list, and 日本語's window doesn't hide until its suggestions
+  // come (#694).
+  bool windowWaits(bool commits);
+  // The list waited for won't come in time (past kListWait, the server gone, the refreshes' end): the window shows
+  // what it has.
+  void showWaited();
 
   std::atomic<long> refs_{1};
   ITfThreadMgr *threadMgr_ = nullptr;
@@ -200,6 +208,8 @@ class TextService final : public ITfTextInputProcessorEx,
   UINT_PTR poll_ = 0;        // watchReadiness's timer
   UINT_PTR refresh_ = 0;     // watchUpdates's
   DWORD refreshUntil_ = 0;   // its GetTickCount deadline
+  bool listWaiting_ = false;  // the window keeps what it shows until the list comes (windowWaits)
+  DWORD listWaitSince_ = 0;   // since when (GetTickCount)
 };
 
 }  // namespace sebtype::win

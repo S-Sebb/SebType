@@ -5,10 +5,14 @@
 #include <sebtype/settings.h>
 #include <sebtype/types.h>
 
+#include <chrono>
 #include <string>
 #include <vector>
 
 namespace sebtype {
+
+// The longest the PCs' box waits for a list listComing() says is coming (#694): past it, it shows what it has.
+inline constexpr std::chrono::milliseconds kListWait{300};
 
 class Engine {
  public:
@@ -106,6 +110,10 @@ class Engine {
   // frontend without its READY callback, Windows' text service across the server's pipe, asks for the candidates
   // again (#495).
   virtual bool updating() { return false; }
+  // The list for the last key is still to come, part of what updating() waits for: the PCs' box keeps what it
+  // shows until it does, so a key changes the box once and its list never reorders, as the reference keyboards'
+  // (#694). Not the phone's correction (#478), which comes only once typing pauses.
+  virtual bool listComing() { return false; }
   // Makes the list updating() waits for where the engine leaves that to its frontend: 日本語's suggestions,
   // after Windows' server answered the key (MozcPaths::laterSuggestions).
   virtual void update() {}

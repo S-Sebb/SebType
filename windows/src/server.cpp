@@ -130,6 +130,7 @@ std::unique_ptr<Engine> makeEngine(Lang lang) {
     paths.polling = false;
     paths.nextWords = false;  // the box shows only while typing, as with Rime alone
     paths.fieldText = false;  // the context is what was typed since the last key the app took itself
+    paths.boxWaits = true;   // the box never reorders a key's list (#694)
     paths.readings = u8(knownFolder(FOLDERID_RoamingAppData) / L"Rime" / L"sebtype_readings.txt");  // setup unzips SebType's Chinese data there
     return withChineseModel(std::move(rime), paths, nullptr);
   }
@@ -160,7 +161,10 @@ Reply state(bool taken, std::string commit = {}) {
   r.deleteBefore = core->takeEdit().deleteBefore;
   r.preedit = core->preedit();
   // Before the page: a list that comes while the page is read is then still refreshed for (#627).
-  if (Engine *e = core->running(core->language())) r.updating = e->updating();
+  if (Engine *e = core->running(core->language())) {
+    r.updating = e->updating();
+    r.listComing = e->listComing();
+  }
   r.page = core->page();
   r.aux = core->aux();
   r.lang = core->language();

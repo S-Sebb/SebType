@@ -4,6 +4,8 @@
 #include "edit_session.h"
 #include "langbar.h"
 
+#include <sebtype/engine.h>
+
 #include <inputscope.h>
 
 #include <filesystem>
@@ -489,6 +491,7 @@ void TextService::focus(ITfDocumentMgr *focused) {
   held_.clear();
   replayed_.clear();
   settling_ = rejected_ = false;
+  listWaiting_ = false;
   stopWatching();
   stopRefreshing();
   if (focused && SUCCEEDED(focused->GetTop(&context_)) && context_) {
@@ -724,12 +727,22 @@ void TextService::refresh() {
   q.lang = lang_;
   Reply r;
   const DWORD until = refreshUntil_;
-  if (settling_ || !context_ || static_cast<LONG>(GetTickCount() - until) >= 0) return stopRefreshing();
+  if (settling_ || !context_) return stopRefreshing();
+  if (static_cast<LONG>(GetTickCount() - until) >= 0) {
+    showWaited();
+    return stopRefreshing();
+  }
   // A key's edit runs when the app lets it (TF_ES_ASYNCDONTCARE) and takes its commit from reply_ then: until it
   // has, this tick waits, as replacing reply_ would drop the commit.
   if (!reply_.commit.empty()) return;
-  if (!server.call(q, r)) return stopRefreshing();
-  if (r.pending) return;  // the server was busy: the next tick asks again
+  if (!server.call(q, r)) {
+    showWaited();
+    return stopRefreshing();
+  }
+  if (r.pending) {  // the server was busy: the next tick asks again
+    if (listWaiting_ && GetTickCount() - listWaitSince_ >= static_cast<DWORD>(kListWait.count())) showWaited();
+    return;
+  }
   if (!r.refreshed) return stopRefreshing();
   // Only the list came (日本語's suggestions after each key, #674): the window shows it, and the app's text, as it
   // is, isn't written again.
@@ -737,7 +750,7 @@ void TextService::refresh() {
                         samePreedit(r.preedit, reply_.preedit);
   reply_ = std::move(r);
   if (listOnly) {
-    window_->show(reply_, !inlinePreedit(), caret_);
+    if (!windowWaits(false)) window_->show(reply_, !inlinePreedit(), caret_);
     if (button_) button_->update();
     watchReadiness();
     watchUpdates();
@@ -745,6 +758,25 @@ void TextService::refresh() {
     apply(context_);
   }
   refreshUntil_ = until;  // two seconds from the key, not from each ask
+}
+
+bool TextService::windowWaits(bool commits) {
+  const DWORD now = GetTickCount();
+  if (reply_.listComing && !commits && reply_.notice.empty()) {
+    if (!listWaiting_) {
+      listWaiting_ = true;
+      listWaitSince_ = now;
+    }
+    if (now - listWaitSince_ < static_cast<DWORD>(kListWait.count())) return true;
+  }
+  listWaiting_ = false;
+  return false;
+}
+
+void TextService::showWaited() {
+  if (!listWaiting_) return;
+  listWaiting_ = false;
+  if (window_) window_->show(reply_, !inlinePreedit(), caret_);
 }
 
 void TextService::stopRefreshing() {
@@ -913,13 +945,17 @@ STDMETHODIMP TextService::OnKeyUp(ITfContext *context, WPARAM wParam, LPARAM lPa
 
 // --- The window's clicks and wheel, and the button's picks ---
 
+// While the window waits for a key's list (windowWaits), it shows the last key's: a click there would pick from
+// the server's new page, another word. It is ignored, as the wait lasts at most kListWait.
 void TextService::select(int indexOnPage) {
+  if (listWaiting_) return;
   Request q{Op::Select};
   q.index = indexOnPage;
   if (send(q)) apply(context_);
 }
 
 void TextService::page(bool next) {
+  if (listWaiting_) return;
   Request q{Op::Page};
   q.next = next;
   if (send(q)) apply(context_);

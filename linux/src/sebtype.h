@@ -61,7 +61,8 @@ class SebTypeEngine final : public fcitx::InputMethodEngineV2 {
 
   fcitx::Instance *instance() { return instance_; }
   Core &core() { return *core_; }
-  // Draws what the core says into ic, shows its notice and tells the tray.
+  // Draws what the core says into ic, shows its notice and tells the tray. The panel is drawn once per change:
+  // not again as it is (a key's release), and not while the list a key's change gets is coming (#694).
   // showCurrent: also show the current language indicator (e.g. an explicit switch into SebType from another IM).
   void update(fcitx::InputContext *ic, bool showCurrent = false);
   // Engine::forget, then its forgetError.
@@ -102,6 +103,9 @@ class SebTypeEngine final : public fcitx::InputMethodEngineV2 {
   std::unique_ptr<fcitx::EventSourceTime> poll_;
   std::unique_ptr<fcitx::EventSourceTime> hide_;
   std::unique_ptr<fcitx::EventSourceTime> chores_;
+  bool waiting_ = false;    // the panel waits for a coming list
+  bool waitOver_ = false;   // kListWait passed: it draws what it has
+  std::unique_ptr<fcitx::EventSourceTime> waitEnd_;  // ends the wait at kListWait if the list hasn't come
   std::unique_ptr<fcitx::dbus::Slot> refreshWatch_;  // fcitx5-rime installed since Fcitx5 started stays off (#542)
   std::unique_ptr<fcitx::EventSource> refresh_;
   std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> icGone_;  // forgets an unnamed app's language
