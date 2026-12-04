@@ -1,7 +1,7 @@
 // SebType: the JNI glue between the keyboard (NativeCore.kt) and core/. One Core per process, with 中文's
 // librime, 日本語's Mozc and English (AOSP's decoder and SebType's model); every call takes one lock, so the
 // keyboard's engine thread (NativeCore.post) and the background setup (RimeIceSetup) never run core/ at once.
-// A call that changes what is typed returns all of it in one NativeState. MIT, SebType.
+// A call that changes what is typed returns all of it in one NativeState. Apache-2.0, SebType.
 #include <android/log.h>
 #include <dlfcn.h>
 #include <ggml-backend.h>

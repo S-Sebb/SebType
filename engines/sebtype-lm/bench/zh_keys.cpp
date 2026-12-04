@@ -3,7 +3,7 @@
 // little cores. Each letter: score() of 4 candidates, generate() with a beam of 2 and plain() of 3; each space commits the
 // first and asks nextWords(), as does the empty field before the first key. Rime isn't here: a second copy of
 // the model stands in for it, its own beam of 4 for the letters (untimed), so the scored texts are likely ones
-// of the right length, as Rime's first 4 are. MIT, SebType.
+// of the right length, as Rime's first 4 are. Apache-2.0, SebType.
 //
 //   sebtype-zh-keys MODEL THREADS [ROUNDS [GAP_MS]]
 //

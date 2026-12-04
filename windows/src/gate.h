@@ -1,5 +1,5 @@
 // SebType on Windows: the server's one core, which every app's connection takes in turn, and the work a reply
-// leaves for later (#674). MIT, SebType.
+// leaves for later (#674). Apache-2.0, SebType.
 #pragma once
 
 #include "protocol.h"

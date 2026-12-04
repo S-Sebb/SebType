@@ -1,5 +1,5 @@
 // SebType core: languages and switching, the candidate list, the settings and the tray menu, the same on
-// every platform. A frontend feeds it keys and draws what it says. MIT, SebType.
+// every platform. A frontend feeds it keys and draws what it says. Apache-2.0, SebType.
 #pragma once
 
 #include <sebtype/engine.h>

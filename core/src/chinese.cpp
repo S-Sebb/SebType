@@ -1,5 +1,5 @@
 // SebType core: SebType's Chinese model (engines/sebtype-lm/zh_lm, tools/chinese-lm) around 中文's Rime engine
-// (#264, the experiment of #259: docs/experiments/2026-11-16-chinese-lm.md). MIT, SebType.
+// (#264, the experiment of #259: docs/experiments/2026-11-16-chinese-lm.md). Apache-2.0, SebType.
 //
 // Threads: keys go to Rime on the caller's thread (the phone's engine thread). The model loads on a worker
 // thread when the engine starts, and after each change reranks Rime's first candidates, adds its own and,

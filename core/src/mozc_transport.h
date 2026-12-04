@@ -1,5 +1,5 @@
 // SebType core: how the 日本語 engine (mozc.cpp) reaches Mozc: Mozc's session handler in this process
-// (mozc_inprocess.cpp), with the serialized commands of Mozc's protocol. MIT, SebType.
+// (mozc_inprocess.cpp), with the serialized commands of Mozc's protocol. Apache-2.0, SebType.
 #pragma once
 
 #include <sebtype/hosts.h>

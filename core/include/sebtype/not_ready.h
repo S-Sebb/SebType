@@ -1,5 +1,5 @@
 // SebType core: a language that isn't ready to take keys (#275), as the tray and the popup by the caret say
-// it. The core says it for its engines; Windows' text service also for a server that doesn't answer. MIT,
+// it. The core says it for its engines; Windows' text service also for a server that doesn't answer. Apache-2.0,
 // SebType.
 #pragma once
 

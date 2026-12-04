@@ -1,5 +1,5 @@
 // SebType on Windows: the text service's DLL, its COM class and its registration as Windows' 中文 and
-// 日本語 input methods (Decisions #2, #92: short names, no "SebType"). MIT, SebType.
+// 日本語 input methods (Decisions #2, #92: short names, no "SebType"). Apache-2.0, SebType.
 #include "resource.h"
 #include "tip.h"
 

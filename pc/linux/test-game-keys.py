@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """test-game-keys.sh's checks, inside its nested KWin: a browser over D-Bus in 中文, then sdl-game.py on a rootful
-Xwayland, through XIM, typed into with xdotool. Results: <out>/results.txt; exit 1 if a check fails. SebType's own, MIT."""
+Xwayland, through XIM, typed into with xdotool. Results: <out>/results.txt; exit 1 if a check fails. SebType's own, Apache-2.0."""
 
 import os
 import select

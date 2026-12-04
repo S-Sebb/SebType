@@ -1,7 +1,7 @@
 // zh_lm's checks (bench.sh runs them before the sets): a tree of candidates larger than one batch scores as
 // each candidate does alone, one larger than the cache leaves texts out instead of failing, and plain() keeps
 // score()'s example in the cache.
-// MIT, SebType.
+// Apache-2.0, SebType.
 //
 //   zh_lm_test MODEL.gguf
 #include <algorithm>

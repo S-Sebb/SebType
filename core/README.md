@@ -84,7 +84,7 @@ the model around a stand-in Rime: `test/chinese.sh` builds and runs that (on yan
 
 ## Licences and credits
 
-- SebType's own code here is MIT ([LICENSE-SebType](../LICENSE-SebType)), but for these files:
+- SebType's own code here is Apache-2.0 ([LICENSE-SebType](../LICENSE-SebType)), but for these files:
   - `src/rime.cpp` follows [fcitx5-rime](https://github.com/fcitx/fcitx5-rime) (Copyright 2017 Xuetian
     Weng and contributors): LGPL-2.1-or-later, like fcitx5-rime
     ([LICENSE-LGPL-2.1](../LICENSE-LGPL-2.1)).

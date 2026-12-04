@@ -46,7 +46,7 @@ field with real keys (see [`pc/windows`](../pc/windows)). The core's own tests a
 
 ## Licences and credits
 
-SebType's own code here is MIT ([LICENSE-SebType](../LICENSE-SebType)). The candidate window is SebType's
+SebType's own code here is Apache-2.0 ([LICENSE-SebType](../LICENSE-SebType)). The candidate window is SebType's
 code that takes Weasel's layout numbers (margins, spacing, corner radii, the aqua colours) from
 [Weasel](https://github.com/rime/weasel) (GPL-3.0) as settings, not its code. librime (BSD-3-Clause) and
 Mozc (BSD-3-Clause) keep their licences.

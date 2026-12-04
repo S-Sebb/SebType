@@ -1,4 +1,4 @@
-build.sh, make.py and ascii.txt (the ASCII faces and their names) are SebType's own, under the MIT licence in
+build.sh, make.py and ascii.txt (the ASCII faces and their names) are SebType's own, under the Apache License 2.0 in
 ../../LICENSE-SebType. The list they build, android/app/src/main/assets/emoji/emoji.txt, is made from
 Unicode's emoji-test.txt and Unicode CLDR's annotations, under the Unicode licence (see ../../NOTICE), with
 ascii.txt's faces as its last group.

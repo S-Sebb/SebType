@@ -1,6 +1,6 @@
 // SebType on Windows: the candidate window. Its sizes are Weasel's defaults (weasel.yaml's style); its colours
 // are Windows' own (light or dark mode, the accent, high contrast) or SebType's Picnic scheme with the pig, as
-// the Configurator set them for Weasel. The code is SebType's own. MIT, SebType.
+// the Configurator set them for Weasel. The code is SebType's own. Apache-2.0, SebType.
 #include "candidate_window.h"
 
 #include "resource.h"

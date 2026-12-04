@@ -19,7 +19,7 @@ Name:           sebtype
 Version:        %{sebtype_version}
 Release:        %{sebtype_release}
 Summary:        SebType: English, 中文 and 日本語 in one Fcitx5 input method
-# SebType's code MIT; core/src/rime.cpp and the tray LGPL-2.1-or-later (fcitx5-rime's, Fcitx5's); core/src/mozc.cpp
+# SebType's code Apache-2.0; core/src/rime.cpp and the tray LGPL-2.1-or-later (fcitx5-rime's, Fcitx5's); core/src/mozc.cpp
 # and Mozc BSD-3-Clause, with the licences of Mozc's data and third-party code (core/README.md); the Chinese data GPL-3.0-only
 # (rime-ice, 白霜) with OpenCC's Apache-2.0 (data/rime/build.sh's SOURCE.txt), the Configurator's crates their own;
 # llama.cpp MIT, the Chinese model CC-BY-SA-4.0 (engines/sebtype-lm/README.md); SebType's librime, librime-lua and

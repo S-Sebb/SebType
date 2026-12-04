@@ -1,6 +1,6 @@
 // SebType on Windows: what the text service in each app and the one SebType server per session say to each
 // other over the server's named pipe: one reply to each request, on a connection the app keeps while the reply
-// says so (#674). MIT, SebType.
+// says so (#674). Apache-2.0, SebType.
 #pragma once
 
 #include <sebtype/types.h>

@@ -113,7 +113,7 @@ SebType is its own keyboard for Android, Linux and Windows. It builds on these p
 - **[wordfreq](https://github.com/rspeer/wordfreq)** and [SCOWL](https://wordlist.aspell.net): the English dictionary's frequencies and checks
 - **Nunito**, **Pixelify Sans**, **Jersey 10** and **Noto Sans CJK**: the fonts
 
-SebType's own code is under the [MIT licence](LICENSE-SebType). Until 2026-11 (#262) the Android app
+SebType's own code is under the [Apache 2.0 licence](LICENSE-SebType). Until 2026-11 (#262) the Android app
 was a modified [FUTO Keyboard](https://github.com/futo-org/android-keyboard); the app SebType ships now
 contains none of its code or data (see [NOTICE](NOTICE)). Each part keeps the licence of the project it
 came from:
@@ -123,7 +123,7 @@ came from:
 
 | Part | Licence |
 |---|---|
-| SebType's own code: `core/`, `linux/`, `windows/`, `pc/`, `art/`, `data/`, `docs/`, `sync-server/`, `tools/`, `engines/sebtype-lm/`, `.github/` and `android/` (the phone app and its native library; [android/LICENSE](android/LICENSE) lists its exceptions), with the exceptions below. Each folder's `LICENSE` file lists its exceptions | MIT ([LICENSE-SebType](LICENSE-SebType)), Copyright (c) 2026 S-Sebb |
+| SebType's own code: `core/`, `linux/`, `windows/`, `pc/`, `art/`, `data/`, `docs/`, `sync-server/`, `tools/`, `engines/sebtype-lm/`, `.github/` and `android/` (the phone app and its native library; [android/LICENSE](android/LICENSE) lists its exceptions), with the exceptions below. Each folder's `LICENSE` file lists its exceptions | Apache-2.0 ([LICENSE-SebType](LICENSE-SebType)), Copyright 2026 S-Sebb |
 | `data/en-dict/en_US.dict`, the English dictionary: AOSP's en_US words with [wordfreq](https://github.com/rspeer/wordfreq)'s frequencies; its added words were checked against [SCOWL](https://wordlist.aspell.net) | Apache-2.0, and CC BY-SA 4.0 for the frequencies ([NOTICE](NOTICE)) |
 | `android/app/src/main/assets/emoji/emoji.txt`: Unicode's emoji list and CLDR's names, with SebType's own ASCII faces | Unicode License v3 |
 | The Picnic theme's fonts Nunito and Pixelify Sans, and the glyph outlines in the `pc/icons/` tray icons (Noto Sans CJK and Nunito) | SIL Open Font License 1.1 ([art/fonts/OFL-Nunito.txt](art/fonts/OFL-Nunito.txt), [art/fonts/OFL-PixelifySans.txt](art/fonts/OFL-PixelifySans.txt)) |

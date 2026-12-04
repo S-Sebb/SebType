@@ -14,4 +14,4 @@ words or learned data. Each file keeps its sources' licences:
   https://github.com/kite1988/nus-sms-corpus at bf0a3651), Creative Commons Attribution 4.0, by the National
   University of Singapore. nus-sms-held-out.txt lists their message ids. Messages with a name, a number or an
   address are left out (../make_sets.py says how).
-- The touch points and typos in every file are generated (MIT, ../../../../LICENSE-SebType).
+- The touch points and typos in every file are generated (Apache-2.0, ../../../../LICENSE-SebType).

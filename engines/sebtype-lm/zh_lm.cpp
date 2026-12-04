@@ -1,7 +1,7 @@
 // SebType's Chinese model on llama.cpp's public API (llama.h). The model's text format is tools/chinese-lm's
 // (pack.py): <s> text, and a pinyin example "<T>typed letters<S>text<E>" in front of the text it types.
 // core/src/chinese.cpp runs it around Rime (#264); the Chinese harness (android/test/chinese-lm) measures it.
-// MIT, SebType.
+// Apache-2.0, SebType.
 #include "zh_lm.h"
 
 #include <algorithm>

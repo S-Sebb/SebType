@@ -1,7 +1,7 @@
 // SebType core: the C interface of a Mozc built into a library, so core/ runs Mozc's session handler in its own
 // process (mozc_inprocess.cpp, #220, #233). engines/mozc/src/sebtype implements it, for the phone's libmozc.so,
 // Linux's libsebtype-mozc.so and Windows' sebtype-mozc.dll. A C interface keeps Mozc's own protobuf and Abseil
-// inside the library, and its C++ runtime on Windows. MIT, SebType.
+// inside the library, and its C++ runtime on Windows. Apache-2.0, SebType.
 #pragma once
 
 #include <cstddef>

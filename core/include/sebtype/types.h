@@ -1,4 +1,4 @@
-// SebType core: the types the core and its frontends share. MIT, SebType.
+// SebType core: the types the core and its frontends share. Apache-2.0, SebType.
 #pragma once
 
 #include <cstdint>

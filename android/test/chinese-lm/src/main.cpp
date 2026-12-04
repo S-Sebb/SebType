@@ -1,7 +1,7 @@
 // The Chinese harness (#259): types each item of a set into today's 中文, core/'s Rime engine (src/rime.cpp) on
 // SebType's data, one key at a time as a keyboard does, reading the candidates after every key, and with a
 // model (tools/chinese-lm) re-ranks them on every key and, with nothing typed, predicts the next words.
-// MIT, SebType.
+// Apache-2.0, SebType.
 //
 //   zhbench SHARED USER SET OUT [MODEL.gguf [NAME=VALUE...]]
 //

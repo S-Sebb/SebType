@@ -1,4 +1,4 @@
-// SebType core: languages and switching, the hotkeys, the tray menu and the settings. MIT, SebType.
+// SebType core: languages and switching, the hotkeys, the tray menu and the settings. Apache-2.0, SebType.
 #include <sebtype/core.h>
 
 #include <algorithm>

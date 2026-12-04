@@ -1,5 +1,5 @@
 // SebType on Windows: an edit session that runs a function, the only way a text service may change or read
-// the app's text. MIT, SebType.
+// the app's text. Apache-2.0, SebType.
 #pragma once
 
 #include "tip.h"

@@ -1,7 +1,7 @@
 # What the new app ships, for Settings › About › Licence and credits (#254): name<TAB>licence<TAB>source<TAB>its
 # licence texts in assets/, comma-separated (none for the build scripts, which the app doesn't contain).
 # Keep in step with android/native's CMake deps, app/build.gradle's dependencies and the bundled data.
-SebType	MIT	https://github.com/S-Sebb/SebType	licenses/SebType-LICENSE.txt,licenses/SebType-NOTICE.txt
+SebType	Apache-2.0	https://github.com/S-Sebb/SebType	licenses/SebType-LICENSE.txt,licenses/SebType-NOTICE.txt
 librime	BSD-3-Clause	https://github.com/rime/librime	licenses/RIME-LICENSE.txt
 librime-lua	BSD-3-Clause	https://github.com/hchunhui/librime-lua	licenses/Librime-lua-LICENSE.txt
 librime-octagram	BSD-3-Clause	https://github.com/lotem/librime-octagram	licenses/Librime-octagram-LICENSE.txt

@@ -1,4 +1,4 @@
-// SebType core: paging for engines that hand the core their whole candidate list. MIT, SebType.
+// SebType core: paging for engines that hand the core their whole candidate list. Apache-2.0, SebType.
 #include <sebtype/engine.h>
 
 namespace sebtype {

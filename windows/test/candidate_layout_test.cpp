@@ -2,7 +2,7 @@
 // a word's width kept over its pages, wrapping, and what a click hits (#276); and its colours, which follow
 // Windows or are Picnic's, readable in each (#279). Builds anywhere:
 //   c++ -std=c++20 -I windows/src/tip windows/test/candidate_layout_test.cpp windows/src/tip/candidate_layout.cpp
-// MIT, SebType.
+// Apache-2.0, SebType.
 #include "candidate_layout.h"
 
 #include <cstdio>

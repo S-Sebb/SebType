@@ -4,7 +4,7 @@
 
 `:native`, the phone's native library (#191): SebType's own files (build.gradle, build-mozc.sh,
 src/main/cpp/CMakeLists.txt, src/main/cpp/cmake/protobuf.cmake, src/main/cpp/sebtype_jni.cpp and
-src/main/java/) are under the MIT licence in ../../LICENSE-SebType. The other files in src/main/cpp/cmake/
+src/main/java/) are under the Apache License 2.0 in ../../LICENSE-SebType. The other files in src/main/cpp/cmake/
 are RimeJni's build scripts with SebType's changes, under RimeJni's [MIT License](src/main/cpp/cmake/LICENSE).
 It links core/ (../../core, see its README for its files' licences) and Mozc's libmozc.so, built from
 ../../engines/mozc under Mozc's licence (BSD-3-Clause). English (stage 4) builds in AOSP LatinIME's decoder

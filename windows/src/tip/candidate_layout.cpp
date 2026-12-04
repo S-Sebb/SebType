@@ -1,5 +1,5 @@
 // SebType on Windows: the candidate window's layout. Its sizes are weasel.yaml's defaults, as SebType's Weasel
-// drew them; the page arrows and the wrapping are SebType's (#276). MIT, SebType.
+// drew them; the page arrows and the wrapping are SebType's (#276). Apache-2.0, SebType.
 #include "candidate_layout.h"
 
 #include <algorithm>

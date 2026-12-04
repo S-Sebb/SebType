@@ -1,7 +1,7 @@
 # SebType's models and their loaders
 
 - `sebtype_lm.h`, `sebtype_lm.cpp`: the loader on llama.cpp (MIT, fetched at a pinned commit by
-  `fetch-llama.sh`), SebType's own code under the MIT licence.
+  `fetch-llama.sh`), SebType's own code under the Apache License 2.0.
 - `bench/bench.sh`: how long the next words take after an empty field and after 20,000 characters, and how
   often the next word is predicted with each context window (#359).
 - `bench/zh-keys.sh`: the Chinese model's jobs per key on a phone, timed on its big and little cores, with the
@@ -12,7 +12,7 @@
   training sources credited in [NOTICE](../../NOTICE) and listed in
   [SOURCES.md](../../tools/english-lm/SOURCES.md).
 
-- `zh_lm.h`, `zh_lm.cpp`: the Chinese model's loader (#259, #264), SebType's own code under the MIT licence.
+- `zh_lm.h`, `zh_lm.cpp`: the Chinese model's loader (#259, #264), SebType's own code under the Apache License 2.0.
 - `chinese.gguf`: the Chinese model, trained by [tools/chinese-lm](../../tools/chinese-lm/README.md) (release
   r12, #557), 17,101,952 bytes, sha256 `d9361a7520c02011e64465e48ac6ad4c0345637336d9a072183a742a584a8b3e`.
   CC BY-SA 4.0 too, as part of its text is share-alike, with its sources credited in [NOTICE](../../NOTICE)

@@ -1,4 +1,4 @@
-// SebType core: trace sections for the models' work (#320, #264). MIT, SebType.
+// SebType core: trace sections for the models' work (#320, #264). Apache-2.0, SebType.
 #pragma once
 
 #ifdef __ANDROID__

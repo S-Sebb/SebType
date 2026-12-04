@@ -1,4 +1,4 @@
-// SebType on Windows: the input indicator's button. MIT, SebType.
+// SebType on Windows: the input indicator's button. Apache-2.0, SebType.
 #include "langbar.h"
 
 #include "resource.h"
