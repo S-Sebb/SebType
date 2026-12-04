@@ -1,7 +1,7 @@
 // SebType on Windows: the text service (TSF) in each app. It takes the keys of SebType's two input
 // methods, 中文 and 日本語 (one service, two language profiles; English is Windows' US layout), passes them
 // to the SebType server, and draws what the server says: the text, the composition, the candidate
-// window and the tray button with its menu. MIT, SebType.
+// window and the tray button with its menu. Apache-2.0, SebType.
 #pragma once
 
 #include "../pipe.h"

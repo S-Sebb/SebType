@@ -1,4 +1,4 @@
-// SebType core: the settings every platform shares, in sebtype.conf. MIT, SebType.
+// SebType core: the settings every platform shares, in sebtype.conf. Apache-2.0, SebType.
 #pragma once
 
 #include <sebtype/types.h>

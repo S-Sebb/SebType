@@ -1,4 +1,4 @@
-// SebType core: the engines it hosts. MIT, SebType.
+// SebType core: the engines it hosts. Apache-2.0, SebType.
 #pragma once
 
 #include <sebtype/engine.h>

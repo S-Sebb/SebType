@@ -1,4 +1,4 @@
-The Android app and its build: SebType's own code, under the MIT licence in ../LICENSE-SebType, except:
+The Android app and its build: SebType's own code, under the Apache License 2.0 in ../LICENSE-SebType, except:
 - app/src/main/assets/emoji/emoji.txt: made by ../data/emoji/ from Unicode's emoji-test.txt and Unicode CLDR's
   annotations, under the Unicode License v3 (app/src/main/assets/emoji/LICENSE.txt), with SebType's own ASCII
   faces.

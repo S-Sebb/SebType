@@ -1,4 +1,4 @@
-// SebType core: Mozc's learned conversions' record (mozc_learned.h, #409). MIT, SebType.
+// SebType core: Mozc's learned conversions' record (mozc_learned.h, #409). Apache-2.0, SebType.
 #include "mozc_learned.h"
 
 #include <algorithm>

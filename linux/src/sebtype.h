@@ -1,5 +1,5 @@
 // SebType's Fcitx5 add-on: one input method over SebType's core, which switches English, 中文 and 日本語
-// itself, and the tray item with SebType's menu. MIT, SebType.
+// itself, and the tray item with SebType's menu. Apache-2.0, SebType.
 #pragma once
 
 #include <fcitx-utils/dbus/bus.h>

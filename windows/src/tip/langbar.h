@@ -1,6 +1,6 @@
 // SebType on Windows: the language's button in the taskbar's input indicator: its icon by mode (pc/icons), a
 // left click for English letters and back (as Weasel and Mozc did), and its menu with the language's switch
-// (Windows lists the languages itself). MIT, SebType.
+// (Windows lists the languages itself). Apache-2.0, SebType.
 #pragma once
 
 #include "tip.h"

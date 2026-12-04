@@ -1,6 +1,6 @@
 // SebType core: English on the phone (#244). Pristine AOSP LatinIME's decoder (engines/latinime, Apache-2.0)
 // finds the words near the letters typed and keeps the learned words; SebType's model (engines/sebtype-lm)
-// ranks them, decides what a space corrects and predicts the next words. MIT, SebType.
+// ranks them, decides what a space corrects and predicts the next words. Apache-2.0, SebType.
 //
 // Threads: keys and the decoder run on the caller's thread, as every engine's keys do. The model loads on a
 // worker thread once the first letter is typed (Decisions #2, 2026-11-11: until then the decoder decides

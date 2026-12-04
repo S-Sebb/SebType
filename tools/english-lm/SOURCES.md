@@ -31,4 +31,4 @@ spelling mistakes in training are made by rule (`noise.py`).
 
 **The model's licence** is CC BY-SA 4.0 (the user, 2026-11-15; docs/plans/android-own-keyboard.md, Decisions 6),
 because part of the data is share-alike. When the model file ships, NOTICE credits every source it was trained on. The
-scripts in this folder stay MIT.
+scripts in this folder stay Apache-2.0.

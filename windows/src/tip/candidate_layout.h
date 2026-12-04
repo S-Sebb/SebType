@@ -1,5 +1,5 @@
 // SebType on Windows: where the candidate window puts things, apart from Windows so it can be tested
-// (windows/test). The window measures text with DirectWrite and draws what this lays out. MIT, SebType.
+// (windows/test). The window measures text with DirectWrite and draws what this lays out. Apache-2.0, SebType.
 #pragma once
 
 #include <cstdint>

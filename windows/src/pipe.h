@@ -1,4 +1,4 @@
-// SebType on Windows: the server's named pipe, one per user and session, and a call over it. MIT, SebType.
+// SebType on Windows: the server's named pipe, one per user and session, and a call over it. Apache-2.0, SebType.
 #pragma once
 
 #include "protocol.h"

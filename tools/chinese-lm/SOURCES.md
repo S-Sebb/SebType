@@ -66,4 +66,4 @@ across 10,649 held-out items.
 
 **The model's licence** is CC BY-SA 4.0, following docs/plans/android-own-keyboard.md's Decisions 6 for the
 English model, because part of the data (Wikipedia, the meetings) is share-alike. NOTICE credits every source
-above. The scripts in this folder stay MIT.
+above. The scripts in this folder stay Apache-2.0.

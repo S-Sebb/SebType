@@ -1,6 +1,6 @@
 // SebType on Windows: the candidate window, drawn in the app like Weasel's: the pinyin row (Chinese), the
 // candidates across or down, in Windows' colours (#279) or SebType's Picnic with the pig (#162). Also the short
-// popup after 中文's Shift switch. Page arrows, a click or the mouse wheel page (#276). MIT, SebType.
+// popup after 中文's Shift switch. Page arrows, a click or the mouse wheel page (#276). Apache-2.0, SebType.
 #pragma once
 
 #include "candidate_layout.h"

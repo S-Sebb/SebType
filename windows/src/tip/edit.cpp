@@ -2,7 +2,7 @@
 // text, the composition and the candidate window at the caret. Chinese keeps its pinyin in the window and an
 // empty composition in the text (Weasel's inline_preedit: false) unless the Configurator's pinyin row is off
 // (#447); Japanese types inline, as Mozc did.
-// MIT, SebType.
+// Apache-2.0, SebType.
 #include "candidate_window.h"
 #include "edit_session.h"
 

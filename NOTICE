@@ -1,6 +1,6 @@
 SebType: which licence covers which part (README.md, "Licences", has the details):
 
-- SebType's own code and files: the MIT licence in LICENSE-SebType, Copyright (c) 2026 S-Sebb. Each folder's
+- SebType's own code and files: the Apache License 2.0 in LICENSE-SebType, Copyright 2026 S-Sebb. Each folder's
   LICENSE file lists the files in it that are not SebType's own. Those are:
   - android/app/src/main/assets/emoji/emoji.txt: made by data/emoji/ from Unicode's emoji-test.txt and
     Unicode CLDR's annotations, under the Unicode License v3 (android/app/src/main/assets/emoji/LICENSE.txt),

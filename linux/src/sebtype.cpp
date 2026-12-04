@@ -1,5 +1,5 @@
 // SebType's Fcitx5 input method: keys go to SebType's core, and what it says is drawn with Fcitx5's own
-// input panel (classicui: the candidate window and the switch popup). MIT, SebType.
+// input panel (classicui: the candidate window and the switch popup). Apache-2.0, SebType.
 #include "sebtype.h"
 
 #include <fcitx-config/rawconfig.h>

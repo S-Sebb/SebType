@@ -7,7 +7,7 @@
 // Refresh (gate.h, #674). Uses the real pipe
 // name, so it skips while a SebType server runs. windows/build.ps1 runs it; it also builds with MinGW:
 //   x86_64-w64-mingw32-g++ -std=c++20 -O2 -static -I windows/src -I core/include windows/test/pipe_test.cpp -o pipe-test.exe
-// MIT, SebType.
+// Apache-2.0, SebType.
 #include "gate.h"
 #include "pipe.h"
 

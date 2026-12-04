@@ -1,4 +1,4 @@
-// SebType core: what the core needs from an engine (Rime for 中文, Mozc for 日本語, English on the phone). MIT,
+// SebType core: what the core needs from an engine (Rime for 中文, Mozc for 日本語, English on the phone). Apache-2.0,
 // SebType.
 #pragma once
 

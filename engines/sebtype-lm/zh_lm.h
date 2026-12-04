@@ -1,6 +1,6 @@
 // SebType's Chinese model (tools/chinese-lm) on llama.cpp (#259, #264): how likely each of Rime's candidates is
 // the text meant by the letters typed, the model's own candidates for them, and next words. Not thread-safe:
-// one thread at a time. MIT, SebType.
+// one thread at a time. Apache-2.0, SebType.
 #pragma once
 
 #include <functional>

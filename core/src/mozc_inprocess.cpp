@@ -1,6 +1,6 @@
 // SebType core: Mozc's session handler in this process (mozc_transport.h, #220), through the C interface of a
 // Mozc built into a library (sebtype_mozc.h): the same serialized commands the IPC carries, without the
-// server. MIT, SebType.
+// server. Apache-2.0, SebType.
 #include <atomic>
 #include <chrono>
 #include <cstddef>

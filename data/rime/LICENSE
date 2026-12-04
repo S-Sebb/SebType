@@ -1,4 +1,4 @@
-SebType's own code, under the MIT licence in ../../LICENSE-SebType. The rime-ice and 白霜 (rime-frost) data that
+SebType's own code, under the Apache License 2.0 in ../../LICENSE-SebType. The rime-ice and 白霜 (rime-frost) data that
 build.sh fetches and bundles is not in this folder and stays under its own licence (GPL-3.0).
 
 The benchmark sets' chat items (bench/sets/chat-*.tsv, and the chat items in bench/sets/typo-*.tsv) are

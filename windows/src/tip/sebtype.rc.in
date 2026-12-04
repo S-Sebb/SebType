@@ -1,4 +1,4 @@
-// SebType on Windows: the text service's resources (CMake fills in the paths). MIT, SebType.
+// SebType on Windows: the text service's resources (CMake fills in the paths). Apache-2.0, SebType.
 #include "resource.h"
 
 // The tray icons windows/make_icons.py made from pc/icons.

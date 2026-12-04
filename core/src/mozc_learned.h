@@ -1,7 +1,7 @@
 // SebType core: Mozc's learned conversions as a record the sync carries between the user's devices (#409): which
 // written form the user picked for a reading, over Mozc's first candidate. Mozc's own files (segment.db, the
 // history) keep only hashes and its own layout, so each device keeps this record of its picks beside them, and
-// learns the other devices' picks into its Mozc (mozc_inprocess.cpp). MIT, SebType.
+// learns the other devices' picks into its Mozc (mozc_inprocess.cpp). Apache-2.0, SebType.
 #pragma once
 
 #include <cstddef>

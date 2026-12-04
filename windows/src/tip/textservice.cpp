@@ -1,5 +1,5 @@
 // SebType on Windows: the text service's life in an app: activation, focus, the language profiles, keys,
-// and the display attributes of Japanese's inline composition. MIT, SebType.
+// and the display attributes of Japanese's inline composition. Apache-2.0, SebType.
 #include "candidate_window.h"
 #include "edit_session.h"
 #include "langbar.h"

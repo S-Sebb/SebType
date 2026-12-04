@@ -1,5 +1,5 @@
 {
-  "about": "Phone numbers (#411: and a globe key). MIT, SebType.",
+  "about": "Phone numbers (#411: and a globe key). Apache-2.0, SebType.",
   "rows": [
     [{"text": "1", "width": 2.5}, {"text": "2", "width": 2.5}, {"text": "3", "width": 2.5}, {"code": "delete", "width": 2.5}],
     [{"text": "4", "width": 2.5}, {"text": "5", "width": 2.5}, {"text": "6", "width": 2.5}, {"text": "-", "width": 2.5}],

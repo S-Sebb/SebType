@@ -1,5 +1,5 @@
 {
-  "about": "PIN fields: digits only (#411). MIT, SebType.",
+  "about": "PIN fields: digits only (#411). Apache-2.0, SebType.",
   "rows": [
     [{"text": "1", "width": 3.3333333333333335}, {"text": "2", "width": 3.3333333333333335}, {"text": "3", "width": 3.3333333333333335}],
     [{"text": "4", "width": 3.3333333333333335}, {"text": "5", "width": 3.3333333333333335}, {"text": "6", "width": 3.3333333333333335}],

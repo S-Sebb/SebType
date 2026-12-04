@@ -1,4 +1,4 @@
-// SebType on Windows: the text service's resources. MIT, SebType.
+// SebType on Windows: the text service's resources. Apache-2.0, SebType.
 #pragma once
 
 // The tray icons, one per state, named as in pc/icons (made by windows/make_icons.py).
