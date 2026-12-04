@@ -618,6 +618,28 @@ namespace SebType {
       return false;
     }
     public static bool StopToastHost;
+    // The compare runs' keys (#689), typed here in the session rather than through FreeRDP, whose keys the
+    // congested VPN delivered bunched, so no input method could change the text between them. Each key as
+    // rdp-keys.py types it: its virtual key and scancode, held 130 ms (rdp-keys.py's 50 ms gap plus 80 ms
+    // hold), then 50 ms.
+    // The session's input queue and TSF's keystroke manager deliver them as they do a keyboard's. Lone Shift
+    // taps stay on FreeRDP (test.ps1's Keys): Weixin IME's 中/英 ignored an injected Shift.
+    // Key names are rdp-keys.py's X keysym names, the ones the compare runs use.
+    public static void Type(string line) {
+      foreach (var name in line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)) {
+        byte vk;
+        if (name.Length == 1 && name[0] >= 'a' && name[0] <= 'z') vk = (byte)char.ToUpperInvariant(name[0]);
+        else if (name == "space") vk = 0x20;
+        else if (name == "Escape") vk = 0x1B;
+        else if (name == "Return") vk = 0x0D;
+        else throw new ArgumentException("no key " + name);
+        var scan = (byte)MapVirtualKeyW(vk, 0 /* MAPVK_VK_TO_VSC */);
+        keybd_event(vk, scan, 0, UIntPtr.Zero);
+        Thread.Sleep(130);
+        keybd_event(vk, scan, 2 /* KEYEVENTF_KEYUP */, UIntPtr.Zero);
+        Thread.Sleep(50);
+      }
+    }
     static bool TryFront(IntPtr h) {
       // Up to 6 s: right after another window closes, Windows can refuse for a while (seen on TCSBackEnd).
       for (int i = 0; i < 20 && GetForegroundWindow() != h; i++) {
@@ -734,7 +756,12 @@ namespace SebType {
     // The text field's window in front, with the keyboard focus, and TSF's focus on its document.
     public static bool Focus() {
       if (!Foreground(store.Hwnd)) return false;
-      if (OnUi(() => { SetWindowFocus(store.Hwnd); bool f; threadMgr.IsThreadFocus(out f); return f; })) return true;
+      // TSF can take the thread's focus a moment after the window is in front (#689's run: 5 of 26 checks
+      // found it without), so it gets 2 s, with the thread's messages handled in between.
+      for (int i = 0; i < 10; i++) {
+        if (OnUi(() => { SetWindowFocus(store.Hwnd); bool f; threadMgr.IsThreadFocus(out f); return f; })) return true;
+        Settle(200);
+      }
       LastFront += (LastFront == "" ? "" : "; ") + "in front, but TSF's thread has no focus";
       return false;
     }
