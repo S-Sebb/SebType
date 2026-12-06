@@ -87,13 +87,13 @@ class CoreItem:
 @dataclass(frozen=True, slots=True)
 class CoreParams:
     scored: int = 4
-    rank_weight: float = 0.5
+    rank_weight: float = 0.1
     own_rank: float = 4.0
-    alone_rank_weight: float = 2.0
-    alone_own_penalty: float = 3.0
+    alone_rank_weight: float = 3.75
+    alone_own_penalty: float = 2.75
     plain: int = 3
-    plain_weight: float = 0.4
-    own_plain_weight: float = 0.5
+    plain_weight: float = 0.9
+    own_plain_weight: float = 0.95
     typos: int = 2
     fix_lead: float = 0.5
     fix_floor: float = 4.0
@@ -118,10 +118,25 @@ class CoreParams:
         return " ".join(parts)
 
 
+_REQUIRED_CONSTS = (
+    "kScored",
+    "kRankWeight",
+    "kOwnRank",
+    "kAloneRankWeight",
+    "kAloneOwnPenalty",
+    "kPlain",
+    "kPlainWeight",
+    "kOwnPlainWeight",
+    "kTypos",
+    "kFixLead",
+    "kFixFloor",
+)
+
+
 def parse_shipped_params(cpp_path: Path = CHINESE_CPP) -> CoreParams:
     """Reads the shipped ranking constants directly from core/src/chinese.cpp."""
     if not cpp_path.exists():
-        return CoreParams()
+        raise FileNotFoundError(f"Cannot read shipped constants: {cpp_path} not found")
     src = cpp_path.read_text(encoding="utf-8")
     vals: dict[str, float] = {}
     for line in src.splitlines():
@@ -134,18 +149,23 @@ def parse_shipped_params(cpp_path: Path = CHINESE_CPP) -> CoreParams:
             )
             if am:
                 vals[am.group(1)] = float(am.group(2))
+    missing = [k for k in _REQUIRED_CONSTS if k not in vals]
+    if missing:
+        raise RuntimeError(
+            f"Failed to parse ranking constants from {cpp_path}: missing {', '.join(missing)}"
+        )
     return CoreParams(
-        scored=int(vals.get("kScored", 4)),
-        rank_weight=vals.get("kRankWeight", 0.5),
-        own_rank=vals.get("kOwnRank", 4.0),
-        alone_rank_weight=vals.get("kAloneRankWeight", 2.0),
-        alone_own_penalty=vals.get("kAloneOwnPenalty", 3.0),
-        plain=int(vals.get("kPlain", 3)),
-        plain_weight=vals.get("kPlainWeight", 0.4),
-        own_plain_weight=vals.get("kOwnPlainWeight", 0.5),
-        typos=int(vals.get("kTypos", 2)),
-        fix_lead=vals.get("kFixLead", 0.5),
-        fix_floor=vals.get("kFixFloor", 4.0),
+        scored=int(vals["kScored"]),
+        rank_weight=vals["kRankWeight"],
+        own_rank=vals["kOwnRank"],
+        alone_rank_weight=vals["kAloneRankWeight"],
+        alone_own_penalty=vals["kAloneOwnPenalty"],
+        plain=int(vals["kPlain"]),
+        plain_weight=vals["kPlainWeight"],
+        own_plain_weight=vals["kOwnPlainWeight"],
+        typos=int(vals["kTypos"]),
+        fix_lead=vals["kFixLead"],
+        fix_floor=vals["kFixFloor"],
     )
 
 
@@ -154,7 +174,11 @@ def _as_float(v: object) -> float:
 
 
 def load_core_dump(
-    dev_dir: Path | str, dump_dir: Path | str, stack: str = "core"
+    dev_dir: Path | str,
+    dump_dir: Path | str,
+    stack: str = "core",
+    *,
+    require_actual: bool = True,
 ) -> dict[str, list[CoreItem]]:
     """Loads core.*.tsv.dump JSONL files paired with dev TSV targets and actual harness outputs."""
     dev_path, dump_path = Path(dev_dir), Path(dump_dir)
@@ -186,6 +210,10 @@ def load_core_dump(
                     f"{tsv_file}: {len(raw_rows)} rows != {len(targets)} dev items"
                 )
             actual_rows = [(int(r[0]), r[3] if len(r) > 3 else "") for r in raw_rows]
+        elif require_actual:
+            raise FileNotFoundError(
+                f"Missing paired harness output {tsv_file} required for parity verification"
+            )
 
         by_item: dict[int, dict] = {}
         for line in f.read_text(encoding="utf-8").splitlines():
@@ -273,6 +301,29 @@ def load_core_dump(
 
 # Precomputed log1p(0..64) for fast simulation.
 _LOG1P = tuple(math.log1p(float(i)) for i in range(65))
+# Matches engines/sebtype-lm/zh_lm.cpp's TREE_MAX: texts that overflow the combined prefix tree score -inf.
+_ZH_LM_TREE_MAX = 240
+
+
+def _tree_fits(texts: list[str]) -> list[bool]:
+    """Mirrors zh_lm::Model::decodeExample()'s TREE_MAX=240 prefix-tree budget (1 piece per Han char)."""
+    nodes: set[str] = set()
+    fits: list[bool] = []
+    for t in texts:
+        if not t:
+            fits.append(True)
+            continue
+        added = 0
+        for n in range(1, len(t) + 1):
+            if t[:n] not in nodes:
+                added += 1
+        if len(nodes) + added > _ZH_LM_TREE_MAX:
+            fits.append(False)
+            continue
+        for n in range(1, len(t) + 1):
+            nodes.add(t[:n])
+        fits.append(True)
+    return fits
 
 
 def simulate_core(
@@ -300,14 +351,21 @@ def simulate_core(
     seen_simplified: set[str] = set()
 
     scored_limit = params.scored
-    for r in item.rime:
-        if r.index >= scored_limit:
-            break
-        if not r.whole or not r.scored:
-            continue
+    selected_rime = [
+        r for r in item.rime if r.index < scored_limit and r.whole and r.scored
+    ]
+    # Extra dump candidates (> item.score_count) are scored in chunks of 4; enforce zh_lm's TREE_MAX=240
+    # budget when simulating a larger batch than rank() captured.
+    score_fits = (
+        _tree_fits([r.simplified for r in selected_rime])
+        if scored_limit > item.score_count and len(selected_rime) > 4
+        else None
+    )
+    for idx_r, r in enumerate(selected_rime):
         ranked_items.append([r.text, r.simplified, r.index, False, r.plain])
         log_r = _LOG1P[r.index] if r.index < len(_LOG1P) else math.log1p(float(r.index))
-        scores.append(r.cond - rank_weight * log_r)
+        cond = r.cond if (score_fits is None or score_fits[idx_r]) else -math.inf
+        scores.append(cond - rank_weight * log_r)
         seen_simplified.add(r.simplified)
 
     skip_gen = (
@@ -335,10 +393,16 @@ def simulate_core(
     if head > 0:
         pw = params.plain_weight
         opw = params.own_plain_weight
+        plain_fits = (
+            _tree_fits([ranked_items[order[j]][1] for j in range(head)])
+            if head > 3
+            else None
+        )
         for j in range(head):
             idx = order[j]
             it = ranked_items[idx]
-            scores[idx] += (opw if it[2] < 0 else pw) * it[4]
+            pl = it[4] if (plain_fits is None or plain_fits[j]) else -math.inf
+            scores[idx] += (opw if it[2] < 0 else pw) * pl
         top_slice = order[:head]
         top_slice.sort(key=lambda idx: -scores[idx])
         order[:head] = top_slice
@@ -886,30 +950,31 @@ def run_core_mode(args: argparse.Namespace) -> int:
             f"max scored Rime rank in dump: {max_scored_in_dump(sets)}"
         )
 
-        # Mandatory parity check against actual core.*.tsv outputs.
+        # Mandatory parity check against actual core.*.tsv outputs for every dumped item.
         total, t1_ok, t3_ok, r_ok, mismatches = verify_parity(sets, shipped)
-        if total > 0:
+        if total != tot_items:
             print(
-                f"Parity vs {args.stack}.*.tsv: "
-                f"top-1 {t1_ok}/{total} ({100.0 * t1_ok / total:.2f}%), "
-                f"top-3 {t3_ok}/{total} ({100.0 * t3_ok / total:.2f}%), "
-                f"rank {r_ok}/{total} ({100.0 * r_ok / total:.2f}%)"
+                f"ERROR: parity check incomplete ({total}/{tot_items} items had paired {args.stack}.*.tsv outputs)",
+                file=sys.stderr,
             )
-            if t1_ok != total or (
-                args.strict_parity and (t3_ok != total or r_ok != total)
-            ):
+            return 1
+        print(
+            f"Parity vs {args.stack}.*.tsv: "
+            f"top-1 {t1_ok}/{total} ({100.0 * t1_ok / total:.2f}%), "
+            f"top-3 {t3_ok}/{total} ({100.0 * t3_ok / total:.2f}%), "
+            f"rank {r_ok}/{total} ({100.0 * r_ok / total:.2f}%)"
+        )
+        if t1_ok != total or (args.strict_parity and (t3_ok != total or r_ok != total)):
+            print(
+                f"ERROR: parity check failed ({len(mismatches)} differing items); first 10:",
+                file=sys.stderr,
+            )
+            for m in mismatches[:10]:
                 print(
-                    f"ERROR: parity check failed ({len(mismatches)} differing items); first 10:",
+                    f"  {m[0]}[{m[1]}]: sim=({m[4]}, {m[2]}) vs actual=({m[5]}, {m[3]})",
                     file=sys.stderr,
                 )
-                for m in mismatches[:10]:
-                    print(
-                        f"  {m[0]}[{m[1]}]: sim=({m[4]}, {m[2]}) vs actual=({m[5]}, {m[3]})",
-                        file=sys.stderr,
-                    )
-                return 1
-        else:
-            print(f"Parity: skipped (no {args.stack}.*.tsv files alongside dumps)")
+            return 1
 
         # Rime-only baseline (first base-engine candidate).
         rime_per = {

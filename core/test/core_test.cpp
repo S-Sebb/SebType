@@ -2478,7 +2478,7 @@ TEST_F(ChineseTest, RankDumpCapturesRankingFeaturesWithoutChangingOutput) {
   EXPECT_EQ(d.syllables, 1);
   EXPECT_EQ(d.letters, 3);
   EXPECT_EQ(d.scoreCount, 4);
-  ASSERT_GE(d.rime.size(), 6u);
+  ASSERT_GE(d.rime.size(), 7u);
   // First 6 whole-input Rime candidates have both conditional and plain scores populated.
   for (int i = 0; i < 6; i++) {
     EXPECT_TRUE(d.rime[i].whole);

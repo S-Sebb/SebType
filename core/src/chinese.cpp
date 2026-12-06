@@ -1061,7 +1061,7 @@ class Chinese final : public Engine {
         if (job.traditional) r.simplified = t2s(r.text);
       for (size_t i = 0; i < job.rimeIndex.size(); i++) {
         const int idx = job.rimeIndex[i];
-        if (idx >= 0 && static_cast<size_t>(idx) < dump->rime.size() && dump->rime[idx].index == idx) {
+        if (idx >= 0 && static_cast<size_t>(idx) < dump->rime.size()) {
           dump->rime[idx].scored = true;
           dump->rime[idx].cond = rawScore[i];
         }

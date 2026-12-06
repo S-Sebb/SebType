@@ -91,10 +91,39 @@ def make_item(
 class TestTuneCore(unittest.TestCase):
     def test_parse_shipped_params_matches_chinese_cpp(self):
         p = tune.parse_shipped_params()
-        self.assertGreaterEqual(p.scored, 1)
-        self.assertGreaterEqual(p.plain, 0)
-        self.assertGreaterEqual(p.typos, 0)
-        self.assertGreater(p.fix_floor, 0)
+        src = tune.CHINESE_CPP.read_text(encoding="utf-8")
+        self.assertIn(f"kRankWeight = {p.rank_weight:g}f", src)
+        self.assertIn(f"kPlainWeight = {p.plain_weight:g}f", src)
+        self.assertIn(f"kOwnPlainWeight = {p.own_plain_weight:g}f", src)
+        self.assertEqual(p.scored, 4)
+        self.assertEqual(p.plain, 3)
+        self.assertEqual(p.typos, 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "incomplete.cpp"
+            bad.write_text("constexpr int kScored = 4;\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                tune.parse_shipped_params(bad)
+            with self.assertRaises(FileNotFoundError):
+                tune.parse_shipped_params(Path(tmp) / "missing.cpp")
+
+    def test_tree_max_caps_expanded_scored_batch(self):
+        # 10 completely distinct 30-char candidates exceed zh_lm's TREE_MAX=240 after the 8th (8*30=240).
+        # The 9th & 10th have higher cond in chunked dump, but must score -inf when simulating kScored=10.
+        rime = tuple(
+            make_rime(
+                i,
+                chr(0x4E00 + i) * 30,
+                cond=-10.0 if i < 8 else -0.1,
+                plain=-5.0,
+            )
+            for i in range(10)
+        )
+        it = make_item(score_count=4, rime=rime)
+        out = tune.simulate_core(
+            it, tune.CoreParams(scored=10, rank_weight=0.0, plain=0)
+        )
+        # Candidate 8 & 9 overflowed TREE_MAX=240 and got -inf, so candidate 0 wins instead.
+        self.assertEqual(out[0], rime[0].text)
 
     def test_plain_reranks_only_top_kplain_with_own_weight(self):
         # 4 Rime candidates: initial order by cond - 0.5*log1p(i) puts A, B, C in top 3 and D 4th.
@@ -449,6 +478,11 @@ class TestTuneCore(unittest.TestCase):
             self.assertEqual(dump_rec["parity"]["top1_matches"], 2)
             self.assertIn("best_same_latency", dump_rec)
             self.assertIn("best_unconstrained", dump_rec)
+
+            # Missing paired core.*.tsv must fail rather than silently skipping parity.
+            (dump_dir / "core.dev-sent-chat.tsv").unlink()
+            with self.assertRaises(FileNotFoundError):
+                tune.load_core_dump(dev_dir, dump_dir)
 
 
 if __name__ == "__main__":
