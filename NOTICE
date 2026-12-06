@@ -7,6 +7,11 @@ SebType: which licence covers which part (README.md, "Licences", has the details
     with SebType's own ASCII faces (data/emoji/ascii.txt).
   - data/en-dict/en_US.dict: AOSP's en_US word list (Apache-2.0) with wordfreq's frequencies under
     CC BY-SA 4.0 (credits below).
+  - data/chinese/zh.dict (built by data/chinese/build.py): jieba dict.txt (MIT), pypinyin 0.55.0 (MIT),
+    THUOCL (MIT), CC-CEDICT (CC BY-SA 4.0), OpenCC 1.1.9 dictionaries (Apache-2.0), Unicode CLDR emoji
+    annotations (Unicode License v3), SebType's en_US.dict and non-LCCC Chinese LM corpus counts (credits
+    below), and SebType's reading_overrides.tsv (Apache-2.0); compiled binary licensed under CC BY-SA 4.0
+    (see data/chinese/LICENSE and data/chinese/SOURCE.txt).
   - wb86.dict (built by data/wubi/build.py): fcitx/libime table-20240108.tar.zst (wbx.txt, Copyright
     2002-2005 Yuking and 2014-2026 Weng Xuetian / CSSlayer, LGPL-2.1-or-later), jieba dict.txt (MIT),
     and OpenCC 1.1.9 dictionaries (Apache-2.0); compiled binary distributed under LGPL-3.0-or-later.

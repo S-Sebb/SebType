@@ -1,0 +1,104 @@
+SebType Chinese Binary Lexicon (zh.dict) — Source Manifest
+==========================================================
+
+Output license: CC BY-SA 4.0 (0% GPL).
+Build script & reading_overrides.tsv license: Apache-2.0.
+
+Pinned upstream sources:
+- CC-CEDICT pinned snapshot (commit 63c256994862)
+  License: CC BY-SA 4.0
+  URL:     https://raw.githubusercontent.com/krmanik/cedict-json/63c2569948629323b515833930fdd10f285401b6/cedict_ts.u8
+  SHA-256: 8e2c8bf1086cce7d3a66341d24b1151555fc9751b08dbf92a61706348e1cdacc
+- jieba dict.txt (commit 67fa2e36e72f)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/fxsjy/jieba/67fa2e36e72f69d9134b8a1037b83fbb070b9775/jieba/dict.txt
+  SHA-256: 7197c3211ddd98962b036cdf40324d1ea2bfaa12bd028e68faa70111a88e12a8
+- OpenCC 1.1.9 STCharacters.txt
+  License: Apache-2.0
+  URL:     https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.1.9/data/dictionary/STCharacters.txt
+  SHA-256: ed1d268e0ad028511dcf5b0089faed0a980ad332449ec11d481ceefde6879f41
+- OpenCC 1.1.9 STPhrases.txt
+  License: Apache-2.0
+  URL:     https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.1.9/data/dictionary/STPhrases.txt
+  SHA-256: 17fece21a28f3db2dc32397abd73d21ae73261c3f295fa6a3fe64b5e8d8b554b
+- OpenCC 1.1.9 TSCharacters.txt
+  License: Apache-2.0
+  URL:     https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.1.9/data/dictionary/TSCharacters.txt
+  SHA-256: 6b5a0a799bea2bb22c001f635eaa3fc2904310f0c08addbff275477a80ecf09a
+- OpenCC 1.1.9 TSPhrases.txt
+  License: Apache-2.0
+  URL:     https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.1.9/data/dictionary/TSPhrases.txt
+  SHA-256: 504169029c43f7f234b8e2ae470720af3657675c5574ff8aa0feb257e1dc5ce2
+- pypinyin 0.55.0 (pinyin_dict.json, phrases_dict.json)
+  License: MIT
+  URL:     https://files.pythonhosted.org/packages/b9/7b/4cabc76fcc21c3c7d5c671d8783984d30ac9d3bb387c4ba784fca3cdfa3a/pypinyin-0.55.0-py2.py3-none-any.whl
+  SHA-256: d53b1e8ad2cdb815fb2cb604ed3123372f5a28c6f447571244aca36fc62a286f
+- THUOCL THUOCL_IT.txt (commit a30ce79d895d)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_IT.txt
+  SHA-256: e8cd42c9f5559735fa3bfb91515cbe051f991efd4a803038a1d5c0da85af3526
+- THUOCL THUOCL_animal.txt (commit a30ce79d895d)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_animal.txt
+  SHA-256: bcdc95a32fe713d4bc32957ae26174e3b464908e318e821c9abb295e90249145
+- THUOCL THUOCL_caijing.txt (commit a30ce79d895d)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_caijing.txt
+  SHA-256: 68e63d2009e59c6f388eeaa789d19b6a681657de3e8e56cc3479b21cd8548542
+- THUOCL THUOCL_car.txt (commit a30ce79d895d)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_car.txt
+  SHA-256: 58ffd756b89e8574852bc72c254276a1d7fa8821342eb3cbf3be73ca33ab921c
+- THUOCL THUOCL_chengyu.txt (commit a30ce79d895d)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_chengyu.txt
+  SHA-256: c339d5d6e37d4f8ecdcb82f2a02b7fdfc66796f0a5215155f2aff8a77e89a7eb
+- THUOCL THUOCL_diming.txt (commit a30ce79d895d)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_diming.txt
+  SHA-256: ca5574399da5750a2c36dc373f36e31a66ed1f8a4b21646df6ca44ec0b888d89
+- THUOCL THUOCL_food.txt (commit a30ce79d895d)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_food.txt
+  SHA-256: 084caa96ad4f976720003e9420097ba7cb5ddbb17f9f8c8f76bc4b8e0cc777fd
+- THUOCL THUOCL_law.txt (commit a30ce79d895d)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_law.txt
+  SHA-256: 8ef1a5f41052ac95dedde88b167c5031a43b3e0211bf128b6125736cc76ef7b2
+- THUOCL THUOCL_lishimingren.txt (commit a30ce79d895d)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_lishimingren.txt
+  SHA-256: d0e5094016e6db8c55d363dc022f48f7b1753cf6d07e216f63cf522ce8e53605
+- THUOCL THUOCL_medical.txt (commit a30ce79d895d)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_medical.txt
+  SHA-256: a01f39f1677af0b6a620bbc68bf293e8e436f06248b74adb625cd61d9ad7bbcd
+- Unicode CLDR emoji.txt (android/app/src/main/assets/emoji/emoji.txt)
+  License: Unicode-3.0
+  SHA-256: ffe2b5f152ecaf0e671f0c27f2c872e9cd91bfe7e9ab17cf8cc958356f13782e
+- SebType en_US.dict (data/en-dict/en_US.dict)
+  License: AOSP LatinIME en_US word list (Apache-2.0; Includes Dictionaries © Lexiteria LLC, used by permission) + wordfreq frequencies by Robyn Speer (CC BY-SA 4.0) + SCOWL en_US-large word check (Kevin Atkinson)
+  SHA-256: 1515e7c33d226243635b8f72a8643235eb4f57f6759181e3de16e9ea20db63d5
+- SebType reading_overrides.tsv (data/chinese/reading_overrides.tsv)
+  License: Apache-2.0
+  SHA-256: a321d14c70e49af1f4ebc44522c9c9d2020225f6cc00745c301a71af31035486
+- SebType non-LCCC Chinese LM train-split counts (corpus-counts-fresh.tsv)
+  Generator: data/chinese/extract_counts.py over tools/chinese-lm/corpus.py non-LCCC train splits
+  Sources: Wikipedia/Wikinews/Wikibooks/Wikiquote/Wikivoyage (CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR), OpenAssistant oasst2 (Apache-2.0), KdConv (Apache-2.0), HundredCV-Chat (Apache-2.0), Chinese Meetings (CC BY-SA 4.0); see tools/chinese-lm/SOURCES.md
+  License: CC BY-SA 4.0 (aggregate, 0% GPL)
+  SHA-256: 5acc2f5004931a8feba2232ef71ef3df35582591d9a9ee6ac7647f3e6cc4f6b0
+
+Build summary:
+  file_bytes: 14517384
+  file_mb: 13.84 MB
+  sha256: e06957ce4c59838281c84c52620b7143c6b4777ac4e447d236a569bfbfcd28b4
+  syllables: 418
+  chars: 27628
+  words: 282602
+  postings: 288810
+  abbr_keys: 56695
+  bigrams: 450000
+  s2t_phrases: 49096
+  t2s_phrases: 278
+  emoji_keys: 5230
+  latn_entries: 10170
