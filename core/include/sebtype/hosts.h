@@ -24,6 +24,16 @@ struct RimePaths {
 };
 std::unique_ptr<Engine> makeRime(const RimePaths &paths);
 
+// 中文: SebType's own pinyin engine backed by an mmapped zh.dict binary lexicon (zero GPL, zero external deps).
+struct PinyinPaths {
+  std::string dictFile;    // path to zh.dict (or APK path when dictLength > 0)
+  int64_t dictOffset = 0;  // Android direct APK mmap offset
+  int64_t dictLength = 0;  // 0: whole file
+  std::string userDir;     // zh_learned.tsv, zh_my_words.tsv, zh_user_words.tsv
+  bool touch = false;      // phone Gaussian vs PC ANSI keyboard geometry
+};
+std::unique_ptr<Engine> makePinyin(const PinyinPaths &paths);
+
 // 日本語: Mozc, which keeps the dictionary, learned words and settings in profileDir. It runs in this process
 // (#220, #233), from SebType's build of engines/mozc: libmozc.so on the phone, libsebtype-mozc.so in the
 // Fcitx5 add-on, sebtype-mozc.dll in sebtype-server.exe. One engine per process; makeMozc again after the
@@ -91,6 +101,10 @@ struct ChineseModelPaths {
   bool fieldText = true;
   // The model's threads spin between decodes (llama.cpp's polling) instead of sleeping: Linux and Windows turn it off (#666, #676).
   bool polling = true;
+  // Number of base-engine candidates scored by zh_lm (0: default 4).
+  int scoreCount = 0;
+  // Maximum syllable count for zh_lm::generate() (0: unlimited; e.g. 12 for PinyinEngine to avoid #563 early EOS).
+  int maxGenSyllables = 0;
 };
 // READY runs on the worker when the model's list for what is typed (or the next words) has come: the
 // frontend posts it to its own thread and reads candidates() there, as for English.

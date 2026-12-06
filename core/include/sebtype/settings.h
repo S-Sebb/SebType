@@ -3,6 +3,7 @@
 
 #include <sebtype/types.h>
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -10,6 +11,23 @@
 #include <vector>
 
 namespace sebtype {
+
+// Fuzzy pinyin pairs (symmetric runtime bitfield in Settings::fuzzyPinyin).
+namespace fuzzy {
+constexpr uint16_t Z_ZH = 1 << 0;
+constexpr uint16_t C_CH = 1 << 1;
+constexpr uint16_t S_SH = 1 << 2;
+constexpr uint16_t L_N = 1 << 3;
+constexpr uint16_t F_H = 1 << 4;
+constexpr uint16_t R_L = 1 << 5;
+constexpr uint16_t K_G = 1 << 6;
+constexpr uint16_t AN_ANG = 1 << 7;
+constexpr uint16_t EN_ENG = 1 << 8;
+constexpr uint16_t IN_ING = 1 << 9;
+constexpr uint16_t IAN_IANG = 1 << 10;
+constexpr uint16_t UAN_UANG = 1 << 11;
+constexpr uint16_t ALL = (1 << 12) - 1;
+}  // namespace fuzzy
 
 // A personal dictionary's English word as Android's user dictionary holds it: its frequency (1..255, 250 for
 // a word added by hand), and the shortcut that offers it, if any (#380).
@@ -26,11 +44,15 @@ struct Settings {
   std::vector<Lang> languages{Lang::English, Lang::Chinese, Lang::Japanese};
   // 中文's options. Unset leaves the engine's own (the PCs still keep them in Rime's files).
   std::optional<bool> traditional, fullWidthPunctuation, emoji;
+  // 中文's fuzzy pinyin pairs (bitfield of fuzzy::*), applied at runtime with zero redeploy.
+  uint16_t fuzzyPinyin = 0;
   // 日本語's: a space is always half-width (unset: Mozc's, full-width in kana).
   std::optional<bool> halfWidthSpace;
   // 中文's pinyin in a row at the top of the PCs' candidate window (#447), as Weasel drew it; off, it is in the
   // app's text, as 日本語's kana are.
   bool pinyinRow = true;
+  // Candidates per page (default 6 on PC).
+  int pageSize = 6;
   // Learning from what is typed, in every language.
   bool learning = true;
   // Leaving a language types in what is typed, as focus moving away does (the PCs' Win+Space, #301), or

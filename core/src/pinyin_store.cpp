@@ -1,0 +1,603 @@
+// SebType core: Chinese user learning store, My words, imported word lists, and CRDT sync merge. Apache-2.0, SebType.
+#include "pinyin_store.h"
+
+#include "pinyin_dict.h"
+
+#include <algorithm>
+#include <charconv>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+namespace sebtype::pinyin {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+fs::path u8path(const std::string &s) {
+  return fs::path(std::u8string(reinterpret_cast<const char8_t *>(s.data()), s.size()));
+}
+
+std::string pathToUtf8(const fs::path &p) {
+  const std::u8string u = p.u8string();
+  return std::string(reinterpret_cast<const char *>(u.data()), u.size());
+}
+
+std::string readFile(const fs::path &p) {
+  std::ifstream in(p, std::ios::binary);
+  if (!in) return {};
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return ss.str();
+}
+
+bool atomicWriteFile(const fs::path &p, std::string_view data) {
+  std::error_code ec;
+  fs::create_directories(p.parent_path(), ec);
+  fs::path tmp = p;
+  tmp += ".tmp";
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out.write(data.data(), static_cast<std::streamsize>(data.size()));
+    out.flush();
+    if (!out) return false;
+  }
+  fs::rename(tmp, p, ec);
+  if (ec) {
+    fs::remove(tmp, ec);
+    return false;
+  }
+  return true;
+}
+
+bool parseInt64(std::string_view s, int64_t &out) {
+  if (s.empty()) return false;
+  const auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), out);
+  return ec == std::errc() && ptr == s.data() + s.size();
+}
+
+std::string trim(std::string_view s) {
+  while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n'))
+    s.remove_prefix(1);
+  while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n'))
+    s.remove_suffix(1);
+  return std::string(s);
+}
+
+std::vector<std::string> splitSpaces(std::string_view s) {
+  std::vector<std::string> out;
+  size_t i = 0;
+  while (i < s.size()) {
+    while (i < s.size() && (s[i] == ' ' || s[i] == '\'')) ++i;
+    size_t start = i;
+    while (i < s.size() && s[i] != ' ' && s[i] != '\'') ++i;
+    if (i > start) out.emplace_back(s.substr(start, i - start));
+  }
+  return out;
+}
+
+std::string stripSpaces(std::string_view s) {
+  std::string out;
+  out.reserve(s.size());
+  for (char c : s) {
+    if (c != ' ' && c != '\'') out.push_back(c);
+  }
+  return out;
+}
+
+uint32_t abbrKeyOfCode(std::string_view spaceCode) {
+  const auto parts = splitSpaces(spaceCode);
+  if (parts.size() < 2 || parts.size() > 4) return 0;
+  uint8_t inits[4] = {};
+  for (size_t i = 0; i < parts.size(); ++i) {
+    inits[i] = initialIdOf(parts[i]);
+    if (inits[i] == 0) return 0;
+  }
+  return packAbbrKey(inits, parts.size());
+}
+
+}  // namespace
+
+int64_t UserStore::nowSec() const {
+  if (clock_) return clock_();
+  return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+void UserStore::init(const std::string &userDir, const PinyinDict *dict, std::function<int64_t()> clock) {
+  userDir_ = userDir;
+  dict_ = dict;
+  clock_ = std::move(clock);
+  reload();
+}
+
+std::vector<LearnedEntry> UserStore::parseLearnedTsv(std::string_view content) {
+  std::vector<LearnedEntry> out;
+  size_t pos = 0;
+  while (pos < content.size()) {
+    size_t nl = content.find('\n', pos);
+    if (nl == std::string_view::npos) break;  // ignore truncated trailing line without newline
+    std::string_view line = content.substr(pos, nl - pos);
+    pos = nl + 1;
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    if (line.empty() || line.front() == '#') continue;
+    // code \t text \t commits \t last_time \t deleted
+    const size_t t1 = line.find('\t');
+    const size_t t2 = t1 == std::string_view::npos ? t1 : line.find('\t', t1 + 1);
+    const size_t t3 = t2 == std::string_view::npos ? t2 : line.find('\t', t2 + 1);
+    const size_t t4 = t3 == std::string_view::npos ? t3 : line.find('\t', t3 + 1);
+    if (t4 == std::string_view::npos) continue;
+    std::string code = trim(line.substr(0, t1));
+    std::string text = std::string(line.substr(t1 + 1, t2 - t1 - 1));
+    int64_t commits = 0, lastTime = 0, del = 0;
+    if (code.empty() || text.empty()) continue;
+    if (!parseInt64(line.substr(t2 + 1, t3 - t2 - 1), commits)) continue;
+    if (!parseInt64(line.substr(t3 + 1, t4 - t3 - 1), lastTime)) continue;
+    if (!parseInt64(line.substr(t4 + 1), del)) continue;
+    out.push_back({std::move(code), std::move(text), static_cast<int32_t>(std::max<int64_t>(0, commits)), lastTime,
+                   del != 0});
+  }
+  return out;
+}
+
+std::vector<LearnedEntry> UserStore::parseRimeUserdbTxt(std::string_view content) {
+  std::vector<LearnedEntry> out;
+  size_t pos = 0;
+  while (pos < content.size()) {
+    size_t nl = content.find('\n', pos);
+    const std::string_view line = content.substr(pos, nl == std::string_view::npos ? content.size() - pos : nl - pos);
+    pos = nl == std::string_view::npos ? content.size() : nl + 1;
+    if (line.empty() || line.front() == '#' || line.front() == '\x01') continue;
+    const size_t t1 = line.find('\t');
+    const size_t t2 = t1 == std::string_view::npos ? t1 : line.find('\t', t1 + 1);
+    if (t2 == std::string_view::npos) continue;
+    std::string code = trim(line.substr(0, t1));
+    std::string text = std::string(line.substr(t1 + 1, t2 - t1 - 1));
+    if (code.empty() || text.empty()) continue;
+    std::string_view meta = line.substr(t2 + 1);
+    int64_t c = 0, t = 0;
+    size_t mpos = 0;
+    while (mpos < meta.size()) {
+      while (mpos < meta.size() && (meta[mpos] == ' ' || meta[mpos] == '\r')) ++mpos;
+      size_t end = meta.find(' ', mpos);
+      if (end == std::string_view::npos) end = meta.size();
+      std::string_view kv = meta.substr(mpos, end - mpos);
+      if (!kv.empty() && kv.back() == '\r') kv.remove_suffix(1);
+      if (kv.starts_with("c=")) parseInt64(kv.substr(2), c);
+      else if (kv.starts_with("t=")) parseInt64(kv.substr(2), t);
+      mpos = end;
+    }
+    // Rime userdb uses logical tick t; if t < kEarliestTime, map to kEarliestTime + t so it's accepted during transition
+    int64_t normTime = t >= kEarliestTime ? t : (kEarliestTime + std::max<int64_t>(1, t));
+    out.push_back({std::move(code), std::move(text), static_cast<int32_t>(std::max<int64_t>(0, c)), normTime, c <= 0});
+  }
+  return out;
+}
+
+std::string UserStore::formatLearnedTsv(const std::vector<LearnedEntry> &entries) {
+  std::vector<const LearnedEntry *> sorted;
+  sorted.reserve(entries.size());
+  for (const auto &e : entries) sorted.push_back(&e);
+  // Canonical sort by (code, text) so SHA-256 doesn't churn when unchanged
+  std::sort(sorted.begin(), sorted.end(), [](const LearnedEntry *a, const LearnedEntry *b) {
+    return a->code != b->code ? a->code < b->code : a->text < b->text;
+  });
+  std::string out(kHeader);
+  out.reserve(kHeader.size() + sorted.size() * 48);
+  for (const LearnedEntry *e : sorted) {
+    out += e->code;
+    out += '\t';
+    out += e->text;
+    out += '\t';
+    out += std::to_string(e->commits);
+    out += '\t';
+    out += std::to_string(e->lastTime);
+    out += '\t';
+    out += (e->deleted ? '1' : '0');
+    out += '\n';
+  }
+  return out;
+}
+
+ForgottenState UserStore::parseForgotten(std::string_view content) {
+  ForgottenState f;
+  bool first = true;
+  size_t pos = 0;
+  while (pos < content.size()) {
+    size_t nl = content.find('\n', pos);
+    std::string_view line = content.substr(pos, nl == std::string_view::npos ? content.size() - pos : nl - pos);
+    pos = nl == std::string_view::npos ? content.size() : nl + 1;
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    if (first) {
+      first = false;
+      int64_t t = 0;
+      if (parseInt64(line, t)) f.here = t;
+    } else {
+      const size_t tab = line.find('\t');
+      int64_t t = 0;
+      if (tab != std::string_view::npos && tab > 0 && parseInt64(line.substr(tab + 1), t)) {
+        f.devices[std::string(line.substr(0, tab))] = t;
+      }
+    }
+  }
+  return f;
+}
+
+std::string UserStore::formatForgotten(const ForgottenState &state) {
+  std::string out = std::to_string(state.here) + "\n";
+  for (const auto &[dev, t] : state.devices) {
+    out += dev;
+    out += '\t';
+    out += std::to_string(t);
+    out += '\n';
+  }
+  return out;
+}
+
+std::string UserStore::resolveCanonicalCode(const PinyinDict *dict, std::string_view rawCode,
+                                            std::string_view simplifiedText) {
+  const auto parts = splitSpaces(rawCode);
+  if (parts.empty()) return {};
+  if (!dict || !dict->valid()) {
+    std::string joined;
+    for (const auto &p : parts) joined += (joined.empty() ? "" : " ") + p;
+    return joined;
+  }
+  const auto cps = utf8Codepoints(simplifiedText);
+  if (parts.size() != cps.size()) {
+    // Keep canonicalized parts if count doesn't match (e.g., custom phrase)
+    std::string joined;
+    for (const auto &p : parts) {
+      uint16_t sid = dict->findSyllable(p);
+      std::string tok = sid ? std::string(dict->syllableText(sid)) : p;
+      joined += (joined.empty() ? "" : " ") + tok;
+    }
+    return joined;
+  }
+  std::string out;
+  for (size_t i = 0; i < parts.size(); ++i) {
+    std::string tok = parts[i];
+    uint16_t sid = dict->findSyllable(tok);
+    const auto readings = dict->charReadingIds(cps[i]);
+    if (sid != 0) {
+      // Whole syllable: normalize aliases (lue->lve etc.)
+      tok = std::string(dict->syllableText(sid));
+    } else if (!readings.empty()) {
+      // Initial or partial prefix (e.g. "w" + 我 -> "wo", "m" + 没 -> "mei")
+      for (uint16_t rsid : readings) {
+        std::string_view rtxt = dict->syllableText(rsid);
+        if (rtxt.starts_with(tok)) {
+          tok = std::string(rtxt);
+          break;
+        }
+      }
+    }
+    out += (out.empty() ? "" : " ") + tok;
+  }
+  return out;
+}
+
+void UserStore::reload() {
+  own_.clear();
+  synced_.clear();
+  forgotten_ = {};
+  myWords_.clear();
+  userWords_.clear();
+  walWrites_ = 0;
+
+  if (userDir_.empty()) {
+    rebuildIndex();
+    return;
+  }
+  const fs::path dir = u8path(userDir_);
+
+  // 1. Forgotten watermarks
+  forgotten_ = parseForgotten(readFile(dir / "zh_learned.forgotten"));
+
+  // 2. Own zh_learned.tsv + zh_learned.wal
+  auto applyOwn = [&](const LearnedEntry &e) {
+    auto key = std::make_pair(e.code, e.text);
+    auto it = own_.find(key);
+    if (it == own_.end() || e.lastTime >= it->second.lastTime) {
+      own_[key] = e;
+    }
+  };
+  for (const auto &e : parseLearnedTsv(readFile(dir / "zh_learned.tsv"))) applyOwn(e);
+  const std::string walData = readFile(dir / "zh_learned.wal");
+  bool hadWal = !walData.empty();
+  for (const auto &e : parseLearnedTsv(walData)) applyOwn(e);
+  if (hadWal) save();  // compact WAL on load
+
+  // 3. Other devices' sync/<other>/zh_learned.txt and legacy rime_ice.userdb.txt
+  std::error_code ec;
+  const fs::path syncRoot = dir / "sync";
+  if (fs::is_directory(syncRoot, ec)) {
+    for (fs::directory_iterator it(syncRoot, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+      if (!it->is_directory(ec)) continue;
+      const std::string dev = pathToUtf8(it->path().filename());
+      if (dev.empty()) continue;
+      auto &vec = synced_[dev];
+      const std::string zhTxt = readFile(it->path() / "zh_learned.txt");
+      if (!zhTxt.empty()) {
+        auto parsed = parseLearnedTsv(zhTxt);
+        vec.insert(vec.end(), parsed.begin(), parsed.end());
+      }
+      const std::string rimeTxt = readFile(it->path() / "rime_ice.userdb.txt");
+      if (!rimeTxt.empty()) {
+        auto parsed = parseRimeUserdbTxt(rimeTxt);
+        vec.insert(vec.end(), parsed.begin(), parsed.end());
+      }
+    }
+  }
+
+  // 4. My words & imported word lists
+  loadMyWords();
+  loadUserWords();
+
+  rebuildIndex();
+}
+
+void UserStore::loadMyWords() {
+  if (userDir_.empty()) return;
+  const std::string content = readFile(u8path(userDir_) / "zh_my_words.tsv");
+  size_t pos = 0;
+  while (pos < content.size()) {
+    size_t nl = content.find('\n', pos);
+    std::string_view line(content.data() + pos, (nl == std::string::npos ? content.size() : nl) - pos);
+    pos = nl == std::string::npos ? content.size() : nl + 1;
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    if (line.empty() || line.front() == '#') continue;
+    const size_t t1 = line.find('\t');
+    if (t1 == std::string_view::npos) continue;
+    const size_t t2 = line.find('\t', t1 + 1);
+    std::string word = trim(line.substr(0, t1));
+    std::string code = trim(line.substr(t1 + 1, (t2 == std::string_view::npos ? line.size() : t2) - t1 - 1));
+    if (word.empty() || code.empty()) continue;
+    int64_t weight = 1000;
+    if (t2 != std::string_view::npos) {
+      int64_t parsed = 0;
+      if (parseInt64(trim(line.substr(t2 + 1)), parsed)) weight = parsed;
+    }
+    myWords_.push_back({code, stripSpaces(code), word, static_cast<int32_t>(weight), true});
+  }
+}
+
+void UserStore::loadUserWords() {
+  if (userDir_.empty()) return;
+  const std::string content = readFile(u8path(userDir_) / "zh_user_words.tsv");
+  size_t pos = 0;
+  // Skip optional YAML frontmatter ending with "..."
+  if (content.starts_with("---")) {
+    const size_t dots = content.find("\n...\n");
+    if (dots != std::string::npos) pos = dots + 5;
+  }
+  while (pos < content.size()) {
+    size_t nl = content.find('\n', pos);
+    std::string_view line(content.data() + pos, (nl == std::string::npos ? content.size() : nl) - pos);
+    pos = nl == std::string::npos ? content.size() : nl + 1;
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    if (line.empty() || line.front() == '#') continue;
+    const size_t t1 = line.find('\t');
+    if (t1 == std::string_view::npos) continue;
+    const size_t t2 = line.find('\t', t1 + 1);
+    std::string word = trim(line.substr(0, t1));
+    std::string code = trim(line.substr(t1 + 1, (t2 == std::string_view::npos ? line.size() : t2) - t1 - 1));
+    if (word.empty() || code.empty()) continue;
+    int64_t weight = 100;
+    if (t2 != std::string_view::npos) {
+      int64_t parsed = 0;
+      if (parseInt64(trim(line.substr(t2 + 1)), parsed)) weight = parsed;
+    }
+    userWords_.push_back({code, stripSpaces(code), word, static_cast<int32_t>(weight), false});
+  }
+}
+
+void UserStore::rebuildIndex() {
+  byCode_.clear();
+  byAbbr_.clear();
+  byCompact_.clear();
+
+  const int64_t now = nowSec();
+  const auto validTime = [&](int64_t t) { return t >= kEarliestTime && t <= now + kMaxFutureSkew; };
+
+  // CRDT merge across own + sync/<other>/
+  // For each (code, text), collect per-device latest entry after forgotten watermark.
+  struct SourceRec {
+    int32_t commits = 0;
+    int64_t lastTime = 0;
+    bool deleted = false;
+  };
+  // (code, text) -> map<deviceId, SourceRec> ("" for own)
+  std::map<std::pair<std::string, std::string>, std::map<std::string, SourceRec>> merged;
+
+  for (const auto &[key, e] : own_) {
+    if (!validTime(e.lastTime) || e.lastTime <= forgotten_.here) continue;
+    merged[key][""] = {e.commits, e.lastTime, e.deleted};
+  }
+  for (const auto &[dev, entries] : synced_) {
+    const auto fit = forgotten_.devices.find(dev);
+    const int64_t wm = fit == forgotten_.devices.end() ? 0 : fit->second;
+    for (const auto &e : entries) {
+      if (!validTime(e.lastTime) || e.lastTime <= wm) continue;
+      auto &rec = merged[{e.code, e.text}][dev];
+      if (e.lastTime >= rec.lastTime) rec = {e.commits, e.lastTime, e.deleted};
+    }
+  }
+
+  for (const auto &[key, sources] : merged) {
+    int64_t maxDel = 0, maxAlive = 0;
+    for (const auto &[dev, r] : sources) {
+      if (r.deleted) maxDel = std::max(maxDel, r.lastTime);
+      else if (r.commits > 0) maxAlive = std::max(maxAlive, r.lastTime);
+    }
+    if (maxDel > 0 && maxDel >= maxAlive) continue;  // deleted tombstone wins
+    if (maxAlive == 0) continue;
+    int64_t totalCommits = 0;
+    for (const auto &[dev, r] : sources) {
+      if (!r.deleted && r.commits > 0 && r.lastTime > maxDel) totalCommits += r.commits;
+    }
+    if (totalCommits <= 0) continue;
+    UserMatch m;
+    m.code = key.first;
+    m.text = key.second;
+    m.commits = static_cast<int32_t>(std::min<int64_t>(totalCommits, 1000000));
+    m.lastTime = maxAlive;
+    m.learned = true;
+    m.myWord = false;
+    byCode_[m.code].push_back(m);
+    if (uint32_t ak = abbrKeyOfCode(m.code)) byAbbr_[ak].push_back(m);
+  }
+
+  // Add My words (pinned rank 0: learned=true, myWord=true) and imported user words
+  auto addCustom = [&](const CustomEntry &ce) {
+    UserMatch m;
+    m.code = ce.code;
+    m.text = ce.text;
+    m.weight = ce.weight;
+    m.learned = ce.myWord;
+    m.myWord = ce.myWord;
+    byCode_[ce.code].push_back(m);
+    byCompact_[ce.compact].push_back(m);
+    if (uint32_t ak = abbrKeyOfCode(ce.code)) byAbbr_[ak].push_back(m);
+  };
+  for (const auto &ce : myWords_) addCustom(ce);
+  for (const auto &ce : userWords_) addCustom(ce);
+
+  auto sortMatches = [](std::vector<UserMatch> &v) {
+    std::sort(v.begin(), v.end(), [](const UserMatch &a, const UserMatch &b) {
+      if (a.myWord != b.myWord) return a.myWord > b.myWord;
+      if (a.myWord) return a.weight != b.weight ? a.weight > b.weight : a.text < b.text;
+      if (a.learned != b.learned) return a.learned > b.learned;
+      if (a.lastTime != b.lastTime) return a.lastTime > b.lastTime;
+      if (a.commits != b.commits) return a.commits > b.commits;
+      return a.text < b.text;
+    });
+  };
+  for (auto &[k, v] : byCode_) sortMatches(v);
+  for (auto &[k, v] : byAbbr_) sortMatches(v);
+  for (auto &[k, v] : byCompact_) sortMatches(v);
+}
+
+void UserStore::appendWal(const LearnedEntry &e) {
+  if (userDir_.empty()) return;
+  const fs::path dir = u8path(userDir_);
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+  std::ofstream out(dir / "zh_learned.wal", std::ios::binary | std::ios::app);
+  if (!out) return;
+  out << e.code << '\t' << e.text << '\t' << e.commits << '\t' << e.lastTime << '\t' << (e.deleted ? '1' : '0') << '\n';
+  out.flush();
+  if (++walWrites_ >= kCompactThreshold) save();
+}
+
+void UserStore::save() {
+  if (userDir_.empty()) return;
+  // Prune to kMaxLearned most recent entries
+  if (own_.size() > kMaxLearned) {
+    std::vector<std::pair<int64_t, std::pair<std::string, std::string>>> order;
+    order.reserve(own_.size());
+    for (const auto &[k, e] : own_) order.emplace_back(e.lastTime, k);
+    std::sort(order.begin(), order.end());
+    const size_t drop = own_.size() - kMaxLearned;
+    for (size_t i = 0; i < drop; ++i) own_.erase(order[i].second);
+  }
+  std::vector<LearnedEntry> list;
+  list.reserve(own_.size());
+  for (const auto &[k, e] : own_) list.push_back(e);
+  const fs::path dir = u8path(userDir_);
+  if (atomicWriteFile(dir / "zh_learned.tsv", formatLearnedTsv(list))) {
+    std::error_code ec;
+    fs::remove(dir / "zh_learned.wal", ec);
+    walWrites_ = 0;
+  }
+}
+
+void UserStore::learn(std::string_view rawCode, std::string_view simplifiedText, bool learning) {
+  if (!learning || rawCode.empty() || simplifiedText.empty()) return;
+  const std::string code = resolveCanonicalCode(dict_, rawCode, simplifiedText);
+  if (code.empty()) return;
+  const int64_t now = nowSec();
+  auto key = std::make_pair(code, std::string(simplifiedText));
+  auto &e = own_[key];
+  e.code = code;
+  e.text = std::string(simplifiedText);
+  if (e.deleted) e.commits = 0;
+  e.commits += 1;
+  e.lastTime = now;
+  e.deleted = false;
+  appendWal(e);
+  rebuildIndex();
+}
+
+bool UserStore::removeLearned(std::string_view rawCode, std::string_view simplifiedText) {
+  if (rawCode.empty() || simplifiedText.empty()) return false;
+  const std::string code = resolveCanonicalCode(dict_, rawCode, simplifiedText);
+  const auto existing = lookupExact(code);
+  bool found = false;
+  for (const auto &m : existing) {
+    if (m.text == simplifiedText && m.learned && !m.myWord) {
+      found = true;
+      break;
+    }
+  }
+  if (!found) return false;
+  const int64_t now = nowSec();
+  auto key = std::make_pair(code, std::string(simplifiedText));
+  auto &e = own_[key];
+  e.code = code;
+  e.text = std::string(simplifiedText);
+  e.commits = 0;
+  e.lastTime = now;
+  e.deleted = true;
+  appendWal(e);
+  rebuildIndex();
+  return true;
+}
+
+void UserStore::forget() {
+  forgetError_.clear();
+  const int64_t now = nowSec();
+  forgotten_.here = std::max(forgotten_.here, now);
+  // Record per-device latest timestamps (including timestamps ahead of our clock) so sync never resurrects old picks
+  for (const auto &[dev, entries] : synced_) {
+    int64_t latest = forgotten_.devices[dev];
+    for (const auto &e : entries) latest = std::max(latest, e.lastTime);
+    forgotten_.devices[dev] = latest;
+  }
+  own_.clear();
+  walWrites_ = 0;
+
+  if (!userDir_.empty()) {
+    const fs::path dir = u8path(userDir_);
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (!atomicWriteFile(dir / "zh_learned.forgotten", formatForgotten(forgotten_))) {
+      forgetError_ = pathToUtf8(dir / "zh_learned.forgotten") + ": write failed";
+    }
+    for (const char *name : {"zh_learned.tsv", "zh_learned.wal"}) {
+      fs::remove(dir / name, ec);
+      if (ec && forgetError_.empty()) forgetError_ = pathToUtf8(dir / name) + ": " + ec.message();
+    }
+  }
+  rebuildIndex();
+}
+
+std::vector<UserMatch> UserStore::lookupExact(const std::string &spaceCode) const {
+  auto it = byCode_.find(spaceCode);
+  return it == byCode_.end() ? std::vector<UserMatch>{} : it->second;
+}
+
+std::vector<UserMatch> UserStore::lookupAbbr(uint32_t abbrKey) const {
+  if (abbrKey == 0) return {};
+  auto it = byAbbr_.find(abbrKey);
+  return it == byAbbr_.end() ? std::vector<UserMatch>{} : it->second;
+}
+
+std::vector<UserMatch> UserStore::lookupCustomCode(const std::string &compactCode) const {
+  auto it = byCompact_.find(compactCode);
+  return it == byCompact_.end() ? std::vector<UserMatch>{} : it->second;
+}
+
+}  // namespace sebtype::pinyin

@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace sebtype {
@@ -74,6 +75,11 @@ class Engine {
   // 中文 (#518): puts TEXT (simplified) into Rime's user dictionary under CODE, the syllables typed
   // ("mao gou ji ya"), as if Rime had offered it and the user had picked it.
   virtual void learn(const std::string & /*code*/, const std::string & /*text*/) {}
+  // Optional built-in 简 ⇄ 繁 conversion and per-character readings hooks (used by chinese.cpp when
+  // backed by PinyinEngine so external OpenCC / sebtype_readings.txt files are optional).
+  virtual std::string toTraditional(std::string_view s) const { return std::string(s); }
+  virtual std::string toSimplified(std::string_view s) const { return std::string(s); }
+  virtual std::vector<std::string> charReadings(char32_t /*cp*/) const { return {}; }
   virtual void setField(Field /*field*/) {}
   virtual void setKeys(Keys /*keys*/, bool /*landscape*/) {}
   // English: the keys' rectangles, and the field's text around the cursor whenever it changed other than by

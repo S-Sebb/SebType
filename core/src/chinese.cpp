@@ -171,13 +171,44 @@ bool nearKey(char a, char b) {
   return letter(a) && letter(b) ? near[a - 'a'][b - 'a'] : a == b;
 }
 
-// Each Han character's pinyin readings, from rime-data's sebtype_readings.txt ("字<TAB>reading" lines), and
-// every syllable among them.
+// Each Han character's pinyin readings, from rime-data's sebtype_readings.txt ("字<TAB>reading" lines), or
+// from Engine::charReadings() when no external readings file is supplied.
 struct Readings {
   std::unordered_map<char32_t, std::vector<std::string>> of;
   std::set<std::string> syllables;
+  const Engine *engine = nullptr;
+  mutable std::unordered_map<char32_t, std::vector<std::string>> cache;
 
-  explicit Readings(const std::string &path) {
+  Readings(const std::string &path, const Engine *fallback) {
+    if (path.empty()) {
+      engine = fallback;
+      // Canonical Mandarin syllables for distinguishing full syllables from initials/prefixes.
+      static constexpr std::string_view kSyllables =
+          "a ai an ang ao ba bai ban bang bao bei ben beng bi bian biao bie bin bing bo bu ca cai can cang cao ce cen "
+          "ceng cha chai chan chang chao che chen cheng chi chong chou chu chua chuai chuan chuang chui chun chuo ci "
+          "cong cou cu cuan cui cun cuo da dai dan dang dao de dei den deng di dia dian diao die ding diu dong dou du "
+          "duan dui dun duo e ei en eng er fa fan fang fei fen feng fiao fo fou fu ga gai gan gang gao ge gei gen geng "
+          "gong gou gu gua guai guan guang gui gun guo ha hai han hang hao he hei hen heng hm hng hong hou hu hua huai "
+          "huan huang hui hun huo ji jia jian jiang jiao jie jin jing jiong jiu ju juan jue jun ka kai kan kang kao ke "
+          "kei ken keng kong kou ku kua kuai kuan kuang kui kun kuo la lai lan lang lao le lei leng li lia lian liang "
+          "liao lie lin ling liu lo long lou lu luan lue lun luo lv lve m ma mai man mang mao me mei men meng mi mian "
+          "miao mie min ming miu mo mou mu n na nai nan nang nao ne nei nen neng ng ni nian niang niao nie nin ning niu "
+          "nong nou nu nuan nue nun nuo nv nve o ou pa pai pan pang pao pei pen peng pi pian piao pie pin ping po pou "
+          "pu qi qia qian qiang qiao qie qin qing qiong qiu qu quan que qun ran rang rao re ren reng ri rong rou ru "
+          "rua ruan rui run ruo sa sai san sang sao se sen seng sha shai shan shang shao she shei shen sheng shi shou "
+          "shu shua shuai shuan shuang shui shun shuo si song sou su suan sui sun suo ta tai tan tang tao te tei teng "
+          "ti tian tiao tie ting tong tou tu tuan tui tun tuo wa wai wan wang wei wen weng wo wu xi xia xian xiang xiao "
+          "xie xin xing xiong xiu xu xuan xue xun ya yan yang yao ye yi yin ying yo yong you yu yuan yue yun za zai zan "
+          "zang zao ze zei zen zeng zha zhai zhan zhang zhao zhe zhei zhen zheng zhi zhong zhou zhu zhua zhuai zhuan "
+          "zhuang zhui zhun zhuo zi zong zou zu zuan zui zun zuo";
+      for (size_t pos = 0; pos < kSyllables.size();) {
+        size_t sp = kSyllables.find(' ', pos);
+        if (sp == std::string_view::npos) sp = kSyllables.size();
+        syllables.emplace(kSyllables.substr(pos, sp - pos));
+        pos = sp + 1;
+      }
+      return;
+    }
     std::ifstream in(std::filesystem::u8path(path));  // UTF-8, as Windows' %APPDATA% may not be ASCII
     if (!in) std::fprintf(stderr, "sebtype: can't read %s\n", path.c_str());
     for (std::string line; std::getline(in, line);) {
@@ -191,16 +222,26 @@ struct Readings {
     }
   }
 
+  const std::vector<std::string> *lookup(char32_t cp) const {
+    if (!engine) {
+      const auto it = of.find(cp);
+      return it == of.end() ? nullptr : &it->second;
+    }
+    auto [it, inserted] = cache.try_emplace(cp);
+    if (inserted) it->second = engine->charReadings(cp);
+    return it->second.empty() ? nullptr : &it->second;
+  }
+
   // Whether TEXT reads as SYLLABLES as Rime reads them: a character per syllable, each with that syllable
   // among its readings, or one starting with it where the syllable is no whole one (an initial, "zho").
   bool spell(const std::string &text, const std::vector<std::string> &syl) const {
     const auto cps = codePoints(text);
     if (cps.size() != syl.size()) return false;
     for (size_t i = 0; i < cps.size(); i++) {
-      const auto it = of.find(cps[i]);
-      if (it == of.end()) return false;
+      const auto *rd = lookup(cps[i]);
+      if (!rd) return false;
       const bool whole = syllables.count(syl[i]) > 0;
-      if (std::ranges::none_of(it->second, [&](const std::string &r) { return whole ? r == syl[i] : r.starts_with(syl[i]); }))
+      if (std::ranges::none_of(*rd, [&](const std::string &r) { return whole ? r == syl[i] : r.starts_with(syl[i]); }))
         return false;
     }
     return true;
@@ -238,13 +279,13 @@ struct Readings {
     excess(at);
     for (char32_t c : codePoints(text)) {
       Row next = blank();
-      const auto it = of.find(c);
-      if (it == of.end()) {
+      const auto *rd = lookup(c);
+      if (!rd) {
         for (size_t j = 0; j < n; j++)
           for (size_t k = j + 1; k <= std::min(n, j + 6); k++) next.in[k] = std::min(next.in[k], least(at, j));
         excess(next);
       } else {
-        for (const std::string &r : confusions(it->second)) {
+        for (const std::string &r : confusions(*rd)) {
           std::vector<Row> rows{at};  // rows[m]: after the reading's first m letters
           for (size_t m = 0; m < r.size(); m++) {
             Row row = blank();
@@ -297,19 +338,23 @@ bool wholeInput(const std::string &text, size_t syllableCount) {
   return cps.size() == syllableCount && std::ranges::all_of(cps, han);
 }
 
-// OpenCC's conversion with one of its configs, opened when first needed; text as it is when it can't open.
+// OpenCC's conversion with one of its configs, opened when first needed; delegates to the engine's built-in
+// converter when no external OpenCC folder is configured.
 class Converter {
  public:
-  explicit Converter(std::string config) : config_(std::move(config)) {}
+  Converter(std::string config, std::function<std::string(std::string_view)> fallback)
+      : config_(std::move(config)), fallback_(std::move(fallback)) {}
   ~Converter() {
     if (handle_ != opencc_t(-1) && handle_) opencc_close(handle_);
   }
   std::string operator()(const std::string &text) {
+    if (text.empty()) return text;
+    if (config_.empty()) return fallback_ ? fallback_(text) : text;
     if (!handle_) {
       handle_ = opencc_open(config_.c_str());
       if (handle_ == opencc_t(-1)) std::fprintf(stderr, "sebtype: can't open OpenCC's %s\n", config_.c_str());
     }
-    if (handle_ == opencc_t(-1) || text.empty()) return text;
+    if (handle_ == opencc_t(-1)) return text;
     char *out = opencc_convert_utf8(handle_, text.c_str(), text.size());
     if (!out) return text;
     std::string s(out);
@@ -319,6 +364,7 @@ class Converter {
 
  private:
   std::string config_;
+  std::function<std::string(std::string_view)> fallback_;
   opencc_t handle_ = nullptr;
 };
 
@@ -777,7 +823,8 @@ class Chinese final : public Engine {
         return want(std::nullopt);
       const size_t n = syllables(p.text());
       job.syllables = syllableList(p.text());
-      const auto rime = rime_->candidates(kScored);
+      const int scored = paths_.scoreCount > 0 ? paths_.scoreCount : kScored;
+      const auto rime = rime_->candidates(scored);
       for (size_t i = 0; i < rime.size(); i++)
         if (wholeInput(rime[i].text, n)) job.rime.push_back(rime[i].text), job.rimeIndex.push_back(int(i));
       job.word = !rime.empty() && !rime[0].sentence && wholeInput(rime[0].text, n);
@@ -810,8 +857,11 @@ class Chinese final : public Engine {
 
   void work() {
     std::unique_ptr<zh_lm::Model> model;
-    Converter s2t(paths_.opencc + "/s2t.json"), t2s(paths_.opencc + "/t2s.json");
-    const Readings readings(paths_.readings);
+    Converter s2t(paths_.opencc.empty() ? std::string{} : paths_.opencc + "/s2t.json",
+                  [this](std::string_view s) { return rime_->toTraditional(s); }),
+        t2s(paths_.opencc.empty() ? std::string{} : paths_.opencc + "/t2s.json",
+            [this](std::string_view s) { return rime_->toSimplified(s); });
+    const Readings readings(paths_.readings, rime_.get());
     {
       TraceSection section("SebType zh load");
       try {
@@ -902,7 +952,10 @@ class Chinese final : public Engine {
       items.push_back({{job.rime[i], {}}, job.rimeIndex[i], texts[i]});
     }
     const int beam = paths_.beam > 0 ? paths_.beam : kBeam;
-    const auto generated = model.generate(context, letters, beam, static_cast<int>(letters.size()));
+    const bool skipGen =
+        paths_.maxGenSyllables > 0 && static_cast<int>(job.syllables.size()) > paths_.maxGenSyllables;
+    const auto generated = skipGen ? std::vector<zh_lm::Text>{}
+                                   : model.generate(context, letters, beam, static_cast<int>(letters.size()));
     if (revNow_ != job.rev) return {};
     for (const auto &g : generated) {
       if (std::ranges::any_of(items, [&](const Item &it) { return it.simplified == g.text; }) ||

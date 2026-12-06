@@ -5,12 +5,19 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(SEBTYPE_CJK "Build 中文 (librime) and 日本語 (Mozc)" ON)
+option(SEBTYPE_PINYIN "Build SebType's own 中文 Pinyin engine (zero external deps)" ON)
 option(SEBTYPE_ENGLISH "Build English (AOSP's decoder and SebType's model, engines/latinime and engines/sebtype-lm)" OFF)
 option(SEBTYPE_CHINESE_MODEL "Build SebType's Chinese model around Rime (engines/sebtype-lm, OpenCC)" OFF)
 
 # Switching, menus and paging: no engine needed, so the unit tests link only this.
 add_library(sebtype-logic STATIC src/core.cpp src/pager.cpp)
 target_include_directories(sebtype-logic PUBLIC include)
+
+# SebType's own 中文 Pinyin engine (#564): pure C++20 STL over mmapped zh.dict, zero external dependencies.
+if(SEBTYPE_PINYIN)
+  add_library(sebtype-pinyin STATIC src/pinyin_dict.cpp src/pinyin_lattice.cpp src/pinyin_store.cpp src/pinyin.cpp)
+  target_link_libraries(sebtype-pinyin PUBLIC sebtype-logic)
+endif()
 
 if(SEBTYPE_CJK)
 # librime and protobuf: on Linux FindProtobuf's, which linux/ points at its static build, with SebType's librime
@@ -137,6 +144,12 @@ if(SEBTYPE_TESTS)
       ZH_MODEL="${ENGINES}/sebtype-lm/chinese.gguf" ZH_OPENCC="${ZH_OPENCC}")
   endif()
   add_test(NAME core-test COMMAND core-test)
+  if(SEBTYPE_PINYIN)
+    add_executable(pinyin-test test/pinyin_test.cpp)
+    target_include_directories(pinyin-test PRIVATE src)
+    target_link_libraries(pinyin-test sebtype-pinyin GTest::gtest_main)
+    add_test(NAME pinyin-test COMMAND pinyin-test)
+  endif()
   if(SEBTYPE_CJK)
     # 日本語's engine around a stand-in Mozc (the test's own makeMozcTransport).
     add_executable(mozc-test test/mozc_test.cpp src/mozc.cpp src/mozc_learned.cpp ${PROTO_SRCS})

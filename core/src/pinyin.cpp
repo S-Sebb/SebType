@@ -1,0 +1,730 @@
+// SebType core: 中文 Pinyin Engine implementation (makePinyin). Pure C++20 STL, zero external deps. Apache-2.0, SebType.
+#include <sebtype/hosts.h>
+
+#include "pinyin_dict.h"
+#include "pinyin_lattice.h"
+#include "pinyin_store.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <ctime>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace sebtype {
+
+namespace {
+
+namespace ks {
+constexpr uint32_t space = 0x0020;
+constexpr uint32_t BackSpace = 0xff08;
+constexpr uint32_t Return = 0xff0d;
+constexpr uint32_t Escape = 0xff1b;
+constexpr uint32_t Left = 0xff51;
+constexpr uint32_t Up = 0xff52;
+constexpr uint32_t Right = 0xff53;
+constexpr uint32_t Down = 0xff54;
+constexpr uint32_t Page_Up = 0xff55;
+constexpr uint32_t Page_Down = 0xff56;
+constexpr uint32_t KP_Enter = 0xff8d;
+constexpr uint32_t KP_0 = 0xffb0;
+constexpr uint32_t KP_9 = 0xffb9;
+constexpr uint32_t Shift_R = 0xffe2;
+constexpr uint32_t Caps_Lock = 0xffe5;
+constexpr uint32_t Delete = 0xffff;
+}  // namespace ks
+
+int digitOf(uint32_t sym) {
+  if (sym >= '0' && sym <= '9') return static_cast<int>(sym - '0');
+  if (sym >= ks::KP_0 && sym <= ks::KP_9) return static_cast<int>(sym - ks::KP_0);
+  return -1;
+}
+
+bool isCommittingPunct(uint32_t sym) {
+  if (sym < 0x21 || sym > 0x7e) return false;
+  const char c = static_cast<char>(sym);
+  if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) return false;
+  return c != '\'' && c != '-' && c != '=' && c != '[' && c != ']';
+}
+
+std::string zhNum(int n) {
+  static constexpr const char *kDigits[] = {"〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"};
+  if (n < 10) return kDigits[std::clamp(n, 0, 9)];
+  if (n < 20) return std::string("十") + (n % 10 ? kDigits[n % 10] : "");
+  std::string out = std::string(kDigits[n / 10]) + "十";
+  if (n % 10) out += kDigits[n % 10];
+  return out;
+}
+
+std::string zhYear(int year) {
+  static constexpr const char *kDigits[] = {"〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"};
+  std::string out;
+  for (char c : std::to_string(year)) {
+    if (c >= '0' && c <= '9') out += kDigits[c - '0'];
+  }
+  return out;
+}
+
+std::string ordinalSuffix(int day) {
+  if (day >= 11 && day <= 13) return "th";
+  switch (day % 10) {
+    case 1: return "st";
+    case 2: return "nd";
+    case 3: return "rd";
+    default: return "th";
+  }
+}
+
+std::vector<std::string> dateTimeCandidates(std::string_view code) {
+  if (code != "rq" && code != "sj" && code != "xq" && code != "dt" && code != "ts" && code != "rqzh" && code != "rqen")
+    return {};
+  const auto now = std::chrono::system_clock::now();
+  const std::time_t tt = std::chrono::system_clock::to_time_t(now);
+  std::tm lt{};
+#ifdef _WIN32
+  localtime_s(&lt, &tt);
+#else
+  localtime_r(&tt, &lt);
+#endif
+  const int Y = lt.tm_year + 1900;
+  const int M = lt.tm_mon + 1;
+  const int D = lt.tm_mday;
+  const int h = lt.tm_hour;
+  const int m = lt.tm_min;
+  const int s = lt.tm_sec;
+  const int w = std::clamp(lt.tm_wday, 0, 6);
+
+  char buf[64];
+  std::vector<std::string> out;
+  if (code == "rq") {
+    std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d", Y, M, D);
+    out.emplace_back(buf);
+    std::snprintf(buf, sizeof(buf), "%04d年%d月%d日", Y, M, D);
+    out.emplace_back(buf);
+    std::snprintf(buf, sizeof(buf), "%04d/%02d/%02d", Y, M, D);
+    out.emplace_back(buf);
+    std::snprintf(buf, sizeof(buf), "%04d.%02d.%02d", Y, M, D);
+    out.emplace_back(buf);
+  } else if (code == "sj") {
+    std::snprintf(buf, sizeof(buf), "%02d:%02d", h, m);
+    out.emplace_back(buf);
+    std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d", h, m, s);
+    out.emplace_back(buf);
+  } else if (code == "xq") {
+    static constexpr const char *kDays[] = {"日", "一", "二", "三", "四", "五", "六"};
+    out.emplace_back(std::string("星期") + kDays[w]);
+    out.emplace_back(std::string("礼拜") + kDays[w]);
+    out.emplace_back(std::string("周") + kDays[w]);
+  } else if (code == "dt") {
+    std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d", Y, M, D, h, m, s);
+    out.emplace_back(buf);
+    std::snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02d", Y, M, D, h, m, s);
+    out.emplace_back(buf);
+    std::snprintf(buf, sizeof(buf), "%04d%02d%02d%02d%02d%02d", Y, M, D, h, m, s);
+    out.emplace_back(buf);
+  } else if (code == "ts") {
+    out.emplace_back(std::to_string(static_cast<long long>(tt)));
+  } else if (code == "rqzh") {
+    out.emplace_back(zhYear(Y) + "年" + zhNum(M) + "月" + zhNum(D) + "日");
+    std::snprintf(buf, sizeof(buf), "%04d年%d月%d日", Y, M, D);
+    out.emplace_back(buf);
+  } else if (code == "rqen") {
+    static constexpr const char *kMonths[] = {"January",   "February", "March",    "April",
+                                              "May",       "June",     "July",     "August",
+                                              "September", "October",  "November", "December"};
+    const char *mon = kMonths[std::clamp(M - 1, 0, 11)];
+    std::snprintf(buf, sizeof(buf), "%s %d%s, %04d", mon, D, ordinalSuffix(D).c_str(), Y);
+    out.emplace_back(buf);
+    std::snprintf(buf, sizeof(buf), "%d %s %04d", D, mon, Y);
+    out.emplace_back(buf);
+  }
+  return out;
+}
+
+class PinyinEngine final : public Engine {
+ public:
+  explicit PinyinEngine(const PinyinPaths &paths) : paths_(paths) {
+    if (!paths_.dictFile.empty()) dict_.openFile(paths_.dictFile, paths_.dictOffset, paths_.dictLength);
+    lattice_.init(&dict_, paths_.touch);
+    store_.init(paths_.userDir, &dict_);
+  }
+
+  bool key(const Key &k) override {
+    if (k.release) return false;
+    if (k.sym == ks::Caps_Lock) {
+      setLatin(!latin_);
+      return false;
+    }
+    if (plain_ || !dict_.valid()) return false;
+    if (latin_) return false;
+
+    const bool hasCtrl = (k.mods & mod::Ctrl) != 0;
+    const bool hasAltOrSuper = (k.mods & (mod::Alt | mod::Super)) != 0;
+    const bool hasShift = (k.mods & mod::Shift) != 0;
+
+    if (hasAltOrSuper) return false;
+
+    // Ctrl+Delete: delete/tombstone highlighted learned candidate while composing
+    if (hasCtrl && k.sym == ks::Delete && composing()) {
+      ensureCandidates(highlighted_ + 1);
+      if (highlighted_ >= 0 && highlighted_ < static_cast<int>(cands_.size())) {
+        const auto &c = cands_[highlighted_];
+        if (c.learned && !c.canonicalCode.empty()) {
+          store_.removeLearned(c.canonicalCode, c.text);
+          invalidate();
+        }
+      }
+      return true;
+    }
+    // Ctrl+BackSpace: clear entire composition
+    if (hasCtrl && k.sym == ks::BackSpace && composing()) {
+      clear();
+      return true;
+    }
+    if (hasCtrl) return false;
+
+    // Lowercase pinyin letters (a-z)
+    if (!hasShift && k.sym >= 'a' && k.sym <= 'z') {
+      lastCommittedDigit_ = false;
+      lastDigitSep_ = 0;
+      rawInput_.insert(cursorPos_, 1, static_cast<char>(k.sym));
+      ++cursorPos_;
+      highlighted_ = 0;
+      invalidate();
+      return true;
+    }
+
+    // Syllable separator apostrophe while composing
+    if (k.sym == '\'' && composing()) {
+      if (cursorPos_ > activeStart() && rawInput_[cursorPos_ - 1] != '\'') {
+        rawInput_.insert(cursorPos_, 1, '\'');
+        ++cursorPos_;
+        highlighted_ = 0;
+        invalidate();
+      }
+      return true;
+    }
+
+    // Editing & navigation keys while composing
+    if (composing()) {
+      if (k.sym == ks::space) {
+        selectAt(highlighted_);
+        return true;
+      }
+      if (const int d = digitOf(k.sym); d >= 1 && d <= 9) {
+        if (d <= pageSize_) {
+          const int pageStart = highlighted_ / pageSize_ * pageSize_;
+          const int idx = pageStart + (d - 1);
+          ensureCandidates(idx + 1);
+          if (idx < static_cast<int>(cands_.size())) selectAt(idx);
+        }
+        return true;
+      }
+      if (k.sym == ks::Return || k.sym == ks::KP_Enter) {
+        commit_ += rawInput_;
+        lastCommittedDigit_ = false;
+        lastDigitSep_ = 0;
+        clear();
+        return true;
+      }
+      if (k.sym == ks::Escape) {
+        clear();
+        return true;
+      }
+      if (k.sym == ks::BackSpace) {
+        if (!locked_.empty()) {
+          locked_.pop_back();
+          cursorPos_ = rawInput_.size();
+          highlighted_ = 0;
+          invalidate();
+        } else if (cursorPos_ > 0) {
+          rawInput_.erase(cursorPos_ - 1, 1);
+          --cursorPos_;
+          highlighted_ = 0;
+          invalidate();
+        }
+        return true;
+      }
+      if (k.sym == ks::Delete) {
+        if (cursorPos_ < rawInput_.size()) {
+          rawInput_.erase(cursorPos_, 1);
+          highlighted_ = 0;
+          invalidate();
+        }
+        return true;
+      }
+      if (k.sym == ks::Up) {
+        if (highlighted_ > 0) --highlighted_;
+        return true;
+      }
+      if (k.sym == ks::Down) {
+        ensureCandidates(highlighted_ + 2);
+        if (highlighted_ + 1 < static_cast<int>(cands_.size())) ++highlighted_;
+        return true;
+      }
+      if (k.sym == ks::Page_Up || k.sym == '-') {
+        changePage(false);
+        return true;
+      }
+      if (k.sym == ks::Page_Down || k.sym == '=') {
+        changePage(true);
+        return true;
+      }
+      if (k.sym == ks::Left) {
+        moveCursorStep(false, hasShift);
+        return true;
+      }
+      if (k.sym == ks::Right) {
+        moveCursorStep(true, hasShift);
+        return true;
+      }
+      if (k.sym == '[' || k.sym == ']') {
+        selectCharacter(k.sym == '[');
+        return true;
+      }
+      // Committing punctuation: auto-commit highlighted candidate first, then handle punctuation
+      if (isCommittingPunct(k.sym)) {
+        selectAt(highlighted_);
+        return handlePunctuation(static_cast<char>(k.sym));
+      }
+      // Uppercase letter while composing: auto-commit highlighted candidate and pass uppercase through
+      if (k.sym >= 'A' && k.sym <= 'Z') {
+        selectAt(highlighted_);
+        lastCommittedDigit_ = false;
+        lastDigitSep_ = 0;
+        return false;
+      }
+      return false;
+    }
+
+    // Not composing: track ASCII digits for digit_separators, handle full-width Chinese punctuation
+    if (digitOf(k.sym) >= 0) {
+      lastCommittedDigit_ = true;
+      lastDigitSep_ = 0;
+      return false;
+    }
+    if (k.sym >= 0x21 && k.sym <= 0x7e) {
+      const char ch = static_cast<char>(k.sym);
+      if (handlePunctuation(ch)) return true;
+      lastCommittedDigit_ = false;
+      lastDigitSep_ = 0;
+      return false;
+    }
+    lastCommittedDigit_ = false;
+    lastDigitSep_ = 0;
+    return false;
+  }
+
+  std::string takeCommit() override { return std::exchange(commit_, {}); }
+
+  Preedit preedit() override {
+    Preedit p;
+    if (!composing()) return p;
+    std::string lockedText;
+    for (const auto &sp : locked_) lockedText += sp.simplifiedText;
+    if (traditional_ && !lockedText.empty()) lockedText = dict_.toTraditional(lockedText);
+    if (!lockedText.empty()) p.segments.push_back({lockedText, true, false});
+
+    const std::string_view active = activeInput();
+    if (!active.empty()) {
+      ensureCandidates(1);
+      std::string shown(active);
+      if (!cands_.empty() && !cands_[0].preedit.empty() && cands_[0].rawEnd == active.size()) {
+        shown = cands_[0].preedit;
+      }
+      p.segments.push_back({std::move(shown), true, true});
+    }
+    p.cursor = 0;
+    return p;
+  }
+
+  std::string unfinished() override {
+    std::string s = preedit().text();
+    std::erase(s, ' ');
+    return s;
+  }
+
+  std::string input() override { return rawInput_; }
+
+  bool composing() override { return !rawInput_.empty(); }
+
+  void flush() override {
+    if (!composing()) return;
+    std::string out;
+    for (const auto &sp : locked_) out += sp.simplifiedText;
+    const std::string_view active = activeInput();
+    if (!active.empty()) {
+      ensureCandidates(1);
+      if (!cands_.empty()) out += cands_[0].text;
+      else out.append(active);
+    }
+    if (traditional_) out = dict_.toTraditional(out);
+    commit_ += out;
+    clear();
+  }
+
+  void flushInput() override {
+    commit_ += rawInput_;
+    clear();
+  }
+
+  void clear() override {
+    rawInput_.clear();
+    locked_.clear();
+    cursorPos_ = 0;
+    highlighted_ = 0;
+    invalidate();
+  }
+
+  int pageSize() override { return pageSize_; }
+
+  bool candidateAt(int index, Candidate &out) override {
+    if (!composing() || index < 0) return false;
+    ensureCandidates(index + 1);
+    if (index >= static_cast<int>(cands_.size())) return false;
+    out = toPublicCandidate(cands_[index], index == 0);
+    return true;
+  }
+
+  int highlighted() override { return composing() ? highlighted_ : -1; }
+
+  void selectAt(int index) override {
+    if (!composing() || index < 0) return;
+    ensureCandidates(index + 1);
+    if (index >= static_cast<int>(cands_.size())) return;
+    const pinyin::DecodedCandidate cand = cands_[index];
+    const size_t newEnd = activeStart() + cand.rawEnd;
+
+    if (newEnd < rawInput_.size()) {
+      // Partial pick: lock prefix and continue decoding remainder
+      locked_.push_back({activeStart(), newEnd, cand.text, cand.canonicalCode});
+      if (cursorPos_ < newEnd) cursorPos_ = newEnd;
+      highlighted_ = 0;
+      invalidate();
+      return;
+    }
+
+    // Full composition commit
+    std::string fullSimp;
+    std::string fullCode;
+    for (const auto &sp : locked_) {
+      fullSimp += sp.simplifiedText;
+      if (!sp.canonicalCode.empty()) {
+        if (!fullCode.empty()) fullCode += ' ';
+        fullCode += sp.canonicalCode;
+      }
+    }
+    fullSimp += cand.text;
+    if (!cand.canonicalCode.empty()) {
+      if (!fullCode.empty()) fullCode += ' ';
+      fullCode += cand.canonicalCode;
+    }
+
+    // Learn only Han phrases/words (skip date/time, emoji, ASCII English)
+    if (learning_ && !fullCode.empty() && !fullSimp.empty()) {
+      const auto cps = pinyin::utf8Codepoints(fullSimp);
+      if (!cps.empty() && std::ranges::all_of(cps, pinyin::isHan)) {
+        store_.learn(fullCode, fullSimp, true);
+      }
+    }
+
+    commit_ += traditional_ ? dict_.toTraditional(fullSimp) : fullSimp;
+    lastCommittedDigit_ = false;
+    lastDigitSep_ = 0;
+    clear();
+  }
+
+  void highlightAt(int index) override {
+    if (!composing() || index < 0) return;
+    ensureCandidates(index + 1);
+    if (index < static_cast<int>(cands_.size())) highlighted_ = index;
+  }
+
+  std::vector<Candidate> candidates(int max) override {
+    std::vector<Candidate> out;
+    if (!composing() || max <= 0) return out;
+    ensureCandidates(max);
+    const int n = std::min<int>(max, static_cast<int>(cands_.size()));
+    out.reserve(n);
+    for (int i = 0; i < n; ++i) out.push_back(toPublicCandidate(cands_[i], i == 0));
+    return out;
+  }
+
+  bool latin() override { return latin_; }
+  void setLatin(bool on) override {
+    if (on && composing()) {
+      commit_ += rawInput_;
+      clear();
+    }
+    latin_ = on;
+    lastCommittedDigit_ = false;
+    lastDigitSep_ = 0;
+  }
+  bool shiftTapSwitches(uint32_t sym) override { return sym != ks::Shift_R; }
+
+  bool alternate() override { return traditional_; }
+  void setAlternate(bool on) override {
+    if (traditional_ == on) return;
+    traditional_ = on;
+  }
+
+  bool corrects() override { return dict_.valid(); }
+
+  std::vector<Candidate> corrections(const std::string &letters, int max) override {
+    std::vector<Candidate> out;
+    if (!dict_.valid() || letters.empty() || max <= 0) return out;
+    const auto corr = lattice_.decodeCorrections(letters, max);
+    out.reserve(corr.size());
+    for (const auto &c : corr) out.push_back({c.text, c.comment, false, c.sentence});
+    return out;
+  }
+
+  void learn(const std::string &code, const std::string &text) override {
+    if (!dict_.valid()) return;
+    store_.learn(code, text, learning_);
+    invalidate();
+  }
+
+  std::string toTraditional(std::string_view s) const override { return dict_.toTraditional(s); }
+  std::string toSimplified(std::string_view s) const override { return dict_.toSimplified(s); }
+  std::vector<std::string> charReadings(char32_t cp) const override { return dict_.charReadings(cp); }
+
+  void setField(Field field) override {
+    plain_ = (field == Field::Password || field == Field::Plain);
+    if (plain_) clear();
+  }
+
+  void moveCursor(int chars) override {
+    if (!composing()) return;
+    const size_t minPos = activeStart();
+    if (chars < 0) {
+      cursorPos_ = minPos;
+    } else {
+      cursorPos_ = std::clamp(minPos + static_cast<size_t>(chars), minPos, rawInput_.size());
+    }
+  }
+
+  void applySettings(const Settings &s, bool learning) override {
+    if (s.traditional) traditional_ = *s.traditional;
+    if (s.fullWidthPunctuation) fullWidthPunct_ = *s.fullWidthPunctuation;
+    if (s.emoji) emoji_ = *s.emoji;
+    learning_ = learning;
+    pageSize_ = std::clamp(s.pageSize, 1, 128);
+    if (lattice_.fuzzyMask() != s.fuzzyPinyin) {
+      lattice_.setFuzzyMask(s.fuzzyPinyin);
+      invalidate();
+    }
+  }
+
+  void forget() override {
+    store_.forget();
+    invalidate();
+  }
+  std::string forgetError() const override { return store_.forgetError(); }
+
+  void reload() override {
+    clear();
+    store_.reload();
+  }
+  void deploy() override { reload(); }
+  void save() override { store_.save(); }
+  bool available() override { return dict_.valid(); }
+
+ private:
+  struct LockedSpan {
+    size_t rawStart = 0;
+    size_t rawEnd = 0;
+    std::string simplifiedText;
+    std::string canonicalCode;
+  };
+
+  size_t activeStart() const { return locked_.empty() ? 0 : locked_.back().rawEnd; }
+  std::string_view activeInput() const {
+    const size_t st = activeStart();
+    return st <= rawInput_.size() ? std::string_view(rawInput_).substr(st) : std::string_view{};
+  }
+
+  void invalidate() {
+    cands_.clear();
+    candsBuiltFor_ = 0;
+  }
+
+  void ensureCandidates(int want) {
+    if (!composing() || want <= 0) return;
+    if (candsBuiltFor_ >= want) return;
+    const int target = std::max(want, std::max(pageSize_ * 2, 16));
+    const std::string_view active = activeInput();
+    cands_ = lattice_.decode(active, &store_, target, emoji_);
+
+    // Inject date/time triggers when no prefix is locked
+    if (locked_.empty()) {
+      const auto dt = dateTimeCandidates(active);
+      if (!dt.empty()) {
+        const size_t insertBase = (!cands_.empty() && cands_[0].exactFull) ? 1 : 0;
+        size_t at = std::min(insertBase, cands_.size());
+        for (const auto &s : dt) {
+          cands_.insert(cands_.begin() + static_cast<ptrdiff_t>(at),
+                        {s, {}, std::string(active), {}, active.size(), 0.0f, false, false, false, false, false});
+          ++at;
+        }
+      }
+    }
+    candsBuiltFor_ = target;
+  }
+
+  Candidate toPublicCandidate(const pinyin::DecodedCandidate &c, bool isFirst) const {
+    Candidate pub;
+    pub.text = traditional_ ? dict_.toTraditional(c.text) : c.text;
+    pub.comment = c.comment;
+    if (isFirst) {
+      pub.learned = c.learned;
+      pub.sentence = c.sentence;
+    }
+    return pub;
+  }
+
+  void selectCharacter(bool first) {
+    ensureCandidates(highlighted_ + 1);
+    if (highlighted_ < 0 || highlighted_ >= static_cast<int>(cands_.size())) return;
+    const std::string text = traditional_ ? dict_.toTraditional(cands_[highlighted_].text) : cands_[highlighted_].text;
+    const auto cps = pinyin::utf8Codepoints(text);
+    if (cps.empty()) return;
+    std::string ch;
+    pinyin::appendUtf8(first ? cps.front() : cps.back(), ch);
+    commit_ += ch;
+    clear();
+  }
+
+  void moveCursorStep(bool right, bool bySyllable) {
+    const size_t minPos = activeStart();
+    const size_t maxPos = rawInput_.size();
+    if (!bySyllable) {
+      if (right && cursorPos_ < maxPos) ++cursorPos_;
+      else if (!right && cursorPos_ > minPos) --cursorPos_;
+      return;
+    }
+    // Shift+Left/Right: step to next/previous syllable boundary from top candidate's preedit
+    ensureCandidates(1);
+    std::vector<size_t> stops{minPos};
+    if (!cands_.empty() && !cands_[0].preedit.empty()) {
+      size_t cur = minPos;
+      const std::string &pre = cands_[0].preedit;
+      for (size_t i = 0; i < pre.size();) {
+        while (i < pre.size() && (pre[i] == ' ' || pre[i] == '\'')) ++i;
+        size_t s = i;
+        while (i < pre.size() && pre[i] != ' ' && pre[i] != '\'') ++i;
+        if (i > s) {
+          cur = std::min(maxPos, cur + (i - s));
+          while (cur < maxPos && rawInput_[cur] == '\'') ++cur;
+          if (cur > stops.back()) stops.push_back(cur);
+        }
+      }
+    }
+    if (stops.back() < maxPos) stops.push_back(maxPos);
+    if (right) {
+      for (size_t p : stops) {
+        if (p > cursorPos_) {
+          cursorPos_ = p;
+          return;
+        }
+      }
+    } else {
+      for (auto it = stops.rbegin(); it != stops.rend(); ++it) {
+        if (*it < cursorPos_) {
+          cursorPos_ = *it;
+          return;
+        }
+      }
+    }
+  }
+
+  bool handlePunctuation(char ch) {
+    if (!fullWidthPunct_) {
+      lastCommittedDigit_ = false;
+      lastDigitSep_ = 0;
+      return false;
+    }
+    // Digit separators (, . :) stay ASCII immediately after a digit; double-tapping converts to Chinese punct
+    if (ch == ',' || ch == '.' || ch == ':') {
+      if (lastCommittedDigit_) {
+        commit_.push_back(ch);
+        lastCommittedDigit_ = false;
+        lastDigitSep_ = ch;
+        return true;
+      }
+      if (lastDigitSep_ == ch) {
+        lastDigitSep_ = 0;
+        commit_ += (ch == ',' ? "，" : ch == '.' ? "。" : "：");
+        return true;
+      }
+    }
+    lastCommittedDigit_ = false;
+    lastDigitSep_ = 0;
+
+    switch (ch) {
+      case ',': commit_ += "，"; return true;
+      case '.': commit_ += "。"; return true;
+      case ';': commit_ += "；"; return true;
+      case ':': commit_ += "："; return true;
+      case '?': commit_ += "？"; return true;
+      case '!': commit_ += "！"; return true;
+      case '(': commit_ += "（"; return true;
+      case ')': commit_ += "）"; return true;
+      case '<': commit_ += "《"; return true;
+      case '>': commit_ += "》"; return true;
+      case '[': commit_ += "【"; return true;
+      case ']': commit_ += "】"; return true;
+      case '\\': commit_ += "、"; return true;
+      case '^': commit_ += "……"; return true;
+      case '_': commit_ += "——"; return true;
+      case '$': commit_ += "￥"; return true;
+      case '~': commit_ += "～"; return true;
+      case '"':
+        commit_ += doubleQuoteOpen_ ? "”" : "“";
+        doubleQuoteOpen_ = !doubleQuoteOpen_;
+        return true;
+      case '\'':
+        commit_ += singleQuoteOpen_ ? "’" : "‘";
+        singleQuoteOpen_ = !singleQuoteOpen_;
+        return true;
+      default: return false;
+    }
+  }
+
+  PinyinPaths paths_;
+  pinyin::PinyinDict dict_;
+  pinyin::PinyinLattice lattice_;
+  pinyin::UserStore store_;
+
+  bool plain_ = false;
+  bool latin_ = false;
+  bool traditional_ = false;
+  bool fullWidthPunct_ = true;
+  bool emoji_ = true;
+  bool learning_ = true;
+  int pageSize_ = 6;
+
+  bool doubleQuoteOpen_ = false;
+  bool singleQuoteOpen_ = false;
+  bool lastCommittedDigit_ = false;
+  char lastDigitSep_ = 0;
+
+  std::string rawInput_;
+  std::vector<LockedSpan> locked_;
+  size_t cursorPos_ = 0;
+  int highlighted_ = 0;
+  std::string commit_;
+
+  std::vector<pinyin::DecodedCandidate> cands_;
+  int candsBuiltFor_ = 0;
+};
+
+}  // namespace
+
+std::unique_ptr<Engine> makePinyin(const PinyinPaths &paths) { return std::make_unique<PinyinEngine>(paths); }
+
+}  // namespace sebtype
