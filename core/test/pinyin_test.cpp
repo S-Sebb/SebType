@@ -1567,9 +1567,18 @@ TEST(PinyinLatticeTest, PartialLastMNNoSplitCollapseAndCleanCorrections) {
   b.addChar("呣", {"m"}, -12.0f);
   b.addChar("学", {"xue"}, -3.8f);
   b.addChar("习", {"xi"}, -4.0f);
+  b.addChar("校", {"xiao"}, -4.2f);
   b.addChar("哦", {"o"}, -4.5f);
   b.addChar("胸", {"xiong"}, -5.5f);
   b.addChar("血", {"xue"}, -5.2f);
+  b.addChar("天", {"tian"}, -3.4f);
+  b.addChar("提", {"ti"}, -5.2f);
+  b.addChar("案", {"an"}, -5.5f);
+  b.addChar("啊", {"a"}, -4.5f);
+  b.addChar("选", {"xuan"}, -4.2f);
+  b.addChar("需", {"xu"}, -5.0f);
+  b.addChar("今", {"jin"}, -4.0f);
+  b.addChar("好", {"hao"}, -2.8f);
   b.addChar("杀", {"sha"}, -5.0f);
   b.addChar("猪", {"zhu"}, -5.2f);
   b.addChar("盘", {"pan"}, -5.0f);
@@ -1587,7 +1596,10 @@ TEST(PinyinLatticeTest, PartialLastMNNoSplitCollapseAndCleanCorrections) {
 
   b.addWord("我们", {"wo", "men"}, -3.0f);
   b.addWord("学习", {"xue", "xi"}, -3.8f);
-  b.addWord("血胸", {"xue", "xiong"}, -7.0f);
+  b.addWord("学校", {"xue", "xiao"}, -4.0f);
+  b.addWord("血胸", {"xue", "xiong"}, -9.5f);
+  b.addWord("提案", {"ti", "an"}, -6.8f);
+  b.addWord("今天", {"jin", "tian"}, -3.5f);
   b.addWord("杀猪盘", {"sha", "zhu", "pan"}, -6.0f);
   b.addWord("大国", {"da", "guo"}, -4.5f);
   b.addWord("法国", {"fa", "guo"}, -3.8f);
@@ -1604,15 +1616,42 @@ TEST(PinyinLatticeTest, PartialLastMNNoSplitCollapseAndCleanCorrections) {
   ASSERT_FALSE(wom.empty());
   EXPECT_EQ(wom[0].text, "我们");
 
-  // 2. Trailing multi-letter span splittable into two exact syllables ("xio" = "xi" + "o") stays "学习哦", not "血胸"
+  // 2. Trailing multi-letter span splittable into two exact syllables ("xio" = "xi" + "o") prefers "学习哦" over "血胸",
+  //    while common unfinished syllables ("tia"->"天", "xua"->"选", "jintiantia"->"今天天") still win over split reads.
   auto xxo = lattice.decode("xuexio", nullptr, 5, false);
   ASSERT_FALSE(xxo.empty());
   EXPECT_EQ(xxo[0].text, "学习哦");
 
-  // 3. Multi-edit h-confusion correction recovers "杀猪盘" for "sazupan"
+  auto tia = lattice.decode("tia", nullptr, 5, false);
+  ASSERT_FALSE(tia.empty());
+  EXPECT_EQ(tia[0].text, "天");
+
+  auto xua = lattice.decode("xua", nullptr, 5, false);
+  ASSERT_FALSE(xua.empty());
+  EXPECT_EQ(xua[0].text, "选");
+
+  auto jtt = lattice.decode("jintiantia", nullptr, 5, false);
+  ASSERT_FALSE(jtt.empty());
+  EXPECT_EQ(jtt[0].text, "今天天");
+
+  // 3. 3-letter typos ("hoa"/"hso" -> "好") and multi-edit h-confusion ("sazupan" -> "杀猪盘") recover cleanly,
+  //    and every returned correction has hasSlip == true (no exact parses mixed into decodeCorrections output).
+  for (const char *typo : {"hoa", "hso"}) {
+    auto c3 = lattice.decodeCorrections(typo, 4);
+    ASSERT_FALSE(c3.empty()) << typo;
+    EXPECT_EQ(c3[0].text, "好") << typo;
+    for (const auto &cand : c3) EXPECT_TRUE(cand.hasSlip) << typo << " -> " << cand.text;
+  }
+
+  auto corrXuexio = lattice.decodeCorrections("xuexio", 4);
+  ASSERT_FALSE(corrXuexio.empty());
+  EXPECT_EQ(corrXuexio[0].text, "学校");
+  for (const auto &cand : corrXuexio) EXPECT_TRUE(cand.hasSlip) << cand.text;
+
   auto corrFuzzy = lattice.decodeCorrections("sazupan", 4);
   ASSERT_FALSE(corrFuzzy.empty());
   EXPECT_EQ(corrFuzzy[0].text, "杀猪盘");
+  for (const auto &cand : corrFuzzy) EXPECT_TRUE(cand.hasSlip) << cand.text;
 
   // 4. Clean exact dictionary word "daguo" ("大国") does NOT emit bogus neighbor-key correction "法国"
   auto corrClean = lattice.decodeCorrections("daguo", 4);

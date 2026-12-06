@@ -122,8 +122,16 @@ stacks=(rime)
 [[ $model && ${CHINESE_CORE:-} && ${CHINESE_PINYIN_DICT:-} ]] && stacks+=(pinyin-core)
 if [[ $dev ]]; then
   if [[ ${CHINESE_CORE:-} == pinyin-only ]]; then
+    if [[ ! $model || ! ${CHINESE_PINYIN_DICT:-} ]]; then
+      echo "preflight: CHINESE_CORE=pinyin-only requires both a model and CHINESE_PINYIN_DICT" >&2
+      exit 1
+    fi
     stacks=(pinyin-core)
   elif [[ ${CHINESE_CORE:-} == only ]]; then
+    if [[ ! $model ]]; then
+      echo "preflight: CHINESE_CORE=only requires a model" >&2
+      exit 1
+    fi
     stacks=(core)
     [[ ${CHINESE_PINYIN_DICT:-} ]] && stacks+=(pinyin-core)
   elif [[ ! $model && ${CHINESE_PINYIN_DICT:-} ]]; then
@@ -165,5 +173,5 @@ for set in "${sets[@]}"; do
 done
 # Each job runs on one thread (threads=N: N); 16 at a time (CHINESE_JOBS) leave most of the machine to others
 # and the latencies steady.
-printf '%s\n' "${jobs[@]}" | xargs -P "${CHINESE_JOBS:-16}" -I{} sh -c '{} 2>>"$0/run.log"' "$out"
+printf '%s\0' "${jobs[@]}" | xargs -0 -P "${CHINESE_JOBS:-16}" -I{} bash -c '{} 2>>"$0/run.log"' "$out"
 python3 -I $here/score.py "$out" ${dev:+"$dev"} > "$out/summary.json"

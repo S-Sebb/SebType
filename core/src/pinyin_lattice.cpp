@@ -306,12 +306,15 @@ std::vector<std::vector<PinyinLattice::SylArc>> PinyinLattice::parseSyllables(st
     }
 
     // 2. Partial-last-syllable arc (only when reaching exact end of input with no trailing '\'').
-    //    - For multi-letter spans (len 2..5): only when NOT an exact syllable and NOT splittable into two
-    //      exact syllables (so "ranh" -> "然后" works while "ban" does not leak into "bang", and
-    //      "xuexio"/"quyua" stay "学习哦"/"区域啊" instead of collapsing "xio"->"胸"/"yua"->"原").
-    //    - For 1-letter spans (including exact 1-letter syllables m/n/a/e/o): always allow prefix range
-    //      when longer syllables start with it, so "wom" -> "我们", "shenm" -> "什么", "ken" -> "可能"
-    //      work (buildWordLattice restricts exact-1-letter partial-last to multi-syllable words).
+    //    - For multi-letter spans (len 2..5): allowed whenever NOT an exact syllable. When the span can also
+    //      be split into two exact syllables (e.g. "tia" = ti+a, "xio" = xi+o, "yua" = yu+a), add an extra cost
+    //      so real multi-syllable words like "xuexio"->"学习哦" / "quyua"->"区域啊" beat forced partial compounds
+    //      ("血胸"/"屈原") while common unfinished syllables ("tia"->"天", "xua"->"选", "jintiantia"->"今天天",
+    //      "womenqua"->"我们全") still beat awkward split readings ("提啊"/"去啊").
+    //    - For 1-letter spans (including exact 1-letter syllables m/n/a/e/o): allow prefix range when longer
+    //      syllables start with it, so "wom"->"我们", "shenm"->"什么", "bann"->"半年", "nae"->"哪儿", "faa"->"法案"
+    //      work (buildWordLattice restricts exact-1-letter partial-last to multi-syllable words; exact vowels
+    //      a/e/o pay a modest extra cost so "dia" stays "地啊" rather than expanding "a" into "迪奥").
     if (pos + maxLen == n && maxLen >= 1 && maxLen <= 5) {
       const std::string_view sub = input.substr(pos, maxLen);
       const uint16_t exactId = dict_->findSyllable(sub);
@@ -324,11 +327,17 @@ std::vector<std::vector<PinyinLattice::SylArc>> PinyinLattice::parseSyllables(st
           }
         }
       }
-      if ((exactId == 0 && !canSplitExact) || maxLen == 1) {
+      if (exactId == 0 || maxLen == 1) {
         const auto [lo, hi] = dict_->syllablePrefixRange(sub);
         if (lo <= hi && (exactId == 0 || lo < hi)) {
+          float cost = kPartialLastCost;
+          if (canSplitExact) {
+            cost += 3.0f;
+          } else if (maxLen == 1 && exactId != 0 && sub[0] != 'm' && sub[0] != 'n') {
+            cost += 1.5f;
+          }
           dag[pos].push_back({static_cast<uint16_t>(pos), static_cast<uint16_t>(n), static_cast<uint16_t>(n), exactId,
-                              lo, hi, initialIdOf(sub), kPartialLastCost, kArcPartialLast, 0});
+                              lo, hi, initialIdOf(sub), cost, kArcPartialLast, 0});
         }
       }
     }
@@ -488,7 +497,7 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
             const size_t keep = nextDepth == 1 ? kMaxSinglePostings : kMaxMultiPostings;
             const std::string_view rawSpan = input.substr(sa.start, sa.end - sa.start);
             const std::string pre = f.preedit.empty() ? std::string(rawSpan) : (f.preedit + " " + std::string(rawSpan));
-            const float partialExtra = (nextDepth == 1 && startPos > start0) ? 5.0f : 0.0f;
+            const float partialExtra = (nextDepth == 1 && startPos > start0 && rawSpan.size() == 1) ? 5.0f : 0.0f;
             for (size_t i = 0; i < hits.size() && i < keep; ++i) {
               const std::string_view sylTxt = dict_->syllableText(hits[i].sylId);
               const std::string code = f.code.empty() ? std::string(sylTxt) : (f.code + " " + std::string(sylTxt));
@@ -1276,7 +1285,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
 }
 
 std::vector<DecodedCandidate> PinyinLattice::decodeCorrections(std::string_view activeInput, int maxCandidates) const {
-  if (!dict_ || !dict_->valid() || activeInput.size() < 4 || maxCandidates <= 0) return {};
+  if (!dict_ || !dict_->valid() || activeInput.empty() || maxCandidates <= 0) return {};
   const auto dag2 = parseSyllables(activeInput, true);
   // Cost-priced slip lattice (matching Rime's sebtype_corr): exact parses compete with slips on equal footing
   // without a hard edit count cap so multi-syllable fuzzy inputs (e.g. sazupan -> 杀猪盘, zengfuzaosang -> 政府招商)
@@ -1284,6 +1293,7 @@ std::vector<DecodedCandidate> PinyinLattice::decodeCorrections(std::string_view 
   const auto lattice2 = buildWordLattice(activeInput, dag2, nullptr, true, 2, true);
   auto best = runViterbiNBest(activeInput, lattice2, maxCandidates, -1, false);
   if (best.empty() || !best[0].hasSlip) return {};
+  std::erase_if(best, [](const DecodedCandidate &c) { return !c.hasSlip; });
   return best;
 }
 

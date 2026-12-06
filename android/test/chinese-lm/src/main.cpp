@@ -281,9 +281,9 @@ int main(int argc, char **argv) {
         if (opt.dict.empty()) return std::cerr << "engine=pinyin requires dict=PATH\n", 2;
         // Pin PinyinEngine's date/time clock to UTC epoch 1735689600 (2025-01-01T00:00:00Z, matching #508's
         // Rime Lua clock freeze) so run1 vs run2 is strictly 0-diff reproducible.
-        setenv("TZ", "UTC", 1);
+        setenv("TZ", "UTC", 0);
         tzset();
-        setenv("SEBTYPE_PINYIN_FIXED_TIME", "1735689600", 1);
+        setenv("SEBTYPE_PINYIN_FIXED_TIME", "1735689600", 0);
         sebtype::PinyinPaths pp{opt.dict, 0, 0, argv[2], opt.touch != 0};
         rime = sebtype::makePinyin(pp);
         if (!rime || !rime->available())
