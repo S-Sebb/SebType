@@ -2,6 +2,9 @@
 #include <sebtype/core.h>
 
 #include <algorithm>
+#include <array>
+#include <cctype>
+#include <charconv>
 #include <sstream>
 #include <utility>
 
@@ -26,6 +29,51 @@ struct Words {
 };
 constexpr Words kRimeLatin{"Latin Mode", "英文字母", "英字"}, kMozcLatin{"Direct", "英文字母", "英字"},
     kKatakana{"Full Katakana", "片假名", "カタカナ"}, kHiragana{"Hiragana", "平假名", "ひらがな"};
+
+constexpr std::array<std::pair<const char *, uint16_t>, 12> kFuzzyNames{{
+    {"z_zh", fuzzy::Z_ZH},
+    {"c_ch", fuzzy::C_CH},
+    {"s_sh", fuzzy::S_SH},
+    {"l_n", fuzzy::L_N},
+    {"f_h", fuzzy::F_H},
+    {"r_l", fuzzy::R_L},
+    {"k_g", fuzzy::K_G},
+    {"an_ang", fuzzy::AN_ANG},
+    {"en_eng", fuzzy::EN_ENG},
+    {"in_ing", fuzzy::IN_ING},
+    {"ian_iang", fuzzy::IAN_IANG},
+    {"uan_uang", fuzzy::UAN_UANG},
+}};
+
+uint16_t parseFuzzy(std::string_view value) {
+  uint16_t mask = 0;
+  size_t pos = 0;
+  while (pos < value.size()) {
+    size_t comma = value.find(',', pos);
+    if (comma == std::string_view::npos) comma = value.size();
+    std::string_view tok = value.substr(pos, comma - pos);
+    while (!tok.empty() && std::isspace(static_cast<unsigned char>(tok.front()))) tok.remove_prefix(1);
+    while (!tok.empty() && std::isspace(static_cast<unsigned char>(tok.back()))) tok.remove_suffix(1);
+    std::string lower(tok.size(), '\0');
+    std::ranges::transform(tok, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    for (const auto &[name, bit] : kFuzzyNames) {
+      if (lower == name) {
+        mask |= bit;
+        break;
+      }
+    }
+    pos = comma + 1;
+  }
+  return mask;
+}
+
+std::string serializeFuzzy(uint16_t mask) {
+  std::string out;
+  for (const auto &[name, bit] : kFuzzyNames) {
+    if (mask & bit) out += (out.empty() ? "" : ",") + std::string(name);
+  }
+  return out;
+}
 }  // namespace
 
 const char *langId(Lang lang) {
@@ -82,10 +130,16 @@ Settings Settings::parse(std::string_view ini) {
       if (key == "Traditional") s.traditional = flag(value);
       else if (key == "FullWidthPunctuation") s.fullWidthPunctuation = flag(value);
       else if (key == "Emoji") s.emoji = flag(value);
+      else if (key == "Fuzzy") s.fuzzyPinyin = parseFuzzy(value);
     } else if (section == "Japanese" && key == "HalfWidthSpace") {
       s.halfWidthSpace = flag(value);
-    } else if (section == "Candidates" && key == "PinyinRow") {
-      s.pinyinRow = value != "0";
+    } else if (section == "Candidates") {
+      if (key == "PinyinRow") s.pinyinRow = value != "0";
+      else if (key == "PageSize") {
+        int n = 0;
+        const auto [at, ec] = std::from_chars(value.data(), value.data() + value.size(), n);
+        if (ec == std::errc() && at == value.data() + value.size() && n >= 1 && n <= 128) s.pageSize = n;
+      }
     } else if (section == "Learning" && key == "On") {
       s.learning = flag(value);
     }
@@ -103,9 +157,13 @@ std::string Settings::serialize() const {
   put("Traditional", traditional);
   put("FullWidthPunctuation", fullWidthPunctuation);
   put("Emoji", emoji);
+  if (fuzzyPinyin != 0) chinese += "Fuzzy=" + serializeFuzzy(fuzzyPinyin) + "\n";
   if (!chinese.empty()) out += "[Chinese]\n" + chinese;
   if (halfWidthSpace) out += std::string("[Japanese]\nHalfWidthSpace=") + (*halfWidthSpace ? "true" : "false") + "\n";
-  if (!pinyinRow) out += "[Candidates]\nPinyinRow=0\n";
+  std::string candidates;
+  if (!pinyinRow) candidates += "PinyinRow=0\n";
+  if (pageSize != 6) candidates += "PageSize=" + std::to_string(pageSize) + "\n";
+  if (!candidates.empty()) out += "[Candidates]\n" + candidates;
   if (!learning) out += "[Learning]\nOn=false\n";
   return out;
 }

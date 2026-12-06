@@ -1,0 +1,478 @@
+# Curated Mandarin reading overrides for SebType's Chinese lexicon (Apache-2.0).
+# Format: word<TAB>primary reading[<TAB>alt reading...]
+# Fixes known pypinyin polyphone errors and mainland Mandarin pronunciation preferences.
+
+# Common polyphonic phrases
+多长时间	duo chang shi jian
+长时间	chang shi jian
+增长	zeng zhang
+成长	cheng zhang
+长大	zhang da
+长辈	zhang bei
+家长	jia zhang
+校长	xiao zhang
+市长	shi zhang
+省长	sheng zhang
+局长	ju zhang
+院长	yuan zhang
+部长	bu zhang
+队长	dui zhang
+班长	ban zhang
+组长	zu zhang
+站长	zhan zhang
+厅长	ting zhang
+处长	chu zhang
+科长	ke zhang
+所长	suo zhang
+厂长	chang zhang
+馆长	guan zhang
+董事长	dong shi zhang
+秘书长	mi shu zhang
+银行	yin hang
+行业	hang ye
+同行	tong hang	tong xing
+一行	yi hang	yi xing
+流行	liu xing
+执行	zhi xing
+进行	jin xing
+行为	xing wei
+行动	xing dong
+不行	bu xing
+可以	ke yi
+重庆	chong qing
+重复	chong fu
+重新	chong xin
+重要	zhong yao
+重点	zhong dian
+重视	zhong shi
+严重	yan zhong
+尊重	zun zhong
+音乐	yin yue
+快乐	kuai le
+乐器	yue qi
+乐观	le guan
+垃圾	la ji
+便宜	pian yi
+觉得	jue de
+睡觉	shui jiao
+午觉	wu jiao
+觉悟	jue wu
+感觉	gan jue
+发现	fa xian
+头发	tou fa
+发达	fa da
+会计	kuai ji
+会议	hui yi
+社会	she hui
+机会	ji hui
+什么	shen me
+这么	zhe me
+那么	na me
+怎么	zen me
+为什么	wei shen me
+还是	hai shi
+还有	hai you
+还没	hai mei
+归还	gui huan
+偿还	chang huan
+还钱	huan qian
+了解	liao jie
+受不了	shou bu liao
+了不起	liao bu qi
+不得了	bu de liao
+首都	shou du
+都市	du shi
+成都	cheng du
+都是	dou shi
+都有	dou you
+都在	dou zai
+没有	mei you
+没事	mei shi
+没关系	mei guan xi
+淹没	yan mo
+沉没	chen mo
+默默	mo mo
+着迷	zhao mi
+着急	zhao ji
+着火	zhao huo
+着凉	zhao liang
+睡着	shui zhao
+穿着	chuan zhe
+看着	kan zhe
+听着	ting zhe
+说着	shuo zhe
+拿着	na zhe
+坐着	zuo zhe
+站着	zhan zhe
+等着	deng zhe
+得罪	de zui
+得到	de dao
+得以	de yi
+非得	fei dei
+总得	zong dei
+就得	jiu dei
+也得	ye dei
+还得	hai dei
+似的	shi de
+的士	di shi
+目的	mu di
+的确	di que
+确实	que shi
+好客	hao ke
+爱好	ai hao
+好奇	hao qi
+好吃	hao chi
+好看	hao kan
+好玩	hao wan
+好听	hao ting
+少爷	shao ye
+少年	shao nian
+少女	shao nv
+少数	shao shu
+数学	shu xue
+数据	shu ju
+数字	shu zi
+数量	shu liang
+数落	shu luo
+不可胜数	bu ke sheng shu
+干净	gan jing
+干活	gan huo
+干嘛	gan ma
+干什么	gan shen me
+干杯	gan bei
+干燥	gan zao
+饼干	bing gan
+干部	gan bu
+能干	neng gan
+骨干	gu gan
+因为	yin wei
+为了	wei le
+成为	cheng wei
+作为	zuo wei
+认为	ren wei
+以为	yi wei
+极为	ji wei
+给予	ji yu
+供给	gong ji
+自给自足	zi ji zi zu
+给你	gei ni
+给我	gei wo
+提供	ti gong
+供应	gong ying
+供奉	gong feng
+口供	kou gong
+参与	can yu
+参加	can jia
+参考	can kao
+参数	can shu
+人参	ren shen
+海参	hai shen
+参差不齐	cen ci bu qi
+调解	tiao jie
+调整	tiao zheng
+调节	tiao jie
+调查	diao cha
+调动	diao dong
+调换	diao huan
+空调	kong tiao
+强调	qiang diao
+声调	sheng diao
+单调	dan diao
+协调	xie tiao
+下载	xia zai
+装载	zhuang zai
+记载	ji zai
+刊载	kan zai
+连载	lian zai
+一年半载	yi nian ban zai
+千年万载	qian nian wan zai
+处理	chu li
+处罚	chu fa
+处置	chu zhi
+处分	chu fen
+相处	xiang chu
+到处	dao chu
+好处	hao chu
+坏处	huai chu
+办事处	ban shi chu
+停车场	ting che chang
+广场	guang chang
+商场	shang chang
+市场	shi chang
+场所	chang suo
+场合	chang he
+场景	chang jing
+现场	xian chang
+角色	jue se
+主角	zhu jue
+配角	pei jue
+角落	jiao luo
+角度	jiao du
+三角	san jiao
+牛肉	niu rou
+牛仔	niu zai
+仔细	zi xi
+差劲	cha jin
+差不多	cha bu duo
+差别	cha bie
+差距	cha ju
+出差	chu chai
+差事	chai shi
+参差	cen ci
+方便	fang bian
+便利	bian li
+随便	sui bian
+大便	da bian
+小便	xiao bian
+尽管	jin guan
+尽量	jin liang
+尽快	jin kuai
+尽可能	jin ke neng
+尽早	jin zao
+尽力	jin li
+尽责	jin ze
+尽力而为	jin li er wei
+全部	quan bu
+降落	jiang luo
+降低	jiang di
+下降	xia jiang
+降雨	jiang yu
+投降	tou xiang
+降服	xiang fu
+单薄	dan bo
+刻薄	ke bo
+薄弱	bo ruo
+薄膜	bo mo
+薄荷	bo he
+薄片	bao pian
+厚薄	hou bao
+血液	xue ye
+血管	xue guan
+血压	xue ya
+贫血	pin xue
+流血	liu xue
+出血	chu xue
+心血	xin xue
+鲜血	xian xue
+血淋淋	xie lin lin
+露出	lu chu
+暴露	bao lu
+透露	tou lu
+露水	lu shui
+露面	lou mian
+露脸	lou lian
+露馅	lou xian
+露马脚	lou ma jiao
+露一手	lou yi shou
+省会	sheng hui
+省份	sheng fen
+节省	jie sheng
+省钱	sheng qian
+反省	fan xing
+省悟	xing wu
+发省	fa xing
+不省人事	bu xing ren shi
+强迫	qiang po
+勉强	mian qiang
+强求	qiang qiu
+强大	qiang da
+强烈	qiang lie
+强壮	qiang zhuang
+倔强	jue jiang
+率领	shuai ling
+效率	xiao lv
+概率	gai lv
+频率	pin lv
+比率	bi lv
+利率	li lv
+税率	shui lv
+汇率	hui lv
+成功率	cheng gong lv
+模范	mo fan
+模型	mo xing
+模式	mo shi
+模糊	mo hu
+模仿	mo fang
+规模	gui mo
+模具	mu ju
+模样	mu yang
+模板	mu ban
+模子	mu zi
+一模一样	yi mu yi yang
+装模作样	zhuang mu zuo yang
+泊车	bo che
+停泊	ting bo
+漂泊	piao bo
+湖泊	hu po
+血泊	xue po
+梁山泊	liang shan po
+炮弹	pao dan
+鞭炮	bian pao
+火炮	huo pao
+大炮	da pao
+炮制	pao zhi
+炮烙	pao luo
+泡茶	pao cha
+泡沫	pao mo
+灯泡	deng pao
+浸泡	jin pao
+撒尿	sa niao
+撒谎	sa huang
+撒娇	sa jiao
+撒手	sa shou
+散步	san bu
+散心	san xin
+解散	jie san
+分散	fen san
+松散	song san
+散文	san wen
+散装	san zhuang
+零散	ling san
+散落	san luo
+弹琴	tan qin
+弹性	tan xing
+弹簧	tan huang
+弹吉他	tan ji ta
+子弹	zi dan
+炸弹	zha dan
+导弹	dao dan
+弹药	dan yao
+反弹	fan tan
+动弹	dong tan
+提防	di fang
+提高	ti gao
+提醒	ti xing
+提前	ti qian
+提出	ti chu
+提交	ti jiao
+提取	ti qu
+提问	ti wen
+问题	wen ti
+咽喉	yan hou
+咽炎	yan yan
+吞咽	tun yan
+下咽	xia yan
+呜咽	wu ye
+哽咽	geng ye
+折磨	zhe mo
+折腾	zhe teng
+折叠	zhe die
+打折	da zhe
+转折	zhuan zhe
+挫折	cuo zhe
+折本	she ben
+折耗	she hao
+折断	zhe duan
+综合	zong he
+综艺	zong yi
+综述	zong shu
+综合症	zong he zheng
+作坊	zuo fang
+工作	gong zuo
+作业	zuo ye
+作用	zuo yong
+合作	he zuo
+制作	zhi zuo
+操作	cao zuo
+作品	zuo pin
+作文	zuo wen
+作者	zuo zhe
+作弊	zuo bi
+坐落	zuo luo
+坐标	zuo biao
+座位	zuo wei
+星期	xing qi
+日期	ri qi
+时间	shi jian
+淋浴头	lin yu tou
+吃的啥	chi de sha
+健个身	jian ge shen
+洗个澡	xi ge zao
+唱个歌	chang ge ge
+越来越多	yue lai yue duo
+越来越好	yue lai yue hao
+越来越小	yue lai yue xiao
+越来越大	yue lai yue da
+越来越快	yue lai yue kuai
+越来越慢	yue lai yue man
+越来越高	yue lai yue gao
+越来越低	yue lai yue di
+
+# Single-character primary reading guarantees (primary first, valid secondary readings after)
+的	de	di
+了	le	liao
+和	he	huo
+在	zai
+是	shi
+不	bu
+一	yi
+有	you
+我	wo
+你	ni
+他	ta
+她	ta
+它	ta
+们	men
+这	zhe	zhei
+那	na	nei
+哪	na	nei
+个	ge
+大	da
+小	xiao
+人	ren
+中	zhong
+国	guo
+上	shang
+下	xia
+来	lai
+去	qu
+到	dao
+说	shuo
+要	yao
+就	jiu
+也	ye
+都	dou	du
+很	hen
+好	hao
+会	hui	kuai
+可	ke
+以	yi
+能	neng
+把	ba
+被	bei
+让	rang
+给	gei	ji
+为	wei
+着	zhe	zhao
+过	guo
+得	de	dei
+地	di	de
+还	hai	huan
+没	mei	mo
+长	chang	zhang
+重	zhong	chong
+行	xing	hang
+乐	le	yue
+发	fa
+干	gan
+只	zhi
+少	shao
+数	shu
+觉	jue	jiao
+看	kan
+想	xiang
+知	zhi
+道	dao
+吗	ma
+呢	ne
+吧	ba
+啊	a
+嗯	en	ng
+哦	o	e
+啥	sha
+咱	zan
+谁	shei	shui
+绿	lv
+女	nv
+略	lve
+虐	nve
