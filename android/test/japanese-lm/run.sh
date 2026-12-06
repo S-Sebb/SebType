@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# The Japanese harness (#565): runs the Mozc baseline (mozc-pc and mozc-touch, plus any additional
+# stacks passed via SEBTYPE_JA_STACKS) on every held-out set in sets/, twice (run1 and run2), verifies
+# strict 0-diff reproducibility and latency stability (score.py --compare), generates the comparison
+# table (score.py --table), and runs the quality bar check when a candidate stack is present.
+#
+#   [ISSUE=565] [SEBTYPE_JA_STACKS="mozc-pc mozc-touch"] android/test/japanese-lm/run.sh
+#
+# Writes one line per check to ~/scratch/SebType/<issue>/test-japanese-lm-results.txt, the Markdown
+# table to japanese/table.md next to it, and logs/outputs to japanese/run1/ and japanese/run2/.
+# Exit 0 only if all checks pass. Runs only on yanglab16 (bench.sh).
+set -uo pipefail
+cd "$(dirname "$0")/../../.."
+source tools/lib.sh
+
+here=android/test/japanese-lm
+out=$TASK_OUT
+results=$out/test-japanese-lm-results.txt
+mkdir -p "$out/japanese"
+: > "$results"
+result() { echo "$1 $2${3:+: $3}" | tee -a "$results"; }
+
+required_sets=(
+  sent-chat sent-news long-chat long-news
+  predict-chat predict-news next-chat next-news
+  katakana-loanword proper-nouns hiragana-stay
+  romaji-variants typo mozc-words
+)
+for s in "${required_sets[@]}"; do
+  [[ -s $here/sets/$s.tsv ]] || { echo "preflight: $here/sets/$s.tsv missing (make_sets.py makes it)"; exit 1; }
+done
+
+read -ra stacks <<< "${SEBTYPE_JA_STACKS:-mozc-pc mozc-touch}"
+
+bench() {
+  timeout 18000 "$here/bench.sh" "$1" "${stacks[@]}"
+}
+
+for run in run1 run2; do
+  if bench "$run" > "$out/japanese/$run.log" 2>&1 && [[ -s $out/japanese/$run/summary.json ]]; then
+    result PASS "$run" "$out/japanese/$run/summary.json"
+  else
+    result FAIL "$run" "see $out/japanese/$run.log"
+  fi
+done
+
+s1=$out/japanese/run1/summary.json
+s2=$out/japanese/run2/summary.json
+if [[ -s $s1 && -s $s2 ]]; then
+  if python3 -I "$here/score.py" --compare "$s1" "$s2" > "$out/japanese/compare.txt"; then
+    result PASS reproducible "$(head -1 "$out/japanese/compare.txt")"
+  else
+    result FAIL reproducible "$(head -1 "$out/japanese/compare.txt")"
+  fi
+  if python3 -I "$here/score.py" --table "$s1" "$s2" > "$out/japanese/table.md"; then
+    result PASS table "$out/japanese/table.md"
+  else
+    result FAIL table "see $out/japanese/table.md"
+  fi
+  # When a SebType Japanese candidate stack (ja-core) is evaluated alongside a baseline, gate it with --bar.
+  if [[ " ${stacks[*]} " == *" ja-core "* ]]; then
+    bar1=0 bar2=0
+    python3 -I "$here/score.py" --bar "$s1" > "$out/japanese/bar.txt" || bar1=$?
+    python3 -I "$here/score.py" --bar "$s2" > "$out/japanese/bar2.txt" || bar2=$?
+    if ((bar1 == 0 && bar2 == 0)); then
+      result PASS bar "$out/japanese/bar.txt (run2: $out/japanese/bar2.txt)"
+    else
+      m1=$(grep -c ^FAIL "$out/japanese/bar.txt" || true)
+      m2=$(grep -c ^FAIL "$out/japanese/bar2.txt" || true)
+      result FAIL bar "run1: $m1 miss ($out/japanese/bar.txt), run2: $m2 miss ($out/japanese/bar2.txt)"
+    fi
+  fi
+else
+  result FAIL reproducible "a run has no summary"
+fi
+
+! grep -q '^FAIL' "$results"
