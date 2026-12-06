@@ -1,0 +1,237 @@
+// ja_lm's checks (#565): mirrors zh_lm_test.cpp (multi-batch tree parity, TREE_MAX overflow,
+// plain() beside score() cache safety), plus generate() / nextWords() Japanese script checks
+// and a --score mode used by tools/japanese-lm/parity.py against the PyTorch checkpoint.
+// Apache-2.0, SebType.
+//
+//   ja_lm_test MODEL.gguf
+//   ja_lm_test --score MODEL.gguf < probes.tsv
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "ja_lm.h"
+
+namespace {
+
+bool allJapaneseChars(const std::string &s) {
+    if (s.empty()) return false;
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if ((c >> 4) != 0xe || i + 2 >= s.size()) return false;
+        const char32_t cp = ((c & 0x0f) << 12) | ((static_cast<unsigned char>(s[i + 1]) & 0x3f) << 6) |
+                            (static_cast<unsigned char>(s[i + 2]) & 0x3f);
+        const bool ok = (cp >= 0x3400 && cp <= 0x4dbf) || (cp >= 0x4e00 && cp <= 0x9fff) ||
+                        (cp >= 0x3041 && cp <= 0x3096) || (cp >= 0x30a1 && cp <= 0x30f6) ||
+                        cp == 0x30fc || cp == 0x3005;
+        if (!ok) return false;
+        i += 3;
+    }
+    return true;
+}
+
+std::string unescapeNewlines(const std::string &s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] == '\\' && i + 1 < s.size() && s[i + 1] == 'n') {
+            out.push_back('\n');
+            i++;
+        } else {
+            out.push_back(s[i]);
+        }
+    }
+    return out;
+}
+
+int scoreMode(const std::string &modelPath) {
+    ja_lm::Model model(modelPath);
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        if (line.empty()) continue;
+        const auto t1 = line.find('\t');
+        const auto t2 = line.find('\t', t1 + 1);
+        if (t1 == std::string::npos || t2 == std::string::npos) return 2;
+        const std::string ctx = unescapeNewlines(line.substr(0, t1));
+        const std::string typed = line.substr(t1 + 1, t2 - t1 - 1);
+        std::vector<std::string> cands;
+        std::stringstream ss(line.substr(t2 + 1));
+        std::string item;
+        while (std::getline(ss, item, '|')) cands.push_back(item);
+        model.prime(ctx);
+        const auto scores = model.score(ctx, typed, cands);
+        for (size_t i = 0; i < scores.size(); i++)
+            printf("%s%.6f", i ? "\t" : "", scores[i]);
+        printf("\n");
+    }
+    return 0;
+}
+
+int plainMode(const std::string &modelPath) {
+    ja_lm::Model model(modelPath);
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        if (line.empty()) continue;
+        const auto t1 = line.find('\t');
+        if (t1 == std::string::npos) return 2;
+        const std::string ctx = unescapeNewlines(line.substr(0, t1));
+        std::vector<std::string> cands;
+        std::stringstream ss(line.substr(t1 + 1));
+        std::string item;
+        while (std::getline(ss, item, '|')) cands.push_back(item);
+        model.prime(ctx);
+        const auto scores = model.plain(ctx, cands);
+        for (size_t i = 0; i < scores.size(); i++)
+            printf("%s%.6f", i ? "\t" : "", scores[i]);
+        printf("\n");
+    }
+    return 0;
+}
+
+int probeMode(const std::string &modelPath) {
+    ja_lm::Model model(modelPath);
+    const std::vector<std::string> nextCtxs = {
+        "お世話になっており",
+        "よろしくお願いいたし",
+        "ご確認のほど",
+        "明日の会議は",
+        "今日はいい",
+    };
+    for (const auto &ctx : nextCtxs) {
+        const auto ws = model.nextWords(ctx, 5);
+        printf("next[%s] ->", ctx.c_str());
+        for (const auto &w : ws) printf(" %s(%.2f)", w.text.c_str(), w.logProb);
+        printf("\n");
+    }
+    const std::vector<std::pair<std::string, std::string>> genCases = {
+        {"音楽を", "きく"},
+        {"薬が", "きく"},
+        {"話を", "きく"},
+        {"川に", "はし"},
+        {"ご飯を", "はし"},
+        {"道の", "はし"},
+        {"新しい", "すまーとふぉん"},
+        {"東京から", "しんかん"},
+        {"これは", "にほんg"},
+    };
+    for (const auto &[ctx, typed] : genCases) {
+        const auto gs = model.generate(ctx, typed, 4, 10);
+        printf("gen[%s | %s] ->", ctx.c_str(), typed.c_str());
+        for (const auto &g : gs) printf(" %s(%.2f)", g.text.c_str(), g.logProb);
+        printf("\n");
+    }
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+    if (argc == 3 && std::string(argv[1]) == "--score") return scoreMode(argv[2]);
+    if (argc == 3 && std::string(argv[1]) == "--plain") return plainMode(argv[2]);
+    if (argc == 3 && std::string(argv[1]) == "--probe") return probeMode(argv[2]);
+    if (argc != 2) return fprintf(stderr, "usage: ja_lm_test [--score|--plain|--probe] MODEL.gguf\n"), 2;
+
+    ja_lm::Model model(argv[1]);
+    int failed = 0;
+
+    // 1. Six 40-char Japanese texts (240 tree nodes) + 22 uncached prefix tokens (>256 single batch).
+    const std::string chars =
+        "私達今日午後公園散歩一緒晩飯映画会話帰宅休息睡眠明朝起床仕事勉強読書筆記運動水泳歌唱音楽"
+        "あいうえおかきくけこさしすせそたちつてとアイウエオカキクケコサシスセソタチツテトコーヒー日々";
+    std::vector<std::string> cps;
+    for (size_t i = 0; i < chars.size(); i += 3) cps.push_back(chars.substr(i, 3));
+    std::vector<std::string> texts;
+    for (size_t t = 0; t < 6; t++) {
+        std::string text;
+        for (size_t c = 0; c < 40; c++) text += cps[(t * 7 + c) % cps.size()];
+        texts.push_back(text);
+    }
+    const std::string context = "今日はいい天気ですね。", typed = "わたしはまいにちにほんごをべんきょう";
+    model.prime(context);
+    model.profile = {};
+    const auto together = model.score(context, typed, texts);
+    int treeFailed = 0;
+    if (model.profile.decodes < 2) {
+        fprintf(stderr, "expected multi-batch tree decode (>=2 decodes), got %d\n", model.profile.decodes);
+        treeFailed++;
+    }
+    for (size_t t = 0; t < texts.size(); t++) {
+        const float alone = model.score(context, typed, {texts[t]})[0];
+        if (!(std::fabs(together[t] - alone) < std::max(2.0f, 0.01f * std::fabs(alone)))) {
+            fprintf(stderr, "text %zu: %.3f in the tree, %.3f alone\n", t, together[t], alone);
+            treeFailed++;
+        }
+    }
+    printf("%s: a multi-batch tree of %zu nodes scores as its texts alone (%d decodes)\n",
+           treeFailed ? "FAIL" : "PASS", texts.size() * 40, model.profile.decodes);
+    failed += treeFailed;
+
+    // 2. A 7th text over TREE_MAX scores -inf while earlier texts stay intact.
+    std::string reversed;
+    for (size_t c = 40; c-- > 0;) reversed += cps[(c * 3 + 1) % cps.size()];
+    texts.push_back(reversed);
+    const auto over = model.score(context, typed, texts);
+    const bool left = std::isinf(over.back()) && std::fabs(over[0] - together[0]) < 1.0f;
+    printf("%s: a text over the tree's room is left out\n", left ? "PASS" : "FAIL");
+    failed += !left;
+
+    // 3. plain() beside score()'s example decodes aside without disturbing either.
+    const std::vector<std::string> short_{"私", "渡し", "わたし"};
+    model.prime(context);
+    const auto fresh = model.plain(context, short_);
+    model.score(context, typed, short_);
+    const auto before = model.score(context, typed, short_);
+    const auto aside = model.plain(context, short_);
+    const auto after = model.score(context, typed, short_);
+    bool same = true;
+    for (size_t t = 0; t < short_.size(); t++) {
+        if (std::fabs(fresh[t] - aside[t]) < 0.1f && std::fabs(before[t] - after[t]) < 0.1f) continue;
+        fprintf(stderr, "%s: plain %.3f fresh, %.3f aside; score %.3f before, %.3f after\n",
+                short_[t].c_str(), fresh[t], aside[t], before[t], after[t]);
+        same = false;
+    }
+    printf("%s: plain() beside score()'s example changes neither\n", same ? "PASS" : "FAIL");
+    failed += !same;
+
+    // 4. generate() emits valid Japanese script pieces, matches score(), and releases beam branches across repeated calls.
+    const auto gen = model.generate("日本語を", "べんきょう", 4, 8);
+    bool genOk = !gen.empty();
+    for (const auto &g : gen) {
+        if (!allJapaneseChars(g.text) || !std::isfinite(g.logProb)) genOk = false;
+    }
+    if (genOk) {
+        const float rescored = model.score("日本語を", "べんきょう", {gen[0].text})[0];
+        if (std::fabs(rescored - gen[0].logProb) > 0.25f) {
+            fprintf(stderr, "generate top=%s (%.3f) != score (%.3f)\n",
+                    gen[0].text.c_str(), gen[0].logProb, rescored);
+            genOk = false;
+        }
+        // Repeated generate() on the same prefix must release temporary beam sequences (never hit MAX_BRANCHES).
+        for (int rep = 0; rep < 8 && genOk; rep++) {
+            const auto again = model.generate("日本語を", "べんきょう", 4, 8);
+            if (again.empty() || again[0].text != gen[0].text) genOk = false;
+        }
+    }
+    printf("%s: generate() returns valid Japanese candidates and releases beam branches (%zu, top=%s)\n",
+           genOk ? "PASS" : "FAIL", gen.size(), gen.empty() ? "-" : gen[0].text.c_str());
+    failed += !genOk;
+
+    // 5. nextWords() returns valid Japanese continuations, caches empty context, and handles n=0 safely.
+    const auto nxtZero = model.nextWords("今日は", 0);
+    const auto nxt = model.nextWords("お世話になっており", 5);
+    const auto empty1 = model.nextWords("", 5);
+    const auto empty2 = model.nextWords("", 5);
+    bool nxtOk = nxtZero.empty() && !nxt.empty() && !empty1.empty() && empty1.size() == empty2.size();
+    for (const auto &w : nxt)
+        if (!allJapaneseChars(w.text) || !std::isfinite(w.logProb)) nxtOk = false;
+    for (size_t i = 0; i < empty1.size() && nxtOk; i++)
+        if (empty1[i].text != empty2[i].text) nxtOk = false;
+    printf("%s: nextWords() returns valid Japanese words (top=%s)\n",
+           nxtOk ? "PASS" : "FAIL", nxt.empty() ? "-" : nxt[0].text.c_str());
+    failed += !nxtOk;
+
+    return failed ? 1 : 0;
+}

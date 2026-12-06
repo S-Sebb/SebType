@@ -17,6 +17,7 @@ SebType: which licence covers which part (README.md, "Licences", has the details
     and OpenCC 1.1.9 dictionaries (Apache-2.0); compiled binary distributed under LGPL-3.0-or-later.
   - engines/sebtype-lm/english.gguf: SebType's English model, CC BY-SA 4.0 (credits below).
   - engines/sebtype-lm/chinese.gguf: SebType's Chinese model, CC BY-SA 4.0 (credits below).
+  - engines/sebtype-lm/japanese.gguf: SebType's Japanese model, CC BY-SA 4.0 (credits below).
   - android/app/src/main/res/font/sebtype_nunito_extrabold.ttf and sebtype_pixelify_semibold.ttf, the fonts in
     art/fonts/, and the glyph outlines in pc/icons/ (Noto Sans CJK and Nunito): the SIL Open Font License 1.1.
   - SebType's Mozc in engines/mozc/, pc/linux/mozc-keymap.tsv, and Mozc's Japanese dictionary the Android
@@ -106,4 +107,19 @@ revisions):
 - OpenAssistant oasst2 (2023-11-05), its Chinese messages, by the OpenAssistant contributors: Apache-2.0.
 - Synthetic colloquial Chinese generated with Qwen2.5-7B-Instruct (Qwen, Apache-2.0), seeded in part
   with the THUOCL idiom list (copyright 2018 THUNLP, MIT).
+
+SebType's Japanese model (engines/sebtype-lm/japanese.gguf, trained by tools/japanese-lm, release ja-r1) is
+licensed under the Creative Commons Attribution-ShareAlike 4.0 licence
+(https://creativecommons.org/licenses/by-sa/4.0/). It was trained on, and is adapted from, these openly
+licensed texts (tools/japanese-lm/SOURCES.md has the revisions and checksums):
+
+- Japanese Wikipedia (dump of 2023-11-01, via the wikimedia/wikipedia dataset), by Wikipedia's contributors:
+  CC BY-SA.
+- Japanese Wikinews (dump of 2026-11-01), by Wikinews's contributors: CC BY 2.5.
+- Japanese Wikisource, Wikibooks and Wikivoyage (dumps of 2026-11-01), by their contributors: CC BY-SA 4.0.
+- Aozora Bunko Clean (globis-university/aozorabunko-clean, modernized 新字新仮名 works): Public Domain works,
+  dataset packaging CC BY 4.0.
+- Tatoeba's Japanese sentences (snapshot of 2026-12-05), by Tatoeba's contributors: CC BY 2.0 FR.
+- OpenAssistant oasst2 (2023-11-05), its Japanese messages, by the OpenAssistant contributors: Apache-2.0.
+- CohereForAI Aya Dataset, its Japanese subset, by the Aya contributors: Apache-2.0.
 
