@@ -1,0 +1,52 @@
+SebType Wubi 86 binary lexicon (wb86.dict, SBWB v1) — Build Manifest
+=====================================================================
+
+Zero-GPL open data sources (all pinned and SHA-256 verified):
+- fcitx/libime table-20240108.tar.zst (wbx.txt)
+  License: LGPL-2.1-or-later
+  URL:     https://download.fcitx-im.org/data/table-20240108.tar.zst
+  SHA-256: 3e9d87b04a393f131723472c8eaa860dd23c378a3d4f6a9005513b2a95b3614b
+- jieba dict.txt (commit 67fa2e36e72f)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/fxsjy/jieba/67fa2e36e72f69d9134b8a1037b83fbb070b9775/jieba/dict.txt
+  SHA-256: 7197c3211ddd98962b036cdf40324d1ea2bfaa12bd028e68faa70111a88e12a8
+- OpenCC 1.1.9 STPhrases.txt
+  License: Apache-2.0
+  URL:     https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.1.9/data/dictionary/STPhrases.txt
+  SHA-256: 17fece21a28f3db2dc32397abd73d21ae73261c3f295fa6a3fe64b5e8d8b554b
+- OpenCC 1.1.9 STCharacters.txt
+  License: Apache-2.0
+  URL:     https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.1.9/data/dictionary/STCharacters.txt
+  SHA-256: ed1d268e0ad028511dcf5b0089faed0a980ad332449ec11d481ceefde6879f41
+- OpenCC 1.1.9 TSPhrases.txt
+  License: Apache-2.0
+  URL:     https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.1.9/data/dictionary/TSPhrases.txt
+  SHA-256: 504169029c43f7f234b8e2ae470720af3657675c5574ff8aa0feb257e1dc5ce2
+- OpenCC 1.1.9 TSCharacters.txt
+  License: Apache-2.0
+  URL:     https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.1.9/data/dictionary/TSCharacters.txt
+  SHA-256: 6b5a0a799bea2bb22c001f635eaa3fc2904310f0c08addbff275477a80ecf09a
+- jieba verbatim LICENSE (commit 67fa2e36e72f)
+  License: MIT
+  URL:     https://raw.githubusercontent.com/fxsjy/jieba/67fa2e36e72f69d9134b8a1037b83fbb070b9775/LICENSE
+  SHA-256: 18ba0984839f85853b29fadaf992f7dba8fd0ca0fbeae34de2b8735222dc7a37
+- GNU Lesser General Public License v3.0 text (FSF)
+  License: LGPL-3.0
+  URL:     https://www.gnu.org/licenses/lgpl-3.0.txt
+  SHA-256: e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118
+- GNU General Public License v3.0 text (required companion to LGPL-3.0)
+  License: GPL-3.0
+  URL:     https://www.gnu.org/licenses/gpl-3.0.txt
+  SHA-256: 3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986
+
+Build summary:
+  file_bytes: 4636592
+  file_mb: 4.42 MB
+  sha256: a34d68a8a0dc024b21f26c026835c834657fc03c7ac2ad4c46eadce868c6a266
+  entries: 99773
+  unique_texts: 88252
+  string_pool_bytes: 552893
+  s2t_chars: 3882
+  s2t_phrases: 49096
+  t2s_chars: 4105
+  t2s_phrases: 278
