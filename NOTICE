@@ -7,6 +7,9 @@ SebType: which licence covers which part (README.md, "Licences", has the details
     with SebType's own ASCII faces (data/emoji/ascii.txt).
   - data/en-dict/en_US.dict: AOSP's en_US word list (Apache-2.0) with wordfreq's frequencies under
     CC BY-SA 4.0 (credits below).
+  - wb86.dict (built by data/wubi/build.py): fcitx/libime table-20240108.tar.zst (wbx.txt, Copyright
+    2002-2005 Yuking and 2014-2026 Weng Xuetian / CSSlayer, LGPL-2.1-or-later), jieba dict.txt (MIT),
+    and OpenCC 1.1.9 dictionaries (Apache-2.0); compiled binary distributed under LGPL-3.0-or-later.
   - engines/sebtype-lm/english.gguf: SebType's English model, CC BY-SA 4.0 (credits below).
   - engines/sebtype-lm/chinese.gguf: SebType's Chinese model, CC BY-SA 4.0 (credits below).
   - android/app/src/main/res/font/sebtype_nunito_extrabold.ttf and sebtype_pixelify_semibold.ttf, the fonts in

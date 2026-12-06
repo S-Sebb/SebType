@@ -520,6 +520,26 @@ TEST(SettingsTest, KeepsOnlyTheOptionsThatAreSet) {
   EXPECT_EQ(s.serialize(), conf);
 }
 
+TEST(SettingsTest, ChineseSchemeRoundTripAndDefaultUnchanged) {
+  EXPECT_EQ(Settings{}.chineseScheme, ChineseScheme::Pinyin);
+  EXPECT_EQ(Settings{}.serialize(), "[Languages]\nOrder=en,zh,ja\n");
+
+  const std::string wubiConf = "[Languages]\nOrder=en,zh,ja\n[Chinese]\nScheme=wubi86\n";
+  const Settings wubi = Settings::parse(wubiConf);
+  EXPECT_EQ(wubi.chineseScheme, ChineseScheme::Wubi86);
+  EXPECT_EQ(wubi.serialize(), wubiConf);
+
+  // Case-insensitive parsing and explicit pinyin omission
+  EXPECT_EQ(Settings::parse("[Chinese]\nScheme=Wubi86\n").chineseScheme, ChineseScheme::Wubi86);
+  EXPECT_EQ(Settings::parse("[Chinese]\nScheme= wubi86 \n").chineseScheme, ChineseScheme::Wubi86);
+  EXPECT_EQ(Settings::parse("[Chinese]\nScheme=wubi\n").chineseScheme, ChineseScheme::Pinyin);
+  const Settings py = Settings::parse("[Chinese]\nScheme=pinyin\n");
+  EXPECT_EQ(py.chineseScheme, ChineseScheme::Pinyin);
+  EXPECT_EQ(py.serialize(), "[Languages]\nOrder=en,zh,ja\n");
+  // Unknown scheme falls back safely to default Pinyin
+  EXPECT_EQ(Settings::parse("[Chinese]\nScheme=unknown\n").chineseScheme, ChineseScheme::Pinyin);
+}
+
 #ifdef SEBTYPE_ENGLISH
 // The English engine on the rebuilt dictionary and the committed model, typing at the keys' centres.
 struct EnglishTest : testing::Test {

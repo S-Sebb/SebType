@@ -36,6 +36,21 @@ struct PinyinPaths {
 };
 std::unique_ptr<Engine> makePinyin(const PinyinPaths &paths);
 
+// 中文: SebType's own Wubi 86 engine backed by an mmapped wb86.dict binary table (zero GPL, zero external deps),
+// with z universal wildcard, optional Pinyin fallback/混输, and optional LM tie-breaking (#738).
+struct WubiPaths {
+  std::string dictFile;    // path to wb86.dict (or container path when dictLength > 0)
+  int64_t dictOffset = 0;  // direct container mmap offset
+  int64_t dictLength = 0;  // 0: whole file
+  std::string userDir;     // wb86_learned.tsv, zh_my_words.tsv
+  // Optional Pinyin engine for Pinyin fallback / 混输 (e.g. makePinyin(...)); queried without editing pinyin_*.cpp.
+  std::unique_ptr<Engine> pinyinFallback;
+  // Optional plain-text LM scorer for tie-breaking multi-candidate Wubi codes:
+  // given (contextBefore, candidateTexts), returns log-probabilities (same size, or empty if unavailable).
+  std::function<std::vector<float>(const std::string &, const std::vector<std::string> &)> lmScore;
+};
+std::unique_ptr<Engine> makeWubi(WubiPaths paths);
+
 // 日本語: Mozc, which keeps the dictionary, learned words and settings in profileDir. It runs in this process
 // (#220, #233), from SebType's build of engines/mozc: libmozc.so on the phone, libsebtype-mozc.so in the
 // Fcitx5 add-on, sebtype-mozc.dll in sebtype-server.exe. One engine per process; makeMozc again after the
