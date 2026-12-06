@@ -11,7 +11,7 @@ import android.graphics.RectF
  * picks one. As today's keyboard: a cream panel, columns 58 dp wide with lines between them.
  */
 @SuppressLint("ViewConstructor")
-class CandidateGrid(context: Context, private val onPick: (Int) -> Unit) : ItemsView(context, vertical = true) {
+class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit) : ItemsView(context, vertical = true) {
     private val density = resources.displayMetrics.density
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Picnic.fonts(context).first
@@ -55,7 +55,10 @@ class CandidateGrid(context: Context, private val onPick: (Int) -> Unit) : Items
         setItems(out, y + rowH)
     }
 
-    override fun onTap(item: Item) = onPick(item.tag as Int)
+    override fun onTap(item: Item) {
+        val index = item.tag as? Int ?: return
+        candidates.getOrNull(index)?.let { onPick(index, it) }
+    }
 
     override fun drawItem(canvas: Canvas, item: Item) {
         val r = item.rect

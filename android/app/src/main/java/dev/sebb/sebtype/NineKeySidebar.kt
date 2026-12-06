@@ -17,7 +17,7 @@ import android.graphics.Shader
  * prefixes into the exact same slot with optional [selected] highlight for a locked syllable.
  */
 @SuppressLint("ViewConstructor")
-class NineKeySidebar(context: Context, private val onSelect: (Int, String) -> Unit) : ItemsView(context, vertical = true) {
+class NineKeySidebar(context: Context, private val onSelect: (Int, String, Boolean) -> Unit) : ItemsView(context, vertical = true) {
     private val density = resources.displayMetrics.density
     private val px = Picnic.pixel(context).toFloat()
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -41,19 +41,23 @@ class NineKeySidebar(context: Context, private val onSelect: (Int, String) -> Un
 
     private var entries = emptyList<String>()
     private var selectedIndex = -1
+    private var syllableMode = false
 
     companion object {
         /** Quick punctuation shown in English 9-key mode (four visible at a time, scrollable for more). */
         val ENGLISH_PUNCTUATION = listOf(",", ".", "?", "!", "'", "\"", "-", ":", ";", "(", ")", "@", "/")
+        /** Quick Chinese punctuation shown in Chinese 9-key mode when idle (#739). */
+        val CHINESE_PUNCTUATION = listOf("，", "。", "？", "！", "、", "：", "；", "…", "“", "”", "（", "）", "—", "～")
         private const val VISIBLE_ROWS = 4
     }
 
-    /** Updates the sidebar entries and optional highlighted index (-1: none). */
-    fun show(entries: List<String>, selected: Int = -1) {
-        if (entries == this.entries && selected == this.selectedIndex) return
-        val keepScroll = entries == this.entries
+    /** Updates the sidebar entries, whether they are syllable prefixes, and optional highlighted index (-1: none). */
+    fun show(entries: List<String>, selected: Int = -1, syllableMode: Boolean = false) {
+        if (entries == this.entries && selected == this.selectedIndex && syllableMode == this.syllableMode) return
+        val keepScroll = entries == this.entries && syllableMode == this.syllableMode
         this.entries = entries
         this.selectedIndex = selected
+        this.syllableMode = syllableMode
         rebuild(keepScroll)
     }
 
@@ -124,7 +128,7 @@ class NineKeySidebar(context: Context, private val onSelect: (Int, String) -> Un
 
     override fun onTap(item: Item) {
         val index = item.tag as? Int ?: return
-        entries.getOrNull(index)?.let { onSelect(index, it) }
+        entries.getOrNull(index)?.let { onSelect(index, it, syllableMode) }
     }
 
     override fun drawItem(canvas: Canvas, item: Item) {
@@ -139,7 +143,11 @@ class NineKeySidebar(context: Context, private val onSelect: (Int, String) -> Un
             canvas.drawRect(r.left + inset, r.top, r.right - inset, r.top + maxOf(1f, density), divider)
         }
         val label = item.label
-        val baseSp = if (label.length == 1 && label[0] in ",.?!'\"-:;()@/") 22f else 15f
+        val baseSp = when {
+            label.length == 1 && label[0] in ",.?!'\"-:;()@/" -> 22f
+            label.length == 1 && label[0] in "，。？！、：；…“”（）—～" -> 20f
+            else -> 16f
+        }
         text.textSize = baseSp * density
         val room = (r.width() - 8 * density).coerceAtLeast(1f)
         val w = text.measureText(label)

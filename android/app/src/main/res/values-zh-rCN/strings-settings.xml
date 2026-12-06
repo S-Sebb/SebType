@@ -24,6 +24,7 @@
     <string name="sebtype_settings_layout">键盘布局</string>
     <string name="sebtype_settings_layout_qwerty">26键（全键盘）</string>
     <string name="sebtype_settings_layout_9key">9键（九宫格）</string>
+    <string name="sebtype_settings_layout_9key_zh">9键（九宫格）</string>
     <string name="sebtype_settings_autocorrect">自动纠正</string>
     <string name="sebtype_settings_capitalise">句首大写</string>
     <string name="sebtype_settings_double_space">连按两次空格输入句号</string>
@@ -126,6 +127,10 @@
     <string name="setup_enable">启用 SebType</string>
     <string name="setup_choose">选择 SebType</string>
     <string name="setup_common_text">选择 SebType 的输入方式。这些都可以稍后在设置中更改。</string>
+    <string name="setup_layout_en">英文布局</string>
+    <string name="setup_layout_zh">中文布局</string>
+    <string name="setup_layout_26key">26键</string>
+    <string name="setup_layout_9key">9键</string>
     <string name="setup_traditional">繁体中文</string>
     <string name="setup_traditional_subtitle">中文默认输入繁體，而不是简体</string>
     <string name="setup_sync_text">通过你自己的同步服务器，在多台设备间同步学到的词和自定义短语。也可以稍后在设置中开启。</string>

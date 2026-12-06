@@ -164,7 +164,7 @@ fun LanguagesScreen(nav: Nav) = Screen(stringResource(R.string.sebtype_settings_
             stringResource(R.string.sebtype_settings_layout),
             stringResource(if (enLayout == Prefs.LAYOUT_9KEY) R.string.sebtype_settings_layout_9key else R.string.sebtype_settings_layout_qwerty),
         ) { pickEnLayout = true }
-        if (pickEnLayout) LayoutDialog(enLayout, { Prefs.set(context, Prefs.ENGLISH_LAYOUT, it) }) { pickEnLayout = false }
+        if (pickEnLayout) LayoutDialog(enLayout, chinese = false, { Prefs.set(context, Prefs.ENGLISH_LAYOUT, it) }) { pickEnLayout = false }
         PrefSwitch(stringResource(R.string.sebtype_settings_autocorrect), option = Prefs.AUTOCORRECT)
         PrefSwitch(stringResource(R.string.sebtype_settings_capitalise), option = Prefs.CAPITALISE)
         PrefSwitch(stringResource(R.string.sebtype_settings_double_space), option = Prefs.DOUBLE_SPACE_PERIOD)
@@ -174,6 +174,13 @@ fun LanguagesScreen(nav: Nav) = Screen(stringResource(R.string.sebtype_settings_
 
     SectionTag("中文")
     Card {
+        val zhLayout by Prefs.flow(context, Prefs.CHINESE_LAYOUT).collectAsState(Prefs[Prefs.CHINESE_LAYOUT])
+        var pickZhLayout by remember { mutableStateOf(false) }
+        NavItem(
+            stringResource(R.string.sebtype_settings_layout),
+            stringResource(if (zhLayout == Prefs.LAYOUT_9KEY) R.string.sebtype_settings_layout_9key_zh else R.string.sebtype_settings_layout_qwerty),
+        ) { pickZhLayout = true }
+        if (pickZhLayout) LayoutDialog(zhLayout, chinese = true, { Prefs.set(context, Prefs.CHINESE_LAYOUT, it) }) { pickZhLayout = false }
         val fuzzy by Prefs.flow(context, Prefs.FUZZY).collectAsState(Prefs[Prefs.FUZZY])
         NavItem(stringResource(R.string.settings_fuzzy),
             ChineseData.Fuzzy.of(fuzzy).joinToString(", ") { it.label.replace(" ", "") }
@@ -195,7 +202,7 @@ fun LanguagesScreen(nav: Nav) = Screen(stringResource(R.string.sebtype_settings_
 
 /** Per-language 26-key QWERTY vs 9-key (T9 / 九宫格) layout picker (#739). */
 @Composable
-private fun LayoutDialog(current: String, onSelect: (String) -> Unit, close: () -> Unit) {
+private fun LayoutDialog(current: String, chinese: Boolean, onSelect: (String) -> Unit, close: () -> Unit) {
     AlertDialog(
         onDismissRequest = close,
         title = { Text(stringResource(R.string.sebtype_settings_layout)) },
@@ -203,7 +210,7 @@ private fun LayoutDialog(current: String, onSelect: (String) -> Unit, close: () 
             Column {
                 listOf(
                     Prefs.LAYOUT_QWERTY to R.string.sebtype_settings_layout_qwerty,
-                    Prefs.LAYOUT_9KEY to R.string.sebtype_settings_layout_9key,
+                    Prefs.LAYOUT_9KEY to (if (chinese) R.string.sebtype_settings_layout_9key_zh else R.string.sebtype_settings_layout_9key),
                 ).forEach { (id, labelRes) ->
                     Row(
                         Modifier.fillMaxWidth().selectable(current == id) {

@@ -5,21 +5,39 @@ import android.graphics.BitmapFactory
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -43,6 +61,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.sebb.sebtype.Picnic
 import dev.sebb.sebtype.R
 import dev.sebb.sebtype.data.Prefs
 import dev.sebb.sebtype.sync.SyncAccountStore
@@ -62,6 +81,12 @@ internal fun setupStep(enabled: Boolean, chosen: Boolean, commonPassed: Boolean,
     !syncPassed -> SETUP_SYNC
     else -> SETUP_TIPS
 }
+
+/** The common settings step's per-language 26-key / 9-key layout pickers (#739), 26-key by default. */
+internal val SETUP_LAYOUTS = listOf(
+    R.string.setup_layout_en to Prefs.ENGLISH_LAYOUT,
+    R.string.setup_layout_zh to Prefs.CHINESE_LAYOUT,
+)
 
 /** The common settings step's phone-only switches (#444), as the Languages and Keyboard screens show them, at their defaults until changed. */
 internal val SETUP_SWITCHES = listOf(
@@ -170,6 +195,11 @@ fun Setup(state: Pair<Boolean, Boolean>, done: () -> Unit) {
                             Spacer(Modifier.height(12.dp))
                             GlobeOrder()
                             Card {
+                                SETUP_LAYOUTS.forEach { (title, option) ->
+                                    SetupLayoutPicker(stringResource(title), option)
+                                }
+                            }
+                            Card {
                                 ConfSwitch(stringResource(R.string.setup_traditional), stringResource(R.string.setup_traditional_subtitle),
                                     "Chinese", "Traditional", false)
                                 SETUP_SWITCHES.forEach { (title, subtitle, option) ->
@@ -209,4 +239,52 @@ fun Setup(state: Pair<Boolean, Boolean>, done: () -> Unit) {
         }
     }
     if (loginOpen) SyncLoginDialog { loginOpen = false }
+}
+
+/** Compact inline 26-key / 9-key segmented toggle row for the first-run setup wizard (#739). */
+@Composable
+private fun SetupLayoutPicker(title: String, option: Prefs.Option<String>) {
+    val context = LocalContext.current
+    val current by Prefs.flow(context, option).collectAsState(Prefs[option])
+    val shape = RoundedCornerShape(14.dp)
+    val outline = Color(Picnic.OUTLINE)
+    Item(title) {
+        Row(
+            Modifier
+                .selectableGroup()
+                .semantics { contentDescription = title }
+                .height(IntrinsicSize.Min)
+                .clip(shape)
+                .border(1.5.dp, outline, shape)
+                .background(Cream),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            listOf(
+                Prefs.LAYOUT_QWERTY to R.string.setup_layout_26key,
+                Prefs.LAYOUT_9KEY to R.string.setup_layout_9key,
+            ).forEachIndexed { i, (id, labelRes) ->
+                if (i > 0) Box(Modifier.fillMaxHeight().width(1.5.dp).background(outline))
+                val selected = current == id
+                val label = stringResource(labelRes)
+                Box(
+                    Modifier
+                        .heightIn(min = 36.dp)
+                        .background(if (selected) Berry else Cream)
+                        .semantics { contentDescription = "$title, $label" }
+                        .selectable(selected = selected, role = Role.RadioButton) { Prefs.set(context, option, id) }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        modifier = Modifier.clearAndSetSemantics {},
+                        color = if (selected) Color.White else Ink,
+                        fontSize = 14.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
 }

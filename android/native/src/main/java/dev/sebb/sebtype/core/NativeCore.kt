@@ -130,7 +130,10 @@ object NativeCore {
     @JvmStatic external fun type(text: String): NativeState
     /** A language's candidates for [text], typed without making it the current language (the setup's self-test). */
     @JvmStatic external fun tryTyping(lang: Int, text: String): Array<String>
-    @JvmStatic external fun selectCandidate(index: Int): NativeState
+    /** Selects candidate [index] if it still matches [expected] (when non-null), else null. */
+    @JvmStatic external fun selectCandidate(index: Int, expected: String? = null): NativeState?
+    /** Locks 9-key Chinese syllable prefix [index] if it still matches [expected] (when non-null), else null (#739). */
+    @JvmStatic external fun selectSyllablePrefix(index: Int, expected: String? = null): NativeState?
     /** Moves the cursor inside the preedit to [position] characters from its start. */
     @JvmStatic external fun moveCursor(position: Int): NativeState
     @JvmStatic external fun undo(): NativeState
@@ -213,6 +216,8 @@ class NativeState(
     @JvmField val selected: Int,
     /** For how many ms more the candidates stay as they were, waiting for 中文's model's list for this key (#711) */
     @JvmField val listHeldMs: Int = 0,
+    /** Valid 9-key Chinese Pinyin syllable prefixes for the current unlocked digit span (#739). */
+    @JvmField val syllablePrefixes: Array<String> = emptyArray(),
 ) {
     /** When to ask again for the list ([listHeldMs]), from when the state was read, not shown (#711) */
     val heldUntil = if (listHeldMs > 0) android.os.SystemClock.uptimeMillis() + listHeldMs else 0L

@@ -25,6 +25,7 @@
     <string name="sebtype_settings_layout">キーボードレイアウト</string>
     <string name="sebtype_settings_layout_qwerty">26キー（QWERTY）</string>
     <string name="sebtype_settings_layout_9key">9キー（T9）</string>
+    <string name="sebtype_settings_layout_9key_zh">9キー（九宮格）</string>
     <string name="sebtype_settings_autocorrect">自動修正</string>
     <string name="sebtype_settings_capitalise">文頭を大文字にする</string>
     <string name="sebtype_settings_double_space">スペース 2 回でピリオドを入力</string>
@@ -127,6 +128,10 @@
     <string name="setup_enable">SebType をオンにする</string>
     <string name="setup_choose">SebType を選ぶ</string>
     <string name="setup_common_text">SebType の入力方法を選んでください。どれもあとから設定で変更できます。</string>
+    <string name="setup_layout_en">English レイアウト</string>
+    <string name="setup_layout_zh">中文 レイアウト</string>
+    <string name="setup_layout_26key">26キー</string>
+    <string name="setup_layout_9key">9キー</string>
     <string name="setup_traditional">繁体字中国語</string>
     <string name="setup_traditional_subtitle">中文 を簡体字ではなく繁體で始めます</string>
     <string name="setup_sync_text">自分の同期サーバーを使って、学習した単語やユーザー辞書を端末間で同期できます。あとから設定で有効にすることもできます。</string>

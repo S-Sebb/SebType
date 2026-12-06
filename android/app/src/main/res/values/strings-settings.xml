@@ -29,6 +29,7 @@
     <string name="sebtype_settings_layout">Keyboard layout</string>
     <string name="sebtype_settings_layout_qwerty">26-key (QWERTY)</string>
     <string name="sebtype_settings_layout_9key">9-key (T9)</string>
+    <string name="sebtype_settings_layout_9key_zh">9-key (九宫格)</string>
     <string name="sebtype_settings_autocorrect">Autocorrect</string>
     <string name="sebtype_settings_capitalise">Capitalise sentences</string>
     <string name="sebtype_settings_double_space">Double space types a period</string>
@@ -131,6 +132,10 @@
     <string name="setup_enable">Turn on SebType</string>
     <string name="setup_choose">Choose SebType</string>
     <string name="setup_common_text">Choose how SebType types. You can change all of this later in Settings.</string>
+    <string name="setup_layout_en">English layout</string>
+    <string name="setup_layout_zh">中文 layout</string>
+    <string name="setup_layout_26key">26-key</string>
+    <string name="setup_layout_9key">9-key</string>
     <string name="setup_traditional">Traditional Chinese</string>
     <string name="setup_traditional_subtitle">中文 starts in 繁體 instead of 简体</string>
     <string name="setup_sync_text">Sync your learned words and custom phrases across devices with your own sync server. You can also set this up later in Settings.</string>

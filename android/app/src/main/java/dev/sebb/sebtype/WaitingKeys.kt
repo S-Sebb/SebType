@@ -26,8 +26,16 @@ class WaitingKeys(
     /** Keys fed that waited for Rime's start, not only behind an edit: a count for the log, which tests read */
     private val fedForRime: (Int) -> Unit,
 ) {
-    /** A key, with what the keyboard knew when it was tapped: [userShift] and [timeMs] (uptime ms at tap). */
-    class Key(val code: Code, val text: String, val x: Int, val y: Int, val userShift: Boolean?, val timeMs: Long = 0L)
+    /** A key, with what the keyboard knew when it was tapped: [userShift], [timeMs] (uptime ms at tap) and [alternate] (from a long-press popup). */
+    class Key(
+        val code: Code,
+        val text: String,
+        val x: Int,
+        val y: Int,
+        val userShift: Boolean?,
+        val timeMs: Long = 0L,
+        val alternate: Boolean = false,
+    )
 
     private class Action(val run: () -> Unit)
 
@@ -40,19 +48,29 @@ class WaitingKeys(
     private var generation = 0
     private var forRime = false
 
-    private val idle get() = feeding || (queue.isEmpty() && !switching)
+    /** Whether an action running now is in input order (either nothing is waiting, or it is running as part of draining). */
+    val idle get() = feeding || (queue.isEmpty() && !switching)
 
     fun hasKeys() = queue.any { it is Key }
+
+    /** Whether queued keys leave a non-empty composing reading (false after 重输 / Delete / page switch clears it). */
+    fun hasComposing() = reading().isNotEmpty()
 
     /** Whether the key waits; [chineseStarting]: the language is 中文 and Rime isn't ready yet. */
     fun hold(key: Key, chineseStarting: Boolean): Boolean {
         if (feeding) return false
         // Delete too waits in order: a Space before it may have committed a word it deletes from. The globe
-        // waits its turn: what was typed before it goes in, in the language it was typed in.
-        if (key.code !in listOf(Code.TEXT, Code.T9, Code.T9_MODE, Code.SPACE, Code.ENTER, Code.DELETE, Code.GLOBE)) return false
+        // and page switches wait their turn so queued keys run in the language and layout they were tapped in.
+        if (key.code !in listOf(
+                Code.TEXT, Code.T9, Code.T9_SEP, Code.T9_CLEAR, Code.T9_MODE,
+                Code.SPACE, Code.ENTER, Code.DELETE, Code.GLOBE,
+                Code.SYMBOLS, Code.SYMBOLS2, Code.DIGITS, Code.LETTERS,
+            )) return false
         if (queue.isEmpty() && !switching) {
-            val letter = key.code == Code.TEXT && key.text.length == 1 && key.text[0].isLetter() && key.text[0].code < 0x80
-            if (!chineseStarting || !letter) return false
+            val startsComposing = !key.alternate &&
+                ((key.code == Code.TEXT && key.text.length == 1 && key.text[0].isLetter() && key.text[0].code < 0x80) ||
+                    key.code == Code.T9)
+            if (!chineseStarting || !startsComposing) return false
         }
         queue += key
         if (chineseStarting) forRime = true
@@ -119,11 +137,15 @@ class WaitingKeys(
         }
     }
 
-    /** What the keys would leave as 中文's reading: letters add to it, Delete takes one off, anything else ends it. */
+    /** What the keys would leave as 中文's reading: letters/9-key digits add to it, Delete takes one off, anything else ends it. */
     fun reading() = queue.fold(StringBuilder()) { reading, entry ->
-        when ((entry as? Key)?.code) {
-            Code.TEXT -> reading.append((entry as Key).text)
-            Code.DELETE -> if (reading.isNotEmpty()) reading.setLength(reading.length - 1)
+        val key = entry as? Key
+        when {
+            key == null || key.alternate -> reading.setLength(0)
+            key.code == Code.TEXT || key.code == Code.T9 -> reading.append(key.text)
+            key.code == Code.T9_SEP -> if (reading.isNotEmpty() && reading.last() != '\'') reading.append('\'')
+            key.code == Code.T9_CLEAR -> reading.setLength(0)
+            key.code == Code.DELETE -> if (reading.isNotEmpty()) reading.setLength(reading.length - 1)
             else -> reading.setLength(0)
         }
         reading

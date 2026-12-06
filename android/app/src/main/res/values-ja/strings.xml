@@ -18,6 +18,9 @@
     <string name="key_letters">文字</string>
     <string name="key_t9_mode">T9 予測モード、タップでマルチタップ ABC に切替</string>
     <string name="key_abc_mode">マルチタップ ABC モード、タップで T9 予測に切替</string>
+    <string name="key_t9_sep">音節区切り</string>
+    <string name="key_t9_sep_idle">アットマーク、1</string>
+    <string name="key_retype">やり直し</string>
     <string name="key_language">次の言語</string>
     <!-- TalkBack: what a double tap and hold on a key does (#283) -->
     <string name="key_alternates">代替文字を表示</string>

@@ -21,6 +21,8 @@ class FieldKind(
     val enter: Enter,
     /** English's: plain (no suggestions or corrections, but e-mail domains) in URL and e-mail fields */
     val englishField: Int = field,
+    /** Password, e-mail and URL fields where Chinese 9-key falls back to 26-key QWERTY (#739). */
+    val plainLatin: Boolean = false,
 ) {
     /** What the enter key does and shows */
     enum class Enter { NEWLINE, GO, SEARCH, SEND, NEXT, PREVIOUS, DONE, CUSTOM }
@@ -51,10 +53,11 @@ class FieldKind(
                 InputType.TYPE_CLASS_TEXT -> when (variation) {
                     InputType.TYPE_TEXT_VARIATION_PASSWORD, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
                     InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ->
-                        FieldKind(NativeCore.FIELD_PASSWORD, false, null, true, enter)
+                        FieldKind(NativeCore.FIELD_PASSWORD, false, null, true, enter, plainLatin = true)
                     InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS ->
-                        FieldKind(NativeCore.FIELD_TEXT, false, null, true, enter, NativeCore.FIELD_PLAIN)
-                    InputType.TYPE_TEXT_VARIATION_URI -> FieldKind(NativeCore.FIELD_TEXT, false, null, false, enter, NativeCore.FIELD_PLAIN)
+                        FieldKind(NativeCore.FIELD_TEXT, false, null, true, enter, NativeCore.FIELD_PLAIN, plainLatin = true)
+                    InputType.TYPE_TEXT_VARIATION_URI ->
+                        FieldKind(NativeCore.FIELD_TEXT, false, null, false, enter, NativeCore.FIELD_PLAIN, plainLatin = true)
                     // A field that asks for no suggestions (a code or a search box) gets none in English.
                     else -> FieldKind(NativeCore.FIELD_TEXT, !noLearning, null, false, enter,
                         if (type and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0) NativeCore.FIELD_PLAIN else NativeCore.FIELD_TEXT)

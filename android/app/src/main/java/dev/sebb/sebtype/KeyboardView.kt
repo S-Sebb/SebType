@@ -39,8 +39,8 @@ private operator fun RectF.component4() = bottom
 @SuppressLint("ViewConstructor")
 class KeyboardView(context: Context, private val popups: PopupLayer, private val listener: Listener) : View(context) {
     interface Listener {
-        /** A key: its text (Shift applied) for a text key, and where it was tapped (-1, -1: not tapped) */
-        fun onKey(code: Code, text: String, x: Int, y: Int)
+        /** A key: its text (Shift applied) for a text key, where it was tapped (-1, -1: not tapped), and whether it came from a long-press popup ([alternate]). */
+        fun onKey(code: Code, text: String, x: Int, y: Int, alternate: Boolean = false)
         /** A long press on 🌐 with quick switch off, or its list's Other keyboards…: the system's keyboard picker */
         fun onPickKeyboard()
         /** The held 🌐's list: language [lang] picked, by its id, as the list showed it */
@@ -123,6 +123,14 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         }
     /** Whether a non-text field forces ABC mode so the T9/ABC toggle is locked (#739). */
     var t9ModeLocked = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+            a11y.invalidateRoot()
+        }
+    /** Whether the current engine has an active composition (switches Chinese 9-key 1 分词 & 重输 labels, #739). */
+    var composing = false
         set(value) {
             if (field == value) return
             field = value
@@ -276,12 +284,16 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
     private fun shown(key: Layout.Key) = when {
         key.currency -> currency
         key.code == Code.T9_MODE -> if (t9MultiTap) "ABC" else "T9"
+        key.code == Code.T9_CLEAR -> if (composing) "重输" else key.label
         key.code == Code.TEXT && shift != Shift.OFF -> key.label.uppercase()
         else -> key.label
     }
 
-    private fun subLabel(key: Layout.Key) = key.sub?.let { sub ->
-        if (key.code == Code.T9 && shift != Shift.OFF) sub.uppercase() else sub
+    private fun subLabel(key: Layout.Key) = when {
+        key.code == Code.T9_SEP -> if (composing) key.sub else "@ ."
+        else -> key.sub?.let { sub ->
+            if (key.code == Code.T9 && shift != Shift.OFF) sub.uppercase() else sub
+        }
     }
 
     private fun icon(key: Layout.Key) = when (key.code) {
@@ -411,7 +423,7 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
             s.length > 1 -> 14.3f
             cell.rect.height() < rowHeight -> 22f
             // The small punctuation is drawn larger, as today's keyboard does
-            s in ",.、。" -> 49.5f
+            s in ",.、。，" -> 49.5f
             else -> LETTER_DP
         } * density * textScale
         // On keys smaller than any docked keyboard's, within the frame's outline and shadow
@@ -559,8 +571,9 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
                 postDelayed(repeat, repeatStartMs)
             }
             else -> {
-                if ((cell.key.code == Code.TEXT || cell.key.code == Code.T9) && previews) showPreview(cell)
-                if (cell.key.more.isNotEmpty() || cell.key.code == Code.GLOBE) postDelayed(longPress, longPressMs)
+                if ((cell.key.code == Code.TEXT || cell.key.code == Code.T9 || cell.key.code == Code.T9_SEP) && previews) showPreview(cell)
+                if ((cell.key.more.isNotEmpty() && !(cell.key.code == Code.T9_CLEAR && composing)) || cell.key.code == Code.GLOBE)
+                    postDelayed(longPress, longPressMs)
             }
         }
         pointers.values.filter { it.cell.key.code == Code.SHIFT && it !== p }.forEach { it.chorded = true }
@@ -582,7 +595,7 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         val key = p.cell.key
         val panel = p.panel
         when {
-            panel != null -> panel.getOrNull(p.chosen)?.let { type(it.second) }
+            panel != null -> panel.getOrNull(p.chosen)?.let { type(it.second, alternate = true) }
             p.list != null -> if (p.chosen >= 0) pick(p.chosen)
             key.code == Code.SHIFT -> if (p.chorded) setShift(Shift.OFF)
             key.code == Code.DELETE -> {
@@ -598,15 +611,15 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         invalidate()
     }
 
-    private fun type(key: Layout.Key, x: Int = -1, y: Int = -1) {
+    private fun type(key: Layout.Key, x: Int = -1, y: Int = -1, alternate: Boolean = false) {
         val text = text(key)
-        val typing = key.code == Code.TEXT || key.code == Code.T9
+        val typing = key.code == Code.TEXT || key.code == Code.T9 || key.code == Code.T9_SEP
         typedWithUserShift = userShift
         // Turned off, Shift cancels one capital: the field's capital decides again after it
         if (typing && userShift == false) userShift = null
         // One Shift types one capital; locked, it stays. Held, it lasts until it is let go.
         if (typing && shift == Shift.ON && pointers.values.none { it.cell.key.code == Code.SHIFT }) setShift(Shift.OFF)
-        listener.onKey(key.code, text, x, y)
+        listener.onKey(key.code, text, x, y, alternate)
         pointers.values.filter { it.cell.key.code == Code.SHIFT }.forEach { it.chorded = true }
     }
 
@@ -818,6 +831,8 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
             FieldKind.Enter.DONE -> R.string.key_done
         })
         Code.T9 -> "${key.label}, ${subLabel(key).orEmpty()}"
+        Code.T9_SEP -> context.getString(if (composing) R.string.key_t9_sep else R.string.key_t9_sep_idle)
+        Code.T9_CLEAR -> if (composing) context.getString(R.string.key_retype) else shown(key)
         Code.T9_MODE -> context.getString(if (t9MultiTap) R.string.key_abc_mode else R.string.key_t9_mode)
         else -> if (key.sub != null) "${key.label}, ${key.sub}" else shown(key)
     }
@@ -825,7 +840,7 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
     private fun longPressLabel(key: Layout.Key) = when {
         key.code == Code.GLOBE -> if (quickSwitch) R.string.key_show_languages else R.string.key_pick_keyboard
         key.code == Code.SHIFT -> R.string.key_lock_caps
-        key.more.isNotEmpty() -> R.string.key_alternates
+        key.more.isNotEmpty() && !(key.code == Code.T9_CLEAR && composing) -> R.string.key_alternates
         else -> null
     }
 
@@ -837,7 +852,7 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         val panel = panelFor(cell)
         showPanel(panel, -1) { i ->
             popups.clear()
-            type(panel[i].second)
+            type(panel[i].second, alternate = true)
         }
         popups.focusChoice(0)
     }
@@ -903,7 +918,7 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
                             setShift(Shift.LOCKED)
                             userShift = true
                         }
-                        cell.key.more.isNotEmpty() -> showAlternates(cell)
+                        cell.key.more.isNotEmpty() && !(cell.key.code == Code.T9_CLEAR && composing) -> showAlternates(cell)
                         else -> return false
                     }
                     true
@@ -1012,7 +1027,7 @@ internal fun slidTo(keys: List<Layout.Key>, boxes: List<Box>, from: Int, x: Floa
  * the key they were pressed on.
  */
 internal fun slides(from: Layout.Key, box: Box, to: Layout.Key, x: Float, y: Float, hysteresis: Float): Boolean {
-    fun typing(code: Code) = code == Code.TEXT || code == Code.T9
+    fun typing(code: Code) = code == Code.TEXT || code == Code.T9 || code == Code.T9_SEP
     if (!typing(from.code) || !typing(to.code)) return false
     val dx = maxOf(box.left - x, 0f, x - box.right)
     val dy = maxOf(box.top - y, 0f, y - box.bottom)
