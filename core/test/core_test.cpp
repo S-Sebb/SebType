@@ -2439,4 +2439,70 @@ TEST_F(ChineseTest, APasswordFieldsTextNeverReachesTheModel) {
   next = list();
   EXPECT_NE(std::ranges::find(next, "国"), next.end());
 }
+
+// Harness dump hook (#572): captures conditional + plain scores, extra Rime candidates up to dumpScoreCount,
+// alone/word/misread flags, and leaves the produced candidate list identical to production.
+TEST_F(ChineseTest, RankDumpCapturesRankingFeaturesWithoutChangingOutput) {
+  start({}, [](FakeRime &r) { r.words["dan"] = {"但", "单", "弹", "蛋", "淡", "丹", "氮", "胆"}; });
+  typeAndWait("dan");
+  const auto baseline = list();
+
+  std::vector<ChineseRankDump> dumps;
+  bool active = false;
+  auto r = std::make_unique<FakeRime>();
+  r->words["dan"] = {"但", "单", "弹", "蛋", "淡", "丹", "氮", "胆"};
+  const auto readings = std::filesystem::temp_directory_path() / ("sebtype-readings-" + std::to_string(getpid()));
+  ChineseModelPaths paths{model, ZH_OPENCC, 1};
+  paths.synchronous = true;
+  paths.readings = readings;
+  paths.dumpScoreCount = 6;
+  paths.dumpActive = [&] { return active; };
+  paths.onDump = [&](const ChineseRankDump &d) { dumps.push_back(d); };
+  zh.reset();
+  zh = withChineseModel(std::move(r), paths, nullptr);
+
+  // Keys with dumpActive=false emit no dump; last key with dumpActive=true emits one.
+  zh->key({'d', 0, false});
+  zh->key({'a', 0, false});
+  EXPECT_TRUE(dumps.empty());
+  active = true;
+  zh->key({'n', 0, false});
+  active = false;
+  EXPECT_EQ(list(), baseline);
+
+  ASSERT_EQ(dumps.size(), 1u);
+  const auto &d = dumps[0];
+  EXPECT_TRUE(d.ranked);
+  EXPECT_TRUE(d.alone);
+  EXPECT_TRUE(d.word);
+  EXPECT_EQ(d.syllables, 1);
+  EXPECT_EQ(d.letters, 3);
+  EXPECT_EQ(d.scoreCount, 4);
+  ASSERT_GE(d.rime.size(), 7u);
+  // First 6 whole-input Rime candidates have both conditional and plain scores populated.
+  for (int i = 0; i < 6; i++) {
+    EXPECT_TRUE(d.rime[i].whole);
+    EXPECT_TRUE(d.rime[i].scored);
+    EXPECT_LT(d.rime[i].cond, 0.0f);
+    EXPECT_LT(d.rime[i].plain, 0.0f);
+  }
+  EXPECT_FALSE(d.rime[6].scored);
+  EXPECT_FALSE(d.generated.empty());
+  for (const auto &g : d.generated) {
+    EXPECT_LT(g.cond, 0.0f);
+    EXPECT_LT(g.plain, 0.0f);
+  }
+  // With Han context, alone becomes false.
+  zh->clear();
+  zh->setContext("我今天", "", false);
+  zh->key({'d', 0, false});
+  zh->key({'a', 0, false});
+  active = true;
+  zh->key({'n', 0, false});
+  active = false;
+  ASSERT_EQ(dumps.size(), 2u);
+  EXPECT_TRUE(dumps[1].ranked);
+  EXPECT_FALSE(dumps[1].alone);
+  zh.reset();  // destroy before locals (dumps, active) go out of scope
+}
 #endif

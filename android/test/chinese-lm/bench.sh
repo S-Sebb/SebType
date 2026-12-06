@@ -10,8 +10,10 @@
 #                                    model with its own candidates) adds to them. CHINESE_CORE=1 adds the
 #                                    keyboard's own code ("core", zhbench's core=1), with the model;
 #                                    CHINESE_REF=REF.gguf with it, that code with REF too ("ref": run.sh's bar).
-#   [CHINESE_CORE=1] android/test/chinese-lm/bench.sh --dev DEV_DIR OUT_DIR MODEL.gguf [NAME=VALUE...]  only
-#                                    the model (and the keyboard's own code), on the dev sets in DEV_DIR (tune.py,
+#   [CHINESE_CORE=1|only] android/test/chinese-lm/bench.sh --dev DEV_DIR OUT_DIR MODEL.gguf [NAME=VALUE...]
+#                                    only the model (and the keyboard's own code; CHINESE_CORE=only runs core
+#                                    alone; pass coreDump=1 to dump core's features for tune.py --core without
+#                                    affecting select.sh's dump=1), on the dev sets in DEV_DIR (tune.py,
 #                                    tools/chinese-lm/select.sh), with score.py's OUT_DIR/summary.json
 #
 # Writes each stack's results per set and score.py's summary to ~/scratch/SebType/<issue>/chinese/RUN_NAME/
@@ -61,7 +63,7 @@ options=() gen=()
 while (($#)) && [[ $1 != -- ]]; do options+=("$1"); shift; done
 (($#)) && { shift; gen=("$@"); }
 mkdir -p "$out"
-rm -f "$out"/*.tsv "$out"/*.keys
+rm -f "$out"/*.tsv "$out"/*.keys "$out"/*.dump
 work=$(mktemp -d "$SCRATCH/cache/chinese-bench.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 # The build stays between runs (tune.py runs the dev sets many times), one per checkout: CMake ties a build
@@ -101,6 +103,7 @@ stacks=(rime)
 [[ $model && ${CHINESE_CORE:-} ]] && stacks+=(core)
 [[ $model && ${CHINESE_CORE:-} && ${CHINESE_REF:-} ]] && stacks+=(ref)
 [[ $dev ]] && stacks=(model ${CHINESE_CORE:+core})
+[[ $dev && ${CHINESE_CORE:-} == only ]] && stacks=(core)
 jobs=()
 # Set by set, the stacks taking turns, so the stacks' latencies are measured under the same load.
 for set in "${sets[@]}"; do

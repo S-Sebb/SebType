@@ -597,6 +597,9 @@ class Chinese final : public Engine {
     int pageSize = 0;
     std::vector<std::string> syllables;  // Rime's, for the input
     bool word = false;                   // Rime's first is a dictionary word for all of it (#503)
+    bool dump = false;                   // harness dump=1 (#572)
+    int scoreCount = 0;
+    std::vector<ChineseRankDump::RimeCandidate> dumpRime;
   };
 
   // A digit on the top row or the keypad, with which Rime picks too; -1: none.
@@ -811,6 +814,7 @@ class Chinese final : public Engine {
     rev_++;
     modelShown_ = false;
     highlight_ = 0;
+    const bool wantDump = paths_.onDump && (!paths_.dumpActive || paths_.dumpActive());
     Job job{rev_, context_, {}, {}, {}, rime_->alternate()};
     const bool text = field_ == Field::Text && !rime_->latin();
     if (rime_->composing()) {
@@ -818,12 +822,33 @@ class Chinese final : public Engine {
       // Only while nothing is chosen: the first segment is the one being converted, and holds the input.
       const bool whole = !p.segments.empty() && p.segments[0].highlight;
       job.input = rime_->input();
-      if (!text || !whole || job.input.empty() || job.input.size() > zh_lm::MAX_LETTERS ||
-          !std::ranges::all_of(job.input, [](char c) { return (c >= 'a' && c <= 'z') || c == '\''; }))
-        return want(std::nullopt);
       const size_t n = syllables(p.text());
-      job.syllables = syllableList(p.text());
       const int scored = paths_.scoreCount > 0 ? paths_.scoreCount : kScored;
+      if (!text || !whole || job.input.empty() || job.input.size() > zh_lm::MAX_LETTERS ||
+          !std::ranges::all_of(job.input, [](char c) { return (c >= 'a' && c <= 'z') || c == '\''; })) {
+        want(std::nullopt);
+        if (wantDump) {
+          ChineseRankDump d;
+          d.ranked = false;
+          d.alone = std::ranges::none_of(codePoints(context_), han);
+          d.syllables = static_cast<int>(n);
+          for (char c : job.input)
+            if (c != '\'') d.letters++;
+          d.pageSize = rime_->pageSize();
+          d.scoreCount = scored;
+          d.beam = paths_.beam > 0 ? paths_.beam : kBeam;
+          d.maxGenSyllables = paths_.maxGenSyllables;
+          d.traditional = job.traditional;
+          const int fetch = std::max({13, paths_.dumpScoreCount, 2 * d.pageSize});
+          const auto base = rime_->candidates(fetch);
+          for (size_t i = 0; i < base.size(); i++)
+            d.rime.push_back({static_cast<int>(i), base[i].text, base[i].text, wholeInput(base[i].text, n),
+                              base[i].learned, base[i].sentence});
+          paths_.onDump(d);
+        }
+        return;
+      }
+      job.syllables = syllableList(p.text());
       const auto rime = rime_->candidates(scored);
       for (size_t i = 0; i < rime.size(); i++)
         if (wholeInput(rime[i].text, n)) job.rime.push_back(rime[i].text), job.rimeIndex.push_back(int(i));
@@ -831,6 +856,16 @@ class Chinese final : public Engine {
       if (rime_->corrects()) {
         job.pageSize = rime_->pageSize();
         job.fix = correction(job.input);
+      }
+      if (wantDump) {
+        job.dump = true;
+        job.scoreCount = scored;
+        if (job.pageSize <= 0) job.pageSize = rime_->pageSize();
+        const int fetch = std::max({13, paths_.dumpScoreCount, 2 * job.pageSize});
+        const auto full = rime_->candidates(fetch);
+        for (size_t i = 0; i < full.size(); i++)
+          job.dumpRime.push_back({static_cast<int>(i), full[i].text, full[i].text, wholeInput(full[i].text, n),
+                                  full[i].learned, full[i].sentence});
       }
     } else if (!text || !paths_.nextWords || (!context_.empty() && context_.back() == '\n')) {
       return want(std::nullopt);
@@ -891,21 +926,34 @@ class Chinese final : public Engine {
       std::vector<Item> items;
       std::optional<float> first;  // the score of the list's first, which a correction must beat
       std::string context = job.traditional ? t2s(job.context) : job.context;
+      std::optional<ChineseRankDump> dump;
+      std::unordered_map<std::string, float> plainCache;
+      if (job.dump && !job.input.empty()) dump.emplace();
       try {
         if (job.input.empty()) {
           TraceSection section("SebType zh next");
           for (const auto &w : model->nextWords(context, kNextWords)) items.push_back(own(w.text, job.traditional, s2t));
         } else {
           TraceSection section("SebType zh rank");
-          items = rank(*model, readings, job, context, t2s, s2t, first);
+          items = rank(*model, readings, job, context, t2s, s2t, first, dump ? &*dump : nullptr,
+                       dump ? &plainCache : nullptr);
           if (!job.fix.empty() && first) {
             TraceSection fixSection("SebType zh fix");
-            fix(*model, readings, job, context, items, *first, s2t);
+            fix(*model, readings, job, context, items, *first, s2t, dump ? &*dump : nullptr);
           }
         }
       } catch (const std::exception &e) {
         std::fprintf(stderr, "sebtype: %s\n", e.what());
         items.clear();
+        dump.reset();
+      }
+      if (dump && job.rev == revNow_) {
+        try {
+          finishDump(*model, readings, job, context, s2t, *dump, plainCache);
+          if (job.rev == revNow_ && paths_.onDump) paths_.onDump(*dump);
+        } catch (const std::exception &e) {
+          std::fprintf(stderr, "sebtype: dump: %s\n", e.what());
+        }
       }
       if (paths_.rankDelay.count()) std::this_thread::sleep_for(paths_.rankDelay);
       l.lock();
@@ -936,13 +984,16 @@ class Chinese final : public Engine {
 
   // Rime's scored candidates and the model's own, best first, by the experiment's rule.
   std::vector<Item> rank(zh_lm::Model &model, const Readings &readings, const Job &job, const std::string &context,
-                         Converter &t2s, Converter &s2t, std::optional<float> &first) {
+                         Converter &t2s, Converter &s2t, std::optional<float> &first, ChineseRankDump *dump = nullptr,
+                         std::unordered_map<std::string, float> *plainCache = nullptr) {
     std::string letters;
     for (char c : job.input)
       if (c != '\'') letters += c;
     std::vector<std::string> texts;
     for (const auto &t : job.rime) texts.push_back(job.traditional ? t2s(t) : t);
     std::vector<float> score = model.score(context, letters, texts);
+    std::vector<float> rawScore;
+    if (dump) rawScore = score;
     const bool alone = std::ranges::none_of(codePoints(context), han);
     const float rankWeight = alone ? kAloneRankWeight : kRankWeight;
     const float ownPenalty = alone ? kAloneOwnPenalty : kRankWeight * std::log1p(kOwnRank);
@@ -957,10 +1008,21 @@ class Chinese final : public Engine {
     const auto generated = skipGen ? std::vector<zh_lm::Text>{}
                                    : model.generate(context, letters, beam, static_cast<int>(letters.size()));
     if (revNow_ != job.rev) return {};
-    for (const auto &g : generated) {
-      if (std::ranges::any_of(items, [&](const Item &it) { return it.simplified == g.text; }) ||
-          readings.edits(g.text, letters) > kTypos)
+    for (size_t gi = 0; gi < generated.size(); gi++) {
+      const auto &g = generated[gi];
+      const bool dup = std::ranges::any_of(items, [&](const Item &it) { return it.simplified == g.text; });
+      if (dump) {
+        const int edits = readings.edits(g.text, letters);
+        const bool misread = job.word && !readings.spell(g.text, job.syllables);
+        dump->generated.push_back({static_cast<int>(gi), job.traditional ? s2t(g.text) : g.text, g.text, g.logProb, 0,
+                                   edits, edits > kTypos, misread});
+        if (dup || edits > kTypos) continue;
+        items.push_back(own(g.text, job.traditional, s2t));
+        items.back().misread = misread;
+        score.push_back(g.logProb - ownPenalty);
         continue;
+      }
+      if (dup || readings.edits(g.text, letters) > kTypos) continue;
       items.push_back(own(g.text, job.traditional, s2t));
       items.back().misread = job.word && !readings.spell(g.text, job.syllables);
       score.push_back(g.logProb - ownPenalty);
@@ -973,27 +1035,60 @@ class Chinese final : public Engine {
     std::vector<std::string> best;
     for (auto i = order.begin(); i != head; ++i) best.push_back(items[*i].simplified);
     const std::vector<float> plain = model.plain(context, best);
-    for (size_t j = 0; j < plain.size(); j++)
+    for (size_t j = 0; j < plain.size(); j++) {
+      if (plainCache) plainCache->emplace(items[order[j]].simplified, plain[j]);
       score[order[j]] += (items[order[j]].rime < 0 ? kOwnPlainWeight : kPlainWeight) * plain[j];
+    }
     std::stable_sort(order.begin(), head, better);
     // Misreadings last, as list() shows them: the first is the one shown first.
     std::ranges::stable_partition(order, [&](size_t i) { return !items[i].misread; });
     std::vector<Item> out;
     for (size_t i : order) out.push_back(std::move(items[i]));
     if (!order.empty()) first = score[order[0]];
+    if (dump) {
+      dump->ranked = true;
+      dump->alone = alone;
+      dump->word = job.word;
+      dump->syllables = static_cast<int>(job.syllables.size());
+      dump->letters = static_cast<int>(letters.size());
+      dump->pageSize = job.pageSize;
+      dump->scoreCount = job.scoreCount;
+      dump->beam = beam;
+      dump->maxGenSyllables = paths_.maxGenSyllables;
+      dump->traditional = job.traditional;
+      dump->rime = job.dumpRime;
+      for (auto &r : dump->rime)
+        if (job.traditional) r.simplified = t2s(r.text);
+      for (size_t i = 0; i < job.rimeIndex.size(); i++) {
+        const int idx = job.rimeIndex[i];
+        if (idx >= 0 && static_cast<size_t>(idx) < dump->rime.size()) {
+          dump->rime[idx].scored = true;
+          dump->rime[idx].cond = rawScore[i];
+        }
+      }
+    }
     return out;
   }
 
   // Puts Rime's correction into the model's list ITEMS, whose first scored FIRST: first when the model is
   // at most kFixLead less sure of it, last on the first page when at most kFixFloor less sure.
   void fix(zh_lm::Model &model, const Readings &readings, const Job &job, const std::string &context,
-           std::vector<Item> &items, float first, Converter &s2t) {
+           std::vector<Item> &items, float first, Converter &s2t, ChineseRankDump *dump = nullptr) {
     std::string letters;
     for (char c : job.input)
       if (c != '\'') letters += c;
-    if (readings.edits(job.fix, letters) > kTypos) return;  // as the model's own (#563)
-    const float lp = model.score(context, letters, {job.fix})[0] - kRankWeight * std::log1p(kOwnRank) +
-                     kPlainWeight * model.plain(context, {job.fix})[0];
+    const int edits = readings.edits(job.fix, letters);
+    if (dump)
+      dump->fix = {job.traditional ? s2t(job.fix) : job.fix, job.fix, edits, edits > kTypos, false, 0, 0};
+    if (edits > kTypos) return;  // as the model's own (#563)
+    const float cond = model.score(context, letters, {job.fix})[0];
+    const float pl = model.plain(context, {job.fix})[0];
+    if (dump) {
+      dump->fix->scored = true;
+      dump->fix->cond = cond;
+      dump->fix->plain = pl;
+    }
+    const float lp = cond - kRankWeight * std::log1p(kOwnRank) + kPlainWeight * pl;
     size_t at;
     if (lp > first - kFixLead) at = 0;
     else if (lp > first - kFixFloor) at = std::max(job.pageSize, 1) - 1;
@@ -1006,6 +1101,65 @@ class Chinese final : public Engine {
       items.erase(same);
     }
     items.insert(items.begin() + std::min(at, items.size()), std::move(item));
+  }
+
+  // Populates remaining conditional and plain scores in DUMP after rank() and fix() complete, so tune.py can
+  // vary kScored, kPlain and all ranking weights without altering production ranking results.
+  void finishDump(zh_lm::Model &model, const Readings &readings, const Job &job, const std::string &context,
+                  Converter &s2t, ChineseRankDump &dump,
+                  std::unordered_map<std::string, float> &plainCache) {
+    std::string letters;
+    for (char c : job.input)
+      if (c != '\'') letters += c;
+    // Score additional base-engine whole-input candidates up to dumpScoreCount in safe chunks (<= 4) so
+    // zh_lm's TREE_MAX is never exceeded.
+    if (paths_.dumpScoreCount > job.scoreCount) {
+      std::vector<size_t> extraIdx;
+      for (size_t i = 0; i < dump.rime.size(); i++)
+        if (dump.rime[i].whole && !dump.rime[i].scored && dump.rime[i].index < paths_.dumpScoreCount)
+          extraIdx.push_back(i);
+      for (size_t off = 0; off < extraIdx.size(); off += 4) {
+        const size_t end = std::min(extraIdx.size(), off + 4);
+        std::vector<std::string> chunk;
+        chunk.reserve(end - off);
+        for (size_t k = off; k < end; k++) chunk.push_back(dump.rime[extraIdx[k]].simplified);
+        const auto scores = model.score(context, letters, chunk);
+        for (size_t k = off; k < end; k++) {
+          dump.rime[extraIdx[k]].scored = true;
+          dump.rime[extraIdx[k]].cond = scores[k - off];
+        }
+      }
+    }
+    // If job.fix was present but fix() didn't run (e.g. rank() produced no items), record its metadata & scores.
+    if (!job.fix.empty() && !dump.fix) {
+      const int edits = readings.edits(job.fix, letters);
+      dump.fix = {job.traditional ? s2t(job.fix) : job.fix, job.fix, edits, edits > kTypos, false, 0, 0};
+      if (edits <= kTypos) {
+        dump.fix->cond = model.score(context, letters, {job.fix})[0];
+        dump.fix->plain = model.plain(context, {job.fix})[0];
+        dump.fix->scored = true;
+      }
+    }
+    // Collect all simplified texts that still need plain() scores (reusing exact floats rank() already computed).
+    std::vector<std::string> needPlain;
+    const auto addNeed = [&](const std::string &s) {
+      if (plainCache.find(s) == plainCache.end() &&
+          std::ranges::find(needPlain, s) == needPlain.end())
+        needPlain.push_back(s);
+    };
+    for (const auto &r : dump.rime)
+      if (r.scored) addNeed(r.simplified);
+    for (const auto &g : dump.generated) addNeed(g.simplified);
+    // Score missing plain() texts in chunks of at most 3 (matching kPlain) so TREE_MAX is never exceeded.
+    for (size_t off = 0; off < needPlain.size(); off += 3) {
+      const size_t end = std::min(needPlain.size(), off + 3);
+      std::vector<std::string> chunk(needPlain.begin() + off, needPlain.begin() + end);
+      const auto scores = model.plain(context, chunk);
+      for (size_t k = 0; k < chunk.size(); k++) plainCache.emplace(chunk[k], scores[k]);
+    }
+    for (auto &r : dump.rime)
+      if (r.scored) r.plain = plainCache.at(r.simplified);
+    for (auto &g : dump.generated) g.plain = plainCache.at(g.simplified);
   }
 
   std::unique_ptr<Engine> rime_;

@@ -7,8 +7,10 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace sebtype {
 
@@ -80,6 +82,55 @@ struct EnglishPaths {
 // for the text so far: the frontend posts it to its own thread and reads candidates() there.
 std::unique_ptr<Engine> makeEnglish(const EnglishPaths &paths, std::function<void()> ready);
 
+// Snapshot of one core Chinese ranking + base-engine candidate list, emitted when ChineseModelPaths::onDump is
+// set (zhbench dump=1 / tools/chinese-lm/tune.py, #572). Unused in production (zero overhead).
+struct ChineseRankDump {
+  struct RimeCandidate {
+    int index = 0;
+    std::string text;
+    std::string simplified;
+    bool whole = false;
+    bool learned = false;
+    bool sentence = false;
+    bool scored = false;  // true if cond and plain were computed by zh_lm
+    float cond = 0;       // conditional log P(text | context, letters)
+    float plain = 0;      // plain-text log P(text | context)
+  };
+  struct GenCandidate {
+    int index = 0;           // beam order (0..beam-1)
+    std::string text;
+    std::string simplified;
+    float cond = 0;
+    float plain = 0;
+    int edits = 0;           // Readings::edits(simplified, letters), capped at kTypos + 1
+    bool leavesOut = false;  // edits > kTypos (#563)
+    bool misread = false;    // job.word && !readings.spell(simplified, job.syllables)
+  };
+  struct FixCandidate {
+    std::string text;
+    std::string simplified;
+    int edits = 0;
+    bool leavesOut = false;
+    bool scored = false;
+    float cond = 0;
+    float plain = 0;
+  };
+
+  bool ranked = false;  // false when rank() did not run (e.g. > MAX_LETTERS or non-whole preedit)
+  bool alone = false;   // no Han characters in context
+  bool word = false;    // base engine's first candidate is a dictionary word covering the whole input (#503)
+  int syllables = 0;    // preedit syllable count
+  int letters = 0;      // input letter count (without ')
+  int pageSize = 0;     // base engine's pageSize()
+  int scoreCount = 0;   // effective scoreCount used by rank()
+  int beam = 0;         // effective beam width used by rank()
+  int maxGenSyllables = 0;
+  bool traditional = false;
+  std::vector<RimeCandidate> rime;
+  std::vector<GenCandidate> generated;
+  std::optional<FixCandidate> fix;
+};
+
 // SebType's Chinese model around 中文's engine (#264): RIME's candidates show at once; the model's order over
 // Rime's first ones, its own candidates and, with nothing typed, the next words follow from its worker thread.
 struct ChineseModelPaths {
@@ -105,6 +156,12 @@ struct ChineseModelPaths {
   int scoreCount = 0;
   // Maximum syllable count for zh_lm::generate() (0: unlimited; e.g. 12 for PinyinEngine to avoid #563 early EOS).
   int maxGenSyllables = 0;
+  // Optional harness dump hook (zhbench dump=1, #572): when onDump is set and (dumpActive is empty or returns
+  // true) on a change, core captures all features rank()/fix()/list() consume (plus plain scores for all dumped
+  // candidates and extra base candidates up to dumpScoreCount) and invokes onDump. Unused in production.
+  std::function<bool()> dumpActive;
+  std::function<void(const ChineseRankDump &)> onDump;
+  int dumpScoreCount = 0;  // 0: only score what rank() scores; >0: also score base candidates up to this count
 };
 // READY runs on the worker when the model's list for what is typed (or the next words) has come: the
 // frontend posts it to its own thread and reads candidates() there, as for English.
