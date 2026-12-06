@@ -2,8 +2,9 @@
 ; uninstalls everything SebType needs on Windows, in the Picnic look (Decisions #2). Built by
 ; .github/workflows/windows-setup.yml:
 ;   ISCC /DIn=<folder of the workflow's artifacts> [/DBuild=<n>] pc/windows/setup/sebtype.iss
-; It installs SebType's text service and server (windows/, #190) with librime, Rime's shared data and
-; Mozc (sebtype-mozc.dll, which the server runs, #233). The steps themselves are setup.ps1's: -Machine (elevated) removes the Weasel and Mozc
+; It installs SebType's text service and server (windows/, #190) with SebType's own zero-GPL Chinese
+; Pinyin/Wubi 86 engines (zh.dict, wb86.dict, chinese.gguf, #564, #738) and Mozc (sebtype-mozc.dll, which
+; the server runs, #233). The steps themselves are setup.ps1's: -Machine (elevated) removes the Weasel and Mozc
 ; that SebType installed before #190, -User (as the person who runs Setup) sets up their account. Why each step
 ; exists: ../README.md.
 
@@ -21,12 +22,8 @@
 #define Repo SourcePath + "\..\..\.."
 
 #define Service In + "\sebtype-service"
-#if !FileExists(Service + "\sebtype-server.exe") || !FileExists(Service + "\x86\sebtype.dll")
-  #error SebType's text service (windows/build.ps1) is missing from /DIn
-#endif
-#define Rime In + "\sebtype-rime"
-#if !FileExists(Rime + "\rime.dll")
-  #error SebType's librime (pc/windows/rime/build.ps1) is missing from /DIn
+#if !FileExists(Service + "\sebtype-server.exe") || !FileExists(Service + "\x86\sebtype.dll") || !FileExists(Service + "\zh.dict") || !FileExists(Service + "\wb86.dict")
+  #error SebType's text service or Chinese dictionaries (windows/build.ps1) are missing from /DIn
 #endif
 #if !FileExists(In + "\mozc\sebtype-mozc.dll")
   #error Mozc (pc/windows/mozc/build.ps1) is missing from /DIn\mozc
@@ -84,9 +81,9 @@ Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
 en.WelcomeLabel1=Hi! Let's set up SebType
 zh.WelcomeLabel1=你好！来装 SebType 吧
 ja.WelcomeLabel1=こんにちは！SebType をはじめよう
-en.WelcomeLabel2=SebType types Chinese, Japanese and English on this PC, just like on your phone.%n%nIt sets up Chinese (Rime with SebType's dictionary), Japanese (SebType's Mozc) and the SebType Configurator, and makes Win+Space the one key that switches language.%n%nAlready have SebType? This updates it and keeps every word it has learned.
-zh.WelcomeLabel2=SebType 让这台电脑像你的手机一样输入中文、日本語和英文。%n%n它会装好中文（Rime 和 SebType 的词库）、日本語（SebType 的 Mozc）和 SebType 设置，并让 Win+Space 成为切换语言的唯一按键。%n%n已经装过 SebType？这次会更新它，并保留它学会的每一个词。
-ja.WelcomeLabel2=SebType で、この PC でもスマホと同じように中国語・日本語・英語を入力できます。%n%n中国語（Rime と SebType の辞書）、日本語（SebType の Mozc）と SebType 設定をインストールし、言語の切り替えを Win+Space ひとつにします。%n%nSebType をもうお使いですか？アップデートしても、覚えた言葉はそのまま残ります。
+en.WelcomeLabel2=SebType types Chinese, Japanese and English on this PC, just like on your phone.%n%nIt sets up Chinese (SebType's Pinyin and Wubi 86), Japanese (SebType's Mozc) and the SebType Configurator, and makes Win+Space the one key that switches language.%n%nAlready have SebType? This updates it and keeps every word it has learned.
+zh.WelcomeLabel2=SebType 让这台电脑像你的手机一样输入中文、日本語和英文。%n%n它会装好中文（SebType 拼音和五笔86）、日本語（SebType 的 Mozc）和 SebType 设置，并让 Win+Space 成为切换语言的唯一按键。%n%n已经装过 SebType？这次会更新它，并保留它学会的每一个词。
+ja.WelcomeLabel2=SebType で、この PC でもスマホと同じように中国語・日本語・英語を入力できます。%n%n中国語（SebType のピンインと五筆86）、日本語（SebType の Mozc）と SebType 設定をインストールし、言語の切り替えを Win+Space ひとつにします。%n%nSebType をもうお使いですか？アップデートしても、覚えた言葉はそのまま残ります。
 en.WizardSelectTasks=Your languages
 zh.WizardSelectTasks=你的语言
 ja.WizardSelectTasks=使う言語
@@ -123,9 +120,9 @@ ja.Languages=言語（Win+Space で切り替え）
 en.English=English (the US keyboard)
 zh.English=English（美式键盘）
 ja.English=English（US キーボード）
-en.Chinese=中文 Chinese (Rime with SebType's dictionary)
-zh.Chinese=中文（Rime 和 SebType 的词库）
-ja.Chinese=中文 中国語（Rime と SebType の辞書）
+en.Chinese=中文 Chinese (Pinyin / Wubi 86)
+zh.Chinese=中文（拼音 / 五笔86）
+ja.Chinese=中文 中国語（ピンイン / 五筆86）
 en.Japanese=日本語 Japanese (SebType's Mozc)
 zh.Japanese=日本語（SebType 的 Mozc）
 ja.Japanese=日本語（SebType の Mozc）
@@ -169,32 +166,28 @@ Source: "setup.ps1"; DestDir: "{app}"; Flags: ignoreversion
 ; The Configurator's update (#422): the person's side and the admin side, run from here, where only admins write.
 Source: "update-user.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "start-setup.ps1"; DestDir: "{app}"; Flags: ignoreversion
-; The text service (64-bit, and 32-bit for 32-bit apps), its server, librime with Rime's shared data, and
-; Mozc. An app that has the text service loaded keeps it until it closes.
+; The text service (64-bit, and 32-bit for 32-bit apps), its server, SebType's Chinese dictionaries and model,
+; and Mozc. An app that has the text service loaded keeps it until it closes.
 Source: "{#Service}\sebtype-server.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Service}\sebtype.dll"; DestDir: "{app}"; Flags: ignoreversion regserver
 Source: "{#Service}\x86\sebtype.dll"; DestDir: "{app}\x86"; Flags: ignoreversion regserver 32bit
-; 中文's model (#495), which the server runs around Rime (windows/build.ps1 copies it from engines/sebtype-lm).
+; 中文's model (#495) and zero-GPL Pinyin / Wubi 86 binary dictionaries (#564, #738).
 Source: "{#Service}\chinese.gguf"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Rime}\rime.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Rime}\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recursesubdirs
+Source: "{#Service}\zh.dict"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Service}\wb86.dict"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#In}\mozc\sebtype-mozc.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Repo}\pc\linux\mozc-keymap.tsv"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#In}\rime-data\rime-data.zip"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#In}\sebtype-configurator\sebtype-configurator.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PythonDir}\*"; Excludes: "\licenses"; DestDir: "{app}\python"; Flags: ignoreversion recursesubdirs
 Source: "{#Pictures}\sebtype.ico"; DestDir: "{app}"; Flags: ignoreversion
-; The licences of what SebType ships (#544), one folder per part so that no library's text replaces another's:
-; SebType's own and the Chinese data's, then rime\ (rime.dll and Rime's shared data) and server\ (what
-; sebtype-server.exe links), which their builds collect, and mozc\ (sebtype-mozc.dll: Mozc with its dictionary's
-; sources, the texts the phone ships, its protobuf with utf8_range, Abseil and WIL), python\ (python.ps1's) and
-; configurator\ (the crates in sebtype-configurator.exe, configurator.yml's, #548).
+; The licences of what SebType ships (#544, #564, #738), one folder per part so that no library's text
+; replaces another's: SebType's own, server\ (what sebtype-server.exe links and bundles, including zh.dict and
+; wb86.dict), mozc\ (sebtype-mozc.dll: Mozc with its dictionary's sources, the texts the phone ships, its
+; protobuf with utf8_range, Abseil and WIL), python\ (python.ps1's) and configurator\ (the crates in
+; sebtype-configurator.exe, configurator.yml's, #548).
 Source: "{#Repo}\LICENSE-SebType"; DestDir: "{app}\licenses"; DestName: "SebType-LICENSE.txt"; Flags: ignoreversion
 Source: "{#Repo}\NOTICE"; DestDir: "{app}\licenses"; DestName: "SebType-NOTICE.txt"; Flags: ignoreversion
 Source: "{#Repo}\LICENSE-LGPL-2.1"; DestDir: "{app}\licenses"; DestName: "LGPL-2.1.txt"; Flags: ignoreversion
-Source: "{#In}\rime-data\LICENSE"; DestDir: "{app}\licenses"; DestName: "Rime-data-GPL-3.0.txt"; Flags: ignoreversion
-Source: "{#In}\rime-data\SOURCE.txt"; DestDir: "{app}\licenses"; DestName: "Rime-data-SOURCE.txt"; Flags: ignoreversion
-Source: "{#Rime}\licenses\*"; DestDir: "{app}\licenses\rime"; Flags: ignoreversion
 Source: "{#Service}\licenses\*"; DestDir: "{app}\licenses\server"; Flags: ignoreversion
 Source: "{#Repo}\engines\mozc\LICENSE"; DestDir: "{app}\licenses\mozc"; DestName: "Mozc-LICENSE.txt"; Flags: ignoreversion
 Source: "{#Repo}\engines\mozc\src\data\dictionary_oss\README.txt"; DestDir: "{app}\licenses\mozc"; DestName: "Mozc-dictionary-LICENSE.txt"; Flags: ignoreversion
@@ -245,6 +238,10 @@ Filename: "{app}\sebtype-configurator.exe"; Parameters: "--common-settings set{c
 Type: filesandordirs; Name: "{app}\licenses"
 ; Python as the last version had it, with the native modules this one leaves out (#544)
 Type: filesandordirs; Name: "{app}\python"
+; librime and Rime data from SebType before #564 (moved aside in PrepareToInstall if still loaded)
+Type: files; Name: "{app}\rime.dll*"
+Type: files; Name: "{app}\rime-data.zip"
+Type: filesandordirs; Name: "{app}\data"
 Type: files; Name: "{app}\mozc_server.exe*"
 Type: files; Name: "{app}\msvcp140*.dll*"
 Type: files; Name: "{app}\vcruntime140*.dll*"
@@ -256,6 +253,8 @@ Type: files; Name: "{app}\setup.log"
 Type: files; Name: "{app}\sebtype.dll.*.old"
 Type: files; Name: "{app}\x86\sebtype.dll.*.old"
 Type: files; Name: "{app}\sebtype-server.exe.*.old"
+Type: files; Name: "{app}\zh.dict.*.old"
+Type: files; Name: "{app}\wb86.dict.*.old"
 Type: files; Name: "{app}\rime.dll.*.old"
 Type: files; Name: "{app}\sebtype-mozc.dll.*.old"
 Type: files; Name: "{app}\mozc_server.exe.*.old"
@@ -476,17 +475,25 @@ end;
 
 // The servers stop so their files can be replaced: SebType's saves the learned words first, for the
 // person running Setup (the uninstaller runs as them, and can't run anything as the original user);
-// other users' stop as they are (Rime writes learned words as they come).
+// other users' stop as they are (learned words are WAL-appended as they come).
 procedure StopServers(AsOriginalUser: Boolean);
 var
   Code: Integer;
 begin
   // With /NOUSERSTEPS the person's own server has saved and quit already (update-user.ps1).
-  if FileExists(ExpandConstant('{app}\sebtype-server.exe')) and not (AsOriginalUser and NoUserSteps) then
+  if FileExists(ExpandConstant('{app}\sebtype-server.exe')) and not (AsOriginalUser and NoUserSteps) then begin
+    // Upgrading from a pre-#564 librime install: ask the old server to snapshot its Rime userdb before exit.
+    if FileExists(ExpandConstant('{app}\rime.dll')) then begin
+      if AsOriginalUser then
+        ExecAsOriginalUser(ExpandConstant('{app}\sebtype-server.exe'), '/sync', '', SW_HIDE, ewWaitUntilTerminated, Code)
+      else
+        Exec(ExpandConstant('{app}\sebtype-server.exe'), '/sync', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    end;
     if AsOriginalUser then
       ExecAsOriginalUser(ExpandConstant('{app}\sebtype-server.exe'), '/quit', '', SW_HIDE, ewWaitUntilTerminated, Code)
     else
       Exec(ExpandConstant('{app}\sebtype-server.exe'), '/quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  end;
   Exec('taskkill.exe', '/f /im sebtype-server.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Log('taskkill sebtype-server.exe: ' + IntToStr(Code));  // 0 stopped, 128 none running
   // Mozc's own server, from SebType before #233: SebType's /quit above had it save the learned words.
@@ -518,6 +525,8 @@ begin
   MoveAside(ExpandConstant('{app}\sebtype.dll'));
   MoveAside(ExpandConstant('{app}\x86\sebtype.dll'));
   MoveAside(ExpandConstant('{app}\sebtype-server.exe'));
+  MoveAside(ExpandConstant('{app}\zh.dict'));
+  MoveAside(ExpandConstant('{app}\wb86.dict'));
   MoveAside(ExpandConstant('{app}\rime.dll'));
   MoveAside(ExpandConstant('{app}\sebtype-mozc.dll'));
   // Mozc's own server and its C++ runtime, from SebType before #233 ([InstallDelete] deletes them)

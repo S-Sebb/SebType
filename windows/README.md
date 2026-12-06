@@ -5,14 +5,19 @@ Weasel and Mozc's Windows text service. The installer is [`pc/windows/setup`](..
 says what it sets up.
 
 - `sebtype-server.exe` (`src/server.cpp`): one per user and session, started at logon (or by the text
-  service at the first key). It hosts the core, so librime and Mozc (`sebtype-mozc.dll`, #233) run in it, and every app reaches it over a named pipe, `\\.\pipe\SebType.<session>.<user>` (`src/pipe.h`,
-  `src/protocol.h`). One process means one writer for Rime's learned words; the language is each app window's own (Windows' per-window input setting, #665), which the text service sends with every request.
-  `sebtype-server.exe /deploy`, `/sync`, `/mozc` (restart Mozc, which reads its files again) and `/quit`
-  are for Setup and the Configurator. `/sync`, `/deploy-when-idle` and `/mozc-when-idle` (a sync's pull) wait
-  until typing is idle (no word being typed, no key for 5 s; #373), as they drop what is being typed; `/deploy`
-  and `/sync` return when Rime is done, and run Rime themselves when no server runs (as Weasel's deployer
-  did), so a Setup started elevated leaves no server the apps can't reach. Rime's log and the server's
-  (`server.log`: starts, requests over a second, the commands' failures) are in `%TEMP%\rime.sebtype`.
+  service at the first key). It hosts the core — SebType's own zero-GPL 中文 Pinyin (`zh.dict` +
+  `chinese.gguf`, #564) and optional Wubi 86 (`wb86.dict` with Pinyin fallback and `zh_lm`, #738) engines,
+  plus Mozc (`sebtype-mozc.dll`, #233) — and every app reaches it over a named pipe,
+  `\\.\pipe\SebType.<session>.<user>` (`src/pipe.h`, `src/protocol.h`). One process means one writer for
+  learned words (`%APPDATA%\SebType\chinese`, migrated once from legacy `%APPDATA%\Rime`); the language is
+  each app window's own (Windows' per-window input setting, #665), which the text service sends with every
+  request. `sebtype-server.exe /settings` (reloads `sebtype.conf`, swapping Pinyin/Wubi if `[Chinese] Scheme`
+  changed), `/deploy`, `/sync`, `/mozc` (restart Mozc, which reads its files again) and `/quit` are for Setup
+  and the Configurator. `/sync`, `/deploy-when-idle` and `/mozc-when-idle` (a sync's pull) wait until typing
+  is idle (no word being typed, no key for 5 s; #373), as they drop what is being typed; `/deploy`, `/sync`
+  and `/forget:zh` run locally when no server runs, so a Setup started elevated leaves no server the apps
+  can't reach. The server's log (`server.log`: starts, requests over a second, the commands' failures) is in
+  `%TEMP%\rime.sebtype`.
 - `sebtype.dll` (`src/tip/`): the text service, one COM class with a 中文 (zh-CN) and a 日本語 (ja-JP)
   profile. It sends each key to the server and shows its reply:
   - Chinese keeps the pinyin in the candidate window's top row (or inline with the Configurator's pinyin row
@@ -31,13 +36,12 @@ says what it sets up.
 ## Build
 
 ```powershell
-windows/build.ps1 -Rime <SebType's librime> -Out <dir>
+windows/build.ps1 -Out <dir>
 ```
 
-It needs Visual Studio 2022 with C++, vcpkg (protobuf, linked statically), Python and curl, and the librime
-that `pc/windows/rime/build.ps1` leaves (CI's `sebtype-rime` artifact). `.github/workflows/windows-setup.yml`
-runs it on GitHub's Windows runner and packs the result into Setup. The C++ runtime is linked into each
-file, since the DLL loads into every app.
+It needs Visual Studio 2022 with C++, vcpkg (protobuf and opencc, linked statically), Python and git.
+`.github/workflows/windows-setup.yml` runs it on GitHub's Windows runner and packs the result into Setup.
+The C++ runtime is linked into each file, since the DLL loads into every app.
 
 ## Test
 
@@ -48,5 +52,6 @@ field with real keys (see [`pc/windows`](../pc/windows)). The core's own tests a
 
 SebType's own code here is Apache-2.0 ([LICENSE-SebType](../LICENSE-SebType)). The candidate window is SebType's
 code that takes Weasel's layout numbers (margins, spacing, corner radii, the aqua colours) from
-[Weasel](https://github.com/rime/weasel) (GPL-3.0) as settings, not its code. librime (BSD-3-Clause) and
-Mozc (BSD-3-Clause) keep their licences.
+[Weasel](https://github.com/rime/weasel) (GPL-3.0) as settings, not its code. `zh.dict` (CC BY-SA 4.0,
+[data/chinese/LICENSE](../data/chinese/LICENSE)), `wb86.dict` (LGPL-3.0-or-later,
+[data/wubi/LICENSE](../data/wubi/LICENSE)), and Mozc (BSD-3-Clause) keep their licences.

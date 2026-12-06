@@ -1,13 +1,12 @@
 # Builds SebType's Windows text service and server (windows/, over core/):
-#   windows/build.ps1 -Rime <dir> [-Out <dir>] [-Work <dir>] [-LlamaPrebuilt <dir>]
-# -Rime holds SebType's librime as pc/windows/rime/build.ps1 leaves it (include\, lib\rime.lib,
-# rime.dll). Needs Visual Studio 2022 with C++, vcpkg ($env:VCPKG_INSTALLATION_ROOT), Python and curl
+#   windows/build.ps1 [-Out <dir>] [-Work <dir>] [-LlamaPrebuilt <dir>]
+# Needs Visual Studio 2022 with C++, vcpkg ($env:VCPKG_INSTALLATION_ROOT), Python and git
 # (GitHub's windows-2022 runner has them; .github/workflows/windows-setup.yml runs this). Writes
-# sebtype-server.exe and sebtype.dll (64-bit), x86\sebtype.dll (for 32-bit apps), 中文's model chinese.gguf
-# and licenses\, the licences of what the server links in, to -Out. -LlamaPrebuilt holds (or receives)
-# prebuilt llama.cpp static libraries, headers and LICENSE so llama.cpp is not rebuilt on every run (#727).
+# sebtype-server.exe and sebtype.dll (64-bit), x86\sebtype.dll (for 32-bit apps), 中文's model chinese.gguf,
+# SebType's zero-GPL Chinese dictionaries zh.dict and wb86.dict, and licenses\, the licences of what the
+# server links in and bundles, to -Out. -LlamaPrebuilt holds (or receives) prebuilt llama.cpp static
+# libraries, headers and LICENSE so llama.cpp is not rebuilt on every run (#727).
 param(
-  [Parameter(Mandatory = $true)][string]$Rime,
   [string]$Out = (Join-Path $PSScriptRoot '..\build\windows'),
   [string]$Work = (Join-Path $PSScriptRoot '..\build\windows-work'),
   [string]$LlamaPrebuilt = ''
@@ -20,7 +19,6 @@ function Invoke-Checked([string]$what, [scriptblock]$cmd) {
   if ($LASTEXITCODE) { throw "$what failed with exit code $LASTEXITCODE" }
 }
 
-$Rime = (Resolve-Path $Rime).Path
 New-Item -ItemType Directory -Force $Out, "$Out\x86", $Work | Out-Null
 $Out = (Resolve-Path $Out).Path
 $Work = (Resolve-Path $Work).Path
@@ -28,9 +26,9 @@ $src = $PSScriptRoot
 
 Invoke-Checked 'make icons' { python -I "$src\make_icons.py" "$src\..\pc\icons" "$Work\icons" }
 
-# Protobuf for the core's Mozc protocol and OpenCC for 中文's model's 繁 (#495), with the C++ runtime linked in like
-# everything else here. A release-only static triplet as both target and host avoids building duplicate
-# x64-windows host copies of Abseil/Protobuf and unused Debug libs (#727).
+# Protobuf for the core's Mozc protocol and OpenCC (required by core/CMakeLists.txt's sebtype-chinese target),
+# with the C++ runtime linked in like everything else here. A release-only static triplet as both target and
+# host avoids building duplicate x64-windows host copies of Abseil/Protobuf and unused Debug libs (#727).
 $vcpkg = $env:VCPKG_INSTALLATION_ROOT
 $triplet = 'x64-windows-static-rel'
 $triplets = (New-Item -ItemType Directory -Force "$Work\triplets").FullName
@@ -101,7 +99,7 @@ if (-not $llamaReady) {
   Set-Content $llamaStamp $llamaExpected
 }
 
-$common = @("-DRIME_ROOT=$Rime", "-DSEBTYPE_ICONS=$Work\icons")
+$common = @("-DSEBTYPE_ICONS=$Work\icons")
 Invoke-Checked 'configure x64' {
   cmake -S $src -B "$Work\x64" -A x64 @common "-DCMAKE_TOOLCHAIN_FILE=$vcpkg\scripts\buildsystems\vcpkg.cmake" `
     "-DVCPKG_TARGET_TRIPLET=$triplet" "-DVCPKG_HOST_TRIPLET=$triplet" "-DVCPKG_OVERLAY_TRIPLETS=$triplets" `
@@ -110,19 +108,27 @@ Invoke-Checked 'configure x64' {
 Invoke-Checked 'build x64' { cmake --build "$Work\x64" --config Release --parallel }
 Invoke-Checked 'candidate layout test' { & "$Work\x64\Release\candidate-layout-test.exe" }
 Invoke-Checked 'pipe test' { & "$Work\x64\Release\pipe-test.exe" }
+Invoke-Checked 'rime migrate test' { & "$Work\x64\Release\rime-migrate-test.exe" }
 # 32-bit apps load a 32-bit text service; it reaches the 64-bit server over its pipe.
 Invoke-Checked 'configure x86' { cmake -S $src -B "$Work\x86" -A Win32 @common -DSEBTYPE_TIP_ONLY=ON }
 Invoke-Checked 'build x86' { cmake --build "$Work\x86" --config Release --parallel }
 
-Copy-Item "$Work\x64\Release\sebtype-server.exe", "$Work\x64\Release\sebtype.dll", "$src\..\engines\sebtype-lm\chinese.gguf" $Out -Force
+Copy-Item "$Work\x64\Release\sebtype-server.exe", "$Work\x64\Release\sebtype.dll", `
+  "$src\..\engines\sebtype-lm\chinese.gguf", "$src\..\data\chinese\zh.dict", "$src\..\data\wubi\wb86.dict" $Out -Force
 Copy-Item "$Work\x86\Release\sebtype.dll" "$Out\x86" -Force
 
-# The licences of what the server links in (#544): llama.cpp's (ggml's too) with the notices of the code ggml
-# took from llamafile and YaRN, as the phone has them, and those of the vcpkg packages linked: protobuf with
-# Abseil and utf8_range, OpenCC with marisa-trie, darts-clone and RapidJSON (not tclap: only OpenCC's tools).
+# The licences of what the server links in and bundles (#544, #564, #738): llama.cpp's (ggml's too) with the
+# notices of the code ggml took from llamafile and YaRN, SebType's zero-GPL Chinese Pinyin & Wubi 86
+# dictionary notices, and those of the vcpkg packages linked: protobuf with Abseil and utf8_range, OpenCC
+# with marisa-trie, darts-clone and RapidJSON (not tclap: only OpenCC's tools).
 $licences = New-Item -ItemType Directory -Force "$Out\licenses"
-Copy-Item "$LlamaPrebuilt\LICENSE" "$licences\llama.cpp-LICENSE.txt"
-Copy-Item "$src\..\android\native\src\main\assets\licenses\Llamafile-sgemm-LICENSE.txt", "$src\..\android\native\src\main\assets\licenses\YaRN-LICENSE.txt" $licences
+Copy-Item "$LlamaPrebuilt\LICENSE" "$licences\llama.cpp-LICENSE.txt" -Force
+Copy-Item "$src\..\android\native\src\main\assets\licenses\Llamafile-sgemm-LICENSE.txt", `
+  "$src\..\android\native\src\main\assets\licenses\YaRN-LICENSE.txt" $licences -Force
+Copy-Item "$src\..\data\chinese\LICENSE" "$licences\zh-dict-LICENSE.txt" -Force
+Copy-Item "$src\..\data\chinese\SOURCE.txt" "$licences\zh-dict-SOURCE.txt" -Force
+Copy-Item "$src\..\data\wubi\LICENSE" "$licences\wb86-dict-LICENSE.txt" -Force
+Copy-Item "$src\..\data\wubi\SOURCE.txt" "$licences\wb86-dict-SOURCE.txt" -Force
 foreach ($p in 'protobuf', 'abseil', 'utf8-range', 'opencc', 'marisa-trie', 'darts-clone', 'rapidjson') {
-  Copy-Item "$vcpkg\installed\$triplet\share\$p\copyright" "$licences\$p-LICENSE.txt"
+  Copy-Item "$vcpkg\installed\$triplet\share\$p\copyright" "$licences\$p-LICENSE.txt" -Force
 }

@@ -7,8 +7,8 @@ in SebType's folder. Why each step exists: pc/windows/README.md.
   setup.ps1 -User -Languages en,zh,ja           # as the user: settings
   setup.ps1 -Machine -Undo / -User -Undo        # uninstall
 
--Languages lists SebType's languages to set up: en (the US layout first), zh (SebType's 中文: Rime with the
-Chinese data) and ja (SebType's 日本語: Mozc). Both are profiles of SebType's text service (windows/, #190),
+-Languages lists SebType's languages to set up: en (the US layout first), zh (SebType's 中文: Pinyin and
+Wubi 86) and ja (SebType's 日本語: Mozc). Both are profiles of SebType's text service (windows/, #190),
 which Setup installs and registers next to this file with its server. A language set up before and left out now is removed as at
 uninstall, its learned words deleted. Safe to rerun: an upgrade reruns both with the new files and keeps
 learned words. -User saves how the account was before its first run (%LOCALAPPDATA%\SebType\setup.json
@@ -75,7 +75,7 @@ function Get-MozcProduct {  # the OSS Mozc MSI's product code, if installed
   if ($key) { $key.PSChildName }
 }
 $Server = Join-Path $PSScriptRoot 'sebtype-server.exe'
-# This session's SebType server: /quit saves the learned words, and it lets go of the Rime folder.
+# This session's SebType server: /quit saves the learned words and releases mapped dictionaries.
 function Get-Server { Get-Process sebtype-server -ErrorAction SilentlyContinue | Where-Object SessionId -EQ (Get-Process -Id $PID).SessionId }
 function Stop-Server {
   if (Get-Server) {
@@ -135,12 +135,12 @@ if (-not $User) { throw 'say -Machine or -User' }
 
 # ======================================================================================== the user
 $RimeUser = Join-Path $env:APPDATA 'Rime'
+$ZhUser = Join-Path $env:APPDATA 'SebType\chinese'
 $MozcUser = Join-Path $env:USERPROFILE 'AppData\LocalLow\Mozc'
 $StateDir = Join-Path $env:LOCALAPPDATA 'SebType'
 $StateFile = Join-Path $StateDir 'setup.json'
 $ToggleKey = 'HKCU:\Keyboard Layout\Toggle'
 $ToggleNames = 'Hotkey', 'Language Hotkey', 'Layout Hotkey'
-if (-not $RimeData) { $RimeData = Join-Path $PSScriptRoot 'rime-data.zip' }  # not in param(): 5.1 leaves $PSScriptRoot empty there
 New-Item -ItemType Directory -Force $StateDir | Out-Null
 $UserLog = Join-Path $StateDir 'setup.log'
 Start-Transcript -Append $UserLog | Out-Null
@@ -217,20 +217,6 @@ function Set-Keymap([byte[]]$data, [byte[]]$table) {
   [byte[]]($before + (VarInt (41 -shl 3)) + (VarInt 0) + (VarInt (42 -shl 3 -bor 2)) + (VarInt $table.Length) + $table + $after)
 }
 
-# Writes a *.custom.yaml patch, keeping the file's other patches: drops lines matching $drop, then puts
-# $lines right under the first line matching $after ("patch:"). Returns whether it changed the file.
-function Set-RimePatch([string]$file, [string]$drop, [string[]]$lines, [string]$after = '^patch:') {
-  $path = Join-Path $RimeUser $file
-  $old = if (Test-Path $path) { @(Get-Content $path -Encoding utf8) } else { @() }
-  $new = [Collections.Generic.List[string]]::new()
-  $done = $false
-  foreach ($l in @($old | Where-Object { $_ -notmatch $drop })) { $new.Add($l); if (-not $done -and $l -match $after) { $new.AddRange($lines); $done = $true } }
-  if (-not $done) { $new.Add('patch:'); $new.AddRange($lines) }
-  if (($old -join "`n") -eq ($new -join "`n")) { return $false }
-  [IO.File]::WriteAllLines($path, $new)  # UTF-8 without BOM, as Rime expects
-  $true
-}
-
 # How the account was before SebType's first run, so -Undo can put it back. Written before anything changes.
 if (Test-Path $StateFile) {
   $state = Get-Content $StateFile -Raw -Encoding utf8 | ConvertFrom-Json
@@ -255,13 +241,10 @@ if (Test-Path $StateFile) {
     # The text services the account had settings for, without SebType's (see Languages).
     # A new account may have none yet (seen in #271's test user).
     TipKeys = @(Get-ChildItem 'HKCU:\Software\Microsoft\CTF\TIP' -ErrorAction SilentlyContinue | ForEach-Object PSChildName | Where-Object { $_ -notin $Clsid, $WeaselClsid, $MozcClsid })
-    RimeSettingsExisted = Test-Path 'HKCU:\Software\Rime'
-    # Another Rime or Mozc's folders from before SebType: the user's own, put back when SebType goes.
-    RimeBackup = if (Test-Path $RimeUser) { "$backup\Rime" } else { $null }
+    # Another Mozc's folder from before SebType: the user's own, put back when SebType goes.
     MozcBackup = if (Test-Path $MozcUser) { "$backup\Mozc" } else { $null }
   }
   foreach ($name in $ToggleNames) { $state.Toggle | Add-Member $name (Get-RegValue $ToggleKey $name) }
-  if ($state.RimeBackup) { Copy-Item $RimeUser $state.RimeBackup -Recurse }
   if ($state.MozcBackup) { Copy-Item $MozcUser $state.MozcBackup -Recurse }
 }
 function Save-State { $state | ConvertTo-Json -Depth 5 | Set-Content $StateFile -Encoding utf8 }
@@ -285,17 +268,22 @@ if ($removed -and (Test-Path $SyncFile)) {
   Write-Output "user: $(if ($unsent) { 'sync failed' } else { 'synced' }) before learned words are deleted (exit $($p.ExitCode))"
 }
 # Removes a language's learned words, or keeps them in $Unsynced when the sync couldn't send them.
+# Surfaces move/remove failures cleanly instead of silently swallowing errors.
 function Remove-Words([string]$dir, [string]$name) {
-  if (-not $unsent) { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue; return 'deleted' }
   if (-not (Test-Path $dir)) { return 'deleted' }
+  if (-not $unsent) {
+    Remove-Item $dir -Recurse -Force
+    return 'deleted'
+  }
   New-Item -ItemType Directory -Force $Unsynced | Out-Null
-  Move-Item $dir (Join-Path $Unsynced $name)
+  $target = Join-Path $Unsynced $name
+  if (Test-Path $target) { Remove-Item $target -Recurse -Force }
+  Move-Item $dir $target
   $script:kept = $true
-  "kept in $Unsynced\$name, not synced"
+  "kept in $target, not synced"
 }
-# Words kept that way come back when their language is set up again. They replace what is there: at most
-# the Rime or Mozc folder from before SebType, which SebType's folder started from, so it holds those too.
-foreach ($l in @(@('zh', $RimeUser, 'Rime'), @('ja', $MozcUser, 'Mozc'))) {
+# Words kept that way come back when their language is set up again (including legacy Rime unsynced backups).
+foreach ($l in @(@('zh', $ZhUser, 'Chinese'), @('zh', $RimeUser, 'Rime'), @('ja', $MozcUser, 'Mozc'))) {
   $from = Join-Path $Unsynced $l[2]
   if ($l[0] -in $want -and (Test-Path $from)) {
     if ($l[0] -eq 'zh') { Stop-Server } else { Restart-Mozc }
@@ -310,89 +298,17 @@ foreach ($l in @(@('zh', $RimeUser, 'Rime'), @('ja', $MozcUser, 'Mozc'))) {
 }
 Get-Item $Unsynced -ErrorAction SilentlyContinue | Where-Object { -not (Get-ChildItem $_.FullName -Force) } | Remove-Item
 
-# Chinese: the data the phone bundles (data/rime/build.sh), rime-ice's schemas and Lua with 白霜's
-# dictionary, its tables prebuilt. librime uses them as they are because their sources aren't there.
-# Learned words (*.userdb), *.custom.yaml and the user's custom_phrase.txt stay. The marker names the data
-# and the librime it was deployed with, so a new librime redeploys it too.
+# Chinese: SebType's own zero-GPL Pinyin (zh.dict) and Wubi 86 (wb86.dict) engines (#564, #738), installed
+# beside sebtype-server.exe with no Rime deployment step. Existing %APPDATA%\Rime user data is migrated once
+# into %APPDATA%\SebType\chinese via /deploy.
 $redeploy = $false
 if ('zh' -in $want) {
   if (-not (Test-Path $Server)) { throw "SebType's text service isn't installed next to setup.ps1" }
-  $marker = Join-Path $RimeUser 'sebtype-data.txt'
-  $dataId = "$((Get-FileHash $RimeData -Algorithm SHA256).Hash) $((Get-FileHash (Join-Path $PSScriptRoot 'rime.dll') -Algorithm SHA256).Hash)"
-  if ((Get-Content $marker -ErrorAction SilentlyContinue) -ne $dataId) {
-    Write-Output "user: Chinese data into $RimeUser"
-    Stop-Server
-    # Not in %TEMP%: the files keep the zip's fixed 2025 times (data/rime/build.sh), and Windows' Storage
-    # Service deletes such old-looking files there, even while they are unpacked (#537).
-    $tmp = Join-Path $StateDir 'rime-data'
-    Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue  # what a killed run left
-    try {
-      Expand-Archive $RimeData $tmp -Force
-      if (Test-Path (Join-Path $RimeUser 'custom_phrase.txt')) { Remove-Item (Join-Path $tmp 'custom_phrase.txt') -ErrorAction SilentlyContinue }
-      New-Item -ItemType Directory -Force $RimeUser | Out-Null
-      # An app's text service may start a server again meanwhile, which maps the tables (#190): once more.
-      try { Copy-Item (Join-Path $tmp '*') $RimeUser -Recurse -Force }
-      catch { Write-Output "user: copy again after: $_"; Stop-Server; Copy-Item (Join-Path $tmp '*') $RimeUser -Recurse -Force }
-      # An older dictionary source (the user's own rime-ice) would be compiled instead of the prebuilt table.
-      Get-ChildItem (Join-Path $tmp 'build\*.table.bin') | ForEach-Object {
-        Remove-Item (Join-Path $RimeUser "$($_.BaseName -replace '\.table$').dict.yaml") -ErrorAction SilentlyContinue }
-    } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
-    Set-Content $marker $dataId
-    $redeploy = $true
+  foreach ($dict in 'zh.dict', 'wb86.dict') {
+    if (-not (Test-Path (Join-Path $PSScriptRoot $dict))) { throw "$dict isn't installed next to setup.ps1" }
   }
-  # Chinese reads 中文, not 雾凇拼音, in Rime's schema menu (#69). The schema id stays
-  # rime_ice, so learned words stay. Typo correction (#46) weighs a PC keyboard's neighbour keys.
-  # 6 candidates per page (Decisions #2, #163; rime-ice has 5), unless the user has a page size of their own:
-  # the Configurator writes theirs here too, and shows 6 when there is none. Ctrl+Shift+F switches 简/繁 at
-  # any time (Decisions #2, #36), both keysyms, as Shift may send either. All in rime_ice.custom.yaml: Rime puts
-  # default.yaml's menu and key bindings into every schema, so a patch in default.custom.yaml rebuilt all four
-  # of the data's prisms on a first start (#666). Setups and Configurators before 0.3.0 wrote the page size
-  # and the keys there: they leave it, the page size for rime_ice.custom.yaml, and the file goes when nothing
-  # else is left in it. One patch, as two would each put their lines first, and change the file every run;
-  # only when the person has key bindings of their own in rime_ice.custom.yaml do SebType's two go into
-  # their block, as YAML allows one bindings/+ key.
-  $defaults = Join-Path $RimeUser 'default.custom.yaml'
-  $old = @(Get-Content $defaults -Encoding utf8 -ErrorAction SilentlyContinue)
-  $sebtypeDefaults = '^  menu/page_size:|^  # SebType: Ctrl\+Shift\+F|toggle: traditionalization, accept: Control\+Shift\+[fF] \}'
-  $page = @(@(Get-Content (Join-Path $RimeUser 'rime_ice.custom.yaml') -Encoding utf8 -ErrorAction SilentlyContinue) + $old) -match '^  menu/page_size:' | Select-Object -First 1
-  if (-not $page) { $page = '  menu/page_size: 6  # SebType: 6 candidates per page (#163)' }
-  $ours = '^    - \{ when: always, toggle: traditionalization, accept: Control\+Shift\+[fF] \}$'
-  $binds = @('    - { when: always, toggle: traditionalization, accept: Control+Shift+f }'
-    '    - { when: always, toggle: traditionalization, accept: Control+Shift+F }')
-  $own = $false; $in = $false
-  foreach ($l in @(Get-Content (Join-Path $RimeUser 'rime_ice.custom.yaml') -Encoding utf8 -ErrorAction SilentlyContinue)) {
-    if ($l -eq '  key_binder/bindings/+:') { $in = $true }
-    elseif ($in -and $l -match '^(    | *(#.*)?$)') { if ($l -match '^    - ' -and $l -notmatch $ours) { $own = $true } }
-    else { $in = $false }
-  }
-  $names = @('  schema/name: 中文  # SebType: Chinese reads 中文, not 雾凇拼音 (#69)'
-    '  sebtype_typo/keyboard: pc  # SebType: typo correction for a PC keyboard (#46)'
-    $page)
-  if ($own) {
-    $redeploy = (Set-RimePatch 'rime_ice.custom.yaml' '^  (schema/name:|sebtype_typo/keyboard:|menu/page_size:|# SebType: Ctrl\+Shift\+F)' $names) -or $redeploy
-    $redeploy = (Set-RimePatch 'rime_ice.custom.yaml' $ours $binds '^  key_binder/bindings/\+:$') -or $redeploy
-  } else {
-    $redeploy = (Set-RimePatch 'rime_ice.custom.yaml' "^  (schema/name:|sebtype_typo/keyboard:|menu/page_size:|# SebType: Ctrl\+Shift\+F|key_binder/bindings/\+:$)|$ours" @(
-        $names + '  # SebType: Ctrl+Shift+F switches 简/繁 (#36)' + '  key_binder/bindings/+:' + $binds)) -or $redeploy
-  }
-  if ($old -match $sebtypeDefaults) {
-    # A bindings entry goes when SebType's were all it had: its header waits, past blank and comment lines,
-    # for an item of the person's own.
-    $keep = [Collections.Generic.List[string]]::new()
-    $kept = [Collections.Generic.List[string]]::new()
-    $held = $null
-    foreach ($l in $old) {
-      if ($l -match $sebtypeDefaults) { continue }
-      if ($held) {
-        if ($l -match '^ *(#.*)?$') { $kept.Add($l); continue }
-        if ($l -match '^ *- ') { $keep.Add($held) }
-        $keep.AddRange($kept); $kept.Clear(); $held = $null
-      }
-      if ($l -eq '  key_binder/bindings/+:') { $held = $l; continue }
-      $keep.Add($l)
-    }
-    $keep.AddRange($kept)
-    if (@($keep | Where-Object { $_ -notmatch '^(patch:)? *$' })) { [IO.File]::WriteAllLines($defaults, $keep) } else { Remove-Item $defaults }
+  New-Item -ItemType Directory -Force $ZhUser | Out-Null
+  if ((Test-Path $RimeUser) -and -not (Test-Path (Join-Path $ZhUser 'zh_migrated.stamp'))) {
     $redeploy = $true
   }
 }
@@ -448,14 +364,25 @@ Remove-Item "HKCU:\Software\Microsoft\CTF\TIP\$WeaselClsid", "HKCU:\Software\Mic
 for ($i = 0; $i -lt 120 -and (Format-Languages (Get-Languages)) -ne (Format-Languages $list); $i++) { Start-Sleep -Milliseconds 500 }
 if ($i -eq 120) { throw "Windows didn't take the input methods $(Format-Languages $list)" }
 
-# Chinese gone: its learned words with it; a Rime folder from before SebType comes back. After the list
-# above: until then apps' text service would start the server again, which writes the Rime folder anew.
+# Chinese gone: its learned words with it; if upgrading from pre-#564 SebType, preserve/remove the live
+# Rime folder through Remove-Words before restoring any pre-SebType RimeBackup (so unsynced legacy words
+# are never lost when sync fails, and re-adding Chinese does not resurrect deleted words).
+# After the list above: until then apps' text service would start the server again.
 if ('zh' -in $removed) {
   Stop-Server
-  $words = Remove-Words $RimeUser 'Rime'
-  if ($state.RimeBackup) { Copy-Item $state.RimeBackup $RimeUser -Recurse }
+  $words = Remove-Words $ZhUser 'Chinese'
+  if ($state.PSObject.Properties['RimeBackup'] -and $state.RimeBackup) {
+    $rimeWords = Remove-Words $RimeUser 'Rime'
+    if ($rimeWords -ne 'deleted') { $words = "$words; legacy Rime $rimeWords" }
+    Copy-Item $state.RimeBackup $RimeUser -Recurse
+  } elseif (Test-Path (Join-Path $RimeUser 'sebtype-data.txt')) {
+    $rimeWords = Remove-Words $RimeUser 'Rime'
+    if ($rimeWords -ne 'deleted') { $words = "$words; legacy Rime $rimeWords" }
+  }
   Remove-Item "HKCU:\Software\Microsoft\CTF\TIP\$Clsid\LanguageProfile\0x00000804", "HKCU:\Software\Microsoft\CTF\TIP\$WeaselClsid" -Recurse -ErrorAction SilentlyContinue
-  if (-not $state.RimeSettingsExisted) { Remove-Item 'HKCU:\Software\Rime' -Recurse -ErrorAction SilentlyContinue }
+  if ($state.PSObject.Properties['RimeSettingsExisted'] -and -not $state.RimeSettingsExisted) {
+    Remove-Item 'HKCU:\Software\Rime' -Recurse -ErrorAction SilentlyContinue
+  }
   Write-Output "user: Chinese removed, its learned words $words"
 }
 if ('ja' -in $removed) {
@@ -520,15 +447,15 @@ if (-not $Undo) {
     if ($LASTEXITCODE) { throw "scheduling 'SebType update check' failed ($LASTEXITCODE): $($out -join ' ')" }
   } finally { Remove-Item $taskXml -ErrorAction SilentlyContinue }
   Write-Output 'user: daily update check scheduled'
-  # Rime builds the data and patches when it redeploys: in this user's SebType server, or in /deploy
-  # itself when none runs. It returns when Rime is done. Setup starts no server (from an elevated Setup it
-  # would be out of the apps' reach): the text service starts it at the first key, the Run key at logon.
+  # Migrate legacy %APPDATA%\Rime user data into %APPDATA%\SebType\chinese once (runs in this user's server
+  # or locally when none runs). Setup starts no server (from an elevated Setup it would be out of the apps'
+  # reach): the text service starts it at the first key, the Run key at logon.
   if ($redeploy) {
     $t = [Diagnostics.Stopwatch]::StartNew()
     $p = Start-Process -PassThru -FilePath $Server -ArgumentList '/deploy'
-    if (-not $p.WaitForExit(330000)) { Stop-Process -Id $p.Id -Force; throw "Rime's redeploy took over 5 minutes" }
-    if ($p.ExitCode) { throw "Rime's redeploy failed ($($p.ExitCode))" }
-    Write-Output "user: Rime redeployed in $([int]$t.Elapsed.TotalSeconds) s"
+    if (-not $p.WaitForExit(330000)) { Stop-Process -Id $p.Id -Force; throw "Chinese deploy/migration took over 5 minutes" }
+    if ($p.ExitCode) { throw "Chinese deploy/migration failed ($($p.ExitCode))" }
+    Write-Output "user: Chinese migrated/deployed in $([int]$t.Elapsed.TotalSeconds) s"
   }
   $state.Chosen = $want
   Save-State
