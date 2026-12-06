@@ -77,6 +77,18 @@ ninja -C "$build" -j "$BUILD_JOBS" zhbench zh_lm_test >> "$out/build.log"
 [[ $model ]] && "$build/zh_lm_test" "$model" | tee -a "$out/test.log" >&2
 [[ ${CHINESE_REF:-} ]] && "$build/zh_lm_test" "$CHINESE_REF" | tee -a "$out/test.log" >&2
 
+# Fixed UTC clock for rime-ice's Lua translators (date_translator, lunar, uuid; #508): otherwise wall-clock
+# time changes sj/dt/ts/xq/rq/nl candidates between runs (and across midnight, xq's OpenCC weekday names).
+export TZ=UTC
+mkdir -p "$work/user"
+cat > "$work/user/rime.lua" <<'EOF'
+local fixed = 1735689600 -- 2025-01-01T00:00:00Z (same epoch as data/rime/build.sh)
+local orig_time, orig_date = os.time, os.date
+os.time = function(t) return t == nil and fixed or orig_time(t) end
+os.date = function(fmt, t) return orig_date(fmt, t == nil and fixed or t) end
+os.clock = function() return 0 end
+EOF
+
 # Rime deploys into the user folder on its first start (unzip keeps mtimes only to 2 s, so it rebuilds the
 # schema); every job then starts from a copy of that folder, so none of them measures the deploy.
 head -1 $here/sets/sent-chat.tsv > "$work/prime.tsv"
