@@ -1541,6 +1541,202 @@ TEST_F(EnglishTest, APersonalWordThatIsAlsoAShortcutStaysAWord) {
     en->clear();
   }
 }
+
+// #739: 9-key (T9) English decoding of digits, contractions, prefix completions, Backspace, and QWERTY coexistence.
+TEST_F(EnglishTest, EnglishT9DecodesWordsContractionsAndCompletions) {
+  start("");
+  en->setKeys(Keys::NineKey, false);
+
+  type("43556");
+  EXPECT_EQ(en->preedit().text(), "hello");
+  EXPECT_EQ(list().at(0), "hello");
+  EXPECT_EQ(en->highlighted(), 0);
+  type(" ");
+  EXPECT_EQ(en->takeCommit(), "hello ");
+
+  type("843");
+  EXPECT_EQ(en->preedit().text(), "the");
+  type(" ");
+  EXPECT_EQ(en->takeCommit(), "the ");
+
+  // Contractions decode both without and with an explicit apostrophe.
+  en->setContext("I ");
+  type("3668");
+  EXPECT_TRUE(lists("don't")) << testing::PrintToString(list());
+  EXPECT_EQ(list().at(0), "don't") << testing::PrintToString(list());
+  type(" ");
+  EXPECT_EQ(en->takeCommit(), "don't ");
+
+  en->setContext("I ");
+  type("366'8");
+  EXPECT_EQ(list().at(0), "don't") << testing::PrintToString(list());
+  type(" ");
+  EXPECT_EQ(en->takeCommit(), "don't ");
+
+  // Backspace pops the last T9 digit and keeps prefix completions (4355 -> hello).
+  en->setContext("");
+  type("43556");
+  EXPECT_EQ(en->preedit().text(), "hello");
+  en->key({0xff08, 0, false});
+  en->settle();
+  EXPECT_TRUE(lists("hello")) << testing::PrintToString(list());
+  en->clear();
+
+  // Longer prefix completion (4676782 -> important).
+  type("4676782");
+  EXPECT_TRUE(lists("important")) << testing::PrintToString(list());
+  en->clear();
+
+  // Switching back to 26-key QWERTY passes digits straight through as literal characters.
+  en->setKeys(Keys::Letters, false);
+  EXPECT_FALSE(en->key({'4', 0, false}));
+  EXPECT_FALSE(en->composing());
+}
+
+// #739: SebType's English LM disambiguates colliding T9 sequences by context (46 -> go vs in, 3668 -> don't).
+TEST_F(EnglishTest, EnglishT9ContextDisambiguatesWithLanguageModel) {
+  en->setKeys(Keys::NineKey, false);
+  // Load the model once.
+  type("4");
+  en->key({0xff08, 0, false});
+  ASSERT_TRUE(ready(0));
+
+  auto decodeInContext = [&](const std::string &ctx, const std::string &digits) {
+    en->setContext(ctx);
+    for (size_t i = 0; i < digits.size(); i++) {
+      en->key({static_cast<uint32_t>(digits[i]), 0, false});
+      if (i + 1 < digits.size()) en->settle();
+    }
+    const int before = readyCount();
+    en->settle();
+    EXPECT_TRUE(ready(before)) << ctx << " + " << digits;
+    const auto shown = list();
+    type(" ");
+    return std::pair{en->takeCommit(), shown};
+  };
+
+  {
+    const auto [commit, shown] = decodeInContext("Let's ", "46");
+    EXPECT_EQ(commit, "go ") << testing::PrintToString(shown);
+  }
+  {
+    const auto [commit, shown] = decodeInContext("I live ", "46");
+    EXPECT_EQ(commit, "in ") << testing::PrintToString(shown);
+  }
+  {
+    const auto [commit, shown] = decodeInContext("I ", "3668");
+    EXPECT_EQ(commit, "don't ") << testing::PrintToString(shown);
+  }
+  {
+    // Unambiguous sequence (tomorrow) resolves immediately without waiting for LM disambiguation.
+    en->setContext("See you ");
+    type("86667769");
+    EXPECT_EQ(list().at(0), "tomorrow") << testing::PrintToString(list());
+    type(" ");
+    EXPECT_EQ(en->takeCommit(), "tomorrow ");
+  }
+}
+
+// #739: Shift on the first tap capitalises the word; Caps Lock (Shift on all taps) uppercases it; internal caps stay.
+TEST_F(EnglishTest, EnglishT9CapitalizationShiftAndCapsLock) {
+  start("");
+  en->setKeys(Keys::NineKey, false);
+
+  en->key({'4', mod::Shift, false});
+  en->settle();
+  type("3556");
+  EXPECT_EQ(en->preedit().text(), "Hello");
+  type(" ");
+  EXPECT_EQ(en->takeCommit(), "Hello ");
+
+  for (char d : std::string("43556")) {
+    en->key({static_cast<uint32_t>(d), mod::Shift, false});
+    en->settle();
+  }
+  EXPECT_EQ(en->preedit().text(), "HELLO");
+  type(" ");
+  EXPECT_EQ(en->takeCommit(), "HELLO ");
+
+  // Shift-first on a contraction capitalises cleanly.
+  en->setContext("");
+  en->key({'3', mod::Shift, false});
+  en->settle();
+  type("668");
+  EXPECT_EQ(list().at(0), "Don't") << testing::PrintToString(list());
+  type(" ");
+  EXPECT_EQ(en->takeCommit(), "Don't ");
+
+  // Internal capitals in personal words (iPhone) stay on first-tap Shift, and uppercase on Caps Lock.
+  Settings s;
+  s.englishWords = {{"iPhone", 250, ""}};
+  en->applySettings(s, true);
+  en->setContext("");
+  en->key({'4', mod::Shift, false});
+  en->settle();
+  type("74663");
+  EXPECT_EQ(list().at(0), "iPhone") << testing::PrintToString(list());
+  en->clear();
+
+  for (char d : std::string("474663")) {
+    en->key({static_cast<uint32_t>(d), mod::Shift, false});
+    en->settle();
+  }
+  EXPECT_EQ(list().at(0), "IPHONE") << testing::PrintToString(list());
+  en->clear();
+}
+
+// #739: Personal words, shortcuts, learned words, and literal/OOV fallback in 9-key English.
+TEST_F(EnglishTest, EnglishT9PersonalWordsLearnedWordsAndOovFallback) {
+  en->setKeys(Keys::NineKey, false);
+  // Load model so we also test user-word boosting against LM scores.
+  type("4");
+  en->key({0xff08, 0, false});
+  ASSERT_TRUE(ready(0));
+
+  Settings s;
+  s.englishWords = {{"SebType", 250, ""}, {"On my way!", 250, "omw"}};
+  en->applySettings(s, true);
+
+  en->setContext("Using ");
+  type("7328973");
+  EXPECT_EQ(list().at(0), "SebType") << testing::PrintToString(list());
+  type(" ");
+  EXPECT_EQ(en->takeCommit(), "SebType ");
+
+  en->setContext("");
+  for (char d : std::string("669")) en->key({static_cast<uint32_t>(d), 0, false});
+  const int beforeShortcut = readyCount();
+  en->settle();
+  ASSERT_TRUE(ready(beforeShortcut));
+  EXPECT_EQ(list().at(0), "On my way!") << testing::PrintToString(list());
+  en->clear();
+
+  // Literal OOV entry (long-press / multi-tap letters) stays exact, commits, and is learned for future T9 taps.
+  en->setContext("Meet ");
+  type("Zorbleq");
+  EXPECT_EQ(en->preedit().text(), "Zorbleq");
+  EXPECT_EQ(list().at(0), "Zorbleq") << testing::PrintToString(list());
+  en->selectAt(0);
+  EXPECT_EQ(en->takeCommit(), "Zorbleq ");
+
+  en->setContext("Meet ");
+  type("9672537");
+  EXPECT_TRUE(lists("Zorbleq")) << testing::PrintToString(list());
+  EXPECT_EQ(list().at(0), "Zorbleq") << testing::PrintToString(list());
+  type(" ");
+  EXPECT_EQ(en->takeCommit(), "Zorbleq ");
+
+  // Pure OOV digit sequence with no dictionary matches or completions still produces a non-empty preedit and fallback.
+  en->setContext("");
+  type("999999");
+  const std::string fallback = en->preedit().text();
+  EXPECT_EQ(fallback.size(), 6u);
+  const auto oov = list();
+  EXPECT_EQ(oov.at(0), fallback) << testing::PrintToString(oov);
+  EXPECT_TRUE(std::ranges::find(oov, "999999") != oov.end()) << testing::PrintToString(oov);
+  type(" ");
+  EXPECT_EQ(en->takeCommit(), fallback + " ");
+}
 #endif
 
 #ifdef SEBTYPE_CHINESE_MODEL

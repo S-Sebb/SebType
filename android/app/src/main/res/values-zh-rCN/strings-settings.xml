@@ -21,6 +21,9 @@
     <string name="sebtype_settings_globe_ja">日本語</string>
     <string name="sebtype_settings_zh_engine">雾凇拼音</string>
     <string name="sebtype_settings_ja_engine">Mozc 罗马字</string>
+    <string name="sebtype_settings_layout">键盘布局</string>
+    <string name="sebtype_settings_layout_qwerty">26键（全键盘）</string>
+    <string name="sebtype_settings_layout_9key">9键（九宫格）</string>
     <string name="sebtype_settings_autocorrect">自动纠正</string>
     <string name="sebtype_settings_capitalise">句首大写</string>
     <string name="sebtype_settings_double_space">连按两次空格输入句号</string>

@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cctype>
 #include <cmath>
+#include <deque>
 #include <map>
 #include <string_view>
 #include <unordered_set>
@@ -38,6 +39,9 @@
 #include "dictionary/utils/dict_file_writing_utils.h"
 #include "dictionary/utils/file_utils.h"
 #include "sebtype_lm.h"
+#include "suggest/core/dicnode/dic_node.h"
+#include "suggest/core/dicnode/dic_node_utils.h"
+#include "suggest/core/dicnode/dic_node_vector.h"
 #include "suggest/core/dictionary/dictionary.h"
 #include "suggest/core/layout/proximity_info.h"
 #include "suggest/core/result/suggestion_results.h"
@@ -352,6 +356,143 @@ latinime::NgramContext ngramContext(const std::string &context) {
   return latinime::NgramContext(prev, counts, bos, kPrevWords);
 }
 
+// --- 9-key (T9) English decoding (#739) ---
+
+// Fold ASCII and Latin-1 accented letters to base lowercase a-z for 9-key digit matching.
+char baseAsciiLetter(char32_t c) {
+  c = lowerCase(c);
+  if (c >= 'a' && c <= 'z') return char(c);
+  if (c >= 0xe0 && c <= 0xe5) return 'a';
+  if (c == 0xe7) return 'c';
+  if (c >= 0xe8 && c <= 0xeb) return 'e';
+  if (c >= 0xec && c <= 0xef) return 'i';
+  if (c == 0xf1) return 'n';
+  if ((c >= 0xf2 && c <= 0xf6) || c == 0xf8) return 'o';
+  if (c >= 0xf9 && c <= 0xfc) return 'u';
+  if (c == 0xfd || c == 0xff) return 'y';
+  return 0;
+}
+
+char t9Digit(char32_t c) {
+  const char b = baseAsciiLetter(c);
+  if (!b) return 0;
+  static constexpr char kMap[26] = {
+      '2', '2', '2', '3', '3', '3', '4', '4', '4', '5', '5', '5', '6',
+      '6', '6', '7', '7', '7', '7', '8', '8', '8', '9', '9', '9', '9',
+  };
+  return kMap[b - 'a'];
+}
+
+const char *t9Letters(char digit) {
+  switch (digit) {
+    case '2': return "abc";
+    case '3': return "def";
+    case '4': return "ghi";
+    case '5': return "jkl";
+    case '6': return "mno";
+    case '7': return "pqrs";
+    case '8': return "tuv";
+    case '9': return "wxyz";
+    default: return "";
+  }
+}
+
+struct T9Step {
+  char digit = 0;       // '2'..'9' for T9 tap, or 0 for explicit apostrophe
+  char32_t literal = 0; // non-zero when explicitly entered (long-press letter, multi-tap, or apostrophe)
+  bool upper = false;   // Shift / auto-caps active on this tap
+};
+
+bool t9StepMatches(const T9Step &step, char32_t cp) {
+  if (step.literal) {
+    if (step.literal == '\'') return asciiApostrophe(cp) == '\'';
+    return lowerCase(cp) == step.literal || baseAsciiLetter(cp) == char(step.literal);
+  }
+  return step.digit != 0 && t9Digit(cp) == step.digit;
+}
+
+struct T9Candidate {
+  std::string word;
+  int prob = 0;
+  bool exact = true;
+  bool fromUser = false;
+  bool fromMain = false;
+  bool shortcut = false;
+};
+
+std::string applyT9Case(const std::string &word, const std::vector<T9Step> &steps) {
+  if (steps.empty() || word.empty()) return word;
+  const bool anyUpper = std::any_of(steps.begin(), steps.end(), [](const T9Step &s) { return s.upper; });
+  if (!anyUpper) return word;
+  const bool allUpper = steps.size() > 1 &&
+                        std::all_of(steps.begin(), steps.end(), [](const T9Step &s) { return s.upper || s.literal == '\''; });
+  auto cps = codePoints(word);
+  if (allUpper) {
+    for (int &c : cps) c = int(upperCase(c));
+    return utf8(cps);
+  }
+  if (!steps[0].upper) return word;
+  // Preserve internal capitals (e.g. iPhone, SebType) when only the first tap was capitalised (#568).
+  if (std::any_of(cps.begin() + std::min<size_t>(1, cps.size()), cps.end(),
+                  [](int c) { return char32_t(c) != lowerCase(c); }))
+    return word;
+  cps[0] = int(upperCase(cps[0]));
+  return utf8(cps);
+}
+
+std::string t9LiteralString(const std::vector<T9Step> &steps, const std::string &bestPrefix) {
+  const bool allLiteral = std::all_of(steps.begin(), steps.end(), [](const T9Step &s) { return s.literal != 0; });
+  if (allLiteral) {
+    std::vector<int> cps;
+    cps.reserve(steps.size());
+    for (const T9Step &s : steps) cps.push_back(int(s.upper ? upperCase(s.literal) : s.literal));
+    return utf8(cps);
+  }
+  std::vector<int> prefixCps = codePoints(bestPrefix);
+  std::vector<int> out;
+  out.reserve(steps.size());
+  size_t pIdx = 0;
+  for (size_t i = 0; i < steps.size(); i++) {
+    if (steps[i].literal) {
+      out.push_back(int(steps[i].literal));
+      if (pIdx < prefixCps.size()) pIdx++;
+    } else if (pIdx < prefixCps.size()) {
+      while (pIdx < prefixCps.size() && prefixCps[pIdx] == '\'') pIdx++;
+      if (pIdx < prefixCps.size() && t9StepMatches(steps[i], char32_t(prefixCps[pIdx]))) {
+        out.push_back(int(lowerCase(char32_t(prefixCps[pIdx++]))));
+      } else {
+        const char *ls = t9Letters(steps[i].digit);
+        out.push_back(ls[0] ? int(ls[0]) : int(steps[i].digit));
+      }
+    } else {
+      const char *ls = t9Letters(steps[i].digit);
+      out.push_back(ls[0] ? int(ls[0]) : int(steps[i].digit));
+    }
+  }
+  return applyT9Case(utf8(out), steps);
+}
+
+std::string t9DigitString(const std::vector<T9Step> &steps) {
+  std::string out;
+  for (const T9Step &s : steps) {
+    if (s.digit) out += s.digit;
+    else if (s.literal) out += utf8(s.literal);
+  }
+  return out;
+}
+
+std::string t9PrefixOf(const std::string &word, size_t stepCount) {
+  const auto cps = codePoints(word);
+  std::vector<int> out;
+  size_t matched = 0;
+  for (int cp : cps) {
+    if (matched >= stepCount) break;
+    out.push_back(cp);
+    if (asciiApostrophe(char32_t(cp)) != '\'') matched++;
+  }
+  return utf8(out);
+}
+
 // A dictionary and the decoder's session on it.
 struct Lexicon {
   std::unique_ptr<Dictionary> dict;
@@ -418,6 +559,134 @@ struct Lexicon {
     const auto cps = codePoints(word);
     return has(word) &&
            dict->getWordProperty(latinime::CodePointArrayView(cps)).getUnigramProperty().isPossiblyOffensive();
+  }
+
+  // Walks the Patricia trie for a 9-key T9 step sequence, collecting exact matches (including contractions
+  // with an omitted apostrophe and shortcuts) plus bounded prefix completions.
+  std::vector<T9Candidate> t9Suggest(const std::vector<T9Step> &steps, const latinime::NgramContext &context,
+                                     bool isUserLexicon, std::string *bestPrefixOut) const {
+    const auto *policy = dict->getDictionaryStructurePolicy();
+    if (!policy || steps.empty()) return {};
+    latinime::WordIdArray<MAX_PREV_WORD_COUNT_FOR_N_GRAM> prevIdsBuf;
+    const auto prevIds = context.getPrevWordIds(policy, &prevIdsBuf, true);
+    latinime::DicNode root;
+    latinime::DicNodeUtils::initAsRoot(policy, prevIds, &root);
+
+    constexpr size_t kMaxFrontier = 512;
+    constexpr int kMaxCompletionVisits = 400;
+    constexpr int kMaxExtraDepth = 8;
+
+    auto extractWord = [](const latinime::DicNode &node) {
+      const int *buf = node.getOutputWordBuf();
+      const int len = node.getNodeCodePointCount();
+      return utf8(std::vector<int>(buf, buf + len));
+    };
+
+    std::vector<latinime::DicNode> frontier;
+    frontier.push_back(root);
+    size_t matchedDepth = 0;
+    for (size_t idx = 0; idx < steps.size(); idx++) {
+      std::vector<latinime::DicNode> next;
+      for (const auto &node : frontier) {
+        latinime::DicNodeVector children;
+        latinime::DicNodeUtils::getAllChildDicNodes(&node, policy, &children);
+        const int n = children.getSizeAndLock();
+        for (int i = 0; i < n; i++) {
+          const latinime::DicNode *ch = children[i];
+          const char32_t cp = char32_t(ch->getNodeCodePoint());
+          if (t9StepMatches(steps[idx], cp)) {
+            if (next.size() < kMaxFrontier) next.push_back(*ch);
+          } else if (idx > 0 && steps[idx].literal == 0 && cp == '\'') {
+            // Optional omitted apostrophe inside contractions (e.g. 3668 -> don't, 46 -> I'm).
+            latinime::DicNodeVector afterApos;
+            latinime::DicNodeUtils::getAllChildDicNodes(ch, policy, &afterApos);
+            const int m = afterApos.getSizeAndLock();
+            for (int j = 0; j < m; j++) {
+              const latinime::DicNode *gc = afterApos[j];
+              if (t9StepMatches(steps[idx], char32_t(gc->getNodeCodePoint())) && next.size() < kMaxFrontier)
+                next.push_back(*gc);
+            }
+          }
+        }
+      }
+      if (next.empty()) break;
+      frontier = std::move(next);
+      matchedDepth = idx + 1;
+    }
+
+    if (matchedDepth < steps.size()) {
+      if (bestPrefixOut && matchedDepth > 0 && !frontier.empty() && matchedDepth > codePoints(*bestPrefixOut).size()) {
+        int bestProb = -1;
+        std::string best = extractWord(frontier.front());
+        for (const auto &node : frontier) {
+          if (!node.isTerminalDicNode()) continue;
+          const auto attrs = policy->getWordAttributesInContext(prevIds, node.getWordId(), nullptr);
+          if (!attrs.isBlacklisted() && !attrs.isPossiblyOffensive() && !attrs.isNotAWord() &&
+              attrs.getProbability() > bestProb) {
+            bestProb = attrs.getProbability();
+            best = extractWord(node);
+          }
+        }
+        *bestPrefixOut = std::move(best);
+      }
+      return {};
+    }
+
+    std::vector<T9Candidate> exact, completions;
+    for (const auto &node : frontier) {
+      if (!node.isTerminalDicNode()) continue;
+      const int wordId = node.getWordId();
+      const auto attrs = policy->getWordAttributesInContext(prevIds, wordId, nullptr);
+      if (attrs.isBlacklisted() || attrs.isPossiblyOffensive()) continue;
+      if (!attrs.isNotAWord() && attrs.getProbability() != NOT_A_PROBABILITY) {
+        exact.push_back({extractWord(node), attrs.getProbability(), true, isUserLexicon, !isUserLexicon, false});
+      }
+      auto it = policy->getShortcutIterator(wordId);
+      while (it.hasNextShortcutTarget()) {
+        int target[kMaxWordLength];
+        int targetLen = 0;
+        bool isAllowed = false;
+        it.nextShortcutTarget(kMaxWordLength, target, &targetLen, &isAllowed);
+        if (targetLen > 0) {
+          const std::string targetWord = utf8(std::vector<int>(target, target + targetLen));
+          const int shortcutProb = attrs.getProbability() != NOT_A_PROBABILITY ? attrs.getProbability() : 160;
+          exact.push_back({targetWord, shortcutProb, true, isUserLexicon, !isUserLexicon, isUserLexicon});
+        }
+      }
+    }
+
+    // Bounded BFS for prefix completions (e.g. 4355 -> hello, 467678 -> important).
+    std::deque<std::pair<latinime::DicNode, int>> q;
+    for (const auto &node : frontier) {
+      if (node.hasChildren() || !node.isLeavingNode()) q.emplace_back(node, 0);
+    }
+    int visits = 0;
+    while (!q.empty() && visits < kMaxCompletionVisits) {
+      auto [cur, depth] = std::move(q.front());
+      q.pop_front();
+      if (depth >= kMaxExtraDepth) continue;
+      latinime::DicNodeVector children;
+      latinime::DicNodeUtils::getAllChildDicNodes(&cur, policy, &children);
+      const int n = children.getSizeAndLock();
+      for (int i = 0; i < n && visits < kMaxCompletionVisits; i++) {
+        visits++;
+        const latinime::DicNode *ch = children[i];
+        if (ch->isTerminalDicNode()) {
+          const auto attrs = policy->getWordAttributesInContext(prevIds, ch->getWordId(), nullptr);
+          if (!attrs.isBlacklisted() && !attrs.isPossiblyOffensive() && !attrs.isNotAWord() &&
+              attrs.getProbability() != NOT_A_PROBABILITY) {
+            completions.push_back({extractWord(*ch), attrs.getProbability(), false, isUserLexicon, !isUserLexicon, false});
+          }
+        }
+        if ((ch->hasChildren() || !ch->isLeavingNode()) && int(q.size()) < kMaxCompletionVisits)
+          q.emplace_back(*ch, depth + 1);
+      }
+    }
+    std::sort(completions.begin(), completions.end(),
+              [](const T9Candidate &a, const T9Candidate &b) { return a.prob > b.prob; });
+    if (completions.size() > size_t(kMaxResults)) completions.resize(kMaxResults);
+    exact.insert(exact.end(), completions.begin(), completions.end());
+    return exact;
   }
 };
 
@@ -530,8 +799,19 @@ class English : public Engine {
     }
     const bool afterPick = std::exchange(afterPick_, false);
     leaveTail();
+    const bool t9 = t9Active();
     if (k.sym == ks::BackSpace) {
       if (correction) return revert(*correction);
+      if (t9Composing()) {
+        t9Steps_.pop_back();
+        if (t9Steps_.empty()) {
+          resetWord();
+          changed();
+        } else {
+          t9DecodeNow();
+        }
+        return true;
+      }
       if (typed_.empty()) {
         if (reopenBeforeDeleted()) return true;
         dropLastChar();
@@ -542,7 +822,29 @@ class English : public Engine {
       typedChanged();
       return true;
     }
+    if (t9 && ((c >= '2' && c <= '9') || isLetter(c) || (asciiApostrophe(c) == '\'' && t9Composing()))) {
+      if (phantom && asciiApostrophe(c) != '\'') {
+        if (t9Composing()) commitWord(decision(), false);
+        else if (!typed_.empty()) commitWord(utf8(typed_), false);
+        commit_ += " ";
+        context_ += " ";
+      }
+      if (!typed_.empty()) commitTyped();
+      if (t9Steps_.empty()) loadModel();
+      if (t9Steps_.size() < size_t(kMaxWordLength) - 1) {
+        if (c >= '2' && c <= '9') {
+          t9Steps_.push_back({char(c), 0, (k.mods & (mod::Shift | mod::Lock)) != 0});
+        } else if (isLetter(c)) {
+          t9Steps_.push_back({t9Digit(c), lowerCase(c), c != lowerCase(c)});
+        } else {
+          t9Steps_.push_back({0, '\'', false});
+        }
+        t9DecodeNow();
+      }
+      return true;
+    }
     if (isLetter(c) || (asciiApostrophe(c) == '\'' && !typed_.empty())) {
+      if (t9Composing()) commitWord(decision(), false);
       if (phantom && asciiApostrophe(c) != '\'') {  // either apostrophe is the only word connector
         if (!typed_.empty()) commitWord(utf8(typed_), false);
         commit_ += " ";
@@ -556,7 +858,7 @@ class English : public Engine {
       return true;
     }
     if (k.sym == ks::Return || k.sym == ks::KP_Enter || k.sym == ks::Tab) {
-      if (!typed_.empty()) commitWord(decision(), false);
+      if (composing()) commitWord(decision(), false);
       context_ += k.sym == ks::Tab ? "\t" : "\n";
       changed();
       return false;  // the frontend does the field's action or types it
@@ -565,7 +867,7 @@ class English : public Engine {
       const auto now = std::chrono::steady_clock::now();
       const auto lastSpace = std::exchange(lastSpace_, c == ' ' ? now : std::chrono::steady_clock::time_point{});
       // Two spaces after a word (or a space after a picked one): ". ", as AOSP's double-space period.
-      if (c == ' ' && doubleSpacePeriod_ && typed_.empty() && (afterPick || now - lastSpace < kDoubleSpace) &&
+      if (c == ' ' && doubleSpacePeriod_ && !composing() && (afterPick || now - lastSpace < kDoubleSpace) &&
           spaceEndsSentence()) {
         context_.pop_back();
         edit_.deleteBefore = 1;
@@ -575,11 +877,13 @@ class English : public Engine {
         changed();
         return true;
       }
-      const bool quoteSpace = phantom && c == '"' && !insideQuoteOrAfterDigit(context_ + utf8(typed_));
+      const bool quoteSpace = phantom && c == '"' && !insideQuoteOrAfterDigit(context_ + currentPreeditText());
       if (afterPick && joinsWord(c) && context_.ends_with(' ')) {
         // "word" picked, then ".": "word. " (#39); a space the user typed keeps the period where it is.
         context_.pop_back();
         edit_.deleteBefore = 1;
+      } else if (t9Composing()) {
+        commitWord(decision(), false);
       } else if (!typed_.empty()) {
         Correction last{typed_, xs_, ys_, decision(), {}, utf8(c)};
         last.learned = commitWord(last.committed, false);
@@ -595,7 +899,8 @@ class English : public Engine {
     }
     // Digits, symbols and the keys that move the cursor: the word stays as typed, and after a revert the space
     // it took comes back before a digit or a symbol, as in today's app.
-    commitTyped();
+    if (t9Composing()) commitWord(decision(), false);
+    else commitTyped();
     if (phantom && c && spaceBeforeAfterRevert(c)) commit_ += " ", context_ += " ";
     if (c) context_ += utf8(c);
     changed();
@@ -604,6 +909,11 @@ class English : public Engine {
 
   bool settle() override {
     if (!decodePending_) return false;
+    if (t9Composing()) {
+      decodePending_ = false;
+      t9DispatchLm();
+      return true;
+    }
     update();
     return true;
   }
@@ -617,12 +927,20 @@ class English : public Engine {
   Edit takeEdit() override { return std::exchange(edit_, {}); }
 
   Preedit preedit() override {
+    if (t9Composing()) {
+      takeRanking();
+      if (t9Preedit_.empty()) return {};
+      return {{{t9Preedit_, true, false}}, int(t9Preedit_.size())};
+    }
     if (typed_.empty()) return {};
     const std::string text = utf8(typed_);
     return {{{text, true, false}}, int(utf8(std::vector(typed_.begin(), typed_.end() - tail_)).size())};
   }
-  bool composing() override { return !typed_.empty(); }
-  void flush() override { commitTyped(); }
+  bool composing() override { return !typed_.empty() || !t9Steps_.empty(); }
+  void flush() override {
+    if (t9Composing()) commitWord(decision(), false);
+    else commitTyped();
+  }
   void clear() override { resetWord(); }
 
   std::vector<Candidate> candidates(int max) override {
@@ -645,11 +963,11 @@ class English : public Engine {
     const auto l = shown_;
     if (index < 0 || size_t(index) >= l.size()) return;
     // The list of a word committed since, kept until the next words come (#450): it can't replace that word.
-    if (shownComposing_ && typed_.empty()) return;
+    if (shownComposing_ && !composing()) return;
     const std::string &w = l[index];
     if (domains_) {  // the rest of an e-mail address: no space after it
-      if (typed_.empty()) edit_.deleteBefore = int(codePoints(afterAt()).size());
-      if (typed_.empty()) context_.erase(context_.size() - afterAt().size());
+      if (!composing()) edit_.deleteBefore = int(codePoints(afterAt()).size());
+      if (!composing()) context_.erase(context_.size() - afterAt().size());
       resetWord();
       commit_ += w;
       context_ += w;
@@ -675,6 +993,7 @@ class English : public Engine {
     field_ = field;
     resetWord();
   }
+  void setKeys(Keys keys, bool /*landscape*/) override { keysMode_ = keys; }
   void applySettings(const Settings &s, bool learning) override {
     learning_ = learning;
     autocorrect_ = s.autocorrect;
@@ -870,7 +1189,7 @@ class English : public Engine {
   // the others; e-mail domains after "@"; with nothing typed, the next words: the model's once they come,
   // until then the dictionaries' (the learned words' n-grams).
   std::vector<std::string> list() {
-    if (!holding()) shown_ = currentList(), shownCorrection_ = correction_, shownComposing_ = !typed_.empty();
+    if (!holding()) shown_ = currentList(), shownCorrection_ = correction_, shownComposing_ = composing();
     return shown_;
   }
   // Whether the list shown stays as it is, so a key changes it once, to the model's list (#450): until
@@ -878,10 +1197,10 @@ class English : public Engine {
   // asked for and expected within kHold (punctuation asks for no next words, #629). A model known to be
   // slower shows the decoder's list or the dictionaries' first.
   bool holding() {
-    if (!typed_.empty() && decodePending_) return true;
+    if (composing() && decodePending_) return true;
     if (!model_ready_) return false;
     std::lock_guard g(mutex_);
-    if (!typed_.empty()) return rankPending_ && rankedGen_ != gen_ && expectedIn(rankTime_) <= kHold;
+    if (composing()) return rankPending_ && rankedGen_ != gen_ && expectedIn(rankTime_) <= kHold;
     return nextAsked_ == gen_ && nextGen_ != gen_ && field_ == Field::Text && main_ && !atEmail() &&
            expectedIn(nextTime_) <= kHold;
   }
@@ -897,7 +1216,7 @@ class English : public Engine {
   }
 
   std::vector<std::string> currentList() {
-    if (!typed_.empty()) {
+    if (composing()) {
       takeRanking();
       return strip_;
     }
@@ -938,6 +1257,184 @@ class English : public Engine {
     std::lock_guard g(mutex_);
     rankPending_ = false;
     rankWanted_.reset();
+  }
+
+  bool t9Active() const { return keysMode_ == Keys::NineKey; }
+  bool t9Composing() const { return !t9Steps_.empty(); }
+  std::string currentPreeditText() const { return t9Composing() ? t9Preedit_ : utf8(typed_); }
+
+  std::string speltT9(const std::string &w) const {
+    for (const auto *spellings : {&shortcutSpelling_, &personalSpelling_})
+      if (const auto saved = spellings->find(w); saved != spellings->end()) return applyT9Case(saved->second, t9Steps_);
+    return applyT9Case(w, t9Steps_);
+  }
+
+  void showT9(const std::vector<std::string> &rankedMain, const std::vector<std::string> &tail) {
+    strip_.clear();
+    auto pushUnique = [&](const std::string &w) {
+      if (!w.empty() && std::find(strip_.begin(), strip_.end(), w) == strip_.end()) strip_.push_back(w);
+    };
+    for (const auto &s : shortcuts_) pushUnique(speltT9(s));
+    if (t9AllLiteral_) {
+      // Exact literal entry (e.g. long-press or multi-tap OOV name): keep literal first unless an exact
+      // dictionary/user match has identical letters with better casing/apostrophe (e.g. SebType, don't).
+      const std::string litLower = lowerCaseWord(t9Literal_);
+      bool promoted = false;
+      for (const auto &w : rankedMain) {
+        const std::string sw = speltT9(w);
+        if (lowerCaseWord(sw) == litLower) {
+          pushUnique(sw);
+          promoted = true;
+          break;
+        }
+      }
+      if (!promoted) pushUnique(t9Literal_);
+      for (const auto &w : rankedMain) pushUnique(speltT9(w));
+      pushUnique(t9Literal_);
+    } else {
+      for (const auto &w : rankedMain) pushUnique(speltT9(w));
+    }
+    for (const auto &w : tail) pushUnique(speltT9(w));
+    if (t9Exact_.empty() && !t9Literal_.empty()) pushUnique(t9Literal_);
+    if (t9Exact_.empty() && !t9AllLiteral_) {
+      const std::string digits = t9DigitString(t9Steps_);
+      if (!digits.empty()) pushUnique(digits);
+    }
+    if (strip_.empty() && !t9Literal_.empty()) strip_.push_back(t9Literal_);
+
+    if (t9AllLiteral_) {
+      t9Preedit_ = strip_.empty() ? t9Literal_ : strip_.front();
+    } else if (!t9Exact_.empty() || !shortcuts_.empty()) {
+      t9Preedit_ = strip_.empty() ? t9Literal_ : strip_.front();
+    } else if (!strip_.empty() && !t9Completions_.empty()) {
+      t9Preedit_ = t9PrefixOf(strip_.front(), t9Steps_.size());
+    } else {
+      t9Preedit_ = t9Literal_;
+    }
+    correction_ = !strip_.empty();
+  }
+
+  // Synchronously decodes the current T9 step sequence against main/history/personal dictionaries so preedit()
+  // is updated on the keystroke, then marks settle() to dispatch asynchronous LM context disambiguation.
+  void t9DecodeNow() {
+    changed();
+    decodePending_ = true;
+    {
+      std::lock_guard g(mutex_);
+      rankPending_ = false;
+      rankWanted_.reset();
+    }
+    modelStrip_ = false;
+    domains_ = false;
+    shortcuts_.clear();
+    shortcutSpelling_.clear();
+    t9Exact_.clear();
+    t9Completions_.clear();
+    t9AllLiteral_ = std::all_of(t9Steps_.begin(), t9Steps_.end(), [](const T9Step &s) { return s.literal != 0; });
+
+    // Match personal dictionary shortcuts against the T9 steps.
+    for (const PersonalWord &w : personalWords_) {
+      const auto sc = asciiApostrophes(codePoints(w.shortcut));
+      if (sc.size() != t9Steps_.size()) continue;
+      bool ok = true;
+      for (size_t i = 0; i < sc.size(); i++)
+        if (!t9StepMatches(t9Steps_[i], char32_t(sc[i]))) {
+          ok = false;
+          break;
+        }
+      if (ok) {
+        const std::string key = asciiApostrophes(w.word);
+        if (std::find(shortcuts_.begin(), shortcuts_.end(), key) == shortcuts_.end()) shortcuts_.push_back(key);
+        shortcutSpelling_.emplace(key, w.word);
+      }
+    }
+
+    std::string bestPrefix;
+    std::map<std::string, T9Candidate> exactByLower, compByLower;
+    auto merge = [&](const std::vector<T9Candidate> &cands) {
+      for (const T9Candidate &c : cands) {
+        if (c.shortcut) {
+          if (std::find(shortcuts_.begin(), shortcuts_.end(), c.word) == shortcuts_.end()) shortcuts_.push_back(c.word);
+          continue;
+        }
+        auto &bucket = c.exact ? exactByLower : compByLower;
+        const std::string key = lowerCaseWord(c.word);
+        auto it = bucket.find(key);
+        if (it == bucket.end()) {
+          bucket.emplace(key, c);
+        } else {
+          auto &cur = it->second;
+          cur.fromUser |= c.fromUser;
+          cur.fromMain |= c.fromMain;
+          // Prefer user-learned casing for non-main words, else higher probability entry.
+          if ((c.fromUser && !cur.fromMain) || c.prob > cur.prob) {
+            cur.word = c.word;
+            cur.prob = std::max(cur.prob, c.prob);
+          }
+        }
+      }
+    };
+
+    if (main_) {
+      const auto context = ngramContext(asciiApostrophes(context_));
+      merge(main_->t9Suggest(t9Steps_, context, false, &bestPrefix));
+      for (Lexicon *lex : {history_.get(), personal_.get()})
+        if (lex) merge(lex->t9Suggest(t9Steps_, context, true, &bestPrefix));
+    }
+
+    auto rankScore = [](const T9Candidate &c) {
+      // Newly learned / personal words not in main_ get a boost so they surface above rare dictionary hits.
+      return c.prob + (c.fromUser && !c.fromMain ? 80 : c.fromUser ? 20 : 0);
+    };
+    for (auto &[k, c] : exactByLower) t9Exact_.push_back(std::move(c));
+    std::sort(t9Exact_.begin(), t9Exact_.end(), [&](const T9Candidate &a, const T9Candidate &b) {
+      const int sa = rankScore(a), sb = rankScore(b);
+      if (sa != sb) return sa > sb;
+      return a.word < b.word;
+    });
+    for (auto &[k, c] : compByLower) {
+      if (exactByLower.find(k) == exactByLower.end()) t9Completions_.push_back(std::move(c));
+    }
+    std::sort(t9Completions_.begin(), t9Completions_.end(), [&](const T9Candidate &a, const T9Candidate &b) {
+      const int sa = rankScore(a), sb = rankScore(b);
+      if (sa != sb) return sa > sb;
+      return a.word < b.word;
+    });
+
+    t9Literal_ = t9LiteralString(t9Steps_, bestPrefix);
+    std::vector<std::string> mainList, tailList;
+    for (const auto &c : t9Exact_) mainList.push_back(c.word);
+    for (const auto &c : t9Completions_) {
+      if (t9Exact_.empty()) mainList.push_back(c.word);
+      else tailList.push_back(c.word);
+    }
+    showT9(mainList, tailList);
+  }
+
+  void t9DispatchLm() {
+    if (!model_ready_ || t9Steps_.empty()) return;
+    constexpr size_t kMaxLmExact = 12;
+    constexpr size_t kMaxLmCompletions = 8;
+    const auto &pool = !t9Exact_.empty() ? t9Exact_ : t9Completions_;
+    if (pool.size() < 2) return;
+    const size_t limit = !t9Exact_.empty() ? kMaxLmExact : kMaxLmCompletions;
+
+    Rank rank{};
+    rank.t9 = true;
+    rank.context = context_;
+    rank.t9FirstUpper = t9Steps_[0].upper;
+    for (size_t i = 0; i < pool.size(); i++) {
+      if (i < limit) rank.t9Candidates.push_back(pool[i]);
+      else rank.t9Tail.push_back(pool[i].word);
+    }
+    if (!t9Exact_.empty()) {
+      for (const auto &c : t9Completions_) rank.t9Tail.push_back(c.word);
+    }
+    std::lock_guard g(mutex_);
+    rank.gen = gen_;
+    rankWanted_ = std::move(rank);
+    rankPending_ = true;
+    wake_.notify_all();
   }
 
   // The strip and the correction for the letters typed so far.
@@ -1140,6 +1637,11 @@ class English : public Engine {
     return std::move(rankedWords_);
   }
   void showRanking(const sebtype_lm::Ranked &ranked) {
+    if (t9Composing()) {
+      showT9(ranked.strip, {});
+      modelStrip_ = true;
+      return;
+    }
     auto strip = shortcuts_;
     strip.insert(strip.end(), ranked.strip.begin(), ranked.strip.end());
     show(strip, shortcuts_.empty() ? ranked.committed : asciiApostrophes(utf8(typed_)));
@@ -1158,6 +1660,14 @@ class English : public Engine {
   }
 
   std::string decision() {
+    if (t9Composing()) {
+      if (decodePending_) {
+        decodePending_ = false;
+        t9DispatchLm();
+      }
+      takeRankingForSpace();
+      return !strip_.empty() ? strip_.front() : t9Preedit_;
+    }
     if (decodePending_) update();
     takeRankingForSpace();
     return correction_ ? strip_.front() : utf8(typed_);
@@ -1165,6 +1675,13 @@ class English : public Engine {
 
   void commitTyped() {
     leaveTail();
+    if (t9Composing()) {
+      const std::string text = t9Preedit_;
+      resetWord();
+      commit_ += text;
+      context_ += text;
+      return;
+    }
     if (typed_.empty()) return;
     const std::string typed = utf8(typed_);
     resetWord();
@@ -1228,7 +1745,7 @@ class English : public Engine {
   // the composing text takes them and the word's letters on both sides of the cursor, as they are in the
   // field. A reopened word is never corrected (AOSP's resumed words).
   bool reopen(int deleted) {
-    if (field_ != Field::Text || !main_) return false;
+    if (field_ != Field::Text || !main_ || t9Active()) return false;
     // The letters (and apostrophes inside them) before the cursor and after it
     auto isPart = [](char32_t c) { return isLetter(c) || asciiApostrophe(c) == '\''; };
     const auto before = codePoints(context_.substr(context_.size() - std::min(context_.size(), size_t(4 * kMaxWordLength))));
@@ -1290,6 +1807,8 @@ class English : public Engine {
 
   void resetWord() {
     typed_.clear(), xs_.clear(), ys_.clear(), strip_.clear();
+    t9Steps_.clear(), t9Exact_.clear(), t9Completions_.clear(), t9Preedit_.clear(), t9Literal_.clear();
+    t9AllLiteral_ = false;
     correction_ = false, decodePending_ = false, resumed_ = false, phantomSpace_ = false;
     tail_ = 0;
     lastCorrection_.reset();
@@ -1310,7 +1829,7 @@ class English : public Engine {
     std::lock_guard g(mutex_);
     gen_++;
     next_.clear();
-    if (field_ != Field::Text || !typed_.empty() || !(context_.empty() || context_.back() == ' ')) return;
+    if (field_ != Field::Text || !typed_.empty() || !t9Steps_.empty() || !(context_.empty() || context_.back() == ' ')) return;
     nextWanted_ = {context_, gen_};
     nextAsked_ = gen_;
     if (model_ready_) wake_.notify_all();
@@ -1364,7 +1883,46 @@ class English : public Engine {
         {
           TraceSection section("SebType rank");
           std::lock_guard g(modelMutex_);
-          ranked = sebtype_lm::rank(*model_, r.context, r.typed, r.candidates, r.typedIsWord, r.typedIsLearned);
+          if (r.t9) {
+            std::vector<std::string> lmWords;
+            lmWords.reserve(r.t9Candidates.size());
+            const auto end = r.context.find_last_not_of(" \n\t");
+            const bool capStart = r.t9FirstUpper || end == std::string::npos || r.context[end] == '\n' ||
+                                  r.context[end] == '!' || r.context[end] == '?' ||
+                                  (r.context[end] == '.' && !isNonSentencePeriod(r.context, end));
+            for (const auto &c : r.t9Candidates) {
+              std::string w = c.word;
+              if (capStart && !w.empty()) {
+                auto cps = codePoints(w);
+                if (!std::any_of(cps.begin() + std::min<size_t>(1, cps.size()), cps.end(),
+                                 [](int cp) { return char32_t(cp) != lowerCase(cp); })) {
+                  cps[0] = int(upperCase(cps[0]));
+                  w = utf8(cps);
+                }
+              }
+              lmWords.push_back(std::move(w));
+            }
+            const auto logProbs = model_->scoreInContext(r.context, lmWords);
+            std::vector<float> scores(r.t9Candidates.size(), -INFINITY);
+            float bestMain = -INFINITY;
+            for (size_t i = 0; i < r.t9Candidates.size(); i++) {
+              scores[i] = logProbs[i] + 0.008f * float(r.t9Candidates[i].prob);
+              if (r.t9Candidates[i].fromMain) bestMain = std::max(bestMain, scores[i]);
+            }
+            for (size_t i = 0; i < r.t9Candidates.size(); i++) {
+              if (r.t9Candidates[i].fromUser && !r.t9Candidates[i].fromMain) {
+                scores[i] = std::max(scores[i], (std::isfinite(bestMain) ? bestMain : scores[i]) + 0.5f);
+              }
+            }
+            std::vector<size_t> order(r.t9Candidates.size());
+            for (size_t i = 0; i < order.size(); i++) order[i] = i;
+            std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return scores[a] > scores[b]; });
+            for (size_t i : order) ranked.strip.push_back(r.t9Candidates[i].word);
+            for (const auto &w : r.t9Tail) ranked.strip.push_back(w);
+            ranked.committed = ranked.strip.empty() ? std::string{} : ranked.strip.front();
+          } else {
+            ranked = sebtype_lm::rank(*model_, r.context, r.typed, r.candidates, r.typedIsWord, r.typedIsLearned);
+          }
         }
         std::this_thread::sleep_for(paths_.rankDelay);
         l.lock();
@@ -1407,11 +1965,16 @@ class English : public Engine {
   Layout layout_;
   std::unique_ptr<latinime::ProximityInfo> keys_;
   Field field_ = Field::Text;
+  Keys keysMode_ = Keys::Letters;
   bool learning_ = true;
   bool autocorrect_ = true, doubleSpacePeriod_ = false;
   std::chrono::steady_clock::time_point lastSpace_;  // the last space typed, for the double-space period
 
   std::vector<int> typed_, xs_, ys_;  // the letters typed and their touch points
+  std::vector<T9Step> t9Steps_;       // 9-key (T9) taps or explicit literals for the current word
+  std::vector<T9Candidate> t9Exact_, t9Completions_;
+  std::string t9Preedit_, t9Literal_;
+  bool t9AllLiteral_ = false;
   std::string context_;               // the text before them
   std::vector<std::string> strip_;
   std::vector<std::string> shortcuts_;  // the personal words the letters typed are a shortcut for
@@ -1438,9 +2001,13 @@ class English : public Engine {
   struct Rank {
     std::string context, typed;
     std::vector<sebtype_lm::Candidate> candidates;
-    bool typedIsWord;
-    bool typedIsLearned;  // only the learned or personal words have it, so the model never corrects it (#555)
-    uint64_t gen;
+    bool typedIsWord = false;
+    bool typedIsLearned = false;  // only the learned or personal words have it, so the model never corrects it (#555)
+    uint64_t gen = 0;
+    bool t9 = false;
+    bool t9FirstUpper = false;
+    std::vector<T9Candidate> t9Candidates;
+    std::vector<std::string> t9Tail;
   };
   std::thread worker_;
   std::mutex mutex_, modelMutex_;

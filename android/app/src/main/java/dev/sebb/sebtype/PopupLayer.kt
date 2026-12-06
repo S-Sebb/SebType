@@ -125,7 +125,10 @@ class PopupLayer(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         preview?.let { (r, label, y) ->
             PixelFrame.CREAM.draw(canvas, r.left, r.top, r.right, r.bottom, px)
-            text.textSize = r.width() * 0.45f
+            text.textSize = minOf(r.width() * 0.45f, r.height() * 0.28f)
+            val room = (r.width() - 6 * px).coerceAtLeast(1f)
+            val w = text.measureText(label)
+            if (w > room) text.textSize *= room / w
             text.color = Picnic.INK
             canvas.drawText(label, r.centerX() - px / 2, y + text.textSize * 0.35f, text)
         }

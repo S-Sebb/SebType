@@ -91,6 +91,7 @@ object NativeCore {
     const val KEYS_KANA = 0
     const val KEYS_LETTERS = 1
     const val KEYS_SYMBOLS = 2
+    const val KEYS_NINE_KEY = 3
 
     /** Once per process; [conf] is sebtype.conf's text. Later calls only change the paths. */
     @JvmStatic external fun configure(rimeShared: String, rimeUser: String, rimeLog: String, mozcProfile: String, conf: String)

@@ -63,6 +63,10 @@ object Prefs {
     private val TODAYS_SUBTYPES = stringSetPreferencesKey("subtypes")
     /** [ChineseData.Fuzzy.of] */
     val FUZZY = Option(stringPreferencesKey("ChineseIME_fuzzy_pinyin"), "")
+    /** Per-language keyboard layout (#739): 26-key QWERTY (default) vs 9-key (T9 / 九宫格). */
+    const val LAYOUT_QWERTY = "qwerty"
+    const val LAYOUT_9KEY = "9key"
+    val ENGLISH_LAYOUT = Option(stringPreferencesKey("sebtype_layout_en"), LAYOUT_QWERTY)
 
     /** The options today's app keeps in Android's SharedPreferences, not DataStore; the first read takes them over. */
     private val OLD_SHARED = listOf(KEY_POPUP, VIBRATE, SOUND, LONG_PRESS_MS, AUTOCORRECT, CAPITALISE, DOUBLE_SPACE_PERIOD)

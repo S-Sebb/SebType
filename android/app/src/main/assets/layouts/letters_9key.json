@@ -1,0 +1,36 @@
+{
+  "about": "9-key (T9 / 九宫格) phone layout shared by English and Chinese Pinyin (#739). Left 1.6-unit column across rows 1-3 is reserved for NineKeySidebar. Apache-2.0, SebType.",
+  "nineKey": true,
+  "sidebarWidth": 1.6,
+  "sidebarRows": 3,
+  "rows": [
+    [
+      {"gap": 1.6},
+      {"text": "'", "label": "1", "sub": "' @", "width": 2.2666667, "more": ["'", "@", ".", ",", "-", "_", "1"]},
+      {"code": "t9", "text": "2", "label": "2", "sub": "abc", "width": 2.2666667, "more": ["a", "b", "c", "2"]},
+      {"code": "t9", "text": "3", "label": "3", "sub": "def", "width": 2.2666667, "more": ["d", "e", "f", "3"]},
+      {"code": "delete", "width": 1.6}
+    ],
+    [
+      {"gap": 1.6},
+      {"code": "t9", "text": "4", "label": "4", "sub": "ghi", "width": 2.2666667, "more": ["g", "h", "i", "4"]},
+      {"code": "t9", "text": "5", "label": "5", "sub": "jkl", "width": 2.2666667, "more": ["j", "k", "l", "5"]},
+      {"code": "t9", "text": "6", "label": "6", "sub": "mno", "width": 2.2666667, "more": ["m", "n", "o", "6"]},
+      {"code": "shift", "width": 1.6}
+    ],
+    [
+      {"gap": 1.6},
+      {"code": "t9", "text": "7", "label": "7", "sub": "pqrs", "width": 2.2666667, "more": ["p", "q", "r", "s", "7"]},
+      {"code": "t9", "text": "8", "label": "8", "sub": "tuv", "width": 2.2666667, "more": ["t", "u", "v", "8"]},
+      {"code": "t9", "text": "9", "label": "9", "sub": "wxyz", "width": 2.2666667, "more": ["w", "x", "y", "z", "9"]},
+      {"code": "t9_mode", "label": "T9", "width": 1.6}
+    ],
+    [
+      {"code": "symbols", "label": "?123", "width": 1.6},
+      {"code": "globe", "width": 1.4},
+      {"code": "space", "width": 4.0},
+      {"code": "digits", "label": "123", "width": 1.4},
+      {"code": "enter", "width": 1.6}
+    ]
+  ]
+}
