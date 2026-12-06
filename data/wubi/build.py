@@ -75,6 +75,27 @@ SOURCES = {
         "license": "Apache-2.0",
         "desc": f"OpenCC {OPENCC_VERSION} TSCharacters.txt",
     },
+    "jieba_license": {
+        "url": f"https://raw.githubusercontent.com/fxsjy/jieba/{JIEBA_COMMIT}/LICENSE",
+        "sha256": "18ba0984839f85853b29fadaf992f7dba8fd0ca0fbeae34de2b8735222dc7a37",
+        "filename": "wubi/jieba-LICENSE.txt",
+        "license": "MIT",
+        "desc": f"jieba verbatim LICENSE (commit {JIEBA_COMMIT[:12]})",
+    },
+    "lgpl_3_0": {
+        "url": "https://www.gnu.org/licenses/lgpl-3.0.txt",
+        "sha256": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118",
+        "filename": "wubi/lgpl-3.0.txt",
+        "license": "LGPL-3.0",
+        "desc": "GNU Lesser General Public License v3.0 text (FSF)",
+    },
+    "gpl_3_0": {
+        "url": "https://www.gnu.org/licenses/gpl-3.0.txt",
+        "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+        "filename": "wubi/gpl-3.0.txt",
+        "license": "GPL-3.0",
+        "desc": "GNU General Public License v3.0 text (required companion to LGPL-3.0)",
+    },
 }
 
 FLAG_SINGLE_CHAR = 1 << 0
@@ -244,11 +265,14 @@ def load_opencc_table(path: Path) -> tuple[dict[int, int], dict[str, str]]:
                 continue
             src = parts[0]
             dst = parts[1].split(" ")[0]
-            if not src or not dst or src == dst:
+            if not src or not dst:
                 continue
             if len(src) == 1 and len(dst) == 1:
-                chars[ord(src)] = ord(dst)
+                if src != dst:
+                    chars[ord(src)] = ord(dst)
             else:
+                # Preserve multi-character identity rules (e.g. 皇后 -> 皇后) so phrase conversion
+                # overrides single-character mappings (e.g. 后 -> 後).
                 phrases[src] = dst
     return chars, phrases
 
@@ -448,7 +472,7 @@ def pack_wb86_dict(
     return out, stats
 
 
-def write_manifests(out_dir: Path, stats: dict) -> None:
+def write_manifests(out_dir: Path, fetched: dict[str, Path], stats: dict) -> None:
     lines = [
         "SebType Wubi 86 binary lexicon (wb86.dict, SBWB v1) — Build Manifest",
         "=====================================================================",
@@ -470,36 +494,16 @@ def write_manifests(out_dir: Path, stats: dict) -> None:
     )
     (out_dir / "SOURCE.txt").write_text("\n".join(lines), encoding="utf-8")
 
-    apache_text = (ROOT / "LICENSE-SebType").read_text(encoding="utf-8")
-    lgpl21_text = (ROOT / "LICENSE-LGPL-2.1").read_text(encoding="utf-8")
-    mit_jieba = """The MIT License (MIT)
-
-Copyright (c) 2012-2020 Sun Junyi (fxsjy/jieba)
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-"""
+    mit_jieba = fetched["jieba_license"].read_text(encoding="utf-8").strip()
+    apache_text = (ROOT / "LICENSE-SebType").read_text(encoding="utf-8").strip()
+    lgpl21_text = (ROOT / "LICENSE-LGPL-2.1").read_text(encoding="utf-8").strip()
+    lgpl30_text = fetched["lgpl_3_0"].read_text(encoding="utf-8").strip()
+    gpl30_text = fetched["gpl_3_0"].read_text(encoding="utf-8").strip()
     lic = f"""SebType wb86.dict License Notice
 ================================
 
 The compiled Wubi 86 binary lexicon `wb86.dict` is distributed under the
-GNU Lesser General Public License v3.0 or later (LGPL-3.0-or-later):
-https://www.gnu.org/licenses/lgpl-3.0.en.html
+GNU Lesser General Public License v3.0 or later (LGPL-3.0-or-later).
 
 It contains strictly zero GPL-only or AGPL-licensed material. It is compiled
 from the following openly licensed upstream works (see SOURCE.txt for exact
@@ -509,24 +513,39 @@ pinned versions and SHA-256 checksums):
   Copyright 2002-2005 Yuking <yuking_net@sohu.com>
   Copyright 2014-2026 Weng Xuetian / CSSlayer <wengxt@gmail.com>
   (Used under LGPL-3.0-or-later per the "or any later version" clause.)
-- jieba dict.txt — MIT License (Copyright Sun Junyi)
+- jieba dict.txt — MIT License (Copyright (c) 2013 Sun Junyi)
 - OpenCC {OPENCC_VERSION} dictionaries — Apache License 2.0 (Copyright Carbo Kuo)
 
 ========================================================================
-1. jieba — MIT License
+1. jieba — MIT License (verbatim)
 ========================================================================
 
 {mit_jieba}
+
 ========================================================================
 2. OpenCC {OPENCC_VERSION} — Apache License 2.0
 ========================================================================
 
 {apache_text}
+
 ========================================================================
-3. fcitx/libime (wbx.txt) — GNU Lesser General Public License 2.1 or later
+3. GNU Lesser General Public License v3.0 (distribution terms for wb86.dict)
 ========================================================================
 
-{lgpl21_text}"""
+{lgpl30_text}
+
+========================================================================
+4. GNU General Public License v3.0 (incorporated by reference in LGPL-3.0)
+========================================================================
+
+{gpl30_text}
+
+========================================================================
+5. fcitx/libime (wbx.txt) — GNU Lesser General Public License 2.1 or later
+========================================================================
+
+{lgpl21_text}
+"""
     (out_dir / "LICENSE").write_text(lic, encoding="utf-8")
 
 
@@ -574,7 +593,7 @@ def build(args: argparse.Namespace) -> None:
         "sha256": hashlib.sha256(data).hexdigest(),
         **inner_stats,
     }
-    write_manifests(out_dir, stats)
+    write_manifests(out_dir, fetched, stats)
     print(f"Built {out_path} ({stats['file_mb']}, sha256={stats['sha256'][:16]}...)")
     for k, v in inner_stats.items():
         print(f"  {k}: {v}")

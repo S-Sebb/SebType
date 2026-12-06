@@ -257,7 +257,8 @@ MiniWubiDictBuilder makeStandardWubiFixture() {
   b.add("ww", "从", 44000);
   b.add("vb", "好", 55000);
   b.add("kh", "中", 59000);
-  b.add("ni", "快", 46000);  // overlaps with Pinyin syllable "ni"
+  b.add("ni", "快", 46000);   // overlaps with Pinyin syllable "ni"
+  b.add("hao", "虚", 40000);  // overlaps with Pinyin syllable "hao" (tests partial Pinyin pick staying in Pinyin mode)
 
   // 3-letter codes
   b.add("aaa", "工", 50000);
@@ -314,6 +315,8 @@ MiniWubiDictBuilder makeStandardWubiFixture() {
   b.addT2SChar("發", "发");
   b.addS2TPhrase("输入法", "輸入法");
   b.addT2SPhrase("輸入法", "输入法");
+  b.addS2TChar("后", "後");
+  b.addS2TPhrase("皇后", "皇后");  // identity phrase rule must override single-char 后 -> 後
 
   return b;
 }
@@ -653,9 +656,11 @@ TEST_F(WubiTest, DictExactPrefixWildcardReverseEncodeAndConv) {
   EXPECT_EQ(dict.encodePhrase("赛博打字"), "pfrp");
   EXPECT_EQ(dict.encodePhrase("你好国"), "wvlg");  // w (你) + v (好) + lg (国) = wvlg
 
-  // OpenCC 简⇄繁
+  // OpenCC 简⇄繁 (including identity phrase rule overriding single-char mapping)
   EXPECT_EQ(dict.toTraditional("中国五笔输入法"), "中國五筆輸入法");
   EXPECT_EQ(dict.toSimplified("中國五筆輸入法"), "中国五笔输入法");
+  EXPECT_EQ(dict.toTraditional("以后"), "以後");
+  EXPECT_EQ(dict.toTraditional("皇后"), "皇后");
 
   // Corrupted magic and corrupted payload (bad CRC) both rejected on open
   std::vector<uint8_t> badMagic = makeStandardWubiFixture().build();
@@ -854,6 +859,25 @@ TEST_F(WubiTest, ZUniversalWildcardAndHints) {
   ASSERT_FALSE(cands.empty());
   EXPECT_EQ(cands[0].text, "王");
   EXPECT_EQ(cands[0].comment, "ggg");
+  e->clear();
+
+  // 5th letter after a 4-letter 'z' wildcard commits top wildcard candidate and starts fresh with 5th letter
+  typeStr(*e, "ggtz");
+  const std::string topWild = e->candidates(1).at(0).text;
+  e->key({'k', 0, false});
+  EXPECT_EQ(e->takeCommit(), topWild);
+  EXPECT_TRUE(e->composing());
+  EXPECT_EQ(e->input(), "k");
+  e->clear();
+
+  // Same 5th-letter commit-and-continue on 4-letter 'z' wildcard with Pinyin fallback enabled
+  auto ePy = makeWubi({dictPath, 0, 0, (tmpDir / "user-py-wild").string(), std::make_unique<FakePinyinEngine>(), {}});
+  typeStr(*ePy, "ggtz");
+  const std::string topWildPy = ePy->candidates(1).at(0).text;
+  ePy->key({'k', 0, false});
+  EXPECT_EQ(ePy->takeCommit(), topWildPy);
+  EXPECT_TRUE(ePy->composing());
+  EXPECT_EQ(ePy->input(), "k");
 }
 
 TEST_F(WubiTest, PinyinFallbackMixedInputAndExactWubiPriority) {
@@ -1125,6 +1149,61 @@ TEST_F(WubiTest, ConcurrentStoresSavePreservesBothAndCtrlDeleteBeatsFutureSynced
   WubiStore s5;
   s5.init(userDir.string(), &dict, clk);
   EXPECT_TRUE(s5.lookupExact("wvlg").empty());
+
+  // 3. Forgotten words stay forgotten even when another open store learned twice in the same second
+  //    (bumping timestamp ahead of clock) and calls save() after the second store called forget().
+  const fs::path userDir2 = tmpDir / "concurrent-forget";
+  fs::create_directories(userDir2);
+  WubiStore f1, f2;
+  f1.init(userDir2.string(), &dict, clk);
+  f2.init(userDir2.string(), &dict, clk);
+  f1.learn("krlg", "中打国", true);
+  f1.learn("krlg", "中打国", true);  // timestamp bumped ahead of fakeNow
+  f2.forget();
+  f1.save();
+
+  WubiStore f3;
+  f3.init(userDir2.string(), &dict, clk);
+  EXPECT_TRUE(f3.lookupExact("krlg").empty());
+}
+
+TEST_F(WubiTest, PagingDoesNotShiftLowerPriorityCandidateOnLastPage) {
+  MiniWubiDictBuilder b;
+  // 28 exact dictionary matches under 4-letter code 'ipwy'
+  for (int i = 0; i < 28; ++i) {
+    b.add("ipwy", "字" + std::to_string(i), static_cast<uint16_t>(50000 - i * 100));
+  }
+  const std::string p = writeTempFile(tmpDir, "exact_paging.dict", b.build());
+  const fs::path udir = tmpDir / "exact-paging-user";
+  fs::create_directories(udir);
+  {
+    std::ofstream out(udir / "wb86_user_words.tsv");
+    out << "自定义词\tipwy\t100\n";
+  }
+  auto e = makeWubi({p, 0, 0, udir.string(), nullptr, {}});
+  Settings s;
+  s.pageSize = 5;
+  e->applySettings(s, true);
+
+  typeStr(*e, "ipwy");
+  // Page to the final page containing '自定义词'
+  std::string displayedText;
+  int slotOnPage = -1;
+  for (int pgIdx = 0; pgIdx < 10; ++pgIdx) {
+    Page pg = e->page();
+    for (int i = 0; i < static_cast<int>(pg.items.size()); ++i) {
+      if (pg.items[i].text == "自定义词") {
+        displayedText = pg.items[i].text;
+        slotOnPage = i;
+        break;
+      }
+    }
+    if (slotOnPage >= 0 || !pg.hasNext) break;
+    e->changePage(true);
+  }
+  ASSERT_GE(slotOnPage, 0);
+  e->select(slotOnPage);
+  EXPECT_EQ(e->takeCommit(), displayedText);
 }
 
 TEST_F(WubiTest, PagingDoesNotStopPrematurelyAfterDeduplication) {

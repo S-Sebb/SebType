@@ -692,7 +692,28 @@ void WubiStore::forget() {
   forgetError_.clear();
   ProfileLock lock(userDir_);
   const int64_t now = nowSec();
-  forgotten_.here = std::max(now, forgotten_.here + 1);
+  int64_t maxOwnTime = now;
+  for (const auto &[k, e] : own_) maxOwnTime = std::max(maxOwnTime, e.lastTime);
+
+  if (!userDir_.empty()) {
+    const fs::path dir = u8path(userDir_);
+    const std::string forgData = readFile(dir / "wb86_learned.forgotten");
+    if (!forgData.empty()) {
+      const ForgottenState diskForg = parseForgotten(forgData);
+      forgotten_.here = std::max(forgotten_.here, diskForg.here);
+      for (const auto &[dev, t] : diskForg.devices) {
+        forgotten_.devices[dev] = std::max(forgotten_.devices[dev], t);
+      }
+    }
+    for (const auto &e : parseLearnedTsv(readFile(dir / "wb86_learned.tsv"))) {
+      maxOwnTime = std::max(maxOwnTime, e.lastTime);
+    }
+    for (const auto &e : parseLearnedTsv(readFile(dir / "wb86_learned.wal"))) {
+      maxOwnTime = std::max(maxOwnTime, e.lastTime);
+    }
+  }
+
+  forgotten_.here = std::max({now, forgotten_.here + 1, maxOwnTime});
   for (const auto &[dev, entries] : synced_) {
     int64_t maxT = forgotten_.devices[dev];
     for (const auto &e : entries) maxT = std::max(maxT, e.lastTime);
