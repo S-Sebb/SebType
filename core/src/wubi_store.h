@@ -58,7 +58,7 @@ class WubiStore {
   bool removeLearned(std::string_view code, std::string_view simplifiedText);
 
   // Wipes all learned Wubi words locally and records per-device watermarks in wb86_learned.forgotten.
-  // Preserves wb86_my_words.tsv, zh_my_words.tsv, and wb86_user_words.tsv.
+  // Preserves zh_my_words.tsv.
   void forget();
   const std::string &forgetError() const { return forgetError_; }
 
@@ -77,9 +77,7 @@ class WubiStore {
   void rebuildIndex();
   void updateCodeIndex(const std::string &code);
   void appendWal(const LearnedEntry &e);
-  void loadMyWords();
   void loadSharedZhMyWords();
-  void loadUserWords();
 
   std::string userDir_;
   const WubiDict *dict_ = nullptr;
@@ -99,7 +97,6 @@ class WubiStore {
     bool myWord = false;
   };
   std::vector<CustomEntry> myWords_;
-  std::vector<CustomEntry> userWords_;
   std::unordered_map<std::string, std::vector<CustomEntry>> customByCode_;
 
   std::unordered_map<std::string, std::vector<UserMatch>> byCode_;

@@ -303,8 +303,16 @@ MiniWubiDictBuilder makeStandardWubiFixture() {
   b.add("ltif", "输入法", 46000);
   b.add("uxyi", "北京", 55000);
 
-  // Unique 4-letter code that IS a Pinyin prefix ("beij" -> "beijing")
+  // Real-table collision patterns with Pinyin / z-prefix Pinyin:
+  // - 'wage' (代表), 'tayi' (长), 'wang' (佢): 4-char exact Wubi codes that are also exact Pinyin
+  // - 'beij' (阴湿): 4-char exact Wubi code that is a Pinyin prefix of 'beijing'
+  // - 'inih' (声波), 'tbei' (临阵脱逃): Wubi wildcard matches for 'znih' and 'zbei'
+  b.add("wage", "代表", 48000);
+  b.add("tayi", "长", 50000);
+  b.add("wang", "佢", 15000);
   b.add("beij", "阴湿", 12000);
+  b.add("inih", "声波", 20000);
+  b.add("tbei", "临阵脱逃", 20000);
 
   // OpenCC s2t/t2s fixtures
   b.addS2TChar("国", "國");
@@ -342,6 +350,19 @@ class FakePinyinEngine final : public Engine {
     table_["wubi"] = {"五笔", "无比"};
     table_["beijing"] = {"北京", "背景"};
     table_["zuo"] = {"做", "作", "坐"};
+    table_["zhao"] = {"找", "照", "招"};
+    table_["wage"] = {"瓦格"};
+    table_["wager"] = {"瓦个人"};
+    table_["tayi"] = {"他一"};
+    table_["tayig"] = {"他一个"};
+    // 30 distinct Han candidates for short 4-letter Pinyin "wang" to test paging past 8
+    {
+      static const char *kWang[] = {
+          "王", "网", "忘", "望", "往", "旺", "亡", "妄", "汪", "枉", "惘", "魍", "辋", "迋", "尩",
+          "尫", "彺", "暀", "朢", "棢", "瀇", "焹", "盳", "罓", "莣", "菵", "蚟", "蛧", "蝄", "誷",
+      };
+      for (const char *s : kWang) table_["wang"].emplace_back(s);
+    }
     preedits_["nihao"] = "ni hao";
     preedits_["zhongguo"] = "zhong guo";
     preedits_["beijing"] = "bei jing";
@@ -921,18 +942,24 @@ TEST_F(WubiTest, PinyinFallbackMixedInputAndExactWubiPriority) {
   EXPECT_EQ(niIt->comment, "wq");
   e->clear();
 
-  // 4. 4-letter Pinyin prefix that happens to be a unique Wubi code ('beij' -> '阴湿') does NOT
-  //    prematurely auto-commit so user can finish typing 'beijing' -> '北京' [uxyi]!
-  typeStr(*e, "beij");
+  // 4. Pure Wubi 5th-key 顶屏 muscle memory is preserved even when 4-char exact Wubi codes collide
+  //    with Pinyin ('wage'+r -> 代表+r, 'tayi'+g -> 长+g), and never commits a Pinyin candidate!
+  typeStr(*e, "wage");
   EXPECT_TRUE(e->composing());
-  EXPECT_EQ(e->takeCommit(), "");
-  EXPECT_EQ(e->candidates(3)[0].text, "阴湿");
-  typeStr(*e, "ing");
-  EXPECT_EQ(e->preedit().text(), "bei jing");
-  cands = e->candidates(5);
-  ASSERT_FALSE(cands.empty());
-  EXPECT_EQ(cands[0].text, "北京");
-  EXPECT_EQ(cands[0].comment, "uxyi");
+  EXPECT_EQ(e->candidates(3)[0].text, "代表");
+  e->key({'r', 0, false});
+  EXPECT_EQ(e->takeCommit(), "代表");
+  EXPECT_TRUE(e->composing());
+  EXPECT_EQ(e->input(), "r");
+  e->clear();
+
+  typeStr(*e, "tayi");
+  EXPECT_TRUE(e->composing());
+  EXPECT_EQ(e->candidates(3)[0].text, "长");
+  e->key({'g', 0, false});
+  EXPECT_EQ(e->takeCommit(), "长");
+  EXPECT_TRUE(e->composing());
+  EXPECT_EQ(e->input(), "g");
   e->clear();
 
   // 5. Non-Pinyin unique 4-letter Wubi ('ltif') STILL auto-commits cleanly even with Pinyin fallback enabled!
@@ -940,8 +967,10 @@ TEST_F(WubiTest, PinyinFallbackMixedInputAndExactWubiPriority) {
   EXPECT_FALSE(e->composing());
   EXPECT_EQ(e->takeCommit(), "输入法");
 
-  // 6. z-prefixed Pinyin lookup ('znihao' -> '你好' [wqvb]) preserves leading 'z' in preedit & unfinished
+  // 6. z-prefixed Pinyin reverse lookup ('znihao', 'zbeijing') stays in Pinyin mode across 4th/5th keys
+  //    even when 'znih'/'zbei' match Wubi wildcards ('声波', '临阵脱逃'), preserving leading 'z' in preedit.
   typeStr(*e, "znihao");
+  EXPECT_EQ(e->takeCommit(), "");
   EXPECT_EQ(e->preedit().text(), "z ni hao");
   EXPECT_EQ(e->unfinished(), "znihao");
   cands = e->candidates(5);
@@ -950,11 +979,45 @@ TEST_F(WubiTest, PinyinFallbackMixedInputAndExactWubiPriority) {
   EXPECT_EQ(cands[0].comment, "wqvb");
   e->clear();
 
-  // 7. Leading-'z' real Pinyin word ('zuo' -> '做')
+  typeStr(*e, "zbeijing");
+  EXPECT_EQ(e->takeCommit(), "");
+  EXPECT_EQ(e->preedit().text(), "z bei jing");
+  EXPECT_EQ(e->unfinished(), "zbeijing");
+  cands = e->candidates(5);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "北京");
+  EXPECT_EQ(cands[0].comment, "uxyi");
+  e->clear();
+
+  // 7. Leading-'z' real Pinyin word ('zuo' -> '做') and 'zhaov' never triggers Wubi 5th-key commit on Pinyin '找'
   typeStr(*e, "zuo");
   cands = e->candidates(5);
   ASSERT_FALSE(cands.empty());
   EXPECT_EQ(cands[0].text, "做");
+  e->clear();
+
+  typeStr(*e, "zhaov");
+  EXPECT_EQ(e->takeCommit(), "");
+  EXPECT_TRUE(e->composing());
+  EXPECT_EQ(e->input(), "zhaov");
+  e->clear();
+
+  // 8. Short 4-letter Pinyin fallback ('wang') sizes from requested page depth (reaches all 30 Pinyin cands, not capped at 8)
+  typeStr(*e, "wang");
+  const auto allWang = e->candidates(50);
+  EXPECT_EQ(allWang.size(), 31u);  // 1 Wubi exact ('佢') + 30 Pinyin candidates
+  EXPECT_EQ(allWang[0].text, "佢");
+  EXPECT_EQ(allWang[1].text, "王");
+  // Paging through with default pageSize=6 reaches every candidate with stable indices
+  std::vector<std::string> pagedWang;
+  for (int p = 0; p < 10; ++p) {
+    Page pg = e->page();
+    for (const auto &it : pg.items) pagedWang.push_back(it.text);
+    if (!pg.hasNext) break;
+    e->changePage(true);
+  }
+  ASSERT_EQ(pagedWang.size(), allWang.size());
+  for (size_t i = 0; i < allWang.size(); ++i) EXPECT_EQ(pagedWang[i], allWang[i].text);
 }
 
 #ifdef SEBTYPE_PINYIN
@@ -1015,17 +1078,13 @@ TEST_F(WubiTest, RealPinyinEngineIntegration) {
 TEST_F(WubiTest, UserLearningMyWordsCtrlDeleteAndForget) {
   const fs::path userDir = tmpDir / "user";
   fs::create_directories(userDir);
-  // Shared zh_my_words.tsv: Han phrase auto-encodes to Wubi 86 ('pfrp'), while non-Han Pinyin shortcut
-  // ('Gmail\tgm') must NOT hijack Wubi code 'gm'.
+  // Shared zh_my_words.tsv: Han phrases auto-encode to Wubi 86 ('pfrp' for 赛博打字, 'ggtt' for 一王笔笔),
+  // while non-Han Pinyin shortcut ('Gmail\tgm') must NOT hijack Wubi code 'gm'.
   {
     std::ofstream out(userDir / "zh_my_words.tsv");
     out << "赛博打字\tsai bo da zi\t1000\n";
+    out << "一王笔笔\tyi wang bi bi\t2000\n";
     out << "Gmail\tgm\t1000\n";
-  }
-  // Explicit wb86_my_words.tsv
-  {
-    std::ofstream out(userDir / "wb86_my_words.tsv");
-    out << "自定义词\tggtt\t2000\n";
   }
 
   auto e = makeWubi({dictPath, 0, 0, userDir.string(), nullptr, {}});
@@ -1035,16 +1094,28 @@ TEST_F(WubiTest, UserLearningMyWordsCtrlDeleteAndForget) {
   EXPECT_FALSE(e->composing());
   EXPECT_EQ(e->takeCommit(), "赛博打字");
 
+  // Picking a My words entry must NOT copy it into wb86_learned.tsv, so removing it from zh_my_words.tsv removes it!
+  e->save();
+  {
+    std::ofstream out(userDir / "zh_my_words.tsv");
+    out << "一王笔笔\tyi wang bi bi\t2000\n";
+    out << "Gmail\tgm\t1000\n";
+  }
+  e->reload();
+  typeStr(*e, "pfrp");
+  EXPECT_TRUE(e->candidates(5).empty());
+  e->clear();
+
   // Non-Han Pinyin shortcut 'Gmail\tgm' in zh_my_words.tsv must NOT appear under Wubi 'gm'
   typeStr(*e, "gm");
   for (const auto &c : e->candidates(10)) EXPECT_NE(c.text, "Gmail");
   e->clear();
 
-  // Explicit wb86_my_words.tsv entry pinned at rank 0 for 'ggtt'
+  // Shared zh_my_words.tsv entry pinned at rank 0 for colliding code 'ggtt'
   typeStr(*e, "ggtt");
   auto cands = e->candidates(5);
   ASSERT_GE(cands.size(), 4u);
-  EXPECT_EQ(cands[0].text, "自定义词");
+  EXPECT_EQ(cands[0].text, "一王笔笔");
   EXPECT_EQ(cands[1].text, "五笔");
   EXPECT_EQ(cands[2].text, "来来往往");
   e->clear();
@@ -1058,7 +1129,6 @@ TEST_F(WubiTest, UserLearningMyWordsCtrlDeleteAndForget) {
   e->clear();
 
   // Novel learned phrase persists across save/reload and is removable with Ctrl+Delete.
-  // Learn two novel phrases sharing 'wvlg' (or add a second one under 'khlg') so we can inspect & Ctrl+Delete.
   e->learn("zhongguo", "中打国");  // k + r + lg = krlg (novel)
   e->learn("zhongguo", "中国好");  // k + l + vb = klvb (novel)
   e->save();
@@ -1072,21 +1142,21 @@ TEST_F(WubiTest, UserLearningMyWordsCtrlDeleteAndForget) {
   e2->clear();
 
   // Learn a novel phrase colliding with existing 4-code 'ggtt' ('五笔' stays ahead; novel appears after dict)
-  // '五笔五笔' -> g+t+g+t? No: '一王笔笔' -> g+g+t+t = ggtt!
-  e2->learn("yiwangbibi", "一王笔笔");
+  // '王一笔笔' -> g+g+t+t = ggtt!
+  e2->learn("wangyibibi", "王一笔笔");
   typeStr(*e2, "ggtt");
   cands = e2->candidates(10);
   ASSERT_GE(cands.size(), 5u);
-  EXPECT_EQ(cands[0].text, "自定义词");
+  EXPECT_EQ(cands[0].text, "一王笔笔");
   EXPECT_EQ(cands[1].text, "五笔");
-  auto novelIt = std::ranges::find_if(cands, [](const Candidate &c) { return c.text == "一王笔笔"; });
+  auto novelIt = std::ranges::find_if(cands, [](const Candidate &c) { return c.text == "王一笔笔"; });
   ASSERT_NE(novelIt, cands.end());
   const int novelIdx = static_cast<int>(novelIt - cands.begin());
   e2->highlightAt(novelIdx);
   // Ctrl+Delete removes learned entry
   e2->key({kDelete, mod::Ctrl, false});
   cands = e2->candidates(10);
-  EXPECT_EQ(std::ranges::find_if(cands, [](const Candidate &c) { return c.text == "一王笔笔"; }), cands.end());
+  EXPECT_EQ(std::ranges::find_if(cands, [](const Candidate &c) { return c.text == "王一笔笔"; }), cands.end());
   e2->clear();
 
   // forget() wipes learned entries while preserving My words
@@ -1096,7 +1166,7 @@ TEST_F(WubiTest, UserLearningMyWordsCtrlDeleteAndForget) {
   EXPECT_TRUE(e2->candidates(5).empty());
   e2->clear();
   typeStr(*e2, "ggtt");
-  EXPECT_EQ(e2->candidates(3)[0].text, "自定义词");
+  EXPECT_EQ(e2->candidates(3)[0].text, "一王笔笔");
   e2->clear();
 
   // Learning disabled (incognito) does not learn
@@ -1150,25 +1220,36 @@ TEST_F(WubiTest, ConcurrentStoresSavePreservesBothAndCtrlDeleteBeatsFutureSynced
   s5.init(userDir.string(), &dict, clk);
   EXPECT_TRUE(s5.lookupExact("wvlg").empty());
 
-  // 3. Forgotten words stay forgotten even when another open store learned twice in the same second
-  //    (bumping timestamp ahead of clock) and calls save() after the second store called forget().
+  // 3. Forgotten words stay forgotten AND stale in-memory learning in Store A is purged on save()
+  //    so re-learning starts cleanly at count=1 (not 3).
   const fs::path userDir2 = tmpDir / "concurrent-forget";
   fs::create_directories(userDir2);
   WubiStore f1, f2;
   f1.init(userDir2.string(), &dict, clk);
   f2.init(userDir2.string(), &dict, clk);
   f1.learn("krlg", "中打国", true);
-  f1.learn("krlg", "中打国", true);  // timestamp bumped ahead of fakeNow
+  f1.learn("krlg", "中打国", true);  // commits=2, timestamp bumped ahead of fakeNow
   f2.forget();
-  f1.save();
+  f1.save();  // observes forget watermark and purges stale in-memory own_ + rebuilds index
 
+  EXPECT_TRUE(f1.lookupExact("krlg").empty());
   WubiStore f3;
   f3.init(userDir2.string(), &dict, clk);
   EXPECT_TRUE(f3.lookupExact("krlg").empty());
+
+  // Subsequent learning in f1 starts fresh at commits=1 (never reviving stale count=3)
+  f1.learn("krlg", "中打国", true);
+  ASSERT_EQ(f1.lookupExact("krlg").size(), 1u);
+  EXPECT_EQ(f1.lookupExact("krlg")[0].commits, 1);
 }
 
 TEST_F(WubiTest, PagingDoesNotShiftLowerPriorityCandidateOnLastPage) {
   MiniWubiDictBuilder b;
+  // Single chars needed so encodePhrase("自定义词") -> 'ipwy'
+  b.add("iiii", "自", 40000);
+  b.add("pppp", "定", 40000);
+  b.add("wwww", "义", 40000);
+  b.add("yyyy", "词", 40000);
   // 28 exact dictionary matches under 4-letter code 'ipwy'
   for (int i = 0; i < 28; ++i) {
     b.add("ipwy", "字" + std::to_string(i), static_cast<uint16_t>(50000 - i * 100));
@@ -1176,11 +1257,8 @@ TEST_F(WubiTest, PagingDoesNotShiftLowerPriorityCandidateOnLastPage) {
   const std::string p = writeTempFile(tmpDir, "exact_paging.dict", b.build());
   const fs::path udir = tmpDir / "exact-paging-user";
   fs::create_directories(udir);
-  {
-    std::ofstream out(udir / "wb86_user_words.tsv");
-    out << "自定义词\tipwy\t100\n";
-  }
   auto e = makeWubi({p, 0, 0, udir.string(), nullptr, {}});
+  e->learn("zidingyici", "自定义词");  // learned novel word under 'ipwy' (appended after exact dict matches)
   Settings s;
   s.pageSize = 5;
   e->applySettings(s, true);

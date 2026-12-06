@@ -42,7 +42,7 @@ struct WubiPaths {
   std::string dictFile;    // path to wb86.dict (or container path when dictLength > 0)
   int64_t dictOffset = 0;  // direct container mmap offset
   int64_t dictLength = 0;  // 0: whole file
-  std::string userDir;     // wb86_learned.tsv, wb86_my_words.tsv, zh_my_words.tsv, wb86_user_words.tsv
+  std::string userDir;     // wb86_learned.tsv, zh_my_words.tsv
   // Optional Pinyin engine for Pinyin fallback / 混输 (e.g. makePinyin(...)); queried without editing pinyin_*.cpp.
   std::unique_ptr<Engine> pinyinFallback;
   // Optional plain-text LM scorer for tie-breaking multi-candidate Wubi codes:

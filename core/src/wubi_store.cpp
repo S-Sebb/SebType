@@ -296,7 +296,6 @@ void WubiStore::reload() {
   synced_.clear();
   forgotten_ = {};
   myWords_.clear();
-  userWords_.clear();
   walWrites_ = 0;
 
   if (userDir_.empty()) {
@@ -339,44 +338,10 @@ void WubiStore::reload() {
     }
   }
 
-  // 4. My words (explicit Wubi + shared zh_my_words.tsv) & imported user words
-  loadMyWords();
+  // 4. Shared My words (zh_my_words.tsv, auto-encoded to Wubi 86)
   loadSharedZhMyWords();
-  loadUserWords();
 
   rebuildIndex();
-}
-
-void WubiStore::loadMyWords() {
-  if (userDir_.empty()) return;
-  const std::string content = readFile(u8path(userDir_) / "wb86_my_words.tsv");
-  size_t pos = 0;
-  while (pos < content.size()) {
-    const size_t nl = content.find('\n', pos);
-    std::string_view line(content.data() + pos, (nl == std::string_view::npos ? content.size() : nl) - pos);
-    pos = nl == std::string_view::npos ? content.size() : nl + 1;
-    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-    if (line.empty() || line.front() == '#') continue;
-    const size_t t1 = line.find('\t');
-    std::string word = trim(t1 == std::string_view::npos ? line : line.substr(0, t1));
-    std::string code;
-    int64_t weight = 1000;
-    if (t1 != std::string_view::npos) {
-      const size_t t2 = line.find('\t', t1 + 1);
-      code = trim(line.substr(t1 + 1, (t2 == std::string_view::npos ? line.size() : t2) - t1 - 1));
-      if (t2 != std::string_view::npos) {
-        int64_t parsed = 0;
-        if (parseInt64(trim(line.substr(t2 + 1)), parsed)) weight = parsed;
-      }
-    }
-    if (word.empty()) continue;
-    if (!isValidWubiCode(code)) {
-      if (dict_) code = dict_->encodePhrase(word);
-      if (!isValidWubiCode(code)) continue;
-    }
-    myWords_.push_back({std::move(code), std::move(word),
-                        static_cast<int32_t>(std::clamp<int64_t>(weight, 0, INT32_MAX)), true});
-  }
 }
 
 void WubiStore::loadSharedZhMyWords() {
@@ -393,7 +358,6 @@ void WubiStore::loadSharedZhMyWords() {
     if (t1 == std::string_view::npos) continue;
     const size_t t2 = line.find('\t', t1 + 1);
     std::string word = trim(line.substr(0, t1));
-    std::string rawCode = trim(line.substr(t1 + 1, (t2 == std::string_view::npos ? line.size() : t2) - t1 - 1));
     if (word.empty()) continue;
     int64_t weight = 1000;
     if (t2 != std::string_view::npos) {
@@ -401,46 +365,12 @@ void WubiStore::loadSharedZhMyWords() {
       if (parseInt64(trim(line.substr(t2 + 1)), parsed)) weight = parsed;
     }
     // Derive the canonical Wubi 86 code for Han phrases so shared My words work seamlessly in Wubi mode.
-    // Never interpret zh_my_words.tsv's Pinyin column as a Wubi code (explicit Wubi shortcuts belong in wb86_my_words.tsv).
+    // Never interpret zh_my_words.tsv's Pinyin column as a Wubi code.
     if (!dict_ || !isAllHan(word)) continue;
     std::string code = dict_->encodePhrase(word);
     if (!isValidWubiCode(code)) continue;
     myWords_.push_back({std::move(code), std::move(word),
                         static_cast<int32_t>(std::clamp<int64_t>(weight, 0, INT32_MAX)), true});
-  }
-}
-
-void WubiStore::loadUserWords() {
-  if (userDir_.empty()) return;
-  const std::string content = readFile(u8path(userDir_) / "wb86_user_words.tsv");
-  size_t pos = 0;
-  if (content.starts_with("---")) {
-    const size_t dots = content.find("\n...\n");
-    if (dots != std::string::npos) pos = dots + 5;
-  }
-  while (pos < content.size()) {
-    const size_t nl = content.find('\n', pos);
-    std::string_view line(content.data() + pos, (nl == std::string_view::npos ? content.size() : nl) - pos);
-    pos = nl == std::string_view::npos ? content.size() : nl + 1;
-    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-    if (line.empty() || line.front() == '#') continue;
-    const size_t t1 = line.find('\t');
-    if (t1 == std::string_view::npos) continue;
-    const size_t t2 = line.find('\t', t1 + 1);
-    std::string word = trim(line.substr(0, t1));
-    std::string code = trim(line.substr(t1 + 1, (t2 == std::string_view::npos ? line.size() : t2) - t1 - 1));
-    if (word.empty()) continue;
-    int64_t weight = 100;
-    if (t2 != std::string_view::npos) {
-      int64_t parsed = 0;
-      if (parseInt64(trim(line.substr(t2 + 1)), parsed)) weight = parsed;
-    }
-    if (!isValidWubiCode(code)) {
-      if (dict_) code = dict_->encodePhrase(word);
-      if (!isValidWubiCode(code)) continue;
-    }
-    userWords_.push_back({std::move(code), std::move(word),
-                          static_cast<int32_t>(std::clamp<int64_t>(weight, 0, INT32_MAX)), false});
   }
 }
 
@@ -453,7 +383,6 @@ void WubiStore::rebuildIndex() {
     for (const auto &e : entries) syncedByCode_[e.code].emplace_back(dev, e);
   }
   for (const auto &ce : myWords_) customByCode_[ce.code].push_back(ce);
-  for (const auto &ce : userWords_) customByCode_[ce.code].push_back(ce);
 
   std::unordered_set<std::string> allCodes;
   allCodes.reserve(own_.size() + syncedByCode_.size() + customByCode_.size());
@@ -568,6 +497,15 @@ void WubiStore::saveLocked() {
     }
   }
   const size_t beforeSize = own_.size();
+  bool purgedStale = false;
+  for (auto it = own_.begin(); it != own_.end();) {
+    if (it->second.lastTime <= forgotten_.here) {
+      it = own_.erase(it);
+      purgedStale = true;
+    } else {
+      ++it;
+    }
+  }
   bool mergedFromDisk = false;
   auto mergeDisk = [&](const std::vector<LearnedEntry> &entries) {
     for (const auto &e : entries) {
@@ -588,7 +526,6 @@ void WubiStore::saveLocked() {
   std::vector<LearnedEntry> tombstones;
   live.reserve(own_.size());
   for (const auto &[k, e] : own_) {
-    if (e.lastTime <= forgotten_.here) continue;
     if (e.deleted) tombstones.push_back(e);
     else live.push_back(e);
   }
@@ -611,7 +548,7 @@ void WubiStore::saveLocked() {
     fs::remove(dir / "wb86_learned.wal", ec);
     walWrites_ = 0;
   }
-  if (mergedFromDisk || own_.size() != beforeSize) {
+  if (mergedFromDisk || purgedStale || own_.size() != beforeSize) {
     rebuildIndex();
   }
 }

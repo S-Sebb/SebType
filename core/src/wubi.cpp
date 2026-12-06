@@ -167,6 +167,18 @@ bool matchPinyin(std::string_view s, bool allowTrailingPrefix) {
 bool isExactPinyin(std::string_view s) { return s.size() >= 2 && matchPinyin(s, false); }
 bool isPlausiblePinyinPrefix(std::string_view s) { return s.size() >= 2 && matchPinyin(s, true); }
 
+// Unified classifier for leading-'z' Pinyin modes (only active when pinyinFallback_ is present):
+// - Leading-'z' direct Pinyin: e.g. "zh", "zhao", "zuo", "zhongguo" (s itself is a plausible Pinyin prefix).
+// - 'z'-prefixed Pinyin reverse lookup: e.g. "zni", "znih", "znihao", "zbei", "zbeijing" (suffix after 'z' is
+//   a plausible Pinyin prefix while s itself is not).
+// Pure Wubi wildcards like "zgg" (where neither "zgg" nor "gg" is Pinyin) return false for both.
+bool isLeadingZPinyin(std::string_view s) {
+  return s.size() >= 2 && s[0] == 'z' && isPlausiblePinyinPrefix(s);
+}
+bool isZPrefixedPinyin(std::string_view s) {
+  return s.size() >= 3 && s[0] == 'z' && !isPlausiblePinyinPrefix(s) && isPlausiblePinyinPrefix(s.substr(1));
+}
+
 struct WubiCandidate {
   std::string text;         // simplified UTF-8
   std::string comment;      // code hint (~suffix for prefix, full code for wildcard/pinyin)
@@ -240,30 +252,44 @@ class WubiEngine final : public Engine {
       lastDigitSep_ = 0;
       const char ch = static_cast<char>(k.sym);
 
-      // 5th-key commit-and-continue (顶屏): when 4 Wubi letters (pure code or 'z' wildcard) already
-      // have candidate matches and appending `ch` does not form a plausible Pinyin sequence, commit
-      // the top/highlighted candidate and start a new composition with `ch`.
-      // Without a Pinyin fallback, a 5th key after a 4-letter empty/invalid code (空码) clears
-      // the dead code and starts fresh with `ch` so pure Wubi input never grows past 4 letters.
+      // 5th-key commit-and-continue (顶屏):
+      // - Pure 4-char Wubi code (a-y) with an exact Wubi match ALWAYS commits the top non-Pinyin Wubi candidate
+      //   and starts the next code with `ch` (preserving Wubi 顶屏 muscle memory, e.g. wage+r -> 代表 + r).
+      //   Continuation past 4 letters into Pinyin only happens when the 4-letter code has NO exact Wubi match
+      //   (e.g. nihao), or via leading-'z' Pinyin / 'z'-prefixed Pinyin (zhongguo, znihao, zbeijing).
+      // - 4-char Wubi 'z' wildcard (not in leading-z / z-prefixed Pinyin mode) commits the top non-Pinyin
+      //   wildcard candidate and starts fresh with `ch` (e.g. ggtz+k -> 一般 + k).
+      // - Never commits a Pinyin candidate via Wubi 5th-key 顶屏 (so e.g. zhaov never commits 找).
+      // - Without a Pinyin fallback, a 5th key after a dead 4-letter code (空码) clears it and starts with `ch`.
       if (!forcePinyinMode_ && rawInput_.size() >= 4 && cursorPos_ == rawInput_.size()) {
-        const bool canCommit4 =
-            rawInput_.size() == 4 &&
-            ((wubi::isValidWubiCode(rawInput_) && hasExactWubiMatch(rawInput_)) ||
-             (wubi::isValidWubiPattern(rawInput_) && rawInput_.find('z') != std::string::npos &&
-              (ensureCandidates(1), !cands_.empty())));
-        if (canCommit4) {
-          std::string next = rawInput_;
-          next.push_back(ch);
-          if (!pinyinFallback_ || !isPlausiblePinyinPrefix(next)) {
+        const bool inZPinyinMode =
+            pinyinFallback_ && (isLeadingZPinyin(rawInput_) || isZPrefixedPinyin(rawInput_));
+        if (!inZPinyinMode) {
+          const bool pureExact4 =
+              rawInput_.size() == 4 && wubi::isValidWubiCode(rawInput_) && hasExactWubiMatch(rawInput_);
+          const bool pureWild4 = rawInput_.size() == 4 && wubi::isValidWubiPattern(rawInput_) &&
+                                 rawInput_.find('z') != std::string::npos;
+          if (pureExact4 || pureWild4) {
             ensureCandidates(highlighted_ + 1);
-            if (!cands_.empty()) {
-              selectAt(std::clamp(highlighted_, 0, static_cast<int>(cands_.size()) - 1));
+            int pickIdx = -1;
+            if (highlighted_ >= 0 && highlighted_ < static_cast<int>(cands_.size()) && !cands_[highlighted_].fromPinyin) {
+              pickIdx = highlighted_;
             } else {
+              for (int i = 0; i < static_cast<int>(cands_.size()); ++i) {
+                if (!cands_[i].fromPinyin) {
+                  pickIdx = i;
+                  break;
+                }
+              }
+            }
+            if (pickIdx >= 0) {
+              selectAt(pickIdx);
+            } else if (!pinyinFallback_) {
               clear();
             }
+          } else if (!pinyinFallback_) {
+            clear();
           }
-        } else if (!pinyinFallback_) {
-          clear();
         }
       }
 
@@ -274,11 +300,12 @@ class WubiEngine final : public Engine {
         invalidate();
       }
 
-      // 4th-key unique auto-commit: when 4 pure Wubi letters have a single unique exact match
-      // and cannot be a Pinyin prefix (when Pinyin fallback is enabled), commit immediately.
+      // 4th-key unique auto-commit: when 4 pure Wubi letters have a single unique exact match,
+      // commit immediately unless Pinyin fallback is enabled and the 4 letters are an exact Pinyin word
+      // (e.g. "wang", "wage", "tayi"), in which case wait for Space/digit/5th-key 顶屏.
       if (!forcePinyinMode_ && rawInput_.size() == 4 && cursorPos_ == 4 && wubi::isValidWubiCode(rawInput_)) {
-        const bool maybePinyin = pinyinFallback_ && isPlausiblePinyinPrefix(rawInput_);
-        if (!maybePinyin && uniqueExactWubiCount(rawInput_) == 1) {
+        const bool deferForExactPinyin = pinyinFallback_ && isExactPinyin(rawInput_);
+        if (!deferForExactPinyin && uniqueExactWubiCount(rawInput_) == 1) {
           ensureCandidates(1);
           if (!cands_.empty() && !cands_[0].fromPinyin) {
             selectAt(0);
@@ -288,9 +315,9 @@ class WubiEngine final : public Engine {
       return true;
     }
 
-    // Apostrophe syllable separator while in Pinyin fallback mode (e.g. "xi'an")
+    // Apostrophe syllable separator while in Pinyin fallback mode (e.g. "xi'an", "zxi'an")
     if (k.sym == '\'' && composing() && pinyinFallback_ && cursorPos_ > 0 && rawInput_[cursorPos_ - 1] != '\'' &&
-        isPlausiblePinyinPrefix(rawInput_)) {
+        (forcePinyinMode_ || isPlausiblePinyinPrefix(rawInput_) || isZPrefixedPinyin(rawInput_))) {
       if (rawInput_.size() < kMaxRawInput) {
         rawInput_.insert(cursorPos_, 1, '\'');
         ++cursorPos_;
@@ -421,7 +448,8 @@ class WubiEngine final : public Engine {
     Preedit p;
     if (!composing()) return p;
     std::string shown = rawInput_;
-    if (forcePinyinMode_ || rawInput_.size() >= 5 || rawInput_.find('\'') != std::string::npos) {
+    if (forcePinyinMode_ || rawInput_.size() >= 5 || rawInput_.find('\'') != std::string::npos ||
+        (pinyinFallback_ && (isLeadingZPinyin(rawInput_) || isZPrefixedPinyin(rawInput_)))) {
       ensureCandidates(1);
       if (!pinyinPreedit_.empty()) shown = pinyinPreedit_;
     }
@@ -545,8 +573,8 @@ class WubiEngine final : public Engine {
     }
 
     // Only learn novel Han phrases not already present as exact dictionary entries for that Wubi code,
-    // preserving fixed Wubi 86 table order (简码 / 重码 muscle memory).
-    if (learning_ && !cand.text.empty() && wubi::isAllHan(cand.text)) {
+    // and never copy My words entries into wb86_learned.tsv so removing a My words entry removes it cleanly.
+    if (learning_ && !cand.myWord && !cand.text.empty() && wubi::isAllHan(cand.text)) {
       std::string learnCode = cand.code;
       if (learnCode.empty() && wubi::isValidWubiCode(rawInput_)) learnCode = rawInput_;
       if (learnCode.empty()) learnCode = dict_.encodePhrase(cand.text);
@@ -834,18 +862,24 @@ class WubiEngine final : public Engine {
         if (!m.myWord) pushUnique({m.text, {}, m.code, {}, -1, m.learned, false, false});
       }
 
-      // 2d. Secondary Pinyin 混输 candidates for valid 2..4 letter Pinyin (e.g. "ni", "hao", "wubi")
-      // Placed AFTER exact Wubi matches so exact Wubi top-1 hits are never displaced.
+      // 2d. Secondary Pinyin 混输 candidates for valid 2..4 letter Pinyin (e.g. "ni", "hao", "wang", "wubi").
+      // Placed AFTER all exact Wubi matches (so exact Wubi top-1 hits are never displaced) and sized from
+      // the requested candidate depth `target` so paging reaches the full Pinyin list without shifting earlier indices.
+      bool pyExhausted = true;
       if (pinyinFallback_ && isExactPinyin(rawInput_)) {
-        const auto pyCands = queryPinyinFallback(rawInput_, std::max(pageSize_, 8), nullptr);
+        const int pyRem = std::max(0, target - static_cast<int>(cands_.size()));
+        const int pyBudget = std::max(pyRem + static_cast<int>(seen.size()) + 4, std::max(pageSize_, 8));
+        const auto pyCands = queryPinyinFallback(rawInput_, pyBudget, nullptr, &pyExhausted);
         for (const auto &pc : pyCands) {
           if (wubi::isAllHan(pc.text)) pushUnique(pc);
         }
       }
 
-      // 2e. Prefix completions for 1..3 letter Wubi codes (showing "~suffix" hint)
+      // 2e. Prefix completions for 1..3 letter Wubi codes (showing "~suffix" hint).
+      // Only appended once higher-priority tiers have fewer than `target` candidates (and Pinyin is exhausted),
+      // guaranteeing earlier candidate indices remain immutable across pages.
       bool prefixExhausted = true;
-      if (rawInput_.size() < 4 && static_cast<int>(cands_.size()) < target) {
+      if (rawInput_.size() < 4 && pyExhausted && static_cast<int>(cands_.size()) < target) {
         const size_t rem = static_cast<size_t>(target - static_cast<int>(cands_.size()));
         const size_t userBudget = rem + seen.size();
         const auto userPref = store_.lookupPrefix(rawInput_, userBudget);
@@ -864,22 +898,16 @@ class WubiEngine final : public Engine {
         }
       }
 
-      candsExhausted_ = prefixExhausted && static_cast<int>(cands_.size()) < target;
+      candsExhausted_ = pyExhausted && prefixExhausted && static_cast<int>(cands_.size()) < target;
       return;
     }
 
-    // Case 3: Wubi 'z' wildcard pattern (2..4 letters containing 'z', no apostrophe)
-    if (!forcePinyinMode_ && hasWildcard && !hasApos && rawInput_.size() <= 4 && wubi::isValidWubiPattern(rawInput_)) {
-      const bool leadingZExactPinyin =
-          pinyinFallback_ && rawInput_[0] == 'z' && isExactPinyin(rawInput_);
-      if (leadingZExactPinyin) {
-        // Real Pinyin words starting with 'z' (e.g. "zuo", "zhe", "zao", "zhi", "zhen")
-        for (auto &pc : queryPinyinFallback(rawInput_, std::max(pageSize_, 12), nullptr)) {
-          if (wubi::isAllHan(pc.text)) pushUnique(std::move(pc));
-        }
-      }
-
-      // Wubi wildcard matches from user store and dictionary, showing full matching Wubi code hint
+    // Case 3: Pure Wubi 'z' wildcard pattern (2..4 letters containing 'z', excluding leading-'z' / 'z'-prefixed
+    // Pinyin modes when pinyinFallback_ is enabled so continuation and candidate lookup use one consistent rule).
+    const bool zPinyinMode =
+        pinyinFallback_ && !hasApos && (isLeadingZPinyin(rawInput_) || isZPrefixedPinyin(rawInput_));
+    if (!forcePinyinMode_ && !zPinyinMode && hasWildcard && !hasApos && rawInput_.size() <= 4 &&
+        wubi::isValidWubiPattern(rawInput_)) {
       const size_t wildBudget = static_cast<size_t>(target) + seen.size();
       for (const auto &m : store_.lookupWildcard(rawInput_, wildBudget)) {
         pushUnique({m.text, m.code, m.code, {}, -1, m.learned, m.myWord, false});
@@ -891,26 +919,15 @@ class WubiEngine final : public Engine {
         const std::string code = wubi::unpackCode(m.codeKey);
         pushUnique({std::string(m.text), code, code, {}, -1, false, false, false});
       }
-
-      // Optional 'z'-prefixed Pinyin lookup when input is not itself Pinyin (e.g. "zni", "zhao")
-      if (pinyinFallback_ && rawInput_[0] == 'z' && !leadingZExactPinyin && rawInput_.size() >= 3 &&
-          isExactPinyin(std::string_view(rawInput_).substr(1))) {
-        for (auto &pc :
-             queryPinyinFallback(std::string_view(rawInput_).substr(1), std::max(pageSize_, 8), nullptr)) {
-          if (wubi::isAllHan(pc.text)) pushUnique(std::move(pc));
-        }
-      }
-
       candsExhausted_ = wildExhausted && static_cast<int>(cands_.size()) < target;
       return;
     }
 
-    // Case 4: 5+ letters or apostrophe -> Pinyin fallback / 混输 (with reverse Wubi code hints)
+    // Case 4: Pinyin fallback / 混输 (forcePinyinMode_, leading-'z' Pinyin, 'z'-prefixed Pinyin, 5+ letters, or apostrophe)
     if (pinyinFallback_) {
       std::string_view pyQuery = rawInput_;
       bool strippedZ = false;
-      if (rawInput_.size() >= 3 && rawInput_[0] == 'z' && !isPlausiblePinyinPrefix(rawInput_) &&
-          isPlausiblePinyinPrefix(std::string_view(rawInput_).substr(1))) {
+      if (isZPrefixedPinyin(rawInput_)) {
         pyQuery = std::string_view(rawInput_).substr(1);
         strippedZ = true;
       }
