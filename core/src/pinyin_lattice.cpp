@@ -530,8 +530,10 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
           std::string nextPre = uf.preedit.empty() ? std::string(rawSpan) : (uf.preedit + " " + std::string(rawSpan));
           const bool nextExact = uf.exactFull && (sa.kind == kArcExact);
           const auto matches = store->lookupExact(nextCode);
-          for (const auto &um : matches) {
-            const float bonus = um.myWord ? kMyWordBonus : um.learned ? kLearnedBonus : kUserWordBonus;
+          for (size_t mi = 0; mi < matches.size(); ++mi) {
+            const auto &um = matches[mi];
+            const float rankTie = -static_cast<float>(mi) * 0.01f;
+            const float bonus = (um.myWord ? kMyWordBonus : um.learned ? kLearnedBonus : kUserWordBonus) + rankTie;
             addArc(startPos, {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, UINT32_MAX, um.text, nextPre, nextCode,
                               -2.0f, uf.cost + sa.cost, bonus, static_cast<uint8_t>(uf.depth + 1), 0, true, um.learned,
                               nextExact, false});
@@ -598,8 +600,12 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
                                   true, false, false, false});
               }
               if (store) {
-                for (const auto &um : store->lookupAbbr(key)) {
-                  const float bonus = um.myWord ? kMyWordBonus : um.learned ? kLearnedBonus : kUserWordBonus;
+                const auto amatches = store->lookupAbbr(key);
+                for (size_t mi = 0; mi < amatches.size(); ++mi) {
+                  const auto &um = amatches[mi];
+                  const float rankTie = -static_cast<float>(mi) * 0.01f;
+                  const float bonus =
+                      (um.myWord ? kMyWordBonus : um.learned ? kLearnedBonus : kUserWordBonus) + rankTie;
                   addArc(startPos, {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, UINT32_MAX, um.text,
                                     nxt.preedit, um.code, -2.0f, 0.2f, bonus, nxt.len, 0, true, um.learned, false,
                                     false});
@@ -989,11 +995,20 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     if (seen.insert(c.text).second) out.push_back(std::move(c));
   };
 
-  // Pin exact full-span learned / My words at rank 0 (#510)
-  for (const auto &a : lattice1[start0]) {
-    if (a.nextPos == n && a.learned) {
-      pushUnique({a.text, {}, a.preedit, a.canonicalCode, n, a.unigram + a.userBonus, true, false, a.exactFull, false,
-                  false});
+  // Pin exact full-span learned / My words at rank 0 (#510), ordered by My-word priority then learned recency/rank.
+  {
+    std::vector<const WordArc *> pinned;
+    for (const auto &a : lattice1[start0]) {
+      if (a.nextPos == n && a.learned) pinned.push_back(&a);
+    }
+    std::sort(pinned.begin(), pinned.end(), [](const WordArc *a, const WordArc *b) {
+      const float sa = a->userBonus - a->extraCost;
+      const float sb = b->userBonus - b->extraCost;
+      return sa != sb ? sa > sb : a->text < b->text;
+    });
+    for (const WordArc *a : pinned) {
+      pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram + a->userBonus, true, false, a->exactFull,
+                  false, false});
     }
   }
 
@@ -1061,6 +1076,67 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     for (auto &c : deepFull) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
       pushUnique(std::move(c));
+    }
+
+    // Also enumerate all remaining full-span abbreviation matches (2..4 initials) so abbreviation paging never truncates at 6.
+    if (static_cast<int>(out.size()) < maxCandidates) {
+      struct AbbrWalk {
+        size_t pos;
+        uint8_t len;
+        uint8_t inits[4];
+        std::string preedit;
+      };
+      std::vector<AbbrWalk> astack;
+      astack.push_back({start0, 0, {}, {}});
+      std::vector<DecodedCandidate> deepAbbr;
+      while (!astack.empty()) {
+        AbbrWalk aw = std::move(astack.back());
+        astack.pop_back();
+        if (aw.pos == n && aw.len >= 2) {
+          auto expandInit = [](uint8_t iid, uint8_t optsOut[2]) -> int {
+            optsOut[0] = iid;
+            if (iid == 25) { optsOut[1] = 26; return 2; }
+            if (iid == 3) { optsOut[1] = 4; return 2; }
+            if (iid == 19) { optsOut[1] = 20; return 2; }
+            return 1;
+          };
+          uint8_t opts[4][2] = {};
+          int cnt[4] = {};
+          for (int i = 0; i < aw.len; ++i) cnt[i] = expandInit(aw.inits[i], opts[i]);
+          const int combos = cnt[0] * (aw.len > 1 ? cnt[1] : 1) * (aw.len > 2 ? cnt[2] : 1) *
+                             (aw.len > 3 ? cnt[3] : 1);
+          for (int c = 0; c < combos; ++c) {
+            uint8_t seq[4] = {};
+            int rem = c;
+            for (int i = 0; i < aw.len; ++i) {
+              seq[i] = opts[i][rem % cnt[i]];
+              rem /= cnt[i];
+            }
+            const uint32_t key = packAbbrKey(seq, aw.len);
+            for (uint32_t wid : dict_->abbrLookup(key)) {
+              deepAbbr.push_back({dict_->wordText(wid), {}, aw.preedit, aw.preedit, n,
+                                  dict_->wordUnigram(wid) - kAbbrPenalty, false, false, false, false, false});
+            }
+          }
+          continue;
+        }
+        if (aw.pos >= n || aw.len >= 4) continue;
+        for (const auto &sa : dag1[aw.pos]) {
+          if (sa.kind != kArcInitial) continue;
+          AbbrWalk nxt = aw;
+          nxt.inits[nxt.len++] = sa.initId;
+          const std::string_view rawSpan = activeInput.substr(sa.start, sa.end - sa.start);
+          nxt.preedit = aw.preedit.empty() ? std::string(rawSpan) : (aw.preedit + " " + std::string(rawSpan));
+          nxt.pos = sa.nextPos;
+          astack.push_back(std::move(nxt));
+        }
+      }
+      std::sort(deepAbbr.begin(), deepAbbr.end(),
+                [](const DecodedCandidate &a, const DecodedCandidate &b) { return a.score > b.score; });
+      for (auto &c : deepAbbr) {
+        if (static_cast<int>(out.size()) >= maxCandidates) break;
+        pushUnique(std::move(c));
+      }
     }
   }
 

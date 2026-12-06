@@ -452,86 +452,30 @@ void UserStore::rebuildIndex() {
   codePrefixes_.clear();
   byAbbr_.clear();
   byCompact_.clear();
+  syncedByCode_.clear();
+  customByCode_.clear();
 
-  auto registerCodePrefixes = [&](const std::string &code) {
-    for (size_t pos = 0; pos < code.size();) {
-      size_t sp = code.find(' ', pos);
-      if (sp == std::string::npos) {
-        codePrefixes_.insert(code);
-        break;
-      }
-      codePrefixes_.insert(code.substr(0, sp));
-      pos = sp + 1;
-    }
-  };
-
-  const int64_t now = nowSec();
-  const auto validTime = [&](int64_t t) { return t >= kEarliestTime && t <= now + kMaxFutureSkew; };
-
-  // CRDT merge across own + sync/<other>/
-  // For each (code, text), collect per-device latest entry after forgotten watermark.
-  struct SourceRec {
-    int32_t commits = 0;
-    int64_t lastTime = 0;
-    bool deleted = false;
-  };
-  // (code, text) -> map<deviceId, SourceRec> ("" for own)
-  std::map<std::pair<std::string, std::string>, std::map<std::string, SourceRec>> merged;
-
-  for (const auto &[key, e] : own_) {
-    if (!validTime(e.lastTime) || e.lastTime <= forgotten_.here) continue;
-    merged[key][""] = {e.commits, e.lastTime, e.deleted};
-  }
   for (const auto &[dev, entries] : synced_) {
-    const auto fit = forgotten_.devices.find(dev);
-    const int64_t wm = std::max(forgotten_.here, fit == forgotten_.devices.end() ? int64_t{0} : fit->second);
-    for (const auto &e : entries) {
-      if (!validTime(e.lastTime) || e.lastTime <= wm) continue;
-      auto &rec = merged[{e.code, e.text}][dev];
-      if (e.lastTime >= rec.lastTime) rec = {e.commits, e.lastTime, e.deleted};
-    }
+    for (const auto &e : entries) syncedByCode_[e.code].emplace_back(dev, e);
   }
-
-  for (const auto &[key, sources] : merged) {
-    int64_t maxDel = 0, maxAlive = 0;
-    for (const auto &[dev, r] : sources) {
-      if (r.deleted) maxDel = std::max(maxDel, r.lastTime);
-      else if (r.commits > 0) maxAlive = std::max(maxAlive, r.lastTime);
-    }
-    if (maxDel > 0 && maxDel >= maxAlive) continue;  // deleted tombstone wins
-    if (maxAlive == 0) continue;
-    int64_t totalCommits = 0;
-    for (const auto &[dev, r] : sources) {
-      if (!r.deleted && r.commits > 0 && r.lastTime > maxDel) totalCommits += r.commits;
-    }
-    if (totalCommits <= 0) continue;
-    UserMatch m;
-    m.code = key.first;
-    m.text = key.second;
-    m.commits = static_cast<int32_t>(std::min<int64_t>(totalCommits, 1000000));
-    m.lastTime = maxAlive;
-    m.learned = true;
-    m.myWord = false;
-    byCode_[m.code].push_back(m);
-    registerCodePrefixes(m.code);
-    if (uint32_t ak = abbrKeyOfCode(m.code)) byAbbr_[ak].push_back(m);
-  }
-
-  // Add My words (pinned rank 0: learned=true, myWord=true) and imported user words
-  auto addCustom = [&](const CustomEntry &ce) {
-    UserMatch m;
-    m.code = ce.code;
-    m.text = ce.text;
-    m.weight = ce.weight;
-    m.learned = ce.myWord;
-    m.myWord = ce.myWord;
-    byCode_[ce.code].push_back(m);
-    registerCodePrefixes(ce.code);
+  for (const auto &ce : myWords_) {
+    customByCode_[ce.code].push_back(ce);
+    UserMatch m{ce.text, ce.code, 0, 0, ce.weight, true, true};
     byCompact_[ce.compact].push_back(m);
-    if (uint32_t ak = abbrKeyOfCode(ce.code)) byAbbr_[ak].push_back(m);
-  };
-  for (const auto &ce : myWords_) addCustom(ce);
-  for (const auto &ce : userWords_) addCustom(ce);
+  }
+  for (const auto &ce : userWords_) {
+    customByCode_[ce.code].push_back(ce);
+    UserMatch m{ce.text, ce.code, 0, 0, ce.weight, false, false};
+    byCompact_[ce.compact].push_back(m);
+  }
+
+  std::unordered_set<std::string> allCodes;
+  allCodes.reserve(own_.size() + syncedByCode_.size() + customByCode_.size());
+  for (const auto &[key, _] : own_) allCodes.insert(key.first);
+  for (const auto &[code, _] : syncedByCode_) allCodes.insert(code);
+  for (const auto &[code, _] : customByCode_) allCodes.insert(code);
+
+  for (const auto &code : allCodes) updateCodeIndex(code);
 
   auto sortMatches = [](std::vector<UserMatch> &v) {
     std::sort(v.begin(), v.end(), [](const UserMatch &a, const UserMatch &b) {
@@ -543,9 +487,93 @@ void UserStore::rebuildIndex() {
       return a.text < b.text;
     });
   };
-  for (auto &[k, v] : byCode_) sortMatches(v);
-  for (auto &[k, v] : byAbbr_) sortMatches(v);
   for (auto &[k, v] : byCompact_) sortMatches(v);
+}
+
+void UserStore::updateCodeIndex(const std::string &code) {
+  const int64_t now = nowSec();
+  const auto validTime = [&](int64_t t) { return t >= kEarliestTime && t <= now + kMaxFutureSkew; };
+
+  struct SourceRec {
+    int32_t commits = 0;
+    int64_t lastTime = 0;
+    bool deleted = false;
+  };
+  std::map<std::string, std::map<std::string, SourceRec>> merged;  // text -> (dev -> SourceRec)
+
+  // Own entries matching `code` via O(log N) lower_bound on ordered map
+  for (auto it = own_.lower_bound({code, ""}); it != own_.end() && it->first.first == code; ++it) {
+    const auto &e = it->second;
+    if (!validTime(e.lastTime) || e.lastTime <= forgotten_.here) continue;
+    merged[e.text][""] = {e.commits, e.lastTime, e.deleted};
+  }
+  if (auto sit = syncedByCode_.find(code); sit != syncedByCode_.end()) {
+    for (const auto &[dev, e] : sit->second) {
+      const auto fit = forgotten_.devices.find(dev);
+      const int64_t wm = std::max(forgotten_.here, fit == forgotten_.devices.end() ? int64_t{0} : fit->second);
+      if (!validTime(e.lastTime) || e.lastTime <= wm) continue;
+      auto &rec = merged[e.text][dev];
+      if (e.lastTime >= rec.lastTime) rec = {e.commits, e.lastTime, e.deleted};
+    }
+  }
+
+  std::vector<UserMatch> matches;
+  for (const auto &[text, sources] : merged) {
+    int64_t maxDel = 0, maxAlive = 0;
+    for (const auto &[dev, r] : sources) {
+      if (r.deleted) maxDel = std::max(maxDel, r.lastTime);
+      else if (r.commits > 0) maxAlive = std::max(maxAlive, r.lastTime);
+    }
+    if (maxDel > 0 && maxDel >= maxAlive) continue;
+    if (maxAlive == 0) continue;
+    int64_t totalCommits = 0;
+    for (const auto &[dev, r] : sources) {
+      if (!r.deleted && r.commits > 0 && r.lastTime > maxDel) totalCommits += r.commits;
+    }
+    if (totalCommits <= 0) continue;
+    matches.push_back({text, code, static_cast<int32_t>(std::min<int64_t>(totalCommits, 1000000)), maxAlive, 0, true,
+                       false});
+  }
+  if (auto cit = customByCode_.find(code); cit != customByCode_.end()) {
+    for (const auto &ce : cit->second) {
+      matches.push_back({ce.text, ce.code, 0, 0, ce.weight, ce.myWord, ce.myWord});
+    }
+  }
+
+  auto sortMatches = [](std::vector<UserMatch> &v) {
+    std::sort(v.begin(), v.end(), [](const UserMatch &a, const UserMatch &b) {
+      if (a.myWord != b.myWord) return a.myWord > b.myWord;
+      if (a.myWord) return a.weight != b.weight ? a.weight > b.weight : a.text < b.text;
+      if (a.learned != b.learned) return a.learned > b.learned;
+      if (a.lastTime != b.lastTime) return a.lastTime > b.lastTime;
+      if (a.commits != b.commits) return a.commits > b.commits;
+      return a.text < b.text;
+    });
+  };
+  sortMatches(matches);
+
+  if (matches.empty()) {
+    byCode_.erase(code);
+  } else {
+    byCode_[code] = matches;
+    for (size_t pos = 0; pos < code.size();) {
+      size_t sp = code.find(' ', pos);
+      if (sp == std::string::npos) {
+        codePrefixes_.insert(code);
+        break;
+      }
+      codePrefixes_.insert(code.substr(0, sp));
+      pos = sp + 1;
+    }
+  }
+
+  if (uint32_t ak = abbrKeyOfCode(code)) {
+    auto &av = byAbbr_[ak];
+    std::erase_if(av, [&](const UserMatch &m) { return m.code == code; });
+    av.insert(av.end(), matches.begin(), matches.end());
+    if (av.empty()) byAbbr_.erase(ak);
+    else sortMatches(av);
+  }
 }
 
 void UserStore::appendWal(const LearnedEntry &e) {
@@ -600,7 +628,7 @@ void UserStore::learn(std::string_view rawCode, std::string_view simplifiedText,
   e.lastTime = stamp;
   e.deleted = false;
   appendWal(e);
-  rebuildIndex();
+  updateCodeIndex(code);
 }
 
 bool UserStore::removeLearned(std::string_view rawCode, std::string_view simplifiedText) {
@@ -626,7 +654,7 @@ bool UserStore::removeLearned(std::string_view rawCode, std::string_view simplif
   if (forgotten_.here > 0 && e.lastTime <= forgotten_.here) e.lastTime = forgotten_.here + 1;
   e.deleted = true;
   appendWal(e);
-  rebuildIndex();
+  updateCodeIndex(code);
   return true;
 }
 

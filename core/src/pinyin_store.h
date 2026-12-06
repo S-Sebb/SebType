@@ -87,6 +87,7 @@ class UserStore {
  private:
   int64_t nowSec() const;
   void rebuildIndex();
+  void updateCodeIndex(const std::string &code);
   void appendWal(const LearnedEntry &e);
   void loadMyWords();
   void loadUserWords();
@@ -98,21 +99,24 @@ class UserStore {
 
   // Own device's learned entries keyed by (code, text)
   std::map<std::pair<std::string, std::string>, LearnedEntry> own_;
-  // Other devices' synced entries: deviceId -> list of entries
+  // Other devices' synced entries: deviceId -> list of entries (for forget watermarks)
   std::map<std::string, std::vector<LearnedEntry>> synced_;
+  // Synced entries indexed by code for O(1) incremental CRDT updates on learn/delete
+  std::unordered_map<std::string, std::vector<std::pair<std::string, LearnedEntry>>> syncedByCode_;
   ForgottenState forgotten_;
   int walWrites_ = 0;
 
   // Static user lists (untouched by forget)
   struct CustomEntry {
-    std::string code;     // original code (compact or space-separated)
-    std::string compact;  // code with spaces stripped
+    std::string code;     // canonical space-separated code
+    std::string compact;  // original code with spaces stripped
     std::string text;
     int32_t weight = 1;
     bool myWord = false;
   };
   std::vector<CustomEntry> myWords_;
   std::vector<CustomEntry> userWords_;
+  std::unordered_map<std::string, std::vector<CustomEntry>> customByCode_;
 
   // Fast merged runtime indices
   std::unordered_map<std::string, std::vector<UserMatch>> byCode_;

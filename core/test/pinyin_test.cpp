@@ -39,7 +39,7 @@ class MiniDictBuilder {
         "chu",  "ci",    "da",    "dan",  "dang", "dao",  "de",   "di",   "dian", "dou",  "dong", "du",   "duan",
         "duo",  "e",     "en",    "eng",  "er",   "fa",   "fan",  "fang", "fei",  "fen",  "feng", "fu",   "ga",
         "gan",  "gang",  "gao",   "ge",   "gei",  "gen",  "geng", "gong", "gou",  "gu",   "guan", "guang","guo",  "ha",
-        "hai",  "han",   "hang",  "hao",  "he",   "hen",  "heng", "hou",  "hu",   "hua",  "huan", "huang","hui",
+        "hai",  "han",   "hang",  "hao",  "he",   "hen",  "heng", "hong", "hou",  "hu",   "hua",  "huan", "huang","hui",
         "ji",   "jia",   "jian",  "jiang","jiao", "jie",  "jin",  "jing", "jiu",  "ju",   "jue",  "ka",   "kan",
         "kang", "ke",    "ken",   "keng", "kong", "ku",   "kuai", "kuan", "kuang","la",   "lai",  "lan",  "lang",
         "lao",  "le",    "lei",   "li",   "lian", "liang","lin",  "ling", "liu",  "long", "lu",   "luan", "lv",
@@ -1372,4 +1372,88 @@ TEST(PinyinRegressionTest, ClockStepBackwardsLateDeviceForgetAndHugeCommits) {
   }
   store.reload();
   EXPECT_TRUE(store.lookupExact("wo mei").empty());  // suppressed by forgotten_.here!
+}
+
+TEST(PinyinRegressionTest, Round2PartialCommitPunctAbbrPagingAndMyWordPriority) {
+  MiniDictBuilder b;
+  b.addChar("你", {"ni"}, -3.0f);
+  b.addChar("尼", {"ni"}, -5.0f);
+  b.addChar("好", {"hao"}, -3.2f);
+  b.addChar("号", {"hao"}, -5.0f);
+  b.addChar("哈", {"ha"}, -4.5f);
+  b.addChar("海", {"hai"}, -4.5f);
+  b.addChar("汉", {"han"}, -4.5f);
+  b.addChar("航", {"hang"}, -4.5f);
+  b.addChar("和", {"he"}, -4.5f);
+  b.addChar("很", {"hen"}, -4.5f);
+  b.addChar("红", {"hong"}, -4.5f);
+  b.addChar("后", {"hou"}, -4.5f);
+  b.addChar("湖", {"hu"}, -4.5f);
+  b.addChar("花", {"hua"}, -4.5f);
+  // 10 distinct 2-char words matching abbreviation "nh" to verify abbreviation paging > 6
+  const std::vector<std::pair<const char *, std::vector<std::string>>> nhWords = {
+      {"你好", {"ni", "hao"}},  {"尼号", {"ni", "hao"}},  {"你哈", {"ni", "ha"}},   {"你海", {"ni", "hai"}},
+      {"你汉", {"ni", "han"}},  {"你航", {"ni", "hang"}}, {"你和", {"ni", "he"}},   {"你很", {"ni", "hen"}},
+      {"你红", {"ni", "hong"}}, {"你后", {"ni", "hou"}},
+  };
+  for (size_t i = 0; i < nhWords.size(); ++i) {
+    b.addWord(nhWords[i].first, nhWords[i].second, -3.5f - static_cast<float>(i) * 0.1f, true);
+  }
+
+  TempDir tmp("r2");
+  const fs::path userDir = tmp.path / "user";
+  fs::create_directories(userDir);
+  {
+    std::ofstream my(userDir / "zh_my_words.tsv");
+    my << "尼\tni\t5000\n";
+  }
+  const auto bytes = b.build();
+  const std::string dictPath = writeDictFile(tmp.path, bytes);
+  auto engine = makePinyin({dictPath, 0, 0, userDir.string(), false});
+  ASSERT_TRUE(engine->available());
+
+  // 1. My word ("尼") must outrank learned word ("你") on same code "ni"
+  engine->learn("ni", "你");
+  auto cands = engine->tryTyping("ni", 5, Field::Text);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "尼");
+  EXPECT_TRUE(cands[0].learned);
+
+  // 2. Abbreviation paging returns all 10 "nh" words (not capped at 6)
+  cands = engine->tryTyping("nh", 20, Field::Text);
+  int nhFound = 0;
+  for (const auto &[w, _] : nhWords) {
+    if (std::ranges::any_of(cands, [&](const Candidate &c) { return c.text == w; })) ++nhFound;
+  }
+  EXPECT_EQ(nhFound, 10);
+
+  // 3. Highlighting partial prefix "你" on "nihao" then pressing ',' commits full text BEFORE '，'
+  typeStr(*engine, "nihao");
+  auto list = engine->candidates(20);
+  int niIdx = -1;
+  for (int i = 0; i < static_cast<int>(list.size()); ++i) {
+    if (list[i].text == "你") {
+      niIdx = i;
+      break;
+    }
+  }
+  ASSERT_GE(niIdx, 0);
+  engine->highlightAt(niIdx);
+  EXPECT_TRUE(engine->key({',', 0, false}));
+  EXPECT_FALSE(engine->composing());
+  EXPECT_EQ(engine->takeCommit(), "你好，");
+
+  // 4. Partial pick "你" then ']' preserves locked prefix -> commits "你好"
+  typeStr(*engine, "nihao");
+  engine->selectAt(niIdx);
+  EXPECT_TRUE(engine->key({']', 0, false}));
+  EXPECT_FALSE(engine->composing());
+  EXPECT_EQ(engine->takeCommit(), "你好");
+
+  // 5. Partial pick "你" then Enter preserves locked prefix -> commits "你hao"
+  typeStr(*engine, "nihao");
+  engine->selectAt(niIdx);
+  EXPECT_TRUE(engine->key({kReturn, 0, false}));
+  EXPECT_FALSE(engine->composing());
+  EXPECT_EQ(engine->takeCommit(), "你hao");
 }

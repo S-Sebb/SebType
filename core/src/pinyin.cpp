@@ -147,10 +147,10 @@ std::vector<std::string> dateTimeCandidates(std::string_view code) {
 
 class PinyinEngine final : public Engine {
  public:
-  explicit PinyinEngine(const PinyinPaths &paths) : paths_(paths) {
-    if (!paths_.dictFile.empty()) dict_.openFile(paths_.dictFile, paths_.dictOffset, paths_.dictLength);
-    lattice_.init(&dict_, paths_.touch);
-    store_.init(paths_.userDir, &dict_);
+  explicit PinyinEngine(const PinyinPaths &paths) {
+    if (!paths.dictFile.empty()) dict_.openFile(paths.dictFile, paths.dictOffset, paths.dictLength);
+    lattice_.init(&dict_, paths.touch);
+    store_.init(paths.userDir, &dict_);
   }
 
   bool key(const Key &k) override {
@@ -227,7 +227,11 @@ class PinyinEngine final : public Engine {
         return true;
       }
       if (k.sym == ks::Return || k.sym == ks::KP_Enter) {
-        commit_ += rawInput_;
+        std::string out;
+        for (const auto &sp : locked_) out += sp.simplifiedText;
+        if (traditional_ && !out.empty()) out = dict_.toTraditional(out);
+        out.append(activeInput());
+        commit_ += out;
         lastCommittedDigit_ = false;
         lastDigitSep_ = 0;
         clear();
@@ -288,14 +292,16 @@ class PinyinEngine final : public Engine {
         selectCharacter(k.sym == '[');
         return true;
       }
-      // Committing punctuation: auto-commit highlighted candidate first, then handle punctuation
+      // Committing punctuation: finish composition completely before emitting punctuation
       if (isCommittingPunct(k.sym)) {
         selectAt(highlighted_);
+        if (composing()) flush();
         return handlePunctuation(static_cast<char>(k.sym));
       }
-      // Uppercase letter while composing: auto-commit highlighted candidate and pass uppercase through
+      // Uppercase letter while composing: finish composition before passing uppercase through
       if (k.sym >= 'A' && k.sym <= 'Z') {
         selectAt(highlighted_);
+        if (composing()) flush();
         lastCommittedDigit_ = false;
         lastDigitSep_ = 0;
         return false;
@@ -615,12 +621,15 @@ class PinyinEngine final : public Engine {
   void selectCharacter(bool first) {
     ensureCandidates(highlighted_ + 1);
     if (highlighted_ < 0 || highlighted_ >= static_cast<int>(cands_.size())) return;
+    std::string prefix;
+    for (const auto &sp : locked_) prefix += sp.simplifiedText;
+    if (traditional_ && !prefix.empty()) prefix = dict_.toTraditional(prefix);
     const std::string text = traditional_ ? dict_.toTraditional(cands_[highlighted_].text) : cands_[highlighted_].text;
     const auto cps = pinyin::utf8Codepoints(text);
     if (cps.empty()) return;
     std::string ch;
     pinyin::appendUtf8(first ? cps.front() : cps.back(), ch);
-    commit_ += ch;
+    commit_ += prefix + ch;
     clear();
   }
 
@@ -720,7 +729,6 @@ class PinyinEngine final : public Engine {
     }
   }
 
-  PinyinPaths paths_;
   pinyin::PinyinDict dict_;
   pinyin::PinyinLattice lattice_;
   pinyin::UserStore store_;
