@@ -51,7 +51,23 @@ step "$d/tokenizer.model" tokenizer.py "$d/corpus/wikipedia.txt.stamp" -- \
   "${py[@]}" tokenizer.py "$run"
 
 packed=(pack.py common.py "$d/tokenizer.model.stamp" "$d/corpus/wikipedia.txt.stamp")
-step "$d/dev.0.bin" "${packed[@]}" -- "${py[@]}" pack.py "$run" dev 0
+pack_step() {
+  local base=$1 split=$2 seed=$3
+  local bin=$base.bin wb=$base.wb
+  # Verify both paired files exist and match uint16 (.bin) vs uint8 (.wb) lengths before reusing stamp.
+  if [[ -s $bin && -s $wb ]]; then
+    local bsz wsz
+    bsz=$(stat -c %s "$bin")
+    wsz=$(stat -c %s "$wb")
+    if ((bsz != 2 * wsz)); then
+      rm -f "$bin.stamp"
+    fi
+  else
+    rm -f "$bin.stamp"
+  fi
+  step "$bin" "${packed[@]}" -- "${py[@]}" pack.py "$run" "$split" "$seed"
+}
+pack_step "$d/dev.0" dev 0
 for s in $seeds; do
-  step "$d/train.$s.bin" "${packed[@]}" -- "${py[@]}" pack.py "$run" train "$s"
+  pack_step "$d/train.$s" train "$s"
 done

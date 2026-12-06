@@ -20,10 +20,13 @@
 namespace ja_lm {
 namespace {
 
-constexpr size_t CONTEXT_CHARS = 64;
+constexpr size_t CONTEXT_CHARS = 64;  // max field context chars before cursor (and max context tokens)
+// Unified KV-cache cells shared across all sequences: the example prefix (<=64 context + <=64 typed),
+// candidate tree (<=240), and beam steps stay well under 512. BATCH=256 caps logits & compute buffers
+// (#264: 1,024 cells and 512 batch cost ~20 MB extra RAM).
 constexpr int CELLS = 512, BATCH = 256;
-constexpr size_t TREE_MAX = 240;
-constexpr int MAX_BRANCHES = 48;
+constexpr size_t TREE_MAX = 240;  // candidates exceeding TREE_MAX are omitted and score -inf
+constexpr int MAX_BRANCHES = 48;  // score() candidate sequences + 2*width temporary beam sequences
 constexpr int NEXT_FIRST = 8;
 constexpr int NEXT_BEAM = 6;
 constexpr int NEXT_MAX = 6;  // covers >99.6 % of Japanese next-word targets
@@ -301,6 +304,8 @@ void Model::decodeExample(const std::vector<int> &prefix, const std::vector<std:
     size_t keep = 0;
     while (keep < mCached.size() && keep < prefix.size() && mCached[keep] == prefix[keep]) keep++;
     keep = std::min(keep, prefix.size() - 1);
+    // When decoding a strict prefix of what seq 0 already holds (e.g. plain() right after score(), or
+    // backspace), decode "aside" on branch sequences 1..nSeqs only so seq 0 keeps the longer cached prefix.
     const bool aside = nSeqs > 0 && keep + 1 == prefix.size() && mCached.size() > prefix.size();
     const int from = aside ? 1 : 0;
     clearBranches();
@@ -417,6 +422,11 @@ void Model::prime(const std::string &context) {
 }
 
 std::vector<Text> Model::generate(const std::string &context, const std::string &typed, int width, int maxChars) {
+    if (width <= 0 || maxChars <= 0) return {};
+    // Beam search uses two ping-pong bands of WIDTH temporary sequences (first..first+2*width-1)
+    // right after score()'s tree sequences (1..savedBranches). Steps that hit mNodes reuse score()'s
+    // cached KV states at zero decode cost. On return/cancellation/throw, temporary beam sequences
+    // are released and mBranches is restored so repeated generate() calls never exhaust MAX_BRANCHES.
     struct Beam {
         std::vector<int> tokens;
         float logProb;
@@ -428,10 +438,22 @@ std::vector<Text> Model::generate(const std::string &context, const std::string 
     const auto prefix = examplePrefix(context, typed);
     timer.reset();
     if (prefix != mExample) decodeExample(prefix, {});
-    const int first = mBranches + 1;
-    if (mBranches + 2 * width > MAX_BRANCHES) throw std::runtime_error("ja-lm: too many branches");
-    mBranches += 2 * width;
+    const int savedBranches = mBranches;
+    const int first = savedBranches + 1;
+    if (savedBranches + 2 * width > MAX_BRANCHES) throw std::runtime_error("ja-lm: too many branches");
+    mBranches = savedBranches + 2 * width;
     llama_memory_t mem = llama_get_memory(mCtx);
+    struct BeamGuard {
+        llama_memory_t mem;
+        int first, count, saved;
+        int &branches;
+        bool active = true;
+        ~BeamGuard() {
+            if (!active) return;
+            for (int s = first; s < first + count; s++) llama_memory_seq_rm(mem, s, -1, -1);
+            branches = saved;
+        }
+    } guard{mem, first, 2 * width, savedBranches, mBranches};
     const Node &root = mNodes.at({});
     std::vector<Beam> beams{{{}, 0, root.seq, root.logits.data(), root.norm}};
     struct Done {
@@ -502,6 +524,7 @@ std::vector<Text> Model::generate(const std::string &context, const std::string 
             profile.decodes++, profile.tokens += batch.n_tokens;
             if (llama_decode(mCtx, batch) != 0) {
                 llama_batch_free(batch);
+                guard.active = false;
                 mCached.clear();
                 llama_memory_seq_rm(mem, 0, -1, -1);
                 clearBranches();
@@ -526,6 +549,7 @@ std::vector<Text> Model::generate(const std::string &context, const std::string 
 }
 
 std::vector<Text> Model::nextWords(const std::string &context, size_t n) {
+    if (n == 0) return {};
     struct Prefix {
         std::vector<int> tokens;
         float logProb;

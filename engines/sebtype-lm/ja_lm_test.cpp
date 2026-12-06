@@ -101,7 +101,7 @@ int main(int argc, char **argv) {
     ja_lm::Model model(argv[1]);
     int failed = 0;
 
-    // 1. Six 40-char Japanese texts (Kanji, Hiragana, Katakana, ー, 々): 240 tree nodes (>256 batch with prefix).
+    // 1. Six 40-char Japanese texts (240 tree nodes) + 22 uncached prefix tokens (>256 single batch).
     const std::string chars =
         "私達今日午後公園散歩一緒晩飯映画会話帰宅休息睡眠明朝起床仕事勉強読書筆記運動水泳歌唱音楽"
         "あいうえおかきくけこさしすせそたちつてとアイウエオカキクケコサシスセソタチツテトコーヒー日々";
@@ -113,10 +113,15 @@ int main(int argc, char **argv) {
         for (size_t c = 0; c < 40; c++) text += cps[(t * 7 + c) % cps.size()];
         texts.push_back(text);
     }
-    const std::string context = "今日はいい天気ですね。", typed = "わたし";
+    const std::string context = "今日はいい天気ですね。", typed = "わたしはまいにちにほんごをべんきょう";
     model.prime(context);
+    model.profile = {};
     const auto together = model.score(context, typed, texts);
     int treeFailed = 0;
+    if (model.profile.decodes < 2) {
+        fprintf(stderr, "expected multi-batch tree decode (>=2 decodes), got %d\n", model.profile.decodes);
+        treeFailed++;
+    }
     for (size_t t = 0; t < texts.size(); t++) {
         const float alone = model.score(context, typed, {texts[t]})[0];
         if (!(std::fabs(together[t] - alone) < std::max(2.0f, 0.01f * std::fabs(alone)))) {
@@ -124,7 +129,8 @@ int main(int argc, char **argv) {
             treeFailed++;
         }
     }
-    printf("%s: a tree of %zu nodes scores as its texts alone\n", treeFailed ? "FAIL" : "PASS", texts.size() * 40);
+    printf("%s: a multi-batch tree of %zu nodes scores as its texts alone (%d decodes)\n",
+           treeFailed ? "FAIL" : "PASS", texts.size() * 40, model.profile.decodes);
     failed += treeFailed;
 
     // 2. A 7th text over TREE_MAX scores -inf while earlier texts stay intact.
@@ -154,7 +160,7 @@ int main(int argc, char **argv) {
     printf("%s: plain() beside score()'s example changes neither\n", same ? "PASS" : "FAIL");
     failed += !same;
 
-    // 4. generate() emits valid Japanese script pieces whose scores match score().
+    // 4. generate() emits valid Japanese script pieces, matches score(), and releases beam branches across repeated calls.
     const auto gen = model.generate("日本語を", "べんきょう", 4, 8);
     bool genOk = !gen.empty();
     for (const auto &g : gen) {
@@ -167,16 +173,22 @@ int main(int argc, char **argv) {
                     gen[0].text.c_str(), gen[0].logProb, rescored);
             genOk = false;
         }
+        // Repeated generate() on the same prefix must release temporary beam sequences (never hit MAX_BRANCHES).
+        for (int rep = 0; rep < 8 && genOk; rep++) {
+            const auto again = model.generate("日本語を", "べんきょう", 4, 8);
+            if (again.empty() || again[0].text != gen[0].text) genOk = false;
+        }
     }
-    printf("%s: generate() returns valid Japanese candidates (%zu, top=%s)\n",
+    printf("%s: generate() returns valid Japanese candidates and releases beam branches (%zu, top=%s)\n",
            genOk ? "PASS" : "FAIL", gen.size(), gen.empty() ? "-" : gen[0].text.c_str());
     failed += !genOk;
 
-    // 5. nextWords() returns valid Japanese continuations and caches empty context.
+    // 5. nextWords() returns valid Japanese continuations, caches empty context, and handles n=0 safely.
+    const auto nxtZero = model.nextWords("今日は", 0);
     const auto nxt = model.nextWords("お世話になっており", 5);
     const auto empty1 = model.nextWords("", 5);
     const auto empty2 = model.nextWords("", 5);
-    bool nxtOk = !nxt.empty() && !empty1.empty() && empty1.size() == empty2.size();
+    bool nxtOk = nxtZero.empty() && !nxt.empty() && !empty1.empty() && empty1.size() == empty2.size();
     for (const auto &w : nxt)
         if (!allJapaneseChars(w.text) || !std::isfinite(w.logProb)) nxtOk = false;
     for (size_t i = 0; i < empty1.size() && nxtOk; i++)

@@ -55,7 +55,31 @@ assert not common.is_modern_japanese("ゐなかにて暮らす。")
 assert common.split("tatoeba", "テスト") == common.split("tatoeba", "テスト")
 assert common.HELD["tatoeba"] == (500, 500)
 assert common.HELD["wikipedia"] == (100, 100)
-print("PASS common")
+
+# Verify strict split/cleaning parity with android/test/japanese-lm/make_sets.py (zero drift).
+import importlib.util
+
+_ms_path = Path(__file__).resolve().parents[2] / "android/test/japanese-lm/make_sets.py"
+_spec = importlib.util.spec_from_file_location("ja_make_sets", _ms_path)
+_ms = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_ms)
+for src_name, held_pair in _ms.HELD.items():
+    assert common.HELD[src_name] == held_pair, (
+        src_name,
+        common.HELD[src_name],
+        held_pair,
+    )
+    for key in ("1", "42", "テスト", "20261101"):
+        assert common.split(src_name, key) == _ms.split(src_name, key)
+for sample in (
+    "今日は「いい天気」ですね！",
+    "https://example.com",
+    "abc 123",
+    "東京駅に到着した。",
+):
+    assert common.clean_line(sample) == _ms.clean_line(sample)
+    assert common.norm_dedup_key(sample) == _ms.norm_dedup_key(sample)
+print("PASS common (incl. make_sets.py parity)")
 
 
 # 3. pack.py with stand-in char tokenizer & real SudachiPy
@@ -83,10 +107,10 @@ for seed in range(2000):
         keys = "".join(map(chr, toks[i + 1 : s]))
         span = "".join(map(chr, toks[s + 1 : e]))
         assert keys and span
-        if any("a" <= c <= "z" for c in keys):
-            saw_partial += 1
-        elif span == "日本語" and keys == "にほんご":
+        if span == "日本語" and keys == "にほんご":
             saw_clean += 1
+        elif span == "日本語" and keys.startswith("にほん") and keys[-1].isascii():
+            saw_partial += 1
         elif span == "勉強" and keys != "べんきょう":
             saw_noisy += 1
         if wb[e - 1] == 0:
@@ -153,4 +177,18 @@ with tempfile.TemporaryDirectory() as d:
     )
     rl, nl, _, _, _ = overlap.scan_corpus(corpus_dir, items, norm_items, tails)
     assert rl > 0 and nl > 0, (rl, nl)
+
+    # Verify held-out dedup excludes a paragraph duplicated between train and test even if train appears first.
+    dup_para = "これはテスト記事と訓練記事の両方に現れる重複段落です。"
+    held_keys = {corpus.dedup_key(dup_para)}
+    w = corpus.Writer(corpus_dir, held_keys)
+    w.write(
+        "dedup_test",
+        [
+            ("train", [dup_para, "これは訓練記事だけの独自の段落です。"]),
+            ("test", [dup_para]),
+        ],
+    )
+    written = (corpus_dir / "dedup_test.txt").read_text(encoding="utf-8").splitlines()
+    assert written == ["これは訓練記事だけの独自の段落です。"], written
 print("PASS corpus & overlap")

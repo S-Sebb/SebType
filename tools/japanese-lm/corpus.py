@@ -98,12 +98,45 @@ def segments(doc):
     return sp, out
 
 
+def dedup_key(s: str) -> str:
+    nk = common.norm_dedup_key(s)
+    return nk if len(nk) >= 6 else s
+
+
+def wikimedia_held_page(arg):
+    """Extract dedup keys for held-out (dev/test) pages only; skips train pages without parsing wikitext."""
+    name, page, modern_only = arg
+    ns_m = common.PAGE_NS.search(page)
+    if not ns_m or ns_m.group(1) != "0" or "<redirect" in page:
+        return []
+    pid_m = common.PAGE_ID.search(page)
+    if not pid_m or common.split(name, pid_m.group(1)) == "train":
+        return []
+    _, texts = common.parse_wiki_page(page, modern_only=modern_only)
+    return [dedup_key(t) for t in texts if len(t) >= 10]
+
+
 def wikimedia_page(arg):
     name, page, modern_only = arg
     pid, texts = common.parse_wiki_page(page, modern_only=modern_only)
     if pid is None or not texts:
         return "train", []
     return segments((common.split(name, pid), texts, 10))
+
+
+def wiki_held_part(part):
+    """Extract dedup keys for held-out (dev/test) Wikipedia articles in one row group."""
+    path, group = part
+    t = pq.ParquetFile(path).read_row_group(group, columns=["id", "text"])
+    keys = []
+    for i, text in zip(t.column(0).to_pylist(), t.column(1).to_pylist()):
+        if common.split("wikipedia", str(i)) == "train":
+            continue
+        for line in text.split("\n"):
+            c = common.clean_line(line)
+            if c and len(c) >= 10:
+                keys.append(dedup_key(c))
+    return keys
 
 
 def wiki_part(part):
@@ -133,8 +166,7 @@ class Writer:
                 if sp == "test":
                     continue
                 for s in segs:
-                    nk = common.norm_dedup_key(s)
-                    key = nk if len(nk) >= 6 else s
+                    key = dedup_key(s)
                     if key in self.seen or (sp == "train" and key in self.held):
                         n["dup"] += 1
                         continue
@@ -264,31 +296,49 @@ def main(args: list[str]):
             for name, d in docs.items()
         }
         held = {
-            common.norm_dedup_key(t) if len(common.norm_dedup_key(t)) >= 6 else t
+            dedup_key(t)
             for d in docs.values()
             for s, segs in d
             if s != "train"
             for t in segs
         }
-        w = Writer(corpus, held)
-        for name in ("wikinews", "tatoeba", "oasst2", "aya", "aozora"):
-            if docs[name]:
-                w.write(name, docs[name])
-
+        # Collect held-out (dev/test) paragraph keys from streaming Wikimedia sources before
+        # writing any training lines so a paragraph duplicated across train and held-out
+        # articles can never leak into training regardless of article order.
         parts = [
             (f, g)
             for f in sorted((src / "wikipedia/20231101.ja").glob("*.parquet"))
             for g in range(pq.ParquetFile(f).num_row_groups)
         ]
+        for keys in pool.imap_unordered(wiki_held_part, parts):
+            held.update(keys)
+        wikimisc_specs = (
+            ("wikivoyage", False),
+            ("wikibooks", False),
+            ("wikisource", True),
+        )
+        for name, modern_only in wikimisc_specs:
+            files = sorted((src / "wikimisc").glob(f"ja{name}-*.xml.bz2"))
+            if not files:
+                continue
+            pages = common.wiki_pages(files[-1])
+            for keys in pool.imap_unordered(
+                wikimedia_held_page,
+                ((name, p, modern_only) for p in pages),
+                chunksize=64,
+            ):
+                held.update(keys)
+
+        w = Writer(corpus, held)
+        for name in ("wikinews", "tatoeba", "oasst2", "aya", "aozora"):
+            if docs[name]:
+                w.write(name, docs[name])
+
         w.write("wikipedia", (d for part in pool.imap(wiki_part, parts) for d in part))
 
         # Extra Wikimedia corpora: Wikivoyage, Wikibooks, Wikisource (modern-kana filtered).
         # Japanese Wikiquote is explicitly excluded.
-        for name, modern_only in (
-            ("wikivoyage", False),
-            ("wikibooks", False),
-            ("wikisource", True),
-        ):
+        for name, modern_only in wikimisc_specs:
             files = sorted((src / "wikimisc").glob(f"ja{name}-*.xml.bz2"))
             if not files:
                 continue
