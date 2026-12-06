@@ -14,9 +14,11 @@ span's characters, <E>, then the text goes on. About one span per EVERY characte
 boundary inside a run of Han characters. The span is 1-2 words (half), 3-5 words, or the rest of the clause,
 at most MAX_SPAN characters and MAX_LETTERS letters, the loader's: core gives the model a whole long input
 (#563). The letters typed are, for the span's syllables, read for its whole clause (common.syllables):
-- 45 %: full pinyin;
-- 25 %: full pinyin with a phone typo or a pinyin confusion (common.typo, with the app's other fuzzy pairs;
-  10 % of them two);
+- 41 %: full pinyin;
+- 23 %: full pinyin with a phone typo or a single pinyin confusion (common.typo, with the app's other fuzzy
+  pairs; 10 % of them two);
+- 6 %: whole-span fuzzy pinyin (common.fuzzy_span: flat/retroflex and/or front/back nasal confusions across
+  eligible syllables, including compound confusions like shen -> seng, #620; falls back to full pinyin if none);
 - 10 %: each syllable's first letter (spans of 2-6 characters), zh, ch and sh whole in a third of them (chsh);
 - 15 %: full pinyin with the last syllable cut to its first letters (ranh → 然后);
 - 5 %: some syllables, at random, cut to their first letter (nihaom → 你好吗).
@@ -107,14 +109,18 @@ def ids(ch):
 
 def typed_for(rng, sy):
     r = rng.random()
-    if r < 0.45:
+    if r < 0.41:
         keys = "".join(sy)
-    elif r < 0.70:
+    elif r < 0.64:
         keys, _ = common.typo(rng, sy, fuzzy_pairs=True)
         if rng.random() < 0.1:
             keys, _ = common.typo(
                 rng, [keys], rng.choice(["slip", "omit", "double", "swap"])
             )
+    elif r < 0.70:
+        keys = common.fuzzy_span(rng, sy)
+        if keys is None:
+            keys = "".join(sy)
     elif r < 0.80 and 2 <= len(sy) <= 6:
         keys = common.abbreviated(sy, rng.random() < 1 / 3)
     elif r < 0.95:

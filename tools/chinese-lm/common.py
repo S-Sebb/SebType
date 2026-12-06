@@ -454,6 +454,42 @@ def fuzzy(rng, sy):
     return sy[:i] + [y] + sy[i + 1 :]
 
 
+def fuzzy_span(rng, sy, rate=0.85):
+    """Whole-span fuzzy pinyin, as a speaker with flat/retroflex and/or front/back nasal confusion types it.
+
+    Samples a per-span speaker profile: 35 % flat/retroflex (zh/ch/sh <-> z/c/s; 60 % flatten-only as most
+    flat-tongue speakers type, 40 % bidirectional), 30 % front/back nasal (an/en/in <-> ang/eng/ing), or
+    35 % both simultaneously, applying each active rule to every eligible syllable with probability RATE.
+    Returns the joined keys, or None if no syllable changed.
+    """
+    r = rng.random()
+    retro = r < 0.35 or r >= 0.65
+    nasal = r >= 0.35
+    flatten_only = retro and rng.random() < 0.6
+    out = []
+    changed = False
+    for x in sy:
+        y = x
+        if retro:
+            if y.startswith(("zh", "ch", "sh")):
+                if rng.random() < rate:
+                    y = y[0] + y[2:]
+            elif not flatten_only and y.startswith(("z", "c", "s")):
+                if rng.random() < rate:
+                    y = y[0] + "h" + y[1:]
+        if nasal:
+            if y.endswith(("ang", "eng", "ing")):
+                if rng.random() < rate:
+                    y = y[:-1]
+            elif y.endswith(("an", "en", "in")):
+                if rng.random() < rate:
+                    y = y + "g"
+        if y != x:
+            changed = True
+        out.append(y)
+    return "".join(out) if changed else None
+
+
 def typo(rng, sy, kind=None, fuzzy_pairs=False):
     """KEYS for the syllables SY with one typo of KIND (drawn from the mix when None, with FUZZY_PAIRS the
     app's other fuzzy pairs among them), and the kind."""
