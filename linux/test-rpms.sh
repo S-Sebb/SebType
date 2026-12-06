@@ -11,7 +11,8 @@
 # librime-predict install work, removing sebtype leaves Fedora's Rime working, and with sebtype installed
 # again the upgrade to the next Fedora release goes through and Fcitx5 still loads it (#540).
 #
-#   linux/test-rpms.sh INSTALLER [OLD_INSTALLER]   # SebType-setup-<version>-linux-x86_64.sh (CI's artifact
+#   linux/test-rpms.sh [--skip-release-upgrade] INSTALLER [OLD_INSTALLER]
+#                                                  # SebType-setup-<version>-linux-x86_64.sh (CI's artifact
 #                                                  # sebtype-linux-setup); OLD_INSTALLER: a release's, e.g. 0.2.0's
 #
 # One line per check; logs in ~/scratch/SebType/<task>/test-rpms/. Exits 0 only when all pass.
@@ -23,25 +24,52 @@ source "$here/versions.sh"
 if [[ ${1-} != --inside ]]; then
   # shellcheck source-path=SCRIPTDIR source=../tools/lib.sh
   source "$here/../tools/lib.sh"
-  installer=$(readlink -f "${1:?usage: linux/test-rpms.sh INSTALLER [OLD_INSTALLER]}")
-  old=${2:+$(readlink -f "$2")}
+  skip_release_upgrade=0
+  pos=()
+  while (($#)); do
+    case $1 in
+      --skip-release-upgrade) skip_release_upgrade=1 ;;
+      --) shift; pos+=("$@"); break ;;
+      -*) echo "usage: linux/test-rpms.sh [--skip-release-upgrade] INSTALLER [OLD_INSTALLER]" >&2; exit 2 ;;
+      *) pos+=("$1") ;;
+    esac
+    shift
+  done
+  ((${#pos[@]} >= 1 && ${#pos[@]} <= 2)) || {
+    echo "usage: linux/test-rpms.sh [--skip-release-upgrade] INSTALLER [OLD_INSTALLER]" >&2
+    exit 2
+  }
+  installer=$(readlink -f "${pos[0]}")
+  old=${pos[1]:+$(readlink -f "${pos[1]}")}
   command -v podman >/dev/null || { echo "preflight: podman missing"; exit 1; }
   for f in "$installer" ${old:+"$old"}; do [[ -f $f ]] || { echo "preflight: $f missing"; exit 1; }; done
   log=$TASK_OUT/test-rpms; rm -rf "$log"; mkdir -p "$log"
+  inside_args=(--inside)
+  ((skip_release_upgrade)) && inside_args+=(--skip-release-upgrade)
   exec podman run --rm -v "$installer:/installer.sh:ro,z" ${old:+-v "$old:/old.sh:ro,z"} -v "$here/..:/src:ro,z" \
-    -v "$log:/log:z" "$BUILD_IMAGE" bash /src/linux/test-rpms.sh --inside
+    -v "$log:/log:z" "$BUILD_IMAGE" bash /src/linux/test-rpms.sh "${inside_args[@]}"
 fi
+
+shift
+skip_release_upgrade=0
+while (($#)); do
+  case $1 in
+    --skip-release-upgrade) skip_release_upgrade=1 ;;
+    *) echo "unknown internal option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
 
 failed=0
 check() { # name function...: each within 15 minutes (timeout can't run a function); exit 77 skips it
-  local name=$1 pid watch rc; shift
+  local name=$1 pid watch rc t=$SECONDS; shift
   "$@" > "/log/$name.log" 2>&1 & pid=$!
   { sleep 900; kill "$pid"; } 2>/dev/null & watch=$!
   wait "$pid"; rc=$?
   kill "$watch" 2>/dev/null
-  if ((rc == 0)); then echo "PASS $name"
+  if ((rc == 0)); then echo "PASS $name ($((SECONDS - t))s)"
   elif ((rc == 77)); then echo "SKIP $name: $(tail -n 1 "/log/$name.log")"
-  else echo "FAIL $name: see test-rpms/$name.log"; tail -n 30 "/log/$name.log" || true; failed=1; fi
+  else echo "FAIL $name ($((SECONDS - t))s): see test-rpms/$name.log"; tail -n 30 "/log/$name.log" || true; failed=1; fi
 }
 rime=(librime librime-lua librime-octagram librime-tools fcitx5-rime)
 
@@ -126,10 +154,32 @@ stable_sonames() {
 check stable-sonames stable_sonames
 
 # Fcitx5 loads the add-on and its input method, without a display, in its own D-Bus session.
+# Exits as soon as both log lines appear, keeping 20 s as the upper-bound timeout.
 fcitx5_loads() {
-  local log
-  log=$(HOME=$(mktemp -d) timeout 20 dbus-run-session -- fcitx5 --verbose='*=5' --disable=all --enable=dbus,keyboard,sebtype 2>&1)
-  { grep -q 'Loaded addon sebtype' <<<"$log" && grep -q 'input method(s) in addon sebtype' <<<"$log"; } || { echo "$log"; return 1; }
+  local h logf rc
+  h=$(mktemp -d)
+  logf=$(mktemp)
+  HOME=$h timeout 20 dbus-run-session -- bash -c '
+    logf=$1
+    fcitx5 --verbose="*=5" --disable=all --enable=dbus,keyboard,sebtype >"$logf" 2>&1 &
+    pid=$!
+    ok=0
+    for ((i = 0; i < 100; i++)); do
+      if grep -q "Loaded addon sebtype" "$logf" && grep -q "input method(s) in addon sebtype" "$logf"; then
+        ok=1
+        break
+      fi
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.2
+    done
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    exit $((1 - ok))
+  ' _ "$logf"
+  rc=$?
+  ((rc == 0)) || cat "$logf"
+  rm -rf "$h" "$logf"
+  return "$rc"
 }
 check fcitx5-loads fcitx5_loads
 
@@ -207,9 +257,40 @@ check user-setup user_setup
 # setting stay.
 learned_words() {
   local n
-  as_tester dbus-run-session -- sh -c 'fcitx5 --disable=all --enable=dbus,keyboard,sebtype & sleep 5
+  as_tester timeout 60 dbus-run-session -- bash -c '
+    set -euo pipefail
+    fcitx5 --disable=all --enable=dbus,keyboard,sebtype &
+    pid=$!
+    trap '\''kill "$pid" 2>/dev/null || true'\'' EXIT
+    ready=0
+    for ((i = 0; i < 100; i++)); do
+      if busctl --user call org.fcitx.Fcitx5 /sebtype org.sebtype.Core1 State >/dev/null 2>&1; then
+        ready=1
+        break
+      fi
+      kill -0 "$pid" 2>/dev/null || { echo "fcitx5 exited before D-Bus ready"; exit 1; }
+      sleep 0.2
+    done
+    ((ready)) || { echo "timed out waiting for Fcitx5 /sebtype D-Bus"; exit 1; }
+    # Switch to Chinese so State reports Rime readiness (sebtype-zh-wait while deploying, sebtype-zh when ready).
+    busctl --user call org.fcitx.Fcitx5 /sebtype org.sebtype.Core1 SetLanguage s zh
     busctl --user call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 SetConfig sv fcitx://config/addon/sebtype/deploy s ""
-    sleep 20; busctl --user call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 Exit; wait'
+    deployed=0
+    state=""
+    for ((i = 0; i < 200; i++)); do
+      state=$(busctl --user call org.fcitx.Fcitx5 /sebtype org.sebtype.Core1 State 2>/dev/null) || state=""
+      if [[ $state == *'\''"sebtype-zh"'\''* ]]; then
+        deployed=1
+        break
+      fi
+      kill -0 "$pid" 2>/dev/null || { echo "fcitx5 exited during Rime deploy"; exit 1; }
+      sleep 0.2
+    done
+    ((deployed)) || { echo "timed out waiting for Rime deploy (last state: ${state:-none})"; exit 1; }
+    busctl --user call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 Exit
+    wait "$pid"
+    trap - EXIT
+  ' || return 1
   n=$(grep -c '测试词条' "$user_rime"/sync/*/rime_ice.userdb.txt) || true
   echo "$n of 3000 entries in the add-on's snapshot"
   ((n == 3000)) || return 1
@@ -251,6 +332,10 @@ release_upgrade() {
   sh /installer.sh --install-rpms-only && dnf -y --releasever="$next" distro-sync &&
     [[ $(rpm -E %fedora) == "$next" ]] && rpm -V sebtype && libraries && fcitx5_loads
 }
-check release-upgrade release_upgrade
+if ((skip_release_upgrade)); then
+  echo "SKIP release-upgrade: skipped (--skip-release-upgrade)"
+else
+  check release-upgrade release_upgrade
+fi
 
 exit $failed

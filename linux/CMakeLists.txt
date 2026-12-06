@@ -38,17 +38,40 @@ set(ZH_OPENCC ${SEBTYPE_DEPS}/share/opencc CACHE PATH "" FORCE)
 add_library(libopencc INTERFACE)
 target_link_libraries(libopencc INTERFACE ${Opencc_LIBRARY})
 target_include_directories(libopencc INTERFACE ${SEBTYPE_DEPS}/include/opencc)
+set(SEBTYPE_RIME_LIB "" CACHE FILEPATH "Prebuilt static librime with merged plugins (sebtype.spec component cache)")
+set(SEBTYPE_LLAMA_DIR "" CACHE PATH "Prebuilt static llama.cpp prefix with lib/ and include/ (sebtype.spec component cache)")
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(BUILD_MERGED_PLUGINS ON CACHE BOOL "" FORCE)
 set(ENABLE_EXTERNAL_PLUGINS OFF CACHE BOOL "" FORCE)
-# Its install rules (the static library, headers, rime.pc) go to a component sebtype.spec doesn't install.
-set(CMAKE_INSTALL_DEFAULT_COMPONENT_NAME librime)
-add_subdirectory(../engines/librime librime EXCLUDE_FROM_ALL)
-unset(CMAKE_INSTALL_DEFAULT_COMPONENT_NAME)
+if(SEBTYPE_RIME_LIB)
+  find_package(Threads REQUIRED)
+  add_library(rime-static STATIC IMPORTED)
+  set_target_properties(rime-static PROPERTIES IMPORTED_LOCATION "${SEBTYPE_RIME_LIB}")
+  target_link_libraries(rime-static INTERFACE
+    ${Glog_LIBRARY} ${YamlCpp_LIBRARY} ${LevelDb_LIBRARY} ${Marisa_LIBRARY} ${Opencc_LIBRARY}
+    Threads::Threads ${CMAKE_DL_LIBS} m)
+else()
+  # Its install rules (the static library, headers, rime.pc) go to a component sebtype.spec doesn't install.
+  set(CMAKE_INSTALL_DEFAULT_COMPONENT_NAME librime)
+  add_subdirectory(../engines/librime librime EXCLUDE_FROM_ALL)
+  unset(CMAKE_INSTALL_DEFAULT_COMPONENT_NAME)
+endif()
 add_library(sebtype-rime INTERFACE)
 target_link_libraries(sebtype-rime INTERFACE "$<LINK_LIBRARY:WHOLE_ARCHIVE,rime-static>")
 target_include_directories(sebtype-rime INTERFACE ../engines/librime/src)
 set(RIME_TARGET sebtype-rime)
+if(SEBTYPE_LLAMA_DIR)
+  find_package(Threads REQUIRED)
+  add_library(llama STATIC IMPORTED)
+  set_target_properties(llama PROPERTIES
+    IMPORTED_LOCATION "${SEBTYPE_LLAMA_DIR}/lib/libllama.a"
+    INTERFACE_INCLUDE_DIRECTORIES "${SEBTYPE_LLAMA_DIR}/include")
+  target_link_libraries(llama INTERFACE
+    "${SEBTYPE_LLAMA_DIR}/lib/libggml.a"
+    "${SEBTYPE_LLAMA_DIR}/lib/libggml-cpu.a"
+    "${SEBTYPE_LLAMA_DIR}/lib/libggml-base.a"
+    Threads::Threads ${CMAKE_DL_LIBS} m)
+endif()
 add_subdirectory(../core core)
 
 find_package(Fcitx5Core REQUIRED)
