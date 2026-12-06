@@ -660,10 +660,13 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
   const std::string compact = stripQuotes(input);
   if (!compact.empty()) {
     if (store) {
-      for (const auto &um : store->lookupCustomCode(compact)) {
-        const float bonus = um.myWord ? kMyWordBonus : kUserWordBonus;
+      const auto customMatches = store->lookupCustomCode(compact);
+      for (size_t mi = 0; mi < customMatches.size(); ++mi) {
+        const auto &um = customMatches[mi];
+        const float rankTie = -static_cast<float>(mi) * 0.01f;
+        const float bonus = (um.myWord ? kMyWordBonus : kUserWordBonus) + rankTie;
         addArc(start0, {static_cast<uint16_t>(start0), static_cast<uint16_t>(n), static_cast<uint16_t>(n), UINT32_MAX,
-                        um.text, compact, um.code, -1.0f, 0.0f, bonus, 1, 0, true, um.learned, true, false});
+                        um.text, compact, um.code, -2.0f, 0.0f, bonus, 1, 0, true, um.learned, true, false});
       }
     }
     for (const auto &lm : dict_->lookupLatin(compact)) {

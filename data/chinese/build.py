@@ -1556,7 +1556,7 @@ def write_manifests(out_dir: Path, corpus_counts: Path | None, stats: dict) -> N
             "- Unicode CLDR emoji.txt (android/app/src/main/assets/emoji/emoji.txt)",
             "  License: Unicode-3.0",
             "- SebType en_US.dict (data/en-dict/en_US.dict)",
-            "  License: Apache-2.0",
+            "  License: AOSP LatinIME en_US word list (Apache-2.0; Includes Dictionaries © Lexiteria LLC, used by permission) + wordfreq frequencies by Robyn Speer (CC BY-SA 4.0) + SCOWL en_US-large word check (Kevin Atkinson)",
             "- SebType reading_overrides.tsv (data/chinese/reading_overrides.tsv)",
             "  License: Apache-2.0",
         ]
@@ -1595,7 +1595,21 @@ and SHA-256 checksums):
 - CC-CEDICT — Creative Commons Attribution-ShareAlike 4.0 International (MDBG, https://cc-cedict.org/wiki/, modified)
 - OpenCC dictionaries — Apache License 2.0 (Copyright Carbo Kuo)
 - Unicode CLDR emoji annotations — Unicode License v3
-- SebType en_US.dict & reading overrides — Apache License 2.0
+- SebType reading_overrides.tsv — Apache License 2.0
+- SebType en_US.dict (data/en-dict/en_US.dict):
+  - Words from AOSP LatinIME en_US word list (Copyright The Android Open Source Project, Apache-2.0;
+    Includes Dictionaries © Lexiteria LLC. Used by permission.)
+  - Word frequencies from wordfreq by Robyn Speer (https://github.com/rspeer/wordfreq), licensed under
+    CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/), containing data from Google Books Ngrams,
+    the Leeds Internet Corpus, Wikipedia, ParaCrawl, OPUS OpenSubtitles 2018 (http://www.opensubtitles.org/),
+    Twitter, and SUBTLEX (Marc Brysbaert et al.).
+  - Added words checked against SCOWL en_US-large (https://wordlist.aspell.net):
+      Copyright 2000-2026 by Kevin Atkinson
+      Permission to use, copy, modify, distribute, and sell any part of SCOWLv2, or word lists created
+      from it, is hereby granted without fee, provided that the above copyright notice appears in all
+      copies and that both the above copyright notice and this notice appear in supporting documentation.
+      Kevin Atkinson makes no representations about the suitability of this database for any purpose.
+      It is provided "as is" without express or implied warranty.
 """
     (out_dir / "LICENSE").write_text(lic, encoding="utf-8")
 

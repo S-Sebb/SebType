@@ -1405,12 +1405,27 @@ TEST(PinyinRegressionTest, Round2PartialCommitPunctAbbrPagingAndMyWordPriority) 
   fs::create_directories(userDir);
   {
     std::ofstream my(userDir / "zh_my_words.tsv");
-    my << "尼\tni\t5000\n";
+    my << "尼\tni\t5000\n"
+       << "你号\tnihao\t1\n"
+       << "你好\tnihao\t100\n"
+       << "lowword\tqqzz\t1\n"
+       << "highword\tqqzz\t100\n";
   }
   const auto bytes = b.build();
   const std::string dictPath = writeDictFile(tmp.path, bytes);
   auto engine = makePinyin({dictPath, 0, 0, userDir.string(), false});
   ASSERT_TRUE(engine->available());
+
+  // 0. Higher-weight My words beat lower-weight My words for both pinyin and custom codes
+  auto myPinyin = engine->tryTyping("nihao", 5, Field::Text);
+  ASSERT_GE(myPinyin.size(), 2u);
+  EXPECT_EQ(myPinyin[0].text, "你好");
+  EXPECT_EQ(myPinyin[1].text, "你号");
+
+  auto myCustom = engine->tryTyping("qqzz", 5, Field::Text);
+  ASSERT_GE(myCustom.size(), 2u);
+  EXPECT_EQ(myCustom[0].text, "highword");
+  EXPECT_EQ(myCustom[1].text, "lowword");
 
   // 1. My word ("尼") must outrank learned word ("你") on same code "ni"
   engine->learn("ni", "你");
