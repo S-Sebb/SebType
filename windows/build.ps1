@@ -1,14 +1,16 @@
-# Builds SebType's Windows text service and server (windows/, over core/):
-#   windows/build.ps1 -Rime <dir> [-Out <dir>] [-Work <dir>]
+﻿# Builds SebType's Windows text service and server (windows/, over core/):
+#   windows/build.ps1 -Rime <dir> [-Out <dir>] [-Work <dir>] [-LlamaPrebuilt <dir>]
 # -Rime holds SebType's librime as pc/windows/rime/build.ps1 leaves it (include\, lib\rime.lib,
 # rime.dll). Needs Visual Studio 2022 with C++, vcpkg ($env:VCPKG_INSTALLATION_ROOT), Python and curl
 # (GitHub's windows-2022 runner has them; .github/workflows/windows-setup.yml runs this). Writes
 # sebtype-server.exe and sebtype.dll (64-bit), x86\sebtype.dll (for 32-bit apps), 中文's model chinese.gguf
-# and licenses\, the licences of what the server links in, to -Out.
+# and licenses\, the licences of what the server links in, to -Out. -LlamaPrebuilt holds (or receives)
+# prebuilt llama.cpp static libraries, headers and LICENSE so llama.cpp is not rebuilt on every run (#727).
 param(
   [Parameter(Mandatory = $true)][string]$Rime,
   [string]$Out = (Join-Path $PSScriptRoot '..\build\windows'),
-  [string]$Work = (Join-Path $PSScriptRoot '..\build\windows-work')
+  [string]$Work = (Join-Path $PSScriptRoot '..\build\windows-work'),
+  [string]$LlamaPrebuilt = ''
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -27,24 +29,74 @@ $src = $PSScriptRoot
 Invoke-Checked 'make icons' { python -I "$src\make_icons.py" "$src\..\pc\icons" "$Work\icons" }
 
 # Protobuf for the core's Mozc protocol and OpenCC for 中文's model's 繁 (#495), with the C++ runtime linked in like
-# everything else here.
+# everything else here. A release-only static triplet as both target and host avoids building duplicate
+# x64-windows host copies of Abseil/Protobuf and unused Debug libs (#727).
 $vcpkg = $env:VCPKG_INSTALLATION_ROOT
-Invoke-Checked 'vcpkg install' { & "$vcpkg\vcpkg.exe" install protobuf:x64-windows-static opencc:x64-windows-static }
+$triplet = 'x64-windows-static-rel'
+$triplets = (New-Item -ItemType Directory -Force "$Work\triplets").FullName
+Set-Content "$triplets\$triplet.cmake" @(
+  'set(VCPKG_TARGET_ARCHITECTURE x64)'
+  'set(VCPKG_CRT_LINKAGE static)'
+  'set(VCPKG_LIBRARY_LINKAGE static)'
+  'set(VCPKG_BUILD_TYPE release)'
+)
+Invoke-Checked 'vcpkg install' {
+  & "$vcpkg\vcpkg.exe" install "--overlay-triplets=$triplets" "--host-triplet=$triplet" "protobuf:$triplet" "opencc:$triplet"
+}
 
-# llama.cpp for 中文's model, at engines/sebtype-lm/fetch-llama.sh's commit.
+# llama.cpp for 中文's model, at engines/sebtype-lm/fetch-llama.sh's commit: built standalone once into
+# -LlamaPrebuilt (so llama.cpp enables MSBuild UseMultiToolTask and CI can cache the static libs, #727).
 $llamaCommit = (Select-String -Path "$src\..\engines\sebtype-lm\fetch-llama.sh" -Pattern '^COMMIT=(\w+)').Matches[0].Groups[1].Value
-$llama = "$Work\llama.cpp-$($llamaCommit.Substring(0, 12))"
-if (-not (Test-Path "$llama\CMakeLists.txt")) {
-  if (Test-Path $llama) { Remove-Item -Recurse -Force $llama }
-  Invoke-Checked 'init llama.cpp' { git -c core.autocrlf=false init -q $llama }
-  Invoke-Checked 'fetch llama.cpp' { git -C $llama fetch -q --depth 1 https://github.com/ggml-org/llama.cpp $llamaCommit }
-  Invoke-Checked 'check out llama.cpp' { git -C $llama -c core.autocrlf=false checkout -q FETCH_HEAD }
+if (-not $LlamaPrebuilt) { $LlamaPrebuilt = Join-Path $Work "llama-prebuilt-$($llamaCommit.Substring(0, 12))" }
+New-Item -ItemType Directory -Force $LlamaPrebuilt | Out-Null
+$LlamaPrebuilt = (Resolve-Path $LlamaPrebuilt).Path
+
+$llamaLibs = 'llama.lib', 'ggml.lib', 'ggml-base.lib', 'ggml-cpu.lib'
+$llamaStamp = Join-Path $LlamaPrebuilt 'commit.txt'
+$llamaReady = (Test-Path $llamaStamp) -and ("$(Get-Content $llamaStamp -Raw)".Trim() -eq $llamaCommit) -and
+  (Test-Path (Join-Path $LlamaPrebuilt 'LICENSE')) -and
+  (Test-Path (Join-Path $LlamaPrebuilt 'include\llama.h')) -and
+  -not ($llamaLibs | Where-Object { -not (Test-Path (Join-Path $LlamaPrebuilt "lib\$_")) })
+
+if (-not $llamaReady) {
+  $llama = "$Work\llama.cpp-$($llamaCommit.Substring(0, 12))"
+  $haveCommit = $false
+  if (Test-Path "$llama\CMakeLists.txt") {
+    $head = (git -C $llama rev-parse HEAD 2>$null)
+    if ($LASTEXITCODE -eq 0 -and $head -and $head.Trim() -eq $llamaCommit) { $haveCommit = $true }
+  }
+  if (-not $haveCommit) {
+    if (Test-Path $llama) { Remove-Item -Recurse -Force $llama }
+    Invoke-Checked 'init llama.cpp' { git -c core.autocrlf=false init -q $llama }
+    Invoke-Checked 'fetch llama.cpp' { git -C $llama fetch -q --depth 1 https://github.com/ggml-org/llama.cpp $llamaCommit }
+    Invoke-Checked 'check out llama.cpp' { git -C $llama -c core.autocrlf=false checkout -q FETCH_HEAD }
+  }
+  $llamaBuild = "$Work\llama-build-$($llamaCommit.Substring(0, 12))"
+  if (Test-Path $llamaBuild) { Remove-Item -Recurse -Force $llamaBuild }
+  Invoke-Checked 'configure llama.cpp' {
+    cmake -S $llama -B $llamaBuild -A x64 `
+      '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>' `
+      -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=OFF `
+      -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_COMMON=OFF -DLLAMA_CURL=OFF `
+      -DGGML_OPENMP=OFF -DGGML_BACKEND_DL=OFF -DGGML_NATIVE=OFF -DGGML_CCACHE=OFF
+  }
+  Invoke-Checked 'build llama.cpp' { cmake --build $llamaBuild --config Release --target llama --parallel }
+  if (Test-Path $llamaStamp) { Remove-Item -Force $llamaStamp }
+  if (Test-Path "$LlamaPrebuilt\lib") { Remove-Item -Recurse -Force "$LlamaPrebuilt\lib" }
+  if (Test-Path "$LlamaPrebuilt\include") { Remove-Item -Recurse -Force "$LlamaPrebuilt\include" }
+  New-Item -ItemType Directory -Force "$LlamaPrebuilt\lib", "$LlamaPrebuilt\include" | Out-Null
+  Copy-Item "$llamaBuild\src\Release\llama.lib" "$LlamaPrebuilt\lib\" -Force
+  Copy-Item "$llamaBuild\ggml\src\Release\ggml.lib", "$llamaBuild\ggml\src\Release\ggml-base.lib", "$llamaBuild\ggml\src\Release\ggml-cpu.lib" "$LlamaPrebuilt\lib\" -Force
+  Copy-Item -Recurse "$llama\include\*", "$llama\ggml\include\*" "$LlamaPrebuilt\include\" -Force
+  Copy-Item "$llama\LICENSE" "$LlamaPrebuilt\LICENSE" -Force
+  Set-Content $llamaStamp $llamaCommit
 }
 
 $common = @("-DRIME_ROOT=$Rime", "-DSEBTYPE_ICONS=$Work\icons")
 Invoke-Checked 'configure x64' {
   cmake -S $src -B "$Work\x64" -A x64 @common "-DCMAKE_TOOLCHAIN_FILE=$vcpkg\scripts\buildsystems\vcpkg.cmake" `
-    -DVCPKG_TARGET_TRIPLET=x64-windows-static -DCMAKE_FIND_PACKAGE_PREFER_CONFIG=ON "-DLLAMA_DIR=$llama"
+    "-DVCPKG_TARGET_TRIPLET=$triplet" "-DVCPKG_HOST_TRIPLET=$triplet" "-DVCPKG_OVERLAY_TRIPLETS=$triplets" `
+    -DCMAKE_FIND_PACKAGE_PREFER_CONFIG=ON "-DLLAMA_PREBUILT=$LlamaPrebuilt"
 }
 Invoke-Checked 'build x64' { cmake --build "$Work\x64" --config Release --parallel }
 Invoke-Checked 'candidate layout test' { & "$Work\x64\Release\candidate-layout-test.exe" }
@@ -60,8 +112,8 @@ Copy-Item "$Work\x86\Release\sebtype.dll" "$Out\x86" -Force
 # took from llamafile and YaRN, as the phone has them, and those of the vcpkg packages linked: protobuf with
 # Abseil and utf8_range, OpenCC with marisa-trie, darts-clone and RapidJSON (not tclap: only OpenCC's tools).
 $licences = New-Item -ItemType Directory -Force "$Out\licenses"
-Copy-Item "$llama\LICENSE" "$licences\llama.cpp-LICENSE.txt"
+Copy-Item "$LlamaPrebuilt\LICENSE" "$licences\llama.cpp-LICENSE.txt"
 Copy-Item "$src\..\android\native\src\main\assets\licenses\Llamafile-sgemm-LICENSE.txt", "$src\..\android\native\src\main\assets\licenses\YaRN-LICENSE.txt" $licences
 foreach ($p in 'protobuf', 'abseil', 'utf8-range', 'opencc', 'marisa-trie', 'darts-clone', 'rapidjson') {
-  Copy-Item "$vcpkg\installed\x64-windows-static\share\$p\copyright" "$licences\$p-LICENSE.txt"
+  Copy-Item "$vcpkg\installed\$triplet\share\$p\copyright" "$licences\$p-LICENSE.txt"
 }

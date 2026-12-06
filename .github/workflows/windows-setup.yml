@@ -27,12 +27,21 @@ on:
       - art/make-icon.py
       - art/fonts/**
       - art/icon.png
+      - sync-server/sebtype_sync.py
+      - sync-server/test_sebtype_sync.py
+      - android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
+      - android/app/src/main/res/font/sebtype_nunito_extrabold.ttf
+      - android/native/src/main/assets/licenses/**
       - .github/workflows/windows-setup.yml
       - .github/workflows/configurator.yml
       - .github/apt-install.sh
   push:
     branches: [main]
     paths: *paths
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -89,19 +98,72 @@ jobs:
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
     steps:
       - uses: actions/checkout@v4
+      # Everything the service build reads except chinese.gguf (copied fresh from git after cache restore so
+      # the cache entry stays tiny, #727).
+      - id: inputs
+        run: |
+          "hash=${{ hashFiles('windows/**', 'core/**', 'engines/sebtype-lm/CMakeLists.txt', 'engines/sebtype-lm/fetch-llama.sh', 'engines/sebtype-lm/*.cpp', 'engines/sebtype-lm/*.h', 'engines/librime/**', 'pc/windows/rime/**', 'engines/mozc/src/sebtype/sebtype_mozc.def', 'engines/mozc/src/protocol/*.proto', 'pc/icons/**', 'android/native/src/main/assets/licenses/Llamafile-sgemm-LICENSE.txt', 'android/native/src/main/assets/licenses/YaRN-LICENSE.txt') }}" >> $env:GITHUB_OUTPUT
+      - uses: actions/cache/restore@v4
+        id: built
+        with:
+          path: out/service
+          key: service-build-v1-${{ steps.inputs.outputs.hash }}
       - uses: actions/download-artifact@v4
+        if: steps.built.outputs.cache-hit != 'true'
         with:
           name: sebtype-rime
           path: in/rime
-      # vcpkg's protobuf build takes most of a cold run; its packages depend only on the runner's vcpkg.
-      - run: New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
-      - uses: actions/cache@v4
+      # Key vcpkg and prebuilt llama.cpp on the runner's vcpkg commit and MSVC toolset so runner image updates
+      # miss cleanly instead of hitting a stale exact key and rebuilding from scratch without saving (#727).
+      - id: toolchain
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          $vcpkgRev = (git -c safe.directory=* -C $env:VCPKG_INSTALLATION_ROOT rev-parse --short=12 HEAD).Trim()
+          if ($LASTEXITCODE -or -not $vcpkgRev) { throw 'failed to read vcpkg commit' }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -property installationPath | Select-Object -First 1
+          if ($LASTEXITCODE -or -not $vs) { throw 'failed to locate Visual Studio' }
+          $msvc = (Get-Content "$vs\VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt" -Raw).Trim()
+          if (-not $msvc) { throw 'failed to read MSVC toolset version' }
+          "vcpkg=$vcpkgRev" >> $env:GITHUB_OUTPUT
+          "msvc=$msvc" >> $env:GITHUB_OUTPUT
+      - if: steps.built.outputs.cache-hit != 'true'
+        run: New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+      - uses: actions/cache/restore@v4
+        id: vcpkg-cache
+        if: steps.built.outputs.cache-hit != 'true'
         with:
           path: vcpkg-cache
-          key: vcpkg-protobuf-opencc-x64-windows-static-${{ runner.os }}-${{ hashFiles('windows/build.ps1') }}
-          restore-keys: vcpkg-protobuf-opencc-x64-windows-static-${{ runner.os }}-
+          key: vcpkg-protobuf-opencc-static-rel-${{ runner.os }}-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}
+      - uses: actions/cache/restore@v4
+        id: llama-cache
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          path: llama-prebuilt
+          key: llama-prebuilt-v1-${{ runner.os }}-${{ steps.toolchain.outputs.msvc }}-${{ hashFiles('engines/sebtype-lm/fetch-llama.sh') }}
       - name: Build
-        run: windows/build.ps1 -Rime in/rime -Out out/service
+        if: steps.built.outputs.cache-hit != 'true'
+        run: windows/build.ps1 -Rime in/rime -Out out/service -LlamaPrebuilt llama-prebuilt
+      - uses: actions/cache/save@v4
+        if: steps.built.outputs.cache-hit != 'true' && steps.vcpkg-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        with:
+          path: vcpkg-cache
+          key: vcpkg-protobuf-opencc-static-rel-${{ runner.os }}-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}
+      - uses: actions/cache/save@v4
+        if: steps.built.outputs.cache-hit != 'true' && steps.llama-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        with:
+          path: llama-prebuilt
+          key: llama-prebuilt-v1-${{ runner.os }}-${{ steps.toolchain.outputs.msvc }}-${{ hashFiles('engines/sebtype-lm/fetch-llama.sh') }}
+      # Keep chinese.gguf (already in git) out of the Actions cache entry.
+      - if: steps.built.outputs.cache-hit != 'true'
+        run: Remove-Item -Force out/service/chinese.gguf
+      - uses: actions/cache/save@v4
+        if: steps.built.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        with:
+          path: out/service
+          key: service-build-v1-${{ steps.inputs.outputs.hash }}
+      - name: Stage model
+        run: Copy-Item engines/sebtype-lm/chinese.gguf out/service/ -Force
       - uses: actions/upload-artifact@v4
         with:
           name: sebtype-service
@@ -111,12 +173,24 @@ jobs:
 
   rime-data:
     runs-on: ubuntu-24.04
-    # Fedora has librime 1.16.1, the version SebType's Windows librime and the phone run, so they take the tables as built.
-    container: fedora:44
     steps:
-      - run: dnf install -q -y git librime librime-lua opencc gcc gcc-c++ curl unzip zip python3 diffutils findutils
       - uses: actions/checkout@v4
-      - run: data/rime/build.sh out
+      - uses: actions/cache@v4
+        id: built
+        with:
+          path: out/rime/rime-data.zip
+          key: rime-data-v1-${{ hashFiles('data/rime/**', '!data/rime/bench/**', 'engines/librime/CMakeLists.txt', 'engines/librime/src/rime_api*.h') }}
+      # Fedora has librime 1.16.1, the version SebType's Windows librime and the phone run, so they take the
+      # tables as built. Only pull and run the container on a cache miss (#727).
+      - name: Build
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work -e "HOST_UID=$(id -u)" -e "HOST_GID=$(id -g)" fedora:44 \
+            bash -euo pipefail -c '
+              dnf install -q -y git librime librime-lua opencc gcc gcc-c++ curl unzip zip python3 diffutils findutils
+              data/rime/build.sh out
+              chown -R "$HOST_UID:$HOST_GID" out
+            '
       - uses: actions/upload-artifact@v4
         with:
           name: rime-data
@@ -128,8 +202,15 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: .github/apt-install.sh python3-pil python3-numpy fonts-noto-cjk
-      - run: python3 pc/windows/setup/pictures.py out/pictures
+      - uses: actions/cache@v4
+        id: built
+        with:
+          path: out/pictures
+          key: setup-pictures-v1-${{ hashFiles('pc/windows/setup/pictures.py', 'art/**') }}
+      - if: steps.built.outputs.cache-hit != 'true'
+        run: .github/apt-install.sh python3-pil python3-numpy fonts-noto-cjk
+      - if: steps.built.outputs.cache-hit != 'true'
+        run: python3 pc/windows/setup/pictures.py out/pictures
       - uses: actions/upload-artifact@v4
         with:
           name: setup-pictures
@@ -214,14 +295,22 @@ jobs:
           path: in
       # Python's embeddable package for the Configurator's sync (#180), pinned in python.ps1.
       - uses: actions/cache@v4
+        id: python-embed
         with:
           path: in/python
           key: python-embed-${{ hashFiles('pc/windows/setup/python.ps1') }}
       - name: Python
+        if: steps.python-embed.outputs.cache-hit != 'true'
         run: pc/windows/setup/python.ps1 -Dir in/python
       # The Chinese data's licence and sources, which Setup installs in licenses\ (#544).
       - run: tar -xf in/rime-data/rime-data.zip -C in/rime-data LICENSE SOURCE.txt
+      - uses: actions/cache@v4
+        id: inno
+        with:
+          path: ${{ runner.temp }}\inno
+          key: inno-setup-6.7.4-a549929319f9
       - name: Inno Setup
+        if: steps.inno.outputs.cache-hit != 'true'
         run: |
           $exe = "$env:RUNNER_TEMP\innosetup.exe"
           curl.exe --limit-rate 35M -sSfL -o $exe https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe

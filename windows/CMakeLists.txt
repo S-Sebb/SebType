@@ -12,10 +12,13 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 option(SEBTYPE_TIP_ONLY "Build only the text service" OFF)
 set(SEBTYPE_ICONS "" CACHE PATH "The tray icons, from make_icons.py")
+set(LLAMA_PREBUILT "" CACHE PATH "Prebuilt llama.cpp (include/, lib/{llama,ggml,ggml-base,ggml-cpu}.lib)")
 
 add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 if(MSVC)
   add_compile_options(/utf-8 /W3)
+  # Parallelize .cpp compilation within each .vcxproj under MSBuild (#727).
+  list(APPEND CMAKE_VS_GLOBALS UseMultiToolTask=true EnforceProcessCountAcrossBuilds=true)
 endif()
 
 # The text service.
@@ -50,9 +53,19 @@ if(NOT SEBTYPE_TIP_ONLY)
   add_custom_target(sebtype-mozc-implib DEPENDS ${MOZC_IMPLIB})
   set(SEBTYPE_MOZC_LIB ${MOZC_IMPLIB} CACHE FILEPATH "" FORCE)
   set(SEBTYPE_TESTS OFF CACHE BOOL "" FORCE)
-  # 中文's model (#495): llama.cpp's source in LLAMA_DIR, built for any x64 CPU with AVX2 (the server checks).
+  # 中文's model (#495): use prebuilt llama.cpp static libs when supplied (cached by CI, #727),
+  # otherwise build llama.cpp's source in LLAMA_DIR for any x64 CPU with AVX2 (the server checks).
   set(SEBTYPE_CHINESE_MODEL ON CACHE BOOL "" FORCE)
   set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+  if(LLAMA_PREBUILT)
+    foreach(lib llama ggml ggml-base ggml-cpu)
+      add_library(${lib} STATIC IMPORTED GLOBAL)
+      set_target_properties(${lib} PROPERTIES IMPORTED_LOCATION "${LLAMA_PREBUILT}/lib/${lib}.lib")
+    endforeach()
+    set_target_properties(llama PROPERTIES
+      INTERFACE_INCLUDE_DIRECTORIES "${LLAMA_PREBUILT}/include"
+      INTERFACE_LINK_LIBRARIES "ggml;ggml-base;ggml-cpu")
+  endif()
   add_subdirectory(../core core)
   add_dependencies(sebtype-core sebtype-mozc-implib)
   add_executable(sebtype-server WIN32 src/server.cpp)
