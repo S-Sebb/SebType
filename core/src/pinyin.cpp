@@ -6,8 +6,10 @@
 #include "pinyin_store.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <memory>
 #include <string>
@@ -82,13 +84,27 @@ std::string ordinalSuffix(int day) {
 std::vector<std::string> dateTimeCandidates(std::string_view code) {
   if (code != "rq" && code != "sj" && code != "xq" && code != "dt" && code != "ts" && code != "rqzh" && code != "rqen")
     return {};
-  const auto now = std::chrono::system_clock::now();
-  const std::time_t tt = std::chrono::system_clock::to_time_t(now);
+  std::time_t tt = 0;
+  bool useUtc = false;
+  if (const char *fixed = std::getenv("SEBTYPE_PINYIN_FIXED_TIME"); fixed && *fixed) {
+    char *end = nullptr;
+    errno = 0;
+    const long long parsed = std::strtoll(fixed, &end, 10);
+    if (errno == 0 && end != fixed && *end == '\0') {
+      tt = static_cast<std::time_t>(parsed);
+      useUtc = true;
+    }
+  }
+  if (!useUtc) {
+    tt = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+  }
   std::tm lt{};
 #ifdef _WIN32
-  localtime_s(&lt, &tt);
+  if (useUtc) gmtime_s(&lt, &tt);
+  else localtime_s(&lt, &tt);
 #else
-  localtime_r(&tt, &lt);
+  if (useUtc) gmtime_r(&tt, &lt);
+  else localtime_r(&tt, &lt);
 #endif
   const int Y = lt.tm_year + 1900;
   const int M = lt.tm_mon + 1;

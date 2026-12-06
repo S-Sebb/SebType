@@ -5,8 +5,9 @@ score.py OUT_DIR [SETS_DIR]      summary.json of one run (bench.sh's STACK.SET.t
 score.py --compare RUN1 RUN2     exit 1 unless every item's results are equal and per-key p50 and p95 within 25 %
 score.py --table RUN1 RUN2       the report's table: run 1, with run 2's latency in brackets
 score.py --profile OUT_DIR       where a key's time goes, per stack (zhbench's profile=1 .prof files)
-score.py --bar SUMMARY           exit 1 unless the keyboard's 中文 with the model tried (the core stack) passes the
-                                 quality bar against it with the reference model (the ref stack, same run; #557)
+score.py --bar SUMMARY [STACK [BASE]]
+                                 exit 1 unless STACK (default core, plus pinyin-core when present) passes the
+                                 quality bar against BASE (default ref for core, core/ref for pinyin-core; #557, #564)
 """
 
 import difflib
@@ -21,6 +22,8 @@ STACKS = {
     "gen": "… and the model's own candidates",
     "core": "SebType's 中文: the model around Rime in core/ (#264)",
     "ref": "… with the reference model (the default branch's)",
+    "pinyin": "SebType's PinyinEngine alone (zh.dict, #564)",
+    "pinyin-core": "SebType's 中文: the model around PinyinEngine in core/ (#564)",
 }
 
 
@@ -268,15 +271,14 @@ BAR_SETS = [
 ]
 
 
-def bar(path):
-    summary = json.loads(Path(path).read_text())
-    ours, base = summary["core"], summary["ref"]
+def _bar_one(path, summary, stack, base_stack, prefix=""):
+    ours, base = summary[stack], summary[base_stack]
     checks = []
     for name in BAR_SETS:
         for k in ("top1", "top3"):
             checks.append(
                 (
-                    f"{name} {k} >= reference - {BAR_POINTS}",
+                    f"{prefix}{name} {k} >= {base_stack} - {BAR_POINTS}",
                     ours[name][k],
                     base[name][k] - BAR_POINTS,
                     1,
@@ -285,7 +287,7 @@ def bar(path):
     for name in ("next-chat", "next-news"):
         checks.append(
             (
-                f"{name} top3 >= reference - {BAR_POINTS}",
+                f"{prefix}{name} top3 >= {base_stack} - {BAR_POINTS}",
                 ours[name]["top3"],
                 base[name]["top3"] - BAR_POINTS,
                 1,
@@ -294,7 +296,7 @@ def bar(path):
     for k in ("key_ms", "next_ms"):
         checks.append(
             (
-                f"{k} p95 <= reference x {BAR_TIME}",
+                f"{prefix}{k} p95 <= {base_stack} x {BAR_TIME}",
                 ours[k][1],
                 round(base[k][1] * BAR_TIME, 2),
                 -1,
@@ -313,7 +315,7 @@ def bar(path):
     ]
     rows = [
         l.split("\t")
-        for l in (Path(path).parent / "core.sent-chat.tsv")
+        for l in (Path(path).parent / f"{stack}.sent-chat.tsv")
         .read_text(encoding="utf-8")
         .splitlines()
     ]
@@ -338,19 +340,42 @@ def bar(path):
         if row is None:
             ok = False
             label = f"{context + ' | ' if context else ''}{keys + ' → ' if keys else ''}{text}"
-            print(f"FAIL reported {label} not in sent-chat")
+            print(f"FAIL {prefix}reported {label} not in sent-chat")
             continue
         passed = row[0] == "0"
         if tracked:
             status = "PASS" if passed else "INFO"
             print(
-                f"{status} tracked {context + ' | ' if context else ''}{row[1]} → {text} (rank {row[0]}): {row[3]}"
+                f"{status} {prefix}tracked {context + ' | ' if context else ''}{row[1]} → {text} (rank {row[0]}): {row[3]}"
             )
         else:
             ok &= passed
             print(
-                f"{'PASS' if passed else 'FAIL'} reported {context + ' | ' if context else ''}{row[1]} → {text} first: {row[3]}"
+                f"{'PASS' if passed else 'FAIL'} {prefix}reported {context + ' | ' if context else ''}{row[1]} → {text} first: {row[3]}"
             )
+    return ok
+
+
+def bar(path, stack=None, base_stack=None):
+    summary = json.loads(Path(path).read_text())
+    if stack is not None:
+        ref = base_stack or (
+            "core" if stack == "pinyin-core" and "core" in summary else "ref"
+        )
+        return _bar_one(path, summary, stack, ref, f"[{stack}] ")
+    ok = True
+    ran = False
+    if "core" in summary and "ref" in summary:
+        ran = True
+        ok &= _bar_one(path, summary, "core", "ref")
+    if "pinyin-core" in summary:
+        ref = "core" if "core" in summary else "ref"
+        if ref in summary:
+            ran = True
+            ok &= _bar_one(path, summary, "pinyin-core", ref, "[pinyin-core] ")
+    if not ran:
+        print("FAIL no comparable stacks in summary")
+        return False
     return ok
 
 
@@ -386,6 +411,6 @@ if __name__ == "__main__":
     elif sys.argv[1] == "--profile":
         profile(sys.argv[2])
     elif sys.argv[1] == "--bar":
-        sys.exit(0 if bar(sys.argv[2]) else 1)
+        sys.exit(0 if bar(*sys.argv[2:5]) else 1)
     else:
         print(json.dumps(summarise(*sys.argv[1:3]), ensure_ascii=False, indent=1))

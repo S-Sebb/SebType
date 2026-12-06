@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -1050,6 +1051,46 @@ TEST(PinyinEngineTest, ModesTraditionalEmojiPunctuationAndDateTime) {
     EXPECT_TRUE(std::ranges::any_of(list, [&](const Candidate &c) { return std::regex_match(c.text, re); }))
         << "date/time trigger failed: " << trigger;
   }
+
+  // Deterministic clock freeze for harness reproducibility (UTC 1735689600 = 2025-01-01T00:00:00Z, Wednesday)
+  struct EnvGuard {
+    std::string prev;
+    bool had = false;
+    explicit EnvGuard(const char *val) {
+      if (const char *old = std::getenv("SEBTYPE_PINYIN_FIXED_TIME")) {
+        had = true;
+        prev = old;
+      }
+#ifdef _WIN32
+      _putenv_s("SEBTYPE_PINYIN_FIXED_TIME", val);
+#else
+      setenv("SEBTYPE_PINYIN_FIXED_TIME", val, 1);
+#endif
+    }
+    ~EnvGuard() {
+#ifdef _WIN32
+      _putenv_s("SEBTYPE_PINYIN_FIXED_TIME", had ? prev.c_str() : "");
+#else
+      if (had) setenv("SEBTYPE_PINYIN_FIXED_TIME", prev.c_str(), 1);
+      else unsetenv("SEBTYPE_PINYIN_FIXED_TIME");
+#endif
+    }
+  } guard("1735689600");
+
+  const std::vector<std::pair<const char *, const char *>> fixedChecks = {
+      {"rq", "2025-01-01"},
+      {"sj", "00:00"},
+      {"xq", "星期三"},
+      {"dt", "2025-01-01 00:00:00"},
+      {"ts", "1735689600"},
+      {"rqzh", "二〇二五年一月一日"},
+      {"rqen", "January 1st, 2025"},
+  };
+  for (const auto &[trigger, expected] : fixedChecks) {
+    auto list = engine->tryTyping(trigger, 8, Field::Text);
+    EXPECT_TRUE(std::ranges::any_of(list, [&](const Candidate &c) { return c.text == expected; }))
+        << "fixed-clock trigger failed: " << trigger << " expected " << expected;
+  }
 }
 
 // --- 5. UserStore: learning, abbrev resolution (#510/#518), incognito, Ctrl+Delete, forget, CRDT sync ---
@@ -1471,4 +1512,50 @@ TEST(PinyinRegressionTest, Round2PartialCommitPunctAbbrPagingAndMyWordPriority) 
   EXPECT_TRUE(engine->key({kReturn, 0, false}));
   EXPECT_FALSE(engine->composing());
   EXPECT_EQ(engine->takeCommit(), "你hao");
+}
+
+TEST(PinyinLatticeTest, EmojiHomophoneAndTrailingPartialPenalty) {
+  MiniDictBuilder b;
+  b.addChar("睡", {"shui"}, -4.5f);
+  b.addChar("觉", {"jiao", "jue"}, -4.5f);
+  b.addChar("水", {"shui"}, -4.2f);
+  b.addChar("饺", {"jiao"}, -5.5f);
+  b.addWord("睡觉", {"shui", "jiao"}, -3.8f);
+  b.addWord("水饺", {"shui", "jiao"}, -4.5f);
+  b.addEmoji("睡觉", "😴\x1f😪\x1f🛏️");
+
+  b.addChar("车", {"che"}, -4.5f);
+  b.addChar("站", {"zhan"}, -4.5f);
+  b.addChar("长", {"zhang", "chang"}, -4.2f);
+  b.addChar("个", {"ge"}, -2.5f);
+  b.addWord("车站", {"che", "zhan"}, -3.8f);
+  b.addWord("然后", {"ran", "hou"}, -3.9f);
+  b.addChar("然", {"ran"}, -4.8f);
+  b.addChar("后", {"hou"}, -4.2f);
+
+  PinyinDict dict;
+  ASSERT_TRUE(dict.openBuffer(b.build()));
+  PinyinLattice lattice;
+  lattice.init(&dict, true);
+
+  // 1. Multiple emojis must not push homophone "水饺" out of top-3 (and prefix consistency holds across sizes)
+  auto c3 = lattice.decode("shuijiao", nullptr, 3, true);
+  auto c6 = lattice.decode("shuijiao", nullptr, 6, true);
+  ASSERT_GE(c3.size(), 3u);
+  EXPECT_EQ(c3[0].text, "睡觉");
+  EXPECT_EQ(c3[1].text, "😴");
+  EXPECT_EQ(c3[2].text, "水饺");
+  ASSERT_GE(c6.size(), 5u);
+  for (size_t i = 0; i < 3; ++i) EXPECT_EQ(c3[i].text, c6[i].text);
+  EXPECT_TRUE(std::ranges::any_of(c6, [](const DecodedCandidate &c) { return c.text == "😪"; }));
+
+  // 2. Exact full-pinyin "che zhang" ("车长") beats trailing single-char partial "che zhan + g" ("车站个"),
+  //    while genuine multi-char partial-last "ranh" -> "然后" still wins at rank 0.
+  auto cz = lattice.decode("chezhang", nullptr, 5, false);
+  ASSERT_FALSE(cz.empty());
+  EXPECT_EQ(cz[0].text, "车长");
+
+  auto rh = lattice.decode("ranh", nullptr, 5, false);
+  ASSERT_FALSE(rh.empty());
+  EXPECT_EQ(rh[0].text, "然后");
 }

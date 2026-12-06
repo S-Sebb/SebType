@@ -461,13 +461,14 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
             const size_t keep = nextDepth == 1 ? kMaxSinglePostings : kMaxMultiPostings;
             const std::string_view rawSpan = input.substr(sa.start, sa.end - sa.start);
             const std::string pre = f.preedit.empty() ? std::string(rawSpan) : (f.preedit + " " + std::string(rawSpan));
+            const float partialExtra = (nextDepth == 1 && startPos > start0) ? 5.0f : 0.0f;
             for (size_t i = 0; i < hits.size() && i < keep; ++i) {
               const std::string_view sylTxt = dict_->syllableText(hits[i].sylId);
               const std::string code = f.code.empty() ? std::string(sylTxt) : (f.code + " " + std::string(sylTxt));
               addArc(startPos,
                      {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, hits[i].wordId, dict_->wordText(hits[i].wordId),
-                      pre, code, hits[i].eff, f.cost + sa.cost, 0.0f, nextDepth, nextEdits, nextDepth > 1, false, false,
-                      false});
+                      pre, code, hits[i].eff, f.cost + sa.cost + partialExtra, 0.0f, nextDepth, nextEdits, nextDepth > 1,
+                      false, false, false});
             }
           }
           continue;
@@ -1195,18 +1196,22 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     }
   }
 
-  // --- Emoji candidates (when emoji=true, inserted right after the matching top Han candidate) ---
+  // --- Emoji candidates (when emoji=true, place primary emoji right after top Han candidate and any secondary
+  // emojis after the top 4 slots so homophones stay inside top-3 and zh_lm's kScored=4 window) ---
   // Insert unconditionally before truncating so candidate indices are prefix-consistent for any maxCandidates.
   if (includeEmoji && !out.empty()) {
     const auto emojis = dict_->lookupEmoji(out[0].text);
     if (!emojis.empty()) {
-      size_t insertAt = std::min<size_t>(1, out.size());
+      const std::string topPre = out[0].preedit;
+      const size_t topRawEnd = out[0].rawEnd;
+      const float topScore = out[0].score;
+      size_t inserted = 0;
       for (const std::string &emo : emojis) {
-        if (seen.insert(emo).second) {
-          out.insert(out.begin() + static_cast<ptrdiff_t>(insertAt),
-                     {emo, {}, out[0].preedit, {}, out[0].rawEnd, out[0].score - 0.1f, false, false, false, false, false});
-          ++insertAt;
-        }
+        if (!seen.insert(emo).second) continue;
+        const size_t insertAt = inserted == 0 ? std::min<size_t>(1, out.size()) : std::min<size_t>(4 + inserted - 1, out.size());
+        out.insert(out.begin() + static_cast<ptrdiff_t>(insertAt),
+                   {emo, {}, topPre, {}, topRawEnd, topScore - 0.1f, false, false, false, false, false});
+        ++inserted;
       }
       if (static_cast<int>(out.size()) > maxCandidates) out.resize(static_cast<size_t>(maxCandidates));
     }

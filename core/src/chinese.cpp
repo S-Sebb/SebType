@@ -836,7 +836,7 @@ class Chinese final : public Engine {
             if (c != '\'') d.letters++;
           d.pageSize = rime_->pageSize();
           d.scoreCount = scored;
-          d.beam = paths_.beam > 0 ? paths_.beam : kBeam;
+          d.beam = paths_.beam > 0 ? paths_.beam : (paths_.beam < 0 ? 0 : kBeam);
           d.maxGenSyllables = paths_.maxGenSyllables;
           d.traditional = job.traditional;
           const int fetch = std::max({13, paths_.dumpScoreCount, 2 * d.pageSize});
@@ -1002,9 +1002,9 @@ class Chinese final : public Engine {
       score[i] -= rankWeight * std::log1p(float(job.rimeIndex[i]));
       items.push_back({{job.rime[i], {}}, job.rimeIndex[i], texts[i]});
     }
-    const int beam = paths_.beam > 0 ? paths_.beam : kBeam;
+    const int beam = paths_.beam > 0 ? paths_.beam : (paths_.beam < 0 ? 0 : kBeam);
     const bool skipGen =
-        paths_.maxGenSyllables > 0 && static_cast<int>(job.syllables.size()) > paths_.maxGenSyllables;
+        beam == 0 || (paths_.maxGenSyllables > 0 && static_cast<int>(job.syllables.size()) > paths_.maxGenSyllables);
     const auto generated = skipGen ? std::vector<zh_lm::Text>{}
                                    : model.generate(context, letters, beam, static_cast<int>(letters.size()));
     if (revNow_ != job.rev) return {};

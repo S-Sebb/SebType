@@ -3,7 +3,7 @@
 // model (tools/chinese-lm) re-ranks them on every key and, with nothing typed, predicts the next words.
 // Apache-2.0, SebType.
 //
-//   zhbench SHARED USER SET OUT [MODEL.gguf [NAME=VALUE...]]
+//   zhbench SHARED USER SET OUT [MODEL.gguf] [NAME=VALUE...]
 //
 // SET: lines of context<TAB>keys<TAB>target<TAB>note (make_sets.py). OUT gets a line per item:
 // rank<TAB>keys<TAB>target<TAB>first three candidates joined by |, rank being the target's place in the list
@@ -12,9 +12,10 @@
 // NAME=VALUE sets a ranking weight (Options below), tuned on the dev sets (tune.py); dump=1 writes, after each
 // item's last key, every candidate the model scored to OUT.dump: item, Rime's rank (-1: the model's own, even
 // when Rime has it too, so tune.py can try fewer of Rime's), the model's log probability, the text. profile=1 writes each key's time per step (zh_lm::Profile) to OUT.prof.
-// core=1 runs the keyboard's own code instead (#264): core/'s Chinese engine, the model around Rime
-// (src/chinese.cpp, withChineseModel), each key timed until the model's list for it has come; the weights
-// are its own then, and of the options threads, polling, generate (beam width), scoreCount, maxGenSyllables,
+// core=1 runs the keyboard's own code instead (#264): core/'s Chinese engine, the model around Rime or
+// PinyinEngine (src/chinese.cpp, withChineseModel), each key timed until the model's list for it has come;
+// the weights are its own then, and of the options engine (rime|pinyin), dict (path to zh.dict), touch (0|1),
+// enginePageSize, threads, polling, generate (beam width; 0 disables generation), scoreCount, maxGenSyllables,
 // and coreDump (writes one JSON object per typed item to OUT.dump with all features rank()/fix()/list()
 // consume, plus plain scores and base candidates up to dumpRerank; kept separate from dump=1 so select.sh's
 // model-parity dump leaves core untouched and untimed-overhead-free) count.
@@ -25,6 +26,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -58,6 +61,11 @@ struct Options {
     int maxGenSyllables = 0;  // core=1: override ChineseModelPaths::maxGenSyllables (0: unlimited)
     int coreDump = 0;         // core=1: dump rank()/fix()/list() features as JSONL to OUT.dump (separate from dump=1)
     int dumpRerank = 10;      // core=1 coreDump=1: score base candidates up to this rank for tune.py
+    std::string engine = "rime";  // rime | pinyin (#564)
+    std::string dict;             // engine=pinyin: path to zh.dict
+    int touch = 1;                // engine=pinyin: phone Gaussian (1, default matching sebtype_typo) vs PC ANSI (0)
+    int enginePageSize = 5;       // engine=pinyin: pageSize matching rime-ice's menu/page_size: 5
+    bool generateSet = false;     // true if generate=N was explicitly passed on the command line
 };
 
 std::string jsonEscape(std::string_view s) {
@@ -220,14 +228,25 @@ long peakRssKb() {
 
 int main(int argc, char **argv) {
     if (argc < 5) {
-        std::cerr << "usage: zhbench SHARED USER SET OUT [MODEL.gguf [NAME=VALUE...]]\n";
+        std::cerr << "usage: zhbench SHARED USER SET OUT [MODEL.gguf] [NAME=VALUE...]\n";
         return 2;
     }
     Options opt;
+    std::string modelPath;
+    int optStart = 5;
+    if (argc > 5) {
+        const std::string_view a5(argv[5]);
+        if (a5.find('=') == std::string_view::npos) {
+            if (!a5.empty() && a5 != "-") modelPath = std::string(a5);
+            optStart = 6;
+        }
+    }
     std::unique_ptr<zh_lm::Model> model;
-    for (int i = 6; i < argc; i++) {
-        const auto kv = split(argv[i], '=');
-        if (kv.size() != 2) return std::cerr << "bad option " << argv[i] << "\n", 2;
+    for (int i = optStart; i < argc; i++) {
+        const std::string_view arg(argv[i]);
+        const size_t eq = arg.find('=');
+        if (eq == std::string_view::npos || eq == 0) return std::cerr << "bad option " << arg << "\n", 2;
+        const std::string key(arg.substr(0, eq)), val(arg.substr(eq + 1));
         const std::map<std::string, float *> floats{{"rankWeight", &opt.rankWeight}, {"generatedRank", &opt.generatedRank},
                                                 {"plain", &opt.plain}, {"ownPlain", &opt.ownPlain}};
         const std::map<std::string, int *> ints{{"rerank", &opt.rerank}, {"generate", &opt.generate}, {"dump", &opt.dump},
@@ -235,30 +254,62 @@ int main(int argc, char **argv) {
                                               {"core", &opt.core}, {"fix", &opt.fix},
                                               {"plainTop", &opt.plainTop}, {"scoreCount", &opt.scoreCount},
                                               {"maxGenSyllables", &opt.maxGenSyllables}, {"coreDump", &opt.coreDump},
-                                              {"dumpRerank", &opt.dumpRerank}};
-        if (floats.count(kv[0])) *floats.at(kv[0]) = std::stof(kv[1]);
-        else if (ints.count(kv[0])) *ints.at(kv[0]) = std::stoi(kv[1]);
-        else return std::cerr << "unknown option " << kv[0] << "\n", 2;
+                                              {"dumpRerank", &opt.dumpRerank}, {"touch", &opt.touch},
+                                              {"enginePageSize", &opt.enginePageSize}};
+        if (key == "engine") opt.engine = val;
+        else if (key == "dict") opt.dict = val;
+        else if (floats.count(key)) *floats.at(key) = std::stof(val);
+        else if (ints.count(key)) {
+            *ints.at(key) = std::stoi(val);
+            if (key == "generate") opt.generateSet = true;
+        } else return std::cerr << "unknown option " << key << "\n", 2;
     }
-    if (argc > 5 && !opt.core) model = std::make_unique<zh_lm::Model>(argv[5], opt.threads);
+    if (opt.engine != "rime" && opt.engine != "pinyin")
+        return std::cerr << "unknown engine " << opt.engine << "\n", 2;
+    if (!modelPath.empty() && !opt.core) model = std::make_unique<zh_lm::Model>(modelPath, opt.threads);
 
-    const bool core = argc > 5 && opt.core;
+    const bool core = !modelPath.empty() && opt.core;
     std::ofstream dump;
     if (core ? opt.coreDump : opt.dump) dump.open(std::string(argv[4]) + ".dump");
     bool dumpNow = false;
     int currentItem = -1;
 
-    sebtype::RimePaths paths{argv[1], argv[2], "", false, "rime_ice"};
-    auto rime = sebtype::makeRime(paths);
-    while (rime->busy()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const bool isPinyin = (opt.engine == "pinyin");
+    std::unique_ptr<sebtype::Engine> rime;
+    if (isPinyin) {
+#ifdef SEBTYPE_PINYIN
+        if (opt.dict.empty()) return std::cerr << "engine=pinyin requires dict=PATH\n", 2;
+        // Pin PinyinEngine's date/time clock to UTC epoch 1735689600 (2025-01-01T00:00:00Z, matching #508's
+        // Rime Lua clock freeze) so run1 vs run2 is strictly 0-diff reproducible.
+        setenv("TZ", "UTC", 1);
+        tzset();
+        setenv("SEBTYPE_PINYIN_FIXED_TIME", "1735689600", 1);
+        sebtype::PinyinPaths pp{opt.dict, 0, 0, argv[2], opt.touch != 0};
+        rime = sebtype::makePinyin(pp);
+        if (!rime || !rime->available())
+            return std::cerr << "failed to open pinyin dict " << opt.dict << "\n", 1;
+        sebtype::Settings s;
+        s.pageSize = opt.enginePageSize;
+        rime->applySettings(s, true);
+#else
+        return std::cerr << "zhbench was built without SEBTYPE_PINYIN\n", 2;
+#endif
+    } else {
+        sebtype::RimePaths paths{argv[1], argv[2], "", false, "rime_ice"};
+        rime = sebtype::makeRime(paths);
+        while (rime->busy()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
     if (core) {
-        sebtype::ChineseModelPaths zh{argv[5], std::string(argv[1]) + "/opencc", opt.threads};
+        // For engine=pinyin, leave opencc and readings empty so core/src/chinese.cpp uses PinyinEngine's
+        // built-in OpenCC tables and zh.dict CHAR readings (zero Rime data dependency).
+        sebtype::ChineseModelPaths zh{modelPath, isPinyin ? std::string{} : std::string(argv[1]) + "/opencc",
+                                      opt.threads};
         zh.synchronous = true;
         zh.polling = opt.polling;
-        if (opt.generate > 0) zh.beam = opt.generate;
+        if (opt.generateSet) zh.beam = opt.generate > 0 ? opt.generate : -1;
         if (opt.scoreCount > 0) zh.scoreCount = opt.scoreCount;
         if (opt.maxGenSyllables > 0) zh.maxGenSyllables = opt.maxGenSyllables;
-        zh.readings = std::string(argv[1]) + "/sebtype_readings.txt";
+        if (!isPinyin) zh.readings = std::string(argv[1]) + "/sebtype_readings.txt";
         if (opt.coreDump) {
             zh.dumpScoreCount = std::max({opt.dumpRerank, opt.rerank, opt.scoreCount});
             zh.dumpActive = [&] { return dumpNow; };
