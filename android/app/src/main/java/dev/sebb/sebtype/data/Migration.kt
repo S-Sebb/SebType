@@ -70,16 +70,26 @@ object Migration {
      * and recent emoji to the keyboard's SharedPreferences.
      */
     suspend fun afterOptions(context: Context) {
-        val prefFuzzy = ChineseData.Fuzzy.of(Prefs[Prefs.FUZZY])
-        val legacyYaml = File(Engines.userDir(context), "rime_ice.custom.yaml")
-        val fuzzy = prefFuzzy.ifEmpty {
-            legacyYaml.takeIf { it.isFile }?.let { RimeMigration.parseFuzzyFromRimeCustomYaml(it.readText()) }.orEmpty()
-        }
-        if (fuzzy.isNotEmpty()) {
-            Engines.configure(context)
-            if (Engines.settingValue("Chinese", "Fuzzy").isNullOrEmpty()) {
-                ChineseData.setFuzzy(context, fuzzy)
-                if (prefFuzzy.isEmpty()) Prefs.set(context, Prefs.FUZZY, ChineseData.Fuzzy.names(fuzzy))
+        val userDir = Engines.userDir(context)
+        val fuzzyMarker = File(userDir, RimeMigration.FUZZY_MARKER)
+        if (!fuzzyMarker.isFile) {
+            val prefFuzzy = ChineseData.Fuzzy.of(Prefs[Prefs.FUZZY])
+            val legacyYaml = File(userDir, "rime_ice.custom.yaml")
+            val fuzzy = prefFuzzy.ifEmpty {
+                legacyYaml.takeIf { it.isFile }?.let { RimeMigration.parseFuzzyFromRimeCustomYaml(it.readText()) }.orEmpty()
+            }
+            if (fuzzy.isNotEmpty()) {
+                Engines.configure(context)
+                if (Engines.settingValue("Chinese", "Fuzzy").isNullOrEmpty()) {
+                    ChineseData.setFuzzy(context, fuzzy)
+                    if (prefFuzzy.isEmpty()) Prefs.set(context, Prefs.FUZZY, ChineseData.Fuzzy.names(fuzzy))
+                } else {
+                    legacyYaml.delete()
+                    runCatching { dev.sebb.sebtype.core.ChineseWordSync.replace(fuzzyMarker, "1\n".toByteArray()) }
+                }
+            } else {
+                legacyYaml.delete()
+                runCatching { dev.sebb.sebtype.core.ChineseWordSync.replace(fuzzyMarker, "1\n".toByteArray()) }
             }
         }
 

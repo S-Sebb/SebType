@@ -109,6 +109,9 @@ object ChineseData {
 
     /** Applies [fuzzy] directly to `sebtype.conf` (`[Chinese] Fuzzy=...`), taking effect immediately in `PinyinEngine`. */
     fun setFuzzy(context: Context, fuzzy: Set<Fuzzy>, done: (Boolean) -> Unit = {}) {
+        val userDir = Engines.userDir(context)
+        File(userDir, "rime_ice.custom.yaml").delete()
+        runCatching { ChineseWordSync.replace(File(userDir, RimeMigration.FUZZY_MARKER), "1\n".toByteArray()) }
         Engines.changeSettings(context, "[Chinese]\nFuzzy=${Fuzzy.confValue(fuzzy)}\n") { done(true) }
     }
 

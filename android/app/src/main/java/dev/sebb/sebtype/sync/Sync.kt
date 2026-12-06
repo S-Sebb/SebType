@@ -202,12 +202,13 @@ object Sync {
     /**
      * SebType's PinyinEngine learned-words sync file: uploaded under `.userdb.txt` so existing sync servers
      * accept it unchanged (just like [ChineseWordSync.FILE]), and stored locally as `sync/<dev>/zh_learned.txt`
-     * where `core/src/pinyin_store.cpp` reads it. Also downloads `zh_learned.txt` when peers upload that name.
+     * where `core/src/pinyin_store.cpp` reads it. A Rime-compatible `rime_ice.userdb.txt` snapshot is also
+     * uploaded alongside it so PCs still running Rime receive Android's new learned words and deletions during
+     * the platform rollout.
      */
     internal const val ZH_LEARNED_REMOTE = "zh_learned.userdb.txt"
     internal const val ZH_LEARNED_LOCAL = "zh_learned.txt"
     private const val LEGACY_RIME_LEARNED = "rime_ice.userdb.txt"
-    private const val EMPTY_RIME_HEADER = "# Rime user dictionary\n#@/db_name\trime_ice\n#@/db_type\tuserdb\n"
 
     sealed interface Status {
         data object Off : Status
@@ -378,16 +379,13 @@ object Sync {
         PersonalDictionarySync.dropOldChineseCopies(context, sync)
         val mine = MozcLearnedSync.ownIds(Engines.mozcDir(context))
         // Devices that already publish SebType's zh_learned format supersede their legacy rime_ice.userdb.txt.
-        val hasNewZh = remote.filter { it.name == ZH_LEARNED_LOCAL || it.name == ZH_LEARNED_REMOTE }.map { it.device }.toSet()
-        val hasPlainZh = remote.filter { it.name == ZH_LEARNED_LOCAL }.map { it.device }.toSet()
+        val hasNewZh = remote.filter { it.name == ZH_LEARNED_REMOTE }.map { it.device }.toSet()
         for(file in remote) {
             val dictionary = file.name in PersonalDictionarySync.FILES
             val picks = file.name == MozcLearnedSync.FILE
-            val zhLearned = file.name == ZH_LEARNED_LOCAL || file.name == ZH_LEARNED_REMOTE
-            if(file.device == own || !DEVICE.matches(file.device) || !(dictionary || picks || zhLearned || FILE.matches(file.name))) continue
-            // If a peer has both zh_learned.txt and zh_learned.userdb.txt, prefer zh_learned.txt.
-            if(file.name == ZH_LEARNED_REMOTE && file.device in hasPlainZh) continue
-            // Skip stale legacy Rime snapshot once a peer publishes zh_learned*.
+            val zhLearned = file.name == ZH_LEARNED_REMOTE
+            if(file.device == own || !DEVICE.matches(file.device) || !(dictionary || picks || FILE.matches(file.name))) continue
+            // Skip legacy Rime snapshot once a peer publishes zh_learned.userdb.txt.
             if(file.name == LEGACY_RIME_LEARNED && file.device in hasNewZh) {
                 File(sync, "${file.device}/$LEGACY_RIME_LEARNED").delete()
                 continue
@@ -426,13 +424,15 @@ object Sync {
         val record = File(Engines.mozcDir(context), MozcLearnedSync.FILE).takeIf { it.isFile }
         if(record != null) MozcLearnedSync.keepOwnId(Engines.mozcDir(context), own)
         val zhFile = File(user(context), ChineseData.LEARNED)
+        val zhEntries = if(zhFile.isFile) RimeMigration.parseLearnedTsv(zhFile.readText()) else emptyList()
         val zhUploads = LinkedHashMap<String, ByteArray>()
-        if(zhFile.isFile) {
-            zhUploads[ZH_LEARNED_REMOTE] = zhFile.readBytes()
-        } else {
-            // After forget(), clear previously uploaded learned snapshots on the server so old words don't linger.
-            if(ZH_LEARNED_REMOTE in uploaded) zhUploads[ZH_LEARNED_REMOTE] = RimeMigration.ZH_LEARNED_HEADER.toByteArray()
-            if(LEGACY_RIME_LEARNED in uploaded) zhUploads[LEGACY_RIME_LEARNED] = EMPTY_RIME_HEADER.toByteArray()
+        if(zhEntries.isNotEmpty() || ZH_LEARNED_REMOTE in uploaded) {
+            zhUploads[ZH_LEARNED_REMOTE] = RimeMigration.formatLearnedTsv(zhEntries).toByteArray()
+        }
+        // Also upload a Rime-compatible snapshot so PCs still on librime receive new Android picks & deletions
+        // (and forget() clears any previously uploaded rime_ice.userdb.txt on the server).
+        if(zhEntries.isNotEmpty() || LEGACY_RIME_LEARNED in uploaded) {
+            zhUploads[LEGACY_RIME_LEARNED] = RimeMigration.formatRimeUserdbSnapshot(zhEntries).toByteArray()
         }
         val files = zhUploads + listOfNotNull(record?.let { MozcLearnedSync.FILE to it.readBytes() })
         MozcLearnedSync.uploadAll((files + PersonalDictionarySync.snapshots(context)).filter { (name, bytes) -> uploaded[name] != sha256(bytes) }) { name, bytes ->

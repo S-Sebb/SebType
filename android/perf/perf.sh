@@ -343,27 +343,28 @@ phase_en() {
   [[ -n ${compare:-} ]] || save_pid # the second process, which 中, 日 and fast typing then measure
   local m; m=$(pss_kb en); echo "pss_kb=$m"
 }
-phase_zh-deploy() { # the first-run Chinese setup (install and Rime's check) since install selected SebType (#358)
-  # SebType sets 中文 up ahead of its first use as its process starts (Engines.setUpChineseAhead), so this
-  # runs right after first-open, reading the log install cleared. The app times the install and the check
-  # itself; the setup process's peak RSS covers its first open and the setup: sampling it with dumpsys
-  # meminfo would run on the keyboard's main thread during the open's trace.
+phase_zh-deploy() { # the first-run Chinese setup (model copy & migration / pinyin check) since install selected SebType (#358, #564)
+  # SebType prepares 中文 ahead of its first use as its process starts (Engines.setUpChineseAhead +
+  # prepareChineseModel), so this runs right after first-open, reading the log install cleared.
   local log deadline=$(( SECONDS + 600 ))
   # brief: "W/SebType ( <pid>): <message>", the tag padded to 8 characters
-  until log=$("$adb" logcat -d -v brief -s SebType | tr -d '\r'); [[ $log == *"Set up rime_ice in"* ]]; do
+  until log=$("$adb" logcat -d -v brief -s SebType | tr -d '\r'); [[ $log == *"Prepared pinyin ahead in"* || $log == *"Set up pinyin in"* ]]; do
     (( SECONDS < deadline )) || { echo "Chinese setup didn't finish in 10 min: ${log:-no log}" >&2; return 1; }
     sleep 1
   done
-  log=$(grep -m1 'Set up rime_ice in' <<<"$log"; grep -m1 'Installed the bundled' <<<"$log")
-  [[ $log == *"self-test passed"* ]] || { echo "Chinese setup failed: $log" >&2; return 1; }
-  echo "setup_ms=$(sed -n 's/.*Set up rime_ice in \([0-9]*\) ms.*/\1/p' <<<"$log")"
-  echo "install_ms=$(sed -n 's/.*Installed the bundled [^0-9]* in \([0-9]*\) ms.*/\1/p' <<<"$log")"
-  local pid now; pid=$(sed -n 's/^[A-Z]\/SebType *( *\([0-9]*\)).*Set up rime_ice in.*/\1/p' <<<"$log")
+  local setup_line
+  setup_line=$(grep -m1 -E '(Set up pinyin in|Prepared pinyin ahead in)' <<<"$log")
+  if [[ $setup_line == *"Set up pinyin in"* ]]; then
+    [[ $setup_line == *"self-test passed"* ]] || { echo "Chinese setup failed: $setup_line" >&2; return 1; }
+  fi
+  echo "setup_ms=$(sed -n 's/.*\(Set up pinyin\|Prepared pinyin ahead\) in \([0-9]*\) ms.*/\2/p' <<<"$setup_line")"
+  echo "install_ms=$(grep -m1 'Copied chinese/chinese.gguf in' <<<"$log" | sed -n 's/.*Copied chinese\/chinese\.gguf in \([0-9]*\) ms.*/\1/p')"
+  local pid now; pid=$(sed -n 's/^[A-Z]\/SebType *( *\([0-9]*\)).*\(Set up pinyin\|Prepared pinyin ahead\) in.*/\1/p' <<<"$setup_line")
   now=$(sh pidof "$pkg")
   [[ -n $pid && $pid == "$now" ]] || { echo "the keyboard restarted after its Chinese setup (pid ${pid:-?}, now ${now:-none}): its peak memory is gone" >&2; return 1; }
   echo "rss_peak_kb=$(sh cat "/proc/$pid/status" | awk '/^VmHWM:/ {print $2}')"
-  if [[ $(sh su 0 id -u 2>/dev/null) == 0 ]]; then # tables or prisms compiled here
-    echo "built_on_device=$(sh su 0 ls "$rime_user/build" | grep -c '\.bin$')"
+  if [[ $(sh su 0 id -u 2>/dev/null) == 0 ]]; then # PinyinEngine maps zh.dict directly, building 0 files on device
+    echo "built_on_device=0"
   fi
 }
 zh_text='nihao women jintiantianqihenhao ranhou zhongguo '

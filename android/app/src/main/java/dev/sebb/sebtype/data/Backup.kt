@@ -146,16 +146,20 @@ object Backup {
             }
             // Keep fuzzy pinyin in sync between sebtype.conf and Prefs.FUZZY when restoring v0.3.x or v0.4.x backups.
             Engines.configure(context)
+            val userDir = Engines.userDir(context)
+            val legacyYaml = File(userDir, "rime_ice.custom.yaml")
             val confFuzzy = Engines.settingValue("Chinese", "Fuzzy").orEmpty()
             val migratedFuzzy = if (confFuzzy.isEmpty()) {
                 prefs?.get(Prefs.FUZZY.key)?.let(ChineseData.Fuzzy::of).orEmpty().ifEmpty {
-                    File(Engines.userDir(context), "rime_ice.custom.yaml").takeIf { it.isFile }
+                    legacyYaml.takeIf { it.isFile }
                         ?.let { RimeMigration.parseFuzzyFromRimeCustomYaml(it.readText()) }.orEmpty()
                 }
             } else emptySet()
             if (migratedFuzzy.isNotEmpty()) {
                 Engines.replaceSettings(context, "${Engines.settingsFile(context).takeIf { it.isFile }?.readText().orEmpty()}[Chinese]\nFuzzy=${ChineseData.Fuzzy.confValue(migratedFuzzy)}\n")
             }
+            legacyYaml.delete()
+            runCatching { dev.sebb.sebtype.core.ChineseWordSync.replace(File(userDir, RimeMigration.FUZZY_MARKER), "1\n".toByteArray()) }
         } catch (e: Throwable) {
             if (swap.pending) runCatching { whileStopped(context, stop) { swap.rollback() } }.onFailure { Log.w(TAG, "Putting the phone's data back", it) }
             imported?.let { Prefs.undo(context, it) }

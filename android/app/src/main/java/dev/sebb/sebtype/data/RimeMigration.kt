@@ -16,7 +16,8 @@ import java.io.IOException
  *   `rime_ice.userdb.txt`, and `sync/<own>/rime_ice.userdb.txt` -> `zh_learned.tsv`
  * - `custom_phrase.txt` (lines after `# SebType: My words`) -> `zh_my_words.tsv`
  * - `sebtype_words.dict.yaml` -> `zh_user_words.tsv`
- * - Removes dead Rime caches (`no_backup/rime/` and `rime/user/build/`)
+ * - Removes this device's migrated `sync/<own>/rime_ice.userdb.txt` so `PinyinStore` does not double-count it,
+ *   and removes dead Rime caches (`no_backup/rime/` and `rime/user/build/`).
  *
  * Pure Kotlin (zero LevelDB/Snappy native dependencies) so `librime` and all of its dependencies can be
  * removed from Android completely while preserving every user's learned words and custom phrases.
@@ -24,7 +25,9 @@ import java.io.IOException
 object RimeMigration {
     private const val TAG = "SebType"
     const val MARKER = ".sebtype-zh-migrated"
+    const val FUZZY_MARKER = ".sebtype-fuzzy-migrated"
     const val ZH_LEARNED_HEADER = "# SebType zh_learned 1\n"
+    const val RIME_USERDB_HEADER = "# Rime user dictionary\n#@/db_name\trime_ice\n#@/db_type\tuserdb\n#@/rime_version\t1.16.1\n"
     const val EARLIEST_TIME = 1577836800L // 2020-01-01, matching core/src/pinyin_store.h
     private const val LEGACY_PHRASES = "custom_phrase.txt"
     private const val MY_WORDS_MARKER = "# SebType: My words"
@@ -39,21 +42,33 @@ object RimeMigration {
         val deleted: Boolean = false,
     )
 
-    /** Migrates [Engines.userDir] once and drops dead `no_backup/rime` cache. Safe to call repeatedly. */
+    /**
+     * Migrates [Engines.userDir] once and drops dead `no_backup/rime` cache. Safe to call repeatedly.
+     * On transient I/O errors, logs and returns false without writing [MARKER] so the next start retries.
+     */
     fun migrateIfNeeded(context: Context): Boolean {
         val app = context.applicationContext
-        return migrateUserDir(Engines.userDir(app), File(app.noBackupFilesDir, "rime"))
+        return try {
+            migrateUserDir(Engines.userDir(app), File(app.noBackupFilesDir, "rime"))
+        } catch (e: IOException) {
+            logWarn("Rime migration deferred after read/write error: ${e.message}")
+            false
+        }
     }
 
-    /** Clears the migration marker so a restored legacy backup runs through migration on next startup. */
+    /** Clears migration markers so a restored legacy backup runs through migration on next startup. */
     fun resetMarker(userDir: File) {
         File(userDir, MARKER).delete()
+        File(userDir, FUZZY_MARKER).delete()
     }
 
     /**
      * Migrates legacy Rime files inside [userDir] into `PinyinStore`'s files, once per [MARKER].
+     * Throws [IOException] if any legacy source cannot be read or output cannot be written, leaving
+     * [MARKER] unwritten so migration retries on the next launch.
      * Returns true if migration ran (false if already migrated).
      */
+    @Throws(IOException::class)
     fun migrateUserDir(
         userDir: File,
         legacySharedDir: File? = null,
@@ -83,66 +98,76 @@ object RimeMigration {
 
         // 3. Learned words: rime_ice.userdb/ + rime_ice.userdb.txt + sync/<own>/rime_ice.userdb.txt -> zh_learned.tsv
         // Skip if zh_learned.forgotten already exists so forgotten words are never resurrected.
+        val ownId = readInstallationId(userDir)
+        val ownSyncSnap = ownId?.let { File(userDir, "sync/$it/rime_ice.userdb.txt") }
         val forgottenFile = File(userDir, "zh_learned.forgotten")
         if (!forgottenFile.isFile) {
             val migrated = LinkedHashMap<Pair<String, String>, LearnedEntry>()
-            fun collect(entries: List<LearnedEntry>) {
+            val fromLiveDb = HashSet<Pair<String, String>>()
+
+            // Live LevelDB is authoritative over stale snapshots (including c < 0 deletion tombstones).
+            val dbDir = File(userDir, "rime_ice.userdb")
+            if (dbDir.isDirectory) {
+                val raw = readLevelDb(dbDir)
+                for ((k, v) in raw) {
+                    val tab = k.indexOf('\t')
+                    if (tab <= 0 || tab >= k.length - 1) continue
+                    val entry = parseRimeEntry(k.substring(0, tab), k.substring(tab + 1), v, nowSec) ?: continue
+                    val key = entry.code to entry.text
+                    fromLiveDb += key
+                    val prev = migrated[key]
+                    if (prev == null || entry.lastTime >= prev.lastTime) {
+                        migrated[key] = entry
+                    }
+                }
+            }
+
+            fun collectSnapshot(entries: List<LearnedEntry>) {
                 for (e in entries) {
-                    if (e.deleted || e.commits <= 0) continue
                     val key = e.code to e.text
                     val prev = migrated[key]
                     if (prev == null) {
                         migrated[key] = e
-                    } else {
-                        migrated[key] = prev.copy(
-                            commits = maxOf(prev.commits, e.commits),
-                            lastTime = maxOf(prev.lastTime, e.lastTime),
-                        )
+                    } else if (key in fromLiveDb) {
+                        // Live DB wins over its own stale snapshot unless the snapshot is strictly newer
+                        // and not reviving a live-DB deletion tombstone.
+                        if (!prev.deleted && !e.deleted && e.lastTime > prev.lastTime) {
+                            migrated[key] = prev.copy(
+                                commits = maxOf(prev.commits, e.commits),
+                                lastTime = e.lastTime,
+                            )
+                        }
+                    } else if (e.lastTime > prev.lastTime) {
+                        migrated[key] = e
+                    } else if (e.lastTime == prev.lastTime) {
+                        if (e.deleted) migrated[key] = e
+                        else if (!prev.deleted) migrated[key] = prev.copy(commits = maxOf(prev.commits, e.commits))
                     }
                 }
             }
 
-            // Read LevelDB directory first
-            val dbDir = File(userDir, "rime_ice.userdb")
-            if (dbDir.isDirectory) {
-                runCatching {
-                    val raw = readLevelDb(dbDir)
-                    val entries = ArrayList<LearnedEntry>(raw.size)
-                    for ((k, v) in raw) {
-                        val tab = k.indexOf('\t')
-                        if (tab <= 0 || tab >= k.length - 1) continue
-                        val code = k.substring(0, tab)
-                        val text = k.substring(tab + 1)
-                        parseRimeEntry(code, text, v, nowSec)?.let { entries += it }
-                    }
-                    collect(entries)
-                }.onFailure { logWarn("Reading legacy rime_ice.userdb failed: ${it.message}") }
-            }
-
-            // Read text userdb if present
             val textDb = File(userDir, "rime_ice.userdb.txt")
-            if (textDb.isFile) {
-                runCatching { collect(parseRimeUserdbText(textDb.readText(), nowSec)) }
-                    .onFailure { logWarn("Reading legacy rime_ice.userdb.txt failed: ${it.message}") }
+            if (textDb.isFile) collectSnapshot(parseRimeUserdbText(textDb.readText(), nowSec))
+
+            if (ownSyncSnap != null && ownSyncSnap.isFile) {
+                collectSnapshot(parseRimeUserdbText(ownSyncSnap.readText(), nowSec))
             }
 
-            // Read this device's own sync snapshot if present
-            val ownId = readInstallationId(userDir)
-            if (ownId != null) {
-                val ownSnap = File(userDir, "sync/$ownId/rime_ice.userdb.txt")
-                if (ownSnap.isFile) {
-                    runCatching { collect(parseRimeUserdbText(ownSnap.readText(), nowSec)) }
-                        .onFailure { logWarn("Reading own sync rime_ice.userdb.txt failed: ${it.message}") }
-                }
-            }
-
-            if (migrated.isNotEmpty()) {
+            // Emit alive entries and explicit deletion tombstones (so other devices' old snapshots never revive them).
+            val toWrite = migrated.values.filter { !it.deleted || it.commits == -1 }
+                .map { if (it.deleted) it.copy(commits = 0) else it }
+            if (toWrite.isNotEmpty()) {
                 val learnedFile = File(userDir, ChineseData.LEARNED)
                 val existing = if (learnedFile.isFile) parseLearnedTsv(learnedFile.readText()) else emptyList()
-                val merged = mergeLearnedEntries(existing, migrated.values.toList(), overwriteExisting = false)
+                val merged = mergeLearnedEntries(existing, toWrite, overwriteExisting = false, nowSec = nowSec)
                 ChineseWordSync.replace(learnedFile, formatLearnedTsv(merged).toByteArray())
             }
         }
+
+        // Remove this device's own legacy sync snapshot after migration so PinyinStore::reload()
+        // (which reads every userDir/sync/*/ directory) does not double-count or resurrect own entries.
+        if (ownSyncSnap != null && ownSyncSnap.isFile) ownSyncSnap.delete()
+        ownId?.let { File(userDir, "sync/$it/zh_learned.txt").takeIf { f -> f.isFile }?.delete() }
 
         // Write marker atomically only after all data migrations succeeded.
         ChineseWordSync.replace(marker, "1\n".toByteArray())
@@ -170,7 +195,11 @@ object RimeMigration {
 
     fun normalizeLineEndings(text: String): String = text.replace("\r\n", "\n").replace('\r', '\n')
 
-    /** Parses a single Rime userdb entry (`code`, `text`, `"c=N d=D t=T"`). Returns null for deleted/invalid entries. */
+    /**
+     * Parses a single Rime userdb entry (`code`, `text`, `"c=N d=D t=T"`).
+     * Negative commit counts (`c < 0`) are returned as explicit deletion tombstones (`deleted = true, commits = -1`)
+     * so live-DB deletions are never resurrected by stale snapshots; `c == 0` is returned as `deleted = true, commits = 0`.
+     */
     fun parseRimeEntry(codeRaw: String, textRaw: String, meta: String, nowSec: Long): LearnedEntry? {
         val code = cleanCode(codeRaw)
         val text = textRaw.trim()
@@ -183,10 +212,15 @@ object RimeMigration {
                 tok.startsWith("t=") -> tick = tok.substring(2).toLongOrNull() ?: tick
             }
         }
-        if (commits <= 0L) return null
         val clampedNow = maxOf(nowSec, EARLIEST_TIME + 1L)
         val normTime = if (tick >= EARLIEST_TIME) minOf(tick, clampedNow)
         else minOf(EARLIEST_TIME + maxOf(1L, tick), clampedNow)
+        if (commits < 0L) {
+            return LearnedEntry(code = code, text = text, commits = -1, lastTime = normTime, deleted = true)
+        }
+        if (commits == 0L) {
+            return LearnedEntry(code = code, text = text, commits = 0, lastTime = normTime, deleted = true)
+        }
         return LearnedEntry(
             code = code,
             text = text,
@@ -250,9 +284,25 @@ object RimeMigration {
     }
 
     /**
+     * Formats [entries] as a Rime-compatible `rime_ice.userdb.txt` snapshot so PCs still running `librime`
+     * receive new learned words and deletions (`c=-1`) from upgraded Android phones during the platform rollout.
+     */
+    fun formatRimeUserdbSnapshot(entries: Collection<LearnedEntry>): String = buildString {
+        append(RIME_USERDB_HEADER)
+        entries.sortedWith(compareBy<LearnedEntry>({ it.code }, { it.text })).forEach { e ->
+            if (e.deleted) {
+                append(e.code).append(" \t").append(e.text).append("\tc=-1 d=0 t=").append(e.lastTime).append('\n')
+            } else if (e.commits > 0) {
+                append(e.code).append(" \t").append(e.text).append("\tc=").append(e.commits)
+                    .append(" d=1 t=").append(e.lastTime).append('\n')
+            }
+        }
+    }
+
+    /**
      * Merges [incoming] into [existing].
      * - When [overwriteExisting] is false (upgrade migration): existing entries always win (including tombstones),
-     *   and only missing `(code, text)` entries are added.
+     *   and missing `(code, text)` entries (both alive entries and explicit deletion tombstones) are added.
      * - When [overwriteExisting] is true (manual file import): sums commits and keeps the latest timestamp for
      *   alive entries; a non-deleted incoming entry revives a tombstone if its timestamp is newer.
      */
@@ -270,8 +320,11 @@ object RimeMigration {
         }
         val clampedNow = maxOf(nowSec, EARLIEST_TIME + 1L)
         for (raw in incoming) {
-            if (raw.deleted || raw.commits <= 0) continue
-            val e = raw.copy(lastTime = raw.lastTime.coerceIn(EARLIEST_TIME, clampedNow))
+            if (overwriteExisting && (raw.deleted || raw.commits <= 0)) continue
+            val e = raw.copy(
+                commits = if (raw.deleted) 0 else raw.commits.coerceAtLeast(1),
+                lastTime = raw.lastTime.coerceIn(EARLIEST_TIME, clampedNow),
+            )
             val key = e.code to e.text
             val prev = map[key]
             if (prev == null) {
@@ -288,7 +341,7 @@ object RimeMigration {
         return map.values.toList()
     }
 
-    /** Parses legacy `rime_ice.custom.yaml` fuzzy rules back into [ChineseData.Fuzzy] pairs (for v0.3.x backup restore). */
+    /** Parses legacy `rime_ice.custom.yaml` fuzzy rules back into [ChineseData.Fuzzy] pairs (for v0.3.x upgrade / backup restore). */
     fun parseFuzzyFromRimeCustomYaml(yaml: String): Set<ChineseData.Fuzzy> {
         val out = LinkedHashSet<ChineseData.Fuzzy>()
         val rules = mapOf(
@@ -340,9 +393,12 @@ object RimeMigration {
      * Reads all live, non-metadata key/value pairs from a LevelDB directory [dbDir] (e.g. `rime_ice.userdb/`).
      * Supports both uncompressed blocks (Android v0.3.x) and Snappy-compressed blocks (PC backups), honors
      * `CURRENT`/`MANIFEST-*` live file sets when present, and replays active `.log` WAL files with tombstones.
+     * Throws [IOException] on unreadable or corrupted active SSTable/WAL files so callers never mark partial reads complete.
      */
+    @Throws(IOException::class)
     fun readLevelDb(dbDir: File): Map<String, String> {
         if (!dbDir.isDirectory) return emptyMap()
+        val files = dbDir.listFiles() ?: throw IOException("Can't list ${dbDir.path}")
         val manifest = readManifest(dbDir)
         val entries = HashMap<String, Versioned>()
 
@@ -355,7 +411,6 @@ object RimeMigration {
             }
         }
 
-        val files = dbDir.listFiles().orEmpty()
         // 1. Read SSTables (.ldb / .sst)
         val sstFiles = files.filter { f ->
             if (!f.isFile) return@filter false
@@ -363,7 +418,7 @@ object RimeMigration {
             manifest == null || num in manifest.liveTables
         }.sortedBy { it.name }
         for (sst in sstFiles) {
-            runCatching { readSstFile(sst.readBytes(), ::record) }
+            readSstFile(sst.name, sst.readBytes(), ::record)
         }
 
         // 2. Read WAL (.log) files
@@ -373,7 +428,7 @@ object RimeMigration {
             manifest == null || num >= manifest.logNumber || num == manifest.prevLogNumber
         }.sortedBy { fileNumberOf(it.name, ".log") ?: Long.MAX_VALUE }
         for (log in logFiles) {
-            runCatching { readWalFile(log.readBytes(), ::record) }
+            readWalFile(log.readBytes(), ::record)
         }
 
         val out = LinkedHashMap<String, String>(entries.size)
@@ -388,10 +443,14 @@ object RimeMigration {
     private fun fileNumberOf(name: String, suffix: String): Long? =
         if (name.endsWith(suffix)) name.removeSuffix(suffix).toLongOrNull() else null
 
+    @Throws(IOException::class)
     private fun readManifest(dbDir: File): ManifestState? {
-        val current = File(dbDir, "CURRENT").takeIf { it.isFile }?.readText()?.trim() ?: return null
+        val currentFile = File(dbDir, "CURRENT")
+        if (!currentFile.isFile) return null
+        val current = currentFile.readText().trim()
         if (current.isEmpty() || '/' in current || '\\' in current || ".." in current) return null
-        val manifestFile = File(dbDir, current).takeIf { it.isFile } ?: return null
+        val manifestFile = File(dbDir, current)
+        if (!manifestFile.isFile) return null
         val records = readWalRecords(manifestFile.readBytes())
         if (records.isEmpty()) return null
 
@@ -427,31 +486,31 @@ object RimeMigration {
                         parsedAny = true
                     }
                     9 -> { prevLogNumber = r.readVarint64() ?: break; parsedAny = true } // kPrevLogNumber
-                    else -> break // unknown tag: stop parsing this VersionEdit record
+                    else -> break
                 }
             }
         }
         return if (parsedAny) ManifestState(live, logNumber, prevLogNumber) else null
     }
 
-    private fun readSstFile(data: ByteArray, onEntry: (ByteArray, Long, Boolean, ByteArray) -> Unit) {
-        if (data.size < 48) return
+    @Throws(IOException::class)
+    private fun readSstFile(name: String, data: ByteArray, onEntry: (ByteArray, Long, Boolean, ByteArray) -> Unit) {
+        if (data.size < 48) throw IOException("Truncated SSTable $name")
         val magic = readLittleLong(data, data.size - 8)
-        if (magic != LEVELDB_MAGIC) return
+        if (magic != LEVELDB_MAGIC) throw IOException("Invalid LevelDB magic in $name")
 
         val footer = Reader(data, data.size - 48, data.size - 8)
-        // Skip metaindex handle, read index handle
-        footer.readVarint64() ?: return
-        footer.readVarint64() ?: return
-        val indexOff = footer.readVarint64() ?: return
-        val indexSize = footer.readVarint64() ?: return
-        val indexBlock = readSstBlock(data, indexOff, indexSize) ?: return
+        footer.readVarint64() ?: throw IOException("Bad metaindex offset in $name")
+        footer.readVarint64() ?: throw IOException("Bad metaindex size in $name")
+        val indexOff = footer.readVarint64() ?: throw IOException("Bad index offset in $name")
+        val indexSize = footer.readVarint64() ?: throw IOException("Bad index size in $name")
+        val indexBlock = readSstBlock(data, indexOff, indexSize) ?: throw IOException("Can't read index block in $name")
 
         iterateSstBlock(indexBlock) { _, handleBytes ->
             val hr = Reader(handleBytes)
-            val off = hr.readVarint64() ?: return@iterateSstBlock
-            val sz = hr.readVarint64() ?: return@iterateSstBlock
-            val dataBlock = readSstBlock(data, off, sz) ?: return@iterateSstBlock
+            val off = hr.readVarint64() ?: throw IOException("Bad data block offset in $name")
+            val sz = hr.readVarint64() ?: throw IOException("Bad data block size in $name")
+            val dataBlock = readSstBlock(data, off, sz) ?: throw IOException("Can't read data block in $name")
             iterateSstBlock(dataBlock) { internalKey, value ->
                 if (internalKey.size < 8) return@iterateSstBlock
                 val userKey = internalKey.copyOf(internalKey.size - 8)
@@ -508,7 +567,6 @@ object RimeMigration {
             val blockEnd = minOf(blockStart + WAL_BLOCK_SIZE, data.size)
             var pos = blockStart
             while (pos + 7 <= blockEnd) {
-                // Header: 4B crc, 2B length LE, 1B type
                 val len = (data[pos + 4].toInt() and 0xFF) or ((data[pos + 5].toInt() and 0xFF) shl 8)
                 val type = data[pos + 6].toInt() and 0xFF
                 if (type == 0 && len == 0) break // zero-padded tail

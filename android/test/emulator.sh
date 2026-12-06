@@ -76,25 +76,22 @@ assets=$(unzip -Z1 "$apk" 'assets/layouts/*')
 layouts="letters.json symbols.json symbols2.json numbers.json numpad.json pin.json date.json time.json datetime.json phone.json"
 check uniform-layouts bash -c 'for f in $2; do
   grep -qx "assets/layouts/$f" <<<"$1" || { echo "missing $f"; exit 1; }; done' _ "$assets" "$layouts"
-# The Chinese data comes compiled (tables and 白霜's grammar), without the dictionary sources; its one
-# .dict.yaml is SebType's pack for the user's own word list (#11).
-rime_data=$out/rime-data.zip
-unzip -p "$apk" assets/rime/rime-data.zip > "$rime_data"
-check rime-data-bundled bash -c 'l=$(unzip -Z1 "$1") && grep -qx build/rime_ice.table.bin <<<"$l" &&
-  grep -qx zh-moqi.gram <<<"$l" && [[ $(grep "\.dict\.yaml$" <<<"$l") == sebtype.dict.yaml ]]' _ "$rime_data"
-rm -f "$rime_data"
+# The Chinese binary lexicon (zh.dict) and model (chinese.gguf) are stored uncompressed in the APK, with no Rime data (#564).
+check chinese-dict-bundled bash -c 'l=$(unzip -Zl "$1") &&
+  grep "assets/chinese/zh.dict$" <<<"$l" | grep -q " stor " &&
+  grep "assets/chinese/chinese.gguf$" <<<"$l" | grep -q " stor " &&
+  ! grep -q "assets/rime/" <<<"$l"' _ "$apk"
 
-# The same APK with another bundled data version marker, re-signed: what an update that changes the
-# Chinese data looks like to the app.
+# The same APK with a test marker asset added and re-signed: what an update APK looks like to the app.
 bumped=$out/bumped.apk
 make_bumped() {
-  # A copy plus the re-zipped APK are 2 × 180 MB: scratch goes beside the build, and the last run's
+  # A copy plus the re-zipped APK are 2 × ~110 MB: scratch goes beside the build, and the last run's
   # copy, which a nearly-full /tmp can't hold next to this run's, is dropped first.
   local d; d=$(mktemp -d "$(dirname "$apk")/bumped.XXXXXX") || return 1
   rm -f "$bumped" "$bumped.idsig"
-  mkdir -p "$d/assets/rime" &&
-    unzip -p "$apk" assets/rime/bundle-version | sed 's/$/ test-bump/' > "$d/assets/rime/bundle-version" &&
-    cp "$apk" "$d/in.apk" && (cd "$d" && zip -q -X in.apk assets/rime/bundle-version) &&
+  mkdir -p "$d/assets/chinese" &&
+    date +%s > "$d/assets/chinese/.test-bump" &&
+    cp "$apk" "$d/in.apk" && (cd "$d" && zip -q -X in.apk assets/chinese/.test-bump) &&
     "$bt/zipalign" -p -f 4 "$d/in.apk" "$d/bumped.apk" &&
     "$bt/apksigner" sign --ks "${SEBTYPE_KEY_DIR:-$HOME/.config/sebtype}/sebtype-release.jks" --ks-key-alias sebtype \
       --ks-pass "file:${SEBTYPE_KEY_DIR:-$HOME/.config/sebtype}/keystore.password" "$d/bumped.apk" &&
@@ -105,10 +102,10 @@ make_bumped() {
 export -f make_bumped; export apk bt bumped out
 check bumped-apk bash -c make_bumped
 
-# The trim (#6, #262): no voice input and only English, Japanese and Chinese translations; nothing of FUTO's:
-# no class under org.futo but the keyboard's service, which keeps its name for the update (#262), and none
-# of FUTO's files (its English model and dictionary, emoji names, layouts).
-check trimmed bash -c 'bad=$(unzip -Z1 "$1" | grep -iE "futo|ml4_q6_k|main_en\.dict|emoji_i18n|supplemental_emotes|\.yaml$" | grep -v "^assets/rime/")
+# The trim (#6, #262, #564): no voice input, no Rime/GPL assets, and only English, Japanese and Chinese
+# translations; nothing of FUTO's: no class under org.futo but the keyboard's service, which keeps its name
+# for the update (#262), and none of FUTO's files (its English model and dictionary, emoji names, layouts).
+check trimmed bash -c 'bad=$(unzip -Z1 "$1" | grep -iE "futo|ml4_q6_k|main_en\.dict|emoji_i18n|supplemental_emotes|\.yaml$|^assets/rime/")
   [[ -z $bad ]] || { echo "still in the APK: $bad"; exit 1; }
   ! grep -q RECORD_AUDIO <<<"$2" || { echo "RECORD_AUDIO permission"; exit 1; }
   grep -qx "locales: .--_--. .ja. .zh-CN." <<<"$2" || { grep "^locales" <<<"$2"; exit 1; }

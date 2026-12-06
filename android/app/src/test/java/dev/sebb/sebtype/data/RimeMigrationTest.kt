@@ -125,22 +125,79 @@ class RimeMigrationTest {
         // Learned words migrated accurately from SSTable + Snappy SSTable + WAL + sync snapshot.
         val learned = RimeMigration.parseLearnedTsv(File(userDir, ChineseData.LEARNED).readText())
             .associateBy { it.code to it.text }
-        assertEquals(5, learned.size)
-        assertEquals(5, learned["wo mei" to "我没"]?.commits) // max(2 from sync, 5 from LevelDB)
+        assertEquals(6, learned.size)
+        assertEquals(5, learned["wo mei" to "我没"]?.commits) // live DB wins over older sync snapshot
         assertEquals(RimeMigration.EARLIEST_TIME + 15L, learned["wo mei" to "我没"]?.lastTime)
         assertEquals(4, learned["cong sync" to "从同步"]?.commits)
         assertEquals(6, learned["bei fu gai" to "被覆盖"]?.commits) // WAL update won over SSTable
         assertEquals(7, learned["ya suo" to "压缩词条"]?.commits) // Snappy SSTable
         assertEquals(2, learned["xin xue" to "新学"]?.commits) // WAL insert
         assertNull(learned["bei shan" to "被删"]) // deleted by WAL tombstone
-        assertNull(learned["yi shan" to "已删"]) // negative commit count skipped
+        assertEquals(true, learned["yi shan" to "已删"]?.deleted) // negative commit count kept as tombstone
+        assertEquals(0, learned["yi shan" to "已删"]?.commits)
         assertNull(learned["si biao" to "死表"]) // dead compacted SSTable skipped
+
+        // Own legacy sync snapshot is removed after migration so PinyinStore::reload() never double-counts it.
+        assertFalse(File(userDir, "sync/phone-abc-123/rime_ice.userdb.txt").exists())
 
         // Second run is a strict no-op (idempotent across restarts) and preserves later user edits.
         val customEdit = File(userDir, ChineseData.MY_WORDS).readText() + "新增\txinzeng\n"
         File(userDir, ChineseData.MY_WORDS).writeText(customEdit)
         assertFalse(RimeMigration.migrateUserDir(userDir, legacyShared, nowSec + 100))
         assertEquals(customEdit, File(userDir, ChineseData.MY_WORDS).readText())
+    }
+
+    @Test
+    fun liveDbNegativeCommitTombstoneBeatsOlderSyncSnapshot() {
+        val userDir = tmp.newFolder("tombstone-precedence")
+        File(userDir, "installation.yaml").writeText("installation_id: \"phone-1\"\n")
+        // Older sync snapshot still has the word alive with c=4.
+        File(userDir, "sync/phone-1/rime_ice.userdb.txt").apply { parentFile!!.mkdirs() }.writeText(
+            "# Rime user dictionary\n#@/db_name\trime_ice\nwo shan \t我删\tc=4 d=1.0 t=50\n"
+        )
+        // Live LevelDB has the user's deletion (c=-4, t=100).
+        val dbDir = File(userDir, "rime_ice.userdb").apply { mkdirs() }
+        File(dbDir, "000002.ldb").writeBytes(
+            buildSst(listOf(internalEntry("wo shan \t我删", 1L, put = true, value = "c=-4 d=0 t=100")), snappy = false)
+        )
+
+        assertTrue(RimeMigration.migrateUserDir(userDir, nowSec = 1750000000L))
+        val learned = RimeMigration.parseLearnedTsv(File(userDir, ChineseData.LEARNED).readText())
+            .associateBy { it.code to it.text }
+        val entry = learned["wo shan" to "我删"]
+        assertNotNull(entry)
+        assertTrue(entry!!.deleted)
+        assertEquals(0, entry.commits)
+        assertFalse(File(userDir, "sync/phone-1/rime_ice.userdb.txt").exists())
+    }
+
+    @Test
+    fun corruptSstFailsWithoutWritingMigrationMarker() {
+        val userDir = tmp.newFolder("corrupt-sst")
+        val dbDir = File(userDir, "rime_ice.userdb").apply { mkdirs() }
+        File(dbDir, "000005.ldb").writeBytes(byteArrayOf(1, 2, 3, 4)) // truncated/corrupt SSTable
+
+        var failed = false
+        try {
+            RimeMigration.migrateUserDir(userDir, nowSec = 1750000000L)
+        } catch (_: java.io.IOException) {
+            failed = true
+        }
+        assertTrue(failed)
+        assertFalse(File(userDir, RimeMigration.MARKER).exists())
+    }
+
+    @Test
+    fun formatsRimeUserdbSnapshotForBidirectionalSyncAndForget() {
+        val entries = listOf(
+            RimeMigration.LearnedEntry("wo mei", "我没", commits = 3, lastTime = 1750000010L, deleted = false),
+            RimeMigration.LearnedEntry("shan chu", "删除", commits = 0, lastTime = 1750000020L, deleted = true),
+        )
+        val snap = RimeMigration.formatRimeUserdbSnapshot(entries)
+        assertTrue(snap.startsWith(RimeMigration.RIME_USERDB_HEADER))
+        assertTrue("wo mei \t我没\tc=3 d=1 t=1750000010\n" in snap)
+        assertTrue("shan chu \t删除\tc=-1 d=0 t=1750000020\n" in snap)
+        assertEquals(RimeMigration.RIME_USERDB_HEADER, RimeMigration.formatRimeUserdbSnapshot(emptyList()))
     }
 
     @Test

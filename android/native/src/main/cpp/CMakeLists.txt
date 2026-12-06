@@ -11,7 +11,6 @@ set(BUILD_STATIC ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
-set(RIME_JNI_ROOT ${CMAKE_CURRENT_SOURCE_DIR})
 
 # build.gradle passes NATIVE_DEPS_CACHE (outside the tree, shared by worktrees) for protobuf-lite + protoc.
 # Nothing is written into the source tree.
@@ -21,8 +20,8 @@ set(JNI_DEPS_DIR "${NATIVE_DEPS_CACHE}/deps")
 # same relative path in every checkout, not AGP's .cxx/<hash>/, whose hash differs per checkout. Their paths
 # are compiler arguments (-I), so in .cxx/<hash>/ every new worktree missed sccache, and they went into the
 # debug info and so into the library's build ID.
-get_filename_component(RIME_JNI_BUILD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../build/native-cmake/${ANDROID_ABI}" ABSOLUTE)
-set(JNI_INCLUDE_DIR "${RIME_JNI_BUILD_DIR}/include")
+get_filename_component(NATIVE_BUILD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../build/native-cmake/${ANDROID_ABI}" ABSOLUTE)
+set(JNI_INCLUDE_DIR "${NATIVE_BUILD_DIR}/include")
 file(MAKE_DIRECTORY ${DOWNLOAD_PATH} ${JNI_DEPS_DIR} ${JNI_INCLUDE_DIR})
 
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
@@ -53,15 +52,15 @@ foreach(off LLAMA_BUILD_TESTS LLAMA_BUILD_TOOLS LLAMA_BUILD_EXAMPLES LLAMA_BUILD
 endforeach()
 set(GGML_BACKEND_DL ON CACHE BOOL "" FORCE)
 set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "" FORCE)
-add_subdirectory(${LLAMA_DIR} ${RIME_JNI_BUILD_DIR}/llama EXCLUDE_FROM_ALL)
+add_subdirectory(${LLAMA_DIR} ${NATIVE_BUILD_DIR}/llama EXCLUDE_FROM_ALL)
 set(BUILD_SHARED_LIBS OFF)
 
-add_subdirectory(${SEBTYPE_CORE_DIR} ${RIME_JNI_BUILD_DIR}/core)
+add_subdirectory(${SEBTYPE_CORE_DIR} ${NATIVE_BUILD_DIR}/core)
 
 # Mozc runs in this process (#220, #233): compile core/'s Mozc files and generated protobuf-lite protocol
 # directly without librime (SEBTYPE_CJK=OFF skips core/src/rime.cpp).
 set(MOZC_SRC ${SEBTYPE_CORE_DIR}/../engines/mozc/src)
-set(PROTO_OUT ${RIME_JNI_BUILD_DIR}/mozc-proto)
+set(PROTO_OUT ${NATIVE_BUILD_DIR}/mozc-proto)
 set(MOZC_PROTOS protocol/commands.proto protocol/candidate_window.proto protocol/config.proto
   protocol/engine_builder.proto)
 set(PROTO_SRCS)

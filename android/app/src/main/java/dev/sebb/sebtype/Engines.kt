@@ -196,8 +196,10 @@ object Engines {
     fun setUpChineseAhead(context: Context) {
         val app = context.applicationContext
         worker.execute {
+            val t0 = SystemClock.elapsedRealtime()
             configure(app)
             RimeMigration.migrateIfNeeded(app)
+            Log.w(TAG, "Prepared pinyin ahead in ${SystemClock.elapsedRealtime() - t0} ms")
         }
     }
 

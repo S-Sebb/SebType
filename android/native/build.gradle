@@ -15,6 +15,7 @@ final def depsCache = "${System.getenv('SEBTYPE_CACHE_DIR') ?: System.getPropert
 final def mozcSrc = file('../../engines/mozc/src')
 final def abis = (findProperty('sebtypeAbis') ?: 'arm64-v8a').split(',') as List
 final def mozcLibs = layout.buildDirectory.dir('generated/mozc/jniLibs')
+final def nativeLicences = layout.buildDirectory.dir('generated/native-licenses')
 // llama.cpp (MIT) at the commit engines/sebtype-lm pins, fetched once into the shared cache.
 final def llamaDir = providers.exec { commandLine 'bash', file('../../engines/sebtype-lm/fetch-llama.sh').absolutePath }
     .standardOutput.asText.get().trim()
@@ -72,6 +73,10 @@ android {
     }
     sourceSets {
         main {
+            // Only package licenses of libraries Android actually ships (the other files in
+            // src/main/assets/licenses/ are still copied by linux/sebtype.spec and pc/windows/rime/build.ps1
+            // until Stage 4d removes librime across all platforms).
+            assets.srcDirs = [nativeLicences]
             jniLibs.srcDirs = [mozcLibs]
             // Mozc's user dictionary file, which the keyboard writes (JapaneseIME's refreshMozcDictionaries).
             proto {
@@ -80,6 +85,20 @@ android {
             }
         }
     }
+}
+
+tasks.register('copyNativeLicences', Sync) {
+    from('src/main/assets/licenses') {
+        include 'AOSP-LatinIME-LICENSE.txt',
+            'Japanese-usage-dictionary-LICENSE.txt',
+            'Japan-Post-zipcode-NOTICE.txt',
+            'Llama.cpp-LICENSE.txt',
+            'Llamafile-sgemm-LICENSE.txt',
+            'Protobuf-LICENSE.txt',
+            'Utf8-range-LICENSE.txt',
+            'YaRN-LICENSE.txt'
+    }
+    into nativeLicences.map { it.dir('licenses') }
 }
 
 // Bazel builds only when engines/mozc changes; Gradle's build cache serves the result to every worktree.
@@ -96,7 +115,7 @@ tasks.register('buildMozcNative', Exec) {
     environment 'ANDROID_NDK_HOME', android.ndkDirectory.absolutePath
     commandLine(['bash', file('build-mozc.sh').absolutePath, mozcLibs.get().asFile.absolutePath] + abis)
 }
-preBuild.dependsOn 'buildMozcNative'
+preBuild.dependsOn 'buildMozcNative', 'copyNativeLicences'
 
 protobuf {
     protoc { artifact = 'com.google.protobuf:protoc:3.8.0' }
