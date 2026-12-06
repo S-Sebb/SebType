@@ -500,14 +500,16 @@ std::string t9DigitString(const std::vector<T9Step> &steps) {
   return out;
 }
 
-std::string t9PrefixOf(const std::string &word, size_t stepCount) {
+std::string t9PrefixOf(const std::string &word, const std::vector<T9Step> &steps) {
   const auto cps = codePoints(word);
   std::vector<int> out;
-  size_t matched = 0;
-  for (int cp : cps) {
-    if (matched >= stepCount) break;
-    out.push_back(cp);
-    if (asciiApostrophe(char32_t(cp)) != '\'') matched++;
+  size_t k = 0;
+  for (size_t i = 0; i < steps.size() && k < cps.size(); i++) {
+    if (steps[i].literal != '\'') {
+      while (k < cps.size() && asciiApostrophe(char32_t(cps[k])) == '\'') out.push_back(cps[k++]);
+      if (k >= cps.size()) break;
+    }
+    out.push_back(cps[k++]);
   }
   return utf8(out);
 }
@@ -1327,7 +1329,7 @@ class English : public Engine {
     } else if (!t9Exact_.empty()) {
       t9Preedit_ = rankedWords.empty() ? t9Literal_ : rankedWords.front();
     } else if (!rankedWords.empty() && !t9Completions_.empty()) {
-      t9Preedit_ = t9PrefixOf(rankedWords.front(), t9Steps_.size());
+      t9Preedit_ = t9PrefixOf(rankedWords.front(), t9Steps_);
     } else {
       t9Preedit_ = t9Literal_;
     }
@@ -1366,8 +1368,9 @@ class English : public Engine {
     t9Completions_.clear();
     t9AllLiteral_ = std::all_of(t9Steps_.begin(), t9Steps_.end(), [](const T9Step &s) { return s.literal != 0; });
 
-    std::string bestPrefix;
+    std::string bestPrefix = t9BestPrefix_;
     if (t9Steps_.size() < size_t(kMaxWordLength)) {
+      bestPrefix.clear();
       // Match personal dictionary shortcuts against the T9 steps.
       for (const PersonalWord &w : personalWords_) {
         const auto sc = asciiApostrophes(codePoints(w.shortcut));
@@ -1385,15 +1388,15 @@ class English : public Engine {
         }
       }
 
-      std::map<std::string, T9Candidate> exactByLower, compByLower;
+      std::map<std::string, T9Candidate> exactByWord, compByLower;
       auto merge = [&](const std::vector<T9Candidate> &cands) {
         for (const T9Candidate &c : cands) {
           if (c.shortcut) {
             if (std::find(shortcuts_.begin(), shortcuts_.end(), c.word) == shortcuts_.end()) shortcuts_.push_back(c.word);
             continue;
           }
-          auto &bucket = c.exact ? exactByLower : compByLower;
-          const std::string key = lowerCaseWord(c.word);
+          auto &bucket = c.exact ? exactByWord : compByLower;
+          const std::string key = c.exact ? c.word : lowerCaseWord(c.word);
           auto it = bucket.find(key);
           if (it == bucket.end()) {
             bucket.emplace(key, c);
@@ -1401,7 +1404,6 @@ class English : public Engine {
             auto &cur = it->second;
             cur.fromUser |= c.fromUser;
             cur.fromMain |= c.fromMain;
-            // Prefer user-learned casing for non-main words, else higher probability entry.
             if ((c.fromUser && !cur.fromMain) || c.prob > cur.prob) {
               cur.word = c.word;
               cur.prob = std::max(cur.prob, c.prob);
@@ -1418,23 +1420,28 @@ class English : public Engine {
       }
 
       auto rankScore = [](const T9Candidate &c) {
-        // Newly learned / personal words not in main_ get a boost so they surface above rare dictionary hits.
-        return c.prob + (c.fromUser && !c.fromMain ? 80 : c.fromUser ? 20 : 0);
+        // Mildly boost user/personal words without unconditionally burying common dictionary words.
+        return c.prob + (c.fromUser && !c.fromMain ? 20 : c.fromUser ? 10 : 0);
       };
-      for (auto &[k, c] : exactByLower) t9Exact_.push_back(std::move(c));
+      std::unordered_set<std::string> exactLowers;
+      for (auto &[k, c] : exactByWord) {
+        exactLowers.insert(lowerCaseWord(c.word));
+        t9Exact_.push_back(std::move(c));
+      }
       std::sort(t9Exact_.begin(), t9Exact_.end(), [&](const T9Candidate &a, const T9Candidate &b) {
         const int sa = rankScore(a), sb = rankScore(b);
         if (sa != sb) return sa > sb;
         return a.word < b.word;
       });
       for (auto &[k, c] : compByLower) {
-        if (exactByLower.find(k) == exactByLower.end()) t9Completions_.push_back(std::move(c));
+        if (exactLowers.find(k) == exactLowers.end()) t9Completions_.push_back(std::move(c));
       }
       std::sort(t9Completions_.begin(), t9Completions_.end(), [&](const T9Candidate &a, const T9Candidate &b) {
         const int sa = rankScore(a), sb = rankScore(b);
         if (sa != sb) return sa > sb;
         return a.word < b.word;
       });
+      t9BestPrefix_ = !t9Exact_.empty() ? t9Exact_.front().word : bestPrefix;
     }
 
     t9Literal_ = t9LiteralString(t9Steps_, bestPrefix);
@@ -1859,7 +1866,7 @@ class English : public Engine {
 
   void resetWord() {
     typed_.clear(), xs_.clear(), ys_.clear(), strip_.clear();
-    t9Steps_.clear(), t9Exact_.clear(), t9Completions_.clear(), t9Preedit_.clear(), t9Literal_.clear();
+    t9Steps_.clear(), t9Exact_.clear(), t9Completions_.clear(), t9Preedit_.clear(), t9Literal_.clear(), t9BestPrefix_.clear();
     t9AllLiteral_ = false;
     correction_ = false, decodePending_ = false, resumed_ = false, phantomSpace_ = false;
     tail_ = 0;
@@ -1956,15 +1963,12 @@ class English : public Engine {
             }
             const auto logProbs = model_->scoreInContext(r.context, lmWords);
             std::vector<float> scores(r.t9Candidates.size(), -INFINITY);
-            float bestMain = -INFINITY;
             for (size_t i = 0; i < r.t9Candidates.size(); i++) {
-              scores[i] = logProbs[i] + 0.008f * float(r.t9Candidates[i].prob);
-              if (r.t9Candidates[i].fromMain) bestMain = std::max(bestMain, scores[i]);
-            }
-            for (size_t i = 0; i < r.t9Candidates.size(); i++) {
-              if (r.t9Candidates[i].fromUser && !r.t9Candidates[i].fromMain) {
-                scores[i] = std::max(scores[i], (std::isfinite(bestMain) ? bestMain : scores[i]) + 0.5f);
-              }
+              const auto &c = r.t9Candidates[i];
+              // Moderate additive bonus for user/personal words so they surface when context fits without
+              // overriding high-probability common dictionary words (e.g. learned "Bo" vs "am"/"an" on 26).
+              const float userBonus = c.fromUser ? (!c.fromMain ? 2.5f : 0.6f) : 0.0f;
+              scores[i] = logProbs[i] + 0.008f * float(c.prob) + userBonus;
             }
             std::vector<size_t> order(r.t9Candidates.size());
             for (size_t i = 0; i < order.size(); i++) order[i] = i;
@@ -2025,7 +2029,7 @@ class English : public Engine {
   std::vector<int> typed_, xs_, ys_;  // the letters typed and their touch points
   std::vector<T9Step> t9Steps_;       // 9-key (T9) taps or explicit literals for the current word
   std::vector<T9Candidate> t9Exact_, t9Completions_;
-  std::string t9Preedit_, t9Literal_;
+  std::string t9Preedit_, t9Literal_, t9BestPrefix_;
   bool t9AllLiteral_ = false;
   std::string context_;               // the text before them
   std::vector<std::string> strip_;

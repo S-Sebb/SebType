@@ -1568,10 +1568,24 @@ TEST_F(EnglishTest, EnglishT9DecodesWordsContractionsAndCompletions) {
   EXPECT_EQ(en->takeCommit(), "don't ");
 
   en->setContext("I ");
+  type("366'");
+  EXPECT_EQ(en->preedit().text(), "don'");
+  EXPECT_TRUE(lists("don't")) << testing::PrintToString(list());
+  type(" ");
+  EXPECT_EQ(en->takeCommit(), "don' ");
+
+  en->setContext("I ");
   type("366'8");
   EXPECT_EQ(list().at(0), "don't") << testing::PrintToString(list());
   type(" ");
   EXPECT_EQ(en->takeCommit(), "don't ");
+
+  // Distinct case variants from the main dictionary both remain available in the strip (e.g. "us" and "US").
+  en->setContext("");
+  type("87");
+  EXPECT_TRUE(lists("us")) << testing::PrintToString(list());
+  EXPECT_TRUE(lists("US")) << testing::PrintToString(list());
+  en->clear();
 
   // Backspace pops the last T9 digit and keeps prefix completions (4355 -> hello).
   en->setContext("");
@@ -1796,7 +1810,8 @@ TEST_F(EnglishTest, EnglishT9PersonalWordsLearnedWordsAndOovFallback) {
   EXPECT_FALSE(lists("999999")) << testing::PrintToString(list());
   en->clear();
 
-  // Literal ABC input beyond the dictionary max word length (48 chars) does not silently drop characters.
+  // Literal ABC input beyond the dictionary max word length (48 chars) does not silently drop characters,
+  // and crossing the 48-tap limit preserves the already decoded prefix.
   en->setKeys(Keys::NineKey, false);
   en->setContext("");
   const std::string longWord(48, 'z');
@@ -1804,6 +1819,32 @@ TEST_F(EnglishTest, EnglishT9PersonalWordsLearnedWordsAndOovFallback) {
   EXPECT_EQ(en->preedit().text(), longWord);
   type(" ");
   EXPECT_EQ(en->takeCommit(), longWord + " ");
+
+  en->setContext("");
+  type("43556" + std::string(43, '9'));
+  EXPECT_TRUE(en->preedit().text().starts_with("hello")) << en->preedit().text();
+  EXPECT_EQ(en->preedit().text().size(), 48u);
+  en->clear();
+
+  // A learned short OOV name ("Bo") stays selectable without unconditionally overriding common words ("am") on 26.
+  en->setContext("Meet ");
+  en->key({'B', 0, false});
+  en->key({'o', 0, false});
+  const int beforeLearnBo = readyCount();
+  en->settle();
+  ASSERT_TRUE(ready(beforeLearnBo));
+  en->selectAt(indexOf("Bo"));
+  EXPECT_EQ(en->takeCommit(), "Bo ");
+  en->setContext("I ");
+  for (char d : std::string("26")) en->key({static_cast<uint32_t>(d), 0, false});
+  const int beforeBo = readyCount();
+  en->settle();
+  ASSERT_TRUE(ready(beforeBo));
+  const auto boList = list();
+  EXPECT_EQ(boList.at(0), "am") << testing::PrintToString(boList);
+  EXPECT_TRUE(lists("Bo")) << testing::PrintToString(boList);
+  type(" ");
+  EXPECT_EQ(en->takeCommit(), "am ");
 
   // Reopen without LM to verify learned "Zorbleq" persisted while guessed OOV fallback & bare digits did not.
   start("");

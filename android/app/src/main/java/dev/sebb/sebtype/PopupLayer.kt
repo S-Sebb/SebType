@@ -30,7 +30,8 @@ class PopupLayer(context: Context) : View(context) {
     private val mark = Paint()
     private val selected = PixelFrame(Picnic.BERRY, Picnic.BERRY_HIGH, Picnic.BERRY_LOW, shadow = false)
 
-    private var preview: Triple<RectF, String, Float>? = null
+    private data class Preview(val rect: RectF, val label: String, val labelY: Float, val compact: Boolean)
+    private var preview: Preview? = null
     /** The long-press panel: its frame, each choice's cell and label, and the selected one */
     private var panel: Triple<RectF, List<Pair<RectF, String>>, Int>? = null
     /** A list panel: its rows left-aligned, [marked] (the current language; -1: none) marked */
@@ -49,9 +50,9 @@ class PopupLayer(context: Context) : View(context) {
         ViewCompat.setAccessibilityDelegate(this, a11y)
     }
 
-    /** [labelY]: the middle of the label */
-    fun showPreview(rect: RectF, label: String, labelY: Float) {
-        preview = Triple(rect, label, labelY)
+    /** [labelY]: the middle of the label; [compact]: multi-character 9-key preview that clamps to height/width */
+    fun showPreview(rect: RectF, label: String, labelY: Float, compact: Boolean = false) {
+        preview = Preview(rect, label, labelY, compact)
         invalidate()
     }
 
@@ -123,12 +124,14 @@ class PopupLayer(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        preview?.let { (r, label, y) ->
+        preview?.let { (r, label, y, compact) ->
             PixelFrame.CREAM.draw(canvas, r.left, r.top, r.right, r.bottom, px)
-            text.textSize = minOf(r.width() * 0.45f, r.height() * 0.28f)
-            val room = (r.width() - 6 * px).coerceAtLeast(1f)
-            val w = text.measureText(label)
-            if (w > room) text.textSize *= room / w
+            text.textSize = if (compact) minOf(r.width() * 0.45f, r.height() * 0.28f) else r.width() * 0.45f
+            if (compact) {
+                val room = (r.width() - 6 * px).coerceAtLeast(1f)
+                val w = text.measureText(label)
+                if (w > room) text.textSize *= room / w
+            }
             text.color = Picnic.INK
             canvas.drawText(label, r.centerX() - px / 2, y + text.textSize * 0.35f, text)
         }

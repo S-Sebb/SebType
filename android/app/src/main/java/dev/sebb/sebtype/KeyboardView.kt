@@ -740,7 +740,8 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
     private fun showPreview(cell: Cell) {
         val f = face(cell.rect).apply { offset(layerOffset()[0], layerOffset()[1]) }
         val previewLabel = subLabel(cell.key) ?: shown(cell.key)
-        popups.showPreview(RectF(f.left, f.top - rowHeight, f.right, f.bottom), previewLabel, f.top - rowHeight / 2)
+        popups.showPreview(RectF(f.left, f.top - rowHeight, f.right, f.bottom), previewLabel, f.top - rowHeight / 2,
+            compact = cell.key.sub != null)
     }
 
     /** This view's top left in the popup layer's coordinates: it moves in one-handed and floating mode */

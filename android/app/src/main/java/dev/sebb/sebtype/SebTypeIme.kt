@@ -725,7 +725,10 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                         englishKeysAhead.incrementAndGet()
                         post({
                             englishKeysAhead.decrementAndGet()
-                            if (replace) engineText.typed(null)
+                            if (replace) {
+                                key(NativeCore.XK_BackSpace, 0)
+                                engineText.typed(null)
+                            }
                             key(NativeCore.charSym(cp), 0).recorded().also { if (!it.taken) engineText.typed(multiTapStep.text) }
                         }, key) {
                             show(it, then = if (!it.taken) {
@@ -971,6 +974,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             }
         } else if (lang == ENGLISH && nineKeyPage != englishNineKeySent) {
             englishNineKeySent = nineKeyPage
+            keysSent = null
             val keys = if (nineKeyPage) NativeCore.KEYS_NINE_KEY else NativeCore.KEYS_LETTERS
             val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
             NativeCore.post { setKeys(keys, landscape) }
