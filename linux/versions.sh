@@ -139,7 +139,18 @@ configurator_sources() {
 }
 # Per-component cache keys for linux/build.sh, linux/sebtype.spec and .github/workflows/linux-rpm.yml (#727).
 # Each hashes only the inputs that affect that component (using paths relative to the repo root so worktrees
-# and CI produce the same key) plus BUILD_IMAGE for the container's toolchain and system libraries.
+# and CI produce the same key), its full build recipe block from linux/sebtype.spec, and sebtype_builder_hash
+# (capturing BUILD_IMAGE and BuildRequires so a rebuilt toolchain invalidates compiled components).
+_sebtype_spec_recipe() {
+  local root=$1 name=$2 out
+  out=$(awk -v s="# --- recipe: $name ---" -v e="# --- end: $name ---" \
+    '$0 == s { on = 1; found = 1 } on { print } $0 == e { on = 0 } END { exit !found }' \
+    "$root/linux/sebtype.spec") || {
+    echo "sebtype_spec_recipe: missing recipe block '$name' in linux/sebtype.spec" >&2
+    return 1
+  }
+  printf '%s\n' "$out"
+}
 sebtype_builder_hash() {
   local root
   root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -152,7 +163,8 @@ sebtype_mozc_hash() {
   local root
   root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
   {
-    printf '%s\n' "mozc-v1" "$BUILD_IMAGE"
+    printf '%s\n' "mozc-v1" "$(sebtype_builder_hash)"
+    _sebtype_spec_recipe "$root" mozc
     sources_key "$SEBTYPE_MOZC"
     printf '\n'
     (cd "$root" && sha256sum tools/mozc-bazel.sh tools/mozc-downloads.tsv)
@@ -162,23 +174,25 @@ sebtype_deps_hash() {
   local root i
   root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
   {
-    printf '%s\n' "deps-v1" "$BUILD_IMAGE"
+    printf '%s\n' "deps-v1" "$(sebtype_builder_hash)"
+    _sebtype_spec_recipe "$root" deps
     for ((i = 0; i < ${#SEBTYPE_DEPS[@]}; i += 3)); do
       [[ ${SEBTYPE_DEPS[i]} == lua ]] && continue
       printf '%s %s %s\n' "${SEBTYPE_DEPS[i]}" "${SEBTYPE_DEPS[i + 1]}" "${SEBTYPE_DEPS[i + 2]}"
     done
-    grep -E '^[[:space:]]*(cxxflags="[^"]*"[[:space:]]+)?build_dep ' "$root/linux/sebtype.spec"
   } | sha256sum | head -c 16
 }
 sebtype_librime_hash() {
-  local i lua_pin=""
+  local root i lua_pin=""
+  root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
   for ((i = 0; i < ${#SEBTYPE_DEPS[@]}; i += 3)); do
     if [[ ${SEBTYPE_DEPS[i]} == lua ]]; then
       lua_pin="${SEBTYPE_DEPS[i]} ${SEBTYPE_DEPS[i + 1]} ${SEBTYPE_DEPS[i + 2]}"
     fi
   done
   {
-    printf '%s\n' "librime-v1" "$BUILD_IMAGE" "${LIBRIME_PLUGIN_SOURCES[*]}" "$OCTAGRAM_COMMIT" "$OCTAGRAM_SHA256" "$lua_pin"
+    printf '%s\n' "librime-v1" "$(sebtype_builder_hash)" "${LIBRIME_PLUGIN_SOURCES[*]}" "$OCTAGRAM_COMMIT" "$OCTAGRAM_SHA256" "$lua_pin"
+    _sebtype_spec_recipe "$root" librime
     sebtype_deps_hash
     printf '\n'
     sources_key engines/librime
@@ -189,7 +203,8 @@ sebtype_llama_hash() {
   local root
   root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
   {
-    printf '%s\n' "llama-v1" "$BUILD_IMAGE" "GGML_NATIVE=OFF GGML_OPENMP=OFF GGML_BACKEND_DL=OFF CXX17"
+    printf '%s\n' "llama-v1" "$(sebtype_builder_hash)"
+    _sebtype_spec_recipe "$root" llama
     (cd "$root" && sha256sum engines/sebtype-lm/fetch-llama.sh)
   } | sha256sum | head -c 16
 }
@@ -197,7 +212,8 @@ sebtype_configurator_hash() {
   local root
   root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
   {
-    printf '%s\n' "configurator-v1" "$BUILD_IMAGE" "-Cdebuginfo=0"
+    printf '%s\n' "configurator-v1" "$(sebtype_builder_hash)"
+    _sebtype_spec_recipe "$root" configurator
     configurator_sources "$root"
     printf '\n'
   } | sha256sum | head -c 16
@@ -206,7 +222,8 @@ sebtype_configurator_license_hash() {
   local root
   root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
   {
-    printf '%s\n' "configurator-license-v1" "$BUILD_IMAGE" "${CARGO_ABOUT[*]}"
+    printf '%s\n' "configurator-license-v1" "$(sebtype_builder_hash)" "${CARGO_ABOUT[*]}"
+    _sebtype_spec_recipe "$root" configurator-license
     (cd "$root" && sha256sum pc/configurator/Cargo.toml pc/configurator/Cargo.lock pc/configurator/about.toml pc/configurator/about.hbs)
   } | sha256sum | head -c 16
 }
@@ -214,7 +231,8 @@ sebtype_configurator_deps_hash() {
   local root
   root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
   {
-    printf '%s\n' "configurator-deps-v1" "$BUILD_IMAGE" "-Cdebuginfo=0"
+    printf '%s\n' "configurator-deps-v1" "$(sebtype_builder_hash)"
+    _sebtype_spec_recipe "$root" configurator
     (cd "$root" && sha256sum pc/configurator/Cargo.toml pc/configurator/Cargo.lock)
   } | sha256sum | head -c 16
 }
@@ -227,7 +245,8 @@ sebtype_rime_data_hash() {
     fi
   done
   {
-    printf '%s\n' "rime-data-v1" "$BUILD_IMAGE" "$opencc_pins"
+    printf '%s\n' "rime-data-v1" "$(sebtype_builder_hash)" "$opencc_pins"
+    _sebtype_spec_recipe "$root" rime-data
     sources_key data/rime
     printf '\n'
     (cd "$root" && sha256sum engines/librime/CMakeLists.txt engines/librime/src/rime_api.h \

@@ -136,20 +136,20 @@ echo "phase builder-image: $((SECONDS - t_img)) s ($img_status)" >&2
 inner=$(cat <<'EOF2'
 set -euo pipefail
 rm -rf /work/sebtype-top
-: > /work/sebtype-timings.log
+: > /out/sebtype-timings.log
 t_rpm=$SECONDS
 rpmbuild -bb --define '_topdir /work/sebtype-top' --define '_sourcedir /sources' --define "sebtype_version $1" \
   --define "sebtype_release $2" --define 'debug_package %{nil}' --define "_smp_build_ncpus $3" \
   --define 'bazel_root /work/bazel' --define "bazel $4" --define "mozc_downloads $5" --define 'cache_root /work' \
   --define "mozc_hash $6" --define "deps_hash $7" --define "librime_hash $8" --define "llama_hash $9" \
   --define "configurator_hash ${10}" --define "configurator_license_hash ${11}" --define "rime_data_hash ${12}" \
-  --define 'timings_log /work/sebtype-timings.log' \
+  --define 'timings_log /out/sebtype-timings.log' \
   /pkg.spec > /work/sebtype-build.log 2>&1 || { tail -30 /work/sebtype-build.log; exit 1; }
 rpm_total=$((SECONDS - t_rpm))
-recorded=$(awk '{sum += $3} END {print sum + 0}' /work/sebtype-timings.log)
+recorded=$(awk '{sum += $3} END {print sum + 0}' /out/sebtype-timings.log)
 pkg=$((rpm_total - recorded))
 ((pkg < 0)) && pkg=0
-echo "phase packaging: $pkg s" >> /work/sebtype-timings.log
+echo "phase packaging: $pkg s" >> /out/sebtype-timings.log
 # Prune local component cache entries unused for two weeks and stray temp dirs (safe inside build_lock).
 if [[ -d /work/components ]]; then
   find /work/components -mindepth 2 -maxdepth 2 -type d -name '.tmp.*' -exec rm -rf {} +
@@ -168,7 +168,7 @@ build_lock 120 "sebtype build" \
   -v "$stage/sources:/sources:ro,Z" -v "$stage/rpms:/out:Z" -v "$here/sebtype.spec:/pkg.spec:ro,Z" "$image" \
   bash -c "$inner" inner "$SEBTYPE_VERSION" "$SEBTYPE_RPM_RELEASE" "$BUILD_JOBS" "$bazel" "$downloads" \
   "$mozc_hash" "$deps_hash" "$librime_hash" "$llama_hash" "$configurator_hash" "$configurator_license_hash" "$rime_data_hash" || rc=$?
-[[ -s $MOZC_CACHE/work/sebtype-timings.log ]] && cat "$MOZC_CACHE/work/sebtype-timings.log" >&2
+[[ -s $stage/rpms/sebtype-timings.log ]] && cat "$stage/rpms/sebtype-timings.log" >&2
 ((rc == 0)) || exit "$rc"
 rpm=$(sebtype_rpm "$key")
 cp "$stage/rpms/$SEBTYPE_RPM" "$rpm.$$.part" && mv -f "$rpm.$$.part" "$rpm"  # per build: two trees with the same sources may publish at once

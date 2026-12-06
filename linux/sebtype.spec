@@ -150,6 +150,7 @@ publish_component() {
 
 # 1. Mozc as a library, with Bazel (its caches are kept between builds), before the add-on that links it.
 # Bazel downloads nothing: build.sh fetched it and all it needs, capped, into mozc_downloads (#361).
+# --- recipe: mozc ---
 t=$SECONDS
 mozc_cache=%{cache_root}/components/mozc/%{mozc_hash}
 if [[ -f $mozc_cache/.ready && -s $mozc_cache/libsebtype-mozc.so && -s $mozc_cache/abseil-LICENSE ]]; then
@@ -174,12 +175,14 @@ else
   publish_component "$tmp" "$mozc_cache"
   record_phase mozc $((SECONDS - t)) built
 fi
+# --- end: mozc ---
 
 # 2. SEBTYPE_DEPS, static and position-independent, into a cached prefix for librime and the add-on
 # (linux/CMakeLists.txt). Their own policies predate CMake 4, and LevelDB and OpenCC take Snappy's and
 # marisa's headers and libraries from there. LevelDB with Snappy, as Fedora's: Rime's user dictionaries are
 # compressed with it. No crc32c or tcmalloc for LevelDB, no gflags or libunwind for glog, no DartsDict for
 # OpenCC (the data's dictionaries are ocd2): each would be another shared library.
+# --- recipe: deps ---
 t=$SECONDS
 deps_cache=%{cache_root}/components/deps/%{deps_hash}
 if [[ -f $deps_cache/.ready && -s $deps_cache/root/lib/libprotobuf.a && -x $deps_cache/root/bin/protoc \
@@ -228,8 +231,10 @@ else
   cp "$deps_cache/licenses/snappy-LICENSE" snappy-LICENSE
   record_phase SEBTYPE_DEPS $((SECONDS - t)) built
 fi
+# --- end: deps ---
 
 # 3. SebType's static librime (with merged librime-lua + librime-octagram + in-tree Lua 5.4).
+# --- recipe: librime ---
 t=$SECONDS
 librime_cache=%{cache_root}/components/librime/%{librime_hash}
 if [[ -f $librime_cache/.ready && -s $librime_cache/librime.a \
@@ -266,8 +271,10 @@ else
   cp "$librime_cache/licenses/librime-octagram-LICENSE" librime-octagram-LICENSE
   record_phase librime $((SECONDS - t)) built
 fi
+# --- end: librime ---
 
 # 4. llama.cpp static libs (AVX2/FMA/F16C, GGML_NATIVE=OFF) for SebType's Chinese model (#495).
+# --- recipe: llama ---
 t=$SECONDS
 llama_cache=%{cache_root}/components/llama/%{llama_hash}
 if [[ -f $llama_cache/.ready && -s $llama_cache/lib/libllama.a && -s $llama_cache/lib/libggml.a \
@@ -293,6 +300,7 @@ else
   cp "$llama_cache/LICENSE" llama.cpp-LICENSE
   record_phase llama $((SECONDS - t)) built
 fi
+# --- end: llama ---
 
 # 5. SebType core + Fcitx5 add-on + unit tests.
 t=$SECONDS
@@ -306,6 +314,7 @@ record_phase sebtype $((SECONDS - t)) built
 # The crates download once into cache_root; the build folder stays there too, so a rebuild compiles what changed.
 # The sources' hash, built in (sebtype-configurator --sources), makes Cargo rebuild what changed: their times are 0.
 # No debug info: build.sh packs none (debug_package is nil), and with it the fat-LTO link runs out of memory (#496).
+# --- recipe: configurator ---
 t=$SECONDS
 cfg_cache=%{cache_root}/components/configurator/%{configurator_hash}
 if [[ -f $cfg_cache/.ready && -x $cfg_cache/sebtype-configurator ]]; then
@@ -322,10 +331,12 @@ else
   install -pm 755 "$cfg_cache/sebtype-configurator" sebtype-configurator
   record_phase configurator $((SECONDS - t)) built
 fi
+# --- end: configurator ---
 
 # 7. The licences of the crates built into the Configurator (#548, pc/configurator/about.toml). cargo-about
 # reads every platform's crates (cargo metadata), so those the build didn't need are fetched into the cache too.
 # Verified against cargo tree before caching so a cache hit skips Cargo completely.
+# --- recipe: configurator-license ---
 t=$SECONDS
 cfg_lic_cache=%{cache_root}/components/configurator-license/%{configurator_license_hash}
 if [[ -f $cfg_lic_cache/.ready && -s $cfg_lic_cache/configurator-crates-LICENSE ]]; then
@@ -351,8 +362,10 @@ else
   publish_component "$tmp" "$cfg_lic_cache"
   record_phase configurator-license $((SECONDS - t)) built
 fi
+# --- end: configurator-license ---
 
 # 8. Chinese Rime data (data/rime/build.sh), cached by data/rime + OpenCC + BUILD_IMAGE.
+# --- recipe: rime-data ---
 t=$SECONDS
 rime_data_cache=%{cache_root}/components/rime-data/%{rime_data_hash}
 if [[ -f $rime_data_cache/.ready && -s $rime_data_cache/rime-data.zip ]]; then
@@ -368,6 +381,7 @@ else
   publish_component "$tmp" "$rime_data_cache"
   record_phase rime-data $((SECONDS - t)) built
 fi
+# --- end: rime-data ---
 
 %check
 t=$SECONDS

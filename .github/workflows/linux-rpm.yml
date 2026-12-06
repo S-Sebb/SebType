@@ -86,7 +86,8 @@ jobs:
           echo "Loaded builder image in $((SECONDS - t)) s"
 
       # Small immutable component outputs (~100 MiB total across all 7), each keyed solely on its own inputs.
-      # Unchanged components hit main's cache immediately (0 bytes saved on PRs).
+      # Unchanged components hit main's cache immediately (no save); changed components save their small output
+      # so follow-up commits on the same PR reuse them without bloating the quota.
       - uses: actions/cache@v4
         id: mozc
         with:

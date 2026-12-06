@@ -5,8 +5,9 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 option(SEBTYPE_TESTS "Build the core's unit tests" ON)
-# 中文's model (#495), as on the phone: llama.cpp's source in LLAMA_DIR (engines/sebtype-lm/fetch-llama.sh), built
-# for any x86-64 CPU with AVX2 rather than the build host's (the add-on checks the CPU before it loads it).
+# 中文's model (#495), as on the phone: sebtype.spec passes prebuilt static libs in SEBTYPE_LLAMA_DIR; standalone
+# CMake builds fall back to llama.cpp's source in LLAMA_DIR (engines/sebtype-lm/fetch-llama.sh) with GGML_NATIVE=OFF
+# so the binary runs on any x86-64 CPU with AVX2 rather than the build host's (the add-on checks the CPU before loading).
 set(SEBTYPE_CHINESE_MODEL ON CACHE BOOL "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 # SebType's librime (engines/librime, #101), static with the plugins sebtype.spec unpacks into its plugins/
@@ -38,6 +39,8 @@ set(ZH_OPENCC ${SEBTYPE_DEPS}/share/opencc CACHE PATH "" FORCE)
 add_library(libopencc INTERFACE)
 target_link_libraries(libopencc INTERFACE ${Opencc_LIBRARY})
 target_include_directories(libopencc INTERFACE ${SEBTYPE_DEPS}/include/opencc)
+# sebtype.spec passes prebuilt static librime (SEBTYPE_RIME_LIB) and llama.cpp (SEBTYPE_LLAMA_DIR) from its
+# component cache; the fallback branches keep standalone `cmake -S linux` builds working outside rpmbuild.
 set(SEBTYPE_RIME_LIB "" CACHE FILEPATH "Prebuilt static librime with merged plugins (sebtype.spec component cache)")
 set(SEBTYPE_LLAMA_DIR "" CACHE PATH "Prebuilt static llama.cpp prefix with lib/ and include/ (sebtype.spec component cache)")
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
