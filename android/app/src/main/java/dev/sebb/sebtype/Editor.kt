@@ -2,7 +2,6 @@ package dev.sebb.sebtype
 
 import android.inputmethodservice.InputMethodService
 import android.text.InputType
-import android.text.TextUtils
 import android.os.Build
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -11,6 +10,111 @@ import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import dev.sebb.sebtype.core.NativeState
 import java.text.BreakIterator
+import java.util.Locale
+
+/**
+ * Standard English abbreviations whose trailing period does not end a sentence (#728).
+ * Multi-period forms ("e.g.", "i.e.", "U.S.", "Ph.D.") and ellipses ("...") are handled structurally.
+ */
+private val NON_SENTENCE_ABBREVIATIONS = setOf(
+    // Latin & general
+    "etc", "vs", "v", "cf", "approx", "al", "eg", "ie", "viz", "ibid", "cit",
+    "misc", "esp", "incl", "excl", "avg", "cont", "abbr", "abbrev",
+    // Reference & publishing
+    "fig", "no", "nos", "vol", "vols", "p", "pp", "ch", "sect", "eq", "eds", "tel", "ext",
+    // Titles, honorifics, ranks & suffixes
+    "mr", "mrs", "ms", "mx", "dr", "prof", "jr", "sr", "gov",
+    "lt", "sgt", "cpl", "capt", "maj", "cmdr", "adm", "supt",
+    "messrs", "mme", "mlle", "esq",
+    // Companies, places & institutions
+    "st", "inc", "ltd", "corp", "co", "ave", "blvd", "rd", "ln", "sq", "ste", "bldg", "mt",
+    "dept", "univ", "assn", "intl", "natl", "govt",
+    // Months & days (excluding common standalone words/names: Jan, Mar, May, Jun, Mon, Wed, Sat, Sun)
+    "feb", "apr", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
+    "tue", "tues", "thur", "thurs", "fri",
+)
+
+private fun isOpeningCapsPunct(c: Char): Boolean {
+    if (c == '"' || c == '\'') return true
+    val type = Character.getType(c)
+    return type == Character.START_PUNCTUATION.toInt() || type == Character.INITIAL_QUOTE_PUNCTUATION.toInt()
+}
+
+private fun isClosingCapsPunct(c: Char): Boolean {
+    if (c == '"' || c == '\'') return true
+    val type = Character.getType(c)
+    return type == Character.END_PUNCTUATION.toInt() || type == Character.FINAL_QUOTE_PUNCTUATION.toInt()
+}
+
+private fun isOnlyCapsPrefix(text: CharSequence): Boolean {
+    var i = text.length
+    while (i > 0 && isOpeningCapsPunct(text[i - 1])) i--
+    while (i > 0 && (text[i - 1] == ' ' || text[i - 1] == '\t')) i--
+    return i == 0
+}
+
+/**
+ * Whether the period at [dotIndex] in [text] belongs to an ellipsis ("...") or a non-sentence-ending
+ * abbreviation ("etc.", "vs.", "e.g.", "Mr.") rather than ending a sentence (#728).
+ */
+internal fun isNonSentencePeriod(text: CharSequence, dotIndex: Int, atStart: Boolean = true): Boolean {
+    if (dotIndex !in text.indices || text[dotIndex] != '.') return false
+    var start = dotIndex
+    while (start > 0) {
+        val cp = Character.codePointBefore(text, start)
+        if (!Character.isLetter(cp)) break
+        start -= Character.charCount(cp)
+    }
+    // Ellipsis ("...") or multi-period abbreviation / domain ("e.g.", "i.e.", "U.S.", "Ph.D.")
+    if (start > 0 && text[start - 1] == '.') return true
+    if (start == dotIndex) return false
+    if (start > 0) {
+        val prev = Character.codePointBefore(text, start)
+        val type = Character.getType(prev)
+        if (Character.isDigit(prev) || prev == '_'.code ||
+            type == Character.NON_SPACING_MARK.toInt() ||
+            type == Character.COMBINING_SPACING_MARK.toInt() ||
+            type == Character.ENCLOSING_MARK.toInt()) return false
+        if (prev == '\''.code || prev == '\u2019'.code || prev == '-'.code) {
+            val beforePrev = start - Character.charCount(prev)
+            if (beforePrev > 0 && Character.isLetterOrDigit(Character.codePointBefore(text, beforePrev))) return false
+        }
+    } else if (!atStart) {
+        return false
+    }
+    return text.subSequence(start, dotIndex).toString().lowercase(Locale.ROOT) in NON_SENTENCE_ABBREVIATIONS
+}
+
+/**
+ * Whether the next letter typed at [offset] in [text] should be auto-capitalised for [capsFlags]
+ * (`TYPE_TEXT_FLAG_CAP_*`). Follows Android's `TextUtils.getCapsMode` semantics while suppressing
+ * sentence-mode capitalisation after non-sentence-ending abbreviations and ellipses (#728).
+ */
+fun shouldCapitalise(text: CharSequence, capsFlags: Int, offset: Int = text.length, atStart: Boolean = true): Boolean {
+    if (capsFlags == 0) return false
+    if (capsFlags and InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS != 0) return true
+    val words = capsFlags and InputType.TYPE_TEXT_FLAG_CAP_WORDS != 0
+    val sentences = capsFlags and InputType.TYPE_TEXT_FLAG_CAP_SENTENCES != 0
+    if (!words && !sentences) return false
+
+    var i = offset.coerceIn(0, text.length)
+    while (i > 0 && isOpeningCapsPunct(text[i - 1])) i--
+    var j = i
+    while (j > 0 && (text[j - 1] == ' ' || text[j - 1] == '\t')) j--
+
+    if (j == 0) return atStart || (!sentences && i != j)
+    if (text[j - 1] == '\n') return true
+    if (i == j) return false
+    if (!sentences) return true
+
+    while (j > 0 && isClosingCapsPunct(text[j - 1])) j--
+    if (j == 0) return false
+    return when (text[j - 1]) {
+        '!', '?' -> true
+        '.' -> !isNonSentencePeriod(text, j - 1, atStart)
+        else -> false
+    }
+}
 
 /**
  * The text field, through its InputConnection: commits, the composing text, deletes and the enter key. It
@@ -23,8 +127,12 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
     private companion object {
         /** Delete's swipe looks this far back for words */
         const val MAX_SWIPE = 2000
+        /** How much of the text before the cursor [around] reads for English's context */
+        const val AROUND_BEFORE = 1000
         /** How much of the text either side of the selection [write] checks, besides the composing text */
         const val CHECK = 64
+        /** How much of the text before the cursor [capsMode] reads when [model] isn't usable */
+        const val CAPS_CONTEXT = 64
     }
 
     // [target]: a search in a panel takes the typing instead of the field (#281).
@@ -61,7 +169,7 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
      * done to it as the field does them. [text]'s [start] to [end] is the selection, [region] the composing
      * text, and [offset] where [text] starts in the field (-1: the field can't say).
      */
-    private class Model(var text: String, var start: Int, var end: Int, val offset: Int) {
+    private class Model(var text: String, var start: Int, var end: Int, val offset: Int, val atStart: Boolean) {
         var region: IntRange? = null
 
         /** commitText's and setComposingText's edit: the composing text, else the selection, replaced */
@@ -109,10 +217,10 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
      */
     fun around(): Around {
         blind = false
-        val s = read(1000, 64)
+        val s = read(AROUND_BEFORE, 64)
         if (s != null) return Around(s.before, s.after, s.start == s.end)
         val ic = ic
-        val before = ic?.getTextBeforeCursor(1000, 0)?.toString()
+        val before = ic?.getTextBeforeCursor(AROUND_BEFORE, 0)?.toString()
         val after = ic?.getTextAfterCursor(64, 0)?.toString()
         val selected = if (selEnd > selStart) ic?.getSelectedText(0)?.toString() else ""
         if (before == null || after == null || selected == null) {
@@ -120,7 +228,7 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
             model = null
             return Around("", "", false)
         }
-        model = Model(before + selected + after, before.length, before.length + selected.length, -1)
+        model = Model(before + selected + after, before.length, before.length + selected.length, -1, before.length < AROUND_BEFORE)
         return Around(before, after, false)
     }
 
@@ -164,7 +272,8 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
         val s = surrounding ?: extracted(before, after) ?: return null
         selStart = s.start
         selEnd = s.end
-        model = Model(s.before + s.selected + s.after, s.before.length, s.before.length + s.selected.length, s.start - s.before.length)
+        val offset = s.start - s.before.length
+        model = Model(s.before + s.selected + s.after, s.before.length, s.before.length + s.selected.length, offset, offset == 0)
         return s
     }
 
@@ -525,13 +634,23 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
 
     /**
      * Whether the next letter starts a sentence (or a word, as the field asks): English's automatic Shift. From
-     * the text English's checked edits left, as today's app does from its own copy, with no read; else the field's.
+     * the text English's checked edits left, as today's app does from its own copy, with no read; else from
+     * the field's text before the cursor (or its own caps mode if the field is unreadable), using the same
+     * abbreviation-aware rule as typed-letter casing (#728).
      */
     fun capsMode(): Boolean {
-        if (capsFlags == 0) return false
+        val flags = capsFlags
+        if (flags == 0) return false
+        if (flags and InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS != 0) return true
         val m = model?.takeIf { checked && it.start == it.end }
-        if (m != null) return TextUtils.getCapsMode(m.text.substring(0, m.start), m.start, info!!.inputType) != 0
-        return (ic?.getCursorCapsMode(info!!.inputType) ?: 0) != 0
+        if (m != null) return shouldCapitalise(m.text, flags, m.start, m.atStart)
+        val before = ic?.getTextBeforeCursor(CAPS_CONTEXT, 0)?.toString()
+        if (before != null) {
+            val atStart = before.length < CAPS_CONTEXT
+            if (!atStart && isOnlyCapsPrefix(before)) return (ic?.getCursorCapsMode(flags) ?: 0) != 0
+            return shouldCapitalise(before, flags, before.length, atStart)
+        }
+        return (ic?.getCursorCapsMode(flags) ?: 0) != 0
     }
 
     /** The capitals the field asks for (TextUtils.getCapsMode's modes), 0 for none */

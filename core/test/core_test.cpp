@@ -1148,6 +1148,55 @@ TEST_F(EnglishTest, PickedWordsAreLearnedKeptAndForgotten) {
   EXPECT_FALSE(lists("zorbly"));
 }
 
+// #728: non-sentence-ending abbreviations and ellipses do not count as sentence starts when learning a word's
+// capitals, while genuine sentence endings (including words ending in abbreviation letters) still do.
+TEST_F(EnglishTest, AbbreviationsAndEllipsesAreNotSentenceStartsWhenLearning) {
+  start("");
+  const auto learnAndCheck = [&](const std::string &context, const std::string &picked, const std::string &lower) {
+    en->setContext(context);
+    type(picked);
+    en->selectAt(indexOf(picked));
+    EXPECT_EQ(en->takeCommit(), picked + " ");
+    en->setContext("using ");
+    type(lower);
+    type(" ");
+    return en->takeCommit();
+  };
+  // After abbreviations / ellipses: mid-sentence, so learned with its capitals.
+  EXPECT_EQ(learnAndCheck("I met Dr. ", "Zorblex", "zorblex"), "Zorblex ");
+  EXPECT_EQ(learnAndCheck("apples, etc. ", "Zorbley", "zorbley"), "Zorbley ");
+  EXPECT_EQ(learnAndCheck("use e.g. ", "Zorblez", "zorblez"), "Zorblez ");
+  EXPECT_EQ(learnAndCheck("wait... ", "Zorbleq", "zorbleq"), "Zorbleq ");
+  // After genuine sentence endings (including words merely ending in abbreviation letters): learned lowercase.
+  EXPECT_EQ(learnAndCheck("I saw a cat. ", "Zorblew", "zorblew"), "zorblew ");
+  EXPECT_EQ(learnAndCheck("I heard pop. ", "Zorblev", "zorblev"), "zorblev ");
+  EXPECT_EQ(learnAndCheck("Done! ", "Zorbleu", "zorbleu"), "zorbleu ");
+  EXPECT_EQ(learnAndCheck("etc.\n", "Zorblet", "zorblet"), "zorblet ");
+
+  // ngramContext(): abbreviations/ellipses end the context without marking beginning-of-sentence (as "," does),
+  // while genuine sentence endings produce beginning-of-sentence predictions (as "" does).
+  for (int i = 0; i < 4; i++) {
+    en->setContext("");
+    type("hello");
+    en->selectAt(indexOf("hello"));
+    en->takeCommit();
+  }
+  const auto predictAfter = [&](const std::string &context) {
+    en->setContext(context);
+    return list();
+  };
+  const auto bosPredictions = predictAfter("");
+  const auto midPredictions = predictAfter("apples, ");
+  ASSERT_NE(std::find(bosPredictions.begin(), bosPredictions.end(), "hello"), bosPredictions.end())
+      << testing::PrintToString(bosPredictions);
+  EXPECT_EQ(std::find(midPredictions.begin(), midPredictions.end(), "hello"), midPredictions.end())
+      << testing::PrintToString(midPredictions);
+  for (const std::string context : {"I met Dr. ", "apples, etc. ", "use e.g. ", "wait... "})
+    EXPECT_EQ(predictAfter(context), midPredictions) << context;
+  for (const std::string context : {"I saw a cat. ", "I heard pop. ", "Done! ", "I met Jan. "})
+    EXPECT_EQ(predictAfter(context), bosPredictions) << context;
+}
+
 // Words learned after a word with a curly apostrophe follow it with ASCII's, as it is learned, also where it
 // ends the word (the kids’): read with either, it brings them first (#583).
 TEST_F(EnglishTest, WordsLearnedAfterACurlyApostropheFollowItWithEither) {
