@@ -19,6 +19,7 @@
 #include <zh_lm.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -92,7 +93,9 @@ std::string mozcProfile() {
   return fs::is_directory(old) ? old.string() : (configHome() / "mozc").string();
 }
 
-// Keeps Mozc's page size (core/src/mozc.cpp's rimePageSize()) aligned with sebtype.conf's [Candidates] PageSize.
+// Keeps Mozc's page size aligned with sebtype.conf's [Candidates] PageSize. The filename
+// `rime_ice.custom.yaml` is intentional: core/src/mozc.cpp's rimePageSize() reads `menu/page_size:`
+// from `MozcPaths::rimeUserDir / "rime_ice.custom.yaml"` (core/ is unchanged in this PR).
 void syncMozcPageSize(const fs::path &zhDir, int pageSize) {
   const int clamped = std::clamp(pageSize, 1, 10);
   const fs::path file = zhDir / "rime_ice.custom.yaml";
@@ -104,7 +107,8 @@ void syncMozcPageSize(const fs::path &zhDir, int pageSize) {
 }
 
 // One-time upgrade migration from legacy ~/.local/share/fcitx5/rime into ~/.local/share/sebtype/chinese and
-// sebtype.conf if sebtype-setup didn't already run `sebtype-configurator --migrate`.
+// sebtype.conf if sebtype-setup didn't already run `sebtype-configurator --migrate`. Uses the disk-only
+// `--migrate-chinese-store` entry point so the child never calls D-Bus back into this blocked Fcitx5 process.
 void maybeMigrateRime(const fs::path &zhDir) {
   static bool tried = false;
   if (tried) return;
@@ -114,13 +118,18 @@ void maybeMigrateRime(const fs::path &zhDir) {
   const fs::path rimeDir = fcitx::StandardPaths::global().userDirectory(fcitx::StandardPathsType::PkgData) / "rime";
   if (!fs::is_directory(rimeDir, ec)) return;
   if (!fs::exists(rimeDir / "rime_ice.userdb", ec) && !fs::exists(rimeDir / "custom_phrase.txt", ec) &&
-      !fs::exists(rimeDir / "rime_ice.custom.yaml", ec) && !fs::exists(rimeDir / "sync", ec)) {
+      !fs::exists(rimeDir / "rime_ice.custom.yaml", ec) && !fs::exists(rimeDir / "sync", ec) &&
+      !fs::exists(rimeDir / "installation.yaml", ec)) {
     return;
   }
   const fs::path userBin = dataHome() / "sebtype" / "configurator" / "sebtype-configurator";
   const fs::path sysBin = "/usr/libexec/sebtype/sebtype-configurator";
   const fs::path bin = ::access(userBin.c_str(), X_OK) == 0 ? userBin : (::access(sysBin.c_str(), X_OK) == 0 ? sysBin : fs::path{});
   if (bin.empty()) return;
+  // Prepare exe and argv before fork() so the child performs only async-signal-safe calls before execv().
+  const std::string exe = bin.string();
+  char argFlag[] = "--migrate-chinese-store";
+  char *const argv[] = {const_cast<char *>(exe.c_str()), argFlag, nullptr};
   const pid_t pid = ::fork();
   if (pid == 0) {
     const int devnull = ::open("/dev/null", O_RDWR);
@@ -129,8 +138,6 @@ void maybeMigrateRime(const fs::path &zhDir) {
       ::dup2(devnull, STDOUT_FILENO);
       ::close(devnull);
     }
-    const std::string exe = bin.string();
-    char *const argv[] = {const_cast<char *>(exe.c_str()), const_cast<char *>("--migrate"), nullptr};
     ::execv(exe.c_str(), argv);
     ::_exit(127);
   }
@@ -183,25 +190,31 @@ std::unique_ptr<Engine> SebTypeEngine::makeEngine(Lang lang) {
         wbPaths.pinyinFallback = makePinyin({pyDict, 0, 0, zhDir.string(), /*touch=*/false});
       }
       if (!model.empty()) {
+        // Load chinese.gguf on a background thread so Fcitx5's event loop never stalls on the first
+        // ambiguous 4-letter Wubi code; lmScore returns {} until the model is ready.
         struct WubiLm {
-          std::string path;
-          int threads;
-          bool attempted = false;
+          std::atomic<bool> ready{false};
           std::unique_ptr<zh_lm::Model> model;
+          std::thread loader;
+          WubiLm(std::string path, int threads) {
+            loader = std::thread([this, path = std::move(path), threads] {
+              try {
+                model = std::make_unique<zh_lm::Model>(path, threads, /*polling=*/false);
+              } catch (const std::exception &e) {
+                FCITX_WARN() << "sebtype: Wubi zh_lm load failed: " << e.what();
+              }
+              ready.store(true, std::memory_order_release);
+            });
+          }
+          ~WubiLm() {
+            if (loader.joinable()) loader.join();
+          }
         };
-        auto lm = std::make_shared<WubiLm>(WubiLm{model, threads});
+        auto lm = std::make_shared<WubiLm>(model, threads);
         wbPaths.lmScore = [lm](const std::string &context,
                                const std::vector<std::string> &texts) -> std::vector<float> {
           if (context.empty() || texts.size() < 2) return {};
-          if (!lm->attempted) {
-            lm->attempted = true;
-            try {
-              lm->model = std::make_unique<zh_lm::Model>(lm->path, lm->threads, /*polling=*/false);
-            } catch (const std::exception &e) {
-              FCITX_WARN() << "sebtype: Wubi zh_lm load failed: " << e.what();
-            }
-          }
-          if (!lm->model) return {};
+          if (!lm->ready.load(std::memory_order_acquire) || !lm->model) return {};
           try {
             return lm->model->plain(context, texts);
           } catch (const std::exception &e) {

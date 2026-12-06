@@ -300,15 +300,25 @@ fn drop_old_learning() -> std::io::Result<()> {
 /// `sebtype.conf` (#564): at every start and from setup (--migrate) on an upgrade.
 fn migrate_learning() -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
-    migrate::migrate_rime_to_store(
+    let rime_err = migrate::migrate_rime_to_store(
         &platform::rime_dir(),
         &platform::zh_dir(),
         &platform::conf_path(),
-    )?;
-    if migrate::old_learning_off(&platform::rime_dir(), &platform::mozc_dir()) {
-        return apply_learning(false);
+    )
+    .err();
+    let learn_res = if migrate::old_learning_off(&platform::rime_dir(), &platform::mozc_dir()) {
+        apply_learning(false)
+    } else {
+        drop_old_learning()
+    };
+    #[cfg(target_os = "linux")]
+    if let Some(e) = rime_err {
+        eprintln!("chinese-store migration: {e}");
+        if learn_res.is_ok() {
+            return Err(e);
+        }
     }
-    drop_old_learning()
+    learn_res
 }
 
 fn set_langs_model(app: &AppWindow, ui: &Ui, list: Vec<(String, bool)>) {
@@ -691,6 +701,22 @@ fn main() -> Result<(), slint::PlatformError> {
     if std::env::args().any(|a| a == "--sources") {
         println!("{}", option_env!("SEBTYPE_SOURCES").unwrap_or("dev"));
         return Ok(());
+    }
+    // Disk-only one-time Rime -> PinyinStore migration called from Fcitx5's addon startup
+    // (linux/src/sebtype.cpp): touches no D-Bus so it can never deadlock a blocked Fcitx5 process.
+    if std::env::args().any(|a| a == "--migrate-chinese-store") {
+        #[cfg(target_os = "linux")]
+        let res = migrate::migrate_rime_to_store(
+            &platform::rime_dir(),
+            &platform::zh_dir(),
+            &platform::conf_path(),
+        );
+        #[cfg(not(target_os = "linux"))]
+        let res: std::io::Result<bool> = Ok(false);
+        if let Err(e) = &res {
+            eprintln!("chinese-store migration: {e}");
+        }
+        std::process::exit(i32::from(res.is_err()));
     }
     // Setup's step on an install or upgrade (pc/linux/setup-ime.sh, pc/windows/setup/setup.ps1): --migrate
     // only migrates, and exits 1 if that failed.
@@ -1462,7 +1488,7 @@ mod tests {
         "Klipper", "A−", "A+", "小明", "xiaoming", "せぶ → SebType", "ni hao", "你好", "你号", "拟好", "你", "呢", "泥", "尼",
         "妮", "倪", "雾凇拼音 rime-ice · 白霜拼音 rime-frost", "Rime (librime)",
         "SebType Pinyin · Wubi 86 (zh.dict · wb86.dict)", "Fcitx5 · llama.cpp · OpenCC",
-        "GPL-3.0", "BSD-3-Clause", "CC-BY-4.0 · MIT · LGPL-3.0+", "LGPL-2.1+ · MIT · Apache-2.0",
+        "GPL-3.0", "BSD-3-Clause", "CC-BY-SA-4.0 · LGPL-3.0+", "LGPL-2.1+ · MIT · Apache-2.0",
         "SIL Open Font License 1.1", ".json", "sync.example.com",
         // The Picnic box's page arrows, drawn (pages.slint).
         "M8.5 0L15.5 7L8.5 14", "M15.5 0L8.5 7L15.5 14",

@@ -423,48 +423,49 @@ fn forget(lang: &str) -> io::Result<()> {
     }
 }
 
-pub fn forget_rime() -> io::Result<usize> {
-    let dir = zh_dir();
+fn bridge_snapshots() -> Vec<PathBuf> {
+    let mut out = Vec::new();
     let bridge_sync = sync_bridge_dir().join("sync");
-    let count_bridge = || {
-        let mut n = 0usize;
-        if let Ok(devs) = fs::read_dir(&bridge_sync) {
-            for dev in devs.flatten() {
-                if let Ok(files) = fs::read_dir(dev.path()) {
-                    for f in files.flatten() {
-                        let name = f.file_name().to_string_lossy().to_string();
-                        if name != "zh_my_words.userdb.txt" && name.ends_with(".userdb.txt") {
-                            n += 1;
-                        }
+    if let Ok(devs) = fs::read_dir(&bridge_sync) {
+        for dev in devs.flatten() {
+            if let Ok(files) = fs::read_dir(dev.path()) {
+                for f in files.flatten() {
+                    let fp = f.path();
+                    if !fp.is_file() {
+                        continue;
+                    }
+                    let name = f.file_name().to_string_lossy().to_string();
+                    if name != "zh_my_words.userdb.txt" && name.ends_with(".userdb.txt") {
+                        out.push(fp);
                     }
                 }
             }
         }
-        n
-    };
-    let clean_bridge = || {
-        if let Ok(devs) = fs::read_dir(&bridge_sync) {
-            for dev in devs.flatten() {
-                if let Ok(files) = fs::read_dir(dev.path()) {
-                    for f in files.flatten() {
-                        let name = f.file_name().to_string_lossy().to_string();
-                        if name != "zh_my_words.userdb.txt" && name.ends_with(".userdb.txt") {
-                            let _ = fs::remove_file(f.path());
-                        }
-                    }
-                }
-            }
-        }
-    };
-    if !fcitx_running() {
-        let n = rime::forget_store(&dir)? + count_bridge();
-        clean_bridge();
-        return Ok(n);
     }
-    let n = rime::store_learned(&dir)?.len() + count_bridge();
-    forget("zh")?;
-    clean_bridge();
-    Ok(n)
+    out
+}
+
+pub fn forget_rime() -> io::Result<usize> {
+    crate::sync::words_locked(|| {
+        let dir = zh_dir();
+        let bridge = bridge_snapshots();
+        if !fcitx_running() {
+            let n = rime::forget_store(&dir)? + bridge.len();
+            for p in bridge {
+                let _ = fs::remove_file(p);
+            }
+            return Ok(n);
+        }
+        let n = rime::store_learned(&dir)?.len() + bridge.len();
+        forget("zh")?;
+        for p in rime::store_synced_snapshots(&dir) {
+            let _ = fs::remove_file(p);
+        }
+        for p in bridge {
+            let _ = fs::remove_file(p);
+        }
+        Ok(n)
+    })?
 }
 
 /// Mozc, in SebType's input method, reads its config and dictionaries when it starts: it saves and closes
@@ -531,18 +532,12 @@ pub fn restart_mozc_when_idle() -> io::Result<()> {
     Ok(())
 }
 
-/// Flushes SebType's running Chinese engine so any buffered WAL entries are compacted into
-/// `zh_learned.tsv` before sync exports and pushes them. Without a running Fcitx5 there is nothing
-/// to flush.
+/// Asks a running Fcitx5 to flush SebType's engines before sync exports learned entries.
+/// `rime::read_store_learned` already replays any uncompacted `.wal` entries, so there is no
+/// need to block waiting for idle compaction.
 pub fn sync_rime(_own: &Path) -> io::Result<()> {
-    if !fcitx_running() {
-        return Ok(());
-    }
-    let _ = controller("Save", &[]);
-    let wal = zh_dir().join(rime::LEARNED_WAL);
-    let end = Instant::now() + Duration::from_secs(5);
-    while wal.exists() && Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(100));
+    if fcitx_running() {
+        let _ = controller("Save", &[]);
     }
     Ok(())
 }

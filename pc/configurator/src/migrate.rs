@@ -75,7 +75,7 @@ fn write_pending(pending: &Path, todo: &[Engine]) -> io::Result<()> {
 /// (`zh_dir`: `zh_learned.tsv`, `zh_my_words.tsv`, `sync/`) and `sebtype.conf` (`conf_path`).
 /// Idempotent via `<zh_dir>/.rime-migrated`; leaves `rime_dir` untouched. Returns `Ok(true)` when
 /// migration ran.
-#[allow(dead_code)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn migrate_rime_to_store(
     rime_dir: &Path,
     zh_dir: &Path,
@@ -91,7 +91,13 @@ pub fn migrate_rime_to_store(
     let userdb = rime_dir.join("rime_ice.userdb");
     let phrases = rime_dir.join(rime::PHRASES);
     let schema = rime_dir.join("rime_ice.custom.yaml");
-    let rime_sync = rime_dir.join("sync");
+    let rime_sync = match rime::sync_folder(rime_dir) {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("migrate: ignoring invalid sync_dir in {}: {e}", rime_dir.display());
+            rime_dir.join("sync")
+        }
+    };
     let install = rime_dir.join("installation.yaml");
     let has_legacy = userdb.is_dir()
         || phrases.is_file()
@@ -126,11 +132,20 @@ pub fn migrate_rime_to_store(
         merge(&mut learned, e);
     }
     if userdb.is_dir() {
-        for (k, v) in leveldb::read_db(&userdb)? {
-            if let (Ok(ks), Ok(vs)) = (std::str::from_utf8(&k), std::str::from_utf8(&v)) {
-                if let Some(entry) = rime::parse_rime_userdb_entry(ks, vs) {
-                    merge(&mut learned, entry);
+        match leveldb::read_db(&userdb) {
+            Ok(pairs) => {
+                for (k, v) in pairs {
+                    if let (Ok(ks), Ok(vs)) = (std::str::from_utf8(&k), std::str::from_utf8(&v)) {
+                        if let Some(entry) = rime::parse_rime_userdb_entry(ks, vs) {
+                            merge(&mut learned, entry);
+                        }
+                    }
                 }
+            }
+            Err(e) => {
+                // Log corrupt/unsupported LevelDB and continue migrating snapshots, My words, and
+                // settings so startup never loops forever on a broken legacy table.
+                eprintln!("migrate: could not read {}: {e}", userdb.display());
             }
         }
     }
@@ -175,8 +190,9 @@ pub fn migrate_rime_to_store(
         write_file(&zh_dir.join(rime::LEARNED_TSV), rime::format_learned_tsv(&entries))?;
     }
 
-    // 2. My words: custom_phrase.txt (# SebType: My words section) -> zh_my_words.tsv.
-    let legacy_words = rime::words(rime_dir);
+    // 2. My words: all user phrases from custom_phrase.txt (above and below # SebType: My words,
+    // filtering bundled rime-ice defaults above the marker) -> zh_my_words.tsv.
+    let legacy_words = rime::all_custom_phrases(rime_dir);
     if !legacy_words.is_empty() {
         let mut merged = rime::store_words(zh_dir);
         for w in legacy_words {
@@ -343,10 +359,24 @@ mod tests {
         wal.extend_from_slice(&batch);
         fs::write(userdb.join("000003.log"), &wal).unwrap();
 
-        // My words, settings, installation_id, and another device's snapshot.
+        // My words (bundled default filtered, manual phrase above marker + marked phrase both kept),
+        // settings, installation_id with custom absolute sync_dir, and another device's snapshot.
+        let ext_sync = d.join("external-sync");
+        fs::create_dir_all(ext_sync.join("pc-123")).unwrap();
+        fs::create_dir_all(ext_sync.join("phone-1")).unwrap();
+        fs::write(
+            ext_sync.join("pc-123/rime_ice.userdb.txt"),
+            "# Rime user dictionary\nbei fen \t备份词\tc=4 d=1 t=9\n",
+        )
+        .unwrap();
+        fs::write(
+            ext_sync.join("phone-1/rime_ice.userdb.txt"),
+            "# Rime user dictionary\npu lu mo \t普噜莫\tc=2 d=1 t=7\n",
+        )
+        .unwrap();
         fs::write(
             rime.join("custom_phrase.txt"),
-            "# rime-ice\n你好\tnihao\t1\n# SebType: My words\n测词\tceci\n",
+            "# rime-ice\nAmazon\tamazon\n手加词\tshoujia\t5\n# SebType: My words\n测词\tceci\n",
         )
         .unwrap();
         fs::write(
@@ -354,25 +384,22 @@ mod tests {
             "patch:\n  switches/@2/reset: 1  # SebType: start in 繁體\n  menu/page_size: 8\n",
         )
         .unwrap();
-        fs::write(rime.join("installation.yaml"), "installation_id: \"pc-123\"\n").unwrap();
-        fs::create_dir_all(rime.join("sync/phone-1")).unwrap();
         fs::write(
-            rime.join("sync/phone-1/rime_ice.userdb.txt"),
-            "# Rime user dictionary\npu lu mo \t普噜莫\tc=2 d=1 t=7\n",
+            rime.join("installation.yaml"),
+            format!("installation_id: \"pc-123\"\nsync_dir: \"{}\"\n", ext_sync.display()),
         )
         .unwrap();
 
         assert!(migrate_rime_to_store(&rime, &zh, &conf_path).unwrap());
         assert!(zh.join(".rime-migrated").exists());
         let learned = rime::read_store_learned(&zh);
-        assert_eq!(learned.len(), 1);
-        assert_eq!(learned[0].code, "ce shi");
-        assert_eq!(learned[0].text, "测试词");
-        assert_eq!(learned[0].commits, 5);
-        assert_eq!(learned[0].last_time, rime::EARLIEST_TIME + 42);
+        assert_eq!(learned.len(), 2);
+        assert!(learned.iter().any(|e| e.code == "ce shi" && e.text == "测试词" && e.commits == 5));
+        assert!(learned.iter().any(|e| e.code == "bei fen" && e.text == "备份词" && e.commits == 4));
         let words = rime::store_words(&zh);
-        assert_eq!(words.len(), 1);
-        assert_eq!((words[0].word.as_str(), words[0].pinyin.as_str()), ("测词", "ceci"));
+        assert_eq!(words.len(), 2);
+        assert_eq!((words[0].word.as_str(), words[0].pinyin.as_str()), ("手加词", "shoujia"));
+        assert_eq!((words[1].word.as_str(), words[1].pinyin.as_str()), ("测词", "ceci"));
         let c = conf::chinese(&fs::read_to_string(&conf_path).unwrap());
         assert!(c.traditional);
         assert_eq!(c.page_size, 8);
@@ -381,6 +408,25 @@ mod tests {
         assert!(zh.join("sync/phone-1/rime_ice.userdb.txt").is_file());
 
         // Second run is a no-op (idempotent).
+        assert!(!migrate_rime_to_store(&rime, &zh, &conf_path).unwrap());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn corrupt_leveldb_still_migrates_my_words_settings_and_marks_done() {
+        let (d, rime, _mozc, _pending) = dirs("migrate-rime-corrupt");
+        let zh = d.join("sebtype/chinese");
+        let conf_path = d.join("sebtype/sebtype.conf");
+        let userdb = rime.join("rime_ice.userdb");
+        fs::create_dir_all(&userdb).unwrap();
+        fs::write(userdb.join("000005.ldb"), b"corrupt-table-bytes").unwrap();
+        fs::write(rime.join("custom_phrase.txt"), "# SebType: My words\n测词\tceci\n").unwrap();
+        fs::write(rime.join("rime_ice.custom.yaml"), "patch:\n  switches/@2/reset: 1\n").unwrap();
+
+        assert!(migrate_rime_to_store(&rime, &zh, &conf_path).unwrap());
+        assert!(zh.join(".rime-migrated").exists());
+        assert_eq!(rime::store_words(&zh).len(), 1);
+        assert!(conf::chinese(&fs::read_to_string(&conf_path).unwrap()).traditional);
         assert!(!migrate_rime_to_store(&rime, &zh, &conf_path).unwrap());
         fs::remove_dir_all(&d).unwrap();
     }

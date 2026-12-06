@@ -250,30 +250,20 @@ fn edit_conf(change: impl FnOnce(&str) -> String) -> io::Result<bool> {
 
 /// The text service reads the window's look when it next shows it: nothing to restart.
 pub fn set_candidates(c: &Candidates) -> io::Result<bool> {
-    edit_conf(|old| {
-        let s = conf::set_key(old, "Candidates", "Vertical", Some(&(c.vertical as u8).to_string()));
-        let s = conf::set_key(&s, "Candidates", "FontSize", Some(&c.font_size.to_string()));
-        let s = conf::set_key(&s, "Candidates", "Picnic", Some(&(c.picnic as u8).to_string()));
-        conf::set_key(&s, "Candidates", "PinyinRow", Some(&(c.pinyin_row as u8).to_string()))
-    })
+    let lines = format!(
+        "Vertical={}\nFontSize={}\nPicnic={}\nPinyinRow={}\n",
+        c.vertical as u8, c.font_size, c.picnic as u8, c.pinyin_row as u8
+    );
+    edit_conf(|old| conf::set_section(old, "Candidates", &lines))
 }
 
-// --- Chinese settings & My words (Rime + sebtype.conf [Chinese] Scheme) ---
+// --- Chinese settings & My words (Rime on Windows until Stage 2b/4c) ---
 
 pub fn chinese_settings() -> rime::Chinese {
-    let mut c = rime::load(&rime_dir());
-    c.scheme = conf::chinese(&fs::read_to_string(conf_path()).unwrap_or_default()).scheme;
-    c
+    rime::load(&rime_dir())
 }
 
-/// Writes Rime's patches and persists `[Chinese] Scheme=wubi86` in `sebtype.conf` (omitted when
-/// default `pinyin`). Returns `true` when Rime's files changed and need a redeploy.
 pub fn save_chinese_settings(c: &rime::Chinese) -> io::Result<bool> {
-    let scheme_val = (c.scheme == rime::Scheme::Wubi86).then_some("wubi86");
-    let scheme_changed = edit_conf(|old| conf::set_key(old, "Chinese", "Scheme", scheme_val))?;
-    if scheme_changed {
-        let _ = server("/settings");
-    }
     rime::save(&rime_dir(), c)
 }
 
