@@ -66,14 +66,18 @@ snapshot (optionally sharded across GPUs with `--shard K/N` and combined with `-
 6-character prefixes):
 
 ```sh
-python tools/chinese-lm/generate_colloquial.py QWEN4_DIR THUOCL_chengyu.txt \
-    RUN_DIR/synthetic/shard0.tsv 80000 638 --shard 0/2
-python tools/chinese-lm/generate_colloquial.py QWEN4_DIR THUOCL_chengyu.txt \
-    RUN_DIR/synthetic/shard1.tsv 80000 638 --shard 1/2
+qwen4_python tools/chinese-lm/generate_colloquial.py QWEN4_DIR THUOCL_chengyu.txt \
+    RUN_DIR/synthetic/shard0.tsv 76000 638 --shard 0/2
+qwen4_python tools/chinese-lm/generate_colloquial.py QWEN4_DIR THUOCL_chengyu.txt \
+    RUN_DIR/synthetic/shard1.tsv 76000 638 --shard 1/2
 python tools/chinese-lm/generate_colloquial.py --merge \
     RUN_DIR/data/src/synthetic-colloquial.tsv RUN_DIR/synthetic/shard0.tsv RUN_DIR/synthetic/shard1.tsv \
     --max-prefix6 20 --seed 638
 ```
+
+`qwen4_python` is a separate generation venv (`transformers==5.26.0`, `accelerate==1.16.0`, PyTorch with CUDA
+13.2): `requirements.txt` pins `transformers==5.23.0` for training, which rejects `qwen4_moe` and omits
+`accelerate` (used by `device_map="auto"`).
 
 [SOURCES.md](SOURCES.md) records the source revisions and final counts.
 

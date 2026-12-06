@@ -2372,7 +2372,9 @@ struct ChineseFixTest : ChineseTest {
                       {"fang", {"方"}}});
       r.full["yuelaiyuxiao"] = "越来鱼小";
       r.fixes["yuelaiyuxiao"] = {"越来越小", "越来越少"};
-      r.full["xingfangshefa"] = "行房设法";  // what Rime outputs for xingfangshefa
+      // Real Rime outputs 行房设法 for xingfangshefa (r13 beats 行房设法 by +0.97 nats, though it regressed
+      // against the previous FakeRime literal 行方设法; ACorrectionBeatsAPlausibleLiteral checks a plausible literal).
+      r.full["xingfangshefa"] = "行房设法";
       r.spelled["xingfangshefa"] = "xing fang she fa";
       r.fixes["xingfangshefa"] = {"想方设法"};
     }, pc);
@@ -2419,7 +2421,7 @@ TEST_F(ChineseFixTest, ACorrectionTheModelFavoursComesFirst) {
 }
 
 // Both of fuzzy pinyin's confusions in one syllable cost nothing (#563): zang for 站, seng for 深.
-// Re-enabled with r13's whole-span fuzzy_span augmentation (#620).
+// Re-enabled (passes again; #620 probes are tracked in android/test/chinese-lm/reported.tsv).
 TEST_F(ChineseFixTest, ACorrectionWithBothConfusionsInOneSyllableStays) {
   const std::string in = "wozaisengzenghuocezang";
   start({}, [&](FakeRime &r) {
@@ -2452,6 +2454,17 @@ TEST_F(ChineseFixTest, ACorrectionIsASlipOfNeighbouringKeys) {
       EXPECT_EQ(l.at(0), "心不在焉") << testing::PrintToString(l);
     }
   }
+}
+
+TEST_F(ChineseFixTest, ACorrectionBeatsAPlausibleLiteral) {
+  start({}, [](FakeRime &r) {
+    r.words.insert({{"wo", {"我"}}, {"bu", {"不"}}, {"xiang", {"想"}}, {"qu", {"去"}}});
+    r.full["wobuxingqu"] = "我不兴趣";
+    r.spelled["wobuxingqu"] = "wo bu xing qu";
+    r.fixes["wobuxingqu"] = {"我不想去"};
+  });
+  typeAndWait("wobuxingqu");
+  EXPECT_EQ(list().at(0), "我不想去");
 }
 
 // A learned first stays ahead of a correction the model is surer of (#510: 我们 for wm over 我没, picked before).

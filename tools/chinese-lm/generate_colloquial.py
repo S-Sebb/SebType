@@ -258,6 +258,7 @@ def load_model(model_path):
         device_map="auto",
         trust_remote_code=True,
     )
+    # Qwen4-35B-A3B-FP8 uses Qwen4MoeForConditionalGeneration, which AutoModelForCausalLM rejects with ValueError.
     try:
         model = AutoModelForCausalLM.from_pretrained(model_path, **kwargs)
     except ValueError:
@@ -286,6 +287,15 @@ def format_prompt(tokenizer, prompt):
         enable_thinking=False,
         reasoning_effort="off",
     )
+
+
+def next_batch_categories(remaining, batch_size, cursor):
+    """Selects BATCH_SIZE categories from REMAINING, continuing round-robin from CURSOR across batches."""
+    n = len(remaining)
+    offset = cursor % n
+    ordered = remaining[offset:] + remaining[:offset]
+    categories = list(itertools.islice(itertools.cycle(ordered), batch_size))
+    return categories, (offset + batch_size) % n
 
 
 def generate(
@@ -320,6 +330,10 @@ def generate(
     device = next(model.parameters()).device
 
     counts, seen, prefix6 = Counter(), set(), Counter()
+    prompts_sent = Counter()
+    active_categories = [c for c in CATEGORIES if quotas[c] > 0]
+    cursor = 0
+    pilot_checked = False
     prefix_dropped = 0
     partial = output.with_suffix(output.suffix + ".part")
     max_batches = max(20, 6 * shard_target // (batch_size * 24) + 20)
@@ -332,7 +346,9 @@ def generate(
             ]
             if not remaining:
                 break
-            categories = list(itertools.islice(itertools.cycle(remaining), batch_size))
+            categories, cursor = next_batch_categories(remaining, batch_size, cursor)
+            for category in categories:
+                prompts_sent[category] += 1
             inputs = [request(category, idioms, rng) for category in categories]
             prompts = [format_prompt(tokenizer, prompt) for prompt, _ in inputs]
             tokens = tokenizer(
@@ -372,10 +388,22 @@ def generate(
                 )
             if len(seen) == shard_target:
                 break
-            if batch == 5 and any(
-                counts[category] < min(10, quotas[category]) for category in CATEGORIES
+            if (
+                not pilot_checked
+                and batch >= 5
+                and all(
+                    counts[c] >= quotas[c] or prompts_sent[c] >= 4
+                    for c in active_categories
+                )
             ):
-                raise RuntimeError(f"low yield on the generation pilot: {dict(counts)}")
+                pilot_checked = True
+                if any(
+                    counts[category] < min(10, quotas[category])
+                    for category in active_categories
+                ):
+                    raise RuntimeError(
+                        f"low yield on the generation pilot: {dict(counts)}"
+                    )
         else:
             raise RuntimeError(
                 f"generation exhausted its prompt budget: {dict(counts)}"

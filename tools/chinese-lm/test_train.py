@@ -224,6 +224,17 @@ with tempfile.TemporaryDirectory() as d:
     assert len(merged) == 3, merged
     assert sum(1 for _, t in merged if t.startswith("一到周末我就")) == 2
 
+    # Small batches (--batch-size 4 < len(CATEGORIES)) must rotate across all categories without starvation.
+    from generate_colloquial import next_batch_categories
+
+    seen_prompts = {c: 0 for c in CATEGORIES}
+    cur = 0
+    for _ in range(5):
+        batch_cats, cur = next_batch_categories(list(CATEGORIES), 4, cur)
+        for c in batch_cats:
+            seen_prompts[c] += 1
+    assert all(v == 4 for v in seen_prompts.values()), seen_prompts
+
     (run / "dev").mkdir()
     (run / "dev/dev-fixture.tsv").write_text(
         "一会儿\tkey\t等你回电话\t\n", encoding="utf-8"
