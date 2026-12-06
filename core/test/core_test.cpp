@@ -2372,7 +2372,7 @@ struct ChineseFixTest : ChineseTest {
                       {"fang", {"方"}}});
       r.full["yuelaiyuxiao"] = "越来鱼小";
       r.fixes["yuelaiyuxiao"] = {"越来越小", "越来越少"};
-      r.full["xingfangshefa"] = "行方设法";
+      r.full["xingfangshefa"] = "行房设法";  // what Rime outputs for xingfangshefa
       r.spelled["xingfangshefa"] = "xing fang she fa";
       r.fixes["xingfangshefa"] = {"想方设法"};
     }, pc);
@@ -2411,18 +2411,16 @@ TEST_F(ChineseFixTest, ACorrectionTheModelFavoursComesFirst) {
   EXPECT_GT(rime->corrected, 0);
   const auto l = list();
   EXPECT_EQ(l.at(0), "想方设法");
-  EXPECT_NE(std::ranges::find(l, "行方设法"), l.end());
+  EXPECT_NE(std::ranges::find(l, "行房设法"), l.end());
   zh->key({' ', 0, false});
   EXPECT_EQ(zh->takeCommit(), "想方设法");
   // Rime has no pieces that spell it: stored under the syllables typed, as the model's own are (#518)
   EXPECT_EQ(rime->taught, (std::vector<std::string>{"xing fang she fa\t想方设法"}));
 }
 
-// Both of fuzzy pinyin's confusions in one syllable cost nothing (#563): zang for 站, seng for 深. The model
-// doesn't read them itself, but Rime's correction stays. Every character has its reading: one without
-// would match any letters.
-// Disabled as a known r12 regression (seng → shen/sheng weakness, #620); approved for 0.3.0.
-TEST_F(ChineseFixTest, DISABLED_ACorrectionWithBothConfusionsInOneSyllableStays) {
+// Both of fuzzy pinyin's confusions in one syllable cost nothing (#563): zang for 站, seng for 深.
+// Re-enabled with r13's whole-span fuzzy_span augmentation (#620).
+TEST_F(ChineseFixTest, ACorrectionWithBothConfusionsInOneSyllableStays) {
   const std::string in = "wozaisengzenghuocezang";
   start({}, [&](FakeRime &r) {
     r.words.insert({{"wo", {"我"}}, {"zai", {"在"}}, {"shen", {"深"}}, {"zhen", {"圳"}}, {"huo", {"火"}},
@@ -2458,10 +2456,10 @@ TEST_F(ChineseFixTest, ACorrectionIsASlipOfNeighbouringKeys) {
 
 // A learned first stays ahead of a correction the model is surer of (#510: 我们 for wm over 我没, picked before).
 TEST_F(ChineseFixTest, ALearnedFirstStaysAheadOfACorrection) {
-  rime->userWords = {"行方设法"};
+  rime->userWords = {"行房设法"};
   typeAndWait("xingfangshefa");
   const auto l = list();
-  EXPECT_EQ(l.at(0), "行方设法");
+  EXPECT_EQ(l.at(0), "行房设法");
   EXPECT_EQ(l.at(1), "想方设法");
 }
 
@@ -2490,7 +2488,7 @@ TEST_F(ChineseFixTest, SpaceBeforeTheCorrectionCommitsWhatIsShown) {
   zh->clear();
   type("xingfangshefa");
   zh->key({' ', 0, false});
-  EXPECT_EQ(zh->takeCommit(), "行方设法");
+  EXPECT_EQ(zh->takeCommit(), "行房设法");
   std::this_thread::sleep_for(450ms);
   const auto after = list();
   EXPECT_EQ(std::ranges::find(after, "想方设法"), after.end());

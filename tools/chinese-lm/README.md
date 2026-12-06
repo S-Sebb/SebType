@@ -16,9 +16,11 @@ these scripts or their data, goes into the apps.
 - **Pinyin examples in the text.** In front of a span of jieba words (once per ~30 characters, within a
   clause, at most 25 characters and 64 letters: core gives the model a whole long input, #563), the training
   text holds the letters typed for it: `<T>`, the letters, `<S>`, the span, `<E>`. The letters are its full
-  pinyin (45 %), full pinyin with a phone typo or a pinyin confusion, the app's fuzzy pairs among them (25 %),
-  initials only, zh/ch/sh whole in a third (10 %), its last syllable cut short (15 %) or some syllables
-  abbreviated (5 %); half type lve and nve as lue and nue, as rime-ice takes them (`common.py`, `pack.py`).
+  pinyin (41 %), full pinyin with a phone typo or a single pinyin confusion, the app's fuzzy pairs among them
+  (23 %), whole-span fuzzy pinyin (`common.fuzzy_span`: flat/retroflex and/or front/back nasal confusions across
+  eligible syllables, including compound confusions like `shen` → `seng`, #620, 6 %), initials only, zh/ch/sh
+  whole in a third (10 %), its last syllable cut short (15 %) or some syllables abbreviated (5 %); half type lve
+  and nve as lue and nue, as rime-ice takes them (`common.py`, `pack.py`).
   The pinyin is read for the whole clause, by pypinyin corrected by 白霜's dictionary (`common.py readings`).
   The loss skips the letters, wherever a training window starts (`test_train.py`): the model learns the span
   from them and the text before. A fifth of the spans end inside their last word, the rest of it following
@@ -59,28 +61,25 @@ android/test/chinese-lm/run.sh                          # from nobara-pc: the ha
 A pilot leaves one chat source out (`pack.py RUN_DIR train 0 -SOURCE`, then a short training run on the
 packed file) to see what the source does on the dev sets.
 
-For r12, subsample r11's validated synthetic output (drops `chat`, samples 64 % of each of `idiom`,
-`yi-jiu`, `yue-yue` and `split-verb` in order with seed 55712, and shuffles):
+For r13 (#638), generate the synthetic colloquial corpus with the pinned local `Qwen/Qwen4-35B-A3B-FP8`
+snapshot (optionally sharded across GPUs with `--shard K/N` and combined with `--merge`, capping repeated
+6-character prefixes):
 
 ```sh
-python tools/chinese-lm/generate_colloquial.py --subsample \
-    R11_RUN_DIR/data/src/synthetic-colloquial.tsv \
-    R11_RUN_DIR/data/corpus/synthetic-colloquial.txt \
-    RUN_DIR/data/src/synthetic-colloquial.tsv --keep 0.64 --seed 55712
+python tools/chinese-lm/generate_colloquial.py QWEN4_DIR THUOCL_chengyu.txt \
+    RUN_DIR/synthetic/shard0.tsv 80000 638 --shard 0/2
+python tools/chinese-lm/generate_colloquial.py QWEN4_DIR THUOCL_chengyu.txt \
+    RUN_DIR/synthetic/shard1.tsv 80000 638 --shard 1/2
+python tools/chinese-lm/generate_colloquial.py --merge \
+    RUN_DIR/data/src/synthetic-colloquial.tsv RUN_DIR/synthetic/shard0.tsv RUN_DIR/synthetic/shard1.tsv \
+    --max-prefix6 20 --seed 638
 ```
 
 [SOURCES.md](SOURCES.md) records the source revisions and final counts.
 
-For a separate r11-style generation run, use the pinned local Qwen snapshot and THUOCL idiom list:
-
-```sh
-python tools/chinese-lm/generate_colloquial.py QWEN_DIR THUOCL_chengyu.txt \
-    RUN_DIR/data/src/synthetic-colloquial.tsv 180000 557
-```
-
 `python` is the venv's (`~/scratch/SebType/cache/chinese-lm-venv/bin/python -I`). The data steps use 12 to 16
 processes, leaving most of the shared machine free. Training needs one idle GPU (`nvidia-smi`).
 
-`tune.py` tunes the model stack's settings (`bench.sh --dev ... dump=1 rerank=10 generate=W`), not core's own
-ranking (core/src/chinese.cpp's weights, the plain re-rank and the misread partition), which the harness's
-core stack measures as it is.
+`tune.py --core` (#572) simulates and tunes `core/src/chinese.cpp`'s ranking weights (`rank()`, `fix()`, `list()`)
+on dev sets (`CHINESE_CORE=only android/test/chinese-lm/bench.sh --dev ... coreDump=1`), verifying exact parity
+against `core.dev-*.tsv` before searching. Legacy mode (`tune.py DEV_DIR DUMP_DIR`) tunes zhbench's model stack.

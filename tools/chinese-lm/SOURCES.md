@@ -14,11 +14,11 @@ share is of the training characters (`pack.py`'s SHARE; Wikipedia and Wikinews m
 | [KdConv](https://github.com/thu-coai/KdConv) (Zhou et al. 2020) | the short turns of its film, music and travel dialogues: no knowledge-card text, digits, addresses or phone numbers, at most 40 characters | 1 % | Apache-2.0 | `653db764` |
 | [OpenAssistant oasst2](https://huggingface.co/datasets/OpenAssistant/oasst2) (2023-11-05, all messages) | Chinese messages: the users', and the assistant's paragraphs that aren't list items or AI-isms (作为AI, 以下是) | 0.5 % | Apache-2.0 | `179dd21f` |
 | [Chinese Wikisource](https://dumps.wikimedia.org/zhwikisource/20261101/), [Wikiquote](https://dumps.wikimedia.org/zhwikiquote/20261101/), [Wikibooks](https://dumps.wikimedia.org/zhwikibooks/20261101/) and [Wikivoyage](https://dumps.wikimedia.org/zhwikivoyage/20261101/) | Vernacular paragraphs from the main namespace, converted to simplified characters | 4 / 0.5 / 0.5 / 0.25 % | CC BY-SA 4.0, by each project's contributors | 2026-11-01 article dumps, with SHA-1s in `fetch.sh` |
-| Synthetic colloquial Chinese (r12) | Short simplified Chinese with THUOCL idioms, 一…就…, 越…越… and split verbs | 1.0 % | Apache-2.0 generator, MIT idiom seeds | [Qwen2.5-7B-Instruct](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/tree/a09a35458c702b33eeacc393d103063234e8bc28), [THUOCL 成语](https://github.com/thunlp/THUOCL/blob/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_chengyu.txt) |
+| Synthetic colloquial Chinese (r13) | Short simplified Chinese with THUOCL idioms, 一…就…, 越…越…, split verbs and transit/location phrases | 1.3 % | Apache-2.0 generator and model weights, MIT idiom seeds | [Qwen4-35B-A3B-FP8](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8/tree/4d35041fcd017a5608bd83bb65388757919d029c), [THUOCL 成语](https://github.com/thunlp/THUOCL/blob/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_chengyu.txt) |
 
 LCCC (r2's chat source) is gone since #557: its authors' terms are research-only (CDial-GPT's README:
 仅限科研用途), whatever the MIT tag on its Hugging Face copy says, and it is scraped social-media text with no
-personal-data filtering. The shipped model is r12, trained without it (#557,
+personal-data filtering. The shipped model is r13, trained without it (#557, #620, #638,
 docs/experiments/2026-11-16-chinese-lm.md). CrossWOZ (templates), Common Voice's
 sentences (too few), Johnson8187's dialogues (film subtitles under an MIT tag) and NaturalConv (no clear
 licence) were looked at and left out (#557). Chinese Wiktionary (CC BY-SA 4.0: its headwords of 2 to 8
@@ -59,10 +59,12 @@ its output for Chinese text, the requested pattern or seed, and duplicates. The 
 normalization, deduplication and overlap filter as the rest of the training corpus. The benchmark files are
 accessed only by the corpus builder and overlap check. The synthetic source contributes only to training.
 
-r12 reuses the validated r11 output. It drops the generic chat category and uniformly samples 64 % of each
-remaining category using Python's `random.Random(55712)`. It keeps 91,610 unique lines and 1,239,238 characters
-before packing. Four passes per pack give a 1.0 % character share. The final overlap check found zero matches
-across 10,649 held-out items.
+r13 (#638) replaces r12's Qwen2.5-7B synthetic text with a fresh generation from pinned
+`Qwen/Qwen4-35B-A3B-FP8` (`4d35041fcd017a5608bd83bb65388757919d029c`, Apache-2.0) across five categories
+(`idiom`, `yi-jiu`, `yue-yue`, `split-verb`, and `transit-location`), merged with a 20-line prefix-6 cap and
+deterministic deduplication. It keeps 75,767 unique training lines and 1,670,767 characters before packing.
+Four passes per pack give a 1.3 % character share. The final overlap check found zero matches across 10,563
+held-out items.
 
 **The model's licence** is CC BY-SA 4.0, following docs/plans/android-own-keyboard.md's Decisions 6 for the
 English model, because part of the data (Wikipedia, the meetings) is share-alike. NOTICE credits every source
