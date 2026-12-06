@@ -470,7 +470,31 @@ def write_manifests(out_dir: Path, stats: dict) -> None:
     )
     (out_dir / "SOURCE.txt").write_text("\n".join(lines), encoding="utf-8")
 
-    lic = """SebType wb86.dict License Notice
+    apache_text = (ROOT / "LICENSE-SebType").read_text(encoding="utf-8")
+    lgpl21_text = (ROOT / "LICENSE-LGPL-2.1").read_text(encoding="utf-8")
+    mit_jieba = """The MIT License (MIT)
+
+Copyright (c) 2012-2020 Sun Junyi (fxsjy/jieba)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+"""
+    lic = f"""SebType wb86.dict License Notice
 ================================
 
 The compiled Wubi 86 binary lexicon `wb86.dict` is distributed under the
@@ -481,13 +505,28 @@ It contains strictly zero GPL-only or AGPL-licensed material. It is compiled
 from the following openly licensed upstream works (see SOURCE.txt for exact
 pinned versions and SHA-256 checksums):
 
-- fcitx/libime table-20240108.tar.zst (wbx.txt) — LGPL-2.1-or-later
+- fcitx/libime table-{LIBIME_TABLE_VER}.tar.zst (wbx.txt) — LGPL-2.1-or-later
   Copyright 2002-2005 Yuking <yuking_net@sohu.com>
   Copyright 2014-2026 Weng Xuetian / CSSlayer <wengxt@gmail.com>
   (Used under LGPL-3.0-or-later per the "or any later version" clause.)
 - jieba dict.txt — MIT License (Copyright Sun Junyi)
-- OpenCC 1.1.9 dictionaries — Apache License 2.0 (Copyright Carbo Kuo)
-"""
+- OpenCC {OPENCC_VERSION} dictionaries — Apache License 2.0 (Copyright Carbo Kuo)
+
+========================================================================
+1. jieba — MIT License
+========================================================================
+
+{mit_jieba}
+========================================================================
+2. OpenCC {OPENCC_VERSION} — Apache License 2.0
+========================================================================
+
+{apache_text}
+========================================================================
+3. fcitx/libime (wbx.txt) — GNU Lesser General Public License 2.1 or later
+========================================================================
+
+{lgpl21_text}"""
     (out_dir / "LICENSE").write_text(lic, encoding="utf-8")
 
 

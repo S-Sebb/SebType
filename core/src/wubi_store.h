@@ -73,6 +73,7 @@ class WubiStore {
 
  private:
   int64_t nowSec() const;
+  void saveLocked();
   void rebuildIndex();
   void updateCodeIndex(const std::string &code);
   void appendWal(const LearnedEntry &e);

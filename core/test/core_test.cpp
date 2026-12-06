@@ -529,9 +529,10 @@ TEST(SettingsTest, ChineseSchemeRoundTripAndDefaultUnchanged) {
   EXPECT_EQ(wubi.chineseScheme, ChineseScheme::Wubi86);
   EXPECT_EQ(wubi.serialize(), wubiConf);
 
-  // Case-insensitive alias and explicit pinyin omission
-  EXPECT_EQ(Settings::parse("[Chinese]\nScheme=Wubi\n").chineseScheme, ChineseScheme::Wubi86);
+  // Case-insensitive parsing and explicit pinyin omission
+  EXPECT_EQ(Settings::parse("[Chinese]\nScheme=Wubi86\n").chineseScheme, ChineseScheme::Wubi86);
   EXPECT_EQ(Settings::parse("[Chinese]\nScheme= wubi86 \n").chineseScheme, ChineseScheme::Wubi86);
+  EXPECT_EQ(Settings::parse("[Chinese]\nScheme=wubi\n").chineseScheme, ChineseScheme::Pinyin);
   const Settings py = Settings::parse("[Chinese]\nScheme=pinyin\n");
   EXPECT_EQ(py.chineseScheme, ChineseScheme::Pinyin);
   EXPECT_EQ(py.serialize(), "[Languages]\nOrder=en,zh,ja\n");

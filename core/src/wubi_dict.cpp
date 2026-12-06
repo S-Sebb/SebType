@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <unordered_set>
 
 #ifdef _WIN32
 #define NOMINMAX
@@ -324,6 +325,7 @@ bool WubiDict::parseMapped(const uint8_t *base, size_t size) {
   std::memcpy(&hdr, base, sizeof(hdr));
   if (std::memcmp(hdr.magic, "SBWB", 4) != 0 || hdr.version != 1) return false;
   if (hdr.fileSize != size || hdr.sectionCount == 0 || hdr.sectionCount > 16) return false;
+  if (crc32(base + sizeof(WbDictHeader), size - sizeof(WbDictHeader)) != hdr.crc32) return false;
   const size_t dirBytes = static_cast<size_t>(hdr.sectionCount) * sizeof(SectionDesc);
   if (!spanFits(sizeof(WbDictHeader), dirBytes, size)) return false;
 
@@ -481,17 +483,17 @@ std::vector<LookupMatch> WubiDict::lookupPrefix(std::string_view prefix, size_t 
     if (a.clen != b.clen) return a.clen < b.clen;
     return a.idx < b.idx;
   };
-  const size_t take = std::min(pool.size(), maxResults);
-  if (take < pool.size()) {
-    std::partial_sort(pool.begin(), pool.begin() + static_cast<ptrdiff_t>(take), pool.end(), cmp);
-  } else {
-    std::sort(pool.begin(), pool.end(), cmp);
-  }
+  std::sort(pool.begin(), pool.end(), cmp);
 
-  out.reserve(take);
-  for (size_t i = 0; i < take; ++i) {
-    const WbEntry &e = entries_[pool[i].idx];
-    out.push_back({entryText(e), e.codeKey, e.freq, e.flags});
+  out.reserve(std::min(pool.size(), maxResults));
+  std::unordered_set<std::string_view> seenText;
+  seenText.reserve(std::min(pool.size(), maxResults));
+  for (const auto &r : pool) {
+    const WbEntry &e = entries_[r.idx];
+    const std::string_view text = entryText(e);
+    if (!seenText.insert(text).second) continue;
+    out.push_back({text, e.codeKey, e.freq, e.flags});
+    if (out.size() >= maxResults) break;
   }
   return out;
 }
@@ -569,32 +571,26 @@ std::vector<LookupMatch> WubiDict::lookupWildcard(std::string_view pattern, size
     return a.idx < b.idx;
   };
 
-  const size_t takeExact = std::min(exactMatches.size(), maxResults);
-  if (takeExact < exactMatches.size()) {
-    std::partial_sort(exactMatches.begin(), exactMatches.begin() + static_cast<ptrdiff_t>(takeExact),
-                      exactMatches.end(), cmp);
-  } else {
-    std::sort(exactMatches.begin(), exactMatches.end(), cmp);
-  }
-
+  std::sort(exactMatches.begin(), exactMatches.end(), cmp);
   out.reserve(std::min(maxResults, exactMatches.size() + longerMatches.size()));
-  for (size_t i = 0; i < takeExact; ++i) {
-    const WbEntry &e = entries_[exactMatches[i].idx];
-    out.push_back({entryText(e), e.codeKey, e.freq, e.flags});
+  std::unordered_set<std::string_view> seenText;
+  seenText.reserve(std::min(maxResults, exactMatches.size() + longerMatches.size()));
+  for (const auto &r : exactMatches) {
+    const WbEntry &e = entries_[r.idx];
+    const std::string_view text = entryText(e);
+    if (!seenText.insert(text).second) continue;
+    out.push_back({text, e.codeKey, e.freq, e.flags});
+    if (out.size() >= maxResults) break;
   }
 
   if (out.size() < maxResults && !longerMatches.empty()) {
-    const size_t rem = maxResults - out.size();
-    const size_t takeLonger = std::min(longerMatches.size(), rem);
-    if (takeLonger < longerMatches.size()) {
-      std::partial_sort(longerMatches.begin(), longerMatches.begin() + static_cast<ptrdiff_t>(takeLonger),
-                        longerMatches.end(), cmp);
-    } else {
-      std::sort(longerMatches.begin(), longerMatches.end(), cmp);
-    }
-    for (size_t i = 0; i < takeLonger; ++i) {
-      const WbEntry &e = entries_[longerMatches[i].idx];
-      out.push_back({entryText(e), e.codeKey, e.freq, e.flags});
+    std::sort(longerMatches.begin(), longerMatches.end(), cmp);
+    for (const auto &r : longerMatches) {
+      const WbEntry &e = entries_[r.idx];
+      const std::string_view text = entryText(e);
+      if (!seenText.insert(text).second) continue;
+      out.push_back({text, e.codeKey, e.freq, e.flags});
+      if (out.size() >= maxResults) break;
     }
   }
   return out;

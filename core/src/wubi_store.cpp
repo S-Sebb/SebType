@@ -14,8 +14,12 @@
 #include <unordered_set>
 
 #ifdef _WIN32
+#define NOMINMAX
 #include <io.h>
+#include <windows.h>
 #else
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 
@@ -75,6 +79,77 @@ bool atomicWriteFile(const fs::path &p, std::string_view data) {
     return false;
   }
   return true;
+}
+
+// Per-profile advisory file lock serializing WAL appends, compaction, reload, and forget across processes/instances.
+class ProfileLock {
+ public:
+  explicit ProfileLock(const std::string &userDir) {
+    if (userDir.empty()) return;
+    std::error_code ec;
+    const fs::path dir = u8path(userDir);
+    fs::create_directories(dir, ec);
+    const fs::path lockPath = dir / "wb86_learned.lock";
+#ifdef _WIN32
+    handle_ = CreateFileW(lockPath.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                          OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle_ != INVALID_HANDLE_VALUE) {
+      OVERLAPPED ov{};
+      if (LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov)) {
+        locked_ = true;
+      }
+    }
+#else
+    fd_ = ::open(lockPath.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (fd_ >= 0 && ::flock(fd_, LOCK_EX) == 0) {
+      locked_ = true;
+    }
+#endif
+  }
+
+  ~ProfileLock() {
+#ifdef _WIN32
+    if (handle_ != INVALID_HANDLE_VALUE) {
+      if (locked_) {
+        OVERLAPPED ov{};
+        UnlockFileEx(handle_, 0, MAXDWORD, MAXDWORD, &ov);
+      }
+      CloseHandle(handle_);
+    }
+#else
+    if (fd_ >= 0) {
+      if (locked_) ::flock(fd_, LOCK_UN);
+      ::close(fd_);
+    }
+#endif
+  }
+
+  ProfileLock(const ProfileLock &) = delete;
+  ProfileLock &operator=(const ProfileLock &) = delete;
+
+ private:
+#ifdef _WIN32
+  HANDLE handle_ = INVALID_HANDLE_VALUE;
+#else
+  int fd_ = -1;
+#endif
+  bool locked_ = false;
+};
+
+void mergeEntryInto(std::map<std::pair<std::string, std::string>, LearnedEntry> &dst, const LearnedEntry &e) {
+  auto key = std::make_pair(e.code, e.text);
+  auto it = dst.find(key);
+  if (it == dst.end()) {
+    dst.emplace(std::move(key), e);
+    return;
+  }
+  auto &cur = it->second;
+  if (e.lastTime > cur.lastTime) {
+    cur = e;
+  } else if (e.lastTime == cur.lastTime) {
+    if (e.deleted && !cur.deleted) cur = e;
+    else if (e.deleted == cur.deleted && e.commits > cur.commits) cur.commits = e.commits;
+  }
 }
 
 bool hasControlChar(std::string_view s) {
@@ -230,6 +305,7 @@ void WubiStore::reload() {
   }
 
   const fs::path dir = u8path(userDir_);
+  ProfileLock lock(userDir_);
 
   // 1. Forgotten watermarks
   const std::string forgData = readFile(dir / "wb86_learned.forgotten");
@@ -237,16 +313,14 @@ void WubiStore::reload() {
 
   // 2. Own wb86_learned.tsv + WAL replay
   for (const auto &e : parseLearnedTsv(readFile(dir / "wb86_learned.tsv"))) {
-    auto key = std::make_pair(e.code, e.text);
-    auto it = own_.find(key);
-    if (it == own_.end() || e.lastTime >= it->second.lastTime) own_[key] = e;
+    mergeEntryInto(own_, e);
   }
   const std::string walData = readFile(dir / "wb86_learned.wal");
   const bool hadWal = !walData.empty();
   for (const auto &e : parseLearnedTsv(walData)) {
-    own_[{e.code, e.text}] = e;
+    mergeEntryInto(own_, e);
   }
-  if (hadWal) save();
+  if (hadWal) saveLocked();
 
   // 3. Synced devices' wb86_learned.txt
   std::error_code ec;
@@ -327,14 +401,9 @@ void WubiStore::loadSharedZhMyWords() {
       if (parseInt64(trim(line.substr(t2 + 1)), parsed)) weight = parsed;
     }
     // Derive the canonical Wubi 86 code for Han phrases so shared My words work seamlessly in Wubi mode.
-    // For non-Han custom shortcuts (e.g. "SebType\tsbtp"), accept a valid 1..4 char 'a'..'y' code directly.
-    std::string code;
-    if (dict_ && isAllHan(word)) {
-      code = dict_->encodePhrase(word);
-    }
-    if (!isValidWubiCode(code) && isValidWubiCode(rawCode)) {
-      code = rawCode;
-    }
+    // Never interpret zh_my_words.tsv's Pinyin column as a Wubi code (explicit Wubi shortcuts belong in wb86_my_words.tsv).
+    if (!dict_ || !isAllHan(word)) continue;
+    std::string code = dict_->encodePhrase(word);
     if (!isValidWubiCode(code)) continue;
     myWords_.push_back({std::move(code), std::move(word),
                         static_cast<int32_t>(std::clamp<int64_t>(weight, 0, INT32_MAX)), true});
@@ -466,6 +535,7 @@ void WubiStore::updateCodeIndex(const std::string &code) {
 
 void WubiStore::appendWal(const LearnedEntry &e) {
   if (userDir_.empty()) return;
+  ProfileLock lock(userDir_);
   std::error_code ec;
   const fs::path dir = u8path(userDir_);
   fs::create_directories(dir, ec);
@@ -475,15 +545,50 @@ void WubiStore::appendWal(const LearnedEntry &e) {
   out << e.code << '\t' << e.text << '\t' << e.commits << '\t' << e.lastTime << '\t' << (e.deleted ? '1' : '0') << '\n';
   out.flush();
   ++walWrites_;
-  if (walWrites_ >= kCompactThreshold) save();
+  if (walWrites_ >= kCompactThreshold) saveLocked();
 }
 
 void WubiStore::save() {
   if (userDir_.empty()) return;
+  ProfileLock lock(userDir_);
+  saveLocked();
+}
+
+void WubiStore::saveLocked() {
+  if (userDir_.empty()) return;
+  const fs::path dir = u8path(userDir_);
+
+  // Merge any concurrent on-disk updates (.forgotten, .tsv, .wal) under the profile lock before compacting.
+  const std::string forgData = readFile(dir / "wb86_learned.forgotten");
+  if (!forgData.empty()) {
+    const ForgottenState diskForg = parseForgotten(forgData);
+    forgotten_.here = std::max(forgotten_.here, diskForg.here);
+    for (const auto &[dev, t] : diskForg.devices) {
+      forgotten_.devices[dev] = std::max(forgotten_.devices[dev], t);
+    }
+  }
+  const size_t beforeSize = own_.size();
+  bool mergedFromDisk = false;
+  auto mergeDisk = [&](const std::vector<LearnedEntry> &entries) {
+    for (const auto &e : entries) {
+      if (e.lastTime <= forgotten_.here) continue;
+      auto key = std::make_pair(e.code, e.text);
+      auto it = own_.find(key);
+      if (it == own_.end() || e.lastTime > it->second.lastTime ||
+          (e.lastTime == it->second.lastTime && (e.deleted != it->second.deleted || e.commits > it->second.commits))) {
+        mergeEntryInto(own_, e);
+        mergedFromDisk = true;
+      }
+    }
+  };
+  mergeDisk(parseLearnedTsv(readFile(dir / "wb86_learned.tsv")));
+  mergeDisk(parseLearnedTsv(readFile(dir / "wb86_learned.wal")));
+
   std::vector<LearnedEntry> live;
   std::vector<LearnedEntry> tombstones;
   live.reserve(own_.size());
   for (const auto &[k, e] : own_) {
+    if (e.lastTime <= forgotten_.here) continue;
     if (e.deleted) tombstones.push_back(e);
     else live.push_back(e);
   }
@@ -501,11 +606,13 @@ void WubiStore::save() {
   all.insert(all.end(), live.begin(), live.end());
   all.insert(all.end(), tombstones.begin(), tombstones.end());
 
-  const fs::path dir = u8path(userDir_);
   if (atomicWriteFile(dir / "wb86_learned.tsv", formatLearnedTsv(all))) {
     std::error_code ec;
     fs::remove(dir / "wb86_learned.wal", ec);
     walWrites_ = 0;
+  }
+  if (mergedFromDisk || own_.size() != beforeSize) {
+    rebuildIndex();
   }
 }
 
@@ -557,12 +664,22 @@ bool WubiStore::removeLearned(std::string_view code, std::string_view simplified
   if (!found) return false;
 
   const int64_t now = nowSec();
+  int64_t maxAcceptedTime = 0;
+  if (auto sit = syncedByCode_.find(codeStr); sit != syncedByCode_.end()) {
+    for (const auto &[dev, se] : sit->second) {
+      if (se.text != simplifiedText || se.deleted) continue;
+      if (se.lastTime < kEarliestTime || se.lastTime > now + kMaxFutureSkew) continue;
+      if (auto fit = forgotten_.devices.find(dev); fit != forgotten_.devices.end() && se.lastTime <= fit->second)
+        continue;
+      maxAcceptedTime = std::max(maxAcceptedTime, se.lastTime);
+    }
+  }
   auto key = std::make_pair(codeStr, std::string(simplifiedText));
   auto &entry = own_[key];
   entry.code = codeStr;
   entry.text = std::string(simplifiedText);
   entry.commits = 0;
-  int64_t stamp = std::max(now, entry.lastTime + 1);
+  int64_t stamp = std::max({now, entry.lastTime + 1, maxAcceptedTime});
   if (forgotten_.here > 0 && stamp <= forgotten_.here) stamp = forgotten_.here + 1;
   entry.lastTime = std::min(stamp, now + kMaxFutureSkew);
   entry.deleted = true;
@@ -573,6 +690,7 @@ bool WubiStore::removeLearned(std::string_view code, std::string_view simplified
 
 void WubiStore::forget() {
   forgetError_.clear();
+  ProfileLock lock(userDir_);
   const int64_t now = nowSec();
   forgotten_.here = std::max(now, forgotten_.here + 1);
   for (const auto &[dev, entries] : synced_) {

@@ -80,7 +80,7 @@ ChineseScheme parseChineseScheme(std::string_view value) {
   while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back()))) value.remove_suffix(1);
   std::string lower(value.size(), '\0');
   std::ranges::transform(value, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  if (lower == "wubi86" || lower == "wubi") return ChineseScheme::Wubi86;
+  if (lower == "wubi86") return ChineseScheme::Wubi86;
   return ChineseScheme::Pinyin;
 }
 }  // namespace
