@@ -239,7 +239,7 @@ bool encodeReading(std::string_view reading, std::vector<uint8_t> &out) {
 
 // --- IEEE CRC-32 ---
 
-uint32_t crc32(const uint8_t *data, size_t len) {
+uint32_t crc32Update(uint32_t crc, const uint8_t *data, size_t len) {
   static const auto kTable = [] {
     std::array<uint32_t, 256> t{};
     for (uint32_t i = 0; i < 256; ++i) {
@@ -249,10 +249,12 @@ uint32_t crc32(const uint8_t *data, size_t len) {
     }
     return t;
   }();
-  uint32_t c = 0xFFFFFFFFu;
+  uint32_t c = crc ^ 0xFFFFFFFFu;
   for (size_t i = 0; i < len; ++i) c = kTable[(c ^ data[i]) & 0xFFu] ^ (c >> 8);
   return c ^ 0xFFFFFFFFu;
 }
+
+uint32_t crc32(const uint8_t *data, size_t len) { return crc32Update(0, data, len); }
 
 // --- JaDict lifecycle & mmap ---
 
@@ -388,11 +390,21 @@ bool JaDict::openFile(const std::string &path, int64_t offset, int64_t length) {
     CloseHandle(fh);
     return false;
   }
+  const uint8_t *viewPtr = static_cast<const uint8_t *>(base) + delta;
+  if ((reinterpret_cast<uintptr_t>(viewPtr) % 8) != 0) {
+    // Subrange offset is not 8-byte aligned (e.g. an APK entry at offset % 8 != 0):
+    // copy into aligned heap storage so typed struct/uint64_t reads never trigger UB.
+    std::vector<uint8_t> aligned(viewPtr, viewPtr + static_cast<size_t>(len));
+    UnmapViewOfFile(base);
+    CloseHandle(mh);
+    CloseHandle(fh);
+    return openBuffer(std::move(aligned));
+  }
   fileHandle_ = fh;
   mapHandle_ = mh;
   mapBase_ = base;
   mapSize_ = mapLen;
-  if (!parseMapped(static_cast<const uint8_t *>(base) + delta, static_cast<size_t>(len))) {
+  if (!parseMapped(viewPtr, static_cast<size_t>(len))) {
     close();
     return false;
   }
@@ -419,9 +431,15 @@ bool JaDict::openFile(const std::string &path, int64_t offset, int64_t length) {
   void *base = ::mmap(nullptr, mapLen, PROT_READ, MAP_PRIVATE, fd, static_cast<off_t>(alignedOff));
   ::close(fd);
   if (base == MAP_FAILED) return false;
+  const uint8_t *viewPtr = static_cast<const uint8_t *>(base) + delta;
+  if ((reinterpret_cast<uintptr_t>(viewPtr) % 8) != 0) {
+    std::vector<uint8_t> aligned(viewPtr, viewPtr + static_cast<size_t>(len));
+    ::munmap(base, mapLen);
+    return openBuffer(std::move(aligned));
+  }
   mapBase_ = base;
   mapSize_ = mapLen;
-  if (!parseMapped(static_cast<const uint8_t *>(base) + delta, static_cast<size_t>(len))) {
+  if (!parseMapped(viewPtr, static_cast<size_t>(len))) {
     close();
     return false;
   }
@@ -434,24 +452,12 @@ bool JaDict::verifyChecksum() const {
   JaDictHeader hdr{};
   std::memcpy(&hdr, data_, sizeof(hdr));
   if (hdr.fileSize != size_) return false;
-  // Compute CRC-32 over header with crc32 field zeroed, followed by the rest of the file.
   std::array<uint8_t, sizeof(JaDictHeader)> hdrCopy{};
   std::memcpy(hdrCopy.data(), data_, sizeof(hdr));
   std::memset(hdrCopy.data() + 16, 0, 4);
-
-  static const auto kTable = [] {
-    std::array<uint32_t, 256> t{};
-    for (uint32_t i = 0; i < 256; ++i) {
-      uint32_t c = i;
-      for (int k = 0; k < 8; ++k) c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
-      t[i] = c;
-    }
-    return t;
-  }();
-  uint32_t c = 0xFFFFFFFFu;
-  for (uint8_t b : hdrCopy) c = kTable[(c ^ b) & 0xFFu] ^ (c >> 8);
-  for (size_t i = sizeof(JaDictHeader); i < size_; ++i) c = kTable[(c ^ data_[i]) & 0xFFu] ^ (c >> 8);
-  return (c ^ 0xFFFFFFFFu) == hdr.crc32;
+  uint32_t c = crc32Update(0, hdrCopy.data(), hdrCopy.size());
+  c = crc32Update(c, data_ + sizeof(JaDictHeader), size_ - sizeof(JaDictHeader));
+  return c == hdr.crc32;
 }
 
 void JaDict::warm() const {
@@ -464,6 +470,7 @@ void JaDict::warm() const {
 
 bool JaDict::parseMapped(const uint8_t *base, size_t size) {
   if (!base || size < sizeof(JaDictHeader)) return false;
+  if ((reinterpret_cast<uintptr_t>(base) % 8) != 0) return false;
   JaDictHeader hdr{};
   std::memcpy(&hdr, base, sizeof(hdr));
   if (std::memcmp(hdr.magic, "SBJA", 4) != 0) return false;

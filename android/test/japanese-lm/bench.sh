@@ -153,7 +153,13 @@ fi
 
 ja_dict=${JA_DICT:-}
 if ((need_ja_dict)) && [[ -z $ja_dict ]]; then
-  ja_dict=$CACHE/japanese-lm/ja-dict/ja.dict
+  ja_dict_hash=$(sha256sum data/japanese/build.py \
+    engines/mozc/src/data/dictionary_oss/id.def \
+    engines/mozc/src/data/rules/boundary.def \
+    engines/mozc/src/data/rules/segmenter.def \
+    engines/mozc/src/data/preedit/romanji-hiragana.tsv \
+    android/app/src/main/assets/emoji/emoji.txt | sha256sum | head -c 12)
+  ja_dict=$CACHE/japanese-lm/ja-dict-$ja_dict_hash/ja.dict
   if [[ ! -s $ja_dict ]]; then
     python3 data/japanese/build.py --out "$(dirname "$ja_dict")" --cache "$CACHE/japanese" >> "$out/build.log" 2>&1
   fi

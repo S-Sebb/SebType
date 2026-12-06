@@ -402,6 +402,7 @@ class JapaneseEngine final : public Engine {
     RomajiBuffer::Snapshot romaji;
     std::vector<BunsetsuSegment> segments;
     size_t focusedSeg = 0;
+    int predCursor = -1;
     State prevState = State::Composition;
   };
 
@@ -434,6 +435,15 @@ class JapaneseEngine final : public Engine {
     windowVisible_ = false;
     if (state_ == State::Composition || state_ == State::Prediction) {
       refreshSuggestions();
+      if (state_ == State::Prediction) {
+        if (suggestions_.empty()) {
+          state_ = State::Composition;
+          predCursor_ = -1;
+        } else {
+          predCursor_ = std::clamp(snap.predCursor >= 0 ? snap.predCursor : 0, 0,
+                                   static_cast<int>(suggestions_.size()) - 1);
+        }
+      }
     }
     if (touch_) refreshTouchList();
     return true;
@@ -446,6 +456,7 @@ class JapaneseEngine final : public Engine {
     snap.romaji = romaji_.snapshot();
     snap.segments = segments_;
     snap.focusedSeg = focusedSeg_;
+    snap.predCursor = predCursor_;
     snap.prevState = prevState;
     undoSnapshot_ = std::move(snap);
   }
@@ -614,10 +625,9 @@ class JapaneseEngine final : public Engine {
   void enterConversion(bool withoutHistory) {
     romaji_.finalizePending();
     const std::string read = romaji_.reading(true);
-    const std::string raw = romaji_.rawAscii();
     if (read.empty()) return;
     noHistory_ = withoutHistory;
-    ConversionResult res = lattice_.convert(read, raw, &store_, !withoutHistory);
+    ConversionResult res = lattice_.convert(read, &store_, !withoutHistory);
     if (res.segments.empty()) return;
     segments_ = std::move(res.segments);
     // Attach exact raw slices from RomajiBuffer
@@ -703,8 +713,7 @@ class JapaneseEngine final : public Engine {
   void resizeFocusedSegment(int delta) {
     if (state_ != State::Conversion || focusedSeg_ >= segments_.size()) return;
     const std::string fullRead = romaji_.reading(true);
-    const std::string fullRaw = romaji_.rawAscii();
-    if (lattice_.resizeSegment(segments_, focusedSeg_, delta, fullRead, fullRaw, &store_, !noHistory_)) {
+    if (lattice_.resizeSegment(segments_, focusedSeg_, delta, fullRead, &store_, !noHistory_)) {
       for (auto &seg : segments_) seg.raw = romaji_.rawSlice(seg.startChar, seg.endChar);
       windowVisible_ = false;
       f9Cycle_ = f10Cycle_ = 0;
@@ -712,6 +721,7 @@ class JapaneseEngine final : public Engine {
   }
 
   bool deleteSelectedLearnedCandidate() {
+    if (!learning_) return false;
     if (state_ == State::Conversion && focusedSeg_ < segments_.size()) {
       ensureSegmentCandidates(focusedSeg_);
       auto &seg = segments_[focusedSeg_];

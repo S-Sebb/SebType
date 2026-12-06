@@ -34,6 +34,7 @@ uint8_t charToKanaId(char32_t cp);
 bool encodeReading(std::string_view reading, std::vector<uint8_t> &out);
 
 // IEEE CRC-32 (shared with unit tests that build in-memory SBJA fixtures).
+uint32_t crc32Update(uint32_t crc, const uint8_t *data, size_t len);
 uint32_t crc32(const uint8_t *data, size_t len);
 
 // --- Binary on-disk structures (little-endian, 8-byte aligned sections) ---

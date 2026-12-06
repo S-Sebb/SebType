@@ -1231,7 +1231,7 @@ def write_manifests(
 
     lines = [
         "SebType Japanese Binary Dictionary (ja.dict, SBJA v1)",
-        "Output License: CC BY-SA 4.0 (zero GPL/AGPL/NC sources)",
+        "Compiled Output License: CC BY-SA 4.0 (zero GPL/AGPL/NC sources)",
         "",
         "Compiled from the following openly licensed sources:",
         "",
@@ -1243,6 +1243,42 @@ def write_manifests(
             lines.append(f"  URL: {s['url']}")
         if "sha256" in s:
             lines.append(f"  SHA-256: {s['sha256']}")
+
+    lines += [
+        "",
+        "========================================================================",
+        "UPSTREAM COPYRIGHT NOTICES AND LICENSE TERMS",
+        "========================================================================",
+        "",
+        "--- WorksApplications SudachiDict (Apache-2.0) ---",
+        "Copyright (c) Works Applications Co., Ltd.",
+        "Licensed under the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).",
+        "",
+        "--- EDRDG JMdict (CC BY-SA 4.0) ---",
+        "This dictionary uses the JMdict dictionary files, the property of the Electronic",
+        "Dictionary Research and Development Group (EDRDG), used in conformance with the",
+        "Group's licence (Creative Commons Attribution-ShareAlike 4.0 International,",
+        "https://creativecommons.org/licenses/by-sa/4.0/).",
+        "",
+        "--- Unicode CLDR Emoji Annotations (Unicode-3.0) ---",
+        "Copyright (c) 1991-2026 Unicode, Inc. All rights reserved.",
+        "Distributed under the Terms of Use in https://www.unicode.org/copyright.html",
+        "(Unicode License v3 / https://www.unicode.org/license.txt).",
+        "",
+    ]
+
+    mozc_license = mozc_data.parent.parent / "LICENSE"
+    if mozc_license.is_file():
+        lines += [
+            "--- Mozc OSS, NAIST IPAdic, ICOT Free Software & Okinawa Dictionary ---",
+            mozc_license.read_text(encoding="utf-8").rstrip(),
+            "",
+        ]
+    else:
+        raise RuntimeError(
+            f"Required upstream Mozc/NAIST/ICOT license file not found at {mozc_license}"
+        )
+
     (out_dir / "LICENSE-DATA.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

@@ -555,13 +555,9 @@ std::vector<JaCandidate> JaLattice::runAStarNBest(const std::vector<std::vector<
 }
 
 std::vector<BunsetsuSegment> JaLattice::groupBunsetsu(const std::vector<LatticeNode> &path, const SpanSlice &sl,
-                                                      std::string_view fullReading, std::string_view fullRaw,
-                                                      size_t baseCharOffset) const {
+                                                      std::string_view fullReading, size_t baseCharOffset) const {
   std::vector<BunsetsuSegment> segs;
   if (path.empty()) return segs;
-
-  // Approximate raw slice mapping proportionally if lengths differ (exact slice is handled by RomajiBuffer in japanese.cpp).
-  const size_t totalM = sl.M;
 
   BunsetsuSegment cur;
   cur.startChar = baseCharOffset + path[0].start;
@@ -576,11 +572,6 @@ std::vector<BunsetsuSegment> JaLattice::groupBunsetsu(const std::vector<LatticeN
   auto flushCur = [&]() {
     cur.reading = std::string(
         fullReading.substr(sl.charOff[curLocalStart], sl.charOff[curLocalEnd] - sl.charOff[curLocalStart]));
-    if (!fullRaw.empty() && totalM > 0) {
-      const size_t rStart = (curLocalStart * fullRaw.size()) / totalM;
-      const size_t rEnd = (curLocalEnd * fullRaw.size()) / totalM;
-      cur.raw = std::string(fullRaw.substr(rStart, rEnd - rStart));
-    }
     segs.push_back(std::move(cur));
   };
 
@@ -611,8 +602,7 @@ std::vector<BunsetsuSegment> JaLattice::groupBunsetsu(const std::vector<LatticeN
   return segs;
 }
 
-ConversionResult JaLattice::convert(std::string_view reading, std::string_view rawAscii, const JaStore *store,
-                                    bool useHistory) const {
+ConversionResult JaLattice::convert(std::string_view reading, const JaStore *store, bool useHistory) const {
   ConversionResult out;
   const SpanSlice sl = sliceReading(reading);
   if (sl.M == 0) return out;
@@ -633,13 +623,12 @@ ConversionResult JaLattice::convert(std::string_view reading, std::string_view r
   }
 
   out.totalCost = best.totalCost;
-  out.segments = groupBunsetsu(best.nodes, sl, reading, rawAscii, 0);
+  out.segments = groupBunsetsu(best.nodes, sl, reading, 0);
   return out;
 }
 
 bool JaLattice::resizeSegment(std::vector<BunsetsuSegment> &segments, size_t focusIdx, int deltaChars,
-                              std::string_view fullReading, std::string_view fullRaw, const JaStore *store,
-                              bool useHistory) const {
+                              std::string_view fullReading, const JaStore *store, bool useHistory) const {
   if (focusIdx >= segments.size() || deltaChars == 0) return false;
   const SpanSlice fullSl = sliceReading(fullReading);
   const size_t totalM = fullSl.M;
@@ -663,11 +652,6 @@ bool JaLattice::resizeSegment(std::vector<BunsetsuSegment> &segments, size_t foc
   resized.startChar = segStart;
   resized.endChar = newEnd;
   resized.reading = std::string(segRead);
-  if (!fullRaw.empty()) {
-    const size_t rStart = (segStart * fullRaw.size()) / totalM;
-    const size_t rEnd = (newEnd * fullRaw.size()) / totalM;
-    resized.raw = std::string(fullRaw.substr(rStart, rEnd - rStart));
-  }
   if (!segPath.nodes.empty()) {
     for (const auto &n : segPath.nodes) resized.surface += n.surface;
     resized.lid = segPath.nodes.front().lid;
@@ -688,9 +672,7 @@ bool JaLattice::resizeSegment(std::vector<BunsetsuSegment> &segments, size_t foc
     const SpanSlice tailSl = sliceReading(tailRead);
     const auto tailLat = buildLattice(tailRead, tailSl, store, useHistory, false);
     const ViterbiPath tailPath = runViterbi(tailLat, tailSl.M, segments.back().rid, 0);
-    std::string_view tailRaw;
-    if (!fullRaw.empty()) tailRaw = fullRaw.substr((newEnd * fullRaw.size()) / totalM);
-    auto tailSegs = groupBunsetsu(tailPath.nodes, tailSl, tailRead, tailRaw, newEnd);
+    auto tailSegs = groupBunsetsu(tailPath.nodes, tailSl, tailRead, newEnd);
     for (auto &ts : tailSegs) segments.push_back(std::move(ts));
   }
   return true;
@@ -952,14 +934,14 @@ std::vector<JaCandidate> JaLattice::predict(std::string_view reading, std::strin
   }
 
   std::sort(pool.begin(), pool.end(), [](const JaCandidate &a, const JaCandidate &b) { return a.cost < b.cost; });
-  for (auto &c : pool) pushUnique(std::move(c));
 
-  // 4. Symbols / Emoji on exact reading match
+  // 4. Collect up to 3 exact-reading symbols/brackets/emoji and insert them right after the top 4
+  // pool candidates so common readings (e.g. かっこ -> 「」, まる -> ○, ほし -> ☆) are never crowded out.
+  std::vector<JaCandidate> symCands;
   if (dict_ && dict_->valid()) {
     const auto syms = dict_->lookupSymbols(reading);
-    int symAdded = 0;
     for (const auto &s : syms) {
-      if (symAdded >= 3 || static_cast<int>(out.size()) >= maxCandidates) break;
+      if (symCands.size() >= 3) break;
       JaCandidate c;
       c.text = std::string(s.value);
       c.reading = std::string(reading);
@@ -967,10 +949,20 @@ std::vector<JaCandidate> JaLattice::predict(std::string_view reading, std::strin
       c.cursorOffset = s.cursorOffset;
       c.lid = nounPos_;
       c.rid = nounPos_;
-      pushUnique(std::move(c));
-      ++symAdded;
+      symCands.push_back(std::move(c));
     }
   }
+
+  size_t poolEmitted = 0;
+  for (auto &c : pool) {
+    if (poolEmitted == 4 && !symCands.empty()) {
+      for (auto &sc : symCands) pushUnique(std::move(sc));
+      symCands.clear();
+    }
+    pushUnique(std::move(c));
+    ++poolEmitted;
+  }
+  for (auto &sc : symCands) pushUnique(std::move(sc));
 
   // 5. Fallback hiragana / katakana / raw ASCII
   {

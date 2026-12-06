@@ -120,7 +120,9 @@ class JaStore {
  private:
   int64_t nowSec() const;
   void migrateFromLegacyMozc();
+  void loadMigratedPrefs();
   void rebuildIndex();
+  void rebuildReading(const std::string &reading);
   void appendWal(const JaLearnedEntry &e);
   void loadUserWordFiles();
   void loadBigrams();
@@ -137,6 +139,9 @@ class JaStore {
   std::map<std::pair<std::string, std::string>, JaLearnedEntry> own_;
   // Synced devices' learned entries: deviceId -> entries
   std::map<std::string, std::vector<JaLearnedEntry>> synced_;
+  // Incremental per-reading lookup indices for O(1) learn()/removeLearned() updates
+  std::unordered_map<std::string, std::vector<std::pair<std::string, JaLearnedEntry>>> syncedByReading_;
+  std::unordered_map<std::string, std::vector<JaUserWord>> userWordsByReading_;
   JaForgottenState forgotten_;
   int walWrites_ = 0;
 

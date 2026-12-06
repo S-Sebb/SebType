@@ -812,29 +812,29 @@ TEST(JaLatticeTest, BunsetsuSegmentationResizeAndPrediction) {
   lat.init(&dict, false);
 
   // Multi-bunsetsu sentence: わたしはがくせいです -> 私は | 学生です
-  auto res = lat.convert("わたしはがくせいです", "watashihagakuseidesu", nullptr, true);
+  auto res = lat.convert("わたしはがくせいです", nullptr, true);
   ASSERT_EQ(res.segments.size(), 2u);
   EXPECT_EQ(res.segments[0].surface, "私は");
   EXPECT_EQ(res.segments[1].surface, "学生です");
 
   // Segment resize: shrink first segment "わたしは" (4 chars) by -1 -> "わたし" + "はがくせいです"
-  ASSERT_TRUE(lat.resizeSegment(res.segments, 0, -1, "わたしはがくせいです", "watashihagakuseidesu", nullptr, true));
+  ASSERT_TRUE(lat.resizeSegment(res.segments, 0, -1, "わたしはがくせいです", nullptr, true));
   EXPECT_EQ(res.segments[0].reading, "わたし");
   EXPECT_EQ(res.segments[0].surface, "私");
 
   // Bigram disambiguation: はしをわたる -> 橋を渡る (bigram boosts 橋 -> 渡る)
-  auto bres = lat.convert("はしをわたる", "hashiwowataru", nullptr, true);
+  auto bres = lat.convert("はしをわたる", nullptr, true);
   std::string joined;
   for (const auto &s : bres.segments) joined += s.surface;
   EXPECT_EQ(joined, "橋を渡る");
 
   // Reading correction: ふいんき -> 雰囲気
-  auto rres = lat.convert("ふいんき", "fuinki", nullptr, true);
+  auto rres = lat.convert("ふいんき", nullptr, true);
   ASSERT_EQ(rres.segments.size(), 1u);
   EXPECT_EQ(rres.segments[0].surface, "雰囲気");
 
   // Pass 2 typo recovery: transposed にほごん -> 日本語
-  auto tres = lat.convert("にほごん", "nihogon", nullptr, true);
+  auto tres = lat.convert("にほごん", nullptr, true);
   ASSERT_FALSE(tres.segments.empty());
   EXPECT_EQ(tres.segments[0].surface, "日本語");
 
@@ -1222,4 +1222,185 @@ TEST(JapaneseEngineTest, PcSegmentNavigationResizeF2PredictionAndCtrlDelete) {
   EXPECT_EQ(eng->preedit().text(), "Google");
   eng->key({kReturn});
   EXPECT_EQ(eng->takeCommit(), "Google");
+}
+
+TEST(JaDictTest, OpensUnalignedOffsetSubrangeSafely) {
+  TempDir tmp("mmap_unaligned");
+  auto dictBytes = buildStandardFixture();
+  const fs::path apk = tmp.path / "unaligned.apk";
+  {
+    std::ofstream f(apk, std::ios::binary);
+    std::string prefix(4, 'X');  // 4-byte offset (not 8-byte aligned!)
+    f.write(prefix.data(), static_cast<std::streamsize>(prefix.size()));
+    f.write(reinterpret_cast<const char *>(dictBytes.data()), static_cast<std::streamsize>(dictBytes.size()));
+  }
+  JaDict dict;
+  ASSERT_TRUE(dict.openFile(apk.string(), 4, static_cast<int64_t>(dictBytes.size())));
+  EXPECT_TRUE(dict.valid());
+  EXPECT_EQ(dict.connCost(1, 2), 128);
+  EXPECT_EQ(dict.connCost(3, 3), 2048);
+}
+
+TEST(JaStoreTest, DecodesUtf16AndShiftJisUserDictionaries) {
+  // UTF-16 LE with BOM: "せぶ\tSebType\t名詞\n"
+  const std::u16string u16 = u"!Microsoft IME Dictionary Tool\r\nせぶ\tSebType\t名詞\r\n";
+  std::string utf16Le = "\xFF\xFE";
+  std::string utf16Be = "\xFE\xFF";
+  for (char16_t ch : u16) {
+    utf16Le.push_back(static_cast<char>(ch & 0xFF));
+    utf16Le.push_back(static_cast<char>((ch >> 8) & 0xFF));
+    utf16Be.push_back(static_cast<char>((ch >> 8) & 0xFF));
+    utf16Be.push_back(static_cast<char>(ch & 0xFF));
+  }
+  auto wLe = JaStore::parseUserDictText(utf16Le);
+  ASSERT_EQ(wLe.size(), 1u);
+  EXPECT_EQ(wLe[0].reading, "せぶ");
+  EXPECT_EQ(wLe[0].surface, "SebType");
+
+  auto wBe = JaStore::parseUserDictText(utf16Be);
+  ASSERT_EQ(wBe.size(), 1u);
+  EXPECT_EQ(wBe[0].reading, "せぶ");
+  EXPECT_EQ(wBe[0].surface, "SebType");
+
+  // Shift-JIS / CP932: "!!ATOK_TANGO_TEXT_HEADER_1\r\nあいう\tテスト\t名詞\r\n"
+  // Shift-JIS bytes: あ=82A0 い=82A2 う=82A4, テ=8365 ス=8358 ト=8367, 名=96BC 詞=8E8C
+  const std::string sjis =
+      "!!ATOK_TANGO_TEXT_HEADER_1\r\n"
+      "\x82\xA0\x82\xA2\x82\xA4\t\x83\x65\x83\x58\x83\x67\t\x96\xBC\x8E\x8C\r\n";
+  auto wSjis = JaStore::parseUserDictText(sjis);
+  ASSERT_EQ(wSjis.size(), 1u);
+  EXPECT_EQ(wSjis[0].reading, "あいう");
+  EXPECT_EQ(wSjis[0].surface, "テスト");
+  EXPECT_EQ(wSjis[0].posType, kPosNoun);
+}
+
+TEST(JaStoreTest, FailedMigrationRetriesAndHalfWidthSpacePersistsAcrossRestart) {
+  TempDir tmp("migrate_retry");
+  const fs::path mozcDir = tmp.path / "mozc";
+  const fs::path userDir = tmp.path / "ja";
+  fs::create_directories(mozcDir);
+  fs::create_directories(userDir);
+
+  // Obstruct ja_imported with a regular file so custom dictionary migration fails
+  {
+    std::ofstream block(userDir / "ja_imported");
+    block << "obstruction";
+  }
+  {
+    std::string e;
+    pbBytesField(e, 1, "ほか");
+    pbBytesField(e, 2, "他辞書");
+    pbVarintField(e, 5, 1);
+    std::string d;
+    pbBytesField(d, 3, "CustomDict");
+    pbBytesField(d, 4, e);
+    std::string storage;
+    pbBytesField(storage, 2, d);
+    std::ofstream f(mozcDir / "user_dictionary.db", std::ios::binary);
+    f.write(storage.data(), static_cast<std::streamsize>(storage.size()));
+  }
+  {
+    std::string cfg;
+    pbVarintField(cfg, 47, 2);  // half-width space
+    std::ofstream f(mozcDir / "config1.db", std::ios::binary);
+    f.write(cfg.data(), static_cast<std::streamsize>(cfg.size()));
+  }
+
+  JaDict dict;
+  ASSERT_TRUE(dict.openBuffer(buildStandardFixture()));
+
+  // First attempt fails on ja_imported -> MUST NOT write ja_migrated.stamp!
+  JaStore first;
+  first.init(userDir.string(), mozcDir.string(), &dict);
+  EXPECT_FALSE(fs::exists(userDir / "ja_migrated.stamp"));
+
+  // Remove obstruction -> second attempt succeeds and writes stamp + half_width_space!
+  fs::remove(userDir / "ja_imported");
+  JaStore second;
+  second.init(userDir.string(), mozcDir.string(), &dict);
+  EXPECT_TRUE(fs::exists(userDir / "ja_migrated.stamp"));
+  ASSERT_EQ(second.lookupExact("ほか").size(), 1u);
+  ASSERT_TRUE(second.migratedHalfWidthSpace().has_value());
+  EXPECT_TRUE(*second.migratedHalfWidthSpace());
+
+  // Third launch (restart after migration): migrated halfWidthSpace MUST still be loaded!
+  JaStore third;
+  third.init(userDir.string(), mozcDir.string(), &dict);
+  ASSERT_TRUE(third.migratedHalfWidthSpace().has_value());
+  EXPECT_TRUE(*third.migratedHalfWidthSpace());
+}
+
+TEST(JapaneseEngineTest, IncognitoBlocksCtrlDeleteAndPredictionUndoRestoresSelection) {
+  TempDir tmp("incog_undo");
+  const fs::path dictPath = tmp.path / "ja.dict";
+  {
+    auto bytes = buildStandardFixture();
+    std::ofstream f(dictPath, std::ios::binary);
+    f.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  }
+  const fs::path userDir = tmp.path / "user";
+
+  JapanesePaths paths;
+  paths.dictFile = dictPath.string();
+  paths.userDir = userDir.string();
+  paths.touch = false;
+
+  auto eng = makeJapanese(paths);
+  ASSERT_TRUE(eng->available());
+
+  // Learn "渡し" for "watashi" and save (clears WAL)
+  typeAscii(*eng, "watashi");
+  eng->key({kSpace});
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().text(), "渡し");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "渡し");
+  eng->save();
+  EXPECT_FALSE(fs::exists(userDir / "ja_learned.wal"));
+
+  // Switch to incognito (learning = false) and try Ctrl+Delete in Prediction -> must be a no-op!
+  eng->applySettings(Settings{}, /*learning=*/false);
+  typeAscii(*eng, "watashi");
+  eng->key({kTab});
+  ASSERT_FALSE(eng->page().empty());
+  EXPECT_EQ(eng->page().items[0].text, "渡し");
+  eng->key({kDelete, mod::Ctrl});
+  EXPECT_FALSE(fs::exists(userDir / "ja_learned.wal"));
+  EXPECT_EQ(eng->page().items[0].text, "渡し");
+
+  // Commit prediction with Enter, then undo -> selection restored so Enter commits again!
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "渡し");
+  eng->setContext("渡し", "", false);
+  ASSERT_TRUE(eng->key({kBackSpace, mod::Ctrl}));
+  EXPECT_EQ(eng->takeEdit().deleteBefore, 2);
+  EXPECT_GE(eng->highlighted(), 0);
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "渡し");
+  EXPECT_FALSE(eng->composing());
+}
+
+TEST(JaLatticeTest, TouchPredictPreservesSymbolsWhenManyCandidatesExist) {
+  MiniJaDictBuilder b;
+  // Add 35 prefix completions under "かっこ..." so the pool exceeds touch's cap of 30
+  b.addEntry("かっこ", "括弧", 1, 1, 3000);
+  for (int i = 0; i < 35; ++i) {
+    // Distinct suffix kana under "かっこ"
+    std::string suffix;
+    appendUtf8(static_cast<char32_t>(0x3042 + (i % 35)), suffix);
+    b.addEntry("かっこ" + suffix, "括弧" + std::to_string(i), 1, 1, static_cast<int16_t>(3100 + i * 10));
+  }
+  b.addSymbol("かっこ", "「」", "鉤括弧", 0, -1);
+
+  JaDict dict;
+  ASSERT_TRUE(dict.openBuffer(b.build()));
+  JaLattice lat;
+  lat.init(&dict, /*touch=*/true);
+
+  auto preds = lat.predict("かっこ", "kakko", nullptr, true, 30);
+  bool foundBracket = false;
+  for (const auto &p : preds) {
+    if (p.text == "「」" && p.cursorOffset == -1) foundBracket = true;
+  }
+  EXPECT_TRUE(foundBracket);
 }

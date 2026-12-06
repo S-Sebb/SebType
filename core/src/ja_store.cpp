@@ -2,11 +2,19 @@
 #include "ja_store.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#elif !defined(__ANDROID__)
+#include <iconv.h>
+#endif
 
 namespace sebtype::ja {
 
@@ -130,6 +138,175 @@ std::vector<std::string> parseCsvLine(std::string_view line) {
     fields.push_back(std::move(field));
   }
   return fields;
+}
+
+// --- Encoding Detection & Decoding for External Japanese User Dictionaries (UTF-8 / UTF-16 LE&BE / Shift-JIS) ---
+
+bool isValidUtf8(std::string_view s) {
+  size_t i = 0;
+  while (i < s.size()) {
+    const uint8_t c = static_cast<uint8_t>(s[i]);
+    if (c < 0x80) {
+      ++i;
+      continue;
+    }
+    size_t len = 0;
+    uint32_t cp = 0;
+    uint32_t minCp = 0;
+    if ((c & 0xE0) == 0xC0) {
+      len = 2;
+      cp = c & 0x1F;
+      minCp = 0x80;
+    } else if ((c & 0xF0) == 0xE0) {
+      len = 3;
+      cp = c & 0x0F;
+      minCp = 0x800;
+    } else if ((c & 0xF8) == 0xF0) {
+      len = 4;
+      cp = c & 0x07;
+      minCp = 0x10000;
+    } else {
+      return false;
+    }
+    if (i + len > s.size()) return false;
+    for (size_t k = 1; k < len; ++k) {
+      const uint8_t b = static_cast<uint8_t>(s[i + k]);
+      if ((b & 0xC0) != 0x80) return false;
+      cp = (cp << 6) | (b & 0x3F);
+    }
+    if (cp < minCp || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
+    i += len;
+  }
+  return true;
+}
+
+std::string decodeUtf16(std::string_view raw, bool bigEndian) {
+  std::string out;
+  out.reserve(raw.size());
+  size_t i = 0;
+  auto readUnit = [&](size_t pos) -> uint16_t {
+    const uint8_t a = static_cast<uint8_t>(raw[pos]);
+    const uint8_t b = static_cast<uint8_t>(raw[pos + 1]);
+    return bigEndian ? static_cast<uint16_t>((a << 8) | b) : static_cast<uint16_t>(a | (b << 8));
+  };
+  while (i + 1 < raw.size()) {
+    const uint16_t u1 = readUnit(i);
+    i += 2;
+    if (u1 >= 0xD800 && u1 <= 0xDBFF && i + 1 < raw.size()) {
+      const uint16_t u2 = readUnit(i);
+      if (u2 >= 0xDC00 && u2 <= 0xDFFF) {
+        i += 2;
+        const char32_t cp = 0x10000u + ((static_cast<char32_t>(u1 - 0xD800) << 10) | static_cast<char32_t>(u2 - 0xDC00));
+        appendUtf8(cp, out);
+        continue;
+      }
+    }
+    appendUtf8(u1, out);
+  }
+  return out;
+}
+
+std::string decodeShiftJisToUtf8(std::string_view raw) {
+  if (raw.empty()) return {};
+#ifdef _WIN32
+  int wlen = MultiByteToWideChar(932, 0, raw.data(), static_cast<int>(raw.size()), nullptr, 0);
+  if (wlen > 0) {
+    std::wstring ws(static_cast<size_t>(wlen), L'\0');
+    MultiByteToWideChar(932, 0, raw.data(), static_cast<int>(raw.size()), ws.data(), wlen);
+    int ulen = WideCharToMultiByte(CP_UTF8, 0, ws.data(), wlen, nullptr, 0, nullptr, nullptr);
+    if (ulen > 0) {
+      std::string out(static_cast<size_t>(ulen), '\0');
+      WideCharToMultiByte(CP_UTF8, 0, ws.data(), wlen, out.data(), ulen, nullptr, nullptr);
+      return out;
+    }
+  }
+#elif !defined(__ANDROID__)
+  iconv_t cd = iconv_open("UTF-8//IGNORE", "CP932");
+  if (cd == reinterpret_cast<iconv_t>(-1)) cd = iconv_open("UTF-8", "SHIFT_JIS");
+  if (cd != reinterpret_cast<iconv_t>(-1)) {
+    std::string out;
+    out.resize(raw.size() * 3 + 16);
+    char *inPtr = const_cast<char *>(raw.data());
+    size_t inLeft = raw.size();
+    char *outPtr = out.data();
+    size_t outLeft = out.size();
+    while (inLeft > 0) {
+      const size_t r = iconv(cd, &inPtr, &inLeft, &outPtr, &outLeft);
+      if (r == static_cast<size_t>(-1)) {
+        if (errno == E2BIG) {
+          const size_t used = static_cast<size_t>(outPtr - out.data());
+          out.resize(out.size() * 2);
+          outPtr = out.data() + used;
+          outLeft = out.size() - used;
+          continue;
+        }
+        // Skip invalid byte and continue
+        ++inPtr;
+        --inLeft;
+      }
+    }
+    const size_t used = static_cast<size_t>(outPtr - out.data());
+    iconv_close(cd);
+    out.resize(used);
+    return out;
+  }
+#endif
+  // Pure C++ fallback (used on Android if a raw Shift-JIS file is passed directly):
+  // decodes ASCII, half-width katakana (0xA1..0xDF), and Shift-JIS hiragana/katakana (0x82/0x83).
+  std::string out;
+  out.reserve(raw.size() * 2);
+  for (size_t i = 0; i < raw.size();) {
+    const uint8_t b1 = static_cast<uint8_t>(raw[i]);
+    if (b1 < 0x80) {
+      out.push_back(static_cast<char>(b1));
+      ++i;
+    } else if (b1 >= 0xA1 && b1 <= 0xDF) {
+      appendUtf8(0xFF61u + (b1 - 0xA1u), out);
+      ++i;
+    } else if (i + 1 < raw.size()) {
+      const uint8_t b2 = static_cast<uint8_t>(raw[i + 1]);
+      if (b1 == 0x82 && b2 >= 0x9F && b2 <= 0xF1) {
+        appendUtf8(0x3041u + (b2 - 0x9Fu), out);
+      } else if (b1 == 0x83 && b2 >= 0x40 && b2 <= 0x96 && b2 != 0x7F) {
+        const uint32_t idx = b2 < 0x7F ? (b2 - 0x40u) : (b2 - 0x41u);
+        appendUtf8(0x30A1u + idx, out);
+      } else {
+        appendUtf8(0xFFFDu, out);
+      }
+      i += 2;
+    } else {
+      ++i;
+    }
+  }
+  return out;
+}
+
+std::string normalizeUserDictEncoding(std::string_view raw) {
+  // 1. UTF-8 BOM
+  if (raw.starts_with("\xEF\xBB\xBF")) return std::string(raw.substr(3));
+  // 2. UTF-16 LE BOM
+  if (raw.size() >= 2 && static_cast<uint8_t>(raw[0]) == 0xFF && static_cast<uint8_t>(raw[1]) == 0xFE) {
+    return decodeUtf16(raw.substr(2), /*bigEndian=*/false);
+  }
+  // 3. UTF-16 BE BOM
+  if (raw.size() >= 2 && static_cast<uint8_t>(raw[0]) == 0xFE && static_cast<uint8_t>(raw[1]) == 0xFF) {
+    return decodeUtf16(raw.substr(2), /*bigEndian=*/true);
+  }
+  // 4. BOM-less UTF-16 heuristic (null bytes in ASCII positions on even/odd indices)
+  const size_t probe = std::min<size_t>(raw.size(), 256);
+  size_t oddNulls = 0, evenNulls = 0;
+  for (size_t i = 0; i < probe; ++i) {
+    if (raw[i] == '\0') {
+      if (i & 1) ++oddNulls;
+      else ++evenNulls;
+    }
+  }
+  if (oddNulls >= 4 && evenNulls == 0) return decodeUtf16(raw, /*bigEndian=*/false);
+  if (evenNulls >= 4 && oddNulls == 0) return decodeUtf16(raw, /*bigEndian=*/true);
+  // 5. Valid UTF-8
+  if (isValidUtf8(raw)) return std::string(raw);
+  // 6. Legacy Shift-JIS / CP932 (ATOK / MS-IME exports)
+  return decodeShiftJisToUtf8(raw);
 }
 
 // --- Zero-dependency Protobuf Wire Reader (for Mozc user_dictionary.db & config1.db) ---
@@ -327,10 +504,10 @@ uint16_t JaStore::parsePosType(std::string_view posText) {
   return kPosNoun;
 }
 
-std::vector<JaUserWord> JaStore::parseUserDictText(std::string_view content) {
+std::vector<JaUserWord> JaStore::parseUserDictText(std::string_view rawContent) {
   std::vector<JaUserWord> out;
-  // Strip UTF-8 BOM
-  if (content.starts_with("\xEF\xBB\xBF")) content.remove_prefix(3);
+  const std::string decoded = normalizeUserDictEncoding(rawContent);
+  std::string_view content(decoded);
 
   while (!content.empty()) {
     const size_t nl = content.find('\n');
@@ -430,10 +607,27 @@ void JaStore::init(const std::string &userDir, const std::string &legacyMozcDir,
   dict_ = dict;
   clock_ = std::move(clock);
   migratedHalfWidthSpace_.reset();
-  if (!userDir_.empty() && !legacyMozcDir_.empty()) {
-    migrateFromLegacyMozc();
+  if (!userDir_.empty()) {
+    if (!legacyMozcDir_.empty()) migrateFromLegacyMozc();
+    loadMigratedPrefs();
   }
   reload();
+}
+
+void JaStore::loadMigratedPrefs() {
+  if (userDir_.empty()) return;
+  std::string sbuf;
+  if (!readFileToString(pathFromUtf8(userDir_) / "ja_migrated.stamp", sbuf)) return;
+  std::string_view v(sbuf);
+  while (!v.empty()) {
+    const size_t nl = v.find('\n');
+    std::string_view line = nl == std::string_view::npos ? v : v.substr(0, nl);
+    if (nl == std::string_view::npos) v = {};
+    else v.remove_prefix(nl + 1);
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    if (line == "half_width_space=1") migratedHalfWidthSpace_ = true;
+    else if (line == "half_width_space=0") migratedHalfWidthSpace_ = false;
+  }
 }
 
 void JaStore::migrateFromLegacyMozc() {
@@ -445,6 +639,9 @@ void JaStore::migrateFromLegacyMozc() {
   if (!fs::is_directory(mdir, ec)) return;
 
   fs::create_directories(udir, ec);
+  if (ec) return;
+
+  bool allOk = true;
 
   // 1. Migrate mozc_learned.forgotten
   JaForgottenState fstate;
@@ -452,7 +649,7 @@ void JaStore::migrateFromLegacyMozc() {
   if (readFileToString(mdir / "mozc_learned.forgotten", fbuf)) {
     fstate = parseForgotten(fbuf);
     if (!fs::exists(udir / "ja_learned.forgotten", ec)) {
-      atomicWriteFile(udir / "ja_learned.forgotten", formatForgotten(fstate));
+      allOk &= atomicWriteFile(udir / "ja_learned.forgotten", formatForgotten(fstate));
     }
   }
 
@@ -492,7 +689,7 @@ void JaStore::migrateFromLegacyMozc() {
       std::vector<JaLearnedEntry> list;
       list.reserve(merged.size());
       for (const auto &[_, e] : merged) list.push_back(e);
-      atomicWriteFile(udir / "ja_learned.tsv", formatLearnedTsv(list));
+      allOk &= atomicWriteFile(udir / "ja_learned.tsv", formatLearnedTsv(list));
     }
   }
 
@@ -512,20 +709,26 @@ void JaStore::migrateFromLegacyMozc() {
       }
     }
     if (!myLines.empty() && !fs::exists(udir / "ja_my_words.tsv", ec)) {
-      atomicWriteFile(udir / "ja_my_words.tsv", myLines);
+      allOk &= atomicWriteFile(udir / "ja_my_words.tsv", myLines);
     }
     if (!importedLines.empty() && !fs::exists(udir / "ja_imported" / "mozc_migrated.tsv", ec)) {
-      atomicWriteFile(udir / "ja_imported" / "mozc_migrated.tsv", importedLines);
+      allOk &= atomicWriteFile(udir / "ja_imported" / "mozc_migrated.tsv", importedLines);
     }
   }
 
-  // 4. Read config1.db space_character_form
+  // 4. Read config1.db space_character_form and persist in stamp so it survives restart
   std::string cfg;
   if (readFileToString(mdir / "config1.db", cfg) && !cfg.empty()) {
     migratedHalfWidthSpace_ = parseMozcConfigHalfWidthSpace(cfg);
   }
 
-  atomicWriteFile(stamp, "migrated=1\n");
+  if (!allOk) return;  // Leave stamp unwritten so a transient/obstructed write retries cleanly next start!
+
+  std::string stampText = "migrated=1\n";
+  if (migratedHalfWidthSpace_.has_value()) {
+    stampText += *migratedHalfWidthSpace_ ? "half_width_space=1\n" : "half_width_space=0\n";
+  }
+  atomicWriteFile(stamp, stampText);
 }
 
 void JaStore::reload() {
@@ -736,7 +939,7 @@ void JaStore::learn(std::string_view reading, std::string_view surface, bool lea
   e.lastTime = now;
   e.deleted = false;
   appendWal(e);
-  rebuildIndex();
+  rebuildReading(r);
 }
 
 void JaStore::learnTransition(std::string_view prevSurface, std::string_view nextSurface, bool learning) {
@@ -770,7 +973,7 @@ bool JaStore::removeLearned(std::string_view reading, std::string_view surface) 
   e.lastTime = now;
   e.deleted = true;
   appendWal(e);
-  rebuildIndex();
+  rebuildReading(r);
   return true;
 }
 
@@ -811,22 +1014,42 @@ void JaStore::rebuildIndex() {
   byReading_.clear();
   orderedByReading_.clear();
   suppressed_.clear();
+  syncedByReading_.clear();
+  userWordsByReading_.clear();
 
+  for (const auto &[dev, items] : synced_) {
+    for (const auto &e : items) syncedByReading_[e.reading].emplace_back(dev, e);
+  }
+  for (const auto &w : userWords_) {
+    if (w.posType == kPosSuppressionWord) {
+      suppressed_.insert({w.reading, w.surface});
+    } else {
+      userWordsByReading_[w.reading].push_back(w);
+    }
+  }
+
+  std::set<std::string> readings;
+  for (const auto &[key, _] : own_) readings.insert(key.first);
+  for (const auto &[r, _] : syncedByReading_) readings.insert(r);
+  for (const auto &[r, _] : userWordsByReading_) readings.insert(r);
+  for (const auto &r : readings) rebuildReading(r);
+}
+
+void JaStore::rebuildReading(const std::string &reading) {
   const int64_t now = nowSec();
   auto validTime = [now](int64_t t) { return t >= kEarliestTime && t <= now + kMaxFutureSkew; };
 
-  // CRDT merge: for each (reading, surface), collect live commits + latest live time vs latest tombstone time.
   struct MergedState {
     int32_t liveCommits = 0;
     int64_t maxLiveTime = 0;
     int64_t maxDeleteTime = 0;
   };
-  std::map<std::pair<std::string, std::string>, MergedState> merged;
+  std::map<std::string, MergedState> merged;
 
   auto mergeOne = [&](const JaLearnedEntry &e, int64_t cutoff) {
     if (!validTime(e.lastTime)) return;
     if (cutoff > 0 && e.lastTime <= cutoff) return;
-    auto &st = merged[{e.reading, e.surface}];
+    auto &st = merged[e.surface];
     if (e.deleted) {
       st.maxDeleteTime = std::max(st.maxDeleteTime, e.lastTime);
     } else {
@@ -835,67 +1058,71 @@ void JaStore::rebuildIndex() {
     }
   };
 
-  for (const auto &[_, e] : own_) mergeOne(e, forgotten_.here);
-  for (const auto &[dev, items] : synced_) {
-    const int64_t cutoff = forgotten_.devices.count(dev) ? forgotten_.devices.at(dev) : 0;
-    for (const auto &e : items) mergeOne(e, cutoff);
+  for (auto it = own_.lower_bound({reading, ""}); it != own_.end() && it->first.first == reading; ++it) {
+    mergeOne(it->second, forgotten_.here);
+  }
+  if (auto sit = syncedByReading_.find(reading); sit != syncedByReading_.end()) {
+    for (const auto &[dev, e] : sit->second) {
+      const int64_t cutoff = forgotten_.devices.count(dev) ? forgotten_.devices.at(dev) : 0;
+      mergeOne(e, cutoff);
+    }
   }
 
-  for (const auto &[key, st] : merged) {
+  std::vector<JaUserMatch> vec;
+  for (const auto &[surface, st] : merged) {
     if (st.liveCommits <= 0 || st.maxDeleteTime >= st.maxLiveTime) continue;
     JaUserMatch m;
-    m.reading = key.first;
-    m.surface = key.second;
+    m.reading = reading;
+    m.surface = surface;
     m.posType = kPosNoun;
     m.commits = st.liveCommits;
     m.lastTime = st.maxLiveTime;
     m.learned = true;
     m.myWord = false;
-    byReading_[m.reading].push_back(m);
+    vec.push_back(std::move(m));
   }
 
-  // Merge static user words (My words + imported dictionaries)
-  for (const auto &w : userWords_) {
-    if (w.posType == kPosSuppressionWord) {
-      suppressed_.insert({w.reading, w.surface});
-      continue;
-    }
-    auto &vec = byReading_[w.reading];
-    bool updated = false;
-    for (auto &m : vec) {
-      if (m.surface == w.surface) {
+  if (auto uit = userWordsByReading_.find(reading); uit != userWordsByReading_.end()) {
+    for (const auto &w : uit->second) {
+      bool updated = false;
+      for (auto &m : vec) {
+        if (m.surface == w.surface) {
+          m.posType = w.posType;
+          if (!w.comment.empty()) m.comment = w.comment;
+          m.myWord = m.myWord || w.myWord;
+          updated = true;
+          break;
+        }
+      }
+      if (!updated) {
+        JaUserMatch m;
+        m.reading = w.reading;
+        m.surface = w.surface;
+        m.comment = w.comment;
         m.posType = w.posType;
-        if (!w.comment.empty()) m.comment = w.comment;
-        m.myWord = m.myWord || w.myWord;
-        updated = true;
-        break;
+        m.commits = w.myWord ? 5 : 1;
+        m.lastTime = 0;
+        m.learned = w.myWord;
+        m.myWord = w.myWord;
+        vec.push_back(std::move(m));
       }
     }
-    if (!updated) {
-      JaUserMatch m;
-      m.reading = w.reading;
-      m.surface = w.surface;
-      m.comment = w.comment;
-      m.posType = w.posType;
-      m.commits = w.myWord ? 5 : 1;
-      m.lastTime = 0;
-      m.learned = w.myWord;
-      m.myWord = w.myWord;
-      vec.push_back(std::move(m));
-    }
   }
 
-  // Filter out suppressed pairs and sort each reading's matches (myWord/most recent/highest commits first)
-  for (auto &[r, vec] : byReading_) {
-    std::erase_if(vec, [&](const JaUserMatch &m) { return suppressed_.count({r, m.surface}) > 0; });
-    std::sort(vec.begin(), vec.end(), [](const JaUserMatch &a, const JaUserMatch &b) {
-      if (a.myWord != b.myWord) return a.myWord > b.myWord;
-      if (a.lastTime != b.lastTime) return a.lastTime > b.lastTime;
-      if (a.commits != b.commits) return a.commits > b.commits;
-      return a.surface < b.surface;
-    });
-    if (!vec.empty()) orderedByReading_[r] = vec;
+  std::erase_if(vec, [&](const JaUserMatch &m) { return suppressed_.count({reading, m.surface}) > 0; });
+  if (vec.empty()) {
+    byReading_.erase(reading);
+    orderedByReading_.erase(reading);
+    return;
   }
+  std::sort(vec.begin(), vec.end(), [](const JaUserMatch &a, const JaUserMatch &b) {
+    if (a.myWord != b.myWord) return a.myWord > b.myWord;
+    if (a.lastTime != b.lastTime) return a.lastTime > b.lastTime;
+    if (a.commits != b.commits) return a.commits > b.commits;
+    return a.surface < b.surface;
+  });
+  byReading_[reading] = vec;
+  orderedByReading_[reading] = std::move(vec);
 }
 
 std::vector<JaUserMatch> JaStore::lookupExact(std::string_view reading) const {

@@ -50,13 +50,11 @@ class JaLattice {
   void setTouch(bool touch) { touch_ = touch; }
 
   // Full-sentence conversion into bunsetsu segments (with Pass 2 typo recovery if Pass 1 is low-confidence).
-  ConversionResult convert(std::string_view reading, std::string_view rawAscii, const JaStore *store,
-                           bool useHistory = true) const;
+  ConversionResult convert(std::string_view reading, const JaStore *store, bool useHistory = true) const;
 
   // Resizes segments[focusIdx] by deltaChars (-1 shrink, +1 expand), re-decoding the focused segment and tail.
   bool resizeSegment(std::vector<BunsetsuSegment> &segments, size_t focusIdx, int deltaChars,
-                     std::string_view fullReading, std::string_view fullRaw, const JaStore *store,
-                     bool useHistory = true) const;
+                     std::string_view fullReading, const JaStore *store, bool useHistory = true) const;
 
   // Populates full candidate list for a single segment (lattice N-best + history + mode transforms + single kanji + symbols).
   std::vector<JaCandidate> segmentCandidates(std::string_view segReading, std::string_view segRaw, uint16_t prevRid,
@@ -110,8 +108,7 @@ class JaLattice {
                                          uint16_t leftRid, uint16_t rightLid, int kBest,
                                          std::string_view reading) const;
   std::vector<BunsetsuSegment> groupBunsetsu(const std::vector<LatticeNode> &path, const SpanSlice &sl,
-                                             std::string_view fullReading, std::string_view fullRaw,
-                                             size_t baseCharOffset) const;
+                                             std::string_view fullReading, size_t baseCharOffset) const;
 
   const JaDict *dict_ = nullptr;
   bool touch_ = false;
