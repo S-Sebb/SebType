@@ -1,0 +1,1598 @@
+// SebType core: comprehensive unit tests for SebType's own 日本語 engine (ja.dict, romaji, lattice, store, makeJapanese). Apache-2.0, SebType.
+#include <sebtype/core.h>
+#include <sebtype/hosts.h>
+
+#include "ja_dict.h"
+#include "ja_lattice.h"
+#include "ja_romaji.h"
+#include "ja_store.h"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <string>
+#include <vector>
+
+using namespace sebtype;
+using namespace sebtype::ja;
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr uint32_t kSpace = 0x0020;
+constexpr uint32_t kBackSpace = 0xff08;
+constexpr uint32_t kTab = 0xff09;
+constexpr uint32_t kReturn = 0xff0d;
+constexpr uint32_t kEscape = 0xff1b;
+constexpr uint32_t kHome = 0xff50;
+constexpr uint32_t kLeft = 0xff51;
+constexpr uint32_t kUp = 0xff52;
+constexpr uint32_t kRight = 0xff53;
+constexpr uint32_t kDown = 0xff54;
+constexpr uint32_t kPageUp = 0xff55;
+constexpr uint32_t kPageDown = 0xff56;
+constexpr uint32_t kEnd = 0xff57;
+constexpr uint32_t kF2 = 0xffbf;
+constexpr uint32_t kF6 = 0xffc3;
+constexpr uint32_t kF7 = 0xffc4;
+constexpr uint32_t kF8 = 0xffc5;
+constexpr uint32_t kF9 = 0xffc6;
+constexpr uint32_t kF10 = 0xffc7;
+constexpr uint32_t kDelete = 0xffff;
+
+void appendU16(std::vector<uint8_t> &b, uint16_t v) {
+  b.push_back(static_cast<uint8_t>(v & 0xFF));
+  b.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+}
+void appendI16(std::vector<uint8_t> &b, int16_t v) { appendU16(b, static_cast<uint16_t>(v)); }
+void appendU32(std::vector<uint8_t> &b, uint32_t v) {
+  for (int i = 0; i < 4; ++i) b.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFF));
+}
+void appendU64(std::vector<uint8_t> &b, uint64_t v) {
+  for (int i = 0; i < 8; ++i) b.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFF));
+}
+
+// Helper to build a valid SBJA v1 binary fixture completely in-process (zero network/file dependency).
+class MiniJaDictBuilder {
+ public:
+  // POS IDs used in fixture:
+  // 0 = BOS/EOS
+  // 1 = 名詞,一般
+  // 2 = 助詞,格助詞 (は, が, を) -> does NOT start a new bunsetsu after noun (rid=1, lid=2 => false)
+  // 3 = 助動詞 (です, ます) -> does NOT start a new bunsetsu after noun/verb (rid=1, lid=3 => false)
+  // 4 = 動詞,自立
+  // 5 = 名詞,固有名詞
+  static constexpr uint32_t kPosCount = 6;
+
+  MiniJaDictBuilder() {
+    conn_.assign(kPosCount * kPosCount, 2048);
+    conn_[0] = 0;
+    // Good transitions
+    setConn(0, 1, 640);   // BOS -> noun
+    setConn(0, 4, 704);   // BOS -> verb
+    setConn(0, 5, 768);   // BOS -> proper
+    setConn(1, 2, 128);   // noun -> particle
+    setConn(2, 1, 512);   // particle -> noun
+    setConn(2, 4, 448);   // particle -> verb
+    setConn(1, 3, 192);   // noun -> aux (学生+です)
+    setConn(4, 3, 192);   // verb -> aux
+    setConn(1, 0, 512);   // noun -> EOS
+    setConn(2, 0, 1280);  // particle -> EOS
+    setConn(3, 0, 256);   // aux -> EOS
+    setConn(4, 0, 512);   // verb -> EOS
+    setConn(5, 0, 512);   // proper -> EOS
+
+    prefixPen_.assign(kPosCount, 0);
+    suffixPen_.assign(kPosCount, 0);
+    prefixPen_[2] = 3000;  // particle shouldn't start a bunsetsu
+    prefixPen_[3] = 2500;  // aux shouldn't start a bunsetsu
+
+    // Bunsetsu boundary matrix: default true, false for (1->2), (5->2), (1->3), (4->3)
+    bnd_.assign(kPosCount * kPosCount, true);
+    bnd_[1 * kPosCount + 2] = false;
+    bnd_[5 * kPosCount + 2] = false;
+    bnd_[1 * kPosCount + 3] = false;
+    bnd_[4 * kPosCount + 3] = false;
+
+    // Default user POS mappings
+    userPos_ = {
+        {0, 1, 1, 2500},
+        {1, 1, 1, 2500},
+        {4, 5, 5, 1500},
+        {12, 1, 1, 1000},
+        {13, 1, 1, 2500},
+        {44, 1, 1, 1000},
+    };
+  }
+
+  void setConn(uint16_t rid, uint16_t lid, int16_t cost) { conn_[rid * kPosCount + lid] = cost; }
+
+  uint32_t addEntry(std::string reading, std::string surface, uint16_t lid, uint16_t rid, int16_t cost) {
+    const uint32_t id = static_cast<uint32_t>(entries_.size());
+    entries_.push_back({std::move(reading), std::move(surface), lid, rid, cost});
+    return id;
+  }
+
+  void addBigram(uint32_t prevId, uint32_t nextId, int16_t delta) { bigrams_[prevId].push_back({nextId, delta}); }
+
+  void addSuffix(std::string reading, std::string surface, uint16_t lid, uint16_t rid, int16_t cost) {
+    suffixes_.push_back({std::move(reading), std::move(surface), lid, rid, cost});
+  }
+
+  void addReadingCorrection(std::string err, std::string corr, std::string word) {
+    rcors_.push_back({std::move(err), std::move(corr), std::move(word)});
+  }
+
+  void addSingleKanji(std::string reading, std::string chars) {
+    sknjReadings_.push_back({std::move(reading), std::move(chars)});
+  }
+  void addVariant(std::string target, std::string desc) { sknjVariants_.push_back({std::move(target), std::move(desc)}); }
+
+  void addSymbol(std::string reading, std::string val, std::string desc, uint8_t kind, int8_t cursorOff = 0) {
+    symbols_.push_back({std::move(reading), std::move(val), std::move(desc), kind, cursorOff});
+  }
+
+  std::vector<uint8_t> build() const {
+    // 1. ENTR + STRP + TRIE + POST
+    std::string strp;
+    std::map<std::string, uint32_t> strOffs;
+    auto intern = [&](const std::string &s) -> std::pair<uint32_t, uint16_t> {
+      if (s.empty()) return {0, 0};
+      auto it = strOffs.find(s);
+      if (it != strOffs.end()) return {it->second, static_cast<uint16_t>(s.size())};
+      uint32_t off = static_cast<uint32_t>(strp.size());
+      strp += s;
+      strOffs[s] = off;
+      return {off, static_cast<uint16_t>(s.size())};
+    };
+
+    std::vector<uint8_t> entrSec;
+    appendU32(entrSec, static_cast<uint32_t>(entries_.size()));
+    appendU32(entrSec, 0);
+    appendU32(entrSec, 0);
+    appendU32(entrSec, 0);
+
+    std::map<std::vector<uint8_t>, std::vector<uint32_t>> postByKey;
+    for (uint32_t i = 0; i < entries_.size(); ++i) {
+      const auto &e = entries_[i];
+      uint32_t off = 0;
+      uint16_t len = 0;
+      if (e.surface == e.reading) {
+        off = kSurfEqReading;
+        len = 0;
+      } else if (e.surface == hiraganaToKatakana(e.reading)) {
+        off = kSurfEqKatakana;
+        len = 0;
+      } else {
+        std::tie(off, len) = intern(e.surface);
+      }
+      appendU32(entrSec, off);
+      appendU16(entrSec, len);
+      appendU16(entrSec, e.lid);
+      appendU16(entrSec, e.rid);
+      appendI16(entrSec, e.cost);
+
+      std::vector<uint8_t> key;
+      EXPECT_TRUE(encodeReading(e.reading, key));
+      postByKey[key].push_back(i);
+    }
+    for (auto &[k, vec] : postByKey) {
+      std::sort(vec.begin(), vec.end(), [&](uint32_t a, uint32_t b) { return entries_[a].cost < entries_[b].cost; });
+    }
+
+    // Build trie
+    struct TNode {
+      std::map<uint8_t, int> ch;
+      std::vector<uint32_t> posts;
+    };
+    std::vector<TNode> tnodes(1);
+    for (const auto &[k, posts] : postByKey) {
+      int cur = 0;
+      for (uint8_t b : k) {
+        auto it = tnodes[cur].ch.find(b);
+        if (it == tnodes[cur].ch.end()) {
+          int nxt = static_cast<int>(tnodes.size());
+          tnodes[cur].ch[b] = nxt;
+          tnodes.emplace_back();
+          cur = nxt;
+        } else {
+          cur = it->second;
+        }
+      }
+      tnodes[cur].posts = posts;
+    }
+
+    std::vector<bool> directLeaf(tnodes.size(), false);
+    std::vector<int> remap(tnodes.size(), -1);
+    std::vector<int> kept;
+    for (size_t i = 0; i < tnodes.size(); ++i) {
+      if (i != 0 && tnodes[i].ch.empty() && tnodes[i].posts.size() == 1) {
+        directLeaf[i] = true;
+      } else {
+        remap[i] = static_cast<int>(kept.size());
+        kept.push_back(static_cast<int>(i));
+      }
+    }
+
+    std::vector<uint8_t> trieNodesBuf;
+    std::vector<uint32_t> edgeTargets;
+    std::vector<uint8_t> edgeKeys;
+    std::vector<uint32_t> postsFlat;
+    for (int oldIdx : kept) {
+      const uint32_t cs = static_cast<uint32_t>(edgeTargets.size());
+      for (const auto &[b, childOld] : tnodes[oldIdx].ch) {
+        edgeTargets.push_back(directLeaf[childOld] ? (kTrieLeafBit | tnodes[childOld].posts[0])
+                                                   : static_cast<uint32_t>(remap[childOld]));
+        edgeKeys.push_back(b);
+      }
+      const uint32_t ps = static_cast<uint32_t>(postsFlat.size());
+      for (uint32_t p : tnodes[oldIdx].posts) postsFlat.push_back(p);
+      appendU32(trieNodesBuf, cs);
+      appendU32(trieNodesBuf, ps);
+      appendU16(trieNodesBuf, static_cast<uint16_t>(tnodes[oldIdx].ch.size()));
+      appendU16(trieNodesBuf, static_cast<uint16_t>(tnodes[oldIdx].posts.size()));
+    }
+
+    std::vector<uint8_t> trieSec;
+    appendU32(trieSec, static_cast<uint32_t>(kept.size()));
+    appendU32(trieSec, static_cast<uint32_t>(edgeTargets.size()));
+    appendU32(trieSec, 0);
+    appendU32(trieSec, 0);
+    trieSec.insert(trieSec.end(), trieNodesBuf.begin(), trieNodesBuf.end());
+    for (uint32_t t : edgeTargets) appendU32(trieSec, t);
+    trieSec.insert(trieSec.end(), edgeKeys.begin(), edgeKeys.end());
+
+    std::vector<uint8_t> postSec;
+    for (uint32_t p : postsFlat) appendU32(postSec, p);
+
+    std::vector<uint8_t> strpSec(strp.begin(), strp.end());
+
+    // 2. CONN
+    const uint32_t wordsPerRow = (kPosCount + 63) / 64;
+    const uint32_t blocksPerRow = (wordsPerRow + 3) / 4;
+    std::vector<int16_t> rowMode(kPosCount, 2048);
+    std::vector<uint32_t> rowValStart(kPosCount, 0);
+    std::vector<uint16_t> rowBlockRank;
+    std::vector<uint64_t> bitWords;
+    std::vector<uint8_t> nonModeVals;
+    for (uint32_t r = 0; r < kPosCount; ++r) {
+      rowValStart[r] = static_cast<uint32_t>(nonModeVals.size());
+      uint16_t cnt = 0;
+      rowBlockRank.push_back(0);
+      uint64_t w = 0;
+      for (uint32_t c = 0; c < kPosCount; ++c) {
+        int16_t v = conn_[r * kPosCount + c];
+        if (v != rowMode[r]) {
+          w |= (1ull << c);
+          nonModeVals.push_back(v >= 29000 ? kConnInvalidByte : static_cast<uint8_t>((v + 32) / 64));
+          ++cnt;
+        }
+      }
+      bitWords.push_back(w);
+    }
+    std::vector<uint8_t> connSec;
+    appendU32(connSec, kPosCount);
+    appendU32(connSec, wordsPerRow);
+    appendU32(connSec, blocksPerRow);
+    appendU32(connSec, static_cast<uint32_t>(nonModeVals.size()));
+    appendU32(connSec, 64);
+    appendU32(connSec, 0);
+    appendU32(connSec, 0);
+    appendU32(connSec, 0);
+    for (int16_t m : rowMode) appendI16(connSec, m);
+    for (uint32_t s : rowValStart) appendU32(connSec, s);
+    for (uint16_t rk : rowBlockRank) appendU16(connSec, rk);
+    while (connSec.size() % 8 != 0) connSec.push_back(0);
+    for (uint64_t w : bitWords) appendU64(connSec, w);
+    connSec.insert(connSec.end(), nonModeVals.begin(), nonModeVals.end());
+
+    // 3. BIGR
+    std::vector<uint8_t> bigrSec;
+    std::vector<uint8_t> bIdx, bTgt;
+    uint32_t totalBigr = 0;
+    for (const auto &[pid, vec] : bigrams_) {
+      auto sorted = vec;
+      std::sort(sorted.begin(), sorted.end());
+      appendU32(bIdx, pid);
+      appendU32(bIdx, totalBigr);
+      appendU16(bIdx, static_cast<uint16_t>(sorted.size()));
+      appendU16(bIdx, 0);
+      for (const auto &[nid, d] : sorted) {
+        appendU32(bTgt, nid);
+        appendI16(bTgt, d);
+        appendU16(bTgt, 0);
+      }
+      totalBigr += static_cast<uint32_t>(sorted.size());
+    }
+    appendU32(bigrSec, static_cast<uint32_t>(bigrams_.size()));
+    appendU32(bigrSec, totalBigr);
+    appendU32(bigrSec, 0);
+    appendU32(bigrSec, 0);
+    bigrSec.insert(bigrSec.end(), bIdx.begin(), bIdx.end());
+    bigrSec.insert(bigrSec.end(), bTgt.begin(), bTgt.end());
+
+    // 4. BNDS
+    const uint32_t bitBytes = (kPosCount * kPosCount + 7) / 8;
+    std::vector<uint8_t> bndBits(bitBytes, 0);
+    for (uint32_t r = 0; r < kPosCount; ++r) {
+      for (uint32_t l = 0; l < kPosCount; ++l) {
+        if (bnd_[r * kPosCount + l]) {
+          uint32_t idx = r * kPosCount + l;
+          bndBits[idx >> 3] |= static_cast<uint8_t>(1u << (idx & 7));
+        }
+      }
+    }
+    std::vector<uint8_t> bndsSec;
+    appendU32(bndsSec, kPosCount);
+    appendU32(bndsSec, kPosCount);
+    appendU32(bndsSec, kPosCount);
+    appendU32(bndsSec, bitBytes);
+    for (uint16_t p : prefixPen_) appendU16(bndsSec, p);
+    for (uint16_t s : suffixPen_) appendU16(bndsSec, s);
+    for (uint16_t i = 0; i < kPosCount; ++i) appendU16(bndsSec, i);
+    for (uint16_t i = 0; i < kPosCount; ++i) appendU16(bndsSec, i);
+    bndsSec.insert(bndsSec.end(), bndBits.begin(), bndBits.end());
+
+    // 5. SUFX
+    std::string sufxPool;
+    std::vector<uint8_t> sufxRecs;
+    for (const auto &s : suffixes_) {
+      uint32_t ro = static_cast<uint32_t>(sufxPool.size());
+      sufxPool += s.reading;
+      uint32_t so = static_cast<uint32_t>(sufxPool.size());
+      sufxPool += s.surface;
+      appendU32(sufxRecs, ro);
+      appendU32(sufxRecs, so);
+      appendU16(sufxRecs, static_cast<uint16_t>(s.reading.size()));
+      appendU16(sufxRecs, static_cast<uint16_t>(s.surface.size()));
+      appendU16(sufxRecs, s.lid);
+      appendU16(sufxRecs, s.rid);
+      appendI16(sufxRecs, s.cost);
+      appendU16(sufxRecs, 0);
+    }
+    std::vector<uint8_t> sufxSec;
+    appendU32(sufxSec, static_cast<uint32_t>(suffixes_.size()));
+    appendU32(sufxSec, static_cast<uint32_t>(sufxPool.size()));
+    appendU32(sufxSec, 0);
+    appendU32(sufxSec, 0);
+    sufxSec.insert(sufxSec.end(), sufxRecs.begin(), sufxRecs.end());
+    sufxSec.insert(sufxSec.end(), sufxPool.begin(), sufxPool.end());
+
+    // 6. RCOR
+    auto rcorSorted = rcors_;
+    std::sort(rcorSorted.begin(), rcorSorted.end(), [](const auto &a, const auto &b) { return a.err < b.err; });
+    std::string rcorPool;
+    std::vector<uint8_t> rcorRecs;
+    for (const auto &rc : rcorSorted) {
+      uint32_t eo = static_cast<uint32_t>(rcorPool.size());
+      rcorPool += rc.err;
+      uint32_t co = static_cast<uint32_t>(rcorPool.size());
+      rcorPool += rc.corr;
+      uint32_t wo = static_cast<uint32_t>(rcorPool.size());
+      rcorPool += rc.word;
+      appendU32(rcorRecs, eo);
+      appendU32(rcorRecs, co);
+      appendU32(rcorRecs, wo);
+      appendU16(rcorRecs, static_cast<uint16_t>(rc.err.size()));
+      appendU16(rcorRecs, static_cast<uint16_t>(rc.corr.size()));
+      appendU16(rcorRecs, static_cast<uint16_t>(rc.word.size()));
+      appendU16(rcorRecs, 0);
+    }
+    std::vector<uint8_t> rcorSec;
+    appendU32(rcorSec, static_cast<uint32_t>(rcorSorted.size()));
+    appendU32(rcorSec, static_cast<uint32_t>(rcorPool.size()));
+    appendU32(rcorSec, 0);
+    appendU32(rcorSec, 0);
+    rcorSec.insert(rcorSec.end(), rcorRecs.begin(), rcorRecs.end());
+    rcorSec.insert(rcorSec.end(), rcorPool.begin(), rcorPool.end());
+
+    // 7. SKNJ
+    auto skR = sknjReadings_;
+    std::sort(skR.begin(), skR.end());
+    auto skV = sknjVariants_;
+    std::sort(skV.begin(), skV.end());
+    std::string skPool;
+    std::vector<uint8_t> skRecs;
+    for (const auto &[r, chs] : skR) {
+      uint32_t ro = static_cast<uint32_t>(skPool.size());
+      skPool += r;
+      uint32_t co = static_cast<uint32_t>(skPool.size());
+      skPool += chs;
+      appendU32(skRecs, ro);
+      appendU32(skRecs, co);
+      appendU16(skRecs, static_cast<uint16_t>(r.size()));
+      appendU16(skRecs, static_cast<uint16_t>(chs.size()));
+    }
+    for (const auto &[t, d] : skV) {
+      uint32_t to = static_cast<uint32_t>(skPool.size());
+      skPool += t;
+      uint32_t doff = static_cast<uint32_t>(skPool.size());
+      skPool += d;
+      appendU32(skRecs, to);
+      appendU32(skRecs, doff);
+      appendU16(skRecs, static_cast<uint16_t>(t.size()));
+      appendU16(skRecs, static_cast<uint16_t>(d.size()));
+    }
+    std::vector<uint8_t> sknjSec;
+    appendU32(sknjSec, static_cast<uint32_t>(skR.size()));
+    appendU32(sknjSec, static_cast<uint32_t>(skV.size()));
+    appendU32(sknjSec, static_cast<uint32_t>(skPool.size()));
+    appendU32(sknjSec, 0);
+    sknjSec.insert(sknjSec.end(), skRecs.begin(), skRecs.end());
+    sknjSec.insert(sknjSec.end(), skPool.begin(), skPool.end());
+
+    // 8. SYMB
+    auto syms = symbols_;
+    std::sort(syms.begin(), syms.end(), [](const auto &a, const auto &b) {
+      if (a.reading != b.reading) return a.reading < b.reading;
+      return a.kind < b.kind;
+    });
+    std::string symPool;
+    std::vector<uint8_t> symRecs;
+    for (const auto &s : syms) {
+      uint32_t ro = static_cast<uint32_t>(symPool.size());
+      symPool += s.reading;
+      uint32_t vo = static_cast<uint32_t>(symPool.size());
+      symPool += s.val;
+      uint32_t doff = static_cast<uint32_t>(symPool.size());
+      symPool += s.desc;
+      appendU32(symRecs, ro);
+      appendU32(symRecs, vo);
+      appendU32(symRecs, doff);
+      appendU16(symRecs, static_cast<uint16_t>(s.reading.size()));
+      appendU16(symRecs, static_cast<uint16_t>(s.val.size()));
+      appendU16(symRecs, static_cast<uint16_t>(s.desc.size()));
+      symRecs.push_back(s.kind);
+      symRecs.push_back(static_cast<uint8_t>(s.cursorOff));
+    }
+    std::vector<uint8_t> symbSec;
+    appendU32(symbSec, static_cast<uint32_t>(syms.size()));
+    appendU32(symbSec, static_cast<uint32_t>(symPool.size()));
+    appendU32(symbSec, 0);
+    appendU32(symbSec, 0);
+    symbSec.insert(symbSec.end(), symRecs.begin(), symRecs.end());
+    symbSec.insert(symbSec.end(), symPool.begin(), symPool.end());
+
+    // 9. USRP
+    std::vector<uint8_t> usrpSec;
+    appendU32(usrpSec, static_cast<uint32_t>(userPos_.size()));
+    appendU32(usrpSec, 0);
+    appendU32(usrpSec, 0);
+    appendU32(usrpSec, 0);
+    for (const auto &u : userPos_) {
+      appendU16(usrpSec, u.posType);
+      appendU16(usrpSec, u.lid);
+      appendU16(usrpSec, u.rid);
+      appendI16(usrpSec, u.cost);
+    }
+
+    struct Sec {
+      const char *tag;
+      std::vector<uint8_t> data;
+      uint32_t count;
+    };
+    std::vector<Sec> secs = {
+        {"TRIE", std::move(trieSec), static_cast<uint32_t>(kept.size())},
+        {"POST", std::move(postSec), static_cast<uint32_t>(postsFlat.size())},
+        {"ENTR", std::move(entrSec), static_cast<uint32_t>(entries_.size())},
+        {"STRP", std::move(strpSec), static_cast<uint32_t>(strp.size())},
+        {"CONN", std::move(connSec), kPosCount},
+        {"BIGR", std::move(bigrSec), totalBigr},
+        {"BNDS", std::move(bndsSec), kPosCount},
+        {"SUFX", std::move(sufxSec), static_cast<uint32_t>(suffixes_.size())},
+        {"RCOR", std::move(rcorSec), static_cast<uint32_t>(rcorSorted.size())},
+        {"SKNJ", std::move(sknjSec), static_cast<uint32_t>(skR.size())},
+        {"SYMB", std::move(symbSec), static_cast<uint32_t>(syms.size())},
+        {"USRP", std::move(usrpSec), static_cast<uint32_t>(userPos_.size())},
+    };
+
+    const uint32_t hdrSize = 24;
+    const uint32_t tblSize = static_cast<uint32_t>(secs.size() * 16);
+    uint32_t cur = hdrSize + tblSize;
+    if (cur % 8) cur += 8 - (cur % 8);
+    const uint32_t tablePad = cur - (hdrSize + tblSize);
+
+    std::vector<uint8_t> descs;
+    std::vector<uint8_t> payload;
+    for (const auto &s : secs) {
+      while (cur % 8 != 0) {
+        payload.push_back(0);
+        ++cur;
+      }
+      descs.insert(descs.end(), s.tag, s.tag + 4);
+      appendU32(descs, cur);
+      appendU32(descs, static_cast<uint32_t>(s.data.size()));
+      appendU32(descs, s.count);
+      payload.insert(payload.end(), s.data.begin(), s.data.end());
+      cur += static_cast<uint32_t>(s.data.size());
+    }
+
+    std::vector<uint8_t> file;
+    file.insert(file.end(), {'S', 'B', 'J', 'A'});
+    appendU32(file, kJaDictVersion);
+    appendU32(file, 0);
+    appendU32(file, cur);
+    appendU32(file, 0);  // crc placeholder
+    appendU32(file, static_cast<uint32_t>(secs.size()));
+    file.insert(file.end(), descs.begin(), descs.end());
+    file.insert(file.end(), tablePad, 0);
+    file.insert(file.end(), payload.begin(), payload.end());
+    const uint32_t crc = crc32(file.data(), file.size());
+    std::memcpy(file.data() + 16, &crc, 4);
+    return file;
+  }
+
+ private:
+  struct E {
+    std::string reading, surface;
+    uint16_t lid, rid;
+    int16_t cost;
+  };
+  struct RC {
+    std::string err, corr, word;
+  };
+  struct Sym {
+    std::string reading, val, desc;
+    uint8_t kind;
+    int8_t cursorOff;
+  };
+  std::vector<E> entries_;
+  std::vector<int16_t> conn_;
+  std::vector<uint16_t> prefixPen_, suffixPen_;
+  std::vector<bool> bnd_;
+  std::map<uint32_t, std::vector<std::pair<uint32_t, int16_t>>> bigrams_;
+  std::vector<E> suffixes_;
+  std::vector<RC> rcors_;
+  std::vector<std::pair<std::string, std::string>> sknjReadings_, sknjVariants_;
+  std::vector<Sym> symbols_;
+  std::vector<UsrpEntry> userPos_;
+};
+
+std::vector<uint8_t> buildStandardFixture() {
+  MiniJaDictBuilder b;
+  b.addEntry("わたし", "私", 1, 1, 3000);
+  b.addEntry("わたし", "渡し", 1, 1, 5200);
+  b.addEntry("わた", "綿", 1, 1, 4500);
+  b.addEntry("し", "市", 1, 1, 4800);
+  b.addEntry("しは", "支配", 1, 1, 6000);
+  b.addEntry("は", "は", 2, 2, 1200);
+  b.addEntry("が", "が", 2, 2, 1200);
+  b.addEntry("を", "を", 2, 2, 1200);
+  b.addEntry("がくせい", "学生", 1, 1, 2800);
+  b.addEntry("です", "です", 3, 3, 1500);
+  b.addEntry("にほんご", "日本語", 1, 1, 2600);
+  b.addEntry("にほんご", "にほんご", 1, 1, 5500);
+  b.addEntry("にほん", "日本", 5, 5, 2400);
+  b.addEntry("ご", "語", 1, 1, 4000);
+  b.addEntry("ご", "後", 1, 1, 4500);
+  b.addEntry("とうきょう", "東京", 5, 5, 2500);
+  b.addEntry("ありがと", "ありがと", 1, 1, 4800);
+  b.addEntry("ありがとう", "ありがとう", 1, 1, 2200);
+  b.addEntry("ありがとうございます", "ありがとうございます", 1, 1, 2400);
+  b.addEntry("かめら", "カメラ", 1, 1, 3200);
+  b.addEntry("はし", "橋", 1, 1, 3500);
+  b.addEntry("はし", "箸", 1, 1, 3600);
+  b.addEntry("わたる", "渡る", 4, 4, 3000);
+  b.addEntry("たべる", "食べる", 4, 4, 3000);
+  b.addEntry("きねん", "記念", 1, 1, 3100);
+  b.addEntry("きんえん", "禁煙", 1, 1, 3100);
+  b.addEntry("かっこ", "括弧", 1, 1, 4000);
+
+  // Bigram: 橋 (id 20) -> 渡る (id 22)
+  b.addBigram(20, 22, -1200);
+  b.addSuffix("は", "は", 2, 2, 100);
+  b.addSuffix("です", "です", 3, 3, 150);
+  b.addSuffix("。", "。", 3, 3, 50);
+  b.addReadingCorrection("ふいんき", "ふんいき", "雰囲気");
+  b.addSingleKanji("あ", "亜阿愛");
+  b.addVariant("阿", "唖の異体字");
+  b.addSymbol("かっこ", "「」", "鉤括弧", 0, -1);
+  b.addSymbol("にこ", "(^_^)", "顔文字", 1, 0);
+  b.addSymbol("えがお", "😊", "絵文字", 2, 0);
+  return b.build();
+}
+
+void typeAscii(Engine &e, std::string_view s) {
+  for (char c : s) {
+    Key k;
+    k.sym = static_cast<unsigned char>(c);
+    if (c >= 'A' && c <= 'Z') k.mods = mod::Shift;
+    e.key(k);
+  }
+}
+
+struct TempDir {
+  fs::path path;
+  explicit TempDir(const char *tag) {
+    path = fs::temp_directory_path() / (std::string("sebtype_ja_test_") + tag + "_" + std::to_string(::rand()));
+    fs::remove_all(path);
+    fs::create_directories(path);
+  }
+  ~TempDir() {
+    std::error_code ec;
+    fs::remove_all(path, ec);
+  }
+};
+
+// Minimal protobuf encoder helpers for creating synthetic Mozc user_dictionary.db / config1.db fixtures
+void pbVarint(std::string &out, uint64_t v) {
+  do {
+    uint8_t c = static_cast<uint8_t>(v & 0x7Fu);
+    v >>= 7;
+    if (v) c |= 0x80u;
+    out.push_back(static_cast<char>(c));
+  } while (v);
+}
+void pbVarintField(std::string &out, uint32_t num, uint64_t v) {
+  pbVarint(out, (static_cast<uint64_t>(num) << 3) | 0);
+  pbVarint(out, v);
+}
+void pbBytesField(std::string &out, uint32_t num, std::string_view v) {
+  pbVarint(out, (static_cast<uint64_t>(num) << 3) | 2);
+  pbVarint(out, v.size());
+  out.append(v);
+}
+
+}  // namespace
+
+// --- 1. JaDict Binary Format & Bounds Checks ---
+
+TEST(JaDictTest, LoadsValidFixtureAndVerifiesAllSections) {
+  auto bytes = buildStandardFixture();
+  JaDict dict;
+  ASSERT_TRUE(dict.openBuffer(bytes));
+  EXPECT_TRUE(dict.valid());
+  EXPECT_TRUE(dict.verifyChecksum());
+  EXPECT_EQ(dict.posCount(), 6u);
+  EXPECT_EQ(dict.connCost(1, 2), 128);
+  EXPECT_EQ(dict.connCost(1, 3), 192);
+  EXPECT_EQ(dict.connCost(3, 3), 2048);  // row mode
+  EXPECT_EQ(dict.prefixPenalty(2), 3000);
+  EXPECT_FALSE(dict.isBunsetsuBoundary(1, 2));
+  EXPECT_TRUE(dict.isBunsetsuBoundary(2, 1));
+  EXPECT_EQ(dict.bigramDelta(20, 22), -1200);
+  EXPECT_EQ(dict.bigramDelta(20, 23), 0);
+  EXPECT_EQ(dict.lookupSingleKanji("あ"), "亜阿愛");
+  EXPECT_EQ(dict.lookupVariantDesc("阿"), "唖の異体字");
+  auto syms = dict.lookupSymbols("かっこ");
+  ASSERT_EQ(syms.size(), 1u);
+  EXPECT_EQ(syms[0].value, "「」");
+  EXPECT_EQ(syms[0].cursorOffset, -1);
+  auto rcors = dict.lookupReadingCorrections("ふいんき");
+  ASSERT_EQ(rcors.size(), 1u);
+  EXPECT_EQ(rcors[0].word, "雰囲気");
+  dict.warm();  // no-crash page touch
+}
+
+TEST(JaDictTest, RejectsCorruptedAndTruncatedBuffers) {
+  auto bytes = buildStandardFixture();
+  JaDict dict;
+
+  // Wrong magic
+  auto badMagic = bytes;
+  badMagic[0] = 'X';
+  EXPECT_FALSE(dict.openBuffer(badMagic));
+
+  // Wrong version
+  auto badVer = bytes;
+  badVer[4] = 99;
+  EXPECT_FALSE(dict.openBuffer(badVer));
+
+  // Corrupted payload -> CRC mismatch
+  auto badCrc = bytes;
+  badCrc.back() ^= 0xFF;
+  EXPECT_FALSE(dict.openBuffer(badCrc));
+
+  // Truncated file
+  auto trunc = bytes;
+  trunc.resize(bytes.size() / 2);
+  EXPECT_FALSE(dict.openBuffer(trunc));
+}
+
+TEST(JaDictTest, OpensSubrangeWithNonZeroOffset) {
+  TempDir tmp("mmap_off");
+  auto dictBytes = buildStandardFixture();
+  const fs::path apk = tmp.path / "fake.apk";
+  {
+    std::ofstream f(apk, std::ios::binary);
+    std::string prefix(4112, 'Z');  // non-page-aligned offset!
+    std::string suffix(128, 'Y');
+    f.write(prefix.data(), static_cast<std::streamsize>(prefix.size()));
+    f.write(reinterpret_cast<const char *>(dictBytes.data()), static_cast<std::streamsize>(dictBytes.size()));
+    f.write(suffix.data(), static_cast<std::streamsize>(suffix.size()));
+  }
+  JaDict dict;
+  ASSERT_TRUE(dict.openFile(apk.string(), 4112, static_cast<int64_t>(dictBytes.size())));
+  EXPECT_TRUE(dict.valid());
+  EXPECT_EQ(dict.connCost(1, 2), 128);
+}
+
+// --- 2. Romaji FSM Edge Cases ---
+
+TEST(JaRomajiTest, HandlesNDisambiguationSokuonAndSmallKana) {
+  RomajiTable tbl;
+  tbl.loadBuiltin(/*touch=*/false);
+  RomajiBuffer buf;
+  buf.init(&tbl, false);
+
+  auto run = [&](std::string_view keys) {
+    buf.clear();
+    for (char c : keys) buf.insertChar(static_cast<unsigned char>(c));
+    buf.finalizePending();
+    return buf.reading(true);
+  };
+
+  // n / nn / n' / xn / n+consonant / n+vowel / trailing n
+  EXPECT_EQ(run("kin'en"), "きんえん");
+  EXPECT_EQ(run("kinnen"), "きんえん");
+  EXPECT_EQ(run("kinen"), "きねん");
+  EXPECT_EQ(run("kanji"), "かんじ");
+  EXPECT_EQ(run("nihon"), "にほん");
+  EXPECT_EQ(run("nyan"), "にゃん");
+
+  // Sokuon & tch & www
+  EXPECT_EQ(run("kitte"), "きって");
+  EXPECT_EQ(run("matcha"), "まっちゃ");
+  EXPECT_EQ(run("www"), "wっw");
+  EXPECT_EQ(run("wwww"), "wwっw");
+
+  // Kunrei & Hepburn & small kana & z-shortcuts
+  EXPECT_EQ(run("si"), "し");
+  EXPECT_EQ(run("shi"), "し");
+  EXPECT_EQ(run("ti"), "ち");
+  EXPECT_EQ(run("chi"), "ち");
+  EXPECT_EQ(run("tu"), "つ");
+  EXPECT_EQ(run("tsu"), "つ");
+  EXPECT_EQ(run("la"), "ぁ");
+  EXPECT_EQ(run("xa"), "ぁ");
+  EXPECT_EQ(run("ltsu"), "っ");
+  EXPECT_EQ(run("xtu"), "っ");
+  EXPECT_EQ(run("xka"), "ヵ");
+  EXPECT_EQ(run("lke"), "ヶ");
+  EXPECT_EQ(run("va"), "ゔぁ");
+  EXPECT_EQ(run("thi"), "てぃ");
+  EXPECT_EQ(run("z/"), "・");
+  EXPECT_EQ(run("z-"), "〜");
+  EXPECT_EQ(run("[a]"), "「あ」");
+}
+
+TEST(JaRomajiTest, CharacterLevelBackspaceAndLatinRun) {
+  RomajiTable tbl;
+  tbl.loadBuiltin(false);
+  RomajiBuffer buf;
+  buf.init(&tbl, false);
+
+  // Typing "kyash" -> "きゃ" + pending "sh"
+  for (char c : std::string_view("kyash")) buf.insertChar(c);
+  EXPECT_EQ(buf.pending(), "sh");
+  // Backspace removes 'h' from pending -> "s"
+  EXPECT_TRUE(buf.backspace());
+  EXPECT_EQ(buf.pending(), "s");
+  // Backspace removes 's' -> pending empty
+  EXPECT_TRUE(buf.backspace());
+  EXPECT_TRUE(buf.pending().empty());
+  EXPECT_EQ(buf.reading(false), "きゃ");
+  // Backspace removes single char 'ゃ' (leaving 'き')!
+  EXPECT_TRUE(buf.backspace());
+  EXPECT_EQ(buf.reading(false), "き");
+  // Backspace removes 'き'
+  EXPECT_TRUE(buf.backspace());
+  EXPECT_TRUE(buf.empty());
+
+  // Shift+letter Latin run on PC
+  buf.clear();
+  buf.insertChar('G', /*shiftHeld=*/true);
+  for (char c : std::string_view("oogle")) buf.insertChar(c, false);
+  EXPECT_TRUE(buf.inLatinRun());
+  EXPECT_EQ(buf.displayText(), "Google");
+}
+
+TEST(JaRomajiTest, ModeTransformsAndCaseCycle) {
+  EXPECT_EQ(RomajiBuffer::toHiragana("カタカナ"), "かたかな");
+  EXPECT_EQ(RomajiBuffer::toFullKatakana("にほんご"), "ニホンゴ");
+  EXPECT_EQ(RomajiBuffer::toHalfWidth("がぎぐ", "gagigu"), "ｶﾞｷﾞｸﾞ");
+  EXPECT_EQ(RomajiBuffer::toFullAlnum("nihongo", 0), "ｎｉｈｏｎｇｏ");
+  EXPECT_EQ(RomajiBuffer::toFullAlnum("nihongo", 1), "ＮＩＨＯＮＧＯ");
+  EXPECT_EQ(RomajiBuffer::toFullAlnum("nihongo", 2), "Ｎｉｈｏｎｇｏ");
+  EXPECT_EQ(RomajiBuffer::toHalfAlnum("nihongo", 0), "nihongo");
+  EXPECT_EQ(RomajiBuffer::toHalfAlnum("nihongo", 1), "NIHONGO");
+  EXPECT_EQ(RomajiBuffer::toHalfAlnum("nihongo", 2), "Nihongo");
+}
+
+// --- 3. JaLattice Conversion, Bunsetsu, Resize, Prediction & Typo Recovery ---
+
+TEST(JaLatticeTest, BunsetsuSegmentationResizeAndPrediction) {
+  JaDict dict;
+  ASSERT_TRUE(dict.openBuffer(buildStandardFixture()));
+  JaLattice lat;
+  lat.init(&dict, false);
+
+  // Multi-bunsetsu sentence: わたしはがくせいです -> 私は | 学生です
+  auto res = lat.convert("わたしはがくせいです", nullptr, true);
+  ASSERT_EQ(res.segments.size(), 2u);
+  EXPECT_EQ(res.segments[0].surface, "私は");
+  EXPECT_EQ(res.segments[1].surface, "学生です");
+
+  // Segment resize: shrink first segment "わたしは" (4 chars) by -1 -> "わたし" + "はがくせいです"
+  ASSERT_TRUE(lat.resizeSegment(res.segments, 0, -1, "わたしはがくせいです", nullptr, true));
+  EXPECT_EQ(res.segments[0].reading, "わたし");
+  EXPECT_EQ(res.segments[0].surface, "私");
+
+  // Bigram disambiguation: はしをわたる -> 橋を渡る (bigram boosts 橋 -> 渡る)
+  auto bres = lat.convert("はしをわたる", nullptr, true);
+  std::string joined;
+  for (const auto &s : bres.segments) joined += s.surface;
+  EXPECT_EQ(joined, "橋を渡る");
+
+  // Reading correction: ふいんき -> 雰囲気
+  auto rres = lat.convert("ふいんき", nullptr, true);
+  ASSERT_EQ(rres.segments.size(), 1u);
+  EXPECT_EQ(rres.segments[0].surface, "雰囲気");
+
+  // Pass 2 typo recovery: transposed にほごん -> 日本語
+  auto tres = lat.convert("にほごん", nullptr, true);
+  ASSERT_FALSE(tres.segments.empty());
+  EXPECT_EQ(tres.segments[0].surface, "日本語");
+
+  // Prefix prediction: ありがと -> includes ありがとう & ありがとうございます
+  auto preds = lat.predict("ありがと", "arigato", nullptr, true, 10);
+  bool sawArigatou = false, sawGozaimasu = false;
+  for (const auto &p : preds) {
+    if (p.text == "ありがとう") sawArigatou = true;
+    if (p.text == "ありがとうございます") sawGozaimasu = true;
+  }
+  EXPECT_TRUE(sawArigatou);
+  EXPECT_TRUE(sawGozaimasu);
+}
+
+// --- 4. JaStore Learning, Incognito, Forget, CRDT Sync, Importer & Mozc Migration ---
+
+TEST(JaStoreTest, LearningIncognitoTombstoneForgetAndSync) {
+  TempDir tmp("store");
+  int64_t now = 1750000000;
+  auto clk = [&]() { return now; };
+
+  JaDict dict;
+  ASSERT_TRUE(dict.openBuffer(buildStandardFixture()));
+
+  // Add a My word (must survive forget()) and a synced device file
+  {
+    std::ofstream f(tmp.path / "ja_my_words.tsv");
+    f << "せぶ\tSebType\t固有名詞\tmy app\n";
+    f << "はし\t箸\t抑制単語\n";
+  }
+  fs::create_directories(tmp.path / "ja_learned");
+  {
+    std::ofstream f(tmp.path / "ja_learned" / "phone.tsv");
+    f << JaStore::kHeader << "とうきょう\t東京駅\t2\t" << (now - 100) << "\t0\n";
+  }
+
+  JaStore store;
+  store.init(tmp.path.string(), "", &dict, clk);
+
+  // Synced pick & My word & suppression active
+  EXPECT_TRUE(store.isSuppressed("はし", "箸"));
+  auto myMatches = store.lookupExact("せぶ");
+  ASSERT_EQ(myMatches.size(), 1u);
+  EXPECT_EQ(myMatches[0].surface, "SebType");
+  EXPECT_TRUE(myMatches[0].myWord);
+
+  auto syncedMatches = store.lookupExact("とうきょう");
+  ASSERT_EQ(syncedMatches.size(), 1u);
+  EXPECT_EQ(syncedMatches[0].surface, "東京駅");
+
+  // Incognito learning=false must NOT add anything, while still reading existing history
+  store.learn("にほんご", "日本語入力", /*learning=*/false);
+  EXPECT_TRUE(store.lookupExact("にほんご").empty());
+
+  // Normal learning=true records & persists across reload
+  store.learn("にほんご", "日本語入力", /*learning=*/true);
+  store.learnTransition("私", "学生", true);
+  store.save();
+
+  JaStore reloaded;
+  reloaded.init(tmp.path.string(), "", &dict, clk);
+  auto m = reloaded.lookupExact("にほんご");
+  ASSERT_EQ(m.size(), 1u);
+  EXPECT_EQ(m[0].surface, "日本語入力");
+  auto nxt = reloaded.lookupNext("私", 5);
+  ASSERT_EQ(nxt.size(), 1u);
+  EXPECT_EQ(nxt[0].surface, "学生");
+
+  // Ctrl+Delete tombstone suppresses synced entry
+  now += 50;
+  EXPECT_TRUE(reloaded.removeLearned("とうきょう", "東京駅"));
+  EXPECT_TRUE(reloaded.lookupExact("とうきょう").empty());
+
+  // Forget wipes learned history & writes watermarks so phone.tsv never resurrects, preserving My words!
+  now += 50;
+  reloaded.forget();
+  EXPECT_TRUE(reloaded.forgetError().empty());
+  EXPECT_TRUE(reloaded.lookupExact("にほんご").empty());
+  EXPECT_TRUE(reloaded.lookupNext("私", 5).empty());
+
+  JaStore afterForget;
+  afterForget.init(tmp.path.string(), "", &dict, clk);
+  EXPECT_TRUE(afterForget.lookupExact("にほんご").empty());
+  EXPECT_TRUE(afterForget.lookupExact("とうきょう").empty());  // phone.tsv suppressed by watermark!
+  ASSERT_EQ(afterForget.lookupExact("せぶ").size(), 1u);       // My words preserved!
+}
+
+TEST(JaStoreTest, AutoDetectsMozcMsImeAtokAndKotoeriDictionaries) {
+  const std::string text =
+      "\xEF\xBB\xBF"
+      "!Microsoft IME Dictionary Tool\r\n"
+      "!!ATOK_TANGO_TEXT_HEADER_1\r\n"
+      "# comment\n"
+      "せぶたいぷ\tSebType\t固有名詞\tIME\n"
+      "カタカナ\t片仮名\t名詞\n"
+      "\"ことえり\",\"Kotoeri\",\"普通名詞\"\n"
+      "だめ\t駄目\t抑制単語\n";
+  auto words = JaStore::parseUserDictText(text);
+  ASSERT_EQ(words.size(), 4u);
+  EXPECT_EQ(words[0].reading, "せぶたいぷ");
+  EXPECT_EQ(words[0].surface, "SebType");
+  EXPECT_EQ(words[0].posType, kPosProperNoun);
+  EXPECT_EQ(words[1].reading, "かたかな");  // katakana reading normalized to hiragana
+  EXPECT_EQ(words[1].surface, "片仮名");
+  EXPECT_EQ(words[2].reading, "ことえり");
+  EXPECT_EQ(words[2].surface, "Kotoeri");
+  EXPECT_EQ(words[3].posType, kPosSuppressionWord);
+}
+
+TEST(JaStoreTest, MigratesLegacyMozcDirectoryIdempotently) {
+  TempDir tmp("migrate");
+  const fs::path mozcDir = tmp.path / "mozc";
+  const fs::path userDir = tmp.path / "ja";
+  fs::create_directories(mozcDir / "mozc_learned");
+
+  const int64_t now = 1750000000;
+  {
+    std::ofstream f(mozcDir / "mozc_learned.txt");
+    f << "# SebType mozc_learned 1\n"
+      << "にほんご\t日本語テスト\t" << (now - 50) << "\n"
+      << "ふるい\t古い記憶\t" << (now - 500) << "\n";
+  }
+  {
+    std::ofstream f(mozcDir / "mozc_learned.forgotten");
+    f << (now - 200) << "\n";  // suppresses ふるい!
+  }
+  // Synthetic user_dictionary.db protobuf
+  {
+    std::string e1;
+    pbBytesField(e1, 1, "せぶ");
+    pbBytesField(e1, 2, "SebType辞書");
+    pbBytesField(e1, 4, "comment");
+    pbVarintField(e1, 5, 4);  // PROPER_NOUN
+    std::string d1;
+    pbBytesField(d1, 3, "SebType");
+    pbBytesField(d1, 4, e1);
+
+    std::string e2;
+    pbBytesField(e2, 1, "ほか");
+    pbBytesField(e2, 2, "他辞書");
+    pbVarintField(e2, 5, 1);
+    std::string d2;
+    pbBytesField(d2, 3, "CustomDict");
+    pbBytesField(d2, 4, e2);
+
+    std::string storage;
+    pbBytesField(storage, 2, d1);
+    pbBytesField(storage, 2, d2);
+    std::ofstream f(mozcDir / "user_dictionary.db", std::ios::binary);
+    f.write(storage.data(), static_cast<std::streamsize>(storage.size()));
+  }
+  // Synthetic config1.db with space_character_form = 2 (half-width)
+  {
+    std::string cfg;
+    pbVarintField(cfg, 47, 2);
+    std::ofstream f(mozcDir / "config1.db", std::ios::binary);
+    f.write(cfg.data(), static_cast<std::streamsize>(cfg.size()));
+  }
+
+  JaDict dict;
+  ASSERT_TRUE(dict.openBuffer(buildStandardFixture()));
+  JaStore store;
+  store.init(userDir.string(), mozcDir.string(), &dict, [now]() { return now; });
+
+  EXPECT_TRUE(fs::exists(userDir / "ja_migrated.stamp"));
+  ASSERT_TRUE(store.migratedHalfWidthSpace().has_value());
+  EXPECT_TRUE(*store.migratedHalfWidthSpace());
+  ASSERT_EQ(store.lookupExact("にほんご").size(), 1u);
+  EXPECT_EQ(store.lookupExact("にほんご")[0].surface, "日本語テスト");
+  EXPECT_TRUE(store.lookupExact("ふるい").empty());  // filtered by forgotten watermark
+  ASSERT_EQ(store.lookupExact("せぶ").size(), 1u);
+  EXPECT_TRUE(store.lookupExact("せぶ")[0].myWord);
+  ASSERT_EQ(store.lookupExact("ほか").size(), 1u);
+  EXPECT_FALSE(store.lookupExact("ほか")[0].myWord);
+}
+
+// --- 5. Full Engine PC & Touch Tests ---
+
+TEST(JapaneseEngineTest, PcConversionSegmentsResizePartialCommitF6ToF10AndUndo) {
+  TempDir tmp("pc_engine");
+  const fs::path dictPath = tmp.path / "ja.dict";
+  {
+    auto bytes = buildStandardFixture();
+    std::ofstream f(dictPath, std::ios::binary);
+    f.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  }
+
+  JapanesePaths paths;
+  paths.dictFile = dictPath.string();
+  paths.userDir = (tmp.path / "user").string();
+  paths.touch = false;
+
+  auto eng = makeJapanese(paths);
+  ASSERT_TRUE(eng->available());
+
+  // 1. Type sentence -> Space converts to 2 bunsetsu segments
+  typeAscii(*eng, "watashihagakuseidesu");
+  EXPECT_TRUE(eng->composing());
+  EXPECT_EQ(eng->preedit().text(), "わたしはがくせいです");
+
+  eng->key({kSpace});
+  auto pre = eng->preedit();
+  ASSERT_EQ(pre.segments.size(), 2u);
+  EXPECT_EQ(pre.segments[0].text, "私は");
+  EXPECT_TRUE(pre.segments[0].highlight);
+  EXPECT_EQ(pre.segments[1].text, "学生です");
+  EXPECT_FALSE(pre.segments[1].highlight);
+
+  // 2. Partial commit first segment (Ctrl+Down): commits "私は", keeps "学生です"
+  eng->key({kDown, mod::Ctrl});
+  EXPECT_EQ(eng->takeCommit(), "私は");
+  EXPECT_TRUE(eng->composing());
+  EXPECT_EQ(eng->preedit().text(), "学生です");
+
+  // 3. Commit remaining segment with Enter, then Ctrl+Backspace undo!
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "学生です");
+  EXPECT_FALSE(eng->composing());
+
+  // Context mismatch refuses undo
+  eng->setContext("別のテキスト", "", false);
+  EXPECT_FALSE(eng->key({kBackSpace, mod::Ctrl}));
+
+  // Context matches -> restores preedit & sets deleteBefore = 4 ("学生です")
+  eng->setContext("私は学生です", "", false);
+  EXPECT_TRUE(eng->key({kBackSpace, mod::Ctrl}));
+  EXPECT_EQ(eng->takeEdit().deleteBefore, 4);
+  EXPECT_TRUE(eng->composing());
+  EXPECT_EQ(eng->preedit().text(), "学生です");
+
+  // One-level deep only: commit again and escape
+  eng->key({kEscape});  // cancel conversion -> composition
+  EXPECT_EQ(eng->preedit().text(), "がくせいです");
+  eng->key({kEscape});  // cancel composition -> empty
+  EXPECT_FALSE(eng->composing());
+
+  // 4. F6-F10 transforms
+  typeAscii(*eng, "nihongo");
+  eng->key({kF7});
+  EXPECT_EQ(eng->preedit().text(), "ニホンゴ");
+  eng->key({kF8});
+  EXPECT_EQ(eng->preedit().text(), "ﾆﾎﾝｺﾞ");
+  eng->key({kF9});
+  EXPECT_EQ(eng->preedit().text(), "ｎｉｈｏｎｇｏ");
+  eng->key({kF9});  // case cycle -> UPPER
+  EXPECT_EQ(eng->preedit().text(), "ＮＩＨＯＮＧＯ");
+  eng->key({kF10});
+  EXPECT_EQ(eng->preedit().text(), "nihongo");
+  eng->key({kF6});
+  EXPECT_EQ(eng->preedit().text(), "にほんご");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "にほんご");
+
+  // 5. Space settings (full-width default vs halfWidthSpace)
+  eng->key({kSpace});
+  EXPECT_EQ(eng->takeCommit(), "　");
+  eng->key({kSpace, mod::Ctrl});
+  EXPECT_EQ(eng->takeCommit(), " ");
+  Settings s;
+  s.halfWidthSpace = true;
+  eng->applySettings(s, true);
+  eng->key({kSpace});
+  EXPECT_EQ(eng->takeCommit(), " ");
+  eng->key({kSpace, mod::Shift});
+  EXPECT_EQ(eng->takeCommit(), "　");
+}
+
+TEST(JapaneseEngineTest, TouchMixedConversionBracketsZeroQueryAndUndo) {
+  TempDir tmp("touch_engine");
+  const fs::path dictPath = tmp.path / "ja.dict";
+  {
+    auto bytes = buildStandardFixture();
+    std::ofstream f(dictPath, std::ios::binary);
+    f.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  }
+
+  JapanesePaths paths;
+  paths.dictFile = dictPath.string();
+  paths.userDir = (tmp.path / "user").string();
+  paths.touch = true;
+
+  auto eng = makeJapanese(paths);
+  ASSERT_TRUE(eng->available());
+
+  // Type "kakko" -> bracket pair "「」" is offered with cursorOffset = -1
+  typeAscii(*eng, "kakko");
+  auto cands = eng->candidates(20);
+  int bracketIdx = -1;
+  for (int i = 0; i < static_cast<int>(cands.size()); ++i) {
+    if (cands[i].text == "「」") bracketIdx = i;
+  }
+  ASSERT_GE(bracketIdx, 0);
+  eng->selectAt(bracketIdx);
+  EXPECT_EQ(eng->takeCommit(), "「」");
+  EXPECT_EQ(eng->takeEdit().cursor, -1);
+
+  // Immediately after commit, zero-query next words are populated from SUFX
+  auto nexts = eng->candidates(10);
+  EXPECT_FALSE(nexts.empty());
+
+  // Undo restores composition and splits deletion around the bracket caret (1 before, 1 after)
+  EXPECT_TRUE(eng->undo());
+  const Edit undoEdit = eng->takeEdit();
+  EXPECT_EQ(undoEdit.deleteBefore, 1);
+  EXPECT_EQ(undoEdit.deleteAfter, 1);
+  EXPECT_TRUE(eng->composing());
+  EXPECT_EQ(eng->preedit().text(), "かっこ");
+
+  // flushInput commits raw ASCII "kakko"
+  eng->flushInput();
+  EXPECT_EQ(eng->takeCommit(), "kakko");
+  EXPECT_FALSE(eng->composing());
+
+  // Password field types raw ASCII directly
+  eng->setField(Field::Password);
+  typeAscii(*eng, "a1!");
+  EXPECT_EQ(eng->takeCommit(), "a1!");
+}
+
+TEST(JapaneseEngineTest, PcSegmentNavigationResizeF2PredictionAndCtrlDelete) {
+  TempDir tmp("pc_extra");
+  const fs::path dictPath = tmp.path / "ja.dict";
+  {
+    auto bytes = buildStandardFixture();
+    std::ofstream f(dictPath, std::ios::binary);
+    f.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  }
+
+  JapanesePaths paths;
+  paths.dictFile = dictPath.string();
+  paths.userDir = (tmp.path / "user").string();
+  paths.touch = false;
+
+  auto eng = makeJapanese(paths);
+  ASSERT_TRUE(eng->available());
+
+  // 1. Segment navigation (Right / Left) and resize (Shift+Left)
+  typeAscii(*eng, "watashihagakuseidesu");
+  eng->key({kSpace});
+  ASSERT_EQ(eng->preedit().segments.size(), 2u);
+  EXPECT_TRUE(eng->preedit().segments[0].highlight);
+  eng->key({kRight});
+  EXPECT_TRUE(eng->preedit().segments[1].highlight);
+  eng->key({kLeft});
+  EXPECT_TRUE(eng->preedit().segments[0].highlight);
+  eng->key({kLeft, mod::Shift});  // shrink "わたしは" -> "わたし"
+  EXPECT_EQ(eng->preedit().segments[0].text, "私");
+  eng->key({kEscape});
+  eng->key({kEscape});
+
+  // 2. Second Space opens candidate window; learn secondary pick ("渡し"), then verify F2 ignores history
+  typeAscii(*eng, "watashi");
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().text(), "私");
+  EXPECT_TRUE(eng->page().empty());  // first Space converts inline (Mozc parity)
+  eng->key({kSpace});                // second Space opens candidate window & advances to #2
+  EXPECT_FALSE(eng->page().empty());
+  EXPECT_EQ(eng->preedit().text(), "渡し");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "渡し");
+
+  // Space now prefers learned "渡し"
+  typeAscii(*eng, "watashi");
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().text(), "渡し");
+  eng->key({kEscape});
+  // F2 ignores history and returns dictionary 1-best "私"
+  eng->key({kF2});
+  EXPECT_EQ(eng->preedit().text(), "私");
+  eng->key({kEscape});
+
+  // 3. Tab prediction mode + Ctrl+Delete removes learned "渡し"
+  eng->key({kTab});
+  ASSERT_FALSE(eng->page().empty());
+  EXPECT_EQ(eng->page().items[0].text, "渡し");
+  EXPECT_TRUE(eng->page().items[0].learned);
+  eng->key({kDelete, mod::Ctrl});
+  eng->key({kEscape});
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().text(), "私");
+  eng->key({kEscape});
+  eng->key({kEscape});
+
+  // 4. Shift+letter Latin run on PC
+  eng->key({'G', mod::Shift});
+  typeAscii(*eng, "oogle");
+  EXPECT_EQ(eng->preedit().text(), "Google");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "Google");
+}
+
+TEST(JaDictTest, OpensUnalignedOffsetSubrangeSafely) {
+  TempDir tmp("mmap_unaligned");
+  auto dictBytes = buildStandardFixture();
+  const fs::path apk = tmp.path / "unaligned.apk";
+  {
+    std::ofstream f(apk, std::ios::binary);
+    std::string prefix(4, 'X');  // 4-byte offset (not 8-byte aligned!)
+    f.write(prefix.data(), static_cast<std::streamsize>(prefix.size()));
+    f.write(reinterpret_cast<const char *>(dictBytes.data()), static_cast<std::streamsize>(dictBytes.size()));
+  }
+  JaDict dict;
+  ASSERT_TRUE(dict.openFile(apk.string(), 4, static_cast<int64_t>(dictBytes.size())));
+  EXPECT_TRUE(dict.valid());
+  EXPECT_EQ(dict.connCost(1, 2), 128);
+  EXPECT_EQ(dict.connCost(3, 3), 2048);
+}
+
+TEST(JaStoreTest, DecodesUtf16AndShiftJisUserDictionaries) {
+  // UTF-16 LE with BOM: "せぶ\tSebType\t名詞\n"
+  const std::u16string u16 = u"!Microsoft IME Dictionary Tool\r\nせぶ\tSebType\t名詞\r\n";
+  std::string utf16Le = "\xFF\xFE";
+  std::string utf16Be = "\xFE\xFF";
+  for (char16_t ch : u16) {
+    utf16Le.push_back(static_cast<char>(ch & 0xFF));
+    utf16Le.push_back(static_cast<char>((ch >> 8) & 0xFF));
+    utf16Be.push_back(static_cast<char>((ch >> 8) & 0xFF));
+    utf16Be.push_back(static_cast<char>(ch & 0xFF));
+  }
+  auto wLe = JaStore::parseUserDictText(utf16Le);
+  ASSERT_EQ(wLe.size(), 1u);
+  EXPECT_EQ(wLe[0].reading, "せぶ");
+  EXPECT_EQ(wLe[0].surface, "SebType");
+
+  auto wBe = JaStore::parseUserDictText(utf16Be);
+  ASSERT_EQ(wBe.size(), 1u);
+  EXPECT_EQ(wBe[0].reading, "せぶ");
+  EXPECT_EQ(wBe[0].surface, "SebType");
+
+  // Shift-JIS / CP932: "!!ATOK_TANGO_TEXT_HEADER_1\r\nあいう\tテスト\t名詞\r\n"
+  // Shift-JIS bytes: あ=82A0 い=82A2 う=82A4, テ=8365 ス=8358 ト=8367, 名=96BC 詞=8E8C
+  const std::string sjis =
+      "!!ATOK_TANGO_TEXT_HEADER_1\r\n"
+      "\x82\xA0\x82\xA2\x82\xA4\t\x83\x65\x83\x58\x83\x67\t\x96\xBC\x8E\x8C\r\n";
+  auto wSjis = JaStore::parseUserDictText(sjis);
+  ASSERT_EQ(wSjis.size(), 1u);
+  EXPECT_EQ(wSjis[0].reading, "あいう");
+  EXPECT_EQ(wSjis[0].surface, "テスト");
+  EXPECT_EQ(wSjis[0].posType, kPosNoun);
+}
+
+TEST(JaStoreTest, FailedMigrationRetriesAndHalfWidthSpacePersistsAcrossRestart) {
+  TempDir tmp("migrate_retry");
+  const fs::path mozcDir = tmp.path / "mozc";
+  const fs::path userDir = tmp.path / "ja";
+  fs::create_directories(mozcDir);
+  fs::create_directories(userDir);
+
+  // Obstruct ja_imported with a regular file so custom dictionary migration fails
+  {
+    std::ofstream block(userDir / "ja_imported");
+    block << "obstruction";
+  }
+  {
+    std::string e;
+    pbBytesField(e, 1, "ほか");
+    pbBytesField(e, 2, "他辞書");
+    pbVarintField(e, 5, 1);
+    std::string d;
+    pbBytesField(d, 3, "CustomDict");
+    pbBytesField(d, 4, e);
+    std::string storage;
+    pbBytesField(storage, 2, d);
+    std::ofstream f(mozcDir / "user_dictionary.db", std::ios::binary);
+    f.write(storage.data(), static_cast<std::streamsize>(storage.size()));
+  }
+  {
+    std::string cfg;
+    pbVarintField(cfg, 47, 2);  // half-width space
+    std::ofstream f(mozcDir / "config1.db", std::ios::binary);
+    f.write(cfg.data(), static_cast<std::streamsize>(cfg.size()));
+  }
+
+  JaDict dict;
+  ASSERT_TRUE(dict.openBuffer(buildStandardFixture()));
+
+  // First attempt fails on ja_imported -> MUST NOT write ja_migrated.stamp!
+  JaStore first;
+  first.init(userDir.string(), mozcDir.string(), &dict);
+  EXPECT_FALSE(fs::exists(userDir / "ja_migrated.stamp"));
+
+  // Remove obstruction -> second attempt succeeds and writes stamp + half_width_space!
+  fs::remove(userDir / "ja_imported");
+  JaStore second;
+  second.init(userDir.string(), mozcDir.string(), &dict);
+  EXPECT_TRUE(fs::exists(userDir / "ja_migrated.stamp"));
+  ASSERT_EQ(second.lookupExact("ほか").size(), 1u);
+  ASSERT_TRUE(second.migratedHalfWidthSpace().has_value());
+  EXPECT_TRUE(*second.migratedHalfWidthSpace());
+
+  // Third launch (restart after migration): migrated halfWidthSpace MUST still be loaded!
+  JaStore third;
+  third.init(userDir.string(), mozcDir.string(), &dict);
+  ASSERT_TRUE(third.migratedHalfWidthSpace().has_value());
+  EXPECT_TRUE(*third.migratedHalfWidthSpace());
+}
+
+TEST(JapaneseEngineTest, IncognitoBlocksCtrlDeleteAndPredictionUndoRestoresSelection) {
+  TempDir tmp("incog_undo");
+  const fs::path dictPath = tmp.path / "ja.dict";
+  {
+    auto bytes = buildStandardFixture();
+    std::ofstream f(dictPath, std::ios::binary);
+    f.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  }
+  const fs::path userDir = tmp.path / "user";
+
+  JapanesePaths paths;
+  paths.dictFile = dictPath.string();
+  paths.userDir = userDir.string();
+  paths.touch = false;
+
+  auto eng = makeJapanese(paths);
+  ASSERT_TRUE(eng->available());
+
+  // Learn "渡し" for "watashi" and save (clears WAL)
+  typeAscii(*eng, "watashi");
+  eng->key({kSpace});
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().text(), "渡し");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "渡し");
+  eng->save();
+  EXPECT_FALSE(fs::exists(userDir / "ja_learned.wal"));
+
+  // Switch to incognito (learning = false) and try Ctrl+Delete in Prediction -> must be a no-op!
+  eng->applySettings(Settings{}, /*learning=*/false);
+  typeAscii(*eng, "watashi");
+  eng->key({kTab});
+  ASSERT_FALSE(eng->page().empty());
+  EXPECT_EQ(eng->page().items[0].text, "渡し");
+  eng->key({kDelete, mod::Ctrl});
+  EXPECT_FALSE(fs::exists(userDir / "ja_learned.wal"));
+  EXPECT_EQ(eng->page().items[0].text, "渡し");
+
+  // Commit prediction with Enter, then undo -> selection restored so Enter commits again!
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "渡し");
+  eng->setContext("渡し", "", false);
+  ASSERT_TRUE(eng->key({kBackSpace, mod::Ctrl}));
+  EXPECT_EQ(eng->takeEdit().deleteBefore, 2);
+  EXPECT_GE(eng->highlighted(), 0);
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "渡し");
+  EXPECT_FALSE(eng->composing());
+}
+
+TEST(JaLatticeTest, TouchPredictPreservesSymbolsWhenManyCandidatesExist) {
+  MiniJaDictBuilder b;
+  // Add 35 prefix completions under "かっこ..." so the pool exceeds touch's cap of 30
+  b.addEntry("かっこ", "括弧", 1, 1, 3000);
+  for (int i = 0; i < 35; ++i) {
+    // Distinct suffix kana under "かっこ"
+    std::string suffix;
+    appendUtf8(static_cast<char32_t>(0x3042 + (i % 35)), suffix);
+    b.addEntry("かっこ" + suffix, "括弧" + std::to_string(i), 1, 1, static_cast<int16_t>(3100 + i * 10));
+  }
+  b.addSymbol("かっこ", "「」", "鉤括弧", 0, -1);
+
+  JaDict dict;
+  ASSERT_TRUE(dict.openBuffer(b.build()));
+  JaLattice lat;
+  lat.init(&dict, /*touch=*/true);
+
+  auto preds = lat.predict("かっこ", "kakko", nullptr, true, 30);
+  bool foundBracket = false;
+  for (const auto &p : preds) {
+    if (p.text == "「」" && p.cursorOffset == -1) foundBracket = true;
+  }
+  EXPECT_TRUE(foundBracket);
+}
+
+TEST(JaStoreTest, MigrationPreservesRemoteDeviceFilesWithoutInflatingLocalLearned) {
+  TempDir tmp("migrate_remote");
+  const fs::path mozcDir = tmp.path / "mozc";
+  const fs::path userDir = tmp.path / "ja";
+  fs::create_directories(mozcDir / "mozc_learned");
+
+  const int64_t now = 1750000000;
+  // Local device forgot at (now - 100); remote device "phone" was forgotten at (now - 500)
+  // and has a valid pick at (now - 200) — older than local cutoff, newer than phone cutoff!
+  {
+    std::ofstream f(mozcDir / "mozc_learned.forgotten");
+    f << (now - 100) << "\nphone\t" << (now - 500) << "\n";
+  }
+  {
+    std::ofstream f(mozcDir / "mozc_learned.txt");
+    f << "# SebType mozc_learned 1\n"
+      << "にほんご\tローカル新\t" << (now - 50) << "\n";
+  }
+  {
+    std::ofstream f(mozcDir / "mozc_learned" / "phone.txt");
+    f << "# SebType mozc_learned 1\n"
+      << "とうきょう\tリモート有効\t" << (now - 200) << "\n"
+      << "ふるい\tリモート古\t" << (now - 600) << "\n";
+  }
+
+  JaDict dict;
+  ASSERT_TRUE(dict.openBuffer(buildStandardFixture()));
+  JaStore store;
+  store.init(userDir.string(), mozcDir.string(), &dict, [now]() { return now; });
+
+  // Remote file preserved separately under userDir/mozc_learned/phone.txt, NOT merged into ja_learned.tsv
+  EXPECT_TRUE(fs::exists(userDir / "mozc_learned" / "phone.txt"));
+  {
+    std::ifstream lf(userDir / "ja_learned.tsv");
+    std::string localContent((std::istreambuf_iterator<char>(lf)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(localContent.find("リモート有効"), std::string::npos);
+    EXPECT_NE(localContent.find("ローカル新"), std::string::npos);
+  }
+
+  // Reloading applies phone's own cutoff (now - 500), NOT local cutoff (now - 100)!
+  JaStore reloaded;
+  reloaded.init(userDir.string(), "", &dict, [now]() { return now; });
+  ASSERT_EQ(reloaded.lookupExact("とうきょう").size(), 1u);
+  EXPECT_EQ(reloaded.lookupExact("とうきょう")[0].surface, "リモート有効");
+  EXPECT_TRUE(reloaded.lookupExact("ふるい").empty());
+  ASSERT_EQ(reloaded.lookupExact("にほんご").size(), 1u);
+  EXPECT_EQ(reloaded.lookupExact("にほんご")[0].surface, "ローカル新");
+}
+
+TEST(JaStoreTest, SameSecondLearnAfterForgetIsNotHidden) {
+  TempDir tmp("same_sec_forget");
+  const int64_t frozen = 1750000000;
+  JaDict dict;
+  ASSERT_TRUE(dict.openBuffer(buildStandardFixture()));
+
+  JaStore store;
+  store.init(tmp.path.string(), "", &dict, [frozen]() { return frozen; });
+  store.learn("にほんご", "日本語A", true);
+  store.forget();
+  EXPECT_TRUE(store.lookupExact("にほんご").empty());
+
+  // Learning again within the EXACT same second as forget() must still be visible and survive reload!
+  store.learn("にほんご", "日本語B", true);
+  ASSERT_EQ(store.lookupExact("にほんご").size(), 1u);
+  EXPECT_EQ(store.lookupExact("にほんご")[0].surface, "日本語B");
+  store.save();
+
+  JaStore reloaded;
+  reloaded.init(tmp.path.string(), "", &dict, [frozen]() { return frozen; });
+  ASSERT_EQ(reloaded.lookupExact("にほんご").size(), 1u);
+  EXPECT_EQ(reloaded.lookupExact("にほんご")[0].surface, "日本語B");
+}
+
+TEST(JapaneseEngineTest, TouchSpaceEditableConversionResizeAndCancel) {
+  TempDir tmp("touch_space_conv");
+  const fs::path dictPath = tmp.path / "ja.dict";
+  {
+    auto bytes = buildStandardFixture();
+    std::ofstream f(dictPath, std::ios::binary);
+    f.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  }
+
+  JapanesePaths paths;
+  paths.dictFile = dictPath.string();
+  paths.userDir = (tmp.path / "user").string();
+  paths.touch = true;
+
+  auto eng = makeJapanese(paths);
+  ASSERT_TRUE(eng->available());
+
+  // Type multi-bunsetsu sentence -> Space enters editable Conversion state (not immediate commit!)
+  typeAscii(*eng, "watashihagakuseidesu");
+  eng->key({kSpace});
+  EXPECT_TRUE(eng->takeCommit().empty());
+  EXPECT_TRUE(eng->composing());
+  auto pre = eng->preedit();
+  ASSERT_EQ(pre.segments.size(), 2u);
+  EXPECT_EQ(pre.segments[0].text, "私は");
+  EXPECT_TRUE(pre.segments[0].highlight);
+  EXPECT_EQ(eng->highlighted(), 0);
+
+  // VirtualLeft shrinks first segment "わたしは" -> "わたし" ("私")
+  eng->key({kLeft});
+  EXPECT_EQ(eng->preedit().segments[0].text, "私");
+
+  // Space cycles candidates on focused segment ("私" -> "渡し")
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().segments[0].text, "渡し");
+  EXPECT_EQ(eng->highlighted(), 1);
+
+  // Backspace cancels Conversion back to Composition
+  eng->key({kBackSpace});
+  EXPECT_EQ(eng->preedit().text(), "わたしはがくせいです");
+  EXPECT_EQ(eng->highlighted(), -1);
+
+  // Space + Enter commits full conversion cleanly
+  eng->key({kSpace});
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "私は学生です");
+  EXPECT_FALSE(eng->composing());
+}
+
+TEST(JapaneseEngineTest, ConversionCtrlDeleteUndoRollbackPredictionF10AndPartialUndo) {
+  TempDir tmp("conv_ctrl_del_undo");
+  const fs::path dictPath = tmp.path / "ja.dict";
+  {
+    auto bytes = buildStandardFixture();
+    std::ofstream f(dictPath, std::ios::binary);
+    f.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  }
+
+  JapanesePaths paths;
+  paths.dictFile = dictPath.string();
+  paths.userDir = (tmp.path / "user").string();
+  paths.touch = false;
+
+  auto eng = makeJapanese(paths);
+  ASSERT_TRUE(eng->available());
+
+  // 1. Undo rolls back newly learned pick so it doesn't stay promoted at #1
+  typeAscii(*eng, "watashi");
+  eng->key({kSpace});
+  eng->key({kSpace});  // selects "渡し"
+  EXPECT_EQ(eng->preedit().text(), "渡し");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "渡し");
+  eng->setContext("渡し", "", false);
+  ASSERT_TRUE(eng->key({kBackSpace, mod::Ctrl}));
+  EXPECT_EQ(eng->takeEdit().deleteBefore, 2);
+  eng->key({kEscape});
+  eng->key({kEscape});
+
+  // Next conversion of "watashi" must still default to "私", NOT undone "渡し"!
+  typeAscii(*eng, "watashi");
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().text(), "私");
+  eng->key({kSpace});  // actually commit "渡し" (without undo)
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "渡し");
+
+  // 2. Ctrl+Delete in Conversion clears old seg.surface so Enter commits "私" (not deleted "渡し")
+  typeAscii(*eng, "watashi");
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().text(), "渡し");
+  eng->key({kDelete, mod::Ctrl});
+  EXPECT_EQ(eng->preedit().text(), "私");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "私");
+
+  // 3. PC Prediction state supports F10 / mode transforms directly (nihongo -> Tab -> F10 -> "nihongo")
+  typeAscii(*eng, "nihongo");
+  eng->key({kTab});
+  eng->key({kF10});
+  EXPECT_EQ(eng->preedit().text(), "nihongo");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "nihongo");
+
+  // 4. Partial first-segment commit (Ctrl+Down) preserves pre-commit undo snapshot!
+  typeAscii(*eng, "watashihagakuseidesu");
+  eng->key({kSpace});
+  ASSERT_EQ(eng->preedit().segments.size(), 2u);
+  eng->key({kDown, mod::Ctrl});
+  EXPECT_EQ(eng->takeCommit(), "私は");
+  EXPECT_EQ(eng->preedit().text(), "学生です");
+  ASSERT_TRUE(eng->undo());
+  EXPECT_EQ(eng->takeEdit().deleteBefore, 2);
+  ASSERT_EQ(eng->preedit().segments.size(), 2u);
+  EXPECT_EQ(eng->preedit().text(), "私は学生です");
+}

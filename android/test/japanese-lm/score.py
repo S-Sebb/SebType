@@ -18,6 +18,8 @@ SETS = Path(__file__).resolve().parent / "sets"
 STACKS = {
     "mozc-pc": "Mozc (PC: romaji + Space)",
     "mozc-touch": "Mozc (Touch: mixed + zero-query)",
+    "ja-dict": "SebType's 日本語 (ja.dict PC)",
+    "ja-dict-touch": "SebType's 日本語 (ja.dict Touch)",
     "ja-core": "SebType's 日本語 (core/)",
     "ref": "Reference 日本語 (default branch)",
 }

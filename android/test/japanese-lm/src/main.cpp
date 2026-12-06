@@ -33,6 +33,8 @@
 namespace {
 
 struct Options {
+    std::string engine = "mozc";  // mozc | ja-dict
+    std::string dict;             // path to ja.dict when engine=ja-dict
     std::string mode = "pc";
     int convert = -1;  // -1 = auto (1 for pc, 0 for touch)
     int top = 10;
@@ -159,7 +161,9 @@ int main(int argc, char **argv) {
             std::cerr << "bad option: " << argv[i] << "\n";
             return 2;
         }
-        if (kv[0] == "mode") opt.mode = kv[1];
+        if (kv[0] == "engine") opt.engine = kv[1];
+        else if (kv[0] == "dict") opt.dict = kv[1];
+        else if (kv[0] == "mode") opt.mode = kv[1];
         else if (kv[0] == "convert") opt.convert = std::stoi(kv[1]);
         else if (kv[0] == "top") opt.top = std::stoi(kv[1]);
         else {
@@ -174,17 +178,40 @@ int main(int argc, char **argv) {
     const bool touch = (opt.mode == "touch");
     const bool doConvert = (opt.convert >= 0) ? (opt.convert != 0) : !touch;
 
-    sebtype::MozcPaths paths;
-    paths.profileDir = argv[1];
-    paths.touch = touch;
-
-    auto engine = sebtype::makeMozc(paths);
+    using clock = std::chrono::steady_clock;
+    const auto tStart = clock::now();
+    std::unique_ptr<sebtype::Engine> engine;
+    if (opt.engine == "ja-dict") {
+        if (opt.dict.empty()) {
+            std::cerr << "jabench: engine=ja-dict requires dict=PATH\n";
+            return 2;
+        }
+        sebtype::JapanesePaths paths;
+        paths.dictFile = opt.dict;
+        paths.userDir = argv[1];
+        paths.touch = touch;
+        engine = sebtype::makeJapanese(paths);
+    } else if (opt.engine == "mozc") {
+#ifdef SEBTYPE_HARNESS_MOZC
+        sebtype::MozcPaths paths;
+        paths.profileDir = argv[1];
+        paths.touch = touch;
+        engine = sebtype::makeMozc(paths);
+#else
+        std::cerr << "jabench: built without Mozc support (SEBTYPE_HARNESS_MOZC=OFF)\n";
+        return 2;
+#endif
+    } else {
+        std::cerr << "jabench: unknown engine (expected mozc or ja-dict): " << opt.engine << "\n";
+        return 2;
+    }
     if (!engine || !engine->available()) {
-        std::cerr << "jabench: Mozc engine failed to open (profile=" << paths.profileDir << ")\n";
+        std::cerr << "jabench: " << opt.engine << " engine failed to open (profile=" << argv[1] << ")\n";
         return 1;
     }
     // Disable history learning so evaluating earlier items never contaminates later items.
     engine->applySettings(sebtype::Settings{}, /*learning=*/false);
+    const double startupUs = std::chrono::duration<double, std::micro>(clock::now() - tStart).count();
 
     std::ifstream in(argv[2]);
     if (!in) {
@@ -197,8 +224,8 @@ int main(int argc, char **argv) {
         std::cerr << "jabench: cannot open output: " << argv[3] << "\n";
         return 1;
     }
+    keysOut << "startup " << startupUs << "\n";
 
-    using clock = std::chrono::steady_clock;
     std::string line;
     int nextHistoryMismatches = 0;
     while (std::getline(in, line)) {
