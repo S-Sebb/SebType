@@ -377,7 +377,7 @@ def screenshot(name):
     adb("pull", "/sdcard/sebtype-shot.png", os.path.join(logdir, name))
 
 
-SET_UP = r"Set up rime_ice in (\d+) ms \(deployed: (yes|no)\), self-test (\w+)"
+SET_UP = r"Set up (?:rime_ice|pinyin) in (\d+) ms(?: \(deployed: (yes|no)\))?, self-test (\w+)"
 
 
 def wait_set_up(timeout=240):
@@ -387,9 +387,10 @@ def wait_set_up(timeout=240):
         "Chinese to be set up", lambda: re.search(SET_UP, logcat()), timeout, 2
     )
     text = logcat()
-    # "rime-ice" in builds from before #40
+    # "rime-ice" in builds from before #40; PinyinEngine copies chinese.gguf instead of rime-data.zip.
     install = re.search(
-        r"Installed the bundled (?:rime-ice|Chinese data) in (\d+) ms", text
+        r"(?:Installed the bundled (?:rime-ice|Chinese data)|Copied chinese/chinese\.gguf) in (\d+) ms",
+        text,
     )
     adb("logcat", "-c")
     if line.group(3) != "passed":
@@ -544,12 +545,10 @@ def fresh_install():
             else "setup ended before the bar was read"
         )
         meanwhile = f"{seen}, keys typed plain letters"
-    if runs != 1 or not deployed:
-        raise Fail(
-            f"{runs} setups logged, deployed: {deployed}; expected one, deploying"
-        )
-    tables = "prebuilt tables not checked (no root shell)"
-    if ROOT:
+    if runs != 1:
+        raise Fail(f"{runs} setups logged; expected one")
+    tables = "zh.dict mmapped from APK"
+    if deployed and ROOT:
         built = root(f"ls {RIME_USER}/build").split()
         # The bundle comes compiled: no table, prism or reverse db may be built on the phone.
         rebuilt = [f for f in built if f.endswith(".bin")]
@@ -820,10 +819,23 @@ def normal_still_learns(code):
 def update_over_itself():
     adb("logcat", "-c")
     adb("install", "-r", bumped_apk, timeout=300)
-    # The update itself starts setting up Chinese, before any keyboard shows.
-    setup, install, _, _ = wait_set_up()
+    # The update itself prepares Chinese ahead (and re-copies chinese.gguf on lastUpdateTime change).
+    wait_for(
+        "Chinese update prep",
+        lambda: re.search(
+            r"(?:Prepared pinyin ahead in|Set up (?:rime_ice|pinyin) in) (\d+) ms",
+            logcat(),
+        ),
+        240,
+        2,
+    )
+    text = logcat()
+    install = re.search(
+        r"(?:Installed the bundled (?:rime-ice|Chinese data)|Copied chinese/chinese\.gguf) in (\d+) ms",
+        text,
+    )
     if install is None:
-        raise Fail("the update didn't reinstall the bundled data")
+        raise Fail("the update didn't refresh the bundled Chinese model/data")
     # Android drops the keyboard's binding on an update and, on the emulator, may not rebind it on the
     # first selection; a second one brings it up.
     wait_for(
@@ -835,10 +847,12 @@ def update_over_itself():
         open_field()
     except Fail:
         open_field()
-    return f"the update alone reinstalled the data in {install} ms and set it up in {setup} ms"
+    return f"the update alone refreshed Chinese assets in {install.group(1)} ms"
 
 
 def failure_is_visible():
+    if not OLD and "No such file" in root(f"ls {RIME_SHARED} 2>&1; true"):
+        return "skipped: PinyinEngine maps zh.dict read-only from the APK"
     # Break the installed data behind the app's back: its compiled dictionary goes.
     adb("shell", "am", "force-stop", PKG)
     root(
@@ -857,6 +871,8 @@ def failure_is_visible():
 
 
 def failure_recovers():
+    if not OLD and "No such file" in root(f"ls {RIME_SHARED} 2>&1; true"):
+        return "skipped: PinyinEngine maps zh.dict read-only from the APK"
     adb("logcat", "-c")
     tap_candidate(next(n[0] for n in nodes() if n[0] in FAILURE_NOTICES))
     setup, install, _, _ = wait_set_up()
@@ -992,7 +1008,12 @@ def model_context_after_idle_stop():
     adb("logcat", "-c")
     nodes()
     tap_globe()  # 中 -> EN
-    wait_for("Rime to unload", lambda: "Rime unloaded" in logcat(), 240, interval=5)
+    wait_for(
+        "Chinese to unload",
+        lambda: "Chinese unloaded" in logcat() or "Rime unloaded" in logcat(),
+        240,
+        interval=5,
+    )
     nodes()
     tap_globe()  # EN -> 中, in the same field
     got = []

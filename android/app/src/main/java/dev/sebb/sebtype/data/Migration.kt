@@ -65,12 +65,30 @@ object Migration {
     )
 
     /**
-     * Once the options are read: today's fuzzy pinyin was its own, Rime gets it as SebType's schema patch;
-     * the action bar's buttons, the keyboard's mode and height and the recent emoji move to the keyboard's.
+     * Once the options are read: migrates legacy DataStore fuzzy pinyin (`Prefs.FUZZY`) into `sebtype.conf`
+     * (`[Chinese] Fuzzy=...`) for `PinyinEngine`, and moves today's action bar buttons, keyboard mode/height,
+     * and recent emoji to the keyboard's SharedPreferences.
      */
     suspend fun afterOptions(context: Context) {
-        val fuzzy = ChineseData.Fuzzy.of(Prefs[Prefs.FUZZY])
-        if (fuzzy.isNotEmpty() && !ChineseData.patchFile(context).exists()) ChineseData.setFuzzy(context, fuzzy)
+        val userDir = Engines.userDir(context)
+        val fuzzyMarker = File(userDir, RimeMigration.FUZZY_MARKER)
+        if (!fuzzyMarker.isFile) {
+            Engines.configure(context)
+            val confFuzzy = Engines.settingsFile(context).takeIf { it.isFile }?.let {
+                RimeMigration.iniValue(it.readText(), "Chinese", "Fuzzy")
+            } ?: Engines.settingValue("Chinese", "Fuzzy")
+            val prefFuzzyValue = Prefs[Prefs.FUZZY]
+            val migrated = RimeMigration.resolveMigratedFuzzy(userDir, confFuzzy, prefFuzzyValue)
+            if (migrated != null) {
+                ChineseData.setFuzzy(context, migrated)
+                if (ChineseData.Fuzzy.of(prefFuzzyValue).isEmpty()) {
+                    Prefs.set(context, Prefs.FUZZY, ChineseData.Fuzzy.names(migrated))
+                }
+            } else {
+                File(userDir, "rime_ice.custom.yaml").delete()
+                runCatching { dev.sebb.sebtype.core.ChineseWordSync.replace(fuzzyMarker, "1\n".toByteArray()) }
+            }
+        }
 
         val old = Prefs.current
         val legacy = listOf(OLD_ACTIONS, OLD_EMOJI, *OLD_SIZES.values.toTypedArray()).filter { it in old }

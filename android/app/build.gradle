@@ -5,11 +5,6 @@ plugins {
     id 'org.jetbrains.kotlin.plugin.compose'
 }
 
-// The Chinese data (data/rime/build.sh, cached).
-final def assetsDir = layout.buildDirectory.dir('sebtype-assets')
-tasks.register('buildRimeData', Exec) {
-    commandLine 'bash', file('../../data/rime/build.sh').absolutePath, assetsDir.get().asFile.absolutePath
-}
 // Mozc's Japanese dictionary, a raw resource for 日本語: built with Bazel from engines/mozc (mozc-dictionary.sh,
 // #335) only when it changes, as :native's libmozc.so; Gradle's build cache serves it to every worktree.
 final def mozcSrc = file('../../engines/mozc/src')
@@ -32,31 +27,24 @@ tasks.register('copyEnglish', Sync) {
     from('../../engines/sebtype-lm') { include 'english.gguf' }
     into englishDir.map { it.dir('english') }
 }
-// 中文's model (engines/sebtype-lm/chinese.gguf, #264), stored uncompressed and copied out once, as English's.
-final def chineseModelDir = layout.buildDirectory.dir('generated/sebtype-chinese-model')
-tasks.register('copyChineseModel', Sync) {
+// 中文's dictionary (data/chinese/zh.dict, #564) and model (engines/sebtype-lm/chinese.gguf, #264), both stored
+// uncompressed: zh.dict is mmapped straight from the APK, the model copied out once (llama.cpp maps its own file).
+final def chineseDir = layout.buildDirectory.dir('generated/sebtype-chinese')
+tasks.register('copyChinese', Sync) {
+    from('../../data/chinese') { include 'zh.dict' }
     from('../../engines/sebtype-lm') { include 'chinese.gguf' }
-    into chineseModelDir.map { it.dir('chinese') }
+    into chineseDir.map { it.dir('chinese') }
 }
 // The licence texts of what the app ships that :native's assets/licenses doesn't hold, copied from where the
 // repository keeps them; Settings › About › Licence and credits shows them (credits.tsv names each row's).
 final def licencesDir = layout.buildDirectory.dir('generated/sebtype-licences')
 tasks.register('copyLicences', Sync) {
-    dependsOn 'buildRimeData'
     from('../../engines/mozc/LICENSE') { rename { 'Mozc-LICENSE.txt' } }
     from('../../engines/mozc/src/data/dictionary_oss/README.txt') { rename { 'Mozc-dictionary-LICENSE.txt' } }
     from('../../art/fonts') {
         include 'OFL-Nunito.txt', 'OFL-PixelifySans.txt'
         rename { it.replace('OFL-', '').replace('.txt', '-OFL.txt') }
     }
-    // librime's bundled headers: darts-clone (also OpenCC's) and the X11 keysym names, whose notice is lines 2-46
-    from('../../engines/librime/include/COPYING.darts-clone') { rename { 'Darts-clone-LICENSE.txt' } }
-    from('../../engines/librime/include/X11/keysymdef.h') {
-        rename { 'X11-keysym-LICENSE.txt' }
-        def n = 0
-        filter { line -> ++n > 1 && n < 47 ? line : null }
-    }
-    from('../../LICENSE-LGPL-2.1') { rename { 'LGPL-2.1.txt' } }
     from('../../LICENSE-SebType') { rename { 'SebType-LICENSE.txt' } }
     from('../../NOTICE') { rename { 'SebType-NOTICE.txt' } }
     // AOSP's notice without its copyright line: the plain Apache License 2.0, for the other Apache-2.0 parts
@@ -65,14 +53,20 @@ tasks.register('copyLicences', Sync) {
         def started = false
         filter { line -> started = started || line.trim() == 'Apache License'; started ? line : null }
     }
-    // The Chinese data's own: rime-ice's and 白霜's GPL-3.0 and what was taken from each
-    from({ zipTree(assetsDir.get().file('rime/rime-data.zip')) }) {
+    // Standard MIT permission notice without an individual copyright line, for MIT data sources (jieba, pypinyin, THUOCL)
+    from('../native/src/main/cpp/cmake/LICENSE') {
+        rename { 'MIT.txt' }
+        def started = false
+        filter { line -> started = started || line.startsWith('Permission is hereby granted'); started ? line : null }
+    }
+    // SebType's zero-GPL Chinese dictionary (data/chinese/zh.dict, CC BY-SA 4.0) and its source manifest
+    from('../../data/chinese') {
         include 'LICENSE', 'SOURCE.txt'
-        rename { it == 'LICENSE' ? 'Rime-data-GPL-3.0.txt' : 'Rime-data-SOURCE.txt' }
+        rename { it == 'LICENSE' ? 'Chinese-dict-LICENSE.txt' : 'Chinese-dict-SOURCE.txt' }
     }
     into licencesDir.map { it.dir('licenses') }
 }
-preBuild.dependsOn 'buildRimeData', 'mozcDictionary', 'copyEnglish', 'copyChineseModel', 'copyLicences'
+preBuild.dependsOn 'mozcDictionary', 'copyEnglish', 'copyChinese', 'copyLicences'
 
 android {
     namespace 'dev.sebb.sebtype'
@@ -115,12 +109,12 @@ android {
     sourceSets {
         main {
             res.srcDirs += [mozcDictDir]
-            assets.srcDirs += [assetsDir, englishDir, chineseModelDir, licencesDir]
+            assets.srcDirs += [englishDir, chineseDir, licencesDir]
         }
     }
 
     androidResources {
-        noCompress 'dict', 'zip', 'gguf' // Mozc and English read their dictionaries straight from the APK
+        noCompress 'dict', 'gguf' // Mozc, English and Chinese read their dictionaries straight from the APK
     }
 
     packagingOptions {

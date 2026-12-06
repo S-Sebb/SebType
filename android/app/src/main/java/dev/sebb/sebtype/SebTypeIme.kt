@@ -223,6 +223,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         Engines.onChange = null
         NativeCore.onEnglishReady = null
         NativeCore.onChineseReady = null
+        Engines.saveChinese(this)
         Engines.saveJapanese()
         Engines.saveEnglish()
         clipboard.stop()
@@ -405,6 +406,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         waiting.cancel()
         resetMultiTap()
         Engines.inUse(lang, false)
+        Engines.saveChinese(this)
         Engines.saveJapanese()
         Sync.onKeyboardHidden(this)
         Engines.saveEnglish()

@@ -19,7 +19,7 @@
     <string name="sebtype_settings_drag">拖动以排序</string>
     <string name="sebtype_settings_globe_zh">中文</string>
     <string name="sebtype_settings_globe_ja">日本語</string>
-    <string name="sebtype_settings_zh_engine">雾凇拼音</string>
+    <string name="sebtype_settings_zh_engine">SebType 拼音</string>
     <string name="sebtype_settings_ja_engine">Mozc 罗马字</string>
     <string name="sebtype_settings_layout">键盘布局</string>
     <string name="sebtype_settings_layout_qwerty">26键（全键盘）</string>
@@ -100,7 +100,7 @@
     <string name="settings_about_subtitle">版本、提示、帮助、许可</string>
     <string name="settings_tips">提示</string>
     <string name="settings_tips_subtitle">容易错过的手势</string>
-    <string name="settings_credits_subtitle">rime-ice、Mozc 等</string>
+    <string name="settings_credits_subtitle">Mozc、llama.cpp 等</string>
     <string name="settings_fuzzy">模糊拼音</string>
     <string name="settings_half_width_space">使用半角空格</string>
     <string name="settings_half_width_space_subtitle">总是使用半角空格</string>

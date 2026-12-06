@@ -1,25 +1,25 @@
 package dev.sebb.sebtype.data
 
 import android.content.Context
-import dev.sebb.sebtype.core.ChineseWordSync
 import dev.sebb.sebtype.Engines
+import dev.sebb.sebtype.core.ChineseWordSync
+import dev.sebb.sebtype.sync.Sync
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
+import java.util.concurrent.CountDownLatch
 
 /** One of the user's own 中文 words: the word and the pinyin that brings it up first. */
 data class ChineseWord(val word: String, val pinyin: String)
 
 /**
- * 中文's data in Rime's user dir (#41, #11), the same files on the phone and the PCs. Every change runs with Rime
- * stopped ([Engines.whileChineseStopped]) and [done] gets whether 中文 came back.
+ * 中文's user data in [Engines.userDir] (`zh_my_words.tsv`, `zh_user_words.tsv`, `zh_learned.tsv`, #564).
  */
 object ChineseData {
-    // rime-ice reads custom_phrase.txt from the user dir before the shared one, so the user's copy is
-    // rime-ice's own file (as installed when the words last changed) and their words after this line.
-    private const val PHRASES = "custom_phrase.txt"
-    private const val MARKER = "# SebType: My words"
-    // The user's own word list, which the bundled pack `sebtype` imports (data/rime/build.sh).
-    private const val WORD_LIST = "sebtype_words.dict.yaml"
+    const val MY_WORDS = "zh_my_words.tsv"
+    const val USER_WORDS = "zh_user_words.tsv"
+    const val LEARNED = "zh_learned.tsv"
+    private const val LEGACY_PHRASES = "custom_phrase.txt"
     private val PINYIN = Regex("[a-z]+")
 
     /** Lower-case letters only, so "Xiao Ming" and "xiao'ming" both type it. */
@@ -31,111 +31,142 @@ object ChineseData {
 
     /** The words, or null before they were first saved here (the sync then has none to tell, #272). */
     fun savedWords(context: Context): List<ChineseWord>? {
-        val lines = File(Engines.userDir(context), PHRASES).takeIf { it.isFile }?.readLines() ?: return null
-        if (MARKER !in lines) return null
-        return lines.dropWhile { it != MARKER }.drop(1).mapNotNull { line ->
-            line.split('\t').takeIf { it.size >= 2 }?.let { ChineseWord(it[0], it[1]) }
+        val dir = Engines.userDir(context)
+        val file = File(dir, MY_WORDS)
+        if (file.isFile) {
+            return file.readLines().mapNotNull { raw ->
+                val line = raw.trimEnd('\r')
+                if (line.isBlank() || line.startsWith("#")) return@mapNotNull null
+                val f = line.split('\t')
+                if (f.size >= 2 && f[0].isNotBlank() && f[1].isNotBlank()) ChineseWord(f[0].trim(), f[1].trim()) else null
+            }
         }
+        // Fallback before one-time migration finishes on first launch after upgrade.
+        val legacy = File(dir, LEGACY_PHRASES).takeIf { it.isFile } ?: return null
+        return RimeMigration.parseLegacyCustomPhrases(legacy.readText())
     }
 
     /**
-     * Changes the words as they are now, on 中文's one engine thread with Rime stopped: [change] gets them
-     * ([savedWords]) and returns the new ones, or null to keep them; then [after] runs. The settings screen and the
-     * sync each read and write the whole list, so one in the middle of the other would lose a word (#272).
+     * Changes the words as they are now, on 中文's one engine thread with 中文 stopped: [change] gets them
+     * ([savedWords]) and returns the new ones, or null to keep them; then [after] runs. The settings screen
+     * and the sync each read and write the whole list, so one in the middle of the other would lose a word (#272).
      */
     fun editMyWords(
         context: Context, change: (List<ChineseWord>?) -> List<ChineseWord>?, after: () -> Unit = {}, done: (Boolean) -> Unit = {},
     ) = Engines.whileChineseStopped(context, block = {
+        RimeMigration.migrateIfNeeded(context)
         change(savedWords(context))?.let { words ->
-            val shipped = File(Engines.sharedDir(context), PHRASES).takeIf { it.isFile }?.readText().orEmpty()
-            ChineseWordSync.replace(File(Engines.userDir(context), PHRASES), buildString {
-                append(shipped)
-                if (isNotEmpty() && !endsWith('\n')) append('\n')
-                appendLine(MARKER)
-                words.forEach { appendLine("${it.word}\t${it.pinyin}") }
-            }.toByteArray())
+            ChineseWordSync.replace(File(Engines.userDir(context), MY_WORDS), RimeMigration.formatMyWords(words).toByteArray())
         }
         after()
     }, done = done)
 
-    /** Forgets what Rime learned (its user dictionaries and their sync snapshots); the user's own words (and the sync's copies of them) stay. */
-    fun forget(context: Context, done: (Boolean) -> Unit = {}) = Engines.whileChineseStopped(context, block = {
-        Engines.userDir(context).walkBottomUp()
-            .filter { it.name.endsWith(".userdb") || it.name.endsWith(".userdb.txt") && it.name != ChineseWordSync.FILE }
-            .forEach { it.deleteRecursively() }
-    }, done = done)
-
     /**
-     * Fuzzy pinyin's pairs: sounds that may be typed for one another, each as Rime spelling rules that add the
-     * other spelling (Rime's `derive`, as in its documentation's fuzzy pinyin example).
+     * Forgets what 中文 learned (`zh_learned.tsv`/`.wal` + CRDT watermarks in `zh_learned.forgotten`, plus any
+     * legacy Rime userdb files); the user's own words (`zh_my_words.tsv`, `zh_user_words.tsv` and sync copies) stay.
      */
-    enum class Fuzzy(val label: String, val rules: List<String>) {
-        Z_ZH("z = zh", listOf("derive/^zh/z/", "derive/^z([^h])/zh$1/")),
-        C_CH("c = ch", listOf("derive/^ch/c/", "derive/^c([^h])/ch$1/")),
-        S_SH("s = sh", listOf("derive/^sh/s/", "derive/^s([^h])/sh$1/")),
-        L_N("l = n", listOf("derive/^n/l/", "derive/^l/n/")),
-        F_H("f = h", listOf("derive/^f/h/", "derive/^h/f/")),
-        R_L("r = l", listOf("derive/^r/l/", "derive/^l/r/")),
-        K_G("k = g", listOf("derive/^k/g/", "derive/^g/k/")),
-        AN_ANG("an = ang", listOf("derive/ang$/an/", "derive/([^i])an$/$1ang/")),
-        EN_ENG("en = eng", listOf("derive/eng$/en/", "derive/en$/eng/")),
-        IN_ING("in = ing", listOf("derive/ing$/in/", "derive/in$/ing/")),
-        IAN_IANG("ian = iang", listOf("derive/iang$/ian/", "derive/ian$/iang/")),
-        UAN_UANG("uan = uang", listOf("derive/uang$/uan/", "derive/uan$/uang/"));
-
-        companion object {
-            /** [Prefs.FUZZY]'s value: the names, comma-separated, as today's app keeps them */
-            fun of(names: String) = names.split(",").mapNotNull { n -> entries.find { it.name == n.trim() } }.toSet()
-            fun names(fuzzy: Set<Fuzzy>) = entries.filter { it in fuzzy }.joinToString(",") { it.name }
-        }
-    }
-
-    // SebType's patch of rime-ice's schema; only fuzzy pinyin goes in it, so none is no file.
-    private const val PATCH = "rime_ice.custom.yaml"
-
-    fun patch(fuzzy: Set<Fuzzy>) = if (fuzzy.isEmpty()) "" else buildString {
-        appendLine("patch:")
-        // Appended: a bare speller/algebra would replace rime-ice's own rules, which give abbreviated pinyin.
-        appendLine("  speller/algebra/+:")
-        Fuzzy.entries.filter { it in fuzzy }.forEach { f -> f.rules.forEach { appendLine("    - $it") } }
-    }
-
-    /** Writes the schema patch for [fuzzy] if it changed; true when it did, and 中文 must compile it again. */
-    fun patchFile(context: Context) = File(Engines.userDir(context), PATCH)
-
-    fun writePatch(context: Context, fuzzy: Set<Fuzzy>): Boolean {
-        val file = patchFile(context)
-        val text = patch(fuzzy)
-        if ((if (file.isFile) file.readText() else "") == text) return false
-        if (text.isEmpty()) file.delete() else file.apply { parentFile!!.mkdirs() }.writeText(text)
-        return true
-    }
-
-    fun setFuzzy(context: Context, fuzzy: Set<Fuzzy>, done: (Boolean) -> Unit = {}) =
-        Engines.whileChineseStopped(context, redeploy = true, block = { writePatch(context, fuzzy) }, done = done)
-
-    /** Replaces the user's word list (a `*.dict.yaml`); 中文 compiles it as it comes back. */
-    fun importWordList(context: Context, list: InputStream, done: (Boolean) -> Unit = {}) {
-        val bytes = list.readBytes()
-        Engines.whileChineseStopped(context, redeploy = true, block = {
-            File(Engines.userDir(context), WORD_LIST).writeBytes(bytes)
+    fun forget(context: Context, done: (Boolean) -> Unit = {}) {
+        val app = context.applicationContext
+        Engines.forgetChinese(app, cleanup = {
+            Engines.userDir(app).walkBottomUp()
+                .filter {
+                    it.name.endsWith(".userdb") ||
+                        it.name.endsWith(".migrated") ||
+                        (it.name.endsWith(".userdb.txt") && it.name != ChineseWordSync.FILE)
+                }
+                .forEach { it.deleteRecursively() }
+            Sync.onChineseCommit(app)
         }, done = done)
     }
 
     /**
-     * Merges learned words another Rime exported (its sync snapshot, `rime_ice.userdb.txt`) into Rime's own,
-     * through Rime's sync; the snapshot is removed after, so it is merged once. Blocks.
+     * Fuzzy pinyin's pairs: sounds that may be typed for one another, matching `core/src/core.cpp`'s
+     * `[Chinese] Fuzzy=...` keys.
+     */
+    enum class Fuzzy(val label: String) {
+        Z_ZH("z = zh"),
+        C_CH("c = ch"),
+        S_SH("s = sh"),
+        L_N("l = n"),
+        F_H("f = h"),
+        R_L("r = l"),
+        K_G("k = g"),
+        AN_ANG("an = ang"),
+        EN_ENG("en = eng"),
+        IN_ING("in = ing"),
+        IAN_IANG("ian = iang"),
+        UAN_UANG("uan = uang");
+
+        val confName: String get() = name.lowercase()
+
+        companion object {
+            /** Parses comma-separated fuzzy pair names (case-insensitive, works for both [Prefs.FUZZY] and `sebtype.conf`). */
+            fun of(names: String) = names.split(",").mapNotNull { n ->
+                val clean = n.trim()
+                entries.find { it.name.equals(clean, ignoreCase = true) }
+            }.toSet()
+
+            fun names(fuzzy: Set<Fuzzy>) = entries.filter { it in fuzzy }.joinToString(",") { it.name }
+
+            fun confValue(fuzzy: Set<Fuzzy>) = entries.filter { it in fuzzy }.joinToString(",") { it.confName }
+        }
+    }
+
+    /** Applies [fuzzy] directly to `sebtype.conf` (`[Chinese] Fuzzy=...`), taking effect immediately in `PinyinEngine`. */
+    fun setFuzzy(context: Context, fuzzy: Set<Fuzzy>, done: (Boolean) -> Unit = {}) {
+        val app = context.applicationContext
+        Engines.changeSettings(
+            app,
+            "[Chinese]\nFuzzy=${Fuzzy.confValue(fuzzy)}\n",
+            afterSave = {
+                val userDir = Engines.userDir(app)
+                File(userDir, "rime_ice.custom.yaml").delete()
+                runCatching { ChineseWordSync.replace(File(userDir, RimeMigration.FUZZY_MARKER), "1\n".toByteArray()) }
+            },
+        ) { done(true) }
+    }
+
+    /** Replaces the user's imported word list (`zh_user_words.tsv`); 中文 reloads it as it comes back. */
+    fun importWordList(context: Context, list: InputStream, done: (Boolean) -> Unit = {}) {
+        val raw = list.bufferedReader(Charsets.UTF_8).readText()
+        Engines.whileChineseStopped(context, block = {
+            val text = RimeMigration.convertWordList(raw)
+            if (RimeMigration.migrateIfNeeded(context) == RimeMigration.MigrationResult.FAILED) {
+                throw IOException("Rime migration failed")
+            }
+            ChineseWordSync.replace(File(Engines.userDir(context), USER_WORDS), text.toByteArray(Charsets.UTF_8))
+        }, done = done)
+    }
+
+    /**
+     * Merges learned words exported from Rime (`rime_ice.userdb.txt`) or SebType (`zh_learned.tsv`) into
+     * this device's `zh_learned.tsv` and reloads 中文. Blocks until finished.
      */
     fun importLearnedWords(context: Context, snapshot: InputStream): Boolean {
-        val dir = File(Engines.userDir(context), "sync/sebtype-import")
-        return try {
-            dir.mkdirs()
-            File(dir, "rime_ice.userdb.txt").outputStream().use { snapshot.copyTo(it) }
-            // Set up first (queued before the sync), so a phone that never typed 中文 has learned words to merge into.
-            Engines.prepareChinese(context)
-            Engines.syncChinese(context)
-        } finally {
-            dir.deleteRecursively()
+        val text = snapshot.bufferedReader(Charsets.UTF_8).readText().removePrefix("\uFEFF")
+        val nowSec = System.currentTimeMillis() / 1000L
+        val incoming = if (text.startsWith("# SebType zh_learned 1")) {
+            RimeMigration.parseLearnedTsv(text)
+        } else {
+            RimeMigration.parseRimeUserdbText(text, nowSec)
         }
+        val app = context.applicationContext
+        val done = CountDownLatch(1)
+        var ok = false
+        Engines.whileChineseStopped(app, block = {
+            if (RimeMigration.migrateIfNeeded(app) == RimeMigration.MigrationResult.FAILED) {
+                throw IOException("Rime migration failed")
+            }
+            val file = File(Engines.userDir(app), LEARNED)
+            val existing = if (file.isFile) RimeMigration.parseLearnedTsv(file.readText()) else emptyList()
+            val merged = RimeMigration.mergeLearnedEntries(existing, incoming, overwriteExisting = true, nowSec = nowSec)
+            ChineseWordSync.replace(file, RimeMigration.formatLearnedTsv(merged).toByteArray(Charsets.UTF_8))
+            Sync.onChineseCommit(app)
+        }, done = { ready ->
+            ok = ready
+            done.countDown()
+        })
+        done.await()
+        return ok
     }
 }

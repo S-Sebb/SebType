@@ -33,8 +33,12 @@ import javax.net.ssl.SSLException
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import dev.sebb.sebtype.Engines
+import dev.sebb.sebtype.core.ChineseWordSync
 import dev.sebb.sebtype.core.NativeCore
+import dev.sebb.sebtype.data.ChineseData
+import dev.sebb.sebtype.data.RimeMigration
 import android.os.UserManager
+import java.util.UUID
 
 /** The user's own sync server and login (#12, Decisions #2: bring your own server, its own login). */
 data class SyncAccount(val server: String, val user: String, val password: String, val enabled: Boolean) {
@@ -195,6 +199,16 @@ object Sync {
     private const val RETRY_MS = 60_000L
     private val FILE = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,99}\\.userdb\\.txt")
     private val DEVICE = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+    /**
+     * SebType's PinyinEngine learned-words sync file: uploaded under `.userdb.txt` so existing sync servers
+     * accept it unchanged (just like [ChineseWordSync.FILE]), and stored locally as `sync/<dev>/zh_learned.txt`
+     * where `core/src/pinyin_store.cpp` reads it. A Rime-compatible `rime_ice.userdb.txt` snapshot is also
+     * uploaded alongside it so PCs still running Rime receive Android's newly learned words during the platform
+     * rollout (deletions stay on PinyinEngine peers due to librime's `|ours| < |theirs|` merge rule).
+     */
+    internal const val ZH_LEARNED_REMOTE = "zh_learned.userdb.txt"
+    internal const val ZH_LEARNED_LOCAL = "zh_learned.txt"
+    private const val LEGACY_RIME_LEARNED = "rime_ice.userdb.txt"
 
     sealed interface Status {
         data object Off : Status
@@ -326,10 +340,13 @@ object Sync {
         scope.launch { markMerge(app) }
     }
 
-    private fun installationId(context: Context): String? =
-        File(user(context), "installation.yaml").takeIf { it.isFile }?.readLines()
-            ?.firstNotNullOfOrNull { Regex("""installation_id:\s*"?([^"\s]+)"?""").find(it)?.groupValues?.get(1) }
-            ?.takeIf { DEVICE.matches(it) }
+    /** Returns this device's sync ID from `installation.yaml`, generating one on fresh installs without Rime. */
+    internal fun ensureInstallationId(userDir: File): String {
+        RimeMigration.readInstallationId(userDir)?.let { return it }
+        val id = UUID.randomUUID().toString()
+        ChineseWordSync.replace(File(userDir, "installation.yaml"), "installation_id: \"$id\"\n".toByteArray())
+        return id
+    }
 
     private fun sha256(bytes: ByteArray) =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
@@ -358,15 +375,27 @@ object Sync {
     private suspend fun syncWith(context: Context, server: SyncServer): Status? {
         val sync = File(user(context), "sync")
         var remote = server.list()
-        val ownBefore = installationId(context)
+        val own = ensureInstallationId(user(context))
         PersonalDictionarySync.dropOldChineseCopies(context, sync)
         val mine = MozcLearnedSync.ownIds(Engines.mozcDir(context))
+        // Devices that already publish SebType's zh_learned format supersede their legacy rime_ice.userdb.txt.
+        val hasNewZh = remote.filter { it.name == ZH_LEARNED_REMOTE }.map { it.device }.toSet()
         for(file in remote) {
             val dictionary = file.name in PersonalDictionarySync.FILES
             val picks = file.name == MozcLearnedSync.FILE
-            if(file.device == ownBefore || !DEVICE.matches(file.device) || !(dictionary || picks || FILE.matches(file.name))) continue
+            val zhLearned = file.name == ZH_LEARNED_REMOTE
+            if(file.device == own || !DEVICE.matches(file.device) || !(dictionary || picks || FILE.matches(file.name))) continue
+            // Skip legacy Rime snapshot once a peer publishes zh_learned.userdb.txt.
+            if(file.name == LEGACY_RIME_LEARNED && file.device in hasNewZh) {
+                File(sync, "${file.device}/$LEGACY_RIME_LEARNED").delete()
+                continue
+            }
             if(picks && (file.size > MozcLearnedSync.MAX_BYTES || file.device in mine)) continue
-            val local = if(picks) File(Engines.mozcDir(context), "${MozcLearnedSync.DIR}/${file.device}.txt") else File(sync, "${file.device}/${file.name}")
+            val local = when {
+                picks -> File(Engines.mozcDir(context), "${MozcLearnedSync.DIR}/${file.device}.txt")
+                zhLearned -> File(sync, "${file.device}/$ZH_LEARNED_LOCAL")
+                else -> File(sync, "${file.device}/${file.name}")
+            }
             val old = local.takeIf { it.isFile }?.readBytes()
             if(old != null && sha256(old) == file.sha256) continue
             // Bounded too, for a server that sends more than its list said.
@@ -382,7 +411,7 @@ object Sync {
         // Also one left pending by an earlier sync that failed after its download.
         replay(context).arrange()
 
-        if(mergeFile(context).exists() || remote.none { it.device == ownBefore }) {
+        if(mergeFile(context).exists() || remote.none { it.device == own }) {
             if(keyboardShown) return null
             // Cleared first: a commit during the merge marks it again.
             mergeMarked = false
@@ -391,14 +420,26 @@ object Sync {
             stateFile(context).apply { parentFile!!.mkdirs(); writeText("") }
         }
 
-        // The id exists once Rime has run its first sync.
-        val own = installationId(context) ?: return Status.Synced(System.currentTimeMillis())
-        if(own != ownBefore) remote = server.list()
+        if(RimeMigration.migrateIfNeeded(context) == RimeMigration.MigrationResult.FAILED) {
+            markMerge(context)
+            return null
+        }
+
         val uploaded = remote.filter { it.device == own }.associate { it.name to it.sha256 }
         val record = File(Engines.mozcDir(context), MozcLearnedSync.FILE).takeIf { it.isFile }
         if(record != null) MozcLearnedSync.keepOwnId(Engines.mozcDir(context), own)
-        val files = File(sync, own).listFiles { f -> FILE.matches(f.name) }.orEmpty().associate { it.name to it.readBytes() } +
-            listOfNotNull(record?.let { MozcLearnedSync.FILE to it.readBytes() })
+        val zhFile = File(user(context), ChineseData.LEARNED)
+        val zhEntries = if(zhFile.isFile) RimeMigration.parseLearnedTsv(zhFile.readText()) else emptyList()
+        val zhUploads = LinkedHashMap<String, ByteArray>()
+        if(zhEntries.isNotEmpty() || ZH_LEARNED_REMOTE in uploaded) {
+            zhUploads[ZH_LEARNED_REMOTE] = RimeMigration.formatLearnedTsv(zhEntries).toByteArray()
+        }
+        // Also upload a Rime-compatible snapshot so PCs still on librime receive new Android picks during the
+        // rollout (and forget() clears any previously uploaded rime_ice.userdb.txt on the server).
+        if(zhEntries.isNotEmpty() || LEGACY_RIME_LEARNED in uploaded) {
+            zhUploads[LEGACY_RIME_LEARNED] = RimeMigration.formatRimeUserdbSnapshot(zhEntries).toByteArray()
+        }
+        val files = zhUploads + listOfNotNull(record?.let { MozcLearnedSync.FILE to it.readBytes() })
         MozcLearnedSync.uploadAll((files + PersonalDictionarySync.snapshots(context)).filter { (name, bytes) -> uploaded[name] != sha256(bytes) }) { name, bytes ->
             server.upload(own, name, bytes)
         }
