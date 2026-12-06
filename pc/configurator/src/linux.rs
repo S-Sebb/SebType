@@ -230,10 +230,17 @@ pub fn chinese_settings() -> rime::Chinese {
 }
 
 /// Saves Chinese settings (including `[Chinese] Scheme=` and `[Candidates] PageSize=`) into
-/// `sebtype.conf` and reloads SebType's Fcitx5 addon immediately. Returns `Ok(false)` (no Rime
-/// redeploy needed on Linux).
+/// `sebtype.conf` and reloads SebType's Fcitx5 addon immediately. Always reloads when Fcitx5 is
+/// running so a retry after a transient failure still applies. Returns `Ok(false)`.
 pub fn save_chinese_settings(c: &rime::Chinese) -> io::Result<bool> {
-    set_settings(|old| conf::set_chinese(old, c))?;
+    let path = settings();
+    write_file(
+        &path,
+        &conf::set_chinese(&fs::read_to_string(&path).unwrap_or_default(), c),
+    )?;
+    if fcitx_running() {
+        controller("ReloadAddonConfig", &["s", "sebtype"])?;
+    }
     Ok(false)
 }
 
@@ -426,7 +433,7 @@ fn forget(lang: &str) -> io::Result<()> {
 pub fn forget_rime() -> io::Result<usize> {
     crate::sync::words_locked(|| {
         let dir = zh_dir();
-        let bridge = rime::bridge_snapshots(&sync_bridge_dir());
+        let bridge = rime::bridge_snapshots(&sync_bridge_dir())?;
         if !fcitx_running() {
             rime::record_snapshot_watermarks(&dir, &bridge)?;
             let n = rime::forget_store(&dir)? + bridge.len();
@@ -435,7 +442,7 @@ pub fn forget_rime() -> io::Result<usize> {
             }
             return Ok(n);
         }
-        let snaps = rime::store_synced_snapshots(&dir);
+        let snaps = rime::store_synced_snapshots(&dir)?;
         let n = rime::store_learned(&dir)?.len() + bridge.len();
         forget("zh")?;
         // Record on-disk snapshot watermarks under words_locked before removing snapshots so a

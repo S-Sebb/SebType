@@ -8,8 +8,8 @@ or no server at all ("offline"). One command, elevated, with Windows PowerShell 
     powershell -NoProfile -ExecutionPolicy Bypass -File test-unsynced.ps1
 
 Its folder holds this script, sebtype_sync.py (sync-server/), test-sync.py, python\ (Python's embeddable
-package, python.ps1), fix\ (setup.ps1 and sebtype-configurator.exe to check, with the sebtype-server.exe
-and rime.dll a sync runs, #384) and optionally main\ (the same from main: shows the words lost before the
+package, python.ps1), fix\ (setup.ps1, sebtype-configurator.exe, and sebtype-server.exe with zh.dict and
+wb86.dict, #384) and optionally main\ (the same from main: shows the words lost before the
 fix, as INFO). Results: one line per check in
 out\unsynced-results.txt, logs next to it; exit 0 only if all pass. The user and its tasks are removed at
 the end; Windows keeps its profile loaded until a restart, so a cleanup line names the profile to delete
@@ -29,20 +29,20 @@ if ($Part -eq 'user') {
   # login when there is a server address, then setup.ps1's step. Prints what happened, as key=value lines.
   # Continue: Windows PowerShell turns a program's stderr into errors, which Stop would end the run on.
   $ErrorActionPreference = 'Continue'
-  $rime = "$env:APPDATA\Rime"; $mozc = "$env:USERPROFILE\AppData\LocalLow\Mozc"; $state = "$env:LOCALAPPDATA\SebType"
+  $zh = "$env:APPDATA\SebType\chinese"; $mozc = "$env:USERPROFILE\AppData\LocalLow\Mozc"; $state = "$env:LOCALAPPDATA\SebType"
   function Setup([string[]]$a) {
     $o = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Dir\setup.ps1" @a 2>&1 | Out-String
     "exit=$LASTEXITCODE"; $o
   }
   function Py { & $python -I -X utf8 "$root\test-sync.py" @args; if ($LASTEXITCODE) { throw "test-sync.py $($args[0]) failed" } }
   if ($Scenario -ne 'restore') {
-    Remove-Item $rime, $mozc, $state, "$env:APPDATA\SebType" -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item "$env:APPDATA\Rime", $mozc, $state, "$env:APPDATA\SebType" -Recurse -Force -ErrorAction SilentlyContinue
     Setup '-User', '-Save'
     $j = Get-Content "$state\setup.json" -Raw | ConvertFrom-Json; $j.Chosen = @('zh', 'ja')
     $j | ConvertTo-Json -Depth 5 | Set-Content "$state\setup.json" -Encoding utf8
-    New-Item -ItemType Directory -Force $rime, $mozc | Out-Null
-    Set-Content "$rime\installation.yaml" 'installation_id: "sebtype-unsynced-test-pc"'
-    $null = Py seed-rime $rime
+    New-Item -ItemType Directory -Force $zh, $mozc | Out-Null
+    Set-Content "$zh\installation.yaml" 'installation_id: "sebtype-unsynced-test-pc"'
+    $null = Py seed-zh $zh
     Py add-mozc "$mozc\user_dictionary.db" 'もふてすと' $jaWord
     if ($Server) {
       "$Server`n$syncUser`n$SyncPassword`n" | & "$Dir\sebtype-configurator.exe" --save-login 2>&1 | Out-String
@@ -53,9 +53,9 @@ if ($Part -eq 'user') {
     Setup '-User', '-Languages', 'ja'  # dummy Mozc files: the language list fails after the words are back
   }
   $has = { param($file, $word) (Test-Path $file) -and [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($file)).Contains($word) }
-  "rime-words=$(& $has "$rime\sync\sebtype-unsynced-test-pc\rime_ice.userdb.txt" $pcWord)"
+  "zh-words=$(& $has "$zh\zh_learned.tsv" $pcWord)"
   "mozc-words=$(& $has "$mozc\user_dictionary.db" $jaWord)"
-  "kept-rime=$(& $has "$state\unsynced\Rime\sync\sebtype-unsynced-test-pc\rime_ice.userdb.txt" $pcWord)"
+  "kept-zh=$(& $has "$state\unsynced\Chinese\zh_learned.tsv" $pcWord)"
   "kept-mozc=$(& $has "$state\unsynced\Mozc\user_dictionary.db" $jaWord)"
   exit 0
 }
@@ -69,7 +69,7 @@ function Result($name, $status, $why = '') {
 }
 # Preflight
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
-$missing = @("$python", "$root\sebtype_sync.py", "$root\test-sync.py", "$root\fix\setup.ps1", "$root\fix\sebtype-configurator.exe", "$root\fix\sebtype-server.exe", "$root\fix\rime.dll" | Where-Object { -not (Test-Path $_) })
+$missing = @("$python", "$root\sebtype_sync.py", "$root\test-sync.py", "$root\fix\setup.ps1", "$root\fix\sebtype-configurator.exe", "$root\fix\sebtype-server.exe" | Where-Object { -not (Test-Path $_) })
 $why = if (-not $admin) { 'not elevated' } elseif ($missing) { "missing $($missing -join ', ')" }
   elseif (Get-ScheduledTask -TaskName 'SebType sync' -ErrorAction SilentlyContinue) { "this PC has a SebType sync task: SebType is installed" }
 if ($why) { Write-Host "preflight: $why"; exit 1 }
@@ -138,17 +138,17 @@ try {
   if ('main' -in $variants) {
     try {
       $r = As-User main offline $offline
-      Result 'main-offline-uninstall' INFO "before the fix: Configurator exit $($r.sync), setup exit $($r.exit), words left: Rime $($r['rime-words']) Mozc $($r['mozc-words']), kept: Rime $($r['kept-rime']) Mozc $($r['kept-mozc'])"
+      Result 'main-offline-uninstall' INFO "before the fix: Configurator exit $($r.sync), setup exit $($r.exit), words left: Chinese $($r['zh-words']) Mozc $($r['mozc-words']), kept: Chinese $($r['kept-zh']) Mozc $($r['kept-mozc'])"
     } catch { Result 'main-offline-uninstall' INFO $_.Exception.Message }
   }
   Check 'offline-uninstall-keeps-words' {
-    Expect (As-User fix offline $offline) @{ 'save-login' = 0; sync = 1; exit = 2; 'rime-words' = $false; 'mozc-words' = $false; 'kept-rime' = $true; 'kept-mozc' = $true }
+    Expect (As-User fix offline $offline) @{ 'save-login' = 0; sync = 1; exit = 2; 'zh-words' = $false; 'mozc-words' = $false; 'kept-zh' = $true; 'kept-mozc' = $true }
   }
   Check 'kept-words-come-back-with-their-language' {
-    Expect (As-User fix restore) @{ 'mozc-words' = $true; 'kept-mozc' = $false; 'kept-rime' = $true }
+    Expect (As-User fix restore) @{ 'mozc-words' = $true; 'kept-mozc' = $false; 'kept-zh' = $true }
   }
   Check 'never-on-uninstall-deletes-words' {
-    Expect (As-User fix never) @{ sync = 'none'; exit = 0; 'rime-words' = $false; 'mozc-words' = $false; 'kept-rime' = $false; 'kept-mozc' = $false }
+    Expect (As-User fix never) @{ sync = 'none'; exit = 0; 'zh-words' = $false; 'mozc-words' = $false; 'kept-zh' = $false; 'kept-mozc' = $false }
   }
   Check 'synced-uninstall-deletes-words' {
     $null = $syncPassword | & $python -I "$root\sebtype_sync.py" adduser --data "$out\sync-server" --password-stdin $syncUser
@@ -158,7 +158,7 @@ try {
     $r = As-User fix synced "http://127.0.0.1:$port"
     $sent = @(Get-ChildItem "$out\sync-server" -Recurse -File | Where-Object Name -in 'rime_ice.userdb.txt', 'mozc_dictionary.txt').Count
     if ($sent -ne 2) { throw "the server got $sent of the 2 files, see $($r.log)" }
-    Expect $r @{ 'save-login' = 0; sync = 0; exit = 0; 'rime-words' = $false; 'mozc-words' = $false; 'kept-rime' = $false; 'kept-mozc' = $false }
+    Expect $r @{ 'save-login' = 0; sync = 0; exit = 0; 'zh-words' = $false; 'mozc-words' = $false; 'kept-zh' = $false; 'kept-mozc' = $false }
   }
 } finally {
   if ($syncServer) { Stop-Process -Id $syncServer.Id -Force -ErrorAction SilentlyContinue }

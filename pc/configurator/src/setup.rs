@@ -168,7 +168,7 @@ impl Common {
     fn from(chinese: rime::Chinese, candidates: Candidates, chosen: bool) -> Self {
         Common {
             traditional: chinese.traditional,
-            page_size: chinese.page_size.clamp(5, 9),
+            page_size: chinese.page_size,
             picnic: candidates.picnic || !chosen,
             vertical: candidates.vertical,
             chinese,

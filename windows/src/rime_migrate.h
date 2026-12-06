@@ -765,13 +765,20 @@ inline Result migrateFromRime(const std::filesystem::path &rimeDir, const std::f
   Result res;
   std::error_code ec;
   const fs::path stamp = destDir / "zh_migrated.stamp";
+  const fs::path rustMarker = destDir / ".rime-migrated";
   const bool stampExists = fs::exists(stamp, ec);
   if (ec) {
     res.ran = true;
     res.ok = false;
     return res;
   }
-  if (stampExists) return res;
+  const bool rustMarkerExists = fs::exists(rustMarker, ec);
+  if (ec) {
+    res.ran = true;
+    res.ok = false;
+    return res;
+  }
+  if (stampExists || rustMarkerExists) return res;
 
   res.ran = true;
   fs::create_directories(destDir, ec);

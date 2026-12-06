@@ -391,6 +391,20 @@ void testMissingRimeDirMarksMigrated() {
   CHECK(fs::exists(tmp.path / "chinese" / "zh_migrated.stamp"));
 }
 
+void testRustMigratedMarkerSkipsSnappyLevelDb() {
+  TempDir tmp("rust-first");
+  const fs::path rime = tmp.path / "Rime";
+  const fs::path dest = tmp.path / "chinese";
+  // Snappy-compressed SSTable (compression byte = 1) that C++ alone would fail closed on.
+  const std::string snappySst = buildSst({{makeInternalKey("ni hao \t你好", 1, 1), "c=5 d=1 t=40"}}, /*compression=*/1);
+  writeFile(rime / "rime_ice.userdb" / "000005.ldb", snappySst);
+  writeFile(dest / ".rime-migrated", "1\n");
+
+  const auto r = sebtype::win::migrate::migrateFromRime(rime, dest, {}, 1765001000);
+  CHECK(!r.ran && r.ok);
+  CHECK(!fs::exists(dest / "zh_learned.tsv"));
+}
+
 }  // namespace
 
 int main() {
@@ -401,6 +415,7 @@ int main() {
   testMalformedSstFailsClosedWithoutStamp();
   testPageSizeMigration();
   testMissingRimeDirMarksMigrated();
+  testRustMigratedMarkerSkipsSnappyLevelDb();
   if (failures > 0) {
     std::printf("FAIL rime-migrate-test (%d failures)\n", failures);
     return 1;

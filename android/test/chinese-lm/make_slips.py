@@ -1,10 +1,10 @@
 """Makes the slip set (#478): common phrases typed with one slip each, by kind, to check that 中文's typo
 correction puts the intended phrase first or on page 1.
 
-  python3 -I make-slips.py SETS_DIR [HARNESS_SETS_DIR]
+  python3 -I make_slips.py SETS_DIR [HARNESS_SETS_DIR]
       writes slips.tsv (keys, phrase, kind) into SETS_DIR, and the same items in the Chinese harness's
       form (context, keys, phrase, kind; android/test/chinese-lm/sets) into HARNESS_SETS_DIR
-  python3 -I make-slips.py --dev DEV_DIR
+  python3 -I make_slips.py --dev DEV_DIR
       writes dev-slips.tsv, in the harness's form, from DEV_PHRASES: other phrases of the same kinds, for the
       Chinese model's checkpoint choice (tools/chinese-lm/select.sh), which must not see the test set's (#557)
 

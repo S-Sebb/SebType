@@ -117,6 +117,14 @@ fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_default()
 }
 
+fn read_optional(path: &Path) -> io::Result<String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e),
+    }
+}
+
 pub fn load(dir: &Path) -> Chinese {
     let schema = read(&dir.join(SCHEMA_PATCH));
     let rules = patch::block(&schema, ALGEBRA);
@@ -287,27 +295,42 @@ pub fn remove_if_present(path: &Path) -> io::Result<()> {
 }
 
 /// Synced learned snapshots inside `<bridge_dir>/sync/<dev>/` (excluding `zh_my_words.userdb.txt`).
-pub fn bridge_snapshots(bridge_dir: &Path) -> Vec<PathBuf> {
+/// Propagates directory enumeration errors so unreadable sync trees are never silently skipped before deletion.
+pub fn bridge_snapshots(bridge_dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     let bridge_sync = bridge_dir.join("sync");
-    if let Ok(devs) = fs::read_dir(&bridge_sync) {
-        for dev in devs.flatten() {
-            if let Ok(files) = fs::read_dir(dev.path()) {
-                for f in files.flatten() {
-                    let fp = f.path();
-                    if !fp.is_file() {
-                        continue;
-                    }
-                    let name = f.file_name().to_string_lossy().to_string();
-                    let lower = file_name(&name);
-                    if lower != SYNCED_WORDS && lower.ends_with(".userdb.txt") {
-                        out.push(fp);
-                    }
-                }
+    let devs = match fs::read_dir(&bridge_sync) {
+        Ok(d) => d,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(e),
+    };
+    for dev in devs {
+        let dev = dev?;
+        let dp = dev.path();
+        match fs::metadata(&dp) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        }
+        for f in fs::read_dir(&dp)? {
+            let f = f?;
+            let fp = f.path();
+            match fs::metadata(&fp) {
+                Ok(m) if m.is_file() => {}
+                Ok(_) => continue,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            }
+            let name = f.file_name().to_string_lossy().to_string();
+            let lower = file_name(&name);
+            if lower != SYNCED_WORDS && lower.ends_with(".userdb.txt") {
+                out.push(fp);
             }
         }
     }
-    out
+    out.sort();
+    Ok(out)
 }
 
 /// installation.yaml's top-level entries; none when there is no file yet (before Rime's first start). An
@@ -360,6 +383,7 @@ pub fn installation_id(dir: &Path) -> Option<String> {
 
 /// Ensures `<dir>/installation.yaml` exists with a valid `installation_id` (preserving one from
 /// `legacy_rime_dir` if available so sync keeps the same device folder across upgrades).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn ensure_installation_id(dir: &Path, legacy_rime_dir: Option<&Path>) -> io::Result<String> {
     if let Some(id) = installation_id(dir) {
         return Ok(id);
@@ -372,6 +396,66 @@ pub fn ensure_installation_id(dir: &Path, legacy_rime_dir: Option<&Path>) -> io:
         format!("installation_id: \"{id}\"\n"),
     )?;
     Ok(id)
+}
+
+/// Prepares `<bridge>` for `sebtype_sync.py --rime-dir`: when `<bridge>/installation.yaml` does not
+/// yet exist and legacy Rime has a sync folder, seeds `<bridge>/sync/<dev>/` once with own & peer
+/// `mozc_dictionary.txt` and `zh_my_words.userdb.txt` baselines (plus peer `*.userdb.txt` snapshots
+/// when Chinese learned words have not already been forgotten) so the first sync after upgrading
+/// preserves 3-way merge baselines and never resurrects locally deleted Japanese or Chinese words.
+/// Writes `<bridge>/installation.yaml` last so a partial copy retries cleanly.
+pub fn prepare_sync_bridge(
+    bridge: &Path,
+    zh_dir: &Path,
+    legacy_rime_dir: &Path,
+) -> io::Result<String> {
+    if let Some(id) = installation_id(bridge) {
+        return Ok(id);
+    }
+    let own_id = installation_id(zh_dir)
+        .or_else(|| installation_id(legacy_rime_dir))
+        .unwrap_or_else(generate_device_id);
+    if legacy_rime_dir.is_dir() {
+        let rime_sync = sync_folder(legacy_rime_dir).unwrap_or_else(|_| legacy_rime_dir.join("sync"));
+        let zh_forgotten = zh_dir.join(LEARNED_FORGOTTEN).is_file();
+        if rime_sync.is_dir() {
+            for dev in fs::read_dir(&rime_sync)? {
+                let dev = dev?;
+                let dp = dev.path();
+                if !dp.is_dir() {
+                    continue;
+                }
+                let dev_name = dev.file_name();
+                let is_own = dev_name.to_string_lossy() == own_id.as_str();
+                for f in fs::read_dir(&dp)? {
+                    let f = f?;
+                    let fp = f.path();
+                    if !fp.is_file() {
+                        continue;
+                    }
+                    let fname = f.file_name();
+                    let name = fname.to_string_lossy();
+                    let lower = file_name(&name);
+                    let is_baseline = lower == "mozc_dictionary.txt" || lower == SYNCED_WORDS;
+                    let is_peer_learned =
+                        !is_own && !zh_forgotten && lower.ends_with(".userdb.txt");
+                    if !is_baseline && !is_peer_learned {
+                        continue;
+                    }
+                    let dst = bridge.join("sync").join(&dev_name).join(&fname);
+                    if !dst.exists() {
+                        let bytes = fs::read(&fp)?;
+                        write_file(&dst, bytes)?;
+                    }
+                }
+            }
+        }
+    }
+    write_file(
+        &bridge.join("installation.yaml"),
+        format!("installation_id: \"{own_id}\"\n"),
+    )?;
+    Ok(own_id)
 }
 
 fn generate_device_id() -> String {
@@ -529,36 +613,46 @@ pub fn remove_store_word(dir: &Path, shown: &[Word], i: usize) -> io::Result<boo
 }
 
 /// Local synced learned snapshots in `<dir>/sync/<dev>/` (excluding `zh_my_words.userdb.txt`).
-pub fn store_synced_snapshots(dir: &Path) -> Vec<PathBuf> {
+/// Propagates directory enumeration errors so unreadable sync trees are never silently skipped before deletion.
+pub fn store_synced_snapshots(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     let sync_root = dir.join("sync");
-    if let Ok(devices) = fs::read_dir(&sync_root) {
-        for dev in devices.flatten() {
-            let dp = dev.path();
-            if !dp.is_dir() {
-                continue;
+    let devices = match fs::read_dir(&sync_root) {
+        Ok(d) => d,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(e),
+    };
+    for dev in devices {
+        let dev = dev?;
+        let dp = dev.path();
+        match fs::metadata(&dp) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        }
+        for f in fs::read_dir(&dp)? {
+            let f = f?;
+            let fp = f.path();
+            match fs::metadata(&fp) {
+                Ok(m) if m.is_file() => {}
+                Ok(_) => continue,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
             }
-            if let Ok(files) = fs::read_dir(&dp) {
-                for f in files.flatten() {
-                    let fp = f.path();
-                    if !fp.is_file() {
-                        continue;
-                    }
-                    let name = fp.file_name().unwrap_or_default().to_string_lossy();
-                    let lower = file_name(&name);
-                    if lower != SYNCED_WORDS
-                        && (lower == "zh_learned.txt"
-                            || lower == "wb86_learned.txt"
-                            || lower.ends_with(".userdb.txt"))
-                    {
-                        out.push(fp);
-                    }
-                }
+            let name = fp.file_name().unwrap_or_default().to_string_lossy();
+            let lower = file_name(&name);
+            if lower != SYNCED_WORDS
+                && (lower == "zh_learned.txt"
+                    || lower == "wb86_learned.txt"
+                    || lower.ends_with(".userdb.txt"))
+            {
+                out.push(fp);
             }
         }
     }
     out.sort();
-    out
+    Ok(out)
 }
 
 /// Learned files in SebType's Chinese user dir (`zh_learned.{tsv,wal}`, `wb86_learned.{tsv,wal}`,
@@ -572,7 +666,7 @@ pub fn store_learned(dir: &Path) -> io::Result<Vec<PathBuf>> {
             out.push(p);
         }
     }
-    out.extend(store_synced_snapshots(dir));
+    out.extend(store_synced_snapshots(dir)?);
     out.sort();
     Ok(out)
 }
@@ -615,7 +709,7 @@ fn merge_snapshot_watermarks(
     snaps: &[PathBuf],
     zh_wm: &mut ForgottenState,
     wb_wm: &mut ForgottenState,
-) -> (bool, bool) {
+) -> io::Result<(bool, bool)> {
     let (mut zh_changed, mut wb_changed) = (false, false);
     for snap in snaps {
         let Some(dev) = snap
@@ -627,7 +721,11 @@ fn merge_snapshot_watermarks(
         };
         let fname = snap.file_name().unwrap_or_default().to_string_lossy();
         let lower = file_name(&fname);
-        let text = read(snap);
+        let text = match fs::read_to_string(snap) {
+            Ok(t) => t,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
         if lower == "wb86_learned.txt" {
             let max_t = parse_learned_tsv(&text)
                 .iter()
@@ -653,7 +751,7 @@ fn merge_snapshot_watermarks(
             }
         }
     }
-    (zh_changed, wb_changed)
+    Ok((zh_changed, wb_changed))
 }
 
 /// Persists per-device watermarks from on-disk synced snapshots into `zh_learned.forgotten` (and
@@ -665,9 +763,9 @@ pub fn record_snapshot_watermarks(dir: &Path, snaps: &[PathBuf]) -> io::Result<(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(EARLIEST_TIME, |d| d.as_secs() as i64);
-    let mut zh_wm = parse_forgotten(&read(&dir.join(LEARNED_FORGOTTEN)));
-    let mut wb_wm = parse_forgotten(&read(&dir.join(WUBI_LEARNED_FORGOTTEN)));
-    let (zh_changed, wb_changed) = merge_snapshot_watermarks(snaps, &mut zh_wm, &mut wb_wm);
+    let mut zh_wm = parse_forgotten(&read_optional(&dir.join(LEARNED_FORGOTTEN))?);
+    let mut wb_wm = parse_forgotten(&read_optional(&dir.join(WUBI_LEARNED_FORGOTTEN))?);
+    let (zh_changed, wb_changed) = merge_snapshot_watermarks(snaps, &mut zh_wm, &mut wb_wm)?;
     if zh_changed || wb_changed {
         fs::create_dir_all(dir)?;
     }
@@ -697,22 +795,22 @@ pub fn forget_store(dir: &Path) -> io::Result<usize> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(EARLIEST_TIME, |d| d.as_secs() as i64);
 
-    let mut zh_wm = parse_forgotten(&read(&dir.join(LEARNED_FORGOTTEN)));
+    let mut zh_wm = parse_forgotten(&read_optional(&dir.join(LEARNED_FORGOTTEN))?);
     let max_zh_own = read_store_learned(dir)
         .iter()
         .map(|e| e.last_time)
         .max()
         .unwrap_or(0);
     zh_wm.here = now.max(zh_wm.here + 1).max(max_zh_own);
-    let mut wb_wm = parse_forgotten(&read(&dir.join(WUBI_LEARNED_FORGOTTEN)));
+    let mut wb_wm = parse_forgotten(&read_optional(&dir.join(WUBI_LEARNED_FORGOTTEN))?);
     let max_wb_own = [WUBI_LEARNED_TSV, WUBI_LEARNED_WAL]
         .iter()
         .flat_map(|f| parse_learned_tsv(&read(&dir.join(f))))
         .map(|e| e.last_time)
         .max()
         .unwrap_or(0);
-    let snaps = store_synced_snapshots(dir);
-    let (_, wb_snaps) = merge_snapshot_watermarks(&snaps, &mut zh_wm, &mut wb_wm);
+    let snaps = store_synced_snapshots(dir)?;
+    let (_, wb_snaps) = merge_snapshot_watermarks(&snaps, &mut zh_wm, &mut wb_wm)?;
     let wb_touched = wb_snaps
         || dir.join(WUBI_LEARNED_TSV).is_file()
         || dir.join(WUBI_LEARNED_WAL).is_file()
@@ -767,11 +865,12 @@ pub fn parse_rime_userdb_entry(key: &str, value: &str) -> Option<LearnedEntry> {
     if code.is_empty() || text.is_empty() || text.contains(['\t', '\n', '\r']) {
         return None;
     }
-    let (mut c, mut t) = (0i64, 0i64);
+    let (mut c, mut t, mut saw_c) = (0i64, 0i64, false);
     for tok in value.split_whitespace() {
         if let Some(v) = tok.strip_prefix("c=") {
             if let Ok(n) = v.parse::<i64>() {
                 c = n;
+                saw_c = true;
             }
         } else if let Some(v) = tok.strip_prefix("t=") {
             if let Ok(n) = v.parse::<i64>() {
@@ -779,12 +878,16 @@ pub fn parse_rime_userdb_entry(key: &str, value: &str) -> Option<LearnedEntry> {
             }
         }
     }
+    if !saw_c {
+        return None;
+    }
+    let deleted = c <= 0;
     Some(LearnedEntry {
         code,
         text: text.to_string(),
-        commits: c.clamp(0, i32::MAX as i64),
+        commits: if deleted { 0 } else { c.clamp(1, i32::MAX as i64) },
         last_time: normalize_rime_time(t),
-        deleted: c <= 0,
+        deleted,
     })
 }
 
@@ -1006,10 +1109,24 @@ mod tests {
         fs::create_dir_all(d.join("sync/phone")).unwrap();
         fs::write(d.join("sync/phone/rime_ice.userdb.txt"), "x").unwrap();
         fs::write(d.join("sync/phone").join(SYNCED_WORDS), "x").unwrap();
-        let snaps = bridge_snapshots(&d);
+        let snaps = bridge_snapshots(&d).unwrap();
         assert_eq!(snaps, vec![d.join("sync/phone/rime_ice.userdb.txt")]);
 
         fs::remove_dir_all(&home).unwrap();
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn snapshot_read_error_fails_forget_without_deleting_snapshot() {
+        let d = temp("snap-err");
+        // Invalid UTF-8 bytes make fs::read_to_string return InvalidData so record_snapshot_watermarks
+        // and forget_store must fail instead of deleting the snapshot with watermark 0.
+        let snap = d.join("sync/phone/rime_ice.userdb.txt");
+        fs::create_dir_all(snap.parent().unwrap()).unwrap();
+        fs::write(&snap, [0xffu8, 0xfe, 0xfd]).unwrap();
+        assert!(record_snapshot_watermarks(&d, std::slice::from_ref(&snap)).is_err());
+        assert!(forget_store(&d).is_err());
+        assert!(snap.is_file(), "unreadable snapshot must not be deleted");
         fs::remove_dir_all(&d).unwrap();
     }
 

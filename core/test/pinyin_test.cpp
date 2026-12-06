@@ -1415,6 +1415,51 @@ TEST(PinyinRegressionTest, ClockStepBackwardsLateDeviceForgetAndHugeCommits) {
   EXPECT_TRUE(store.lookupExact("wo mei").empty());  // suppressed by forgotten_.here!
 }
 
+TEST(PinyinStoreTest, ConsecutiveForgetsPreserveExternalFutureWatermarks) {
+  TempDir tmp("store-forget-wm");
+  const fs::path userDir = tmp.path / "user";
+  fs::create_directories(userDir);
+  int64_t fakeNow = 1765001000;
+
+  UserStore store;
+  store.init(userDir.string(), nullptr, [&] { return fakeNow; });
+
+  // First forget writes zh_learned.forgotten with here = 1765001000.
+  store.forget();
+  EXPECT_TRUE(store.forgetError().empty());
+
+  // Simulate Configurator externally recording a future-timestamp remote device watermark
+  // (e.g. phone clock +3600s ahead) into zh_learned.forgotten while the server stays running.
+  const int64_t futurePhoneTs = fakeNow + 3600;
+  {
+    std::ofstream f(userDir / "zh_learned.forgotten", std::ios::binary | std::ios::trunc);
+    f << fakeNow << "\nphone-future\t" << futurePhoneTs << "\n";
+  }
+
+  // A second forget() before any reload() MUST merge disk watermarks instead of overwriting them.
+  fakeNow += 10;
+  store.forget();
+  EXPECT_TRUE(store.forgetError().empty());
+
+  std::ifstream in(userDir / "zh_learned.forgotten", std::ios::binary);
+  std::stringstream ss;
+  ss << in.rdbuf();
+  const auto persisted = UserStore::parseForgotten(ss.str());
+  EXPECT_EQ(persisted.here, fakeNow);
+  ASSERT_TRUE(persisted.devices.count("phone-future") == 1u);
+  EXPECT_EQ(persisted.devices.at("phone-future"), futurePhoneTs);
+
+  // A synced snapshot from phone-future at futurePhoneTs (still ahead of fakeNow) stays suppressed!
+  const fs::path devDir = userDir / "sync" / "phone-future";
+  fs::create_directories(devDir);
+  {
+    std::ofstream f(devDir / "zh_learned.txt", std::ios::binary);
+    f << "# SebType zh_learned 1\nwo mei\t我没\t3\t" << futurePhoneTs << "\t0\n";
+  }
+  store.reload();
+  EXPECT_TRUE(store.lookupExact("wo mei").empty());
+}
+
 TEST(PinyinRegressionTest, Round2PartialCommitPunctAbbrPagingAndMyWordPriority) {
   MiniDictBuilder b;
   b.addChar("你", {"ni"}, -3.0f);

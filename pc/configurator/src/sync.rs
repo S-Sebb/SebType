@@ -295,13 +295,7 @@ fn deploy_if_pending(flag: &Path, deploy: impl FnOnce() -> io::Result<()>) -> io
 fn sync_with(s: &Sync, _rime_dir: &Path, mozc_db: Option<&Path>) -> Result<(), Failed> {
     let zh_dir = platform::zh_dir();
     let bridge = platform::sync_bridge_dir();
-    let legacy_src = if rime::installation_id(&zh_dir).is_some() {
-        zh_dir.clone()
-    } else {
-        platform::rime_dir()
-    };
-    let own_id =
-        rime::ensure_installation_id(&bridge, Some(&legacy_src)).map_err(|_| Failed::Offline)?;
+    let legacy_rime = platform::rime_dir();
     let mut args = vec!["--rime-dir".as_ref(), bridge.as_os_str()];
     if let Some(db) = mozc_db {
         args.extend(["--mozc-db".as_ref(), db.as_os_str()]);
@@ -311,7 +305,9 @@ fn sync_with(s: &Sync, _rime_dir: &Path, mozc_db: Option<&Path>) -> Result<(), F
     let flag = dir().join("rime-deploy-pending");
     let mozc_state =
         || mozc_db.map(|db| (fs::read(db).ok(), db.parent().map(mozc::others_learned)));
-    let (pulled, mozc_changed) = words_locked(|| {
+    let (own_id, pulled, mozc_changed) = words_locked(|| {
+        let own_id = rime::prepare_sync_bridge(&bridge, &zh_dir, &legacy_rime)
+            .map_err(|_| Failed::Offline)?;
         let local_words = rime::store_words(&zh_dir);
         rime::save_words(&bridge, &local_words).map_err(|_| Failed::Offline)?;
         let (zh_before, ja) = (fs::read(&bridge_phrases).ok(), mozc_state());
@@ -347,7 +343,7 @@ fn sync_with(s: &Sync, _rime_dir: &Path, mozc_db: Option<&Path>) -> Result<(), F
         if zh_changed {
             fs::write(&flag, "").map_err(|_| Failed::Offline)?;
         }
-        Ok::<_, Failed>((pulled, ja != mozc_state()))
+        Ok::<_, Failed>((own_id, pulled, ja != mozc_state()))
     })
     .map_err(|_| Failed::Offline)??;
     if mozc_changed {

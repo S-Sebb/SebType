@@ -308,7 +308,7 @@ if ('zh' -in $want) {
     if (-not (Test-Path (Join-Path $PSScriptRoot $dict))) { throw "$dict isn't installed next to setup.ps1" }
   }
   New-Item -ItemType Directory -Force $ZhUser | Out-Null
-  if ((Test-Path $RimeUser) -and -not (Test-Path (Join-Path $ZhUser 'zh_migrated.stamp'))) {
+  if ((Test-Path $RimeUser) -and -not (Test-Path (Join-Path $ZhUser 'zh_migrated.stamp')) -and -not (Test-Path (Join-Path $ZhUser '.rime-migrated'))) {
     $redeploy = $true
   }
 }

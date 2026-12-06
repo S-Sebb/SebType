@@ -37,7 +37,7 @@ size, a pilot's single points are noise.
 Tools whose data shapes the training text, not part of it: [OpenCC](https://github.com/BYVoid/OpenCC)'s
 traditional-to-simplified tables (Apache-2.0, through opencc-python-reimplemented), [pypinyin](https://github.com/mozillazg/python-pinyin)
 (MIT) for the pinyin, corrected by the readings of [白霜](https://github.com/gaboolic/rime-frost)'s dictionary
-(GPL-3.0; the words whose reading differs, read at `data/rime/build.sh`'s pin: the apps' own dictionary), and
+(GPL-3.0; the words whose reading differs, pinned in `tools/chinese-lm/fetch.sh` for training-data alignment), and
 [jieba](https://github.com/fxsjy/jieba) (MIT) for word boundaries.
 
 **The harness's test and dev sets stay out** (`common.py`'s split(), `corpus.py`):

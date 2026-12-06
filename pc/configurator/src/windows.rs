@@ -281,11 +281,11 @@ pub fn chinese_settings() -> rime::Chinese {
 
 /// Saves Chinese settings (including `[Chinese] Scheme=` and `[Candidates] PageSize=`) into
 /// `sebtype.conf` and tells `sebtype-server.exe /settings` to apply them immediately (swapping
-/// Pinyin/Wubi 86 when `Scheme` changes). Returns `Ok(false)` (no Rime redeploy needed).
+/// Pinyin/Wubi 86 when `Scheme` changes). Always notifies `/settings` even if the file bytes
+/// already match so a retry after a transient failure still applies. Returns `Ok(false)`.
 pub fn save_chinese_settings(c: &rime::Chinese) -> io::Result<bool> {
-    if edit_conf(|old| conf::set_chinese(old, c))? {
-        server("/settings")?;
-    }
+    edit_conf(|old| conf::set_chinese(old, c))?;
+    server("/settings")?;
     Ok(false)
 }
 
@@ -363,8 +363,8 @@ fn forget(lang: &str) -> io::Result<()> {
 pub fn forget_rime() -> io::Result<usize> {
     crate::sync::words_locked(|| {
         let dir = zh_dir();
-        let bridge = rime::bridge_snapshots(&sync_bridge_dir());
-        let snaps = rime::store_synced_snapshots(&dir);
+        let bridge = rime::bridge_snapshots(&sync_bridge_dir())?;
+        let snaps = rime::store_synced_snapshots(&dir)?;
         let n = rime::store_learned(&dir)?.len() + bridge.len();
         forget("zh")?;
         // Record on-disk snapshot watermarks under words_locked before removing snapshots so a

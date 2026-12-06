@@ -146,8 +146,7 @@ no_librime() {
 check no-librime no_librime
 
 # The package needs no library a Fedora release may drop or rename (#540): the add-on links marisa, OpenCC, and
-# protobuf statically.
-# libraries and protobuf inside, and needs only glibc's, GCC's, Fcitx5's, libpng's and fontconfig's.
+# protobuf statically, and needs only glibc's, GCC's, Fcitx5's, libpng's and fontconfig's.
 stable_sonames() {
   local requires
   requires=$(rpm -q --requires sebtype) || return 1

@@ -1804,8 +1804,8 @@ check sebtype-install sebtype_install
 # leaves them, --undo-librime does the same once and then nothing, also with no librime installed at all.
 old_librime() {
   local old=(librime librime-lua librime-octagram) p o
-  set_old() { for p in "${old[@]}"; do echo -n "$LIBRIME_VERSION-$LIBRIME_SEBTYPE_RELEASE" > "$fake/$p"; done; rm -f "$fake/sudo.log"; }
-  fedora() { for p in "${old[@]}"; do [[ $(cat "$fake/$p") == "$LIBRIME_VERSION-$LIBRIME_FEDORA_RELEASE" ]] || return 1; done; }
+  set_old() { for p in "${old[@]}"; do echo -n "1.16.1-2.fc44.sebtype" > "$fake/$p"; done; rm -f "$fake/sudo.log"; }
+  fedora() { for p in "${old[@]}"; do [[ $(cat "$fake/$p") == "1.16.1-2.fc44" ]] || return 1; done; }
   # Installed, so the one `y` answers this question (as in fcitx5_settings)
   [[ -s $fake/sebtype ]] || echo -n "$SEBTYPE_VERSION-$SEBTYPE_RPM_RELEASE" > "$fake/sebtype"
   set_old
@@ -1820,7 +1820,7 @@ old_librime() {
     o=$(fake_run --undo-librime < /dev/null) && [[ -z $o ]] || return 1
   for p in "${old[@]}"; do : > "$fake/$p"; done
   o=$(fake_run --undo-librime < /dev/null) && [[ -z $o ]] || return 1
-  for p in "${old[@]}"; do echo -n "$LIBRIME_VERSION-$LIBRIME_FEDORA_RELEASE" > "$fake/$p"; done
+  for p in "${old[@]}"; do echo -n "1.16.1-2.fc44" > "$fake/$p"; done
 }
 check old-librime-replaced old_librime
 # Fcitx5's own settings (#182): setup removes kcm-fcitx5 and fcitx5-configtool after a yes, a rerun

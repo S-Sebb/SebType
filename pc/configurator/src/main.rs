@@ -296,6 +296,7 @@ fn migrate_chinese_store_locked() -> std::io::Result<bool> {
             &platform::rime_dir(),
             &platform::zh_dir(),
             &platform::conf_path(),
+            Some(&platform::sync_bridge_dir()),
         )
     })?
 }
@@ -355,7 +356,9 @@ fn load(app: &AppWindow, ui: &Ui) {
     s.set_zh_script(i32::from(c.traditional));
     s.set_zh_full_punct(c.full_width_punctuation);
     s.set_zh_emoji(c.emoji);
-    s.set_page_size(c.page_size.clamp(5, 9));
+    // Keep the loaded page size unclamped (e.g. PageSize=10) so saving unrelated Chinese settings
+    // never clobbers a custom page size outside the segmented control's 5..=9 presets.
+    s.set_page_size(c.page_size);
     // Off too while an older Configurator's learning off stays (its migration failed).
     s.set_learn(platform::learning() && !migrate::old_learning_off(&rime_dir, &mozc_dir));
     s.set_ja_half_space(j.half_width_space);
