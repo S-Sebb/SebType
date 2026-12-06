@@ -101,8 +101,7 @@ std::vector<std::string> dateTimeCandidates(std::string_view code) {
 #else
       const bool ok = gmtime_r(&cand, &utc) != nullptr;
 #endif
-      const int year = utc.tm_year + 1900;
-      if (ok && year >= 1970 && year <= 9999) {
+      if (ok && utc.tm_year >= 70 && utc.tm_year <= 8099) {
         tt = cand;
         lt = utc;
         haveTm = true;

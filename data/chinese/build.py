@@ -1461,23 +1461,24 @@ def load_emoji(path: Path) -> list[tuple[str, str]]:
     for k, emo in CURATED_EMOJI:
         add(k, emo)
 
-    if path.is_file():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if not line or line.startswith("#"):
-                continue
-            cols = line.split("\t")
-            if len(cols) < 3:
-                continue
-            emo = cols[0].strip()
-            zh_name = cols[2].strip() if len(cols) > 2 else ""
-            zh_kw = cols[6].strip() if len(cols) > 6 else ""
-            if zh_name:
-                add(zh_name, emo)
-            if zh_kw:
-                for kw in zh_kw.split("|"):
-                    kw = kw.strip()
-                    if kw:
-                        add(kw, emo)
+    if not path.is_file():
+        raise FileNotFoundError(f"required emoji table not found: {path}")
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        cols = line.split("\t")
+        if len(cols) < 3:
+            continue
+        emo = cols[0].strip()
+        zh_name = cols[2].strip() if len(cols) > 2 else ""
+        zh_kw = cols[6].strip() if len(cols) > 6 else ""
+        if zh_name:
+            add(zh_name, emo)
+        if zh_kw:
+            for kw in zh_kw.split("|"):
+                kw = kw.strip()
+                if kw:
+                    add(kw, emo)
 
     return [(k, "\x1f".join(v)) for k, v in mapping.items()]
 
@@ -1485,16 +1486,20 @@ def load_emoji(path: Path) -> list[tuple[str, str]]:
 def load_en_words(
     en_dict_path: Path, max_words: int = 10000
 ) -> list[tuple[str, str, int, int]]:
+    en_dir = ROOT / "data" / "en-dict"
     if not en_dict_path.is_file():
-        return []
-    sys.path.insert(0, str(ROOT / "data" / "en-dict"))
+        raise FileNotFoundError(
+            f"required English dictionary not found: {en_dict_path}"
+        )
+    if not (en_dir / "v202.py").is_file():
+        raise FileNotFoundError(
+            f"required English dictionary decoder not found: {en_dir / 'v202.py'}"
+        )
+    sys.path.insert(0, str(en_dir))
     try:
         import v202  # type: ignore
 
         _, words = v202.decode(en_dict_path.read_bytes())
-    except Exception as e:
-        print(f"warning: could not read {en_dict_path}: {e}", file=sys.stderr)
-        return []
     finally:
         sys.path.pop(0)
 
@@ -1565,21 +1570,33 @@ def write_manifests(out_dir: Path, corpus_counts: Path | None, stats: dict) -> N
         lines.append(f"  License: {s['license']}")
         lines.append(f"  URL:     {s['url']}")
         lines.append(f"  SHA-256: {s['sha256']}")
+    emoji_path = (
+        ROOT / "android" / "app" / "src" / "main" / "assets" / "emoji" / "emoji.txt"
+    )
+    en_dict_path = ROOT / "data" / "en-dict" / "en_US.dict"
+    ov_path = HERE / "reading_overrides.tsv"
     lines.extend(
         [
-            "- Unicode CLDR emoji.txt (android/app/src/main/assets/emoji/emoji.txt)",
+            f"- Unicode CLDR emoji.txt ({emoji_path.relative_to(ROOT)})",
             "  License: Unicode-3.0",
-            "- SebType en_US.dict (data/en-dict/en_US.dict)",
+            f"  SHA-256: {sha256_file(emoji_path)}",
+            f"- SebType en_US.dict ({en_dict_path.relative_to(ROOT)})",
             "  License: AOSP LatinIME en_US word list (Apache-2.0; Includes Dictionaries © Lexiteria LLC, used by permission) + wordfreq frequencies by Robyn Speer (CC BY-SA 4.0) + SCOWL en_US-large word check (Kevin Atkinson)",
-            "- SebType reading_overrides.tsv (data/chinese/reading_overrides.tsv)",
+            f"  SHA-256: {sha256_file(en_dict_path)}",
+            f"- SebType reading_overrides.tsv ({ov_path.relative_to(ROOT)})",
             "  License: Apache-2.0",
+            f"  SHA-256: {sha256_file(ov_path)}",
         ]
     )
     if corpus_counts:
+        counts_sha = sha256_file(corpus_counts)
         lines.extend(
             [
                 f"- SebType non-LCCC Chinese LM train-split counts ({corpus_counts.name})",
-                "  License: CC BY-SA 4.0 (aggregate; see tools/chinese-lm/SOURCES.md)",
+                "  Generator: data/chinese/extract_counts.py over tools/chinese-lm/corpus.py non-LCCC train splits",
+                "  Sources: Wikipedia/Wikinews/Wikibooks/Wikiquote/Wikivoyage (CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR), OpenAssistant oasst2 (Apache-2.0), KdConv (Apache-2.0), HundredCV-Chat (Apache-2.0), Chinese Meetings (CC BY-SA 4.0); see tools/chinese-lm/SOURCES.md",
+                "  License: CC BY-SA 4.0 (aggregate, 0% GPL)",
+                f"  SHA-256: {counts_sha}",
             ]
         )
     lines.extend(
@@ -1610,6 +1627,7 @@ and SHA-256 checksums):
 - OpenCC dictionaries — Apache License 2.0 (Copyright Carbo Kuo)
 - Unicode CLDR emoji annotations — Unicode License v3
 - SebType reading_overrides.tsv — Apache License 2.0
+- SebType non-LCCC Chinese LM train-split corpus counts (when --corpus-counts is passed; see SOURCE.txt and tools/chinese-lm/SOURCES.md): Wikimedia Chinese dumps (CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR), OpenAssistant oasst2 / KdConv / HundredCV-Chat (Apache-2.0), Chinese Meetings (CC BY-SA 4.0)
 - SebType en_US.dict (data/en-dict/en_US.dict):
   - Words from AOSP LatinIME en_US word list (Copyright The Android Open Source Project, Apache-2.0;
     Includes Dictionaries © Lexiteria LLC. Used by permission.)

@@ -262,21 +262,47 @@ def main() -> int:
     source_meta: dict[str, dict] = {}
 
     jieba_dict = str(args.jieba_dict.resolve()) if args.jieba_dict else None
+    import jieba as _jieba_meta
+
+    jieba_version = getattr(_jieba_meta, "__version__", "unknown")
+    jieba_dict_sha = sha256_file(args.jieba_dict) if args.jieba_dict else "bundled"
+    extractor_sha = sha256_file(Path(__file__).resolve())
 
     for path in corpus_files:
         name = path.stem
         w = norm_w[name]
         if w <= 0:
             continue
-        pkl = (args.per_source_cache / f"{name}.pkl") if args.per_source_cache else None
+        src_sha = sha256_file(path)
+        cache_meta = (src_sha, extractor_sha, jieba_dict_sha, jieba_version)
+        cache_tag = hashlib.sha256("|".join(cache_meta).encode("utf-8")).hexdigest()[
+            :16
+        ]
+        pkl = (
+            (args.per_source_cache / f"{name}-{cache_tag}.pkl")
+            if args.per_source_cache
+            else None
+        )
+        uni = bi = None
         if pkl and pkl.is_file():
             with open(pkl, "rb") as f:
-                uni, bi = pickle.load(f)
-        else:
+                loaded = pickle.load(f)
+            if (
+                isinstance(loaded, dict)
+                and loaded.get("cache_meta") == cache_meta
+                and "uni" in loaded
+                and "bi" in loaded
+            ):
+                uni, bi = loaded["uni"], loaded["bi"]
+        if uni is None or bi is None:
             uni, bi = count_file(path, args.workers, jieba_dict)
             if pkl:
                 with open(pkl, "wb") as f:
-                    pickle.dump((uni, bi), f, protocol=pickle.HIGHEST_PROTOCOL)
+                    pickle.dump(
+                        {"cache_meta": cache_meta, "uni": uni, "bi": bi},
+                        f,
+                        protocol=pickle.HIGHEST_PROTOCOL,
+                    )
 
         tot_u = float(sum(uni.values())) or 1.0
         tot_b = float(sum(bi.values())) or 1.0
@@ -287,7 +313,7 @@ def main() -> int:
         source_meta[name] = {
             "path": str(path.resolve()),
             "bytes": path.stat().st_size,
-            "sha256": sha256_file(path),
+            "sha256": src_sha,
             "weight": round(w, 6),
             "raw_tokens": int(tot_u),
             "unique_unigrams": len(uni),
