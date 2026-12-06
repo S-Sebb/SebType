@@ -1,9 +1,10 @@
 # SebType's Windows installer (#73): SebType-setup-<version>.exe, built with Inno Setup from
 # pc/windows/setup/sebtype.iss. It packs SebType's text service and server (windows/, over core/, #190)
-# with SebType's librime and Rime's shared data (pc/windows/rime/build.ps1), the Chinese data
-# (data/rime/build.sh), Mozc (sebtype-mozc.dll from engines/mozc, by pc/windows/mozc/build.ps1), the Configurator
-# (configurator.yml) and the installer's pictures (pc/windows/setup/pictures.py). The setup is the
-# run's artifact "sebtype-setup"; pc/windows/setup/test-tcsbackend.sh tests it.
+# with SebType's own zero-GPL Chinese dictionaries (data/chinese/zh.dict, data/wubi/wb86.dict, #564, #738)
+# and model (engines/sebtype-lm/chinese.gguf), Mozc (sebtype-mozc.dll from engines/mozc, by
+# pc/windows/mozc/build.ps1), the Configurator (configurator.yml) and the installer's pictures
+# (pc/windows/setup/pictures.py). The setup is the run's artifact "sebtype-setup";
+# pc/windows/setup/test-tcsbackend.sh tests it.
 # The account's artifact storage is shared with other repos (#418): every artifact is kept 1 day, main's setup
 # 3 (android/release.sh attaches it after the VERSION bump's run), and the setup job deletes the parts it packed.
 name: Windows setup
@@ -16,14 +17,13 @@ on:
       - windows/**
       - core/**
       - pc/windows/**
-      - engines/librime/**
       - engines/mozc/**
       - engines/sebtype-lm/**
       - pc/icons/**
       - pc/configurator/**
       - pc/linux/mozc-keymap.tsv
-      - pc/linux/perf-rime.c
-      - data/rime/**
+      - data/chinese/**
+      - data/wubi/**
       - art/make-icon.py
       - art/fonts/**
       - art/icon.png
@@ -47,49 +47,10 @@ permissions:
   contents: read
 
 jobs:
-  # SebType's librime with its plugins, Rime's shared data, and perf-rime.exe for the performance runs (#54).
-  rime:
-    runs-on: windows-2022
-    defaults:
-      run:
-        shell: pwsh
-    env:
-      BOOST_ROOT: ${{ github.workspace }}\deps\boost_1_84_0
-    steps:
-      - uses: actions/checkout@v4
-      # What the build makes depends only on these: a run that changes none of them takes the last build's.
-      - uses: actions/cache@v4
-        id: built
-        with:
-          path: out/rime
-          key: rime-build-${{ hashFiles('pc/windows/rime/**', 'engines/librime/**', 'pc/linux/perf-rime.c') }}
-      # librime takes only Boost's headers on Windows.
-      - uses: actions/cache@v4
-        if: steps.built.outputs.cache-hit != 'true'
-        with:
-          path: ${{ env.BOOST_ROOT }}
-          key: boost-1.84.0-headers
-      - name: Build
-        if: steps.built.outputs.cache-hit != 'true'
-        run: pc/windows/rime/build.ps1 -Out out/rime
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sebtype-rime
-          path: out/rime/rime
-          if-no-files-found: error
-          retention-days: 1
-      - uses: actions/upload-artifact@v4
-        with:
-          name: perf-rime
-          path: out/rime/perf-rime.exe
-          if-no-files-found: error
-          retention-days: 1
-
   configurator:
     uses: ./.github/workflows/configurator.yml
 
   service:
-    needs: rime
     runs-on: windows-2022
     defaults:
       run:
@@ -111,21 +72,16 @@ jobs:
           if (-not $msvc) { throw 'failed to read MSVC toolset version' }
           "vcpkg=$vcpkgRev" >> $env:GITHUB_OUTPUT
           "msvc=$msvc" >> $env:GITHUB_OUTPUT
-      # Everything the service build reads except chinese.gguf (copied fresh from git after cache restore so
-      # the cache entry stays tiny, #727).
+      # Everything the service build reads except chinese.gguf, zh.dict and wb86.dict (copied fresh from git
+      # after cache restore so the cache entry stays tiny, #727).
       - id: inputs
         run: |
-          "hash=${{ hashFiles('windows/**', 'core/**', 'engines/sebtype-lm/CMakeLists.txt', 'engines/sebtype-lm/fetch-llama.sh', 'engines/sebtype-lm/*.cpp', 'engines/sebtype-lm/*.h', 'engines/librime/**', 'pc/windows/rime/**', 'engines/mozc/src/sebtype/sebtype_mozc.def', 'engines/mozc/src/protocol/*.proto', 'pc/icons/**', 'android/native/src/main/assets/licenses/Llamafile-sgemm-LICENSE.txt', 'android/native/src/main/assets/licenses/YaRN-LICENSE.txt') }}" >> $env:GITHUB_OUTPUT
+          "hash=${{ hashFiles('windows/**', 'core/**', 'engines/sebtype-lm/CMakeLists.txt', 'engines/sebtype-lm/fetch-llama.sh', 'engines/sebtype-lm/*.cpp', 'engines/sebtype-lm/*.h', 'engines/mozc/src/sebtype/sebtype_mozc.def', 'engines/mozc/src/protocol/*.proto', 'pc/icons/**', 'data/chinese/LICENSE', 'data/chinese/SOURCE.txt', 'data/wubi/LICENSE', 'data/wubi/SOURCE.txt', 'android/native/src/main/assets/licenses/Llamafile-sgemm-LICENSE.txt', 'android/native/src/main/assets/licenses/YaRN-LICENSE.txt') }}" >> $env:GITHUB_OUTPUT
       - uses: actions/cache/restore@v4
         id: built
         with:
           path: out/service
-          key: service-build-v1-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}-${{ steps.inputs.outputs.hash }}
-      - uses: actions/download-artifact@v4
-        if: steps.built.outputs.cache-hit != 'true'
-        with:
-          name: sebtype-rime
-          path: in/rime
+          key: service-build-v2-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}-${{ steps.inputs.outputs.hash }}
       - if: steps.built.outputs.cache-hit != 'true'
         run: New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
       - uses: actions/cache/restore@v4
@@ -142,7 +98,7 @@ jobs:
           key: llama-prebuilt-v1-${{ runner.os }}-${{ steps.toolchain.outputs.msvc }}-${{ hashFiles('engines/sebtype-lm/fetch-llama.sh', 'windows/build.ps1') }}
       - name: Build
         if: steps.built.outputs.cache-hit != 'true'
-        run: windows/build.ps1 -Rime in/rime -Out out/service -LlamaPrebuilt llama-prebuilt
+        run: windows/build.ps1 -Out out/service -LlamaPrebuilt llama-prebuilt
       - uses: actions/cache/save@v4
         if: steps.built.outputs.cache-hit != 'true' && steps.vcpkg-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         with:
@@ -153,47 +109,20 @@ jobs:
         with:
           path: llama-prebuilt
           key: llama-prebuilt-v1-${{ runner.os }}-${{ steps.toolchain.outputs.msvc }}-${{ hashFiles('engines/sebtype-lm/fetch-llama.sh', 'windows/build.ps1') }}
-      # Keep chinese.gguf (already in git) out of the Actions cache entry.
+      # Keep chinese.gguf, zh.dict and wb86.dict (already in git) out of the Actions cache entry.
       - if: steps.built.outputs.cache-hit != 'true'
-        run: Remove-Item -Force out/service/chinese.gguf
+        run: Remove-Item -Force out/service/chinese.gguf, out/service/zh.dict, out/service/wb86.dict
       - uses: actions/cache/save@v4
         if: steps.built.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         with:
           path: out/service
-          key: service-build-v1-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}-${{ steps.inputs.outputs.hash }}
-      - name: Stage model
-        run: Copy-Item engines/sebtype-lm/chinese.gguf out/service/ -Force
+          key: service-build-v2-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}-${{ steps.inputs.outputs.hash }}
+      - name: Stage model and dictionaries
+        run: Copy-Item engines/sebtype-lm/chinese.gguf, data/chinese/zh.dict, data/wubi/wb86.dict out/service/ -Force
       - uses: actions/upload-artifact@v4
         with:
           name: sebtype-service
           path: out/service
-          if-no-files-found: error
-          retention-days: 1
-
-  rime-data:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
-        id: built
-        with:
-          path: out/rime/rime-data.zip
-          key: rime-data-v1-${{ hashFiles('data/rime/**', '!data/rime/bench/**', 'engines/librime/CMakeLists.txt', 'engines/librime/src/rime_api*.h') }}
-      # Fedora has librime 1.16.1, the version SebType's Windows librime and the phone run, so they take the
-      # tables as built. Only pull and run the container on a cache miss (#727).
-      - name: Build
-        if: steps.built.outputs.cache-hit != 'true'
-        run: |
-          docker run --rm -v "$PWD:/work" -w /work -e "HOST_UID=$(id -u)" -e "HOST_GID=$(id -g)" fedora:44 \
-            bash -euo pipefail -c '
-              dnf install -q -y git librime librime-lua opencc gcc gcc-c++ curl unzip zip python3 diffutils findutils
-              data/rime/build.sh out
-              chown -R "$HOST_UID:$HOST_GID" out
-            '
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rime-data
-          path: out/rime/rime-data.zip
           if-no-files-found: error
           retention-days: 1
 
@@ -279,7 +208,7 @@ jobs:
           retention-days: 1
 
   setup:
-    needs: [rime, configurator, rime-data, pictures, mozc, service]
+    needs: [configurator, pictures, mozc, service]
     runs-on: windows-2022
     permissions:
       contents: read
@@ -301,8 +230,6 @@ jobs:
       - name: Python
         if: steps.python-embed.outputs.cache-hit != 'true'
         run: pc/windows/setup/python.ps1 -Dir in/python
-      # The Chinese data's licence and sources, which Setup installs in licenses\ (#544).
-      - run: tar -xf in/rime-data/rime-data.zip -C in/rime-data LICENSE SOURCE.txt
       - uses: actions/cache@v4
         id: inno
         with:
@@ -336,14 +263,22 @@ jobs:
             Get-Content "$env:LOCALAPPDATA\SebType\setup.log", "$env:ProgramFiles\SebType\setup.log" -ErrorAction SilentlyContinue
             throw "Setup failed ($($p.ExitCode))"
           }
-      # The licences it installed (#544): a folder per part, so that no library's text replaces another's
-      # (librime's darts-clone is BSD-3-Clause, vcpkg's BSD-2-Clause), and none for what isn't linked.
-      - name: Licences
+      # The dictionaries and licences Setup installed (#544, #564, #738): a folder per part, zero librime / GPL-3.0
+      # rime-ice files, and none for what isn't linked.
+      - name: Dictionaries and Licences
         run: |
-          $l = "$env:ProgramFiles\SebType\licenses"
+          $app = "$env:ProgramFiles\SebType"
+          foreach ($f in 'zh.dict', 'wb86.dict', 'chinese.gguf') {
+            if (-not (Test-Path "$app\$f")) { throw "missing installed file: $f" }
+          }
+          foreach ($forbidden in 'rime.dll', 'rime-data.zip', 'licenses\rime', 'licenses\Rime-data-GPL-3.0.txt') {
+            if (Test-Path "$app\$forbidden") { throw "obsolete Rime file still installed: $forbidden" }
+          }
+          $l = "$app\licenses"
           Get-ChildItem -Recurse -File $l | ForEach-Object { $_.FullName.Substring($l.Length + 1) }
-          $missing = 'SebType-LICENSE.txt', 'Rime-data-GPL-3.0.txt', 'rime\librime-octagram-LICENSE.txt', 'rime\rime-prelude-LICENSE.txt',
-            'rime\Lua-LICENSE.txt', 'rime\X11-keysym-LICENSE.txt',
+          $missing = 'SebType-LICENSE.txt',
+            'server\zh-dict-LICENSE.txt', 'server\zh-dict-SOURCE.txt',
+            'server\wb86-dict-LICENSE.txt', 'server\wb86-dict-SOURCE.txt',
             'server\llama.cpp-LICENSE.txt', 'server\protobuf-LICENSE.txt', 'mozc\Mozc-LICENSE.txt', 'mozc\WIL-LICENSE.txt',
             'python\Python-LICENSE.txt', 'python\Python-incorporated-software.txt', 'python\HACL-LICENSE.txt',
             'configurator\crates-LICENSE.txt' |
@@ -351,11 +286,11 @@ jobs:
           if ($missing) { throw "missing: $missing" }
           $empty = Get-ChildItem -Recurse -File $l | Where-Object Length -eq 0
           if ($empty) { throw "empty: $($empty.Name)" }
-          if (-not (Select-String -Quiet 'Neither the name' "$l\rime\darts-clone-LICENSE.txt")) { throw "rime\darts-clone-LICENSE.txt isn't librime's" }
-          # The GPL-3.0 snapshot this replaced (#544) would pass the check above by name alone
-          $octagram = "$l\rime\librime-octagram-LICENSE.txt"
-          if (-not (Select-String -Quiet 'Redistribution and use' $octagram) -or (Select-String -Quiet 'GENERAL PUBLIC LICENSE' $octagram)) {
-            throw "rime\librime-octagram-LICENSE.txt isn't BSD-3-Clause"
+          if (-not (Select-String -Quiet 'CC BY-SA 4.0' "$l\server\zh-dict-LICENSE.txt") -or -not (Select-String -Quiet 'zero GPL' "$l\server\zh-dict-LICENSE.txt")) {
+            throw "server\zh-dict-LICENSE.txt missing CC BY-SA 4.0 / zero GPL notice"
+          }
+          if (-not (Select-String -Quiet 'LGPL-3.0-or-later' "$l\server\wb86-dict-LICENSE.txt")) {
+            throw "server\wb86-dict-LICENSE.txt missing LGPL-3.0-or-later notice"
           }
           if (Get-ChildItem -Recurse $l -Filter '*tclap*') { throw "tclap's licence: it isn't linked" }
           if (-not (Select-String -Quiet 'Permission is hereby granted' "$l\python\HACL-LICENSE.txt")) { throw "python\HACL-LICENSE.txt has no MIT notice" }
@@ -401,7 +336,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ids = gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" --jq '.artifacts[] |
-            select(.name | IN("sebtype-rime", "sebtype-service", "rime-data", "setup-pictures", "mozc")) | .id'
+            select(.name | IN("sebtype-service", "setup-pictures", "mozc")) | .id'
           if ($LASTEXITCODE) { throw "listing the run's artifacts failed ($LASTEXITCODE)" }
           foreach ($id in $ids) {
             gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id"

@@ -1,17 +1,18 @@
-// SebType on Windows: the one server per user and session. It hosts the core (librime and Mozc in this
-// process; Mozc in sebtype-mozc.dll, loaded at the first 日本語 key) for the text service in every app, which
-// reach it over a named pipe: one process, so the learned words have one writer. Each app window has its own
-// language (#665), which its text service sends with each request. Apache-2.0, SebType.
+// SebType on Windows: the one server per user and session. It hosts the core (SebType's own 中文
+// Pinyin/Wubi 86 engines with chinese.gguf, and Mozc in sebtype-mozc.dll loaded at the first 日本語 key)
+// for the text service in every app, which reach it over a named pipe: one process, so learned words have
+// one writer. Each app window has its own language (#665), which its text service sends with each request.
+// Apache-2.0, SebType.
 //
 //   sebtype-server.exe [/error:N]                 serves (started at logon, or by the text service, with the
 //                                                 error its call met, for server.log)
 //   sebtype-server.exe /deploy|/sync|/quit|/mozc|/settings
-//                                                 tells the server (/deploy and /sync do it themselves when
-//                                                 none runs, and return when Rime is done), for setup and the
-//                                                 Configurator; /mozc: Mozc reads its files again;
-//                                                 /settings: the core reads sebtype.conf again, before it
-//                                                 returns (#374); exit codes as /forget's, 7 the server running
-//                                                 is too old to (none running reads it when it starts);
+//                                                 tells the server (/deploy and /sync run locally when none
+//                                                 runs), for setup and the Configurator; /mozc: Mozc reads
+//                                                 its files again; /settings: the core reads sebtype.conf
+//                                                 again (swapping Pinyin/Wubi if Scheme changed), before it
+//                                                 returns (#374); exit codes as /forget's, 7 the server
+//                                                 running is too old to (none running reads it when it starts);
 //   sebtype-server.exe /deploy-when-idle|/mozc-when-idle  the same for a sync, once typing is idle (#373);
 //                                                 /deploy-when-idle returns when done, /mozc-when-idle once queued
 //   sebtype-server.exe /deploy-when-idle /queue    returns once queued, for the Configurator's migration (#374),
@@ -20,7 +21,7 @@
 //   sebtype-server.exe /forget:zh|/forget:ja       the language's engine forgets what it learned (itself when
 //                                                 no server runs), for the Configurator (#375); returns when done;
 //                                                 exit codes: 2 no mutex, 3 the server didn't answer, 4 it
-//                                                 didn't take the request, 5 Rime still busy after 5 minutes,
+//                                                 didn't take the request, 5 engine still busy after 5 minutes,
 //                                                 6 something learned couldn't be deleted (server.log says what),
 //                                                 7 the server running is too old to forget
 #include <sebtype/core.h>
@@ -28,14 +29,18 @@
 
 #include "gate.h"
 #include "pipe.h"
+#include "rime_migrate.h"
+#include "zh_lm.h"
 
 #include <sddl.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <tlhelp32.h>
 
+#include <exception>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <thread>
@@ -59,7 +64,11 @@ std::filesystem::path exeDir() {
 
 std::string u8(const std::filesystem::path &p) { return utf8(p.wstring()); }
 
-// %TEMP%\rime.sebtype, where Weasel logged (#129): Rime's log and the server's own (it has no console).
+std::filesystem::path settingsPath() { return knownFolder(FOLDERID_RoamingAppData) / L"SebType" / L"sebtype.conf"; }
+std::filesystem::path chineseUserDir() { return knownFolder(FOLDERID_RoamingAppData) / L"SebType" / L"chinese"; }
+std::filesystem::path legacyRimeDir() { return knownFolder(FOLDERID_RoamingAppData) / L"Rime"; }
+
+// %TEMP%\rime.sebtype: server.log (no console; path kept for compatibility with existing test scripts and bug reports).
 std::filesystem::path logDir() {
   wchar_t temp[MAX_PATH];
   const auto dir = std::filesystem::path(std::wstring(temp, GetTempPathW(MAX_PATH, temp))) / L"rime.sebtype";
@@ -95,48 +104,142 @@ std::string parent() {
   return name + " " + std::to_string(ppid);
 }
 
-// sebtype.conf, which the Configurator writes: the core's settings (its learning, #374) and the candidate
-// window's look (the text service's).
+struct FileStamp {
+  bool exists = false;
+  uint64_t mtime = 0;
+  uint64_t size = 0;
+  bool operator==(const FileStamp &) const = default;
+};
+
+FileStamp confStamp() {
+  WIN32_FILE_ATTRIBUTE_DATA attr{};
+  if (!GetFileAttributesExW(settingsPath().c_str(), GetFileExInfoStandard, &attr)) return {};
+  const uint64_t mt =
+      (static_cast<uint64_t>(attr.ftLastWriteTime.dwHighDateTime) << 32) | attr.ftLastWriteTime.dwLowDateTime;
+  const uint64_t sz = (static_cast<uint64_t>(attr.nFileSizeHigh) << 32) | attr.nFileSizeLow;
+  return {true, mt, sz};
+}
+
+// sebtype.conf, which the Configurator writes: the core's settings (learning, Chinese scheme/options, #374, #738)
+// and the candidate window's look (the text service's).
 Settings readSettings() {
-  std::ifstream f(knownFolder(FOLDERID_RoamingAppData) / L"SebType" / L"sebtype.conf");
+  std::ifstream f(settingsPath());
   std::stringstream s;
   s << f.rdbuf();
   return Settings::parse(s.str());
 }
 
 // SebType's Chinese model (#495), beside the server. ggml is built for AVX2 (windows/CMakeLists.txt): an older CPU
-// types with Rime alone rather than crash the server.
+// types with the dictionary engine alone rather than crash the server.
 std::string chineseModel() {
   const auto model = exeDir() / L"chinese.gguf";
   return IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE) && std::filesystem::exists(model) ? u8(model) : "";
 }
 
+// One-time seamless migration of legacy Windows Rime userdb / custom_phrase.txt into PinyinStore (#564).
+void ensureRimeMigrated() {
+  const auto r = migrate::migrateFromRime(legacyRimeDir(), chineseUserDir());
+  if (!r.ran) return;
+  if (!r.ok) {
+    note("中文: legacy Rime migration encountered write errors (will retry next start)");
+  } else if (r.learnedCount > 0 || r.myWordsCount > 0 || r.syncedDevicesCount > 0) {
+    note("中文: migrated " + std::to_string(r.learnedCount) + " learned words, " + std::to_string(r.myWordsCount) +
+         " My words, and " + std::to_string(r.syncedDevicesCount) + " synced device(s) from Rime");
+  }
+}
+
+// Async-loaded zh_lm::Model wrapper for Wubi 86 ambiguous-code tie-breaking (#738).
+// Loads chinese.gguf on a background thread so Wubi starts immediately without blocking the first key,
+// and cleanly joins and releases the model when WubiEngine is destroyed on scheme swap.
+struct WubiLm {
+  std::mutex mu;
+  std::unique_ptr<zh_lm::Model> model;
+  std::thread loader;
+
+  WubiLm(std::string path, int threads) {
+    loader = std::thread([this, path = std::move(path), threads] {
+      try {
+        auto m = std::make_unique<zh_lm::Model>(path, threads, /*polling=*/false);
+        std::lock_guard<std::mutex> hold(mu);
+        model = std::move(m);
+      } catch (const std::exception &e) {
+        note(std::string("中文: Wubi zh_lm load failed: ") + e.what());
+      } catch (...) {
+        note("中文: Wubi zh_lm load failed");
+      }
+    });
+  }
+
+  ~WubiLm() {
+    if (loader.joinable()) loader.join();
+  }
+
+  std::vector<float> score(const std::string &context, const std::vector<std::string> &texts) {
+    std::unique_lock<std::mutex> hold(mu, std::try_to_lock);
+    if (!hold.owns_lock() || !model) return {};
+    try {
+      return model->plain(context, texts);
+    } catch (...) {
+      return {};
+    }
+  }
+};
+
+// One server per user and session (Local: this session's namespace); /deploy and /sync take it while they
+// stand in for one.
+constexpr wchar_t kServerMutex[] = L"Local\\SebType.Server";
+std::mutex lock;
+Core *core = nullptr;
+CoreGate *gate = nullptr;  // the requests' turns at core, under lock
+Composer composer;         // under lock
+ChineseScheme activeChineseScheme = ChineseScheme::Pinyin;  // under lock
+FileStamp lastConfStamp;                                    // under lock
+
 std::unique_ptr<Engine> makeEngine(Lang lang) {
-  // The folders SebType's Weasel and Mozc (and its mozc_server.exe before #233) used, so learned words and
-  // settings carry over.
   if (lang == Lang::Chinese) {
-    auto rime = makeRime({u8(exeDir() / L"data"), u8(knownFolder(FOLDERID_RoamingAppData) / L"Rime"), u8(logDir())});
+    ensureRimeMigrated();
+    const std::string zhDir = u8(chineseUserDir());
+    const std::string zhDict = u8(exeDir() / L"zh.dict");
+    const std::string wbDict = u8(exeDir() / L"wb86.dict");
+    const ChineseScheme scheme = core ? activeChineseScheme : readSettings().chineseScheme;
     static const std::string model = chineseModel();
-    note(model.empty() ? "中文: Rime alone (no chinese.gguf, or a CPU without AVX2)" : "中文: with its model");
-    if (model.empty()) return rime;
-    // OpenCC's s2t and t2s for 繁 are in Rime's shared data, under Program Files: OpenCC opens its files by
-    // narrow paths, which a user folder's non-ASCII name would break. The text service asks for the model's
-    // list (Op::Refresh) while the reply says updating, so the engine needs no READY.
-    // Two threads, as on Linux with fewer than 16 hardware threads (Linux uses four with more, #666; no Windows PC
-    // with that many was measured). Never more than the cores: on TCSBackEnd's 2 vCPU each ranking took 46 s with
-    // four. No polling, as on Linux: on TCSBackEnd with two threads, the rankings that were shown took 20.4 / 65 ms
-    // (p50 / p95) without it and 20.0 / 143 ms with it; the candidates are the same either way (#676).
-    ChineseModelPaths paths{model, u8(exeDir() / L"data" / L"opencc"), std::thread::hardware_concurrency() >= 4 ? 2 : 1};
+    // Two threads, as on Linux with fewer than 16 hardware threads (Linux uses four with more, #666).
+    // Never more than the cores: on TCSBackEnd's 2 vCPU each ranking took 46 s with four.
+    const int threads = std::thread::hardware_concurrency() >= 4 ? 2 : 1;
+
+    if (scheme == ChineseScheme::Wubi86) {
+      WubiPaths wp;
+      wp.dictFile = wbDict;
+      wp.userDir = zhDir;
+      auto py = makePinyin({zhDict, 0, 0, zhDir, false});
+      if (py && py->available()) wp.pinyinFallback = std::move(py);
+      if (!model.empty()) {
+        auto lm = std::make_shared<WubiLm>(model, threads);
+        wp.lmScore = [lm = std::move(lm)](const std::string &ctx, const std::vector<std::string> &texts) {
+          return lm->score(ctx, texts);
+        };
+      }
+      note(model.empty() ? "中文: Wubi 86 alone (no chinese.gguf, or a CPU without AVX2)"
+                         : "中文: Wubi 86 with Pinyin fallback and zh_lm");
+      return makeWubi(std::move(wp));
+    }
+
+    auto pinyin = makePinyin({zhDict, 0, 0, zhDir, false});
+    note(model.empty() ? "中文: Pinyin alone (no chinese.gguf, or a CPU without AVX2)" : "中文: with its model");
+    if (model.empty()) return pinyin;
+    // OpenCC s2t/t2s and character readings come from PinyinEngine's built-in zh.dict tables
+    // (opencc and readings left empty: zero external Rime/OpenCC files required).
+    // No polling, as on Linux (#676).
+    ChineseModelPaths paths{model, "", threads};
     paths.polling = false;
-    paths.nextWords = false;  // the box shows only while typing, as with Rime alone
+    paths.nextWords = false;  // the box shows only while typing
     paths.fieldText = false;  // the context is what was typed since the last key the app took itself
-    paths.readings = u8(knownFolder(FOLDERID_RoamingAppData) / L"Rime" / L"sebtype_readings.txt");  // setup unzips SebType's Chinese data there
-    return withChineseModel(std::move(rime), paths, nullptr);
+    return withChineseModel(std::move(pinyin), paths, nullptr);
   }
   // Mozc loads in its own thread, and 日本語 is grey until then (#312).
   if (lang == Lang::Japanese) {
     note("日本語: loading Mozc");
-    MozcPaths paths{u8(knownFolder(FOLDERID_LocalAppDataLow) / L"Mozc"), u8(knownFolder(FOLDERID_RoamingAppData) / L"Rime")};
+    MozcPaths paths{u8(knownFolder(FOLDERID_LocalAppDataLow) / L"Mozc"), u8(legacyRimeDir())};
     paths.preload = u8(exeDir() / L"sebtype-mozc.dll");
     paths.laterSuggestions = true;
     paths.log = [](const std::string &line) { note("日本語: " + line); };
@@ -145,13 +248,35 @@ std::unique_ptr<Engine> makeEngine(Lang lang) {
   return nullptr;
 }
 
-// One server per user and session (Local: this session's namespace); /deploy and /sync take it while they
-// stand in for one.
-constexpr wchar_t kServerMutex[] = L"Local\\SebType.Server";
-std::mutex lock;
-Core *core = nullptr;
-CoreGate *gate = nullptr;  // the requests' turns at core, under lock
-Composer composer;  // under lock
+// Re-reads sebtype.conf (when forced or when the file's mtime/size changed) and cleanly swaps the
+// Chinese engine if [Chinese] Scheme changed between Pinyin and Wubi 86 (#738). Under lock.
+void reloadSettings(bool force, bool allowSwapWhileComposing) {
+  const FileStamp stamp = confStamp();
+  if (!force && stamp == lastConfStamp) return;
+  Engine *zh = core->running(Lang::Chinese);
+  if (!allowSwapWhileComposing && zh && zh->composing()) return;  // defer until composition finishes
+  Settings next = readSettings();
+  lastConfStamp = stamp;
+  if (next.chineseScheme != activeChineseScheme) {
+    if (zh) {
+      if (core->language() == Lang::Chinese) core->clear();
+      zh->save();
+      core->stop(Lang::Chinese);
+    }
+    activeChineseScheme = next.chineseScheme;
+    note(std::string("中文: scheme switched to ") + chineseSchemeId(activeChineseScheme));
+  }
+  core->setSettings(std::move(next));
+}
+
+// Forgets learned words for both Pinyin and Wubi 86 when Chinese is active in Pinyin mode
+// (WubiEngine::forget() already forwards to its Pinyin fallback).
+std::string forgetOtherChineseScheme() {
+  if (activeChineseScheme == ChineseScheme::Wubi86) return {};
+  auto wb = makeWubi({"", 0, 0, u8(chineseUserDir()), nullptr, {}});
+  wb->forget();
+  return wb->forgetError();
+}
 
 Reply state(bool taken, std::string commit = {}) {
   Reply r;
@@ -192,6 +317,7 @@ void followField(bool learning) {
 }
 
 void deploy() {
+  reloadSettings(/*force=*/true, /*allowSwapWhileComposing=*/true);
   core->engine(Lang::Chinese);
   core->forEachEngine([](Engine &e) { e.deploy(); });
 }
@@ -243,6 +369,7 @@ Reply handle(const Request &q, HANDLE pipe) {
   const bool reset = composer.resets(q);
   bool taken = false;
   std::string commit;
+  std::string extraForgetError;
   switch (q.op) {
     case Op::Key:  // in the app's language: the apps share one core, and another app's focus may have moved it
       follow(q.lang);
@@ -261,11 +388,13 @@ Reply handle(const Request &q, HANDLE pipe) {
       core->focusOut();
       break;
     case Op::FocusIn:  // another app's typing, in another language, goes: its FocusOut keeps what it showed (#688)
+      reloadSettings(/*force=*/false, /*allowSwapWhileComposing=*/false);
       followField(q.learning);
       if (follow(q.lang)) composer.drop();
       core->takeNotice(true);
       break;
     case Op::Language:  // also from another keyboard, which the core never saw: the language starts fresh (#489)
+      reloadSettings(/*force=*/false, /*allowSwapWhileComposing=*/false);
       if (core->language() != q.lang) {
         // The switch commits what was typed into the app that typed it, not another app's: that one's is dropped,
         // and its FocusOut keeps what it showed (#688).
@@ -299,7 +428,7 @@ Reply handle(const Request &q, HANDLE pipe) {
       r.refreshed = true;
       return r;
     }
-    case Op::Deploy:  // Rime's, started for it when no app has typed Chinese yet; Mozc's page size
+    case Op::Deploy:  // reloads Chinese user stores / settings and Mozc's page size
       deploy();
       break;
     case Op::Mozc:  // in the background: 日本語 is grey until it is done (#312)
@@ -317,9 +446,12 @@ Reply handle(const Request &q, HANDLE pipe) {
     case Op::Quit: break;
     case Op::Forget:  // at once, under the lock: no key reaches the engine meanwhile (Mozc's goes on in the
                       // background); never on the idle queue, the Configurator waits for it
-      if (Engine *e = core->engine(q.lang)) e->forget();
+      if (Engine *e = core->engine(q.lang)) {
+        e->forget();
+        if (q.lang == Lang::Chinese) extraForgetError = forgetOtherChineseScheme();
+      }
       break;
-    case Op::Settings: core->setSettings(readSettings()); break;
+    case Op::Settings: reloadSettings(/*force=*/true, /*allowSwapWhileComposing=*/true); break;
   }
   Reply r = state(taken, commit);
   r.settings = q.op == Op::Settings;
@@ -327,6 +459,7 @@ Reply handle(const Request &q, HANDLE pipe) {
     r.forgets = q.op == Op::Forget;
     r.langBusy = e->busy();
     r.forgetError = e->forgetError();
+    if (r.forgetError.empty() && !extraForgetError.empty()) r.forgetError = std::move(extraForgetError);
   }
   return r;
 }
@@ -353,7 +486,8 @@ void serve(HANDLE pipe) {
     // For the worker (#674): Mozc's suggestions for the key, which the text service's Refresh reads (中文's
     // list comes from its model's own worker, update() has none to make), and the language an app turned to,
     // ready for its first key.
-    gate->later(r.updating && r.lang == Lang::Japanese, q.op == Op::Language || q.op == Op::FocusIn ? q.lang : Lang::English);
+    gate->later(r.updating && r.lang == Lang::Japanese,
+                q.op == Op::Language || q.op == Op::FocusIn ? q.lang : Lang::English);
     quit = q.op == Op::Quit;
     quitBy = q.client;
     return !quit;
@@ -362,9 +496,8 @@ void serve(HANDLE pipe) {
   std::lock_guard<std::mutex> hold(lock);
   note(quitBy ? "quit, asked by app " + std::to_string(quitBy) : "quit, asked by /quit");
   core->forEachEngine([](Engine &e) { e.save(); });
-  // Not ExitProcess: its DLL detach and librime's static destructors run after the other threads are
-  // gone and could wait for one forever. A process stuck exiting can't be terminated (taskkill fails)
-  // and keeps the Rime tables mapped, so Setup couldn't replace them (#190).
+  // Not ExitProcess: DLL detach and static destructors run after other threads are gone and could wait
+  // forever, leaving the server unkillable and holding mapped dictionaries so Setup couldn't replace them (#190).
   TerminateProcess(GetCurrentProcess(), 0);
 }
 
@@ -384,11 +517,15 @@ int run() {
   if (const DWORD error = GetLastError(); !single || error == ERROR_ALREADY_EXISTS) {
     // Let go first: while this handle is open, the mutex stays, and a server started meanwhile leaves too.
     if (single) CloseHandle(single);
-    note("second server (" + origin + "): left, the mutex " + (single ? "is taken" : "failed, error " + std::to_string(error)));
+    note("second server (" + origin + "): left, the mutex " +
+         (single ? "is taken" : "failed, error " + std::to_string(error)));
     return 0;
   }
   note("server started (" + origin + "): " + utf8(GetCommandLineW()));
-  Core host(makeEngine, readSettings());
+  const Settings initial = readSettings();
+  lastConfStamp = confStamp();
+  activeChineseScheme = initial.chineseScheme;
+  Core host(makeEngine, initial);
   core = &host;
   CoreGate turns(lock, [](bool suggest, Lang warm) {
     if (Engine *e = suggest ? core->running(core->language()) : nullptr) e->update();
@@ -398,10 +535,11 @@ int run() {
   // The popup's words in Windows' display language when it is 中文 or 日本語 (#205).
   const LANGID ui = PRIMARYLANGID(GetUserDefaultUILanguage());
   host.setUiLanguage(ui == LANG_CHINESE ? Lang::Chinese : ui == LANG_JAPANESE ? Lang::Japanese : Lang::English);
-  // The deploys, syncs and Mozc reloads asked for, once typing is idle (#373).
+  // The deploys, syncs, Mozc reloads, and direct sebtype.conf edits, once typing is idle (#373, #738).
   std::thread([] {
     for (;; Sleep(1000)) {
       std::lock_guard<std::mutex> hold(lock);
+      reloadSettings(/*force=*/false, /*allowSwapWhileComposing=*/false);
       core->runChores();
     }
   }).detach();
@@ -454,19 +592,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // No server: nothing to tell, and one reads Mozc's files when it starts.
   if (q.op == Op::Quit || q.op == Op::Mozc) return call(q, r, 5000), 0;
   const auto failed = [&](int code, const char *what) {
-    note(std::string(utf8(arg)) + ": " + what + " (error " + std::to_string(GetLastError()) + "), exit " + std::to_string(code));
+    note(std::string(utf8(arg)) + ": " + what + " (error " + std::to_string(GetLastError()) + "), exit " +
+         std::to_string(code));
     return code;
   };
   if (!call(Request{Op::State}, r, 5000)) {
-    // No server: the engine does it here (Rime as Weasel's deployer did), and no server is left running (one
-    // started from an elevated Setup would be out of the apps' reach). Holding the server's mutex keeps a
-    // second engine from starting meanwhile; an app's next key starts the server after.
+    // No server: do the work here, and leave no server running (one started from an elevated Setup would be
+    // out of the apps' reach). Holding the server's mutex keeps a second instance from starting meanwhile;
+    // an app's next key starts the server after.
     HANDLE single = CreateMutexW(nullptr, TRUE, kServerMutex);
     if (!single) return failed(2, "no mutex");
     bool mine = GetLastError() != ERROR_ALREADY_EXISTS;
     // Taken: by a server starting, until it answers, or by another of these standing in for one, which never
-    // answers but lets go when done (setup.ps1's /deploy while the setup wizard's Next asks for its own, #641).
-    // Then this one stands in too: the settings may have changed since that one read them.
+    // answers but lets go when done (#641). Then this one stands in too: settings may have changed since.
     for (const DWORD start = GetTickCount(); !mine;) {
       if (call(Request{Op::State}, r, 0)) break;
       const DWORD waited = WaitForSingleObject(single, 200);
@@ -475,23 +613,57 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     if (mine) {
       // None runs: the next one reads sebtype.conf, and Mozc its files, when it starts.
-      if (q.op == Op::Settings || q.op == Op::MozcWhenIdle) return 0;
+      if (q.op == Op::Settings || q.op == Op::MozcWhenIdle) {
+        ReleaseMutex(single);
+        CloseHandle(single);
+        return 0;
+      }
       const DWORD start = GetTickCount();
-      Engine *e = makeEngine(q.op == Op::Forget ? q.lang : Lang::Chinese).release();  // never closed: exiting ends its threads
-      q.op == Op::Sync ? e->save() : q.op == Op::Forget ? e->forget() : e->deploy();  // with no server, no one types: at once
-      for (; e->busy(); Sleep(200))
-        if (GetTickCount() - start > 300000) return failed(5, "still busy after 5 minutes");
+      if (q.op == Op::Forget && q.lang == Lang::Japanese) {
+        Engine *e = makeEngine(Lang::Japanese).release();  // never closed: exiting ends its threads
+        e->forget();
+        for (; e->busy(); Sleep(200))
+          if (GetTickCount() - start > 300000) return failed(5, "still busy after 5 minutes");
+        note(utf8(arg) + " in this process: " + std::to_string((GetTickCount() - start) / 1000) + " s");
+        r.forgetError = e->forgetError();
+        ReleaseMutex(single);
+        CloseHandle(single);
+        return r.forgetError.empty() ? 0 : failed(6, r.forgetError.c_str());
+      }
+      // Chinese standalone /deploy, /sync, /forget:zh: run lightweight store operations without loading chinese.gguf.
+      ensureRimeMigrated();
+      const auto zhDirPath = chineseUserDir();
+      const std::string zhDir = u8(zhDirPath);
+      std::string err;
+      if (q.op == Op::Forget) {
+        auto py = makePinyin({"", 0, 0, zhDir, false});
+        py->forget();
+        err = py->forgetError();
+        auto wb = makeWubi({"", 0, 0, zhDir, nullptr, {}});
+        wb->forget();
+        if (err.empty()) err = wb->forgetError();
+      } else if (q.op == Op::Sync) {
+        std::error_code ec;
+        if (std::filesystem::exists(zhDirPath / L"zh_learned.wal", ec)) {
+          makePinyin({"", 0, 0, zhDir, false})->save();
+        }
+        if (std::filesystem::exists(zhDirPath / L"wb86_learned.wal", ec)) {
+          makeWubi({"", 0, 0, zhDir, nullptr, {}})->save();
+        }
+      }
       note(utf8(arg) + " in this process: " + std::to_string((GetTickCount() - start) / 1000) + " s");
-      r.forgetError = e->forgetError();
-      return r.forgetError.empty() ? 0 : failed(6, r.forgetError.c_str());
+      ReleaseMutex(single);
+      CloseHandle(single);
+      return err.empty() ? 0 : failed(6, err.c_str());
     }
     CloseHandle(single);
   }
   if (!call(q, r, 5000, 60000)) return failed(4, "the server didn't take the request");
   if (q.op == Op::Forget && !r.forgets) return failed(7, "the server can't forget (one before #375 still runs)");
-  if (q.op == Op::Settings) return r.settings ? 0 : failed(7, "the server can't read sebtype.conf again (one before #374 still runs)");
+  if (q.op == Op::Settings)
+    return r.settings ? 0 : failed(7, "the server can't read sebtype.conf again (one before #374 still runs)");
   if (q.op == Op::MozcWhenIdle || queue) return 0;  // queued: it waits for idle typing, the caller doesn't
-  // Until Rime is done: setup's typing and the Configurator's next step need it. A forget waits for its engine
+  // Until the engine is done: setup's typing and the Configurator's next step need it. A forget waits for its engine
   // only, not for a sync's chores waiting until typing is idle (#373).
   for (DWORD start = GetTickCount(); q.op == Op::Forget ? r.langBusy : r.busy; Sleep(200)) {
     if (GetTickCount() - start > 300000) return failed(5, "still busy after 5 minutes");
