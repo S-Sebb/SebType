@@ -15,8 +15,9 @@
 // core=1 runs the keyboard's own code instead (#264): core/'s Chinese engine, the model around Rime
 // (src/chinese.cpp, withChineseModel), each key timed until the model's list for it has come; the weights
 // are its own then, and of the options threads, polling, generate (beam width), scoreCount, maxGenSyllables,
-// and dump (writes one JSON object per typed item to OUT.dump with all features rank()/fix()/list() consume,
-// plus plain scores and base candidates up to dumpRerank) count.
+// and coreDump (writes one JSON object per typed item to OUT.dump with all features rank()/fix()/list()
+// consume, plus plain scores and base candidates up to dumpRerank; kept separate from dump=1 so select.sh's
+// model-parity dump leaves core untouched and untimed-overhead-free) count.
 #include <sebtype/hosts.h>
 #include <unistd.h>
 
@@ -55,7 +56,8 @@ struct Options {
     int fix = 0;           // Rime's corrections (sebtype_corr, #478) the model scores after the last key, dumped as -2
     int scoreCount = 0;       // core=1: override ChineseModelPaths::scoreCount (0: core's default)
     int maxGenSyllables = 0;  // core=1: override ChineseModelPaths::maxGenSyllables (0: unlimited)
-    int dumpRerank = 10;      // core=1 dump=1: score base candidates up to this rank for tune.py
+    int coreDump = 0;         // core=1: dump rank()/fix()/list() features as JSONL to OUT.dump (separate from dump=1)
+    int dumpRerank = 10;      // core=1 coreDump=1: score base candidates up to this rank for tune.py
 };
 
 std::string jsonEscape(std::string_view s) {
@@ -232,22 +234,23 @@ int main(int argc, char **argv) {
                                               {"profile", &opt.profile}, {"threads", &opt.threads}, {"polling", &opt.polling},
                                               {"core", &opt.core}, {"fix", &opt.fix},
                                               {"plainTop", &opt.plainTop}, {"scoreCount", &opt.scoreCount},
-                                              {"maxGenSyllables", &opt.maxGenSyllables}, {"dumpRerank", &opt.dumpRerank}};
+                                              {"maxGenSyllables", &opt.maxGenSyllables}, {"coreDump", &opt.coreDump},
+                                              {"dumpRerank", &opt.dumpRerank}};
         if (floats.count(kv[0])) *floats.at(kv[0]) = std::stof(kv[1]);
         else if (ints.count(kv[0])) *ints.at(kv[0]) = std::stoi(kv[1]);
         else return std::cerr << "unknown option " << kv[0] << "\n", 2;
     }
     if (argc > 5 && !opt.core) model = std::make_unique<zh_lm::Model>(argv[5], opt.threads);
 
+    const bool core = argc > 5 && opt.core;
     std::ofstream dump;
-    if (opt.dump) dump.open(std::string(argv[4]) + ".dump");
+    if (core ? opt.coreDump : opt.dump) dump.open(std::string(argv[4]) + ".dump");
     bool dumpNow = false;
     int currentItem = -1;
 
     sebtype::RimePaths paths{argv[1], argv[2], "", false, "rime_ice"};
     auto rime = sebtype::makeRime(paths);
     while (rime->busy()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    const bool core = argc > 5 && opt.core;
     if (core) {
         sebtype::ChineseModelPaths zh{argv[5], std::string(argv[1]) + "/opencc", opt.threads};
         zh.synchronous = true;
@@ -256,7 +259,7 @@ int main(int argc, char **argv) {
         if (opt.scoreCount > 0) zh.scoreCount = opt.scoreCount;
         if (opt.maxGenSyllables > 0) zh.maxGenSyllables = opt.maxGenSyllables;
         zh.readings = std::string(argv[1]) + "/sebtype_readings.txt";
-        if (opt.dump) {
+        if (opt.coreDump) {
             zh.dumpScoreCount = std::max({opt.dumpRerank, opt.rerank, opt.scoreCount});
             zh.dumpActive = [&] { return dumpNow; };
             zh.onDump = [&](const sebtype::ChineseRankDump &d) { writeCoreDump(dump, currentItem, d); };
@@ -300,7 +303,7 @@ int main(int argc, char **argv) {
                 const auto k0 = clock::now();
                 sebtype::Key k;
                 k.sym = static_cast<unsigned char>(keys[i]);
-                dumpNow = opt.dump && (i + 1 == keys.size());
+                dumpNow = opt.coreDump && (i + 1 == keys.size());
                 rime->key(k);
                 dumpNow = false;
                 list = texts(rime->candidates(opt.pageSize));

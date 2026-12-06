@@ -3,10 +3,11 @@
 Core mode (--core, #572 — simulates core/src/chinese.cpp's rank(), fix() and list()):
   python3 tools/chinese-lm/tune.py --core DEV_DIR DUMP_DIR... [options]
 
-Each DUMP_DIR holds bench.sh --dev's core stack output with dump=1 (core.dev-*.tsv and core.dev-*.tsv.dump,
-JSONL with conditional + plain scores, base-engine candidates, alone/word/misread/edits/learned flags, and
-optional fix candidate). Before tuning, tune.py verifies exact parity between its simulator at the shipped
-constants in core/src/chinese.cpp and the actual core.dev-*.tsv harness output across all typed dev sets.
+Each DUMP_DIR holds bench.sh --dev's core stack output with coreDump=1 (core.dev-*.tsv and
+core.dev-*.tsv.dump, JSONL with conditional + plain scores, base-engine candidates,
+alone/word/misread/edits/learned flags, and optional fix candidate). Before tuning, tune.py verifies exact
+parity between its simulator at the shipped constants in core/src/chinese.cpp and the actual
+core.dev-*.tsv harness output across all typed dev sets.
 
 Legacy model-stack mode (simulates zhbench's model stack from model.dev-*.tsv.dump):
   python3 tools/chinese-lm/tune.py DEV_DIR DUMP_DIR...
@@ -87,13 +88,13 @@ class CoreItem:
 @dataclass(frozen=True, slots=True)
 class CoreParams:
     scored: int = 4
-    rank_weight: float = 0.1
+    rank_weight: float = 0.5
     own_rank: float = 4.0
-    alone_rank_weight: float = 3.75
-    alone_own_penalty: float = 2.75
+    alone_rank_weight: float = 2.0
+    alone_own_penalty: float = 3.0
     plain: int = 3
-    plain_weight: float = 0.9
-    own_plain_weight: float = 0.95
+    plain_weight: float = 0.4
+    own_plain_weight: float = 0.5
     typos: int = 2
     fix_lead: float = 0.5
     fix_floor: float = 4.0
@@ -306,7 +307,13 @@ _ZH_LM_TREE_MAX = 240
 
 
 def _tree_fits(texts: list[str]) -> list[bool]:
-    """Mirrors zh_lm::Model::decodeExample()'s TREE_MAX=240 prefix-tree budget (1 piece per Han char)."""
+    """Approximates zh_lm::Model::decodeExample()'s TREE_MAX=240 prefix-tree budget (1 piece per Han char).
+
+    Note: this is an approximation for expanded batches (kScored > score_count or kPlain > 3) because
+    zh_lm::Model::score() also adds previous-key mGuesses into the tree and splits OOV / non-Han characters
+    into multi-byte UTF-8 tokens. Any winning kScored > score_count or kPlain > 3 setting should be confirmed
+    with a dedicated zhbench coreDump=1 run at that batch size.
+    """
     nodes: set[str] = set()
     fits: list[bool] = []
     for t in texts:
@@ -672,19 +679,35 @@ def tune_core(
     tune_plain_n: bool = False,
     tune_fix: bool = False,
     max_bar_drop: float | None = None,
+    max_short_increase: float | None = 0.5,
+    min_top3_delta: float | None = 0.0,
+    starts: list[CoreParams] | None = None,
 ) -> tuple[CoreParams, float, float, dict[str, dict[str, float]]]:
     """Multi-start block coordinate search over core/src/chinese.cpp's ranking weights on dev sets."""
-    _, _, shipped_per = evaluate_core(sets, shipped)
+    _, shipped_t3, shipped_per = evaluate_core(sets, shipped)
     max_dump_scored = max_scored_in_dump(sets)
 
     def passes_guard(p: CoreParams) -> bool:
-        if max_bar_drop is None:
+        if (
+            max_bar_drop is None
+            and max_short_increase is None
+            and min_top3_delta is None
+        ):
             return True
-        _, _, per = evaluate_core(sets, p)
+        _, mean_t3, per = evaluate_core(sets, p)
+        if min_top3_delta is not None and mean_t3 < shipped_t3 + min_top3_delta - 1e-9:
+            return False
         for name, m in per.items():
-            if m["top1"] < shipped_per[name]["top1"] - max_bar_drop:
-                return False
-            if m["top3"] < shipped_per[name]["top3"] - max_bar_drop:
+            if max_bar_drop is not None:
+                if m["top1"] < shipped_per[name]["top1"] - max_bar_drop - 1e-9:
+                    return False
+                if m["top3"] < shipped_per[name]["top3"] - max_bar_drop - 1e-9:
+                    return False
+            if (
+                max_short_increase is not None
+                and "short" in m
+                and m["short"] > shipped_per[name]["short"] + max_short_increase + 1e-9
+            ):
                 return False
         return True
 
@@ -703,27 +726,28 @@ def tune_core(
     )
     plain_grid = (0, 1, 2, 3, 4, 5, 6)
 
-    starts = [
-        shipped,
-        replace(
+    if starts is None:
+        starts = [
             shipped,
-            rank_weight=0.75,
-            own_rank=8.0,
-            plain_weight=0.75,
-            own_plain_weight=0.75,
-            alone_rank_weight=1.0,
-            alone_own_penalty=2.0,
-        ),
-        replace(
-            shipped,
-            rank_weight=1.0,
-            own_rank=4.0,
-            plain_weight=0.0,
-            own_plain_weight=0.0,
-            alone_rank_weight=1.0,
-            alone_own_penalty=2.0,
-        ),
-    ]
+            replace(
+                shipped,
+                rank_weight=0.75,
+                own_rank=8.0,
+                plain_weight=0.75,
+                own_plain_weight=0.75,
+                alone_rank_weight=1.0,
+                alone_own_penalty=2.0,
+            ),
+            replace(
+                shipped,
+                rank_weight=1.0,
+                own_rank=4.0,
+                plain_weight=0.0,
+                own_plain_weight=0.0,
+                alone_rank_weight=1.0,
+                alone_own_penalty=2.0,
+            ),
+        ]
 
     global_best_p = shipped
     global_best_key = _rank_key(*score_full(shipped), shipped, shipped)
@@ -731,7 +755,13 @@ def tune_core(
     def run_from(start: CoreParams) -> CoreParams:
         cur = start
         cur_t1, cur_t3 = score_full(cur)
-        cur_key = _rank_key(cur_t1, cur_t3, cur, shipped)
+        # An infeasible restart must start at -inf so it can step into any feasible neighbor
+        # rather than being trapped by a higher-scoring infeasible point.
+        cur_key = (
+            _rank_key(cur_t1, cur_t3, cur, shipped)
+            if passes_guard(cur)
+            else (-math.inf, -math.inf, -math.inf)
+        )
 
         for _round in range(4):
             prev = cur
@@ -1009,6 +1039,8 @@ def run_core_mode(args: argparse.Namespace) -> int:
                 tune_plain_n=False,
                 tune_fix=args.tune_fix,
                 max_bar_drop=args.bar_guard,
+                max_short_increase=args.short_guard,
+                min_top3_delta=args.min_top3_delta,
             )
             print(f"\nBest same-latency weights: {same_p.format_short()}")
             _print_per_set(
@@ -1033,6 +1065,8 @@ def run_core_mode(args: argparse.Namespace) -> int:
                     tune_plain_n=True,
                     tune_fix=True,
                     max_bar_drop=args.bar_guard,
+                    max_short_increase=args.short_guard,
+                    min_top3_delta=args.min_top3_delta,
                 )
                 print(f"\nBest unconstrained weights: {all_p.format_short()}")
                 _print_per_set(
@@ -1179,6 +1213,18 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help="Reject candidate weight vectors that drop any dev set's top-1 or top-3 by more than N points vs shipped.",
+    )
+    p.add_argument(
+        "--short-guard",
+        type=float,
+        default=0.5,
+        help="Reject candidate weight vectors that increase any dev-long-* set's short %% by more than N points vs shipped (default: 0.5).",
+    )
+    p.add_argument(
+        "--min-top3-delta",
+        type=float,
+        default=0.0,
+        help="Require mean top-3 delta vs shipped to be at least N points (default: 0.0, never trade away mean top-3).",
     )
     p.add_argument("--json", help="Write structured results JSON to this path.")
     p.add_argument("dev", help="Dev sets directory (make_sets.py --dev).")

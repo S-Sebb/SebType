@@ -286,7 +286,9 @@ class TestTuneCore(unittest.TestCase):
             ),
             fix=fx_lead,
         )
-        p = tune.CoreParams(fix_lead=0.5, fix_floor=4.0)
+        p = tune.CoreParams(
+            rank_weight=0.5, own_rank=4.0, plain_weight=0.4, fix_lead=0.5, fix_floor=4.0
+        )
         self.assertEqual(tune.simulate_core(it, p)[0], "越来越小")
 
         # For cond = -3.0 -> lp = -5.0047: trails -3.2 by 1.8 (between 0.5 and 4.0) -> placed at page_size-1 (4).
@@ -483,6 +485,166 @@ class TestTuneCore(unittest.TestCase):
             (dump_dir / "core.dev-sent-chat.tsv").unlink()
             with self.assertRaises(FileNotFoundError):
                 tune.load_core_dump(dev_dir, dump_dir)
+
+    def test_short_guard_rejects_shorter_top1_on_long_sets(self):
+        # On dev-long-chat, raising own_plain_weight makes item 0 pick a shorter generated text ("短"),
+        # increasing short% from 0% to 50% while raising plain_weight fixes item 1 (top-1 0% -> 50%).
+        long_items = [
+            make_item(
+                target="完整长句子目标",
+                rime=(make_rime(0, "完整长句子错词", cond=-1.0, plain=-10.0),),
+                generated=(make_gen(0, "短", cond=-1.2, plain=-1.0, edits=0),),
+            ),
+            make_item(
+                target="正确长句子目标",
+                rime=(
+                    make_rime(0, "错误长句子一体", cond=-1.0, plain=-10.0),
+                    make_rime(1, "正确长句子目标", cond=-1.5, plain=-1.0),
+                ),
+            ),
+        ]
+        sets = {"dev-long-chat": long_items}
+        shipped = tune.CoreParams(
+            rank_weight=0.5, own_rank=4.0, plain_weight=0.0, own_plain_weight=0.0
+        )
+        _, _, sh_per = tune.evaluate_core(sets, shipped)
+        self.assertEqual(sh_per["dev-long-chat"]["short"], 0.0)
+
+        p_guarded, _, _, per_guarded = tune.tune_core(
+            sets, shipped, max_short_increase=0.5, min_top3_delta=0.0
+        )
+        self.assertEqual(per_guarded["dev-long-chat"]["short"], 0.0)
+        self.assertEqual(per_guarded["dev-long-chat"]["top1"], 50.0)
+        self.assertGreater(p_guarded.plain_weight, 0.0)
+        self.assertLessEqual(p_guarded.own_plain_weight, 0.1)
+
+        # When Rime[1] itself is short, ANY plain_weight boost raises short% from 0% -> 50% and must be rejected.
+        long_items_rime_short = [
+            make_item(
+                target="完整长句子目标",
+                rime=(
+                    make_rime(0, "完整长句子错词", cond=-1.0, plain=-10.0),
+                    make_rime(1, "短", cond=-1.1, plain=-1.0),
+                ),
+            ),
+            make_item(
+                target="正确长句子目标",
+                rime=(
+                    make_rime(0, "错误长句子一体", cond=-1.0, plain=-10.0),
+                    make_rime(1, "正确长句子目标", cond=-1.5, plain=-1.0),
+                ),
+            ),
+        ]
+        sets2 = {"dev-long-chat": long_items_rime_short}
+        _, t1_guarded, _, per2 = tune.tune_core(
+            sets2, shipped, max_short_increase=0.5, min_top3_delta=0.0
+        )
+        self.assertEqual(per2["dev-long-chat"]["short"], 0.0)
+        self.assertEqual(t1_guarded, 0.0)
+
+        _, t1_unguarded, _, per2_un = tune.tune_core(
+            sets2, shipped, max_short_increase=None, min_top3_delta=None
+        )
+        self.assertEqual(t1_unguarded, 50.0)
+        self.assertEqual(per2_un["dev-long-chat"]["short"], 50.0)
+
+    def test_min_top3_delta_guard_prevents_top3_regression(self):
+        # Items 0 & 1 need rank_weight > 1.44 for Rime[0] to overtake Rime[1].
+        # Item 2's target (Rime[3]) falls out of top-3 as soon as rank_weight > 0.70.
+        # With min_top3_delta=0.0, top-3 regression is blocked; with min_top3_delta=None, top-1 gain is taken.
+        shipped = tune.CoreParams(
+            rank_weight=0.0, own_rank=4.0, plain_weight=0.0, own_plain_weight=0.0
+        )
+        items_trade = [
+            make_item(
+                target="甲",
+                rime=(
+                    make_rime(0, "甲", cond=-3.0, plain=-2.0),
+                    make_rime(1, "错一", cond=-2.0, plain=-2.0),
+                ),
+            ),
+            make_item(
+                target="甲二",
+                rime=(
+                    make_rime(0, "甲二", cond=-3.0, plain=-2.0),
+                    make_rime(1, "错二", cond=-2.0, plain=-2.0),
+                ),
+            ),
+            make_item(
+                target="丁",
+                rime=(
+                    make_rime(0, "一", cond=-2.0, plain=-2.0),
+                    make_rime(1, "二", cond=-2.0, plain=-2.0),
+                    make_rime(2, "三", cond=-2.0, plain=-2.0),
+                    make_rime(3, "丁", cond=-1.8, plain=-2.0),
+                ),
+            ),
+        ]
+        sets_trade = {"dev-sent-chat": items_trade}
+        sh_t1, sh_t3, _ = tune.evaluate_core(sets_trade, shipped)
+        self.assertAlmostEqual(sh_t1, 100.0 / 3, places=4)
+        self.assertEqual(sh_t3, 100.0)
+
+        _, t1_keep_t3, t3_keep, _ = tune.tune_core(
+            sets_trade, shipped, max_short_increase=None, min_top3_delta=0.0
+        )
+        self.assertEqual(t3_keep, 100.0)
+        self.assertAlmostEqual(t1_keep_t3, 100.0 / 3, places=4)
+
+        _, t1_allow_drop, t3_drop, _ = tune.tune_core(
+            sets_trade, shipped, max_short_increase=None, min_top3_delta=None
+        )
+        self.assertGreater(t1_allow_drop, t1_keep_t3)
+        self.assertLess(t3_drop, 100.0)
+
+    def test_infeasible_restart_escapes_to_feasible_optimum(self):
+        # Infeasible start (plain_weight=1.0, own_plain_weight=1.0) gets higher top-1 (66.7%) than
+        # any feasible point (33.3%) while violating short-guard (short=33.3% > 0.5%).
+        # run_from(infeasible_start) must escape to the feasible optimum (33.3% top-1, 0% short)
+        # instead of staying trapped by its infeasible 66.7% score.
+        long_items = [
+            make_item(
+                target="完整长句子目标",
+                rime=(make_rime(0, "完整长句子错词", cond=-1.0, plain=-10.0),),
+                generated=(make_gen(0, "短", cond=-1.2, plain=-1.0, edits=0),),
+            ),
+            make_item(
+                target="正确长句子目标",
+                rime=(
+                    make_rime(0, "错误长句子一体", cond=-1.0, plain=-10.0),
+                    make_rime(1, "正确长句子目标", cond=-1.5, plain=-1.0),
+                ),
+            ),
+            make_item(
+                target="模型长句子目标",
+                rime=(make_rime(0, "普通长句子错词", cond=-1.0, plain=-10.0),),
+                generated=(
+                    make_gen(0, "模型长句子目标", cond=-1.2, plain=-1.0, edits=0),
+                ),
+            ),
+        ]
+        sets = {"dev-long-chat": long_items}
+        shipped = tune.CoreParams(
+            rank_weight=0.5, own_rank=4.0, plain_weight=0.0, own_plain_weight=0.0
+        )
+        infeasible_start = tune.CoreParams(
+            rank_weight=0.5, own_rank=4.0, plain_weight=1.0, own_plain_weight=1.0
+        )
+        inf_t1, _, inf_per = tune.evaluate_core(sets, infeasible_start)
+        self.assertGreater(inf_t1, 60.0)
+        self.assertGreater(inf_per["dev-long-chat"]["short"], 30.0)
+
+        best_p, best_t1, _, best_per = tune.tune_core(
+            sets,
+            shipped,
+            max_short_increase=0.5,
+            min_top3_delta=0.0,
+            starts=[infeasible_start],
+        )
+        self.assertEqual(best_per["dev-long-chat"]["short"], 0.0)
+        self.assertAlmostEqual(best_t1, 100.0 / 3, places=4)
+        self.assertGreater(best_p.plain_weight, 0.0)
+        self.assertLessEqual(best_p.own_plain_weight, 0.1)
 
 
 if __name__ == "__main__":

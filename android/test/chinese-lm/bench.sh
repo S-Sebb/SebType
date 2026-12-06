@@ -12,8 +12,9 @@
 #                                    CHINESE_REF=REF.gguf with it, that code with REF too ("ref": run.sh's bar).
 #   [CHINESE_CORE=1|only] android/test/chinese-lm/bench.sh --dev DEV_DIR OUT_DIR MODEL.gguf [NAME=VALUE...]
 #                                    only the model (and the keyboard's own code; CHINESE_CORE=only runs core
-#                                    alone), on the dev sets in DEV_DIR (tune.py, tools/chinese-lm/select.sh),
-#                                    with score.py's OUT_DIR/summary.json
+#                                    alone; pass coreDump=1 to dump core's features for tune.py --core without
+#                                    affecting select.sh's dump=1), on the dev sets in DEV_DIR (tune.py,
+#                                    tools/chinese-lm/select.sh), with score.py's OUT_DIR/summary.json
 #
 # Writes each stack's results per set and score.py's summary to ~/scratch/SebType/<issue>/chinese/RUN_NAME/
 # and prints the results' paths, the summary's last.
