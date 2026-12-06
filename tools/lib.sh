@@ -19,7 +19,7 @@ BUILD_JOBS=6 GRADLE_WORKERS=4
 BUILD_MEMORY_GB=8
 
 # yanglab16, the lab's shared machine: a build gets half its 96 threads and 32 GB, runs in the pinned Fedora
-# (fedora_container: its Ubuntu has neither Rust nor librime), and the Android build's tools are pinned in
+# (fedora_container: its Ubuntu lacks Fedora's Rust/OpenCC/Fcitx5 packages), and the Android build's tools are pinned in
 # CACHE (tools/android-tools.sh). The build container sees SEBTYPE_HOST through --env-host: its own host
 # name is the container's, and it has no hostname command.
 if [[ ${SEBTYPE_HOST:=$(uname -n)} == yanglab16* ]]; then
@@ -54,17 +54,16 @@ export ANDROID_HOME=${ANDROID_HOME:-$HOME/Android/Sdk}
 JDK21=${JAVA_HOME_21:-$(ls -d "$HOME"/.local/share/jdks/jdk-21* 2>/dev/null | tail -1 || true)}  # none: no Android build here
 
 # fedora_container [PODMAN_OPTION...]: on yanglab16, sets container to the command that runs a build there
-# in the pinned Fedora nobara-pc runs (linux/versions.sh), with what builds take from the system: Fedora's
-# librime and OpenCC for the Chinese data, gcc for Bazel's host tools, Rust and fontconfig for the
-# Configurator, python, git for llama.cpp's pinned checkout (engines/sebtype-lm/fetch-llama.sh). It runs as
-# tony with an empty home (Java takes it from the user, not HOME), its CPUs and memory capped, the scratch
-# folders where they are (under both their paths), CACHE, and the checkout at its own (physical) path, with
-# its git folder.
+# in the pinned Fedora nobara-pc runs (linux/versions.sh), with what builds take from the system: OpenCC,
+# gcc for Bazel's host tools, Rust and fontconfig for the Configurator, python, git for llama.cpp's pinned
+# checkout (engines/sebtype-lm/fetch-llama.sh). It runs as tony with an empty home (Java takes it from the
+# user, not HOME), its CPUs and memory capped, the scratch folders where they are (under both their paths),
+# CACHE, and the checkout at its own (physical) path, with its git folder.
 # Elsewhere, to nothing: the build runs on the host.
 fedora_container() {
   container=()
   [[ $SEBTYPE_HOST == yanglab16* && ! -f /run/.containerenv ]] || return 0
-  local rpms='librime librime-lua opencc gcc gcc-c++ cargo rust fontconfig-devel python3 python-unversioned-command unzip zip diffutils findutils which git'
+  local rpms='opencc gcc gcc-c++ cargo rust fontconfig-devel python3 python-unversioned-command unzip zip diffutils findutils which git'
   local image nas root d mounts=()
   root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
   image=localhost/sebtype-fedora:$(sha256sum <<<"$BUILD_IMAGE $rpms" | head -c 12)
@@ -86,35 +85,6 @@ RUN dnf -y --setopt=throttle=35M install $rpms && dnf clean all" >/dev/null
   container=(podman run --rm --env-host --userns=keep-id --tmpfs "$HOME:rw,U"
     --cpus "$BUILD_JOBS" --memory "${BUILD_MEMORY_GB}g" --memory-swap "${BUILD_MEMORY_GB}g"
     "${mounts[@]}" -v "$CACHE:$CACHE" -v "$root:$root" "$@" "$image")
-}
-
-# rime_bench_data: prints the Chinese data's ZIP for a librime bench (data/rime/bench/): RIME_BENCH_DATA's, or
-# data/rime/build.sh's, built in the build lock (tools/build.sh): concurrent builds share its .part file.
-# Its log goes to stderr.
-rime_bench_data() {
-  [[ -n ${RIME_BENCH_DATA:-} ]] && { echo "$RIME_BENCH_DATA"; return; }
-  "$(dirname "${BASH_SOURCE[0]}")/build.sh" 10 "rime data for bench" data/rime/build.sh
-}
-
-# rime_bench_container SCRIPT [ARG...]: on yanglab16, outside a container, runs the librime bench SCRIPT
-# (data/rime/bench/) in the pinned Fedora with cpio for librime_unpack, and exits with its status: Ubuntu
-# has none of librime's libraries. SebType's librime RPMs and the Chinese data (RIME_BENCH_DATA) are built
-# out here first: their builds need podman and the build lock. Elsewhere it returns.
-rime_bench_container() {
-  local image log
-  fedora_container -w "$(pwd -P)"
-  ((${#container[@]})) || return 0
-  librime_built > /dev/null || { echo "preflight: linux/build-librime.sh failed"; exit 1; }
-  log=$(mktemp)
-  RIME_BENCH_DATA=$(rime_bench_data 2> "$log") ||
-    { echo "preflight: data/rime/build.sh failed, see below"; tail -3 "$log"; rm -f "$log"; exit 1; }
-  rm -f "$log"
-  export RIME_BENCH_DATA
-  image=localhost/sebtype-fedora-bench:$(sha256sum <<<"${container[-1]} cpio" | head -c 12)
-  podman image exists "$image" ||
-    podman build -q -t "$image" -f - "$CACHE" <<<"FROM ${container[-1]}
-RUN dnf -y --setopt=throttle=35M install cpio && dnf clean all" > /dev/null
-  exec "${container[@]:0:${#container[@]}-1}" "$image" "$@"
 }
 
 # sccache_env ROOT: C and C++ compiles go through sccache, with a private server (sccache --start-server
@@ -171,15 +141,6 @@ build_lock() {
     -p MemorySwapMax=0 nice -n 19 ionice -c 3 "$@"
 }
 
-# rime_folder ZIP DIR: SebType's Chinese data (data/rime/build.sh's ZIP) in a Rime folder DIR with
-# setup-ime.sh's patches, as a PC has it after setup: for the private Fcitx5s and the benches.
-rime_folder() {
-  mkdir -p "$2"
-  unzip -q "$1" -d "$2"
-  printf '%s\n' patch: '  sebtype_typo/keyboard: pc' '  menu/page_size: 6' '  key_binder/bindings/+:' \
-    '    - { when: always, toggle: traditionalization, accept: Control+Shift+f }' \
-    '    - { when: always, toggle: traditionalization, accept: Control+Shift+F }' > "$2/rime_ice.custom.yaml"
-}
 # fcitx5_profile FILE IM...: a Fcitx5 profile with one group of these input methods, the first its default.
 fcitx5_profile() {
   local file=$1 i=0 im; shift

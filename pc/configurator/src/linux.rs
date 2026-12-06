@@ -230,10 +230,17 @@ pub fn chinese_settings() -> rime::Chinese {
 }
 
 /// Saves Chinese settings (including `[Chinese] Scheme=` and `[Candidates] PageSize=`) into
-/// `sebtype.conf` and reloads SebType's Fcitx5 addon immediately. Returns `Ok(false)` (no Rime
-/// redeploy needed on Linux).
+/// `sebtype.conf` and reloads SebType's Fcitx5 addon immediately. Always reloads when Fcitx5 is
+/// running so a retry after a transient failure still applies. Returns `Ok(false)`.
 pub fn save_chinese_settings(c: &rime::Chinese) -> io::Result<bool> {
-    set_settings(|old| conf::set_chinese(old, c))?;
+    let path = settings();
+    write_file(
+        &path,
+        &conf::set_chinese(&fs::read_to_string(&path).unwrap_or_default(), c),
+    )?;
+    if fcitx_running() {
+        controller("ReloadAddonConfig", &["s", "sebtype"])?;
+    }
     Ok(false)
 }
 
@@ -423,49 +430,19 @@ fn forget(lang: &str) -> io::Result<()> {
     }
 }
 
-fn bridge_snapshots() -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let bridge_sync = sync_bridge_dir().join("sync");
-    if let Ok(devs) = fs::read_dir(&bridge_sync) {
-        for dev in devs.flatten() {
-            if let Ok(files) = fs::read_dir(dev.path()) {
-                for f in files.flatten() {
-                    let fp = f.path();
-                    if !fp.is_file() {
-                        continue;
-                    }
-                    let name = f.file_name().to_string_lossy().to_string();
-                    if name != "zh_my_words.userdb.txt" && name.ends_with(".userdb.txt") {
-                        out.push(fp);
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
-fn remove_if_present(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
 pub fn forget_rime() -> io::Result<usize> {
     crate::sync::words_locked(|| {
         let dir = zh_dir();
-        let bridge = bridge_snapshots();
+        let bridge = rime::bridge_snapshots(&sync_bridge_dir())?;
         if !fcitx_running() {
             rime::record_snapshot_watermarks(&dir, &bridge)?;
             let n = rime::forget_store(&dir)? + bridge.len();
             for p in &bridge {
-                remove_if_present(p)?;
+                rime::remove_if_present(p)?;
             }
             return Ok(n);
         }
-        let snaps = rime::store_synced_snapshots(&dir);
+        let snaps = rime::store_synced_snapshots(&dir)?;
         let n = rime::store_learned(&dir)?.len() + bridge.len();
         forget("zh")?;
         // Record on-disk snapshot watermarks under words_locked before removing snapshots so a
@@ -474,10 +451,10 @@ pub fn forget_rime() -> io::Result<usize> {
         all_snaps.extend(bridge.iter().cloned());
         rime::record_snapshot_watermarks(&dir, &all_snaps)?;
         for p in &snaps {
-            remove_if_present(p)?;
+            rime::remove_if_present(p)?;
         }
         for p in &bridge {
-            remove_if_present(p)?;
+            rime::remove_if_present(p)?;
         }
         Ok(n)
     })?

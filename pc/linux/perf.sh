@@ -1,27 +1,23 @@
 #!/usr/bin/env bash
 # Measures the engines of SebType's input method (#45, #190) without touching the live Fcitx5 session:
-#   - Rime with rime-ice, on SebType's librime: per-key time (key, then read the menu) on a copy of the
-#     Fcitx5 Rime folder, and the first deploy of SebType's Chinese data (data/rime/build.sh) with setup's patches,
-#     what a new PC or an update costs: its tables come compiled, its patched schemas' prisms are built (#656);
 #   - Mozc: per-key and conversion time through SebType's Mozc library, in this process as in Fcitx5, with its
 #     own empty profile;
 #   - SebType next to the reference keyboards (#659, Decisions #2 2026-11-29: SebType ships when it's no worse on
 #     any row, within run-to-run noise): the same 中文 and 日本語 typing in a private Fcitx5 with this tree's build
-#     (#655) and in one with the same build without its 中文 model (Rime alone), each in its own D-Bus session with
+#     (#655) and in one with the same build without its 中文 model (PinyinEngine alone), each in its own D-Bus session with
 #     a throwaway profile, never the desktop's, FCITX_RUNS times each (default 3), in turn, under nobara-pc's lock
 #     there (perf-fcitx5.py), against the reference's numbers stored for the machine: Fcitx5's Pinyin
 #     (fcitx5-chinese-addons) and fcitx5-mozc, typed the same way (perf-reference/<machine>.tsv, #684). When they
 #     are stale (another OS, kernel or package version, or a row measured another way) or with PERF_REFERENCE=1,
 #     the reference runs in turn with SebType's, and the file is rewritten from those runs, to be committed. Like
-#     for like (Decisions #2 2026-11-29, #666): 中文 key → box p50 / p95 with Rime alone, 日本語's, RSS at start,
+#     for like (Decisions #2 2026-11-29, #666): 中文 key → box p50 / p95 with PinyinEngine alone, 日本語's, RSS at start,
 #     RSS after 中文 and 日本語 without the model, and the first start's peak, with the model. A row is worse when
 #     SebType's median is above the reference's by more than the noise: the larger spread (max - min) of SebType's
 #     runs and the stored ones. The model's own cost, what it adds to the 中文 key's p50 / p95, to the RSS after 中文 and
 #     日本語 and to Fcitx5's CPU time while 中文 is typed (each run's with less without), is compared with
 #     0.3.0's on the same machine (perf-baseline.tsv): it grew when it is above by more than the larger noise
 #     of the two. PERF_BASELINE=1 writes this run's in, after a whole batch with the model loaded in each run.
-# SebType's builds (linux/build.sh, build-librime.sh) are unpacked here, librime mounted over Fedora's with
-# bwrap for perf-rime alone, as compare.sh does.
+# SebType's RPM (linux/build.sh) is unpacked here.
 # One line per check in ~/scratch/SebType/<issue>/pc-perf-results.txt, the table in pc-perf.md next to it.
 # Exit 0 unless a check fails or SebType is worse on a row. RUNS (default 5) repeats the engines' typing sets.
 set -uo pipefail

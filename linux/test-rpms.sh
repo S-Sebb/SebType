@@ -5,7 +5,7 @@
 # release installed over it first: --install-rpms-only installs sebtype and leaves Fedora's librime as it is,
 # or puts it back where an older release had replaced it (#527); SebType's version is VERSION's, every
 # installed file is the package's, the files setup's user part copies are this checkout's, every library finds
-# what it links, the add-on has its own librime, the package needs only sonames Fedora keeps across releases,
+# what it links, the add-on uses SebType's own Pinyin/Wubi engine (no librime), the package needs only sonames Fedora keeps across releases,
 # Fcitx5 loads the add-on, sebtype-setup runs cleanly as a normal user, a Rime profile from before the update
 # keeps its learned words, My words and settings, a system update and a later
 # librime-predict install work, removing sebtype leaves Fedora's Rime working, and with sebtype installed
@@ -145,8 +145,8 @@ no_librime() {
 }
 check no-librime no_librime
 
-# The package needs no library a Fedora release may drop or rename (#540): the add-on has librime's
-# libraries and protobuf inside, and needs only glibc's, GCC's, Fcitx5's, libpng's and fontconfig's.
+# The package needs no library a Fedora release may drop or rename (#540): the add-on links marisa, OpenCC, and
+# protobuf statically, and needs only glibc's, GCC's, Fcitx5's, libpng's and fontconfig's.
 stable_sonames() {
   local requires
   requires=$(rpm -q --requires sebtype) || return 1

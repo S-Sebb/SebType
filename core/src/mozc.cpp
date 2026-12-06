@@ -140,8 +140,7 @@ const TouchKeyboard &touchKeyboard(Keys keys) {
 class Mozc final : public Engine {
  public:
   explicit Mozc(const MozcPaths &paths)
-      : mozc_(makeMozcTransport(paths)), rimeUserDir_(paths.rimeUserDir), touch_(paths.touch),
-        later_(paths.laterSuggestions) {}
+      : mozc_(makeMozcTransport(paths)), touch_(paths.touch), later_(paths.laterSuggestions) {}
 
   ~Mozc() override {
     if (!session_) return;
@@ -321,10 +320,14 @@ class Mozc final : public Engine {
   void applySettings(const Settings &s, bool learning) override {
     learning_ = learning;
     if (s.halfWidthSpace) halfWidthSpace_ = *s.halfWidthSpace;
+    const int nextPageSize = std::clamp(s.pageSize, 1, 10);
+    const bool pageSizeChanged = nextPageSize != pageSize_;
+    pageSize_ = nextPageSize;
     if (touch_) {
       if (session_) setConfig();
     } else {
       mozc_->setLearning(learning);
+      if (pageSizeChanged && session_) setRequest();
     }
   }
 
@@ -372,22 +375,11 @@ class Mozc final : public Engine {
   }
 
  private:
-  int rimePageSize() const {
-    std::ifstream f(std::filesystem::u8path(rimeUserDir_ + "/rime_ice.custom.yaml"));
-    for (std::string line; std::getline(f, line);) {
-      const auto at = line.find("menu/page_size:");
-      if (at != std::string::npos && line.find_first_not_of(' ') == at) {
-        const int n = std::atoi(line.c_str() + at + 15);
-        if (n > 0 && n <= 10) return n;
-      }
-    }
-    return 6;
-  }
   // For the whole server, and sessions made after it.
   void setRequest() {
     Input in;
     in.set_type(Input::SET_REQUEST);
-    in.mutable_request()->set_candidate_page_size(rimePageSize());
+    in.mutable_request()->set_candidate_page_size(pageSize_);
     Output out;
     mozc_->call(in, out);
   }
@@ -629,7 +621,7 @@ class Mozc final : public Engine {
   }
 
   std::unique_ptr<MozcTransport> mozc_;
-  std::string rimeUserDir_;
+  int pageSize_ = 6;
   const bool touch_;
   // MozcPaths::laterSuggestions, and whether the last key's are still to come
   const bool later_;

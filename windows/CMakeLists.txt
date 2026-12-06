@@ -53,9 +53,9 @@ if(NOT SEBTYPE_TIP_ONLY)
     COMMAND ${CMAKE_AR} /nologo /machine:x64 /def:${MOZC_DEF} /out:${MOZC_IMPLIB} DEPENDS ${MOZC_DEF})
   add_custom_target(sebtype-mozc-implib DEPENDS ${MOZC_IMPLIB})
 
-  # Zero librime dependency: disable core's combined Rime+Mozc target (SEBTYPE_CJK) and build SebType's own
-  # zero-GPL Pinyin + Wubi 86 engines alongside core's Mozc sources directly.
-  set(SEBTYPE_CJK OFF CACHE BOOL "" FORCE)
+  # Build SebType's own zero-GPL Pinyin + Wubi 86 engines and core's Mozc engine.
+  set(SEBTYPE_MOZC ON CACHE BOOL "" FORCE)
+  set(SEBTYPE_MOZC_LIB ${MOZC_IMPLIB} CACHE FILEPATH "" FORCE)
   set(SEBTYPE_PINYIN ON CACHE BOOL "" FORCE)
   set(SEBTYPE_WUBI ON CACHE BOOL "" FORCE)
   set(SEBTYPE_JAPANESE OFF CACHE BOOL "" FORCE)
@@ -74,34 +74,15 @@ if(NOT SEBTYPE_TIP_ONLY)
       INTERFACE_LINK_LIBRARIES "ggml;ggml-base;ggml-cpu")
   endif()
   add_subdirectory(../core core)
+  add_dependencies(sebtype-mozc sebtype-mozc-implib)
 
   add_executable(rime-migrate-test test/rime_migrate_test.cpp)
   target_include_directories(rime-migrate-test PRIVATE src ../core/src)
   target_link_libraries(rime-migrate-test PRIVATE sebtype-pinyin)
 
-  find_package(Protobuf REQUIRED)
-  set(MOZC_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../engines/mozc/src)
-  set(MOZC_PROTOS protocol/commands.proto protocol/candidate_window.proto protocol/config.proto
-    protocol/engine_builder.proto)
-  set(PROTO_OUT ${CMAKE_CURRENT_BINARY_DIR}/proto)
-  set(PROTO_SRCS)
-  foreach(p ${MOZC_PROTOS})
-    string(REGEX REPLACE "\\.proto$" "" base ${p})
-    list(APPEND PROTO_SRCS ${PROTO_OUT}/${base}.pb.cc)
-    add_custom_command(OUTPUT ${PROTO_OUT}/${base}.pb.cc ${PROTO_OUT}/${base}.pb.h
-      COMMAND ${CMAKE_COMMAND} -E make_directory ${PROTO_OUT}
-      COMMAND protobuf::protoc --cpp_out=${PROTO_OUT} -I ${MOZC_SRC} ${MOZC_SRC}/${p}
-      DEPENDS ${MOZC_SRC}/${p})
-  endforeach()
-  add_library(sebtype-mozc-core STATIC
-    ../core/src/mozc.cpp ../core/src/mozc_inprocess.cpp ../core/src/mozc_learned.cpp ${PROTO_SRCS})
-  target_include_directories(sebtype-mozc-core PRIVATE ../core/src ${PROTO_OUT})
-  target_link_libraries(sebtype-mozc-core PUBLIC sebtype-logic protobuf::libprotobuf ${MOZC_IMPLIB})
-  add_dependencies(sebtype-mozc-core sebtype-mozc-implib)
-
   add_executable(sebtype-server WIN32 src/server.cpp)
   target_link_libraries(sebtype-server PRIVATE
-    sebtype-pinyin sebtype-wubi sebtype-chinese sebtype_zh_lm sebtype-mozc-core advapi32 shell32 ole32 delayimp)
+    sebtype-pinyin sebtype-wubi sebtype-chinese sebtype_zh_lm sebtype-mozc advapi32 shell32 ole32 delayimp)
   # Mozc's DLL loads at the first 日本語 key, not with the server: 中文 alone doesn't map its dictionary.
   target_link_options(sebtype-server PRIVATE /DELAYLOAD:sebtype-mozc.dll)
 endif()

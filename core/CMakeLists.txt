@@ -4,7 +4,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-option(SEBTYPE_CJK "Build 中文 (librime) and 日本語 (Mozc)" ON)
+option(SEBTYPE_MOZC "Build 日本語 (Mozc)" OFF)
 set(_SEBTYPE_PINYIN_DEFAULT OFF)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   set(_SEBTYPE_PINYIN_DEFAULT ON)
@@ -13,7 +13,7 @@ option(SEBTYPE_PINYIN "Build SebType's own 中文 Pinyin engine (zero external d
 option(SEBTYPE_WUBI "Build SebType's own 中文 Wubi 86 engine (zero external deps)" ${_SEBTYPE_PINYIN_DEFAULT})
 option(SEBTYPE_JAPANESE "Build SebType's own 日本語 engine (zero external deps)" ${_SEBTYPE_PINYIN_DEFAULT})
 option(SEBTYPE_ENGLISH "Build English (AOSP's decoder and SebType's model, engines/latinime and engines/sebtype-lm)" OFF)
-option(SEBTYPE_CHINESE_MODEL "Build SebType's Chinese model around Rime (engines/sebtype-lm, OpenCC)" OFF)
+option(SEBTYPE_CHINESE_MODEL "Build SebType's Chinese model around PinyinEngine (engines/sebtype-lm, OpenCC)" OFF)
 
 # Switching, menus and paging: no engine needed, so the unit tests link only this.
 add_library(sebtype-logic STATIC src/core.cpp src/pager.cpp)
@@ -37,24 +37,12 @@ if(SEBTYPE_JAPANESE)
   target_link_libraries(sebtype-japanese PUBLIC sebtype-logic)
 endif()
 
-if(SEBTYPE_CJK)
-# librime and protobuf: on Linux FindProtobuf's, which linux/ points at its static build, with SebType's librime
-# that linux/ sets as RIME_TARGET (pkg-config's when it doesn't); on Windows RIME_ROOT holds include/rime_api.h
-# and lib/rime.lib (the rime.dll pc/windows/rime/build.ps1 makes, engines/librime). On Android the app's
-# android/native builds both (protobuf-lite) and sets RIME_TARGET, PROTOBUF_TARGET and PROTOC first.
+if(SEBTYPE_MOZC)
+# protobuf: on Linux FindProtobuf's (which linux/ points at its static build), on Windows vcpkg's. On Android
+# android/native builds protobuf-lite and sets PROTOBUF_TARGET and PROTOC first.
 if(ANDROID)
   set(PROTOC_OUT lite:)
 else()
-  if(WIN32)
-    add_library(rime SHARED IMPORTED)
-    set_target_properties(rime PROPERTIES IMPORTED_IMPLIB ${RIME_ROOT}/lib/rime.lib
-      INTERFACE_INCLUDE_DIRECTORIES ${RIME_ROOT}/include)
-    set(RIME_TARGET rime)
-  elseif(NOT RIME_TARGET)
-    find_package(PkgConfig REQUIRED)
-    pkg_check_modules(Rime REQUIRED IMPORTED_TARGET rime)
-    set(RIME_TARGET PkgConfig::Rime)
-  endif()
   find_package(Protobuf REQUIRED)
   set(PROTOBUF_TARGET protobuf::libprotobuf)
   set(PROTOC protobuf::protoc)
@@ -81,9 +69,9 @@ foreach(p ${MOZC_PROTOS})
     DEPENDS ${MOZC_SRC}/${p})
 endforeach()
 
-add_library(sebtype-core STATIC src/rime.cpp src/mozc.cpp src/mozc_inprocess.cpp src/mozc_learned.cpp ${PROTO_SRCS})
-target_include_directories(sebtype-core PRIVATE ${PROTO_OUT})
-target_link_libraries(sebtype-core PUBLIC sebtype-logic ${RIME_TARGET} ${PROTOBUF_TARGET} ${SEBTYPE_MOZC_LIB})
+add_library(sebtype-mozc STATIC src/mozc.cpp src/mozc_inprocess.cpp src/mozc_learned.cpp ${PROTO_SRCS})
+target_include_directories(sebtype-mozc PRIVATE ${PROTO_OUT})
+target_link_libraries(sebtype-mozc PUBLIC sebtype-logic ${PROTOBUF_TARGET} ${SEBTYPE_MOZC_LIB})
 endif()
 
 # SebType's models on llama.cpp (engines/sebtype-lm): the parent adds llama.cpp first, or LLAMA_DIR names its
@@ -122,8 +110,9 @@ if(SEBTYPE_ENGLISH)
   target_include_directories(sebtype-english PRIVATE $<TARGET_PROPERTY:llama,SOURCE_DIR>)
 endif()
 
-# 中文's model around Rime (src/chinese.cpp, #264), with OpenCC for 繁: the target libopencc on Android and
-# Linux (android/native and linux/ build it for librime), vcpkg's on Windows, pkg-config's elsewhere.
+# 中文's model around PinyinEngine (src/chinese.cpp, #264), with OpenCC for 繁 when built with an external
+# OpenCC (libopencc on Linux, opencc_stub on Android where PinyinEngine's built-in zh.dict tables convert,
+# vcpkg's OpenCC on Windows, pkg-config's elsewhere).
 if(SEBTYPE_CHINESE_MODEL)
   add_library(sebtype-chinese STATIC src/chinese.cpp)
   if(TARGET libopencc)
@@ -184,7 +173,7 @@ if(SEBTYPE_TESTS)
     target_link_libraries(japanese-test sebtype-japanese GTest::gtest_main)
     add_test(NAME japanese-test COMMAND japanese-test)
   endif()
-  if(SEBTYPE_CJK)
+  if(SEBTYPE_MOZC)
     # 日本語's engine around a stand-in Mozc (the test's own makeMozcTransport).
     add_executable(mozc-test test/mozc_test.cpp src/mozc.cpp src/mozc_learned.cpp ${PROTO_SRCS})
     target_include_directories(mozc-test PRIVATE src ${PROTO_OUT})

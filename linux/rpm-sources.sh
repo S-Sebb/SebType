@@ -1,40 +1,17 @@
 # shellcheck shell=bash
-# The sources of SebType's RPMs. Sourced by build.sh and build-librime.sh.
+# The sources of SebType's RPM. Sourced by build.sh.
 
-# fetch_lookaside <Fedora package> <dir> <file> <sha512> [<file> <sha512>]...
-# The third-party sources SebType doesn't change, as Fedora's package has them: Fedora's lookaside cache
-# keeps every source it ever built with, addressed by checksum.
-fetch_lookaside() {
-  local pkg=$1 dir=$2 f sum
-  shift 2
-  while (($#)); do
-    f=$1 sum=$2
-    shift 2
-    sha512sum -c --status <<<"$sum  $dir/$f" &>/dev/null && continue # a missing file says so on stdout
-    # Its own .part: two builds that start on a cold cache don't write into one file.
-    fetch_url "https://src.fedoraproject.org/repo/pkgs/rpms/$pkg/$f/sha512/$sum/$f" "$dir/$f.part.$$" ||
-      { rm -f "$dir/$f.part.$$"; return 1; }
-    sha512sum -c --status <<<"$sum  $dir/$f.part.$$" || { rm -f "$dir/$f.part.$$"; echo "checksum mismatch: $pkg/$f" >&2; return 1; }
-    mv "$dir/$f.part.$$" "$dir/$f"
-  done
-}
-
-# fetch_pinned <name> <url> <sha256> <dir>: a source pinned by checksum, cached in LIBRIME_CACHE, into <dir>
+# fetch_pinned <name> <url> <sha256> <dir>: a source pinned by checksum, cached in CACHE, into <dir>
 # as <name>.tar.gz.
 fetch_pinned() {
-  local f=$LIBRIME_CACHE/sources/$1-${3:0:12}.tar.gz
-  mkdir -p "$LIBRIME_CACHE/sources"
+  local f=$CACHE/sources/$1-${3:0:12}.tar.gz
+  mkdir -p "$CACHE/sources"
   if ! sha256sum -c --status <<<"$3  $f" &>/dev/null; then # a missing file says so on stdout
     fetch_url "$2" "$f.part.$$" || { rm -f "$f.part.$$"; return 1; }
     sha256sum -c --status <<<"$3  $f.part.$$" &>/dev/null || { rm -f "$f.part.$$"; echo "checksum mismatch: $1" >&2; return 1; }
     mv "$f.part.$$" "$f"
   fi
   cp "$f" "$4/$1.tar.gz"
-}
-
-# fetch_octagram <dir>: librime-octagram at versions.sh's OCTAGRAM_COMMIT.
-fetch_octagram() {
-  fetch_pinned librime-octagram "https://github.com/lotem/librime-octagram/archive/$OCTAGRAM_COMMIT.tar.gz" "$OCTAGRAM_SHA256" "$1"
 }
 
 # rpm_stage: prints a new folder for one build, in its task folder (TASK_OUT, tools/lib.sh): sources/ for

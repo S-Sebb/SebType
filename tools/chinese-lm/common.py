@@ -1,11 +1,11 @@
 """What the corpus, the training data and the harness's sets share: the sources' documents and which split
 each is in, their text cleaned the same way, clauses, the pinyin typed for a text, and the typos made in it.
 
-Pinyin is pypinyin's (full pinyin as rime-ice spells it: ü as v, so 绿 is lv), one syllable per Han character,
+Pinyin is pypinyin's (full pinyin with ü as v, so 绿 is lv), one syllable per Han character,
 read for a whole clause, so a span cut out of it keeps the reading its words give it (重 of 重庆 is chong). Where
-pypinyin reads a word of 白霜's dictionary (Rime's) otherwise than the dictionary does (多长时间 as duozhang…),
-the dictionary's reading is taken (readings(), #557). A typo follows the phone error mix of #46
-(data/rime/bench/make-typos.py: touch slips on SebType's key grid, missing, extra and swapped letters) with the
+pypinyin reads a word differently from the reference reading list (多长时间 as duozhang…),
+the reference reading is taken (readings(), #557). A typo follows the phone error mix of #46
+(touch slips on SebType's key grid, missing, extra and swapped letters) with the
 pinyin confusions added: zh/z, ch/c, sh/s and ng/n, either way, and, more rarely, the app's other fuzzy pinyin
 pairs l/n, f/h, r/l and k/g.
 """
@@ -301,7 +301,7 @@ FROST_DICTS = [
     "ext",
     "8105",
     "41448",
-]  # 白霜 core's word lists (data/rime/build.sh's FROST_CORE)
+]  # core word lists inside rime-frost-schemas.zip (tools/chinese-lm/fetch.sh)
 
 
 def make_readings(frost_zip, out):

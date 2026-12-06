@@ -1,8 +1,8 @@
 # SebType on Windows
 
 On Windows, SebType is one text service with two input methods, 中文 and 日本語, over SebType's core
-([`windows/`](../../windows), #190): Chinese is Rime with the phone's Chinese data (rime-ice's schema and
-Lua with 白霜's dictionary), Japanese is SebType's Mozc (see Japanese below). English is Windows' plain US
+([`windows/`](../../windows), #190): Chinese is SebType's own zero-GPL Pinyin (`zh.dict` + `chinese.gguf`, #564)
+and optional Wubi 86 (`wb86.dict`, #738) engines, Japanese is SebType's Mozc (see Japanese below). English is Windows' plain US
 layout. One installer, `SebType-setup-<version>.exe`, installs, upgrades and removes all of it.
 
 ## The installer (#73)
@@ -11,13 +11,13 @@ layout. One installer, `SebType-setup-<version>.exe`, installs, upgrades and rem
 `sebtype-setup`. It is Inno Setup 6.7.4 (`setup/sebtype.iss`, as SebChat's), in SebType's Picnic look: the
 checkered cloth behind every page, the cream card with the pig, Jersey 10 and Nunito for English, and the
 phone's icon at every Windows size. `setup/pictures.py` draws the pictures from `art/make-icon.py` and
-`pc/icons`. The run builds what the installer packs in parallel jobs: SebType's librime (`rime/build.ps1`), the text
-service and its server (`windows/build.ps1`), the Chinese data (`data/rime/build.sh`, on Fedora for librime
-1.16.1), Mozc (`mozc/build.ps1`, cached until its inputs change) and the Configurator
+`pc/icons`. The run builds what the installer packs in parallel jobs: the text
+service and its server (`windows/build.ps1`, with `zh.dict`, `wb86.dict`, and `chinese.gguf`),
+Mozc (`mozc/build.ps1`, cached until its inputs change), and the Configurator
 (`configurator.yml`). The licences of what it installs go in `licenses\` in SebType's folder (#544), a folder per
-part: SebType's own and the Chinese data's, then `rime\` and `server\`, which `rime/build.ps1` and `windows/build.ps1`
-collect from what they build into `rime.dll`, Rime's shared data and the server, `mozc\` and `python\`
-(`python.ps1`'s). The Configurator's Rust crates have none there yet (#548).
+part: SebType's own and the Chinese dictionaries' (`zh.dict`, `wb86.dict`), then `server\` (which `windows/build.ps1`
+collects from what it builds into `sebtype-server.exe`: llama.cpp, protobuf, Abseil, OpenCC, marisa-trie, darts-clone,
+RapidJSON), `mozc\`, and `python\` (`python.ps1`'s). The Configurator's Rust crates have none there yet (#548).
 
 Setup speaks English, 中文 and 日本語: it follows Windows' display language, English otherwise, and its
 first dialog lets the person pick. Its pages are the welcome, the languages (English, 中文 and 日本語, each
@@ -55,8 +55,9 @@ uninstall, with its learned words. So an upgrade can add or drop Chinese or Japa
 the choice for the next upgrade.
 
 **Upgrade.** Running a newer (or the same) Setup again replaces the program files, the text service and
-the Chinese data, and keeps everything learned: Rime's `*.userdb`, `*.custom.yaml` and
-`custom_phrase.txt`, and Mozc's user dictionary and history. Apps that have the text service loaded keep
+the Chinese dictionaries, and keeps everything learned: SebType's Chinese store (`%APPDATA%\SebType\chinese`:
+`zh_learned.tsv`, `wb86_learned.tsv`, `zh_my_words.tsv`), `sebtype.conf`, and Mozc's user dictionary and history.
+Upgrading from v0.3.x migrates legacy `%APPDATA%\Rime` learned words, My words, and settings once. Apps that have the text service loaded keep
 the old DLL until they close: Setup moves it aside (`sebtype.dll.<n>.old`, deleted at the next restart)
 and never asks to close apps. Over a SebType from before #190, Setup uninstalls its Weasel and Mozc;
 their learned words are in the same folders and stay. The candidate window starts in its default look
@@ -110,28 +111,22 @@ check off, Check now checks at once. `-User -Undo` removes the task, `update.jso
 | Step | Change | Why |
 |---|---|---|
 | Text service | Machine: Setup registers `sebtype.dll` (64-bit, and `x86\sebtype.dll` for 32-bit apps) with both profiles enabled by default (`HKLM\SOFTWARE\Microsoft\CTF\TIP\<SebType>\LanguageProfile\…`), and starts `sebtype-server.exe` at every logon (`HKLM\…\Run`). It removes the Weasel and Mozc SebType installed before #190 | See [`windows/`](../../windows). Profiles enabled by default stay on when the language list changes later (#65) |
-| Chinese data | Unzips `rime-data.zip` into `%APPDATA%\Rime`, and removes dictionary sources (`*.dict.yaml`) the zip has prebuilt tables for. Its files are replaced; learned words, `*.custom.yaml` and an existing `custom_phrase.txt` stay. `sebtype-data.txt` there notes which data and librime it deployed | The zip the phone bundles (`data/rime/build.sh`): rime-ice's schemas and Lua with 白霜's dictionary, compiled with librime 1.16.1, SebType's too. librime uses its prebuilt tables as they are when their sources are missing, so it never compiles the dictionary. SebType's librime has librime-lua built in |
-| Chinese name | `schema/name: 中文` in `rime_ice.custom.yaml`, keeping the file's other patches | Rime's status reads 中文, not 雾凇拼音 (#69). The schema id stays `rime_ice`, so learned words stay |
-| Typo correction | `sebtype_typo/keyboard: pc` in `rime_ice.custom.yaml` | Chinese typo correction (#46) weighs a PC keyboard's neighbour keys instead of the phone's touch grid |
-| 简/繁 | Ctrl+Shift+F toggles rime-ice's `traditionalization` option, in `rime_ice.custom.yaml` (both `f` and `F`, as Shift may send either) | Decisions #2 (#36). Only the output changes; Ctrl+F stays Find |
-| Candidates per page | `menu/page_size: 6` in `rime_ice.custom.yaml`, only when it has no page size yet. Neither goes in `default.custom.yaml`, which Rime puts into every schema, so a change there rebuilds all the data's prisms (#666); setups before 0.3.0 wrote both there, and they move | 6 Chinese candidates per page instead of rime-ice's 5 (Decisions #2, #163). A page size of the user's own, which the Configurator writes there too, stays |
+| Chinese dictionaries | Installs `zh.dict` and `wb86.dict` beside `sebtype-server.exe` and creates `%APPDATA%\SebType\chinese` | SebType's zero-GPL Pinyin and Wubi 86 engines (#564, #738) mmap the dictionaries directly with no Rime deployment step. Existing `%APPDATA%\Rime` user data is migrated once |
+| 简/繁, typo correction, candidates per page | Handled directly in SebType's core and `%APPDATA%\SebType\sebtype.conf` (`[Chinese]` and `[Candidates] PageSize`, default 6) | Ctrl+Shift+F toggles 简/繁 (#36); PC typo correction (#46, #133) is built into `PinyinEngine`; Configurator writes `sebtype.conf` and applies live via `sebtype-server.exe /settings` |
 | Japanese keys | SebType's keymap (`pc/linux/mozc-keymap.tsv`) into Mozc's settings, `%USERPROFILE%\AppData\LocalLow\Mozc\config1.db`, its other settings kept; then `sebtype-server.exe /mozc` restarts Mozc, as it reads the keymap only when it starts | The same keymap as on Linux; the core handles the Shift tap (あ ⇄ English) and Alt+\` (あ ⇄ ア) itself (#117) |
 | Input methods | Language list: the chosen ones first, EN (US layout first) → 中文 (SebType's only) → 日本語 (SebType's only), then the account's other languages. Other Chinese and Japanese IMEs are taken off those two languages, not uninstalled | Win+Space cycles the list in this order. One input method per language, so Win+Space is the only switch |
 | Switch keys | `HKCU\Keyboard Layout\Toggle`: Hotkey, Language Hotkey and Layout Hotkey = 3 (none), applied at once | Alt+Shift and Ctrl+Shift no longer switch language |
 | Per-window input | "Let me use a different input method for each app window" on | Each app keeps its own language and a new one starts in the first, the home language (English by default), as on Linux (#665): a game started while another app types 中文 gets its keys as typed. A game switched to 中文 once comes back in 中文 while it runs, as Windows keeps each window's choice; Win+Space there gives English again |
-| Redeploy | Runs `sebtype-server.exe /deploy` as the person when the Chinese data or patches changed; it returns when Rime is done | Rime builds the data once. With no server running, `/deploy` runs Rime itself and starts none: one started from an elevated Setup would be out of the apps' reach. The text service starts the server at the first key |
+| Legacy Rime migration | Runs `sebtype-configurator.exe --migrate` (and `sebtype-server.exe /deploy` if needed) once when `%APPDATA%\Rime` exists | Moves v0.3.x learned words, My words, settings, and sync baselines into `%APPDATA%\SebType\chinese`, `sebtype.conf`, and `sync-bridge` without starting an elevated server |
 
-Inside Chinese, a Shift tap types English and Shift again goes back, as on Linux (SebType's core). Caps Lock in Chinese switches to English capitals (rime-ice's `good_old_caps_lock`).
+Inside Chinese, a Shift tap types English and Shift again goes back, as on Linux (SebType's core). Caps Lock in Chinese switches to English capitals.
 
-Everything Rime learns stays in `%APPDATA%\Rime`, so sync (#12) can add a `sync_dir` to `installation.yaml` there.
+Everything SebType learns for Chinese stays in `%APPDATA%\SebType\chinese`, and Configurator sync (#180) bridges it through `%LOCALAPPDATA%\SebType\sync-bridge`.
 
 ### The text service
 
-[`windows/`](../../windows) has the text service and its server, and how they are built. `rime/build.ps1`
-builds SebType's librime (`engines/librime`, 1.16.1, with librime-lua at the commit librime's own release
-merges in and -octagram at the phone's, BSD-3-Clause since its relicence, #544) with librime's own `build.bat`, Rime's shared data (plum's
-preset) and `perf-rime.exe` (the Rime engine alone, timed by hand with `perf-rime.ps1`); its `sebtype-rime` artifact is what the text service's server links. With
-SebType's librime, Chinese typo correction also fixes a slip onto the key above or below, so `xkaoshi`
+[`windows/`](../../windows) has the text service and its server, and how they are built (`windows/build.ps1`).
+`PinyinEngine` corrects slips onto neighbouring keys in all directions (including above and below), so `xkaoshi`
 gives 小时 first (#101, #133).
 
 What Windows itself shows and SebType can't change (#117): the input indicator's left-click list of
@@ -173,8 +168,8 @@ needs a PC that can be restarted after.
 | `round1-installed`, `-input-methods`, `-only-win-space`, `-chinese`, `-japanese` | The interactive install with all three: SebType in Apps with its icon, its text service registered and no Weasel or Mozc, the list EN → 中 → 日 (the account's Chinese Microsoft Pinyin gone from it), Alt+Shift and Ctrl+Shift off, an input method per app window (#665), 中文 and 日本語 named so, the Chinese data deployed with its patches and 6 candidates per page, Mozc's keymap |
 | `win-space-cycle`, `chinese-pinyin`, `chinese-shift-tap`, `chinese-ctrl-shift-f`, `japanese-all` | In Notepad: Win+Space gives 中, 日, EN; `ranhou` → 然后; `ni` Shift `ok` Shift `ranhou` → `niok然后`; Ctrl+Shift+F `houlai` → 後來 and back → 后来; `nihongo` → 日本語 |
 | `chinese-focus-out` | In Notepad, `nihao` typed, a second Notepad brought to the front and back: `nihao` is in the text, and `ni` Space then gives `nihao你` (#277) |
-| `chinese-model`, `chinese-correction`, `chinese-dan-before-dang` | 中文's model (#495): `shide`, a second, Space → 是的 (Rime alone: 使得), and server.log says it loaded; `youkuaiyoouhao` has 又快又好 on page 1, Rime's correction weighed by the model (#478); `dan`'s first two pages hold no 当, the model's misreading (#503), and `sebtype_readings.txt` is in `%APPDATA%\Rime` |
-| `chinese-typo-xkaoshi` | SebType's librime corrects a slip onto the key under i: `xkaoshi` → 小时, and `kaoshi` stays 考试 (#133) |
+| `chinese-model`, `chinese-correction`, `chinese-dan-before-dang` | 中文's model (#495): `shide`, a second, Space → 是的, and server.log says it loaded; `youkuaiyoouhao` has 又快又好 on page 1, the correction weighed by the model (#478); `dan`'s first two pages hold no 当, the model's misreading (#503), and `zh.dict` is installed |
+| `chinese-typo-xkaoshi` | SebType's Pinyin engine corrects a slip onto the key under i: `xkaoshi` → 小时, and `kaoshi` stays 考试 (#133) |
 | `japanese-alt-grave` | In Notepad, in 日本語: Alt+\` types ア, again あ; after a Shift tap to English, Alt+\` still types `a`, and a Shift tap is あ again |
 | `chinese-tray-menu`, `japanese-tray-menu` | In a TSF text field of the test's own: the tray icon's menu is the one item `简 → 繁 Ctrl+Shift+F`; picking it makes `houlai` → 後來, and the menu then reads `繁 → 简 Ctrl+Shift+F` and goes back; the same with ``あ → ア Alt+` `` and `a` (`~/scratch/SebType/<issue>/117-menu-*.png`) |
 | `keys-pass-when-keyboard-closed` | In that field, in 中文 (#665): with the thread's keyboard closed (`KEYBOARD_OPENCLOSE` 0, as a game's `ImmSetOpenStatus(FALSE)`) or the field's context disabled (`KEYBOARD_DISABLED`, as Unreal's), `ni` Space goes in as `ni`; open and enabled again, `ni` Space → 你 |
@@ -215,8 +210,8 @@ run with `/S`, then its text service registered for every user, which the silent
 `regsvr32 /s "C:\Program Files\Tencent\WeType\<version>\wetype_tip_x64.dll"` and the same for
 `wetype_tip_x86.dll` with `%windir%\SysWOW64\regsvr32`. TCSBackEnd has 3.0.3.11 (2026-11-29). The test
 stops at its start when it isn't registered. The same keys then go through
-each one, real keys as above, into the test's TSF text field (`setup/TsfHost.cs`): 14 pinyin words (rime-ice's
-common ones, a sentence among them) and 7 romaji words, three passes per run. The timed words end with
+each one, real keys as above, into the test's TSF text field (`setup/TsfHost.cs`): 14 common pinyin words
+(a sentence among them) and 7 romaji words, three passes per run. The timed words end with
 Escape (Japanese: Space converts first), so they teach nothing; each run then commits one word, as the
 warm-up does, to check it typed in that input method, the same for all four.
 

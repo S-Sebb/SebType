@@ -168,7 +168,7 @@ impl Common {
     fn from(chinese: rime::Chinese, candidates: Candidates, chosen: bool) -> Self {
         Common {
             traditional: chinese.traditional,
-            page_size: chinese.page_size.clamp(5, 9),
+            page_size: chinese.page_size,
             picnic: candidates.picnic || !chosen,
             vertical: candidates.vertical,
             chinese,
@@ -823,37 +823,38 @@ mod tests {
     }
 
     /// #444: the page shows the installed defaults (6 per page, 简体), Next without a change writes nothing new,
-    /// and its choices reach Rime's files while the Configurator's other settings stay.
+    /// and its choices reach sebtype.conf while the Configurator's other settings stay.
     #[test]
     fn common_settings_page_writes_the_settings() {
-        let dir = std::env::temp_dir().join(format!("sebtype-common-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
         let candidates = Candidates {
             vertical: false,
             font_size: 13,
             picnic: true,
             pinyin_row: false,
         };
-        let page = Common::from(rime::load(&dir), candidates.clone(), true);
+        let conf = String::new();
+        let page = Common::from(crate::conf::chinese(&conf), candidates.clone(), true);
         assert_eq!((page.traditional, page.page_size), (false, 6));
         // Picnic until a style is chosen (#471); a chosen System style stays.
         let system = Candidates {
             picnic: false,
             ..candidates.clone()
         };
-        assert!(Common::from(rime::load(&dir), system.clone(), false).picnic);
-        assert!(!Common::from(rime::load(&dir), system, true).picnic);
+        assert!(Common::from(crate::conf::chinese(&conf), system.clone(), false).picnic);
+        assert!(!Common::from(crate::conf::chinese(&conf), system, true).picnic);
         let (c, k) = page.applied();
-        assert!(
-            !rime::save(&dir, &c).unwrap(),
+        assert_eq!(
+            crate::conf::set_chinese(&conf, &c),
+            conf,
             "a Next without a change writes nothing"
         );
         assert_eq!(k, candidates);
 
-        let mut chinese = rime::load(&dir);
+        let mut chinese = crate::conf::chinese(&conf);
         chinese.emoji = false;
-        rime::save(&dir, &chinese).unwrap();
-        let page = Common::from(rime::load(&dir), candidates.clone(), true).with(&[
+        chinese.scheme = rime::Scheme::Wubi86;
+        let conf = crate::conf::set_chinese(&conf, &chinese);
+        let page = Common::from(crate::conf::chinese(&conf), candidates.clone(), true).with(&[
             "traditional=1".into(),
             "page-size=8".into(),
             "picnic=0".into(),
@@ -864,9 +865,9 @@ mod tests {
             "traditional=1\npage-size=8\npicnic=0\nvertical=1\n"
         );
         let (c, k) = page.applied();
-        assert!(rime::save(&dir, &c).unwrap());
-        let saved = rime::load(&dir);
-        assert!(saved.traditional && !saved.emoji);
+        let conf = crate::conf::set_chinese(&conf, &c);
+        let saved = crate::conf::chinese(&conf);
+        assert!(saved.traditional && !saved.emoji && saved.scheme == rime::Scheme::Wubi86);
         assert_eq!(saved.page_size, 8);
         assert_eq!(
             k,
@@ -877,7 +878,6 @@ mod tests {
                 pinyin_row: false,
             }
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #445: a step the person did stays on the last page, ticked, in its place; the page is ready once

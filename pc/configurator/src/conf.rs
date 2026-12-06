@@ -92,9 +92,14 @@ pub fn set_learning(text: &str, on: bool) -> String {
     set_section(text, "Learning", if on { "" } else { "On=false\n" })
 }
 
-/// Whether `text` explicitly contains any Chinese setting or a `[Candidates] PageSize` entry.
-pub fn has_chinese(text: &str) -> bool {
-    text.lines().any(|l| l.trim() == "[Chinese]") || value(text, "Candidates", "PageSize").is_some()
+/// Whether `text` explicitly contains a `[Chinese]` section.
+pub fn has_chinese_section(text: &str) -> bool {
+    text.lines().any(|l| l.trim() == "[Chinese]")
+}
+
+/// Whether `text` explicitly contains `[Candidates] PageSize`.
+pub fn has_page_size(text: &str) -> bool {
+    value(text, "Candidates", "PageSize").is_some()
 }
 
 /// Reads Chinese settings from `[Chinese]` and `[Candidates] PageSize` (matching `core/src/core.cpp`).
@@ -136,32 +141,32 @@ pub fn chinese(text: &str) -> Chinese {
     c
 }
 
-/// Writes Chinese settings into `[Chinese]` (omitting defaults, including `Scheme=pinyin`) and
-/// `[Candidates] PageSize` (omitted when 6), preserving other keys in `[Candidates]`.
+/// Writes Chinese settings into `[Chinese]` in place (omitting defaults, including `Scheme=pinyin`,
+/// while preserving any unrecognized keys in `[Chinese]`) and `[Candidates] PageSize` (omitted when 6),
+/// preserving other keys in `[Candidates]`.
 pub fn set_chinese(text: &str, c: &Chinese) -> String {
-    let mut lines = String::new();
-    if c.traditional {
-        lines.push_str("Traditional=true\n");
-    }
-    if !c.full_width_punctuation {
-        lines.push_str("FullWidthPunctuation=false\n");
-    }
-    if !c.emoji {
-        lines.push_str("Emoji=false\n");
-    }
     let fuzzy: Vec<&str> = FUZZY_NAMES
         .iter()
         .enumerate()
         .filter(|(i, _)| c.fuzzy.get(*i) == Some(&true))
         .map(|(_, &name)| name)
         .collect();
-    if !fuzzy.is_empty() {
-        lines.push_str(&format!("Fuzzy={}\n", fuzzy.join(",")));
-    }
-    if c.scheme == Scheme::Wubi86 {
-        lines.push_str("Scheme=wubi86\n");
-    }
-    let out = set_section(text, "Chinese", &lines);
+    let fuzzy_val = (!fuzzy.is_empty()).then(|| fuzzy.join(","));
+    let out = set_key(text, "Chinese", "Traditional", c.traditional.then_some("true"));
+    let out = set_key(
+        &out,
+        "Chinese",
+        "FullWidthPunctuation",
+        (!c.full_width_punctuation).then_some("false"),
+    );
+    let out = set_key(&out, "Chinese", "Emoji", (!c.emoji).then_some("false"));
+    let out = set_key(&out, "Chinese", "Fuzzy", fuzzy_val.as_deref());
+    let out = set_key(
+        &out,
+        "Chinese",
+        "Scheme",
+        (c.scheme == Scheme::Wubi86).then_some("wubi86"),
+    );
     let page = (c.page_size != 6).then(|| c.page_size.to_string());
     set_key(&out, "Candidates", "PageSize", page.as_deref())
 }
@@ -243,5 +248,33 @@ mod tests {
         let back = set_chinese(&saved, &c);
         assert!(!back.contains("Scheme="));
         assert_eq!(chinese(&back), c);
+    }
+
+    #[test]
+    fn set_chinese_preserves_unrecognized_keys_and_page_size_10() {
+        let existing =
+            "[Chinese]\nCustomFlag=keep\nTraditional=true\n[Candidates]\nPageSize=10\nVertical=1\n";
+        let mut c = chinese(existing);
+        assert_eq!(c.page_size, 10);
+        assert!(c.traditional);
+
+        // Saving an unrelated Chinese setting preserves CustomFlag and PageSize=10.
+        c.scheme = Scheme::Wubi86;
+        let updated = set_chinese(existing, &c);
+        assert_eq!(value(&updated, "Chinese", "CustomFlag"), Some("keep"));
+        assert_eq!(value(&updated, "Chinese", "Scheme"), Some("wubi86"));
+        assert_eq!(value(&updated, "Candidates", "PageSize"), Some("10"));
+        assert_eq!(value(&updated, "Candidates", "Vertical"), Some("1"));
+
+        // Resetting all managed Chinese keys to defaults still keeps CustomFlag and PageSize=10.
+        let reset = Chinese {
+            page_size: 10,
+            ..Chinese::default()
+        };
+        let after_reset = set_chinese(&updated, &reset);
+        assert_eq!(value(&after_reset, "Chinese", "CustomFlag"), Some("keep"));
+        assert_eq!(value(&after_reset, "Chinese", "Traditional"), None);
+        assert_eq!(value(&after_reset, "Chinese", "Scheme"), None);
+        assert_eq!(value(&after_reset, "Candidates", "PageSize"), Some("10"));
     }
 }

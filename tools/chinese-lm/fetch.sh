@@ -62,8 +62,10 @@ mkdir -p "$(dirname "$tatoeba")"
     mv "$tatoeba.part" "$tatoeba" ||
     { echo "fetch: Tatoeba's export changed since 2026-11-24; check its licence and pin the new one" >&2; exit 1; }; }
 mkdir -p tatoeba && ln -sf "$tatoeba" tatoeba/cmn_sentences_detailed.tsv.bz2
-# 白霜's dictionary, the one the apps ship (data/rime/build.sh's pin): its readings correct pypinyin's.
-eval "$(grep -E '^RIME_FROST_(VERSION|URL|SHA256)=' "$here/../../data/rime/build.sh")"
+# 白霜's dictionary (pinned): its readings correct pypinyin's during LM corpus preparation.
+RIME_FROST_VERSION=1.0.4
+RIME_FROST_URL=https://github.com/gaboolic/rime-frost/releases/download/$RIME_FROST_VERSION/rime-frost-schemas.zip
+RIME_FROST_SHA256=4f4998ae83f63d757c0a4ace192f69d48265bddfabe231642b73e3739ed0f2f5
 frost=$cache/$RIME_FROST_SHA256-rime-frost-schemas.zip
 if ! echo "$RIME_FROST_SHA256  $frost" | sha256sum -c --status 2>/dev/null; then
   curl --limit-rate 35M -fsSL -o "$frost.part" "$RIME_FROST_URL"

@@ -509,15 +509,16 @@ fi
 
 command -v rpm >/dev/null || { echo "This setup supports Fedora-family systems (rpm/dnf) only." >&2; exit 1; }
 
-# SebType's input method (#190): linux/, packaged by linux/build.sh, with SebType's librime (#101) inside (#527).
+# SebType's input method (#190): linux/, packaged by linux/build.sh.
 versions=$here/../../linux/versions.sh; ((checkout)) || versions=$here/versions.sh
 # shellcheck source-path=SCRIPTDIR source=../../linux/versions.sh
 source "$versions"
 # A package's version-release, empty when it isn't installed (rpm -q prints that it isn't on stdout)
 installed() { if rpm -q --quiet "$1" 2>/dev/null; then rpm -q --qf '%{VERSION}-%{RELEASE}\n' "$1" | head -1; fi; }
 restart_note() { echo "Fcitx5 loads the new $1 once it restarts: turn System Settings → Keyboard → Virtual Keyboard off and back on, or log in again"; }
-# The librime packages releases up to 0.2.0-2 installed in place of Fedora's (#101), all from one *.sebtype* build. The
-# add-on now has SebType's librime inside (#527); distro-sync brings back the repositories' Fedora release.
+# The librime packages releases up to 0.2.0-2 installed in place of Fedora's (#101), all from one *.sebtype* build.
+# SebType now uses its own Pinyin/Wubi engine; distro-sync brings back the repositories' Fedora release.
+LIBRIME_PACKAGES=(librime librime-lua librime-octagram librime-predict librime-tools librime-devel)
 old_librime() { local p; for p in "${LIBRIME_PACKAGES[@]}"; do [[ $(installed "$p") != *.sebtype* ]] || echo "$p"; done; }
 # Fcitx5's own settings, a second place to change Rime and Mozc behind SebType's back (Decisions #2, #182):
 # its page in System Settings and its "Fcitx 5 Configuration" app. Setup removes them; --undo-fcitx5 puts them back.
@@ -582,7 +583,7 @@ fi
 mapfile -t librime_pkgs < <(old_librime)
 if ((${#librime_pkgs[@]})); then
   if ((!checkout)); then warn "${librime_pkgs[*]} are SebType's old build, which the add-on no longer uses: $0 --undo-librime puts Fedora's back"
-  elif change "replace SebType's old ${librime_pkgs[*]} with Fedora's: the input method has its own librime now (asks before using sudo)"; then
+  elif change "replace SebType's old ${librime_pkgs[*]} with Fedora's (asks before using sudo)"; then
     read -rp "Replace them with 'sudo dnf distro-sync'? [y/N] " answer || answer=
     if [[ $answer == [yY]* ]]; then sudo dnf distro-sync -y "${librime_pkgs[@]}"
     else warn "${librime_pkgs[*]} stay SebType's old build"; fi

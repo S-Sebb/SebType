@@ -640,11 +640,11 @@ if ($Typing) {
           }
           throw "youkuaiyoouhao: 又快又好 isn't one of page 1's six (picking 6 gave '$t')"
         }
-        # #503: the model's guesses that read the letters otherwise (当, dang) come after Rime's first two pages when
-        # its first is a dictionary word, as for dan; the readings that tell them come with the Chinese data. Each of
+        # #503: the model's guesses that read the letters otherwise (当, dang) come after the first two pages when
+        # the first is a dictionary word, as for dan; the readings live inside zh.dict. Each of
         # the two pages' twelve is picked in turn, and none may be 当.
         Check 'chinese-dan-before-dang' {
-          if (-not (Test-Path "$env:APPDATA\Rime\sebtype_readings.txt")) { throw 'no sebtype_readings.txt in %APPDATA%\Rime' }
+          if (-not (Test-Path "$App\zh.dict")) { throw 'no zh.dict in SebType folder' }
           $got = foreach ($i in 0..11) {
             Keys Escape 'Control_L+a' BackSpace; TypeText 'dan'  # the model's list comes within a key's 0.5 s
             Keys (@('equal') * [math]::Floor($i / 6) + "$($i % 6 + 1)")
@@ -1134,6 +1134,7 @@ namespace SebTypeSetupTest {
       perWindow = (Get-WinLanguageBarOption).IsLegacySwitchingMode
       hotkeys = (reg.exe query 'HKCU\Control Panel\Input Method\Hot Keys' /s 2>$null) -join "`n"
       tipKeys = (Get-ChildItem HKCU:\Software\Microsoft\CTF\TIP -ErrorAction SilentlyContinue).PSChildName -join ','
+      chinese = Test-Path "$env:APPDATA\SebType\chinese"
       rime = Test-Path "$env:APPDATA\Rime"
       mozc = Test-Path "$env:USERPROFILE\AppData\LocalLow\Mozc"
       rimeSettings = Test-Path HKCU:\Software\Rime
@@ -1164,8 +1165,9 @@ namespace SebTypeSetupTest {
       if ($missing) { throw "missing: $($missing -join ', ')" }
       if ($entry.DisplayName -ne 'SebType' -or $entry.DisplayIcon -notlike '*sebtype.ico') { throw "Apps lists '$($entry.DisplayName)' with icon $($entry.DisplayIcon)" }
       if ((Test-Path $WeaselKey) -or (Mozc-Installed)) { throw "Weasel ($(Test-Path $WeaselKey)) or Mozc ($(Mozc-Installed)) is installed" }
-      $missing = @("$App\sebtype-server.exe", "$App\sebtype.dll", "$App\x86\sebtype.dll", "$App\rime.dll", "$App\sebtype-mozc.dll" | Where-Object { -not (Test-Path $_) })
+      $missing = @("$App\sebtype-server.exe", "$App\sebtype.dll", "$App\x86\sebtype.dll", "$App\zh.dict", "$App\wb86.dict", "$App\sebtype-mozc.dll" | Where-Object { -not (Test-Path $_) })
       if ($missing) { throw "missing: $($missing -join ', ')" }
+      if (Test-Path "$App\rime.dll") { throw 'legacy rime.dll is still installed' }
       $dll = (Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\CLSID\$Clsid\InprocServer32" -ErrorAction SilentlyContinue).'(default)'
       if ($dll -ne "$App\sebtype.dll") { throw "the text service is registered as '$dll'" }
       $menu = Start-Menu
@@ -1185,15 +1187,16 @@ namespace SebTypeSetupTest {
     if ('zh' -in $langs) {
       Check "$round-chinese" {
         $name = (Get-Item "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$Clsid\LanguageProfile\0x00000804\$ZhProfile").GetValue('Description')
-        $patch = Get-Content "$env:APPDATA\Rime\rime_ice.custom.yaml" -Encoding utf8 -ErrorAction SilentlyContinue
-        $pages = @($patch) -match '^  menu/page_size:'
+        $conf = Get-Content "$env:APPDATA\SebType\sebtype.conf" -Encoding utf8 -ErrorAction SilentlyContinue
+        $pages = @($conf) -match '^PageSize='
         if ($name -ne '中文') { throw "the Chinese input method reads '$name'" }
-        if (-not (Test-Path "$env:APPDATA\Rime\build\rime_ice.schema.yaml") -or -not ($patch -match 'schema/name: 中文') -or -not ($patch -match 'sebtype_typo/keyboard: pc')) { throw 'the Chinese data is not deployed with SebType''s patches' }
-        if ($pages.Count -ne 1 -or $pages[0] -notmatch "^  menu/page_size: $pageSize\b") { throw "rime_ice.custom.yaml's page size: '$($pages -join ' | ')', want $pageSize (#163)" }
-        if (@($patch -match 'toggle: traditionalization, accept: Control\+Shift\+[fF] \}').Count -ne 2) { throw 'rime_ice.custom.yaml has no Ctrl+Shift+F (#36)' }
-        # In default.custom.yaml, Rime would put them into every schema and rebuild all the prisms (#666).
-        if (Test-Path "$env:APPDATA\Rime\default.custom.yaml") { throw 'default.custom.yaml is there' }
-        "named 中文; rime-ice and 白霜 deployed with the 中文 name, PC typo correction and $pageSize candidates per page"
+        if (-not (Test-Path "$env:APPDATA\SebType\chinese") -or -not (Test-Path "$App\zh.dict") -or -not (Test-Path "$App\wb86.dict")) { throw 'SebType Chinese user folder or dictionaries (zh.dict, wb86.dict) missing' }
+        if ($pageSize -eq 6) {
+          if ($pages.Count -gt 0 -and $pages[0] -ne 'PageSize=6') { throw "sebtype.conf's page size: '$($pages -join ' | ')', want default 6 (#163)" }
+        } elseif ($pages.Count -ne 1 -or $pages[0] -ne "PageSize=$pageSize") {
+          throw "sebtype.conf's page size: '$($pages -join ' | ')', want $pageSize (#163)"
+        }
+        "named 中文; native zh.dict + wb86.dict installed, %APPDATA%\SebType\chinese ready, $pageSize candidates per page"
       }
     }
     if ('ja' -in $langs) {
@@ -1206,7 +1209,7 @@ namespace SebTypeSetupTest {
       }
     }
   }
-  $learned = "$env:APPDATA\Rime\rime_ice.userdb\SEBTYPE-TEST", "$env:USERPROFILE\AppData\LocalLow\Mozc\SEBTYPE-TEST"
+  $learned = "$env:APPDATA\SebType\chinese\SEBTYPE-TEST", "$env:USERPROFILE\AppData\LocalLow\Mozc\SEBTYPE-TEST"
 
   try {
     if ($Only -eq 'compare') {
@@ -1702,12 +1705,8 @@ namespace SebTypeSetupTest {
       $port = $listener.LocalEndpoint.Port; $listener.Stop()
       $url = "http://127.0.0.1:$port"
       $syncJson = "$env:LOCALAPPDATA\SebType\sync.json"
-      $rime = "$env:APPDATA\Rime"
+      $zhDir = "$env:APPDATA\SebType\chinese"
       $mozcDb = "$env:USERPROFILE\AppData\LocalLow\Mozc\user_dictionary.db"
-      function Rime-Sync {  # Rime's 用户资料同步 in SebType's server, as the Configurator runs it
-        $p = Start-Process -PassThru "$App\sebtype-server.exe" '/sync'
-        if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; throw "Rime's sync took over 2 minutes" }
-      }
       $server = $loginLeft = $null
       try {
         Check 'sync-server' {
@@ -1739,17 +1738,12 @@ Set-Content '$login-code.txt' `$exit
           if (-not (Get-ScheduledTask -TaskName 'SebType sync' -ErrorAction SilentlyContinue)) { throw 'no SebType sync task' }
           'the password only in Credential Manager (login.SebType sync), sync on, the SebType sync task made'
         }
-        $device = Helper device $rime
+        $device = Helper seed-zh $zhDir
         Check 'sync-made-up-words' {
-          # A word Rime learned on this PC: Rime takes in its own snapshot, which then goes, so only its
-          # learned words hold the word until the task's sync writes the snapshot again.
-          $snap = (Helper seed-rime $rime) + '\rime_ice.userdb.txt'
-          Rime-Sync; Remove-Item $snap; Rime-Sync
-          if (-not ((Get-Content $snap -Raw -Encoding utf8) -match '莫福姬')) { throw 'Rime did not take in the PC''s word 莫福姬' }
-          Remove-Item $snap
+          # A word learned in SebType's native Chinese store (zh_learned.tsv) and one in Mozc.
           $null = Helper add-mozc $mozcDb 'もふてすと' 'モフ試験語'
           $null = Helper put-phone $url $syncUser
-          "this PC ($device): 莫福姬 in Rime's learned words, モフ試験語 in Mozc; another device's 普噜莫 and プルモ試験語 on the server"
+          "this PC ($device): 莫福姬 in SebType Chinese store, モフ試験語 in Mozc; another device's 普噜莫 and プルモ試験語 on the server"
         }
         Check 'sync-scheduled-task' {
           Start-ScheduledTask -TaskName 'SebType sync'
@@ -1782,7 +1776,7 @@ Set-Content '$login-code.txt' `$exit
         Check 'sync-pc-words-reach-server' {
           (Helper server-has $url $syncUser $device rime_ice.userdb.txt '莫福姬'), (Helper server-has $url $syncUser $device mozc_dictionary.txt 'モフ試験語') -join '; '
         }
-        Check 'sync-other-device-reaches-pc' { Helper pc-has $rime $mozcDb }
+        Check 'sync-other-device-reaches-pc' { Helper pc-has-zh $zhDir $mozcDb }
         Check 'sync-uninstall-syncs-first-and-cleans-up' {
           $null = Helper add-mozc $mozcDb 'さいごて' 'サイゴ試験語'  # only the uninstall's sync can take this one up
           $before = (Get-Content $syncJson -Raw -Encoding utf8 | ConvertFrom-Json).at
@@ -1816,7 +1810,7 @@ Set-Content '$login-code.txt' `$exit
           Plain "cmdkey /list 2>&1 | Out-File -Encoding utf8 '$out\after-uninstall.txt'" "$out\after-uninstall.txt"
           if (-not (Test-Path "$out\after-uninstall.txt")) { throw 'no Credential Manager listing after the uninstall' }
           $script:loginLeft = (Get-Content "$out\after-uninstall.txt" -Raw) -match 'target=.*login\.SebType sync'
-          $left += @('sync.json', 'sync.lock', 'schedule.lock', 'sebtype_sync.py' | Where-Object { Test-Path "$env:LOCALAPPDATA\SebType\$_" })
+          $left += @('sync.json', 'sync.lock', 'schedule.lock', 'sebtype_sync.py', 'sync-bridge' | Where-Object { Test-Path "$env:LOCALAPPDATA\SebType\$_" })
           if ($left) { throw "left after uninstall: $($left -join ', ')" }
           "synced first ($synced), the server's $files files kept; waited for the schedule lock, went on after 30 s and said so; task and sync's files gone"
         }
@@ -1883,7 +1877,7 @@ Set-Content '$out\cred-delete.txt' "`$ok `$e"
     Check 'round1-upgrade-keeps-learned-words' {
       $gone = @($learned | Where-Object { -not (Test-Path $_) })
       if ($gone) { throw "gone: $($gone -join ', ')" }
-      'the Rime and Mozc learned-word folders stay'
+      'the Chinese and Mozc learned-word folders stay'
     }
     # Windows turns a text service's profile off for the user when the language list changes, unless
     # it is enabled by default (#65; setup.ps1 -Machine). Then Japanese must still type.
@@ -1909,7 +1903,7 @@ Set-Content '$out\cred-delete.txt' "`$ok `$e"
     Check 'round1-uninstall-deletes-learned-words' {
       $kept = @($learned | Where-Object { Test-Path $_ })
       if ($kept) { throw "kept: $($kept -join ', ')" }
-      'the Rime and Mozc folders are gone'
+      'the Chinese and Mozc folders are gone'
     }
     Check-AsBefore round1
 
@@ -1917,25 +1911,12 @@ Set-Content '$out\cred-delete.txt' "`$ok `$e"
     Check 'round2-install-without-english' { Silent round2-install @('/TASKS="zh,ja"'); 'silent, 中文 and 日本語' }
     Check-Installed round2 zh, ja "zh-Hans-CN[$ZhTip] ja[$JaTip] en-US[0409:00000409]"
     New-Item -Force $learned[1] | Out-Null
-    # A page size of the user's own (the Configurator's line) stays through the upgrade (#163), from where
-    # setups before 0.3.0 wrote it and Ctrl+Shift+F, default.custom.yaml: both move to rime_ice.custom.yaml (#666).
-    $schemaPatch = "$env:APPDATA\Rime\rime_ice.custom.yaml"
-    # The person's own key bindings there too: SebType's go into their block, as YAML allows one.
-    $ownBinding = '    - { when: composing, accept: Control+j, send: Down }'
-    [IO.File]::WriteAllLines($schemaPatch, @(@(@(Get-Content $schemaPatch -Encoding utf8) -notmatch '^  (menu/page_size:|# SebType: Ctrl\+Shift\+F|key_binder/bindings/\+:$|  - \{ when: always, toggle: traditionalization)') + '  key_binder/bindings/+:' + '    # mine' + $ownBinding))
-    [IO.File]::WriteAllLines("$env:APPDATA\Rime\default.custom.yaml", @('patch:', '  menu/page_size: 8', '  # SebType: Ctrl+Shift+F switches 简/繁 (#36)',
-        '  key_binder/bindings/+:', '    - { when: always, toggle: traditionalization, accept: Control+Shift+f }',
-        '    - { when: always, toggle: traditionalization, accept: Control+Shift+F }'))
+    # A page size of the user's own in sebtype.conf stays through the upgrade (#163).
+    $sebConf = "$env:APPDATA\SebType\sebtype.conf"
+    New-Item -ItemType Directory -Force (Split-Path $sebConf) | Out-Null
+    [IO.File]::WriteAllLines($sebConf, @('[Candidates]', 'PageSize=8'))
     Check 'round2-upgrade-drops-japanese' { Silent round2-upgrade @('/TASKS="en,zh"'); 'silent, English and 中文' }
     Check-Installed round2-upgraded en, zh "en-US[0409:00000409] zh-Hans-CN[$ZhTip]" 8
-    Check 'round2-own-bindings-kept' {
-      $patch = @(Get-Content $schemaPatch -Encoding utf8)
-      $at = @(0..($patch.Count - 1) | Where-Object { $patch[$_] -eq '  key_binder/bindings/+:' })
-      if ($at.Count -ne 1) { throw "$($at.Count) key_binder/bindings/+ entries in rime_ice.custom.yaml" }
-      $block = @($patch[($at[0] + 1)..($patch.Count - 1)] | ForEach-Object -Begin { $in = $true } { if ($_ -notmatch '^    ') { $in = $false }; if ($in) { $_ } })
-      if ($ownBinding -notin $block -or @($block -match 'toggle: traditionalization').Count -ne 2) { throw "the bindings block: $($block -join ' | ')" }
-      'the person''s Control+j and SebType''s Ctrl+Shift+F in one block'
-    }
     Check 'round2-japanese-words-deleted' { if (Test-Path $learned[1]) { throw "kept: $($learned[1])" }; 'Japanese left out: its learned words gone' }
     Check 'round2-uninstall' {
       Start-Process "$App\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$out\uninstall-round2.log`""

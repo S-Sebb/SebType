@@ -1,6 +1,7 @@
-//! Windows: SebType's text service (windows/, #190) with Rime for Chinese and Mozc for Japanese, set up by
-//! SebType's installer (pc/windows/setup, #73). The candidate window's look is sebtype.conf's
-//! [Candidates], learning its [Learning]; the languages are the Windows user language list.
+//! Windows: SebType's text service (windows/, #190) with SebType's own Pinyin / Wubi 86 engines
+//! for Chinese and Mozc for Japanese, set up by SebType's installer (pc/windows/setup, #73). The
+//! candidate window's look is sebtype.conf's [Candidates], Chinese settings its [Chinese], learning
+//! its [Learning]; the languages are the Windows user language list.
 
 use crate::{conf, rime, write_file, Candidates};
 use std::{
@@ -34,12 +35,18 @@ fn appdata(var: &str) -> PathBuf {
 pub fn rime_dir() -> PathBuf {
     appdata("APPDATA").join("Rime")
 }
-#[allow(dead_code)]
+/// SebType's own Chinese user folder (`zh_learned.tsv`, `wb86_learned.tsv`, `zh_my_words.tsv`, `sync/`),
+/// matching `windows/src/server.cpp::chineseUserDir()`.
 pub fn zh_dir() -> PathBuf {
-    rime_dir()
+    appdata("APPDATA").join("SebType\\chinese")
+}
+/// Sync bridge folder used with `sebtype_sync.py --rime-dir` so sync stays wire-compatible with
+/// Linux and Android without double-counting this PC's own snapshot in `zh_dir()/sync/`.
+pub fn sync_bridge_dir() -> PathBuf {
+    sebtype_dir().join("sync-bridge")
 }
 pub fn zh_available() -> bool {
-    rime_dir().is_dir()
+    true
 }
 pub fn mozc_dir() -> PathBuf {
     appdata("USERPROFILE").join("AppData\\LocalLow\\Mozc")
@@ -79,7 +86,7 @@ fn powershell(script: &str) -> io::Result<String> {
     )
 }
 
-/// SebType's server, next to the Configurator: it hosts Rime and Mozc for the text service.
+/// SebType's server, next to the Configurator: it hosts SebType's Chinese engines and Mozc for the text service.
 fn server(arg: &str) -> io::Result<()> {
     let status = Command::new(env::current_exe()?.with_file_name("sebtype-server.exe"))
         .arg(arg)
@@ -248,35 +255,50 @@ fn edit_conf(change: impl FnOnce(&str) -> String) -> io::Result<bool> {
     write_file(&conf_path(), change(&old))
 }
 
+/// Writes the candidate-window visual keys into `[Candidates]`, preserving `[Candidates] PageSize`
+/// and every other section (`[Chinese]`, `[Learning]`, etc.).
+fn set_candidates_conf(old: &str, c: &Candidates) -> String {
+    let vertical = (c.vertical as u8).to_string();
+    let font_size = c.font_size.to_string();
+    let picnic = (c.picnic as u8).to_string();
+    let pinyin_row = (c.pinyin_row as u8).to_string();
+    let s = conf::set_key(old, "Candidates", "Vertical", Some(&vertical));
+    let s = conf::set_key(&s, "Candidates", "FontSize", Some(&font_size));
+    let s = conf::set_key(&s, "Candidates", "Picnic", Some(&picnic));
+    conf::set_key(&s, "Candidates", "PinyinRow", Some(&pinyin_row))
+}
+
 /// The text service reads the window's look when it next shows it: nothing to restart.
 pub fn set_candidates(c: &Candidates) -> io::Result<bool> {
-    let lines = format!(
-        "Vertical={}\nFontSize={}\nPicnic={}\nPinyinRow={}\n",
-        c.vertical as u8, c.font_size, c.picnic as u8, c.pinyin_row as u8
-    );
-    edit_conf(|old| conf::set_section(old, "Candidates", &lines))
+    edit_conf(|old| set_candidates_conf(old, c))
 }
 
-// --- Chinese settings & My words (Rime on Windows until Stage 2b/4c) ---
+// --- Chinese settings & My words (sebtype.conf + %APPDATA%\SebType\chinese) ---
 
 pub fn chinese_settings() -> rime::Chinese {
-    rime::load(&rime_dir())
+    conf::chinese(&fs::read_to_string(conf_path()).unwrap_or_default())
 }
 
+/// Saves Chinese settings (including `[Chinese] Scheme=` and `[Candidates] PageSize=`) into
+/// `sebtype.conf` and tells `sebtype-server.exe /settings` to apply them immediately (swapping
+/// Pinyin/Wubi 86 when `Scheme` changes). Always notifies `/settings` even if the file bytes
+/// already match so a retry after a transient failure still applies. Returns `Ok(false)`.
 pub fn save_chinese_settings(c: &rime::Chinese) -> io::Result<bool> {
-    rime::save(&rime_dir(), c)
+    edit_conf(|old| conf::set_chinese(old, c))?;
+    server("/settings")?;
+    Ok(false)
 }
 
 pub fn zh_words() -> Vec<rime::Word> {
-    rime::words(&rime_dir())
+    rime::store_words(&zh_dir())
 }
 
 pub fn save_zh_words(words: &[rime::Word]) -> io::Result<bool> {
-    rime::save_words(&rime_dir(), words)
+    rime::save_store_words(&zh_dir(), words)
 }
 
 pub fn add_zh_word(word: rime::Word) -> io::Result<Vec<rime::Word>> {
-    rime::add_word(&rime_dir(), word)
+    rime::add_store_word(&zh_dir(), word)
 }
 
 pub fn edit_zh_word(
@@ -284,11 +306,11 @@ pub fn edit_zh_word(
     i: usize,
     new: rime::Word,
 ) -> io::Result<Result<Vec<rime::Word>, Vec<rime::Word>>> {
-    rime::edit_word(&rime_dir(), shown, i, new)
+    rime::edit_store_word(&zh_dir(), shown, i, new)
 }
 
 pub fn remove_zh_word(shown: &[rime::Word], i: usize) -> io::Result<bool> {
-    rime::remove_word(&rime_dir(), shown, i)
+    rime::remove_store_word(&zh_dir(), shown, i)
 }
 
 // --- Learning: sebtype.conf's [Learning], which the server reads ---
@@ -305,7 +327,7 @@ pub fn set_learning(on: bool) -> io::Result<()> {
 
 // --- Engines ---
 
-/// Returns when Rime is done.
+/// Reloads Chinese user stores (`zh_my_words.tsv` and synced snapshots) and settings in the server.
 pub fn redeploy_rime() -> io::Result<()> {
     server("/deploy")
 }
@@ -339,9 +361,25 @@ fn forget(lang: &str) -> io::Result<()> {
 }
 
 pub fn forget_rime() -> io::Result<usize> {
-    let n = crate::rime::learned(&rime_dir())?.len();
-    forget("zh")?;
-    Ok(n)
+    crate::sync::words_locked(|| {
+        let dir = zh_dir();
+        let bridge = rime::bridge_snapshots(&sync_bridge_dir())?;
+        let snaps = rime::store_synced_snapshots(&dir)?;
+        let n = rime::store_learned(&dir)?.len() + bridge.len();
+        forget("zh")?;
+        // Record on-disk snapshot watermarks under words_locked before removing snapshots so a
+        // snapshot written since the server last loaded (or in sync-bridge) is never resurrected.
+        let mut all_snaps = snaps.clone();
+        all_snaps.extend(bridge.iter().cloned());
+        rime::record_snapshot_watermarks(&dir, &all_snaps)?;
+        for p in &snaps {
+            rime::remove_if_present(p)?;
+        }
+        for p in &bridge {
+            rime::remove_if_present(p)?;
+        }
+        Ok(n)
+    })?
 }
 
 /// Mozc, in SebType's server, reads its config and dictionaries when it starts: it saves and closes (before
@@ -375,8 +413,8 @@ pub fn python() -> Command {
     c
 }
 
-/// Rime's 用户资料同步, in SebType's server: Rime merges the other devices' snapshots into the learned
-/// words and writes this PC's. Returns when it is done.
+/// Flushes SebType's Chinese learned WAL (`zh_learned.wal` / `wb86_learned.wal`) in the server
+/// before sync exports this PC's snapshot. Returns when it is done.
 pub fn sync_rime(_own: &Path) -> io::Result<()> {
     server("/sync")
 }
@@ -778,5 +816,42 @@ mod tests {
         assert!(task.contains(
             r"<Command>C:\Program Files\A&amp;B\sebtype-configurator.exe</Command><Arguments>--sync</Arguments>"
         ));
+    }
+
+    /// Saving candidate window appearance on Windows preserves `[Candidates] PageSize` and `[Chinese]`
+    /// (including `Scheme=wubi86`, `Traditional=true`, `Fuzzy=...`) written by `conf::set_chinese`.
+    #[test]
+    fn set_candidates_preserves_chinese_settings_and_page_size() {
+        let mut ch = rime::Chinese {
+            traditional: true,
+            full_width_punctuation: false,
+            emoji: false,
+            page_size: 8,
+            scheme: rime::Scheme::Wubi86,
+            ..rime::Chinese::default()
+        };
+        ch.fuzzy[0] = true;
+        let with_zh = conf::set_chinese("", &ch);
+        let cand = Candidates {
+            vertical: true,
+            font_size: 16,
+            picnic: true,
+            pinyin_row: false,
+        };
+        let combined = set_candidates_conf(&with_zh, &cand);
+        assert_eq!(conf::chinese(&combined), ch);
+        assert_eq!(conf::value(&combined, "Candidates", "Vertical"), Some("1"));
+        assert_eq!(conf::value(&combined, "Candidates", "FontSize"), Some("16"));
+        assert_eq!(conf::value(&combined, "Candidates", "Picnic"), Some("1"));
+        assert_eq!(conf::value(&combined, "Candidates", "PinyinRow"), Some("0"));
+        assert_eq!(conf::value(&combined, "Candidates", "PageSize"), Some("8"));
+
+        // Switching back to Pinyin keeps all [Candidates] look keys intact.
+        ch.scheme = rime::Scheme::Pinyin;
+        let back = conf::set_chinese(&combined, &ch);
+        assert_eq!(conf::chinese(&back), ch);
+        assert!(!back.contains("Scheme="));
+        assert_eq!(conf::value(&back, "Candidates", "FontSize"), Some("16"));
+        assert_eq!(conf::value(&back, "Candidates", "Picnic"), Some("1"));
     }
 }

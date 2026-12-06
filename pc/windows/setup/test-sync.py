@@ -2,13 +2,15 @@
 Python that SebType's installer packs. Next to sebtype_sync.py (sync-server/), whose own code reads and
 writes Rime's and Mozc's files here. The throwaway login's password comes on stdin.
 
-    test-sync.py seed-rime RIME_DIR           a word of this PC's, as its own snapshot, for Rime to take in
+    test-sync.py seed-rime RIME_DIR           a word of this PC's, as its own legacy Rime snapshot
+    test-sync.py seed-zh ZH_DIR               a word of this PC's, in native zh_learned.tsv
     test-sync.py add-mozc DB READING WORD     a word in this PC's Mozc dictionary
     test-sync.py put-phone URL USER           another device's words on the server
-    test-sync.py device RIME_DIR              this PC's Rime installation id, its device on the server
+    test-sync.py device DIR                   this PC's installation id, its device on the server
     test-sync.py server-has URL USER DEVICE NAME WORD...   the device's file NAME on the server has the words
     test-sync.py server-files URL USER        how many files the server keeps
-    test-sync.py pc-has RIME_DIR DB           the other device's words in this PC's Rime and Mozc
+    test-sync.py pc-has RIME_DIR DB           the other device's words in legacy Rime and Mozc
+    test-sync.py pc-has-zh ZH_DIR DB          the other device's words in native SebType Chinese and Mozc
 
 Exits 1 with the reason when a check fails.
 """
@@ -52,6 +54,18 @@ def main():
             snapshot(device, f"mo fu ji \t{PC_RIME}\tc=3 d=1 t=3"),
         )
         print(folder)
+    elif command == "seed-zh":
+        zh_dir = args[0]
+        os.makedirs(zh_dir, exist_ok=True)
+        inst = os.path.join(zh_dir, "installation.yaml")
+        if not os.path.isfile(inst):
+            s.write_file(inst, b'installation_id: "sebtype-test-pc"\n')
+        device, _ = own(zh_dir)
+        s.write_file(
+            os.path.join(zh_dir, "zh_learned.tsv"),
+            f"# SebType zh_learned 1\nmo fu ji\t{PC_RIME}\t3\t1700000003\t0\n".encode(),
+        )
+        print(device)
     elif command == "add-mozc":
         db, reading, word = args
         s.write_file(db, s.mozc_add(s.read_mozc(db) or b"", [(reading, word, s.NOUN)]))
@@ -87,6 +101,15 @@ def main():
         if PHONE_MOZC not in {w for _, w, _, _ in s.mozc_words(s.read_mozc(db) or b"")}:
             sys.exit(f"Mozc's dictionary lacks the other device's {PHONE_MOZC}")
         print(f"Rime merged {PHONE_RIME}, Mozc has {PHONE_MOZC}")
+    elif command == "pc-has-zh":
+        zh_dir, db = args
+        snap = os.path.join(zh_dir, "sync", PHONE, "rime_ice.userdb.txt")
+        with open(snap, encoding="utf-8") as f:
+            if PHONE_RIME not in f.read():
+                sys.exit(f"Chinese sync snapshot lacks the other device's {PHONE_RIME}")
+        if PHONE_MOZC not in {w for _, w, _, _ in s.mozc_words(s.read_mozc(db) or b"")}:
+            sys.exit(f"Mozc's dictionary lacks the other device's {PHONE_MOZC}")
+        print(f"Chinese store synced {PHONE_RIME}, Mozc has {PHONE_MOZC}")
     else:
         sys.exit(f"unknown command {command}")
 

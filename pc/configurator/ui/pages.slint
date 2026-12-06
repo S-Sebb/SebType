@@ -36,7 +36,7 @@ component LanguagesPage inherits Page {
     // The input method names, the same in every language (Decisions #2, #92).
     pure function name(id: string) -> string { return id == "zh" ? "中文" : id == "ja" ? "日本語" : "English"; }
     pure function detail(id: string) -> string {
-        return id == "zh" ? (State.system != "Windows" && State.zh-scheme == 1 ? @tr("Wubi 86 · Pinyin fallback") : @tr("Pinyin"))
+        return id == "zh" ? (State.zh-scheme == 1 ? @tr("Wubi 86 · Pinyin fallback") : @tr("Pinyin"))
             : id == "ja" ? @tr("Mozc romaji") : @tr("The US keyboard");
     }
 
@@ -101,7 +101,7 @@ component LanguagesPage inherits Page {
 
     SectionTag { text: "中文"; }
     Card {
-        if State.system != "Windows": Row {
+        Row {
             title: @tr("Input method");
             detail: State.zh-scheme == 1
                 ? @tr("Wubi 86 with z wildcard and Pinyin fallback")
@@ -116,7 +116,7 @@ component LanguagesPage inherits Page {
                 }
             }
         }
-        if State.system != "Windows": Divider { }
+        Divider { }
         Row {
             title: @tr("Default characters");
             detail: @tr("Ctrl+Shift+F switches at any time");
@@ -151,7 +151,7 @@ component LanguagesPage inherits Page {
         Divider { }
         Row {
             title: @tr("Fuzzy pinyin");
-            detail: State.system != "Windows" && State.zh-scheme == 1
+            detail: State.zh-scheme == 1
                 ? (State.fuzzy-summary == "" ? @tr("Off · Pinyin fallback only") : @tr("{} · Pinyin fallback", State.fuzzy-summary))
                 : (State.fuzzy-summary == "" ? @tr("Off") : State.fuzzy-summary);
             arrow: true;
@@ -848,13 +848,13 @@ component AboutPage inherits Page {
     SectionTag { text: @tr("Licence and credits"); }
     Card {
         Row {
-            title: State.system == "Windows" ? "雾凇拼音 rime-ice · 白霜拼音 rime-frost" : "SebType Pinyin · Wubi 86 (zh.dict · wb86.dict)";
-            detail: State.system == "Windows" ? "GPL-3.0" : "CC-BY-SA-4.0 · LGPL-3.0+";
+            title: "SebType Pinyin · Wubi 86 (zh.dict · wb86.dict)";
+            detail: "CC-BY-SA-4.0 · LGPL-3.0+";
         }
         Divider { }
         Row {
-            title: State.system == "Windows" ? "Rime (librime)" : "Fcitx5 · llama.cpp · OpenCC";
-            detail: State.system == "Windows" ? "BSD-3-Clause" : "LGPL-2.1+ · MIT · Apache-2.0";
+            title: State.system == "Windows" ? "llama.cpp · OpenCC" : "Fcitx5 · llama.cpp · OpenCC";
+            detail: State.system == "Windows" ? "MIT · Apache-2.0" : "LGPL-2.1+ · MIT · Apache-2.0";
         }
         Divider { }
         Row { title: "Mozc"; detail: "BSD-3-Clause"; }

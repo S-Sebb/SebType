@@ -74,7 +74,7 @@ setup=$TASK_OUT/SebType-setup-$version.exe
 [[ -f $ci/sebtype-setup/SebType-setup-$version.exe ]] ||
   { echo "release: run $setup_run built $(ls "$ci/sebtype-setup"), not SebType-setup-$version.exe" >&2; exit 1; }
 mv "$ci/sebtype-setup/SebType-setup-$version.exe" "$setup"
-# The Linux installer: one self-extracting script packing sebtype and SebType's librime (#427).
+# The Linux installer: one self-extracting script packing sebtype (#427).
 linux_run=$(ci_artifact linux-rpm.yml "Linux installer" sebtype-linux-setup)
 linux_setup=$TASK_OUT/$SEBTYPE_LINUX_SETUP
 [[ -f $ci/sebtype-linux-setup/$SEBTYPE_LINUX_SETUP ]] ||

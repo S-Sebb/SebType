@@ -2,12 +2,11 @@
 # SebType's input method on Linux next to Fedora's fcitx5-rime and fcitx5-mozc, measured the same way (#54, #190):
 #   pc/linux/compare.sh            # RUNS (default 5) repeats each typing set; SOAK_MIN (default 12) mixed typing
 # Each setup runs in a private Fcitx5 with a throwaway profile, in its own D-Bus session and runtime dir
-# (#176), never the live one; compare-keys.py types into it over D-Bus. SebType's input method, with its own
-# librime linked in (#527), comes from its RPM (linux/build.sh), unpacked and mounted for that Fcitx5 alone with
-# bwrap (linux/versions.sh's sebtype_run), as test-setup-ime.sh does. Data: stock
-# Rime gets rime-ice's release (what users of fcitx5-rime install), SebType its own Chinese data
-# (data/rime/build.sh) with setup-ime.sh's patches. Mozc starts with an empty profile in both. Nothing is
-# learned in the timed sets. The stock setups are skipped when Fedora's fcitx5-rime or fcitx5-mozc isn't installed.
+# (#176), never the live one; compare-keys.py types into it over D-Bus. SebType's input method (using
+# PinyinEngine + zh.dict) comes from its RPM (linux/build.sh), unpacked and mounted for that Fcitx5 alone with
+# bwrap (linux/versions.sh's sebtype_run), as test-setup-ime.sh does. Mozc starts with an empty profile in
+# both. Nothing is learned in the timed sets. The stock setups are skipped when Fedora's fcitx5-rime or
+# fcitx5-mozc isn't installed.
 # Results: ~/scratch/SebType/<issue>/linux-compare/<setup>.out (key=value) and .log; exit 0 when no run failed.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -18,11 +17,7 @@ out=${COMPARE_OUT:-$TASK_OUT/linux-compare}; rm -rf "$out"; mkdir -p "$out"
 runs=${RUNS:-5} soak=${SOAK_MIN:-12} failed=0
 work=$(mktemp -d "$TASK_OUT/linux-compare.XXXXXX"); trap 'rm -rf "$work"' EXIT
 
-for x in fcitx5 bwrap dbus-run-session rpm2cpio unzip; do command -v $x >/dev/null || { echo "preflight: $x missing"; exit 1; }; done
-ices=("$CACHE"/*-full.zip); ice=${ices[0]} # rime-ice's release, fetched by data/rime/build.sh
-[[ -f $ice ]] || { echo "preflight: no rime-ice full.zip in $CACHE (run data/rime/build.sh)"; exit 1; }
-data=$("$here/../../tools/build.sh" 10 "rime data for compare" data/rime/build.sh 2> "$out/data-build.log") ||
-  { echo "preflight: data/rime/build.sh failed"; exit 1; }
+for x in fcitx5 bwrap dbus-run-session rpm2cpio; do command -v $x >/dev/null || { echo "preflight: $x missing"; exit 1; }; done
 own=$work/own
 sebtype_unpack "$own" || { echo "preflight: linux/build.sh failed"; exit 1; }
 read -ra sebtype <<<"$(sebtype_run "$own")"
@@ -33,14 +28,10 @@ printf '%s\n' nihongo konnichiha arigatou toukyou shinkansen watashihagakuseides
   > "$work/romaji.txt"
 { cat "$work/pinyin.txt"; sed 's/^/ja:/' "$work/romaji.txt"; } > "$work/mixed.txt"
 
-profile() { # setup -> a throwaway HOME with that setup's Fcitx5 profile and Rime data
-  local h=$work/$1 r ims=(keyboard-us rime mozc)
-  r=$h/.local/share/fcitx5/rime
-  mkdir -p "$r"
+profile() { # setup -> a throwaway HOME with that setup's Fcitx5 profile
+  local h=$work/$1 ims=(keyboard-us rime mozc)
   [[ $1 == stock* ]] || ims=(sebtype)  # setup-ime.sh's group: SebType's one input method
   fcitx5_profile "$h/.config/fcitx5/profile" "${ims[@]}"
-  if [[ $1 == stock* ]]; then unzip -q "$ice" -d "$r"
-  else rime_folder "$data" "$r"; fi
   echo "$h"
 }
 private() { # home timeout command...: a private D-Bus session (tools/lib.sh)

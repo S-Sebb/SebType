@@ -1,5 +1,5 @@
-//! Chinese (rime-ice in Rime's user folder): the settings as patch entries, the user's own words in
-//! custom_phrase.txt, and forgetting learned words. The same files and rules as the phone (#41).
+//! Chinese settings, My words, learned-word stores (`zh_my_words.tsv`, `zh_learned.*`, `wb86_learned.*`),
+//! one-time upgrade migration from v0.3.x Rime files, and sync-bridge snapshot helpers.
 
 use crate::{patch, write_file};
 use serde::{Deserialize, Serialize};
@@ -117,6 +117,14 @@ fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_default()
 }
 
+fn read_optional(path: &Path) -> io::Result<String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e),
+    }
+}
+
 pub fn load(dir: &Path) -> Chinese {
     let schema = read(&dir.join(SCHEMA_PATCH));
     let rules = patch::block(&schema, ALGEBRA);
@@ -162,47 +170,6 @@ fn page_size(schema_patch: &str) -> i32 {
     patch::value(schema_patch, PAGE_SIZE)
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEFAULT_PAGE_SIZE)
-}
-
-/// Writes the patches; true when something changed (Rime then needs a redeploy). Only what differs
-/// from rime-ice goes in, as on the phone, so the default settings add no patch entries.
-pub fn save(dir: &Path, c: &Chinese) -> io::Result<bool> {
-    let path = dir.join(SCHEMA_PATCH);
-    let mut entries = vec![];
-    if !c.full_width_punctuation {
-        entries.push(format!(
-            "  {ASCII_PUNCT}: 1  # SebType: half-width punctuation"
-        ));
-    }
-    if c.traditional {
-        entries.push(format!("  {TRADITIONAL}: 1  # SebType: start in 繁體"));
-    }
-    if !c.emoji {
-        entries.push(format!("  {EMOJI}: 0  # SebType: no emoji in candidates"));
-    }
-    // Appended (not replaced): rime-ice's own rules give abbreviated pinyin.
-    let rules: Vec<String> = (0..FUZZY.len())
-        .filter(|&i| c.fuzzy.get(i) == Some(&true))
-        .flat_map(fuzzy_rules)
-        .collect();
-    if !rules.is_empty() {
-        entries.push(format!("  {ALGEBRA}:  # SebType: fuzzy pinyin"));
-        entries.extend(rules.iter().map(|r| format!("    - {r}")));
-    }
-    let mut schema = read(&path);
-    // Setup's 6 or the person's own, rewritten only when it changes. Before the entries, which then go
-    // above it, as they were, so saving the same settings again changes nothing.
-    if page_size(&schema) != c.page_size {
-        let line = format!("  {PAGE_SIZE}: {}", c.page_size);
-        schema = patch::set(&schema, &[PAGE_SIZE], &[line]);
-    }
-    if schema.is_empty() && entries.is_empty() {
-        return Ok(false);
-    }
-    write_file(
-        &path,
-        patch::set(&schema, &[ASCII_PUNCT, TRADITIONAL, EMOJI, ALGEBRA], &entries),
-    )
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -261,13 +228,8 @@ fn my_words(text: &str) -> (Vec<Word>, String) {
     (words, above)
 }
 
-/// Saves the user's words after rime-ice's own phrases. Rime reads them when it starts (a redeploy).
+/// Saves the user's words in `custom_phrase.txt` (used by the `sebtype_sync.py` bridge folder).
 pub fn save_words(dir: &Path, words: &[Word]) -> io::Result<bool> {
-    save_with(dir, words, "")
-}
-
-/// save_words, with the comment lines of words taken out from the end (take_out) before the old end's.
-fn save_with(dir: &Path, words: &[Word], orphans: &str) -> io::Result<bool> {
     let path = dir.join(PHRASES);
     let old = read(&path);
     let mut text: String = old
@@ -286,18 +248,8 @@ fn save_with(dir: &Path, words: &[Word], orphans: &str) -> io::Result<bool> {
             w.rest
         ));
     }
-    text.push_str(orphans);
     text.push_str(&my_words(&old).1);
     write_file(&path, &text)
-}
-
-/// Adds a word to My words as they are now: the sync may have changed them since the window read them.
-/// Returns the list written, for the window to show.
-pub fn add_word(dir: &Path, word: Word) -> io::Result<Vec<Word>> {
-    let mut all = words(dir);
-    all.push(word);
-    save_words(dir, &all)?;
-    Ok(all)
 }
 
 /// Changes the word at i in all, keeping what else its line has (crate::put_in_place); returns the comment
@@ -309,34 +261,6 @@ pub fn edit_in(all: &mut Vec<Word>, i: usize, mut new: Word) -> String {
         orphans.push_str(&take_out(all, j))
     });
     orphans
-}
-
-/// Changes the word at i of My words as shown (edit_in), returning the list written. Nothing changes, and
-/// My words as they are now come back as Err, when they are no longer as shown (the sync or another
-/// window changed them): i may be another word now.
-pub fn edit_word(
-    dir: &Path,
-    shown: &[Word],
-    i: usize,
-    new: Word,
-) -> io::Result<Result<Vec<Word>, Vec<Word>>> {
-    let mut all = words(dir);
-    if all != shown {
-        return Ok(Err(all));
-    }
-    let orphans = edit_in(&mut all, i, new);
-    save_with(dir, &all, &orphans)?;
-    Ok(Ok(all))
-}
-
-/// Removes the word at i of My words as shown, as edit_word.
-pub fn remove_word(dir: &Path, shown: &[Word], i: usize) -> io::Result<bool> {
-    let mut all = words(dir);
-    if all != shown {
-        return Ok(false);
-    }
-    let orphans = take_out(&mut all, i);
-    save_with(dir, &all, &orphans).map(|_| true)
 }
 
 /// Takes out the entry at i. The comment lines above it stay, above the next entry, or else returned
@@ -352,80 +276,7 @@ pub fn take_out(all: &mut Vec<Word>, i: usize) -> String {
     }
 }
 
-/// What Rime learned (its user dictionaries and their snapshots, and the snapshots in its sync folder, which
-/// its sync merges back); the settings and the user's own words aren't in it. A running Rime forgets them
-/// itself (core/src/rime.cpp's forget, #375), the same way.
-pub fn learned(dir: &Path) -> io::Result<Vec<PathBuf>> {
-    let snapshot = |path: &Path, name: &str| {
-        let name = file_name(name);
-        name != SYNCED_WORDS
-            && (name.ends_with(".userdb.txt") || name.ends_with(".userdb.kct"))
-            && path.is_file()
-    };
-    fn walk(
-        dir: &Path,
-        snapshot: &dyn Fn(&Path, &str) -> bool,
-        out: &mut Vec<PathBuf>,
-    ) -> io::Result<()> {
-        for e in fs::read_dir(dir)? {
-            let path = e?.path();
-            let name = path.file_name().unwrap().to_string_lossy();
-            if file_name(&name).ends_with(".userdb") && path.is_dir() {
-                out.push(path);
-            } else if snapshot(&path, &name) {
-                out.push(path);
-            } else if path.is_dir() && !path.is_symlink() {
-                walk(&path, snapshot, out)?;
-            }
-        }
-        Ok(())
-    }
-    let sync = sync_folder(dir)?;
-    let mut found = vec![];
-    walk(dir, &snapshot, &mut found)?;
-    // The sync folder may be anywhere, among files that aren't Rime's: only what Rime's sync merges, a
-    // snapshot it wrote directly in a device's folder (a link to one too, as Rime follows it).
-    match fs::read_dir(&sync) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        devices => {
-            for device in devices? {
-                let device = device?.path();
-                if !device.is_dir() {
-                    continue;
-                }
-                for file in fs::read_dir(&device)? {
-                    let path = file?.path();
-                    let name = path.file_name().unwrap().to_string_lossy();
-                    if file_name(&name).ends_with(".txt") && snapshot(&path, &name) {
-                        // One it can't read may be Rime's, and merge back once it can: not forgotten.
-                        let rime = rime_snapshot(&path).map_err(|e| {
-                            io::Error::new(e.kind(), format!("{}: {e}", path.display()))
-                        })?;
-                        if rime {
-                            found.push(path);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    // By its folder's real path: a sync folder inside Rime's folder is found twice.
-    let mut learned = std::collections::BTreeSet::new();
-    for p in found {
-        learned.insert(fs::canonicalize(p.parent().unwrap())?.join(p.file_name().unwrap()));
-    }
-    Ok(learned.into_iter().collect())
-}
-
-/// Whether a file starts as Rime writes a snapshot (TsvWriter, user_db.cc).
-fn rime_snapshot(path: &Path) -> io::Result<bool> {
-    use io::BufRead;
-    let mut line = vec![];
-    io::BufReader::new(fs::File::open(path)?).read_until(b'\n', &mut line)?;
-    Ok(line.trim_ascii_end() == b"# Rime user dictionary")
-}
-
-/// A file's name as Rime's lookup matches it: in any case on Windows, whose folders ignore it.
+/// A file's name as case-insensitive lookup matches it on Windows.
 fn file_name(name: &str) -> std::borrow::Cow<'_, str> {
     if cfg!(windows) {
         name.to_ascii_lowercase().into()
@@ -434,19 +285,52 @@ fn file_name(name: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// Deletes what Rime learned, with no Rime running (Linux without Fcitx5); how many there were.
-#[cfg_attr(windows, allow(dead_code))]
-pub fn forget(dir: &Path) -> io::Result<usize> {
-    let learned = learned(dir)?;
-    for p in &learned {
-        // A user dictionary is a folder; a link to a snapshot loses only the link.
-        if file_name(&p.file_name().unwrap().to_string_lossy()).ends_with(".userdb") {
-            fs::remove_dir_all(p)?;
-        } else {
-            fs::remove_file(p)?;
+/// Removes a file if it exists (missing file is `Ok(())`).
+pub fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Synced learned snapshots inside `<bridge_dir>/sync/<dev>/` (excluding `zh_my_words.userdb.txt`).
+/// Propagates directory enumeration errors so unreadable sync trees are never silently skipped before deletion.
+pub fn bridge_snapshots(bridge_dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    let bridge_sync = bridge_dir.join("sync");
+    let devs = match fs::read_dir(&bridge_sync) {
+        Ok(d) => d,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(e),
+    };
+    for dev in devs {
+        let dev = dev?;
+        let dp = dev.path();
+        match fs::metadata(&dp) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        }
+        for f in fs::read_dir(&dp)? {
+            let f = f?;
+            let fp = f.path();
+            match fs::metadata(&fp) {
+                Ok(m) if m.is_file() => {}
+                Ok(_) => continue,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            }
+            let name = f.file_name().to_string_lossy().to_string();
+            let lower = file_name(&name);
+            if lower != SYNCED_WORDS && lower.ends_with(".userdb.txt") {
+                out.push(fp);
+            }
         }
     }
-    Ok(learned.len())
+    out.sort();
+    Ok(out)
 }
 
 /// installation.yaml's top-level entries; none when there is no file yet (before Rime's first start). An
@@ -487,20 +371,7 @@ pub fn sync_folder(dir: &Path) -> io::Result<PathBuf> {
     Ok(sync)
 }
 
-/// This PC's own folder in Rime's sync folder, `<sync_dir>/<installation_id>`, read from
-/// installation.yaml as Rime reads it; None before Rime's first start or when it can't tell.
-pub fn own_sync_folder(dir: &Path) -> Option<PathBuf> {
-    let id = installation(dir)
-        .ok()?
-        .get(&Yaml::String("installation_id".into()))?
-        .as_str()
-        .filter(|v| !v.is_empty())?
-        .to_string();
-    Some(sync_folder(dir).ok()?.join(id))
-}
-
 /// The `installation_id` stored in `<dir>/installation.yaml`, if present.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn installation_id(dir: &Path) -> Option<String> {
     installation(dir)
         .ok()?
@@ -512,7 +383,7 @@ pub fn installation_id(dir: &Path) -> Option<String> {
 
 /// Ensures `<dir>/installation.yaml` exists with a valid `installation_id` (preserving one from
 /// `legacy_rime_dir` if available so sync keeps the same device folder across upgrades).
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn ensure_installation_id(dir: &Path, legacy_rime_dir: Option<&Path>) -> io::Result<String> {
     if let Some(id) = installation_id(dir) {
         return Ok(id);
@@ -527,7 +398,66 @@ pub fn ensure_installation_id(dir: &Path, legacy_rime_dir: Option<&Path>) -> io:
     Ok(id)
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// Prepares `<bridge>` for `sebtype_sync.py --rime-dir`: when `<bridge>/installation.yaml` does not
+/// yet exist and legacy Rime has a sync folder, seeds `<bridge>/sync/<dev>/` once with own & peer
+/// `mozc_dictionary.txt` and `zh_my_words.userdb.txt` baselines (plus peer `*.userdb.txt` snapshots
+/// when Chinese learned words have not already been forgotten) so the first sync after upgrading
+/// preserves 3-way merge baselines and never resurrects locally deleted Japanese or Chinese words.
+/// Writes `<bridge>/installation.yaml` last so a partial copy retries cleanly.
+pub fn prepare_sync_bridge(
+    bridge: &Path,
+    zh_dir: &Path,
+    legacy_rime_dir: &Path,
+) -> io::Result<String> {
+    if let Some(id) = installation_id(bridge) {
+        return Ok(id);
+    }
+    let own_id = installation_id(zh_dir)
+        .or_else(|| installation_id(legacy_rime_dir))
+        .unwrap_or_else(generate_device_id);
+    if legacy_rime_dir.is_dir() {
+        let rime_sync = sync_folder(legacy_rime_dir).unwrap_or_else(|_| legacy_rime_dir.join("sync"));
+        let zh_forgotten = zh_dir.join(LEARNED_FORGOTTEN).is_file();
+        if rime_sync.is_dir() {
+            for dev in fs::read_dir(&rime_sync)? {
+                let dev = dev?;
+                let dp = dev.path();
+                if !dp.is_dir() {
+                    continue;
+                }
+                let dev_name = dev.file_name();
+                let is_own = dev_name.to_string_lossy() == own_id.as_str();
+                for f in fs::read_dir(&dp)? {
+                    let f = f?;
+                    let fp = f.path();
+                    if !fp.is_file() {
+                        continue;
+                    }
+                    let fname = f.file_name();
+                    let name = fname.to_string_lossy();
+                    let lower = file_name(&name);
+                    let is_baseline = lower == "mozc_dictionary.txt" || lower == SYNCED_WORDS;
+                    let is_peer_learned =
+                        !is_own && !zh_forgotten && lower.ends_with(".userdb.txt");
+                    if !is_baseline && !is_peer_learned {
+                        continue;
+                    }
+                    let dst = bridge.join("sync").join(&dev_name).join(&fname);
+                    if !dst.exists() {
+                        let bytes = fs::read(&fp)?;
+                        write_file(&dst, bytes)?;
+                    }
+                }
+            }
+        }
+    }
+    write_file(
+        &bridge.join("installation.yaml"),
+        format!("installation_id: \"{own_id}\"\n"),
+    )?;
+    Ok(own_id)
+}
+
 fn generate_device_id() -> String {
     let mut b = [0u8; 16];
     let filled = fs::File::open("/dev/urandom")
@@ -571,7 +501,6 @@ fn parse_store_words(text: &str) -> (Vec<Word>, String) {
     (words, above)
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn store_words(dir: &Path) -> Vec<Word> {
     parse_store_words(&read(&dir.join(MY_WORDS))).0
 }
@@ -593,7 +522,6 @@ const RIME_ICE_DEFAULT_PHRASES: &[(&str, &str)] = &[
 
 /// All user-added phrases in `custom_phrase.txt` for migration: valid entries above `# SebType: My words`
 /// (excluding bundled rime-ice defaults) plus every entry below `# SebType: My words`.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn all_custom_phrases(dir: &Path) -> Vec<Word> {
     let text = read(&dir.join(PHRASES));
     let mut out = Vec::new();
@@ -631,12 +559,10 @@ pub fn all_custom_phrases(dir: &Path) -> Vec<Word> {
     out
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn save_store_words(dir: &Path, words: &[Word]) -> io::Result<bool> {
     save_store_with(dir, words, "")
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn save_store_with(dir: &Path, words: &[Word], orphans: &str) -> io::Result<bool> {
     let path = dir.join(MY_WORDS);
     let old = read(&path);
@@ -655,7 +581,6 @@ fn save_store_with(dir: &Path, words: &[Word], orphans: &str) -> io::Result<bool
     write_file(&path, &text)
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn add_store_word(dir: &Path, word: Word) -> io::Result<Vec<Word>> {
     let mut all = store_words(dir);
     all.push(word);
@@ -663,7 +588,6 @@ pub fn add_store_word(dir: &Path, word: Word) -> io::Result<Vec<Word>> {
     Ok(all)
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn edit_store_word(
     dir: &Path,
     shown: &[Word],
@@ -679,7 +603,6 @@ pub fn edit_store_word(
     Ok(Ok(all))
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn remove_store_word(dir: &Path, shown: &[Word], i: usize) -> io::Result<bool> {
     let mut all = store_words(dir);
     if all != shown {
@@ -690,43 +613,51 @@ pub fn remove_store_word(dir: &Path, shown: &[Word], i: usize) -> io::Result<boo
 }
 
 /// Local synced learned snapshots in `<dir>/sync/<dev>/` (excluding `zh_my_words.userdb.txt`).
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub fn store_synced_snapshots(dir: &Path) -> Vec<PathBuf> {
+/// Propagates directory enumeration errors so unreadable sync trees are never silently skipped before deletion.
+pub fn store_synced_snapshots(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     let sync_root = dir.join("sync");
-    if let Ok(devices) = fs::read_dir(&sync_root) {
-        for dev in devices.flatten() {
-            let dp = dev.path();
-            if !dp.is_dir() {
-                continue;
+    let devices = match fs::read_dir(&sync_root) {
+        Ok(d) => d,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(e),
+    };
+    for dev in devices {
+        let dev = dev?;
+        let dp = dev.path();
+        match fs::metadata(&dp) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        }
+        for f in fs::read_dir(&dp)? {
+            let f = f?;
+            let fp = f.path();
+            match fs::metadata(&fp) {
+                Ok(m) if m.is_file() => {}
+                Ok(_) => continue,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
             }
-            if let Ok(files) = fs::read_dir(&dp) {
-                for f in files.flatten() {
-                    let fp = f.path();
-                    if !fp.is_file() {
-                        continue;
-                    }
-                    let name = fp.file_name().unwrap_or_default().to_string_lossy();
-                    let lower = file_name(&name);
-                    if lower != SYNCED_WORDS
-                        && (lower == "zh_learned.txt"
-                            || lower == "wb86_learned.txt"
-                            || lower.ends_with(".userdb.txt"))
-                    {
-                        out.push(fp);
-                    }
-                }
+            let name = fp.file_name().unwrap_or_default().to_string_lossy();
+            let lower = file_name(&name);
+            if lower != SYNCED_WORDS
+                && (lower == "zh_learned.txt"
+                    || lower == "wb86_learned.txt"
+                    || lower.ends_with(".userdb.txt"))
+            {
+                out.push(fp);
             }
         }
     }
     out.sort();
-    out
+    Ok(out)
 }
 
 /// Learned files in SebType's Chinese user dir (`zh_learned.{tsv,wal}`, `wb86_learned.{tsv,wal}`,
 /// and synced learned snapshots in `<dir>/sync/<dev>/`). Watermarks (`*.forgotten`) and My words
 /// (`zh_my_words.tsv`, `zh_my_words.userdb.txt`) are not learned words and stay.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn store_learned(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     for name in [LEARNED_TSV, LEARNED_WAL, WUBI_LEARNED_TSV, WUBI_LEARNED_WAL] {
@@ -735,19 +666,17 @@ pub fn store_learned(dir: &Path) -> io::Result<Vec<PathBuf>> {
             out.push(p);
         }
     }
-    out.extend(store_synced_snapshots(dir));
+    out.extend(store_synced_snapshots(dir)?);
     out.sort();
     Ok(out)
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Default)]
 struct ForgottenState {
     here: i64,
     devices: std::collections::BTreeMap<String, i64>,
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_forgotten(text: &str) -> ForgottenState {
     let mut state = ForgottenState::default();
     let mut lines = text.lines();
@@ -768,7 +697,6 @@ fn parse_forgotten(text: &str) -> ForgottenState {
     state
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn format_forgotten(state: &ForgottenState) -> String {
     let mut out = format!("{}\n", state.here);
     for (dev, t) in &state.devices {
@@ -777,12 +705,11 @@ fn format_forgotten(state: &ForgottenState) -> String {
     out
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn merge_snapshot_watermarks(
     snaps: &[PathBuf],
     zh_wm: &mut ForgottenState,
     wb_wm: &mut ForgottenState,
-) -> (bool, bool) {
+) -> io::Result<(bool, bool)> {
     let (mut zh_changed, mut wb_changed) = (false, false);
     for snap in snaps {
         let Some(dev) = snap
@@ -794,7 +721,11 @@ fn merge_snapshot_watermarks(
         };
         let fname = snap.file_name().unwrap_or_default().to_string_lossy();
         let lower = file_name(&fname);
-        let text = read(snap);
+        let text = match fs::read_to_string(snap) {
+            Ok(t) => t,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
         if lower == "wb86_learned.txt" {
             let max_t = parse_learned_tsv(&text)
                 .iter()
@@ -820,12 +751,11 @@ fn merge_snapshot_watermarks(
             }
         }
     }
-    (zh_changed, wb_changed)
+    Ok((zh_changed, wb_changed))
 }
 
 /// Persists per-device watermarks from on-disk synced snapshots into `zh_learned.forgotten` (and
 /// `wb86_learned.forgotten` when Wubi snapshots are present) before removing those snapshots.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn record_snapshot_watermarks(dir: &Path, snaps: &[PathBuf]) -> io::Result<()> {
     if snaps.is_empty() {
         return Ok(());
@@ -833,9 +763,9 @@ pub fn record_snapshot_watermarks(dir: &Path, snaps: &[PathBuf]) -> io::Result<(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(EARLIEST_TIME, |d| d.as_secs() as i64);
-    let mut zh_wm = parse_forgotten(&read(&dir.join(LEARNED_FORGOTTEN)));
-    let mut wb_wm = parse_forgotten(&read(&dir.join(WUBI_LEARNED_FORGOTTEN)));
-    let (zh_changed, wb_changed) = merge_snapshot_watermarks(snaps, &mut zh_wm, &mut wb_wm);
+    let mut zh_wm = parse_forgotten(&read_optional(&dir.join(LEARNED_FORGOTTEN))?);
+    let mut wb_wm = parse_forgotten(&read_optional(&dir.join(WUBI_LEARNED_FORGOTTEN))?);
+    let (zh_changed, wb_changed) = merge_snapshot_watermarks(snaps, &mut zh_wm, &mut wb_wm)?;
     if zh_changed || wb_changed {
         fs::create_dir_all(dir)?;
     }
@@ -854,32 +784,33 @@ pub fn record_snapshot_watermarks(dir: &Path, snaps: &[PathBuf]) -> io::Result<(
     Ok(())
 }
 
-/// Deletes SebType's Chinese learned files when Fcitx5 is not running, persisting `zh_learned.forgotten`
-/// (and `wb86_learned.forgotten` if present) watermarks so a future sync pull never resurrects forgotten
-/// words from other devices' snapshots (matching `core/src/pinyin_store.cpp::forget()`).
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// Deletes SebType's Chinese learned files when no engine process is running, persisting
+/// `zh_learned.forgotten` (and `wb86_learned.forgotten` if present) watermarks so a future sync
+/// pull never resurrects forgotten words from other devices' snapshots (matching
+/// `core/src/pinyin_store.cpp::forget()`).
+#[cfg_attr(windows, allow(dead_code))]
 pub fn forget_store(dir: &Path) -> io::Result<usize> {
     let files = store_learned(dir)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(EARLIEST_TIME, |d| d.as_secs() as i64);
 
-    let mut zh_wm = parse_forgotten(&read(&dir.join(LEARNED_FORGOTTEN)));
+    let mut zh_wm = parse_forgotten(&read_optional(&dir.join(LEARNED_FORGOTTEN))?);
     let max_zh_own = read_store_learned(dir)
         .iter()
         .map(|e| e.last_time)
         .max()
         .unwrap_or(0);
     zh_wm.here = now.max(zh_wm.here + 1).max(max_zh_own);
-    let mut wb_wm = parse_forgotten(&read(&dir.join(WUBI_LEARNED_FORGOTTEN)));
+    let mut wb_wm = parse_forgotten(&read_optional(&dir.join(WUBI_LEARNED_FORGOTTEN))?);
     let max_wb_own = [WUBI_LEARNED_TSV, WUBI_LEARNED_WAL]
         .iter()
         .flat_map(|f| parse_learned_tsv(&read(&dir.join(f))))
         .map(|e| e.last_time)
         .max()
         .unwrap_or(0);
-    let snaps = store_synced_snapshots(dir);
-    let (_, wb_snaps) = merge_snapshot_watermarks(&snaps, &mut zh_wm, &mut wb_wm);
+    let snaps = store_synced_snapshots(dir)?;
+    let (_, wb_snaps) = merge_snapshot_watermarks(&snaps, &mut zh_wm, &mut wb_wm)?;
     let wb_touched = wb_snaps
         || dir.join(WUBI_LEARNED_TSV).is_file()
         || dir.join(WUBI_LEARNED_WAL).is_file()
@@ -934,11 +865,12 @@ pub fn parse_rime_userdb_entry(key: &str, value: &str) -> Option<LearnedEntry> {
     if code.is_empty() || text.is_empty() || text.contains(['\t', '\n', '\r']) {
         return None;
     }
-    let (mut c, mut t) = (0i64, 0i64);
+    let (mut c, mut t, mut saw_c) = (0i64, 0i64, false);
     for tok in value.split_whitespace() {
         if let Some(v) = tok.strip_prefix("c=") {
             if let Ok(n) = v.parse::<i64>() {
                 c = n;
+                saw_c = true;
             }
         } else if let Some(v) = tok.strip_prefix("t=") {
             if let Ok(n) = v.parse::<i64>() {
@@ -946,12 +878,16 @@ pub fn parse_rime_userdb_entry(key: &str, value: &str) -> Option<LearnedEntry> {
             }
         }
     }
+    if !saw_c {
+        return None;
+    }
+    let deleted = c <= 0;
     Some(LearnedEntry {
         code,
         text: text.to_string(),
-        commits: c.clamp(0, i32::MAX as i64),
+        commits: if deleted { 0 } else { c.clamp(1, i32::MAX as i64) },
         last_time: normalize_rime_time(t),
-        deleted: c <= 0,
+        deleted,
     })
 }
 
@@ -977,7 +913,6 @@ pub fn parse_rime_userdb_txt(content: &str) -> Vec<LearnedEntry> {
 }
 
 /// Parses `zh_learned.tsv` or `zh_learned.wal` (`code\ttext\tcommits\tlast_time\tdeleted`).
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn parse_learned_tsv(content: &str) -> Vec<LearnedEntry> {
     let mut out = Vec::new();
     for line in content.lines() {
@@ -1016,7 +951,6 @@ pub fn parse_learned_tsv(content: &str) -> Vec<LearnedEntry> {
 }
 
 /// Reads this PC's learned Chinese entries from `zh_learned.tsv` + `zh_learned.wal`.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn read_store_learned(dir: &Path) -> Vec<LearnedEntry> {
     let mut map: std::collections::BTreeMap<(String, String), LearnedEntry> =
         std::collections::BTreeMap::new();
@@ -1055,7 +989,6 @@ pub fn format_learned_tsv(entries: &[LearnedEntry]) -> String {
 
 /// Exports `zh_learned.tsv` entries into Rime's `# Rime user dictionary` snapshot format so
 /// `sebtype_sync.py` can share them across Linux, Windows, and Android devices.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn export_learned_as_rime_userdb(device: &str, entries: &[LearnedEntry]) -> String {
     let mut sorted: Vec<&LearnedEntry> = entries
         .iter()
@@ -1089,67 +1022,36 @@ mod tests {
     }
 
     #[test]
-    fn settings_round_trip_and_keep_setup_entries() {
+    fn legacy_rime_patch_reads_settings_and_drops_old_learning() {
         let d = temp("rime");
         let setup = "patch:\n  schema/name: \".中文\"  # SebType (#69)\n  menu/page_size: 6  # SebType: 6 candidates per page (#163)\n";
         fs::write(d.join(SCHEMA_PATCH), setup).unwrap();
-        fs::write(
-            d.join("default.yaml"),
-            "menu:\n  page_size: 5  # 候选词个数\n",
-        )
-        .unwrap();
         assert_eq!(load(&d), Chinese::default());
-        assert_eq!(load(&d).page_size, 6, "SebType's 6, not rime-ice's 5");
-        // Defaults write nothing new.
-        assert!(!save(&d, &Chinese::default()).unwrap());
-        assert_eq!(read(&d.join(SCHEMA_PATCH)), setup);
+        assert_eq!(load(&d).page_size, 6);
 
-        let mut c = Chinese {
+        let custom = "patch:\n  switches/@1/reset: 1\n  switches/@2/reset: 1\n  switches/@3/reset: 0\n  menu/page_size: 7\n  speller/algebra/+:\n    - derive/^z/zh/\n    - derive/^zh/z/\n    - derive/^r/l/\n";
+        fs::write(d.join(SCHEMA_PATCH), custom).unwrap();
+        let mut want = Chinese {
             traditional: true,
             full_width_punctuation: false,
             emoji: false,
             page_size: 7,
             ..Chinese::default()
         };
-        c.fuzzy[0] = true;
-        c.fuzzy[5] = true;
-        assert!(save(&d, &c).unwrap());
-        assert_eq!(load(&d), c);
-        assert!(read(&d.join(SCHEMA_PATCH)).contains("schema/name"));
-        assert!(
-            !save(&d, &c).unwrap(),
-            "saving the same settings again changes nothing"
-        );
-        assert!(save(
-            &d,
-            &Chinese {
-                page_size: 7,
-                ..Chinese::default()
-            }
-        )
-        .unwrap());
-        // In the schema's patch, not default.custom.yaml, which Rime puts into every schema (#666).
+        want.fuzzy[0] = true;
+        want.fuzzy[5] = true;
+        assert_eq!(load(&d), want);
+
+        // An older Configurator's learning off (#374): drop_old_learning removes only SebType's line.
         let sized = "patch:\n  menu/page_size: 7\n  schema/name: \".中文\"  # SebType (#69)\n";
-        assert_eq!(read(&d.join(SCHEMA_PATCH)), sized);
-        assert!(!d.join("default.custom.yaml").exists());
-        // An older Configurator's learning off (#374): another setting's save keeps it, as learning may
-        // not be in sebtype.conf yet; drop_old_learning removes it.
         let old = format!("{sized}  {OLD_LEARNING_OFF}\n");
         fs::write(d.join(SCHEMA_PATCH), &old).unwrap();
-        assert!(old_learning_off(&d));
-        assert!(!save(
-            &d,
-            &Chinese {
-                page_size: 7,
-                ..Chinese::default()
-            }
-        )
-        .unwrap());
         assert!(old_learning_off(&d));
         assert!(drop_old_learning(&d).unwrap());
         assert!(!old_learning_off(&d));
         assert!(!drop_old_learning(&d).unwrap());
         assert_eq!(read(&d.join(SCHEMA_PATCH)), sized);
+
         // One written by hand, without SebType's comment, is the person's own: kept (#374).
         let own = format!("{setup}  translator/enable_user_dict: false\n");
         fs::write(d.join(SCHEMA_PATCH), &own).unwrap();
@@ -1160,9 +1062,8 @@ mod tests {
     }
 
     #[test]
-    fn words_go_after_rime_ices_phrases_and_forget_keeps_them() {
+    fn sync_bridge_words_and_installation_yaml_parse_cleanly() {
         let d = temp("words");
-        fs::write(d.join(PHRASES), "# rime-ice\n你好\tnihao\t1\n").unwrap();
         let w = vec![Word {
             word: "小明".into(),
             pinyin: normalize_pinyin("Xiao'Ming"),
@@ -1170,204 +1071,14 @@ mod tests {
         }];
         save_words(&d, &w).unwrap();
         assert_eq!(words(&d), w);
-        // The window's row: the nth entry the same as w, in My words as shown (read now).
-        let at = |w: &Word, n: usize| {
-            let shown = words(&d);
-            let i = (0..shown.len())
-                .filter(|&i| shown[i].same(w))
-                .nth(n)
-                .unwrap();
-            (shown, i)
-        };
-        let edit = |old: &Word, n, new| {
-            let (shown, i) = at(old, n);
-            // The list written comes back, for the window to show.
-            assert_eq!(edit_word(&d, &shown, i, new).unwrap(), Ok(words(&d)));
-        };
-        let remove = |old: &Word, n| {
-            let (shown, i) = at(old, n);
-            assert!(remove_word(&d, &shown, i).unwrap());
-        };
-        // Add and remove work on the file as the sync left it, not on the window's list, and Add returns
-        // that file's list for the window to show.
-        let other = Word {
-            word: "噗莫".into(),
-            pinyin: "pumo".into(),
-            ..Default::default()
-        };
-        let added = add_word(&d, other.clone()).unwrap();
-        assert_eq!(added, [w[0].clone(), other.clone()]);
-        assert_eq!(words(&d), added);
-        remove(&w[0], 0);
-        assert_eq!(words(&d), [other.clone()]);
-        // Edit (#410) keeps the word's place; a word edited into one already there leaves one entry.
-        add_word(&d, w[0].clone()).unwrap();
-        let lin = Word {
-            word: "小林".into(),
-            pinyin: "xiaolin".into(),
-            ..Default::default()
-        };
-        edit(&other, 0, lin.clone());
-        assert_eq!(words(&d), [lin.clone(), w[0].clone()]);
-        edit(&lin, 0, w[0].clone());
-        assert_eq!(words(&d), [w[0].clone()]);
-        // My words changed since they were shown (the sync took one out): Edit and Delete change nothing,
-        // as the row may be another word now.
-        let shown = [other.clone(), w[0].clone()];
-        // Edit returns them as they are now, for the window to show behind the draft.
-        assert_eq!(
-            edit_word(&d, &shown, 1, lin.clone()).unwrap(),
-            Err(vec![w[0].clone()])
-        );
-        assert!(!remove_word(&d, &shown, 1).unwrap());
-        assert_eq!(words(&d), [w[0].clone()]);
-        add_word(&d, lin.clone()).unwrap();
-        assert_eq!(words(&d), [w[0].clone(), lin.clone()]);
-        // What else the lines have (a weight, comments between them) stays through Edit and Add.
-        let head = "# rime-ice\n你好\tnihao\t1\n";
-        fs::write(
-            d.join(PHRASES),
-            format!("{head}{MARKER}\n# from the phone\n小明\txiaoming\t9\n小林\txiaolin\n# end\n"),
-        )
-        .unwrap();
-        let lin2 = Word {
-            word: "小琳".into(),
-            pinyin: "xiaolin".into(),
-            ..Default::default()
-        };
-        edit(&lin, 0, lin2);
-        assert_eq!(add_word(&d, other.clone()).unwrap(), words(&d));
-        assert_eq!(
-            read(&d.join(PHRASES)),
-            format!("{head}{MARKER}\n# from the phone\n小明\txiaoming\t9\n小琳\txiaolin\n噗莫\tpumo\n# end\n")
-        );
-        save_words(&d, &[]).unwrap();
-        assert_eq!(read(&d.join(PHRASES)), format!("{head}{MARKER}\n# end\n"));
-        // Of two identical rows, Edit and Delete change the one chosen (its occurrence), with its own line.
-        let ming = w[0].clone();
-        let mings = format!("{head}{MARKER}\n小明\txiaoming\t1\n小明\txiaoming\t2\n");
-        fs::write(d.join(PHRASES), &mings).unwrap();
-        let min = Word {
-            word: "小敏".into(),
-            pinyin: "xiaomin".into(),
-            ..Default::default()
-        };
-        edit(&ming, 1, min);
-        assert_eq!(
-            read(&d.join(PHRASES)),
-            format!("{head}{MARKER}\n小明\txiaoming\t1\n小敏\txiaomin\t2\n")
-        );
-        fs::write(d.join(PHRASES), &mings).unwrap();
-        remove(&ming, 1);
-        assert_eq!(
-            read(&d.join(PHRASES)),
-            format!("{head}{MARKER}\n小明\txiaoming\t1\n")
-        );
-        // A comment line stays when the word under it goes: over the next word, or at the end.
-        let noted =
-            format!("{head}{MARKER}\n# section note\n小明\txiaoming\n# lin\n小林\txiaolin\n");
-        fs::write(d.join(PHRASES), &noted).unwrap();
-        remove(&ming, 0);
-        assert_eq!(
-            read(&d.join(PHRASES)),
-            format!("{head}{MARKER}\n# section note\n# lin\n小林\txiaolin\n")
-        );
-        fs::write(d.join(PHRASES), &noted).unwrap();
-        edit(&lin, 0, ming.clone()); // 小林 into 小明, which goes
-        assert_eq!(
-            read(&d.join(PHRASES)),
-            format!("{head}{MARKER}\n# section note\n# lin\n小明\txiaoming\n")
-        );
-        fs::write(d.join(PHRASES), &noted).unwrap();
-        remove(&lin, 0);
-        assert_eq!(
-            read(&d.join(PHRASES)),
-            format!("{head}{MARKER}\n# section note\n小明\txiaoming\n# lin\n")
-        );
         assert!(
             valid_word("小明", "xiaoming")
                 && !valid_word("小\t明", "xiaoming")
                 && !valid_word("小明", "")
         );
 
-        fs::create_dir_all(d.join("rime_ice.userdb")).unwrap();
-        fs::create_dir_all(d.join("sync/abc")).unwrap();
-        fs::write(d.join("sync/abc/rime_ice.userdb.txt"), "x").unwrap();
-        fs::write(d.join("sync/abc").join(SYNCED_WORDS), "x").unwrap();
-        assert_eq!(forget(&d).unwrap(), 2);
-        assert!(
-            d.join("sync/abc").join(SYNCED_WORDS).exists(),
-            "My words' sync record stays"
-        );
-        assert!(!d.join("rime_ice.userdb").exists() && d.join(PHRASES).exists());
-
-        // A sync folder outside Rime's folder (#396), such as a home folder: only the snapshots Rime's sync
-        // merges go, every device's (through a link too), and nothing else there.
         let home = d.with_extension("home#rime");
-        let elsewhere = d.with_extension("elsewhere");
-        for f in [&home, &elsewhere] {
-            let _ = fs::remove_dir_all(f);
-        }
-        let snapshot = "# Rime user dictionary\n#@/db_name\trime_ice\n";
-        let files = [
-            ("abc/rime_ice.userdb.txt", snapshot, false),
-            ("def/luna_pinyin.userdb.txt", snapshot, false),
-            ("abc/zh_my_words.userdb.txt", snapshot, true),
-            ("abc/notes.txt", "x", true),
-            ("abc/other.userdb.txt", "an app's own", true),
-            ("abc/dir.userdb.txt/inside.txt", "x", true),
-            ("abc/rime_ice.userdb/data", "x", true),
-            ("top.userdb.txt", snapshot, true),
-            ("archive/deep/custom.userdb.txt", snapshot, true),
-            // Rime's lookup matches names in any case on Windows only.
-            ("ghi/LUNA.USERDB.TXT", snapshot, cfg!(unix)),
-            ("ghi/ZH_MY_WORDS.USERDB.TXT", snapshot, true),
-        ];
-        for (name, text, _) in files {
-            let p = home.join(name);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-            fs::write(p, text).unwrap();
-        }
-        fs::create_dir_all(&elsewhere).unwrap();
-        fs::write(elsewhere.join("rime_ice.userdb.txt"), snapshot).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&elsewhere, home.join("linked")).unwrap();
-        // Unquoted, as Rime reads it: the # is in the path, not a comment.
-        fs::write(
-            d.join("installation.yaml"),
-            format!(
-                "installation_id: abc\nsync_dir: {}  # a comment\n",
-                home.display()
-            ),
-        )
-        .unwrap();
-        assert_eq!(own_sync_folder(&d), Some(home.join("abc")));
-        // Two devices' snapshots, and on Unix a linked device's, on Windows an upper-case one.
-        assert_eq!(forget(&d).unwrap(), 3);
-        for (name, _, kept) in files {
-            assert_eq!(home.join(name).exists(), kept, "{name}");
-        }
-        #[cfg(unix)]
-        {
-            assert!(!elsewhere.join("rime_ice.userdb.txt").exists());
-            // One it can't read may merge back once it can: forgetting fails and deletes nothing.
-            use std::os::unix::fs::PermissionsExt;
-            let locked = home.join("abc/rime_ice.userdb.txt");
-            fs::write(&locked, snapshot).unwrap();
-            fs::write(home.join("def/luna_pinyin.userdb.txt"), snapshot).unwrap();
-            fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-            if fs::File::open(&locked).is_err() {
-                // (root reads it anyway)
-                let e = forget(&d).unwrap_err();
-                assert!(e.to_string().contains("abc"), "{e}");
-                assert!(home.join("def/luna_pinyin.userdb.txt").exists());
-            }
-            fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
-        }
-
-        // Quoted as YAML quotes (a backslash escaped in double quotes); Rime's default only when there is
-        // no sync_dir or it is null; anything else refused: a path Rime would take from its working
-        // directory, a value that isn't a text, a key twice, or a file that isn't one YAML mapping.
+        fs::create_dir_all(&home).unwrap();
         let path = home.display().to_string();
         let escaped = path.replace('\\', "\\\\");
         for (yaml, want) in [
@@ -1393,19 +1104,29 @@ mod tests {
             fs::write(d.join("installation.yaml"), &yaml).unwrap();
             assert_eq!(sync_folder(&d).ok(), want, "{yaml}");
         }
-        assert!(forget(&d).is_err(), "nothing deleted where it can't tell");
 
-        // Inside Rime's folder, each snapshot is counted once.
-        fs::write(d.join("sync/abc/rime_ice.userdb.txt"), snapshot).unwrap();
-        fs::write(
-            d.join("installation.yaml"),
-            format!("sync_dir: '{}'\n", d.join("sync").display()),
-        )
-        .unwrap();
-        assert_eq!(learned(&d).unwrap().len(), 1);
-        for f in [&home, &elsewhere] {
-            fs::remove_dir_all(f).unwrap();
-        }
+        // bridge_snapshots finds .userdb.txt snapshots and excludes zh_my_words.userdb.txt.
+        fs::create_dir_all(d.join("sync/phone")).unwrap();
+        fs::write(d.join("sync/phone/rime_ice.userdb.txt"), "x").unwrap();
+        fs::write(d.join("sync/phone").join(SYNCED_WORDS), "x").unwrap();
+        let snaps = bridge_snapshots(&d).unwrap();
+        assert_eq!(snaps, vec![d.join("sync/phone/rime_ice.userdb.txt")]);
+
+        fs::remove_dir_all(&home).unwrap();
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn snapshot_read_error_fails_forget_without_deleting_snapshot() {
+        let d = temp("snap-err");
+        // Invalid UTF-8 bytes make fs::read_to_string return InvalidData so record_snapshot_watermarks
+        // and forget_store must fail instead of deleting the snapshot with watermark 0.
+        let snap = d.join("sync/phone/rime_ice.userdb.txt");
+        fs::create_dir_all(snap.parent().unwrap()).unwrap();
+        fs::write(&snap, [0xffu8, 0xfe, 0xfd]).unwrap();
+        assert!(record_snapshot_watermarks(&d, std::slice::from_ref(&snap)).is_err());
+        assert!(forget_store(&d).is_err());
+        assert!(snap.is_file(), "unreadable snapshot must not be deleted");
         fs::remove_dir_all(&d).unwrap();
     }
 

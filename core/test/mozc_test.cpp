@@ -23,8 +23,11 @@ namespace {
 struct FakeMozc : MozcTransport {
   std::vector<SessionCommand::CommandType> commands;
   std::vector<Input::CommandType> types;
+  std::vector<int> pageSizes;
   bool call(const Input &in, Output &out) override {
     types.push_back(in.type());
+    if (in.type() == Input::SET_REQUEST && in.request().has_candidate_page_size())
+      pageSizes.push_back(in.request().candidate_page_size());
     out.set_id(in.type() == Input::CREATE_SESSION ? static_cast<uint64_t>(++sessions) : in.id());
     out.set_consumed(true);
     const bool suggest = in.type() == Input::SEND_COMMAND && in.command().type() == SessionCommand::SEBTYPE_SUGGEST;
@@ -170,6 +173,20 @@ TEST(MozcTest, CtrlBackspaceUndoesNothingWhereTheCommitIsNotBeforeTheCaret) {
   EXPECT_EQ(fake->undos(), 0);
   EXPECT_EQ(mozc->takeEdit().deleteBefore, 0);
   EXPECT_EQ(mozc->preedit().text(), "");
+}
+
+TEST(MozcTest, ApplySettingsUpdatesCandidatePageSize) {
+  auto mozc = makeMozc({});
+  Settings s;
+  s.pageSize = 8;
+  mozc->applySettings(s, true);
+  mozc->key(K);
+  ASSERT_EQ(fake->pageSizes, (std::vector<int>{8}));
+
+  // Changing pageSize while a session is active pushes SET_REQUEST immediately.
+  s.pageSize = 5;
+  mozc->applySettings(s, true);
+  EXPECT_EQ(fake->pageSizes, (std::vector<int>{8, 5}));
 }
 
 // The learned conversions' record the sync carries (#409). Made-up readings and picks only.

@@ -34,8 +34,8 @@ include(protobuf)
 add_library(libopencc INTERFACE)
 target_include_directories(libopencc INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/opencc_stub)
 
-# core/, without librime (SEBTYPE_CJK=OFF): build sebtype-logic, sebtype-pinyin, sebtype-english, sebtype-chinese.
-set(SEBTYPE_CJK OFF CACHE BOOL "" FORCE)
+# core/: build sebtype-logic, sebtype-pinyin, sebtype-mozc, sebtype-english, sebtype-chinese.
+set(SEBTYPE_MOZC ON CACHE BOOL "" FORCE)
 set(SEBTYPE_PINYIN ON CACHE BOOL "" FORCE)
 set(SEBTYPE_WUBI OFF CACHE BOOL "" FORCE)
 set(SEBTYPE_JAPANESE OFF CACHE BOOL "" FORCE)
@@ -56,30 +56,6 @@ add_subdirectory(${LLAMA_DIR} ${NATIVE_BUILD_DIR}/llama EXCLUDE_FROM_ALL)
 set(BUILD_SHARED_LIBS OFF)
 
 add_subdirectory(${SEBTYPE_CORE_DIR} ${NATIVE_BUILD_DIR}/core)
-
-# Mozc runs in this process (#220, #233): compile core/'s Mozc files and generated protobuf-lite protocol
-# directly without librime (SEBTYPE_CJK=OFF skips core/src/rime.cpp).
-set(MOZC_SRC ${SEBTYPE_CORE_DIR}/../engines/mozc/src)
-set(PROTO_OUT ${NATIVE_BUILD_DIR}/mozc-proto)
-set(MOZC_PROTOS protocol/commands.proto protocol/candidate_window.proto protocol/config.proto
-  protocol/engine_builder.proto)
-set(PROTO_SRCS)
-foreach(p ${MOZC_PROTOS})
-  string(REGEX REPLACE "\\.proto$" "" base ${p})
-  list(APPEND PROTO_SRCS ${PROTO_OUT}/${base}.pb.cc)
-  add_custom_command(OUTPUT ${PROTO_OUT}/${base}.pb.cc ${PROTO_OUT}/${base}.pb.h
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${PROTO_OUT}
-    COMMAND ${PROTOC} --cpp_out=lite:${PROTO_OUT} -I ${MOZC_SRC} ${MOZC_SRC}/${p}
-    DEPENDS ${MOZC_SRC}/${p})
-endforeach()
-add_library(sebtype-mozc STATIC
-  ${SEBTYPE_CORE_DIR}/src/mozc.cpp
-  ${SEBTYPE_CORE_DIR}/src/mozc_inprocess.cpp
-  ${SEBTYPE_CORE_DIR}/src/mozc_learned.cpp
-  ${PROTO_SRCS})
-set_target_properties(sebtype-mozc PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
-target_include_directories(sebtype-mozc PRIVATE ${PROTO_OUT})
-target_link_libraries(sebtype-mozc PUBLIC sebtype-logic ${PROTOBUF_TARGET} ${SEBTYPE_MOZC_LIB})
 
 add_library(sebtype SHARED sebtype_jni.cpp)
 set_target_properties(sebtype PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)

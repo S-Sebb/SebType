@@ -15,9 +15,8 @@ fetches at build time.
 ## Third-party License
 
 `src/main/assets/licenses` holds third-party native license texts; `android/native/build.gradle`'s
-`copyNativeLicences` task packages only the 8 files below into the Android APK (additional Rime dependency
-licenses remain in that directory temporarily because `linux/sebtype.spec` and `pc/windows/rime/build.ps1`
-still copy them until librime is removed on Linux and Windows).
+`copyNativeLicences` task packages the 8 files below into the Android APK (Marisa-trie, OpenCC, and
+RapidJSON remain alongside them for `linux/sebtype.spec`).
 
 ### Files
 

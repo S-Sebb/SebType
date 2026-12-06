@@ -13,8 +13,14 @@
 #include <sstream>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <io.h>
+#include <windows.h>
 #else
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 
@@ -75,6 +81,61 @@ bool atomicWriteFile(const fs::path &p, std::string_view data) {
   }
   return true;
 }
+
+// Per-profile advisory file lock serializing WAL appends, compaction, reload, and forget across processes/instances.
+class ProfileLock {
+ public:
+  explicit ProfileLock(const std::string &userDir) {
+    if (userDir.empty()) return;
+    std::error_code ec;
+    const fs::path dir = u8path(userDir);
+    fs::create_directories(dir, ec);
+    const fs::path lockPath = dir / "zh_learned.lock";
+#ifdef _WIN32
+    handle_ = CreateFileW(lockPath.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                          OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle_ != INVALID_HANDLE_VALUE) {
+      OVERLAPPED ov{};
+      if (LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov)) {
+        locked_ = true;
+      }
+    }
+#else
+    fd_ = ::open(lockPath.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (fd_ >= 0 && ::flock(fd_, LOCK_EX) == 0) {
+      locked_ = true;
+    }
+#endif
+  }
+
+  ~ProfileLock() {
+#ifdef _WIN32
+    if (handle_ != INVALID_HANDLE_VALUE) {
+      if (locked_) {
+        OVERLAPPED ov{};
+        UnlockFileEx(handle_, 0, MAXDWORD, MAXDWORD, &ov);
+      }
+      CloseHandle(handle_);
+    }
+#else
+    if (fd_ >= 0) {
+      if (locked_) ::flock(fd_, LOCK_UN);
+      ::close(fd_);
+    }
+#endif
+  }
+
+  ProfileLock(const ProfileLock &) = delete;
+  ProfileLock &operator=(const ProfileLock &) = delete;
+
+ private:
+#ifdef _WIN32
+  HANDLE handle_ = INVALID_HANDLE_VALUE;
+#else
+  int fd_ = -1;
+#endif
+  bool locked_ = false;
+};
 
 bool hasControlChar(std::string_view s) {
   for (char c : s) {
@@ -342,6 +403,7 @@ void UserStore::reload() {
     rebuildIndex();
     return;
   }
+  ProfileLock lock(userDir_);
   const fs::path dir = u8path(userDir_);
 
   // 1. Forgotten watermarks
@@ -358,7 +420,7 @@ void UserStore::reload() {
   for (const auto &e : parseLearnedTsv(walData)) {
     own_[{e.code, e.text}] = e;
   }
-  if (hadWal) save();  // compact WAL on load
+  if (hadWal) saveLocked();  // compact WAL on load under the profile lock
 
   // 3. Other devices' sync/<other>/zh_learned.txt and legacy rime_ice.userdb.txt
   std::error_code ec;
@@ -583,6 +645,7 @@ void UserStore::updateCodeIndex(const std::string &code) {
 
 void UserStore::appendWal(const LearnedEntry &e) {
   if (userDir_.empty()) return;
+  ProfileLock lock(userDir_);
   const fs::path dir = u8path(userDir_);
   std::error_code ec;
   fs::create_directories(dir, ec);
@@ -590,10 +653,16 @@ void UserStore::appendWal(const LearnedEntry &e) {
   if (!out) return;
   out << e.code << '\t' << e.text << '\t' << e.commits << '\t' << e.lastTime << '\t' << (e.deleted ? '1' : '0') << '\n';
   out.flush();
-  if (++walWrites_ >= kCompactThreshold) save();
+  if (++walWrites_ >= kCompactThreshold) saveLocked();
 }
 
 void UserStore::save() {
+  if (userDir_.empty()) return;
+  ProfileLock lock(userDir_);
+  saveLocked();
+}
+
+void UserStore::saveLocked() {
   if (userDir_.empty()) return;
   // Prune to kMaxLearned most recent entries (preferring to keep tombstones over oldest regular entries)
   if (own_.size() > kMaxLearned) {
@@ -665,7 +734,21 @@ bool UserStore::removeLearned(std::string_view rawCode, std::string_view simplif
 
 void UserStore::forget() {
   forgetError_.clear();
+  ProfileLock lock(userDir_);
   const int64_t now = nowSec();
+  // Merge any external watermarks on disk (e.g. written by Configurator from bridge/on-disk snapshots)
+  // under the profile lock so a second forget() before reload() never clobbers future-timestamp watermarks.
+  if (!userDir_.empty()) {
+    const fs::path dir = u8path(userDir_);
+    const std::string forgData = readFile(dir / "zh_learned.forgotten");
+    if (!forgData.empty()) {
+      const ForgottenState diskForg = parseForgotten(forgData);
+      forgotten_.here = std::max(forgotten_.here, diskForg.here);
+      for (const auto &[dev, t] : diskForg.devices) {
+        forgotten_.devices[dev] = std::max(forgotten_.devices[dev], t);
+      }
+    }
+  }
   forgotten_.here = std::max(forgotten_.here, now);
   // Record per-device latest timestamps (including timestamps ahead of our clock) so sync never resurrects old picks
   for (const auto &[dev, entries] : synced_) {

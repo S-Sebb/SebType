@@ -292,17 +292,10 @@ fn deploy_if_pending(flag: &Path, deploy: impl FnOnce() -> io::Result<()>) -> io
 
 /// One sync, as the phone's: the other devices' changes come down, SebType's Chinese store merges
 /// them and exports this PC's own snapshot, and that goes up with the Japanese dictionary.
-#[cfg(target_os = "linux")]
 fn sync_with(s: &Sync, _rime_dir: &Path, mozc_db: Option<&Path>) -> Result<(), Failed> {
     let zh_dir = platform::zh_dir();
     let bridge = platform::sync_bridge_dir();
-    let legacy_src = if rime::installation_id(&zh_dir).is_some() {
-        zh_dir.clone()
-    } else {
-        platform::rime_dir()
-    };
-    let own_id =
-        rime::ensure_installation_id(&bridge, Some(&legacy_src)).map_err(|_| Failed::Offline)?;
+    let legacy_rime = platform::rime_dir();
     let mut args = vec!["--rime-dir".as_ref(), bridge.as_os_str()];
     if let Some(db) = mozc_db {
         args.extend(["--mozc-db".as_ref(), db.as_os_str()]);
@@ -312,7 +305,9 @@ fn sync_with(s: &Sync, _rime_dir: &Path, mozc_db: Option<&Path>) -> Result<(), F
     let flag = dir().join("rime-deploy-pending");
     let mozc_state =
         || mozc_db.map(|db| (fs::read(db).ok(), db.parent().map(mozc::others_learned)));
-    let (pulled, mozc_changed) = words_locked(|| {
+    let (own_id, pulled, mozc_changed) = words_locked(|| {
+        let own_id = rime::prepare_sync_bridge(&bridge, &zh_dir, &legacy_rime)
+            .map_err(|_| Failed::Offline)?;
         let local_words = rime::store_words(&zh_dir);
         rime::save_words(&bridge, &local_words).map_err(|_| Failed::Offline)?;
         let (zh_before, ja) = (fs::read(&bridge_phrases).ok(), mozc_state());
@@ -348,7 +343,7 @@ fn sync_with(s: &Sync, _rime_dir: &Path, mozc_db: Option<&Path>) -> Result<(), F
         if zh_changed {
             fs::write(&flag, "").map_err(|_| Failed::Offline)?;
         }
-        Ok::<_, Failed>((pulled, ja != mozc_state()))
+        Ok::<_, Failed>((own_id, pulled, ja != mozc_state()))
     })
     .map_err(|_| Failed::Offline)??;
     if mozc_changed {
@@ -368,46 +363,6 @@ fn sync_with(s: &Sync, _rime_dir: &Path, mozc_db: Option<&Path>) -> Result<(), F
         Ok::<_, Failed>(())
     })
     .map_err(|_| Failed::Offline)??;
-    let push = [&["push".as_ref()], &args[..]].concat();
-    client(s, &push)?;
-    Ok(())
-}
-
-/// One sync, as the phone's: the other devices' changes come down, Rime merges them and writes this
-/// PC's own snapshot, and that goes up with the Japanese dictionary.
-#[cfg(not(target_os = "linux"))]
-fn sync_with(s: &Sync, rime_dir: &Path, mozc_db: Option<&Path>) -> Result<(), Failed> {
-    let mut args = vec!["--rime-dir".as_ref(), rime_dir.as_os_str()];
-    if let Some(db) = mozc_db {
-        args.extend(["--mozc-db".as_ref(), db.as_os_str()]);
-    }
-    let pull = [&["pull".as_ref()], &args[..]].concat();
-    let phrases = rime_dir.join(rime::PHRASES);
-    let flag = dir().join("rime-deploy-pending");
-    // What the pull changed, read even when it fails part way: it may have changed words by then. For
-    // Mozc, its dictionary and the other devices' learned conversions (#409).
-    let mozc_state =
-        || mozc_db.map(|db| (fs::read(db).ok(), db.parent().map(mozc::others_learned)));
-    let (pulled, mozc_changed) = words_locked(|| {
-        let (zh, ja) = (fs::read(&phrases).ok(), mozc_state());
-        let pulled = client(s, &pull);
-        if fs::read(&phrases).ok() != zh {
-            fs::write(&flag, "").map_err(|_| Failed::Offline)?;
-        }
-        Ok::<_, Failed>((pulled, ja != mozc_state()))
-    })
-    .map_err(|_| Failed::Offline)??;
-    if mozc_changed {
-        // Mozc reads its dictionary, and learns the other devices' conversions, when it starts
-        let _ = platform::restart_mozc_when_idle();
-    }
-    deploy_if_pending(&flag, platform::redeploy_rime_when_idle).map_err(|_| Failed::Offline)?;
-    pulled?;
-    // A save that didn't go through (typing never idle, #373) would push an old snapshot: the sync fails,
-    // so Setup keeps the words (#271).
-    if let Some(own) = rime::own_sync_folder(rime_dir) {
-        platform::sync_rime(&own).map_err(|_| Failed::Offline)?;
-    }
     let push = [&["push".as_ref()], &args[..]].concat();
     client(s, &push)?;
     Ok(())

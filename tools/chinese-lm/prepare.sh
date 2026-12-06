@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The data steps after fetch.sh, in order: pypinyin's corrected readings (common.py readings), the dev sets
-# (android/test/chinese-lm/make_sets.py --dev and data/rime/bench/make-slips.py --dev, in RUN_DIR/dev), the corpus,
+# (android/test/chinese-lm/make_sets.py --dev and android/test/chinese-lm/make_slips.py --dev, in RUN_DIR/dev), the corpus,
 # which leaves them and the test sets out (overlap.py checks it), the tokenizer and the packed tokens.
 #
 #   tools/chinese-lm/prepare.sh RUN_DIR [TRAIN_SEEDS...]     (default seeds: 0-5, what config.json trains on)
@@ -48,8 +48,8 @@ step "$run/dev/dev-typo.tsv" $harness/make_sets.py common.py "$d/readings.tsv.st
   $py $harness/make_sets.py "$d/src" "$d/readings.tsv" "$run/dev" --dev
 corpus() { $py corpus.py "$run" && $py overlap.py "$run"; }
 # Keep the dev slips in the overlap filter before building the corpus, including the synthetic chat.
-step "$run/dev/dev-slips.tsv" ../../data/rime/bench/make-slips.py -- \
-  $py ../../data/rime/bench/make-slips.py --dev "$run/dev"
+step "$run/dev/dev-slips.tsv" "$harness/make_slips.py" -- \
+  $py "$harness/make_slips.py" --dev "$run/dev"
 step "$d/corpus/wikipedia.txt" corpus.py overlap.py common.py $harness/sets "$run/dev" "$d/src" -- corpus
 step "$d/tokenizer.model" tokenizer.py "$d/corpus/wikipedia.txt.stamp" -- $py tokenizer.py "$run"
 packed=(pack.py common.py "$d/tokenizer.model.stamp" "$d/corpus/wikipedia.txt.stamp")
