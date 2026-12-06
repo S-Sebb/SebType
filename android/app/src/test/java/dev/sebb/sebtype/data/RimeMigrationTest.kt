@@ -137,14 +137,83 @@ class RimeMigrationTest {
         assertEquals(0, learned["yi shan" to "已删"]?.commits)
         assertNull(learned["si biao" to "死表"]) // dead compacted SSTable skipped
 
-        // Own legacy sync snapshot is removed after migration so PinyinStore::reload() never double-counts it.
+        // Own legacy sync snapshot and legacy Rime files are removed after migration.
         assertFalse(File(userDir, "sync/phone-abc-123/rime_ice.userdb.txt").exists())
+        assertFalse(File(userDir, "rime_ice.userdb").exists())
+        assertFalse(File(userDir, "custom_phrase.txt").exists())
+        assertFalse(File(userDir, "sebtype_words.dict.yaml").exists())
 
         // Second run is a strict no-op (idempotent across restarts) and preserves later user edits.
         val customEdit = File(userDir, ChineseData.MY_WORDS).readText() + "新增\txinzeng\n"
         File(userDir, ChineseData.MY_WORDS).writeText(customEdit)
         assertFalse(RimeMigration.migrateUserDir(userDir, legacyShared, nowSec + 100))
         assertEquals(customEdit, File(userDir, ChineseData.MY_WORDS).readText())
+    }
+
+    @Test
+    fun preservesZeroCommitLiveRimeComponentEntries() {
+        val userDir = tmp.newFolder("zero-commit-live")
+        File(userDir, "rime_ice.userdb.txt").writeText(
+            "# Rime user dictionary\n#@/db_name\trime_ice\nzu jian \t组件\tc=0 d=0.5 t=12\n"
+        )
+        assertTrue(RimeMigration.migrateUserDir(userDir, nowSec = 1750000000L))
+        val learned = RimeMigration.parseLearnedTsv(File(userDir, ChineseData.LEARNED).readText())
+            .associateBy { it.code to it.text }
+        val entry = learned["zu jian" to "组件"]
+        assertNotNull(entry)
+        assertFalse(entry!!.deleted)
+        assertEquals(1, entry.commits)
+    }
+
+    @Test
+    fun missingManifestLiveTableFailsWithoutWritingMarker() {
+        val userDir = tmp.newFolder("missing-live-table")
+        val dbDir = File(userDir, "rime_ice.userdb").apply { mkdirs() }
+        File(dbDir, "MANIFEST-000001").writeBytes(
+            buildWal(listOf(buildManifestEdit(newFiles = listOf(5L), deletedFiles = emptyList(), logNumber = 6L)))
+        )
+        File(dbDir, "CURRENT").writeText("MANIFEST-000001\n")
+
+        var failed = false
+        try {
+            RimeMigration.migrateUserDir(userDir, nowSec = 1750000000L)
+        } catch (_: java.io.IOException) {
+            failed = true
+        }
+        assertTrue(failed)
+        assertFalse(File(userDir, RimeMigration.MARKER).exists())
+    }
+
+    @Test
+    fun truncatedFinalWalRecordIsToleratedWhileMalformedBatchFails() {
+        val okDir = tmp.newFolder("wal-tail-ok")
+        val okDb = File(okDir, "rime_ice.userdb").apply { mkdirs() }
+        val validWal = buildWal(
+            listOf(buildWriteBatch(1L, listOf(WalOp(put = true, key = "ni hao \t你好", value = "c=2 d=1 t=5"))))
+        )
+        // Append an interrupted/truncated final WAL record header claiming 500 bytes at EOF.
+        val withTail = validWal + byteArrayOf(0, 0, 0, 0, 0xF4.toByte(), 0x01, 1, 9, 9)
+        File(okDb, "000001.log").writeBytes(withTail)
+        assertTrue(RimeMigration.migrateUserDir(okDir, nowSec = 1750000000L))
+        val parsed = RimeMigration.parseLearnedTsv(File(okDir, ChineseData.LEARNED).readText())
+        assertEquals(1, parsed.size)
+        assertEquals("你好", parsed[0].text)
+
+        val badDir = tmp.newFolder("wal-bad-op")
+        val badDb = File(badDir, "rime_ice.userdb").apply { mkdirs() }
+        val badBatch = ByteArray(13).apply {
+            this[8] = 1 // count = 1
+            this[12] = 9 // invalid op type
+        }
+        File(badDb, "000001.log").writeBytes(buildWal(listOf(badBatch)))
+        var failed = false
+        try {
+            RimeMigration.migrateUserDir(badDir, nowSec = 1750000000L)
+        } catch (_: java.io.IOException) {
+            failed = true
+        }
+        assertTrue(failed)
+        assertFalse(File(badDir, RimeMigration.MARKER).exists())
     }
 
     @Test
@@ -195,8 +264,9 @@ class RimeMigrationTest {
         )
         val snap = RimeMigration.formatRimeUserdbSnapshot(entries)
         assertTrue(snap.startsWith(RimeMigration.RIME_USERDB_HEADER))
-        assertTrue("wo mei \t我没\tc=3 d=1 t=1750000010\n" in snap)
-        assertTrue("shan chu \t删除\tc=-1 d=0 t=1750000020\n" in snap)
+        assertTrue("#@/tick\t1\n" in snap)
+        assertTrue("wo mei \t我没\tc=3 d=0 t=0\n" in snap)
+        assertFalse("删除" in snap)
         assertEquals(RimeMigration.RIME_USERDB_HEADER, RimeMigration.formatRimeUserdbSnapshot(emptyList()))
     }
 

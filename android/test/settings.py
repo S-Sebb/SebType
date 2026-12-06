@@ -1292,7 +1292,7 @@ def forget_english():
     return detail
 
 
-WORDS_FILE = f"/data/data/{PKG}/files/rime/user/custom_phrase.txt"
+WORDS_FILE = f"/data/data/{PKG}/files/rime/user/zh_my_words.tsv"
 # Most janky %, slowest p90 (ms) per list, from the plain one-colour look on guide35, which renders
 # in software (2026-11-10): My words 1.6 %, 16 ms; credits, laid out whole, 30-39 %, 48-57 ms. The
 # limits leave room for the cloth and frames, not for a drawing cost per row: a rect per dash in
@@ -2183,12 +2183,12 @@ def backup_installation_id():
 
 
 def backup_rime_fails():
-    """A backup whose Chinese data doesn't start (#282): the import puts the phone's Rime files back and
-    中文 types as before. The backup's patch leaves Rime without translators, so ranh offers no 然后."""
+    """A backup whose Chinese data fails migration (#282, #564): the import rolls back the phone's files and
+    中文 types as before. Injecting a truncated legacy LevelDB SSTable causes RimeMigration to throw inside
+    the restore transaction."""
     to_language("ni", "你")
     user = f"{FILES}/rime/user"
-    marker, patch = "sebtype-282-test.txt", "rime_ice.custom.yaml"
-    before = root(f"cat {user}/{patch} 2>/dev/null; true")
+    marker, broken_sst = "sebtype-282-test.txt", "rime_ice.userdb/000005.ldb"
     # The options too (#285): the phone's languages and setup's record must come back, not the backup's languages
     options = has_root()
     if options:
@@ -2212,9 +2212,9 @@ def backup_rime_fails():
                     without_setup(src.read(item)).replace(TODAYS_SUBTYPES, b"")
                     + LANGUAGES,
                 )
-            elif item.filename != f"rime/user/{patch}":
+            elif item.filename != f"rime/user/{broken_sst}":
                 dst.writestr(item, src.read(item))
-        dst.writestr(f"rime/user/{patch}", 'patch:\n  "engine/translators": []\n')
+        dst.writestr(f"rime/user/{broken_sst}", b"corrupt-sst")
         dst.writestr(f"rime/user/{marker}", "made up\n")
     adb("push", broken, "/sdcard/Download/sebtype-282-broken.backup")
     adb("logcat", "-c")
@@ -2234,9 +2234,8 @@ def backup_rime_fails():
         raise Fail("a backup whose Chinese doesn't start imported as if it had")
     if "No such file" not in root(f"ls {user}/{marker} 2>&1; true"):
         raise Fail(f"the backup's {marker} stayed after the failed import")
-    after = root(f"cat {user}/{patch} 2>/dev/null; true")
-    if after != before:
-        raise Fail(f"{patch} was {before!r}, after the failed import {after!r}")
+    if "No such file" not in root(f"ls {user}/{broken_sst} 2>&1; true"):
+        raise Fail(f"the backup's {broken_sst} stayed after the failed import")
     if options:
         restored = prefs_entries(read_prefs())
         write_prefs(saved)

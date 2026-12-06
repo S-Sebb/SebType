@@ -327,9 +327,14 @@ object Engines {
                 val wasRunning = NativeCore.running(CHINESE)
                 if (NativeCore.start(CHINESE)) {
                     NativeCore.forget(CHINESE)
-                    ok = true
+                    val err = NativeCore.forgetError(CHINESE)
+                    if (err.isNotEmpty()) {
+                        Log.w(TAG, "Forgetting 中文's learned words failed: $err")
+                    } else {
+                        ok = true
+                    }
                 }
-                cleanup()
+                if (ok) cleanup()
                 if (!wasRunning) NativeCore.stop(CHINESE)
             } catch (e: Exception) {
                 Log.w(TAG, "Forgetting 中文's learned words failed", e)
@@ -367,14 +372,16 @@ object Engines {
 
     /**
      * Adds [ini] (sebtype.conf lines, the last of a key winning) to the settings and saves them, on the engine
-     * thread after the keys typed before (#241); [done] runs on the main thread after.
+     * thread after the keys typed before (#241); [afterSave] runs on the engine thread once saved, and [done]
+     * runs on the main thread after.
      */
-    fun changeSettings(context: Context, ini: String, done: () -> Unit = {}) {
+    fun changeSettings(context: Context, ini: String, afterSave: () -> Unit = {}, done: () -> Unit = {}) {
         val app = context.applicationContext
         NativeCore.post {
             configure(app)
             setSettings(settings() + ini)
             save(app)
+            afterSave()
             main.post(done)
         }
     }

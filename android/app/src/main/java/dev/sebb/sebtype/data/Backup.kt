@@ -136,8 +136,12 @@ object Backup {
                 // installation.yaml (never in a backup) stays: it is this phone's.
                 dirs.forEach { (prefix, dir) ->
                     swap.replace(dir.first, dir.second, if (prefix == "rime/user/") setOf("installation.yaml") else emptySet())
-                    // Re-run Rime migration if the restored folder came from a v0.3.x backup.
-                    if (prefix == "rime/user/") RimeMigration.resetMarker(dir.second)
+                    // Re-run throwing Rime migration inside the restore transaction so a corrupt legacy
+                    // backup (e.g. truncated SSTable or missing live table) triggers full rollback.
+                    if (prefix == "rime/user/") {
+                        RimeMigration.resetMarker(dir.second)
+                        RimeMigration.migrateUserDir(dir.second)
+                    }
                 }
                 if (clipboard != null) {
                     swap.replaceFile(clipboard, File(context.filesDir, CLIPBOARD))

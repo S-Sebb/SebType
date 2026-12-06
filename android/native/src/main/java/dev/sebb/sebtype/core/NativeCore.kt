@@ -156,6 +156,8 @@ object NativeCore {
     @JvmStatic external fun save(lang: Int)
     /** Forgets what the engine learned itself (English, 中文, or Mozc's history). */
     @JvmStatic external fun forget(lang: Int)
+    /** Error message from the last [forget] call on a running engine, or empty if it succeeded. */
+    @JvmStatic external fun forgetError(lang: Int): String
 
     /** A user dictionary file in a format Mozc imports, as a serialized UserDictionary. */
     @JvmStatic external fun importMozcUserDictionary(text: ByteArray): ByteArray

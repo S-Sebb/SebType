@@ -27,7 +27,7 @@ object RimeMigration {
     const val MARKER = ".sebtype-zh-migrated"
     const val FUZZY_MARKER = ".sebtype-fuzzy-migrated"
     const val ZH_LEARNED_HEADER = "# SebType zh_learned 1\n"
-    const val RIME_USERDB_HEADER = "# Rime user dictionary\n#@/db_name\trime_ice\n#@/db_type\tuserdb\n#@/rime_version\t1.16.1\n"
+    const val RIME_USERDB_HEADER = "# Rime user dictionary\n#@/db_name\trime_ice\n#@/db_type\tuserdb\n#@/rime_version\t1.16.1\n#@/tick\t1\n"
     const val EARLIEST_TIME = 1577836800L // 2020-01-01, matching core/src/pinyin_store.h
     private const val LEGACY_PHRASES = "custom_phrase.txt"
     private const val MY_WORDS_MARKER = "# SebType: My words"
@@ -154,8 +154,7 @@ object RimeMigration {
             }
 
             // Emit alive entries and explicit deletion tombstones (so other devices' old snapshots never revive them).
-            val toWrite = migrated.values.filter { !it.deleted || it.commits == -1 }
-                .map { if (it.deleted) it.copy(commits = 0) else it }
+            val toWrite = migrated.values.map { if (it.deleted) it.copy(commits = 0) else it }
             if (toWrite.isNotEmpty()) {
                 val learnedFile = File(userDir, ChineseData.LEARNED)
                 val existing = if (learnedFile.isFile) parseLearnedTsv(learnedFile.readText()) else emptyList()
@@ -172,7 +171,12 @@ object RimeMigration {
         // Write marker atomically only after all data migrations succeeded.
         ChineseWordSync.replace(marker, "1\n".toByteArray())
 
-        // Best-effort cleanup of dead Rime caches (~50+ MB on upgraded phones).
+        // Best-effort cleanup of migrated legacy Rime files and dead caches so future backups stay lean
+        // and restoring a new-format backup never re-reads stale Rime data.
+        File(userDir, "rime_ice.userdb").takeIf { it.exists() }?.deleteRecursively()
+        File(userDir, "rime_ice.userdb.txt").takeIf { it.isFile }?.delete()
+        legacyPhrases.takeIf { it.isFile }?.delete()
+        legacyWordList.takeIf { it.isFile }?.delete()
         legacySharedDir?.takeIf { it.exists() }?.deleteRecursively()
         File(userDir, "build").takeIf { it.isDirectory }?.deleteRecursively()
         return true
@@ -197,8 +201,9 @@ object RimeMigration {
 
     /**
      * Parses a single Rime userdb entry (`code`, `text`, `"c=N d=D t=T"`).
-     * Negative commit counts (`c < 0`) are returned as explicit deletion tombstones (`deleted = true, commits = -1`)
-     * so live-DB deletions are never resurrected by stale snapshots; `c == 0` is returned as `deleted = true, commits = 0`.
+     * Negative commit counts (`c < 0`) are returned as explicit deletion tombstones (`deleted = true, commits = 0`)
+     * so live-DB deletions are never resurrected by stale snapshots. Live Rime component entries with `c == 0`
+     * (created by `ScriptTranslator::UpdateElements`) are preserved at the smallest positive PinyinStore count (`1`).
      */
     fun parseRimeEntry(codeRaw: String, textRaw: String, meta: String, nowSec: Long): LearnedEntry? {
         val code = cleanCode(codeRaw)
@@ -216,15 +221,12 @@ object RimeMigration {
         val normTime = if (tick >= EARLIEST_TIME) minOf(tick, clampedNow)
         else minOf(EARLIEST_TIME + maxOf(1L, tick), clampedNow)
         if (commits < 0L) {
-            return LearnedEntry(code = code, text = text, commits = -1, lastTime = normTime, deleted = true)
-        }
-        if (commits == 0L) {
             return LearnedEntry(code = code, text = text, commits = 0, lastTime = normTime, deleted = true)
         }
         return LearnedEntry(
             code = code,
             text = text,
-            commits = commits.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(),
+            commits = maxOf(1L, commits).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
             lastTime = normTime,
             deleted = false,
         )
@@ -285,16 +287,16 @@ object RimeMigration {
 
     /**
      * Formats [entries] as a Rime-compatible `rime_ice.userdb.txt` snapshot so PCs still running `librime`
-     * receive new learned words and deletions (`c=-1`) from upgraded Android phones during the platform rollout.
+     * receive newly learned words from upgraded Android phones during the platform rollout.
+     * Writes `#@/tick\t1` and `d=0 t=0` so `UserDbMerger` does not inflate the PC's tick or outrank the PC's
+     * own recent picks; deletions stay on PinyinEngine peers (librime only adopts incoming counts with `|ours| < |theirs|`).
      */
     fun formatRimeUserdbSnapshot(entries: Collection<LearnedEntry>): String = buildString {
         append(RIME_USERDB_HEADER)
         entries.sortedWith(compareBy<LearnedEntry>({ it.code }, { it.text })).forEach { e ->
-            if (e.deleted) {
-                append(e.code).append(" \t").append(e.text).append("\tc=-1 d=0 t=").append(e.lastTime).append('\n')
-            } else if (e.commits > 0) {
+            if (!e.deleted && e.commits > 0) {
                 append(e.code).append(" \t").append(e.text).append("\tc=").append(e.commits)
-                    .append(" d=1 t=").append(e.lastTime).append('\n')
+                    .append(" d=0 t=0\n")
             }
         }
     }
@@ -411,12 +413,20 @@ object RimeMigration {
             }
         }
 
-        // 1. Read SSTables (.ldb / .sst)
-        val sstFiles = files.filter { f ->
-            if (!f.isFile) return@filter false
-            val num = fileNumberOf(f.name, ".ldb") ?: fileNumberOf(f.name, ".sst") ?: return@filter false
-            manifest == null || num in manifest.liveTables
-        }.sortedBy { it.name }
+        // 1. Read SSTables (.ldb / .sst) and verify every live table named in MANIFEST exists.
+        val sstByNumber = HashMap<Long, File>()
+        for (f in files) {
+            if (!f.isFile) continue
+            val num = fileNumberOf(f.name, ".ldb") ?: fileNumberOf(f.name, ".sst") ?: continue
+            sstByNumber[num] = f
+        }
+        val sstFiles = if (manifest != null) {
+            manifest.liveTables.sorted().map { num ->
+                sstByNumber[num] ?: throw IOException("Missing LevelDB live table $num in ${dbDir.name}")
+            }
+        } else {
+            sstByNumber.entries.sortedBy { it.key }.map { it.value }
+        }
         for (sst in sstFiles) {
             readSstFile(sst.name, sst.readBytes(), ::record)
         }
@@ -428,7 +438,7 @@ object RimeMigration {
             manifest == null || num >= manifest.logNumber || num == manifest.prevLogNumber
         }.sortedBy { fileNumberOf(it.name, ".log") ?: Long.MAX_VALUE }
         for (log in logFiles) {
-            readWalFile(log.readBytes(), ::record)
+            readWalFile(log.name, log.readBytes(), ::record)
         }
 
         val out = LinkedHashMap<String, String>(entries.size)
@@ -450,8 +460,8 @@ object RimeMigration {
         val current = currentFile.readText().trim()
         if (current.isEmpty() || '/' in current || '\\' in current || ".." in current) return null
         val manifestFile = File(dbDir, current)
-        if (!manifestFile.isFile) return null
-        val records = readWalRecords(manifestFile.readBytes())
+        if (!manifestFile.isFile) throw IOException("Missing LevelDB manifest $current in ${dbDir.name}")
+        val records = readWalRecords(current, manifestFile.readBytes())
         if (records.isEmpty()) return null
 
         val live = HashSet<Long>()
@@ -506,18 +516,19 @@ object RimeMigration {
         val indexSize = footer.readVarint64() ?: throw IOException("Bad index size in $name")
         val indexBlock = readSstBlock(data, indexOff, indexSize) ?: throw IOException("Can't read index block in $name")
 
-        iterateSstBlock(indexBlock) { _, handleBytes ->
+        iterateSstBlock(name, indexBlock) { _, handleBytes ->
             val hr = Reader(handleBytes)
             val off = hr.readVarint64() ?: throw IOException("Bad data block offset in $name")
             val sz = hr.readVarint64() ?: throw IOException("Bad data block size in $name")
             val dataBlock = readSstBlock(data, off, sz) ?: throw IOException("Can't read data block in $name")
-            iterateSstBlock(dataBlock) { internalKey, value ->
-                if (internalKey.size < 8) return@iterateSstBlock
+            iterateSstBlock(name, dataBlock) { internalKey, value ->
+                if (internalKey.size < 8) throw IOException("Truncated internal key in $name")
                 val userKey = internalKey.copyOf(internalKey.size - 8)
                 val trailer = readLittleLong(internalKey, internalKey.size - 8)
                 val type = (trailer and 0xFFL).toInt()
                 val seq = trailer ushr 8
-                if (type == 0 || type == 1) onEntry(userKey, seq, type == 0, value)
+                if (type != 0 && type != 1) throw IOException("Invalid value type $type in $name")
+                onEntry(userKey, seq, type == 0, value)
             }
         }
     }
@@ -535,21 +546,24 @@ object RimeMigration {
         }
     }
 
-    private fun iterateSstBlock(block: ByteArray, onEntry: (ByteArray, ByteArray) -> Unit) {
-        if (block.size < 4) return
+    @Throws(IOException::class)
+    private fun iterateSstBlock(name: String, block: ByteArray, onEntry: (ByteArray, ByteArray) -> Unit) {
+        if (block.size < 4) throw IOException("Truncated SSTable block in $name")
         val numRestarts = readLittleInt(block, block.size - 4)
-        if (numRestarts < 0) return
+        if (numRestarts < 0) throw IOException("Negative restart count in $name")
         val limitLong = block.size.toLong() - 4L - numRestarts.toLong() * 4L
-        if (limitLong < 0L || limitLong > block.size.toLong()) return
+        if (limitLong < 0L || limitLong > block.size.toLong()) throw IOException("Corrupt restart array in $name")
         val r = Reader(block, 0, limitLong.toInt())
         var prevKey = ByteArray(0)
         while (r.hasMore()) {
-            val shared = r.readVarint32() ?: break
-            val nonShared = r.readVarint32() ?: break
-            val valueLen = r.readVarint32() ?: break
-            if (shared < 0 || nonShared < 0 || valueLen < 0 || shared > prevKey.size) break
-            val delta = r.readBytes(nonShared) ?: break
-            val value = r.readBytes(valueLen) ?: break
+            val shared = r.readVarint32() ?: throw IOException("Truncated shared length in $name")
+            val nonShared = r.readVarint32() ?: throw IOException("Truncated non-shared length in $name")
+            val valueLen = r.readVarint32() ?: throw IOException("Truncated value length in $name")
+            if (shared < 0 || nonShared < 0 || valueLen < 0 || shared > prevKey.size) {
+                throw IOException("Corrupt entry header in $name")
+            }
+            val delta = r.readBytes(nonShared) ?: throw IOException("Truncated key delta in $name")
+            val value = r.readBytes(valueLen) ?: throw IOException("Truncated value in $name")
             val key = ByteArray(shared + nonShared)
             System.arraycopy(prevKey, 0, key, 0, shared)
             System.arraycopy(delta, 0, key, shared, nonShared)
@@ -558,40 +572,51 @@ object RimeMigration {
         }
     }
 
-    private fun readWalRecords(data: ByteArray): List<ByteArray> {
+    @Throws(IOException::class)
+    private fun readWalRecords(name: String, data: ByteArray): List<ByteArray> {
         val out = ArrayList<ByteArray>()
         var blockStart = 0
         val frag = ByteArrayOutputStream()
         var inFrag = false
         while (blockStart < data.size) {
             val blockEnd = minOf(blockStart + WAL_BLOCK_SIZE, data.size)
+            val isLastBlock = blockEnd == data.size
             var pos = blockStart
             while (pos + 7 <= blockEnd) {
                 val len = (data[pos + 4].toInt() and 0xFF) or ((data[pos + 5].toInt() and 0xFF) shl 8)
                 val type = data[pos + 6].toInt() and 0xFF
                 if (type == 0 && len == 0) break // zero-padded tail
-                if (pos + 7 + len > blockEnd) break
-                when (type) {
-                    1 -> { // FULL
+                if (type !in 1..4) throw IOException("Invalid WAL record type $type in $name")
+                if (pos + 7 + len > blockEnd) {
+                    // LevelDB allows a truncated final WAL record at EOF after an interrupted write.
+                    if (isLastBlock) {
                         inFrag = false
                         frag.reset()
+                        return out
+                    }
+                    throw IOException("Corrupt WAL record length $len in $name")
+                }
+                when (type) {
+                    1 -> { // FULL
+                        if (inFrag) throw IOException("Unfinished WAL fragment before FULL record in $name")
                         out += data.copyOfRange(pos + 7, pos + 7 + len)
                     }
                     2 -> { // FIRST
+                        if (inFrag) throw IOException("Unfinished WAL fragment before FIRST record in $name")
                         frag.reset()
                         frag.write(data, pos + 7, len)
                         inFrag = true
                     }
                     3 -> { // MIDDLE
-                        if (inFrag) frag.write(data, pos + 7, len)
+                        if (!inFrag) throw IOException("Unexpected WAL MIDDLE record in $name")
+                        frag.write(data, pos + 7, len)
                     }
                     4 -> { // LAST
-                        if (inFrag) {
-                            frag.write(data, pos + 7, len)
-                            out += frag.toByteArray()
-                            frag.reset()
-                            inFrag = false
-                        }
+                        if (!inFrag) throw IOException("Unexpected WAL LAST record in $name")
+                        frag.write(data, pos + 7, len)
+                        out += frag.toByteArray()
+                        frag.reset()
+                        inFrag = false
                     }
                 }
                 pos += 7 + len
@@ -601,27 +626,27 @@ object RimeMigration {
         return out
     }
 
-    private fun readWalFile(data: ByteArray, onEntry: (ByteArray, Long, Boolean, ByteArray) -> Unit) {
-        for (batch in readWalRecords(data)) {
-            if (batch.size < 12) continue
+    @Throws(IOException::class)
+    private fun readWalFile(name: String, data: ByteArray, onEntry: (ByteArray, Long, Boolean, ByteArray) -> Unit) {
+        for (batch in readWalRecords(name, data)) {
+            if (batch.size < 12) throw IOException("Truncated WAL WriteBatch in $name")
             var seq = readLittleLong(batch, 0)
             val count = readLittleInt(batch, 8)
-            if (count < 0) continue
+            if (count < 0) throw IOException("Negative WriteBatch count in $name")
             val r = Reader(batch, 12, batch.size)
             for (i in 0 until count) {
-                if (!r.hasMore()) break
-                val type = r.readByte() ?: break
+                val type = r.readByte() ?: throw IOException("Truncated WriteBatch op in $name")
                 when (type) {
                     1 -> { // Put
-                        val key = r.readLengthPrefixed() ?: break
-                        val value = r.readLengthPrefixed() ?: break
+                        val key = r.readLengthPrefixed() ?: throw IOException("Truncated WriteBatch key in $name")
+                        val value = r.readLengthPrefixed() ?: throw IOException("Truncated WriteBatch value in $name")
                         onEntry(key, seq, false, value)
                     }
                     0 -> { // Delete
-                        val key = r.readLengthPrefixed() ?: break
+                        val key = r.readLengthPrefixed() ?: throw IOException("Truncated WriteBatch delete key in $name")
                         onEntry(key, seq, true, ByteArray(0))
                     }
-                    else -> break
+                    else -> throw IOException("Unknown WriteBatch op $type in $name")
                 }
                 seq++
             }

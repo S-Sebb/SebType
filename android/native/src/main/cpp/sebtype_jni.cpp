@@ -435,6 +435,12 @@ void forget(JNIEnv *, jclass, jint l) {
   if (Engine *e = core->engine(lang(l))) e->forget();
 }
 
+jstring forgetError(JNIEnv *env, jclass, jint l) {
+  std::lock_guard g(lock);
+  Engine *e = core->running(lang(l));
+  return jstr(env, e ? e->forgetError() : std::string{});
+}
+
 jbyteArray importUserDictionary(JNIEnv *env, jclass, jbyteArray text) {
   std::string in(env->GetArrayLength(text), '\0');
   env->GetByteArrayRegion(text, 0, static_cast<jsize>(in.size()), reinterpret_cast<jbyte *>(in.data()));
@@ -501,6 +507,7 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *javaVm, void *) {
       {"deploy", "(I)V", reinterpret_cast<void *>(deploy)},
       {"save", "(I)V", reinterpret_cast<void *>(save)},
       {"forget", "(I)V", reinterpret_cast<void *>(forget)},
+      {"forgetError", "(I)Ljava/lang/String;", reinterpret_cast<void *>(forgetError)},
       {"importMozcUserDictionary", "([B)[B", reinterpret_cast<void *>(importUserDictionary)},
   };
   jclass cls = env->FindClass("dev/sebb/sebtype/core/NativeCore");

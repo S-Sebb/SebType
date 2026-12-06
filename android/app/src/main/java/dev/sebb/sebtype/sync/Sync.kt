@@ -203,8 +203,8 @@ object Sync {
      * SebType's PinyinEngine learned-words sync file: uploaded under `.userdb.txt` so existing sync servers
      * accept it unchanged (just like [ChineseWordSync.FILE]), and stored locally as `sync/<dev>/zh_learned.txt`
      * where `core/src/pinyin_store.cpp` reads it. A Rime-compatible `rime_ice.userdb.txt` snapshot is also
-     * uploaded alongside it so PCs still running Rime receive Android's new learned words and deletions during
-     * the platform rollout.
+     * uploaded alongside it so PCs still running Rime receive Android's newly learned words during the platform
+     * rollout (deletions stay on PinyinEngine peers due to librime's `|ours| < |theirs|` merge rule).
      */
     internal const val ZH_LEARNED_REMOTE = "zh_learned.userdb.txt"
     internal const val ZH_LEARNED_LOCAL = "zh_learned.txt"
@@ -429,8 +429,8 @@ object Sync {
         if(zhEntries.isNotEmpty() || ZH_LEARNED_REMOTE in uploaded) {
             zhUploads[ZH_LEARNED_REMOTE] = RimeMigration.formatLearnedTsv(zhEntries).toByteArray()
         }
-        // Also upload a Rime-compatible snapshot so PCs still on librime receive new Android picks & deletions
-        // (and forget() clears any previously uploaded rime_ice.userdb.txt on the server).
+        // Also upload a Rime-compatible snapshot so PCs still on librime receive new Android picks during the
+        // rollout (and forget() clears any previously uploaded rime_ice.userdb.txt on the server).
         if(zhEntries.isNotEmpty() || LEGACY_RIME_LEARNED in uploaded) {
             zhUploads[LEGACY_RIME_LEARNED] = RimeMigration.formatRimeUserdbSnapshot(zhEntries).toByteArray()
         }
