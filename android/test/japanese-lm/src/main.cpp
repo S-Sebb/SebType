@@ -200,7 +200,7 @@ int main(int argc, char **argv) {
 
     using clock = std::chrono::steady_clock;
     std::string line;
-    int nextHistoryFallbacks = 0;
+    int nextHistoryMismatches = 0;
     while (std::getline(in, line)) {
         const auto f = split(line, '\t');
         if (f.size() < 3) continue;
@@ -240,18 +240,21 @@ int main(int argc, char **argv) {
                     break;
                 }
             }
-            if (pick < 0) ++nextHistoryFallbacks;
-            const auto t0 = clock::now();
-            if (pick >= 0) {
-                engine->selectAt(pick);
-            } else if (!prevCands.empty()) {
-                engine->selectAt(0);
-            } else {
-                engine->flush();
+            if (pick < 0) {
+                ++nextHistoryMismatches;
+                out << "-2\t" << keys << "\t" << target << "\t\n";
+                continue;
             }
-            (void)engine->takeCommit();
+            const auto t0 = clock::now();
+            engine->selectAt(pick);
+            const std::string committed = engine->takeCommit();
             list = collectTouchCandidates(*engine, opt.top);
             const double us = std::chrono::duration<double, std::micro>(clock::now() - t0).count();
+            if (committed != prevSurface) {
+                ++nextHistoryMismatches;
+                out << "-2\t" << keys << "\t" << target << "\t\n";
+                continue;
+            }
             keysOut << "next " << us << "\n";
         } else {
             for (size_t i = 0; i < keys.size(); ++i) {
@@ -299,9 +302,9 @@ int main(int argc, char **argv) {
         out << rank << "\t" << keys << "\t" << target << "\t" << top3 << "\n";
     }
 
-    if (nextHistoryFallbacks > 0) {
-        std::cerr << "jabench: note: " << nextHistoryFallbacks
-                  << " next-word items fell back to rank-0 history commit (previous surface not in top 20)\n";
+    if (nextHistoryMismatches > 0) {
+        std::cerr << "jabench: note: " << nextHistoryMismatches
+                  << " next-word items skipped (rank=-2: intended preceding morpheme could not be committed)\n";
     }
     keysOut << "rss_kb " << peakRssKb() << "\n";
     return 0;

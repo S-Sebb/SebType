@@ -126,29 +126,36 @@ def summarise(out: str | Path, sets: str | Path = SETS) -> dict:
                 l.split("\t") for l in f.read_text(encoding="utf-8").splitlines() if l
             ]
             assert len(rows) == len(items), f"{f}: {len(rows)} of {len(items)} items"
-            ranks = [int(r[0]) for r in rows]
+            all_ranks = [int(r[0]) for r in rows]
+            scored_pairs = [
+                (it, r, rk) for it, r, rk in zip(items, rows, all_ranks) if rk != -2
+            ]
+            skipped = len(rows) - len(scored_pairs)
+            ranks = [rk for _, _, rk in scored_pairs]
             n = len(ranks)
 
             # Character Error Rate (CER %) of top-1 candidate vs target
             edits = 0
             chars = 0
-            for it, r in zip(items, rows):
+            for it, r, _ in scored_pairs:
                 tgt = it[2]
                 top1 = r[3].split("|")[0] if len(r) > 3 and r[3] else ""
                 edits += levenshtein(tgt, top1)
                 chars += len(tgt)
 
             m = {
-                "items": n,
+                "items": len(rows),
                 "top1": pct(sum(r == 0 for r in ranks), n),
                 "top3": pct(sum(0 <= r < 3 for r in ranks), n),
                 "page1": pct(sum(0 <= r < PAGE_SIZE for r in ranks), n),
                 "cer": round(100.0 * edits / chars, 2) if chars else 0.0,
             }
+            if skipped:
+                m["skipped"] = skipped
 
             if kind.startswith(("sent-", "long-")):
                 total_m = right_m = short = 0
-                for it, r in zip(items, rows):
+                for it, r, _ in scored_pairs:
                     top1 = r[3].split("|")[0] if len(r) > 3 and r[3] else ""
                     short += len(top1) < len(it[2])
                     if len(it) > 3 and it[3]:
@@ -161,9 +168,9 @@ def summarise(out: str | Path, sets: str | Path = SETS) -> dict:
 
             if kind in ("romaji-variants", "typo"):
                 kinds: dict[str, list[bool]] = {}
-                for it, r in zip(items, ranks):
+                for it, _, rk in scored_pairs:
                     k = it[3].split(":")[0] if len(it) > 3 and it[3] else "other"
-                    kinds.setdefault(k, []).append(r == 0)
+                    kinds.setdefault(k, []).append(rk == 0)
                 m["top1_by_kind"] = {
                     k: pct(sum(v), len(v)) for k, v in sorted(kinds.items())
                 }
@@ -340,9 +347,14 @@ def table(a: str | Path, b: str | Path) -> str:
             continue
         n = sa[ref_s][name]["items"]
         row(
-            f"Next word top-1 / top-3 / page-1 (zero-query, {src}, {n})",
+            f"Next word top-1 / top-3 / page-1† (zero-query, {src}, {n})",
             lambda s, nm=name: cell(
-                s, nm, lambda m: f"{m['top1']} / {m['top3']} / {m['page1']} %"
+                s,
+                nm,
+                lambda m: (
+                    f"{m['top1']} / {m['top3']} / {m['page1']} %"
+                    + (f" ({m['skipped']} skipped)" if m.get("skipped") else "")
+                ),
             ),
         )
 
@@ -414,8 +426,10 @@ def table(a: str | Path, b: str | Path) -> str:
 
     head = "| Measure (set, items) | " + " | ".join(STACKS[s] for s in stacks) + " |"
     note = (
-        "\n*In PC mode, multi-segment top-3 / page-1 alternatives vary only the focused first segment. "
-        "Zero-query next-word commits the immediately preceding morpheme via romaji + candidate selection."
+        "\n*In PC mode, multi-segment top-3 / page-1 alternatives vary only the focused first segment.\n"
+        "†Zero-query next-word is informational (excluded from `--bar` accuracy gating): touch Mozc commits "
+        "only the single preceding morpheme via romaji + candidate selection (rows whose committed text does "
+        "not match the intended morpheme are skipped rather than scored with wrong history)."
     )
     md = "\n".join([head, "|---|" + "---|" * len(stacks)] + rows) + note
     print(md)
@@ -441,109 +455,165 @@ BAR_PREDICT_SETS = ["predict-chat", "predict-news"]
 BAR_NEXT_SETS = ["next-chat", "next-news"]
 
 
+def _gate_sets(
+    ours: dict,
+    cand: str,
+    ref_stack: dict,
+    ref_name: str,
+    set_names: list[str],
+    slack: float,
+    checks: list[tuple[str, float, float, int]],
+) -> bool:
+    """Require every set in SET_NAMES in both OURS and REF_STACK; append top1/top3 checks."""
+    ok = True
+    for name in set_names:
+        if name not in ref_stack:
+            print(f"FAIL {name} missing from {ref_name}")
+            ok = False
+            continue
+        if name not in ours:
+            print(f"FAIL {name} missing from {cand}")
+            ok = False
+            continue
+        for k in ("top1", "top3"):
+            checks.append(
+                (
+                    f"{name} {k} >= {ref_name} - {slack}",
+                    ours[name][k],
+                    max(0.0, round(ref_stack[name][k] - slack, 2)),
+                    1,
+                )
+            )
+    return ok
+
+
+def _gate_latency(
+    ours: dict,
+    cand: str,
+    ref_stack: dict,
+    ref_name: str,
+    metric: str,
+    checks: list[tuple[str, float, float, int]],
+) -> bool:
+    """Require METRIC p95 in both OURS and REF_STACK and check p95 <= ref x BAR_TIME."""
+    ours_v = ours.get(metric)
+    base_v = ref_stack.get(metric)
+    if base_v is None or base_v[1] <= 0:
+        print(f"FAIL {metric} missing or zero in {ref_name}")
+        return False
+    if ours_v is None:
+        print(f"FAIL {metric} missing from {cand}")
+        return False
+    limit = max(
+        round(base_v[1] * BAR_TIME, 2),
+        round(base_v[1] + LATENCY_FLOOR_MS, 2),
+    )
+    checks.append((f"{metric} p95 <= {ref_name} x {BAR_TIME}", ours_v[1], limit, -1))
+    return True
+
+
 def bar(path: str | Path, cand: str | None = None, base: str | None = None) -> bool:
+    """Gate candidate stack against Mozc (0.0-pt slack, #565) and separately against ref (2.0-pt slack).
+
+    Protocol matrix:
+      - touch-only (cand has convert_ms is None): requires BAR_PC_SETS + BAR_PREDICT_SETS + key_ms + next_ms
+        against mozc-touch (does not require PC convert_ms).
+      - pc-only (explicit base='mozc-pc', or mozc-touch absent): requires BAR_PC_SETS + key_ms + convert_ms
+        against mozc-pc.
+      - combined (cand has convert_ms and mozc-touch is present): requires BAR_PC_SETS + key_ms + convert_ms
+        against mozc-pc AND BAR_PREDICT_SETS + next_ms against mozc-touch.
+    When 'ref' is also present in summary (and cand != 'ref'), a separate 2.0-pt regression gate runs
+    against 'ref' in addition to — never overriding or relaxing — the 0.0-pt Mozc parity gate.
+    Zero-query next-* accuracy is informational in table.md and not gated in --bar.
+    """
     summary = json.loads(Path(path).read_text(encoding="utf-8"))
     if cand is None:
         cand = "ja-core"
-    if base is None:
-        base = "ref" if "ref" in summary else "mozc-pc"
 
     if cand not in summary:
         print(f"FAIL bar: candidate stack {cand!r} missing from summary")
         return False
-    if base not in summary:
-        print(f"FAIL bar: baseline stack {base!r} missing from summary")
-        return False
-    if cand == base:
-        print(
-            f"FAIL bar: candidate and baseline stack must be distinct (both {cand!r})"
-        )
-        return False
 
     ours = summary[cand]
-    ref_pc = summary[base]
-    ref_touch = summary.get("mozc-touch", ref_pc)
-    # Issue #565: ships only if it at least matches Mozc (0 pts slack); allow BAR_POINTS slack only
-    # when gating against a previous model of the same engine (ref).
-    slack = 0.0 if base.startswith("mozc-") else BAR_POINTS
+    if base is not None:
+        if base not in summary:
+            print(f"FAIL bar: baseline stack {base!r} missing from summary")
+            return False
+        if cand == base:
+            print(
+                f"FAIL bar: candidate and baseline stack must be distinct (both {cand!r})"
+            )
+            return False
+
+    has_pc = "mozc-pc" in summary and cand != "mozc-pc"
+    has_touch = "mozc-touch" in summary and cand != "mozc-touch"
+    has_ref = "ref" in summary and cand != "ref"
+
+    if base is None and not (has_pc or has_touch or has_ref):
+        print("FAIL bar: no baseline stack (mozc-pc, mozc-touch, or ref) in summary")
+        return False
+
+    # Determine which protocol(s) the candidate is being evaluated on.
+    if base == "mozc-touch":
+        protocol = "touch"
+    elif base == "mozc-pc":
+        protocol = "pc"
+    elif ours.get("convert_ms") is None and has_touch:
+        protocol = "touch"
+    elif has_pc and has_touch:
+        protocol = "combined"
+    elif has_pc:
+        protocol = "pc"
+    elif has_touch:
+        protocol = "touch"
+    else:
+        protocol = "touch" if ours.get("convert_ms") is None else "pc"
 
     ok = True
-    checks = []
-    for name in BAR_PC_SETS:
-        if name not in ref_pc:
-            continue
-        if name not in ours:
-            print(f"FAIL {name} missing from {cand}")
-            ok = False
-            continue
-        for k in ("top1", "top3"):
-            checks.append(
-                (
-                    f"{name} {k} >= {base} - {slack}",
-                    ours[name][k],
-                    max(0.0, ref_pc[name][k] - slack),
-                    1,
-                )
-            )
-    for name in BAR_PREDICT_SETS:
-        if name not in ref_touch:
-            continue
-        if name not in ours:
-            print(f"FAIL {name} missing from {cand}")
-            ok = False
-            continue
-        for k in ("top1", "top3"):
-            checks.append(
-                (
-                    f"{name} {k} >= touch - {slack}",
-                    ours[name][k],
-                    max(0.0, ref_touch[name][k] - slack),
-                    1,
-                )
-            )
-    for name in BAR_NEXT_SETS:
-        if name not in ref_touch:
-            continue
-        if name not in ours:
-            print(f"FAIL {name} missing from {cand}")
-            ok = False
-            continue
-        checks.append(
-            (
-                f"{name} top3 >= touch - {slack}",
-                ours[name]["top3"],
-                max(0.0, ref_touch[name]["top3"] - slack),
-                1,
-            )
+    checks: list[tuple[str, float, float, int]] = []
+
+    # 1. Mozc parity gate (strict 0.0-pt slack; never superseded by ref).
+    if base in (None, "mozc-pc") and protocol in ("pc", "combined"):
+        if not has_pc:
+            print("FAIL bar: mozc-pc missing from summary")
+            return False
+        ok &= _gate_sets(
+            ours, cand, summary["mozc-pc"], "mozc-pc", BAR_PC_SETS, 0.0, checks
         )
-    # Gate key_ms against the protocol-matching Mozc stack (touch if cand has no Space convert_ms),
-    # convert_ms against base (ref/mozc-pc), and next_ms against touch (ref/mozc-touch).
-    key_ref = (
-        ref_touch
-        if (ours.get("convert_ms") is None and ref_touch is not ref_pc)
-        else ref_pc
-    )
-    key_label = "touch" if key_ref is not ref_pc else base
-    latency_refs = (
-        ("key_ms", key_ref, key_label),
-        ("convert_ms", ref_pc, base),
-        ("next_ms", ref_touch, "touch" if ref_touch is not ref_pc else base),
-    )
-    for k, ref_stack, ref_label in latency_refs:
-        ours_v = ours.get(k)
-        base_v = ref_stack.get(k)
-        if base_v is not None and base_v[1] > 0:
-            if ours_v is None:
-                print(f"FAIL {k} missing from {cand}")
-                ok = False
-                continue
-            limit = max(
-                round(base_v[1] * BAR_TIME, 2),
-                round(base_v[1] + LATENCY_FLOOR_MS, 2),
+        ok &= _gate_latency(ours, cand, summary["mozc-pc"], "mozc-pc", "key_ms", checks)
+        ok &= _gate_latency(
+            ours, cand, summary["mozc-pc"], "mozc-pc", "convert_ms", checks
+        )
+
+    if base in (None, "mozc-touch") and protocol in ("touch", "combined"):
+        if not has_touch:
+            print("FAIL bar: mozc-touch missing from summary")
+            return False
+        touch_sets = (
+            BAR_PC_SETS + BAR_PREDICT_SETS if protocol == "touch" else BAR_PREDICT_SETS
+        )
+        ok &= _gate_sets(
+            ours, cand, summary["mozc-touch"], "mozc-touch", touch_sets, 0.0, checks
+        )
+        if protocol == "touch":
+            ok &= _gate_latency(
+                ours, cand, summary["mozc-touch"], "mozc-touch", "key_ms", checks
             )
-            checks.append(
-                (f"{k} p95 <= {ref_label} x {BAR_TIME}", ours_v[1], limit, -1)
-            )
+        ok &= _gate_latency(
+            ours, cand, summary["mozc-touch"], "mozc-touch", "next_ms", checks
+        )
+
+    # 2. Separate ref regression gate (2.0-pt slack; runs in addition to Mozc, never replaces it).
+    if has_ref and base in (None, "ref"):
+        ref_sets = BAR_PC_SETS if protocol == "pc" else BAR_PC_SETS + BAR_PREDICT_SETS
+        ok &= _gate_sets(
+            ours, cand, summary["ref"], "ref", ref_sets, BAR_POINTS, checks
+        )
+        ok &= _gate_latency(ours, cand, summary["ref"], "ref", "key_ms", checks)
+        if protocol in ("pc", "combined"):
+            ok &= _gate_latency(ours, cand, summary["ref"], "ref", "convert_ms", checks)
+        if protocol in ("touch", "combined"):
+            ok &= _gate_latency(ours, cand, summary["ref"], "ref", "next_ms", checks)
 
     if not checks:
         print("FAIL bar: no comparable sets or latency metrics found")

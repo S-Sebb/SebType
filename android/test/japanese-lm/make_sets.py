@@ -1,13 +1,12 @@
 """Makes the Japanese harness's sets (#565) from held-out, openly licensed text (strict zero-NC, zero-GPL).
 
-  make_sets.py SRC_DIR OUT_DIR [--dev] [--mozc-words PATH]
+  make_sets.py SRC_DIR OUT_DIR [--dev] [--mozc-words PATH] [--exclude-corpus CORPUS_DIR]
 
 SRC_DIR holds the downloaded open Japanese sources:
   - jawikinews-20261101.xml.bz2                 (CC BY 2.5; newest 200 test, next 400 dev, rest train)
-  - tatoeba/jpn_sentences_detailed-*.tsv.bz2    (CC BY 2.0 FR; deterministic md5 split)
+  - tatoeba/jpn_sentences_detailed-*.tsv.bz2    (CC BY 2.0 FR; deterministic md5 split on normalized text)
   - oasst2/2023-11-05_oasst2_all.messages.jsonl.gz (Apache-2.0; deterministic md5 split by tree id)
   - wikimisc/jawikivoyage-20261101.xml.bz2      (CC BY-SA 4.0; deterministic md5 split by page id)
-  - wikimisc/jawikiquote-20261101.xml.bz2       (CC BY-SA 4.0; deterministic md5 split by page id)
   - wikimisc/jawikibooks-20261101.xml.bz2       (CC BY-SA 4.0; deterministic md5 split by page id)
   - wikipedia/20231101.ja/*.parquet             (CC BY-SA 4.0; deterministic md5 split by article id)
 
@@ -44,7 +43,6 @@ HELD = {
     "tatoeba": (500, 500),  # 5 % test, 5 % dev, 90 % train
     "oasst2": (1500, 1500),  # 15 % test, 15 % dev, 70 % train
     "wikivoyage": (300, 300),  # 3 % test, 3 % dev, 94 % train
-    "wikiquote": (300, 300),  # 3 % test, 3 % dev, 94 % train
     "wikibooks": (300, 300),  # 3 % test, 3 % dev, 94 % train
     "wikipedia": (100, 100),  # 1 % test, 1 % dev, 98 % train
 }
@@ -63,6 +61,10 @@ RE_KATA_CHAR = re.compile(r"[\u30a1-\u30f6]")
 RE_KATA_ONLY = re.compile(r"^[\u30a1-\u30f6ー]+$")
 RE_KANA_ONLY = re.compile(r"^[\u3041-\u3096\u30a1-\u30f6ー]+$")
 RE_JA_CLAUSE = re.compile(r"[\u3041-\u3096\u30a1-\u30f6\u4e00-\u9fffー々〆]+")
+RE_PRECEDING_ALNUM = re.compile(r"[0-9A-Za-z０-９Ａ-Ｚａ-ｚ]")
+RE_NORM_STRIP = re.compile(
+    r"[\s。、．，,.!！?？「」『』（）()［］\[\]・…―〜～：:；;\"'‘’“”\-_/]+"
+)
 RE_BAD = re.compile(r"https?:|www\.|[`{}<>|@#\\^~_\[\]=*]|\.\w{2,4}/")
 RE_REF = re.compile(
     r"<ref[^>]*>.*?</ref>|<ref[^/>]*/>|<!--.*?-->", re.DOTALL | re.IGNORECASE
@@ -608,36 +610,58 @@ def load_jawikinews(path: Path) -> dict[str, list[tuple[int, str, list[str]]]]:
     return {"test": arts[:200], "dev": arts[200:600], "train": arts[600:]}
 
 
+def norm_dedup_key(s: str) -> str:
+    """Punctuation- and whitespace-stripped normalized form for train/dev/test deduplication."""
+    return RE_NORM_STRIP.sub("", s)
+
+
+def _add_train_norms(norms: set[str], text: str) -> None:
+    nk = norm_dedup_key(text)
+    if len(nk) >= 4:
+        norms.add(nk)
+    for m in RE_JA_CLAUSE.finditer(text):
+        c = m.group(0)
+        if len(c) >= 4:
+            norms.add(c)
+
+
 def load_tatoeba(
-    src: Path, target_split: str
-) -> tuple[list[str], dict[str, tuple[str, str]]]:
+    src: Path, target_split: str, train_norms: set[str]
+) -> list[tuple[str, tuple[str, str, str]]]:
     files = sorted((src / "tatoeba").glob("jpn_sentences_detailed*.tsv.bz2"))
     if not files:
         raise SystemExit(f"missing tatoeba export in {src / 'tatoeba'}")
-    out, seen, meta = [], set(), {}
+    out, seen = [], set()
     with bz2.open(files[-1], "rt", encoding="utf-8") as f:
         for line in f:
             parts = line.rstrip("\n").split("\t")
             if len(parts) < 3:
                 continue
             c = clean_line(parts[2])
-            if not c or c in seen:
+            if not c:
                 continue
-            seen.add(c)
-            # Hash on normalized text (not Tatoeba ID) so duplicate sentences under different IDs
-            # always land in the same split (guaranteed zero train/dev/test text leakage).
-            if split("tatoeba", c) == target_split:
-                out.append(c)
+            nk = norm_dedup_key(c)
+            if not nk or nk in seen:
+                continue
+            seen.add(nk)
+            # Hash on punctuation-stripped normalized text (not Tatoeba ID) so punctuation variants
+            # and duplicate IDs always land in the same split (zero train/dev/test text leakage).
+            sp = split("tatoeba", nk)
+            if sp == target_split:
                 author = (
                     parts[3]
                     if len(parts) > 3 and parts[3] and parts[3] != r"\N"
                     else "anonymous"
                 )
-                meta[c] = (parts[0], author)
-    return out, meta
+                out.append((c, ("tatoeba", parts[0], author)))
+            elif sp == "train":
+                _add_train_norms(train_norms, c)
+    return out
 
 
-def load_oasst2(src: Path, target_split: str) -> list[str]:
+def load_oasst2(
+    src: Path, target_split: str, train_norms: set[str]
+) -> list[tuple[str, tuple[str, str, str]]]:
     path = src / "oasst2/2023-11-05_oasst2_all.messages.jsonl.gz"
     if not path.is_file():
         raise SystemExit(f"missing oasst2 at {path}")
@@ -647,16 +671,24 @@ def load_oasst2(src: Path, target_split: str) -> list[str]:
             row = json.loads(line)
             if row.get("lang") != "ja" or row.get("deleted"):
                 continue
-            if split("oasst2", str(row["message_tree_id"])) != target_split:
+            tree_id = str(row["message_tree_id"])
+            sp = split("oasst2", tree_id)
+            if sp not in (target_split, "train"):
                 continue
             for p in row.get("text", "").splitlines():
                 c = clean_line(p)
-                if c:
-                    out.append(c)
+                if not c:
+                    continue
+                if sp == target_split:
+                    out.append((c, ("oasst2", tree_id, "")))
+                else:
+                    _add_train_norms(train_norms, c)
     return out
 
 
-def load_wikimisc(src: Path, name: str, target_split: str) -> list[str]:
+def load_wikimisc(
+    src: Path, name: str, target_split: str, train_norms: set[str]
+) -> list[tuple[str, tuple[str, str, str]]]:
     files = sorted((src / "wikimisc").glob(f"ja{name}-*.xml.bz2"))
     if not files:
         return []
@@ -668,14 +700,24 @@ def load_wikimisc(src: Path, name: str, target_split: str) -> list[str]:
                 continue
             if el.findtext(f"{ns}ns") == "0" and el.find(f"{ns}redirect") is None:
                 pid = el.findtext(f"{ns}id") or ""
-                if split(name, pid) == target_split:
+                sp = split(name, pid)
+                if sp in (target_split, "train"):
+                    title = el.findtext(f"{ns}title") or ""
                     text = el.findtext(f"{ns}revision/{ns}text") or ""
-                    out.extend(strip_wikitext(html.unescape(text)))
+                    ps = strip_wikitext(html.unescape(text))
+                    if sp == target_split:
+                        for p in ps:
+                            out.append((p, (name, pid, title)))
+                    else:
+                        for p in ps:
+                            _add_train_norms(train_norms, p)
             el.clear()
     return out
 
 
-def load_wikipedia(src: Path, target_split: str, max_docs: int = 800) -> list[str]:
+def load_wikipedia(
+    src: Path, target_split: str, max_docs: int = 800
+) -> list[tuple[str, tuple[str, str, str]]]:
     files = sorted((src / "wikipedia/20231101.ja").glob("*.parquet"))
     if not files:
         return []
@@ -684,17 +726,19 @@ def load_wikipedia(src: Path, target_split: str, max_docs: int = 800) -> list[st
     out = []
     docs = 0
     for f in files:
-        table = pq.read_table(f, columns=["id", "text"])
+        table = pq.read_table(f, columns=["id", "title", "text"])
         ids = table["id"].to_pylist()
+        titles = table["title"].to_pylist()
         texts = table["text"].to_pylist()
-        for doc_id, text in zip(ids, texts):
+        for doc_id, title, text in zip(ids, titles, texts):
             if split("wikipedia", str(doc_id)) != target_split:
                 continue
             docs += 1
+            prov = ("wikipedia", str(doc_id), title or "")
             for p in text.split("\n"):
                 c = clean_line(p)
                 if c and len(c) >= 15:
-                    out.append(c)
+                    out.append((c, prov))
             if docs >= max_docs:
                 return out
     return out
@@ -859,15 +903,29 @@ def unique(items: list, n: int, key, partial: bool = False) -> list:
 
 
 def extract_clauses(
-    rng, tokenizer, texts: list[str], lo: int, hi: int, b_lo: int, b_hi: int
+    rng,
+    tokenizer,
+    docs: list[tuple[str, tuple[str, str, str]]],
+    lo: int,
+    hi: int,
+    b_lo: int,
+    b_hi: int,
+    train_norms: set[str],
 ):
     out = []
-    for text in texts:
+    for text, prov in docs:
         for m in RE_JA_CLAUSE.finditer(text):
+            start = m.start()
+            # Skip clause fragments immediately preceded by an ASCII/fullwidth digit or ASCII letter
+            # (e.g. "17日間", "5人", "８時") where counter readings depend on the stripped number.
+            if start > 0 and RE_PRECEDING_ALNUM.fullmatch(text[start - 1]):
+                continue
             c = m.group(0)
             if not (lo <= len(c) <= hi):
                 continue
             if not RE_KANJI.search(c) and not RE_KATA_CHAR.search(c):
+                continue
+            if norm_dedup_key(c) in train_norms:
                 continue
             res = analyze_clause(tokenizer, c)
             if not res:
@@ -875,28 +933,36 @@ def extract_clauses(
             surfaces, hira, rom, bunsetsu = res
             if not (b_lo <= bunsetsu <= b_hi):
                 continue
-            start = m.start()
             ctx = text[max(0, start - CONTEXT) : start]
-            out.append((ctx, c, rom, " ".join(surfaces), hira))
+            out.append((ctx, c, rom, " ".join(surfaces), hira, prov))
     rng.shuffle(out)
     return out
 
 
-def extract_predict(rng, tokenizer, texts: list[str]):
-    """Content words/phrases (SplitMode.C) with >= 4 moras, typed as 2-5 mora prefix without Space."""
+def extract_predict(rng, tokenizer, docs: list[tuple[str, tuple[str, str, str]]]):
+    """Complete content words (SplitMode.C) with >= 4 moras, typed as 2-5 mora prefix without Space."""
     out = []
-    for text in texts:
+    for text, prov in docs:
         ms = list(tokenizer.tokenize(text, sudachipy.SplitMode.C))
         at = 0
         here = []
         for m in ms:
             surf = m.surface()
             pos = m.part_of_speech()
+            preceded_by_alnum = at > 0 and bool(
+                RE_PRECEDING_ALNUM.fullmatch(text[at - 1])
+            )
+            # Require complete standalone/dictionary forms for verbs and adjectives (exclude chopped
+            # inflected stems like 行わ, 呈し, 仰い, 取り組ん, 遅かっ that no IME offers standalone).
+            complete_form = pos[0] not in ("動詞", "形容詞") or (
+                len(pos) > 5 and pos[5].startswith(("終止形", "連体形"))
+            )
             if (
-                pos[0] in ("名詞", "動詞", "形容詞", "形状詞", "副詞")
+                not preceded_by_alnum
+                and complete_form
+                and pos[0] in ("名詞", "動詞", "形容詞", "形状詞", "副詞")
                 and pos[1] != "非自立可能"
                 and len(surf) >= 2
-                and not (pos[0] in ("動詞", "形容詞") and surf[-1] in ("ん", "っ"))
                 and RE_JA_CLAUSE.fullmatch(surf)
                 and (RE_KANJI.search(surf) or RE_KATA_ONLY.fullmatch(surf))
             ):
@@ -908,14 +974,13 @@ def extract_predict(rng, tokenizer, texts: list[str]):
                         if max_p >= 2:
                             p_len = rng.randint(2, max_p)
                             prefix_hira = "".join(moras[:p_len])
-                            # Avoid ambiguous trailing sokuon in prefix
                             if not prefix_hira.endswith("っ"):
                                 keys = hira_to_romaji(prefix_hira)
                                 full_rom = hira_to_romaji(h)
                                 if keys and full_rom and len(keys) >= 3:
                                     ctx = text[max(0, at - CONTEXT) : at]
                                     here.append(
-                                        (ctx, keys, surf, f"{p_len}m:{full_rom}")
+                                        (ctx, keys, surf, f"{p_len}m:{full_rom}", prov)
                                     )
             at += len(surf)
         if here:
@@ -924,7 +989,9 @@ def extract_predict(rng, tokenizer, texts: list[str]):
     return out
 
 
-def extract_next(rng, tokenizer, texts: list[str], per_text: int):
+def extract_next(
+    rng, tokenizer, docs: list[tuple[str, tuple[str, str, str]]], per_text: int
+):
     """Next meaningful word after context (empty keys).
 
     Stores the immediately preceding Sudachi morpheme's `romaji|surface` in the note column so
@@ -932,7 +999,7 @@ def extract_next(rng, tokenizer, texts: list[str], per_text: int):
     giving Mozc's zero-query bigram predictor a valid (history_key, history_value) segment.
     """
     out = []
-    for text in texts:
+    for text, prov in docs:
         ms = list(tokenizer.tokenize(text, sudachipy.SplitMode.B))
         at = 0
         here = []
@@ -960,7 +1027,7 @@ def extract_next(rng, tokenizer, texts: list[str], per_text: int):
                     and prev_rom.isascii()
                     and "|" not in prev_surf
                 ):
-                    here.append((ctx, surf, f"{prev_rom}|{prev_surf}"))
+                    here.append((ctx, surf, f"{prev_rom}|{prev_surf}", prov))
             at += len(surf)
         if here:
             out.extend(rng.sample(here, min(per_text, len(here))))
@@ -968,9 +1035,9 @@ def extract_next(rng, tokenizer, texts: list[str], per_text: int):
     return out
 
 
-def extract_katakana(rng, tokenizer, texts: list[str]):
+def extract_katakana(rng, tokenizer, docs: list[tuple[str, tuple[str, str, str]]]):
     out = []
-    for text in texts:
+    for text, prov in docs:
         ms = list(tokenizer.tokenize(text, sudachipy.SplitMode.C))
         at = 0
         for m in ms:
@@ -989,15 +1056,15 @@ def extract_katakana(rng, tokenizer, texts: list[str]):
                 rom = hira_to_romaji(h)
                 if rom and rom.isascii():
                     ctx = text[max(0, at - CONTEXT) : at]
-                    out.append((ctx, rom, surf, "katakana"))
+                    out.append((ctx, rom, surf, "katakana", prov))
             at += len(surf)
     rng.shuffle(out)
     return out
 
 
-def extract_proper_nouns(rng, tokenizer, texts: list[str]):
+def extract_proper_nouns(rng, tokenizer, docs: list[tuple[str, tuple[str, str, str]]]):
     out = []
-    for text in texts:
+    for text, prov in docs:
         ms = list(tokenizer.tokenize(text, sudachipy.SplitMode.C))
         at = 0
         for m in ms:
@@ -1016,15 +1083,15 @@ def extract_proper_nouns(rng, tokenizer, texts: list[str]):
                     if rom and rom.isascii():
                         ctx = text[max(0, at - CONTEXT) : at]
                         sub = pos[2] if len(pos) > 2 else "固有名詞"
-                        out.append((ctx, rom, surf, sub))
+                        out.append((ctx, rom, surf, sub, prov))
             at += len(surf)
     rng.shuffle(out)
     return out
 
 
-def extract_hiragana_stay(rng, tokenizer, texts: list[str]):
+def extract_hiragana_stay(rng, tokenizer, docs: list[tuple[str, tuple[str, str, str]]]):
     out = []
-    for text in texts:
+    for text, prov in docs:
         ms = list(tokenizer.tokenize(text, sudachipy.SplitMode.C))
         at = 0
         for m in ms:
@@ -1033,7 +1100,7 @@ def extract_hiragana_stay(rng, tokenizer, texts: list[str]):
                 rom = hira_to_romaji(surf)
                 if rom and rom.isascii():
                     ctx = text[max(0, at - CONTEXT) : at]
-                    out.append((ctx, rom, surf, "hiragana-stay"))
+                    out.append((ctx, rom, surf, "hiragana-stay", prov))
             at += len(surf)
     rng.shuffle(out)
     return out
@@ -1041,63 +1108,60 @@ def extract_hiragana_stay(rng, tokenizer, texts: list[str]):
 
 def make_romaji_variants(rng, clauses: list[tuple], n_per_kind: int) -> list[tuple]:
     """Stratified romaji variant set: nasal (n/nn/n'), kunrei, small_kana (l/x), sokuon."""
-    # Use shorter clauses/words (<= 16 chars) so the variant is the focus.
     pool = [x for x in clauses if len(x[1]) <= 16]
     rng.shuffle(pool)
 
-    # 1. nasal: words/clauses containing ん -> apply n', nn before consonant, or single n before non-n/y consonant
+    # 1. nasal
     nasal_rows = []
-    for ctx, target, _rom, _note, hira in pool:
+    for ctx, target, _rom, _note, hira, prov in pool:
         if "ん" not in hira:
             continue
-        # Pick a nasal style variant explicitly
         variant_choice = rng.choice(["n_apos", "nn_cons", "n_end"])
         keys = _apply_nasal_variant(hira, variant_choice)
         if keys:
-            nasal_rows.append((ctx, keys, target, f"nasal:{variant_choice}"))
+            nasal_rows.append((ctx, keys, target, f"nasal:{variant_choice}", prov))
     nasal = unique(nasal_rows, n_per_kind, lambda x: x[2], partial=True)
 
-    # 2. kunrei: clauses containing し/ち/つ/ふ/じ/しゃ/ちゃ/じゃ -> typed in Kunrei-shiki
+    # 2. kunrei
     kunrei_rows = []
-    for ctx, target, hep_rom, _note, hira in pool:
+    for ctx, target, hep_rom, _note, hira, prov in pool:
         k_rom = hira_to_romaji(hira, style="kunrei")
         if k_rom and k_rom != hep_rom:
-            kunrei_rows.append((ctx, k_rom, target, "kunrei"))
+            kunrei_rows.append((ctx, k_rom, target, "kunrei", prov))
     kunrei = unique(kunrei_rows, n_per_kind, lambda x: x[2], partial=True)
 
-    # 3. small_kana: clauses containing small kana (ゃ/ゅ/ょ/ぁ/ぃ/ぅ/ぇ/ぉ) typed with explicit l*/x*
+    # 3. small_kana
     small_rows = []
-    for ctx, target, hep_rom, _note, hira in pool:
+    for ctx, target, hep_rom, _note, hira, prov in pool:
         if not any(ch in SMALL_KANA_MAP for ch in hira):
             continue
         pref = rng.choice([0, 1])  # 0 = l*, 1 = x*
         keys = _apply_small_kana_variant(hira, pref)
         if keys and keys != hep_rom:
             tag = "small_l" if pref == 0 else "small_x"
-            small_rows.append((ctx, keys, target, tag))
+            small_rows.append((ctx, keys, target, tag, prov))
     small = unique(small_rows, n_per_kind, lambda x: x[2], partial=True)
 
-    # 4. sokuon: clauses containing っ -> typed with ltu/xtu/ltsu/xtsu or tch/cc
+    # 4. sokuon
     sokuon_rows = []
-    for ctx, target, hep_rom, _note, hira in pool:
+    for ctx, target, hep_rom, _note, hira, prov in pool:
         if "っ" not in hira:
             continue
         style = rng.choice(["ltsu", "xtu", "ltu", "xtsu", "tch_cc"])
         keys = _apply_sokuon_variant(hira, style)
         if keys and keys != hep_rom:
-            sokuon_rows.append((ctx, keys, target, f"sokuon:{style}"))
+            sokuon_rows.append((ctx, keys, target, f"sokuon:{style}", prov))
     sokuon = unique(sokuon_rows, n_per_kind, lambda x: x[2], partial=True)
 
-    # If tch_cc was rare and sokuon came up short, top up with explicit ltu/xtu/ltsu/xtsu
     if len(sokuon) < n_per_kind:
         have = {x[2] for x in sokuon}
-        for ctx, target, hep_rom, _note, hira in pool:
+        for ctx, target, hep_rom, _note, hira, prov in pool:
             if "っ" not in hira or target in have:
                 continue
             style = rng.choice(["ltsu", "xtu", "ltu", "xtsu"])
             keys = _apply_sokuon_variant(hira, style)
             if keys and keys != hep_rom:
-                sokuon.append((ctx, keys, target, f"sokuon:{style}"))
+                sokuon.append((ctx, keys, target, f"sokuon:{style}", prov))
                 have.add(target)
                 if len(sokuon) == n_per_kind:
                     break
@@ -1295,12 +1359,12 @@ def make_typos(rng, clauses: list[tuple], n_total: int) -> list[tuple]:
     rows = []
     for kind in kinds:
         got = 0
-        for ctx, target, rom, _note, _hira in pool:
+        for ctx, target, rom, _note, _hira, prov in pool:
             if target in used:
                 continue
             bad = inject_typo(rng, rom, kind)
             if bad and bad != rom:
-                rows.append((ctx, bad, target, kind))
+                rows.append((ctx, bad, target, kind, prov))
                 used.add(target)
                 got += 1
                 if got == n_each:
@@ -1351,7 +1415,7 @@ def write_tsv(path: Path, rows: list[tuple]):
 def main():
     if len(sys.argv) < 3:
         raise SystemExit(
-            "usage: make_sets.py SRC_DIR OUT_DIR [--dev] [--mozc-words PATH]"
+            "usage: make_sets.py SRC_DIR OUT_DIR [--dev] [--mozc-words PATH] [--exclude-corpus CORPUS_DIR]"
         )
     src = Path(sys.argv[1])
     out = Path(sys.argv[2])
@@ -1364,6 +1428,9 @@ def main():
         default_mw = Path(__file__).resolve().parent.parent / "mozc-words.tsv"
         if default_mw.is_file():
             mozc_words_path = default_mw
+    exclude_corpus = None
+    if "--exclude-corpus" in rest:
+        exclude_corpus = Path(rest[rest.index("--exclude-corpus") + 1])
 
     target_split = "dev" if dev else "test"
     prefix = "dev-" if dev else ""
@@ -1373,24 +1440,33 @@ def main():
     tokenizer = sudachipy.Dictionary().tokenizer()
 
     print(f"Loading sources for split={target_split}...", flush=True)
+    train_norms: set[str] = set()
     news_splits = load_jawikinews(src / "jawikinews-20261101.xml.bz2")
+    for _, _, ps in news_splits["train"]:
+        for p in ps:
+            _add_train_norms(train_norms, p)
     news_arts = news_splits[target_split]
-    news_texts = [p for _, _, ps in news_arts for p in ps]
+    news_docs = [
+        (p, ("wikinews", str(pid), title)) for pid, title, ps in news_arts for p in ps
+    ]
 
-    tatoeba_texts, tatoeba_meta = load_tatoeba(src, target_split)
     chat_pools = {
-        "tatoeba": tatoeba_texts,
-        "oasst2": load_oasst2(src, target_split),
-        "wikivoyage": load_wikimisc(src, "wikivoyage", target_split),
+        "tatoeba": load_tatoeba(src, target_split, train_norms),
+        "oasst2": load_oasst2(src, target_split, train_norms),
+        "wikivoyage": load_wikimisc(src, "wikivoyage", target_split, train_norms),
     }
-    wikiquote_texts = load_wikimisc(src, "wikiquote", target_split)
-    wikibooks_texts = load_wikimisc(src, "wikibooks", target_split)
-    wiki_texts = load_wikipedia(src, target_split, max_docs=1200)
+    wikibooks_docs = load_wikimisc(src, "wikibooks", target_split, train_norms)
+    wiki_docs = load_wikipedia(src, target_split, max_docs=1200)
+
+    if exclude_corpus and exclude_corpus.is_dir():
+        for cf in sorted(exclude_corpus.glob("*.txt")):
+            for line in cf.read_text(encoding="utf-8").splitlines():
+                _add_train_norms(train_norms, line)
 
     print(
-        f"Loaded: news={len(news_texts)} paras ({len(news_arts)} arts), "
+        f"Loaded: news={len(news_docs)} paras ({len(news_arts)} arts), "
         + ", ".join(f"{k}={len(v)}" for k, v in chat_pools.items())
-        + f", wikibooks={len(wikibooks_texts)}, wikipedia={len(wiki_texts)}",
+        + f", wikibooks={len(wikibooks_docs)}, wikipedia={len(wiki_docs)}, train_norms={len(train_norms)}",
         flush=True,
     )
 
@@ -1418,20 +1494,22 @@ def main():
             keys = f[2] if len(f) > 2 and f[2] else rom
             reported.append((ctx, keys, target, " ".join(surfaces)))
 
+    selected_provs: set[tuple[str, str, str]] = set()
+    clause_targets_for_overlap_check: list[tuple[str, str]] = []
     all_short_clauses = []
     for domain, pool, n_next, per_text in (
         ("chat", chat_pools, 1500, 2),
-        ("news", news_texts, 1000, 6),
+        ("news", news_docs, 1000, 6),
     ):
         # 1. sent-chat / sent-news: 6-24 chars, 1-3 bunsetsu
         if isinstance(pool, dict):
             short_by = {
-                s: extract_clauses(rng, tokenizer, p, 6, 24, 1, 3)
+                s: extract_clauses(rng, tokenizer, p, 6, 24, 1, 3, train_norms)
                 for s, p in pool.items()
             }
             short_clauses = mix(short_by, CHAT_QUOTA)
             long_by = {
-                s: extract_clauses(rng, tokenizer, p, 25, 55, 4, 10)
+                s: extract_clauses(rng, tokenizer, p, 25, 55, 4, 10, train_norms)
                 for s, p in pool.items()
             }
             long_clauses = mix(long_by, CHAT_QUOTA)
@@ -1442,77 +1520,102 @@ def main():
             }
             nxts = mix(next_by, CHAT_QUOTA)
         else:
-            short_clauses = extract_clauses(rng, tokenizer, pool, 6, 24, 1, 3)
-            long_clauses = extract_clauses(rng, tokenizer, pool, 25, 55, 4, 10)
+            short_clauses = extract_clauses(
+                rng, tokenizer, pool, 6, 24, 1, 3, train_norms
+            )
+            long_clauses = extract_clauses(
+                rng, tokenizer, pool, 25, 55, 4, 10, train_norms
+            )
             preds = extract_predict(rng, tokenizer, pool)
             nxts = extract_next(rng, tokenizer, pool, per_text)
 
         sent = unique(short_clauses, int(800 * scale), lambda x: x[1])
-        sent_rows = [(ctx, rom, tgt, note) for ctx, tgt, rom, note, _ in sent]
+        for _, tgt, _, _, _, prov in sent:
+            selected_provs.add(prov)
+            clause_targets_for_overlap_check.append((f"sent-{domain}", tgt))
+        sent_rows = [(ctx, rom, tgt, note) for ctx, tgt, rom, note, _, _ in sent]
         if domain == "chat" and not dev:
             sent_rows += reported
         write_tsv(out / f"{prefix}sent-{domain}.tsv", sent_rows)
 
         # 2. long-chat / long-news: 25-55 chars, 4-10 bunsetsu, length-spread
         lng = unique(spread(long_clauses, 25, 55), int(200 * scale), lambda x: x[1])
+        for _, tgt, _, _, _, prov in lng:
+            selected_provs.add(prov)
+            clause_targets_for_overlap_check.append((f"long-{domain}", tgt))
         write_tsv(
             out / f"{prefix}long-{domain}.tsv",
-            [(ctx, rom, tgt, note) for ctx, tgt, rom, note, _ in lng],
+            [(ctx, rom, tgt, note) for ctx, tgt, rom, note, _, _ in lng],
         )
 
         # 3. predict-chat / predict-news: 2-5 mora prefix completion
         pred = unique(preds, int(400 * scale), lambda x: (x[1], x[2]))
-        write_tsv(out / f"{prefix}predict-{domain}.tsv", pred)
+        for _, _, _, _, prov in pred:
+            selected_provs.add(prov)
+        write_tsv(
+            out / f"{prefix}predict-{domain}.tsv",
+            [(ctx, keys, surf, note) for ctx, keys, surf, note, _ in pred],
+        )
 
         # 4. next-chat / next-news: empty keys after context (note holds prev_romaji|prev_surface)
         nxt = unique(nxts, int(n_next * scale), lambda x: (x[0], x[1]))
+        for _, _, _, prov in nxt:
+            selected_provs.add(prov)
         write_tsv(
             out / f"{prefix}next-{domain}.tsv",
-            [(ctx, "", w, prev_note) for ctx, w, prev_note in nxt],
+            [(ctx, "", w, prev_note) for ctx, w, prev_note, _ in nxt],
         )
 
-        # Keep remaining clauses (from tail) for romaji-variants and typo so they don't duplicate sent-*
         sent_targets = {x[1] for x in sent}
         all_short_clauses.extend([x for x in short_clauses if x[1] not in sent_targets])
 
-    # Combined rich pool for lexical / specialized sets (chat + news + wikibooks + wikipedia)
-    all_texts = (
+    # Combined rich pool for lexical / specialized sets (chat + news + wikibooks + wikipedia; no wikiquote)
+    all_docs = (
         chat_pools["tatoeba"]
         + chat_pools["oasst2"]
         + chat_pools["wikivoyage"]
-        + news_texts
-        + wikiquote_texts
-        + wikibooks_texts
-        + wiki_texts
+        + news_docs
+        + wikibooks_docs
+        + wiki_docs
     )
 
     # 5. katakana-loanword: 400 test / 200 dev
     kata = unique(
-        extract_katakana(rng, tokenizer, all_texts), int(400 * scale), lambda x: x[2]
+        extract_katakana(rng, tokenizer, all_docs), int(400 * scale), lambda x: x[2]
     )
-    write_tsv(out / f"{prefix}katakana-loanword.tsv", kata)
+    for _, _, _, _, prov in kata:
+        selected_provs.add(prov)
+    write_tsv(
+        out / f"{prefix}katakana-loanword.tsv",
+        [(ctx, rom, surf, note) for ctx, rom, surf, note, _ in kata],
+    )
 
     # 6. proper-nouns: 400 test / 200 dev
     proper = unique(
-        extract_proper_nouns(rng, tokenizer, all_texts),
+        extract_proper_nouns(rng, tokenizer, all_docs),
         int(400 * scale),
         lambda x: x[2],
     )
-    write_tsv(out / f"{prefix}proper-nouns.tsv", proper)
+    for _, _, _, _, prov in proper:
+        selected_provs.add(prov)
+    write_tsv(
+        out / f"{prefix}proper-nouns.tsv",
+        [(ctx, rom, surf, note) for ctx, rom, surf, note, _ in proper],
+    )
 
-    # 7. hiragana-stay: 250 test / 125 dev (allow up to 4 distinct contexts per expression so natural variety shines)
-    hira_raw = extract_hiragana_stay(rng, tokenizer, all_texts)
+    # 7. hiragana-stay: 250 test / 125 dev (up to 4 distinct contexts per expression)
+    hira_raw = extract_hiragana_stay(rng, tokenizer, all_docs)
     hira_rows, hira_counts, hira_seen = [], {}, set()
     hira_target_n = int(250 * scale)
-    for row in hira_raw:
-        ctx, keys, tgt, note = row
+    for ctx, keys, tgt, note, prov in hira_raw:
         if (ctx[-16:], tgt) in hira_seen:
             continue
         if hira_counts.get(tgt, 0) >= 4:
             continue
         hira_seen.add((ctx[-16:], tgt))
         hira_counts[tgt] = hira_counts.get(tgt, 0) + 1
-        hira_rows.append(row)
+        selected_provs.add(prov)
+        hira_rows.append((ctx, keys, tgt, note))
         if len(hira_rows) == hira_target_n:
             break
     if len(hira_rows) < hira_target_n:
@@ -1520,62 +1623,75 @@ def main():
     write_tsv(out / f"{prefix}hiragana-stay.tsv", hira_rows)
 
     # 8. romaji-variants: 400 test / 200 dev (4 strata x 100 / 50)
-    # Include katakana & proper nouns too so small_kana (e.g. ティ/ディ/ウィ/ファ) has rich coverage
     extra_clauses = extract_clauses(
-        var_rng, tokenizer, wiki_texts[:400] + wikibooks_texts[:400], 4, 16, 1, 3
+        var_rng,
+        tokenizer,
+        wiki_docs[:400] + wikibooks_docs[:400],
+        4,
+        16,
+        1,
+        3,
+        train_norms,
     )
     var_pool = all_short_clauses + extra_clauses
     variants = make_romaji_variants(var_rng, var_pool, int(100 * scale))
-    write_tsv(out / f"{prefix}romaji-variants.tsv", variants)
+    for _, _, tgt, _, prov in variants:
+        selected_provs.add(prov)
+        clause_targets_for_overlap_check.append(("romaji-variants", tgt))
+    write_tsv(
+        out / f"{prefix}romaji-variants.tsv",
+        [(ctx, keys, tgt, note) for ctx, keys, tgt, note, _ in variants],
+    )
 
     # 9. typo: 600 test / 300 dev (5 strata x 120 / 60)
     typos = make_typos(typo_rng, all_short_clauses + extra_clauses, int(600 * scale))
-    write_tsv(out / f"{prefix}typo.tsv", typos)
+    for _, _, tgt, _, prov in typos:
+        selected_provs.add(prov)
+        clause_targets_for_overlap_check.append(("typo", tgt))
+    write_tsv(
+        out / f"{prefix}typo.tsv",
+        [(ctx, keys, tgt, note) for ctx, keys, tgt, note, _ in typos],
+    )
 
     # 10. mozc-words sanity set (test only)
     if not dev and mozc_words_path and mozc_words_path.is_file():
         write_tsv(out / "mozc-words.tsv", load_mozc_words(mozc_words_path))
 
-    # 11. Tatoeba CC BY 2.0 FR attribution manifest (sentence_id<TAB>author) for held-out Tatoeba rows
-    used_tatoeba = set()
-    for p in sorted(out.glob(f"{prefix}*.tsv")):
-        if p.name.endswith(
-            ("wikinews-articles.tsv", "tatoeba-credits.tsv", "mozc-words.tsv")
-        ):
-            continue
-        for line in p.read_text(encoding="utf-8").splitlines():
-            cols = line.split("\t")
-            if len(cols) >= 3:
-                span = cols[0] + cols[2]
-                if span in tatoeba_meta:
-                    used_tatoeba.add(tatoeba_meta[span])
-                elif cols[2] in tatoeba_meta:
-                    used_tatoeba.add(tatoeba_meta[cols[2]])
-    # Also match sentences whose clause/word excerpt was drawn from a longer Tatoeba sentence
-    # (check prefix/substring match against emitted contexts+targets)
-    all_spans = []
-    for p in sorted(out.glob(f"{prefix}*.tsv")):
-        if p.name.endswith(
-            ("wikinews-articles.tsv", "tatoeba-credits.tsv", "mozc-words.tsv")
-        ):
-            continue
-        for line in p.read_text(encoding="utf-8").splitlines():
-            cols = line.split("\t")
-            if len(cols) >= 3:
-                s = (cols[0] + cols[2]).strip()
-                if len(s) >= 6:
-                    all_spans.append(s)
-    span_set = set(all_spans)
-    for sent_text, info in tatoeba_meta.items():
-        if info in used_tatoeba:
-            continue
-        if sent_text in span_set or any(
-            sp in sent_text for sp in span_set if len(sp) <= len(sent_text)
-        ):
-            used_tatoeba.add(info)
-    write_tsv(
-        out / f"{prefix}tatoeba-credits.tsv",
-        sorted(used_tatoeba, key=lambda x: int(x[0])),
+    # 11. Exact source attribution manifests carried directly from selected rows
+    tatoeba_credits = sorted(
+        {
+            (doc_id, credit)
+            for src_name, doc_id, credit in selected_provs
+            if src_name == "tatoeba"
+        },
+        key=lambda x: int(x[0]),
+    )
+    write_tsv(out / f"{prefix}tatoeba-credits.tsv", tatoeba_credits)
+
+    wikimedia_credits = sorted(
+        {
+            (src_name, doc_id, credit)
+            for src_name, doc_id, credit in selected_provs
+            if src_name in ("wikinews", "wikivoyage", "wikibooks", "wikipedia")
+        },
+        key=lambda x: (x[0], int(x[1])),
+    )
+    write_tsv(out / f"{prefix}wikimedia-credits.tsv", wikimedia_credits)
+
+    # 12. Post-sampling zero normalized train/held-out overlap assertion
+    overlaps = [
+        (set_name, tgt)
+        for set_name, tgt in clause_targets_for_overlap_check
+        if norm_dedup_key(tgt) in train_norms
+    ]
+    if overlaps:
+        raise SystemExit(
+            f"FAIL: {len(overlaps)} normalized train/{target_split} overlaps: {overlaps[:5]}"
+        )
+    print(
+        f"Verified 0 normalized train/{target_split} overlaps across "
+        f"{len(clause_targets_for_overlap_check)} clause items",
+        flush=True,
     )
 
     for p in sorted(out.glob(f"{prefix}*.tsv")):

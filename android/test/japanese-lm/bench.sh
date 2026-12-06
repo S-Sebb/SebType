@@ -164,7 +164,7 @@ export -f run_job
 
 job_args=()
 for set_path in "${sets[@]}"; do
-  [[ $set_path == *wikinews-articles.tsv || $set_path == *tatoeba-credits.tsv ]] && continue
+  [[ $set_path == *wikinews-articles.tsv || $set_path == *tatoeba-credits.tsv || $set_path == *wikimedia-credits.tsv ]] && continue
   name=$(basename "$set_path" .tsv)
   kind=${name#dev-}
   for stack in "${stacks[@]}"; do
