@@ -27,14 +27,15 @@ struct DecodedCandidate {
   bool hasPassthrough = false; // fell back to raw ASCII passthrough
 };
 
-// A 9-key syllable or initial locked via the syllable-prefix sidebar (#739).
+// A 9-key syllable or prefix locked via the syllable-prefix sidebar (#739).
 struct LockedSyllable {
   size_t rawStart = 0;   // byte offset in active input (or rawInput_ in PinyinEngine)
   size_t rawEnd = 0;     // byte offset excluding trailing '\''
   size_t nextPos = 0;    // byte offset including any immediately following '\''
-  uint16_t sylId = 0;    // canonical SyllableId (>0 for exact syllable, 0 for initial-only lock)
+  uint16_t sylId = 0;    // canonical SyllableId (>0 for complete syllable, 0 for partial/single-letter prefix)
   uint8_t initId = 0;    // initial ID (1..26)
-  std::string text;      // canonical syllable or initial text (e.g. "ni", "hao", "h")
+  std::string text;      // canonical syllable or partial prefix text (e.g. "ni", "hao", "h", "sh", "zho")
+  bool isPrefix = false; // true for partial-syllable / single-letter prefix lock (continues with following digits)
 };
 
 // One entry in the 9-key syllable-prefix disambiguation sidebar (#739).
@@ -45,6 +46,7 @@ struct NineKeySidebarEntry {
   size_t nextPos = 0;
   uint16_t sylId = 0;
   uint8_t initId = 0;
+  bool isPrefix = false;
 };
 
 struct NineKeyDecodeResult {
@@ -116,6 +118,17 @@ class PinyinLattice {
     uint16_t unlockedSylId = 0;    // 9-key: syllable id starting at unlockedStart (if covered)
     uint16_t unlockedEnd = 0;      // 9-key: byte end of that syllable
     uint16_t unlockedNextPos = 0;  // 9-key: nextPos after that syllable
+    bool myWord = false;           // 9-key: UserStore My word flag for cross-reading ranking
+    int32_t userCommits = 0;       // 9-key: UserStore commit count for cross-reading ranking
+    int64_t userLastTime = 0;      // 9-key: UserStore recency timestamp for cross-reading ranking
+    int32_t userWeight = 0;        // 9-key: UserStore My word weight for cross-reading ranking
+  };
+
+  struct NineKeyPartialPrefix {
+    std::string text;
+    uint16_t loSyl = 1;
+    uint16_t hiSyl = 0;
+    float bestUni = -15.0f;
   };
 
   void buildKeyboardModel();
@@ -138,7 +151,9 @@ class PinyinLattice {
   std::vector<NineKeySidebarEntry> computeNineKeySidebar(std::string_view input,
                                                          const std::vector<std::vector<SylArc>> &sylDag,
                                                          const std::vector<std::vector<WordArc>> &lattice,
-                                                         size_t unlockedStart) const;
+                                                         const std::vector<LockedSyllable> &lockedSyls,
+                                                         size_t unlockedStart,
+                                                         std::string_view topLeadingToken) const;
   std::vector<DecodedCandidate> runViterbiNBest(std::string_view input,
                                                 const std::vector<std::vector<WordArc>> &arcs, int kBest,
                                                 int maxEdits, bool requireEdit) const;
@@ -168,6 +183,7 @@ class PinyinLattice {
   std::array<float, 27> initBestUnigram_{};
   std::unordered_map<std::string, std::vector<uint16_t>> nineKeyExactMap_;
   std::unordered_map<std::string, std::vector<uint16_t>> nineKeyPrefixMap_;
+  std::unordered_map<std::string, std::vector<NineKeyPartialPrefix>> nineKeyPartialPrefixMap_;
   std::unordered_map<std::string, std::vector<FuzzyTarget>> nineKeyFuzzyMap_;
 };
 

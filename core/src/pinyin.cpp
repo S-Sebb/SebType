@@ -293,10 +293,22 @@ class PinyinEngine final : public Engine {
             if (!cands_.empty() && !cands_[0].preedit.empty() && cands_[0].rawEnd == active.size()) {
               shown = cands_[0].preedit;
             }
-            if (active.back() == '\'' && !shown.empty() && shown.back() != '\'') shown.push_back('\'');
-            std::erase(shown, ' ');
+            // Commit clean pinyin letters, preserving only explicit user-typed '\'' separators (not lock-inserted ones)
+            std::string clean;
+            clean.reserve(shown.size());
+            size_t ai = 0;
+            while (ai < active.size() && active[ai] == '\'') ++ai;
+            for (char c : shown) {
+              if (c == ' ' || c == '\'') continue;
+              clean.push_back(c);
+              if (ai < active.size()) ++ai;
+              if (ai < active.size() && active[ai] == '\'') {
+                clean.push_back('\'');
+                while (ai < active.size() && active[ai] == '\'') ++ai;
+              }
+            }
+            out += clean;
           }
-          out += shown;
         } else {
           out.append(activeInput());
         }
@@ -652,7 +664,12 @@ class PinyinEngine final : public Engine {
     ensureCandidates(1);
     if (index >= static_cast<int>(sidebar_.size())) return false;
     const auto &e = sidebar_[static_cast<size_t>(index)];
-    lockedSyls_.push_back({e.rawStart, e.rawEnd, e.nextPos, e.sylId, e.initId, e.text});
+    pinyin::LockedSyllable next{e.rawStart, e.rawEnd, e.nextPos, e.sylId, e.initId, e.text, e.isPrefix};
+    if (!lockedSyls_.empty() && lockedSyls_.back().isPrefix && e.rawStart == lockedSyls_.back().rawStart) {
+      lockedSyls_.back() = std::move(next);
+    } else {
+      lockedSyls_.push_back(std::move(next));
+    }
     if (cursorPos_ < e.nextPos) cursorPos_ = e.nextPos;
     highlighted_ = 0;
     invalidate();
@@ -717,13 +734,6 @@ class PinyinEngine final : public Engine {
 
   size_t activeStart() const { return locked_.empty() ? 0 : locked_.back().rawEnd; }
 
-  size_t unlockedStart() const {
-    size_t p = activeStart();
-    if (!lockedSyls_.empty()) p = lockedSyls_.back().nextPos;
-    while (p < rawInput_.size() && rawInput_[p] == '\'') ++p;
-    return p;
-  }
-
   void trimLockedSylsAfter(size_t pos) {
     while (!lockedSyls_.empty() && lockedSyls_.back().nextPos > pos) lockedSyls_.pop_back();
   }
@@ -763,7 +773,8 @@ class PinyinEngine final : public Engine {
       for (const auto &ls : lockedSyls_) {
         if (ls.rawStart >= base && ls.rawEnd <= rawInput_.size()) {
           relLocked.push_back({ls.rawStart - base, ls.rawEnd - base,
-                               std::min(ls.nextPos, rawInput_.size()) - base, ls.sylId, ls.initId, ls.text});
+                               std::min(ls.nextPos, rawInput_.size()) - base, ls.sylId, ls.initId, ls.text,
+                               ls.isPrefix});
         }
       }
       auto res = lattice_.decodeNineKey(active, relLocked, &store_, target, emoji_);

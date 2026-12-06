@@ -39,7 +39,7 @@ constexpr int kMaxNineKeyAbbrExpansions = 256;
 constexpr int kMaxNineKeyAbbrLookups = 512;
 constexpr size_t kMaxNineKeyArcsPerPos = 64;
 constexpr size_t kMaxNineKeyArcsPerEnd = 8;
-constexpr size_t kMaxNineKeySidebar = 24;
+constexpr size_t kMaxNineKeySidebar = 32;
 
 std::string_view initialTextOf(uint8_t iid) {
   static constexpr const char *kInitText[27] = {
@@ -343,6 +343,7 @@ void PinyinLattice::buildNineKeyMap() {
   initBestUnigram_.fill(-15.0f);
   nineKeyExactMap_.clear();
   nineKeyPrefixMap_.clear();
+  nineKeyPartialPrefixMap_.clear();
   if (!dict_ || !dict_->valid()) return;
 
   const uint16_t nSyl = dict_->syllableCount();
@@ -378,6 +379,38 @@ void PinyinLattice::buildNineKeyMap() {
         nineKeyPrefixMap_[digits.substr(0, plen)].push_back(id);
       }
     }
+  }
+
+  // Precompute valid partial-syllable / single-letter prefixes (e.g. "h", "b", "c", "sh", "zho")
+  // for every digit prefix so the sidebar and prefix-continuation locks work in O(1).
+  std::unordered_map<std::string, float> partialBest;
+  for (uint16_t id = 1; id <= nSyl; ++id) {
+    if (!sylTrieExists_[id]) continue;
+    const std::string_view s = dict_->syllableText(id);
+    for (size_t plen = 1; plen < s.size(); ++plen) {
+      const std::string_view pfx = s.substr(0, plen);
+      const uint16_t exId = dict_->findSyllable(pfx);
+      // Skip prefixes that are already common exact syllables (e.g. "xi", "ha", "a", "e", "o"),
+      // while keeping rare 1-letter interjections (e.g. "m", "n") available as continuable prefixes.
+      if (exId != 0 && exId < sylTrieExists_.size() && sylTrieExists_[exId] &&
+          !(plen == 1 && sylBestUnigram_[exId] <= -9.0f)) {
+        continue;
+      }
+      auto [it, ins] = partialBest.emplace(std::string(pfx), sylBestUnigram_[id]);
+      if (!ins && sylBestUnigram_[id] > it->second) it->second = sylBestUnigram_[id];
+    }
+  }
+  for (const auto &[pfx, bestUni] : partialBest) {
+    const std::string dpfx = toNineKeyDigits(pfx);
+    if (dpfx.empty()) continue;
+    const auto [lo, hi] = dict_->syllablePrefixRange(pfx);
+    if (lo <= hi) nineKeyPartialPrefixMap_[dpfx].push_back({pfx, lo, hi, bestUni});
+  }
+  for (auto &[_, vec] : nineKeyPartialPrefixMap_) {
+    std::sort(vec.begin(), vec.end(), [](const NineKeyPartialPrefix &a, const NineKeyPartialPrefix &b) {
+      if (std::abs(a.bestUni - b.bestUni) > 1e-4f) return a.bestUni > b.bestUni;
+      return a.text < b.text;
+    });
   }
 
   auto bySylQuality = [&](uint16_t a, uint16_t b) {
@@ -1526,7 +1559,8 @@ std::vector<std::vector<PinyinLattice::SylArc>> PinyinLattice::parseNineKeySylla
   for (const auto &ls : lockedSyls) {
     if (ls.rawStart >= n || ls.rawEnd > n || ls.rawStart >= ls.rawEnd) continue;
     lockedAt[ls.rawStart] = &ls;
-    for (size_t p = ls.rawStart; p < ls.rawEnd; ++p) insideLocked[p] = true;
+    const size_t blockFrom = ls.isPrefix ? (ls.rawStart + 1) : ls.rawStart;
+    for (size_t p = blockFrom; p < ls.rawEnd; ++p) insideLocked[p] = true;
   }
   {
     size_t nextL = n;
@@ -1548,10 +1582,56 @@ std::vector<std::vector<PinyinLattice::SylArc>> PinyinLattice::parseNineKeySylla
       const uint16_t start = static_cast<uint16_t>(ls->rawStart);
       const uint16_t end = static_cast<uint16_t>(ls->rawEnd);
       const uint16_t nextP = static_cast<uint16_t>(std::min(ls->nextPos, n));
-      if (ls->sylId != 0) {
+      if (!ls->isPrefix && ls->sylId != 0) {
         dag[pos].push_back({start, end, nextP, ls->sylId, 1, 0, ls->initId, 0.0f, kArcExact, 0, true});
-      } else if (ls->initId != 0) {
-        dag[pos].push_back({start, end, nextP, 0, 1, 0, ls->initId, 0.0f, kArcInitial, 0, true});
+        continue;
+      }
+      // Partial-syllable or single-letter prefix lock (e.g. "h", "b", "sh", "zho"):
+      // allow following digits without an intervening '\'' to continue completing the locked syllable,
+      // and expand all dictionary syllables starting with ls->text when at the end of input.
+      const auto [pLo, pHi] = dict_->syllablePrefixRange(ls->text);
+      const size_t minLen = ls->rawEnd - ls->rawStart;
+      const bool explicitSepAfter = ls->nextPos > ls->rawEnd;
+      const size_t limit = explicitSepAfter ? ls->rawEnd : std::min(n, nextLockStart[pos]);
+      size_t maxLen = 0;
+      while (pos + maxLen < limit && maxLen < 6 && input[pos + maxLen] != '\'') ++maxLen;
+
+      bool anyExactMatch = false;
+      if (pLo <= pHi) {
+        for (size_t len = minLen; len <= maxLen; ++len) {
+          const std::string sub(input.substr(pos, len));
+          const uint16_t ePos = static_cast<uint16_t>(pos + len);
+          const uint16_t nPos = static_cast<uint16_t>(skipQuotes(input, ePos));
+          if (auto it = nineKeyExactMap_.find(sub); it != nineKeyExactMap_.end()) {
+            for (uint16_t sid : it->second) {
+              if (sid < pLo || sid > pHi) continue;
+              if (sylTrieExists_[sid]) anyExactMatch = true;
+              dag[pos].push_back({start, ePos, nPos, sid, 1, 0, dict_->syllable(sid).initId, 0.0f, kArcExact, 0,
+                                  explicitSepAfter});
+            }
+          }
+          if (!nineKeyFuzzyMap_.empty()) {
+            if (auto fit = nineKeyFuzzyMap_.find(sub); fit != nineKeyFuzzyMap_.end()) {
+              size_t added = 0;
+              for (const auto &ft : fit->second) {
+                if (ft.sylId < pLo || ft.sylId > pHi) continue;
+                dag[pos].push_back({start, ePos, nPos, ft.sylId, 1, 0, dict_->syllable(ft.sylId).initId, ft.cost,
+                                    kArcFuzzy, 0, explicitSepAfter});
+                if (++added >= 4) break;
+              }
+            }
+          }
+        }
+        // Prefix-constrained partial-last arc (covers both lone "4"->lock "h" and mid-syllable "42"->lock "h")
+        if (pos + maxLen == n && maxLen >= minLen && maxLen <= 5) {
+          const float pCost = anyExactMatch ? (kPartialLastCost + 0.5f) : kPartialLastCost;
+          dag[pos].push_back({start, static_cast<uint16_t>(n), static_cast<uint16_t>(n), 0, pLo, pHi, ls->initId,
+                              pCost, kArcPartialLast, 0, false});
+        }
+      }
+      // Keep initial arc available for short abbreviations (e.g. 9->lock w + 6 -> 我们) or explicit separator
+      if (ls->initId != 0 && ls->text == initialTextOf(ls->initId) && (n <= 8 || explicitSepAfter || !anyExactMatch)) {
+        dag[pos].push_back({start, end, nextP, 0, 1, 0, ls->initId, 0.0f, kArcInitial, 0, explicitSepAfter});
       }
       continue;
     }
@@ -1623,7 +1703,7 @@ std::vector<std::vector<PinyinLattice::SylArc>> PinyinLattice::parseNineKeySylla
         }
         const uint16_t skipStandaloneFlag = (maxLen == 1 && hasExact) ? 1 : 0;
         dag[pos].push_back({static_cast<uint16_t>(pos), static_cast<uint16_t>(n), static_cast<uint16_t>(n),
-                            skipStandaloneFlag, 1, 0, 0, cost, kArcPartialLast, 0, false});
+                            skipStandaloneFlag, 1, dict_->syllableCount(), 0, cost, kArcPartialLast, 0, false});
       }
     }
 
@@ -1668,6 +1748,17 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildNineKeyWord
     if (pos + 1 <= n && sylDag[pos].empty()) reachable[skipQuotes(input, pos + 1)] = true;
   }
 
+  auto learnedOutranks = [](const WordArc &a, const WordArc &b) -> bool {
+    if (a.myWord != b.myWord) return a.myWord > b.myWord;
+    if (a.myWord) {
+      if (a.userWeight != b.userWeight) return a.userWeight > b.userWeight;
+      return a.extraCost < b.extraCost;
+    }
+    if (a.userCommits != b.userCommits) return a.userCommits > b.userCommits;
+    if (a.userLastTime != b.userLastTime) return a.userLastTime > b.userLastTime;
+    return (a.userBonus - a.extraCost) > (b.userBonus - b.extraCost);
+  };
+
   // O(1) dedup per startPos keyed by (end, text)
   std::unordered_map<std::string, size_t> posDedup;
   posDedup.reserve(128);
@@ -1682,7 +1773,10 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildNineKeyWord
       auto &ex = vec[it->second];
       const float exVal = ex.unigram - ex.extraCost + ex.userBonus;
       const float nwVal = arc.unigram - arc.extraCost + arc.userBonus;
-      if (nwVal > exVal || (arc.learned && !ex.learned)) ex = std::move(arc);
+      if ((arc.learned && !ex.learned) || (arc.learned && ex.learned && learnedOutranks(arc, ex)) ||
+          (!ex.learned && nwVal > exVal)) {
+        ex = std::move(arc);
+      }
       return;
     }
     posDedup.emplace(dedupKey, vec.size());
@@ -1745,8 +1839,24 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildNineKeyWord
             uint16_t sylId;
           };
           std::vector<PartialHit> hits;
+          const uint16_t nSyl = dict_->syllableCount();
+          const uint16_t loSyl = sa.loSyl <= sa.hiSyl ? sa.loSyl : 1;
+          const uint16_t hiSyl = sa.loSyl <= sa.hiSyl ? sa.hiSyl : nSyl;
+          const bool constrainedPrefix = (loSyl > 1 || hiSyl < nSyl);
           if (f.trieTarget == 0) {
-            if (auto pit = nineKeyPrefixMap_.find(std::string(sub)); pit != nineKeyPrefixMap_.end()) {
+            if (constrainedPrefix) {
+              // Prefix-locked span (e.g. "4"->lock "h", "946"->lock "zho"): inspect all matching syllables in [loSyl, hiSyl]
+              dict_->trieRange(0, loSyl, hiSyl, [&](uint16_t sid, uint32_t tgt) {
+                if (sid >= sylDigits_.size()) return;
+                const std::string &sd = sylDigits_[sid];
+                if (sd.size() < sub.size() || !std::string_view(sd).starts_with(sub)) return;
+                const auto posts = dict_->postingsFor(tgt);
+                for (size_t i = 0; i < posts.size() && i < 4; ++i) {
+                  const uint32_t wid = postingWordId(posts[i]);
+                  hits.push_back({dict_->wordUnigram(wid), postingReadingPenalty(posts[i]), wid, sid});
+                }
+              });
+            } else if (auto pit = nineKeyPrefixMap_.find(std::string(sub)); pit != nineKeyPrefixMap_.end()) {
               const size_t maxSylCheck = std::min<size_t>(pit->second.size(), 24);
               for (size_t si = 0; si < maxSylCheck; ++si) {
                 const uint16_t sid = pit->second[si];
@@ -1760,7 +1870,7 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildNineKeyWord
               }
             }
           } else {
-            dict_->trieRange(f.trieTarget, 1, dict_->syllableCount(), [&](uint16_t sid, uint32_t tgt) {
+            dict_->trieRange(f.trieTarget, loSyl, hiSyl, [&](uint16_t sid, uint32_t tgt) {
               if (sid >= sylDigits_.size()) return;
               const std::string &sd = sylDigits_[sid];
               if (sd.size() <= sub.size() || !std::string_view(sd).starts_with(sub)) return;
@@ -1774,7 +1884,9 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildNineKeyWord
           if (!hits.empty()) {
             std::sort(hits.begin(), hits.end(),
                       [](const PartialHit &a, const PartialHit &b) { return (a.uni - a.pen) > (b.uni - b.pen); });
-            const size_t keep = nextDepth == 1 ? kNineKeySinglePostings : kNineKeyMultiPostings;
+            const size_t keep =
+                (nextDepth == 1 && constrainedPrefix) ? kMaxSinglePostings
+                                                      : (nextDepth == 1 ? kNineKeySinglePostings : kNineKeyMultiPostings);
             const float partialExtra = (nextDepth == 1 && startPos > start0 && sub.size() == 1) ? 5.0f : 0.0f;
             for (size_t i = 0; i < hits.size() && i < keep; ++i) {
               const std::string_view sylTxt = dict_->syllableText(hits[i].sylId);
@@ -1863,11 +1975,15 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildNineKeyWord
           for (size_t mi = 0; mi < matches.size(); ++mi) {
             const auto &um = matches[mi];
             const float rankTie = -static_cast<float>(mi) * 0.01f;
-            const float bonus = (um.myWord ? kMyWordBonus : um.learned ? kLearnedBonus : kUserWordBonus) + rankTie;
+            const float freqBoost = um.learned && !um.myWord
+                                        ? std::min(2.0f, 0.25f * std::log1p(static_cast<float>(std::max(um.commits, 0))))
+                                        : 0.0f;
+            const float bonus =
+                (um.myWord ? kMyWordBonus : um.learned ? kLearnedBonus : kUserWordBonus) + freqBoost + rankTie;
             addArc(startPos,
                    {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, UINT32_MAX, um.text, nextPre, nextCode, -2.0f,
                     uf.cost + sa.cost, bonus, static_cast<uint8_t>(uf.depth + 1), 0, true, um.learned, nextExact, false,
-                    curSep, uSylId, uEnd, uNext});
+                    curSep, uSylId, uEnd, uNext, um.myWord, um.commits, um.lastTime, um.weight});
           }
           if (uf.depth + 1 < 32 && sa.nextPos < n) {
             ustack.push_back({sa.nextPos, static_cast<uint8_t>(uf.depth + 1), uf.cost + sa.cost, nextExact, curSep,
@@ -1931,16 +2047,17 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildNineKeyWord
                                   nxt.preedit, nxt.preedit, dict_->wordUnigram(wid), abbrCost, 0.0f, nxt.len, 0, true,
                                   false, false, false, curSep, 0, 0, 0});
               }
-              if (store) {
+              // In 9-key, only apply UserStore abbreviation matches across the FULL span and charge the proper
+              // 9-key abbreviation penalty so learned words (e.g. 我们) never glue onto trailing digits (966 -> 我们哦).
+              if (store && startPos == start0 && sa.nextPos == n) {
                 const auto amatches = store->lookupAbbr(key);
                 for (size_t mi = 0; mi < amatches.size(); ++mi) {
                   const auto &um = amatches[mi];
                   const float rankTie = -static_cast<float>(mi) * 0.01f;
-                  const float bonus =
-                      (um.myWord ? kMyWordBonus : um.learned ? kLearnedBonus : kUserWordBonus) + rankTie;
+                  const float bonus = (um.myWord ? kMyWordBonus : 1.5f) + rankTie;
                   addArc(startPos, {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, UINT32_MAX, um.text,
-                                    nxt.preedit, um.code, -2.0f, 0.2f, bonus, nxt.len, 0, true, um.learned, false, false,
-                                    curSep, 0, 0, 0});
+                                    nxt.preedit, um.code, -2.0f, abbrCost, bonus, nxt.len, 0, true, um.myWord, false,
+                                    false, curSep, 0, 0, 0, um.myWord, um.commits, um.lastTime, um.weight});
                 }
               }
             }
@@ -2011,10 +2128,14 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildNineKeyWord
   }
 
   // 6. Full-span custom My words / user words (e.g. qqzz -> 7799 -> sebword) when no syllables are locked
+  //    and no explicit interior '\'' separator is present (so 94126 respects xi'an over a My word on xian).
   if (lockedSyls.empty() && store) {
-    const std::string compact = stripQuotes(input);
-    if (!compact.empty()) {
-      const auto customMatches = store->lookupNineKeyCustomCode(compact);
+    size_t trimEnd = n;
+    while (trimEnd > start0 && input[trimEnd - 1] == '\'') --trimEnd;
+    const std::string_view trimmed = input.substr(start0, trimEnd - start0);
+    const bool hasInteriorSep = trimmed.find('\'') != std::string_view::npos;
+    if (!hasInteriorSep && !trimmed.empty()) {
+      const auto customMatches = store->lookupNineKeyCustomCode(std::string(trimmed));
       if (!customMatches.empty()) {
         posDedup.clear();
         for (size_t i = 0; i < lattice[start0].size(); ++i) {
@@ -2029,8 +2150,9 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildNineKeyWord
           const float rankTie = -static_cast<float>(mi) * 0.01f;
           const float bonus = (um.myWord ? kMyWordBonus : kUserWordBonus) + rankTie;
           addArc(start0, {static_cast<uint16_t>(start0), static_cast<uint16_t>(n), static_cast<uint16_t>(n),
-                          UINT32_MAX, um.text, um.code.empty() ? compact : um.code, um.code, -2.0f, 0.0f, bonus, 1, 0,
-                          true, um.learned, true, false, false, 0, 0, 0});
+                          UINT32_MAX, um.text, um.code.empty() ? std::string(trimmed) : um.code, um.code, -2.0f, 0.0f,
+                          bonus, 1, 0, true, um.learned, true, false, false, 0, 0, 0, um.myWord, um.commits,
+                          um.lastTime, um.weight});
         }
       }
     }
@@ -2129,12 +2251,20 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildNineKeyWord
 
 std::vector<NineKeySidebarEntry> PinyinLattice::computeNineKeySidebar(
     std::string_view input, const std::vector<std::vector<SylArc>> &sylDag,
-    const std::vector<std::vector<WordArc>> &lattice, size_t unlockedStart) const {
+    const std::vector<std::vector<WordArc>> &lattice, const std::vector<LockedSyllable> &lockedSyls,
+    size_t unlockedStart, std::string_view topLeadingToken) const {
   const size_t n = input.size();
   if (!dict_ || !dict_->valid() || unlockedStart >= n) return {};
 
   const size_t start0 = skipQuotes(input, 0);
   const float kNegInf = -1e30f;
+
+  // Check if we are continuing an active partial-syllable prefix lock at unlockedStart
+  std::string_view activePrefix;
+  if (!lockedSyls.empty() && lockedSyls.back().isPrefix && lockedSyls.back().nextPos == lockedSyls.back().rawEnd &&
+      lockedSyls.back().rawStart == unlockedStart) {
+    activePrefix = lockedSyls.back().text;
+  }
 
   // Forward best score from start0 to every position <= unlockedStart (handles locked syllables cleanly)
   std::vector<float> fwdBest(unlockedStart + 1, kNegInf);
@@ -2168,30 +2298,36 @@ std::vector<NineKeySidebarEntry> PinyinLattice::computeNineKeySidebar(
 
   struct ScoredEntry {
     NineKeySidebarEntry entry;
+    bool isExact = true;
     bool clean = false;
     float score = -1e30f;
   };
   std::unordered_map<uint16_t, ScoredEntry> bySyl;
+  std::unordered_set<std::string> seenTexts;
 
-  // 1. Seed every exact syllable matching a prefix of the unlocked span (that has dict entries)
+  // 1. Seed every exact syllable matching a prefix of the unlocked span (that has dict entries).
+  //    Rare 1-letter interjections (e.g. "m", "n" with unigram <= -9.0) are offered as continuable
+  //    partial prefixes in step 3 instead of dead-end complete locks.
   const float prefixBase = fwdBest[unlockedStart] > kNegInf * 0.5f ? fwdBest[unlockedStart] : 0.0f;
   for (const auto &sa : sylDag[unlockedStart]) {
     if (sa.kind != kArcExact || sa.sylId == 0 || sa.sylId >= sylTrieExists_.size() || !sylTrieExists_[sa.sylId]) {
       continue;
     }
+    const std::string_view txt = dict_->syllableText(sa.sylId);
+    if (txt.size() == 1 && sylBestUnigram_[sa.sylId] <= -9.0f) continue;
+    if (!activePrefix.empty() && !txt.starts_with(activePrefix)) continue;
     const bool clean = sa.nextPos <= n && backClean[sa.nextPos];
     const float sc = clean ? (prefixBase + sylBestUnigram_[sa.sylId] - kWordPenalty - kBackoffPenalty + backBest[sa.nextPos])
                            : (prefixBase + sylBestUnigram_[sa.sylId] - 30.0f);
-    NineKeySidebarEntry e{std::string(dict_->syllableText(sa.sylId)), sa.start, sa.end, sa.nextPos, sa.sylId,
-                          sa.initId};
-    auto [it, ins] = bySyl.emplace(sa.sylId, ScoredEntry{std::move(e), clean, sc});
+    NineKeySidebarEntry e{std::string(txt), sa.start, sa.end, sa.nextPos, sa.sylId, sa.initId, false};
+    auto [it, ins] = bySyl.emplace(sa.sylId, ScoredEntry{std::move(e), true, clean, sc});
     if (!ins && ((clean && !it->second.clean) || (clean == it->second.clean && sc > it->second.score))) {
       it->second.clean = clean;
       it->second.score = sc;
     }
   }
 
-  // 2. Boost with exact forward-backward path scores from all WordArcs that start at or cross unlockedStart
+  // 2. Boost exact syllables with forward-backward path scores from all WordArcs covering unlockedStart
   for (size_t pos = start0; pos <= unlockedStart; ++pos) {
     if (fwdBest[pos] <= kNegInf * 0.5f) continue;
     for (const auto &a : lattice[pos]) {
@@ -2209,35 +2345,43 @@ std::vector<NineKeySidebarEntry> PinyinLattice::computeNineKeySidebar(
   }
 
   std::vector<ScoredEntry> items;
-  items.reserve(bySyl.size() + 4);
-  for (auto &[_, se] : bySyl) items.push_back(std::move(se));
-
-  // 3. When no exact syllable matches the unlocked span (e.g. single digit '4', '7', '8', '9' or abbr-only span),
-  //    populate valid initials matching the unlocked start so the sidebar stays actionable.
-  if (items.empty()) {
-    std::unordered_map<uint8_t, ScoredEntry> byInit;
-    for (const auto &sa : sylDag[unlockedStart]) {
-      if (sa.kind != kArcInitial || sa.initId == 0) continue;
-      const std::string_view txt = initialTextOf(sa.initId);
-      if (txt.empty()) continue;
-      const auto [lo, hi] = dict_->syllablePrefixRange(txt);
-      if (lo > hi) continue;
-      const float base = sa.initId < initBestUnigram_.size() ? initBestUnigram_[sa.initId] : -15.0f;
-      const bool clean = sa.nextPos <= n && backClean[sa.nextPos];
-      const float sc = base + (clean ? backBest[sa.nextPos] : -15.0f);
-      NineKeySidebarEntry e{std::string(txt), sa.start, sa.end, sa.nextPos, 0, sa.initId};
-      auto [it, ins] = byInit.emplace(sa.initId, ScoredEntry{std::move(e), clean, sc});
-      if (!ins && sc > it->second.score) {
-        it->second.entry = std::move(e);
-        it->second.clean = clean;
-        it->second.score = sc;
-      }
-    }
-    for (auto &[_, se] : byInit) items.push_back(std::move(se));
+  items.reserve(bySyl.size() + 12);
+  for (auto &[_, se] : bySyl) {
+    seenTexts.insert(se.entry.text);
+    items.push_back(std::move(se));
   }
 
-  std::sort(items.begin(), items.end(), [](const ScoredEntry &a, const ScoredEntry &b) {
+  // 3. Also include valid partial-syllable prefixes & single letters (e.g. "zho" on 946, "sh" on 74,
+  //    "b"/"c" on 2, "h"/"g" on 4) matching prefixes of the unlocked span up to '\''.
+  size_t spanMax = 0;
+  while (unlockedStart + spanMax < n && spanMax < 5 && input[unlockedStart + spanMax] != '\'') ++spanMax;
+  for (size_t len = 1; len <= spanMax; ++len) {
+    if (!activePrefix.empty() && len <= activePrefix.size()) continue;
+    const std::string sub(input.substr(unlockedStart, len));
+    auto pit = nineKeyPartialPrefixMap_.find(sub);
+    if (pit == nineKeyPartialPrefixMap_.end()) continue;
+    const size_t endPos = unlockedStart + len;
+    const size_t nextP = skipQuotes(input, endPos);
+    const bool reachesEnd = (endPos == n);
+    const bool clean = reachesEnd || (nextP <= n && backClean[nextP]);
+    for (const auto &pp : pit->second) {
+      if (!activePrefix.empty() && !pp.text.starts_with(activePrefix)) continue;
+      if (!seenTexts.insert(pp.text).second) continue;
+      const uint8_t iid = (pp.text == "ch" || pp.text == "sh" || pp.text == "zh" || pp.text.size() == 1)
+                              ? initialIdOf(pp.text)
+                              : 0;
+      const float sc = pp.bestUni + (reachesEnd ? 0.0f : (clean ? backBest[nextP] - kBackoffPenalty : -25.0f));
+      items.push_back({{pp.text, unlockedStart, endPos, nextP, 0, iid, true}, false, clean, sc});
+    }
+  }
+
+  std::sort(items.begin(), items.end(), [&](const ScoredEntry &a, const ScoredEntry &b) {
+    const bool aTop = !topLeadingToken.empty() && a.entry.text == topLeadingToken;
+    const bool bTop = !topLeadingToken.empty() && b.entry.text == topLeadingToken;
+    if (aTop != bTop) return aTop > bTop;
+    if (a.isExact != b.isExact) return a.isExact > b.isExact;
     if (a.clean != b.clean) return a.clean > b.clean;
+    if (!a.isExact && a.entry.rawEnd != b.entry.rawEnd) return a.entry.rawEnd > b.entry.rawEnd;
     if (std::abs(a.score - b.score) > 1e-4f) return a.score > b.score;
     if (a.entry.rawEnd != b.entry.rawEnd) return a.entry.rawEnd > b.entry.rawEnd;
     return a.entry.text < b.entry.text;
@@ -2260,13 +2404,22 @@ NineKeyDecodeResult PinyinLattice::decodeNineKey(std::string_view activeInput,
   const size_t start0 = skipQuotes(activeInput, 0);
   if (start0 >= n) return res;
 
-  const size_t unlockedStart =
-      lockedSyls.empty() ? start0 : skipQuotes(activeInput, std::min(lockedSyls.back().nextPos, n));
+  size_t unlockedStart = start0;
+  size_t lockedCompleteCount = 0;
+  if (!lockedSyls.empty()) {
+    const auto &last = lockedSyls.back();
+    if (last.isPrefix && last.nextPos == last.rawEnd) {
+      unlockedStart = last.rawStart;
+      lockedCompleteCount = lockedSyls.size() - 1;
+    } else {
+      unlockedStart = skipQuotes(activeInput, std::min(last.nextPos, n));
+      lockedCompleteCount = lockedSyls.size();
+    }
+  }
 
   const auto dag = parseNineKeySyllables(activeInput, lockedSyls);
   const auto lattice = buildNineKeyWordLattice(activeInput, dag, lockedSyls, store, unlockedStart);
   auto full = runViterbiNBest(activeInput, lattice, kMaxFullBest, 0, false);
-  res.sidebar = computeNineKeySidebar(activeInput, dag, lattice, unlockedStart);
 
   auto &out = res.candidates;
   std::unordered_set<std::string> seen;
@@ -2275,13 +2428,22 @@ NineKeyDecodeResult PinyinLattice::decodeNineKey(std::string_view activeInput,
     if (seen.insert(c.text).second) out.push_back(std::move(c));
   };
 
-  // 1. Pin exact full-span learned / My words at rank 0 (#510)
+  // 1. Pin exact full-span learned / My words at rank 0 (#510), ordering across 9-key readings by
+  //    My-word priority/weight, then learned commit count and recency.
   {
     std::vector<const WordArc *> pinned;
     for (const auto &a : lattice[start0]) {
       if (a.nextPos == n && a.learned) pinned.push_back(&a);
     }
     std::sort(pinned.begin(), pinned.end(), [](const WordArc *a, const WordArc *b) {
+      if (a->myWord != b->myWord) return a->myWord > b->myWord;
+      if (a->myWord) {
+        if (a->userWeight != b->userWeight) return a->userWeight > b->userWeight;
+        if (a->extraCost != b->extraCost) return a->extraCost < b->extraCost;
+        return a->text < b->text;
+      }
+      if (a->userCommits != b->userCommits) return a->userCommits > b->userCommits;
+      if (a->userLastTime != b->userLastTime) return a->userLastTime > b->userLastTime;
       const float sa = a->userBonus - a->extraCost;
       const float sb = b->userBonus - b->extraCost;
       return sa != sb ? sa > sb : a->text < b->text;
@@ -2305,6 +2467,26 @@ NineKeyDecodeResult PinyinLattice::decodeNineKey(std::string_view activeInput,
   const bool interleavePrefix = !full.empty() && full[0].sentence && topSyls >= 5;
   const size_t headFull = interleavePrefix ? std::min<size_t>(full.size(), 4u) : full.size();
   for (size_t i = 0; i < headFull; ++i) pushUnique(full[i]);
+
+  // Extract the leading syllable/prefix token of the actual top-1 candidate so sidebar index 0 always agrees with it.
+  std::string topLeadingToken;
+  if (!out.empty() && !out[0].preedit.empty()) {
+    const std::string_view pre = out[0].preedit;
+    size_t tokIdx = 0;
+    for (size_t i = 0; i < pre.size();) {
+      while (i < pre.size() && (pre[i] == ' ' || pre[i] == '\'')) ++i;
+      const size_t s = i;
+      while (i < pre.size() && pre[i] != ' ' && pre[i] != '\'') ++i;
+      if (i > s) {
+        if (tokIdx == lockedCompleteCount) {
+          topLeadingToken.assign(pre.substr(s, i - s));
+          break;
+        }
+        ++tokIdx;
+      }
+    }
+  }
+  res.sidebar = computeNineKeySidebar(activeInput, dag, lattice, lockedSyls, unlockedStart, topLeadingToken);
 
   // 3. Emit additional full-span word arcs from lattice[start0]
   {
@@ -2363,6 +2545,25 @@ NineKeyDecodeResult PinyinLattice::decodeNineKey(std::string_view activeInput,
       }
       if (f.pos >= n || f.depth >= kMaxWordSyls || (f.trieTarget & kTrieLeafBit)) continue;
       for (const auto &sa : dag[f.pos]) {
+        if (sa.kind == kArcPartialLast && f.depth == 0 && sa.end == n && sa.loSyl <= sa.hiSyl &&
+            (sa.loSyl > 1 || sa.hiSyl < dict_->syllableCount())) {
+          const std::string_view sub = activeInput.substr(sa.start, sa.end - sa.start);
+          dict_->trieRange(0, sa.loSyl, sa.hiSyl, [&](uint16_t sid, uint32_t tgt) {
+            if (sid >= sylDigits_.size()) return;
+            const std::string &sd = sylDigits_[sid];
+            if (sd.size() < sub.size() || !std::string_view(sd).starts_with(sub)) return;
+            const std::string_view sylTxt = dict_->syllableText(sid);
+            const std::string_view shownPart = sylTxt.substr(0, std::min(sylTxt.size(), sub.size()));
+            const auto posts = dict_->postingsFor(tgt);
+            for (size_t i = 0; i < posts.size() && i < 8; ++i) {
+              const uint32_t wid = postingWordId(posts[i]);
+              const float eff = dict_->wordUnigram(wid) - postingReadingPenalty(posts[i]) - sa.cost;
+              deepFull.push_back({dict_->wordText(wid), {}, std::string(shownPart), std::string(sylTxt), n, eff, false,
+                                  false, false, false, false});
+            }
+          });
+          continue;
+        }
         if (sa.kind != kArcExact && sa.kind != kArcFuzzy) continue;
         uint32_t nextTgt = 0;
         if (!dict_->trieStep(f.trieTarget, sa.sylId, nextTgt)) continue;

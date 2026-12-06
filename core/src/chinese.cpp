@@ -679,8 +679,9 @@ class Chinese final : public Engine {
       shownResult_ = results_;
       if (resultRev_ == rev_) model = result_;
       // Until the model's list comes the one shown stays, up to kListWait: a key changes the list once, not to
-      // Rime's and then to the model's (#450, #694, #711). Never hold across a 9-key syllable lock change.
-      else if (allowHold && shownLockGen_ == lockGen_ && holding()) {
+      // Rime's and then to the model's (#450, #694, #711). In 9-key mode, publish fresh base candidates immediately
+      // so digit edits and syllable locks never display or accept stale pre-edit candidates (#739).
+      else if (allowHold && keys_ != Keys::NineKey && shownLockGen_ == lockGen_ && holding()) {
         heldUntil_ = *waitFrom_ + kListWait;
         return;
       }
@@ -728,6 +729,7 @@ class Chinese final : public Engine {
     shownLockGen_ = lockGen_;
     shownComposing_ = rime_->composing();
     shownInput_ = rime_->input();
+    shownPreedit_ = rime_->preedit().text();
     modelShown_ = model.has_value();
   }
 
@@ -753,6 +755,11 @@ class Chinese final : public Engine {
     if (shownRev_ != rev_) {
       // Made for what was committed since or before a syllable lock change: a tap on it does nothing.
       if ((shownComposing_ && !rime_->composing()) || shownLockGen_ != lockGen_) return;
+      // In 9-key mode, reject any tap against a list built for older digits or a different syllable lock/preedit.
+      if (keys_ == Keys::NineKey &&
+          (shownInput_ != rime_->input() || shownPreedit_ != rime_->preedit().text())) {
+        return;
+      }
       const auto rime = rime_->candidates(kTeachCandidates);
       const auto at = std::ranges::find(rime, item.candidate.text, &Candidate::text);
       item.rime = at == rime.end() ? -1 : int(at - rime.begin());
@@ -1240,6 +1247,7 @@ class Chinese final : public Engine {
   bool paging_ = false;      // page() reads shown_ as it is
   bool shownComposing_ = false;  // shown_ was made for something being typed
   std::string shownInput_;       // Rime's input shown_ was made for
+  std::string shownPreedit_;     // Rime's preedit shown_ was made for (guards 9-key lock/unlock changes)
   int highlight_ = 0;        // in shown_, while it is the model's
   // When the hold that kept shown_ the last time list() ran ends
   std::optional<std::chrono::steady_clock::time_point> heldUntil_;

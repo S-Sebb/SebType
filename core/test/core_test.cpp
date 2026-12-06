@@ -2947,4 +2947,54 @@ TEST_F(ChineseTest, NineKeyWholeCandidateFilterUsesPartialFlagNotPreeditCharCoun
   EXPECT_NE(cands[0], "命中注定");
   EXPECT_NE(cands[1], "命中注定");
 }
+
+TEST_F(ChineseTest, NineKeyPublishesFreshBaseCandidatesAndRejectsStaleTaps) {
+  start(std::chrono::milliseconds(150), [](FakeRime &r) {
+    r.words["9"] = {"在"};
+    r.words["94"] = {"西", "一"};
+    r.words["946"] = {"新", "音"};
+    r.spelled["9"] = "z";
+    r.spelled["94"] = "xi";
+    r.spelled["946"] = "xin";
+    r.words["64"] = {"米", "你"};
+    r.words["64426"] = {"你好", "米高"};
+    r.spelled["64"] = "mi";
+    r.spelled["64426"] = "ni hao";
+    r.sidebar = {"ni", "mi"};
+    r.lockedWords[1] = {"米高"};
+  });
+  zh->setKeys(Keys::NineKey, false);
+
+  // Type "9" and let model populate shown_ = ["在"]
+  typeAndWait("9");
+  ASSERT_EQ(list()[0], "在");
+
+  // Type "4" while model is delayed: stale selectAt(0) BEFORE refreshing must be rejected (never commit "在")
+  zh->key({'4', 0, false});
+  zh->selectAt(0);
+  EXPECT_TRUE(zh->takeCommit().empty());
+  EXPECT_TRUE(zh->composing());
+  EXPECT_EQ(zh->input(), "94");
+
+  // candidates() immediately publishes fresh base candidates for "94" (never holding stale "在")
+  const auto c94 = list();
+  ASSERT_FALSE(c94.empty());
+  EXPECT_EQ(c94[0], "西");
+
+  // Backspace after locking "mi" on "64426" -> "64": stale tap rejected and fresh list published immediately
+  zh->clear();
+  typeAndWait("64426");
+  EXPECT_TRUE(zh->selectSyllablePrefix(1));
+  ASSERT_EQ(list()[0], "米高");
+  zh->key({0xff08, 0, false});
+  zh->key({0xff08, 0, false});
+  zh->key({0xff08, 0, false});
+  ASSERT_EQ(zh->input(), "64");
+  zh->selectAt(0);  // stale tap from before Backspace must be ignored
+  EXPECT_TRUE(zh->takeCommit().empty());
+  EXPECT_TRUE(zh->composing());
+  const auto c64 = list();
+  ASSERT_FALSE(c64.empty());
+  EXPECT_EQ(c64[0], "米");
+}
 #endif
