@@ -632,10 +632,11 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
               const uint32_t key = packAbbrKey(seq, nxt.len);
               const auto wids = dict_->abbrLookup(key);
               const size_t cap = std::min<size_t>(wids.size(), 6);
+              const float abbrCost = nxt.len >= 3 ? 2.0f : kAbbrPenalty;
               for (size_t i = 0; i < cap; ++i) {
                 const uint32_t wid = wids[i];
                 addArc(startPos, {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, wid, dict_->wordText(wid),
-                                  nxt.preedit, nxt.preedit, dict_->wordUnigram(wid), kAbbrPenalty, 0.0f, nxt.len, 0,
+                                  nxt.preedit, nxt.preedit, dict_->wordUnigram(wid), abbrCost, 0.0f, nxt.len, 0,
                                   true, false, false, false});
               }
               if (store) {
@@ -1075,7 +1076,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     }
   }
   const bool interleavePrefix = !full.empty() && full[0].sentence && topSyls >= 5;
-  const size_t headFull = interleavePrefix ? std::min<size_t>(full.size(), 2) : full.size();
+  const size_t headFull = interleavePrefix ? std::min<size_t>(full.size(), 4) : full.size();
   for (size_t i = 0; i < headFull; ++i) pushUnique(full[i]);
 
   // Emit additional full-span single-word postings (important for single syllables like "ni" -> 你, 尼, 拟, 泥...)
@@ -1176,9 +1177,10 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
               rem /= cnt[i];
             }
             const uint32_t key = packAbbrKey(seq, aw.len);
+            const float abbrCost = aw.len >= 3 ? 2.0f : kAbbrPenalty;
             for (uint32_t wid : dict_->abbrLookup(key)) {
               deepAbbr.push_back({dict_->wordText(wid), {}, aw.preedit, aw.preedit, n,
-                                  dict_->wordUnigram(wid) - kAbbrPenalty, false, false, false, false, false});
+                                  dict_->wordUnigram(wid) - abbrCost, false, false, false, false, false});
             }
           }
           continue;

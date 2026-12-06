@@ -1712,7 +1712,7 @@ def build(args) -> None:
             else:  # wlen == 4
                 promote = (bcnt >= 20 and pmi >= 2.8) or (bcnt >= 80 and pmi >= 1.0)
             if promote:
-                boosted = int(round(bcnt * 0.65))
+                boosted = int(round(bcnt * 0.85))
                 if boosted > corpus_uni.get(w, 0):
                     corpus_uni[w] = boosted
                     if w not in promoted_parts:
@@ -1752,7 +1752,7 @@ def build(args) -> None:
         p_dict = (2.0e-7 if in_cedict else 0.0) + (3.0e-6 if in_ov else 0.0)
         if has_corpus:
             p_c = cf / total_cf
-            prob = 0.78 * p_c + 0.18 * p_j + 0.04 * p_t + p_dict
+            prob = 0.68 * p_c + 0.26 * p_j + 0.06 * p_t + p_dict
         else:
             prob = 0.84 * p_j + 0.16 * p_t + p_dict
         if len(w) == 1:
@@ -1839,8 +1839,8 @@ def build(args) -> None:
             if idx == 0:
                 for ch, sid in zip(w, sids):
                     char_syl_mass[(ord(ch), sid)] += mass
-        # Abbreviation index for 2..4 char common words using primary reading
-        if 2 <= len(w) <= 4 and (len(w) <= 3 or wid < len(single_probs) + 150000):
+        # Abbreviation index for 2..4 char words using primary reading
+        if 2 <= len(w) <= 4:
             sids = rlists[0]
             inits = [initial_of(CANONICAL_SYLLABLES[sid - 1]) for sid in sids]
             if all(inits):
@@ -1879,11 +1879,11 @@ def build(args) -> None:
                     pen_q6 = int(round(max(0.0, -math.log(max(ratio, 1e-4))) * 64))
             postings_by_syls.append(((sid,), wid, pen_q6))
 
-    # Prune ABBR top-K (24 for 2-init, 16 for 3-init, 8 for 4-init)
+    # Prune ABBR top-K (24 for 2-init, 16 for 3-init, 12 for 4-init)
     abbr_map: dict[int, list[int]] = {}
     for key, items in abbr_candidates.items():
         length = key >> 25
-        cap = 24 if length == 2 else 16 if length == 3 else 8
+        cap = 24 if length == 2 else 16 if length == 3 else 12
         items.sort(key=lambda x: (-x[0], x[1]))
         abbr_map[key] = [wid for _, wid in items[:cap]]
 
