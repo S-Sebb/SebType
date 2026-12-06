@@ -1674,6 +1674,50 @@ def build(args) -> None:
 
     # 4. Blend vocabulary scores & select words
     has_corpus = bool(corpus_uni)
+    raw_corpus_uni = dict(corpus_uni)
+
+    # Promote cohesive high-frequency / high-PMI 2-4 char bigrams from the train-split corpus
+    # (e.g. 这是, 我是, 我先, 评论区, 实践经验, 创新能力, 智能家居) that jieba splits into two tokens.
+    promoted_parts: dict[str, tuple[str, str]] = {}
+    if has_corpus and corpus_bi:
+        total_raw_uni = float(sum(raw_corpus_uni.values())) or 1.0
+        total_raw_bi = float(sum(corpus_bi.values())) or 1.0
+        particles = set("的了着吗呢吧啊嘛呀哦嗯")
+        for (w1, w2), bcnt in sorted(
+            corpus_bi.items(), key=lambda x: (-x[1], x[0][0], x[0][1])
+        ):
+            if bcnt < 20:
+                continue
+            w = w1 + w2
+            wlen = len(w)
+            if wlen < 2 or wlen > 4:
+                continue
+            if not all(ord(c) in cp_to_cid for c in w):
+                continue
+            c1 = raw_corpus_uni.get(w1, bcnt)
+            c2 = raw_corpus_uni.get(w2, bcnt)
+            pmi = math.log(
+                (bcnt / total_raw_bi)
+                / ((c1 / total_raw_uni) * (c2 / total_raw_uni) + 1e-18)
+            )
+            promote = False
+            if w[0] in particles or w[-1] in (particles - {"的"}):
+                promote = bcnt >= 100 and pmi >= 2.2
+            elif w[-1] == "的":
+                promote = (bcnt >= 150 and pmi >= 1.2) or (bcnt >= 800 and pmi >= 0.0)
+            elif wlen == 2:
+                promote = (bcnt >= 50 and pmi >= 0.8) or (bcnt >= 250 and pmi >= -0.2)
+            elif wlen == 3:
+                promote = (bcnt >= 30 and pmi >= 1.8) or (bcnt >= 120 and pmi >= 0.5)
+            else:  # wlen == 4
+                promote = (bcnt >= 20 and pmi >= 2.8) or (bcnt >= 80 and pmi >= 1.0)
+            if promote:
+                boosted = int(round(bcnt * 0.65))
+                if boosted > corpus_uni.get(w, 0):
+                    corpus_uni[w] = boosted
+                    if w not in promoted_parts:
+                        promoted_parts[w] = (w1, w2)
+
     all_vocab = (
         set(jieba_freq.keys())
         | set(cedict_words.keys())
@@ -1689,48 +1733,55 @@ def build(args) -> None:
     for cp in chars_sorted:
         all_vocab.add(chr(cp))
 
-    single_scores: dict[str, float] = {}
-    multi_scores: dict[str, float] = {}
+    total_cf = float(sum(corpus_uni.values())) or 1.0
+    total_jf = float(sum(jieba_freq.values())) or 1.0
+    total_tf = float(sum(thuocl_freq.values())) or 1.0
+
+    single_probs: dict[str, float] = {}
+    multi_probs: dict[str, float] = {}
     for w in all_vocab:
         if not all(ord(c) in cp_to_cid for c in w):
             continue
+        cf = corpus_uni.get(w, 0)
         jf = jieba_freq.get(w, 0)
         tf = thuocl_freq.get(w, 0)
-        in_cedict = 1 if w in cedict_words else 0
-        in_ov = 1 if w in phrase_ov else 0
-        prior = tf + (50 if in_cedict else 0) + (200 if in_ov else 0)
+        in_cedict = w in cedict_words
+        in_ov = w in phrase_ov
+        p_j = jf / total_jf
+        p_t = tf / total_tf
+        p_dict = (2.0e-7 if in_cedict else 0.0) + (3.0e-6 if in_ov else 0.0)
         if has_corpus:
-            cf = corpus_uni.get(w, 0)
-            blended = (
-                0.55 * math.log1p(cf) + 0.30 * math.log1p(jf) + 0.15 * math.log1p(prior)
-            )
+            p_c = cf / total_cf
+            prob = 0.78 * p_c + 0.18 * p_j + 0.04 * p_t + p_dict
         else:
-            blended = 0.75 * math.log1p(jf) + 0.25 * math.log1p(prior)
+            prob = 0.84 * p_j + 0.16 * p_t + p_dict
         if len(w) == 1:
-            single_scores[w] = max(blended, 0.05)
+            single_probs[w] = max(prob, 1.0e-8)
         else:
-            # Skip ultra-rare noisy entries unless in CEDICT / overrides
-            if blended < 0.8 and not in_cedict and not in_ov:
+            # Skip ultra-rare noisy entries unless in CEDICT / overrides / corpus
+            if prob < 1.2e-7 and not in_cedict and not in_ov and cf < 5:
                 continue
-            multi_scores[w] = blended
+            multi_probs[w] = max(prob, 5.0e-8)
 
     # Keep all single chars + top max_words multi-char words
     max_multi = args.max_words
-    top_multi = sorted(multi_scores.items(), key=lambda x: (-x[1], x[0]))[:max_multi]
+    top_multi = sorted(multi_probs.items(), key=lambda x: (-x[1], x[0]))[:max_multi]
     kept_words: list[tuple[str, float]] = (
-        sorted(single_scores.items(), key=lambda x: (-x[1], x[0])) + top_multi
+        sorted(single_probs.items(), key=lambda x: (-x[1], x[0])) + top_multi
     )
 
-    # Convert blended log-score into probability weights (exp(score) gives frequency-proportional mass)
-    raw_weights = [math.exp(sc) for _, sc in kept_words]
+    raw_weights = [p for _, p in kept_words]
     total_mass = sum(raw_weights) or 1.0
+    word_probs: list[float] = []
     words_out: list[tuple[list[int], int]] = []
     word_to_id: dict[str, int] = {}
     for (w, _sc), mass in zip(kept_words, raw_weights):
         wid = len(words_out)
         word_to_id[w] = wid
         cids = [cp_to_cid[ord(c)] for c in w]
-        logp = math.log(mass / total_mass)
+        prob = mass / total_mass
+        word_probs.append(prob)
+        logp = math.log(max(prob, 1e-12))
         words_out.append((cids, int(round(logp * 256))))
 
     # 5. Resolve readings for multi-char words & estimate per-(char, syl) weights
@@ -1751,6 +1802,19 @@ def build(args) -> None:
                         r[i] in char_readings.get(ord(w[i]), ()) for i in range(len(w))
                     ):
                         out.append(sids)
+        if not out and w in promoted_parts:
+            w1, w2 = promoted_parts[w]
+            r1 = (
+                resolve_multi_readings(w1)[0]
+                if len(w1) > 1
+                else [SYL_TO_ID[char_readings[ord(w1)][0]]]
+            )
+            r2 = (
+                resolve_multi_readings(w2)[0]
+                if len(w2) > 1
+                else [SYL_TO_ID[char_readings[ord(w2)][0]]]
+            )
+            out.append(r1 + r2)
         if not out:
             out.append([SYL_TO_ID[char_readings[ord(c)][0]] for c in w])
         return out[:2]  # primary + at most 1 secondary reading
@@ -1776,7 +1840,7 @@ def build(args) -> None:
                 for ch, sid in zip(w, sids):
                     char_syl_mass[(ord(ch), sid)] += mass
         # Abbreviation index for 2..4 char common words using primary reading
-        if 2 <= len(w) <= 4 and (len(w) <= 3 or wid < len(single_scores) + 60000):
+        if 2 <= len(w) <= 4 and (len(w) <= 3 or wid < len(single_probs) + 150000):
             sids = rlists[0]
             inits = [initial_of(CANONICAL_SYLLABLES[sid - 1]) for sid in sids]
             if all(inits):
@@ -1797,10 +1861,9 @@ def build(args) -> None:
         # Give the override/primary reading a floor so it stays primary unless strongly contradicted
         max_m = max(masses) if masses else 0.0
         if cp in char_ov:
-            masses[0] = max(masses[0], max_m * 1.5 + 1.0)
+            masses[0] = max(masses[0], max_m * 1.5 + 1.0e-12)
         elif masses[0] == 0.0 and max_m == 0.0:
             masses[0] = 1.0
-        total_m = sum(masses) or 1.0
         best_m = max(masses) or 1.0
         for i, (sid, m) in enumerate(zip(sids, masses)):
             if i == 0:
@@ -1824,23 +1887,33 @@ def build(args) -> None:
         items.sort(key=lambda x: (-x[0], x[1]))
         abbr_map[key] = [wid for _, wid in items[:cap]]
 
-    # 6. Word Bigrams (from --corpus-counts if provided)
+    # 6. Word Bigrams (from --corpus-counts if provided), using true unigram denominators & absolute discounting
     bigr_map: dict[int, list[tuple[int, int]]] = defaultdict(list)
     if corpus_bi:
-        prev_totals: dict[int, int] = defaultdict(int)
-        filtered_bi: list[tuple[int, int, int]] = []
+        prev_bi_totals: dict[int, int] = defaultdict(int)
+        candidates_bi: list[tuple[int, int, int, str]] = []
         for (w1, w2), cnt in corpus_bi.items():
             if cnt < 3:
                 continue
             id1 = word_to_id.get(w1)
             id2 = word_to_id.get(w2)
             if id1 is not None and id2 is not None:
-                prev_totals[id1] += cnt
-                filtered_bi.append((cnt, id1, id2))
-        filtered_bi.sort(key=lambda x: (-x[0], x[1], x[2]))
-        for cnt, id1, id2 in filtered_bi[: args.max_bigrams]:
-            prob = cnt / (prev_totals[id1] + 5.0)
-            nlogp_q6 = int(round(max(0.0, -math.log(max(prob, 1e-9))) * 64))
+                prev_bi_totals[id1] += cnt
+                candidates_bi.append((cnt, id1, id2, w1))
+        scored_bi: list[tuple[float, int, int, int]] = []
+        for cnt, id1, id2, w1 in candidates_bi:
+            denom = max(raw_corpus_uni.get(w1, 0), prev_bi_totals[id1])
+            p_bi = max(cnt - 0.75, 0.25) / (denom + 5.0)
+            p_u2 = word_probs[id2]
+            # Only keep bigrams that meaningfully lift over unigram backoff (exp(-1.5) ≈ 0.223)
+            lift = p_bi / max(p_u2, 1e-12)
+            if lift < 0.30 and cnt < 20:
+                continue
+            info_score = cnt * max(0.25, math.log(max(lift, 1.0)))
+            nlogp_q6 = int(round(max(0.0, -math.log(max(p_bi, 1e-12))) * 64))
+            scored_bi.append((info_score, id1, id2, nlogp_q6))
+        scored_bi.sort(key=lambda x: (-x[0], x[1], x[2]))
+        for _sc, id1, id2, nlogp_q6 in scored_bi[: args.max_bigrams]:
             bigr_map[id1].append((id2, nlogp_q6))
 
     # 7. Emoji & Latin / CN-EN / Pinned
@@ -1926,10 +1999,10 @@ def main() -> int:
         help="Optional TSV of train-split unigram/bigram counts",
     )
     ap.add_argument(
-        "--max-words", type=int, default=320000, help="Maximum multi-char words to keep"
+        "--max-words", type=int, default=260000, help="Maximum multi-char words to keep"
     )
     ap.add_argument(
-        "--max-bigrams", type=int, default=400000, help="Maximum word bigrams to keep"
+        "--max-bigrams", type=int, default=450000, help="Maximum word bigrams to keep"
     )
     ap.add_argument(
         "--offline",

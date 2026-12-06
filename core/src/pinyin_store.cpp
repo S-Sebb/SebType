@@ -311,11 +311,12 @@ std::string UserStore::resolveCanonicalCode(const PinyinDict *dict, std::string_
     std::string tok = parts[i];
     uint16_t sid = dict->findSyllable(tok);
     const auto readings = dict->charReadingIds(cps[i]);
-    if (sid != 0) {
-      // Whole syllable: normalize aliases (lue->lve etc.)
+    const bool exactForChar = sid != 0 && std::ranges::find(readings, sid) != readings.end();
+    if (sid != 0 && (exactForChar || tok.size() > 1 || readings.empty())) {
+      // Whole syllable: normalize aliases (lue->lve etc.), preserving multi-letter typo codes like "ya" for 要
       tok = std::string(dict->syllableText(sid));
     } else if (!readings.empty()) {
-      // Initial or partial prefix (e.g. "w" + 我 -> "wo", "m" + 没 -> "mei")
+      // Initial or partial prefix (e.g. "w" + 我 -> "wo", "m" + 没 -> "mei", "n" + 你 -> "ni")
       for (uint16_t rsid : readings) {
         std::string_view rtxt = dict->syllableText(rsid);
         if (rtxt.starts_with(tok)) {

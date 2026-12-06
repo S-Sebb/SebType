@@ -15,18 +15,18 @@ namespace {
 
 constexpr float kFuzzyCost = 2.0f;
 constexpr float kPartialLastCost = 0.25f;
-constexpr float kAbbrPenalty = 1.6f;
+constexpr float kAbbrPenalty = 2.8f;
 constexpr float kWordPenalty = 1.2f;
 constexpr float kBackoffPenalty = 1.5f;
 constexpr float kPassthroughPenalty = 25.0f;
 constexpr float kLearnedBonus = 9.0f;
 constexpr float kMyWordBonus = 11.0f;
 constexpr float kUserWordBonus = 2.5f;
-constexpr int kBeamWidth = 8;
+constexpr int kBeamWidth = 12;
 constexpr int kMaxWordSyls = 8;
-constexpr int kMaxSinglePostings = 8;
-constexpr int kMaxMultiPostings = 6;
-constexpr int kMaxFullBest = 8;
+constexpr int kMaxSinglePostings = 12;
+constexpr int kMaxMultiPostings = 8;
+constexpr int kMaxFullBest = 10;
 
 enum ArcKind : uint8_t {
   kArcExact = 0,
@@ -140,15 +140,24 @@ void PinyinLattice::buildSlipMap() {
   for (uint16_t id = 1; id <= nSyl; ++id) {
     const std::string_view y = dict_->syllableText(id);
     const size_t len = y.size();
-    // 1. Single-letter omission (len > 2, never drop initial letter y[0])
+    // 1. Single-letter omission (never drop initial letter y[0]).
+    //    Dropping 'h' in zh/ch/sh (e.g. zhao->zao, shang->sang, zhu->zu) is far more frequent in Mandarin
+    //    typing than dropping a random letter, so give it a dedicated confusion cost in Pass 2 / corrections.
     if (len > 2) {
       for (size_t i = 1; i < len; ++i) {
         std::string s;
         s.reserve(len - 1);
         s.append(y.substr(0, i));
         s.append(y.substr(i + 1));
-        if (s != y) addSlip(s, id, cOmit_);
+        if (s != y) {
+          const bool isHConfusion = (i == 1 && y[1] == 'h' && (y[0] == 'z' || y[0] == 'c' || y[0] == 's'));
+          const bool isGConfusion = (i == len - 1 && y[i] == 'g' && len >= 3 && y[i - 1] == 'n');
+          const float cost = isHConfusion ? 2.2f : (isGConfusion ? 2.6f : cOmit_);
+          addSlip(s, id, cost);
+        }
       }
+    } else if (len == 2 && y[0] != 'a' && y[0] != 'e' && y[0] != 'o' && y[0] != 'm' && y[0] != 'n') {
+      addSlip(std::string(1, y[0]), id, cOmit_ + 1.8f);
     }
     // 2. Single-letter doubling
     for (size_t i = 0; i < len; ++i) {
@@ -296,17 +305,30 @@ std::vector<std::vector<PinyinLattice::SylArc>> PinyinLattice::parseSyllables(st
       }
     }
 
-    // 2. Partial-last-syllable arc (only when reaching exact end of input with no trailing '\'',
-    // and only when the trailing span is NOT already a complete canonical syllable, so e.g. "ranh" -> "然后"
-    // works while "ban" does not leak into "bang" when fuzzy AN_ANG is off).
+    // 2. Partial-last-syllable arc (only when reaching exact end of input with no trailing '\'').
+    //    - For multi-letter spans (len 2..5): only when NOT an exact syllable and NOT splittable into two
+    //      exact syllables (so "ranh" -> "然后" works while "ban" does not leak into "bang", and
+    //      "xuexio"/"quyua" stay "学习哦"/"区域啊" instead of collapsing "xio"->"胸"/"yua"->"原").
+    //    - For 1-letter spans (including exact 1-letter syllables m/n/a/e/o): always allow prefix range
+    //      when longer syllables start with it, so "wom" -> "我们", "shenm" -> "什么", "ken" -> "可能"
+    //      work (buildWordLattice restricts exact-1-letter partial-last to multi-syllable words).
     if (pos + maxLen == n && maxLen >= 1 && maxLen <= 5) {
       const std::string_view sub = input.substr(pos, maxLen);
       const uint16_t exactId = dict_->findSyllable(sub);
-      if (exactId == 0) {
+      bool canSplitExact = false;
+      if (exactId == 0 && maxLen >= 2) {
+        for (size_t k = 1; k < maxLen; ++k) {
+          if (dict_->findSyllable(sub.substr(0, k)) != 0 && dict_->findSyllable(sub.substr(k)) != 0) {
+            canSplitExact = true;
+            break;
+          }
+        }
+      }
+      if ((exactId == 0 && !canSplitExact) || maxLen == 1) {
         const auto [lo, hi] = dict_->syllablePrefixRange(sub);
-        if (lo <= hi) {
-          dag[pos].push_back({static_cast<uint16_t>(pos), static_cast<uint16_t>(n), static_cast<uint16_t>(n), 0, lo, hi,
-                              initialIdOf(sub), kPartialLastCost, kArcPartialLast, 0});
+        if (lo <= hi && (exactId == 0 || lo < hi)) {
+          dag[pos].push_back({static_cast<uint16_t>(pos), static_cast<uint16_t>(n), static_cast<uint16_t>(n), exactId,
+                              lo, hi, initialIdOf(sub), kPartialLastCost, kArcPartialLast, 0});
         }
       }
     }
@@ -327,8 +349,9 @@ std::vector<std::vector<PinyinLattice::SylArc>> PinyinLattice::parseSyllables(st
 
     // 4. Pass 2 Slip arcs (omission, doubling, swap, and 1-char QWERTY spatial substitution)
     if (allowSlips) {
-      for (size_t len = 2; len <= maxLen; ++len) {
+      for (size_t len = 1; len <= maxLen; ++len) {
         const std::string_view sub = input.substr(pos, len);
+        if (len == 1 && dict_->findSyllable(sub) != 0) continue;
         const uint16_t end = static_cast<uint16_t>(pos + len);
         const uint16_t nextP = static_cast<uint16_t>(skipQuotes(input, end));
         std::unordered_map<uint16_t, float> bestSlip;
@@ -342,7 +365,7 @@ std::vector<std::vector<PinyinLattice::SylArc>> PinyinLattice::parseSyllables(st
         }
 
         // Spatial 1-char substitution (len 2..6)
-        if (len <= 6) {
+        if (len >= 2 && len <= 6) {
           std::string cand(sub);
           for (size_t k = 0; k < len; ++k) {
             const char orig = sub[k];
@@ -372,8 +395,8 @@ std::vector<std::vector<PinyinLattice::SylArc>> PinyinLattice::parseSyllables(st
 }
 
 std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice(
-    std::string_view input, const std::vector<std::vector<SylArc>> &sylDag, const UserStore *store,
-    bool allowSlips) const {
+    std::string_view input, const std::vector<std::vector<SylArc>> &sylDag, const UserStore *store, bool allowSlips,
+    uint8_t maxWordEdits, bool correctionsOnly) const {
   const size_t n = input.size();
   std::vector<std::vector<WordArc>> lattice(n + 1);
   if (!dict_ || !dict_->valid() || n == 0) return lattice;
@@ -433,31 +456,35 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
 
       for (const auto &sa : sylDag[f.pos]) {
         if (sa.kind == kArcInitial) continue;
-        if (sa.kind == kArcSlip && (!allowSlips || f.edits + sa.edits > 2)) continue;
+        if (sa.kind == kArcSlip && (!allowSlips || f.edits + sa.edits > maxWordEdits)) continue;
         // Limit fuzzy + slip steps inside a single multi-char word to keep fan-out tiny
         const uint8_t nextEdits = static_cast<uint8_t>(f.edits + sa.edits);
         const uint8_t nextDepth = static_cast<uint8_t>(f.depth + 1);
 
         if (sa.kind == kArcPartialLast) {
+          // For 1-letter exact syllables (m/n/a/e/o), only allow partial-last expansion inside
+          // multi-syllable words (e.g. wom->我们, shenm->什么) so standalone a/e/o stay exact.
+          if (sa.sylId != 0 && nextDepth == 1) continue;
           // Range scan in trie for partial last syllable [loSyl, hiSyl]
           struct PartialHit {
-            float eff;
+            float uni;
+            float pen;
             uint32_t wordId;
             uint16_t sylId;
           };
           std::vector<PartialHit> hits;
           dict_->trieRange(f.trieTarget, sa.loSyl, sa.hiSyl, [&](uint16_t sid, uint32_t tgt) {
+            if (sid == sa.sylId) return;
             const auto posts = dict_->postingsFor(tgt);
-            const size_t cap = nextDepth == 1 ? 3 : 2;
+            const size_t cap = nextDepth == 1 ? 4 : 3;
             for (size_t i = 0; i < posts.size() && i < cap; ++i) {
               const uint32_t wid = postingWordId(posts[i]);
-              const float eff = dict_->wordUnigram(wid) - postingReadingPenalty(posts[i]);
-              hits.push_back({eff, wid, sid});
+              hits.push_back({dict_->wordUnigram(wid), postingReadingPenalty(posts[i]), wid, sid});
             }
           });
           if (!hits.empty()) {
             std::sort(hits.begin(), hits.end(),
-                      [](const PartialHit &a, const PartialHit &b) { return a.eff > b.eff; });
+                      [](const PartialHit &a, const PartialHit &b) { return (a.uni - a.pen) > (b.uni - b.pen); });
             const size_t keep = nextDepth == 1 ? kMaxSinglePostings : kMaxMultiPostings;
             const std::string_view rawSpan = input.substr(sa.start, sa.end - sa.start);
             const std::string pre = f.preedit.empty() ? std::string(rawSpan) : (f.preedit + " " + std::string(rawSpan));
@@ -467,8 +494,8 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
               const std::string code = f.code.empty() ? std::string(sylTxt) : (f.code + " " + std::string(sylTxt));
               addArc(startPos,
                      {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, hits[i].wordId, dict_->wordText(hits[i].wordId),
-                      pre, code, hits[i].eff, f.cost + sa.cost + partialExtra, 0.0f, nextDepth, nextEdits, nextDepth > 1,
-                      false, false, false});
+                      pre, code, hits[i].uni, f.cost + sa.cost + hits[i].pen + partialExtra, 0.0f, nextDepth, nextEdits,
+                      nextDepth > 1, false, false, false});
             }
           }
           continue;
@@ -486,19 +513,21 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
         const float nextCost = f.cost + sa.cost;
 
         const auto posts = dict_->postingsFor(nextTarget);
-        const size_t cap = nextDepth == 1 ? kMaxSinglePostings : kMaxMultiPostings;
+        const size_t cap =
+            correctionsOnly ? (nextDepth == 1 ? 6 : 4) : (nextDepth == 1 ? kMaxSinglePostings : kMaxMultiPostings);
         for (size_t i = 0; i < posts.size() && i < cap; ++i) {
           const uint32_t wid = postingWordId(posts[i]);
-          const float eff = dict_->wordUnigram(wid) - postingReadingPenalty(posts[i]);
+          const float uni = dict_->wordUnigram(wid);
+          const float rpen = postingReadingPenalty(posts[i]);
           addArc(startPos,
-                 {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, wid, dict_->wordText(wid), nextPre, nextCode, eff,
-                  nextCost, 0.0f, nextDepth, nextEdits, nextDepth > 1, false, nextExact, false});
+                 {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, wid, dict_->wordText(wid), nextPre, nextCode, uni,
+                  nextCost + rpen, 0.0f, nextDepth, nextEdits, nextDepth > 1, false, nextExact, false});
         }
 
         // Continue walking deeper if internal node
         if (!(nextTarget & kTrieLeafBit) && nextDepth < kMaxWordSyls && sa.nextPos < n) {
-          // Prune slip explosion: allow continuing from exact/fuzzy, or at most 1 slip deep in a word
-          if (nextEdits <= 1) {
+          // Prune slip explosion while allowing multi-syllable fuzzy/slip words (e.g. sazupan -> 杀猪盘)
+          if (nextEdits <= maxWordEdits) {
             stack.push_back({nextTarget, sa.nextPos, nextDepth, nextEdits, nextCost, nextExact, std::move(nextPre),
                              std::move(nextCode)});
           }
@@ -547,8 +576,8 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
       }
     }
 
-    // 2. Abbreviation Index (2..4 consecutive Initial arcs)
-    {
+    // 2. Abbreviation Index (2..4 consecutive Initial arcs) — skipped for correctionsOnly
+    if (!correctionsOnly) {
       struct AbbrFrame {
         size_t pos;
         uint8_t len;
@@ -640,7 +669,7 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
           if (bestWid != UINT32_MAX) {
             addArc(startPos,
                    {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, bestWid, dict_->wordText(bestWid),
-                    std::string(rawSpan), std::string(dict_->syllableText(bestSid)), bestEff, 5.5f, 0.0f, 1, 0, false,
+                    std::string(rawSpan), std::string(dict_->syllableText(bestSid)), bestEff, 7.5f, 0.0f, 1, 0, false,
                     false, false, false});
           }
         }
@@ -659,7 +688,7 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
 
   // 5. Full-span custom codes (My words like qqzz -> sebword) & Pinned Han shortcuts (d->的, ig->一个, umu->有没有)
   const std::string compact = stripQuotes(input);
-  if (!compact.empty()) {
+  if (!correctionsOnly && !compact.empty()) {
     if (store) {
       const auto customMatches = store->lookupCustomCode(compact);
       for (size_t mi = 0; mi < customMatches.size(); ++mi) {
@@ -680,7 +709,7 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
 
   // 6. Synthetic `个`-split verb-object arc (3..4 full syllables with interior `ge`, #484: jiangeshen -> 健个身)
   const uint16_t geId = dict_->findSyllable("ge");
-  if (geId != 0 && n >= 6 && n <= 24) {
+  if (!correctionsOnly && geId != 0 && n >= 6 && n <= 24) {
     struct SylSeq {
       size_t pos;
       std::vector<uint16_t> sids;
@@ -722,13 +751,18 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
         }
         if (!ok) continue;
         const auto posts = dict_->postingsFor(target);
-        const size_t cap = std::min<size_t>(posts.size(), 3);
+        const size_t cap = std::min<size_t>(posts.size(), 10);
         for (size_t p = 0; p < cap; ++p) {
           const uint32_t wid = postingWordId(posts[p]);
           if (dict_->wordCharLen(wid) != seq.sids.size() - 1) continue;
           const std::string baseText = dict_->wordText(wid);
           const auto cps = utf8Codepoints(baseText);
           if (cps.size() != seq.sids.size() - 1) continue;
+          // Skip non-verb function/adjective prefixes that never undergo V-个-O splitting (e.g. 不叫->不个叫, 大都->大个都)
+          static constexpr char32_t kNonVerbStart[] = {
+              U'不', U'没', U'很', U'太', U'最', U'更', U'都', U'就', U'也', U'才', U'再', U'又', U'还', U'已', U'大', U'小', U'这', U'那',
+          };
+          if (std::ranges::find(kNonVerbStart, cps[0]) != std::end(kNonVerbStart)) continue;
           std::string splitText;
           for (size_t k = 0; k < cps.size(); ++k) {
             if (k == i) splitText += "个";
@@ -739,9 +773,10 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
             if (!code.empty()) code += ' ';
             code += dict_->syllableText(sid);
           }
-          const float eff = dict_->wordUnigram(wid) - postingReadingPenalty(posts[p]) - 1.0f;
+          const float uni = dict_->wordUnigram(wid);
+          const float pen = postingReadingPenalty(posts[p]) + 0.35f;
           addArc(start0, {static_cast<uint16_t>(start0), static_cast<uint16_t>(n), static_cast<uint16_t>(n), UINT32_MAX,
-                          std::move(splitText), seq.preedit, std::move(code), eff, 0.0f, 0.0f,
+                          std::move(splitText), seq.preedit, std::move(code), uni, pen, 0.0f,
                           static_cast<uint8_t>(seq.sids.size()), 0, true, false, true, false});
         }
       }
@@ -783,24 +818,26 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
     return lm - kWordPenalty - arc.extraCost + arc.userBonus;
   };
 
+  const bool unlimitedEdits = (maxEdits < 0);
+  const int beamCap = unlimitedEdits ? 8 : kBeamWidth;
   for (size_t pos = start0; pos < n; ++pos) {
     if (dp[pos].empty()) continue;
-    // Prune dp[pos] to top kBeamWidth distinct (prevWordId, edits) states
-    if (dp[pos].size() > static_cast<size_t>(kBeamWidth)) {
+    // Prune dp[pos] to top beamCap distinct states (ignoring edits when unlimitedEdits is set)
+    if (dp[pos].size() > static_cast<size_t>(beamCap)) {
       std::sort(dp[pos].begin(), dp[pos].end(), [](const State &a, const State &b) { return a.score > b.score; });
       std::vector<State> pruned;
-      pruned.reserve(kBeamWidth);
+      pruned.reserve(beamCap);
       for (const auto &s : dp[pos]) {
         bool dup = false;
         for (const auto &p : pruned) {
-          if (p.prevWordId == s.prevWordId && p.edits == s.edits) {
+          if (p.prevWordId == s.prevWordId && (unlimitedEdits || p.edits == s.edits)) {
             dup = true;
             break;
           }
         }
         if (!dup) {
           pruned.push_back(s);
-          if (static_cast<int>(pruned.size()) >= kBeamWidth) break;
+          if (static_cast<int>(pruned.size()) >= beamCap) break;
         }
       }
       dp[pos] = std::move(pruned);
@@ -810,10 +847,10 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
       const State &st = dp[pos][si];
       for (int ai = 0; ai < static_cast<int>(arcs[pos].size()); ++ai) {
         const WordArc &arc = arcs[pos][ai];
-        if (st.edits + arc.edits > maxEdits) continue;
+        if (!unlimitedEdits && st.edits + arc.edits > maxEdits) continue;
         const float nextScore = st.score + arcTransitionScore(st, arc);
-        dp[arc.nextPos].push_back({nextScore, arc.wordId, static_cast<int>(pos), si, ai,
-                                   static_cast<uint8_t>(st.edits + arc.edits)});
+        const uint8_t nextE = static_cast<uint8_t>(std::min<int>(255, st.edits + arc.edits));
+        dp[arc.nextPos].push_back({nextScore, arc.wordId, static_cast<int>(pos), si, ai, nextE});
       }
     }
   }
@@ -909,9 +946,9 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
 
       const WordArc &a = arcs[st.prevPos][st.arcIdx];
       const auto &prevStates = dp[st.prevPos];
-      for (int psi = 0; psi < static_cast<int>(prevStates.size()) && psi < kBeamWidth; ++psi) {
+      for (int psi = 0; psi < static_cast<int>(prevStates.size()) && psi < beamCap; ++psi) {
         const State &pst = prevStates[psi];
-        if (pst.edits + a.edits + cur.suffixEdits > maxEdits) continue;
+        if (!unlimitedEdits && pst.edits + a.edits + cur.suffixEdits > maxEdits) continue;
         const float stepScore = arcTransitionScore(pst, a);
         const float newSuffix = cur.suffixScore + stepScore;
         const float newF = pst.score + newSuffix;
@@ -941,7 +978,7 @@ bool PinyinLattice::isSuspect(const DecodedCandidate &top, std::string_view /*in
     while (i < pre.size() && pre[i] != ' ' && pre[i] != '\'') ++i;
     if (i > s) {
       if (!last.empty()) {
-        if (last.size() == 1) lone = true;
+        if (last.size() == 1 && last[0] != 'a' && last[0] != 'e' && last[0] != 'o') lone = true;
         if (last.size() > 1) full = true;
       }
       last = pre.substr(s, i - s);
@@ -1016,8 +1053,21 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     }
   }
 
-  // Emit full-span Viterbi/A* paths
-  for (auto &f : full) pushUnique(std::move(f));
+  // Emit full-span Viterbi/A* paths. For long multi-arc sentences (>= 5 syllables), emit the top 2 full
+  // sentences before split-aligned prefix candidates (matching Rime UX and keeping zh_lm scoring fast),
+  // then emit the remaining full-span alternatives after the prefixes.
+  size_t topSyls = 0;
+  if (!full.empty() && full[0].sentence) {
+    bool inTok = false;
+    for (char c : full[0].preedit) {
+      const bool isAl = (c != ' ' && c != '\'');
+      if (isAl && !inTok) ++topSyls;
+      inTok = isAl;
+    }
+  }
+  const bool interleavePrefix = !full.empty() && full[0].sentence && topSyls >= 5;
+  const size_t headFull = interleavePrefix ? std::min<size_t>(full.size(), 2) : full.size();
+  for (size_t i = 0; i < headFull; ++i) pushUnique(full[i]);
 
   // Emit additional full-span single-word postings (important for single syllables like "ni" -> 你, 尼, 拟, 泥...)
   // and full-span abbreviations (like "zd" -> 知道, 重点, 制度...)
@@ -1186,6 +1236,11 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     }
   }
 
+  // Emit any deferred full-span sentence alternatives (beyond the top 2 interleaved ahead of split prefixes)
+  if (interleavePrefix && static_cast<int>(out.size()) < maxCandidates) {
+    for (size_t i = headFull; i < full.size(); ++i) pushUnique(full[i]);
+  }
+
   // --- English & CN-EN auxiliary candidates (demoted below exact Han matches) ---
   const std::string compact = stripQuotes(activeInput);
   if (!compact.empty() && static_cast<int>(out.size()) < maxCandidates) {
@@ -1221,10 +1276,15 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
 }
 
 std::vector<DecodedCandidate> PinyinLattice::decodeCorrections(std::string_view activeInput, int maxCandidates) const {
-  if (!dict_ || !dict_->valid() || activeInput.empty() || maxCandidates <= 0) return {};
+  if (!dict_ || !dict_->valid() || activeInput.size() < 4 || maxCandidates <= 0) return {};
   const auto dag2 = parseSyllables(activeInput, true);
-  const auto lattice2 = buildWordLattice(activeInput, dag2, nullptr, true);
-  return runViterbiNBest(activeInput, lattice2, maxCandidates, 2, true);
+  // Cost-priced slip lattice (matching Rime's sebtype_corr): exact parses compete with slips on equal footing
+  // without a hard edit count cap so multi-syllable fuzzy inputs (e.g. sazupan -> 杀猪盘, zengfuzaosang -> 政府招商)
+  // decode in O(N) while clean exact inputs (e.g. daguo -> 大国, toutai -> 投胎) never emit bogus corrections.
+  const auto lattice2 = buildWordLattice(activeInput, dag2, nullptr, true, 2, true);
+  auto best = runViterbiNBest(activeInput, lattice2, maxCandidates, -1, false);
+  if (best.empty() || !best[0].hasSlip) return {};
+  return best;
 }
 
 }  // namespace sebtype::pinyin

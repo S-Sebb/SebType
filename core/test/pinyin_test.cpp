@@ -44,7 +44,7 @@ class MiniDictBuilder {
         "ji",   "jia",   "jian",  "jiang","jiao", "jie",  "jin",  "jing", "jiu",  "ju",   "jue",  "ka",   "kan",
         "kang", "ke",    "ken",   "keng", "kong", "ku",   "kuai", "kuan", "kuang","la",   "lai",  "lan",  "lang",
         "lao",  "le",    "lei",   "li",   "lian", "liang","lin",  "ling", "liu",  "long", "lu",   "luan", "lv",
-        "lve",  "ma",    "mai",   "man",  "mang", "mao",  "me",   "mei",  "men",  "meng", "mi",   "mian", "min",
+        "lve",  "m",     "ma",    "mai",  "man",  "mang", "mao",  "me",   "mei",  "men",  "meng", "mi",   "mian", "min",
         "ming", "mo",    "mu",    "na",   "nai",  "nan",  "nang", "ne",   "nei",  "nen",  "neng", "ni",   "nian",
         "niang","nin",   "ning",  "niu",  "nu",   "nuan", "nv",   "nve",  "o",    "pa",   "pan",  "pang", "pi",
         "pian", "pin",   "ping",  "po",   "pu",   "qi",   "qian", "qiang","qing", "qu",   "quan", "que",  "ran",
@@ -52,7 +52,7 @@ class MiniDictBuilder {
         "seng", "sha",   "shan",  "shang","she",  "shei", "shen", "sheng","shi",  "shou", "shu",  "shua", "shuan",
         "shuang","shui", "shuo",  "si",   "song", "su",   "suan", "ta",   "tai",  "tan",  "tang", "te",   "teng",
         "ti",   "tian",  "ting",  "tong", "tou",  "tu",   "tuan", "wa",   "wai",  "wan",  "wang", "wei",  "wen",
-        "weng", "wo",    "wu",    "xi",   "xia",  "xian", "xiang","xiao", "xie",  "xin",  "xing", "xu",   "xuan",
+        "weng", "wo",    "wu",    "xi",   "xia",  "xian", "xiang","xiao", "xie",  "xin",  "xing", "xiong","xu",   "xuan",
         "xue",  "ya",    "yan",   "yang", "yao",  "ye",   "yi",   "yin",  "ying", "yong", "you",  "yu",   "yuan",
         "yue",  "yun",   "za",    "zai",  "zan",  "zang", "zao",  "ze",   "zen",  "zeng", "zha",  "zhan", "zhang",
         "zhao", "zhe",   "zhen",  "zheng","zhi",  "zhong","zhou", "zhu",  "zhuan","zhuang","zi",  "zong", "zu",
@@ -1558,4 +1558,68 @@ TEST(PinyinLatticeTest, EmojiHomophoneAndTrailingPartialPenalty) {
   auto rh = lattice.decode("ranh", nullptr, 5, false);
   ASSERT_FALSE(rh.empty());
   EXPECT_EQ(rh[0].text, "然后");
+}
+
+TEST(PinyinLatticeTest, PartialLastMNNoSplitCollapseAndCleanCorrections) {
+  MiniDictBuilder b;
+  b.addChar("我", {"wo"}, -2.5f);
+  b.addChar("们", {"men"}, -3.0f);
+  b.addChar("呣", {"m"}, -12.0f);
+  b.addChar("学", {"xue"}, -3.8f);
+  b.addChar("习", {"xi"}, -4.0f);
+  b.addChar("哦", {"o"}, -4.5f);
+  b.addChar("胸", {"xiong"}, -5.5f);
+  b.addChar("血", {"xue"}, -5.2f);
+  b.addChar("杀", {"sha"}, -5.0f);
+  b.addChar("猪", {"zhu"}, -5.2f);
+  b.addChar("盘", {"pan"}, -5.0f);
+  b.addChar("萨", {"sa"}, -6.5f);
+  b.addChar("组", {"zu"}, -6.0f);
+  b.addChar("潘", {"pan"}, -6.8f);
+  b.addChar("大", {"da"}, -3.2f);
+  b.addChar("国", {"guo"}, -3.5f);
+  b.addChar("法", {"fa"}, -3.0f);
+  b.addChar("补", {"bu"}, -5.0f);
+  b.addChar("觉", {"jiao", "jue"}, -4.8f);
+  b.addChar("不", {"bu"}, -2.2f);
+  b.addChar("叫", {"jiao"}, -4.5f);
+  b.addChar("个", {"ge"}, -2.6f);
+
+  b.addWord("我们", {"wo", "men"}, -3.0f);
+  b.addWord("学习", {"xue", "xi"}, -3.8f);
+  b.addWord("血胸", {"xue", "xiong"}, -7.0f);
+  b.addWord("杀猪盘", {"sha", "zhu", "pan"}, -6.0f);
+  b.addWord("大国", {"da", "guo"}, -4.5f);
+  b.addWord("法国", {"fa", "guo"}, -3.8f);
+  b.addWord("补觉", {"bu", "jiao"}, -6.0f);
+  b.addWord("不叫", {"bu", "jiao"}, -4.0f);
+
+  PinyinDict dict;
+  ASSERT_TRUE(dict.openBuffer(b.build()));
+  PinyinLattice lattice;
+  lattice.init(&dict, true);
+
+  // 1. Trailing 1-letter exact syllable 'm' still expands as partial-last inside multi-syllable words (wom -> 我们)
+  auto wom = lattice.decode("wom", nullptr, 5, false);
+  ASSERT_FALSE(wom.empty());
+  EXPECT_EQ(wom[0].text, "我们");
+
+  // 2. Trailing multi-letter span splittable into two exact syllables ("xio" = "xi" + "o") stays "学习哦", not "血胸"
+  auto xxo = lattice.decode("xuexio", nullptr, 5, false);
+  ASSERT_FALSE(xxo.empty());
+  EXPECT_EQ(xxo[0].text, "学习哦");
+
+  // 3. Multi-edit h-confusion correction recovers "杀猪盘" for "sazupan"
+  auto corrFuzzy = lattice.decodeCorrections("sazupan", 4);
+  ASSERT_FALSE(corrFuzzy.empty());
+  EXPECT_EQ(corrFuzzy[0].text, "杀猪盘");
+
+  // 4. Clean exact dictionary word "daguo" ("大国") does NOT emit bogus neighbor-key correction "法国"
+  auto corrClean = lattice.decodeCorrections("daguo", 4);
+  EXPECT_TRUE(corrClean.empty());
+
+  // 5. Synthetic 个-split skips non-verb prefix "不" ("不叫" -> not "不个叫"), keeping "补个觉" first
+  auto bgj = lattice.decode("bugejiao", nullptr, 5, false);
+  ASSERT_FALSE(bgj.empty());
+  EXPECT_EQ(bgj[0].text, "补个觉");
 }
