@@ -24,11 +24,24 @@ add_subdirectory(${LLAMA_DIR} llama EXCLUDE_FROM_ALL)
 
 pkg_check_modules(OpenCC REQUIRED IMPORTED_TARGET opencc)
 
-# The model's loader and core/'s Chinese engine around Rime, as the keyboard builds them (#264).
+option(SEBTYPE_PINYIN "Build SebType's own Chinese Pinyin engine into zhbench" ON)
+
+# The model's loader and core/'s Chinese engine around Rime (and PinyinEngine), as the keyboard builds them (#264, #564).
 set(CORE ${CMAKE_CURRENT_SOURCE_DIR}/../../../core)
 add_subdirectory(${CORE}/../engines/sebtype-lm sebtype-lm)
-add_executable(zhbench src/main.cpp ${CORE}/src/rime.cpp ${CORE}/src/pager.cpp ${CORE}/src/chinese.cpp)
+set(ZHBENCH_SRCS src/main.cpp ${CORE}/src/rime.cpp ${CORE}/src/pager.cpp ${CORE}/src/chinese.cpp)
+if(SEBTYPE_PINYIN)
+  list(APPEND ZHBENCH_SRCS
+    ${CORE}/src/pinyin_dict.cpp
+    ${CORE}/src/pinyin_lattice.cpp
+    ${CORE}/src/pinyin_store.cpp
+    ${CORE}/src/pinyin.cpp)
+endif()
+add_executable(zhbench ${ZHBENCH_SRCS})
 target_include_directories(zhbench PRIVATE ${CORE}/include)
+if(SEBTYPE_PINYIN)
+  target_compile_definitions(zhbench PRIVATE SEBTYPE_PINYIN=1)
+endif()
 target_link_libraries(zhbench PRIVATE PkgConfig::Rime PkgConfig::OpenCC sebtype_zh_lm pthread)
 
 add_executable(zh_lm_test src/zh_lm_test.cpp)

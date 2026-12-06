@@ -33,10 +33,17 @@ def harness(dirs):
     return items, tails
 
 
-# The pool's workers inherit these (fork), populated by scan_corpus().
+# Populated in each worker via _init_worker() so fork, forkserver (Python 3.14+ default), and spawn all work identically.
 GRAMS = {}
 TAILS = set()
 TAIL_LENS = []
+
+
+def _init_worker(grams, tails, tail_lens):
+    global GRAMS, TAILS, TAIL_LENS
+    GRAMS = grams
+    TAILS = tails
+    TAIL_LENS = tail_lens
 
 
 def scan(part):
@@ -69,7 +76,6 @@ def scan(part):
 def scan_corpus(corpus_dir, items, tails=()):
     """Scan all non-empty training corpus files in CORPUS_DIR against ITEMS and TAILS.
     Raises ValueError if CORPUS_DIR contains no non-empty training .txt files."""
-    global GRAMS, TAILS, TAIL_LENS
     files = sorted(
         f
         for f in Path(corpus_dir).glob("*.txt")
@@ -77,13 +83,13 @@ def scan_corpus(corpus_dir, items, tails=()):
     )
     if not files:
         raise ValueError(f"no non-empty training corpus files in {corpus_dir}")
-    GRAMS = {}
+    grams = {}
     for k, (_, t) in enumerate(items):
         n = min(N, len(t))
         for i in range(len(t) - n + 1):
-            GRAMS.setdefault(t[i : i + n], set()).add(k)
-    TAILS = set(tails)
-    TAIL_LENS = sorted({len(t) for t in TAILS})
+            grams.setdefault(t[i : i + n], set()).add(k)
+    tails_set = set(tails)
+    tail_lens = sorted({len(t) for t in tails_set})
     size = 64 << 20
     parts = [
         (f, s, min(s + size, f.stat().st_size))
@@ -92,7 +98,9 @@ def scan_corpus(corpus_dir, items, tails=()):
     ]
     lines, hit_items, hit_tails = 0, set(), set()
     # yanglab16 is shared: 16 of its 96 CPUs.
-    with mp.Pool(16) as pool:
+    with mp.Pool(
+        16, initializer=_init_worker, initargs=(grams, tails_set, tail_lens)
+    ) as pool:
         for n, i, t in pool.imap_unordered(scan, parts):
             lines, hit_items, hit_tails = lines + n, hit_items | i, hit_tails | t
     return lines, hit_items, hit_tails

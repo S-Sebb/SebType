@@ -1461,23 +1461,24 @@ def load_emoji(path: Path) -> list[tuple[str, str]]:
     for k, emo in CURATED_EMOJI:
         add(k, emo)
 
-    if path.is_file():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if not line or line.startswith("#"):
-                continue
-            cols = line.split("\t")
-            if len(cols) < 3:
-                continue
-            emo = cols[0].strip()
-            zh_name = cols[2].strip() if len(cols) > 2 else ""
-            zh_kw = cols[6].strip() if len(cols) > 6 else ""
-            if zh_name:
-                add(zh_name, emo)
-            if zh_kw:
-                for kw in zh_kw.split("|"):
-                    kw = kw.strip()
-                    if kw:
-                        add(kw, emo)
+    if not path.is_file():
+        raise FileNotFoundError(f"required emoji table not found: {path}")
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        cols = line.split("\t")
+        if len(cols) < 3:
+            continue
+        emo = cols[0].strip()
+        zh_name = cols[2].strip() if len(cols) > 2 else ""
+        zh_kw = cols[6].strip() if len(cols) > 6 else ""
+        if zh_name:
+            add(zh_name, emo)
+        if zh_kw:
+            for kw in zh_kw.split("|"):
+                kw = kw.strip()
+                if kw:
+                    add(kw, emo)
 
     return [(k, "\x1f".join(v)) for k, v in mapping.items()]
 
@@ -1485,16 +1486,20 @@ def load_emoji(path: Path) -> list[tuple[str, str]]:
 def load_en_words(
     en_dict_path: Path, max_words: int = 10000
 ) -> list[tuple[str, str, int, int]]:
+    en_dir = ROOT / "data" / "en-dict"
     if not en_dict_path.is_file():
-        return []
-    sys.path.insert(0, str(ROOT / "data" / "en-dict"))
+        raise FileNotFoundError(
+            f"required English dictionary not found: {en_dict_path}"
+        )
+    if not (en_dir / "v202.py").is_file():
+        raise FileNotFoundError(
+            f"required English dictionary decoder not found: {en_dir / 'v202.py'}"
+        )
+    sys.path.insert(0, str(en_dir))
     try:
         import v202  # type: ignore
 
         _, words = v202.decode(en_dict_path.read_bytes())
-    except Exception as e:
-        print(f"warning: could not read {en_dict_path}: {e}", file=sys.stderr)
-        return []
     finally:
         sys.path.pop(0)
 
@@ -1515,10 +1520,13 @@ def load_en_words(
 
 
 def load_corpus_counts(path: Path | None):
-    unigrams: dict[str, int] = {}
-    bigrams: dict[tuple[str, str], int] = {}
+    raw_uni: dict[str, int] = {}
+    raw_bi: dict[tuple[str, str], int] = {}
+    mix_uni: dict[str, float] = {}
+    mix_bi: dict[tuple[str, str], float] = {}
+    has_mix = False
     if not path:
-        return unigrams, bigrams
+        return raw_uni, raw_bi, mix_uni, mix_bi
     with open(path, "r", encoding="utf-8") as f:
         for line in f:
             parts = line.rstrip("\n").split("\t")
@@ -1527,12 +1535,23 @@ def load_corpus_counts(path: Path | None):
             if parts[0] == "U" and len(parts) >= 3:
                 w = parts[1]
                 if all_han(w) and 1 <= len(w) <= 8:
-                    unigrams[w] = unigrams.get(w, 0) + int(parts[2])
+                    raw_uni[w] = raw_uni.get(w, 0) + int(parts[2])
+                    if len(parts) >= 4:
+                        has_mix = True
+                        mix_uni[w] = mix_uni.get(w, 0.0) + float(parts[3])
             elif parts[0] == "B" and len(parts) >= 4:
                 w1, w2 = parts[1], parts[2]
                 if all_han(w1) and all_han(w2):
-                    bigrams[(w1, w2)] = bigrams.get((w1, w2), 0) + int(parts[3])
-    return unigrams, bigrams
+                    raw_bi[(w1, w2)] = raw_bi.get((w1, w2), 0) + int(parts[3])
+                    if len(parts) >= 5:
+                        has_mix = True
+                        mix_bi[(w1, w2)] = mix_bi.get((w1, w2), 0.0) + float(parts[4])
+    if not has_mix:
+        tot_u = float(sum(raw_uni.values())) or 1.0
+        tot_b = float(sum(raw_bi.values())) or 1.0
+        mix_uni = {w: c / tot_u for w, c in raw_uni.items()}
+        mix_bi = {k: c / tot_b for k, c in raw_bi.items()}
+    return raw_uni, raw_bi, mix_uni, mix_bi
 
 
 def write_manifests(out_dir: Path, corpus_counts: Path | None, stats: dict) -> None:
@@ -1551,21 +1570,33 @@ def write_manifests(out_dir: Path, corpus_counts: Path | None, stats: dict) -> N
         lines.append(f"  License: {s['license']}")
         lines.append(f"  URL:     {s['url']}")
         lines.append(f"  SHA-256: {s['sha256']}")
+    emoji_path = (
+        ROOT / "android" / "app" / "src" / "main" / "assets" / "emoji" / "emoji.txt"
+    )
+    en_dict_path = ROOT / "data" / "en-dict" / "en_US.dict"
+    ov_path = HERE / "reading_overrides.tsv"
     lines.extend(
         [
-            "- Unicode CLDR emoji.txt (android/app/src/main/assets/emoji/emoji.txt)",
+            f"- Unicode CLDR emoji.txt ({emoji_path.relative_to(ROOT)})",
             "  License: Unicode-3.0",
-            "- SebType en_US.dict (data/en-dict/en_US.dict)",
+            f"  SHA-256: {sha256_file(emoji_path)}",
+            f"- SebType en_US.dict ({en_dict_path.relative_to(ROOT)})",
             "  License: AOSP LatinIME en_US word list (Apache-2.0; Includes Dictionaries © Lexiteria LLC, used by permission) + wordfreq frequencies by Robyn Speer (CC BY-SA 4.0) + SCOWL en_US-large word check (Kevin Atkinson)",
-            "- SebType reading_overrides.tsv (data/chinese/reading_overrides.tsv)",
+            f"  SHA-256: {sha256_file(en_dict_path)}",
+            f"- SebType reading_overrides.tsv ({ov_path.relative_to(ROOT)})",
             "  License: Apache-2.0",
+            f"  SHA-256: {sha256_file(ov_path)}",
         ]
     )
     if corpus_counts:
+        counts_sha = sha256_file(corpus_counts)
         lines.extend(
             [
                 f"- SebType non-LCCC Chinese LM train-split counts ({corpus_counts.name})",
-                "  License: CC BY-SA 4.0 (aggregate; see tools/chinese-lm/SOURCES.md)",
+                "  Generator: data/chinese/extract_counts.py over tools/chinese-lm/corpus.py non-LCCC train splits",
+                "  Sources: Wikipedia/Wikinews/Wikibooks/Wikiquote/Wikivoyage (CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR), OpenAssistant oasst2 (Apache-2.0), KdConv (Apache-2.0), HundredCV-Chat (Apache-2.0), Chinese Meetings (CC BY-SA 4.0); see tools/chinese-lm/SOURCES.md",
+                "  License: CC BY-SA 4.0 (aggregate, 0% GPL)",
+                f"  SHA-256: {counts_sha}",
             ]
         )
     lines.extend(
@@ -1596,6 +1627,7 @@ and SHA-256 checksums):
 - OpenCC dictionaries — Apache License 2.0 (Copyright Carbo Kuo)
 - Unicode CLDR emoji annotations — Unicode License v3
 - SebType reading_overrides.tsv — Apache License 2.0
+- SebType non-LCCC Chinese LM train-split corpus counts (when --corpus-counts is passed; see SOURCE.txt and tools/chinese-lm/SOURCES.md): Wikimedia Chinese dumps (CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR), OpenAssistant oasst2 / KdConv / HundredCV-Chat (Apache-2.0), Chinese Meetings (CC BY-SA 4.0)
 - SebType en_US.dict (data/en-dict/en_US.dict):
   - Words from AOSP LatinIME en_US word list (Copyright The Android Open Source Project, Apache-2.0;
     Includes Dictionaries © Lexiteria LLC. Used by permission.)
@@ -1639,7 +1671,7 @@ def build(args) -> None:
     jieba_freq = load_jieba(fetched["jieba"])
     cedict_words, cedict_cn_en = load_cedict(fetched["cedict"])
     thuocl_freq = load_thuocl([fetched[f"thuocl_{n}"] for n in THUOCL_FILES])
-    corpus_uni, corpus_bi = load_corpus_counts(
+    corpus_uni_raw, corpus_bi_raw, corpus_uni_mix, corpus_bi_mix = load_corpus_counts(
         Path(args.corpus_counts) if args.corpus_counts else None
     )
 
@@ -1656,7 +1688,7 @@ def build(args) -> None:
 
     # 3. Collect character set (prioritize all chars in vocab + pypinyin BMP Han up to 65000)
     used_chars: set[int] = set()
-    for d in (jieba_freq, cedict_words, thuocl_freq, corpus_uni, phrase_ov):
+    for d in (jieba_freq, cedict_words, thuocl_freq, corpus_uni_raw, phrase_ov):
         for w in d:
             for ch in w:
                 cp = ord(ch)
@@ -1673,7 +1705,9 @@ def build(args) -> None:
     cp_to_cid = {cp: idx for idx, cp in enumerate(chars_sorted)}
 
     # 4. Blend vocabulary scores & select words
-    has_corpus = bool(corpus_uni)
+    has_corpus = bool(corpus_uni_raw)
+    total_uni_mix = float(sum(corpus_uni_mix.values())) or 1.0
+
     all_vocab = (
         set(jieba_freq.keys())
         | set(cedict_words.keys())
@@ -1681,56 +1715,63 @@ def build(args) -> None:
         | set(phrase_ov.keys())
     )
     if has_corpus:
-        # Include corpus words with count >= 5 (single chars >= 1)
-        for w, c in corpus_uni.items():
+        # Include corpus words with true unweighted raw count >= 5 (single chars >= 1)
+        for w, c in corpus_uni_raw.items():
             if len(w) == 1 or c >= 5:
                 all_vocab.add(w)
     # Guarantee all used single chars are present
     for cp in chars_sorted:
         all_vocab.add(chr(cp))
 
-    single_scores: dict[str, float] = {}
-    multi_scores: dict[str, float] = {}
+    total_jf = float(sum(jieba_freq.values())) or 1.0
+    total_tf = float(sum(thuocl_freq.values())) or 1.0
+
+    single_probs: dict[str, float] = {}
+    multi_probs: dict[str, float] = {}
     for w in all_vocab:
         if not all(ord(c) in cp_to_cid for c in w):
             continue
+        rc = corpus_uni_raw.get(w, 0)
+        cm = corpus_uni_mix.get(w, 0.0)
         jf = jieba_freq.get(w, 0)
         tf = thuocl_freq.get(w, 0)
-        in_cedict = 1 if w in cedict_words else 0
-        in_ov = 1 if w in phrase_ov else 0
-        prior = tf + (50 if in_cedict else 0) + (200 if in_ov else 0)
+        in_cedict = w in cedict_words
+        in_ov = w in phrase_ov
+        p_j = jf / total_jf
+        p_t = tf / total_tf
+        p_dict = (2.0e-7 if in_cedict else 0.0) + (3.0e-6 if in_ov else 0.0)
         if has_corpus:
-            cf = corpus_uni.get(w, 0)
-            blended = (
-                0.55 * math.log1p(cf) + 0.30 * math.log1p(jf) + 0.15 * math.log1p(prior)
-            )
+            p_c = cm / total_uni_mix
+            prob = 0.68 * p_c + 0.26 * p_j + 0.06 * p_t + p_dict
         else:
-            blended = 0.75 * math.log1p(jf) + 0.25 * math.log1p(prior)
+            prob = 0.84 * p_j + 0.16 * p_t + p_dict
         if len(w) == 1:
-            single_scores[w] = max(blended, 0.05)
+            single_probs[w] = max(prob, 1.0e-8)
         else:
-            # Skip ultra-rare noisy entries unless in CEDICT / overrides
-            if blended < 0.8 and not in_cedict and not in_ov:
+            # Skip ultra-rare noisy entries unless in CEDICT / overrides / true raw count >= 5
+            if prob < 1.2e-7 and not in_cedict and not in_ov and rc < 5:
                 continue
-            multi_scores[w] = blended
+            multi_probs[w] = max(prob, 5.0e-8)
 
     # Keep all single chars + top max_words multi-char words
     max_multi = args.max_words
-    top_multi = sorted(multi_scores.items(), key=lambda x: (-x[1], x[0]))[:max_multi]
+    top_multi = sorted(multi_probs.items(), key=lambda x: (-x[1], x[0]))[:max_multi]
     kept_words: list[tuple[str, float]] = (
-        sorted(single_scores.items(), key=lambda x: (-x[1], x[0])) + top_multi
+        sorted(single_probs.items(), key=lambda x: (-x[1], x[0])) + top_multi
     )
 
-    # Convert blended log-score into probability weights (exp(score) gives frequency-proportional mass)
-    raw_weights = [math.exp(sc) for _, sc in kept_words]
+    raw_weights = [p for _, p in kept_words]
     total_mass = sum(raw_weights) or 1.0
+    word_probs: list[float] = []
     words_out: list[tuple[list[int], int]] = []
     word_to_id: dict[str, int] = {}
     for (w, _sc), mass in zip(kept_words, raw_weights):
         wid = len(words_out)
         word_to_id[w] = wid
         cids = [cp_to_cid[ord(c)] for c in w]
-        logp = math.log(mass / total_mass)
+        prob = mass / total_mass
+        word_probs.append(prob)
+        logp = math.log(max(prob, 1e-12))
         words_out.append((cids, int(round(logp * 256))))
 
     # 5. Resolve readings for multi-char words & estimate per-(char, syl) weights
@@ -1775,8 +1816,8 @@ def build(args) -> None:
             if idx == 0:
                 for ch, sid in zip(w, sids):
                     char_syl_mass[(ord(ch), sid)] += mass
-        # Abbreviation index for 2..4 char common words using primary reading
-        if 2 <= len(w) <= 4 and (len(w) <= 3 or wid < len(single_scores) + 60000):
+        # Abbreviation index for 2..4 char words using primary reading
+        if 2 <= len(w) <= 4:
             sids = rlists[0]
             inits = [initial_of(CANONICAL_SYLLABLES[sid - 1]) for sid in sids]
             if all(inits):
@@ -1794,13 +1835,15 @@ def build(args) -> None:
         if not sids:
             continue
         masses = [char_syl_mass.get((cp, sid), 0.0) for sid in sids]
+        # Credit standalone single-char occurrences to the primary reading so function-word polyphones
+        # (了/le vs liao, 的/de vs di, 和/he vs huo, 都/dou vs du, 着/zhe vs zhao) do not over-weight rare readings.
+        masses[0] += 0.5 * single_probs.get(ch, 0.0)
         # Give the override/primary reading a floor so it stays primary unless strongly contradicted
         max_m = max(masses) if masses else 0.0
         if cp in char_ov:
-            masses[0] = max(masses[0], max_m * 1.5 + 1.0)
+            masses[0] = max(masses[0], max_m * 1.5 + 1.0e-12)
         elif masses[0] == 0.0 and max_m == 0.0:
             masses[0] = 1.0
-        total_m = sum(masses) or 1.0
         best_m = max(masses) or 1.0
         for i, (sid, m) in enumerate(zip(sids, masses)):
             if i == 0:
@@ -1816,31 +1859,50 @@ def build(args) -> None:
                     pen_q6 = int(round(max(0.0, -math.log(max(ratio, 1e-4))) * 64))
             postings_by_syls.append(((sid,), wid, pen_q6))
 
-    # Prune ABBR top-K (24 for 2-init, 16 for 3-init, 8 for 4-init)
+    # Prune ABBR top-K (24 for 2-init, 16 for 3-init, 12 for 4-init)
     abbr_map: dict[int, list[int]] = {}
     for key, items in abbr_candidates.items():
         length = key >> 25
-        cap = 24 if length == 2 else 16 if length == 3 else 8
+        cap = 24 if length == 2 else 16 if length == 3 else 12
         items.sort(key=lambda x: (-x[0], x[1]))
         abbr_map[key] = [wid for _, wid in items[:cap]]
 
-    # 6. Word Bigrams (from --corpus-counts if provided)
+    # 6. Word Bigrams (from --corpus-counts if provided), using true raw counts for filtering and
+    #    empirical-Bayes shrinkage with domain-balanced conditional probabilities for ranking & scoring.
     bigr_map: dict[int, list[tuple[int, int]]] = defaultdict(list)
-    if corpus_bi:
-        prev_totals: dict[int, int] = defaultdict(int)
-        filtered_bi: list[tuple[int, int, int]] = []
-        for (w1, w2), cnt in corpus_bi.items():
+    if corpus_bi_raw:
+        prev_bi_raw_totals: dict[int, int] = defaultdict(int)
+        prev_bi_mix_totals: dict[int, float] = defaultdict(float)
+        candidates_bi: list[tuple[int, float, int, int, str]] = []
+        for (w1, w2), cnt in corpus_bi_raw.items():
             if cnt < 3:
                 continue
             id1 = word_to_id.get(w1)
             id2 = word_to_id.get(w2)
             if id1 is not None and id2 is not None:
-                prev_totals[id1] += cnt
-                filtered_bi.append((cnt, id1, id2))
-        filtered_bi.sort(key=lambda x: (-x[0], x[1], x[2]))
-        for cnt, id1, id2 in filtered_bi[: args.max_bigrams]:
-            prob = cnt / (prev_totals[id1] + 5.0)
-            nlogp_q6 = int(round(max(0.0, -math.log(max(prob, 1e-9))) * 64))
+                bmix = corpus_bi_mix.get((w1, w2), 0.0)
+                prev_bi_raw_totals[id1] += cnt
+                prev_bi_mix_totals[id1] += bmix
+                candidates_bi.append((cnt, bmix, id1, id2, w1))
+        scored_bi: list[tuple[float, int, int, int]] = []
+        for cnt, bmix, id1, id2, w1 in candidates_bi:
+            raw_denom = max(corpus_uni_raw.get(w1, 0), prev_bi_raw_totals[id1])
+            mix_denom = max(corpus_uni_mix.get(w1, 0.0), prev_bi_mix_totals[id1])
+            # Shrink low raw-count bigrams using unweighted raw count, applied to domain-balanced P(w2|w1)
+            shrink = max(cnt - 0.75, 0.25) / (cnt + 5.0)
+            p_raw = max(cnt - 0.75, 0.25) / (raw_denom + 5.0)
+            p_mix = (bmix / mix_denom) * shrink if mix_denom > 0.0 else p_raw
+            p_bi = min(0.99, max(p_mix, 1e-12))
+            p_u2 = word_probs[id2]
+            # Only keep bigrams that meaningfully lift over unigram backoff (exp(-1.5) ≈ 0.223; filter below 0.30)
+            lift = p_bi / max(p_u2, 1e-12)
+            if lift < 0.30 and cnt < 20:
+                continue
+            info_score = bmix * max(0.25, math.log(max(lift, 1.0)))
+            nlogp_q6 = int(round(max(0.0, -math.log(max(p_bi, 1e-12))) * 64))
+            scored_bi.append((info_score, id1, id2, nlogp_q6))
+        scored_bi.sort(key=lambda x: (-x[0], x[1], x[2]))
+        for _sc, id1, id2, nlogp_q6 in scored_bi[: args.max_bigrams]:
             bigr_map[id1].append((id2, nlogp_q6))
 
     # 7. Emoji & Latin / CN-EN / Pinned
@@ -1926,10 +1988,10 @@ def main() -> int:
         help="Optional TSV of train-split unigram/bigram counts",
     )
     ap.add_argument(
-        "--max-words", type=int, default=320000, help="Maximum multi-char words to keep"
+        "--max-words", type=int, default=260000, help="Maximum multi-char words to keep"
     )
     ap.add_argument(
-        "--max-bigrams", type=int, default=400000, help="Maximum word bigrams to keep"
+        "--max-bigrams", type=int, default=450000, help="Maximum word bigrams to keep"
     )
     ap.add_argument(
         "--offline",

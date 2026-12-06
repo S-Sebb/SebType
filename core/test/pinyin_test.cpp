@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -36,14 +37,14 @@ class MiniDictBuilder {
     static const char *kSyls[] = {
         "a",    "an",    "ang",   "ba",   "bai",  "ban",  "bang", "bei",  "ben",  "beng", "bi",   "bian", "bin",
         "bing", "bu",    "ca",    "cai",  "can",  "cang", "cha",  "chai", "chan", "chang","che",  "chen", "cheng","chi",  "chong",
-        "chu",  "ci",    "da",    "dan",  "dang", "dao",  "de",   "di",   "dian", "dou",  "dong", "du",   "duan",
+        "chu",  "chun",  "ci",    "da",   "dan",  "dang", "dao",  "de",   "di",   "dian", "dou",  "dong", "du",   "duan",
         "duo",  "e",     "en",    "eng",  "er",   "fa",   "fan",  "fang", "fei",  "fen",  "feng", "fu",   "ga",
         "gan",  "gang",  "gao",   "ge",   "gei",  "gen",  "geng", "gong", "gou",  "gu",   "guan", "guang","guo",  "ha",
         "hai",  "han",   "hang",  "hao",  "he",   "hen",  "heng", "hong", "hou",  "hu",   "hua",  "huan", "huang","hui",
         "ji",   "jia",   "jian",  "jiang","jiao", "jie",  "jin",  "jing", "jiu",  "ju",   "jue",  "ka",   "kan",
         "kang", "ke",    "ken",   "keng", "kong", "ku",   "kuai", "kuan", "kuang","la",   "lai",  "lan",  "lang",
         "lao",  "le",    "lei",   "li",   "lian", "liang","lin",  "ling", "liu",  "long", "lu",   "luan", "lv",
-        "lve",  "ma",    "mai",   "man",  "mang", "mao",  "me",   "mei",  "men",  "meng", "mi",   "mian", "min",
+        "lve",  "m",     "ma",    "mai",  "man",  "mang", "mao",  "me",   "mei",  "men",  "meng", "mi",   "mian", "min",
         "ming", "mo",    "mu",    "na",   "nai",  "nan",  "nang", "ne",   "nei",  "nen",  "neng", "ni",   "nian",
         "niang","nin",   "ning",  "niu",  "nu",   "nuan", "nv",   "nve",  "o",    "pa",   "pan",  "pang", "pi",
         "pian", "pin",   "ping",  "po",   "pu",   "qi",   "qian", "qiang","qing", "qu",   "quan", "que",  "ran",
@@ -51,7 +52,7 @@ class MiniDictBuilder {
         "seng", "sha",   "shan",  "shang","she",  "shei", "shen", "sheng","shi",  "shou", "shu",  "shua", "shuan",
         "shuang","shui", "shuo",  "si",   "song", "su",   "suan", "ta",   "tai",  "tan",  "tang", "te",   "teng",
         "ti",   "tian",  "ting",  "tong", "tou",  "tu",   "tuan", "wa",   "wai",  "wan",  "wang", "wei",  "wen",
-        "weng", "wo",    "wu",    "xi",   "xia",  "xian", "xiang","xiao", "xie",  "xin",  "xing", "xu",   "xuan",
+        "weng", "wo",    "wu",    "xi",   "xia",  "xian", "xiang","xiao", "xie",  "xin",  "xing", "xiong","xu",   "xuan",
         "xue",  "ya",    "yan",   "yang", "yao",  "ye",   "yi",   "yin",  "ying", "yong", "you",  "yu",   "yuan",
         "yue",  "yun",   "za",    "zai",  "zan",  "zang", "zao",  "ze",   "zen",  "zeng", "zha",  "zhan", "zhang",
         "zhao", "zhe",   "zhen",  "zheng","zhi",  "zhong","zhou", "zhu",  "zhuan","zhuang","zi",  "zong", "zu",
@@ -1050,6 +1051,46 @@ TEST(PinyinEngineTest, ModesTraditionalEmojiPunctuationAndDateTime) {
     EXPECT_TRUE(std::ranges::any_of(list, [&](const Candidate &c) { return std::regex_match(c.text, re); }))
         << "date/time trigger failed: " << trigger;
   }
+
+  // Deterministic clock freeze for harness reproducibility (UTC 1735689600 = 2025-01-01T00:00:00Z, Wednesday)
+  struct EnvGuard {
+    std::string prev;
+    bool had = false;
+    explicit EnvGuard(const char *val) {
+      if (const char *old = std::getenv("SEBTYPE_PINYIN_FIXED_TIME")) {
+        had = true;
+        prev = old;
+      }
+#ifdef _WIN32
+      _putenv_s("SEBTYPE_PINYIN_FIXED_TIME", val);
+#else
+      setenv("SEBTYPE_PINYIN_FIXED_TIME", val, 1);
+#endif
+    }
+    ~EnvGuard() {
+#ifdef _WIN32
+      _putenv_s("SEBTYPE_PINYIN_FIXED_TIME", had ? prev.c_str() : "");
+#else
+      if (had) setenv("SEBTYPE_PINYIN_FIXED_TIME", prev.c_str(), 1);
+      else unsetenv("SEBTYPE_PINYIN_FIXED_TIME");
+#endif
+    }
+  } guard("1735689600");
+
+  const std::vector<std::pair<const char *, const char *>> fixedChecks = {
+      {"rq", "2025-01-01"},
+      {"sj", "00:00"},
+      {"xq", "星期三"},
+      {"dt", "2025-01-01 00:00:00"},
+      {"ts", "1735689600"},
+      {"rqzh", "二〇二五年一月一日"},
+      {"rqen", "January 1st, 2025"},
+  };
+  for (const auto &[trigger, expected] : fixedChecks) {
+    auto list = engine->tryTyping(trigger, 8, Field::Text);
+    EXPECT_TRUE(std::ranges::any_of(list, [&](const Candidate &c) { return c.text == expected; }))
+        << "fixed-clock trigger failed: " << trigger << " expected " << expected;
+  }
 }
 
 // --- 5. UserStore: learning, abbrev resolution (#510/#518), incognito, Ctrl+Delete, forget, CRDT sync ---
@@ -1471,4 +1512,202 @@ TEST(PinyinRegressionTest, Round2PartialCommitPunctAbbrPagingAndMyWordPriority) 
   EXPECT_TRUE(engine->key({kReturn, 0, false}));
   EXPECT_FALSE(engine->composing());
   EXPECT_EQ(engine->takeCommit(), "你hao");
+}
+
+TEST(PinyinLatticeTest, EmojiHomophoneAndTrailingPartialPenalty) {
+  MiniDictBuilder b;
+  b.addChar("睡", {"shui"}, -4.5f);
+  b.addChar("觉", {"jiao", "jue"}, -4.5f);
+  b.addChar("水", {"shui"}, -4.2f);
+  b.addChar("饺", {"jiao"}, -5.5f);
+  b.addWord("睡觉", {"shui", "jiao"}, -3.8f);
+  b.addWord("水饺", {"shui", "jiao"}, -4.5f);
+  b.addEmoji("睡觉", "😴\x1f😪\x1f🛏️");
+
+  b.addChar("车", {"che"}, -4.5f);
+  b.addChar("站", {"zhan"}, -4.5f);
+  b.addChar("长", {"zhang", "chang"}, -4.2f);
+  b.addChar("个", {"ge"}, -2.5f);
+  b.addWord("车站", {"che", "zhan"}, -3.8f);
+  b.addWord("然后", {"ran", "hou"}, -3.9f);
+  b.addChar("然", {"ran"}, -4.8f);
+  b.addChar("后", {"hou"}, -4.2f);
+
+  PinyinDict dict;
+  ASSERT_TRUE(dict.openBuffer(b.build()));
+  PinyinLattice lattice;
+  lattice.init(&dict, true);
+
+  // 1. Multiple emojis must not push homophone "水饺" out of top-3 (and prefix consistency holds across sizes)
+  auto c3 = lattice.decode("shuijiao", nullptr, 3, true);
+  auto c6 = lattice.decode("shuijiao", nullptr, 6, true);
+  ASSERT_GE(c3.size(), 3u);
+  EXPECT_EQ(c3[0].text, "睡觉");
+  EXPECT_EQ(c3[1].text, "😴");
+  EXPECT_EQ(c3[2].text, "水饺");
+  ASSERT_GE(c6.size(), 5u);
+  for (size_t i = 0; i < 3; ++i) EXPECT_EQ(c3[i].text, c6[i].text);
+  EXPECT_TRUE(std::ranges::any_of(c6, [](const DecodedCandidate &c) { return c.text == "😪"; }));
+
+  // 2. Exact full-pinyin "che zhang" ("车长") beats trailing single-char partial "che zhan + g" ("车站个"),
+  //    while genuine multi-char partial-last "ranh" -> "然后" still wins at rank 0.
+  auto cz = lattice.decode("chezhang", nullptr, 5, false);
+  ASSERT_FALSE(cz.empty());
+  EXPECT_EQ(cz[0].text, "车长");
+
+  auto rh = lattice.decode("ranh", nullptr, 5, false);
+  ASSERT_FALSE(rh.empty());
+  EXPECT_EQ(rh[0].text, "然后");
+}
+
+TEST(PinyinLatticeTest, PartialLastMNNoSplitCollapseAndCleanCorrections) {
+  MiniDictBuilder b;
+  b.addChar("我", {"wo"}, -2.5f);
+  b.addChar("们", {"men"}, -3.0f);
+  b.addChar("呣", {"m"}, -12.0f);
+  b.addChar("学", {"xue"}, -3.8f);
+  b.addChar("习", {"xi"}, -4.0f);
+  b.addChar("校", {"xiao"}, -4.2f);
+  b.addChar("哦", {"o"}, -4.5f);
+  b.addChar("胸", {"xiong"}, -5.5f);
+  b.addChar("血", {"xue"}, -5.2f);
+  b.addChar("天", {"tian"}, -3.4f);
+  b.addChar("提", {"ti"}, -5.2f);
+  b.addChar("案", {"an"}, -5.5f);
+  b.addChar("啊", {"a"}, -4.5f);
+  b.addChar("选", {"xuan"}, -4.2f);
+  b.addChar("需", {"xu"}, -5.0f);
+  b.addChar("今", {"jin"}, -4.0f);
+  b.addChar("好", {"hao"}, -2.8f);
+  b.addChar("杀", {"sha"}, -5.0f);
+  b.addChar("猪", {"zhu"}, -5.2f);
+  b.addChar("盘", {"pan"}, -5.0f);
+  b.addChar("萨", {"sa"}, -6.5f);
+  b.addChar("组", {"zu"}, -6.0f);
+  b.addChar("潘", {"pan"}, -6.8f);
+  b.addChar("大", {"da"}, -3.2f);
+  b.addChar("国", {"guo"}, -3.5f);
+  b.addChar("法", {"fa"}, -3.0f);
+  b.addChar("补", {"bu"}, -5.0f);
+  b.addChar("觉", {"jiao", "jue"}, -4.8f);
+  b.addChar("不", {"bu"}, -2.2f);
+  b.addChar("叫", {"jiao"}, -4.5f);
+  b.addChar("个", {"ge"}, -2.6f);
+  b.addChar("微", {"wei"}, -5.2f);
+  b.addChar("软", {"ruan"}, -5.4f);
+  b.addChar("主", {"zhu"}, -4.2f);
+  b.addChar("任", {"ren"}, -4.4f);
+  b.addChar("而", {"er"}, -3.5f);
+  b.addChar("这", {"zhe"}, -2.5f);
+  b.addChar("后", {"hou"}, -3.2f);
+  b.addChar("春", {"chun"}, -4.8f);
+  b.addChar("节", {"jie"}, -4.6f);
+  b.addChar("会", {"hui"}, -3.1f);
+  b.addChar("然", {"ran"}, -4.5f);
+  b.addChar("西", {"xi"}, -4.3f);
+  b.addChar("安", {"an"}, -4.4f);
+  b.addChar("人", {"ren"}, -3.0f);
+  b.addChar("夏", {"xia"}, -4.8f);
+  b.addChar("日", {"ri"}, -4.5f);
+
+  b.addWord("我们", {"wo", "men"}, -3.0f);
+  b.addWord("学习", {"xue", "xi"}, -3.8f);
+  b.addWord("学校", {"xue", "xiao"}, -4.0f);
+  b.addWord("血胸", {"xue", "xiong"}, -9.5f);
+  b.addWord("提案", {"ti", "an"}, -6.8f);
+  b.addWord("今天", {"jin", "tian"}, -3.5f);
+  b.addWord("杀猪盘", {"sha", "zhu", "pan"}, -6.0f);
+  b.addWord("大国", {"da", "guo"}, -4.5f);
+  b.addWord("法国", {"fa", "guo"}, -3.8f);
+  b.addWord("补觉", {"bu", "jiao"}, -6.0f);
+  b.addWord("不叫", {"bu", "jiao"}, -4.0f);
+  b.addWord("微软", {"wei", "ruan"}, -5.5f);
+  b.addWord("主任", {"zhu", "ren"}, -5.0f);
+  b.addWord("春节", {"chun", "jie"}, -4.8f);
+  b.addWord("不会", {"bu", "hui"}, -3.6f);
+  b.addWord("然后", {"ran", "hou"}, -3.9f);
+  b.addWord("西安", {"xi", "an"}, -4.5f);
+  b.addWord("夏日", {"xia", "ri"}, -5.8f);
+
+  PinyinDict dict;
+  ASSERT_TRUE(dict.openBuffer(b.build()));
+  PinyinLattice lattice;
+  lattice.init(&dict, true);
+
+  // 1. Trailing 1-letter exact syllable 'm' still expands as partial-last inside multi-syllable words (wom -> 我们)
+  auto wom = lattice.decode("wom", nullptr, 5, false);
+  ASSERT_FALSE(wom.empty());
+  EXPECT_EQ(wom[0].text, "我们");
+
+  // 2. Trailing multi-letter span splittable into two exact syllables ("xio" = "xi" + "o") prefers "学习哦" over "血胸",
+  //    while common unfinished syllables ("tia"->"天", "xua"->"选", "jintiantia"->"今天天") still win over split reads.
+  auto xxo = lattice.decode("xuexio", nullptr, 5, false);
+  ASSERT_FALSE(xxo.empty());
+  EXPECT_EQ(xxo[0].text, "学习哦");
+
+  auto tia = lattice.decode("tia", nullptr, 5, false);
+  ASSERT_FALSE(tia.empty());
+  EXPECT_EQ(tia[0].text, "天");
+
+  auto xua = lattice.decode("xua", nullptr, 5, false);
+  ASSERT_FALSE(xua.empty());
+  EXPECT_EQ(xua[0].text, "选");
+
+  auto jtt = lattice.decode("jintiantia", nullptr, 5, false);
+  ASSERT_FALSE(jtt.empty());
+  EXPECT_EQ(jtt[0].text, "今天天");
+
+  // 3. 3-letter typos ("hoa"/"hso" -> "好") and multi-edit slips ("sazupan" -> "杀猪盘") recover cleanly,
+  //    and every returned correction has hasSlip == true (no exact parses mixed into decodeCorrections output).
+  for (const char *typo : {"hoa", "hso"}) {
+    auto c3 = lattice.decodeCorrections(typo, 4);
+    ASSERT_FALSE(c3.empty()) << typo;
+    EXPECT_EQ(c3[0].text, "好") << typo;
+    for (const auto &cand : c3) EXPECT_TRUE(cand.hasSlip) << typo << " -> " << cand.text;
+  }
+
+  auto corrXuexio = lattice.decodeCorrections("xuexio", 4);
+  ASSERT_FALSE(corrXuexio.empty());
+  EXPECT_EQ(corrXuexio[0].text, "学校");
+  for (const auto &cand : corrXuexio) EXPECT_TRUE(cand.hasSlip) << cand.text;
+
+  auto corrFuzzy = lattice.decodeCorrections("sazupan", 4);
+  ASSERT_FALSE(corrFuzzy.empty());
+  EXPECT_EQ(corrFuzzy[0].text, "杀猪盘");
+  for (const auto &cand : corrFuzzy) EXPECT_TRUE(cand.hasSlip) << cand.text;
+
+  // 4. Clean exact words ("daguo"), single-letter/partial-last prefixes ("b", "chunj", "buh", "ranh"),
+  //    and abbreviations ("wr", "wr'", "zhr", "xar") do NOT emit bogus corrections
+  for (const char *clean : {"daguo", "b", "chunj", "buh", "ranh", "wr", "wr'", "zhr", "xar"}) {
+    EXPECT_TRUE(lattice.decodeCorrections(clean, 4).empty()) << clean;
+  }
+
+  // 5. Synthetic 个-split skips non-verb prefix "不" ("不叫" -> not "不个叫"), keeping "补个觉" first
+  auto bgj = lattice.decode("bugejiao", nullptr, 5, false);
+  ASSERT_FALSE(bgj.empty());
+  EXPECT_EQ(bgj[0].text, "补个觉");
+
+  // 6. Out-of-range SEBTYPE_PINYIN_FIXED_TIME falls back cleanly to a valid 4-digit year for date/time triggers
+  {
+    TempDir tmp("fixed_time_overflow");
+    const std::string dictPath = writeDictFile(tmp.path, makeStandardTestDict());
+    auto engine = makePinyin({dictPath, 0, 0, tmp.str(), false});
+    ASSERT_TRUE(engine->available());
+    const char *prev = std::getenv("SEBTYPE_PINYIN_FIXED_TIME");
+    std::string prevVal = prev ? prev : "";
+#ifdef _WIN32
+    _putenv_s("SEBTYPE_PINYIN_FIXED_TIME", "9223372036854775807");
+#else
+    setenv("SEBTYPE_PINYIN_FIXED_TIME", "9223372036854775807", 1);
+#endif
+    auto rq = engine->tryTyping("rq", 8, Field::Text);
+#ifdef _WIN32
+    _putenv_s("SEBTYPE_PINYIN_FIXED_TIME", prevVal.c_str());
+#else
+    if (prev) setenv("SEBTYPE_PINYIN_FIXED_TIME", prevVal.c_str(), 1);
+    else unsetenv("SEBTYPE_PINYIN_FIXED_TIME");
+#endif
+    const std::regex validDate(R"(\d{4}-\d\d-\d\d)");
+    EXPECT_TRUE(std::ranges::any_of(rq, [&](const Candidate &c) { return std::regex_match(c.text, validDate); }));
+  }
 }

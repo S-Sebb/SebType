@@ -42,6 +42,8 @@
 重庆	chong qing
 重复	chong fu
 重新	chong xin
+重审	chong shen
+发回重审	fa hui chong shen
 重要	zhong yao
 重点	zhong dian
 重视	zhong shi
@@ -56,6 +58,7 @@
 觉得	jue de
 睡觉	shui jiao
 午觉	wu jiao
+补觉	bu jiao
 觉悟	jue wu
 感觉	gan jue
 发现	fa xian
@@ -97,8 +100,21 @@
 着火	zhao huo
 着凉	zhao liang
 睡着	shui zhao
+睡不着	shui bu zhao
+找不着	zhao bu zhao
+摸不着	mo bu zhao
+吃不着	chi bu zhao
+买不着	mai bu zhao
+听不着	ting bu zhao
+看不着	kan bu zhao
+抓不着	zhua bu zhao
+碰不着	peng bu zhao
+犯不着	fan bu zhao
+用不着	yong bu zhao
+管不着	guan bu zhao
+够不着	gou bu zhao
 穿着	chuan zhe
-看着	kan zhe
+看着	kan zhe	kan zhao
 听着	ting zhe
 说着	shuo zhe
 拿着	na zhe
@@ -206,6 +222,9 @@
 角色	jue se
 主角	zhu jue
 配角	pei jue
+挖角	wa jiao
+占卜	zhan bu
+占卜术	zhan bu shu
 角落	jiao luo
 角度	jiao du
 三角	san jiao

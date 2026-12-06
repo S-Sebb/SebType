@@ -91,7 +91,8 @@ class PinyinLattice {
   std::vector<std::vector<SylArc>> parseSyllables(std::string_view input, bool allowSlips) const;
   std::vector<std::vector<WordArc>> buildWordLattice(std::string_view input,
                                                      const std::vector<std::vector<SylArc>> &sylDag,
-                                                     const UserStore *store, bool allowSlips) const;
+                                                     const UserStore *store, bool allowSlips,
+                                                     uint8_t maxWordEdits = 2, bool correctionsOnly = false) const;
   std::vector<DecodedCandidate> runViterbiNBest(std::string_view input,
                                                 const std::vector<std::vector<WordArc>> &arcs, int kBest,
                                                 int maxEdits, bool requireEdit) const;

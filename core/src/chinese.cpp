@@ -191,8 +191,8 @@ struct Readings {
           "gong gou gu gua guai guan guang gui gun guo ha hai han hang hao he hei hen heng hm hng hong hou hu hua huai "
           "huan huang hui hun huo ji jia jian jiang jiao jie jin jing jiong jiu ju juan jue jun ka kai kan kang kao ke "
           "kei ken keng kong kou ku kua kuai kuan kuang kui kun kuo la lai lan lang lao le lei leng li lia lian liang "
-          "liao lie lin ling liu lo long lou lu luan lue lun luo lv lve m ma mai man mang mao me mei men meng mi mian "
-          "miao mie min ming miu mo mou mu n na nai nan nang nao ne nei nen neng ng ni nian niang niao nie nin ning niu "
+          "liao lie lin ling liu lo long lou lu luan lue lun luo lv lve ma mai man mang mao me mei men meng mi mian "
+          "miao mie min ming miu mo mou mu na nai nan nang nao ne nei nen neng ng ni nian niang niao nie nin ning niu "
           "nong nou nu nuan nue nun nuo nv nve o ou pa pai pan pang pao pei pen peng pi pian piao pie pin ping po pou "
           "pu qi qia qian qiang qiao qie qin qing qiong qiu qu quan que qun ran rang rao re ren reng ri rong rou ru "
           "rua ruan rui run ruo sa sai san sang sao se sen seng sha shai shan shang shao she shei shen sheng shi shou "
@@ -836,7 +836,7 @@ class Chinese final : public Engine {
             if (c != '\'') d.letters++;
           d.pageSize = rime_->pageSize();
           d.scoreCount = scored;
-          d.beam = paths_.beam > 0 ? paths_.beam : kBeam;
+          d.beam = paths_.beam > 0 ? paths_.beam : (paths_.beam < 0 ? 0 : kBeam);
           d.maxGenSyllables = paths_.maxGenSyllables;
           d.traditional = job.traditional;
           const int fetch = std::max({13, paths_.dumpScoreCount, 2 * d.pageSize});
@@ -1002,9 +1002,9 @@ class Chinese final : public Engine {
       score[i] -= rankWeight * std::log1p(float(job.rimeIndex[i]));
       items.push_back({{job.rime[i], {}}, job.rimeIndex[i], texts[i]});
     }
-    const int beam = paths_.beam > 0 ? paths_.beam : kBeam;
+    const int beam = paths_.beam > 0 ? paths_.beam : (paths_.beam < 0 ? 0 : kBeam);
     const bool skipGen =
-        paths_.maxGenSyllables > 0 && static_cast<int>(job.syllables.size()) > paths_.maxGenSyllables;
+        beam == 0 || (paths_.maxGenSyllables > 0 && static_cast<int>(job.syllables.size()) > paths_.maxGenSyllables);
     const auto generated = skipGen ? std::vector<zh_lm::Text>{}
                                    : model.generate(context, letters, beam, static_cast<int>(letters.size()));
     if (revNow_ != job.rev) return {};
