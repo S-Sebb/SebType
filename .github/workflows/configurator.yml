@@ -7,8 +7,9 @@ on:
   workflow_dispatch:
   workflow_call:  # windows-setup.yml calls this on PRs/pushes touching Configurator or Windows (#727)
 
+# Static prefix: in workflow_call, github.workflow inherits the caller's name, which would clash with its group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: configurator-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:

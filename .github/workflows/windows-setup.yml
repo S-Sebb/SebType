@@ -98,25 +98,9 @@ jobs:
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
     steps:
       - uses: actions/checkout@v4
-      # Everything the service build reads except chinese.gguf (copied fresh from git after cache restore so
-      # the cache entry stays tiny, #727).
-      - id: inputs
-        run: |
-          "hash=${{ hashFiles('windows/**', 'core/**', 'engines/sebtype-lm/CMakeLists.txt', 'engines/sebtype-lm/fetch-llama.sh', 'engines/sebtype-lm/*.cpp', 'engines/sebtype-lm/*.h', 'engines/librime/**', 'pc/windows/rime/**', 'engines/mozc/src/sebtype/sebtype_mozc.def', 'engines/mozc/src/protocol/*.proto', 'pc/icons/**', 'android/native/src/main/assets/licenses/Llamafile-sgemm-LICENSE.txt', 'android/native/src/main/assets/licenses/YaRN-LICENSE.txt') }}" >> $env:GITHUB_OUTPUT
-      - uses: actions/cache/restore@v4
-        id: built
-        with:
-          path: out/service
-          key: service-build-v1-${{ steps.inputs.outputs.hash }}
-      - uses: actions/download-artifact@v4
-        if: steps.built.outputs.cache-hit != 'true'
-        with:
-          name: sebtype-rime
-          path: in/rime
-      # Key vcpkg and prebuilt llama.cpp on the runner's vcpkg commit and MSVC toolset so runner image updates
-      # miss cleanly instead of hitting a stale exact key and rebuilding from scratch without saving (#727).
+      # Key service outputs, vcpkg and prebuilt llama.cpp on the runner's vcpkg commit and MSVC toolset so
+      # runner image updates miss cleanly instead of shipping stale libraries or skipping cache saves (#727).
       - id: toolchain
-        if: steps.built.outputs.cache-hit != 'true'
         run: |
           $vcpkgRev = (git -c safe.directory=* -C $env:VCPKG_INSTALLATION_ROOT rev-parse --short=12 HEAD).Trim()
           if ($LASTEXITCODE -or -not $vcpkgRev) { throw 'failed to read vcpkg commit' }
@@ -127,6 +111,21 @@ jobs:
           if (-not $msvc) { throw 'failed to read MSVC toolset version' }
           "vcpkg=$vcpkgRev" >> $env:GITHUB_OUTPUT
           "msvc=$msvc" >> $env:GITHUB_OUTPUT
+      # Everything the service build reads except chinese.gguf (copied fresh from git after cache restore so
+      # the cache entry stays tiny, #727).
+      - id: inputs
+        run: |
+          "hash=${{ hashFiles('windows/**', 'core/**', 'engines/sebtype-lm/CMakeLists.txt', 'engines/sebtype-lm/fetch-llama.sh', 'engines/sebtype-lm/*.cpp', 'engines/sebtype-lm/*.h', 'engines/librime/**', 'pc/windows/rime/**', 'engines/mozc/src/sebtype/sebtype_mozc.def', 'engines/mozc/src/protocol/*.proto', 'pc/icons/**', 'android/native/src/main/assets/licenses/Llamafile-sgemm-LICENSE.txt', 'android/native/src/main/assets/licenses/YaRN-LICENSE.txt') }}" >> $env:GITHUB_OUTPUT
+      - uses: actions/cache/restore@v4
+        id: built
+        with:
+          path: out/service
+          key: service-build-v1-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}-${{ steps.inputs.outputs.hash }}
+      - uses: actions/download-artifact@v4
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          name: sebtype-rime
+          path: in/rime
       - if: steps.built.outputs.cache-hit != 'true'
         run: New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
       - uses: actions/cache/restore@v4
@@ -134,13 +133,13 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true'
         with:
           path: vcpkg-cache
-          key: vcpkg-protobuf-opencc-static-rel-${{ runner.os }}-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}
+          key: vcpkg-protobuf-opencc-static-rel-${{ runner.os }}-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}-${{ hashFiles('windows/build.ps1') }}
       - uses: actions/cache/restore@v4
         id: llama-cache
         if: steps.built.outputs.cache-hit != 'true'
         with:
           path: llama-prebuilt
-          key: llama-prebuilt-v1-${{ runner.os }}-${{ steps.toolchain.outputs.msvc }}-${{ hashFiles('engines/sebtype-lm/fetch-llama.sh') }}
+          key: llama-prebuilt-v1-${{ runner.os }}-${{ steps.toolchain.outputs.msvc }}-${{ hashFiles('engines/sebtype-lm/fetch-llama.sh', 'windows/build.ps1') }}
       - name: Build
         if: steps.built.outputs.cache-hit != 'true'
         run: windows/build.ps1 -Rime in/rime -Out out/service -LlamaPrebuilt llama-prebuilt
@@ -148,12 +147,12 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true' && steps.vcpkg-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         with:
           path: vcpkg-cache
-          key: vcpkg-protobuf-opencc-static-rel-${{ runner.os }}-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}
+          key: vcpkg-protobuf-opencc-static-rel-${{ runner.os }}-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}-${{ hashFiles('windows/build.ps1') }}
       - uses: actions/cache/save@v4
         if: steps.built.outputs.cache-hit != 'true' && steps.llama-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         with:
           path: llama-prebuilt
-          key: llama-prebuilt-v1-${{ runner.os }}-${{ steps.toolchain.outputs.msvc }}-${{ hashFiles('engines/sebtype-lm/fetch-llama.sh') }}
+          key: llama-prebuilt-v1-${{ runner.os }}-${{ steps.toolchain.outputs.msvc }}-${{ hashFiles('engines/sebtype-lm/fetch-llama.sh', 'windows/build.ps1') }}
       # Keep chinese.gguf (already in git) out of the Actions cache entry.
       - if: steps.built.outputs.cache-hit != 'true'
         run: Remove-Item -Force out/service/chinese.gguf
@@ -161,7 +160,7 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         with:
           path: out/service
-          key: service-build-v1-${{ steps.inputs.outputs.hash }}
+          key: service-build-v1-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}-${{ steps.inputs.outputs.hash }}
       - name: Stage model
         run: Copy-Item engines/sebtype-lm/chinese.gguf out/service/ -Force
       - uses: actions/upload-artifact@v4

@@ -1,4 +1,4 @@
-﻿# Builds SebType's Windows text service and server (windows/, over core/):
+# Builds SebType's Windows text service and server (windows/, over core/):
 #   windows/build.ps1 -Rime <dir> [-Out <dir>] [-Work <dir>] [-LlamaPrebuilt <dir>]
 # -Rime holds SebType's librime as pc/windows/rime/build.ps1 leaves it (include\, lib\rime.lib,
 # rime.dll). Needs Visual Studio 2022 with C++, vcpkg ($env:VCPKG_INSTALLATION_ROOT), Python and curl
@@ -52,8 +52,23 @@ New-Item -ItemType Directory -Force $LlamaPrebuilt | Out-Null
 $LlamaPrebuilt = (Resolve-Path $LlamaPrebuilt).Path
 
 $llamaLibs = 'llama.lib', 'ggml.lib', 'ggml-base.lib', 'ggml-cpu.lib'
-$llamaStamp = Join-Path $LlamaPrebuilt 'commit.txt'
-$llamaReady = (Test-Path $llamaStamp) -and ("$(Get-Content $llamaStamp -Raw)".Trim() -eq $llamaCommit) -and
+$llamaFlags = @(
+  '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>'
+  '-DBUILD_SHARED_LIBS=OFF'
+  '-DLLAMA_BUILD_TESTS=OFF'
+  '-DLLAMA_BUILD_TOOLS=OFF'
+  '-DLLAMA_BUILD_EXAMPLES=OFF'
+  '-DLLAMA_BUILD_SERVER=OFF'
+  '-DLLAMA_BUILD_COMMON=OFF'
+  '-DLLAMA_CURL=OFF'
+  '-DGGML_OPENMP=OFF'
+  '-DGGML_BACKEND_DL=OFF'
+  '-DGGML_NATIVE=OFF'
+  '-DGGML_CCACHE=OFF'
+)
+$llamaStamp = Join-Path $LlamaPrebuilt 'stamp.txt'
+$llamaExpected = "$llamaCommit $($llamaFlags -join ' ')"
+$llamaReady = (Test-Path $llamaStamp) -and ("$(Get-Content $llamaStamp -Raw)".Trim() -eq $llamaExpected) -and
   (Test-Path (Join-Path $LlamaPrebuilt 'LICENSE')) -and
   (Test-Path (Join-Path $LlamaPrebuilt 'include\llama.h')) -and
   -not ($llamaLibs | Where-Object { -not (Test-Path (Join-Path $LlamaPrebuilt "lib\$_")) })
@@ -73,13 +88,7 @@ if (-not $llamaReady) {
   }
   $llamaBuild = "$Work\llama-build-$($llamaCommit.Substring(0, 12))"
   if (Test-Path $llamaBuild) { Remove-Item -Recurse -Force $llamaBuild }
-  Invoke-Checked 'configure llama.cpp' {
-    cmake -S $llama -B $llamaBuild -A x64 `
-      '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>' `
-      -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=OFF `
-      -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_COMMON=OFF -DLLAMA_CURL=OFF `
-      -DGGML_OPENMP=OFF -DGGML_BACKEND_DL=OFF -DGGML_NATIVE=OFF -DGGML_CCACHE=OFF
-  }
+  Invoke-Checked 'configure llama.cpp' { cmake -S $llama -B $llamaBuild -A x64 @llamaFlags }
   Invoke-Checked 'build llama.cpp' { cmake --build $llamaBuild --config Release --target llama --parallel }
   if (Test-Path $llamaStamp) { Remove-Item -Force $llamaStamp }
   if (Test-Path "$LlamaPrebuilt\lib") { Remove-Item -Recurse -Force "$LlamaPrebuilt\lib" }
@@ -89,7 +98,7 @@ if (-not $llamaReady) {
   Copy-Item "$llamaBuild\ggml\src\Release\ggml.lib", "$llamaBuild\ggml\src\Release\ggml-base.lib", "$llamaBuild\ggml\src\Release\ggml-cpu.lib" "$LlamaPrebuilt\lib\" -Force
   Copy-Item -Recurse "$llama\include\*", "$llama\ggml\include\*" "$LlamaPrebuilt\include\" -Force
   Copy-Item "$llama\LICENSE" "$LlamaPrebuilt\LICENSE" -Force
-  Set-Content $llamaStamp $llamaCommit
+  Set-Content $llamaStamp $llamaExpected
 }
 
 $common = @("-DRIME_ROOT=$Rime", "-DSEBTYPE_ICONS=$Work\icons")
