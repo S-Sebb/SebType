@@ -49,10 +49,11 @@ class WaitingKeys(
         if (feeding) return false
         // Delete too waits in order: a Space before it may have committed a word it deletes from. The globe
         // waits its turn: what was typed before it goes in, in the language it was typed in.
-        if (key.code !in listOf(Code.TEXT, Code.T9, Code.T9_MODE, Code.SPACE, Code.ENTER, Code.DELETE, Code.GLOBE)) return false
+        if (key.code !in listOf(Code.TEXT, Code.T9, Code.T9_SEP, Code.T9_CLEAR, Code.T9_MODE, Code.SPACE, Code.ENTER, Code.DELETE, Code.GLOBE)) return false
         if (queue.isEmpty() && !switching) {
-            val letter = key.code == Code.TEXT && key.text.length == 1 && key.text[0].isLetter() && key.text[0].code < 0x80
-            if (!chineseStarting || !letter) return false
+            val startsComposing = (key.code == Code.TEXT && key.text.length == 1 && key.text[0].isLetter() && key.text[0].code < 0x80) ||
+                key.code == Code.T9
+            if (!chineseStarting || !startsComposing) return false
         }
         queue += key
         if (chineseStarting) forRime = true
@@ -119,10 +120,12 @@ class WaitingKeys(
         }
     }
 
-    /** What the keys would leave as 中文's reading: letters add to it, Delete takes one off, anything else ends it. */
+    /** What the keys would leave as 中文's reading: letters/9-key digits add to it, Delete takes one off, anything else ends it. */
     fun reading() = queue.fold(StringBuilder()) { reading, entry ->
         when ((entry as? Key)?.code) {
-            Code.TEXT -> reading.append((entry as Key).text)
+            Code.TEXT, Code.T9 -> reading.append((entry as Key).text)
+            Code.T9_SEP -> if (reading.isNotEmpty() && reading.last() != '\'') reading.append('\'')
+            Code.T9_CLEAR -> reading.setLength(0)
             Code.DELETE -> if (reading.isNotEmpty()) reading.setLength(reading.length - 1)
             else -> reading.setLength(0)
         }

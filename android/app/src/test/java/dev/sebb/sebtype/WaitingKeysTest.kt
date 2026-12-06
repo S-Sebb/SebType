@@ -92,6 +92,25 @@ class WaitingKeysTest {
         assertFalse(k.q.hold(WaitingKeys.Key(Code.TEXT, "n", 0, 0, false), chineseStarting = false))
     }
 
+    /** #739: 9-key Chinese digit taps while Chinese starts wait in order and build the preedit reading. */
+    @Test
+    fun nineKeyChineseDigitsWaitForEngineAndTrackReading() {
+        val k = Keyboard()
+        k.ready = false
+        for (ch in "94") k.tap("$ch", chineseStarting = true, code = Code.T9)
+        k.tap("@", chineseStarting = true, code = Code.T9_SEP)
+        for (ch in "26") k.tap("$ch", chineseStarting = true, code = Code.T9)
+        assertEquals("94'26", k.q.reading())
+        k.tap("", chineseStarting = true, code = Code.DELETE)
+        assertEquals("94'2", k.q.reading())
+        k.tap(",", chineseStarting = true, code = Code.T9_CLEAR)
+        assertEquals("", k.q.reading())
+        assertTrue(k.q.hasKeys())
+        k.ready = true
+        k.q.drain()
+        assertEquals("94@26,", k.field.toString())
+    }
+
     /** #351: two pastes queued behind keys waiting for Rime, then a new field: neither lands, in either field. */
     @Test
     fun newFieldDropsQueuedEdits() {

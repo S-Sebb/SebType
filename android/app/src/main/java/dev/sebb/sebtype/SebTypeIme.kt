@@ -129,6 +129,11 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         get() = lang == ENGLISH && kind.pad == null && kind.field != NativeCore.FIELD_PASSWORD &&
             Prefs[Prefs.ENGLISH_LAYOUT] == Prefs.LAYOUT_9KEY
 
+    /** Whether 中文 is currently using the 9-key (九宫格拼音) layout for this field (#739). */
+    private val chineseNineKey: Boolean
+        get() = lang == CHINESE && kind.pad == null && !kind.plainLatin &&
+            Prefs[Prefs.CHINESE_LAYOUT] == Prefs.LAYOUT_9KEY
+
     private val incognito get() = prefs.getBoolean("incognito", false)
     /** The action bar stays open, or closed, from one field to the next */
     private var barOpen: Boolean
@@ -166,8 +171,8 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     /** The list [emojiShown] was named with */
     private var emojiFor: List<String>? = null
     private var keysSent: Int? = null
-    /** Whether core/ currently has KEYS_NINE_KEY enabled for English (avoids poking idle Mozc on QWERTY). */
-    private var englishNineKeySent = false
+    /** Whether core/ currently has KEYS_NINE_KEY enabled (avoids poking idle Mozc on QWERTY). */
+    private var nineKeySent = false
 
     /** English's results and the keys they are for (#280) */
     private val keys = Keys()
@@ -240,7 +245,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         bar = CandidateBar(this, texts, this)
         autofill = AutofillStrip(this)
         keyboard = KeyboardView(this, popups, this)
-        nineKeySidebar = NineKeySidebar(this) { _, text -> onKey(Code.TEXT, text, -1, -1) }.apply { visibility = View.GONE }
+        nineKeySidebar = NineKeySidebar(this) { index, text -> onSidebarSelect(index, text) }.apply { visibility = View.GONE }
         keyboard.onSidebarBounds = { rect ->
             val left = rect.left
             val top = rect.top
@@ -607,12 +612,43 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         else when (code) {
             Code.TEXT -> { resetMultiTap(); type(withoutEnglishShift(text, userShift)) }
             Code.T9 -> {
-                val targetEditor = editor
-                val upper = userShift == true || (userShift == null && keyboard.shift != KeyboardView.Shift.OFF)
-                val step = text.firstOrNull()?.let { multiTap.tap(it, upper, timeMs, target = targetEditor) }
-                if (step != null) {
-                    if (step.replacePrevious) NativeCore.after { if (editor === targetEditor) editor.deleteBefore() }
-                    commit(step.text)
+                if (lang == CHINESE && toEngine && chineseNineKey) {
+                    resetMultiTap()
+                    chineseNineKeyDigit(text)
+                } else {
+                    val targetEditor = editor
+                    val upper = userShift == true || (userShift == null && keyboard.shift != KeyboardView.Shift.OFF)
+                    val step = text.firstOrNull()?.let { multiTap.tap(it, upper, timeMs, target = targetEditor) }
+                    if (step != null) {
+                        if (step.replacePrevious) NativeCore.after { if (editor === targetEditor) editor.deleteBefore() }
+                        commit(step.text)
+                    }
+                }
+            }
+            Code.T9_SEP -> {
+                resetMultiTap()
+                if (lang == CHINESE && toEngine && chineseNineKey && text.isNotEmpty()) {
+                    chineseContextIfMissed()
+                    val idleCp = text.codePointAt(0)
+                    post({
+                        if (engineComposing) key(NativeCore.charSym('1'.code), 0).recorded()
+                        else key(NativeCore.charSym(idleCp), 0).recorded()
+                    }) { show(it, then = if (!it.taken) { { editor.commit(text) } } else null) }
+                } else {
+                    type(text)
+                }
+            }
+            Code.T9_CLEAR -> {
+                resetMultiTap()
+                if (lang == CHINESE && toEngine && chineseNineKey && text.isNotEmpty()) {
+                    chineseContextIfMissed()
+                    val idleCp = text.codePointAt(0)
+                    post({
+                        if (engineComposing) clear().recorded()
+                        else key(NativeCore.charSym(idleCp), 0).recorded()
+                    }) { show(it, then = if (!it.taken) { { editor.commit(text) } } else null) }
+                } else {
+                    type(text)
                 }
             }
             Code.T9_MODE -> {
@@ -646,11 +682,39 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         }
     }
 
+    private fun chineseNineKeyDigit(text: String) {
+        val cp = text.firstOrNull()?.code ?: return
+        chineseContextIfMissed()
+        post({ key(NativeCore.charSym(cp), 0).recorded() }) {
+            show(it, then = if (!it.taken) { { editor.commit(text) } } else null)
+        }
+    }
+
+    private fun onSidebarSelect(index: Int, text: String) {
+        if (chineseNineKey && page == Page.LETTERS && composing && state?.syllablePrefixes?.isNotEmpty() == true) {
+            waiting.run {
+                post({ selectSyllablePrefix(index).recorded() }) { show(it) }
+            }
+            return
+        }
+        onKey(Code.TEXT, text, -1, -1)
+    }
+
     private fun type(text: String) {
         if (!toEngine) return commit(text)
         // READY can reach this key before Engines.onChange does.
         chineseContextIfMissed()
         val cp = text.codePointAt(0)
+        // On Chinese 9-key, literal digits/letters from long-press popups or the number row must not
+        // be interpreted as 9-key Pinyin digits or switch into a 26-key session (#739).
+        if (lang == CHINESE && chineseNineKey && page == Page.LETTERS && Character.charCount(cp) == text.length &&
+            ((cp in '0'.code..'9'.code) || (cp in 'a'.code..'z'.code) || (cp in 'A'.code..'Z'.code))) {
+            post({ if (engineComposing) flush().recorded() else null }) { st ->
+                if (st != null) show(st)
+                editor.commit(text)
+            }
+            return
+        }
         if (Character.charCount(cp) == text.length && cp < 0x80) {
             post({ key(NativeCore.charSym(cp), 0).recorded() }) {
                 show(it, then = if (!it.taken) { { editor.commit(text) } } else null)
@@ -825,6 +889,11 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     private fun commit(text: String) = NativeCore.after { editor.commit(text) }
 
     private fun setPage(page: Page) {
+        if (lang == CHINESE && chineseNineKey && this.page == Page.LETTERS && page != Page.LETTERS && toEngine) {
+            post({ if (engineComposing) flush().recorded() else null }) { st ->
+                if (st != null) show(st)
+            }
+        }
         this.page = page
         refresh()
     }
@@ -849,7 +918,8 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         // keys before it were.
         if (lang == ENGLISH) editor.finishComposing()
         else {
-            post({ if (engineComposing) flushInput().recorded() else null }) { if (it != null) show(it) }
+            val flushCandidate = chineseNineKey
+            post({ if (engineComposing) (if (flushCandidate) flush() else flushInput()).recorded() else null }) { if (it != null) show(it) }
             NativeCore.drain()
         }
         strip.preedit = ""
@@ -968,20 +1038,31 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     private fun refresh() {
         if (!views) return
         val code = when (lang) { CHINESE -> "zh"; JAPANESE -> "ja"; else -> "en" }
-        val nineKeyPage = page == Page.LETTERS && englishNineKey
+        val nineKeyPage = page == Page.LETTERS && (englishNineKey || chineseNineKey)
         val layoutFile = kind.pad ?: if (nineKeyPage) "letters_9key" else page.file
         val layout = Layout.load(this, layoutFile, code)
         // The number row shows over the letters; the other pages keep the keyboard as tall (#531).
         val numbers = if ((kind.numberRow || Prefs[Prefs.NUMBER_ROW]) && kind.pad == null) Layout.load(this, "numbers", code) else null
         val fillRows = if (numbers == null) 0f else rowsHeight(Layout.load(this, Page.LETTERS.file, code).rows + numbers.rows)
         keyboard.setPage(layout, numbers?.takeIf { page == Page.LETTERS }, if (lang == ENGLISH) "$" else "¥", fillRows)
-        val multiTapActive = nineKeyPage && (t9MultiTap || field() != NativeCore.FIELD_TEXT)
+        val multiTapActive = lang == ENGLISH && nineKeyPage && (t9MultiTap || field() != NativeCore.FIELD_TEXT)
         keyboard.t9MultiTap = multiTapActive
-        keyboard.t9ModeLocked = nineKeyPage && field() != NativeCore.FIELD_TEXT
+        keyboard.t9ModeLocked = lang == ENGLISH && nineKeyPage && field() != NativeCore.FIELD_TEXT
+        keyboard.composing = composing || (chineseStarting && waiting.hasKeys())
         keyboard.spaceLabel = name(lang)
         keyboard.quickSwitch = Prefs[Prefs.QUICK_SWITCH]
         if (layout.nineKey) {
-            nineKeySidebar.show(NineKeySidebar.ENGLISH_PUNCTUATION)
+            if (lang == CHINESE) {
+                val prefixes = state?.syllablePrefixes?.asList().orEmpty()
+                if (composing && prefixes.isNotEmpty()) {
+                    nineKeySidebar.show(prefixes, selected = 0)
+                } else {
+                    val fullWidth = Engines.setting("Chinese", "FullWidthPunctuation") != false
+                    nineKeySidebar.show(if (fullWidth) NineKeySidebar.CHINESE_PUNCTUATION else NineKeySidebar.ENGLISH_PUNCTUATION)
+                }
+            } else {
+                nineKeySidebar.show(NineKeySidebar.ENGLISH_PUNCTUATION)
+            }
             nineKeySidebar.visibility = View.VISIBLE
         } else {
             nineKeySidebar.visibility = View.GONE
@@ -992,11 +1073,11 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             val sent = keys * 2 + if (landscape) 1 else 0
             if (sent != keysSent) {
                 keysSent = sent
-                englishNineKeySent = false
+                nineKeySent = false
                 NativeCore.post { setKeys(keys, landscape) }
             }
-        } else if (lang == ENGLISH && nineKeyPage != englishNineKeySent) {
-            englishNineKeySent = nineKeyPage
+        } else if (nineKeyPage != nineKeySent) {
+            nineKeySent = nineKeyPage
             keysSent = null
             val keys = if (nineKeyPage) NativeCore.KEYS_NINE_KEY else NativeCore.KEYS_LETTERS
             val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE

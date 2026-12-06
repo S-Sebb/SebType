@@ -163,6 +163,7 @@ jobject state(JNIEnv *env, bool taken) {
     texts.push_back(c.text);
     comments.push_back(c.comment);
   }
+  const std::vector<std::string> prefixes = core->syllablePrefixes();
   // Of the list just made: a hold that ended since still asks again (#711)
   Engine *engine = core->running(core->language());
   const int listHeld = engine ? static_cast<int>(engine->listHeld().count()) : 0;
@@ -171,11 +172,12 @@ jobject state(JNIEnv *env, bool taken) {
 
   jclass cls = env->FindClass("dev/sebb/sebtype/core/NativeState");
   jmethodID init = env->GetMethodID(
-      cls, "<init>", "(ZLjava/lang/String;IIIZII[Ljava/lang/String;[ZI[Ljava/lang/String;[Ljava/lang/String;II)V");
+      cls, "<init>",
+      "(ZLjava/lang/String;IIIZII[Ljava/lang/String;[ZI[Ljava/lang/String;[Ljava/lang/String;II[Ljava/lang/String;)V");
   return env->NewObject(cls, init, taken, jstr(env, commit), edit.deleteBefore, edit.deleteAfter, edit.cursor,
                         jboolean(edit.recompose), edit.composeBefore, edit.composeAfter, jstrings(env, segments),
                         highlighted, cursor, jstrings(env, texts), jstrings(env, comments), core->highlighted(),
-                        listHeld);
+                        listHeld, jstrings(env, prefixes));
 }
 
 void configure(JNIEnv *env, jclass, jstring chineseUser, jstring mozcProfile, jstring conf) {
@@ -349,6 +351,12 @@ jobject selectCandidate(JNIEnv *env, jclass, jint index) {
   return state(env, true);
 }
 
+jobject selectSyllablePrefix(JNIEnv *env, jclass, jint index) {
+  std::lock_guard g(lock);
+  const bool taken = core->selectSyllablePrefix(index);
+  return state(env, taken);
+}
+
 jobject moveCursor(JNIEnv *env, jclass, jint position) {
   std::lock_guard g(lock);
   core->moveCursor(position);
@@ -491,6 +499,7 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *javaVm, void *) {
       {"type", t.c_str(), reinterpret_cast<void *>(type)},
       {"tryTyping", "(ILjava/lang/String;)[Ljava/lang/String;", reinterpret_cast<void *>(tryTyping)},
       {"selectCandidate", i.c_str(), reinterpret_cast<void *>(selectCandidate)},
+      {"selectSyllablePrefix", i.c_str(), reinterpret_cast<void *>(selectSyllablePrefix)},
       {"moveCursor", i.c_str(), reinterpret_cast<void *>(moveCursor)},
       {"undo", st.c_str(), reinterpret_cast<void *>(undo)},
       {"flush", st.c_str(), reinterpret_cast<void *>(flush)},

@@ -21,6 +21,9 @@
     <string name="key_letters">Letters</string>
     <string name="key_t9_mode">Predictive T9 mode, tap for multi-tap ABC</string>
     <string name="key_abc_mode">Multi-tap ABC mode, tap for predictive T9</string>
+    <string name="key_t9_sep">Split syllable</string>
+    <string name="key_t9_sep_idle">At sign, 1</string>
+    <string name="key_retype">Clear input</string>
     <string name="key_language">Next language</string>
     <!-- TalkBack: what a double tap and hold on a key does (#283) -->
     <string name="key_alternates">show alternative characters</string>

@@ -6,27 +6,38 @@
   "rows": [
     [
       {"gap": 1.6},
-      {"text": "'", "label": "1", "sub": "' @", "width": 2.2666667, "more": ["'", "@", ".", ",", "-", "_", "1"]},
-      {"code": "t9", "text": "2", "label": "2", "sub": "abc", "width": 2.2666667, "more": ["a", "b", "c", "2"]},
-      {"code": "t9", "text": "3", "label": "3", "sub": "def", "width": 2.2666667, "more": ["d", "e", "f", "3"]},
+      {"text": "'", "label": "1", "sub": "' @", "width": 2.2666667, "more": ["'", "@", ".", ",", "-", "_", "1"],
+       "zh": {"code": "t9_sep", "text": "@", "label": "1", "sub": "分词", "more": ["1", "@", ".", "、", "/", "-", "_"]}},
+      {"code": "t9", "text": "2", "label": "2", "sub": "abc", "width": 2.2666667, "more": ["a", "b", "c", "2"],
+       "zh": {"sub": "ABC", "more": ["2", "a", "b", "c"]}},
+      {"code": "t9", "text": "3", "label": "3", "sub": "def", "width": 2.2666667, "more": ["d", "e", "f", "3"],
+       "zh": {"sub": "DEF", "more": ["3", "d", "e", "f"]}},
       {"code": "delete", "width": 1.6}
     ],
     [
       {"gap": 1.6},
-      {"code": "t9", "text": "4", "label": "4", "sub": "ghi", "width": 2.2666667, "more": ["g", "h", "i", "4"]},
-      {"code": "t9", "text": "5", "label": "5", "sub": "jkl", "width": 2.2666667, "more": ["j", "k", "l", "5"]},
-      {"code": "t9", "text": "6", "label": "6", "sub": "mno", "width": 2.2666667, "more": ["m", "n", "o", "6"]},
-      {"code": "shift", "width": 1.6}
+      {"code": "t9", "text": "4", "label": "4", "sub": "ghi", "width": 2.2666667, "more": ["g", "h", "i", "4"],
+       "zh": {"sub": "GHI", "more": ["4", "g", "h", "i"]}},
+      {"code": "t9", "text": "5", "label": "5", "sub": "jkl", "width": 2.2666667, "more": ["j", "k", "l", "5"],
+       "zh": {"sub": "JKL", "more": ["5", "j", "k", "l"]}},
+      {"code": "t9", "text": "6", "label": "6", "sub": "mno", "width": 2.2666667, "more": ["m", "n", "o", "6"],
+       "zh": {"sub": "MNO", "more": ["6", "m", "n", "o"]}},
+      {"code": "shift", "width": 1.6,
+       "zh": {"code": "t9_clear", "text": ",", "label": "，", "more": ["、", "：", "；", "？", "！"]}}
     ],
     [
       {"gap": 1.6},
-      {"code": "t9", "text": "7", "label": "7", "sub": "pqrs", "width": 2.2666667, "more": ["p", "q", "r", "s", "7"]},
-      {"code": "t9", "text": "8", "label": "8", "sub": "tuv", "width": 2.2666667, "more": ["t", "u", "v", "8"]},
-      {"code": "t9", "text": "9", "label": "9", "sub": "wxyz", "width": 2.2666667, "more": ["w", "x", "y", "z", "9"]},
-      {"code": "t9_mode", "label": "T9", "width": 1.6}
+      {"code": "t9", "text": "7", "label": "7", "sub": "pqrs", "width": 2.2666667, "more": ["p", "q", "r", "s", "7"],
+       "zh": {"sub": "PQRS", "more": ["7", "p", "q", "r", "s"]}},
+      {"code": "t9", "text": "8", "label": "8", "sub": "tuv", "width": 2.2666667, "more": ["t", "u", "v", "8"],
+       "zh": {"sub": "TUV", "more": ["8", "t", "u", "v"]}},
+      {"code": "t9", "text": "9", "label": "9", "sub": "wxyz", "width": 2.2666667, "more": ["w", "x", "y", "z", "9"],
+       "zh": {"sub": "WXYZ", "more": ["9", "w", "x", "y", "z"]}},
+      {"code": "t9_mode", "label": "T9", "width": 1.6,
+       "zh": {"code": "text", "text": ".", "label": "。", "pink": true, "hint": "？", "more": ["？", "！", "，", "：", "；", "…", "—"]}}
     ],
     [
-      {"code": "symbols", "label": "?123", "width": 1.6},
+      {"code": "symbols", "label": "?123", "width": 1.6, "zh": {"label": "符"}},
       {"code": "globe", "width": 1.4},
       {"code": "space", "width": 4.0},
       {"code": "digits", "label": "1 2\n3 4", "width": 1.4},

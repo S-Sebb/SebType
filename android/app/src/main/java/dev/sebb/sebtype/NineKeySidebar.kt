@@ -45,6 +45,8 @@ class NineKeySidebar(context: Context, private val onSelect: (Int, String) -> Un
     companion object {
         /** Quick punctuation shown in English 9-key mode (four visible at a time, scrollable for more). */
         val ENGLISH_PUNCTUATION = listOf(",", ".", "?", "!", "'", "\"", "-", ":", ";", "(", ")", "@", "/")
+        /** Quick Chinese punctuation shown in Chinese 9-key mode when idle (#739). */
+        val CHINESE_PUNCTUATION = listOf("，", "。", "？", "！", "、", "：", "；", "…", "“", "”", "（", "）", "—", "～")
         private const val VISIBLE_ROWS = 4
     }
 
@@ -139,7 +141,11 @@ class NineKeySidebar(context: Context, private val onSelect: (Int, String) -> Un
             canvas.drawRect(r.left + inset, r.top, r.right - inset, r.top + maxOf(1f, density), divider)
         }
         val label = item.label
-        val baseSp = if (label.length == 1 && label[0] in ",.?!'\"-:;()@/") 22f else 15f
+        val baseSp = when {
+            label.length == 1 && label[0] in ",.?!'\"-:;()@/" -> 22f
+            label.length == 1 && label[0] in "，。？！、：；…“”（）—～" -> 20f
+            else -> 16f
+        }
         text.textSize = baseSp * density
         val room = (r.width() - 8 * density).coerceAtLeast(1f)
         val w = text.measureText(label)

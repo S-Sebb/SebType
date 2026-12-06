@@ -127,11 +127,30 @@ class SetupStateTest {
      */
     @Test
     fun commonSettingsStepSavesAChoice() = runBlocking {
+        assertEquals(listOf(Prefs.ENGLISH_LAYOUT, Prefs.CHINESE_LAYOUT), SETUP_LAYOUTS.map { it.second })
+        assertEquals(listOf(Prefs.LAYOUT_QWERTY, Prefs.LAYOUT_QWERTY), SETUP_LAYOUTS.map { it.second.default })
         assertEquals(listOf(Prefs.QUICK_SWITCH, Prefs.NUMBER_ROW, Prefs.VIBRATE, Prefs.SOUND), SETUP_SWITCHES.map { it.third })
         assertEquals(listOf(true, false, true, false), SETUP_SWITCHES.map { it.third.default })
         val phone = store()
         Prefs.set(phone, Prefs.NUMBER_ROW, true)
-        assertEquals(preferencesOf(Prefs.NUMBER_ROW.key to true), phone.data.first())
+        Prefs.set(phone, Prefs.ENGLISH_LAYOUT, Prefs.LAYOUT_9KEY)
+        Prefs.set(phone, Prefs.CHINESE_LAYOUT, Prefs.LAYOUT_9KEY)
+        assertEquals(
+            preferencesOf(
+                Prefs.NUMBER_ROW.key to true,
+                Prefs.ENGLISH_LAYOUT.key to Prefs.LAYOUT_9KEY,
+                Prefs.CHINESE_LAYOUT.key to Prefs.LAYOUT_9KEY,
+            ),
+            phone.data.first(),
+        )
+        // Backup export/import preserves per-language 9-key layout preferences (#739).
+        val exported = PreferencesSerializer.readFrom(okio.Buffer().write(Prefs.exported(phone)))
+        assertEquals(Prefs.LAYOUT_9KEY, exported[Prefs.ENGLISH_LAYOUT.key])
+        assertEquals(Prefs.LAYOUT_9KEY, exported[Prefs.CHINESE_LAYOUT.key])
+        val other = store()
+        Prefs.import(other, exported)
+        assertEquals(Prefs.LAYOUT_9KEY, other.data.first()[Prefs.ENGLISH_LAYOUT.key])
+        assertEquals(Prefs.LAYOUT_9KEY, other.data.first()[Prefs.CHINESE_LAYOUT.key])
     }
 
     /** Sync account summary strips https:// for display in BackupScreen and Setup's sync step. */

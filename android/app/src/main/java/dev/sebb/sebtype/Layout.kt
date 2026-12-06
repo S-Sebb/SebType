@@ -32,7 +32,7 @@ class Layout(
 ) {
     class Row(val keys: List<Key>, val height: Float)
 
-    enum class Code { TEXT, T9, T9_MODE, GAP, SHIFT, DELETE, SYMBOLS, SYMBOLS2, DIGITS, LETTERS, GLOBE, KEYBOARDS, SPACE, ENTER }
+    enum class Code { TEXT, T9, T9_SEP, T9_CLEAR, T9_MODE, GAP, SHIFT, DELETE, SYMBOLS, SYMBOLS2, DIGITS, LETTERS, GLOBE, KEYBOARDS, SPACE, ENTER }
 
     class Key(
         val code: Code,
@@ -47,7 +47,7 @@ class Layout(
         val sub: String? = null,
     ) {
         /** Shift, delete and the page and language keys: pink. Enter: berry. Letters, T9 keys, space: cream. */
-        val function get() = code != Code.TEXT && code != Code.T9 && code != Code.SPACE && code != Code.ENTER
+        val function get() = code != Code.TEXT && code != Code.T9 && code != Code.T9_SEP && code != Code.SPACE && code != Code.ENTER
     }
 
     companion object {
