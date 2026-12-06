@@ -638,8 +638,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                 var cased = lower
                 send({
                     cased = englishLetter(text, userShift) {
-                        val after = engineText.toString()
-                        caps != 0 && android.text.TextUtils.getCapsMode(after, after.length, caps) != 0
+                        caps != 0 && shouldCapitalise(engineText.toString(), caps)
                     }
                     NativeCore.charSym(cased.codePointAt(0))
                 }, lower) { editor.commit(cased) }

@@ -1019,4 +1019,96 @@ class EditorTest {
         assertEquals("" to listOf(EditorInfo.IME_ACTION_SEARCH), enter(EditorInfo.IME_ACTION_SEARCH, null))
         assertEquals("\n" to listOf<Int>(), enter(EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_ENTER_ACTION, "Pay"))
     }
+
+    /** #728: sentence auto-capitalisation ignores non-sentence-ending abbreviations and ellipses, while keeping genuine sentence endings and word boundaries. */
+    @Test
+    fun shouldCapitaliseRespectsAbbreviationsEllipsesAndFlags() {
+        val sentences = InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        val words = InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        val chars = InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+
+        // Non-sentence-ending abbreviations (case-insensitive) and ellipses do not trigger sentence caps
+        for (text in listOf(
+            "etc. ", "Etc. ", "ETC. ", "apples, etc. ",
+            "cats vs. ", "Cats VS. ", "Roe v. ", "V. ",
+            "e.g. ", "E.g. ", "i.e. ", "I.e. ", "U.S. ", "Ph.D. ",
+            "cf. ", "approx. ", "al. ", "Smith et al. ",
+            "fig. ", "Fig. ", "no. ", "No. ", "vol. ", "Vol. ", "pp. ", "p. ",
+            "Mr. ", "Mrs. ", "Ms. ", "Dr. ", "Prof. ", "Jr. ", "Sr. ",
+            "St. ", "Inc. ", "Ltd. ", "Corp. ", "Co. ",
+            "(etc.) ", "\"Mr.\" ", "etc. \"", "'Dr. ",
+            "... ", "wait... ", "wait.. ", "wait… ",
+        )) {
+            assertFalse("expected no auto-cap after <$text>", shouldCapitalise(text, sentences))
+        }
+
+        // Genuine sentence endings, newlines, start of field, and words merely ending in abbreviation letters DO auto-cap
+        for (text in listOf(
+            "", "   ", "\"", "(", "Hello.\n", "etc.\n", "etc.\n  ",
+            "Hello. ", "Hello! ", "Hello? ", "etc! ", "vs? ", "Hello. \"", "\"Hello.\" ", "1. ",
+            "cat. ", "pop. ", "stop. ", "first. ", "disco. ", "metal. ", "piano. ",
+            "10p. ", "foo_no. ", "O'Dr. ", "a-vs. ",
+        )) {
+            assertTrue("expected auto-cap after <$text>", shouldCapitalise(text, sentences))
+        }
+
+        // Without trailing whitespace after a period, never capitalise in sentence or word mode
+        assertFalse(shouldCapitalise("Hello.", sentences))
+        assertFalse(shouldCapitalise("etc.", sentences))
+        assertFalse(shouldCapitalise("etc.", words))
+
+        // CAP_WORDS, CAP_CHARACTERS, combined flags, and no flags preserve existing behaviour
+        assertTrue(shouldCapitalise("etc. ", words))
+        assertTrue(shouldCapitalise("wait... ", words))
+        assertTrue(shouldCapitalise("", words))
+        assertTrue(shouldCapitalise("etc.\n", words))
+        assertTrue(shouldCapitalise("etc. ", words or sentences))
+        assertTrue(shouldCapitalise("etc.", chars))
+        assertTrue(shouldCapitalise("hello", chars))
+        assertFalse(shouldCapitalise("Hello. ", 0))
+    }
+
+    /** #728: Editor.capsMode() applies the same abbreviation rule via both model and fallback textBefore paths, with no reads when model is valid. */
+    @Test
+    fun capsModeAgreesAcrossModelAndFallbackPaths() {
+        fun checkBothPaths(text: String, expected: Boolean, flags: Int = InputType.TYPE_TEXT_FLAG_CAP_SENTENCES) {
+            // Checked model path (used during English typing): zero reads
+            val modelField = Field(text, text.length)
+            val modelEditor = Editor(null, modelField.connection).apply {
+                checked = true
+                start(EditorInfo().apply {
+                    inputType = InputType.TYPE_CLASS_TEXT or flags
+                    initialSelStart = text.length
+                    initialSelEnd = text.length
+                }, FieldKind.of(null))
+                around()
+            }
+            modelField.reads = 0
+            assertEquals("model path for <$text>", expected, modelEditor.capsMode())
+            assertEquals("model path should not read field for <$text>", 0, modelField.reads)
+
+            // Fallback path (model == null): reads text before cursor and applies the exact same rule
+            val fallbackField = Field(text, text.length)
+            val fallbackEditor = Editor(null, fallbackField.connection).apply {
+                start(EditorInfo().apply {
+                    inputType = InputType.TYPE_CLASS_TEXT or flags
+                    initialSelStart = text.length
+                    initialSelEnd = text.length
+                }, FieldKind.of(null))
+            }
+            assertEquals("fallback path for <$text>", expected, fallbackEditor.capsMode())
+            assertEquals("shouldCapitalise agrees for <$text>", expected, shouldCapitalise(text, flags))
+        }
+
+        checkBothPaths("apples, etc. ", false)
+        checkBothPaths("cats vs. ", false)
+        checkBothPaths("I met Dr. ", false)
+        checkBothPaths("wait... ", false)
+        checkBothPaths("I saw a cat. ", true)
+        checkBothPaths("I saw pop. ", true)
+        checkBothPaths("Hello! ", true)
+        checkBothPaths("", true)
+        checkBothPaths("etc. ", true, InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+        checkBothPaths("etc.", true, InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS)
+    }
 }

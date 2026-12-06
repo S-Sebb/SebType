@@ -20,6 +20,7 @@
 #include <cmath>
 #include <map>
 #include <string_view>
+#include <unordered_set>
 #include <atomic>
 #include <condition_variable>
 #include <cstdio>
@@ -265,9 +266,58 @@ void addResult(std::vector<Word> &results, const Word &w, size_t capacity) {
   results.pop_back();
 }
 
+// Whether the period at DOT_POS in TEXT belongs to an ellipsis ("...") or a non-sentence-ending abbreviation
+// ("etc.", "vs.", "e.g.", "Mr.") rather than ending a sentence (#728). Kept in sync with Android's Editor.kt.
+bool isNonSentencePeriod(std::string_view text, size_t dotPos) {
+  if (dotPos >= text.size() || text[dotPos] != '.') return false;
+  const size_t from = dotPos > 32 ? dotPos - 32 : 0;
+  size_t aligned = from;
+  while (aligned < dotPos && (static_cast<unsigned char>(text[aligned]) & 0xc0) == 0x80) aligned++;
+  const auto cps = codePoints(std::string(text.substr(aligned, dotPos - aligned)));
+  const auto isUniLetter = [](int cp) { return unicode_cpt_flags_from_cpt(uint32_t(cp)).is_letter; };
+  const auto isUniDigit = [](int cp) { return unicode_cpt_flags_from_cpt(uint32_t(cp)).is_number; };
+  const auto isUniMark = [](int cp) { return unicode_cpt_flags_from_cpt(uint32_t(cp)).is_accent_mark; };
+  size_t start = cps.size();
+  while (start > 0 && isUniLetter(cps[start - 1])) start--;
+  // Ellipsis ("...") or multi-period abbreviation / domain ("e.g.", "i.e.", "U.S.", "Ph.D.")
+  if (start > 0 && cps[start - 1] == '.') return true;
+  if (start == cps.size()) return false;
+  if (start > 0) {
+    const int prev = cps[start - 1];
+    if (isUniDigit(prev) || prev == '_' || isUniMark(prev)) return false;
+    if ((prev == '\'' || prev == int(U'’') || prev == '-') &&
+        ((start > 1 && (isUniLetter(cps[start - 2]) || isUniDigit(cps[start - 2]))) || (start == 1 && aligned > 0)))
+      return false;
+  } else if (aligned > 0) {
+    return false;
+  }
+  std::string word;
+  word.reserve(cps.size() - start);
+  for (size_t i = start; i < cps.size(); i++) {
+    const int cp = cps[i];
+    if (cp >= 'A' && cp <= 'Z') word += char(cp + 32);
+    else if (cp >= 'a' && cp <= 'z') word += char(cp);
+    else return false;
+  }
+  static const std::unordered_set<std::string_view> kAbbreviations = {
+      "etc",    "vs",     "v",     "cf",    "approx", "al",    "eg",    "ie",    "viz",   "ibid",  "cit",
+      "misc",   "esp",    "incl",  "excl",  "avg",    "cont",  "abbr",  "abbrev",
+      "fig",    "no",     "nos",   "vol",   "vols",   "p",     "pp",    "ch",    "chap",  "sect",  "eq",
+      "ed",     "eds",    "tel",   "ext",
+      "mr",     "mrs",    "ms",    "mx",    "dr",     "prof",  "jr",    "sr",    "rev",   "hon",   "gov",
+      "sen",    "rep",    "pres",  "gen",   "col",    "lt",    "sgt",   "cpl",   "capt",  "maj",   "cmdr",
+      "adm",    "supt",   "messrs","mme",   "mlle",   "esq",   "bros",
+      "st",     "inc",    "ltd",   "corp",  "co",     "ave",   "blvd",  "rd",    "ln",    "sq",    "ste",
+      "bldg",   "mt",     "dept",  "univ",  "assn",   "intl",  "natl",  "govt",
+      "jan",    "feb",    "mar",   "apr",   "jun",    "jul",   "aug",   "sep",   "sept",  "oct",   "nov",
+      "dec",    "mon",    "tue",   "tues",  "thur",   "thurs", "fri",
+  };
+  return kAbbreviations.count(word) != 0;
+}
+
 // Up to three words before the cursor in the last line of CONTEXT, nearest first, as AOSP's NgramContext
 // takes them: a word ending a sentence (or no word) is the beginning of a sentence; a word ending in other
-// punctuation ends the context.
+// punctuation (including non-sentence-ending abbreviations and ellipses) ends the context.
 latinime::NgramContext ngramContext(const std::string &context) {
   const auto nl = context.rfind('\n');
   const std::string line = nl == std::string::npos ? context : context.substr(nl + 1);
@@ -284,13 +334,18 @@ latinime::NgramContext ngramContext(const std::string &context) {
   bool bos[kPrevWords] = {};
   for (int i = 0; i < kPrevWords; i++) {
     const int at = int(words.size()) - 1 - i;
-    const char last = at < 0 ? '.' : words[at].back();
-    if (last == '.' || last == '!' || last == '?') {
+    if (at < 0) {
+      bos[i] = true;
+      break;
+    }
+    const auto &w = words[at];
+    const char last = w.back();
+    if (last == '!' || last == '?' || (last == '.' && !isNonSentencePeriod(w, w.size() - 1))) {
       bos[i] = true;
       break;
     }
     if (!std::isalnum(static_cast<unsigned char>(last)) && last != '\'') break;
-    const auto cps = codePoints(words[at]);
+    const auto cps = codePoints(w);
     if (cps.size() > size_t(kMaxWordLength)) break;
     std::copy(cps.begin(), cps.end(), prev[i]);
     counts[i] = int(cps.size());
@@ -1137,8 +1192,9 @@ class English : public Engine {
     if (!learning_ || !history_ || !main_ || word.empty() || codePoints(word).size() >= size_t(kMaxWordLength)) return {};
     if (main_->offensive(word) || main_->offensive(lowerCaseWord(word))) return {};
     std::string learned = word;
-    const auto end = context_.find_last_not_of(" ");
-    const bool sentenceStart = end == std::string::npos || std::string(".!?\n").find(context_[end]) != std::string::npos;
+    const auto end = context_.find_last_not_of(" \t");
+    const bool sentenceStart = end == std::string::npos || context_[end] == '\n' || context_[end] == '!' ||
+                               context_[end] == '?' || (context_[end] == '.' && !isNonSentencePeriod(context_, end));
     const bool known = main_->has(word) || history_->has(word) || (personal_ && personal_->has(word));
     if (sentenceStart && (main_->has(lowerCaseWord(word)) || !known)) learned = lowerCaseWord(word);
     const auto cps = codePoints(learned);
