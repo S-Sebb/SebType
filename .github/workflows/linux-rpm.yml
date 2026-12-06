@@ -3,8 +3,8 @@
 # librime inside, Mozc, the Configurator, the Chinese data and setup's user part), built by
 # linux/build.sh and linux/build-installer.sh in the pinned Fedora container
 # nobara-pc runs (linux/versions.sh), here with the runner to itself (tools/lib.sh). linux/test-rpms.sh
-# installs it as an update does, also over 0.2.0. The run's artifact "sebtype-linux-setup" holds the installer;
-# android/release.sh attaches it.
+# installs it as an update does, also over 0.2.0, in parallel jobs. The run's artifact "sebtype-linux-setup"
+# holds the installer; android/release.sh attaches it.
 # Kept 3 days from main and 1 from PRs, like the Windows setup: the account's artifact storage is shared (#418).
 name: Linux RPM
 
@@ -36,12 +36,18 @@ on:
     branches: [main]
     paths: *paths
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
-  rpm:
+  build:
     runs-on: ubuntu-24.04
+    outputs:
+      setup: ${{ steps.inputs.outputs.setup }}
     env:
       WORK: /home/runner/scratch/SebType/cache/mozc/work
       DOWNLOADS: /home/runner/scratch/SebType/cache/mozc-android
@@ -50,40 +56,102 @@ jobs:
       - id: inputs
         run: |
           source linux/versions.sh
-          echo "rpm=$SEBTYPE_RPM" >> "$GITHUB_OUTPUT"
-          echo "setup=$SEBTYPE_LINUX_SETUP" >> "$GITHUB_OUTPUT"
-          # What build.sh packs (sebtype_key) and what else the RPMs are built from.
-          echo "hash=$({ sebtype_key; git rev-parse HEAD:engines/librime; sha256sum tools/lib.sh tools/mozc-bazel.sh tools/mozc-downloads.tsv; } | sha256sum | head -c 16)" >> "$GITHUB_OUTPUT"
-      # The RPMs depend only on these: a run that changes none of them, a PR's on main's, takes the last build's.
-      - uses: actions/cache@v4
-        id: built
+          {
+            echo "rpm=$SEBTYPE_RPM"
+            echo "setup=$SEBTYPE_LINUX_SETUP"
+            echo "builder_hash=$(sebtype_builder_hash)"
+            echo "mozc_hash=$(sebtype_mozc_hash)"
+            echo "deps_hash=$(sebtype_deps_hash)"
+            echo "librime_hash=$(sebtype_librime_hash)"
+            echo "llama_hash=$(sebtype_llama_hash)"
+            echo "configurator_hash=$(sebtype_configurator_hash)"
+            echo "configurator_license_hash=$(sebtype_configurator_license_hash)"
+            echo "configurator_deps_hash=$(sebtype_configurator_deps_hash)"
+            echo "rime_data_hash=$(sebtype_rime_data_hash)"
+          } >> "$GITHUB_OUTPUT"
+
+      # Builder container image (~450 MiB compressed): keyed only on BUILD_IMAGE + BuildRequires lines.
+      # Restored on all runs, saved only on non-PR runs to keep Actions cache usage lean (#727).
+      - uses: actions/cache/restore@v4
+        id: builder-image
         with:
-          path: out
-          key: sebtype-rpm-${{ steps.inputs.outputs.hash }}
-      # What Bazel would download (tools/mozc-downloads.tsv), fetched at the capped rate once per list.
+          path: ${{ runner.temp }}/builder-image.tar
+          key: linux-builder-image-${{ steps.inputs.outputs.builder_hash }}
+      - name: Load builder image
+        if: steps.builder-image.outputs.cache-hit == 'true'
+        run: |
+          t=$SECONDS
+          podman load -q -i "$RUNNER_TEMP/builder-image.tar" || echo "builder image load failed; will rebuild"
+          rm -f "$RUNNER_TEMP/builder-image.tar"
+          echo "Loaded builder image in $((SECONDS - t)) s"
+
+      # Small immutable component outputs (~100 MiB total across all 7), each keyed solely on its own inputs.
+      # Unchanged components hit main's cache immediately (no save); changed components save their small output
+      # so follow-up commits on the same PR reuse them without bloating the quota.
       - uses: actions/cache@v4
-        if: steps.built.outputs.cache-hit != 'true'
+        id: mozc
+        with:
+          path: ${{ env.WORK }}/components/mozc/${{ steps.inputs.outputs.mozc_hash }}
+          key: linux-mozc-lib-${{ steps.inputs.outputs.mozc_hash }}
+      - uses: actions/cache@v4
+        id: deps
+        with:
+          path: ${{ env.WORK }}/components/deps/${{ steps.inputs.outputs.deps_hash }}
+          key: linux-deps-${{ steps.inputs.outputs.deps_hash }}
+      - uses: actions/cache@v4
+        id: librime
+        with:
+          path: ${{ env.WORK }}/components/librime/${{ steps.inputs.outputs.librime_hash }}
+          key: linux-librime-${{ steps.inputs.outputs.librime_hash }}
+      - uses: actions/cache@v4
+        id: llama
+        with:
+          path: ${{ env.WORK }}/components/llama/${{ steps.inputs.outputs.llama_hash }}
+          key: linux-llama-${{ steps.inputs.outputs.llama_hash }}
+      - uses: actions/cache@v4
+        id: configurator
+        with:
+          path: ${{ env.WORK }}/components/configurator/${{ steps.inputs.outputs.configurator_hash }}
+          key: linux-configurator-${{ steps.inputs.outputs.configurator_hash }}
+      - uses: actions/cache@v4
+        id: configurator-license
+        with:
+          path: ${{ env.WORK }}/components/configurator-license/${{ steps.inputs.outputs.configurator_license_hash }}
+          key: linux-configurator-license-${{ steps.inputs.outputs.configurator_license_hash }}
+      - uses: actions/cache@v4
+        id: rime-data
+        with:
+          path: ${{ env.WORK }}/components/rime-data/${{ steps.inputs.outputs.rime_data_hash }}
+          key: linux-rime-data-${{ steps.inputs.outputs.rime_data_hash }}
+
+      # Heavy build-only caches: restored only when their component misses, saved only on non-PR runs.
+      # Mozc Bazel downloads and disk cache (keyed on Mozc inputs only, not the whole repo).
+      - uses: actions/cache/restore@v4
+        id: mozc-downloads
+        if: steps.mozc.outputs.cache-hit != 'true'
         with:
           path: ${{ env.DOWNLOADS }}
           key: mozc-downloads-${{ hashFiles('tools/mozc-downloads.tsv') }}
-      # The Configurator's crates (every platform's, for cargo-about), and the Chinese data's sources (data/rime/build.sh), which the spec keeps there.
-      - uses: actions/cache@v4
-        if: steps.built.outputs.cache-hit != 'true'
+      - uses: actions/cache/restore@v4
+        id: mozc-bazel
+        if: steps.mozc.outputs.cache-hit != 'true'
+        with:
+          path: ${{ env.WORK }}/bazel/disk-cache
+          key: mozc-linux-bazel-${{ steps.inputs.outputs.mozc_hash }}
+          restore-keys: mozc-linux-bazel-
+
+      # Configurator Cargo registry + compiled dependency target dir (for fast VERSION bumps and Rust edits).
+      - uses: actions/cache/restore@v4
+        id: configurator-deps
+        if: steps.configurator.outputs.cache-hit != 'true' || steps.configurator-license.outputs.cache-hit != 'true'
         with:
           path: |
             ${{ env.WORK }}/cargo/registry
-            ${{ env.WORK }}/home/scratch/SebType/cache
-          key: sebtype-rpm-sources-${{ hashFiles('pc/configurator/Cargo.lock', 'pc/configurator/about.toml', 'data/rime/build.sh') }}
-          restore-keys: sebtype-rpm-sources-
-      # Bazel's disk cache from main's last build, so a change recompiles only what it touches.
-      - uses: actions/cache/restore@v4
-        if: steps.built.outputs.cache-hit != 'true'
-        with:
-          path: ${{ env.WORK }}/bazel/disk-cache
-          key: mozc-linux-bazel-${{ steps.inputs.outputs.hash }}
-          restore-keys: mozc-linux-bazel-
+            ${{ env.WORK }}/configurator-target
+          key: linux-configurator-deps-${{ steps.inputs.outputs.builder_hash }}-${{ steps.inputs.outputs.configurator_deps_hash }}
+          restore-keys: linux-configurator-deps-${{ steps.inputs.outputs.builder_hash }}-
+
       - name: Build
-        if: steps.built.outputs.cache-hit != 'true'
         run: |
           touch "$RUNNER_TEMP/start"
           # The spec's log starts only in the container: a failure before it (a download, the builder image) said
@@ -93,30 +161,83 @@ jobs:
           mkdir -p out
           cp "$rpm" "out/${{ steps.inputs.outputs.rpm }}"
           linux/build-installer.sh out "out/${{ steps.inputs.outputs.setup }}"
-          # Bazel marks the disk cache entries it reads or writes; the rest are from older sources and would
-          # only grow the saved cache.
-          old=$(find "$WORK/bazel/disk-cache" -type f ! -newer "$RUNNER_TEMP/start" -print -delete | wc -l)
-          echo "Bazel cache: dropped $old unused entries, kept $(du -sh "$WORK/bazel/disk-cache" | cut -f1)"
-      # Only main's (and a manual run's) builds are saved: PRs build on main's, and each saved cache takes GBs
-      # of the repository's cache space.
+          # Prune Bazel disk cache entries untouched by this build before saving on non-PR runs.
+          if [[ "${{ steps.mozc.outputs.cache-hit }}" != "true" && -d "$WORK/bazel/disk-cache" ]]; then
+            old=$(find "$WORK/bazel/disk-cache" -type f ! -newer "$RUNNER_TEMP/start" -print -delete | wc -l)
+            echo "Bazel cache: dropped $old unused entries, kept $(du -sh "$WORK/bazel/disk-cache" | cut -f1)"
+          fi
+          # Prune ephemeral Cargo target outputs before saving configurator-deps on non-PR runs.
+          if [[ "${{ github.event_name }}" != "pull_request" && -d "$WORK/configurator-target" ]]; then
+            rm -rf "$WORK/configurator-target/release/incremental" \
+              "$WORK/configurator-target/release/sebtype-configurator" \
+              "$WORK/configurator-target/release/sebtype-configurator.d"
+          fi
+          # Export freshly built builder image for saving on non-PR runs.
+          if [[ "${{ github.event_name }}" != "pull_request" && "${{ steps.builder-image.outputs.cache-hit }}" != "true" ]]; then
+            podman save -q -o "$RUNNER_TEMP/builder-image.tar" "localhost/sebtype-builder:${{ steps.inputs.outputs.builder_hash }}"
+          fi
+
+      # Save heavy caches only on non-PR runs (main / workflow_dispatch) so PRs never bloat the 10 GiB quota.
       - uses: actions/cache/save@v4
-        if: steps.built.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && steps.builder-image.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/builder-image.tar
+          key: linux-builder-image-${{ steps.inputs.outputs.builder_hash }}
+      - name: Clean exported builder image
+        if: github.event_name != 'pull_request' && steps.builder-image.outputs.cache-hit != 'true'
+        run: rm -f "$RUNNER_TEMP/builder-image.tar"
+      - uses: actions/cache/save@v4
+        if: github.event_name != 'pull_request' && steps.mozc.outputs.cache-hit != 'true' && steps.mozc-downloads.outputs.cache-hit != 'true'
+        with:
+          path: ${{ env.DOWNLOADS }}
+          key: mozc-downloads-${{ hashFiles('tools/mozc-downloads.tsv') }}
+      - uses: actions/cache/save@v4
+        if: github.event_name != 'pull_request' && steps.mozc.outputs.cache-hit != 'true' && steps.mozc-bazel.outputs.cache-hit != 'true'
         with:
           path: ${{ env.WORK }}/bazel/disk-cache
-          key: mozc-linux-bazel-${{ steps.inputs.outputs.hash }}
-      - name: Install
-        run: linux/test-rpms.sh "out/${{ steps.inputs.outputs.setup }}"
-      # As an update over 0.2.0, whose librime replaced Fedora's (#527): Fedora's comes back.
-      - name: Update from 0.2.0
-        run: |
-          old=$RUNNER_TEMP/SebType-setup-0.2.0-linux-x86_64.sh
-          curl --limit-rate 35M -fsSL --retry 3 -o "$old" \
-            https://github.com/S-Sebb/SebType/releases/download/v0.2.0/SebType-setup-0.2.0-linux-x86_64.sh
-          sha256sum -c <<<"af0e7c964ec38974dd702cdd3e2ab315b2e73f5d8e64322e68a316b95e0f35a3  $old"
-          linux/test-rpms.sh "out/${{ steps.inputs.outputs.setup }}" "$old"
+          key: mozc-linux-bazel-${{ steps.inputs.outputs.mozc_hash }}
+      - uses: actions/cache/save@v4
+        if: github.event_name != 'pull_request' && (steps.configurator.outputs.cache-hit != 'true' || steps.configurator-license.outputs.cache-hit != 'true') && steps.configurator-deps.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ${{ env.WORK }}/cargo/registry
+            ${{ env.WORK }}/configurator-target
+          key: linux-configurator-deps-${{ steps.inputs.outputs.builder_hash }}-${{ steps.inputs.outputs.configurator_deps_hash }}
+
       - uses: actions/upload-artifact@v4
         with:
           name: sebtype-linux-setup
           path: out/${{ steps.inputs.outputs.setup }}
           if-no-files-found: error
           retention-days: ${{ github.ref == 'refs/heads/main' && 3 || 1 }}
+
+  test-install:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sebtype-linux-setup
+          path: out
+      - name: Install
+        run: linux/test-rpms.sh "out/${{ needs.build.outputs.setup }}"
+
+  # As an update over 0.2.0, whose librime replaced Fedora's (#527): Fedora's comes back.
+  # Skips release_upgrade (already covered by test-install on the identical post-install state).
+  test-update:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sebtype-linux-setup
+          path: out
+      - name: Update from 0.2.0
+        run: |
+          old=$RUNNER_TEMP/SebType-setup-0.2.0-linux-x86_64.sh
+          curl --limit-rate 35M -fsSL --retry 3 -o "$old" \
+            https://github.com/S-Sebb/SebType/releases/download/v0.2.0/SebType-setup-0.2.0-linux-x86_64.sh
+          sha256sum -c <<<"af0e7c964ec38974dd702cdd3e2ab315b2e73f5d8e64322e68a316b95e0f35a3  $old"
+          linux/test-rpms.sh --skip-release-upgrade "out/${{ needs.build.outputs.setup }}" "$old"
