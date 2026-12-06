@@ -1,0 +1,434 @@
+"""Unit tests for tools/chinese-lm/tune.py's core/src/chinese.cpp simulator and tuner (#572)."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import tune
+
+
+def make_rime(
+    index: int,
+    text: str,
+    *,
+    whole: bool = True,
+    learned: bool = False,
+    sentence: bool = False,
+    scored: bool = True,
+    cond: float = -5.0,
+    plain: float = -5.0,
+) -> tune.RimeCand:
+    return tune.RimeCand(
+        index=index,
+        text=text,
+        simplified=text,
+        whole=whole,
+        learned=learned,
+        sentence=sentence,
+        scored=scored,
+        cond=cond,
+        plain=plain,
+    )
+
+
+def make_gen(
+    index: int,
+    text: str,
+    *,
+    cond: float = -5.0,
+    plain: float = -5.0,
+    edits: int = 0,
+    misread: bool = False,
+) -> tune.GenCand:
+    return tune.GenCand(
+        index=index,
+        text=text,
+        simplified=text,
+        cond=cond,
+        plain=plain,
+        edits=edits,
+        leaves_out=edits > 2,
+        misread=misread,
+    )
+
+
+def make_item(
+    *,
+    target: str = "测试",
+    ranked: bool = True,
+    alone: bool = False,
+    word: bool = False,
+    syllables: int = 2,
+    letters: int = 5,
+    page_size: int = 5,
+    score_count: int = 4,
+    beam: int = 3,
+    max_gen_syllables: int = 0,
+    rime: tuple[tune.RimeCand, ...] = (),
+    generated: tuple[tune.GenCand, ...] = (),
+    fix: tune.FixCand | None = None,
+) -> tune.CoreItem:
+    return tune.CoreItem(
+        item=0,
+        target=target,
+        ranked=ranked,
+        alone=alone,
+        word=word,
+        syllables=syllables,
+        letters=letters,
+        page_size=page_size,
+        score_count=score_count,
+        beam=beam,
+        max_gen_syllables=max_gen_syllables,
+        traditional=False,
+        rime=rime,
+        generated=generated,
+        fix=fix,
+    )
+
+
+class TestTuneCore(unittest.TestCase):
+    def test_parse_shipped_params_matches_chinese_cpp(self):
+        p = tune.parse_shipped_params()
+        self.assertGreaterEqual(p.scored, 1)
+        self.assertGreaterEqual(p.plain, 0)
+        self.assertGreaterEqual(p.typos, 0)
+        self.assertGreater(p.fix_floor, 0)
+
+    def test_plain_reranks_only_top_kplain_with_own_weight(self):
+        # 4 Rime candidates: initial order by cond - 0.5*log1p(i) puts A, B, C in top 3 and D 4th.
+        # D has huge plain score (0.0) but must NOT be re-ranked when kPlain=3.
+        # Among A, B, C, B has much better plain score and moves ahead of A; A (-5.0) still beats C (-5.45).
+        it = make_item(
+            rime=(
+                make_rime(0, "甲", cond=-1.0, plain=-10.0),
+                make_rime(1, "乙", cond=-1.2, plain=-1.0),
+                make_rime(2, "丙", cond=-1.3, plain=-9.0),
+                make_rime(3, "丁", cond=-5.0, plain=0.0),
+            )
+        )
+        p = tune.CoreParams(
+            scored=4,
+            rank_weight=0.5,
+            own_rank=4.0,
+            plain=3,
+            plain_weight=0.4,
+            own_plain_weight=0.5,
+        )
+        out = tune.simulate_core(it, p)
+        self.assertEqual(out[:4], ["乙", "甲", "丙", "丁"])
+
+        # With kPlain=4, D IS included in plain re-ranking (-5.69 vs 甲 -5.0, so give D cond=-4.0 -> -4.69 > -5.0).
+        it2 = make_item(
+            rime=(
+                make_rime(0, "甲", cond=-1.0, plain=-10.0),
+                make_rime(1, "乙", cond=-1.2, plain=-1.0),
+                make_rime(2, "丙", cond=-1.3, plain=-9.0),
+                make_rime(3, "丁", cond=-4.0, plain=0.0),
+            )
+        )
+        out4 = tune.simulate_core(
+            it2, tune.CoreParams(scored=4, rank_weight=0.5, plain=4, plain_weight=0.4)
+        )
+        self.assertEqual(out4[0], "乙")
+        self.assertLess(out4.index("丁"), out4.index("甲"))
+
+        # Verify own_plain_weight applies to generated candidates while plain_weight applies to Rime's.
+        it_own = make_item(
+            rime=(make_rime(0, "词一", cond=-2.0, plain=-6.0),),
+            generated=(make_gen(0, "词二", cond=-1.0, plain=-6.0),),
+        )
+        # With own_plain_weight=0.5 vs plain_weight=0.4:
+        # 词一 = -2.0 + 0.4*(-6) = -4.4; 词二 = -1.0 - 0.5*log1p(4) + 0.5*(-6) = -4.805 -> 词一 wins.
+        self.assertEqual(tune.simulate_core(it_own, p)[0], "词一")
+        # With own_plain_weight=0.3: 词二 = -1.0 - 0.805 - 1.8 = -3.605 -> 词二 wins.
+        p_low_own = tune.CoreParams(
+            scored=4,
+            rank_weight=0.5,
+            own_rank=4.0,
+            plain=3,
+            plain_weight=0.4,
+            own_plain_weight=0.3,
+        )
+        self.assertEqual(tune.simulate_core(it_own, p_low_own)[0], "词二")
+
+    def test_alone_uses_alone_weights_not_context_weights(self):
+        # Rime[0]="按住" cond=-3.0, own="安卓" cond=-1.0 (same plain=-4.0).
+        # With context: ownPenalty = 0.5*log1p(4) = 0.805 -> own (-1.805) beats Rime[0] (-3.0).
+        # Alone: aloneOwnPenalty = 3.0 -> own (-4.0) loses to Rime[0] (-3.0).
+        rime = (make_rime(0, "按住", cond=-3.0, plain=-4.0),)
+        gen = (make_gen(0, "安卓", cond=-1.0, plain=-4.0),)
+        p = tune.CoreParams(
+            rank_weight=0.5,
+            own_rank=4.0,
+            alone_rank_weight=2.0,
+            alone_own_penalty=3.0,
+            plain=3,
+            plain_weight=0.4,
+            own_plain_weight=0.4,
+        )
+        with_ctx = make_item(alone=False, rime=rime, generated=gen)
+        alone = make_item(alone=True, rime=rime, generated=gen)
+        self.assertEqual(tune.simulate_core(with_ctx, p)[0], "安卓")
+        self.assertEqual(tune.simulate_core(alone, p)[0], "按住")
+
+    def test_misread_placed_after_last_whole_in_two_pages(self):
+        # page_size=2 -> misread_after=4; rime[0..2] whole, rime[3] partial (not whole), rime[4] whole.
+        # Last whole in first 4 is index 2 ("丙"). Misread "当" (not in Rime) must appear right after "丙".
+        it = make_item(
+            word=True,
+            page_size=2,
+            rime=(
+                make_rime(0, "但", whole=True, cond=-3.0, plain=-3.0),
+                make_rime(1, "单", whole=True, cond=-3.5, plain=-3.5),
+                make_rime(2, "丙", whole=True, cond=-4.0, plain=-4.0),
+                make_rime(3, "partial", whole=False, scored=False),
+                make_rime(4, "淡", whole=True, scored=False),
+            ),
+            generated=(make_gen(0, "当", cond=-0.1, plain=-0.1, misread=True),),
+        )
+        p = tune.CoreParams(scored=4, plain=3)
+        out = tune.simulate_core(it, p)
+        self.assertEqual(out, ["但", "单", "丙", "当", "partial", "淡"])
+
+    def test_misread_present_in_rime_stays_in_model_tail(self):
+        # If Rime also lists the misread candidate (e.g. fuzzy pinyin on), list() does not defer it past 2 pages.
+        it = make_item(
+            word=True,
+            page_size=2,
+            rime=(
+                make_rime(0, "但", whole=True, cond=-3.0, plain=-3.0),
+                make_rime(1, "单", whole=True, cond=-3.5, plain=-3.5),
+                make_rime(2, "丙", whole=True, cond=-4.0, plain=-4.0),
+                make_rime(3, "丁", whole=True, scored=False),
+                make_rime(4, "当", whole=True, scored=False),
+            ),
+            generated=(make_gen(0, "当", cond=-0.1, plain=-0.1, misread=True),),
+        )
+        p = tune.CoreParams(scored=2, plain=3)
+        out = tune.simulate_core(it, p)
+        # Model order: ["但", "单", "当"(misread)]; since "当" is in rime_visible, it stays right after "单".
+        self.assertEqual(out, ["但", "单", "当", "丙", "丁"])
+
+    def test_leaves_out_and_max_gen_syllables_filtered(self):
+        it = make_item(
+            syllables=14,
+            rime=(make_rime(0, "原句", cond=-5.0, plain=-5.0),),
+            generated=(
+                make_gen(0, "短", cond=-0.5, plain=-0.5, edits=3),
+                make_gen(1, "好句", cond=-1.0, plain=-1.0, edits=1),
+            ),
+        )
+        p = tune.CoreParams(typos=2, max_gen_syllables=0)
+        out = tune.simulate_core(it, p)
+        self.assertEqual(out, ["好句", "原句"])
+        self.assertNotIn("短", out)
+
+        # With max_gen_syllables=12, all generated candidates are skipped for 14-syllable input.
+        out_skip = tune.simulate_core(
+            it, tune.CoreParams(typos=2, max_gen_syllables=12)
+        )
+        self.assertEqual(out_skip, ["原句"])
+
+    def test_fix_lead_and_floor_and_alone_penalty(self):
+        # Alone item: Rime[0] score = -2.0 + 0.4*(-3.0) = -3.2.
+        # fix uses kRankWeight*log1p(kOwnRank) (NOT aloneOwnPenalty):
+        # lp = cond - 0.5*log1p(4) + 0.4*(-3.0) = cond - 2.0047.
+        # For cond = -1.5 -> lp = -3.5047 > first - 0.5 (-3.7) -> inserted at index 0!
+        fx_lead = tune.FixCand(
+            "越来越小",
+            "越来越小",
+            edits=1,
+            leaves_out=False,
+            scored=True,
+            cond=-1.5,
+            plain=-3.0,
+        )
+        it = make_item(
+            alone=True,
+            page_size=5,
+            rime=(
+                make_rime(0, "越来玉小", cond=-2.0, plain=-3.0),
+                make_rime(1, "甲", cond=-4.0, plain=-4.0),
+                make_rime(2, "乙", cond=-5.0, plain=-5.0),
+                make_rime(3, "丙", cond=-6.0, plain=-6.0),
+                make_rime(4, "丁", cond=-7.0, plain=-7.0),
+            ),
+            fix=fx_lead,
+        )
+        p = tune.CoreParams(fix_lead=0.5, fix_floor=4.0)
+        self.assertEqual(tune.simulate_core(it, p)[0], "越来越小")
+
+        # For cond = -3.0 -> lp = -5.0047: trails -3.2 by 1.8 (between 0.5 and 4.0) -> placed at page_size-1 (4).
+        fx_floor = tune.FixCand(
+            "越来越小",
+            "越来越小",
+            edits=1,
+            leaves_out=False,
+            scored=True,
+            cond=-3.0,
+            plain=-3.0,
+        )
+        it_floor = make_item(alone=True, page_size=5, rime=it.rime, fix=fx_floor)
+        out_floor = tune.simulate_core(it_floor, p)
+        self.assertEqual(out_floor[4], "越来越小")
+
+        # fix with edits > kTypos is ignored.
+        fx_bad = tune.FixCand(
+            "越来越小",
+            "越来越小",
+            edits=3,
+            leaves_out=True,
+            scored=False,
+            cond=0.0,
+            plain=0.0,
+        )
+        it_bad = make_item(alone=True, page_size=5, rime=it.rime, fix=fx_bad)
+        self.assertNotIn("越来越小", tune.simulate_core(it_bad, p))
+
+    def test_learned_first_pinned_above_model_and_fix(self):
+        fx = tune.FixCand(
+            "我们",
+            "我们",
+            edits=0,
+            leaves_out=False,
+            scored=True,
+            cond=-0.1,
+            plain=-0.1,
+        )
+        it = make_item(
+            rime=(
+                make_rime(0, "我没", learned=True, cond=-8.0, plain=-8.0),
+                make_rime(1, "外面", cond=-2.0, plain=-2.0),
+            ),
+            generated=(make_gen(0, "完美", cond=-0.5, plain=-0.5),),
+            fix=fx,
+        )
+        out = tune.simulate_core(it, tune.CoreParams())
+        self.assertEqual(out[0], "我没")
+
+    def test_unranked_item_returns_base_rime_order(self):
+        it = make_item(
+            ranked=False,
+            letters=70,
+            rime=(
+                make_rime(0, "超长第一", scored=False),
+                make_rime(1, "超长第二", scored=False),
+            ),
+            generated=(make_gen(0, "模型", cond=-0.1, plain=-0.1),),
+        )
+        self.assertEqual(
+            tune.simulate_core(it, tune.CoreParams()), ["超长第一", "超长第二"]
+        )
+
+    def test_smaller_kscored_allows_generated_matching_dropped_rime_cand(self):
+        # Rime[2] is "目标" (scored in dump up to 4). Generated[0] is also "目标".
+        # With kScored=2, Rime[2] is not scored, so Generated[0] is NOT deduped and can win!
+        it = make_item(
+            rime=(
+                make_rime(0, "甲", cond=-3.0, plain=-3.0),
+                make_rime(1, "乙", cond=-4.0, plain=-4.0),
+                make_rime(2, "目标", cond=-0.5, plain=-0.5),
+            ),
+            generated=(make_gen(0, "目标", cond=-0.5, plain=-0.5),),
+        )
+        out_sc2 = tune.simulate_core(
+            it, tune.CoreParams(scored=2, rank_weight=0.5, own_rank=4.0)
+        )
+        self.assertEqual(out_sc2[0], "目标")
+
+    def test_jsonl_load_parity_and_tuning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dev_dir = Path(tmp) / "dev"
+            dump_dir = Path(tmp) / "out"
+            dev_dir.mkdir()
+            dump_dir.mkdir()
+
+            # Create 2 synthetic dev items where higher plain_weight fixes top-1.
+            items = [
+                make_item(
+                    target="好句",
+                    rime=(
+                        make_rime(0, "错句", cond=-1.0, plain=-12.0),
+                        make_rime(1, "好句", cond=-1.4, plain=-1.0),
+                    ),
+                ),
+                make_item(
+                    target="正确",
+                    rime=(
+                        make_rime(0, "错误", cond=-1.0, plain=-10.0),
+                        make_rime(1, "正确", cond=-1.3, plain=-1.0),
+                    ),
+                ),
+            ]
+            # Shipped constants used for generating fake actual TSV output:
+            shipped = tune.parse_shipped_params()
+            dev_lines = []
+            tsv_lines = []
+            dump_lines = []
+            for idx, it in enumerate(items):
+                cands = tune.simulate_core(it, shipped)
+                r = tune.target_rank(cands, it.target)
+                dev_lines.append(f"上下文\tceshi\t{it.target}\tword")
+                tsv_lines.append(f"{r}\tceshi\t{it.target}\t{'|'.join(cands[:3])}")
+                dump_lines.append(
+                    json.dumps(
+                        {
+                            "item": idx,
+                            "ranked": True,
+                            "alone": False,
+                            "word": False,
+                            "syllables": 2,
+                            "letters": 5,
+                            "page_size": 5,
+                            "score_count": shipped.scored,
+                            "beam": 3,
+                            "max_gen_syllables": 0,
+                            "traditional": False,
+                            "rime": [
+                                {
+                                    "index": c.index,
+                                    "text": c.text,
+                                    "whole": True,
+                                    "learned": False,
+                                    "sentence": False,
+                                    "scored": True,
+                                    "cond": c.cond,
+                                    "plain": c.plain,
+                                }
+                                for c in it.rime
+                            ],
+                            "generated": [],
+                            "fix": None,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            (dev_dir / "dev-sent-chat.tsv").write_text(
+                "\n".join(dev_lines) + "\n", encoding="utf-8"
+            )
+            (dump_dir / "core.dev-sent-chat.tsv").write_text(
+                "\n".join(tsv_lines) + "\n", encoding="utf-8"
+            )
+            (dump_dir / "core.dev-sent-chat.tsv.dump").write_text(
+                "\n".join(dump_lines) + "\n", encoding="utf-8"
+            )
+
+            sets = tune.load_core_dump(dev_dir, dump_dir)
+            total, t1, t3, rk, mm = tune.verify_parity(sets, shipped)
+            self.assertEqual((total, t1, t3, rk, mm), (2, 2, 2, 2, []))
+
+            # Now test tune_core improves top-1 from 0% to 100% when starting from zero plain weight.
+            zero_plain = tune.CoreParams(
+                plain_weight=0.0, own_plain_weight=0.0, rank_weight=2.0
+            )
+            sh_t1, _, _ = tune.evaluate_core(sets, zero_plain)
+            self.assertEqual(sh_t1, 0.0)
+            best_p, best_t1, _, _ = tune.tune_core(sets, zero_plain)
+            self.assertEqual(best_t1, 100.0)
+            self.assertGreater(best_p.plain_weight, 0.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

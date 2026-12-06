@@ -14,19 +14,23 @@
 // when Rime has it too, so tune.py can try fewer of Rime's), the model's log probability, the text. profile=1 writes each key's time per step (zh_lm::Profile) to OUT.prof.
 // core=1 runs the keyboard's own code instead (#264): core/'s Chinese engine, the model around Rime
 // (src/chinese.cpp, withChineseModel), each key timed until the model's list for it has come; the weights
-// are its own then, and of the options only threads, polling and generate (beam width) count.
+// are its own then, and of the options threads, polling, generate (beam width), scoreCount, maxGenSyllables,
+// and dump (writes one JSON object per typed item to OUT.dump with all features rank()/fix()/list() consume,
+// plus plain scores and base candidates up to dumpRerank) count.
 #include <sebtype/hosts.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -49,7 +53,98 @@ struct Options {
     int polling = 1;       // core=1: llama.cpp's polling (ChineseModelPaths::polling, #676)
     int core = 0;
     int fix = 0;           // Rime's corrections (sebtype_corr, #478) the model scores after the last key, dumped as -2
+    int scoreCount = 0;       // core=1: override ChineseModelPaths::scoreCount (0: core's default)
+    int maxGenSyllables = 0;  // core=1: override ChineseModelPaths::maxGenSyllables (0: unlimited)
+    int dumpRerank = 10;      // core=1 dump=1: score base candidates up to this rank for tune.py
 };
+
+std::string jsonEscape(std::string_view s) {
+    std::string out;
+    out.reserve(s.size() + 2);
+    out.push_back('"');
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof buf, "\\u%04x", c);
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+        }
+    }
+    out.push_back('"');
+    return out;
+}
+
+std::string jsonFloat(float v) {
+    if (std::isnan(v)) return "\"nan\"";
+    if (std::isinf(v)) return v < 0 ? "\"-inf\"" : "\"inf\"";
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.9g", static_cast<double>(v));
+    return buf;
+}
+
+void writeCoreDump(std::ostream &out, int item, const sebtype::ChineseRankDump &d) {
+    out << "{\"item\":" << item
+        << ",\"ranked\":" << (d.ranked ? "true" : "false")
+        << ",\"alone\":" << (d.alone ? "true" : "false")
+        << ",\"word\":" << (d.word ? "true" : "false")
+        << ",\"syllables\":" << d.syllables
+        << ",\"letters\":" << d.letters
+        << ",\"page_size\":" << d.pageSize
+        << ",\"score_count\":" << d.scoreCount
+        << ",\"beam\":" << d.beam
+        << ",\"max_gen_syllables\":" << d.maxGenSyllables
+        << ",\"traditional\":" << (d.traditional ? "true" : "false")
+        << ",\"rime\":[";
+    for (size_t i = 0; i < d.rime.size(); i++) {
+        const auto &r = d.rime[i];
+        if (i) out << ',';
+        out << "{\"index\":" << r.index << ",\"text\":" << jsonEscape(r.text);
+        if (r.simplified != r.text) out << ",\"simplified\":" << jsonEscape(r.simplified);
+        out << ",\"whole\":" << (r.whole ? "true" : "false")
+            << ",\"learned\":" << (r.learned ? "true" : "false")
+            << ",\"sentence\":" << (r.sentence ? "true" : "false")
+            << ",\"scored\":" << (r.scored ? "true" : "false");
+        if (r.scored) out << ",\"cond\":" << jsonFloat(r.cond) << ",\"plain\":" << jsonFloat(r.plain);
+        out << '}';
+    }
+    out << "],\"generated\":[";
+    for (size_t i = 0; i < d.generated.size(); i++) {
+        const auto &g = d.generated[i];
+        if (i) out << ',';
+        out << "{\"index\":" << g.index << ",\"text\":" << jsonEscape(g.text);
+        if (g.simplified != g.text) out << ",\"simplified\":" << jsonEscape(g.simplified);
+        out << ",\"cond\":" << jsonFloat(g.cond)
+            << ",\"plain\":" << jsonFloat(g.plain)
+            << ",\"edits\":" << g.edits
+            << ",\"leaves_out\":" << (g.leavesOut ? "true" : "false")
+            << ",\"misread\":" << (g.misread ? "true" : "false") << '}';
+    }
+    out << "],\"fix\":";
+    if (!d.fix) {
+        out << "null";
+    } else {
+        const auto &f = *d.fix;
+        out << "{\"text\":" << jsonEscape(f.text);
+        if (f.simplified != f.text) out << ",\"simplified\":" << jsonEscape(f.simplified);
+        out << ",\"edits\":" << f.edits
+            << ",\"leaves_out\":" << (f.leavesOut ? "true" : "false")
+            << ",\"scored\":" << (f.scored ? "true" : "false");
+        if (f.scored) out << ",\"cond\":" << jsonFloat(f.cond) << ",\"plain\":" << jsonFloat(f.plain);
+        out << '}';
+    }
+    out << "}\n";
+}
 
 struct Scored {
     std::vector<std::string> rime;  // in Rime's order
@@ -136,12 +231,18 @@ int main(int argc, char **argv) {
         const std::map<std::string, int *> ints{{"rerank", &opt.rerank}, {"generate", &opt.generate}, {"dump", &opt.dump},
                                               {"profile", &opt.profile}, {"threads", &opt.threads}, {"polling", &opt.polling},
                                               {"core", &opt.core}, {"fix", &opt.fix},
-                                              {"plainTop", &opt.plainTop}};
+                                              {"plainTop", &opt.plainTop}, {"scoreCount", &opt.scoreCount},
+                                              {"maxGenSyllables", &opt.maxGenSyllables}, {"dumpRerank", &opt.dumpRerank}};
         if (floats.count(kv[0])) *floats.at(kv[0]) = std::stof(kv[1]);
         else if (ints.count(kv[0])) *ints.at(kv[0]) = std::stoi(kv[1]);
         else return std::cerr << "unknown option " << kv[0] << "\n", 2;
     }
     if (argc > 5 && !opt.core) model = std::make_unique<zh_lm::Model>(argv[5], opt.threads);
+
+    std::ofstream dump;
+    if (opt.dump) dump.open(std::string(argv[4]) + ".dump");
+    bool dumpNow = false;
+    int currentItem = -1;
 
     sebtype::RimePaths paths{argv[1], argv[2], "", false, "rime_ice"};
     auto rime = sebtype::makeRime(paths);
@@ -152,14 +253,19 @@ int main(int argc, char **argv) {
         zh.synchronous = true;
         zh.polling = opt.polling;
         if (opt.generate > 0) zh.beam = opt.generate;
+        if (opt.scoreCount > 0) zh.scoreCount = opt.scoreCount;
+        if (opt.maxGenSyllables > 0) zh.maxGenSyllables = opt.maxGenSyllables;
         zh.readings = std::string(argv[1]) + "/sebtype_readings.txt";
+        if (opt.dump) {
+            zh.dumpScoreCount = std::max({opt.dumpRerank, opt.rerank, opt.scoreCount});
+            zh.dumpActive = [&] { return dumpNow; };
+            zh.onDump = [&](const sebtype::ChineseRankDump &d) { writeCoreDump(dump, currentItem, d); };
+        }
         rime = sebtype::withChineseModel(std::move(rime), zh, nullptr);
     }
 
     std::ifstream in(argv[3]);
     std::ofstream out(argv[4]), keysOut(std::string(argv[4]) + ".keys");
-    std::ofstream dump;
-    if (opt.dump) dump.open(std::string(argv[4]) + ".dump");
     std::ofstream prof;
     if (opt.profile && model) {
         prof.open(std::string(argv[4]) + ".prof");
@@ -189,11 +295,14 @@ int main(int argc, char **argv) {
             rime->setContext(before, "", false);
             const auto t0 = clock::now();
             if (keys.empty()) rime->setContext(context, "", false);
+            currentItem = item;
             for (size_t i = 0; i < keys.size(); i++) {
                 const auto k0 = clock::now();
                 sebtype::Key k;
                 k.sym = static_cast<unsigned char>(keys[i]);
+                dumpNow = opt.dump && (i + 1 == keys.size());
                 rime->key(k);
+                dumpNow = false;
                 list = texts(rime->candidates(opt.pageSize));
                 keysOut << std::chrono::duration<double, std::micro>(clock::now() - k0).count() << "\n";
             }
