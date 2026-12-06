@@ -585,8 +585,10 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
       }
     }
 
-    // 2. Abbreviation Index (2..4 consecutive Initial arcs) — skipped for correctionsOnly
-    if (!correctionsOnly) {
+    // 2. Abbreviation Index (2..4 consecutive Initial arcs) — also enabled for 3..4-letter correctionsOnly
+    //    (matching Rime's sebtype_corr abbrev algebra) so exact 3..4-letter abbrs (e.g. xar->小矮人) win with
+    //    0 slips instead of emitting bogus 2-edit typos, while 3-letter typos (hoa/hso/hap/wpo) still recover.
+    if (!correctionsOnly || (n >= 3 && n <= 4)) {
       struct AbbrFrame {
         size_t pos;
         uint8_t len;
@@ -1075,8 +1077,13 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       inTok = isAl;
     }
   }
+  // Match Rime's script_translator layout: on long clauses (10+ syllables) lead with the top full-span
+  // sentence followed by split-aligned prefixes so page 1 stays pickable and secondary Viterbi variants
+  // do not crowd out zh_lm's generated sentence under kPlainWeight vs kOwnPlainWeight; on 5..9 syllable
+  // clauses keep up to 4 full-span sentences ahead of prefixes so chinese.cpp's kScored=4 window sees them.
   const bool interleavePrefix = !full.empty() && full[0].sentence && topSyls >= 5;
-  const size_t headFull = interleavePrefix ? std::min<size_t>(full.size(), 4) : full.size();
+  const size_t headFull =
+      interleavePrefix ? std::min<size_t>(full.size(), topSyls >= 10 ? 1u : 4u) : full.size();
   for (size_t i = 0; i < headFull; ++i) pushUnique(full[i]);
 
   // Emit additional full-span single-word postings (important for single syllables like "ni" -> 你, 尼, 拟, 泥...)
@@ -1287,7 +1294,8 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
 }
 
 std::vector<DecodedCandidate> PinyinLattice::decodeCorrections(std::string_view activeInput, int maxCandidates) const {
-  if (!dict_ || !dict_->valid() || activeInput.empty() || maxCandidates <= 0) return {};
+  // Never turn 1..2-letter inputs (e.g. 2-letter abbrs wr->微软, bs->不是) into 1-char typo fixes (而/吧).
+  if (!dict_ || !dict_->valid() || activeInput.size() < 3 || maxCandidates <= 0) return {};
   const auto dag2 = parseSyllables(activeInput, true);
   // Cost-priced slip lattice (matching Rime's sebtype_corr): exact parses compete with slips on equal footing
   // without a hard edit count cap so multi-syllable fuzzy inputs (e.g. sazupan -> 杀猪盘, zengfuzaosang -> 政府招商)

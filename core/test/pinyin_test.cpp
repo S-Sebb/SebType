@@ -1653,9 +1653,9 @@ TEST(PinyinLatticeTest, PartialLastMNNoSplitCollapseAndCleanCorrections) {
   EXPECT_EQ(corrFuzzy[0].text, "杀猪盘");
   for (const auto &cand : corrFuzzy) EXPECT_TRUE(cand.hasSlip) << cand.text;
 
-  // 4. Clean exact dictionary word "daguo" ("大国") does NOT emit bogus neighbor-key correction "法国"
-  auto corrClean = lattice.decodeCorrections("daguo", 4);
-  EXPECT_TRUE(corrClean.empty());
+  // 4. Clean exact dictionary word "daguo" ("大国") and 2-letter abbrs ("wr") do NOT emit bogus corrections
+  EXPECT_TRUE(lattice.decodeCorrections("daguo", 4).empty());
+  EXPECT_TRUE(lattice.decodeCorrections("wr", 4).empty());
 
   // 5. Synthetic 个-split skips non-verb prefix "不" ("不叫" -> not "不个叫"), keeping "补个觉" first
   auto bgj = lattice.decode("bugejiao", nullptr, 5, false);
