@@ -51,6 +51,17 @@ struct WubiPaths {
 };
 std::unique_ptr<Engine> makeWubi(WubiPaths paths);
 
+// 日本語: SebType's own Japanese engine backed by an mmapped ja.dict binary lexicon (zero GPL, zero external deps).
+struct JapanesePaths {
+  std::string dictFile;       // path to ja.dict (or APK path when dictLength > 0)
+  int64_t dictOffset = 0;     // Android direct APK mmap offset
+  int64_t dictLength = 0;     // 0: whole file
+  std::string userDir;        // ja_learned.tsv, ja_my_words.tsv, ja_imported/
+  std::string legacyMozcDir;  // optional: one-time migration source (~/.mozc, %LOCALAPPDATA%\Mozc, .mozc)
+  bool touch = false;         // mobile mixed_conversion + zero-query vs PC conversion
+};
+std::unique_ptr<Engine> makeJapanese(const JapanesePaths &paths);
+
 // 日本語: Mozc, which keeps the dictionary, learned words and settings in profileDir. It runs in this process
 // (#220, #233), from SebType's build of engines/mozc: libmozc.so on the phone, libsebtype-mozc.so in the
 // Fcitx5 add-on, sebtype-mozc.dll in sebtype-server.exe. One engine per process; makeMozc again after the

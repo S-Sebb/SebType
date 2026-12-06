@@ -34,22 +34,36 @@ RUN dnf -y --setopt=throttle=35M install cmake ninja-build protobuf-devel && dnf
   fi
   container=("${container[@]:0:${#container[@]}-1}" -w "$(pwd -P)" "$image")
 
-  # Ensure Android NDK path exists for mozc_bazel if we need to build libsebtype-mozc.so.
-  ndk_home=${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/28.2.13676358}
-  mozc_hash=$(sebtype_mozc_hash)
-  mozc_cache=$CACHE/japanese-lm/mozc-$mozc_hash
-  if [[ -z ${SEBTYPE_MOZC_LIB:-} && ! ( -f $mozc_cache/.ready && -s $mozc_cache/libsebtype-mozc.so ) && ! -d $ndk_home ]]; then
-    tools/android-tools.sh >&2
+  # Ensure Android NDK path exists for mozc_bazel only when a mozc-* stack is requested.
+  want_mozc=0
+  if [[ ${1:-} == --dev ]]; then
+    outer_stacks=("${@:4}")
+  else
+    outer_stacks=("${@:2}")
   fi
-
+  if ((${#outer_stacks[@]} == 0)); then
+    want_mozc=1
+  else
+    for s in "${outer_stacks[@]}"; do
+      [[ $s == mozc-* ]] && want_mozc=1
+    done
+  fi
+  ndk_home=${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/28.2.13676358}
   lock_mins=5
-  if [[ -z ${SEBTYPE_MOZC_LIB:-} && ! ( -f $mozc_cache/.ready && -s $mozc_cache/libsebtype-mozc.so ) ]]; then
-    lock_mins=30
+  if ((want_mozc)); then
+    mozc_hash=$(sebtype_mozc_hash)
+    mozc_cache=$CACHE/japanese-lm/mozc-$mozc_hash
+    if [[ -z ${SEBTYPE_MOZC_LIB:-} && ! ( -f $mozc_cache/.ready && -s $mozc_cache/libsebtype-mozc.so ) && ! -d $ndk_home ]]; then
+      tools/android-tools.sh >&2
+    fi
+    if [[ -z ${SEBTYPE_MOZC_LIB:-} && ! ( -f $mozc_cache/.ready && -s $mozc_cache/libsebtype-mozc.so ) ]]; then
+      lock_mins=30
+    fi
   fi
   build_lock "$lock_mins" japanese-harness "${container[@]}" \
     env JAPANESE_IN_CONTAINER=1 ISSUE="${ISSUE:-}" BAZEL_CACHE="$BAZEL_CACHE" \
     ANDROID_NDK_HOME="$ndk_home" SEBTYPE_MOZC_LIB="${SEBTYPE_MOZC_LIB:-}" \
-    JAPANESE_JOBS="${JAPANESE_JOBS:-16}" \
+    JA_DICT="${JA_DICT:-}" JAPANESE_JOBS="${JAPANESE_JOBS:-16}" \
     "$here/bench.sh" "$@" >&2
   [[ ${1:-} == --dev ]] && exit
   printf '%s\n' "$TASK_OUT/japanese/$1"/*.tsv "$TASK_OUT/japanese/$1/summary.json"
@@ -102,37 +116,62 @@ cache_mozc_lib() {
   mv -T "$tmp" "$dest_dir" 2>/dev/null || rm -rf "$tmp"
 }
 
-# Locate or build libsebtype-mozc.so, reusing cached Mozc builds from $CACHE / $BAZEL_CACHE.
+need_mozc=0
+need_ja_dict=0
+for stack in "${stacks[@]}"; do
+  case $stack in
+    mozc-pc|mozc-touch) need_mozc=1 ;;
+    ja-dict|ja-dict-touch) need_ja_dict=1 ;;
+  esac
+done
+
+# Locate or build libsebtype-mozc.so only when a mozc-* stack is requested.
 mozc_lib=${SEBTYPE_MOZC_LIB:-}
-if [[ -z $mozc_lib ]]; then
-  mozc_hash=$(sebtype_mozc_hash)
-  mozc_cache=$CACHE/japanese-lm/mozc-$mozc_hash
-  rpm_cache=$BAZEL_CACHE/mozc/work/components/mozc/$mozc_hash
-  if [[ -f $mozc_cache/.ready && -s $mozc_cache/libsebtype-mozc.so ]]; then
-    mozc_lib=$mozc_cache/libsebtype-mozc.so
-  elif [[ -f $rpm_cache/.ready && -s $rpm_cache/libsebtype-mozc.so ]]; then
-    cache_mozc_lib "$rpm_cache/libsebtype-mozc.so" "$mozc_cache" "$mozc_hash"
-    mozc_lib=$mozc_cache/libsebtype-mozc.so
-  else
-    source tools/mozc-bazel.sh
-    echo "bench.sh: building libsebtype-mozc.so (hash=$mozc_hash)..." >> "$out/build.log"
-    mozc_bazel oss_linux build //sebtype:libsebtype-mozc.so >> "$out/build.log" 2>&1
-    built_so=$(mozc_files oss_linux //sebtype:libsebtype-mozc.so | head -1)
-    cache_mozc_lib "$built_so" "$mozc_cache" "$mozc_hash"
-    mozc_lib=$mozc_cache/libsebtype-mozc.so
+cmake_mozc_args=(-DSEBTYPE_HARNESS_MOZC=OFF)
+if ((need_mozc)); then
+  if [[ -z $mozc_lib ]]; then
+    mozc_hash=$(sebtype_mozc_hash)
+    mozc_cache=$CACHE/japanese-lm/mozc-$mozc_hash
+    rpm_cache=$BAZEL_CACHE/mozc/work/components/mozc/$mozc_hash
+    if [[ -f $mozc_cache/.ready && -s $mozc_cache/libsebtype-mozc.so ]]; then
+      mozc_lib=$mozc_cache/libsebtype-mozc.so
+    elif [[ -f $rpm_cache/.ready && -s $rpm_cache/libsebtype-mozc.so ]]; then
+      cache_mozc_lib "$rpm_cache/libsebtype-mozc.so" "$mozc_cache" "$mozc_hash"
+      mozc_lib=$mozc_cache/libsebtype-mozc.so
+    else
+      source tools/mozc-bazel.sh
+      echo "bench.sh: building libsebtype-mozc.so (hash=$mozc_hash)..." >> "$out/build.log"
+      mozc_bazel oss_linux build //sebtype:libsebtype-mozc.so >> "$out/build.log" 2>&1
+      built_so=$(mozc_files oss_linux //sebtype:libsebtype-mozc.so | head -1)
+      cache_mozc_lib "$built_so" "$mozc_cache" "$mozc_hash"
+      mozc_lib=$mozc_cache/libsebtype-mozc.so
+    fi
+  fi
+  [[ -s $mozc_lib ]] || { echo "bench.sh: libsebtype-mozc.so missing at $mozc_lib" >&2; exit 1; }
+  cmake_mozc_args=(-DSEBTYPE_HARNESS_MOZC=ON -DSEBTYPE_MOZC_LIB="$mozc_lib")
+fi
+
+ja_dict=${JA_DICT:-}
+if ((need_ja_dict)) && [[ -z $ja_dict ]]; then
+  ja_dict=$CACHE/japanese-lm/ja-dict/ja.dict
+  if [[ ! -s $ja_dict ]]; then
+    python3 data/japanese/build.py --out "$(dirname "$ja_dict")" --cache "$CACHE/japanese" >> "$out/build.log" 2>&1
   fi
 fi
-[[ -s $mozc_lib ]] || { echo "bench.sh: libsebtype-mozc.so missing at $mozc_lib" >&2; exit 1; }
+if ((need_ja_dict)); then
+  [[ -s $ja_dict ]] || { echo "bench.sh: ja.dict missing at $ja_dict" >&2; exit 1; }
+fi
 
 build=$TASK_OUT/japanese/build-$(pwd -P | sha256sum | head -c 8)
 cmake -S "$here" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DSEBTYPE_MOZC_LIB="$mozc_lib" >> "$out/build.log" 2>&1
+  "${cmake_mozc_args[@]}" >> "$out/build.log" 2>&1
 ninja -C "$build" -j "$BUILD_JOBS" jabench fixed_clock >> "$out/build.log" 2>&1
 
 work=$(mktemp -d "$SCRATCH/cache/japanese-bench.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 export TZ=UTC
+export JA_DICT="$ja_dict"
 
 run_job() {
   local stack=$1 set_path=$2 name=$3 out_dir=$4 build_dir=$5 work_dir=$6
@@ -143,13 +182,23 @@ run_job() {
   case $stack in
     mozc-pc)
       if [[ $kind == predict-* ]]; then
-        opts=(mode=pc convert=0)
+        opts=(engine=mozc mode=pc convert=0)
       else
-        opts=(mode=pc convert=1)
+        opts=(engine=mozc mode=pc convert=1)
       fi
       ;;
     mozc-touch)
-      opts=(mode=touch convert=0)
+      opts=(engine=mozc mode=touch convert=0)
+      ;;
+    ja-dict)
+      if [[ $kind == predict-* ]]; then
+        opts=(engine=ja-dict "dict=$JA_DICT" mode=pc convert=0)
+      else
+        opts=(engine=ja-dict "dict=$JA_DICT" mode=pc convert=1)
+      fi
+      ;;
+    ja-dict-touch)
+      opts=(engine=ja-dict "dict=$JA_DICT" mode=touch convert=0)
       ;;
     *)
       echo "bench.sh: unknown stack $stack" >&2
@@ -168,8 +217,8 @@ for set_path in "${sets[@]}"; do
   name=$(basename "$set_path" .tsv)
   kind=${name#dev-}
   for stack in "${stacks[@]}"; do
-    # PC Mozc has no zero-query next-word predictor; skip next-* rather than recording empty timings.
-    [[ $stack == mozc-pc && $kind == next-* ]] && continue
+    # PC stacks have no zero-query next-word predictor; skip next-* rather than recording empty timings.
+    [[ ($stack == mozc-pc || $stack == ja-dict) && $kind == next-* ]] && continue
     # Replace only the exact output files for the scheduled jobs (never touch unrelated files).
     rm -f "$out/$stack.$name.tsv" "$out/$stack.$name.tsv.keys"
     job_args+=("$stack" "$set_path" "$name")
