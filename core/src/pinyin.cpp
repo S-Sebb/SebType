@@ -229,16 +229,10 @@ class PinyinEngine final : public Engine {
         invalidate();
         return true;
       } else if (d == 1 && composing() && isNineKeySession()) {
-        trimLockedSylsAfter(cursorPos_);
-        if (cursorPos_ > unlockedStart() && rawInput_[cursorPos_ - 1] != '\'') {
-          rawInput_.insert(cursorPos_, 1, '\'');
-          ++cursorPos_;
-          highlighted_ = 0;
-          invalidate();
-        }
+        insertNineKeySeparator();
         return true;
       } else if (d == 0 && composing() && isNineKeySession()) {
-        return false;
+        return true;
       }
     }
 
@@ -260,13 +254,7 @@ class PinyinEngine final : public Engine {
     // Syllable separator apostrophe while composing
     if (k.sym == '\'' && composing()) {
       if (isNineKeySession()) {
-        trimLockedSylsAfter(cursorPos_);
-        if (cursorPos_ > unlockedStart() && rawInput_[cursorPos_ - 1] != '\'') {
-          rawInput_.insert(cursorPos_, 1, '\'');
-          ++cursorPos_;
-          highlighted_ = 0;
-          invalidate();
-        }
+        insertNineKeySeparator();
       } else if (cursorPos_ > activeStart() && rawInput_[cursorPos_ - 1] != '\'') {
         rawInput_.insert(cursorPos_, 1, '\'');
         ++cursorPos_;
@@ -297,7 +285,21 @@ class PinyinEngine final : public Engine {
         std::string out;
         for (const auto &sp : locked_) out += sp.simplifiedText;
         if (traditional_ && !out.empty()) out = dict_.toTraditional(out);
-        out.append(activeInput());
+        if (isNineKeySession()) {
+          const std::string_view active = activeInput();
+          std::string shown(active);
+          if (!active.empty()) {
+            ensureCandidates(1);
+            if (!cands_.empty() && !cands_[0].preedit.empty() && cands_[0].rawEnd == active.size()) {
+              shown = cands_[0].preedit;
+            }
+            if (active.back() == '\'' && !shown.empty() && shown.back() != '\'') shown.push_back('\'');
+            std::erase(shown, ' ');
+          }
+          out += shown;
+        } else {
+          out.append(activeInput());
+        }
         commit_ += out;
         lastCommittedDigit_ = false;
         lastDigitSep_ = 0;
@@ -313,6 +315,10 @@ class PinyinEngine final : public Engine {
           if (cursorPos_ > lockedSyls_.back().nextPos) {
             rawInput_.erase(cursorPos_ - 1, 1);
             --cursorPos_;
+          } else if (cursorPos_ > lockedSyls_.back().rawEnd && rawInput_[cursorPos_ - 1] == '\'') {
+            rawInput_.erase(cursorPos_ - 1, 1);
+            --cursorPos_;
+            lockedSyls_.back().nextPos = cursorPos_;
           } else {
             lockedSyls_.pop_back();
           }
@@ -722,6 +728,18 @@ class PinyinEngine final : public Engine {
     while (!lockedSyls_.empty() && lockedSyls_.back().nextPos > pos) lockedSyls_.pop_back();
   }
 
+  void insertNineKeySeparator() {
+    trimLockedSylsAfter(cursorPos_);
+    if (cursorPos_ <= activeStart() || rawInput_[cursorPos_ - 1] == '\'') return;
+    rawInput_.insert(cursorPos_, 1, '\'');
+    if (!lockedSyls_.empty() && lockedSyls_.back().nextPos == cursorPos_) {
+      lockedSyls_.back().nextPos = cursorPos_ + 1;
+    }
+    ++cursorPos_;
+    highlighted_ = 0;
+    invalidate();
+  }
+
   std::string_view activeInput() const {
     const size_t st = activeStart();
     return st <= rawInput_.size() ? std::string_view(rawInput_).substr(st) : std::string_view{};
@@ -782,6 +800,7 @@ class PinyinEngine final : public Engine {
     Candidate pub;
     pub.text = traditional_ ? dict_.toTraditional(c.text) : c.text;
     pub.comment = c.comment;
+    pub.partial = c.rawEnd < activeInput().size();
     if (isFirst) {
       pub.learned = c.learned;
       pub.sentence = c.sentence;

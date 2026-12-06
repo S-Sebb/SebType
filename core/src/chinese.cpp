@@ -542,7 +542,10 @@ class Chinese final : public Engine {
   std::vector<std::string> syllablePrefixes() override { return rime_->syllablePrefixes(); }
   bool selectSyllablePrefix(int index) override {
     if (!rime_->selectSyllablePrefix(index)) return false;
+    ++lockGen_;
     changed();
+    // Refresh shown_ immediately from the locked base list so pre-lock candidates cannot stay visible or be tapped.
+    list(std::max(rime_->pageSize(), 1) * 2, false);
     return true;
   }
   void setContext(const std::string &before, const std::string &after, bool selection) override {
@@ -668,7 +671,7 @@ class Chinese final : public Engine {
 
   // Makes the list shown for the current revision, up to MAX of Rime's: the model's first when it has come,
   // then Rime's others in Rime's order. A candidate of the model's own that Rime has too is Rime's.
-  void list(int max) {
+  void list(int max, bool allowHold = true) {
     std::vector<Item> items;
     std::optional<std::vector<Item>> model;
     {
@@ -676,8 +679,8 @@ class Chinese final : public Engine {
       shownResult_ = results_;
       if (resultRev_ == rev_) model = result_;
       // Until the model's list comes the one shown stays, up to kListWait: a key changes the list once, not to
-      // Rime's and then to the model's (#450, #694, #711).
-      else if (holding()) {
+      // Rime's and then to the model's (#450, #694, #711). Never hold across a 9-key syllable lock change.
+      else if (allowHold && shownLockGen_ == lockGen_ && holding()) {
         heldUntil_ = *waitFrom_ + kListWait;
         return;
       }
@@ -722,6 +725,7 @@ class Chinese final : public Engine {
       if (const auto at = std::ranges::find(items, 0, &Item::rime); at != items.end()) std::rotate(items.begin(), at, at + 1);
     shown_ = std::move(items);
     shownRev_ = rev_;
+    shownLockGen_ = lockGen_;
     shownComposing_ = rime_->composing();
     shownInput_ = rime_->input();
     modelShown_ = model.has_value();
@@ -747,8 +751,8 @@ class Chinese final : public Engine {
     // A list kept from before the last change (#450): the word shown, which Rime's menu may have elsewhere
     // or not at all (then it is committed as the model's own are).
     if (shownRev_ != rev_) {
-      // Made for what was committed since: it can't replace that, and a tap on it does nothing.
-      if (shownComposing_ && !rime_->composing()) return;
+      // Made for what was committed since or before a syllable lock change: a tap on it does nothing.
+      if ((shownComposing_ && !rime_->composing()) || shownLockGen_ != lockGen_) return;
       const auto rime = rime_->candidates(kTeachCandidates);
       const auto at = std::ranges::find(rime, item.candidate.text, &Candidate::text);
       item.rime = at == rime.end() ? -1 : int(at - rime.begin());
@@ -872,9 +876,16 @@ class Chinese final : public Engine {
       job.nineKey = nineKeyInput;
       job.syllables = syllableList(p.text());
       const auto rime = rime_->candidates(scored);
+      const auto isNineKeyWhole = [](const Candidate &c) {
+        if (c.partial) return false;
+        const auto cps = codePoints(c.text);
+        return !cps.empty() && std::ranges::all_of(cps, han);
+      };
       for (size_t i = 0; i < rime.size(); i++)
-        if (wholeInput(rime[i].text, n)) job.rime.push_back(rime[i].text), job.rimeIndex.push_back(int(i));
-      job.word = !rime.empty() && !rime[0].sentence && wholeInput(rime[0].text, n);
+        if (job.nineKey ? isNineKeyWhole(rime[i]) : wholeInput(rime[i].text, n))
+          job.rime.push_back(rime[i].text), job.rimeIndex.push_back(int(i));
+      job.word = !rime.empty() && !rime[0].sentence &&
+                 (job.nineKey ? isNineKeyWhole(rime[0]) : wholeInput(rime[0].text, n));
       if (!job.nineKey && rime_->corrects()) {
         job.pageSize = rime_->pageSize();
         job.fix = correction(job.input);
@@ -1010,14 +1021,20 @@ class Chinese final : public Engine {
                          std::unordered_map<std::string, float> *plainCache = nullptr) {
     if (job.nineKey) {
       std::vector<std::string> texts;
-      for (const auto &t : job.rime) texts.push_back(job.traditional ? t2s(t) : t);
+      std::vector<size_t> charLens;
+      for (const auto &t : job.rime) {
+        texts.push_back(job.traditional ? t2s(t) : t);
+        charLens.push_back(std::max<size_t>(codePoints(texts.back()).size(), 1));
+      }
       if (texts.empty()) return {};
       std::vector<float> score = model.plain(context, texts);
       const bool alone = std::ranges::none_of(codePoints(context), han);
       const float rankWeight = alone ? kAloneRankWeight : kRankWeight;
+      const float refLen = static_cast<float>(charLens[0]);
       std::vector<Item> items;
       for (size_t i = 0; i < texts.size(); i++) {
-        score[i] -= rankWeight * std::log1p(float(job.rimeIndex[i]));
+        const float lenScale = refLen / static_cast<float>(charLens[i]);
+        score[i] = score[i] * lenScale - rankWeight * std::log1p(float(job.rimeIndex[i]));
         items.push_back({{job.rime[i], {}}, job.rimeIndex[i], texts[i]});
       }
       std::vector<size_t> order(items.size());
@@ -1215,8 +1232,10 @@ class Chinese final : public Engine {
 
   // The engine thread's: the revision, and the list last made for it (the one the frontend shows).
   uint64_t rev_ = 0;
+  uint64_t lockGen_ = 0;
   std::vector<Item> shown_;
   uint64_t shownRev_ = ~uint64_t{0};
+  uint64_t shownLockGen_ = 0;
   bool modelShown_ = false;  // shown_ is the model's
   bool paging_ = false;      // page() reads shown_ as it is
   bool shownComposing_ = false;  // shown_ was made for something being typed

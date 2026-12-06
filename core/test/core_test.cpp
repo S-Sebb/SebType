@@ -1928,11 +1928,13 @@ struct FakeRime : Engine {
   int corrected = 0;  // corrections() asked
   Keys keysMode = Keys::Letters;
   std::vector<std::string> sidebar;
+  std::map<int, std::vector<std::string>> lockedWords;
   int lockedSidebar = -1;
 
   struct Item {
     std::string text;
     size_t letters;
+    bool partial = false;
   };
   std::string shown(std::string t) const {
     if (alt)
@@ -1944,10 +1946,10 @@ struct FakeRime : Engine {
     const std::string left = in.substr(done);
     if (left.empty()) return out;
     if (auto u = userDict.find(left); u != userDict.end()) out.push_back({shown(u->second), left.size()});
-    if (auto f = full.find(left); f != full.end()) out.push_back({shown(f->second), left.size()});
+    if (auto f = full.find(left); f != full.end()) out.push_back({shown(f->second), left.size(), false});
     for (size_t n = left.size(); n > 0; n--)
       if (auto w = words.find(left.substr(0, n)); w != words.end())
-        for (const auto &t : w->second) out.push_back({shown(t), n});
+        for (const auto &t : w->second) out.push_back({shown(t), n, n < left.size()});
     return out;
   }
   bool key(const Key &k) override {
@@ -2000,7 +2002,7 @@ struct FakeRime : Engine {
     const auto w = words.find(left);
     const bool sentence = i == 0 && full.count(left) && full.at(left) == l[i].text &&
                           (w == words.end() || std::ranges::find(w->second, l[i].text) == w->second.end());
-    out = {l[i].text, {}, i == 0 && userWords.count(l[i].text) > 0, sentence};
+    out = {l[i].text, {}, i == 0 && userWords.count(l[i].text) > 0, sentence, l[i].partial};
     return true;
   }
   int highlighted() override { return composing() ? 0 : -1; }
@@ -2021,6 +2023,7 @@ struct FakeRime : Engine {
   bool selectSyllablePrefix(int index) override {
     if (index < 0 || index >= int(sidebar.size())) return false;
     lockedSidebar = index;
+    if (auto it = lockedWords.find(index); it != lockedWords.end()) words[in] = it->second;
     return true;
   }
   bool corrects() override { return !fixes.empty(); }
@@ -2904,5 +2907,44 @@ TEST_F(ChineseTest, NineKeyDigitsSidebarAndPlainRescore) {
   EXPECT_TRUE(zh->selectSyllablePrefix(1));
   EXPECT_EQ(rime->lockedSidebar, 1);
   EXPECT_FALSE(zh->selectSyllablePrefix(9));
+}
+
+TEST_F(ChineseTest, NineKeySyllableLockDoesNotHoldPreLockCandidates) {
+  start(std::chrono::milliseconds(150), [](FakeRime &r) {
+    r.words["64426"] = {"你好", "米高"};
+    r.spelled["64426"] = "ni hao";
+    r.sidebar = {"ni", "mi"};
+    r.lockedWords[1] = {"米高"};
+  });
+  zh->setKeys(Keys::NineKey, false);
+  typeAndWait("64426");
+  ASSERT_EQ(list()[0], "你好");
+
+  // Lock "mi" while the delayed worker is still reranking: shown list must flip immediately to "米高"
+  // and tapping index 0 must commit "米高", never stale pre-lock "你好".
+  EXPECT_TRUE(zh->selectSyllablePrefix(1));
+  const auto immediately = list();
+  ASSERT_FALSE(immediately.empty());
+  EXPECT_EQ(immediately[0], "米高");
+  zh->selectAt(0);
+  EXPECT_EQ(zh->takeCommit(), "米高");
+}
+
+TEST_F(ChineseTest, NineKeyWholeCandidateFilterUsesPartialFlagNotPreeditCharCount) {
+  start({}, [](FakeRime &r) {
+    // 5-digit partial prefix "命中注定" (4 chars) must NOT enter model ranking for 7-digit "6994352",
+    // while full-span 6-char "团队之间垃圾" competes fairly on full 7-digit "8395525".
+    r.words["69943"] = {"命中注定"};
+    r.words["6994352"] = {"牛逼的了", "明天见了"};
+    r.spelled["6994352"] = "niu bi de le";
+  });
+  zh->setKeys(Keys::NineKey, false);
+  zh->setContext("明天见了", "", false);
+  typeAndWait("6994352");
+  const auto cands = list();
+  ASSERT_GE(cands.size(), 2u);
+  // Partial prefix "命中注定" (only 5 of 7 digits) must stay below full-span candidates
+  EXPECT_NE(cands[0], "命中注定");
+  EXPECT_NE(cands[1], "命中注定");
 }
 #endif

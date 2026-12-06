@@ -1845,14 +1845,56 @@ TEST(PinyinNineKeyTest, WordsSentencesAbbrPartialSeparatorAndSidebar) {
   ASSERT_FALSE(cands.empty());
   EXPECT_EQ(cands[0].text, "西安");
 
-  // Trailing '1' shows separator in preedit; '1' when not composing does not start composition; '0' does not pick
+  // Trailing '1' shows separator in preedit; '1' when not composing does not start composition;
+  // '0' mid-composition is consumed as a no-op so digits never leak into the field.
   EXPECT_FALSE(engine->key({'1', 0, false}));
   EXPECT_FALSE(engine->composing());
   typeStr(*engine, "941");
   EXPECT_TRUE(engine->preedit().text().ends_with("'"));
-  EXPECT_FALSE(engine->key({'0', 0, false}));
+  EXPECT_TRUE(engine->key({'0', 0, false}));
   EXPECT_TRUE(engine->composing());
+  EXPECT_TRUE(engine->takeCommit().empty());
   engine->clear();
+
+  // Separator '1' immediately after locking a syllable inserts '\'' cleanly and Backspace steps back through it
+  typeStr(*engine, "64");
+  ASSERT_FALSE(engine->syllablePrefixes().empty());
+  EXPECT_TRUE(engine->selectSyllablePrefix(0));  // lock "ni"
+  EXPECT_TRUE(engine->key({'1', 0, false}));
+  EXPECT_EQ(engine->input(), "64'");
+  EXPECT_EQ(engine->preedit().text(), "ni'");
+  typeStr(*engine, "426");
+  EXPECT_EQ(engine->preedit().text(), "ni'hao");
+  cands = engine->candidates(16);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "你好");
+  EXPECT_FALSE(cands[0].partial);
+  // Prefix candidate "你" is marked partial == true
+  auto niPref = std::ranges::find_if(cands, [](const Candidate &c) { return c.text == "你"; });
+  ASSERT_NE(niPref, cands.end());
+  EXPECT_TRUE(niPref->partial);
+  // Backspace deletes '6','2','4', then '\'', then unlocks "ni"
+  EXPECT_TRUE(engine->key({kBackSpace, 0, false}));
+  EXPECT_TRUE(engine->key({kBackSpace, 0, false}));
+  EXPECT_TRUE(engine->key({kBackSpace, 0, false}));
+  EXPECT_EQ(engine->input(), "64'");
+  EXPECT_TRUE(engine->key({kBackSpace, 0, false}));
+  EXPECT_EQ(engine->input(), "64");
+  EXPECT_TRUE(engine->syllablePrefixes().empty());  // "ni" still locked
+  EXPECT_TRUE(engine->key({kBackSpace, 0, false}));
+  EXPECT_FALSE(engine->syllablePrefixes().empty());  // "ni" unlocked
+  engine->clear();
+
+  // Enter in 9-key mode commits decoded preedit pinyin letters (e.g. "nihao" / "ni'hao"), not raw digits
+  typeStr(*engine, "64426");
+  EXPECT_TRUE(engine->key({kReturn, 0, false}));
+  EXPECT_FALSE(engine->composing());
+  EXPECT_EQ(engine->takeCommit(), "nihao");
+
+  typeStr(*engine, "64426");
+  EXPECT_TRUE(engine->selectSyllablePrefix(0));
+  EXPECT_TRUE(engine->key({kReturn, 0, false}));
+  EXPECT_EQ(engine->takeCommit(), "ni'hao");
 
   // 6. Syllable-prefix sidebar: list, lock, advance, restrict lattice, Backspace unlock
   typeStr(*engine, "64426");
@@ -2026,12 +2068,47 @@ TEST(PinyinNineKeyTest, LearningMyWordsFuzzyAndModeSwitching) {
   EXPECT_EQ(core.preedit().text(), "ni'hao");
 }
 
+TEST(PinyinNineKeyTest, SyntheticLongSequenceLatencyAndCoverage) {
+  PinyinDict dict;
+  ASSERT_TRUE(dict.openBuffer(makeStandardTestDict()));
+  PinyinLattice lattice;
+  lattice.init(&dict, true);
+
+  // Always-run (CI-safe) 26-digit normal & adversarial latency and full-span coverage checks
+  for (std::string_view seq :
+       {std::string_view("96744946644867366442696636"), std::string_view("74747474747474747474747474")}) {
+    auto warm = lattice.decodeNineKey(seq, {}, nullptr, 16, false);
+    ASSERT_FALSE(warm.candidates.empty());
+    EXPECT_EQ(warm.candidates[0].rawEnd, seq.size());
+
+    const auto t0 = std::chrono::steady_clock::now();
+    constexpr int kIters = 10;
+    for (int i = 0; i < kIters; ++i) {
+      auto r = lattice.decodeNineKey(seq, {}, nullptr, 16, false);
+      ASSERT_FALSE(r.candidates.empty());
+    }
+    const double avgMs =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / kIters;
+#if defined(NDEBUG) && !defined(__SANITIZE_ADDRESS__)
+    EXPECT_LT(avgMs, 5.0) << "seq=" << seq << " avgMs=" << avgMs;
+#else
+    EXPECT_LT(avgMs, 50.0) << "seq=" << seq << " avgMs=" << avgMs;
+#endif
+  }
+}
+
 TEST(PinyinNineKeyTest, RealDictSmokeAndLongLatency) {
-  static constexpr const char *kRealDict = "/home/tony/scratch/SebType/564-stage3/dict-fresh/zh.dict";
-  if (!fs::exists(kRealDict)) GTEST_SKIP() << "Real zh.dict not present at " << kRealDict;
+  const char *dictEnv = std::getenv("SEBTYPE_TEST_ZH_DICT");
+#ifdef SEBTYPE_ZH_DICT
+  const std::string realDict = (dictEnv && *dictEnv) ? std::string(dictEnv) : std::string(SEBTYPE_ZH_DICT);
+#else
+  const std::string realDict = (dictEnv && *dictEnv) ? std::string(dictEnv) : std::string{};
+#endif
+  if (realDict.empty() || !fs::exists(realDict))
+    GTEST_SKIP() << "Set SEBTYPE_TEST_ZH_DICT to a zh.dict path to run real-dictionary 9-key smoke tests";
 
   TempDir tmp("ninekey_real");
-  auto engine = makePinyin({kRealDict, 0, 0, tmp.str(), true});
+  auto engine = makePinyin({realDict, 0, 0, tmp.str(), true});
   ASSERT_TRUE(engine->available());
   engine->setKeys(Keys::NineKey, false);
 
@@ -2076,7 +2153,7 @@ TEST(PinyinNineKeyTest, RealDictSmokeAndLongLatency) {
 
   // Latency bound on long 24-digit sentence and 26-digit adversarial input
   PinyinDict dict;
-  ASSERT_TRUE(dict.openFile(kRealDict));
+  ASSERT_TRUE(dict.openFile(realDict));
   PinyinLattice lattice;
   lattice.init(&dict, true);
 

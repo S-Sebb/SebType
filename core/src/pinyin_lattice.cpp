@@ -789,8 +789,7 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
               const uint32_t key = packAbbrKey(seq, nxt.len);
               const auto wids = dict_->abbrLookup(key);
               const size_t cap = std::min<size_t>(wids.size(), 6);
-              const float abbrCost =
-                  nxt.len >= 4 ? kNineKeyAbbr4Penalty : (nxt.len == 3 ? kNineKeyAbbr3Penalty : kNineKeyAbbr2Penalty);
+              const float abbrCost = nxt.len >= 3 ? 2.0f : kAbbrPenalty;
               for (size_t i = 0; i < cap; ++i) {
                 const uint32_t wid = wids[i];
                 addArc(startPos, {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, wid, dict_->wordText(wid),
@@ -1338,8 +1337,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
               rem /= cnt[i];
             }
             const uint32_t key = packAbbrKey(seq, aw.len);
-            const float abbrCost =
-                aw.len >= 4 ? kNineKeyAbbr4Penalty : (aw.len == 3 ? kNineKeyAbbr3Penalty : kNineKeyAbbr2Penalty);
+            const float abbrCost = aw.len >= 3 ? 2.0f : kAbbrPenalty;
             for (uint32_t wid : dict_->abbrLookup(key)) {
               deepAbbr.push_back({dict_->wordText(wid), {}, aw.preedit, aw.preedit, n,
                                   dict_->wordUnigram(wid) - abbrCost, false, false, false, false, false});
