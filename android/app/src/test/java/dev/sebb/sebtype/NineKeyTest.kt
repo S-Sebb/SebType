@@ -32,6 +32,9 @@ class NineKeyTest {
             assertTrue("long-press items are literal TEXT", k.more.all { it.code == Code.TEXT })
         }
 
+        val digitsKey = layout.rows.last().keys.first { it.code == Code.DIGITS }
+        assertEquals("1 2\n3 4", digitsKey.label)
+
         // Verify non-overlapping faces inside view bounds across phone sizes and heights.
         for ((dp, scale) in listOf(360f to 1f, 411f to 1f, 411f to Mode.MAX_HEIGHT, 800f to 1f, 411f * Mode.ONE_HANDED_WIDTH to 1f)) {
             val width = dp * density
@@ -70,5 +73,14 @@ class NineKeyTest {
         assertEquals(NineKeyMultiTap.Step("b", true), mt.tap('2', upper = false, nowMs = 3100L, includeDigit = false))
         assertEquals(NineKeyMultiTap.Step("c", true), mt.tap('2', upper = false, nowMs = 3200L, includeDigit = false))
         assertEquals(NineKeyMultiTap.Step("a", true), mt.tap('2', upper = false, nowMs = 3300L, includeDigit = false))
+        // Switching target editors (e.g. Search -> main field) never replaces the previous editor's character.
+        val fieldEditor = Any()
+        val searchEditor = Any()
+        mt.reset()
+        assertEquals(NineKeyMultiTap.Step("a", false), mt.tap('2', upper = false, nowMs = 4000L, target = searchEditor))
+        assertEquals(NineKeyMultiTap.Step("a", false), mt.tap('2', upper = false, nowMs = 4200L, target = fieldEditor))
+        assertEquals(NineKeyMultiTap.Step("b", true), mt.tap('2', upper = false, nowMs = 4400L, target = fieldEditor))
+        // Replayed original press timestamps > 750ms apart do not collapse into a cycle replacement.
+        assertEquals(NineKeyMultiTap.Step("a", false), mt.tap('2', upper = false, nowMs = 5200L, target = fieldEditor))
     }
 }

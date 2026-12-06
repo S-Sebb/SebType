@@ -26,8 +26,8 @@ class WaitingKeys(
     /** Keys fed that waited for Rime's start, not only behind an edit: a count for the log, which tests read */
     private val fedForRime: (Int) -> Unit,
 ) {
-    /** A key, with what the keyboard knew when it was tapped: [userShift], the user's Shift (KeyboardView.typedWithUserShift). */
-    class Key(val code: Code, val text: String, val x: Int, val y: Int, val userShift: Boolean?)
+    /** A key, with what the keyboard knew when it was tapped: [userShift] and [timeMs] (uptime ms at tap). */
+    class Key(val code: Code, val text: String, val x: Int, val y: Int, val userShift: Boolean?, val timeMs: Long = 0L)
 
     private class Action(val run: () -> Unit)
 

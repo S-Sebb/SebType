@@ -29,7 +29,7 @@
       {"code": "symbols", "label": "?123", "width": 1.6},
       {"code": "globe", "width": 1.4},
       {"code": "space", "width": 4.0},
-      {"code": "digits", "label": "123", "width": 1.4},
+      {"code": "digits", "label": "1 2\n3 4", "width": 1.4},
       {"code": "enter", "width": 1.6}
     ]
   ]

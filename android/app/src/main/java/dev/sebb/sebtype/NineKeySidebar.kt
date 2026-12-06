@@ -3,8 +3,11 @@ package dev.sebb.sebtype
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 
 /**
  * The vertical scrollable sidebar on the left of SebType's 9-key (T9 / 九宫格) layout (#739).
@@ -22,8 +25,19 @@ class NineKeySidebar(context: Context, private val onSelect: (Int, String) -> Un
         textAlign = Paint.Align.CENTER
         color = Picnic.INK
     }
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val selectedFrame = PixelFrame(Picnic.BERRY, Picnic.BERRY_HIGH, Picnic.BERRY_LOW, shadow = false)
     private val divider = Paint().apply { color = Picnic.PINK_LOW }
+    private val fadePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val chevronPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Picnic.MUTED
+        alpha = 185
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        strokeWidth = 1.6f * density
+    }
+    private val chevronPath = Path()
+    private var fadeHeight = 0f
 
     private var entries = emptyList<String>()
     private var selectedIndex = -1
@@ -78,6 +92,34 @@ class NineKeySidebar(context: Context, private val onSelect: (Int, String) -> Un
         if (width <= 0 || height <= 0) return
         PixelFrame.PINK.draw(canvas, 0f, 0f, width.toFloat(), height.toFloat(), px)
         super.onDraw(canvas)
+        // Subtle bottom scroll fade + muted chevron whenever more items exist below the visible 4 rows.
+        if (maxScroll() - scroll > px) {
+            val innerLeft = 2 * px
+            val innerRight = width - 3 * px
+            val innerBottom = height - 3 * px
+            val fadeH = minOf(20 * density, (innerBottom - 2 * px) * 0.35f)
+            if (fadeH > 1f) {
+                if (fadeHeight != fadeH) {
+                    fadeHeight = fadeH
+                    fadePaint.shader = LinearGradient(
+                        0f, innerBottom - fadeH, 0f, innerBottom,
+                        intArrayOf(0x00FDE0E6, 0xCCFDE0E6.toInt(), 0xF5FDE0E6.toInt()),
+                        floatArrayOf(0f, 0.65f, 1f),
+                        Shader.TileMode.CLAMP,
+                    )
+                }
+                canvas.drawRect(innerLeft, innerBottom - fadeH, innerRight, innerBottom, fadePaint)
+                val cx = (innerLeft + innerRight) / 2f
+                val cy = innerBottom - 4.5f * density
+                val halfW = 4.2f * density
+                val halfH = 2.0f * density
+                chevronPath.reset()
+                chevronPath.moveTo(cx - halfW, cy - halfH)
+                chevronPath.lineTo(cx, cy + halfH)
+                chevronPath.lineTo(cx + halfW, cy - halfH)
+                canvas.drawPath(chevronPath, chevronPaint)
+            }
+        }
     }
 
     override fun onTap(item: Item) {
@@ -90,8 +132,7 @@ class NineKeySidebar(context: Context, private val onSelect: (Int, String) -> Un
         val r = item.rect
         val selected = index == selectedIndex
         if (selected) {
-            fill.color = Picnic.BERRY
-            canvas.drawRect(r.left + px, r.top + px, r.right - px, r.bottom - px, fill)
+            selectedFrame.draw(canvas, r.left + px, r.top + px, r.right - px, r.bottom - px, px)
         }
         if (index > 0 && !selected && index - 1 != selectedIndex) {
             val inset = 6 * density
@@ -136,9 +177,10 @@ class NineKeyMultiTap(private val timeoutMs: Long = TIMEOUT_MS) {
     private var lastAtMs: Long = 0L
     private var lastUpper: Boolean = false
     private var lastIncludeDigit: Boolean = true
+    private var lastTarget: Any? = null
 
-    fun tap(digit: Char, upper: Boolean, nowMs: Long, includeDigit: Boolean = true): Step? {
-        val same = digit == lastDigit && nowMs - lastAtMs <= timeoutMs
+    fun tap(digit: Char, upper: Boolean, nowMs: Long, includeDigit: Boolean = true, target: Any? = null): Step? {
+        val same = digit == lastDigit && target === lastTarget && nowMs - lastAtMs <= timeoutMs
         val useDigit = if (same) lastIncludeDigit else includeDigit
         val full = cycleFor(digit)
         val chars = if (useDigit) full else full.filter { it.isLetter() }
@@ -150,6 +192,7 @@ class NineKeyMultiTap(private val timeoutMs: Long = TIMEOUT_MS) {
         lastAtMs = nowMs
         lastUpper = useUpper
         lastIncludeDigit = useDigit
+        lastTarget = target
         val ch = chars[index]
         val out = if (useUpper && ch.isLetter()) ch.uppercaseChar().toString() else ch.toString()
         return Step(out, replacePrevious = same)
@@ -161,5 +204,6 @@ class NineKeyMultiTap(private val timeoutMs: Long = TIMEOUT_MS) {
         lastAtMs = 0L
         lastUpper = false
         lastIncludeDigit = true
+        lastTarget = null
     }
 }

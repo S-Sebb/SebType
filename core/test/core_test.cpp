@@ -1666,6 +1666,30 @@ TEST_F(EnglishTest, EnglishT9ContextDisambiguatesWithLanguageModel) {
     type(" ");
     EXPECT_EQ(en->takeCommit(), "tomorrow ");
   }
+  {
+    // Changing T9 digits immediately publishes dictionary candidates for the new sequence (never holding
+    // stale candidates from an earlier digit sequence), and selectAt() ignores stale generations.
+    en->setContext("");
+    en->key({'4', 0, false});
+    en->key({'3', 0, false});
+    en->key({'5', 0, false});
+    en->key({'5', 0, false});
+    en->key({'6', 0, false});
+    EXPECT_EQ(en->preedit().text(), "hello");
+    EXPECT_EQ(list().at(0), "hello");
+
+    // Next tap changes the word before settle()/ready(): list() must immediately update instead of holding "hello".
+    en->key({'7', 0, false});
+    EXPECT_NE(en->preedit().text(), "hello");
+    EXPECT_FALSE(lists("hello")) << testing::PrintToString(list());
+
+    // A tap against an older shown list (without reading list() for the new key) must not commit stale text.
+    en->key({'2', 0, false});
+    en->selectAt(0);
+    EXPECT_EQ(en->takeCommit(), "");
+    EXPECT_TRUE(en->composing());
+    en->clear();
+  }
 }
 
 // #739: Shift on the first tap capitalises the word; Caps Lock (Shift on all taps) uppercases it; internal caps stay.

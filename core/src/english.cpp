@@ -991,6 +991,8 @@ class English : public Engine {
     if (index < 0 || size_t(index) >= l.size()) return;
     // The list of a word committed since, kept until the next words come (#450): it can't replace that word.
     if (shownComposing_ && !composing()) return;
+    // Guard against tapping a candidate captured from an earlier T9 digit sequence (#739).
+    if (t9Composing() && shownGen_ != gen_) return;
     const std::string &w = l[index];
     if (domains_) {  // the rest of an e-mail address: no space after it
       if (!composing()) edit_.deleteBefore = int(codePoints(afterAt()).size());
@@ -1216,14 +1218,21 @@ class English : public Engine {
   // the others; e-mail domains after "@"; with nothing typed, the next words: the model's once they come,
   // until then the dictionaries' (the learned words' n-grams).
   std::vector<std::string> list() {
-    if (!holding()) shown_ = currentList(), shownCorrection_ = correction_, shownComposing_ = composing();
+    if (!holding()) {
+      shown_ = currentList();
+      shownCorrection_ = correction_;
+      shownComposing_ = composing();
+      shownGen_ = gen_;
+    }
     return shown_;
   }
   // Whether the list shown stays as it is, so a key changes it once, to the model's list (#450): until
   // settle() decodes the letters typed, then until the model's ranking or next words come, while they are
   // asked for and expected within kHold (punctuation asks for no next words, #629). A model known to be
-  // slower shows the decoder's list or the dictionaries' first.
+  // slower shows the decoder's list or the dictionaries' first. T9 publishes its synchronous dictionary strip
+  // immediately alongside each preedit update so taps never hit a stale earlier digit sequence (#739).
   bool holding() {
+    if (t9Composing()) return false;
     if (composing() && decodePending_) return true;
     if (!model_ready_) return false;
     std::lock_guard g(mutex_);
@@ -2049,6 +2058,7 @@ class English : public Engine {
   std::vector<std::string> shown_;  // the list last returned, which a tap picks from
   bool shownCorrection_ = false;    // shown_[0] is what a space commits instead of the typed word
   bool shownComposing_ = false;     // shown_ was made for a word being typed
+  uint64_t shownGen_ = 0;           // gen_ when shown_ was captured, guarding selectAt() against stale T9 taps
   std::string commit_;
   Edit edit_;
 

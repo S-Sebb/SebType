@@ -89,7 +89,7 @@ abstract class ItemsView(context: Context, private val vertical: Boolean) : View
 
     /** The part of the view the scrolling items show in, along the scroll axis */
     protected open fun viewport() = if (vertical) height.toFloat() else width.toFloat()
-    private fun maxScroll() = (extent - viewport()).coerceAtLeast(0f)
+    protected fun maxScroll() = (extent - viewport()).coerceAtLeast(0f)
 
     override fun onDraw(canvas: Canvas) {
         if (scroller.computeScrollOffset()) {

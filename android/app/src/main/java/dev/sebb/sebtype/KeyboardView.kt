@@ -121,6 +121,15 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
             invalidate()
             a11y.invalidateRoot()
         }
+    /** Whether a non-text field forces ABC mode so the T9/ABC toggle is locked (#739). */
+    var t9ModeLocked = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+            a11y.invalidateRoot()
+        }
+    private val modeAccent = Paint().apply { color = Picnic.BERRY }
     /** Reports the pixel rectangle of a 9-key page's left sidebar slot (empty when not on a 9-key page). */
     var onSidebarBounds: ((Rect) -> Unit)? = null
 
@@ -291,8 +300,7 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
     }
 
     private fun frame(key: Layout.Key) = when {
-        key.code == Code.ENTER || (key.code == Code.SHIFT && shift == Shift.LOCKED) ||
-            (key.code == Code.T9_MODE && t9MultiTap) -> PixelFrame.BERRY
+        key.code == Code.ENTER || (key.code == Code.SHIFT && shift == Shift.LOCKED) -> PixelFrame.BERRY
         key.function || key.pink -> PixelFrame.PINK
         else -> PixelFrame.CREAM
     }
@@ -333,6 +341,38 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
                     val lines = key.label.split('\n')
                     lines.forEachIndexed { i, line ->
                         canvas.drawText(line, cx, cy + label.textSize * (0.35f + 1.1f * (i - (lines.size - 1) / 2f)), label)
+                    }
+                }
+                key.code == Code.T9_MODE -> {
+                    // 9-key T9/ABC toggle on a pink function key (keeps berry reserved for Enter below it, #739).
+                    val faceH = b - t - 2 * keyPx
+                    val room = (rr - l - 6 * keyPx).coerceAtLeast(1f)
+                    val active = if (t9MultiTap) "ABC" else "T9"
+                    label.textSize = minOf(14.5f * density * textScale, faceH * 0.34f)
+                    val w = label.measureText(active)
+                    if (w > room) label.textSize *= room / w
+                    label.color = when {
+                        t9ModeLocked -> Picnic.MUTED
+                        t9MultiTap -> Picnic.BERRY
+                        else -> Picnic.INK
+                    }
+                    if (t9ModeLocked) {
+                        canvas.drawText(active, cx, cy + label.textSize * 0.35f, label)
+                    } else {
+                        val pressShift = if (pressed) keyPx / 2 else 0f
+                        val topY = t + keyPx + faceH * 0.36f + pressShift
+                        canvas.drawText(active, cx, topY + label.textSize * 0.35f, label)
+                        val swap = if (t9MultiTap) "⇄ T9" else "⇄ ABC"
+                        subDigit.textSize = minOf(9.5f * density * textScale, faceH * 0.21f)
+                        val sw = subDigit.measureText(swap)
+                        if (sw > room) subDigit.textSize *= room / sw
+                        val botY = t + keyPx + faceH * 0.72f + pressShift
+                        canvas.drawText(swap, cx, botY + subDigit.textSize * 0.35f, subDigit)
+                        if (t9MultiTap) {
+                            val barInset = 6 * density
+                            val barY = b - 3.5f * keyPx + pressShift
+                            canvas.drawRect(l + barInset, barY, rr - keyPx - barInset, barY + keyPx, modeAccent)
+                        }
                     }
                 }
                 key.sub != null -> {
@@ -662,7 +702,10 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         right = cols - 1 - left
         val order = (0 until cols * 2).map { if (it % 2 == 1) (it + 1) / 2 else -it / 2 }.filter { it in -left..right }
         val x0 = r.centerX() - unit / 2 + layerOffset()[0]
-        val bottom = r.top + layerOffset()[1] - 17 * density
+        val gap = if (page?.nineKey == true && r.top < rowHeight * 0.5f) 6 * density else 17 * density
+        var bottom = r.top + layerOffset()[1] - gap
+        val top = bottom - rows * cellH
+        if (top < 2 * px) bottom += 2 * px - top
         return key.more.mapIndexed { i, more ->
             val x = x0 + order[i % cols] * unit
             val y = bottom - (i / cols + 1) * cellH
