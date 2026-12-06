@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Alignment
@@ -27,6 +28,9 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
@@ -247,6 +251,8 @@ private fun SetupLayoutPicker(title: String, option: Prefs.Option<String>) {
     Item(title) {
         Row(
             Modifier
+                .selectableGroup()
+                .semantics { contentDescription = title }
                 .height(IntrinsicSize.Min)
                 .clip(shape)
                 .border(1.5.dp, outline, shape)
@@ -259,16 +265,19 @@ private fun SetupLayoutPicker(title: String, option: Prefs.Option<String>) {
             ).forEachIndexed { i, (id, labelRes) ->
                 if (i > 0) Box(Modifier.fillMaxHeight().width(1.5.dp).background(outline))
                 val selected = current == id
+                val label = stringResource(labelRes)
                 Box(
                     Modifier
                         .heightIn(min = 36.dp)
                         .background(if (selected) Berry else Cream)
+                        .semantics { contentDescription = "$title, $label" }
                         .selectable(selected = selected, role = Role.RadioButton) { Prefs.set(context, option, id) }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        stringResource(labelRes),
+                        label,
+                        modifier = Modifier.clearAndSetSemantics {},
                         color = if (selected) Color.White else Ink,
                         fontSize = 14.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,

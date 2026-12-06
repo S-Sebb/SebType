@@ -7,7 +7,8 @@
     [
       {"gap": 1.6},
       {"text": "'", "label": "1", "sub": "' @", "width": 2.2666667, "more": ["'", "@", ".", ",", "-", "_", "1"],
-       "zh": {"code": "t9_sep", "text": "@", "label": "1", "sub": "分词", "more": ["1", "@", ".", "、", "/", "-", "_"]}},
+       "zh": {"code": "t9_sep", "text": "@", "label": "1", "sub": "分词", "more": ["1", "@", ".", "、", "/", "-", "_"],
+              "half": {"more": ["1", "@", ".", ",", "/", "-", "_"]}}},
       {"code": "t9", "text": "2", "label": "2", "sub": "abc", "width": 2.2666667, "more": ["a", "b", "c", "2"],
        "zh": {"sub": "ABC", "more": ["2", "a", "b", "c"]}},
       {"code": "t9", "text": "3", "label": "3", "sub": "def", "width": 2.2666667, "more": ["d", "e", "f", "3"],
@@ -23,7 +24,8 @@
       {"code": "t9", "text": "6", "label": "6", "sub": "mno", "width": 2.2666667, "more": ["m", "n", "o", "6"],
        "zh": {"sub": "MNO", "more": ["6", "m", "n", "o"]}},
       {"code": "shift", "width": 1.6,
-       "zh": {"code": "t9_clear", "text": ",", "label": "，", "more": ["、", "：", "；", "？", "！"]}}
+       "zh": {"code": "t9_clear", "text": ",", "label": "，", "more": ["、", "：", "；", "？", "！"],
+              "half": {"label": ",", "more": ["\\", ":", ";", "?", "!"]}}}
     ],
     [
       {"gap": 1.6},
@@ -34,7 +36,8 @@
       {"code": "t9", "text": "9", "label": "9", "sub": "wxyz", "width": 2.2666667, "more": ["w", "x", "y", "z", "9"],
        "zh": {"sub": "WXYZ", "more": ["9", "w", "x", "y", "z"]}},
       {"code": "t9_mode", "label": "T9", "width": 1.6,
-       "zh": {"code": "text", "text": ".", "label": "。", "pink": true, "hint": "？", "more": ["？", "！", "，", "：", "；", "…", "—"]}}
+       "zh": {"code": "text", "text": ".", "label": "。", "pink": true, "hint": "？", "more": ["？", "！", "，", "：", "；", "…", "—"],
+              "half": {"label": ".", "hint": "?", "more": ["?", "!", ",", ":", ";", "...", "-"]}}}
     ],
     [
       {"code": "symbols", "label": "?123", "width": 1.6, "zh": {"label": "符"}},

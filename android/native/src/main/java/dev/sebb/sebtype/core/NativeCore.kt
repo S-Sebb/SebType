@@ -130,9 +130,10 @@ object NativeCore {
     @JvmStatic external fun type(text: String): NativeState
     /** A language's candidates for [text], typed without making it the current language (the setup's self-test). */
     @JvmStatic external fun tryTyping(lang: Int, text: String): Array<String>
-    @JvmStatic external fun selectCandidate(index: Int): NativeState
-    /** Locks 9-key Chinese syllable prefix [index] from [NativeState.syllablePrefixes] (#739). */
-    @JvmStatic external fun selectSyllablePrefix(index: Int): NativeState
+    /** Selects candidate [index] if it still matches [expected] (when non-null), else null. */
+    @JvmStatic external fun selectCandidate(index: Int, expected: String? = null): NativeState?
+    /** Locks 9-key Chinese syllable prefix [index] if it still matches [expected] (when non-null), else null (#739). */
+    @JvmStatic external fun selectSyllablePrefix(index: Int, expected: String? = null): NativeState?
     /** Moves the cursor inside the preedit to [position] characters from its start. */
     @JvmStatic external fun moveCursor(position: Int): NativeState
     @JvmStatic external fun undo(): NativeState

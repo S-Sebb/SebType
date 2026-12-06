@@ -115,6 +115,14 @@ std::u16string utf16(const std::string &s) {
   return out;
 }
 
+std::u16string jstr16(JNIEnv *env, jstring s) {
+  if (!s) return {};
+  const jchar *chars = env->GetStringChars(s, nullptr);
+  std::u16string out(reinterpret_cast<const char16_t *>(chars), static_cast<size_t>(env->GetStringLength(s)));
+  env->ReleaseStringChars(s, chars);
+  return out;
+}
+
 jstring jstr(JNIEnv *env, const std::string &s) {
   const std::u16string u = utf16(s);
   return env->NewString(reinterpret_cast<const jchar *>(u.data()), static_cast<jsize>(u.size()));
@@ -345,14 +353,26 @@ jobjectArray tryTyping(JNIEnv *env, jclass, jint l, jstring text) {
   return jstrings(env, texts);
 }
 
-jobject selectCandidate(JNIEnv *env, jclass, jint index) {
+jobject selectCandidate(JNIEnv *env, jclass, jint index, jstring expected) {
   std::lock_guard g(lock);
+  if (expected) {
+    if (!core->running(core->language())) return nullptr;
+    const std::vector<Candidate> list = core->candidates(kMaxCandidates);
+    if (index < 0 || static_cast<size_t>(index) >= list.size() || utf16(list[index].text) != jstr16(env, expected))
+      return nullptr;
+  }
   core->selectCandidate(index);
   return state(env, true);
 }
 
-jobject selectSyllablePrefix(JNIEnv *env, jclass, jint index) {
+jobject selectSyllablePrefix(JNIEnv *env, jclass, jint index, jstring expected) {
   std::lock_guard g(lock);
+  if (expected) {
+    if (!core->running(core->language())) return nullptr;
+    const std::vector<std::string> prefixes = core->syllablePrefixes();
+    if (index < 0 || static_cast<size_t>(index) >= prefixes.size() || utf16(prefixes[index]) != jstr16(env, expected))
+      return nullptr;
+  }
   const bool taken = core->selectSyllablePrefix(index);
   return state(env, taken);
 }
@@ -477,6 +497,7 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *javaVm, void *) {
   if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
   constexpr const char *S = "Ldev/sebb/sebtype/core/NativeState;";
   const std::string st = std::string("()") + S, i = std::string("(I)") + S, ii = std::string("(II)") + S,
+                    is = std::string("(ILjava/lang/String;)") + S,
                     t = std::string("(Ljava/lang/String;)") + S, iiii = std::string("(IIII)") + S;
   const JNINativeMethod methods[] = {
       {"configure", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
@@ -498,8 +519,8 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *javaVm, void *) {
       {"setContext", "(Ljava/lang/String;Ljava/lang/String;Z)V", reinterpret_cast<void *>(setContext)},
       {"type", t.c_str(), reinterpret_cast<void *>(type)},
       {"tryTyping", "(ILjava/lang/String;)[Ljava/lang/String;", reinterpret_cast<void *>(tryTyping)},
-      {"selectCandidate", i.c_str(), reinterpret_cast<void *>(selectCandidate)},
-      {"selectSyllablePrefix", i.c_str(), reinterpret_cast<void *>(selectSyllablePrefix)},
+      {"selectCandidate", is.c_str(), reinterpret_cast<void *>(selectCandidate)},
+      {"selectSyllablePrefix", is.c_str(), reinterpret_cast<void *>(selectSyllablePrefix)},
       {"moveCursor", i.c_str(), reinterpret_cast<void *>(moveCursor)},
       {"undo", st.c_str(), reinterpret_cast<void *>(undo)},
       {"flush", st.c_str(), reinterpret_cast<void *>(flush)},

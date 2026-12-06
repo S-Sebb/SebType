@@ -25,8 +25,8 @@ class WaitingKeysTest {
         }
 
         /** A key tapped: held, or typed at once */
-        fun tap(text: String, userShift: Boolean? = null, chineseStarting: Boolean = false, code: Code = Code.TEXT) {
-            val key = WaitingKeys.Key(code, text, 1, 2, userShift)
+        fun tap(text: String, userShift: Boolean? = null, chineseStarting: Boolean = false, code: Code = Code.TEXT, alternate: Boolean = false) {
+            val key = WaitingKeys.Key(code, text, 1, 2, userShift, alternate = alternate)
             if (!q.hold(key, chineseStarting)) feed(key)
         }
 
@@ -98,17 +98,54 @@ class WaitingKeysTest {
         val k = Keyboard()
         k.ready = false
         for (ch in "94") k.tap("$ch", chineseStarting = true, code = Code.T9)
+        assertTrue(k.q.hasComposing())
         k.tap("@", chineseStarting = true, code = Code.T9_SEP)
         for (ch in "26") k.tap("$ch", chineseStarting = true, code = Code.T9)
         assertEquals("94'26", k.q.reading())
         k.tap("", chineseStarting = true, code = Code.DELETE)
         assertEquals("94'2", k.q.reading())
+        assertTrue(k.q.hasComposing())
         k.tap(",", chineseStarting = true, code = Code.T9_CLEAR)
         assertEquals("", k.q.reading())
+        assertFalse(k.q.hasComposing())
         assertTrue(k.q.hasKeys())
+        k.tap("2", chineseStarting = true, code = Code.T9)
+        assertEquals("2", k.q.reading())
+        assertTrue(k.q.hasComposing())
+        k.tap("-", chineseStarting = true, code = Code.TEXT, alternate = true)
+        assertEquals("", k.q.reading())
+        assertFalse(k.q.hasComposing())
         k.ready = true
         k.q.drain()
-        assertEquals("94@26,", k.field.toString())
+        assertEquals("94@26,2-", k.field.toString())
+    }
+
+    /** #739: page switches wait behind queued startup digits so setKeys(KEYS_LETTERS) never overtakes them. */
+    @Test
+    fun nineKeyPageSwitchWaitsBehindStartupDigits() {
+        val k = Keyboard()
+        k.ready = false
+        // With nothing queued yet, page switches and long-press alternates run immediately even while Chinese starts.
+        k.tap("[D]", chineseStarting = true, code = Code.DIGITS)
+        k.tap("[L]", chineseStarting = true, code = Code.LETTERS)
+        k.tap("-", chineseStarting = true, code = Code.TEXT, alternate = true)
+        assertEquals("[D][L]-", k.field.toString())
+        assertFalse(k.q.hasKeys())
+        assertTrue(k.q.idle)
+
+        // Once a startup 9-key digit is held, subsequent page switches wait in order behind it.
+        k.tap("6", chineseStarting = true, code = Code.T9)
+        assertTrue(k.q.hasComposing())
+        assertFalse(k.q.idle)
+        k.tap("[D]", chineseStarting = true, code = Code.DIGITS)
+        k.tap("[S]", chineseStarting = true, code = Code.SYMBOLS)
+        assertEquals("[D][L]-", k.field.toString())
+        assertFalse(k.q.hasComposing())
+
+        k.ready = true
+        k.q.drain()
+        assertEquals("[D][L]-6[D][S]", k.field.toString())
+        assertTrue(k.q.idle)
     }
 
     /** #351: two pastes queued behind keys waiting for Rime, then a new field: neither lands, in either field. */

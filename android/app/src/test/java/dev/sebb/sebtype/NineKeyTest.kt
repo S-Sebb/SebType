@@ -9,8 +9,8 @@ import org.junit.Test
 
 class NineKeyTest {
     private val density = 2.625f
-    private fun nineKeyLayout(lang: String = "en") =
-        Layout.parse("letters_9key", File("src/main/assets/layouts/letters_9key.json").readText(), lang)
+    private fun nineKeyLayout(lang: String = "en", fullWidth: Boolean = true) =
+        Layout.parse("letters_9key", File("src/main/assets/layouts/letters_9key.json").readText(), lang, fullWidth)
 
     @Test
     fun nineKeyLayoutStructureAndNonOverlappingKeycaps() {
@@ -148,5 +148,26 @@ class NineKeyTest {
                 assertFalse("zh $a overlaps $b", overlap)
             }
         }
+    }
+
+    @Test
+    fun chineseNineKeyHalfWidthLayoutUsesAsciiPunctuation() {
+        val layout = nineKeyLayout("zh", fullWidth = false)
+        val sepKey = layout.rows[0].keys[1]
+        assertEquals(Code.T9_SEP, sepKey.code)
+        assertEquals(listOf("1", "@", ".", ",", "/", "-", "_"), sepKey.more.map { it.text })
+
+        val clearKey = layout.rows[1].keys.last()
+        assertEquals(Code.T9_CLEAR, clearKey.code)
+        assertEquals(",", clearKey.label)
+        assertEquals(",", clearKey.text)
+        assertEquals(listOf("\\", ":", ";", "?", "!"), clearKey.more.map { it.text })
+
+        val periodKey = layout.rows[2].keys.last()
+        assertEquals(Code.TEXT, periodKey.code)
+        assertEquals(".", periodKey.label)
+        assertEquals(".", periodKey.text)
+        assertEquals("?", periodKey.hint)
+        assertEquals(listOf("?", "!", ",", ":", ";", "...", "-"), periodKey.more.map { it.text })
     }
 }

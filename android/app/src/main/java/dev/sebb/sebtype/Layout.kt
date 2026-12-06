@@ -51,22 +51,23 @@ class Layout(
     }
 
     companion object {
-        private val cache = HashMap<Pair<String, String>, Layout>()
+        private val cache = HashMap<Triple<String, String, Boolean>, Layout>()
 
-        /** The page [name] as [lang] (en, zh or ja) has it. */
-        fun load(context: Context, name: String, lang: String): Layout = cache.getOrPut(name to lang) {
-            parse(name, context.assets.open("layouts/$name.json").bufferedReader().use { it.readText() }, lang)
-        }
+        /** The page [name] as [lang] (en, zh or ja) has it ([fullWidth]: full-width Chinese punctuation). */
+        fun load(context: Context, name: String, lang: String, fullWidth: Boolean = true): Layout =
+            cache.getOrPut(Triple(name, lang, fullWidth)) {
+                parse(name, context.assets.open("layouts/$name.json").bufferedReader().use { it.readText() }, lang, fullWidth)
+            }
 
-        fun parse(name: String, json: String, lang: String): Layout {
+        fun parse(name: String, json: String, lang: String, fullWidth: Boolean = true): Layout {
             val root = JSONObject(json)
             val rows = root.getJSONArray("rows")
             return Layout(
                 name,
                 (0 until rows.length()).map { i ->
                     val row = rows.get(i)
-                    if (row is JSONArray) Row(keys(row, lang), 1f)
-                    else (row as JSONObject).let { Row(keys(it.getJSONArray("keys"), lang), it.optDouble("height", 1.0).toFloat()) }
+                    if (row is JSONArray) Row(keys(row, lang, fullWidth), 1f)
+                    else (row as JSONObject).let { Row(keys(it.getJSONArray("keys"), lang, fullWidth), it.optDouble("height", 1.0).toFloat()) }
                 },
                 nineKey = root.optBoolean("nineKey", false),
                 sidebarWidth = root.optDouble("sidebarWidth", 0.0).toFloat(),
@@ -74,12 +75,13 @@ class Layout(
             )
         }
 
-        private fun keys(array: JSONArray, lang: String) = (0 until array.length()).map { key(array.get(it), lang) }
+        private fun keys(array: JSONArray, lang: String, fullWidth: Boolean) = (0 until array.length()).map { key(array.get(it), lang, fullWidth) }
 
-        private fun key(json: Any, lang: String): Key {
+        private fun key(json: Any, lang: String, fullWidth: Boolean): Key {
             if (json is String) return Key(Code.TEXT, json, json, 1f, null, emptyList(), false)
             val o = JSONObject((json as JSONObject).toString())
             o.optJSONObject(lang)?.let { over -> over.keys().forEach { o.put(it, over.get(it)) } }
+            if (!fullWidth) o.optJSONObject("half")?.let { over -> over.keys().forEach { o.put(it, over.get(it)) } }
             if (o.has("gap")) return Key(Code.GAP, "", "", o.getDouble("gap").toFloat(), null, emptyList(), false)
             val code = if (o.has("code")) Code.valueOf(o.getString("code").uppercase()) else Code.TEXT
             val text = o.optString("text", if (code == Code.SPACE) " " else "")
@@ -89,7 +91,7 @@ class Layout(
                 o.optString("label", text),
                 o.optDouble("width", 1.0).toFloat(),
                 o.optString("hint").ifEmpty { null },
-                o.optJSONArray("more")?.let { keys(it, lang) } ?: emptyList(),
+                o.optJSONArray("more")?.let { keys(it, lang, fullWidth) } ?: emptyList(),
                 o.optBoolean("currency"),
                 o.optBoolean("pink"),
                 o.optString("sub").ifEmpty { null },

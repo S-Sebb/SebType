@@ -24,7 +24,7 @@ import dev.sebb.sebtype.Icons.Icon
 @SuppressLint("ViewConstructor")
 class CandidateBar(context: Context, private val texts: Texts, private val listener: Listener) : ItemsView(context, vertical = false) {
     interface Listener {
-        fun onCandidate(index: Int)
+        fun onCandidate(index: Int, text: String)
         fun onMenu()
         fun onChip()
         fun onExpand()
@@ -247,7 +247,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
 
     override fun onTap(item: Item) {
         when (val tag = item.tag) {
-            is Int -> listener.onCandidate(tag)
+            is Int -> candidates.getOrNull(tag)?.let { listener.onCandidate(tag, it) }
             Kind.MENU -> listener.onMenu()
             Kind.CHIP -> listener.onChip()
             Kind.EXPAND -> listener.onExpand()
