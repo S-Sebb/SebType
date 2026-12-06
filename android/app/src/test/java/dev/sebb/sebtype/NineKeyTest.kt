@@ -64,5 +64,11 @@ class NineKeyTest {
         assertEquals(NineKeyMultiTap.Step("d", false), mt.tap('3', upper = false, nowMs = 1900L))
         // After timeout, same key starts a fresh character.
         assertEquals(NineKeyMultiTap.Step("d", false), mt.tap('3', upper = false, nowMs = 2800L))
+        // Letter-only mode (composing text fields) omits digits so cycling never splits a word.
+        mt.reset()
+        assertEquals(NineKeyMultiTap.Step("a", false), mt.tap('2', upper = false, nowMs = 3000L, includeDigit = false))
+        assertEquals(NineKeyMultiTap.Step("b", true), mt.tap('2', upper = false, nowMs = 3100L, includeDigit = false))
+        assertEquals(NineKeyMultiTap.Step("c", true), mt.tap('2', upper = false, nowMs = 3200L, includeDigit = false))
+        assertEquals(NineKeyMultiTap.Step("a", true), mt.tap('2', upper = false, nowMs = 3300L, includeDigit = false))
     }
 }

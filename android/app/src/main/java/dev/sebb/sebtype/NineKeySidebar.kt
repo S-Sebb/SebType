@@ -135,17 +135,21 @@ class NineKeyMultiTap(private val timeoutMs: Long = TIMEOUT_MS) {
     private var lastIndex: Int = 0
     private var lastAtMs: Long = 0L
     private var lastUpper: Boolean = false
+    private var lastIncludeDigit: Boolean = true
 
-    fun tap(digit: Char, upper: Boolean, nowMs: Long): Step? {
-        val chars = cycleFor(digit)
-        if (chars.isEmpty()) return null
+    fun tap(digit: Char, upper: Boolean, nowMs: Long, includeDigit: Boolean = true): Step? {
         val same = digit == lastDigit && nowMs - lastAtMs <= timeoutMs
+        val useDigit = if (same) lastIncludeDigit else includeDigit
+        val full = cycleFor(digit)
+        val chars = if (useDigit) full else full.filter { it.isLetter() }
+        if (chars.isEmpty()) return null
         val index = if (same) (lastIndex + 1) % chars.length else 0
         val useUpper = if (same) lastUpper else upper
         lastDigit = digit
         lastIndex = index
         lastAtMs = nowMs
         lastUpper = useUpper
+        lastIncludeDigit = useDigit
         val ch = chars[index]
         val out = if (useUpper && ch.isLetter()) ch.uppercaseChar().toString() else ch.toString()
         return Step(out, replacePrevious = same)
@@ -156,5 +160,6 @@ class NineKeyMultiTap(private val timeoutMs: Long = TIMEOUT_MS) {
         lastIndex = 0
         lastAtMs = 0L
         lastUpper = false
+        lastIncludeDigit = true
     }
 }
