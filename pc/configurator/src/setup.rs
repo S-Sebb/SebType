@@ -158,7 +158,7 @@ impl Common {
     /// An update over an earlier SebType keeps its candidate window as it is, chosen or not.
     pub fn load_for(update: bool) -> Self {
         Self::from(
-            rime::load(&platform::rime_dir()),
+            platform::chinese_settings(),
             platform::candidates(),
             update || platform::candidates_chosen(),
         )

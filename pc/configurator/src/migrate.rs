@@ -1,8 +1,8 @@
 //! An older Configurator's learning off (#374), which hid the learned words: rime-ice's enable_user_dict
 //! and Mozc's NO_HISTORY. It moves to sebtype.conf, and the engines read their settings again.
 
-use crate::{mozc, rime, write_file};
-use std::{fs, io, path::Path};
+use crate::{conf, leveldb, mozc, rime, write_file};
+use std::{collections::BTreeMap, fs, io, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Engine {
@@ -69,6 +69,150 @@ fn write_pending(pending: &Path, todo: &[Engine]) -> io::Result<()> {
         .map(|(_, n)| *n)
         .collect();
     write_file(pending, names.join("\n") + "\n").map(|_| ())
+}
+
+/// One-time migration from legacy Rime (`rime_dir`) into SebType's zero-GPL Chinese store
+/// (`zh_dir`: `zh_learned.tsv`, `zh_my_words.tsv`, `sync/`) and `sebtype.conf` (`conf_path`).
+/// Idempotent via `<zh_dir>/.rime-migrated`; leaves `rime_dir` untouched. Returns `Ok(true)` when
+/// migration ran.
+#[allow(dead_code)]
+pub fn migrate_rime_to_store(
+    rime_dir: &Path,
+    zh_dir: &Path,
+    conf_path: &Path,
+) -> io::Result<bool> {
+    let marker = zh_dir.join(".rime-migrated");
+    if marker.exists() {
+        return Ok(false);
+    }
+    if !rime_dir.is_dir() {
+        return Ok(false);
+    }
+    let userdb = rime_dir.join("rime_ice.userdb");
+    let phrases = rime_dir.join(rime::PHRASES);
+    let schema = rime_dir.join("rime_ice.custom.yaml");
+    let rime_sync = rime_dir.join("sync");
+    let install = rime_dir.join("installation.yaml");
+    let has_legacy = userdb.is_dir()
+        || phrases.is_file()
+        || schema.is_file()
+        || rime_sync.is_dir()
+        || install.is_file();
+    if !has_legacy {
+        return Ok(false);
+    }
+
+    fs::create_dir_all(zh_dir)?;
+
+    // 1. Learned words: merge any existing zh_learned.tsv with Rime's LevelDB userdb and own snapshot.
+    let mut learned: BTreeMap<(String, String), rime::LearnedEntry> = BTreeMap::new();
+    let merge = |map: &mut BTreeMap<(String, String), rime::LearnedEntry>,
+                 entry: rime::LearnedEntry| {
+        if entry.deleted || entry.commits <= 0 {
+            return;
+        }
+        let key = (entry.code.clone(), entry.text.clone());
+        match map.get_mut(&key) {
+            Some(old) => {
+                old.commits = old.commits.max(entry.commits);
+                old.last_time = old.last_time.max(entry.last_time);
+            }
+            None => {
+                map.insert(key, entry);
+            }
+        }
+    };
+    for e in rime::read_store_learned(zh_dir) {
+        merge(&mut learned, e);
+    }
+    if userdb.is_dir() {
+        for (k, v) in leveldb::read_db(&userdb)? {
+            if let (Ok(ks), Ok(vs)) = (std::str::from_utf8(&k), std::str::from_utf8(&v)) {
+                if let Some(entry) = rime::parse_rime_userdb_entry(ks, vs) {
+                    merge(&mut learned, entry);
+                }
+            }
+        }
+    }
+    let top_snapshot = rime_dir.join("rime_ice.userdb.txt");
+    if top_snapshot.is_file() {
+        if let Ok(text) = fs::read_to_string(&top_snapshot) {
+            for e in rime::parse_rime_userdb_txt(&text) {
+                merge(&mut learned, e);
+            }
+        }
+    }
+    let own_id = rime::installation_id(rime_dir);
+    if let Ok(devices) = fs::read_dir(&rime_sync) {
+        for dev in devices.flatten() {
+            let dp = dev.path();
+            if !dp.is_dir() {
+                continue;
+            }
+            let dev_name = dp.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let snap = dp.join("rime_ice.userdb.txt");
+            if !snap.is_file() {
+                continue;
+            }
+            if own_id.as_deref() == Some(dev_name.as_str()) {
+                if let Ok(text) = fs::read_to_string(&snap) {
+                    for e in rime::parse_rime_userdb_txt(&text) {
+                        merge(&mut learned, e);
+                    }
+                }
+            } else {
+                let dst = zh_dir.join("sync").join(&dev_name).join("rime_ice.userdb.txt");
+                if !dst.exists() {
+                    if let Ok(bytes) = fs::read(&snap) {
+                        write_file(&dst, bytes)?;
+                    }
+                }
+            }
+        }
+    }
+    if !learned.is_empty() {
+        let entries: Vec<rime::LearnedEntry> = learned.into_values().collect();
+        write_file(&zh_dir.join(rime::LEARNED_TSV), rime::format_learned_tsv(&entries))?;
+    }
+
+    // 2. My words: custom_phrase.txt (# SebType: My words section) -> zh_my_words.tsv.
+    let legacy_words = rime::words(rime_dir);
+    if !legacy_words.is_empty() {
+        let mut merged = rime::store_words(zh_dir);
+        for w in legacy_words {
+            if !merged.iter().any(|existing| existing.same(&w)) {
+                merged.push(w);
+            }
+        }
+        rime::save_store_words(zh_dir, &merged)?;
+    }
+
+    // 3. Settings: rime_ice.custom.yaml -> sebtype.conf [Chinese] & [Candidates] PageSize.
+    if schema.is_file() {
+        let old_conf = fs::read_to_string(conf_path).unwrap_or_default();
+        let mut new_conf = old_conf.clone();
+        if !conf::has_chinese(&new_conf) {
+            let c = rime::load(rime_dir);
+            new_conf = conf::set_chinese(&new_conf, &c);
+        }
+        if rime::old_learning_off(rime_dir) && conf::learning(&new_conf) {
+            new_conf = conf::set_learning(&new_conf, false);
+        }
+        if new_conf != old_conf {
+            write_file(conf_path, new_conf)?;
+        }
+    }
+
+    // 4. Preserve device installation_id for seamless sync continuity.
+    if let Some(id) = own_id {
+        let dst = zh_dir.join("installation.yaml");
+        if !dst.exists() {
+            write_file(&dst, format!("installation_id: \"{id}\"\n"))?;
+        }
+    }
+
+    write_file(&marker, "1\n")?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -155,6 +299,89 @@ mod tests {
         })
         .unwrap();
         assert!(!old_learning_off(&rime, &mozc));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn rime_migrates_userdb_my_words_and_settings_once() {
+        let (d, rime, _mozc, _pending) = dirs("migrate-rime-store");
+        let zh = d.join("sebtype/chinese");
+        let conf_path = d.join("sebtype/sebtype.conf");
+
+        // Build a LevelDB userdb with a WAL log containing Rime entries.
+        let userdb = rime.join("rime_ice.userdb");
+        fs::create_dir_all(&userdb).unwrap();
+        let mut batch = Vec::new();
+        batch.extend_from_slice(&1u64.to_le_bytes()); // seq
+        batch.extend_from_slice(&2u32.to_le_bytes()); // count
+        let put = |buf: &mut Vec<u8>, k: &[u8], v: &[u8]| {
+            fn push_varint(buf: &mut Vec<u8>, mut n: usize) {
+                loop {
+                    let mut b = (n & 0x7f) as u8;
+                    n >>= 7;
+                    if n != 0 {
+                        b |= 0x80;
+                    }
+                    buf.push(b);
+                    if n == 0 {
+                        break;
+                    }
+                }
+            }
+            buf.push(1);
+            push_varint(buf, k.len());
+            buf.extend_from_slice(k);
+            push_varint(buf, v.len());
+            buf.extend_from_slice(v);
+        };
+        put(&mut batch, "ce shi \t测试词".as_bytes(), b"c=5 d=1 t=42");
+        put(&mut batch, b"\x01/db_name", b"rime_ice");
+        let mut wal = Vec::new();
+        wal.extend_from_slice(&0u32.to_le_bytes()); // crc
+        wal.extend_from_slice(&(batch.len() as u16).to_le_bytes());
+        wal.push(1); // full record
+        wal.extend_from_slice(&batch);
+        fs::write(userdb.join("000003.log"), &wal).unwrap();
+
+        // My words, settings, installation_id, and another device's snapshot.
+        fs::write(
+            rime.join("custom_phrase.txt"),
+            "# rime-ice\n你好\tnihao\t1\n# SebType: My words\n测词\tceci\n",
+        )
+        .unwrap();
+        fs::write(
+            rime.join("rime_ice.custom.yaml"),
+            "patch:\n  switches/@2/reset: 1  # SebType: start in 繁體\n  menu/page_size: 8\n",
+        )
+        .unwrap();
+        fs::write(rime.join("installation.yaml"), "installation_id: \"pc-123\"\n").unwrap();
+        fs::create_dir_all(rime.join("sync/phone-1")).unwrap();
+        fs::write(
+            rime.join("sync/phone-1/rime_ice.userdb.txt"),
+            "# Rime user dictionary\npu lu mo \t普噜莫\tc=2 d=1 t=7\n",
+        )
+        .unwrap();
+
+        assert!(migrate_rime_to_store(&rime, &zh, &conf_path).unwrap());
+        assert!(zh.join(".rime-migrated").exists());
+        let learned = rime::read_store_learned(&zh);
+        assert_eq!(learned.len(), 1);
+        assert_eq!(learned[0].code, "ce shi");
+        assert_eq!(learned[0].text, "测试词");
+        assert_eq!(learned[0].commits, 5);
+        assert_eq!(learned[0].last_time, rime::EARLIEST_TIME + 42);
+        let words = rime::store_words(&zh);
+        assert_eq!(words.len(), 1);
+        assert_eq!((words[0].word.as_str(), words[0].pinyin.as_str()), ("测词", "ceci"));
+        let c = conf::chinese(&fs::read_to_string(&conf_path).unwrap());
+        assert!(c.traditional);
+        assert_eq!(c.page_size, 8);
+        assert_eq!(c.scheme, rime::Scheme::Pinyin);
+        assert_eq!(rime::installation_id(&zh).as_deref(), Some("pc-123"));
+        assert!(zh.join("sync/phone-1/rime_ice.userdb.txt").is_file());
+
+        // Second run is a no-op (idempotent).
+        assert!(!migrate_rime_to_store(&rime, &zh, &conf_path).unwrap());
         fs::remove_dir_all(&d).unwrap();
     }
 }

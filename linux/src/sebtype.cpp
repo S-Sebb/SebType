@@ -16,8 +16,10 @@
 #include <fcitx/text.h>
 #include <sebtype/hosts.h>
 #include <sebtype/keycap.h>
+#include <zh_lm.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -29,6 +31,7 @@
 
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "dbus_public.h"
@@ -46,7 +49,9 @@ std::string env(const char *name, std::string fallback) {
 }
 
 fs::path configHome() { return env("XDG_CONFIG_HOME", env("HOME", "") + "/.config"); }
+fs::path dataHome() { return env("XDG_DATA_HOME", env("HOME", "") + "/.local/share"); }
 fs::path settingsPath() { return configHome() / "sebtype" / "sebtype.conf"; }
+fs::path zhUserDir() { return dataHome() / "sebtype" / "chinese"; }
 
 std::string readFile(const fs::path &path) {
   std::ifstream f(path);
@@ -55,7 +60,30 @@ std::string readFile(const fs::path &path) {
   return s.str();
 }
 
-Settings readSettings() { return Settings::parse(readFile(settingsPath())); }
+// Writes text to path whole: Fcitx5 never reads half of it.
+bool writeFile(const fs::path &path, const std::string &text) {
+  const fs::path tmp = fs::path(path) += ".sebtype-tmp";
+  std::ofstream out(tmp);
+  out << text;
+  out.close();
+  std::error_code ec;
+  if (!out) {  // a full disk: the file there stays whole
+    fs::remove(tmp, ec);
+    return false;
+  }
+  fs::rename(tmp, path, ec);
+  return !ec;
+}
+
+Settings readSettings() {
+  Settings s = Settings::parse(readFile(settingsPath()));
+  // Default omitted [Chinese] keys explicitly so reverting a setting back to default in sebtype.conf
+  // updates a running PinyinEngine/WubiEngine on reloadConfig().
+  if (!s.traditional) s.traditional = false;
+  if (!s.fullWidthPunctuation) s.fullWidthPunctuation = true;
+  if (!s.emoji) s.emoji = true;
+  return s;
+}
 
 // Mozc's own profile folder (base/system_util.cc): ~/.mozc when it exists, else XDG's. The Configurator
 // (pc/configurator/src/linux.rs) and setup-ime.sh use the same rule (#274).
@@ -64,67 +92,142 @@ std::string mozcProfile() {
   return fs::is_directory(old) ? old.string() : (configHome() / "mozc").string();
 }
 
+// Keeps Mozc's page size (core/src/mozc.cpp's rimePageSize()) aligned with sebtype.conf's [Candidates] PageSize.
+void syncMozcPageSize(const fs::path &zhDir, int pageSize) {
+  const int clamped = std::clamp(pageSize, 1, 10);
+  const fs::path file = zhDir / "rime_ice.custom.yaml";
+  const std::string want = "patch:\n  menu/page_size: " + std::to_string(clamped) + "\n";
+  if (readFile(file) == want) return;
+  std::error_code ec;
+  fs::create_directories(zhDir, ec);
+  writeFile(file, want);
+}
+
+// One-time upgrade migration from legacy ~/.local/share/fcitx5/rime into ~/.local/share/sebtype/chinese and
+// sebtype.conf if sebtype-setup didn't already run `sebtype-configurator --migrate`.
+void maybeMigrateRime(const fs::path &zhDir) {
+  static bool tried = false;
+  if (tried) return;
+  tried = true;
+  std::error_code ec;
+  if (fs::exists(zhDir / ".rime-migrated", ec)) return;
+  const fs::path rimeDir = fcitx::StandardPaths::global().userDirectory(fcitx::StandardPathsType::PkgData) / "rime";
+  if (!fs::is_directory(rimeDir, ec)) return;
+  if (!fs::exists(rimeDir / "rime_ice.userdb", ec) && !fs::exists(rimeDir / "custom_phrase.txt", ec) &&
+      !fs::exists(rimeDir / "rime_ice.custom.yaml", ec) && !fs::exists(rimeDir / "sync", ec)) {
+    return;
+  }
+  const fs::path userBin = dataHome() / "sebtype" / "configurator" / "sebtype-configurator";
+  const fs::path sysBin = "/usr/libexec/sebtype/sebtype-configurator";
+  const fs::path bin = ::access(userBin.c_str(), X_OK) == 0 ? userBin : (::access(sysBin.c_str(), X_OK) == 0 ? sysBin : fs::path{});
+  if (bin.empty()) return;
+  const pid_t pid = ::fork();
+  if (pid == 0) {
+    const int devnull = ::open("/dev/null", O_RDWR);
+    if (devnull >= 0) {
+      ::dup2(devnull, STDIN_FILENO);
+      ::dup2(devnull, STDOUT_FILENO);
+      ::close(devnull);
+    }
+    const std::string exe = bin.string();
+    char *const argv[] = {const_cast<char *>(exe.c_str()), const_cast<char *>("--migrate"), nullptr};
+    ::execv(exe.c_str(), argv);
+    ::_exit(127);
+  }
+  if (pid > 0) {
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+  }
+}
+
+std::string zhDict() {
+  return fcitx::StandardPaths::global().locate(fcitx::StandardPathsType::Data, "sebtype/zh.dict").string();
+}
+
+std::string wb86Dict() {
+  return fcitx::StandardPaths::global().locate(fcitx::StandardPathsType::Data, "sebtype/wb86.dict").string();
+}
+
 // SebType's Chinese model (#495), installed beside the tray icons; found in XDG's data folders, so the tests'
 // unpacked RPM finds its own. ggml is built for AVX2 with FMA and F16C (linux/CMakeLists.txt's GGML_NATIVE=OFF):
-// an older CPU types with Rime alone rather than crash Fcitx5.
+// an older CPU types with Pinyin/Wubi alone rather than crash Fcitx5.
 std::string chineseModel() {
   __builtin_cpu_init();
   if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma") || !__builtin_cpu_supports("f16c")) return {};
   return fcitx::StandardPaths::global().locate(fcitx::StandardPathsType::Data, "sebtype/chinese.gguf").string();
 }
 
-// 中文 with no librime: Core says 中文 isn't available, in the tray and the popup, and keys go in as typed (#275).
-struct Unavailable final : Engine {
-  bool key(const Key &) override { return false; }
-  std::string takeCommit() override { return {}; }
-  Preedit preedit() override { return {}; }
-  bool composing() override { return false; }
-  void flush() override {}
-  void clear() override {}
-  bool latin() override { return false; }
-  void setLatin(bool) override {}
-  bool alternate() override { return false; }
-  void setAlternate(bool) override {}
-  bool available() override { return false; }
-};
+// Initializes settings after running one-time Rime migration so upgraded settings take effect on first start.
+Settings initSettings() {
+  maybeMigrateRime(zhUserDir());
+  return readSettings();
+}
 
 }  // namespace
 
 std::unique_ptr<Engine> SebTypeEngine::makeEngine(Lang lang) {
   if (lang == Lang::English) return nullptr;  // keys go to the app as typed
-  const auto rimeUser = fcitx::StandardPaths::global().userDirectory(fcitx::StandardPathsType::PkgData) / "rime";
+  const fs::path zhDir = zhUserDir();
   if (lang == Lang::Chinese) {
-    // fcitx5-rime loaded before SebType (in use when SebType was installed and found at a Refresh, which turns it
-    // off only from then on) has Rime's folder open: a second librime would deploy into its build/ and learn into
-    // its userdb (#542). None opens until Fcitx5 restarts, when SebType loads first and keeps fcitx5-rime off.
-    if (instance_->addonManager().addon("rime")) return std::make_unique<Unavailable>();  // keepFcitx5RimeOff warned
-    fs::create_directories(rimeUser);
-    auto rime = makeRime({RIME_DATA_DIR, rimeUser.string()});
+    std::error_code ec;
+    fs::create_directories(zhDir, ec);
+    maybeMigrateRime(zhDir);
     static const std::string model = chineseModel();
-    if (model.empty()) return rime;
-    // OpenCC's s2t and t2s for 繁 come with SebType's Chinese data (data/rime/build.sh), in Rime's user folder.
-    // Two threads: on a laptop's i7-11800H they took the model's list from 12 / 23 ms per key (p50 / p95) with one
-    // to 8 / 18 ms, for a third more CPU (#495). Four with 16 hardware threads or more: on yanglab16 the keyboard's
-    // own code (zhbench core=1, 550 items, the same candidates) took 43 / 108 ms with two and 29 / 73 ms with four
-    // (#666).
     const unsigned cpus = std::thread::hardware_concurrency();
-    ChineseModelPaths paths{model, (rimeUser / "opencc").string(), cpus >= 16 ? 4 : cpus >= 4 ? 2 : 1};
-    // No polling: the threads spin for each next decode by default, and while 中文 was typed on yanglab16 they
-    // kept a core busy each. Fcitx5's CPU then: 23 s with two threads, 64 s with four; without, 3.7 s and 4.9 s.
-    // The box, p50 / p95: two threads 12.1 / 19.8 ms polling, 13.0 / 22.0 ms not; four 9.9 / 16.3 and 10.7 /
-    // 18.1 ms; each within the runs' spread (±1–2 / ±2–4 ms), so a little slower, for a sixth of the CPU. On 16
-    // of its cores, as on a 16-thread PC: two 10.7 / 16.9 ms polling, 10.7 / 17.4 not (22.6 s and 2.9 s of CPU);
-    // four 8.7 / 13.2 and 8.6 / 15.1 (63.0 s and 3.8 s) (#666).
+    const int threads = cpus >= 16 ? 4 : cpus >= 4 ? 2 : 1;
+    if (activeScheme_ == ChineseScheme::Wubi86) {
+      WubiPaths wbPaths;
+      wbPaths.dictFile = wb86Dict();
+      wbPaths.userDir = zhDir.string();
+      if (const std::string pyDict = zhDict(); !pyDict.empty()) {
+        wbPaths.pinyinFallback = makePinyin({pyDict, 0, 0, zhDir.string(), /*touch=*/false});
+      }
+      if (!model.empty()) {
+        struct WubiLm {
+          std::string path;
+          int threads;
+          bool attempted = false;
+          std::unique_ptr<zh_lm::Model> model;
+        };
+        auto lm = std::make_shared<WubiLm>(WubiLm{model, threads});
+        wbPaths.lmScore = [lm](const std::string &context,
+                               const std::vector<std::string> &texts) -> std::vector<float> {
+          if (context.empty() || texts.size() < 2) return {};
+          if (!lm->attempted) {
+            lm->attempted = true;
+            try {
+              lm->model = std::make_unique<zh_lm::Model>(lm->path, lm->threads, /*polling=*/false);
+            } catch (const std::exception &e) {
+              FCITX_WARN() << "sebtype: Wubi zh_lm load failed: " << e.what();
+            }
+          }
+          if (!lm->model) return {};
+          try {
+            return lm->model->plain(context, texts);
+          } catch (const std::exception &e) {
+            FCITX_WARN() << "sebtype: Wubi zh_lm score failed: " << e.what();
+            return {};
+          }
+        };
+      }
+      return makeWubi(std::move(wbPaths));
+    }
+    auto pinyin = makePinyin({zhDict(), 0, 0, zhDir.string(), /*touch=*/false});
+    if (model.empty()) return pinyin;
+    // OpenCC and readings come directly from PinyinEngine (zh.dict) when opencc/readings paths are empty (#564).
+    // Two threads on >=4 CPUs, four on >=16 CPUs; polling disabled to avoid spinning cores (#666).
+    ChineseModelPaths paths{model, /*opencc=*/"", threads};
     paths.polling = false;
-    paths.nextWords = false;  // the box shows only while typing, as with Rime alone
+    paths.nextWords = false;  // the box shows only while typing, as without the model
     paths.fieldText = false;  // the context is what was typed since the last key the app took itself
-    paths.readings = (rimeUser / "sebtype_readings.txt").string();  // from SebType's Chinese data, as OpenCC's
+    paths.readings = "";      // PinyinEngine provides charReadings() directly from zh.dict
     // The model's list arrives on its worker: drawn from Fcitx5's loop, in the box as it is (#495).
-    return withChineseModel(std::move(rime), paths, [this] {
+    return withChineseModel(std::move(pinyin), paths, [this] {
       instance_->eventDispatcher().schedule([this] { modelReady(); });
     });
   }
-  return makeMozc({mozcProfile(), rimeUser.string()});
+  syncMozcPageSize(zhDir, core_ ? core_->settings().pageSize : 6);
+  return makeMozc({mozcProfile(), zhDir.string()});
 }
 
 namespace {
@@ -149,21 +252,6 @@ struct PicnicLock {
     if (fd >= 0) ::close(fd);
   }
 };
-
-// Writes text to path whole: Fcitx5 never reads half of it.
-bool writeFile(const fs::path &path, const std::string &text) {
-  const fs::path tmp = fs::path(path) += ".sebtype-tmp";
-  std::ofstream out(tmp);
-  out << text;
-  out.close();
-  std::error_code ec;
-  if (!out) {  // a full disk: the file there stays whole
-    fs::remove(tmp, ec);
-    return false;
-  }
-  fs::rename(tmp, path, ec);
-  return !ec;
-}
 
 Lang langFromId(const std::string &id) {
   for (Lang l : {Lang::English, Lang::Chinese, Lang::Japanese})
@@ -310,26 +398,10 @@ void Service::setLanguage(const std::string &id) {
   engine_->update(engine_->instance()->mostRecentInputContext());
 }
 
-namespace {
-
-// fcitx5-rime's add-on stays off in the Fcitx5 that loads SebType (#542). With its own librime inside (#527),
-// SebType would run a second librime beside fcitx5-rime's on the same Rime folder: both deploy into one build/
-// and write one rime_ice.userdb, which LevelDB allows only one of them. The override is this process's only, as
-// Fcitx5's --disable is, so removing sebtype lets fcitx5-rime load again. fcitx5-rime loads on demand, so not
-// before this add-on, which Fcitx5 loads at its start, nor before a Refresh's find of it is turned off (below).
-void keepFcitx5RimeOff(fcitx::AddonManager &addons) {
-  const auto *rime = addons.addonInfo("rime");
-  if (!rime) return;
-  const_cast<fcitx::AddonInfo *>(rime)->setOverrideEnabled(fcitx::OverrideEnabled::Disabled);
-  if (addons.addon("rime")) FCITX_WARN() << "fcitx5-rime was loaded before SebType: 中文 waits for Fcitx5's restart";
-  else FCITX_INFO() << "fcitx5-rime stays off beside SebType, which types 中文 with the same Rime folder";
-}
-
-}  // namespace
-
-SebTypeEngine::SebTypeEngine(fcitx::Instance *instance)
-    : instance_(instance), core_(std::make_unique<Core>([this](Lang l) { return makeEngine(l); }, readSettings())) {
-  keepFcitx5RimeOff(instance_->addonManager());
+SebTypeEngine::SebTypeEngine(fcitx::Instance *instance) : instance_(instance) {
+  Settings initial = initSettings();
+  activeScheme_ = initial.chineseScheme;
+  core_ = std::make_unique<Core>([this](Lang l) { return makeEngine(l); }, std::move(initial));
   core_->setUiLanguage(systemLanguage());
   setPill("");
   icGone_ = instance_->watchEvent(fcitx::EventType::InputContextDestroyed, fcitx::EventWatcherPhase::Default,
@@ -367,23 +439,6 @@ SebTypeEngine::SebTypeEngine(fcitx::Instance *instance)
     auto *bus = dbus->call<fcitx::IDBusModule::bus>();
     service_ = std::make_unique<Service>(this);
     bus->addObjectVTable("/sebtype", "org.sebtype.Core1", *service_);
-    // Fcitx5 finds an add-on installed since it started at the controller's Refresh, which it runs from the
-    // event loop after replying. SebType answers the call itself and runs the same refresh, with fcitx5-rime
-    // turned off in the same step, so no client's call can pick it in between (#542).
-    refreshWatch_ = bus->addFilter([this](fcitx::dbus::Message &message) {
-      if (message.type() != fcitx::dbus::MessageType::MethodCall || message.member() != "Refresh" ||
-          message.interface() != "org.fcitx.Fcitx.Controller1" || message.path() != "/controller") {
-        return false;
-      }
-      message.createReply().send();
-      refresh_ = instance_->eventLoop().addDeferEvent([this](fcitx::EventSource *) {
-        instance_->refresh();
-        keepFcitx5RimeOff(instance_->addonManager());
-        refresh_.reset();
-        return false;
-      });
-      return true;
-    });
   }
 }
 
@@ -474,7 +529,18 @@ std::string SebTypeEngine::subMode(const fcitx::InputMethodEntry &, fcitx::Input
 }
 
 void SebTypeEngine::reloadConfig() {
-  core_->setSettings(readSettings());
+  const Settings next = readSettings();
+  const bool schemeChanged = next.chineseScheme != activeScheme_;
+  activeScheme_ = next.chineseScheme;
+  if (schemeChanged) {
+    if (auto *zh = core_->running(Lang::Chinese)) zh->save();
+    core_->stop(Lang::Chinese);
+    waiting_ = waitOver_ = false;
+    if (waitEnd_) waitEnd_->setEnabled(false);
+  }
+  core_->setSettings(next);
+  syncMozcPageSize(zhUserDir(), next.pageSize);
+  if (auto *ja = core_->running(Lang::Japanese)) ja->deploy();
   update(instance_->mostRecentInputContext());
 }
 
@@ -525,9 +591,23 @@ void SebTypeEngine::whenIdle(Core::Chore chore, std::function<void()> work) {
 std::string SebTypeEngine::forget(Lang lang) {
   Engine *e = core_->engine(lang);
   e->forget();
+  std::string err = e->forgetError();
+  // When forgetting 中文 while in Pinyin mode, also forget any Wubi 86 learned store so switching to Wubi
+  // later never resurrects forgotten phrases (WubiEngine::forget already clears both Wubi and its Pinyin fallback).
+  if (lang == Lang::Chinese && activeScheme_ == ChineseScheme::Pinyin) {
+    const fs::path zhDir = zhUserDir();
+    std::error_code ec;
+    const bool hasWubi = fs::exists(zhDir / "wb86_learned.tsv", ec) || fs::exists(zhDir / "wb86_learned.wal", ec) ||
+                         fs::exists(zhDir / "wb86_learned.forgotten", ec);
+    if (hasWubi) {
+      auto wb = makeWubi({wb86Dict(), 0, 0, zhDir.string()});
+      wb->forget();
+      if (err.empty()) err = wb->forgetError();
+    }
+  }
   update(instance_->mostRecentInputContext());
   updateStatus(instance_->mostRecentInputContext());
-  return e->forgetError();
+  return err;
 }
 
 void SebTypeEngine::update(fcitx::InputContext *ic, bool showCurrent) {

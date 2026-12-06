@@ -562,13 +562,13 @@ if ((${#settings[@]})) && change "remove ${settings[*]}, Fcitx5's own settings (
   else warn "${settings[*]} stay installed"; fi
 fi
 
-# 1b. SebType's input method (#190), with SebType's librime and its plugins inside (#101, #527), built from
-# SebType's source by linux/build.sh (about an hour the first time, in a container). Built from this checkout,
-# not taken from a release (#421): a tree under test must run its own code. Run from the RPM, setup comes
-# with the release's package, which the release's install or update installed.
+# 1b. SebType's input method (#190): zero-GPL Pinyin/Wubi 86 Chinese engine + Mozc (#564, #738), built from
+# SebType's source by linux/build.sh. Built from this checkout, not taken from a release (#421): a tree under
+# test must run its own code. Run from the RPM, setup comes with the release's package, which the release's
+# install or update installed.
 sebtype_now=$(installed sebtype) sebtype_want=$SEBTYPE_VERSION-$SEBTYPE_RPM_RELEASE sebtype_coming=0
 if ((checkout)) && [[ $sebtype_now != "$sebtype_want" ]] && { ((!dry)) || sebtype_coming=1; } &&
-  change "install SebType's input method $sebtype_want, which hosts Rime and Mozc (asks before using sudo)"; then
+  change "install SebType's input method $sebtype_want, which hosts Chinese and Mozc (asks before using sudo)"; then
   read -rp "Build SebType's input method if needed and install it with 'sudo dnf install'? [y/N] " answer || answer=
   if [[ $answer == [yY]* ]]; then
     key=$(sebtype_key); rpm=$(sebtype_rpm "$key")
@@ -1108,30 +1108,13 @@ if ! cmp -s "$tray_src" "$tray_conf" &&
   restart_later "SebType tray"
 fi
 
-rime_changed=0  # steps 12 to 13b set it; 13c deploys
-# 12. Chinese reads 中文 in the switch popup and the tray text (#69). fcitx5-rime's label is the first
-# character of the schema name (雾 from 雾凇拼音), unless the name starts with "."; then Fcitx5 shows the
-# input method's own label. So the schema name becomes ".中文" (its id stays rime_ice, so learned words
-# stay). The same patch sets typo correction (#46, in SebType's Chinese data) to a PC keyboard's neighbour keys.
-# Older setups also named fcitx5-rime's input method entry 中文 (this account's rime.conf). fcitx5-rime stays
-# off beside SebType's input method now (#542), so that copy goes, as it was written: the entry reads Rime
-# again, the name setup's warnings and fcitx5-rime after uninstalling use.
+# 12. Older setups named fcitx5-rime's input method entry 中文 (this account's rime.conf); remove that copy so
+# Fcitx5's own Rime entry reads Rime again if the user kept fcitx5-rime installed.
 rime_im=$im_dir/rime.conf
 if [[ $(cat "$rime_im" 2>/dev/null) == "$old_rime_im" ]] &&
   change "give Rime (fcitx5-rime) its own name back: remove $rime_im, which named it 中文 (backup in $backup)"; then
   save "$rime_im"; rm "$rime_im"
   restart_later "input method names"
-fi
-lines='  schema/name: ".中文"  # SebType: Fcitx5 shows the input method entry'\''s label instead of 雾 (#69)
-  sebtype_typo/keyboard: pc  # SebType: typo correction for a PC keyboard (#46)'
-src=$rime_custom; [[ -f $src ]] || src=/dev/null
-want_custom=$(awk -v lines="$lines" '/^  (schema\/name|sebtype_typo\/keyboard):/ { next } { print } /^patch:/ && !done { print lines; done = 1 }
-  END { if (!done) print "patch:\n" lines }' "$src")
-if [[ $(cat "$src") != "$want_custom" ]] &&
-  change "label Chinese 中文 instead of 雾 and set typo correction to a PC keyboard in $rime_custom (backup in $backup; undo: $0 --undo-names)"; then
-  [[ -f $rime_custom ]] && save "$rime_custom"
-  mkdir -p "$rime_dir"; printf '%s\n' "$want_custom" > "$rime_custom"
-  rime_changed=1
 fi
 
 # 12b. Japanese reads 日本語 and English reads English in the tray menu and the switch popup (#92), not
@@ -1154,102 +1137,6 @@ Configurable=True"
   fi
 done
 
-# 13. Ctrl+Shift+F switches Chinese between simplified and traditional output at any time (#36), as on
-# Windows; Ctrl+F alone stays Find. It toggles rime-ice's traditionalization option, which converts only
-# what Rime outputs, so learned words stay shared. Both keysyms, because Shift may send either. The
-# bindings are appended to the schema's, keeping the file's other patches. They and 13a's page size go in
-# rime_ice.custom.yaml, not default.custom.yaml: Rime puts default.yaml's menu and key bindings into every
-# schema, so a patch there rebuilt all four of the data's prisms on a first start, 11 s and 109 MB instead
-# of 0.5 s and 23 MB (#666).
-# save_once FILE: the backup of FILE as it was before this run, when an earlier step hasn't made one.
-save_once() { [[ ! -f $1 || -f $backup/${1##*/} ]] || save "$1"; }
-src=$rime_custom; [[ -f $src ]] || src=/dev/null
-if ! grep -q 'toggle: traditionalization, accept: Control+Shift+f }' "$src" ||
-  ! grep -q 'toggle: traditionalization, accept: Control+Shift+F }' "$src"; then
-  want_custom=$(awk '
-    function binds() { for (k = 1; k <= 2; k++) print "    - { when: always, toggle: traditionalization, accept: Control+Shift+" substr("fF", k, 1) " }" }
-    /toggle: traditionalization, accept: Control\+Shift\+[fF] }/ { next }
-    { print } /^  key_binder\/bindings\/\+:/ && !done { binds(); done = 1 }
-    END { if (!done) { print (NR ? "" : "patch:") "\n  # SebType: Ctrl+Shift+F switches 简/繁 (#36)\n  key_binder/bindings/+:"; binds() } }' "$src")
-  # A file without key_binder/bindings/+ gets it at its end, which is inside its patch: block.
-  if change "Ctrl+Shift+F switches Chinese 简/繁 in $rime_custom (backup in $backup)"; then
-    save_once "$rime_custom"
-    mkdir -p "$rime_dir"; printf '%s\n' "$want_custom" > "$rime_custom"
-    rime_changed=1
-  fi
-fi
-
-# 13a. 6 candidates per page (Decisions #2, #163; rime-ice has 5), as on Windows. Only when the user has no
-# page size of their own: the Configurator writes theirs here too, and shows 6 when there is none.
-# Setups and Configurators before 0.3.0 wrote the page size and 13's bindings in default.custom.yaml: they
-# leave it, the page size for rime_ice.custom.yaml, and the file goes when nothing else is left in it.
-default_custom=$rime_dir/default.custom.yaml
-old_page=$(grep -m1 '^  menu/page_size:' "$default_custom" 2>/dev/null || :)
-# The page size is in rime_ice.custom.yaml before it leaves default.custom.yaml, so a setup stopped between
-# the two keeps it.
-src=$rime_custom; [[ -f $src ]] || src=/dev/null
-line=$old_page what="move the page size of $default_custom to"
-[[ -n $line ]] || line='  menu/page_size: 6  # SebType: 6 candidates per page (#163)' what="6 Chinese candidates per page in"
-if ! grep -q '^  menu/page_size:' "$src" && change "$what $rime_custom (backup in $backup)"; then
-  # At the end, as step 12's lines go right under patch: and would otherwise swap places with it every run.
-  want_custom=$(awk '{ print } END { if (!NR) print "patch:"; print line }' line="$line" "$src")
-  save_once "$rime_custom"
-  mkdir -p "$rime_dir"; printf '%s\n' "$want_custom" > "$rime_custom"
-  rime_changed=1
-fi
-if grep -q '^  menu/page_size:\|toggle: traditionalization, accept: Control+Shift+[fF] }' "$default_custom" 2>/dev/null &&
-  change "move SebType's Ctrl+Shift+F and page size out of $default_custom, so a deploy rebuilds only rime_ice's prism (backup in $backup)"; then
-  # A bindings entry goes when SebType's were all it had: its header waits, past blank and comment lines,
-  # for an item of the person's own.
-  want_default=$(awk '
-    /^  menu\/page_size:|^  # SebType: Ctrl\+Shift\+F|toggle: traditionalization, accept: Control\+Shift\+[fF] }/ { next }
-    held != "" { if (/^ *(#.*)?$/) { kept = kept $0 "\n"; next }; if (/^ *- /) print held; printf "%s", kept; held = kept = "" }
-    /^  key_binder\/bindings\/\+:$/ { held = $0; next }
-    { print }
-    END { printf "%s", kept }' "$default_custom")
-  save_once "$default_custom"
-  if grep -qv -e '^patch:$' -e '^ *$' <<<"$want_default"; then printf '%s\n' "$want_default" > "$default_custom"
-  else rm "$default_custom"; fi
-  rime_changed=1
-fi
-
-# 13b. Chinese uses SebType's Chinese data (#102), the data the phone and Windows use: rime-ice's schemas and
-# Lua with 白霜's dictionary and SebType's typo correction (#46), its tables prebuilt, built (cached) by
-# data/rime/build.sh. It goes into Rime's folder over the files of the same name, as on Windows;
-# learned words, *.custom.yaml and an existing custom_phrase.txt stay. Dictionary sources the data has
-# prebuilt tables for are removed, or Rime would compile them instead. What it replaces or removes is
-# kept in $rime_before first, so --undo-chinese-data puts the folder back.
-rime_tmp=$(mktemp -d) rime_zip=$here/rime-data.zip
-((!checkout)) || { "$here/../../data/rime/build.sh" "$rime_tmp" > "$rime_tmp/build.log" 2>&1 && rime_zip=$rime_tmp/rime/rime-data.zip; } ||
-  rime_zip=
-if [[ -n $rime_zip ]]; then
-  rime_id=$(sha256sum < "$rime_zip" | cut -d' ' -f1)
-  if [[ $(cat "$rime_marker" 2>/dev/null) != "$rime_id" ]] &&
-    change "install SebType's Chinese data with typo correction in $rime_dir (the files it replaces kept in $rime_before; undo: $0 --undo-chinese-data)"; then
-    new=$rime_tmp/data
-    unzip -q "$rime_zip" -d "$new"
-    [[ -f $rime_dir/custom_phrase.txt ]] && rm "$new/custom_phrase.txt"
-    mkdir -p "$rime_before/old" "$rime_dir"; touch "$rime_before/files.txt"
-    while IFS= read -r f; do # directories first, so the undo, going backwards, empties them before removing
-      grep -qxF -- "$f" "$rime_before/files.txt" && continue
-      if [[ $f == */ ]]; then [[ -d $rime_dir/$f ]] && continue
-      elif [[ -e $rime_dir/$f ]]; then mkdir -p "$(dirname "$rime_before/old/$f")"; cp -p "$rime_dir/$f" "$rime_before/old/$f"; fi
-      echo "$f" >> "$rime_before/files.txt"
-    done < <(cd "$new" && find . -mindepth 1 -type d -printf '%P/\n' | sort; find . -type f -printf '%P\n' | sort
-      for t in build/*.table.bin; do t=${t#build/}; echo "${t%.table.bin}.dict.yaml"; done)
-    for t in "$new"/build/*.table.bin; do t=${t##*/}; rm -f "$rime_dir/${t%.table.bin}.dict.yaml"; done
-    cp -r "$new/." "$rime_dir/"
-    echo "$rime_id" > "$rime_marker"
-    rime_changed=1
-  fi
-else
-  warn "SebType's Chinese data doesn't build, so Chinese has no typo correction: $(tail -1 "$rime_tmp/build.log")"
-fi
-rm -r "$rime_tmp"
-
-# 13c. A running Fcitx5's Rime deploys whatever steps 12 to 13b changed.
-((rime_changed)) && deploy_rime
-
 # 14. SebType Configurator (#72): SebType's settings app, "SebType Configurator" in the app menu. Built
 # from pc/configurator with Rust's cargo (a few minutes the first time) whenever its sources are newer
 # than the build, then copied into this account with its launcher and the phone's icon. Run from the RPM, the
@@ -1266,7 +1153,7 @@ Comment[zh_CN]=SebType 输入法设置：语言、候选窗、隐私和备份
 Exec=$app_bin
 Icon=sebtype-configurator
 Categories=Settings;
-Keywords=SebType;IME;input method;Rime;Mozc;Fcitx;输入法;
+Keywords=SebType;IME;input method;Pinyin;Wubi;Mozc;Fcitx;输入法;
 StartupWMClass=sebtype-configurator"
 # Unset where there is nothing to rebuild from: a failed $(...) in an assignment would end setup (set -e).
 stale=; ((checkout)) && [[ -x $built ]] && stale=$(find "$src_app" -path "$src_app/target" -prune -o -type f -newer "$built" -print -quit)
@@ -1288,10 +1175,11 @@ if [[ ! -x $built || -n $stale ]] || ! cmp -s "$built" "$app_bin" || [[ $(cat "$
     fi
   fi
 fi
-# Learning off from before #374 hid what was learned (rime-ice's enable_user_dict, Mozc's NO_HISTORY): the
-# Configurator moves it to sebtype.conf, which keeps using it. Nothing to do once moved.
+# One-time migration on install/upgrade: migrates legacy Rime learned words, My words, and settings into
+# ~/.local/share/sebtype/chinese + sebtype.conf (#564), moves old learning-off flags to sebtype.conf (#374),
+# and refreshes Picnic theme files (#695).
 if ((!dry)) && [[ -x $app_bin ]]; then
-  "$app_bin" --migrate || warn "SebType Configurator couldn't move learning off to SebType's settings; it tries again when it starts"
+  "$app_bin" --migrate || warn "SebType Configurator couldn't migrate settings; it tries again when it starts"
 fi
 
 # 14b. The daily update check (#422): the Configurator's --check-updates from a systemd user timer, once a

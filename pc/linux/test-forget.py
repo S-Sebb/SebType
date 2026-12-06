@@ -87,48 +87,31 @@ def learn_digit_form(f, form):
     return False
 
 
-# Rime's sync folder outside its folder (#396), as a home folder may be, with a # in its path (unquoted YAML),
-# files that aren't Rime's snapshots or that its sync doesn't merge, and a device's folder through a link.
-rime_dir = f"{os.environ['XDG_DATA_HOME']}/fcitx5/rime"
-sync_dir = f"{os.environ['HOME']}/outside#sync"
+# SebType's Chinese store ($XDG_DATA_HOME/sebtype/chinese) with another device's synced snapshot and My words:
+# forgetting removes learned files and synced snapshots, while keeping zh_my_words.tsv and zh_my_words.userdb.txt.
+zh_dir = f"{os.environ['XDG_DATA_HOME']}/sebtype/chinese"
 SNAPSHOT = "# Rime user dictionary\n#@/db_name\trime_ice\n"
-KEPT = {
-    "notes.txt": "not Rime's\n",
-    "archive/deep/rime_ice.userdb.txt": SNAPSHOT,
-    "other/app.userdb.txt": "an app's own\n",
-    "other/dir.userdb.txt/inside": "x\n",
-}
-for name, text in {**KEPT, "../linked-device/rime_ice.userdb.txt": SNAPSHOT}.items():
-    os.makedirs(os.path.dirname(f"{sync_dir}/{name}"), exist_ok=True)
-    with open(f"{sync_dir}/{name}", "w") as made_up:
-        made_up.write(text)
-os.symlink(f"{os.environ['HOME']}/linked-device", f"{sync_dir}/linked")
-with open(f"{rime_dir}/installation.yaml") as y:
-    lines = [line for line in y.read().splitlines() if not line.startswith("sync_dir:")]
-with open(f"{rime_dir}/installation.yaml", "w") as y:
-    y.write("\n".join(lines + [f"sync_dir: {sync_dir}"]) + "\n")
-snapshot = next(
-    f"{sync_dir}/{line.split(':', 1)[1].strip().strip(chr(34))}/rime_ice.userdb.txt"
-    for line in lines
-    if line.startswith("installation_id:")
-)
-linked = f"{sync_dir}/linked/rime_ice.userdb.txt"
-
-
-def mtime():
-    return os.stat(snapshot).st_mtime_ns if os.path.exists(snapshot) else 0
+phone_snap = f"{zh_dir}/sync/phone/rime_ice.userdb.txt"
+my_words = f"{zh_dir}/zh_my_words.tsv"
+synced_my_words = f"{zh_dir}/sync/phone/zh_my_words.userdb.txt"
+os.makedirs(os.path.dirname(phone_snap), exist_ok=True)
+with open(phone_snap, "w", encoding="utf-8") as s:
+    s.write(SNAPSHOT)
+with open(my_words, "w", encoding="utf-8") as s:
+    s.write("测词\tceci\n")
+with open(synced_my_words, "w", encoding="utf-8") as s:
+    s.write("ceci\t测词\t名詞\t\t1000\n")
 
 
 def sync(f):
-    """Fcitx5's save (the sync's), which syncs Rime once typing is idle: whether it wrote 中文's snapshot.
-    It isn't deleted first: a snapshot that Forget left would come back in this sync's merge."""
-    before = mtime()
+    """Fcitx5's save (the sync's), which flushes SebType's Chinese WAL to zh_learned.tsv."""
     f.obj("/controller").Save(dbus_interface="org.fcitx.Fcitx.Controller1")
-    for _ in range(120):
-        if mtime() > before:
+    wal = f"{zh_dir}/zh_learned.wal"
+    for _ in range(50):
+        if not os.path.exists(wal):
             return True
-        time.sleep(0.5)
-    return False
+        time.sleep(0.1)
+    return not os.path.exists(wal)
 
 
 f = Fcitx(f"{out}/forget-fcitx5-first.log")
@@ -165,9 +148,9 @@ result(
 
 synced = sync(f)
 result(
-    "zh-syncs-outside-rime-folder",
-    synced,
-    f"snapshot {'in' if synced else 'not in'} {sync_dir}",
+    "zh-flushes-learned-tsv",
+    synced and os.path.exists(f"{zh_dir}/zh_learned.tsv"),
+    f"zh_learned.tsv {'present' if os.path.exists(f'{zh_dir}/zh_learned.tsv') else 'missing'} in {zh_dir}",
 )
 
 # No language, or one that learns nothing: refused and nothing forgotten, by the Configurator's --forget and
@@ -237,12 +220,12 @@ result(
     recorded and record() == LEARNED_HEADER,
     f"'{picked['ja']}' {'in' if recorded else 'not in'} the record before, after {record()!r}",
 )
-left = [p for p in (snapshot, linked) if os.path.exists(p)]
-gone = [name for name in KEPT if not os.path.exists(f"{sync_dir}/{name}")]
 result(
-    "zh-snapshots-forgotten-outside-rime-folder",
-    not left and not gone,
-    f"snapshots left {left}, other files deleted {gone}",
+    "zh-snapshots-forgotten-and-my-words-kept",
+    not os.path.exists(phone_snap)
+    and os.path.exists(my_words)
+    and os.path.exists(synced_my_words),
+    f"phone_snap exists={os.path.exists(phone_snap)}, my_words exists={os.path.exists(my_words)}",
 )
 for lang, (top, _) in WORDS.items():
     ready = f.language(lang)
@@ -292,45 +275,13 @@ result(
 )
 
 
-def engine_forget():
-    """中文's forget in the input method itself (the Configurator refuses before asking it): what it said."""
-    return str(f.core.Forget("zh"))
-
-
-# A snapshot it can't read may merge back once it can, and a sync_dir that isn't a path may be any folder
-# to Rime: forgetting fails and says so.
-locked = f"{sync_dir}/locked-device/rime_ice.userdb.txt"
-os.makedirs(os.path.dirname(locked), exist_ok=True)
-with open(locked, "w") as made_up:
-    made_up.write(SNAPSHOT)
-os.chmod(locked, 0o000)
-said = engine_forget()
-os.chmod(locked, 0o644)
-result(
-    "zh-forget-fails-on-unreadable-snapshot",
-    said.endswith("rime_ice.userdb.txt: can't be read") and os.path.exists(locked),
-    f"said '{said}'",
-)
-os.remove(locked)
-with open(f"{rime_dir}/installation.yaml") as y:
-    kept_yaml = y.read()
-with open(f"{rime_dir}/installation.yaml", "w") as y:
-    y.write("\n".join(lines + [f"sync_dir: [{sync_dir}]"]) + "\n")
-said = engine_forget()
-with open(f"{rime_dir}/installation.yaml", "w") as y:
-    y.write(kept_yaml)
-result(
-    "zh-forget-refuses-sync-dir-not-a-path",
-    "isn't a path" in said,
-    f"said '{said}'",
-)
-
 # What the engines learned (made up here) in folders they can't delete from: the Configurator says it failed.
 dirs = [
-    f"{os.environ['XDG_DATA_HOME']}/fcitx5/rime",
+    f"{os.environ['XDG_DATA_HOME']}/sebtype/chinese",
     f"{os.environ['XDG_CONFIG_HOME']}/mozc",
 ]
-for d, name in zip(dirs, ("test.userdb.txt", "segment.db")):
+for d, name in zip(dirs, ("zh_learned.tsv", "segment.db")):
+    os.makedirs(d, exist_ok=True)
     with open(f"{d}/{name}", "w") as made_up:
         made_up.write("made up\n")
     os.chmod(d, 0o555)

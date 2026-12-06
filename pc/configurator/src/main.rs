@@ -4,6 +4,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod conf;
+mod leveldb;
 mod migrate;
 mod mozc;
 mod patch;
@@ -223,6 +224,11 @@ fn chinese(s: &State, ui: &Ui) -> rime::Chinese {
         emoji: s.get_zh_emoji(),
         fuzzy: ui.fuzzy.iter().map(|f| f.on).collect(),
         page_size: s.get_page_size(),
+        scheme: if s.get_zh_scheme() == 1 {
+            rime::Scheme::Wubi86
+        } else {
+            rime::Scheme::Pinyin
+        },
     }
 }
 fn japanese(s: &State) -> mozc::Japanese {
@@ -243,19 +249,19 @@ fn langs(ui: &Ui) -> Vec<(String, bool)> {
 }
 
 fn apply_chinese(c: rime::Chinese) -> Result<Toast, Toast> {
-    if rime::save(&platform::rime_dir(), &c).map_err(err)? {
+    if platform::save_chinese_settings(&c).map_err(err)? {
         platform::redeploy_rime().map_err(err)?;
         return Ok(say(Msg::ZhRedeployed));
     }
     Ok(say(Msg::Applied))
 }
-/// The Keyboard page's candidate settings, and setup's Common settings page's (#444): Rime's page size in its
-/// files, then the window's look in the platform's.
+/// The Keyboard page's candidate settings, and setup's Common settings page's (#444): Chinese page
+/// size, then the window's look in the platform's.
 fn save_candidates(c: &rime::Chinese, k: &Candidates) -> std::io::Result<()> {
-    let deployed = rime::save(&platform::rime_dir(), c)?;
+    let deployed = platform::save_chinese_settings(c)?;
     platform::set_candidates(k)?;
-    // Without Rime's data here yet (中文 not set up), the deploy that brings it reads these settings; one now
-    // would hold the setup wizard's Next for minutes with nothing to deploy (#471).
+    // Without Rime's data here yet (中文 not set up on Windows), the deploy that brings it reads
+    // these settings; one now would hold the setup wizard's Next for minutes with nothing to deploy (#471).
     if deployed && platform::rime_dir().join("build").is_dir() {
         platform::redeploy_rime()?;
     }
@@ -289,10 +295,16 @@ fn drop_old_learning() -> std::io::Result<()> {
         },
     )
 }
-/// An older Configurator's learning off moves into sebtype.conf (#374): at every start, before anything
-/// saves Rime's or Mozc's settings, and from setup (--migrate) on an upgrade. A refresh left from one that
-/// didn't finish is retried.
+/// An older Configurator's learning off moves into sebtype.conf (#374), and on Linux legacy Rime
+/// learned words, My words, and settings migrate once into `~/.local/share/sebtype/chinese` +
+/// `sebtype.conf` (#564): at every start and from setup (--migrate) on an upgrade.
 fn migrate_learning() -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    migrate::migrate_rime_to_store(
+        &platform::rime_dir(),
+        &platform::zh_dir(),
+        &platform::conf_path(),
+    )?;
     if migrate::old_learning_off(&platform::rime_dir(), &platform::mozc_dir()) {
         return apply_learning(false);
     }
@@ -327,10 +339,11 @@ fn refresh_fuzzy(app: &AppWindow, ui: &Ui) {
 fn load(app: &AppWindow, ui: &Ui) {
     let s = app.global::<State>();
     let (rime_dir, mozc_dir) = (platform::rime_dir(), platform::mozc_dir());
-    s.set_zh_available(rime_dir.is_dir());
+    s.set_zh_available(platform::zh_available());
     s.set_ja_available(mozc_dir.is_dir());
-    let c = rime::load(&rime_dir);
+    let c = platform::chinese_settings();
     let j = mozc::load(&mozc_dir).unwrap_or_default();
+    s.set_zh_scheme(i32::from(c.scheme == rime::Scheme::Wubi86));
     s.set_zh_script(i32::from(c.traditional));
     s.set_zh_full_punct(c.full_width_punctuation);
     s.set_zh_emoji(c.emoji);
@@ -357,7 +370,7 @@ fn load(app: &AppWindow, ui: &Ui) {
 
 /// Shows My words as the files hold them now.
 fn show_words(ui: &Ui) {
-    show_zh(ui, rime::words(&platform::rime_dir()));
+    show_zh(ui, platform::zh_words());
     show_ja(ui, mozc::words(&platform::mozc_dir()).unwrap_or_default());
 }
 
@@ -466,10 +479,10 @@ fn import() -> Result<Option<Backup>, Toast> {
     if b.sebtype_configurator != 1 {
         return Err(say(Msg::NotABackup));
     }
-    let (rime_dir, mozc_dir) = (platform::rime_dir(), platform::mozc_dir());
-    if rime_dir.is_dir() {
-        rime::save(&rime_dir, &b.chinese).map_err(err)?;
-        sync::words_locked(|| rime::save_words(&rime_dir, &b.chinese_words))
+    let mozc_dir = platform::mozc_dir();
+    if platform::zh_available() {
+        platform::save_chinese_settings(&b.chinese).map_err(err)?;
+        sync::words_locked(|| platform::save_zh_words(&b.chinese_words))
             .and_then(|r| r)
             .map_err(err)?;
         platform::redeploy_rime().map_err(err)?;
@@ -999,7 +1012,7 @@ fn main() -> Result<(), slint::PlatformError> {
             show_zh(&ui, all);
             let weak = weak.clone();
             run(Box::new(move || {
-                let all = sync::words_locked(|| rime::add_word(&platform::rime_dir(), w))
+                let all = sync::words_locked(|| platform::add_zh_word(w))
                     .and_then(|r| r)
                     .map_err(err)?;
                 let _ = weak.upgrade_in_event_loop(|_| with_ui(|ui| show_zh(ui, all)));
@@ -1027,7 +1040,7 @@ fn main() -> Result<(), slint::PlatformError> {
             run(Box::new(move || {
                 let draft = new.clone();
                 let outcome =
-                    sync::words_locked(|| rime::edit_word(&platform::rime_dir(), &shown, i, new))
+                    sync::words_locked(|| platform::edit_zh_word(&shown, i, new))
                         .and_then(|r| r)
                         .map_err(err)?;
                 edited(
@@ -1056,7 +1069,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let weak = weak.clone();
             run(Box::new(move || {
                 let saved =
-                    sync::words_locked(|| rime::remove_word(&platform::rime_dir(), &shown, i))
+                    sync::words_locked(|| platform::remove_zh_word(&shown, i))
                         .and_then(|r| r)
                         .map_err(err)?;
                 saved_or_reload(&weak, saved)?;
@@ -1448,8 +1461,9 @@ mod tests {
         "Mozc", "Nunito", "Win+Space", "Shift", "Alt+`", "Ctrl+Shift+F", "日本語 あ ↔ ア", "中文 简 ↔ 繁", "Win+V",
         "Klipper", "A−", "A+", "小明", "xiaoming", "せぶ → SebType", "ni hao", "你好", "你号", "拟好", "你", "呢", "泥", "尼",
         "妮", "倪", "雾凇拼音 rime-ice · 白霜拼音 rime-frost", "Rime (librime)",
-        "Rime (librime) · Fcitx5 · fcitx5-rime", "GPL-3.0", "BSD-3-Clause",
-        "BSD-3-Clause · LGPL-2.1+", "SIL Open Font License 1.1", ".json", "sync.example.com",
+        "SebType Pinyin · Wubi 86 (zh.dict · wb86.dict)", "Fcitx5 · llama.cpp · OpenCC",
+        "GPL-3.0", "BSD-3-Clause", "CC-BY-4.0 · MIT · LGPL-3.0+", "LGPL-2.1+ · MIT · Apache-2.0",
+        "SIL Open Font License 1.1", ".json", "sync.example.com",
         // The Picnic box's page arrows, drawn (pages.slint).
         "M8.5 0L15.5 7L8.5 14", "M15.5 0L8.5 7L15.5 14",
     ];

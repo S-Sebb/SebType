@@ -2,7 +2,7 @@
 //! SebType's installer (pc/windows/setup, #73). The candidate window's look is sebtype.conf's
 //! [Candidates], learning its [Learning]; the languages are the Windows user language list.
 
-use crate::{conf, write_file, Candidates};
+use crate::{conf, rime, write_file, Candidates};
 use std::{
     env, fs, io,
     os::windows::process::CommandExt,
@@ -34,11 +34,18 @@ fn appdata(var: &str) -> PathBuf {
 pub fn rime_dir() -> PathBuf {
     appdata("APPDATA").join("Rime")
 }
+#[allow(dead_code)]
+pub fn zh_dir() -> PathBuf {
+    rime_dir()
+}
+pub fn zh_available() -> bool {
+    rime_dir().is_dir()
+}
 pub fn mozc_dir() -> PathBuf {
     appdata("USERPROFILE").join("AppData\\LocalLow\\Mozc")
 }
 /// sebtype.conf, which the text service reads its candidate window from and the server its learning.
-fn conf_path() -> PathBuf {
+pub fn conf_path() -> PathBuf {
     appdata("APPDATA").join("SebType\\sebtype.conf")
 }
 
@@ -243,11 +250,55 @@ fn edit_conf(change: impl FnOnce(&str) -> String) -> io::Result<bool> {
 
 /// The text service reads the window's look when it next shows it: nothing to restart.
 pub fn set_candidates(c: &Candidates) -> io::Result<bool> {
-    let lines = format!(
-        "Vertical={}\nFontSize={}\nPicnic={}\nPinyinRow={}\n",
-        c.vertical as u8, c.font_size, c.picnic as u8, c.pinyin_row as u8
-    );
-    edit_conf(|old| conf::set_section(old, "Candidates", &lines))
+    edit_conf(|old| {
+        let s = conf::set_key(old, "Candidates", "Vertical", Some(&(c.vertical as u8).to_string()));
+        let s = conf::set_key(&s, "Candidates", "FontSize", Some(&c.font_size.to_string()));
+        let s = conf::set_key(&s, "Candidates", "Picnic", Some(&(c.picnic as u8).to_string()));
+        conf::set_key(&s, "Candidates", "PinyinRow", Some(&(c.pinyin_row as u8).to_string()))
+    })
+}
+
+// --- Chinese settings & My words (Rime + sebtype.conf [Chinese] Scheme) ---
+
+pub fn chinese_settings() -> rime::Chinese {
+    let mut c = rime::load(&rime_dir());
+    c.scheme = conf::chinese(&fs::read_to_string(conf_path()).unwrap_or_default()).scheme;
+    c
+}
+
+/// Writes Rime's patches and persists `[Chinese] Scheme=wubi86` in `sebtype.conf` (omitted when
+/// default `pinyin`). Returns `true` when Rime's files changed and need a redeploy.
+pub fn save_chinese_settings(c: &rime::Chinese) -> io::Result<bool> {
+    let scheme_val = (c.scheme == rime::Scheme::Wubi86).then_some("wubi86");
+    let scheme_changed = edit_conf(|old| conf::set_key(old, "Chinese", "Scheme", scheme_val))?;
+    if scheme_changed {
+        let _ = server("/settings");
+    }
+    rime::save(&rime_dir(), c)
+}
+
+pub fn zh_words() -> Vec<rime::Word> {
+    rime::words(&rime_dir())
+}
+
+pub fn save_zh_words(words: &[rime::Word]) -> io::Result<bool> {
+    rime::save_words(&rime_dir(), words)
+}
+
+pub fn add_zh_word(word: rime::Word) -> io::Result<Vec<rime::Word>> {
+    rime::add_word(&rime_dir(), word)
+}
+
+pub fn edit_zh_word(
+    shown: &[rime::Word],
+    i: usize,
+    new: rime::Word,
+) -> io::Result<Result<Vec<rime::Word>, Vec<rime::Word>>> {
+    rime::edit_word(&rime_dir(), shown, i, new)
+}
+
+pub fn remove_zh_word(shown: &[rime::Word], i: usize) -> io::Result<bool> {
+    rime::remove_word(&rime_dir(), shown, i)
 }
 
 // --- Learning: sebtype.conf's [Learning], which the server reads ---

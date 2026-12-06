@@ -50,6 +50,7 @@ export global State {
     in-out property <[Lang]> langs;
     in property <int> langs-on;              // how many are on (one must stay on)
     in property <string> fuzzy-summary;      // the ones that are on, or "" for none
+    in-out property <int> zh-scheme;          // 0 Pinyin, 1 Wubi 86
     in-out property <int> zh-script;          // 0 简体, 1 繁體
     in-out property <bool> zh-full-punct: true;
     in-out property <bool> zh-emoji: true;

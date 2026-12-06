@@ -134,14 +134,16 @@ check versions versions
 verify() { rpm -V sebtype && rpm -ql sebtype; }
 check files-as-packed verify
 
-# The add-on has SebType's librime with its plugins inside (#527): it needs no librime library and exports
-# none of Rime's symbols, which would meet Fedora's librime in Fcitx5's process (fcitx5-rime's).
-own_librime() {
-  local so=/usr/lib64/fcitx5/sebtype.so
-  ! ldd "$so" | grep -i rime && ! nm -D --defined-only "$so" | grep -E 'rime_get_api|Rime[A-Z]|4rime' &&
-    nm -D --defined-only "$so" | grep -q fcitx_addon_factory_instance
+# The add-on uses SebType's own zero-GPL Pinyin/Wubi Chinese engine (#564, #738): it links no librime,
+# glog, yaml-cpp, leveldb, snappy or lua, exports no Rime symbols, and carries zero GPL-3.0 code.
+no_librime() {
+  local so=/usr/lib64/fcitx5/sebtype.so lic
+  ! ldd "$so" | grep -iE 'rime|glog|yaml-cpp|leveldb|snappy|lua' &&
+    ! nm -D --defined-only "$so" | grep -E 'rime_get_api|Rime[A-Z]|4rime' &&
+    nm -D --defined-only "$so" | grep -q fcitx_addon_factory_instance &&
+    lic=$(rpm -q --qf '%{LICENSE}\n' sebtype) && ! grep -qiE '(^|[^A-Za-z])GPL-3\.0' <<<"$lic"
 }
-check own-librime own_librime
+check no-librime no_librime
 
 # The package needs no library a Fedora release may drop or rename (#540): the add-on has librime's
 # libraries and protobuf inside, and needs only glibc's, GCC's, Fcitx5's, libpng's and fontconfig's.
@@ -186,17 +188,18 @@ check fcitx5-loads fcitx5_loads
 expected() {
   local f
   for f in /usr/lib64/fcitx5/sebtype.so /usr/share/fcitx5/addon/sebtype.conf /usr/lib64/sebtype/libsebtype-mozc.so \
-    /usr/share/sebtype/fcitx5/addon/notificationitem.conf /usr/libexec/sebtype/{sebtype-configurator,rime-data.zip}; do
+    /usr/share/sebtype/fcitx5/addon/notificationitem.conf /usr/libexec/sebtype/sebtype-configurator \
+    /usr/share/sebtype/zh.dict /usr/share/sebtype/wb86.dict; do
     [[ -s $f ]] || { echo "missing: $f"; return 1; }
   done
+  [[ ! -e /usr/libexec/sebtype/rime-data.zip ]] || { echo "unexpected rime-data.zip"; return 1; }
   [[ $(readlink -f /usr/bin/sebtype-setup) == /usr/libexec/sebtype/setup-ime.sh ]] || { echo "sebtype-setup isn't setup"; return 1; }
-  # The licences of the libraries the add-on carries; its librime is all BSD-3-Clause (#527).
-  for f in librime librime-lua librime-octagram; do
-    grep -q 'Redistribution and use in source and binary forms' "/usr/share/licenses/sebtype/$f-LICENSE" ||
-      { echo "not BSD: $f"; return 1; }
-  done
-  for f in llama.cpp glog yaml-cpp snappy leveldb marisa-trie opencc protobuf abseil utf8-range lua rapidjson; do
+  # The licences of the dictionaries and static libraries the add-on carries (zero GPL-3.0).
+  for f in llama.cpp marisa-trie opencc protobuf abseil utf8-range rapidjson zh-dict wb86-dict; do
     [[ -s /usr/share/licenses/sebtype/$f-LICENSE ]] || { echo "missing: $f's licence"; return 1; }
+  done
+  for f in librime librime-lua librime-octagram glog yaml-cpp snappy leveldb lua; do
+    [[ ! -e /usr/share/licenses/sebtype/$f-LICENSE ]] || { echo "unexpected legacy licence: $f"; return 1; }
   done
   # The Configurator's crates (#548; the spec's %check checks that each has its text): Slint's Royalty-free
   # licence, and dbus's (in keyring's libdbus-sys).
@@ -225,8 +228,8 @@ libraries() {
 check libraries-found libraries
 
 chinese_data() {
-  # grep reads it all: -q would end unzip early, and pipefail fail it.
-  unzip -tq /usr/libexec/sebtype/rime-data.zip && unzip -Z1 /usr/libexec/sebtype/rime-data.zip | grep -x build/rime_ice.table.bin
+  [[ $(head -c 4 /usr/share/sebtype/zh.dict) == SBZH ]] &&
+    [[ $(head -c 4 /usr/share/sebtype/wb86.dict) == SBWB ]]
 }
 check chinese-data chinese_data
 
@@ -239,26 +242,33 @@ configurator() {
 check configurator-runs configurator
 
 # The user part of the installer: sebtype-setup runs cleanly as a non-root user (without needing useradd/su),
-# on the profile seeded before the update, and writes ~/.config/fcitx5/profile with sebtype even when Fcitx5
-# isn't running (#442).
+# on the profile seeded before the update, migrates Rime data into ~/.local/share/sebtype/chinese, and writes
+# ~/.config/fcitx5/profile with sebtype even when Fcitx5 isn't running (#442, #564).
 user_setup() {
   local profile=$home/.config/fcitx5/profile
   as_tester /usr/bin/sebtype-setup </dev/null &&
     [[ -x "$home/.local/share/sebtype/configurator/sebtype-configurator" ]] &&
-    [[ -f "$home/.local/share/fcitx5/rime/sebtype-data.txt" ]] &&
+    [[ -f "$home/.local/share/sebtype/chinese/.rime-migrated" ]] &&
+    [[ ! -e "$home/.local/share/fcitx5/rime/sebtype-data.txt" ]] &&
     [[ -f "$profile" ]] &&
     grep -qx 'Name=sebtype' "$profile" &&
     ! grep -qxE 'Name=(keyboard-us|rime|mozc)' "$profile"
 }
 check user-setup user_setup
 
-# The profile seeded before the update keeps (#540): with SebType's Chinese data in place, the add-on reads
-# every learned word back (its sync, when Fcitx5 exits, writes them all to its snapshot), and My words and the
-# setting stay.
+# The profile seeded before the update keeps every learned word, My words and settings after migrating off
+# librime (#540, #564), and Fcitx5 loads PinyinEngine and hot-swaps to Wubi 86 via sebtype.conf (#738).
 learned_words() {
-  local n
+  local zh_dir=$home/.local/share/sebtype/chinese conf=$home/.config/sebtype/sebtype.conf n
+  n=$(grep -c '测试词条' "$zh_dir/zh_learned.tsv") || true
+  echo "$n of 3000 entries migrated into zh_learned.tsv"
+  ((n == 3000)) || return 1
+  grep -q '另一条' "$zh_dir/zh_learned.tsv" || { echo "second restore entry was lost"; return 1; }
+  grep -qx $'测词\tceci' "$zh_dir/zh_my_words.tsv" || { echo "My words were lost"; return 1; }
+  grep -qx 'Traditional=true' "$conf" || { echo "Traditional setting was lost"; return 1; }
   as_tester timeout 60 dbus-run-session -- bash -c '
     set -euo pipefail
+    conf=$1
     fcitx5 --disable=all --enable=dbus,keyboard,sebtype &
     pid=$!
     trap '\''kill "$pid" 2>/dev/null || true'\'' EXIT
@@ -272,30 +282,21 @@ learned_words() {
       sleep 0.2
     done
     ((ready)) || { echo "timed out waiting for Fcitx5 /sebtype D-Bus"; exit 1; }
-    # Switch to Chinese so State reports Rime readiness (sebtype-zh-wait while deploying, sebtype-zh when ready).
     busctl --user call org.fcitx.Fcitx5 /sebtype org.sebtype.Core1 SetLanguage s zh
+    state=$(busctl --user call org.fcitx.Fcitx5 /sebtype org.sebtype.Core1 State)
+    [[ $state == *'\''"sebtype-zh"'\''* ]] || { echo "unexpected Pinyin state: $state"; exit 1; }
+    # Hot-swap to Wubi 86 and back to Pinyin via sebtype.conf + ReloadAddonConfig (#738).
+    printf "[Chinese]\nTraditional=true\nScheme=wubi86\n" > "$conf"
+    busctl --user call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 ReloadAddonConfig s sebtype
     busctl --user call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 SetConfig sv fcitx://config/addon/sebtype/deploy s ""
-    deployed=0
-    state=""
-    for ((i = 0; i < 200; i++)); do
-      state=$(busctl --user call org.fcitx.Fcitx5 /sebtype org.sebtype.Core1 State 2>/dev/null) || state=""
-      if [[ $state == *'\''"sebtype-zh"'\''* ]]; then
-        deployed=1
-        break
-      fi
-      kill -0 "$pid" 2>/dev/null || { echo "fcitx5 exited during Rime deploy"; exit 1; }
-      sleep 0.2
-    done
-    ((deployed)) || { echo "timed out waiting for Rime deploy (last state: ${state:-none})"; exit 1; }
+    state=$(busctl --user call org.fcitx.Fcitx5 /sebtype org.sebtype.Core1 State)
+    [[ $state == *'\''"sebtype-zh"'\''* ]] || { echo "unexpected Wubi 86 state: $state"; exit 1; }
+    printf "[Chinese]\nTraditional=true\n" > "$conf"
+    busctl --user call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 ReloadAddonConfig s sebtype
     busctl --user call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 Exit
     wait "$pid"
     trap - EXIT
-  ' || return 1
-  n=$(grep -c '测试词条' "$user_rime"/sync/*/rime_ice.userdb.txt) || true
-  echo "$n of 3000 entries in the add-on's snapshot"
-  ((n == 3000)) || return 1
-  grep -qx $'测词\tceci' "$user_rime/custom_phrase.txt" || { echo "My words were lost"; return 1; }
-  grep -qx '  switches/@2/reset: 1' "$user_rime/rime_ice.custom.yaml" || { echo "the setting was lost"; return 1; }
+  ' _ "$conf" || return 1
 }
 check learned-words-kept learned_words
 

@@ -36,7 +36,8 @@ component LanguagesPage inherits Page {
     // The input method names, the same in every language (Decisions #2, #92).
     pure function name(id: string) -> string { return id == "zh" ? "中文" : id == "ja" ? "日本語" : "English"; }
     pure function detail(id: string) -> string {
-        return id == "zh" ? @tr("rime-ice pinyin · rime-frost dictionary") : id == "ja" ? @tr("Mozc romaji") : @tr("The US keyboard");
+        return id == "zh" ? (State.zh-scheme == 1 ? @tr("Wubi 86 · Pinyin fallback") : @tr("Pinyin"))
+            : id == "ja" ? @tr("Mozc romaji") : @tr("The US keyboard");
     }
 
     // Linux: Win+Space is Fcitx5's trigger key, English ⇄ the last other language (#93).
@@ -100,6 +101,22 @@ component LanguagesPage inherits Page {
 
     SectionTag { text: "中文"; }
     Card {
+        Row {
+            title: @tr("Input method");
+            detail: State.zh-scheme == 1
+                ? @tr("Wubi 86 with z wildcard and Pinyin fallback")
+                : @tr("Full and abbreviated Pinyin");
+            enabled: State.zh-available;
+            VerticalLayout { alignment: center;
+                Segmented {
+                    options: [@tr("Pinyin"), @tr("Wubi 86")];
+                    current <=> State.zh-scheme;
+                    enabled: State.zh-available;
+                    selected => { State.zh-changed(); }
+                }
+            }
+        }
+        Divider { }
         Row {
             title: @tr("Default characters");
             detail: @tr("Ctrl+Shift+F switches at any time");
@@ -572,7 +589,7 @@ component PrivacyPage inherits Page {
     Card {
         Row {
             title: "中文";
-            detail: @tr("Deletes the words Rime learned; your own words stay");
+            detail: @tr("Deletes the words 中文 learned; your own words stay");
             enabled: State.zh-available;
             VerticalLayout { alignment: center;
                 Button { text: @tr("Forget…"); enabled: State.zh-available; clicked => { Nav.confirm-lang = "zh"; } }
@@ -866,9 +883,15 @@ component AboutPage inherits Page {
     }
     SectionTag { text: @tr("Licence and credits"); }
     Card {
-        Row { title: "雾凇拼音 rime-ice · 白霜拼音 rime-frost"; detail: "GPL-3.0"; }
+        Row {
+            title: State.system == "Windows" ? "雾凇拼音 rime-ice · 白霜拼音 rime-frost" : "SebType Pinyin · Wubi 86 (zh.dict · wb86.dict)";
+            detail: State.system == "Windows" ? "GPL-3.0" : "CC-BY-4.0 · MIT · LGPL-3.0+";
+        }
         Divider { }
-        Row { title: State.system == "Windows" ? "Rime (librime)" : "Rime (librime) · Fcitx5 · fcitx5-rime"; detail: State.system == "Windows" ? "BSD-3-Clause" : "BSD-3-Clause · LGPL-2.1+"; }
+        Row {
+            title: State.system == "Windows" ? "Rime (librime)" : "Fcitx5 · llama.cpp · OpenCC";
+            detail: State.system == "Windows" ? "BSD-3-Clause" : "LGPL-2.1+ · MIT · Apache-2.0";
+        }
         Divider { }
         Row { title: "Mozc"; detail: "BSD-3-Clause"; }
         Divider { }

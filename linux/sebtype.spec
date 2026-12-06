@@ -1,15 +1,13 @@
 # SebType's Linux input method (#190): one Fcitx5 add-on over SebType's core (core/, linux/), which hosts
-# librime for 中文 and Mozc for 日本語 (engines/mozc, as libsebtype-mozc.so in the add-on's process, #233), and
-# 中文's model around Rime (core/src/chinese.cpp on llama.cpp, engines/sebtype-lm/chinese.gguf, #495).
-# With it, what setup's user part installs into each account (#421), in %{_libexecdir}/sebtype: setup itself
-# (sebtype-setup), the Configurator (pc/configurator) and SebType's Chinese data (data/rime), so a PC with
-# this package needs no checkout or build tools.
-# SebType's librime (engines/librime, #101) with librime-lua and librime-octagram is built into the add-on
-# (linux/CMakeLists.txt), so Fedora's librime stays installed for other apps and system updates, which sync
-# Fedora's packages to the repositories (#527), leave SebType's alone. The libraries librime and core/ link
-# (versions.sh's SEBTYPE_DEPS) are built in too (#540): the package then needs no soname a Fedora release
-# can drop, only glibc's, GCC's, Fcitx5's, libpng's and fontconfig's, and the system upgrade goes through.
-# build.sh sets the version, release, Bazel and its folders (cache_root keeps the crates and data's sources).
+# SebType's own zero-GPL 中文 Pinyin (#564) and optional Wubi 86 (#738) engines (data/chinese/zh.dict,
+# data/wubi/wb86.dict), 中文's model (core/src/chinese.cpp on llama.cpp, engines/sebtype-lm/chinese.gguf, #495),
+# and Mozc for 日本語 (engines/mozc, as libsebtype-mozc.so in the add-on's process, #233).
+# With it, what setup's user part installs into each account (#421), in %%{_libexecdir}/sebtype: setup itself
+# (sebtype-setup) and the Configurator (pc/configurator), so a PC with this package needs no checkout or build tools.
+# Static dependencies (versions.sh's SEBTYPE_DEPS: marisa, OpenCC, protobuf) are built in (#540): the package
+# needs no soname a Fedora release can drop, only glibc's, GCC's, Fcitx5's, libpng's and fontconfig's, so
+# Fedora system upgrades go through cleanly.
+# build.sh sets the version, release, Bazel and its folders (cache_root keeps the crates and cached components).
 
 # Private libraries: the add-on finds Mozc's by its RUNPATH ($ORIGIN/../sebtype), and nothing else may link it.
 %global __provides_exclude_from ^%{_libdir}/(fcitx5|sebtype)/.*\\.so$
@@ -18,25 +16,22 @@
 # Per-component cache hashes passed by build.sh (#727); defaults keep rpmspec queries working standalone.
 %{!?mozc_hash:%global mozc_hash dev}
 %{!?deps_hash:%global deps_hash dev}
-%{!?librime_hash:%global librime_hash dev}
 %{!?llama_hash:%global llama_hash dev}
 %{!?configurator_hash:%global configurator_hash dev}
 %{!?configurator_license_hash:%global configurator_license_hash dev}
-%{!?rime_data_hash:%global rime_data_hash dev}
 %{!?timings_log:%global timings_log /work/sebtype-timings.log}
 
 Name:           sebtype
 Version:        %{sebtype_version}
 Release:        %{sebtype_release}
 Summary:        SebType: English, 中文 and 日本語 in one Fcitx5 input method
-# SebType's code Apache-2.0; core/src/rime.cpp and the tray LGPL-2.1-or-later (fcitx5-rime's, Fcitx5's); core/src/mozc.cpp
-# and Mozc BSD-3-Clause, with the licences of Mozc's data and third-party code (core/README.md); the Chinese data GPL-3.0-only
-# (rime-ice, 白霜) with OpenCC's Apache-2.0 (data/rime/build.sh's SOURCE.txt), the Configurator's crates their own;
-# llama.cpp MIT, the Chinese model CC-BY-SA-4.0 (engines/sebtype-lm/README.md); SebType's librime, librime-lua and
-# librime-octagram in the add-on BSD-3-Clause, with what they link: glog, LevelDB, Snappy and protobuf BSD-3-Clause,
-# yaml-cpp, Lua and RapidJSON (in OpenCC) MIT, marisa-trie BSD-2-Clause or LGPL-2.1-or-later (SebType takes the
-# BSD one), OpenCC Apache-2.0; in Mozc's library Abseil Apache-2.0, protobuf BSD-3-Clause and utf8_range MIT.
-License:        MIT and GPL-3.0-only and LGPL-2.1-or-later and BSD-3-Clause and (BSD-2-Clause or LGPL-2.1-or-later) and UCD and Public Domain and mecab-ipadic and MS-PL and Apache-2.0 and CC-BY-SA-4.0
+# SebType's code Apache-2.0; the tray LGPL-2.1-or-later (Fcitx5's); core/src/mozc.cpp and Mozc BSD-3-Clause,
+# with the licences of Mozc's data and third-party code (core/README.md); zh.dict CC-BY-SA-4.0 (data/chinese/LICENSE);
+# wb86.dict LGPL-3.0-or-later (data/wubi/LICENSE); llama.cpp MIT, the Chinese model CC-BY-SA-4.0; static deps:
+# protobuf BSD-3-Clause, marisa-trie BSD-2-Clause or LGPL-2.1-or-later (taken as BSD-2-Clause), OpenCC Apache-2.0,
+# RapidJSON (in OpenCC) MIT; in Mozc's library Abseil Apache-2.0, protobuf BSD-3-Clause and utf8_range MIT;
+# the Configurator's crates their own. Zero GPL-only code or data.
+License:        MIT and LGPL-2.1-or-later and LGPL-3.0-or-later and BSD-3-Clause and (BSD-2-Clause or LGPL-2.1-or-later) and UCD and Public Domain and mecab-ipadic and MS-PL and Apache-2.0 and CC-BY-SA-4.0
 URL:            https://github.com/S-Sebb/SebType
 
 # versions.sh's SEBTYPE_SOURCES and engines/mozc, packed by build.sh
@@ -44,43 +39,28 @@ Source0:        sebtype.tar.gz
 Source1:        mozc.tar.gz
 # llama.cpp at engines/sebtype-lm/fetch-llama.sh's pin, packed by build.sh
 Source2:        llama.tar.gz
-# The Rime plugins SebType's librime builds in: Fedora's librime-lua, octagram at versions.sh's OCTAGRAM_COMMIT
-Source3:        librime-lua.tar.gz
-Source4:        librime-octagram.tar.gz
-# versions.sh's SEBTYPE_DEPS
-Source5:        glog.tar.gz
-Source6:        yaml-cpp.tar.gz
-Source7:        leveldb.tar.gz
-Source8:        marisa.tar.gz
-Source9:        opencc.tar.gz
-Source10:       lua.tar.gz
-Source11:       protobuf.tar.gz
-Source12:       snappy.tar.gz
+# versions.sh's SEBTYPE_DEPS (marisa, opencc, protobuf)
+Source3:        marisa.tar.gz
+Source4:        opencc.tar.gz
+Source5:        protobuf.tar.gz
 # versions.sh's CARGO_ABOUT
-Source13:       cargo-about.tar.gz
+Source6:        cargo-about.tar.gz
 
 BuildRequires:  gcc-c++
+BuildRequires:  gcc
 BuildRequires:  cmake
 BuildRequires:  ninja-build
 BuildRequires:  pkgconf-pkg-config
 BuildRequires:  fcitx5-devel
 # The tray's pixmaps (PNG)
 BuildRequires:  pkgconfig(libpng)
-BuildRequires:  librime-devel
-# SebType's librime; its other libraries are SEBTYPE_DEPS.
-BuildRequires:  boost-devel >= 1.46
 BuildRequires:  gtest-devel
 BuildRequires:  python3
 BuildRequires:  git-core
-BuildRequires:  unzip
 # The Configurator
 BuildRequires:  cargo
 BuildRequires:  rust
 BuildRequires:  fontconfig-devel
-# The Chinese data, compiled with Fedora's librime and the add-on's OpenCC
-BuildRequires:  gcc
-BuildRequires:  zip
-BuildRequires:  curl
 
 Requires:       fcitx5
 Requires:       fcitx5-data
@@ -88,50 +68,42 @@ Requires:       fcitx5-data
 # XWayland and older apps.
 Requires:       fcitx5-autostart fcitx5-qt fcitx5-qt5 fcitx5-qt6 fcitx5-gtk fcitx5-gtk2 fcitx5-gtk3 fcitx5-gtk4
 # setup's user part
-Requires:       python3 unzip
+Requires:       python3
 # The tray icons' folders; its file trigger updates hicolor's icon cache.
 Requires:       hicolor-icon-theme
 
 ExcludeArch:    ppc ppc64 sparcv9 sparc64 s390x %{ix86}
 
 %description
-SebType's input method: English, Chinese (Rime) and Japanese (Mozc) in one Fcitx5 add-on, with
-SebType's tray menu.
+SebType's input method: English, Chinese (Pinyin and optional Wubi 86) and Japanese (Mozc) in one Fcitx5
+add-on, with SebType's tray menu.
 
 %prep
 t_prep=$SECONDS
 %setup -q -c -n sebtype
 mkdir -p engines
 tar -xf %{SOURCE1} && mv mozc engines/
-for f in LevelDB Yaml-cpp Marisa-trie OpenCC Protobuf Lua RapidJSON Utf8-range; do
+for f in Marisa-trie OpenCC Protobuf RapidJSON Utf8-range; do
   cp android/native/src/main/assets/licenses/$f-LICENSE.txt "$(tr A-Z a-z <<<"$f")-LICENSE"
 done
+cp data/chinese/LICENSE zh-dict-LICENSE
+cp data/wubi/LICENSE wb86-dict-LICENSE
 # Unpack third-party sources only for components whose cache entry in cache_root/components isn't ready.
 llama_cache=%{cache_root}/components/llama/%{llama_hash}
 if [[ ! ( -f $llama_cache/.ready && -s $llama_cache/lib/libllama.a && -s $llama_cache/lib/libggml.a \
       && -s $llama_cache/lib/libggml-cpu.a && -s $llama_cache/lib/libggml-base.a && -s $llama_cache/LICENSE ) ]]; then
   tar -xf %{SOURCE2}
 fi
-librime_cache=%{cache_root}/components/librime/%{librime_hash}
-if [[ ! ( -f $librime_cache/.ready && -s $librime_cache/librime.a \
-      && -s $librime_cache/licenses/librime-LICENSE && -s $librime_cache/licenses/librime-lua-LICENSE \
-      && -s $librime_cache/licenses/librime-octagram-LICENSE ) ]]; then
-  tar -C engines/librime/plugins -xf %{SOURCE3} && mv engines/librime/plugins/{librime-lua-master,lua}
-  tar -C engines/librime/plugins -xf %{SOURCE4} && mv engines/librime/plugins/librime-octagram-* engines/librime/plugins/octagram
-  # Lua in librime-lua's place for it (thirdparty/lua5.4), its library alone.
-  lua=engines/librime/plugins/lua/thirdparty/lua5.4
-  mkdir -p "$lua" && tar -C "$lua" --no-same-owner --strip-components=1 -xf %{SOURCE10} && rm "$lua"/{lua,onelua,ltests}.c
-fi
 deps_cache=%{cache_root}/components/deps/%{deps_hash}
 if [[ ! ( -f $deps_cache/.ready && -s $deps_cache/root/lib/libprotobuf.a && -x $deps_cache/root/bin/protoc \
-      && -s $deps_cache/licenses/glog-LICENSE && -s $deps_cache/licenses/snappy-LICENSE ) ]]; then
-  for d in glog yaml-cpp snappy leveldb marisa opencc protobuf; do
+      && -s $deps_cache/root/lib/libopencc.a && -s $deps_cache/root/lib/libmarisa.a ) ]]; then
+  for d in marisa opencc protobuf; do
     mkdir -p "deps/$d" && tar -C "deps/$d" --no-same-owner --strip-components=1 -xf "%{_sourcedir}/$d.tar.gz"
   done
 fi
 cfg_lic_cache=%{cache_root}/components/configurator-license/%{configurator_license_hash}
 if [[ ! ( -f $cfg_lic_cache/.ready && -s $cfg_lic_cache/configurator-crates-LICENSE ) ]]; then
-  mkdir cargo-about && tar -C cargo-about --no-same-owner --strip-components=1 -xf %{SOURCE13}
+  mkdir cargo-about && tar -C cargo-about --no-same-owner --strip-components=1 -xf %{SOURCE6}
 fi
 echo "phase prep: $((SECONDS - t_prep)) s" | tee -a "%{timings_log}"
 
@@ -177,29 +149,23 @@ else
 fi
 # --- end: mozc ---
 
-# 2. SEBTYPE_DEPS, static and position-independent, into a cached prefix for librime and the add-on
-# (linux/CMakeLists.txt). Their own policies predate CMake 4, and LevelDB and OpenCC take Snappy's and
-# marisa's headers and libraries from there. LevelDB with Snappy, as Fedora's: Rime's user dictionaries are
-# compressed with it. No crc32c or tcmalloc for LevelDB, no gflags or libunwind for glog, no DartsDict for
-# OpenCC (the data's dictionaries are ocd2): each would be another shared library.
+# 2. SEBTYPE_DEPS (marisa, OpenCC, protobuf), static and position-independent, into a cached prefix for the add-on
+# (linux/CMakeLists.txt). Their own policies predate CMake 4; OpenCC takes marisa from there without DartsDict.
 # --- recipe: deps ---
 t=$SECONDS
 deps_cache=%{cache_root}/components/deps/%{deps_hash}
 if [[ -f $deps_cache/.ready && -s $deps_cache/root/lib/libprotobuf.a && -x $deps_cache/root/bin/protoc \
-      && -s $deps_cache/licenses/glog-LICENSE && -s $deps_cache/licenses/snappy-LICENSE ]]; then
+      && -s $deps_cache/root/lib/libopencc.a && -s $deps_cache/root/lib/libmarisa.a ]]; then
   touch -c "$deps_cache/.ready"
   root=$deps_cache/root
-  cp "$deps_cache/licenses/glog-LICENSE" glog-LICENSE
-  cp "$deps_cache/licenses/snappy-LICENSE" snappy-LICENSE
   record_phase SEBTYPE_DEPS $((SECONDS - t)) cached
 else
   mkdir -p "$(dirname "$deps_cache")"
   tmp=$(mktemp -d "$(dirname "$deps_cache")/.tmp.%{deps_hash}.XXXXXX")
   root=$tmp/root
-  mkdir -p "$root"/{bin,include,lib,share} "$tmp/licenses"
+  mkdir -p "$root"/{bin,include,lib,share}
   ncpus=%{_smp_build_ncpus}
   half_jobs=$(( (ncpus + 1) / 2 ))
-  quad_jobs=$(( ncpus >= 4 ? ncpus / 4 : 1 ))
   build_dep() {
     local jobs=$1 d=$2; shift 2
     cmake -S "deps/$d" -B "deps/build/$d" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$root" \
@@ -208,72 +174,20 @@ else
       -DCMAKE_EXE_LINKER_FLAGS="-L$root/lib" "$@" >/dev/null &&
       ninja -C "deps/build/$d" -j "$jobs" install || { echo "build_dep $d failed" >&2; return 1; }
   }
-  # Wave 1: snappy and marisa in parallel (required by leveldb and opencc).
+  # Wave 1: marisa (required by opencc) and protobuf in parallel.
   pids=()
-  build_dep "$half_jobs" snappy -DSNAPPY_BUILD_TESTS=OFF -DSNAPPY_BUILD_BENCHMARKS=OFF & pids+=($!)
   build_dep "$half_jobs" marisa -DENABLE_TOOLS=OFF & pids+=($!)
+  build_dep "$half_jobs" protobuf -Dprotobuf_BUILD_TESTS=OFF -Dprotobuf_WITH_ZLIB=OFF -Dprotobuf_BUILD_SHARED_LIBS=OFF & pids+=($!)
   rc=0; for p in "${pids[@]}"; do wait "$p" || rc=1; done; ((rc == 0)) || exit 1
-  # Wave 2: glog, yaml-cpp, leveldb and opencc in parallel.
-  # yaml-cpp 0.8.0 uses uint16_t without <cstdint>, which GCC 16's headers no longer bring in (fixed after 0.8.0).
-  pids=()
-  build_dep "$quad_jobs" glog -DWITH_GFLAGS=OFF -DWITH_GTEST=OFF -DWITH_UNWIND=none & pids+=($!)
-  cxxflags="-include cstdint" build_dep "$quad_jobs" yaml-cpp -DYAML_CPP_BUILD_TESTS=OFF -DYAML_CPP_BUILD_TOOLS=OFF & pids+=($!)
-  build_dep "$quad_jobs" leveldb -DLEVELDB_BUILD_TESTS=OFF -DLEVELDB_BUILD_BENCHMARKS=OFF -DHAVE_SNAPPY=ON -DHAVE_CRC32C=OFF -DHAVE_TCMALLOC=OFF & pids+=($!)
-  build_dep "$quad_jobs" opencc -DENABLE_DARTS=OFF -DUSE_SYSTEM_MARISA=ON -DLIBMARISA="$root/lib/libmarisa.a" & pids+=($!)
-  rc=0; for p in "${pids[@]}"; do wait "$p" || rc=1; done; ((rc == 0)) || exit 1
-  # Wave 3: protobuf with all cores.
-  build_dep "$ncpus" protobuf -Dprotobuf_BUILD_TESTS=OFF -Dprotobuf_WITH_ZLIB=OFF -Dprotobuf_BUILD_SHARED_LIBS=OFF
-  cp deps/glog/COPYING "$tmp/licenses/glog-LICENSE"
-  cp deps/snappy/COPYING "$tmp/licenses/snappy-LICENSE"
+  # Wave 2: opencc with all cores.
+  build_dep "$ncpus" opencc -DENABLE_DARTS=OFF -DUSE_SYSTEM_MARISA=ON -DLIBMARISA="$root/lib/libmarisa.a"
   publish_component "$tmp" "$deps_cache"
   root=$deps_cache/root
-  cp "$deps_cache/licenses/glog-LICENSE" glog-LICENSE
-  cp "$deps_cache/licenses/snappy-LICENSE" snappy-LICENSE
   record_phase SEBTYPE_DEPS $((SECONDS - t)) built
 fi
 # --- end: deps ---
 
-# 3. SebType's static librime (with merged librime-lua + librime-octagram + in-tree Lua 5.4).
-# --- recipe: librime ---
-t=$SECONDS
-librime_cache=%{cache_root}/components/librime/%{librime_hash}
-if [[ -f $librime_cache/.ready && -s $librime_cache/librime.a \
-      && -s $librime_cache/licenses/librime-LICENSE && -s $librime_cache/licenses/librime-lua-LICENSE \
-      && -s $librime_cache/licenses/librime-octagram-LICENSE ]]; then
-  touch -c "$librime_cache/.ready"
-  cp "$librime_cache/licenses/librime-LICENSE" librime-LICENSE
-  cp "$librime_cache/licenses/librime-lua-LICENSE" librime-lua-LICENSE
-  cp "$librime_cache/licenses/librime-octagram-LICENSE" librime-octagram-LICENSE
-  record_phase librime $((SECONDS - t)) cached
-else
-  cmake -S engines/librime -B librime-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-    -DBUILD_SHARED_LIBS=OFF -DBUILD_MERGED_PLUGINS=ON -DENABLE_EXTERNAL_PLUGINS=OFF \
-    -DBUILD_TOOLS=OFF -DCMAKE_DISABLE_FIND_PACKAGE_Gflags=ON \
-    -DGlog_INCLUDE_PATH="$root/include" -DYamlCpp_INCLUDE_PATH="$root/include" \
-    -DYamlCpp_NEW_API="$root/include" -DLevelDb_INCLUDE_PATH="$root/include" \
-    -DMarisa_INCLUDE_PATH="$root/include" -DOpencc_INCLUDE_PATH="$root/include" \
-    -DGlog_LIBRARY="$root/lib/libglog.a" -DYamlCpp_LIBRARY="$root/lib/libyaml-cpp.a" \
-    -DLevelDb_LIBRARY="$root/lib/libleveldb.a;$root/lib/libsnappy.a" \
-    -DMarisa_LIBRARY="$root/lib/libmarisa.a" \
-    -DOpencc_LIBRARY="$root/lib/libopencc.a;$root/lib/libmarisa.a" >/dev/null
-  ninja -C librime-build -j %{_smp_build_ncpus} rime-static
-  mkdir -p "$(dirname "$librime_cache")"
-  tmp=$(mktemp -d "$(dirname "$librime_cache")/.tmp.%{librime_hash}.XXXXXX")
-  mkdir -p "$tmp/licenses"
-  cp librime-build/lib/librime.a "$tmp/librime.a"
-  cp engines/librime/LICENSE "$tmp/licenses/librime-LICENSE"
-  cp engines/librime/plugins/lua/LICENSE "$tmp/licenses/librime-lua-LICENSE"
-  cp engines/librime/plugins/octagram/LICENSE "$tmp/licenses/librime-octagram-LICENSE"
-  publish_component "$tmp" "$librime_cache"
-  cp "$librime_cache/licenses/librime-LICENSE" librime-LICENSE
-  cp "$librime_cache/licenses/librime-lua-LICENSE" librime-lua-LICENSE
-  cp "$librime_cache/licenses/librime-octagram-LICENSE" librime-octagram-LICENSE
-  record_phase librime $((SECONDS - t)) built
-fi
-# --- end: librime ---
-
-# 4. llama.cpp static libs (AVX2/FMA/F16C, GGML_NATIVE=OFF) for SebType's Chinese model (#495).
+# 3. llama.cpp static libs (AVX2/FMA/F16C, GGML_NATIVE=OFF) for SebType's Chinese model (#495).
 # --- recipe: llama ---
 t=$SECONDS
 llama_cache=%{cache_root}/components/llama/%{llama_hash}
@@ -302,15 +216,16 @@ else
 fi
 # --- end: llama ---
 
-# 5. SebType core + Fcitx5 add-on + unit tests.
+# 4. SebType core + Fcitx5 add-on + unit tests (Pinyin + Wubi 86 + Mozc + Chinese model, zero librime).
 t=$SECONDS
 cmake -S linux -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=%{_prefix} \
   -DCMAKE_INSTALL_LIBDIR=%{_lib} -DSEBTYPE_MOZC_LIB="$PWD/libsebtype-mozc.so" \
-  -DSEBTYPE_RIME_LIB="$librime_cache/librime.a" -DSEBTYPE_LLAMA_DIR="$llama_cache" -DSEBTYPE_DEPS="$root"
+  -DSEBTYPE_PINYIN=ON -DSEBTYPE_WUBI=ON \
+  -DSEBTYPE_LLAMA_DIR="$llama_cache" -DSEBTYPE_DEPS="$root"
 ninja -C build -j %{_smp_build_ncpus}
 record_phase sebtype $((SECONDS - t)) built
 
-# 6. Rust Configurator binary (cached by configurator_sources + BUILD_IMAGE, including VERSION).
+# 5. Rust Configurator binary (cached by configurator_sources + BUILD_IMAGE, including VERSION).
 # The crates download once into cache_root; the build folder stays there too, so a rebuild compiles what changed.
 # The sources' hash, built in (sebtype-configurator --sources), makes Cargo rebuild what changed: their times are 0.
 # No debug info: build.sh packs none (debug_package is nil), and with it the fat-LTO link runs out of memory (#496).
@@ -333,7 +248,7 @@ else
 fi
 # --- end: configurator ---
 
-# 7. The licences of the crates built into the Configurator (#548, pc/configurator/about.toml). cargo-about
+# 6. The licences of the crates built into the Configurator (#548, pc/configurator/about.toml). cargo-about
 # reads every platform's crates (cargo metadata), so those the build didn't need are fetched into the cache too.
 # Verified against cargo tree before caching so a cache hit skips Cargo completely.
 # --- recipe: configurator-license ---
@@ -364,34 +279,14 @@ else
 fi
 # --- end: configurator-license ---
 
-# 8. Chinese Rime data (data/rime/build.sh), cached by data/rime + OpenCC + BUILD_IMAGE.
-# --- recipe: rime-data ---
-t=$SECONDS
-rime_data_cache=%{cache_root}/components/rime-data/%{rime_data_hash}
-if [[ -f $rime_data_cache/.ready && -s $rime_data_cache/rime-data.zip ]]; then
-  touch -c "$rime_data_cache/.ready"
-  mkdir -p chinese-data/rime
-  cp "$rime_data_cache/rime-data.zip" chinese-data/rime/rime-data.zip
-  record_phase rime-data $((SECONDS - t)) cached
-else
-  HOME=%{cache_root}/home OPENCC_LIBS="$root/lib/libopencc.a $root/lib/libmarisa.a" data/rime/build.sh chinese-data >/dev/null
-  mkdir -p "$(dirname "$rime_data_cache")"
-  tmp=$(mktemp -d "$(dirname "$rime_data_cache")/.tmp.%{rime_data_hash}.XXXXXX")
-  cp chinese-data/rime/rime-data.zip "$tmp/rime-data.zip"
-  publish_component "$tmp" "$rime_data_cache"
-  record_phase rime-data $((SECONDS - t)) built
-fi
-# --- end: rime-data ---
-
 %check
 t=$SECONDS
-ctest --test-dir build/core --output-on-failure
+ctest --test-dir build --output-on-failure
 [[ -s configurator-crates-LICENSE ]] || { echo "configurator-crates-LICENSE is missing or empty"; exit 1; }
 echo "phase check: $((SECONDS - t)) s" | tee -a "%{timings_log}"
 
 %install
 t=$SECONDS
-# Not librime's component (linux/CMakeLists.txt)
 DESTDIR=%{buildroot} cmake --install build --component Unspecified
 # setup's user part, run from here: it finds these beside it (pc/linux/setup-ime.sh), and SebType's version in
 # versions.sh, which in the checkout reads it from VERSION.
@@ -401,20 +296,20 @@ install -pm 644 pc/linux/mozc-keymap.tsv $d/
 sed 's|^SEBTYPE_VERSION=.*|SEBTYPE_VERSION=%{version}|' linux/versions.sh > $d/versions.sh
 install -pm 755 sebtype-configurator $d/
 install -pm 644 android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png $d/sebtype-configurator.png
-install -pm 644 chinese-data/rime/rime-data.zip $d/
 mkdir -p %{buildroot}%{_bindir}
 ln -s ../libexec/sebtype/setup-ime.sh %{buildroot}%{_bindir}/sebtype-setup
 echo "phase install: $((SECONDS - t)) s" | tee -a "%{timings_log}"
 
 %files
-%license engines/mozc/LICENSE librime-LICENSE librime-lua-LICENSE librime-octagram-LICENSE llama.cpp-LICENSE
-%license glog-LICENSE yaml-cpp-LICENSE snappy-LICENSE leveldb-LICENSE marisa-trie-LICENSE opencc-LICENSE protobuf-LICENSE lua-LICENSE
-%license rapidjson-LICENSE abseil-LICENSE utf8-range-LICENSE configurator-crates-LICENSE
+%license engines/mozc/LICENSE llama.cpp-LICENSE marisa-trie-LICENSE opencc-LICENSE protobuf-LICENSE
+%license rapidjson-LICENSE abseil-LICENSE utf8-range-LICENSE zh-dict-LICENSE wb86-dict-LICENSE configurator-crates-LICENSE
 %{_libdir}/fcitx5/sebtype.so
 %{_datadir}/fcitx5/addon/sebtype.conf
 %{_datadir}/sebtype/fcitx5/addon/notificationitem.conf
 %{_datadir}/sebtype/tray
 %{_datadir}/sebtype/chinese.gguf
+%{_datadir}/sebtype/zh.dict
+%{_datadir}/sebtype/wb86.dict
 %{_libdir}/sebtype
 %{_datadir}/icons/hicolor/*/status/sebtype-*.png
 %{_datadir}/icons/hicolor/scalable/status/sebtype-*.svg

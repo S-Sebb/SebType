@@ -271,7 +271,7 @@ export component SetupWindow inherits Window {
                             }
                             Divider { }
                             Text {
-                                text: @tr("This installs Chinese (Rime with SebType's dictionary), Japanese (SebType's Mozc), and the SebType Configurator.");
+                                text: @tr("This installs Chinese (Pinyin and Wubi 86), Japanese (SebType's Mozc), and the SebType Configurator.");
                                 color: Theme.ink;
                                 font-size: 14px;
                                 wrap: word-wrap;
@@ -324,7 +324,7 @@ export component SetupWindow inherits Window {
                             if SetupState.install-phase != 2: Text {
                                 text: SetupState.install-phase == 0
                                     ? @tr("Approve the administrator prompt when asked. The words SebType has learned stay.")
-                                    : @tr("Configuring Fcitx5, Rime, Mozc, and SebType Configurator…");
+                                    : @tr("Configuring Fcitx5, Chinese, Mozc, and SebType Configurator…");
                                 color: Theme.muted;
                                 font-size: Theme.detail-size;
                                 horizontal-alignment: center;

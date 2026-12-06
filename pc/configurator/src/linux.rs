@@ -1,13 +1,13 @@
-//! Linux: Fcitx5 with SebType's input method (linux/, #190), which hosts Rime and Mozc, set up by
-//! pc/linux/setup-ime.sh. A running Fcitx5 is told over D-Bus (busctl); without one, the files are
-//! written and read when it starts.
+//! Linux: Fcitx5 with SebType's input method (linux/, #190), which hosts SebType's Pinyin/Wubi Chinese
+//! engine and Mozc, set up by pc/linux/setup-ime.sh. A running Fcitx5 is told over D-Bus (busctl);
+//! without one, the files are written and read when it starts.
 
-use crate::{conf, write_file, Candidates};
+use crate::{conf, rime, write_file, Candidates};
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
     process::Command,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 pub const SYSTEM: &str = "Linux";
@@ -82,6 +82,18 @@ pub fn data() -> PathBuf {
 pub fn rime_dir() -> PathBuf {
     data().join("fcitx5/rime")
 }
+/// SebType's own Chinese user folder (`zh_learned.tsv`, `wb86_learned.tsv`, `zh_my_words.tsv`, `sync/`).
+pub fn zh_dir() -> PathBuf {
+    data().join("sebtype/chinese")
+}
+/// Sync bridge folder used with `sebtype_sync.py --rime-dir` so sync stays wire-compatible with
+/// Windows and Android without double-counting this PC's own snapshot in `zh_dir()/sync/`.
+pub fn sync_bridge_dir() -> PathBuf {
+    sebtype_dir().join("sync-bridge")
+}
+pub fn zh_available() -> bool {
+    true
+}
 pub fn mozc_dir() -> PathBuf {
     mozc_profile(&home(), &config())
 }
@@ -96,8 +108,11 @@ fn mozc_profile(home: &Path, config: &Path) -> PathBuf {
     }
 }
 /// SebType's own settings, which its input method reads (core/: Settings).
-fn settings() -> PathBuf {
+pub fn conf_path() -> PathBuf {
     config().join("sebtype/sebtype.conf")
+}
+fn settings() -> PathBuf {
+    conf_path()
 }
 fn classicui() -> PathBuf {
     config().join("fcitx5/conf/classicui.conf")
@@ -195,16 +210,55 @@ pub fn set_langs(langs: &[(String, bool)]) -> io::Result<()> {
         .map(|(id, _)| id.as_str())
         .collect();
     let order = format!("Order={}\n", on.join(","));
-    set_settings(|old| conf::set_section(old, "Languages", &order))
+    set_settings(|old| conf::set_section(old, "Languages", &order)).map(|_| ())
 }
 
 /// sebtype.conf with `change` made; the input method reads it again when it changed.
-fn set_settings(change: impl FnOnce(&str) -> String) -> io::Result<()> {
+fn set_settings(change: impl FnOnce(&str) -> String) -> io::Result<bool> {
     let old = fs::read_to_string(settings()).unwrap_or_default();
-    if write_file(&settings(), &change(&old))? {
+    let changed = write_file(&settings(), &change(&old))?;
+    if changed {
         reload_addon("sebtype");
     }
-    Ok(())
+    Ok(changed)
+}
+
+// --- Chinese settings & My words (sebtype.conf + ~/.local/share/sebtype/chinese) ---
+
+pub fn chinese_settings() -> rime::Chinese {
+    conf::chinese(&fs::read_to_string(settings()).unwrap_or_default())
+}
+
+/// Saves Chinese settings (including `[Chinese] Scheme=` and `[Candidates] PageSize=`) into
+/// `sebtype.conf` and reloads SebType's Fcitx5 addon immediately. Returns `Ok(false)` (no Rime
+/// redeploy needed on Linux).
+pub fn save_chinese_settings(c: &rime::Chinese) -> io::Result<bool> {
+    set_settings(|old| conf::set_chinese(old, c))?;
+    Ok(false)
+}
+
+pub fn zh_words() -> Vec<rime::Word> {
+    rime::store_words(&zh_dir())
+}
+
+pub fn save_zh_words(words: &[rime::Word]) -> io::Result<bool> {
+    rime::save_store_words(&zh_dir(), words)
+}
+
+pub fn add_zh_word(word: rime::Word) -> io::Result<Vec<rime::Word>> {
+    rime::add_store_word(&zh_dir(), word)
+}
+
+pub fn edit_zh_word(
+    shown: &[rime::Word],
+    i: usize,
+    new: rime::Word,
+) -> io::Result<Result<Vec<rime::Word>, Vec<rime::Word>>> {
+    rime::edit_store_word(&zh_dir(), shown, i, new)
+}
+
+pub fn remove_zh_word(shown: &[rime::Word], i: usize) -> io::Result<bool> {
+    rime::remove_store_word(&zh_dir(), shown, i)
 }
 
 // --- Learning: sebtype.conf's [Learning] ---
@@ -256,10 +310,11 @@ pub fn candidates_chosen() -> bool {
 /// The pinyin row is sebtype.conf's (the input method's); the rest classicui's.
 pub fn set_candidates(c: &Candidates) -> io::Result<bool> {
     set_settings(|old| {
-        conf::set_section(
+        conf::set_key(
             old,
             "Candidates",
-            if c.pinyin_row { "" } else { "PinyinRow=0\n" },
+            "PinyinRow",
+            if c.pinyin_row { None } else { Some("0") },
         )
     })?;
     let path = classicui();
@@ -369,11 +424,46 @@ fn forget(lang: &str) -> io::Result<()> {
 }
 
 pub fn forget_rime() -> io::Result<usize> {
+    let dir = zh_dir();
+    let bridge_sync = sync_bridge_dir().join("sync");
+    let count_bridge = || {
+        let mut n = 0usize;
+        if let Ok(devs) = fs::read_dir(&bridge_sync) {
+            for dev in devs.flatten() {
+                if let Ok(files) = fs::read_dir(dev.path()) {
+                    for f in files.flatten() {
+                        let name = f.file_name().to_string_lossy().to_string();
+                        if name != "zh_my_words.userdb.txt" && name.ends_with(".userdb.txt") {
+                            n += 1;
+                        }
+                    }
+                }
+            }
+        }
+        n
+    };
+    let clean_bridge = || {
+        if let Ok(devs) = fs::read_dir(&bridge_sync) {
+            for dev in devs.flatten() {
+                if let Ok(files) = fs::read_dir(dev.path()) {
+                    for f in files.flatten() {
+                        let name = f.file_name().to_string_lossy().to_string();
+                        if name != "zh_my_words.userdb.txt" && name.ends_with(".userdb.txt") {
+                            let _ = fs::remove_file(f.path());
+                        }
+                    }
+                }
+            }
+        }
+    };
     if !fcitx_running() {
-        return crate::rime::forget(&rime_dir());
+        let n = rime::forget_store(&dir)? + count_bridge();
+        clean_bridge();
+        return Ok(n);
     }
-    let n = crate::rime::learned(&rime_dir())?.len();
+    let n = rime::store_learned(&dir)?.len() + count_bridge();
     forget("zh")?;
+    clean_bridge();
     Ok(n)
 }
 
@@ -441,50 +531,20 @@ pub fn restart_mozc_when_idle() -> io::Result<()> {
     Ok(())
 }
 
-/// Rime's sync, which SebType's input method runs when Fcitx5 saves: it merges the other devices' snapshots into
-/// the learned words and writes this PC's into `own`. Without a running Fcitx5 there is nothing to wait for.
-pub fn sync_rime(own: &Path) -> io::Result<()> {
+/// Flushes SebType's running Chinese engine so any buffered WAL entries are compacted into
+/// `zh_learned.tsv` before sync exports and pushes them. Without a running Fcitx5 there is nothing
+/// to flush.
+pub fn sync_rime(_own: &Path) -> io::Result<()> {
     if !fcitx_running() {
         return Ok(());
     }
-    await_snapshot(own, Duration::from_secs(30), || {
-        controller("Save", &[]).map(|_| ())
-    })
-}
-
-/// Asks for Rime's sync every 5 s until this PC's snapshot in `own` is newer than the first ask, at most
-/// `timeout`. The input method puts it off until typing is idle (#373) and Rime skips it while it is busy
-/// (deploying after a start); an error when it didn't write in time, as the snapshot that would go up is
-/// an old one.
-fn await_snapshot(
-    own: &Path,
-    timeout: Duration,
-    mut save: impl FnMut() -> io::Result<()>,
-) -> io::Result<()> {
-    let newest = || {
-        fs::read_dir(own)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().ends_with(".userdb.txt"))
-            .filter_map(|e| e.metadata().ok()?.modified().ok())
-            .max()
-    };
-    let start = SystemTime::now();
-    let end = Instant::now() + timeout;
-    let mut ask = Instant::now();
-    while Instant::now() < end {
-        if Instant::now() >= ask {
-            save()?;
-            ask += Duration::from_secs(5);
-        }
-        std::thread::sleep(Duration::from_millis(300));
-        if newest().is_some_and(|t| t >= start) {
-            std::thread::sleep(Duration::from_secs(1)); // a schema's dictionaries are written one by one
-            return Ok(());
-        }
+    let _ = controller("Save", &[]);
+    let wal = zh_dir().join(rime::LEARNED_WAL);
+    let end = Instant::now() + Duration::from_secs(5);
+    while wal.exists() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
     }
-    Err(io::Error::other("Rime didn't write its snapshot in time"))
+    Ok(())
 }
 
 const SYNC_TIMER: &str = "sebtype-sync.timer";
@@ -1443,28 +1503,15 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
-    /// A sync waits for Rime's snapshot, and fails when the save never came (typing never idle, #373), so
-    /// the old snapshot doesn't go up and Setup keeps the words.
+    /// Saving PinyinRow in `sebtype.conf` preserves `[Candidates] PageSize` and `[Chinese] Scheme`.
     #[test]
-    fn a_save_that_never_comes_fails_the_sync() {
-        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("target/test-tmp/snapshot-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        let old = d.join("rime_ice.userdb.txt");
-        fs::write(&old, "old").unwrap();
-        let file = fs::File::options().write(true).open(&old).unwrap();
-        file.set_modified(SystemTime::now() - Duration::from_secs(60))
-            .unwrap();
-        let mut asked = 0;
-        let waited = await_snapshot(&d, Duration::from_secs(6), || {
-            asked += 1;
-            Ok(())
-        });
-        assert!(waited.is_err(), "no new snapshot");
-        assert_eq!(asked, 2, "asked again after 5 s");
-        assert!(await_snapshot(&d, Duration::from_secs(6), || fs::write(&old, "new")).is_ok());
-        fs::remove_dir_all(&d).unwrap();
+    fn set_candidates_preserves_chinese_page_size_and_scheme() {
+        let conf_text = "[Languages]\nOrder=en,zh,ja\n[Chinese]\nScheme=wubi86\n[Candidates]\nPageSize=8\n";
+        let updated = conf::set_key(conf_text, "Candidates", "PinyinRow", Some("0"));
+        assert_eq!(conf::value(&updated, "Candidates", "PinyinRow"), Some("0"));
+        assert_eq!(conf::value(&updated, "Candidates", "PageSize"), Some("8"));
+        assert_eq!(conf::chinese(&updated).scheme, rime::Scheme::Wubi86);
+        assert_eq!(conf::chinese(&updated).page_size, 8);
     }
 
     /// #445: the ready check finds a global IM module as setup-ime.sh does, and its button turns off only
@@ -1812,12 +1859,12 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
-    /// The real Fcitx5 and Rime take what the app writes: run by test.sh in a private D-Bus session with
-    /// its own Fcitx5 with SebType's input method on a copy of rime-ice, never the desktop's.
+    /// The real Fcitx5 and SebType's Chinese engine take what the app writes: run by test.sh in a
+    /// private D-Bus session with its own Fcitx5 with SebType's input method, never the desktop's.
     #[test]
     #[ignore]
     fn private_fcitx5_takes_languages_and_chinese_settings() {
-        use crate::rime::{self, Chinese};
+        use crate::rime::{self, Chinese, Scheme};
         assert!(fcitx_running(), "no Fcitx5 on this bus");
         let on = |v: &[(&str, bool)]| {
             v.iter()
@@ -1834,62 +1881,37 @@ mod tests {
             on(&[("zh", true), ("en", true), ("ja", false)])
         );
 
-        let dir = rime_dir();
         let c = Chinese {
             traditional: true,
             full_width_punctuation: false,
             emoji: false,
-            fuzzy: vec![true; 1],
+            fuzzy: [vec![true], vec![false; rime::FUZZY.len() - 1]].concat(),
             page_size: 8,
+            scheme: Scheme::Wubi86,
         };
-        assert!(rime::save(&dir, &c).unwrap());
-        assert_eq!(
-            rime::load(&dir),
-            Chinese {
-                fuzzy: [vec![true], vec![false; rime::FUZZY.len() - 1]].concat(),
-                ..c
-            }
-        );
-        let built = dir.join("build/rime_ice.schema.yaml");
-        let before = fs::metadata(&built).and_then(|m| m.modified()).ok();
-        redeploy_rime().unwrap();
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(240);
-        while fs::metadata(&built).and_then(|m| m.modified()).ok() == before {
-            assert!(std::time::Instant::now() < end, "Rime did not redeploy");
-            std::thread::sleep(std::time::Duration::from_millis(500));
-        }
-        std::thread::sleep(std::time::Duration::from_secs(2)); // the deploy writes it in steps
-        let schema = fs::read_to_string(&built).unwrap();
-        // Built schemas have sorted keys: a switch's reset comes right after its name.
-        for (name, reset) in [("ascii_punct", 1), ("traditionalization", 1), ("emoji", 0)] {
-            assert!(
-                schema.contains(&format!("  - name: {name}\n    reset: {reset}\n")),
-                "{name} reset {reset}"
-            );
-        }
-        assert!(schema.contains("\"derive/^z/zh/\""), "fuzzy z = zh");
-        assert!(schema.contains("menu:\n  page_size: 8\n"), "page size");
-        // Learning off is sebtype.conf's (#374): Rime keeps its learned words in use.
+        save_chinese_settings(&c).unwrap();
+        assert_eq!(chinese_settings(), c);
+        let conf_text = fs::read_to_string(settings()).unwrap();
+        assert!(conf_text.contains("Traditional=true"), "{conf_text}");
+        assert!(conf_text.contains("FullWidthPunctuation=false"), "{conf_text}");
+        assert!(conf_text.contains("Emoji=false"), "{conf_text}");
+        assert!(conf_text.contains("Fuzzy=z_zh"), "{conf_text}");
+        assert!(conf_text.contains("Scheme=wubi86"), "{conf_text}");
+        assert!(conf_text.contains("PageSize=8"), "{conf_text}");
+
+        // Learning off is sebtype.conf's (#374): keeps languages and Chinese settings intact.
         set_learning(false).unwrap();
         assert!(!learning());
         assert!(
             langs().unwrap()[0] == ("zh".into(), true),
             "the languages kept"
         );
-        let translator = schema.split("\ntranslator:\n").nth(1).unwrap();
-        assert!(
-            !translator
-                .split('\n')
-                .take_while(|l| l.starts_with(' '))
-                .any(|l| l == "  enable_user_dict: false"),
-            "learned words in use"
-        );
+        assert_eq!(chinese_settings(), c);
         set_learning(true).unwrap();
         assert!(learning());
 
         // Picnic with SebType's pig (#94); test.sh then draws this window in a nested KWin.
-        // 中文's pinyin row off and on again (#447): sebtype.conf's, which the input method reads. 14 pt, as
-        // Windows' test draws its window.
+        // 中文's pinyin row off and on again (#447): preserves [Candidates] PageSize.
         let mut picnic = Candidates {
             vertical: false,
             font_size: 14,
@@ -1906,16 +1928,19 @@ mod tests {
             ),
             Some("0")
         );
+        assert_eq!(chinese_settings().page_size, 8);
         picnic.pinyin_row = true;
         set_candidates(&picnic).unwrap();
         assert!(candidates().pinyin_row);
+        assert_eq!(chinese_settings().page_size, 8);
         assert!(fs::read_to_string(theme_dir().join("logo.svg"))
             .unwrap()
             .contains(" width=\"51\" height=\"52\" "));
         assert!(candidates().picnic);
-        // Back to setup's Chinese settings, for the candidate window test.sh then draws as Windows' test
-        // does: the Fcitx5 it starts deploys them.
-        rime::save(&dir, &Chinese::default()).unwrap();
+
+        // Back to default Chinese settings (Scheme=pinyin omitted).
+        save_chinese_settings(&Chinese::default()).unwrap();
+        assert!(!fs::read_to_string(settings()).unwrap().contains("Scheme="));
     }
 
     /// Use SebType on the Rime row (#542), against test.sh's made-up Fcitx5 (rime-button): its groups

@@ -103,8 +103,8 @@ msgstr "忘记中文已学的词？"
 msgid "Forget 日本語's typing history?"
 msgstr "忘记日本語的输入历史？"
 
-msgid "The words and order Rime learned are deleted for good. Your own words stay."
-msgstr "Rime 学到的词和顺序会被删除，无法恢复。你自己的词保留。"
+msgid "The words and order 中文 learned are deleted for good. Your own words stay."
+msgstr "中文学到的词和顺序会被删除，无法恢复。你自己的词保留。"
 
 msgid "The words and order Mozc learned are deleted for good. The user dictionary stays."
 msgstr "Mozc 学到的词和顺序会被删除，无法恢复。用户词典保留。"
@@ -118,8 +118,20 @@ msgstr "忘记"
 msgid "Back"
 msgstr "返回"
 
-msgid "rime-ice pinyin · rime-frost dictionary"
-msgstr "雾凇拼音 · 白霜词库"
+msgid "Wubi 86 · Pinyin fallback"
+msgstr "五笔86 · 拼音混输"
+
+msgid "Input method"
+msgstr "输入方案"
+
+msgid "Wubi 86"
+msgstr "五笔86"
+
+msgid "Full and abbreviated Pinyin"
+msgstr "全拼与简拼输入"
+
+msgid "Wubi 86 with z wildcard and Pinyin fallback"
+msgstr "86五笔，支持 z 键万能与拼音混输"
 
 msgid "Mozc romaji"
 msgstr "Mozc 罗马字"
@@ -289,8 +301,8 @@ msgstr "中文和日本語记住你选过的词，下次排在前面"
 msgid "Forget learned words"
 msgstr "忘记学到的词"
 
-msgid "Deletes the words Rime learned; your own words stay"
-msgstr "删除 Rime 学到的词；你自己的词保留"
+msgid "Deletes the words 中文 learned; your own words stay"
+msgstr "删除中文学到的词；你自己的词保留"
 
 msgid "Forget…"
 msgstr "忘记…"
@@ -463,8 +475,8 @@ msgstr "你好！来装 SebType 吧"
 msgid "SebType types Chinese, Japanese and English on this PC, just like on your phone."
 msgstr "SebType 让这台电脑像你的手机一样输入中文、日本語和英文。"
 
-msgid "This installs Chinese (Rime with SebType's dictionary), Japanese (SebType's Mozc), and the SebType Configurator."
-msgstr "它会装好中文（Rime 和 SebType 的词库）、日本語（SebType 的 Mozc）和 SebType 设置。"
+msgid "This installs Chinese (Pinyin and Wubi 86), Japanese (SebType's Mozc), and the SebType Configurator."
+msgstr "它会装好中文（拼音与五笔86）、日本語（SebType 的 Mozc）和 SebType 设置。"
 
 msgid "Already have SebType? This updates it and keeps every word it has learned."
 msgstr "已经装过 SebType？这次会更新它，并保留它学会的每一个词。"
@@ -487,8 +499,8 @@ msgstr "安装未能完成"
 msgid "Approve the administrator prompt when asked. The words SebType has learned stay."
 msgstr "请在提示时批准管理员授权。SebType 学会的词都会保留。"
 
-msgid "Configuring Fcitx5, Rime, Mozc, and SebType Configurator…"
-msgstr "正在配置 Fcitx5、Rime、Mozc 和 SebType 设置…"
+msgid "Configuring Fcitx5, Chinese, Mozc, and SebType Configurator…"
+msgstr "正在配置 Fcitx5、中文、Mozc 和 SebType 设置…"
 
 msgid "Retry"
 msgstr "重试"
