@@ -34,7 +34,20 @@ HELD = {
     "aozora": (0, 200),
 }
 
-# Character classes (aligned with android/test/japanese-lm/make_sets.py)
+# Explicit manifest of allowed openly licensed Japanese corpus sources (zero Wikiquote, zero NC/GPL).
+SOURCES = (
+    "wikinews",
+    "tatoeba",
+    "oasst2",
+    "aya",
+    "aozora",
+    "wikipedia",
+    "wikivoyage",
+    "wikibooks",
+    "wikisource",
+)
+
+# Character classes (aligned with android/test/japanese-lm/make_sets.py and engines/sebtype-lm/ja_lm.cpp)
 RE_JA_CHAR = re.compile(r"[\u3040-\u309f\u30a0-\u30ff\u4e00-\u9fff]")
 RE_HIRA_CHAR = re.compile(r"[\u3041-\u3096]")
 RE_KANJI = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
@@ -42,7 +55,10 @@ RE_HIRA_ONLY = re.compile(r"^[\u3041-\u3096ー]+$")
 RE_KATA_CHAR = re.compile(r"[\u30a1-\u30f6]")
 RE_KATA_ONLY = re.compile(r"^[\u30a1-\u30f6ー]+$")
 RE_KANA_ONLY = re.compile(r"^[\u3041-\u3096\u30a1-\u30f6ー]+$")
-RE_JA_CLAUSE = re.compile(r"[\u3041-\u3096\u30a1-\u30f6\u4e00-\u9fffー々〆]+")
+# Matches ja_lm.cpp's isJapanese(): Kanji (CJK Unified + Ext A) + Hiragana + Katakana + ー + 々.
+RE_JA_CLAUSE = re.compile(
+    r"[\u3041-\u3096\u30a1-\u30f6\u3400-\u4dbf\u4e00-\u9fffー々]+"
+)
 RE_NORM_STRIP = re.compile(
     r"[\s。、．，,.!！?？「」『』（）()［］\[\]・…―〜～：:；;\"'‘’“”\-_/]+"
 )
@@ -279,7 +295,7 @@ def load_aya(src: Path):
 
 
 def load_aozora(src: Path):
-    """Yield (split, paragraphs) for modernized (新字新仮名) Aozora Bunko works."""
+    """Yield (split, paragraphs) for modernized (新字新仮名), verified public-domain Aozora Bunko works."""
     path = src / "aozora/aozorabunko-dedupe-clean.jsonl.gz"
     if not path.is_file():
         return
@@ -287,7 +303,11 @@ def load_aozora(src: Path):
         for idx, line in enumerate(f):
             row = json.loads(line)
             meta = row.get("meta") or {}
-            if meta.get("文字遣い種別") != "新字新仮名":
+            if (
+                meta.get("文字遣い種別") != "新字新仮名"
+                or meta.get("作品著作権フラグ") != "なし"
+                or meta.get("人物著作権フラグ") != "なし"
+            ):
                 continue
             work_id = str(meta.get("作品ID") or idx)
             sp = split("aozora", work_id)
@@ -647,10 +667,10 @@ def _build_romaji_table() -> dict[str, str]:
             "ltu": "っ",
             "ltsu": "っ",
             "xtsu": "っ",
-            "lka": "ヵ",
-            "xka": "ヵ",
-            "lke": "ヶ",
-            "xke": "ヶ",
+            "lka": "ゕ",
+            "xka": "ゕ",
+            "lke": "ゖ",
+            "xke": "ゖ",
             "nn": "ん",
             "n'": "ん",
             "xn": "ん",

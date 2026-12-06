@@ -1,11 +1,12 @@
-"""Checks an exported Japanese GGUF (through engines/sebtype-lm/ja_lm.cpp via ja_lm_test --score)
+"""Checks an exported Japanese GGUF (through engines/sebtype-lm/ja_lm.cpp via ja_lm_test)
 against its PyTorch checkpoint on CPU (#565).
 
   parity.py CKPT_DIR GGUF_PATH JA_LM_TEST_BIN
 
-Scores realistic Japanese homophone, hiragana-stay, katakana, partial-romaji, and multi-clause
-probes with both PyTorch fp32 and llama.cpp Q8_0 (ja_lm::Model::score()), failing if median
-difference exceeds MEDIAN nats or any top-1 preference disagrees.
+Verifies:
+1. Conditional score() parity across homophones, hiragana-stay greetings, katakana, partial
+   romaji, prefix completion, a multi-line >64-char context, and a <0xXX> byte-fallback char.
+2. Plain-text plain() parity against PyTorch fp32 (no <T>/<S>/<E>/<B>).
 """
 
 import statistics
@@ -18,8 +19,8 @@ import torch
 from transformers import LlamaForCausalLM
 
 MEDIAN = 0.15
-TOP_MISS = 0.05  # allow <=5 % top-1 flip rate from Q8_0 quantization (e.g. near-ties)
-TIE_MARGIN = 0.10  # nats: PyTorch top-2 gap below this is a genuine tie
+TOP_MISS = 0.05
+TIE_MARGIN = 0.10
 CONTEXT_CHARS, MAX_INPUT = 64, 64  # ja_lm.cpp's
 
 PROBES = [
@@ -36,19 +37,49 @@ PROBES = [
     ("医者が患者を", "みる", ["診る", "見る", "観る"]),
     ("今日はとても", "あつい", ["暑い", "熱い", "厚い"]),
     ("コーヒーが", "あつい", ["熱い", "暑い", "厚い"]),
-    # Hiragana-stay natural Japanese
+    # Hiragana-stay greetings & everyday Japanese
     ("それが一番大切な", "こと", ["こと", "事", "琴"]),
     ("本当に", "ありがとう", ["ありがとう", "有難う", "有り難う"]),
-    ("どうぞよろしくおねがい", "します", ["します", "為ます"]),
+    (
+        "いつも本当に",
+        "ありがとうございます",
+        ["ありがとうございます", "有難うございます"],
+    ),
+    ("皆さん、", "おはようございます", ["おはようございます", "お早うございます"]),
+    ("どうぞ", "よろしくお願いします", ["よろしくお願いします", "宜しくお願いします"]),
     ("ここをみて", "ください", ["ください", "下さい"]),
     ("日本語を", "べんきょうする", ["勉強する", "勉強為る", "べんきょうする"]),
     # Katakana loanwords
     ("新しい", "すまーとふぉん", ["スマートフォン", "すまーとふぉん"]),
+    ("最新の", "こんぴゅーたー", ["コンピューター", "こんぴゅーたー"]),
     ("毎日", "こーひー", ["コーヒー", "こーひー"]),
     # Partial romaji tail
     ("これは", "にほんg", ["日本語", "日本"]),
     # Prefix completion
     ("東京から", "しんかん", ["新幹線", "新館", "親韓"]),
+    # Multi-line >64-char context (tests newline split & 64-char tail truncation parity)
+    (
+        "前の行のテキストは切り捨てられるべきです。\n"
+        + "今日はとても穏やかな晴天で、朝の散歩のあとに駅前の喫茶店で新聞を読みながらゆっくりと時間を過ごしていました。"
+        + "日本語を",
+        "べんきょうする",
+        ["勉強する", "べんきょうする"],
+    ),
+    # <0xXX> byte-fallback character probe (emoji 🍣 and rare CJK Ext-B 𠀋 outside 5,500 vocab)
+    ("今日は🍣を食べたあとで", "にほんご", ["日本語", "にほんご"]),
+    ("珍しい字の𠀋と", "はし", ["橋", "端", "箸"]),
+]
+
+PLAIN_PROBES = [
+    ("音楽を", ["聴く", "聞く", "効く"]),
+    ("いつも本当に", ["ありがとうございます", "有難うございます"]),
+    ("今日は🍣を食べて", ["美味しい", "嬉しい"]),
+    (
+        "最初の行は無視される。\n"
+        + "長い前文が六十四文字を超えて続く場合でも末尾の文脈だけが正しく切り出されるはずです。"
+        + "日本語を",
+        ["勉強する", "学習する"],
+    ),
 ]
 
 
@@ -74,9 +105,14 @@ def filter_typed(typed: str) -> str:
     return "".join(out)
 
 
-def run_gguf(gguf: str, ja_lm_test: str) -> list[list[float]]:
+def _escape_nl(s: str) -> str:
+    return s.replace("\n", "\\n")
+
+
+def run_gguf(gguf: str, ja_lm_test: str, probes=PROBES) -> list[list[float]]:
     inp = "".join(
-        f"{ctx}\t{typed}\t{'|'.join(cands)}\n" for ctx, typed, cands in PROBES
+        f"{_escape_nl(ctx)}\t{typed}\t{'|'.join(cands)}\n"
+        for ctx, typed, cands in probes
     )
     res = subprocess.run(
         [ja_lm_test, "--score", gguf],
@@ -85,12 +121,34 @@ def run_gguf(gguf: str, ja_lm_test: str) -> list[list[float]]:
         capture_output=True,
         check=True,
     )
-    out = []
-    for line in res.stdout.splitlines():
-        if line.strip():
-            out.append([float(x) for x in line.split("\t")])
-    if len(out) != len(PROBES):
-        raise RuntimeError(f"expected {len(PROBES)} score lines, got {len(out)}")
+    out = [
+        [float(x) for x in line.split("\t")]
+        for line in res.stdout.splitlines()
+        if line.strip()
+    ]
+    if len(out) != len(probes):
+        raise RuntimeError(f"expected {len(probes)} score lines, got {len(out)}")
+    return out
+
+
+def run_gguf_plain(
+    gguf: str, ja_lm_test: str, probes=PLAIN_PROBES
+) -> list[list[float]]:
+    inp = "".join(f"{_escape_nl(ctx)}\t{'|'.join(cands)}\n" for ctx, cands in probes)
+    res = subprocess.run(
+        [ja_lm_test, "--plain", gguf],
+        input=inp,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    out = [
+        [float(x) for x in line.split("\t")]
+        for line in res.stdout.splitlines()
+        if line.strip()
+    ]
+    if len(out) != len(probes):
+        raise RuntimeError(f"expected {len(probes)} plain lines, got {len(out)}")
     return out
 
 
@@ -100,6 +158,11 @@ def main(ckpt: str, gguf: str, ja_lm_test: str) -> bool:
     model = LlamaForCausalLM.from_pretrained(ckpt, torch_dtype=torch.float32).eval()
     T, S, E, B = (sp.piece_to_id(p) for p in ("<T>", "<S>", "<E>", "<B>"))
 
+    # Confirm byte-fallback probes actually exercise <0xXX> fallback tokens
+    for fb_ch in ("🍣", "𠀋"):
+        assert sp.piece_to_id(fb_ch) == sp.unk_id(), f"{fb_ch} unexpectedly in vocab"
+
+    # 1. Conditional score() parity
     gguf_scores = run_gguf(gguf, ja_lm_test)
     diffs, misses = [], 0
     for (ctx, typed, cands), g_scores in zip(PROBES, gguf_scores):
@@ -122,23 +185,47 @@ def main(ckpt: str, gguf: str, ja_lm_test: str) -> bool:
             pt_scores.append(ours)
             diffs.append(abs(ours - glp))
         pt_order = sorted(range(len(cands)), key=lambda i: pt_scores[i], reverse=True)
-        pt_best = pt_order[0]
         g_best = max(range(len(cands)), key=lambda i: g_scores[i])
         margin = (
             pt_scores[pt_order[0]] - pt_scores[pt_order[1]] if len(cands) > 1 else 99.0
         )
-        if pt_best != g_best and margin > TIE_MARGIN:
+        if pt_order[0] != g_best and margin > TIE_MARGIN:
             misses += 1
             print(
-                f"  MISMATCH ({ctx} | {typed}): pt={cands[pt_best]} ({pt_scores[pt_best]:.2f}) "
+                f"  MISMATCH ({ctx[-16:]} | {typed}): pt={cands[pt_order[0]]} ({pt_scores[pt_order[0]]:.2f}) "
                 f"vs gguf={cands[g_best]} ({g_scores[g_best]:.2f})"
             )
+
+    # 2. Plain-text plain() parity
+    gguf_plain = run_gguf_plain(gguf, ja_lm_test)
+    plain_diffs = []
+    for (ctx, cands), g_scores in zip(PLAIN_PROBES, gguf_plain):
+        line = ctx.rsplit("\n", 1)[-1]
+        ctx_toks = tokenize_sp(sp, line[-CONTEXT_CHARS:])[-CONTEXT_CHARS:]
+        prefix = [sp.bos_id()] + ctx_toks
+        for text, glp in zip(cands, g_scores):
+            ids = tokenize_sp(sp, text)
+            with torch.no_grad():
+                logits = model(torch.tensor([prefix + ids])).logits[
+                    0, len(prefix) - 1 : -1
+                ]
+            norm = torch.cat([logits[:, :B], logits[:, B + 1 :]], 1).logsumexp(-1)
+            ours = sum(
+                logits[j, tok].item() - norm[j].item() for j, tok in enumerate(ids)
+            )
+            plain_diffs.append(abs(ours - glp))
+
     median, worst = statistics.median(diffs), max(diffs)
+    p_med, p_max = statistics.median(plain_diffs), max(plain_diffs)
     print(
-        f"parity: {len(diffs)} scores across {len(PROBES)} probes, "
+        f"parity score(): {len(diffs)} scores across {len(PROBES)} probes (incl. multiline >64 & <0xXX> fallback), "
         f"median diff {median:.4f}, max diff {worst:.4f} nats; top-1 mismatches (margin>{TIE_MARGIN}): {misses}/{len(PROBES)}"
     )
-    return median <= MEDIAN and misses <= TOP_MISS * len(PROBES)
+    print(
+        f"parity plain(): {len(plain_diffs)} scores across {len(PLAIN_PROBES)} probes, "
+        f"median diff {p_med:.4f}, max diff {p_max:.4f} nats"
+    )
+    return median <= MEDIAN and p_med <= MEDIAN and misses <= TOP_MISS * len(PROBES)
 
 
 if __name__ == "__main__":

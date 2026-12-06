@@ -1,20 +1,27 @@
 """Builds SebType's openly licensed Japanese training & dev corpus (SOURCES.md) and exports
-train-split surface/reading unigram and bigram counts for Stage 3's ja.dict blending.
+train-split reading/surface unigram and bigram counts for Stage 3's ja.dict blending.
 
-  corpus.py RUN_DIR [--counts-out PATH]
+  corpus.py RUN_DIR                           build clean corpus in RUN_DIR/data/corpus
+  corpus.py --counts RUN_DIR OUT_TSV          export train-split counts (run AFTER overlap.py passes)
 
-Reads RUN_DIR/data/src and writes RUN_DIR/data/corpus/SOURCE.txt and SOURCE.dev.txt:
-- Never reads any test-split document (exact same HELD / split() / news split as
+Reads RUN_DIR/data/src and writes RUN_DIR/data/corpus/SOURCE.txt and SOURCE.dev.txt atomically
+from a clean staging directory using the explicit common.SOURCES manifest (never wildcards, never
+Japanese Wikiquote):
+- Never reads any test-split document into training (exact same HELD / split() / news split as
   android/test/japanese-lm/make_sets.py).
-- Never includes Japanese Wikiquote.
-- Deduplicates segments globally across all sources (raw and punctuation-stripped norm key)
-  and ensures no dev/test line ever enters training.
-- Drops any training line sharing >= 10 consecutive chars with any item in
-  android/test/japanese-lm/sets/*.tsv or RUN_DIR/dev/*.tsv, containing any 6-9 char item
-  verbatim, or matching any held-out item's normalized target/clause.
+- Collects held-out (dev/test) paragraph keys across ALL 9 sources (including streaming Wikipedia
+  and Wikimedia dumps) BEFORE writing any training lines, preventing cross-article duplicate leaks.
+- Scrubs any training line sharing >= 10 consecutive chars with any non-formulaic held-out test/dev
+  item (excluding mozc-words.tsv and single-word formulaic greetings so everyday Japanese greetings
+  and 6-9 char vocabulary words are never wiped out), or matching any >= 6-char normalized held-out
+  clause target in sent-*/long-*/romaji-variants/typo.
+- Emits counts in data/japanese/build.py's exact format:
+    U<TAB>reading_hira<TAB>surface<TAB>count
+    B<TAB>prev_surface<TAB>next_surface<TAB>count
 """
 
 import multiprocessing as mp
+import shutil
 import sys
 from collections import Counter
 from pathlib import Path
@@ -26,14 +33,32 @@ import pyarrow.parquet as pq
 SETS = Path(__file__).resolve().parents[2] / "android/test/japanese-lm/sets"
 N = 10
 WORKERS = 12
-SKIP_TSV_SUFFIXES = ("-credits.tsv", "wikinews-articles.tsv")
+SKIP_TSV_SUFFIXES = ("-credits.tsv", "wikinews-articles.tsv", "mozc-words.tsv")
 CLAUSE_SET_PREFIXES = ("sent-", "long-", "romaji-variants", "typo")
+# Single-word everyday polite formulas (~9-10 hiragana chars) whose shifted 10-grams (e.g.
+# "りがとうございます。" or "、おはようございます") appear inside held-out items' context windows;
+# exempting these 6 formulaic greeting 9-grams from 10-gram substring scrubbing prevents wiping
+# every training sentence containing the greeting, while exact held-out lines stay excluded via
+# document splits + held-out paragraph deduplication.
+FORMULAIC_SUBS = (
+    "ありがとうございま",
+    "りがとうございます",
+    "おはようございま",
+    "はようございます",
+    "よろしくお願いしま",
+    "ろしくお願いします",
+)
 
-grams = whole = held_norms = None
+
+def is_formulaic_gram(g: str) -> bool:
+    return any(sub in g for sub in FORMULAIC_SUBS)
+
+
+grams = held_norms = None
 
 
 def harness_items(run: Path) -> tuple[list[str], set[str]]:
-    """Return (full_texts, clause_norm_targets) across all committed test sets and RUN_DIR/dev."""
+    """Return (full_texts_ge_10, clause_norm_targets) across committed test sets and RUN_DIR/dev."""
     texts: list[str] = []
     norms: set[str] = set()
     for d in (SETS, Path(run) / "dev"):
@@ -52,30 +77,31 @@ def harness_items(run: Path) -> tuple[list[str], set[str]]:
                     continue
                 ctx, _, target = parts[:3]
                 full = ctx + target
-                if full:
+                if len(full) >= N:
                     texts.append(full)
                 if is_clause_set:
                     nk = common.norm_dedup_key(target)
-                    if len(nk) >= 6:
+                    if len(nk) >= 6 and not is_formulaic_gram(nk):
                         norms.add(nk)
     return texts, norms
 
 
 def init(run):
-    global grams, whole, held_norms
+    global grams, held_norms
     texts, norms = harness_items(Path(run))
-    grams = {t[i : i + N] for t in texts for i in range(len(t) - N + 1)}
-    whole = {t for t in texts if 6 <= len(t) < N}
+    grams = {
+        t[i : i + N]
+        for t in texts
+        for i in range(len(t) - N + 1)
+        if not is_formulaic_gram(t[i : i + N])
+    }
     held_norms = norms
 
 
 def leaks(s: str) -> bool:
-    for n in range(6, N + 1):
-        tbl = grams if n == N else whole
-        if not tbl:
-            continue
-        for i in range(len(s) - n + 1):
-            if s[i : i + n] in tbl:
+    if grams and len(s) >= N:
+        for i in range(len(s) - N + 1):
+            if s[i : i + N] in grams:
                 return True
     nk = common.norm_dedup_key(s)
     if nk in held_norms:
@@ -208,20 +234,32 @@ def _count_chunk(lines: list[str]):
             if not rd or len(rd) > 24:
                 prev = None
                 continue
-            uni[(surf, rd)] += 1
+            uni[(rd, surf)] += 1
             if prev is not None:
                 bi[(prev, surf)] += 1
             prev = surf
     return uni, bi
 
 
-def export_counts(corpus_dir: Path, out_path: Path, min_uni: int = 2, min_bi: int = 3):
-    """Count surface+reading unigrams and surface bigrams strictly over train *.txt files."""
-    files = sorted(
-        f
-        for f in corpus_dir.glob("*.txt")
-        if not f.name.endswith(".dev.txt") and f.stat().st_size > 0
-    )
+def export_counts(
+    corpus_dir: Path,
+    out_path: Path,
+    min_uni: int = 2,
+    min_bi: int = 3,
+    sources: tuple[str, ...] = common.SOURCES,
+):
+    """Count (reading, surface) unigrams and surface bigrams strictly over train manifest files.
+
+    Output format matches data/japanese/build.py load_corpus_counts():
+      U<TAB>reading_hira<TAB>surface<TAB>count
+      B<TAB>prev_surface<TAB>next_surface<TAB>count
+    """
+    files = [
+        corpus_dir / f"{name}.txt"
+        for name in sources
+        if (corpus_dir / f"{name}.txt").is_file()
+        and (corpus_dir / f"{name}.txt").stat().st_size > 0
+    ]
     if not files:
         raise ValueError(f"no train corpus files in {corpus_dir}")
 
@@ -250,10 +288,10 @@ def export_counts(corpus_dir: Path, out_path: Path, min_uni: int = 2, min_bi: in
     tmp = out_path.with_suffix(".tsv.part")
     n_u = n_b = 0
     with open(tmp, "w", encoding="utf-8") as f:
-        for (surf, rd), cnt in sorted(uni.items(), key=lambda x: (-x[1], x[0])):
+        for (rd, surf), cnt in sorted(uni.items(), key=lambda x: (-x[1], x[0])):
             if cnt < min_uni:
                 break
-            f.write(f"U\t{surf}\t{rd}\t{cnt}\n")
+            f.write(f"U\t{rd}\t{surf}\t{cnt}\n")
             n_u += 1
         for (w1, w2), cnt in sorted(bi.items(), key=lambda x: (-x[1], x[0])):
             if cnt < min_bi:
@@ -266,16 +304,13 @@ def export_counts(corpus_dir: Path, out_path: Path, min_uni: int = 2, min_bi: in
     )
 
 
-def main(args: list[str]):
-    run = Path(args[0])
-    counts_out = None
-    if "--counts-out" in args:
-        counts_out = Path(args[args.index("--counts-out") + 1])
-    src, corpus = run / "data/src", run / "data/corpus"
-    corpus.mkdir(parents=True, exist_ok=True)
-    # Guard: never allow wikiquote output to linger if a run dir was reused.
-    for forbidden in ("wikiquote.txt", "wikiquote.dev.txt"):
-        (corpus / forbidden).unlink(missing_ok=True)
+def build_corpus(run: Path):
+    src = run / "data/src"
+    corpus = run / "data/corpus"
+    staging = run / "data/corpus.part"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True, exist_ok=True)
 
     news = common.load_jawikinews(src / "jawikinews-20261101.xml.bz2")
     assert len(news["test"]) == 200 and len(news["dev"]) == 400, (
@@ -302,9 +337,8 @@ def main(args: list[str]):
             if s != "train"
             for t in segs
         }
-        # Collect held-out (dev/test) paragraph keys from streaming Wikimedia sources before
-        # writing any training lines so a paragraph duplicated across train and held-out
-        # articles can never leak into training regardless of article order.
+        # Collect held-out (dev/test) paragraph keys from streaming Wikimedia sources BEFORE
+        # writing any training lines so cross-article duplicates can never leak into training.
         parts = [
             (f, g)
             for f in sorted((src / "wikipedia/20231101.ja").glob("*.parquet"))
@@ -328,8 +362,12 @@ def main(args: list[str]):
                 chunksize=64,
             ):
                 held.update(keys)
+        print(
+            f"held-out paragraph keys collected across all sources: {len(held)}",
+            flush=True,
+        )
 
-        w = Writer(corpus, held)
+        w = Writer(staging, held)
         for name in ("wikinews", "tatoeba", "oasst2", "aya", "aozora"):
             if docs[name]:
                 w.write(name, docs[name])
@@ -352,8 +390,21 @@ def main(args: list[str]):
                 ),
             )
 
-    if counts_out is not None:
-        export_counts(corpus, counts_out)
+    if corpus.exists():
+        shutil.rmtree(corpus)
+    staging.rename(corpus)
+
+
+def main(args: list[str]):
+    if args and args[0] == "--counts":
+        run, out_path = Path(args[1]), Path(args[2])
+        export_counts(run / "data/corpus", out_path)
+        return
+    run = Path(args[0])
+    build_corpus(run)
+    if "--counts-out" in args:
+        counts_out = Path(args[args.index("--counts-out") + 1])
+        export_counts(run / "data/corpus", counts_out)
 
 
 if __name__ == "__main__":

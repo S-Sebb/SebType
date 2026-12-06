@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Runs the Japanese LM data preparation steps in order:
-#   1. Dev sets (android/test/japanese-lm/make_sets.py --dev -> RUN_DIR/dev)
-#   2. Corpus & train-split counts (corpus.py -> overlap.py hard zero-overlap gate)
-#   3. Tokenizer (tokenizer.py -> RUN_DIR/data/tokenizer.model)
-#   4. Packed binary token & word-boundary streams (pack.py -> dev.0 + train.SEEDS)
+#   1. Dev sets (android/test/japanese-lm/make_sets.py --dev -> RUN_DIR/dev, deduped vs committed sets/)
+#   2. Clean corpus build (corpus.py) + hard zero-overlap & held-out paragraph gate (overlap.py --audit-sources)
+#   3. Train-split lexicon counts (corpus.py --counts, published ONLY after overlap.py passes)
+#   4. Tokenizer (tokenizer.py -> RUN_DIR/data/tokenizer.model)
+#   5. Packed binary token & word-boundary streams (pack.py -> dev.0 + train.SEEDS)
 #
-#   tools/japanese-lm/prepare.sh RUN_DIR [TRAIN_SEEDS...]   (default seeds: 0 1 2 3; ~8.7B tokens)
+#   tools/japanese-lm/prepare.sh RUN_DIR [TRAIN_SEEDS...]   (default seeds: 0 1 2 3 4 5)
 set -euo pipefail
 run=$1; shift
-seeds=${*:-0 1 2 3}
+seeds=${*:-0 1 2 3 4 5}
 py=("$HOME/scratch/SebType/cache/japanese-lm-venv/bin/python" -I -W ignore)
 cd "$(dirname "$0")"
 d=$run/data harness=../../android/test/japanese-lm
@@ -39,15 +40,23 @@ step() {
   echo "$hash" > "$out.stamp"
 }
 
-step "$run/dev/dev-typo.tsv" "$harness/make_sets.py" "$d/src" -- \
+make_dev() {
+  rm -rf "${run:?}/dev"
   "${py[@]}" "$harness/make_sets.py" "$d/src" "$run/dev" --dev
-
-corpus() {
-  "${py[@]}" corpus.py "$run" --counts-out "$run/corpus-counts.tsv" && "${py[@]}" overlap.py "$run"
+  "${py[@]}" overlap.py --dedup-dev "$run"
 }
-step "$d/corpus/wikipedia.txt" corpus.py overlap.py common.py "$harness/sets" "$run/dev" "$d/src" -- corpus
+step "$run/dev/dev-typo.tsv" "$harness/make_sets.py" "$harness/sets" overlap.py "$d/src" -- make_dev
 
-step "$d/tokenizer.model" tokenizer.py "$d/corpus/wikipedia.txt.stamp" -- \
+corpus_gate() {
+  "${py[@]}" corpus.py "$run"
+  "${py[@]}" overlap.py "$run" --audit-sources
+}
+step "$d/corpus/wikipedia.txt" corpus.py overlap.py common.py "$harness/sets" "$run/dev" "$d/src" -- corpus_gate
+
+step "$run/corpus-counts.tsv" corpus.py common.py "$d/corpus/wikipedia.txt.stamp" -- \
+  "${py[@]}" corpus.py --counts "$run" "$run/corpus-counts.tsv"
+
+step "$d/tokenizer.model" tokenizer.py common.py "$d/corpus/wikipedia.txt.stamp" -- \
   "${py[@]}" tokenizer.py "$run"
 
 packed=(pack.py common.py "$d/tokenizer.model.stamp" "$d/corpus/wikipedia.txt.stamp")

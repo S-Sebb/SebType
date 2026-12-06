@@ -33,6 +33,20 @@ bool allJapaneseChars(const std::string &s) {
     return true;
 }
 
+std::string unescapeNewlines(const std::string &s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] == '\\' && i + 1 < s.size() && s[i + 1] == 'n') {
+            out.push_back('\n');
+            i++;
+        } else {
+            out.push_back(s[i]);
+        }
+    }
+    return out;
+}
+
 int scoreMode(const std::string &modelPath) {
     ja_lm::Model model(modelPath);
     std::string line;
@@ -41,7 +55,7 @@ int scoreMode(const std::string &modelPath) {
         const auto t1 = line.find('\t');
         const auto t2 = line.find('\t', t1 + 1);
         if (t1 == std::string::npos || t2 == std::string::npos) return 2;
-        const std::string ctx = line.substr(0, t1);
+        const std::string ctx = unescapeNewlines(line.substr(0, t1));
         const std::string typed = line.substr(t1 + 1, t2 - t1 - 1);
         std::vector<std::string> cands;
         std::stringstream ss(line.substr(t2 + 1));
@@ -49,6 +63,27 @@ int scoreMode(const std::string &modelPath) {
         while (std::getline(ss, item, '|')) cands.push_back(item);
         model.prime(ctx);
         const auto scores = model.score(ctx, typed, cands);
+        for (size_t i = 0; i < scores.size(); i++)
+            printf("%s%.6f", i ? "\t" : "", scores[i]);
+        printf("\n");
+    }
+    return 0;
+}
+
+int plainMode(const std::string &modelPath) {
+    ja_lm::Model model(modelPath);
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        if (line.empty()) continue;
+        const auto t1 = line.find('\t');
+        if (t1 == std::string::npos) return 2;
+        const std::string ctx = unescapeNewlines(line.substr(0, t1));
+        std::vector<std::string> cands;
+        std::stringstream ss(line.substr(t1 + 1));
+        std::string item;
+        while (std::getline(ss, item, '|')) cands.push_back(item);
+        model.prime(ctx);
+        const auto scores = model.plain(ctx, cands);
         for (size_t i = 0; i < scores.size(); i++)
             printf("%s%.6f", i ? "\t" : "", scores[i]);
         printf("\n");
@@ -95,8 +130,9 @@ int probeMode(const std::string &modelPath) {
 
 int main(int argc, char **argv) {
     if (argc == 3 && std::string(argv[1]) == "--score") return scoreMode(argv[2]);
+    if (argc == 3 && std::string(argv[1]) == "--plain") return plainMode(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--probe") return probeMode(argv[2]);
-    if (argc != 2) return fprintf(stderr, "usage: ja_lm_test [--score|--probe] MODEL.gguf\n"), 2;
+    if (argc != 2) return fprintf(stderr, "usage: ja_lm_test [--score|--plain|--probe] MODEL.gguf\n"), 2;
 
     ja_lm::Model model(argv[1]);
     int failed = 0;

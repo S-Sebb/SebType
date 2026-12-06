@@ -30,17 +30,32 @@ import common
 import numpy as np
 import sentencepiece as spm
 
-BASE = {"wikipedia": 0.6, "wikinews": 3.0}
-SHARE = {
-    "tatoeba": 0.04,
-    "oasst2": 0.02,
-    "aya": 0.02,
-    "aozora": 0.06,
-    "wikivoyage": 0.015,
-    "wikibooks": 0.015,
-    "wikisource": 0.02,
+# Domain-balanced packing weights (rebalanced so modern conversational & news Japanese makes up
+# ~10 % of raw characters and ~25 % of <T><S><E> conversion examples instead of collapsing under
+# Wikipedia's 1.69B chars). Across 6 shards (~7.2B tokens), modern chat/news sources stay within
+# ~30-36 total passes (matching chinese-lm #557's non-overfitting sweet spot).
+PASSES = {
+    "wikipedia": 0.22,
+    "aozora": 0.16,
+    "wikisource": 0.60,
+    "tatoeba": 6.0,
+    "wikinews": 6.0,
+    "wikibooks": 5.0,
+    "aya": 6.0,
+    "wikivoyage": 5.0,
+    "oasst2": 6.0,
 }
-MAX_PASSES = 4
+# Standalone empty-field clause examples per source (adds fresh <T> draws without repeating raw text).
+ALONE_PER_SOURCE = {
+    "tatoeba": 3,
+    "wikinews": 3,
+    "aya": 3,
+    "oasst2": 3,
+    "wikibooks": 2,
+    "wikivoyage": 2,
+    "aozora": 1,
+    "wikisource": 1,
+}
 EVERY = 30
 MAX_SPAN = 25
 MAX_INPUT = 64  # ja_lm.h's MAX_INPUT
@@ -48,7 +63,7 @@ CONTEXT = 64  # ja_lm.cpp's CONTEXT_CHARS
 CUT = 0.2
 LOADER = 0.15
 EMPTY = 0.5
-ALONE = 2
+ALONE = 2  # default for segment(..., alone=True) unit tests
 WORKERS = 12
 
 sp = piece = sudachi_tok = None
@@ -176,19 +191,25 @@ def span_at(morphemes, w: int, max_n: int):
 
 
 def segment(
-    rng, text: str, toks: list[int], wb: list[int], records: list, alone: bool = False
+    rng,
+    text: str,
+    toks: list[int],
+    wb: list[int],
+    records: list,
+    alone: int | bool = 0,
 ):
     morphemes = tokenize_line(text)
     toks.append(BOS)
     wb.append(2)
-    if alone:
+    n_alone = ALONE if alone is True else int(alone)
+    if n_alone > 0:
         for w, (surf, rd, is_ja) in enumerate(morphemes):
             if is_ja and (w == 0 or not morphemes[w - 1][2]):
                 words, hira_parts, _ = span_at(morphemes, w, len(morphemes))
                 if words:
                     span_text = "".join(words)
                     hira = "".join(hira_parts)
-                    for _ in range(ALONE):
+                    for _ in range(n_alone):
                         rec, rb = [BOS], [2]
                         keys = typed_for(rng, hira, len(words), span_text, 0)
                         example(rec, rb, keys, words, 0)
@@ -238,11 +259,11 @@ def segment(
 
 
 def work(job):
-    lines, seed, is_share = job
+    lines, seed, n_alone = job
     rng = random.Random(seed)
     toks, wb, records = [], [], []
     for line in lines:
-        segment(rng, line.rstrip("\n"), toks, wb, records, is_share)
+        segment(rng, line.rstrip("\n"), toks, wb, records, n_alone)
     for rec, rb in records:
         toks.extend(rec)
         wb.extend(rb)
@@ -250,21 +271,11 @@ def work(job):
 
 
 def passes(corpus: Path, split_name: str, without: list[str]) -> dict[str, float]:
-    base = {
-        n: p
-        for n, p in BASE.items()
-        if (
-            corpus / (f"{n}.txt" if split_name == "train" else f"{n}.dev.txt")
-        ).is_file()
-        and (corpus / (f"{n}.txt" if split_name == "train" else f"{n}.dev.txt"))
-        .stat()
-        .st_size
-        > 0
-    }
-    share = {
-        n: s
-        for n, s in SHARE.items()
-        if n not in without
+    active = [
+        n
+        for n in common.SOURCES
+        if n in PASSES
+        and n not in without
         and (
             corpus / (f"{n}.txt" if split_name == "train" else f"{n}.dev.txt")
         ).is_file()
@@ -272,23 +283,18 @@ def passes(corpus: Path, split_name: str, without: list[str]) -> dict[str, float
         .stat()
         .st_size
         > 0
-    }
+    ]
     if split_name == "dev":
-        return {n: 1.0 for n in [*base, *share]}
+        return {n: 1.0 for n in active}
     chars = {
         n: sum(len(l) - 1 for l in open(corpus / f"{n}.txt", encoding="utf-8"))
-        for n in [*base, *share]
+        for n in active
     }
-    total_base = sum(base[n] * chars[n] for n in base)
-    total = total_base / max(0.1, 1.0 - sum(share.values()))
-    out = dict(base) | {
-        n: min(float(MAX_PASSES), s * total / max(1, chars[n]))
-        for n, s in share.items()
-    }
+    out = {n: float(PASSES[n]) for n in active}
     grand = sum(p * chars[n] for n, p in out.items())
     for n, p in out.items():
         print(
-            f"{n}: {chars[n] / 1e6:.2f}M chars, {p:.2f} passes, {100 * p * chars[n] / max(1, grand):.1f} %",
+            f"{n}: {chars[n] / 1e6:.2f}M chars, {p:.2f} passes, {100 * p * chars[n] / max(1, grand):.2f} %",
             flush=True,
         )
     return out
@@ -302,6 +308,7 @@ def jobs(corpus: Path, split_name: str, seed: int, without: list[str]):
         lines = open(path, encoding="utf-8").readlines()
         if not lines:
             continue
+        n_alone = ALONE_PER_SOURCE.get(name, 0) if split_name == "train" else 0
         for k in range(int(p) + (p % 1 > 0)):
             part = (
                 lines if k < int(p) else rng.sample(lines, round(len(lines) * (p % 1)))
@@ -310,7 +317,7 @@ def jobs(corpus: Path, split_name: str, seed: int, without: list[str]):
             rng.shuffle(part)
             for i in range(0, len(part), 20000):
                 n += 1
-                yield part[i : i + 20000], seed * 1_000_003 + n, name in SHARE
+                yield part[i : i + 20000], seed * 1_000_003 + n, n_alone
 
 
 def main(run, split_name, seed, *without):

@@ -11,7 +11,7 @@
   "rms_norm_eps": 1e-5,
   "rope_theta": 10000.0
  },
- "train": ["train.0", "train.1", "train.2", "train.3"],
+ "train": ["train.0", "train.1", "train.2", "train.3", "train.4", "train.5"],
  "tokens": 8e9,
  "micro_batch": 256,
  "accum": 8,

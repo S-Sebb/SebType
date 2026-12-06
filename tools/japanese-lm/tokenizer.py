@@ -12,6 +12,8 @@ import random
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import common
 import sentencepiece as spm
 
 SPECIAL = ["<T>", "<S>", "<E>", "<B>"]
@@ -27,8 +29,9 @@ def main(run):
     rng = random.Random(565)
     sample = data / "tokenizer-sample.txt"
     with open(sample, "w", encoding="utf-8") as out:
-        for f in sorted((data / "corpus").glob("*.txt")):
-            if f.name.endswith(".dev.txt"):
+        for name in common.SOURCES:
+            f = data / "corpus" / f"{name}.txt"
+            if not f.is_file():
                 continue
             with open(f, encoding="utf-8") as fh:
                 for line in fh:
