@@ -429,6 +429,27 @@ class TestTuneCore(unittest.TestCase):
             self.assertEqual(best_t1, 100.0)
             self.assertGreater(best_p.plain_weight, 0.0)
 
+            # End-to-end CLI with --json (regression test for slots=True CoreParams serialization).
+            out_json = Path(tmp) / "summary.json"
+            rc = tune.main(
+                [
+                    "--core",
+                    "--strict-parity",
+                    "--tune-all",
+                    "--json",
+                    str(out_json),
+                    str(dev_dir),
+                    str(dump_dir),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            data = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertIn("shipped", data)
+            dump_rec = data["dumps"][str(dump_dir)]
+            self.assertEqual(dump_rec["parity"]["top1_matches"], 2)
+            self.assertIn("best_same_latency", dump_rec)
+            self.assertIn("best_unconstrained", dump_rec)
+
 
 if __name__ == "__main__":
     unittest.main()

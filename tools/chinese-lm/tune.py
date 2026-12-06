@@ -21,7 +21,7 @@ import math
 import re
 import sys
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 CHINESE_CPP = Path(__file__).resolve().parents[2] / "core/src/chinese.cpp"
@@ -630,7 +630,7 @@ def tune_core(
 
     rank_weights = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0)
     own_ranks = (0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0)
-    plain_weights = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.75, 1.0)
+    plain_weights = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.75, 0.9, 1.0, 1.25, 1.5)
     alone_rank_weights = (0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0)
     alone_own_penalties = (0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0)
     fix_leads = (-1.0, -0.5, 0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0)
@@ -641,6 +641,15 @@ def tune_core(
 
     starts = [
         shipped,
+        replace(
+            shipped,
+            rank_weight=0.75,
+            own_rank=8.0,
+            plain_weight=0.75,
+            own_plain_weight=0.75,
+            alone_rank_weight=1.0,
+            alone_own_penalty=2.0,
+        ),
         replace(
             shipped,
             rank_weight=1.0,
@@ -807,7 +816,12 @@ def tune_core(
             fine_1d(
                 "fix_lead",
                 (-0.25, -0.1, 0.1, 0.25),
-                lambda it: it.ranked and it.fix is not None and it.fix.scored,
+                lambda it: (
+                    it.ranked
+                    and it.fix is not None
+                    and it.fix.scored
+                    and it.fix.edits <= cur.typos
+                ),
                 lo=-2.0,
             )
 
@@ -850,7 +864,7 @@ def _print_per_set(
 def run_core_mode(args: argparse.Namespace) -> int:
     shipped = parse_shipped_params()
     print(f"Shipped constants ({CHINESE_CPP.name}): {shipped.format_short()}")
-    summary_out: dict[str, object] = {"shipped": shipped.__dict__, "dumps": {}}
+    summary_out: dict[str, object] = {"shipped": asdict(shipped), "dumps": {}}
 
     for dump_dir in args.dumps:
         sets = load_core_dump(args.dev, dump_dir, stack=args.stack)
@@ -940,7 +954,7 @@ def run_core_mode(args: argparse.Namespace) -> int:
                 ref_per=sh_per,
             )
             dump_record["best_same_latency"] = {
-                "params": same_p.__dict__,
+                "params": asdict(same_p),
                 "mean_top1": same_t1,
                 "mean_top3": same_t3,
                 "per_set": same_per,
@@ -964,7 +978,7 @@ def run_core_mode(args: argparse.Namespace) -> int:
                     ref_per=sh_per,
                 )
                 dump_record["best_unconstrained"] = {
-                    "params": all_p.__dict__,
+                    "params": asdict(all_p),
                     "mean_top1": all_t1,
                     "mean_top3": all_t3,
                     "per_set": all_per,
