@@ -388,9 +388,10 @@ class Chinese final : public Engine {
 
   bool key(const Key &k) override {
     const bool plain = !k.release && !(k.mods & (mod::Ctrl | mod::Alt | mod::Super));
+    const bool nineKey = keys_ == Keys::NineKey;
     // The PCs' box may have read Rime's list for this key (Windows' server reads the page for every reply) while it
     // still shows the last key's and waits for the model's: that list is no more shown than one never read.
-    if (plain && rime_->composing() && (shownRev_ != rev_ || !modelShown_) && picks(k.sym))
+    if (plain && rime_->composing() && (shownRev_ != rev_ || !modelShown_) && picks(k.sym, nineKey))
       catchUp();
     if (plain && rime_->composing() && modelShown_) {
       // What Rime would commit or highlight is in its own order: the model's list picks and highlights in
@@ -402,8 +403,8 @@ class Chinese final : public Engine {
         return true;
       }
       // A digit past the last page's end picks nothing: Rime's own page isn't the one showing. From the list
-      // shown, not one a correction that came since replaced (#627).
-      if (digit >= 0 && digit < size) {
+      // shown, not one a correction that came since replaced (#627). In 9-key mode digits type pinyin instead.
+      if (!nineKey && digit >= 0 && digit < size) {
         if (start + digit < static_cast<int>(shown_.size())) pick(start + digit);
         return true;
       }
@@ -531,7 +532,22 @@ class Chinese final : public Engine {
     if (field == Field::Password) context_.clear();
     changed();
   }
-  void setKeys(Keys keys, bool landscape) override { rime_->setKeys(keys, landscape); }
+  void setKeys(Keys keys, bool landscape) override {
+    rime_->setKeys(keys, landscape);
+    if (keys_ != keys) {
+      keys_ = keys;
+      changed();
+    }
+  }
+  std::vector<std::string> syllablePrefixes() override { return rime_->syllablePrefixes(); }
+  bool selectSyllablePrefix(int index) override {
+    if (!rime_->selectSyllablePrefix(index)) return false;
+    ++lockGen_;
+    changed();
+    // Refresh shown_ immediately from the locked base list so pre-lock candidates cannot stay visible or be tapped.
+    list(std::max(rime_->pageSize(), 1) * 2, false);
+    return true;
+  }
   void setContext(const std::string &before, const std::string &after, bool selection) override {
     rime_->setContext(before, after, selection);
     context_ = field_ == Field::Password ? std::string{} : before;
@@ -597,6 +613,7 @@ class Chinese final : public Engine {
     int pageSize = 0;
     std::vector<std::string> syllables;  // Rime's, for the input
     bool word = false;                   // Rime's first is a dictionary word for all of it (#503)
+    bool nineKey = false;                // 9-key (T9) digit input: rescore base candidates with plain() (#739)
     bool dump = false;                   // harness dump=1 (#572)
     int scoreCount = 0;
     std::vector<ChineseRankDump::RimeCandidate> dumpRime;
@@ -607,8 +624,10 @@ class Chinese final : public Engine {
     if (sym >= '0' && sym <= '9') return int(sym - '0');
     return sym >= ks::KP_0 && sym <= ks::KP_0 + 9 ? int(sym - ks::KP_0) : -1;
   }
-  // Keys that pick from the list or commit its first.
-  static bool picks(uint32_t sym) { return sym == ks::space || digitOf(sym) > 0 || commitsFirst(sym); }
+  // Keys that pick from the list or commit its first. In 9-key mode digits type pinyin rather than picking.
+  static bool picks(uint32_t sym, bool nineKey = false) {
+    return sym == ks::space || (!nineKey && digitOf(sym) > 0) || commitsFirst(sym);
+  }
 
   // The box or the phone's strip shows the list from before the last key until the model's comes (#450): a key
   // that picks meanwhile waits for it, while the hold lasts, and the list is made again, the model's or, if it
@@ -652,7 +671,7 @@ class Chinese final : public Engine {
 
   // Makes the list shown for the current revision, up to MAX of Rime's: the model's first when it has come,
   // then Rime's others in Rime's order. A candidate of the model's own that Rime has too is Rime's.
-  void list(int max) {
+  void list(int max, bool allowHold = true) {
     std::vector<Item> items;
     std::optional<std::vector<Item>> model;
     {
@@ -660,8 +679,9 @@ class Chinese final : public Engine {
       shownResult_ = results_;
       if (resultRev_ == rev_) model = result_;
       // Until the model's list comes the one shown stays, up to kListWait: a key changes the list once, not to
-      // Rime's and then to the model's (#450, #694, #711).
-      else if (holding()) {
+      // Rime's and then to the model's (#450, #694, #711). In 9-key mode, publish fresh base candidates immediately
+      // so digit edits and syllable locks never display or accept stale pre-edit candidates (#739).
+      else if (allowHold && keys_ != Keys::NineKey && shownLockGen_ == lockGen_ && holding()) {
         heldUntil_ = *waitFrom_ + kListWait;
         return;
       }
@@ -706,8 +726,10 @@ class Chinese final : public Engine {
       if (const auto at = std::ranges::find(items, 0, &Item::rime); at != items.end()) std::rotate(items.begin(), at, at + 1);
     shown_ = std::move(items);
     shownRev_ = rev_;
+    shownLockGen_ = lockGen_;
     shownComposing_ = rime_->composing();
     shownInput_ = rime_->input();
+    shownPreedit_ = rime_->preedit().text();
     modelShown_ = model.has_value();
   }
 
@@ -731,8 +753,13 @@ class Chinese final : public Engine {
     // A list kept from before the last change (#450): the word shown, which Rime's menu may have elsewhere
     // or not at all (then it is committed as the model's own are).
     if (shownRev_ != rev_) {
-      // Made for what was committed since: it can't replace that, and a tap on it does nothing.
-      if (shownComposing_ && !rime_->composing()) return;
+      // Made for what was committed since or before a syllable lock change: a tap on it does nothing.
+      if ((shownComposing_ && !rime_->composing()) || shownLockGen_ != lockGen_) return;
+      // In 9-key mode, reject any tap against a list built for older digits or a different syllable lock/preedit.
+      if (keys_ == Keys::NineKey &&
+          (shownInput_ != rime_->input() || shownPreedit_ != rime_->preedit().text())) {
+        return;
+      }
       const auto rime = rime_->candidates(kTeachCandidates);
       const auto at = std::ranges::find(rime, item.candidate.text, &Candidate::text);
       item.rime = at == rime.end() ? -1 : int(at - rime.begin());
@@ -824,8 +851,13 @@ class Chinese final : public Engine {
       job.input = rime_->input();
       const size_t n = syllables(p.text());
       const int scored = paths_.scoreCount > 0 ? paths_.scoreCount : kScored;
+      const bool alphaInput =
+          std::ranges::all_of(job.input, [](char c) { return (c >= 'a' && c <= 'z') || c == '\''; });
+      const bool nineKeyInput =
+          keys_ == Keys::NineKey && !alphaInput &&
+          std::ranges::all_of(job.input, [](char c) { return (c >= '2' && c <= '9') || c == '\''; });
       if (!text || !whole || job.input.empty() || job.input.size() > zh_lm::MAX_LETTERS ||
-          !std::ranges::all_of(job.input, [](char c) { return (c >= 'a' && c <= 'z') || c == '\''; })) {
+          (!alphaInput && !nineKeyInput)) {
         want(std::nullopt);
         if (wantDump) {
           ChineseRankDump d;
@@ -848,12 +880,20 @@ class Chinese final : public Engine {
         }
         return;
       }
+      job.nineKey = nineKeyInput;
       job.syllables = syllableList(p.text());
       const auto rime = rime_->candidates(scored);
+      const auto isNineKeyWhole = [](const Candidate &c) {
+        if (c.partial) return false;
+        const auto cps = codePoints(c.text);
+        return !cps.empty() && std::ranges::all_of(cps, han);
+      };
       for (size_t i = 0; i < rime.size(); i++)
-        if (wholeInput(rime[i].text, n)) job.rime.push_back(rime[i].text), job.rimeIndex.push_back(int(i));
-      job.word = !rime.empty() && !rime[0].sentence && wholeInput(rime[0].text, n);
-      if (rime_->corrects()) {
+        if (job.nineKey ? isNineKeyWhole(rime[i]) : wholeInput(rime[i].text, n))
+          job.rime.push_back(rime[i].text), job.rimeIndex.push_back(int(i));
+      job.word = !rime.empty() && !rime[0].sentence &&
+                 (job.nineKey ? isNineKeyWhole(rime[0]) : wholeInput(rime[0].text, n));
+      if (!job.nineKey && rime_->corrects()) {
         job.pageSize = rime_->pageSize();
         job.fix = correction(job.input);
       }
@@ -986,6 +1026,32 @@ class Chinese final : public Engine {
   std::vector<Item> rank(zh_lm::Model &model, const Readings &readings, const Job &job, const std::string &context,
                          Converter &t2s, Converter &s2t, std::optional<float> &first, ChineseRankDump *dump = nullptr,
                          std::unordered_map<std::string, float> *plainCache = nullptr) {
+    if (job.nineKey) {
+      std::vector<std::string> texts;
+      std::vector<size_t> charLens;
+      for (const auto &t : job.rime) {
+        texts.push_back(job.traditional ? t2s(t) : t);
+        charLens.push_back(std::max<size_t>(codePoints(texts.back()).size(), 1));
+      }
+      if (texts.empty()) return {};
+      std::vector<float> score = model.plain(context, texts);
+      const bool alone = std::ranges::none_of(codePoints(context), han);
+      const float rankWeight = alone ? kAloneRankWeight : kRankWeight;
+      const float refLen = static_cast<float>(charLens[0]);
+      std::vector<Item> items;
+      for (size_t i = 0; i < texts.size(); i++) {
+        const float lenScale = refLen / static_cast<float>(charLens[i]);
+        score[i] = score[i] * lenScale - rankWeight * std::log1p(float(job.rimeIndex[i]));
+        items.push_back({{job.rime[i], {}}, job.rimeIndex[i], texts[i]});
+      }
+      std::vector<size_t> order(items.size());
+      for (size_t i = 0; i < order.size(); i++) order[i] = i;
+      std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return score[a] > score[b]; });
+      std::vector<Item> out;
+      for (size_t i : order) out.push_back(std::move(items[i]));
+      if (!order.empty()) first = score[order[0]];
+      return out;
+    }
     std::string letters;
     for (char c : job.input)
       if (c != '\'') letters += c;
@@ -1166,18 +1232,22 @@ class Chinese final : public Engine {
   ChineseModelPaths paths_;
   std::function<void()> ready_;
   Field field_ = Field::Text;
+  Keys keys_ = Keys::Letters;
   bool learning_ = true;
   std::string context_;  // the field's text before the composition
   std::string commit_;
 
   // The engine thread's: the revision, and the list last made for it (the one the frontend shows).
   uint64_t rev_ = 0;
+  uint64_t lockGen_ = 0;
   std::vector<Item> shown_;
   uint64_t shownRev_ = ~uint64_t{0};
+  uint64_t shownLockGen_ = 0;
   bool modelShown_ = false;  // shown_ is the model's
   bool paging_ = false;      // page() reads shown_ as it is
   bool shownComposing_ = false;  // shown_ was made for something being typed
   std::string shownInput_;       // Rime's input shown_ was made for
+  std::string shownPreedit_;     // Rime's preedit shown_ was made for (guards 9-key lock/unlock changes)
   int highlight_ = 0;        // in shown_, while it is the model's
   // When the hold that kept shown_ the last time list() ran ends
   std::optional<std::chrono::steady_clock::time_point> heldUntil_;

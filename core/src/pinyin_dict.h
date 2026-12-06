@@ -178,6 +178,32 @@ inline uint32_t packAbbrKey(const uint8_t *inits, size_t len) {
 // Initial IDs (1..26): a,b,c,ch,d,e,f,g,h,j,k,l,m,n,o,p,q,r,s,sh,t,w,x,y,z,zh
 uint8_t initialIdOf(std::string_view s);
 
+// Standard 9-key (T9 / 九宫格) phone keypad mapping: 2=abc .. 9=wxyz (returns 0 for non-letters).
+constexpr char letterToNineKey(char c) {
+  switch (c) {
+    case 'a': case 'b': case 'c': return '2';
+    case 'd': case 'e': case 'f': return '3';
+    case 'g': case 'h': case 'i': return '4';
+    case 'j': case 'k': case 'l': return '5';
+    case 'm': case 'n': case 'o': return '6';
+    case 'p': case 'q': case 'r': case 's': return '7';
+    case 't': case 'u': case 'v': return '8';
+    case 'w': case 'x': case 'y': case 'z': return '9';
+    default: return 0;
+  }
+}
+
+inline std::string toNineKeyDigits(std::string_view s) {
+  std::string out;
+  out.reserve(s.size());
+  for (char c : s) {
+    const char d = letterToNineKey(c);
+    if (!d) return {};
+    out.push_back(d);
+  }
+  return out;
+}
+
 struct LatinMatch {
   std::string_view text;
   float score;

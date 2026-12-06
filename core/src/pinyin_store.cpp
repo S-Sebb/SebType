@@ -453,6 +453,7 @@ void UserStore::rebuildIndex() {
   codePrefixes_.clear();
   byAbbr_.clear();
   byCompact_.clear();
+  byNineKeyCompact_.clear();
   syncedByCode_.clear();
   customByCode_.clear();
 
@@ -463,11 +464,13 @@ void UserStore::rebuildIndex() {
     customByCode_[ce.code].push_back(ce);
     UserMatch m{ce.text, ce.code, 0, 0, ce.weight, true, true};
     byCompact_[ce.compact].push_back(m);
+    if (const std::string nk = toNineKeyDigits(ce.compact); !nk.empty()) byNineKeyCompact_[nk].push_back(m);
   }
   for (const auto &ce : userWords_) {
     customByCode_[ce.code].push_back(ce);
     UserMatch m{ce.text, ce.code, 0, 0, ce.weight, false, false};
     byCompact_[ce.compact].push_back(m);
+    if (const std::string nk = toNineKeyDigits(ce.compact); !nk.empty()) byNineKeyCompact_[nk].push_back(m);
   }
 
   std::unordered_set<std::string> allCodes;
@@ -489,6 +492,7 @@ void UserStore::rebuildIndex() {
     });
   };
   for (auto &[k, v] : byCompact_) sortMatches(v);
+  for (auto &[k, v] : byNineKeyCompact_) sortMatches(v);
 }
 
 void UserStore::updateCodeIndex(const std::string &code) {
@@ -701,6 +705,11 @@ std::vector<UserMatch> UserStore::lookupAbbr(uint32_t abbrKey) const {
 std::vector<UserMatch> UserStore::lookupCustomCode(const std::string &compactCode) const {
   auto it = byCompact_.find(compactCode);
   return it == byCompact_.end() ? std::vector<UserMatch>{} : it->second;
+}
+
+std::vector<UserMatch> UserStore::lookupNineKeyCustomCode(const std::string &digits) const {
+  auto it = byNineKeyCompact_.find(digits);
+  return it == byNineKeyCompact_.end() ? std::vector<UserMatch>{} : it->second;
 }
 
 }  // namespace sebtype::pinyin

@@ -82,6 +82,10 @@ class Engine {
   virtual std::vector<std::string> charReadings(char32_t /*cp*/) const { return {}; }
   virtual void setField(Field /*field*/) {}
   virtual void setKeys(Keys /*keys*/, bool /*landscape*/) {}
+  // 9-key (T9 / 九宫格) syllable-prefix disambiguation sidebar (#739): ordered valid syllable prefixes for
+  // the current unlocked digit span, and locking one by index (advancing the sidebar to the next span).
+  virtual std::vector<std::string> syllablePrefixes() { return {}; }
+  virtual bool selectSyllablePrefix(int /*index*/) { return false; }
   // English: the keys' rectangles, and the field's text around the cursor whenever it changed other than by
   // this engine's commits and the keys it was given (focus, a cursor move, the app's own edit): before it,
   // the start of what follows it, and whether text is selected.
