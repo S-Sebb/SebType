@@ -10,8 +10,6 @@
 //   mode=pc|touch       input protocol (default: pc)
 //   convert=0|1         press Space after typing keys in mode=pc (default: 1 for pc, 0 for touch)
 //   top=N               candidate list depth to inspect for rank (default: 10)
-//   dataFile=PATH       optional external Mozc dictionary file (empty: built-in OSS data)
-//   rimeUserDir=PATH    optional folder for rime_ice.custom.yaml page_size (default: 6)
 //
 // SET: lines of context<TAB>keys<TAB>target<TAB>note (make_sets.py).
 // OUT: one line per item: rank<TAB>keys<TAB>target<TAB>first three candidates joined by |
@@ -38,8 +36,6 @@ struct Options {
     std::string mode = "pc";
     int convert = -1;  // -1 = auto (1 for pc, 0 for touch)
     int top = 10;
-    std::string dataFile;
-    std::string rimeUserDir;
 };
 
 std::vector<std::string> split(const std::string &s, char sep) {
@@ -208,8 +204,6 @@ int main(int argc, char **argv) {
         if (kv[0] == "mode") opt.mode = kv[1];
         else if (kv[0] == "convert") opt.convert = std::stoi(kv[1]);
         else if (kv[0] == "top") opt.top = std::stoi(kv[1]);
-        else if (kv[0] == "dataFile") opt.dataFile = kv[1];
-        else if (kv[0] == "rimeUserDir") opt.rimeUserDir = kv[1];
         else {
             std::cerr << "unknown option: " << kv[0] << "\n";
             return 2;
@@ -224,8 +218,6 @@ int main(int argc, char **argv) {
 
     sebtype::MozcPaths paths;
     paths.profileDir = argv[1];
-    paths.rimeUserDir = opt.rimeUserDir;
-    paths.dataFile = opt.dataFile;
     paths.touch = touch;
 
     auto engine = sebtype::makeMozc(paths);
@@ -254,6 +246,7 @@ int main(int argc, char **argv) {
         const auto f = split(line, '\t');
         if (f.size() < 3) continue;
         const std::string &context = f[0], &keys = f[1], &target = f[2];
+        const std::string note = f.size() > 3 ? f[3] : std::string{};
 
         engine->clear();
         (void)engine->takeCommit();
@@ -262,20 +255,52 @@ int main(int argc, char **argv) {
         std::vector<std::string> list;
         if (keys.empty()) {
             if (touch) {
-                // Prime Mozc's session history with the trailing context, then commit (timed) so
-                // Mozc's zero_query_suggestion triggers fairly as on a mobile keyboard after a commit.
-                const auto cps = tailJapaneseContext(context);
-                for (uint32_t cp : cps) {
-                    sebtype::Key k;
-                    k.sym = (cp > 0x20 && cp < 0x7f) || (cp >= 0xa0 && cp < 0x100) ? cp : (0x1000000u + cp);
-                    engine->key(k);
+                // Prime Mozc's session history as a real mobile user does: type the preceding word's
+                // romaji (from note="romaji|surface"), then commit the matching candidate via selectAt()
+                // (timed) so Mozc's zero-query bigram predictor gets a valid (history_key, history_value).
+                const auto sep = note.find('|');
+                if (sep != std::string::npos && sep > 0 && sep + 1 < note.size()) {
+                    const std::string prevRomaji = note.substr(0, sep);
+                    const std::string prevSurface = note.substr(sep + 1);
+                    for (char c : prevRomaji) {
+                        sebtype::Key k;
+                        k.sym = static_cast<unsigned char>(c);
+                        engine->key(k);
+                    }
+                    const auto prevCands = engine->candidates(20);
+                    int pick = -1;
+                    for (int idx = 0; idx < static_cast<int>(prevCands.size()); ++idx) {
+                        if (cleanCandidate(prevCands[idx].text) == prevSurface) {
+                            pick = idx;
+                            break;
+                        }
+                    }
+                    const auto t0 = clock::now();
+                    if (pick >= 0) {
+                        engine->selectAt(pick);
+                    } else if (!prevCands.empty()) {
+                        engine->selectAt(0);
+                    } else {
+                        engine->flush();
+                    }
+                    (void)engine->takeCommit();
+                    list = collectTouchCandidates(*engine, opt.top);
+                    const double us = std::chrono::duration<double, std::micro>(clock::now() - t0).count();
+                    keysOut << "next " << us << "\n";
+                } else {
+                    const auto cps = tailJapaneseContext(context);
+                    for (uint32_t cp : cps) {
+                        sebtype::Key k;
+                        k.sym = (cp > 0x20 && cp < 0x7f) || (cp >= 0xa0 && cp < 0x100) ? cp : (0x1000000u + cp);
+                        engine->key(k);
+                    }
+                    const auto t0 = clock::now();
+                    engine->flush();
+                    (void)engine->takeCommit();
+                    list = collectTouchCandidates(*engine, opt.top);
+                    const double us = std::chrono::duration<double, std::micro>(clock::now() - t0).count();
+                    keysOut << "next " << us << "\n";
                 }
-                const auto t0 = clock::now();
-                engine->flush();
-                (void)engine->takeCommit();
-                list = collectTouchCandidates(*engine, opt.top);
-                const double us = std::chrono::duration<double, std::micro>(clock::now() - t0).count();
-                keysOut << "next " << us << "\n";
             } else {
                 const auto t0 = clock::now();
                 list = collectPcCandidates(*engine, false, opt.top);

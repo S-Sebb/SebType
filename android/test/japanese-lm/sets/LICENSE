@@ -17,6 +17,6 @@ zero-GPL). None of it is the user's own words or userdb. Each file keeps its sou
 - Supplemental lexical/variant/typo items draw from held-out test documents of Japanese Wikipedia
   (wikimedia/wikipedia 20231101.ja, commit b04c8d1ceb2f5cd4588862100d08de323dccfbaa), Japanese
   Wikibooks, and Japanese Wikiquote (dumps of 2026-11-01), Creative Commons Attribution-ShareAlike 4.0.
-- mozc-words.tsv is derived from ../mozc-words.tsv (Apache-2.0, ../../../../LICENSE-SebType).
+- mozc-words.tsv is derived from ../../mozc-words.tsv (Apache-2.0, ../../../../LICENSE-SebType).
 - Readings, morpheme annotations, romaji variants and typos are generated with SudachiPy and
   SudachiDict-core (Apache-2.0) and SebType's make_sets.py (Apache-2.0, ../../../../LICENSE-SebType).

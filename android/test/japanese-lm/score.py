@@ -70,11 +70,17 @@ def morphemes_right(target: str, morphemes: list[str], top1: str) -> int:
     return right
 
 
-def percentile(xs: list[float], p: float) -> float:
+def percentile(xs: list[float], p: float) -> float | None:
     if not xs:
-        return 0.0
+        return None
     s = sorted(xs)
     return round(s[min(len(s) - 1, int(len(s) * p))] / 1000.0, 2)
+
+
+def latency_pair(xs: list[float]) -> list[float] | None:
+    if not xs:
+        return None
+    return [percentile(xs, 0.5), percentile(xs, 0.95)]
 
 
 def parse_keys_file(path: Path) -> tuple[list[float], list[float], list[float], int]:
@@ -168,14 +174,18 @@ def summarise(out: str | Path, sets: str | Path = SETS) -> dict:
                 nxts.extend(n_us)
                 rss = max(rss, r_kb)
 
-        s["key_ms"] = [percentile(keys, 0.5), percentile(keys, 0.95)]
-        s["convert_ms"] = [percentile(converts, 0.5), percentile(converts, 0.95)]
-        s["next_ms"] = [percentile(nxts, 0.5), percentile(nxts, 0.95)]
+        s["key_ms"] = latency_pair(keys)
+        s["convert_ms"] = latency_pair(converts)
+        s["next_ms"] = latency_pair(nxts)
         s["rss_mb"] = round(rss / 1024)
     return summary
 
 
-def latency_within_tol(x: float, y: float) -> bool:
+def latency_within_tol(x: float | None, y: float | None) -> bool:
+    if x is None and y is None:
+        return True
+    if x is None or y is None:
+        return False
     if x == 0.0 and y == 0.0:
         return True
     limit = max(LATENCY_REL_TOL * max(x, y), LATENCY_FLOOR_MS)
@@ -220,7 +230,13 @@ def compare(a: str | Path, b: str | Path) -> int:
 
     for st in sa:
         for metric in ("key_ms", "convert_ms", "next_ms"):
-            for p, (x, y) in zip(("p50", "p95"), zip(sa[st][metric], sb[st][metric])):
+            va, vb = sa[st].get(metric), sb[st].get(metric)
+            if va is None and vb is None:
+                continue
+            if va is None or vb is None:
+                print(f"{st}: {metric} {va} vs {vb}")
+                return 1
+            for p, (x, y) in zip(("p50", "p95"), zip(va, vb)):
                 if not latency_within_tol(x, y):
                     print(f"{st}: {metric} {p} {x} vs {y} ms")
                     return 1
@@ -238,64 +254,86 @@ def table(a: str | Path, b: str | Path) -> str:
     s0 = stacks[0]
     rows = []
 
-    def has_set(name: str) -> bool:
-        return all(name in sa[s] for s in stacks)
+    def any_stack(name: str) -> str | None:
+        return next((s for s in stacks if name in sa[s]), None)
+
+    def cell(s: str, name: str, fmt) -> str:
+        return fmt(sa[s][name]) if name in sa[s] else "—"
+
+    def fmt_lat(s: str, metric: str) -> str:
+        va, vb = sa[s].get(metric), sb[s].get(metric)
+        if va is None:
+            return "—"
+        r2 = f" ({vb[0]} / {vb[1]})" if vb is not None else ""
+        return f"{va[0]} / {va[1]}{r2}"
 
     def row(label: str, fn):
         rows.append(f"| {label} | " + " | ".join(fn(s) for s in stacks) + " |")
 
     for src in ("chat", "news"):
         name = f"sent-{src}"
-        if not has_set(name):
+        ref_s = any_stack(name)
+        if not ref_s:
             continue
-        n = sa[s0][name]["items"]
+        n = sa[ref_s][name]["items"]
         row(
-            f"Sentence top-1 / top-3 / page-1 ({src}, {n})",
-            lambda s, nm=name: (
-                f"{sa[s][nm]['top1']} / {sa[s][nm]['top3']} / {sa[s][nm]['page1']} %"
+            f"Sentence top-1 / top-3* / page-1* ({src}, {n})",
+            lambda s, nm=name: cell(
+                s, nm, lambda m: f"{m['top1']} / {m['top3']} / {m['page1']} %"
             ),
         )
         row(
             f"… morpheme acc / CER / short ({src})",
-            lambda s, nm=name: (
-                f"{sa[s][nm].get('morpheme_acc', 0.0)} % / {sa[s][nm]['cer']} % / {sa[s][nm].get('short', 0.0)} %"
+            lambda s, nm=name: cell(
+                s,
+                nm,
+                lambda m: (
+                    f"{m.get('morpheme_acc', 0.0)} % / {m['cer']} % / {m.get('short', 0.0)} %"
+                ),
             ),
         )
 
     for src in ("chat", "news"):
         name = f"long-{src}"
-        if not has_set(name):
+        ref_s = any_stack(name)
+        if not ref_s:
             continue
-        n = sa[s0][name]["items"]
+        n = sa[ref_s][name]["items"]
         row(
             f"Long sentence top-1 / morpheme acc / CER / short (25-55 chars, {src}, {n})",
-            lambda s, nm=name: (
-                f"{sa[s][nm]['top1']} % / {sa[s][nm].get('morpheme_acc', 0.0)} % / "
-                f"{sa[s][nm]['cer']} % / {sa[s][nm].get('short', 0.0)} %"
+            lambda s, nm=name: cell(
+                s,
+                nm,
+                lambda m: (
+                    f"{m['top1']} % / {m.get('morpheme_acc', 0.0)} % / "
+                    f"{m['cer']} % / {m.get('short', 0.0)} %"
+                ),
             ),
         )
 
     for src in ("chat", "news"):
         name = f"predict-{src}"
-        if not has_set(name):
+        ref_s = any_stack(name)
+        if not ref_s:
             continue
-        n = sa[s0][name]["items"]
+        n = sa[ref_s][name]["items"]
         row(
             f"Prefix prediction top-1 / top-3 / page-1 (2-5 mora, {src}, {n})",
-            lambda s, nm=name: (
-                f"{sa[s][nm]['top1']} / {sa[s][nm]['top3']} / {sa[s][nm]['page1']} %"
+            lambda s, nm=name: cell(
+                s, nm, lambda m: f"{m['top1']} / {m['top3']} / {m['page1']} %"
             ),
         )
 
     for src in ("chat", "news"):
         name = f"next-{src}"
-        if not has_set(name):
+        ref_s = any_stack(name)
+        if not ref_s:
             continue
-        n = sa[s0][name]["items"]
+        n = sa[ref_s][name]["items"]
         row(
             f"Next word top-1 / top-3 / page-1 (zero-query, {src}, {n})",
-            lambda s, nm=name: (
-                f"{sa[s][nm]['top1']} / {sa[s][nm]['top3']} / {sa[s][nm]['page1']} %"
+            lambda s, nm=name: cell(
+                s, nm, lambda m: f"{m['top1']} / {m['top3']} / {m['page1']} %"
             ),
         )
 
@@ -304,13 +342,16 @@ def table(a: str | Path, b: str | Path) -> str:
         ("proper-nouns", "Proper nouns top-1 / top-3 / page-1 / CER"),
         ("hiragana-stay", "Hiragana-stay top-1 / top-3 / page-1 / CER"),
     ):
-        if not has_set(name):
+        ref_s = any_stack(name)
+        if not ref_s:
             continue
-        n = sa[s0][name]["items"]
+        n = sa[ref_s][name]["items"]
         row(
             f"{title} ({n})",
-            lambda s, nm=name: (
-                f"{sa[s][nm]['top1']} / {sa[s][nm]['top3']} / {sa[s][nm]['page1']} % ({sa[s][nm]['cer']} %)"
+            lambda s, nm=name: cell(
+                s,
+                nm,
+                lambda m: f"{m['top1']} / {m['top3']} / {m['page1']} % ({m['cer']} %)",
             ),
         )
 
@@ -318,55 +359,53 @@ def table(a: str | Path, b: str | Path) -> str:
         ("romaji-variants", "Romaji variants top-1 / top-3 / page-1"),
         ("typo", "Typo correction top-1 / top-3 / page-1"),
     ):
-        if not has_set(name):
+        ref_s = any_stack(name)
+        if not ref_s:
             continue
-        n = sa[s0][name]["items"]
+        n = sa[ref_s][name]["items"]
         row(
             f"{title} ({n})",
-            lambda s, nm=name: (
-                f"{sa[s][nm]['top1']} / {sa[s][nm]['top3']} / {sa[s][nm]['page1']} %"
+            lambda s, nm=name: cell(
+                s, nm, lambda m: f"{m['top1']} / {m['top3']} / {m['page1']} %"
             ),
         )
-        for k in sa[s0][name].get("top1_by_kind", {}):
+        for k in sa[ref_s][name].get("top1_by_kind", {}):
             row(
                 f"… top-1, {k}",
-                lambda s, nm=name, kk=k: f"{sa[s][nm]['top1_by_kind'][kk]} %",
+                lambda s, nm=name, kk=k: cell(
+                    s, nm, lambda m, kkk=kk: f"{m['top1_by_kind'][kkk]} %"
+                ),
             )
 
-    if has_set("mozc-words"):
-        n = sa[s0]["mozc-words"]["items"]
+    ref_mw = any_stack("mozc-words")
+    if ref_mw:
+        n = sa[ref_mw]["mozc-words"]["items"]
         row(
             f"Mozc sanity words top-1 / top-3 / page-1 ({n})",
-            lambda s: (
-                f"{sa[s]['mozc-words']['top1']} / {sa[s]['mozc-words']['top3']} / "
-                f"{sa[s]['mozc-words']['page1']} %"
+            lambda s: cell(
+                s,
+                "mozc-words",
+                lambda m: f"{m['top1']} / {m['top3']} / {m['page1']} %",
             ),
         )
 
     row(
         "Per key, ms p50 / p95 (run 2 in brackets)",
-        lambda s: (
-            f"{sa[s]['key_ms'][0]} / {sa[s]['key_ms'][1]} ({sb[s]['key_ms'][0]} / {sb[s]['key_ms'][1]})"
-        ),
+        lambda s: fmt_lat(s, "key_ms"),
     )
     row(
         "Space convert, ms p50 / p95 (run 2 in brackets)",
-        lambda s: (
-            f"{sa[s]['convert_ms'][0]} / {sa[s]['convert_ms'][1]} "
-            f"({sb[s]['convert_ms'][0]} / {sb[s]['convert_ms'][1]})"
-        ),
+        lambda s: fmt_lat(s, "convert_ms"),
     )
     row(
         "Zero-query next-word, ms p50 / p95 (run 2 in brackets)",
-        lambda s: (
-            f"{sa[s]['next_ms'][0]} / {sa[s]['next_ms'][1]} "
-            f"({sb[s]['next_ms'][0]} / {sb[s]['next_ms'][1]})"
-        ),
+        lambda s: fmt_lat(s, "next_ms"),
     )
     row("Peak RSS (VmHWM)", lambda s: f"{sa[s]['rss_mb']} MB")
 
     head = "| Measure (set, items) | " + " | ".join(STACKS[s] for s in stacks) + " |"
-    md = "\n".join([head, "|---|" + "---|" * len(stacks)] + rows)
+    note = "\n*In PC mode, multi-segment top-3 / page-1 alternatives vary only the focused first segment."
+    md = "\n".join([head, "|---|" + "---|" * len(stacks)] + rows) + note
     print(md)
     return md
 
@@ -442,13 +481,23 @@ def bar(path: str | Path, cand: str | None = None, base: str | None = None) -> b
                 1,
             )
         )
-    for k in ("key_ms", "convert_ms", "next_ms"):
-        if k in ours and k in ref_pc and ref_pc[k][1] > 0:
+    # Gate key_ms and convert_ms against base (ref/mozc-pc), and next_ms against touch (ref/mozc-touch).
+    latency_refs = (
+        ("key_ms", ref_pc, base),
+        ("convert_ms", ref_pc, base),
+        ("next_ms", ref_touch, "touch" if ref_touch is not ref_pc else base),
+    )
+    for k, ref_stack, ref_label in latency_refs:
+        ours_v = ours.get(k)
+        base_v = ref_stack.get(k)
+        if ours_v is not None and base_v is not None and base_v[1] > 0:
             limit = max(
-                round(ref_pc[k][1] * BAR_TIME, 2),
-                round(ref_pc[k][1] + LATENCY_FLOOR_MS, 2),
+                round(base_v[1] * BAR_TIME, 2),
+                round(base_v[1] + LATENCY_FLOOR_MS, 2),
             )
-            checks.append((f"{k} p95 <= {base} x {BAR_TIME}", ours[k][1], limit, -1))
+            checks.append(
+                (f"{k} p95 <= {ref_label} x {BAR_TIME}", ours_v[1], limit, -1)
+            )
 
     ok = True
     for label, value, limit, sign in checks:
@@ -478,7 +527,7 @@ def bar(path: str | Path, cand: str | None = None, base: str | None = None) -> b
             if l
         ]
         for line in reported_path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
+            if not line.strip() or line.lstrip().startswith("#"):
                 continue
             fields = line.split("\t")
             context, text = fields[0], fields[1]

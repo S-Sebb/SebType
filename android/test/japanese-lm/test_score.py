@@ -219,6 +219,47 @@ class ScoreTests(unittest.TestCase):
             )
             self.assertFalse(score.bar(s_path, "ja-core", "mozc-pc"))
 
+            # When mozc-pc omits next_ms (None), bar() must still gate ja-core next_ms against mozc-touch.
+            pc_no_next = json.loads(json.dumps(base_metrics))
+            pc_no_next["next_ms"] = None
+            slow_next = json.loads(json.dumps(base_metrics))
+            slow_next["next_ms"] = [1.0, 2.0]  # > 0.8 * 1.25 = 1.0 -> FAIL
+            s_path.write_text(
+                json.dumps(
+                    {
+                        "mozc-pc": pc_no_next,
+                        "mozc-touch": base_metrics,
+                        "ja-core": slow_next,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertFalse(score.bar(s_path, "ja-core", "mozc-pc"))
+
+    def test_unmeasured_latency_is_none_and_renders_dash(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sets_dir = root / "sets"
+            set_rows = {"sent-chat": [("", "a", "あ", "あ")]}
+            out_rows = {"sent-chat": [(0, "a", "あ", "あ")]}
+            s1 = _write_run(
+                root / "r1",
+                sets_dir,
+                "mozc-touch",
+                set_rows,
+                out_rows,
+                {"sent-chat": ["key 500", "rss_kb 2048"]},
+            )
+            d1 = json.loads(s1.read_text(encoding="utf-8"))["mozc-touch"]
+            self.assertIsNone(d1["convert_ms"])
+            self.assertIsNone(d1["next_ms"])
+            self.assertEqual(score.compare(s1, s1), 0)
+            md = score.table(s1, s1)
+            self.assertIn("| Space convert, ms p50 / p95 (run 2 in brackets) | — |", md)
+            self.assertIn(
+                "| Zero-query next-word, ms p50 / p95 (run 2 in brackets) | — |", md
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

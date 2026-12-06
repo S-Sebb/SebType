@@ -611,16 +611,19 @@ def load_tatoeba(src: Path, target_split: str) -> list[str]:
     files = sorted((src / "tatoeba").glob("jpn_sentences_detailed*.tsv.bz2"))
     if not files:
         raise SystemExit(f"missing tatoeba export in {src / 'tatoeba'}")
-    out = []
+    out, seen = [], set()
     with bz2.open(files[-1], "rt", encoding="utf-8") as f:
         for line in f:
             parts = line.rstrip("\n").split("\t")
             if len(parts) < 3:
                 continue
-            if split("tatoeba", parts[0]) != target_split:
-                continue
             c = clean_line(parts[2])
-            if c:
+            if not c or c in seen:
+                continue
+            seen.add(c)
+            # Hash on normalized text (not Tatoeba ID) so duplicate sentences under different IDs
+            # always land in the same split (guaranteed zero train/dev/test text leakage).
+            if split("tatoeba", c) == target_split:
                 out.append(c)
     return out
 
@@ -912,32 +915,42 @@ def extract_predict(rng, tokenizer, texts: list[str]):
 
 
 def extract_next(rng, tokenizer, texts: list[str], per_text: int):
-    """Next meaningful word after context (empty keys)."""
+    """Next meaningful word after context (empty keys).
+
+    Stores the immediately preceding Sudachi morpheme's `romaji|surface` in the note column so
+    jabench (mode=touch) can commit that word via romaji + selectAt() as a real mobile user does,
+    giving Mozc's zero-query bigram predictor a valid (history_key, history_value) segment.
+    """
     out = []
     for text in texts:
         ms = list(tokenizer.tokenize(text, sudachipy.SplitMode.B))
         at = 0
         here = []
-        for m in ms:
+        for idx, m in enumerate(ms):
             surf = m.surface()
             pos = m.part_of_speech()
             if (
-                at >= 3
-                and len(surf) >= 2
-                and len(surf) <= 8
+                idx > 0
+                and at >= 3
+                and 2 <= len(surf) <= 8
                 and RE_JA_CLAUSE.fullmatch(surf)
                 and pos[0]
                 in ("名詞", "動詞", "形容詞", "形状詞", "副詞", "接続詞", "助動詞")
-                and (
-                    RE_KANJI.search(surf)
-                    or RE_KATA_ONLY.fullmatch(surf)
-                    or len(surf) >= 2
-                )
             ):
                 ctx = text[max(0, at - CONTEXT) : at]
-                # Context should end with a Japanese char (not bare whitespace/ASCII)
-                if ctx and RE_JA_CHAR.search(ctx[-1]):
-                    here.append((ctx, surf))
+                prev = ms[idx - 1]
+                prev_surf = prev.surface()
+                prev_hira = morpheme_hira(prev)
+                prev_rom = hira_to_romaji(prev_hira) if prev_hira else None
+                if (
+                    ctx
+                    and RE_JA_CHAR.search(ctx[-1])
+                    and prev_surf
+                    and prev_rom
+                    and prev_rom.isascii()
+                    and "|" not in prev_surf
+                ):
+                    here.append((ctx, surf, f"{prev_rom}|{prev_surf}"))
             at += len(surf)
         if here:
             out.extend(rng.sample(here, min(per_text, len(here))))
@@ -1371,7 +1384,7 @@ def main():
     reported = []
     if not dev and reported_path.is_file():
         for line in reported_path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
+            if not line.strip() or line.lstrip().startswith("#"):
                 continue
             f = line.split("\t")
             ctx, target = f[0], f[1]
@@ -1428,10 +1441,11 @@ def main():
         pred = unique(preds, int(400 * scale), lambda x: (x[1], x[2]))
         write_tsv(out / f"{prefix}predict-{domain}.tsv", pred)
 
-        # 4. next-chat / next-news: empty keys after context
-        nxt = unique(nxts, int(n_next * scale), lambda x: x)
+        # 4. next-chat / next-news: empty keys after context (note holds prev_romaji|prev_surface)
+        nxt = unique(nxts, int(n_next * scale), lambda x: (x[0], x[1]))
         write_tsv(
-            out / f"{prefix}next-{domain}.tsv", [(ctx, "", w, "") for ctx, w in nxt]
+            out / f"{prefix}next-{domain}.tsv",
+            [(ctx, "", w, prev_note) for ctx, w, prev_note in nxt],
         )
 
         # Keep remaining clauses (from tail) for romaji-variants and typo so they don't duplicate sent-*

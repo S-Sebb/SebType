@@ -17,6 +17,11 @@ cd "$(dirname "$0")/../../.."
 source tools/lib.sh
 here=android/test/japanese-lm
 
+if (($# == 0)); then
+  echo "usage: bench.sh RUN_NAME [STACK...] | bench.sh --dev DEV_DIR OUT_DIR [STACK...]" >&2
+  exit 2
+fi
+
 if [[ ! ${JAPANESE_IN_CONTAINER:-} ]]; then
   fedora_container -v "$BAZEL_CACHE:$BAZEL_CACHE"
   ((${#container[@]})) ||
@@ -46,13 +51,14 @@ RUN dnf -y --setopt=throttle=35M install cmake ninja-build protobuf-devel && dnf
     ANDROID_NDK_HOME="$ndk_home" SEBTYPE_MOZC_LIB="${SEBTYPE_MOZC_LIB:-}" \
     JAPANESE_JOBS="${JAPANESE_JOBS:-16}" \
     "$here/bench.sh" "$@" >&2
-  [[ $1 == --dev ]] && exit
+  [[ ${1:-} == --dev ]] && exit
   printf '%s\n' "$TASK_OUT/japanese/$1"/*.tsv "$TASK_OUT/japanese/$1/summary.json"
   exit
 fi
 
 dev=
-if [[ $1 == --dev ]]; then
+if [[ ${1:-} == --dev ]]; then
+  (($# >= 3)) || { echo "usage: bench.sh --dev DEV_DIR OUT_DIR [STACK...]" >&2; exit 2; }
   dev=$2
   out=$3
   shift 3
@@ -65,6 +71,17 @@ stacks=("$@")
 
 mkdir -p "$out"
 rm -f "$out"/*.tsv "$out"/*.keys
+: > "$out/build.log"
+: > "$out/run.log"
+
+cache_mozc_lib() {
+  local src_so=$1 dest_dir=$2 hash=$3 tmp
+  mkdir -p "$(dirname "$dest_dir")"
+  tmp=$(mktemp -d "$(dirname "$dest_dir")/.tmp.$hash.XXXXXX")
+  install -pm 755 "$src_so" "$tmp/libsebtype-mozc.so"
+  touch "$tmp/.ready"
+  mv -T "$tmp" "$dest_dir" 2>/dev/null || rm -rf "$tmp"
+}
 
 # Locate or build libsebtype-mozc.so, reusing cached Mozc builds from $CACHE / $BAZEL_CACHE.
 mozc_lib=${SEBTYPE_MOZC_LIB:-}
@@ -75,22 +92,14 @@ if [[ -z $mozc_lib ]]; then
   if [[ -f $mozc_cache/.ready && -s $mozc_cache/libsebtype-mozc.so ]]; then
     mozc_lib=$mozc_cache/libsebtype-mozc.so
   elif [[ -f $rpm_cache/.ready && -s $rpm_cache/libsebtype-mozc.so ]]; then
-    mkdir -p "$CACHE/japanese-lm"
-    tmp=$(mktemp -d "$CACHE/japanese-lm/.tmp.$mozc_hash.XXXXXX")
-    install -pm 755 "$rpm_cache/libsebtype-mozc.so" "$tmp/libsebtype-mozc.so"
-    touch "$tmp/.ready"
-    mv -T "$tmp" "$mozc_cache" 2>/dev/null || rm -rf "$tmp"
+    cache_mozc_lib "$rpm_cache/libsebtype-mozc.so" "$mozc_cache" "$mozc_hash"
     mozc_lib=$mozc_cache/libsebtype-mozc.so
   else
     source tools/mozc-bazel.sh
     echo "bench.sh: building libsebtype-mozc.so (hash=$mozc_hash)..." >> "$out/build.log"
     mozc_bazel oss_linux build //sebtype:libsebtype-mozc.so >> "$out/build.log" 2>&1
     built_so=$(mozc_files oss_linux //sebtype:libsebtype-mozc.so | head -1)
-    mkdir -p "$CACHE/japanese-lm"
-    tmp=$(mktemp -d "$CACHE/japanese-lm/.tmp.$mozc_hash.XXXXXX")
-    install -pm 755 "$built_so" "$tmp/libsebtype-mozc.so"
-    touch "$tmp/.ready"
-    mv -T "$tmp" "$mozc_cache" 2>/dev/null || rm -rf "$tmp"
+    cache_mozc_lib "$built_so" "$mozc_cache" "$mozc_hash"
     mozc_lib=$mozc_cache/libsebtype-mozc.so
   fi
 fi
@@ -144,7 +153,10 @@ job_args=()
 for set_path in "${sets[@]}"; do
   [[ $set_path == *wikinews-articles.tsv ]] && continue
   name=$(basename "$set_path" .tsv)
+  kind=${name#dev-}
   for stack in "${stacks[@]}"; do
+    # PC Mozc has no zero-query next-word predictor; skip next-* rather than recording empty timings.
+    [[ $stack == mozc-pc && $kind == next-* ]] && continue
     job_args+=("$stack" "$set_path" "$name")
   done
 done
