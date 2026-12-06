@@ -149,7 +149,7 @@ stable_sonames() {
   local requires
   requires=$(rpm -q --requires sebtype) || return 1
   ! grep '\.so' <<<"$requires" |
-    grep -vE '^(libc|libm|libstdc\+\+|libgcc_s)\.so\.[0-9]+\(|^libFcitx5(Core|Config|Utils)\.so|^libpng16\.so\.16\(|^libfontconfig\.so\.1\('
+    grep -vE '^(libc|libm|libstdc\+\+|libgcc_s|ld-linux-x86-64)\.so\.[0-9]+\(|^libFcitx5(Core|Config|Utils)\.so|^libpng16\.so\.16\(|^libfontconfig\.so\.1\('
 }
 check stable-sonames stable_sonames
 

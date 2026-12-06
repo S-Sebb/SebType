@@ -5,24 +5,12 @@ name: Configurator
 
 on:
   workflow_dispatch:
-  workflow_call:  # windows-setup.yml packs the exe into SebType's setup
-  pull_request:
-    paths:
-      - pc/configurator/**
-      - pc/windows/setup/start-setup.ps1
-      - pc/icons/**
-      - art/make-icon.py
-      - art/icon.png
-      - .github/workflows/configurator.yml
-  push:
-    branches: [main]
-    paths:
-      - pc/configurator/**
-      - pc/windows/setup/start-setup.ps1
-      - pc/icons/**
-      - art/make-icon.py
-      - art/icon.png
-      - .github/workflows/configurator.yml
+  workflow_call:  # windows-setup.yml calls this on PRs/pushes touching Configurator or Windows (#727)
+
+# Static prefix: in workflow_call, github.workflow inherits the caller's name, which would clash with its group.
+concurrency:
+  group: configurator-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -38,35 +26,69 @@ jobs:
       SEBTYPE_ICO: ${{ github.workspace }}\out\sebtype-configurator.ico
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      # Compute input hash before Rust cache/build creates pc/configurator/target/.
+      - id: inputs
+        run: |
+          "hash=${{ hashFiles('VERSION', 'pc/configurator/**', '!pc/configurator/target/**', 'sync-server/sebtype_sync.py', 'pc/windows/setup/start-setup.ps1', 'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png', 'android/app/src/main/res/font/sebtype_nunito_extrabold.ttf', 'art/make-icon.py', 'art/icon.png', '.github/workflows/configurator.yml') }}" >> $env:GITHUB_OUTPUT
+      - uses: actions/cache/restore@v4
+        id: built
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            pc/configurator/target
-          key: configurator-windows-${{ hashFiles('pc/configurator/Cargo.lock', 'pc/configurator/about.toml') }}
-          restore-keys: configurator-windows-
+          path: out/configurator
+          key: configurator-build-v1-${{ steps.inputs.outputs.hash }}
+      - uses: Swatinem/rust-cache@v2
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          workspaces: pc/configurator
+          shared-key: configurator-windows
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - uses: actions/cache@v4
+        id: ico
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          path: out/sebtype-configurator.ico
+          key: configurator-ico-${{ hashFiles('art/make-icon.py', 'art/icon.png') }}
       - name: Icon
+        if: steps.built.outputs.cache-hit != 'true' && steps.ico.outputs.cache-hit != 'true'
         run: |
           python -m pip install --quiet pillow numpy
           python ../../art/make-icon.py --windows ../../out
           Move-Item -Force ../../out/sebtype.ico $env:SEBTYPE_ICO
-      - run: cargo test --release --locked --features ui-test
-      # The tests' build (#422), which takes a release served on 127.0.0.1: before the shipping one, so
-      # target/release keeps that.
-      - run: |
-          cargo build --release --locked --features update-test
-          Copy-Item target/release/sebtype-configurator.exe ../../out/sebtype-configurator-update-test.exe
-      - run: cargo build --release --locked
+      - name: Unit tests
+        if: steps.built.outputs.cache-hit != 'true'
+        run: cargo test --profile ci-test --locked --features ui-test
+      # The tests' build (#422), which takes a release served on 127.0.0.1: fast non-LTO ci-test profile (#727).
+      - name: Build update-test
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          cargo build --profile ci-test --locked --features update-test
+          New-Item -ItemType Directory -Force ../../out/configurator | Out-Null
+          Copy-Item target/ci-test/sebtype-configurator.exe ../../out/configurator/sebtype-configurator-update-test.exe -Force
+      - name: Build release
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          cargo build --release --locked
+          New-Item -ItemType Directory -Force ../../out/configurator | Out-Null
+          Copy-Item target/release/sebtype-configurator.exe ../../out/configurator/sebtype-configurator.exe -Force
       # cargo-about, pinned (linux/versions.sh pins its Linux binary), writes the crates' licences offline from
       # Cargo's cache (about.toml): every crate the exe links has its licence's text there, the proc-macros' crates only
       # run in the build.
+      - id: licence-inputs
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          "hash=${{ hashFiles('pc/configurator/Cargo.toml', 'pc/configurator/Cargo.lock', 'pc/configurator/about.toml', 'pc/configurator/about.hbs') }}" >> $env:GITHUB_OUTPUT
+      - uses: actions/cache/restore@v4
+        id: licences
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          path: out/configurator/crates-LICENSE.txt
+          key: configurator-licences-v1-${{ steps.licence-inputs.outputs.hash }}
       - uses: actions/cache@v4
         id: cargo-about
+        if: steps.built.outputs.cache-hit != 'true' && steps.licences.outputs.cache-hit != 'true'
         with:
           path: ~/cargo-about
           key: cargo-about-0.9.3-x86_64-pc-windows-msvc
-      - if: steps.cargo-about.outputs.cache-hit != 'true'
+      - if: steps.built.outputs.cache-hit != 'true' && steps.licences.outputs.cache-hit != 'true' && steps.cargo-about.outputs.cache-hit != 'true'
         run: |
           $tgz = "$env:RUNNER_TEMP\cargo-about.tar.gz"
           curl.exe --limit-rate 35M -sSfL --retry 3 -o $tgz https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-x86_64-pc-windows-msvc.tar.gz
@@ -74,11 +96,13 @@ jobs:
           New-Item -ItemType Directory -Force ~/cargo-about | Out-Null
           tar -xzf $tgz -C ~/cargo-about --strip-components=1
       - name: Licences
+        if: steps.built.outputs.cache-hit != 'true' && steps.licences.outputs.cache-hit != 'true'
         run: |
           # cargo-about reads every platform's crates (cargo metadata), not only those the build needed.
           cargo fetch --locked
           if ($LASTEXITCODE) { throw "cargo fetch failed ($LASTEXITCODE)" }
-          $out = 'target/release/crates-LICENSE.txt'
+          New-Item -ItemType Directory -Force ../../out/configurator | Out-Null
+          $out = '../../out/configurator/crates-LICENSE.txt'
           & ~/cargo-about/cargo-about.exe generate --frozen --fail --target x86_64-pc-windows-msvc -o $out about.hbs
           if ($LASTEXITCODE) { throw "cargo-about failed ($LASTEXITCODE)" }
           $listed = Get-Content $out
@@ -89,17 +113,27 @@ jobs:
           if (-not $crates) { throw "cargo tree listed none of the Configurator's crates" }
           $missing = $crates | Where-Object { $_ -cnotin $listed }
           if ($missing) { throw "crates without a licence text: $missing" }
+      - uses: actions/cache/save@v4
+        if: steps.built.outputs.cache-hit != 'true' && steps.licences.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        with:
+          path: out/configurator/crates-LICENSE.txt
+          key: configurator-licences-v1-${{ steps.licence-inputs.outputs.hash }}
+      - uses: actions/cache/save@v4
+        if: steps.built.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        with:
+          path: out/configurator
+          key: configurator-build-v1-${{ steps.inputs.outputs.hash }}
       - uses: actions/upload-artifact@v4
         with:
           name: sebtype-configurator
           path: |
-            pc/configurator/target/release/sebtype-configurator.exe
-            pc/configurator/target/release/crates-LICENSE.txt
+            out/configurator/sebtype-configurator.exe
+            out/configurator/crates-LICENSE.txt
           if-no-files-found: error
           retention-days: 1
       - uses: actions/upload-artifact@v4
         with:
           name: sebtype-configurator-update-test
-          path: out/sebtype-configurator-update-test.exe
+          path: out/configurator/sebtype-configurator-update-test.exe
           if-no-files-found: error
           retention-days: 1
