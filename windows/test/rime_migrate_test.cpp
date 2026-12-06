@@ -1,7 +1,10 @@
 // Tests for windows/src/rime_migrate.h: legacy Rime custom_phrase.txt, *.userdb.txt snapshots,
-// multi-device sync snapshots, deletion tombstone resolution, and uncompressed LevelDB SSTable + WAL migration.
-// Uses CHECK (not assert) so Release builds (-DNDEBUG) run every assertion. Apache-2.0, SebType.
+// multi-device sync snapshots, deletion tombstone resolution (verified through UserStore),
+// fail-closed corrupt SSTable handling, legacy menu/page_size migration, and uncompressed LevelDB
+// SSTable + WAL migration. Uses CHECK (not assert) so Release builds (-DNDEBUG) run every assertion.
+// Apache-2.0, SebType.
 #include "rime_migrate.h"
+#include "pinyin_store.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -79,14 +82,14 @@ std::string makeInternalKey(std::string_view userKey, uint64_t seq, uint8_t type
 }
 
 // Builds a minimal valid uncompressed LevelDB SSTable (.ldb) containing the given internal-key entries.
-std::string buildSst(const std::vector<std::pair<std::string, std::string>> &entries) {
+std::string buildSst(const std::vector<std::pair<std::string, std::string>> &entries, uint8_t compression = 0) {
   std::string sst;
   const std::string dataBlock = makeBlock(entries);
   const uint64_t dataOff = 0;
   const uint64_t dataSz = dataBlock.size();
   sst.append(dataBlock);
-  sst.push_back('\x00');  // kNoCompression
-  putU32LE(sst, 0);       // crc placeholder
+  sst.push_back(static_cast<char>(compression));
+  putU32LE(sst, 0);  // crc placeholder
 
   const uint64_t metaOff = sst.size();
   const std::string metaBlock = makeBlock({});
@@ -171,12 +174,10 @@ void testFullMigrationAndIdempotency() {
   const fs::path rime = tmp.path / "Rime";
   const fs::path dest = tmp.path / "chinese";
 
-  // installation.yaml naming this PC's device id
   writeFile(rime / "installation.yaml",
             "distribution_code_name: Weasel\n"
             "installation_id: \"pc-win-1\"\n");
 
-  // custom_phrase.txt with stock rime-ice entries before marker and user entries after marker
   writeFile(rime / "custom_phrase.txt",
             "# Rime table\n"
             "# https://github.com/iDvel/rime-ice\n"
@@ -185,7 +186,6 @@ void testFullMigrationAndIdempotency() {
             "赛博打字\tsaibodazi\t500\n"
             "测试词\tceshici\n");
 
-  // LevelDB rime_ice.userdb with SSTable + WAL (including a deletion overriding SSTable and a metadata key)
   const std::string sst = buildSst({
       {makeInternalKey("\x01/tick", 1, 1), "42"},
       {makeInternalKey("bei jing \t北京", 2, 1), "c=5 d=1.0 t=40"},
@@ -198,7 +198,6 @@ void testFullMigrationAndIdempotency() {
                                                  });
   writeFile(rime / "rime_ice.userdb" / "000006.log", wal);
 
-  // Own device sync snapshot + another device's sync snapshot + zh_my_words.userdb.txt (must be skipped as userdb)
   writeFile(rime / "sync" / "pc-win-1" / "rime_ice.userdb.txt",
             "# Rime user dictionary\n"
             "#@/db_name\trime_ice\n"
@@ -211,36 +210,34 @@ void testFullMigrationAndIdempotency() {
             "#@/db_name\trime_ice\n"
             "shou ji \t手机\tc=4 d=1 t=50\n");
 
-  // Pre-existing SebType entry that must NOT be overwritten by Rime migration
   writeFile(dest / "zh_learned.tsv",
             "# SebType zh_learned 1\n"
             "ni hao\t你好\t99\t1765000000\t0\n");
 
-  const auto r1 = sebtype::win::migrate::migrateFromRime(rime, dest, 1765001000);
+  const auto r1 = sebtype::win::migrate::migrateFromRime(rime, dest, {}, 1765001000);
   CHECK(r1.ran && r1.ok);
   CHECK(r1.myWordsCount == 2);
   CHECK(r1.learnedCount == 2);  // 北京 and 我们 (删除 was deleted in WAL, 你好 already existed)
   CHECK(r1.syncedDevicesCount == 1);
 
   const std::string myWords = readFile(dest / "zh_my_words.tsv");
-  CHECK(myWords.find("又双叒叕") == std::string::npos);  // stock rime-ice excluded
+  CHECK(myWords.find("又双叒叕") == std::string::npos);
   CHECK(myWords.find("赛博打字\tsaibodazi\t500\n") != std::string::npos);
   CHECK(myWords.find("测试词\tceshici\n") != std::string::npos);
 
   const std::string learned = readFile(dest / "zh_learned.tsv");
   CHECK(learned.find("bei jing\t北京\t5\t1577836840\t0\n") != std::string::npos);
   CHECK(learned.find("wo men\t我们\t7\t1577836845\t0\n") != std::string::npos);
-  CHECK(learned.find("ni hao\t你好\t99\t1765000000\t0\n") != std::string::npos);  // preserved!
-  CHECK(learned.find("删除") == std::string::npos);                              // WAL tombstone respected!
-  CHECK(learned.find("tick") == std::string::npos);                              // metadata key skipped!
-  CHECK(learned.find("ignored") == std::string::npos);                           // zh_my_words.userdb.txt skipped!
+  CHECK(learned.find("ni hao\t你好\t99\t1765000000\t0\n") != std::string::npos);
+  CHECK(learned.find("删除") == std::string::npos);
+  CHECK(learned.find("tick") == std::string::npos);
+  CHECK(learned.find("ignored") == std::string::npos);
 
   const std::string phoneSync = readFile(dest / "sync" / "phone-1" / "rime_ice.userdb.txt");
   CHECK(phoneSync.find("手机") != std::string::npos);
   CHECK(fs::exists(dest / "zh_migrated.stamp"));
 
-  // Second run is a no-op (stamp exists)
-  const auto r2 = sebtype::win::migrate::migrateFromRime(rime, dest, 1765002000);
+  const auto r2 = sebtype::win::migrate::migrateFromRime(rime, dest, {}, 1765002000);
   CHECK(!r2.ran && r2.ok);
 }
 
@@ -248,12 +245,11 @@ void testStandardRimeTableCustomPhraseWithoutMarker() {
   TempDir tmp("standard-table");
   const fs::path rime = tmp.path / "Rime";
   const fs::path dest = tmp.path / "chinese";
-  // Standard user Rime custom_phrase.txt headed `# Rime table` without SebType marker or rime-ice signature
   writeFile(rime / "custom_phrase.txt",
             "# Rime table\n"
             "# coding: utf-8\n"
             "赛博打字\tsaibodazi\t10\n");
-  const auto r = sebtype::win::migrate::migrateFromRime(rime, dest, 1765001000);
+  const auto r = sebtype::win::migrate::migrateFromRime(rime, dest, {}, 1765001000);
   CHECK(r.ran && r.ok);
   CHECK(r.myWordsCount == 1);
   const std::string myWords = readFile(dest / "zh_my_words.tsv");
@@ -268,40 +264,128 @@ void testStockRimeIceOnlyCustomPhraseSkipped() {
             "# Rime table\n"
             "# rime-ice\n"
             "又双叒叕\tyoushuan\t1\n");
-  const auto r = sebtype::win::migrate::migrateFromRime(rime, dest, 1765001000);
+  const auto r = sebtype::win::migrate::migrateFromRime(rime, dest, {}, 1765001000);
   CHECK(r.ran && r.ok);
   CHECK(r.myWordsCount == 0);
   CHECK(!fs::exists(dest / "zh_my_words.tsv"));
   CHECK(fs::exists(dest / "zh_migrated.stamp"));
 }
 
-void testRimeTombstoneNotResurrected() {
-  TempDir tmp("tombstone");
+void testLocalTombstoneSuppressesOlderRemoteEntryInUserStore() {
+  TempDir tmp("tombstone-remote");
   const fs::path rime = tmp.path / "Rime";
   const fs::path dest = tmp.path / "chinese";
   writeFile(rime / "installation.yaml", "installation_id: \"pc-1\"\n");
-  // Older snapshot has c=9 t=100; newer snapshot deletes it with c=-9 t=200.
-  // Also test a word deleted at t=200 and re-learned at t=300.
+
+  // Local device deleted "lao ci / 老词" at tick 100 (after earlier c=9 at tick 50),
+  // and deleted "xin ci / 新词" at tick 100 while remote re-learned it later at tick 110.
   writeFile(rime / "rime_ice.userdb.txt",
             "# Rime user dictionary\n"
-            "lao ci \t老词\tc=9 d=1 t=100\n"
-            "chong xue \t重学\tc=-3 d=1 t=200\n");
+            "lao ci \t老词\tc=9 d=1 t=50\n"
+            "xin ci \t新词\tc=-2 d=1 t=100\n");
   writeFile(rime / "sync" / "pc-1" / "rime_ice.userdb.txt",
             "# Rime user dictionary\n"
-            "lao ci \t老词\tc=-9 d=1 t=200\n"
-            "chong xue \t重学\tc=4 d=1 t=300\n");
+            "lao ci \t老词\tc=-9 d=1 t=100\n");
+  writeFile(rime / "sync" / "phone-1" / "rime_ice.userdb.txt",
+            "# Rime user dictionary\n"
+            "lao ci \t老词\tc=5 d=1 t=90\n"
+            "xin ci \t新词\tc=4 d=1 t=110\n");
 
-  const auto r = sebtype::win::migrate::migrateFromRime(rime, dest, 1765001000);
+  const auto r = sebtype::win::migrate::migrateFromRime(rime, dest, {}, 1765001000);
   CHECK(r.ran && r.ok);
-  CHECK(r.learnedCount == 1);
+  CHECK(r.tombstoneCount == 2);
+  CHECK(r.syncedDevicesCount == 1);
+
   const std::string learned = readFile(dest / "zh_learned.tsv");
-  CHECK(learned.find("老词") == std::string::npos);
-  CHECK(learned.find("chong xue\t重学\t4\t1577837100\t0\n") != std::string::npos);
+  CHECK(learned.find("lao ci\t老词\t0\t1577836900\t1\n") != std::string::npos);
+
+  // Verify through real UserStore that local deletion at tick 100 suppresses remote live entry at tick 90,
+  // while remote live entry at tick 110 beats local deletion at tick 100.
+  sebtype::pinyin::UserStore store;
+  const std::u8string u8dest = dest.u8string();
+  store.init(std::string(reinterpret_cast<const char *>(u8dest.data()), u8dest.size()), nullptr,
+             []() -> int64_t { return 1765001000; });
+  const auto suppressed = store.lookupExact("lao ci");
+  CHECK(suppressed.empty());
+  const auto revived = store.lookupExact("xin ci");
+  CHECK(revived.size() == 1 && revived[0].text == "新词");
+}
+
+void testMalformedSstFailsClosedWithoutStamp() {
+  {
+    TempDir tmp("corrupt-magic");
+    const fs::path rime = tmp.path / "Rime";
+    const fs::path dest = tmp.path / "chinese";
+    writeFile(rime / "rime_ice.userdb" / "000005.ldb", "not a valid leveldb sstable at all");
+    const auto r = sebtype::win::migrate::migrateFromRime(rime, dest, {}, 1765001000);
+    CHECK(r.ran && !r.ok);
+    CHECK(!fs::exists(dest / "zh_migrated.stamp"));
+  }
+  {
+    TempDir tmp("compressed-sst");
+    const fs::path rime = tmp.path / "Rime";
+    const fs::path dest = tmp.path / "chinese";
+    const std::string compressed = buildSst({{makeInternalKey("ni hao \t你好", 1, 1), "c=3 d=1 t=10"}}, /*compression=*/1);
+    writeFile(rime / "rime_ice.userdb" / "000005.ldb", compressed);
+    const auto r = sebtype::win::migrate::migrateFromRime(rime, dest, {}, 1765001000);
+    CHECK(r.ran && !r.ok);
+    CHECK(!fs::exists(dest / "zh_migrated.stamp"));
+  }
+}
+
+void testPageSizeMigration() {
+  // 1. Migrates custom menu/page_size into existing [Candidates] section without clobbering other keys
+  {
+    TempDir tmp("pagesize-existing");
+    const fs::path rime = tmp.path / "Rime";
+    const fs::path dest = tmp.path / "chinese";
+    const fs::path conf = tmp.path / "sebtype.conf";
+    writeFile(rime / "rime_ice.custom.yaml",
+              "patch:\n"
+              "  schema/name: 中文\n"
+              "  menu/page_size: 8  # custom\n");
+    writeFile(conf,
+              "[Candidates]\n"
+              "Vertical=1\n"
+              "FontSize=14\n"
+              "[Learning]\n"
+              "On=true\n");
+    const auto r = sebtype::win::migrate::migrateFromRime(rime, dest, conf, 1765001000);
+    CHECK(r.ran && r.ok);
+    CHECK(r.migratedPageSize == 8);
+    const std::string text = readFile(conf);
+    CHECK(text.find("[Candidates]\nVertical=1\nFontSize=14\nPageSize=8\n[Learning]\nOn=true\n") != std::string::npos);
+  }
+  // 2. Does NOT overwrite an explicit PageSize already present in sebtype.conf
+  {
+    TempDir tmp("pagesize-preserve");
+    const fs::path rime = tmp.path / "Rime";
+    const fs::path dest = tmp.path / "chinese";
+    const fs::path conf = tmp.path / "sebtype.conf";
+    writeFile(rime / "rime_ice.custom.yaml", "patch:\n  menu/page_size: 9\n");
+    writeFile(conf, "[Candidates]\nPageSize=5\n");
+    const auto r = sebtype::win::migrate::migrateFromRime(rime, dest, conf, 1765001000);
+    CHECK(r.ran && r.ok);
+    CHECK(r.migratedPageSize == 0);
+    CHECK(readFile(conf) == "[Candidates]\nPageSize=5\n");
+  }
+  // 3. Creates [Candidates] section when sebtype.conf does not exist yet
+  {
+    TempDir tmp("pagesize-new");
+    const fs::path rime = tmp.path / "Rime";
+    const fs::path dest = tmp.path / "chinese";
+    const fs::path conf = tmp.path / "sebtype.conf";
+    writeFile(rime / "rime_ice.custom.yaml", "patch:\n  menu/page_size: 7\n");
+    const auto r = sebtype::win::migrate::migrateFromRime(rime, dest, conf, 1765001000);
+    CHECK(r.ran && r.ok);
+    CHECK(r.migratedPageSize == 7);
+    CHECK(readFile(conf) == "[Candidates]\nPageSize=7\n");
+  }
 }
 
 void testMissingRimeDirMarksMigrated() {
   TempDir tmp("missing");
-  const auto r = sebtype::win::migrate::migrateFromRime(tmp.path / "NoSuchRime", tmp.path / "chinese", 1765001000);
+  const auto r = sebtype::win::migrate::migrateFromRime(tmp.path / "NoSuchRime", tmp.path / "chinese", {}, 1765001000);
   CHECK(r.ran && r.ok);
   CHECK(r.learnedCount == 0 && r.myWordsCount == 0);
   CHECK(fs::exists(tmp.path / "chinese" / "zh_migrated.stamp"));
@@ -313,7 +397,9 @@ int main() {
   testFullMigrationAndIdempotency();
   testStandardRimeTableCustomPhraseWithoutMarker();
   testStockRimeIceOnlyCustomPhraseSkipped();
-  testRimeTombstoneNotResurrected();
+  testLocalTombstoneSuppressesOlderRemoteEntryInUserStore();
+  testMalformedSstFailsClosedWithoutStamp();
+  testPageSizeMigration();
   testMissingRimeDirMarksMigrated();
   if (failures > 0) {
     std::printf("FAIL rime-migrate-test (%d failures)\n", failures);

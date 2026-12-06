@@ -1,6 +1,8 @@
 // SebType on Windows: one-time migration of legacy Rime user data (%APPDATA%\Rime) into
-// SebType's own PinyinStore folder (%APPDATA%\SebType\chinese). Pure C++20 STL, zero external
-// dependencies (reads Rime text snapshots, custom_phrase.txt, and uncompressed LevelDB *.userdb).
+// SebType's own PinyinStore folder (%APPDATA%\SebType\chinese) and sebtype.conf. Pure C++20 STL,
+// zero external dependencies (reads Rime text snapshots, custom_phrase.txt, rime_ice.custom.yaml,
+// and uncompressed LevelDB *.userdb). Fail-closed: zh_migrated.stamp is written only when every
+// present source file is read/parsed cleanly and every destination write succeeds.
 // Apache-2.0, SebType.
 #pragma once
 
@@ -15,6 +17,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -41,8 +44,10 @@ struct Result {
   bool ran = false;
   bool ok = true;
   size_t learnedCount = 0;
+  size_t tombstoneCount = 0;
   size_t myWordsCount = 0;
   size_t syncedDevicesCount = 0;
+  int migratedPageSize = 0;
 };
 
 namespace detail {
@@ -52,7 +57,6 @@ namespace fs = std::filesystem;
 constexpr std::string_view kLearnedHeader = "# SebType zh_learned 1\n";
 constexpr std::string_view kMyWordsMarker = "# SebType: My words";
 constexpr int64_t kEarliestTime = 1577836800;  // 2020-01-01 (matches core/src/pinyin_store.h)
-constexpr int64_t kMaxTickOffset = 86400LL * 365 * 5;
 constexpr uint64_t kLevelDbTableMagic = 0xdb4775248b80fb57ULL;
 constexpr size_t kLevelDbFooterSize = 48;
 constexpr size_t kLevelDbWalBlockSize = 32768;
@@ -66,19 +70,29 @@ inline std::string pathToU8(const fs::path &p) {
   return std::string(reinterpret_cast<const char *>(u.data()), u.size());
 }
 
-inline bool readAll(const fs::path &p, std::string &out) {
+enum class ReadStatus { Ok, Missing, Error };
+
+inline ReadStatus readFileChecked(const fs::path &p, std::string &out) {
+  out.clear();
+  std::error_code ec;
+  const bool exists = fs::exists(p, ec);
+  if (ec) return ReadStatus::Error;
+  if (!exists) return ReadStatus::Missing;
   std::ifstream in(p, std::ios::binary);
-  if (!in) return false;
+  if (!in) return ReadStatus::Error;
   std::ostringstream ss;
   ss << in.rdbuf();
+  if (in.bad()) return ReadStatus::Error;
   out = ss.str();
-  return true;
+  return ReadStatus::Ok;
 }
 
 inline bool atomicWrite(const fs::path &dst, std::string_view data) {
   std::error_code ec;
-  fs::create_directories(dst.parent_path(), ec);
-  if (ec) return false;
+  if (!dst.parent_path().empty()) {
+    fs::create_directories(dst.parent_path(), ec);
+    if (ec) return false;
+  }
   fs::path tmp = dst;
   tmp += ".tmp";
   {
@@ -202,6 +216,12 @@ inline bool endsWithCase(std::string_view s, std::string_view suffix) {
   return s.size() >= suffix.size() && iequalsAscii(s.substr(s.size() - suffix.size()), suffix);
 }
 
+// Exact same tick->timestamp conversion as core/src/pinyin_store.cpp UserStore::parseRimeUserdbTxt,
+// so local migrated tombstones compare accurately against copied remote sync/*/rime_ice.userdb.txt entries.
+inline int64_t normalizeRimeTime(int64_t tick) {
+  return tick >= kEarliestTime ? tick : (kEarliestTime + std::max<int64_t>(1, tick));
+}
+
 struct LearnedRow {
   std::string code;
   std::string text;
@@ -282,13 +302,15 @@ inline void parseRimeSnapshotText(std::string_view content,
   }
 }
 
-inline bool isRimeSnapshotFile(const fs::path &p) {
-  std::ifstream in(p, std::ios::binary);
-  std::string line;
-  if (!std::getline(in, line)) return false;
-  line = stripBom(line);
-  if (!line.empty() && line.back() == '\r') line.pop_back();
-  return line == "# Rime user dictionary";
+inline bool isRimeSnapshotContent(std::string_view content) {
+  if (content.size() >= 3 && static_cast<unsigned char>(content[0]) == 0xEF &&
+      static_cast<unsigned char>(content[1]) == 0xBB && static_cast<unsigned char>(content[2]) == 0xBF) {
+    content.remove_prefix(3);
+  }
+  const size_t nl = content.find('\n');
+  std::string_view first = content.substr(0, nl == std::string_view::npos ? content.size() : nl);
+  if (!first.empty() && first.back() == '\r') first.remove_suffix(1);
+  return first == "# Rime user dictionary";
 }
 
 struct LevelRec {
@@ -305,11 +327,11 @@ inline void recordLevelOp(std::map<std::string, LevelRec> &recs, std::string key
   }
 }
 
-inline void parseLevelBlock(const uint8_t *block, size_t blockSize,
-                            const std::function<void(std::string_view key, std::string_view val)> &emit) {
-  if (blockSize < 4) return;
+inline bool parseLevelBlock(const uint8_t *block, size_t blockSize,
+                            const std::function<bool(std::string_view key, std::string_view val)> &emit) {
+  if (blockSize < 4) return false;
   const uint32_t numRestarts = readU32LE(block + blockSize - 4);
-  if (numRestarts == 0 || static_cast<size_t>(numRestarts) > (blockSize - 4) / 4) return;
+  if (numRestarts == 0 || static_cast<size_t>(numRestarts) > (blockSize - 4) / 4) return false;
   const size_t limit = blockSize - (static_cast<size_t>(numRestarts) + 1) * 4;
   const uint8_t *p = block;
   const uint8_t *end = block + limit;
@@ -317,91 +339,101 @@ inline void parseLevelBlock(const uint8_t *block, size_t blockSize,
   while (p < end) {
     uint32_t shared = 0, nonShared = 0, valLen = 0;
     if (!decodeVarint32(p, end, shared) || !decodeVarint32(p, end, nonShared) || !decodeVarint32(p, end, valLen))
-      return;
-    if (shared > key.size() || static_cast<size_t>(nonShared) > static_cast<size_t>(end - p)) return;
+      return false;
+    if (shared > key.size() || static_cast<size_t>(nonShared) > static_cast<size_t>(end - p)) return false;
     key.resize(shared);
     key.append(reinterpret_cast<const char *>(p), nonShared);
     p += nonShared;
-    if (static_cast<size_t>(valLen) > static_cast<size_t>(end - p)) return;
+    if (static_cast<size_t>(valLen) > static_cast<size_t>(end - p)) return false;
     std::string_view val(reinterpret_cast<const char *>(p), valLen);
     p += valLen;
-    emit(key, val);
+    if (!emit(key, val)) return false;
   }
+  return p == end;
 }
 
-inline void readLevelSst(const fs::path &p, std::map<std::string, LevelRec> &recs) {
+inline bool readLevelSst(const fs::path &p, std::map<std::string, LevelRec> &recs) {
   std::string buf;
-  if (!readAll(p, buf) || buf.size() < kLevelDbFooterSize) return;
+  if (readFileChecked(p, buf) != ReadStatus::Ok) return false;
+  if (buf.size() < kLevelDbFooterSize) return false;
   const uint8_t *base = reinterpret_cast<const uint8_t *>(buf.data());
   const size_t sz = buf.size();
   const uint8_t *footer = base + (sz - kLevelDbFooterSize);
-  if (readU64LE(footer + 40) != kLevelDbTableMagic) return;
+  if (readU64LE(footer + 40) != kLevelDbTableMagic) return false;
 
   const uint8_t *fp = footer;
   const uint8_t *fend = footer + 40;
   uint64_t metaOff = 0, metaSz = 0, idxOff = 0, idxSz = 0;
   if (!decodeVarint64(fp, fend, metaOff) || !decodeVarint64(fp, fend, metaSz) || !decodeVarint64(fp, fend, idxOff) ||
       !decodeVarint64(fp, fend, idxSz)) {
-    return;
+    return false;
   }
-  if (idxOff > sz || idxSz > sz - idxOff || sz - idxOff - idxSz < 5) return;
+  if (idxOff > sz || idxSz > sz - idxOff || sz - idxOff - idxSz < 5) return false;
   // Byte after block is compression type: 0 = kNoCompression (Windows librime builds LevelDB without Snappy).
-  if (base[idxOff + idxSz] != 0) return;
+  if (base[idxOff + idxSz] != 0) return false;
 
   std::vector<std::pair<uint64_t, uint64_t>> dataBlocks;
-  parseLevelBlock(base + idxOff, static_cast<size_t>(idxSz), [&](std::string_view, std::string_view handle) {
-    const uint8_t *hp = reinterpret_cast<const uint8_t *>(handle.data());
-    const uint8_t *hend = hp + handle.size();
-    uint64_t off = 0, len = 0;
-    if (decodeVarint64(hp, hend, off) && decodeVarint64(hp, hend, len)) {
-      dataBlocks.emplace_back(off, len);
-    }
-  });
+  const bool indexOk =
+      parseLevelBlock(base + idxOff, static_cast<size_t>(idxSz), [&](std::string_view, std::string_view handle) {
+        const uint8_t *hp = reinterpret_cast<const uint8_t *>(handle.data());
+        const uint8_t *hend = hp + handle.size();
+        uint64_t off = 0, len = 0;
+        if (!decodeVarint64(hp, hend, off) || !decodeVarint64(hp, hend, len)) return false;
+        dataBlocks.emplace_back(off, len);
+        return true;
+      });
+  if (!indexOk) return false;
 
   for (const auto &[off, len] : dataBlocks) {
-    if (off > sz || len > sz - off || sz - off - len < 5) continue;
-    if (base[off + len] != 0) continue;  // skip compressed blocks safely
-    parseLevelBlock(base + off, static_cast<size_t>(len), [&](std::string_view ikey, std::string_view val) {
-      if (ikey.size() < 8) return;
-      const uint64_t tag = readU64LE(reinterpret_cast<const uint8_t *>(ikey.data() + ikey.size() - 8));
-      const uint8_t type = static_cast<uint8_t>(tag & 0xFFu);
-      const uint64_t seq = tag >> 8;
-      if (type != 0 && type != 1) return;
-      recordLevelOp(recs, std::string(ikey.substr(0, ikey.size() - 8)), seq, type == 0, std::string(val));
-    });
+    if (off > sz || len > sz - off || sz - off - len < 5) return false;
+    if (base[off + len] != 0) return false;  // fail closed on unsupported compressed blocks
+    const bool blockOk =
+        parseLevelBlock(base + off, static_cast<size_t>(len), [&](std::string_view ikey, std::string_view val) {
+          if (ikey.size() < 8) return false;
+          const uint64_t tag = readU64LE(reinterpret_cast<const uint8_t *>(ikey.data() + ikey.size() - 8));
+          const uint8_t type = static_cast<uint8_t>(tag & 0xFFu);
+          const uint64_t seq = tag >> 8;
+          if (type != 0 && type != 1) return false;
+          recordLevelOp(recs, std::string(ikey.substr(0, ikey.size() - 8)), seq, type == 0, std::string(val));
+          return true;
+        });
+    if (!blockOk) return false;
   }
+  return true;
 }
 
-inline void parseWriteBatch(std::string_view batch, std::map<std::string, LevelRec> &recs) {
-  if (batch.size() < 12) return;
+inline bool parseWriteBatch(std::string_view batch, std::map<std::string, LevelRec> &recs) {
+  if (batch.size() < 12) return false;
   const uint8_t *p = reinterpret_cast<const uint8_t *>(batch.data());
   const uint8_t *end = p + batch.size();
-  uint64_t seq = readU64LE(p);
+  const uint64_t seq = readU64LE(p);
   const uint32_t count = readU32LE(p + 8);
   p += 12;
-  for (uint32_t i = 0; i < count && p < end; ++i) {
+  for (uint32_t i = 0; i < count; ++i) {
+    if (p >= end) return false;
     const uint8_t tag = *p++;
     uint32_t klen = 0;
-    if (!decodeVarint32(p, end, klen) || static_cast<size_t>(klen) > static_cast<size_t>(end - p)) return;
+    if (!decodeVarint32(p, end, klen) || static_cast<size_t>(klen) > static_cast<size_t>(end - p)) return false;
     std::string key(reinterpret_cast<const char *>(p), klen);
     p += klen;
     if (tag == 1) {
       uint32_t vlen = 0;
-      if (!decodeVarint32(p, end, vlen) || static_cast<size_t>(vlen) > static_cast<size_t>(end - p)) return;
+      if (!decodeVarint32(p, end, vlen) || static_cast<size_t>(vlen) > static_cast<size_t>(end - p)) return false;
       std::string val(reinterpret_cast<const char *>(p), vlen);
       p += vlen;
       recordLevelOp(recs, std::move(key), seq + i, false, std::move(val));
     } else if (tag == 0) {
       recordLevelOp(recs, std::move(key), seq + i, true, {});
     } else {
-      return;
+      return false;
     }
   }
+  return p == end;
 }
 
-inline void readLevelWal(const fs::path &p, std::map<std::string, LevelRec> &recs) {
+inline bool readLevelWal(const fs::path &p, std::map<std::string, LevelRec> &recs) {
   std::string buf;
-  if (!readAll(p, buf)) return;
+  if (readFileChecked(p, buf) != ReadStatus::Ok) return false;
   const uint8_t *base = reinterpret_cast<const uint8_t *>(buf.data());
   const size_t sz = buf.size();
   std::string assembled;
@@ -409,51 +441,63 @@ inline void readLevelWal(const fs::path &p, std::map<std::string, LevelRec> &rec
   for (size_t blockOff = 0; blockOff < sz; blockOff += kLevelDbWalBlockSize) {
     const size_t blockEnd = std::min(sz, blockOff + kLevelDbWalBlockSize);
     size_t pos = blockOff;
-    while (pos + 7 <= blockEnd) {
+    while (pos < blockEnd) {
+      if (blockEnd - pos < 7) {
+        // LevelDB zero-pads <=6 trailing bytes at the end of a 32 KiB block.
+        for (size_t z = pos; z < blockEnd; ++z) {
+          if (base[z] != 0) return false;
+        }
+        break;
+      }
       const uint16_t len = static_cast<uint16_t>(base[pos + 4]) | (static_cast<uint16_t>(base[pos + 5]) << 8);
       const uint8_t type = base[pos + 6];
       pos += 7;
       if (type == 0 && len == 0) break;  // zero-padded tail of block
-      if (len > blockEnd - pos) break;
+      if (len > blockEnd - pos) return false;
       const std::string_view frag(reinterpret_cast<const char *>(base + pos), len);
       pos += len;
       if (type == 1) {  // FULL
-        inFrag = false;
-        assembled.clear();
-        parseWriteBatch(frag, recs);
+        if (inFrag) return false;
+        if (!parseWriteBatch(frag, recs)) return false;
       } else if (type == 2) {  // FIRST
+        if (inFrag) return false;
         assembled.assign(frag);
         inFrag = true;
       } else if (type == 3) {  // MIDDLE
-        if (inFrag) assembled.append(frag);
+        if (!inFrag) return false;
+        assembled.append(frag);
       } else if (type == 4) {  // LAST
-        if (inFrag) {
-          assembled.append(frag);
-          parseWriteBatch(assembled, recs);
-          assembled.clear();
-          inFrag = false;
-        }
-      } else {
-        inFrag = false;
+        if (!inFrag) return false;
+        assembled.append(frag);
+        if (!parseWriteBatch(assembled, recs)) return false;
         assembled.clear();
-        break;
+        inFrag = false;
+      } else {
+        return false;
       }
     }
   }
+  return !inFrag;
 }
 
-inline void readLevelDbDir(const fs::path &dir, std::map<std::pair<std::string, std::string>, RimeRawEntry> &out) {
+inline bool readLevelDbDir(const fs::path &dir, std::map<std::pair<std::string, std::string>, RimeRawEntry> &out) {
   std::map<std::string, LevelRec> recs;
   std::error_code ec;
-  for (fs::directory_iterator it(dir, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
-    if (!it->is_regular_file(ec)) continue;
+  bool ok = true;
+  fs::directory_iterator it(dir, ec), end;
+  if (ec) return false;
+  for (; !ec && it != end; it.increment(ec)) {
+    const bool isFile = it->is_regular_file(ec);
+    if (ec) return false;
+    if (!isFile) continue;
     const std::string name = pathToU8(it->path().filename());
     if (endsWithCase(name, ".ldb") || endsWithCase(name, ".sst")) {
-      readLevelSst(it->path(), recs);
+      if (!readLevelSst(it->path(), recs)) ok = false;
     } else if (endsWithCase(name, ".log")) {
-      readLevelWal(it->path(), recs);
+      if (!readLevelWal(it->path(), recs)) ok = false;
     }
   }
+  if (ec) return false;
   for (const auto &[key, rec] : recs) {
     if (rec.deleted || key.empty() || key.front() == '\x01') continue;
     const size_t tab = key.find('\t');
@@ -467,6 +511,7 @@ inline void readLevelDbDir(const fs::path &dir, std::map<std::pair<std::string, 
       mergeRimeEntry(out, std::move(code), std::move(text), c, t, del);
     }
   }
+  return ok;
 }
 
 struct InstallationInfo {
@@ -514,11 +559,13 @@ inline std::string unquoteYamlScalar(std::string_view raw) {
   return s;
 }
 
-inline InstallationInfo parseInstallationYaml(const fs::path &rimeDir) {
-  InstallationInfo info;
+inline bool parseInstallationYaml(const fs::path &rimeDir, InstallationInfo &info) {
+  info.id.clear();
   info.syncDir = rimeDir / "sync";
   std::string content;
-  if (!readAll(rimeDir / "installation.yaml", content)) return info;
+  const ReadStatus st = readFileChecked(rimeDir / "installation.yaml", content);
+  if (st == ReadStatus::Missing) return true;
+  if (st == ReadStatus::Error) return false;
   content = stripBom(content);
   std::istringstream in(content);
   for (std::string line; std::getline(in, line);) {
@@ -535,7 +582,78 @@ inline InstallationInfo parseInstallationYaml(const fs::path &rimeDir) {
       if (p.is_absolute()) info.syncDir = p;
     }
   }
-  return info;
+  return true;
+}
+
+inline std::optional<int> parseRimePageSize(std::string_view yaml) {
+  const std::string text = stripBom(yaml);
+  std::istringstream in(text);
+  for (std::string line; std::getline(in, line);) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    const std::string t = trim(line);
+    if (t.empty() || t.front() == '#') continue;
+    if (!std::string_view(t).starts_with("menu/page_size:")) continue;
+    std::string val = unquoteYamlScalar(std::string_view(t).substr(15));
+    int64_t n = 0;
+    if (parseInt64(val, n) && n >= 1 && n <= 128) return static_cast<int>(n);
+  }
+  return std::nullopt;
+}
+
+inline bool confHasPageSize(std::string_view ini) {
+  const std::string text = stripBom(ini);
+  std::istringstream in(text);
+  std::string section;
+  for (std::string line; std::getline(in, line);) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    const std::string t = trim(line);
+    if (t.size() > 1 && t.front() == '[' && t.back() == ']') {
+      section = t.substr(1, t.size() - 2);
+      continue;
+    }
+    if (section != "Candidates") continue;
+    const size_t eq = line.find('=');
+    if (eq != std::string::npos && trim(std::string_view(line).substr(0, eq)) == "PageSize") return true;
+  }
+  return false;
+}
+
+inline std::string insertConfPageSize(std::string_view ini, int pageSize) {
+  const std::string text = stripBom(ini);
+  const std::string entry = "PageSize=" + std::to_string(pageSize);
+  std::vector<std::string> lines;
+  {
+    std::istringstream in(text);
+    for (std::string l; std::getline(in, l);) {
+      if (!l.empty() && l.back() == '\r') l.pop_back();
+      lines.push_back(std::move(l));
+    }
+  }
+  bool inCandidates = false;
+  size_t insertAt = lines.size();
+  bool foundCandidates = false;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    const std::string t = trim(lines[i]);
+    if (t.size() > 1 && t.front() == '[' && t.back() == ']') {
+      if (inCandidates) {
+        insertAt = i;
+        break;
+      }
+      if (t == "[Candidates]") {
+        inCandidates = true;
+        foundCandidates = true;
+      }
+    }
+  }
+  if (foundCandidates) {
+    lines.insert(lines.begin() + static_cast<ptrdiff_t>(insertAt), entry);
+  } else {
+    lines.push_back("[Candidates]");
+    lines.push_back(entry);
+  }
+  std::string out;
+  for (const auto &l : lines) out += l + "\n";
+  return out;
 }
 
 inline std::vector<LearnedRow> parseExistingLearnedTsv(std::string_view content) {
@@ -639,14 +757,21 @@ inline std::vector<MyWordLine> parseCustomPhrases(std::string_view raw) {
 }  // namespace detail
 
 // Migrates legacy Rime user data (rimeDir, e.g. %APPDATA%\Rime) into SebType's PinyinStore
-// directory (destDir, e.g. %APPDATA%\SebType\chinese) once, recorded by destDir/zh_migrated.stamp.
+// directory (destDir, e.g. %APPDATA%\SebType\chinese) and optionally sebtype.conf (confPath) once,
+// recorded by destDir/zh_migrated.stamp. Fail-closed: stamp is only written if all reads/parses/writes succeed.
 inline Result migrateFromRime(const std::filesystem::path &rimeDir, const std::filesystem::path &destDir,
-                              int64_t nowSec = 0) {
+                              const std::filesystem::path &confPath = {}, int64_t nowSec = 0) {
   using namespace detail;
   Result res;
   std::error_code ec;
   const fs::path stamp = destDir / "zh_migrated.stamp";
-  if (fs::exists(stamp, ec)) return res;
+  const bool stampExists = fs::exists(stamp, ec);
+  if (ec) {
+    res.ran = true;
+    res.ok = false;
+    return res;
+  }
+  if (stampExists) return res;
 
   res.ran = true;
   fs::create_directories(destDir, ec);
@@ -655,143 +780,248 @@ inline Result migrateFromRime(const std::filesystem::path &rimeDir, const std::f
     return res;
   }
 
-  if (!fs::is_directory(rimeDir, ec)) {
+  const bool rimeExists = fs::exists(rimeDir, ec);
+  if (ec) {
+    res.ok = false;
+    return res;
+  }
+  if (!rimeExists || !fs::is_directory(rimeDir, ec) || ec) {
+    if (ec) {
+      res.ok = false;
+      return res;
+    }
     res.ok = atomicWrite(stamp, "migrated=1\nsource=none\n");
     return res;
   }
 
-  if (nowSec <= 0) {
-    nowSec =
-        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-  }
+  (void)nowSec;  // reserved for tests; normalizeRimeTime matches PinyinStore::parseRimeUserdbTxt exactly.
 
   bool allOk = true;
 
   // 1. Migrate My words (custom_phrase.txt -> zh_my_words.tsv)
   {
     std::string cpContent;
-    if (readAll(rimeDir / "custom_phrase.txt", cpContent)) {
+    const ReadStatus cpSt = readFileChecked(rimeDir / "custom_phrase.txt", cpContent);
+    if (cpSt == ReadStatus::Error) {
+      allOk = false;
+    } else if (cpSt == ReadStatus::Ok) {
       const auto migrated = parseCustomPhrases(cpContent);
       if (!migrated.empty()) {
         std::string existing;
         const fs::path dstPath = destDir / "zh_my_words.tsv";
-        readAll(dstPath, existing);
-        std::set<std::pair<std::string, std::string>> seen;
-        {
-          std::istringstream in(stripBom(existing));
-          for (std::string l; std::getline(in, l);) {
-            if (!l.empty() && l.back() == '\r') l.pop_back();
-            if (l.empty() || l.front() == '#') continue;
-            const size_t t1 = l.find('\t');
-            if (t1 == std::string::npos) continue;
-            const size_t t2 = l.find('\t', t1 + 1);
-            seen.emplace(trim(std::string_view(l).substr(0, t1)),
-                         trim(std::string_view(l).substr(t1 + 1, (t2 == std::string::npos ? l.size() : t2) - t1 - 1)));
+        const ReadStatus exSt = readFileChecked(dstPath, existing);
+        if (exSt == ReadStatus::Error) {
+          allOk = false;
+        } else {
+          std::set<std::pair<std::string, std::string>> seen;
+          {
+            std::istringstream in(stripBom(existing));
+            for (std::string l; std::getline(in, l);) {
+              if (!l.empty() && l.back() == '\r') l.pop_back();
+              if (l.empty() || l.front() == '#') continue;
+              const size_t t1 = l.find('\t');
+              if (t1 == std::string::npos) continue;
+              const size_t t2 = l.find('\t', t1 + 1);
+              seen.emplace(
+                  trim(std::string_view(l).substr(0, t1)),
+                  trim(std::string_view(l).substr(t1 + 1, (t2 == std::string::npos ? l.size() : t2) - t1 - 1)));
+            }
           }
-        }
-        std::string out = existing;
-        if (!out.empty() && out.back() != '\n') out.push_back('\n');
-        for (const auto &w : migrated) {
-          if (!seen.emplace(w.word, w.code).second) continue;
-          out += w.word + "\t" + w.code;
-          if (!w.weight.empty()) out += "\t" + w.weight;
-          out += "\n";
-          ++res.myWordsCount;
-        }
-        if (res.myWordsCount > 0) {
-          allOk &= atomicWrite(dstPath, out);
+          std::string out = existing;
+          if (!out.empty() && out.back() != '\n') out.push_back('\n');
+          for (const auto &w : migrated) {
+            if (!seen.emplace(w.word, w.code).second) continue;
+            out += w.word + "\t" + w.code;
+            if (!w.weight.empty()) out += "\t" + w.weight;
+            out += "\n";
+            ++res.myWordsCount;
+          }
+          if (res.myWordsCount > 0) {
+            allOk &= atomicWrite(dstPath, out);
+          }
         }
       }
     }
   }
 
-  // 2. Migrate Rime learned words (userdb LevelDB + *.userdb.txt + sync/<dev>/*.userdb.txt)
-  const InstallationInfo inst = parseInstallationYaml(rimeDir);
+  // 2. Migrate custom menu/page_size (rime_ice.custom.yaml / default.custom.yaml -> sebtype.conf [Candidates] PageSize)
+  if (!confPath.empty()) {
+    std::optional<int> legacyPageSize;
+    for (const char *yamlName : {"rime_ice.custom.yaml", "default.custom.yaml"}) {
+      std::string yContent;
+      const ReadStatus ySt = readFileChecked(rimeDir / yamlName, yContent);
+      if (ySt == ReadStatus::Error) {
+        allOk = false;
+      } else if (ySt == ReadStatus::Ok && !legacyPageSize) {
+        legacyPageSize = parseRimePageSize(yContent);
+      }
+    }
+    if (legacyPageSize && *legacyPageSize != 6) {
+      std::string confText;
+      const ReadStatus cSt = readFileChecked(confPath, confText);
+      if (cSt == ReadStatus::Error) {
+        allOk = false;
+      } else if (!confHasPageSize(confText)) {
+        const std::string updated = insertConfPageSize(confText, *legacyPageSize);
+        if (atomicWrite(confPath, updated)) {
+          res.migratedPageSize = *legacyPageSize;
+        } else {
+          allOk = false;
+        }
+      }
+    }
+  }
+
+  // 3. Migrate Rime learned words (userdb LevelDB + *.userdb.txt + sync/<dev>/*.userdb.txt)
+  InstallationInfo inst;
+  if (!parseInstallationYaml(rimeDir, inst)) allOk = false;
   std::map<std::pair<std::string, std::string>, RimeRawEntry> rimeEntries;
 
-  // 2a. Top-level *.userdb directories (LevelDB) and *.userdb.txt snapshots in rimeDir
-  for (fs::directory_iterator it(rimeDir, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
-    const std::string name = pathToU8(it->path().filename());
-    if (it->is_directory(ec) && endsWithCase(name, ".userdb")) {
-      readLevelDbDir(it->path(), rimeEntries);
-    } else if (it->is_regular_file(ec) && endsWithCase(name, ".userdb.txt") &&
-               !iequalsAscii(name, "zh_my_words.userdb.txt")) {
-      std::string txt;
-      if (readAll(it->path(), txt)) parseRimeSnapshotText(txt, rimeEntries);
-    }
-  }
-
-  // 2b. Rime sync folder (<sync_dir>/<device>/*.userdb.txt)
-  if (fs::is_directory(inst.syncDir, ec)) {
-    for (fs::directory_iterator devIt(inst.syncDir, ec); !ec && devIt != fs::directory_iterator();
-         devIt.increment(ec)) {
-      if (!devIt->is_directory(ec)) continue;
-      const std::string dev = pathToU8(devIt->path().filename());
-      if (dev.empty()) continue;
-      const bool isOwnDevice = inst.id.empty() || iequalsAscii(dev, inst.id);
-      for (fs::directory_iterator fIt(devIt->path(), ec); !ec && fIt != fs::directory_iterator(); fIt.increment(ec)) {
-        if (!fIt->is_regular_file(ec)) continue;
-        const std::string fname = pathToU8(fIt->path().filename());
-        if (!endsWithCase(fname, ".userdb.txt") || iequalsAscii(fname, "zh_my_words.userdb.txt")) continue;
-        if (!isRimeSnapshotFile(fIt->path())) continue;
-        std::string txt;
-        if (!readAll(fIt->path(), txt)) continue;
-        if (isOwnDevice) {
-          parseRimeSnapshotText(txt, rimeEntries);
-        } else if (iequalsAscii(fname, "rime_ice.userdb.txt")) {
-          const fs::path dstSync = destDir / "sync" / devIt->path().filename() / "rime_ice.userdb.txt";
-          if (!fs::exists(dstSync, ec)) {
-            if (atomicWrite(dstSync, txt)) ++res.syncedDevicesCount;
-            else allOk = false;
+  // 3a. Top-level *.userdb directories (LevelDB) and *.userdb.txt snapshots in rimeDir
+  {
+    fs::directory_iterator it(rimeDir, ec), end;
+    if (ec) {
+      allOk = false;
+    } else {
+      for (; !ec && it != end; it.increment(ec)) {
+        const std::string name = pathToU8(it->path().filename());
+        std::error_code typeEc;
+        if (it->is_directory(typeEc) && !typeEc && endsWithCase(name, ".userdb")) {
+          if (!readLevelDbDir(it->path(), rimeEntries)) allOk = false;
+        } else if (!typeEc && it->is_regular_file(typeEc) && !typeEc && endsWithCase(name, ".userdb.txt") &&
+                   !iequalsAscii(name, "zh_my_words.userdb.txt")) {
+          std::string txt;
+          if (readFileChecked(it->path(), txt) == ReadStatus::Ok) {
+            parseRimeSnapshotText(txt, rimeEntries);
+          } else {
+            allOk = false;
           }
-        } else {
-          // Non-rime_ice schema snapshot from another device: fold into own entries so nothing is lost.
-          parseRimeSnapshotText(txt, rimeEntries);
+        } else if (typeEc) {
+          allOk = false;
         }
       }
+      if (ec) allOk = false;
     }
   }
 
-  // 2c. Merge into destDir/zh_learned.tsv preserving any pre-existing zh_learned.tsv / .wal entries
+  // 3b. Rime sync folder (<sync_dir>/<device>/*.userdb.txt)
+  ec.clear();
+  const bool syncDirExists = fs::exists(inst.syncDir, ec);
+  if (ec) {
+    allOk = false;
+  } else if (syncDirExists && fs::is_directory(inst.syncDir, ec) && !ec) {
+    fs::directory_iterator devIt(inst.syncDir, ec), devEnd;
+    if (ec) {
+      allOk = false;
+    } else {
+      for (; !ec && devIt != devEnd; devIt.increment(ec)) {
+        std::error_code dEc;
+        if (!devIt->is_directory(dEc)) {
+          if (dEc) allOk = false;
+          continue;
+        }
+        const std::string dev = pathToU8(devIt->path().filename());
+        if (dev.empty()) continue;
+        const bool isOwnDevice = inst.id.empty() || iequalsAscii(dev, inst.id);
+        std::error_code fEc;
+        fs::directory_iterator fIt(devIt->path(), fEc), fEnd;
+        if (fEc) {
+          allOk = false;
+          continue;
+        }
+        for (; !fEc && fIt != fEnd; fIt.increment(fEc)) {
+          std::error_code ftEc;
+          if (!fIt->is_regular_file(ftEc)) {
+            if (ftEc) allOk = false;
+            continue;
+          }
+          const std::string fname = pathToU8(fIt->path().filename());
+          if (!endsWithCase(fname, ".userdb.txt") || iequalsAscii(fname, "zh_my_words.userdb.txt")) continue;
+          std::string txt;
+          if (readFileChecked(fIt->path(), txt) != ReadStatus::Ok) {
+            allOk = false;
+            continue;
+          }
+          if (!isRimeSnapshotContent(txt)) continue;
+          if (isOwnDevice) {
+            parseRimeSnapshotText(txt, rimeEntries);
+          } else if (iequalsAscii(fname, "rime_ice.userdb.txt")) {
+            const fs::path dstSync = destDir / "sync" / devIt->path().filename() / "rime_ice.userdb.txt";
+            std::error_code exEc;
+            const bool dstExists = fs::exists(dstSync, exEc);
+            if (exEc) {
+              allOk = false;
+            } else if (!dstExists) {
+              if (atomicWrite(dstSync, txt)) ++res.syncedDevicesCount;
+              else allOk = false;
+            }
+          } else {
+            // Non-rime_ice schema snapshot from another device: fold into own entries so nothing is lost.
+            parseRimeSnapshotText(txt, rimeEntries);
+          }
+        }
+        if (fEc) allOk = false;
+      }
+      if (ec) allOk = false;
+    }
+  } else if (ec) {
+    allOk = false;
+  }
+
+  // 3c. Merge into destDir/zh_learned.tsv preserving pre-existing entries AND local Rime tombstones (deleted=1)
   if (!rimeEntries.empty()) {
     std::map<std::pair<std::string, std::string>, LearnedRow> merged;
     std::string existingTsv, existingWal;
-    if (readAll(destDir / "zh_learned.tsv", existingTsv)) {
+    const ReadStatus tsvSt = readFileChecked(destDir / "zh_learned.tsv", existingTsv);
+    if (tsvSt == ReadStatus::Error) {
+      allOk = false;
+    } else if (tsvSt == ReadStatus::Ok) {
       for (auto &r : parseExistingLearnedTsv(existingTsv)) {
         auto key = std::make_pair(r.code, r.text);
         auto it = merged.find(key);
         if (it == merged.end() || r.lastTime >= it->second.lastTime) merged[std::move(key)] = std::move(r);
       }
     }
-    if (readAll(destDir / "zh_learned.wal", existingWal)) {
+    const ReadStatus walSt = readFileChecked(destDir / "zh_learned.wal", existingWal);
+    if (walSt == ReadStatus::Error) {
+      allOk = false;
+    } else if (walSt == ReadStatus::Ok) {
       for (auto &r : parseExistingLearnedTsv(existingWal)) {
         merged[{r.code, r.text}] = std::move(r);
       }
     }
-    for (const auto &[key, raw] : rimeEntries) {
-      if (raw.deleted || raw.commits <= 0) continue;
-      if (merged.find(key) != merged.end()) continue;  // keep existing SebType entry or tombstone
-      int64_t normTime =
-          (raw.tick >= kEarliestTime && raw.tick <= nowSec)
-              ? raw.tick
-              : std::min(nowSec, kEarliestTime + std::clamp<int64_t>(raw.tick, 1, kMaxTickOffset));
-      if (normTime < kEarliestTime) normTime = kEarliestTime;
-      merged.emplace(key, LearnedRow{key.first, key.second, raw.commits, normTime, false});
-      ++res.learnedCount;
-    }
-    if (res.learnedCount > 0) {
-      if (atomicWrite(destDir / "zh_learned.tsv", formatLearnedTsv(merged))) {
-        fs::remove(destDir / "zh_learned.wal", ec);
-      } else {
-        allOk = false;
+    if (tsvSt != ReadStatus::Error && walSt != ReadStatus::Error) {
+      size_t addedRows = 0;
+      for (const auto &[key, raw] : rimeEntries) {
+        if (merged.find(key) != merged.end()) continue;  // keep existing SebType entry or tombstone
+        const int64_t normTime = normalizeRimeTime(raw.tick);
+        if (raw.deleted) {
+          merged.emplace(key, LearnedRow{key.first, key.second, 0, normTime, true});
+          ++res.tombstoneCount;
+          ++addedRows;
+        } else if (raw.commits > 0) {
+          merged.emplace(key, LearnedRow{key.first, key.second, raw.commits, normTime, false});
+          ++res.learnedCount;
+          ++addedRows;
+        }
+      }
+      if (addedRows > 0) {
+        if (atomicWrite(destDir / "zh_learned.tsv", formatLearnedTsv(merged))) {
+          std::error_code rmEc;
+          fs::remove(destDir / "zh_learned.wal", rmEc);
+        } else {
+          allOk = false;
+        }
       }
     }
   }
 
   if (allOk) {
     std::string stampText = "migrated=1\nlearned=" + std::to_string(res.learnedCount) +
+                            "\ntombstones=" + std::to_string(res.tombstoneCount) +
                             "\nmy_words=" + std::to_string(res.myWordsCount) +
-                            "\nsynced_devices=" + std::to_string(res.syncedDevicesCount) + "\n";
+                            "\nsynced_devices=" + std::to_string(res.syncedDevicesCount) +
+                            "\npage_size=" + std::to_string(res.migratedPageSize) + "\n";
     allOk = atomicWrite(stamp, stampText);
   }
   res.ok = allOk;

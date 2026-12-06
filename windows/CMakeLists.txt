@@ -42,8 +42,6 @@ if(NOT SEBTYPE_TIP_ONLY)
   target_include_directories(candidate-layout-test PRIVATE src/tip)
   add_executable(pipe-test test/pipe_test.cpp)
   target_include_directories(pipe-test PRIVATE src ../core/include)
-  add_executable(rime-migrate-test test/rime_migrate_test.cpp)
-  target_include_directories(rime-migrate-test PRIVATE src)
 endif()
 
 # The server, with SebType's own 中文 Pinyin + Wubi 86 engines (#564, #738) and in-process Mozc (#233).
@@ -76,6 +74,10 @@ if(NOT SEBTYPE_TIP_ONLY)
       INTERFACE_LINK_LIBRARIES "ggml;ggml-base;ggml-cpu")
   endif()
   add_subdirectory(../core core)
+
+  add_executable(rime-migrate-test test/rime_migrate_test.cpp)
+  target_include_directories(rime-migrate-test PRIVATE src ../core/src)
+  target_link_libraries(rime-migrate-test PRIVATE sebtype-pinyin)
 
   find_package(Protobuf REQUIRED)
   set(MOZC_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../engines/mozc/src)

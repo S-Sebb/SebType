@@ -37,11 +37,14 @@
 #include <shlobj.h>
 #include <tlhelp32.h>
 
+#include <algorithm>
+#include <atomic>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <thread>
 
@@ -136,53 +139,64 @@ std::string chineseModel() {
   return IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE) && std::filesystem::exists(model) ? u8(model) : "";
 }
 
-// One-time seamless migration of legacy Windows Rime userdb / custom_phrase.txt into PinyinStore (#564).
-// Returns false only if migration encountered write errors (stamp not written, will retry next start).
+// One-time seamless migration of legacy Windows Rime userdb / custom_phrase.txt / menu/page_size
+// into PinyinStore and sebtype.conf (#564). Fail-closed: returns false if any read/parse/write failed
+// (zh_migrated.stamp is left unwritten so /deploy or the next start retries).
 bool ensureRimeMigrated() {
-  const auto r = migrate::migrateFromRime(legacyRimeDir(), chineseUserDir());
+  const auto r = migrate::migrateFromRime(legacyRimeDir(), chineseUserDir(), settingsPath());
   if (!r.ran) return true;
   if (!r.ok) {
-    note("中文: legacy Rime migration encountered write errors (will retry next start)");
+    note("中文: legacy Rime migration failed (stamp not written; will retry)");
     return false;
   }
-  if (r.learnedCount > 0 || r.myWordsCount > 0 || r.syncedDevicesCount > 0) {
-    note("中文: migrated " + std::to_string(r.learnedCount) + " learned words, " + std::to_string(r.myWordsCount) +
-         " My words, and " + std::to_string(r.syncedDevicesCount) + " synced device(s) from Rime");
+  if (r.learnedCount > 0 || r.tombstoneCount > 0 || r.myWordsCount > 0 || r.syncedDevicesCount > 0 ||
+      r.migratedPageSize > 0) {
+    note("中文: migrated " + std::to_string(r.learnedCount) + " learned words, " +
+         std::to_string(r.tombstoneCount) + " tombstones, " + std::to_string(r.myWordsCount) + " My words, " +
+         std::to_string(r.syncedDevicesCount) + " synced device(s)" +
+         (r.migratedPageSize > 0 ? ", page_size=" + std::to_string(r.migratedPageSize) : "") + " from Rime");
   }
   return true;
 }
 
 // Async-loaded zh_lm::Model wrapper for Wubi 86 ambiguous-code tie-breaking (#738).
-// Loads chinese.gguf on a background thread so Wubi starts immediately without blocking the first key,
-// and cleanly joins and releases the model when WubiEngine is destroyed on scheme swap.
+// Loads chinese.gguf on a detached background thread via shared_ptr + cancel atomic so Wubi starts
+// immediately and destroying WubiEngine on scheme swap never blocks the server lock waiting on model load.
 struct WubiLm {
-  std::mutex mu;
-  std::unique_ptr<zh_lm::Model> model;
-  std::thread loader;
+  struct State {
+    std::mutex mu;
+    std::atomic<bool> cancelled{false};
+    std::unique_ptr<zh_lm::Model> model;
+  };
+  std::shared_ptr<State> st = std::make_shared<State>();
 
   WubiLm(std::string path, int threads) {
-    loader = std::thread([this, path = std::move(path), threads] {
+    auto s = st;
+    std::thread([s = std::move(s), path = std::move(path), threads] {
       try {
         auto m = std::make_unique<zh_lm::Model>(path, threads, /*polling=*/false);
-        std::lock_guard<std::mutex> hold(mu);
-        model = std::move(m);
+        if (s->cancelled.load(std::memory_order_acquire)) return;
+        std::lock_guard<std::mutex> hold(s->mu);
+        if (!s->cancelled.load(std::memory_order_acquire)) s->model = std::move(m);
       } catch (const std::exception &e) {
         note(std::string("中文: Wubi zh_lm load failed: ") + e.what());
       } catch (...) {
         note("中文: Wubi zh_lm load failed");
       }
-    });
+    }).detach();
   }
 
   ~WubiLm() {
-    if (loader.joinable()) loader.join();
+    st->cancelled.store(true, std::memory_order_release);
+    std::lock_guard<std::mutex> hold(st->mu);
+    st->model.reset();
   }
 
   std::vector<float> score(const std::string &context, const std::vector<std::string> &texts) {
-    std::unique_lock<std::mutex> hold(mu, std::try_to_lock);
-    if (!hold.owns_lock() || !model) return {};
+    std::unique_lock<std::mutex> hold(st->mu, std::try_to_lock);
+    if (!hold.owns_lock() || !st->model) return {};
     try {
-      return model->plain(context, texts);
+      return st->model->plain(context, texts);
     } catch (...) {
       return {};
     }
@@ -196,8 +210,9 @@ std::mutex lock;
 Core *core = nullptr;
 CoreGate *gate = nullptr;  // the requests' turns at core, under lock
 Composer composer;         // under lock
-ChineseScheme activeChineseScheme = ChineseScheme::Pinyin;  // under lock
-FileStamp lastConfStamp;                                    // under lock
+ChineseScheme activeChineseScheme = ChineseScheme::Pinyin;        // under lock
+std::optional<ChineseScheme> deferredChineseScheme;               // under lock
+FileStamp lastConfStamp;                                          // under lock
 
 std::unique_ptr<Engine> makeEngine(Lang lang) {
   if (lang == Lang::Chinese) {
@@ -207,9 +222,9 @@ std::unique_ptr<Engine> makeEngine(Lang lang) {
     const std::string wbDict = u8(exeDir() / L"wb86.dict");
     const ChineseScheme scheme = core ? activeChineseScheme : readSettings().chineseScheme;
     static const std::string model = chineseModel();
-    // Two threads, as on Linux with fewer than 16 hardware threads (Linux uses four with more, #666).
-    // Never more than the cores: on TCSBackEnd's 2 vCPU each ranking took 46 s with four.
-    const int threads = std::thread::hardware_concurrency() >= 4 ? 2 : 1;
+    // Conservative thread count (<= 2, matching chinese.cpp): 1 on 2-vCPU VMs so neither Pinyin nor Wubi stalls
+    // on ambiguous codes, 2 on 4+ hardware threads.
+    const int threads = std::clamp<int>(std::thread::hardware_concurrency() >= 4 ? 2 : 1, 1, 2);
 
     if (scheme == ChineseScheme::Wubi86) {
       WubiPaths wp;
@@ -252,25 +267,41 @@ std::unique_ptr<Engine> makeEngine(Lang lang) {
   return nullptr;
 }
 
-// Re-reads sebtype.conf (when forced or when the file's mtime/size changed) and cleanly swaps the
-// Chinese engine if [Chinese] Scheme changed between Pinyin and Wubi 86 (#738). Under lock.
-void reloadSettings(bool force, bool allowSwapWhileComposing) {
-  const FileStamp stamp = confStamp();
-  if (!force && stamp == lastConfStamp) return;
-  Engine *zh = core->running(Lang::Chinese);
-  if (!allowSwapWhileComposing && zh && zh->composing()) return;  // defer until composition finishes
-  Settings next = readSettings();
-  lastConfStamp = stamp;
-  if (next.chineseScheme != activeChineseScheme) {
-    if (zh) {
-      if (core->language() == Lang::Chinese) core->clear();
-      zh->save();
-      core->stop(Lang::Chinese);
-    }
-    activeChineseScheme = next.chineseScheme;
-    note(std::string("中文: scheme switched to ") + chineseSchemeId(activeChineseScheme));
+// Swaps the running Chinese engine once no Chinese composition is active, so /settings, /deploy, or
+// background sebtype.conf edits never discard user preedit mid-composition (#738). Under lock.
+void applyPendingSchemeSwap() {
+  const ChineseScheme want = core->settings().chineseScheme;
+  if (want == activeChineseScheme) {
+    deferredChineseScheme.reset();
+    return;
   }
-  core->setSettings(std::move(next));
+  Engine *zh = core->running(Lang::Chinese);
+  if (zh && zh->composing()) {
+    if (deferredChineseScheme != want) {
+      deferredChineseScheme = want;
+      note(std::string("中文: scheme switch to ") + chineseSchemeId(want) + " deferred until composition ends");
+    }
+    return;
+  }
+  if (zh) {
+    zh->save();
+    core->stop(Lang::Chinese);
+  }
+  activeChineseScheme = want;
+  deferredChineseScheme.reset();
+  note(std::string("中文: scheme switched to ") + chineseSchemeId(activeChineseScheme));
+}
+
+// Re-reads sebtype.conf (when forced or when the file's mtime/size changed) and applies settings.
+// Scheme changes are swapped cleanly once composition is idle. Under lock.
+void reloadSettings(bool force) {
+  const FileStamp stamp = confStamp();
+  if (force || stamp != lastConfStamp) {
+    Settings next = readSettings();
+    lastConfStamp = stamp;
+    core->setSettings(std::move(next));
+  }
+  applyPendingSchemeSwap();
 }
 
 // Forgets learned words for both Pinyin and Wubi 86 when Chinese is active in Pinyin mode
@@ -320,10 +351,18 @@ void followField(bool learning) {
   note(learning ? "field: learns" : "field: private, learns nothing");
 }
 
-void deploy() {
-  reloadSettings(/*force=*/true, /*allowSwapWhileComposing=*/true);
+bool deploy() {
+  const bool migrated = ensureRimeMigrated();
+  reloadSettings(/*force=*/true);
+  if (Engine *zh = core->running(Lang::Chinese);
+      zh && zh->composing() && core->settings().chineseScheme != activeChineseScheme) {
+    // Keep user preedit intact; applyPendingSchemeSwap() will swap to a fresh engine once composition ends.
+    if (Engine *ja = core->running(Lang::Japanese)) ja->deploy();
+    return migrated;
+  }
   core->engine(Lang::Chinese);
   core->forEachEngine([](Engine &e) { e.deploy(); });
+  return migrated;
 }
 
 void reloadMozc() {
@@ -374,6 +413,7 @@ Reply handle(const Request &q, HANDLE pipe) {
   bool taken = false;
   std::string commit;
   std::string extraForgetError;
+  std::string deployError;
   switch (q.op) {
     case Op::Key:  // in the app's language: the apps share one core, and another app's focus may have moved it
       follow(q.lang);
@@ -392,13 +432,13 @@ Reply handle(const Request &q, HANDLE pipe) {
       core->focusOut();
       break;
     case Op::FocusIn:  // another app's typing, in another language, goes: its FocusOut keeps what it showed (#688)
-      reloadSettings(/*force=*/false, /*allowSwapWhileComposing=*/false);
+      reloadSettings(/*force=*/false);
       followField(q.learning);
       if (follow(q.lang)) composer.drop();
       core->takeNotice(true);
       break;
     case Op::Language:  // also from another keyboard, which the core never saw: the language starts fresh (#489)
-      reloadSettings(/*force=*/false, /*allowSwapWhileComposing=*/false);
+      reloadSettings(/*force=*/false);
       if (core->language() != q.lang) {
         // The switch commits what was typed into the app that typed it, not another app's: that one's is dropped,
         // and its FocusOut keeps what it showed (#688).
@@ -433,13 +473,13 @@ Reply handle(const Request &q, HANDLE pipe) {
       return r;
     }
     case Op::Deploy:  // reloads Chinese user stores / settings and Mozc's page size
-      deploy();
+      if (!deploy()) deployError = "legacy Rime migration failed";
       break;
     case Op::Mozc:  // in the background: 日本語 is grey until it is done (#312)
       reloadMozc();
       break;
     // A sync's: these drop what is being typed, so they wait until typing is idle (#373); runChores does them.
-    case Op::DeployWhenIdle: core->whenIdle(Core::Chore::Deploy, deploy); break;
+    case Op::DeployWhenIdle: core->whenIdle(Core::Chore::Deploy, [] { deploy(); }); break;
     case Op::MozcWhenIdle: core->whenIdle(Core::Chore::ReloadJapanese, reloadMozc); break;
     case Op::Sync:
       core->whenIdle(Core::Chore::Save, [] {
@@ -455,9 +495,11 @@ Reply handle(const Request &q, HANDLE pipe) {
         if (q.lang == Lang::Chinese) extraForgetError = forgetOtherChineseScheme();
       }
       break;
-    case Op::Settings: reloadSettings(/*force=*/true, /*allowSwapWhileComposing=*/true); break;
+    case Op::Settings: reloadSettings(/*force=*/true); break;
   }
   Reply r = state(taken, commit);
+  // Apply any deferred Chinese scheme swap immediately once composition has ended (after collecting commit/state).
+  applyPendingSchemeSwap();
   r.settings = q.op == Op::Settings;
   if (Engine *e = core->running(q.lang)) {  // for /forget
     r.forgets = q.op == Op::Forget;
@@ -465,6 +507,7 @@ Reply handle(const Request &q, HANDLE pipe) {
     r.forgetError = e->forgetError();
     if (r.forgetError.empty() && !extraForgetError.empty()) r.forgetError = std::move(extraForgetError);
   }
+  if (!deployError.empty()) r.forgetError = std::move(deployError);
   return r;
 }
 
@@ -526,6 +569,7 @@ int run() {
     return 0;
   }
   note("server started (" + origin + "): " + utf8(GetCommandLineW()));
+  ensureRimeMigrated();  // migrate legacy Rime data & menu/page_size before reading sebtype.conf
   const Settings initial = readSettings();
   lastConfStamp = confStamp();
   activeChineseScheme = initial.chineseScheme;
@@ -543,7 +587,7 @@ int run() {
   std::thread([] {
     for (;; Sleep(1000)) {
       std::lock_guard<std::mutex> hold(lock);
-      reloadSettings(/*force=*/false, /*allowSwapWhileComposing=*/false);
+      reloadSettings(/*force=*/false);
       core->runChores();
     }
   }).detach();
@@ -671,6 +715,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   if (q.op == Op::Settings)
     return r.settings ? 0 : failed(7, "the server can't read sebtype.conf again (one before #374 still runs)");
   if (q.op == Op::MozcWhenIdle || queue) return 0;  // queued: it waits for idle typing, the caller doesn't
+  const std::string deployError = q.op == Op::Deploy ? r.forgetError : std::string{};
   // Until the engine is done: setup's typing and the Configurator's next step need it. A forget waits for its engine
   // only, not for a sync's chores waiting until typing is idle (#373).
   for (DWORD start = GetTickCount(); q.op == Op::Forget ? r.langBusy : r.busy; Sleep(200)) {
@@ -679,5 +724,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     poll.lang = q.lang;  // its engine's forgetError
     if (!call(poll, r, 5000)) return failed(3, "the server didn't answer");
   }
+  if (!deployError.empty()) return failed(6, deployError.c_str());
   return q.op == Op::Forget && !r.forgetError.empty() ? failed(6, r.forgetError.c_str()) : 0;
 }

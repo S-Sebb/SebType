@@ -268,13 +268,19 @@ if ($removed -and (Test-Path $SyncFile)) {
   Write-Output "user: $(if ($unsent) { 'sync failed' } else { 'synced' }) before learned words are deleted (exit $($p.ExitCode))"
 }
 # Removes a language's learned words, or keeps them in $Unsynced when the sync couldn't send them.
+# Surfaces move/remove failures cleanly instead of silently swallowing errors.
 function Remove-Words([string]$dir, [string]$name) {
-  if (-not $unsent) { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue; return 'deleted' }
   if (-not (Test-Path $dir)) { return 'deleted' }
+  if (-not $unsent) {
+    Remove-Item $dir -Recurse -Force
+    return 'deleted'
+  }
   New-Item -ItemType Directory -Force $Unsynced | Out-Null
-  Move-Item $dir (Join-Path $Unsynced $name)
+  $target = Join-Path $Unsynced $name
+  if (Test-Path $target) { Remove-Item $target -Recurse -Force }
+  Move-Item $dir $target
   $script:kept = $true
-  "kept in $Unsynced\$name, not synced"
+  "kept in $target, not synced"
 }
 # Words kept that way come back when their language is set up again (including legacy Rime unsynced backups).
 foreach ($l in @(@('zh', $ZhUser, 'Chinese'), @('zh', $RimeUser, 'Rime'), @('ja', $MozcUser, 'Mozc'))) {
@@ -358,17 +364,20 @@ Remove-Item "HKCU:\Software\Microsoft\CTF\TIP\$WeaselClsid", "HKCU:\Software\Mic
 for ($i = 0; $i -lt 120 -and (Format-Languages (Get-Languages)) -ne (Format-Languages $list); $i++) { Start-Sleep -Milliseconds 500 }
 if ($i -eq 120) { throw "Windows didn't take the input methods $(Format-Languages $list)" }
 
-# Chinese gone: its learned words with it; if upgrading from pre-#564 SebType, restore a pre-SebType Rime backup
-# or remove SebType's old Rime folder (identified by sebtype-data.txt) so re-adding Chinese does not resurrect
-# deleted words. After the list above: until then apps' text service would start the server again.
+# Chinese gone: its learned words with it; if upgrading from pre-#564 SebType, preserve/remove the live
+# Rime folder through Remove-Words before restoring any pre-SebType RimeBackup (so unsynced legacy words
+# are never lost when sync fails, and re-adding Chinese does not resurrect deleted words).
+# After the list above: until then apps' text service would start the server again.
 if ('zh' -in $removed) {
   Stop-Server
   $words = Remove-Words $ZhUser 'Chinese'
   if ($state.PSObject.Properties['RimeBackup'] -and $state.RimeBackup) {
-    Remove-Item $RimeUser -Recurse -Force -ErrorAction SilentlyContinue
+    $rimeWords = Remove-Words $RimeUser 'Rime'
+    if ($rimeWords -ne 'deleted') { $words = "$words; legacy Rime $rimeWords" }
     Copy-Item $state.RimeBackup $RimeUser -Recurse
   } elseif (Test-Path (Join-Path $RimeUser 'sebtype-data.txt')) {
-    $null = Remove-Words $RimeUser 'Rime'
+    $rimeWords = Remove-Words $RimeUser 'Rime'
+    if ($rimeWords -ne 'deleted') { $words = "$words; legacy Rime $rimeWords" }
   }
   Remove-Item "HKCU:\Software\Microsoft\CTF\TIP\$Clsid\LanguageProfile\0x00000804", "HKCU:\Software\Microsoft\CTF\TIP\$WeaselClsid" -Recurse -ErrorAction SilentlyContinue
   if ($state.PSObject.Properties['RimeSettingsExisted'] -and -not $state.RimeSettingsExisted) {
