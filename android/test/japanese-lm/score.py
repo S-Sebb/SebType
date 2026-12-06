@@ -219,11 +219,17 @@ def compare(a: str | Path, b: str | Path) -> int:
 
     diff = []
     for name in fa:
-        ra = (da / name).read_text(encoding="utf-8").splitlines()
-        rb = (db / name).read_text(encoding="utf-8").splitlines()
-        diff += [f"{name} item {i}" for i, (x, y) in enumerate(zip(ra, rb)) if x != y]
-        if len(ra) != len(rb):
-            diff.append(f"{name}: {len(ra)} vs {len(rb)} items")
+        ba = (da / name).read_bytes()
+        bb = (db / name).read_bytes()
+        if ba != bb:
+            ra = ba.decode("utf-8").splitlines()
+            rb = bb.decode("utf-8").splitlines()
+            item_diffs = [
+                f"{name} item {i}" for i, (x, y) in enumerate(zip(ra, rb)) if x != y
+            ]
+            if len(ra) != len(rb):
+                item_diffs.append(f"{name}: {len(ra)} vs {len(rb)} items")
+            diff += item_diffs or [f"{name}: raw bytes differ (e.g. line endings)"]
     if diff:
         print(f"{len(diff)} items differ between the runs: " + ", ".join(diff[:5]))
         return 1
@@ -432,22 +438,34 @@ BAR_NEXT_SETS = ["next-chat", "next-news"]
 def bar(path: str | Path, cand: str | None = None, base: str | None = None) -> bool:
     summary = json.loads(Path(path).read_text(encoding="utf-8"))
     if cand is None:
-        cand = "ja-core" if "ja-core" in summary else next(iter(summary))
+        cand = "ja-core"
     if base is None:
-        if "ref" in summary:
-            base = "ref"
-        elif "mozc-pc" in summary:
-            base = "mozc-pc"
-        else:
-            base = next(iter(summary))
+        base = "ref" if "ref" in summary else "mozc-pc"
+
+    if cand not in summary:
+        print(f"FAIL bar: candidate stack {cand!r} missing from summary")
+        return False
+    if base not in summary:
+        print(f"FAIL bar: baseline stack {base!r} missing from summary")
+        return False
+    if cand == base:
+        print(
+            f"FAIL bar: candidate and baseline stack must be distinct (both {cand!r})"
+        )
+        return False
 
     ours = summary[cand]
     ref_pc = summary[base]
     ref_touch = summary.get("mozc-touch", ref_pc)
 
+    ok = True
     checks = []
     for name in BAR_PC_SETS:
-        if name not in ours or name not in ref_pc:
+        if name not in ref_pc:
+            continue
+        if name not in ours:
+            print(f"FAIL {name} missing from {cand}")
+            ok = False
             continue
         for k in ("top1", "top3"):
             checks.append(
@@ -459,7 +477,11 @@ def bar(path: str | Path, cand: str | None = None, base: str | None = None) -> b
                 )
             )
     for name in BAR_PREDICT_SETS:
-        if name not in ours or name not in ref_touch:
+        if name not in ref_touch:
+            continue
+        if name not in ours:
+            print(f"FAIL {name} missing from {cand}")
+            ok = False
             continue
         for k in ("top1", "top3"):
             checks.append(
@@ -471,7 +493,11 @@ def bar(path: str | Path, cand: str | None = None, base: str | None = None) -> b
                 )
             )
     for name in BAR_NEXT_SETS:
-        if name not in ours or name not in ref_touch:
+        if name not in ref_touch:
+            continue
+        if name not in ours:
+            print(f"FAIL {name} missing from {cand}")
+            ok = False
             continue
         checks.append(
             (
@@ -490,7 +516,11 @@ def bar(path: str | Path, cand: str | None = None, base: str | None = None) -> b
     for k, ref_stack, ref_label in latency_refs:
         ours_v = ours.get(k)
         base_v = ref_stack.get(k)
-        if ours_v is not None and base_v is not None and base_v[1] > 0:
+        if base_v is not None and base_v[1] > 0:
+            if ours_v is None:
+                print(f"FAIL {k} missing from {cand}")
+                ok = False
+                continue
             limit = max(
                 round(base_v[1] * BAR_TIME, 2),
                 round(base_v[1] + LATENCY_FLOOR_MS, 2),
@@ -499,7 +529,10 @@ def bar(path: str | Path, cand: str | None = None, base: str | None = None) -> b
                 (f"{k} p95 <= {ref_label} x {BAR_TIME}", ours_v[1], limit, -1)
             )
 
-    ok = True
+    if not checks:
+        print("FAIL bar: no comparable sets or latency metrics found")
+        return False
+
     for label, value, limit, sign in checks:
         passed = (value - limit) * sign >= 0
         ok &= passed
@@ -509,13 +542,21 @@ def bar(path: str | Path, cand: str | None = None, base: str | None = None) -> b
 
     # Verify reported.tsv items in sent-chat rank 0
     reported_path = Path(__file__).resolve().parent / "reported.tsv"
-    sent_chat_path = SETS / "sent-chat.tsv"
-    cand_sent_path = Path(path).parent / f"{cand}.sent-chat.tsv"
-    if (
-        reported_path.is_file()
-        and sent_chat_path.is_file()
-        and cand_sent_path.is_file()
-    ):
+    reported_lines = (
+        [
+            l
+            for l in reported_path.read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.lstrip().startswith("#")
+        ]
+        if reported_path.is_file()
+        else []
+    )
+    if reported_lines:
+        sent_chat_path = SETS / "sent-chat.tsv"
+        cand_sent_path = Path(path).parent / f"{cand}.sent-chat.tsv"
+        if not sent_chat_path.is_file() or not cand_sent_path.is_file():
+            print(f"FAIL reported: missing {cand_sent_path.name} or sent-chat.tsv")
+            return False
         items = [
             l.split("\t")
             for l in sent_chat_path.read_text(encoding="utf-8").splitlines()
@@ -526,9 +567,7 @@ def bar(path: str | Path, cand: str | None = None, base: str | None = None) -> b
             for l in cand_sent_path.read_text(encoding="utf-8").splitlines()
             if l
         ]
-        for line in reported_path.read_text(encoding="utf-8").splitlines():
-            if not line.strip() or line.lstrip().startswith("#"):
-                continue
+        for line in reported_lines:
             fields = line.split("\t")
             context, text = fields[0], fields[1]
             keys = fields[2] if len(fields) > 2 and fields[2] else None

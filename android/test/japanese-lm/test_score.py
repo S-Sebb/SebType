@@ -260,6 +260,60 @@ class ScoreTests(unittest.TestCase):
                 "| Zero-query next-word, ms p50 / p95 (run 2 in brackets) | — |", md
             )
 
+    def test_bar_rejects_empty_or_self_comparison(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            s_path = root / "summary.json"
+            base = {
+                "sent-chat": {
+                    "items": 10,
+                    "top1": 80.0,
+                    "top3": 90.0,
+                    "page1": 95.0,
+                    "cer": 2.0,
+                },
+                "key_ms": [0.2, 0.5],
+                "convert_ms": [0.4, 1.0],
+                "next_ms": None,
+                "rss_mb": 32,
+            }
+            # Empty ja-core must fail (missing sets & latencies)
+            s_path.write_text(
+                json.dumps({"mozc-pc": base, "ja-core": {}}), encoding="utf-8"
+            )
+            self.assertFalse(score.bar(s_path, "ja-core", "mozc-pc"))
+            # Default cand (ja-core) missing must fail, never self-compare
+            s_path.write_text(json.dumps({"mozc-pc": base}), encoding="utf-8")
+            self.assertFalse(score.bar(s_path))
+            # Explicit self-comparison must fail
+            self.assertFalse(score.bar(s_path, "mozc-pc", "mozc-pc"))
+
+    def test_compare_rejects_raw_byte_line_ending_diff(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sets_dir = root / "sets"
+            set_rows = {"sent-chat": [("", "a", "あ", "あ")]}
+            out_rows = {"sent-chat": [(0, "a", "あ", "あ")]}
+            s1 = _write_run(
+                root / "r1",
+                sets_dir,
+                "mozc-pc",
+                set_rows,
+                out_rows,
+                {"sent-chat": ["key 100", "rss_kb 1024"]},
+            )
+            s2 = _write_run(
+                root / "r2",
+                sets_dir,
+                "mozc-pc",
+                set_rows,
+                out_rows,
+                {"sent-chat": ["key 100", "rss_kb 1024"]},
+            )
+            p2 = root / "r2" / "mozc-pc.sent-chat.tsv"
+            p2.write_bytes(p2.read_bytes().replace(b"\n", b"\r\n"))
+            self.assertEqual(score.compare(s1, s2), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

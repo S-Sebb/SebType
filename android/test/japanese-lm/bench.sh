@@ -62,6 +62,8 @@ if [[ ${1:-} == --dev ]]; then
   dev=$2
   out=$3
   shift 3
+  [[ $(realpath -m "$dev") != $(realpath -m "$out") ]] ||
+    { echo "bench.sh: --dev DEV_DIR and OUT_DIR must be different directories" >&2; exit 2; }
 else
   out=$TASK_OUT/japanese/$1
   shift
@@ -69,8 +71,16 @@ fi
 stacks=("$@")
 ((${#stacks[@]})) || stacks=(mozc-pc mozc-touch)
 
+shopt -s nullglob
+if [[ $dev ]]; then
+  sets=("$dev"/dev-*.tsv)
+else
+  sets=("$here"/sets/*.tsv)
+fi
+shopt -u nullglob
+((${#sets[@]})) || { echo "bench.sh: no input sets found in ${dev:-$here/sets}" >&2; exit 1; }
+
 mkdir -p "$out"
-rm -f "$out"/*.tsv "$out"/*.keys
 : > "$out/build.log"
 : > "$out/run.log"
 
@@ -115,12 +125,6 @@ trap 'rm -rf "$work"' EXIT
 
 export TZ=UTC
 
-if [[ $dev ]]; then
-  sets=("$dev"/dev-*.tsv)
-else
-  sets=("$here"/sets/*.tsv)
-fi
-
 run_job() {
   local stack=$1 set_path=$2 name=$3 out_dir=$4 build_dir=$5 work_dir=$6
   local prof="$work_dir/profile-$stack-$name"
@@ -157,6 +161,8 @@ for set_path in "${sets[@]}"; do
   for stack in "${stacks[@]}"; do
     # PC Mozc has no zero-query next-word predictor; skip next-* rather than recording empty timings.
     [[ $stack == mozc-pc && $kind == next-* ]] && continue
+    # Replace only the exact output files for the scheduled jobs (never touch unrelated files).
+    rm -f "$out/$stack.$name.tsv" "$out/$stack.$name.tsv.keys"
     job_args+=("$stack" "$set_path" "$name")
   done
 done
