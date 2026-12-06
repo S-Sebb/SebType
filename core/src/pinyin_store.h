@@ -72,6 +72,7 @@ class UserStore {
   std::vector<UserMatch> lookupExact(const std::string &spaceCode) const;
   std::vector<UserMatch> lookupAbbr(uint32_t abbrKey) const;
   std::vector<UserMatch> lookupCustomCode(const std::string &compactCode) const;
+  std::vector<UserMatch> lookupNineKeyCustomCode(const std::string &digits) const;
 
   // Resolves space-separated syllables or initials ("w m" + "我没") into canonical syllables ("wo mei").
   static std::string resolveCanonicalCode(const PinyinDict *dict, std::string_view rawCode,
@@ -123,6 +124,7 @@ class UserStore {
   std::unordered_set<std::string> codePrefixes_;
   std::unordered_map<uint32_t, std::vector<UserMatch>> byAbbr_;
   std::unordered_map<std::string, std::vector<UserMatch>> byCompact_;
+  std::unordered_map<std::string, std::vector<UserMatch>> byNineKeyCompact_;
 };
 
 }  // namespace sebtype::pinyin

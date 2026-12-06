@@ -1711,3 +1711,393 @@ TEST(PinyinLatticeTest, PartialLastMNNoSplitCollapseAndCleanCorrections) {
     EXPECT_TRUE(std::ranges::any_of(rq, [&](const Candidate &c) { return std::regex_match(c.text, validDate); }));
   }
 }
+
+// --- 9-key (T9 / 九宫格) Pinyin Engine & Syllable-Prefix Sidebar Tests (#739) ---
+
+TEST(PinyinNineKeyTest, WordsSentencesAbbrPartialSeparatorAndSidebar) {
+  MiniDictBuilder b;
+  b.addChar("你", {"ni"}, -3.0f);
+  b.addChar("尼", {"ni"}, -6.0f);
+  b.addChar("米", {"mi"}, -4.2f);
+  b.addChar("密", {"mi"}, -4.8f);
+  b.addChar("好", {"hao"}, -3.2f);
+  b.addChar("号", {"hao"}, -5.5f);
+  b.addChar("高", {"gao"}, -4.0f);
+  b.addChar("汉", {"han"}, -4.4f);
+  b.addChar("干", {"gan"}, -4.3f);
+  b.addChar("哈", {"ha"}, -5.0f);
+  b.addChar("我", {"wo"}, -2.5f);
+  b.addChar("们", {"men"}, -3.4f);
+  b.addChar("没", {"mei"}, -3.6f);
+  b.addChar("是", {"shi"}, -2.6f);
+  b.addChar("中", {"zhong"}, -3.6f);
+  b.addChar("国", {"guo"}, -3.7f);
+  b.addChar("人", {"ren"}, -3.1f);
+  b.addChar("北", {"bei"}, -4.1f);
+  b.addChar("京", {"jing"}, -4.3f);
+  b.addChar("知", {"zhi"}, -4.0f);
+  b.addChar("道", {"dao"}, -4.1f);
+  b.addChar("城", {"cheng"}, -4.6f);
+  b.addChar("市", {"shi"}, -4.5f);
+  b.addChar("然", {"ran"}, -4.5f);
+  b.addChar("后", {"hou"}, -4.2f);
+  b.addChar("西", {"xi"}, -4.3f);
+  b.addChar("安", {"an"}, -4.4f);
+  b.addChar("先", {"xian"}, -3.8f);
+  b.addChar("今", {"jin"}, -4.2f);
+  b.addChar("天", {"tian"}, -3.8f);
+  b.addChar("气", {"qi"}, -4.4f);
+  b.addChar("真", {"zhen"}, -4.2f);
+  b.addChar("健", {"jian"}, -5.0f);
+  b.addChar("身", {"shen"}, -4.8f);
+  b.addChar("个", {"ge"}, -3.0f);
+  b.addChar("去", {"qu"}, -3.3f);
+
+  uint32_t wNihao = b.addWord("你好", {"ni", "hao"}, -3.5f);
+  uint32_t wWomen = b.addWord("我们", {"wo", "men"}, -3.4f);
+  uint32_t wWoshi = b.addWord("我是", {"wo", "shi"}, -3.6f);
+  uint32_t wZhongguo = b.addWord("中国", {"zhong", "guo"}, -3.8f);
+  uint32_t wZhongguoren = b.addWord("中国人", {"zhong", "guo", "ren"}, -4.0f);
+  uint32_t wBeijing = b.addWord("北京", {"bei", "jing"}, -3.9f);
+  b.addWord("知道", {"zhi", "dao"}, -3.7f);
+  b.addWord("城市", {"cheng", "shi"}, -4.1f);
+  b.addWord("然后", {"ran", "hou"}, -3.9f);
+  b.addWord("西安", {"xi", "an"}, -4.2f);
+  b.addWord("今天", {"jin", "tian"}, -3.8f);
+  b.addWord("天气", {"tian", "qi"}, -4.2f);
+  b.addWord("真好", {"zhen", "hao"}, -4.6f);
+  b.addWord("健身", {"jian", "shen"}, -4.3f);
+  b.addWord("米高", {"mi", "gao"}, -5.2f);
+  b.addWord("我没", {"wo", "mei"}, -5.5f);
+  b.addBigram(wWoshi, wZhongguoren, -1.2f);
+  b.addBigram(wNihao, wZhongguo, -2.0f);
+  b.addBigram(wWomen, wBeijing, -2.2f);
+
+  TempDir tmp("ninekey");
+  const std::string dictPath = writeDictFile(tmp.path, b.build());
+  auto engine = makePinyin({dictPath, 0, 0, tmp.str(), true});
+  ASSERT_TRUE(engine->available());
+  engine->setKeys(Keys::NineKey, false);
+
+  // 1. Full Pinyin words
+  auto cands = engine->tryTyping("64426", 8, Field::Text);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "你好");
+
+  cands = engine->tryTyping("96636", 8, Field::Text);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "我们");
+
+  cands = engine->tryTyping("2345464", 8, Field::Text);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "北京");
+
+  cands = engine->tryTyping("94664486", 8, Field::Text);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "中国");
+
+  // 2. Abbreviations (93 -> 知道, 2474 -> 城市)
+  cands = engine->tryTyping("93", 8, Field::Text);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "知道");
+
+  cands = engine->tryTyping("2474", 8, Field::Text);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "城市");
+
+  // 3. Partial last syllable (7264 -> 然后, 966 -> 我们)
+  cands = engine->tryTyping("7264", 8, Field::Text);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "然后");
+
+  cands = engine->tryTyping("966", 8, Field::Text);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "我们");
+
+  // 4. Full sentences & 个-split
+  cands = engine->tryTyping("9674494664486736", 8, Field::Text);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "我是中国人");
+
+  cands = engine->tryTyping("54684268426749436426", 8, Field::Text);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "今天天气真好");
+
+  cands = engine->tryTyping("5426437436", 8, Field::Text);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "健个身");
+
+  // 5. Syllable separator '1' and '\'' (9426 -> 先 vs 94126 / 94'26 -> 西安)
+  cands = engine->tryTyping("9426", 8, Field::Text);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "先");
+
+  typeStr(*engine, "94126");
+  EXPECT_EQ(engine->input(), "94'26");
+  EXPECT_EQ(engine->preedit().text(), "xi'an");
+  cands = engine->candidates(8);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "西安");
+  EXPECT_TRUE(std::ranges::none_of(cands, [](const Candidate &c) { return c.text == "先"; }));
+  engine->clear();
+
+  cands = engine->tryTyping("94'26", 8, Field::Text);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "西安");
+
+  // Trailing '1' shows separator in preedit; '1' when not composing does not start composition; '0' does not pick
+  EXPECT_FALSE(engine->key({'1', 0, false}));
+  EXPECT_FALSE(engine->composing());
+  typeStr(*engine, "941");
+  EXPECT_TRUE(engine->preedit().text().ends_with("'"));
+  EXPECT_FALSE(engine->key({'0', 0, false}));
+  EXPECT_TRUE(engine->composing());
+  engine->clear();
+
+  // 6. Syllable-prefix sidebar: list, lock, advance, restrict lattice, Backspace unlock
+  typeStr(*engine, "64426");
+  auto prefixes = engine->syllablePrefixes();
+  ASSERT_GE(prefixes.size(), 2u);
+  EXPECT_EQ(prefixes[0], "ni");
+  EXPECT_TRUE(std::ranges::find(prefixes, "mi") != prefixes.end());
+
+  // Lock "ni" (index 0) -> preedit becomes "ni'hao", sidebar advances to "426" (hao, gao, han, gan...)
+  EXPECT_TRUE(engine->selectSyllablePrefix(0));
+  EXPECT_EQ(engine->preedit().text(), "ni'hao");
+  cands = engine->candidates(8);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "你好");
+
+  auto nextPrefixes = engine->syllablePrefixes();
+  ASSERT_GE(nextPrefixes.size(), 4u);
+  EXPECT_EQ(nextPrefixes[0], "hao");
+  EXPECT_TRUE(std::ranges::find(nextPrefixes, "gao") != nextPrefixes.end());
+  EXPECT_TRUE(std::ranges::find(nextPrefixes, "han") != nextPrefixes.end());
+  EXPECT_TRUE(std::ranges::find(nextPrefixes, "gan") != nextPrefixes.end());
+
+  // Lock "hao" (index 0) -> all digits locked, sidebar becomes empty, preedit stays "ni'hao"
+  EXPECT_TRUE(engine->selectSyllablePrefix(0));
+  EXPECT_EQ(engine->preedit().text(), "ni'hao");
+  EXPECT_TRUE(engine->syllablePrefixes().empty());
+  EXPECT_FALSE(engine->selectSyllablePrefix(0));
+
+  // Backspace 1: unlocks "hao", keeping "ni" locked and restoring "426" sidebar
+  EXPECT_TRUE(engine->key({kBackSpace, 0, false}));
+  EXPECT_EQ(engine->input(), "64426");
+  auto afterUnlockHao = engine->syllablePrefixes();
+  ASSERT_FALSE(afterUnlockHao.empty());
+  EXPECT_EQ(afterUnlockHao[0], "hao");
+
+  // Backspace 2..4: deletes '6', '2', '4', leaving "64" with "ni" still locked
+  EXPECT_TRUE(engine->key({kBackSpace, 0, false}));
+  EXPECT_TRUE(engine->key({kBackSpace, 0, false}));
+  EXPECT_TRUE(engine->key({kBackSpace, 0, false}));
+  EXPECT_EQ(engine->input(), "64");
+  EXPECT_TRUE(engine->syllablePrefixes().empty());
+
+  // Backspace 5: unlocks "ni", restoring "64" sidebar ("ni", "mi")
+  EXPECT_TRUE(engine->key({kBackSpace, 0, false}));
+  EXPECT_EQ(engine->input(), "64");
+  auto afterUnlockNi = engine->syllablePrefixes();
+  ASSERT_GE(afterUnlockNi.size(), 2u);
+  EXPECT_EQ(afterUnlockNi[0], "ni");
+
+  // Backspace 6..7: deletes '4', '6', ending composition
+  EXPECT_TRUE(engine->key({kBackSpace, 0, false}));
+  EXPECT_TRUE(engine->key({kBackSpace, 0, false}));
+  EXPECT_FALSE(engine->composing());
+
+  // 7. Locking alternative syllable "mi" restricts lattice away from "你好"
+  typeStr(*engine, "64426");
+  prefixes = engine->syllablePrefixes();
+  const auto miIt = std::ranges::find(prefixes, "mi");
+  ASSERT_NE(miIt, prefixes.end());
+  EXPECT_TRUE(engine->selectSyllablePrefix(static_cast<int>(miIt - prefixes.begin())));
+  cands = engine->candidates(10);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "米高");
+  EXPECT_EQ(engine->preedit().text(), "mi'gao");
+  EXPECT_TRUE(std::ranges::none_of(cands, [](const Candidate &c) { return c.text == "你好"; }));
+  engine->clear();
+
+  // 8. Single-digit input with no exact syllable ('4') still offers valid initials in sidebar
+  typeStr(*engine, "4");
+  prefixes = engine->syllablePrefixes();
+  ASSERT_FALSE(prefixes.empty());
+  EXPECT_TRUE(std::ranges::find(prefixes, "h") != prefixes.end());
+  EXPECT_TRUE(std::ranges::find(prefixes, "g") != prefixes.end());
+  engine->clear();
+
+  // 9. Partial Han pick after locked syllable advances sidebar cleanly
+  typeStr(*engine, "64426");
+  EXPECT_TRUE(engine->selectSyllablePrefix(0));  // lock "ni"
+  cands = engine->candidates(16);
+  int niCand = -1;
+  for (int i = 0; i < static_cast<int>(cands.size()); ++i) {
+    if (cands[i].text == "你") {
+      niCand = i;
+      break;
+    }
+  }
+  ASSERT_GE(niCand, 0);
+  engine->selectAt(niCand);
+  EXPECT_TRUE(engine->composing());
+  prefixes = engine->syllablePrefixes();
+  ASSERT_FALSE(prefixes.empty());
+  EXPECT_EQ(prefixes[0], "hao");
+  engine->selectAt(0);
+  EXPECT_FALSE(engine->composing());
+  EXPECT_EQ(engine->takeCommit(), "你好");
+}
+
+TEST(PinyinNineKeyTest, LearningMyWordsFuzzyAndModeSwitching) {
+  TempDir tmp("ninekey_learn");
+  const fs::path userDir = tmp.path / "user";
+  fs::create_directories(userDir);
+  {
+    std::ofstream my(userDir / "zh_my_words.tsv");
+    my << "sebword\tqqzz\t500\n"
+       << "尼号\tni hao\t500\n";
+  }
+  const std::string dictPath = writeDictFile(tmp.path, makeStandardTestDict());
+  auto engine = makePinyin({dictPath, 0, 0, userDir.string(), true});
+  ASSERT_TRUE(engine->available());
+  engine->setKeys(Keys::NineKey, false);
+
+  // 1. Pinyin My word ("ni hao" -> "尼号") and custom-code My word ("qqzz" -> 7799 -> "sebword")
+  auto cands = engine->tryTyping("64426", 6, Field::Text);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "尼号");
+  EXPECT_TRUE(cands[0].learned);
+
+  cands = engine->tryTyping("7799", 6, Field::Text);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "sebword");
+  EXPECT_TRUE(cands[0].learned);
+
+  // 2. Learning in 9-key mode persists across both 9-key and 26-key
+  typeStr(*engine, "96634");  // wo mei
+  cands = engine->candidates(8);
+  ASSERT_FALSE(cands.empty());
+  int womeiIdx = -1;
+  for (int i = 0; i < static_cast<int>(cands.size()); ++i) {
+    if (cands[i].text == "我没") {
+      womeiIdx = i;
+      break;
+    }
+  }
+  ASSERT_GE(womeiIdx, 0);
+  engine->selectAt(womeiIdx);
+  EXPECT_EQ(engine->takeCommit(), "我没");
+
+  cands = engine->tryTyping("96634", 6, Field::Text);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "我没");
+  EXPECT_TRUE(cands[0].learned);
+
+  // Switching to 26-key sees the same learned word and disables 9-key sidebar
+  engine->setKeys(Keys::Letters, false);
+  typeStr(*engine, "womei");
+  EXPECT_TRUE(engine->syllablePrefixes().empty());
+  EXPECT_FALSE(engine->selectSyllablePrefix(0));
+  cands = engine->candidates(6);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "我没");
+  EXPECT_TRUE(cands[0].learned);
+  engine->clear();
+
+  // 3. Fuzzy Pinyin works in 9-key mode (L_N: 526 "lan" matches "南" nan)
+  engine->setKeys(Keys::NineKey, false);
+  Settings s;
+  s.fuzzyPinyin = fuzzy::L_N;
+  engine->applySettings(s, true);
+  cands = engine->tryTyping("526", 12, Field::Text);
+  EXPECT_TRUE(std::ranges::any_of(cands, [](const Candidate &c) { return c.text == "南"; }));
+
+  // 4. Core forwards syllablePrefixes() and selectSyllablePrefix()
+  Core core([&](Lang l) { return l == Lang::Chinese ? makePinyin({dictPath, 0, 0, tmp.str(), true}) : nullptr; });
+  core.selectLanguage(Lang::Chinese);
+  core.setKeys(Keys::NineKey, false);
+  for (char c : std::string_view("64426")) core.key({static_cast<uint32_t>(c), 0, false});
+  const auto corePrefixes = core.syllablePrefixes();
+  ASSERT_FALSE(corePrefixes.empty());
+  EXPECT_EQ(corePrefixes[0], "ni");
+  EXPECT_TRUE(core.selectSyllablePrefix(0));
+  EXPECT_EQ(core.preedit().text(), "ni'hao");
+}
+
+TEST(PinyinNineKeyTest, RealDictSmokeAndLongLatency) {
+  static constexpr const char *kRealDict = "/home/tony/scratch/SebType/564-stage3/dict-fresh/zh.dict";
+  if (!fs::exists(kRealDict)) GTEST_SKIP() << "Real zh.dict not present at " << kRealDict;
+
+  TempDir tmp("ninekey_real");
+  auto engine = makePinyin({kRealDict, 0, 0, tmp.str(), true});
+  ASSERT_TRUE(engine->available());
+  engine->setKeys(Keys::NineKey, false);
+
+  auto top1 = [&](std::string_view digits) {
+    auto c = engine->tryTyping(std::string(digits), 8, Field::Text);
+    return c.empty() ? std::string{} : c[0].text;
+  };
+  EXPECT_EQ(top1("64426"), "你好");
+  EXPECT_EQ(top1("96636"), "我们");
+  EXPECT_EQ(top1("2345464"), "北京");
+  EXPECT_EQ(top1("94664486"), "中国");
+  EXPECT_EQ(top1("966"), "我们");
+  EXPECT_EQ(top1("72646"), "然后");
+  EXPECT_EQ(top1("94126"), "西安");
+  EXPECT_EQ(top1("96636782345464"), "我们去北京");
+  EXPECT_EQ(top1("54684268426749436426"), "今天天气真好");
+  EXPECT_EQ(top1("966365468426782345464244326"), "我们今天去北京吃饭");
+
+  // 7264 matches exact syllable "rang" (让) first and partial-last "ran h" (然后) right behind it
+  auto c7264 = engine->tryTyping("7264", 8, Field::Text);
+  EXPECT_TRUE(std::ranges::any_of(c7264, [](const Candidate &c) { return c.text == "然后"; }));
+
+  // Abbreviation 93 includes 知道 among top candidates
+  auto abbr93 = engine->tryTyping("93", 12, Field::Text);
+  EXPECT_TRUE(std::ranges::any_of(abbr93, [](const Candidate &c) { return c.text == "知道"; }));
+
+  // Sidebar on real zh.dict: 64426 -> ni, mi, ng... -> lock ni -> hao, gao, han, gan...
+  typeStr(*engine, "64426");
+  auto prefixes = engine->syllablePrefixes();
+  ASSERT_GE(prefixes.size(), 2u);
+  EXPECT_EQ(prefixes[0], "ni");
+  EXPECT_TRUE(std::ranges::find(prefixes, "mi") != prefixes.end());
+  EXPECT_TRUE(engine->selectSyllablePrefix(0));
+  EXPECT_EQ(engine->preedit().text(), "ni'hao");
+  auto nextPrefixes = engine->syllablePrefixes();
+  ASSERT_GE(nextPrefixes.size(), 4u);
+  EXPECT_EQ(nextPrefixes[0], "hao");
+  EXPECT_TRUE(std::ranges::find(nextPrefixes, "gao") != nextPrefixes.end());
+  EXPECT_TRUE(std::ranges::find(nextPrefixes, "han") != nextPrefixes.end());
+  EXPECT_TRUE(std::ranges::find(nextPrefixes, "gan") != nextPrefixes.end());
+  engine->clear();
+
+  // Latency bound on long 24-digit sentence and 26-digit adversarial input
+  PinyinDict dict;
+  ASSERT_TRUE(dict.openFile(kRealDict));
+  PinyinLattice lattice;
+  lattice.init(&dict, true);
+
+  for (std::string_view seq :
+       {std::string_view("966365468426782345464926"), std::string_view("74747474747474747474747474")}) {
+    // Warm up
+    auto warm = lattice.decodeNineKey(seq, {}, nullptr, 16, false);
+    ASSERT_FALSE(warm.candidates.empty());
+
+    const auto t0 = std::chrono::steady_clock::now();
+    constexpr int kIters = 10;
+    for (int i = 0; i < kIters; ++i) {
+      auto r = lattice.decodeNineKey(seq, {}, nullptr, 16, false);
+      ASSERT_FALSE(r.candidates.empty());
+    }
+    const double avgMs =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / kIters;
+#if defined(NDEBUG) && !defined(__SANITIZE_ADDRESS__)
+    EXPECT_LT(avgMs, 5.0) << "seq=" << seq << " avgMs=" << avgMs;
+#else
+    EXPECT_LT(avgMs, 50.0) << "seq=" << seq << " avgMs=" << avgMs;
+#endif
+  }
+}

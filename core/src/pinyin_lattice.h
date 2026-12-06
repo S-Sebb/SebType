@@ -27,6 +27,31 @@ struct DecodedCandidate {
   bool hasPassthrough = false; // fell back to raw ASCII passthrough
 };
 
+// A 9-key syllable or initial locked via the syllable-prefix sidebar (#739).
+struct LockedSyllable {
+  size_t rawStart = 0;   // byte offset in active input (or rawInput_ in PinyinEngine)
+  size_t rawEnd = 0;     // byte offset excluding trailing '\''
+  size_t nextPos = 0;    // byte offset including any immediately following '\''
+  uint16_t sylId = 0;    // canonical SyllableId (>0 for exact syllable, 0 for initial-only lock)
+  uint8_t initId = 0;    // initial ID (1..26)
+  std::string text;      // canonical syllable or initial text (e.g. "ni", "hao", "h")
+};
+
+// One entry in the 9-key syllable-prefix disambiguation sidebar (#739).
+struct NineKeySidebarEntry {
+  std::string text;
+  size_t rawStart = 0;
+  size_t rawEnd = 0;
+  size_t nextPos = 0;
+  uint16_t sylId = 0;
+  uint8_t initId = 0;
+};
+
+struct NineKeyDecodeResult {
+  std::vector<DecodedCandidate> candidates;
+  std::vector<NineKeySidebarEntry> sidebar;
+};
+
 class PinyinLattice {
  public:
   void init(const PinyinDict *dict, bool touch);
@@ -41,6 +66,10 @@ class PinyinLattice {
 
   // Typo/slip corrections (Pass 2 forced, requiring >= 1 edit) for Engine::corrections() (#478).
   std::vector<DecodedCandidate> decodeCorrections(std::string_view activeInput, int maxCandidates) const;
+
+  // 9-key (T9 / 九宫格) lattice decode + ranked syllable-prefix sidebar for the unlocked digit span (#739).
+  NineKeyDecodeResult decodeNineKey(std::string_view activeInput, const std::vector<LockedSyllable> &lockedSyls,
+                                    const UserStore *store, int maxCandidates, bool includeEmoji) const;
 
  private:
   struct FuzzyTarget {
@@ -63,6 +92,7 @@ class PinyinLattice {
     float cost = 0.0f;
     uint8_t kind = 0;       // 0=Exact, 1=Fuzzy, 2=PartialLast, 3=Initial, 4=Slip
     uint8_t edits = 0;      // 0 or 1
+    bool locked = false;    // 9-key: locked via syllable sidebar
   };
 
   struct WordArc {
@@ -82,17 +112,33 @@ class PinyinLattice {
     bool learned = false;
     bool exactFull = false;
     bool hasPassthrough = false;
+    bool endsWithSep = false;      // 9-key: join following WordArc with '\'' instead of ' '
+    uint16_t unlockedSylId = 0;    // 9-key: syllable id starting at unlockedStart (if covered)
+    uint16_t unlockedEnd = 0;      // 9-key: byte end of that syllable
+    uint16_t unlockedNextPos = 0;  // 9-key: nextPos after that syllable
   };
 
   void buildKeyboardModel();
   void buildSlipMap();
   void buildFuzzyMap();
+  void buildNineKeyMap();
+  void buildNineKeyFuzzyMap();
 
   std::vector<std::vector<SylArc>> parseSyllables(std::string_view input, bool allowSlips) const;
   std::vector<std::vector<WordArc>> buildWordLattice(std::string_view input,
                                                      const std::vector<std::vector<SylArc>> &sylDag,
                                                      const UserStore *store, bool allowSlips,
                                                      uint8_t maxWordEdits = 2, bool correctionsOnly = false) const;
+  std::vector<std::vector<SylArc>> parseNineKeySyllables(std::string_view input,
+                                                         const std::vector<LockedSyllable> &lockedSyls) const;
+  std::vector<std::vector<WordArc>> buildNineKeyWordLattice(std::string_view input,
+                                                            const std::vector<std::vector<SylArc>> &sylDag,
+                                                            const std::vector<LockedSyllable> &lockedSyls,
+                                                            const UserStore *store, size_t unlockedStart) const;
+  std::vector<NineKeySidebarEntry> computeNineKeySidebar(std::string_view input,
+                                                         const std::vector<std::vector<SylArc>> &sylDag,
+                                                         const std::vector<std::vector<WordArc>> &lattice,
+                                                         size_t unlockedStart) const;
   std::vector<DecodedCandidate> runViterbiNBest(std::string_view input,
                                                 const std::vector<std::vector<WordArc>> &arcs, int kBest,
                                                 int maxEdits, bool requireEdit) const;
@@ -114,6 +160,15 @@ class PinyinLattice {
   // to canonical SyllableId targets.
   std::unordered_map<std::string, std::vector<FuzzyTarget>> fuzzyStringMap_;
   bool fuzzyBuilt_ = false;
+
+  // Precomputed 9-key (T9) syllable & prefix indices (built once in init; zero overhead for 26-key).
+  std::vector<float> sylBestUnigram_;
+  std::vector<bool> sylTrieExists_;
+  std::vector<std::string> sylDigits_;
+  std::array<float, 27> initBestUnigram_{};
+  std::unordered_map<std::string, std::vector<uint16_t>> nineKeyExactMap_;
+  std::unordered_map<std::string, std::vector<uint16_t>> nineKeyPrefixMap_;
+  std::unordered_map<std::string, std::vector<FuzzyTarget>> nineKeyFuzzyMap_;
 };
 
 }  // namespace sebtype::pinyin

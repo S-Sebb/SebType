@@ -88,6 +88,9 @@ class Core {
   // The cursor moved inside what is being typed (to a character from its start); the keys on screen; undo of a commit.
   void moveCursor(int chars);
   void setKeys(Keys keys, bool landscape);
+  // 9-key syllable-prefix sidebar (#739): valid prefixes for the current unlocked span, and locking one.
+  std::vector<std::string> syllablePrefixes();
+  bool selectSyllablePrefix(int index);
   // English: the keys' rectangles, and the field's text around the cursor when it changed other than by
   // what was typed (Engine::setLayout, Engine::setContext).
   void setLayout(const Layout &layout);

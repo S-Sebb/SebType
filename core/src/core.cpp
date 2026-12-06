@@ -331,6 +331,16 @@ void Core::setKeys(Keys keys, bool landscape) {
   forEachEngine([&](Engine &e) { e.setKeys(keys, landscape); });
 }
 
+std::vector<std::string> Core::syllablePrefixes() {
+  auto *e = current();
+  return e ? e->syllablePrefixes() : std::vector<std::string>{};
+}
+
+bool Core::selectSyllablePrefix(int index) {
+  auto *e = current();
+  return e && e->selectSyllablePrefix(index);
+}
+
 void Core::setLayout(const Layout &layout) {
   layout_ = layout;
   forEachEngine([&](Engine &e) { e.setLayout(layout); });

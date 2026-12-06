@@ -213,8 +213,41 @@ class PinyinEngine final : public Engine {
     }
     if (hasCtrl) return false;
 
+    // 9-key (T9 / 九宫格) digit keys 2..9 and syllable separator key 1 (#739)
+    if (keys_ == Keys::NineKey && !hasShift) {
+      if (const int d = digitOf(k.sym); d >= 2 && d <= 9) {
+        if (composing() && !isNineKeySession()) {
+          selectAt(highlighted_);
+          if (composing()) flush();
+        }
+        lastCommittedDigit_ = false;
+        lastDigitSep_ = 0;
+        trimLockedSylsAfter(cursorPos_);
+        rawInput_.insert(cursorPos_, 1, static_cast<char>('0' + d));
+        ++cursorPos_;
+        highlighted_ = 0;
+        invalidate();
+        return true;
+      } else if (d == 1 && composing() && isNineKeySession()) {
+        trimLockedSylsAfter(cursorPos_);
+        if (cursorPos_ > unlockedStart() && rawInput_[cursorPos_ - 1] != '\'') {
+          rawInput_.insert(cursorPos_, 1, '\'');
+          ++cursorPos_;
+          highlighted_ = 0;
+          invalidate();
+        }
+        return true;
+      } else if (d == 0 && composing() && isNineKeySession()) {
+        return false;
+      }
+    }
+
     // Lowercase pinyin letters (a-z)
     if (!hasShift && k.sym >= 'a' && k.sym <= 'z') {
+      if (composing() && isNineKeySession()) {
+        selectAt(highlighted_);
+        if (composing()) flush();
+      }
       lastCommittedDigit_ = false;
       lastDigitSep_ = 0;
       rawInput_.insert(cursorPos_, 1, static_cast<char>(k.sym));
@@ -226,7 +259,15 @@ class PinyinEngine final : public Engine {
 
     // Syllable separator apostrophe while composing
     if (k.sym == '\'' && composing()) {
-      if (cursorPos_ > activeStart() && rawInput_[cursorPos_ - 1] != '\'') {
+      if (isNineKeySession()) {
+        trimLockedSylsAfter(cursorPos_);
+        if (cursorPos_ > unlockedStart() && rawInput_[cursorPos_ - 1] != '\'') {
+          rawInput_.insert(cursorPos_, 1, '\'');
+          ++cursorPos_;
+          highlighted_ = 0;
+          invalidate();
+        }
+      } else if (cursorPos_ > activeStart() && rawInput_[cursorPos_ - 1] != '\'') {
         rawInput_.insert(cursorPos_, 1, '\'');
         ++cursorPos_;
         highlighted_ = 0;
@@ -241,7 +282,7 @@ class PinyinEngine final : public Engine {
         selectAt(highlighted_);
         return true;
       }
-      if (const int d = digitOf(k.sym); d >= 0 && d <= 9) {
+      if (const int d = digitOf(k.sym); !isNineKeySession() && d >= 0 && d <= 9) {
         const int slot = d == 0 ? 9 : (d - 1);
         if (slot < pageSize_) {
           const int pageStart = highlighted_ / pageSize_ * pageSize_;
@@ -268,7 +309,16 @@ class PinyinEngine final : public Engine {
         return true;
       }
       if (k.sym == ks::BackSpace) {
-        if (!locked_.empty()) {
+        if (!lockedSyls_.empty()) {
+          if (cursorPos_ > lockedSyls_.back().nextPos) {
+            rawInput_.erase(cursorPos_ - 1, 1);
+            --cursorPos_;
+          } else {
+            lockedSyls_.pop_back();
+          }
+          highlighted_ = 0;
+          invalidate();
+        } else if (!locked_.empty()) {
           locked_.pop_back();
           cursorPos_ = rawInput_.size();
           highlighted_ = 0;
@@ -283,6 +333,7 @@ class PinyinEngine final : public Engine {
       }
       if (k.sym == ks::Delete) {
         if (cursorPos_ < rawInput_.size()) {
+          trimLockedSylsAfter(cursorPos_);
           rawInput_.erase(cursorPos_, 1);
           highlighted_ = 0;
           invalidate();
@@ -370,12 +421,31 @@ class PinyinEngine final : public Engine {
       if (!cands_.empty() && !cands_[0].preedit.empty() && cands_[0].rawEnd == active.size()) {
         shown = cands_[0].preedit;
       }
+      if (isNineKeySession() && active.back() == '\'' && !shown.empty() && shown.back() != '\'') {
+        shown.push_back('\'');
+      }
       p.segments.push_back({shown, true, true});
     }
     // Keep cursor=0 during normal typing at end of composition (matching fcitx5-rime / design.md),
     // and reflect the exact byte position inside the displayed preedit when moved via Left/Right/moveCursor.
     if (cursorPos_ >= rawInput_.size()) {
       p.cursor = 0;
+    } else if (isNineKeySession()) {
+      const size_t targetRaw = cursorPos_ > activeStart() ? (cursorPos_ - activeStart()) : 0;
+      size_t targetDigits = 0;
+      for (size_t i = 0; i < targetRaw && i < active.size(); ++i) {
+        if (active[i] != '\'') ++targetDigits;
+      }
+      size_t rawSeen = 0, preOff = 0;
+      while (preOff < shown.size() && rawSeen < targetDigits) {
+        if (shown[preOff] == ' ' || shown[preOff] == '\'') {
+          ++preOff;
+          continue;
+        }
+        ++preOff;
+        ++rawSeen;
+      }
+      p.cursor = static_cast<int>(lockedText.size() + preOff);
     } else {
       const size_t targetRaw = cursorPos_ > activeStart() ? (cursorPos_ - activeStart()) : 0;
       size_t rawSeen = 0, preOff = 0;
@@ -425,6 +495,7 @@ class PinyinEngine final : public Engine {
   void clear() override {
     rawInput_.clear();
     locked_.clear();
+    lockedSyls_.clear();
     cursorPos_ = 0;
     highlighted_ = 0;
     invalidate();
@@ -452,6 +523,10 @@ class PinyinEngine final : public Engine {
     if (newEnd < rawInput_.size()) {
       // Partial pick: lock prefix and continue decoding remainder
       locked_.push_back({activeStart(), newEnd, cand.text, cand.canonicalCode});
+      std::erase_if(lockedSyls_, [newEnd](const pinyin::LockedSyllable &ls) { return ls.rawStart < newEnd; });
+      size_t expectedStart = newEnd;
+      while (expectedStart < rawInput_.size() && rawInput_[expectedStart] == '\'') ++expectedStart;
+      if (!lockedSyls_.empty() && lockedSyls_.front().rawStart != expectedStart) lockedSyls_.clear();
       if (cursorPos_ < newEnd) cursorPos_ = newEnd;
       highlighted_ = 0;
       invalidate();
@@ -522,7 +597,7 @@ class PinyinEngine final : public Engine {
     traditional_ = on;
   }
 
-  bool corrects() override { return dict_.valid(); }
+  bool corrects() override { return dict_.valid() && !isNineKeySession(); }
 
   std::vector<Candidate> corrections(const std::string &letters, int max) override {
     std::vector<Candidate> out;
@@ -548,6 +623,34 @@ class PinyinEngine final : public Engine {
   void setField(Field field) override {
     plain_ = (field == Field::Password || field == Field::Plain);
     if (plain_) clear();
+  }
+
+  void setKeys(Keys keys, bool /*landscape*/) override {
+    const bool wasNine = (keys_ == Keys::NineKey);
+    const bool nowNine = (keys == Keys::NineKey);
+    keys_ = keys;
+    if (wasNine != nowNine && composing()) clear();
+  }
+
+  std::vector<std::string> syllablePrefixes() override {
+    if (!composing() || !isNineKeySession()) return {};
+    ensureCandidates(1);
+    std::vector<std::string> out;
+    out.reserve(sidebar_.size());
+    for (const auto &e : sidebar_) out.push_back(e.text);
+    return out;
+  }
+
+  bool selectSyllablePrefix(int index) override {
+    if (!composing() || !isNineKeySession() || index < 0) return false;
+    ensureCandidates(1);
+    if (index >= static_cast<int>(sidebar_.size())) return false;
+    const auto &e = sidebar_[static_cast<size_t>(index)];
+    lockedSyls_.push_back({e.rawStart, e.rawEnd, e.nextPos, e.sylId, e.initId, e.text});
+    if (cursorPos_ < e.nextPos) cursorPos_ = e.nextPos;
+    highlighted_ = 0;
+    invalidate();
+    return true;
   }
 
   void moveCursor(int chars) override {
@@ -599,7 +702,26 @@ class PinyinEngine final : public Engine {
     std::string canonicalCode;
   };
 
+  static bool isNineKeyChar(char c) { return (c >= '2' && c <= '9') || c == '\''; }
+
+  bool isNineKeySession() const {
+    if (keys_ != Keys::NineKey) return false;
+    return std::ranges::all_of(rawInput_, isNineKeyChar);
+  }
+
   size_t activeStart() const { return locked_.empty() ? 0 : locked_.back().rawEnd; }
+
+  size_t unlockedStart() const {
+    size_t p = activeStart();
+    if (!lockedSyls_.empty()) p = lockedSyls_.back().nextPos;
+    while (p < rawInput_.size() && rawInput_[p] == '\'') ++p;
+    return p;
+  }
+
+  void trimLockedSylsAfter(size_t pos) {
+    while (!lockedSyls_.empty() && lockedSyls_.back().nextPos > pos) lockedSyls_.pop_back();
+  }
+
   std::string_view activeInput() const {
     const size_t st = activeStart();
     return st <= rawInput_.size() ? std::string_view(rawInput_).substr(st) : std::string_view{};
@@ -607,6 +729,7 @@ class PinyinEngine final : public Engine {
 
   void invalidate() {
     cands_.clear();
+    sidebar_.clear();
     candsBuiltFor_ = 0;
   }
 
@@ -615,6 +738,28 @@ class PinyinEngine final : public Engine {
     if (candsBuiltFor_ >= want) return;
     const int target = std::max(want, std::max(pageSize_ * 2, 16));
     const std::string_view active = activeInput();
+    if (isNineKeySession()) {
+      const size_t base = activeStart();
+      std::vector<pinyin::LockedSyllable> relLocked;
+      relLocked.reserve(lockedSyls_.size());
+      for (const auto &ls : lockedSyls_) {
+        if (ls.rawStart >= base && ls.rawEnd <= rawInput_.size()) {
+          relLocked.push_back({ls.rawStart - base, ls.rawEnd - base,
+                               std::min(ls.nextPos, rawInput_.size()) - base, ls.sylId, ls.initId, ls.text});
+        }
+      }
+      auto res = lattice_.decodeNineKey(active, relLocked, &store_, target, emoji_);
+      cands_ = std::move(res.candidates);
+      sidebar_ = std::move(res.sidebar);
+      for (auto &e : sidebar_) {
+        e.rawStart += base;
+        e.rawEnd += base;
+        e.nextPos += base;
+      }
+      candsBuiltFor_ = target;
+      return;
+    }
+    sidebar_.clear();
     cands_ = lattice_.decode(active, &store_, target, emoji_);
 
     // Inject date/time triggers when no prefix is locked
@@ -765,6 +910,7 @@ class PinyinEngine final : public Engine {
   bool fullWidthPunct_ = true;
   bool emoji_ = true;
   bool learning_ = true;
+  Keys keys_ = Keys::Letters;
   int pageSize_ = 6;
 
   bool doubleQuoteOpen_ = false;
@@ -774,11 +920,13 @@ class PinyinEngine final : public Engine {
 
   std::string rawInput_;
   std::vector<LockedSpan> locked_;
+  std::vector<pinyin::LockedSyllable> lockedSyls_;
   size_t cursorPos_ = 0;
   int highlighted_ = 0;
   std::string commit_;
 
   std::vector<pinyin::DecodedCandidate> cands_;
+  std::vector<pinyin::NineKeySidebarEntry> sidebar_;
   int candsBuiltFor_ = 0;
 };
 

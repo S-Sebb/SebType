@@ -1926,6 +1926,9 @@ struct FakeRime : Engine {
   std::vector<std::string> taught;              // learn()'s "code\ttext"
   std::map<std::string, std::vector<std::string>> fixes;
   int corrected = 0;  // corrections() asked
+  Keys keysMode = Keys::Letters;
+  std::vector<std::string> sidebar;
+  int lockedSidebar = -1;
 
   struct Item {
     std::string text;
@@ -1949,12 +1952,15 @@ struct FakeRime : Engine {
   }
   bool key(const Key &k) override {
     if (k.release) return false;
+    if (keysMode == Keys::NineKey && k.sym >= '2' && k.sym <= '9') return in += char(k.sym), true;
+    if (keysMode == Keys::NineKey && (k.sym == '1' || k.sym == '\'') && composing()) return in += '\'', true;
     if (k.sym >= 'a' && k.sym <= 'z') return in += char(k.sym), true;
     if (k.sym == 0xff08 && !in.empty()) return in.pop_back(), true;
     if (k.sym == ' ' && composing()) return selectAt(0), true;
-    // A digit, on the top row or the keypad, picks on the page
+    // A digit, on the top row or the keypad, picks on the page (in 26-key mode)
     const uint32_t digit = k.sym >= 0xffb0 && k.sym <= 0xffb9 ? k.sym - 0xffb0 + '0' : k.sym;
-    if (digit >= '1' && digit < uint32_t('1' + pageSize()) && composing()) return selectAt(int(digit - '1')), true;
+    if (keysMode != Keys::NineKey && digit >= '1' && digit < uint32_t('1' + pageSize()) && composing())
+      return selectAt(int(digit - '1')), true;
     if (k.sym == ',' && composing()) selectAt(0);
     if (k.sym == ',') return commit += "，", true;
     return false;
@@ -2010,6 +2016,13 @@ struct FakeRime : Engine {
   void setLatin(bool) override {}
   bool alternate() override { return alt; }
   void setAlternate(bool on) override { alt = on; }
+  void setKeys(Keys keys, bool) override { keysMode = keys; }
+  std::vector<std::string> syllablePrefixes() override { return sidebar; }
+  bool selectSyllablePrefix(int index) override {
+    if (index < 0 || index >= int(sidebar.size())) return false;
+    lockedSidebar = index;
+    return true;
+  }
   bool corrects() override { return !fixes.empty(); }
   void learn(const std::string &code, const std::string &text) override {
     taught.push_back(code + '\t' + text);
@@ -2864,5 +2877,32 @@ TEST_F(ChineseTest, RankDumpCapturesRankingFeaturesWithoutChangingOutput) {
   EXPECT_TRUE(dumps[1].ranked);
   EXPECT_FALSE(dumps[1].alone);
   zh.reset();  // destroy before locals (dumps, active) go out of scope
+}
+
+TEST_F(ChineseTest, NineKeyDigitsSidebarAndPlainRescore) {
+  start({}, [](FakeRime &r) {
+    r.words["58968"] = {"具有", "旅游"};
+    r.spelled["58968"] = "ju you";
+    r.sidebar = {"ju", "lv"};
+  });
+  zh->setKeys(Keys::NineKey, false);
+  zh->setContext("我们今天去北京", "", false);
+  typeAndWait("58968");
+  EXPECT_EQ(zh->input(), "58968");
+  // Context "我们今天去北京" makes zh_lm plain() promote "旅游" over "具有" on the same 9-key digits
+  const auto cands = list();
+  ASSERT_GE(cands.size(), 2u);
+  EXPECT_EQ(cands[0], "旅游");
+
+  // Digits in 9-key mode keep typing rather than picking candidates even after modelShown_ is true
+  zh->key({'1', 0, false});
+  EXPECT_TRUE(zh->composing());
+  EXPECT_EQ(zh->input(), "58968'");
+
+  // Syllable-prefix sidebar forwards cleanly through withChineseModel
+  EXPECT_EQ(zh->syllablePrefixes(), (std::vector<std::string>{"ju", "lv"}));
+  EXPECT_TRUE(zh->selectSyllablePrefix(1));
+  EXPECT_EQ(rime->lockedSidebar, 1);
+  EXPECT_FALSE(zh->selectSyllablePrefix(9));
 }
 #endif
