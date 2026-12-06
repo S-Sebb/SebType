@@ -57,11 +57,10 @@ PROBES = [
     ("これは", "にほんg", ["日本語", "日本"]),
     # Prefix completion
     ("東京から", "しんかん", ["新幹線", "新館", "親韓"]),
-    # Multi-line >64-char context (tests newline split & 64-char tail truncation parity)
+    # Multi-line >64-char context (final line is 78 chars > CONTEXT_CHARS=64; tests newline split & truncation parity)
     (
         "前の行のテキストは切り捨てられるべきです。\n"
-        + "今日はとても穏やかな晴天で、朝の散歩のあとに駅前の喫茶店で新聞を読みながらゆっくりと時間を過ごしていました。"
-        + "日本語を",
+        + "今日はとても穏やかな晴天で、朝の散歩のあとに駅前の喫茶店で温かい紅茶とトーストを注文して新聞を読みながらゆっくりと時間を過ごしていました。これから毎日日本語を",
         "べんきょうする",
         ["勉強する", "べんきょうする"],
     ),
@@ -76,8 +75,7 @@ PLAIN_PROBES = [
     ("今日は🍣を食べて", ["美味しい", "嬉しい"]),
     (
         "最初の行は無視される。\n"
-        + "長い前文が六十四文字を超えて続く場合でも末尾の文脈だけが正しく切り出されるはずです。"
-        + "日本語を",
+        + "長い前文が六十四文字を超えて続く場合でも末尾の文脈だけが正しく切り出されるはずなので、少し長めの自然な日本語の文章をここに書いて確認します。これから毎日日本語を",
         ["勉強する", "学習する"],
     ),
 ]
@@ -158,9 +156,17 @@ def main(ckpt: str, gguf: str, ja_lm_test: str) -> bool:
     model = LlamaForCausalLM.from_pretrained(ckpt, torch_dtype=torch.float32).eval()
     T, S, E, B = (sp.piece_to_id(p) for p in ("<T>", "<S>", "<E>", "<B>"))
 
-    # Confirm byte-fallback probes actually exercise <0xXX> fallback tokens
+    # Confirm byte-fallback probes actually exercise <0xXX> fallback tokens, and multiline probes exceed 64 chars
     for fb_ch in ("🍣", "𠀋"):
         assert sp.piece_to_id(fb_ch) == sp.unk_id(), f"{fb_ch} unexpectedly in vocab"
+    assert any(
+        "\n" in ctx and len(ctx.rsplit("\n", 1)[-1]) > CONTEXT_CHARS
+        for ctx, _, _ in PROBES
+    )
+    assert any(
+        "\n" in ctx and len(ctx.rsplit("\n", 1)[-1]) > CONTEXT_CHARS
+        for ctx, _ in PLAIN_PROBES
+    )
 
     # 1. Conditional score() parity
     gguf_scores = run_gguf(gguf, ja_lm_test)

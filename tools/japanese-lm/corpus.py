@@ -37,9 +37,10 @@ SKIP_TSV_SUFFIXES = ("-credits.tsv", "wikinews-articles.tsv", "mozc-words.tsv")
 CLAUSE_SET_PREFIXES = ("sent-", "long-", "romaji-variants", "typo")
 # Single-word everyday polite formulas (~9-10 hiragana chars) whose shifted 10-grams (e.g.
 # "りがとうございます。" or "、おはようございます") appear inside held-out items' context windows;
-# exempting these 6 formulaic greeting 9-grams from 10-gram substring scrubbing prevents wiping
+# exempting these 6 formulaic greeting 9-grams from raw 10-gram substring scrubbing prevents wiping
 # every training sentence containing the greeting, while exact held-out lines stay excluded via
-# document splits + held-out paragraph deduplication.
+# document splits + held-out paragraph deduplication. For normalized clause targets (held_norms),
+# ONLY exact standalone matches to FORMULAIC_EXACT are exempt (not longer sentences containing them).
 FORMULAIC_SUBS = (
     "ありがとうございま",
     "りがとうございます",
@@ -47,6 +48,13 @@ FORMULAIC_SUBS = (
     "はようございます",
     "よろしくお願いしま",
     "ろしくお願いします",
+)
+FORMULAIC_EXACT = frozenset(
+    {
+        "ありがとうございます",
+        "おはようございます",
+        "よろしくお願いします",
+    }
 )
 
 
@@ -81,7 +89,7 @@ def harness_items(run: Path) -> tuple[list[str], set[str]]:
                     texts.append(full)
                 if is_clause_set:
                     nk = common.norm_dedup_key(target)
-                    if len(nk) >= 6 and not is_formulaic_gram(nk):
+                    if len(nk) >= 6 and nk not in FORMULAIC_EXACT:
                         norms.add(nk)
     return texts, norms
 
@@ -130,16 +138,20 @@ def dedup_key(s: str) -> str:
 
 
 def wikimedia_held_page(arg):
-    """Extract dedup keys for held-out (dev/test) pages only; skips train pages without parsing wikitext."""
+    """Extract (dev_keys, test_keys) for held-out pages only; skips train pages without parsing wikitext."""
     name, page, modern_only = arg
     ns_m = common.PAGE_NS.search(page)
     if not ns_m or ns_m.group(1) != "0" or "<redirect" in page:
-        return []
+        return [], []
     pid_m = common.PAGE_ID.search(page)
-    if not pid_m or common.split(name, pid_m.group(1)) == "train":
-        return []
+    if not pid_m:
+        return [], []
+    sp = common.split(name, pid_m.group(1))
+    if sp == "train":
+        return [], []
     _, texts = common.parse_wiki_page(page, modern_only=modern_only)
-    return [dedup_key(t) for t in texts if len(t) >= 10]
+    keys = [dedup_key(t) for t in texts if len(t) >= 10]
+    return (keys, []) if sp == "dev" else ([], keys)
 
 
 def wikimedia_page(arg):
@@ -151,18 +163,20 @@ def wikimedia_page(arg):
 
 
 def wiki_held_part(part):
-    """Extract dedup keys for held-out (dev/test) Wikipedia articles in one row group."""
+    """Extract (dev_keys, test_keys) for held-out Wikipedia articles in one row group."""
     path, group = part
     t = pq.ParquetFile(path).read_row_group(group, columns=["id", "text"])
-    keys = []
+    dev_keys, test_keys = [], []
     for i, text in zip(t.column(0).to_pylist(), t.column(1).to_pylist()):
-        if common.split("wikipedia", str(i)) == "train":
+        sp = common.split("wikipedia", str(i))
+        if sp == "train":
             continue
+        dst = dev_keys if sp == "dev" else test_keys
         for line in text.split("\n"):
             c = common.clean_line(line)
             if c and len(c) >= 10:
-                keys.append(dedup_key(c))
-    return keys
+                dst.append(dedup_key(c))
+    return dev_keys, test_keys
 
 
 def wiki_part(part):
@@ -175,11 +189,21 @@ def wiki_part(part):
 
 
 class Writer:
-    """Writes train and dev segments per source, deduplicating globally and excluding held lines."""
+    """Writes train and dev segments per source, deduplicating globally and excluding held lines.
 
-    def __init__(self, corpus: Path, held: set[str]):
+    HELD_DEV keys are excluded from train; HELD_TEST keys are excluded from BOTH train and dev so
+    held-out test paragraphs never enter dev_loss evaluation either.
+    """
+
+    def __init__(
+        self,
+        corpus: Path,
+        held_dev: set[str],
+        held_test: set[str] | None = None,
+    ):
         self.corpus = corpus
-        self.held = held
+        self.held_dev = held_dev
+        self.held_test = set(held_test) if held_test is not None else set()
         self.seen: set[str] = set()
 
     def write(self, name: str, docs):
@@ -193,7 +217,11 @@ class Writer:
                     continue
                 for s in segs:
                     key = dedup_key(s)
-                    if key in self.seen or (sp == "train" and key in self.held):
+                    if (
+                        key in self.seen
+                        or key in self.held_test
+                        or (sp == "train" and key in self.held_dev)
+                    ):
                         n["dup"] += 1
                         continue
                     self.seen.add(key)
@@ -330,22 +358,30 @@ def build_corpus(run: Path):
             name: pool.map(segments, d, chunksize=64) if d else []
             for name, d in docs.items()
         }
-        held = {
+        held_dev = {
             dedup_key(t)
             for d in docs.values()
             for s, segs in d
-            if s != "train"
+            if s == "dev"
+            for t in segs
+        }
+        held_test = {
+            dedup_key(t)
+            for d in docs.values()
+            for s, segs in d
+            if s == "test"
             for t in segs
         }
         # Collect held-out (dev/test) paragraph keys from streaming Wikimedia sources BEFORE
-        # writing any training lines so cross-article duplicates can never leak into training.
+        # writing any lines so cross-article duplicates never enter train (dev+test) or dev (test).
         parts = [
             (f, g)
             for f in sorted((src / "wikipedia/20231101.ja").glob("*.parquet"))
             for g in range(pq.ParquetFile(f).num_row_groups)
         ]
-        for keys in pool.imap_unordered(wiki_held_part, parts):
-            held.update(keys)
+        for dk, tk in pool.imap_unordered(wiki_held_part, parts):
+            held_dev.update(dk)
+            held_test.update(tk)
         wikimisc_specs = (
             ("wikivoyage", False),
             ("wikibooks", False),
@@ -356,18 +392,19 @@ def build_corpus(run: Path):
             if not files:
                 continue
             pages = common.wiki_pages(files[-1])
-            for keys in pool.imap_unordered(
+            for dk, tk in pool.imap_unordered(
                 wikimedia_held_page,
                 ((name, p, modern_only) for p in pages),
                 chunksize=64,
             ):
-                held.update(keys)
+                held_dev.update(dk)
+                held_test.update(tk)
         print(
-            f"held-out paragraph keys collected across all sources: {len(held)}",
+            f"held-out paragraph keys collected across all sources: dev={len(held_dev)}, test={len(held_test)}",
             flush=True,
         )
 
-        w = Writer(staging, held)
+        w = Writer(staging, held_dev, held_test)
         for name in ("wikinews", "tatoeba", "oasst2", "aya", "aozora"):
             if docs[name]:
                 w.write(name, docs[name])

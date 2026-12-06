@@ -208,7 +208,9 @@ with tempfile.TemporaryDirectory() as d:
     run = Path(d)
     (run / "dev").mkdir()
     (run / "dev/dev-sent-chat.tsv").write_text(
-        "昨日友達と\tkafe\tカフェで話した\tカフェ で 話し た\n", encoding="utf-8"
+        "昨日友達と\tkafe\tカフェで話した\tカフェ で 話し た\n"
+        "\tshinsetsu\tご親切にありがとうございます\tご 親切 に ありがとう ござい ます\n",
+        encoding="utf-8",
     )
     (run / "dev/dev-katakana-loanword.tsv").write_text(
         "\tkonpyu-ta-\tコンピューター\tkatakana\n", encoding="utf-8"
@@ -222,10 +224,11 @@ with tempfile.TemporaryDirectory() as d:
     corpus_dir.mkdir(parents=True)
     corpus.init(run)
 
-    # Leaking >=10-char raw substring & normalized clause leak are caught
+    # Leaking >=10-char raw substring, normalized clause leak, and longer clause containing greeting are caught
     assert corpus.leaks("昨日友達とカフェで話したよ")
     assert corpus.leaks("駅前の「カフェで話した」記憶がある")
-    # 6-9 char standalone lexical word & mozc-words.tsv greetings are NOT scrubbed!
+    assert corpus.leaks("「ご親切にありがとうございます」と伝えた。")
+    # 6-9 char standalone lexical word & standalone greetings are NOT scrubbed!
     assert not corpus.leaks("新しいコンピューターを買いました。")
     assert not corpus.leaks("おはようございます、よろしくお願いします。")
     assert not corpus.leaks("いつも本当にありがとうございます。")
@@ -236,7 +239,7 @@ with tempfile.TemporaryDirectory() as d:
         "おはようございます、いつも本当にありがとうございます。\n",
         encoding="utf-8",
     )
-    items, norm_items, tails, _, _ = overlap.harness([run / "dev"])
+    items, norm_items, tails, _ = overlap.harness([run / "dev"])
     rl, nl, hl, _, _, _, _ = overlap.scan_corpus(
         corpus_dir, items, norm_items, tails, sources=("tatoeba",)
     )
@@ -263,16 +266,39 @@ with tempfile.TemporaryDirectory() as d:
     )
     assert rl > 0 and nl > 0, (rl, nl)
 
-    # Verify held-out dedup excludes a paragraph duplicated between train and test even if train comes first
-    dup_para = "これはテスト記事と訓練記事の両方に現れる重複段落です。"
-    w = corpus.Writer(corpus_dir, {corpus.dedup_key(dup_para)})
+    # Verify held-out test dedup excludes duplicated paragraphs from BOTH train AND dev
+    dup_test = "これはテスト記事と訓練と開発の全てに現れる重複段落です。"
+    dup_dev = "これは開発記事と訓練記事の両方に現れる重複段落です。"
+    w = corpus.Writer(
+        corpus_dir,
+        held_dev={corpus.dedup_key(dup_dev)},
+        held_test={corpus.dedup_key(dup_test)},
+    )
     w.write(
         "dedup_test",
         [
-            ("train", [dup_para, "これは訓練記事だけの独自の段落です。"]),
-            ("test", [dup_para]),
+            ("train", [dup_test, dup_dev, "これは訓練記事だけの独自の段落です。"]),
+            ("dev", [dup_test, dup_dev, "これは開発記事だけの独自の段落です。"]),
+            ("test", [dup_test]),
         ],
     )
-    written = (corpus_dir / "dedup_test.txt").read_text(encoding="utf-8").splitlines()
-    assert written == ["これは訓練記事だけの独自の段落です。"], written
+    train_written = (
+        (corpus_dir / "dedup_test.txt").read_text(encoding="utf-8").splitlines()
+    )
+    dev_written = (
+        (corpus_dir / "dedup_test.dev.txt").read_text(encoding="utf-8").splitlines()
+    )
+    assert train_written == ["これは訓練記事だけの独自の段落です。"], train_written
+    assert dev_written == [dup_dev, "これは開発記事だけの独自の段落です。"], dev_written
+
+    # Verify dedup_dev removes tuples matching committed sets/ including mozc-words.tsv
+    (run / "dev/dev-proper-nouns.tsv").write_text(
+        "\tkyouto\t京都\t地名\n\tshizuoka\t静岡\t地名\n", encoding="utf-8"
+    )
+    removed = overlap.dedup_dev(run)
+    assert removed >= 1
+    remaining = (
+        (run / "dev/dev-proper-nouns.tsv").read_text(encoding="utf-8").splitlines()
+    )
+    assert remaining == ["\tshizuoka\t静岡\t地名"], remaining
 print("PASS corpus, overlap & build.py corpus-counts round-trip")

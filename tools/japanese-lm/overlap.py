@@ -1,18 +1,21 @@
-"""Checks that SebType's Japanese training corpus has ZERO overlap with all held-out test sets
+"""Checks that SebType's Japanese training & dev corpora have ZERO overlap with held-out test sets
 (android/test/japanese-lm/sets/*.tsv), dev sets (RUN_DIR/dev/*.tsv), and held-out dev/test
-paragraphs (including Wikipedia & Wikimedia dumps).
+paragraphs across all 9 sources.
 
   overlap.py RUN_DIR [--audit-sources]
   overlap.py --dedup-dev RUN_DIR
 
-Checks every training manifest file (common.SOURCES) in RUN_DIR/data/corpus:
-1. Exact >=10-char substring overlap with any non-formulaic test/dev item (context + target,
-   excluding mozc-words.tsv and single-word formulaic greetings) -> MUST BE 0 (else exits 1).
-2. Normalized (punctuation-stripped, common.norm_dedup_key) match against any >=6-char clause
-   target in sent-*/long-*/romaji-variants/typo -> MUST BE 0 (else exits 1).
-3. Exact / normalized paragraph overlap against *.dev.txt (and with --audit-sources, against
-   all held-out dev+test Wikipedia and Wikimedia paragraphs) -> MUST BE 0 (else exits 1).
-4. Next-word tail overlap (last 4 chars of context + target): reported for reference only.
+Checks every manifest file (common.SOURCES) in RUN_DIR/data/corpus:
+1. Train (*.txt): exact >=10-char substring overlap with any non-formulaic test/dev item (excluding
+   mozc-words.tsv and shifted 10-grams of the 3 standalone polite greetings) -> MUST BE 0.
+2. Train (*.txt): normalized (punctuation-stripped, common.norm_dedup_key) match against any
+   >=6-char clause target in sent-*/long-*/romaji-variants/typo (exempting ONLY exact standalone
+   matches to the 3 polite greetings, not longer sentences containing them) -> MUST BE 0.
+3. Train (*.txt): exact/normalized paragraph overlap against ALL held-out dev + test paragraphs
+   (and with --audit-sources, across all 9 raw sources' dev/test splits) -> MUST BE 0.
+4. Dev (*.dev.txt): exact/normalized paragraph overlap against held-out test paragraphs (with
+   --audit-sources, across all 9 raw sources' test splits) -> MUST BE 0.
+5. Next-word tail overlap (last 4 chars of context + target): reported for reference only.
 """
 
 import multiprocessing as mp
@@ -26,16 +29,19 @@ import corpus as corpus_mod
 SETS = Path(__file__).resolve().parents[2] / "android/test/japanese-lm/sets"
 N = corpus_mod.N
 SKIP_TSV_SUFFIXES = corpus_mod.SKIP_TSV_SUFFIXES
+DEDUP_DEV_SKIP_SUFFIXES = ("-credits.tsv", "wikinews-articles.tsv")
 CLAUSE_SET_PREFIXES = corpus_mod.CLAUSE_SET_PREFIXES
+FORMULAIC_EXACT = corpus_mod.FORMULAIC_EXACT
 is_formulaic_gram = corpus_mod.is_formulaic_gram
 
 
 def dedup_dev(run_path: Path) -> int:
-    """Remove any dev row whose (context, keys, target) tuple already exists in committed sets/."""
+    """Remove any dev row whose (context, keys, target) tuple already exists in committed sets/
+    (including mozc-words.tsv so dev/ and sets/ share 0 identical tuples)."""
     dev_dir = run_path / "dev"
     test_tuples: set[tuple[str, str, str]] = set()
     for f in sorted(SETS.glob("*.tsv")):
-        if f.name.endswith(SKIP_TSV_SUFFIXES):
+        if f.name.endswith(DEDUP_DEV_SKIP_SUFFIXES):
             continue
         for line in f.read_text(encoding="utf-8").splitlines():
             parts = line.split("\t")
@@ -43,7 +49,7 @@ def dedup_dev(run_path: Path) -> int:
                 test_tuples.add((parts[0], parts[1], parts[2]))
     removed = 0
     for f in sorted(dev_dir.glob("dev-*.tsv")):
-        if f.name.endswith(SKIP_TSV_SUFFIXES):
+        if f.name.endswith(DEDUP_DEV_SKIP_SUFFIXES):
             continue
         kept = []
         for line in f.read_text(encoding="utf-8").splitlines():
@@ -62,7 +68,6 @@ def dedup_dev(run_path: Path) -> int:
 
 def harness(dirs: list[Path]):
     items, norm_items, tails = [], [], set()
-    skipped_formulaic = 0
     tsv_count = 0
     for d in dirs:
         if not d.is_dir():
@@ -85,11 +90,11 @@ def harness(dirs: list[Path]):
                     items.append((f.stem, full))
                 if is_clause_set:
                     nk = common.norm_dedup_key(target)
-                    if len(nk) >= 6 and not is_formulaic_gram(nk):
+                    if len(nk) >= 6 and nk not in FORMULAIC_EXACT:
                         norm_items.append((f.stem, nk))
                 if stem.startswith("next-") and len(ctx) >= 4:
                     tails.add(ctx[-4:] + target)
-    return items, norm_items, tails, tsv_count, skipped_formulaic
+    return items, norm_items, tails, tsv_count
 
 
 GRAMS: dict[str, set[int]] = {}
@@ -148,25 +153,25 @@ def scan_corpus(
     tails=(),
     held_keys: set[str] | None = None,
     sources: tuple[str, ...] = common.SOURCES,
+    suffix: str = ".txt",
 ):
     global GRAMS, NORMS, HELD_KEYS, TAILS, TAIL_LENS
     corpus_dir = Path(corpus_dir)
     files = [
-        corpus_dir / f"{name}.txt"
+        corpus_dir / f"{name}{suffix}"
         for name in sources
-        if (corpus_dir / f"{name}.txt").is_file()
-        and (corpus_dir / f"{name}.txt").stat().st_size > 0
+        if (corpus_dir / f"{name}{suffix}").is_file()
+        and (corpus_dir / f"{name}{suffix}").stat().st_size > 0
     ]
     if not files:
-        raise ValueError(f"no non-empty manifest training corpus files in {corpus_dir}")
+        raise ValueError(
+            f"no non-empty manifest corpus files (*{suffix}) in {corpus_dir}"
+        )
     GRAMS = {}
-    skipped_grams = set()
     for k, (_, t) in enumerate(items):
         for i in range(len(t) - N + 1):
             g = t[i : i + N]
-            if is_formulaic_gram(g):
-                skipped_grams.add(g)
-            else:
+            if not is_formulaic_gram(g):
                 GRAMS.setdefault(g, set()).add(k)
     NORMS = {}
     for k, (_, nk) in enumerate(norm_items):
@@ -193,9 +198,16 @@ def scan_corpus(
     return raw_lines, norm_lines, held_lines, hit_raw, hit_norm, hit_tails, len(files)
 
 
-def collect_held_keys(run_path: Path, audit_sources: bool) -> set[str]:
+def collect_held_keys(run_path: Path, audit_sources: bool) -> tuple[set[str], set[str]]:
+    """Return (held_all_keys, held_test_keys).
+
+    Always includes all *.dev.txt lines in held_all_keys. With audit_sources=True, collects dev and
+    test paragraph keys across ALL 9 raw sources (wikinews, tatoeba, oasst2, aya, aozora, wikipedia,
+    wikivoyage, wikibooks, wikisource).
+    """
     corpus_dir = run_path / "data/corpus"
-    held: set[str] = set()
+    held_dev: set[str] = set()
+    held_test: set[str] = set()
     for name in common.SOURCES:
         dev_f = corpus_dir / f"{name}.dev.txt"
         if dev_f.is_file():
@@ -203,19 +215,44 @@ def collect_held_keys(run_path: Path, audit_sources: bool) -> set[str]:
                 for line in fh:
                     s = line.rstrip("\n")
                     if s:
-                        held.add(corpus_mod.dedup_key(s))
+                        held_dev.add(corpus_mod.dedup_key(s))
     if audit_sources:
         import pyarrow.parquet as pq
 
         src = run_path / "data/src"
+        # Non-streaming sources: wikinews, tatoeba, oasst2, aya, aozora
+        news = common.load_jawikinews(src / "jawikinews-20261101.xml.bz2")
+        for sp, dst in (("dev", held_dev), ("test", held_test)):
+            for _, _, ps in news[sp]:
+                for p in ps:
+                    c = common.clean_line(p)
+                    if c and len(c) >= 4:
+                        dst.add(corpus_mod.dedup_key(c))
+        for loader, min_len in (
+            (common.load_tatoeba, 4),
+            (common.load_oasst2, 4),
+            (common.load_aya, 4),
+            (common.load_aozora, 6),
+        ):
+            for sp, ps in loader(src):
+                if sp == "train":
+                    continue
+                dst = held_dev if sp == "dev" else held_test
+                for p in ps:
+                    c = common.clean_line(p)
+                    if c and len(c) >= min_len:
+                        dst.add(corpus_mod.dedup_key(c))
+
+        # Streaming Wikimedia sources: wikipedia, wikivoyage, wikibooks, wikisource
         parts = [
             (f, g)
             for f in sorted((src / "wikipedia/20231101.ja").glob("*.parquet"))
             for g in range(pq.ParquetFile(f).num_row_groups)
         ]
         with mp.Pool(12) as pool:
-            for keys in pool.imap_unordered(corpus_mod.wiki_held_part, parts):
-                held.update(keys)
+            for dk, tk in pool.imap_unordered(corpus_mod.wiki_held_part, parts):
+                held_dev.update(dk)
+                held_test.update(tk)
             for name, modern_only in (
                 ("wikivoyage", False),
                 ("wikibooks", False),
@@ -225,13 +262,14 @@ def collect_held_keys(run_path: Path, audit_sources: bool) -> set[str]:
                 if not files:
                     continue
                 pages = common.wiki_pages(files[-1])
-                for keys in pool.imap_unordered(
+                for dk, tk in pool.imap_unordered(
                     corpus_mod.wikimedia_held_page,
                     ((name, p, modern_only) for p in pages),
                     chunksize=64,
                 ):
-                    held.update(keys)
-    return held
+                    held_dev.update(dk)
+                    held_test.update(tk)
+    return held_dev | held_test, held_test
 
 
 def main(argv: list[str]) -> int:
@@ -243,13 +281,29 @@ def main(argv: list[str]) -> int:
     dev_dir = run_path / "dev"
     if not dev_dir.is_dir() or not list(dev_dir.glob("dev-*.tsv")):
         raise SystemExit(f"overlap.py: missing dev sets in {dev_dir}")
-    items, norm_items, tails, tsv_count, skipped_formulaic = harness([SETS, dev_dir])
-    held_keys = collect_held_keys(run_path, audit_sources=audit_sources)
+    items, norm_items, tails, tsv_count = harness([SETS, dev_dir])
+    held_all, held_test = collect_held_keys(run_path, audit_sources=audit_sources)
     raw_lines, norm_lines, held_lines, hit_raw, hit_norm, hit_tails, n_files = (
         scan_corpus(
-            run_path / "data/corpus", items, norm_items, tails, held_keys=held_keys
+            run_path / "data/corpus",
+            items,
+            norm_items,
+            tails,
+            held_keys=held_all,
+            suffix=".txt",
         )
     )
+    dev_test_lines = 0
+    n_dev_files = 0
+    if held_test:
+        _, _, dev_test_lines, _, _, _, n_dev_files = scan_corpus(
+            run_path / "data/corpus",
+            [],
+            [],
+            (),
+            held_keys=held_test,
+            suffix=".dev.txt",
+        )
     by_set_raw: dict[str, int] = {}
     for k in hit_raw:
         by_set_raw[items[k][0]] = by_set_raw.get(items[k][0], 0) + 1
@@ -257,26 +311,30 @@ def main(argv: list[str]) -> int:
     for k in hit_norm:
         by_set_norm[norm_items[k][0]] = by_set_norm.get(norm_items[k][0], 0) + 1
     print(
-        f"overlap scope: {n_files} train corpus files, {tsv_count} test+dev TSVs "
-        f"(mozc-words.tsv skipped, formulaic greeting 10-grams exempt)"
+        f"overlap scope: {n_files} train files, {n_dev_files} dev files, {tsv_count} test+dev TSVs "
+        f"(mozc-words.tsv skipped, formulaic greeting 10-grams & exact 3 standalone greetings exempt)"
     )
     print(
-        f"corpus lines sharing >=10 chars in a row with an item: {raw_lines} "
+        f"train lines sharing >=10 chars in a row with an item: {raw_lines} "
         f"({len(hit_raw)} of {len(items)} items {by_set_raw})"
     )
     print(
-        f"corpus lines matching normalized >=6-char clause target: {norm_lines} "
+        f"train lines matching normalized >=6-char clause target: {norm_lines} "
         f"({len(hit_norm)} of {len(norm_items)} targets {by_set_norm})"
     )
     print(
-        f"corpus lines matching held-out paragraphs ({len(held_keys)} keys, "
+        f"train lines matching held-out dev+test paragraphs ({len(held_all)} keys, "
         f"audit_sources={audit_sources}): {held_lines}"
     )
     print(
-        f"next-word items whose last 4 context chars + word occur in corpus: "
+        f"dev lines matching held-out test paragraphs ({len(held_test)} keys, "
+        f"audit_sources={audit_sources}): {dev_test_lines}"
+    )
+    print(
+        f"next-word items whose last 4 context chars + word occur in train: "
         f"{len(hit_tails)} of {len(tails)} distinct (ordinary Japanese, not a leak)"
     )
-    return raw_lines + norm_lines + held_lines
+    return raw_lines + norm_lines + held_lines + dev_test_lines
 
 
 if __name__ == "__main__":

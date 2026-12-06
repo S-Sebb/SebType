@@ -31,8 +31,8 @@ import numpy as np
 import sentencepiece as spm
 
 # Domain-balanced packing weights (rebalanced so modern conversational & news Japanese makes up
-# ~10 % of raw characters and ~25 % of <T><S><E> conversion examples instead of collapsing under
-# Wikipedia's 1.69B chars). Across 6 shards (~7.2B tokens), modern chat/news sources stay within
+# ~9.75 % of raw characters and ~25 % of <T><S><E> conversion examples instead of collapsing under
+# Wikipedia's 1.74B chars). Across 6 shards (5.96B tokens), modern chat/news sources stay within
 # ~30-36 total passes (matching chinese-lm #557's non-overfitting sweet spot).
 PASSES = {
     "wikipedia": 0.22,
