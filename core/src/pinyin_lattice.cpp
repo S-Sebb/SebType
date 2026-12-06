@@ -140,9 +140,10 @@ void PinyinLattice::buildSlipMap() {
   for (uint16_t id = 1; id <= nSyl; ++id) {
     const std::string_view y = dict_->syllableText(id);
     const size_t len = y.size();
-    // 1. Single-letter omission (never drop initial letter y[0]).
-    //    Dropping 'h' in zh/ch/sh (e.g. zhao->zao, shang->sang, zhu->zu) is far more frequent in Mandarin
-    //    typing than dropping a random letter, so give it a dedicated confusion cost in Pass 2 / corrections.
+    // 1. Single-letter omission (never drop initial letter y[0]; len > 2 matches Rime's sebtype_corr).
+    //    Symmetric Mandarin phonetic confusions (z<->zh, c<->ch, s<->sh, n<->ng) share kPhoneticCost in
+    //    both directions (omission and insertion below), matching core/src/chinese.cpp's confusions().
+    static constexpr float kPhoneticCost = 2.2f;
     if (len > 2) {
       for (size_t i = 1; i < len; ++i) {
         std::string s;
@@ -150,14 +151,25 @@ void PinyinLattice::buildSlipMap() {
         s.append(y.substr(0, i));
         s.append(y.substr(i + 1));
         if (s != y) {
-          const bool isHConfusion = (i == 1 && y[1] == 'h' && (y[0] == 'z' || y[0] == 'c' || y[0] == 's'));
-          const bool isGConfusion = (i == len - 1 && y[i] == 'g' && len >= 3 && y[i - 1] == 'n');
-          const float cost = isHConfusion ? 2.2f : (isGConfusion ? 2.6f : cOmit_);
-          addSlip(s, id, cost);
+          const bool isRetroflex = (i == 1 && y[1] == 'h' && (y[0] == 'z' || y[0] == 'c' || y[0] == 's'));
+          const bool isNasal = (i == len - 1 && y[i] == 'g' && len >= 3 && y[i - 1] == 'n');
+          addSlip(s, id, (isRetroflex || isNasal) ? kPhoneticCost : cOmit_);
         }
       }
-    } else if (len == 2 && y[0] != 'a' && y[0] != 'e' && y[0] != 'o' && y[0] != 'm' && y[0] != 'n') {
-      addSlip(std::string(1, y[0]), id, cOmit_ + 1.8f);
+    }
+    // 1b. Symmetric phonetic insertion (typed zh/ch/sh for z/c/s, or -ng for -n)
+    if (len >= 2 && (y[0] == 'z' || y[0] == 'c' || y[0] == 's') && y[1] != 'h') {
+      std::string s;
+      s.reserve(len + 1);
+      s.push_back(y[0]);
+      s.push_back('h');
+      s.append(y.substr(1));
+      addSlip(s, id, kPhoneticCost);
+    }
+    if (len >= 2 && y.back() == 'n') {
+      std::string s(y);
+      s.push_back('g');
+      addSlip(s, id, kPhoneticCost);
     }
     // 2. Single-letter doubling
     for (size_t i = 0; i < len; ++i) {
@@ -471,9 +483,9 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
         const uint8_t nextDepth = static_cast<uint8_t>(f.depth + 1);
 
         if (sa.kind == kArcPartialLast) {
-          // Match Rime's sebtype_corr (enable_word_completion: false): typo corrections operate on
-          // full syllables, so short prefixes like "ho" can still recover "好" instead of matching partial "后".
-          if (correctionsOnly) continue;
+          // In correctionsOnly, allow partial-last only on clean (0-edit) paths so real partial-last inputs
+          // (b, chunj, buh, muq, ranh) parse with hasSlip=false without slip+partial hybrids (xar->夏日, bsb->爸爸).
+          if (correctionsOnly && f.edits > 0) continue;
           // For 1-letter exact syllables (m/n/a/e/o), only allow partial-last expansion inside
           // multi-syllable words (e.g. wom->我们, shenm->什么) so standalone a/e/o stay exact.
           if (sa.sylId != 0 && nextDepth == 1) continue;
@@ -504,8 +516,9 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
             for (size_t i = 0; i < hits.size() && i < keep; ++i) {
               const std::string_view sylTxt = dict_->syllableText(hits[i].sylId);
               const std::string code = f.code.empty() ? std::string(sylTxt) : (f.code + " " + std::string(sylTxt));
+              const uint32_t bgWid = (nextDepth == 1 && hits[i].pen > 0.5f) ? UINT32_MAX : hits[i].wordId;
               addArc(startPos,
-                     {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, hits[i].wordId, dict_->wordText(hits[i].wordId),
+                     {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, bgWid, dict_->wordText(hits[i].wordId),
                       pre, code, hits[i].uni, f.cost + sa.cost + hits[i].pen + partialExtra, 0.0f, nextDepth, nextEdits,
                       nextDepth > 1, false, false, false});
             }
@@ -531,14 +544,17 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
           const uint32_t wid = postingWordId(posts[i]);
           const float uni = dict_->wordUnigram(wid);
           const float rpen = postingReadingPenalty(posts[i]);
+          // Do not apply primary-reading word bigrams (e.g. P(和|prev), P(了|prev)) to a single character
+          // accessed via a secondary/rare reading (e.g. 和/huo, 了/liao, 的/di, 都/du).
+          const uint32_t bgWid = (nextDepth == 1 && rpen > 0.5f) ? UINT32_MAX : wid;
           addArc(startPos,
-                 {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, wid, dict_->wordText(wid), nextPre, nextCode, uni,
-                  nextCost + rpen, 0.0f, nextDepth, nextEdits, nextDepth > 1, false, nextExact, false});
+                 {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, bgWid, dict_->wordText(wid), nextPre, nextCode,
+                  uni, nextCost + rpen, 0.0f, nextDepth, nextEdits, nextDepth > 1, false, nextExact, false});
         }
 
         // Continue walking deeper if internal node
         if (!(nextTarget & kTrieLeafBit) && nextDepth < kMaxWordSyls && sa.nextPos < n) {
-          // Prune slip explosion while allowing multi-syllable fuzzy/slip words (e.g. sazupan -> 杀猪盘)
+          // Prune slip explosion while allowing up to maxWordEdits inside multi-syllable words
           if (nextEdits <= maxWordEdits) {
             stack.push_back({nextTarget, sa.nextPos, nextDepth, nextEdits, nextCost, nextExact, std::move(nextPre),
                              std::move(nextCode)});
@@ -588,9 +604,9 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
       }
     }
 
-    // 2. Abbreviation Index (2..4 consecutive Initial arcs) — skipped for correctionsOnly (full-span
-    //    abbreviations are handled upfront in decodeCorrections()).
-    if (!correctionsOnly) {
+    // 2. Abbreviation Index (2..4 consecutive Initial arcs) — also enabled in correctionsOnly (matching
+    //    Rime's sebtype_corr abbrev algebra) so abbreviations parse with 0 slips instead of bogus typo fixes.
+    {
       struct AbbrFrame {
         size_t pos;
         uint8_t len;
@@ -1078,13 +1094,10 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       inTok = isAl;
     }
   }
-  // Match Rime's script_translator layout: on long clauses (10+ syllables) lead with the top full-span
-  // sentence followed by split-aligned prefixes so page 1 stays pickable and secondary Viterbi variants
-  // do not crowd out zh_lm's generated sentence under kPlainWeight vs kOwnPlainWeight; on 5..9 syllable
-  // clauses keep up to 4 full-span sentences ahead of prefixes so chinese.cpp's kScored=4 window sees them.
+  // On multi-arc sentences (5+ syllables), place up to 4 full-span Viterbi sentences first (filling
+  // chinese.cpp's kScored=4 window) followed immediately by split-aligned prefix candidates on page 1.
   const bool interleavePrefix = !full.empty() && full[0].sentence && topSyls >= 5;
-  const size_t headFull =
-      interleavePrefix ? std::min<size_t>(full.size(), topSyls >= 10 ? 1u : 4u) : full.size();
+  const size_t headFull = interleavePrefix ? std::min<size_t>(full.size(), 4u) : full.size();
   for (size_t i = 0; i < headFull; ++i) pushUnique(full[i]);
 
   // Emit additional full-span single-word postings (important for single syllables like "ni" -> 你, 尼, 拟, 泥...)
@@ -1298,9 +1311,10 @@ std::vector<DecodedCandidate> PinyinLattice::decodeCorrections(std::string_view 
   if (!dict_ || !dict_->valid() || activeInput.empty() || maxCandidates <= 0) return {};
   const std::string compact = stripQuotes(activeInput);
   if (compact.empty()) return {};
-  // Skip corrections when the entire input is a full-span 2..4-initial dictionary abbreviation
-  // (e.g. wr / wr' -> 微软, bs -> 不是, zhr -> 主任, wzd -> 我知道, rgzn -> 人工智能) and not a
-  // single-syllable prefix (so short prefixes like ho -> hou/hong still emit typo fixes such as 好).
+  // Skip corrections when the entire input is a full-span 2-initial dictionary abbreviation
+  // (e.g. wr / wr' -> 微软, bs -> 不是, zhr -> 主任) and not a single-syllable prefix, since a 1-char
+  // neighbor-key typo (而/吧/这) can otherwise outscore a 2-char ABBR word. Longer abbreviations
+  // (3..4 initials) and partial-last prefixes compete directly inside correctionsOnly with hasSlip=false.
   const auto [pLo, pHi] = dict_->syllablePrefixRange(compact);
   if (pLo > pHi) {
     const auto dag1 = parseSyllables(activeInput, false);
@@ -1309,14 +1323,14 @@ std::vector<DecodedCandidate> PinyinLattice::decodeCorrections(std::string_view 
     struct AbbrWalk {
       size_t pos;
       uint8_t len;
-      uint8_t inits[4];
+      uint8_t inits[2];
     };
     std::vector<AbbrWalk> astack;
     astack.push_back({start0, 0, {}});
     while (!astack.empty()) {
       AbbrWalk aw = astack.back();
       astack.pop_back();
-      if (aw.pos == n && aw.len >= 2) {
+      if (aw.pos == n && aw.len == 2) {
         auto expandInit = [](uint8_t iid, uint8_t optsOut[2]) -> int {
           optsOut[0] = iid;
           if (iid == 25) { optsOut[1] = 26; return 2; }
@@ -1324,24 +1338,18 @@ std::vector<DecodedCandidate> PinyinLattice::decodeCorrections(std::string_view 
           if (iid == 19) { optsOut[1] = 20; return 2; }
           return 1;
         };
-        uint8_t opts[4][2] = {};
-        int cnt[4] = {};
-        for (int i = 0; i < aw.len; ++i) cnt[i] = expandInit(aw.inits[i], opts[i]);
-        const int combos = cnt[0] * (aw.len > 1 ? cnt[1] : 1) * (aw.len > 2 ? cnt[2] : 1) *
-                           (aw.len > 3 ? cnt[3] : 1);
-        for (int c = 0; c < combos; ++c) {
-          uint8_t seq[4] = {};
-          int rem = c;
-          for (int i = 0; i < aw.len; ++i) {
-            seq[i] = opts[i][rem % cnt[i]];
-            rem /= cnt[i];
+        uint8_t opts[2][2] = {};
+        int cnt[2] = {};
+        for (int i = 0; i < 2; ++i) cnt[i] = expandInit(aw.inits[i], opts[i]);
+        for (int a = 0; a < cnt[0]; ++a) {
+          for (int b = 0; b < cnt[1]; ++b) {
+            uint8_t seq[2] = {opts[0][a], opts[1][b]};
+            if (!dict_->abbrLookup(packAbbrKey(seq, 2)).empty()) return {};
           }
-          const auto wids = dict_->abbrLookup(packAbbrKey(seq, aw.len));
-          if (!wids.empty() && (aw.len == 2 || dict_->wordUnigram(wids[0]) > -11.5f)) return {};
         }
         continue;
       }
-      if (aw.pos >= n || aw.len >= 4) continue;
+      if (aw.pos >= n || aw.len >= 2) continue;
       for (const auto &sa : dag1[aw.pos]) {
         if (sa.kind != kArcInitial) continue;
         AbbrWalk nxt = aw;

@@ -1515,10 +1515,13 @@ def load_en_words(
 
 
 def load_corpus_counts(path: Path | None):
-    unigrams: dict[str, int] = {}
-    bigrams: dict[tuple[str, str], int] = {}
+    raw_uni: dict[str, int] = {}
+    raw_bi: dict[tuple[str, str], int] = {}
+    mix_uni: dict[str, float] = {}
+    mix_bi: dict[tuple[str, str], float] = {}
+    has_mix = False
     if not path:
-        return unigrams, bigrams
+        return raw_uni, raw_bi, mix_uni, mix_bi
     with open(path, "r", encoding="utf-8") as f:
         for line in f:
             parts = line.rstrip("\n").split("\t")
@@ -1527,12 +1530,23 @@ def load_corpus_counts(path: Path | None):
             if parts[0] == "U" and len(parts) >= 3:
                 w = parts[1]
                 if all_han(w) and 1 <= len(w) <= 8:
-                    unigrams[w] = unigrams.get(w, 0) + int(parts[2])
+                    raw_uni[w] = raw_uni.get(w, 0) + int(parts[2])
+                    if len(parts) >= 4:
+                        has_mix = True
+                        mix_uni[w] = mix_uni.get(w, 0.0) + float(parts[3])
             elif parts[0] == "B" and len(parts) >= 4:
                 w1, w2 = parts[1], parts[2]
                 if all_han(w1) and all_han(w2):
-                    bigrams[(w1, w2)] = bigrams.get((w1, w2), 0) + int(parts[3])
-    return unigrams, bigrams
+                    raw_bi[(w1, w2)] = raw_bi.get((w1, w2), 0) + int(parts[3])
+                    if len(parts) >= 5:
+                        has_mix = True
+                        mix_bi[(w1, w2)] = mix_bi.get((w1, w2), 0.0) + float(parts[4])
+    if not has_mix:
+        tot_u = float(sum(raw_uni.values())) or 1.0
+        tot_b = float(sum(raw_bi.values())) or 1.0
+        mix_uni = {w: c / tot_u for w, c in raw_uni.items()}
+        mix_bi = {k: c / tot_b for k, c in raw_bi.items()}
+    return raw_uni, raw_bi, mix_uni, mix_bi
 
 
 def write_manifests(out_dir: Path, corpus_counts: Path | None, stats: dict) -> None:
@@ -1639,7 +1653,7 @@ def build(args) -> None:
     jieba_freq = load_jieba(fetched["jieba"])
     cedict_words, cedict_cn_en = load_cedict(fetched["cedict"])
     thuocl_freq = load_thuocl([fetched[f"thuocl_{n}"] for n in THUOCL_FILES])
-    corpus_uni, corpus_bi = load_corpus_counts(
+    corpus_uni_raw, corpus_bi_raw, corpus_uni_mix, corpus_bi_mix = load_corpus_counts(
         Path(args.corpus_counts) if args.corpus_counts else None
     )
 
@@ -1656,7 +1670,7 @@ def build(args) -> None:
 
     # 3. Collect character set (prioritize all chars in vocab + pypinyin BMP Han up to 65000)
     used_chars: set[int] = set()
-    for d in (jieba_freq, cedict_words, thuocl_freq, corpus_uni, phrase_ov):
+    for d in (jieba_freq, cedict_words, thuocl_freq, corpus_uni_raw, phrase_ov):
         for w in d:
             for ch in w:
                 cp = ord(ch)
@@ -1673,50 +1687,8 @@ def build(args) -> None:
     cp_to_cid = {cp: idx for idx, cp in enumerate(chars_sorted)}
 
     # 4. Blend vocabulary scores & select words
-    has_corpus = bool(corpus_uni)
-    raw_corpus_uni = dict(corpus_uni)
-
-    # Promote cohesive high-frequency / high-PMI 2-4 char bigrams from the train-split corpus
-    # (e.g. 这是, 我是, 我先, 评论区, 实践经验, 创新能力, 智能家居) that jieba splits into two tokens.
-    promoted_parts: dict[str, tuple[str, str]] = {}
-    if has_corpus and corpus_bi:
-        total_raw_uni = float(sum(raw_corpus_uni.values())) or 1.0
-        total_raw_bi = float(sum(corpus_bi.values())) or 1.0
-        particles = set("的了着吗呢吧啊嘛呀哦嗯")
-        for (w1, w2), bcnt in sorted(
-            corpus_bi.items(), key=lambda x: (-x[1], x[0][0], x[0][1])
-        ):
-            if bcnt < 20:
-                continue
-            w = w1 + w2
-            wlen = len(w)
-            if wlen < 2 or wlen > 4:
-                continue
-            if not all(ord(c) in cp_to_cid for c in w):
-                continue
-            c1 = raw_corpus_uni.get(w1, bcnt)
-            c2 = raw_corpus_uni.get(w2, bcnt)
-            pmi = math.log(
-                (bcnt / total_raw_bi)
-                / ((c1 / total_raw_uni) * (c2 / total_raw_uni) + 1e-18)
-            )
-            promote = False
-            if w[0] in particles or w[-1] in (particles - {"的"}):
-                promote = bcnt >= 100 and pmi >= 2.2
-            elif w[-1] == "的":
-                promote = (bcnt >= 150 and pmi >= 1.2) or (bcnt >= 800 and pmi >= 0.0)
-            elif wlen == 2:
-                promote = (bcnt >= 50 and pmi >= 0.8) or (bcnt >= 250 and pmi >= -0.2)
-            elif wlen == 3:
-                promote = (bcnt >= 30 and pmi >= 1.8) or (bcnt >= 120 and pmi >= 0.5)
-            else:  # wlen == 4
-                promote = (bcnt >= 20 and pmi >= 2.8) or (bcnt >= 80 and pmi >= 1.0)
-            if promote:
-                boosted = int(round(bcnt * 0.85))
-                if boosted > corpus_uni.get(w, 0):
-                    corpus_uni[w] = boosted
-                    if w not in promoted_parts:
-                        promoted_parts[w] = (w1, w2)
+    has_corpus = bool(corpus_uni_raw)
+    total_uni_mix = float(sum(corpus_uni_mix.values())) or 1.0
 
     all_vocab = (
         set(jieba_freq.keys())
@@ -1725,15 +1697,14 @@ def build(args) -> None:
         | set(phrase_ov.keys())
     )
     if has_corpus:
-        # Include corpus words with count >= 5 (single chars >= 1)
-        for w, c in corpus_uni.items():
+        # Include corpus words with true unweighted raw count >= 5 (single chars >= 1)
+        for w, c in corpus_uni_raw.items():
             if len(w) == 1 or c >= 5:
                 all_vocab.add(w)
     # Guarantee all used single chars are present
     for cp in chars_sorted:
         all_vocab.add(chr(cp))
 
-    total_cf = float(sum(corpus_uni.values())) or 1.0
     total_jf = float(sum(jieba_freq.values())) or 1.0
     total_tf = float(sum(thuocl_freq.values())) or 1.0
 
@@ -1742,7 +1713,8 @@ def build(args) -> None:
     for w in all_vocab:
         if not all(ord(c) in cp_to_cid for c in w):
             continue
-        cf = corpus_uni.get(w, 0)
+        rc = corpus_uni_raw.get(w, 0)
+        cm = corpus_uni_mix.get(w, 0.0)
         jf = jieba_freq.get(w, 0)
         tf = thuocl_freq.get(w, 0)
         in_cedict = w in cedict_words
@@ -1751,15 +1723,15 @@ def build(args) -> None:
         p_t = tf / total_tf
         p_dict = (2.0e-7 if in_cedict else 0.0) + (3.0e-6 if in_ov else 0.0)
         if has_corpus:
-            p_c = cf / total_cf
+            p_c = cm / total_uni_mix
             prob = 0.68 * p_c + 0.26 * p_j + 0.06 * p_t + p_dict
         else:
             prob = 0.84 * p_j + 0.16 * p_t + p_dict
         if len(w) == 1:
             single_probs[w] = max(prob, 1.0e-8)
         else:
-            # Skip ultra-rare noisy entries unless in CEDICT / overrides / corpus
-            if prob < 1.2e-7 and not in_cedict and not in_ov and cf < 5:
+            # Skip ultra-rare noisy entries unless in CEDICT / overrides / true raw count >= 5
+            if prob < 1.2e-7 and not in_cedict and not in_ov and rc < 5:
                 continue
             multi_probs[w] = max(prob, 5.0e-8)
 
@@ -1802,19 +1774,6 @@ def build(args) -> None:
                         r[i] in char_readings.get(ord(w[i]), ()) for i in range(len(w))
                     ):
                         out.append(sids)
-        if not out and w in promoted_parts:
-            w1, w2 = promoted_parts[w]
-            r1 = (
-                resolve_multi_readings(w1)[0]
-                if len(w1) > 1
-                else [SYL_TO_ID[char_readings[ord(w1)][0]]]
-            )
-            r2 = (
-                resolve_multi_readings(w2)[0]
-                if len(w2) > 1
-                else [SYL_TO_ID[char_readings[ord(w2)][0]]]
-            )
-            out.append(r1 + r2)
         if not out:
             out.append([SYL_TO_ID[char_readings[ord(c)][0]] for c in w])
         return out[:2]  # primary + at most 1 secondary reading
@@ -1858,6 +1817,9 @@ def build(args) -> None:
         if not sids:
             continue
         masses = [char_syl_mass.get((cp, sid), 0.0) for sid in sids]
+        # Credit standalone single-char occurrences to the primary reading so function-word polyphones
+        # (了/le vs liao, 的/de vs di, 和/he vs huo, 都/dou vs du, 着/zhe vs zhao) do not over-weight rare readings.
+        masses[0] += 0.5 * single_probs.get(ch, 0.0)
         # Give the override/primary reading a floor so it stays primary unless strongly contradicted
         max_m = max(masses) if masses else 0.0
         if cp in char_ov:
@@ -1887,29 +1849,38 @@ def build(args) -> None:
         items.sort(key=lambda x: (-x[0], x[1]))
         abbr_map[key] = [wid for _, wid in items[:cap]]
 
-    # 6. Word Bigrams (from --corpus-counts if provided), using true unigram denominators & absolute discounting
+    # 6. Word Bigrams (from --corpus-counts if provided), using true raw counts for filtering and
+    #    empirical-Bayes shrinkage with domain-balanced conditional probabilities for ranking & scoring.
     bigr_map: dict[int, list[tuple[int, int]]] = defaultdict(list)
-    if corpus_bi:
-        prev_bi_totals: dict[int, int] = defaultdict(int)
-        candidates_bi: list[tuple[int, int, int, str]] = []
-        for (w1, w2), cnt in corpus_bi.items():
+    if corpus_bi_raw:
+        prev_bi_raw_totals: dict[int, int] = defaultdict(int)
+        prev_bi_mix_totals: dict[int, float] = defaultdict(float)
+        candidates_bi: list[tuple[int, float, int, int, str]] = []
+        for (w1, w2), cnt in corpus_bi_raw.items():
             if cnt < 3:
                 continue
             id1 = word_to_id.get(w1)
             id2 = word_to_id.get(w2)
             if id1 is not None and id2 is not None:
-                prev_bi_totals[id1] += cnt
-                candidates_bi.append((cnt, id1, id2, w1))
+                bmix = corpus_bi_mix.get((w1, w2), 0.0)
+                prev_bi_raw_totals[id1] += cnt
+                prev_bi_mix_totals[id1] += bmix
+                candidates_bi.append((cnt, bmix, id1, id2, w1))
         scored_bi: list[tuple[float, int, int, int]] = []
-        for cnt, id1, id2, w1 in candidates_bi:
-            denom = max(raw_corpus_uni.get(w1, 0), prev_bi_totals[id1])
-            p_bi = max(cnt - 0.75, 0.25) / (denom + 5.0)
+        for cnt, bmix, id1, id2, w1 in candidates_bi:
+            raw_denom = max(corpus_uni_raw.get(w1, 0), prev_bi_raw_totals[id1])
+            mix_denom = max(corpus_uni_mix.get(w1, 0.0), prev_bi_mix_totals[id1])
+            # Shrink low raw-count bigrams using unweighted raw count, applied to domain-balanced P(w2|w1)
+            shrink = max(cnt - 0.75, 0.25) / (cnt + 5.0)
+            p_raw = max(cnt - 0.75, 0.25) / (raw_denom + 5.0)
+            p_mix = (bmix / mix_denom) * shrink if mix_denom > 0.0 else p_raw
+            p_bi = min(0.99, max(p_mix, 1e-12))
             p_u2 = word_probs[id2]
             # Only keep bigrams that meaningfully lift over unigram backoff (exp(-1.5) ≈ 0.223; filter below 0.30)
             lift = p_bi / max(p_u2, 1e-12)
             if lift < 0.30 and cnt < 20:
                 continue
-            info_score = cnt * max(0.25, math.log(max(lift, 1.0)))
+            info_score = bmix * max(0.25, math.log(max(lift, 1.0)))
             nlogp_q6 = int(round(max(0.0, -math.log(max(p_bi, 1e-12))) * 64))
             scored_bi.append((info_score, id1, id2, nlogp_q6))
         scored_bi.sort(key=lambda x: (-x[0], x[1], x[2]))

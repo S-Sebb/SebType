@@ -37,7 +37,7 @@ class MiniDictBuilder {
     static const char *kSyls[] = {
         "a",    "an",    "ang",   "ba",   "bai",  "ban",  "bang", "bei",  "ben",  "beng", "bi",   "bian", "bin",
         "bing", "bu",    "ca",    "cai",  "can",  "cang", "cha",  "chai", "chan", "chang","che",  "chen", "cheng","chi",  "chong",
-        "chu",  "ci",    "da",    "dan",  "dang", "dao",  "de",   "di",   "dian", "dou",  "dong", "du",   "duan",
+        "chu",  "chun",  "ci",    "da",   "dan",  "dang", "dao",  "de",   "di",   "dian", "dou",  "dong", "du",   "duan",
         "duo",  "e",     "en",    "eng",  "er",   "fa",   "fan",  "fang", "fei",  "fen",  "feng", "fu",   "ga",
         "gan",  "gang",  "gao",   "ge",   "gei",  "gen",  "geng", "gong", "gou",  "gu",   "guan", "guang","guo",  "ha",
         "hai",  "han",   "hang",  "hao",  "he",   "hen",  "heng", "hong", "hou",  "hu",   "hua",  "huan", "huang","hui",
@@ -1600,6 +1600,15 @@ TEST(PinyinLatticeTest, PartialLastMNNoSplitCollapseAndCleanCorrections) {
   b.addChar("而", {"er"}, -3.5f);
   b.addChar("这", {"zhe"}, -2.5f);
   b.addChar("后", {"hou"}, -3.2f);
+  b.addChar("春", {"chun"}, -4.8f);
+  b.addChar("节", {"jie"}, -4.6f);
+  b.addChar("会", {"hui"}, -3.1f);
+  b.addChar("然", {"ran"}, -4.5f);
+  b.addChar("西", {"xi"}, -4.3f);
+  b.addChar("安", {"an"}, -4.4f);
+  b.addChar("人", {"ren"}, -3.0f);
+  b.addChar("夏", {"xia"}, -4.8f);
+  b.addChar("日", {"ri"}, -4.5f);
 
   b.addWord("我们", {"wo", "men"}, -3.0f);
   b.addWord("学习", {"xue", "xi"}, -3.8f);
@@ -1614,6 +1623,11 @@ TEST(PinyinLatticeTest, PartialLastMNNoSplitCollapseAndCleanCorrections) {
   b.addWord("不叫", {"bu", "jiao"}, -4.0f);
   b.addWord("微软", {"wei", "ruan"}, -5.5f);
   b.addWord("主任", {"zhu", "ren"}, -5.0f);
+  b.addWord("春节", {"chun", "jie"}, -4.8f);
+  b.addWord("不会", {"bu", "hui"}, -3.6f);
+  b.addWord("然后", {"ran", "hou"}, -3.9f);
+  b.addWord("西安", {"xi", "an"}, -4.5f);
+  b.addWord("夏日", {"xia", "ri"}, -5.8f);
 
   PinyinDict dict;
   ASSERT_TRUE(dict.openBuffer(b.build()));
@@ -1643,9 +1657,9 @@ TEST(PinyinLatticeTest, PartialLastMNNoSplitCollapseAndCleanCorrections) {
   ASSERT_FALSE(jtt.empty());
   EXPECT_EQ(jtt[0].text, "今天天");
 
-  // 3. Short typos ("ho"/"hoa"/"hso" -> "好") and multi-edit h-confusion ("sazupan" -> "杀猪盘") recover cleanly,
+  // 3. 3-letter typos ("hoa"/"hso" -> "好") and multi-edit slips ("sazupan" -> "杀猪盘") recover cleanly,
   //    and every returned correction has hasSlip == true (no exact parses mixed into decodeCorrections output).
-  for (const char *typo : {"ho", "hoa", "hso"}) {
+  for (const char *typo : {"hoa", "hso"}) {
     auto c3 = lattice.decodeCorrections(typo, 4);
     ASSERT_FALSE(c3.empty()) << typo;
     EXPECT_EQ(c3[0].text, "好") << typo;
@@ -1662,11 +1676,11 @@ TEST(PinyinLatticeTest, PartialLastMNNoSplitCollapseAndCleanCorrections) {
   EXPECT_EQ(corrFuzzy[0].text, "杀猪盘");
   for (const auto &cand : corrFuzzy) EXPECT_TRUE(cand.hasSlip) << cand.text;
 
-  // 4. Clean exact word "daguo" and full-span abbreviations ("wr", "wr'", "zhr") do NOT emit bogus corrections
-  EXPECT_TRUE(lattice.decodeCorrections("daguo", 4).empty());
-  EXPECT_TRUE(lattice.decodeCorrections("wr", 4).empty());
-  EXPECT_TRUE(lattice.decodeCorrections("wr'", 4).empty());
-  EXPECT_TRUE(lattice.decodeCorrections("zhr", 4).empty());
+  // 4. Clean exact words ("daguo"), single-letter/partial-last prefixes ("b", "chunj", "buh", "ranh"),
+  //    and abbreviations ("wr", "wr'", "zhr", "xar") do NOT emit bogus corrections
+  for (const char *clean : {"daguo", "b", "chunj", "buh", "ranh", "wr", "wr'", "zhr", "xar"}) {
+    EXPECT_TRUE(lattice.decodeCorrections(clean, 4).empty()) << clean;
+  }
 
   // 5. Synthetic 个-split skips non-verb prefix "不" ("不叫" -> not "不个叫"), keeping "补个觉" first
   auto bgj = lattice.decode("bugejiao", nullptr, 5, false);
