@@ -5,7 +5,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(SEBTYPE_CJK "Build 中文 (librime) and 日本語 (Mozc)" ON)
-option(SEBTYPE_PINYIN "Build SebType's own 中文 Pinyin engine (zero external deps)" ON)
+set(_SEBTYPE_PINYIN_DEFAULT OFF)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  set(_SEBTYPE_PINYIN_DEFAULT ON)
+endif()
+option(SEBTYPE_PINYIN "Build SebType's own 中文 Pinyin engine (zero external deps)" ${_SEBTYPE_PINYIN_DEFAULT})
 option(SEBTYPE_ENGLISH "Build English (AOSP's decoder and SebType's model, engines/latinime and engines/sebtype-lm)" OFF)
 option(SEBTYPE_CHINESE_MODEL "Build SebType's Chinese model around Rime (engines/sebtype-lm, OpenCC)" OFF)
 

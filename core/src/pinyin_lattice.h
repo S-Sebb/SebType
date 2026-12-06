@@ -109,8 +109,10 @@ class PinyinLattice {
   // Startup precomputed omission/doubling/transposition slip map
   std::unordered_map<std::string, std::vector<SlipTarget>> slipMap_;
 
-  // Runtime fuzzy expansion table indexed by SyllableId
-  std::vector<std::vector<FuzzyTarget>> fuzzyMap_;
+  // Runtime fuzzy expansion table mapping typed fuzzy spelling (including non-canonical spellings like "tin" -> "ting")
+  // to canonical SyllableId targets.
+  std::unordered_map<std::string, std::vector<FuzzyTarget>> fuzzyStringMap_;
+  bool fuzzyBuilt_ = false;
 };
 
 }  // namespace sebtype::pinyin

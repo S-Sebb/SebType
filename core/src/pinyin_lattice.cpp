@@ -13,7 +13,7 @@ namespace sebtype::pinyin {
 
 namespace {
 
-constexpr float kFuzzyCost = 0.15f;
+constexpr float kFuzzyCost = 2.0f;
 constexpr float kPartialLastCost = 0.25f;
 constexpr float kAbbrPenalty = 1.6f;
 constexpr float kWordPenalty = 1.2f;
@@ -67,7 +67,7 @@ void PinyinLattice::setTouch(bool touch) {
 }
 
 void PinyinLattice::setFuzzyMask(uint16_t mask) {
-  if (fuzzyMask_ == mask && !fuzzyMap_.empty()) return;
+  if (fuzzyMask_ == mask && fuzzyBuilt_) return;
   fuzzyMask_ = mask;
   buildFuzzyMap();
 }
@@ -170,22 +170,22 @@ void PinyinLattice::buildSlipMap() {
 }
 
 void PinyinLattice::buildFuzzyMap() {
-  fuzzyMap_.clear();
-  if (!dict_ || !dict_->valid()) return;
+  fuzzyStringMap_.clear();
+  fuzzyBuilt_ = true;
+  if (!dict_ || !dict_->valid() || fuzzyMask_ == 0) return;
   const uint16_t nSyl = dict_->syllableCount();
-  fuzzyMap_.resize(static_cast<size_t>(nSyl) + 1);
-  if (fuzzyMask_ == 0) return;
+  fuzzyStringMap_.reserve(1024);
 
   for (uint16_t id = 1; id <= nSyl; ++id) {
     const SylEntry &e = dict_->syllable(id);
     const std::string_view s(e.text, e.len);
 
-    // Collect initial variants (including original)
+    // Collect typed initial variants that map TO canonical syllable `id` (including non-syllable spellings
+    // such as "tin" -> "ting", "ten" -> "teng", "cua" -> "chua").
     std::vector<std::string> initVariants;
     initVariants.emplace_back(s);
     auto trySwapPrefix = [&](std::string_view from, std::string_view to) {
       if (s.starts_with(from)) {
-        // Avoid matching "zh" as "z"
         if (from.size() == 1 && (from[0] == 'z' || from[0] == 'c' || from[0] == 's') && s.size() >= 2 && s[1] == 'h')
           return;
         initVariants.push_back(std::string(to) + std::string(s.substr(from.size())));
@@ -228,7 +228,6 @@ void PinyinLattice::buildFuzzyMap() {
           allVariants.push_back(v.substr(0, v.size() - from.size()) + std::string(to));
         }
       };
-      // Guard plain -an/-ang against -ian/-uan
       const bool isIan = v.ends_with("ian") || v.ends_with("iang");
       const bool isUan = v.ends_with("uan") || v.ends_with("uang");
       if ((fuzzyMask_ & fuzzy::AN_ANG) && !isIan && !isUan) {
@@ -253,13 +252,11 @@ void PinyinLattice::buildFuzzyMap() {
       }
     }
 
-    auto &dst = fuzzyMap_[id];
-    for (const std::string &cand : allVariants) {
-      const uint16_t tid = dict_->findSyllable(cand);
-      if (tid != 0 && tid != id) {
-        if (std::ranges::none_of(dst, [tid](const FuzzyTarget &ft) { return ft.sylId == tid; })) {
-          dst.push_back({tid, kFuzzyCost});
-        }
+    for (const std::string &typed : allVariants) {
+      if (typed.empty() || typed == s) continue;
+      auto &dst = fuzzyStringMap_[typed];
+      if (std::ranges::none_of(dst, [id](const FuzzyTarget &ft) { return ft.sylId == id; })) {
+        dst.push_back({id, kFuzzyCost});
       }
     }
   }
@@ -277,19 +274,23 @@ std::vector<std::vector<PinyinLattice::SylArc>> PinyinLattice::parseSyllables(st
     size_t maxLen = 0;
     while (pos + maxLen < n && maxLen < 7 && input[pos + maxLen] != '\'') ++maxLen;
 
-    // 1. Exact & Fuzzy syllable arcs (len 1..6)
+    // 1. Exact & Fuzzy syllable arcs (len 1..6; fuzzyStringMap_ also matches fuzzy-only spellings like "tin" -> "ting")
     for (size_t len = 1; len <= std::min<size_t>(maxLen, 6); ++len) {
       const std::string_view sub = input.substr(pos, len);
+      const uint16_t end = static_cast<uint16_t>(pos + len);
+      const uint16_t nextP = static_cast<uint16_t>(skipQuotes(input, end));
       const uint16_t sid = dict_->findSyllable(sub);
       if (sid != 0) {
-        const uint16_t end = static_cast<uint16_t>(pos + len);
-        const uint16_t nextP = static_cast<uint16_t>(skipQuotes(input, end));
         dag[pos].push_back({static_cast<uint16_t>(pos), end, nextP, sid, 1, 0, dict_->syllable(sid).initId, 0.0f,
                             kArcExact, 0});
-        if (sid < fuzzyMap_.size()) {
-          for (const auto &ft : fuzzyMap_[sid]) {
-            dag[pos].push_back({static_cast<uint16_t>(pos), end, nextP, ft.sylId, 1, 0, dict_->syllable(ft.sylId).initId,
-                                ft.cost, kArcFuzzy, 0});
+      }
+      if (!fuzzyStringMap_.empty()) {
+        std::string key(sub);
+        if (auto it = fuzzyStringMap_.find(key); it != fuzzyStringMap_.end()) {
+          for (const auto &ft : it->second) {
+            if (ft.sylId == sid) continue;
+            dag[pos].push_back({static_cast<uint16_t>(pos), end, nextP, ft.sylId, 1, 0,
+                                dict_->syllable(ft.sylId).initId, ft.cost, kArcFuzzy, 0});
           }
         }
       }
@@ -504,37 +505,40 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
       }
     }
 
-    // 1b. UserStore exact syllable matches (1..6 syllables, exact/fuzzy path)
+    // 1b. UserStore exact syllable matches (arbitrary length, pruned by UserStore::hasCodePrefix in O(1))
     if (store) {
       struct UserFrame {
         size_t pos;
         uint8_t depth;
         float cost;
+        bool exactFull;
         std::string preedit;
         std::string code;
       };
       std::vector<UserFrame> ustack;
-      ustack.push_back({startPos, 0, 0.0f, {}, {}});
+      ustack.push_back({startPos, 0, 0.0f, true, {}, {}});
       while (!ustack.empty()) {
         UserFrame uf = std::move(ustack.back());
         ustack.pop_back();
-        if (uf.pos >= n || uf.depth >= 6) continue;
+        if (uf.pos >= n || uf.depth >= 32) continue;
         for (const auto &sa : sylDag[uf.pos]) {
           if (sa.kind != kArcExact && sa.kind != kArcFuzzy) continue;
-          const std::string_view rawSpan = input.substr(sa.start, sa.end - sa.start);
           const std::string_view sylTxt = dict_->syllableText(sa.sylId);
-          std::string nextPre = uf.preedit.empty() ? std::string(rawSpan) : (uf.preedit + " " + std::string(rawSpan));
           std::string nextCode = uf.code.empty() ? std::string(sylTxt) : (uf.code + " " + std::string(sylTxt));
+          if (!store->hasCodePrefix(nextCode)) continue;
+          const std::string_view rawSpan = input.substr(sa.start, sa.end - sa.start);
+          std::string nextPre = uf.preedit.empty() ? std::string(rawSpan) : (uf.preedit + " " + std::string(rawSpan));
+          const bool nextExact = uf.exactFull && (sa.kind == kArcExact);
           const auto matches = store->lookupExact(nextCode);
           for (const auto &um : matches) {
             const float bonus = um.myWord ? kMyWordBonus : um.learned ? kLearnedBonus : kUserWordBonus;
             addArc(startPos, {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, UINT32_MAX, um.text, nextPre, nextCode,
                               -2.0f, uf.cost + sa.cost, bonus, static_cast<uint8_t>(uf.depth + 1), 0, true, um.learned,
-                              sa.kind == kArcExact, false});
+                              nextExact, false});
           }
-          if (uf.depth + 1 < 6 && sa.nextPos < n && sa.kind == kArcExact) {
-            ustack.push_back({sa.nextPos, static_cast<uint8_t>(uf.depth + 1), uf.cost + sa.cost, std::move(nextPre),
-                              std::move(nextCode)});
+          if (uf.depth + 1 < 32 && sa.nextPos < n) {
+            ustack.push_back({sa.nextPos, static_cast<uint8_t>(uf.depth + 1), uf.cost + sa.cost, nextExact,
+                              std::move(nextPre), std::move(nextCode)});
           }
         }
       }
@@ -809,83 +813,108 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
   // Sort terminal states at position n
   std::sort(dp[n].begin(), dp[n].end(), [](const State &a, const State &b) { return a.score > b.score; });
 
-  // Backward A* N-Best search from position n back to start0 over the forward DP lattice!
-  struct BackNode {
-    float fScore;  // exact total score = dp[pos][stateIdx].score + suffixScore
-    float suffixScore;
-    int pos;
-    int stateIdx;
-    uint32_t nextWordId;
-    uint8_t suffixEdits;
-    std::vector<std::pair<int, int>> revArcs;  // (pos, arcIdx) in reverse order
-    bool operator<(const BackNode &o) const { return fScore < o.fScore; }
+  auto buildCandidate = [&](const std::vector<std::pair<int, int>> &revArcs, float score) {
+    DecodedCandidate cand;
+    cand.score = score;
+    cand.rawEnd = n;
+    cand.sentence = revArcs.size() > 1;
+    cand.exactFull = !revArcs.empty();
+    cand.learned = (revArcs.size() == 1);
+    for (auto it = revArcs.rbegin(); it != revArcs.rend(); ++it) {
+      const WordArc &a = arcs[it->first][it->second];
+      cand.text += a.text;
+      if (!cand.preedit.empty()) cand.preedit += ' ';
+      cand.preedit += a.preedit;
+      if (!cand.canonicalCode.empty()) cand.canonicalCode += ' ';
+      cand.canonicalCode += a.canonicalCode;
+      if (!a.exactFull) cand.exactFull = false;
+      if (!a.learned) cand.learned = false;
+      if (a.edits > 0) cand.hasSlip = true;
+      if (a.hasPassthrough) cand.hasPassthrough = true;
+    }
+    return cand;
   };
-
-  std::priority_queue<BackNode> pq;
-  const size_t seedCount = std::min<size_t>(dp[n].size(), static_cast<size_t>(kBest * 4));
-  for (size_t i = 0; i < seedCount; ++i) {
-    pq.push({dp[n][i].score, 0.0f, static_cast<int>(n), static_cast<int>(i), UINT32_MAX, 0, {}});
-  }
 
   std::vector<DecodedCandidate> results;
   std::unordered_set<std::string> seenTexts;
-  int expansions = 0;
-  constexpr int kMaxExpansions = 256;
 
-  while (!pq.empty() && static_cast<int>(results.size()) < kBest && expansions < kMaxExpansions) {
-    BackNode cur = std::move(const_cast<BackNode &>(pq.top()));
-    pq.pop();
-    ++expansions;
-
-    if (cur.pos == static_cast<int>(start0)) {
-      if (requireEdit && cur.suffixEdits == 0) continue;
-      DecodedCandidate cand;
-      cand.score = cur.fScore;
-      cand.rawEnd = n;
-      cand.sentence = cur.revArcs.size() > 1;
-      cand.exactFull = !cur.revArcs.empty();
-      cand.learned = (cur.revArcs.size() == 1);
-      for (auto it = cur.revArcs.rbegin(); it != cur.revArcs.rend(); ++it) {
-        const WordArc &a = arcs[it->first][it->second];
-        cand.text += a.text;
-        if (!cand.preedit.empty()) cand.preedit += ' ';
-        cand.preedit += a.preedit;
-        if (!cand.canonicalCode.empty()) cand.canonicalCode += ' ';
-        cand.canonicalCode += a.canonicalCode;
-        if (!a.exactFull) cand.exactFull = false;
-        if (!a.learned) cand.learned = false;
-        if (a.edits > 0) cand.hasSlip = true;
-        if (a.hasPassthrough) cand.hasPassthrough = true;
+  // 1. Reconstruct top direct forward Viterbi paths in O(N) without any expansion budget limit so even
+  //    very long compositions (100+ syllables) ALWAYS produce guaranteed full-span candidates (#563).
+  for (size_t i = 0; i < dp[n].size() && static_cast<int>(results.size()) < kBest; ++i) {
+    if (requireEdit && dp[n][i].edits == 0) continue;
+    std::vector<std::pair<int, int>> rev;
+    int pos = static_cast<int>(n);
+    int si = static_cast<int>(i);
+    while (pos > static_cast<int>(start0)) {
+      const State &st = dp[pos][si];
+      if (st.prevPos < 0 || st.arcIdx < 0 || st.prevStateIdx < 0) {
+        rev.clear();
+        break;
       }
-      if (seenTexts.insert(cand.text).second) {
-        results.push_back(std::move(cand));
-      }
-      continue;
-    }
-
-    const State &st = dp[cur.pos][cur.stateIdx];
-    if (st.prevPos < 0 || st.arcIdx < 0) continue;
-
-    // Follow the state's incoming arc back to st.prevPos, AND also branch to alternative states at st.prevPos
-    // that could transition via the same arc (giving true N-best diversity!)
-    const WordArc &a = arcs[st.prevPos][st.arcIdx];
-    const auto &prevStates = dp[st.prevPos];
-    for (int psi = 0; psi < static_cast<int>(prevStates.size()) && psi < kBeamWidth; ++psi) {
-      const State &pst = prevStates[psi];
-      if (pst.edits + a.edits + cur.suffixEdits > maxEdits) continue;
-      // Re-compute exact transition score for (pst -> a)
-      const float stepScore = arcTransitionScore(pst, a);
-      const float newSuffix = cur.suffixScore + stepScore;
-      const float newF = pst.score + newSuffix;
-      auto rev = cur.revArcs;
       rev.emplace_back(st.prevPos, st.arcIdx);
-      pq.push({newF, newSuffix, st.prevPos, psi, a.wordId, static_cast<uint8_t>(cur.suffixEdits + a.edits),
-               std::move(rev)});
-      // Only branch across multiple prevStates for the top few expansions to stay ultra fast
-      if (psi >= 2 && cur.revArcs.size() >= 2) break;
+      pos = st.prevPos;
+      si = st.prevStateIdx;
+    }
+    if (pos == static_cast<int>(start0) && !rev.empty()) {
+      DecodedCandidate cand = buildCandidate(rev, dp[n][i].score);
+      if (seenTexts.insert(cand.text).second) results.push_back(std::move(cand));
     }
   }
 
+  // 2. Bounded backward A* N-Best search for additional diverse alternatives (budget scaled with input length)
+  if (static_cast<int>(results.size()) < kBest) {
+    struct BackNode {
+      float fScore;
+      float suffixScore;
+      int pos;
+      int stateIdx;
+      uint8_t suffixEdits;
+      std::vector<std::pair<int, int>> revArcs;
+      bool operator<(const BackNode &o) const { return fScore < o.fScore; }
+    };
+
+    std::priority_queue<BackNode> pq;
+    const size_t seedCount = std::min<size_t>(dp[n].size(), static_cast<size_t>(kBest * 4));
+    for (size_t i = 0; i < seedCount; ++i) {
+      pq.push({dp[n][i].score, 0.0f, static_cast<int>(n), static_cast<int>(i), 0, {}});
+    }
+
+    int expansions = 0;
+    const int maxExpansions = std::max(256, static_cast<int>(n) * 8);
+
+    while (!pq.empty() && static_cast<int>(results.size()) < kBest && expansions < maxExpansions) {
+      BackNode cur = std::move(const_cast<BackNode &>(pq.top()));
+      pq.pop();
+      ++expansions;
+
+      if (cur.pos == static_cast<int>(start0)) {
+        if (requireEdit && cur.suffixEdits == 0) continue;
+        DecodedCandidate cand = buildCandidate(cur.revArcs, cur.fScore);
+        if (seenTexts.insert(cand.text).second) results.push_back(std::move(cand));
+        continue;
+      }
+
+      const State &st = dp[cur.pos][cur.stateIdx];
+      if (st.prevPos < 0 || st.arcIdx < 0) continue;
+
+      const WordArc &a = arcs[st.prevPos][st.arcIdx];
+      const auto &prevStates = dp[st.prevPos];
+      for (int psi = 0; psi < static_cast<int>(prevStates.size()) && psi < kBeamWidth; ++psi) {
+        const State &pst = prevStates[psi];
+        if (pst.edits + a.edits + cur.suffixEdits > maxEdits) continue;
+        const float stepScore = arcTransitionScore(pst, a);
+        const float newSuffix = cur.suffixScore + stepScore;
+        const float newF = pst.score + newSuffix;
+        auto rev = cur.revArcs;
+        rev.emplace_back(st.prevPos, st.arcIdx);
+        pq.push({newF, newSuffix, st.prevPos, psi, static_cast<uint8_t>(cur.suffixEdits + a.edits), std::move(rev)});
+        if (psi >= 2 && cur.revArcs.size() >= 2) break;
+      }
+    }
+  }
+
+  std::sort(results.begin(), results.end(),
+            [](const DecodedCandidate &a, const DecodedCandidate &b) { return a.score > b.score; });
   return results;
 }
 
@@ -987,24 +1016,51 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     }
   }
 
-  // For single-syllable exact or partial-last inputs, also pull deeper postings from the trie so paging works!
+  // Enumerate all remaining full-span trie postings (single- and multi-syllable) so deep paging never drops homophones.
   if (static_cast<int>(out.size()) < maxCandidates) {
-    for (const auto &sa : dag1[start0]) {
-      if (sa.nextPos != n) continue;
-      if (sa.kind == kArcExact || sa.kind == kArcFuzzy) {
-        uint32_t tgt = 0;
-        if (dict_->trieStep(0, sa.sylId, tgt)) {
-          const auto posts = dict_->postingsFor(tgt);
-          const std::string pre(activeInput.substr(sa.start, sa.end - sa.start));
-          const std::string code(dict_->syllableText(sa.sylId));
-          for (uint32_t packed : posts) {
-            if (static_cast<int>(out.size()) >= maxCandidates) break;
-            const uint32_t wid = postingWordId(packed);
-            const float eff = dict_->wordUnigram(wid) - postingReadingPenalty(packed) - sa.cost;
-            pushUnique({dict_->wordText(wid), {}, pre, code, n, eff, false, false, sa.kind == kArcExact, false, false});
-          }
+    struct DeepFrame {
+      uint32_t trieTarget;
+      size_t pos;
+      uint8_t depth;
+      float cost;
+      bool exactFull;
+      std::string preedit;
+      std::string code;
+    };
+    std::vector<DeepFrame> dstack;
+    dstack.push_back({0, start0, 0, 0.0f, true, {}, {}});
+    std::vector<DecodedCandidate> deepFull;
+    while (!dstack.empty()) {
+      DeepFrame f = std::move(dstack.back());
+      dstack.pop_back();
+      if (f.pos == n && f.depth > 0) {
+        const auto posts = dict_->postingsFor(f.trieTarget);
+        for (uint32_t packed : posts) {
+          const uint32_t wid = postingWordId(packed);
+          const float eff = dict_->wordUnigram(wid) - postingReadingPenalty(packed) - f.cost;
+          deepFull.push_back({dict_->wordText(wid), {}, f.preedit, f.code, n, eff, false, false, f.exactFull, false,
+                              false});
         }
+        continue;
       }
+      if (f.pos >= n || f.depth >= kMaxWordSyls || (f.trieTarget & kTrieLeafBit)) continue;
+      for (const auto &sa : dag1[f.pos]) {
+        if (sa.kind != kArcExact && sa.kind != kArcFuzzy) continue;
+        uint32_t nextTgt = 0;
+        if (!dict_->trieStep(f.trieTarget, sa.sylId, nextTgt)) continue;
+        const std::string_view rawSpan = activeInput.substr(sa.start, sa.end - sa.start);
+        const std::string_view sylTxt = dict_->syllableText(sa.sylId);
+        std::string nextPre = f.preedit.empty() ? std::string(rawSpan) : (f.preedit + " " + std::string(rawSpan));
+        std::string nextCode = f.code.empty() ? std::string(sylTxt) : (f.code + " " + std::string(sylTxt));
+        dstack.push_back({nextTgt, sa.nextPos, static_cast<uint8_t>(f.depth + 1), f.cost + sa.cost,
+                          f.exactFull && (sa.kind == kArcExact), std::move(nextPre), std::move(nextCode)});
+      }
+    }
+    std::sort(deepFull.begin(), deepFull.end(),
+              [](const DecodedCandidate &a, const DecodedCandidate &b) { return a.score > b.score; });
+    for (auto &c : deepFull) {
+      if (static_cast<int>(out.size()) >= maxCandidates) break;
+      pushUnique(std::move(c));
     }
   }
 

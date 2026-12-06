@@ -70,7 +70,6 @@
 那么	na me
 怎么	zen me
 为什么	wei shen me
-为什么	wei shen me
 还是	hai shi
 还有	hai you
 还没	hai mei
@@ -87,7 +86,6 @@
 都是	dou shi
 都有	dou you
 都在	dou zai
-都有	dou you
 没有	mei you
 没事	mei shi
 没关系	mei guan xi
@@ -221,7 +219,6 @@
 出差	chu chai
 差事	chai shi
 参差	cen ci
-便宜	pian yi
 方便	fang bian
 便利	bian li
 随便	sui bian
@@ -416,9 +413,9 @@
 她	ta
 它	ta
 们	men
-这	zhe
-那	na
-哪	na
+这	zhe	zhei
+那	na	nei
+哪	na	nei
 个	ge
 大	da
 小	xiao
@@ -475,10 +472,6 @@
 啥	sha
 咱	zan
 谁	shei	shui
-给	gei	ji
-哪	na	nei
-那	na	nei
-这	zhe	zhei
 绿	lv
 女	nv
 略	lve

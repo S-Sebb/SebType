@@ -811,7 +811,6 @@ CURATED_CN_EN = [
     ("aazhi", "AA制"),
     ("kxian", "K线"),
     ("xguang", "X光"),
-    ("bchao", "B超"),
     ("vxin", "V信"),
     ("qq", "QQ"),
     ("wifi", "WiFi"),
@@ -877,7 +876,6 @@ CURATED_CN_EN = [
     ("f1", "F1"),
     ("4g", "4G"),
     ("5g", "5G"),
-    ("ai", "AI"),
     ("chatgpt", "ChatGPT"),
     ("deepseek", "DeepSeek"),
     ("wechat", "WeChat"),
@@ -1592,9 +1590,9 @@ openly licensed upstream works (see SOURCE.txt for exact pinned revisions
 and SHA-256 checksums):
 
 - jieba dict.txt — MIT License (Copyright Sun Junyi)
-- pypinyin — MIT License (Copyright mozillazg)
+- pypinyin — MIT License (Copyright mozillazg; phrase data incorporates CC-CEDICT under CC BY-SA)
 - THUOCL — MIT License (Copyright THUNLP, Tsinghua University)
-- CC-CEDICT — Creative Commons Attribution-ShareAlike 4.0 International
+- CC-CEDICT — Creative Commons Attribution-ShareAlike 4.0 International (MDBG, https://cc-cedict.org/wiki/, modified)
 - OpenCC dictionaries — Apache License 2.0 (Copyright Carbo Kuo)
 - Unicode CLDR emoji annotations — Unicode License v3
 - SebType en_US.dict & reading overrides — Apache License 2.0
@@ -1900,7 +1898,7 @@ def main() -> int:
     )
     ap.add_argument(
         "--out",
-        default=str(Path.home() / "scratch/SebType/564/zh-dict"),
+        default=str(ROOT / "build" / "zh-dict"),
         help="Output directory",
     )
     ap.add_argument(

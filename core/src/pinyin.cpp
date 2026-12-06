@@ -215,12 +215,14 @@ class PinyinEngine final : public Engine {
         selectAt(highlighted_);
         return true;
       }
-      if (const int d = digitOf(k.sym); d >= 1 && d <= 9) {
-        if (d <= pageSize_) {
+      if (const int d = digitOf(k.sym); d >= 0 && d <= 9) {
+        const int slot = d == 0 ? 9 : (d - 1);
+        if (slot < pageSize_) {
           const int pageStart = highlighted_ / pageSize_ * pageSize_;
-          const int idx = pageStart + (d - 1);
+          const int idx = pageStart + slot;
           ensureCandidates(idx + 1);
           if (idx < static_cast<int>(cands_.size())) selectAt(idx);
+          return true;
         }
         return true;
       }
@@ -330,15 +332,31 @@ class PinyinEngine final : public Engine {
     if (!lockedText.empty()) p.segments.push_back({lockedText, true, false});
 
     const std::string_view active = activeInput();
+    std::string shown(active);
     if (!active.empty()) {
       ensureCandidates(1);
-      std::string shown(active);
       if (!cands_.empty() && !cands_[0].preedit.empty() && cands_[0].rawEnd == active.size()) {
         shown = cands_[0].preedit;
       }
-      p.segments.push_back({std::move(shown), true, true});
+      p.segments.push_back({shown, true, true});
     }
-    p.cursor = 0;
+    // Keep cursor=0 during normal typing at end of composition (matching fcitx5-rime / design.md),
+    // and reflect the exact byte position inside the displayed preedit when moved via Left/Right/moveCursor.
+    if (cursorPos_ >= rawInput_.size()) {
+      p.cursor = 0;
+    } else {
+      const size_t targetRaw = cursorPos_ > activeStart() ? (cursorPos_ - activeStart()) : 0;
+      size_t rawSeen = 0, preOff = 0;
+      while (preOff < shown.size() && rawSeen < targetRaw) {
+        if (shown[preOff] == ' ') {
+          ++preOff;
+          continue;
+        }
+        ++preOff;
+        ++rawSeen;
+      }
+      p.cursor = static_cast<int>(lockedText.size() + preOff);
+    }
     return p;
   }
 
@@ -484,7 +502,9 @@ class PinyinEngine final : public Engine {
   }
 
   void learn(const std::string &code, const std::string &text) override {
-    if (!dict_.valid()) return;
+    if (!dict_.valid() || code.empty() || text.empty()) return;
+    const auto cps = pinyin::utf8Codepoints(text);
+    if (cps.empty() || !std::ranges::all_of(cps, pinyin::isHan)) return;
     store_.learn(code, text, learning_);
     invalidate();
   }
@@ -509,15 +529,20 @@ class PinyinEngine final : public Engine {
   }
 
   void applySettings(const Settings &s, bool learning) override {
+    bool dirty = false;
     if (s.traditional) traditional_ = *s.traditional;
     if (s.fullWidthPunctuation) fullWidthPunct_ = *s.fullWidthPunctuation;
-    if (s.emoji) emoji_ = *s.emoji;
+    if (s.emoji && *s.emoji != emoji_) {
+      emoji_ = *s.emoji;
+      dirty = true;
+    }
     learning_ = learning;
     pageSize_ = std::clamp(s.pageSize, 1, 128);
     if (lattice_.fuzzyMask() != s.fuzzyPinyin) {
       lattice_.setFuzzyMask(s.fuzzyPinyin);
-      invalidate();
+      dirty = true;
     }
+    if (dirty) invalidate();
   }
 
   void forget() override {

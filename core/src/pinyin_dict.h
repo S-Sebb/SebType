@@ -264,8 +264,6 @@ class PinyinDict {
 #ifdef _WIN32
   void *fileHandle_ = nullptr;
   void *mapHandle_ = nullptr;
-#else
-  int fd_ = -1;
 #endif
   const uint8_t *data_ = nullptr;
   size_t size_ = 0;

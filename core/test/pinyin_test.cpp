@@ -1202,3 +1202,174 @@ TEST(PinyinStoreTest, CrdtSyncMergeAndForgetWatermark) {
   EXPECT_EQ(matches[0].text, "我没");
   EXPECT_EQ(matches[0].commits, 1);
 }
+
+TEST(PinyinRegressionTest, MalformedDictOverflowAndBadSylLenRejected) {
+  auto bytes = makeStandardTestDict();
+  // Corrupt BIGR wordCount to 0xFFFFFFFF (32-bit +1 overflow test)
+  ZhDictHeader hdr{};
+  std::memcpy(&hdr, bytes.data(), sizeof(hdr));
+  for (uint32_t i = 0; i < hdr.sectionCount; ++i) {
+    SectionDesc d{};
+    std::memcpy(&d, bytes.data() + sizeof(ZhDictHeader) + i * sizeof(SectionDesc), sizeof(d));
+    if (std::memcmp(d.tag, "BIGR", 4) == 0) {
+      BigrSectionHeader bh{};
+      std::memcpy(&bh, bytes.data() + d.offset, sizeof(bh));
+      bh.wordCount = 0xFFFFFFFFu;
+      std::memcpy(bytes.data() + d.offset, &bh, sizeof(bh));
+      break;
+    }
+  }
+  PinyinDict badBigr;
+  EXPECT_FALSE(badBigr.openBuffer(bytes));
+  EXPECT_FALSE(badBigr.valid());
+
+  // Corrupt a SylEntry::len to 99 (past 8-byte text buffer)
+  auto badSylBytes = makeStandardTestDict();
+  for (uint32_t i = 0; i < hdr.sectionCount; ++i) {
+    SectionDesc d{};
+    std::memcpy(&d, badSylBytes.data() + sizeof(ZhDictHeader) + i * sizeof(SectionDesc), sizeof(d));
+    if (std::memcmp(d.tag, "SYLB", 4) == 0) {
+      SylEntry se{};
+      std::memcpy(&se, badSylBytes.data() + d.offset + sizeof(SylEntry), sizeof(se));
+      se.len = 99;
+      std::memcpy(badSylBytes.data() + d.offset + sizeof(SylEntry), &se, sizeof(se));
+      break;
+    }
+  }
+  PinyinDict badSyl;
+  EXPECT_FALSE(badSyl.openBuffer(badSylBytes));
+  EXPECT_FALSE(badSyl.valid());
+}
+
+TEST(PinyinRegressionTest, FuzzyOnlySpellingsExactPriorityMultiSylPagingAndLongInputs) {
+  MiniDictBuilder b;
+  b.addChar("听", {"ting"}, -3.5f);
+  b.addChar("话", {"hua"}, -3.6f);
+  b.addChar("你", {"ni"}, -3.0f);
+  b.addChar("好", {"hao"}, -3.2f);
+  b.addChar("利", {"li"}, -3.0f);
+  b.addChar("我", {"wo"}, -2.5f);
+  b.addChar("是", {"shi"}, -2.6f);
+  b.addChar("中", {"zhong"}, -3.0f);
+  b.addChar("国", {"guo"}, -3.1f);
+  b.addChar("人", {"ren"}, -2.9f);
+  b.addChar("啊", {"a"}, -3.5f);
+  b.addChar("哈", {"ha"}, -4.0f);
+  b.addWord("听话", {"ting", "hua"}, -3.8f);
+  b.addWord("你好", {"ni", "hao"}, -4.0f);
+  b.addWord("利好", {"li", "hao"}, -3.5f);  // Higher unigram than 你好, must still lose to exact "nihao"!
+  b.addWord("哈哈", {"ha", "ha"}, -4.0f);
+  b.addEmoji("哈哈", "😂\x1f🤣");
+
+  // 10 homophones for 2-syllable "ni ha" to verify multi-syllable deep paging (> 6)
+  const char *homophones[] = {"你哈", "利哈", "听哈", "话哈", "好哈", "我哈", "是哈", "中哈", "国哈", "人哈"};
+  for (int i = 0; i < 10; ++i) {
+    b.addWord(homophones[i], {"ni", "ha"}, -5.0f - static_cast<float>(i) * 0.1f, false);
+  }
+
+  TempDir tmp("regress");
+  const std::string dictPath = writeDictFile(tmp.path, b.build(), 4096);  // 8-byte aligned offset
+  auto engine = makePinyin({dictPath, 4096, static_cast<int64_t>(b.build().size()), tmp.str(), false});
+  ASSERT_TRUE(engine->available());
+
+  // 1. Fuzzy-only spelling ("tinhua" -> 听话 when IN_ING is on, even though "tin" is not a canonical syllable)
+  Settings s;
+  s.fuzzyPinyin = fuzzy::IN_ING | fuzzy::L_N;
+  engine->applySettings(s, true);
+  auto cands = engine->tryTyping("tinhua", 8, Field::Text);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "听话");
+
+  // 2. Exact match beats higher-unigram fuzzy match ("nihao" -> 你好 before 利好 even with L_N on!)
+  cands = engine->tryTyping("nihao", 8, Field::Text);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "你好");
+
+  // 3. Multi-syllable deep paging returns all 10 homophones (not capped at 6)
+  cands = engine->tryTyping("niha", 20, Field::Text);
+  int foundHomophones = 0;
+  for (const char *h : homophones) {
+    if (std::ranges::any_of(cands, [&](const Candidate &c) { return c.text == h; })) ++foundHomophones;
+  }
+  EXPECT_EQ(foundHomophones, 10);
+
+  // 4. Long learned phrase (7 syllables) is recalled at rank 0
+  engine->learn("wo shi zhong guo ren ni hao", "我是中国人你好");
+  cands = engine->tryTyping("woshizhongguorennihao", 5, Field::Text);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "我是中国人你好");
+  EXPECT_TRUE(cands[0].learned);
+
+  // 5. Very long composition (260 repetitions) still returns guaranteed full-span candidate
+  std::string longStr(260, 'v');
+  cands = engine->tryTyping(longStr, 4, Field::Text);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text.size(), 260u);
+
+  // 6. Disabling emoji mid-composition invalidates cached emoji candidates immediately
+  s.emoji = true;
+  engine->applySettings(s, true);
+  typeStr(*engine, "haha");
+  auto withEmoji = engine->candidates(6);
+  EXPECT_TRUE(std::ranges::any_of(withEmoji, [](const Candidate &c) { return c.text == "😂"; }));
+  s.emoji = false;
+  engine->applySettings(s, true);
+  auto withoutEmoji = engine->candidates(6);
+  EXPECT_TRUE(std::ranges::none_of(withoutEmoji, [](const Candidate &c) { return c.text == "😂"; }));
+
+  // 7. Left arrow moves visible preedit cursor
+  engine->clear();
+  typeStr(*engine, "nihao");
+  EXPECT_EQ(engine->preedit().cursor, 0);
+  engine->key({kLeft, 0, false});
+  EXPECT_GT(engine->preedit().cursor, 0);
+}
+
+TEST(PinyinRegressionTest, ClockStepBackwardsLateDeviceForgetAndHugeCommits) {
+  TempDir tmp("store-regress");
+  PinyinDict dict;
+  ASSERT_TRUE(dict.openBuffer(makeStandardTestDict()));
+  const fs::path userDir = tmp.path / "user";
+  fs::create_directories(userDir);
+
+  // Imported user word with unspaced code ("nihao") and apostrophe code ("xi'an")
+  {
+    std::ofstream uw(userDir / "zh_user_words.tsv");
+    uw << "西安\txi'an\t500\n你好\tnihao\t500\n";
+  }
+
+  int64_t fakeNow = 1765000000;
+  UserStore store;
+  store.init(userDir.string(), &dict, [&] { return fakeNow; });
+  EXPECT_FALSE(store.lookupExact("xi an").empty());
+  EXPECT_FALSE(store.lookupExact("ni hao").empty());
+
+  // Learn -> save -> clock steps backwards 10s -> removeLearned -> reload MUST stay deleted!
+  store.learn("wo mei", "我没", true);
+  store.save();
+  fakeNow -= 10;
+  EXPECT_TRUE(store.removeLearned("wo mei", "我没"));
+  store.reload();
+  EXPECT_TRUE(store.lookupExact("wo mei").empty());
+
+  // Huge commit count (4294967295) saturates cleanly without wrapping negative
+  const auto huge = UserStore::parseLearnedTsv("# SebType zh_learned 1\nwo mei\t我没\t4294967295\t1765000000\t0\n");
+  ASSERT_EQ(huge.size(), 1u);
+  EXPECT_GT(huge[0].commits, 0);
+
+  // Forget covers a brand-new sync device that arrives AFTER forget with pre-forget timestamp,
+  // AND a pick made in the very same second as forget is immediately visible!
+  fakeNow = 1765001000;
+  store.forget();
+  store.learn("ni hao", "你号", true);  // same second as forget!
+  EXPECT_FALSE(store.lookupExact("ni hao").empty());
+
+  const fs::path lateDev = userDir / "sync" / "brand-new-device";
+  fs::create_directories(lateDev);
+  {
+    std::ofstream f(lateDev / "zh_learned.txt");
+    f << "# SebType zh_learned 1\nwo mei\t我没\t3\t1765000500\t0\n";  // before forget time 1765001000!
+  }
+  store.reload();
+  EXPECT_TRUE(store.lookupExact("wo mei").empty());  // suppressed by forgotten_.here!
+}

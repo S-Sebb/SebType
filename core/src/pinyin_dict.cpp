@@ -178,9 +178,7 @@ void PinyinDict::close() {
   mapBase_ = mapHandle_ = fileHandle_ = nullptr;
 #else
   if (mapBase_) munmap(mapBase_, mapSize_);
-  if (fd_ >= 0) ::close(fd_);
   mapBase_ = nullptr;
-  fd_ = -1;
 #endif
   mapSize_ = 0;
   syls_ = nullptr;
@@ -255,17 +253,30 @@ bool PinyinDict::openFile(const std::string &path, int64_t offset, int64_t lengt
     CloseHandle(fh);
     return false;
   }
+  const uint8_t *regionPtr = static_cast<const uint8_t *>(base) + delta;
+  if ((reinterpret_cast<uintptr_t>(regionPtr) % 8) != 0) {
+    // Unaligned sub-file offset: copy into 8-byte-aligned owned buffer to avoid unaligned struct UB.
+    owned_.assign(regionPtr, regionPtr + static_cast<size_t>(regionLen));
+    UnmapViewOfFile(base);
+    CloseHandle(mh);
+    CloseHandle(fh);
+    if (!parseMapped(owned_.data(), owned_.size())) {
+      close();
+      return false;
+    }
+    return true;
+  }
   fileHandle_ = fh;
   mapHandle_ = mh;
   mapBase_ = base;
   mapSize_ = viewLen;
-  if (!parseMapped(static_cast<const uint8_t *>(base) + delta, static_cast<size_t>(regionLen))) {
+  if (!parseMapped(regionPtr, static_cast<size_t>(regionLen))) {
     close();
     return false;
   }
   return true;
 #else
-  int fd = ::open(path.c_str(), O_RDONLY);
+  int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
   if (fd < 0) return false;
   struct stat st{};
   if (::fstat(fd, &st) != 0 || st.st_size <= 0) {
@@ -284,14 +295,21 @@ bool PinyinDict::openFile(const std::string &path, int64_t offset, int64_t lengt
   const size_t delta = static_cast<size_t>(offset - alignedOff);
   const size_t viewLen = delta + static_cast<size_t>(regionLen);
   void *base = ::mmap(nullptr, viewLen, PROT_READ, MAP_PRIVATE, fd, static_cast<off_t>(alignedOff));
-  if (base == MAP_FAILED) {
-    ::close(fd);
-    return false;
+  ::close(fd);  // POSIX keeps the mmap alive after closing the descriptor.
+  if (base == MAP_FAILED) return false;
+  const uint8_t *regionPtr = static_cast<const uint8_t *>(base) + delta;
+  if ((reinterpret_cast<uintptr_t>(regionPtr) % 8) != 0) {
+    owned_.assign(regionPtr, regionPtr + static_cast<size_t>(regionLen));
+    ::munmap(base, viewLen);
+    if (!parseMapped(owned_.data(), owned_.size())) {
+      close();
+      return false;
+    }
+    return true;
   }
-  fd_ = fd;
   mapBase_ = base;
   mapSize_ = viewLen;
-  if (!parseMapped(static_cast<const uint8_t *>(base) + delta, static_cast<size_t>(regionLen))) {
+  if (!parseMapped(regionPtr, static_cast<size_t>(regionLen))) {
     close();
     return false;
   }
@@ -346,17 +364,21 @@ bool PinyinDict::parseMapped(const uint8_t *base, size_t size) {
 
   // 1. SYLB (required)
   if (!findSection("SYLB", sec)) return false;
-  if (sec.count < 2 || static_cast<size_t>(sec.count) * sizeof(SylEntry) > sec.size) return false;
+  if (sec.count < 2 || sec.count > 1024 || static_cast<size_t>(sec.count) * sizeof(SylEntry) > sec.size) return false;
   syls_ = reinterpret_cast<const SylEntry *>(base + sec.offset);
   sylCount_ = sec.count;
+  for (uint32_t i = 0; i < sylCount_; ++i) {
+    if (syls_[i].len > 7) return false;
+  }
 
   // 2. CHAR (required)
   if (!findSection("CHAR", sec) || sec.size < sizeof(CharSectionHeader)) return false;
   {
     const auto *h = reinterpret_cast<const CharSectionHeader *>(base + sec.offset);
+    if (h->charCount > 65535) return false;
     size_t off = sizeof(CharSectionHeader);
     const size_t cpsBytes = static_cast<size_t>(h->charCount) * sizeof(uint32_t);
-    const size_t roffBytes = static_cast<size_t>(h->charCount + 1) * sizeof(uint32_t);
+    const size_t roffBytes = (static_cast<size_t>(h->charCount) + 1) * sizeof(uint32_t);
     const size_t rsylBytes = static_cast<size_t>(h->readingCount) * sizeof(uint16_t);
     if (!spanFits(off, cpsBytes, sec.size)) return false;
     charCps_ = reinterpret_cast<const uint32_t *>(base + sec.offset + off);
@@ -432,8 +454,9 @@ bool PinyinDict::parseMapped(const uint8_t *base, size_t size) {
   if (findSection("BIGR", sec) && sec.size >= sizeof(BigrSectionHeader)) {
     const auto *h = reinterpret_cast<const BigrSectionHeader *>(base + sec.offset);
     if (h->bigramCount > 0 && h->wordCount > 0) {
+      if (h->wordCount > (1u << 20)) return false;
       size_t off = sizeof(BigrSectionHeader);
-      const size_t offBytes = static_cast<size_t>(h->wordCount + 1) * sizeof(uint32_t);
+      const size_t offBytes = (static_cast<size_t>(h->wordCount) + 1) * sizeof(uint32_t);
       const size_t entBytes = static_cast<size_t>(h->bigramCount) * sizeof(uint32_t);
       if (!spanFits(off, offBytes, sec.size)) return false;
       bigrOffsets_ = reinterpret_cast<const uint32_t *>(base + sec.offset + off);

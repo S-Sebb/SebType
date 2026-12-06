@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace sebtype::pinyin {
@@ -67,6 +68,7 @@ class UserStore {
   const std::string &forgetError() const { return forgetError_; }
 
   // Lookup helpers for the decoder.
+  bool hasCodePrefix(const std::string &spacePrefix) const { return codePrefixes_.count(spacePrefix) > 0; }
   std::vector<UserMatch> lookupExact(const std::string &spaceCode) const;
   std::vector<UserMatch> lookupAbbr(uint32_t abbrKey) const;
   std::vector<UserMatch> lookupCustomCode(const std::string &compactCode) const;
@@ -114,6 +116,7 @@ class UserStore {
 
   // Fast merged runtime indices
   std::unordered_map<std::string, std::vector<UserMatch>> byCode_;
+  std::unordered_set<std::string> codePrefixes_;
   std::unordered_map<uint32_t, std::vector<UserMatch>> byAbbr_;
   std::unordered_map<std::string, std::vector<UserMatch>> byCompact_;
 };

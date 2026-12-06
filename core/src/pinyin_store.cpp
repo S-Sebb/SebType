@@ -6,9 +6,17 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <climits>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace sebtype::pinyin {
 
@@ -39,11 +47,26 @@ bool atomicWriteFile(const fs::path &p, std::string_view data) {
   fs::path tmp = p;
   tmp += ".tmp";
   {
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
-    out.write(data.data(), static_cast<std::streamsize>(data.size()));
-    out.flush();
-    if (!out) return false;
+#ifdef _WIN32
+    FILE *fp = _wfopen(tmp.c_str(), L"wb");
+#else
+    FILE *fp = std::fopen(tmp.c_str(), "wb");
+#endif
+    if (!fp) return false;
+    const bool ok = (data.empty() || std::fwrite(data.data(), 1, data.size(), fp) == data.size()) &&
+                    std::fflush(fp) == 0;
+    if (ok) {
+#ifdef _WIN32
+      _commit(_fileno(fp));
+#else
+      ::fsync(fileno(fp));
+#endif
+    }
+    std::fclose(fp);
+    if (!ok) {
+      fs::remove(tmp, ec);
+      return false;
+    }
   }
   fs::rename(tmp, p, ec);
   if (ec) {
@@ -51,6 +74,13 @@ bool atomicWriteFile(const fs::path &p, std::string_view data) {
     return false;
   }
   return true;
+}
+
+bool hasControlChar(std::string_view s) {
+  for (char c : s) {
+    if (c == '\t' || c == '\n' || c == '\r' || c == '\0') return true;
+  }
+  return false;
 }
 
 bool parseInt64(std::string_view s, int64_t &out) {
@@ -136,8 +166,8 @@ std::vector<LearnedEntry> UserStore::parseLearnedTsv(std::string_view content) {
     if (!parseInt64(line.substr(t2 + 1, t3 - t2 - 1), commits)) continue;
     if (!parseInt64(line.substr(t3 + 1, t4 - t3 - 1), lastTime)) continue;
     if (!parseInt64(line.substr(t4 + 1), del)) continue;
-    out.push_back({std::move(code), std::move(text), static_cast<int32_t>(std::max<int64_t>(0, commits)), lastTime,
-                   del != 0});
+    out.push_back({std::move(code), std::move(text),
+                   static_cast<int32_t>(std::clamp<int64_t>(commits, 0, INT32_MAX)), lastTime, del != 0});
   }
   return out;
 }
@@ -171,7 +201,8 @@ std::vector<LearnedEntry> UserStore::parseRimeUserdbTxt(std::string_view content
     }
     // Rime userdb uses logical tick t; if t < kEarliestTime, map to kEarliestTime + t so it's accepted during transition
     int64_t normTime = t >= kEarliestTime ? t : (kEarliestTime + std::max<int64_t>(1, t));
-    out.push_back({std::move(code), std::move(text), static_cast<int32_t>(std::max<int64_t>(0, c)), normTime, c <= 0});
+    out.push_back({std::move(code), std::move(text),
+                   static_cast<int32_t>(std::clamp<int64_t>(c, 0, INT32_MAX)), normTime, c <= 0});
   }
   return out;
 }
@@ -238,7 +269,7 @@ std::string UserStore::formatForgotten(const ForgottenState &state) {
 
 std::string UserStore::resolveCanonicalCode(const PinyinDict *dict, std::string_view rawCode,
                                             std::string_view simplifiedText) {
-  const auto parts = splitSpaces(rawCode);
+  auto parts = splitSpaces(rawCode);
   if (parts.empty()) return {};
   if (!dict || !dict->valid()) {
     std::string joined;
@@ -246,6 +277,25 @@ std::string UserStore::resolveCanonicalCode(const PinyinDict *dict, std::string_
     return joined;
   }
   const auto cps = utf8Codepoints(simplifiedText);
+  // If code was provided without spaces (e.g. "nihao" for "你好"), try splitting via the characters' readings.
+  if (parts.size() == 1 && cps.size() > 1) {
+    const std::string &flat = parts[0];
+    std::vector<std::string> split;
+    auto dfs = [&](auto &self, size_t idx, size_t pos) -> bool {
+      if (idx == cps.size()) return pos == flat.size();
+      const auto rids = dict->charReadingIds(cps[idx]);
+      for (uint16_t sid : rids) {
+        std::string_view r = dict->syllableText(sid);
+        if (!r.empty() && flat.compare(pos, r.size(), r) == 0) {
+          split.emplace_back(r);
+          if (self(self, idx + 1, pos + r.size())) return true;
+          split.pop_back();
+        }
+      }
+      return false;
+    };
+    if (dfs(dfs, 0, 0)) parts = std::move(split);
+  }
   if (parts.size() != cps.size()) {
     // Keep canonicalized parts if count doesn't match (e.g., custom phrase)
     std::string joined;
@@ -296,18 +346,17 @@ void UserStore::reload() {
   // 1. Forgotten watermarks
   forgotten_ = parseForgotten(readFile(dir / "zh_learned.forgotten"));
 
-  // 2. Own zh_learned.tsv + zh_learned.wal
-  auto applyOwn = [&](const LearnedEntry &e) {
+  // 2. Own zh_learned.tsv + zh_learned.wal (replay WAL strictly in chronological append order)
+  for (const auto &e : parseLearnedTsv(readFile(dir / "zh_learned.tsv"))) {
     auto key = std::make_pair(e.code, e.text);
     auto it = own_.find(key);
-    if (it == own_.end() || e.lastTime >= it->second.lastTime) {
-      own_[key] = e;
-    }
-  };
-  for (const auto &e : parseLearnedTsv(readFile(dir / "zh_learned.tsv"))) applyOwn(e);
+    if (it == own_.end() || e.lastTime >= it->second.lastTime) own_[key] = e;
+  }
   const std::string walData = readFile(dir / "zh_learned.wal");
   bool hadWal = !walData.empty();
-  for (const auto &e : parseLearnedTsv(walData)) applyOwn(e);
+  for (const auto &e : parseLearnedTsv(walData)) {
+    own_[{e.code, e.text}] = e;
+  }
   if (hadWal) save();  // compact WAL on load
 
   // 3. Other devices' sync/<other>/zh_learned.txt and legacy rime_ice.userdb.txt
@@ -360,7 +409,9 @@ void UserStore::loadMyWords() {
       int64_t parsed = 0;
       if (parseInt64(trim(line.substr(t2 + 1)), parsed)) weight = parsed;
     }
-    myWords_.push_back({code, stripSpaces(code), word, static_cast<int32_t>(weight), true});
+    const std::string canonical = resolveCanonicalCode(dict_, code, word);
+    myWords_.push_back({canonical.empty() ? code : canonical, stripSpaces(code), word, static_cast<int32_t>(weight),
+                        true});
   }
 }
 
@@ -390,14 +441,29 @@ void UserStore::loadUserWords() {
       int64_t parsed = 0;
       if (parseInt64(trim(line.substr(t2 + 1)), parsed)) weight = parsed;
     }
-    userWords_.push_back({code, stripSpaces(code), word, static_cast<int32_t>(weight), false});
+    const std::string canonical = resolveCanonicalCode(dict_, code, word);
+    userWords_.push_back({canonical.empty() ? code : canonical, stripSpaces(code), word, static_cast<int32_t>(weight),
+                          false});
   }
 }
 
 void UserStore::rebuildIndex() {
   byCode_.clear();
+  codePrefixes_.clear();
   byAbbr_.clear();
   byCompact_.clear();
+
+  auto registerCodePrefixes = [&](const std::string &code) {
+    for (size_t pos = 0; pos < code.size();) {
+      size_t sp = code.find(' ', pos);
+      if (sp == std::string::npos) {
+        codePrefixes_.insert(code);
+        break;
+      }
+      codePrefixes_.insert(code.substr(0, sp));
+      pos = sp + 1;
+    }
+  };
 
   const int64_t now = nowSec();
   const auto validTime = [&](int64_t t) { return t >= kEarliestTime && t <= now + kMaxFutureSkew; };
@@ -418,7 +484,7 @@ void UserStore::rebuildIndex() {
   }
   for (const auto &[dev, entries] : synced_) {
     const auto fit = forgotten_.devices.find(dev);
-    const int64_t wm = fit == forgotten_.devices.end() ? 0 : fit->second;
+    const int64_t wm = std::max(forgotten_.here, fit == forgotten_.devices.end() ? int64_t{0} : fit->second);
     for (const auto &e : entries) {
       if (!validTime(e.lastTime) || e.lastTime <= wm) continue;
       auto &rec = merged[{e.code, e.text}][dev];
@@ -447,6 +513,7 @@ void UserStore::rebuildIndex() {
     m.learned = true;
     m.myWord = false;
     byCode_[m.code].push_back(m);
+    registerCodePrefixes(m.code);
     if (uint32_t ak = abbrKeyOfCode(m.code)) byAbbr_[ak].push_back(m);
   }
 
@@ -459,6 +526,7 @@ void UserStore::rebuildIndex() {
     m.learned = ce.myWord;
     m.myWord = ce.myWord;
     byCode_[ce.code].push_back(m);
+    registerCodePrefixes(ce.code);
     byCompact_[ce.compact].push_back(m);
     if (uint32_t ak = abbrKeyOfCode(ce.code)) byAbbr_[ak].push_back(m);
   };
@@ -494,14 +562,14 @@ void UserStore::appendWal(const LearnedEntry &e) {
 
 void UserStore::save() {
   if (userDir_.empty()) return;
-  // Prune to kMaxLearned most recent entries
+  // Prune to kMaxLearned most recent entries (preferring to keep tombstones over oldest regular entries)
   if (own_.size() > kMaxLearned) {
-    std::vector<std::pair<int64_t, std::pair<std::string, std::string>>> order;
+    std::vector<std::tuple<bool, int64_t, std::pair<std::string, std::string>>> order;
     order.reserve(own_.size());
-    for (const auto &[k, e] : own_) order.emplace_back(e.lastTime, k);
+    for (const auto &[k, e] : own_) order.emplace_back(e.deleted, e.lastTime, k);
     std::sort(order.begin(), order.end());
     const size_t drop = own_.size() - kMaxLearned;
-    for (size_t i = 0; i < drop; ++i) own_.erase(order[i].second);
+    for (size_t i = 0; i < drop; ++i) own_.erase(std::get<2>(order[i]));
   }
   std::vector<LearnedEntry> list;
   list.reserve(own_.size());
@@ -516,16 +584,20 @@ void UserStore::save() {
 
 void UserStore::learn(std::string_view rawCode, std::string_view simplifiedText, bool learning) {
   if (!learning || rawCode.empty() || simplifiedText.empty()) return;
+  if (hasControlChar(rawCode) || hasControlChar(simplifiedText)) return;
   const std::string code = resolveCanonicalCode(dict_, rawCode, simplifiedText);
-  if (code.empty()) return;
+  if (code.empty() || hasControlChar(code)) return;
   const int64_t now = nowSec();
   auto key = std::make_pair(code, std::string(simplifiedText));
   auto &e = own_[key];
+  const bool wasDeleted = e.deleted;
   e.code = code;
   e.text = std::string(simplifiedText);
-  if (e.deleted) e.commits = 0;
-  e.commits += 1;
-  e.lastTime = now;
+  if (wasDeleted) e.commits = 0;
+  if (e.commits < INT32_MAX) e.commits += 1;
+  int64_t stamp = std::max(now, wasDeleted ? e.lastTime + 1 : e.lastTime);
+  if (forgotten_.here > 0 && stamp <= forgotten_.here) stamp = forgotten_.here + 1;
+  e.lastTime = stamp;
   e.deleted = false;
   appendWal(e);
   rebuildIndex();
@@ -533,6 +605,7 @@ void UserStore::learn(std::string_view rawCode, std::string_view simplifiedText,
 
 bool UserStore::removeLearned(std::string_view rawCode, std::string_view simplifiedText) {
   if (rawCode.empty() || simplifiedText.empty()) return false;
+  if (hasControlChar(rawCode) || hasControlChar(simplifiedText)) return false;
   const std::string code = resolveCanonicalCode(dict_, rawCode, simplifiedText);
   const auto existing = lookupExact(code);
   bool found = false;
@@ -549,7 +622,8 @@ bool UserStore::removeLearned(std::string_view rawCode, std::string_view simplif
   e.code = code;
   e.text = std::string(simplifiedText);
   e.commits = 0;
-  e.lastTime = now;
+  e.lastTime = std::max(now, e.lastTime);
+  if (forgotten_.here > 0 && e.lastTime <= forgotten_.here) e.lastTime = forgotten_.here + 1;
   e.deleted = true;
   appendWal(e);
   rebuildIndex();
