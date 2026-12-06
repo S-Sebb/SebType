@@ -55,17 +55,17 @@ compared = [  # name, version, label, unit, SebType's variant, a run's value
     (
         "zh-key-p50",
         "1",
-        "中文 key → box, p50, Rime alone",
+        "中文 key → box, p50, Pinyin alone",
         "ms",
-        "sebtype-rime",
+        "sebtype-pinyin",
         key("zh", 0.5),
     ),
     (
         "zh-key-p95",
         "1",
-        "中文 key → box, p95, Rime alone",
+        "中文 key → box, p95, Pinyin alone",
         "ms",
-        "sebtype-rime",
+        "sebtype-pinyin",
         key("zh", 0.95),
     ),
     ("ja-key-p50", "1", "日本語 key → box, p50", "ms", "sebtype", key("ja", 0.5)),
@@ -76,7 +76,7 @@ compared = [  # name, version, label, unit, SebType's variant, a run's value
         "1",
         "RSS after 中文 and 日本語, without the model",
         "MB",
-        "sebtype-rime",
+        "sebtype-pinyin",
         mb("ja_rss_kb"),
     ),
     (
@@ -110,7 +110,7 @@ model_mb = int(sys.argv[9]) / 2**20
 write, measured = "write" in sys.argv[10:], "measured" in sys.argv[10:]
 data = {
     w: [load(w, r) for r in range(1, runs + 1)]
-    for w in ("sebtype", "sebtype-rime") + (("reference",) if measured else ())
+    for w in ("sebtype", "sebtype-pinyin") + (("reference",) if measured else ())
 }
 if measured:
     perf_reference.write(
@@ -155,7 +155,9 @@ base = {
 }
 new = []
 for name, label, unit, value in model:
-    with_, without = ([value(d) for d in data[w]] for w in ("sebtype", "sebtype-rime"))
+    with_, without = (
+        [value(d) for d in data[w]] for w in ("sebtype", "sebtype-pinyin")
+    )
     cost = [a - b for a, b in zip(with_, without)]
     m, noise = statistics.median(cost), max(cost) - min(cost)
     new.append(
@@ -182,7 +184,7 @@ for name, label, unit, value in model:
     )
 rss = [
     (int(a["ja_rss_kb"]) - int(b["ja_rss_kb"])) / 1024
-    for a, b in zip(data["sebtype"], data["sebtype-rime"])
+    for a, b in zip(data["sebtype"], data["sebtype-pinyin"])
 ]
 loaded = min(rss) > model_mb
 print(

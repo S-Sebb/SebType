@@ -43,18 +43,12 @@ if [[ -x $app && -z $(find ../configurator -path ../configurator/target -prune -
 elif ! ../../tools/build.sh 30 "configurator build for test-setup-ime" pc/configurator/build.sh > /dev/null 2> "$out/test-setup-ime-configurator-build.log"; then
   echo "preflight: the SebType Configurator does not build (see $out/test-setup-ime-configurator-build.log; in a kde-emu session, build it on the host: tools/build.sh 30 configurator pc/configurator/build.sh)"; exit 1
 fi
-rime_data=$(../../tools/build.sh 10 "rime data for test-setup-ime" data/rime/build.sh 2> "$out/test-setup-ime-rime-data.log") &&
-  [[ -f $rime_data ]] ||
-  { echo "preflight: SebType's Chinese data does not build (see $out/test-setup-ime-rime-data.log)"; exit 1; }
-# SebType's input method (#190), with its librime inside (#527), built once and cached. The private Fcitx5s
-# below run it without installing it (sebtype_run). SebType's librime as packages (librime.spec) serves the
-# check with the release before #233, whose add-on used the installed librime.
+# SebType's input method (#190), built once and cached. The private Fcitx5s below run it without installing it.
 # shellcheck source=../../linux/versions.sh
 source ../../linux/versions.sh
 own=$out/own-builds
 sebtype_unpack "$own" || { echo "preflight: linux/build.sh failed"; exit 1; }
 sebtype_rpm=$(sebtype_rpm "$(sebtype_key)")  # the RPM setup-ime.sh installs from this tree
-librime_unpack "$own" || { echo "preflight: linux/build-librime.sh failed"; exit 1; }
 read -ra own_fcitx <<<"$(sebtype_run "$own")"
 
 check shellcheck uvx --from shellcheck-py shellcheck -x setup-ime.sh test-setup-ime.sh test-removal.sh test-upgrade.sh test-game-keys.sh perf.sh compare.sh \
@@ -152,14 +146,14 @@ hide=()  # a wrapper for fake_run: SebType's add-on hidden, as before its instal
 # would leave setup no virtual keyboard to set (#597).
 mkdir -p "$fake/xdg"
 # shellcheck disable=SC2086  # setup_cmd: a command line, e.g. "bash setup-ime.sh"
-fake_run() { mkdir -p "$h/scratch/SebType/cache/sebtype"; ln -sf "$rime_data" "$h/scratch/SebType/cache/"
+fake_run() { mkdir -p "$h/scratch/SebType/cache/sebtype"
   touch "$h/scratch/SebType/cache/sebtype/${sebtype_rpm##*/}"  # a placeholder: the fake sudo installs nothing
   "${hide[@]}" env -i PATH="$fake/bin:$PATH" HOME="$h" FAKE="$fake" XDG_CONFIG_HOME="$h/.config" XDG_CONFIG_DIRS="$fake/xdg" \
   XDG_DATA_HOME="$h/.local/share" timeout 60 ${setup_cmd:-./setup-ime.sh} "$@"; }
 
 fresh_dry() {
   local o; o=$(fake_run --dry-run < /dev/null) || return 1; echo "$o"
-  [[ $(grep -c '^would:' <<<"$o") == 21 ]] && grep -q 'QT_IM_MODULE=fcitx$' <<<"$(grep warning <<<"$o")" &&
+  [[ $(grep -c '^would:' <<<"$o") == 17 ]] && grep -q 'QT_IM_MODULE=fcitx$' <<<"$(grep warning <<<"$o")" &&
     [[ ! -e $h/.config/kwinrc && ! -e $fake/kga.log && ! -e $fake/deploy.log && $(wc -c < "$h/.config/mozc/config1.db") == 11 && ! -e $h/.config/environment.d && -f $h/.local/share/flatpak/overrides/com.qq.QQ ]]
 }
 check fresh-dry-run-changes-nothing fresh_dry
@@ -180,12 +174,8 @@ fresh_apply() {
     fcitx_hotkeys && mozc_keymap && tray_icons && [[ ! -e $h/.local/share/fcitx5/inputmethod/rime.conf ]] &&
     grep -qx 'Name=日本語' "$h/.local/share/fcitx5/inputmethod/mozc.conf" &&
     grep -qx 'Name=English' "$h/.local/share/fcitx5/inputmethod/keyboard-us.conf" &&
-    grep -q '^  schema/name: ".中文"' "$h/.local/share/fcitx5/rime/rime_ice.custom.yaml" &&
-    grep -q '^  sebtype_typo/keyboard: pc' "$h/.local/share/fcitx5/rime/rime_ice.custom.yaml" &&
-    grep -q '^  menu/page_size: 6 ' "$h/.local/share/fcitx5/rime/rime_ice.custom.yaml" &&
-    grep -q 'toggle: traditionalization, accept: Control+Shift+F }' "$h/.local/share/fcitx5/rime/rime_ice.custom.yaml" &&
-    [[ ! -e $h/.local/share/fcitx5/rime/default.custom.yaml ]] &&
-    [[ -f $h/.local/share/fcitx5/rime/lua/sebtype_typo.lua && -f $h/.local/share/fcitx5/rime/sebtype-data.txt && -f $h/.local/share/fcitx5/rime/sebtype_readings.txt ]] && grep -q 'setForeignShortcutKeys asa(ai) 4 kwin .* 1 4 268435552 0 0 0$' "$fake/kga.log" && configurator && rime_data &&
+    [[ ! -e $h/.local/share/fcitx5/rime/sebtype-data.txt ]] &&
+    grep -q 'setForeignShortcutKeys asa(ai) 4 kwin .* 1 4 268435552 0 0 0$' "$fake/kga.log" && configurator &&
     restarted_once "$o"
 }
 # What the running Fcitx5 loads only when it starts (the tray, the names) needs no login or Virtual Keyboard
@@ -220,16 +210,6 @@ fcitx_hotkeys() {
     grep -qx 'TriggerKey=' "${c%/*}/conf/clipboard.conf" && grep -qx 'TriggerKey=' "${c%/*}/conf/quickphrase.conf" &&
     [[ $(grep -cxE 'TriggerKey=|DirectUnicodeMode=' "${c%/*}/conf/unicode.conf") == 2 ]] &&
     ls "$h"/.local/share/sebtype/backup/*/config && [[ -e $fake/reload.log ]]
-}
-# SebType's Chinese data is in Rime's user folder with its marker, and the running Fcitx5 was asked to restart
-# Mozc (for its new keymap) and to deploy.
-rime_data() {
-  local r=$h/.local/share/fcitx5/rime
-  [[ $(cat "$r/sebtype-data.txt") == "$(sha256sum "$rime_data" | cut -d' ' -f1)" && -f $r/build/rime_ice.table.bin ]] &&
-    ! ls "$r"/double_pinyin* "$r"/t9* 2>/dev/null &&
-    [[ $(cat "$fake/deploy.log") == "$(printf '%s\n' \
-      '--user call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 SetConfig sv fcitx://config/addon/sebtype/mozc s ' \
-      '--user call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 SetConfig sv fcitx://config/addon/sebtype/deploy s ')" ]]
 }
 # The keymap replaces fields 41 and 42 in place; fields 1 and 43 are kept. Alt+` switches あ ⇄ ア
 # (Precomposition), and nothing else: the Shift tap is the only way to English (#117).
@@ -278,37 +258,6 @@ deleted_libs_restart() {
 }
 check deleted-libs-of-session-fcitx5-only deleted_libs_restart
 
-# A page size of the user's own (as the Configurator writes it) stays when setup runs again (#163).
-page_size_kept() {
-  local f=$h/.local/share/fcitx5/rime/rime_ice.custom.yaml o
-  sed -i 's|^  menu/page_size: .*|  menu/page_size: 8|' "$f"
-  o=$(fake_run < /dev/null) || return 1; echo "$o"
-  ! grep -q 'candidates per page' <<<"$o" && [[ $(grep -c '^  menu/page_size:' "$f") == 1 ]] && grep -qx '  menu/page_size: 8' "$f"
-}
-check page-size-kept page_size_kept
-
-# Setups before 0.3.0 wrote the page size and Ctrl+Shift+F in default.custom.yaml, which rebuilt all the
-# data's prisms (#666): they move to rime_ice.custom.yaml, the person's page size with them, and the file's
-# other patches and bindings stay; a file with only SebType's goes. A rerun changes nothing.
-old_rime_patches() {
-  local r=$h/.local/share/fcitx5/rime o
-  sed -i -e '/^  menu\/page_size:/d' -e '/Ctrl+Shift+F\|toggle: traditionalization/d' -e '/^  key_binder\/bindings\/+:$/d' "$r/rime_ice.custom.yaml"
-  printf '%s\n' patch: '  menu/page_size: 8' '  schema_list: [{schema: rime_ice}]' '  # SebType: Ctrl+Shift+F switches 简/繁 (#36)' \
-    '  key_binder/bindings/+:' '    - { when: always, toggle: traditionalization, accept: Control+Shift+f }' \
-    '    - { when: always, toggle: traditionalization, accept: Control+Shift+F }' '    # mine' '    - { when: composing, accept: Control+j, send: Down }' \
-    > "$r/default.custom.yaml"
-  o=$(fake_run < /dev/null) || return 1; echo "$o"
-  [[ $(cat "$r/default.custom.yaml") == $'patch:\n  schema_list: [{schema: rime_ice}]\n  key_binder/bindings/+:\n    # mine\n    - { when: composing, accept: Control+j, send: Down }' ]] &&
-    grep -qx '  menu/page_size: 8' "$r/rime_ice.custom.yaml" &&
-    [[ $(grep -c 'toggle: traditionalization, accept: Control+Shift+[fF] }' "$r/rime_ice.custom.yaml") == 2 ]] || return 1
-  printf 'patch:\n  menu/page_size: 6  # SebType: 6 candidates per page (#163)\n' > "$r/default.custom.yaml"
-  o=$(fake_run < /dev/null) || return 1; echo "$o"
-  [[ ! -e $r/default.custom.yaml ]] && grep -qx '  menu/page_size: 8' "$r/rime_ice.custom.yaml" || return 1
-  o=$(fake_run < /dev/null) || return 1; echo "$o"
-  ! grep -q 'Ctrl+Shift+F\|page size\|per page' <<<"$o"
-}
-check old-rime-patches-move old_rime_patches
-
 # Upgrade from the icon theme of an older setup (#278): the theme goes, and the theme it inherits is active
 # again; without an Inherits line the Theme key goes; a theme the user picked since stays. A rerun changes nothing.
 old_icon_theme() {
@@ -329,20 +278,18 @@ old_icon_theme() {
   printf '[Icons]\nTheme=Fluent-dark\n' > "$g"; rm -f "$fake/emit.log"
 }
 
-# --undo-names removes the two renamed input method entries and the 中文 schema name, keeping the
-# typo keyboard line; a second undo changes nothing, and setup names them again.
+# --undo-names removes the two renamed input method entries; a second undo changes nothing, and setup names them again.
 undo_names() {
   local d=$h/.local/share/fcitx5 o r
   # An rime.conf of the person's own, not the one setup up to 0.2.0 wrote, stays (#542).
   r=$d/inputmethod/rime.conf
   printf '[InputMethod]\nName=我的中文\nIcon=fcitx-rime\nLabel=中文\nLangCode=zh\nAddon=rime\nConfigurable=True\n' > "$r"
   o=$(fake_run --undo-names < /dev/null) || return 1; echo "$o"
-  [[ $(grep -c '^change:' <<<"$o") == 3 && ! -e $d/inputmethod/mozc.conf &&
-    ! -e $d/inputmethod/keyboard-us.conf ]] && ! grep -q 'schema/name' "$d/rime/rime_ice.custom.yaml" &&
-    grep -q '^  sebtype_typo/keyboard: pc' "$d/rime/rime_ice.custom.yaml" &&
+  [[ $(grep -c '^change:' <<<"$o") == 2 && ! -e $d/inputmethod/mozc.conf &&
+    ! -e $d/inputmethod/keyboard-us.conf ]] &&
     o=$(fake_run --undo-names < /dev/null) && [[ -z $o ]] &&
-    o=$(fake_run < /dev/null) && [[ $(grep -c '^change: \(label Chinese\|name mozc 日本語\|name keyboard-us English\)' <<<"$o") == 3 ]] &&
-    grep -qx 'Name=日本語' "$d/inputmethod/mozc.conf" && grep -q '^  schema/name: ".中文"' "$d/rime/rime_ice.custom.yaml" &&
+    o=$(fake_run < /dev/null) && [[ $(grep -c '^change: \(name mozc 日本語\|name keyboard-us English\)' <<<"$o") == 2 ]] &&
+    grep -qx 'Name=日本語' "$d/inputmethod/mozc.conf" &&
     grep -qx 'Name=我的中文' "$r" && rm "$r"
 }
 
@@ -390,9 +337,9 @@ fi
 # stopped afterwards.
 mozc_keys() {
   local h=$fake/jp
-  mkdir -p "$h/.config/fcitx5"
+  mkdir -p "$h/.config/fcitx5" "$h/.config/sebtype"
   fake_run < /dev/null > /dev/null || return 1
-  sed -i 's|^  menu/page_size: .*|  menu/page_size: 7|' "$h/.local/share/fcitx5/rime/rime_ice.custom.yaml"
+  printf '[Candidates]\nPageSize=7\n' > "$h/.config/sebtype/sebtype.conf"
   printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=sebtype\n\n[Groups/0/Items/0]\nName=sebtype\nLayout=\n\n[GroupOrder]\n0=Default\n' \
     > "$h/.config/fcitx5/profile"
   private_bus "$h" 60 "${own_fcitx[@]}" python3 - "$fake/fcitx5.log" <<'PY'
@@ -527,7 +474,7 @@ for k in 'kisha': tap(k)
 one = shown()  # Mozc's suggestions: one page
 check('the wheel over one page changes nothing', (one[1:3], wheel(True), wheel(False)), ((False, False), one, one))
 tap('space'); tap('space')  # the second space shows the candidates
-check("a page holds rime_ice.custom.yaml's page size", len(shown()[0]), 7)
+check("a page holds sebtype.conf's page size", len(shown()[0]), 7)
 wheel_pages('converting kisha')
 tap('Escape'); tap('Escape')
 # Ctrl+Backspace right after a commit (#376), in fields that keep their text as an app does (the caret at its
@@ -843,7 +790,7 @@ rime_label() {
   fake_run < /dev/null > /dev/null || return 1
   grep -qx '  translator/spelling_hints: 9' "$r/rime_ice.custom.yaml" || { echo "rime_ice.custom.yaml lost its patch"; return 1; }
   grep -q '^  schema_list:' "$r/default.custom.yaml" || { echo "default.custom.yaml lost its patch"; return 1; }
-  grep -q '^  menu/page_size: 6 ' "$r/rime_ice.custom.yaml" || { echo "rime_ice.custom.yaml has no page size 6"; return 1; }
+  [[ ! -e $r/sebtype-data.txt ]] || { echo "unexpected legacy sebtype-data.txt"; return 1; }
   printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=sebtype\n\n[Groups/0/Items/0]\nName=sebtype\nLayout=\n\n[GroupOrder]\n0=Default\n' \
     > "$h/.config/fcitx5/profile"
   private_bus "$h" 120 "${own_fcitx[@]}" python3 - "$fake/fcitx5-rime.log" "$r" "$h/.config/fcitx5/config" <<'PY'
@@ -1911,39 +1858,23 @@ undo_lock_held() {
 check undo-configurator-with-schedule-lock-held undo_lock_held
 check undo-names-and-rename undo_names
 
-# SebType's Chinese data over an account's own rime-ice (#102): it replaces the files of the same name,
-# removes the dictionary source it has a prebuilt table for, and keeps learned words, settings and the
-# user's custom_phrase.txt; a rerun changes nothing. --undo-chinese-data leaves Rime's folder exactly as
-# it was (the files setup's other steps patch aside), a second undo changes nothing, and setup installs it again.
-chinese_data() {
-  local h=$fake/data r o before
+# Legacy --undo-chinese-data still restores a pre-0.4.0 rime-before snapshot cleanly if present.
+legacy_undo_chinese_data() {
+  local h=$fake/data r o
   r=$h/.local/share/fcitx5/rime
-  mkdir -p "$h/.config" "$r/build" "$r/lua" "$r/sync/pc"
-  echo 'schema: { schema_id: rime_ice, name: own }' > "$r/rime_ice.schema.yaml"
-  echo 'name: rime_ice' > "$r/rime_ice.dict.yaml"
-  echo own > "$r/build/rime_ice.table.bin"; echo own > "$r/lua/own.lua"; echo '我的	wd' > "$r/custom_phrase.txt"
-  echo learned > "$r/rime_ice.userdb"; echo 'patch: {}' > "$r/rime_ice.custom.yaml"
-  snap() { (cd "$r" && find . \( -name '*.custom.yaml' -prune \) -o \( -type d -printf '%p/\n' \) -o -type f -exec md5sum {} + | sort); }
-  before=$(snap)
-  o=$(fake_run < /dev/null) || return 1; echo "$o"
-  grep -q "^change: install SebType's Chinese data" <<<"$o" && grep -q 'corr:' "$r/rime_ice.schema.yaml" &&
-    [[ ! -e $r/rime_ice.dict.yaml && -f $r/lua/sebtype_typo.lua && -f $r/lua/own.lua && $(cat "$r/build/rime_ice.table.bin") != own &&
-      $(cat "$r/custom_phrase.txt") == '我的	wd' && $(cat "$r/rime_ice.userdb") == learned ]] || return 1
-  o=$(fake_run < /dev/null) || return 1; echo "$o"
-  ! grep -q 'Chinese data' <<<"$o" || return 1
-  # The file the undo takes last (the manifest's first, as it goes backwards) one the data added, with no old
-  # copy: the undo removes it and goes on.
-  echo new > "$r/sebtype-added.txt"; sed -i '1i sebtype-added.txt' "$h/.local/share/sebtype/rime-before/files.txt"
+  mkdir -p "$h/.local/share/sebtype/rime-before/old" "$r"
+  echo new > "$r/rime_ice.schema.yaml"
+  echo old > "$h/.local/share/sebtype/rime-before/old/rime_ice.schema.yaml"
+  printf 'rime_ice.schema.yaml\n' > "$h/.local/share/sebtype/rime-before/files.txt"
+  echo marker > "$r/sebtype-data.txt"
   o=$(fake_run --undo-chinese-data < /dev/null) || return 1; echo "$o"
-  [[ $(grep -c '^change:' <<<"$o") == 1 && $(snap) == "$before" && ! -e $h/.local/share/sebtype/rime-before ]] || { diff <(echo "$before") <(snap); return 1; }
-  o=$(fake_run --undo-chinese-data < /dev/null) && [[ -z $o ]] &&
-    o=$(fake_run < /dev/null) && grep -q "^change: install SebType's Chinese data" <<<"$o" && [[ -f $r/lua/sebtype_typo.lua ]]
+  [[ $(cat "$r/rime_ice.schema.yaml") == old && ! -e $r/sebtype-data.txt && ! -e $h/.local/share/sebtype/rime-before ]]
 }
-check chinese-data-and-undo chinese_data
+check legacy-undo-chinese-data legacy_undo_chinese_data
 
 # Setup's user part as the sebtype RPM installs it (sebtype-setup, #421), the release's packages installed, on
-# a fresh account with no checkout: it builds and installs nothing, takes the RPM's Configurator, Chinese data
-# and tray entry, and a rerun changes nothing.
+# a fresh account with no checkout: it builds and installs nothing, takes the RPM's Configurator and tray entry,
+# and a rerun changes nothing.
 from_rpm() {
   local f=$fake/from-rpm o; local h=$f/home d=$f/home/.local/share
   mkdir -p "$h/.config" "$d"
@@ -1957,8 +1888,7 @@ from_rpm() {
     cmp "$own/usr/libexec/sebtype/sebtype-configurator" "$d/sebtype/configurator/sebtype-configurator" &&
     cmp "$own/usr/libexec/sebtype/sebtype-configurator.png" "$d/icons/hicolor/192x192/apps/sebtype-configurator.png" &&
     cmp ../../linux/data/notificationitem.conf "$d/fcitx5/addon/notificationitem.conf" &&
-    [[ $(cat "$d/fcitx5/rime/sebtype-data.txt") == "$(sha256sum < "$own/usr/libexec/sebtype/rime-data.zip" | cut -d' ' -f1)" ]] &&
-    [[ -f $d/fcitx5/rime/build/rime_ice.table.bin ]] || return 1
+    [[ ! -e $d/fcitx5/rime/sebtype-data.txt ]] || return 1
   o=$(run) || return 1; echo "$o"
   grep -q '^done: 0 change(s)' <<<"$o"
 }
@@ -1973,7 +1903,6 @@ offline_profile() {
   local h=$f/home
   p=$h/.config/fcitx5/profile
   mkdir -p "$h/.config/fcitx5" "$h/.local/share" "$h/scratch/SebType/cache"
-  ln -sf "$rime_data" "$h/scratch/SebType/cache/"
   : > "$f/no-fcitx"
   echo -n "$SEBTYPE_VERSION-$SEBTYPE_RPM_RELEASE" > "$f/sebtype"
   echo -n "$LIBRIME_VERSION-$LIBRIME_FEDORA_RELEASE" > "$f/librime"
@@ -2250,7 +2179,7 @@ undo_record() {
   echo 'XMODIFIERS=@im=fcitx' > "$f/session-env"
   for h in "$f/a" "$f/b" "$f/c" "$f/d" "$f/e"; do
     p=$h/.config/fcitx5/profile
-    mkdir -p "$h/.config/fcitx5" "$h/.local/share" "$h/scratch/SebType/cache"; ln -sf "$rime_data" "$h/scratch/SebType/cache/"
+    mkdir -p "$h/.config/fcitx5" "$h/.local/share" "$h/scratch/SebType/cache"
   done
   h=$f/a p=$h/.config/fcitx5/profile
   printf '[Groups/0]\nName=Mine\nDefault Layout=us\nDefaultIM=keyboard-us\n\n[Groups/0/Items/0]\nName=keyboard-us\nLayout=\n\n[GroupOrder]\n0=Mine\n' > "$p"

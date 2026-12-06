@@ -1,6 +1,8 @@
 //! sebtype.conf, SebType's own settings (core/: Settings), shared with the input method (Linux) and the
 //! text service (Windows): INI sections, each written whole, the others kept.
 
+use crate::rime::{Chinese, Scheme, FUZZY, FUZZY_NAMES};
+
 /// A key of `section`.
 pub fn value<'a>(text: &'a str, section: &str, key: &str) -> Option<&'a str> {
     let header = format!("[{section}]");
@@ -39,13 +41,129 @@ pub fn set_section(text: &str, section: &str, lines: &str) -> String {
     }
 }
 
+/// Updates, inserts, or removes a single `key` inside `section`, keeping all other keys in that section
+/// and all other sections intact. Removes `section` if no keys remain in it.
+pub fn set_key(text: &str, section: &str, key: &str, val: Option<&str>) -> String {
+    let header = format!("[{section}]");
+    let mut kept: Vec<String> = Vec::new();
+    let mut inside = false;
+    let mut replaced = false;
+    for l in text.lines() {
+        if l.trim_start().starts_with('[') {
+            inside = l.trim() == header;
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        let is_target = l
+            .strip_prefix(key)
+            .is_some_and(|rest| rest.starts_with('='));
+        if is_target {
+            if !replaced {
+                if let Some(v) = val {
+                    kept.push(format!("{key}={v}"));
+                }
+                replaced = true;
+            }
+        } else if !l.trim().is_empty() {
+            kept.push(l.to_string());
+        }
+    }
+    if !replaced {
+        if let Some(v) = val {
+            kept.push(format!("{key}={v}"));
+        }
+    }
+    let lines = if kept.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", kept.join("\n"))
+    };
+    set_section(text, section, &lines)
+}
+
 /// Learning from typing, in every language. Off, the engines still use what they learned and learn
-/// nothing new, as in a private field (#374): Rime's no_learning, Mozc's history read-only.
+/// nothing new, as in a private field (#374): Pinyin/Wubi learning off, Mozc's history read-only.
 pub fn learning(text: &str) -> bool {
     value(text, "Learning", "On") != Some("false")
 }
 pub fn set_learning(text: &str, on: bool) -> String {
     set_section(text, "Learning", if on { "" } else { "On=false\n" })
+}
+
+/// Whether `text` explicitly contains any Chinese setting or a `[Candidates] PageSize` entry.
+pub fn has_chinese(text: &str) -> bool {
+    text.lines().any(|l| l.trim() == "[Chinese]") || value(text, "Candidates", "PageSize").is_some()
+}
+
+/// Reads Chinese settings from `[Chinese]` and `[Candidates] PageSize` (matching `core/src/core.cpp`).
+pub fn chinese(text: &str) -> Chinese {
+    let mut c = Chinese::default();
+    if let Some(v) = value(text, "Chinese", "Traditional") {
+        c.traditional = v == "true";
+    }
+    if let Some(v) = value(text, "Chinese", "FullWidthPunctuation") {
+        c.full_width_punctuation = v == "true";
+    }
+    if let Some(v) = value(text, "Chinese", "Emoji") {
+        c.emoji = v == "true";
+    }
+    if let Some(v) = value(text, "Chinese", "Fuzzy") {
+        let mut flags = vec![false; FUZZY.len()];
+        for tok in v.split(',') {
+            let tok = tok.trim().to_ascii_lowercase();
+            if let Some(idx) = FUZZY_NAMES.iter().position(|&n| n == tok) {
+                flags[idx] = true;
+            }
+        }
+        c.fuzzy = flags;
+    }
+    if let Some(v) = value(text, "Chinese", "Scheme") {
+        c.scheme = if v.trim().eq_ignore_ascii_case("wubi86") {
+            Scheme::Wubi86
+        } else {
+            Scheme::Pinyin
+        };
+    }
+    if let Some(v) = value(text, "Candidates", "PageSize") {
+        if let Ok(n) = v.parse::<i32>() {
+            if (1..=128).contains(&n) {
+                c.page_size = n;
+            }
+        }
+    }
+    c
+}
+
+/// Writes Chinese settings into `[Chinese]` (omitting defaults, including `Scheme=pinyin`) and
+/// `[Candidates] PageSize` (omitted when 6), preserving other keys in `[Candidates]`.
+pub fn set_chinese(text: &str, c: &Chinese) -> String {
+    let mut lines = String::new();
+    if c.traditional {
+        lines.push_str("Traditional=true\n");
+    }
+    if !c.full_width_punctuation {
+        lines.push_str("FullWidthPunctuation=false\n");
+    }
+    if !c.emoji {
+        lines.push_str("Emoji=false\n");
+    }
+    let fuzzy: Vec<&str> = FUZZY_NAMES
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| c.fuzzy.get(*i) == Some(&true))
+        .map(|(_, &name)| name)
+        .collect();
+    if !fuzzy.is_empty() {
+        lines.push_str(&format!("Fuzzy={}\n", fuzzy.join(",")));
+    }
+    if c.scheme == Scheme::Wubi86 {
+        lines.push_str("Scheme=wubi86\n");
+    }
+    let out = set_section(text, "Chinese", &lines);
+    let page = (c.page_size != 6).then(|| c.page_size.to_string());
+    set_key(&out, "Candidates", "PageSize", page.as_deref())
 }
 
 #[cfg(test)]
@@ -77,6 +195,17 @@ mod tests {
     }
 
     #[test]
+    fn set_key_preserves_sibling_keys_and_drops_empty_section() {
+        let s = "[Candidates]\nPinyinRow=0\nPageSize=8\n";
+        let updated = set_key(s, "Candidates", "PageSize", None);
+        assert_eq!(updated, "[Candidates]\nPinyinRow=0\n");
+        let empty = set_key(&updated, "Candidates", "PinyinRow", None);
+        assert_eq!(empty, "");
+        let added = set_key("[Languages]\nOrder=en,zh\n", "Candidates", "PageSize", Some("7"));
+        assert_eq!(added, "[Languages]\nOrder=en,zh\n[Candidates]\nPageSize=7\n");
+    }
+
+    #[test]
     fn learning_off_is_the_cores_learning_section() {
         let langs = "[Languages]\nOrder=en,zh,ja\n";
         assert!(learning(langs));
@@ -85,5 +214,34 @@ mod tests {
         assert_eq!(off, "[Languages]\nOrder=en,zh,ja\n[Learning]\nOn=false\n");
         assert!(!learning(&off));
         assert_eq!(set_learning(&off, true), langs);
+    }
+
+    #[test]
+    fn chinese_settings_and_wubi_scheme_round_trip_and_omit_defaults() {
+        let base = "[Languages]\nOrder=en,zh,ja\n[Candidates]\nPinyinRow=0\n";
+        assert_eq!(chinese(base), Chinese::default());
+        assert_eq!(set_chinese(base, &Chinese::default()), base);
+
+        let mut c = Chinese {
+            traditional: true,
+            full_width_punctuation: false,
+            emoji: false,
+            page_size: 8,
+            scheme: Scheme::Wubi86,
+            ..Chinese::default()
+        };
+        c.fuzzy[0] = true; // z_zh
+        c.fuzzy[7] = true; // an_ang
+        let saved = set_chinese(base, &c);
+        assert!(saved.contains("[Chinese]\nTraditional=true\nFullWidthPunctuation=false\nEmoji=false\nFuzzy=z_zh,an_ang\nScheme=wubi86\n"));
+        assert!(saved.contains("PinyinRow=0"));
+        assert!(saved.contains("PageSize=8"));
+        assert_eq!(chinese(&saved), c);
+
+        // Switching back to Pinyin omits Scheme= entirely
+        c.scheme = Scheme::Pinyin;
+        let back = set_chinese(&saved, &c);
+        assert!(!back.contains("Scheme="));
+        assert_eq!(chinese(&back), c);
     }
 }

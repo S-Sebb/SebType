@@ -103,8 +103,8 @@ msgstr "中文が学習した単語を消去しますか？"
 msgid "Forget 日本語's typing history?"
 msgstr "日本語の入力履歴を消去しますか？"
 
-msgid "The words and order Rime learned are deleted for good. Your own words stay."
-msgstr "Rime が学習した単語と順番は削除され、元に戻せません。自分で追加した単語は残ります。"
+msgid "The words and order 中文 learned are deleted for good. Your own words stay."
+msgstr "中文が学習した単語と順番は削除され、元に戻せません。自分で追加した単語は残ります。"
 
 msgid "The words and order Mozc learned are deleted for good. The user dictionary stays."
 msgstr "Mozc が学習した単語と順番は削除され、元に戻せません。ユーザー辞書は残ります。"
@@ -118,8 +118,26 @@ msgstr "消去"
 msgid "Back"
 msgstr "戻る"
 
-msgid "rime-ice pinyin · rime-frost dictionary"
-msgstr "雾凇拼音（rime-ice）· 白霜辞書（rime-frost）"
+msgid "Wubi 86 · Pinyin fallback"
+msgstr "五筆86 · ピンイン混在"
+
+msgid "Input method"
+msgstr "入力方式"
+
+msgid "Wubi 86"
+msgstr "五筆86"
+
+msgid "Full and abbreviated Pinyin"
+msgstr "全ピンイン・簡略ピンイン"
+
+msgid "Wubi 86 with z wildcard and Pinyin fallback"
+msgstr "五筆86（z 万能キー・ピンイン混在入力）"
+
+msgid "Off · Pinyin fallback only"
+msgstr "オフ · ピンイン混在のみ"
+
+msgid "{} · Pinyin fallback"
+msgstr "{} · ピンイン混在"
 
 msgid "Mozc romaji"
 msgstr "Mozc ローマ字入力"
@@ -289,8 +307,8 @@ msgstr "中文と日本語は選んだ単語を覚えて、次から先に出し
 msgid "Forget learned words"
 msgstr "学習した単語を消去"
 
-msgid "Deletes the words Rime learned; your own words stay"
-msgstr "Rime が学習した単語を削除します。自分で追加した単語は残ります"
+msgid "Deletes the words 中文 learned; your own words stay"
+msgstr "中文が学習した単語を削除します。自分で追加した単語は残ります"
 
 msgid "Forget…"
 msgstr "消去…"
@@ -463,8 +481,8 @@ msgstr "こんにちは！SebType をはじめよう"
 msgid "SebType types Chinese, Japanese and English on this PC, just like on your phone."
 msgstr "SebType で、この PC でもスマホと同じように中国語・日本語・英語を入力できます。"
 
-msgid "This installs Chinese (Rime with SebType's dictionary), Japanese (SebType's Mozc), and the SebType Configurator."
-msgstr "中国語（Rime と SebType の辞書）、日本語（SebType の Mozc）、SebType 設定をインストールします。"
+msgid "This installs Chinese (Pinyin and Wubi 86), Japanese (SebType's Mozc), and the SebType Configurator."
+msgstr "中国語（ピンイン・五筆86）、日本語（SebType の Mozc）、SebType 設定をインストールします。"
 
 msgid "Already have SebType? This updates it and keeps every word it has learned."
 msgstr "SebType をもうお使いですか？アップデートしても、覚えた言葉はそのまま残ります。"
@@ -487,8 +505,8 @@ msgstr "インストールが完了しませんでした"
 msgid "Approve the administrator prompt when asked. The words SebType has learned stay."
 msgstr "管理者認証が表示されたら許可してください。SebType が覚えた言葉はそのまま残ります。"
 
-msgid "Configuring Fcitx5, Rime, Mozc, and SebType Configurator…"
-msgstr "Fcitx5、Rime、Mozc、SebType 設定を構成しています…"
+msgid "Configuring Fcitx5, Chinese, Mozc, and SebType Configurator…"
+msgstr "Fcitx5、中国語、Mozc、SebType 設定を構成しています…"
 
 msgid "Retry"
 msgstr "やり直す"
@@ -615,18 +633,3 @@ msgstr "どれもあとから SebType 設定で変更できます。"
 
 msgid "Next"
 msgstr "次へ"
-
-msgid "Rime in input method group {} won't type Chinese while SebType is installed. Type Chinese with SebType's 中文"
-msgstr "SebType がインストールされている間、入力メソッドグループ{}の Rime では中国語を入力できません。中国語は SebType の中文で入力してください"
-
-msgid "Rime in input method groups {} won't type Chinese while SebType is installed. Type Chinese with SebType's 中文"
-msgstr "SebType がインストールされている間、入力メソッドグループ{}の Rime では中国語を入力できません。中国語は SebType の中文で入力してください"
-
-msgid "SebType couldn't read Fcitx5's input method groups to check them for Rime: {}"
-msgstr "SebType は Fcitx5 の入力メソッドグループを読み取れず、Rime があるか確認できません：{}"
-
-msgid "SebType types Chinese where Rime was"
-msgstr "Rime の代わりに SebType で中国語を入力するようになりました"
-
-msgid "Use SebType"
-msgstr "SebType を使う"

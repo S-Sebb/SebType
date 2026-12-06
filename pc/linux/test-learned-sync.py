@@ -109,7 +109,7 @@ login = subprocess.run(
     timeout=60,
 )
 f = Fcitx(f"{out}/learned-sync-fcitx5.log")
-# A sync also writes 中文's snapshot, which Rime makes once 中文 is in use.
+# Ensure both Chinese and Japanese engines are reachable before syncing.
 ready = login.returncode == 0 and f.language("zh") and f.language("ja")
 first = {
     w: f.type(w + " \n") for w in READING

@@ -60,8 +60,8 @@ def kinds(fcitx):
         if not head[0].endswith(":"):
             name = head[5] if len(head) > 5 else ""
         elif head[0] == "Rss:":
-            if "/rime/" in name or name.endswith((".bin", ".gram")):
-                kind = "rime_files"
+            if "/sebtype/" in name and name.endswith((".dict", ".gguf")):
+                kind = "dict_files"
             elif name.startswith("/"):
                 kind = "other_files"
             else:  # [heap], [stack], anonymous

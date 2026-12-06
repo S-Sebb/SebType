@@ -2,7 +2,7 @@
 //! SebType's installer (pc/windows/setup, #73). The candidate window's look is sebtype.conf's
 //! [Candidates], learning its [Learning]; the languages are the Windows user language list.
 
-use crate::{conf, write_file, Candidates};
+use crate::{conf, rime, write_file, Candidates};
 use std::{
     env, fs, io,
     os::windows::process::CommandExt,
@@ -34,11 +34,18 @@ fn appdata(var: &str) -> PathBuf {
 pub fn rime_dir() -> PathBuf {
     appdata("APPDATA").join("Rime")
 }
+#[allow(dead_code)]
+pub fn zh_dir() -> PathBuf {
+    rime_dir()
+}
+pub fn zh_available() -> bool {
+    rime_dir().is_dir()
+}
 pub fn mozc_dir() -> PathBuf {
     appdata("USERPROFILE").join("AppData\\LocalLow\\Mozc")
 }
 /// sebtype.conf, which the text service reads its candidate window from and the server its learning.
-fn conf_path() -> PathBuf {
+pub fn conf_path() -> PathBuf {
     appdata("APPDATA").join("SebType\\sebtype.conf")
 }
 
@@ -248,6 +255,40 @@ pub fn set_candidates(c: &Candidates) -> io::Result<bool> {
         c.vertical as u8, c.font_size, c.picnic as u8, c.pinyin_row as u8
     );
     edit_conf(|old| conf::set_section(old, "Candidates", &lines))
+}
+
+// --- Chinese settings & My words (Rime on Windows until Stage 2b/4c) ---
+
+pub fn chinese_settings() -> rime::Chinese {
+    rime::load(&rime_dir())
+}
+
+pub fn save_chinese_settings(c: &rime::Chinese) -> io::Result<bool> {
+    rime::save(&rime_dir(), c)
+}
+
+pub fn zh_words() -> Vec<rime::Word> {
+    rime::words(&rime_dir())
+}
+
+pub fn save_zh_words(words: &[rime::Word]) -> io::Result<bool> {
+    rime::save_words(&rime_dir(), words)
+}
+
+pub fn add_zh_word(word: rime::Word) -> io::Result<Vec<rime::Word>> {
+    rime::add_word(&rime_dir(), word)
+}
+
+pub fn edit_zh_word(
+    shown: &[rime::Word],
+    i: usize,
+    new: rime::Word,
+) -> io::Result<Result<Vec<rime::Word>, Vec<rime::Word>>> {
+    rime::edit_word(&rime_dir(), shown, i, new)
+}
+
+pub fn remove_zh_word(shown: &[rime::Word], i: usize) -> io::Result<bool> {
+    rime::remove_word(&rime_dir(), shown, i)
 }
 
 // --- Learning: sebtype.conf's [Learning], which the server reads ---
@@ -574,14 +615,6 @@ pub fn update_error() -> Option<String> {
     let e = fs::read_to_string(&file).ok()?;
     let _ = fs::remove_file(file);
     Some(e)
-}
-
-/// Linux's Fcitx5 groups with fcitx5-rime's Rime (#542): none on Windows.
-pub fn rime_group_names() -> Result<Option<Vec<String>>, String> {
-    Ok(None)
-}
-pub fn use_sebtype_for_rime() -> io::Result<()> {
-    Ok(())
 }
 
 pub fn open_url(url: &str) {

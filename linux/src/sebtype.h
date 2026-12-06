@@ -50,13 +50,13 @@ class SebTypeEngine final : public fcitx::InputMethodEngineV2 {
   std::string subModeIconImpl(const fcitx::InputMethodEntry &, fcitx::InputContext &) override;
   std::string subModeLabelImpl(const fcitx::InputMethodEntry &, fcitx::InputContext &) override;
   std::string subMode(const fcitx::InputMethodEntry &, fcitx::InputContext &) override;
-  // Rereads SebType's settings (the Configurator's languages).
+  // Rereads SebType's settings (languages, Chinese scheme/options, candidates, learning).
   void reloadConfig() override;
-  // Saves learned words: Rime's sync, Mozc's.
+  // Saves learned words (Pinyin/Wubi WAL compaction, Mozc sync).
   void save() override;
-  // fcitx://config/addon/sebtype/deploy: Rime applies changed settings and data; .../mozc: Mozc starts again
-  // with the files the Configurator or setup changed (its settings, dictionaries and learned words);
-  // .../deploy-when-idle and .../mozc-when-idle: the same once typing is idle, for a sync (#373).
+  // fcitx://config/addon/sebtype/deploy: reloads Chinese user store and Mozc's page size; .../mozc: Mozc
+  // starts again with the files the Configurator or setup changed (its settings, dictionaries and learned
+  // words); .../deploy-when-idle and .../mozc-when-idle: the same once typing is idle, for a sync (#373).
   void setSubConfig(const std::string &path, const fcitx::RawConfig &) override;
 
   fcitx::Instance *instance() { return instance_; }
@@ -93,6 +93,7 @@ class SebTypeEngine final : public fcitx::InputMethodEngineV2 {
   void whenIdle(Core::Chore chore, std::function<void()> work);
 
   fcitx::Instance *instance_;
+  ChineseScheme activeScheme_ = ChineseScheme::Pinyin;
   std::unique_ptr<Core> core_;
   std::string lastIcon_;
   std::string shown_;        // the last popup by the caret (Instance::showCustomInputMethodInformation)
@@ -106,8 +107,6 @@ class SebTypeEngine final : public fcitx::InputMethodEngineV2 {
   bool waiting_ = false;    // the panel waits for a coming list
   bool waitOver_ = false;   // kListWait passed: it draws what it has
   std::unique_ptr<fcitx::EventSourceTime> waitEnd_;  // ends the wait at kListWait if the list hasn't come
-  std::unique_ptr<fcitx::dbus::Slot> refreshWatch_;  // fcitx5-rime installed since Fcitx5 started stays off (#542)
-  std::unique_ptr<fcitx::EventSource> refresh_;
   std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> icGone_;  // forgets an unnamed app's language
   std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> uiWatch_;  // suppresses Fcitx5's own popups (#717)
   std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> cursorWatch_;  // hides popup if caret goes invalid (#717)

@@ -290,8 +290,92 @@ fn deploy_if_pending(flag: &Path, deploy: impl FnOnce() -> io::Result<()>) -> io
     Ok(())
 }
 
+/// One sync, as the phone's: the other devices' changes come down, SebType's Chinese store merges
+/// them and exports this PC's own snapshot, and that goes up with the Japanese dictionary.
+#[cfg(target_os = "linux")]
+fn sync_with(s: &Sync, _rime_dir: &Path, mozc_db: Option<&Path>) -> Result<(), Failed> {
+    let zh_dir = platform::zh_dir();
+    let bridge = platform::sync_bridge_dir();
+    let legacy_src = if rime::installation_id(&zh_dir).is_some() {
+        zh_dir.clone()
+    } else {
+        platform::rime_dir()
+    };
+    let own_id =
+        rime::ensure_installation_id(&bridge, Some(&legacy_src)).map_err(|_| Failed::Offline)?;
+    let mut args = vec!["--rime-dir".as_ref(), bridge.as_os_str()];
+    if let Some(db) = mozc_db {
+        args.extend(["--mozc-db".as_ref(), db.as_os_str()]);
+    }
+    let pull = [&["pull".as_ref()], &args[..]].concat();
+    let bridge_phrases = bridge.join(rime::PHRASES);
+    let flag = dir().join("rime-deploy-pending");
+    let mozc_state =
+        || mozc_db.map(|db| (fs::read(db).ok(), db.parent().map(mozc::others_learned)));
+    let (pulled, mozc_changed) = words_locked(|| {
+        let local_words = rime::store_words(&zh_dir);
+        rime::save_words(&bridge, &local_words).map_err(|_| Failed::Offline)?;
+        let (zh_before, ja) = (fs::read(&bridge_phrases).ok(), mozc_state());
+        let pulled = client(s, &pull);
+        let mut zh_changed = false;
+        if fs::read(&bridge_phrases).ok() != zh_before {
+            let merged_words = rime::words(&bridge);
+            rime::save_store_words(&zh_dir, &merged_words).map_err(|_| Failed::Offline)?;
+            zh_changed = true;
+        }
+        // Mirror other devices' pulled snapshots into zh_dir/sync/<dev>/ for PinyinStore::reload().
+        if let Ok(devs) = fs::read_dir(bridge.join("sync")) {
+            for dev in devs.flatten() {
+                let dp = dev.path();
+                if !dp.is_dir() {
+                    continue;
+                }
+                let dev_name = dp.file_name().unwrap_or_default().to_string_lossy().to_string();
+                if dev_name.is_empty() || dev_name == own_id {
+                    continue;
+                }
+                let src = dp.join("rime_ice.userdb.txt");
+                if src.is_file() {
+                    if let Ok(bytes) = fs::read(&src) {
+                        let dst = zh_dir.join("sync").join(&dev_name).join("rime_ice.userdb.txt");
+                        if crate::write_file(&dst, bytes).map_err(|_| Failed::Offline)? {
+                            zh_changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if zh_changed {
+            fs::write(&flag, "").map_err(|_| Failed::Offline)?;
+        }
+        Ok::<_, Failed>((pulled, ja != mozc_state()))
+    })
+    .map_err(|_| Failed::Offline)??;
+    if mozc_changed {
+        let _ = platform::restart_mozc_when_idle();
+    }
+    deploy_if_pending(&flag, platform::redeploy_rime_when_idle).map_err(|_| Failed::Offline)?;
+    pulled?;
+    let own_sync = bridge.join("sync").join(&own_id);
+    platform::sync_rime(&own_sync).map_err(|_| Failed::Offline)?;
+    words_locked(|| {
+        let local_words = rime::store_words(&zh_dir);
+        rime::save_words(&bridge, &local_words).map_err(|_| Failed::Offline)?;
+        let entries = rime::read_store_learned(&zh_dir);
+        let snap = rime::export_learned_as_rime_userdb(&own_id, &entries);
+        crate::write_file(&own_sync.join("rime_ice.userdb.txt"), snap)
+            .map_err(|_| Failed::Offline)?;
+        Ok::<_, Failed>(())
+    })
+    .map_err(|_| Failed::Offline)??;
+    let push = [&["push".as_ref()], &args[..]].concat();
+    client(s, &push)?;
+    Ok(())
+}
+
 /// One sync, as the phone's: the other devices' changes come down, Rime merges them and writes this
 /// PC's own snapshot, and that goes up with the Japanese dictionary.
+#[cfg(not(target_os = "linux"))]
 fn sync_with(s: &Sync, rime_dir: &Path, mozc_db: Option<&Path>) -> Result<(), Failed> {
     let mut args = vec!["--rime-dir".as_ref(), rime_dir.as_os_str()];
     if let Some(db) = mozc_db {
@@ -462,9 +546,8 @@ mod tests {
         };
         let get = |path: &str| http("GET", path, "");
 
-        let rime_dir = platform::rime_dir();
-        let own = rime::own_sync_folder(&rime_dir).expect("no installation.yaml");
-        let device = own.file_name().unwrap().to_string_lossy().into_owned();
+        let zh_dir = platform::zh_dir();
+        let device = rime::ensure_installation_id(&zh_dir, Some(&platform::rime_dir())).unwrap();
         let snapshot = |device: &str, line: &str| {
             format!(
                 "# Rime user dictionary\n#@/db_name\trime_ice\n#@/db_type\tuserdb\n#@/rime_version\t1.16.1\n\
@@ -472,18 +555,19 @@ mod tests {
             )
         };
 
-        // A word this PC's Rime learned: Rime takes in its own folder's snapshot too, then the snapshot
-        // goes, so only Rime's learned words hold it until the sync writes it again.
-        fs::create_dir_all(&own).unwrap();
-        let pc_snapshot = own.join("rime_ice.userdb.txt");
-        let pc_word = "mo fu ji \t莫福姬\tc=3 d=1 t=3";
-        fs::write(&pc_snapshot, snapshot(&device, pc_word)).unwrap();
-        platform::sync_rime(&own).unwrap();
-        assert!(
-            fs::read_to_string(&pc_snapshot).unwrap().contains("莫福姬"),
-            "Rime took in the PC's word"
-        );
-        fs::remove_file(&pc_snapshot).unwrap();
+        // A word this PC learned in SebType's PinyinStore (`zh_learned.tsv`).
+        let pc_entry = rime::LearnedEntry {
+            code: "mo fu ji".into(),
+            text: "莫福姬".into(),
+            commits: 3,
+            last_time: rime::EARLIEST_TIME + 3,
+            deleted: false,
+        };
+        crate::write_file(
+            &zh_dir.join(rime::LEARNED_TSV),
+            rime::format_learned_tsv(&[pc_entry]),
+        )
+        .unwrap();
         let mozc_dir = platform::mozc_dir();
         let pc_ja = mozc::Word {
             reading: "もふてすと".into(),
@@ -497,7 +581,7 @@ mod tests {
             pinyin: "mopushici".into(),
             ..Default::default()
         };
-        rime::save_words(&rime_dir, &[pc_zh]).unwrap();
+        rime::save_store_words(&zh_dir, &[pc_zh]).unwrap();
 
         // Another device's words on the server.
         http("DELETE", "/v1/files", "");
@@ -534,11 +618,11 @@ mod tests {
             .contains("もふてすと\tモフ試験語"));
         assert!(get(&format!("/v1/files/{device}/zh_my_words.userdb.txt"))
             .contains("mopushici\t莫噗试词"));
-        // A word from another device reaches the PC's Rime (merged into its learned words, which its
-        // own snapshot is written from) and Mozc.
+        // A word from another device reaches SebType's PinyinStore sync dir and Mozc.
+        let phone_snap = zh_dir.join("sync/sebtype-test-phone/rime_ice.userdb.txt");
         assert!(
-            fs::read_to_string(&pc_snapshot).unwrap().contains("普噜莫"),
-            "Rime merged the phone's word"
+            fs::read_to_string(&phone_snap).unwrap().contains("普噜莫"),
+            "PinyinStore got the phone's learned word"
         );
         assert!(
             mozc::words(&mozc_dir)
@@ -548,7 +632,7 @@ mod tests {
             "Mozc got the phone's word, in My words (#273)"
         );
         assert!(
-            rime::words(&rime_dir).iter().any(|w| w.word == "普噜莫词"),
+            rime::store_words(&zh_dir).iter().any(|w| w.word == "普噜莫词"),
             "Chinese My words got the phone's word (#272)"
         );
 
@@ -570,7 +654,9 @@ mod tests {
         assert!(delete_on_server());
         assert_eq!(get("/v1/files").replace(' ', ""), "{\"files\":[]}");
         assert!(!load().enabled && !load().ever_on);
-        assert!(fs::read_to_string(&pc_snapshot).unwrap().contains("莫福姬"));
+        assert!(fs::read_to_string(zh_dir.join(rime::LEARNED_TSV))
+            .unwrap()
+            .contains("莫福姬"));
     }
 
     /// The login for pc/linux/test-learned-sync.py's `--sync`s (#409), from the same variables, in the private
