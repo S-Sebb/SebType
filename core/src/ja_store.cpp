@@ -653,43 +653,44 @@ void JaStore::migrateFromLegacyMozc() {
     }
   }
 
-  // 2. Migrate mozc_learned.txt (+ mozc_learned/*.txt) into ja_learned.tsv if not already created
+  // 2. Migrate this device's own mozc_learned.txt into ja_learned.tsv (never merge remote devices
+  // into local ja_learned.tsv, which would apply the local forget cutoff to remote picks and inflate
+  // commit counts on sync!). Instead, preserve each remote mozc_learned/<dev>.txt as a per-device file
+  // under userDir/mozc_learned/<dev>.txt so reload() applies its own device watermark cleanly.
   if (!fs::exists(udir / "ja_learned.tsv", ec)) {
-    std::map<std::pair<std::string, std::string>, JaLearnedEntry> merged;
-    auto ingest = [&](const std::vector<JaLearnedEntry> &items, int64_t cutoff) {
-      for (const auto &e : items) {
-        if (cutoff > 0 && e.lastTime <= cutoff) continue;
+    std::string lbuf;
+    if (readFileToString(mdir / "mozc_learned.txt", lbuf)) {
+      std::map<std::pair<std::string, std::string>, JaLearnedEntry> localMerged;
+      for (const auto &e : parseMozcLearnedTxt(lbuf)) {
+        if (fstate.here > 0 && e.lastTime <= fstate.here) continue;
         auto key = std::make_pair(e.reading, e.surface);
-        auto it = merged.find(key);
-        if (it == merged.end()) {
-          merged.emplace(std::move(key), e);
+        auto it = localMerged.find(key);
+        if (it == localMerged.end()) {
+          localMerged.emplace(std::move(key), e);
         } else {
           it->second.commits += e.commits;
           it->second.lastTime = std::max(it->second.lastTime, e.lastTime);
         }
       }
-    };
-    std::string lbuf;
-    if (readFileToString(mdir / "mozc_learned.txt", lbuf)) {
-      ingest(parseMozcLearnedTxt(lbuf), fstate.here);
-    }
-    const fs::path othersDir = mdir / "mozc_learned";
-    if (fs::is_directory(othersDir, ec)) {
-      for (const auto &de : fs::directory_iterator(othersDir, ec)) {
-        if (!de.is_regular_file() || de.path().extension() != ".txt") continue;
-        const std::string dev = pathToUtf8(de.path().stem());
-        const int64_t cutoff = fstate.devices.count(dev) ? fstate.devices.at(dev) : 0;
-        std::string obuf;
-        if (readFileToString(de.path(), obuf)) {
-          ingest(parseMozcLearnedTxt(obuf), cutoff);
-        }
+      if (!localMerged.empty()) {
+        std::vector<JaLearnedEntry> list;
+        list.reserve(localMerged.size());
+        for (const auto &[_, e] : localMerged) list.push_back(e);
+        allOk &= atomicWriteFile(udir / "ja_learned.tsv", formatLearnedTsv(list));
       }
     }
-    if (!merged.empty()) {
-      std::vector<JaLearnedEntry> list;
-      list.reserve(merged.size());
-      for (const auto &[_, e] : merged) list.push_back(e);
-      allOk &= atomicWriteFile(udir / "ja_learned.tsv", formatLearnedTsv(list));
+  }
+  const fs::path othersDir = mdir / "mozc_learned";
+  if (fs::is_directory(othersDir, ec)) {
+    const fs::path dstOthers = udir / "mozc_learned";
+    for (const auto &de : fs::directory_iterator(othersDir, ec)) {
+      if (!de.is_regular_file() || de.path().extension() != ".txt") continue;
+      const fs::path dstFile = dstOthers / de.path().filename();
+      if (fs::exists(dstFile, ec)) continue;
+      std::string obuf;
+      if (readFileToString(de.path(), obuf)) {
+        allOk &= atomicWriteFile(dstFile, obuf);
+      }
     }
   }
 
@@ -926,28 +927,74 @@ void JaStore::save() {
   saveBigrams();
 }
 
-void JaStore::learn(std::string_view reading, std::string_view surface, bool learning) {
+void JaStore::learn(std::string_view reading, std::string_view surface, bool learning, LearnUndoRecord *undoOut) {
   if (!learning || reading.empty() || surface.empty()) return;
   const std::string r = katakanaToHiragana(reading);
   const std::string s(surface);
-  const int64_t now = nowSec();
   auto key = std::make_pair(r, s);
+  auto it = own_.find(key);
+  if (undoOut) {
+    undoOut->reading = r;
+    undoOut->surface = s;
+    undoOut->hadPrev = (it != own_.end());
+    if (undoOut->hadPrev) undoOut->prevEntry = it->second;
+  }
   auto &e = own_[key];
+  // Strictly advance past forgotten_.here (and any same-second prior tombstone) so a pick in the
+  // same second as forget() or Ctrl+Delete is never hidden.
+  int64_t ts = std::max(nowSec(), forgotten_.here > 0 ? forgotten_.here + 1 : 0);
+  if (e.deleted && ts <= e.lastTime) ts = e.lastTime + 1;
   e.reading = r;
   e.surface = s;
   e.commits = e.deleted ? 1 : (e.commits + 1);
-  e.lastTime = now;
+  e.lastTime = ts;
   e.deleted = false;
   appendWal(e);
   rebuildReading(r);
 }
 
-void JaStore::learnTransition(std::string_view prevSurface, std::string_view nextSurface, bool learning) {
+void JaStore::learnTransition(std::string_view prevSurface, std::string_view nextSurface, bool learning,
+                              TransitionUndoRecord *undoOut) {
   if (!learning || prevSurface.empty() || nextSurface.empty()) return;
+  if (undoOut) {
+    undoOut->prevSurface = std::string(prevSurface);
+    undoOut->nextSurface = std::string(nextSurface);
+  }
   auto &val = bigrams_[std::string(prevSurface)][std::string(nextSurface)];
   val.commits += 1;
-  val.lastTime = nowSec();
+  val.lastTime = std::max(nowSec(), forgotten_.here > 0 ? forgotten_.here + 1 : 0);
   bigramsDirty_ = true;
+}
+
+void JaStore::rollbackLearn(const std::vector<LearnUndoRecord> &learns,
+                            const std::vector<TransitionUndoRecord> &transitions) {
+  if (learns.empty() && transitions.empty()) return;
+  std::set<std::string> dirtyReadings;
+  // Replay in reverse order in case the same (reading, surface) was learned twice in one commit.
+  for (auto it = learns.rbegin(); it != learns.rend(); ++it) {
+    auto key = std::make_pair(it->reading, it->surface);
+    if (it->hadPrev) {
+      own_[key] = it->prevEntry;
+    } else {
+      own_.erase(key);
+    }
+    dirtyReadings.insert(it->reading);
+  }
+  for (auto it = transitions.rbegin(); it != transitions.rend(); ++it) {
+    auto pit = bigrams_.find(it->prevSurface);
+    if (pit == bigrams_.end()) continue;
+    auto nit = pit->second.find(it->nextSurface);
+    if (nit == pit->second.end()) continue;
+    if (nit->second.commits > 1) {
+      nit->second.commits -= 1;
+    } else {
+      pit->second.erase(nit);
+      if (pit->second.empty()) bigrams_.erase(pit);
+    }
+    bigramsDirty_ = true;
+  }
+  for (const auto &r : dirtyReadings) rebuildReading(r);
+  if (!userDir_.empty()) save();  // rewrite cleanly so undone entries don't linger in .wal
 }
 
 bool JaStore::removeLearned(std::string_view reading, std::string_view surface) {
@@ -956,21 +1003,23 @@ bool JaStore::removeLearned(std::string_view reading, std::string_view surface) 
   const std::string s(surface);
   auto it = byReading_.find(r);
   bool foundLearned = false;
+  int64_t existingTime = 0;
   if (it != byReading_.end()) {
     for (const auto &m : it->second) {
       if (m.surface == s && m.learned && !m.myWord) {
         foundLearned = true;
+        existingTime = m.lastTime;
         break;
       }
     }
   }
   if (!foundLearned) return false;
-  const int64_t now = nowSec();
+  const int64_t ts = std::max({nowSec(), forgotten_.here > 0 ? forgotten_.here + 1 : 0, existingTime});
   auto &e = own_[{r, s}];
   e.reading = r;
   e.surface = s;
   e.commits = 0;
-  e.lastTime = now;
+  e.lastTime = ts;
   e.deleted = true;
   appendWal(e);
   rebuildReading(r);

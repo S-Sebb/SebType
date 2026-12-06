@@ -1135,9 +1135,11 @@ TEST(JapaneseEngineTest, TouchMixedConversionBracketsZeroQueryAndUndo) {
   auto nexts = eng->candidates(10);
   EXPECT_FALSE(nexts.empty());
 
-  // Undo restores composition and sets deleteBefore = 2
+  // Undo restores composition and splits deletion around the bracket caret (1 before, 1 after)
   EXPECT_TRUE(eng->undo());
-  EXPECT_EQ(eng->takeEdit().deleteBefore, 2);
+  const Edit undoEdit = eng->takeEdit();
+  EXPECT_EQ(undoEdit.deleteBefore, 1);
+  EXPECT_EQ(undoEdit.deleteAfter, 1);
   EXPECT_TRUE(eng->composing());
   EXPECT_EQ(eng->preedit().text(), "かっこ");
 
@@ -1403,4 +1405,194 @@ TEST(JaLatticeTest, TouchPredictPreservesSymbolsWhenManyCandidatesExist) {
     if (p.text == "「」" && p.cursorOffset == -1) foundBracket = true;
   }
   EXPECT_TRUE(foundBracket);
+}
+
+TEST(JaStoreTest, MigrationPreservesRemoteDeviceFilesWithoutInflatingLocalLearned) {
+  TempDir tmp("migrate_remote");
+  const fs::path mozcDir = tmp.path / "mozc";
+  const fs::path userDir = tmp.path / "ja";
+  fs::create_directories(mozcDir / "mozc_learned");
+
+  const int64_t now = 1750000000;
+  // Local device forgot at (now - 100); remote device "phone" was forgotten at (now - 500)
+  // and has a valid pick at (now - 200) — older than local cutoff, newer than phone cutoff!
+  {
+    std::ofstream f(mozcDir / "mozc_learned.forgotten");
+    f << (now - 100) << "\nphone\t" << (now - 500) << "\n";
+  }
+  {
+    std::ofstream f(mozcDir / "mozc_learned.txt");
+    f << "# SebType mozc_learned 1\n"
+      << "にほんご\tローカル新\t" << (now - 50) << "\n";
+  }
+  {
+    std::ofstream f(mozcDir / "mozc_learned" / "phone.txt");
+    f << "# SebType mozc_learned 1\n"
+      << "とうきょう\tリモート有効\t" << (now - 200) << "\n"
+      << "ふるい\tリモート古\t" << (now - 600) << "\n";
+  }
+
+  JaDict dict;
+  ASSERT_TRUE(dict.openBuffer(buildStandardFixture()));
+  JaStore store;
+  store.init(userDir.string(), mozcDir.string(), &dict, [now]() { return now; });
+
+  // Remote file preserved separately under userDir/mozc_learned/phone.txt, NOT merged into ja_learned.tsv
+  EXPECT_TRUE(fs::exists(userDir / "mozc_learned" / "phone.txt"));
+  {
+    std::ifstream lf(userDir / "ja_learned.tsv");
+    std::string localContent((std::istreambuf_iterator<char>(lf)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(localContent.find("リモート有効"), std::string::npos);
+    EXPECT_NE(localContent.find("ローカル新"), std::string::npos);
+  }
+
+  // Reloading applies phone's own cutoff (now - 500), NOT local cutoff (now - 100)!
+  JaStore reloaded;
+  reloaded.init(userDir.string(), "", &dict, [now]() { return now; });
+  ASSERT_EQ(reloaded.lookupExact("とうきょう").size(), 1u);
+  EXPECT_EQ(reloaded.lookupExact("とうきょう")[0].surface, "リモート有効");
+  EXPECT_TRUE(reloaded.lookupExact("ふるい").empty());
+  ASSERT_EQ(reloaded.lookupExact("にほんご").size(), 1u);
+  EXPECT_EQ(reloaded.lookupExact("にほんご")[0].surface, "ローカル新");
+}
+
+TEST(JaStoreTest, SameSecondLearnAfterForgetIsNotHidden) {
+  TempDir tmp("same_sec_forget");
+  const int64_t frozen = 1750000000;
+  JaDict dict;
+  ASSERT_TRUE(dict.openBuffer(buildStandardFixture()));
+
+  JaStore store;
+  store.init(tmp.path.string(), "", &dict, [frozen]() { return frozen; });
+  store.learn("にほんご", "日本語A", true);
+  store.forget();
+  EXPECT_TRUE(store.lookupExact("にほんご").empty());
+
+  // Learning again within the EXACT same second as forget() must still be visible and survive reload!
+  store.learn("にほんご", "日本語B", true);
+  ASSERT_EQ(store.lookupExact("にほんご").size(), 1u);
+  EXPECT_EQ(store.lookupExact("にほんご")[0].surface, "日本語B");
+  store.save();
+
+  JaStore reloaded;
+  reloaded.init(tmp.path.string(), "", &dict, [frozen]() { return frozen; });
+  ASSERT_EQ(reloaded.lookupExact("にほんご").size(), 1u);
+  EXPECT_EQ(reloaded.lookupExact("にほんご")[0].surface, "日本語B");
+}
+
+TEST(JapaneseEngineTest, TouchSpaceEditableConversionResizeAndCancel) {
+  TempDir tmp("touch_space_conv");
+  const fs::path dictPath = tmp.path / "ja.dict";
+  {
+    auto bytes = buildStandardFixture();
+    std::ofstream f(dictPath, std::ios::binary);
+    f.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  }
+
+  JapanesePaths paths;
+  paths.dictFile = dictPath.string();
+  paths.userDir = (tmp.path / "user").string();
+  paths.touch = true;
+
+  auto eng = makeJapanese(paths);
+  ASSERT_TRUE(eng->available());
+
+  // Type multi-bunsetsu sentence -> Space enters editable Conversion state (not immediate commit!)
+  typeAscii(*eng, "watashihagakuseidesu");
+  eng->key({kSpace});
+  EXPECT_TRUE(eng->takeCommit().empty());
+  EXPECT_TRUE(eng->composing());
+  auto pre = eng->preedit();
+  ASSERT_EQ(pre.segments.size(), 2u);
+  EXPECT_EQ(pre.segments[0].text, "私は");
+  EXPECT_TRUE(pre.segments[0].highlight);
+  EXPECT_EQ(eng->highlighted(), 0);
+
+  // VirtualLeft shrinks first segment "わたしは" -> "わたし" ("私")
+  eng->key({kLeft});
+  EXPECT_EQ(eng->preedit().segments[0].text, "私");
+
+  // Space cycles candidates on focused segment ("私" -> "渡し")
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().segments[0].text, "渡し");
+  EXPECT_EQ(eng->highlighted(), 1);
+
+  // Backspace cancels Conversion back to Composition
+  eng->key({kBackSpace});
+  EXPECT_EQ(eng->preedit().text(), "わたしはがくせいです");
+  EXPECT_EQ(eng->highlighted(), -1);
+
+  // Space + Enter commits full conversion cleanly
+  eng->key({kSpace});
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "私は学生です");
+  EXPECT_FALSE(eng->composing());
+}
+
+TEST(JapaneseEngineTest, ConversionCtrlDeleteUndoRollbackPredictionF10AndPartialUndo) {
+  TempDir tmp("conv_ctrl_del_undo");
+  const fs::path dictPath = tmp.path / "ja.dict";
+  {
+    auto bytes = buildStandardFixture();
+    std::ofstream f(dictPath, std::ios::binary);
+    f.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  }
+
+  JapanesePaths paths;
+  paths.dictFile = dictPath.string();
+  paths.userDir = (tmp.path / "user").string();
+  paths.touch = false;
+
+  auto eng = makeJapanese(paths);
+  ASSERT_TRUE(eng->available());
+
+  // 1. Undo rolls back newly learned pick so it doesn't stay promoted at #1
+  typeAscii(*eng, "watashi");
+  eng->key({kSpace});
+  eng->key({kSpace});  // selects "渡し"
+  EXPECT_EQ(eng->preedit().text(), "渡し");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "渡し");
+  eng->setContext("渡し", "", false);
+  ASSERT_TRUE(eng->key({kBackSpace, mod::Ctrl}));
+  EXPECT_EQ(eng->takeEdit().deleteBefore, 2);
+  eng->key({kEscape});
+  eng->key({kEscape});
+
+  // Next conversion of "watashi" must still default to "私", NOT undone "渡し"!
+  typeAscii(*eng, "watashi");
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().text(), "私");
+  eng->key({kSpace});  // actually commit "渡し" (without undo)
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "渡し");
+
+  // 2. Ctrl+Delete in Conversion clears old seg.surface so Enter commits "私" (not deleted "渡し")
+  typeAscii(*eng, "watashi");
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().text(), "渡し");
+  eng->key({kDelete, mod::Ctrl});
+  EXPECT_EQ(eng->preedit().text(), "私");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "私");
+
+  // 3. PC Prediction state supports F10 / mode transforms directly (nihongo -> Tab -> F10 -> "nihongo")
+  typeAscii(*eng, "nihongo");
+  eng->key({kTab});
+  eng->key({kF10});
+  EXPECT_EQ(eng->preedit().text(), "nihongo");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "nihongo");
+
+  // 4. Partial first-segment commit (Ctrl+Down) preserves pre-commit undo snapshot!
+  typeAscii(*eng, "watashihagakuseidesu");
+  eng->key({kSpace});
+  ASSERT_EQ(eng->preedit().segments.size(), 2u);
+  eng->key({kDown, mod::Ctrl});
+  EXPECT_EQ(eng->takeCommit(), "私は");
+  EXPECT_EQ(eng->preedit().text(), "学生です");
+  ASSERT_TRUE(eng->undo());
+  EXPECT_EQ(eng->takeEdit().deleteBefore, 2);
+  ASSERT_EQ(eng->preedit().segments.size(), 2u);
+  EXPECT_EQ(eng->preedit().text(), "私は学生です");
 }

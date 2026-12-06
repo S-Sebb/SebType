@@ -301,7 +301,10 @@ class JapaneseEngine final : public Engine {
   }
 
   int highlighted() override {
-    if (touch_) return -1;
+    if (touch_) {
+      if (state_ == State::Conversion && focusedSeg_ < segments_.size()) return segments_[focusedSeg_].selectedIndex;
+      return -1;
+    }
     if (state_ == State::Conversion && windowVisible_ && focusedSeg_ < segments_.size())
       return segments_[focusedSeg_].selectedIndex;
     if (state_ == State::Prediction) return predCursor_;
@@ -311,6 +314,25 @@ class JapaneseEngine final : public Engine {
   void selectAt(int index) override {
     if (index < 0) return;
     if (touch_) {
+      if (state_ == State::Conversion && focusedSeg_ < segments_.size()) {
+        ensureSegmentCandidates(focusedSeg_);
+        auto &seg = segments_[focusedSeg_];
+        if (static_cast<size_t>(index) >= seg.candidates.size()) return;
+        seg.selectedIndex = index;
+        applySelectedCandidateToSegment(focusedSeg_);
+        if (segments_.size() == 1) {
+          const int8_t coff = seg.candidates[static_cast<size_t>(index)].cursorOffset;
+          commitConversion(coff);
+          touchList_ = lattice_.nextWords(lastCommittedSurface_, lastCommittedRid_, &store_, 20);
+        } else if (focusedSeg_ == 0) {
+          commitFirstSegmentOnly();
+          refreshTouchConversionList();
+        } else {
+          commitConversion();
+          touchList_ = lattice_.nextWords(lastCommittedSurface_, lastCommittedRid_, &store_, 20);
+        }
+        return;
+      }
       if (static_cast<size_t>(index) >= touchList_.size()) return;
       const JaCandidate chosen = touchList_[static_cast<size_t>(index)];
       commitTouchCandidate(chosen);
@@ -399,11 +421,17 @@ class JapaneseEngine final : public Engine {
 
   struct UndoSnapshot {
     std::string committedText;
+    int deleteBefore = 0;
+    int deleteAfter = 0;
     RomajiBuffer::Snapshot romaji;
     std::vector<BunsetsuSegment> segments;
     size_t focusedSeg = 0;
     int predCursor = -1;
     State prevState = State::Composition;
+    std::string prevLastCommittedSurface;
+    uint16_t prevLastCommittedRid = 0;
+    std::vector<JaStore::LearnUndoRecord> learnedRecords;
+    std::vector<JaStore::TransitionUndoRecord> transitionRecords;
   };
 
   // --- Helpers ---
@@ -426,10 +454,17 @@ class JapaneseEngine final : public Engine {
     if (checkContext && !before.ends_with(undoSnapshot_->committedText)) return false;
     const UndoSnapshot snap = std::move(*undoSnapshot_);
     undoSnapshot_.reset();
-    edit_.deleteBefore = static_cast<int>(utf8CharCount(snap.committedText));
-    edit_.deleteAfter = 0;
+
+    // Roll back any history entries learned by the undone commit before refreshing suggestions/candidates.
+    store_.rollbackLearn(snap.learnedRecords, snap.transitionRecords);
+    lastCommittedSurface_ = snap.prevLastCommittedSurface;
+    lastCommittedRid_ = snap.prevLastCommittedRid;
+
+    edit_.deleteBefore = snap.deleteBefore;
+    edit_.deleteAfter = snap.deleteAfter;
     romaji_.restore(snap.romaji);
     segments_ = snap.segments;
+    for (auto &seg : segments_) seg.candidatesBuilt = false;
     focusedSeg_ = snap.focusedSeg;
     state_ = snap.prevState;
     windowVisible_ = false;
@@ -445,45 +480,65 @@ class JapaneseEngine final : public Engine {
         }
       }
     }
-    if (touch_) refreshTouchList();
+    if (touch_) {
+      if (state_ == State::Conversion) refreshTouchConversionList();
+      else refreshTouchList();
+    }
     return true;
   }
 
-  void saveUndo(const std::string &committedText, State prevState) {
-    if (committedText.empty()) return;
+  UndoSnapshot makeUndoSnapshot(const std::string &committedText, State prevState, int8_t cursorOffset = 0) const {
     UndoSnapshot snap;
     snap.committedText = committedText;
+    const int totalChars = static_cast<int>(utf8CharCount(committedText));
+    const int afterChars = cursorOffset < 0 ? std::clamp(static_cast<int>(-cursorOffset), 0, totalChars) : 0;
+    snap.deleteBefore = totalChars - afterChars;
+    snap.deleteAfter = afterChars;
     snap.romaji = romaji_.snapshot();
     snap.segments = segments_;
     snap.focusedSeg = focusedSeg_;
     snap.predCursor = predCursor_;
     snap.prevState = prevState;
-    undoSnapshot_ = std::move(snap);
+    snap.prevLastCommittedSurface = lastCommittedSurface_;
+    snap.prevLastCommittedRid = lastCommittedRid_;
+    return snap;
   }
 
   void commitPlain(const std::string &text, const std::string &reading) {
-    saveUndo(text, state_);
+    UndoSnapshot snap = makeUndoSnapshot(text, state_);
     commit_ += text;
-    if (!noHistory_ && !reading.empty() && text != reading) {
-      store_.learn(reading, text, learning_);
+    if (!noHistory_ && !reading.empty() && text != reading && learning_) {
+      JaStore::LearnUndoRecord lr;
+      store_.learn(reading, text, true, &lr);
+      snap.learnedRecords.push_back(std::move(lr));
     }
-    if (!lastCommittedSurface_.empty()) {
-      store_.learnTransition(lastCommittedSurface_, text, learning_);
+    if (!lastCommittedSurface_.empty() && learning_) {
+      JaStore::TransitionUndoRecord tr;
+      store_.learnTransition(lastCommittedSurface_, text, true, &tr);
+      snap.transitionRecords.push_back(std::move(tr));
     }
+    if (!text.empty()) undoSnapshot_ = std::move(snap);
     lastCommittedSurface_ = text;
     lastCommittedRid_ = 0;
   }
 
   void commitCandidate(const JaCandidate &cand) {
-    saveUndo(cand.text, state_);
+    UndoSnapshot snap = makeUndoSnapshot(cand.text, state_, cand.cursorOffset);
     commit_ += cand.text;
-    if (!noHistory_) {
+    if (!noHistory_ && learning_) {
       const std::string r = !cand.reading.empty() ? cand.reading : romaji_.reading(true);
-      if (!r.empty()) store_.learn(r, cand.text, learning_);
+      if (!r.empty()) {
+        JaStore::LearnUndoRecord lr;
+        store_.learn(r, cand.text, true, &lr);
+        snap.learnedRecords.push_back(std::move(lr));
+      }
       if (!lastCommittedSurface_.empty()) {
-        store_.learnTransition(lastCommittedSurface_, cand.text, learning_);
+        JaStore::TransitionUndoRecord tr;
+        store_.learnTransition(lastCommittedSurface_, cand.text, true, &tr);
+        snap.transitionRecords.push_back(std::move(tr));
       }
     }
+    if (!cand.text.empty()) undoSnapshot_ = std::move(snap);
     lastCommittedSurface_ = cand.text;
     lastCommittedRid_ = cand.rid;
     resetComposition();
@@ -491,23 +546,25 @@ class JapaneseEngine final : public Engine {
 
   void commitTouchCandidate(const JaCandidate &cand) {
     const bool hadComposition = !romaji_.empty();
-    if (hadComposition) {
-      saveUndo(cand.text, State::Composition);
-    } else {
-      // Zero-query next-word pick: allow undo back to empty
-      UndoSnapshot snap;
-      snap.committedText = cand.text;
-      snap.prevState = State::Precomposition;
-      undoSnapshot_ = std::move(snap);
-    }
+    UndoSnapshot snap =
+        makeUndoSnapshot(cand.text, hadComposition ? State::Composition : State::Precomposition, cand.cursorOffset);
     commit_ += cand.text;
     if (cand.cursorOffset != 0) edit_.cursor = cand.cursorOffset;
 
     if (learning_) {
       const std::string r = !cand.reading.empty() ? cand.reading : romaji_.reading(true);
-      if (!r.empty()) store_.learn(r, cand.text, true);
-      if (!lastCommittedSurface_.empty()) store_.learnTransition(lastCommittedSurface_, cand.text, true);
+      if (!r.empty()) {
+        JaStore::LearnUndoRecord lr;
+        store_.learn(r, cand.text, true, &lr);
+        snap.learnedRecords.push_back(std::move(lr));
+      }
+      if (!lastCommittedSurface_.empty()) {
+        JaStore::TransitionUndoRecord tr;
+        store_.learnTransition(lastCommittedSurface_, cand.text, true, &tr);
+        snap.transitionRecords.push_back(std::move(tr));
+      }
     }
+    if (!cand.text.empty()) undoSnapshot_ = std::move(snap);
     lastCommittedSurface_ = cand.text;
     lastCommittedRid_ = cand.rid;
     resetComposition();
@@ -515,30 +572,38 @@ class JapaneseEngine final : public Engine {
     touchList_ = lattice_.nextWords(lastCommittedSurface_, lastCommittedRid_, &store_, 20);
   }
 
-  void commitConversion() {
+  void commitConversion(int8_t cursorOffset = 0) {
     std::string fullText;
     std::string fullReading;
     for (const auto &seg : segments_) {
       fullText += seg.surface;
       fullReading += seg.reading;
     }
-    saveUndo(fullText, State::Conversion);
+    UndoSnapshot snap = makeUndoSnapshot(fullText, State::Conversion, cursorOffset);
     commit_ += fullText;
+    if (cursorOffset != 0) edit_.cursor = cursorOffset;
     if (!noHistory_ && learning_) {
       std::string prevSurf = lastCommittedSurface_;
       for (const auto &seg : segments_) {
         if (!seg.reading.empty() && !seg.surface.empty()) {
-          store_.learn(seg.reading, seg.surface, true);
+          JaStore::LearnUndoRecord lr;
+          store_.learn(seg.reading, seg.surface, true, &lr);
+          snap.learnedRecords.push_back(std::move(lr));
         }
         if (!prevSurf.empty() && !seg.surface.empty()) {
-          store_.learnTransition(prevSurf, seg.surface, true);
+          JaStore::TransitionUndoRecord tr;
+          store_.learnTransition(prevSurf, seg.surface, true, &tr);
+          snap.transitionRecords.push_back(std::move(tr));
         }
         prevSurf = seg.surface;
       }
       if (segments_.size() > 1 && !fullReading.empty()) {
-        store_.learn(fullReading, fullText, true);
+        JaStore::LearnUndoRecord lr;
+        store_.learn(fullReading, fullText, true, &lr);
+        snap.learnedRecords.push_back(std::move(lr));
       }
     }
+    if (!fullText.empty()) undoSnapshot_ = std::move(snap);
     if (!segments_.empty()) {
       lastCommittedSurface_ = segments_.back().surface;
       lastCommittedRid_ = segments_.back().rid;
@@ -553,14 +618,24 @@ class JapaneseEngine final : public Engine {
       return;
     }
     const BunsetsuSegment seg0 = segments_.front();
+    // Preserve pre-commit undo snapshot before mutating romaji_ and segments_.
+    UndoSnapshot snap = makeUndoSnapshot(seg0.surface, State::Conversion);
     commit_ += seg0.surface;
     if (!noHistory_ && learning_) {
-      if (!seg0.reading.empty()) store_.learn(seg0.reading, seg0.surface, true);
-      if (!lastCommittedSurface_.empty()) store_.learnTransition(lastCommittedSurface_, seg0.surface, true);
+      if (!seg0.reading.empty()) {
+        JaStore::LearnUndoRecord lr;
+        store_.learn(seg0.reading, seg0.surface, true, &lr);
+        snap.learnedRecords.push_back(std::move(lr));
+      }
+      if (!lastCommittedSurface_.empty()) {
+        JaStore::TransitionUndoRecord tr;
+        store_.learnTransition(lastCommittedSurface_, seg0.surface, true, &tr);
+        snap.transitionRecords.push_back(std::move(tr));
+      }
     }
+    if (!seg0.surface.empty()) undoSnapshot_ = std::move(snap);
     lastCommittedSurface_ = seg0.surface;
     lastCommittedRid_ = seg0.rid;
-    undoSnapshot_.reset();
 
     const size_t dropChars = seg0.endChar - seg0.startChar;
     romaji_.dropPrefixAtoms(dropChars);
@@ -660,6 +735,15 @@ class JapaneseEngine final : public Engine {
     touchList_ = lattice_.predict(read, romaji_.rawAscii(), &store_, true, 30);
   }
 
+  void refreshTouchConversionList() {
+    if (state_ != State::Conversion || focusedSeg_ >= segments_.size()) {
+      refreshTouchList();
+      return;
+    }
+    ensureSegmentCandidates(focusedSeg_);
+    touchList_ = segments_[focusedSeg_].candidates;
+  }
+
   void applyModeTransform(int kind) {
     // kind: 6=Hiragana, 7=FullKatakana, 8=HalfWidth, 9=FullAlnum, 10=HalfAlnum
     auto transform = [&](std::string_view read, std::string_view raw) -> std::string {
@@ -728,6 +812,8 @@ class JapaneseEngine final : public Engine {
       if (seg.selectedIndex >= 0 && static_cast<size_t>(seg.selectedIndex) < seg.candidates.size()) {
         const auto &c = seg.candidates[static_cast<size_t>(seg.selectedIndex)];
         if (store_.removeLearned(seg.reading, c.text)) {
+          // Clear stale surface before rebuilding so the deleted entry isn't re-pinned at rank 0.
+          seg.surface.clear();
           seg.candidatesBuilt = false;
           ensureSegmentCandidates(focusedSeg_);
           seg.selectedIndex = 0;
@@ -956,6 +1042,30 @@ class JapaneseEngine final : public Engine {
         deleteSelectedLearnedCandidate();
         return true;
       }
+      if (k.sym == ks::F6 || isCtrlChar(k, 'u')) {
+        applyModeTransform(6);
+        return true;
+      }
+      if (k.sym == ks::F7 || isCtrlChar(k, 'i')) {
+        applyModeTransform(7);
+        return true;
+      }
+      if (k.sym == ks::F8 || isCtrlChar(k, 'o')) {
+        applyModeTransform(8);
+        return true;
+      }
+      if (k.sym == ks::F9 || isCtrlChar(k, 'p') || (shift && k.sym == ks::Muhenkan)) {
+        applyModeTransform(9);
+        return true;
+      }
+      if (k.sym == ks::F10 || isCtrlChar(k, 't')) {
+        applyModeTransform(10);
+        return true;
+      }
+      if (k.sym == ks::Muhenkan) {
+        applyModeTransform(romaji_.mode() == InputMode::Hiragana ? 7 : 6);
+        return true;
+      }
       if (k.sym == ks::Return || k.sym == ks::KP_Enter || isCtrlChar(k, 'm')) {
         if (predCursor_ >= 0 && static_cast<size_t>(predCursor_) < suggestions_.size()) {
           commitCandidate(suggestions_[static_cast<size_t>(predCursor_)]);
@@ -1178,7 +1288,53 @@ class JapaneseEngine final : public Engine {
       return false;
     }
 
-    // Touch Kana keyboard (mixed_conversion + zero_query)
+    // Touch Kana keyboard (mixed_conversion + editable Space conversion + zero_query)
+    if (state_ == State::Conversion) {
+      if (k.sym == ks::BackSpace) {
+        // Cancel Conversion back to Composition (mobile.tsv: Conversion Backspace -> Cancel)
+        segments_.clear();
+        focusedSeg_ = 0;
+        windowVisible_ = false;
+        state_ = State::Composition;
+        refreshTouchList();
+        return true;
+      }
+      if (k.sym == ks::Return) {
+        // Enter commits entire conversion (#646)
+        commitConversion();
+        touchList_ = lattice_.nextWords(lastCommittedSurface_, lastCommittedRid_, &store_, 20);
+        return true;
+      }
+      if (k.sym == ks::Left) {
+        // VirtualLeft in Conversion shrinks focused segment (mobile.tsv)
+        resizeFocusedSegment(-1);
+        refreshTouchConversionList();
+        return true;
+      }
+      if (k.sym == ks::Right) {
+        // VirtualRight in Conversion expands focused segment (mobile.tsv)
+        resizeFocusedSegment(+1);
+        refreshTouchConversionList();
+        return true;
+      }
+      if (k.sym == ks::space) {
+        // Space in Conversion cycles candidates on focused segment (mobile.tsv: ConvertNext)
+        stepConversionCandidate(+1);
+        refreshTouchConversionList();
+        return true;
+      }
+      // Typing a new character commits current conversion and begins new composition
+      char32_t cp = 0;
+      if ((k.sym > 0x20 && k.sym < 0x7F) || (k.sym >= 0xA0 && k.sym < 0x100)) cp = k.sym;
+      else if (k.sym >= 0x1000000) cp = k.sym - 0x1000000;
+      else return false;
+      commitConversion();
+      romaji_.insertChar(cp, false);
+      state_ = State::Composition;
+      refreshTouchList();
+      return true;
+    }
+
     if (k.sym == ks::BackSpace) {
       if (state_ == State::Precomposition) return false;
       romaji_.backspace();
@@ -1220,11 +1376,9 @@ class JapaneseEngine final : public Engine {
         touchList_.clear();
         return true;
       }
-      if (!touchList_.empty()) {
-        commitTouchCandidate(touchList_[0]);
-      } else {
-        flush();
-      }
+      // Composition Space enters editable Conversion state (mobile.tsv: Space -> Convert)
+      enterConversion(/*withoutHistory=*/false);
+      refreshTouchConversionList();
       return true;
     }
 

@@ -77,10 +77,27 @@ class JaStore {
   void reload();
   void save();
 
+  // Snapshot of a single learn() mutation so Engine undo can roll it back cleanly.
+  struct LearnUndoRecord {
+    std::string reading;
+    std::string surface;
+    bool hadPrev = false;
+    JaLearnedEntry prevEntry;
+  };
+  struct TransitionUndoRecord {
+    std::string prevSurface;
+    std::string nextSurface;
+  };
+
   // Records a user conversion pick (strict no-op if learning == false).
-  void learn(std::string_view reading, std::string_view surface, bool learning);
+  // Optionally captures previous state in `undoOut` so undo can roll it back.
+  void learn(std::string_view reading, std::string_view surface, bool learning, LearnUndoRecord *undoOut = nullptr);
   // Records a surface->nextSurface transition for zero-query next-word prediction (no-op if learning == false).
-  void learnTransition(std::string_view prevSurface, std::string_view nextSurface, bool learning);
+  void learnTransition(std::string_view prevSurface, std::string_view nextSurface, bool learning,
+                       TransitionUndoRecord *undoOut = nullptr);
+  // Rolls back learned picks and transitions recorded during a commit that was undone.
+  void rollbackLearn(const std::vector<LearnUndoRecord> &learns,
+                     const std::vector<TransitionUndoRecord> &transitions);
   // Writes a tombstone (deleted=1) for Ctrl+Delete so the learned entry is suppressed locally and across sync.
   bool removeLearned(std::string_view reading, std::string_view surface);
 

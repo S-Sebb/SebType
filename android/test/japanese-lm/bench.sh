@@ -153,12 +153,27 @@ fi
 
 ja_dict=${JA_DICT:-}
 if ((need_ja_dict)) && [[ -z $ja_dict ]]; then
-  ja_dict_hash=$(sha256sum data/japanese/build.py \
+  ja_dict_hash=$(sha256sum \
+    data/japanese/build.py \
+    engines/mozc/LICENSE \
+    engines/mozc/src/data/dictionary_oss/dictionary0*.txt \
     engines/mozc/src/data/dictionary_oss/id.def \
+    engines/mozc/src/data/dictionary_oss/connection_single_column.txt \
+    engines/mozc/src/data/dictionary_oss/suffix.txt \
+    engines/mozc/src/data/dictionary_oss/reading_correction.tsv \
     engines/mozc/src/data/rules/boundary.def \
     engines/mozc/src/data/rules/segmenter.def \
+    engines/mozc/src/data/rules/user_pos.def \
     engines/mozc/src/data/preedit/romanji-hiragana.tsv \
-    android/app/src/main/assets/emoji/emoji.txt | sha256sum | head -c 12)
+    engines/mozc/src/data/preedit/qwerty_mobile-hiragana.tsv \
+    engines/mozc/src/data/single_kanji/single_kanji.tsv \
+    engines/mozc/src/data/single_kanji/variant_rule.txt \
+    engines/mozc/src/data/symbol/symbol.tsv \
+    engines/mozc/src/data/emoticon/emoticon.tsv \
+    engines/mozc/src/data/emoji/emoji_data.tsv \
+    android/app/src/main/assets/emoji/emoji.txt \
+    android/app/src/main/assets/emoji/LICENSE.txt \
+    LICENSE-SebType | sha256sum | head -c 12)
   ja_dict=$CACHE/japanese-lm/ja-dict-$ja_dict_hash/ja.dict
   if [[ ! -s $ja_dict ]]; then
     python3 data/japanese/build.py --out "$(dirname "$ja_dict")" --cache "$CACHE/japanese" >> "$out/build.log" 2>&1

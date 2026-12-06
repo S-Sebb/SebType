@@ -57,6 +57,13 @@ SOURCES = {
         "license": "Apache-2.0",
         "desc": f"WorksApplications SudachiDict {SUDACHI_VERSION} core_lex.csv",
     },
+    "sudachi_legal": {
+        "url": f"https://raw.githubusercontent.com/WorksApplications/SudachiDict/v{SUDACHI_VERSION}/LEGAL",
+        "sha256": "725a8776b38e058b185e905594bc9a2437dbf3787df022fffeefedb9a84e4665",
+        "filename": f"sudachi-{SUDACHI_VERSION}-LEGAL",
+        "license": "Apache-2.0 + UniDic BSD-3 + NEologd notice",
+        "desc": f"WorksApplications SudachiDict v{SUDACHI_VERSION} LEGAL notice",
+    },
     "jmdict": {
         "url": f"https://github.com/scriptin/jmdict-simplified/releases/download/{JMDICT_TAG_URL}/jmdict-eng-{JMDICT_TAG_URL}.json.zip",
         "sha256": "2fcb30973bd818c0202c445f8206901375a1f574a829a350a27c1d5c7688fc3f",
@@ -1174,6 +1181,7 @@ def default_cache_dir() -> Path:
 def write_manifests(
     out_dir: Path,
     mozc_data: Path,
+    sudachi_legal_path: Path,
     corpus_counts: Path | None,
     stats: dict,
 ) -> None:
@@ -1244,15 +1252,33 @@ def write_manifests(
         if "sha256" in s:
             lines.append(f"  SHA-256: {s['sha256']}")
 
+    apache_license = ROOT / "LICENSE-SebType"
+    unicode_license = (
+        ROOT / "android" / "app" / "src" / "main" / "assets" / "emoji" / "LICENSE.txt"
+    )
+    mozc_license = mozc_data.parent.parent / "LICENSE"
+    for label, p in (
+        ("SudachiDict LEGAL", sudachi_legal_path),
+        ("Apache-2.0 LICENSE-SebType", apache_license),
+        ("Unicode LICENSE.txt", unicode_license),
+        ("Mozc/NAIST/ICOT LICENSE", mozc_license),
+    ):
+        if not p.is_file():
+            raise RuntimeError(
+                f"Required upstream license file ({label}) not found at {p}"
+            )
+
     lines += [
         "",
         "========================================================================",
         "UPSTREAM COPYRIGHT NOTICES AND LICENSE TERMS",
         "========================================================================",
         "",
-        "--- WorksApplications SudachiDict (Apache-2.0) ---",
-        "Copyright (c) Works Applications Co., Ltd.",
-        "Licensed under the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).",
+        "--- WorksApplications SudachiDict LEGAL Notice (Apache-2.0, UniDic, NEologd) ---",
+        sudachi_legal_path.read_text(encoding="utf-8").rstrip(),
+        "",
+        "--- Apache License, Version 2.0 (applies to SudachiDict) ---",
+        apache_license.read_text(encoding="utf-8").rstrip(),
         "",
         "--- EDRDG JMdict (CC BY-SA 4.0) ---",
         "This dictionary uses the JMdict dictionary files, the property of the Electronic",
@@ -1261,23 +1287,12 @@ def write_manifests(
         "https://creativecommons.org/licenses/by-sa/4.0/).",
         "",
         "--- Unicode CLDR Emoji Annotations (Unicode-3.0) ---",
-        "Copyright (c) 1991-2026 Unicode, Inc. All rights reserved.",
-        "Distributed under the Terms of Use in https://www.unicode.org/copyright.html",
-        "(Unicode License v3 / https://www.unicode.org/license.txt).",
+        unicode_license.read_text(encoding="utf-8").rstrip(),
+        "",
+        "--- Mozc OSS, NAIST IPAdic, ICOT Free Software & Okinawa Dictionary ---",
+        mozc_license.read_text(encoding="utf-8").rstrip(),
         "",
     ]
-
-    mozc_license = mozc_data.parent.parent / "LICENSE"
-    if mozc_license.is_file():
-        lines += [
-            "--- Mozc OSS, NAIST IPAdic, ICOT Free Software & Okinawa Dictionary ---",
-            mozc_license.read_text(encoding="utf-8").rstrip(),
-            "",
-        ]
-    else:
-        raise RuntimeError(
-            f"Required upstream Mozc/NAIST/ICOT license file not found at {mozc_license}"
-        )
 
     (out_dir / "LICENSE-DATA.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -1612,6 +1627,7 @@ def build(args: argparse.Namespace) -> None:
     write_manifests(
         out_dir,
         mozc_data,
+        fetched["sudachi_legal"],
         Path(args.corpus_counts) if args.corpus_counts else None,
         stats,
     )
