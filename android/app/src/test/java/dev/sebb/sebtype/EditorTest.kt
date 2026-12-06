@@ -1042,11 +1042,12 @@ class EditorTest {
             assertFalse("expected no auto-cap after <$text>", shouldCapitalise(text, sentences))
         }
 
-        // Genuine sentence endings, newlines, start of field, and words merely ending in abbreviation letters DO auto-cap
+        // Genuine sentence endings, newlines, start of field, common names/words, and words merely ending in abbreviation letters DO auto-cap
         for (text in listOf(
             "", "   ", "\"", "(", "Hello.\n", "etc.\n", "etc.\n  ",
-            "Hello. ", "Hello! ", "Hello? ", "etc! ", "vs? ", "Hello. \"", "\"Hello.\" ", "1. ",
+            "Hello. ", "Hello! ", "Hello? ", "etc! ", "vs? ", "Hello. \"", "\"Hello.\" ", "Hello.” ", "Hello. “", "1. ",
             "cat. ", "pop. ", "stop. ", "first. ", "disco. ", "metal. ", "piano. ",
+            "I met Jan. ", "Thanks, Ed. ", "Thanks, hon. ", "With the bros. ", "Wait a sec. ",
             "10p. ", "foo_no. ", "O'Dr. ", "a-vs. ",
         )) {
             assertTrue("expected auto-cap after <$text>", shouldCapitalise(text, sentences))
@@ -1057,12 +1058,15 @@ class EditorTest {
         assertFalse(shouldCapitalise("etc.", sentences))
         assertFalse(shouldCapitalise("etc.", words))
 
-        // CAP_WORDS, CAP_CHARACTERS, combined flags, and no flags preserve existing behaviour
+        // CAP_WORDS, CAP_CHARACTERS, combined flags (sentence mode takes precedence, as in TextUtils.getCapsMode), and no flags
         assertTrue(shouldCapitalise("etc. ", words))
         assertTrue(shouldCapitalise("wait... ", words))
         assertTrue(shouldCapitalise("", words))
         assertTrue(shouldCapitalise("etc.\n", words))
-        assertTrue(shouldCapitalise("etc. ", words or sentences))
+        assertFalse(shouldCapitalise("hello ", words or sentences))
+        assertFalse(shouldCapitalise("etc. ", words or sentences))
+        assertTrue(shouldCapitalise("Hello. ", words or sentences))
+        assertTrue(shouldCapitalise("", words or sentences))
         assertTrue(shouldCapitalise("etc.", chars))
         assertTrue(shouldCapitalise("hello", chars))
         assertFalse(shouldCapitalise("Hello. ", 0))
@@ -1110,5 +1114,24 @@ class EditorTest {
         checkBothPaths("", true)
         checkBothPaths("etc. ", true, InputType.TYPE_TEXT_FLAG_CAP_WORDS)
         checkBothPaths("etc.", true, InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS)
+
+        // When the 64-char fallback window holds only spaces/opening quotes, capsMode() delegates to
+        // getCursorCapsMode() so a field with 64 leading spaces still agrees with the model path.
+        val spaces = " ".repeat(64)
+        val capsConn = Proxy.newProxyInstance(InputConnection::class.java.classLoader, arrayOf(InputConnection::class.java)) { _, method, _ ->
+            when (method.name) {
+                "getTextBeforeCursor" -> spaces
+                "getCursorCapsMode" -> InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                else -> if (method.returnType == Boolean::class.javaPrimitiveType) true else null
+            }
+        } as InputConnection
+        val fallbackSpaces = Editor(null, capsConn).apply {
+            start(EditorInfo().apply {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                initialSelStart = spaces.length
+                initialSelEnd = spaces.length
+            }, FieldKind.of(null))
+        }
+        assertTrue(fallbackSpaces.capsMode())
     }
 }

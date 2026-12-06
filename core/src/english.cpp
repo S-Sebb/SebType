@@ -300,17 +300,16 @@ bool isNonSentencePeriod(std::string_view text, size_t dotPos) {
     else return false;
   }
   static const std::unordered_set<std::string_view> kAbbreviations = {
-      "etc",    "vs",     "v",     "cf",    "approx", "al",    "eg",    "ie",    "viz",   "ibid",  "cit",
-      "misc",   "esp",    "incl",  "excl",  "avg",    "cont",  "abbr",  "abbrev",
-      "fig",    "no",     "nos",   "vol",   "vols",   "p",     "pp",    "ch",    "chap",  "sect",  "eq",
-      "ed",     "eds",    "tel",   "ext",
-      "mr",     "mrs",    "ms",    "mx",    "dr",     "prof",  "jr",    "sr",    "rev",   "hon",   "gov",
-      "sen",    "rep",    "pres",  "gen",   "col",    "lt",    "sgt",   "cpl",   "capt",  "maj",   "cmdr",
-      "adm",    "supt",   "messrs","mme",   "mlle",   "esq",   "bros",
-      "st",     "inc",    "ltd",   "corp",  "co",     "ave",   "blvd",  "rd",    "ln",    "sq",    "ste",
-      "bldg",   "mt",     "dept",  "univ",  "assn",   "intl",  "natl",  "govt",
-      "jan",    "feb",    "mar",   "apr",   "jun",    "jul",   "aug",   "sep",   "sept",  "oct",   "nov",
-      "dec",    "mon",    "tue",   "tues",  "thur",   "thurs", "fri",
+      "etc",   "vs",   "v",    "cf",   "approx", "al",    "eg",   "ie",   "viz",  "ibid", "cit",
+      "misc",  "esp",  "incl", "excl", "avg",    "cont",  "abbr", "abbrev",
+      "fig",   "no",   "nos",  "vol",  "vols",   "p",     "pp",   "ch",   "sect", "eq",   "eds",
+      "tel",   "ext",
+      "mr",    "mrs",  "ms",   "mx",   "dr",     "prof",  "jr",   "sr",   "gov",  "lt",   "sgt",
+      "cpl",   "capt", "maj",  "cmdr", "adm",    "supt",  "messrs", "mme", "mlle", "esq",
+      "st",    "inc",  "ltd",  "corp", "co",     "ave",   "blvd", "rd",   "ln",   "sq",   "ste",
+      "bldg",  "mt",   "dept", "univ", "assn",   "intl",  "natl", "govt",
+      "feb",   "apr",  "jul",  "aug",  "sep",    "sept",  "oct",  "nov",  "dec",  "tue",  "tues",
+      "thur",  "thurs","fri",
   };
   return kAbbreviations.count(word) != 0;
 }

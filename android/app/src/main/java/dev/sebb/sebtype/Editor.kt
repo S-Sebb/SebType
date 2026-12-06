@@ -21,17 +21,17 @@ private val NON_SENTENCE_ABBREVIATIONS = setOf(
     "etc", "vs", "v", "cf", "approx", "al", "eg", "ie", "viz", "ibid", "cit",
     "misc", "esp", "incl", "excl", "avg", "cont", "abbr", "abbrev",
     // Reference & publishing
-    "fig", "no", "nos", "vol", "vols", "p", "pp", "ch", "chap", "sect", "eq", "ed", "eds", "tel", "ext",
+    "fig", "no", "nos", "vol", "vols", "p", "pp", "ch", "sect", "eq", "eds", "tel", "ext",
     // Titles, honorifics, ranks & suffixes
-    "mr", "mrs", "ms", "mx", "dr", "prof", "jr", "sr", "rev", "hon", "gov", "sen", "rep", "pres",
-    "gen", "col", "lt", "sgt", "cpl", "capt", "maj", "cmdr", "adm", "supt",
-    "messrs", "mme", "mlle", "esq", "bros",
+    "mr", "mrs", "ms", "mx", "dr", "prof", "jr", "sr", "gov",
+    "lt", "sgt", "cpl", "capt", "maj", "cmdr", "adm", "supt",
+    "messrs", "mme", "mlle", "esq",
     // Companies, places & institutions
     "st", "inc", "ltd", "corp", "co", "ave", "blvd", "rd", "ln", "sq", "ste", "bldg", "mt",
     "dept", "univ", "assn", "intl", "natl", "govt",
-    // Months & days (excluding common standalone words: May, Wed, Sat, Sun)
-    "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
-    "mon", "tue", "tues", "thur", "thurs", "fri",
+    // Months & days (excluding common standalone words/names: Jan, Mar, May, Jun, Mon, Wed, Sat, Sun)
+    "feb", "apr", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
+    "tue", "tues", "thur", "thurs", "fri",
 )
 
 private fun isOpeningCapsPunct(c: Char): Boolean {
@@ -44,6 +44,13 @@ private fun isClosingCapsPunct(c: Char): Boolean {
     if (c == '"' || c == '\'') return true
     val type = Character.getType(c)
     return type == Character.END_PUNCTUATION.toInt() || type == Character.FINAL_QUOTE_PUNCTUATION.toInt()
+}
+
+private fun isOnlyCapsPrefix(text: CharSequence): Boolean {
+    var i = text.length
+    while (i > 0 && isOpeningCapsPunct(text[i - 1])) i--
+    while (i > 0 && (text[i - 1] == ' ' || text[i - 1] == '\t')) i--
+    return i == 0
 }
 
 /**
@@ -95,10 +102,10 @@ fun shouldCapitalise(text: CharSequence, capsFlags: Int, offset: Int = text.leng
     var j = i
     while (j > 0 && (text[j - 1] == ' ' || text[j - 1] == '\t')) j--
 
-    if (j == 0) return atStart || (words && i != j)
+    if (j == 0) return atStart || (!sentences && i != j)
     if (text[j - 1] == '\n') return true
     if (i == j) return false
-    if (words) return true
+    if (!sentences) return true
 
     while (j > 0 && isClosingCapsPunct(text[j - 1])) j--
     if (j == 0) return false
@@ -120,6 +127,8 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
     private companion object {
         /** Delete's swipe looks this far back for words */
         const val MAX_SWIPE = 2000
+        /** How much of the text before the cursor [around] reads for English's context */
+        const val AROUND_BEFORE = 1000
         /** How much of the text either side of the selection [write] checks, besides the composing text */
         const val CHECK = 64
         /** How much of the text before the cursor [capsMode] reads when [model] isn't usable */
@@ -160,7 +169,7 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
      * done to it as the field does them. [text]'s [start] to [end] is the selection, [region] the composing
      * text, and [offset] where [text] starts in the field (-1: the field can't say).
      */
-    private class Model(var text: String, var start: Int, var end: Int, val offset: Int) {
+    private class Model(var text: String, var start: Int, var end: Int, val offset: Int, val atStart: Boolean) {
         var region: IntRange? = null
 
         /** commitText's and setComposingText's edit: the composing text, else the selection, replaced */
@@ -208,10 +217,10 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
      */
     fun around(): Around {
         blind = false
-        val s = read(1000, 64)
+        val s = read(AROUND_BEFORE, 64)
         if (s != null) return Around(s.before, s.after, s.start == s.end)
         val ic = ic
-        val before = ic?.getTextBeforeCursor(1000, 0)?.toString()
+        val before = ic?.getTextBeforeCursor(AROUND_BEFORE, 0)?.toString()
         val after = ic?.getTextAfterCursor(64, 0)?.toString()
         val selected = if (selEnd > selStart) ic?.getSelectedText(0)?.toString() else ""
         if (before == null || after == null || selected == null) {
@@ -219,7 +228,7 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
             model = null
             return Around("", "", false)
         }
-        model = Model(before + selected + after, before.length, before.length + selected.length, -1)
+        model = Model(before + selected + after, before.length, before.length + selected.length, -1, before.length < AROUND_BEFORE)
         return Around(before, after, false)
     }
 
@@ -263,7 +272,8 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
         val s = surrounding ?: extracted(before, after) ?: return null
         selStart = s.start
         selEnd = s.end
-        model = Model(s.before + s.selected + s.after, s.before.length, s.before.length + s.selected.length, s.start - s.before.length)
+        val offset = s.start - s.before.length
+        model = Model(s.before + s.selected + s.after, s.before.length, s.before.length + s.selected.length, offset, offset == 0)
         return s
     }
 
@@ -633,12 +643,13 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
         if (flags == 0) return false
         if (flags and InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS != 0) return true
         val m = model?.takeIf { checked && it.start == it.end }
-        if (m != null) {
-            val atStart = m.offset == 0 || (m.offset < 0 && m.start < 1000)
-            return shouldCapitalise(m.text, flags, m.start, atStart)
-        }
+        if (m != null) return shouldCapitalise(m.text, flags, m.start, m.atStart)
         val before = ic?.getTextBeforeCursor(CAPS_CONTEXT, 0)?.toString()
-        if (before != null) return shouldCapitalise(before, flags, before.length, before.length < CAPS_CONTEXT)
+        if (before != null) {
+            val atStart = before.length < CAPS_CONTEXT
+            if (!atStart && isOnlyCapsPrefix(before)) return (ic?.getCursorCapsMode(flags) ?: 0) != 0
+            return shouldCapitalise(before, flags, before.length, atStart)
+        }
         return (ic?.getCursorCapsMode(flags) ?: 0) != 0
     }
 

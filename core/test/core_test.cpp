@@ -1172,6 +1172,29 @@ TEST_F(EnglishTest, AbbreviationsAndEllipsesAreNotSentenceStartsWhenLearning) {
   EXPECT_EQ(learnAndCheck("I heard pop. ", "Zorblev", "zorblev"), "zorblev ");
   EXPECT_EQ(learnAndCheck("Done! ", "Zorbleu", "zorbleu"), "zorbleu ");
   EXPECT_EQ(learnAndCheck("etc.\n", "Zorblet", "zorblet"), "zorblet ");
+
+  // ngramContext(): abbreviations/ellipses end the context without marking beginning-of-sentence (as "," does),
+  // while genuine sentence endings produce beginning-of-sentence predictions (as "" does).
+  for (int i = 0; i < 4; i++) {
+    en->setContext("");
+    type("hello");
+    en->selectAt(indexOf("hello"));
+    en->takeCommit();
+  }
+  const auto predictAfter = [&](const std::string &context) {
+    en->setContext(context);
+    return list();
+  };
+  const auto bosPredictions = predictAfter("");
+  const auto midPredictions = predictAfter("apples, ");
+  ASSERT_NE(std::find(bosPredictions.begin(), bosPredictions.end(), "hello"), bosPredictions.end())
+      << testing::PrintToString(bosPredictions);
+  EXPECT_EQ(std::find(midPredictions.begin(), midPredictions.end(), "hello"), midPredictions.end())
+      << testing::PrintToString(midPredictions);
+  for (const std::string context : {"I met Dr. ", "apples, etc. ", "use e.g. ", "wait... "})
+    EXPECT_EQ(predictAfter(context), midPredictions) << context;
+  for (const std::string context : {"I saw a cat. ", "I heard pop. ", "Done! ", "I met Jan. "})
+    EXPECT_EQ(predictAfter(context), bosPredictions) << context;
 }
 
 // Words learned after a word with a curly apostrophe follow it with ASCII's, as it is learned, also where it
