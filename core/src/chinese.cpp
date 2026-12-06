@@ -70,24 +70,24 @@
 namespace sebtype {
 namespace {
 
-// The experiment's tuned stack (#259, tune.py on the dev sets): the model scores Rime's first 4, adds a beam
-// of its own, and ranks by its log probability less 0.5 · ln(1 + Rime's rank), its own counting as rank 4. The
-// beam is 3 wide since #557's retrain: at 2 it dropped 大指挥家 for dazhihuijia (#574), its 大指 behind 大致 and
-// 大智 after two letters' syllables, and 3 scored no dev set lower by more than a point, at about 15 % more time
-// per key.
+// The experiment's tuned stack (#259, #572, tune.py --core on the dev sets): the model scores Rime's first 4,
+// adds a beam of its own, and ranks by its log probability less kRankWeight · ln(1 + Rime's rank), its own
+// counting as rank kOwnRank. The beam is 3 wide since #557's retrain: at 2 it dropped 大指挥家 for dazhihuijia
+// (#574), its 大指 behind 大致 and 大智 after two letters' syllables, and 3 scored no dev set lower by more than
+// a point, at about 15 % more time per key.
 constexpr int kScored = 4, kBeam = 3;
-constexpr float kRankWeight = 0.5f, kOwnRank = 4;
+constexpr float kRankWeight = 0.1f, kOwnRank = 4;
 // With no Chinese text before the cursor the model knows no more than Rime's dictionary, which it otherwise
-// overrules for words typed alone (按住 → 安卓, #482): there Rime's order weighs 2 · ln(1 + rank) and the
-// model's own candidates 3 more. Tuned on dev sets typed with nothing before them (words, clauses, typos).
-constexpr float kAloneRankWeight = 2, kAloneOwnPenalty = 3;
+// overrules for words typed alone (按住 → 安卓, #482): there Rime's order weighs kAloneRankWeight · ln(1 + rank)
+// and the model's own candidates kAloneOwnPenalty more. Tuned jointly with kPlainWeight / kOwnPlainWeight on
+// the dev sets (tools/chinese-lm/tune.py --core --bar-guard 1.5, #572).
+constexpr float kAloneRankWeight = 3.75f, kAloneOwnPenalty = 2.75f;
 // The first kPlain by that score are then re-ordered with part of their log probability as plain text after
 // the context (zh_lm plain()) added, so that a text that fits the letters only by a wrong first character
-// (剪个深 for jiangeshen) loses there (#502): 0.4 of it for Rime's candidates and 0.5 for the model's own, which
-// no dictionary vouches for. Tuned on the dev sets; re-ordering more than the first 3 gained nothing there,
-// cost first places and top-3 places, and takes longer.
+// (剪个深 for jiangeshen) loses there (#502): kPlainWeight for Rime's candidates and kOwnPlainWeight for the
+// model's own, which no dictionary vouches for. Tuned on the dev sets (#572); kPlain stays 3 for latency.
 constexpr size_t kPlain = 3;
-constexpr float kPlainWeight = 0.4f, kOwnPlainWeight = 0.5f;
+constexpr float kPlainWeight = 0.9f, kOwnPlainWeight = 0.95f;
 constexpr size_t kNextWords = 5;
 // The edits (Readings::edits) a candidate may be from the letters typed: two typos, the most a test item has
 // (#563). A left-out syllable of two letters or more costs 3, or 2 where a letter typed as spelled parts its own.
