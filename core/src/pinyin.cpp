@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -85,27 +86,37 @@ std::vector<std::string> dateTimeCandidates(std::string_view code) {
   if (code != "rq" && code != "sj" && code != "xq" && code != "dt" && code != "ts" && code != "rqzh" && code != "rqen")
     return {};
   std::time_t tt = 0;
-  bool useUtc = false;
+  std::tm lt{};
+  bool haveTm = false;
   if (const char *fixed = std::getenv("SEBTYPE_PINYIN_FIXED_TIME"); fixed && *fixed) {
     char *end = nullptr;
     errno = 0;
     const long long parsed = std::strtoll(fixed, &end, 10);
-    if (errno == 0 && end != fixed && *end == '\0') {
-      tt = static_cast<std::time_t>(parsed);
-      useUtc = true;
+    if (errno == 0 && end != fixed && *end == '\0' && parsed >= 0 &&
+        parsed <= static_cast<long long>(std::numeric_limits<std::time_t>::max())) {
+      const std::time_t cand = static_cast<std::time_t>(parsed);
+      std::tm utc{};
+#ifdef _WIN32
+      const bool ok = gmtime_s(&utc, &cand) == 0;
+#else
+      const bool ok = gmtime_r(&cand, &utc) != nullptr;
+#endif
+      const int year = utc.tm_year + 1900;
+      if (ok && year >= 1970 && year <= 9999) {
+        tt = cand;
+        lt = utc;
+        haveTm = true;
+      }
     }
   }
-  if (!useUtc) {
+  if (!haveTm) {
     tt = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-  }
-  std::tm lt{};
 #ifdef _WIN32
-  if (useUtc) gmtime_s(&lt, &tt);
-  else localtime_s(&lt, &tt);
+    localtime_s(&lt, &tt);
 #else
-  if (useUtc) gmtime_r(&tt, &lt);
-  else localtime_r(&tt, &lt);
+    localtime_r(&tt, &lt);
 #endif
+  }
   const int Y = lt.tm_year + 1900;
   const int M = lt.tm_mon + 1;
   const int D = lt.tm_mday;

@@ -1905,7 +1905,7 @@ def build(args) -> None:
             denom = max(raw_corpus_uni.get(w1, 0), prev_bi_totals[id1])
             p_bi = max(cnt - 0.75, 0.25) / (denom + 5.0)
             p_u2 = word_probs[id2]
-            # Only keep bigrams that meaningfully lift over unigram backoff (exp(-1.5) ≈ 0.223)
+            # Only keep bigrams that meaningfully lift over unigram backoff (exp(-1.5) ≈ 0.223; filter below 0.30)
             lift = p_bi / max(p_u2, 1e-12)
             if lift < 0.30 and cnt < 20:
                 continue

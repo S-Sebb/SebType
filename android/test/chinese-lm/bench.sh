@@ -53,7 +53,7 @@ RUN rpm -e --nodeps \$(rpm -qa 'librime*') && dnf -y --setopt=throttle=35M insta
   if [[ ${CHINESE_PINYIN_DICT:-} ]]; then
     dict_real=$(realpath -e "$CHINESE_PINYIN_DICT") || { echo "preflight: CHINESE_PINYIN_DICT not found: $CHINESE_PINYIN_DICT" >&2; exit 1; }
     dict_dir=$(dirname "$dict_real")
-    if [[ " ${container[*]} " != *":$dict_dir "* && "$dict_dir" != "$HOME/scratch/SebType"* && "$dict_dir" != "$SCRATCH"* && "$dict_dir" != "$(pwd -P)"* ]]; then
+    if [[ " ${container[*]} " != *":$dict_dir "* && "$dict_dir" != "$HOME/scratch/SebType" && "$dict_dir" != "$HOME/scratch/SebType/"* && "$dict_dir" != "$SCRATCH" && "$dict_dir" != "$SCRATCH/"* && "$dict_dir" != "$(pwd -P)" && "$dict_dir" != "$(pwd -P)/"* ]]; then
       dict_mount=(-v "$dict_dir:$dict_dir:ro")
     fi
     CHINESE_PINYIN_DICT=$dict_real
@@ -77,6 +77,19 @@ model=${1:-}; shift || true
 options=() gen=()
 while (($#)) && [[ $1 != -- ]]; do options+=("$1"); shift; done
 (($#)) && { shift; gen=("$@"); }
+if [[ ${CHINESE_PINYIN_DICT:-} && ! -s $CHINESE_PINYIN_DICT ]]; then
+  echo "preflight: CHINESE_PINYIN_DICT not found: $CHINESE_PINYIN_DICT" >&2
+  exit 1
+fi
+if [[ $dev ]]; then
+  if [[ ${CHINESE_CORE:-} == pinyin-only && ( ! $model || ! ${CHINESE_PINYIN_DICT:-} ) ]]; then
+    echo "preflight: CHINESE_CORE=pinyin-only requires both a model and CHINESE_PINYIN_DICT" >&2
+    exit 1
+  elif [[ ${CHINESE_CORE:-} == only && ! $model ]]; then
+    echo "preflight: CHINESE_CORE=only requires a model" >&2
+    exit 1
+  fi
+fi
 mkdir -p "$out"
 rm -f "$out"/*.tsv "$out"/*.keys "$out"/*.dump
 work=$(mktemp -d "$SCRATCH/cache/chinese-bench.XXXXXX")
@@ -107,10 +120,6 @@ os.clock = function() return 0 end
 EOF
 
 read -ra pinyin_options <<< "${CHINESE_PINYIN_OPTIONS:-}"
-if [[ ${CHINESE_PINYIN_DICT:-} && ! -s $CHINESE_PINYIN_DICT ]]; then
-  echo "preflight: CHINESE_PINYIN_DICT not found: $CHINESE_PINYIN_DICT" >&2
-  exit 1
-fi
 
 if [[ $dev ]]; then sets=("$dev"/dev-*.tsv); else sets=($here/sets/*.tsv); fi
 stacks=(rime)
@@ -122,16 +131,8 @@ stacks=(rime)
 [[ $model && ${CHINESE_CORE:-} && ${CHINESE_PINYIN_DICT:-} ]] && stacks+=(pinyin-core)
 if [[ $dev ]]; then
   if [[ ${CHINESE_CORE:-} == pinyin-only ]]; then
-    if [[ ! $model || ! ${CHINESE_PINYIN_DICT:-} ]]; then
-      echo "preflight: CHINESE_CORE=pinyin-only requires both a model and CHINESE_PINYIN_DICT" >&2
-      exit 1
-    fi
     stacks=(pinyin-core)
   elif [[ ${CHINESE_CORE:-} == only ]]; then
-    if [[ ! $model ]]; then
-      echo "preflight: CHINESE_CORE=only requires a model" >&2
-      exit 1
-    fi
     stacks=(core)
     [[ ${CHINESE_PINYIN_DICT:-} ]] && stacks+=(pinyin-core)
   elif [[ ! $model && ${CHINESE_PINYIN_DICT:-} ]]; then

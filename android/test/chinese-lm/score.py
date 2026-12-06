@@ -272,6 +272,11 @@ BAR_SETS = [
 
 
 def _bar_one(path, summary, stack, base_stack, prefix=""):
+    if stack not in summary or base_stack not in summary:
+        print(
+            f"FAIL {prefix}missing stack in summary: need {stack!r} and {base_stack!r}"
+        )
+        return False
     ours, base = summary[stack], summary[base_stack]
     checks = []
     for name in BAR_SETS:

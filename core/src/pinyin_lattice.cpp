@@ -314,7 +314,7 @@ std::vector<std::vector<PinyinLattice::SylArc>> PinyinLattice::parseSyllables(st
     //    - For 1-letter spans (including exact 1-letter syllables m/n/a/e/o): allow prefix range when longer
     //      syllables start with it, so "wom"->"我们", "shenm"->"什么", "bann"->"半年", "nae"->"哪儿", "faa"->"法案"
     //      work (buildWordLattice restricts exact-1-letter partial-last to multi-syllable words; exact vowels
-    //      a/e/o pay a modest extra cost so "dia" stays "地啊" rather than expanding "a" into "迪奥").
+    //      a/e/o pay a modest extra cost so exact vowel splits compete fairly against partial-last compounds).
     if (pos + maxLen == n && maxLen >= 1 && maxLen <= 5) {
       const std::string_view sub = input.substr(pos, maxLen);
       const uint16_t exactId = dict_->findSyllable(sub);
@@ -466,11 +466,14 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
       for (const auto &sa : sylDag[f.pos]) {
         if (sa.kind == kArcInitial) continue;
         if (sa.kind == kArcSlip && (!allowSlips || f.edits + sa.edits > maxWordEdits)) continue;
-        // Limit fuzzy + slip steps inside a single multi-char word to keep fan-out tiny
+        // Allow up to maxWordEdits inside a single multi-char word (1 for normal typing, 2 for correctionsOnly).
         const uint8_t nextEdits = static_cast<uint8_t>(f.edits + sa.edits);
         const uint8_t nextDepth = static_cast<uint8_t>(f.depth + 1);
 
         if (sa.kind == kArcPartialLast) {
+          // Match Rime's sebtype_corr (enable_word_completion: false): typo corrections operate on
+          // full syllables, so short prefixes like "ho" can still recover "好" instead of matching partial "后".
+          if (correctionsOnly) continue;
           // For 1-letter exact syllables (m/n/a/e/o), only allow partial-last expansion inside
           // multi-syllable words (e.g. wom->我们, shenm->什么) so standalone a/e/o stay exact.
           if (sa.sylId != 0 && nextDepth == 1) continue;
@@ -585,10 +588,9 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
       }
     }
 
-    // 2. Abbreviation Index (2..4 consecutive Initial arcs) — also enabled for 3..4-letter correctionsOnly
-    //    (matching Rime's sebtype_corr abbrev algebra) so exact 3..4-letter abbrs (e.g. xar->小矮人) win with
-    //    0 slips instead of emitting bogus 2-edit typos, while 3-letter typos (hoa/hso/hap/wpo) still recover.
-    if (!correctionsOnly || (n >= 3 && n <= 4)) {
+    // 2. Abbreviation Index (2..4 consecutive Initial arcs) — skipped for correctionsOnly (full-span
+    //    abbreviations are handled upfront in decodeCorrections()).
+    if (!correctionsOnly) {
       struct AbbrFrame {
         size_t pos;
         uint8_t len;
@@ -1016,7 +1018,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
   // --- Pass 2: Slip lattice if Pass 1 looks suspect() ---
   if (full.empty() || isSuspect(full[0], activeInput)) {
     const auto dag2 = parseSyllables(activeInput, true);
-    const auto lattice2 = buildWordLattice(activeInput, dag2, store, true);
+    const auto lattice2 = buildWordLattice(activeInput, dag2, store, true, 1);
     auto corr = runViterbiNBest(activeInput, lattice2, 4, 2, true);
     if (!corr.empty()) {
       // Merge Pass 2 candidates ahead of fragmented Pass 1 candidates if higher scoring (never overriding exactFull)
@@ -1065,9 +1067,8 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     }
   }
 
-  // Emit full-span Viterbi/A* paths. For long multi-arc sentences (>= 5 syllables), emit the top 2 full
-  // sentences before split-aligned prefix candidates (matching Rime UX and keeping zh_lm scoring fast),
-  // then emit the remaining full-span alternatives after the prefixes.
+  // Emit full-span Viterbi/A* paths, interleaving split-aligned prefix candidates on multi-arc sentences
+  // (>= 5 syllables) so page 1 stays pickable while deferred full-span alternatives follow the prefixes.
   size_t topSyls = 0;
   if (!full.empty() && full[0].sentence) {
     bool inTok = false;
@@ -1254,7 +1255,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     }
   }
 
-  // Emit any deferred full-span sentence alternatives (beyond the top 2 interleaved ahead of split prefixes)
+  // Emit any deferred full-span sentence alternatives beyond headFull ahead of split prefixes
   if (interleavePrefix && static_cast<int>(out.size()) < maxCandidates) {
     for (size_t i = headFull; i < full.size(); ++i) pushUnique(full[i]);
   }
@@ -1294,11 +1295,65 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
 }
 
 std::vector<DecodedCandidate> PinyinLattice::decodeCorrections(std::string_view activeInput, int maxCandidates) const {
-  // Never turn 1..2-letter inputs (e.g. 2-letter abbrs wr->微软, bs->不是) into 1-char typo fixes (而/吧).
-  if (!dict_ || !dict_->valid() || activeInput.size() < 3 || maxCandidates <= 0) return {};
+  if (!dict_ || !dict_->valid() || activeInput.empty() || maxCandidates <= 0) return {};
+  const std::string compact = stripQuotes(activeInput);
+  if (compact.empty()) return {};
+  // Skip corrections when the entire input is a full-span 2..4-initial dictionary abbreviation
+  // (e.g. wr / wr' -> 微软, bs -> 不是, zhr -> 主任, wzd -> 我知道, rgzn -> 人工智能) and not a
+  // single-syllable prefix (so short prefixes like ho -> hou/hong still emit typo fixes such as 好).
+  const auto [pLo, pHi] = dict_->syllablePrefixRange(compact);
+  if (pLo > pHi) {
+    const auto dag1 = parseSyllables(activeInput, false);
+    const size_t n = activeInput.size();
+    const size_t start0 = skipQuotes(activeInput, 0);
+    struct AbbrWalk {
+      size_t pos;
+      uint8_t len;
+      uint8_t inits[4];
+    };
+    std::vector<AbbrWalk> astack;
+    astack.push_back({start0, 0, {}});
+    while (!astack.empty()) {
+      AbbrWalk aw = astack.back();
+      astack.pop_back();
+      if (aw.pos == n && aw.len >= 2) {
+        auto expandInit = [](uint8_t iid, uint8_t optsOut[2]) -> int {
+          optsOut[0] = iid;
+          if (iid == 25) { optsOut[1] = 26; return 2; }
+          if (iid == 3) { optsOut[1] = 4; return 2; }
+          if (iid == 19) { optsOut[1] = 20; return 2; }
+          return 1;
+        };
+        uint8_t opts[4][2] = {};
+        int cnt[4] = {};
+        for (int i = 0; i < aw.len; ++i) cnt[i] = expandInit(aw.inits[i], opts[i]);
+        const int combos = cnt[0] * (aw.len > 1 ? cnt[1] : 1) * (aw.len > 2 ? cnt[2] : 1) *
+                           (aw.len > 3 ? cnt[3] : 1);
+        for (int c = 0; c < combos; ++c) {
+          uint8_t seq[4] = {};
+          int rem = c;
+          for (int i = 0; i < aw.len; ++i) {
+            seq[i] = opts[i][rem % cnt[i]];
+            rem /= cnt[i];
+          }
+          const auto wids = dict_->abbrLookup(packAbbrKey(seq, aw.len));
+          if (!wids.empty() && (aw.len == 2 || dict_->wordUnigram(wids[0]) > -11.5f)) return {};
+        }
+        continue;
+      }
+      if (aw.pos >= n || aw.len >= 4) continue;
+      for (const auto &sa : dag1[aw.pos]) {
+        if (sa.kind != kArcInitial) continue;
+        AbbrWalk nxt = aw;
+        nxt.inits[nxt.len++] = sa.initId;
+        nxt.pos = sa.nextPos;
+        astack.push_back(nxt);
+      }
+    }
+  }
   const auto dag2 = parseSyllables(activeInput, true);
   // Cost-priced slip lattice (matching Rime's sebtype_corr): exact parses compete with slips on equal footing
-  // without a hard edit count cap so multi-syllable fuzzy inputs (e.g. sazupan -> 杀猪盘, zengfuzaosang -> 政府招商)
+  // without a hard edit count cap so multi-syllable fuzzy inputs (e.g. zengfuzaosang -> 政府招商)
   // decode in O(N) while clean exact inputs (e.g. daguo -> 大国, toutai -> 投胎) never emit bogus corrections.
   const auto lattice2 = buildWordLattice(activeInput, dag2, nullptr, true, 2, true);
   auto best = runViterbiNBest(activeInput, lattice2, maxCandidates, -1, false);

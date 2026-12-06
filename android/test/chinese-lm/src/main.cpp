@@ -236,7 +236,7 @@ int main(int argc, char **argv) {
     int optStart = 5;
     if (argc > 5) {
         const std::string_view a5(argv[5]);
-        if (a5.find('=') == std::string_view::npos) {
+        if (a5.ends_with(".gguf") || a5.find('=') == std::string_view::npos) {
             if (!a5.empty() && a5 != "-") modelPath = std::string(a5);
             optStart = 6;
         }

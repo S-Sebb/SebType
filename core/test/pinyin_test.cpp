@@ -1593,6 +1593,13 @@ TEST(PinyinLatticeTest, PartialLastMNNoSplitCollapseAndCleanCorrections) {
   b.addChar("不", {"bu"}, -2.2f);
   b.addChar("叫", {"jiao"}, -4.5f);
   b.addChar("个", {"ge"}, -2.6f);
+  b.addChar("微", {"wei"}, -5.2f);
+  b.addChar("软", {"ruan"}, -5.4f);
+  b.addChar("主", {"zhu"}, -4.2f);
+  b.addChar("任", {"ren"}, -4.4f);
+  b.addChar("而", {"er"}, -3.5f);
+  b.addChar("这", {"zhe"}, -2.5f);
+  b.addChar("后", {"hou"}, -3.2f);
 
   b.addWord("我们", {"wo", "men"}, -3.0f);
   b.addWord("学习", {"xue", "xi"}, -3.8f);
@@ -1605,6 +1612,8 @@ TEST(PinyinLatticeTest, PartialLastMNNoSplitCollapseAndCleanCorrections) {
   b.addWord("法国", {"fa", "guo"}, -3.8f);
   b.addWord("补觉", {"bu", "jiao"}, -6.0f);
   b.addWord("不叫", {"bu", "jiao"}, -4.0f);
+  b.addWord("微软", {"wei", "ruan"}, -5.5f);
+  b.addWord("主任", {"zhu", "ren"}, -5.0f);
 
   PinyinDict dict;
   ASSERT_TRUE(dict.openBuffer(b.build()));
@@ -1634,9 +1643,9 @@ TEST(PinyinLatticeTest, PartialLastMNNoSplitCollapseAndCleanCorrections) {
   ASSERT_FALSE(jtt.empty());
   EXPECT_EQ(jtt[0].text, "今天天");
 
-  // 3. 3-letter typos ("hoa"/"hso" -> "好") and multi-edit h-confusion ("sazupan" -> "杀猪盘") recover cleanly,
+  // 3. Short typos ("ho"/"hoa"/"hso" -> "好") and multi-edit h-confusion ("sazupan" -> "杀猪盘") recover cleanly,
   //    and every returned correction has hasSlip == true (no exact parses mixed into decodeCorrections output).
-  for (const char *typo : {"hoa", "hso"}) {
+  for (const char *typo : {"ho", "hoa", "hso"}) {
     auto c3 = lattice.decodeCorrections(typo, 4);
     ASSERT_FALSE(c3.empty()) << typo;
     EXPECT_EQ(c3[0].text, "好") << typo;
@@ -1653,12 +1662,38 @@ TEST(PinyinLatticeTest, PartialLastMNNoSplitCollapseAndCleanCorrections) {
   EXPECT_EQ(corrFuzzy[0].text, "杀猪盘");
   for (const auto &cand : corrFuzzy) EXPECT_TRUE(cand.hasSlip) << cand.text;
 
-  // 4. Clean exact dictionary word "daguo" ("大国") and 2-letter abbrs ("wr") do NOT emit bogus corrections
+  // 4. Clean exact word "daguo" and full-span abbreviations ("wr", "wr'", "zhr") do NOT emit bogus corrections
   EXPECT_TRUE(lattice.decodeCorrections("daguo", 4).empty());
   EXPECT_TRUE(lattice.decodeCorrections("wr", 4).empty());
+  EXPECT_TRUE(lattice.decodeCorrections("wr'", 4).empty());
+  EXPECT_TRUE(lattice.decodeCorrections("zhr", 4).empty());
 
   // 5. Synthetic 个-split skips non-verb prefix "不" ("不叫" -> not "不个叫"), keeping "补个觉" first
   auto bgj = lattice.decode("bugejiao", nullptr, 5, false);
   ASSERT_FALSE(bgj.empty());
   EXPECT_EQ(bgj[0].text, "补个觉");
+
+  // 6. Out-of-range SEBTYPE_PINYIN_FIXED_TIME falls back cleanly to a valid 4-digit year for date/time triggers
+  {
+    TempDir tmp("fixed_time_overflow");
+    const std::string dictPath = writeDictFile(tmp.path, makeStandardTestDict());
+    auto engine = makePinyin({dictPath, 0, 0, tmp.str(), false});
+    ASSERT_TRUE(engine->available());
+    const char *prev = std::getenv("SEBTYPE_PINYIN_FIXED_TIME");
+    std::string prevVal = prev ? prev : "";
+#ifdef _WIN32
+    _putenv_s("SEBTYPE_PINYIN_FIXED_TIME", "9223372036854775807");
+#else
+    setenv("SEBTYPE_PINYIN_FIXED_TIME", "9223372036854775807", 1);
+#endif
+    auto rq = engine->tryTyping("rq", 8, Field::Text);
+#ifdef _WIN32
+    _putenv_s("SEBTYPE_PINYIN_FIXED_TIME", prevVal.c_str());
+#else
+    if (prev) setenv("SEBTYPE_PINYIN_FIXED_TIME", prevVal.c_str(), 1);
+    else unsetenv("SEBTYPE_PINYIN_FIXED_TIME");
+#endif
+    const std::regex validDate(R"(\d{4}-\d\d-\d\d)");
+    EXPECT_TRUE(std::ranges::any_of(rq, [&](const Candidate &c) { return std::regex_match(c.text, validDate); }));
+  }
 }
