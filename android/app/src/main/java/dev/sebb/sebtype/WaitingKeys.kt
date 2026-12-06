@@ -26,8 +26,8 @@ class WaitingKeys(
     /** Keys fed that waited for Rime's start, not only behind an edit: a count for the log, which tests read */
     private val fedForRime: (Int) -> Unit,
 ) {
-    /** A key, with what the keyboard knew when it was tapped: [userShift], the user's Shift (KeyboardView.typedWithUserShift). */
-    class Key(val code: Code, val text: String, val x: Int, val y: Int, val userShift: Boolean?)
+    /** A key, with what the keyboard knew when it was tapped: [userShift] and [timeMs] (uptime ms at tap). */
+    class Key(val code: Code, val text: String, val x: Int, val y: Int, val userShift: Boolean?, val timeMs: Long = 0L)
 
     private class Action(val run: () -> Unit)
 
@@ -49,7 +49,7 @@ class WaitingKeys(
         if (feeding) return false
         // Delete too waits in order: a Space before it may have committed a word it deletes from. The globe
         // waits its turn: what was typed before it goes in, in the language it was typed in.
-        if (key.code !in listOf(Code.TEXT, Code.SPACE, Code.ENTER, Code.DELETE, Code.GLOBE)) return false
+        if (key.code !in listOf(Code.TEXT, Code.T9, Code.T9_MODE, Code.SPACE, Code.ENTER, Code.DELETE, Code.GLOBE)) return false
         if (queue.isEmpty() && !switching) {
             val letter = key.code == Code.TEXT && key.text.length == 1 && key.text[0].isLetter() && key.text[0].code < 0x80
             if (!chineseStarting || !letter) return false

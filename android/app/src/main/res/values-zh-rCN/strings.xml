@@ -16,6 +16,8 @@
     <string name="key_more_symbols">更多符号</string>
     <string name="key_digits">数字</string>
     <string name="key_letters">字母</string>
+    <string name="key_t9_mode">T9 预测模式，点按切换为多击 ABC</string>
+    <string name="key_abc_mode">多击 ABC 模式，点按切换为 T9 预测</string>
     <string name="key_language">下一种语言</string>
     <!-- TalkBack: what a double tap and hold on a key does (#283) -->
     <string name="key_alternates">显示替代字符</string>

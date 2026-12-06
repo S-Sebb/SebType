@@ -53,6 +53,10 @@ public:
                              std::vector<float> *asTyped = nullptr, bool typedKept = false,
                              float *typedEnd = nullptr, PieceScores *pieceScores = nullptr);
 
+    // Plain-context log probability of each word in WORDS following CONTEXT (no typo hint), including its
+    // word-ending probability. Used for 9-key / T9 disambiguation where all candidates match the same keys.
+    std::vector<float> scoreInContext(const std::string &context, const std::vector<std::string> &words);
+
     // The part of CONTEXT both read: its last line, the last 150 to 300 characters of it from a word's start,
     // starting where the last call's window started while that leaves 150 to 300 characters (#359).
     std::string window(const std::string &context) const;

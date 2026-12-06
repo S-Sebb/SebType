@@ -158,6 +158,13 @@ fun LanguagesScreen(nav: Nav) = Screen(stringResource(R.string.sebtype_settings_
 
     SectionTag("English")
     Card {
+        val enLayout by Prefs.flow(context, Prefs.ENGLISH_LAYOUT).collectAsState(Prefs[Prefs.ENGLISH_LAYOUT])
+        var pickEnLayout by remember { mutableStateOf(false) }
+        NavItem(
+            stringResource(R.string.sebtype_settings_layout),
+            stringResource(if (enLayout == Prefs.LAYOUT_9KEY) R.string.sebtype_settings_layout_9key else R.string.sebtype_settings_layout_qwerty),
+        ) { pickEnLayout = true }
+        if (pickEnLayout) LayoutDialog(enLayout, { Prefs.set(context, Prefs.ENGLISH_LAYOUT, it) }) { pickEnLayout = false }
         PrefSwitch(stringResource(R.string.sebtype_settings_autocorrect), option = Prefs.AUTOCORRECT)
         PrefSwitch(stringResource(R.string.sebtype_settings_capitalise), option = Prefs.CAPITALISE)
         PrefSwitch(stringResource(R.string.sebtype_settings_double_space), option = Prefs.DOUBLE_SPACE_PERIOD)
@@ -184,6 +191,35 @@ fun LanguagesScreen(nav: Nav) = Screen(stringResource(R.string.sebtype_settings_
             "Japanese", "HalfWidthSpace", false)
         NavItem(stringResource(R.string.sebtype_settings_my_words), stringResource(R.string.sebtype_settings_my_words_ja)) { nav.go("words/ja") }
     }
+}
+
+/** Per-language 26-key QWERTY vs 9-key (T9 / 九宫格) layout picker (#739). */
+@Composable
+private fun LayoutDialog(current: String, onSelect: (String) -> Unit, close: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text(stringResource(R.string.sebtype_settings_layout)) },
+        text = {
+            Column {
+                listOf(
+                    Prefs.LAYOUT_QWERTY to R.string.sebtype_settings_layout_qwerty,
+                    Prefs.LAYOUT_9KEY to R.string.sebtype_settings_layout_9key,
+                ).forEach { (id, labelRes) ->
+                    Row(
+                        Modifier.fillMaxWidth().selectable(current == id) {
+                            onSelect(id)
+                            close()
+                        }.padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = current == id, onClick = null)
+                        Text(stringResource(labelRes), fontSize = 17.sp, modifier = Modifier.padding(start = 16.dp))
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = close) { Text(stringResource(android.R.string.cancel)) } },
+    )
 }
 
 /** Fuzzy pinyin's checklist: each pair of sounds that may be typed for one another. */

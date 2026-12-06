@@ -22,10 +22,17 @@ import org.json.JSONObject
  * The three languages share one letters page, so their keys are in the same places by construction (#10).
  * A row may set `height` in rows (the number row is 0.9 of one).
  */
-class Layout(val name: String, val rows: List<Row>) {
+class Layout(
+    val name: String,
+    val rows: List<Row>,
+    /** Whether this page is a 9-key (T9 / 九宫格) layout with a left sidebar slot (#739). */
+    val nineKey: Boolean = false,
+    val sidebarWidth: Float = 0f,
+    val sidebarRows: Int = 0,
+) {
     class Row(val keys: List<Key>, val height: Float)
 
-    enum class Code { TEXT, GAP, SHIFT, DELETE, SYMBOLS, SYMBOLS2, DIGITS, LETTERS, GLOBE, KEYBOARDS, SPACE, ENTER }
+    enum class Code { TEXT, T9, T9_MODE, GAP, SHIFT, DELETE, SYMBOLS, SYMBOLS2, DIGITS, LETTERS, GLOBE, KEYBOARDS, SPACE, ENTER }
 
     class Key(
         val code: Code,
@@ -36,9 +43,11 @@ class Layout(val name: String, val rows: List<Row>) {
         val more: List<Key>,
         val currency: Boolean,
         val pink: Boolean = false,
+        /** Secondary letter group on a 9-key T9 key (e.g. "abc", "pqrs", "' @"). */
+        val sub: String? = null,
     ) {
-        /** Shift, delete and the page and language keys: pink. Enter: berry. Letters, space: cream. */
-        val function get() = code != Code.TEXT && code != Code.SPACE && code != Code.ENTER
+        /** Shift, delete and the page and language keys: pink. Enter: berry. Letters, T9 keys, space: cream. */
+        val function get() = code != Code.TEXT && code != Code.T9 && code != Code.SPACE && code != Code.ENTER
     }
 
     companion object {
@@ -50,12 +59,19 @@ class Layout(val name: String, val rows: List<Row>) {
         }
 
         fun parse(name: String, json: String, lang: String): Layout {
-            val rows = JSONObject(json).getJSONArray("rows")
-            return Layout(name, (0 until rows.length()).map { i ->
-                val row = rows.get(i)
-                if (row is JSONArray) Row(keys(row, lang), 1f)
-                else (row as JSONObject).let { Row(keys(it.getJSONArray("keys"), lang), it.optDouble("height", 1.0).toFloat()) }
-            })
+            val root = JSONObject(json)
+            val rows = root.getJSONArray("rows")
+            return Layout(
+                name,
+                (0 until rows.length()).map { i ->
+                    val row = rows.get(i)
+                    if (row is JSONArray) Row(keys(row, lang), 1f)
+                    else (row as JSONObject).let { Row(keys(it.getJSONArray("keys"), lang), it.optDouble("height", 1.0).toFloat()) }
+                },
+                nineKey = root.optBoolean("nineKey", false),
+                sidebarWidth = root.optDouble("sidebarWidth", 0.0).toFloat(),
+                sidebarRows = root.optInt("sidebarRows", 0),
+            )
         }
 
         private fun keys(array: JSONArray, lang: String) = (0 until array.length()).map { key(array.get(it), lang) }
@@ -76,6 +92,7 @@ class Layout(val name: String, val rows: List<Row>) {
                 o.optJSONArray("more")?.let { keys(it, lang) } ?: emptyList(),
                 o.optBoolean("currency"),
                 o.optBoolean("pink"),
+                o.optString("sub").ifEmpty { null },
             )
         }
     }

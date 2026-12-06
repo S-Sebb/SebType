@@ -682,6 +682,66 @@ std::vector<float> Model::score(const std::string &context, const std::string &t
     return out;
 }
 
+std::vector<float> Model::scoreInContext(const std::string &context, const std::vector<std::string> &words) {
+    std::vector<float> out(words.size(), 0.0f);
+    if (words.empty()) return out;
+    const std::string folded = fold(context);
+    const bool shouted = shoutedText(folded);
+    const std::vector<int> prefix = contextTokens(shouted ? lower(folded) : context);
+    const float *logits = advance(prefix);
+    const Row start = row(logits);
+
+    std::vector<std::vector<int>> pieces(words.size());
+    for (size_t i = 0; i < words.size(); i++) {
+        for (size_t pos = 0; pos <= words[i].size();) {
+            const size_t space = std::min(words[i].find(' ', pos), words[i].size());
+            std::string w = fold(words[i].substr(pos, space - pos));
+            if (shouted) w = lower(std::move(w));
+            const auto part = tokenize(w, false);
+            pieces[i].insert(pieces[i].end(), part.begin(), part.end());
+            pos = space + 1;
+        }
+        if (pieces[i].empty()) {
+            out[i] = -INFINITY;
+        } else {
+            out[i] = logSoftmax(logits, pieces[i][0], start);
+        }
+    }
+
+    // Score followers in chunks of MAX_BRANCHES so large candidate lists never exceed n_seq_max.
+    for (size_t base = 0; base < words.size(); base += MAX_BRANCHES) {
+        dropBranches();
+        const size_t count = std::min<size_t>(MAX_BRANCHES, words.size() - base);
+        std::vector<std::vector<int>> followers(count);
+        std::vector<std::vector<bool>> read(count);
+        for (size_t k = 0; k < count; k++) {
+            const auto &p = pieces[base + k];
+            if (p.empty()) continue;
+            followers[k] = p;
+            read[k].assign(p.size(), true);
+        }
+        const auto index = branch(followers, {}, read);
+        std::map<int, Row> rows;
+        for (size_t k = 0; k < count; k++) {
+            const auto &p = pieces[base + k];
+            if (p.empty()) continue;
+            for (size_t j = 1; j < p.size(); j++) {
+                const int at = index[k][j - 1];
+                const float *after = branchLogits(at);
+                auto it = rows.find(at);
+                if (it == rows.end()) it = rows.emplace(at, row(after)).first;
+                out[base + k] += logSoftmax(after, p[j], it->second);
+            }
+            const int endAt = index[k][p.size() - 1];
+            const float *after = branchLogits(endAt);
+            auto it = rows.find(endAt);
+            if (it == rows.end()) it = rows.emplace(endAt, row(after)).first;
+            out[base + k] += it->second.end;
+        }
+    }
+    return out;
+}
+
 std::vector<std::string> rankedWords(const std::string &typed, const std::vector<Candidate> &candidates) {
     std::vector<std::string> words;
     for (const Candidate &c : candidates)

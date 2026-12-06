@@ -47,8 +47,8 @@ struct Layout {
 // What the text field takes, as a touch keyboard learns it from the field (the PCs type in Text).
 // Plain: a field that wants no suggestions (URLs, e-mail addresses), where 中文 types letters.
 enum class Field { Text, Plain, Number, Phone, Password };
-// Mozc's request for the keys on screen: kana (romaji), letters or symbols.
-enum class Keys { Kana, Letters, Symbols };
+// Keyboard mode on screen: kana (romaji), letters (26-key QWERTY), symbols, or 9-key (T9 / 九宫格).
+enum class Keys { Kana, Letters, Symbols, NineKey };
 // What a touch keyboard does to the field's text around a commit, in characters: the text to delete
 // around the cursor first (Mozc's deletion range; on the PCs too, after 日本語's undo of a commit), and where the cursor goes after it (0: after the
 // commit; -n: n characters back, as Mozc puts it inside a pair of brackets; +n: n on, over a space already there).

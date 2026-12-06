@@ -54,9 +54,11 @@ import kotlin.math.roundToInt
 open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBar.Listener, ActionRow.Listener,
     ActionsPanel.Listener, EmojiPanel.Listener, ModesPanel.Listener, ResizeFrame.Listener {
     private companion object {
-        val ENGLISH_KEYS = setOf(Code.TEXT, Code.SPACE, Code.ENTER, Code.DELETE)
+        val ENGLISH_KEYS = setOf(Code.TEXT, Code.T9, Code.SPACE, Code.ENTER, Code.DELETE)
         /** Enough of the text before the cursor to tell where a sentence starts */
         const val SHIFT_CONTEXT = 64
+        /** core/'s sebtype::mod::Shift bit for capitalised 9-key (T9) taps (#739) */
+        const val MOD_SHIFT = 1
     }
 
     private enum class Page(val file: String) { LETTERS("letters"), SYMBOLS("symbols"), SYMBOLS2("symbols2"), DIGITS("digits") }
@@ -81,7 +83,9 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     private lateinit var autofill: AutofillStrip
     private lateinit var keysRow: LinearLayout
     private lateinit var side: SideStrip
+    private lateinit var keyboardBox: FrameLayout
     private lateinit var keyboard: KeyboardView
+    private lateinit var nineKeySidebar: NineKeySidebar
     private lateinit var grid: CandidateGrid
     private lateinit var actions: ActionsPanel
     private lateinit var emoji: EmojiPanel
@@ -107,6 +111,23 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     private var shown = Panel.NONE
     private var expanded = false
     private var state: NativeState? = null
+    /** Multi-tap ABC fallback mode on the 9-key English keyboard (#739). */
+    private var t9MultiTap = false
+    private val multiTap = NineKeyMultiTap()
+    /** Incremented on every multi-tap reset so replayed keys after a cursor move never backspace. */
+    private var multiTapGen = 0
+    /** Engine-thread uppercase flag for the active ABC multi-tap cycle (resolved against engineText). */
+    private var engineMultiTapUpper = false
+
+    private fun resetMultiTap() {
+        multiTap.reset()
+        multiTapGen++
+    }
+
+    /** Whether English is currently using the 9-key (T9) layout for this field (#739). */
+    private val englishNineKey: Boolean
+        get() = lang == ENGLISH && kind.pad == null && kind.field != NativeCore.FIELD_PASSWORD &&
+            Prefs[Prefs.ENGLISH_LAYOUT] == Prefs.LAYOUT_9KEY
 
     private val incognito get() = prefs.getBoolean("incognito", false)
     /** The action bar stays open, or closed, from one field to the next */
@@ -145,6 +166,8 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     /** The list [emojiShown] was named with */
     private var emojiFor: List<String>? = null
     private var keysSent: Int? = null
+    /** Whether core/ currently has KEYS_NINE_KEY enabled for English (avoids poking idle Mozc on QWERTY). */
+    private var englishNineKeySent = false
 
     /** English's results and the keys they are for (#280) */
     private val keys = Keys()
@@ -175,9 +198,13 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             if (views) refresh()
         }
         // From English's worker: the model's strip for the word being typed (#310), or next words for the
-        // text so far. A word's letters are in the field already, so only the strip changes.
+        // text so far. In 26-key QWERTY the word's letters are in the field already; in 9-key T9 the LM's
+        // re-ranking may change the top candidate shown in the preedit (#739).
         NativeCore.onEnglishReady = Runnable {
-            post({ state() }) { if (views && lang == ENGLISH) show(it, applyText = it.preedit.isEmpty()) }
+            post({ state().recorded() }) {
+                if (views && lang == ENGLISH)
+                    show(it, applyText = it.preedit.isEmpty() || (englishNineKey && it.preedit != state?.preedit))
+            }
         }
         // From 中文's model (#264): its order and candidates for what is typed, or next words after a commit.
         // Rime's list showed already; only the list changes. A callback can come after Rime stopped (idle, a
@@ -212,6 +239,26 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         bar = CandidateBar(this, texts, this)
         autofill = AutofillStrip(this)
         keyboard = KeyboardView(this, popups, this)
+        nineKeySidebar = NineKeySidebar(this) { _, text -> onKey(Code.TEXT, text, -1, -1) }.apply { visibility = View.GONE }
+        keyboard.onSidebarBounds = { rect ->
+            val left = rect.left
+            val top = rect.top
+            val w = rect.width().coerceAtLeast(0)
+            val h = rect.height().coerceAtLeast(0)
+            nineKeySidebar.post {
+                val lp = nineKeySidebar.layoutParams as FrameLayout.LayoutParams
+                if (lp.width != w || lp.height != h || lp.leftMargin != left || lp.topMargin != top) {
+                    lp.width = w
+                    lp.height = h
+                    lp.leftMargin = left
+                    lp.topMargin = top
+                    nineKeySidebar.layoutParams = lp
+                }
+            }
+        }
+        keyboardBox = FrameLayout(this)
+        keyboardBox.addView(keyboard, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        keyboardBox.addView(nineKeySidebar, FrameLayout.LayoutParams(0, 0, android.view.Gravity.TOP or android.view.Gravity.START))
         side = SideStrip(this, texts, { onSwapSide() }) { onMode(Mode.STANDARD) }
         grid = CandidateGrid(this) { onCandidate(it) }
         actions = ActionsPanel(this, texts, this)
@@ -228,7 +275,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         // Hidden until refresh() shows it, so a new input view with resizing on (a rotation) hides the keys too.
         frame = ResizeFrame(this, texts, this).apply { visibility = View.GONE }
         keysRow = LinearLayout(this)
-        keysRow.addView(keyboard, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        keysRow.addView(keyboardBox, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         keysRow.addView(side, LinearLayout.LayoutParams(0, MATCH_PARENT, 0f))
         content = KeysFrame(this)
         content.addView(keysRow, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -301,6 +348,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         editor.start(info, kind)
         keys.forget()
         waiting.cancel()
+        resetMultiTap()
         state = null
     }
 
@@ -309,10 +357,12 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         // The window's insets again for a view the window already had: one dispatched before the view
         // came into the window never reaches it, and an unchanged inset isn't dispatched again (#472).
         ViewCompat.requestApplyInsets(root)
+        resetMultiTap()
         if (!restarting) {
             page = Page.LETTERS
             shown = Panel.NONE
             expanded = false
+            t9MultiTap = false
             keyboard.setShift(KeyboardView.Shift.OFF) // Caps Lock ends with its field, as today's does
             // A held key or 🌐 list ends with its field, also when the page stays (setPage then keeps them). The same
             // field restarted keeps them: a spurious restartInput mustn't end the finger's gesture.
@@ -353,6 +403,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             keyboard.cancelTouches() // a held key or TalkBack's 🌐 list doesn't outlive the keyboard
         }
         waiting.cancel()
+        resetMultiTap()
         Engines.inUse(lang, false)
         Engines.saveJapanese()
         Sync.onKeyboardHidden(this)
@@ -361,6 +412,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
     override fun onFinishInput() {
         super.onFinishInput()
+        resetMultiTap()
         NativeCore.drain() // the results still to come land in this field
         if (composing) NativeCore.post { clear().recorded() }
         editor.finishComposing()
@@ -374,8 +426,12 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         val external = fieldEditor.selectionChanged(newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         // The keys type into a search: what they typed isn't in the field.
         if (searching != null) return
+        if (external || editor.movedInside >= 0) resetMultiTap()
         // The user moved the cursor away: what was being typed stays as it is in the field.
-        if (external && composing) {
+        // In 9-key T9, moving the cursor inside the composing word also finishes the composition so Backspace
+        // edits at the new cursor position instead of popping the last T9 tap (#739).
+        val finishT9Inside = !external && englishNineKey && composing && editor.movedInside >= 0
+        if ((external && composing) || finishT9Inside) {
             editor.finishComposing()
             post({ clear().recorded() }) { show(it, applyText = false) }
         }
@@ -388,7 +444,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         // the cursor went into; a move inside the word being typed moves its cursor.
         if (lang == CHINESE && toEngine && external) chineseContext()
         if (lang == ENGLISH && toEngine) {
-            if (external) englishContext()
+            if (external || finishT9Inside) englishContext()
             else if (editor.movedInside >= 0) {
                 val preedit = state?.preedit.orEmpty()
                 val chars = preedit.codePointCount(0, minOf(editor.movedInside, preedit.length))
@@ -530,7 +586,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     /** Keys held back from the engine while 中文 starts or an edit waits for it, and the edits ([WaitingKeys], #351). */
     private val waiting = WaitingKeys(
         ready = { kind.pad != null || !chineseStarting },
-        feed = { dispatch(it.code, it.text, it.x, it.y, it.userShift) },
+        feed = { dispatch(it.code, it.text, it.x, it.y, it.userShift, it.timeMs) },
         fedForRime = { Log.w(Engines.TAG, "Fed $it keys that waited for Rime") },  // a count only, never typed text
     )
 
@@ -538,23 +594,42 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
     override fun onKey(code: Code, text: String, x: Int, y: Int) {
         val userShift = keyboard.typedWithUserShift
-        if (waiting.hold(WaitingKeys.Key(code, text, x, y, userShift), kind.pad == null && chineseStarting)) return refresh()
-        dispatch(code, text, x, y, userShift)
+        val nowMs = android.os.SystemClock.uptimeMillis()
+        if (waiting.hold(WaitingKeys.Key(code, text, x, y, userShift, nowMs), kind.pad == null && chineseStarting)) return refresh()
+        dispatch(code, text, x, y, userShift, nowMs)
     }
 
-    /** A key as tapped, now or when it stops waiting: [userShift], the user's Shift when it was tapped. */
-    private fun dispatch(code: Code, text: String, x: Int, y: Int, userShift: Boolean?) {
-        if (lang == ENGLISH && toEngine && code in ENGLISH_KEYS) english(code, text, x, y, userShift)
+    /** A key as tapped, now or when it stops waiting: [userShift], the user's Shift; [timeMs], tap uptime ms. */
+    private fun dispatch(code: Code, text: String, x: Int, y: Int, userShift: Boolean?, timeMs: Long) {
+        if (lang == ENGLISH && toEngine && code in ENGLISH_KEYS) english(code, text, x, y, userShift, timeMs)
         else when (code) {
-            Code.TEXT -> type(withoutEnglishShift(text, userShift))
-            Code.SPACE -> whileComposing(NativeCore.charSym(' '.code)) { editor.commit(" ") }
-            Code.ENTER -> whileComposing(NativeCore.XK_Return) { editor.enter() }
-            Code.DELETE -> whileComposing(NativeCore.XK_BackSpace) { editor.deleteBefore() }
-            Code.SYMBOLS -> setPage(if (page != Page.SYMBOLS) Page.SYMBOLS else Page.LETTERS)
-            Code.SYMBOLS2 -> setPage(Page.SYMBOLS2)
-            Code.DIGITS -> setPage(Page.DIGITS)
-            Code.LETTERS -> setPage(Page.LETTERS)
-            Code.GLOBE -> globe()
+            Code.TEXT -> { resetMultiTap(); type(withoutEnglishShift(text, userShift)) }
+            Code.T9 -> {
+                val targetEditor = editor
+                val upper = userShift == true || (userShift == null && keyboard.shift != KeyboardView.Shift.OFF)
+                val step = text.firstOrNull()?.let { multiTap.tap(it, upper, timeMs, target = targetEditor) }
+                if (step != null) {
+                    if (step.replacePrevious) NativeCore.after { if (editor === targetEditor) editor.deleteBefore() }
+                    commit(step.text)
+                }
+            }
+            Code.T9_MODE -> {
+                if (field() != NativeCore.FIELD_TEXT) return
+                t9MultiTap = !t9MultiTap
+                resetMultiTap()
+                refresh()
+            }
+            Code.SPACE -> { resetMultiTap(); whileComposing(NativeCore.charSym(' '.code)) { editor.commit(" ") } }
+            Code.ENTER -> { resetMultiTap(); whileComposing(NativeCore.XK_Return) { editor.enter() } }
+            Code.DELETE -> {
+                resetMultiTap()
+                whileComposing(NativeCore.XK_BackSpace) { editor.deleteBefore() }
+            }
+            Code.SYMBOLS -> { resetMultiTap(); setPage(if (page != Page.SYMBOLS) Page.SYMBOLS else Page.LETTERS) }
+            Code.SYMBOLS2 -> { resetMultiTap(); setPage(Page.SYMBOLS2) }
+            Code.DIGITS -> { resetMultiTap(); setPage(Page.DIGITS) }
+            Code.LETTERS -> { resetMultiTap(); setPage(Page.LETTERS) }
+            Code.GLOBE -> { resetMultiTap(); globe() }
             Code.KEYBOARDS -> onPickKeyboard()
             Code.SHIFT, Code.GAP -> {}
         }
@@ -602,34 +677,129 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
      * (a digit, a symbol, Enter, Delete with no word typed) does what it does after the engine committed the
      * word being typed. On the engine thread too, after the keys before it (#241).
      */
-    private fun english(code: Code, text: String, x: Int, y: Int, userShift: Boolean?) {
+    private fun english(code: Code, text: String, x: Int, y: Int, userShift: Boolean?, timeMs: Long) {
+        val targetEditor = editor
+        // Compute multi-tap step once before keys.type so a reread replay never double-advances the cycle (#739).
+        val multiTapStep = if (code == Code.T9 && (t9MultiTap || field() != NativeCore.FIELD_TEXT)) {
+            val digit = text.firstOrNull() ?: return
+            // Omit digits from multi-tap in normal text fields so cycling never splits/learns a word fragment
+            // (digits remain available via long-press and the 1 2 / 3 4 key). Casing is resolved on the engine
+            // thread against engineText for consistency with T9 auto-caps.
+            multiTap.tap(digit, upper = false, nowMs = timeMs, includeDigit = field() != NativeCore.FIELD_TEXT, target = targetEditor) ?: return
+        } else {
+            resetMultiTap()
+            null
+        }
+        val tapGen = multiTapGen
         // Sent again if the field changes before its result comes (#280)
-        keys.type { key -> english(key, code, text, x, y, userShift) }
+        keys.type { key -> english(key, code, text, x, y, userShift, multiTapStep, tapGen, targetEditor) }
     }
 
-    private fun english(key: Keys.Key, code: Code, text: String, x: Int, y: Int, userShift: Boolean?) {
+    private fun english(key: Keys.Key, code: Code, text: String, x: Int, y: Int, userShift: Boolean?,
+                        multiTapStep: NineKeyMultiTap.Step? = null, tapGen: Int = 0, targetEditor: Editor = editor) {
         /**
          * [sym] to the engine; if it doesn't take it, [otherwise] in the field, where [typed] goes on the
          * engine thread's copy of the text (null: Delete's character comes off).
          */
-        fun send(sym: () -> Int, typed: String?, otherwise: () -> Unit) {
+        fun send(sym: () -> Int, typed: String?, mods: () -> Int = { 0 }, otherwise: () -> Unit) {
             englishKeysAhead.incrementAndGet()
             post({
                 englishKeysAhead.decrementAndGet()
                 val s = sym()
-                (if (x >= 0) keyAt(s, 0, x, y) else key(s, 0)).recorded().also { if (!it.taken) engineText.typed(typed) }
+                val m = mods()
+                (if (x >= 0) keyAt(s, m, x, y) else key(s, m)).recorded().also { if (!it.taken) engineText.typed(typed) }
             }, key) {
                 // What the key does when the engine doesn't take it goes in as checked with the engine's edit
                 show(it, then = if (!it.taken) otherwise else null)
             }
             // The key's text shows first; its suggestions follow, unless another key is on its way (#310).
-            post({ if (englishKeysAhead.get() == 0) settle() else null }) { if (it != null) show(it, applyText = false) }
+            post({ if (englishKeysAhead.get() == 0) settle()?.recorded() else null }) {
+                if (it != null) show(it, applyText = englishNineKey && it.preedit != state?.preedit)
+            }
         }
         when (code) {
+            Code.T9 -> {
+                if (multiTapStep != null) {
+                    val caps = if (Prefs[Prefs.CAPITALISE]) targetEditor.capsFlags else 0
+                    val baseChar = multiTapStep.text[0]
+                    val replace = multiTapStep.replacePrevious && tapGen == multiTapGen && editor === targetEditor
+                    var outText = multiTapStep.text
+                    if (field() != NativeCore.FIELD_TEXT) {
+                        englishKeysAhead.incrementAndGet()
+                        post({
+                            englishKeysAhead.decrementAndGet()
+                            if (replace) {
+                                key(NativeCore.XK_BackSpace, 0)
+                                engineText.typed(null)
+                            } else {
+                                engineMultiTapUpper = when (userShift) {
+                                    true -> true
+                                    false -> false
+                                    null -> caps != 0 && shouldCapitalise(engineText.toString(), caps)
+                                }
+                            }
+                            outText = if (engineMultiTapUpper && baseChar.isLetter()) baseChar.uppercaseChar().toString() else baseChar.toString()
+                            key(NativeCore.charSym(outText.codePointAt(0)), 0).recorded().also { if (!it.taken) engineText.typed(outText) }
+                        }, key) {
+                            show(it, then = if (!it.taken) {
+                                {
+                                    if (replace && editor === targetEditor) editor.deleteBefore()
+                                    editor.commit(outText)
+                                }
+                            } else null)
+                        }
+                        return
+                    }
+                    // Replace the previous letter atomically inside the engine's composition so cursor moves
+                    // or replays can never delete unrelated text outside the composition.
+                    englishKeysAhead.incrementAndGet()
+                    post({
+                        englishKeysAhead.decrementAndGet()
+                        val doReplace = replace && engineComposing
+                        if (doReplace) {
+                            key(NativeCore.XK_BackSpace, 0)
+                        } else {
+                            engineMultiTapUpper = when (userShift) {
+                                true -> true
+                                false -> false
+                                null -> caps != 0 && shouldCapitalise(engineText.toString(), caps)
+                            }
+                        }
+                        outText = if (engineMultiTapUpper && baseChar.isLetter()) baseChar.uppercaseChar().toString() else baseChar.toString()
+                        key(NativeCore.charSym(outText.codePointAt(0)), 0).recorded().also { if (!it.taken) engineText.typed(outText) }
+                    }, key) {
+                        show(it, then = if (!it.taken) { { editor.commit(outText) } } else null)
+                    }
+                    post({ if (englishKeysAhead.get() == 0) settle()?.recorded() else null }) {
+                        if (it != null) show(it, applyText = englishNineKey && it.preedit != state?.preedit)
+                    }
+                    return
+                }
+                val digit = text.firstOrNull() ?: return
+                val caps = if (Prefs[Prefs.CAPITALISE]) editor.capsFlags else 0
+                var shifted = false
+                send(
+                    sym = {
+                        shifted = when (userShift) {
+                            true -> true
+                            false -> false
+                            null -> caps != 0 && shouldCapitalise(engineText.toString(), caps)
+                        }
+                        NativeCore.charSym(digit.code)
+                    },
+                    typed = text,
+                    mods = { if (shifted) MOD_SHIFT else 0 },
+                ) { editor.commit(text) }
+            }
             Code.TEXT -> {
                 val cp = text.codePointAt(0)
                 if (Character.charCount(cp) != text.length) return post({ flush().recorded() }, key) {
                     show(it, then = { editor.commit(text) })
+                }
+                // A literal digit 2-9 from a long-press popup or the number row while on 9-key must not be
+                // interpreted as a T9 predictive key press (#739).
+                if (englishNineKey && page == Page.LETTERS && cp in '2'.code..'9'.code) {
+                    return post({ flush().recorded() }, key) { show(it, then = { editor.commit(text) }) }
                 }
                 if (!Character.isLetter(cp)) return send({ NativeCore.charSym(cp) }, text) { editor.commit(text) }
                 // The field's capital, by the text this letter follows once the keys before it are in
@@ -670,6 +840,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
     private fun switchTo(next: Int) {
         if (next == lang) return
+        resetMultiTap()
         NativeCore.drain() // what the keys before typed shows in this language
         // English's word stays as it shows, and a word reopened was the field's text already (#280). 中文's and
         // 日本語's letters go in as typed (#492): phizz, not its pinyin or kana. Shown before the switch, as the
@@ -707,6 +878,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
     /** The space bar's swipe: in 中文's and 日本語's composition the engine's cursor, elsewhere the field's. */
     override fun onCursor(by: Int) = waiting.run {
+        resetMultiTap()
         val english = lang == ENGLISH
         val sym = if (by < 0) NativeCore.XK_Left else NativeCore.XK_Right
         val asked = keys.ask()
@@ -727,6 +899,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
     /** Delete's swipe: what is being typed goes (English's word is kept, as typed), then whole words. */
     override fun onDeleteWords(words: Int, done: Boolean) = waiting.run {
+        resetMultiTap()
         val english = lang == ENGLISH
         val asked = keys.ask()
         NativeCore.post({ if (engineComposing) (if (english) flush() else clear()).recorded() else null }) { st ->
@@ -793,21 +966,39 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     private fun refresh() {
         if (!views) return
         val code = when (lang) { CHINESE -> "zh"; JAPANESE -> "ja"; else -> "en" }
-        val layout = Layout.load(this, kind.pad ?: page.file, code)
+        val nineKeyPage = page == Page.LETTERS && englishNineKey
+        val layoutFile = kind.pad ?: if (nineKeyPage) "letters_9key" else page.file
+        val layout = Layout.load(this, layoutFile, code)
         // The number row shows over the letters; the other pages keep the keyboard as tall (#531).
         val numbers = if ((kind.numberRow || Prefs[Prefs.NUMBER_ROW]) && kind.pad == null) Layout.load(this, "numbers", code) else null
         val fillRows = if (numbers == null) 0f else rowsHeight(Layout.load(this, Page.LETTERS.file, code).rows + numbers.rows)
         keyboard.setPage(layout, numbers?.takeIf { page == Page.LETTERS }, if (lang == ENGLISH) "$" else "¥", fillRows)
+        val multiTapActive = nineKeyPage && (t9MultiTap || field() != NativeCore.FIELD_TEXT)
+        keyboard.t9MultiTap = multiTapActive
+        keyboard.t9ModeLocked = nineKeyPage && field() != NativeCore.FIELD_TEXT
         keyboard.spaceLabel = name(lang)
         keyboard.quickSwitch = Prefs[Prefs.QUICK_SWITCH]
+        if (layout.nineKey) {
+            nineKeySidebar.show(NineKeySidebar.ENGLISH_PUNCTUATION)
+            nineKeySidebar.visibility = View.VISIBLE
+        } else {
+            nineKeySidebar.visibility = View.GONE
+        }
         if (lang == JAPANESE) {
             val keys = if (page == Page.LETTERS) NativeCore.KEYS_KANA else NativeCore.KEYS_SYMBOLS
             val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
             val sent = keys * 2 + if (landscape) 1 else 0
             if (sent != keysSent) {
                 keysSent = sent
+                englishNineKeySent = false
                 NativeCore.post { setKeys(keys, landscape) }
             }
+        } else if (lang == ENGLISH && nineKeyPage != englishNineKeySent) {
+            englishNineKeySent = nineKeyPage
+            keysSent = null
+            val keys = if (nineKeyPage) NativeCore.KEYS_NINE_KEY else NativeCore.KEYS_LETTERS
+            val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            NativeCore.post { setKeys(keys, landscape) }
         }
 
         val st = state
@@ -848,9 +1039,10 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         val clip = clipboard.quickClip?.takeIf { !composing && kind.pad == null && searching == null && !secretField }
         bar.removeCallbacks(refreshClip)
         if (clip != null) bar.postDelayed(refreshClip, 5_000)
-        val style = when (lang) {
-            ENGLISH -> CandidateBar.Style.SLOTS
-            JAPANESE -> CandidateBar.Style.WIDE_FIRST
+        val style = when {
+            lang == ENGLISH && englishNineKey && composing -> CandidateBar.Style.CELLS
+            lang == ENGLISH -> CandidateBar.Style.SLOTS
+            lang == JAPANESE -> CandidateBar.Style.WIDE_FIRST
             else -> CandidateBar.Style.CELLS
         }
         bar.show(candidates, composing, style, lang == ENGLISH && composing && st?.selected == 0, barOpen, chip, notice,
@@ -925,7 +1117,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         keyboard.heightScale = heightScale
         keyboard.split = m == Mode.SPLIT
         val oneHanded = m == Mode.ONE_HANDED
-        (keyboard.layoutParams as LinearLayout.LayoutParams).weight = if (oneHanded) Mode.ONE_HANDED_WIDTH else 1f
+        (keyboardBox.layoutParams as LinearLayout.LayoutParams).weight = if (oneHanded) Mode.ONE_HANDED_WIDTH else 1f
         (side.layoutParams as LinearLayout.LayoutParams).weight = if (oneHanded) 1 - Mode.ONE_HANDED_WIDTH else 0f
         side.visibility = if (oneHanded) View.VISIBLE else View.GONE
         // The strip on the side the keys aren't
@@ -1126,6 +1318,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     // --- The bar, the action bar and the panels ---
 
     override fun onCandidate(index: Int) = waiting.run {
+        resetMultiTap()
         expanded = false
         val emoji = emojiAt
         if (emoji < 0 || index < emoji) return@run post({ selectCandidate(index).recorded() }) { show(it) }
@@ -1204,6 +1397,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
      * ([Editor.engineUndo]). Any other edit in 日本語 ends Mozc's undo: it would delete by where its commit was.
      */
     private fun finishTyping(undo: Boolean = false, then: () -> Unit) = waiting.switch { finish ->
+        resetMultiTap()
         // As the keys typed before it left the language and field: it may run after them (#351)
         val language = lang
         val asked = keys.ask()
@@ -1309,7 +1503,9 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         val panel = shown
         // At once, not once the engine has finished: Rime may get ready in between and take them (#351).
         waiting.cancel()
+        resetMultiTap()
         finishTyping {
+            resetMultiTap()
             searching = panel
             search.clear()
             editor = searchEditor
@@ -1339,7 +1535,9 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         if (searching == null) return
         // At once, as in onSearch
         waiting.cancel()
+        resetMultiTap()
         finishTyping {
+            resetMultiTap()
             searching = null
             editor = fieldEditor
             kind = FieldKind.of(currentInputEditorInfo)

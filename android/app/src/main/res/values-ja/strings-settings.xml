@@ -22,6 +22,9 @@
     <string name="sebtype_settings_globe_ja">日本語</string>
     <string name="sebtype_settings_zh_engine">雾凇拼音（rime-ice）</string>
     <string name="sebtype_settings_ja_engine">Mozc ローマ字入力</string>
+    <string name="sebtype_settings_layout">キーボードレイアウト</string>
+    <string name="sebtype_settings_layout_qwerty">26キー（QWERTY）</string>
+    <string name="sebtype_settings_layout_9key">9キー（T9）</string>
     <string name="sebtype_settings_autocorrect">自動修正</string>
     <string name="sebtype_settings_capitalise">文頭を大文字にする</string>
     <string name="sebtype_settings_double_space">スペース 2 回でピリオドを入力</string>
