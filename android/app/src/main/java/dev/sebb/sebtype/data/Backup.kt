@@ -47,7 +47,8 @@ object Backup {
     fun fileName(time: Long) = "SebTypeSettings_${java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.ROOT).format(time)}.backup"
 
     suspend fun export(context: Context, out: OutputStream, clipboard: Boolean) = withContext(Dispatchers.IO) {
-        // What Rime and Mozc hold in memory goes to their files first.
+        // What 中文 and Mozc hold in memory goes to their files first.
+        Engines.saveChineseSync()
         Engines.saveJapanese()
         ZipOutputStream(out.buffered()).use { zip ->
             fun put(name: String, bytes: ByteArray) {
@@ -133,11 +134,27 @@ object Backup {
             // 中文 set up again on the backup's data, or the originals go back (with it stopped once more).
             whileStopped(context, stop) {
                 // installation.yaml (never in a backup) stays: it is this phone's.
-                dirs.forEach { (prefix, dir) -> swap.replace(dir.first, dir.second, if (prefix == "rime/user/") setOf("installation.yaml") else emptySet()) }
+                dirs.forEach { (prefix, dir) ->
+                    swap.replace(dir.first, dir.second, if (prefix == "rime/user/") setOf("installation.yaml") else emptySet())
+                    // Re-run Rime migration if the restored folder came from a v0.3.x backup.
+                    if (prefix == "rime/user/") RimeMigration.resetMarker(dir.second)
+                }
                 if (clipboard != null) {
                     swap.replaceFile(clipboard, File(context.filesDir, CLIPBOARD))
                     File(from, CLIPBOARD_FILES).takeIf { it.isDirectory }?.let { swap.replace(it, File(context.filesDir, "clipboardfiles")) }
                 }
+            }
+            // Keep fuzzy pinyin in sync between sebtype.conf and Prefs.FUZZY when restoring v0.3.x or v0.4.x backups.
+            Engines.configure(context)
+            val confFuzzy = Engines.settingValue("Chinese", "Fuzzy").orEmpty()
+            val migratedFuzzy = if (confFuzzy.isEmpty()) {
+                prefs?.get(Prefs.FUZZY.key)?.let(ChineseData.Fuzzy::of).orEmpty().ifEmpty {
+                    File(Engines.userDir(context), "rime_ice.custom.yaml").takeIf { it.isFile }
+                        ?.let { RimeMigration.parseFuzzyFromRimeCustomYaml(it.readText()) }.orEmpty()
+                }
+            } else emptySet()
+            if (migratedFuzzy.isNotEmpty()) {
+                Engines.replaceSettings(context, "${Engines.settingsFile(context).takeIf { it.isFile }?.readText().orEmpty()}[Chinese]\nFuzzy=${ChineseData.Fuzzy.confValue(migratedFuzzy)}\n")
             }
         } catch (e: Throwable) {
             if (swap.pending) runCatching { whileStopped(context, stop) { swap.rollback() } }.onFailure { Log.w(TAG, "Putting the phone's data back", it) }
@@ -148,6 +165,10 @@ object Backup {
             throw e
         }
         swap.commit()
+        val effectiveFuzzy = Engines.settingValue("Chinese", "Fuzzy").orEmpty()
+        if (effectiveFuzzy.isNotEmpty()) {
+            Prefs.set(context, Prefs.FUZZY, ChineseData.Fuzzy.names(ChineseData.Fuzzy.of(effectiveFuzzy)))
+        }
         PersonalWords.refreshMozc(context)
         Log.w(TAG, "Imported a settings backup")
     }
@@ -172,7 +193,7 @@ object Backup {
             }
         }
         when (langs[0]) {
-            NativeCore.CHINESE -> Engines.whileChineseStopped(context, redeploy = true, block = inner, done = { ready ->
+            NativeCore.CHINESE -> Engines.whileChineseStopped(context, block = inner, done = { ready ->
                 if (failure == null && !ready) failure = IOException("中文 didn't start on the restored data")
                 done.countDown()
             })

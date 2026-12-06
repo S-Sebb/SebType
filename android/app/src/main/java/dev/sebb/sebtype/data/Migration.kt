@@ -65,12 +65,23 @@ object Migration {
     )
 
     /**
-     * Once the options are read: today's fuzzy pinyin was its own, Rime gets it as SebType's schema patch;
-     * the action bar's buttons, the keyboard's mode and height and the recent emoji move to the keyboard's.
+     * Once the options are read: migrates legacy DataStore fuzzy pinyin (`Prefs.FUZZY`) into `sebtype.conf`
+     * (`[Chinese] Fuzzy=...`) for `PinyinEngine`, and moves today's action bar buttons, keyboard mode/height,
+     * and recent emoji to the keyboard's SharedPreferences.
      */
     suspend fun afterOptions(context: Context) {
-        val fuzzy = ChineseData.Fuzzy.of(Prefs[Prefs.FUZZY])
-        if (fuzzy.isNotEmpty() && !ChineseData.patchFile(context).exists()) ChineseData.setFuzzy(context, fuzzy)
+        val prefFuzzy = ChineseData.Fuzzy.of(Prefs[Prefs.FUZZY])
+        val legacyYaml = File(Engines.userDir(context), "rime_ice.custom.yaml")
+        val fuzzy = prefFuzzy.ifEmpty {
+            legacyYaml.takeIf { it.isFile }?.let { RimeMigration.parseFuzzyFromRimeCustomYaml(it.readText()) }.orEmpty()
+        }
+        if (fuzzy.isNotEmpty()) {
+            Engines.configure(context)
+            if (Engines.settingValue("Chinese", "Fuzzy").isNullOrEmpty()) {
+                ChineseData.setFuzzy(context, fuzzy)
+                if (prefFuzzy.isEmpty()) Prefs.set(context, Prefs.FUZZY, ChineseData.Fuzzy.names(fuzzy))
+            }
+        }
 
         val old = Prefs.current
         val legacy = listOf(OLD_ACTIONS, OLD_EMOJI, *OLD_SIZES.values.toTypedArray()).filter { it in old }

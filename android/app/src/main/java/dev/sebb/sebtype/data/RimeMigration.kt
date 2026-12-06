@@ -1,0 +1,691 @@
+package dev.sebb.sebtype.data
+
+import android.content.Context
+import android.util.Log
+import dev.sebb.sebtype.Engines
+import dev.sebb.sebtype.core.ChineseWordSync
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+
+/**
+ * One-time, idempotent upgrade migration from v0.3.x Rime (`librime` + `rime-ice`) user files to SebType's
+ * own zero-GPL `PinyinEngine` (`PinyinStore`, #564):
+ *
+ * - `rime_ice.userdb/` (LevelDB `.ldb`/`.sst` SSTables + `.log` WAL, uncompressed or Snappy-compressed),
+ *   `rime_ice.userdb.txt`, and `sync/<own>/rime_ice.userdb.txt` -> `zh_learned.tsv`
+ * - `custom_phrase.txt` (lines after `# SebType: My words`) -> `zh_my_words.tsv`
+ * - `sebtype_words.dict.yaml` -> `zh_user_words.tsv`
+ * - Removes dead Rime caches (`no_backup/rime/` and `rime/user/build/`)
+ *
+ * Pure Kotlin (zero LevelDB/Snappy native dependencies) so `librime` and all of its dependencies can be
+ * removed from Android completely while preserving every user's learned words and custom phrases.
+ */
+object RimeMigration {
+    private const val TAG = "SebType"
+    const val MARKER = ".sebtype-zh-migrated"
+    const val ZH_LEARNED_HEADER = "# SebType zh_learned 1\n"
+    const val EARLIEST_TIME = 1577836800L // 2020-01-01, matching core/src/pinyin_store.h
+    private const val LEGACY_PHRASES = "custom_phrase.txt"
+    private const val MY_WORDS_MARKER = "# SebType: My words"
+    private const val LEGACY_WORD_LIST = "sebtype_words.dict.yaml"
+    private const val MAX_SNAPPY_OUT = 64 * 1024 * 1024
+
+    data class LearnedEntry(
+        val code: String,
+        val text: String,
+        val commits: Int,
+        val lastTime: Long,
+        val deleted: Boolean = false,
+    )
+
+    /** Migrates [Engines.userDir] once and drops dead `no_backup/rime` cache. Safe to call repeatedly. */
+    fun migrateIfNeeded(context: Context): Boolean {
+        val app = context.applicationContext
+        return migrateUserDir(Engines.userDir(app), File(app.noBackupFilesDir, "rime"))
+    }
+
+    /** Clears the migration marker so a restored legacy backup runs through migration on next startup. */
+    fun resetMarker(userDir: File) {
+        File(userDir, MARKER).delete()
+    }
+
+    /**
+     * Migrates legacy Rime files inside [userDir] into `PinyinStore`'s files, once per [MARKER].
+     * Returns true if migration ran (false if already migrated).
+     */
+    fun migrateUserDir(
+        userDir: File,
+        legacySharedDir: File? = null,
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ): Boolean {
+        val marker = File(userDir, MARKER)
+        if (marker.isFile) return false
+        userDir.mkdirs()
+
+        // 1. My words: custom_phrase.txt -> zh_my_words.tsv
+        val myWordsFile = File(userDir, ChineseData.MY_WORDS)
+        val legacyPhrases = File(userDir, LEGACY_PHRASES)
+        if (!myWordsFile.isFile && legacyPhrases.isFile) {
+            val words = parseLegacyCustomPhrases(legacyPhrases.readText())
+            if (words != null) {
+                ChineseWordSync.replace(myWordsFile, formatMyWords(words).toByteArray())
+            }
+        }
+
+        // 2. Imported word list: sebtype_words.dict.yaml -> zh_user_words.tsv
+        val userWordsFile = File(userDir, ChineseData.USER_WORDS)
+        val legacyWordList = File(userDir, LEGACY_WORD_LIST)
+        if (!userWordsFile.isFile && legacyWordList.isFile) {
+            val normalized = normalizeLineEndings(legacyWordList.readText())
+            ChineseWordSync.replace(userWordsFile, normalized.toByteArray())
+        }
+
+        // 3. Learned words: rime_ice.userdb/ + rime_ice.userdb.txt + sync/<own>/rime_ice.userdb.txt -> zh_learned.tsv
+        // Skip if zh_learned.forgotten already exists so forgotten words are never resurrected.
+        val forgottenFile = File(userDir, "zh_learned.forgotten")
+        if (!forgottenFile.isFile) {
+            val migrated = LinkedHashMap<Pair<String, String>, LearnedEntry>()
+            fun collect(entries: List<LearnedEntry>) {
+                for (e in entries) {
+                    if (e.deleted || e.commits <= 0) continue
+                    val key = e.code to e.text
+                    val prev = migrated[key]
+                    if (prev == null) {
+                        migrated[key] = e
+                    } else {
+                        migrated[key] = prev.copy(
+                            commits = maxOf(prev.commits, e.commits),
+                            lastTime = maxOf(prev.lastTime, e.lastTime),
+                        )
+                    }
+                }
+            }
+
+            // Read LevelDB directory first
+            val dbDir = File(userDir, "rime_ice.userdb")
+            if (dbDir.isDirectory) {
+                runCatching {
+                    val raw = readLevelDb(dbDir)
+                    val entries = ArrayList<LearnedEntry>(raw.size)
+                    for ((k, v) in raw) {
+                        val tab = k.indexOf('\t')
+                        if (tab <= 0 || tab >= k.length - 1) continue
+                        val code = k.substring(0, tab)
+                        val text = k.substring(tab + 1)
+                        parseRimeEntry(code, text, v, nowSec)?.let { entries += it }
+                    }
+                    collect(entries)
+                }.onFailure { logWarn("Reading legacy rime_ice.userdb failed: ${it.message}") }
+            }
+
+            // Read text userdb if present
+            val textDb = File(userDir, "rime_ice.userdb.txt")
+            if (textDb.isFile) {
+                runCatching { collect(parseRimeUserdbText(textDb.readText(), nowSec)) }
+                    .onFailure { logWarn("Reading legacy rime_ice.userdb.txt failed: ${it.message}") }
+            }
+
+            // Read this device's own sync snapshot if present
+            val ownId = readInstallationId(userDir)
+            if (ownId != null) {
+                val ownSnap = File(userDir, "sync/$ownId/rime_ice.userdb.txt")
+                if (ownSnap.isFile) {
+                    runCatching { collect(parseRimeUserdbText(ownSnap.readText(), nowSec)) }
+                        .onFailure { logWarn("Reading own sync rime_ice.userdb.txt failed: ${it.message}") }
+                }
+            }
+
+            if (migrated.isNotEmpty()) {
+                val learnedFile = File(userDir, ChineseData.LEARNED)
+                val existing = if (learnedFile.isFile) parseLearnedTsv(learnedFile.readText()) else emptyList()
+                val merged = mergeLearnedEntries(existing, migrated.values.toList(), overwriteExisting = false)
+                ChineseWordSync.replace(learnedFile, formatLearnedTsv(merged).toByteArray())
+            }
+        }
+
+        // Write marker atomically only after all data migrations succeeded.
+        ChineseWordSync.replace(marker, "1\n".toByteArray())
+
+        // Best-effort cleanup of dead Rime caches (~50+ MB on upgraded phones).
+        legacySharedDir?.takeIf { it.exists() }?.deleteRecursively()
+        File(userDir, "build").takeIf { it.isDirectory }?.deleteRecursively()
+        return true
+    }
+
+    /** Extracts user's My words after `# SebType: My words` in legacy `custom_phrase.txt`, or null if marker absent. */
+    fun parseLegacyCustomPhrases(text: String): List<ChineseWord>? {
+        val lines = text.lines()
+        if (MY_WORDS_MARKER !in lines) return null
+        return lines.dropWhile { it != MY_WORDS_MARKER }.drop(1).mapNotNull { line ->
+            val f = line.split('\t')
+            if (f.size >= 2 && f[0].isNotBlank() && f[1].isNotBlank()) ChineseWord(f[0].trim(), f[1].trim()) else null
+        }
+    }
+
+    fun formatMyWords(words: List<ChineseWord>): String = buildString {
+        appendLine(MY_WORDS_MARKER)
+        words.forEach { appendLine("${it.word}\t${it.pinyin}") }
+    }
+
+    fun normalizeLineEndings(text: String): String = text.replace("\r\n", "\n").replace('\r', '\n')
+
+    /** Parses a single Rime userdb entry (`code`, `text`, `"c=N d=D t=T"`). Returns null for deleted/invalid entries. */
+    fun parseRimeEntry(codeRaw: String, textRaw: String, meta: String, nowSec: Long): LearnedEntry? {
+        val code = cleanCode(codeRaw)
+        val text = textRaw.trim()
+        if (code.isEmpty() || text.isEmpty() || hasControlChar(code) || hasControlChar(text)) return null
+        var commits = 0L
+        var tick = 0L
+        for (tok in meta.trim().split(' ')) {
+            when {
+                tok.startsWith("c=") -> commits = tok.substring(2).toLongOrNull() ?: commits
+                tok.startsWith("t=") -> tick = tok.substring(2).toLongOrNull() ?: tick
+            }
+        }
+        if (commits <= 0L) return null
+        val clampedNow = maxOf(nowSec, EARLIEST_TIME + 1L)
+        val normTime = if (tick >= EARLIEST_TIME) minOf(tick, clampedNow)
+        else minOf(EARLIEST_TIME + maxOf(1L, tick), clampedNow)
+        return LearnedEntry(
+            code = code,
+            text = text,
+            commits = commits.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(),
+            lastTime = normTime,
+            deleted = false,
+        )
+    }
+
+    /** Parses Rime's `rime_ice.userdb.txt` snapshot format into [LearnedEntry] list. */
+    fun parseRimeUserdbText(content: String, nowSec: Long): List<LearnedEntry> {
+        val out = ArrayList<LearnedEntry>()
+        for (rawLine in content.lineSequence()) {
+            val line = rawLine.trimEnd('\r')
+            if (line.isEmpty() || line[0] == '#' || line[0] == '\u0001') continue
+            val t1 = line.indexOf('\t')
+            if (t1 <= 0) continue
+            val t2 = line.indexOf('\t', t1 + 1)
+            if (t2 < 0) continue
+            parseRimeEntry(line.substring(0, t1), line.substring(t1 + 1, t2), line.substring(t2 + 1), nowSec)
+                ?.let { out += it }
+        }
+        return out
+    }
+
+    /** Parses SebType's `zh_learned.tsv` format (matching `core/src/pinyin_store.cpp`). */
+    fun parseLearnedTsv(content: String): List<LearnedEntry> {
+        val out = ArrayList<LearnedEntry>()
+        for (rawLine in content.lineSequence()) {
+            val line = rawLine.trimEnd('\r')
+            if (line.isEmpty() || line[0] == '#') continue
+            val f = line.split('\t')
+            if (f.size < 5) continue
+            val code = cleanCode(f[0])
+            val text = f[1]
+            val commits = f[2].toLongOrNull() ?: continue
+            val lastTime = f[3].toLongOrNull() ?: continue
+            val del = f[4].toLongOrNull() ?: continue
+            if (code.isEmpty() || text.isEmpty() || hasControlChar(code) || hasControlChar(text)) continue
+            out += LearnedEntry(
+                code = code,
+                text = text,
+                commits = commits.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+                lastTime = lastTime,
+                deleted = del != 0L,
+            )
+        }
+        return out
+    }
+
+    /** Formats [entries] in `PinyinStore`'s canonical sorted `zh_learned.tsv` format. */
+    fun formatLearnedTsv(entries: Collection<LearnedEntry>): String = buildString {
+        append(ZH_LEARNED_HEADER)
+        entries.sortedWith(compareBy<LearnedEntry>({ it.code }, { it.text })).forEach { e ->
+            append(e.code).append('\t')
+                .append(e.text).append('\t')
+                .append(e.commits).append('\t')
+                .append(e.lastTime).append('\t')
+                .append(if (e.deleted) '1' else '0').append('\n')
+        }
+    }
+
+    /**
+     * Merges [incoming] into [existing].
+     * - When [overwriteExisting] is false (upgrade migration): existing entries always win (including tombstones),
+     *   and only missing `(code, text)` entries are added.
+     * - When [overwriteExisting] is true (manual file import): sums commits and keeps the latest timestamp for
+     *   alive entries; a non-deleted incoming entry revives a tombstone if its timestamp is newer.
+     */
+    fun mergeLearnedEntries(
+        existing: List<LearnedEntry>,
+        incoming: List<LearnedEntry>,
+        overwriteExisting: Boolean,
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ): List<LearnedEntry> {
+        val map = LinkedHashMap<Pair<String, String>, LearnedEntry>()
+        for (e in existing) {
+            val key = e.code to e.text
+            val prev = map[key]
+            if (prev == null || e.lastTime >= prev.lastTime) map[key] = e
+        }
+        val clampedNow = maxOf(nowSec, EARLIEST_TIME + 1L)
+        for (raw in incoming) {
+            if (raw.deleted || raw.commits <= 0) continue
+            val e = raw.copy(lastTime = raw.lastTime.coerceIn(EARLIEST_TIME, clampedNow))
+            val key = e.code to e.text
+            val prev = map[key]
+            if (prev == null) {
+                map[key] = e
+            } else if (overwriteExisting) {
+                if (prev.deleted) {
+                    if (e.lastTime > prev.lastTime) map[key] = e
+                } else {
+                    val sum = (prev.commits.toLong() + e.commits.toLong()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                    map[key] = prev.copy(commits = sum, lastTime = maxOf(prev.lastTime, e.lastTime))
+                }
+            }
+        }
+        return map.values.toList()
+    }
+
+    /** Parses legacy `rime_ice.custom.yaml` fuzzy rules back into [ChineseData.Fuzzy] pairs (for v0.3.x backup restore). */
+    fun parseFuzzyFromRimeCustomYaml(yaml: String): Set<ChineseData.Fuzzy> {
+        val out = LinkedHashSet<ChineseData.Fuzzy>()
+        val rules = mapOf(
+            "derive/^zh/z/" to ChineseData.Fuzzy.Z_ZH,
+            "derive/^ch/c/" to ChineseData.Fuzzy.C_CH,
+            "derive/^sh/s/" to ChineseData.Fuzzy.S_SH,
+            "derive/^n/l/" to ChineseData.Fuzzy.L_N,
+            "derive/^f/h/" to ChineseData.Fuzzy.F_H,
+            "derive/^r/l/" to ChineseData.Fuzzy.R_L,
+            "derive/^k/g/" to ChineseData.Fuzzy.K_G,
+            "derive/ang$/an/" to ChineseData.Fuzzy.AN_ANG,
+            "derive/eng$/en/" to ChineseData.Fuzzy.EN_ENG,
+            "derive/ing$/in/" to ChineseData.Fuzzy.IN_ING,
+            "derive/iang$/ian/" to ChineseData.Fuzzy.IAN_IANG,
+            "derive/uang$/uan/" to ChineseData.Fuzzy.UAN_UANG,
+        )
+        for (line in yaml.lineSequence()) {
+            val trimmed = line.trim().removePrefix("-").trim()
+            rules[trimmed]?.let { out += it }
+        }
+        return out
+    }
+
+    internal fun readInstallationId(userDir: File): String? {
+        val file = File(userDir, "installation.yaml").takeIf { it.isFile } ?: return null
+        val device = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+        return file.readLines()
+            .firstNotNullOfOrNull { Regex("""installation_id:\s*"?([^"\s]+)"?""").find(it)?.groupValues?.get(1) }
+            ?.takeIf { device.matches(it) }
+    }
+
+    private fun cleanCode(raw: String): String =
+        raw.trim().split(' ').filter { it.isNotEmpty() }.joinToString(" ")
+
+    private fun hasControlChar(s: String): Boolean = s.any { it == '\t' || it == '\n' || it == '\r' || it == '\u0000' }
+
+    private fun logWarn(msg: String) {
+        runCatching { Log.w(TAG, msg) }
+    }
+
+    // --- Minimal pure-Kotlin read-only LevelDB reader (MANIFEST + .ldb/.sst + .log + Snappy) ---
+
+    private const val LEVELDB_MAGIC = -0x24b88adb747f04a9L // 0xdb4775248b80fb57UL as signed Long
+    private const val WAL_BLOCK_SIZE = 32768
+
+    private class Versioned(val seq: Long, val deleted: Boolean, val value: ByteArray)
+
+    /**
+     * Reads all live, non-metadata key/value pairs from a LevelDB directory [dbDir] (e.g. `rime_ice.userdb/`).
+     * Supports both uncompressed blocks (Android v0.3.x) and Snappy-compressed blocks (PC backups), honors
+     * `CURRENT`/`MANIFEST-*` live file sets when present, and replays active `.log` WAL files with tombstones.
+     */
+    fun readLevelDb(dbDir: File): Map<String, String> {
+        if (!dbDir.isDirectory) return emptyMap()
+        val manifest = readManifest(dbDir)
+        val entries = HashMap<String, Versioned>()
+
+        fun record(userKeyBytes: ByteArray, seq: Long, deleted: Boolean, valueBytes: ByteArray) {
+            if (userKeyBytes.isEmpty() || userKeyBytes[0] == 1.toByte()) return // skip Rime metadata keys (\x01...)
+            val key = String(userKeyBytes, Charsets.UTF_8)
+            val prev = entries[key]
+            if (prev == null || seq >= prev.seq) {
+                entries[key] = Versioned(seq, deleted, valueBytes)
+            }
+        }
+
+        val files = dbDir.listFiles().orEmpty()
+        // 1. Read SSTables (.ldb / .sst)
+        val sstFiles = files.filter { f ->
+            if (!f.isFile) return@filter false
+            val num = fileNumberOf(f.name, ".ldb") ?: fileNumberOf(f.name, ".sst") ?: return@filter false
+            manifest == null || num in manifest.liveTables
+        }.sortedBy { it.name }
+        for (sst in sstFiles) {
+            runCatching { readSstFile(sst.readBytes(), ::record) }
+        }
+
+        // 2. Read WAL (.log) files
+        val logFiles = files.filter { f ->
+            if (!f.isFile) return@filter false
+            val num = fileNumberOf(f.name, ".log") ?: return@filter false
+            manifest == null || num >= manifest.logNumber || num == manifest.prevLogNumber
+        }.sortedBy { fileNumberOf(it.name, ".log") ?: Long.MAX_VALUE }
+        for (log in logFiles) {
+            runCatching { readWalFile(log.readBytes(), ::record) }
+        }
+
+        val out = LinkedHashMap<String, String>(entries.size)
+        for ((k, v) in entries) {
+            if (!v.deleted) out[k] = String(v.value, Charsets.UTF_8)
+        }
+        return out
+    }
+
+    private class ManifestState(val liveTables: Set<Long>, val logNumber: Long, val prevLogNumber: Long)
+
+    private fun fileNumberOf(name: String, suffix: String): Long? =
+        if (name.endsWith(suffix)) name.removeSuffix(suffix).toLongOrNull() else null
+
+    private fun readManifest(dbDir: File): ManifestState? {
+        val current = File(dbDir, "CURRENT").takeIf { it.isFile }?.readText()?.trim() ?: return null
+        if (current.isEmpty() || '/' in current || '\\' in current || ".." in current) return null
+        val manifestFile = File(dbDir, current).takeIf { it.isFile } ?: return null
+        val records = readWalRecords(manifestFile.readBytes())
+        if (records.isEmpty()) return null
+
+        val live = HashSet<Long>()
+        var logNumber = 0L
+        var prevLogNumber = 0L
+        var parsedAny = false
+        for (rec in records) {
+            val r = Reader(rec)
+            while (r.hasMore()) {
+                val tag = r.readVarint32() ?: break
+                when (tag) {
+                    1 -> r.readLengthPrefixed() ?: break // kComparator
+                    2 -> { logNumber = r.readVarint64() ?: break; parsedAny = true } // kLogNumber
+                    3, 4 -> r.readVarint64() ?: break // kNextFileNumber, kLastSequence
+                    5 -> { // kCompactPointer: level + slice
+                        r.readVarint32() ?: break
+                        r.readLengthPrefixed() ?: break
+                    }
+                    6 -> { // kDeletedFile: level + fileNumber
+                        r.readVarint32() ?: break
+                        val num = r.readVarint64() ?: break
+                        live.remove(num)
+                        parsedAny = true
+                    }
+                    7 -> { // kNewFile: level + number + size + smallest + largest
+                        r.readVarint32() ?: break
+                        val num = r.readVarint64() ?: break
+                        r.readVarint64() ?: break
+                        r.readLengthPrefixed() ?: break
+                        r.readLengthPrefixed() ?: break
+                        live.add(num)
+                        parsedAny = true
+                    }
+                    9 -> { prevLogNumber = r.readVarint64() ?: break; parsedAny = true } // kPrevLogNumber
+                    else -> break // unknown tag: stop parsing this VersionEdit record
+                }
+            }
+        }
+        return if (parsedAny) ManifestState(live, logNumber, prevLogNumber) else null
+    }
+
+    private fun readSstFile(data: ByteArray, onEntry: (ByteArray, Long, Boolean, ByteArray) -> Unit) {
+        if (data.size < 48) return
+        val magic = readLittleLong(data, data.size - 8)
+        if (magic != LEVELDB_MAGIC) return
+
+        val footer = Reader(data, data.size - 48, data.size - 8)
+        // Skip metaindex handle, read index handle
+        footer.readVarint64() ?: return
+        footer.readVarint64() ?: return
+        val indexOff = footer.readVarint64() ?: return
+        val indexSize = footer.readVarint64() ?: return
+        val indexBlock = readSstBlock(data, indexOff, indexSize) ?: return
+
+        iterateSstBlock(indexBlock) { _, handleBytes ->
+            val hr = Reader(handleBytes)
+            val off = hr.readVarint64() ?: return@iterateSstBlock
+            val sz = hr.readVarint64() ?: return@iterateSstBlock
+            val dataBlock = readSstBlock(data, off, sz) ?: return@iterateSstBlock
+            iterateSstBlock(dataBlock) { internalKey, value ->
+                if (internalKey.size < 8) return@iterateSstBlock
+                val userKey = internalKey.copyOf(internalKey.size - 8)
+                val trailer = readLittleLong(internalKey, internalKey.size - 8)
+                val type = (trailer and 0xFFL).toInt()
+                val seq = trailer ushr 8
+                if (type == 0 || type == 1) onEntry(userKey, seq, type == 0, value)
+            }
+        }
+    }
+
+    private fun readSstBlock(data: ByteArray, offset: Long, size: Long): ByteArray? {
+        if (offset < 0 || size < 0 || offset > data.size || size > data.size - offset) return null
+        val start = offset.toInt()
+        val len = size.toInt()
+        if (start + len + 5 > data.size) return null
+        val raw = data.copyOfRange(start, start + len)
+        return when (data[start + len].toInt() and 0xFF) {
+            0 -> raw
+            1 -> snappyUncompress(raw)
+            else -> null
+        }
+    }
+
+    private fun iterateSstBlock(block: ByteArray, onEntry: (ByteArray, ByteArray) -> Unit) {
+        if (block.size < 4) return
+        val numRestarts = readLittleInt(block, block.size - 4)
+        if (numRestarts < 0) return
+        val limitLong = block.size.toLong() - 4L - numRestarts.toLong() * 4L
+        if (limitLong < 0L || limitLong > block.size.toLong()) return
+        val r = Reader(block, 0, limitLong.toInt())
+        var prevKey = ByteArray(0)
+        while (r.hasMore()) {
+            val shared = r.readVarint32() ?: break
+            val nonShared = r.readVarint32() ?: break
+            val valueLen = r.readVarint32() ?: break
+            if (shared < 0 || nonShared < 0 || valueLen < 0 || shared > prevKey.size) break
+            val delta = r.readBytes(nonShared) ?: break
+            val value = r.readBytes(valueLen) ?: break
+            val key = ByteArray(shared + nonShared)
+            System.arraycopy(prevKey, 0, key, 0, shared)
+            System.arraycopy(delta, 0, key, shared, nonShared)
+            prevKey = key
+            onEntry(key, value)
+        }
+    }
+
+    private fun readWalRecords(data: ByteArray): List<ByteArray> {
+        val out = ArrayList<ByteArray>()
+        var blockStart = 0
+        val frag = ByteArrayOutputStream()
+        var inFrag = false
+        while (blockStart < data.size) {
+            val blockEnd = minOf(blockStart + WAL_BLOCK_SIZE, data.size)
+            var pos = blockStart
+            while (pos + 7 <= blockEnd) {
+                // Header: 4B crc, 2B length LE, 1B type
+                val len = (data[pos + 4].toInt() and 0xFF) or ((data[pos + 5].toInt() and 0xFF) shl 8)
+                val type = data[pos + 6].toInt() and 0xFF
+                if (type == 0 && len == 0) break // zero-padded tail
+                if (pos + 7 + len > blockEnd) break
+                when (type) {
+                    1 -> { // FULL
+                        inFrag = false
+                        frag.reset()
+                        out += data.copyOfRange(pos + 7, pos + 7 + len)
+                    }
+                    2 -> { // FIRST
+                        frag.reset()
+                        frag.write(data, pos + 7, len)
+                        inFrag = true
+                    }
+                    3 -> { // MIDDLE
+                        if (inFrag) frag.write(data, pos + 7, len)
+                    }
+                    4 -> { // LAST
+                        if (inFrag) {
+                            frag.write(data, pos + 7, len)
+                            out += frag.toByteArray()
+                            frag.reset()
+                            inFrag = false
+                        }
+                    }
+                }
+                pos += 7 + len
+            }
+            blockStart += WAL_BLOCK_SIZE
+        }
+        return out
+    }
+
+    private fun readWalFile(data: ByteArray, onEntry: (ByteArray, Long, Boolean, ByteArray) -> Unit) {
+        for (batch in readWalRecords(data)) {
+            if (batch.size < 12) continue
+            var seq = readLittleLong(batch, 0)
+            val count = readLittleInt(batch, 8)
+            if (count < 0) continue
+            val r = Reader(batch, 12, batch.size)
+            for (i in 0 until count) {
+                if (!r.hasMore()) break
+                val type = r.readByte() ?: break
+                when (type) {
+                    1 -> { // Put
+                        val key = r.readLengthPrefixed() ?: break
+                        val value = r.readLengthPrefixed() ?: break
+                        onEntry(key, seq, false, value)
+                    }
+                    0 -> { // Delete
+                        val key = r.readLengthPrefixed() ?: break
+                        onEntry(key, seq, true, ByteArray(0))
+                    }
+                    else -> break
+                }
+                seq++
+            }
+        }
+    }
+
+    /** Pure-Kotlin Snappy block decompressor for LevelDB SSTable blocks compressed with Snappy. */
+    fun snappyUncompress(src: ByteArray): ByteArray? {
+        val r = Reader(src)
+        val expectedLen = r.readVarint32() ?: return null
+        if (expectedLen < 0 || expectedLen > MAX_SNAPPY_OUT) return null
+        val out = ByteArray(expectedLen)
+        var outPos = 0
+        while (r.hasMore()) {
+            val tag = r.readByte() ?: return null
+            when (tag and 0x03) {
+                0 -> { // Literal
+                    var len = (tag ushr 2) + 1
+                    if (len > 60) {
+                        val extraBytes = len - 60
+                        if (extraBytes > 4) return null
+                        var n = 0
+                        for (i in 0 until extraBytes) {
+                            val b = r.readByte() ?: return null
+                            n = n or (b shl (i * 8))
+                        }
+                        len = n + 1
+                    }
+                    if (len <= 0 || outPos + len > expectedLen) return null
+                    val lit = r.readBytes(len) ?: return null
+                    System.arraycopy(lit, 0, out, outPos, len)
+                    outPos += len
+                }
+                1 -> { // Copy with 1-byte offset
+                    val len = ((tag ushr 2) and 0x07) + 4
+                    val b = r.readByte() ?: return null
+                    val offset = ((tag and 0xE0) shl 3) or b
+                    if (!snappyCopy(out, outPos, offset, len)) return null
+                    outPos += len
+                }
+                2 -> { // Copy with 2-byte offset
+                    val len = (tag ushr 2) + 1
+                    val b0 = r.readByte() ?: return null
+                    val b1 = r.readByte() ?: return null
+                    val offset = b0 or (b1 shl 8)
+                    if (!snappyCopy(out, outPos, offset, len)) return null
+                    outPos += len
+                }
+                3 -> { // Copy with 4-byte offset
+                    val len = (tag ushr 2) + 1
+                    val b0 = r.readByte() ?: return null
+                    val b1 = r.readByte() ?: return null
+                    val b2 = r.readByte() ?: return null
+                    val b3 = r.readByte() ?: return null
+                    val offset = b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
+                    if (!snappyCopy(out, outPos, offset, len)) return null
+                    outPos += len
+                }
+            }
+        }
+        return if (outPos == expectedLen) out else null
+    }
+
+    private fun snappyCopy(out: ByteArray, outPos: Int, offset: Int, len: Int): Boolean {
+        if (offset <= 0 || offset > outPos || len < 0 || outPos + len > out.size) return false
+        var src = outPos - offset
+        var dst = outPos
+        repeat(len) { out[dst++] = out[src++] }
+        return true
+    }
+
+    private fun readLittleInt(buf: ByteArray, off: Int): Int =
+        (buf[off].toInt() and 0xFF) or
+            ((buf[off + 1].toInt() and 0xFF) shl 8) or
+            ((buf[off + 2].toInt() and 0xFF) shl 16) or
+            ((buf[off + 3].toInt() and 0xFF) shl 24)
+
+    private fun readLittleLong(buf: ByteArray, off: Int): Long {
+        var v = 0L
+        for (i in 0 until 8) v = v or ((buf[off + i].toLong() and 0xFFL) shl (i * 8))
+        return v
+    }
+
+    private class Reader(private val data: ByteArray, private var pos: Int = 0, private val end: Int = data.size) {
+        fun hasMore() = pos < end
+
+        fun readByte(): Int? = if (pos < end) data[pos++].toInt() and 0xFF else null
+
+        fun readBytes(n: Int): ByteArray? {
+            if (n < 0 || n > end - pos) return null
+            val out = data.copyOfRange(pos, pos + n)
+            pos += n
+            return out
+        }
+
+        fun readVarint32(): Int? {
+            var res = 0
+            var shift = 0
+            while (shift <= 28) {
+                val b = readByte() ?: return null
+                res = res or ((b and 0x7F) shl shift)
+                if ((b and 0x80) == 0) return res
+                shift += 7
+            }
+            return null
+        }
+
+        fun readVarint64(): Long? {
+            var res = 0L
+            var shift = 0
+            while (shift <= 63) {
+                val b = readByte() ?: return null
+                res = res or ((b.toLong() and 0x7FL) shl shift)
+                if ((b and 0x80) == 0) return res
+                shift += 7
+            }
+            return null
+        }
+
+        fun readLengthPrefixed(): ByteArray? {
+            val len = readVarint32() ?: return null
+            return readBytes(len)
+        }
+    }
+}

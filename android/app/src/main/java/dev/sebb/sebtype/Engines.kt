@@ -9,18 +9,18 @@ import android.util.Log
 import dev.sebb.sebtype.core.NativeCore
 import dev.sebb.sebtype.core.NativeCore.CHINESE
 import dev.sebb.sebtype.core.NativeCore.JAPANESE
+import dev.sebb.sebtype.data.RimeMigration
 import java.io.File
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.Executors
-import java.util.zip.ZipInputStream
 
 /**
  * The engines behind English, 中文 and 日本語, in core/ ([NativeCore]): their files, sebtype.conf (the
- * settings the phone shares with the PCs), Chinese's first-run setup, English's and 中文's models copied out of the APK,
- * and stopping an engine nobody has used for a while. Setup and engine starts run on background threads, one
- * per engine, so 日本語 never waits behind 中文's setup; typing calls [NativeCore] on its engine thread
- * ([NativeCore.post]).
+ * settings the phone shares with the PCs), Chinese's dictionary/migration setup, English's and 中文's models
+ * copied out of the APK, and stopping an engine nobody has used for a while. Setup and engine starts run on
+ * background threads, one per engine, so 日本語 never waits behind 中文's setup; typing calls [NativeCore] on
+ * its engine thread ([NativeCore.post]).
  */
 object Engines {
     const val TAG = "SebType"
@@ -29,6 +29,7 @@ object Engines {
     private const val IDLE_MS = 3 * 60_000L
 
     private const val ENGLISH_MODEL = "english/english.gguf"
+    private const val CHINESE_DICT = "chinese/zh.dict"
     private const val CHINESE_MODEL = "chinese/chinese.gguf"
 
     enum class Chinese { PREPARING, READY, FAILED }
@@ -46,14 +47,14 @@ object Engines {
     private var configured = false
     private var japaneseStopped = false
 
-    fun sharedDir(context: Context) = File(context.noBackupFilesDir, "rime/shared")
+    /** User data directory for 中文 (`zh_learned.tsv`, `zh_my_words.tsv`, `zh_user_words.tsv`, `sync/`, `installation.yaml`). */
     fun userDir(context: Context) = File(context.filesDir, "rime/user")
     private fun mozcProfile(context: Context) = File(context.applicationInfo.dataDir, ".mozc")
     private fun confFile(context: Context) = File(context.filesDir, "sebtype.conf")
 
     /**
-     * sebtype.conf as last saved, for [setting] and [languages]: NativeCore's own copy takes its one lock, which
-     * Rime's start holds for half a second or more, and the keyboard reads these on the main thread (#351).
+     * sebtype.conf as last saved, for [setting] and [languages]: NativeCore's own copy takes its one lock,
+     * and the keyboard reads these on the main thread (#351).
      */
     @Volatile private var conf = ""
 
@@ -71,13 +72,15 @@ object Engines {
         val file = confFile(app)
         val saved = if (file.isFile) file.readText() else ""
         NativeCore.configure(
-            sharedDir(app).apply { mkdirs() }.path,
             userDir(app).apply { mkdirs() }.path,
-            "", // Rime logs to the system log only
             mozcProfile(app).apply { mkdirs() }.path,
             saved,
         )
         if (file.isFile) conf = NativeCore.settings() else save(app)
+        // 中文's binary lexicon maps straight out of the APK, where it is stored uncompressed.
+        app.assets.openFd(CHINESE_DICT).use {
+            NativeCore.setChineseDict(app.applicationInfo.sourceDir, it.startOffset, it.length)
+        }
         // Mozc maps its dictionary straight out of the APK, where it is stored uncompressed. The resource
         // has a real file only for Japanese, so it is opened as Japanese.
         val ja = app.createConfigurationContext(Configuration(app.resources.configuration).apply { setLocale(Locale.JAPANESE) })
@@ -127,31 +130,40 @@ object Engines {
     }
 
     /**
-     * 中文's model (#264) loads with Rime and stops with it. It is copied on 中文's own thread, ahead of the
-     * setup's start of Rime, so a first start doesn't restart Rime; until it is there Rime runs alone. 繁 reads
-     * OpenCC's tables in the installed Chinese data, and the model the characters' readings there (#503).
+     * 中文's model (#264) loads with PinyinEngine and stops with it. It is copied on 中文's own thread, ahead of
+     * the setup's start of 中文, so a first start doesn't restart it; until it is there PinyinEngine runs alone.
+     * Traditional/Simplified and character readings come directly from `zh.dict`.
      */
     private fun prepareChineseModel(app: Context) {
         val model = File(app.noBackupFilesDir, CHINESE_MODEL).path
-        val opencc = File(sharedDir(app), "opencc").path
-        val readings = File(sharedDir(app), "sebtype_readings.txt").path
-        if (copyModel(app, CHINESE_MODEL, worker) { NativeCore.setChineseModel(model, opencc, readings) })
-            NativeCore.setChineseModel(model, opencc, readings)
+        if (copyModel(app, CHINESE_MODEL, worker) { NativeCore.setChineseModel(model) })
+            NativeCore.setChineseModel(model)
     }
 
-    /** Saves the words English learned (AOSP's user history, in its files) */
+    /** Saves the words English learned (AOSP's user history, in its files). */
     fun saveEnglish() = english.execute { if (NativeCore.running(NativeCore.ENGLISH)) NativeCore.save(NativeCore.ENGLISH) }
 
-    /** sebtype.conf's options, as core/ normalised them */
-    fun setting(section: String, key: String): Boolean? {
+    /** Compacts 中文's learned-word WAL into `zh_learned.tsv` asynchronously. */
+    fun saveChinese() = worker.execute { if (NativeCore.running(CHINESE)) NativeCore.save(CHINESE) }
+
+    /** Compacts 中文's learned-word WAL into `zh_learned.tsv` and waits until written (for backups). */
+    fun saveChineseSync() {
+        worker.submit { if (NativeCore.running(CHINESE)) NativeCore.save(CHINESE) }.get()
+    }
+
+    /** sebtype.conf's raw string value for `[section] key=...`, or null if absent. */
+    fun settingValue(section: String, key: String): String? {
         var current = ""
-        var found: Boolean? = null
+        var found: String? = null
         conf.lineSequence().forEach { line ->
             if (line.startsWith("[") && line.endsWith("]")) current = line.substring(1, line.length - 1)
-            else if (current == section && line.startsWith("$key=")) found = line.substringAfter('=') == "true"
+            else if (current == section && line.startsWith("$key=")) found = line.substringAfter('=')
         }
         return found
     }
+
+    /** sebtype.conf's boolean options, as core/ normalised them. */
+    fun setting(section: String, key: String): Boolean? = settingValue(section, key)?.let { it == "true" }
 
     fun setSetting(context: Context, section: String, key: String, on: Boolean) {
         NativeCore.setSettings("${NativeCore.settings()}[$section]\n$key=$on\n")
@@ -178,120 +190,39 @@ object Engines {
     }
 
     /**
-     * Sets 中文 up ahead of its first use when this install or update hasn't yet, so the install and the
-     * deploy don't wait for its first key. Rime itself starts only for 中文: it holds about 40 MB (#351), and
-     * stops again [IDLE_MS] after this setup unless 中文 is in use by then.
+     * Runs one-time upgrade migration from Rime ahead of 中文's first use without starting the engine
+     * unnecessarily when the user is typing in English (#351).
      */
     fun setUpChineseAhead(context: Context) {
         val app = context.applicationContext
         worker.execute {
-            val version = app.assets.open("rime/bundle-version").bufferedReader().use { it.readText().trim() }
-            val done = listOf(File(sharedDir(app), INSTALLED), File(userDir(app), DEPLOYED)).all { it.isFile && it.readText() == version }
-            if (chinese == Chinese.READY || done) return@execute
-            setUpChinese(app)
-            main.post { if (CHINESE !in using) inUse(CHINESE, false) }
+            configure(app)
+            RimeMigration.migrateIfNeeded(app)
         }
     }
 
-    /** Tries again after a failure: installs the bundled data from scratch. */
+    /** Tries again after a failure. */
     fun retryChinese(context: Context) {
         val app = context.applicationContext
         setChinese(Chinese.PREPARING)
-        worker.execute {
-            File(sharedDir(app), INSTALLED).delete()
-            setUpChinese(app)
-        }
+        worker.execute { setUpChinese(app) }
     }
 
-    private const val SCHEMA = "rime_ice"
-    private const val ZIP = "rime/rime-data.zip"
-    private const val INSTALLED = ".sebtype-bundle-version"
-    private const val DEPLOYED = "build/.sebtype-deployed"
-
     /**
-     * Installs the bundled Chinese data when it isn't installed in this version, starts Rime on it (a deploy
-     * only finds it compiled already, and runs only when the data changed) and self-tests it: ranh → 然后.
+     * Runs one-time Rime migration if needed, starts SebType's PinyinEngine over mmapped `zh.dict`, and
+     * self-tests it: `ranh` → `然后` / `然後`.
      */
     private fun setUpChinese(context: Context) {
         val t0 = SystemClock.elapsedRealtime()
         setChinese(Chinese.PREPARING)
         configure(context)
-        val version = context.assets.open("rime/bundle-version").bufferedReader().use { it.readText().trim() }
-        val marker = File(sharedDir(context), INSTALLED)
-        if (!(marker.isFile && marker.readText() == version)) {
-            NativeCore.stop(CHINESE) // the install replaces the files a running Rime has open
-            installChinese(context)
-            marker.writeText(version) // last, so an interrupted install is redone
-            Log.w(TAG, "Installed the bundled Chinese data in ${SystemClock.elapsedRealtime() - t0} ms")
-        }
-        NativeCore.setRimeSchema(SCHEMA)
-        val deployed = File(userDir(context), DEPLOYED)
-        var deploy = !(deployed.isFile && deployed.readText() == version)
-        var ok: Boolean
-        while (true) {
-            if (deploy) {
-                deployed.delete()
-                NativeCore.deploy(CHINESE)
-            } else {
-                NativeCore.start(CHINESE)
-            }
-            // Rime deploys in its own thread, and takes keys once it is done.
-            while (NativeCore.busy(CHINESE) && SystemClock.elapsedRealtime() - t0 < 5 * 60_000L) Thread.sleep(300)
-            ok = NativeCore.running(CHINESE) && !NativeCore.busy(CHINESE) &&
-                NativeCore.tryTyping(CHINESE, "ranh").any { it == "然后" || it == "然後" }
-            // A record of a deploy that no longer holds: deploy once more.
-            if (ok || deploy) break
-            deploy = true
-        }
-        if (ok && deploy) deployed.writeText(version)
-        // Timings only, never typed text. Log.w: release builds keep it. android/perf/perf.sh's zh-deploy
-        // reads this line and the install's above: change their wording there too.
-        Log.w(TAG, "Set up $SCHEMA in ${SystemClock.elapsedRealtime() - t0} ms " +
-            "(deployed: ${if (deploy) "yes" else "no"}), self-test ${if (ok) "passed" else "failed"}")
+        RimeMigration.migrateIfNeeded(context)
+        val started = NativeCore.start(CHINESE)
+        val ok = started && NativeCore.running(CHINESE) &&
+            NativeCore.tryTyping(CHINESE, "ranh").any { it == "然后" || it == "然後" }
+        // Timings only, never typed text. Log.w: release builds keep it.
+        Log.w(TAG, "Set up pinyin in ${SystemClock.elapsedRealtime() - t0} ms, self-test ${if (ok) "passed" else "failed"}")
         setChinese(if (ok) Chinese.READY else Chinese.FAILED)
-    }
-
-    /** The bundled zip into Rime's shared dir, with the sources' times put back as the compiled files expect. */
-    private fun installChinese(context: Context) {
-        val shared = sharedDir(context)
-        shared.deleteRecursively()
-        shared.mkdirs()
-        val root = shared.canonicalPath + File.separator
-        ZipInputStream(context.assets.open(ZIP).buffered()).use { zip ->
-            generateSequence { zip.nextEntry }.forEach { entry ->
-                val out = File(shared, entry.name)
-                if (!out.canonicalPath.startsWith(root)) throw IOException("Bad entry ${entry.name}")
-                if (entry.isDirectory) out.mkdirs()
-                else {
-                    out.parentFile!!.mkdirs()
-                    out.outputStream().use { zip.copyTo(it) }
-                }
-            }
-        }
-        restoreSourceTimes(shared)
-        // Rime's own compiled copies from an earlier version would win over the bundled ones.
-        File(userDir(context), "build").deleteRecursively()
-    }
-
-    /**
-     * Rime keeps a compiled file only while its sources have the modification times recorded in it
-     * (`timestamps:` in build/<schema>.yaml); extracting set them to now. Mid-second, as Rime can round an
-     * exact second down.
-     */
-    private fun restoreSourceTimes(shared: File) {
-        val entry = Regex("""^    ([\w.]+): (\d+)$""")
-        File(shared, "build").listFiles { f -> f.name.endsWith(".yaml") }?.forEach { compiled ->
-            var inTimes = false
-            compiled.forEachLine { line ->
-                if (line == "  timestamps:") inTimes = true
-                else if (inTimes) {
-                    val m = entry.find(line)
-                    if (m == null) inTimes = false
-                    else if (m.groupValues[2] != "0")
-                        File(shared, "${m.groupValues[1]}.yaml").setLastModified(m.groupValues[2].toLong() * 1000 + 500)
-                }
-            }
-        }
     }
 
     private fun setChinese(state: Chinese) {
@@ -325,10 +256,11 @@ object Engines {
             (if (lang == CHINESE) worker else japanese).execute {
                 if (!NativeCore.running(lang)) return@execute
                 if (lang == CHINESE) {
-                    // Not ready first, so no key starts Rime again before the next setup.
+                    // Not ready first, so no key starts 中文 again before the next setup.
                     setChinese(Chinese.PREPARING)
+                    NativeCore.save(CHINESE)
                     NativeCore.stop(CHINESE)
-                    Log.w(TAG, "Rime unloaded")
+                    Log.w(TAG, "Chinese unloaded")
                 } else {
                     NativeCore.save(JAPANESE)
                     NativeCore.stop(JAPANESE)
@@ -350,10 +282,10 @@ object Engines {
     fun onThread(lang: Int, block: () -> Unit) = (if (lang == JAPANESE) japanese else worker).execute(block)
 
     /**
-     * Changes Rime's files with Rime stopped (its own words, forgetting, an import), then sets 中文 up again; a
-     * changed word list ([redeploy]) is compiled. [done] gets on the main thread whether 中文 is ready, false too when [block] or the setup threw.
+     * Changes 中文's files with 中文 stopped (My words, imports, backup restore), then sets 中文 up again.
+     * [done] gets on the main thread whether 中文 is ready, false too when [block] or the setup threw.
      */
-    fun whileChineseStopped(context: Context, redeploy: Boolean = false, block: () -> Unit, done: (Boolean) -> Unit = {}) {
+    fun whileChineseStopped(context: Context, block: () -> Unit, done: (Boolean) -> Unit = {}) {
         val app = context.applicationContext
         worker.execute {
             // done always runs: a caller may be waiting for it (Backup's restore).
@@ -361,10 +293,10 @@ object Engines {
             try {
                 setChinese(Chinese.PREPARING)
                 configure(app)
+                if (NativeCore.running(CHINESE)) NativeCore.save(CHINESE)
                 NativeCore.stop(CHINESE)
                 try {
                     block()
-                    if (redeploy) File(userDir(app), DEPLOYED).delete()
                 } finally {
                     setUpChinese(app)
                 }
@@ -372,7 +304,6 @@ object Engines {
             } catch (e: Exception) {
                 Log.w(TAG, "Changing 中文's files failed", e)
                 if (chinese != Chinese.READY) setChinese(Chinese.FAILED) // the setup itself didn't finish
-
             } finally {
                 main.post { done(ready) }
             }
@@ -380,23 +311,53 @@ object Engines {
     }
 
     /**
-     * Rime's sync: merges the snapshots in its sync folder (other devices', an import) into the learned words
-     * and writes this phone's own. Blocks until done; false when 中文 was never set up or Rime failed.
+     * Forgets 中文's learned words through PinyinEngine (`zh_learned.forgotten` watermarks + deleting
+     * `zh_learned.tsv`/`.wal`), runs [cleanup] for any legacy files, and preserves `zh_my_words.tsv` and
+     * `zh_user_words.tsv`.
+     */
+    fun forgetChinese(context: Context, cleanup: () -> Unit = {}, done: (Boolean) -> Unit = {}) {
+        val app = context.applicationContext
+        worker.execute {
+            var ok = false
+            try {
+                configure(app)
+                RimeMigration.migrateIfNeeded(app)
+                val wasRunning = NativeCore.running(CHINESE)
+                if (NativeCore.start(CHINESE)) {
+                    NativeCore.forget(CHINESE)
+                    ok = true
+                }
+                cleanup()
+                if (!wasRunning) NativeCore.stop(CHINESE)
+            } catch (e: Exception) {
+                Log.w(TAG, "Forgetting 中文's learned words failed", e)
+            } finally {
+                main.post { done(ok) }
+            }
+        }
+    }
+
+    /**
+     * Flushes 中文's learned words (`zh_learned.wal` -> `zh_learned.tsv`) and reloads synced files from
+     * `sync/<other>/` into a running engine. Blocks until done.
      */
     fun syncChinese(context: Context): Boolean = worker.submit<Boolean> {
         val app = context.applicationContext
-        if (!File(sharedDir(app), INSTALLED).isFile) return@submit false
         configure(app)
-        val wasRunning = NativeCore.running(CHINESE)
-        var ok = NativeCore.start(CHINESE)
-        if (ok) NativeCore.save(CHINESE)
+        RimeMigration.migrateIfNeeded(app)
         val t0 = SystemClock.elapsedRealtime()
-        // The merge runs in Rime's own thread.
-        while (ok && NativeCore.busy(CHINESE)) {
-            if (SystemClock.elapsedRealtime() - t0 > 60_000L) ok = false else Thread.sleep(200)
+        val wasRunning = NativeCore.running(CHINESE)
+        val ok = if (wasRunning) {
+            NativeCore.save(CHINESE)
+            NativeCore.deploy(CHINESE) // PinyinEngine::deploy() reloads zh_learned.tsv + sync/*/
+            true
+        } else {
+            val started = NativeCore.start(CHINESE)
+            if (started) NativeCore.save(CHINESE)
+            NativeCore.stop(CHINESE)
+            started
         }
         Log.w(TAG, "Synced 中文's learned words in ${SystemClock.elapsedRealtime() - t0} ms, ${if (ok) "done" else "failed"}")
-        if (!wasRunning) NativeCore.stop(CHINESE)
         ok
     }.get()
 

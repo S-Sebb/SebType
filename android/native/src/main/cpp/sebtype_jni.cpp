@@ -1,6 +1,7 @@
 // SebType: the JNI glue between the keyboard (NativeCore.kt) and core/. One Core per process, with 中文's
-// librime, 日本語's Mozc and English (AOSP's decoder and SebType's model); every call takes one lock, so the
-// keyboard's engine thread (NativeCore.post) and the background setup (RimeIceSetup) never run core/ at once.
+// PinyinEngine (mmapped zh.dict + SebType's Chinese model), 日本語's Mozc and English (AOSP's decoder and
+// SebType's model); every call takes one lock, so the keyboard's engine thread (NativeCore.post) and the
+// background setup never run core/ at once.
 // A call that changes what is typed returns all of it in one NativeState. Apache-2.0, SebType.
 #include <android/log.h>
 #include <dlfcn.h>
@@ -21,21 +22,16 @@
 
 using namespace sebtype;
 
-// librime's plugins are linked in statically, and a static plugin registers only if something references it
-// (as the old RimeJni did): rime-ice's Lua filters and the octagram grammar.
-extern void rime_require_module_lua();
-extern void rime_require_module_octagram();
-
 namespace {
 
-constexpr int kMaxCandidates = 128;  // what the bar scrolls through, as RimeJni gave it
+constexpr int kMaxCandidates = 128;  // what the bar scrolls through
 
 std::mutex lock;
 std::unique_ptr<Core> core;
-RimePaths rimePaths;
+PinyinPaths pinyinPaths;
 MozcPaths mozcPaths;
 EnglishPaths englishPaths;
-ChineseModelPaths chineseModel;  // no model: Rime alone
+ChineseModelPaths chineseModel;  // no model: PinyinEngine alone
 // The phone's own options over sebtype.conf's: a switch leaves what is typed, which SebTypeIme types in as its
 // letters before it switches (#492), and English's (setEnglishOptions).
 Settings phoneOptions;
@@ -137,10 +133,13 @@ jobjectArray jstrings(JNIEnv *env, const std::vector<std::string> &list) {
 Lang lang(jint id) { return id == 1 ? Lang::Chinese : id == 2 ? Lang::Japanese : Lang::English; }
 
 std::unique_ptr<Engine> makeEngine(Lang l) {
-  // 中文's model starts and stops with Rime: it loads on its worker as Rime starts.
-  if (l == Lang::Chinese)
-    return chineseModel.model.empty() ? makeRime(rimePaths)
-                                      : withChineseModel(makeRime(rimePaths), chineseModel, onChineseReady);
+  // 中文's model starts and stops with PinyinEngine: it loads on its worker as PinyinEngine starts.
+  if (l == Lang::Chinese) {
+    if (pinyinPaths.dictFile.empty()) return nullptr;
+    auto engine = makePinyin(pinyinPaths);
+    return chineseModel.model.empty() ? std::move(engine)
+                                      : withChineseModel(std::move(engine), chineseModel, onChineseReady);
+  }
   if (l == Lang::Japanese) return makeMozc(mozcPaths);
   if (englishPaths.dictionary.empty()) return nullptr;
   return makeEnglish(englishPaths, onEnglishReady);
@@ -179,25 +178,24 @@ jobject state(JNIEnv *env, bool taken) {
                         listHeld);
 }
 
-void configure(JNIEnv *env, jclass, jstring rimeShared, jstring rimeUser, jstring rimeLog, jstring mozcProfile,
-               jstring conf) {
+void configure(JNIEnv *env, jclass, jstring chineseUser, jstring mozcProfile, jstring conf) {
   std::lock_guard g(lock);
-  rimePaths.sharedDir = str(env, rimeShared);
-  rimePaths.userDir = str(env, rimeUser);
-  rimePaths.logDir = str(env, rimeLog);
-  rimePaths.prebuilt = true;
+  pinyinPaths.userDir = str(env, chineseUser);
+  pinyinPaths.touch = true;
   mozcPaths.profileDir = str(env, mozcProfile);
   mozcPaths.touch = true;
   if (core) return;
   core = std::make_unique<Core>(makeEngine, forPhone(Settings::parse(str(env, conf))));
 }
 
-// A changed schema or Mozc data set takes effect when the engine next starts.
-void setRimeSchema(JNIEnv *env, jclass, jstring schema) {
+// 中文's binary dictionary (zh.dict, a region of the APK; length 0: all of it); a change restarts 中文.
+void setChineseDict(JNIEnv *env, jclass, jstring file, jlong offset, jlong length) {
   std::lock_guard g(lock);
-  const std::string s = str(env, schema);
-  if (s == rimePaths.schema) return;
-  rimePaths.schema = s;
+  const std::string f = str(env, file);
+  if (f == pinyinPaths.dictFile && offset == pinyinPaths.dictOffset && length == pinyinPaths.dictLength) return;
+  pinyinPaths.dictFile = f;
+  pinyinPaths.dictOffset = offset;
+  pinyinPaths.dictLength = length;
   core->stop(Lang::Chinese);
 }
 
@@ -226,15 +224,15 @@ void setEnglishPaths(JNIEnv *env, jclass, jstring dictionary, jlong offset, jlon
   core->stop(Lang::English);
 }
 
-// 中文's model, OpenCC's folder (for 繁) and the characters' readings; a change restarts 中文. Until this is
-// called Rime runs alone.
-void setChineseModel(JNIEnv *env, jclass, jstring model, jstring opencc, jstring readings) {
+// 中文's model (chinese.gguf); opencc and readings stay empty so core/src/chinese.cpp uses PinyinEngine's
+// built-in zh.dict OpenCC tables and character readings. A change restarts 中文.
+void setChineseModel(JNIEnv *env, jclass, jstring model) {
   std::lock_guard g(lock);
-  const std::string m = str(env, model), o = str(env, opencc), r = str(env, readings);
-  if (m == chineseModel.model && o == chineseModel.opencc && r == chineseModel.readings) return;
+  const std::string m = str(env, model);
+  if (m == chineseModel.model) return;
   chineseModel.model = m;
-  chineseModel.opencc = o;
-  chineseModel.readings = r;
+  chineseModel.opencc.clear();
+  chineseModel.readings.clear();
   // 2 threads: on the A001 (#264) they took 中's ranking from 16 / 26 ms per key (p50 / p95) with 4 to 9 / 15 ms.
   // 4 left no big core for the keyboard's own threads, which the model's then waited for at every step.
   // llama.cpp's polling stays on (Linux turns it off): on the Redmi K50 Pro, 2 runs each, the same candidates,
@@ -402,7 +400,8 @@ void setAlternate(JNIEnv *, jclass, jboolean on) {
 // Engines: started on first use, stopped to free them or to change their files.
 jboolean start(JNIEnv *, jclass, jint l) {
   std::lock_guard g(lock);
-  return core->engine(lang(l)) != nullptr;
+  Engine *e = core->engine(lang(l));
+  return e != nullptr && e->available();
 }
 
 jboolean running(JNIEnv *, jclass, jint l) {
@@ -460,21 +459,19 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *javaVm, void *) {
     const std::string dir = self.dli_fname;
     ggml_backend_load_all_from_path(dir.substr(0, dir.rfind('/')).c_str());
   }
-  rime_require_module_lua();
-  rime_require_module_octagram();
   JNIEnv *env;
   if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
   constexpr const char *S = "Ldev/sebb/sebtype/core/NativeState;";
   const std::string st = std::string("()") + S, i = std::string("(I)") + S, ii = std::string("(II)") + S,
                     t = std::string("(Ljava/lang/String;)") + S, iiii = std::string("(IIII)") + S;
   const JNINativeMethod methods[] = {
-      {"configure", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+      {"configure", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
        reinterpret_cast<void *>(configure)},
-      {"setRimeSchema", "(Ljava/lang/String;)V", reinterpret_cast<void *>(setRimeSchema)},
+      {"setChineseDict", "(Ljava/lang/String;JJ)V", reinterpret_cast<void *>(setChineseDict)},
       {"setMozcData", "(Ljava/lang/String;Ljava/lang/String;JJ)V", reinterpret_cast<void *>(setMozcData)},
       {"setEnglishPaths", "(Ljava/lang/String;JJLjava/lang/String;Ljava/lang/String;)V",
        reinterpret_cast<void *>(setEnglishPaths)},
-      {"setChineseModel", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", reinterpret_cast<void *>(setChineseModel)},
+      {"setChineseModel", "(Ljava/lang/String;)V", reinterpret_cast<void *>(setChineseModel)},
       {"setSettings", "(Ljava/lang/String;)V", reinterpret_cast<void *>(setSettings)},
       {"setEnglishOptions", "(ZZ[Ljava/lang/String;[I[Ljava/lang/String;)V", reinterpret_cast<void *>(setEnglishOptions)},
       {"settings", "()Ljava/lang/String;", reinterpret_cast<void *>(settings)},

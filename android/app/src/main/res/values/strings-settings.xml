@@ -24,7 +24,7 @@
     <!-- The language rows in the globe order: the English UI adds the English name. -->
     <string name="sebtype_settings_globe_zh">中文 Chinese</string>
     <string name="sebtype_settings_globe_ja">日本語 Japanese</string>
-    <string name="sebtype_settings_zh_engine">rime-ice pinyin</string>
+    <string name="sebtype_settings_zh_engine">SebType pinyin</string>
     <string name="sebtype_settings_ja_engine">Mozc romaji</string>
     <string name="sebtype_settings_layout">Keyboard layout</string>
     <string name="sebtype_settings_layout_qwerty">26-key (QWERTY)</string>
@@ -105,7 +105,7 @@
     <string name="settings_about_subtitle">Version, tips, help, licences</string>
     <string name="settings_tips">Tips</string>
     <string name="settings_tips_subtitle">Gestures that are easy to miss</string>
-    <string name="settings_credits_subtitle">rime-ice, Mozc and others</string>
+    <string name="settings_credits_subtitle">Mozc, llama.cpp and others</string>
     <string name="settings_fuzzy">Fuzzy Pinyin</string>
     <string name="settings_half_width_space">Use half-width space</string>
     <string name="settings_half_width_space_subtitle">Always use half-width space</string>
