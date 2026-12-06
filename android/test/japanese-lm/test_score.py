@@ -62,6 +62,11 @@ class ScoreTests(unittest.TestCase):
             ),
             4,
         )
+        # Insertion inside a morpheme ("振舞っ" vs "振る舞っ") must NOT count as matched
+        self.assertEqual(
+            score.morphemes_right("振舞った", ["振舞っ", "た"], "振る舞った"),
+            1,
+        )
 
     def test_summarise_and_compare_and_table(self):
         with tempfile.TemporaryDirectory() as td:
@@ -191,33 +196,48 @@ class ScoreTests(unittest.TestCase):
                 "next_ms": [0.3, 0.8],
                 "rss_mb": 100,
             }
-            good_core = json.loads(json.dumps(base_metrics))
-            good_core["sent-chat"]["top1"] = 79.0  # within 2.0 pts
+            # Against mozc-pc (0 slack): matching Mozc passes, 1 pt below fails
+            good_mozc = json.loads(json.dumps(base_metrics))
             s_path.write_text(
                 json.dumps(
                     {
                         "mozc-pc": base_metrics,
                         "mozc-touch": base_metrics,
-                        "ja-core": good_core,
+                        "ja-core": good_mozc,
                     }
                 ),
                 encoding="utf-8",
             )
             self.assertTrue(score.bar(s_path, "ja-core", "mozc-pc"))
 
-            bad_core = json.loads(json.dumps(base_metrics))
-            bad_core["sent-chat"]["top1"] = 75.0  # 5 pts below -> FAIL
+            below_mozc = json.loads(json.dumps(base_metrics))
+            below_mozc["sent-chat"]["top1"] = 79.0  # 1 pt below Mozc -> FAIL (0 slack)
             s_path.write_text(
                 json.dumps(
                     {
                         "mozc-pc": base_metrics,
                         "mozc-touch": base_metrics,
-                        "ja-core": bad_core,
+                        "ja-core": below_mozc,
                     }
                 ),
                 encoding="utf-8",
             )
             self.assertFalse(score.bar(s_path, "ja-core", "mozc-pc"))
+
+            # Against ref (same engine, previous model): 1 pt below passes (2.0 pt slack)
+            s_path.write_text(
+                json.dumps({"ref": base_metrics, "ja-core": below_mozc}),
+                encoding="utf-8",
+            )
+            self.assertTrue(score.bar(s_path, "ja-core", "ref"))
+
+            bad_ref = json.loads(json.dumps(base_metrics))
+            bad_ref["sent-chat"]["top1"] = 75.0  # 5 pts below ref -> FAIL
+            s_path.write_text(
+                json.dumps({"ref": base_metrics, "ja-core": bad_ref}),
+                encoding="utf-8",
+            )
+            self.assertFalse(score.bar(s_path, "ja-core", "ref"))
 
             # When mozc-pc omits next_ms (None), bar() must still gate ja-core next_ms against mozc-touch.
             pc_no_next = json.loads(json.dumps(base_metrics))

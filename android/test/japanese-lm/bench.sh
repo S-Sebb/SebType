@@ -81,6 +81,15 @@ shopt -u nullglob
 ((${#sets[@]})) || { echo "bench.sh: no input sets found in ${dev:-$here/sets}" >&2; exit 1; }
 
 mkdir -p "$out"
+# Clear stale stack outputs so score.py never picks up leftover TSVs from an earlier run.
+# In --dev mode, clear only "$out/$stack.*.tsv" so unrelated files (e.g. dev input sets) are untouched.
+if [[ $dev ]]; then
+  for stack in "${stacks[@]}"; do
+    rm -f "$out/$stack."*.tsv "$out/$stack."*.tsv.keys
+  done
+else
+  rm -f "$out"/*.tsv "$out"/*.tsv.keys
+fi
 : > "$out/build.log"
 : > "$out/run.log"
 
@@ -155,7 +164,7 @@ export -f run_job
 
 job_args=()
 for set_path in "${sets[@]}"; do
-  [[ $set_path == *wikinews-articles.tsv ]] && continue
+  [[ $set_path == *wikinews-articles.tsv || $set_path == *tatoeba-credits.tsv ]] && continue
   name=$(basename "$set_path" .tsv)
   kind=${name#dev-}
   for stack in "${stacks[@]}"; do

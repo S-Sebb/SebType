@@ -56,17 +56,20 @@ def levenshtein(a: str, b: str) -> int:
 
 
 def morphemes_right(target: str, morphemes: list[str], top1: str) -> int:
-    """Count of target morphemes matched verbatim in top1, aligned via difflib."""
-    matched = set()
-    for b in difflib.SequenceMatcher(
-        None, target, top1, autojunk=False
-    ).get_matching_blocks():
-        matched.update(range(b.a, b.a + b.size))
+    """Count of target morphemes matched verbatim as a single contiguous span in top1."""
+    blocks = [
+        (b.a, b.a + b.size)
+        for b in difflib.SequenceMatcher(
+            None, target, top1, autojunk=False
+        ).get_matching_blocks()
+        if b.size > 0
+    ]
     right, at = 0, 0
     for m in morphemes:
-        if m and all(i in matched for i in range(at, at + len(m))):
+        end = at + len(m)
+        if m and any(lo <= at and end <= hi for lo, hi in blocks):
             right += 1
-        at += len(m)
+        at = end
     return right
 
 
@@ -410,7 +413,10 @@ def table(a: str | Path, b: str | Path) -> str:
     row("Peak RSS (VmHWM)", lambda s: f"{sa[s]['rss_mb']} MB")
 
     head = "| Measure (set, items) | " + " | ".join(STACKS[s] for s in stacks) + " |"
-    note = "\n*In PC mode, multi-segment top-3 / page-1 alternatives vary only the focused first segment."
+    note = (
+        "\n*In PC mode, multi-segment top-3 / page-1 alternatives vary only the focused first segment. "
+        "Zero-query next-word commits the immediately preceding morpheme via romaji + candidate selection."
+    )
     md = "\n".join([head, "|---|" + "---|" * len(stacks)] + rows) + note
     print(md)
     return md
@@ -457,6 +463,9 @@ def bar(path: str | Path, cand: str | None = None, base: str | None = None) -> b
     ours = summary[cand]
     ref_pc = summary[base]
     ref_touch = summary.get("mozc-touch", ref_pc)
+    # Issue #565: ships only if it at least matches Mozc (0 pts slack); allow BAR_POINTS slack only
+    # when gating against a previous model of the same engine (ref).
+    slack = 0.0 if base.startswith("mozc-") else BAR_POINTS
 
     ok = True
     checks = []
@@ -470,9 +479,9 @@ def bar(path: str | Path, cand: str | None = None, base: str | None = None) -> b
         for k in ("top1", "top3"):
             checks.append(
                 (
-                    f"{name} {k} >= {base} - {BAR_POINTS}",
+                    f"{name} {k} >= {base} - {slack}",
                     ours[name][k],
-                    ref_pc[name][k] - BAR_POINTS,
+                    max(0.0, ref_pc[name][k] - slack),
                     1,
                 )
             )
@@ -486,9 +495,9 @@ def bar(path: str | Path, cand: str | None = None, base: str | None = None) -> b
         for k in ("top1", "top3"):
             checks.append(
                 (
-                    f"{name} {k} >= touch - {BAR_POINTS}",
+                    f"{name} {k} >= touch - {slack}",
                     ours[name][k],
-                    ref_touch[name][k] - BAR_POINTS,
+                    max(0.0, ref_touch[name][k] - slack),
                     1,
                 )
             )
@@ -501,15 +510,22 @@ def bar(path: str | Path, cand: str | None = None, base: str | None = None) -> b
             continue
         checks.append(
             (
-                f"{name} top3 >= touch - {BAR_POINTS}",
+                f"{name} top3 >= touch - {slack}",
                 ours[name]["top3"],
-                ref_touch[name]["top3"] - BAR_POINTS,
+                max(0.0, ref_touch[name]["top3"] - slack),
                 1,
             )
         )
-    # Gate key_ms and convert_ms against base (ref/mozc-pc), and next_ms against touch (ref/mozc-touch).
+    # Gate key_ms against the protocol-matching Mozc stack (touch if cand has no Space convert_ms),
+    # convert_ms against base (ref/mozc-pc), and next_ms against touch (ref/mozc-touch).
+    key_ref = (
+        ref_touch
+        if (ours.get("convert_ms") is None and ref_touch is not ref_pc)
+        else ref_pc
+    )
+    key_label = "touch" if key_ref is not ref_pc else base
     latency_refs = (
-        ("key_ms", ref_pc, base),
+        ("key_ms", key_ref, key_label),
         ("convert_ms", ref_pc, base),
         ("next_ms", ref_touch, "touch" if ref_touch is not ref_pc else base),
     )

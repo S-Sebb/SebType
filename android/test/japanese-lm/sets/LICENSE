@@ -4,8 +4,9 @@ zero-GPL). None of it is the user's own words or userdb. Each file keeps its sou
 - The chat sets (*-chat.tsv, and chat items in katakana-loanword.tsv, proper-nouns.tsv,
   hiragana-stay.tsv, romaji-variants.tsv and typo.tsv): the held-out test documents
   (make_sets.py's deterministic md5 split()) of
-  - Tatoeba's Japanese sentences (jpn_sentences_detailed, snapshot 2026-12-05), Creative Commons
-    Attribution 2.0 France, by Tatoeba's contributors;
+  - Tatoeba's Japanese sentences (jpn_sentences_detailed, snapshot 2026-12-05; tatoeba-credits.tsv
+    lists each included sentence id and author), Creative Commons Attribution 2.0 France, by
+    Tatoeba's contributors;
   - OpenAssistant oasst2 (commit 179dd21fc55192153d94adb0e0ce8f69e222bf75, lang=ja), Apache-2.0,
     by the OpenAssistant contributors;
   - Japanese Wikivoyage (dump of 2026-11-01), Creative Commons Attribution-ShareAlike 4.0, by

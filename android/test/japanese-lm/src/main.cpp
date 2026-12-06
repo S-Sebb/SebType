@@ -60,48 +60,6 @@ std::string cleanCandidate(std::string_view s) {
     return out;
 }
 
-// Decode UTF-8 string into Unicode code points.
-std::vector<uint32_t> decodeUtf8(std::string_view s) {
-    std::vector<uint32_t> cps;
-    size_t i = 0;
-    while (i < s.size()) {
-        const unsigned char c = static_cast<unsigned char>(s[i]);
-        uint32_t cp = 0;
-        size_t len = 1;
-        if (c < 0x80) {
-            cp = c;
-            len = 1;
-        } else if ((c >> 5) == 0x6 && i + 1 < s.size()) {
-            cp = ((c & 0x1f) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3f);
-            len = 2;
-        } else if ((c >> 4) == 0xe && i + 2 < s.size()) {
-            cp = ((c & 0xf) << 12) | ((static_cast<unsigned char>(s[i + 1]) & 0x3f) << 6) |
-                 (static_cast<unsigned char>(s[i + 2]) & 0x3f);
-            len = 3;
-        } else if ((c >> 3) == 0x1e && i + 3 < s.size()) {
-            cp = ((c & 0x7) << 18) | ((static_cast<unsigned char>(s[i + 1]) & 0x3f) << 12) |
-                 ((static_cast<unsigned char>(s[i + 2]) & 0x3f) << 6) |
-                 (static_cast<unsigned char>(s[i + 3]) & 0x3f);
-            len = 4;
-        } else {
-            i++;
-            continue;
-        }
-        cps.push_back(cp);
-        i += len;
-    }
-    return cps;
-}
-
-// Trailing Japanese suffix of context (up to maxCps codepoints) to commit into Mozc's session history
-// for zero-query prediction in mode=touch.
-std::vector<uint32_t> tailJapaneseContext(std::string_view context, size_t maxCps = 12) {
-    const auto cps = decodeUtf8(context);
-    if (cps.empty()) return {};
-    const size_t start = cps.size() > maxCps ? cps.size() - maxCps : 0;
-    return {cps.begin() + static_cast<std::ptrdiff_t>(start), cps.end()};
-}
-
 void pushUnique(std::vector<std::string> &list, std::string text, size_t limit) {
     if (text.empty() || list.size() >= limit) return;
     if (std::find(list.begin(), list.end(), text) == list.end()) {
@@ -242,6 +200,7 @@ int main(int argc, char **argv) {
 
     using clock = std::chrono::steady_clock;
     std::string line;
+    int nextHistoryFallbacks = 0;
     while (std::getline(in, line)) {
         const auto f = split(line, '\t');
         if (f.size() < 3) continue;
@@ -254,59 +213,46 @@ int main(int argc, char **argv) {
 
         std::vector<std::string> list;
         if (keys.empty()) {
-            if (touch) {
-                // Prime Mozc's session history as a real mobile user does: type the preceding word's
-                // romaji (from note="romaji|surface"), then commit the matching candidate via selectAt()
-                // (timed) so Mozc's zero-query bigram predictor gets a valid (history_key, history_value).
-                const auto sep = note.find('|');
-                if (sep != std::string::npos && sep > 0 && sep + 1 < note.size()) {
-                    const std::string prevRomaji = note.substr(0, sep);
-                    const std::string prevSurface = note.substr(sep + 1);
-                    for (char c : prevRomaji) {
-                        sebtype::Key k;
-                        k.sym = static_cast<unsigned char>(c);
-                        engine->key(k);
-                    }
-                    const auto prevCands = engine->candidates(20);
-                    int pick = -1;
-                    for (int idx = 0; idx < static_cast<int>(prevCands.size()); ++idx) {
-                        if (cleanCandidate(prevCands[idx].text) == prevSurface) {
-                            pick = idx;
-                            break;
-                        }
-                    }
-                    const auto t0 = clock::now();
-                    if (pick >= 0) {
-                        engine->selectAt(pick);
-                    } else if (!prevCands.empty()) {
-                        engine->selectAt(0);
-                    } else {
-                        engine->flush();
-                    }
-                    (void)engine->takeCommit();
-                    list = collectTouchCandidates(*engine, opt.top);
-                    const double us = std::chrono::duration<double, std::micro>(clock::now() - t0).count();
-                    keysOut << "next " << us << "\n";
-                } else {
-                    const auto cps = tailJapaneseContext(context);
-                    for (uint32_t cp : cps) {
-                        sebtype::Key k;
-                        k.sym = (cp > 0x20 && cp < 0x7f) || (cp >= 0xa0 && cp < 0x100) ? cp : (0x1000000u + cp);
-                        engine->key(k);
-                    }
-                    const auto t0 = clock::now();
-                    engine->flush();
-                    (void)engine->takeCommit();
-                    list = collectTouchCandidates(*engine, opt.top);
-                    const double us = std::chrono::duration<double, std::micro>(clock::now() - t0).count();
-                    keysOut << "next " << us << "\n";
-                }
-            } else {
-                const auto t0 = clock::now();
-                list = collectPcCandidates(*engine, false, opt.top);
-                const double us = std::chrono::duration<double, std::micro>(clock::now() - t0).count();
-                keysOut << "next " << us << "\n";
+            if (!touch) {
+                std::cerr << "jabench: empty keys (next-word) require mode=touch\n";
+                return 2;
             }
+            // Prime Mozc's session history as a real mobile user does: type the preceding word's
+            // romaji (from note="romaji|surface"), then commit the matching candidate via selectAt()
+            // (timed) so Mozc's zero-query bigram predictor gets a valid (history_key, history_value).
+            const auto sep = note.find('|');
+            if (sep == std::string::npos || sep == 0 || sep + 1 >= note.size()) {
+                std::cerr << "jabench: next-word item missing romaji|surface note: " << note << "\n";
+                return 2;
+            }
+            const std::string prevRomaji = note.substr(0, sep);
+            const std::string prevSurface = note.substr(sep + 1);
+            for (char c : prevRomaji) {
+                sebtype::Key k;
+                k.sym = static_cast<unsigned char>(c);
+                engine->key(k);
+            }
+            const auto prevCands = engine->candidates(20);
+            int pick = -1;
+            for (int idx = 0; idx < static_cast<int>(prevCands.size()); ++idx) {
+                if (cleanCandidate(prevCands[idx].text) == prevSurface) {
+                    pick = idx;
+                    break;
+                }
+            }
+            if (pick < 0) ++nextHistoryFallbacks;
+            const auto t0 = clock::now();
+            if (pick >= 0) {
+                engine->selectAt(pick);
+            } else if (!prevCands.empty()) {
+                engine->selectAt(0);
+            } else {
+                engine->flush();
+            }
+            (void)engine->takeCommit();
+            list = collectTouchCandidates(*engine, opt.top);
+            const double us = std::chrono::duration<double, std::micro>(clock::now() - t0).count();
+            keysOut << "next " << us << "\n";
         } else {
             for (size_t i = 0; i < keys.size(); ++i) {
                 const auto t0 = clock::now();
@@ -353,6 +299,10 @@ int main(int argc, char **argv) {
         out << rank << "\t" << keys << "\t" << target << "\t" << top3 << "\n";
     }
 
+    if (nextHistoryFallbacks > 0) {
+        std::cerr << "jabench: note: " << nextHistoryFallbacks
+                  << " next-word items fell back to rank-0 history commit (previous surface not in top 20)\n";
+    }
     keysOut << "rss_kb " << peakRssKb() << "\n";
     return 0;
 }

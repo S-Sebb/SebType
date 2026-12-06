@@ -59,6 +59,7 @@ CHAT_QUOTA = {
 RE_JA_CHAR = re.compile(r"[\u3040-\u309f\u30a0-\u30ff\u4e00-\u9fff]")
 RE_KANJI = re.compile(r"[\u4e00-\u9fff]")
 RE_HIRA_ONLY = re.compile(r"^[\u3041-\u3096ー]+$")
+RE_KATA_CHAR = re.compile(r"[\u30a1-\u30f6]")
 RE_KATA_ONLY = re.compile(r"^[\u30a1-\u30f6ー]+$")
 RE_KANA_ONLY = re.compile(r"^[\u3041-\u3096\u30a1-\u30f6ー]+$")
 RE_JA_CLAUSE = re.compile(r"[\u3041-\u3096\u30a1-\u30f6\u4e00-\u9fffー々〆]+")
@@ -607,11 +608,13 @@ def load_jawikinews(path: Path) -> dict[str, list[tuple[int, str, list[str]]]]:
     return {"test": arts[:200], "dev": arts[200:600], "train": arts[600:]}
 
 
-def load_tatoeba(src: Path, target_split: str) -> list[str]:
+def load_tatoeba(
+    src: Path, target_split: str
+) -> tuple[list[str], dict[str, tuple[str, str]]]:
     files = sorted((src / "tatoeba").glob("jpn_sentences_detailed*.tsv.bz2"))
     if not files:
         raise SystemExit(f"missing tatoeba export in {src / 'tatoeba'}")
-    out, seen = [], set()
+    out, seen, meta = [], set(), {}
     with bz2.open(files[-1], "rt", encoding="utf-8") as f:
         for line in f:
             parts = line.rstrip("\n").split("\t")
@@ -625,7 +628,13 @@ def load_tatoeba(src: Path, target_split: str) -> list[str]:
             # always land in the same split (guaranteed zero train/dev/test text leakage).
             if split("tatoeba", c) == target_split:
                 out.append(c)
-    return out
+                author = (
+                    parts[3]
+                    if len(parts) > 3 and parts[3] and parts[3] != r"\N"
+                    else "anonymous"
+                )
+                meta[c] = (parts[0], author)
+    return out, meta
 
 
 def load_oasst2(src: Path, target_split: str) -> list[str]:
@@ -858,7 +867,7 @@ def extract_clauses(
             c = m.group(0)
             if not (lo <= len(c) <= hi):
                 continue
-            if not RE_KANJI.search(c) and not RE_KATA_ONLY.search(c):
+            if not RE_KANJI.search(c) and not RE_KATA_CHAR.search(c):
                 continue
             res = analyze_clause(tokenizer, c)
             if not res:
@@ -887,6 +896,7 @@ def extract_predict(rng, tokenizer, texts: list[str]):
                 pos[0] in ("名詞", "動詞", "形容詞", "形状詞", "副詞")
                 and pos[1] != "非自立可能"
                 and len(surf) >= 2
+                and not (pos[0] in ("動詞", "形容詞") and surf[-1] in ("ん", "っ"))
                 and RE_JA_CLAUSE.fullmatch(surf)
                 and (RE_KANJI.search(surf) or RE_KATA_ONLY.fullmatch(surf))
             ):
@@ -1232,7 +1242,19 @@ def inject_typo(rng, keys: str, kind: str) -> str | None:
         i = rng.choice(idxs)
         return keys[:i] + keys[i + 1 :]
     if kind == "double":
-        idxs = [i for i, c in enumerate(keys) if c.isalpha()]
+        # Avoid doubling 'n' before a non-vowel/non-y/non-n consonant (e.g. sanpo -> sannpo),
+        # which produces the exact same hiragana and is therefore not a typo.
+        idxs = [
+            i
+            for i, c in enumerate(keys)
+            if c.isalpha()
+            and not (
+                c == "n"
+                and i + 1 < len(keys)
+                and keys[i + 1] not in "aiueoyn'-"
+                and (i == 0 or keys[i - 1] != "n")
+            )
+        ]
         if not idxs:
             return None
         i = rng.choice(idxs)
@@ -1355,8 +1377,9 @@ def main():
     news_arts = news_splits[target_split]
     news_texts = [p for _, _, ps in news_arts for p in ps]
 
+    tatoeba_texts, tatoeba_meta = load_tatoeba(src, target_split)
     chat_pools = {
-        "tatoeba": load_tatoeba(src, target_split),
+        "tatoeba": tatoeba_texts,
         "oasst2": load_oasst2(src, target_split),
         "wikivoyage": load_wikimisc(src, "wikivoyage", target_split),
     }
@@ -1512,6 +1535,48 @@ def main():
     # 10. mozc-words sanity set (test only)
     if not dev and mozc_words_path and mozc_words_path.is_file():
         write_tsv(out / "mozc-words.tsv", load_mozc_words(mozc_words_path))
+
+    # 11. Tatoeba CC BY 2.0 FR attribution manifest (sentence_id<TAB>author) for held-out Tatoeba rows
+    used_tatoeba = set()
+    for p in sorted(out.glob(f"{prefix}*.tsv")):
+        if p.name.endswith(
+            ("wikinews-articles.tsv", "tatoeba-credits.tsv", "mozc-words.tsv")
+        ):
+            continue
+        for line in p.read_text(encoding="utf-8").splitlines():
+            cols = line.split("\t")
+            if len(cols) >= 3:
+                span = cols[0] + cols[2]
+                if span in tatoeba_meta:
+                    used_tatoeba.add(tatoeba_meta[span])
+                elif cols[2] in tatoeba_meta:
+                    used_tatoeba.add(tatoeba_meta[cols[2]])
+    # Also match sentences whose clause/word excerpt was drawn from a longer Tatoeba sentence
+    # (check prefix/substring match against emitted contexts+targets)
+    all_spans = []
+    for p in sorted(out.glob(f"{prefix}*.tsv")):
+        if p.name.endswith(
+            ("wikinews-articles.tsv", "tatoeba-credits.tsv", "mozc-words.tsv")
+        ):
+            continue
+        for line in p.read_text(encoding="utf-8").splitlines():
+            cols = line.split("\t")
+            if len(cols) >= 3:
+                s = (cols[0] + cols[2]).strip()
+                if len(s) >= 6:
+                    all_spans.append(s)
+    span_set = set(all_spans)
+    for sent_text, info in tatoeba_meta.items():
+        if info in used_tatoeba:
+            continue
+        if sent_text in span_set or any(
+            sp in sent_text for sp in span_set if len(sp) <= len(sent_text)
+        ):
+            used_tatoeba.add(info)
+    write_tsv(
+        out / f"{prefix}tatoeba-credits.tsv",
+        sorted(used_tatoeba, key=lambda x: int(x[0])),
+    )
 
     for p in sorted(out.glob(f"{prefix}*.tsv")):
         lines = len(p.read_text(encoding="utf-8").splitlines())
