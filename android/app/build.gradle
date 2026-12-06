@@ -53,6 +53,12 @@ tasks.register('copyLicences', Sync) {
         def started = false
         filter { line -> started = started || line.trim() == 'Apache License'; started ? line : null }
     }
+    // Standard MIT permission notice without an individual copyright line, for MIT data sources (jieba, pypinyin, THUOCL)
+    from('../native/src/main/cpp/cmake/LICENSE') {
+        rename { 'MIT.txt' }
+        def started = false
+        filter { line -> started = started || line.startsWith('Permission is hereby granted'); started ? line : null }
+    }
     // SebType's zero-GPL Chinese dictionary (data/chinese/zh.dict, CC BY-SA 4.0) and its source manifest
     from('../../data/chinese') {
         include 'LICENSE', 'SOURCE.txt'

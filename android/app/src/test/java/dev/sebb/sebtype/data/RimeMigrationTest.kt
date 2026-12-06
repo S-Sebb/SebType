@@ -104,7 +104,7 @@ class RimeMigrationTest {
         File(dbDir, "CURRENT").writeText("MANIFEST-000001\n")
 
         val nowSec = 1750000000L
-        assertTrue(RimeMigration.migrateUserDir(userDir, legacyShared, nowSec))
+        assertEquals(RimeMigration.MigrationResult.MIGRATED, RimeMigration.migrateUserDir(userDir, legacyShared, nowSec))
 
         // Dead caches cleaned up.
         assertFalse(legacyShared.exists())
@@ -117,10 +117,10 @@ class RimeMigrationTest {
         assertTrue("小明\txiaoming" in myWords)
         assertTrue("塞布\tsaibu" in myWords)
 
-        // Imported word list migrated with LF endings so PinyinStore skips YAML frontmatter cleanly.
+        // Imported word list migrated with LF endings and header stripped for PinyinStore.
         val userWords = File(userDir, ChineseData.USER_WORDS).readText()
         assertFalse('\r' in userWords)
-        assertTrue("\n...\n神经网络\tshen jing wang luo\t50\n" in userWords)
+        assertEquals("神经网络\tshen jing wang luo\t50\n", userWords)
 
         // Learned words migrated accurately from SSTable + Snappy SSTable + WAL + sync snapshot.
         val learned = RimeMigration.parseLearnedTsv(File(userDir, ChineseData.LEARNED).readText())
@@ -137,32 +137,237 @@ class RimeMigrationTest {
         assertEquals(0, learned["yi shan" to "已删"]?.commits)
         assertNull(learned["si biao" to "死表"]) // dead compacted SSTable skipped
 
-        // Own legacy sync snapshot and legacy Rime files are removed after migration.
+        // Own legacy sync snapshot and legacy text files are removed; original LevelDB is preserved as .migrated.
         assertFalse(File(userDir, "sync/phone-abc-123/rime_ice.userdb.txt").exists())
         assertFalse(File(userDir, "rime_ice.userdb").exists())
+        assertTrue(File(userDir, "rime_ice.userdb.migrated").isDirectory)
         assertFalse(File(userDir, "custom_phrase.txt").exists())
         assertFalse(File(userDir, "sebtype_words.dict.yaml").exists())
 
         // Second run is a strict no-op (idempotent across restarts) and preserves later user edits.
         val customEdit = File(userDir, ChineseData.MY_WORDS).readText() + "新增\txinzeng\n"
         File(userDir, ChineseData.MY_WORDS).writeText(customEdit)
-        assertFalse(RimeMigration.migrateUserDir(userDir, legacyShared, nowSec + 100))
+        assertEquals(RimeMigration.MigrationResult.ALREADY_DONE, RimeMigration.migrateUserDir(userDir, legacyShared, nowSec + 100))
         assertEquals(customEdit, File(userDir, ChineseData.MY_WORDS).readText())
     }
 
     @Test
-    fun preservesZeroCommitLiveRimeComponentEntries() {
+    fun skipsZeroCommitRimeComponentEntries() {
         val userDir = tmp.newFolder("zero-commit-live")
         File(userDir, "rime_ice.userdb.txt").writeText(
-            "# Rime user dictionary\n#@/db_name\trime_ice\nzu jian \t组件\tc=0 d=0.5 t=12\n"
+            "# Rime user dictionary\n#@/db_name\trime_ice\n" +
+                "zu jian \t组件\tc=0 d=0.5 t=12\n" +
+                "zhen xue \t真学\tc=2 d=0.5 t=15\n"
         )
-        assertTrue(RimeMigration.migrateUserDir(userDir, nowSec = 1750000000L))
+        assertEquals(RimeMigration.MigrationResult.MIGRATED, RimeMigration.migrateUserDir(userDir, nowSec = 1750000000L))
         val learned = RimeMigration.parseLearnedTsv(File(userDir, ChineseData.LEARNED).readText())
             .associateBy { it.code to it.text }
-        val entry = learned["zu jian" to "组件"]
-        assertNotNull(entry)
-        assertFalse(entry!!.deleted)
-        assertEquals(1, entry.commits)
+        assertNull(learned["zu jian" to "组件"])
+        assertEquals(2, learned["zhen xue" to "真学"]?.commits)
+    }
+
+    @Test
+    fun crc32cMatchesRfc3720VectorAndDetectsSstAndWalCorruption() {
+        assertEquals(0xE3069283.toInt(), RimeMigration.crc32c("123456789".toByteArray(Charsets.US_ASCII)))
+
+        // Corrupt a byte in an SSTable block -> CRC mismatch fails closed without writing marker,
+        // and Backup.Swap rolls back cleanly when migrateUserDir throws inside a restore.
+        val existingUserDir = tmp.newFolder("existing-user")
+        File(existingUserDir, ChineseData.LEARNED).writeText(
+            RimeMigration.ZH_LEARNED_HEADER + "bao liu\t保留\t3\t1750000000\t0\n"
+        )
+        val restoredBackupDir = tmp.newFolder("corrupt-backup")
+        val dbDir = File(restoredBackupDir, "rime_ice.userdb").apply { mkdirs() }
+        val validSst = buildSst(
+            listOf(internalEntry("ni hao \t你好", 1L, put = true, value = "c=3 d=0 t=10")),
+            snappy = false,
+        )
+        val badSst = validSst.copyOf().apply { this[0] = (this[0].toInt() xor 0x01).toByte() }
+        File(dbDir, "000002.ldb").writeBytes(badSst)
+
+        val originals = tmp.newFolder("swap-originals").apply { deleteRecursively() }
+        val swap = Backup.Swap(originals)
+        var sstFailed = false
+        try {
+            swap.replace(restoredBackupDir, existingUserDir)
+            RimeMigration.resetMarker(existingUserDir)
+            RimeMigration.migrateUserDir(existingUserDir, nowSec = 1750000000L)
+        } catch (e: java.io.IOException) {
+            sstFailed = "CRC" in e.message.orEmpty()
+            swap.rollback()
+        }
+        assertTrue(sstFailed)
+        assertFalse(File(existingUserDir, RimeMigration.MARKER).exists())
+        assertTrue("保留" in File(existingUserDir, ChineseData.LEARNED).readText())
+
+        // Corrupt a byte in a WAL payload -> CRC mismatch fails closed without writing marker.
+        val walDir = tmp.newFolder("wal-crc-bad")
+        val walDb = File(walDir, "rime_ice.userdb").apply { mkdirs() }
+        val validWal = buildWal(
+            listOf(buildWriteBatch(1L, listOf(WalOp(put = true, key = "ni hao \t你好", value = "c=2 d=1 t=5"))))
+        )
+        val badWal = validWal.copyOf().apply { this[lastIndex] = (this[lastIndex].toInt() xor 0xFF).toByte() }
+        File(walDb, "000001.log").writeBytes(badWal)
+        var walFailed = false
+        try {
+            RimeMigration.migrateUserDir(walDir, nowSec = 1750000000L)
+        } catch (e: java.io.IOException) {
+            walFailed = "CRC" in e.message.orEmpty()
+        }
+        assertTrue(walFailed)
+        assertFalse(File(walDir, RimeMigration.MARKER).exists())
+    }
+
+    @Test
+    fun readsPrefixCompressedSstBlockAcrossMultipleRestartPoints() {
+        val userDir = tmp.newFolder("prefix-compressed-sst")
+        val dbDir = File(userDir, "rime_ice.userdb").apply { mkdirs() }
+        val entries = listOf(
+            internalEntry("wo men \t我们", 1L, put = true, value = "c=2 d=0 t=10"),
+            internalEntry("wo men de \t我们的", 2L, put = true, value = "c=3 d=0 t=11"),
+            internalEntry("wo men dou \t我们都", 3L, put = true, value = "c=4 d=0 t=12"),
+            internalEntry("wo men lai \t我们来", 4L, put = true, value = "c=5 d=0 t=13"),
+            internalEntry("wo shi \t我是", 5L, put = true, value = "c=6 d=0 t=14"),
+            internalEntry("wo shuo \t我说", 6L, put = true, value = "c=7 d=0 t=15"),
+        )
+        File(dbDir, "000002.ldb").writeBytes(buildSst(entries, snappy = true, restartInterval = 2))
+
+        assertEquals(RimeMigration.MigrationResult.MIGRATED, RimeMigration.migrateUserDir(userDir, nowSec = 1750000000L))
+        val learned = RimeMigration.parseLearnedTsv(File(userDir, ChineseData.LEARNED).readText())
+            .associateBy { it.code to it.text }
+        assertEquals(6, learned.size)
+        assertEquals(2, learned["wo men" to "我们"]?.commits)
+        assertEquals(3, learned["wo men de" to "我们的"]?.commits)
+        assertEquals(4, learned["wo men dou" to "我们都"]?.commits)
+        assertEquals(5, learned["wo men lai" to "我们来"]?.commits)
+        assertEquals(6, learned["wo shi" to "我是"]?.commits)
+        assertEquals(7, learned["wo shuo" to "我说"]?.commits)
+    }
+
+    @Test
+    fun malformedManifestFailsClosedWithoutWritingMarker() {
+        // 1. Unknown MANIFEST tag fails closed instead of returning a partial table set.
+        val unknownTagDir = tmp.newFolder("manifest-unknown-tag")
+        val db1 = File(unknownTagDir, "rime_ice.userdb").apply { mkdirs() }
+        val badEdit = ByteArrayOutputStream().apply {
+            writeVarint32(this, 2); writeVarint64(this, 1L) // valid kLogNumber
+            writeVarint32(this, 42) // unknown tag
+        }.toByteArray()
+        File(db1, "MANIFEST-000001").writeBytes(buildWal(listOf(badEdit)))
+        File(db1, "CURRENT").writeText("MANIFEST-000001\n")
+        var failedUnknown = false
+        try {
+            RimeMigration.migrateUserDir(unknownTagDir, nowSec = 1750000000L)
+        } catch (_: java.io.IOException) {
+            failedUnknown = true
+        }
+        assertTrue(failedUnknown)
+        assertFalse(File(unknownTagDir, RimeMigration.MARKER).exists())
+
+        // 2. Truncated kNewFile edit fails closed.
+        val truncDir = tmp.newFolder("manifest-truncated")
+        val db2 = File(truncDir, "rime_ice.userdb").apply { mkdirs() }
+        val truncEdit = ByteArrayOutputStream().apply {
+            writeVarint32(this, 7) // kNewFile
+            writeVarint32(this, 0) // level only, missing number/size/keys
+        }.toByteArray()
+        File(db2, "MANIFEST-000001").writeBytes(buildWal(listOf(truncEdit)))
+        File(db2, "CURRENT").writeText("MANIFEST-000001\n")
+        var failedTrunc = false
+        try {
+            RimeMigration.migrateUserDir(truncDir, nowSec = 1750000000L)
+        } catch (_: java.io.IOException) {
+            failedTrunc = true
+        }
+        assertTrue(failedTrunc)
+        assertFalse(File(truncDir, RimeMigration.MARKER).exists())
+
+        // 3. Invalid CURRENT pointer fails closed.
+        val badCurrentDir = tmp.newFolder("manifest-bad-current")
+        val db3 = File(badCurrentDir, "rime_ice.userdb").apply { mkdirs() }
+        File(db3, "CURRENT").writeText("../escape\n")
+        var failedCurrent = false
+        try {
+            RimeMigration.migrateUserDir(badCurrentDir, nowSec = 1750000000L)
+        } catch (_: java.io.IOException) {
+            failedCurrent = true
+        }
+        assertTrue(failedCurrent)
+        assertFalse(File(badCurrentDir, RimeMigration.MARKER).exists())
+    }
+
+    @Test
+    fun convertWordListReordersCustomColumnsAndRejectsMissingCodeColumn() {
+        val reordered = """
+            ---
+            name: custom
+            version: "1.0"
+            columns:
+              - code
+              - text
+              - weight
+            ...
+            # comment line
+            shen jing	神经	80
+            ce shi	测试
+        """.trimIndent()
+        assertEquals("神经\tshen jing\t80\n测试\tce shi\n", RimeMigration.convertWordList(reordered))
+        assertEquals(Import.RimeWordList, Import.of(reordered.toByteArray()))
+
+        val noCodeBlock = """
+            ---
+            name: nocode
+            version: "1.0"
+            columns:
+              - text
+              - weight
+            ...
+            神经	80
+        """.trimIndent()
+        assertNull(Import.of(noCodeBlock.toByteArray()))
+        var threwBlock = false
+        try {
+            RimeMigration.convertWordList(noCodeBlock)
+        } catch (_: RimeMigration.UnsupportedWordListException) {
+            threwBlock = true
+        }
+        assertTrue(threwBlock)
+
+        val noCodeInline = "---\nname: inline\nversion: \"1\"\ncolumns: [text, weight]\n...\n神经\t80\n"
+        assertNull(Import.of(noCodeInline.toByteArray()))
+        var threwInline = false
+        try {
+            RimeMigration.convertWordList(noCodeInline)
+        } catch (_: RimeMigration.UnsupportedWordListException) {
+            threwInline = true
+        }
+        assertTrue(threwInline)
+    }
+
+    @Test
+    fun resolveMigratedFuzzyRespectsExplicitEmptyConfValue() {
+        val userDir = tmp.newFolder("fuzzy-resolve")
+        File(userDir, "rime_ice.custom.yaml").writeText(
+            "patch:\n  speller/algebra/+:\n    - derive/^zh/z/\n"
+        )
+        // Explicit empty Fuzzy= in sebtype.conf means user explicitly turned fuzzy off -> do NOT migrate legacy prefs/yaml.
+        val confExplicitEmpty = "[Languages]\nOrder=en,zh\n[Chinese]\nFuzzy=\n"
+        val explicitVal = RimeMigration.iniValue(confExplicitEmpty, "Chinese", "Fuzzy")
+        assertEquals("", explicitVal)
+        assertNull(RimeMigration.resolveMigratedFuzzy(userDir, explicitVal, "Z_ZH,IN_ING"))
+
+        // Absent Fuzzy key -> migrate from DataStore prefs first, else legacy rime_ice.custom.yaml.
+        val confMissing = "[Languages]\nOrder=en,zh\n[Chinese]\nTraditional=false\n"
+        val missingVal = RimeMigration.iniValue(confMissing, "Chinese", "Fuzzy")
+        assertNull(missingVal)
+        assertEquals(
+            setOf(ChineseData.Fuzzy.IN_ING),
+            RimeMigration.resolveMigratedFuzzy(userDir, missingVal, "IN_ING"),
+        )
+        assertEquals(
+            setOf(ChineseData.Fuzzy.Z_ZH),
+            RimeMigration.resolveMigratedFuzzy(userDir, missingVal, ""),
+        )
     }
 
     @Test
@@ -194,7 +399,7 @@ class RimeMigrationTest {
         // Append an interrupted/truncated final WAL record header claiming 500 bytes at EOF.
         val withTail = validWal + byteArrayOf(0, 0, 0, 0, 0xF4.toByte(), 0x01, 1, 9, 9)
         File(okDb, "000001.log").writeBytes(withTail)
-        assertTrue(RimeMigration.migrateUserDir(okDir, nowSec = 1750000000L))
+        assertEquals(RimeMigration.MigrationResult.MIGRATED, RimeMigration.migrateUserDir(okDir, nowSec = 1750000000L))
         val parsed = RimeMigration.parseLearnedTsv(File(okDir, ChineseData.LEARNED).readText())
         assertEquals(1, parsed.size)
         assertEquals("你好", parsed[0].text)
@@ -230,7 +435,7 @@ class RimeMigrationTest {
             buildSst(listOf(internalEntry("wo shan \t我删", 1L, put = true, value = "c=-4 d=0 t=100")), snappy = false)
         )
 
-        assertTrue(RimeMigration.migrateUserDir(userDir, nowSec = 1750000000L))
+        assertEquals(RimeMigration.MigrationResult.MIGRATED, RimeMigration.migrateUserDir(userDir, nowSec = 1750000000L))
         val learned = RimeMigration.parseLearnedTsv(File(userDir, ChineseData.LEARNED).readText())
             .associateBy { it.code to it.text }
         val entry = learned["wo shan" to "我删"]
@@ -276,7 +481,7 @@ class RimeMigrationTest {
         File(userDir, "rime_ice.userdb.txt").writeText("wo mei \t我没\tc=5 d=1 t=10\n")
         File(userDir, "zh_learned.forgotten").writeText("1750000000\n")
 
-        assertTrue(RimeMigration.migrateUserDir(userDir, nowSec = 1750000100L))
+        assertEquals(RimeMigration.MigrationResult.MIGRATED, RimeMigration.migrateUserDir(userDir, nowSec = 1750000100L))
         assertFalse(File(userDir, ChineseData.LEARNED).exists())
     }
 
@@ -289,7 +494,7 @@ class RimeMigrationTest {
             RimeMigration.ZH_LEARNED_HEADER + "wo mei\t我没\t0\t1750000050\t1\n"
         )
 
-        assertTrue(RimeMigration.migrateUserDir(userDir, nowSec = 1750000100L))
+        assertEquals(RimeMigration.MigrationResult.MIGRATED, RimeMigration.migrateUserDir(userDir, nowSec = 1750000100L))
         val parsed = RimeMigration.parseLearnedTsv(File(userDir, ChineseData.LEARNED).readText())
             .associateBy { it.code to it.text }
         assertTrue(parsed["wo mei" to "我没"]!!.deleted)
@@ -380,29 +585,43 @@ class RimeMigrationTest {
         return InternalEntry(ik, value.toByteArray(Charsets.UTF_8))
     }
 
-    private fun buildBlock(entries: List<InternalEntry>): ByteArray {
+    private fun buildBlock(entries: List<InternalEntry>, restartInterval: Int = 16): ByteArray {
         val out = ByteArrayOutputStream()
-        for (e in entries) {
-            writeVarint32(out, 0) // shared
-            writeVarint32(out, e.key.size)
+        val restarts = ArrayList<Int>()
+        var prevKey = ByteArray(0)
+        for ((index, e) in entries.withIndex()) {
+            val shared = if (index % restartInterval == 0) {
+                restarts += out.size()
+                0
+            } else {
+                var s = 0
+                val maxS = minOf(prevKey.size, e.key.size)
+                while (s < maxS && prevKey[s] == e.key[s]) s++
+                s
+            }
+            val nonShared = e.key.size - shared
+            writeVarint32(out, shared)
+            writeVarint32(out, nonShared)
             writeVarint32(out, e.value.size)
-            out.write(e.key)
+            out.write(e.key, shared, nonShared)
             out.write(e.value)
+            prevKey = e.key
         }
-        // Single restart at offset 0 + numRestarts = 1
-        writeLittleInt(out, 0)
-        writeLittleInt(out, 1)
+        if (restarts.isEmpty()) restarts += 0
+        for (r in restarts) writeLittleInt(out, r)
+        writeLittleInt(out, restarts.size)
         return out.toByteArray()
     }
 
-    private fun buildSst(entries: List<InternalEntry>, snappy: Boolean): ByteArray {
+    private fun buildSst(entries: List<InternalEntry>, snappy: Boolean, restartInterval: Int = 16): ByteArray {
         val out = ByteArrayOutputStream()
-        val dataRaw = buildBlock(entries)
+        val dataRaw = buildBlock(entries, restartInterval)
         val dataPayload = if (snappy) snappyCompressSimple(dataRaw) else dataRaw
+        val dataComp: Byte = if (snappy) 1 else 0
         val dataOff = 0L
         out.write(dataPayload)
-        out.write(if (snappy) 1 else 0) // compression type
-        writeLittleInt(out, 0) // crc placeholder
+        out.write(dataComp.toInt())
+        writeLittleInt(out, RimeMigration.maskCrc(RimeMigration.crc32c(dataPayload + dataComp)))
 
         // Index block pointing to data block
         val handle = ByteArrayOutputStream().apply {
@@ -413,7 +632,7 @@ class RimeMigrationTest {
         val indexRaw = buildBlock(listOf(InternalEntry(entries.last().key, handle)))
         out.write(indexRaw)
         out.write(0) // uncompressed index block
-        writeLittleInt(out, 0)
+        writeLittleInt(out, RimeMigration.maskCrc(RimeMigration.crc32c(indexRaw + 0.toByte())))
 
         // Footer (48 bytes): metaindex handle (0,0) + index handle + padding + magic
         val footer = ByteArrayOutputStream()
@@ -432,10 +651,12 @@ class RimeMigrationTest {
     private fun buildWal(records: List<ByteArray>): ByteArray {
         val out = ByteArrayOutputStream()
         for (rec in records) {
-            writeLittleInt(out, 0) // crc placeholder
+            val typeByte: Byte = 1 // FULL record
+            val crc = RimeMigration.maskCrc(RimeMigration.crc32c(byteArrayOf(typeByte) + rec))
+            writeLittleInt(out, crc)
             out.write(rec.size and 0xFF)
             out.write((rec.size ushr 8) and 0xFF)
-            out.write(1) // FULL record
+            out.write(typeByte.toInt())
             out.write(rec)
         }
         return out.toByteArray()

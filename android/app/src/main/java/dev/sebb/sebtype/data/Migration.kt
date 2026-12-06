@@ -73,22 +73,19 @@ object Migration {
         val userDir = Engines.userDir(context)
         val fuzzyMarker = File(userDir, RimeMigration.FUZZY_MARKER)
         if (!fuzzyMarker.isFile) {
-            val prefFuzzy = ChineseData.Fuzzy.of(Prefs[Prefs.FUZZY])
-            val legacyYaml = File(userDir, "rime_ice.custom.yaml")
-            val fuzzy = prefFuzzy.ifEmpty {
-                legacyYaml.takeIf { it.isFile }?.let { RimeMigration.parseFuzzyFromRimeCustomYaml(it.readText()) }.orEmpty()
-            }
-            if (fuzzy.isNotEmpty()) {
-                Engines.configure(context)
-                if (Engines.settingValue("Chinese", "Fuzzy").isNullOrEmpty()) {
-                    ChineseData.setFuzzy(context, fuzzy)
-                    if (prefFuzzy.isEmpty()) Prefs.set(context, Prefs.FUZZY, ChineseData.Fuzzy.names(fuzzy))
-                } else {
-                    legacyYaml.delete()
-                    runCatching { dev.sebb.sebtype.core.ChineseWordSync.replace(fuzzyMarker, "1\n".toByteArray()) }
+            Engines.configure(context)
+            val confFuzzy = Engines.settingsFile(context).takeIf { it.isFile }?.let {
+                RimeMigration.iniValue(it.readText(), "Chinese", "Fuzzy")
+            } ?: Engines.settingValue("Chinese", "Fuzzy")
+            val prefFuzzyValue = Prefs[Prefs.FUZZY]
+            val migrated = RimeMigration.resolveMigratedFuzzy(userDir, confFuzzy, prefFuzzyValue)
+            if (migrated != null) {
+                ChineseData.setFuzzy(context, migrated)
+                if (ChineseData.Fuzzy.of(prefFuzzyValue).isEmpty()) {
+                    Prefs.set(context, Prefs.FUZZY, ChineseData.Fuzzy.names(migrated))
                 }
             } else {
-                legacyYaml.delete()
+                File(userDir, "rime_ice.custom.yaml").delete()
                 runCatching { dev.sebb.sebtype.core.ChineseWordSync.replace(fuzzyMarker, "1\n".toByteArray()) }
             }
         }

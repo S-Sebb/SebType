@@ -44,6 +44,7 @@ object Engines {
     private val japanese = Executors.newSingleThreadExecutor { Thread(it, "SebType 日本語") }
     private val english = Executors.newSingleThreadExecutor { Thread(it, "SebType English") }
     private val main = Handler(Looper.getMainLooper())
+    @Volatile private var appContext: Context? = null
     private var configured = false
     private var japaneseStopped = false
 
@@ -69,6 +70,7 @@ object Engines {
     fun configure(context: Context) {
         if (configured) return
         val app = context.applicationContext
+        appContext = app
         val file = confFile(app)
         val saved = if (file.isFile) file.readText() else ""
         NativeCore.configure(
@@ -143,12 +145,23 @@ object Engines {
     /** Saves the words English learned (AOSP's user history, in its files). */
     fun saveEnglish() = english.execute { if (NativeCore.running(NativeCore.ENGLISH)) NativeCore.save(NativeCore.ENGLISH) }
 
-    /** Compacts 中文's learned-word WAL into `zh_learned.tsv` asynchronously. */
-    fun saveChinese() = worker.execute { if (NativeCore.running(CHINESE)) NativeCore.save(CHINESE) }
+    private fun hasPendingChineseWal(context: Context): Boolean =
+        File(userDir(context), "zh_learned.wal").let { it.isFile && it.length() > 0L }
+
+    /** Compacts 中文's learned-word WAL into `zh_learned.tsv` asynchronously when WAL writes are pending. */
+    fun saveChinese(context: Context) {
+        val app = context.applicationContext
+        worker.execute {
+            if (NativeCore.running(CHINESE) && hasPendingChineseWal(app)) NativeCore.save(CHINESE)
+        }
+    }
 
     /** Compacts 中文's learned-word WAL into `zh_learned.tsv` and waits until written (for backups). */
-    fun saveChineseSync() {
-        worker.submit { if (NativeCore.running(CHINESE)) NativeCore.save(CHINESE) }.get()
+    fun saveChineseSync(context: Context) {
+        val app = context.applicationContext
+        worker.submit {
+            if (NativeCore.running(CHINESE) && hasPendingChineseWal(app)) NativeCore.save(CHINESE)
+        }.get()
     }
 
     /** sebtype.conf's raw string value for `[section] key=...`, or null if absent. */
@@ -218,8 +231,17 @@ object Engines {
         val t0 = SystemClock.elapsedRealtime()
         setChinese(Chinese.PREPARING)
         configure(context)
-        RimeMigration.migrateIfNeeded(context)
+        val migration = RimeMigration.migrateIfNeeded(context)
+        if (migration == RimeMigration.MigrationResult.FAILED) {
+            Log.w(TAG, "Set up pinyin aborted after ${SystemClock.elapsedRealtime() - t0} ms: Rime migration failed")
+            setChinese(Chinese.FAILED)
+            return
+        }
+        val wasRunning = NativeCore.running(CHINESE)
         val started = NativeCore.start(CHINESE)
+        if (started && wasRunning && migration == RimeMigration.MigrationResult.MIGRATED) {
+            NativeCore.deploy(CHINESE)
+        }
         val ok = started && NativeCore.running(CHINESE) &&
             NativeCore.tryTyping(CHINESE, "ranh").any { it == "然后" || it == "然後" }
         // Timings only, never typed text. Log.w: release builds keep it.
@@ -260,7 +282,7 @@ object Engines {
                 if (lang == CHINESE) {
                     // Not ready first, so no key starts 中文 again before the next setup.
                     setChinese(Chinese.PREPARING)
-                    NativeCore.save(CHINESE)
+                    if (appContext?.let { hasPendingChineseWal(it) } != false) NativeCore.save(CHINESE)
                     NativeCore.stop(CHINESE)
                     Log.w(TAG, "Chinese unloaded")
                 } else {
@@ -295,7 +317,7 @@ object Engines {
             try {
                 setChinese(Chinese.PREPARING)
                 configure(app)
-                if (NativeCore.running(CHINESE)) NativeCore.save(CHINESE)
+                if (NativeCore.running(CHINESE) && hasPendingChineseWal(app)) NativeCore.save(CHINESE)
                 NativeCore.stop(CHINESE)
                 try {
                     block()
@@ -351,16 +373,25 @@ object Engines {
     fun syncChinese(context: Context): Boolean = worker.submit<Boolean> {
         val app = context.applicationContext
         configure(app)
-        RimeMigration.migrateIfNeeded(app)
+        val migration = RimeMigration.migrateIfNeeded(app)
+        if (migration == RimeMigration.MigrationResult.FAILED) {
+            Log.w(TAG, "Synced 中文's learned words deferred: Rime migration failed")
+            return@submit false
+        }
         val t0 = SystemClock.elapsedRealtime()
         val wasRunning = NativeCore.running(CHINESE)
         val ok = if (wasRunning) {
-            NativeCore.save(CHINESE)
-            NativeCore.deploy(CHINESE) // PinyinEngine::deploy() reloads zh_learned.tsv + sync/*/
+            if (migration == RimeMigration.MigrationResult.MIGRATED) {
+                // Reload newly migrated zh_learned.tsv before any save so in-memory state never overwrites it.
+                NativeCore.deploy(CHINESE)
+            } else {
+                if (hasPendingChineseWal(app)) NativeCore.save(CHINESE)
+                NativeCore.deploy(CHINESE) // PinyinEngine::deploy() reloads zh_learned.tsv + sync/*/
+            }
             true
         } else {
             val started = NativeCore.start(CHINESE)
-            if (started) NativeCore.save(CHINESE)
+            if (started && hasPendingChineseWal(app)) NativeCore.save(CHINESE)
             NativeCore.stop(CHINESE)
             started
         }

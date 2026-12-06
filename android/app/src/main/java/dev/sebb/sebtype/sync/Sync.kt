@@ -420,6 +420,11 @@ object Sync {
             stateFile(context).apply { parentFile!!.mkdirs(); writeText("") }
         }
 
+        if(RimeMigration.migrateIfNeeded(context) == RimeMigration.MigrationResult.FAILED) {
+            markMerge(context)
+            return null
+        }
+
         val uploaded = remote.filter { it.device == own }.associate { it.name to it.sha256 }
         val record = File(Engines.mozcDir(context), MozcLearnedSync.FILE).takeIf { it.isFile }
         if(record != null) MozcLearnedSync.keepOwnId(Engines.mozcDir(context), own)

@@ -48,7 +48,7 @@ object Backup {
 
     suspend fun export(context: Context, out: OutputStream, clipboard: Boolean) = withContext(Dispatchers.IO) {
         // What 中文 and Mozc hold in memory goes to their files first.
-        Engines.saveChineseSync()
+        Engines.saveChineseSync(context)
         Engines.saveJapanese()
         ZipOutputStream(out.buffered()).use { zip ->
             fun put(name: String, bytes: ByteArray) {
@@ -66,10 +66,13 @@ object Backup {
             putFile(CONF, Engines.settingsFile(context))
             put(WORDS, PersonalWord.json(PersonalWords.all(context)).toByteArray())
             folders(context).forEach { (prefix, dir) ->
-                dir.walkTopDown().filter { it.isFile && !it.name.endsWith(".new") && it.name != "LOCK" }.forEach { file ->
-                    val name = prefix + file.relativeTo(dir).invariantSeparatorsPath
-                    if (name != INSTALLATION) putFile(name, file)
-                }
+                dir.walkTopDown()
+                    .onEnter { !it.name.endsWith(".migrated") }
+                    .filter { it.isFile && !it.name.endsWith(".new") && !it.name.endsWith(".migrated") && it.name != "LOCK" }
+                    .forEach { file ->
+                        val name = prefix + file.relativeTo(dir).invariantSeparatorsPath
+                        if (name != INSTALLATION) putFile(name, file)
+                    }
             }
             if (clipboard) {
                 putFile(CLIPBOARD, File(context.filesDir, CLIPBOARD))
@@ -127,6 +130,7 @@ object Backup {
         var imported: Prefs.Imported? = null
         val stop = listOf("rime/user/" to NativeCore.CHINESE, "mozc/" to NativeCore.JAPANESE, "english/" to NativeCore.ENGLISH)
             .filter { it.first in dirs }.map { it.second }
+        val rawConfFuzzy = conf?.let { RimeMigration.iniValue(it, "Chinese", "Fuzzy") }
         try {
             imported = prefs?.let { Prefs.import(context, it) }
             conf?.let { Engines.replaceSettings(context, it) }
@@ -152,14 +156,9 @@ object Backup {
             Engines.configure(context)
             val userDir = Engines.userDir(context)
             val legacyYaml = File(userDir, "rime_ice.custom.yaml")
-            val confFuzzy = Engines.settingValue("Chinese", "Fuzzy").orEmpty()
-            val migratedFuzzy = if (confFuzzy.isEmpty()) {
-                prefs?.get(Prefs.FUZZY.key)?.let(ChineseData.Fuzzy::of).orEmpty().ifEmpty {
-                    legacyYaml.takeIf { it.isFile }
-                        ?.let { RimeMigration.parseFuzzyFromRimeCustomYaml(it.readText()) }.orEmpty()
-                }
-            } else emptySet()
-            if (migratedFuzzy.isNotEmpty()) {
+            val confFuzzy = rawConfFuzzy ?: Engines.settingValue("Chinese", "Fuzzy")
+            val migratedFuzzy = RimeMigration.resolveMigratedFuzzy(userDir, confFuzzy, prefs?.get(Prefs.FUZZY.key).orEmpty())
+            if (migratedFuzzy != null) {
                 Engines.replaceSettings(context, "${Engines.settingsFile(context).takeIf { it.isFile }?.readText().orEmpty()}[Chinese]\nFuzzy=${ChineseData.Fuzzy.confValue(migratedFuzzy)}\n")
             }
             legacyYaml.delete()
@@ -173,9 +172,11 @@ object Backup {
             throw e
         }
         swap.commit()
-        val effectiveFuzzy = Engines.settingValue("Chinese", "Fuzzy").orEmpty()
-        if (effectiveFuzzy.isNotEmpty()) {
+        val effectiveFuzzy = Engines.settingValue("Chinese", "Fuzzy")
+        if (effectiveFuzzy != null) {
             Prefs.set(context, Prefs.FUZZY, ChineseData.Fuzzy.names(ChineseData.Fuzzy.of(effectiveFuzzy)))
+        } else if (rawConfFuzzy != null) {
+            Prefs.set(context, Prefs.FUZZY, "")
         }
         PersonalWords.refreshMozc(context)
         Log.w(TAG, "Imported a settings backup")

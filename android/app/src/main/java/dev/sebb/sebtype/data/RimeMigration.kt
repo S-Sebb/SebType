@@ -34,6 +34,13 @@ object RimeMigration {
     private const val LEGACY_WORD_LIST = "sebtype_words.dict.yaml"
     private const val MAX_SNAPPY_OUT = 64 * 1024 * 1024
 
+    enum class MigrationResult { ALREADY_DONE, MIGRATED, FAILED }
+
+    /** Thrown by [convertWordList] when a Rime `*.dict.yaml` header's `columns:` omits `text` or `code`. */
+    class UnsupportedWordListException(message: String) : IOException(message)
+
+    private val migrationLock = Any()
+
     data class LearnedEntry(
         val code: String,
         val text: String,
@@ -44,15 +51,18 @@ object RimeMigration {
 
     /**
      * Migrates [Engines.userDir] once and drops dead `no_backup/rime` cache. Safe to call repeatedly.
-     * On transient I/O errors, logs and returns false without writing [MARKER] so the next start retries.
+     * On any error, logs and returns [MigrationResult.FAILED] without writing [MARKER] so callers never
+     * start `PinyinEngine` or publish empty sync snapshots over unmigrated data.
      */
-    fun migrateIfNeeded(context: Context): Boolean {
+    fun migrateIfNeeded(context: Context): MigrationResult {
         val app = context.applicationContext
-        return try {
-            migrateUserDir(Engines.userDir(app), File(app.noBackupFilesDir, "rime"))
-        } catch (e: IOException) {
-            logWarn("Rime migration deferred after read/write error: ${e.message}")
-            false
+        return synchronized(migrationLock) {
+            try {
+                migrateUserDir(Engines.userDir(app), File(app.noBackupFilesDir, "rime"))
+            } catch (e: Exception) {
+                logWarn("Rime migration deferred after error: ${e.message}")
+                MigrationResult.FAILED
+            }
         }
     }
 
@@ -65,17 +75,17 @@ object RimeMigration {
     /**
      * Migrates legacy Rime files inside [userDir] into `PinyinStore`'s files, once per [MARKER].
      * Throws [IOException] if any legacy source cannot be read or output cannot be written, leaving
-     * [MARKER] unwritten so migration retries on the next launch.
-     * Returns true if migration ran (false if already migrated).
+     * [MARKER] unwritten so migration retries on the next launch (and `Backup.restore` rolls back).
+     * Returns [MigrationResult.MIGRATED] when migration ran, or [MigrationResult.ALREADY_DONE] if already migrated.
      */
     @Throws(IOException::class)
     fun migrateUserDir(
         userDir: File,
         legacySharedDir: File? = null,
         nowSec: Long = System.currentTimeMillis() / 1000L,
-    ): Boolean {
+    ): MigrationResult = synchronized(migrationLock) {
         val marker = File(userDir, MARKER)
-        if (marker.isFile) return false
+        if (marker.isFile) return@synchronized MigrationResult.ALREADY_DONE
         userDir.mkdirs()
 
         // 1. My words: custom_phrase.txt -> zh_my_words.tsv
@@ -91,9 +101,15 @@ object RimeMigration {
         // 2. Imported word list: sebtype_words.dict.yaml -> zh_user_words.tsv
         val userWordsFile = File(userDir, ChineseData.USER_WORDS)
         val legacyWordList = File(userDir, LEGACY_WORD_LIST)
+        var migratedWordList = false
         if (!userWordsFile.isFile && legacyWordList.isFile) {
-            val normalized = normalizeLineEndings(legacyWordList.readText())
-            ChineseWordSync.replace(userWordsFile, normalized.toByteArray())
+            try {
+                val converted = convertWordList(legacyWordList.readText())
+                ChineseWordSync.replace(userWordsFile, converted.toByteArray())
+                migratedWordList = true
+            } catch (e: UnsupportedWordListException) {
+                logWarn("Skipping legacy $LEGACY_WORD_LIST without pinyin code column: ${e.message}")
+            }
         }
 
         // 3. Learned words: rime_ice.userdb/ + rime_ice.userdb.txt + sync/<own>/rime_ice.userdb.txt -> zh_learned.tsv
@@ -171,15 +187,22 @@ object RimeMigration {
         // Write marker atomically only after all data migrations succeeded.
         ChineseWordSync.replace(marker, "1\n".toByteArray())
 
-        // Best-effort cleanup of migrated legacy Rime files and dead caches so future backups stay lean
-        // and restoring a new-format backup never re-reads stale Rime data.
-        File(userDir, "rime_ice.userdb").takeIf { it.exists() }?.deleteRecursively()
+        // Preserve the original LevelDB directory as a safety backup (excluded from Backup.export,
+        // deleted by ChineseData.forget) and remove migrated text files and dead Rime caches.
+        val dbDir = File(userDir, "rime_ice.userdb")
+        if (dbDir.exists()) {
+            val preserved = File(userDir, "rime_ice.userdb.migrated")
+            if (preserved.exists()) preserved.deleteRecursively()
+            if (!dbDir.renameTo(preserved)) {
+                logWarn("Could not preserve ${dbDir.name} as ${preserved.name}")
+            }
+        }
         File(userDir, "rime_ice.userdb.txt").takeIf { it.isFile }?.delete()
         legacyPhrases.takeIf { it.isFile }?.delete()
-        legacyWordList.takeIf { it.isFile }?.delete()
+        if (migratedWordList || userWordsFile.isFile) legacyWordList.takeIf { it.isFile }?.delete()
         legacySharedDir?.takeIf { it.exists() }?.deleteRecursively()
         File(userDir, "build").takeIf { it.isDirectory }?.deleteRecursively()
-        return true
+        MigrationResult.MIGRATED
     }
 
     /** Extracts user's My words after `# SebType: My words` in legacy `custom_phrase.txt`, or null if marker absent. */
@@ -200,10 +223,88 @@ object RimeMigration {
     fun normalizeLineEndings(text: String): String = text.replace("\r\n", "\n").replace('\r', '\n')
 
     /**
+     * Parses a YAML `columns:` declaration from Rime `*.dict.yaml` header lines, supporting both block
+     * sequence (`columns:\n  - text\n  - code`) and inline flow (`columns: [text, code, weight]`) syntax.
+     * Returns null if no `columns:` key is present in [headerLines].
+     */
+    fun parseYamlColumns(headerLines: List<String>): List<String>? {
+        val idx = headerLines.indexOfFirst { line ->
+            val trimmed = line.trimStart()
+            trimmed.startsWith("columns:") && (line.length - trimmed.length == 0)
+        }
+        if (idx < 0) return null
+        val after = headerLines[idx].substringAfter(':').substringBefore('#').trim()
+        if (after.startsWith("[") && after.endsWith("]")) {
+            return after.substring(1, after.length - 1)
+                .split(',')
+                .mapNotNull { it.trim().trim('"', '\'').lowercase().ifEmpty { null } }
+        }
+        val cols = ArrayList<String>()
+        for (i in idx + 1 until headerLines.size) {
+            val raw = headerLines[i]
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+            if (trimmed.startsWith("-")) {
+                val item = trimmed.removePrefix("-").substringBefore('#').trim().trim('"', '\'').lowercase()
+                if (item.isNotEmpty()) cols += item
+            } else {
+                break
+            }
+        }
+        return cols
+    }
+
+    /**
+     * Converts a Rime `*.dict.yaml` or TSV word list to `PinyinStore`'s `word\tcode[\tweight]` TSV format.
+     * Rejects with [UnsupportedWordListException] when a YAML `columns:` header is present without both
+     * `text` and `code` columns, and reorders rows when `columns:` puts them in a non-default order.
+     */
+    @Throws(IOException::class)
+    fun convertWordList(text: String): String {
+        val lines = normalizeLineEndings(text.removePrefix("\uFEFF")).split('\n')
+        val headerEnd = lines.indexOfFirst { it.trimEnd() == "..." }
+        val columns = if (headerEnd >= 0) parseYamlColumns(lines.take(headerEnd)) else null
+        val textIdx: Int
+        val codeIdx: Int
+        val weightIdx: Int
+        if (columns != null) {
+            textIdx = columns.indexOf("text")
+            codeIdx = columns.indexOf("code")
+            weightIdx = columns.indexOf("weight")
+            if (textIdx < 0 || codeIdx < 0) {
+                throw UnsupportedWordListException("Word list columns $columns must include both 'text' and 'code'")
+            }
+        } else {
+            textIdx = 0
+            codeIdx = 1
+            weightIdx = 2
+        }
+        val body = if (headerEnd >= 0) lines.drop(headerEnd + 1) else lines
+        val minCols = maxOf(textIdx, codeIdx) + 1
+        return buildString {
+            for (rawLine in body) {
+                val line = rawLine.trimEnd()
+                if (line.isBlank() || line.startsWith("#")) continue
+                val fields = line.split('\t')
+                if (fields.size < minCols) continue
+                val word = fields[textIdx].trim()
+                val code = fields[codeIdx].trim()
+                if (word.isEmpty() || code.isEmpty()) continue
+                append(word).append('\t').append(code)
+                if (weightIdx in fields.indices) {
+                    val weight = fields[weightIdx].trim()
+                    if (weight.isNotEmpty()) append('\t').append(weight)
+                }
+                append('\n')
+            }
+        }
+    }
+
+    /**
      * Parses a single Rime userdb entry (`code`, `text`, `"c=N d=D t=T"`).
      * Negative commit counts (`c < 0`) are returned as explicit deletion tombstones (`deleted = true, commits = 0`)
-     * so live-DB deletions are never resurrected by stale snapshots. Live Rime component entries with `c == 0`
-     * (created by `ScriptTranslator::UpdateElements`) are preserved at the smallest positive PinyinStore count (`1`).
+     * so live-DB deletions are never resurrected by stale snapshots. Zero-commit component fragments (`c == 0`,
+     * created by `ScriptTranslator::UpdateElements`) are skipped so they are never promoted to learned phrases.
      */
     fun parseRimeEntry(codeRaw: String, textRaw: String, meta: String, nowSec: Long): LearnedEntry? {
         val code = cleanCode(codeRaw)
@@ -223,10 +324,11 @@ object RimeMigration {
         if (commits < 0L) {
             return LearnedEntry(code = code, text = text, commits = 0, lastTime = normTime, deleted = true)
         }
+        if (commits == 0L) return null
         return LearnedEntry(
             code = code,
             text = text,
-            commits = maxOf(1L, commits).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            commits = commits.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
             lastTime = normTime,
             deleted = false,
         )
@@ -343,6 +445,37 @@ object RimeMigration {
         return map.values.toList()
     }
 
+    /** Extracts the raw string value of `[section] key=...` from INI text, or null if absent. */
+    fun iniValue(ini: String, section: String, key: String): String? {
+        var current = ""
+        var found: String? = null
+        ini.lineSequence().forEach { raw ->
+            val line = raw.trimEnd('\r')
+            if (line.startsWith("[") && line.endsWith("]")) current = line.substring(1, line.length - 1)
+            else if (current == section && line.startsWith("$key=")) found = line.substringAfter('=')
+        }
+        return found
+    }
+
+    /**
+     * Resolves legacy fuzzy pinyin settings (DataStore [prefFuzzyValue] or `rime_ice.custom.yaml` in [userDir])
+     * when `sebtype.conf` does not already set `[Chinese] Fuzzy=...`.
+     * Returns null when [confFuzzyValue] is non-null (including an explicit empty `Fuzzy=`), or when no
+     * legacy fuzzy pairs are enabled.
+     */
+    fun resolveMigratedFuzzy(
+        userDir: File,
+        confFuzzyValue: String?,
+        prefFuzzyValue: String,
+    ): Set<ChineseData.Fuzzy>? {
+        if (confFuzzyValue != null) return null
+        val fromPrefs = ChineseData.Fuzzy.of(prefFuzzyValue)
+        if (fromPrefs.isNotEmpty()) return fromPrefs
+        val legacyYaml = File(userDir, "rime_ice.custom.yaml")
+        val fromYaml = legacyYaml.takeIf { it.isFile }?.let { parseFuzzyFromRimeCustomYaml(it.readText()) }.orEmpty()
+        return fromYaml.ifEmpty { null }
+    }
+
     /** Parses legacy `rime_ice.custom.yaml` fuzzy rules back into [ChineseData.Fuzzy] pairs (for v0.3.x upgrade / backup restore). */
     fun parseFuzzyFromRimeCustomYaml(yaml: String): Set<ChineseData.Fuzzy> {
         val out = LinkedHashSet<ChineseData.Fuzzy>()
@@ -388,6 +521,26 @@ object RimeMigration {
 
     private const val LEVELDB_MAGIC = -0x24b88adb747f04a9L // 0xdb4775248b80fb57UL as signed Long
     private const val WAL_BLOCK_SIZE = 32768
+    private const val CRC_MASK_DELTA = -0x5d7d1528 // 0xa282ead8UL as signed Int
+
+    private val CRC32C_TABLE = IntArray(256) { i ->
+        var c = i
+        repeat(8) {
+            c = if ((c and 1) != 0) (c ushr 1) xor -0x7d09c488 else (c ushr 1) // 0x82F63B78 reflected Castagnoli
+        }
+        c
+    }
+
+    internal fun crc32c(data: ByteArray, offset: Int = 0, length: Int = data.size - offset): Int {
+        var crc = -1
+        val end = offset + length
+        for (i in offset until end) {
+            crc = (crc ushr 8) xor CRC32C_TABLE[(crc xor (data[i].toInt() and 0xFF)) and 0xFF]
+        }
+        return crc.inv()
+    }
+
+    internal fun maskCrc(crc: Int): Int = ((crc ushr 15) or (crc shl 17)) + CRC_MASK_DELTA
 
     private class Versioned(val seq: Long, val deleted: Boolean, val value: ByteArray)
 
@@ -458,11 +611,13 @@ object RimeMigration {
         val currentFile = File(dbDir, "CURRENT")
         if (!currentFile.isFile) return null
         val current = currentFile.readText().trim()
-        if (current.isEmpty() || '/' in current || '\\' in current || ".." in current) return null
+        if (current.isEmpty() || '/' in current || '\\' in current || ".." in current) {
+            throw IOException("Invalid CURRENT pointer in ${dbDir.name}")
+        }
         val manifestFile = File(dbDir, current)
         if (!manifestFile.isFile) throw IOException("Missing LevelDB manifest $current in ${dbDir.name}")
         val records = readWalRecords(current, manifestFile.readBytes())
-        if (records.isEmpty()) return null
+        if (records.isEmpty()) throw IOException("Empty LevelDB manifest $current in ${dbDir.name}")
 
         val live = HashSet<Long>()
         var logNumber = 0L
@@ -471,36 +626,43 @@ object RimeMigration {
         for (rec in records) {
             val r = Reader(rec)
             while (r.hasMore()) {
-                val tag = r.readVarint32() ?: break
+                val tag = r.readVarint32() ?: throw IOException("Truncated MANIFEST tag in $current")
                 when (tag) {
-                    1 -> r.readLengthPrefixed() ?: break // kComparator
-                    2 -> { logNumber = r.readVarint64() ?: break; parsedAny = true } // kLogNumber
-                    3, 4 -> r.readVarint64() ?: break // kNextFileNumber, kLastSequence
+                    1 -> r.readLengthPrefixed() ?: throw IOException("Truncated MANIFEST comparator in $current")
+                    2 -> {
+                        logNumber = r.readVarint64() ?: throw IOException("Truncated MANIFEST logNumber in $current")
+                        parsedAny = true
+                    }
+                    3, 4 -> r.readVarint64() ?: throw IOException("Truncated MANIFEST scalar in $current")
                     5 -> { // kCompactPointer: level + slice
-                        r.readVarint32() ?: break
-                        r.readLengthPrefixed() ?: break
+                        r.readVarint32() ?: throw IOException("Truncated MANIFEST compact level in $current")
+                        r.readLengthPrefixed() ?: throw IOException("Truncated MANIFEST compact key in $current")
                     }
                     6 -> { // kDeletedFile: level + fileNumber
-                        r.readVarint32() ?: break
-                        val num = r.readVarint64() ?: break
+                        r.readVarint32() ?: throw IOException("Truncated MANIFEST deleted level in $current")
+                        val num = r.readVarint64() ?: throw IOException("Truncated MANIFEST deleted number in $current")
                         live.remove(num)
                         parsedAny = true
                     }
                     7 -> { // kNewFile: level + number + size + smallest + largest
-                        r.readVarint32() ?: break
-                        val num = r.readVarint64() ?: break
-                        r.readVarint64() ?: break
-                        r.readLengthPrefixed() ?: break
-                        r.readLengthPrefixed() ?: break
+                        r.readVarint32() ?: throw IOException("Truncated MANIFEST new-file level in $current")
+                        val num = r.readVarint64() ?: throw IOException("Truncated MANIFEST new-file number in $current")
+                        r.readVarint64() ?: throw IOException("Truncated MANIFEST new-file size in $current")
+                        r.readLengthPrefixed() ?: throw IOException("Truncated MANIFEST smallest key in $current")
+                        r.readLengthPrefixed() ?: throw IOException("Truncated MANIFEST largest key in $current")
                         live.add(num)
                         parsedAny = true
                     }
-                    9 -> { prevLogNumber = r.readVarint64() ?: break; parsedAny = true } // kPrevLogNumber
-                    else -> break
+                    9 -> {
+                        prevLogNumber = r.readVarint64() ?: throw IOException("Truncated MANIFEST prevLogNumber in $current")
+                        parsedAny = true
+                    }
+                    else -> throw IOException("Unknown MANIFEST tag $tag in $current")
                 }
             }
         }
-        return if (parsedAny) ManifestState(live, logNumber, prevLogNumber) else null
+        if (!parsedAny) throw IOException("No valid edits in LevelDB manifest $current")
+        return ManifestState(live, logNumber, prevLogNumber)
     }
 
     @Throws(IOException::class)
@@ -514,13 +676,13 @@ object RimeMigration {
         footer.readVarint64() ?: throw IOException("Bad metaindex size in $name")
         val indexOff = footer.readVarint64() ?: throw IOException("Bad index offset in $name")
         val indexSize = footer.readVarint64() ?: throw IOException("Bad index size in $name")
-        val indexBlock = readSstBlock(data, indexOff, indexSize) ?: throw IOException("Can't read index block in $name")
+        val indexBlock = readSstBlock(name, data, indexOff, indexSize)
 
         iterateSstBlock(name, indexBlock) { _, handleBytes ->
             val hr = Reader(handleBytes)
             val off = hr.readVarint64() ?: throw IOException("Bad data block offset in $name")
             val sz = hr.readVarint64() ?: throw IOException("Bad data block size in $name")
-            val dataBlock = readSstBlock(data, off, sz) ?: throw IOException("Can't read data block in $name")
+            val dataBlock = readSstBlock(name, data, off, sz)
             iterateSstBlock(name, dataBlock) { internalKey, value ->
                 if (internalKey.size < 8) throw IOException("Truncated internal key in $name")
                 val userKey = internalKey.copyOf(internalKey.size - 8)
@@ -533,16 +695,22 @@ object RimeMigration {
         }
     }
 
-    private fun readSstBlock(data: ByteArray, offset: Long, size: Long): ByteArray? {
-        if (offset < 0 || size < 0 || offset > data.size || size > data.size - offset) return null
+    @Throws(IOException::class)
+    private fun readSstBlock(name: String, data: ByteArray, offset: Long, size: Long): ByteArray {
+        if (offset < 0 || size < 0 || offset > data.size || size > data.size - offset) {
+            throw IOException("Out-of-bounds SSTable block in $name")
+        }
         val start = offset.toInt()
         val len = size.toInt()
-        if (start + len + 5 > data.size) return null
+        if (len > data.size - start - 5) throw IOException("Truncated SSTable block trailer in $name")
+        val storedCrc = readLittleInt(data, start + len + 1)
+        val expectedCrc = maskCrc(crc32c(data, start, len + 1))
+        if (storedCrc != expectedCrc) throw IOException("SSTable CRC mismatch in $name")
         val raw = data.copyOfRange(start, start + len)
-        return when (data[start + len].toInt() and 0xFF) {
+        return when (val comp = data[start + len].toInt() and 0xFF) {
             0 -> raw
-            1 -> snappyUncompress(raw)
-            else -> null
+            1 -> snappyUncompress(raw) ?: throw IOException("Corrupt Snappy block in $name")
+            else -> throw IOException("Unsupported SSTable compression $comp in $name")
         }
     }
 
@@ -583,9 +751,10 @@ object RimeMigration {
             val isLastBlock = blockEnd == data.size
             var pos = blockStart
             while (pos + 7 <= blockEnd) {
+                val storedCrc = readLittleInt(data, pos)
                 val len = (data[pos + 4].toInt() and 0xFF) or ((data[pos + 5].toInt() and 0xFF) shl 8)
                 val type = data[pos + 6].toInt() and 0xFF
-                if (type == 0 && len == 0) break // zero-padded tail
+                if (type == 0 && len == 0 && storedCrc == 0) break // zero-padded tail
                 if (type !in 1..4) throw IOException("Invalid WAL record type $type in $name")
                 if (pos + 7 + len > blockEnd) {
                     // LevelDB allows a truncated final WAL record at EOF after an interrupted write.
@@ -596,6 +765,8 @@ object RimeMigration {
                     }
                     throw IOException("Corrupt WAL record length $len in $name")
                 }
+                val expectedCrc = maskCrc(crc32c(data, pos + 6, 1 + len))
+                if (storedCrc != expectedCrc) throw IOException("WAL CRC mismatch in $name")
                 when (type) {
                     1 -> { // FULL
                         if (inFrag) throw IOException("Unfinished WAL fragment before FULL record in $name")

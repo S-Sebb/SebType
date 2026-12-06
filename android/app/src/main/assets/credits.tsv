@@ -3,9 +3,9 @@
 # Keep in step with android/native's CMake deps, app/build.gradle's dependencies and the bundled data.
 SebType	Apache-2.0	https://github.com/S-Sebb/SebType	licenses/SebType-LICENSE.txt,licenses/SebType-NOTICE.txt
 SebType's Chinese dictionary (zh.dict)	CC-BY-SA-4.0	https://github.com/S-Sebb/SebType/tree/main/data/chinese	licenses/Chinese-dict-LICENSE.txt,licenses/Chinese-dict-SOURCE.txt
-jieba (Chinese word list in zh.dict)	MIT	https://github.com/fxsjy/jieba	licenses/Chinese-dict-LICENSE.txt
-pypinyin (Chinese phrase readings in zh.dict)	MIT	https://github.com/mozillazg/python-pinyin	licenses/Chinese-dict-LICENSE.txt
-THUOCL (Chinese domain lexicons in zh.dict)	MIT	https://github.com/thunlp/THUOCL	licenses/Chinese-dict-LICENSE.txt
+jieba (Chinese word list in zh.dict)	MIT	https://github.com/fxsjy/jieba	licenses/MIT.txt,licenses/Chinese-dict-LICENSE.txt
+pypinyin (Chinese phrase readings in zh.dict)	MIT	https://github.com/mozillazg/python-pinyin	licenses/MIT.txt,licenses/Chinese-dict-LICENSE.txt
+THUOCL (Chinese domain lexicons in zh.dict)	MIT	https://github.com/thunlp/THUOCL	licenses/MIT.txt,licenses/Chinese-dict-LICENSE.txt
 CC-CEDICT (Chinese dictionary in zh.dict)	CC-BY-SA-4.0	https://cc-cedict.org/wiki/	licenses/Chinese-dict-LICENSE.txt
 OpenCC dictionaries (Simplified/Traditional tables in zh.dict)	Apache-2.0	https://github.com/BYVoid/OpenCC	licenses/Apache-2.0.txt,licenses/Chinese-dict-LICENSE.txt
 Mozc	BSD-3-Clause	https://github.com/google/mozc	licenses/Mozc-LICENSE.txt,licenses/Mozc-dictionary-LICENSE.txt

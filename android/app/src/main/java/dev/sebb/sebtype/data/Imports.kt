@@ -46,12 +46,14 @@ sealed interface Import {
                 (lines.firstOrNull()?.trimEnd() == "# Rime user dictionary" &&
                     lines.takeWhile { it.startsWith("#") }.any { it.trimEnd() == "#@/db_name\trime_ice" })
 
-        /** A Rime word list (`*.dict.yaml`) with a name and a version in its header */
+        /** A Rime word list (`*.dict.yaml`) with a name, version, and pinyin code column in its header */
         private fun rimeWordList(lines: List<String>): Boolean {
             val end = lines.indexOfFirst { it.trimEnd() == "..." }.takeIf { it >= 0 } ?: return false
             val header = lines.take(end).map { it.trimEnd() }
             fun value(key: String) = header.firstOrNull { it.startsWith("$key:") }?.substringAfter(':')?.trim()?.trim('"', '\'')
-            return !value("name").isNullOrEmpty() && value("version") != null
+            if (value("name").isNullOrEmpty() || value("version") == null) return false
+            val columns = RimeMigration.parseYamlColumns(header)
+            return columns == null || ("text" in columns && "code" in columns)
         }
 
         /** Microsoft IME's dictionary tool export, which Mozc imports too */

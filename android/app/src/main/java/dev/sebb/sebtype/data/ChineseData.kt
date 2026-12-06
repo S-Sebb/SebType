@@ -5,6 +5,7 @@ import dev.sebb.sebtype.Engines
 import dev.sebb.sebtype.core.ChineseWordSync
 import dev.sebb.sebtype.sync.Sync
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.CountDownLatch
 
@@ -68,7 +69,11 @@ object ChineseData {
         val app = context.applicationContext
         Engines.forgetChinese(app, cleanup = {
             Engines.userDir(app).walkBottomUp()
-                .filter { it.name.endsWith(".userdb") || (it.name.endsWith(".userdb.txt") && it.name != ChineseWordSync.FILE) }
+                .filter {
+                    it.name.endsWith(".userdb") ||
+                        it.name.endsWith(".migrated") ||
+                        (it.name.endsWith(".userdb.txt") && it.name != ChineseWordSync.FILE)
+                }
                 .forEach { it.deleteRecursively() }
             Sync.onChineseCommit(app)
         }, done = done)
@@ -123,9 +128,12 @@ object ChineseData {
 
     /** Replaces the user's imported word list (`zh_user_words.tsv`); 中文 reloads it as it comes back. */
     fun importWordList(context: Context, list: InputStream, done: (Boolean) -> Unit = {}) {
-        val text = RimeMigration.normalizeLineEndings(list.bufferedReader(Charsets.UTF_8).readText())
+        val raw = list.bufferedReader(Charsets.UTF_8).readText()
         Engines.whileChineseStopped(context, block = {
-            RimeMigration.migrateIfNeeded(context)
+            val text = RimeMigration.convertWordList(raw)
+            if (RimeMigration.migrateIfNeeded(context) == RimeMigration.MigrationResult.FAILED) {
+                throw IOException("Rime migration failed")
+            }
             ChineseWordSync.replace(File(Engines.userDir(context), USER_WORDS), text.toByteArray(Charsets.UTF_8))
         }, done = done)
     }
@@ -146,7 +154,9 @@ object ChineseData {
         val done = CountDownLatch(1)
         var ok = false
         Engines.whileChineseStopped(app, block = {
-            RimeMigration.migrateIfNeeded(app)
+            if (RimeMigration.migrateIfNeeded(app) == RimeMigration.MigrationResult.FAILED) {
+                throw IOException("Rime migration failed")
+            }
             val file = File(Engines.userDir(app), LEARNED)
             val existing = if (file.isFile) RimeMigration.parseLearnedTsv(file.readText()) else emptyList()
             val merged = RimeMigration.mergeLearnedEntries(existing, incoming, overwriteExisting = true, nowSec = nowSec)
