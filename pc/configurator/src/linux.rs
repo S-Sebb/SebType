@@ -445,24 +445,39 @@ fn bridge_snapshots() -> Vec<PathBuf> {
     out
 }
 
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 pub fn forget_rime() -> io::Result<usize> {
     crate::sync::words_locked(|| {
         let dir = zh_dir();
         let bridge = bridge_snapshots();
         if !fcitx_running() {
+            rime::record_snapshot_watermarks(&dir, &bridge)?;
             let n = rime::forget_store(&dir)? + bridge.len();
-            for p in bridge {
-                let _ = fs::remove_file(p);
+            for p in &bridge {
+                remove_if_present(p)?;
             }
             return Ok(n);
         }
+        let snaps = rime::store_synced_snapshots(&dir);
         let n = rime::store_learned(&dir)?.len() + bridge.len();
         forget("zh")?;
-        for p in rime::store_synced_snapshots(&dir) {
-            let _ = fs::remove_file(p);
+        // Record on-disk snapshot watermarks under words_locked before removing snapshots so a
+        // snapshot written since Fcitx5 last loaded is never resurrected on the next sync.
+        let mut all_snaps = snaps.clone();
+        all_snaps.extend(bridge.iter().cloned());
+        rime::record_snapshot_watermarks(&dir, &all_snaps)?;
+        for p in &snaps {
+            remove_if_present(p)?;
         }
-        for p in bridge {
-            let _ = fs::remove_file(p);
+        for p in &bridge {
+            remove_if_present(p)?;
         }
         Ok(n)
     })?
@@ -948,16 +963,6 @@ pub(crate) fn sebtype_active() -> bool {
     ims.first().is_some_and(|(im, _)| im == "sebtype") && (ims.len() == 1 || !other())
 }
 
-/// Parses `busctl --json=short call ... InputMethodGroups` (`{"type":"as","data":[["Default","Rime"]]}`).
-fn parse_groups(json: &str) -> Option<Vec<String>> {
-    let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    v["data"][0]
-        .as_array()?
-        .iter()
-        .map(|g| g.as_str().map(str::to_string))
-        .collect()
-}
-
 /// Parses `... InputMethodGroupInfo s <group>`
 /// (`{"type":"sa(ss)","data":["us",[["sebtype",""],["rime",""]]]}`): its layout and input methods.
 fn parse_group(json: &str) -> Option<(String, Vec<(String, String)>)> {
@@ -969,209 +974,6 @@ fn parse_group(json: &str) -> Option<(String, Vec<(String, String)>)> {
         .map(|im| Some((im[0].as_str()?.to_string(), im[1].as_str()?.to_string())))
         .collect::<Option<_>>()?;
     Some((layout, ims))
-}
-
-/// Parses `... AvailableInputMethods` (`{"type":"a(ssssssb)","data":[[["sebtype","SebType",...],...]]}`): the
-/// input methods' names.
-fn parse_im_names(json: &str) -> Option<Vec<String>> {
-    let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    v["data"][0]
-        .as_array()?
-        .iter()
-        .map(|im| im[0].as_str().map(str::to_string))
-        .collect()
-}
-
-/// A group's name, layout and input methods (each with its layout).
-type Group = (String, String, Vec<(String, String)>);
-
-/// The running Fcitx5's groups with fcitx5-rime's Rime (#542), or why they couldn't all be read: a group
-/// unread may have it. None while it can't tell: no Fcitx5 runs, or it doesn't know SebType's input method yet
-/// (just restarted), which it would drop from a group (setup-ime.sh's step 7 waits the same way).
-fn rime_groups() -> io::Result<Option<Vec<Group>>> {
-    if !fcitx_running() {
-        return Ok(None);
-    }
-    let unread = |what: &str, out: &str| io::Error::other(format!("{what}: {out}"));
-    let out = controller("AvailableInputMethods", &[])?;
-    let ims = parse_im_names(&out).ok_or_else(|| unread("AvailableInputMethods", &out))?;
-    if !ims.iter().any(|im| im == "sebtype") {
-        return Ok(None);
-    }
-    let out = controller("InputMethodGroups", &[])?;
-    let names = parse_groups(&out).ok_or_else(|| unread("InputMethodGroups", &out))?;
-    let mut groups = Vec::new();
-    for g in names {
-        let out = controller("InputMethodGroupInfo", &["s", &g])?;
-        let (layout, ims) = parse_group(&out).ok_or_else(|| unread(&g, &out))?;
-        if ims.iter().any(|(im, _)| im == "rime") {
-            groups.push((g, layout, ims));
-        }
-    }
-    Ok(Some(groups))
-}
-
-/// The names of Fcitx5's groups where Rime (fcitx5-rime) won't type Chinese: SebType keeps it off (#542).
-/// None while Fcitx5 can't tell (rime_groups).
-pub fn rime_group_names() -> Result<Option<Vec<String>>, String> {
-    rime_groups()
-        .map(|gs| gs.map(|gs| gs.into_iter().map(|(g, ..)| g).collect()))
-        .map_err(|e| e.to_string())
-}
-
-/// A group's input methods with SebType's for Rime. When the group starts on the keyboard, Rime, Mozc or
-/// SebType's, as setup-ime.sh's step 7 lays out the first group: SebType's first (its own entry, with its
-/// layout, if the group had one), without keyboard-us, Rime and Mozc, which it types; others stay, a keyboard of
-/// the group's own layout too. Fcitx5
-/// starts a group on its first input method, and no key switches to another (step 8), so a group that starts
-/// on another (pinyin, a keyboard of another layout than the group's) keeps it first: SebType's takes Rime's
-/// place only.
-fn sebtype_for_rime(layout: &str, ims: &[(String, String)]) -> Vec<(String, String)> {
-    const TYPED: [&str; 4] = ["sebtype", "keyboard-us", "rime", "mozc"];
-    let types = |im: &str| TYPED.contains(&im) || im == format!("keyboard-{layout}");
-    let sebtype = ims.iter().find(|(im, _)| im == "sebtype").cloned();
-    if ims.first().is_some_and(|(im, _)| !types(im)) {
-        return ims
-            .iter()
-            .filter_map(|(im, l)| match im.as_str() {
-                "rime" if sebtype.is_some() => None,
-                "rime" => Some(("sebtype".into(), l.clone())),
-                _ => Some((im.clone(), l.clone())),
-            })
-            .collect();
-    }
-    let others = ims.iter().filter(|(im, _)| !TYPED.contains(&im.as_str()));
-    std::iter::once(sebtype.unwrap_or(("sebtype".into(), String::new())))
-        .chain(others.cloned())
-        .collect()
-}
-
-/// A value as Fcitx5 writes it, as it means it: quoted when it has a space, with `\\`, `\n` and `\"` escaped
-/// (fcitx5's stringutils.cpp).
-fn ini_value(v: &str) -> String {
-    let Some(v) = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')) else {
-        return v.to_string();
-    };
-    let mut out = String::new();
-    let mut chars = v.chars();
-    while let Some(c) = chars.next() {
-        match (c, chars.clone().next()) {
-            ('\\', Some(n @ ('\\' | '"' | 'n'))) => {
-                out.push(if n == 'n' { '\n' } else { n });
-                chars.next();
-            }
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
-/// The default input method of Fcitx5 group `group` in `profile`, empty if none.
-fn default_im<'a>(profile: &'a str, group: &str) -> &'a str {
-    let (mut in_group, mut name, mut im, mut found) = (false, String::new(), "", "");
-    for line in profile.lines().chain(["["]) {
-        if line.starts_with('[') {
-            if in_group && name == group && found.is_empty() {
-                found = im;
-            }
-            let id = line.trim().trim_start_matches("[Groups/").trim_end_matches(']');
-            in_group = line.starts_with("[Groups/")
-                && !id.is_empty()
-                && id.bytes().all(|b| b.is_ascii_digit());
-            (name, im) = (String::new(), "");
-        } else if let Some(v) = line.strip_prefix("Name=") {
-            name = ini_value(v);
-        } else if let Some(v) = line.strip_prefix("DefaultIM=") {
-            im = v;
-        }
-    }
-    found
-}
-
-/// The line setup-ime.sh's --undo-all reads (#611, groups_record there) once SebType's input method is in
-/// `group`, which had `before` and now has `after`: its name, 0 (setup didn't make it), its default input
-/// method in profile `old` and in `new`, and the input methods taken out with their layouts (im:layout), in
-/// order. Tab-separated, with a backslash, tab or newline in a field written `\\`, `\t` or `\n`.
-fn record_line(
-    old: &str,
-    new: &str,
-    group: &str,
-    before: &[(String, String)],
-    after: &[(String, String)],
-) -> String {
-    let taken = before
-        .iter()
-        .filter(|(im, _)| !after.iter().any(|(a, _)| a == im))
-        .map(|(im, layout)| format!("{im}:{layout}"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let esc = |v: &str| v.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n");
-    let fields = [group, "0", default_im(old, group), default_im(new, group), &taken];
-    fields.map(esc).join("\t") + "\n"
-}
-
-/// A backup folder of its own in `dir`, named `time`, never one with an earlier copy in it: a retry in the same
-/// second gets `<time>_2`, which a C-sorted `ls` lists after `<time>/…` (README, Removing SebType).
-fn new_backup(dir: &Path, time: &str) -> io::Result<PathBuf> {
-    let mut backup = dir.join(time);
-    for n in 2.. {
-        match fs::create_dir(&backup) {
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                backup = dir.join(format!("{time}_{n}"))
-            }
-            made => {
-                made?;
-                break;
-            }
-        }
-    }
-    Ok(backup)
-}
-
-/// Puts SebType's input method in Rime's place in each group with it (sebtype_for_rime), after a copy of Fcitx5's
-/// profile as it is now in ~/.local/share/sebtype/backup/<time>, which gives Rime back after SebType is
-/// removed. Nothing changes when a group can't be read.
-pub fn use_sebtype_for_rime() -> io::Result<()> {
-    let groups = rime_groups()?
-        .ok_or_else(|| io::Error::other("Fcitx5 isn't running with SebType's input method"))?;
-    if groups.is_empty() {
-        return Ok(());
-    }
-    // The running groups, on disk for the copy.
-    controller("Save", &[])?;
-    let dir = data().join("sebtype/backup");
-    fs::create_dir_all(&dir)?;
-    let backup = new_backup(
-        &dir,
-        &chrono::Local::now().format("%Y%m%d-%H%M%S").to_string(),
-    )?;
-    fs::copy(config().join("fcitx5/profile"), backup.join("profile"))?;
-    let old = fs::read_to_string(backup.join("profile"))?;
-    let mut record = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("groups.tsv"))?;
-    for (group, layout, before) in groups {
-        let ims = sebtype_for_rime(&layout, &before);
-        let count = ims.len().to_string();
-        let mut args = vec!["ssa(ss)", &group, &layout, &count];
-        for (im, l) in &ims {
-            args.extend([im.as_str(), l.as_str()]);
-        }
-        controller("SetInputMethodGroupInfo", &args)?; // which saves the groups
-        // Recorded only once the group reads back as set: a record of a change never made would bring back,
-        // at the undo, an input method the user has since taken out.
-        let out = controller("InputMethodGroupInfo", &["s", &group])?;
-        if parse_group(&out).map(|(_, now)| now).as_ref() != Some(&ims) {
-            return Err(io::Error::other(format!(
-                "{group} didn't take SebType's input method: {out}"
-            )));
-        }
-        let new = fs::read_to_string(config().join("fcitx5/profile"))?;
-        let line = record_line(&old, &new, &group, &before, &ims);
-        io::Write::write_all(&mut record, line.as_bytes())?;
-    }
-    Ok(())
 }
 
 // --- The setup wizard's ready check (#445) ---
@@ -1315,16 +1117,6 @@ pub(crate) fn ready_checks() -> Vec<(crate::setup::Need, bool)> {
     if !session_ready(&session_env()) {
         checks.push((Need::LogIn, false));
     }
-    // No group with Rime left: done, if the page had a Rime row (keep_done). Fcitx5 can't tell (it restarts):
-    // no row, so an earlier one stays as it was.
-    match rime_group_names() {
-        Ok(None) => {}
-        Ok(Some(g)) => {
-            let done = g.is_empty();
-            checks.push((Need::Rime { groups: Ok(g) }, done))
-        }
-        Err(e) => checks.push((Need::Rime { groups: Err(e) }, false)),
-    }
     checks
 }
 
@@ -1365,7 +1157,6 @@ pub(crate) fn fix(need: &crate::setup::Need) -> io::Result<()> {
                 Command::new("xdg-open").arg(file).spawn().map(|_| ())
             }
         }
-        Need::Rime { .. } => use_sebtype_for_rime(),
         Need::Languages => Ok(()),
     }
 }
@@ -1543,97 +1334,6 @@ mod tests {
         assert!(!session_ready(
             "XMODIFIERS=@im=fcitx\nGTK_IM_MODULE=fcitx\n"
         ));
-    }
-
-    #[test]
-    fn finds_rime_in_fcitx5_groups_and_puts_sebtype_in_its_place() {
-        assert_eq!(
-            parse_groups(r#"{"type":"as","data":[["Default","My=Rime"]]}"#).unwrap(),
-            ["Default", "My=Rime"]
-        );
-        assert!(parse_groups("not json").is_none());
-        assert_eq!(
-            parse_im_names(
-                r#"{"type":"a(ssssssb)","data":[[["keyboard-us","English","","","","en",false],["sebtype","SebType","","","","",true]]]}"#
-            )
-            .unwrap(),
-            ["keyboard-us", "sebtype"]
-        );
-        assert!(parse_im_names("not json").is_none());
-        let (layout, ims) =
-            parse_group(r#"{"type":"sa(ss)","data":["us",[["keyboard-us",""],["rime",""]]]}"#)
-                .unwrap();
-        assert_eq!(layout, "us");
-        let im = |n: &str, l: &str| (n.to_string(), l.to_string());
-        assert_eq!(ims, [im("keyboard-us", ""), im("rime", "")]);
-        // Fcitx5's usual group with Rime starts on SebType's, which no key would reach second.
-        assert_eq!(sebtype_for_rime("us", &ims), [im("sebtype", "")]);
-        // Others stay, after it; SebType's own entry keeps its layout, wherever it was; keyboard-us goes too.
-        assert_eq!(
-            sebtype_for_rime(
-                "us",
-                &[
-                    im("keyboard-us", ""),
-                    im("rime", "ru"),
-                    im("hangul", ""),
-                    im("sebtype", "jp")
-                ]
-            ),
-            [im("sebtype", "jp"), im("hangul", "")]
-        );
-        assert_eq!(
-            sebtype_for_rime("de", &[im("keyboard-de", ""), im("rime", "")]),
-            [im("sebtype", ""), im("keyboard-de", "")]
-        );
-        // A group that starts on another input method keeps it first: SebType's takes Rime's place only.
-        assert_eq!(
-            sebtype_for_rime(
-                "us",
-                &[im("pinyin", ""), im("keyboard-us", ""), im("rime", "")]
-            ),
-            [im("pinyin", ""), im("keyboard-us", ""), im("sebtype", "")]
-        );
-        assert_eq!(
-            sebtype_for_rime(
-                "us",
-                &[im("keyboard-de", ""), im("rime", ""), im("sebtype", "")]
-            ),
-            [im("keyboard-de", ""), im("sebtype", "")]
-        );
-    }
-
-    /// Use SebType's line for --undo-all (#611): a group named with a space, which Fcitx5 quotes, found;
-    /// the default before and after, each taken input method with its layout; a tab in a name escaped.
-    #[test]
-    fn a_record_line_has_what_use_sebtype_took() {
-        let profile = |default: &str| {
-            format!("[Groups/0]\nName=\"Work Chinese\"\nDefaultIM={default}\n\n[Groups/1]\nName=Work\nDefaultIM=x\n")
-        };
-        let ims = |v: &[(&str, &str)]| -> Vec<(String, String)> {
-            v.iter().map(|(i, l)| (i.to_string(), l.to_string())).collect()
-        };
-        let before = ims(&[("keyboard-us", ""), ("rime", "de"), ("pinyin", "")]);
-        let after = ims(&[("sebtype", ""), ("pinyin", "")]);
-        assert_eq!(
-            record_line(&profile("rime"), &profile("pinyin"), "Work Chinese", &before, &after),
-            "Work Chinese\t0\trime\tpinyin\tkeyboard-us: rime:de\n"
-        );
-        assert_eq!(record_line("", "", "a\tb\\", &[], &after), "a\\tb\\\\\t0\t\t\t\n");
-    }
-
-    /// #542: Use SebType's retry in the same second gets a backup folder of its own, after the first in the
-    /// order README's `LC_ALL=C ls` gives.
-    #[test]
-    fn a_backup_in_the_same_second_gets_its_own_folder() {
-        let dir = std::env::temp_dir().join(format!("sebtype-backup-test-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let first = new_backup(&dir, "20261125-100000").unwrap();
-        fs::write(first.join("profile"), "before").unwrap();
-        let second = new_backup(&dir, "20261125-100000").unwrap();
-        assert_eq!(second, dir.join("20261125-100000_2"));
-        assert_eq!(fs::read_to_string(first.join("profile")).unwrap(), "before");
-        assert!(fs::read_dir(&second).unwrap().next().is_none());
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1938,83 +1638,7 @@ mod tests {
         assert!(!fs::read_to_string(settings()).unwrap().contains("Scheme="));
     }
 
-    /// Use SebType on the Rime row (#542), against test.sh's made-up Fcitx5 (rime-button): its groups
-    /// "Rime" (English and Rime) and "Work" (Rime) become SebType's alone, and "Default" stays. Work's first
-    /// write fails after Rime's went through; the retry, often in the same second, keeps the first copy of
-    /// the profile, from before either change.
-    #[test]
-    #[ignore]
-    fn private_fake_fcitx5_puts_sebtype_first_in_rime_groups() {
-        let profile = || fs::read_to_string(config().join("fcitx5/profile")).unwrap();
-        let before = profile();
-        // SebType's input method is on though the last text field focused was a password field (#693).
-        assert!(sebtype_active());
-        assert_eq!(
-            rime_group_names(),
-            Ok(Some(vec!["Rime".into(), "Work".into()]))
-        );
-        assert!(use_sebtype_for_rime().is_err());
-        use_sebtype_for_rime().unwrap();
-        let group =
-            |g: &str| parse_group(&controller("InputMethodGroupInfo", &["s", g]).unwrap()).unwrap();
-        let sebtype = vec![("sebtype".to_string(), String::new())];
-        assert_eq!(group("Rime"), ("us".to_string(), sebtype.clone()));
-        assert_eq!(group("Work"), ("us".to_string(), sebtype));
-        assert_eq!(group("Default").1.len(), 2);
-        assert_eq!(rime_group_names(), Ok(Some(vec![])));
-        let mut backups: Vec<_> = fs::read_dir(data().join("sebtype/backup"))
-            .unwrap()
-            .map(|b| b.unwrap().path())
-            .filter(|b| b.is_dir())
-            .map(|b| b.join("profile"))
-            .collect();
-        backups.sort();
-        assert_eq!(backups.len(), 2, "{backups:?}");
-        assert_eq!(fs::read_to_string(&backups[0]).unwrap(), before);
-        assert_ne!(fs::read_to_string(&backups[1]).unwrap(), before);
-        assert_ne!(profile(), before);
-        // What each group lost, for setup-ime.sh --undo-all (#611), each once its change took: Work's only
-        // for the retry, not for the write that failed.
-        assert_eq!(
-            fs::read_to_string(data().join("sebtype/backup/groups.tsv")).unwrap(),
-            "Rime\t0\tkeyboard-us\tsebtype\tkeyboard-us: rime:\nWork\t0\trime\tsebtype\trime:\n"
-        );
-    }
-
-    /// The Rime row and Use SebType against test.sh's made-up Fcitx5 that doesn't know SebType's input
-    /// method yet (no row), or can't list its groups or read one (FAKE_FCITX5_MODE): an error, not a row
-    /// done, and nothing changed.
-    #[test]
-    #[ignore]
-    fn private_fake_fcitx5_unread_groups_change_nothing() {
-        let profile = || fs::read_to_string(config().join("fcitx5/profile")).unwrap();
-        let before = profile();
-        if std::env::var("FAKE_FCITX5_MODE").unwrap() == "no-sebtype" {
-            assert_eq!(rime_group_names(), Ok(None));
-        } else {
-            assert!(rime_group_names().is_err());
-        }
-        assert!(use_sebtype_for_rime().is_err());
-        // The Ready page's Rime row from before stays open: the recheck couldn't tell.
-        use crate::setup::{keep_done, Need};
-        let shown = [(
-            Need::Rime {
-                groups: Ok(vec!["Rime".into()]),
-            },
-            false,
-        )];
-        let now = keep_done(&shown, ready_checks());
-        let rime: Vec<_> = now
-            .iter()
-            .filter(|(n, _)| matches!(n, Need::Rime { .. }))
-            .collect();
-        assert_eq!(rime.len(), 1);
-        assert!(!rime[0].1, "an unread recheck ticked Rime's row: {now:?}");
-        assert_eq!(profile(), before);
-        assert!(!data().join("sebtype/backup").exists());
-    }
-
-    /// The Configurator's forget while SebType's input method has Rime and Mozc open: run by
+    /// The Configurator's forget while SebType's input method has Chinese and Mozc open: run by
     /// pc/linux/test-forget.py in test.sh's private Fcitx5, which types before and after (#375).
     #[test]
     #[ignore]

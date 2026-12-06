@@ -131,6 +131,7 @@ pub fn migrate_rime_to_store(
     for e in rime::read_store_learned(zh_dir) {
         merge(&mut learned, e);
     }
+    let mut leveldb_err: Option<io::Error> = None;
     if userdb.is_dir() {
         match leveldb::read_db(&userdb) {
             Ok(pairs) => {
@@ -143,9 +144,10 @@ pub fn migrate_rime_to_store(
                 }
             }
             Err(e) => {
-                // Log corrupt/unsupported LevelDB and continue migrating snapshots, My words, and
-                // settings so startup never loops forever on a broken legacy table.
+                // Keep migrating non-LevelDB data (snapshots, My words, settings, installation_id),
+                // then return this error without writing `.rime-migrated` so migration remains retryable.
                 eprintln!("migrate: could not read {}: {e}", userdb.display());
+                leveldb_err = Some(e);
             }
         }
     }
@@ -225,6 +227,10 @@ pub fn migrate_rime_to_store(
         if !dst.exists() {
             write_file(&dst, format!("installation_id: \"{id}\"\n"))?;
         }
+    }
+
+    if let Some(e) = leveldb_err {
+        return Err(e);
     }
 
     write_file(&marker, "1\n")?;
@@ -384,9 +390,10 @@ mod tests {
             "patch:\n  switches/@2/reset: 1  # SebType: start in 繁體\n  menu/page_size: 8\n",
         )
         .unwrap();
+        let ext_sync_yaml = ext_sync.to_string_lossy().replace('\'', "''");
         fs::write(
             rime.join("installation.yaml"),
-            format!("installation_id: \"pc-123\"\nsync_dir: \"{}\"\n", ext_sync.display()),
+            format!("installation_id: \"pc-123\"\nsync_dir: '{ext_sync_yaml}'\n"),
         )
         .unwrap();
 
@@ -413,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_leveldb_still_migrates_my_words_settings_and_marks_done() {
+    fn corrupt_leveldb_preserves_other_data_without_marking_done() {
         let (d, rime, _mozc, _pending) = dirs("migrate-rime-corrupt");
         let zh = d.join("sebtype/chinese");
         let conf_path = d.join("sebtype/sebtype.conf");
@@ -423,10 +430,16 @@ mod tests {
         fs::write(rime.join("custom_phrase.txt"), "# SebType: My words\n测词\tceci\n").unwrap();
         fs::write(rime.join("rime_ice.custom.yaml"), "patch:\n  switches/@2/reset: 1\n").unwrap();
 
+        assert!(migrate_rime_to_store(&rime, &zh, &conf_path).is_err());
+        assert!(!zh.join(".rime-migrated").exists());
+        assert_eq!(rime::store_words(&zh).len(), 1);
+        assert!(conf::chinese(&fs::read_to_string(&conf_path).unwrap()).traditional);
+
+        // Once the corrupt table is gone, retry completes without duplicating My words and writes the marker.
+        fs::remove_file(userdb.join("000005.ldb")).unwrap();
         assert!(migrate_rime_to_store(&rime, &zh, &conf_path).unwrap());
         assert!(zh.join(".rime-migrated").exists());
         assert_eq!(rime::store_words(&zh).len(), 1);
-        assert!(conf::chinese(&fs::read_to_string(&conf_path).unwrap()).traditional);
         assert!(!migrate_rime_to_store(&rime, &zh, &conf_path).unwrap());
         fs::remove_dir_all(&d).unwrap();
     }

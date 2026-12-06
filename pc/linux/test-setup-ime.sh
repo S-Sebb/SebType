@@ -211,16 +211,6 @@ fcitx_hotkeys() {
     [[ $(grep -cxE 'TriggerKey=|DirectUnicodeMode=' "${c%/*}/conf/unicode.conf") == 2 ]] &&
     ls "$h"/.local/share/sebtype/backup/*/config && [[ -e $fake/reload.log ]]
 }
-# SebType's Chinese data is in Rime's user folder with its marker, and the running Fcitx5 was asked to restart
-# Mozc (for its new keymap) and to deploy.
-rime_data() {
-  local r=$h/.local/share/fcitx5/rime
-  [[ $(cat "$r/sebtype-data.txt") == "$(sha256sum "$rime_data" | cut -d' ' -f1)" && -f $r/build/rime_ice.table.bin ]] &&
-    ! ls "$r"/double_pinyin* "$r"/t9* 2>/dev/null &&
-    [[ $(cat "$fake/deploy.log") == "$(printf '%s\n' \
-      '--user call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 SetConfig sv fcitx://config/addon/sebtype/mozc s ' \
-      '--user call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 SetConfig sv fcitx://config/addon/sebtype/deploy s ')" ]]
-}
 # The keymap replaces fields 41 and 42 in place; fields 1 and 43 are kept. Alt+` switches あ ⇄ ア
 # (Precomposition), and nothing else: the Shift tap is the only way to English (#117).
 mozc_keymap() {
@@ -484,7 +474,7 @@ for k in 'kisha': tap(k)
 one = shown()  # Mozc's suggestions: one page
 check('the wheel over one page changes nothing', (one[1:3], wheel(True), wheel(False)), ((False, False), one, one))
 tap('space'); tap('space')  # the second space shows the candidates
-check("a page holds rime_ice.custom.yaml's page size", len(shown()[0]), 7)
+check("a page holds sebtype.conf's page size", len(shown()[0]), 7)
 wheel_pages('converting kisha')
 tap('Escape'); tap('Escape')
 # Ctrl+Backspace right after a commit (#376), in fields that keep their text as an app does (the caret at its
@@ -800,7 +790,7 @@ rime_label() {
   fake_run < /dev/null > /dev/null || return 1
   grep -qx '  translator/spelling_hints: 9' "$r/rime_ice.custom.yaml" || { echo "rime_ice.custom.yaml lost its patch"; return 1; }
   grep -q '^  schema_list:' "$r/default.custom.yaml" || { echo "default.custom.yaml lost its patch"; return 1; }
-  grep -q '^  menu/page_size: 6 ' "$r/rime_ice.custom.yaml" || { echo "rime_ice.custom.yaml has no page size 6"; return 1; }
+  [[ ! -e $r/sebtype-data.txt ]] || { echo "unexpected legacy sebtype-data.txt"; return 1; }
   printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=sebtype\n\n[Groups/0/Items/0]\nName=sebtype\nLayout=\n\n[GroupOrder]\n0=Default\n' \
     > "$h/.config/fcitx5/profile"
   private_bus "$h" 120 "${own_fcitx[@]}" python3 - "$fake/fcitx5-rime.log" "$r" "$h/.config/fcitx5/config" <<'PY'
@@ -1913,7 +1903,6 @@ offline_profile() {
   local h=$f/home
   p=$h/.config/fcitx5/profile
   mkdir -p "$h/.config/fcitx5" "$h/.local/share" "$h/scratch/SebType/cache"
-  ln -sf "$rime_data" "$h/scratch/SebType/cache/"
   : > "$f/no-fcitx"
   echo -n "$SEBTYPE_VERSION-$SEBTYPE_RPM_RELEASE" > "$f/sebtype"
   echo -n "$LIBRIME_VERSION-$LIBRIME_FEDORA_RELEASE" > "$f/librime"
@@ -2190,7 +2179,7 @@ undo_record() {
   echo 'XMODIFIERS=@im=fcitx' > "$f/session-env"
   for h in "$f/a" "$f/b" "$f/c" "$f/d" "$f/e"; do
     p=$h/.config/fcitx5/profile
-    mkdir -p "$h/.config/fcitx5" "$h/.local/share" "$h/scratch/SebType/cache"; ln -sf "$rime_data" "$h/scratch/SebType/cache/"
+    mkdir -p "$h/.config/fcitx5" "$h/.local/share" "$h/scratch/SebType/cache"
   done
   h=$f/a p=$h/.config/fcitx5/profile
   printf '[Groups/0]\nName=Mine\nDefault Layout=us\nDefaultIM=keyboard-us\n\n[Groups/0/Items/0]\nName=keyboard-us\nLayout=\n\n[GroupOrder]\n0=Mine\n' > "$p"

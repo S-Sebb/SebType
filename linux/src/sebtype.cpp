@@ -22,6 +22,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -122,9 +123,11 @@ void maybeMigrateRime(const fs::path &zhDir) {
       !fs::exists(rimeDir / "installation.yaml", ec)) {
     return;
   }
-  const fs::path userBin = dataHome() / "sebtype" / "configurator" / "sebtype-configurator";
   const fs::path sysBin = "/usr/libexec/sebtype/sebtype-configurator";
-  const fs::path bin = ::access(userBin.c_str(), X_OK) == 0 ? userBin : (::access(sysBin.c_str(), X_OK) == 0 ? sysBin : fs::path{});
+  const fs::path userBin = dataHome() / "sebtype" / "configurator" / "sebtype-configurator";
+  // Prefer the RPM-installed binary over the per-user copy so a dnf upgrade never runs a stale
+  // per-user binary that lacks --migrate-chinese-store and opens a GUI window.
+  const fs::path bin = ::access(sysBin.c_str(), X_OK) == 0 ? sysBin : (::access(userBin.c_str(), X_OK) == 0 ? userBin : fs::path{});
   if (bin.empty()) return;
   // Prepare exe and argv before fork() so the child performs only async-signal-safe calls before execv().
   const std::string exe = bin.string();
@@ -143,7 +146,35 @@ void maybeMigrateRime(const fs::path &zhDir) {
   }
   if (pid > 0) {
     int status = 0;
-    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    bool exited = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (true) {
+      const pid_t r = ::waitpid(pid, &status, WNOHANG);
+      if (r == pid) {
+        exited = true;
+        break;
+      }
+      if (r < 0) {
+        if (errno == EINTR) continue;
+        break;
+      }
+      if (std::chrono::steady_clock::now() >= deadline) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    if (!exited) {
+      FCITX_WARN() << "sebtype: Rime migration timed out after 10 s; terminating child";
+      ::kill(pid, SIGTERM);
+      const auto killDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+      while (::waitpid(pid, &status, WNOHANG) == 0 && std::chrono::steady_clock::now() < killDeadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+      }
+      if (::waitpid(pid, &status, WNOHANG) == 0) {
+        ::kill(pid, SIGKILL);
+        while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+      }
+    } else if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+      FCITX_WARN() << "sebtype: Rime migration exited with status " << status;
+    }
   }
 }
 
@@ -613,7 +644,9 @@ std::string SebTypeEngine::forget(Lang lang) {
     const bool hasWubi = fs::exists(zhDir / "wb86_learned.tsv", ec) || fs::exists(zhDir / "wb86_learned.wal", ec) ||
                          fs::exists(zhDir / "wb86_learned.forgotten", ec);
     if (hasWubi) {
-      auto wb = makeWubi({wb86Dict(), 0, 0, zhDir.string()});
+      // Empty dictFile skips loading wb86.dict into memory; WubiStore still takes its profile lock,
+      // persists wb86_learned.forgotten watermarks, and deletes wb86_learned.{tsv,wal}.
+      auto wb = makeWubi({"", 0, 0, zhDir.string()});
       wb->forget();
       if (err.empty()) err = wb->forgetError();
     }

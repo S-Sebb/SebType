@@ -777,6 +777,83 @@ fn format_forgotten(state: &ForgottenState) -> String {
     out
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn merge_snapshot_watermarks(
+    snaps: &[PathBuf],
+    zh_wm: &mut ForgottenState,
+    wb_wm: &mut ForgottenState,
+) -> (bool, bool) {
+    let (mut zh_changed, mut wb_changed) = (false, false);
+    for snap in snaps {
+        let Some(dev) = snap
+            .parent()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+        else {
+            continue;
+        };
+        let fname = snap.file_name().unwrap_or_default().to_string_lossy();
+        let lower = file_name(&fname);
+        let text = read(snap);
+        if lower == "wb86_learned.txt" {
+            let max_t = parse_learned_tsv(&text)
+                .iter()
+                .map(|e| e.last_time)
+                .max()
+                .unwrap_or(0);
+            let slot = wb_wm.devices.entry(dev).or_insert(0);
+            if max_t > *slot || *slot == 0 {
+                *slot = (*slot).max(max_t);
+                wb_changed = true;
+            }
+        } else {
+            let entries = if lower == "zh_learned.txt" {
+                parse_learned_tsv(&text)
+            } else {
+                parse_rime_userdb_txt(&text)
+            };
+            let max_t = entries.iter().map(|e| e.last_time).max().unwrap_or(0);
+            let slot = zh_wm.devices.entry(dev).or_insert(0);
+            if max_t > *slot || *slot == 0 {
+                *slot = (*slot).max(max_t);
+                zh_changed = true;
+            }
+        }
+    }
+    (zh_changed, wb_changed)
+}
+
+/// Persists per-device watermarks from on-disk synced snapshots into `zh_learned.forgotten` (and
+/// `wb86_learned.forgotten` when Wubi snapshots are present) before removing those snapshots.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn record_snapshot_watermarks(dir: &Path, snaps: &[PathBuf]) -> io::Result<()> {
+    if snaps.is_empty() {
+        return Ok(());
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(EARLIEST_TIME, |d| d.as_secs() as i64);
+    let mut zh_wm = parse_forgotten(&read(&dir.join(LEARNED_FORGOTTEN)));
+    let mut wb_wm = parse_forgotten(&read(&dir.join(WUBI_LEARNED_FORGOTTEN)));
+    let (zh_changed, wb_changed) = merge_snapshot_watermarks(snaps, &mut zh_wm, &mut wb_wm);
+    if zh_changed || wb_changed {
+        fs::create_dir_all(dir)?;
+    }
+    if zh_changed {
+        if zh_wm.here == 0 {
+            zh_wm.here = now;
+        }
+        write_file(&dir.join(LEARNED_FORGOTTEN), format_forgotten(&zh_wm))?;
+    }
+    if wb_changed {
+        if wb_wm.here == 0 {
+            wb_wm.here = now;
+        }
+        write_file(&dir.join(WUBI_LEARNED_FORGOTTEN), format_forgotten(&wb_wm))?;
+    }
+    Ok(())
+}
+
 /// Deletes SebType's Chinese learned files when Fcitx5 is not running, persisting `zh_learned.forgotten`
 /// (and `wb86_learned.forgotten` if present) watermarks so a future sync pull never resurrects forgotten
 /// words from other devices' snapshots (matching `core/src/pinyin_store.cpp::forget()`).
@@ -801,41 +878,12 @@ pub fn forget_store(dir: &Path) -> io::Result<usize> {
         .map(|e| e.last_time)
         .max()
         .unwrap_or(0);
-    let mut wb_touched = dir.join(WUBI_LEARNED_TSV).is_file()
+    let snaps = store_synced_snapshots(dir);
+    let (_, wb_snaps) = merge_snapshot_watermarks(&snaps, &mut zh_wm, &mut wb_wm);
+    let wb_touched = wb_snaps
+        || dir.join(WUBI_LEARNED_TSV).is_file()
         || dir.join(WUBI_LEARNED_WAL).is_file()
         || dir.join(WUBI_LEARNED_FORGOTTEN).is_file();
-
-    for snap in store_synced_snapshots(dir) {
-        let Some(dev) = snap
-            .parent()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().to_string())
-        else {
-            continue;
-        };
-        let fname = snap.file_name().unwrap_or_default().to_string_lossy();
-        let lower = file_name(&fname);
-        let text = read(&snap);
-        if lower == "wb86_learned.txt" {
-            wb_touched = true;
-            let max_t = parse_learned_tsv(&text)
-                .iter()
-                .map(|e| e.last_time)
-                .max()
-                .unwrap_or(0);
-            let slot = wb_wm.devices.entry(dev).or_insert(0);
-            *slot = (*slot).max(max_t);
-        } else {
-            let entries = if lower == "zh_learned.txt" {
-                parse_learned_tsv(&text)
-            } else {
-                parse_rime_userdb_txt(&text)
-            };
-            let max_t = entries.iter().map(|e| e.last_time).max().unwrap_or(0);
-            let slot = zh_wm.devices.entry(dev).or_insert(0);
-            *slot = (*slot).max(max_t);
-        }
-    }
 
     if !files.is_empty() || dir.is_dir() {
         fs::create_dir_all(dir)?;
@@ -846,7 +894,11 @@ pub fn forget_store(dir: &Path) -> io::Result<usize> {
         }
     }
     for p in &files {
-        fs::remove_file(p)?;
+        match fs::remove_file(p) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
     }
     Ok(files.len())
 }

@@ -74,7 +74,7 @@ check() { # name function...: each within 15 minutes (timeout can't run a functi
 rime=(librime librime-lua librime-octagram librime-tools fcitx5-rime)
 
 echo 'throttle=35M' >> /etc/dnf/dnf.conf
-dnf -y -q install fcitx5 "${rime[@]}" binutils dbus-daemon > /log/before.log 2>&1 ||
+dnf -y -q install fcitx5 "${rime[@]}" binutils dbus-daemon python3-gobject-base > /log/before.log 2>&1 ||
   { echo "preflight: Fedora's fcitx5 and Rime don't install (see test-rpms/before.log)"; exit 1; }
 if [[ -f /old.sh ]]; then
   sh /old.sh --install-rpms-only > /log/old.log 2>&1 || { echo "preflight: the old installer fails (see test-rpms/old.log)"; exit 1; }
@@ -257,7 +257,8 @@ user_setup() {
 check user-setup user_setup
 
 # The profile seeded before the update keeps every learned word, My words and settings after migrating off
-# librime (#540, #564), and Fcitx5 loads PinyinEngine and hot-swaps to Wubi 86 via sebtype.conf (#738).
+# librime (#540, #564), Fcitx5 loads PinyinEngine and hot-swaps to Wubi 86 with scheme-specific commits (#738),
+# and Fcitx5's fallback migration prefers /usr/libexec/sebtype/sebtype-configurator over a stale per-user copy.
 learned_words() {
   local zh_dir=$home/.local/share/sebtype/chinese conf=$home/.config/sebtype/sebtype.conf n
   n=$(grep -c '测试词条' "$zh_dir/zh_learned.tsv") || true
@@ -266,37 +267,142 @@ learned_words() {
   grep -q '另一条' "$zh_dir/zh_learned.tsv" || { echo "second restore entry was lost"; return 1; }
   grep -qx $'测词\tceci' "$zh_dir/zh_my_words.tsv" || { echo "My words were lost"; return 1; }
   grep -qx 'Traditional=true' "$conf" || { echo "Traditional setting was lost"; return 1; }
-  as_tester timeout 60 dbus-run-session -- bash -c '
+  as_tester timeout 60 dbus-run-session -- python3 - "$conf" <<'PY' || return 1
+import os, subprocess, sys, time
+from gi.repository import Gio, GLib
+
+conf = sys.argv[1]
+fcitx = subprocess.Popen(["fcitx5", "--disable=all", "--enable=dbus,dbusfrontend,keyboard,sebtype"])
+try:
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    def call(path, iface, method, sig=None, *args):
+        return bus.call_sync(
+            "org.fcitx.Fcitx5", path, iface, method,
+            GLib.Variant(sig, args) if sig else None,
+            None, Gio.DBusCallFlags.NO_AUTO_START, 10000, None,
+        ).unpack()
+
+    SEBTYPE = ("/sebtype", "org.sebtype.Core1")
+    CTRL = ("/controller", "org.fcitx.Fcitx.Controller1")
+    IC = "org.fcitx.Fcitx.InputContext1"
+
+    for _ in range(100):
+        try:
+            call(*SEBTYPE, "State")
+            break
+        except GLib.Error:
+            if fcitx.poll() is not None:
+                raise RuntimeError(f"fcitx5 exited early: {fcitx.returncode}")
+            time.sleep(0.2)
+    else:
+        raise RuntimeError("timed out waiting for Fcitx5 /sebtype D-Bus")
+
+    ic, _ = call(
+        "/org/freedesktop/portal/inputmethod",
+        "org.fcitx.Fcitx.InputMethod1",
+        "CreateInputContext",
+        "(a(ss))",
+        [("program", "sebtype-rpm-test")],
+    )
+    committed = []
+    def on_signal(_c, _s, _p, _i, name, params):
+        if name == "CommitString":
+            committed.append(params.unpack()[0])
+    bus.signal_subscribe(None, IC, "CommitString", ic, None, 0, on_signal)
+    call(ic, IC, "SetCapability", "(t)", (1 << 1) | (1 << 4))
+    call(ic, IC, "FocusIn")
+    call(*SEBTYPE, "SetLanguage", "(s)", "zh")
+    state = call(*SEBTYPE, "State")
+    assert state[3] == "sebtype-zh", f"unexpected Pinyin state: {state}"
+
+    KEYS = {
+        "n": (0x6e, 57), "i": (0x69, 31), "h": (0x68, 43), "a": (0x61, 38),
+        "o": (0x6f, 32), "g": (0x67, 42), " ": (0x20, 65),
+    }
+    def pump(secs=0.05):
+        end = time.time() + secs
+        while time.time() < end:
+            GLib.MainContext.default().iteration(False)
+            time.sleep(0.005)
+    def type_keys(seq):
+        committed.clear()
+        for ch in seq:
+            sym, code = KEYS[ch]
+            call(ic, IC, "ProcessKeyEvent", "(uuubu)", sym, code, 0, False, 0)
+            call(ic, IC, "ProcessKeyEvent", "(uuubu)", sym, code, 0, True, 0)
+            pump(0.03)
+        pump(0.2)
+        return "".join(committed)
+
+    # 1. Pinyin mode: "nihao " commits 你好; "g " does NOT commit Wubi level-1 一.
+    open(conf, "w").write("[Chinese]\nTraditional=false\n")
+    call(*CTRL, "ReloadAddonConfig", "(s)", "sebtype")
+    got = type_keys("nihao ")
+    assert got == "你好", f"Pinyin nihao committed {got!r}, want '你好'"
+    got_g = type_keys("g ")
+    assert got_g != "一", f"Pinyin g unexpectedly committed Wubi code '一'"
+
+    # 2. Hot-swap to Wubi 86 via sebtype.conf + ReloadAddonConfig: "g " commits 一 (#738).
+    open(conf, "w").write("[Chinese]\nTraditional=false\nScheme=wubi86\n")
+    call(*CTRL, "ReloadAddonConfig", "(s)", "sebtype")
+    call(*CTRL, "SetConfig", "(sv)", "fcitx://config/addon/sebtype/deploy", GLib.Variant("s", ""))
+    got_wb = type_keys("g ")
+    assert got_wb == "一", f"Wubi 86 g committed {got_wb!r}, want '一'"
+
+    # 3. Hot-swap back to Pinyin: "nihao " commits 你好 again.
+    open(conf, "w").write("[Chinese]\nTraditional=true\n")
+    call(*CTRL, "ReloadAddonConfig", "(s)", "sebtype")
+    got_back = type_keys("nihao ")
+    assert got_back == "你好", f"Pinyin after swap committed {got_back!r}, want '你好'"
+
+    call(*CTRL, "Exit")
+    fcitx.wait(timeout=10)
+finally:
+    if fcitx.poll() is None:
+        fcitx.terminate()
+        fcitx.wait(timeout=5)
+PY
+
+  # Upgrade migration with a stale per-user configurator binary: Fcitx5 must prefer the RPM binary
+  # (/usr/libexec/sebtype/sebtype-configurator) and never run the stale per-user copy.
+  local stale_home=/tmp/sebtype-stale-upgrade
+  rm -rf "$stale_home"
+  mkdir -p "$stale_home/.local/share/fcitx5/rime" "$stale_home/.local/share/sebtype/configurator" "$stale_home/.config/fcitx5"
+  printf '# SebType: My words\n升级词\tshengji\n' > "$stale_home/.local/share/fcitx5/rime/custom_phrase.txt"
+  printf 'patch:\n  switches/@2/reset: 1  # SebType: start in 繁體\n' > "$stale_home/.local/share/fcitx5/rime/rime_ice.custom.yaml"
+  printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=sebtype\n\n[Groups/0/Items/0]\nName=sebtype\nLayout=\n\n[GroupOrder]\n0=Default\n' \
+    > "$stale_home/.config/fcitx5/profile"
+  cat > "$stale_home/.local/share/sebtype/configurator/sebtype-configurator" <<'EOF'
+#!/bin/sh
+touch "$HOME/.stale-bin-called"
+sleep 30
+exit 42
+EOF
+  chmod +x "$stale_home/.local/share/sebtype/configurator/sebtype-configurator"
+  chown -R 1000:1000 "$stale_home"
+  chroot --userspec=1000:1000 / env HOME="$stale_home" USER=tester timeout 20 dbus-run-session -- bash -c '
     set -euo pipefail
-    conf=$1
     fcitx5 --disable=all --enable=dbus,keyboard,sebtype &
     pid=$!
     trap '\''kill "$pid" 2>/dev/null || true'\'' EXIT
     ready=0
-    for ((i = 0; i < 100; i++)); do
+    for ((i = 0; i < 60; i++)); do
       if busctl --user call org.fcitx.Fcitx5 /sebtype org.sebtype.Core1 State >/dev/null 2>&1; then
         ready=1
         break
       fi
-      kill -0 "$pid" 2>/dev/null || { echo "fcitx5 exited before D-Bus ready"; exit 1; }
       sleep 0.2
     done
-    ((ready)) || { echo "timed out waiting for Fcitx5 /sebtype D-Bus"; exit 1; }
-    busctl --user call org.fcitx.Fcitx5 /sebtype org.sebtype.Core1 SetLanguage s zh
-    state=$(busctl --user call org.fcitx.Fcitx5 /sebtype org.sebtype.Core1 State)
-    [[ $state == *'\''"sebtype-zh"'\''* ]] || { echo "unexpected Pinyin state: $state"; exit 1; }
-    # Hot-swap to Wubi 86 and back to Pinyin via sebtype.conf + ReloadAddonConfig (#738).
-    printf "[Chinese]\nTraditional=true\nScheme=wubi86\n" > "$conf"
-    busctl --user call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 ReloadAddonConfig s sebtype
-    busctl --user call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 SetConfig sv fcitx://config/addon/sebtype/deploy s ""
-    state=$(busctl --user call org.fcitx.Fcitx5 /sebtype org.sebtype.Core1 State)
-    [[ $state == *'\''"sebtype-zh"'\''* ]] || { echo "unexpected Wubi 86 state: $state"; exit 1; }
-    printf "[Chinese]\nTraditional=true\n" > "$conf"
-    busctl --user call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 ReloadAddonConfig s sebtype
+    ((ready)) || { echo "fcitx5 timed out during stale-binary upgrade migration"; exit 1; }
     busctl --user call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 Exit
     wait "$pid"
     trap - EXIT
-  ' _ "$conf" || return 1
+  ' || return 1
+  [[ ! -e "$stale_home/.stale-bin-called" ]] || { echo "stale per-user configurator binary was executed"; return 1; }
+  [[ -f "$stale_home/.local/share/sebtype/chinese/.rime-migrated" ]] || { echo "fallback migration did not complete"; return 1; }
+  grep -qx $'升级词\tshengji' "$stale_home/.local/share/sebtype/chinese/zh_my_words.tsv" || { echo "fallback migration lost My words"; return 1; }
+  grep -qx 'Traditional=true' "$stale_home/.config/sebtype/sebtype.conf" || { echo "fallback migration lost Traditional setting"; return 1; }
+  rm -rf "$stale_home"
 }
 check learned-words-kept learned_words
 
