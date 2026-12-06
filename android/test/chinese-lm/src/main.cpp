@@ -1,24 +1,25 @@
-// The Chinese harness (#259): types each item of a set into today's 中文, core/'s Rime engine (src/rime.cpp) on
-// SebType's data, one key at a time as a keyboard does, reading the candidates after every key, and with a
-// model (tools/chinese-lm) re-ranks them on every key and, with nothing typed, predicts the next words.
+// The Chinese harness (#259, #564): types each item of a set into SebType's 中文, core/'s PinyinEngine
+// (src/pinyin.cpp) on zh.dict, one key at a time as a keyboard does, reading the candidates after every key,
+// and with a model (tools/chinese-lm) re-ranks them on every key and, with nothing typed, predicts the next words.
 // Apache-2.0, SebType.
 //
-//   zhbench SHARED USER SET OUT [MODEL.gguf] [NAME=VALUE...]
+//   zhbench DICT USER SET OUT [MODEL.gguf] [NAME=VALUE...]
 //
 // SET: lines of context<TAB>keys<TAB>target<TAB>note (make_sets.py). OUT gets a line per item:
 // rank<TAB>keys<TAB>target<TAB>first three candidates joined by |, rank being the target's place in the list
 // (0 first, -1 not in the first 10). OUT.keys gets each key's time in microseconds: the key, the candidates
 // read and, with a model, its work. Its last line is the process's peak RSS in kB.
 // NAME=VALUE sets a ranking weight (Options below), tuned on the dev sets (tune.py); dump=1 writes, after each
-// item's last key, every candidate the model scored to OUT.dump: item, Rime's rank (-1: the model's own, even
-// when Rime has it too, so tune.py can try fewer of Rime's), the model's log probability, the text. profile=1 writes each key's time per step (zh_lm::Profile) to OUT.prof.
-// core=1 runs the keyboard's own code instead (#264): core/'s Chinese engine, the model around Rime or
-// PinyinEngine (src/chinese.cpp, withChineseModel), each key timed until the model's list for it has come;
-// the weights are its own then, and of the options engine (rime|pinyin), dict (path to zh.dict), touch (0|1),
-// enginePageSize, threads, polling, generate (beam width; 0 disables generation), scoreCount, maxGenSyllables,
-// and coreDump (writes one JSON object per typed item to OUT.dump with all features rank()/fix()/list()
-// consume, plus plain scores and base candidates up to dumpRerank; kept separate from dump=1 so select.sh's
-// model-parity dump leaves core untouched and untimed-overhead-free) count.
+// item's last key, every candidate the model scored to OUT.dump: item, base engine's rank (-1: the model's own,
+// even when base has it too, so tune.py can try fewer base candidates), the model's log probability, the text.
+// profile=1 writes each key's time per step (zh_lm::Profile) to OUT.prof.
+// core=1 runs the keyboard's own code instead (#264): core/'s Chinese engine, the model around PinyinEngine
+// (src/chinese.cpp, withChineseModel), each key timed until the model's list for it has come; the weights are
+// its own then, and of the options dict (optional override for DICT), touch (0|1), enginePageSize, threads,
+// polling, generate (beam width; 0 disables generation), scoreCount, maxGenSyllables, and coreDump (writes one
+// JSON object per typed item to OUT.dump with all features rank()/fix()/list() consume, plus plain scores and
+// base candidates up to dumpRerank; kept separate from dump=1 so select.sh's model-parity dump leaves core
+// untouched and untimed-overhead-free) count.
 #include <sebtype/hosts.h>
 #include <unistd.h>
 
@@ -61,11 +62,11 @@ struct Options {
     int maxGenSyllables = 0;  // core=1: override ChineseModelPaths::maxGenSyllables (0: unlimited)
     int coreDump = 0;         // core=1: dump rank()/fix()/list() features as JSONL to OUT.dump (separate from dump=1)
     int dumpRerank = 10;      // core=1 coreDump=1: score base candidates up to this rank for tune.py
-    std::string engine = "rime";  // rime | pinyin (#564)
-    std::string dict;             // engine=pinyin: path to zh.dict
-    int touch = 1;                // engine=pinyin: phone Gaussian (1, default matching sebtype_typo) vs PC ANSI (0)
-    int enginePageSize = 5;       // engine=pinyin: pageSize matching rime-ice's menu/page_size: 5
-    bool generateSet = false;     // true if generate=N was explicitly passed on the command line
+    std::string engine = "pinyin";  // PinyinEngine (#564)
+    std::string dict;               // optional override for argv[1] (zh.dict path)
+    int touch = 1;                  // phone Gaussian (1, default) vs PC ANSI (0)
+    int enginePageSize = 5;         // base pageSize for benchmark parity with baselines
+    bool generateSet = false;       // true if generate=N was explicitly passed on the command line
 };
 
 std::string jsonEscape(std::string_view s) {
@@ -228,7 +229,7 @@ long peakRssKb() {
 
 int main(int argc, char **argv) {
     if (argc < 5) {
-        std::cerr << "usage: zhbench SHARED USER SET OUT [MODEL.gguf] [NAME=VALUE...]\n";
+        std::cerr << "usage: zhbench DICT USER SET OUT [MODEL.gguf] [NAME=VALUE...]\n";
         return 2;
     }
     Options opt;
@@ -264,8 +265,8 @@ int main(int argc, char **argv) {
             if (key == "generate") opt.generateSet = true;
         } else return std::cerr << "unknown option " << key << "\n", 2;
     }
-    if (opt.engine != "rime" && opt.engine != "pinyin")
-        return std::cerr << "unknown engine " << opt.engine << "\n", 2;
+    if (opt.engine != "pinyin")
+        return std::cerr << "unknown engine " << opt.engine << " (only pinyin is supported)\n", 2;
     if (!modelPath.empty() && !opt.core) model = std::make_unique<zh_lm::Model>(modelPath, opt.threads);
 
     const bool core = !modelPath.empty() && opt.core;
@@ -274,48 +275,35 @@ int main(int argc, char **argv) {
     bool dumpNow = false;
     int currentItem = -1;
 
-    const bool isPinyin = (opt.engine == "pinyin");
-    std::unique_ptr<sebtype::Engine> rime;
-    if (isPinyin) {
-#ifdef SEBTYPE_PINYIN
-        if (opt.dict.empty()) return std::cerr << "engine=pinyin requires dict=PATH\n", 2;
-        // Pin PinyinEngine's date/time clock to UTC epoch 1735689600 (2025-01-01T00:00:00Z, matching #508's
-        // Rime Lua clock freeze) so run1 vs run2 is strictly 0-diff reproducible.
-        setenv("TZ", "UTC", 0);
-        tzset();
-        setenv("SEBTYPE_PINYIN_FIXED_TIME", "1735689600", 0);
-        sebtype::PinyinPaths pp{opt.dict, 0, 0, argv[2], opt.touch != 0};
-        rime = sebtype::makePinyin(pp);
-        if (!rime || !rime->available())
-            return std::cerr << "failed to open pinyin dict " << opt.dict << "\n", 1;
-        sebtype::Settings s;
-        s.pageSize = opt.enginePageSize;
-        rime->applySettings(s, true);
-#else
-        return std::cerr << "zhbench was built without SEBTYPE_PINYIN\n", 2;
-#endif
-    } else {
-        sebtype::RimePaths paths{argv[1], argv[2], "", false, "rime_ice"};
-        rime = sebtype::makeRime(paths);
-        while (rime->busy()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
+    const std::string dictPath = opt.dict.empty() ? std::string(argv[1]) : opt.dict;
+    if (dictPath.empty()) return std::cerr << "zhbench requires a zh.dict path\n", 2;
+    // Pin PinyinEngine's date/time clock to UTC epoch 1735689600 (2025-01-01T00:00:00Z) so run1 vs run2
+    // is strictly 0-diff reproducible.
+    setenv("TZ", "UTC", 0);
+    tzset();
+    setenv("SEBTYPE_PINYIN_FIXED_TIME", "1735689600", 0);
+    sebtype::PinyinPaths pp{dictPath, 0, 0, argv[2], opt.touch != 0};
+    std::unique_ptr<sebtype::Engine> engine = sebtype::makePinyin(pp);
+    if (!engine || !engine->available())
+        return std::cerr << "failed to open pinyin dict " << dictPath << "\n", 1;
+    sebtype::Settings s;
+    s.pageSize = opt.enginePageSize;
+    engine->applySettings(s, true);
     if (core) {
-        // For engine=pinyin, leave opencc and readings empty so core/src/chinese.cpp uses PinyinEngine's
-        // built-in OpenCC tables and zh.dict CHAR readings (zero Rime data dependency).
-        sebtype::ChineseModelPaths zh{modelPath, isPinyin ? std::string{} : std::string(argv[1]) + "/opencc",
-                                      opt.threads};
+        // Leave opencc and readings empty so core/src/chinese.cpp uses PinyinEngine's built-in OpenCC
+        // tables and zh.dict CHAR readings (zero external data dependency).
+        sebtype::ChineseModelPaths zh{modelPath, "", opt.threads};
         zh.synchronous = true;
         zh.polling = opt.polling;
         if (opt.generateSet) zh.beam = opt.generate > 0 ? opt.generate : -1;
         if (opt.scoreCount > 0) zh.scoreCount = opt.scoreCount;
         if (opt.maxGenSyllables > 0) zh.maxGenSyllables = opt.maxGenSyllables;
-        if (!isPinyin) zh.readings = std::string(argv[1]) + "/sebtype_readings.txt";
         if (opt.coreDump) {
             zh.dumpScoreCount = std::max({opt.dumpRerank, opt.rerank, opt.scoreCount});
             zh.dumpActive = [&] { return dumpNow; };
             zh.onDump = [&](const sebtype::ChineseRankDump &d) { writeCoreDump(dump, currentItem, d); };
         }
-        rime = sebtype::withChineseModel(std::move(rime), zh, nullptr);
+        engine = sebtype::withChineseModel(std::move(engine), zh, nullptr);
     }
 
     std::ifstream in(argv[3]);
@@ -335,7 +323,7 @@ int main(int argc, char **argv) {
         if (f.size() < 3) continue;
         const std::string &context = f[0], &keys = f[1], &target = f[2];
         item++;
-        rime->clear();
+        engine->clear();
         std::vector<std::string> list;
         if (core) {
             // As the keyboard: the field's text before the cursor (untimed), then the keys, or for a next
@@ -346,21 +334,21 @@ int main(int argc, char **argv) {
                     while ((static_cast<unsigned char>(before.back()) & 0xc0) == 0x80) before.pop_back();
                     before.pop_back();
                 }
-            rime->setContext(before, "", false);
+            engine->setContext(before, "", false);
             const auto t0 = clock::now();
-            if (keys.empty()) rime->setContext(context, "", false);
+            if (keys.empty()) engine->setContext(context, "", false);
             currentItem = item;
             for (size_t i = 0; i < keys.size(); i++) {
                 const auto k0 = clock::now();
                 sebtype::Key k;
                 k.sym = static_cast<unsigned char>(keys[i]);
                 dumpNow = opt.coreDump && (i + 1 == keys.size());
-                rime->key(k);
+                engine->key(k);
                 dumpNow = false;
-                list = texts(rime->candidates(opt.pageSize));
+                list = texts(engine->candidates(opt.pageSize));
                 keysOut << std::chrono::duration<double, std::micro>(clock::now() - k0).count() << "\n";
             }
-            list = texts(rime->candidates(13));
+            list = texts(engine->candidates(13));
             if (keys.empty()) keysOut << std::chrono::duration<double, std::micro>(clock::now() - t0).count() << "\n";
         }
         // The keyboard reads the text before the cursor when it changes, before any key: untimed, as in the
@@ -376,7 +364,7 @@ int main(int argc, char **argv) {
         }
         if (keys.empty() && !core) {
             const auto t0 = clock::now();
-            list = texts(rime->candidates(10));
+            list = texts(engine->candidates(10));
             if (model)
                 for (const auto &w : model->nextWords(context, 3)) list.push_back(w.text);
             keysOut << std::chrono::duration<double, std::micro>(clock::now() - t0).count() << "\n";
@@ -385,10 +373,10 @@ int main(int argc, char **argv) {
             const auto t0 = clock::now();
             sebtype::Key k;
             k.sym = static_cast<unsigned char>(keys[i]);
-            rime->key(k);
+            engine->key(k);
             const bool last = i + 1 == keys.size();
-            list = texts(rime->candidates(last ? 10 : std::max(opt.pageSize, model ? opt.rerank : 0)));
-            const double rimeUs = std::chrono::duration<double, std::micro>(clock::now() - t0).count();
+            list = texts(engine->candidates(last ? 10 : std::max(opt.pageSize, model ? opt.rerank : 0)));
+            const double baseUs = std::chrono::duration<double, std::micro>(clock::now() - t0).count();
             if (model) model->profile = {};
             Scored scored;
             if (model) list = rerank(*model, opt, context, keys.substr(0, i + 1), list, last && opt.dump ? &scored : nullptr);
@@ -397,7 +385,7 @@ int main(int argc, char **argv) {
             for (const auto &g : scored.generated) dump << item << "\t-1\t" << g.logProb << "\t" << g.text << "\n";
             if (model && last && opt.dump && opt.fix) {
                 std::vector<std::string> fixes;
-                for (const auto &c : rime->corrections(keys, opt.fix)) {
+                for (const auto &c : engine->corrections(keys, opt.fix)) {
                     const auto cps = c.text;
                     bool hanOnly = !cps.empty();
                     for (size_t b = 0; b < cps.size();) {
@@ -412,7 +400,7 @@ int main(int argc, char **argv) {
             }
             keysOut << std::chrono::duration<double, std::micro>(clock::now() - t0).count() << "\n";
             if (prof.is_open()) {
-                prof << i + 1 << "\t" << rimeUs;
+                prof << i + 1 << "\t" << baseUs;
                 for (double us : model->profile.us) prof << "\t" << us;
                 prof << "\t" << model->profile.decodes << "\t" << model->profile.tokens << "\n";
             }

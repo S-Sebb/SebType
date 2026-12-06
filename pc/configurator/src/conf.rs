@@ -92,9 +92,14 @@ pub fn set_learning(text: &str, on: bool) -> String {
     set_section(text, "Learning", if on { "" } else { "On=false\n" })
 }
 
-/// Whether `text` explicitly contains any Chinese setting or a `[Candidates] PageSize` entry.
-pub fn has_chinese(text: &str) -> bool {
-    text.lines().any(|l| l.trim() == "[Chinese]") || value(text, "Candidates", "PageSize").is_some()
+/// Whether `text` explicitly contains a `[Chinese]` section.
+pub fn has_chinese_section(text: &str) -> bool {
+    text.lines().any(|l| l.trim() == "[Chinese]")
+}
+
+/// Whether `text` explicitly contains `[Candidates] PageSize`.
+pub fn has_page_size(text: &str) -> bool {
+    value(text, "Candidates", "PageSize").is_some()
 }
 
 /// Reads Chinese settings from `[Chinese]` and `[Candidates] PageSize` (matching `core/src/core.cpp`).

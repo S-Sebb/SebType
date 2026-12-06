@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# The Chinese harness (#259): runs Rime alone (core/'s Rime engine, rime-ice with 白霜's dictionary and
-# octagram grammar, the data the apps ship), Rime re-ranked by SebType's Chinese model (tools/chinese-lm) and
-# the keyboard's own code (core/src/chinese.cpp around Rime, #264) on the sets in sets/, twice, checks that the
-# two runs agree and that the keyboard's 中文 passes the quality bar against the same code with the reference
-# model, run beside it (score.py --bar, #557).
+# The Chinese harness (#259, #564): runs PinyinEngine alone (core/'s PinyinEngine on data/chinese/zh.dict),
+# PinyinEngine re-ranked by SebType's Chinese model (tools/chinese-lm), and the keyboard's own code
+# (core/src/chinese.cpp around PinyinEngine, #264) on the sets in sets/, twice, checks that the two runs agree
+# and that the keyboard's 中文 passes the quality bar against the same code with the reference model, run beside
+# it (score.py --bar, #557).
 #
 #   [SEBTYPE_ZH_MODEL=PATH] [SEBTYPE_ZH_REF=REV] [SEBTYPE_ZH_OPTIONS="rerank=4 rankWeight=1.5"] \
 #     [SEBTYPE_ZH_GEN_OPTIONS="generate=2 generatedRank=2"] android/test/chinese-lm/run.sh

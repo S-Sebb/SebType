@@ -14,18 +14,6 @@
 
 namespace sebtype {
 
-// 中文: librime with SebType's Chinese data in userDir (rime-ice's schema, 白霜's dictionary).
-struct RimePaths {
-  std::string sharedDir;  // the system's rime-data, for files the user folder lacks
-  std::string userDir;    // learned words, SebType's data and the *.custom.yaml the Configurator writes
-  std::string logDir;     // Rime's log files; empty: stderr only
-  // The phone's data comes compiled (Decisions #2, #45): Rime starts without a check of its files and
-  // deploys only when the frontend asks (deploy()).
-  bool prebuilt = false;
-  std::string schema;  // selected in each new session; empty: Rime's first
-};
-std::unique_ptr<Engine> makeRime(const RimePaths &paths);
-
 // 中文: SebType's own pinyin engine backed by an mmapped zh.dict binary lexicon (zero GPL, zero external deps).
 struct PinyinPaths {
   std::string dictFile;    // path to zh.dict (or APK path when dictLength > 0)
@@ -68,9 +56,6 @@ std::unique_ptr<Engine> makeJapanese(const JapanesePaths &paths);
 // last one went (Core::stop) reads the profile's files again.
 struct MozcPaths {
   std::string profileDir;  // Mozc's profile: ~/.mozc if it exists, else ~/.config/mozc on Linux
-  // Rime's user folder: its rime_ice.custom.yaml's menu/page_size (setup's 6, the Configurator's setting) is
-  // 日本語's candidates per page too (Decisions #2, "6 on both"); read again at each deploy.
-  std::string rimeUserDir;
   // The phone: Mozc's dictionary, a region of a file (the APK's uncompressed resource; length 0: all of it;
   // empty on the PCs: the one built into the library), and Mozc set up for a touch keyboard.
   std::string dataFile;

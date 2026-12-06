@@ -258,13 +258,8 @@ fn apply_chinese(c: rime::Chinese) -> Result<Toast, Toast> {
 /// The Keyboard page's candidate settings, and setup's Common settings page's (#444): Chinese page
 /// size, then the window's look in the platform's.
 fn save_candidates(c: &rime::Chinese, k: &Candidates) -> std::io::Result<()> {
-    let deployed = platform::save_chinese_settings(c)?;
+    platform::save_chinese_settings(c)?;
     platform::set_candidates(k)?;
-    // Without Rime's data here yet (中文 not set up on Windows), the deploy that brings it reads
-    // these settings; one now would hold the setup wizard's Next for minutes with nothing to deploy (#471).
-    if deployed && platform::rime_dir().join("build").is_dir() {
-        platform::redeploy_rime()?;
-    }
     Ok(())
 }
 fn apply_japanese(j: mozc::Japanese) -> Result<Toast, Toast> {
@@ -295,7 +290,6 @@ fn drop_old_learning() -> std::io::Result<()> {
         },
     )
 }
-#[cfg(target_os = "linux")]
 fn migrate_chinese_store_locked() -> std::io::Result<bool> {
     sync::words_locked(|| {
         migrate::migrate_rime_to_store(
@@ -306,18 +300,16 @@ fn migrate_chinese_store_locked() -> std::io::Result<bool> {
     })?
 }
 
-/// An older Configurator's learning off moves into sebtype.conf (#374), and on Linux legacy Rime
-/// learned words, My words, and settings migrate once into `~/.local/share/sebtype/chinese` +
-/// `sebtype.conf` (#564): at every start and from setup (--migrate) on an upgrade.
+/// An older Configurator's learning off moves into sebtype.conf (#374), and legacy Rime learned
+/// words, My words, and settings migrate once into SebType's Chinese store + `sebtype.conf` (#564):
+/// at every start and from setup (--migrate) on an upgrade.
 fn migrate_learning() -> std::io::Result<()> {
-    #[cfg(target_os = "linux")]
     let rime_err = migrate_chinese_store_locked().err();
     let learn_res = if migrate::old_learning_off(&platform::rime_dir(), &platform::mozc_dir()) {
         apply_learning(false)
     } else {
         drop_old_learning()
     };
-    #[cfg(target_os = "linux")]
     if let Some(e) = rime_err {
         eprintln!("chinese-store migration: {e}");
         if learn_res.is_ok() {
@@ -694,10 +686,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // Disk-only one-time Rime -> PinyinStore migration called from Fcitx5's addon startup
     // (linux/src/sebtype.cpp): touches no D-Bus so it can never deadlock a blocked Fcitx5 process.
     if std::env::args().any(|a| a == "--migrate-chinese-store") {
-        #[cfg(target_os = "linux")]
         let res = migrate_chinese_store_locked();
-        #[cfg(not(target_os = "linux"))]
-        let res: std::io::Result<bool> = Ok(false);
         if let Err(e) = &res {
             eprintln!("chinese-store migration: {e}");
         }
@@ -1445,9 +1434,10 @@ mod tests {
         "SebType", "English", "中文", "日本語", " · 中文", " · 日本語", "zh", "ja", "Windows", "简体", "繁體", "Picnic",
         "Mozc", "Nunito", "Win+Space", "Shift", "Alt+`", "Ctrl+Shift+F", "日本語 あ ↔ ア", "中文 简 ↔ 繁", "Win+V",
         "Klipper", "A−", "A+", "小明", "xiaoming", "せぶ → SebType", "ni hao", "你好", "你号", "拟好", "你", "呢", "泥", "尼",
-        "妮", "倪", "雾凇拼音 rime-ice · 白霜拼音 rime-frost", "Rime (librime)",
+        "妮", "倪",
         "SebType Pinyin · Wubi 86 (zh.dict · wb86.dict)", "Fcitx5 · llama.cpp · OpenCC",
-        "GPL-3.0", "BSD-3-Clause", "CC-BY-SA-4.0 · LGPL-3.0+", "LGPL-2.1+ · MIT · Apache-2.0",
+        "llama.cpp · OpenCC", "BSD-3-Clause", "CC-BY-SA-4.0 · LGPL-3.0+",
+        "LGPL-2.1+ · MIT · Apache-2.0", "MIT · Apache-2.0",
         "SIL Open Font License 1.1", ".json", "sync.example.com",
         // The Picnic box's page arrows, drawn (pages.slint).
         "M8.5 0L15.5 7L8.5 14", "M15.5 0L8.5 7L15.5 14",

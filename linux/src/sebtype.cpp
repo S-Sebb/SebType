@@ -94,19 +94,6 @@ std::string mozcProfile() {
   return fs::is_directory(old) ? old.string() : (configHome() / "mozc").string();
 }
 
-// Keeps Mozc's page size aligned with sebtype.conf's [Candidates] PageSize. The filename
-// `rime_ice.custom.yaml` is intentional: core/src/mozc.cpp's rimePageSize() reads `menu/page_size:`
-// from `MozcPaths::rimeUserDir / "rime_ice.custom.yaml"` (core/ is unchanged in this PR).
-void syncMozcPageSize(const fs::path &zhDir, int pageSize) {
-  const int clamped = std::clamp(pageSize, 1, 10);
-  const fs::path file = zhDir / "rime_ice.custom.yaml";
-  const std::string want = "patch:\n  menu/page_size: " + std::to_string(clamped) + "\n";
-  if (readFile(file) == want) return;
-  std::error_code ec;
-  fs::create_directories(zhDir, ec);
-  writeFile(file, want);
-}
-
 // One-time upgrade migration from legacy ~/.local/share/fcitx5/rime into ~/.local/share/sebtype/chinese and
 // sebtype.conf if sebtype-setup didn't already run `sebtype-configurator --migrate`. Uses the disk-only
 // `--migrate-chinese-store` entry point so the child never calls D-Bus back into this blocked Fcitx5 process.
@@ -270,8 +257,7 @@ std::unique_ptr<Engine> SebTypeEngine::makeEngine(Lang lang) {
       instance_->eventDispatcher().schedule([this] { modelReady(); });
     });
   }
-  syncMozcPageSize(zhDir, core_ ? core_->settings().pageSize : 6);
-  return makeMozc({mozcProfile(), zhDir.string()});
+  return makeMozc({mozcProfile()});
 }
 
 namespace {
@@ -583,8 +569,6 @@ void SebTypeEngine::reloadConfig() {
     if (waitEnd_) waitEnd_->setEnabled(false);
   }
   core_->setSettings(next);
-  syncMozcPageSize(zhUserDir(), next.pageSize);
-  if (auto *ja = core_->running(Lang::Japanese)) ja->deploy();
   update(instance_->mostRecentInputContext());
 }
 

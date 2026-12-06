@@ -17,12 +17,12 @@ from pathlib import Path
 
 SETS = Path(__file__).resolve().parent / "sets"
 STACKS = {
-    "rime": "Today: Rime, rime-ice + 白霜 + octagram",
-    "model": "Rime, re-ranked by SebType's Chinese model",
-    "gen": "… and the model's own candidates",
-    "core": "SebType's 中文: the model around Rime in core/ (#264)",
-    "ref": "… with the reference model (the default branch's)",
+    "rime": "Legacy: Rime, rime-ice + 白霜 + octagram",
     "pinyin": "SebType's PinyinEngine alone (zh.dict, #564)",
+    "model": "PinyinEngine, re-ranked by SebType's Chinese model",
+    "gen": "… and the model's own candidates",
+    "core": "SebType's 中文: the model around PinyinEngine in core/ (#264, #564)",
+    "ref": "… with the reference model (the default branch's)",
     "pinyin-core": "SebType's 中文: the model around PinyinEngine in core/ (#564)",
 }
 

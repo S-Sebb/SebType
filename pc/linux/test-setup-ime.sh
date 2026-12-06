@@ -52,7 +52,7 @@ sebtype_rpm=$(sebtype_rpm "$(sebtype_key)")  # the RPM setup-ime.sh installs fro
 read -ra own_fcitx <<<"$(sebtype_run "$own")"
 
 check shellcheck uvx --from shellcheck-py shellcheck -x setup-ime.sh test-setup-ime.sh test-removal.sh test-upgrade.sh test-game-keys.sh perf.sh compare.sh \
-  ../../linux/build.sh ../../linux/build-librime.sh ../../linux/build-installer.sh ../../linux/test-rpms.sh
+  ../../linux/build.sh ../../linux/build-installer.sh ../../linux/test-rpms.sh
 
 # No two icon files differ only by case: a Windows checkout would keep one of them (#77).
 icon_case() { ! git ls-files ../icons | tr '[:upper:]' '[:lower:]' | sort | uniq -d | grep .; }
@@ -99,7 +99,7 @@ case \"\$*\" in
   'dnf install -y '*/sebtype-$SEBTYPE_VERSION-*) echo -n '$SEBTYPE_VERSION-$SEBTYPE_RPM_RELEASE' > \"\$FAKE/sebtype\" ;;
   'dnf remove -y '*) for p in \"\${@:4}\"; do : > \"\$FAKE/\$p\"; done ;;
   'dnf install -y kcm-fcitx5'*|'dnf install -y fcitx5-configtool'*) for p in \"\${@:4}\"; do echo -n 5.1.16-1.fc44 > \"\$FAKE/\$p\"; done ;;
-  'dnf distro-sync -y librime'*) for p in \"\${@:4}\"; do echo -n '$LIBRIME_VERSION-$LIBRIME_FEDORA_RELEASE' > \"\$FAKE/\$p\"; done ;;
+  'dnf distro-sync -y librime'*) for p in \"\${@:4}\"; do echo -n '1.16.1-2.fc44' > \"\$FAKE/\$p\"; done ;;
 esac"
 stub systemctl 'echo "systemctl $*" >> "$FAKE/systemctl.log"; cat "$FAKE/session-env" 2>/dev/null; true'
 stub flatpak 'exit 1'
@@ -708,9 +708,8 @@ entry = f(1, 'もふてすと'.encode()) + f(2, 'モフ試験語'.encode()) + f(
 open(sys.argv[1], 'wb').write(f(2, f(1, 7) + f(3, b'SebType') + f(4, entry)))
 PY
   rpm2cpio "$old_rpm" | (cd "$old" && cpio -idm --quiet; s=$?; cat >/dev/null; exit $s) || return 1
-  local mounts; read -ra mounts <<<"$(librime_mounts "$own")"
   local old_fcitx=(env "FCITX_ADDON_DIRS=$old/usr/lib64/fcitx5:/usr/lib64/fcitx5" "XDG_DATA_DIRS=$old/usr/share:/usr/share"
-    bwrap --dev-bind / / "${mounts[@]}" --overlay-src /usr/libexec --overlay-src "$old/usr/libexec" --ro-overlay /usr/libexec)
+    bwrap --dev-bind / / --overlay-src /usr/libexec --overlay-src "$old/usr/libexec" --ro-overlay /usr/libexec)
   type_ja() { # mode (learn: kikai, Space, Space, Return; check: kikai and mofutesuto, Space, Return), command...
     private_bus "$h" 60 "${@:2}" python3 - "$1" "$fake/fcitx5-upgrade-$1.log" <<'PY'
 import subprocess, sys, time
@@ -1879,7 +1878,7 @@ from_rpm() {
   local f=$fake/from-rpm o; local h=$f/home d=$f/home/.local/share
   mkdir -p "$h/.config" "$d"
   echo -n "$SEBTYPE_VERSION-$SEBTYPE_RPM_RELEASE" > "$f/sebtype"
-  echo -n "$LIBRIME_VERSION-$LIBRIME_FEDORA_RELEASE" > "$f/librime"
+  echo -n "1.16.1-2.fc44" > "$f/librime"
   echo 'XMODIFIERS=@im=fcitx' > "$f/session-env"
   run() { env -i PATH="$fake/bin:$PATH" HOME="$h" FAKE="$f" XDG_CONFIG_HOME="$h/.config" XDG_DATA_HOME="$d" \
     timeout 60 "$own/usr/libexec/sebtype/setup-ime.sh" < /dev/null; }
@@ -1905,7 +1904,7 @@ offline_profile() {
   mkdir -p "$h/.config/fcitx5" "$h/.local/share" "$h/scratch/SebType/cache"
   : > "$f/no-fcitx"
   echo -n "$SEBTYPE_VERSION-$SEBTYPE_RPM_RELEASE" > "$f/sebtype"
-  echo -n "$LIBRIME_VERSION-$LIBRIME_FEDORA_RELEASE" > "$f/librime"
+  echo -n "1.16.1-2.fc44" > "$f/librime"
   echo 'XMODIFIERS=@im=fcitx' > "$f/session-env"
   run() { env -i PATH="$fake/bin:$PATH" HOME="$h" FAKE="$f" XDG_CONFIG_HOME="$h/.config" XDG_DATA_HOME="$h/.local/share" \
     timeout 60 ./setup-ime.sh < /dev/null; }
@@ -2175,7 +2174,7 @@ undo_record() {
   items() { awk -v g="[Groups/$1/" 'index($0, g) == 1 { i = 1; next } /^\[/ { i = 0 } i && sub(/^Name=/, "")' "$p" | paste -sd ' '; }
   mkdir -p "$f"; : > "$f/no-fcitx"
   echo -n "$SEBTYPE_VERSION-$SEBTYPE_RPM_RELEASE" > "$f/sebtype"
-  echo -n "$LIBRIME_VERSION-$LIBRIME_FEDORA_RELEASE" > "$f/librime"
+  echo -n "1.16.1-2.fc44" > "$f/librime"
   echo 'XMODIFIERS=@im=fcitx' > "$f/session-env"
   for h in "$f/a" "$f/b" "$f/c" "$f/d" "$f/e"; do
     p=$h/.config/fcitx5/profile

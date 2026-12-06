@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs a build a test script needs (#248) in the build lock, under its caps, and prints the files the build
 # prints; its log goes to stderr. On yanglab16 it runs in the pinned Fedora container (fedora_container in
-# tools/lib.sh: yanglab16's Ubuntu has neither Rust nor librime).
+# tools/lib.sh: yanglab16's Ubuntu lacks Fedora's Rust/OpenCC packages).
 #
 #   tools/build.sh MINUTES NAME SCRIPT [ARG...]   # SCRIPT: a path in the checkout, printing the files it made
 set -euo pipefail

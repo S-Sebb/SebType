@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Packs SebType's Linux RPM (versions.sh's SEBTYPE_RPM, with SebType's librime inside, #527) into one self-extracting
+# Packs SebType's Linux RPM (versions.sh's SEBTYPE_RPM) into one self-extracting
 # POSIX sh installer, SebType-setup-<version>-linux-x86_64.sh (#427).
 #
 #   linux/build-installer.sh DIR [OUT]
@@ -117,7 +117,7 @@ MANIFEST
   ) || { echo "SebType installer: payload checksum verification failed" >&2; exit 3; }
 
   dnf install -y "\$tmp/\$SEBTYPE_RPM"
-  # Releases up to 0.2.0-2 installed SebType's librime (*.sebtype*) in place of Fedora's (#527); this one has its own inside.
+  # Releases up to 0.2.0-2 installed SebType's custom librime (*.sebtype*) in place of Fedora's (#527); SebType now uses its own Pinyin/Wubi engine.
   # Offline or on a mirror failure SebType still works, and sebtype-setup warns about the old build.
   old=\$(rpm -qa --qf '%{NAME} %{RELEASE}\\n' 'librime*' | awk '\$2 ~ /\\.sebtype/ { print \$1 }')
   if [ -n "\$old" ]; then

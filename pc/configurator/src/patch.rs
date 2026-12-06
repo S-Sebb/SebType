@@ -38,62 +38,11 @@ pub fn block(text: &str, key: &str) -> Vec<String> {
         .collect()
 }
 
-/// `text` with the entries for `keys` replaced by `entries` (whole lines), which go right under `patch:`.
-pub fn set(text: &str, keys: &[&str], entries: &[String]) -> String {
-    let mut out: Vec<String> = Vec::new();
-    let mut inserted = false;
-    let mut skipping = false;
-    for line in text.lines() {
-        if skipping && continues(line) {
-            continue;
-        }
-        skipping = false;
-        if entry_key(line).is_some_and(|k| keys.contains(&k)) {
-            skipping = true;
-            continue;
-        }
-        out.push(line.to_string());
-        if !inserted && line.trim_end() == "patch:" {
-            out.extend(entries.iter().cloned());
-            inserted = true;
-        }
-    }
-    if !inserted && !entries.is_empty() {
-        out.push("patch:".into());
-        out.extend(entries.iter().cloned());
-    }
-    let mut s = out.join("\n");
-    s.push('\n');
-    s
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const LIVE: &str = "patch:\n  schema/name: \".中文\"  # SebType (#69)\n  # Caps Lock, see lua/caps_passthrough.lua\n  engine/processors/@before 0: lua_processor@*caps_passthrough\n  speller/algebra/+:\n    - derive/^z/zh/\n    - derive/^zh/z/\n  key_binder/bindings/+:\n  - { when: always, toggle: traditionalization, accept: Control+Shift+f }\n";
-
-    #[test]
-    fn replaces_only_its_own_entries_and_keeps_the_rest() {
-        let out = set(
-            LIVE,
-            &["speller/algebra/+", "switches/@2/reset"],
-            &["  switches/@2/reset: 1".into()],
-        );
-        assert_eq!(
-            out,
-            "patch:\n  switches/@2/reset: 1\n  schema/name: \".中文\"  # SebType (#69)\n  # Caps Lock, see lua/caps_passthrough.lua\n  engine/processors/@before 0: lua_processor@*caps_passthrough\n  key_binder/bindings/+:\n  - { when: always, toggle: traditionalization, accept: Control+Shift+f }\n"
-        );
-        // Setting the same entries again changes nothing.
-        assert_eq!(
-            set(
-                &out,
-                &["speller/algebra/+", "switches/@2/reset"],
-                &["  switches/@2/reset: 1".into()]
-            ),
-            out
-        );
-    }
 
     #[test]
     fn reads_values_and_blocks() {
@@ -104,13 +53,5 @@ mod tests {
             ["- derive/^z/zh/", "- derive/^zh/z/"]
         );
         assert_eq!(block(LIVE, "key_binder/bindings/+").len(), 1);
-    }
-
-    #[test]
-    fn starts_a_patch_in_an_empty_file() {
-        assert_eq!(
-            set("", &["menu/page_size"], &["  menu/page_size: 7".into()]),
-            "patch:\n  menu/page_size: 7\n"
-        );
     }
 }

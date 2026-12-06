@@ -10,7 +10,7 @@ option(SEBTYPE_TESTS "Build the core's unit tests" ON)
 # sebtype.spec passes prebuilt static libs in SEBTYPE_LLAMA_DIR; standalone CMake builds fall back to
 # llama.cpp's source in LLAMA_DIR (engines/sebtype-lm/fetch-llama.sh) with GGML_NATIVE=OFF so the binary
 # runs on any x86-64 CPU with AVX2 rather than the build host's (the add-on checks the CPU before loading).
-set(SEBTYPE_CJK OFF CACHE BOOL "" FORCE)
+set(SEBTYPE_MOZC ON CACHE BOOL "" FORCE)
 set(SEBTYPE_PINYIN ON CACHE BOOL "" FORCE)
 set(SEBTYPE_WUBI ON CACHE BOOL "" FORCE)
 set(SEBTYPE_CHINESE_MODEL ON CACHE BOOL "" FORCE)
@@ -58,43 +58,6 @@ if(SEBTYPE_TESTS)
 endif()
 add_subdirectory(../core core)
 
-# 日本語 (Mozc, in-process, #220, #233): built here without librime (core/CMakeLists.txt's SEBTYPE_CJK still
-# bundles librime for platforms not yet switched).
-set(SEBTYPE_MOZC_LIB "" CACHE FILEPATH "The Mozc library with SebType's C interface")
-find_package(Protobuf REQUIRED)
-set(MOZC_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../engines/mozc/src)
-set(MOZC_PROTO_OUT ${CMAKE_CURRENT_BINARY_DIR}/mozc-proto)
-set(MOZC_PROTOS protocol/commands.proto protocol/candidate_window.proto protocol/config.proto
-  protocol/engine_builder.proto)
-set(MOZC_PROTO_SRCS)
-foreach(p ${MOZC_PROTOS})
-  string(REGEX REPLACE "\\.proto$" "" base ${p})
-  list(APPEND MOZC_PROTO_SRCS ${MOZC_PROTO_OUT}/${base}.pb.cc)
-  add_custom_command(OUTPUT ${MOZC_PROTO_OUT}/${base}.pb.cc ${MOZC_PROTO_OUT}/${base}.pb.h
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${MOZC_PROTO_OUT}
-    COMMAND protobuf::protoc --cpp_out=${MOZC_PROTO_OUT} -I ${MOZC_SRC} ${MOZC_SRC}/${p}
-    DEPENDS ${MOZC_SRC}/${p})
-endforeach()
-
-add_library(sebtype-mozc-core STATIC
-  ../core/src/mozc.cpp ../core/src/mozc_inprocess.cpp ../core/src/mozc_learned.cpp ${MOZC_PROTO_SRCS})
-target_include_directories(sebtype-mozc-core PRIVATE ../core/src ${MOZC_PROTO_OUT})
-target_link_libraries(sebtype-mozc-core PUBLIC sebtype-logic protobuf::libprotobuf ${SEBTYPE_MOZC_LIB})
-
-if(SEBTYPE_TESTS)
-  find_package(GTest REQUIRED)
-  add_executable(mozc-test ../core/test/mozc_test.cpp ../core/src/mozc.cpp ../core/src/mozc_learned.cpp ${MOZC_PROTO_SRCS})
-  target_include_directories(mozc-test PRIVATE ../core/src ${MOZC_PROTO_OUT})
-  target_link_libraries(mozc-test sebtype-logic protobuf::libprotobuf GTest::gtest_main)
-  add_test(NAME mozc-test COMMAND mozc-test)
-
-  add_executable(mozc-inprocess-test ../core/test/mozc_inprocess_test.cpp ../core/src/mozc_inprocess.cpp
-    ../core/src/mozc_learned.cpp ${MOZC_PROTO_SRCS})
-  target_include_directories(mozc-inprocess-test PRIVATE ../core/src ${MOZC_PROTO_OUT})
-  target_link_libraries(mozc-inprocess-test sebtype-logic protobuf::libprotobuf GTest::gtest_main)
-  add_test(NAME mozc-inprocess-test COMMAND mozc-inprocess-test)
-endif()
-
 find_package(Fcitx5Core REQUIRED)
 find_package(Fcitx5ModuleDBus REQUIRED)
 find_package(Fcitx5ModuleNotificationItem REQUIRED)
@@ -110,7 +73,7 @@ set_target_properties(sebtype PROPERTIES PREFIX "" INSTALL_RPATH "$ORIGIN/../seb
 # llama.cpp's, ggml's, OpenCC's and protobuf's symbols stay inside the add-on: another add-on in Fcitx5's process
 # may bring its own.
 target_link_options(sebtype PRIVATE -Wl,--exclude-libs,ALL)
-target_link_libraries(sebtype sebtype-mozc-core sebtype-pinyin sebtype-wubi sebtype-chinese sebtype_zh_lm
+target_link_libraries(sebtype sebtype-mozc sebtype-pinyin sebtype-wubi sebtype-chinese sebtype_zh_lm
   Fcitx5::Core Fcitx5::Module::DBus Fcitx5::Module::NotificationItem PkgConfig::PNG)
 
 install(TARGETS sebtype DESTINATION "${CMAKE_INSTALL_LIBDIR}/fcitx5")

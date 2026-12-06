@@ -47,7 +47,7 @@ if(LLAMA_DIR)
   target_link_libraries(english-sebtype PRIVATE -Wl,--whole-archive aosp_latinime -Wl,--no-whole-archive
                         sebtype_lm pthread dl m)
   # The new keyboard's: core/'s English engine (core/src/english.cpp) on the rebuilt dictionary.
-  set(SEBTYPE_CJK OFF CACHE BOOL "" FORCE)
+  set(SEBTYPE_MOZC OFF CACHE BOOL "" FORCE)
   set(SEBTYPE_ENGLISH ON CACHE BOOL "" FORCE)
   set(SEBTYPE_TESTS OFF CACHE BOOL "" FORCE)
   add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../../core core)

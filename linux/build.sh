@@ -5,8 +5,7 @@
 #
 #   linux/build.sh    # -> $CACHE/sebtype/sebtype-<version>-<release>.<key>.x86_64.rpm
 #
-# Mozc's Bazel caches stay in $BAZEL_CACHE/mozc/work (tools/lib.sh), so a rebuild compiles only what changed. Runs in the shared build lock (tools/lib.sh), the container on the lock's cores and memory.
-# The Configurator's crates and the Chinese data's sources (data/rime/build.sh) are cached there too.
+# Mozc's Bazel caches and the Configurator's crates stay in $BAZEL_CACHE/mozc/work (tools/lib.sh), so a rebuild compiles only what changed. Runs in the shared build lock (tools/lib.sh), the container on the lock's cores and memory.
 # Bazel downloads nothing (#361), as in the phone's Mozc builds (tools/mozc-bazel.sh): mozc_fetch fetches Bazel,
 # the registry's files and the archives tools/mozc-downloads.tsv lists, capped, into the phone's builds' cache,
 # and the spec runs that Bazel from there with downloads disabled.

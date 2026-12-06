@@ -1,6 +1,6 @@
 # SebType's Linux installer for each release (#421, #427): SebType-setup-<version>-linux-x86_64.sh, a
 # self-extracting installer packing sebtype-<version>-<release>.x86_64.rpm (the input method with SebType's
-# librime inside, Mozc, the Configurator, the Chinese data and setup's user part), built by
+# zero-GPL Chinese Pinyin/Wubi 86 engines, Mozc, the Configurator, and setup's user part), built by
 # linux/build.sh and linux/build-installer.sh in the pinned Fedora container
 # nobara-pc runs (linux/versions.sh), here with the runner to itself (tools/lib.sh). linux/test-rpms.sh
 # installs it as an update does, also over 0.2.0, in parallel jobs. The run's artifact "sebtype-linux-setup"

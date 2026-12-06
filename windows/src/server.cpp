@@ -129,7 +129,13 @@ Settings readSettings() {
   std::ifstream f(settingsPath());
   std::stringstream s;
   s << f.rdbuf();
-  return Settings::parse(s.str());
+  Settings out = Settings::parse(s.str());
+  // Default omitted [Chinese] keys explicitly so reverting a setting back to default in sebtype.conf
+  // updates a running PinyinEngine/WubiEngine on /settings.
+  if (!out.traditional) out.traditional = false;
+  if (!out.fullWidthPunctuation) out.fullWidthPunctuation = true;
+  if (!out.emoji) out.emoji = true;
+  return out;
 }
 
 // SebType's Chinese model (#495), beside the server. ggml is built for AVX2 (windows/CMakeLists.txt): an older CPU
@@ -258,7 +264,7 @@ std::unique_ptr<Engine> makeEngine(Lang lang) {
   // Mozc loads in its own thread, and 日本語 is grey until then (#312).
   if (lang == Lang::Japanese) {
     note("日本語: loading Mozc");
-    MozcPaths paths{u8(knownFolder(FOLDERID_LocalAppDataLow) / L"Mozc"), u8(legacyRimeDir())};
+    MozcPaths paths{u8(knownFolder(FOLDERID_LocalAppDataLow) / L"Mozc")};
     paths.preload = u8(exeDir() / L"sebtype-mozc.dll");
     paths.laterSuggestions = true;
     paths.log = [](const std::string &line) { note("日本語: " + line); };

@@ -73,9 +73,10 @@ fn write_pending(pending: &Path, todo: &[Engine]) -> io::Result<()> {
 
 /// One-time migration from legacy Rime (`rime_dir`) into SebType's zero-GPL Chinese store
 /// (`zh_dir`: `zh_learned.tsv`, `zh_my_words.tsv`, `sync/`) and `sebtype.conf` (`conf_path`).
-/// Idempotent via `<zh_dir>/.rime-migrated`; leaves `rime_dir` untouched. Returns `Ok(true)` when
-/// migration ran.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// Idempotent via `<zh_dir>/.rime-migrated`; leaves `rime_dir` untouched. If Windows's C++
+/// `rime_migrate.h` already wrote `zh_migrated.stamp`, learned words and My words are skipped so
+/// forgotten words are never resurrected, while `[Chinese]` settings and `installation.yaml` are
+/// still migrated once. Returns `Ok(true)` when migration ran.
 pub fn migrate_rime_to_store(
     rime_dir: &Path,
     zh_dir: &Path,
@@ -110,107 +111,119 @@ pub fn migrate_rime_to_store(
 
     fs::create_dir_all(zh_dir)?;
 
-    // 1. Learned words: merge any existing zh_learned.tsv with Rime's LevelDB userdb and own snapshot.
-    let mut learned: BTreeMap<(String, String), rime::LearnedEntry> = BTreeMap::new();
-    let merge = |map: &mut BTreeMap<(String, String), rime::LearnedEntry>,
-                 entry: rime::LearnedEntry| {
-        if entry.deleted || entry.commits <= 0 {
-            return;
-        }
-        let key = (entry.code.clone(), entry.text.clone());
-        match map.get_mut(&key) {
-            Some(old) => {
-                old.commits = old.commits.max(entry.commits);
-                old.last_time = old.last_time.max(entry.last_time);
-            }
-            None => {
-                map.insert(key, entry);
-            }
-        }
-    };
-    for e in rime::read_store_learned(zh_dir) {
-        merge(&mut learned, e);
-    }
+    let own_id = rime::installation_id(rime_dir);
     let mut leveldb_err: Option<io::Error> = None;
-    if userdb.is_dir() {
-        match leveldb::read_db(&userdb) {
-            Ok(pairs) => {
-                for (k, v) in pairs {
-                    if let (Ok(ks), Ok(vs)) = (std::str::from_utf8(&k), std::str::from_utf8(&v)) {
-                        if let Some(entry) = rime::parse_rime_userdb_entry(ks, vs) {
-                            merge(&mut learned, entry);
+    let server_migrated = zh_dir.join("zh_migrated.stamp").exists();
+
+    if !server_migrated {
+        // 1. Learned words: merge any existing zh_learned.tsv with Rime's LevelDB userdb and own snapshot.
+        let mut learned: BTreeMap<(String, String), rime::LearnedEntry> = BTreeMap::new();
+        let merge = |map: &mut BTreeMap<(String, String), rime::LearnedEntry>,
+                     entry: rime::LearnedEntry| {
+            if entry.deleted || entry.commits <= 0 {
+                return;
+            }
+            let key = (entry.code.clone(), entry.text.clone());
+            match map.get_mut(&key) {
+                Some(old) => {
+                    old.commits = old.commits.max(entry.commits);
+                    old.last_time = old.last_time.max(entry.last_time);
+                }
+                None => {
+                    map.insert(key, entry);
+                }
+            }
+        };
+        for e in rime::read_store_learned(zh_dir) {
+            merge(&mut learned, e);
+        }
+        if userdb.is_dir() {
+            match leveldb::read_db(&userdb) {
+                Ok(pairs) => {
+                    for (k, v) in pairs {
+                        if let (Ok(ks), Ok(vs)) =
+                            (std::str::from_utf8(&k), std::str::from_utf8(&v))
+                        {
+                            if let Some(entry) = rime::parse_rime_userdb_entry(ks, vs) {
+                                merge(&mut learned, entry);
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    // Keep migrating non-LevelDB data (snapshots, My words, settings, installation_id),
+                    // then return this error without writing `.rime-migrated` so migration remains retryable.
+                    eprintln!("migrate: could not read {}: {e}", userdb.display());
+                    leveldb_err = Some(e);
+                }
+            }
+        }
+        let top_snapshot = rime_dir.join("rime_ice.userdb.txt");
+        if top_snapshot.is_file() {
+            if let Ok(text) = fs::read_to_string(&top_snapshot) {
+                for e in rime::parse_rime_userdb_txt(&text) {
+                    merge(&mut learned, e);
+                }
+            }
+        }
+        if let Ok(devices) = fs::read_dir(&rime_sync) {
+            for dev in devices.flatten() {
+                let dp = dev.path();
+                if !dp.is_dir() {
+                    continue;
+                }
+                let dev_name = dp.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let snap = dp.join("rime_ice.userdb.txt");
+                if !snap.is_file() {
+                    continue;
+                }
+                if own_id.as_deref() == Some(dev_name.as_str()) {
+                    if let Ok(text) = fs::read_to_string(&snap) {
+                        for e in rime::parse_rime_userdb_txt(&text) {
+                            merge(&mut learned, e);
+                        }
+                    }
+                } else {
+                    let dst = zh_dir.join("sync").join(&dev_name).join("rime_ice.userdb.txt");
+                    if !dst.exists() {
+                        if let Ok(bytes) = fs::read(&snap) {
+                            write_file(&dst, bytes)?;
                         }
                     }
                 }
             }
-            Err(e) => {
-                // Keep migrating non-LevelDB data (snapshots, My words, settings, installation_id),
-                // then return this error without writing `.rime-migrated` so migration remains retryable.
-                eprintln!("migrate: could not read {}: {e}", userdb.display());
-                leveldb_err = Some(e);
-            }
         }
-    }
-    let top_snapshot = rime_dir.join("rime_ice.userdb.txt");
-    if top_snapshot.is_file() {
-        if let Ok(text) = fs::read_to_string(&top_snapshot) {
-            for e in rime::parse_rime_userdb_txt(&text) {
-                merge(&mut learned, e);
-            }
+        if !learned.is_empty() {
+            let entries: Vec<rime::LearnedEntry> = learned.into_values().collect();
+            write_file(
+                &zh_dir.join(rime::LEARNED_TSV),
+                rime::format_learned_tsv(&entries),
+            )?;
         }
-    }
-    let own_id = rime::installation_id(rime_dir);
-    if let Ok(devices) = fs::read_dir(&rime_sync) {
-        for dev in devices.flatten() {
-            let dp = dev.path();
-            if !dp.is_dir() {
-                continue;
-            }
-            let dev_name = dp.file_name().unwrap_or_default().to_string_lossy().to_string();
-            let snap = dp.join("rime_ice.userdb.txt");
-            if !snap.is_file() {
-                continue;
-            }
-            if own_id.as_deref() == Some(dev_name.as_str()) {
-                if let Ok(text) = fs::read_to_string(&snap) {
-                    for e in rime::parse_rime_userdb_txt(&text) {
-                        merge(&mut learned, e);
-                    }
-                }
-            } else {
-                let dst = zh_dir.join("sync").join(&dev_name).join("rime_ice.userdb.txt");
-                if !dst.exists() {
-                    if let Ok(bytes) = fs::read(&snap) {
-                        write_file(&dst, bytes)?;
-                    }
-                }
-            }
-        }
-    }
-    if !learned.is_empty() {
-        let entries: Vec<rime::LearnedEntry> = learned.into_values().collect();
-        write_file(&zh_dir.join(rime::LEARNED_TSV), rime::format_learned_tsv(&entries))?;
-    }
 
-    // 2. My words: all user phrases from custom_phrase.txt (above and below # SebType: My words,
-    // filtering bundled rime-ice defaults above the marker) -> zh_my_words.tsv.
-    let legacy_words = rime::all_custom_phrases(rime_dir);
-    if !legacy_words.is_empty() {
-        let mut merged = rime::store_words(zh_dir);
-        for w in legacy_words {
-            if !merged.iter().any(|existing| existing.same(&w)) {
-                merged.push(w);
+        // 2. My words: all user phrases from custom_phrase.txt (above and below # SebType: My words,
+        // filtering bundled rime-ice defaults above the marker) -> zh_my_words.tsv.
+        let legacy_words = rime::all_custom_phrases(rime_dir);
+        if !legacy_words.is_empty() {
+            let mut merged = rime::store_words(zh_dir);
+            for w in legacy_words {
+                if !merged.iter().any(|existing| existing.same(&w)) {
+                    merged.push(w);
+                }
             }
+            rime::save_store_words(zh_dir, &merged)?;
         }
-        rime::save_store_words(zh_dir, &merged)?;
     }
 
     // 3. Settings: rime_ice.custom.yaml -> sebtype.conf [Chinese] & [Candidates] PageSize.
     if schema.is_file() {
         let old_conf = fs::read_to_string(conf_path).unwrap_or_default();
         let mut new_conf = old_conf.clone();
-        if !conf::has_chinese(&new_conf) {
-            let c = rime::load(rime_dir);
+        if !conf::has_chinese_section(&new_conf) {
+            let mut c = rime::load(rime_dir);
+            if conf::has_page_size(&new_conf) {
+                c.page_size = conf::chinese(&new_conf).page_size;
+            }
             new_conf = conf::set_chinese(&new_conf, &c);
         }
         if rime::old_learning_off(rime_dir) && conf::learning(&new_conf) {
@@ -441,6 +454,47 @@ mod tests {
         assert!(zh.join(".rime-migrated").exists());
         assert_eq!(rime::store_words(&zh).len(), 1);
         assert!(!migrate_rime_to_store(&rime, &zh, &conf_path).unwrap());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn windows_server_migrated_stamp_skips_learned_but_migrates_chinese_settings() {
+        let (d, rime, _mozc, _pending) = dirs("migrate-win-stamp");
+        let zh = d.join("sebtype/chinese");
+        let conf_path = d.join("sebtype/sebtype.conf");
+        fs::create_dir_all(&zh).unwrap();
+        // Simulate Windows sebtype-server.exe having already migrated learned/My words + PageSize=8
+        // (and the user having subsequently forgotten learned words).
+        fs::write(zh.join("zh_migrated.stamp"), "migrated=1\n").unwrap();
+        fs::write(&conf_path, "[Candidates]\nVertical=1\nPageSize=8\n").unwrap();
+        fs::write(
+            rime.join("rime_ice.userdb.txt"),
+            "# Rime user dictionary\nce shi \t测试词\tc=5 d=1 t=42\n",
+        )
+        .unwrap();
+        fs::write(
+            rime.join("rime_ice.custom.yaml"),
+            "patch:\n  switches/@2/reset: 1\n  switches/@3/reset: 0\n  menu/page_size: 7\n",
+        )
+        .unwrap();
+        fs::write(
+            rime.join("installation.yaml"),
+            "installation_id: \"win-pc-1\"\n",
+        )
+        .unwrap();
+
+        assert!(migrate_rime_to_store(&rime, &zh, &conf_path).unwrap());
+        assert!(zh.join(".rime-migrated").exists());
+        // Learned words were NOT resurrected from legacy Rime.
+        assert!(rime::read_store_learned(&zh).is_empty());
+        // Existing PageSize=8 stayed, while [Chinese] settings + installation_id were migrated.
+        let text = fs::read_to_string(&conf_path).unwrap();
+        let c = conf::chinese(&text);
+        assert!(c.traditional);
+        assert!(!c.emoji);
+        assert_eq!(c.page_size, 8);
+        assert_eq!(conf::value(&text, "Candidates", "Vertical"), Some("1"));
+        assert_eq!(rime::installation_id(&zh).as_deref(), Some("win-pc-1"));
         fs::remove_dir_all(&d).unwrap();
     }
 }

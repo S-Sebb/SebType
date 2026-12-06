@@ -6,9 +6,6 @@
 # points of the best checkpoint's. Then checks the best export against its checkpoint (parity.py). On yanglab16.
 #
 #   tools/chinese-lm/select.sh RUN_DIR NAME
-#
-# In a git checkout, or in a copy without git with LIBRIME_KEY set (linux/versions.sh's librime_key, as
-# build_remotely brings it).
 set -euo pipefail
 run=$(realpath "$1") name=$2
 here=$(realpath "$(dirname "$0")")
@@ -31,10 +28,12 @@ stamp_inputs() {
       "$here/export.sh" "$repo/tools/english-lm/export.sh" \
       "$bench" "$repo/android/test/chinese-lm/score.py" \
       "$repo/core/src/chinese.cpp" "$repo/core/include/sebtype/hosts.h" \
+      "$repo/core/src/pinyin.cpp" "$repo/core/src/pinyin_dict.cpp" "$repo/core/src/pinyin_lattice.cpp" "$repo/core/src/pinyin_store.cpp" \
+      "$repo/data/chinese/zh.dict" \
       "$repo/engines/sebtype-lm/zh_lm.h" "$repo/engines/sebtype-lm/zh_lm.cpp"; do
       [[ -f $f ]] && sha256sum "$f"
     done
-    for d in "$run/dev" "$repo/android/test/chinese-lm/src" "$repo/data/rime"; do
+    for d in "$run/dev" "$repo/android/test/chinese-lm/src"; do
       [[ -d $d ]] || continue
       find -L "$d" -type f | LC_ALL=C sort | while IFS= read -r p; do
         printf '%s\n' "${p#"$d"/}"
