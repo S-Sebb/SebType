@@ -29,6 +29,12 @@ constexpr uint16_t UAN_UANG = 1 << 11;
 constexpr uint16_t ALL = (1 << 12) - 1;
 }  // namespace fuzzy
 
+// 中文's input scheme: Pinyin (default) or Wubi 86 (#738).
+enum class ChineseScheme { Pinyin, Wubi86 };
+inline const char *chineseSchemeId(ChineseScheme scheme) {
+  return scheme == ChineseScheme::Wubi86 ? "wubi86" : "pinyin";
+}
+
 // A personal dictionary's English word as Android's user dictionary holds it: its frequency (1..255, 250 for
 // a word added by hand), and the shortcut that offers it, if any (#380).
 struct PersonalWord {
@@ -46,6 +52,8 @@ struct Settings {
   std::optional<bool> traditional, fullWidthPunctuation, emoji;
   // 中文's fuzzy pinyin pairs (bitfield of fuzzy::*), applied at runtime with zero redeploy.
   uint16_t fuzzyPinyin = 0;
+  // 中文's input scheme: Pinyin (default) or Wubi 86 (#738).
+  ChineseScheme chineseScheme = ChineseScheme::Pinyin;
   // 日本語's: a space is always half-width (unset: Mozc's, full-width in kana).
   std::optional<bool> halfWidthSpace;
   // 中文's pinyin in a row at the top of the PCs' candidate window (#447), as Weasel drew it; off, it is in the

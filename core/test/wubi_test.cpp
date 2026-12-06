@@ -1,0 +1,1021 @@
+// SebType core: unit tests for SebType's own 中文 Wubi 86 engine (wb86.dict, WubiStore, WubiEngine). Apache-2.0, SebType.
+#include <sebtype/core.h>
+#include <sebtype/hosts.h>
+
+#include "wubi_dict.h"
+#include "wubi_store.h"
+
+#ifdef SEBTYPE_PINYIN
+#include "pinyin_dict.h"
+#endif
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <string>
+#include <vector>
+
+using namespace sebtype;
+using namespace sebtype::wubi;
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr uint32_t kBackSpace = 0xff08, kReturn = 0xff0d, kEscape = 0xff1b, kLeft = 0xff51, kUp = 0xff52,
+                   kRight = 0xff53, kDown = 0xff54, kPageUp = 0xff55, kPageDown = 0xff56, kKP_1 = 0xffb1,
+                   kShift_L = 0xffe1, kShift_R = 0xffe2, kCaps_Lock = 0xffe5, kDelete = 0xffff;
+
+void typeStr(Engine &e, std::string_view s) {
+  for (char c : s) e.key({static_cast<uint32_t>(static_cast<unsigned char>(c)), 0, false});
+}
+
+// Builds a valid SBWB v1 binary dictionary completely in-process (zero Python / network deps).
+class MiniWubiDictBuilder {
+ public:
+  void add(const std::string &code, const std::string &text, uint16_t freq = 10000) {
+    const uint32_t rank = rankPerCode_[code]++;
+    entries_.push_back({packCode(code), rank, code, text, freq});
+  }
+
+  void addS2TChar(const std::string &s, const std::string &t) {
+    s2tChars_.emplace_back(utf8Codepoints(s)[0], utf8Codepoints(t)[0]);
+  }
+  void addT2SChar(const std::string &t, const std::string &s) {
+    t2sChars_.emplace_back(utf8Codepoints(t)[0], utf8Codepoints(s)[0]);
+  }
+  void addS2TPhrase(const std::string &s, const std::string &t) { s2tPhrases_.emplace_back(s, t); }
+  void addT2SPhrase(const std::string &t, const std::string &s) { t2sPhrases_.emplace_back(t, s); }
+
+  std::vector<uint8_t> build() {
+    auto appendRaw = [](std::vector<uint8_t> &buf, const void *p, size_t n) {
+      const auto *b = static_cast<const uint8_t *>(p);
+      buf.insert(buf.end(), b, b + n);
+    };
+    auto align8 = [](std::vector<uint8_t> &buf) {
+      while (buf.size() % 8 != 0) buf.push_back(0);
+    };
+
+    auto sorted = entries_;
+    std::sort(sorted.begin(), sorted.end(), [](const RawEntry &a, const RawEntry &b) {
+      return a.key != b.key ? a.key < b.key : a.rank < b.rank;
+    });
+
+    std::string strPool;
+    std::map<std::string, std::pair<uint32_t, uint8_t>> intern;
+    struct RevRec {
+      uint8_t shortLen = 255;
+      uint32_t shortRank = 0;
+      uint32_t shortKey = 0;
+      uint8_t fullLen = 0;
+      uint32_t fullRank = 0;
+      uint32_t fullKey = 0;
+    };
+    std::map<std::string, RevRec> revMap;
+
+    std::vector<WbEntry> wbEntries;
+    wbEntries.reserve(sorted.size());
+    for (const auto &e : sorted) {
+      auto it = intern.find(e.text);
+      if (it == intern.end()) {
+        const uint32_t off = static_cast<uint32_t>(strPool.size());
+        const uint8_t len = static_cast<uint8_t>(e.text.size());
+        strPool.append(e.text);
+        it = intern.emplace(e.text, std::make_pair(off, len)).first;
+      }
+      uint8_t flags = 0;
+      const auto cps = utf8Codepoints(e.text);
+      if (isAllHan(e.text)) flags = cps.size() == 1 ? kFlagSingleChar : kFlagPhrase;
+      else flags = kFlagSymbol;
+      wbEntries.push_back({e.key, it->second.first, e.freq, it->second.second, flags});
+
+      const uint8_t clen = static_cast<uint8_t>(e.code.size());
+      auto rit = revMap.find(e.text);
+      if (rit == revMap.end()) {
+        revMap.emplace(e.text, RevRec{clen, e.rank, e.key, clen, e.rank, e.key});
+      } else {
+        auto &r = rit->second;
+        if (std::tie(clen, e.rank, e.key) < std::tie(r.shortLen, r.shortRank, r.shortKey)) {
+          r.shortLen = clen;
+          r.shortRank = e.rank;
+          r.shortKey = e.key;
+        }
+        if (std::tie(clen, r.fullRank, r.fullKey) > std::tie(r.fullLen, e.rank, e.key)) {
+          if (clen > r.fullLen || (clen == r.fullLen && std::tie(e.rank, e.key) < std::tie(r.fullRank, r.fullKey))) {
+            r.fullLen = clen;
+            r.fullRank = e.rank;
+            r.fullKey = e.key;
+          }
+        }
+      }
+    }
+
+    // ENTR
+    std::vector<uint8_t> entrSec;
+    EntrySectionHeader eh{static_cast<uint32_t>(wbEntries.size()), static_cast<uint32_t>(strPool.size()), {0, 0}};
+    appendRaw(entrSec, &eh, sizeof(eh));
+    if (!wbEntries.empty()) appendRaw(entrSec, wbEntries.data(), wbEntries.size() * sizeof(WbEntry));
+    if (!strPool.empty()) appendRaw(entrSec, strPool.data(), strPool.size());
+
+    // REVX
+    std::vector<uint8_t> revSec;
+    RevSectionHeader rh{static_cast<uint32_t>(revMap.size()), {0, 0, 0}};
+    appendRaw(revSec, &rh, sizeof(rh));
+    for (const auto &[text, r] : revMap) {
+      const auto [off, len] = intern.at(text);
+      WbRevEntry re{off, r.shortKey, r.fullKey, len, {0, 0, 0}};
+      appendRaw(revSec, &re, sizeof(re));
+    }
+
+    // CONV
+    std::vector<uint8_t> convSec;
+    std::sort(s2tChars_.begin(), s2tChars_.end());
+    std::sort(t2sChars_.begin(), t2sChars_.end());
+    std::sort(s2tPhrases_.begin(), s2tPhrases_.end());
+    std::sort(t2sPhrases_.begin(), t2sPhrases_.end());
+    std::string convPool;
+    auto internConv = [&](const std::string &s) -> std::pair<uint32_t, uint16_t> {
+      const uint32_t off = static_cast<uint32_t>(convPool.size());
+      convPool.append(s);
+      return {off, static_cast<uint16_t>(s.size())};
+    };
+    std::vector<ConvPhrase> s2tP, t2sP;
+    uint32_t s2tMax = 0, t2sMax = 0;
+    for (const auto &[k, v] : s2tPhrases_) {
+      auto [ko, kl] = internConv(k);
+      auto [vo, vl] = internConv(v);
+      s2tMax = std::max<uint32_t>(s2tMax, kl);
+      s2tP.push_back({ko, vo, kl, vl});
+    }
+    for (const auto &[k, v] : t2sPhrases_) {
+      auto [ko, kl] = internConv(k);
+      auto [vo, vl] = internConv(v);
+      t2sMax = std::max<uint32_t>(t2sMax, kl);
+      t2sP.push_back({ko, vo, kl, vl});
+    }
+    ConvSectionHeader ch{static_cast<uint32_t>(s2tChars_.size()),
+                         static_cast<uint32_t>(s2tP.size()),
+                         static_cast<uint32_t>(t2sChars_.size()),
+                         static_cast<uint32_t>(t2sP.size()),
+                         s2tMax,
+                         t2sMax,
+                         static_cast<uint32_t>(convPool.size()),
+                         0};
+    appendRaw(convSec, &ch, sizeof(ch));
+    for (const auto &[s, d] : s2tChars_) {
+      ConvChar cc{static_cast<uint32_t>(s), static_cast<uint32_t>(d)};
+      appendRaw(convSec, &cc, sizeof(cc));
+    }
+    for (const auto &[s, d] : t2sChars_) {
+      ConvChar cc{static_cast<uint32_t>(s), static_cast<uint32_t>(d)};
+      appendRaw(convSec, &cc, sizeof(cc));
+    }
+    if (!s2tP.empty()) appendRaw(convSec, s2tP.data(), s2tP.size() * sizeof(ConvPhrase));
+    if (!t2sP.empty()) appendRaw(convSec, t2sP.data(), t2sP.size() * sizeof(ConvPhrase));
+    if (!convPool.empty()) appendRaw(convSec, convPool.data(), convPool.size());
+
+    struct Sec {
+      char tag[4];
+      std::vector<uint8_t> data;
+      uint32_t count;
+    };
+    std::vector<Sec> secs;
+    secs.push_back({{'E', 'N', 'T', 'R'}, std::move(entrSec), static_cast<uint32_t>(wbEntries.size())});
+    secs.push_back({{'R', 'E', 'V', 'X'}, std::move(revSec), static_cast<uint32_t>(revMap.size())});
+    secs.push_back({{'C', 'O', 'N', 'V'}, std::move(convSec), static_cast<uint32_t>(s2tChars_.size() + s2tP.size())});
+
+    std::vector<uint8_t> body(secs.size() * sizeof(SectionDesc), 0);
+    align8(body);
+    std::vector<SectionDesc> descs;
+    for (const auto &s : secs) {
+      align8(body);
+      SectionDesc d{};
+      std::memcpy(d.tag, s.tag, 4);
+      d.offset = static_cast<uint32_t>(sizeof(WbDictHeader) + body.size());
+      d.size = static_cast<uint32_t>(s.data.size());
+      d.count = s.count;
+      descs.push_back(d);
+      body.insert(body.end(), s.data.begin(), s.data.end());
+    }
+    align8(body);
+    std::memcpy(body.data(), descs.data(), descs.size() * sizeof(SectionDesc));
+
+    WbDictHeader hdr{};
+    std::memcpy(hdr.magic, "SBWB", 4);
+    hdr.version = 1;
+    hdr.flags = 0;
+    hdr.fileSize = static_cast<uint32_t>(sizeof(WbDictHeader) + body.size());
+    hdr.crc32 = crc32(body.data(), body.size());
+    hdr.sectionCount = static_cast<uint32_t>(secs.size());
+
+    std::vector<uint8_t> out;
+    out.reserve(hdr.fileSize);
+    appendRaw(out, &hdr, sizeof(hdr));
+    out.insert(out.end(), body.begin(), body.end());
+    return out;
+  }
+
+ private:
+  struct RawEntry {
+    uint32_t key;
+    uint32_t rank;
+    std::string code;
+    std::string text;
+    uint16_t freq;
+  };
+  std::vector<RawEntry> entries_;
+  std::map<std::string, uint32_t> rankPerCode_;
+  std::vector<std::pair<char32_t, char32_t>> s2tChars_, t2sChars_;
+  std::vector<std::pair<std::string, std::string>> s2tPhrases_, t2sPhrases_;
+};
+
+MiniWubiDictBuilder makeStandardWubiFixture() {
+  MiniWubiDictBuilder b;
+  // Single-letter 一级简码 + 键名字
+  b.add("g", "一", 60000);
+  b.add("g", "王", 45000);
+  b.add("g", "于", 30000);
+  b.add("a", "工", 50000);
+  b.add("a", "戈", 20000);
+  b.add("w", "人", 58000);
+  b.add("w", "八", 35000);
+  b.add("k", "中", 59000);
+  b.add("l", "国", 57000);
+  b.add("v", "发", 48000);
+  b.add("v", "女", 40000);
+  b.add("v", "好", 55000);
+
+  // 2-letter codes
+  b.add("gg", "五", 50000);
+  b.add("tt", "笔", 42000);
+  b.add("wq", "你", 56000);
+  b.add("ww", "从", 44000);
+  b.add("vb", "好", 55000);
+  b.add("kh", "中", 59000);
+  b.add("ni", "快", 46000);  // overlaps with Pinyin syllable "ni"
+
+  // 3-letter codes
+  b.add("aaa", "工", 50000);
+  b.add("aab", "式", 35000);
+  b.add("ggg", "王", 45000);
+  b.add("ggl", "一", 60000);
+  b.add("khl", "盅", 8000);
+  b.add("wqi", "你", 56000);
+  b.add("vbg", "好", 55000);
+  b.add("khk", "中", 59000);
+  b.add("lgy", "国", 57000);
+
+  // 4-letter full codes (single chars + multi-char phrases)
+  b.add("aaaa", "工", 50000);
+  b.add("ggll", "一", 60000);
+  b.add("gggg", "王", 45000);
+  b.add("gghg", "五", 50000);
+  b.add("ttfn", "笔", 42000);
+  b.add("wqiy", "你", 56000);
+  b.add("lgyi", "国", 57000);
+  b.add("pfjf", "赛", 30000);
+  b.add("fgef", "博", 30000);
+  b.add("rsh", "打", 42000);
+  b.add("pbf", "字", 45000);
+
+  // Multi-candidate 4-letter phrases
+  b.add("ggtt", "五笔", 52000);
+  b.add("ggtt", "来来往往", 25000);
+  b.add("ggtt", "开玩笑", 20000);
+  b.add("ggte", "一般", 54000);
+  b.add("ggtg", "一生", 48000);
+
+  b.add("khlg", "中国", 62000);
+  b.add("khlg", "跨国", 32000);
+  b.add("khlg", "跑车", 28000);
+  b.add("khlc", "中辍", 3000);
+
+  b.add("wqvb", "你好", 58000);
+  b.add("wqvb", "您好", 36000);
+
+  // Unique 4-letter code (non-Pinyin) -> should 4th-key auto-commit
+  b.add("ltif", "输入法", 46000);
+  b.add("uxyi", "北京", 55000);
+
+  // Unique 4-letter code that IS a Pinyin prefix ("beij" -> "beijing")
+  b.add("beij", "阴湿", 12000);
+
+  // OpenCC s2t/t2s fixtures
+  b.addS2TChar("国", "國");
+  b.addT2SChar("國", "国");
+  b.addS2TChar("笔", "筆");
+  b.addT2SChar("筆", "笔");
+  b.addS2TChar("发", "發");
+  b.addT2SChar("發", "发");
+  b.addS2TPhrase("输入法", "輸入法");
+  b.addT2SPhrase("輸入法", "输入法");
+
+  return b;
+}
+
+std::string writeTempFile(const fs::path &dir, const std::string &name, const std::vector<uint8_t> &bytes) {
+  fs::create_directories(dir);
+  const fs::path p = dir / name;
+  std::ofstream out(p, std::ios::binary);
+  out.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  out.close();
+  return p.string();
+}
+
+// Lightweight fake Pinyin engine for deterministic unit tests (even when SEBTYPE_PINYIN is OFF).
+class FakePinyinEngine final : public Engine {
+ public:
+  FakePinyinEngine() {
+    table_["ni"] = {"你", "尼"};
+    table_["hao"] = {"好", "号"};
+    table_["nihao"] = {"你好", "拟好"};
+    table_["zhong"] = {"中", "种", "重"};
+    table_["zhongguo"] = {"中国", "忠国"};
+    table_["wubi"] = {"五笔", "无比"};
+    table_["beijing"] = {"北京", "背景"};
+    table_["zuo"] = {"做", "作", "坐"};
+    preedits_["nihao"] = "ni hao";
+    preedits_["zhongguo"] = "zhong guo";
+    preedits_["beijing"] = "bei jing";
+  }
+
+  bool key(const Key &k) override {
+    if (k.release) return false;
+    if (k.sym >= 'a' && k.sym <= 'z') {
+      raw_.push_back(static_cast<char>(k.sym));
+      return true;
+    }
+    return false;
+  }
+  std::string takeCommit() override { return {}; }
+  Preedit preedit() override {
+    Preedit p;
+    if (!raw_.empty()) {
+      auto it = preedits_.find(raw_);
+      p.segments.push_back({it != preedits_.end() ? it->second : raw_, true, true});
+    }
+    return p;
+  }
+  bool composing() override { return !raw_.empty(); }
+  void flush() override { clear(); }
+  void clear() override { raw_.clear(); }
+  bool latin() override { return false; }
+  void setLatin(bool) override {}
+  bool alternate() override { return false; }
+  void setAlternate(bool) override {}
+  std::vector<Candidate> candidates(int max) override {
+    std::vector<Candidate> out;
+    auto it = table_.find(raw_);
+    if (it == table_.end()) return out;
+    for (const auto &s : it->second) {
+      if (static_cast<int>(out.size()) >= max) break;
+      out.push_back({s, {}, false, false});
+    }
+    return out;
+  }
+
+ private:
+  std::string raw_;
+  std::map<std::string, std::vector<std::string>> table_;
+  std::map<std::string, std::string> preedits_;
+};
+
+#ifdef SEBTYPE_PINYIN
+// Builds a tiny real zh.dict binary for testing real PinyinEngine integration with WubiEngine.
+std::vector<uint8_t> buildTinyZhDict() {
+  using namespace sebtype::pinyin;
+  auto appendRaw = [](std::vector<uint8_t> &buf, const void *p, size_t n) {
+    const auto *b = static_cast<const uint8_t *>(p);
+    buf.insert(buf.end(), b, b + n);
+  };
+  auto align8 = [](std::vector<uint8_t> &buf) {
+    while (buf.size() % 8 != 0) buf.push_back(0);
+  };
+
+  const std::vector<std::string> syls = {"bei", "bi", "guo", "hao", "jing", "ni", "wu", "zhong"};
+  std::map<std::string, uint16_t> sylId;
+  for (size_t i = 0; i < syls.size(); ++i) sylId[syls[i]] = static_cast<uint16_t>(i + 1);
+
+  std::vector<uint8_t> sylb;
+  SylEntry empty{};
+  appendRaw(sylb, &empty, sizeof(empty));
+  for (const auto &s : syls) {
+    SylEntry e{};
+    std::memcpy(e.text, s.data(), s.size());
+    e.len = static_cast<uint8_t>(s.size());
+    e.initId = initialIdOf(s);
+    appendRaw(sylb, &e, sizeof(e));
+  }
+
+  struct WDef {
+    std::string text;
+    std::vector<std::string> syms;
+    float logP;
+  };
+  const std::vector<WDef> defs = {
+      {"你", {"ni"}, -3.0f},         {"好", {"hao"}, -3.0f},        {"中", {"zhong"}, -3.0f},
+      {"国", {"guo"}, -3.0f},        {"五", {"wu"}, -4.0f},         {"笔", {"bi"}, -4.0f},
+      {"北", {"bei"}, -4.0f},        {"京", {"jing"}, -4.0f},       {"你好", {"ni", "hao"}, -1.5f},
+      {"中国", {"zhong", "guo"}, -1.2f}, {"五笔", {"wu", "bi"}, -2.0f}, {"北京", {"bei", "jing"}, -1.8f},
+  };
+
+  std::map<char32_t, std::vector<uint16_t>> charMap;
+  for (const auto &w : defs) {
+    auto cps = pinyin::utf8Codepoints(w.text);
+    for (size_t i = 0; i < cps.size() && i < w.syms.size(); ++i) {
+      auto &v = charMap[cps[i]];
+      uint16_t sid = sylId.at(w.syms[i]);
+      if (std::ranges::find(v, sid) == v.end()) v.push_back(sid);
+    }
+  }
+  std::vector<uint32_t> charCps, charOffs;
+  std::vector<uint16_t> charSyls;
+  std::map<char32_t, uint16_t> cpToCid;
+  for (const auto &[cp, rs] : charMap) {
+    cpToCid[cp] = static_cast<uint16_t>(charCps.size());
+    charCps.push_back(static_cast<uint32_t>(cp));
+    charOffs.push_back(static_cast<uint32_t>(charSyls.size()));
+    for (uint16_t sid : rs) charSyls.push_back(sid);
+  }
+  charOffs.push_back(static_cast<uint32_t>(charSyls.size()));
+
+  std::vector<uint8_t> charSec;
+  CharSectionHeader ch{static_cast<uint32_t>(charCps.size()), static_cast<uint32_t>(charSyls.size()), {0, 0}};
+  appendRaw(charSec, &ch, sizeof(ch));
+  appendRaw(charSec, charCps.data(), charCps.size() * sizeof(uint32_t));
+  appendRaw(charSec, charOffs.data(), charOffs.size() * sizeof(uint32_t));
+  appendRaw(charSec, charSyls.data(), charSyls.size() * sizeof(uint16_t));
+
+  std::vector<WordMeta> wmeta;
+  std::vector<uint16_t> wchars;
+  struct PostDef {
+    std::vector<uint16_t> sids;
+    uint32_t wid;
+  };
+  std::vector<PostDef> pdefs;
+  for (uint32_t wid = 0; wid < defs.size(); ++wid) {
+    auto cps = pinyin::utf8Codepoints(defs[wid].text);
+    WordMeta m{static_cast<uint32_t>(wchars.size()), static_cast<uint16_t>(cps.size()),
+               static_cast<int16_t>(std::lround(defs[wid].logP * 256.0f))};
+    wmeta.push_back(m);
+    for (char32_t cp : cps) wchars.push_back(cpToCid.at(cp));
+    std::vector<uint16_t> sids;
+    for (const auto &s : defs[wid].syms) sids.push_back(sylId.at(s));
+    pdefs.push_back({sids, wid});
+  }
+  std::vector<uint8_t> wordSec;
+  WordSectionHeader wh{static_cast<uint32_t>(wmeta.size()), static_cast<uint32_t>(wchars.size()), {0, 0}};
+  appendRaw(wordSec, &wh, sizeof(wh));
+  appendRaw(wordSec, wmeta.data(), wmeta.size() * sizeof(WordMeta));
+  appendRaw(wordSec, wchars.data(), wchars.size() * sizeof(uint16_t));
+
+  // Build trie
+  struct BuildNode {
+    std::map<uint16_t, uint32_t> children;
+    std::vector<uint32_t> posts;
+  };
+  std::vector<BuildNode> nodes(1);
+  for (const auto &pd : pdefs) {
+    uint32_t cur = 0;
+    for (uint16_t sid : pd.sids) {
+      auto it = nodes[cur].children.find(sid);
+      if (it == nodes[cur].children.end()) {
+        uint32_t nxt = static_cast<uint32_t>(nodes.size());
+        nodes.emplace_back();
+        nodes[cur].children[sid] = nxt;
+        cur = nxt;
+      } else {
+        cur = it->second;
+      }
+    }
+    nodes[cur].posts.push_back(pd.wid);
+  }
+  std::vector<TrieNode> tnodes(nodes.size());
+  std::vector<uint32_t> edgeTgt, postPool;
+  std::vector<uint16_t> edgeSyl;
+  for (size_t i = 0; i < nodes.size(); ++i) {
+    tnodes[i].childStart = static_cast<uint32_t>(edgeSyl.size());
+    tnodes[i].childCount = static_cast<uint16_t>(nodes[i].children.size());
+    for (const auto &[sid, nxt] : nodes[i].children) {
+      edgeSyl.push_back(sid);
+      edgeTgt.push_back(nxt);
+    }
+    tnodes[i].postStart = static_cast<uint32_t>(postPool.size());
+    tnodes[i].postCount = static_cast<uint16_t>(nodes[i].posts.size());
+    for (uint32_t p : nodes[i].posts) postPool.push_back(p);
+  }
+  std::vector<uint8_t> trieSec;
+  TrieSectionHeader th{static_cast<uint32_t>(tnodes.size()), static_cast<uint32_t>(edgeSyl.size()), {0, 0}};
+  appendRaw(trieSec, &th, sizeof(th));
+  appendRaw(trieSec, tnodes.data(), tnodes.size() * sizeof(TrieNode));
+  appendRaw(trieSec, edgeTgt.data(), edgeTgt.size() * sizeof(uint32_t));
+  appendRaw(trieSec, edgeSyl.data(), edgeSyl.size() * sizeof(uint16_t));
+
+  std::vector<uint8_t> postSec;
+  appendRaw(postSec, postPool.data(), postPool.size() * sizeof(uint32_t));
+
+  struct Sec {
+    char tag[4];
+    std::vector<uint8_t> data;
+    uint32_t count;
+  };
+  std::vector<Sec> secs = {
+      {{'S', 'Y', 'L', 'B'}, std::move(sylb), static_cast<uint32_t>(syls.size() + 1)},
+      {{'C', 'H', 'A', 'R'}, std::move(charSec), static_cast<uint32_t>(charCps.size())},
+      {{'W', 'O', 'R', 'D'}, std::move(wordSec), static_cast<uint32_t>(wmeta.size())},
+      {{'T', 'R', 'I', 'E'}, std::move(trieSec), static_cast<uint32_t>(tnodes.size())},
+      {{'P', 'O', 'S', 'T'}, std::move(postSec), static_cast<uint32_t>(postPool.size())},
+  };
+  std::vector<uint8_t> body(secs.size() * sizeof(pinyin::SectionDesc), 0);
+  align8(body);
+  std::vector<pinyin::SectionDesc> descs;
+  for (const auto &s : secs) {
+    align8(body);
+    pinyin::SectionDesc d{};
+    std::memcpy(d.tag, s.tag, 4);
+    d.offset = static_cast<uint32_t>(sizeof(ZhDictHeader) + body.size());
+    d.size = static_cast<uint32_t>(s.data.size());
+    d.count = s.count;
+    descs.push_back(d);
+    body.insert(body.end(), s.data.begin(), s.data.end());
+  }
+  align8(body);
+  std::memcpy(body.data(), descs.data(), descs.size() * sizeof(pinyin::SectionDesc));
+
+  ZhDictHeader hdr{};
+  std::memcpy(hdr.magic, "SBZH", 4);
+  hdr.version = 1;
+  hdr.fileSize = static_cast<uint32_t>(sizeof(ZhDictHeader) + body.size());
+  hdr.crc32 = pinyin::crc32(body.data(), body.size());
+  hdr.sectionCount = static_cast<uint32_t>(secs.size());
+
+  std::vector<uint8_t> out;
+  appendRaw(out, &hdr, sizeof(hdr));
+  out.insert(out.end(), body.begin(), body.end());
+  return out;
+}
+#endif
+
+struct WubiTest : testing::Test {
+  fs::path tmpDir;
+  std::string dictPath;
+
+  void SetUp() override {
+    const auto *info = testing::UnitTest::GetInstance()->current_test_info();
+    tmpDir = fs::temp_directory_path() / ("sebtype-wubi-test-" + std::string(info->name()));
+    fs::remove_all(tmpDir);
+    fs::create_directories(tmpDir);
+    dictPath = writeTempFile(tmpDir, "wb86.dict", makeStandardWubiFixture().build());
+  }
+  void TearDown() override { fs::remove_all(tmpDir); }
+};
+
+TEST(WubiDictTest, CodePackingAndMonotonicity) {
+  EXPECT_TRUE(isValidWubiCode("a"));
+  EXPECT_TRUE(isValidWubiCode("ggtt"));
+  EXPECT_FALSE(isValidWubiCode(""));
+  EXPECT_FALSE(isValidWubiCode("z"));
+  EXPECT_FALSE(isValidWubiCode("ggtta"));
+  EXPECT_TRUE(isValidWubiPattern("wz"));
+  EXPECT_TRUE(isValidWubiPattern("zgg"));
+
+  EXPECT_LT(packCode("a"), packCode("aa"));
+  EXPECT_LT(packCode("aa"), packCode("aaa"));
+  EXPECT_LT(packCode("aaa"), packCode("aaaa"));
+  EXPECT_LT(packCode("aaaa"), packCode("ab"));
+  EXPECT_LT(packCode("ayyy"), packCode("b"));
+
+  EXPECT_EQ(unpackCode(packCode("g")), "g");
+  EXPECT_EQ(unpackCode(packCode("ggtt")), "ggtt");
+  EXPECT_EQ(codeLength(packCode("g")), 1);
+  EXPECT_EQ(codeLength(packCode("wq")), 2);
+  EXPECT_EQ(codeLength(packCode("khl")), 3);
+  EXPECT_EQ(codeLength(packCode("ggtt")), 4);
+}
+
+TEST_F(WubiTest, DictExactPrefixWildcardReverseEncodeAndConv) {
+  WubiDict dict;
+  ASSERT_TRUE(dict.openFile(dictPath));
+  EXPECT_TRUE(dict.verifyChecksum());
+
+  // Exact lookup preserves table priority order
+  const auto g = dict.lookupExact("g");
+  ASSERT_GE(g.size(), 2u);
+  EXPECT_EQ(g[0].text, "一");
+  EXPECT_EQ(g[1].text, "王");
+
+  const auto ggtt = dict.lookupExact("ggtt");
+  ASSERT_EQ(ggtt.size(), 3u);
+  EXPECT_EQ(ggtt[0].text, "五笔");
+  EXPECT_EQ(ggtt[1].text, "来来往往");
+  EXPECT_EQ(ggtt[2].text, "开玩笑");
+
+  // Prefix completions rank higher-frequency Chinese phrases first
+  const auto khlPref = dict.lookupPrefix("khl");
+  ASSERT_FALSE(khlPref.empty());
+  EXPECT_EQ(khlPref[0].text, "中国");
+  EXPECT_EQ(unpackCode(khlPref[0].codeKey), "khlg");
+
+  // Wildcard lookup
+  const auto wz = dict.lookupWildcard("wz");
+  ASSERT_GE(wz.size(), 2u);
+  EXPECT_EQ(wz[0].text, "你");
+  EXPECT_EQ(unpackCode(wz[0].codeKey), "wq");
+  EXPECT_EQ(wz[1].text, "从");
+  EXPECT_EQ(unpackCode(wz[1].codeKey), "ww");
+
+  const auto ggtz = dict.lookupWildcard("ggtz");
+  ASSERT_GE(ggtz.size(), 3u);
+  EXPECT_TRUE(std::ranges::any_of(ggtz, [](const LookupMatch &m) { return m.text == "五笔"; }));
+
+  const auto zgg = dict.lookupWildcard("zgg");
+  ASSERT_FALSE(zgg.empty());
+  EXPECT_EQ(zgg[0].text, "王");
+  EXPECT_EQ(unpackCode(zgg[0].codeKey), "ggg");
+
+  // Reverse lookup
+  const auto revNi = dict.lookupReverse("你");
+  ASSERT_TRUE(revNi.has_value());
+  EXPECT_EQ(revNi->shortCode, "wq");
+  EXPECT_EQ(revNi->fullCode, "wqiy");
+
+  const auto revWb = dict.lookupReverse("五笔");
+  ASSERT_TRUE(revWb.has_value());
+  EXPECT_EQ(revWb->shortCode, "ggtt");
+
+  // Phrase auto-encoding (2-char, 3-char, 4-char)
+  EXPECT_EQ(dict.encodePhrase("五笔"), "ggtt");
+  EXPECT_EQ(dict.encodePhrase("赛博打字"), "pfrp");
+  EXPECT_EQ(dict.encodePhrase("你好国"), "wvlg");  // w (你) + v (好) + lg (国) = wvlg
+
+  // OpenCC 简⇄繁
+  EXPECT_EQ(dict.toTraditional("中国五笔输入法"), "中國五筆輸入法");
+  EXPECT_EQ(dict.toSimplified("中國五筆輸入法"), "中国五笔输入法");
+
+  // Corrupted buffer rejected
+  std::vector<uint8_t> bad = makeStandardWubiFixture().build();
+  bad[0] = 'X';
+  WubiDict badDict;
+  EXPECT_FALSE(badDict.openBuffer(bad));
+
+  // Unaligned sub-file mmap fallback
+  std::vector<uint8_t> raw = makeStandardWubiFixture().build();
+  std::vector<uint8_t> padded(3, 0xAA);
+  padded.insert(padded.end(), raw.begin(), raw.end());
+  const std::string containerPath = writeTempFile(tmpDir, "container.bin", padded);
+  WubiDict subDict;
+  ASSERT_TRUE(subDict.openFile(containerPath, 3, static_cast<int64_t>(raw.size())));
+  EXPECT_TRUE(subDict.verifyChecksum());
+  EXPECT_EQ(subDict.lookupExact("g")[0].text, "一");
+}
+
+TEST_F(WubiTest, SingleCharPhraseLookupAndBasicEditing) {
+  auto e = makeWubi({dictPath, 0, 0, (tmpDir / "user").string(), nullptr, {}});
+  ASSERT_TRUE(e->available());
+
+  // 'g' -> 一 (rank 0), 王 (rank 1)
+  typeStr(*e, "g");
+  EXPECT_TRUE(e->composing());
+  EXPECT_EQ(e->preedit().text(), "g");
+  auto cands = e->candidates(5);
+  ASSERT_GE(cands.size(), 2u);
+  EXPECT_EQ(cands[0].text, "一");
+  EXPECT_EQ(cands[1].text, "王");
+
+  // Digit '2' selects 王
+  e->key({'2', 0, false});
+  EXPECT_FALSE(e->composing());
+  EXPECT_EQ(e->takeCommit(), "王");
+
+  // 'ggtt' -> 五笔, 来来往往, 开玩笑; Space selects 五笔
+  typeStr(*e, "ggtt");
+  EXPECT_TRUE(e->composing());
+  cands = e->candidates(5);
+  ASSERT_EQ(cands.size(), 3u);
+  EXPECT_EQ(cands[0].text, "五笔");
+  e->key({' ', 0, false});
+  EXPECT_EQ(e->takeCommit(), "五笔");
+
+  // Return commits raw ASCII
+  typeStr(*e, "gg");
+  e->key({kReturn, 0, false});
+  EXPECT_EQ(e->takeCommit(), "gg");
+  EXPECT_FALSE(e->composing());
+
+  // Escape clears
+  typeStr(*e, "khl");
+  e->key({kEscape, 0, false});
+  EXPECT_FALSE(e->composing());
+  EXPECT_EQ(e->takeCommit(), "");
+
+  // 以词定字: '[' selects first char, ']' selects last char
+  typeStr(*e, "khlg");
+  e->key({'[', 0, false});
+  EXPECT_EQ(e->takeCommit(), "中");
+  typeStr(*e, "khlg");
+  e->key({']', 0, false});
+  EXPECT_EQ(e->takeCommit(), "国");
+
+  // Traditional conversion (简 -> 繁)
+  e->setAlternate(true);
+  typeStr(*e, "khlg");
+  e->key({' ', 0, false});
+  EXPECT_EQ(e->takeCommit(), "中國");
+  e->setAlternate(false);
+
+  // Full-width punctuation and digit separator
+  EXPECT_TRUE(e->key({',', 0, false}));
+  EXPECT_EQ(e->takeCommit(), "，");
+  EXPECT_FALSE(e->key({'3', 0, false}));  // ASCII digit passes through
+  EXPECT_TRUE(e->key({'.', 0, false}));   // stays ASCII '.' after digit
+  EXPECT_EQ(e->takeCommit(), ".");
+}
+
+TEST_F(WubiTest, FourthKeyUniqueAutoCommitAndFifthKeyCommitContinue) {
+  auto e = makeWubi({dictPath, 0, 0, (tmpDir / "user").string(), nullptr, {}});
+
+  // Unique 4-key code 'ltif' -> auto-commits 输入法 on 4th key
+  typeStr(*e, "lti");
+  EXPECT_TRUE(e->composing());
+  EXPECT_EQ(e->takeCommit(), "");
+  e->key({'f', 0, false});
+  EXPECT_FALSE(e->composing());
+  EXPECT_EQ(e->takeCommit(), "输入法");
+
+  // Ambiguous 4-key code 'ggtt' (3 matches) waits; 5th key 'k' commits top (五笔) and starts "k"
+  typeStr(*e, "ggtt");
+  EXPECT_TRUE(e->composing());
+  EXPECT_EQ(e->takeCommit(), "");
+  e->key({'k', 0, false});
+  EXPECT_EQ(e->takeCommit(), "五笔");
+  EXPECT_TRUE(e->composing());
+  EXPECT_EQ(e->input(), "k");
+  typeStr(*e, "hlg");
+  e->key({' ', 0, false});
+  EXPECT_EQ(e->takeCommit(), "中国");
+  EXPECT_FALSE(e->composing());
+}
+
+TEST_F(WubiTest, ZUniversalWildcardAndHints) {
+  auto e = makeWubi({dictPath, 0, 0, (tmpDir / "user").string(), nullptr, {}});
+
+  // Lone 'z' waits cleanly with aux hint; Space clears cleanly
+  typeStr(*e, "z");
+  EXPECT_TRUE(e->composing());
+  EXPECT_FALSE(e->aux().empty());
+  EXPECT_TRUE(e->candidates(5).empty());
+  e->key({' ', 0, false});
+  EXPECT_FALSE(e->composing());
+  EXPECT_EQ(e->takeCommit(), "");
+
+  // 'wz' matches '你' (wq) and '从' (ww) with code hints in comment
+  typeStr(*e, "wz");
+  auto cands = e->candidates(10);
+  ASSERT_GE(cands.size(), 2u);
+  EXPECT_EQ(cands[0].text, "你");
+  EXPECT_EQ(cands[0].comment, "wq");
+  EXPECT_EQ(cands[1].text, "从");
+  EXPECT_EQ(cands[1].comment, "ww");
+  e->clear();
+
+  // 'aaz' matches '工' (aaa) and '式' (aab) with hints
+  typeStr(*e, "aaz");
+  cands = e->candidates(10);
+  ASSERT_GE(cands.size(), 2u);
+  EXPECT_EQ(cands[0].text, "工");
+  EXPECT_EQ(cands[0].comment, "aaa");
+  e->clear();
+
+  // 'ggtz' matches 'ggtt' (五笔) with hint 'ggtt'
+  typeStr(*e, "ggtz");
+  cands = e->candidates(10);
+  auto it = std::ranges::find_if(cands, [](const Candidate &c) { return c.text == "五笔"; });
+  ASSERT_NE(it, cands.end());
+  EXPECT_EQ(it->comment, "ggtt");
+  e->clear();
+
+  // Leading 'z': 'zgg' matches 'ggg' (王)
+  typeStr(*e, "zgg");
+  cands = e->candidates(10);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "王");
+  EXPECT_EQ(cands[0].comment, "ggg");
+}
+
+TEST_F(WubiTest, PinyinFallbackMixedInputAndExactWubiPriority) {
+  auto e = makeWubi({dictPath, 0, 0, (tmpDir / "user").string(), std::make_unique<FakePinyinEngine>(), {}});
+
+  // 1. Pinyin 5+ letter words: nihao -> 你好 [wqvb], zhongguo -> 中国 [khlg]
+  typeStr(*e, "nihao");
+  EXPECT_TRUE(e->composing());
+  EXPECT_EQ(e->preedit().text(), "ni hao");
+  auto cands = e->candidates(5);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "你好");
+  EXPECT_EQ(cands[0].comment, "wqvb");
+  e->key({' ', 0, false});
+  EXPECT_EQ(e->takeCommit(), "你好");
+
+  typeStr(*e, "zhongguo");
+  EXPECT_EQ(e->preedit().text(), "zhong guo");
+  cands = e->candidates(5);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "中国");
+  EXPECT_EQ(cands[0].comment, "khlg");
+  e->key({' ', 0, false});
+  EXPECT_EQ(e->takeCommit(), "中国");
+
+  // 2. 4-letter Pinyin with no exact Wubi match: wubi -> 五笔 [ggtt]
+  typeStr(*e, "wubi");
+  cands = e->candidates(5);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "五笔");
+  EXPECT_EQ(cands[0].comment, "ggtt");
+  e->clear();
+
+  // 3. Exact Wubi top-1 is NEVER displaced by Pinyin fallback ('ni' has Wubi exact '快', Pinyin '你' secondary)
+  typeStr(*e, "ni");
+  cands = e->candidates(10);
+  ASSERT_GE(cands.size(), 2u);
+  EXPECT_EQ(cands[0].text, "快");  // exact Wubi stays rank 0!
+  auto niIt = std::ranges::find_if(cands, [](const Candidate &c) { return c.text == "你"; });
+  ASSERT_NE(niIt, cands.end());
+  EXPECT_EQ(niIt->comment, "wq");
+  e->clear();
+
+  // 4. 4-letter Pinyin prefix that happens to be a unique Wubi code ('beij' -> '阴湿') does NOT
+  //    prematurely auto-commit so user can finish typing 'beijing' -> '北京' [uxyi]!
+  typeStr(*e, "beij");
+  EXPECT_TRUE(e->composing());
+  EXPECT_EQ(e->takeCommit(), "");
+  EXPECT_EQ(e->candidates(3)[0].text, "阴湿");
+  typeStr(*e, "ing");
+  EXPECT_EQ(e->preedit().text(), "bei jing");
+  cands = e->candidates(5);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "北京");
+  EXPECT_EQ(cands[0].comment, "uxyi");
+  e->clear();
+
+  // 5. Non-Pinyin unique 4-letter Wubi ('ltif') STILL auto-commits cleanly even with Pinyin fallback enabled!
+  typeStr(*e, "ltif");
+  EXPECT_FALSE(e->composing());
+  EXPECT_EQ(e->takeCommit(), "输入法");
+
+  // 6. z-prefixed Pinyin lookup ('znihao' -> '你好' [wqvb])
+  typeStr(*e, "znihao");
+  cands = e->candidates(5);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "你好");
+  EXPECT_EQ(cands[0].comment, "wqvb");
+  e->clear();
+
+  // 7. Leading-'z' real Pinyin word ('zuo' -> '做')
+  typeStr(*e, "zuo");
+  cands = e->candidates(5);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "做");
+}
+
+#ifdef SEBTYPE_PINYIN
+TEST_F(WubiTest, RealPinyinEngineIntegration) {
+  const std::string zhPath = writeTempFile(tmpDir, "zh.dict", buildTinyZhDict());
+  auto py = makePinyin({zhPath, 0, 0, (tmpDir / "py-user").string(), false});
+  ASSERT_TRUE(py->available());
+  auto e = makeWubi({dictPath, 0, 0, (tmpDir / "wb-user").string(), std::move(py), {}});
+  ASSERT_TRUE(e->available());
+
+  // Pinyin fallback through real PinyinEngine
+  typeStr(*e, "nihao");
+  auto cands = e->candidates(5);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "你好");
+  EXPECT_EQ(cands[0].comment, "wqvb");
+  e->key({' ', 0, false});
+  EXPECT_EQ(e->takeCommit(), "你好");
+
+  typeStr(*e, "zhongguo");
+  cands = e->candidates(5);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "中国");
+  EXPECT_EQ(cands[0].comment, "khlg");
+  e->key({' ', 0, false});
+  EXPECT_EQ(e->takeCommit(), "中国");
+
+  // Pure Wubi 86 still works at full speed
+  typeStr(*e, "ggtt");
+  EXPECT_EQ(e->candidates(3)[0].text, "五笔");
+  e->key({' ', 0, false});
+  EXPECT_EQ(e->takeCommit(), "五笔");
+}
+#endif
+
+TEST_F(WubiTest, UserLearningMyWordsCtrlDeleteAndForget) {
+  const fs::path userDir = tmpDir / "user";
+  fs::create_directories(userDir);
+  // Shared zh_my_words.tsv (Pinyin code -> auto-encoded to Wubi 86 'pfrp' for 赛博打字)
+  {
+    std::ofstream out(userDir / "zh_my_words.tsv");
+    out << "赛博打字\tsai bo da zi\t1000\n";
+  }
+  // Explicit wb86_my_words.tsv
+  {
+    std::ofstream out(userDir / "wb86_my_words.tsv");
+    out << "自定义词\tggtt\t2000\n";
+  }
+
+  auto e = makeWubi({dictPath, 0, 0, userDir.string(), nullptr, {}});
+
+  // Shared zh_my_words.tsv entry works via Wubi 86 auto-encoded code 'pfrp' (unique -> 4th-key auto-commit!)
+  typeStr(*e, "pfrp");
+  EXPECT_FALSE(e->composing());
+  EXPECT_EQ(e->takeCommit(), "赛博打字");
+
+  // Explicit wb86_my_words.tsv entry pinned at rank 0 for 'ggtt'
+  typeStr(*e, "ggtt");
+  auto cands = e->candidates(5);
+  ASSERT_GE(cands.size(), 4u);
+  EXPECT_EQ(cands[0].text, "自定义词");
+  EXPECT_EQ(cands[1].text, "五笔");
+  EXPECT_EQ(cands[2].text, "来来往往");
+  e->clear();
+
+  // Learning a secondary candidate on 'khlg' promotes '跨国' to rank 0 and persists across save/reload
+  typeStr(*e, "khlg");
+  cands = e->candidates(5);
+  ASSERT_GE(cands.size(), 2u);
+  EXPECT_EQ(cands[0].text, "中国");
+  EXPECT_EQ(cands[1].text, "跨国");
+  e->key({'2', 0, false});  // select 跨国
+  EXPECT_EQ(e->takeCommit(), "跨国");
+
+  e->save();
+  auto e2 = makeWubi({dictPath, 0, 0, userDir.string(), nullptr, {}});
+  typeStr(*e2, "khlg");
+  cands = e2->candidates(5);
+  ASSERT_GE(cands.size(), 2u);
+  EXPECT_EQ(cands[0].text, "跨国");
+  EXPECT_TRUE(cands[0].learned);
+
+  // Ctrl+Delete removes learned entry and restores dict order
+  e2->key({kDelete, mod::Ctrl, false});
+  cands = e2->candidates(5);
+  ASSERT_GE(cands.size(), 2u);
+  EXPECT_EQ(cands[0].text, "中国");
+  e2->clear();
+
+  // Learn '跑车', then forget() wipes learned words while preserving My words
+  typeStr(*e2, "khlg");
+  e2->key({'3', 0, false});
+  EXPECT_EQ(e2->takeCommit(), "跑车");
+  typeStr(*e2, "khlg");
+  EXPECT_EQ(e2->candidates(3)[0].text, "跑车");
+  e2->clear();
+
+  e2->forget();
+  EXPECT_TRUE(e2->forgetError().empty());
+  typeStr(*e2, "khlg");
+  EXPECT_EQ(e2->candidates(3)[0].text, "中国");
+  e2->clear();
+  // My words survive forget()
+  typeStr(*e2, "ggtt");
+  EXPECT_EQ(e2->candidates(3)[0].text, "自定义词");
+  e2->clear();
+
+  // Learning disabled (incognito) does not learn
+  e2->applySettings(Settings{}, false);
+  typeStr(*e2, "khlg");
+  e2->key({'2', 0, false});  // 跨国
+  EXPECT_EQ(e2->takeCommit(), "跨国");
+  typeStr(*e2, "khlg");
+  EXPECT_EQ(e2->candidates(3)[0].text, "中国");
+}
+
+TEST_F(WubiTest, OptionalLmTieBreaking) {
+  auto lm = [](const std::string &ctx, const std::vector<std::string> &texts) -> std::vector<float> {
+    std::vector<float> scores;
+    for (const auto &t : texts) {
+      if (ctx.find("是一家") != std::string::npos && t == "跨国") scores.push_back(-1.0f);
+      else scores.push_back(-6.0f);
+    }
+    return scores;
+  };
+  auto e = makeWubi({dictPath, 0, 0, (tmpDir / "user").string(), nullptr, lm});
+
+  // Without context: default dict order ('中国' first)
+  typeStr(*e, "khlg");
+  EXPECT_EQ(e->candidates(3)[0].text, "中国");
+  e->clear();
+
+  // With context favoring '跨国': LM promotes '跨国' to rank 0
+  e->setContext("是一家", {}, false);
+  typeStr(*e, "khlg");
+  EXPECT_EQ(e->candidates(3)[0].text, "跨国");
+}
+
+}  // namespace

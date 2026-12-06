@@ -74,6 +74,15 @@ std::string serializeFuzzy(uint16_t mask) {
   }
   return out;
 }
+
+ChineseScheme parseChineseScheme(std::string_view value) {
+  while (!value.empty() && std::isspace(static_cast<unsigned char>(value.front()))) value.remove_prefix(1);
+  while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back()))) value.remove_suffix(1);
+  std::string lower(value.size(), '\0');
+  std::ranges::transform(value, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (lower == "wubi86" || lower == "wubi") return ChineseScheme::Wubi86;
+  return ChineseScheme::Pinyin;
+}
 }  // namespace
 
 const char *langId(Lang lang) {
@@ -131,6 +140,7 @@ Settings Settings::parse(std::string_view ini) {
       else if (key == "FullWidthPunctuation") s.fullWidthPunctuation = flag(value);
       else if (key == "Emoji") s.emoji = flag(value);
       else if (key == "Fuzzy") s.fuzzyPinyin = parseFuzzy(value);
+      else if (key == "Scheme") s.chineseScheme = parseChineseScheme(value);
     } else if (section == "Japanese" && key == "HalfWidthSpace") {
       s.halfWidthSpace = flag(value);
     } else if (section == "Candidates") {
@@ -158,6 +168,7 @@ std::string Settings::serialize() const {
   put("FullWidthPunctuation", fullWidthPunctuation);
   put("Emoji", emoji);
   if (fuzzyPinyin != 0) chinese += "Fuzzy=" + serializeFuzzy(fuzzyPinyin) + "\n";
+  if (chineseScheme != ChineseScheme::Pinyin) chinese += "Scheme=" + std::string(chineseSchemeId(chineseScheme)) + "\n";
   if (!chinese.empty()) out += "[Chinese]\n" + chinese;
   if (halfWidthSpace) out += std::string("[Japanese]\nHalfWidthSpace=") + (*halfWidthSpace ? "true" : "false") + "\n";
   std::string candidates;
