@@ -241,9 +241,6 @@ if (Test-Path $StateFile) {
     # The text services the account had settings for, without SebType's (see Languages).
     # A new account may have none yet (seen in #271's test user).
     TipKeys = @(Get-ChildItem 'HKCU:\Software\Microsoft\CTF\TIP' -ErrorAction SilentlyContinue | ForEach-Object PSChildName | Where-Object { $_ -notin $Clsid, $WeaselClsid, $MozcClsid })
-    # SebType's Chinese engine keeps its own folder (%APPDATA%\SebType\chinese) and never touches Rime or HKCU:\Software\Rime.
-    RimeSettingsExisted = $true
-    RimeBackup = $null
     # Another Mozc's folder from before SebType: the user's own, put back when SebType goes.
     MozcBackup = if (Test-Path $MozcUser) { "$backup\Mozc" } else { $null }
   }
@@ -361,14 +358,17 @@ Remove-Item "HKCU:\Software\Microsoft\CTF\TIP\$WeaselClsid", "HKCU:\Software\Mic
 for ($i = 0; $i -lt 120 -and (Format-Languages (Get-Languages)) -ne (Format-Languages $list); $i++) { Start-Sleep -Milliseconds 500 }
 if ($i -eq 120) { throw "Windows didn't take the input methods $(Format-Languages $list)" }
 
-# Chinese gone: its learned words with it; if upgrading from pre-#564 SebType with a pre-SebType Rime backup,
-# put that back too. After the list above: until then apps' text service would start the server again.
+# Chinese gone: its learned words with it; if upgrading from pre-#564 SebType, restore a pre-SebType Rime backup
+# or remove SebType's old Rime folder (identified by sebtype-data.txt) so re-adding Chinese does not resurrect
+# deleted words. After the list above: until then apps' text service would start the server again.
 if ('zh' -in $removed) {
   Stop-Server
   $words = Remove-Words $ZhUser 'Chinese'
   if ($state.PSObject.Properties['RimeBackup'] -and $state.RimeBackup) {
     Remove-Item $RimeUser -Recurse -Force -ErrorAction SilentlyContinue
     Copy-Item $state.RimeBackup $RimeUser -Recurse
+  } elseif (Test-Path (Join-Path $RimeUser 'sebtype-data.txt')) {
+    $null = Remove-Words $RimeUser 'Rime'
   }
   Remove-Item "HKCU:\Software\Microsoft\CTF\TIP\$Clsid\LanguageProfile\0x00000804", "HKCU:\Software\Microsoft\CTF\TIP\$WeaselClsid" -Recurse -ErrorAction SilentlyContinue
   if ($state.PSObject.Properties['RimeSettingsExisted'] -and -not $state.RimeSettingsExisted) {

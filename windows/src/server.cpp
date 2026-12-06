@@ -137,15 +137,19 @@ std::string chineseModel() {
 }
 
 // One-time seamless migration of legacy Windows Rime userdb / custom_phrase.txt into PinyinStore (#564).
-void ensureRimeMigrated() {
+// Returns false only if migration encountered write errors (stamp not written, will retry next start).
+bool ensureRimeMigrated() {
   const auto r = migrate::migrateFromRime(legacyRimeDir(), chineseUserDir());
-  if (!r.ran) return;
+  if (!r.ran) return true;
   if (!r.ok) {
     note("中文: legacy Rime migration encountered write errors (will retry next start)");
-  } else if (r.learnedCount > 0 || r.myWordsCount > 0 || r.syncedDevicesCount > 0) {
+    return false;
+  }
+  if (r.learnedCount > 0 || r.myWordsCount > 0 || r.syncedDevicesCount > 0) {
     note("中文: migrated " + std::to_string(r.learnedCount) + " learned words, " + std::to_string(r.myWordsCount) +
          " My words, and " + std::to_string(r.syncedDevicesCount) + " synced device(s) from Rime");
   }
+  return true;
 }
 
 // Async-loaded zh_lm::Model wrapper for Wubi 86 ambiguous-code tie-breaking (#738).
@@ -631,7 +635,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return r.forgetError.empty() ? 0 : failed(6, r.forgetError.c_str());
       }
       // Chinese standalone /deploy, /sync, /forget:zh: run lightweight store operations without loading chinese.gguf.
-      ensureRimeMigrated();
+      if (!ensureRimeMigrated()) {
+        ReleaseMutex(single);
+        CloseHandle(single);
+        return failed(6, "legacy Rime migration failed");
+      }
       const auto zhDirPath = chineseUserDir();
       const std::string zhDir = u8(zhDirPath);
       std::string err;

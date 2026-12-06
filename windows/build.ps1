@@ -1,4 +1,4 @@
-﻿# Builds SebType's Windows text service and server (windows/, over core/):
+# Builds SebType's Windows text service and server (windows/, over core/):
 #   windows/build.ps1 [-Out <dir>] [-Work <dir>] [-LlamaPrebuilt <dir>]
 # Needs Visual Studio 2022 with C++, vcpkg ($env:VCPKG_INSTALLATION_ROOT), Python and git
 # (GitHub's windows-2022 runner has them; .github/workflows/windows-setup.yml runs this). Writes

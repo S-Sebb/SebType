@@ -213,9 +213,10 @@ struct LearnedRow {
 struct RimeRawEntry {
   int32_t commits = 0;
   int64_t tick = 0;
+  bool deleted = false;
 };
 
-inline bool parseRimeValue(std::string_view meta, int32_t &commits, int64_t &tick) {
+inline bool parseRimeValue(std::string_view meta, int32_t &commits, int64_t &tick, bool &deleted) {
   int64_t c = 0, t = 0;
   bool sawC = false;
   size_t pos = 0;
@@ -229,22 +230,28 @@ inline bool parseRimeValue(std::string_view meta, int32_t &commits, int64_t &tic
     else if (kv.starts_with("t=")) parseInt64(kv.substr(2), t);
     pos = end;
   }
-  if (!sawC || c <= 0) return false;
-  commits = static_cast<int32_t>(std::clamp<int64_t>(c, 1, INT32_MAX));
+  if (!sawC) return false;
+  deleted = (c <= 0);
+  commits = deleted ? 0 : static_cast<int32_t>(std::clamp<int64_t>(c, 1, INT32_MAX));
   tick = t;
   return true;
 }
 
 inline void mergeRimeEntry(std::map<std::pair<std::string, std::string>, RimeRawEntry> &dst, std::string code,
-                           std::string text, int32_t commits, int64_t tick) {
-  if (code.empty() || text.empty() || commits <= 0 || hasControl(code) || hasControl(text)) return;
+                           std::string text, int32_t commits, int64_t tick, bool deleted) {
+  if (code.empty() || text.empty() || hasControl(code) || hasControl(text)) return;
   auto key = std::make_pair(std::move(code), std::move(text));
   auto it = dst.find(key);
   if (it == dst.end()) {
-    dst.emplace(std::move(key), RimeRawEntry{commits, tick});
-  } else {
-    it->second.commits = std::max(it->second.commits, commits);
-    it->second.tick = std::max(it->second.tick, tick);
+    dst.emplace(std::move(key), RimeRawEntry{commits, tick, deleted});
+  } else if (tick > it->second.tick) {
+    it->second = RimeRawEntry{commits, tick, deleted};
+  } else if (tick == it->second.tick) {
+    if (deleted || it->second.deleted) {
+      it->second = RimeRawEntry{0, tick, true};
+    } else {
+      it->second.commits = std::max(it->second.commits, commits);
+    }
   }
 }
 
@@ -268,8 +275,9 @@ inline void parseRimeSnapshotText(std::string_view content,
     std::string text(line.substr(t1 + 1, t2 - t1 - 1));
     int32_t c = 0;
     int64_t t = 0;
-    if (parseRimeValue(line.substr(t2 + 1), c, t)) {
-      mergeRimeEntry(out, std::move(code), std::move(text), c, t);
+    bool del = false;
+    if (parseRimeValue(line.substr(t2 + 1), c, t, del)) {
+      mergeRimeEntry(out, std::move(code), std::move(text), c, t, del);
     }
   }
 }
@@ -454,8 +462,9 @@ inline void readLevelDbDir(const fs::path &dir, std::map<std::pair<std::string, 
     std::string text = key.substr(tab + 1);
     int32_t c = 0;
     int64_t t = 0;
-    if (parseRimeValue(rec.value, c, t)) {
-      mergeRimeEntry(out, std::move(code), std::move(text), c, t);
+    bool del = false;
+    if (parseRimeValue(rec.value, c, t, del)) {
+      mergeRimeEntry(out, std::move(code), std::move(text), c, t, del);
     }
   }
 }
@@ -601,8 +610,7 @@ inline std::vector<MyWordLine> parseCustomPhrases(std::string_view raw) {
       startIdx = i + 1;
       break;
     }
-    if (lines[i].find("# Rime table") != std::string::npos || lines[i].find("rime-ice") != std::string::npos ||
-        lines[i].find("iDvel") != std::string::npos) {
+    if (lines[i].find("rime-ice") != std::string::npos || lines[i].find("iDvel") != std::string::npos) {
       looksStockRimeIce = true;
     }
   }
@@ -761,6 +769,7 @@ inline Result migrateFromRime(const std::filesystem::path &rimeDir, const std::f
       }
     }
     for (const auto &[key, raw] : rimeEntries) {
+      if (raw.deleted || raw.commits <= 0) continue;
       if (merged.find(key) != merged.end()) continue;  // keep existing SebType entry or tombstone
       int64_t normTime =
           (raw.tick >= kEarliestTime && raw.tick <= nowSec)

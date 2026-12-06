@@ -1,19 +1,29 @@
 // Tests for windows/src/rime_migrate.h: legacy Rime custom_phrase.txt, *.userdb.txt snapshots,
-// multi-device sync snapshots, and uncompressed LevelDB SSTable + WAL migration. Apache-2.0, SebType.
+// multi-device sync snapshots, deletion tombstone resolution, and uncompressed LevelDB SSTable + WAL migration.
+// Uses CHECK (not assert) so Release builds (-DNDEBUG) run every assertion. Apache-2.0, SebType.
 #include "rime_migrate.h"
 
-#include <cassert>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <iostream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
 
 namespace fs = std::filesystem;
+
+int failures = 0;
+#define CHECK(cond)                                                 \
+  do {                                                              \
+    if (!(cond)) {                                                  \
+      std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);   \
+      ++failures;                                                   \
+    }                                                               \
+  } while (0)
 
 void putVarint32(std::string &out, uint32_t v) {
   while (v >= 0x80) {
@@ -132,7 +142,7 @@ void writeFile(const fs::path &p, const std::string &content) {
   fs::create_directories(p.parent_path());
   std::ofstream out(p, std::ios::binary);
   out.write(content.data(), static_cast<std::streamsize>(content.size()));
-  assert(out.good());
+  CHECK(out.good());
 }
 
 std::string readFile(const fs::path &p) {
@@ -207,31 +217,47 @@ void testFullMigrationAndIdempotency() {
             "ni hao\t你好\t99\t1765000000\t0\n");
 
   const auto r1 = sebtype::win::migrate::migrateFromRime(rime, dest, 1765001000);
-  assert(r1.ran && r1.ok);
-  assert(r1.myWordsCount == 2);
-  assert(r1.learnedCount == 2);  // 北京 and 我们 (删除 was deleted in WAL, 你好 already existed)
-  assert(r1.syncedDevicesCount == 1);
+  CHECK(r1.ran && r1.ok);
+  CHECK(r1.myWordsCount == 2);
+  CHECK(r1.learnedCount == 2);  // 北京 and 我们 (删除 was deleted in WAL, 你好 already existed)
+  CHECK(r1.syncedDevicesCount == 1);
 
   const std::string myWords = readFile(dest / "zh_my_words.tsv");
-  assert(myWords.find("又双叒叕") == std::string::npos);  // stock rime-ice excluded
-  assert(myWords.find("赛博打字\tsaibodazi\t500\n") != std::string::npos);
-  assert(myWords.find("测试词\tceshici\n") != std::string::npos);
+  CHECK(myWords.find("又双叒叕") == std::string::npos);  // stock rime-ice excluded
+  CHECK(myWords.find("赛博打字\tsaibodazi\t500\n") != std::string::npos);
+  CHECK(myWords.find("测试词\tceshici\n") != std::string::npos);
 
   const std::string learned = readFile(dest / "zh_learned.tsv");
-  assert(learned.find("bei jing\t北京\t5\t1577836840\t0\n") != std::string::npos);
-  assert(learned.find("wo men\t我们\t7\t1577836845\t0\n") != std::string::npos);
-  assert(learned.find("ni hao\t你好\t99\t1765000000\t0\n") != std::string::npos);  // preserved!
-  assert(learned.find("删除") == std::string::npos);                              // WAL tombstone respected!
-  assert(learned.find("tick") == std::string::npos);                              // metadata key skipped!
-  assert(learned.find("ignored") == std::string::npos);                           // zh_my_words.userdb.txt skipped!
+  CHECK(learned.find("bei jing\t北京\t5\t1577836840\t0\n") != std::string::npos);
+  CHECK(learned.find("wo men\t我们\t7\t1577836845\t0\n") != std::string::npos);
+  CHECK(learned.find("ni hao\t你好\t99\t1765000000\t0\n") != std::string::npos);  // preserved!
+  CHECK(learned.find("删除") == std::string::npos);                              // WAL tombstone respected!
+  CHECK(learned.find("tick") == std::string::npos);                              // metadata key skipped!
+  CHECK(learned.find("ignored") == std::string::npos);                           // zh_my_words.userdb.txt skipped!
 
   const std::string phoneSync = readFile(dest / "sync" / "phone-1" / "rime_ice.userdb.txt");
-  assert(phoneSync.find("手机") != std::string::npos);
-  assert(fs::exists(dest / "zh_migrated.stamp"));
+  CHECK(phoneSync.find("手机") != std::string::npos);
+  CHECK(fs::exists(dest / "zh_migrated.stamp"));
 
   // Second run is a no-op (stamp exists)
   const auto r2 = sebtype::win::migrate::migrateFromRime(rime, dest, 1765002000);
-  assert(!r2.ran && r2.ok);
+  CHECK(!r2.ran && r2.ok);
+}
+
+void testStandardRimeTableCustomPhraseWithoutMarker() {
+  TempDir tmp("standard-table");
+  const fs::path rime = tmp.path / "Rime";
+  const fs::path dest = tmp.path / "chinese";
+  // Standard user Rime custom_phrase.txt headed `# Rime table` without SebType marker or rime-ice signature
+  writeFile(rime / "custom_phrase.txt",
+            "# Rime table\n"
+            "# coding: utf-8\n"
+            "赛博打字\tsaibodazi\t10\n");
+  const auto r = sebtype::win::migrate::migrateFromRime(rime, dest, 1765001000);
+  CHECK(r.ran && r.ok);
+  CHECK(r.myWordsCount == 1);
+  const std::string myWords = readFile(dest / "zh_my_words.tsv");
+  CHECK(myWords.find("赛博打字\tsaibodazi\t10\n") != std::string::npos);
 }
 
 void testStockRimeIceOnlyCustomPhraseSkipped() {
@@ -243,26 +269,56 @@ void testStockRimeIceOnlyCustomPhraseSkipped() {
             "# rime-ice\n"
             "又双叒叕\tyoushuan\t1\n");
   const auto r = sebtype::win::migrate::migrateFromRime(rime, dest, 1765001000);
-  assert(r.ran && r.ok);
-  assert(r.myWordsCount == 0);
-  assert(!fs::exists(dest / "zh_my_words.tsv"));
-  assert(fs::exists(dest / "zh_migrated.stamp"));
+  CHECK(r.ran && r.ok);
+  CHECK(r.myWordsCount == 0);
+  CHECK(!fs::exists(dest / "zh_my_words.tsv"));
+  CHECK(fs::exists(dest / "zh_migrated.stamp"));
+}
+
+void testRimeTombstoneNotResurrected() {
+  TempDir tmp("tombstone");
+  const fs::path rime = tmp.path / "Rime";
+  const fs::path dest = tmp.path / "chinese";
+  writeFile(rime / "installation.yaml", "installation_id: \"pc-1\"\n");
+  // Older snapshot has c=9 t=100; newer snapshot deletes it with c=-9 t=200.
+  // Also test a word deleted at t=200 and re-learned at t=300.
+  writeFile(rime / "rime_ice.userdb.txt",
+            "# Rime user dictionary\n"
+            "lao ci \t老词\tc=9 d=1 t=100\n"
+            "chong xue \t重学\tc=-3 d=1 t=200\n");
+  writeFile(rime / "sync" / "pc-1" / "rime_ice.userdb.txt",
+            "# Rime user dictionary\n"
+            "lao ci \t老词\tc=-9 d=1 t=200\n"
+            "chong xue \t重学\tc=4 d=1 t=300\n");
+
+  const auto r = sebtype::win::migrate::migrateFromRime(rime, dest, 1765001000);
+  CHECK(r.ran && r.ok);
+  CHECK(r.learnedCount == 1);
+  const std::string learned = readFile(dest / "zh_learned.tsv");
+  CHECK(learned.find("老词") == std::string::npos);
+  CHECK(learned.find("chong xue\t重学\t4\t1577837100\t0\n") != std::string::npos);
 }
 
 void testMissingRimeDirMarksMigrated() {
   TempDir tmp("missing");
   const auto r = sebtype::win::migrate::migrateFromRime(tmp.path / "NoSuchRime", tmp.path / "chinese", 1765001000);
-  assert(r.ran && r.ok);
-  assert(r.learnedCount == 0 && r.myWordsCount == 0);
-  assert(fs::exists(tmp.path / "chinese" / "zh_migrated.stamp"));
+  CHECK(r.ran && r.ok);
+  CHECK(r.learnedCount == 0 && r.myWordsCount == 0);
+  CHECK(fs::exists(tmp.path / "chinese" / "zh_migrated.stamp"));
 }
 
 }  // namespace
 
 int main() {
   testFullMigrationAndIdempotency();
+  testStandardRimeTableCustomPhraseWithoutMarker();
   testStockRimeIceOnlyCustomPhraseSkipped();
+  testRimeTombstoneNotResurrected();
   testMissingRimeDirMarksMigrated();
-  std::cout << "PASS rime-migrate-test\n";
+  if (failures > 0) {
+    std::printf("FAIL rime-migrate-test (%d failures)\n", failures);
+    return 1;
+  }
+  std::printf("PASS rime-migrate-test\n");
   return 0;
 }
