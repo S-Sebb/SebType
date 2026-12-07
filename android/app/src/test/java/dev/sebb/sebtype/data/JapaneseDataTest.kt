@@ -115,11 +115,18 @@ class JapaneseDataTest {
         // Second sync with identical inputs reports unchanged (no unnecessary reload).
         assertFalse(JapaneseData.syncUserWordsFiles(jaDir, words, importedDir, starting = false))
 
-        // Importing a Shift-JIS MS-IME file writes normalized UTF-8 TSV to ja_imported/ and drops duplicate mozc_migrated.tsv.
+        // Importing a Shift-JIS MS-IME file writes normalized UTF-8 TSV to ja_imported/ and preserves
+        // unique entries in mozc_migrated.tsv until ja-dictionaries/ covers them.
         val msIme = "!Microsoft IME Dictionary Tool\r\nとうきょう\t東京\t地名\r\n"
         File(importedDir, "msime.txt").writeBytes(msIme.toByteArray(Charset.forName("MS932")))
         assertTrue(JapaneseData.syncUserWordsFiles(jaDir, words, importedDir, starting = false))
         assertEquals("とうきょう\t東京\t地名\n", File(jaDir, "${JapaneseData.IMPORTED_DIR}/msime.txt.tsv").readText())
+        assertTrue(migratedImported.isFile)
+        assertEquals("れがしー\t遺産\t名詞\n", migratedImported.readText())
+
+        // Once ja-dictionaries/ covers the migrated entry too, duplicate mozc_migrated.tsv is removed.
+        File(importedDir, "legacy.txt").writeText("れがしー\t遺産\t名詞\n")
+        assertTrue(JapaneseData.syncUserWordsFiles(jaDir, words, importedDir, starting = false))
         assertFalse(migratedImported.exists())
 
         // Deleting all Japanese personal words explicitly (starting=false) empties ja_my_words.tsv.
@@ -178,5 +185,130 @@ class JapaneseDataTest {
         MozcLearnedSync.keepOwnId(legacyDir, "old-phone")
         MozcLearnedSync.keepOwnId(jaDir, "new-phone")
         assertEquals(setOf("old-phone", "new-phone"), MozcLearnedSync.ownIds(jaDir, legacyDir))
+    }
+
+    @Test
+    fun detectsLargeUtf8JapaneseDictionaryCutMidKanjiAt64Kb() {
+        // Build >64 KB UTF-8 TSV files where byte 65536 lands after byte 1 or byte 2 of a 3-byte kanji.
+        val row = "にほんご\t日本語\t名詞\n"
+        val rowBytes = row.toByteArray(Charsets.UTF_8) // 28 bytes (multiple of 4)
+        for (padAscii in listOf(0, 1, 2)) {
+            val sb = StringBuilder()
+            if (padAscii > 0) sb.append("#").append("x".repeat(padAscii)).append("\n")
+            while (sb.toString().toByteArray(Charsets.UTF_8).size < 66 * 1024) {
+                sb.append(row)
+            }
+            val bytes = sb.toString().toByteArray(Charsets.UTF_8)
+            assertTrue(bytes.size > 65536)
+            assertEquals("Failed for padAscii=$padAscii", Import.MozcDictionary, Import.of(bytes))
+        }
+        // Also verify when 65536 explicitly lands on byte 1 and byte 2 of '日' (E6 97 A5).
+        for (cutOffset in listOf(1, 2)) {
+            val filler = StringBuilder()
+            while (filler.toString().toByteArray(Charsets.UTF_8).size < 65536 - 40) {
+                filler.append(row)
+            }
+            val currentSize = filler.toString().toByteArray(Charsets.UTF_8).size
+            val neededBeforeKanji = 65536 - cutOffset - currentSize
+            val prefix = "あ\t" // 4 bytes
+            val commentPad = neededBeforeKanji - prefix.toByteArray(Charsets.UTF_8).size - 2 // "#...\n"
+            filler.append("#").append("a".repeat(commentPad)).append("\n")
+            filler.append(prefix).append("日本語\t名詞\n")
+            val bytes = filler.toString().toByteArray(Charsets.UTF_8)
+            assertEquals(0xE6.toByte(), bytes[65536 - cutOffset])
+            assertEquals("Failed for mid-kanji cutOffset=$cutOffset", Import.MozcDictionary, Import.of(bytes))
+        }
+        assertTrue(rowBytes.isNotEmpty())
+    }
+
+    @Test
+    fun parsesBomlessUtf16WithEvenNullKanjiAndNoTrailingNewline() {
+        // Contains 一 (U+4E00 -> 00 4E) and full-width space (U+3000 -> 00 30), short 1-row without trailing \n.
+        val line = "いち\t一　番\t名詞"
+        val le = line.toByteArray(Charsets.UTF_16LE)
+        val be = line.toByteArray(Charsets.UTF_16BE)
+        assertEquals(Import.MozcDictionary, Import.of(le))
+        assertEquals(Import.MozcDictionary, Import.of(be))
+        assertEquals(listOf(JapaneseUserWord("いち", "一　番", MozcPos.NOUN, "")), JapaneseData.parseUserDictText(le))
+        assertEquals(listOf(JapaneseUserWord("いち", "一　番", MozcPos.NOUN, "")), JapaneseData.parseUserDictText(be))
+    }
+
+    @Test
+    fun backupExportIncludesLegacyMozcOnlyBeforeMigration() {
+        val userDir = tmp.newFolder("rime-user")
+        val jaDir = tmp.newFolder("ja-backup")
+        val mozcDir = tmp.newFolder("mozc-backup")
+        val englishDir = tmp.newFolder("en-backup")
+        val importedDir = tmp.newFolder("ja-dict-backup")
+
+        val before = Backup.exportFolders(userDir, jaDir, mozcDir, englishDir, importedDir)
+        assertTrue("mozc/" in before)
+        assertTrue("japanese/" in before)
+
+        File(jaDir, JapaneseData.MIGRATED_STAMP).writeText("migrated=1\n")
+        val after = Backup.exportFolders(userDir, jaDir, mozcDir, englishDir, importedDir)
+        assertFalse("mozc/" in after)
+        assertTrue("japanese/" in after)
+    }
+
+    @Test
+    fun syncUserWordsPreservesMigratedMyWordsAndUniqueMigratedImportedEntries() {
+        val jaDir = tmp.newFolder("ja-migrate-preserve")
+        val importedDir = tmp.newFolder("ja-dict-preserve")
+        val legacyDir = tmp.newFolder("mozc-preserve")
+
+        // Build minimal protobuf UserDictionaryStorage containing a "SebType sync" dictionary with one entry.
+        fun pbBytes(fieldNum: Int, payload: ByteArray): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            out.write((fieldNum shl 3) or 2)
+            out.write(payload.size)
+            out.write(payload)
+            return out.toByteArray()
+        }
+        fun pbVarint(fieldNum: Int, value: Int): ByteArray = byteArrayOf(((fieldNum shl 3) or 0).toByte(), value.toByte())
+        val entryPb = pbBytes(1, "しんく".toByteArray()) + pbBytes(2, "同期語".toByteArray()) + pbVarint(5, MozcPos.PROPER_NOUN)
+        val dictPb = pbBytes(3, "SebType sync".toByteArray()) + pbBytes(4, entryPb)
+        val storagePb = pbBytes(2, dictPb)
+        File(legacyDir, "user_dictionary.db").writeBytes(storagePb)
+
+        // 1. Pending migration with empty PersonalWords and starting=false (e.g. right after Backup restore):
+        // must NOT create an empty ja_my_words.tsv that would block JaStore migration.
+        assertFalse(JapaneseData.syncUserWordsFiles(jaDir, emptyList(), importedDir, starting = false, legacyMozcDir = legacyDir))
+        assertFalse(File(jaDir, JapaneseData.MY_WORDS).exists())
+
+        // 2. Pending migration with non-empty PersonalWords: merges legacy "SebType sync" entry instead of clobbering it.
+        val phoneWords = listOf(PersonalWord.japanese("すまほ", "スマホ語", MozcPos.NOUN))
+        assertTrue(JapaneseData.syncUserWordsFiles(jaDir, phoneWords, importedDir, starting = false, legacyMozcDir = legacyDir))
+        val myText = File(jaDir, JapaneseData.MY_WORDS).readText()
+        assertTrue("すまほ\tスマホ語\t名詞" in myText)
+        assertTrue("しんく\t同期語\t固有名詞" in myText)
+
+        // 3. After migration completes, deleting the phone word keeps the migrated sync word intact.
+        File(jaDir, JapaneseData.MIGRATED_STAMP).writeText("migrated=1\n")
+        assertTrue(JapaneseData.syncUserWordsFiles(jaDir, emptyList(), importedDir, starting = false, legacyMozcDir = legacyDir))
+        assertEquals("しんく\t同期語\t固有名詞\n", File(jaDir, JapaneseData.MY_WORDS).readText())
+
+        // 4. mozc_migrated.tsv keeps unique entries even when ja-dictionaries/ has other files, while dropping duplicates.
+        val migratedImported = File(jaDir, "${JapaneseData.IMPORTED_DIR}/${JapaneseData.MIGRATED_IMPORTED}").apply {
+            parentFile!!.mkdirs()
+            writeText("とうきょう\t東京\t地名\nどくじ\t独自語\t固有名詞\n")
+        }
+        File(importedDir, "msime.txt").writeText("とうきょう\t東京\t地名\n")
+        assertTrue(JapaneseData.syncUserWordsFiles(jaDir, emptyList(), importedDir, starting = false, legacyMozcDir = legacyDir))
+        assertEquals("どくじ\t独自語\t固有名詞\n", migratedImported.readText())
+        assertEquals("とうきょう\t東京\t地名\n", File(jaDir, "${JapaneseData.IMPORTED_DIR}/msime.txt.tsv").readText())
+    }
+
+    @Test
+    fun partialMigrationWithForgottenOnlyStillFallsBackToLegacyLearned() {
+        val jaDir = tmp.newFolder("ja-partial")
+        val legacyDir = tmp.newFolder("mozc-partial")
+        // Interrupted migration left ja_learned.forgotten without ja_migrated.stamp or ja_learned.tsv.
+        File(jaDir, JapaneseData.LEARNED_FORGOTTEN).writeText("1700000200\n")
+        File(legacyDir, MozcLearnedSync.FILE).writeText(
+            "${JapaneseData.MOZC_LEARNED_HEADER}ふるい\t古い\t1700000100\nのこる\t残る\t1700000500\n",
+        )
+        val entries = JapaneseData.readOwnLearned(jaDir, legacyDir)
+        assertEquals(listOf(JaLearnedEntry("のこる", "残る", 1, 1700000500L, false)), entries)
     }
 }

@@ -45,7 +45,7 @@ sealed interface Import {
 
         /** The lines of [bytes] decoded with UTF-8 / UTF-16 / Shift-JIS auto-detection for Japanese dictionaries. */
         private fun japaneseLines(bytes: ByteArray, cut: Boolean): List<String> {
-            val lines = JapaneseData.decodeUserDictText(bytes).removePrefix("\uFEFF").lines().map { it.trimEnd('\r') }
+            val lines = JapaneseData.decodeUserDictText(bytes, truncated = cut).removePrefix("\uFEFF").lines().map { it.trimEnd('\r') }
             return if (cut) lines.dropLast(1) else lines
         }
 

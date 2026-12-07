@@ -14,5 +14,16 @@ class MozcPosTest {
         assertEquals(MozcPos.PROPER_NOUN, MozcPos.of("PROPER_NOUN"))
         assertEquals(MozcPos.NOUN, MozcPos.of("普通名詞"))
         assertEquals(MozcPos.NOUN, MozcPos.of("unknown-pos"))
+        // MS-IME verbs, ATOK */$ markers, and Mozc :locale suffixes
+        assertEquals(25, MozcPos.of("あわ行五段"))
+        assertEquals(26, MozcPos.of("か行五段"))
+        assertEquals(26, MozcPos.of("か行五段*"))
+        assertEquals(35, MozcPos.of("一段動詞"))
+        assertEquals(37, MozcPos.of("サ変動詞"))
+        assertEquals(MozcPos.PROPER_NOUN, MozcPos.of("固有名詞*"))
+        assertEquals(MozcPos.NOUN, MozcPos.of("名詞$"))
+        assertEquals(MozcPos.PROPER_NOUN, MozcPos.of("固有名詞:ja"))
+        assertEquals(MozcPos.NOUN, MozcPos.of("名詞:en"))
+        assertEquals(MozcPos.SUPPRESSION_WORD, MozcPos.of("抑制単語:ja"))
     }
 }

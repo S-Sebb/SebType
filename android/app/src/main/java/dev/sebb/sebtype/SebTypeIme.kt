@@ -103,6 +103,9 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     private var searching: Panel? = null
     private lateinit var content: KeysFrame
     private var views = false
+    /** Incremented when an input session starts or ends so late async LM callbacks cannot touch a new/closed field. */
+    private var inputSession = 0
+    private var inputShown = false
 
     private var lang = ENGLISH
     private var page = Page.LETTERS
@@ -155,6 +158,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     private val refreshClip = Runnable { refresh() }
     /** When core stops holding 中文's or 日本語's list shown for the model's, the base list shows if that hasn't come (#711) */
     private val listWaitOver = Runnable {
+        if (!inputShown) return@Runnable
         when (lang) {
             CHINESE -> NativeCore.onChineseReady?.run()
             JAPANESE -> NativeCore.onJapaneseReady?.run()
@@ -230,7 +234,13 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         }
         // From 日本語's model (#565): its reranking, beam candidates, or next words after a commit.
         NativeCore.onJapaneseReady = Runnable {
-            post({ japaneseState() }) { if (it != null && views && lang == JAPANESE) show(it, applyText = false) }
+            if (!inputShown || lang != JAPANESE) return@Runnable
+            val session = inputSession
+            post({ japaneseState() }) {
+                if (it != null && inputShown && session == inputSession && views && lang == JAPANESE) {
+                    show(it, applyText = false)
+                }
+            }
         }
         // A fresh install starts in English (#35).
         lang = onLanguage(prefs.getInt("language", ENGLISH), Engines.languages())
@@ -364,6 +374,8 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
     override fun onStartInput(info: EditorInfo, restarting: Boolean) {
         super.onStartInput(info, restarting)
+        inputSession++
+        if (views) bar.removeCallbacks(listWaitOver)
         // A search ends with its field.
         searching = null
         editor = fieldEditor
@@ -378,6 +390,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        inputShown = true
         // The window's insets again for a view the window already had: one dispatched before the view
         // came into the window never reaches it, and an unchanged inset isn't dispatched again (#472).
         ViewCompat.requestApplyInsets(root)
@@ -422,7 +435,9 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        inputShown = false
         if (views) {
+            bar.removeCallbacks(listWaitOver)
             autofill.clear()
             keyboard.cancelTouches() // a held key or TalkBack's 🌐 list doesn't outlive the keyboard
         }
@@ -438,6 +453,8 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
     override fun onFinishInput() {
         super.onFinishInput()
+        inputSession++
+        if (views) bar.removeCallbacks(listWaitOver)
         resetMultiTap()
         NativeCore.drain() // the results still to come land in this field
         if (composing) NativeCore.post { clear().recorded() }
@@ -1082,7 +1099,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         }
         state = st
         bar.removeCallbacks(listWaitOver)
-        if (st.listHeldMs > 0) bar.postDelayed(listWaitOver, maxOf(0, st.heldUntil - android.os.SystemClock.uptimeMillis()))
+        if (st.listHeldMs > 0 && inputShown) bar.postDelayed(listWaitOver, maxOf(0, st.heldUntil - android.os.SystemClock.uptimeMillis()))
         if (expanded && st.candidates.isEmpty()) expanded = false
         refresh()
         return true

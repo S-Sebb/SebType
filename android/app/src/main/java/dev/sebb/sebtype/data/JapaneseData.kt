@@ -39,6 +39,8 @@ object JapaneseData {
     const val MY_WORDS = "ja_my_words.tsv"
     const val IMPORTED_DIR = "ja_imported"
     const val MIGRATED_IMPORTED = "mozc_migrated.tsv"
+    private const val PRESERVED_MY_WORDS = ".migrated_my_words.tsv"
+    private const val ANDROID_MY_WORDS_SYNCED = ".android_my_words.synced"
     const val LEARNED = "ja_learned.tsv"
     const val LEARNED_WAL = "ja_learned.wal"
     const val LEARNED_FORGOTTEN = "ja_learned.forgotten"
@@ -60,40 +62,88 @@ object JapaneseData {
     }
 
     /**
+     * Returns the end offset within [raw] (from [start]) with any trailing incomplete UTF-8 multi-byte sequence
+     * removed, so a truncated prefix sample (e.g. 64 KB head) still passes strict UTF-8 decoding.
+     */
+    internal fun trimIncompleteUtf8Tail(raw: ByteArray, start: Int = 0): Int {
+        val size = raw.size
+        if (size <= start) return start
+        var cont = 0
+        while (cont < 3 && size - 1 - cont >= start && (raw[size - 1 - cont].toInt() and 0xC0) == 0x80) {
+            cont++
+        }
+        val leadIdx = size - 1 - cont
+        if (leadIdx < start) return start
+        val lead = raw[leadIdx].toInt() and 0xFF
+        val expected = when {
+            lead < 0x80 -> 1
+            (lead and 0xE0) == 0xC0 -> 2
+            (lead and 0xF0) == 0xE0 -> 3
+            (lead and 0xF8) == 0xF0 -> 4
+            else -> return size
+        }
+        return if (size - leadIdx < expected) leadIdx else size
+    }
+
+    /**
      * Decodes a user dictionary file in UTF-8 (with or without BOM), UTF-16 LE/BE (with BOM or BOM-less
      * heuristic), or Shift-JIS / CP932 (common for MS-IME and ATOK exports).
+     * When [truncated] is true (e.g. a 64 KB detection prefix), any trailing incomplete UTF-8 sequence or
+     * odd UTF-16 byte is trimmed before strict decoding.
      */
-    fun decodeUserDictText(raw: ByteArray): String {
+    fun decodeUserDictText(raw: ByteArray, truncated: Boolean = false): String {
         if (raw.isEmpty()) return ""
         // 1. UTF-8 BOM
         if (raw.size >= 3 && raw[0] == 0xEF.toByte() && raw[1] == 0xBB.toByte() && raw[2] == 0xBF.toByte()) {
-            return String(raw, 3, raw.size - 3, Charsets.UTF_8)
+            val end = if (truncated) trimIncompleteUtf8Tail(raw, 3) else raw.size
+            return String(raw, 3, end - 3, Charsets.UTF_8)
         }
         // 2. UTF-16 LE BOM
         if (raw.size >= 2 && raw[0] == 0xFF.toByte() && raw[1] == 0xFE.toByte()) {
-            return String(raw, 2, raw.size - 2, Charsets.UTF_16LE)
+            var len = raw.size - 2
+            if (truncated && (len and 1) == 1) len--
+            return String(raw, 2, len, Charsets.UTF_16LE)
         }
         // 3. UTF-16 BE BOM
         if (raw.size >= 2 && raw[0] == 0xFE.toByte() && raw[1] == 0xFF.toByte()) {
-            return String(raw, 2, raw.size - 2, Charsets.UTF_16BE)
+            var len = raw.size - 2
+            if (truncated && (len and 1) == 1) len--
+            return String(raw, 2, len, Charsets.UTF_16BE)
         }
-        // 4. BOM-less UTF-16 heuristic (null bytes on odd or even indices in the first 256 bytes)
-        val probe = minOf(raw.size, 256)
-        var oddNulls = 0
-        var evenNulls = 0
-        for (i in 0 until probe) {
-            if (raw[i] == 0.toByte()) {
-                if ((i and 1) == 1) oddNulls++ else evenNulls++
+        // 4. BOM-less UTF-16 heuristic: text dictionaries in UTF-8/Shift-JIS never contain NUL bytes, while
+        // UTF-16LE/BE contain NUL high bytes on ASCII delimiters (\t, \n, \r, ',') even when characters like
+        // 一 (U+4E00) or full-width space (U+3000) also contribute low-byte NULs.
+        if (raw.size >= 4 && ((raw.size and 1) == 0 || truncated)) {
+            val probePairs = minOf(raw.size, 512) / 2
+            var oddNulls = 0
+            var evenNulls = 0
+            var leDelims = 0
+            var beDelims = 0
+            for (p in 0 until probePairs) {
+                val b0 = raw[p * 2].toInt() and 0xFF
+                val b1 = raw[p * 2 + 1].toInt() and 0xFF
+                if (b0 == 0) evenNulls++
+                if (b1 == 0) oddNulls++
+                if (b1 == 0 && (b0 == 0x09 || b0 == 0x0A || b0 == 0x0D || b0 == 0x2C)) leDelims++
+                if (b0 == 0 && (b1 == 0x09 || b1 == 0x0A || b1 == 0x0D || b1 == 0x2C)) beDelims++
+            }
+            if (oddNulls + evenNulls > 0) {
+                val len = if ((raw.size and 1) == 1) raw.size - 1 else raw.size
+                when {
+                    leDelims > beDelims -> return String(raw, 0, len, Charsets.UTF_16LE)
+                    beDelims > leDelims -> return String(raw, 0, len, Charsets.UTF_16BE)
+                    oddNulls > evenNulls -> return String(raw, 0, len, Charsets.UTF_16LE)
+                    evenNulls > oddNulls -> return String(raw, 0, len, Charsets.UTF_16BE)
+                }
             }
         }
-        if (oddNulls >= 4 && evenNulls == 0) return String(raw, Charsets.UTF_16LE)
-        if (evenNulls >= 4 && oddNulls == 0) return String(raw, Charsets.UTF_16BE)
         // 5. Strict UTF-8 check
+        val utf8End = if (truncated) trimIncompleteUtf8Tail(raw) else raw.size
         val utf8 = runCatching {
             Charsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(raw))
+                .decode(ByteBuffer.wrap(raw, 0, utf8End))
                 .toString()
         }.getOrNull()
         if (utf8 != null) return utf8
@@ -182,19 +232,114 @@ object JapaneseData {
         }
     }
 
+    /** Zero-dependency protobuf wire reader for legacy `.mozc/user_dictionary.db` (matching `JaStore::parseMozcUserDictionaryDb`). */
+    internal fun parseMozcUserDictionaryDb(bytes: ByteArray): List<Pair<String, List<JapaneseUserWord>>> {
+        class Field(val number: Int, val wireType: Int, val varint: Long = 0L, val start: Int = 0, val end: Int = 0)
+
+        fun readFields(buf: ByteArray, from: Int, to: Int): List<Field>? {
+            val out = ArrayList<Field>()
+            var i = from
+            fun readVarint(): Long? {
+                var n = 0L
+                var shift = 0
+                while (i < to) {
+                    val c = buf[i++].toInt() and 0xFF
+                    n = n or ((c.toLong() and 0x7FL) shl shift)
+                    if ((c and 0x80) == 0) return n
+                    shift += 7
+                    if (shift >= 64) return null
+                }
+                return null
+            }
+            while (i < to) {
+                val key = readVarint() ?: return null
+                val number = (key ushr 3).toInt()
+                val wireType = (key and 7L).toInt()
+                when (wireType) {
+                    0 -> {
+                        val v = readVarint() ?: return null
+                        out += Field(number, wireType, varint = v)
+                    }
+                    1 -> {
+                        if (i + 8 > to) return null
+                        i += 8
+                        out += Field(number, wireType)
+                    }
+                    2 -> {
+                        val len = readVarint() ?: return null
+                        if (len < 0 || len > to - i) return null
+                        val s = i
+                        i += len.toInt()
+                        out += Field(number, wireType, start = s, end = i)
+                    }
+                    5 -> {
+                        if (i + 4 > to) return null
+                        i += 4
+                        out += Field(number, wireType)
+                    }
+                    else -> return null
+                }
+            }
+            return out
+        }
+
+        val root = readFields(bytes, 0, bytes.size) ?: return emptyList()
+        val result = ArrayList<Pair<String, List<JapaneseUserWord>>>()
+        for (rf in root) {
+            if (rf.number != 2 || rf.wireType != 2) continue
+            val dictFields = readFields(bytes, rf.start, rf.end) ?: continue
+            var name = ""
+            val entries = ArrayList<JapaneseUserWord>()
+            for (df in dictFields) {
+                if (df.number == 3 && df.wireType == 2) {
+                    name = String(bytes, df.start, df.end - df.start, Charsets.UTF_8)
+                } else if (df.number == 4 && df.wireType == 2) {
+                    val efList = readFields(bytes, df.start, df.end) ?: continue
+                    var reading = ""
+                    var surface = ""
+                    var comment = ""
+                    var pos = MozcPos.NOUN
+                    for (ef in efList) {
+                        when {
+                            ef.number == 1 && ef.wireType == 2 ->
+                                reading = katakanaToHiragana(String(bytes, ef.start, ef.end - ef.start, Charsets.UTF_8))
+                            ef.number == 2 && ef.wireType == 2 ->
+                                surface = String(bytes, ef.start, ef.end - ef.start, Charsets.UTF_8)
+                            ef.number == 4 && ef.wireType == 2 ->
+                                comment = String(bytes, ef.start, ef.end - ef.start, Charsets.UTF_8)
+                            ef.number == 5 && ef.wireType == 0 && ef.varint in 0..44 ->
+                                pos = ef.varint.toInt()
+                        }
+                    }
+                    if (reading.isNotEmpty() && surface.isNotEmpty()) {
+                        entries += JapaneseUserWord(reading, surface, pos, comment)
+                    }
+                }
+            }
+            result += name to entries
+        }
+        return result
+    }
+
     /**
      * Syncs Android's Japanese [personalWords] into `jaDir/ja_my_words.tsv` and parsed files from [importedDir]
      * (`filesDir/ja-dictionaries/`) into `jaDir/ja_imported/`. Returns true if any file on disk changed.
      *
-     * When [starting] is true on an unmigrated install (`ja_migrated.stamp` absent) and [personalWords] has no
-     * Japanese entries yet, `ja_my_words.tsv` is left absent so `JaStore::migrateFromLegacyMozc()` can still
-     * migrate any legacy `"SebType"` dictionary entries from `.mozc/user_dictionary.db`.
+     * Migration safety:
+     * - When legacy `.mozc/user_dictionary.db` migration is still pending (`ja_migrated.stamp` absent) and
+     *   [personalWords] has no Japanese entries yet, `ja_my_words.tsv` is left absent so `JaStore` can migrate
+     *   legacy `"SebType"` / `"SebType sync"` entries cleanly.
+     * - Any migrated `"SebType"` / `"SebType sync"` entries not present in Android's `UserDictionary` are
+     *   preserved across subsequent `PersonalWords` refreshes instead of being overwritten.
+     * - `ja_imported/mozc_migrated.tsv` is only pruned of entries already covered by `ja-dictionaries/` so
+     *   migrated dictionaries with unique entries are never blindly deleted.
      */
     fun syncUserWordsFiles(
         jaDir: File,
         personalWords: List<PersonalWord>,
         importedDir: File,
         starting: Boolean = false,
+        legacyMozcDir: File? = null,
     ): Boolean {
         jaDir.mkdirs()
         var changed = false
@@ -202,24 +347,66 @@ object JapaneseData {
         val myWords = personalWords
             .filter { it.japanese && it.reading.isNotBlank() && it.word.isNotBlank() }
             .map { JapaneseUserWord(katakanaToHiragana(it.reading), it.word, it.pos) }
+        val myKeys = myWords.mapTo(HashSet()) { it.reading to it.surface }
         val myFile = File(jaDir, MY_WORDS)
         val migrated = File(jaDir, MIGRATED_STAMP).isFile
-        if (myWords.isNotEmpty() || myFile.isFile || migrated || !starting) {
-            val myBytes = formatUserWordsTsv(myWords).toByteArray(Charsets.UTF_8)
+        val legacyUdb = legacyMozcDir?.let { File(it, "user_dictionary.db") }?.takeIf { it.isFile && it.length() > 0L }
+        val migrationPending = !migrated && legacyUdb != null
+        val preservedFile = File(jaDir, PRESERVED_MY_WORDS)
+        val syncedMarker = File(jaDir, ANDROID_MY_WORDS_SYNCED)
+
+        // Collect migrated "SebType"/"SebType sync" entries not present in Android's UserDictionary so
+        // refreshing from UserDictionary never clobbers them.
+        val preserved = LinkedHashMap<Pair<String, String>, JapaneseUserWord>()
+        if (preservedFile.isFile) {
+            for (w in parseUserDictText(preservedFile.readBytes())) {
+                if ((w.reading to w.surface) !in myKeys) preserved[w.reading to w.surface] = w
+            }
+        }
+        if (myFile.isFile && !syncedMarker.isFile) {
+            for (w in parseUserDictText(myFile.readBytes())) {
+                if ((w.reading to w.surface) !in myKeys) preserved.putIfAbsent(w.reading to w.surface, w)
+            }
+        }
+        if (migrationPending && myWords.isNotEmpty() && legacyUdb != null) {
+            for ((dictName, entries) in parseMozcUserDictionaryDb(legacyUdb.readBytes())) {
+                if (dictName == "SebType" || dictName == "SebType sync") {
+                    for (w in entries) {
+                        if ((w.reading to w.surface) !in myKeys) preserved.putIfAbsent(w.reading to w.surface, w)
+                    }
+                }
+            }
+        }
+        if (preserved.isNotEmpty()) {
+            val pBytes = formatUserWordsTsv(preserved.values.toList()).toByteArray(Charsets.UTF_8)
+            if (!preservedFile.isFile || !preservedFile.readBytes().contentEquals(pBytes)) {
+                ChineseWordSync.replace(preservedFile, pBytes)
+            }
+        } else if (preservedFile.isFile) {
+            preservedFile.delete()
+        }
+
+        val combinedMyWords = myWords + preserved.values
+        val shouldWriteMyWords = combinedMyWords.isNotEmpty() || myFile.isFile || (!migrationPending && (migrated || !starting))
+        if (shouldWriteMyWords) {
+            val myBytes = formatUserWordsTsv(combinedMyWords).toByteArray(Charsets.UTF_8)
             if (!myFile.isFile || !myFile.readBytes().contentEquals(myBytes)) {
                 ChineseWordSync.replace(myFile, myBytes)
                 changed = true
             }
+            if (!syncedMarker.isFile) ChineseWordSync.replace(syncedMarker, "1\n".toByteArray(Charsets.UTF_8))
         }
 
         val sources = importedDir.listFiles().orEmpty().filter { it.isFile }.sortedBy { it.name }
         val dstDir = File(jaDir, IMPORTED_DIR)
         val expected = LinkedHashSet<String>()
+        val importedKeys = HashSet<Pair<String, String>>()
         if (sources.isNotEmpty()) {
             dstDir.mkdirs()
             for (src in sources) {
                 val parsed = parseUserDictText(src.readBytes())
                 if (parsed.isEmpty()) continue
+                for (w in parsed) importedKeys += (w.reading to w.surface)
                 val baseName = src.name.replace('/', '_')
                 val dstName = if (baseName.endsWith(".tsv", ignoreCase = true)) baseName else "$baseName.tsv"
                 expected += dstName
@@ -235,8 +422,21 @@ object JapaneseData {
             for (existing in dstDir.listFiles().orEmpty()) {
                 if (!existing.isFile) continue
                 if (existing.name in expected) continue
-                // Preserve mozc_migrated.tsv when ja-dictionaries/ has no source files (e.g. legacy backup).
-                if (existing.name == MIGRATED_IMPORTED && sources.isEmpty()) continue
+                if (existing.name == MIGRATED_IMPORTED) {
+                    if (sources.isEmpty()) continue
+                    // Deduplicate mozc_migrated.tsv against ja-dictionaries/*, preserving any unique migrated entries.
+                    val remaining = parseUserDictText(existing.readBytes()).filter { (it.reading to it.surface) !in importedKeys }
+                    if (remaining.isEmpty()) {
+                        if (existing.delete()) changed = true
+                    } else {
+                        val bytes = formatUserWordsTsv(remaining).toByteArray(Charsets.UTF_8)
+                        if (!existing.readBytes().contentEquals(bytes)) {
+                            ChineseWordSync.replace(existing, bytes)
+                            changed = true
+                        }
+                    }
+                    continue
+                }
                 if (existing.delete()) changed = true
             }
         }
@@ -338,25 +538,28 @@ object JapaneseData {
         val learnedFile = File(jaDir, LEARNED)
         val walFile = File(jaDir, LEARNED_WAL)
         val forgottenFile = File(jaDir, LEARNED_FORGOTTEN)
-        val hasNative = File(jaDir, MIGRATED_STAMP).isFile || learnedFile.isFile || walFile.isFile || forgottenFile.isFile
+        val legacyFile = legacyMozcDir?.let { File(it, MozcLearnedSync.FILE) }?.takeIf { it.isFile }
+        // Do not treat ja_learned.forgotten alone (without ja_migrated.stamp while legacy mozc_learned.txt
+        // still exists) as a completed native store, in case an earlier migration was interrupted partway.
+        val hasNative = File(jaDir, MIGRATED_STAMP).isFile || learnedFile.isFile || walFile.isFile ||
+            (forgottenFile.isFile && legacyFile == null)
 
-        if (!hasNative && legacyMozcDir != null) {
-            val legacyFile = File(legacyMozcDir, MozcLearnedSync.FILE)
-            if (legacyFile.isFile) {
-                val legacyForgotten = File(legacyMozcDir, "mozc_learned.forgotten")
-                    .takeIf { it.isFile }?.readText()?.let(::parseForgotten) ?: JaForgottenState()
-                val merged = LinkedHashMap<Pair<String, String>, JaLearnedEntry>()
-                for (e in parseMozcLearnedTxt(legacyFile.readText())) {
-                    if (legacyForgotten.here > 0L && e.lastTime <= legacyForgotten.here) continue
-                    val key = e.reading to e.surface
-                    val prev = merged[key]
-                    merged[key] = if (prev == null) e else prev.copy(
-                        commits = prev.commits + e.commits,
-                        lastTime = maxOf(prev.lastTime, e.lastTime),
-                    )
-                }
-                return merged.values.sortedWith(compareBy({ it.reading }, { it.surface }))
+        if (!hasNative && legacyFile != null) {
+            val legacyForgotten = File(legacyMozcDir, "mozc_learned.forgotten")
+                .takeIf { it.isFile }?.readText()?.let(::parseForgotten) ?: JaForgottenState()
+            val nativeForgotten = forgottenFile.takeIf { it.isFile }?.readText()?.let(::parseForgotten) ?: JaForgottenState()
+            val cutoff = maxOf(legacyForgotten.here, nativeForgotten.here)
+            val merged = LinkedHashMap<Pair<String, String>, JaLearnedEntry>()
+            for (e in parseMozcLearnedTxt(legacyFile.readText())) {
+                if (cutoff > 0L && e.lastTime <= cutoff) continue
+                val key = e.reading to e.surface
+                val prev = merged[key]
+                merged[key] = if (prev == null) e else prev.copy(
+                    commits = prev.commits + e.commits,
+                    lastTime = maxOf(prev.lastTime, e.lastTime),
+                )
             }
+            return merged.values.sortedWith(compareBy({ it.reading }, { it.surface }))
         }
 
         val forgotten = forgottenFile.takeIf { it.isFile }?.readText()?.let(::parseForgotten) ?: JaForgottenState()

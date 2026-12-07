@@ -96,7 +96,13 @@ object PersonalWords {
         Engines.onThread(NativeCore.JAPANESE) {
             if (starting && NativeCore.running(NativeCore.JAPANESE)) return@onThread
             Engines.configure(app)
-            val changed = JapaneseData.syncUserWordsFiles(Engines.japaneseDir(app), all(app), importedDir(app), starting)
+            val changed = JapaneseData.syncUserWordsFiles(
+                Engines.japaneseDir(app),
+                all(app),
+                importedDir(app),
+                starting = starting,
+                legacyMozcDir = Engines.mozcDir(app),
+            )
             if (changed && NativeCore.running(NativeCore.JAPANESE)) {
                 NativeCore.save(NativeCore.JAPANESE)
                 NativeCore.deploy(NativeCore.JAPANESE)
@@ -119,13 +125,34 @@ object MozcPos {
 
     private val aliases: Map<String, Int> = buildMap {
         names.forEachIndexed { i, label -> put(label, i) }
-        // MS-IME / ATOK / Kotoeri Japanese aliases (matching core/src/ja_store.cpp)
+        // MS-IME / ATOK / Kotoeri Japanese aliases (matching core/src/ja_store.cpp and MS-IME/ATOK exports)
         put("普通名詞", 1)
+        put("人名姓", 6)
+        put("人名名", 7)
         put("地名その他", 9)
         put("さ変名詞", 10)
         put("サ変名詞", 10)
         put("形容動詞", 11)
+        put("形動名詞", 11)
+        put("補助記号", 14)
         put("接尾語", 22)
+        put("あわ行五段", 25); put("ワ行五段", 25); put("わ行五段", 25)
+        put("か行五段", 26); put("カ行五段", 26)
+        put("さ行五段", 27); put("サ行五段", 27)
+        put("た行五段", 28); put("タ行五段", 28)
+        put("な行五段", 29); put("ナ行五段", 29)
+        put("ま行五段", 30); put("マ行五段", 30)
+        put("ら行五段", 31); put("ラ行五段", 31)
+        put("が行五段", 32); put("ガ行五段", 32)
+        put("ば行五段", 33); put("バ行五段", 33)
+        put("は行四段", 34); put("ハ行四段", 34)
+        put("一段動詞", 35); put("一段", 35)
+        put("カ変動詞", 36); put("カ変", 36); put("か変", 36)
+        put("サ変動詞", 37); put("サ変", 37); put("さ変", 37)
+        put("ザ変動詞", 38); put("ザ変", 38); put("ざ変", 38)
+        put("ラ変動詞", 39); put("ラ変", 39); put("ら変", 39)
+        put("慣用句", 43)
+        put("変換抑止", 44)
         // English enum names
         put("NO_POS", 0); put("NOUN", 1); put("ABBREVIATION", 2); put("SUGGESTION_ONLY", 3)
         put("PROPER_NOUN", 4); put("PERSONAL_NAME", 5); put("FAMILY_NAME", 6); put("FIRST_NAME", 7)
@@ -142,19 +169,45 @@ object MozcPos {
 
     /** Maps a Mozc/MS-IME/ATOK/Kotoeri/numeric POS label to 0..44; unknown names default to [NOUN]. */
     fun of(name: String): Int {
-        val trimmed = name.trim()
-        if (trimmed.isEmpty()) return NOUN
-        trimmed.toIntOrNull()?.takeIf { it in names.indices }?.let { return it }
-        aliases[trimmed]?.let { return it }
+        // Strip Mozc ":locale" suffixes (e.g. "名詞:en") and ATOK "*" / "$" markers before lookup.
+        val cleaned = name.trim().substringBefore(':').trimEnd('*', '$').trim()
+        if (cleaned.isEmpty()) return NOUN
+        cleaned.toIntOrNull()?.takeIf { it in names.indices }?.let { return it }
+        aliases[cleaned]?.let { return it }
         return when {
-            "抑制" in trimmed -> SUPPRESSION_WORD
-            "顔文字" in trimmed -> 15
-            "人名" in trimmed -> 5
-            "地名" in trimmed -> 9
-            "組織" in trimmed || "団体" in trimmed -> 8
-            "固有" in trimmed -> PROPER_NOUN
-            "短縮" in trimmed -> 2
-            "副詞" in trimmed -> 16
+            "抑制" in cleaned || "抑止" in cleaned -> SUPPRESSION_WORD
+            "顔文字" in cleaned -> 15
+            "人名" in cleaned -> 5
+            "地名" in cleaned -> 9
+            "組織" in cleaned || "団体" in cleaned -> 8
+            "固有" in cleaned -> PROPER_NOUN
+            "短縮" in cleaned -> 2
+            "副詞" in cleaned -> 16
+            "連体詞" in cleaned -> 17
+            "接続詞" in cleaned -> 18
+            "感動詞" in cleaned -> 19
+            "接頭" in cleaned -> 20
+            "助数詞" in cleaned -> 21
+            "接尾" in cleaned -> 22
+            "ワ行五段" in cleaned || "わ行五段" in cleaned -> 25
+            "カ行五段" in cleaned || "か行五段" in cleaned -> 26
+            "サ行五段" in cleaned || "さ行五段" in cleaned -> 27
+            "タ行五段" in cleaned || "た行五段" in cleaned -> 28
+            "ナ行五段" in cleaned || "な行五段" in cleaned -> 29
+            "マ行五段" in cleaned || "ま行五段" in cleaned -> 30
+            "ラ行五段" in cleaned || "ら行五段" in cleaned -> 31
+            "ガ行五段" in cleaned || "が行五段" in cleaned -> 32
+            "バ行五段" in cleaned || "ば行五段" in cleaned -> 33
+            "ハ行四段" in cleaned || "は行四段" in cleaned -> 34
+            "一段" in cleaned -> 35
+            "カ変" in cleaned || "か変" in cleaned -> 36
+            "サ変" in cleaned || "さ変" in cleaned -> if ("名詞" in cleaned) 10 else 37
+            "ザ変" in cleaned || "ざ変" in cleaned -> 38
+            "ラ変" in cleaned || "ら変" in cleaned -> 39
+            "形容動詞" in cleaned -> 11
+            "形容詞" in cleaned -> 40
+            "終助詞" in cleaned -> 41
+            "句読点" in cleaned -> 42
             else -> NOUN
         }
     }

@@ -56,6 +56,7 @@
     <string name="sebtype_settings_forget_confirm">SebType 将忘记从你在该语言中的输入里学到的词。你自己添加的词会保留。</string>
     <string name="sebtype_settings_forget_button">忘记</string>
     <string name="sebtype_settings_forgotten">已忘记学到的词</string>
+    <string name="sebtype_settings_forget_failed">无法忘记学到的词</string>
     <string name="sebtype_settings_settings_file">设置文件</string>
     <string name="sebtype_settings_export">导出设置</string>
     <string name="sebtype_settings_import">导入设置</string>

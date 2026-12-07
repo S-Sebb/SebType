@@ -54,6 +54,7 @@
     <string name="sebtype_settings_forget_confirm">SebType がこの言語の入力から学習した単語を消去します。自分で追加した単語は残ります。</string>
     <string name="sebtype_settings_forget_button">消去</string>
     <string name="sebtype_settings_forgotten">学習した単語を消去しました</string>
+    <string name="sebtype_settings_forget_failed">学習した単語を消去できませんでした</string>
     <string name="sebtype_settings_settings_file">設定ファイル</string>
     <string name="sebtype_settings_export">設定をエクスポート</string>
     <string name="sebtype_settings_import">設定をインポート</string>

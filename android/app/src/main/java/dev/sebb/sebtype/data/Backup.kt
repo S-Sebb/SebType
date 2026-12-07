@@ -36,16 +36,41 @@ object Backup {
     private const val LEGACY_ENGLISH = "userdict/"
     private const val LEGACY_JAPANESE = "ext/"
 
-    /** Folders included in new exports, by their entry prefix in a backup */
-    private fun exportFolders(context: Context) = mapOf(
-        "rime/user/" to Engines.userDir(context),
-        "japanese/" to Engines.japaneseDir(context),
-        "english/" to Data.englishDir(context),
-        "ja-dictionaries/" to PersonalWords.importedDir(context),
+    /** Folders included in new exports, by their entry prefix in a backup. */
+    internal fun exportFolders(
+        userDir: File,
+        japaneseDir: File,
+        mozcDir: File,
+        englishDir: File,
+        importedDir: File,
+    ): Map<String, File> = buildMap {
+        put("rime/user/", userDir)
+        put("japanese/", japaneseDir)
+        // Before first Japanese start after a v0.3.x upgrade, ja_migrated.stamp does not exist yet and
+        // legacy .mozc/ still holds the user's learned conversions, forget watermarks, and user dictionary.
+        if (!File(japaneseDir, JapaneseData.MIGRATED_STAMP).isFile && mozcDir.isDirectory) {
+            put("mozc/", mozcDir)
+        }
+        put("english/", englishDir)
+        put("ja-dictionaries/", importedDir)
+    }
+
+    private fun exportFolders(context: Context) = exportFolders(
+        Engines.userDir(context),
+        Engines.japaneseDir(context),
+        Engines.mozcDir(context),
+        Data.englishDir(context),
+        PersonalWords.importedDir(context),
     )
 
     /** Folders accepted on restore (including legacy v0.3.x `mozc/` backups), by their entry prefix */
-    private fun importFolders(context: Context) = exportFolders(context) + ("mozc/" to Engines.mozcDir(context))
+    private fun importFolders(context: Context) = mapOf(
+        "rime/user/" to Engines.userDir(context),
+        "japanese/" to Engines.japaneseDir(context),
+        "mozc/" to Engines.mozcDir(context),
+        "english/" to Data.englishDir(context),
+        "ja-dictionaries/" to PersonalWords.importedDir(context),
+    )
 
     fun fileName(time: Long) = "SebTypeSettings_${java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.ROOT).format(time)}.backup"
 
@@ -192,7 +217,7 @@ object Backup {
         } else if (rawConfFuzzy != null) {
             Prefs.set(context, Prefs.FUZZY, "")
         }
-        PersonalWords.refreshJapanese(context)
+        PersonalWords.refreshJapanese(context, starting = true)
         Log.w(TAG, "Imported a settings backup")
     }
 

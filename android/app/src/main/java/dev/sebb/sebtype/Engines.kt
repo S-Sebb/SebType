@@ -50,6 +50,8 @@ object Engines {
     @Volatile private var appContext: Context? = null
     private var configured = false
     private var japaneseStopped = false
+    @Volatile private var japaneseInUse = false
+    @Volatile private var pendingJapaneseModel: String? = null
 
     /** User data directory for 中文 (`zh_learned.tsv`, `zh_my_words.tsv`, `zh_user_words.tsv`, `sync/`, `installation.yaml`). */
     fun userDir(context: Context) = File(context.filesDir, "rime/user")
@@ -150,11 +152,22 @@ object Engines {
     /**
      * 日本語's model (#565) loads with KanaKanjiEngine and stops with it. It is copied on 日本語's own thread,
      * ahead of its first start, so a first start doesn't restart it; until it is there KanaKanjiEngine runs alone.
+     * If the copy finishes while 日本語 is actively in use, attaching the model waits until 日本語 leaves use so
+     * an active composition is never reset mid-word.
      */
     private fun prepareJapaneseModel(app: Context) {
         val model = File(app.noBackupFilesDir, JAPANESE_MODEL).path
-        if (copyModel(app, JAPANESE_MODEL, japanese) { NativeCore.setJapaneseModel(model) })
+        if (copyModel(app, JAPANESE_MODEL, japanese) {
+                if (!NativeCore.running(JAPANESE) || !japaneseInUse) {
+                    pendingJapaneseModel = null
+                    NativeCore.setJapaneseModel(model)
+                } else {
+                    pendingJapaneseModel = model
+                }
+            }) {
+            pendingJapaneseModel = null
             NativeCore.setJapaneseModel(model)
+        }
     }
 
     /** Saves the words English learned (AOSP's user history, in its files). */
@@ -275,6 +288,10 @@ object Engines {
         japanese.execute {
             configure(app)
             if (NativeCore.running(JAPANESE)) return@execute
+            pendingJapaneseModel?.let {
+                pendingJapaneseModel = null
+                NativeCore.setJapaneseModel(it)
+            }
             val t0 = SystemClock.elapsedRealtime()
             val started = NativeCore.start(JAPANESE)
             if (japaneseStopped) Log.w(TAG, "Japanese loaded again in ${SystemClock.elapsedRealtime() - t0} ms")
@@ -290,6 +307,19 @@ object Engines {
         if (lang == NativeCore.ENGLISH) return
         idleStops.remove(lang)?.let { main.removeCallbacks(it) }
         if (used) using += lang else using -= lang
+        if (lang == JAPANESE) {
+            japaneseInUse = used
+            if (!used && pendingJapaneseModel != null) {
+                japanese.execute {
+                    val model = pendingJapaneseModel
+                    if (model != null && !japaneseInUse) {
+                        pendingJapaneseModel = null
+                        if (NativeCore.running(JAPANESE)) NativeCore.save(JAPANESE)
+                        NativeCore.setJapaneseModel(model)
+                    }
+                }
+            }
+        }
         if (used) return
         val stop = Runnable {
             idleStops.remove(lang)
@@ -337,6 +367,9 @@ object Engines {
                 configure(app)
                 val wasRunning = NativeCore.running(JAPANESE)
                 if (NativeCore.start(JAPANESE)) {
+                    // Reload any newly downloaded peer snapshots before computing forget watermarks so
+                    // pending sync files cannot resurrect forgotten words on the next reload.
+                    if (wasRunning) NativeCore.deploy(JAPANESE)
                     NativeCore.forget(JAPANESE)
                     val err = NativeCore.forgetError(JAPANESE)
                     if (err.isNotEmpty()) {

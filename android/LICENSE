@@ -7,10 +7,11 @@ The Android app and its build: SebType's own code, under the Apache License 2.0 
 - app/src/main/res/font/sebtype_pixelify_semibold.ttf: Pixelify Sans, under the SIL Open Font License 1.1
   (../art/fonts/OFL-PixelifySans.txt).
 - The data the app's build copies in: the English dictionary and model (../NOTICE), the Chinese dictionary
-  and model (CC BY-SA 4.0, ../data/chinese/LICENSE and ../NOTICE), and the Japanese dictionary and model
-  (CC BY-SA 4.0, ../data/japanese/LICENSE and ../NOTICE).
-- native/src/main/cpp/cmake/Helper.cmake: from RimeJni's build scripts (MIT, native/src/main/cpp/cmake/LICENSE)
-  with SebType's changes; native/NOTICE.md and native/src/main/assets/licenses/ list the libraries native/ builds.
+  and model (CC BY-SA 4.0 and its upstream data licences, ../data/chinese/LICENSE and ../NOTICE), and the
+  Japanese dictionary and model (CC BY-SA 4.0 and its upstream data licences: EDRDG JMdict, SudachiDict,
+  UniDic, Mozc OSS dictionary data, NAIST IPAdic/ICOT, Okinawa Dictionary, and Unicode CLDR,
+  ../data/japanese/LICENSE, ../data/japanese/SOURCE.txt and ../NOTICE).
+- native/NOTICE.md and native/src/main/assets/licenses/ list the third-party native libraries native/ builds.
 - gradlew, gradlew.bat and gradle/wrapper/: Gradle's wrapper, Apache-2.0.
 - test/english/sets/: the English harness's test sets keep their sources' licences (test/english/sets/LICENSE).
   The pristine AOSP LatinIME it builds (Apache-2.0) is fetched at build time, not kept here.

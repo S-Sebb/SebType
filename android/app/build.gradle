@@ -46,7 +46,7 @@ tasks.register('copyLicences', Sync) {
         filter { line -> started = started || line.trim() == 'Apache License'; started ? line : null }
     }
     // Standard MIT permission notice without an individual copyright line, for MIT data sources (jieba, pypinyin, THUOCL)
-    from('../native/src/main/cpp/cmake/LICENSE') {
+    from('../native/src/main/assets/licenses/Llama.cpp-LICENSE.txt') {
         rename { 'MIT.txt' }
         def started = false
         filter { line -> started = started || line.startsWith('Permission is hereby granted'); started ? line : null }
