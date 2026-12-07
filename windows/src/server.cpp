@@ -10,10 +10,9 @@
 //                                                 tells the server (/deploy and /sync run locally when none
 //                                                 runs), for setup and the Configurator; /mozc: 日本語 reads
 //                                                 its user stores again; /settings: the core reads sebtype.conf
-//                                                 again (swapping Pinyin/Wubi if Scheme changed and reloading
-//                                                 Japanese user words), before it returns (#374); exit codes as
-//                                                 /forget's, 7 the server running is too old to (none running
-//                                                 reads it when it starts);
+//                                                 again (swapping Pinyin/Wubi if Scheme changed), before it
+//                                                 returns (#374); exit codes as /forget's, 7 the server
+//                                                 running is too old to (none running reads it when it starts);
 //   sebtype-server.exe /deploy-when-idle|/mozc-when-idle  the same for a sync, once typing is idle (#373);
 //                                                 /deploy-when-idle returns when done, /mozc-when-idle once queued
 //   sebtype-server.exe /deploy-when-idle /queue    returns once queued, for the Configurator's migration (#374),
@@ -72,12 +71,21 @@ std::filesystem::path settingsPath() { return knownFolder(FOLDERID_RoamingAppDat
 std::filesystem::path chineseUserDir() { return knownFolder(FOLDERID_RoamingAppData) / L"SebType" / L"chinese"; }
 std::filesystem::path japaneseUserDir() { return knownFolder(FOLDERID_RoamingAppData) / L"SebType" / L"japanese"; }
 std::filesystem::path legacyRimeDir() { return knownFolder(FOLDERID_RoamingAppData) / L"Rime"; }
+bool hasMozcUserData(const std::filesystem::path &dir) {
+  std::error_code ec;
+  if (!std::filesystem::is_directory(dir, ec)) return false;
+  for (const wchar_t *name : {L"mozc_learned.txt", L"mozc_learned.forgotten", L"mozc_learned",
+                              L"user_dictionary.db", L"config1.db", L"history.db"}) {
+    if (std::filesystem::exists(dir / name, ec)) return true;
+  }
+  return false;
+}
+
 std::filesystem::path legacyMozcDir() {
   const auto low = knownFolder(FOLDERID_LocalAppDataLow) / L"Mozc";
-  std::error_code ec;
-  if (std::filesystem::is_directory(low, ec)) return low;
+  if (hasMozcUserData(low)) return low;
   const auto local = knownFolder(FOLDERID_LocalAppData) / L"Mozc";
-  if (std::filesystem::is_directory(local, ec)) return local;
+  if (hasMozcUserData(local)) return local;
   return low;
 }
 
@@ -166,7 +174,7 @@ void ensureJapaneseMigrated() {
   const auto jaDirPath = japaneseUserDir();
   const auto mozcDir = legacyMozcDir();
   std::error_code ec;
-  if (!std::filesystem::is_directory(mozcDir, ec) ||
+  if (!hasMozcUserData(mozcDir) ||
       std::filesystem::exists(jaDirPath / L"ja_migrated.stamp", ec)) {
     return;
   }
@@ -372,12 +380,12 @@ Reply state(bool taken, std::string commit = {}) {
   r.taken = taken;
   r.commit = commit + core->takeCommit();
   r.deleteBefore = core->takeEdit().deleteBefore;
-  r.preedit = core->preedit();
-  // Before the page: a list that comes while the page is read is then still refreshed for (#627).
+  // Before preedit and page: a list or conversion that arrives while they are read is still refreshed for (#627, #565).
   if (Engine *e = core->running(core->language())) {
     r.updating = e->updating();
     r.listComing = e->listComing();
   }
+  r.preedit = core->preedit();
   r.page = core->page();
   r.aux = core->aux();
   r.lang = core->language();
@@ -412,16 +420,23 @@ bool deploy() {
   if (Engine *zh = core->running(Lang::Chinese);
       zh && zh->composing() && core->settings().chineseScheme != activeChineseScheme) {
     // Keep user preedit intact; applyPendingSchemeSwap() will swap to a fresh engine once composition ends.
-    if (Engine *ja = core->running(Lang::Japanese)) ja->deploy();
+    if (Engine *ja = core->running(Lang::Japanese)) {
+      ja->save();
+      ja->deploy();
+    }
     return migrated;
   }
   core->engine(Lang::Chinese);
+  if (Engine *ja = core->running(Lang::Japanese)) ja->save();
   core->forEachEngine([](Engine &e) { e.deploy(); });
   return migrated;
 }
 
 void reloadJapanese() {
-  if (Engine *ja = core->running(Lang::Japanese)) ja->reload();
+  if (Engine *ja = core->running(Lang::Japanese)) {
+    ja->save();
+    ja->reload();
+  }
 }
 
 // The language of the app that asks: Windows keeps one per app window (#665). What another app was typing in
@@ -566,10 +581,7 @@ Reply handle(const Request &q, HANDLE pipe) {
         if (q.lang == Lang::Chinese) extraForgetError = forgetOtherChineseScheme();
       }
       break;
-    case Op::Settings:
-      reloadSettings(/*force=*/true);
-      if (Engine *ja = core->running(Lang::Japanese)) ja->deploy();
-      break;
+    case Op::Settings: reloadSettings(/*force=*/true); break;
   }
   Reply r = state(taken, commit);
   // Apply any deferred Chinese scheme swap immediately once composition has ended (after collecting commit/state).

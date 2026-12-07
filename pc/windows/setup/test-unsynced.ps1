@@ -43,7 +43,7 @@ if ($Part -eq 'user') {
     New-Item -ItemType Directory -Force $zh, $ja, $mozc | Out-Null
     Set-Content "$zh\installation.yaml" 'installation_id: "sebtype-unsynced-test-pc"'
     $null = Py seed-zh $zh
-    Set-Content -Encoding utf8 "$ja\ja_learned.tsv" "# SebType ja_learned 1`nもふてすと`t$jaWord`t1`t1760000000`t0"
+    [IO.File]::WriteAllText("$ja\ja_learned.tsv", "# SebType ja_learned 1`nもふてすと`t$jaWord`t1`t1760000000`t0`n", [Text.UTF8Encoding]::new($false))
     Py add-mozc "$mozc\user_dictionary.db" 'もふてすと' $jaWord
     if ($Server) {
       "$Server`n$syncUser`n$SyncPassword`n" | & "$Dir\sebtype-configurator.exe" --save-login 2>&1 | Out-String
@@ -159,7 +159,9 @@ try {
     $r = As-User fix synced "http://127.0.0.1:$port"
     $sent = @(Get-ChildItem "$out\sync-server" -Recurse -File | Where-Object Name -in 'rime_ice.userdb.txt', 'mozc_dictionary.txt').Count
     if ($sent -ne 2) { throw "the server got $sent of the 2 files, see $($r.log)" }
-    Expect $r @{ 'save-login' = 0; sync = 0; exit = 0; 'zh-words' = $false; 'ja-words' = $false; 'kept-zh' = $false; 'kept-ja' = $false }
+    # Until Stage 4d wires Windows Configurator sync to %APPDATA%\SebType\japanese, setup.ps1 preserves
+    # non-empty $ja in unsynced\Japanese (exit 2) while deleting synced Chinese words.
+    Expect $r @{ 'save-login' = 0; sync = 0; exit = 2; 'zh-words' = $false; 'ja-words' = $false; 'kept-zh' = $false; 'kept-ja' = $true }
   }
 } finally {
   if ($syncServer) { Stop-Process -Id $syncServer.Id -Force -ErrorAction SilentlyContinue }

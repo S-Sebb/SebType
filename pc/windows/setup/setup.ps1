@@ -132,6 +132,7 @@ $RimeUser = Join-Path $env:APPDATA 'Rime'
 $ZhUser = Join-Path $env:APPDATA 'SebType\chinese'
 $JaUser = Join-Path $env:APPDATA 'SebType\japanese'
 $MozcUser = Join-Path $env:USERPROFILE 'AppData\LocalLow\Mozc'
+$MozcLocal = Join-Path $env:LOCALAPPDATA 'Mozc'
 $StateDir = Join-Path $env:LOCALAPPDATA 'SebType'
 $StateFile = Join-Path $StateDir 'setup.json'
 $ToggleKey = 'HKCU:\Keyboard Layout\Toggle'
@@ -222,17 +223,18 @@ $removed = @($state.Chosen | Where-Object { $_ -notin $want })
 # $Unsynced (#271), and come back when their language is set up again; Setup's message says where (exit 2).
 $SyncFile = Join-Path $StateDir 'sync.json'
 $Unsynced = Join-Path $StateDir 'unsynced'
+$hasSync = Test-Path $SyncFile
 $unsent = $kept = $false
-if ($removed -and (Test-Path $SyncFile)) {
+if ($removed -and $hasSync) {
   $p = Start-Process -Wait -PassThru (Join-Path $PSScriptRoot 'sebtype-configurator.exe') '--sync-before-removal'
   $unsent = $p.ExitCode -ne 0
   Write-Output "user: $(if ($unsent) { 'sync failed' } else { 'synced' }) before learned words are deleted (exit $($p.ExitCode))"
 }
 # Removes a language's learned words, or keeps them in $Unsynced when the sync couldn't send them.
 # Surfaces move/remove failures cleanly instead of silently swallowing errors.
-function Remove-Words([string]$dir, [string]$name) {
+function Remove-Words([string]$dir, [string]$name, [bool]$keep = $unsent) {
   if (-not (Test-Path $dir)) { return 'deleted' }
-  if (-not $unsent) {
+  if (-not $keep) {
     Remove-Item $dir -Recurse -Force
     return 'deleted'
   }
@@ -276,15 +278,16 @@ if ('zh' -in $want) {
 }
 
 # Japanese: SebType's own zero-GPL KanaKanjiEngine (ja.dict + japanese.gguf, #565), installed beside
-# sebtype-server.exe with no Mozc DLL or keymap patch. Existing %USERPROFILE%\AppData\LocalLow\Mozc
-# user data is migrated once into %APPDATA%\SebType\japanese via /deploy.
+# sebtype-server.exe with no Mozc DLL or keymap patch. Existing legacy Mozc user data
+# (%USERPROFILE%\AppData\LocalLow\Mozc or %LOCALAPPDATA%\Mozc) is migrated once into
+# %APPDATA%\SebType\japanese via /deploy.
 if ('ja' -in $want) {
   if (-not (Test-Path $Server)) { throw "SebType's text service isn't installed next to setup.ps1" }
   foreach ($asset in 'ja.dict', 'japanese.gguf') {
     if (-not (Test-Path (Join-Path $PSScriptRoot $asset))) { throw "$asset isn't installed next to setup.ps1" }
   }
   New-Item -ItemType Directory -Force $JaUser | Out-Null
-  if ((Test-Path $MozcUser) -and -not (Test-Path (Join-Path $JaUser 'ja_migrated.stamp'))) {
+  if (((Test-Path $MozcUser) -or (Test-Path $MozcLocal)) -and -not (Test-Path (Join-Path $JaUser 'ja_migrated.stamp'))) {
     $redeploy = $true
   }
 }
@@ -345,7 +348,11 @@ if ('zh' -in $removed) {
 if ('ja' -in $removed) {
   Stop-Server
   Stop-Mozc
-  $words = Remove-Words $JaUser 'Japanese'
+  # Until Stage 4d switches Windows Configurator sync to %APPDATA%\SebType\japanese, --sync-before-removal
+  # does not upload native Japanese stores; keep non-empty $JaUser in $Unsynced when sync is enabled so
+  # uninstalling never drops unsynced native Japanese learning.
+  $jaHasData = (Test-Path $JaUser) -and [bool](Get-ChildItem $JaUser -Force | Select-Object -First 1)
+  $words = Remove-Words $JaUser 'Japanese' ($unsent -or ($hasSync -and $jaHasData))
   if ($state.PSObject.Properties['MozcBackup']) {
     if ($state.MozcBackup) {
       $mozcWords = Remove-Words $MozcUser 'Mozc'

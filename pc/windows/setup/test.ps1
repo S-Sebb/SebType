@@ -1407,7 +1407,7 @@ namespace SebTypeSetupTest {
       }
       $legacyLearned = "$env:APPDATA\Rime\SEBTYPE-TEST", "$env:USERPROFILE\AppData\LocalLow\Mozc\SEBTYPE-TEST"
       $legacyLearned | ForEach-Object { New-Item -Force $_ | Out-Null }
-      Set-Content -Encoding utf8 "$env:USERPROFILE\AppData\LocalLow\Mozc\mozc_learned.txt" "# SebType mozc_learned 1`nもふてすと`tモフ試験語`t1`t1760000000"
+      [IO.File]::WriteAllText("$env:USERPROFILE\AppData\LocalLow\Mozc\mozc_learned.txt", "# SebType mozc_learned 1`nもふてすと`tモフ試験語`t1760000000`n", [Text.UTF8Encoding]::new($false))
       Check 'upgrade-install' { Silent upgrade-install @(); 'silent, over the SebType with Weasel and Mozc' }
       Check-Installed upgrade en, zh, ja "en-US[0409:00000409] zh-Hans-CN[$ZhTip] ja[$JaTip]"
       Check 'upgrade-keeps-learned-words' {

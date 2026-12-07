@@ -13,8 +13,8 @@ says what it sets up.
   `%APPDATA%\SebType\japanese`, migrated once from legacy `%USERPROFILE%\AppData\LocalLow\Mozc`); the
   language is each app window's own (Windows' per-window input setting, #665), which the text service sends
   with every request. `sebtype-server.exe /settings` (reloads `sebtype.conf`, swapping Pinyin/Wubi if
-  `[Chinese] Scheme` changed, and reloads Japanese user words), `/deploy`, `/sync`, `/mozc` (reloads
-  Japanese user stores) and `/quit` are for Setup and the Configurator. `/sync`, `/deploy-when-idle` and
+  `[Chinese] Scheme` changed), `/deploy`, `/sync`, `/mozc` (reloads Japanese user stores) and `/quit` are
+  for Setup and the Configurator. `/sync`, `/deploy-when-idle` and
   `/mozc-when-idle` (a sync's pull) wait until typing is idle (no word being typed, no key for 5 s; #373),
   as they drop what is being typed; `/deploy`, `/sync`, `/forget:zh`, and `/forget:ja` run locally when no
   server runs, so a Setup started elevated leaves no server the apps can't reach. The server's log
