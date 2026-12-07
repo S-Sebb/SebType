@@ -84,7 +84,7 @@ pub fn set_key(text: &str, section: &str, key: &str, val: Option<&str>) -> Strin
 }
 
 /// Learning from typing, in every language. Off, the engines still use what they learned and learn
-/// nothing new, as in a private field (#374): Pinyin/Wubi learning off, Mozc's history read-only.
+/// nothing new, as in a private field (#374).
 pub fn learning(text: &str) -> bool {
     value(text, "Learning", "On") != Some("false")
 }
@@ -103,13 +103,11 @@ pub fn has_page_size(text: &str) -> bool {
 }
 
 /// Whether `text` explicitly contains a `[Japanese]` section.
-#[cfg_attr(windows, allow(dead_code))]
 pub fn has_japanese_section(text: &str) -> bool {
     text.lines().any(|l| l.trim() == "[Japanese]")
 }
 
 /// Reads Japanese settings from `[Japanese]` (matching `core/src/core.cpp`).
-#[cfg_attr(windows, allow(dead_code))]
 pub fn japanese(text: &str) -> crate::mozc::Japanese {
     crate::mozc::Japanese {
         half_width_space: value(text, "Japanese", "HalfWidthSpace") == Some("true"),
@@ -118,7 +116,6 @@ pub fn japanese(text: &str) -> crate::mozc::Japanese {
 
 /// Writes Japanese settings into `[Japanese]` in place (omitting default `HalfWidthSpace=false`,
 /// while preserving any unrecognized keys in `[Japanese]`).
-#[cfg_attr(windows, allow(dead_code))]
 pub fn set_japanese(text: &str, j: &crate::mozc::Japanese) -> String {
     set_key(
         text,

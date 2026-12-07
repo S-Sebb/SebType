@@ -4,7 +4,6 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-option(SEBTYPE_MOZC "Build 日本語 (Mozc)" OFF)
 set(_SEBTYPE_PINYIN_DEFAULT OFF)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   set(_SEBTYPE_PINYIN_DEFAULT ON)
@@ -36,43 +35,6 @@ endif()
 if(SEBTYPE_JAPANESE)
   add_library(sebtype-japanese STATIC src/ja_dict.cpp src/ja_romaji.cpp src/ja_store.cpp src/ja_lattice.cpp src/japanese.cpp)
   target_link_libraries(sebtype-japanese PUBLIC sebtype-logic)
-endif()
-
-if(SEBTYPE_MOZC)
-# protobuf: on Linux FindProtobuf's (which linux/ points at its static build), on Windows vcpkg's. On Android
-# android/native builds protobuf-lite and sets PROTOBUF_TARGET and PROTOC first.
-if(ANDROID)
-  set(PROTOC_OUT lite:)
-else()
-  find_package(Protobuf REQUIRED)
-  set(PROTOBUF_TARGET protobuf::libprotobuf)
-  set(PROTOC protobuf::protoc)
-  set(PROTOC_OUT)
-endif()
-
-# Mozc runs in this process (#220, #233): SEBTYPE_MOZC_LIB names the Mozc library with the C interface in
-# src/sebtype_mozc.h, built from engines/mozc/src/sebtype (libsebtype-mozc.so on Linux, the import library of
-# sebtype-mozc.dll on Windows, the phone's libmozc.so).
-set(SEBTYPE_MOZC_LIB "" CACHE FILEPATH "The Mozc library with SebType's C interface")
-set(MOZC_PROTOS protocol/commands.proto protocol/candidate_window.proto protocol/config.proto
-  protocol/engine_builder.proto)
-
-# Mozc's protocol, from the one Mozc source (engines/mozc).
-set(MOZC_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../engines/mozc/src)
-set(PROTO_OUT ${CMAKE_CURRENT_BINARY_DIR}/proto)
-set(PROTO_SRCS)
-foreach(p ${MOZC_PROTOS})
-  string(REGEX REPLACE "\\.proto$" "" base ${p})
-  list(APPEND PROTO_SRCS ${PROTO_OUT}/${base}.pb.cc)
-  add_custom_command(OUTPUT ${PROTO_OUT}/${base}.pb.cc ${PROTO_OUT}/${base}.pb.h
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${PROTO_OUT}
-    COMMAND ${PROTOC} --cpp_out=${PROTOC_OUT}${PROTO_OUT} -I ${MOZC_SRC} ${MOZC_SRC}/${p}
-    DEPENDS ${MOZC_SRC}/${p})
-endforeach()
-
-add_library(sebtype-mozc STATIC src/mozc.cpp src/mozc_inprocess.cpp src/mozc_learned.cpp ${PROTO_SRCS})
-target_include_directories(sebtype-mozc PRIVATE ${PROTO_OUT})
-target_link_libraries(sebtype-mozc PUBLIC sebtype-logic ${PROTOBUF_TARGET} ${SEBTYPE_MOZC_LIB})
 endif()
 
 # SebType's models on llama.cpp (engines/sebtype-lm): the parent adds llama.cpp first, or LLAMA_DIR names its
@@ -187,17 +149,5 @@ if(SEBTYPE_TESTS)
     target_link_libraries(japanese-model-test sebtype-japanese-model sebtype-japanese GTest::gtest_main)
     target_compile_definitions(japanese-model-test PRIVATE JA_MODEL="${ENGINES}/sebtype-lm/japanese.gguf")
     add_test(NAME japanese-model-test COMMAND japanese-model-test)
-  endif()
-  if(SEBTYPE_MOZC)
-    # 日本語's engine around a stand-in Mozc (the test's own makeMozcTransport).
-    add_executable(mozc-test test/mozc_test.cpp src/mozc.cpp src/mozc_learned.cpp ${PROTO_SRCS})
-    target_include_directories(mozc-test PRIVATE src ${PROTO_OUT})
-    target_link_libraries(mozc-test sebtype-logic ${PROTOBUF_TARGET} GTest::gtest_main)
-    add_test(NAME mozc-test COMMAND mozc-test)
-    # In-process Mozc transport around minimal sebtype_mozc_* C stubs (startup/preload logging).
-    add_executable(mozc-inprocess-test test/mozc_inprocess_test.cpp src/mozc_inprocess.cpp src/mozc_learned.cpp ${PROTO_SRCS})
-    target_include_directories(mozc-inprocess-test PRIVATE src ${PROTO_OUT})
-    target_link_libraries(mozc-inprocess-test sebtype-logic ${PROTOBUF_TARGET} GTest::gtest_main)
-    add_test(NAME mozc-inprocess-test COMMAND mozc-inprocess-test)
   endif()
 endif()

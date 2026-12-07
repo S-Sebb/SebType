@@ -294,7 +294,6 @@ fn deploy_if_pending(flag: &Path, deploy: impl FnOnce() -> io::Result<()>) -> io
 /// (and updated `sebtype_sync.py`'s baseline) before committing the merged words into `ja_my_words.tsv`.
 /// Performs a 3-way reconciliation against the pre-pull snapshot stored in `pending` so concurrent local
 /// additions/deletions made between the interrupted pull and the next sync are preserved too.
-#[cfg(target_os = "linux")]
 fn recover_pending_ja_merge(
     ja_dir: &Path,
     bridge_mozc: &Path,
@@ -328,11 +327,10 @@ fn recover_pending_ja_merge(
     Ok(false)
 }
 
-/// One sync on Linux: other devices' changes come down via `sync-bridge`, SebType's native Chinese
-/// (`zh_dir`) and Japanese (`ja_dir`) stores merge them and export this PC's own snapshots in the
-/// wire format compatible with v0.3.x Windows & Android peers (`rime_ice.userdb.txt`,
-/// `zh_my_words.userdb.txt`, `mozc_dictionary.txt`, `mozc_learned.txt`).
-#[cfg(target_os = "linux")]
+/// One sync on Linux and Windows: other devices' changes come down via `sync-bridge`, SebType's native
+/// Chinese (`zh_dir`) and Japanese (`ja_dir`) stores merge them and export this PC's own snapshots in
+/// the wire format compatible with v0.3.x peers (`rime_ice.userdb.txt`, `zh_my_words.userdb.txt`,
+/// `mozc_dictionary.txt`, `mozc_learned.txt`).
 fn sync_with(s: &Sync) -> Result<(), Failed> {
     let zh_dir = platform::zh_dir();
     let ja_dir = platform::ja_dir();
@@ -480,86 +478,6 @@ fn sync_with(s: &Sync) -> Result<(), Failed> {
     Ok(())
 }
 
-/// One sync on Windows (native Chinese store + Mozc until Stage 4d): other devices' changes come
-/// down, SebType's Chinese store merges them and exports this PC's own snapshot, and that goes up
-/// with the Japanese dictionary.
-#[cfg(windows)]
-fn sync_with(s: &Sync, _rime_dir: &Path, mozc_db: Option<&Path>) -> Result<(), Failed> {
-    let zh_dir = platform::zh_dir();
-    let bridge = platform::sync_bridge_dir();
-    let legacy_rime = platform::rime_dir();
-    let mut args = vec!["--rime-dir".as_ref(), bridge.as_os_str()];
-    if let Some(db) = mozc_db {
-        args.extend(["--mozc-db".as_ref(), db.as_os_str()]);
-    }
-    let pull = [&["pull".as_ref()], &args[..]].concat();
-    let bridge_phrases = bridge.join(rime::PHRASES);
-    let flag = dir().join("rime-deploy-pending");
-    let mozc_state =
-        || mozc_db.map(|db| (fs::read(db).ok(), db.parent().map(mozc::others_learned)));
-    let (own_id, pulled, mozc_changed) = words_locked(|| {
-        let own_id = rime::prepare_sync_bridge(&bridge, &zh_dir, &legacy_rime)
-            .map_err(|_| Failed::Offline)?;
-        let local_words = rime::store_words(&zh_dir);
-        rime::save_words(&bridge, &local_words).map_err(|_| Failed::Offline)?;
-        let (zh_before, ja) = (fs::read(&bridge_phrases).ok(), mozc_state());
-        let pulled = client(s, &pull);
-        let mut zh_changed = false;
-        if fs::read(&bridge_phrases).ok() != zh_before {
-            let merged_words = rime::words(&bridge);
-            rime::save_store_words(&zh_dir, &merged_words).map_err(|_| Failed::Offline)?;
-            zh_changed = true;
-        }
-        // Mirror other devices' pulled snapshots into zh_dir/sync/<dev>/ for PinyinStore::reload().
-        if let Ok(devs) = fs::read_dir(bridge.join("sync")) {
-            for dev in devs.flatten() {
-                let dp = dev.path();
-                if !dp.is_dir() {
-                    continue;
-                }
-                let dev_name = dp.file_name().unwrap_or_default().to_string_lossy().to_string();
-                if dev_name.is_empty() || dev_name == own_id {
-                    continue;
-                }
-                let src = dp.join("rime_ice.userdb.txt");
-                if src.is_file() {
-                    if let Ok(bytes) = fs::read(&src) {
-                        let dst = zh_dir.join("sync").join(&dev_name).join("rime_ice.userdb.txt");
-                        if crate::write_file(&dst, bytes).map_err(|_| Failed::Offline)? {
-                            zh_changed = true;
-                        }
-                    }
-                }
-            }
-        }
-        if zh_changed {
-            fs::write(&flag, "").map_err(|_| Failed::Offline)?;
-        }
-        Ok::<_, Failed>((own_id, pulled, ja != mozc_state()))
-    })
-    .map_err(|_| Failed::Offline)??;
-    if mozc_changed {
-        let _ = platform::restart_mozc_when_idle();
-    }
-    deploy_if_pending(&flag, platform::redeploy_rime_when_idle).map_err(|_| Failed::Offline)?;
-    pulled?;
-    let own_sync = bridge.join("sync").join(&own_id);
-    platform::sync_rime(&own_sync).map_err(|_| Failed::Offline)?;
-    words_locked(|| {
-        let local_words = rime::store_words(&zh_dir);
-        rime::save_words(&bridge, &local_words).map_err(|_| Failed::Offline)?;
-        let entries = rime::read_store_learned(&zh_dir);
-        let snap = rime::export_learned_as_rime_userdb(&own_id, &entries);
-        crate::write_file(&own_sync.join("rime_ice.userdb.txt"), snap)
-            .map_err(|_| Failed::Offline)?;
-        Ok::<_, Failed>(())
-    })
-    .map_err(|_| Failed::Offline)??;
-    let push = [&["push".as_ref()], &args[..]].concat();
-    client(s, &push)?;
-    Ok(())
-}
-
 /// One sync at a time, between the window and the schedule.
 fn lock() -> io::Result<fs::File> {
     fs::create_dir_all(dir())?;
@@ -586,14 +504,7 @@ pub fn run(before_removal: bool) -> Result<Sync, Sync> {
         Ok(None) => return Ok(load()),
         started => started.ok().flatten().unwrap_or_default(),
     };
-    #[cfg(target_os = "linux")]
     let result = sync_with(&s);
-    #[cfg(windows)]
-    let result = {
-        let mozc_db = platform::mozc_dir().join("user_dictionary.db");
-        let mozc_db = platform::mozc_dir().is_dir().then_some(mozc_db.as_path());
-        sync_with(&s, &platform::rime_dir(), mozc_db)
-    };
     s.status = match result {
         Ok(()) => {
             s.at = std::time::SystemTime::now()
@@ -1073,7 +984,6 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn interrupted_ja_pull_recovers_merged_words_and_preserves_local_edits() {
         let d = temp("ja-pull-recover");

@@ -22,7 +22,7 @@ says what it sets up.
 - `sebtype.dll` (`src/tip/`): the text service, one COM class with a 中文 (zh-CN) and a 日本語 (ja-JP)
   profile. It sends each key to the server and shows its reply:
   - Chinese keeps the pinyin in the candidate window's top row (or inline with the Configurator's pinyin row
-    off, #447), Japanese types inline with Mozc's underlines (`edit.cpp`).
+    off, #447), Japanese types inline with bunsetsu underlines (`edit.cpp`).
   - The candidate window (`candidate_window.cpp`) has Weasel's layout and metrics, in Windows' own colours (light or dark mode, the accent, high contrast; #279)
     or SebType's Picnic with the pig at the start (#162), with the same space between the candidates and
     the pig as on Linux. `%APPDATA%\SebType\sebtype.conf` `[Candidates]` sets it (`Vertical`, `FontSize`,

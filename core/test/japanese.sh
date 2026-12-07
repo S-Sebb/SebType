@@ -31,7 +31,7 @@ fi
 
 build=$TASK_OUT/core-japanese-build-$(pwd -P | sha256sum | head -c 8)
 cmake -S core -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DSEBTYPE_MOZC=OFF -DSEBTYPE_JAPANESE=ON -DSEBTYPE_JAPANESE_MODEL=ON \
+  -DSEBTYPE_JAPANESE=ON -DSEBTYPE_JAPANESE_MODEL=ON \
   -DLLAMA_DIR="$LLAMA_DIR"
 ninja -C "$build" -j "$BUILD_JOBS" core-test japanese-test japanese-model-test
 "$build/core-test" ${1:+--gtest_filter="$1"}

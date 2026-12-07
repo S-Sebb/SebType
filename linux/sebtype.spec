@@ -178,7 +178,7 @@ fi
 # 3. SebType core + Fcitx5 add-on + unit tests (Pinyin + Wubi 86 + Japanese + Chinese/Japanese models; zero librime/Mozc).
 t=$SECONDS
 cmake -S linux -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=%{_prefix} \
-  -DCMAKE_INSTALL_LIBDIR=%{_lib} -DSEBTYPE_MOZC=OFF \
+  -DCMAKE_INSTALL_LIBDIR=%{_lib} \
   -DSEBTYPE_PINYIN=ON -DSEBTYPE_WUBI=ON -DSEBTYPE_JAPANESE=ON -DSEBTYPE_JAPANESE_MODEL=ON \
   -DSEBTYPE_LLAMA_DIR="$llama_cache" -DSEBTYPE_DEPS="$root"
 ninja -C build -j %{_smp_build_ncpus}

@@ -1,7 +1,7 @@
 //! Japanese settings, My words, learned-word store (`ja_my_words.tsv`, `ja_learned.*`, `ja_bigrams.tsv`),
-//! legacy Mozc profile reader/writer (`config1.db`, `user_dictionary.db`, `mozc_learned.*`, still used on
-//! Windows until Stage 4d and for Linux one-time upgrade migration & sync-bridge compatibility). Field
-//! numbers are Mozc's protocol/config.proto and protocol/user_dictionary_storage.proto.
+//! and legacy Mozc profile reader/writer (`config1.db`, `user_dictionary.db`, `mozc_learned.*`, kept for
+//! one-time v0.3.x upgrade migration and sync-bridge wire compatibility). Field numbers are Mozc's
+//! protocol/config.proto and protocol/user_dictionary_storage.proto.
 
 use crate::{proto, write_file};
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,7 @@ const OLD_SYNC_DICTIONARY: &str = "SebType sync";
 /// What the history files are: Mozc's learned conversions, and its predictions and character forms
 /// (user_history_storage.cc names that file per OS); cform.db is older Mozcs'.
 #[cfg(windows)]
+#[allow(dead_code)]
 const HISTORY: [&str; 4] = ["segment.db", "boundary.db", "history.db", "cform.db"];
 #[cfg(not(windows))]
 #[allow(dead_code)]
@@ -41,28 +42,17 @@ const MAX_LEARNED: usize = 1 << 20;
 /// The parts of speech the window offers (State.ja-pos), as Mozc's PosType values.
 pub const POS: [u64; 6] = [1, 4, 5, 9, 8, 15]; // 名詞 固有名詞 人名 地名 組織 顔文字
 
-// --- SebType native Japanese store (`~/.local/share/sebtype/japanese`, core/src/ja_store.h) ---
-#[cfg_attr(windows, allow(dead_code))]
+// --- SebType native Japanese store (`sebtype/japanese`, core/src/ja_store.h) ---
 pub const JA_MY_WORDS: &str = "ja_my_words.tsv";
-#[cfg_attr(windows, allow(dead_code))]
 pub const JA_LEARNED_TSV: &str = "ja_learned.tsv";
-#[cfg_attr(windows, allow(dead_code))]
 pub const JA_LEARNED_WAL: &str = "ja_learned.wal";
-#[cfg_attr(windows, allow(dead_code))]
 pub const JA_LEARNED_FORGOTTEN: &str = "ja_learned.forgotten";
-#[cfg_attr(windows, allow(dead_code))]
 pub const JA_BIGRAMS_TSV: &str = "ja_bigrams.tsv";
-#[cfg_attr(windows, allow(dead_code))]
 pub const JA_LEARNED_DIR: &str = "ja_learned";
-#[cfg_attr(windows, allow(dead_code))]
 pub const JA_IMPORTED_DIR: &str = "ja_imported";
-#[cfg_attr(windows, allow(dead_code))]
 pub const JA_MIGRATED_STAMP: &str = "ja_migrated.stamp";
-#[cfg_attr(windows, allow(dead_code))]
 pub const JA_LEARNED_HEADER: &str = "# SebType ja_learned 1\n";
-#[cfg_attr(windows, allow(dead_code))]
 pub const MOZC_LEARNED_OWN: &str = "mozc_learned.own";
-#[cfg_attr(windows, allow(dead_code))]
 pub const EARLIEST_TIME: i64 = 1_577_836_800; // 2020-01-01 00:00:00 UTC (core/src/ja_store.h)
 
 fn bad(e: String) -> io::Error {
@@ -110,8 +100,8 @@ pub fn drop_old_learning(dir: &Path) -> io::Result<bool> {
     )
 }
 
-/// Writes config1.db, keeping every other field; true when it changed (Mozc then needs a restart).
-#[cfg_attr(not(windows), allow(dead_code))]
+/// Writes config1.db, keeping every other field; true when it changed.
+#[allow(dead_code)]
 pub fn save(dir: &Path, j: &Japanese) -> io::Result<bool> {
     let path = dir.join(CONFIG);
     let cfg = read(&path)?;
@@ -160,7 +150,6 @@ pub fn words(dir: &Path) -> io::Result<Vec<Word>> {
 
 /// The words in non-SebType dictionaries (made with Mozc's own tool), for one-time migration into
 /// `ja_imported/mozc_migrated.tsv`.
-#[cfg_attr(windows, allow(dead_code))]
 pub fn non_sebtype_words(dir: &Path) -> io::Result<Vec<Word>> {
     words_filtered(dir, false)
 }
@@ -254,7 +243,7 @@ pub fn save_words(dir: &Path, words: &[Word]) -> io::Result<bool> {
 
 /// Adds a word to the dictionary as it is now: the sync may have changed it since the window read it.
 /// Returns the list written, for the window to show.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[allow(dead_code)]
 pub fn add_word(dir: &Path, word: Word) -> io::Result<Vec<Word>> {
     let mut all = words(dir)?;
     all.push(word);
@@ -277,7 +266,7 @@ pub fn edit_in(all: &mut Vec<Word>, i: usize, mut new: Word) {
 /// Changes the word at i of the dictionary as shown (edit_in), returning the list written. Nothing
 /// changes, and the dictionary as it is now comes back as Err, when it is no longer as shown (the sync or
 /// another window changed it): i may be another word now.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[allow(dead_code)]
 pub fn edit_word(
     dir: &Path,
     shown: &[Word],
@@ -295,7 +284,7 @@ pub fn edit_word(
 
 /// Removes the word at i of the dictionary as shown, as edit_word. Another entry of the same reading and
 /// spelling stays: to the sync that word is still there.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[allow(dead_code)]
 pub fn remove_word(dir: &Path, shown: &[Word], i: usize) -> io::Result<bool> {
     let mut all = words(dir)?;
     if all != shown {
@@ -314,9 +303,8 @@ pub fn valid_word(reading: &str, word: &str) -> bool {
             .all(|c| ('\u{3041}'..='\u{309f}').contains(&c) || c == 'ー')
 }
 
-/// How many of Mozc's history files there are. A running Mozc forgets them itself
-/// (core/src/mozc_inprocess.cpp, #375).
-#[cfg_attr(not(windows), allow(dead_code))]
+/// How many of Mozc's legacy history files there are.
+#[allow(dead_code)]
 pub fn learned(dir: &Path) -> usize {
     HISTORY.iter().filter(|f| dir.join(f).exists()).count()
 }
@@ -400,7 +388,6 @@ fn latest_pick(record: &[u8]) -> i64 {
 }
 
 /// The other devices' learned conversions the sync brought (#409), by file name.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub fn others_learned(dir: &Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
     let mut out: Vec<_> = fs::read_dir(dir.join(OTHERS_LEARNED))
         .into_iter()
@@ -415,7 +402,38 @@ pub fn others_learned(dir: &Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
 
 // --- Native SebType Japanese store helpers (`ja_my_words.tsv`, `ja_learned.*`, `ja_bigrams.tsv`) ---
 
-#[cfg_attr(windows, allow(dead_code))]
+/// Whether `dir` holds any legacy Mozc user data (matching `windows/src/server.cpp::hasMozcUserData`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn has_mozc_user_data(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    [
+        "mozc_learned.txt",
+        "mozc_learned.forgotten",
+        "mozc_learned",
+        "mozc_learned.own",
+        "user_dictionary.db",
+        "config1.db",
+        "history.db",
+    ]
+    .iter()
+    .any(|name| dir.join(name).exists())
+}
+
+/// Picks Windows' legacy Mozc profile folder (`LocalLow\Mozc` first, else `%LOCALAPPDATA%\Mozc`,
+/// falling back to `LocalLow\Mozc`), matching `windows/src/server.cpp::legacyMozcDir()`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn legacy_mozc_dir_in(low: &Path, local: &Path) -> PathBuf {
+    if has_mozc_user_data(low) {
+        low.to_path_buf()
+    } else if has_mozc_user_data(local) {
+        local.to_path_buf()
+    } else {
+        low.to_path_buf()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct JaLearnedEntry {
     pub reading: String,
@@ -425,21 +443,18 @@ pub struct JaLearnedEntry {
     pub deleted: bool,
 }
 
-#[cfg_attr(windows, allow(dead_code))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct JaForgottenState {
     pub here: i64,
     pub devices: BTreeMap<String, i64>,
 }
 
-#[cfg_attr(windows, allow(dead_code))]
 fn sanitize_tsv_field(s: &str) -> String {
     s.chars()
         .filter(|&c| c != '\t' && c != '\r' && c != '\n')
         .collect()
 }
 
-#[cfg_attr(windows, allow(dead_code))]
 fn katakana_to_hiragana(s: &str) -> String {
     s.chars()
         .map(|c| {
@@ -453,7 +468,6 @@ fn katakana_to_hiragana(s: &str) -> String {
         .collect()
 }
 
-#[cfg_attr(windows, allow(dead_code))]
 fn parse_pos_type(pos_text: &str) -> u64 {
     let t = pos_text.trim();
     if t.is_empty() {
@@ -499,7 +513,6 @@ fn parse_pos_type(pos_text: &str) -> u64 {
     }
 }
 
-#[cfg_attr(windows, allow(dead_code))]
 fn word_comment(w: &Word) -> String {
     if w.rest.is_empty() {
         return String::new();
@@ -515,7 +528,6 @@ fn word_comment(w: &Word) -> String {
         .unwrap_or_default()
 }
 
-#[cfg_attr(windows, allow(dead_code))]
 fn read_optional_string(path: &Path) -> io::Result<String> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(text),
@@ -525,7 +537,6 @@ fn read_optional_string(path: &Path) -> io::Result<String> {
 }
 
 /// Parses `ja_my_words.tsv` (`reading\tsurface[\tpos[\tcomment]]`).
-#[cfg_attr(windows, allow(dead_code))]
 pub fn parse_store_words(text: &str) -> Vec<Word> {
     let mut out = Vec::new();
     for line in text.lines() {
@@ -562,7 +573,6 @@ pub fn parse_store_words(text: &str) -> Vec<Word> {
 }
 
 /// Formats `ja_my_words.tsv` matching `core/src/ja_store.cpp` (`reading\tsurface\tpos[\tcomment]\n`).
-#[cfg_attr(windows, allow(dead_code))]
 pub fn format_store_words(words: &[Word]) -> String {
     let mut out = String::new();
     for w in words {
@@ -582,17 +592,14 @@ pub fn format_store_words(words: &[Word]) -> String {
     out
 }
 
-#[cfg_attr(windows, allow(dead_code))]
 pub fn store_words(dir: &Path) -> Vec<Word> {
     parse_store_words(&fs::read_to_string(dir.join(JA_MY_WORDS)).unwrap_or_default())
 }
 
-#[cfg_attr(windows, allow(dead_code))]
 pub fn save_store_words(dir: &Path, words: &[Word]) -> io::Result<bool> {
     write_file(&dir.join(JA_MY_WORDS), format_store_words(words))
 }
 
-#[cfg_attr(windows, allow(dead_code))]
 pub fn add_store_word(dir: &Path, word: Word) -> io::Result<Vec<Word>> {
     let mut all = store_words(dir);
     all.push(word);
@@ -600,7 +607,6 @@ pub fn add_store_word(dir: &Path, word: Word) -> io::Result<Vec<Word>> {
     Ok(all)
 }
 
-#[cfg_attr(windows, allow(dead_code))]
 pub fn edit_store_word(
     dir: &Path,
     shown: &[Word],
@@ -616,7 +622,6 @@ pub fn edit_store_word(
     Ok(Ok(all))
 }
 
-#[cfg_attr(windows, allow(dead_code))]
 pub fn remove_store_word(dir: &Path, shown: &[Word], i: usize) -> io::Result<bool> {
     let mut all = store_words(dir);
     if all != shown {
@@ -627,7 +632,6 @@ pub fn remove_store_word(dir: &Path, shown: &[Word], i: usize) -> io::Result<boo
 }
 
 /// Parses `ja_learned.tsv` or `ja_learned.wal` (matching `core/src/ja_store.cpp::parseLearnedTsv`).
-#[cfg_attr(windows, allow(dead_code))]
 pub fn parse_ja_learned_tsv(text: &str) -> Vec<JaLearnedEntry> {
     let mut out = Vec::new();
     let body = text.strip_prefix(JA_LEARNED_HEADER).unwrap_or(text);
@@ -658,7 +662,6 @@ pub fn parse_ja_learned_tsv(text: &str) -> Vec<JaLearnedEntry> {
 }
 
 /// Parses `mozc_learned.txt` (matching `core/src/ja_store.cpp::parseMozcLearnedTxt`).
-#[cfg_attr(windows, allow(dead_code))]
 pub fn parse_mozc_learned_txt(text: &str) -> Vec<JaLearnedEntry> {
     let Some(lines) = text.strip_prefix(LEARNED_HEADER) else {
         return Vec::new();
@@ -685,7 +688,6 @@ pub fn parse_mozc_learned_txt(text: &str) -> Vec<JaLearnedEntry> {
     out
 }
 
-#[cfg_attr(windows, allow(dead_code))]
 pub fn format_ja_learned_tsv(entries: &[JaLearnedEntry]) -> String {
     let mut out = String::from(JA_LEARNED_HEADER);
     for e in entries {
@@ -703,7 +705,6 @@ pub fn format_ja_learned_tsv(entries: &[JaLearnedEntry]) -> String {
     out
 }
 
-#[cfg_attr(windows, allow(dead_code))]
 pub fn parse_ja_forgotten(text: &str) -> JaForgottenState {
     let mut st = JaForgottenState::default();
     let mut lines = text.lines();
@@ -724,7 +725,6 @@ pub fn parse_ja_forgotten(text: &str) -> JaForgottenState {
     st
 }
 
-#[cfg_attr(windows, allow(dead_code))]
 pub fn format_ja_forgotten(st: &JaForgottenState) -> String {
     let mut out = format!("{}\n", st.here);
     for (dev, t) in &st.devices {
@@ -735,7 +735,6 @@ pub fn format_ja_forgotten(st: &JaForgottenState) -> String {
 
 /// Reads this device's learned entries from `ja_learned.tsv` replayed with `ja_learned.wal`
 /// (matching `core/src/ja_store.cpp::reload()`).
-#[cfg_attr(windows, allow(dead_code))]
 pub fn read_store_learned(dir: &Path) -> Vec<JaLearnedEntry> {
     let mut map: BTreeMap<(String, String), JaLearnedEntry> = BTreeMap::new();
     let mut apply = |items: Vec<JaLearnedEntry>| {
@@ -763,7 +762,6 @@ pub fn read_store_learned(dir: &Path) -> Vec<JaLearnedEntry> {
 /// so `sebtype_sync.py` stays backward-compatible with v0.3.x Android & Windows peers.
 /// Returns `Ok(None)` when no learned or forgotten state exists yet; returns `Ok(Some(LEARNED_HEADER))`
 /// after Forget so the next sync clears the server copy.
-#[cfg_attr(windows, allow(dead_code))]
 pub fn export_learned_as_mozc_txt(dir: &Path) -> io::Result<Option<String>> {
     let has_any = dir.join(JA_LEARNED_TSV).is_file()
         || dir.join(JA_LEARNED_WAL).is_file()
@@ -814,7 +812,6 @@ pub fn export_learned_as_mozc_txt(dir: &Path) -> io::Result<Option<String>> {
     Ok(Some(out))
 }
 
-#[cfg_attr(windows, allow(dead_code))]
 fn collect_dir_files(dir: &Path, exts: &[&str]) -> io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     let entries = match fs::read_dir(dir) {
@@ -844,7 +841,6 @@ fn collect_dir_files(dir: &Path, exts: &[&str]) -> io::Result<Vec<PathBuf>> {
 
 /// Synced peer learned snapshots inside `<ja_dir>/ja_learned/*.{tsv,txt}` and `<ja_dir>/mozc_learned/*.txt`.
 /// Propagates directory enumeration errors so unreadable sync trees fail closed before deletion.
-#[cfg_attr(windows, allow(dead_code))]
 pub fn store_synced_snapshots(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut out = collect_dir_files(&dir.join(JA_LEARNED_DIR), &["tsv", "txt"])?;
     out.extend(collect_dir_files(&dir.join(OTHERS_LEARNED), &["txt"])?);
@@ -854,13 +850,11 @@ pub fn store_synced_snapshots(dir: &Path) -> io::Result<Vec<PathBuf>> {
 
 /// Synced peer learned snapshots inside `<bridge_mozc>/mozc_learned/*.txt`.
 /// Propagates directory enumeration errors so unreadable sync trees fail closed before deletion.
-#[cfg_attr(windows, allow(dead_code))]
 pub fn bridge_learned_snapshots(bridge_mozc: &Path) -> io::Result<Vec<PathBuf>> {
     collect_dir_files(&bridge_mozc.join(OTHERS_LEARNED), &["txt"])
 }
 
 /// Returns how many learned sources currently hold data (live own entries, WAL, bigrams, or peer snapshots).
-#[cfg_attr(windows, allow(dead_code))]
 pub fn store_learned_count(dir: &Path, bridge_snaps: &[PathBuf]) -> io::Result<usize> {
     let mut n = store_synced_snapshots(dir)?.len() + bridge_snaps.len();
     if !read_store_learned(dir).is_empty() {
@@ -875,7 +869,6 @@ pub fn store_learned_count(dir: &Path, bridge_snaps: &[PathBuf]) -> io::Result<u
 /// Reads and validates per-device timestamps from on-disk synced snapshots (`ja_learned/*.{tsv,txt}`
 /// and `mozc_learned/*.txt`), propagating snapshot read errors so callers can fail closed before
 /// invoking destructive Forget operations. Empty snapshots (`max_t == 0`) are omitted.
-#[cfg_attr(windows, allow(dead_code))]
 pub fn read_snapshot_watermarks(snaps: &[PathBuf]) -> io::Result<BTreeMap<String, i64>> {
     let mut out: BTreeMap<String, i64> = BTreeMap::new();
     for snap in snaps {
@@ -915,7 +908,6 @@ pub fn read_snapshot_watermarks(snaps: &[PathBuf]) -> io::Result<BTreeMap<String
 
 /// Persists pre-validated per-device watermarks into `ja_learned.forgotten`.
 /// Returns `Ok(true)` only when at least one device watermark strictly increased.
-#[cfg_attr(windows, allow(dead_code))]
 pub fn write_snapshot_watermarks(dir: &Path, incoming: &BTreeMap<String, i64>) -> io::Result<bool> {
     if incoming.is_empty() {
         return Ok(false);
@@ -948,10 +940,41 @@ pub fn write_snapshot_watermarks(dir: &Path, incoming: &BTreeMap<String, i64>) -
 /// Persists per-device watermarks from on-disk synced snapshots (`ja_learned/*.{tsv,txt}` and
 /// `mozc_learned/*.txt`) into `ja_learned.forgotten`, propagating snapshot read errors.
 /// Returns `Ok(true)` when `ja_learned.forgotten` was updated.
-#[cfg_attr(windows, allow(dead_code))]
+#[allow(dead_code)]
 pub fn record_snapshot_watermarks(dir: &Path, snaps: &[PathBuf]) -> io::Result<bool> {
     let incoming = read_snapshot_watermarks(snaps)?;
     write_snapshot_watermarks(dir, &incoming)
+}
+
+/// Fail-closed Japanese Forget shared by Linux (D-Bus `Forget("ja")`) and Windows (`sebtype-server.exe /forget:ja`).
+/// Reads and validates all on-disk peer snapshots (`ja_learned/*`, `mozc_learned/*`, and `sync-bridge/mozc/mozc_learned/*`)
+/// BEFORE invoking `run_forget`, persists the validated watermarks afterwards, removes stale snapshots and the bridge
+/// upload copy, and invokes `reload` if any watermark strictly increased.
+pub fn forget_with(
+    dir: &Path,
+    bridge_mozc: &Path,
+    run_forget: impl FnOnce() -> io::Result<()>,
+    reload: impl FnOnce(),
+) -> io::Result<usize> {
+    let bridge = bridge_learned_snapshots(bridge_mozc)?;
+    let snaps = store_synced_snapshots(dir)?;
+    let mut all_snaps = snaps.clone();
+    all_snaps.extend(bridge.iter().cloned());
+    let snap_wms = read_snapshot_watermarks(&all_snaps)?;
+    let n = store_learned_count(dir, &bridge)?;
+    run_forget()?;
+    let wm_updated = write_snapshot_watermarks(dir, &snap_wms)?;
+    for p in &snaps {
+        crate::rime::remove_if_present(p)?;
+    }
+    for p in &bridge {
+        crate::rime::remove_if_present(p)?;
+    }
+    crate::rime::remove_if_present(&bridge_mozc.join(LEARNED))?;
+    if wm_updated {
+        reload();
+    }
+    Ok(n)
 }
 
 /// Deletes SebType's native Japanese learned files when no engine process is running, persisting
@@ -1408,6 +1431,110 @@ mod tests {
         fs::write(&snap, LEARNED_HEADER).unwrap();
         assert!(!record_snapshot_watermarks(&d, std::slice::from_ref(&snap)).unwrap());
         assert!(!d.join(JA_LEARNED_FORGOTTEN).exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn forget_with_validates_snapshots_before_forgetting_and_cleans_bridge() {
+        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "target/test-tmp/ja-forget-with-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&d);
+        let ja_dir = d.join("japanese");
+        let bridge_mozc = d.join("sync-bridge").join("mozc");
+        fs::create_dir_all(ja_dir.join(OTHERS_LEARNED)).unwrap();
+        fs::create_dir_all(bridge_mozc.join(OTHERS_LEARNED)).unwrap();
+
+        fs::write(
+            ja_dir.join(JA_LEARNED_TSV),
+            format!("{JA_LEARNED_HEADER}きしゃ\t汽車\t2\t1700000010\t0\n"),
+        )
+        .unwrap();
+        let bad_snap = bridge_mozc.join(OTHERS_LEARNED).join("phone.txt");
+        fs::write(&bad_snap, [0xffu8, 0xfe, 0xfd]).unwrap();
+
+        // Fail-closed: corrupt bridge snapshot must abort BEFORE run_forget is ever called.
+        let mut called = false;
+        let err = forget_with(
+            &ja_dir,
+            &bridge_mozc,
+            || {
+                called = true;
+                Ok(())
+            },
+            || panic!("reload must not run on error"),
+        );
+        assert!(err.is_err());
+        assert!(!called, "run_forget must not run when snapshot validation fails");
+        assert!(ja_dir.join(JA_LEARNED_TSV).is_file());
+        assert!(bad_snap.is_file());
+
+        // Valid snapshots: run_forget runs, watermarks persist, snapshots + bridge mozc_learned.txt
+        // are removed, and reload is invoked because watermarks strictly increased.
+        fs::write(
+            &bad_snap,
+            format!("{LEARNED_HEADER}せいか\t聖火\t1700000800\n"),
+        )
+        .unwrap();
+        let store_snap = ja_dir.join(OTHERS_LEARNED).join("tablet.txt");
+        fs::write(
+            &store_snap,
+            format!("{LEARNED_HEADER}かんじ\t幹事\t1700000700\n"),
+        )
+        .unwrap();
+        let bridge_own_txt = bridge_mozc.join(LEARNED);
+        fs::write(&bridge_own_txt, format!("{LEARNED_HEADER}きしゃ\t汽車\t1700000010\n")).unwrap();
+
+        let mut reloaded = 0usize;
+        let count = forget_with(
+            &ja_dir,
+            &bridge_mozc,
+            || {
+                called = true;
+                forget_store(&ja_dir).map(|_| ())
+            },
+            || reloaded += 1,
+        )
+        .unwrap();
+        assert!(called);
+        assert!(count >= 3);
+        assert_eq!(reloaded, 1);
+        assert!(!bad_snap.exists());
+        assert!(!store_snap.exists());
+        assert!(!bridge_own_txt.exists());
+        let wm = parse_ja_forgotten(&fs::read_to_string(ja_dir.join(JA_LEARNED_FORGOTTEN)).unwrap());
+        assert_eq!(wm.devices.get("phone"), Some(&1_700_000_800));
+        assert_eq!(wm.devices.get("tablet"), Some(&1_700_000_700));
+
+        // Second forget with no snapshots does not spuriously reload.
+        forget_with(&ja_dir, &bridge_mozc, || Ok(()), || reloaded += 1).unwrap();
+        assert_eq!(reloaded, 1);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn windows_legacy_mozc_dir_prefers_locallow_then_localappdata() {
+        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "target/test-tmp/win-mozc-dir-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&d);
+        let low = d.join("LocalLow").join("Mozc");
+        let local = d.join("Local").join("Mozc");
+
+        // Neither exists -> defaults to LocalLow\Mozc
+        assert_eq!(legacy_mozc_dir_in(&low, &local), low);
+
+        // Empty LocalLow dir + populated Local dir -> picks Local\Mozc
+        fs::create_dir_all(&low).unwrap();
+        fs::create_dir_all(&local).unwrap();
+        fs::write(local.join("config1.db"), b"").unwrap();
+        assert_eq!(legacy_mozc_dir_in(&low, &local), local);
+
+        // Once LocalLow has user data, LocalLow\Mozc wins (matching windows/src/server.cpp)
+        fs::write(low.join("user_dictionary.db"), b"").unwrap();
+        assert_eq!(legacy_mozc_dir_in(&low, &local), low);
         fs::remove_dir_all(&d).unwrap();
     }
 }

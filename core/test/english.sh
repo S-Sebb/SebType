@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds core_test with the English engine (no Mozc) and runs it.
+# Builds core_test with the English engine and runs it.
 # GoogleTest and llama.cpp are fetched at pinned commits into the cache (linux/versions.sh).
 #
 #   core/test/english.sh
@@ -31,7 +31,7 @@ fi
 
 export JAVA_HOME=${JAVA_HOME:-$JDK21}  # for jni.h
 build=core/build/english
-cmake -S core -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSEBTYPE_MOZC=OFF -DSEBTYPE_ENGLISH=ON \
+cmake -S core -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSEBTYPE_ENGLISH=ON \
   -DLLAMA_DIR="$(engines/sebtype-lm/fetch-llama.sh)" -DCMAKE_PREFIX_PATH="$gtest/install"
 ninja -C $build -j "$BUILD_JOBS" core-test
 $build/core-test

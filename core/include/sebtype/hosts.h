@@ -113,34 +113,6 @@ struct JapaneseModelPaths {
 std::unique_ptr<Engine> withJapaneseModel(std::unique_ptr<Engine> base, const JapaneseModelPaths &paths,
                                           std::function<void()> ready);
 
-// 日本語: Mozc, which keeps the dictionary, learned words and settings in profileDir. It runs in this process
-// (#220, #233), from SebType's build of engines/mozc: libmozc.so on the phone, libsebtype-mozc.so in the
-// Fcitx5 add-on, sebtype-mozc.dll in sebtype-server.exe. One engine per process; makeMozc again after the
-// last one went (Core::stop) reads the profile's files again.
-struct MozcPaths {
-  std::string profileDir;  // Mozc's profile: ~/.mozc if it exists, else ~/.config/mozc on Linux
-  // The phone: Mozc's dictionary, a region of a file (the APK's uncompressed resource; length 0: all of it;
-  // empty on the PCs: the one built into the library), and Mozc set up for a touch keyboard.
-  std::string dataFile;
-  int64_t dataOffset = 0, dataLength = 0;
-  bool touch = false;
-  // Windows' server (#312): Mozc loads in its own thread (the engine is busy() meanwhile), after reading
-  // this file (sebtype-mozc.dll) through. Its first read after an install took seconds (a scan of the new
-  // file), and inside the system's loader that wait held every new thread of the process, so every app's
-  // request too. Empty: Mozc loads in makeMozc.
-  std::string preload;
-  // Windows' server (#674): a key goes without its suggestions, which were nearly all of its time in Mozc, and
-  // update() adds them once the app has the key's reply.
-  bool laterSuggestions = false;
-  // Windows' server (#721): startup and reload status (ready with elapsed time, or load/open failure), called
-  // from the loading thread when preload is set, else from the caller's thread. Empty: silent.
-  std::function<void(const std::string &)> log;
-};
-std::unique_ptr<Engine> makeMozc(const MozcPaths &paths);
-// The phone's user dictionaries: a file in any format Mozc imports (Mozc, MS-IME, ATOK, Kotoeri), as a
-// serialized mozc.user_dictionary.UserDictionary; entries Mozc can't read are skipped.
-std::string importMozcUserDictionary(std::string_view text);
-
 // English on the phone (#244): pristine AOSP LatinIME's decoder (engines/latinime) finds the words near the
 // letters typed, SebType's model (engines/sebtype-lm) ranks them, decides what a space corrects and predicts the
 // next words. The PCs keep plain English (their factories return no English engine).

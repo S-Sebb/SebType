@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds core_test with SebType's Chinese model around a stand-in engine (no Mozc) and runs it, on
+# Builds core_test with SebType's Chinese model around a stand-in engine and runs it, on
 # yanglab16 in the pinned Fedora container, for its OpenCC. llama.cpp and GoogleTest are fetched at pinned
 # commits into the cache (linux/versions.sh).
 #
@@ -32,7 +32,7 @@ RUN dnf -y install $extra && dnf clean all" >/dev/null
 fi
 
 build=$TASK_OUT/core-chinese-build-$(pwd -P | sha256sum | head -c 8)
-cmake -S core -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSEBTYPE_MOZC=OFF -DSEBTYPE_CHINESE_MODEL=ON \
+cmake -S core -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSEBTYPE_CHINESE_MODEL=ON \
   -DLLAMA_DIR="$LLAMA_DIR"
 ninja -C "$build" -j "$BUILD_JOBS" core-test
 "$build/core-test" ${1:+--gtest_filter="$1"}

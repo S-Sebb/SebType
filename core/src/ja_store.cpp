@@ -32,10 +32,13 @@ std::string pathToUtf8(const fs::path &p) {
 }
 
 bool readFileToString(const fs::path &p, std::string &out) {
+  std::error_code ec;
+  if (fs::is_directory(p, ec)) return false;
   std::ifstream f(p, std::ios::binary);
   if (!f) return false;
   std::ostringstream ss;
   ss << f.rdbuf();
+  if (f.bad()) return false;
   out = ss.str();
   return true;
 }
@@ -43,7 +46,8 @@ bool readFileToString(const fs::path &p, std::string &out) {
 bool atomicWriteFile(const fs::path &p, std::string_view data) {
   std::error_code ec;
   fs::create_directories(p.parent_path(), ec);
-  const fs::path tmp = p.string() + ".tmp";
+  fs::path tmp = p;
+  tmp += ".tmp";
   {
     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
     if (!f) return false;
@@ -370,6 +374,7 @@ bool parseProtoFields(std::string_view b, std::vector<ProtoField> &out) {
 
 std::vector<JaLearnedEntry> JaStore::parseLearnedTsv(std::string_view content) {
   std::vector<JaLearnedEntry> out;
+  if (content.starts_with("\xEF\xBB\xBF")) content.remove_prefix(3);
   if (content.starts_with(kHeader)) content.remove_prefix(kHeader.size());
   while (!content.empty()) {
     const size_t nl = content.find('\n');
@@ -392,6 +397,7 @@ std::vector<JaLearnedEntry> JaStore::parseLearnedTsv(std::string_view content) {
 
 std::vector<JaLearnedEntry> JaStore::parseMozcLearnedTxt(std::string_view content) {
   std::vector<JaLearnedEntry> out;
+  if (content.starts_with("\xEF\xBB\xBF")) content.remove_prefix(3);
   if (!content.starts_with(kMozcLearnedHeader)) return out;
   content.remove_prefix(kMozcLearnedHeader.size());
   while (!content.empty()) {
@@ -428,6 +434,7 @@ std::string JaStore::formatLearnedTsv(const std::vector<JaLearnedEntry> &entries
 
 JaForgottenState JaStore::parseForgotten(std::string_view content) {
   JaForgottenState st;
+  if (content.starts_with("\xEF\xBB\xBF")) content.remove_prefix(3);
   bool first = true;
   while (!content.empty()) {
     const size_t nl = content.find('\n');
@@ -619,6 +626,7 @@ void JaStore::loadMigratedPrefs() {
   std::string sbuf;
   if (!readFileToString(pathFromUtf8(userDir_) / "ja_migrated.stamp", sbuf)) return;
   std::string_view v(sbuf);
+  if (v.starts_with("\xEF\xBB\xBF")) v.remove_prefix(3);
   while (!v.empty()) {
     const size_t nl = v.find('\n');
     std::string_view line = nl == std::string_view::npos ? v : v.substr(0, nl);
@@ -645,12 +653,19 @@ void JaStore::migrateFromLegacyMozc() {
 
   // 1. Migrate mozc_learned.forgotten
   JaForgottenState fstate;
-  std::string fbuf;
-  if (readFileToString(mdir / "mozc_learned.forgotten", fbuf)) {
-    fstate = parseForgotten(fbuf);
-    if (!fs::exists(udir / "ja_learned.forgotten", ec)) {
-      allOk &= atomicWriteFile(udir / "ja_learned.forgotten", formatForgotten(fstate));
+  const fs::path legacyForgotten = mdir / "mozc_learned.forgotten";
+  if (std::error_code fec; fs::exists(legacyForgotten, fec)) {
+    std::string fbuf;
+    if (!readFileToString(legacyForgotten, fbuf)) {
+      allOk = false;
+    } else {
+      fstate = parseForgotten(fbuf);
+      if (!fs::exists(udir / "ja_learned.forgotten", ec)) {
+        allOk &= atomicWriteFile(udir / "ja_learned.forgotten", formatForgotten(fstate));
+      }
     }
+  } else if (fec) {
+    allOk = false;
   }
 
   // 2. Migrate this device's own mozc_learned.txt into ja_learned.tsv (never merge remote devices
@@ -658,69 +673,94 @@ void JaStore::migrateFromLegacyMozc() {
   // commit counts on sync!). Instead, preserve each remote mozc_learned/<dev>.txt as a per-device file
   // under userDir/mozc_learned/<dev>.txt so reload() applies its own device watermark cleanly.
   if (!fs::exists(udir / "ja_learned.tsv", ec)) {
-    std::string lbuf;
-    if (readFileToString(mdir / "mozc_learned.txt", lbuf)) {
-      std::map<std::pair<std::string, std::string>, JaLearnedEntry> localMerged;
-      for (const auto &e : parseMozcLearnedTxt(lbuf)) {
-        if (fstate.here > 0 && e.lastTime <= fstate.here) continue;
-        auto key = std::make_pair(e.reading, e.surface);
-        auto it = localMerged.find(key);
-        if (it == localMerged.end()) {
-          localMerged.emplace(std::move(key), e);
-        } else {
-          it->second.commits += e.commits;
-          it->second.lastTime = std::max(it->second.lastTime, e.lastTime);
+    const fs::path legacyLearned = mdir / "mozc_learned.txt";
+    if (std::error_code lec; fs::exists(legacyLearned, lec)) {
+      std::string lbuf;
+      if (!readFileToString(legacyLearned, lbuf)) {
+        allOk = false;
+      } else {
+        std::map<std::pair<std::string, std::string>, JaLearnedEntry> localMerged;
+        for (const auto &e : parseMozcLearnedTxt(lbuf)) {
+          if (fstate.here > 0 && e.lastTime <= fstate.here) continue;
+          auto key = std::make_pair(e.reading, e.surface);
+          auto it = localMerged.find(key);
+          if (it == localMerged.end()) {
+            localMerged.emplace(std::move(key), e);
+          } else {
+            it->second.commits += e.commits;
+            it->second.lastTime = std::max(it->second.lastTime, e.lastTime);
+          }
+        }
+        if (!localMerged.empty()) {
+          std::vector<JaLearnedEntry> list;
+          list.reserve(localMerged.size());
+          for (const auto &[_, e] : localMerged) list.push_back(e);
+          allOk &= atomicWriteFile(udir / "ja_learned.tsv", formatLearnedTsv(list));
         }
       }
-      if (!localMerged.empty()) {
-        std::vector<JaLearnedEntry> list;
-        list.reserve(localMerged.size());
-        for (const auto &[_, e] : localMerged) list.push_back(e);
-        allOk &= atomicWriteFile(udir / "ja_learned.tsv", formatLearnedTsv(list));
-      }
+    } else if (lec) {
+      allOk = false;
     }
   }
   const fs::path othersDir = mdir / "mozc_learned";
   if (fs::is_directory(othersDir, ec)) {
     const fs::path dstOthers = udir / "mozc_learned";
-    for (const auto &de : fs::directory_iterator(othersDir, ec)) {
+    std::error_code oec;
+    for (const auto &de : fs::directory_iterator(othersDir, oec)) {
       if (!de.is_regular_file() || de.path().extension() != ".txt") continue;
       const fs::path dstFile = dstOthers / de.path().filename();
       if (fs::exists(dstFile, ec)) continue;
       std::string obuf;
-      if (readFileToString(de.path(), obuf)) {
+      if (!readFileToString(de.path(), obuf)) {
+        allOk = false;
+      } else {
         allOk &= atomicWriteFile(dstFile, obuf);
       }
     }
+    if (oec) allOk = false;
   }
 
   // 3. Migrate user_dictionary.db (zero-dependency protobuf wire reader)
-  std::string udb;
-  if (readFileToString(mdir / "user_dictionary.db", udb) && !udb.empty()) {
-    const auto dicts = parseMozcUserDictionaryDb(udb);
-    std::string myLines;
-    std::string importedLines;
-    for (const auto &d : dicts) {
-      const bool isOurs = (d.name == "SebType" || d.name == "SebType sync");
-      std::string &dst = isOurs ? myLines : importedLines;
-      for (const auto &w : d.entries) {
-        dst += sanitizeField(w.reading) + "\t" + sanitizeField(w.surface) + "\t" + std::to_string(w.posType);
-        if (!w.comment.empty()) dst += "\t" + sanitizeField(w.comment);
-        dst.push_back('\n');
+  const fs::path legacyUdb = mdir / "user_dictionary.db";
+  if (std::error_code uec; fs::exists(legacyUdb, uec)) {
+    std::string udb;
+    if (!readFileToString(legacyUdb, udb)) {
+      allOk = false;
+    } else if (!udb.empty()) {
+      const auto dicts = parseMozcUserDictionaryDb(udb);
+      std::string myLines;
+      std::string importedLines;
+      for (const auto &d : dicts) {
+        const bool isOurs = (d.name == "SebType" || d.name == "SebType sync");
+        std::string &dst = isOurs ? myLines : importedLines;
+        for (const auto &w : d.entries) {
+          dst += sanitizeField(w.reading) + "\t" + sanitizeField(w.surface) + "\t" + std::to_string(w.posType);
+          if (!w.comment.empty()) dst += "\t" + sanitizeField(w.comment);
+          dst.push_back('\n');
+        }
+      }
+      if (!myLines.empty() && !fs::exists(udir / "ja_my_words.tsv", ec)) {
+        allOk &= atomicWriteFile(udir / "ja_my_words.tsv", myLines);
+      }
+      if (!importedLines.empty() && !fs::exists(udir / "ja_imported" / "mozc_migrated.tsv", ec)) {
+        allOk &= atomicWriteFile(udir / "ja_imported" / "mozc_migrated.tsv", importedLines);
       }
     }
-    if (!myLines.empty() && !fs::exists(udir / "ja_my_words.tsv", ec)) {
-      allOk &= atomicWriteFile(udir / "ja_my_words.tsv", myLines);
-    }
-    if (!importedLines.empty() && !fs::exists(udir / "ja_imported" / "mozc_migrated.tsv", ec)) {
-      allOk &= atomicWriteFile(udir / "ja_imported" / "mozc_migrated.tsv", importedLines);
-    }
+  } else if (uec) {
+    allOk = false;
   }
 
   // 4. Read config1.db space_character_form and persist in stamp so it survives restart
-  std::string cfg;
-  if (readFileToString(mdir / "config1.db", cfg) && !cfg.empty()) {
-    migratedHalfWidthSpace_ = parseMozcConfigHalfWidthSpace(cfg);
+  const fs::path legacyCfg = mdir / "config1.db";
+  if (std::error_code cec; fs::exists(legacyCfg, cec)) {
+    std::string cfg;
+    if (!readFileToString(legacyCfg, cfg)) {
+      allOk = false;
+    } else if (!cfg.empty()) {
+      migratedHalfWidthSpace_ = parseMozcConfigHalfWidthSpace(cfg);
+    }
+  } else if (cec) {
+    allOk = false;
   }
 
   if (!allOk) return;  // Leave stamp unwritten so a transient/obstructed write retries cleanly next start!
@@ -733,6 +773,13 @@ void JaStore::migrateFromLegacyMozc() {
 }
 
 void JaStore::reload() {
+  // Flush dirty in-memory bigrams before clearing so reloads never drop unsaved transition learning.
+  // If flushing fails (e.g. transient disk error), preserve the dirty bigrams in memory and merge back.
+  if (bigramsDirty_ && !userDir_.empty()) saveBigrams();
+  std::map<std::string, std::map<std::string, BigramVal>> pendingBigrams;
+  const bool keepPendingBigrams = bigramsDirty_;
+  if (keepPendingBigrams) pendingBigrams = std::move(bigrams_);
+
   own_.clear();
   synced_.clear();
   forgotten_ = {};
@@ -742,6 +789,10 @@ void JaStore::reload() {
   walWrites_ = 0;
 
   if (userDir_.empty()) {
+    if (keepPendingBigrams) {
+      bigrams_ = std::move(pendingBigrams);
+      bigramsDirty_ = true;
+    }
     rebuildIndex();
     return;
   }
@@ -786,7 +837,9 @@ void JaStore::reload() {
       std::string sbuf;
       if (!readFileToString(de.path(), sbuf)) continue;
       const std::string dev = pathToUtf8(de.path().stem());
-      auto parsed = (ext == ".tsv" || sbuf.starts_with(kHeader)) ? parseLearnedTsv(sbuf) : parseMozcLearnedTxt(sbuf);
+      std::string_view sv(sbuf);
+      if (sv.starts_with("\xEF\xBB\xBF")) sv.remove_prefix(3);
+      auto parsed = (ext == ".tsv" || sv.starts_with(kHeader)) ? parseLearnedTsv(sbuf) : parseMozcLearnedTxt(sbuf);
       synced_[dev] = std::move(parsed);
     }
   }
@@ -804,6 +857,16 @@ void JaStore::reload() {
   // 4. Static user dictionaries & bigrams
   loadUserWordFiles();
   loadBigrams();
+  if (keepPendingBigrams) {
+    for (const auto &[prev, nexts] : pendingBigrams) {
+      for (const auto &[next, val] : nexts) {
+        auto &dst = bigrams_[prev][next];
+        dst.commits = std::max(dst.commits, val.commits);
+        dst.lastTime = std::max(dst.lastTime, val.lastTime);
+      }
+    }
+    bigramsDirty_ = true;
+  }
   rebuildIndex();
 }
 
@@ -845,6 +908,7 @@ void JaStore::loadBigrams() {
   std::string buf;
   if (!readFileToString(pathFromUtf8(userDir_) / "ja_bigrams.tsv", buf)) return;
   std::string_view v(buf);
+  if (v.starts_with("\xEF\xBB\xBF")) v.remove_prefix(3);
   while (!v.empty()) {
     const size_t nl = v.find('\n');
     std::string_view line = nl == std::string_view::npos ? v : v.substr(0, nl);
@@ -1046,7 +1110,7 @@ void JaStore::forget() {
     auto rmFile = [&](const fs::path &p) {
       if (fs::exists(p, ec)) {
         fs::remove(p, ec);
-        if (ec && forgetError_.empty()) forgetError_ = "failed to remove " + p.string() + ": " + ec.message();
+        if (ec && forgetError_.empty()) forgetError_ = "failed to remove " + pathToUtf8(p) + ": " + ec.message();
       }
     };
     rmFile(udir / "ja_learned.tsv");

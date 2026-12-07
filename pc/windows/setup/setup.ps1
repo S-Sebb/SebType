@@ -287,7 +287,7 @@ if ('ja' -in $want) {
     if (-not (Test-Path (Join-Path $PSScriptRoot $asset))) { throw "$asset isn't installed next to setup.ps1" }
   }
   New-Item -ItemType Directory -Force $JaUser | Out-Null
-  if (((Test-Path $MozcUser) -or (Test-Path $MozcLocal)) -and -not (Test-Path (Join-Path $JaUser 'ja_migrated.stamp'))) {
+  if (((Test-Path $MozcUser) -or (Test-Path $MozcLocal)) -and -not (Test-Path (Join-Path $JaUser 'ja_migrated.stamp')) -and -not (Test-Path (Join-Path $JaUser '.mozc-migrated'))) {
     $redeploy = $true
   }
 }
@@ -348,11 +348,7 @@ if ('zh' -in $removed) {
 if ('ja' -in $removed) {
   Stop-Server
   Stop-Mozc
-  # Until Stage 4d switches Windows Configurator sync to %APPDATA%\SebType\japanese, --sync-before-removal
-  # does not upload native Japanese stores; keep non-empty $JaUser in $Unsynced when sync is enabled so
-  # uninstalling never drops unsynced native Japanese learning.
-  $jaHasData = (Test-Path $JaUser) -and [bool](Get-ChildItem $JaUser -Force | Select-Object -First 1)
-  $words = Remove-Words $JaUser 'Japanese' ($unsent -or ($hasSync -and $jaHasData))
+  $words = Remove-Words $JaUser 'Japanese'
   if ($state.PSObject.Properties['MozcBackup']) {
     if ($state.MozcBackup) {
       $mozcWords = Remove-Words $MozcUser 'Mozc'

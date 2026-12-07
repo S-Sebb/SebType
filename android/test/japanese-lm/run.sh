@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# The Japanese harness (#565): runs the Mozc baseline (mozc-pc and mozc-touch, plus any additional
+# The Japanese harness (#565): runs SebType's native Japanese stacks (default: ja-pc and ja-touch, or any
 # stacks passed via SEBTYPE_JA_STACKS) on every held-out set in sets/, twice (run1 and run2), verifies
 # strict 0-diff reproducibility and latency stability (score.py --compare), generates the comparison
-# table (score.py --table), and runs the quality bar check when a candidate stack is present.
+# table (score.py --table), and runs the quality bar check when a baseline stack (ref / saved Mozc summary) is present.
 #
-#   [ISSUE=565] [SEBTYPE_JA_STACKS="mozc-pc mozc-touch"] android/test/japanese-lm/run.sh
+#   [ISSUE=565] [SEBTYPE_JA_STACKS="ja-pc ja-touch"] android/test/japanese-lm/run.sh
 #
 # Writes one line per check to ~/scratch/SebType/<issue>/test-japanese-lm-results.txt, the Markdown
 # table to japanese/table.md next to it, and logs/outputs to japanese/run1/ and japanese/run2/.
@@ -30,7 +30,7 @@ for s in "${required_sets[@]}"; do
   [[ -s $here/sets/$s.tsv ]] || { echo "preflight: $here/sets/$s.tsv missing (make_sets.py makes it)"; exit 1; }
 done
 
-read -ra stacks <<< "${SEBTYPE_JA_STACKS:-mozc-pc mozc-touch ja-pc ja-touch}"
+read -ra stacks <<< "${SEBTYPE_JA_STACKS:-ja-pc ja-touch}"
 
 bench() {
   timeout 18000 "$here/bench.sh" "$1" "${stacks[@]}"
@@ -71,13 +71,13 @@ if [[ -s $s1 && -s $s2 ]]; then
       result FAIL "bar-$label" "run1: $m1 miss ($out/japanese/bar-$label.txt), run2: $m2 miss ($out/japanese/bar-$label-run2.txt)"
     fi
   }
-  if [[ " ${stacks[*]} " == *" ja-pc "* ]]; then
+  if [[ " ${stacks[*]} " == *" ja-pc "* && " ${stacks[*]} " == *" mozc-pc "* ]]; then
     check_bar pc ja-pc mozc-pc
   fi
-  if [[ " ${stacks[*]} " == *" ja-touch "* ]]; then
+  if [[ " ${stacks[*]} " == *" ja-touch "* && " ${stacks[*]} " == *" mozc-touch "* ]]; then
     check_bar touch ja-touch mozc-touch
   fi
-  if [[ " ${stacks[*]} " == *" ja-core "* ]]; then
+  if [[ " ${stacks[*]} " == *" ja-core "* && ( " ${stacks[*]} " == *" ref "* || " ${stacks[*]} " == *" mozc-pc "* || " ${stacks[*]} " == *" mozc-touch "* ) ]]; then
     bar1=0 bar2=0
     python3 -I "$here/score.py" --bar "$s1" > "$out/japanese/bar.txt" || bar1=$?
     python3 -I "$here/score.py" --bar "$s2" > "$out/japanese/bar2.txt" || bar2=$?

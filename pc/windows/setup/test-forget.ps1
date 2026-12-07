@@ -8,13 +8,10 @@ command:
 Keys go to TSF's keystroke manager in TsfHost.cs's field, as test-private.ps1's. In 中文 (shishi) and 日本語
 (kisha) the 4th candidate is picked, and is then first: learned. The Configurator's Forget for both
 (sebtype-configurator.exe --forget zh, ja: its own code without its window) then comes while both engines are
-open, Mozc with its history in memory only (it saves every few minutes), and Mozc's DLL held 8 s at its next read (as an antivirus scan
-holds it). The first candidate must be the original one again at once, and after the server restarts (/quit
+open. The first candidate must be the original one again at once, and after the server restarts (/quit
 saves, and the next key starts a new one); the same for 日本語's prediction (Tab after きし no longer suggests
-the word picked: Mozc's history.db) and a character form it learned (a digit's width, kept for the whole
-process). Forget zh runs while a sync's deploy waits for idle typing (#373) and must answer before it;
-Forget ja must still be going while Mozc's DLL is held. Results: one line per check in <Out>\forget-results.txt; exit 0 only
-if all pass.
+the word picked). Forget zh runs while a sync's deploy waits for idle typing (#373) and must answer before it.
+Results: one line per check in <Out>\forget-results.txt; exit 0 only if all pass.
 #>
 param([string]$Out = "$env:USERPROFILE\scratch\SebType\375")
 $ErrorActionPreference = 'Stop'
@@ -47,7 +44,7 @@ function Lang($lang) {
   if ($lang -eq 'zh') { $tsf::Activate(0x804, $clsid, [Guid]'{8AA7DDAC-A4B8-4437-9C0B-8698879EC987}') }
   else { $tsf::Activate(0x411, $clsid, [Guid]'{B148FB02-C235-45D6-996C-672C783ECD48}') }
   $tsf::Settle(500); $tsf::Clear()
-  # Until its engine takes keys: the first key starts the server, and Mozc loads in the background.
+  # Until its engine takes keys: the first key starts the server.
   for ($i = 0; $i -lt 120; $i++) {
     $taken = $tsf::Key([byte][char]'N'); $tsf::Settle(200); $null = $tsf::Key(0x1B); $tsf::Settle(200); $tsf::Clear()
     if ($taken) { return }
@@ -60,11 +57,7 @@ $words = @{  # the first candidate, and the fourth picked
   zh = { Typed s h i s h i space }, { Typed s h i s h i 4 }
   ja = { Typed k i s h a space Return }, { Typed k i s h a space space space space Return }
 }
-function Predicted { Typed k i s i Tab Return }  # Mozc's first prediction for きし
-function DigitForm($d) {  # Mozc's first candidate for a digit: its learned width for all digits
-  $t = Typed $d space Return
-  if ($t -eq "$d") { 'half' } elseif ($t -eq [string][char](0xFF10 + [int]"$d")) { 'full' } else { "'$t'" }
-}
+function Predicted { Typed k i s i Tab Return }  # first prediction for きし
 function StartForget($lang) {  # Privacy's Forget, without its window
   Start-Process -PassThru -WindowStyle Hidden "$env:ProgramFiles\SebType\sebtype-configurator.exe" '--forget', $lang
 }
@@ -94,28 +87,10 @@ try {
     if ($predicted -eq $picked -or $now -ne $picked) { throw "きし predicted '$predicted', after '$picked' '$now'" }
     "きし predicted '$predicted', then '$now'"
   }
-  # Digits each in a width of their own, none typed twice (or the history would choose).
-  $base = DigitForm 3
-  $other = @{ half = 'full'; full = 'half' }[$base]
-  Check 'ja-learns-character-form' {
-    for ($i = 1; $i -le 8 -and $learned -ne $other; $i++) {
-      $keys = @('2') + @('space') * $i + @('Return')
-      $t = Typed @keys
-      $learned = if ($t -eq '2') { 'half' } elseif ($t -eq [string][char]0xFF12) { 'full' } else { '?' }
-    }
-    $now = DigitForm 5
-    if ($now -ne $other) { throw "3 is $base, then 5 is $now after 2 in $other width" }
-    "3 is $base, 5 $now after 2 in $other width"
-  }
-  function JaForgotten($phase, $digit) {
+  function JaForgotten($phase) {
     Check "ja-prediction-forgotten-$phase" {
       $now = Predicted
       if (-not $now -or $now -eq $picked) { throw "きし predicted '$now', want not '$picked'" }
-      $now
-    }
-    Check "ja-character-form-forgotten-$phase" {
-      $now = DigitForm $digit
-      if ($now -ne $base) { throw "$digit is $now, want $base" }
       $now
     }
   }
@@ -135,17 +110,8 @@ try {
     'sebtype-configurator --forget zh returned 0 while a deploy waited for idle typing'
   }
   Check 'configurator-forgets-ja' {
-    # Mozc's next read of its DLL held 8 s, as an antivirus scan holds it (TsfHost.cs's SlowOpen): Forget,
-    # which reloads Mozc in the background, must still be going while it is held, and answer after.
-    if (-not [SlowOpen]::Hold("$env:ProgramFiles\SebType\sebtype-mozc.dll", 8000)) { throw 'no oplock on the DLL' }
-    $p = StartForget ja
-    for ($i = 0; $i -lt 600 -and -not [SlowOpen]::AskedAt; $i++) { Start-Sleep -Milliseconds 100 }
-    if (-not [SlowOpen]::AskedAt) { Finished $p '--forget ja'; throw "Mozc's DLL was never read again" }
-    Start-Sleep 2
-    if ($p.HasExited) { throw "--forget ja returned (exit $($p.ExitCode)) while Mozc's DLL was held" }
-    Finished $p '--forget ja'
-    $held = ([Environment]::TickCount - [SlowOpen]::AskedAt) / 1000
-    "sebtype-configurator --forget ja still going 2 s into the 8 s hold of Mozc's DLL, returned 0 after $([int]$held) s"
+    Finished (StartForget ja) '--forget ja'
+    'sebtype-configurator --forget ja returned 0'
   }
   foreach ($lang in 'zh', 'ja') {
     Check "$lang-forgotten-while-typing" {
@@ -155,7 +121,7 @@ try {
       $t
     }
   }
-  JaForgotten while-typing 6
+  JaForgotten while-typing
   $p = Start-Process -PassThru -WindowStyle Hidden $server '/quit'
   $null = $p.WaitForExit(30000)
   Start-Sleep 3  # the old server saves and exits
@@ -167,7 +133,7 @@ try {
       $t
     }
   }
-  JaForgotten after-restart 7
+  JaForgotten after-restart
 } finally {
   $tsf::Stop()
   Copy-Item "$env:TEMP\rime.sebtype\server.log" $Out -ErrorAction SilentlyContinue

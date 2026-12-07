@@ -2,12 +2,10 @@
 
 One C++ library for every platform's frontend (#190): it hosts SebType's own zero-GPL Chinese engines
 (`src/pinyin.cpp` over `data/chinese/zh.dict`, #564; optional Wubi 86 `src/wubi.cpp` over
-`data/wubi/wb86.dict`, #738), Mozc for 日本語 (`src/mozc.cpp`), and, for the phone, SebType's English
-(`src/english.cpp`, #244); on the PCs English passes through. Mozc's session handler runs in the frontend's own process (`src/mozc_inprocess.cpp`, behind
-`src/mozc_transport.h`), through the C interface in `src/sebtype_mozc.h`; `SEBTYPE_MOZC_LIB` names the
-library that exports it, built from `engines/mozc/src/sebtype`: `libsebtype-mozc.so` on Linux,
-`sebtype-mozc.dll` on Windows, and the phone's `libmozc.so` (#233). The transport saves Mozc's learned words
-after a commit, at most every 180 s, and when it closes. It owns what SebType's languages share:
+`data/wubi/wb86.dict`, #738), SebType's own zero-GPL Japanese Kana-Kanji engine (`src/japanese.cpp` over
+`data/japanese/ja.dict`, with learned-word and My-words store in `src/ja_store.cpp`, #565), and, for the
+phone, SebType's English (`src/english.cpp`, #244); on the PCs English passes through. It owns what
+SebType's languages share:
 
 - the languages and switching: Win+Space (home ⇄ the last other language; Windows keeps its own switcher), the Shift tap for English
   letters, Ctrl+Shift+F for 简/繁 and Alt+` for あ ⇄ ア (`src/core.cpp`);
@@ -34,7 +32,7 @@ for the text before the cursor (`Engine::setContext`) and announced through the 
 model has loaded, the dictionaries' word pairs stand in. Learned words go to AOSP's user-history dictionary in
 the user folder (none when learning is off), offensive words are never suggested or learned, a word after "@"
 lists e-mail domains, and punctuation after a picked word joins it (#39). CMake builds it with
-`-DSEBTYPE_ENGLISH=ON` (`-DSEBTYPE_MOZC=OFF` leaves out Mozc).
+`-DSEBTYPE_ENGLISH=ON`.
 
 ## 中文's model
 
@@ -69,26 +67,35 @@ model's list from Fcitx5's loop when `ready` comes; Windows' text service, acros
 (`Op::Refresh`) every 16 ms while the reply says `Engine::updating()`. `chinese.gguf` ships in the RPM
 (`/usr/share/sebtype`) and beside `sebtype-server.exe`.
 
+## 日本語's model
+
+`src/japanese_model.cpp` (`withJapaneseModel` in `include/sebtype/hosts.h`, `-DSEBTYPE_JAPANESE_MODEL=ON`,
+#565) wraps `KanaKanjiEngine` (`src/japanese.cpp` + `data/japanese/ja.dict`) with SebType's Japanese language
+model (`engines/sebtype-lm/japanese.gguf`, `ja_lm`). The dictionary lattice returns candidates immediately; on
+a worker thread the model reranks whole-clause conversions and predicts next phrases, announcing updates
+through the `ready` callback. User learned words, bigrams, My words, and one-time legacy Mozc migration live
+in `JaStore` (`src/ja_store.cpp`).
+
 ## Tests
 
 `test/core_test.cpp` checks the riskiest paths with stand-in engines: language switching, the Shift tap,
-简/繁, あ ⇄ ア, the popups and paging 6 to a page, the touch paths and both `commitOnSwitch` values. `test/pinyin_test.cpp`
-and `test/wubi_test.cpp` test SebType's Pinyin and Wubi 86 engines, stores, and CRDT sync merge. `linux/build.sh` runs them in its container on every
-build (`%check` in `linux/sebtype.spec`), with 中文's model. Built with English, it also tests the English engine on the real
+简/繁, あ ⇄ ア, the popups and paging 6 to a page, the touch paths and both `commitOnSwitch` values. `test/pinyin_test.cpp`,
+`test/wubi_test.cpp`, `test/japanese_test.cpp`, and `test/japanese_model_test.cpp` test SebType's Pinyin,
+Wubi 86, and Japanese engines, stores, and models. `linux/build.sh` runs them in its container on every
+build (`%check` in `linux/sebtype.spec`), with 中文's and 日本語's models. Built with English, it also tests the English engine on the real
 dictionary and model: `test/english.sh` builds and runs that. The English harness
 (`android/test/english/run.sh`) measures its quality against today's keyboard. Built with 中文's model, it tests
 the model around a stand-in Chinese engine: `test/chinese.sh` builds and runs that, and the Chinese harness
-(`android/test/chinese-lm/run.sh`) measures this code on `PinyinEngine` (`data/chinese/zh.dict`).
+(`android/test/chinese-lm/run.sh`) measures this code on `PinyinEngine` (`data/chinese/zh.dict`). The Japanese
+tests run with `test/japanese.sh`, and the Japanese harness (`android/test/japanese-lm/run.sh`) measures
+`KanaKanjiEngine` + `withJapaneseModel` on `data/japanese/ja.dict`.
 
 ## Licences and credits
 
-- SebType's own code here is Apache-2.0 ([LICENSE-SebType](../LICENSE-SebType)), except:
-  - `src/mozc.cpp` follows fcitx5-mozc, the Fcitx 5 frontend of [fcitx/mozc](https://github.com/fcitx/mozc)
-    (`src/unix/fcitx5`, Copyright 2010-2018 Google Inc. and 2017 Weng Xuetian): BSD-3-Clause, like Mozc.
-- The protocol it speaks to Mozc is generated from Mozc's own `.proto` files in `engines/mozc`
-  (BSD-3-Clause).
-- The engines keep their licences: Mozc BSD-3-Clause, AOSP LatinIME's decoder Apache-2.0.
-  SebType's Chinese dictionaries are CC BY-SA 4.0 ([data/chinese/LICENSE](../data/chinese/LICENSE)) and
-  LGPL-3.0-or-later ([data/wubi/LICENSE](../data/wubi/LICENSE)); SebType's English and Chinese models are
+- SebType's own code here is Apache-2.0 ([LICENSE-SebType](../LICENSE-SebType)).
+- AOSP LatinIME's decoder is Apache-2.0 (`engines/latinime/NOTICE`).
+- SebType's Chinese dictionaries are CC BY-SA 4.0 ([data/chinese/LICENSE](../data/chinese/LICENSE)) and
+  LGPL-3.0-or-later ([data/wubi/LICENSE](../data/wubi/LICENSE)); SebType's Japanese dictionary is CC BY-SA 4.0
+  ([data/japanese/LICENSE](../data/japanese/LICENSE)); SebType's English, Chinese and Japanese models are
   CC BY-SA 4.0 (`engines/LICENSE`, `NOTICE`); OpenCC (linked on Linux/Windows, dictionaries embedded in
   `zh.dict`/`wb86.dict`) is Apache-2.0.

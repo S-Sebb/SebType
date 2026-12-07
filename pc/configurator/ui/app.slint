@@ -131,8 +131,6 @@ export component AppWindow inherits Window {
                     Text {
                         text: Nav.confirm-lang == "zh"
                             ? @tr("The words and order 中文 learned are deleted for good. Your own words stay.")
-                            : State.system == "Windows"
-                            ? @tr("The words and order Mozc learned are deleted for good. The user dictionary stays.")
                             : @tr("The words and order 日本語 learned are deleted for good. Your own words stay.");
                         color: Theme.ink;
                         wrap: word-wrap;

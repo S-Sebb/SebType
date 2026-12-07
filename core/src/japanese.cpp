@@ -400,7 +400,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
 
   void applySettings(const Settings &s, bool learning) override {
     learning_ = learning;
-    if (s.pageSize >= 1 && s.pageSize <= 10) pageSize_ = s.pageSize;
+    pageSize_ = std::clamp(s.pageSize, 1, 10);
     if (s.halfWidthSpace.has_value()) halfWidthSpace_ = *s.halfWidthSpace;
   }
 

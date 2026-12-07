@@ -83,7 +83,7 @@ CONN_RESOLUTION = 64
 CONN_INVALID_BYTE = 255
 CONN_INVALID_COST = 30000
 
-# Mozc PosType enum (engines/mozc/src/protocol/user_dictionary_storage.proto)
+# Mozc PosType enum (upstream google/mozc protocol/user_dictionary_storage.proto)
 MOZC_POS_ENUM = {
     "NO_POS": 0,
     "NOUN": 1,
@@ -1813,8 +1813,8 @@ def main() -> int:
     )
     ap.add_argument(
         "--mozc-data",
-        default=str(ROOT / "engines" / "mozc" / "src" / "data"),
-        help="Path to Mozc OSS src/data directory",
+        default="",
+        help="Path to an upstream google/mozc src/data directory (required when rebuilding ja.dict from scratch)",
     )
     ap.add_argument(
         "--corpus-counts",

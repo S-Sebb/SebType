@@ -2,8 +2,8 @@
 
 On Linux, SebType typing is Fcitx5 with SebType's input method (`linux/`, #190): one Fcitx5 add-on over
 SebType's core (`core/`), which hosts SebType's own zero-GPL Chinese engines (Pinyin `zh.dict` + `chinese.gguf`, #564;
-optional Wubi 86 `wb86.dict`, #738), Mozc (Japanese, the same engine as on the
-phone) and plain English, and switches between them itself. `setup-ime.sh` sets it up so that it works in every app on a KDE
+optional Wubi 86 `wb86.dict`, #738), SebType's own zero-GPL Japanese Kana-Kanji engine (`ja.dict` + `japanese.gguf`, #565)
+and plain English, and switches between them itself. `setup-ime.sh` sets it up so that it works in every app on a KDE
 Plasma Wayland session, XWayland apps included, with nothing set by hand. It targets Fedora-family
 systems (Nobara, Fedora).
 
@@ -26,10 +26,10 @@ asking. Files it replaces are backed up to `~/.local/share/sebtype/backup/<time>
 
 A release carries one self-extracting installer (`SebType-setup-<version>-linux-x86_64.sh`), built by CI
 (`.github/workflows/linux-rpm.yml`, #421, #427, #435) with `linux/build-installer.sh`: it packs the `sebtype`
-RPM (with `zh.dict`, `wb86.dict`, `chinese.gguf`, and `libsebtype-mozc.so`) and `sebtype-configurator` with their SHA-256 manifest. In a graphical session
+RPM (with `zh.dict`, `wb86.dict`, `ja.dict`, `chinese.gguf`, and `japanese.gguf`) and `sebtype-configurator` with their SHA-256 manifest. In a graphical session
 (unless `--no-gui` is passed) it launches the Picnic-themed GUI setup wizard (`sebtype-configurator --setup`),
-falling back to terminal mode when headless or if the GUI cannot start. Besides the input method and Mozc,
-`sebtype` holds what the per-account steps copy from: the Configurator, the Mozc keymap and
+falling back to terminal mode when headless or if the GUI cannot start. Besides the input method,
+`sebtype` holds what the per-account steps copy from: the Configurator and
 setup itself, as `sebtype-setup` (in `/usr/libexec/sebtype`). Run that way, setup builds nothing and installs
 no packages; it does this account's steps with the release's files. Running the installer elevates once
 (`sudo` or `pkexec`) to run `--install-rpms-only` (which verifies the embedded RPM and installs `sebtype`, and
@@ -97,7 +97,7 @@ candidates per page and `sebtype_typo/keyboard: pc` (which only SebType reads) i
 |---|---|---|
 | Packages | `fcitx5`, its GTK 2/3/4 and Qt 5/6 modules | The modules XWayland and older apps load |
 | Fcitx5's own settings | Removes `kcm-fcitx5` (Fcitx5's page in System Settings) and `fcitx5-configtool` (the Fcitx 5 Configuration app), after asking, with sudo. `--undo-fcitx5` puts them back | SebType's settings are in the Configurator; Fcitx5's own were a second place to change Rime and Mozc behind SebType's back (Decisions #2, #182) |
-| SebType's input method | Installs the `sebtype` RPM (`linux/build.sh`: the Fcitx5 add-on and Mozc), after asking, with sudo. Setup restarts a running Fcitx5 under KWin to load it (#442) | English, 中文 and 日本語 in one input method with SebType's own switching, popups, candidate pages and tray menu, in place of fcitx5-rime's and fcitx5-mozc's frontends (#190). See [SebType's input method](#sebtypes-input-method) |
+| SebType's input method | Installs the `sebtype` RPM (`linux/build.sh`: the Fcitx5 add-on, dictionaries, and models), after asking, with sudo. Setup restarts a running Fcitx5 under KWin to load it (#442) | English, 中文 and 日本語 in one input method with SebType's own switching, popups, candidate pages and tray menu, in place of fcitx5-rime's and fcitx5-mozc's frontends (#190). See [SebType's input method](#sebtypes-input-method) |
 | SebType 0.2.0's librime | Where SebType 0.2.0 or older replaced Fedora's `librime` packages with its build, puts Fedora's back with `dnf distro-sync`, after asking, with sudo (run from the RPM it warns instead; the installer has done it). `--undo-librime` does the same | SebType uses its own Chinese engine now (#564): restoring Fedora's librime packages keeps other Rime apps working |
 | KWin input method | `kwinrc` `[Wayland] InputMethod` = Fcitx 5 (System Settings → Keyboard → Virtual Keyboard) | Every native Wayland app (GTK, Qt, Electron) through text-input, with no environment variables. When an Fcitx5 is already running, setup restarts it under KWin by turning the setting off and back on |
 | XWayland | `XMODIFIERS=@im=fcitx` in `~/.config/environment.d/90-sebtype-im.conf`, only if the session doesn't already have it | XIM apps on XWayland: Steam, WINE/Proton, Java, Xlib/SDL games |
@@ -108,9 +108,9 @@ candidates per page and `sebtype_typo/keyboard: pc` (which only SebType reads) i
 | Input methods | Makes `sebtype` the first Fcitx5 group's input method in place of `keyboard-us`, `rime` and `mozc`, keeping any others, once the running Fcitx5 knows it | English, Chinese and Japanese in one input method; their order (EN → 中 → 日) is SebType's setting, which the Configurator writes to `~/.config/sebtype/sebtype.conf` |
 | fcitx5-rime | SebType's add-on runs independently of `fcitx5-rime` (`~/.local/share/sebtype/chinese` vs `~/.local/share/fcitx5/rime`), while the Input methods step takes Rime (`rime`) out of the first group so Super+Space cycles SebType's languages. Once `sebtype` is removed, [Removing SebType](#removing-sebtype) puts Rime back in the groups | SebType's 中文 is its own zero-GPL Pinyin/Wubi 86 engine (#564, #738) on `~/.local/share/sebtype/chinese`, migrating legacy Rime learned words, My words, and settings once |
 | Language switch | In `~/.config/fcitx5/config`: `ShareInputState=All`: Fcitx5's own state, in which SebType is the one input method, is the same in every window; SebType keeps each app's language itself (#665), by its program name, and an app it hasn't seen starts in the first language, English by default. A game switched to 中文 once stays in 中文 when focus comes back to it, until SebType restarts; Win+Space there gives English again. Fcitx5's trigger key (Super+Space after an older setup), Shift_L (`AltTriggerKeys`), Ctrl+Shift+Shift_L (enumerate) and the group-switch keys are cleared. Fcitx5 reloads its config | Super+Space reaches SebType's input method, the only language switch: it toggles English ⇄ the last other language (中文 or 日本語), also while Super stays held; the other one is picked from the tray menu, and then it is the one Super+Space returns to (#93). Each app has its own: an app that has used no other language yet returns to the one last used in any app (#665). A Shift tap switches English letters inside Chinese and Japanese |
-| Japanese keymap | `~/.config/mozc/config1.db` gets a custom keymap, `mozc-keymap.tsv`: Mozc's MS-IME keymap plus a Shift tap (あ ⇄ direct English) and Alt+\` (あ ⇄ ア, before typing). Other Mozc settings are kept. A running `mozc_server` is stopped; SebType's input method starts it again on the next key | Mozc's MS-IME keys: Shift+letter, F6–F10 and Space work as in Mozc's default keymap. SebType's input method now takes the Shift tap and Alt+\` itself (#190), so the keymap's Shift and Alt+\` lines are no longer used |
+| Japanese data & settings | The `sebtype` RPM ships `/usr/share/sebtype/ja.dict` and `japanese.gguf`. Settings (`[Japanese] HalfWidthSpace`) live in `~/.config/sebtype/sebtype.conf`, and learned words / My words live in `~/.local/share/sebtype/japanese`. Legacy `~/.config/mozc` data is migrated once by `sebtype-configurator --migrate` (or on first load) | Japanese on Linux uses SebType's zero-GPL Kana-Kanji engine + Japanese LM (#565) with built-in MS-IME keys, Shift tap (あ ⇄ English), and Alt+\` (あ ⇄ ア) |
 | Fcitx5's add-on hotkeys | Empties the keys of Fcitx5's clipboard history (Ctrl+;), Unicode input (Ctrl+Alt+Shift+U, Ctrl+Shift+U) and quick phrase (Super+\`, Super+;) in `~/.config/fcitx5/conf/clipboard.conf`, `unicode.conf` and `quickphrase.conf`, keeping their other settings, and Fcitx5 reloads them. The add-ons stay loaded | These keys reach the app instead of opening Fcitx5 popups SebType doesn't offer (Decisions #2, #182) |
-| Alt+\` in Plasma | Removes Alt+\` from KWin's "Walk Through Windows of Current Application", which keeps Meta+` | Plasma would otherwise take Alt+\` before Mozc sees it |
+| Alt+\` in Plasma | Removes Alt+\` from KWin's "Walk Through Windows of Current Application", which keeps Meta+` | Plasma would otherwise take Alt+\` before SebType sees it |
 | Tray icons | Nothing of its own: SebType's input method package installs its tray icons (`pc/icons`), every size in `/usr/share/sebtype/tray` for the tray item's pixmaps (the tray takes the one for its size and display scaling, #441) and as `sebtype-<state>` in `/usr/share/icons/hicolor`, the theme every icon theme falls back to, for the menu, so the active icon theme stays as it is. After an older setup that installed `~/.local/share/icons/SebType` and made it the active icon theme, setup removes it and makes the theme it inherits active again (one picked since stays); Plasma reloads icons at once | The tray shows SebType's keycaps in every state, whatever icon theme is active, and other apps keep their theme's keyboard icon (#278) |
 | SebType's tray | `~/.local/share/fcitx5/addon/notificationitem.conf`: this account's entry for Fcitx5's tray add-on, which loads SebType's tray from SebType's input method instead. Setup restarts a running Fcitx5 under KWin to load it (#445) | SebType's tray menu (below) in place of Fcitx5's, without Input Method Settings (Decisions #2, #182). Fcitx5's classic UI leaves out its own X11 tray icon while a tray item is up, as it does for Fcitx5's, so Fcitx5's menu never shows (#190) |
 | Chinese name | `schema/name: ".中文"` in `~/.local/share/fcitx5/rime/rime_ice.custom.yaml`, keeping the file's other patches. Older setups also wrote `~/.local/share/fcitx5/inputmethod/rime.conf`, which named fcitx5-rime's entry 中文; setup removes it when it is still as written (kept in the backup), and restarts a running Fcitx5 under KWin (#445) | fcitx5-rime shows the schema name's first character (雾 of 雾凇拼音) unless the name starts with `.`; then Fcitx5 shows the entry's label. fcitx5-rime's entry reads Rime again, as setup's warning and Fcitx5's settings name it, since SebType's 中文 types Chinese (#542). The schema id stays `rime_ice`, so learned words stay. |
@@ -118,15 +118,7 @@ candidates per page and `sebtype_typo/keyboard: pc` (which only SebType reads) i
 | Chinese data & settings | The `sebtype` RPM ships `/usr/share/sebtype/zh.dict`, `wb86.dict`, and `chinese.gguf`. Settings (`[Chinese]` and `[Candidates] PageSize`) live in `~/.config/sebtype/sebtype.conf`, and learned words / My words live in `~/.local/share/sebtype/chinese`. Legacy `~/.local/share/fcitx5/rime` data is migrated once by `sebtype-configurator --migrate` | Chinese on Linux uses SebType's zero-GPL Pinyin and Wubi 86 engines (#564, #738) with built-in PC typo correction (#46, #102, #133), Ctrl+Shift+F for 简/繁 (#36), and 6 candidates per page by default (#163) — with no Rime deployment step |
 | SebType Configurator | Builds `pc/configurator` with Rust's `cargo` when its sources changed, and installs it in `~/.local/share/sebtype/configurator` with the app-menu entry **SebType Configurator** (`sebtype-configurator.desktop`) and the phone's pig as its icon. Without Rust it only warns | SebType's settings without editing YAML: see [SebType Configurator](#sebtype-configurator) |
 
-`mozc-keymap.tsv` is Mozc's `src/data/keymap/ms-ime.tsv` (BSD-3-Clause, Google) with Alt+\` (あ ⇄ ア) and Shift
-lines added at the end. Windows passes Alt+\` on as the Kanji key with Alt held, so the same switch is also
-there as `Alt Hankaku/Zenkaku`.
-
-The keymap binds a bare `Shift` (a Shift press and release with no other key in between, as fcitx5-mozc
-sent it) to IMEOff (commit what is being typed, then direct English) in every typing state, and to IMEOn
-in direct English. SebType's input method (#190) now takes the Shift tap and Alt+\` itself, so those lines
-are no longer used on Linux; Windows' Mozc still reads them. The keymap lives in this account's Mozc config. If Mozc's settings are ever reset, rerun `setup-ime.sh`. To undo: copy `config` and `config1.db` back from the backup folder, then run
-`fcitx5-remote -r`. To bring back Alt+\` for the KWin action, use System Settings → Shortcuts.
+To bring back Alt+\` for the KWin action, use System Settings → Shortcuts.
 
 ### Tray icons
 
@@ -166,14 +158,14 @@ last other one; Chinese's
 简/繁 start, punctuation, emoji, fuzzy pinyin and own words; Japanese's half-width space and own words),
 Keyboard (candidates per page, row or column, text size, 中文's pinyin in a row over the candidates or in
 the text, #447; the shortcuts), Theme (the candidate window in SebType's Picnic look, one flat rectangle with round
-corners and a tan shadow and its pig at the start as on Windows, #461, #695, or the system's), Privacy (learning, and forgetting what Chinese or Mozc learned), Sync & backup
+corners and a tan shadow and its pig at the start as on Windows, #461, #695, or the system's), Privacy (learning, and forgetting what 中文 or 日本語 learned), Sync & backup
 (sync with your own server, [sync-server/README.md](../../sync-server/README.md); export and import of the
 settings and own words) and About. It shows them in English, 中文
 or 日本語, following the system language (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`; Windows' display
 language), English for any other (#118): the English is in `ui/*.slint` inside `@tr`, and
 `lang/{zh,ja}/LC_MESSAGES/sebtype-configurator.po` are built into the program. It writes SebType's own files
-(`~/.config/sebtype/sebtype.conf`, `~/.local/share/sebtype/chinese/zh_my_words.tsv`, Mozc's `config1.db` and
-`user_dictionary.db`, Fcitx5's `classicui.conf` and group) and tells a running Fcitx5 over D-Bus, so a
+(`~/.config/sebtype/sebtype.conf`, `~/.local/share/sebtype/chinese/zh_my_words.tsv`,
+`~/.local/share/sebtype/japanese/ja_my_words.tsv`, Fcitx5's `classicui.conf` and group) and tells a running Fcitx5 over D-Bus, so a
 change shows at the next key.
 
 **Updates (#422).** Setup schedules `sebtype-configurator --check-updates` once a day with a systemd user
@@ -220,27 +212,27 @@ leaves out Input Method Settings, and no key opens Rime's switcher: F4 and Ctrl+
 ### SebType's input method
 
 `linux/` is one Fcitx5 add-on, `sebtype`, over SebType's core (`core/`, the same on every platform,
-#190): the core hosts SebType's zero-GPL Pinyin/Wubi 86 engines for 中文 (#564, #738) and Mozc for 日本語, both in Fcitx5's process (#233), passes English through, and owns the
+#190): the core hosts SebType's zero-GPL Pinyin/Wubi 86 engines for 中文 (#564, #738) and SebType's zero-GPL
+Kana-Kanji engine + Japanese LM for 日本語 (#565), both in Fcitx5's process (#233), passes English through, and owns the
 switching (Win+Space, the Shift tap, Ctrl+Shift+F, Alt+\`), the popups, the candidate pages and the tray
 menu. The add-on draws what the core says with Fcitx5's own candidate window (classicui, so the Picnic
 theme and the Configurator's settings apply to both languages) and shows its popups as Fcitx5 did. Its
 tray, `linux/src/tray.cpp`, is Fcitx5's notificationitem trimmed to SebType's menu, loaded under that
 add-on's name (step "SebType's tray"), so Fedora's Fcitx5 needs no change. Chinese learned words live in
-`~/.local/share/sebtype/chinese` (migrated once from `~/.local/share/fcitx5/rime`), and Mozc keeps its profile, so learned words stay.
+`~/.local/share/sebtype/chinese` (migrated once from `~/.local/share/fcitx5/rime`), and Japanese learned words
+live in `~/.local/share/sebtype/japanese` (migrated once from `~/.config/mozc`).
 
-`linux/build.sh` builds the `sebtype` RPM in a pinned Fedora container (`linux/versions.sh`), with Mozc
-(`/usr/lib64/sebtype/libsebtype-mozc.so`, which the add-on links) built by Bazel with the libraries
-`engines/mozc/src/MODULE.bazel` pins. Bazel downloads nothing itself: as for the phone's Mozc builds, Bazel
-and those libraries come from `tools/mozc-downloads.tsv`, fetched capped and checked first
-([development.md](../../docs/development.md#android)) (#361). Bazel's caches stay in `~/scratch/SebType/cache/mozc/work`,
+`linux/build.sh` builds the `sebtype` RPM in a pinned Fedora container (`linux/versions.sh`), packaging the
+Fcitx5 add-on, `sebtype-configurator`, `zh.dict`, `wb86.dict`, `ja.dict`, `chinese.gguf`, and `japanese.gguf`.
+Component and Rust caches stay in `~/scratch/SebType/cache/mozc/work`,
 so a rebuild compiles only what changed. It runs the core's unit tests too. The RPM's name in
 `~/scratch/SebType/cache/sebtype` has a hash of the sources it packs (`sebtype_key`), so setup and the tests
 use the one built from their own checkout's code and build it when it's missing (#326).
 
-What core/ links (`marisa-trie`, `OpenCC`, and `protobuf`, `linux/versions.sh`'s `SEBTYPE_DEPS`) is linked
+What core/ links (`marisa-trie` and `OpenCC`, `linux/versions.sh`'s `SEBTYPE_DEPS`) is linked
 statically into the add-on (#540) so `sebtype` does not break on Fedora release upgrades when shared library
 sonames change. The package needs only glibc's, GCC's, Fcitx5's, libpng's and fontconfig's, and
-`linux/test-rpms.sh` verifies both that and that `sebtype.so` links zero librime or GPL-3.0 code.
+`linux/test-rpms.sh` verifies both that and that `sebtype.so` links zero librime, Mozc, Protobuf or GPL-3.0 code.
 
 Before #190, setup installed SebType's own builds of fcitx5-mozc (#66), fcitx5-rime (#117) and Fcitx5
 (#182), from sources in this repo. The input method replaced them, and their sources and packaging are

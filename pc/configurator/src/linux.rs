@@ -104,8 +104,8 @@ pub fn ja_available() -> bool {
 pub fn mozc_dir() -> PathBuf {
     mozc_profile(&home(), &config())
 }
-/// Mozc's own rule (engines/mozc: base/system_util.cc), which the input method follows too
-/// (linux/src/sebtype.cpp): ~/.mozc when an older Mozc made it, else XDG's mozc folder.
+/// Legacy Mozc's profile rule (which `linux/src/sebtype.cpp` follows for one-time migration):
+/// ~/.mozc when an older Mozc made it, else XDG's mozc folder.
 fn mozc_profile(home: &Path, config: &Path) -> PathBuf {
     let old = home.join(".mozc");
     if old.is_dir() {
@@ -527,9 +527,9 @@ pub fn forget_mozc() -> io::Result<usize> {
     crate::sync::words_locked(|| {
         let dir = ja_dir();
         let bridge_mozc = sync_bridge_dir().join("mozc");
-        let bridge = mozc::bridge_learned_snapshots(&bridge_mozc)?;
         if !fcitx_running() {
             // Read & validate bridge snapshots before deleting local history so an error aborts cleanly.
+            let bridge = mozc::bridge_learned_snapshots(&bridge_mozc)?;
             let bridge_wms = mozc::read_snapshot_watermarks(&bridge)?;
             let n = mozc::forget_store(&dir)? + bridge.len();
             mozc::write_snapshot_watermarks(&dir, &bridge_wms)?;
@@ -539,26 +539,7 @@ pub fn forget_mozc() -> io::Result<usize> {
             rime::remove_if_present(&bridge_mozc.join("mozc_learned.txt"))?;
             return Ok(n);
         }
-        let snaps = mozc::store_synced_snapshots(&dir)?;
-        let mut all_snaps = snaps.clone();
-        all_snaps.extend(bridge.iter().cloned());
-        // Read & validate every on-disk snapshot BEFORE invoking destructive D-Bus Forget("ja")
-        // so a snapshot read failure aborts cleanly without deleting local learned history.
-        let snap_wms = mozc::read_snapshot_watermarks(&all_snaps)?;
-        let n = mozc::store_learned_count(&dir, &bridge)?;
-        forget("ja")?;
-        let wm_updated = mozc::write_snapshot_watermarks(&dir, &snap_wms)?;
-        for p in &snaps {
-            rime::remove_if_present(p)?;
-        }
-        for p in &bridge {
-            rime::remove_if_present(p)?;
-        }
-        rime::remove_if_present(&bridge_mozc.join("mozc_learned.txt"))?;
-        if wm_updated {
-            restart_mozc();
-        }
-        Ok(n)
+        mozc::forget_with(&dir, &bridge_mozc, || forget("ja"), restart_mozc)
     })?
 }
 

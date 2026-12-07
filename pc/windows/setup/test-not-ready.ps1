@@ -9,10 +9,10 @@ field), so a screen that is off stays off, and it stops sending keys once Window
 Checks, each saving the input indicator's icon (<state>.png, at the size the text service gave the
 taskbar) and, for the popup, the window by the caret (<state>-popup.png) and the taskbar's right end
 (<state>-taskbar.png), these two in the screen's own pixels at any scaling:
-  first-japanese: the first 日本語 after the install (#312), its Mozc's load held 8 s (a batch oplock on
-    sebtype-mozc.dll, as an antivirus scan holds a new file): the button is there at once as grey あ, and a key
+  first-japanese: the first 日本語 after the install (#312), its ja.dict load held 8 s (a batch oplock on
+    ja.dict, as an antivirus scan holds a new file): the button is there at once as grey あ, and a key
     goes in as typed without waiting; reload-while-loading: the Configurator's /mozc meanwhile, and 中文 still
-    switches and types at once; first-japanese-back: あ unasked once Mozc and the reload are done, then the first ka gives か;
+    switches and types at once; first-japanese-back: あ unasked once Japanese and the reload are done, then the first ka gives か;
   ready: あ and 中 as usual; dpi-change: the candidates rescale when the scale changes while they show (#327),
     and back as a fresh show; windows-ime (INFO): Microsoft Pinyin's icon in the same taskbar, to compare;
   sharp: at any scaling the icon comes at the taskbar's size and the popup in the screen's own pixels;
@@ -228,9 +228,9 @@ try {
   # あ shows once Mozc is up, unasked.
   Check 'first-japanese' {
     $was = if (Server) { 'a server ran already' } else { 'no server yet' }
-    # YukaROG's first load took over 4 s; TCSBackEnd's is fast by itself, so its open is held 8 s: long
+    # YukaROG's first load took over 4 s; TCSBackEnd's is fast by itself, so ja.dict's open is held 8 s: long
     # enough for reload-while-loading too.
-    $script:slowed = [SlowOpen]::Hold("$env:ProgramFiles\SebType\sebtype-mozc.dll", 8000)
+    $script:slowed = [SlowOpen]::Hold("$env:ProgramFiles\SebType\ja.dict", 8000)
     $t = Get-Date; Lang ja; $activation = [int]((Get-Date) - $t).TotalMilliseconds - 500  # Lang settles 500 ms
     $script:first = Shot 'hira-first'
     $tsf::Clear(); $t = Get-Date; Ready; $null = $tsf::Key((Vk 'n')); $key = [int]((Get-Date) - $t).TotalMilliseconds

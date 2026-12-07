@@ -11,7 +11,6 @@ option(SEBTYPE_TESTS "Build the core's unit tests" ON)
 # sebtype.spec passes prebuilt static libs in SEBTYPE_LLAMA_DIR; standalone CMake builds fall back to
 # llama.cpp's source in LLAMA_DIR (engines/sebtype-lm/fetch-llama.sh) with GGML_NATIVE=OFF so the binary
 # runs on any x86-64 CPU with AVX2 rather than the build host's (the add-on checks the CPU before loading).
-set(SEBTYPE_MOZC OFF CACHE BOOL "" FORCE)
 set(SEBTYPE_PINYIN ON CACHE BOOL "" FORCE)
 set(SEBTYPE_WUBI ON CACHE BOOL "" FORCE)
 set(SEBTYPE_JAPANESE ON CACHE BOOL "" FORCE)

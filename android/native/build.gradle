@@ -65,8 +65,8 @@ android {
     }
     sourceSets {
         main {
-            // Only package licenses of libraries Android actually ships (Marisa-trie, OpenCC, Protobuf,
-            // RapidJSON, and Utf8-range in src/main/assets/licenses/ are still copied by linux/sebtype.spec).
+            // Only package licenses of libraries Android actually ships (Marisa-trie, OpenCC, and
+            // RapidJSON in src/main/assets/licenses/ are still copied by linux/sebtype.spec).
             assets.srcDirs = [nativeLicences]
         }
     }

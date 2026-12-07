@@ -130,17 +130,6 @@ sebtype_builder_hash() {
     grep -E '^BuildRequires:' "$root/linux/sebtype.spec"
   } | sha256sum | head -c 12
 }
-# Kept for android/test/japanese-lm/bench.sh until Stage 4d removes Mozc completely (#565).
-sebtype_mozc_hash() {
-  local root
-  root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-  {
-    printf '%s\n' "mozc-v1" "$(sebtype_builder_hash)"
-    sources_key engines/mozc
-    printf '\n'
-    (cd "$root" && sha256sum tools/mozc-bazel.sh tools/mozc-downloads.tsv)
-  } | sha256sum | head -c 16
-}
 sebtype_deps_hash() {
   local root i
   root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)

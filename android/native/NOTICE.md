@@ -12,8 +12,8 @@ KanaKanjiEngine), AOSP LatinIME's decoder (../../engines/latinime, Apache-2.0), 
 ## Third-party License
 
 `src/main/assets/licenses` holds third-party native license texts; `android/native/build.gradle`'s
-`copyNativeLicences` task packages the 4 files below into the Android APK (Marisa-trie, OpenCC, Protobuf,
-RapidJSON, and Utf8-range remain alongside them while `linux/sebtype.spec` still copies them).
+`copyNativeLicences` task packages the 4 files below into the Android APK (Marisa-trie, OpenCC, and
+RapidJSON remain alongside them while `linux/sebtype.spec` still copies them).
 
 ### Files
 

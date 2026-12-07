@@ -45,8 +45,7 @@ endif()
 
 # The server, with SebType's own 中文 Pinyin + Wubi 86 (#564, #738) and 日本語 KanaKanji (#565) engines.
 if(NOT SEBTYPE_TIP_ONLY)
-  # Build SebType's own zero-GPL Pinyin, Wubi 86, and Japanese engines (no Mozc / Protobuf).
-  set(SEBTYPE_MOZC OFF CACHE BOOL "" FORCE)
+  # Build SebType's own zero-GPL Pinyin, Wubi 86, and Japanese engines.
   set(SEBTYPE_PINYIN ON CACHE BOOL "" FORCE)
   set(SEBTYPE_WUBI ON CACHE BOOL "" FORCE)
   set(SEBTYPE_JAPANESE ON CACHE BOOL "" FORCE)

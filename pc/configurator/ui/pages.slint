@@ -37,7 +37,7 @@ component LanguagesPage inherits Page {
     pure function name(id: string) -> string { return id == "zh" ? "中文" : id == "ja" ? "日本語" : "English"; }
     pure function detail(id: string) -> string {
         return id == "zh" ? (State.zh-scheme == 1 ? @tr("Wubi 86 · Pinyin fallback") : @tr("Pinyin"))
-            : id == "ja" ? (State.system == "Windows" ? @tr("Mozc romaji") : @tr("Romaji")) : @tr("The US keyboard");
+            : id == "ja" ? @tr("Romaji") : @tr("The US keyboard");
     }
 
     // Linux: Win+Space is Fcitx5's trigger key, English ⇄ the last other language (#93).
@@ -171,7 +171,7 @@ component LanguagesPage inherits Page {
     Card {
         Row {
             title: @tr("Half-width space");
-            detail: State.ja-available ? @tr("Space always types a half-width space") : @tr("Mozc not found");
+            detail: @tr("Space always types a half-width space");
             enabled: State.ja-available;
             VerticalLayout { alignment: center;
                 Switch { checked <=> State.ja-half-space; label: @tr("Half-width space"); enabled: State.ja-available; toggled => { State.ja-changed(); } }
@@ -180,9 +180,7 @@ component LanguagesPage inherits Page {
         Divider { }
         Row {
             title: @tr("My words");
-            detail: State.system == "Windows"
-                ? @tr("Mozc's user dictionary")
-                : @tr("Your own words, first when you type their reading");
+            detail: @tr("Your own words, first when you type their reading");
             arrow: true;
             enabled: State.ja-available;
             clicked => { Nav.sub = 3; }
@@ -284,9 +282,7 @@ component JaWordsPage inherits Page {
     property <int> edit-pos;
     init => { State.ja-editing = -1; State.ja-add-reading = ""; State.ja-add-word = ""; State.ja-add-pos = 0; }
     Info {
-        text: State.system == "Windows"
-            ? @tr("Mozc's user dictionary. Readings are in hiragana, e.g. {}.", "せぶ → SebType")
-            : @tr("Your own Japanese words. Readings are in hiragana, e.g. {}.", "せぶ → SebType");
+        text: @tr("Your own Japanese words. Readings are in hiragana, e.g. {}.", "せぶ → SebType");
     }
     Card {
         VerticalLayout {
@@ -606,9 +602,7 @@ component PrivacyPage inherits Page {
         Divider { }
         Row {
             title: "日本語";
-            detail: State.system == "Windows"
-                ? @tr("Deletes Mozc's typing history; the user dictionary stays")
-                : @tr("Deletes the words 日本語 learned; your own words stay");
+            detail: @tr("Deletes the words 日本語 learned; your own words stay");
             enabled: State.ja-available;
             VerticalLayout { alignment: center;
                 Button { text: @tr("Forget…"); enabled: State.ja-available; clicked => { Nav.confirm-lang = "ja"; } }
@@ -866,8 +860,8 @@ component AboutPage inherits Page {
         }
         Divider { }
         Row {
-            title: State.system == "Windows" ? "Mozc" : "SebType Japanese (ja.dict)";
-            detail: State.system == "Windows" ? "BSD-3-Clause" : "CC-BY-SA-4.0 · BSD-3-Clause · Apache-2.0";
+            title: "SebType Japanese (ja.dict)";
+            detail: "CC-BY-SA-4.0 · BSD-3-Clause · Apache-2.0";
         }
         Divider { }
         Row { title: "Nunito"; detail: "SIL Open Font License 1.1"; }

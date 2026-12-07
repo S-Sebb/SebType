@@ -141,18 +141,24 @@ FileStamp confStamp() {
   return {true, mt, sz};
 }
 
-// sebtype.conf, which the Configurator writes: the core's settings (learning, Chinese scheme/options, #374, #738)
-// and the candidate window's look (the text service's).
+bool hasMigratedJapanese() {
+  std::error_code ec;
+  return std::filesystem::exists(japaneseUserDir() / L".mozc-migrated", ec) || !hasMozcUserData(legacyMozcDir());
+}
+
+// sebtype.conf, which the Configurator writes: the core's settings (learning, Chinese scheme/options,
+// Japanese HalfWidthSpace, #374, #565, #738) and the candidate window's look (the text service's).
 Settings readSettings() {
   std::ifstream f(settingsPath());
   std::stringstream s;
   s << f.rdbuf();
   Settings out = Settings::parse(s.str());
-  // Default omitted [Chinese] keys explicitly so reverting a setting back to default in sebtype.conf
-  // updates a running PinyinEngine/WubiEngine on /settings.
+  // Default omitted [Chinese] and [Japanese] keys explicitly so reverting a setting back to default
+  // in sebtype.conf updates running engines on /settings.
   if (!out.traditional) out.traditional = false;
   if (!out.fullWidthPunctuation) out.fullWidthPunctuation = true;
   if (!out.emoji) out.emoji = true;
+  if (hasMigratedJapanese() && !out.halfWidthSpace) out.halfWidthSpace = false;
   return out;
 }
 
@@ -175,7 +181,8 @@ void ensureJapaneseMigrated() {
   const auto mozcDir = legacyMozcDir();
   std::error_code ec;
   if (!hasMozcUserData(mozcDir) ||
-      std::filesystem::exists(jaDirPath / L"ja_migrated.stamp", ec)) {
+      std::filesystem::exists(jaDirPath / L"ja_migrated.stamp", ec) ||
+      std::filesystem::exists(jaDirPath / L".mozc-migrated", ec)) {
     return;
   }
   makeJapanese({"", 0, 0, u8(jaDirPath), u8(mozcDir), false});

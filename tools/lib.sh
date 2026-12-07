@@ -31,11 +31,11 @@ if [[ ${SEBTYPE_HOST:=$(uname -n)} == yanglab16* ]]; then
   export ANDROID_HOME=$CACHE/android-sdk JAVA_HOME_21=$CACHE/jdks/jdk-21.0.13+9 \
     GRADLE_USER_HOME=$CACHE/gradle ANDROID_USER_HOME=$CACHE/android-user \
     SCCACHE_DIR=$CACHE/sccache CARGO_HOME=$CACHE/cargo PATH=$CACHE/bin:$PATH
-  # Bazel refuses an output root it doesn't own, and on the NAS every file belongs to the NAS's user: its
-  # caches are in a podman volume, in podman's storage (in the project's capped folder when
-  # CONTAINERS_STORAGE_CONF points there). A BAZEL_CACHE set beforehand stays: inside the build container it
-  # comes from the host, and a test may name a cache of its own (a cold-cache build, #361). A kde-emu
-  # session has no podman, and builds nothing (#596).
+  # Build work caches live in a podman volume in podman's storage (in the project's capped folder when
+  # CONTAINERS_STORAGE_CONF points there), keeping the existing sebtype-bazel volume name so warm caches
+  # survive without a cold rebuild. A BAZEL_CACHE set beforehand stays: inside the build container it
+  # comes from the host, and a test may name a cache of its own (#361). A kde-emu session has no podman,
+  # and builds nothing (#596).
   if [[ -z ${BAZEL_CACHE:-} ]] && command -v podman >/dev/null; then
     podman volume exists sebtype-bazel || podman volume create sebtype-bazel >/dev/null
     BAZEL_CACHE=$(podman volume inspect -f '{{.Mountpoint}}' sebtype-bazel)
@@ -47,7 +47,7 @@ fi
 if [[ ${GITHUB_ACTIONS:-} == true ]]; then
   BUILD_JOBS=$(nproc) BUILD_MEMORY_GB=$(( $(awk '/^MemTotal/ { print int($2 / 1048576) }' /proc/meminfo) - 2 ))
 fi
-# Bazel's output roots and caches (Mozc's builds).
+# Build work caches (linux/build.sh).
 BAZEL_CACHE=${BAZEL_CACHE:-$CACHE}
 
 export ANDROID_HOME=${ANDROID_HOME:-$HOME/Android/Sdk}
@@ -55,7 +55,7 @@ JDK21=${JAVA_HOME_21:-$(ls -d "$HOME"/.local/share/jdks/jdk-21* 2>/dev/null | ta
 
 # fedora_container [PODMAN_OPTION...]: on yanglab16, sets container to the command that runs a build there
 # in the pinned Fedora nobara-pc runs (linux/versions.sh), with what builds take from the system: OpenCC,
-# gcc for Bazel's host tools, Rust and fontconfig for the Configurator, python, git for llama.cpp's pinned
+# gcc/g++, Rust and fontconfig for the Configurator, python, git for llama.cpp's pinned
 # checkout (engines/sebtype-lm/fetch-llama.sh). It runs as tony with an empty home (Java takes it from the
 # user, not HOME), its CPUs and memory capped, the scratch folders where they are (under both their paths),
 # CACHE, and the checkout at its own (physical) path, with its git folder.
