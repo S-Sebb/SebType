@@ -259,7 +259,7 @@ those added since, running and on disk.
 
 ## App checklist
 
-In each app: type `ranh` → 然后 (Rime), switch to Mozc and type `nihongo` → 日本語, type plain
+In each app: type `ranh` → 然后 (中文), switch to 日本語 and type `nihongo` → 日本語, type plain
 English, and check that the candidate window sits next to the text cursor and that the mouse wheel over it
 pages the candidates (#443; the tests reach the same paging through D-Bus, not the compositor's pointer). `fcitx5-diagnose` lists
 each app's input context and the frontend it uses.

@@ -10,7 +10,7 @@ says what it sets up.
   日本語 Kana-Kanji (`ja.dict` + `japanese.gguf`, #565) engines — and every app reaches it over a named
   pipe, `\\.\pipe\SebType.<session>.<user>` (`src/pipe.h`, `src/protocol.h`). One process means one writer
   for learned words (`%APPDATA%\SebType\chinese`, migrated once from legacy `%APPDATA%\Rime`; and
-  `%APPDATA%\SebType\japanese`, migrated once from legacy `%USERPROFILE%\AppData\LocalLow\Mozc`); the
+  `%APPDATA%\SebType\japanese`, migrated once from legacy `%USERPROFILE%\AppData\LocalLow\Mozc` or `%LOCALAPPDATA%\Mozc`); the
   language is each app window's own (Windows' per-window input setting, #665), which the text service sends
   with every request. `sebtype-server.exe /settings` (reloads `sebtype.conf`, swapping Pinyin/Wubi if
   `[Chinese] Scheme` changed), `/deploy`, `/sync`, `/mozc` (reloads Japanese user stores) and `/quit` are

@@ -59,7 +59,7 @@ the choice for the next upgrade.
 the dictionaries, and keeps everything learned: SebType's Chinese store (`%APPDATA%\SebType\chinese`:
 `zh_learned.tsv`, `wb86_learned.tsv`, `zh_my_words.tsv`), SebType's Japanese store (`%APPDATA%\SebType\japanese`:
 `ja_learned.tsv`, `ja_my_words.tsv`, `ja_imported/`), and `sebtype.conf`.
-Upgrading from v0.3.x migrates legacy `%APPDATA%\Rime` and `%USERPROFILE%\AppData\LocalLow\Mozc` learned words,
+Upgrading from v0.3.x migrates legacy `%APPDATA%\Rime` and `%USERPROFILE%\AppData\LocalLow\Mozc` (or `%LOCALAPPDATA%\Mozc`) learned words,
 My words, and settings once. Apps that have the text service loaded keep
 the old DLL until they close: Setup moves it aside (`sebtype.dll.<n>.old`, deleted at the next restart)
 and never asks to close apps. Over a SebType from before #190, Setup uninstalls its Weasel and Mozc;
@@ -116,7 +116,7 @@ check off, Check now checks at once. `-User -Undo` removes the task, `update.jso
 | Text service | Machine: Setup registers `sebtype.dll` (64-bit, and `x86\sebtype.dll` for 32-bit apps) with both profiles enabled by default (`HKLM\SOFTWARE\Microsoft\CTF\TIP\<SebType>\LanguageProfile\…`), and starts `sebtype-server.exe` at every logon (`HKLM\…\Run`). It removes the Weasel and Mozc SebType installed before #190 | See [`windows/`](../../windows). Profiles enabled by default stay on when the language list changes later (#65) |
 | Chinese dictionaries | Installs `zh.dict` and `wb86.dict` beside `sebtype-server.exe` and creates `%APPDATA%\SebType\chinese` | SebType's zero-GPL Pinyin and Wubi 86 engines (#564, #738) mmap the dictionaries directly with no Rime deployment step. Existing `%APPDATA%\Rime` user data is migrated once |
 | 简/繁, typo correction, candidates per page | Handled directly in SebType's core and `%APPDATA%\SebType\sebtype.conf` (`[Chinese]` and `[Candidates] PageSize`, default 6) | Ctrl+Shift+F toggles 简/繁 (#36); PC typo correction (#46, #133) is built into `PinyinEngine`; Configurator writes `sebtype.conf` and applies live via `sebtype-server.exe /settings` |
-| Japanese engine | Installs `ja.dict` and `japanese.gguf` beside `sebtype-server.exe` and creates `%APPDATA%\SebType\japanese` | SebType's zero-GPL Kana-Kanji engine + Japanese LM (#565) with built-in MS-IME romaji/conversion keys, Shift tap (あ ⇄ English), and Alt+\` (あ ⇄ ア). Existing `%USERPROFILE%\AppData\LocalLow\Mozc` user data is migrated once |
+| Japanese engine | Installs `ja.dict` and `japanese.gguf` beside `sebtype-server.exe` and creates `%APPDATA%\SebType\japanese` | SebType's zero-GPL Kana-Kanji engine + Japanese LM (#565) with built-in MS-IME romaji/conversion keys, Shift tap (あ ⇄ English), and Alt+\` (あ ⇄ ア). Existing `%USERPROFILE%\AppData\LocalLow\Mozc` (or `%LOCALAPPDATA%\Mozc`) user data is migrated once |
 | Input methods | Language list: the chosen ones first, EN (US layout first) → 中文 (SebType's only) → 日本語 (SebType's only), then the account's other languages. Other Chinese and Japanese IMEs are taken off those two languages, not uninstalled | Win+Space cycles the list in this order. One input method per language, so Win+Space is the only switch |
 | Switch keys | `HKCU\Keyboard Layout\Toggle`: Hotkey, Language Hotkey and Layout Hotkey = 3 (none), applied at once | Alt+Shift and Ctrl+Shift no longer switch language |
 | Per-window input | "Let me use a different input method for each app window" on | Each app keeps its own language and a new one starts in the first, the home language (English by default), as on Linux (#665): a game started while another app types 中文 gets its keys as typed. A game switched to 中文 once comes back in 中文 while it runs, as Windows keeps each window's choice; Win+Space there gives English again |
@@ -286,4 +286,4 @@ a logon task: a process started as another user inside someone else's session fa
 Windows Japanese uses SebType's own zero-GPL `KanaKanjiEngine` (`ja.dict`) wrapped in `withJapaneseModel`
 (`japanese.gguf`), built directly into `sebtype-server.exe` with no `sebtype-mozc.dll` or Bazel build.
 User learned words and dictionaries live in `%APPDATA%\SebType\japanese` (`ja_learned.tsv`, `ja_my_words.tsv`,
-`ja_imported/`), with automatic one-time migration from legacy `%USERPROFILE%\AppData\LocalLow\Mozc`.
+`ja_imported/`), with automatic one-time migration from legacy `%USERPROFILE%\AppData\LocalLow\Mozc` (or `%LOCALAPPDATA%\Mozc`).

@@ -57,12 +57,16 @@ if [[ -s $s1 && -s $s2 ]]; then
   else
     result FAIL table "see $out/japanese/table.md"
   fi
-  # Gate each SebType Japanese candidate stack against its matching Mozc baseline (0.0-pt slack).
+  # Gate each SebType Japanese candidate stack against its matching Mozc baseline (0.0-pt slack),
+  # falling back to the archived Mozc summary (baselines/mozc.json) when mozc-* isn't in this run.
+  mozc_baseline=$here/baselines/mozc.json
+  bar_base_args=()
+  [[ -s $mozc_baseline ]] && bar_base_args=(--baseline "$mozc_baseline")
   check_bar() {
     local label=$1 cand=$2 base=$3
     local b1=0 b2=0
-    python3 -I "$here/score.py" --bar "$s1" "$cand" "$base" > "$out/japanese/bar-$label.txt" || b1=$?
-    python3 -I "$here/score.py" --bar "$s2" "$cand" "$base" > "$out/japanese/bar-$label-run2.txt" || b2=$?
+    python3 -I "$here/score.py" --bar "${bar_base_args[@]}" "$s1" "$cand" "$base" > "$out/japanese/bar-$label.txt" || b1=$?
+    python3 -I "$here/score.py" --bar "${bar_base_args[@]}" "$s2" "$cand" "$base" > "$out/japanese/bar-$label-run2.txt" || b2=$?
     if ((b1 == 0 && b2 == 0)); then
       result PASS "bar-$label" "$out/japanese/bar-$label.txt (run2: $out/japanese/bar-$label-run2.txt)"
     else
@@ -71,16 +75,16 @@ if [[ -s $s1 && -s $s2 ]]; then
       result FAIL "bar-$label" "run1: $m1 miss ($out/japanese/bar-$label.txt), run2: $m2 miss ($out/japanese/bar-$label-run2.txt)"
     fi
   }
-  if [[ " ${stacks[*]} " == *" ja-pc "* && " ${stacks[*]} " == *" mozc-pc "* ]]; then
+  if [[ " ${stacks[*]} " == *" ja-pc "* ]] && { [[ " ${stacks[*]} " == *" mozc-pc "* ]] || [[ -s $mozc_baseline ]]; }; then
     check_bar pc ja-pc mozc-pc
   fi
-  if [[ " ${stacks[*]} " == *" ja-touch "* && " ${stacks[*]} " == *" mozc-touch "* ]]; then
+  if [[ " ${stacks[*]} " == *" ja-touch "* ]] && { [[ " ${stacks[*]} " == *" mozc-touch "* ]] || [[ -s $mozc_baseline ]]; }; then
     check_bar touch ja-touch mozc-touch
   fi
-  if [[ " ${stacks[*]} " == *" ja-core "* && ( " ${stacks[*]} " == *" ref "* || " ${stacks[*]} " == *" mozc-pc "* || " ${stacks[*]} " == *" mozc-touch "* ) ]]; then
+  if [[ " ${stacks[*]} " == *" ja-core "* ]] && { [[ " ${stacks[*]} " == *" ref "* || " ${stacks[*]} " == *" mozc-pc "* || " ${stacks[*]} " == *" mozc-touch "* ]] || [[ -s $mozc_baseline ]]; }; then
     bar1=0 bar2=0
-    python3 -I "$here/score.py" --bar "$s1" > "$out/japanese/bar.txt" || bar1=$?
-    python3 -I "$here/score.py" --bar "$s2" > "$out/japanese/bar2.txt" || bar2=$?
+    python3 -I "$here/score.py" --bar "${bar_base_args[@]}" "$s1" > "$out/japanese/bar.txt" || bar1=$?
+    python3 -I "$here/score.py" --bar "${bar_base_args[@]}" "$s2" > "$out/japanese/bar2.txt" || bar2=$?
     if ((bar1 == 0 && bar2 == 0)); then
       result PASS bar "$out/japanese/bar.txt (run2: $out/japanese/bar2.txt)"
     else

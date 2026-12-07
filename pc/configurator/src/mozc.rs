@@ -12,7 +12,7 @@ use std::{
 };
 
 const CONFIG: &str = "config1.db";
-const DICTIONARIES: &str = "user_dictionary.db";
+pub const DICTIONARIES: &str = "user_dictionary.db";
 const SPACE_CHARACTER_FORM: u32 = 47; // FUNDAMENTAL_HALF_WIDTH = 2
 const HISTORY_LEARNING_LEVEL: u32 = 50; // NO_HISTORY = 2
 const DICTIONARY_NAME: &str = "SebType";
@@ -367,8 +367,10 @@ pub fn forget(dir: &Path) -> io::Result<usize> {
 /// clock may be ahead of this one's): 0 when there is none.
 fn latest_pick(record: &[u8]) -> i64 {
     let text = String::from_utf8_lossy(record);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let Some(lines) = text
         .strip_prefix(LEARNED_HEADER)
+        .or_else(|| text.strip_prefix("# SebType mozc_learned 1\r\n"))
         .filter(|_| record.len() <= MAX_LEARNED)
     else {
         return 0;
@@ -377,7 +379,7 @@ fn latest_pick(record: &[u8]) -> i64 {
     let whole = &lines[..lines.rfind('\n').map_or(0, |i| i + 1)];
     whole
         .lines()
-        .filter_map(|l| match l.split('\t').collect::<Vec<_>>()[..] {
+        .filter_map(|l| match l.trim_end_matches('\r').split('\t').collect::<Vec<_>>()[..] {
             [reading, written, time] if !reading.is_empty() && !written.is_empty() => {
                 time.parse::<i64>().ok()
             }
@@ -538,6 +540,7 @@ fn read_optional_string(path: &Path) -> io::Result<String> {
 
 /// Parses `ja_my_words.tsv` (`reading\tsurface[\tpos[\tcomment]]`).
 pub fn parse_store_words(text: &str) -> Vec<Word> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut out = Vec::new();
     for line in text.lines() {
         let line = line.trim_end_matches('\r');
@@ -592,8 +595,15 @@ pub fn format_store_words(words: &[Word]) -> String {
     out
 }
 
+/// Reads `ja_my_words.tsv`, treating only `NotFound` as empty and propagating all other I/O and UTF-8 errors.
+pub fn try_store_words(dir: &Path) -> io::Result<Vec<Word>> {
+    Ok(parse_store_words(&read_optional_string(
+        &dir.join(JA_MY_WORDS),
+    )?))
+}
+
 pub fn store_words(dir: &Path) -> Vec<Word> {
-    parse_store_words(&fs::read_to_string(dir.join(JA_MY_WORDS)).unwrap_or_default())
+    try_store_words(dir).unwrap_or_default()
 }
 
 pub fn save_store_words(dir: &Path, words: &[Word]) -> io::Result<bool> {
@@ -601,7 +611,7 @@ pub fn save_store_words(dir: &Path, words: &[Word]) -> io::Result<bool> {
 }
 
 pub fn add_store_word(dir: &Path, word: Word) -> io::Result<Vec<Word>> {
-    let mut all = store_words(dir);
+    let mut all = try_store_words(dir)?;
     all.push(word);
     save_store_words(dir, &all)?;
     Ok(all)
@@ -613,7 +623,7 @@ pub fn edit_store_word(
     i: usize,
     new: Word,
 ) -> io::Result<Result<Vec<Word>, Vec<Word>>> {
-    let mut all = store_words(dir);
+    let mut all = try_store_words(dir)?;
     if all != shown {
         return Ok(Err(all));
     }
@@ -623,7 +633,7 @@ pub fn edit_store_word(
 }
 
 pub fn remove_store_word(dir: &Path, shown: &[Word], i: usize) -> io::Result<bool> {
-    let mut all = store_words(dir);
+    let mut all = try_store_words(dir)?;
     if all != shown {
         return Ok(false);
     }
@@ -633,8 +643,12 @@ pub fn remove_store_word(dir: &Path, shown: &[Word], i: usize) -> io::Result<boo
 
 /// Parses `ja_learned.tsv` or `ja_learned.wal` (matching `core/src/ja_store.cpp::parseLearnedTsv`).
 pub fn parse_ja_learned_tsv(text: &str) -> Vec<JaLearnedEntry> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut out = Vec::new();
-    let body = text.strip_prefix(JA_LEARNED_HEADER).unwrap_or(text);
+    let body = text
+        .strip_prefix(JA_LEARNED_HEADER)
+        .or_else(|| text.strip_prefix("# SebType ja_learned 1\r\n"))
+        .unwrap_or(text);
     for line in body.lines() {
         let line = line.trim_end_matches('\r');
         if line.is_empty() || line.starts_with('#') {
@@ -663,7 +677,11 @@ pub fn parse_ja_learned_tsv(text: &str) -> Vec<JaLearnedEntry> {
 
 /// Parses `mozc_learned.txt` (matching `core/src/ja_store.cpp::parseMozcLearnedTxt`).
 pub fn parse_mozc_learned_txt(text: &str) -> Vec<JaLearnedEntry> {
-    let Some(lines) = text.strip_prefix(LEARNED_HEADER) else {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let Some(lines) = text
+        .strip_prefix(LEARNED_HEADER)
+        .or_else(|| text.strip_prefix("# SebType mozc_learned 1\r\n"))
+    else {
         return Vec::new();
     };
     let whole = &lines[..lines.rfind('\n').map_or(0, |i| i + 1)];
@@ -706,6 +724,7 @@ pub fn format_ja_learned_tsv(entries: &[JaLearnedEntry]) -> String {
 }
 
 pub fn parse_ja_forgotten(text: &str) -> JaForgottenState {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut st = JaForgottenState::default();
     let mut lines = text.lines();
     if let Some(first) = lines.next() {
@@ -734,8 +753,9 @@ pub fn format_ja_forgotten(st: &JaForgottenState) -> String {
 }
 
 /// Reads this device's learned entries from `ja_learned.tsv` replayed with `ja_learned.wal`
-/// (matching `core/src/ja_store.cpp::reload()`).
-pub fn read_store_learned(dir: &Path) -> Vec<JaLearnedEntry> {
+/// (matching `core/src/ja_store.cpp::reload()`), treating only `NotFound` as empty and
+/// propagating all other I/O and invalid-UTF-8 errors.
+pub fn try_read_store_learned(dir: &Path) -> io::Result<Vec<JaLearnedEntry>> {
     let mut map: BTreeMap<(String, String), JaLearnedEntry> = BTreeMap::new();
     let mut apply = |items: Vec<JaLearnedEntry>| {
         for e in items {
@@ -749,13 +769,21 @@ pub fn read_store_learned(dir: &Path) -> Vec<JaLearnedEntry> {
             }
         }
     };
-    if let Ok(text) = fs::read_to_string(dir.join(JA_LEARNED_TSV)) {
-        apply(parse_ja_learned_tsv(&text));
+    let tsv = read_optional_string(&dir.join(JA_LEARNED_TSV))?;
+    if !tsv.is_empty() {
+        apply(parse_ja_learned_tsv(&tsv));
     }
-    if let Ok(text) = fs::read_to_string(dir.join(JA_LEARNED_WAL)) {
-        apply(parse_ja_learned_tsv(&text));
+    let wal = read_optional_string(&dir.join(JA_LEARNED_WAL))?;
+    if !wal.is_empty() {
+        apply(parse_ja_learned_tsv(&wal));
     }
-    map.into_values().collect()
+    Ok(map.into_values().collect())
+}
+
+/// Best-effort helper for read-only callers/tests; sync & forget paths use `try_read_store_learned`.
+#[allow(dead_code)]
+pub fn read_store_learned(dir: &Path) -> Vec<JaLearnedEntry> {
+    try_read_store_learned(dir).unwrap_or_default()
 }
 
 /// Exports this device's native Japanese learned entries in `# SebType mozc_learned 1` wire format
@@ -763,14 +791,14 @@ pub fn read_store_learned(dir: &Path) -> Vec<JaLearnedEntry> {
 /// Returns `Ok(None)` when no learned or forgotten state exists yet; returns `Ok(Some(LEARNED_HEADER))`
 /// after Forget so the next sync clears the server copy.
 pub fn export_learned_as_mozc_txt(dir: &Path) -> io::Result<Option<String>> {
-    let has_any = dir.join(JA_LEARNED_TSV).is_file()
-        || dir.join(JA_LEARNED_WAL).is_file()
-        || dir.join(JA_LEARNED_FORGOTTEN).is_file();
+    let has_any = dir.join(JA_LEARNED_TSV).exists()
+        || dir.join(JA_LEARNED_WAL).exists()
+        || dir.join(JA_LEARNED_FORGOTTEN).exists();
     if !has_any {
         return Ok(None);
     }
     let forgotten = parse_ja_forgotten(&read_optional_string(&dir.join(JA_LEARNED_FORGOTTEN))?);
-    let mut entries: Vec<JaLearnedEntry> = read_store_learned(dir)
+    let mut entries: Vec<JaLearnedEntry> = try_read_store_learned(dir)?
         .into_iter()
         .filter(|e| {
             !e.deleted && e.commits > 0 && (forgotten.here == 0 || e.last_time > forgotten.here)
@@ -857,7 +885,7 @@ pub fn bridge_learned_snapshots(bridge_mozc: &Path) -> io::Result<Vec<PathBuf>> 
 /// Returns how many learned sources currently hold data (live own entries, WAL, bigrams, or peer snapshots).
 pub fn store_learned_count(dir: &Path, bridge_snaps: &[PathBuf]) -> io::Result<usize> {
     let mut n = store_synced_snapshots(dir)?.len() + bridge_snaps.len();
-    if !read_store_learned(dir).is_empty() {
+    if !try_read_store_learned(dir)?.is_empty() {
         n += 1;
     }
     if dir.join(JA_BIGRAMS_TSV).is_file() {
@@ -866,9 +894,97 @@ pub fn store_learned_count(dir: &Path, bridge_snaps: &[PathBuf]) -> io::Result<u
     Ok(n)
 }
 
+fn validate_and_max_snapshot_time(snap: &Path, raw: &str) -> io::Result<i64> {
+    let text = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    if text.trim().is_empty() {
+        return Ok(0);
+    }
+    let tsv_header = JA_LEARNED_HEADER.trim_end_matches('\n');
+    let txt_header = LEARNED_HEADER.trim_end_matches('\n');
+    let is_tsv = snap
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("tsv"))
+        || text.starts_with(tsv_header);
+    if is_tsv {
+        let rest = if let Some(r) = text
+            .strip_prefix(JA_LEARNED_HEADER)
+            .or_else(|| text.strip_prefix("# SebType ja_learned 1\r\n"))
+        {
+            r
+        } else if text.trim_end_matches(['\r', '\n']) == tsv_header {
+            ""
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("malformed ja_learned snapshot header: {}", snap.display()),
+            ));
+        };
+        let mut max_t = 0i64;
+        for line in rest.lines() {
+            let line = line.trim_end_matches('\r');
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let cols: Vec<&str> = line.split('\t').collect();
+            if cols.len() < 4 || cols[0].is_empty() || cols[1].is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("malformed ja_learned snapshot row: {}", snap.display()),
+                ));
+            }
+            let (Ok(_), Ok(last_time)) = (cols[2].parse::<i32>(), cols[3].parse::<i64>()) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("malformed ja_learned snapshot timestamp: {}", snap.display()),
+                ));
+            };
+            max_t = max_t.max(last_time);
+        }
+        return Ok(max_t);
+    }
+
+    let rest = if let Some(r) = text
+        .strip_prefix(LEARNED_HEADER)
+        .or_else(|| text.strip_prefix("# SebType mozc_learned 1\r\n"))
+    {
+        r
+    } else if text.trim_end_matches(['\r', '\n']) == txt_header {
+        ""
+    } else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("malformed mozc_learned snapshot header: {}", snap.display()),
+        ));
+    };
+    let whole = &rest[..rest.rfind('\n').map_or(0, |i| i + 1)];
+    let mut max_t = 0i64;
+    for line in whole.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() != 3 || cols[0].is_empty() || cols[1].is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("malformed mozc_learned snapshot row: {}", snap.display()),
+            ));
+        }
+        let Ok(last_time) = cols[2].parse::<i64>() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("malformed mozc_learned snapshot timestamp: {}", snap.display()),
+            ));
+        };
+        max_t = max_t.max(last_time);
+    }
+    Ok(max_t)
+}
+
 /// Reads and validates per-device timestamps from on-disk synced snapshots (`ja_learned/*.{tsv,txt}`
-/// and `mozc_learned/*.txt`), propagating snapshot read errors so callers can fail closed before
-/// invoking destructive Forget operations. Empty snapshots (`max_t == 0`) are omitted.
+/// and `mozc_learned/*.txt`), propagating snapshot read and parse errors so callers can fail closed
+/// before invoking destructive Forget operations. Empty/header-only snapshots (`max_t == 0`) are omitted.
 pub fn read_snapshot_watermarks(snaps: &[PathBuf]) -> io::Result<BTreeMap<String, i64>> {
     let mut out: BTreeMap<String, i64> = BTreeMap::new();
     for snap in snaps {
@@ -884,20 +1000,7 @@ pub fn read_snapshot_watermarks(snaps: &[PathBuf]) -> io::Result<BTreeMap<String
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e),
         };
-        let is_tsv = snap
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("tsv"))
-            || text.starts_with(JA_LEARNED_HEADER);
-        let max_t = if is_tsv {
-            parse_ja_learned_tsv(&text)
-                .iter()
-                .map(|e| e.last_time)
-                .max()
-                .unwrap_or(0)
-        } else {
-            latest_pick(text.as_bytes())
-        };
+        let max_t = validate_and_max_snapshot_time(snap, &text)?;
         if max_t > 0 {
             let slot = out.entry(dev).or_insert(0);
             *slot = (*slot).max(max_t);
@@ -906,15 +1009,13 @@ pub fn read_snapshot_watermarks(snaps: &[PathBuf]) -> io::Result<BTreeMap<String
     Ok(out)
 }
 
-/// Persists pre-validated per-device watermarks into `ja_learned.forgotten`.
+/// Persists pre-validated per-device watermarks into `ja_learned.forgotten` without advancing `here`
+/// (which `JaStore::forget()` / `forget_store()` advances only when local history is forgotten).
 /// Returns `Ok(true)` only when at least one device watermark strictly increased.
 pub fn write_snapshot_watermarks(dir: &Path, incoming: &BTreeMap<String, i64>) -> io::Result<bool> {
     if incoming.is_empty() {
         return Ok(false);
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(EARLIEST_TIME, |d| d.as_secs() as i64);
     let mut wm = parse_ja_forgotten(&read_optional_string(&dir.join(JA_LEARNED_FORGOTTEN))?);
     let mut changed = false;
     for (dev, &max_t) in incoming {
@@ -928,9 +1029,6 @@ pub fn write_snapshot_watermarks(dir: &Path, incoming: &BTreeMap<String, i64>) -
         }
     }
     if changed {
-        if wm.here == 0 {
-            wm.here = now;
-        }
         fs::create_dir_all(dir)?;
         write_file(&dir.join(JA_LEARNED_FORGOTTEN), format_ja_forgotten(&wm))?;
     }
@@ -947,9 +1045,9 @@ pub fn record_snapshot_watermarks(dir: &Path, snaps: &[PathBuf]) -> io::Result<b
 }
 
 /// Fail-closed Japanese Forget shared by Linux (D-Bus `Forget("ja")`) and Windows (`sebtype-server.exe /forget:ja`).
-/// Reads and validates all on-disk peer snapshots (`ja_learned/*`, `mozc_learned/*`, and `sync-bridge/mozc/mozc_learned/*`)
-/// BEFORE invoking `run_forget`, persists the validated watermarks afterwards, removes stale snapshots and the bridge
-/// upload copy, and invokes `reload` if any watermark strictly increased.
+/// Reads, validates, and persists all on-disk peer snapshot watermarks (`ja_learned/*`, `mozc_learned/*`,
+/// and `sync-bridge/mozc/mozc_learned/*`) BEFORE invoking destructive `run_forget`, then removes stale
+/// snapshots and the bridge upload copy, and invokes `reload` if any watermark strictly increased.
 pub fn forget_with(
     dir: &Path,
     bridge_mozc: &Path,
@@ -962,8 +1060,10 @@ pub fn forget_with(
     all_snaps.extend(bridge.iter().cloned());
     let snap_wms = read_snapshot_watermarks(&all_snaps)?;
     let n = store_learned_count(dir, &bridge)?;
-    run_forget()?;
+    // Persist peer watermarks BEFORE running destructive forget so a write failure aborts safely
+    // and JaStore::forget() merges these watermarks when advancing `here` and removing local files.
     let wm_updated = write_snapshot_watermarks(dir, &snap_wms)?;
+    run_forget()?;
     for p in &snaps {
         crate::rime::remove_if_present(p)?;
     }
@@ -978,8 +1078,8 @@ pub fn forget_with(
 }
 
 /// Deletes SebType's native Japanese learned files when no engine process is running, persisting
-/// `ja_learned.forgotten` watermarks so a future sync pull never resurrects forgotten words
-/// (matching `core/src/ja_store.cpp::forget()`).
+/// `ja_learned.forgotten` watermarks BEFORE deleting local files so a future sync pull never
+/// resurrects forgotten words (matching `core/src/ja_store.cpp::forget()`).
 #[cfg_attr(windows, allow(dead_code))]
 pub fn forget_store(dir: &Path) -> io::Result<usize> {
     let snaps = store_synced_snapshots(dir)?;
@@ -989,7 +1089,7 @@ pub fn forget_store(dir: &Path) -> io::Result<usize> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(EARLIEST_TIME, |d| d.as_secs() as i64);
     let mut wm = parse_ja_forgotten(&read_optional_string(&dir.join(JA_LEARNED_FORGOTTEN))?);
-    let max_own = read_store_learned(dir)
+    let max_own = try_read_store_learned(dir)?
         .iter()
         .map(|e| e.last_time)
         .max()
@@ -1492,6 +1592,13 @@ mod tests {
             &bridge_mozc,
             || {
                 called = true;
+                // Watermarks must already be persisted on disk BEFORE run_forget runs!
+                let pre_wm = parse_ja_forgotten(
+                    &fs::read_to_string(ja_dir.join(JA_LEARNED_FORGOTTEN)).unwrap(),
+                );
+                assert_eq!(pre_wm.devices.get("phone"), Some(&1_700_000_800));
+                assert_eq!(pre_wm.devices.get("tablet"), Some(&1_700_000_700));
+                assert_eq!(pre_wm.here, 0, "here must not advance before run_forget");
                 forget_store(&ja_dir).map(|_| ())
             },
             || reloaded += 1,
@@ -1504,12 +1611,102 @@ mod tests {
         assert!(!store_snap.exists());
         assert!(!bridge_own_txt.exists());
         let wm = parse_ja_forgotten(&fs::read_to_string(ja_dir.join(JA_LEARNED_FORGOTTEN)).unwrap());
+        assert!(wm.here > 1_700_000_000);
         assert_eq!(wm.devices.get("phone"), Some(&1_700_000_800));
         assert_eq!(wm.devices.get("tablet"), Some(&1_700_000_700));
 
         // Second forget with no snapshots does not spuriously reload.
         forget_with(&ja_dir, &bridge_mozc, || Ok(()), || reloaded += 1).unwrap();
         assert_eq!(reloaded, 1);
+
+        // If persisting ja_learned.forgotten fails (obstructed by a directory), forget_with must
+        // fail closed BEFORE invoking run_forget.
+        fs::remove_file(ja_dir.join(JA_LEARNED_FORGOTTEN)).unwrap();
+        fs::create_dir_all(ja_dir.join(JA_LEARNED_FORGOTTEN)).unwrap();
+        fs::write(
+            &bad_snap,
+            format!("{LEARNED_HEADER}せいか\t聖火\t1700000900\n"),
+        )
+        .unwrap();
+        let mut destructive_called = false;
+        let obstructed = forget_with(
+            &ja_dir,
+            &bridge_mozc,
+            || {
+                destructive_called = true;
+                Ok(())
+            },
+            || panic!("reload must not run on watermark write error"),
+        );
+        assert!(obstructed.is_err());
+        assert!(
+            !destructive_called,
+            "run_forget must not run when persisting watermarks fails"
+        );
+        assert!(bad_snap.is_file(), "snapshot must remain when watermark write fails");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn fail_closed_reads_bom_stripping_and_malformed_snapshots() {
+        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "target/test-tmp/ja-bom-failclosed-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join(OTHERS_LEARNED)).unwrap();
+        fs::create_dir_all(d.join(JA_LEARNED_DIR)).unwrap();
+
+        // 1. UTF-8 BOM stripping works across all parsers and snapshot watermark readers.
+        let bom_words = "\u{feff}せぶ\tSebType\t4\n";
+        assert_eq!(parse_store_words(bom_words).len(), 1);
+        let bom_tsv = format!("\u{feff}{JA_LEARNED_HEADER}きしゃ\t汽車\t2\t1700000100\t0\n");
+        assert_eq!(parse_ja_learned_tsv(&bom_tsv).len(), 1);
+        let bom_txt = format!("\u{feff}{LEARNED_HEADER}きしゃ\t汽車\t1700000200\n");
+        assert_eq!(parse_mozc_learned_txt(&bom_txt).len(), 1);
+        assert_eq!(latest_pick(bom_txt.as_bytes()), 1_700_000_200);
+        let bom_forg = parse_ja_forgotten("\u{feff}1700000050\nphone\t1700000060\n");
+        assert_eq!(bom_forg.here, 1_700_000_050);
+        assert_eq!(bom_forg.devices.get("phone"), Some(&1_700_000_060));
+
+        let txt_snap = d.join(OTHERS_LEARNED).join("phone.txt");
+        let tsv_snap = d.join(JA_LEARNED_DIR).join("tablet.tsv");
+        fs::write(&txt_snap, &bom_txt).unwrap();
+        fs::write(&tsv_snap, &bom_tsv).unwrap();
+        let wms = read_snapshot_watermarks(&[txt_snap.clone(), tsv_snap.clone()]).unwrap();
+        assert_eq!(wms.get("phone"), Some(&1_700_000_200));
+        assert_eq!(wms.get("tablet"), Some(&1_700_000_100));
+
+        // 2. Malformed non-empty snapshot files fail closed instead of returning watermark 0.
+        fs::write(&txt_snap, "not a valid header\n").unwrap();
+        assert!(read_snapshot_watermarks(std::slice::from_ref(&txt_snap)).is_err());
+        fs::write(&txt_snap, format!("{LEARNED_HEADER}bad_row_no_tabs\n")).unwrap();
+        assert!(read_snapshot_watermarks(std::slice::from_ref(&txt_snap)).is_err());
+        fs::write(&tsv_snap, "garbage tsv\n").unwrap();
+        assert!(read_snapshot_watermarks(std::slice::from_ref(&tsv_snap)).is_err());
+        fs::write(&tsv_snap, format!("{JA_LEARNED_HEADER}きしゃ\t汽車\tnotanint\t1700000100\n"))
+            .unwrap();
+        assert!(read_snapshot_watermarks(std::slice::from_ref(&tsv_snap)).is_err());
+        fs::remove_file(&txt_snap).unwrap();
+        fs::remove_file(&tsv_snap).unwrap();
+
+        // 3. Invalid UTF-8 in ja_my_words.tsv and ja_learned.{tsv,wal} propagates errors (fail-closed).
+        fs::write(d.join(JA_MY_WORDS), [0xffu8, 0xfe]).unwrap();
+        assert!(try_store_words(&d).is_err());
+        assert!(add_store_word(&d, Word::default()).is_err());
+        fs::remove_file(d.join(JA_MY_WORDS)).unwrap();
+        assert!(try_store_words(&d).unwrap().is_empty());
+
+        fs::write(d.join(JA_LEARNED_TSV), [0xffu8, 0xfe]).unwrap();
+        assert!(try_read_store_learned(&d).is_err());
+        assert!(export_learned_as_mozc_txt(&d).is_err());
+        assert!(store_learned_count(&d, &[]).is_err());
+        assert!(forget_store(&d).is_err());
+        fs::remove_file(d.join(JA_LEARNED_TSV)).unwrap();
+
+        fs::write(d.join(JA_LEARNED_WAL), [0xffu8, 0xfe]).unwrap();
+        assert!(try_read_store_learned(&d).is_err());
+        assert!(export_learned_as_mozc_txt(&d).is_err());
         fs::remove_dir_all(&d).unwrap();
     }
 

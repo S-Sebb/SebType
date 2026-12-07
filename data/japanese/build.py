@@ -1352,7 +1352,17 @@ def build(args: argparse.Namespace) -> None:
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     cache_dir = Path(args.cache).resolve()
+    if not args.mozc_data:
+        raise SystemExit(
+            "error: --mozc-data <path/to/google-mozc/src/data> is required when rebuilding ja.dict "
+            "(upstream google/mozc 3.35.6354, commit 0136c35782536cb43d710575c311cd4185982738)"
+        )
     mozc_data = Path(args.mozc_data).resolve()
+    if not (mozc_data / "dictionary_oss" / "id.def").is_file():
+        raise SystemExit(
+            f"error: --mozc-data {mozc_data} is missing dictionary_oss/id.def "
+            "(pass src/data from upstream google/mozc 3.35.6354, commit 0136c35782536cb43d710575c311cd4185982738)"
+        )
     cldr_emoji = (
         ROOT / "android" / "app" / "src" / "main" / "assets" / "emoji" / "emoji.txt"
     )

@@ -854,18 +854,16 @@ void JaStore::reload() {
     }
   }
 
-  // 4. Static user dictionaries & bigrams
+  // 4. Static user dictionaries & bigrams.
+  // Bigrams are single-writer (not synced across devices): if saveBigrams() failed before clearing,
+  // keep the authoritative in-memory pendingBigrams directly so undone/decremented bigrams are not
+  // resurrected from stale disk counts.
   loadUserWordFiles();
-  loadBigrams();
   if (keepPendingBigrams) {
-    for (const auto &[prev, nexts] : pendingBigrams) {
-      for (const auto &[next, val] : nexts) {
-        auto &dst = bigrams_[prev][next];
-        dst.commits = std::max(dst.commits, val.commits);
-        dst.lastTime = std::max(dst.lastTime, val.lastTime);
-      }
-    }
+    bigrams_ = std::move(pendingBigrams);
     bigramsDirty_ = true;
+  } else {
+    loadBigrams();
   }
   rebuildIndex();
 }
@@ -966,27 +964,32 @@ void JaStore::appendWal(const JaLearnedEntry &e) {
 
 void JaStore::save() {
   if (userDir_.empty()) return;
-  std::vector<JaLearnedEntry> entries;
-  entries.reserve(own_.size());
-  for (const auto &[_, e] : own_) entries.push_back(e);
-  if (entries.size() > kMaxLearned) {
-    std::sort(entries.begin(), entries.end(), [](const JaLearnedEntry &a, const JaLearnedEntry &b) {
-      return a.lastTime != b.lastTime ? a.lastTime > b.lastTime : a.commits > b.commits;
-    });
-    entries.resize(kMaxLearned);
-    own_.clear();
-    for (const auto &e : entries) own_[{e.reading, e.surface}] = e;
-  }
-  std::sort(entries.begin(), entries.end(), [](const JaLearnedEntry &a, const JaLearnedEntry &b) {
-    if (a.reading != b.reading) return a.reading < b.reading;
-    return a.surface < b.surface;
-  });
-
   const fs::path udir = pathFromUtf8(userDir_);
-  if (atomicWriteFile(udir / "ja_learned.tsv", formatLearnedTsv(entries))) {
-    std::error_code ec;
-    fs::remove(udir / "ja_learned.wal", ec);
-    walWrites_ = 0;
+  const fs::path tsv = udir / "ja_learned.tsv";
+  const fs::path wal = udir / "ja_learned.wal";
+  std::error_code ec;
+  const bool hasDiskOwn = fs::exists(tsv, ec) || fs::exists(wal, ec);
+  if (!own_.empty() || walWrites_ > 0 || hasDiskOwn) {
+    std::vector<JaLearnedEntry> entries;
+    entries.reserve(own_.size());
+    for (const auto &[_, e] : own_) entries.push_back(e);
+    if (entries.size() > kMaxLearned) {
+      std::sort(entries.begin(), entries.end(), [](const JaLearnedEntry &a, const JaLearnedEntry &b) {
+        return a.lastTime != b.lastTime ? a.lastTime > b.lastTime : a.commits > b.commits;
+      });
+      entries.resize(kMaxLearned);
+      own_.clear();
+      for (const auto &e : entries) own_[{e.reading, e.surface}] = e;
+    }
+    std::sort(entries.begin(), entries.end(), [](const JaLearnedEntry &a, const JaLearnedEntry &b) {
+      if (a.reading != b.reading) return a.reading < b.reading;
+      return a.surface < b.surface;
+    });
+
+    if (atomicWriteFile(tsv, formatLearnedTsv(entries))) {
+      fs::remove(wal, ec);
+      walWrites_ = 0;
+    }
   }
   saveBigrams();
 }
@@ -1093,12 +1096,49 @@ bool JaStore::removeLearned(std::string_view reading, std::string_view surface) 
 void JaStore::forget() {
   forgetError_.clear();
   const int64_t now = nowSec();
-  forgotten_.here = now;
-  for (const auto &[dev, items] : synced_) {
-    int64_t latest = forgotten_.devices.count(dev) ? forgotten_.devices[dev] : 0;
-    for (const auto &e : items) latest = std::max(latest, e.lastTime);
-    if (latest > 0) forgotten_.devices[dev] = latest;
+  JaForgottenState nextForgotten = forgotten_;
+  if (!userDir_.empty()) {
+    std::error_code ec;
+    const fs::path forgPath = pathFromUtf8(userDir_) / "ja_learned.forgotten";
+    const bool hasForg = fs::exists(forgPath, ec);
+    if (ec) {
+      forgetError_ = "failed to stat ja_learned.forgotten: " + ec.message();
+      return;
+    }
+    if (hasForg) {
+      std::string fbuf;
+      if (!readFileToString(forgPath, fbuf)) {
+        forgetError_ = "failed to read ja_learned.forgotten";
+        return;
+      }
+      const JaForgottenState diskForg = parseForgotten(fbuf);
+      nextForgotten.here = std::max(nextForgotten.here, diskForg.here);
+      for (const auto &[dev, ts] : diskForg.devices) {
+        auto &slot = nextForgotten.devices[dev];
+        slot = std::max(slot, ts);
+      }
+    }
   }
+  int64_t maxOwnTime = 0;
+  for (const auto &[_, e] : own_) maxOwnTime = std::max(maxOwnTime, e.lastTime);
+  nextForgotten.here = std::max({nextForgotten.here, now, maxOwnTime});
+  for (const auto &[dev, items] : synced_) {
+    int64_t latest = nextForgotten.devices.count(dev) ? nextForgotten.devices[dev] : 0;
+    for (const auto &e : items) latest = std::max(latest, e.lastTime);
+    if (latest > 0) nextForgotten.devices[dev] = latest;
+  }
+
+  // Persist watermarks BEFORE deleting local learned files so a write failure fails closed
+  // without destroying history or losing Configurator-written peer watermarks.
+  if (!userDir_.empty()) {
+    const fs::path udir = pathFromUtf8(userDir_);
+    if (!atomicWriteFile(udir / "ja_learned.forgotten", formatForgotten(nextForgotten))) {
+      forgetError_ = "failed to write ja_learned.forgotten";
+      return;
+    }
+  }
+
+  forgotten_ = std::move(nextForgotten);
   own_.clear();
   bigrams_.clear();
   bigramsDirty_ = false;
@@ -1116,9 +1156,6 @@ void JaStore::forget() {
     rmFile(udir / "ja_learned.tsv");
     rmFile(udir / "ja_learned.wal");
     rmFile(udir / "ja_bigrams.tsv");
-    if (!atomicWriteFile(udir / "ja_learned.forgotten", formatForgotten(forgotten_)) && forgetError_.empty()) {
-      forgetError_ = "failed to write ja_learned.forgotten";
-    }
   }
   rebuildIndex();
 }

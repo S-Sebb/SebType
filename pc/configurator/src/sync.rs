@@ -290,6 +290,31 @@ fn deploy_if_pending(flag: &Path, deploy: impl FnOnce() -> io::Result<()>) -> io
     Ok(())
 }
 
+fn read_optional_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(bytes),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Seeds `sync-bridge/mozc/user_dictionary.db` from legacy Mozc's `user_dictionary.db` on the first
+/// sync so non-SebType Mozc dictionaries are preserved instead of stamped as deleted on peer devices.
+fn seed_bridge_mozc_db(bridge_mozc_db: &Path, legacy_mozc: &Path) -> io::Result<bool> {
+    if bridge_mozc_db.exists() {
+        return Ok(false);
+    }
+    let legacy_db = legacy_mozc.join(mozc::DICTIONARIES);
+    match fs::read(&legacy_db) {
+        Ok(bytes) => {
+            crate::write_file(bridge_mozc_db, bytes)?;
+            Ok(true)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Recovers a Japanese My-words merge if a previous sync pull wrote `bridge_mozc/user_dictionary.db`
 /// (and updated `sebtype_sync.py`'s baseline) before committing the merged words into `ja_my_words.tsv`.
 /// Performs a 3-way reconciliation against the pre-pull snapshot stored in `pending` so concurrent local
@@ -305,7 +330,7 @@ fn recover_pending_ja_merge(
     if bridge_mozc.join("user_dictionary.db").is_file() {
         let pre_text = fs::read_to_string(pending)?;
         let pre_local = mozc::parse_store_words(&pre_text);
-        let cur_local = mozc::store_words(ja_dir);
+        let cur_local = mozc::try_store_words(ja_dir)?;
         let mut merged = mozc::words(bridge_mozc)?;
         // Apply any local additions made since the interrupted pull started.
         for w in &cur_local {
@@ -372,17 +397,20 @@ fn sync_with(s: &Sync) -> Result<(), Failed> {
         let mut zh_changed = false;
         let mut ja_changed = recover_pending_ja_merge(&ja_dir, &bridge_mozc, &ja_merge_pending)
             .map_err(|_| Failed::Offline)?;
+        // Preserve non-SebType dictionaries from legacy Mozc before writing SebType's own words.
+        seed_bridge_mozc_db(&bridge_mozc_db, &legacy_mozc).map_err(|_| Failed::Offline)?;
         let local_zh_words = rime::store_words(&zh_dir);
         rime::save_words(&bridge, &local_zh_words).map_err(|_| Failed::Offline)?;
         if ja_dir.join(mozc::JA_MY_WORDS).exists() || bridge_mozc_db.exists() {
-            let local_ja_words = mozc::store_words(&ja_dir);
+            let local_ja_words = mozc::try_store_words(&ja_dir).map_err(|_| Failed::Offline)?;
             mozc::save_words(&bridge_mozc, &local_ja_words).map_err(|_| Failed::Offline)?;
         }
         let zh_before = fs::read(&bridge_phrases).ok();
         let ja_db_before = fs::read(&bridge_mozc_db).ok();
         // Record pre-pull ja_my_words.tsv before sebtype_sync.py can update bridge_mozc_db and its
         // baseline, so a crash or write error before save_store_words completes is recovered on retry.
-        let ja_pre_pull = fs::read(ja_dir.join(mozc::JA_MY_WORDS)).unwrap_or_default();
+        let ja_pre_pull =
+            read_optional_bytes(&ja_dir.join(mozc::JA_MY_WORDS)).map_err(|_| Failed::Offline)?;
         crate::write_file(&ja_merge_pending, ja_pre_pull).map_err(|_| Failed::Offline)?;
         let pulled = client(s, &pull);
         if fs::read(&bridge_phrases).ok() != zh_before {
@@ -455,7 +483,7 @@ fn sync_with(s: &Sync) -> Result<(), Failed> {
             .map_err(|_| Failed::Offline)?;
 
         if ja_dir.join(mozc::JA_MY_WORDS).exists() || bridge_mozc_db.exists() {
-            let local_ja_words = mozc::store_words(&ja_dir);
+            let local_ja_words = mozc::try_store_words(&ja_dir).map_err(|_| Failed::Offline)?;
             mozc::save_words(&bridge_mozc, &local_ja_words).map_err(|_| Failed::Offline)?;
         }
         if let Some(ja_learned_txt) =
@@ -1023,6 +1051,81 @@ mod tests {
         );
         // Second call is a no-op once marker is cleared.
         assert!(!recover_pending_ja_merge(&ja_dir, &bridge_mozc, &pending).unwrap());
+
+        // Fail-closed: corrupt/unreadable ja_my_words.tsv must error without clearing pending marker.
+        fs::write(&pending, &pre_bytes).unwrap();
+        fs::write(ja_dir.join(mozc::JA_MY_WORDS), [0xffu8, 0xfe]).unwrap();
+        assert!(recover_pending_ja_merge(&ja_dir, &bridge_mozc, &pending).is_err());
+        assert!(pending.is_file(), "pending marker preserved on read error");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn seed_bridge_mozc_db_preserves_non_sebtype_dictionaries() {
+        let d = temp("ja-seed-bridge");
+        let legacy_mozc = d.join("legacy-mozc");
+        let bridge_mozc = d.join("bridge/mozc");
+        let bridge_db = bridge_mozc.join(mozc::DICTIONARIES);
+        fs::create_dir_all(&legacy_mozc).unwrap();
+        fs::create_dir_all(&bridge_mozc).unwrap();
+
+        // Build legacy user_dictionary.db with a non-SebType dictionary ("Custom") + a "SebType" dict.
+        let mut custom_entry = crate::proto::bytes_field(1, "ねこ".as_bytes());
+        custom_entry.extend(crate::proto::bytes_field(2, "猫".as_bytes()));
+        custom_entry.extend(crate::proto::varint_field(5, 1));
+        let mut custom_dict = crate::proto::varint_field(1, 77);
+        custom_dict.extend(crate::proto::bytes_field(3, "Custom".as_bytes()));
+        custom_dict.extend(crate::proto::bytes_field(4, &custom_entry));
+
+        let mut seb_entry = crate::proto::bytes_field(1, "ふるい".as_bytes());
+        seb_entry.extend(crate::proto::bytes_field(2, "古い".as_bytes()));
+        seb_entry.extend(crate::proto::varint_field(5, 1));
+        let mut seb_dict = crate::proto::varint_field(1, 88);
+        seb_dict.extend(crate::proto::bytes_field(3, "SebType".as_bytes()));
+        seb_dict.extend(crate::proto::bytes_field(4, &seb_entry));
+
+        let mut storage = crate::proto::varint_field(1, 1);
+        storage.extend(crate::proto::bytes_field(2, &custom_dict));
+        storage.extend(crate::proto::bytes_field(2, &seb_dict));
+        fs::write(legacy_mozc.join(mozc::DICTIONARIES), &storage).unwrap();
+
+        // First sync seeds bridge_db from legacy_mozc, then save_words writes SebType's words while
+        // preserving the non-SebType "Custom" dictionary verbatim.
+        assert!(seed_bridge_mozc_db(&bridge_db, &legacy_mozc).unwrap());
+        let new_words = vec![mozc::Word {
+            reading: "あたらしい".into(),
+            word: "新しい".into(),
+            pos: 0,
+            ..Default::default()
+        }];
+        mozc::save_words(&bridge_mozc, &new_words).unwrap();
+
+        let out_bytes = fs::read(&bridge_db).unwrap();
+        let dicts: Vec<_> = crate::proto::fields(&out_bytes)
+            .unwrap()
+            .into_iter()
+            .filter(|f| f.number == 2)
+            .collect();
+        assert_eq!(dicts.len(), 2, "Custom + SebType dictionaries both present");
+        let has_custom = dicts.iter().any(|d_field| {
+            let inner = crate::proto::fields(d_field.bytes).unwrap();
+            inner
+                .iter()
+                .any(|g| g.number == 3 && g.bytes == b"Custom")
+                && inner.iter().any(|g| {
+                    g.number == 4
+                        && crate::proto::fields(g.bytes)
+                            .unwrap()
+                            .iter()
+                            .any(|e| e.number == 2 && e.bytes == "猫".as_bytes())
+                })
+        });
+        assert!(has_custom, "non-SebType Custom dictionary must be preserved");
+        assert_eq!(mozc::words(&bridge_mozc).unwrap(), new_words);
+
+        // Subsequent syncs must NOT overwrite the existing bridge_db with legacy data.
+        assert!(!seed_bridge_mozc_db(&bridge_db, &legacy_mozc).unwrap());
+        assert_eq!(mozc::words(&bridge_mozc).unwrap(), new_words);
         fs::remove_dir_all(&d).unwrap();
     }
 }

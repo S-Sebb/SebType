@@ -1740,3 +1740,94 @@ TEST(JapaneseEngineTest, ClampsPageSizeToOneThroughTen) {
   eng->applySettings(s, false);
   EXPECT_EQ(eng->pageSize(), 8);
 }
+
+TEST(JapaneseEngineTest, FailedMigrationShutdownDoesNotCreateEmptyLearnedTsv) {
+  TempDir tmp("failed_mig_shutdown");
+  const fs::path udir = tmp.path / "user";
+  const fs::path mdir = tmp.path / "mozc";
+  fs::create_directories(mdir);
+  // Obstruct mozc_learned.txt so legacy migration fails closed.
+  fs::create_directories(mdir / "mozc_learned.txt");
+
+  {
+    auto eng = makeJapanese({"", 0, 0, udir.string(), mdir.string(), false});
+    // Destructor calls store_.save(); it must NOT create an empty ja_learned.tsv.
+  }
+  EXPECT_FALSE(fs::exists(udir / "ja_migrated.stamp"));
+  EXPECT_FALSE(fs::exists(udir / "ja_learned.tsv"))
+      << "shutdown after failed migration must not create an empty ja_learned.tsv that blocks retry";
+
+  // Once mozc_learned.txt is readable again, the next makeJapanese() migrates it cleanly.
+  fs::remove_all(mdir / "mozc_learned.txt");
+  {
+    std::ofstream f(mdir / "mozc_learned.txt", std::ios::binary);
+    f << "# SebType mozc_learned 1\nにほんご\t日本語\t1700000650\n";
+  }
+  {
+    auto eng = makeJapanese({"", 0, 0, udir.string(), mdir.string(), false});
+  }
+  EXPECT_TRUE(fs::exists(udir / "ja_migrated.stamp"));
+  EXPECT_TRUE(fs::exists(udir / "ja_learned.tsv"));
+
+  JaStore verify;
+  verify.init(udir.string(), "", nullptr, [] { return int64_t{1700000700}; });
+  const auto exact = verify.lookupExact("にほんご");
+  ASSERT_EQ(exact.size(), 1u);
+  EXPECT_EQ(exact[0].surface, "日本語");
+}
+
+TEST(JaStoreTest, ForgetMergesDiskWatermarksAndFailsClosedBeforeDeletingLocalFiles) {
+  TempDir tmp("forget_wm_order");
+  JaStore store;
+  store.init(tmp.path.string(), "", nullptr, [] { return int64_t{1700000900}; });
+  store.learn("きしゃ", "汽車", true);
+  store.save();
+  ASSERT_TRUE(fs::exists(tmp.path / "ja_learned.tsv"));
+
+  // 1. Obstruct ja_learned.forgotten with a directory: forget() must fail closed BEFORE deleting ja_learned.tsv.
+  fs::create_directories(tmp.path / "ja_learned.forgotten");
+  store.forget();
+  EXPECT_FALSE(store.forgetError().empty());
+  EXPECT_TRUE(fs::exists(tmp.path / "ja_learned.tsv"))
+      << "local learned file must NOT be deleted when ja_learned.forgotten cannot be read/written";
+  ASSERT_EQ(store.lookupExact("きしゃ").size(), 1u);
+
+  // 2. Pre-existing disk watermarks (e.g. written by Configurator before /forget:ja) must be merged, not clobbered.
+  fs::remove_all(tmp.path / "ja_learned.forgotten");
+  {
+    std::ofstream f(tmp.path / "ja_learned.forgotten", std::ios::binary);
+    f << "0\nphone\t1700000800\ntablet\t1700000750\n";
+  }
+  store.forget();
+  EXPECT_TRUE(store.forgetError().empty());
+  EXPECT_FALSE(fs::exists(tmp.path / "ja_learned.tsv"));
+  std::ifstream fg(tmp.path / "ja_learned.forgotten", std::ios::binary);
+  const std::string content((std::istreambuf_iterator<char>(fg)), std::istreambuf_iterator<char>());
+  const auto parsed = JaStore::parseForgotten(content);
+  EXPECT_GE(parsed.here, 1700000900);
+  ASSERT_TRUE(parsed.devices.count("phone"));
+  EXPECT_EQ(parsed.devices.at("phone"), 1700000800);
+  ASSERT_TRUE(parsed.devices.count("tablet"));
+  EXPECT_EQ(parsed.devices.at("tablet"), 1700000750);
+}
+
+TEST(JaStoreTest, ReloadPreservesBigramUndoWhenSaveFails) {
+  TempDir tmp("bigram_undo_reload");
+  JaStore store;
+  store.init(tmp.path.string(), "", nullptr, [] { return int64_t{1700000600}; });
+  JaStore::TransitionUndoRecord undo;
+  store.learnTransition("東京", "駅", true, &undo);
+  store.save();
+  ASSERT_TRUE(fs::exists(tmp.path / "ja_bigrams.tsv"));
+  ASSERT_EQ(store.lookupNext("東京", 5).size(), 1u);
+
+  // Obstruct ja_bigrams.tsv.tmp with a directory while leaving the stale ja_bigrams.tsv file readable on disk:
+  // saveBigrams() fails on rollback and reload, while loadBigrams() would read the stale disk entry if called.
+  fs::create_directories(tmp.path / "ja_bigrams.tsv.tmp");
+  store.rollbackLearn({}, {undo});
+  EXPECT_TRUE(store.lookupNext("東京", 5).empty());
+
+  store.reload();
+  EXPECT_TRUE(store.lookupNext("東京", 5).empty())
+      << "undone bigram must NOT be resurrected from stale ja_bigrams.tsv when saveBigrams() fails";
+}

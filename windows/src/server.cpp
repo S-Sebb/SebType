@@ -74,7 +74,7 @@ std::filesystem::path legacyRimeDir() { return knownFolder(FOLDERID_RoamingAppDa
 bool hasMozcUserData(const std::filesystem::path &dir) {
   std::error_code ec;
   if (!std::filesystem::is_directory(dir, ec)) return false;
-  for (const wchar_t *name : {L"mozc_learned.txt", L"mozc_learned.forgotten", L"mozc_learned",
+  for (const wchar_t *name : {L"mozc_learned.txt", L"mozc_learned.forgotten", L"mozc_learned", L"mozc_learned.own",
                               L"user_dictionary.db", L"config1.db", L"history.db"}) {
     if (std::filesystem::exists(dir / name, ec)) return true;
   }
@@ -143,7 +143,9 @@ FileStamp confStamp() {
 
 bool hasMigratedJapanese() {
   std::error_code ec;
-  return std::filesystem::exists(japaneseUserDir() / L".mozc-migrated", ec) || !hasMozcUserData(legacyMozcDir());
+  const auto jaDir = japaneseUserDir();
+  return std::filesystem::exists(jaDir / L".mozc-migrated", ec) ||
+         std::filesystem::exists(jaDir / L"ja_migrated.stamp", ec) || !hasMozcUserData(legacyMozcDir());
 }
 
 // sebtype.conf, which the Configurator writes: the core's settings (learning, Chinese scheme/options,
@@ -579,10 +581,6 @@ Reply handle(const Request &q, HANDLE pipe) {
         ja->forget();
         extraForgetError = ja->forgetError();
         ja.reset();
-        if (extraForgetError.empty()) {
-          std::error_code ec;
-          std::filesystem::remove(japaneseUserDir() / L"ja_learned.tsv", ec);
-        }
       } else if (Engine *e = core->engine(q.lang)) {
         e->forget();
         if (q.lang == Lang::Chinese) extraForgetError = forgetOtherChineseScheme();
@@ -763,10 +761,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         ja->forget();
         r.forgetError = ja->forgetError();
         ja.reset();
-        if (r.forgetError.empty()) {
-          std::error_code ec;
-          std::filesystem::remove(japaneseUserDir() / L"ja_learned.tsv", ec);
-        }
         note(utf8(arg) + " in this process: " + std::to_string((GetTickCount() - start) / 1000) + " s");
         ReleaseMutex(single);
         CloseHandle(single);
