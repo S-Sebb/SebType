@@ -1,0 +1,48 @@
+SebType Japanese Binary Lexicon (ja.dict, SBJA v1) — Source Manifest
+====================================================================
+
+Output license: CC BY-SA 4.0 (0% GPL).
+Build script license: Apache-2.0.
+
+Pinned upstream sources:
+- jmdict: EDRDG JMdict via jmdict-simplified (3.6.2+20261201004531)
+  License: CC BY-SA 4.0
+  URL:     https://github.com/scriptin/jmdict-simplified/releases/download/3.6.2%2B20261201004531/jmdict-eng-3.6.2%2B20261201004531.json.zip
+  SHA-256: 2fcb30973bd818c0202c445f8206901375a1f574a829a350a27c1d5c7688fc3f
+- sudachi_core: WorksApplications SudachiDict 20261015 core_lex.csv
+  License: Apache-2.0
+  URL:     https://sudachi.s3.ap-northeast-1.amazonaws.com/sudachidict-raw/20261015/core_lex.zip
+  SHA-256: 32c1dc51db66218fdd68975ec3ecbd806628bc1f027ba4834baabd548fae2bae
+- sudachi_legal: WorksApplications SudachiDict v20261015 LEGAL notice
+  License: Apache-2.0 + UniDic BSD-3 + NEologd notice
+  URL:     https://raw.githubusercontent.com/WorksApplications/SudachiDict/v20261015/LEGAL
+  SHA-256: 725a8776b38e058b185e905594bc9a2437dbf3787df022fffeefedb9a84e4665
+- sudachi_small: WorksApplications SudachiDict 20261015 small_lex.csv
+  License: Apache-2.0
+  URL:     https://sudachi.s3.ap-northeast-1.amazonaws.com/sudachidict-raw/20261015/small_lex.zip
+  SHA-256: e14eb78decd7b059218735738a626c618388da3f1faedb62e5509a1ca1657041
+- mozc_oss_data: Mozc OSS dictionary/POS/connection/rules/preedit/symbol/emoticon/single_kanji/emoji from engines/mozc/src/data
+  License: BSD-3-Clause + NAIST IPAdic/ICOT + Okinawa Dictionary (PD)
+  URL:     https://github.com/google/mozc
+- unicode_cldr_emoji: Unicode CLDR Japanese emoji annotations (android/app/src/main/assets/emoji/emoji.txt)
+  License: Unicode-3.0
+  URL:     https://github.com/unicode-org/cldr-json
+- corpus_counts: SebType open Japanese train-split counts (corpus-counts.tsv)
+  License: CC BY-SA 4.0
+  SHA-256: f448d3133586a64abbb71dc943264e2e5666d3ddb6852cd95191fca027fdf882
+
+Build summary:
+  file_bytes: 20602976
+  file_mb: 19.65 MB
+  sha256: 6c5ecf3d34cbfc3357be6477577bf10daf9a110ce2190d51ca69fe0ba4e07eed
+  entries: 480000
+  entries_eq_reading: 44091
+  entries_eq_katakana: 86759
+  unique_readings: 279654
+  trie_nodes: 372859
+  trie_edges: 539154
+  postings: 313704
+  pos_count: 2672
+  bigrams: 98549
+  sudachi_added: 80000
+  jmdict_added: 971

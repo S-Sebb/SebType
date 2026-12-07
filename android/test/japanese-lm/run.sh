@@ -30,7 +30,7 @@ for s in "${required_sets[@]}"; do
   [[ -s $here/sets/$s.tsv ]] || { echo "preflight: $here/sets/$s.tsv missing (make_sets.py makes it)"; exit 1; }
 done
 
-read -ra stacks <<< "${SEBTYPE_JA_STACKS:-mozc-pc mozc-touch}"
+read -ra stacks <<< "${SEBTYPE_JA_STACKS:-mozc-pc mozc-touch ja-pc ja-touch}"
 
 bench() {
   timeout 18000 "$here/bench.sh" "$1" "${stacks[@]}"
@@ -57,7 +57,26 @@ if [[ -s $s1 && -s $s2 ]]; then
   else
     result FAIL table "see $out/japanese/table.md"
   fi
-  # When a SebType Japanese candidate stack (ja-core) is evaluated alongside a baseline, gate it with --bar.
+  # Gate each SebType Japanese candidate stack against its matching Mozc baseline (0.0-pt slack).
+  check_bar() {
+    local label=$1 cand=$2 base=$3
+    local b1=0 b2=0
+    python3 -I "$here/score.py" --bar "$s1" "$cand" "$base" > "$out/japanese/bar-$label.txt" || b1=$?
+    python3 -I "$here/score.py" --bar "$s2" "$cand" "$base" > "$out/japanese/bar-$label-run2.txt" || b2=$?
+    if ((b1 == 0 && b2 == 0)); then
+      result PASS "bar-$label" "$out/japanese/bar-$label.txt (run2: $out/japanese/bar-$label-run2.txt)"
+    else
+      m1=$(grep -c ^FAIL "$out/japanese/bar-$label.txt" || true)
+      m2=$(grep -c ^FAIL "$out/japanese/bar-$label-run2.txt" || true)
+      result FAIL "bar-$label" "run1: $m1 miss ($out/japanese/bar-$label.txt), run2: $m2 miss ($out/japanese/bar-$label-run2.txt)"
+    fi
+  }
+  if [[ " ${stacks[*]} " == *" ja-pc "* ]]; then
+    check_bar pc ja-pc mozc-pc
+  fi
+  if [[ " ${stacks[*]} " == *" ja-touch "* ]]; then
+    check_bar touch ja-touch mozc-touch
+  fi
   if [[ " ${stacks[*]} " == *" ja-core "* ]]; then
     bar1=0 bar2=0
     python3 -I "$here/score.py" --bar "$s1" > "$out/japanese/bar.txt" || bar1=$?

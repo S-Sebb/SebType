@@ -233,5 +233,65 @@ int main(int argc, char **argv) {
            nxtOk ? "PASS" : "FAIL", nxt.empty() ? "-" : nxt[0].text.c_str());
     failed += !nxtOk;
 
+    // 6. scoreFast() preserves relative score differences (exact constant shift on shared prefixes) and ranking order.
+    {
+        const std::vector<std::string> sharedPref = {"食事料を調整", "食事量を調整", "食事領を調整"};
+        const std::string scCtx = "食べすぎた日は翌日の", scTyped = "しょくじりょうをちょうせい";
+        const auto sFull = model.score(scCtx, scTyped, sharedPref);
+        const auto sFast = model.scoreFast(scCtx, scTyped, sharedPref);
+        bool fastOk = (sFull.size() == sFast.size() && sFull.size() == sharedPref.size());
+        if (fastOk) {
+            const float delta0 = sFull[0] - sFast[0];
+            for (size_t i = 0; i < sharedPref.size(); ++i) {
+                if (!std::isfinite(sFast[i]) || std::fabs((sFull[i] - sFast[i]) - delta0) > 0.05f) {
+                    fprintf(stderr, "scoreFast[%zu] diff mismatch: full=%.4f fast=%.4f delta0=%.4f\n",
+                            i, sFull[i], sFast[i], delta0);
+                    fastOk = false;
+                }
+            }
+        }
+        printf("%s: scoreFast() matches score() relative diffs on shared-prefix candidates\n",
+               fastOk ? "PASS" : "FAIL");
+        failed += !fastOk;
+    }
+
+    // 7. KV-cache interleaving across scoreFast(), score(), generate(), plain(), and nextWordsFast().
+    {
+        const std::string c1 = "川に", t1 = "はし";
+        const std::vector<std::string> b1 = {"橋", "箸", "端"};
+        const auto refScore = model.score(c1, t1, b1);
+        const auto refGen = model.generate(c1, t1, 2, 6);
+        (void)model.scoreFast("音楽を", "きく", {"聴く", "聞く", "効く"});
+        (void)model.nextWordsFast("今日は", {"天気", "休み", "仕事"}, 3);
+        (void)model.plain("川に", {"橋", "箸"});
+        const auto afterFast = model.scoreFast(c1, t1, b1);
+        const auto afterScore = model.score(c1, t1, b1);
+        const auto afterGen = model.generate(c1, t1, 2, 6);
+        bool interOk = !refGen.empty() && !afterGen.empty() && refGen[0].text == afterGen[0].text &&
+                       afterFast.size() == b1.size() && afterScore.size() == b1.size();
+        for (size_t i = 0; i < b1.size() && interOk; ++i) {
+            if (std::fabs(refScore[i] - afterScore[i]) > 0.05f) interOk = false;
+            if (std::fabs((refScore[i] - afterFast[i]) - (refScore[0] - afterFast[0])) > 0.05f) interOk = false;
+        }
+        printf("%s: scoreFast/score/generate/plain/nextWordsFast KV-cache interleaving is safe\n",
+               interOk ? "PASS" : "FAIL");
+        failed += !interOk;
+    }
+
+    // 8. nextWordsFast() ranks provided candidates, filters dangling single-char fragments, and handles n=0.
+    {
+        const auto z = model.nextWordsFast("今日は", {"天気", "雨"}, 0);
+        const auto nw = model.nextWordsFast("お世話になっており", {"ます", "ました", "ません"}, 5);
+        bool nwfOk = z.empty() && !nw.empty() && nw.size() <= 5 && nw[0].text == "ます";
+        for (const auto &w : nw) {
+            if (!allJapaneseChars(w.text) || !std::isfinite(w.logProb)) nwfOk = false;
+            // Ensure no dangling non-particle 1-char fragments like ど or 忘 are emitted.
+            if (w.text == "ど" || w.text == "忘") nwfOk = false;
+        }
+        printf("%s: nextWordsFast() ranks candidates cleanly without dangling fragments (top=%s)\n",
+               nwfOk ? "PASS" : "FAIL", nw.empty() ? "-" : nw[0].text.c_str());
+        failed += !nwfOk;
+    }
+
     return failed ? 1 : 0;
 }

@@ -12,6 +12,11 @@ SebType: which licence covers which part (README.md, "Licences", has the details
     annotations (Unicode License v3), SebType's en_US.dict and non-LCCC Chinese LM corpus counts (credits
     below), and SebType's reading_overrides.tsv (Apache-2.0); compiled binary licensed under CC BY-SA 4.0
     (see data/chinese/LICENSE and data/chinese/SOURCE.txt).
+  - data/japanese/ja.dict (built by data/japanese/build.py): Mozc OSS dictionary & linguistic rules
+    (BSD-3-Clause, with NAIST IPAdic, ICOT Free Software & Okinawa Dictionary), WorksApplications SudachiDict
+    core/small (Apache-2.0, UniDic/NEologd LEGAL notice), EDRDG JMdict (CC BY-SA 4.0), Unicode CLDR emoji
+    annotations (Unicode License v3), and SebType's open Japanese LM train-split corpus counts (credits
+    below); compiled binary licensed under CC BY-SA 4.0 (see data/japanese/LICENSE and data/japanese/SOURCE.txt).
   - wb86.dict (built by data/wubi/build.py): fcitx/libime table-20240108.tar.zst (wbx.txt, Copyright
     2002-2005 Yuking and 2014-2026 Weng Xuetian / CSSlayer, LGPL-2.1-or-later), jieba dict.txt (MIT),
     and OpenCC 1.1.9 dictionaries (Apache-2.0); compiled binary distributed under LGPL-3.0-or-later.

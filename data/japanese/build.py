@@ -705,10 +705,20 @@ def load_jmdict(
 # --- SudachiDict Loader ---
 
 
+def is_pure_ascii_alpha(s: str) -> bool:
+    return bool(s) and all(("a" <= c <= "z") or ("A" <= c <= "Z") for c in s)
+
+
+def is_ascii_digits(s: str) -> bool:
+    return bool(s) and all("0" <= c <= "9" for c in s)
+
+
 def load_sudachi_entries(
     zip_paths: list[Path],
     canon_pos: dict[str, int],
     existing_pairs: set[tuple[str, str]],
+    corpus_pair: dict[tuple[str, str], int],
+    corpus_surf: dict[str, int],
     max_additions: int = 80000,
 ) -> list[tuple[str, int, int, int, str]]:
     """Extracts high-value modern words from SudachiDict Apache-2.0 CSVs not in Mozc OSS."""
@@ -720,6 +730,9 @@ def load_sudachi_entries(
                 reader = csv.reader(io.TextIOWrapper(raw, encoding="utf-8"))
                 for row in reader:
                     if len(row) < 13:
+                        continue
+                    # Skip Sudachi non-word / split-unit rows (left_id == -1 or right_id == -1).
+                    if row[1] == "-1" or row[2] == "-1":
                         continue
                     surface = row[0]
                     try:
@@ -743,20 +756,35 @@ def load_sudachi_entries(
                     pos_id = map_sudachi_pos(pos6, canon_pos)
                     if pos_id is None:
                         continue
-                    # Filter very high Sudachi cost (obscure/rare)
-                    if scost > 9500:
+                    ccnt = corpus_pair.get((reading, surface), 0)
+                    # Filter obscure entries unless attested under the same reading in our modern Japanese corpus.
+                    if scost > 9500 and ccnt < 3:
                         continue
-                    # Calibrate Sudachi cost (~3000..9500) onto Mozc noun scale (~5200..8200)
+                    # Calibrate Sudachi cost (~3000..9500) onto Mozc noun scale (~4200..8200),
+                    # boosted when well-attested in modern Japanese train-split counts.
                     mozc_cost = max(4800, min(8200, int(round(4500 + scost * 0.38))))
+                    if ccnt >= 15 and not is_pure_ascii_alpha(surface):
+                        boost = int(min(1800, 260.0 * math.log(1.0 + ccnt / 15.0)))
+                        mozc_cost = max(3400, mozc_cost - boost)
+                    elif len(pos6) > 1 and pos6[1] == "固有名詞" and ccnt < 15:
+                        mozc_cost = min(9500, max(mozc_cost + 900, 7400))
+                    if is_pure_ascii_alpha(surface):
+                        mozc_cost = min(12000, mozc_cost + 1800)
                     key = (reading, surface, pos_id)
                     prev = candidates.get(key)
                     if prev is None or mozc_cost < prev:
                         candidates[key] = mozc_cost
 
-    # Sort deterministically by (cost, reading, surface, pos_id) and take top max_additions
-    ranked = sorted(
-        candidates.items(), key=lambda kv: (kv[1], kv[0][0], kv[0][1], kv[0][2])
-    )
+    # Sort deterministically prioritizing corpus-attested modern words, then lower cost.
+    def sudachi_rank(
+        item: tuple[tuple[str, str, int], int],
+    ) -> tuple[int, str, str, int]:
+        (reading, surface, pos_id), cost = item
+        ccnt = corpus_pair.get((reading, surface), 0)
+        adj = cost - (2000 if ccnt >= 3 else 0)
+        return (adj, reading, surface, pos_id)
+
+    ranked = sorted(candidates.items(), key=sudachi_rank)
     out: list[tuple[str, int, int, int, str]] = []
     for (reading, surface, pos_id), cost in ranked[:max_additions]:
         out.append((reading, pos_id, pos_id, cost, surface))
@@ -1225,18 +1253,6 @@ def write_manifests(
             }
         )
 
-    manifest = {
-        "format": "SBJA v1",
-        "output": "ja.dict",
-        "output_license": "CC BY-SA 4.0",
-        "zero_gpl": True,
-        "stats": stats,
-        "sources": sources_info,
-    }
-    (out_dir / "MANIFEST.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-
     lines = [
         "SebType Japanese Binary Dictionary (ja.dict, SBJA v1)",
         "Compiled Output License: CC BY-SA 4.0 (zero GPL/AGPL/NC sources)",
@@ -1291,10 +1307,45 @@ def write_manifests(
         "",
         "--- Mozc OSS, NAIST IPAdic, ICOT Free Software & Okinawa Dictionary ---",
         mozc_license.read_text(encoding="utf-8").rstrip(),
-        "",
     ]
 
-    (out_dir / "LICENSE-DATA.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (out_dir / "LICENSE").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    src_lines = [
+        "SebType Japanese Binary Lexicon (ja.dict, SBJA v1) — Source Manifest",
+        "====================================================================",
+        "",
+        "Output license: CC BY-SA 4.0 (0% GPL).",
+        "Build script license: Apache-2.0.",
+        "",
+        "Pinned upstream sources:",
+    ]
+    for s in sources_info:
+        src_lines.append(f"- {s['name']}: {s['description']}")
+        src_lines.append(f"  License: {s['license']}")
+        if "url" in s:
+            src_lines.append(f"  URL:     {s['url']}")
+        if "sha256" in s:
+            src_lines.append(f"  SHA-256: {s['sha256']}")
+    src_lines += [
+        "",
+        "Build summary:",
+        f"  file_bytes: {stats['file_bytes']}",
+        f"  file_mb: {stats['file_mb']}",
+        f"  sha256: {stats['sha256']}",
+        f"  entries: {stats['entries']}",
+        f"  entries_eq_reading: {stats['entries_eq_reading']}",
+        f"  entries_eq_katakana: {stats['entries_eq_katakana']}",
+        f"  unique_readings: {stats['unique_readings']}",
+        f"  trie_nodes: {stats['trie_nodes']}",
+        f"  trie_edges: {stats['trie_edges']}",
+        f"  postings: {stats['postings']}",
+        f"  pos_count: {stats['pos_count']}",
+        f"  bigrams: {stats['bigrams']}",
+        f"  sudachi_added: {stats['sudachi_added']}",
+        f"  jmdict_added: {stats['jmdict_added']}",
+    ]
+    (out_dir / "SOURCE.txt").write_text("\n".join(src_lines) + "\n", encoding="utf-8")
 
 
 def build(args: argparse.Namespace) -> None:
@@ -1332,10 +1383,28 @@ def build(args: argparse.Namespace) -> None:
         file=sys.stderr,
     )
 
-    # 4. Load optional corpus counts
+    # 4. Load optional corpus counts and precompute per-reading totals for relative-share blending
     corpus_pair, corpus_surf, corpus_bi = load_corpus_counts(
         Path(args.corpus_counts) if args.corpus_counts else None
     )
+    reading_total: dict[str, int] = defaultdict(int)
+    reading_top2: dict[str, list[int]] = defaultdict(list)
+    for (r, _s), cnt in corpus_pair.items():
+        reading_total[r] += cnt
+        t2 = reading_top2[r]
+        if len(t2) < 2:
+            t2.append(cnt)
+            if len(t2) == 2 and t2[1] > t2[0]:
+                t2[0], t2[1] = t2[1], t2[0]
+        elif cnt > t2[0]:
+            t2[1], t2[0] = t2[0], cnt
+        elif cnt > t2[1]:
+            t2[1] = cnt
+    reading_second_share: dict[str, float] = {
+        r: (t2[1] / reading_total[r])
+        for r, t2 in reading_top2.items()
+        if len(t2) >= 2 and reading_total[r] > 0
+    }
 
     # 5. Load Mozc OSS dictionary00..09.txt + partition into always-keep grammar vs ranked lexicon
     # Always keep function words, auxiliaries, particles, suffixes, prefixes, pronouns, adverbs,
@@ -1390,6 +1459,18 @@ def build(args: argparse.Namespace) -> None:
                     continue
                 existing_pairs.add((reading, surf))
 
+                is_always = is_always_keep_pos[lid] or is_always_keep_pos[rid]
+
+                # Penalize pure-ASCII English words and raw Arabic digits under hiragana readings so
+                # mid-sentence loanwords/names aren't corrupted ("seaグラス", "sundayれー寝具", "23つ", "5ーま").
+                if is_all_hiragana(reading):
+                    if is_pure_ascii_alpha(surf):
+                        cost = min(15000, cost + 1800)
+                    elif is_ascii_digits(surf) and features[lid].startswith(
+                        "名詞,数,アラビア数字"
+                    ):
+                        cost = min(15000, cost + 2200)
+
                 # Apply gentle JMdict 'uk' (usually kana) prior calibration:
                 # slightly demote rare kanji forms of uk words so hiragana-stay is natural.
                 if (reading, surf) in jmdict_uk_kanji and (
@@ -1400,25 +1481,96 @@ def build(args: argparse.Namespace) -> None:
                 elif (reading, surf) in jmdict_common:
                     cost = max(0, cost - 120)
 
-                # Apply optional corpus unigram recalibration if supplied
-                if corpus_pair or corpus_surf:
-                    cnt = corpus_pair.get((reading, surf), 0) or corpus_surf.get(
-                        surf, 0
+                # Reading-conditioned corpus blending on content nouns/katakana only
+                # (never perturb Mozc's grammatical function words, verbs, adjectives, adverbs, or hiragana-stay!).
+                is_noun_or_kata = features[lid].startswith(
+                    (
+                        "名詞,一般,",
+                        "名詞,固有名詞,",
+                        "名詞,サ変接続,",
+                        "名詞,形容動詞語幹,",
                     )
-                    if cnt >= 5:
-                        boost = int(min(1200, 140.0 * math.log(1.0 + cnt / 5.0)))
-                        cost = max(0, cost - boost)
+                ) or is_all_katakana(surf)
+                if (
+                    corpus_pair
+                    and not is_always
+                    and is_noun_or_kata
+                    and not is_pure_ascii_alpha(surf)
+                    and not is_ascii_digits(surf)
+                ):
+                    rtot = reading_total.get(reading, 0)
+                    cnt = corpus_pair.get((reading, surf), 0)
+                    if rtot >= 15:
+                        share = cnt / rtot
+                        hira_share = corpus_pair.get((reading, reading), 0) / rtot
+                        if (
+                            cnt >= 15
+                            and share >= 0.45
+                            and reading_second_share.get(reading, 0.0) < 0.16
+                            and (reading, surf) not in jmdict_uk_kanji
+                            and not (has_kanji(surf) and hira_share >= 0.25)
+                        ):
+                            scale = min(1.0, share / 0.6)
+                            boost = int(
+                                min(480, 65.0 * math.log(1.0 + cnt / 15.0) * scale)
+                            )
+                            cost = max(500, cost - boost)
+                        elif (
+                            features[lid].startswith("名詞,固有名詞,")
+                            and rtot >= 100
+                            and cnt == 0
+                        ):
+                            cost = min(15000, cost + 350)
+                        elif (
+                            has_kanji(surf)
+                            and hira_share >= 0.65
+                            and share < 0.12
+                            and rtot >= 30
+                        ):
+                            cost = min(15000, cost + 650)
 
                 key = (reading, surf, lid, rid)
-                if is_always_keep_pos[lid] or is_always_keep_pos[rid]:
+                if is_always:
                     prev = always_entries.get(key)
                     if prev is None or cost < prev:
                         always_entries[key] = cost
                 else:
-                    # Slight pruning bias favoring verbs/adjs/common nouns over obscure proper nouns
                     prev = ranked_entries.get(key)
                     if prev is None or cost < prev:
                         ranked_entries[key] = cost
+
+    # 5b. Load Mozc OSS aux_dictionary.tsv (official Mozc cost overrides, e.g. よろしくおねがいします -> よろしくお願いします)
+    aux_path = mozc_data / "dictionary_oss" / "aux_dictionary.tsv"
+    if aux_path.is_file():
+        by_pair: dict[tuple[str, str], tuple[int, int, int, bool]] = {}
+        for (r, s, lid, rid), c in always_entries.items():
+            prev = by_pair.get((r, s))
+            if prev is None or c < prev[2]:
+                by_pair[(r, s)] = (lid, rid, c, True)
+        for (r, s, lid, rid), c in ranked_entries.items():
+            prev = by_pair.get((r, s))
+            if prev is None or c < prev[2]:
+                by_pair[(r, s)] = (lid, rid, c, False)
+        for line in aux_path.read_text(encoding="utf-8").splitlines():
+            if not line or line.startswith("#"):
+                continue
+            cols = line.split("\t")
+            if len(cols) < 5:
+                continue
+            r, surf, base_r, base_s = cols[0], cols[1], cols[2], cols[3]
+            if not encode_reading(r):
+                continue
+            ref = by_pair.get((base_r, base_s))
+            if ref is None:
+                continue
+            lid, rid, base_cost, base_always = ref
+            new_cost = max(0, min(15000, base_cost + int(cols[4])))
+            existing_pairs.add((r, surf))
+            target_dict = always_entries if base_always else ranked_entries
+            key = (r, surf, lid, rid)
+            prev = target_dict.get(key)
+            if prev is None or new_cost < prev:
+                target_dict[key] = new_cost
 
     # 6. Merge modern SudachiDict (Apache-2.0) vocabulary not present in Mozc OSS
     canon_pos = build_sudachi_pos_mapper(features)
@@ -1426,6 +1578,8 @@ def build(args: argparse.Namespace) -> None:
         [fetched["sudachi_small"], fetched["sudachi_core"]],
         canon_pos,
         existing_pairs,
+        corpus_pair,
+        corpus_surf,
         max_additions=args.max_sudachi,
     )
     print(
@@ -1466,7 +1620,8 @@ def build(args: argparse.Namespace) -> None:
     ]
     remaining_budget = max(0, max_entries - len(always_list))
 
-    # Rank remaining entries by priority score: prefer lower cost, JMdict common, and shorter/non-proper entries
+    # Rank remaining entries by priority score: strongly keep corpus-attested & JMdict common words,
+    # then lower-cost general/proper entries.
     def rank_key(
         item: tuple[tuple[str, str, int, int], int],
     ) -> tuple[int, str, str, int, int]:
@@ -1474,7 +1629,10 @@ def build(args: argparse.Namespace) -> None:
         adj = cost
         if (reading, surf) in jmdict_common:
             adj -= 800
-        if features[lid].startswith("名詞,固有名詞,"):
+        ccnt = corpus_pair.get((reading, surf), 0)
+        if ccnt >= 2:
+            adj -= int(min(3000, 500.0 * math.log(1.0 + ccnt)))
+        elif features[lid].startswith("名詞,固有名詞,"):
             adj += 450
         return (adj, reading, surf, lid, rid)
 
@@ -1527,11 +1685,14 @@ def build(args: argparse.Namespace) -> None:
 
     # 10. Pack BIGR (sparse CSR from optional --corpus-counts)
     bigr_map: dict[int, list[tuple[int, int]]] = defaultdict(list)
+    kata_particle_noise = {"ノ", "ハ", "ガ", "ヲ", "ニ", "ト", "デ", "ヘ", "モ", "ヤ"}
     if corpus_bi:
         prev_tot: dict[int, int] = defaultdict(int)
         filtered_bi: list[tuple[int, int, int]] = []
         for (w1, w2), cnt in corpus_bi.items():
-            if cnt < 3:
+            if cnt < 10:
+                continue
+            if w1 in kata_particle_noise or w2 in kata_particle_noise:
                 continue
             id1 = surf_to_best_eid.get(w1)
             id2 = surf_to_best_eid.get(w2)
@@ -1540,10 +1701,10 @@ def build(args: argparse.Namespace) -> None:
                 filtered_bi.append((cnt, id1, id2))
         filtered_bi.sort(key=lambda x: (-x[0], x[1], x[2]))
         for cnt, id1, id2 in filtered_bi[: args.max_bigrams]:
-            prob = cnt / (prev_tot[id1] + 5.0)
-            # Negative cost bonus (Mozc cost units: ~500 per nat -> stronger bonus for high PMI/prob)
+            prob = cnt / (prev_tot[id1] + 10.0)
+            # Gentle negative cost bonus so high-PMI bigrams disambiguate homophones without overriding grammar.
             bonus = -int(
-                round(max(0.0, min(2000.0, (math.log(max(prob, 1e-9)) + 8.0) * 180.0)))
+                round(max(0.0, min(950.0, (math.log(max(prob, 1e-9)) + 7.0) * 115.0)))
             )
             if bonus < 0:
                 bigr_map[id1].append((id2, bonus))
@@ -1663,14 +1824,14 @@ def main() -> int:
     ap.add_argument(
         "--max-entries",
         type=int,
-        default=300000,
-        help="Maximum lexicon entries to pack (default: 300000)",
+        default=480000,
+        help="Maximum lexicon entries to pack (default: 480000)",
     )
     ap.add_argument(
         "--max-sudachi",
         type=int,
-        default=45000,
-        help="Maximum SudachiDict modern additions (default: 45000)",
+        default=80000,
+        help="Maximum SudachiDict modern additions (default: 80000)",
     )
     ap.add_argument(
         "--max-bigrams",
