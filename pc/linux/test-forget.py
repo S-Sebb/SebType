@@ -5,8 +5,8 @@
 # Configurator's forget (its ignored test linux::tests::private_fcitx5_forgets, the app's own code) runs while
 # both engines are open and another app keeps typing (k a Escape, which learns nothing); then the first candidate
 # is the original one again, and still after Fcitx5 restarts. The same for 日本語's prediction (Tab after きし
-# no longer suggests the word picked) and a character form it learns (a digit's width, which Mozc keeps for
-# the whole process); the record of Mozc's picks that the sync uploads (#409) is emptied. At the end the
+# no longer suggests the word picked); the native Japanese learned record that the sync uploads (#409, #565)
+# is cleared. At the end the
 # Configurator says forgetting failed when the input method couldn't delete what was learned (read-only
 # folders). Rime's sync folder is
 # outside its folder (installation.yaml's sync_dir, #396): a sync before forgetting puts 中文's snapshot there,
@@ -64,27 +64,10 @@ if tests == "--other-app":
     other_app()
 
 
-# The first candidate, and the 4th picked (Mozc: Space converts, each Space after it the next).
+# The first candidate, and the 4th picked (Japanese: Space converts, each Space after it the next).
 WORDS = {"zh": ("shishi ", "shishi4"), "ja": ("kisha \n", "kisha    \n")}
-# Mozc's first prediction (Tab) for きし: its prediction history, which suggests the word picked above.
+# First prediction (Tab) for きし: prediction history, which suggests the word picked above.
 PREDICT = "kisi\t\n"
-
-
-def width(digit, text):
-    """Whether Mozc's first candidate for the digit is half or full width (its learned form for all digits)."""
-    return {digit: "half", chr(0xFF10 + int(digit)): "full"}.get(text, f"'{text}'")
-
-
-def digit_form(f, digit):
-    return width(digit, f.type(digit + " \n"))
-
-
-def learn_digit_form(f, form):
-    """Commits 2 in the other width: Mozc's next digits come in that form, never typed before."""
-    for spaces in range(1, 9):
-        if width("2", f.type("2" + " " * spaces + "\n")) == form:
-            return True
-    return False
 
 
 # SebType's Chinese and Japanese stores ($XDG_DATA_HOME/sebtype/{chinese,japanese}) with another device's

@@ -529,8 +529,10 @@ pub fn forget_mozc() -> io::Result<usize> {
         let bridge_mozc = sync_bridge_dir().join("mozc");
         let bridge = mozc::bridge_learned_snapshots(&bridge_mozc)?;
         if !fcitx_running() {
-            mozc::record_snapshot_watermarks(&dir, &bridge)?;
+            // Read & validate bridge snapshots before deleting local history so an error aborts cleanly.
+            let bridge_wms = mozc::read_snapshot_watermarks(&bridge)?;
             let n = mozc::forget_store(&dir)? + bridge.len();
+            mozc::write_snapshot_watermarks(&dir, &bridge_wms)?;
             for p in &bridge {
                 rime::remove_if_present(p)?;
             }
@@ -538,13 +540,14 @@ pub fn forget_mozc() -> io::Result<usize> {
             return Ok(n);
         }
         let snaps = mozc::store_synced_snapshots(&dir)?;
-        let n = mozc::store_learned_count(&dir, &bridge)?;
-        forget("ja")?;
-        // Record on-disk snapshot watermarks under words_locked before removing snapshots so a
-        // snapshot written since Fcitx5 last loaded is never resurrected on the next sync.
         let mut all_snaps = snaps.clone();
         all_snaps.extend(bridge.iter().cloned());
-        let wm_updated = mozc::record_snapshot_watermarks(&dir, &all_snaps)?;
+        // Read & validate every on-disk snapshot BEFORE invoking destructive D-Bus Forget("ja")
+        // so a snapshot read failure aborts cleanly without deleting local learned history.
+        let snap_wms = mozc::read_snapshot_watermarks(&all_snaps)?;
+        let n = mozc::store_learned_count(&dir, &bridge)?;
+        forget("ja")?;
+        let wm_updated = mozc::write_snapshot_watermarks(&dir, &snap_wms)?;
         for p in &snaps {
             rime::remove_if_present(p)?;
         }
@@ -781,7 +784,7 @@ pub fn schedule(on: bool) -> io::Result<()> {
         }
         Ok(())
     };
-    let units = sync_units(&env::current_exe()?);
+    let units = sync_units(&sync_configurator_exe()?);
     if on {
         for (name, text) in &units {
             write_file(&dir.join(name), text)?;
@@ -1249,13 +1252,30 @@ pub(crate) fn run_user_setup() -> io::Result<()> {
     Ok(())
 }
 
-/// The installed Configurator binary (not the temporary one extracted during `--setup`).
-pub(crate) fn installed_configurator() -> PathBuf {
+const SYSTEM_CONFIGURATOR: &str = "/usr/libexec/sebtype/sebtype-configurator";
+
+/// Executable written into the systemd sync units: prefer the RPM-managed binary when present so a
+/// plain `dnf upgrade` never leaves scheduled syncs running a stale pre-upgrade per-user copy.
+fn sync_configurator_exe() -> io::Result<PathBuf> {
+    let sys_bin = Path::new(SYSTEM_CONFIGURATOR);
+    if sys_bin.is_file() {
+        return Ok(sys_bin.to_path_buf());
+    }
     let user_bin = data().join("sebtype/configurator/sebtype-configurator");
     if user_bin.is_file() {
-        user_bin
+        return Ok(user_bin);
+    }
+    env::current_exe()
+}
+
+/// The installed Configurator binary (not the temporary one extracted during `--setup`), preferring
+/// the RPM-managed copy when present so upgrades never launch a stale per-user copy.
+pub(crate) fn installed_configurator() -> PathBuf {
+    let sys_bin = PathBuf::from(SYSTEM_CONFIGURATOR);
+    if sys_bin.is_file() {
+        sys_bin
     } else {
-        PathBuf::from("/usr/libexec/sebtype/sebtype-configurator")
+        data().join("sebtype/configurator/sebtype-configurator")
     }
 }
 

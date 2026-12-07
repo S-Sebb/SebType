@@ -290,6 +290,44 @@ fn deploy_if_pending(flag: &Path, deploy: impl FnOnce() -> io::Result<()>) -> io
     Ok(())
 }
 
+/// Recovers a Japanese My-words merge if a previous sync pull wrote `bridge_mozc/user_dictionary.db`
+/// (and updated `sebtype_sync.py`'s baseline) before committing the merged words into `ja_my_words.tsv`.
+/// Performs a 3-way reconciliation against the pre-pull snapshot stored in `pending` so concurrent local
+/// additions/deletions made between the interrupted pull and the next sync are preserved too.
+#[cfg(target_os = "linux")]
+fn recover_pending_ja_merge(
+    ja_dir: &Path,
+    bridge_mozc: &Path,
+    pending: &Path,
+) -> io::Result<bool> {
+    if !pending.is_file() {
+        return Ok(false);
+    }
+    if bridge_mozc.join("user_dictionary.db").is_file() {
+        let pre_text = fs::read_to_string(pending)?;
+        let pre_local = mozc::parse_store_words(&pre_text);
+        let cur_local = mozc::store_words(ja_dir);
+        let mut merged = mozc::words(bridge_mozc)?;
+        // Apply any local additions made since the interrupted pull started.
+        for w in &cur_local {
+            if !pre_local.iter().any(|p| p.same(w)) && !merged.iter().any(|m| m.same(w)) {
+                merged.push(w.clone());
+            }
+        }
+        // Apply any local removals made since the interrupted pull started.
+        for p in &pre_local {
+            if !cur_local.iter().any(|w| w.same(p)) {
+                merged.retain(|m| !m.same(p));
+            }
+        }
+        mozc::save_store_words(ja_dir, &merged)?;
+        rime::remove_if_present(pending)?;
+        return Ok(true);
+    }
+    rime::remove_if_present(pending)?;
+    Ok(false)
+}
+
 /// One sync on Linux: other devices' changes come down via `sync-bridge`, SebType's native Chinese
 /// (`zh_dir`) and Japanese (`ja_dir`) stores merge them and export this PC's own snapshots in the
 /// wire format compatible with v0.3.x Windows & Android peers (`rime_ice.userdb.txt`,
@@ -301,6 +339,7 @@ fn sync_with(s: &Sync) -> Result<(), Failed> {
     let bridge = platform::sync_bridge_dir();
     let bridge_mozc = bridge.join("mozc");
     let bridge_mozc_db = bridge_mozc.join("user_dictionary.db");
+    let ja_merge_pending = bridge_mozc.join(".pull-merge-pending");
     let legacy_rime = platform::rime_dir();
     let legacy_mozc = platform::mozc_dir();
     let args = [
@@ -332,6 +371,9 @@ fn sync_with(s: &Sync) -> Result<(), Failed> {
                 }
             }
         }
+        let mut zh_changed = false;
+        let mut ja_changed = recover_pending_ja_merge(&ja_dir, &bridge_mozc, &ja_merge_pending)
+            .map_err(|_| Failed::Offline)?;
         let local_zh_words = rime::store_words(&zh_dir);
         rime::save_words(&bridge, &local_zh_words).map_err(|_| Failed::Offline)?;
         if ja_dir.join(mozc::JA_MY_WORDS).exists() || bridge_mozc_db.exists() {
@@ -340,9 +382,11 @@ fn sync_with(s: &Sync) -> Result<(), Failed> {
         }
         let zh_before = fs::read(&bridge_phrases).ok();
         let ja_db_before = fs::read(&bridge_mozc_db).ok();
+        // Record pre-pull ja_my_words.tsv before sebtype_sync.py can update bridge_mozc_db and its
+        // baseline, so a crash or write error before save_store_words completes is recovered on retry.
+        let ja_pre_pull = fs::read(ja_dir.join(mozc::JA_MY_WORDS)).unwrap_or_default();
+        crate::write_file(&ja_merge_pending, ja_pre_pull).map_err(|_| Failed::Offline)?;
         let pulled = client(s, &pull);
-        let mut zh_changed = false;
-        let mut ja_changed = false;
         if fs::read(&bridge_phrases).ok() != zh_before {
             let merged_words = rime::words(&bridge);
             rime::save_store_words(&zh_dir, &merged_words).map_err(|_| Failed::Offline)?;
@@ -353,6 +397,7 @@ fn sync_with(s: &Sync) -> Result<(), Failed> {
             mozc::save_store_words(&ja_dir, &merged_ja).map_err(|_| Failed::Offline)?;
             ja_changed = true;
         }
+        rime::remove_if_present(&ja_merge_pending).map_err(|_| Failed::Offline)?;
         // Mirror other devices' pulled Chinese snapshots into zh_dir/sync/<dev>/ for PinyinStore::reload().
         if let Ok(devs) = fs::read_dir(bridge.join("sync")) {
             for dev in devs.flatten() {
@@ -1025,6 +1070,49 @@ mod tests {
             waiter.join().unwrap() >= released,
             "ran only after the release"
         );
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn interrupted_ja_pull_recovers_merged_words_and_preserves_local_edits() {
+        let d = temp("ja-pull-recover");
+        let ja_dir = d.join("ja");
+        let bridge_mozc = d.join("bridge/mozc");
+        let pending = bridge_mozc.join(".pull-merge-pending");
+        fs::create_dir_all(&ja_dir).unwrap();
+        fs::create_dir_all(&bridge_mozc).unwrap();
+
+        let word = |r: &str, w: &str| mozc::Word {
+            reading: r.into(),
+            word: w.into(),
+            pos: 0,
+            ..Default::default()
+        };
+        // Pre-pull local state: [keep, removed_locally]
+        let pre = vec![word("きーぷ", "維持"), word("けす", "削除予定")];
+        mozc::save_store_words(&ja_dir, &pre).unwrap();
+        let pre_bytes = fs::read(ja_dir.join(mozc::JA_MY_WORDS)).unwrap();
+        fs::write(&pending, &pre_bytes).unwrap();
+
+        // Interrupted pull wrote merged bridge DB containing peer word "ぴあ" alongside pre-pull words,
+        // before committing back to ja_my_words.tsv.
+        let bridge_merged = vec![word("きーぷ", "維持"), word("けす", "削除予定"), word("ぴあ", "端末語")];
+        mozc::save_words(&bridge_mozc, &bridge_merged).unwrap();
+
+        // Before the next sync retries, the user deleted "けす" and added "ろーかる" locally.
+        let after_local_edit = vec![word("きーぷ", "維持"), word("ろーかる", "現地語")];
+        mozc::save_store_words(&ja_dir, &after_local_edit).unwrap();
+
+        assert!(recover_pending_ja_merge(&ja_dir, &bridge_mozc, &pending).unwrap());
+        assert!(!pending.exists(), "pending marker cleared after recovery");
+        assert_eq!(
+            mozc::store_words(&ja_dir),
+            vec![word("きーぷ", "維持"), word("ぴあ", "端末語"), word("ろーかる", "現地語")],
+            "peer word recovered, local deletion respected, local addition preserved"
+        );
+        // Second call is a no-op once marker is cleared.
+        assert!(!recover_pending_ja_merge(&ja_dir, &bridge_mozc, &pending).unwrap());
         fs::remove_dir_all(&d).unwrap();
     }
 }

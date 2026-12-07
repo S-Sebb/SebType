@@ -223,9 +223,13 @@ expected() {
   for f in llama.cpp marisa-trie opencc rapidjson zh-dict wb86-dict ja-dict; do
     [[ -s /usr/share/licenses/sebtype/$f-LICENSE ]] || { echo "missing: $f's licence"; return 1; }
   done
-  for f in librime librime-lua librime-octagram glog yaml-cpp snappy leveldb lua protobuf abseil utf8-range; do
+  for f in librime librime-lua librime-octagram glog yaml-cpp snappy leveldb lua protobuf abseil utf8-range mozc; do
     [[ ! -e /usr/share/licenses/sebtype/$f-LICENSE ]] || { echo "unexpected legacy licence: $f"; return 1; }
   done
+  if rpm -ql sebtype | grep -qiE 'libsebtype-mozc|mozc-keymap|licenses/sebtype/.*mozc'; then
+    echo "unexpected Mozc file or licence in sebtype RPM"
+    return 1
+  fi
   # The Configurator's crates (#548; the spec's %check checks that each has its text): Slint's Royalty-free
   # licence, and dbus's (in keyring's libdbus-sys).
   f=/usr/share/licenses/sebtype/configurator-crates-LICENSE
@@ -275,6 +279,8 @@ user_setup() {
   local profile=$home/.config/fcitx5/profile
   as_tester /usr/bin/sebtype-setup </dev/null &&
     [[ -x "$home/.local/share/sebtype/configurator/sebtype-configurator" ]] &&
+    grep -qx 'Exec=/usr/libexec/sebtype/sebtype-configurator' "$home/.local/share/applications/sebtype-configurator.desktop" &&
+    grep -qx 'ExecStart="/usr/libexec/sebtype/sebtype-configurator" --check-updates' "$home/.config/systemd/user/sebtype-update.service" &&
     [[ -f "$home/.local/share/sebtype/chinese/.rime-migrated" ]] &&
     [[ -f "$home/.local/share/sebtype/japanese/.mozc-migrated" ]] &&
     [[ ! -e "$home/.local/share/fcitx5/rime/sebtype-data.txt" ]] &&

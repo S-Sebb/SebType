@@ -1093,13 +1093,18 @@ done
 src_app=$here/../configurator built=$src_app/target/release/sebtype-configurator
 icon=$here/../../android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
 ((checkout)) || built=$here/sebtype-configurator icon=$here/sebtype-configurator.png
+# Prefer the RPM-managed binary when present so a plain `dnf upgrade` never leaves the app-menu
+# launcher or scheduled timers running a stale per-user copy.
+sys_app_bin=/usr/libexec/sebtype/sebtype-configurator
+launch_bin=$app_bin
+[[ -x $sys_app_bin ]] && launch_bin=$sys_app_bin
 want_desktop="[Desktop Entry]
 Type=Application
 Name=SebType Configurator
 Name[zh_CN]=SebType 设置
 Comment=SebType's settings: languages, candidate window, privacy and backup
 Comment[zh_CN]=SebType 输入法设置：语言、候选窗、隐私和备份
-Exec=$app_bin
+Exec=$launch_bin
 Icon=sebtype-configurator
 Categories=Settings;
 Keywords=SebType;IME;input method;Pinyin;Wubi;Japanese;Fcitx;输入法;
@@ -1127,8 +1132,10 @@ fi
 # One-time migration on install/upgrade: migrates legacy Rime & Mozc learned words, My words, and settings
 # into ~/.local/share/sebtype/{chinese,japanese} + sebtype.conf (#564, #565), moves old learning-off flags
 # to sebtype.conf (#374), and refreshes Picnic theme files (#695).
-if ((!dry)) && [[ -x $app_bin ]]; then
-  "$app_bin" --migrate || warn "SebType Configurator couldn't migrate settings; it tries again when it starts"
+migrate_bin=$launch_bin
+((checkout)) && [[ -x $app_bin ]] && migrate_bin=$app_bin
+if ((!dry)) && [[ -x $migrate_bin ]]; then
+  "$migrate_bin" --migrate || warn "SebType Configurator couldn't migrate settings; it tries again when it starts"
 fi
 
 # 14b. The daily update check (#422): the Configurator's --check-updates from a systemd user timer, once a
@@ -1141,7 +1148,7 @@ Description=SebType's update check
 
 [Service]
 Type=oneshot
-ExecStart=\"$app_bin\" --check-updates
+ExecStart=\"$launch_bin\" --check-updates
 KillMode=process"
 want_update_timer="[Unit]
 Description=SebType's update check once a day

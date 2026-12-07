@@ -1,4 +1,4 @@
-# Mozc's learned conversions sync (#409), in a private Fcitx5 this script starts, through a local sebtype_sync.py
+# Japanese learned conversions sync (#409, #565), in a private Fcitx5 this script starts, through a local sebtype_sync.py
 # server (pc/configurator/test.sh's private-learned-sync, inside its private D-Bus session and sandbox):
 #   python3 test-learned-sync.py <out> <configurator tests executable> <configurator>
 # with SEBTYPE_TEST_SYNC_SERVER, _USER and _PASSWORD set. This PC picks a conversion and a made-up phone, on the
@@ -87,6 +87,14 @@ def read_own():
     return read(f"{ja_dir}/ja_learned.tsv") + read(f"{ja_dir}/ja_learned.wal")
 
 
+def own_entries():
+    return [
+        line.strip()
+        for line in read_own().splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+
+
 def sync():
     """The Configurator's sync; once it pulled the phone's record into ja_dir/mozc_learned/<phone>.txt,
     Fcitx5 reloads the Japanese store once typing is idle (5 s)."""
@@ -113,11 +121,16 @@ login = subprocess.run(
     timeout=60,
 )
 f = Fcitx(f"{out}/learned-sync-fcitx5.log")
-# Ensure both Chinese and Japanese engines are reachable before syncing.
-ready = login.returncode == 0 and f.language("zh") and f.language("ja")
-first = {
-    w: f.type(w + " \n") for w in READING
-}  # committing the first candidate learns no pick
+# Ensure both Chinese and Japanese engines are reachable, then probe baseline first candidates
+# with learning off so native KanaKanjiEngine doesn't record the probe commits.
+ready = (
+    login.returncode == 0
+    and f.language("zh")
+    and f.language("ja")
+    and configurator("--learning", "off")
+)
+first = {w: f.type(w + " \n") for w in READING}
+ready = ready and configurator("--learning", "on")
 result(
     "ja-ready",
     ready and all(first.values()) and all(first[w] != PHONE_PICK[w] for w in READING),
@@ -202,7 +215,7 @@ result(
 # Forget: this PC's record is emptied and uploaded so; the phone's earlier picks don't come back after a sync,
 # its later one does.
 forgot = configurator("--forget", "ja")
-emptied = not read_own() and os.path.isfile(f"{ja_dir}/ja_learned.forgotten")
+emptied = not own_entries() and os.path.isfile(f"{ja_dir}/ja_learned.forgotten")
 back = {w: f.type(w + " \n") for w in (KISHA, KANJI, TOUKI)}
 result(
     "forget-clears-record",

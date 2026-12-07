@@ -186,15 +186,17 @@ restarted_once() {
     ! grep -q 'Virtual Keyboard\|log in again' <<<"$1" && [[ $(grep -c 'KWin reconfigure' "$fake/qdbus.log") -ge 3 ]] &&
     [[ $(kreadconfig6 --file "$h/.config/kwinrc" --group Wayland --key InputMethod) == /usr/share/applications/org.fcitx.Fcitx5.desktop ]]
 }
-# The Configurator is in the app menu, starts this account's copy of the build, and has the pig icon.
+# The Configurator is in the app menu, starts the RPM binary when installed (else this account's copy),
+# and has the pig icon.
 configurator() {
-  local d=$h/.local/share
+  local d=$h/.local/share expect_bin=$h/.local/share/sebtype/configurator/sebtype-configurator
+  [[ -x /usr/libexec/sebtype/sebtype-configurator ]] && expect_bin=/usr/libexec/sebtype/sebtype-configurator
   cmp ../configurator/target/release/sebtype-configurator "$d/sebtype/configurator/sebtype-configurator" &&
-    grep -qx "Exec=$d/sebtype/configurator/sebtype-configurator" "$d/applications/sebtype-configurator.desktop" &&
+    grep -qx "Exec=$expect_bin" "$d/applications/sebtype-configurator.desktop" &&
     desktop-file-validate "$d/applications/sebtype-configurator.desktop" &&
     [[ -f $d/icons/hicolor/192x192/apps/sebtype-configurator.png ]] &&
     # the daily update check (#422)
-    grep -qx "ExecStart=\"$d/sebtype/configurator/sebtype-configurator\" --check-updates" "$h/.config/systemd/user/sebtype-update.service" &&
+    grep -qx "ExecStart=\"$expect_bin\" --check-updates" "$h/.config/systemd/user/sebtype-update.service" &&
     grep -qx 'OnCalendar=daily' "$h/.config/systemd/user/sebtype-update.timer"
 }
 # Fcitx5's own switchers are empty, so Super+Space reaches SebType's input method (#190), all windows share
@@ -750,7 +752,7 @@ PY
   echo "upgraded Japanese outputs: ${now//$'\n'/, }"
   [[ $now == $'日本語\n汽車\nモフ試験語\nモフ試験語' ]] &&
     [[ -f "$h/.local/share/sebtype/japanese/.mozc-migrated" ]] &&
-    [[ ! -e "$h/.local/share/sebtype/japanese/ja_learned.tsv" ]] &&
+    ! grep -q $'^きしゃ\t汽車\t' "$h/.local/share/sebtype/japanese"/ja_learned.{tsv,wal} 2>/dev/null &&
     [[ -f "$h/.local/share/sebtype/japanese/ja_learned.forgotten" ]] &&
     grep -qx 'HalfWidthSpace=true' "$h/.config/sebtype/sebtype.conf"
 }
@@ -1266,15 +1268,25 @@ idle_refresh()
 check('zh: after a cut-off migration, what was learned is back', LANGS['zh'][0](), learned['zh'])
 check('after a cut-off migration, nothing left to do', os.path.exists(PENDING), False)
 check('learning on after the migration', learning(True), True)
-# Forgetting 日本語 as the Configurator does (forget_mozc): Mozc restarts at once, saving and closing, then its
-# history files go; Mozc closing later (here as Fcitx5 exits) writes nothing back (#373).
-HISTORY = [os.path.join(sys.argv[2], f) for f in ('segment.db', 'boundary.db', 'cform.db', '.history.db')]
-call(*CONTROLLER, 'SetConfig', '(sv)', 'fcitx://config/addon/sebtype/mozc', GLib.Variant('s', ''))
-removed = [f for f in HISTORY if os.path.exists(f)]
-for f in removed: os.remove(f)
-check('ja: forgetting finds the history Mozc saved as it closed', bool(removed), True)
+# Forgetting 日本語 as the Configurator does (forget_mozc): Forget("ja") clears ja_learned.{tsv,wal}
+# and records ja_learned.forgotten; Fcitx5 exiting writes no forgotten entries back (#375, #565).
+JA_DIR = os.path.join(os.environ['XDG_DATA_HOME'], 'sebtype', 'japanese')
+def ja_learned_entries():
+    out = []
+    for name in ('ja_learned.tsv', 'ja_learned.wal'):
+        p = os.path.join(JA_DIR, name)
+        if os.path.exists(p):
+            for line in open(p, encoding='utf-8'):
+                s = line.strip()
+                if s and not s.startswith('#'):
+                    out.append(s)
+    return out
+check('ja: native store recorded learned history before forget', bool(ja_learned_entries()), True)
+check('ja: Forget clears native learned history', call(*SEBTYPE, 'Forget', '(s)', 'ja')[0], '')
+check('ja: learned entries gone after Forget', ja_learned_entries(), [])
+check('ja: ja_learned.forgotten written', os.path.isfile(os.path.join(JA_DIR, 'ja_learned.forgotten')), True)
 fcitx.terminate(); fcitx.wait(10)
-check('ja: forgotten history stays gone after Mozc closes', [f for f in HISTORY if os.path.exists(f)], [])
+check('ja: forgotten entries stay gone after Fcitx5 closes', ja_learned_entries(), [])
 sys.exit(0 if ok else 1)
 PY
   local rc=$? p

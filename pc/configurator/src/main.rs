@@ -1466,7 +1466,7 @@ mod tests {
         "妮", "倪",
         "SebType Pinyin · Wubi 86 (zh.dict · wb86.dict)", "SebType Japanese (ja.dict)",
         "Fcitx5 · llama.cpp · OpenCC", "llama.cpp · OpenCC", "BSD-3-Clause",
-        "CC-BY-SA-4.0 · LGPL-3.0+", "CC-BY-SA-4.0 · Apache-2.0",
+        "CC-BY-SA-4.0 · LGPL-3.0+", "CC-BY-SA-4.0 · BSD-3-Clause · Apache-2.0",
         "LGPL-2.1+ · MIT · Apache-2.0", "MIT · Apache-2.0",
         "SIL Open Font License 1.1", ".json", "sync.example.com",
         // The Picnic box's page arrows, drawn (pages.slint).

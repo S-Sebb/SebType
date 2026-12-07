@@ -872,19 +872,12 @@ pub fn store_learned_count(dir: &Path, bridge_snaps: &[PathBuf]) -> io::Result<u
     Ok(n)
 }
 
-/// Persists per-device watermarks from on-disk synced snapshots (`ja_learned/*.{tsv,txt}` and
-/// `mozc_learned/*.txt`) into `ja_learned.forgotten`, propagating snapshot read errors.
-/// Returns `Ok(true)` when `ja_learned.forgotten` was updated.
+/// Reads and validates per-device timestamps from on-disk synced snapshots (`ja_learned/*.{tsv,txt}`
+/// and `mozc_learned/*.txt`), propagating snapshot read errors so callers can fail closed before
+/// invoking destructive Forget operations. Empty snapshots (`max_t == 0`) are omitted.
 #[cfg_attr(windows, allow(dead_code))]
-pub fn record_snapshot_watermarks(dir: &Path, snaps: &[PathBuf]) -> io::Result<bool> {
-    if snaps.is_empty() {
-        return Ok(false);
-    }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(EARLIEST_TIME, |d| d.as_secs() as i64);
-    let mut wm = parse_ja_forgotten(&read_optional_string(&dir.join(JA_LEARNED_FORGOTTEN))?);
-    let mut changed = false;
+pub fn read_snapshot_watermarks(snaps: &[PathBuf]) -> io::Result<BTreeMap<String, i64>> {
+    let mut out: BTreeMap<String, i64> = BTreeMap::new();
     for snap in snaps {
         let Some(dev) = snap
             .file_stem()
@@ -912,9 +905,33 @@ pub fn record_snapshot_watermarks(dir: &Path, snaps: &[PathBuf]) -> io::Result<b
         } else {
             latest_pick(text.as_bytes())
         };
-        let slot = wm.devices.entry(dev).or_insert(0);
-        if max_t > *slot || *slot == 0 {
+        if max_t > 0 {
+            let slot = out.entry(dev).or_insert(0);
             *slot = (*slot).max(max_t);
+        }
+    }
+    Ok(out)
+}
+
+/// Persists pre-validated per-device watermarks into `ja_learned.forgotten`.
+/// Returns `Ok(true)` only when at least one device watermark strictly increased.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn write_snapshot_watermarks(dir: &Path, incoming: &BTreeMap<String, i64>) -> io::Result<bool> {
+    if incoming.is_empty() {
+        return Ok(false);
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(EARLIEST_TIME, |d| d.as_secs() as i64);
+    let mut wm = parse_ja_forgotten(&read_optional_string(&dir.join(JA_LEARNED_FORGOTTEN))?);
+    let mut changed = false;
+    for (dev, &max_t) in incoming {
+        if max_t <= 0 {
+            continue;
+        }
+        let cur = wm.devices.get(dev).copied().unwrap_or(0);
+        if max_t > cur {
+            wm.devices.insert(dev.clone(), max_t);
             changed = true;
         }
     }
@@ -928,12 +945,22 @@ pub fn record_snapshot_watermarks(dir: &Path, snaps: &[PathBuf]) -> io::Result<b
     Ok(changed)
 }
 
+/// Persists per-device watermarks from on-disk synced snapshots (`ja_learned/*.{tsv,txt}` and
+/// `mozc_learned/*.txt`) into `ja_learned.forgotten`, propagating snapshot read errors.
+/// Returns `Ok(true)` when `ja_learned.forgotten` was updated.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn record_snapshot_watermarks(dir: &Path, snaps: &[PathBuf]) -> io::Result<bool> {
+    let incoming = read_snapshot_watermarks(snaps)?;
+    write_snapshot_watermarks(dir, &incoming)
+}
+
 /// Deletes SebType's native Japanese learned files when no engine process is running, persisting
 /// `ja_learned.forgotten` watermarks so a future sync pull never resurrects forgotten words
 /// (matching `core/src/ja_store.cpp::forget()`).
 #[cfg_attr(windows, allow(dead_code))]
 pub fn forget_store(dir: &Path) -> io::Result<usize> {
     let snaps = store_synced_snapshots(dir)?;
+    let incoming = read_snapshot_watermarks(&snaps)?;
     let n = store_learned_count(dir, &[])?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -945,35 +972,11 @@ pub fn forget_store(dir: &Path) -> io::Result<usize> {
         .max()
         .unwrap_or(0);
     wm.here = wm.here.max(now).max(max_own);
-    for snap in &snaps {
-        let Some(dev) = snap
-            .file_stem()
-            .map(|n| n.to_string_lossy().to_string())
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        let text = match fs::read_to_string(snap) {
-            Ok(t) => t,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
-        };
-        let is_tsv = snap
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("tsv"))
-            || text.starts_with(JA_LEARNED_HEADER);
-        let max_t = if is_tsv {
-            parse_ja_learned_tsv(&text)
-                .iter()
-                .map(|e| e.last_time)
-                .max()
-                .unwrap_or(0)
-        } else {
-            latest_pick(text.as_bytes())
-        };
-        let slot = wm.devices.entry(dev).or_insert(0);
-        *slot = (*slot).max(max_t);
+    for (dev, max_t) in incoming {
+        let cur = wm.devices.get(&dev).copied().unwrap_or(0);
+        if max_t > cur {
+            wm.devices.insert(dev, max_t);
+        }
     }
     if dir.is_dir() || n > 0 || !wm.devices.is_empty() {
         fs::create_dir_all(dir)?;
@@ -1400,6 +1403,11 @@ mod tests {
         assert!(record_snapshot_watermarks(&d, std::slice::from_ref(&snap)).is_err());
         assert!(forget_store(&d).is_err());
         assert!(snap.is_file(), "unreadable snapshot must not be deleted");
+
+        // An empty/header-only snapshot (max_t == 0) must not spuriously mark watermarks changed.
+        fs::write(&snap, LEARNED_HEADER).unwrap();
+        assert!(!record_snapshot_watermarks(&d, std::slice::from_ref(&snap)).unwrap());
+        assert!(!d.join(JA_LEARNED_FORGOTTEN).exists());
         fs::remove_dir_all(&d).unwrap();
     }
 }

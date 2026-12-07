@@ -292,8 +292,8 @@ private_sync() {
 export -f private_sync sandbox fcitx5_profile
 check private-sync 300 private_sync
 
-# Forget learned words while SebType's Chinese engine and Mozc are open, then type, then restart (#375): a
-# sandbox of its own with learning on and a new Mozc profile (default settings, no words of this account).
+# Forget learned words while SebType's Chinese and Japanese engines are open, then type, then restart (#375, #565): a
+# sandbox of its own with learning on and fresh native stores (default settings, no words of this account).
 # shellcheck disable=SC2086  # own_env is split
 private_forget() {
   local d=$sb/forget-account
@@ -306,7 +306,7 @@ private_forget() {
 export -f private_forget
 check private-forget 600 private_forget
 
-# Mozc's learned conversions sync (#409): a sandbox of its own with a new Mozc profile and a made-up device id
+# Japanese learned conversions sync (#409, #565): a sandbox of its own with a fresh native Japanese store and a made-up device id
 # (as private-sync's), a sebtype_sync.py server on this PC with a throwaway login in a private keyring, a
 # made-up phone's record on it, and made-up typing only.
 # shellcheck disable=SC2016,SC2086  # the inner script gets its paths as arguments; own_env is split

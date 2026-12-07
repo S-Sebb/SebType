@@ -208,14 +208,18 @@ std::string japaneseModel() {
   return fcitx::StandardPaths::global().locate(fcitx::StandardPathsType::Data, "sebtype/japanese.gguf").string();
 }
 
+// Whether Japanese migration has completed (or there is no legacy Mozc profile to migrate from).
+// When false (e.g. standalone build without sebtype-configurator), leave halfWidthSpace unset so
+// JapaneseEngine can still honor config1.db's migratedHalfWidthSpace() on startup and reloadConfig().
+bool hasMigratedJapanese() {
+  std::error_code ec;
+  return fs::exists(jaUserDir() / ".mozc-migrated", ec) || !fs::is_directory(legacyMozcProfile(), ec);
+}
+
 // Initializes settings after running one-time legacy Rime/Mozc migration so upgraded settings take effect on first start.
 Settings initSettings() {
   maybeMigrateLegacy();
-  std::error_code ec;
-  // If Configurator migration didn't run (e.g. standalone build without sebtype-configurator), leave
-  // halfWidthSpace unset so JapaneseEngine can still honor config1.db's migratedHalfWidthSpace().
-  const bool hasMigrated = fs::exists(jaUserDir() / ".mozc-migrated", ec) || !fs::is_directory(legacyMozcProfile(), ec);
-  return readSettings(/*defaultJapanese=*/hasMigrated);
+  return readSettings(/*defaultJapanese=*/hasMigratedJapanese());
 }
 
 }  // namespace
@@ -609,7 +613,7 @@ std::string SebTypeEngine::subMode(const fcitx::InputMethodEntry &, fcitx::Input
 }
 
 void SebTypeEngine::reloadConfig() {
-  const Settings next = readSettings();
+  const Settings next = readSettings(/*defaultJapanese=*/hasMigratedJapanese());
   const bool schemeChanged = next.chineseScheme != activeScheme_;
   activeScheme_ = next.chineseScheme;
   if (schemeChanged) {
@@ -638,6 +642,8 @@ void SebTypeEngine::save() {
 void SebTypeEngine::setSubConfig(const std::string &path, const fcitx::RawConfig &) {
   const auto deploy = [this] {
     core_->engine(Lang::Chinese);
+    // Flush unsaved Japanese bigrams/WAL before generic deploy reloads every running engine.
+    if (auto *ja = core_->running(Lang::Japanese)) ja->save();
     core_->forEachEngine([](Engine &e) { e.deploy(); });
     updateStatus(instance_->mostRecentInputContext());
   };
@@ -674,6 +680,12 @@ void SebTypeEngine::whenIdle(Core::Chore chore, std::function<void()> work) {
 
 std::string SebTypeEngine::forget(Lang lang) {
   Engine *e = core_->engine(lang);
+  if (lang == Lang::Japanese) {
+    // Flush and reload first so any peer snapshot already written on disk by sync (awaiting idle
+    // reload) is loaded and watermarked by forget() too.
+    e->save();
+    e->deploy();
+  }
   e->forget();
   std::string err = e->forgetError();
   // When forgetting 中文 while in Pinyin mode, also forget any Wubi 86 learned store so switching to Wubi
