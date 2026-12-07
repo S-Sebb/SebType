@@ -1,13 +1,14 @@
 The input engines the phone and both PCs share, each under its project's licence:
-- mozc/: SebType's Mozc (Mozc's engine and server with SebType's changes), under Mozc's licence
-  (BSD-3-Clause, Google; each folder's LICENSE, and the licences of the data in src/data/).
 - sebtype-lm/: SebType's language model loader, SebType's own code under the Apache License 2.0 (LICENSE-SebType
   at the repository's root). It builds on llama.cpp (MIT), which it fetches and doesn't copy.
 - latinime/: AOSP LatinIME's decoder, unchanged, under the Apache License 2.0 (latinime/NOTICE).
-- sebtype-lm/english.gguf: SebType's English model (tools/english-lm, release r2), under the Creative
+- sebtype-lm/english.gguf: SebType's English model (tools/english-lm, release r5e), under the Creative
   Commons Attribution-ShareAlike 4.0 licence (https://creativecommons.org/licenses/by-sa/4.0/), because
   part of its training text is share-alike. Its sources are credited in ../NOTICE and
   ../tools/english-lm/SOURCES.md.
-- sebtype-lm/chinese.gguf: SebType's Chinese model (tools/chinese-lm, release r1), under the same Creative
+- sebtype-lm/chinese.gguf: SebType's Chinese model (tools/chinese-lm, release r13), under the same Creative
   Commons Attribution-ShareAlike 4.0 licence, for the same reason. Its sources are credited in ../NOTICE and
   ../tools/chinese-lm/SOURCES.md.
+- sebtype-lm/japanese.gguf: SebType's Japanese model (tools/japanese-lm, release ja-r1), under the same Creative
+  Commons Attribution-ShareAlike 4.0 licence, for the same reason. Its sources are credited in ../NOTICE and
+  ../tools/japanese-lm/SOURCES.md.

@@ -23,7 +23,6 @@ add_library(libopencc INTERFACE)
 target_include_directories(libopencc INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/opencc_stub)
 
 # core/: build sebtype-logic, sebtype-pinyin, sebtype-japanese, sebtype-japanese-model, sebtype-english, sebtype-chinese.
-set(SEBTYPE_MOZC OFF CACHE BOOL "" FORCE)
 set(SEBTYPE_PINYIN ON CACHE BOOL "" FORCE)
 set(SEBTYPE_WUBI OFF CACHE BOOL "" FORCE)
 set(SEBTYPE_JAPANESE ON CACHE BOOL "" FORCE)

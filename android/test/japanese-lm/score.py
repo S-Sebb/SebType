@@ -5,8 +5,10 @@ score.py OUT_DIR [SETS_DIR]         summary.json of one run (bench.sh's STACK.SE
 score.py --compare RUN1 RUN2        exit 1 unless every item's results are byte-for-byte equal and
                                     latencies (key_ms, convert_ms, next_ms) p50/p95 are within 25 %
 score.py --table RUN1 RUN2          Markdown report table: run 1, with run 2's latencies in brackets
-score.py --bar SUMMARY [CAND BASE]  exit 1 unless candidate stack (default ja-core) meets the quality bar
-                                    against baseline (default ref, else mozc-pc/mozc-touch) and reported.tsv
+score.py --bar [--baseline BASE.json] SUMMARY [CAND BASE]
+                                    exit 1 unless candidate stack (default ja-core) meets the quality bar
+                                    against baseline (default ref, else mozc-pc/mozc-touch; optionally loaded
+                                    from --baseline BASE.json when absent from SUMMARY) and reported.tsv
 """
 
 import difflib
@@ -516,7 +518,12 @@ def _gate_latency(
     return True
 
 
-def bar(path: str | Path, cand: str | None = None, base: str | None = None) -> bool:
+def bar(
+    path: str | Path,
+    cand: str | None = None,
+    base: str | None = None,
+    baseline: str | Path | None = None,
+) -> bool:
     """Gate candidate stack against Mozc (0.0-pt slack, #565) and separately against ref (2.0-pt slack).
 
     Protocol matrix:
@@ -528,9 +535,15 @@ def bar(path: str | Path, cand: str | None = None, base: str | None = None) -> b
         against mozc-pc AND BAR_PREDICT_SETS + next_ms against mozc-touch.
     When 'ref' is also present in summary (and cand != 'ref'), a separate 2.0-pt regression gate runs
     against 'ref' in addition to — never overriding or relaxing — the 0.0-pt Mozc parity gate.
+    When `baseline` is given (e.g. `baselines/mozc.json`), any baseline stack absent from `summary`
+    is loaded from it so archived Mozc baselines gate runs even after engines/mozc/ is removed.
     Zero-query next-* accuracy is informational in table.md and not gated in --bar.
     """
     summary = json.loads(Path(path).read_text(encoding="utf-8"))
+    if baseline is not None:
+        base_summary = json.loads(Path(baseline).read_text(encoding="utf-8"))
+        for k, v in base_summary.items():
+            summary.setdefault(k, v)
     if cand is None:
         cand = "ja-core"
 
@@ -697,8 +710,25 @@ if __name__ == "__main__":
     elif sys.argv[1] == "--table":
         table(*sys.argv[2:4])
     elif sys.argv[1] == "--bar":
-        cand_arg = sys.argv[3] if len(sys.argv) > 3 else None
-        base_arg = sys.argv[4] if len(sys.argv) > 4 else None
-        sys.exit(0 if bar(sys.argv[2], cand_arg, base_arg) else 1)
+        baseline_arg = None
+        pos = []
+        i = 2
+        while i < len(sys.argv):
+            if sys.argv[i] == "--baseline":
+                if i + 1 >= len(sys.argv):
+                    raise SystemExit("score.py --bar: --baseline requires a path")
+                baseline_arg = sys.argv[i + 1]
+                i += 2
+            elif sys.argv[i].startswith("--baseline="):
+                baseline_arg = sys.argv[i].split("=", 1)[1]
+                i += 1
+            else:
+                pos.append(sys.argv[i])
+                i += 1
+        if not pos:
+            raise SystemExit("score.py --bar: SUMMARY path required")
+        cand_arg = pos[1] if len(pos) > 1 else None
+        base_arg = pos[2] if len(pos) > 2 else None
+        sys.exit(0 if bar(pos[0], cand_arg, base_arg, baseline=baseline_arg) else 1)
     else:
         print(json.dumps(summarise(*sys.argv[1:3]), ensure_ascii=False, indent=1))

@@ -40,11 +40,11 @@ if ($Part -eq 'user') {
     Setup '-User', '-Save'
     $j = Get-Content "$state\setup.json" -Raw | ConvertFrom-Json; $j.Chosen = @('zh', 'ja')
     $j | ConvertTo-Json -Depth 5 | Set-Content "$state\setup.json" -Encoding utf8
-    New-Item -ItemType Directory -Force $zh, $ja, $mozc | Out-Null
+    New-Item -ItemType Directory -Force $zh, $ja | Out-Null
     Set-Content "$zh\installation.yaml" 'installation_id: "sebtype-unsynced-test-pc"'
     $null = Py seed-zh $zh
     [IO.File]::WriteAllText("$ja\ja_learned.tsv", "# SebType ja_learned 1`nもふてすと`t$jaWord`t1`t1760000000`t0`n", [Text.UTF8Encoding]::new($false))
-    Py add-mozc "$mozc\user_dictionary.db" 'もふてすと' $jaWord
+    [IO.File]::WriteAllText("$ja\ja_my_words.tsv", "もふてすと`t$jaWord`t1`n", [Text.UTF8Encoding]::new($false))
     if ($Server) {
       "$Server`n$syncUser`n$SyncPassword`n" | & "$Dir\sebtype-configurator.exe" --save-login 2>&1 | Out-String
       "save-login=$LASTEXITCODE"
@@ -157,11 +157,9 @@ try {
       -ArgumentList '-I', "`"$root\sebtype_sync.py`"", 'serve', '--data', "`"$out\sync-server`"", '--port', $port
     Start-Sleep 2
     $r = As-User fix synced "http://127.0.0.1:$port"
-    $sent = @(Get-ChildItem "$out\sync-server" -Recurse -File | Where-Object Name -in 'rime_ice.userdb.txt', 'mozc_dictionary.txt').Count
-    if ($sent -ne 2) { throw "the server got $sent of the 2 files, see $($r.log)" }
-    # Until Stage 4d wires Windows Configurator sync to %APPDATA%\SebType\japanese, setup.ps1 preserves
-    # non-empty $ja in unsynced\Japanese (exit 2) while deleting synced Chinese words.
-    Expect $r @{ 'save-login' = 0; sync = 0; exit = 2; 'zh-words' = $false; 'ja-words' = $false; 'kept-zh' = $false; 'kept-ja' = $true }
+    $sent = @(Get-ChildItem "$out\sync-server" -Recurse -File | Where-Object Name -in 'rime_ice.userdb.txt', 'mozc_dictionary.txt', 'mozc_learned.txt').Count
+    if ($sent -ne 3) { throw "the server got $sent of the 3 files, see $($r.log)" }
+    Expect $r @{ 'save-login' = 0; sync = 0; exit = 0; 'zh-words' = $false; 'ja-words' = $false; 'kept-zh' = $false; 'kept-ja' = $false }
   }
 } finally {
   if ($syncServer) { Stop-Process -Id $syncServer.Id -Force -ErrorAction SilentlyContinue }

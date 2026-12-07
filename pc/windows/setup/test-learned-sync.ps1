@@ -1,5 +1,5 @@
 ﻿<#
-Mozc's learned conversions sync (#409), on a Windows PC with SebType installed, in the logged-on person's own
+Native Japanese learned conversions sync (#409, #565), on a Windows PC with SebType installed, in the logged-on person's own
 session (not elevated; test-tcsbackend.sh's ONLY=learned runs it as its test user), as pc/linux/test-learned-sync.py
 on Linux. One command:
 
@@ -18,8 +18,7 @@ param([string]$Out = "$env:USERPROFILE\scratch\SebType\409")
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSCommandPath
 $app = "$env:ProgramFiles\SebType"
-$mozc = "$env:USERPROFILE\AppData\LocalLow\Mozc"
-$own = "$mozc\mozc_learned.txt"
+$ja = "$env:APPDATA\SebType\japanese"
 $phoneDevice = 'sebtype-test-phone'
 $header = "# SebType mozc_learned 1`n"
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -49,7 +48,7 @@ function Lang($lang) {
   if ($lang -eq 'zh') { $tsf::Activate(0x804, $clsid, [Guid]'{8AA7DDAC-A4B8-4437-9C0B-8698879EC987}') }
   else { $tsf::Activate(0x411, $clsid, [Guid]'{B148FB02-C235-45D6-996C-672C783ECD48}') }
   $tsf::Settle(500); $tsf::Clear()
-  for ($i = 0; $i -lt 120; $i++) {  # the first key starts the server, and Mozc loads in the background
+  for ($i = 0; $i -lt 120; $i++) {  # the first key starts the server
     $taken = $tsf::Key([byte][char]'N'); $tsf::Settle(200); $null = $tsf::Key(0x1B); $tsf::Settle(200); $tsf::Clear()
     if ($taken) { return }
     Start-Sleep -Milliseconds 500
@@ -62,6 +61,8 @@ function Conv($word, $n = 1) {
   Keys @keys; $t = $tsf::Text(); $tsf::Clear(); $t
 }
 function Read($path) { if (Test-Path $path) { [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) } else { '' } }
+function ReadOwn { (Read "$ja\ja_learned.tsv") + (Read "$ja\ja_learned.wal") }
+function OwnEntries { @((ReadOwn) -split "`n" | Where-Object { $_.Trim() -and -not $_.Trim().StartsWith('#') }) }
 
 # The server and its throwaway login.
 $python = "$app\python\python.exe"
@@ -96,16 +97,16 @@ function Configurator {
   if ($p.ExitCode) { throw "$($args -join ' ') exited with $($p.ExitCode)" }
 }
 function Now { [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
-# The Configurator's sync; once it pulled the phone's record, Mozc restarts when typing is idle and learns it.
+# The Configurator's sync; once it pulled the phone's record into ja\mozc_learned\<phone>.txt,
+# the server reloads the Japanese store once typing is idle (5 s).
 function Sync {
   Configurator --sync
-  $record = "$mozc\mozc_learned\$phoneDevice"
-  for ($i = 0; $i -lt 120; $i++) {
-    $txt = Read "$record.txt"
-    if ($txt -and (Read "$record.applied") -eq $txt) { return }
-    Start-Sleep -Milliseconds 500
+  $record = "$ja\mozc_learned\$phoneDevice.txt"
+  for ($i = 0; $i -lt 40; $i++) {
+    if (Read $record) { Start-Sleep 6; return }
+    Start-Sleep -Milliseconds 250
   }
-  throw "Mozc didn't learn the phone's record within a minute"
+  throw "sync didn't pull the phone's record into $record"
 }
 
 $reading = @{ kisha = 'きしゃ'; kanji = 'かんじ'; touki = 'とうき'; seika = 'せいか' }
@@ -118,7 +119,9 @@ try {
     if ($LASTEXITCODE) { throw "--save-login exited with $LASTEXITCODE" }
     Lang zh  # a sync also writes 中文's snapshot
     Lang ja
+    Configurator --learning off
     foreach ($w in $reading.Keys) { $first[$w] = Conv $w }
+    Configurator --learning on
     $same = @($reading.Keys | Where-Object { -not $first[$_] -or $first[$_] -eq $phonePick[$_] })
     if ($same) { throw "first candidates $($first | Out-String), want none of the phone's" }
     "first candidates $(($first.GetEnumerator() | ForEach-Object { "$($_.Key) $($_.Value)" }) -join ', ')"
@@ -127,8 +130,8 @@ try {
     $script:picked = Conv kisha 4
     $again = Conv kisha
     if (-not $picked -or $picked -in $first.kisha, $phonePick.kisha -or $again -ne $picked) { throw "4th '$picked', then first '$again'" }
-    if (-not (Read $own).Contains("きしゃ`t$picked`t")) { throw "'$picked' not in $own" }
-    "4th '$picked', then first, in $own"
+    if (-not (ReadOwn).Contains("きしゃ`t$picked`t")) { throw "'$picked' not in $ja" }
+    "4th '$picked', then first, in $ja"
   }
   $now = Now
   PhonePicks $reading.kisha $phonePick.kisha ($now - 100)
@@ -153,12 +156,12 @@ try {
     $t
   }
   Check 'learning-off-records-nothing' {
-    $before = Read $own
+    $before = ReadOwn
     Configurator --learning off
     $p = Conv seika 3
     $t = Conv seika
     if (-not $p -or $p -eq $first.seika -or $t -ne $first.seika) { throw "3rd '$p', then first '$t'" }
-    if ((Read $own) -ne $before) { throw 'the record changed' }
+    if ((ReadOwn) -ne $before) { throw 'the record changed' }
     "3rd '$p', then first '$t', record unchanged"
   }
   Check 'learning-off-still-learns-phone' {
@@ -171,8 +174,8 @@ try {
   Configurator --learning on
   Check 'kana-pick-recorded' {  # せいか over 成果, seika's 3rd candidate as above (#415 review)
     $p = Conv seika 3
-    if ($p -ne $reading.seika -or -not (Read $own).Contains("$($reading.seika)`t$($reading.seika)`t")) {
-      throw "3rd '$p', the record '$(Read $own)'"
+    if ($p -ne $reading.seika -or -not (ReadOwn).Contains("$($reading.seika)`t$($reading.seika)`t")) {
+      throw "3rd '$p', the record '$(ReadOwn)'"
     }
     "3rd '$p', in the record"
   }
@@ -181,7 +184,7 @@ try {
   $want = ($words | ForEach-Object { "$_ $($first[$_])" }) -join ', '
   Check 'forget-clears-record' {
     Configurator --forget ja
-    if ((Read $own) -ne $header) { throw "record '$(Read $own)'" }
+    if ((OwnEntries).Count -ne 0 -or -not (Test-Path "$ja\ja_learned.forgotten")) { throw "record '$(ReadOwn)'" }
     $now = Firsts
     if ($now -ne $want) { throw "first $now, want $want" }
     "record empty, first $now"

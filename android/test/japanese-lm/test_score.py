@@ -464,6 +464,53 @@ class ScoreTests(unittest.TestCase):
             p2.write_bytes(p2.read_bytes().replace(b"\n", b"\r\n"))
             self.assertEqual(score.compare(s1, s2), 1)
 
+    def test_bar_archived_mozc_baseline_file(self):
+        """Committed baselines/mozc.json gates ja-pc and ja-touch via --baseline without live Mozc."""
+        import subprocess
+        import sys
+
+        baseline = Path(__file__).resolve().parent / "baselines" / "mozc.json"
+        self.assertTrue(baseline.is_file(), "archived baselines/mozc.json must exist")
+        archived = json.loads(baseline.read_text(encoding="utf-8"))
+        self.assertIn("mozc-pc", archived)
+        self.assertIn("mozc-touch", archived)
+
+        with tempfile.TemporaryDirectory() as td:
+            s_path = Path(td) / "summary.json"
+            # Candidate matching archived mozc-pc / mozc-touch exactly passes; regressing 1 set fails.
+            ja_pc = json.loads(json.dumps(archived["mozc-pc"]))
+            ja_touch = json.loads(json.dumps(archived["mozc-touch"]))
+            s_path.write_text(
+                json.dumps({"ja-pc": ja_pc, "ja-touch": ja_touch}), encoding="utf-8"
+            )
+            self.assertFalse(score.bar(s_path, "ja-pc", "mozc-pc"))
+            self.assertTrue(score.bar(s_path, "ja-pc", "mozc-pc", baseline=baseline))
+            self.assertTrue(
+                score.bar(s_path, "ja-touch", "mozc-touch", baseline=baseline)
+            )
+            # CLI --bar --baseline works end-to-end
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    str(Path(__file__).resolve().parent / "score.py"),
+                    "--bar",
+                    "--baseline",
+                    str(baseline),
+                    str(s_path),
+                    "ja-pc",
+                    "mozc-pc",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+            # Drop ja-pc sent-chat top1 by 0.5pt -> must FAIL against archived mozc-pc
+            ja_pc["sent-chat"]["top1"] = round(ja_pc["sent-chat"]["top1"] - 0.5, 1)
+            s_path.write_text(json.dumps({"ja-pc": ja_pc}), encoding="utf-8")
+            self.assertFalse(score.bar(s_path, "ja-pc", "mozc-pc", baseline=baseline))
+
 
 if __name__ == "__main__":
     unittest.main()

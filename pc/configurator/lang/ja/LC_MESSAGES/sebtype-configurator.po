@@ -106,9 +106,6 @@ msgstr "日本語の入力履歴を消去しますか？"
 msgid "The words and order 中文 learned are deleted for good. Your own words stay."
 msgstr "中文が学習した単語と順番は削除され、元に戻せません。自分で追加した単語は残ります。"
 
-msgid "The words and order Mozc learned are deleted for good. The user dictionary stays."
-msgstr "Mozc が学習した単語と順番は削除され、元に戻せません。ユーザー辞書は残ります。"
-
 msgid "The words and order 日本語 learned are deleted for good. Your own words stay."
 msgstr "日本語が学習した単語と順番は削除され、元に戻せません。自分で追加した単語は残ります。"
 
@@ -141,9 +138,6 @@ msgstr "オフ · ピンイン混在のみ"
 
 msgid "{} · Pinyin fallback"
 msgstr "{} · ピンイン混在"
-
-msgid "Mozc romaji"
-msgstr "Mozc ローマ字入力"
 
 msgid "Romaji"
 msgstr "ローマ字入力"
@@ -199,12 +193,6 @@ msgstr "半角スペース"
 msgid "Space always types a half-width space"
 msgstr "スペースキーで常に半角スペースを入力"
 
-msgid "Mozc not found"
-msgstr "Mozc が見つかりません"
-
-msgid "Mozc's user dictionary"
-msgstr "Mozc のユーザー辞書"
-
 msgid "Your own words, first when you type their reading"
 msgstr "自分で追加した単語。その読みで最初に出ます"
 
@@ -249,9 +237,6 @@ msgstr "検索：単語またはピンイン"
 
 msgid "Search: word or reading"
 msgstr "検索：単語または読み"
-
-msgid "Mozc's user dictionary. Readings are in hiragana, e.g. {}."
-msgstr "Mozc のユーザー辞書です。読みはひらがなで入力します（例：{}）。"
 
 msgid "Your own Japanese words. Readings are in hiragana, e.g. {}."
 msgstr "自分で追加する日本語の単語です。読みはひらがなで入力します（例：{}）。"
@@ -324,9 +309,6 @@ msgstr "中文が学習した単語を削除します。自分で追加した単
 
 msgid "Forget…"
 msgstr "消去…"
-
-msgid "Deletes Mozc's typing history; the user dictionary stays"
-msgstr "Mozc の入力履歴を削除します。ユーザー辞書は残ります"
 
 msgid "Deletes the words 日本語 learned; your own words stay"
 msgstr "日本語が学習した単語を削除します。自分で追加した単語は残ります"

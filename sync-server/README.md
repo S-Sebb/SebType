@@ -194,10 +194,11 @@ sync's outcome.
 While sync is on, `sebtype-configurator --sync` runs every half hour, as on the phone: a systemd user
 timer (`sebtype-sync.timer`, also two minutes after login) on Linux, a Task Scheduler task
 ("SebType sync", while you're logged on) on Windows. Each run is the three steps below with this
-`sebtype_sync.py`, built into the Configurator: `pull`, Rime's sync (Fcitx5's save on Linux,
-`sebtype-server.exe /sync` on Windows), `push`, with the password on the client's stdin
-(`--password-stdin`) and the Mozc dictionary included. When Japanese words came in or went, or
-another device's learned conversions came in, Mozc restarts, once typing is idle, to read them. On Windows the Configurator runs it with the Python that Setup installs next to it.
+`sebtype_sync.py`, built into the Configurator: `pull`, saving SebType's native Chinese and Japanese
+stores (`Fcitx5`'s save on Linux, `sebtype-server.exe /sync` on Windows), `push`, with the password on
+the client's stdin (`--password-stdin`) and the backward-compatible Japanese sync-bridge dictionary and
+learned snapshots included. When Japanese words came in or went, or another device's learned conversions
+came in, SebType's Japanese engine reloads, once typing is idle, to read them. On Windows the Configurator runs it with the Python that Setup installs next to it.
 
 "Delete learned words and dictionaries on the server" runs the client's `delete` and turns sync off; the
 words on the PC stay. Uninstalling SebType, or leaving a language out in Setup, never deletes anything on

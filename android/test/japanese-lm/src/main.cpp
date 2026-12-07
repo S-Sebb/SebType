@@ -1,7 +1,8 @@
-// The Japanese harness (#565): types each item of a set into core/'s Mozc engine (core/src/mozc.cpp)
-// in PC mode (mode=pc: type ASCII romaji keys + Space, reading preedit().text() as rank 0 plus page()
-// candidates) or touch mode (mode=touch: MozcPaths::touch = true, reading candidates(10) directly after
-// keys or after preceding-context commit for zero-query next-word prediction).
+// The Japanese harness (#565): types each item of a set into core/'s KanaKanjiEngine (ja-dict) or
+// KanaKanjiEngine + withJapaneseModel (ja-core) in PC mode (mode=pc: type ASCII romaji keys + Space,
+// reading preedit().text() as rank 0 plus page() candidates) or touch mode (mode=touch:
+// JapanesePaths::touch = true, reading candidates(10) directly after keys or after preceding-context
+// commit for zero-query next-word prediction).
 // Apache-2.0, SebType.
 //
 //   jabench PROFILE_DIR SET OUT [NAME=VALUE...]
@@ -33,7 +34,7 @@
 namespace {
 
 struct Options {
-    std::string engine = "mozc";  // mozc | ja-dict | ja-core
+    std::string engine = "ja-dict";  // ja-dict | ja-core
     std::string dict;             // path to ja.dict when engine=ja-dict or ja-core
     std::string model;            // path to japanese.gguf when engine=ja-core
     std::string mode = "pc";
@@ -251,18 +252,8 @@ int main(int argc, char **argv) {
         std::cerr << "jabench: built without Japanese LM support (SEBTYPE_HARNESS_JA_LM=OFF)\n";
         return 2;
 #endif
-    } else if (opt.engine == "mozc") {
-#ifdef SEBTYPE_HARNESS_MOZC
-        sebtype::MozcPaths paths;
-        paths.profileDir = argv[1];
-        paths.touch = touch;
-        engine = sebtype::makeMozc(paths);
-#else
-        std::cerr << "jabench: built without Mozc support (SEBTYPE_HARNESS_MOZC=OFF)\n";
-        return 2;
-#endif
     } else {
-        std::cerr << "jabench: unknown engine (expected mozc or ja-dict): " << opt.engine << "\n";
+        std::cerr << "jabench: unknown engine (expected ja-dict or ja-core): " << opt.engine << "\n";
         return 2;
     }
     if (!engine || !engine->available()) {

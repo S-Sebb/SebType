@@ -298,7 +298,6 @@ pub fn migrate_rime_to_store(
 /// My words are skipped so forgotten/deleted entries are never resurrected, while `[Japanese]`
 /// settings (`HalfWidthSpace`), old learning-off, and `mozc_learned.own` are still migrated once.
 /// Writes `ja_migrated.stamp` alongside `.mozc-migrated` so C++ skips redundant re-migration.
-#[cfg_attr(windows, allow(dead_code))]
 pub fn migrate_mozc_to_store(
     mozc_dir: &Path,
     ja_dir: &Path,

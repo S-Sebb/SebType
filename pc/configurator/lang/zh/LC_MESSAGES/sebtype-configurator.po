@@ -106,9 +106,6 @@ msgstr "忘记日本語的输入历史？"
 msgid "The words and order 中文 learned are deleted for good. Your own words stay."
 msgstr "中文学到的词和顺序会被删除，无法恢复。你自己的词保留。"
 
-msgid "The words and order Mozc learned are deleted for good. The user dictionary stays."
-msgstr "Mozc 学到的词和顺序会被删除，无法恢复。用户词典保留。"
-
 msgid "The words and order 日本語 learned are deleted for good. Your own words stay."
 msgstr "日本語学到的词和顺序会被删除，无法恢复。你自己的词保留。"
 
@@ -141,9 +138,6 @@ msgstr "关 · 仅用于拼音混输"
 
 msgid "{} · Pinyin fallback"
 msgstr "{} · 仅用于拼音混输"
-
-msgid "Mozc romaji"
-msgstr "Mozc 罗马字"
 
 msgid "Romaji"
 msgstr "罗马字"
@@ -199,12 +193,6 @@ msgstr "半角空格"
 msgid "Space always types a half-width space"
 msgstr "空格键总是输入半角空格"
 
-msgid "Mozc not found"
-msgstr "未找到 Mozc"
-
-msgid "Mozc's user dictionary"
-msgstr "Mozc 用户词典"
-
 msgid "Your own words, first when you type their reading"
 msgstr "你自己的词，输入其读音时排在首位"
 
@@ -249,9 +237,6 @@ msgstr "搜索：词语或拼音"
 
 msgid "Search: word or reading"
 msgstr "搜索：单词或读音"
-
-msgid "Mozc's user dictionary. Readings are in hiragana, e.g. {}."
-msgstr "Mozc 的用户词典。读音用平假名，例如 {}。"
 
 msgid "Your own Japanese words. Readings are in hiragana, e.g. {}."
 msgstr "你自己的日语词语。读音用平假名，例如 {}。"
@@ -324,9 +309,6 @@ msgstr "删除中文学到的词；你自己的词保留"
 
 msgid "Forget…"
 msgstr "忘记…"
-
-msgid "Deletes Mozc's typing history; the user dictionary stays"
-msgstr "删除 Mozc 的输入历史；用户词典保留"
 
 msgid "Deletes the words 日本語 learned; your own words stay"
 msgstr "删除日本語学到的词；你自己的词保留"

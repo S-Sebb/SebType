@@ -19,7 +19,7 @@ Compiled from the following openly licensed sources:
   License: Apache-2.0
   URL: https://sudachi.s3.ap-northeast-1.amazonaws.com/sudachidict-raw/20261015/small_lex.zip
   SHA-256: e14eb78decd7b059218735738a626c618388da3f1faedb62e5509a1ca1657041
-- mozc_oss_data: Mozc OSS dictionary/POS/connection/rules/preedit/symbol/emoticon/single_kanji/emoji from engines/mozc/src/data
+- mozc_oss_data: Mozc OSS dictionary/POS/connection/rules/preedit/symbol/emoticon/single_kanji/emoji from google/mozc 3.35.6354 (commit 0136c35782536cb43d710575c311cd4185982738) src/data
   License: BSD-3-Clause + NAIST IPAdic/ICOT + Okinawa Dictionary (PD)
   URL: https://github.com/google/mozc
 - unicode_cldr_emoji: Unicode CLDR Japanese emoji annotations (android/app/src/main/assets/emoji/emoji.txt)
@@ -168,8 +168,7 @@ limitations under the License.
 This licence covers SebType's own code: core/, linux/, windows/, pc/, art/, data/, docs/, sync-server/,
 tools/, engines/sebtype-lm/, .github/ and android/, except the files from other projects that README.md
 ("Licences") and NOTICE list. Each of those folders has a LICENSE file naming its exceptions. engines/
-holds pristine AOSP LatinIME and Mozc with SebType's changes, under their own licences
-(engines/LICENSE).
+holds pristine AOSP LatinIME, under its own licence (engines/LICENSE).
 
                                  Apache License
                            Version 2.0, January 2004

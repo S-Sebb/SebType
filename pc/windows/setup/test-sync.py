@@ -4,13 +4,14 @@ writes Rime's and Mozc's files here. The throwaway login's password comes on std
 
     test-sync.py seed-rime RIME_DIR           a word of this PC's, as its own legacy Rime snapshot
     test-sync.py seed-zh ZH_DIR               a word of this PC's, in native zh_learned.tsv
-    test-sync.py add-mozc DB READING WORD     a word in this PC's Mozc dictionary
+    test-sync.py add-ja JA_DIR READING WORD   a word in this PC's native ja_my_words.tsv
+    test-sync.py add-mozc DB READING WORD     a word in this PC's legacy Mozc dictionary
     test-sync.py put-phone URL USER           another device's words on the server
     test-sync.py device DIR                   this PC's installation id, its device on the server
     test-sync.py server-has URL USER DEVICE NAME WORD...   the device's file NAME on the server has the words
     test-sync.py server-files URL USER        how many files the server keeps
     test-sync.py pc-has RIME_DIR DB           the other device's words in legacy Rime and Mozc
-    test-sync.py pc-has-zh ZH_DIR DB          the other device's words in native SebType Chinese and Mozc
+    test-sync.py pc-has-native ZH_DIR JA_DIR  the other device's words in native SebType Chinese and Japanese
 
 Exits 1 with the reason when a check fails.
 """
@@ -66,6 +67,12 @@ def main():
             f"# SebType zh_learned 1\nmo fu ji\t{PC_RIME}\t3\t1700000003\t0\n".encode(),
         )
         print(device)
+    elif command == "add-ja":
+        ja_dir, reading, word = args
+        os.makedirs(ja_dir, exist_ok=True)
+        path = os.path.join(ja_dir, "ja_my_words.tsv")
+        existing = open(path, encoding="utf-8").read() if os.path.isfile(path) else ""
+        s.write_file(path, (existing + f"{reading}\t{word}\t1\n").encode())
     elif command == "add-mozc":
         db, reading, word = args
         s.write_file(db, s.mozc_add(s.read_mozc(db) or b"", [(reading, word, s.NOUN)]))
@@ -101,15 +108,17 @@ def main():
         if PHONE_MOZC not in {w for _, w, _, _ in s.mozc_words(s.read_mozc(db) or b"")}:
             sys.exit(f"Mozc's dictionary lacks the other device's {PHONE_MOZC}")
         print(f"Rime merged {PHONE_RIME}, Mozc has {PHONE_MOZC}")
-    elif command == "pc-has-zh":
-        zh_dir, db = args
+    elif command == "pc-has-native":
+        zh_dir, ja_dir = args
         snap = os.path.join(zh_dir, "sync", PHONE, "rime_ice.userdb.txt")
         with open(snap, encoding="utf-8") as f:
             if PHONE_RIME not in f.read():
                 sys.exit(f"Chinese sync snapshot lacks the other device's {PHONE_RIME}")
-        if PHONE_MOZC not in {w for _, w, _, _ in s.mozc_words(s.read_mozc(db) or b"")}:
-            sys.exit(f"Mozc's dictionary lacks the other device's {PHONE_MOZC}")
-        print(f"Chinese store synced {PHONE_RIME}, Mozc has {PHONE_MOZC}")
+        ja_words = os.path.join(ja_dir, "ja_my_words.tsv")
+        with open(ja_words, encoding="utf-8") as f:
+            if PHONE_MOZC not in f.read():
+                sys.exit(f"Japanese My words lacks the other device's {PHONE_MOZC}")
+        print(f"Chinese store synced {PHONE_RIME}, Japanese store has {PHONE_MOZC}")
     else:
         sys.exit(f"unknown command {command}")
 

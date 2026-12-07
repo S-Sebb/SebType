@@ -51,9 +51,9 @@ mkdir -p app/build/runs
 find app/build/runs -mindepth 1 -maxdepth 1 -mmin +1440 -exec rm -rf {} +
 
 # On yanglab16 the tools come pinned into the cache, and the build runs in Fedora, as on nobara-pc
-# (fedora_container), with Bazel's cache mounted where it is.
+# (fedora_container).
 [[ $(hostname -s) != yanglab16 ]] || ../tools/android-tools.sh
-fedora_container -v "$BAZEL_CACHE:$BAZEL_CACHE" -w "$(pwd -P)"
+fedora_container -w "$(pwd -P)"
 export JAVA_HOME=$JDK21
 [[ -x $JAVA_HOME/bin/javac ]] || { echo "build: JDK 21 not found (set JAVA_HOME_21)" >&2; exit 1; }
 [[ -d $ANDROID_HOME/ndk/28.2.13676358 ]] || { echo "build: NDK 28.2.13676358 missing in $ANDROID_HOME" >&2; exit 1; }

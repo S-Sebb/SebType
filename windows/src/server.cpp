@@ -74,7 +74,7 @@ std::filesystem::path legacyRimeDir() { return knownFolder(FOLDERID_RoamingAppDa
 bool hasMozcUserData(const std::filesystem::path &dir) {
   std::error_code ec;
   if (!std::filesystem::is_directory(dir, ec)) return false;
-  for (const wchar_t *name : {L"mozc_learned.txt", L"mozc_learned.forgotten", L"mozc_learned",
+  for (const wchar_t *name : {L"mozc_learned.txt", L"mozc_learned.forgotten", L"mozc_learned", L"mozc_learned.own",
                               L"user_dictionary.db", L"config1.db", L"history.db"}) {
     if (std::filesystem::exists(dir / name, ec)) return true;
   }
@@ -141,18 +141,26 @@ FileStamp confStamp() {
   return {true, mt, sz};
 }
 
-// sebtype.conf, which the Configurator writes: the core's settings (learning, Chinese scheme/options, #374, #738)
-// and the candidate window's look (the text service's).
+bool hasMigratedJapanese() {
+  std::error_code ec;
+  const auto jaDir = japaneseUserDir();
+  return std::filesystem::exists(jaDir / L".mozc-migrated", ec) ||
+         std::filesystem::exists(jaDir / L"ja_migrated.stamp", ec) || !hasMozcUserData(legacyMozcDir());
+}
+
+// sebtype.conf, which the Configurator writes: the core's settings (learning, Chinese scheme/options,
+// Japanese HalfWidthSpace, #374, #565, #738) and the candidate window's look (the text service's).
 Settings readSettings() {
   std::ifstream f(settingsPath());
   std::stringstream s;
   s << f.rdbuf();
   Settings out = Settings::parse(s.str());
-  // Default omitted [Chinese] keys explicitly so reverting a setting back to default in sebtype.conf
-  // updates a running PinyinEngine/WubiEngine on /settings.
+  // Default omitted [Chinese] and [Japanese] keys explicitly so reverting a setting back to default
+  // in sebtype.conf updates running engines on /settings.
   if (!out.traditional) out.traditional = false;
   if (!out.fullWidthPunctuation) out.fullWidthPunctuation = true;
   if (!out.emoji) out.emoji = true;
+  if (hasMigratedJapanese() && !out.halfWidthSpace) out.halfWidthSpace = false;
   return out;
 }
 
@@ -175,7 +183,8 @@ void ensureJapaneseMigrated() {
   const auto mozcDir = legacyMozcDir();
   std::error_code ec;
   if (!hasMozcUserData(mozcDir) ||
-      std::filesystem::exists(jaDirPath / L"ja_migrated.stamp", ec)) {
+      std::filesystem::exists(jaDirPath / L"ja_migrated.stamp", ec) ||
+      std::filesystem::exists(jaDirPath / L".mozc-migrated", ec)) {
     return;
   }
   makeJapanese({"", 0, 0, u8(jaDirPath), u8(mozcDir), false});
@@ -572,10 +581,6 @@ Reply handle(const Request &q, HANDLE pipe) {
         ja->forget();
         extraForgetError = ja->forgetError();
         ja.reset();
-        if (extraForgetError.empty()) {
-          std::error_code ec;
-          std::filesystem::remove(japaneseUserDir() / L"ja_learned.tsv", ec);
-        }
       } else if (Engine *e = core->engine(q.lang)) {
         e->forget();
         if (q.lang == Lang::Chinese) extraForgetError = forgetOtherChineseScheme();
@@ -756,10 +761,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         ja->forget();
         r.forgetError = ja->forgetError();
         ja.reset();
-        if (r.forgetError.empty()) {
-          std::error_code ec;
-          std::filesystem::remove(japaneseUserDir() / L"ja_learned.tsv", ec);
-        }
         note(utf8(arg) + " in this process: " + std::to_string((GetTickCount() - start) / 1000) + " s");
         ReleaseMutex(single);
         CloseHandle(single);

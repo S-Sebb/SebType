@@ -302,7 +302,6 @@ fn migrate_chinese_store_locked() -> std::io::Result<bool> {
     })?
 }
 
-#[cfg(target_os = "linux")]
 fn migrate_japanese_store_locked() -> std::io::Result<bool> {
     sync::words_locked(|| {
         migrate::migrate_mozc_to_store(
@@ -316,10 +315,7 @@ fn migrate_japanese_store_locked() -> std::io::Result<bool> {
 
 fn migrate_stores_locked() -> std::io::Result<()> {
     let zh_err = migrate_chinese_store_locked().err();
-    #[cfg(target_os = "linux")]
     let ja_err = migrate_japanese_store_locked().err();
-    #[cfg(not(target_os = "linux"))]
-    let ja_err: Option<std::io::Error> = None;
     if let Some(e) = &zh_err {
         eprintln!("chinese-store migration: {e}");
     }
@@ -1461,11 +1457,11 @@ mod tests {
     #[rustfmt::skip]
     const SAME_IN_EVERY_LANGUAGE: &[&str] = &[
         "SebType", "English", "中文", "日本語", " · 中文", " · 日本語", "zh", "ja", "Windows", "简体", "繁體", "Picnic",
-        "Mozc", "Nunito", "Win+Space", "Shift", "Alt+`", "Ctrl+Shift+F", "日本語 あ ↔ ア", "中文 简 ↔ 繁", "Win+V",
+        "Nunito", "Win+Space", "Shift", "Alt+`", "Ctrl+Shift+F", "日本語 あ ↔ ア", "中文 简 ↔ 繁", "Win+V",
         "Klipper", "A−", "A+", "小明", "xiaoming", "せぶ → SebType", "ni hao", "你好", "你号", "拟好", "你", "呢", "泥", "尼",
         "妮", "倪",
         "SebType Pinyin · Wubi 86 (zh.dict · wb86.dict)", "SebType Japanese (ja.dict)",
-        "Fcitx5 · llama.cpp · OpenCC", "llama.cpp · OpenCC", "BSD-3-Clause",
+        "Fcitx5 · llama.cpp · OpenCC", "llama.cpp · OpenCC",
         "CC-BY-SA-4.0 · LGPL-3.0+", "CC-BY-SA-4.0 · BSD-3-Clause · Apache-2.0",
         "LGPL-2.1+ · MIT · Apache-2.0", "MIT · Apache-2.0",
         "SIL Open Font License 1.1", ".json", "sync.example.com",

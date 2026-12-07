@@ -39,9 +39,9 @@
 ## What it does
 
 - **Three languages, one keyboard.** Chinese Pinyin (and optional Wubi 86 on PC) with SebType's own zero-GPL
-  dictionaries (`zh.dict`, `wb86.dict`) and Chinese language model, Japanese romaji with
-  [Mozc](https://github.com/google/mozc), and English. `ranh` gives 然后, `nihongo` gives 日本語.
-- **The same everywhere.** The phone and the PCs run the same engines with the same Chinese data, so a
+  dictionaries (`zh.dict`, `wb86.dict`) and Chinese language model, Japanese romaji with SebType's own zero-GPL
+  dictionary (`ja.dict`) and Japanese language model, and English. `ranh` gives 然后, `nihongo` gives 日本語.
+- **The same everywhere.** The phone and the PCs run the same engines with the same dictionaries and models, so a
   word comes up the same way on each. On the phone all three languages share one layout, with every
   key in the same place.
 - **It learns, and it travels.** Words you pick come up first next time. Sync them, and your own Japanese
@@ -99,16 +99,16 @@ is kept on the device and syncs later in the background; typing never waits for 
   on anywhere until you turn it off.
 - No logs of what you type. Crash reports have typed text taken out and go only to your server.
 - The phone's data is left out of Android backups and phone-to-phone transfers.
-- On the PCs, the Configurator's Privacy page turns learning off and forgets what 中文 or Mozc learned.
+- On the PCs, the Configurator's Privacy page turns learning off and forgets what 中文 or 日本語 learned.
 
 ## Credits and licences
 
 SebType is its own keyboard for Android, Linux and Windows. It builds on these projects' components:
 
 - **SebType Pinyin & Wubi 86** (`data/chinese/zh.dict`, `data/wubi/wb86.dict`): Chinese input (built from jieba, pypinyin, THUOCL, CC-CEDICT, OpenCC, Unicode CLDR, and fcitx/libime's Wubi 86 table)
-- **[Mozc](https://github.com/google/mozc)**: Japanese on every device
-- **[AOSP LatinIME](https://android.googlesource.com/platform/packages/inputmethods/LatinIME)**, [llama.cpp](https://github.com/ggml-org/llama.cpp): English and Chinese suggestions and corrections on SebType's own models
-- **[Fcitx5](https://github.com/fcitx/fcitx5)** and [fcitx5-mozc](https://github.com/fcitx/mozc): input on Linux; [Weasel](https://github.com/rime/weasel): the layout of the Windows candidate window
+- **SebType Japanese** (`data/japanese/ja.dict`): Japanese input (built from Mozc OSS dictionary data, NAIST IPAdic, WorksApplications SudachiDict, EDRDG JMdict, and Unicode CLDR)
+- **[AOSP LatinIME](https://android.googlesource.com/platform/packages/inputmethods/LatinIME)**, [llama.cpp](https://github.com/ggml-org/llama.cpp): English, Chinese and Japanese suggestions and corrections on SebType's own models
+- **[Fcitx5](https://github.com/fcitx/fcitx5)**: input on Linux; [Weasel](https://github.com/rime/weasel): the layout of the Windows candidate window
 - **[wordfreq](https://github.com/rspeer/wordfreq)** and [SCOWL](https://wordlist.aspell.net): the English dictionary's frequencies and checks
 - **Nunito**, **Pixelify Sans**, **Jersey 10** and **Noto Sans CJK**: the fonts
 
@@ -127,14 +127,12 @@ came from:
 | `android/app/src/main/assets/emoji/emoji.txt`: Unicode's emoji list and CLDR's names, with SebType's own ASCII faces | Unicode License v3 |
 | The Picnic theme's fonts Nunito and Pixelify Sans, and the glyph outlines in the `pc/icons/` tray icons (Noto Sans CJK and Nunito) | SIL Open Font License 1.1 ([art/fonts/OFL-Nunito.txt](art/fonts/OFL-Nunito.txt), [art/fonts/OFL-PixelifySans.txt](art/fonts/OFL-PixelifySans.txt)) |
 | SebType's Chinese dictionaries: `data/chinese/zh.dict` (jieba, pypinyin, THUOCL, CC-CEDICT, OpenCC, Unicode CLDR, SebType's corpus counts and reading overrides) and `data/wubi/wb86.dict` (fcitx/libime Wubi 86 table, jieba, OpenCC) | CC BY-SA 4.0 ([data/chinese/LICENSE](data/chinese/LICENSE)) and LGPL-3.0-or-later ([data/wubi/LICENSE](data/wubi/LICENSE)) |
-| SebType's Japanese dictionary: `data/japanese/ja.dict` (Mozc OSS dictionary, NAIST IPAdic, WorksApplications SudachiDict, EDRDG JMdict, Unicode CLDR emoji annotations, and SebType's corpus counts) | CC BY-SA 4.0 ([data/japanese/LICENSE](data/japanese/LICENSE)) |
-| SebType's Mozc (`engines/mozc/`: Mozc with SebType's changes) and `pc/linux/mozc-keymap.tsv` (Mozc's MS-IME keymap with SebType's keys) | BSD-3-Clause, like Mozc |
+| SebType's Japanese dictionary: `data/japanese/ja.dict` (Mozc OSS dictionary data, NAIST IPAdic, WorksApplications SudachiDict, EDRDG JMdict, Unicode CLDR emoji annotations, and SebType's corpus counts) | CC BY-SA 4.0 ([data/japanese/LICENSE](data/japanese/LICENSE)) |
+| SebType's language models: `engines/sebtype-lm/english.gguf`, `chinese.gguf` and `japanese.gguf` | CC BY-SA 4.0 ([engines/LICENSE](engines/LICENSE), [NOTICE](NOTICE)) |
 | SebType's tray in `linux/src/tray.*` (ported from Fcitx5's notificationitem) | LGPL-2.1-or-later, like Fcitx5 ([LICENSE-LGPL-2.1](LICENSE-LGPL-2.1)) |
-| `core/src/mozc.cpp` (follows fcitx5-mozc, Mozc's Fcitx 5 frontend) | BSD-3-Clause, like Mozc |
 | The Rust crates built into the SebType Configurator on Windows and Linux (Slint, winit, keyring with dbus on Linux, and what they link) | Their own licences (MIT, Apache-2.0, BSD, BSL-1.0, ISC, Zlib, Unicode-3.0, Slint's Royalty-free 2.0 and dbus's AFL-2.1), which Setup installs in `licenses\configurator\` and the Linux package in `/usr/share/licenses/sebtype/configurator-crates-LICENSE` |
-| The libraries in SebType's Windows `sebtype-server.exe` and `sebtype-mozc.dll` (llama.cpp, protobuf, Abseil, OpenCC, Mozc), and the Python that runs sync | Their own licences, which Setup installs in `licenses\` in SebType's folder |
-| RimeJni's `Helper.cmake` with SebType's changes (`android/native/src/main/cpp/cmake/Helper.cmake`; the bundled libraries' licences are in `android/native/src/main/assets/licenses/`) | MIT, like RimeJni |
-| What SebType's core and Mozc's library link, built into the Linux add-on and the phone's native library (their licences in the package and in `android/native/src/main/assets/licenses/`): protobuf, RapidJSON (in OpenCC) and utf8_range (in Mozc's protobuf); marisa-trie (dual-licensed, BSD-2-Clause taken); OpenCC and Abseil (in Mozc's library); llama.cpp | BSD-3-Clause; MIT; BSD-2-Clause or LGPL-2.1-or-later; Apache-2.0 |
+| The libraries in SebType's Windows `sebtype-server.exe` (llama.cpp, OpenCC, marisa-trie, darts-clone, RapidJSON), and the Python that runs sync | Their own licences, which Setup installs in `licenses\` in SebType's folder |
+| What SebType's core links, built into the Linux add-on and the phone's native library (their licences in the package and in `android/native/src/main/assets/licenses/`): llama.cpp, llamafile's sgemm and YaRN (in ggml), RapidJSON (in OpenCC on Linux); marisa-trie (on Linux, dual-licensed, BSD-2-Clause taken); OpenCC (on Linux); AOSP LatinIME's decoder (on the phone) | MIT; BSD-2-Clause or LGPL-2.1-or-later; Apache-2.0 |
 
 </details>
 

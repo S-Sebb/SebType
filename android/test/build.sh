@@ -56,17 +56,14 @@ check sccache-checkouts sccache_checkouts
 android/build.sh debug > /dev/null 2> "$out/test-build-warm.log" ||
   { echo "preflight: debug build failed, see $out/test-build-warm.log"; exit 1; }
 cleanup
-# The worktree starts empty (Mozc's dictionary comes from the shared cache).
+# The worktree starts empty (C++ compiles come from sccache and Gradle's build cache).
 git worktree add -q --detach "$wt" HEAD || { echo "preflight: can't set up $wt"; exit 1; }
 
 built_in() { grep -o 'in [0-9]*s after' "$1" | tr -dc 0-9; } # the build's own time, without the lock queue
-# The checkout just built the same sources, so Mozc comes from Gradle's cache (Bazel doesn't run) and only
-# CMake runs, its compiles from sccache. That took 65-106 s on yanglab16 with the lab's load at 55-60
-# (41 s on nobara-pc, 2026-11-16); rebuilding Rime adds about 170 s (#223).
+# The checkout just built the same sources, so Gradle's cache and sccache cover the native and Kotlin work.
 debug_from_cache() {
   local log=$out/test-build-new-worktree-debug.log s
   (cd "$wt" && android/build.sh debug) || return 1
-  ! grep -q 'Starting local Bazel server' "$log" || { echo "Bazel ran: Mozc missed Gradle's cache"; return 1; }
   s=$(built_in "$log"); echo "built in ${s}s, budget 120s"; (( s <= 120 ))
 }
 export -f built_in debug_from_cache

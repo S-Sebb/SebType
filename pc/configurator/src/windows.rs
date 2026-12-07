@@ -1,7 +1,7 @@
 //! Windows: SebType's text service (windows/, #190) with SebType's own Pinyin / Wubi 86 engines
-//! for Chinese and Mozc for Japanese, set up by SebType's installer (pc/windows/setup, #73). The
-//! candidate window's look is sebtype.conf's [Candidates], Chinese settings its [Chinese], learning
-//! its [Learning]; the languages are the Windows user language list.
+//! for Chinese and Kana-Kanji engine for Japanese, set up by SebType's installer (pc/windows/setup, #73).
+//! The candidate window's look is sebtype.conf's [Candidates], Chinese settings its [Chinese],
+//! Japanese settings its [Japanese], learning its [Learning]; the languages are the Windows user language list.
 
 use crate::{conf, mozc, rime, write_file, Candidates};
 use std::{
@@ -40,6 +40,11 @@ pub fn rime_dir() -> PathBuf {
 pub fn zh_dir() -> PathBuf {
     appdata("APPDATA").join("SebType\\chinese")
 }
+/// SebType's own Japanese user folder (`ja_learned.tsv`, `ja_my_words.tsv`, `ja_learned/`, `mozc_learned/`),
+/// matching `windows/src/server.cpp::japaneseUserDir()`.
+pub fn ja_dir() -> PathBuf {
+    appdata("APPDATA").join("SebType\\japanese")
+}
 /// Sync bridge folder used with `sebtype_sync.py --rime-dir` so sync stays wire-compatible with
 /// Linux and Android without double-counting this PC's own snapshot in `zh_dir()/sync/`.
 pub fn sync_bridge_dir() -> PathBuf {
@@ -49,10 +54,15 @@ pub fn zh_available() -> bool {
     true
 }
 pub fn ja_available() -> bool {
-    mozc_dir().is_dir()
+    true
 }
+/// Legacy Windows Mozc profile folder (`LocalLow\Mozc` first, else `%LOCALAPPDATA%\Mozc`),
+/// matching `windows/src/server.cpp::legacyMozcDir()`. Used only for one-time v0.3.x migration.
 pub fn mozc_dir() -> PathBuf {
-    appdata("USERPROFILE").join("AppData\\LocalLow\\Mozc")
+    mozc::legacy_mozc_dir_in(
+        &appdata("USERPROFILE").join("AppData\\LocalLow\\Mozc"),
+        &appdata("LOCALAPPDATA").join("Mozc"),
+    )
 }
 /// sebtype.conf, which the text service reads its candidate window from and the server its learning.
 pub fn conf_path() -> PathBuf {
@@ -89,7 +99,7 @@ fn powershell(script: &str) -> io::Result<String> {
     )
 }
 
-/// SebType's server, next to the Configurator: it hosts SebType's Chinese engines and Mozc for the text service.
+/// SebType's server, next to the Configurator: it hosts SebType's Chinese and Japanese engines for the text service.
 fn server(arg: &str) -> io::Result<()> {
     let status = Command::new(env::current_exe()?.with_file_name("sebtype-server.exe"))
         .arg(arg)
@@ -316,26 +326,31 @@ pub fn remove_zh_word(shown: &[rime::Word], i: usize) -> io::Result<bool> {
     rime::remove_store_word(&zh_dir(), shown, i)
 }
 
-// --- Japanese settings & My words (Mozc on Windows until Stage 4d) ---
+// --- Japanese settings & My words (sebtype.conf + %APPDATA%\SebType\japanese) ---
 
 pub fn japanese_settings() -> mozc::Japanese {
-    mozc::load(&mozc_dir()).unwrap_or_default()
+    conf::japanese(&fs::read_to_string(conf_path()).unwrap_or_default())
 }
 
+/// Saves Japanese settings (`[Japanese] HalfWidthSpace`) into `sebtype.conf` and tells
+/// `sebtype-server.exe /settings` to apply them immediately. Always notifies `/settings` even if
+/// the file bytes already match so a retry after a transient failure still applies. Returns `Ok(false)`.
 pub fn save_japanese_settings(j: &mozc::Japanese) -> io::Result<bool> {
-    mozc::save(&mozc_dir(), j)
+    edit_conf(|old| conf::set_japanese(old, j))?;
+    server("/settings")?;
+    Ok(false)
 }
 
 pub fn ja_words() -> Vec<mozc::Word> {
-    mozc::words(&mozc_dir()).unwrap_or_default()
+    mozc::store_words(&ja_dir())
 }
 
 pub fn save_ja_words(words: &[mozc::Word]) -> io::Result<bool> {
-    mozc::save_words(&mozc_dir(), words)
+    mozc::save_store_words(&ja_dir(), words)
 }
 
 pub fn add_ja_word(word: mozc::Word) -> io::Result<Vec<mozc::Word>> {
-    mozc::add_word(&mozc_dir(), word)
+    mozc::add_store_word(&ja_dir(), word)
 }
 
 pub fn edit_ja_word(
@@ -343,11 +358,11 @@ pub fn edit_ja_word(
     i: usize,
     new: mozc::Word,
 ) -> io::Result<Result<Vec<mozc::Word>, Vec<mozc::Word>>> {
-    mozc::edit_word(&mozc_dir(), shown, i, new)
+    mozc::edit_store_word(&ja_dir(), shown, i, new)
 }
 
 pub fn remove_ja_word(shown: &[mozc::Word], i: usize) -> io::Result<bool> {
-    mozc::remove_word(&mozc_dir(), shown, i)
+    mozc::remove_store_word(&ja_dir(), shown, i)
 }
 
 // --- Learning: sebtype.conf's [Learning], which the server reads ---
@@ -419,17 +434,18 @@ pub fn forget_rime() -> io::Result<usize> {
     })?
 }
 
-/// Mozc, in SebType's server, reads its config and dictionaries when it starts: it saves and closes (before
-/// the server's command returns), and the next Japanese key starts it again.
+/// Reloads Japanese user words and synced learned files in SebType's server immediately.
 pub fn restart_mozc() {
     let _ = server("/mozc");
 }
-/// With the words lock, which a pull holds: as on Linux (linux.rs).
+/// Forgets SebType's native Japanese learned words (`ja_learned.{tsv,wal,forgotten}`, `ja_bigrams.tsv`,
+/// and synced/bridge peer snapshots) under `sync::words_locked`, reading & validating all snapshot
+/// watermarks BEFORE calling `/forget:ja` so an unreadable snapshot aborts cleanly.
 pub fn forget_mozc() -> io::Result<usize> {
     crate::sync::words_locked(|| {
-        let n = crate::mozc::learned(&mozc_dir());
-        forget("ja")?;
-        Ok(n)
+        let dir = ja_dir();
+        let bridge_mozc = sync_bridge_dir().join("mozc");
+        mozc::forget_with(&dir, &bridge_mozc, || forget("ja"), restart_mozc)
     })?
 }
 
@@ -456,7 +472,7 @@ pub fn sync_rime(_own: &Path) -> io::Result<()> {
     server("/sync")
 }
 
-/// Rime's deploy and Mozc's restart for a sync's pull: the server does them once typing is idle, as they
+/// Chinese and Japanese store reloads for a sync's pull: the server does them once typing is idle, as they
 /// drop what is being typed (#373). The Configurator's own changes and forgetting do them at once.
 pub fn redeploy_rime_when_idle() -> io::Result<()> {
     server("/deploy-when-idle")
@@ -855,8 +871,8 @@ mod tests {
         ));
     }
 
-    /// Saving candidate window appearance on Windows preserves `[Candidates] PageSize` and `[Chinese]`
-    /// (including `Scheme=wubi86`, `Traditional=true`, `Fuzzy=...`) written by `conf::set_chinese`.
+    /// Saving candidate window appearance on Windows preserves `[Candidates] PageSize`, `[Chinese]`
+    /// (including `Scheme=wubi86`, `Traditional=true`, `Fuzzy=...`), and `[Japanese] HalfWidthSpace`.
     #[test]
     fn set_candidates_preserves_chinese_settings_and_page_size() {
         let mut ch = rime::Chinese {
@@ -868,26 +884,34 @@ mod tests {
             ..rime::Chinese::default()
         };
         ch.fuzzy[0] = true;
+        let ja = mozc::Japanese {
+            half_width_space: true,
+        };
         let with_zh = conf::set_chinese("", &ch);
+        let with_both = conf::set_japanese(&with_zh, &ja);
         let cand = Candidates {
             vertical: true,
             font_size: 16,
             picnic: true,
             pinyin_row: false,
         };
-        let combined = set_candidates_conf(&with_zh, &cand);
+        let combined = set_candidates_conf(&with_both, &cand);
         assert_eq!(conf::chinese(&combined), ch);
+        assert_eq!(conf::japanese(&combined), ja);
         assert_eq!(conf::value(&combined, "Candidates", "Vertical"), Some("1"));
         assert_eq!(conf::value(&combined, "Candidates", "FontSize"), Some("16"));
         assert_eq!(conf::value(&combined, "Candidates", "Picnic"), Some("1"));
         assert_eq!(conf::value(&combined, "Candidates", "PinyinRow"), Some("0"));
         assert_eq!(conf::value(&combined, "Candidates", "PageSize"), Some("8"));
 
-        // Switching back to Pinyin keeps all [Candidates] look keys intact.
+        // Switching back to Pinyin and turning HalfWidthSpace off keeps all [Candidates] look keys intact.
         ch.scheme = rime::Scheme::Pinyin;
         let back = conf::set_chinese(&combined, &ch);
+        let back = conf::set_japanese(&back, &mozc::Japanese::default());
         assert_eq!(conf::chinese(&back), ch);
+        assert_eq!(conf::japanese(&back), mozc::Japanese::default());
         assert!(!back.contains("Scheme="));
+        assert!(!back.contains("HalfWidthSpace="));
         assert_eq!(conf::value(&back, "Candidates", "FontSize"), Some("16"));
         assert_eq!(conf::value(&back, "Candidates", "Picnic"), Some("1"));
     }

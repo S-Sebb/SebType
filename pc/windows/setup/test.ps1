@@ -1715,7 +1715,7 @@ namespace SebTypeSetupTest {
       $url = "http://127.0.0.1:$port"
       $syncJson = "$env:LOCALAPPDATA\SebType\sync.json"
       $zhDir = "$env:APPDATA\SebType\chinese"
-      $mozcDb = "$env:USERPROFILE\AppData\LocalLow\Mozc\user_dictionary.db"
+      $jaDir = "$env:APPDATA\SebType\japanese"
       $server = $loginLeft = $null
       try {
         Check 'sync-server' {
@@ -1749,10 +1749,10 @@ Set-Content '$login-code.txt' `$exit
         }
         $device = Helper seed-zh $zhDir
         Check 'sync-made-up-words' {
-          # A word learned in SebType's native Chinese store (zh_learned.tsv) and one in Mozc.
-          $null = Helper add-mozc $mozcDb 'もふてすと' 'モフ試験語'
+          # A word learned in SebType's native Chinese store (zh_learned.tsv) and one in Japanese My words.
+          $null = Helper add-ja $jaDir 'もふてすと' 'モフ試験語'
           $null = Helper put-phone $url $syncUser
-          "this PC ($device): 莫福姬 in SebType Chinese store, モフ試験語 in Mozc; another device's 普噜莫 and プルモ試験語 on the server"
+          "this PC ($device): 莫福姬 in SebType Chinese store, モフ試験語 in Japanese store; another device's 普噜莫 and プルモ試験語 on the server"
         }
         Check 'sync-scheduled-task' {
           Start-ScheduledTask -TaskName 'SebType sync'
@@ -1785,9 +1785,9 @@ Set-Content '$login-code.txt' `$exit
         Check 'sync-pc-words-reach-server' {
           (Helper server-has $url $syncUser $device rime_ice.userdb.txt '莫福姬'), (Helper server-has $url $syncUser $device mozc_dictionary.txt 'モフ試験語') -join '; '
         }
-        Check 'sync-other-device-reaches-pc' { Helper pc-has-zh $zhDir $mozcDb }
+        Check 'sync-other-device-reaches-pc' { Helper pc-has-native $zhDir $jaDir }
         Check 'sync-uninstall-syncs-first-and-cleans-up' {
-          $null = Helper add-mozc $mozcDb 'さいごて' 'サイゴ試験語'  # only the uninstall's sync can take this one up
+          $null = Helper add-ja $jaDir 'さいごて' 'サイゴ試験語'  # only the uninstall's sync can take this one up
           $before = (Get-Content $syncJson -Raw -Encoding utf8 | ConvertFrom-Json).at
           Start-Sleep 1  # sync.json keeps whole seconds
           Start-Process "$App\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$out\uninstall-sync.log`""

@@ -21,9 +21,10 @@ Pinned upstream sources:
   License: Apache-2.0
   URL:     https://sudachi.s3.ap-northeast-1.amazonaws.com/sudachidict-raw/20261015/small_lex.zip
   SHA-256: e14eb78decd7b059218735738a626c618388da3f1faedb62e5509a1ca1657041
-- mozc_oss_data: Mozc OSS dictionary/POS/connection/rules/preedit/symbol/emoticon/single_kanji/emoji from engines/mozc/src/data
+- mozc_oss_data: Mozc OSS dictionary/POS/connection/rules/preedit/symbol/emoticon/single_kanji/emoji from google/mozc 3.35.6354 (commit 0136c35782536cb43d710575c311cd4185982738) src/data
   License: BSD-3-Clause + NAIST IPAdic/ICOT + Okinawa Dictionary (PD)
-  URL:     https://github.com/google/mozc
+  URL:     https://github.com/google/mozc/tree/0136c35782536cb43d710575c311cd4185982738/src/data
+  SHA-256: c69e0de991d25490bfbbae2d43bbffdb1bfaad0506e208b47431d0232c686b40 (google/mozc 3.35.6354 tar.gz)
 - unicode_cldr_emoji: Unicode CLDR Japanese emoji annotations (android/app/src/main/assets/emoji/emoji.txt)
   License: Unicode-3.0
   URL:     https://github.com/unicode-org/cldr-json

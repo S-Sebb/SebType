@@ -27,7 +27,7 @@ struct Words {
   const char *en, *zh, *ja;
   const char *in(Lang ui) const { return ui == Lang::Chinese ? zh : ui == Lang::Japanese ? ja : en; }
 };
-constexpr Words kRimeLatin{"Latin Mode", "英文字母", "英字"}, kMozcLatin{"Direct", "英文字母", "英字"},
+constexpr Words kZhLatin{"Latin Mode", "英文字母", "英字"}, kJaLatin{"Direct", "英文字母", "英字"},
     kKatakana{"Full Katakana", "片假名", "カタカナ"}, kHiragana{"Hiragana", "平假名", "ひらがな"};
 
 constexpr std::array<std::pair<const char *, uint16_t>, 12> kFuzzyNames{{
@@ -454,9 +454,9 @@ std::string Core::takeNotice(bool compact) {
   const Words *subMode = nullptr;
   if (e && lang_ == Lang::Chinese && e->latin()) {
     if (compact) return capsLock_ ? "ABC" : "abc";
-    subMode = &kRimeLatin;
+    subMode = &kZhLatin;
   } else if (e && lang_ == Lang::Japanese) {
-    subMode = e->latin() ? &kMozcLatin : e->alternate() ? &kKatakana : &kHiragana;
+    subMode = e->latin() ? &kJaLatin : e->alternate() ? &kKatakana : &kHiragana;
   }
   if (!subMode) return name;
   // Full-width brackets in 中文 and 日本語, as the Configurator writes 读音（平假名）.
