@@ -127,6 +127,7 @@ came from:
 | `android/app/src/main/assets/emoji/emoji.txt`: Unicode's emoji list and CLDR's names, with SebType's own ASCII faces | Unicode License v3 |
 | The Picnic theme's fonts Nunito and Pixelify Sans, and the glyph outlines in the `pc/icons/` tray icons (Noto Sans CJK and Nunito) | SIL Open Font License 1.1 ([art/fonts/OFL-Nunito.txt](art/fonts/OFL-Nunito.txt), [art/fonts/OFL-PixelifySans.txt](art/fonts/OFL-PixelifySans.txt)) |
 | SebType's Chinese dictionaries: `data/chinese/zh.dict` (jieba, pypinyin, THUOCL, CC-CEDICT, OpenCC, Unicode CLDR, SebType's corpus counts and reading overrides) and `data/wubi/wb86.dict` (fcitx/libime Wubi 86 table, jieba, OpenCC) | CC BY-SA 4.0 ([data/chinese/LICENSE](data/chinese/LICENSE)) and LGPL-3.0-or-later ([data/wubi/LICENSE](data/wubi/LICENSE)) |
+| SebType's Japanese dictionary: `data/japanese/ja.dict` (Mozc OSS dictionary, NAIST IPAdic, WorksApplications SudachiDict, EDRDG JMdict, Unicode CLDR emoji annotations, and SebType's corpus counts) | CC BY-SA 4.0 ([data/japanese/LICENSE](data/japanese/LICENSE)) |
 | SebType's Mozc (`engines/mozc/`: Mozc with SebType's changes) and `pc/linux/mozc-keymap.tsv` (Mozc's MS-IME keymap with SebType's keys) | BSD-3-Clause, like Mozc |
 | SebType's tray in `linux/src/tray.*` (ported from Fcitx5's notificationitem) | LGPL-2.1-or-later, like Fcitx5 ([LICENSE-LGPL-2.1](LICENSE-LGPL-2.1)) |
 | `core/src/mozc.cpp` (follows fcitx5-mozc, Mozc's Fcitx 5 frontend) | BSD-3-Clause, like Mozc |

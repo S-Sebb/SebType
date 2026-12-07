@@ -244,12 +244,14 @@ std::vector<std::vector<JaLattice::LatticeNode>> JaLattice::buildLattice(std::st
             }
             if (hasExactSpan) continue;
             const auto posts = dict_->postingsFor(cur, singleScratch);
+            const std::string_view origSpan = reading.substr(sl.charOff[s], sl.charOff[e + 1] - sl.charOff[s]);
             size_t added = 0;
             for (uint32_t eid : posts) {
               if (added >= 4) break;
               const JaEntry &ent = dict_->entry(eid);
               std::string surf = dict_->entrySurface(eid, altRead);
               if (surf.empty()) continue;
+              if (store && (store->isSuppressed(altRead, surf) || store->isSuppressed(origSpan, surf))) continue;
               LatticeNode node;
               node.start = static_cast<uint16_t>(s);
               node.end = static_cast<uint16_t>(e + 1);
@@ -306,10 +308,12 @@ std::vector<std::vector<JaLattice::LatticeNode>> JaLattice::buildLattice(std::st
     for (size_t i = 0; i < M; ++i) {
       const size_t maxLen = std::min<size_t>(M - i, 9);
       for (size_t len = 2; len <= maxLen; ++len) {
-        // Skip typo expansion on spans that already have a strong exact dictionary entry.
+        // Skip typo expansion on spans that already have a strong exact dictionary entry
+        // (protects valid 3+ kana words like はなじ->鼻血 from being rewritten to はなし->話).
+        const int32_t strongLimit = len >= 3 ? 7800 : 5200;
         bool hasStrong = false;
         for (const auto &ex : byStart[i]) {
-          if (ex.end == i + len && !ex.isFallback && ex.wordCost < 5200) {
+          if (ex.end == i + len && !ex.isFallback && ex.wordCost < strongLimit) {
             hasStrong = true;
             break;
           }
@@ -455,50 +459,70 @@ std::vector<std::vector<JaLattice::LatticeNode>> JaLattice::buildLattice(std::st
     return cp == U'は' || cp == U'が' || cp == U'の' || cp == U'を' || cp == U'に' || cp == U'で' ||
            cp == U'と' || cp == U'も' || cp == U'へ' || cp == U'や';
   };
-  {
-    std::vector<uint8_t> hasForeignPrefix(M + 1, 0);
-    for (size_t i = 0; i < M; ++i) {
-      hasForeignPrefix[i + 1] = hasForeignPrefix[i] + (isForeignKanaMarker(i) ? 1 : 0);
+  std::vector<uint32_t> hasForeignPrefix(M + 1, 0);
+  for (size_t i = 0; i < M; ++i) {
+    hasForeignPrefix[i + 1] = hasForeignPrefix[i] + (isForeignKanaMarker(i) ? 1u : 0u);
+  }
+  auto isTrailingParticleSpan = [&](size_t start, size_t end) -> bool {
+    const size_t len = end - start;
+    if (len < 3) return false;
+    const char32_t last = sl.cps[end - 1];
+    if (last == U'を') return true;
+    // 2-char topic particle とは after a foreign/OOV stem (e.g. ウィキマニアとは).
+    if (len >= 5 && sl.cps[end - 2] == U'と' && last == U'は') return true;
+    // Topic particle は after a foreign-marked stem (e.g. レアアースは).
+    if (len >= 4 && last == U'は' &&
+        (hasForeignPrefix[end - 1] > hasForeignPrefix[start] || sl.cps[end - 2] == 0x30FC || sl.cps[end - 2] == U'ん')) {
+      return true;
     }
-    if (hasForeignPrefix[M] > 0) {
-      for (size_t i = 0; i < M; ++i) {
-        if (!isHiragana(sl.cps[i])) continue;
-        // Skip starting on a small kana, prolongation mark, or standalone particle like を/は/の/が
-        // when the next char starts a foreign span (prevents swallowing はシーグラス -> ハシーグラス).
-        if (sl.cps[i] == 0x30FC || sl.cps[i] == U'ぁ' || sl.cps[i] == U'ぃ' || sl.cps[i] == U'ぅ' ||
-            sl.cps[i] == U'ぇ' || sl.cps[i] == U'ぉ' || sl.cps[i] == U'ゃ' || sl.cps[i] == U'ゅ' ||
-            sl.cps[i] == U'ょ' || sl.cps[i] == U'っ' || sl.cps[i] == U'を')
-          continue;
-        if (i > 0 && isCommonParticleChar(sl.cps[i]) && i + 1 < M && !isForeignKanaMarker(i + 1)) continue;
-        const size_t maxEnd = std::min<size_t>(M, i + 9);
-        for (size_t j = i + 2; j <= maxEnd; ++j) {
-          if (!isHiragana(sl.cps[j - 1]) && sl.cps[j - 1] != 0x30FC) break;
-          if (hasForeignPrefix[j] == hasForeignPrefix[i]) continue;
-          // Never swallow a trailing particle right after ー (e.g. ハンガリーの -> ハンガリーノ).
-          if (j < M && isCommonParticleChar(sl.cps[j - 1]) && sl.cps[j - 2] == 0x30FC) continue;
-          if (sl.cps[j - 1] == U'を') continue;
-          // Skip if a real non-fallback dictionary entry already covers this exact span.
-          bool hasRealEntry = false;
-          for (const auto &ex : byStart[i]) {
-            if (ex.end == j && !ex.isFallback) {
-              hasRealEntry = true;
-              break;
-            }
+    // Single-char particle right after ー or ん (e.g. ハンガリーの, スマートフォンで).
+    // Keep ー+と at phrase end allowed for loanwords like スタート / パート when not in dict.
+    if (isCommonParticleChar(last) && (sl.cps[end - 2] == 0x30FC || sl.cps[end - 2] == U'ん')) {
+      if (!(end == M && last == U'と' && sl.cps[end - 2] == 0x30FC)) return true;
+    }
+    return false;
+  };
+  if (hasForeignPrefix[M] > 0) {
+    for (size_t i = 0; i < M; ++i) {
+      if (!isHiragana(sl.cps[i])) continue;
+      // Skip starting on a small kana, prolongation mark, or standalone particle like を/は/の/が
+      // when the next char starts a foreign span (prevents swallowing はシーグラス -> ハシーグラス).
+      if (sl.cps[i] == 0x30FC || sl.cps[i] == U'ぁ' || sl.cps[i] == U'ぃ' || sl.cps[i] == U'ぅ' ||
+          sl.cps[i] == U'ぇ' || sl.cps[i] == U'ぉ' || sl.cps[i] == U'ゃ' || sl.cps[i] == U'ゅ' ||
+          sl.cps[i] == U'ょ' || sl.cps[i] == U'っ' || sl.cps[i] == U'を')
+        continue;
+      if (i > 0 && isCommonParticleChar(sl.cps[i]) && i + 1 < M && !isForeignKanaMarker(i + 1)) continue;
+      const size_t maxEnd = std::min<size_t>(M, i + 9);
+      for (size_t j = i + 2; j <= maxEnd; ++j) {
+        if (!isHiragana(sl.cps[j - 1]) && sl.cps[j - 1] != 0x30FC) break;
+        if (hasForeignPrefix[j] == hasForeignPrefix[i]) continue;
+        // Never swallow a trailing particle (e.g. ハンガリーの, レアアースは, ウィキマニアとは, スマートフォンで).
+        if (isTrailingParticleSpan(i, j)) continue;
+        // Skip if a real non-fallback dictionary entry already covers this exact span.
+        bool hasRealEntry = false;
+        for (const auto &ex : byStart[i]) {
+          if (ex.end == j && !ex.isFallback) {
+            hasRealEntry = true;
+            break;
           }
-          if (hasRealEntry) continue;
-          const size_t len = j - i;
-          const std::string_view span = reading.substr(sl.charOff[i], sl.charOff[j] - sl.charOff[i]);
-          LatticeNode kataSub;
-          kataSub.start = static_cast<uint16_t>(i);
-          kataSub.end = static_cast<uint16_t>(j);
-          kataSub.lid = nounPos_;
-          kataSub.rid = nounPos_;
-          kataSub.wordCost = (i == 0 && j == M) ? (2100 + static_cast<int32_t>(len) * 1300)
-                                                : (3200 + static_cast<int32_t>(len) * 1850);
-          kataSub.surface = hiraganaToKatakana(span);
-          kataSub.isFallback = true;
-          addNode(i, j, std::move(kataSub));
         }
+        if (hasRealEntry) continue;
+        const size_t len = j - i;
+        const std::string_view span = reading.substr(sl.charOff[i], sl.charOff[j] - sl.charOff[i]);
+        LatticeNode kataSub;
+        kataSub.start = static_cast<uint16_t>(i);
+        kataSub.end = static_cast<uint16_t>(j);
+        kataSub.lid = nounPos_;
+        kataSub.rid = nounPos_;
+        const bool wholeOrBeforeParticle =
+            (i == 0 && j == M) ||
+            (i == 0 && j + 1 == M && isCommonParticleChar(sl.cps[M - 1])) ||
+            (i == 0 && j + 2 == M && sl.cps[M - 2] == U'と' && sl.cps[M - 1] == U'は');
+        kataSub.wordCost = wholeOrBeforeParticle ? (2100 + static_cast<int32_t>(len) * 1300)
+                                                 : (3200 + static_cast<int32_t>(len) * 1850);
+        kataSub.surface = hiraganaToKatakana(span);
+        kataSub.isFallback = true;
+        addNode(i, j, std::move(kataSub));
       }
     }
   }
@@ -513,17 +537,19 @@ std::vector<std::vector<JaLattice::LatticeNode>> JaLattice::buildLattice(std::st
       }
     }
     if (allKana) {
-      LatticeNode kataNode;
-      kataNode.start = 0;
-      kataNode.end = static_cast<uint16_t>(M);
-      kataNode.lid = nounPos_;
-      kataNode.rid = nounPos_;
-      // Calibrated so OOV loanwords (アネム, ガタラット, ニミッツ) beat multi-char nonsense kanji splits
-      // while never overriding genuine dictionary words or multi-morpheme sentences.
-      kataNode.wordCost = 2700 + static_cast<int32_t>(M) * 1850;
-      kataNode.surface = hiraganaToKatakana(reading);
-      kataNode.isFallback = true;
-      addNode(0, M, std::move(kataNode));
+      if (!isTrailingParticleSpan(0, M)) {
+        LatticeNode kataNode;
+        kataNode.start = 0;
+        kataNode.end = static_cast<uint16_t>(M);
+        kataNode.lid = nounPos_;
+        kataNode.rid = nounPos_;
+        // Calibrated so OOV loanwords (アネム, ガタラット, ニミッツ) beat multi-char nonsense kanji splits
+        // while never overriding genuine dictionary words or multi-morpheme sentences.
+        kataNode.wordCost = 2700 + static_cast<int32_t>(M) * 1850;
+        kataNode.surface = hiraganaToKatakana(reading);
+        kataNode.isFallback = true;
+        addNode(0, M, std::move(kataNode));
+      }
 
       LatticeNode hiraWhole;
       hiraWhole.start = 0;
@@ -779,6 +805,22 @@ std::vector<JaCandidate> JaLattice::runAStarNBest(const std::vector<std::vector<
       }
     }
   }
+  if (results.empty()) {
+    // Guaranteed exact Viterbi 1-best fallback if A* pop budget exhausts on very long inputs.
+    ViterbiPath best = runViterbi(byStart, M, leftRid, rightLid);
+    if (!best.nodes.empty()) {
+      JaCandidate cand;
+      for (const LatticeNode &n : best.nodes) cand.text += n.surface;
+      cand.reading = std::string(reading);
+      cand.cost = best.totalCost;
+      cand.entryId = best.nodes.size() == 1 ? best.nodes[0].entryId : UINT32_MAX;
+      cand.lid = best.nodes.front().lid;
+      cand.rid = best.nodes.back().rid;
+      cand.learned = best.nodes.size() == 1 && best.nodes[0].learned;
+      cand.myWord = best.nodes.size() == 1 && best.nodes[0].myWord;
+      results.push_back(std::move(cand));
+    }
+  }
   return results;
 }
 
@@ -849,7 +891,10 @@ ConversionResult JaLattice::convert(std::string_view reading, const JaStore *sto
       (hasFallback || fragmented || best.totalCost > static_cast<int32_t>(sl.M) * 1750 + 1500)) {
     auto typoLattice = buildLattice(reading, sl, store, useHistory, /*allowTypo=*/true);
     ViterbiPath alt = runViterbi(typoLattice, sl.M, 0, 0);
-    if (alt.totalCost < best.totalCost) {
+    // Require a meaningful margin before overriding a clean non-fallback dictionary path
+    // (protects valid inputs like はなじでてるよ -> 鼻血出てるよ from typo rewrites like 話出てるよ).
+    const int32_t margin = hasFallback ? 0 : 2200;
+    if (alt.totalCost + margin < best.totalCost) {
       best = std::move(alt);
     }
   }
@@ -906,10 +951,11 @@ std::vector<ConversionResult> JaLattice::convertNBest(std::string_view reading, 
 
   auto extractBestStats = [&](const std::vector<std::vector<LatticeNode>> &lat,
                               const std::vector<std::vector<int32_t>> &hc, int32_t &bestCost, size_t &nodeCount,
-                              bool &anyFallback) {
+                              bool &anyFallback, std::vector<LatticeNode> *outChain = nullptr) {
     bestCost = kInfCost;
     nodeCount = 0;
     anyFallback = false;
+    if (outChain) outChain->clear();
     size_t curPos = 0;
     int32_t curNi = -1;
     for (size_t ni = 0; ni < lat[0].size(); ++ni) {
@@ -925,6 +971,7 @@ std::vector<ConversionResult> JaLattice::convertNBest(std::string_view reading, 
     }
     while (curNi >= 0) {
       const LatticeNode &node = lat[curPos][static_cast<size_t>(curNi)];
+      if (outChain) outChain->push_back(node);
       ++nodeCount;
       anyFallback |= node.isFallback;
       if (node.end == M) break;
@@ -968,7 +1015,8 @@ std::vector<ConversionResult> JaLattice::convertNBest(std::string_view reading, 
       size_t altNodes = 0;
       bool altFb = false;
       extractBestStats(typoLattice, typoH, altCost, altNodes, altFb);
-      if (altCost < bestCost) {
+      const int32_t margin = hasFallback ? 0 : 2200;
+      if (altCost + margin < bestCost) {
         byStart = std::move(typoLattice);
         hCost = std::move(typoH);
       }
@@ -998,7 +1046,7 @@ std::vector<ConversionResult> JaLattice::convertNBest(std::string_view reading, 
   }
 
   std::unordered_set<std::string> seen;
-  const int maxPops = std::max(kBest * 32, 200);
+  const int maxPops = std::clamp<int>(static_cast<int>(M) * 2 + kBest * 32, 200, 1200);
   int pops = 0;
   while (!pq.empty() && static_cast<int>(results.size()) < kBest && pops < maxPops) {
     const AStarItem cur = pq.top();
@@ -1050,6 +1098,23 @@ std::vector<ConversionResult> JaLattice::convertNBest(std::string_view reading, 
       if (nf < kInfCost) {
         pq.push(AStarItem{nf, ng, static_cast<uint16_t>(nxtPos), static_cast<uint16_t>(nj), curPoolIdx});
       }
+    }
+  }
+  if (results.empty()) {
+    // Guaranteed exact Viterbi 1-best fallback if A* pop budget exhausts on very long (400+ char) inputs.
+    int32_t bestCost = kInfCost;
+    size_t bestNodes = 0;
+    bool anyFallback = false;
+    std::vector<LatticeNode> bestChain;
+    extractBestStats(byStart, hCost, bestCost, bestNodes, anyFallback, &bestChain);
+    if (!bestChain.empty()) {
+      ConversionResult cr;
+      cr.totalCost = bestCost;
+      cr.hasFallback = anyFallback;
+      cr.learned = bestChain.size() == 1 && bestChain[0].learned;
+      cr.myWord = bestChain.size() == 1 && bestChain[0].myWord;
+      cr.segments = groupBunsetsu(bestChain, sl, reading, 0);
+      results.push_back(std::move(cr));
     }
   }
   return results;

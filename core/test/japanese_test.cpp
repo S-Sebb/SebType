@@ -1596,3 +1596,31 @@ TEST(JapaneseEngineTest, ConversionCtrlDeleteUndoRollbackPredictionF10AndPartial
   ASSERT_EQ(eng->preedit().segments.size(), 2u);
   EXPECT_EQ(eng->preedit().text(), "私は学生です");
 }
+
+// P2.7: Very long (440-char) input + Space must still enter Conversion via guaranteed Viterbi 1-best fallback.
+TEST(JapaneseEngineTest, Long440CharInputStillEntersConversion) {
+  TempDir tmp("long440");
+  const fs::path dictPath = tmp.path / "ja.dict";
+  {
+    auto bytes = buildStandardFixture();
+    std::ofstream f(dictPath, std::ios::binary);
+    f.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  }
+
+  JapanesePaths paths;
+  paths.dictFile = dictPath.string();
+  paths.userDir = (tmp.path / "user").string();
+  paths.touch = false;
+
+  auto eng = makeJapanese(paths);
+  ASSERT_TRUE(eng->available());
+
+  for (int i = 0; i < 440; ++i) typeAscii(*eng, "ka");
+  eng->key({kSpace});
+  EXPECT_TRUE(eng->composing());
+  const Preedit pre = eng->preedit();
+  EXPECT_FALSE(pre.segments.empty());
+  EXPECT_FALSE(pre.text().empty());
+  // Entering Conversion highlights the focused segment (Composition never highlights).
+  EXPECT_TRUE(pre.segments[0].highlight);
+}

@@ -48,7 +48,7 @@ constexpr size_t kNextWords = 5;
 constexpr size_t kContextBytes = 1000;  // keep recent UTF-8 context
 constexpr size_t kLmContextChars = 18;  // local context window primed on setContext() for 100% KV-cache hit
 constexpr size_t kLmContextMaxChars = 48;  // allow appending commits without shifting KV-cache anchor
-constexpr size_t kMaxScoreKana = 60;    // stays strictly inside ja_lm::MAX_INPUT (64)
+constexpr size_t kMaxScoreKana = 60;    // stays strictly inside ja_lm::kMaxInput (64)
 constexpr int kReLookupCandidates = 40;
 
 namespace ks {
@@ -259,6 +259,7 @@ class JapaneseModel final : public Engine {
       context_.clear();
       lmContext_.clear();
     }
+    invalidateShown();
     changed(/*enteredConversion=*/false, bridge_ ? bridge_->isTouch() : paths_.fieldText);
   }
 
@@ -386,11 +387,18 @@ class JapaneseModel final : public Engine {
   }
 
   void setField(Field field) override {
+    const Field prevField = field_;
     base_->setField(field);
     field_ = field;
     if (field == Field::Password) {
       context_.clear();
       lmContext_.clear();
+      std::lock_guard g(mutex_);
+      result_ = {};
+      resultRev_ = ~uint64_t{0};
+    }
+    if (field != prevField || field == Field::Password) {
+      invalidateShown();
     }
     changed(/*enteredConversion=*/false, bridge_ ? bridge_->isTouch() : paths_.fieldText);
   }
@@ -404,10 +412,14 @@ class JapaneseModel final : public Engine {
   }
 
   void setContext(const std::string &before, const std::string &after, bool selection) override {
+    const std::string prevContext = context_;
     base_->setContext(before, after, selection);
     context_ = (field_ == Field::Password || selection) ? std::string{} : before;
     trimContext();
     lmContext_ = tailUtf8Chars(context_, kLmContextChars);
+    if (field_ == Field::Password || context_ != prevContext) {
+      invalidateShown();
+    }
     changed(/*enteredConversion=*/false, bridge_ ? bridge_->isTouch() : paths_.fieldText, /*fromSetContext=*/true);
   }
 
@@ -447,7 +459,14 @@ class JapaneseModel final : public Engine {
   void save() override { base_->save(); }
   void warm() override { base_->warm(); }
   bool busy() override { return base_->busy(); }
-  bool available() override { return base_->available(); }
+  bool available() override {
+    if (paths_.requireModel) {
+      std::unique_lock l(mutex_);
+      done_.wait(l, [&] { return !loading_; });
+      if (!model_) return false;
+    }
+    return base_->available();
+  }
 
   bool updating() override {
     std::lock_guard g(mutex_);
@@ -470,6 +489,7 @@ class JapaneseModel final : public Engine {
     Candidate candidate;
     int baseIdx = -1;     // index in base_->candidates(), -1 for LM-only candidate
     std::string reading;  // hiragana reading for learning LM-only candidate
+    bool learnable = false;
   };
 
   struct Job {
@@ -560,21 +580,32 @@ class JapaneseModel final : public Engine {
   // Engine-thread only: applies any arrived PC Conversion result matching rev_ onto base_.
   void syncApplied() {
     if (!bridge_ || !bridge_->inConversion()) return;
+    if (appliedConversionRev_ == rev_) return;
     std::optional<ConversionOutcome> conv;
     {
       std::lock_guard g(mutex_);
-      if (resultRev_ == rev_ && !appliedConversion_ && result_.kind == Job::Kind::Conversion &&
-          result_.conversion.has_value()) {
+      if (resultRev_ == rev_ && result_.kind == Job::Kind::Conversion && result_.conversion.has_value()) {
         conv = result_.conversion;
-        appliedConversion_ = true;
       }
     }
     if (!conv) return;
+    appliedConversionRev_ = rev_;
     if (conv->winIndex >= 0 && !conv->segments.empty()) {
       bridge_->applyConversionResult(std::move(conv->segments), std::move(conv->firstSegBoost));
     } else if (!conv->generatedSurface.empty()) {
       bridge_->applyGeneratedConversion(std::move(conv->generatedSurface), std::move(conv->firstSegBoost));
     }
+  }
+
+  void invalidateShown() {
+    shown_.clear();
+    shownRev_ = ~uint64_t{0};
+    modelShown_ = false;
+    shownComposing_ = false;
+    shownInput_.clear();
+    shownPreedit_.clear();
+    shownField_ = field_;
+    shownContext_.clear();
   }
 
   void remember(const std::string &committed) {
@@ -675,11 +706,18 @@ class JapaneseModel final : public Engine {
           items.push_back({base[i], static_cast<int>(i), {}});
         }
       }
-      // Preserve learned / My-words precedence: if base puts a learned or My-word candidate at rank 0,
-      // keep it ahead of unlearned LM suggestions (matches chinese.cpp #482 / #510).
-      if (modelItems && !base.empty() && base[0].learned) {
-        const auto at = std::ranges::find(items, 0, &Item::baseIdx);
-        if (at != items.end()) std::rotate(items.begin(), at, at + 1);
+      // Preserve ALL leading learned / My-words precedence from base ahead of unlearned LM suggestions
+      // (matches chinese.cpp #482 / #510).
+      if (modelItems) {
+        size_t dst = 0;
+        for (size_t bi = 0; bi < base.size() && base[bi].learned; ++bi) {
+          const auto at = std::find_if(items.begin() + static_cast<ptrdiff_t>(dst), items.end(),
+                                       [&](const Item &it) { return it.baseIdx == static_cast<int>(bi); });
+          if (at != items.end()) {
+            std::rotate(items.begin() + static_cast<ptrdiff_t>(dst), at, at + 1);
+            ++dst;
+          }
+        }
       }
     }
 
@@ -688,26 +726,31 @@ class JapaneseModel final : public Engine {
     shownComposing_ = base_->composing();
     shownInput_ = base_->input();
     shownPreedit_ = base_->preedit().text();
+    shownField_ = field_;
+    shownContext_ = context_;
     modelShown_ = modelItems.has_value();
   }
 
   void pick(int index) {
     if (index < 0) return;
+    if (field_ == Field::Password) return;
+    const bool nowComposing = base_->composing();
     if (index >= static_cast<int>(shown_.size())) {
+      if (shownRev_ != rev_) return;
       base_->selectAt(index);
       changed(/*enteredConversion=*/false, bridge_ ? bridge_->isTouch() : paths_.fieldText);
       return;
     }
     Item item = shown_[static_cast<size_t>(index)];
-    const bool nowComposing = base_->composing();
     // Strict stale-tap / revision validation: NEVER allow an async LM update or late tap against a
-    // superseded composition/input/preedit to commit the wrong candidate!
+    // superseded composition/input/preedit/field/idle-context to commit the wrong candidate!
     if (shownRev_ != rev_) {
-      if (shownComposing_ != nowComposing) return;
+      if (shownField_ != field_ || shownComposing_ != nowComposing) return;
       if (shownComposing_ && (shownInput_ != base_->input() || shownPreedit_ != base_->preedit().text())) {
         return;
       }
-      // Re-resolve candidate index in base_'s current list in case rev_ advanced only due to setContext.
+      if (!shownComposing_ && shownContext_ != context_) return;
+      // Re-resolve candidate index in base_'s current list in case rev_ advanced only due to a no-op update.
       const auto base = base_->candidates(kReLookupCandidates);
       const auto at = std::ranges::find(base, item.candidate.text, &Candidate::text);
       item.baseIdx = (at == base.end()) ? -1 : static_cast<int>(at - base.begin());
@@ -718,21 +761,24 @@ class JapaneseModel final : public Engine {
       base_->selectAt(item.baseIdx);
     } else if (nowComposing) {
       const std::string read = !item.reading.empty() ? item.reading : (bridge_ ? bridge_->fullReading() : base_->input());
+      const bool hasPendingNonN = bridge_ && bridge_->hasPendingRomaji() && bridge_->pendingRomaji() != "n";
+      const bool recordLearn = learning_ && item.learnable && !hasPendingNonN;
       if (bridge_) {
-        bridge_->commitLmCandidate(read, item.candidate.text, learning_);
+        bridge_->commitLmCandidate(read, item.candidate.text, recordLearn);
       } else {
-        if (learning_ && !read.empty()) base_->learn(read, item.candidate.text);
+        if (recordLearn && !read.empty()) base_->learn(read, item.candidate.text);
         base_->clear();
         commit_ += item.candidate.text;
         remember(item.candidate.text);
       }
     } else {
-      // LM-generated next-word pick with empty composition.
-      commit_ += item.candidate.text;
-      remember(item.candidate.text);
+      // LM-generated next-word pick with empty composition: route through ModelBridge so undo snapshot
+      // and lastCommitted* bookkeeping stay synchronized with base_.
       if (bridge_) {
-        // Also clear any leftover base state while preserving context_.
-        base_->takeCommit();
+        bridge_->commitLmCandidate("", item.candidate.text, /*recordLearn=*/false);
+      } else {
+        commit_ += item.candidate.text;
+        remember(item.candidate.text);
       }
     }
     changed(/*enteredConversion=*/false, bridge_ ? bridge_->isTouch() : paths_.fieldText);
@@ -742,7 +788,6 @@ class JapaneseModel final : public Engine {
     collect();
     rev_++;
     modelShown_ = false;
-    appliedConversion_ = false;
     highlight_ = 0;
 
     const bool allowLm = field_ == Field::Text && !base_->latin() &&
@@ -1045,7 +1090,6 @@ class JapaneseModel final : public Engine {
       if (job.rev != revNow_) continue;
       result_ = std::move(res);
       resultRev_ = job.rev;
-      appliedConversion_ = false;
       if (job.rev == askedRev_) waitFrom_.reset();
       results_++;
       done_.notify_all();
@@ -1545,6 +1589,8 @@ class JapaneseModel final : public Engine {
           it.candidate.text = g.text;
           it.baseIdx = -1;
           it.reading = job.reading;
+          // Never learn LM suggestions produced from partial prefixes or leftover pending ASCII romaji.
+          it.learnable = !job.pendingNonN && !allowPrefix && !job.reading.empty();
           // Mildly extra penalty on 2nd generated item and on 3+-mora completions so exact proper-noun
           // candidates aren't pushed out of top-3 while prefix prediction keeps full strength on 2-3 moras.
           float pen = oPen + (gi > 0 ? 0.8f : 0.0f);
@@ -1637,6 +1683,9 @@ class JapaneseModel final : public Engine {
   bool shownComposing_ = false;
   std::string shownInput_;
   std::string shownPreedit_;
+  Field shownField_ = Field::Text;
+  std::string shownContext_;
+  uint64_t appliedConversionRev_ = ~uint64_t{0};
   int highlight_ = 0;
   std::optional<std::chrono::steady_clock::time_point> heldUntil_;
   uint64_t shownResult_ = 0;
@@ -1651,7 +1700,6 @@ class JapaneseModel final : public Engine {
   std::optional<Job> wanted_;
   WorkerResult result_;
   uint64_t resultRev_ = ~uint64_t{0};
-  bool appliedConversion_ = false;
   std::atomic<uint64_t> results_{0};
   uint64_t askedRev_ = ~uint64_t{0};
   Job::Kind askedKind_ = Job::Kind::List;

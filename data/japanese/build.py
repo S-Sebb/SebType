@@ -731,6 +731,9 @@ def load_sudachi_entries(
                 for row in reader:
                     if len(row) < 13:
                         continue
+                    # Skip Sudachi non-word / split-unit rows (left_id == -1 or right_id == -1).
+                    if row[1] == "-1" or row[2] == "-1":
+                        continue
                     surface = row[0]
                     try:
                         scost = int(row[3])
@@ -753,10 +756,8 @@ def load_sudachi_entries(
                     pos_id = map_sudachi_pos(pos6, canon_pos)
                     if pos_id is None:
                         continue
-                    ccnt = corpus_pair.get((reading, surface), 0) or corpus_surf.get(
-                        surface, 0
-                    )
-                    # Filter obscure entries unless attested in our modern Japanese corpus.
+                    ccnt = corpus_pair.get((reading, surface), 0)
+                    # Filter obscure entries unless attested under the same reading in our modern Japanese corpus.
                     if scost > 9500 and ccnt < 3:
                         continue
                     # Calibrate Sudachi cost (~3000..9500) onto Mozc noun scale (~4200..8200),
@@ -779,7 +780,7 @@ def load_sudachi_entries(
         item: tuple[tuple[str, str, int], int],
     ) -> tuple[int, str, str, int]:
         (reading, surface, pos_id), cost = item
-        ccnt = corpus_pair.get((reading, surface), 0) or corpus_surf.get(surface, 0)
+        ccnt = corpus_pair.get((reading, surface), 0)
         adj = cost - (2000 if ccnt >= 3 else 0)
         return (adj, reading, surface, pos_id)
 
@@ -1306,7 +1307,6 @@ def write_manifests(
         "",
         "--- Mozc OSS, NAIST IPAdic, ICOT Free Software & Okinawa Dictionary ---",
         mozc_license.read_text(encoding="utf-8").rstrip(),
-        "",
     ]
 
     (out_dir / "LICENSE").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1630,11 +1630,8 @@ def build(args: argparse.Namespace) -> None:
         if (reading, surf) in jmdict_common:
             adj -= 800
         ccnt = corpus_pair.get((reading, surf), 0)
-        scnt = corpus_surf.get(surf, 0) if ccnt == 0 else 0
         if ccnt >= 2:
             adj -= int(min(3000, 500.0 * math.log(1.0 + ccnt)))
-        elif scnt >= 3:
-            adj -= int(min(2200, 350.0 * math.log(1.0 + scnt)))
         elif features[lid].startswith("名詞,固有名詞,"):
             adj += 450
         return (adj, reading, surf, lid, rid)

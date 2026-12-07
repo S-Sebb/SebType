@@ -235,6 +235,7 @@ int main(int argc, char **argv) {
         mpaths.nextWords = (opt.nextWords >= 0) ? (opt.nextWords != 0) : touch;
         mpaths.fieldText = true;
         mpaths.polling = true;
+        mpaths.requireModel = true;
         mpaths.beam = opt.beam;
         mpaths.scoreCount = opt.scoreCount;
         mpaths.rankWeight = opt.rankWeight;

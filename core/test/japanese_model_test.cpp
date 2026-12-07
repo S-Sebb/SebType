@@ -626,4 +626,180 @@ TEST(JapaneseModelTest, PasswordPrivacyAndMissingModelFallbackAndCleanShutdown) 
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     EXPECT_FALSE(lateReady.load());
   }
+
+  // requireModel=true causes available() to return false when GGUF cannot load.
+  {
+    JapanesePaths jp{dictPath, 0, 0, (td.path / "u4").string(), "", /*touch=*/true};
+    JapaneseModelPaths mp;
+    mp.model = (td.path / "nonexistent.gguf").string();
+    mp.requireModel = true;
+    auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+    EXPECT_FALSE(eng->available());
+  }
+}
+
+// 6. P1.1: Stale Touch tap into Field::Password or after idle context change MUST NOT commit.
+TEST(JapaneseModelTest, StaleTapIntoPasswordOrIdleContextChangeCommitsNothing) {
+  TempDir td("stale-pw");
+  const std::string dictPath = writeFixtureDict(td.path);
+
+  JapanesePaths jp{dictPath, 0, 0, (td.path / "user").string(), "", /*touch=*/true};
+  JapaneseModelPaths mp;
+  mp.model = JA_MODEL;
+  mp.threads = 2;
+  mp.synchronous = true;
+  mp.nextWords = true;
+  mp.fieldText = true;
+  auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+  ASSERT_TRUE(eng->available());
+  eng->applySettings(Settings{}, /*learning=*/false);
+
+  // Show next-word candidates after "お世話になっており" (includes "ます").
+  eng->setContext("お世話になっており", "", false);
+  const auto nexts = eng->candidates(10);
+  ASSERT_FALSE(nexts.empty());
+
+  // Switch into Field::Password, then deliver a stale tap selectAt(0): MUST commit nothing!
+  eng->setField(Field::Password);
+  eng->selectAt(0);
+  EXPECT_TRUE(eng->takeCommit().empty());
+
+  // Switch back to Field::Text, populate next-word candidates again, then change idle context.
+  eng->setField(Field::Text);
+  eng->setContext("今日はいい", "", false);
+  ASSERT_FALSE(eng->candidates(10).empty());
+  eng->setContext("別の文脈", "", false);
+  // Stale tap before UI refreshes candidates for the new idle context MUST commit nothing!
+  eng->selectAt(0);
+  EXPECT_TRUE(eng->takeCommit().empty());
+}
+
+// 7. P1.4: Undo right after tapping an LM-only next word cleanly deletes ONLY that next word.
+TEST(JapaneseModelTest, UndoAfterLmOnlyNextWordLeavesPreviousCommitClean) {
+  TempDir td("undo-lm-next");
+  const std::string dictPath = writeFixtureDict(td.path);
+
+  JapanesePaths jp{dictPath, 0, 0, (td.path / "user").string(), "", /*touch=*/true};
+  JapaneseModelPaths mp;
+  mp.model = JA_MODEL;
+  mp.threads = 2;
+  mp.synchronous = true;
+  mp.nextWords = true;
+  mp.fieldText = true;
+  auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+  ASSERT_TRUE(eng->available());
+  eng->applySettings(Settings{}, /*learning=*/false);
+
+  // Type and commit "今日" + "は" via Touch candidate taps so base_ has an undo snapshot for "は".
+  typeAscii(*eng, "kyou");
+  auto cands = eng->candidates(10);
+  ASSERT_FALSE(cands.empty());
+  int kyouIdx = -1;
+  for (int i = 0; i < static_cast<int>(cands.size()); ++i) {
+    if (cands[static_cast<size_t>(i)].text == "今日") {
+      kyouIdx = i;
+      break;
+    }
+  }
+  ASSERT_GE(kyouIdx, 0);
+  eng->selectAt(kyouIdx);
+  EXPECT_EQ(eng->takeCommit(), "今日");
+
+  typeAscii(*eng, "ha");
+  cands = eng->candidates(10);
+  ASSERT_FALSE(cands.empty());
+  int haIdx = -1;
+  for (int i = 0; i < static_cast<int>(cands.size()); ++i) {
+    if (cands[static_cast<size_t>(i)].text == "は") {
+      haIdx = i;
+      break;
+    }
+  }
+  ASSERT_GE(haIdx, 0);
+  eng->selectAt(haIdx);
+  EXPECT_EQ(eng->takeCommit(), "は");
+
+  // Update context to "今日はいい" so LM produces an LM-only next word ("天気" — not in mini.dict BIGR).
+  eng->setContext("今日はいい", "", false);
+  const auto nexts = eng->candidates(10);
+  ASSERT_FALSE(nexts.empty());
+  const std::string picked = nexts[0].text;
+  eng->selectAt(0);
+  EXPECT_EQ(eng->takeCommit(), picked);
+
+  // Calling undo() MUST delete ONLY the LM next word and return to Precomposition (not restore "は" or "きょう").
+  ASSERT_TRUE(eng->undo());
+  const Edit ed = eng->takeEdit();
+  EXPECT_GT(ed.deleteBefore, 0);
+  EXPECT_FALSE(eng->composing());
+  EXPECT_TRUE(eng->preedit().text().empty());
+}
+
+// 8. P1.5: Picking an LM suggestion on a partial prefix or pending ASCII romaji MUST NOT write bogus entries to ja_learned.tsv.
+TEST(JapaneseModelTest, LmSuggestionOnPartialPrefixOrPendingRomajiDoesNotPolluteLearnedTsv) {
+  TempDir td("no-prefix-learn");
+  const std::string dictPath = writeFixtureDict(td.path);
+  const fs::path userDir = td.path / "user";
+  fs::create_directories(userDir);
+
+  {
+    JapanesePaths jp{dictPath, 0, 0, userDir.string(), "", /*touch=*/true};
+    JapaneseModelPaths mp;
+    mp.model = JA_MODEL;
+    mp.threads = 2;
+    mp.synchronous = true;
+    mp.nextWords = true;
+    mp.fieldText = true;
+    auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+    ASSERT_TRUE(eng->available());
+    eng->applySettings(Settings{}, /*learning=*/true);
+
+    // Case A: partial prefix "けいた" (not in mini.dict) -> LM generates prefix completion (e.g. 経済/形態/携帯...)
+    eng->setContext("新しい", "", false);
+    typeAscii(*eng, "keita");
+    auto cands = eng->candidates(10);
+    int lmOnlyIdx = -1;
+    for (int i = 0; i < static_cast<int>(cands.size()); ++i) {
+      const std::string &t = cands[static_cast<size_t>(i)].text;
+      if (t != "けいた" && t != "ケイタ" && t != "keita") {
+        lmOnlyIdx = i;
+        break;
+      }
+    }
+    ASSERT_GE(lmOnlyIdx, 0);
+    eng->selectAt(lmOnlyIdx);
+    EXPECT_FALSE(eng->takeCommit().empty());
+
+    // Case B: pending ASCII romaji "shinkans" ("しんかん" + pending 's') -> select "新幹線"
+    eng->clear();
+    eng->setContext("東京から", "", false);
+    typeAscii(*eng, "shinkans");
+    cands = eng->candidates(10);
+    int shinkanIdx = -1;
+    for (int i = 0; i < static_cast<int>(cands.size()); ++i) {
+      if (cands[static_cast<size_t>(i)].text == "新幹線") {
+        shinkanIdx = i;
+        break;
+      }
+    }
+    ASSERT_GE(shinkanIdx, 0);
+    eng->selectAt(shinkanIdx);
+    EXPECT_EQ(eng->takeCommit(), "新幹線");
+    eng->save();
+  }
+
+  // Inspect ja_learned.tsv: MUST NOT contain bogus prefix keys "けいた", "しんかん", or "しんかんs"!
+  const fs::path learnedPath = userDir / "ja_learned.tsv";
+  if (fs::exists(learnedPath)) {
+    std::ifstream in(learnedPath);
+    std::string line;
+    while (std::getline(in, line)) {
+      if (line.empty() || line[0] == '#') continue;
+      const auto tab = line.find('\t');
+      const std::string reading = (tab == std::string::npos) ? line : line.substr(0, tab);
+      EXPECT_NE(reading, "けいた") << "Bogus prefix learned: " << line;
+      EXPECT_NE(reading, "しんかん") << "Bogus partial reading learned: " << line;
+      EXPECT_NE(reading, "しんかんs") << "Bogus pending-ASCII reading learned: " << line;
+    }
+  }
 }

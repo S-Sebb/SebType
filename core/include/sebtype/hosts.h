@@ -89,6 +89,7 @@ struct JapaneseModelPaths {
   int threads = 1;                          // llama.cpp worker threads
   std::chrono::milliseconds rankDelay{0};   // tests: artificial delay per ranking, as on a slow phone
   bool synchronous = false;                 // true for jabench harness (deterministic blocking per change)
+  bool requireModel = false;                // true for benchmarks: available() waits for load and fails if model fails
   bool nextWords = true;                    // true on phone (zero-query next words), false on PC candidate box
   bool fieldText = true;                    // true on phone (setContext), false on PC (tracks own commits)
   bool polling = true;                      // false on Linux/Windows (#666, #676)

@@ -536,6 +536,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     State prevState = State::Composition;
     std::string prevLastCommittedSurface;
     uint16_t prevLastCommittedRid = 0;
+    uint32_t prevLastCommittedEntryId = UINT32_MAX;
     std::vector<JaStore::LearnUndoRecord> learnedRecords;
     std::vector<JaStore::TransitionUndoRecord> transitionRecords;
   };
@@ -570,6 +571,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     store_.rollbackLearn(snap.learnedRecords, snap.transitionRecords);
     lastCommittedSurface_ = snap.prevLastCommittedSurface;
     lastCommittedRid_ = snap.prevLastCommittedRid;
+    lastCommittedEntryId_ = snap.prevLastCommittedEntryId;
 
     edit_.deleteBefore = snap.deleteBefore;
     edit_.deleteAfter = snap.deleteAfter;
@@ -612,6 +614,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     snap.prevState = prevState;
     snap.prevLastCommittedSurface = lastCommittedSurface_;
     snap.prevLastCommittedRid = lastCommittedRid_;
+    snap.prevLastCommittedEntryId = lastCommittedEntryId_;
     return snap;
   }
 
@@ -623,7 +626,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       store_.learn(reading, text, true, &lr);
       snap.learnedRecords.push_back(std::move(lr));
     }
-    if (!lastCommittedSurface_.empty() && learning_) {
+    if (!noHistory_ && !lastCommittedSurface_.empty() && learning_) {
       JaStore::TransitionUndoRecord tr;
       store_.learnTransition(lastCommittedSurface_, text, true, &tr);
       snap.transitionRecords.push_back(std::move(tr));
@@ -664,7 +667,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     commit_ += cand.text;
     if (cand.cursorOffset != 0) edit_.cursor = cand.cursorOffset;
 
-    if (learning_) {
+    if (!noHistory_ && learning_) {
       const std::string r = !cand.reading.empty() ? cand.reading : romaji_.reading(true);
       if (!r.empty()) {
         JaStore::LearnUndoRecord lr;
@@ -751,6 +754,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     if (!seg0.surface.empty()) undoSnapshot_ = std::move(snap);
     lastCommittedSurface_ = seg0.surface;
     lastCommittedRid_ = seg0.rid;
+    lastCommittedEntryId_ = seg0.entryId;
 
     const size_t dropChars = seg0.endChar - seg0.startChar;
     romaji_.dropPrefixAtoms(dropChars);
@@ -785,6 +789,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       JaCandidate top;
       top.text = seg.surface;
       top.reading = seg.reading;
+      top.entryId = seg.entryId;
       top.lid = seg.lid;
       top.rid = seg.rid;
       seg.candidates.insert(seg.candidates.begin(), std::move(top));
@@ -832,6 +837,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     if (seg.selectedIndex >= 0 && static_cast<size_t>(seg.selectedIndex) < seg.candidates.size()) {
       const auto &c = seg.candidates[static_cast<size_t>(seg.selectedIndex)];
       seg.surface = c.text;
+      seg.entryId = c.entryId;
       seg.lid = c.lid;
       seg.rid = c.rid;
     }
@@ -915,6 +921,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       seg.reading = read;
       seg.raw = raw;
       seg.surface = transform(read, raw);
+      seg.entryId = UINT32_MAX;
       segments_.clear();
       segments_.push_back(std::move(seg));
       focusedSeg_ = 0;
@@ -926,6 +933,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       auto &seg = segments_[focusedSeg_];
       seg.raw = romaji_.rawSlice(seg.startChar, seg.endChar);
       seg.surface = transform(seg.reading, seg.raw);
+      seg.entryId = UINT32_MAX;
       seg.candidatesBuilt = false;
       windowVisible_ = false;
       forcedModeTransform_ = true;

@@ -250,9 +250,9 @@ run_job() {
       ;;
     ja-pc)
       if [[ $kind == predict-* ]]; then
-        opts=(engine=ja-core "dict=$JA_DICT" "model=$JA_MODEL" mode=pc convert=0 threads=16)
+        opts=(engine=ja-core "dict=$JA_DICT" "model=$JA_MODEL" mode=pc convert=0 threads=2)
       else
-        opts=(engine=ja-core "dict=$JA_DICT" "model=$JA_MODEL" mode=pc convert=1 threads=16)
+        opts=(engine=ja-core "dict=$JA_DICT" "model=$JA_MODEL" mode=pc convert=1 threads=2)
       fi
       if [[ -n ${JA_MODEL_OPTIONS:-} ]]; then
         read -ra extra_opts <<< "$JA_MODEL_OPTIONS"
@@ -260,7 +260,7 @@ run_job() {
       fi
       ;;
     ja-touch)
-      opts=(engine=ja-core "dict=$JA_DICT" "model=$JA_MODEL" mode=touch convert=0 threads=10)
+      opts=(engine=ja-core "dict=$JA_DICT" "model=$JA_MODEL" mode=touch convert=0 threads=2)
       if [[ -n ${JA_MODEL_OPTIONS:-} ]]; then
         read -ra extra_opts <<< "$JA_MODEL_OPTIONS"
         opts+=("${extra_opts[@]}")
@@ -268,9 +268,9 @@ run_job() {
       ;;
     ja-core)
       if [[ $kind == predict-* || $kind == next-* ]]; then
-        opts=(engine=ja-core "dict=$JA_DICT" "model=$JA_MODEL" mode=touch convert=0)
+        opts=(engine=ja-core "dict=$JA_DICT" "model=$JA_MODEL" mode=touch convert=0 threads=2)
       else
-        opts=(engine=ja-core "dict=$JA_DICT" "model=$JA_MODEL" mode=pc convert=1)
+        opts=(engine=ja-core "dict=$JA_DICT" "model=$JA_MODEL" mode=pc convert=1 threads=2)
       fi
       if [[ -n ${JA_MODEL_OPTIONS:-} ]]; then
         read -ra extra_opts <<< "$JA_MODEL_OPTIONS"

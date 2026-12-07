@@ -149,6 +149,9 @@ Model::Model(const std::string &path, int threads, bool polling) {
         mVocabSize = llama_vocab_n_tokens(mVocab);
         mBos = llama_vocab_bos(mVocab);
 
+        static const std::vector<std::string> kStandaloneParticles = {
+            "は", "が", "の", "を", "に", "で", "と", "も", "へ", "や", "か", "ね", "よ", "わ",
+        };
         mText.resize(mVocabSize);
         for (int t = 0; t < mVocabSize; t++) {
             const std::string raw = llama_vocab_get_text(mVocab, t);
@@ -157,7 +160,13 @@ Model::Model(const std::string &path, int threads, bool polling) {
             const int n = llama_token_to_piece(mVocab, t, buf, sizeof buf, 0, true);
             mText[t] = n > 0 ? std::string(buf, n) : "";
             const bool control = llama_vocab_is_control(mVocab, t) || llama_vocab_is_eog(mVocab, t);
-            if (!control && isSingleJapanesePiece(mText[t])) mJa.push_back(t);
+            if (!control && isSingleJapanesePiece(mText[t])) {
+                mJa.push_back(t);
+                if (std::find(kStandaloneParticles.begin(), kStandaloneParticles.end(), mText[t]) !=
+                    kStandaloneParticles.end()) {
+                    mStandaloneJa.push_back(t);
+                }
+            }
         }
         auto id = [&](const std::string &s) {
             auto it = mPiece.find(s);
@@ -228,7 +237,7 @@ std::vector<int> Model::typedTokens(const std::string &typed) const {
         }
     }
     auto toks = tokenize(filtered);
-    if (toks.size() > MAX_INPUT) toks.resize(MAX_INPUT);
+    if (toks.size() > kMaxInput) toks.resize(kMaxInput);
     return toks;
 }
 
@@ -805,11 +814,11 @@ std::vector<Text> Model::nextWordsFast(const std::string &context, const std::ve
         if (std::isfinite(lp)) out.push_back({candidates[i], lp});
     }
 
-    // Zero-allocation linear scan for top-N single-char Japanese continuations from the same logits vector.
-    const size_t k = std::min<size_t>(n, mJa.size());
+    // Scan only valid standalone 1-char Japanese particles (avoids emitting dangling fragments like ど/忘).
+    const size_t k = std::min<size_t>(n, mStandaloneJa.size());
     std::vector<int> top;
     top.reserve(k);
-    for (int t : mJa) {
+    for (int t : mStandaloneJa) {
         const float v = l[t];
         if (top.size() < k) {
             top.push_back(t);
