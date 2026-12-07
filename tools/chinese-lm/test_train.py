@@ -165,12 +165,14 @@ for bad in ("2/2", "-1/2", "0/0", "abc"):
     else:
         raise AssertionError(f"parse_shard should reject {bad!r}")
 
-full_q = category_quotas(76000)
-assert sum(full_q.values()) == 76000 and set(full_q) == set(CATEGORIES)
+full_q = category_quotas(100000)
+assert sum(full_q.values()) == 100000 and set(full_q) == set(CATEGORIES)
 assert "chat" not in CATEGORIES and "transit-location" in CATEGORIES
+shards3 = [category_quotas(100000, shard_index=i, num_shards=3) for i in range(3)]
+assert {c: sum(q[c] for q in shards3) for c in CATEGORIES} == full_q
 q0 = category_quotas(76000, shard_index=0, num_shards=2)
 q1 = category_quotas(76000, shard_index=1, num_shards=2)
-assert {c: q0[c] + q1[c] for c in CATEGORIES} == full_q
+assert {c: q0[c] + q1[c] for c in CATEGORIES} == category_quotas(76000)
 
 # Never seed reported.tsv targets verbatim in transit-location seeds.
 reported_path = (
@@ -287,6 +289,25 @@ with tempfile.TemporaryDirectory() as d:
     got = load_file(str(out / "model.safetensors"))["w"]
     assert got.dtype == torch.bfloat16 and got.tolist() == [2.0, 4.0], got
     assert (out / "config.json").exists()
+    bad_shape = base / "bad_shape"
+    bad_shape.mkdir()
+    save_file(
+        {"w": torch.tensor([1.0], dtype=torch.bfloat16)},
+        str(bad_shape / "model.safetensors"),
+    )
+    bad_key = base / "bad_key"
+    bad_key.mkdir()
+    save_file(
+        {"other": torch.tensor([1.0, 2.0], dtype=torch.bfloat16)},
+        str(bad_key / "model.safetensors"),
+    )
+    for bad in (bad_shape, bad_key):
+        try:
+            average.average_checkpoints(base / "bad_out", [base / "c1", bad])
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"average_checkpoints should reject {bad.name}")
 print(
     "PASS average: unweighted safetensors checkpoint averaging preserves dtype and metadata"
 )

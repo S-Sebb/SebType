@@ -54,23 +54,26 @@ traditional-to-simplified tables (Apache-2.0, through opencc-python-reimplemente
 
 `generate_colloquial.py` runs Qwen locally on a GPU. Its only inputs are the pinned weights, the MIT-licensed
 THUOCL word list (copyright 2018 THUNLP), and the general patterns and topics in the script. The generator
-uses the first 2,500 distinct four-character idioms in listed order, aims for equal category sizes, and filters
-its output for Chinese text, the requested pattern or seed, and duplicates. The raw TSV goes through the same
-normalization, deduplication and overlap filter as the rest of the training corpus. The benchmark files are
-accessed only by the corpus builder and overlap check. The synthetic source contributes only to training.
+uses the first 2,500 distinct four-character idioms in listed order, splits target counts by `CATEGORY_WEIGHTS`,
+and filters its output for Chinese text, the requested pattern or seed, and duplicates. The raw TSV goes through
+the same normalization, deduplication and overlap filter as the rest of the training corpus. The benchmark files
+are accessed only by the corpus builder and overlap check. The synthetic source contributes only to training.
 
 r13 (#638) replaces r12's Qwen2.5-7B synthetic text with a fresh 3-shard generation (`100,000` raw target,
 shorter 6–18 character utterances) from pinned `Qwen/Qwen4-35B-A3B-FP8`
-(`4d35041fcd017a5608bd83bb65388757919d029c`, Apache-2.0) across five categories (`CATEGORY_WEIGHTS`: 22.5 % each
-for `idiom`, `yi-jiu`, `yue-yue`, and `split-verb`, preserving r12's ~22k lines per slip-relevant category, plus
-10 % additive `transit-location` for everyday location/commute phrasing without any `reported.tsv` or
-`core_test.cpp` target seeds), merged with a 20-line prefix-6 cap and deterministic deduplication (`97,680`
-merged lines, mean `16.39` characters, zero prefix-cap drops). After corpus normalization and overlap filtering,
-it keeps `97,675` unique training lines and `1,600,655` characters before packing. Four passes per pack give a
-`1.2 %` character share. All training corpus text is openly licensed with zero GPL text (`common.py readings`
-continues to use 白霜's GPL-3.0 dictionary as a build-time tool for `11,511` pypinyin reading overrides so
-training pinyin matches Rime's runtime dictionary). The final `overlap.py` check found zero matches across
-`10,563` held-out items (verified under both the training venv and Python 3.14 `forkserver`).
+(`4d35041fcd017a5608bd83bb65388757919d029c`, Apache-2.0) — chosen after a same-prompt 150-prompt pilot against
+`Qwen2.5-7B-Instruct` showed higher valid-line yield (`84.12 %` vs `63.16 %` of raw lines) and lower cross-prompt
+duplication (`0.14 %` vs `0.81 %`). It spans five categories (`CATEGORY_WEIGHTS`: 22.5 % each for `idiom`,
+`yi-jiu`, `yue-yue`, and `split-verb`, preserving r12's ~22k lines per slip-relevant category, plus 10 % additive
+`transit-location` for everyday location/commute phrasing without any `reported.tsv` or `core_test.cpp` target
+seeds), merged with a 20-line prefix-6 cap and deterministic deduplication (`97,680` merged lines, mean `16.39`
+characters, zero prefix-cap drops). After corpus normalization and overlap filtering, it keeps `97,675` unique
+training lines and `1,600,655` characters before packing. Four passes per pack give a `1.2 %` character share.
+All training corpus text is openly licensed with zero GPL text (`common.py readings` continues to use 白霜's
+GPL-3.0 dictionary as a build-time tool for `11,511` pypinyin reading overrides aligned with the legacy Rime
+dictionary; runtime now uses SebType's native `PinyinEngine` with `data/chinese/zh.dict`). The final `overlap.py`
+check found zero matches across `10,563` held-out items (verified under both the training venv and Python 3.14
+`forkserver`).
 
 **The model's licence** is CC BY-SA 4.0, following docs/plans/android-own-keyboard.md's Decisions 6 for the
 English model, because part of the data (Wikipedia, the meetings) is share-alike. NOTICE credits every source

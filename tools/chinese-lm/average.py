@@ -30,6 +30,15 @@ def average_checkpoints(out_dir, ckpt_dirs):
         if src.exists():
             shutil.copy2(src, out / name)
     states = [load_file(str(d / "model.safetensors")) for d in dirs]
+    ref_keys = set(states[0])
+    for d, st in zip(dirs[1:], states[1:]):
+        if set(st) != ref_keys:
+            raise ValueError(f"tensor key mismatch in {d}")
+        for k, ref in states[0].items():
+            if st[k].shape != ref.shape:
+                raise ValueError(
+                    f"tensor shape mismatch for {k} in {d}: {st[k].shape} vs {ref.shape}"
+                )
     avg = {}
     for k, ref in states[0].items():
         mean = sum(s[k].float() for s in states) / len(states)

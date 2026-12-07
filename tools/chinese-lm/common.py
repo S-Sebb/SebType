@@ -454,8 +454,9 @@ def fuzzy(rng, sy):
     return sy[:i] + [y] + sy[i + 1 :]
 
 
-# Canonical Mandarin syllables (matching core/src/chinese.cpp Readings::kSyllables), used to prevent
-# fuzzy_span() from generating nonexistent nasal/hypercorrected syllables like tiang, din, yuang, or shong.
+# Canonical Mandarin syllables (matching core/src/chinese.cpp Readings::kSyllables, including interjections
+# m and n), used to prevent fuzzy_span() from generating nonexistent nasal/hypercorrected syllables like tiang,
+# din, yuang, or shong.
 VALID_SYLLABLES = frozenset(
     [
         "a",
