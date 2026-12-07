@@ -81,22 +81,41 @@ if [[ -f /old.sh ]]; then
 fi
 rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' 'sebtype*' 'librime*' 'fcitx5-rime*' | sort > /log/packages-before.txt
 
-# A user's Rime profile from before the update, which it must keep (#540): 3000 learned words in a user
-# dictionary written by Fedora's LevelDB, as SebType 0.2.0 and older wrote them, with Snappy-compressed
-# tables (Fedora's rime_dict_manager restores them and, opening it again for one more, moves them into a
-# table), a word under My words and a setting (Traditional Chinese on).
-home=/tmp/sebtype-tester user_rime=/tmp/sebtype-tester/.local/share/fcitx5/rime
+# A user's legacy Rime + Mozc profile from before the update, which it must keep (#540, #564, #565):
+# 3000 learned Chinese words in LevelDB + My words + Traditional Chinese on, and legacy Mozc
+# user_dictionary.db (SebType + other dict), config1.db (HalfWidthSpace=true), and mozc_learned.txt.
+home=/tmp/sebtype-tester user_rime=/tmp/sebtype-tester/.local/share/fcitx5/rime user_mozc=/tmp/sebtype-tester/.config/mozc
 as_tester() { chroot --userspec=1000:1000 / env HOME="$home" USER=tester "$@"; }
 seed_profile() {
   local header i
   echo "tester:x:1000:1000::$home:/bin/bash" >> /etc/passwd  # for D-Bus
-  mkdir -p "$user_rime" && chown -R 1000:1000 "$home" || return 1
+  mkdir -p "$user_rime" "$user_mozc" && chown -R 1000:1000 "$home" || return 1
   header=$'# Rime user dictionary\n#@/db_name\trime_ice\n#@/db_type\tuserdb\n#@/rime_version\t1.16.1'
   { echo "$header"; for ((i = 1; i <= 3000; i++)); do printf 'ce shi %d \t测试词条%d\tc=3 d=3 t=1\n' "$i" "$i"; done; } > /tmp/learned.txt
   printf '%s\nling \t另一条\tc=1 d=1 t=1\n' "$header" > /tmp/one-more.txt
   as_tester sh -c "cd $user_rime && rime_dict_manager --restore /tmp/learned.txt && rime_dict_manager --restore /tmp/one-more.txt &&
     printf '# SebType: My words\n测词\tceci\n' > custom_phrase.txt && printf 'patch:\n  switches/@2/reset: 1\n' > rime_ice.custom.yaml" &&
-    ls "$user_rime"/rime_ice.userdb/*.ldb
+    ls "$user_rime"/rime_ice.userdb/*.ldb &&
+    as_tester python3 - "$user_mozc" <<'PY'
+import os, sys
+d = sys.argv[1]
+def varint(n):
+    out = bytearray()
+    while n > 0x7f: out.append((n & 0x7f) | 0x80); n >>= 7
+    out.append(n); return bytes(out)
+def fld(n, v):
+    if isinstance(v, bytes): return varint(n << 3 | 2) + varint(len(v)) + v
+    return varint(n << 3) + varint(v)
+def entry(r, w, pos): return fld(4, fld(1, r.encode()) + fld(2, w.encode()) + fld(5, pos))
+d1 = fld(2, fld(1, 7) + fld(3, b"SebType") + entry("もふてすと", "モフ試験語", 1))
+d2 = fld(2, fld(1, 8) + fld(3, b"Other") + entry("がいぶ", "外部語", 1))
+open(os.path.join(d, "user_dictionary.db"), "wb").write(d1 + d2)
+# config1.db: space_character_form (47) = FUNDAMENTAL_HALF_WIDTH (2)
+open(os.path.join(d, "config1.db"), "wb").write(fld(47, 2))
+open(os.path.join(d, "mozc_learned.txt"), "w", encoding="utf-8").write(
+    "# SebType mozc_learned 1\nきしゃ\t汽車\t1700000100\n"
+)
+PY
 }
 seed_profile > /log/seed-profile.log 2>&1 || { echo "preflight: the Rime profile doesn't seed (see test-rpms/seed-profile.log)"; exit 1; }
 
@@ -134,19 +153,21 @@ check versions versions
 verify() { rpm -V sebtype && rpm -ql sebtype; }
 check files-as-packed verify
 
-# The add-on uses SebType's own zero-GPL Pinyin/Wubi Chinese engine (#564, #738): it links no librime,
-# glog, yaml-cpp, leveldb, snappy or lua, exports no Rime symbols, and carries zero GPL-3.0 code.
+# The add-on uses SebType's own zero-GPL Pinyin/Wubi Chinese (#564, #738) and Japanese (#565) engines:
+# it links no librime, Mozc, protobuf, glog, yaml-cpp, leveldb, snappy or lua, exports no Rime/Mozc
+# symbols, ships zero libsebtype-mozc.so, and carries zero GPL-3.0 code.
 no_librime() {
   local so=/usr/lib64/fcitx5/sebtype.so lic
-  ! ldd "$so" | grep -iE 'rime|glog|yaml-cpp|leveldb|snappy|lua' &&
-    ! nm -D --defined-only "$so" | grep -E 'rime_get_api|Rime[A-Z]|4rime' &&
+  ! ldd "$so" | grep -iE 'rime|mozc|protobuf|glog|yaml-cpp|leveldb|snappy|lua' &&
+    ! nm -D --defined-only "$so" | grep -E 'rime_get_api|Rime[A-Z]|4rime|sebtype_mozc' &&
     nm -D --defined-only "$so" | grep -q fcitx_addon_factory_instance &&
+    [[ ! -e /usr/lib64/sebtype/libsebtype-mozc.so && ! -d /usr/lib64/sebtype ]] &&
     lic=$(rpm -q --qf '%{LICENSE}\n' sebtype) && ! grep -qiE '(^|[^A-Za-z])GPL-3\.0' <<<"$lic"
 }
-check no-librime no_librime
+check no-librime-or-mozc no_librime
 
-# The package needs no library a Fedora release may drop or rename (#540): the add-on links marisa, OpenCC, and
-# protobuf statically, and needs only glibc's, GCC's, Fcitx5's, libpng's and fontconfig's.
+# The package needs no library a Fedora release may drop or rename (#540): the add-on links marisa and
+# OpenCC statically, and needs only glibc's, GCC's, Fcitx5's, libpng's and fontconfig's.
 stable_sonames() {
   local requires
   requires=$(rpm -q --requires sebtype) || return 1
@@ -187,18 +208,22 @@ check fcitx5-loads fcitx5_loads
 
 expected() {
   local f
-  for f in /usr/lib64/fcitx5/sebtype.so /usr/share/fcitx5/addon/sebtype.conf /usr/lib64/sebtype/libsebtype-mozc.so \
+  for f in /usr/lib64/fcitx5/sebtype.so /usr/share/fcitx5/addon/sebtype.conf \
     /usr/share/sebtype/fcitx5/addon/notificationitem.conf /usr/libexec/sebtype/sebtype-configurator \
-    /usr/share/sebtype/zh.dict /usr/share/sebtype/wb86.dict; do
+    /usr/share/sebtype/zh.dict /usr/share/sebtype/wb86.dict /usr/share/sebtype/ja.dict \
+    /usr/share/sebtype/chinese.gguf /usr/share/sebtype/japanese.gguf \
+    /usr/share/licenses/sebtype/ja-dict-SOURCE.txt; do
     [[ -s $f ]] || { echo "missing: $f"; return 1; }
   done
-  [[ ! -e /usr/libexec/sebtype/rime-data.zip ]] || { echo "unexpected rime-data.zip"; return 1; }
+  for f in /usr/lib64/sebtype/libsebtype-mozc.so /usr/libexec/sebtype/rime-data.zip /usr/libexec/sebtype/mozc-keymap.tsv; do
+    [[ ! -e $f ]] || { echo "unexpected legacy file: $f"; return 1; }
+  done
   [[ $(readlink -f /usr/bin/sebtype-setup) == /usr/libexec/sebtype/setup-ime.sh ]] || { echo "sebtype-setup isn't setup"; return 1; }
   # The licences of the dictionaries and static libraries the add-on carries (zero GPL-3.0).
-  for f in llama.cpp marisa-trie opencc protobuf abseil utf8-range rapidjson zh-dict wb86-dict; do
+  for f in llama.cpp marisa-trie opencc rapidjson zh-dict wb86-dict ja-dict; do
     [[ -s /usr/share/licenses/sebtype/$f-LICENSE ]] || { echo "missing: $f's licence"; return 1; }
   done
-  for f in librime librime-lua librime-octagram glog yaml-cpp snappy leveldb lua; do
+  for f in librime librime-lua librime-octagram glog yaml-cpp snappy leveldb lua protobuf abseil utf8-range; do
     [[ ! -e /usr/share/licenses/sebtype/$f-LICENSE ]] || { echo "unexpected legacy licence: $f"; return 1; }
   done
   # The Configurator's crates (#548; the spec's %check checks that each has its text): Slint's Royalty-free
@@ -209,7 +234,6 @@ expected() {
   # What setup's user part copies is this checkout's.
   # rpmbuild makes setup's #!/usr/bin/env bash /usr/bin/bash.
   cmp <(tail -n +2 /src/pc/linux/setup-ime.sh) <(tail -n +2 /usr/libexec/sebtype/setup-ime.sh) &&
-    cmp /src/pc/linux/mozc-keymap.tsv /usr/libexec/sebtype/mozc-keymap.tsv &&
     cmp /src/linux/data/notificationitem.conf /usr/share/sebtype/fcitx5/addon/notificationitem.conf &&
     cmp /src/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png /usr/libexec/sebtype/sebtype-configurator.png
 }
@@ -227,11 +251,14 @@ libraries() {
 }
 check libraries-found libraries
 
-chinese_data() {
+dict_data() {
   [[ $(head -c 4 /usr/share/sebtype/zh.dict) == SBZH ]] &&
-    [[ $(head -c 4 /usr/share/sebtype/wb86.dict) == SBWB ]]
+    [[ $(head -c 4 /usr/share/sebtype/wb86.dict) == SBWB ]] &&
+    [[ $(head -c 4 /usr/share/sebtype/ja.dict) == SBJA ]] &&
+    [[ $(head -c 4 /usr/share/sebtype/chinese.gguf) == GGUF ]] &&
+    [[ $(head -c 4 /usr/share/sebtype/japanese.gguf) == GGUF ]]
 }
-check chinese-data chinese_data
+check dict-and-model-data dict_data
 
 # Runs without a window: setup's --migrate on an account with nothing to move.
 # and was built from this checkout's sources, not kept from an earlier build (#423).
@@ -242,13 +269,14 @@ configurator() {
 check configurator-runs configurator
 
 # The user part of the installer: sebtype-setup runs cleanly as a non-root user (without needing useradd/su),
-# on the profile seeded before the update, migrates Rime data into ~/.local/share/sebtype/chinese, and writes
-# ~/.config/fcitx5/profile with sebtype even when Fcitx5 isn't running (#442, #564).
+# on the profile seeded before the update, migrates Rime & Mozc data into ~/.local/share/sebtype/{chinese,japanese},
+# and writes ~/.config/fcitx5/profile with sebtype even when Fcitx5 isn't running (#442, #564, #565).
 user_setup() {
   local profile=$home/.config/fcitx5/profile
   as_tester /usr/bin/sebtype-setup </dev/null &&
     [[ -x "$home/.local/share/sebtype/configurator/sebtype-configurator" ]] &&
     [[ -f "$home/.local/share/sebtype/chinese/.rime-migrated" ]] &&
+    [[ -f "$home/.local/share/sebtype/japanese/.mozc-migrated" ]] &&
     [[ ! -e "$home/.local/share/fcitx5/rime/sebtype-data.txt" ]] &&
     [[ -f "$profile" ]] &&
     grep -qx 'Name=sebtype' "$profile" &&
@@ -257,21 +285,26 @@ user_setup() {
 check user-setup user_setup
 
 # The profile seeded before the update keeps every learned word, My words and settings after migrating off
-# librime (#540, #564), Fcitx5 loads PinyinEngine and hot-swaps to Wubi 86 with scheme-specific commits (#738),
+# librime (#540, #564) and Mozc (#565), Fcitx5 loads PinyinEngine/Wubi86 and KanaKanjiEngine+japanese.gguf,
+# verifies real D-Bus Japanese typing ("nihongo " -> "日本語"), Forget, ReloadAddonConfig reloading ja_my_words.tsv,
 # and Fcitx5's fallback migration prefers /usr/libexec/sebtype/sebtype-configurator over a stale per-user copy.
 learned_words() {
-  local zh_dir=$home/.local/share/sebtype/chinese conf=$home/.config/sebtype/sebtype.conf n
+  local zh_dir=$home/.local/share/sebtype/chinese ja_dir=$home/.local/share/sebtype/japanese conf=$home/.config/sebtype/sebtype.conf n
   n=$(grep -c '测试词条' "$zh_dir/zh_learned.tsv") || true
   echo "$n of 3000 entries migrated into zh_learned.tsv"
   ((n == 3000)) || return 1
   grep -q '另一条' "$zh_dir/zh_learned.tsv" || { echo "second restore entry was lost"; return 1; }
-  grep -qx $'测词\tceci' "$zh_dir/zh_my_words.tsv" || { echo "My words were lost"; return 1; }
+  grep -qx $'测词\tceci' "$zh_dir/zh_my_words.tsv" || { echo "Chinese My words were lost"; return 1; }
   grep -qx 'Traditional=true' "$conf" || { echo "Traditional setting was lost"; return 1; }
-  as_tester timeout 60 dbus-run-session -- python3 - "$conf" <<'PY' || return 1
+  grep -q $'きしゃ\t汽車' "$ja_dir/ja_learned.tsv" || { echo "Japanese learned word was lost"; return 1; }
+  grep -qx $'もふてすと\tモフ試験語\t1' "$ja_dir/ja_my_words.tsv" || { echo "Japanese My words were lost"; return 1; }
+  grep -qx $'がいぶ\t外部語\t1' "$ja_dir/ja_imported/mozc_migrated.tsv" || { echo "Japanese other dict was lost"; return 1; }
+  grep -qx 'HalfWidthSpace=true' "$conf" || { echo "HalfWidthSpace setting was lost"; return 1; }
+  as_tester timeout 60 dbus-run-session -- python3 - "$conf" "$ja_dir" <<'PY' || return 1
 import os, subprocess, sys, time
 from gi.repository import Gio, GLib
 
-conf = sys.argv[1]
+conf, ja_dir = sys.argv[1], sys.argv[2]
 fcitx = subprocess.Popen(["fcitx5", "--disable=all", "--enable=dbus,dbusfrontend,keyboard,sebtype"])
 try:
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
@@ -316,8 +349,9 @@ try:
     assert state[3] == "sebtype-zh", f"unexpected Pinyin state: {state}"
 
     KEYS = {
-        "n": (0x6e, 57), "i": (0x69, 31), "h": (0x68, 43), "a": (0x61, 38),
-        "o": (0x6f, 32), "g": (0x67, 42), " ": (0x20, 65),
+        **{c: (ord(c), 0) for c in "abcdefghijklmnopqrstuvwxyz"},
+        " ": (0x20, 65),
+        "\n": (0xFF0D, 36),
     }
     def pump(secs=0.05):
         end = time.time() + secs
@@ -335,7 +369,7 @@ try:
         return "".join(committed)
 
     # 1. Pinyin mode: "nihao " commits 你好; "g " does NOT commit Wubi level-1 一.
-    open(conf, "w").write("[Chinese]\nTraditional=false\n")
+    open(conf, "w").write("[Chinese]\nTraditional=false\n[Japanese]\nHalfWidthSpace=true\n")
     call(*CTRL, "ReloadAddonConfig", "(s)", "sebtype")
     got = type_keys("nihao ")
     assert got == "你好", f"Pinyin nihao committed {got!r}, want '你好'"
@@ -343,17 +377,48 @@ try:
     assert got_g != "一", f"Pinyin g unexpectedly committed Wubi code '一'"
 
     # 2. Hot-swap to Wubi 86 via sebtype.conf + ReloadAddonConfig: "g " commits 一 (#738).
-    open(conf, "w").write("[Chinese]\nTraditional=false\nScheme=wubi86\n")
+    open(conf, "w").write("[Chinese]\nTraditional=false\nScheme=wubi86\n[Japanese]\nHalfWidthSpace=true\n")
     call(*CTRL, "ReloadAddonConfig", "(s)", "sebtype")
     call(*CTRL, "SetConfig", "(sv)", "fcitx://config/addon/sebtype/deploy", GLib.Variant("s", ""))
     got_wb = type_keys("g ")
     assert got_wb == "一", f"Wubi 86 g committed {got_wb!r}, want '一'"
 
     # 3. Hot-swap back to Pinyin: "nihao " commits 你好 again.
-    open(conf, "w").write("[Chinese]\nTraditional=true\n")
+    open(conf, "w").write("[Chinese]\nTraditional=true\n[Japanese]\nHalfWidthSpace=true\n")
     call(*CTRL, "ReloadAddonConfig", "(s)", "sebtype")
     got_back = type_keys("nihao ")
     assert got_back == "你好", f"Pinyin after swap committed {got_back!r}, want '你好'"
+
+    # 4. Native Japanese KanaKanjiEngine + japanese.gguf (#565):
+    # "nihongo \n" commits 日本語; migrated My word and learned word work; Forget clears learned but keeps My words;
+    # ReloadAddonConfig reloads newly added ja_my_words.tsv entries.
+    call(*SEBTYPE, "SetLanguage", "(s)", "ja")
+    ja_state = call(*SEBTYPE, "State")
+    assert ja_state[3] == "sebtype-hira", f"unexpected Japanese state: {ja_state}"
+    got_ja = type_keys("nihongo \n")
+    assert got_ja == "日本語", f"Japanese nihongo committed {got_ja!r}, want '日本語'"
+    got_my = type_keys("mofutesuto \n")
+    assert got_my == "モフ試験語", f"migrated Japanese My word committed {got_my!r}, want 'モフ試験語'"
+    got_learned = type_keys("kisha \n")
+    assert got_learned == "汽車", f"migrated Japanese learned word committed {got_learned!r}, want '汽車'"
+
+    # ReloadAddonConfig reloads ja_my_words.tsv without restarting Fcitx5.
+    with open(os.path.join(ja_dir, "ja_my_words.tsv"), "a", encoding="utf-8") as f:
+        f.write("せぶてすと\tセブ試験\t1\n")
+    call(*CTRL, "ReloadAddonConfig", "(s)", "sebtype")
+    got_reloaded = type_keys("sebutesuto \n")
+    assert got_reloaded == "セブ試験", f"reloaded Japanese My word committed {got_reloaded!r}, want 'セブ試験'"
+
+    # Forget("ja") wipes ja_learned.{tsv,wal}, writes ja_learned.forgotten, and preserves ja_my_words.tsv.
+    forget_err = call(*SEBTYPE, "Forget", "(s)", "ja")[0]
+    assert forget_err == "", f"Forget('ja') failed: {forget_err!r}"
+    assert not os.path.exists(os.path.join(ja_dir, "ja_learned.tsv")), "ja_learned.tsv survived Forget"
+    assert not os.path.exists(os.path.join(ja_dir, "ja_learned.wal")), "ja_learned.wal survived Forget"
+    assert os.path.isfile(os.path.join(ja_dir, "ja_learned.forgotten")), "ja_learned.forgotten missing after Forget"
+    got_after_forget = type_keys("mofutesuto \n")
+    assert got_after_forget == "モフ試験語", f"My word lost after Forget: {got_after_forget!r}"
+    got_kisha_after = type_keys("kisha \n")
+    assert got_kisha_after != "汽車", f"forgotten word 汽車 stayed first after Forget: {got_kisha_after!r}"
 
     call(*CTRL, "Exit")
     fcitx.wait(timeout=10)
@@ -364,12 +429,30 @@ finally:
 PY
 
   # Upgrade migration with a stale per-user configurator binary: Fcitx5 must prefer the RPM binary
-  # (/usr/libexec/sebtype/sebtype-configurator) and never run the stale per-user copy.
+  # (/usr/libexec/sebtype/sebtype-configurator) and never run the stale per-user copy, migrating both
+  # legacy Rime and legacy Mozc cleanly.
   local stale_home=/tmp/sebtype-stale-upgrade
   rm -rf "$stale_home"
-  mkdir -p "$stale_home/.local/share/fcitx5/rime" "$stale_home/.local/share/sebtype/configurator" "$stale_home/.config/fcitx5"
+  mkdir -p "$stale_home/.local/share/fcitx5/rime" "$stale_home/.config/mozc" "$stale_home/.local/share/sebtype/configurator" "$stale_home/.config/fcitx5"
   printf '# SebType: My words\n升级词\tshengji\n' > "$stale_home/.local/share/fcitx5/rime/custom_phrase.txt"
   printf 'patch:\n  switches/@2/reset: 1  # SebType: start in 繁體\n' > "$stale_home/.local/share/fcitx5/rime/rime_ice.custom.yaml"
+  python3 - "$stale_home/.config/mozc" <<'PY'
+import os, sys
+d = sys.argv[1]
+def varint(n):
+    out = bytearray()
+    while n > 0x7f: out.append((n & 0x7f) | 0x80); n >>= 7
+    out.append(n); return bytes(out)
+def fld(n, v):
+    if isinstance(v, bytes): return varint(n << 3 | 2) + varint(len(v)) + v
+    return varint(n << 3) + varint(v)
+entry = fld(4, fld(1, "あっぷ".encode()) + fld(2, "アップ語".encode()) + fld(5, 1))
+open(os.path.join(d, "user_dictionary.db"), "wb").write(fld(2, fld(1, 9) + fld(3, b"SebType") + entry))
+open(os.path.join(d, "config1.db"), "wb").write(fld(47, 2))
+open(os.path.join(d, "mozc_learned.txt"), "w", encoding="utf-8").write(
+    "# SebType mozc_learned 1\nとうき\t冬季\t1700000200\n"
+)
+PY
   printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=sebtype\n\n[Groups/0/Items/0]\nName=sebtype\nLayout=\n\n[GroupOrder]\n0=Default\n' \
     > "$stale_home/.config/fcitx5/profile"
   cat > "$stale_home/.local/share/sebtype/configurator/sebtype-configurator" <<'EOF'
@@ -399,9 +482,13 @@ EOF
     trap - EXIT
   ' || return 1
   [[ ! -e "$stale_home/.stale-bin-called" ]] || { echo "stale per-user configurator binary was executed"; return 1; }
-  [[ -f "$stale_home/.local/share/sebtype/chinese/.rime-migrated" ]] || { echo "fallback migration did not complete"; return 1; }
-  grep -qx $'升级词\tshengji' "$stale_home/.local/share/sebtype/chinese/zh_my_words.tsv" || { echo "fallback migration lost My words"; return 1; }
+  [[ -f "$stale_home/.local/share/sebtype/chinese/.rime-migrated" ]] || { echo "fallback Rime migration did not complete"; return 1; }
+  [[ -f "$stale_home/.local/share/sebtype/japanese/.mozc-migrated" ]] || { echo "fallback Mozc migration did not complete"; return 1; }
+  grep -qx $'升级词\tshengji' "$stale_home/.local/share/sebtype/chinese/zh_my_words.tsv" || { echo "fallback migration lost Chinese My words"; return 1; }
+  grep -qx $'あっぷ\tアップ語\t1' "$stale_home/.local/share/sebtype/japanese/ja_my_words.tsv" || { echo "fallback migration lost Japanese My words"; return 1; }
+  grep -q $'とうき\t冬季' "$stale_home/.local/share/sebtype/japanese/ja_learned.tsv" || { echo "fallback migration lost Japanese learned words"; return 1; }
   grep -qx 'Traditional=true' "$stale_home/.config/sebtype/sebtype.conf" || { echo "fallback migration lost Traditional setting"; return 1; }
+  grep -qx 'HalfWidthSpace=true' "$stale_home/.config/sebtype/sebtype.conf" || { echo "fallback migration lost HalfWidthSpace setting"; return 1; }
   rm -rf "$stale_home"
 }
 check learned-words-kept learned_words

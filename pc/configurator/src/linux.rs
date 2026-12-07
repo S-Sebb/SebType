@@ -1,8 +1,8 @@
-//! Linux: Fcitx5 with SebType's input method (linux/, #190), which hosts SebType's Pinyin/Wubi Chinese
-//! engine and Mozc, set up by pc/linux/setup-ime.sh. A running Fcitx5 is told over D-Bus (busctl);
-//! without one, the files are written and read when it starts.
+//! Linux: Fcitx5 with SebType's input method (linux/, #190), which hosts SebType's own zero-GPL
+//! Pinyin/Wubi Chinese and Japanese KanaKanjiEngine, set up by pc/linux/setup-ime.sh. A running
+//! Fcitx5 is told over D-Bus (busctl); without one, the files are written and read when it starts.
 
-use crate::{conf, rime, write_file, Candidates};
+use crate::{conf, mozc, rime, write_file, Candidates};
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
@@ -86,12 +86,19 @@ pub fn rime_dir() -> PathBuf {
 pub fn zh_dir() -> PathBuf {
     data().join("sebtype/chinese")
 }
+/// SebType's own Japanese user folder (`ja_learned.tsv`, `ja_my_words.tsv`, `ja_learned/`, `mozc_learned/`).
+pub fn ja_dir() -> PathBuf {
+    data().join("sebtype/japanese")
+}
 /// Sync bridge folder used with `sebtype_sync.py --rime-dir` so sync stays wire-compatible with
 /// Windows and Android without double-counting this PC's own snapshot in `zh_dir()/sync/`.
 pub fn sync_bridge_dir() -> PathBuf {
     sebtype_dir().join("sync-bridge")
 }
 pub fn zh_available() -> bool {
+    true
+}
+pub fn ja_available() -> bool {
     true
 }
 pub fn mozc_dir() -> PathBuf {
@@ -266,6 +273,50 @@ pub fn edit_zh_word(
 
 pub fn remove_zh_word(shown: &[rime::Word], i: usize) -> io::Result<bool> {
     rime::remove_store_word(&zh_dir(), shown, i)
+}
+
+// --- Japanese settings & My words (sebtype.conf + ~/.local/share/sebtype/japanese) ---
+
+pub fn japanese_settings() -> mozc::Japanese {
+    conf::japanese(&fs::read_to_string(settings()).unwrap_or_default())
+}
+
+/// Saves Japanese settings (`[Japanese] HalfWidthSpace`) into `sebtype.conf` and reloads SebType's
+/// Fcitx5 addon immediately. Returns `Ok(false)` (instant apply, no restart needed).
+pub fn save_japanese_settings(j: &mozc::Japanese) -> io::Result<bool> {
+    let path = settings();
+    write_file(
+        &path,
+        &conf::set_japanese(&fs::read_to_string(&path).unwrap_or_default(), j),
+    )?;
+    if fcitx_running() {
+        controller("ReloadAddonConfig", &["s", "sebtype"])?;
+    }
+    Ok(false)
+}
+
+pub fn ja_words() -> Vec<mozc::Word> {
+    mozc::store_words(&ja_dir())
+}
+
+pub fn save_ja_words(words: &[mozc::Word]) -> io::Result<bool> {
+    mozc::save_store_words(&ja_dir(), words)
+}
+
+pub fn add_ja_word(word: mozc::Word) -> io::Result<Vec<mozc::Word>> {
+    mozc::add_store_word(&ja_dir(), word)
+}
+
+pub fn edit_ja_word(
+    shown: &[mozc::Word],
+    i: usize,
+    new: mozc::Word,
+) -> io::Result<Result<Vec<mozc::Word>, Vec<mozc::Word>>> {
+    mozc::edit_store_word(&ja_dir(), shown, i, new)
+}
+
+pub fn remove_ja_word(shown: &[mozc::Word], i: usize) -> io::Result<bool> {
+    mozc::remove_store_word(&ja_dir(), shown, i)
 }
 
 // --- Learning: sebtype.conf's [Learning] ---
@@ -460,25 +511,50 @@ pub fn forget_rime() -> io::Result<usize> {
     })?
 }
 
-/// Mozc, in SebType's input method, reads its config and dictionaries when it starts: it saves and closes
-/// (before the call returns), and the next Japanese key starts it again.
+/// Reloads Japanese user words and synced learned files in SebType's Fcitx5 add-on immediately.
 pub fn restart_mozc() {
     if fcitx_running() {
         let _ = controller(
             "SetConfig",
-            &["sv", "fcitx://config/addon/sebtype/mozc", "s", ""],
+            &["sv", "fcitx://config/addon/sebtype/japanese", "s", ""],
         );
     }
 }
-/// With the words lock (crate::sync::words_locked), which a pull holds: Forget keeps the other devices' records as
-/// it reads them, so none may change in between (#409).
+/// Forgets SebType's native Japanese learned words (`ja_learned.{tsv,wal,forgotten}`, `ja_bigrams.tsv`,
+/// and synced/bridge peer snapshots) under `sync::words_locked`, recording per-device watermarks before
+/// deleting snapshots and propagating any snapshot read error so nothing is resurrected on the next sync.
 pub fn forget_mozc() -> io::Result<usize> {
     crate::sync::words_locked(|| {
+        let dir = ja_dir();
+        let bridge_mozc = sync_bridge_dir().join("mozc");
+        let bridge = mozc::bridge_learned_snapshots(&bridge_mozc)?;
         if !fcitx_running() {
-            return crate::mozc::forget(&mozc_dir());
+            mozc::record_snapshot_watermarks(&dir, &bridge)?;
+            let n = mozc::forget_store(&dir)? + bridge.len();
+            for p in &bridge {
+                rime::remove_if_present(p)?;
+            }
+            rime::remove_if_present(&bridge_mozc.join("mozc_learned.txt"))?;
+            return Ok(n);
         }
-        let n = crate::mozc::learned(&mozc_dir());
+        let snaps = mozc::store_synced_snapshots(&dir)?;
+        let n = mozc::store_learned_count(&dir, &bridge)?;
         forget("ja")?;
+        // Record on-disk snapshot watermarks under words_locked before removing snapshots so a
+        // snapshot written since Fcitx5 last loaded is never resurrected on the next sync.
+        let mut all_snaps = snaps.clone();
+        all_snaps.extend(bridge.iter().cloned());
+        let wm_updated = mozc::record_snapshot_watermarks(&dir, &all_snaps)?;
+        for p in &snaps {
+            rime::remove_if_present(p)?;
+        }
+        for p in &bridge {
+            rime::remove_if_present(p)?;
+        }
+        rime::remove_if_present(&bridge_mozc.join("mozc_learned.txt"))?;
+        if wm_updated {
+            restart_mozc();
+        }
         Ok(n)
     })?
 }
@@ -518,7 +594,7 @@ pub fn restart_mozc_when_idle() -> io::Result<()> {
     if fcitx_running() {
         controller(
             "SetConfig",
-            &["sv", "fcitx://config/addon/sebtype/mozc-when-idle", "s", ""],
+            &["sv", "fcitx://config/addon/sebtype/japanese-when-idle", "s", ""],
         )?;
     }
     Ok(())

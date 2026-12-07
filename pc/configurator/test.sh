@@ -83,24 +83,12 @@ trap cleanup EXIT
 # Each private D-Bus session runs through private_dbus (tools/lib.sh), its files removed with the sandbox.
 export -f private_dbus
 sandbox() { # [dir], $sb by default
-  local sb=${1:-$sb} zh=${1:-$sb}/data/sebtype/chinese
-  mkdir -p "$sb/config/mozc" "$zh"
+  local sb=${1:-$sb} zh=${1:-$sb}/data/sebtype/chinese ja=${1:-$sb}/data/sebtype/japanese
+  mkdir -p "$zh" "$ja"
   # A made-up installation without a sync folder.
   printf 'installation_id: "sebtype-test-pc"\n' > "$zh/installation.yaml"
   printf '小明\txiaoming\n张伟\tzhangwei\n' > "$zh/zh_my_words.tsv"
-  python3 - "$sb/config/mozc/user_dictionary.db" <<'PY'
-import sys  # a UserDictionaryStorage (mozc.rs) with SebType's dictionary: せぶ → SebType, もふ → モフ
-def varint(n):
-    out = b""
-    while n > 0x7f: out += bytes([n & 0x7f | 0x80]); n >>= 7
-    return out + bytes([n])
-def field(number, data): return varint(number << 3 | 2) + varint(len(data)) + data
-def number(n, value): return varint(n << 3) + varint(value)
-d = number(1, 7) + field(3, b"SebType")
-for reading, word in (("せぶ", "SebType"), ("もふ", "モフ")):
-    d += field(4, field(1, reading.encode()) + field(2, word.encode()) + number(5, 1))
-open(sys.argv[1], "wb").write(field(2, d))
-PY
+  printf 'せぶ\tSebType\t1\nもふ\tモフ\t1\n' > "$ja/ja_my_words.tsv"
   fcitx5_profile "$sb/config/fcitx5/profile" sebtype
 }
 sandbox
@@ -283,7 +271,7 @@ check picnic-candidate-window 450 picnic_window
 private_sync() {
   local d=$sb/sync-account port
   sandbox "$d"; mkdir -p "$d/server"
-  rm -f "$d/config/mozc/user_dictionary.db"  # only made-up Japanese words
+  rm -f "$d/data/sebtype/japanese/ja_my_words.tsv"  # only made-up Japanese words
   port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
   private_dbus "$sb" -i PATH="$PATH" $own_env HOME="$d" XDG_CONFIG_HOME="$d/config" XDG_DATA_HOME="$d/data" \
     -- bash -c '
@@ -310,7 +298,7 @@ check private-sync 300 private_sync
 private_forget() {
   local d=$sb/forget-account
   sandbox "$d"
-  rm -rf "$d/config/mozc"
+  rm -rf "$d/data/sebtype/japanese"
   rm -f "$out/forget-results.txt"
   private_dbus "$sb" -i PATH="$PATH" $own_env HOME="$d" XDG_CONFIG_HOME="$d/config" XDG_DATA_HOME="$d/data" \
     -- python3 ../linux/test-forget.py "$out" "$tests" "$bin"
@@ -325,7 +313,7 @@ check private-forget 600 private_forget
 private_learned_sync() {
   local d=$sb/learned-sync-account port
   sandbox "$d"; mkdir -p "$d/server"
-  rm -rf "$d/config/mozc"
+  rm -rf "$d/data/sebtype/japanese"
   printf 'installation_id: "sebtype-test-pc"\n' > "$d/data/sebtype/chinese/installation.yaml"
   rm -f "$out/learned-sync-results.txt" "$out/learned-sync-configurator.log"
   port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')

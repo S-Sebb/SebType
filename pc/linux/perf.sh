@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# Measures the engines of SebType's input method (#45, #190) without touching the live Fcitx5 session:
-#   - Mozc: per-key and conversion time through SebType's Mozc library, in this process as in Fcitx5, with its
-#     own empty profile;
+# Measures SebType's input method (#45, #190) without touching the live Fcitx5 session:
 #   - SebType next to the reference keyboards (#659, Decisions #2 2026-11-29: SebType ships when it's no worse on
 #     any row, within run-to-run noise): the same 中文 and 日本語 typing in a private Fcitx5 with this tree's build
 #     (#655) and in one with the same build without its 中文 model (PinyinEngine alone), each in its own D-Bus session with
@@ -34,7 +32,7 @@ fcitx_runs=${FCITX_RUNS:-3}
 # Temporary work dir removed on exit.
 work=$(mktemp -d "$out/pc-perf.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-own=$work/own mozc_lib=$work/own/usr/lib64/sebtype/libsebtype-mozc.so
+own=$work/own
 
 result() { echo "$1 $2${3:+: $3}" | tee -a "$results"; }
 check() { # name timeout command...: PASS with the command's key=value output, or FAIL with its log
@@ -59,8 +57,6 @@ sebtype_unpack "$own" || { echo "preflight: linux/build.sh failed"; exit 1; }
 # Generic phrases only: abbreviations (ranh, lh), words and a long sentence.
 printf '%s\n' nihongo konnichiha arigatou toukyou shinkansen watashihagakuseidesu kyouhaiitenkidesune \
   > "$work/romaji.txt"
-
-check mozc-keys 120 python3 -I "$here/perf-mozc.py" "$mozc_lib" "$work/mozc-profile" "$runs" < "$work/romaji.txt"
 
 # SebType, SebType without its 中文 model, and the reference in private Fcitx5s: the desktop's may run another
 # version, or none (#655). Each run has its own profile, so each SebType run's first start deploys Rime. On
@@ -145,12 +141,6 @@ done < "$work/compare.out"
 
 {
   echo "SebType PC baseline ($SEBTYPE_HOST, $(date -I), $runs runs)"
-  echo
-  echo "| Metric | Value |"
-  echo "|---|---|"
-  echo "| Mozc key → suggestions, median / p95 / max | $(val mozc-keys key_p50_ms) / $(val mozc-keys key_p95_ms) / $(val mozc-keys key_max_ms) ms |"
-  echo "| Mozc Space → conversion, median / p95 / max | $(val mozc-keys convert_p50_ms) / $(val mozc-keys convert_p95_ms) / $(val mozc-keys convert_max_ms) ms |"
-  echo "| Mozc start (empty profile) / RSS of Python with it | $(val mozc-keys start_ms) ms / $(mb "$(val mozc-keys rss_kb)") |"
   echo
   echo "SebType next to the reference (Fcitx5's Pinyin and fcitx5-mozc) in private Fcitx5s on $machine: medians of $fcitx_runs runs of SebType and of the reference's runs in ${reference#"$here/"} ($(sed -n 's/^measured\t\([a-z]*\)\t/\1 /p' "$reference" 2>/dev/null | paste -sd ';' | sed 's/;/; /g')); noise is the larger spread of either's runs. Load average (1, 5, 15 min) before the runs $load_before, after $load_after"
   echo

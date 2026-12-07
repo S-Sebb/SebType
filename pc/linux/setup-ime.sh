@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# SebType Linux setup: Fcitx5 input with SebType's input method (English, Chinese with Rime, Japanese with
-# Mozc, #190) in every app on a KDE Plasma Wayland session, XWayland apps included. Fedora-family systems (dnf/rpm).
+# SebType Linux setup: Fcitx5 input with SebType's input method (English, Chinese, and Japanese, #190)
+# in every app on a KDE Plasma Wayland session, XWayland apps included. Fedora-family systems (dnf/rpm).
 # Per-user config only; sudo is used only to install missing packages, after asking.
 # Safe to rerun. --dry-run prints what it would change and changes nothing. --undo-all, run before
 # `dnf remove sebtype`, undoes it all, the account's Fcitx5 groups and keys included (groups and input
@@ -11,9 +11,9 @@
 # --undo-names gives the input methods back Fcitx5's own names (Keyboard - English (US), Rime, Mozc).
 # --undo-chinese-data puts Rime's folder back as it was before SebType's Chinese data.
 # Why each step exists, and the app checklist: pc/linux/README.md.
-# Run from a checkout, it builds SebType's packages, Configurator and Chinese data from it. Run as sebtype-setup,
-# from the sebtype RPM (#421), it is the user part of a release's install or update: the release's packages are
-# installed, and the Configurator, the Chinese data and the keymap come from beside it.
+# Run from a checkout, it builds SebType's package and Configurator from it. Run as sebtype-setup,
+# from the sebtype RPM (#421), it is the user part of a release's install or update: the release's package is
+# installed, and the Configurator comes from beside it.
 set -euo pipefail
 
 dry=0 undo_all=0 undo_librime=0 undo_fcitx5=0 undo_configurator=0 undo_names=0 undo_chinese_data=0
@@ -563,13 +563,13 @@ if ((${#settings[@]})) && change "remove ${settings[*]}, Fcitx5's own settings (
   else warn "${settings[*]} stay installed"; fi
 fi
 
-# 1b. SebType's input method (#190): zero-GPL Pinyin/Wubi 86 Chinese engine + Mozc (#564, #738), built from
-# SebType's source by linux/build.sh. Built from this checkout, not taken from a release (#421): a tree under
-# test must run its own code. Run from the RPM, setup comes with the release's package, which the release's
-# install or update installed.
+# 1b. SebType's input method (#190): zero-GPL Pinyin/Wubi 86 Chinese and Japanese engines (#564, #565, #738),
+# built from SebType's source by linux/build.sh. Built from this checkout, not taken from a release (#421):
+# a tree under test must run its own code. Run from the RPM, setup comes with the release's package, which
+# the release's install or update installed.
 sebtype_now=$(installed sebtype) sebtype_want=$SEBTYPE_VERSION-$SEBTYPE_RPM_RELEASE sebtype_coming=0
 if ((checkout)) && [[ $sebtype_now != "$sebtype_want" ]] && { ((!dry)) || sebtype_coming=1; } &&
-  change "install SebType's input method $sebtype_want, which hosts Chinese and Mozc (asks before using sudo)"; then
+  change "install SebType's input method $sebtype_want, which hosts Chinese and Japanese (asks before using sudo)"; then
   read -rp "Build SebType's input method if needed and install it with 'sudo dnf install'? [y/N] " answer || answer=
   if [[ $answer == [yY]* ]]; then
     key=$(sebtype_key); rpm=$(sebtype_rpm "$key")
@@ -1019,60 +1019,8 @@ for spec in "clipboard TriggerKey" "unicode TriggerKey DirectUnicodeMode" "quick
   fi
 done
 
-# 9. Japanese: a Shift tap toggles あ and direct English, and Alt+` あ and ア (Decisions #2, menu hotkeys),
-# in Mozc's own keymap, as before SebType's input method (#190), which now takes both keys itself: its
-# Shift tap is a Shift released with no other key pressed since, so Shift+letter (Mozc's English run) and
-# Shift in shortcuts never match it. Alt+` is Mozc's InputModeSwitchKanaType, which SebType's build
-# (engines/mozc) makes a two-way switch.
-# Mozc keeps a custom keymap only as a whole table, so mozc-keymap.tsv is Mozc's MS-IME keymap plus
-# Shift lines for each state and Alt+` (F6–F10 and Space stay as they are). It goes into Mozc's binary config, config1.db (a mozc.config.Config
-# protobuf): session_keymap (field 41) = CUSTOM (0) and custom_keymap_table (field 42), other settings
-# kept. Mozc reads it at start, so a running Fcitx5 is asked to restart SebType's Mozc (it saves, closes and
-# starts again at the next key).
-# Mozc's profile by Mozc's own rule, as the input method and the Configurator use it (#274).
-mozc_db=$config/mozc/config1.db
-[[ -d $HOME/.mozc ]] && mozc_db=$HOME/.mozc/config1.db
-mozc_want=$(python3 - "$mozc_db" "$here/mozc-keymap.tsv" <<'PY' | base64 -w0
-import sys
-
-def varint(b, i):
-    n = shift = 0
-    while True:
-        c = b[i]; i += 1; n |= (c & 0x7F) << shift; shift += 7
-        if c < 0x80: return n, i
-
-def enc(n):
-    out = bytearray()
-    while True:
-        out.append(n & 0x7F | (0x80 if n > 0x7F else 0)); n >>= 7
-        if not n: return bytes(out)
-
-try: data = open(sys.argv[1], 'rb').read()
-except FileNotFoundError: data = b''
-table = open(sys.argv[2], 'rb').read()
-before, after, i = b'', b'', 0
-while i < len(data):  # copy every field but 41 and 42, in place
-    start = i; key, i = varint(data, i); wire = key & 7
-    if wire == 0: _, i = varint(data, i)
-    elif wire == 1: i += 8
-    elif wire == 2: n, i = varint(data, i); i += n
-    elif wire == 5: i += 4
-    else: sys.exit(f'{sys.argv[1]}: unexpected protobuf wire type {wire}')
-    if key >> 3 < 41: before += data[start:i]
-    elif key >> 3 > 42: after += data[start:i]
-sys.stdout.buffer.write(before + enc(41 << 3) + enc(0) + enc(42 << 3 | 2) + enc(len(table)) + table + after)
-PY
-)
-if [[ $(base64 -w0 "$mozc_db" 2>/dev/null) != "$mozc_want" ]] &&
-  change "set Mozc's keymap to MS-IME plus Shift tap for あ ⇄ English and Alt+\` for あ ⇄ ア in $mozc_db (backup in $backup)"; then
-  [[ -f $mozc_db ]] && save "$mozc_db"
-  mkdir -p "${mozc_db%/*}"; base64 -d <<<"$mozc_want" > "$mozc_db"
-  busctl --user status org.fcitx.Fcitx5 >/dev/null 2>&1 &&
-    { busctl --user call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 SetConfig sv fcitx://config/addon/sebtype/mozc s '' || true; }
-fi
-
-# 10. Plasma binds Alt+` (and Meta+`) to "Walk Through Windows of Current Application", so Mozc would
-# never see Alt+`. The action keeps Meta+`.
+# 10. Plasma binds Alt+` (and Meta+`) to "Walk Through Windows of Current Application", so SebType would
+# never see Alt+` (あ ⇄ ア). The action keeps Meta+`.
 kga() { busctl --user call org.kde.kglobalaccel /kglobalaccel org.kde.KGlobalAccel "$@"; }
 walk=(kwin "Walk Through Windows of Current Application" KWin "Walk Through Windows of Current Application")
 alt_grave=$((0x08000000 | 0x60)) meta_grave=$((0x10000000 | 0x60))  # Qt::AltModifier/MetaModifier | Qt::Key_QuoteLeft
@@ -1154,7 +1102,7 @@ Comment[zh_CN]=SebType 输入法设置：语言、候选窗、隐私和备份
 Exec=$app_bin
 Icon=sebtype-configurator
 Categories=Settings;
-Keywords=SebType;IME;input method;Pinyin;Wubi;Mozc;Fcitx;输入法;
+Keywords=SebType;IME;input method;Pinyin;Wubi;Japanese;Fcitx;输入法;
 StartupWMClass=sebtype-configurator"
 # Unset where there is nothing to rebuild from: a failed $(...) in an assignment would end setup (set -e).
 stale=; ((checkout)) && [[ -x $built ]] && stale=$(find "$src_app" -path "$src_app/target" -prune -o -type f -newer "$built" -print -quit)
@@ -1176,9 +1124,9 @@ if [[ ! -x $built || -n $stale ]] || ! cmp -s "$built" "$app_bin" || [[ $(cat "$
     fi
   fi
 fi
-# One-time migration on install/upgrade: migrates legacy Rime learned words, My words, and settings into
-# ~/.local/share/sebtype/chinese + sebtype.conf (#564), moves old learning-off flags to sebtype.conf (#374),
-# and refreshes Picnic theme files (#695).
+# One-time migration on install/upgrade: migrates legacy Rime & Mozc learned words, My words, and settings
+# into ~/.local/share/sebtype/{chinese,japanese} + sebtype.conf (#564, #565), moves old learning-off flags
+# to sebtype.conf (#374), and refreshes Picnic theme files (#695).
 if ((!dry)) && [[ -x $app_bin ]]; then
   "$app_bin" --migrate || warn "SebType Configurator couldn't migrate settings; it tries again when it starts"
 fi

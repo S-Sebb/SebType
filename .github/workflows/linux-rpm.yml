@@ -1,6 +1,6 @@
 # SebType's Linux installer for each release (#421, #427): SebType-setup-<version>-linux-x86_64.sh, a
 # self-extracting installer packing sebtype-<version>-<release>.x86_64.rpm (the input method with SebType's
-# zero-GPL Chinese Pinyin/Wubi 86 engines, Mozc, the Configurator, and setup's user part), built by
+# zero-GPL Chinese Pinyin/Wubi 86 and Japanese engines, the Configurator, and setup's user part), built by
 # linux/build.sh and linux/build-installer.sh in the pinned Fedora container
 # nobara-pc runs (linux/versions.sh), here with the runner to itself (tools/lib.sh). linux/test-rpms.sh
 # installs it as an update does, also over 0.2.0, in parallel jobs. The run's artifact "sebtype-linux-setup"
@@ -12,13 +12,12 @@ on:
   workflow_dispatch:
   pull_request:
     paths: &paths
-      # linux/versions.sh's SEBTYPE_SOURCES and SEBTYPE_MOZC
+      # linux/versions.sh's SEBTYPE_SOURCES
       - VERSION
       - core/**
       - linux/**
       - pc/icons/**
       - pc/linux/setup-ime.sh
-      - pc/linux/mozc-keymap.tsv
       - pc/configurator/**
       - sync-server/sebtype_sync.py
       - android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
@@ -27,12 +26,12 @@ on:
       - data/chinese/LICENSE
       - data/wubi/wb86.dict
       - data/wubi/LICENSE
-      - engines/mozc/**
+      - data/japanese/ja.dict
+      - data/japanese/LICENSE
+      - data/japanese/SOURCE.txt
       - android/native/src/main/assets/licenses/**
       - engines/sebtype-lm/**
       - tools/lib.sh
-      - tools/mozc-bazel.sh
-      - tools/mozc-downloads.tsv
       - .github/workflows/linux-rpm.yml
   push:
     branches: [main]
@@ -52,7 +51,6 @@ jobs:
       setup: ${{ steps.inputs.outputs.setup }}
     env:
       WORK: /home/runner/scratch/SebType/cache/mozc/work
-      DOWNLOADS: /home/runner/scratch/SebType/cache/mozc-android
     steps:
       - uses: actions/checkout@v4
       - id: inputs
@@ -62,7 +60,6 @@ jobs:
             echo "rpm=$SEBTYPE_RPM"
             echo "setup=$SEBTYPE_LINUX_SETUP"
             echo "builder_hash=$(sebtype_builder_hash)"
-            echo "mozc_hash=$(sebtype_mozc_hash)"
             echo "deps_hash=$(sebtype_deps_hash)"
             echo "llama_hash=$(sebtype_llama_hash)"
             echo "configurator_hash=$(sebtype_configurator_hash)"
@@ -85,14 +82,9 @@ jobs:
           rm -f "$RUNNER_TEMP/builder-image.tar"
           echo "Loaded builder image in $((SECONDS - t)) s"
 
-      # Small immutable component outputs (~80 MiB total across all 5), each keyed solely on its own inputs.
+      # Small immutable component outputs (~30 MiB total across all 4), each keyed solely on its own inputs.
       # Unchanged components hit main's cache immediately (no save); changed components save their small output
       # so follow-up commits on the same PR reuse them without bloating the quota.
-      - uses: actions/cache@v4
-        id: mozc
-        with:
-          path: ${{ env.WORK }}/components/mozc/${{ steps.inputs.outputs.mozc_hash }}
-          key: linux-mozc-lib-${{ steps.inputs.outputs.mozc_hash }}
       - uses: actions/cache@v4
         id: deps
         with:
@@ -115,21 +107,6 @@ jobs:
           key: linux-configurator-license-${{ steps.inputs.outputs.configurator_license_hash }}
 
       # Heavy build-only caches: restored only when their component misses, saved only on non-PR runs.
-      # Mozc Bazel downloads and disk cache (keyed on Mozc inputs only, not the whole repo).
-      - uses: actions/cache/restore@v4
-        id: mozc-downloads
-        if: steps.mozc.outputs.cache-hit != 'true'
-        with:
-          path: ${{ env.DOWNLOADS }}
-          key: mozc-downloads-${{ hashFiles('tools/mozc-downloads.tsv') }}
-      - uses: actions/cache/restore@v4
-        id: mozc-bazel
-        if: steps.mozc.outputs.cache-hit != 'true'
-        with:
-          path: ${{ env.WORK }}/bazel/disk-cache
-          key: mozc-linux-bazel-${{ steps.inputs.outputs.mozc_hash }}
-          restore-keys: mozc-linux-bazel-
-
       # Configurator Cargo registry + compiled dependency target dir (for fast VERSION bumps and Rust edits).
       - uses: actions/cache/restore@v4
         id: configurator-deps
@@ -143,7 +120,6 @@ jobs:
 
       - name: Build
         run: |
-          touch "$RUNNER_TEMP/start"
           # The spec's log starts only in the container: a failure before it (a download, the builder image) said
           # what failed above.
           rpm=$(linux/build.sh) || { tail -50 "$WORK/sebtype-build.log" 2>/dev/null ||
@@ -151,11 +127,6 @@ jobs:
           mkdir -p out
           cp "$rpm" "out/${{ steps.inputs.outputs.rpm }}"
           linux/build-installer.sh out "out/${{ steps.inputs.outputs.setup }}"
-          # Prune Bazel disk cache entries untouched by this build before saving on non-PR runs.
-          if [[ "${{ steps.mozc.outputs.cache-hit }}" != "true" && -d "$WORK/bazel/disk-cache" ]]; then
-            old=$(find "$WORK/bazel/disk-cache" -type f ! -newer "$RUNNER_TEMP/start" -print -delete | wc -l)
-            echo "Bazel cache: dropped $old unused entries, kept $(du -sh "$WORK/bazel/disk-cache" | cut -f1)"
-          fi
           # Prune ephemeral Cargo target outputs before saving configurator-deps on non-PR runs.
           if [[ "${{ github.event_name }}" != "pull_request" && -d "$WORK/configurator-target" ]]; then
             rm -rf "$WORK/configurator-target/release/incremental" \
@@ -176,16 +147,6 @@ jobs:
       - name: Clean exported builder image
         if: github.event_name != 'pull_request' && steps.builder-image.outputs.cache-hit != 'true'
         run: rm -f "$RUNNER_TEMP/builder-image.tar"
-      - uses: actions/cache/save@v4
-        if: github.event_name != 'pull_request' && steps.mozc.outputs.cache-hit != 'true' && steps.mozc-downloads.outputs.cache-hit != 'true'
-        with:
-          path: ${{ env.DOWNLOADS }}
-          key: mozc-downloads-${{ hashFiles('tools/mozc-downloads.tsv') }}
-      - uses: actions/cache/save@v4
-        if: github.event_name != 'pull_request' && steps.mozc.outputs.cache-hit != 'true' && steps.mozc-bazel.outputs.cache-hit != 'true'
-        with:
-          path: ${{ env.WORK }}/bazel/disk-cache
-          key: mozc-linux-bazel-${{ steps.inputs.outputs.mozc_hash }}
       - uses: actions/cache/save@v4
         if: github.event_name != 'pull_request' && (steps.configurator.outputs.cache-hit != 'true' || steps.configurator-license.outputs.cache-hit != 'true') && steps.configurator-deps.outputs.cache-hit != 'true'
         with:

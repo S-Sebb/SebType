@@ -52,11 +52,11 @@ class SebTypeEngine final : public fcitx::InputMethodEngineV2 {
   std::string subMode(const fcitx::InputMethodEntry &, fcitx::InputContext &) override;
   // Rereads SebType's settings (languages, Chinese scheme/options, candidates, learning).
   void reloadConfig() override;
-  // Saves learned words (Pinyin/Wubi WAL compaction, Mozc sync).
+  // Saves learned words (Pinyin/Wubi/Japanese WAL compaction).
   void save() override;
-  // fcitx://config/addon/sebtype/deploy: reloads Chinese user store and Mozc's page size; .../mozc: Mozc
-  // starts again with the files the Configurator or setup changed (its settings, dictionaries and learned
-  // words); .../deploy-when-idle and .../mozc-when-idle: the same once typing is idle, for a sync (#373).
+  // fcitx://config/addon/sebtype/deploy: reloads user stores; .../japanese (and legacy .../mozc):
+  // reloads Japanese user store (ja_my_words.tsv and synced learned files); ...-when-idle: the same
+  // once typing is idle, for a sync (#373).
   void setSubConfig(const std::string &path, const fcitx::RawConfig &) override;
 
   fcitx::Instance *instance() { return instance_; }
@@ -72,8 +72,8 @@ class SebTypeEngine final : public fcitx::InputMethodEngineV2 {
  private:
   fcitx::InputMethodEntry entry() const;
   std::unique_ptr<Engine> makeEngine(Lang lang);
-  // The Chinese model's list for what is typed came (on its worker; this runs in Fcitx5's loop).
-  void modelReady();
+  // The Chinese or Japanese model's list for what is typed came (on its worker; this runs in Fcitx5's loop).
+  void modelReady(Lang lang);
   // Tells the core whether what is typed in ic may be learned.
   void followField(fcitx::InputContext *ic);
   // Whether what is typed shows in Fcitx5's panel, over the candidates, rather than in the app's text: 中文's

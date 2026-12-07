@@ -290,8 +290,155 @@ fn deploy_if_pending(flag: &Path, deploy: impl FnOnce() -> io::Result<()>) -> io
     Ok(())
 }
 
-/// One sync, as the phone's: the other devices' changes come down, SebType's Chinese store merges
-/// them and exports this PC's own snapshot, and that goes up with the Japanese dictionary.
+/// One sync on Linux: other devices' changes come down via `sync-bridge`, SebType's native Chinese
+/// (`zh_dir`) and Japanese (`ja_dir`) stores merge them and export this PC's own snapshots in the
+/// wire format compatible with v0.3.x Windows & Android peers (`rime_ice.userdb.txt`,
+/// `zh_my_words.userdb.txt`, `mozc_dictionary.txt`, `mozc_learned.txt`).
+#[cfg(target_os = "linux")]
+fn sync_with(s: &Sync) -> Result<(), Failed> {
+    let zh_dir = platform::zh_dir();
+    let ja_dir = platform::ja_dir();
+    let bridge = platform::sync_bridge_dir();
+    let bridge_mozc = bridge.join("mozc");
+    let bridge_mozc_db = bridge_mozc.join("user_dictionary.db");
+    let legacy_rime = platform::rime_dir();
+    let legacy_mozc = platform::mozc_dir();
+    let args = [
+        "--rime-dir".as_ref(),
+        bridge.as_os_str(),
+        "--mozc-db".as_ref(),
+        bridge_mozc_db.as_os_str(),
+    ];
+    let pull = [&["pull".as_ref()], &args[..]].concat();
+    let bridge_phrases = bridge.join(rime::PHRASES);
+    let zh_flag = dir().join("rime-deploy-pending");
+    let ja_flag = dir().join("ja-reload-pending");
+    let (own_id, pulled) = words_locked(|| {
+        let own_id = rime::prepare_sync_bridge(&bridge, &zh_dir, &legacy_rime)
+            .map_err(|_| Failed::Offline)?;
+        fs::create_dir_all(&bridge_mozc).map_err(|_| Failed::Offline)?;
+        // Seed mozc_learned.own so sebtype_sync.py never pulls back this device's own older records.
+        let bridge_own = bridge_mozc.join(mozc::MOZC_LEARNED_OWN);
+        if !bridge_own.exists() {
+            for candidate in [
+                ja_dir.join(mozc::MOZC_LEARNED_OWN),
+                legacy_mozc.join(mozc::MOZC_LEARNED_OWN),
+            ] {
+                if candidate.is_file() {
+                    if let Ok(bytes) = fs::read(&candidate) {
+                        let _ = crate::write_file(&bridge_own, bytes);
+                        break;
+                    }
+                }
+            }
+        }
+        let local_zh_words = rime::store_words(&zh_dir);
+        rime::save_words(&bridge, &local_zh_words).map_err(|_| Failed::Offline)?;
+        if ja_dir.join(mozc::JA_MY_WORDS).exists() || bridge_mozc_db.exists() {
+            let local_ja_words = mozc::store_words(&ja_dir);
+            mozc::save_words(&bridge_mozc, &local_ja_words).map_err(|_| Failed::Offline)?;
+        }
+        let zh_before = fs::read(&bridge_phrases).ok();
+        let ja_db_before = fs::read(&bridge_mozc_db).ok();
+        let pulled = client(s, &pull);
+        let mut zh_changed = false;
+        let mut ja_changed = false;
+        if fs::read(&bridge_phrases).ok() != zh_before {
+            let merged_words = rime::words(&bridge);
+            rime::save_store_words(&zh_dir, &merged_words).map_err(|_| Failed::Offline)?;
+            zh_changed = true;
+        }
+        if fs::read(&bridge_mozc_db).ok() != ja_db_before {
+            let merged_ja = mozc::words(&bridge_mozc).map_err(|_| Failed::Offline)?;
+            mozc::save_store_words(&ja_dir, &merged_ja).map_err(|_| Failed::Offline)?;
+            ja_changed = true;
+        }
+        // Mirror other devices' pulled Chinese snapshots into zh_dir/sync/<dev>/ for PinyinStore::reload().
+        if let Ok(devs) = fs::read_dir(bridge.join("sync")) {
+            for dev in devs.flatten() {
+                let dp = dev.path();
+                if !dp.is_dir() {
+                    continue;
+                }
+                let dev_name = dp.file_name().unwrap_or_default().to_string_lossy().to_string();
+                if dev_name.is_empty() || dev_name == own_id {
+                    continue;
+                }
+                let src = dp.join("rime_ice.userdb.txt");
+                if src.is_file() {
+                    if let Ok(bytes) = fs::read(&src) {
+                        let dst = zh_dir.join("sync").join(&dev_name).join("rime_ice.userdb.txt");
+                        if crate::write_file(&dst, bytes).map_err(|_| Failed::Offline)? {
+                            zh_changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        // Mirror other devices' pulled Japanese learned snapshots into ja_dir/mozc_learned/<dev>.txt.
+        for (fname, bytes) in mozc::others_learned(&bridge_mozc) {
+            let dev_name = Path::new(&fname)
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy();
+            if dev_name.is_empty() || dev_name == own_id.as_str() {
+                continue;
+            }
+            let dst = ja_dir.join("mozc_learned").join(&fname);
+            if crate::write_file(&dst, bytes).map_err(|_| Failed::Offline)? {
+                ja_changed = true;
+            }
+        }
+        if zh_changed {
+            fs::write(&zh_flag, "").map_err(|_| Failed::Offline)?;
+        }
+        if ja_changed {
+            fs::write(&ja_flag, "").map_err(|_| Failed::Offline)?;
+        }
+        Ok::<_, Failed>((own_id, pulled))
+    })
+    .map_err(|_| Failed::Offline)??;
+    deploy_if_pending(&ja_flag, platform::restart_mozc_when_idle).map_err(|_| Failed::Offline)?;
+    deploy_if_pending(&zh_flag, platform::redeploy_rime_when_idle).map_err(|_| Failed::Offline)?;
+    pulled?;
+    let own_sync = bridge.join("sync").join(&own_id);
+    platform::sync_rime(&own_sync).map_err(|_| Failed::Offline)?;
+    words_locked(|| {
+        let local_zh_words = rime::store_words(&zh_dir);
+        rime::save_words(&bridge, &local_zh_words).map_err(|_| Failed::Offline)?;
+        let entries = rime::read_store_learned(&zh_dir);
+        let snap = rime::export_learned_as_rime_userdb(&own_id, &entries);
+        crate::write_file(&own_sync.join("rime_ice.userdb.txt"), snap)
+            .map_err(|_| Failed::Offline)?;
+
+        if ja_dir.join(mozc::JA_MY_WORDS).exists() || bridge_mozc_db.exists() {
+            let local_ja_words = mozc::store_words(&ja_dir);
+            mozc::save_words(&bridge_mozc, &local_ja_words).map_err(|_| Failed::Offline)?;
+        }
+        if let Some(ja_learned_txt) =
+            mozc::export_learned_as_mozc_txt(&ja_dir).map_err(|_| Failed::Offline)?
+        {
+            crate::write_file(&bridge_mozc.join("mozc_learned.txt"), ja_learned_txt)
+                .map_err(|_| Failed::Offline)?;
+        }
+        Ok::<_, Failed>(())
+    })
+    .map_err(|_| Failed::Offline)??;
+    let push = [&["push".as_ref()], &args[..]].concat();
+    client(s, &push)?;
+    let bridge_own = bridge_mozc.join(mozc::MOZC_LEARNED_OWN);
+    if bridge_own.is_file() {
+        if let Ok(bytes) = fs::read(&bridge_own) {
+            let _ = crate::write_file(&ja_dir.join(mozc::MOZC_LEARNED_OWN), bytes);
+        }
+    }
+    Ok(())
+}
+
+/// One sync on Windows (native Chinese store + Mozc until Stage 4d): other devices' changes come
+/// down, SebType's Chinese store merges them and exports this PC's own snapshot, and that goes up
+/// with the Japanese dictionary.
+#[cfg(windows)]
 fn sync_with(s: &Sync, _rime_dir: &Path, mozc_db: Option<&Path>) -> Result<(), Failed> {
     let zh_dir = platform::zh_dir();
     let bridge = platform::sync_bridge_dir();
@@ -394,9 +541,15 @@ pub fn run(before_removal: bool) -> Result<Sync, Sync> {
         Ok(None) => return Ok(load()),
         started => started.ok().flatten().unwrap_or_default(),
     };
-    let mozc_db = platform::mozc_dir().join("user_dictionary.db");
-    let mozc_db = platform::mozc_dir().is_dir().then_some(mozc_db.as_path());
-    s.status = match sync_with(&s, &platform::rime_dir(), mozc_db) {
+    #[cfg(target_os = "linux")]
+    let result = sync_with(&s);
+    #[cfg(windows)]
+    let result = {
+        let mozc_db = platform::mozc_dir().join("user_dictionary.db");
+        let mozc_db = platform::mozc_dir().is_dir().then_some(mozc_db.as_path());
+        sync_with(&s, &platform::rime_dir(), mozc_db)
+    };
+    s.status = match result {
         Ok(()) => {
             s.at = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -523,14 +676,14 @@ mod tests {
             rime::format_learned_tsv(&[pc_entry]),
         )
         .unwrap();
-        let mozc_dir = platform::mozc_dir();
+        let ja_dir = platform::ja_dir();
         let pc_ja = mozc::Word {
             reading: "もふてすと".into(),
             word: "モフ試験語".into(),
             pos: 0,
             ..Default::default()
         };
-        mozc::save_words(&mozc_dir, &[pc_ja]).unwrap();
+        mozc::save_store_words(&ja_dir, &[pc_ja]).unwrap();
         let pc_zh = rime::Word {
             word: "莫噗试词".into(),
             pinyin: "mopushici".into(),
@@ -580,11 +733,10 @@ mod tests {
             "PinyinStore got the phone's learned word"
         );
         assert!(
-            mozc::words(&mozc_dir)
-                .unwrap()
+            mozc::store_words(&ja_dir)
                 .iter()
                 .any(|w| w.word == "プルモ試験語"),
-            "Mozc got the phone's word, in My words (#273)"
+            "Japanese My words got the phone's word (#273)"
         );
         assert!(
             rime::store_words(&zh_dir).iter().any(|w| w.word == "普噜莫词"),

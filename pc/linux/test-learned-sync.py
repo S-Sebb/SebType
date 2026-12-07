@@ -22,8 +22,7 @@ out, tests, app = sys.argv[1:4]
 server, user, password = (
     os.environ[f"SEBTYPE_TEST_SYNC_{n}"] for n in ("SERVER", "USER", "PASSWORD")
 )
-mozc = f"{os.environ['XDG_CONFIG_HOME']}/mozc"
-own = f"{mozc}/mozc_learned.txt"
+ja_dir = f"{os.environ['XDG_DATA_HOME']}/sebtype/japanese"
 PHONE = "sebtype-test-phone"
 HEADER = "# SebType mozc_learned 1\n"
 failed = 0
@@ -84,16 +83,21 @@ def configurator(*args):
     return r.returncode == 0
 
 
+def read_own():
+    return read(f"{ja_dir}/ja_learned.tsv") + read(f"{ja_dir}/ja_learned.wal")
+
+
 def sync():
-    """The Configurator's sync; once it pulled the phone's record, Mozc restarts when typing is idle and learns it:
-    done when its copy as learned is the record."""
+    """The Configurator's sync; once it pulled the phone's record into ja_dir/mozc_learned/<phone>.txt,
+    Fcitx5 reloads the Japanese store once typing is idle (5 s)."""
     if not configurator("--sync"):
         return False
-    record = f"{mozc}/mozc_learned/{PHONE}"
-    for _ in range(120):
-        if read(record + ".txt") and read(record + ".applied") == read(record + ".txt"):
+    record = f"{ja_dir}/mozc_learned/{PHONE}.txt"
+    for _ in range(40):
+        if read(record):
+            time.sleep(6)  # Core::kIdle is 5 s
             return True
-        time.sleep(0.5)
+        time.sleep(0.25)
     return False
 
 
@@ -123,13 +127,13 @@ result(
 # This PC picks the 4th candidate for きしゃ; the phone picked 汽車 for it earlier, and 幹事 for かんじ.
 picked = f.type(KISHA + "    \n")
 again = f.type(KISHA + " \n")
-recorded = f"きしゃ\t{picked}\t" in read(own)
+recorded = f"きしゃ\t{picked}\t" in read_own()
 result(
     "pc-learns-and-records",
     picked not in ("", first[KISHA], PHONE_PICK[KISHA])
     and again == picked
     and recorded,
-    f"4th '{picked}', then first '{again}', {'in' if recorded else 'not in'} {own}",
+    f"4th '{picked}', then first '{again}', {'in' if recorded else 'not in'} {ja_dir}",
 )
 now = int(time.time())
 phone_picks(READING[KISHA], PHONE_PICK[KISHA], now - 100)
@@ -164,7 +168,7 @@ result(
 )
 
 # Learning off: a pick here is neither learned nor recorded; the phone's new pick is still learned.
-before = read(own)
+before = read_own()
 off = configurator("--learning", "off")
 picked_off = f.type(SEIKA + "   \n")
 now_seika = f.type(SEIKA + " \n")
@@ -173,8 +177,8 @@ result(
     off
     and picked_off not in ("", first[SEIKA])
     and now_seika == first[SEIKA]
-    and read(own) == before,
-    f"3rd '{picked_off}', then first '{now_seika}', record {'unchanged' if read(own) == before else 'changed'}",
+    and read_own() == before,
+    f"3rd '{picked_off}', then first '{now_seika}', record {'unchanged' if read_own() == before else 'changed'}",
 )
 phone_picks(READING[TOUKI], PHONE_PICK[TOUKI], int(time.time()) + 20)
 synced = sync()
@@ -188,7 +192,7 @@ on = configurator("--learning", "on")
 
 # A pick written as it reads, せいか over 成果 (seika's 3rd candidate, as above), is recorded too (#415 review).
 picked_kana = f.type(SEIKA + "   \n")
-recorded = f"{READING[SEIKA]}\t{READING[SEIKA]}\t" in read(own)
+recorded = f"{READING[SEIKA]}\t{READING[SEIKA]}\t" in read_own()
 result(
     "kana-pick-recorded",
     on and picked_kana == READING[SEIKA] and recorded,
@@ -198,12 +202,12 @@ result(
 # Forget: this PC's record is emptied and uploaded so; the phone's earlier picks don't come back after a sync,
 # its later one does.
 forgot = configurator("--forget", "ja")
-emptied = read(own) == HEADER
+emptied = not read_own() and os.path.isfile(f"{ja_dir}/ja_learned.forgotten")
 back = {w: f.type(w + " \n") for w in (KISHA, KANJI, TOUKI)}
 result(
     "forget-clears-record",
     on and forgot and emptied and back == {w: first[w] for w in back},
-    f"record {'empty' if emptied else repr(read(own))}, first {back}, want { ({w: first[w] for w in back}) }",
+    f"record {'empty' if emptied else repr(read_own())}, first {back}, want { ({w: first[w] for w in back}) }",
 )
 synced = sync()
 uploaded = pc_on_server()

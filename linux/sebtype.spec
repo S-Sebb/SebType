@@ -1,20 +1,18 @@
 # SebType's Linux input method (#190): one Fcitx5 add-on over SebType's core (core/, linux/), which hosts
-# SebType's own zero-GPL 中文 Pinyin (#564) and optional Wubi 86 (#738) engines (data/chinese/zh.dict,
-# data/wubi/wb86.dict), 中文's model (core/src/chinese.cpp on llama.cpp, engines/sebtype-lm/chinese.gguf, #495),
-# and Mozc for 日本語 (engines/mozc, as libsebtype-mozc.so in the add-on's process, #233).
+# SebType's own zero-GPL 中文 Pinyin (#564), optional Wubi 86 (#738), and 日本語 KanaKanjiEngine (#565)
+# (data/chinese/zh.dict, data/wubi/wb86.dict, data/japanese/ja.dict), with SebType's Chinese and Japanese
+# models (core/src/chinese.cpp, core/src/japanese_model.cpp on llama.cpp, chinese.gguf, japanese.gguf).
 # With it, what setup's user part installs into each account (#421), in %%{_libexecdir}/sebtype: setup itself
 # (sebtype-setup) and the Configurator (pc/configurator), so a PC with this package needs no checkout or build tools.
-# Static dependencies (versions.sh's SEBTYPE_DEPS: marisa, OpenCC, protobuf) are built in (#540): the package
+# Static dependencies (versions.sh's SEBTYPE_DEPS: marisa, OpenCC) are built in (#540): the package
 # needs no soname a Fedora release can drop, only glibc's, GCC's, Fcitx5's, libpng's and fontconfig's, so
 # Fedora system upgrades go through cleanly.
-# build.sh sets the version, release, Bazel and its folders (cache_root keeps the crates and cached components).
+# build.sh sets the version, release, and cache_root (which keeps the crates and cached components).
 
-# Private libraries: the add-on finds Mozc's by its RUNPATH ($ORIGIN/../sebtype), and nothing else may link it.
-%global __provides_exclude_from ^%{_libdir}/(fcitx5|sebtype)/.*\\.so$
-%global __requires_exclude ^libsebtype-mozc\\.so
+# Private add-on library: nothing else may link it.
+%global __provides_exclude_from ^%{_libdir}/fcitx5/.*\\.so$
 
 # Per-component cache hashes passed by build.sh (#727); defaults keep rpmspec queries working standalone.
-%{!?mozc_hash:%global mozc_hash dev}
 %{!?deps_hash:%global deps_hash dev}
 %{!?llama_hash:%global llama_hash dev}
 %{!?configurator_hash:%global configurator_hash dev}
@@ -25,26 +23,24 @@ Name:           sebtype
 Version:        %{sebtype_version}
 Release:        %{sebtype_release}
 Summary:        SebType: English, 中文 and 日本語 in one Fcitx5 input method
-# SebType's code Apache-2.0; the tray LGPL-2.1-or-later (Fcitx5's); core/src/mozc.cpp and Mozc BSD-3-Clause,
-# with the licences of Mozc's data and third-party code (core/README.md); zh.dict CC-BY-SA-4.0 (data/chinese/LICENSE);
-# wb86.dict LGPL-3.0-or-later (data/wubi/LICENSE); llama.cpp MIT, the Chinese model CC-BY-SA-4.0; static deps:
-# protobuf BSD-3-Clause, marisa-trie BSD-2-Clause or LGPL-2.1-or-later (taken as BSD-2-Clause), OpenCC Apache-2.0,
-# RapidJSON (in OpenCC) MIT; in Mozc's library Abseil Apache-2.0, protobuf BSD-3-Clause and utf8_range MIT;
-# the Configurator's crates their own. Zero GPL-only code or data.
-License:        MIT and LGPL-2.1-or-later and LGPL-3.0-or-later and BSD-3-Clause and (BSD-2-Clause or LGPL-2.1-or-later) and UCD and Public Domain and mecab-ipadic and MS-PL and Apache-2.0 and CC-BY-SA-4.0
+# SebType's code Apache-2.0; the tray LGPL-2.1-or-later (Fcitx5's); zh.dict CC-BY-SA-4.0 (data/chinese/LICENSE);
+# wb86.dict LGPL-3.0-or-later (data/wubi/LICENSE); ja.dict CC-BY-SA-4.0 with Apache-2.0, BSD-3-Clause,
+# mecab-ipadic, Public Domain, Unicode-3.0 upstream notices (data/japanese/LICENSE); llama.cpp MIT, the Chinese
+# and Japanese models CC-BY-SA-4.0; static deps: marisa-trie BSD-2-Clause or LGPL-2.1-or-later (taken as
+# BSD-2-Clause), OpenCC Apache-2.0, RapidJSON (in OpenCC) MIT; the Configurator's crates their own.
+# Zero GPL-only code or data.
+License:        MIT and LGPL-2.1-or-later and LGPL-3.0-or-later and BSD-3-Clause and (BSD-2-Clause or LGPL-2.1-or-later) and Unicode-3.0 and Public Domain and mecab-ipadic and Apache-2.0 and CC-BY-SA-4.0
 URL:            https://github.com/S-Sebb/SebType
 
-# versions.sh's SEBTYPE_SOURCES and engines/mozc, packed by build.sh
+# versions.sh's SEBTYPE_SOURCES, packed by build.sh
 Source0:        sebtype.tar.gz
-Source1:        mozc.tar.gz
 # llama.cpp at engines/sebtype-lm/fetch-llama.sh's pin, packed by build.sh
-Source2:        llama.tar.gz
-# versions.sh's SEBTYPE_DEPS (marisa, opencc, protobuf)
-Source3:        marisa.tar.gz
-Source4:        opencc.tar.gz
-Source5:        protobuf.tar.gz
+Source1:        llama.tar.gz
+# versions.sh's SEBTYPE_DEPS (marisa, opencc)
+Source2:        marisa.tar.gz
+Source3:        opencc.tar.gz
 # versions.sh's CARGO_ABOUT
-Source6:        cargo-about.tar.gz
+Source4:        cargo-about.tar.gz
 
 BuildRequires:  gcc-c++
 BuildRequires:  gcc
@@ -75,35 +71,34 @@ Requires:       hicolor-icon-theme
 ExcludeArch:    ppc ppc64 sparcv9 sparc64 s390x %{ix86}
 
 %description
-SebType's input method: English, Chinese (Pinyin and optional Wubi 86) and Japanese (Mozc) in one Fcitx5
+SebType's input method: English, Chinese (Pinyin and optional Wubi 86) and Japanese in one Fcitx5
 add-on, with SebType's tray menu.
 
 %prep
 t_prep=$SECONDS
 %setup -q -c -n sebtype
-mkdir -p engines
-tar -xf %{SOURCE1} && mv mozc engines/
-for f in Marisa-trie OpenCC Protobuf RapidJSON Utf8-range; do
+for f in Marisa-trie OpenCC RapidJSON; do
   cp android/native/src/main/assets/licenses/$f-LICENSE.txt "$(tr A-Z a-z <<<"$f")-LICENSE"
 done
 cp data/chinese/LICENSE zh-dict-LICENSE
 cp data/wubi/LICENSE wb86-dict-LICENSE
+cp data/japanese/LICENSE ja-dict-LICENSE
+cp data/japanese/SOURCE.txt ja-dict-SOURCE.txt
 # Unpack third-party sources only for components whose cache entry in cache_root/components isn't ready.
 llama_cache=%{cache_root}/components/llama/%{llama_hash}
 if [[ ! ( -f $llama_cache/.ready && -s $llama_cache/lib/libllama.a && -s $llama_cache/lib/libggml.a \
       && -s $llama_cache/lib/libggml-cpu.a && -s $llama_cache/lib/libggml-base.a && -s $llama_cache/LICENSE ) ]]; then
-  tar -xf %{SOURCE2}
+  tar -xf %{SOURCE1}
 fi
 deps_cache=%{cache_root}/components/deps/%{deps_hash}
-if [[ ! ( -f $deps_cache/.ready && -s $deps_cache/root/lib/libprotobuf.a && -x $deps_cache/root/bin/protoc \
-      && -s $deps_cache/root/lib/libopencc.a && -s $deps_cache/root/lib/libmarisa.a ) ]]; then
-  for d in marisa opencc protobuf; do
+if [[ ! ( -f $deps_cache/.ready && -s $deps_cache/root/lib/libopencc.a && -s $deps_cache/root/lib/libmarisa.a ) ]]; then
+  for d in marisa opencc; do
     mkdir -p "deps/$d" && tar -C "deps/$d" --no-same-owner --strip-components=1 -xf "%{_sourcedir}/$d.tar.gz"
   done
 fi
 cfg_lic_cache=%{cache_root}/components/configurator-license/%{configurator_license_hash}
 if [[ ! ( -f $cfg_lic_cache/.ready && -s $cfg_lic_cache/configurator-crates-LICENSE ) ]]; then
-  mkdir cargo-about && tar -C cargo-about --no-same-owner --strip-components=1 -xf %{SOURCE6}
+  mkdir cargo-about && tar -C cargo-about --no-same-owner --strip-components=1 -xf %{SOURCE4}
 fi
 echo "phase prep: $((SECONDS - t_prep)) s" | tee -a "%{timings_log}"
 
@@ -120,42 +115,12 @@ publish_component() {
   fi
 }
 
-# 1. Mozc as a library, with Bazel (its caches are kept between builds), before the add-on that links it.
-# Bazel downloads nothing: build.sh fetched it and all it needs, capped, into mozc_downloads (#361).
-# --- recipe: mozc ---
-t=$SECONDS
-mozc_cache=%{cache_root}/components/mozc/%{mozc_hash}
-if [[ -f $mozc_cache/.ready && -s $mozc_cache/libsebtype-mozc.so && -s $mozc_cache/abseil-LICENSE ]]; then
-  touch -c "$mozc_cache/.ready"
-  install -pm 755 "$mozc_cache/libsebtype-mozc.so" libsebtype-mozc.so
-  cp "$mozc_cache/abseil-LICENSE" abseil-LICENSE
-  record_phase mozc $((SECONDS - t)) cached
-else
-  pushd engines/mozc/src
-  %{bazel} --output_user_root=%{bazel_root} build --disk_cache=%{bazel_root}/disk-cache \
-    --registry=file://%{mozc_downloads}/registry --repository_cache=%{mozc_downloads}/repos \
-    --repository_disable_download --jobs=%{_smp_build_ncpus} --show_progress_rate_limit=60 \
-    -c opt --config oss_linux --config release_build //sebtype:libsebtype-mozc.so
-  install -pm 755 bazel-bin/sebtype/libsebtype-mozc.so ../../../libsebtype-mozc.so
-  # Abseil is in it too (its protobuf and utf8_range have the licences above).
-  cp "$(%{bazel} --output_user_root=%{bazel_root} info output_base)/external/abseil-cpp+/LICENSE" ../../../abseil-LICENSE
-  popd
-  mkdir -p "$(dirname "$mozc_cache")"
-  tmp=$(mktemp -d "$(dirname "$mozc_cache")/.tmp.%{mozc_hash}.XXXXXX")
-  install -pm 755 libsebtype-mozc.so "$tmp/libsebtype-mozc.so"
-  cp abseil-LICENSE "$tmp/abseil-LICENSE"
-  publish_component "$tmp" "$mozc_cache"
-  record_phase mozc $((SECONDS - t)) built
-fi
-# --- end: mozc ---
-
-# 2. SEBTYPE_DEPS (marisa, OpenCC, protobuf), static and position-independent, into a cached prefix for the add-on
+# 1. SEBTYPE_DEPS (marisa, OpenCC), static and position-independent, into a cached prefix for the add-on
 # (linux/CMakeLists.txt). Their own policies predate CMake 4; OpenCC takes marisa from there without DartsDict.
 # --- recipe: deps ---
 t=$SECONDS
 deps_cache=%{cache_root}/components/deps/%{deps_hash}
-if [[ -f $deps_cache/.ready && -s $deps_cache/root/lib/libprotobuf.a && -x $deps_cache/root/bin/protoc \
-      && -s $deps_cache/root/lib/libopencc.a && -s $deps_cache/root/lib/libmarisa.a ]]; then
+if [[ -f $deps_cache/.ready && -s $deps_cache/root/lib/libopencc.a && -s $deps_cache/root/lib/libmarisa.a ]]; then
   touch -c "$deps_cache/.ready"
   root=$deps_cache/root
   record_phase SEBTYPE_DEPS $((SECONDS - t)) cached
@@ -165,7 +130,6 @@ else
   root=$tmp/root
   mkdir -p "$root"/{bin,include,lib,share}
   ncpus=%{_smp_build_ncpus}
-  half_jobs=$(( (ncpus + 1) / 2 ))
   build_dep() {
     local jobs=$1 d=$2; shift 2
     cmake -S "deps/$d" -B "deps/build/$d" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$root" \
@@ -174,12 +138,7 @@ else
       -DCMAKE_EXE_LINKER_FLAGS="-L$root/lib" "$@" >/dev/null &&
       ninja -C "deps/build/$d" -j "$jobs" install || { echo "build_dep $d failed" >&2; return 1; }
   }
-  # Wave 1: marisa (required by opencc) and protobuf in parallel.
-  pids=()
-  build_dep "$half_jobs" marisa -DENABLE_TOOLS=OFF & pids+=($!)
-  build_dep "$half_jobs" protobuf -Dprotobuf_BUILD_TESTS=OFF -Dprotobuf_WITH_ZLIB=OFF -Dprotobuf_BUILD_SHARED_LIBS=OFF & pids+=($!)
-  rc=0; for p in "${pids[@]}"; do wait "$p" || rc=1; done; ((rc == 0)) || exit 1
-  # Wave 2: opencc with all cores.
+  build_dep "$ncpus" marisa -DENABLE_TOOLS=OFF
   build_dep "$ncpus" opencc -DENABLE_DARTS=OFF -DUSE_SYSTEM_MARISA=ON -DLIBMARISA="$root/lib/libmarisa.a"
   publish_component "$tmp" "$deps_cache"
   root=$deps_cache/root
@@ -187,7 +146,7 @@ else
 fi
 # --- end: deps ---
 
-# 3. llama.cpp static libs (AVX2/FMA/F16C, GGML_NATIVE=OFF) for SebType's Chinese model (#495).
+# 2. llama.cpp static libs (AVX2/FMA/F16C, GGML_NATIVE=OFF) for SebType's Chinese and Japanese models (#495, #565).
 # --- recipe: llama ---
 t=$SECONDS
 llama_cache=%{cache_root}/components/llama/%{llama_hash}
@@ -216,11 +175,11 @@ else
 fi
 # --- end: llama ---
 
-# 4. SebType core + Fcitx5 add-on + unit tests (Pinyin + Wubi 86 + Mozc + Chinese model, zero librime).
+# 3. SebType core + Fcitx5 add-on + unit tests (Pinyin + Wubi 86 + Japanese + Chinese/Japanese models; zero librime/Mozc).
 t=$SECONDS
 cmake -S linux -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=%{_prefix} \
-  -DCMAKE_INSTALL_LIBDIR=%{_lib} -DSEBTYPE_MOZC_LIB="$PWD/libsebtype-mozc.so" \
-  -DSEBTYPE_PINYIN=ON -DSEBTYPE_WUBI=ON \
+  -DCMAKE_INSTALL_LIBDIR=%{_lib} -DSEBTYPE_MOZC=OFF \
+  -DSEBTYPE_PINYIN=ON -DSEBTYPE_WUBI=ON -DSEBTYPE_JAPANESE=ON -DSEBTYPE_JAPANESE_MODEL=ON \
   -DSEBTYPE_LLAMA_DIR="$llama_cache" -DSEBTYPE_DEPS="$root"
 ninja -C build -j %{_smp_build_ncpus}
 record_phase sebtype $((SECONDS - t)) built
@@ -292,7 +251,6 @@ DESTDIR=%{buildroot} cmake --install build --component Unspecified
 # versions.sh, which in the checkout reads it from VERSION.
 d=%{buildroot}%{_libexecdir}/sebtype
 install -Dpm 755 pc/linux/setup-ime.sh $d/setup-ime.sh
-install -pm 644 pc/linux/mozc-keymap.tsv $d/
 sed 's|^SEBTYPE_VERSION=.*|SEBTYPE_VERSION=%{version}|' linux/versions.sh > $d/versions.sh
 install -pm 755 sebtype-configurator $d/
 install -pm 644 android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png $d/sebtype-configurator.png
@@ -301,16 +259,17 @@ ln -s ../libexec/sebtype/setup-ime.sh %{buildroot}%{_bindir}/sebtype-setup
 echo "phase install: $((SECONDS - t)) s" | tee -a "%{timings_log}"
 
 %files
-%license engines/mozc/LICENSE llama.cpp-LICENSE marisa-trie-LICENSE opencc-LICENSE protobuf-LICENSE
-%license rapidjson-LICENSE abseil-LICENSE utf8-range-LICENSE zh-dict-LICENSE wb86-dict-LICENSE configurator-crates-LICENSE
+%license llama.cpp-LICENSE marisa-trie-LICENSE opencc-LICENSE rapidjson-LICENSE
+%license zh-dict-LICENSE wb86-dict-LICENSE ja-dict-LICENSE ja-dict-SOURCE.txt configurator-crates-LICENSE
 %{_libdir}/fcitx5/sebtype.so
 %{_datadir}/fcitx5/addon/sebtype.conf
 %{_datadir}/sebtype/fcitx5/addon/notificationitem.conf
 %{_datadir}/sebtype/tray
 %{_datadir}/sebtype/chinese.gguf
+%{_datadir}/sebtype/japanese.gguf
 %{_datadir}/sebtype/zh.dict
 %{_datadir}/sebtype/wb86.dict
-%{_libdir}/sebtype
+%{_datadir}/sebtype/ja.dict
 %{_datadir}/icons/hicolor/*/status/sebtype-*.png
 %{_datadir}/icons/hicolor/scalable/status/sebtype-*.svg
 %{_bindir}/sebtype-setup

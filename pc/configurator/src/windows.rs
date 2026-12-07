@@ -3,7 +3,7 @@
 //! candidate window's look is sebtype.conf's [Candidates], Chinese settings its [Chinese], learning
 //! its [Learning]; the languages are the Windows user language list.
 
-use crate::{conf, rime, write_file, Candidates};
+use crate::{conf, mozc, rime, write_file, Candidates};
 use std::{
     env, fs, io,
     os::windows::process::CommandExt,
@@ -47,6 +47,9 @@ pub fn sync_bridge_dir() -> PathBuf {
 }
 pub fn zh_available() -> bool {
     true
+}
+pub fn ja_available() -> bool {
+    mozc_dir().is_dir()
 }
 pub fn mozc_dir() -> PathBuf {
     appdata("USERPROFILE").join("AppData\\LocalLow\\Mozc")
@@ -311,6 +314,40 @@ pub fn edit_zh_word(
 
 pub fn remove_zh_word(shown: &[rime::Word], i: usize) -> io::Result<bool> {
     rime::remove_store_word(&zh_dir(), shown, i)
+}
+
+// --- Japanese settings & My words (Mozc on Windows until Stage 4d) ---
+
+pub fn japanese_settings() -> mozc::Japanese {
+    mozc::load(&mozc_dir()).unwrap_or_default()
+}
+
+pub fn save_japanese_settings(j: &mozc::Japanese) -> io::Result<bool> {
+    mozc::save(&mozc_dir(), j)
+}
+
+pub fn ja_words() -> Vec<mozc::Word> {
+    mozc::words(&mozc_dir()).unwrap_or_default()
+}
+
+pub fn save_ja_words(words: &[mozc::Word]) -> io::Result<bool> {
+    mozc::save_words(&mozc_dir(), words)
+}
+
+pub fn add_ja_word(word: mozc::Word) -> io::Result<Vec<mozc::Word>> {
+    mozc::add_word(&mozc_dir(), word)
+}
+
+pub fn edit_ja_word(
+    shown: &[mozc::Word],
+    i: usize,
+    new: mozc::Word,
+) -> io::Result<Result<Vec<mozc::Word>, Vec<mozc::Word>>> {
+    mozc::edit_word(&mozc_dir(), shown, i, new)
+}
+
+pub fn remove_ja_word(shown: &[mozc::Word], i: usize) -> io::Result<bool> {
+    mozc::remove_word(&mozc_dir(), shown, i)
 }
 
 // --- Learning: sebtype.conf's [Learning], which the server reads ---

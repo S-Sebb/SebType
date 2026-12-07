@@ -87,31 +87,36 @@ def learn_digit_form(f, form):
     return False
 
 
-# SebType's Chinese store ($XDG_DATA_HOME/sebtype/chinese) with another device's synced snapshot and My words:
-# forgetting removes learned files and synced snapshots, while keeping zh_my_words.tsv and zh_my_words.userdb.txt.
+# SebType's Chinese and Japanese stores ($XDG_DATA_HOME/sebtype/{chinese,japanese}) with another device's
+# synced snapshots and My words: forgetting removes learned files and synced snapshots, while keeping My words.
 zh_dir = f"{os.environ['XDG_DATA_HOME']}/sebtype/chinese"
+ja_dir = f"{os.environ['XDG_DATA_HOME']}/sebtype/japanese"
 SNAPSHOT = "# Rime user dictionary\n#@/db_name\trime_ice\n"
 phone_snap = f"{zh_dir}/sync/phone/rime_ice.userdb.txt"
 my_words = f"{zh_dir}/zh_my_words.tsv"
 synced_my_words = f"{zh_dir}/sync/phone/zh_my_words.userdb.txt"
+ja_my_words = f"{ja_dir}/ja_my_words.tsv"
 os.makedirs(os.path.dirname(phone_snap), exist_ok=True)
+os.makedirs(ja_dir, exist_ok=True)
 with open(phone_snap, "w", encoding="utf-8") as s:
     s.write(SNAPSHOT)
 with open(my_words, "w", encoding="utf-8") as s:
     s.write("测词\tceci\n")
 with open(synced_my_words, "w", encoding="utf-8") as s:
     s.write("ceci\t测词\t名詞\t\t1000\n")
+with open(ja_my_words, "w", encoding="utf-8") as s:
+    s.write("せぶ\tSebType\t1\n")
 
 
 def sync(f):
-    """Fcitx5's save (the sync's), which flushes SebType's Chinese WAL to zh_learned.tsv."""
+    """Fcitx5's save (the sync's), which flushes SebType's Chinese and Japanese WALs."""
     f.obj("/controller").Save(dbus_interface="org.fcitx.Fcitx.Controller1")
-    wal = f"{zh_dir}/zh_learned.wal"
+    wals = (f"{zh_dir}/zh_learned.wal", f"{ja_dir}/ja_learned.wal")
     for _ in range(50):
-        if not os.path.exists(wal):
+        if not any(os.path.exists(w) for w in wals):
             return True
         time.sleep(0.1)
-    return not os.path.exists(wal)
+    return not any(os.path.exists(w) for w in wals)
 
 
 f = Fcitx(f"{out}/forget-fcitx5-first.log")
@@ -136,21 +141,17 @@ result(
     predicted != picked["ja"] and now == picked["ja"],
     f"きし predicted '{predicted}', after '{picked['ja']}' '{now}'",
 )
-# Still in 日本語: digits each in a width of their own, none typed twice (or the history would choose).
-base = digit_form(f, "3")
-other = {"half": "full", "full": "half"}.get(base, "?")
-learned = learn_digit_form(f, other) and digit_form(f, "5")
-result(
-    "ja-learns-character-form",
-    learned == other,
-    f"3 is {base}, then 5 is {learned} after 2 in {other} width",
-)
 
 synced = sync(f)
 result(
     "zh-flushes-learned-tsv",
     synced and os.path.exists(f"{zh_dir}/zh_learned.tsv"),
     f"zh_learned.tsv {'present' if os.path.exists(f'{zh_dir}/zh_learned.tsv') else 'missing'} in {zh_dir}",
+)
+result(
+    "ja-flushes-learned-tsv",
+    synced and os.path.exists(f"{ja_dir}/ja_learned.tsv"),
+    f"ja_learned.tsv {'present' if os.path.exists(f'{ja_dir}/ja_learned.tsv') else 'missing'} in {ja_dir}",
 )
 
 # No language, or one that learns nothing: refused and nothing forgotten, by the Configurator's --forget and
@@ -181,17 +182,19 @@ result(
 )
 
 # Both engines are open, with what they learned in memory and on disk, and another app types meanwhile.
-# This PC's record of its Mozc picks, which the sync uploads (#409): Forget empties it.
-own = f"{os.environ['XDG_CONFIG_HOME']}/mozc/mozc_learned.txt"
-LEARNED_HEADER = "# SebType mozc_learned 1\n"
+# SebType's native Japanese learned store: Forget removes ja_learned.{tsv,wal} and writes ja_learned.forgotten.
+own = f"{ja_dir}/ja_learned.tsv"
 
 
 def record():
-    try:
-        with open(own, encoding="utf-8") as r:
-            return r.read()
-    except FileNotFoundError:
-        return ""
+    out_text = ""
+    for p in (own, f"{ja_dir}/ja_learned.wal"):
+        try:
+            with open(p, encoding="utf-8") as r:
+                out_text += r.read()
+        except FileNotFoundError:
+            pass
+    return out_text
 
 
 recorded = f"\t{picked['ja']}\t" in record()
@@ -217,7 +220,11 @@ result(
 
 result(
     "ja-record-forgotten",
-    recorded and record() == LEARNED_HEADER,
+    recorded
+    and not os.path.exists(own)
+    and not os.path.exists(f"{ja_dir}/ja_learned.wal")
+    and os.path.exists(f"{ja_dir}/ja_learned.forgotten")
+    and os.path.exists(ja_my_words),
     f"'{picked['ja']}' {'in' if recorded else 'not in'} the record before, after {record()!r}",
 )
 result(
@@ -240,10 +247,6 @@ result(
     "ja-prediction-forgotten-while-typing",
     now not in ("", picked["ja"]),
     f"きし predicted '{now}', not '{picked['ja']}'",
-)
-now = digit_form(f, "6")
-result(
-    "ja-character-form-forgotten-while-typing", now == base, f"6 is {now}, want {base}"
 )
 synced = sync(f)
 now = f.language("zh") and f.type(WORDS["zh"][0])
@@ -269,18 +272,14 @@ result(
     now not in ("", picked["ja"]),
     f"きし predicted '{now}', not '{picked['ja']}'",
 )
-now = digit_form(f, "7")
-result(
-    "ja-character-form-forgotten-after-restart", now == base, f"7 is {now}, want {base}"
-)
 
 
 # What the engines learned (made up here) in folders they can't delete from: the Configurator says it failed.
 dirs = [
     f"{os.environ['XDG_DATA_HOME']}/sebtype/chinese",
-    f"{os.environ['XDG_CONFIG_HOME']}/mozc",
+    f"{os.environ['XDG_DATA_HOME']}/sebtype/japanese",
 ]
-for d, name in zip(dirs, ("zh_learned.tsv", "segment.db")):
+for d, name in zip(dirs, ("zh_learned.tsv", "ja_learned.tsv")):
     os.makedirs(d, exist_ok=True)
     with open(f"{d}/{name}", "w") as made_up:
         made_up.write("made up\n")
