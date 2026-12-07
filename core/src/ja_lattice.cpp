@@ -192,6 +192,82 @@ std::vector<std::vector<JaLattice::LatticeNode>> JaLattice::buildLattice(std::st
     }
   }
 
+  // 3b. Nasal-n + vowel disambiguation: in Japanese romaji typing, typing "nn" before a vowel
+  // (e.g. "konnichiha" -> "こんいちは", "annai" -> "あんあい", "minna" -> "みんあ") emits ん + vowel
+  // when the user intended ん + な/に/ぬ/ね/の. Emit dictionary candidates for the corrected reading
+  // with a mild penalty whenever ん is immediately followed by あ/い/う/え/お.
+  if (dict_ && dict_->valid()) {
+    auto nasalVowelToNRow = [](char32_t cp) -> char32_t {
+      switch (cp) {
+        case U'あ': return U'な';
+        case U'い': return U'に';
+        case U'う': return U'ぬ';
+        case U'え': return U'ね';
+        case U'お': return U'の';
+        default: return 0;
+      }
+    };
+    for (size_t np = 0; np + 1 < M; ++np) {
+      if (sl.cps[np] != U'ん') continue;
+      const char32_t nRow = nasalVowelToNRow(sl.cps[np + 1]);
+      if (nRow == 0) continue;
+      const uint8_t nRowId = charToKanaId(nRow);
+      const size_t minStart = np > 6 ? np - 6 : 0;
+      for (size_t s = minStart; s <= np; ++s) {
+        uint32_t cur = 0;
+        bool ok = true;
+        std::string altRead;
+        const size_t maxEnd = std::min<size_t>(M, s + 10);
+        for (size_t e = s; e < maxEnd; ++e) {
+          const char32_t cp = (e == np + 1) ? nRow : sl.cps[e];
+          const uint8_t kid = (e == np + 1) ? nRowId : sl.kanaIds[e];
+          if (kid == 0 || (cur & kTrieLeafBit)) {
+            ok = false;
+            break;
+          }
+          uint32_t nxt = 0;
+          if (!dict_->trieStep(cur, kid, nxt)) {
+            ok = false;
+            break;
+          }
+          cur = nxt;
+          appendUtf8(cp, altRead);
+          if (e >= np + 1) {
+            // Never override a span that already has an exact non-fallback dictionary entry
+            // (protects real ん+vowel words like きんえん->禁煙, てんいん->店員, げんいん->原因!).
+            bool hasExactSpan = false;
+            for (const auto &ex : byStart[s]) {
+              if (ex.end == e + 1 && !ex.isFallback) {
+                hasExactSpan = true;
+                break;
+              }
+            }
+            if (hasExactSpan) continue;
+            const auto posts = dict_->postingsFor(cur, singleScratch);
+            size_t added = 0;
+            for (uint32_t eid : posts) {
+              if (added >= 4) break;
+              const JaEntry &ent = dict_->entry(eid);
+              std::string surf = dict_->entrySurface(eid, altRead);
+              if (surf.empty()) continue;
+              LatticeNode node;
+              node.start = static_cast<uint16_t>(s);
+              node.end = static_cast<uint16_t>(e + 1);
+              node.entryId = eid;
+              node.lid = ent.lid;
+              node.rid = ent.rid;
+              node.wordCost = ent.cost + 1600;
+              node.surface = std::move(surf);
+              addNode(s, e + 1, std::move(node));
+              ++added;
+            }
+          }
+        }
+        (void)ok;
+      }
+    }
+  }
+
   // 4. Pass 2 Typo / Kana-modifier recovery (1-edit dakuten/small-kana or adjacent transposition)
   if (allowTypo && dict_ && dict_->valid() && M <= 24) {
     auto injectAltReading = [&](size_t start, size_t end, const std::vector<uint8_t> &altIds, int32_t penalty) {
@@ -228,8 +304,17 @@ std::vector<std::vector<JaLattice::LatticeNode>> JaLattice::buildLattice(std::st
     };
 
     for (size_t i = 0; i < M; ++i) {
-      const size_t maxLen = std::min<size_t>(M - i, 10);
+      const size_t maxLen = std::min<size_t>(M - i, 9);
       for (size_t len = 2; len <= maxLen; ++len) {
+        // Skip typo expansion on spans that already have a strong exact dictionary entry.
+        bool hasStrong = false;
+        for (const auto &ex : byStart[i]) {
+          if (ex.end == i + len && !ex.isFallback && ex.wordCost < 5200) {
+            hasStrong = true;
+            break;
+          }
+        }
+        if (hasStrong) continue;
         std::vector<uint8_t> alt(sl.kanaIds.begin() + static_cast<ptrdiff_t>(i),
                                  sl.kanaIds.begin() + static_cast<ptrdiff_t>(i + len));
         // 4a. Dakuten / handakuten / small-kana single-char toggle
@@ -249,6 +334,38 @@ std::vector<std::vector<JaLattice::LatticeNode>> JaLattice::buildLattice(std::st
           injectAltReading(i, i + len, alt, 2000);
           std::swap(alt[k], alt[k + 1]);
         }
+        // 4c. Accidental extra/doubled kana collapse (e.g., たあべる -> たべる, ありがっとう -> ありがとう)
+        if (len >= 3) {
+          std::vector<uint8_t> collapsed;
+          collapsed.reserve(len - 1);
+          for (size_t k = 0; k < len; ++k) {
+            const bool isDupOrVowel =
+                (k > 0 && alt[k] == alt[k - 1]) || sl.cps[i + k] == U'っ' ||
+                sl.cps[i + k] == U'あ' || sl.cps[i + k] == U'い' || sl.cps[i + k] == U'う' ||
+                sl.cps[i + k] == U'え' || sl.cps[i + k] == U'お';
+            if (!isDupOrVowel) continue;
+            collapsed.clear();
+            for (size_t m = 0; m < len; ++m)
+              if (m != k) collapsed.push_back(alt[m]);
+            injectAltReading(i, i + len, collapsed, 2200);
+          }
+        }
+        // 4d. Omitted common mora (ん, っ, ー, い, う) insertion (e.g., とうきょ -> とうきょう, にほご -> にほんご)
+        if (len >= 2 && len <= 8) {
+          static constexpr char32_t kOmitKana[] = {U'ん', U'っ', 0x30FC, U'い', U'う'};
+          std::vector<uint8_t> expanded;
+          expanded.reserve(len + 1);
+          for (char32_t ins : kOmitKana) {
+            const uint8_t insId = charToKanaId(ins);
+            for (size_t k = 1; k <= len; ++k) {
+              expanded.clear();
+              for (size_t m = 0; m < k; ++m) expanded.push_back(alt[m]);
+              expanded.push_back(insId);
+              for (size_t m = k; m < len; ++m) expanded.push_back(alt[m]);
+              injectAltReading(i, i + len, expanded, 2300);
+            }
+          }
+        }
       }
     }
   }
@@ -259,12 +376,30 @@ std::vector<std::vector<JaLattice::LatticeNode>> JaLattice::buildLattice(std::st
       size_t j = i + 1;
       while (j < M && (isAsciiDigit(sl.cps[j]) || sl.cps[j] == '.' || sl.cps[j] == ',')) ++j;
       const std::string_view run = reading.substr(sl.charOff[i], sl.charOff[j] - sl.charOff[i]);
+      const bool wholeInputDigits = (i == 0 && j == M);
+      std::string fw;
+      fw.reserve(run.size() * 3);
+      for (unsigned char ch : run) {
+        if (ch >= '0' && ch <= '9') appendUtf8(0xFF10 + (ch - '0'), fw);
+        else if (ch == '.') appendUtf8(0xFF0E, fw);
+        else if (ch == ',') appendUtf8(0xFF0C, fw);
+        else fw.push_back(static_cast<char>(ch));
+      }
+      LatticeNode fwNode;
+      fwNode.start = static_cast<uint16_t>(i);
+      fwNode.end = static_cast<uint16_t>(j);
+      fwNode.lid = numPos_;
+      fwNode.rid = numPos_;
+      fwNode.wordCost = wholeInputDigits ? 3150 : 3250;
+      fwNode.surface = std::move(fw);
+      addNode(i, j, std::move(fwNode));
+
       LatticeNode node;
       node.start = static_cast<uint16_t>(i);
       node.end = static_cast<uint16_t>(j);
       node.lid = numPos_;
       node.rid = numPos_;
-      node.wordCost = 3200;
+      node.wordCost = wholeInputDigits ? 3200 : 3150;
       node.surface = std::string(run);
       addNode(i, j, std::move(node));
       i = j;
@@ -301,8 +436,75 @@ std::vector<std::vector<JaLattice::LatticeNode>> JaLattice::buildLattice(std::st
     addNode(i, i + 1, std::move(hiraNode));
   }
 
+  // Sub-span Katakana OOV nodes for spans containing foreign loanword markers (ー, ゔ, or foreign small-kana
+  // digraphs like てぃ/でぃ/ふぁ/ふぃ/ふぇ/ふぉ/うぃ/うぇ/うぉ/じぇ/ちぇ/しぇ/どぅ/ふゅ/でゅ/てゅ).
+  // Native kanji words virtually never contain these sequences, so emitting sub-span katakana edges stops
+  // mid-sentence OOV loanwords (e.g. スイスのチューリヒで, ディフュージョン) from fragmenting into nonsense kanji.
+  auto isForeignKanaMarker = [&](size_t idx) -> bool {
+    const char32_t cp = sl.cps[idx];
+    if (cp == 0x30FC || cp == U'ゔ') return true;
+    if (cp == U'ぁ' || cp == U'ぃ' || cp == U'ぇ' || cp == U'ぉ') return true;
+    if ((cp == U'ゅ' || cp == U'ゃ' || cp == U'ょ') && idx > 0) {
+      const char32_t prev = sl.cps[idx - 1];
+      if (prev == U'ふ' || prev == U'て' || prev == U'で' || prev == U'ゔ' || prev == U'と' || prev == U'ど')
+        return true;
+    }
+    return false;
+  };
+  auto isCommonParticleChar = [](char32_t cp) -> bool {
+    return cp == U'は' || cp == U'が' || cp == U'の' || cp == U'を' || cp == U'に' || cp == U'で' ||
+           cp == U'と' || cp == U'も' || cp == U'へ' || cp == U'や';
+  };
+  {
+    std::vector<uint8_t> hasForeignPrefix(M + 1, 0);
+    for (size_t i = 0; i < M; ++i) {
+      hasForeignPrefix[i + 1] = hasForeignPrefix[i] + (isForeignKanaMarker(i) ? 1 : 0);
+    }
+    if (hasForeignPrefix[M] > 0) {
+      for (size_t i = 0; i < M; ++i) {
+        if (!isHiragana(sl.cps[i])) continue;
+        // Skip starting on a small kana, prolongation mark, or standalone particle like を/は/の/が
+        // when the next char starts a foreign span (prevents swallowing はシーグラス -> ハシーグラス).
+        if (sl.cps[i] == 0x30FC || sl.cps[i] == U'ぁ' || sl.cps[i] == U'ぃ' || sl.cps[i] == U'ぅ' ||
+            sl.cps[i] == U'ぇ' || sl.cps[i] == U'ぉ' || sl.cps[i] == U'ゃ' || sl.cps[i] == U'ゅ' ||
+            sl.cps[i] == U'ょ' || sl.cps[i] == U'っ' || sl.cps[i] == U'を')
+          continue;
+        if (i > 0 && isCommonParticleChar(sl.cps[i]) && i + 1 < M && !isForeignKanaMarker(i + 1)) continue;
+        const size_t maxEnd = std::min<size_t>(M, i + 9);
+        for (size_t j = i + 2; j <= maxEnd; ++j) {
+          if (!isHiragana(sl.cps[j - 1]) && sl.cps[j - 1] != 0x30FC) break;
+          if (hasForeignPrefix[j] == hasForeignPrefix[i]) continue;
+          // Never swallow a trailing particle right after ー (e.g. ハンガリーの -> ハンガリーノ).
+          if (j < M && isCommonParticleChar(sl.cps[j - 1]) && sl.cps[j - 2] == 0x30FC) continue;
+          if (sl.cps[j - 1] == U'を') continue;
+          // Skip if a real non-fallback dictionary entry already covers this exact span.
+          bool hasRealEntry = false;
+          for (const auto &ex : byStart[i]) {
+            if (ex.end == j && !ex.isFallback) {
+              hasRealEntry = true;
+              break;
+            }
+          }
+          if (hasRealEntry) continue;
+          const size_t len = j - i;
+          const std::string_view span = reading.substr(sl.charOff[i], sl.charOff[j] - sl.charOff[i]);
+          LatticeNode kataSub;
+          kataSub.start = static_cast<uint16_t>(i);
+          kataSub.end = static_cast<uint16_t>(j);
+          kataSub.lid = nounPos_;
+          kataSub.rid = nounPos_;
+          kataSub.wordCost = (i == 0 && j == M) ? (2100 + static_cast<int32_t>(len) * 1300)
+                                                : (3200 + static_cast<int32_t>(len) * 1850);
+          kataSub.surface = hiraganaToKatakana(span);
+          kataSub.isFallback = true;
+          addNode(i, j, std::move(kataSub));
+        }
+      }
+    }
+  }
+
   // Whole-span katakana & hiragana fallback for OOV loanwords / expressions
-  if (M >= 2 && M <= 24) {
+  if (M >= 2 && M <= 20) {
     bool allKana = true;
     for (char32_t cp : sl.cps) {
       if (!isHiragana(cp) && cp != 0x30FC) {
@@ -316,10 +518,9 @@ std::vector<std::vector<JaLattice::LatticeNode>> JaLattice::buildLattice(std::st
       kataNode.end = static_cast<uint16_t>(M);
       kataNode.lid = nounPos_;
       kataNode.rid = nounPos_;
-      // Calibrated above normal multi-morpheme dictionary paths (~1800-2600/char)
-      // and well below single-char unknown fallback (~9800/char) so OOV loanwords
-      // still form one katakana span without overriding real sentences.
-      kataNode.wordCost = 3500 + static_cast<int32_t>(M) * 3800;
+      // Calibrated so OOV loanwords (アネム, ガタラット, ニミッツ) beat multi-char nonsense kanji splits
+      // while never overriding genuine dictionary words or multi-morpheme sentences.
+      kataNode.wordCost = 2700 + static_cast<int32_t>(M) * 1850;
       kataNode.surface = hiraganaToKatakana(reading);
       kataNode.isFallback = true;
       addNode(0, M, std::move(kataNode));
@@ -329,7 +530,7 @@ std::vector<std::vector<JaLattice::LatticeNode>> JaLattice::buildLattice(std::st
       hiraWhole.end = static_cast<uint16_t>(M);
       hiraWhole.lid = nounPos_;
       hiraWhole.rid = nounPos_;
-      hiraWhole.wordCost = 3900 + static_cast<int32_t>(M) * 3900;
+      hiraWhole.wordCost = 3600 + static_cast<int32_t>(M) * 2600;
       hiraWhole.surface = std::string(reading);
       hiraWhole.isFallback = true;
       addNode(0, M, std::move(hiraWhole));
@@ -337,6 +538,26 @@ std::vector<std::vector<JaLattice::LatticeNode>> JaLattice::buildLattice(std::st
   }
 
   return byStart;
+}
+
+static bool endsWithKanji(std::string_view s) {
+  if (s.size() < 3) return false;
+  size_t i = s.size() - 1;
+  while (i > 0 && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) --i;
+  const char32_t cp = nextCodepoint(s, i);
+  return (cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0x3400 && cp <= 0x4DBF);
+}
+
+static int32_t lookupBigramSpan(std::span<const BigrTarget> bigrs, uint32_t nextId) {
+  if (bigrs.empty() || nextId == UINT32_MAX) return 0;
+  size_t lo = 0, hi = bigrs.size();
+  while (lo < hi) {
+    const size_t mid = lo + (hi - lo) / 2;
+    if (bigrs[mid].nextEntryId < nextId) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo < bigrs.size() && bigrs[lo].nextEntryId == nextId) return bigrs[lo].costDelta;
+  return 0;
 }
 
 JaLattice::ViterbiPath JaLattice::runViterbi(const std::vector<std::vector<LatticeNode>> &byStart, size_t M,
@@ -381,6 +602,7 @@ JaLattice::ViterbiPath JaLattice::runViterbi(const std::vector<std::vector<Latti
         best = node.wordCost + conn + pref;
       } else {
         const auto &inc = statesByEnd[pos];
+        const bool isStandaloneProlong = (node.surface == "\xE3\x83\xBC");
         for (size_t pi = 0; pi < inc.size(); ++pi) {
           const State &ps = inc[pi];
           const LatticeNode &pnode = byStart[ps.startPos][ps.nodeIdx];
@@ -388,6 +610,7 @@ JaLattice::ViterbiPath JaLattice::runViterbi(const std::vector<std::vector<Latti
           if (dict_ && pnode.entryId != UINT32_MAX && node.entryId != UINT32_MAX) {
             trans += dict_->bigramDelta(pnode.entryId, node.entryId);
           }
+          if (isStandaloneProlong && endsWithKanji(pnode.surface)) trans += 4000;
           const int32_t cand = ps.bestCost + trans + node.wordCost;
           if (cand < best) {
             best = cand;
@@ -455,14 +678,16 @@ std::vector<JaCandidate> JaLattice::runAStarNBest(const std::vector<std::vector<
       } else {
         int32_t best = kInfCost;
         const auto &nexts = byStart[node.end];
+        const auto bigrs = (dict_ && node.entryId != UINT32_MAX) ? dict_->bigramsForEntry(node.entryId)
+                                                                 : std::span<const BigrTarget>{};
+        const bool prevKanji = endsWithKanji(node.surface);
         for (size_t nj = 0; nj < nexts.size(); ++nj) {
           const int32_t nh = hCost[node.end][nj];
           if (nh >= kInfCost) continue;
           const LatticeNode &n2 = nexts[nj];
           int32_t trans = dict_ ? dict_->connCost(node.rid, n2.lid) : 0;
-          if (dict_ && node.entryId != UINT32_MAX && n2.entryId != UINT32_MAX) {
-            trans += dict_->bigramDelta(node.entryId, n2.entryId);
-          }
+          if (!bigrs.empty()) trans += lookupBigramSpan(bigrs, n2.entryId);
+          if (prevKanji && n2.surface == "\xE3\x83\xBC") trans += 4000;
           const int32_t cand = trans + n2.wordCost + nh;
           if (cand < best) best = cand;
         }
@@ -526,6 +751,7 @@ std::vector<JaCandidate> JaLattice::runAStarNBest(const std::vector<std::vector<
         cand.text = std::move(text);
         cand.reading = std::string(reading);
         cand.cost = cur.fCost;
+        cand.entryId = chain.back()->entryId;
         cand.lid = chain.front()->lid;
         cand.rid = chain.back()->rid;
         cand.learned = anyLearned && chain.size() == 1;
@@ -537,13 +763,15 @@ std::vector<JaCandidate> JaLattice::runAStarNBest(const std::vector<std::vector<
 
     const size_t nxtPos = node.end;
     const auto &nexts = byStart[nxtPos];
+    const auto bigrs = (dict_ && node.entryId != UINT32_MAX) ? dict_->bigramsForEntry(node.entryId)
+                                                             : std::span<const BigrTarget>{};
+    const bool prevKanji = endsWithKanji(node.surface);
     for (size_t nj = 0; nj < nexts.size(); ++nj) {
       if (hCost[nxtPos][nj] >= kInfCost) continue;
       const LatticeNode &n2 = nexts[nj];
       int32_t trans = dict_ ? dict_->connCost(node.rid, n2.lid) : 0;
-      if (dict_ && node.entryId != UINT32_MAX && n2.entryId != UINT32_MAX) {
-        trans += dict_->bigramDelta(node.entryId, n2.entryId);
-      }
+      if (!bigrs.empty()) trans += lookupBigramSpan(bigrs, n2.entryId);
+      if (prevKanji && n2.surface == "\xE3\x83\xBC") trans += 4000;
       const int32_t ng = cur.gCost + trans + n2.wordCost;
       const int32_t nf = ng + hCost[nxtPos][nj];
       if (nf < kInfCost) {
@@ -563,6 +791,7 @@ std::vector<BunsetsuSegment> JaLattice::groupBunsetsu(const std::vector<LatticeN
   cur.startChar = baseCharOffset + path[0].start;
   cur.endChar = baseCharOffset + path[0].end;
   cur.surface = path[0].surface;
+  cur.entryId = path[0].entryId;
   cur.lid = path[0].lid;
   cur.rid = path[0].rid;
   cur.cost = path[0].wordCost;
@@ -585,6 +814,7 @@ std::vector<BunsetsuSegment> JaLattice::groupBunsetsu(const std::vector<LatticeN
       cur.startChar = baseCharOffset + next.start;
       cur.endChar = baseCharOffset + next.end;
       cur.surface = next.surface;
+      cur.entryId = next.entryId;
       cur.lid = next.lid;
       cur.rid = next.rid;
       cur.cost = next.wordCost;
@@ -593,6 +823,7 @@ std::vector<BunsetsuSegment> JaLattice::groupBunsetsu(const std::vector<LatticeN
     } else {
       cur.endChar = baseCharOffset + next.end;
       cur.surface += next.surface;
+      cur.entryId = next.entryId;
       cur.rid = next.rid;
       cur.cost += next.wordCost;
       curLocalEnd = next.end;
@@ -610,21 +841,218 @@ ConversionResult JaLattice::convert(std::string_view reading, const JaStore *sto
   auto byStart = buildLattice(reading, sl, store, useHistory, /*allowTypo=*/touch_);
   ViterbiPath best = runViterbi(byStart, sl.M, 0, 0);
 
-  // Pass 2 typo recovery on PC when Pass 1 used an OOV/fallback node or looks suspect.
+  // Pass 2 typo recovery on PC when Pass 1 used an OOV/fallback node, fragmented into short scraps, or looks suspect.
   const bool hasFallback = std::any_of(best.nodes.begin(), best.nodes.end(),
                                        [](const LatticeNode &n) { return n.isFallback; });
-  if (!touch_ && sl.M >= 2 && sl.M <= 24 &&
-      (hasFallback || best.totalCost > static_cast<int32_t>(sl.M) * 2600 + 2500)) {
+  const bool fragmented = sl.M >= 3 && best.nodes.size() * 2 >= sl.M && best.totalCost > static_cast<int32_t>(sl.M) * 1400 + 1200;
+  if (!touch_ && sl.M >= 2 && sl.M <= 18 &&
+      (hasFallback || fragmented || best.totalCost > static_cast<int32_t>(sl.M) * 1750 + 1500)) {
     auto typoLattice = buildLattice(reading, sl, store, useHistory, /*allowTypo=*/true);
     ViterbiPath alt = runViterbi(typoLattice, sl.M, 0, 0);
-    if (alt.totalCost + 400 < best.totalCost) {
+    if (alt.totalCost < best.totalCost) {
       best = std::move(alt);
     }
   }
 
   out.totalCost = best.totalCost;
+  out.hasFallback = std::any_of(best.nodes.begin(), best.nodes.end(),
+                                [](const LatticeNode &n) { return n.isFallback; });
+  out.learned = best.nodes.size() == 1 && best.nodes[0].learned;
+  out.myWord = best.nodes.size() == 1 && best.nodes[0].myWord;
   out.segments = groupBunsetsu(best.nodes, sl, reading, 0);
   return out;
+}
+
+std::vector<ConversionResult> JaLattice::convertNBest(std::string_view reading, const JaStore *store, bool useHistory,
+                                                      int kBest) const {
+  std::vector<ConversionResult> results;
+  if (kBest <= 0) return results;
+  const SpanSlice sl = sliceReading(reading);
+  if (sl.M == 0) return results;
+
+  const size_t M = sl.M;
+  auto computeBackward = [&](const std::vector<std::vector<LatticeNode>> &lat) {
+    std::vector<std::vector<int32_t>> hc(M);
+    for (size_t pos = 0; pos < M; ++pos) hc[pos].assign(lat[pos].size(), kInfCost);
+    for (size_t pos = M; pos-- > 0;) {
+      for (size_t ni = 0; ni < lat[pos].size(); ++ni) {
+        const LatticeNode &node = lat[pos][ni];
+        if (node.end == M) {
+          const int32_t conn = dict_ ? dict_->connCost(node.rid, 0) : 0;
+          const int32_t suff = dict_ ? dict_->suffixPenalty(node.rid) : 0;
+          hc[pos][ni] = conn + suff;
+        } else {
+          int32_t bestH = kInfCost;
+          const auto &nexts = lat[node.end];
+          const auto bigrs = (dict_ && node.entryId != UINT32_MAX) ? dict_->bigramsForEntry(node.entryId)
+                                                                   : std::span<const BigrTarget>{};
+          const bool prevKanji = endsWithKanji(node.surface);
+          for (size_t nj = 0; nj < nexts.size(); ++nj) {
+            const int32_t nh = hc[node.end][nj];
+            if (nh >= kInfCost) continue;
+            const LatticeNode &n2 = nexts[nj];
+            int32_t trans = dict_ ? dict_->connCost(node.rid, n2.lid) : 0;
+            if (!bigrs.empty()) trans += lookupBigramSpan(bigrs, n2.entryId);
+            if (prevKanji && n2.surface == "\xE3\x83\xBC") trans += 4000;
+            const int32_t cand = trans + n2.wordCost + nh;
+            if (cand < bestH) bestH = cand;
+          }
+          hc[pos][ni] = bestH;
+        }
+      }
+    }
+    return hc;
+  };
+
+  auto extractBestStats = [&](const std::vector<std::vector<LatticeNode>> &lat,
+                              const std::vector<std::vector<int32_t>> &hc, int32_t &bestCost, size_t &nodeCount,
+                              bool &anyFallback) {
+    bestCost = kInfCost;
+    nodeCount = 0;
+    anyFallback = false;
+    size_t curPos = 0;
+    int32_t curNi = -1;
+    for (size_t ni = 0; ni < lat[0].size(); ++ni) {
+      if (hc[0][ni] >= kInfCost) continue;
+      const LatticeNode &node = lat[0][ni];
+      const int32_t conn = dict_ ? dict_->connCost(0, node.lid) : 0;
+      const int32_t pref = dict_ ? dict_->prefixPenalty(node.lid) : 0;
+      const int32_t total = conn + pref + node.wordCost + hc[0][ni];
+      if (total < bestCost) {
+        bestCost = total;
+        curNi = static_cast<int32_t>(ni);
+      }
+    }
+    while (curNi >= 0) {
+      const LatticeNode &node = lat[curPos][static_cast<size_t>(curNi)];
+      ++nodeCount;
+      anyFallback |= node.isFallback;
+      if (node.end == M) break;
+      const size_t nxtPos = node.end;
+      const auto &nexts = lat[nxtPos];
+      const auto bigrs = (dict_ && node.entryId != UINT32_MAX) ? dict_->bigramsForEntry(node.entryId)
+                                                               : std::span<const BigrTarget>{};
+      const bool prevKanji = endsWithKanji(node.surface);
+      int32_t bestNxt = kInfCost;
+      int32_t nxtNi = -1;
+      for (size_t nj = 0; nj < nexts.size(); ++nj) {
+        const int32_t nh = hc[nxtPos][nj];
+        if (nh >= kInfCost) continue;
+        const LatticeNode &n2 = nexts[nj];
+        int32_t trans = dict_ ? dict_->connCost(node.rid, n2.lid) : 0;
+        if (!bigrs.empty()) trans += lookupBigramSpan(bigrs, n2.entryId);
+        if (prevKanji && n2.surface == "\xE3\x83\xBC") trans += 4000;
+        const int32_t cand = trans + n2.wordCost + nh;
+        if (cand < bestNxt) {
+          bestNxt = cand;
+          nxtNi = static_cast<int32_t>(nj);
+        }
+      }
+      curPos = nxtPos;
+      curNi = nxtNi;
+    }
+  };
+
+  auto byStart = buildLattice(reading, sl, store, useHistory, /*allowTypo=*/touch_);
+  auto hCost = computeBackward(byStart);
+  if (!touch_ && M >= 2 && M <= 18) {
+    int32_t bestCost = kInfCost;
+    size_t bestNodes = 0;
+    bool hasFallback = false;
+    extractBestStats(byStart, hCost, bestCost, bestNodes, hasFallback);
+    const bool fragmented = M >= 3 && bestNodes * 2 >= M && bestCost > static_cast<int32_t>(M) * 1400 + 1200;
+    if (hasFallback || fragmented || bestCost > static_cast<int32_t>(M) * 1750 + 1500) {
+      auto typoLattice = buildLattice(reading, sl, store, useHistory, /*allowTypo=*/true);
+      auto typoH = computeBackward(typoLattice);
+      int32_t altCost = kInfCost;
+      size_t altNodes = 0;
+      bool altFb = false;
+      extractBestStats(typoLattice, typoH, altCost, altNodes, altFb);
+      if (altCost < bestCost) {
+        byStart = std::move(typoLattice);
+        hCost = std::move(typoH);
+      }
+    }
+  }
+
+  struct AStarItem {
+    int32_t fCost = 0;
+    int32_t gCost = 0;
+    uint16_t pos = 0;
+    uint16_t nodeIdx = 0;
+    int32_t parentItem = -1;
+    bool operator>(const AStarItem &o) const { return fCost > o.fCost; }
+  };
+
+  std::priority_queue<AStarItem, std::vector<AStarItem>, std::greater<AStarItem>> pq;
+  std::vector<AStarItem> pool;
+  pool.reserve(512);
+
+  for (size_t ni = 0; ni < byStart[0].size(); ++ni) {
+    if (hCost[0][ni] >= kInfCost) continue;
+    const LatticeNode &node = byStart[0][ni];
+    const int32_t conn = dict_ ? dict_->connCost(0, node.lid) : 0;
+    const int32_t pref = dict_ ? dict_->prefixPenalty(node.lid) : 0;
+    const int32_t g = conn + pref + node.wordCost;
+    pq.push(AStarItem{g + hCost[0][ni], g, 0, static_cast<uint16_t>(ni), -1});
+  }
+
+  std::unordered_set<std::string> seen;
+  const int maxPops = std::max(kBest * 32, 200);
+  int pops = 0;
+  while (!pq.empty() && static_cast<int>(results.size()) < kBest && pops < maxPops) {
+    const AStarItem cur = pq.top();
+    pq.pop();
+    ++pops;
+
+    const int32_t curPoolIdx = static_cast<int32_t>(pool.size());
+    pool.push_back(cur);
+
+    const LatticeNode &node = byStart[cur.pos][cur.nodeIdx];
+    if (node.end == M) {
+      std::vector<LatticeNode> chain;
+      for (int32_t p = curPoolIdx; p >= 0; p = pool[static_cast<size_t>(p)].parentItem) {
+        const auto &it = pool[static_cast<size_t>(p)];
+        chain.push_back(byStart[it.pos][it.nodeIdx]);
+      }
+      std::reverse(chain.begin(), chain.end());
+      std::string text;
+      bool anyFallback = false;
+      for (const LatticeNode &n : chain) {
+        text += n.surface;
+        anyFallback |= n.isFallback;
+      }
+      if (seen.insert(text).second) {
+        ConversionResult cr;
+        cr.totalCost = cur.fCost;
+        cr.hasFallback = anyFallback;
+        cr.learned = chain.size() == 1 && chain[0].learned;
+        cr.myWord = chain.size() == 1 && chain[0].myWord;
+        cr.segments = groupBunsetsu(chain, sl, reading, 0);
+        results.push_back(std::move(cr));
+      }
+      continue;
+    }
+
+    const size_t nxtPos = node.end;
+    const auto &nexts = byStart[nxtPos];
+    const auto bigrs = (dict_ && node.entryId != UINT32_MAX) ? dict_->bigramsForEntry(node.entryId)
+                                                             : std::span<const BigrTarget>{};
+    const bool prevKanji = endsWithKanji(node.surface);
+    for (size_t nj = 0; nj < nexts.size(); ++nj) {
+      if (hCost[nxtPos][nj] >= kInfCost) continue;
+      const LatticeNode &n2 = nexts[nj];
+      int32_t trans = dict_ ? dict_->connCost(node.rid, n2.lid) : 0;
+      if (!bigrs.empty()) trans += lookupBigramSpan(bigrs, n2.entryId);
+      if (prevKanji && n2.surface == "\xE3\x83\xBC") trans += 4000;
+      const int32_t ng = cur.gCost + trans + n2.wordCost;
+      const int32_t nf = ng + hCost[nxtPos][nj];
+      if (nf < kInfCost) {
+        pq.push(AStarItem{nf, ng, static_cast<uint16_t>(nxtPos), static_cast<uint16_t>(nj), curPoolIdx});
+      }
+    }
+  }
+  return results;
 }
 
 bool JaLattice::resizeSegment(std::vector<BunsetsuSegment> &segments, size_t focusIdx, int deltaChars,
@@ -802,13 +1230,13 @@ std::vector<JaCandidate> JaLattice::decodeNBest(std::string_view reading, const 
                                                 int maxCandidates, uint16_t leftRid, uint16_t rightLid) const {
   const SpanSlice sl = sliceReading(reading);
   if (sl.M == 0) return {};
-  auto lat = buildLattice(reading, sl, store, useHistory, touch_);
+  auto lat = buildLattice(reading, sl, store, useHistory, /*allowTypo=*/false);
   auto res = runAStarNBest(lat, sl.M, leftRid, rightLid, maxCandidates, reading);
-  if (!touch_ && sl.M >= 2 && sl.M <= 24 &&
-      (res.empty() || res[0].cost > static_cast<int32_t>(sl.M) * 2600 + 2500)) {
+  if (sl.M >= 2 && sl.M <= 18 &&
+      (res.empty() || res[0].cost > static_cast<int32_t>(sl.M) * 1750 + 1500)) {
     auto typoLat = buildLattice(reading, sl, store, useHistory, true);
     auto alt = runAStarNBest(typoLat, sl.M, leftRid, rightLid, maxCandidates, reading);
-    if (!alt.empty() && (res.empty() || alt[0].cost + 400 < res[0].cost)) return alt;
+    if (!alt.empty() && (res.empty() || alt[0].cost < res[0].cost)) return alt;
   }
   return res;
 }
@@ -913,8 +1341,9 @@ std::vector<JaCandidate> JaLattice::predict(std::string_view reading, std::strin
             JaCandidate c;
             c.text = std::move(surf);
             c.reading = bn.readUtf8;
-            // Calibrate onto the same BOS+word+EOS scale as exact N-best, with mild depth penalty.
-            c.cost = e.cost + dict_->connCost(0, e.lid) + dict_->connCost(e.rid, 0) + bn.depth * 180 + 350;
+            // Calibrate onto the same BOS+word+EOS scale as exact N-best, balancing exact words vs completions.
+            c.cost = e.cost + dict_->connCost(0, e.lid) + dict_->connCost(e.rid, 0) + bn.depth * 240 + 950;
+            c.entryId = eid;
             c.lid = e.lid;
             c.rid = e.rid;
             pool.push_back(std::move(c));
@@ -994,7 +1423,7 @@ std::vector<JaCandidate> JaLattice::predict(std::string_view reading, std::strin
 }
 
 std::vector<JaCandidate> JaLattice::nextWords(std::string_view prevSurface, uint16_t prevRid, const JaStore *store,
-                                              int maxCandidates) const {
+                                              int maxCandidates, uint32_t prevEntryId) const {
   std::vector<JaCandidate> out;
   if (maxCandidates <= 0) return out;
   std::unordered_set<std::string> seen;
@@ -1016,7 +1445,42 @@ std::vector<JaCandidate> JaLattice::nextWords(std::string_view prevSurface, uint
     }
   }
 
-  // 2. Compatible suffixes / particles from SUFX scored with connection matrix
+  // 2. Corpus word bigrams from ja.dict BIGR section (O(log N), < 1 us!)
+  if (dict_ && dict_->valid() && prevEntryId != UINT32_MAX) {
+    const auto bigrs = dict_->bigramsForEntry(prevEntryId);
+    if (!bigrs.empty()) {
+      struct ScoredBigr {
+        int32_t delta;
+        uint32_t nextId;
+      };
+      std::vector<ScoredBigr> sb;
+      sb.reserve(bigrs.size());
+      for (const auto &bt : bigrs) {
+        if (bt.nextEntryId >= dict_->entryCount()) continue;
+        const JaEntry &ne = dict_->entry(bt.nextEntryId);
+        // Only entries with explicit UTF-8 surface in STRP (kanji/mixed content words; SUFX supplies particles).
+        if (ne.surfOff & (kSurfEqReading | kSurfEqKatakana)) continue;
+        sb.push_back({bt.costDelta, bt.nextEntryId});
+      }
+      std::sort(sb.begin(), sb.end(), [](const ScoredBigr &a, const ScoredBigr &b) { return a.delta < b.delta; });
+      const size_t take = std::min<size_t>(sb.size(), 6);
+      for (size_t i = 0; i < take && static_cast<int>(out.size()) < maxCandidates; ++i) {
+        const uint32_t nid = sb[i].nextId;
+        const JaEntry &ne = dict_->entry(nid);
+        std::string surf = dict_->entrySurface(nid, "");
+        if (surf.empty()) continue;
+        JaCandidate c;
+        c.text = std::move(surf);
+        c.cost = sb[i].delta;
+        c.entryId = nid;
+        c.lid = ne.lid;
+        c.rid = ne.rid;
+        pushUnique(std::move(c));
+      }
+    }
+  }
+
+  // 3. Compatible suffixes / particles from SUFX scored with connection matrix
   if (dict_ && dict_->valid() && dict_->suffixCount() > 0) {
     struct ScoredSufx {
       int32_t score;

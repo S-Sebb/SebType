@@ -20,6 +20,8 @@ STACKS = {
     "mozc-touch": "Mozc (Touch: mixed + zero-query)",
     "ja-dict": "SebType's 日本語 (ja.dict PC)",
     "ja-dict-touch": "SebType's 日本語 (ja.dict Touch)",
+    "ja-pc": "SebType's 日本語 (PC: core + LM)",
+    "ja-touch": "SebType's 日本語 (Touch: core + LM)",
     "ja-core": "SebType's 日本語 (core/)",
     "ref": "Reference 日本語 (default branch)",
 }

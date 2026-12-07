@@ -766,6 +766,20 @@ int32_t JaDict::bigramDelta(uint32_t prevEntryId, uint32_t nextEntryId) const {
   return 0;
 }
 
+std::span<const BigrTarget> JaDict::bigramsForEntry(uint32_t prevEntryId) const {
+  if (!valid_ || bigrPrevCount_ == 0 || prevEntryId == UINT32_MAX) return {};
+  size_t lo = 0, hi = bigrPrevCount_;
+  while (lo < hi) {
+    const size_t mid = lo + (hi - lo) / 2;
+    if (bigrPrevs_[mid].prevEntryId < prevEntryId) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo >= bigrPrevCount_ || bigrPrevs_[lo].prevEntryId != prevEntryId) return {};
+  const BigrPrev &p = bigrPrevs_[lo];
+  if (static_cast<size_t>(p.start) + p.count > bigrCount_) return {};
+  return {bigrTargets_ + p.start, p.count};
+}
+
 // --- BNDS ---
 
 int32_t JaDict::prefixPenalty(uint16_t lid) const {

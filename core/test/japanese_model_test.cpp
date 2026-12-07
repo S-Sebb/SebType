@@ -1,0 +1,629 @@
+// SebType core: unit tests for withJapaneseModel (core/src/japanese_model.cpp, #565). Apache-2.0, SebType.
+#include <sebtype/hosts.h>
+
+#include "ja_dict.h"
+#include "ja_internal.h"
+#include "ja_store.h"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace sebtype;
+using namespace sebtype::ja;
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr uint32_t kSpace = 0x0020;
+constexpr uint32_t kBackSpace = 0xff08;
+constexpr uint32_t kReturn = 0xff0d;
+constexpr uint32_t kLeft = 0xff51;
+constexpr uint32_t kRight = 0xff53;
+constexpr uint32_t kF6 = 0xffc3;
+constexpr uint32_t kF7 = 0xffc4;
+
+void appendU16(std::vector<uint8_t> &b, uint16_t v) {
+  b.push_back(static_cast<uint8_t>(v & 0xFF));
+  b.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+}
+void appendI16(std::vector<uint8_t> &b, int16_t v) { appendU16(b, static_cast<uint16_t>(v)); }
+void appendU32(std::vector<uint8_t> &b, uint32_t v) {
+  for (int i = 0; i < 4; ++i) b.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFF));
+}
+void appendU64(std::vector<uint8_t> &b, uint64_t v) {
+  for (int i = 0; i < 8; ++i) b.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFF));
+}
+
+// Compact in-memory SBJA v1 fixture builder for testing withJapaneseModel over real KanaKanjiEngine.
+class MiniJaDict {
+ public:
+  static constexpr uint32_t kPosCount = 6;
+  MiniJaDict() {
+    conn_.assign(kPosCount * kPosCount, 2048);
+    conn_[0] = 0;
+    setConn(0, 1, 640);
+    setConn(0, 4, 704);
+    setConn(1, 2, 128);
+    setConn(2, 1, 512);
+    setConn(2, 4, 448);
+    setConn(1, 3, 192);
+    setConn(4, 3, 192);
+    setConn(1, 0, 512);
+    setConn(2, 0, 1024);
+    setConn(3, 0, 256);
+    setConn(4, 0, 512);
+    bnd_.assign(kPosCount * kPosCount, true);
+    bnd_[1 * kPosCount + 2] = false;
+    bnd_[1 * kPosCount + 3] = false;
+    bnd_[4 * kPosCount + 3] = false;
+  }
+  void setConn(uint16_t rid, uint16_t lid, int16_t cost) { conn_[rid * kPosCount + lid] = cost; }
+  void addEntry(std::string reading, std::string surface, uint16_t lid, uint16_t rid, int16_t cost) {
+    entries_.push_back({std::move(reading), std::move(surface), lid, rid, cost});
+  }
+
+  std::vector<uint8_t> build() const {
+    std::string strp;
+    std::map<std::string, uint32_t> strOffs;
+    auto intern = [&](const std::string &s) -> std::pair<uint32_t, uint16_t> {
+      if (s.empty()) return {0, 0};
+      auto it = strOffs.find(s);
+      if (it != strOffs.end()) return {it->second, static_cast<uint16_t>(s.size())};
+      uint32_t off = static_cast<uint32_t>(strp.size());
+      strp += s;
+      strOffs[s] = off;
+      return {off, static_cast<uint16_t>(s.size())};
+    };
+
+    std::vector<uint8_t> entrSec;
+    appendU32(entrSec, static_cast<uint32_t>(entries_.size()));
+    appendU32(entrSec, 0);
+    appendU32(entrSec, 0);
+    appendU32(entrSec, 0);
+
+    std::map<std::vector<uint8_t>, std::vector<uint32_t>> postByKey;
+    for (uint32_t i = 0; i < entries_.size(); ++i) {
+      const auto &e = entries_[i];
+      uint32_t off = 0;
+      uint16_t len = 0;
+      if (e.surface == e.reading) off = kSurfEqReading;
+      else if (e.surface == hiraganaToKatakana(e.reading)) off = kSurfEqKatakana;
+      else std::tie(off, len) = intern(e.surface);
+      appendU32(entrSec, off);
+      appendU16(entrSec, len);
+      appendU16(entrSec, e.lid);
+      appendU16(entrSec, e.rid);
+      appendI16(entrSec, e.cost);
+      std::vector<uint8_t> key;
+      EXPECT_TRUE(encodeReading(e.reading, key));
+      postByKey[key].push_back(i);
+    }
+    for (auto &[k, vec] : postByKey)
+      std::sort(vec.begin(), vec.end(), [&](uint32_t a, uint32_t b) { return entries_[a].cost < entries_[b].cost; });
+
+    struct TNode {
+      std::map<uint8_t, int> ch;
+      std::vector<uint32_t> posts;
+    };
+    std::vector<TNode> tnodes(1);
+    for (const auto &[k, posts] : postByKey) {
+      int cur = 0;
+      for (uint8_t b : k) {
+        auto it = tnodes[cur].ch.find(b);
+        if (it == tnodes[cur].ch.end()) {
+          int nxt = static_cast<int>(tnodes.size());
+          tnodes[cur].ch[b] = nxt;
+          tnodes.emplace_back();
+          cur = nxt;
+        } else {
+          cur = it->second;
+        }
+      }
+      tnodes[cur].posts = posts;
+    }
+
+    std::vector<uint8_t> trieNodesBuf;
+    std::vector<uint32_t> edgeTargets;
+    std::vector<uint8_t> edgeKeys;
+    std::vector<uint32_t> postsFlat;
+    for (size_t i = 0; i < tnodes.size(); ++i) {
+      const uint32_t cs = static_cast<uint32_t>(edgeTargets.size());
+      for (const auto &[b, child] : tnodes[i].ch) {
+        edgeTargets.push_back(static_cast<uint32_t>(child));
+        edgeKeys.push_back(b);
+      }
+      const uint32_t ps = static_cast<uint32_t>(postsFlat.size());
+      for (uint32_t p : tnodes[i].posts) postsFlat.push_back(p);
+      appendU32(trieNodesBuf, cs);
+      appendU32(trieNodesBuf, ps);
+      appendU16(trieNodesBuf, static_cast<uint16_t>(tnodes[i].ch.size()));
+      appendU16(trieNodesBuf, static_cast<uint16_t>(tnodes[i].posts.size()));
+    }
+    std::vector<uint8_t> trieSec;
+    appendU32(trieSec, static_cast<uint32_t>(tnodes.size()));
+    appendU32(trieSec, static_cast<uint32_t>(edgeTargets.size()));
+    appendU32(trieSec, 0);
+    appendU32(trieSec, 0);
+    trieSec.insert(trieSec.end(), trieNodesBuf.begin(), trieNodesBuf.end());
+    for (uint32_t t : edgeTargets) appendU32(trieSec, t);
+    trieSec.insert(trieSec.end(), edgeKeys.begin(), edgeKeys.end());
+
+    std::vector<uint8_t> postSec;
+    for (uint32_t p : postsFlat) appendU32(postSec, p);
+    std::vector<uint8_t> strpSec(strp.begin(), strp.end());
+
+    // CONN
+    std::vector<int16_t> rowMode(kPosCount, 2048);
+    std::vector<uint32_t> rowValStart(kPosCount, 0);
+    std::vector<uint16_t> rowBlockRank;
+    std::vector<uint64_t> bitWords;
+    std::vector<uint8_t> nonModeVals;
+    for (uint32_t r = 0; r < kPosCount; ++r) {
+      rowValStart[r] = static_cast<uint32_t>(nonModeVals.size());
+      rowBlockRank.push_back(0);
+      uint64_t w = 0;
+      for (uint32_t c = 0; c < kPosCount; ++c) {
+        int16_t v = conn_[r * kPosCount + c];
+        if (v != rowMode[r]) {
+          w |= (1ull << c);
+          nonModeVals.push_back(static_cast<uint8_t>((v + 32) / 64));
+        }
+      }
+      bitWords.push_back(w);
+    }
+    std::vector<uint8_t> connSec;
+    appendU32(connSec, kPosCount);
+    appendU32(connSec, 1);
+    appendU32(connSec, 1);
+    appendU32(connSec, static_cast<uint32_t>(nonModeVals.size()));
+    appendU32(connSec, 64);
+    appendU32(connSec, 0);
+    appendU32(connSec, 0);
+    appendU32(connSec, 0);
+    for (int16_t m : rowMode) appendI16(connSec, m);
+    for (uint32_t s : rowValStart) appendU32(connSec, s);
+    for (uint16_t rk : rowBlockRank) appendU16(connSec, rk);
+    while (connSec.size() % 8 != 0) connSec.push_back(0);
+    for (uint64_t w : bitWords) appendU64(connSec, w);
+    connSec.insert(connSec.end(), nonModeVals.begin(), nonModeVals.end());
+
+    // BNDS
+    std::vector<uint8_t> bndsSec;
+    const uint32_t bitBytes = (kPosCount * kPosCount + 7) / 8;
+    appendU32(bndsSec, kPosCount);
+    appendU32(bndsSec, kPosCount);
+    appendU32(bndsSec, kPosCount);
+    appendU32(bndsSec, bitBytes);
+    for (uint32_t i = 0; i < kPosCount; ++i) appendU16(bndsSec, 0);
+    for (uint32_t i = 0; i < kPosCount; ++i) appendU16(bndsSec, 0);
+    for (uint32_t i = 0; i < kPosCount; ++i) appendU16(bndsSec, static_cast<uint16_t>(i));
+    for (uint32_t i = 0; i < kPosCount; ++i) appendU16(bndsSec, static_cast<uint16_t>(i));
+    std::vector<uint8_t> bits(bitBytes, 0);
+    for (uint32_t r = 0; r < kPosCount; ++r)
+      for (uint32_t c = 0; c < kPosCount; ++c)
+        if (bnd_[r * kPosCount + c]) {
+          uint32_t idx = r * kPosCount + c;
+          bits[idx >> 3] |= static_cast<uint8_t>(1u << (idx & 7));
+        }
+    bndsSec.insert(bndsSec.end(), bits.begin(), bits.end());
+
+    // USRP
+    std::vector<uint8_t> usrpSec;
+    appendU32(usrpSec, 2);
+    appendU32(usrpSec, 0);
+    appendU32(usrpSec, 0);
+    appendU32(usrpSec, 0);
+    for (uint16_t pt : {uint16_t(0), uint16_t(1)}) {
+      appendU16(usrpSec, pt);
+      appendU16(usrpSec, 1);
+      appendU16(usrpSec, 1);
+      appendI16(usrpSec, 2500);
+    }
+
+    struct Sec {
+      const char *tag;
+      std::vector<uint8_t> data;
+      uint32_t count;
+    };
+    std::vector<Sec> secs = {
+        {"TRIE", trieSec, static_cast<uint32_t>(tnodes.size())},
+        {"POST", postSec, static_cast<uint32_t>(postsFlat.size())},
+        {"ENTR", entrSec, static_cast<uint32_t>(entries_.size())},
+        {"STRP", strpSec, static_cast<uint32_t>(strpSec.size())},
+        {"CONN", connSec, kPosCount},
+        {"BNDS", bndsSec, kPosCount},
+        {"USRP", usrpSec, 2},
+    };
+    const uint32_t headerSize = 24;
+    const uint32_t tableSize = static_cast<uint32_t>(secs.size() * 16);
+    uint32_t cur = headerSize + tableSize;
+    while (cur % 8 != 0) ++cur;
+    std::vector<uint8_t> descs, payload;
+    for (const auto &s : secs) {
+      while (cur % 8 != 0) {
+        payload.push_back(0);
+        ++cur;
+      }
+      descs.insert(descs.end(), s.tag, s.tag + 4);
+      appendU32(descs, cur);
+      appendU32(descs, static_cast<uint32_t>(s.data.size()));
+      appendU32(descs, s.count);
+      payload.insert(payload.end(), s.data.begin(), s.data.end());
+      cur += static_cast<uint32_t>(s.data.size());
+    }
+    std::vector<uint8_t> out;
+    out.insert(out.end(), {'S', 'B', 'J', 'A'});
+    appendU32(out, kJaDictVersion);
+    appendU32(out, 0);
+    appendU32(out, cur);
+    appendU32(out, 0);
+    appendU32(out, static_cast<uint32_t>(secs.size()));
+    out.insert(out.end(), descs.begin(), descs.end());
+    while (out.size() % 8 != 0) out.push_back(0);
+    out.insert(out.end(), payload.begin(), payload.end());
+    const uint32_t crc = crc32(out.data(), out.size());
+    for (int i = 0; i < 4; ++i) out[16 + i] = static_cast<uint8_t>((crc >> (i * 8)) & 0xFF);
+    return out;
+  }
+
+ private:
+  struct Entry {
+    std::string reading, surface;
+    uint16_t lid, rid;
+    int16_t cost;
+  };
+  std::vector<Entry> entries_;
+  std::vector<int16_t> conn_;
+  std::vector<bool> bnd_;
+};
+
+// Minimal fake Engine (without ModelBridge) for testing async stale-tap, learned precedence, and fallback.
+class FakeJaEngine final : public Engine {
+ public:
+  bool key(const Key &k) override {
+    if (k.release) return false;
+    if (k.sym == kBackSpace) {
+      if (input_.empty()) return false;
+      input_.pop_back();
+      return true;
+    }
+    if (k.sym >= 0x20 && k.sym < 0x7f) {
+      input_.push_back(static_cast<char>(k.sym));
+      return true;
+    }
+    return false;
+  }
+  std::string takeCommit() override { return std::exchange(commit_, {}); }
+  Preedit preedit() override {
+    Preedit p;
+    if (!input_.empty()) p.segments.push_back({input_, true, false});
+    return p;
+  }
+  bool composing() override { return !input_.empty(); }
+  std::string input() override { return input_; }
+  void flush() override {
+    commit_ += input_;
+    input_.clear();
+  }
+  void clear() override { input_.clear(); }
+  int pageSize() override { return 6; }
+  std::vector<Candidate> candidates(int max) override {
+    std::vector<Candidate> out;
+    const auto &src = input_.empty() ? nexts : words[input_];
+    for (size_t i = 0; i < src.size() && static_cast<int>(out.size()) < max; ++i) out.push_back(src[i]);
+    return out;
+  }
+  void selectAt(int index) override {
+    const auto cands = candidates(40);
+    if (index >= 0 && index < static_cast<int>(cands.size())) {
+      picks.push_back(cands[static_cast<size_t>(index)].text);
+      commit_ += cands[static_cast<size_t>(index)].text;
+      input_.clear();
+    }
+  }
+  void learn(const std::string &code, const std::string &text) override { taught.push_back(code + "\t" + text); }
+  bool latin() override { return latin_; }
+  void setLatin(bool on) override { latin_ = on; }
+  bool alternate() override { return alt_; }
+  void setAlternate(bool on) override { alt_ = on; }
+
+  std::map<std::string, std::vector<Candidate>> words;
+  std::vector<Candidate> nexts;
+  std::vector<std::string> picks;
+  std::vector<std::string> taught;
+  std::string input_;
+  std::string commit_;
+  bool latin_ = false;
+  bool alt_ = false;
+};
+
+struct TempDir {
+  fs::path path;
+  explicit TempDir(const std::string &tag) {
+    path = fs::temp_directory_path() /
+           ("sebtype-jamodel-test-" + tag + "-" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(path);
+  }
+  ~TempDir() {
+    std::error_code ec;
+    fs::remove_all(path, ec);
+  }
+};
+
+std::string writeFixtureDict(const fs::path &dir) {
+  MiniJaDict d;
+  // Homophones intentionally ordered with equal/suboptimal base cost so LM must disambiguate by context!
+  d.addEntry("きく", "聞く", 4, 4, 3000);
+  d.addEntry("きく", "聴く", 4, 4, 3200);
+  d.addEntry("きく", "効く", 4, 4, 3300);
+  d.addEntry("はし", "端", 1, 1, 3000);
+  d.addEntry("はし", "橋", 1, 1, 3100);
+  d.addEntry("はし", "箸", 1, 1, 3200);
+  d.addEntry("わたし", "私", 1, 1, 2200);
+  d.addEntry("は", "は", 2, 2, 800);
+  d.addEntry("を", "を", 2, 2, 800);
+  d.addEntry("が", "が", 2, 2, 800);
+  d.addEntry("に", "に", 2, 2, 800);
+  d.addEntry("おんがく", "音楽", 1, 1, 2400);
+  d.addEntry("くすり", "薬", 1, 1, 2400);
+  d.addEntry("かわ", "川", 1, 1, 2400);
+  d.addEntry("にほんご", "日本語", 1, 1, 2200);
+  d.addEntry("しんかんせん", "新幹線", 1, 1, 2200);
+  d.addEntry("きょう", "今日", 1, 1, 2200);
+  d.addEntry("てんき", "天気", 1, 1, 2400);
+  const auto bytes = d.build();
+  const fs::path p = dir / "mini.dict";
+  std::ofstream out(p, std::ios::binary);
+  out.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  return p.string();
+}
+
+void typeAscii(Engine &e, std::string_view s) {
+  for (char c : s) e.key({static_cast<uint32_t>(static_cast<unsigned char>(c)), 0, false});
+}
+
+}  // namespace
+
+// 1. Context-dependent homophone rescoring on PC Space conversion (preserving multi-bunsetsu segments!).
+TEST(JapaneseModelTest, PcConversionRescoresHomophonesAndPreservesSegments) {
+  TempDir td("pc-homo");
+  const std::string dictPath = writeFixtureDict(td.path);
+
+  JapanesePaths jp{dictPath, 0, 0, (td.path / "user").string(), "", /*touch=*/false};
+  JapaneseModelPaths mp;
+  mp.model = JA_MODEL;
+  mp.threads = 2;
+  mp.synchronous = true;
+  mp.nextWords = false;
+  mp.fieldText = true;
+  auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+  ASSERT_TRUE(eng->available());
+  eng->applySettings(Settings{}, /*learning=*/false);
+
+  // "音楽を聴く" vs "薬が効く" (two bunsetsu: 音楽を | 聴く, 薬が | 効く)
+  typeAscii(*eng, "ongakuwokiku");
+  eng->key({kSpace, 0, false});
+  const Preedit p1 = eng->preedit();
+  EXPECT_EQ(p1.text(), "音楽を聴く");
+  ASSERT_EQ(p1.segments.size(), 2u);
+  EXPECT_EQ(p1.segments[0].text, "音楽を");
+  EXPECT_EQ(p1.segments[1].text, "聴く");
+
+  // Segment navigation & F7 Katakana transform must NOT be overwritten by LM.
+  eng->key({kRight, 0, false});
+  EXPECT_TRUE(eng->preedit().segments[1].highlight);
+  eng->key({kF7, 0, false});
+  EXPECT_EQ(eng->preedit().text(), "音楽をキク");
+
+  // Enter commits, Ctrl+Backspace undoes cleanly.
+  eng->key({kReturn, 0, false});
+  EXPECT_EQ(eng->takeCommit(), "音楽をキク");
+  eng->setContext("音楽をキク", "", false);
+  EXPECT_TRUE(eng->key({kBackSpace, mod::Ctrl, false}));
+  EXPECT_TRUE(eng->composing());
+  eng->clear();
+
+  // "薬が効く"
+  typeAscii(*eng, "kusurigakiku");
+  eng->key({kSpace, 0, false});
+  EXPECT_EQ(eng->preedit().text(), "薬が効く");
+}
+
+// 2. Touch mode rescoring, prefix completion (generate()), and post-commit nextWords().
+TEST(JapaneseModelTest, TouchRescoringPrefixCompletionAndNextWords) {
+  TempDir td("touch");
+  const std::string dictPath = writeFixtureDict(td.path);
+
+  JapanesePaths jp{dictPath, 0, 0, (td.path / "user").string(), "", /*touch=*/true};
+  JapaneseModelPaths mp;
+  mp.model = JA_MODEL;
+  mp.threads = 2;
+  mp.synchronous = true;
+  mp.nextWords = true;
+  mp.fieldText = true;
+  auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+  ASSERT_TRUE(eng->available());
+  eng->applySettings(Settings{}, /*learning=*/false);
+
+  // Homophone disambiguation in Touch mode with context
+  eng->setContext("薬が", "", false);
+  typeAscii(*eng, "kiku");
+  auto cands = eng->candidates(10);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "効く");
+
+  // Prefix completion: "東京から" + "shinkan" -> "新幹線"
+  eng->clear();
+  eng->setContext("東京から", "", false);
+  typeAscii(*eng, "shinkan");
+  cands = eng->candidates(10);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "新幹線");
+
+  // Post-commit zero-query nextWords(): "今日はいい" -> "天気"
+  eng->clear();
+  eng->setContext("今日はいい", "", false);
+  auto nexts = eng->candidates(10);
+  ASSERT_FALSE(nexts.empty());
+  EXPECT_EQ(nexts[0].text, "天気");
+  eng->selectAt(0);
+  EXPECT_EQ(eng->takeCommit(), "天気");
+}
+
+// 3. Learned words & My words stay ahead of unlearned LM suggestions (PC & Touch).
+TEST(JapaneseModelTest, LearnedWordsAndMyWordsStayAheadOfLm) {
+  TempDir td("learned");
+  const std::string dictPath = writeFixtureDict(td.path);
+  const fs::path userDir = td.path / "user";
+  fs::create_directories(userDir);
+  {
+    std::ofstream mw(userDir / "ja_my_words.tsv");
+    mw << "はし\tマイ箸\t名詞\tpersonal\n";
+  }
+
+  JapanesePaths jp{dictPath, 0, 0, userDir.string(), "", /*touch=*/true};
+  JapaneseModelPaths mp;
+  mp.model = JA_MODEL;
+  mp.threads = 2;
+  mp.synchronous = true;
+  mp.nextWords = true;
+  mp.fieldText = true;
+  auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+  eng->setContext("川に", "", false);  // LM strongly prefers "橋" here
+  typeAscii(*eng, "hashi");
+  const auto cands = eng->candidates(10);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "マイ箸");
+  EXPECT_TRUE(cands[0].learned);
+}
+
+// 4. Async worker & strict stale-tap validation: tapping an index from a superseded revision NEVER commits wrong word!
+TEST(JapaneseModelTest, StaleTapAfterInputChangeOrCommitIsRejected) {
+  std::mutex mu;
+  std::condition_variable cv;
+  int readyCount = 0;
+
+  auto fake = std::make_unique<FakeJaEngine>();
+  FakeJaEngine *raw = fake.get();
+  raw->words["きく"] = {{"聞く", {}, false}, {"聴く", {}, false}, {"効く", {}, false}};
+  raw->words["はし"] = {{"端", {}, false}, {"橋", {}, false}, {"箸", {}, false}};
+
+  JapaneseModelPaths mp;
+  mp.model = JA_MODEL;
+  mp.threads = 1;
+  mp.rankDelay = std::chrono::milliseconds(80);
+  mp.synchronous = false;
+  mp.nextWords = true;
+  mp.fieldText = true;
+
+  auto eng = withJapaneseModel(std::move(fake), mp, [&] {
+    std::lock_guard g(mu);
+    ++readyCount;
+    cv.notify_all();
+  });
+
+  // Set context & type "きく", wait for async LM ranking to finish.
+  eng->setContext("薬が", "", false);
+  raw->input_ = "きく";
+  eng->setContext("薬が", "", false);  // triggers changed() for "きく"
+  {
+    std::unique_lock l(mu);
+    ASSERT_TRUE(cv.wait_for(l, std::chrono::seconds(15), [&] { return readyCount >= 1; }));
+  }
+  const auto list1 = eng->candidates(10);
+  ASSERT_FALSE(list1.empty());
+  EXPECT_EQ(list1[0].text, "効く");
+
+  // Now input changes to "はし" (advancing rev_), while rankDelay keeps the new LM list in flight.
+  // Tapping index 0 against the stale shown_ ("効く") MUST be rejected!
+  raw->input_ = "はし";
+  eng->setContext("川に", "", false);
+  eng->selectAt(0);
+  EXPECT_TRUE(eng->takeCommit().empty());
+  EXPECT_TRUE(raw->picks.empty());
+  EXPECT_EQ(raw->input_, "はし");
+
+  // Also test stale tap after clear(): shown_ was composing, now not composing -> MUST reject.
+  const int beforeReady = readyCount;
+  {
+    std::unique_lock l(mu);
+    ASSERT_TRUE(cv.wait_for(l, std::chrono::seconds(15), [&] { return readyCount > beforeReady; }));
+  }
+  const auto list2 = eng->candidates(10);
+  ASSERT_FALSE(list2.empty());
+  EXPECT_EQ(list2[0].text, "橋");
+
+  eng->clear();
+  eng->selectAt(0);  // stale tap after clear (shownComposing_=true, nowComposing=false) -> rejected!
+  EXPECT_TRUE(eng->takeCommit().empty());
+  EXPECT_TRUE(raw->picks.empty());
+}
+
+// 5. Password field never sends context or produces LM next-word leaks, and missing model falls back cleanly.
+TEST(JapaneseModelTest, PasswordPrivacyAndMissingModelFallbackAndCleanShutdown) {
+  TempDir td("priv");
+  const std::string dictPath = writeFixtureDict(td.path);
+
+  // Missing model path -> graceful fallback to base KanaKanjiEngine without crashing.
+  {
+    JapanesePaths jp{dictPath, 0, 0, (td.path / "u1").string(), "", /*touch=*/true};
+    JapaneseModelPaths mp;
+    mp.model = (td.path / "nonexistent.gguf").string();
+    mp.synchronous = true;
+    auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+    ASSERT_TRUE(eng->available());
+    typeAscii(*eng, "nihongo");
+    const auto cands = eng->candidates(5);
+    ASSERT_FALSE(cands.empty());
+    EXPECT_EQ(cands[0].text, "日本語");
+  }
+
+  // Password field suppresses LM context & nextWords.
+  {
+    JapanesePaths jp{dictPath, 0, 0, (td.path / "u2").string(), "", /*touch=*/true};
+    JapaneseModelPaths mp;
+    mp.model = JA_MODEL;
+    mp.threads = 1;
+    mp.synchronous = true;
+    mp.nextWords = true;
+    mp.fieldText = true;
+    auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+    eng->setField(Field::Password);
+    eng->setContext("今日はいい", "", false);
+    EXPECT_TRUE(eng->candidates(10).empty());
+  }
+
+  // Clean destruction while an async job is still in flight (no hang, no crash, no late ready callback).
+  {
+    std::atomic<bool> destroyed{false};
+    std::atomic<bool> lateReady{false};
+    JapanesePaths jp{dictPath, 0, 0, (td.path / "u3").string(), "", /*touch=*/true};
+    JapaneseModelPaths mp;
+    mp.model = JA_MODEL;
+    mp.threads = 1;
+    mp.rankDelay = std::chrono::milliseconds(150);
+    mp.synchronous = false;
+    {
+      auto eng = withJapaneseModel(makeJapanese(jp), mp, [&] {
+        if (destroyed.load()) lateReady.store(true);
+      });
+      eng->setContext("音楽を", "", false);
+      typeAscii(*eng, "kiku");
+    }
+    destroyed.store(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_FALSE(lateReady.load());
+  }
+}

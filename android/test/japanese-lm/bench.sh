@@ -36,6 +36,7 @@ RUN dnf -y --setopt=throttle=35M install cmake ninja-build protobuf-devel && dnf
 
   # Ensure Android NDK path exists for mozc_bazel only when a mozc-* stack is requested.
   want_mozc=0
+  want_lm=0
   if [[ ${1:-} == --dev ]]; then
     outer_stacks=("${@:4}")
   else
@@ -46,7 +47,12 @@ RUN dnf -y --setopt=throttle=35M install cmake ninja-build protobuf-devel && dnf
   else
     for s in "${outer_stacks[@]}"; do
       [[ $s == mozc-* ]] && want_mozc=1
+      [[ $s == ja-pc || $s == ja-touch || $s == ja-core ]] && want_lm=1
     done
+  fi
+  llama_dir=${LLAMA_DIR:-}
+  if ((want_lm)) && [[ -z $llama_dir ]]; then
+    llama_dir=$(engines/sebtype-lm/fetch-llama.sh)
   fi
   ndk_home=${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/28.2.13676358}
   lock_mins=5
@@ -60,10 +66,15 @@ RUN dnf -y --setopt=throttle=35M install cmake ninja-build protobuf-devel && dnf
       lock_mins=30
     fi
   fi
+  default_jobs=16
+  if ((want_lm)); then
+    default_jobs=1
+  fi
   build_lock "$lock_mins" japanese-harness "${container[@]}" \
     env JAPANESE_IN_CONTAINER=1 ISSUE="${ISSUE:-}" BAZEL_CACHE="$BAZEL_CACHE" \
     ANDROID_NDK_HOME="$ndk_home" SEBTYPE_MOZC_LIB="${SEBTYPE_MOZC_LIB:-}" \
-    JA_DICT="${JA_DICT:-}" JAPANESE_JOBS="${JAPANESE_JOBS:-16}" \
+    JA_DICT="${JA_DICT:-}" JA_MODEL="${JA_MODEL:-}" JA_MODEL_OPTIONS="${JA_MODEL_OPTIONS:-}" \
+    LLAMA_DIR="$llama_dir" JAPANESE_JOBS="${JAPANESE_JOBS:-$default_jobs}" \
     "$here/bench.sh" "$@" >&2
   [[ ${1:-} == --dev ]] && exit
   printf '%s\n' "$TASK_OUT/japanese/$1"/*.tsv "$TASK_OUT/japanese/$1/summary.json"
@@ -118,10 +129,12 @@ cache_mozc_lib() {
 
 need_mozc=0
 need_ja_dict=0
+need_ja_lm=0
 for stack in "${stacks[@]}"; do
   case $stack in
     mozc-pc|mozc-touch) need_mozc=1 ;;
     ja-dict|ja-dict-touch) need_ja_dict=1 ;;
+    ja-pc|ja-touch|ja-core) need_ja_dict=1; need_ja_lm=1 ;;
   esac
 done
 
@@ -153,39 +166,51 @@ fi
 
 ja_dict=${JA_DICT:-}
 if ((need_ja_dict)) && [[ -z $ja_dict ]]; then
-  ja_dict_hash=$(sha256sum \
-    data/japanese/build.py \
-    engines/mozc/LICENSE \
-    engines/mozc/src/data/dictionary_oss/dictionary0*.txt \
-    engines/mozc/src/data/dictionary_oss/id.def \
-    engines/mozc/src/data/dictionary_oss/connection_single_column.txt \
-    engines/mozc/src/data/dictionary_oss/suffix.txt \
-    engines/mozc/src/data/dictionary_oss/reading_correction.tsv \
-    engines/mozc/src/data/rules/boundary.def \
-    engines/mozc/src/data/rules/segmenter.def \
-    engines/mozc/src/data/rules/user_pos.def \
-    engines/mozc/src/data/preedit/romanji-hiragana.tsv \
-    engines/mozc/src/data/preedit/qwerty_mobile-hiragana.tsv \
-    engines/mozc/src/data/single_kanji/single_kanji.tsv \
-    engines/mozc/src/data/single_kanji/variant_rule.txt \
-    engines/mozc/src/data/symbol/symbol.tsv \
-    engines/mozc/src/data/emoticon/emoticon.tsv \
-    engines/mozc/src/data/emoji/emoji_data.tsv \
-    android/app/src/main/assets/emoji/emoji.txt \
-    android/app/src/main/assets/emoji/LICENSE.txt \
-    LICENSE-SebType | sha256sum | head -c 12)
-  ja_dict=$CACHE/japanese-lm/ja-dict-$ja_dict_hash/ja.dict
-  if [[ ! -s $ja_dict ]]; then
-    python3 data/japanese/build.py --out "$(dirname "$ja_dict")" --cache "$CACHE/japanese" >> "$out/build.log" 2>&1
+  if [[ -s data/japanese/ja.dict ]]; then
+    ja_dict=data/japanese/ja.dict
+  else
+    ja_dict_hash=$(sha256sum \
+      data/japanese/build.py \
+      engines/mozc/LICENSE \
+      engines/mozc/src/data/dictionary_oss/dictionary0*.txt \
+      engines/mozc/src/data/dictionary_oss/id.def \
+      engines/mozc/src/data/dictionary_oss/connection_single_column.txt \
+      engines/mozc/src/data/dictionary_oss/suffix.txt \
+      engines/mozc/src/data/dictionary_oss/reading_correction.tsv \
+      engines/mozc/src/data/rules/boundary.def \
+      engines/mozc/src/data/rules/segmenter.def \
+      engines/mozc/src/data/rules/user_pos.def \
+      engines/mozc/src/data/preedit/romanji-hiragana.tsv \
+      engines/mozc/src/data/preedit/qwerty_mobile-hiragana.tsv \
+      engines/mozc/src/data/single_kanji/single_kanji.tsv \
+      engines/mozc/src/data/single_kanji/variant_rule.txt \
+      engines/mozc/src/data/symbol/symbol.tsv \
+      engines/mozc/src/data/emoticon/emoticon.tsv \
+      engines/mozc/src/data/emoji/emoji_data.tsv \
+      android/app/src/main/assets/emoji/emoji.txt \
+      android/app/src/main/assets/emoji/LICENSE.txt \
+      LICENSE-SebType | sha256sum | head -c 12)
+    ja_dict=$CACHE/japanese-lm/ja-dict-$ja_dict_hash/ja.dict
+    if [[ ! -s $ja_dict ]]; then
+      python3 data/japanese/build.py --out "$(dirname "$ja_dict")" --cache "$CACHE/japanese" >> "$out/build.log" 2>&1
+    fi
   fi
 fi
 if ((need_ja_dict)); then
   [[ -s $ja_dict ]] || { echo "bench.sh: ja.dict missing at $ja_dict" >&2; exit 1; }
 fi
 
+ja_model=${JA_MODEL:-engines/sebtype-lm/japanese.gguf}
+cmake_lm_args=(-DSEBTYPE_HARNESS_JA_LM=OFF)
+if ((need_ja_lm)); then
+  [[ -s $ja_model ]] || { echo "bench.sh: japanese.gguf missing at $ja_model" >&2; exit 1; }
+  [[ -d ${LLAMA_DIR:-} ]] || { echo "bench.sh: LLAMA_DIR missing: ${LLAMA_DIR:-}" >&2; exit 1; }
+  cmake_lm_args=(-DSEBTYPE_HARNESS_JA_LM=ON -DLLAMA_DIR="$LLAMA_DIR")
+fi
+
 build=$TASK_OUT/japanese/build-$(pwd -P | sha256sum | head -c 8)
 cmake -S "$here" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  "${cmake_mozc_args[@]}" >> "$out/build.log" 2>&1
+  "${cmake_mozc_args[@]}" "${cmake_lm_args[@]}" >> "$out/build.log" 2>&1
 ninja -C "$build" -j "$BUILD_JOBS" jabench fixed_clock >> "$out/build.log" 2>&1
 
 work=$(mktemp -d "$SCRATCH/cache/japanese-bench.XXXXXX")
@@ -193,6 +218,8 @@ trap 'rm -rf "$work"' EXIT
 
 export TZ=UTC
 export JA_DICT="$ja_dict"
+export JA_MODEL="$ja_model"
+export JA_MODEL_OPTIONS="${JA_MODEL_OPTIONS:-}"
 
 run_job() {
   local stack=$1 set_path=$2 name=$3 out_dir=$4 build_dir=$5 work_dir=$6
@@ -221,6 +248,35 @@ run_job() {
     ja-dict-touch)
       opts=(engine=ja-dict "dict=$JA_DICT" mode=touch convert=0)
       ;;
+    ja-pc)
+      if [[ $kind == predict-* ]]; then
+        opts=(engine=ja-core "dict=$JA_DICT" "model=$JA_MODEL" mode=pc convert=0 threads=16)
+      else
+        opts=(engine=ja-core "dict=$JA_DICT" "model=$JA_MODEL" mode=pc convert=1 threads=16)
+      fi
+      if [[ -n ${JA_MODEL_OPTIONS:-} ]]; then
+        read -ra extra_opts <<< "$JA_MODEL_OPTIONS"
+        opts+=("${extra_opts[@]}")
+      fi
+      ;;
+    ja-touch)
+      opts=(engine=ja-core "dict=$JA_DICT" "model=$JA_MODEL" mode=touch convert=0 threads=10)
+      if [[ -n ${JA_MODEL_OPTIONS:-} ]]; then
+        read -ra extra_opts <<< "$JA_MODEL_OPTIONS"
+        opts+=("${extra_opts[@]}")
+      fi
+      ;;
+    ja-core)
+      if [[ $kind == predict-* || $kind == next-* ]]; then
+        opts=(engine=ja-core "dict=$JA_DICT" "model=$JA_MODEL" mode=touch convert=0)
+      else
+        opts=(engine=ja-core "dict=$JA_DICT" "model=$JA_MODEL" mode=pc convert=1)
+      fi
+      if [[ -n ${JA_MODEL_OPTIONS:-} ]]; then
+        read -ra extra_opts <<< "$JA_MODEL_OPTIONS"
+        opts+=("${extra_opts[@]}")
+      fi
+      ;;
     *)
       echo "bench.sh: unknown stack $stack" >&2
       return 1
@@ -239,7 +295,7 @@ for set_path in "${sets[@]}"; do
   kind=${name#dev-}
   for stack in "${stacks[@]}"; do
     # PC stacks have no zero-query next-word predictor; skip next-* rather than recording empty timings.
-    [[ ($stack == mozc-pc || $stack == ja-dict) && $kind == next-* ]] && continue
+    [[ ($stack == mozc-pc || $stack == ja-dict || $stack == ja-pc) && $kind == next-* ]] && continue
     # Replace only the exact output files for the scheduled jobs (never touch unrelated files).
     rm -f "$out/$stack.$name.tsv" "$out/$stack.$name.tsv.keys"
     job_args+=("$stack" "$set_path" "$name")

@@ -325,6 +325,7 @@ class JaDict {
 
   // --- BIGR ---
   int32_t bigramDelta(uint32_t prevEntryId, uint32_t nextEntryId) const;
+  std::span<const BigrTarget> bigramsForEntry(uint32_t prevEntryId) const;
 
   // --- BNDS ---
   int32_t prefixPenalty(uint16_t lid) const;

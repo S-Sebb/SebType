@@ -33,11 +33,24 @@
 namespace {
 
 struct Options {
-    std::string engine = "mozc";  // mozc | ja-dict
-    std::string dict;             // path to ja.dict when engine=ja-dict
+    std::string engine = "mozc";  // mozc | ja-dict | ja-core
+    std::string dict;             // path to ja.dict when engine=ja-dict or ja-core
+    std::string model;            // path to japanese.gguf when engine=ja-core
     std::string mode = "pc";
     int convert = -1;  // -1 = auto (1 for pc, 0 for touch)
     int top = 10;
+    int threads = 1;
+    int beam = 0;
+    int scoreCount = 0;
+    int nextWords = -1;  // -1 = auto (1 for touch, 0 for pc)
+    float rankWeight = -1.0f;
+    float aloneRankWeight = -1.0f;
+    float ownPenalty = -1.0f;
+    float aloneOwnPenalty = -1.0f;
+    float plainWeight = -1.0f;
+    float ownPlainWeight = -1.0f;
+    int plainCount = -1;
+    int confidenceMargin = -1;
 };
 
 std::vector<std::string> split(const std::string &s, char sep) {
@@ -163,9 +176,22 @@ int main(int argc, char **argv) {
         }
         if (kv[0] == "engine") opt.engine = kv[1];
         else if (kv[0] == "dict") opt.dict = kv[1];
+        else if (kv[0] == "model") opt.model = kv[1];
         else if (kv[0] == "mode") opt.mode = kv[1];
         else if (kv[0] == "convert") opt.convert = std::stoi(kv[1]);
         else if (kv[0] == "top") opt.top = std::stoi(kv[1]);
+        else if (kv[0] == "threads") opt.threads = std::stoi(kv[1]);
+        else if (kv[0] == "beam") opt.beam = std::stoi(kv[1]);
+        else if (kv[0] == "scoreCount") opt.scoreCount = std::stoi(kv[1]);
+        else if (kv[0] == "nextWords") opt.nextWords = std::stoi(kv[1]);
+        else if (kv[0] == "rankWeight") opt.rankWeight = std::stof(kv[1]);
+        else if (kv[0] == "aloneRankWeight") opt.aloneRankWeight = std::stof(kv[1]);
+        else if (kv[0] == "ownPenalty") opt.ownPenalty = std::stof(kv[1]);
+        else if (kv[0] == "aloneOwnPenalty") opt.aloneOwnPenalty = std::stof(kv[1]);
+        else if (kv[0] == "plainWeight") opt.plainWeight = std::stof(kv[1]);
+        else if (kv[0] == "ownPlainWeight") opt.ownPlainWeight = std::stof(kv[1]);
+        else if (kv[0] == "plainCount") opt.plainCount = std::stoi(kv[1]);
+        else if (kv[0] == "confidenceMargin") opt.confidenceMargin = std::stoi(kv[1]);
         else {
             std::cerr << "unknown option: " << kv[0] << "\n";
             return 2;
@@ -191,6 +217,39 @@ int main(int argc, char **argv) {
         paths.userDir = argv[1];
         paths.touch = touch;
         engine = sebtype::makeJapanese(paths);
+    } else if (opt.engine == "ja-core") {
+#ifdef SEBTYPE_HARNESS_JA_LM
+        if (opt.dict.empty() || opt.model.empty()) {
+            std::cerr << "jabench: engine=ja-core requires dict=PATH and model=PATH\n";
+            return 2;
+        }
+        sebtype::JapanesePaths jpaths;
+        jpaths.dictFile = opt.dict;
+        jpaths.userDir = argv[1];
+        jpaths.touch = touch;
+        auto base = sebtype::makeJapanese(jpaths);
+        sebtype::JapaneseModelPaths mpaths;
+        mpaths.model = opt.model;
+        mpaths.threads = opt.threads;
+        mpaths.synchronous = true;
+        mpaths.nextWords = (opt.nextWords >= 0) ? (opt.nextWords != 0) : touch;
+        mpaths.fieldText = true;
+        mpaths.polling = true;
+        mpaths.beam = opt.beam;
+        mpaths.scoreCount = opt.scoreCount;
+        mpaths.rankWeight = opt.rankWeight;
+        mpaths.aloneRankWeight = opt.aloneRankWeight;
+        mpaths.ownPenalty = opt.ownPenalty;
+        mpaths.aloneOwnPenalty = opt.aloneOwnPenalty;
+        mpaths.plainWeight = opt.plainWeight;
+        mpaths.ownPlainWeight = opt.ownPlainWeight;
+        mpaths.plainCount = opt.plainCount;
+        mpaths.confidenceMargin = opt.confidenceMargin;
+        engine = sebtype::withJapaneseModel(std::move(base), mpaths, nullptr);
+#else
+        std::cerr << "jabench: built without Japanese LM support (SEBTYPE_HARNESS_JA_LM=OFF)\n";
+        return 2;
+#endif
     } else if (opt.engine == "mozc") {
 #ifdef SEBTYPE_HARNESS_MOZC
         sebtype::MozcPaths paths;

@@ -50,6 +50,68 @@ struct JapanesePaths {
 };
 std::unique_ptr<Engine> makeJapanese(const JapanesePaths &paths);
 
+// Snapshot of one core Japanese LM ranking + base-engine candidate list, emitted when JapaneseModelPaths::onDump
+// is set (jabench / dev tuning, #565). Unused in production (zero overhead).
+struct JapaneseRankDump {
+  struct BaseCandidate {
+    int index = 0;
+    std::string text;
+    int32_t latticeCost = 0;
+    bool learned = false;
+    bool myWord = false;
+    bool scored = false;
+    float cond = 0;
+    float plain = 0;
+  };
+  struct GenCandidate {
+    int index = 0;
+    std::string text;
+    float cond = 0;
+    float plain = 0;
+    bool accepted = false;
+  };
+  bool ranked = false;
+  bool touch = false;
+  bool conversion = false;
+  bool alone = false;
+  int kanaLen = 0;
+  std::string reading;
+  std::string context;
+  std::vector<BaseCandidate> base;
+  std::vector<GenCandidate> generated;
+};
+
+// SebType's Japanese model around KanaKanjiEngine (#565): ja.dict's candidates show immediately; the model's
+// reranking over top candidates, beam generation (prefix/typo/OOV), and post-commit next words follow from its
+// worker thread.
+struct JapaneseModelPaths {
+  std::string model;                        // engines/sebtype-lm/japanese.gguf, loaded on the worker at start
+  int threads = 1;                          // llama.cpp worker threads
+  std::chrono::milliseconds rankDelay{0};   // tests: artificial delay per ranking, as on a slow phone
+  bool synchronous = false;                 // true for jabench harness (deterministic blocking per change)
+  bool nextWords = true;                    // true on phone (zero-query next words), false on PC candidate box
+  bool fieldText = true;                    // true on phone (setContext), false on PC (tracks own commits)
+  bool polling = true;                      // false on Linux/Windows (#666, #676)
+  int beam = 0;                             // 0: default beam width; <0: disable generate()
+  int scoreCount = 0;                       // 0: default number of base candidates scored
+  // Optional scoring overrides for dev tuning (<0: use built-in tuned defaults).
+  float rankWeight = -1.0f;
+  float aloneRankWeight = -1.0f;
+  float ownPenalty = -1.0f;
+  float aloneOwnPenalty = -1.0f;
+  float plainWeight = -1.0f;
+  float ownPlainWeight = -1.0f;
+  int plainCount = -1;
+  int confidenceMargin = -1;                // <0: default; >=0: skip LM when base cost[1]-cost[0] >= margin & no fallback
+  // Optional dump hook for dev tuning (unused in production).
+  std::function<bool()> dumpActive;
+  std::function<void(const JapaneseRankDump &)> onDump;
+};
+// READY runs on the worker when the model's list/conversion for what is typed (or the next words) has come:
+// the frontend posts it to its own thread and reads candidates()/preedit()/page() there.
+std::unique_ptr<Engine> withJapaneseModel(std::unique_ptr<Engine> base, const JapaneseModelPaths &paths,
+                                          std::function<void()> ready);
+
 // 日本語: Mozc, which keeps the dictionary, learned words and settings in profileDir. It runs in this process
 // (#220, #233), from SebType's build of engines/mozc: libmozc.so on the phone, libsebtype-mozc.so in the
 // Fcitx5 add-on, sebtype-mozc.dll in sebtype-server.exe. One engine per process; makeMozc again after the

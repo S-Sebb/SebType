@@ -17,6 +17,7 @@ struct JaCandidate {
   std::string reading;      // hiragana reading for learning
   std::string description;  // optional annotation (e.g. "記号", "顔文字", "絵文字", "異体字")
   int32_t cost = 0;
+  uint32_t entryId = UINT32_MAX;
   uint16_t lid = 0;
   uint16_t rid = 0;
   int8_t cursorOffset = 0;  // -1 for bracket pairs on mobile
@@ -31,6 +32,7 @@ struct BunsetsuSegment {
   std::string reading;
   std::string raw;
   std::string surface;
+  uint32_t entryId = UINT32_MAX;
   uint16_t lid = 0;
   uint16_t rid = 0;
   int32_t cost = 0;
@@ -42,6 +44,9 @@ struct BunsetsuSegment {
 struct ConversionResult {
   std::vector<BunsetsuSegment> segments;
   int32_t totalCost = 0;
+  bool learned = false;
+  bool myWord = false;
+  bool hasFallback = false;
 };
 
 class JaLattice {
@@ -51,6 +56,10 @@ class JaLattice {
 
   // Full-sentence conversion into bunsetsu segments (with Pass 2 typo recovery if Pass 1 is low-confidence).
   ConversionResult convert(std::string_view reading, const JaStore *store, bool useHistory = true) const;
+
+  // Top-K full-sentence conversion paths WITH exact bunsetsu segmentation (used by withJapaneseModel PC rescoring).
+  std::vector<ConversionResult> convertNBest(std::string_view reading, const JaStore *store, bool useHistory = true,
+                                             int kBest = 6) const;
 
   // Resizes segments[focusIdx] by deltaChars (-1 shrink, +1 expand), re-decoding the focused segment and tail.
   bool resizeSegment(std::vector<BunsetsuSegment> &segments, size_t focusIdx, int deltaChars,
@@ -71,7 +80,7 @@ class JaLattice {
 
   // Zero-query next-word suggestions after committing prevSurface (mobile touch mode).
   std::vector<JaCandidate> nextWords(std::string_view prevSurface, uint16_t prevRid, const JaStore *store,
-                                     int maxCandidates = 10) const;
+                                     int maxCandidates = 10, uint32_t prevEntryId = UINT32_MAX) const;
 
  private:
   struct LatticeNode {

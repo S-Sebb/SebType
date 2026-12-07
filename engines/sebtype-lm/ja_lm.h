@@ -50,6 +50,10 @@ public:
     // (+ optional trailing ASCII romaji).
     std::vector<float> score(const std::string &context, const std::string &typed,
                              const std::vector<std::string> &texts);
+    // Exact same log-probabilities as score(), without caching full-vocabulary logits per tree node
+    // (for calls not followed by generate(), avoiding per-node vocab copies and map allocations).
+    std::vector<float> scoreFast(const std::string &context, const std::string &typed,
+                                 const std::vector<std::string> &texts);
     // Beam search of WIDTH from <S>, emitting Japanese candidates (Kanji, Hiragana, Katakana,
     // ー, 々), best first, each with its log probability as score() would give it. Reuses
     // score()'s decoded tree when CONTEXT and TYPED match.
@@ -60,6 +64,10 @@ public:
     // Top N likeliest Japanese words (1 to 6 Japanese characters ending where <B> predicts a
     // morpheme end) after CONTEXT.
     std::vector<Text> nextWords(const std::string &context, size_t n);
+    // Single-pass next-word scoring after CONTEXT: runs one advance() decode (zero autoregressive
+    // beam steps) to rerank CANDIDATES by first-token log P(tok0 | CONTEXT) blended with top
+    // single-character Japanese continuations.
+    std::vector<Text> nextWordsFast(const std::string &context, const std::vector<std::string> &candidates, size_t n);
 
     Profile profile;
     // Queried between generate() steps: returning true aborts early with empty output.

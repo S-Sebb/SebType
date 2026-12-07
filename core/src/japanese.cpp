@@ -2,6 +2,7 @@
 #include <sebtype/hosts.h>
 
 #include "ja_dict.h"
+#include "ja_internal.h"
 #include "ja_lattice.h"
 #include "ja_romaji.h"
 #include "ja_store.h"
@@ -74,7 +75,7 @@ bool isCtrlChar(const Key &k, char lower) {
 
 bool isPrintableAscii(uint32_t sym) { return sym > 0x20 && sym <= 0x7E; }
 
-class JapaneseEngine final : public Engine {
+class JapaneseEngine final : public Engine, public ja::ModelBridge {
  public:
   explicit JapaneseEngine(const JapanesePaths &paths) : touch_(paths.touch) {
     if (!paths.dictFile.empty()) {
@@ -182,6 +183,7 @@ class JapaneseEngine final : public Engine {
     undoSnapshot_.reset();
     lastCommittedSurface_.clear();
     lastCommittedRid_ = 0;
+    lastCommittedEntryId_ = UINT32_MAX;
     if (touch_) touchList_.clear();
   }
 
@@ -323,13 +325,13 @@ class JapaneseEngine final : public Engine {
         if (segments_.size() == 1) {
           const int8_t coff = seg.candidates[static_cast<size_t>(index)].cursorOffset;
           commitConversion(coff);
-          touchList_ = lattice_.nextWords(lastCommittedSurface_, lastCommittedRid_, &store_, 20);
+          touchList_ = lattice_.nextWords(lastCommittedSurface_, lastCommittedRid_, &store_, 20, lastCommittedEntryId_);
         } else if (focusedSeg_ == 0) {
           commitFirstSegmentOnly();
           refreshTouchConversionList();
         } else {
           commitConversion();
-          touchList_ = lattice_.nextWords(lastCommittedSurface_, lastCommittedRid_, &store_, 20);
+          touchList_ = lattice_.nextWords(lastCommittedSurface_, lastCommittedRid_, &store_, 20, lastCommittedEntryId_);
         }
         return;
       }
@@ -416,6 +418,110 @@ class JapaneseEngine final : public Engine {
   void deploy() override { store_.reload(); }
   void save() override { store_.save(); }
 
+  void learn(const std::string &code, const std::string &text) override {
+    if (!learning_ || noHistory_ || code.empty() || text.empty()) return;
+    store_.learn(code, text, true);
+  }
+
+  // --- ja::ModelBridge implementation ---
+  bool isTouch() const override { return touch_; }
+  bool inConversion() const override { return state_ == State::Conversion; }
+  bool inPrediction() const override { return state_ == State::Prediction; }
+  bool isNoHistory() const override { return noHistory_; }
+  bool isForcedModeTransform() const override { return forcedModeTransform_; }
+  bool hasPendingRomaji() const override { return !romaji_.pending().empty(); }
+  std::string pendingRomaji() const override { return romaji_.pending(); }
+
+  std::string lmTypedInput() const override {
+    // Trailing single 'n' finalizes to 'ん' (matching reading(true) & pack.py); other pending ASCII
+    // consonants stay as trailing ASCII (matching pack.py's partial-romaji-tail format: にほんg -> 日本語).
+    if (romaji_.pending() == "n") return romaji_.reading(true);
+    std::string out = romaji_.reading(false);
+    if (!romaji_.pending().empty()) out += romaji_.pending();
+    return out;
+  }
+
+  std::string fullReading() const override { return romaji_.reading(true); }
+  std::string rawAscii() const override { return romaji_.rawAscii(); }
+  std::string lastCommittedSurface() const override { return lastCommittedSurface_; }
+
+  std::vector<RankedConversion> nBestConversions(int k) const override {
+    const std::string read = romaji_.reading(true);
+    if (read.empty() || k <= 0) return {};
+    const bool useCache = (read == lastNBestReading_ && noHistory_ == lastNBestNoHistory_ && !lastNBest_.empty() &&
+                           k <= lastNBestK_);
+    auto nbest = useCache ? lastNBest_ : lattice_.convertNBest(read, &store_, !noHistory_, k);
+    std::vector<RankedConversion> out;
+    out.reserve(std::min<size_t>(nbest.size(), static_cast<size_t>(k)));
+    for (size_t i = 0; i < nbest.size() && static_cast<int>(i) < k; ++i) {
+      auto &cr = nbest[i];
+      RankedConversion rc;
+      for (const auto &seg : cr.segments) rc.text += seg.surface;
+      rc.segments = std::move(cr.segments);
+      rc.totalCost = cr.totalCost;
+      rc.learned = cr.learned;
+      rc.myWord = cr.myWord;
+      rc.hasFallback = cr.hasFallback;
+      out.push_back(std::move(rc));
+    }
+    return out;
+  }
+
+  std::vector<JaCandidate> currentBaseList(int max) const override {
+    if (max <= 0) return {};
+    const auto &src = touch_ ? touchList_ : suggestions_;
+    const size_t n = std::min<size_t>(src.size(), static_cast<size_t>(max));
+    return std::vector<JaCandidate>(src.begin(), src.begin() + static_cast<ptrdiff_t>(n));
+  }
+
+  void applyConversionResult(std::vector<BunsetsuSegment> segments,
+                             std::vector<std::string> firstSegBoost) override {
+    if (state_ != State::Conversion || segments.empty()) return;
+    segments_ = std::move(segments);
+    for (auto &seg : segments_) {
+      seg.raw = romaji_.rawSlice(seg.startChar, seg.endChar);
+      seg.candidatesBuilt = false;
+      seg.selectedIndex = 0;
+    }
+    focusedSeg_ = 0;
+    firstSegBoost_ = std::move(firstSegBoost);
+    f9Cycle_ = 0;
+    f10Cycle_ = 0;
+  }
+
+  void applyGeneratedConversion(std::string surface, std::vector<std::string> firstSegBoost) override {
+    if (state_ != State::Conversion || surface.empty()) return;
+    const std::string read = romaji_.reading(true);
+    BunsetsuSegment seg;
+    seg.startChar = 0;
+    seg.endChar = romaji_.atomCount();
+    seg.reading = read;
+    seg.raw = romaji_.rawAscii();
+    seg.surface = std::move(surface);
+    seg.lid = dict_.valid() ? dict_.lookupUserPos(kPosNoun).lid : 1;
+    seg.rid = seg.lid;
+    segments_.clear();
+    segments_.push_back(std::move(seg));
+    focusedSeg_ = 0;
+    firstSegBoost_ = std::move(firstSegBoost);
+    f9Cycle_ = 0;
+    f10Cycle_ = 0;
+  }
+
+  void commitLmCandidate(const std::string &reading, const std::string &surface, bool recordLearn) override {
+    JaCandidate cand;
+    cand.text = surface;
+    cand.reading = reading;
+    const bool savedNoHistory = noHistory_;
+    if (!recordLearn) noHistory_ = true;
+    if (touch_) {
+      commitTouchCandidate(cand);
+    } else {
+      commitCandidate(cand);
+    }
+    noHistory_ = savedNoHistory;
+  }
+
  private:
   enum class State { Precomposition, Composition, Conversion, Prediction };
 
@@ -444,6 +550,11 @@ class JapaneseEngine final : public Engine {
     predCursor_ = -1;
     windowVisible_ = false;
     noHistory_ = false;
+    forcedModeTransform_ = false;
+    firstSegBoost_.clear();
+    lastNBestReading_.clear();
+    lastNBest_.clear();
+    lastNBestK_ = 0;
     f9Cycle_ = 0;
     f10Cycle_ = 0;
     state_ = State::Precomposition;
@@ -520,6 +631,7 @@ class JapaneseEngine final : public Engine {
     if (!text.empty()) undoSnapshot_ = std::move(snap);
     lastCommittedSurface_ = text;
     lastCommittedRid_ = 0;
+    lastCommittedEntryId_ = UINT32_MAX;
   }
 
   void commitCandidate(const JaCandidate &cand) {
@@ -541,6 +653,7 @@ class JapaneseEngine final : public Engine {
     if (!cand.text.empty()) undoSnapshot_ = std::move(snap);
     lastCommittedSurface_ = cand.text;
     lastCommittedRid_ = cand.rid;
+    lastCommittedEntryId_ = cand.entryId;
     resetComposition();
   }
 
@@ -567,9 +680,10 @@ class JapaneseEngine final : public Engine {
     if (!cand.text.empty()) undoSnapshot_ = std::move(snap);
     lastCommittedSurface_ = cand.text;
     lastCommittedRid_ = cand.rid;
+    lastCommittedEntryId_ = cand.entryId;
     resetComposition();
     // Immediately populate zero-query next-word suggestions!
-    touchList_ = lattice_.nextWords(lastCommittedSurface_, lastCommittedRid_, &store_, 20);
+    touchList_ = lattice_.nextWords(lastCommittedSurface_, lastCommittedRid_, &store_, 20, lastCommittedEntryId_);
   }
 
   void commitConversion(int8_t cursorOffset = 0) {
@@ -607,6 +721,7 @@ class JapaneseEngine final : public Engine {
     if (!segments_.empty()) {
       lastCommittedSurface_ = segments_.back().surface;
       lastCommittedRid_ = segments_.back().rid;
+      lastCommittedEntryId_ = segments_.back().entryId;
     }
     resetComposition();
   }
@@ -683,6 +798,31 @@ class JapaneseEngine final : public Engine {
       }
       seg.selectedIndex = 0;
     }
+    // If withJapaneseModel supplied LM-ranked alternatives for segment 0 (from other high-scoring
+    // full-sentence paths sharing the tail, or single-segment LM order), promote them right after index 0.
+    if (segIdx == 0 && !firstSegBoost_.empty()) {
+      size_t insertPos = 1;
+      for (const std::string &alt : firstSegBoost_) {
+        if (alt.empty() || alt == seg.surface) continue;
+        auto it = std::find_if(seg.candidates.begin() + static_cast<ptrdiff_t>(std::min(insertPos, seg.candidates.size())),
+                               seg.candidates.end(),
+                               [&](const JaCandidate &c) { return c.text == alt; });
+        if (it != seg.candidates.end()) {
+          JaCandidate moved = std::move(*it);
+          seg.candidates.erase(it);
+          seg.candidates.insert(seg.candidates.begin() + static_cast<ptrdiff_t>(insertPos), std::move(moved));
+          ++insertPos;
+        } else if (insertPos < 16) {
+          JaCandidate added;
+          added.text = alt;
+          added.reading = seg.reading;
+          added.lid = seg.lid;
+          added.rid = seg.rid;
+          seg.candidates.insert(seg.candidates.begin() + static_cast<ptrdiff_t>(insertPos), std::move(added));
+          ++insertPos;
+        }
+      }
+    }
     seg.candidatesBuilt = true;
   }
 
@@ -702,15 +842,22 @@ class JapaneseEngine final : public Engine {
     const std::string read = romaji_.reading(true);
     if (read.empty()) return;
     noHistory_ = withoutHistory;
-    ConversionResult res = lattice_.convert(read, &store_, !withoutHistory);
-    if (res.segments.empty()) return;
-    segments_ = std::move(res.segments);
+    constexpr int kCachedNBest = 5;
+    auto nbest = lattice_.convertNBest(read, &store_, !withoutHistory, kCachedNBest);
+    if (nbest.empty() || nbest[0].segments.empty()) return;
+    lastNBestReading_ = read;
+    lastNBestNoHistory_ = withoutHistory;
+    lastNBestK_ = kCachedNBest;
+    lastNBest_ = std::move(nbest);
+    segments_ = lastNBest_[0].segments;
     // Attach exact raw slices from RomajiBuffer
     for (auto &seg : segments_) {
       seg.raw = romaji_.rawSlice(seg.startChar, seg.endChar);
     }
     focusedSeg_ = 0;
     windowVisible_ = false;
+    forcedModeTransform_ = false;
+    firstSegBoost_.clear();
     f9Cycle_ = 0;
     f10Cycle_ = 0;
     state_ = State::Conversion;
@@ -728,7 +875,7 @@ class JapaneseEngine final : public Engine {
     const std::string read = romaji_.reading(true);
     if (read.empty()) {
       touchList_ = !lastCommittedSurface_.empty()
-                       ? lattice_.nextWords(lastCommittedSurface_, lastCommittedRid_, &store_, 20)
+                       ? lattice_.nextWords(lastCommittedSurface_, lastCommittedRid_, &store_, 20, lastCommittedEntryId_)
                        : std::vector<JaCandidate>{};
       return;
     }
@@ -772,6 +919,8 @@ class JapaneseEngine final : public Engine {
       segments_.push_back(std::move(seg));
       focusedSeg_ = 0;
       windowVisible_ = false;
+      forcedModeTransform_ = true;
+      firstSegBoost_.clear();
       state_ = State::Conversion;
     } else if (state_ == State::Conversion && focusedSeg_ < segments_.size()) {
       auto &seg = segments_[focusedSeg_];
@@ -779,6 +928,8 @@ class JapaneseEngine final : public Engine {
       seg.surface = transform(seg.reading, seg.raw);
       seg.candidatesBuilt = false;
       windowVisible_ = false;
+      forcedModeTransform_ = true;
+      firstSegBoost_.clear();
     }
   }
 
@@ -800,6 +951,8 @@ class JapaneseEngine final : public Engine {
     if (lattice_.resizeSegment(segments_, focusedSeg_, delta, fullRead, &store_, !noHistory_)) {
       for (auto &seg : segments_) seg.raw = romaji_.rawSlice(seg.startChar, seg.endChar);
       windowVisible_ = false;
+      forcedModeTransform_ = true;
+      firstSegBoost_.clear();
       f9Cycle_ = f10Cycle_ = 0;
     }
   }
@@ -1302,7 +1455,7 @@ class JapaneseEngine final : public Engine {
       if (k.sym == ks::Return) {
         // Enter commits entire conversion (#646)
         commitConversion();
-        touchList_ = lattice_.nextWords(lastCommittedSurface_, lastCommittedRid_, &store_, 20);
+        touchList_ = lattice_.nextWords(lastCommittedSurface_, lastCommittedRid_, &store_, 20, lastCommittedEntryId_);
         return true;
       }
       if (k.sym == ks::Left) {
@@ -1418,6 +1571,12 @@ class JapaneseEngine final : public Engine {
   size_t focusedSeg_ = 0;
   bool windowVisible_ = false;
   bool noHistory_ = false;
+  bool forcedModeTransform_ = false;
+  std::vector<std::string> firstSegBoost_;
+  std::string lastNBestReading_;
+  bool lastNBestNoHistory_ = false;
+  int lastNBestK_ = 0;
+  std::vector<ConversionResult> lastNBest_;
   int f9Cycle_ = 0;
   int f10Cycle_ = 0;
 
@@ -1430,6 +1589,7 @@ class JapaneseEngine final : public Engine {
   std::string before_;
   std::string lastCommittedSurface_;
   uint16_t lastCommittedRid_ = 0;
+  uint32_t lastCommittedEntryId_ = UINT32_MAX;
   std::optional<UndoSnapshot> undoSnapshot_;
 };
 

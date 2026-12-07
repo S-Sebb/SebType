@@ -14,6 +14,7 @@ option(SEBTYPE_WUBI "Build SebType's own 中文 Wubi 86 engine (zero external de
 option(SEBTYPE_JAPANESE "Build SebType's own 日本語 engine (zero external deps)" ${_SEBTYPE_PINYIN_DEFAULT})
 option(SEBTYPE_ENGLISH "Build English (AOSP's decoder and SebType's model, engines/latinime and engines/sebtype-lm)" OFF)
 option(SEBTYPE_CHINESE_MODEL "Build SebType's Chinese model around PinyinEngine (engines/sebtype-lm, OpenCC)" OFF)
+option(SEBTYPE_JAPANESE_MODEL "Build SebType's Japanese model around KanaKanjiEngine (engines/sebtype-lm)" OFF)
 
 # Switching, menus and paging: no engine needed, so the unit tests link only this.
 add_library(sebtype-logic STATIC src/core.cpp src/pager.cpp)
@@ -77,7 +78,7 @@ endif()
 # SebType's models on llama.cpp (engines/sebtype-lm): the parent adds llama.cpp first, or LLAMA_DIR names its
 # source (engines/sebtype-lm/fetch-llama.sh).
 set(ENGINES ${CMAKE_CURRENT_SOURCE_DIR}/../engines)
-if(SEBTYPE_ENGLISH OR SEBTYPE_CHINESE_MODEL)
+if(SEBTYPE_ENGLISH OR SEBTYPE_CHINESE_MODEL OR SEBTYPE_JAPANESE_MODEL)
   if(NOT TARGET llama)
     foreach(off LLAMA_BUILD_TESTS LLAMA_BUILD_TOOLS LLAMA_BUILD_EXAMPLES LLAMA_BUILD_SERVER LLAMA_CURL
                 BUILD_SHARED_LIBS GGML_OPENMP GGML_BACKEND_DL)
@@ -128,6 +129,13 @@ if(SEBTYPE_CHINESE_MODEL)
   target_link_libraries(sebtype-chinese PUBLIC sebtype-logic PRIVATE sebtype_zh_lm ${OPENCC_TARGET})
 endif()
 
+# 日本語's model around KanaKanjiEngine (src/japanese_model.cpp, #565).
+if(SEBTYPE_JAPANESE_MODEL)
+  add_library(sebtype-japanese-model STATIC src/japanese_model.cpp)
+  target_include_directories(sebtype-japanese-model PRIVATE src)
+  target_link_libraries(sebtype-japanese-model PUBLIC sebtype-logic PRIVATE sebtype_ja_lm)
+endif()
+
 option(SEBTYPE_TESTS "Build the core's unit tests" ON)
 if(SEBTYPE_TESTS)
   enable_testing()
@@ -172,6 +180,13 @@ if(SEBTYPE_TESTS)
     target_include_directories(japanese-test PRIVATE src)
     target_link_libraries(japanese-test sebtype-japanese GTest::gtest_main)
     add_test(NAME japanese-test COMMAND japanese-test)
+  endif()
+  if(SEBTYPE_JAPANESE AND SEBTYPE_JAPANESE_MODEL)
+    add_executable(japanese-model-test test/japanese_model_test.cpp)
+    target_include_directories(japanese-model-test PRIVATE src)
+    target_link_libraries(japanese-model-test sebtype-japanese-model sebtype-japanese GTest::gtest_main)
+    target_compile_definitions(japanese-model-test PRIVATE JA_MODEL="${ENGINES}/sebtype-lm/japanese.gguf")
+    add_test(NAME japanese-model-test COMMAND japanese-model-test)
   endif()
   if(SEBTYPE_MOZC)
     # 日本語's engine around a stand-in Mozc (the test's own makeMozcTransport).

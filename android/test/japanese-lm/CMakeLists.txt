@@ -11,7 +11,9 @@ add_compile_options(-march=x86-64-v3)
 
 set(CORE ${CMAKE_CURRENT_SOURCE_DIR}/../../../core)
 option(SEBTYPE_HARNESS_MOZC "Build Mozc support into jabench" ON)
+option(SEBTYPE_HARNESS_JA_LM "Build SebType Japanese LM (withJapaneseModel + ja_lm) into jabench" OFF)
 set(SEBTYPE_MOZC_LIB "" CACHE FILEPATH "Path to libsebtype-mozc.so")
+set(LLAMA_DIR "" CACHE PATH "Path to llama.cpp source directory (engines/sebtype-lm/fetch-llama.sh)")
 
 set(JABENCH_SRCS
   src/main.cpp
@@ -23,6 +25,24 @@ set(JABENCH_SRCS
   ${CORE}/src/japanese.cpp)
 set(JABENCH_INCS ${CORE}/include ${CORE}/src)
 set(JABENCH_LIBS pthread)
+
+if(SEBTYPE_HARNESS_JA_LM)
+  if(NOT LLAMA_DIR)
+    message(FATAL_ERROR "LLAMA_DIR must point to llama.cpp source (or pass -DSEBTYPE_HARNESS_JA_LM=OFF)")
+  endif()
+  foreach(off LLAMA_BUILD_TESTS LLAMA_BUILD_TOOLS LLAMA_BUILD_EXAMPLES LLAMA_BUILD_SERVER LLAMA_CURL
+              BUILD_SHARED_LIBS GGML_NATIVE GGML_OPENMP GGML_AVX512 GGML_BACKEND_DL)
+    set(${off} OFF CACHE BOOL "" FORCE)
+  endforeach()
+  foreach(on GGML_AVX GGML_AVX2 GGML_FMA GGML_F16C GGML_BMI2)
+    set(${on} ON CACHE BOOL "" FORCE)
+  endforeach()
+  add_subdirectory(${LLAMA_DIR} llama EXCLUDE_FROM_ALL)
+  set_target_properties(llama PROPERTIES CXX_STANDARD 17)
+  add_subdirectory(${CORE}/../engines/sebtype-lm sebtype-lm)
+  list(APPEND JABENCH_SRCS ${CORE}/src/japanese_model.cpp)
+  list(APPEND JABENCH_LIBS sebtype_ja_lm)
+endif()
 
 if(SEBTYPE_HARNESS_MOZC)
   find_package(Protobuf REQUIRED)
@@ -63,6 +83,9 @@ target_link_libraries(jabench PRIVATE ${JABENCH_LIBS})
 if(SEBTYPE_HARNESS_MOZC)
   target_compile_definitions(jabench PRIVATE SEBTYPE_HARNESS_MOZC=1)
   set_target_properties(jabench PROPERTIES BUILD_RPATH "${SEBTYPE_MOZC_DIR}")
+endif()
+if(SEBTYPE_HARNESS_JA_LM)
+  target_compile_definitions(jabench PRIVATE SEBTYPE_HARNESS_JA_LM=1)
 endif()
 
 # Tiny LD_PRELOAD shim that freezes wall-clock time (CLOCK_REALTIME / gettimeofday / time) to
