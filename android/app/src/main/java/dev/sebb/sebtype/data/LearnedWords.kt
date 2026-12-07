@@ -18,13 +18,7 @@ object LearnedWords {
                 android.os.Handler(app.mainLooper).post(done)
             }
             "zh" -> ChineseData.forget(app) { done() }
-            "ja" -> Engines.onThread(NativeCore.JAPANESE) {
-                // Mozc forgets through itself, so it runs for this if it wasn't running.
-                val running = NativeCore.running(NativeCore.JAPANESE)
-                if (NativeCore.start(NativeCore.JAPANESE)) NativeCore.forget(NativeCore.JAPANESE)
-                if (!running) NativeCore.stop(NativeCore.JAPANESE)
-                android.os.Handler(app.mainLooper).post(done)
-            }
+            "ja" -> Engines.forgetJapanese(app) { done() }
         }
     }
 }

@@ -1,7 +1,7 @@
 // SebType: the JNI glue between the keyboard (NativeCore.kt) and core/. One Core per process, with 中文's
-// PinyinEngine (mmapped zh.dict + SebType's Chinese model), 日本語's Mozc and English (AOSP's decoder and
-// SebType's model); every call takes one lock, so the keyboard's engine thread (NativeCore.post) and the
-// background setup never run core/ at once.
+// PinyinEngine (mmapped zh.dict + SebType's Chinese model), 日本語's KanaKanjiEngine (mmapped ja.dict +
+// SebType's Japanese model) and English (AOSP's decoder and SebType's model); every call takes one lock,
+// so the keyboard's engine thread (NativeCore.post) and the background setup never run core/ at once.
 // A call that changes what is typed returns all of it in one NativeState. Apache-2.0, SebType.
 #include <android/log.h>
 #include <dlfcn.h>
@@ -29,9 +29,10 @@ constexpr int kMaxCandidates = 128;  // what the bar scrolls through
 std::mutex lock;
 std::unique_ptr<Core> core;
 PinyinPaths pinyinPaths;
-MozcPaths mozcPaths;
+JapanesePaths japanesePaths;
 EnglishPaths englishPaths;
-ChineseModelPaths chineseModel;  // no model: PinyinEngine alone
+ChineseModelPaths chineseModel;    // no model: PinyinEngine alone
+JapaneseModelPaths japaneseModel;  // no model: KanaKanjiEngine alone
 // The phone's own options over sebtype.conf's: a switch leaves what is typed, which SebTypeIme types in as its
 // letters before it switches (#492), and English's (setEnglishOptions).
 Settings phoneOptions;
@@ -63,11 +64,11 @@ void stderrToLog() {
 
 JavaVM *vm;
 jclass nativeCore;
-jmethodID englishReady, chineseReady;
+jmethodID englishReady, chineseReady, japaneseReady;
 
 // The models' rankings and next words come from their worker threads: the keyboard is told through
-// NativeCore.englishReady or chineseReady, which post to its main thread. The thread is attached once and
-// detached when it ends (ART aborts on a thread that ends attached).
+// NativeCore.englishReady, chineseReady or japaneseReady, which post to its main thread. The thread is
+// attached once and detached when it ends (ART aborts on a thread that ends attached).
 void callFromWorker(jmethodID method) {
   struct Attached {
     JNIEnv *env = nullptr;
@@ -82,6 +83,7 @@ void callFromWorker(jmethodID method) {
 }
 void onEnglishReady() { callFromWorker(englishReady); }
 void onChineseReady() { callFromWorker(chineseReady); }
+void onJapaneseReady() { callFromWorker(japaneseReady); }
 
 std::string str(JNIEnv *env, jstring s) {
   if (!s) return {};
@@ -148,7 +150,13 @@ std::unique_ptr<Engine> makeEngine(Lang l) {
     return chineseModel.model.empty() ? std::move(engine)
                                       : withChineseModel(std::move(engine), chineseModel, onChineseReady);
   }
-  if (l == Lang::Japanese) return makeMozc(mozcPaths);
+  // 日本語's model starts and stops with KanaKanjiEngine: it loads on its worker as KanaKanjiEngine starts.
+  if (l == Lang::Japanese) {
+    if (japanesePaths.dictFile.empty()) return nullptr;
+    auto engine = makeJapanese(japanesePaths);
+    return japaneseModel.model.empty() ? std::move(engine)
+                                       : withJapaneseModel(std::move(engine), japaneseModel, onJapaneseReady);
+  }
   if (englishPaths.dictionary.empty()) return nullptr;
   return makeEnglish(englishPaths, onEnglishReady);
 }
@@ -188,12 +196,13 @@ jobject state(JNIEnv *env, bool taken) {
                         listHeld, jstrings(env, prefixes));
 }
 
-void configure(JNIEnv *env, jclass, jstring chineseUser, jstring mozcProfile, jstring conf) {
+void configure(JNIEnv *env, jclass, jstring chineseUser, jstring japaneseUser, jstring legacyMozcDir, jstring conf) {
   std::lock_guard g(lock);
   pinyinPaths.userDir = str(env, chineseUser);
   pinyinPaths.touch = true;
-  mozcPaths.profileDir = str(env, mozcProfile);
-  mozcPaths.touch = true;
+  japanesePaths.userDir = str(env, japaneseUser);
+  japanesePaths.legacyMozcDir = str(env, legacyMozcDir);
+  japanesePaths.touch = true;
   if (core) return;
   core = std::make_unique<Core>(makeEngine, forPhone(Settings::parse(str(env, conf))));
 }
@@ -209,16 +218,27 @@ void setChineseDict(JNIEnv *env, jclass, jstring file, jlong offset, jlong lengt
   core->stop(Lang::Chinese);
 }
 
-void setMozcData(JNIEnv *env, jclass, jstring profile, jstring file, jlong offset, jlong length) {
+// 日本語's binary dictionary (ja.dict, a region of the APK; length 0: all of it); a change restarts 日本語.
+void setJapaneseDict(JNIEnv *env, jclass, jstring file, jlong offset, jlong length) {
   std::lock_guard g(lock);
-  const std::string p = str(env, profile), f = str(env, file);
-  if (p == mozcPaths.profileDir && f == mozcPaths.dataFile && offset == mozcPaths.dataOffset &&
-      length == mozcPaths.dataLength)
-    return;
-  mozcPaths.profileDir = p;
-  mozcPaths.dataFile = f;
-  mozcPaths.dataOffset = offset;
-  mozcPaths.dataLength = length;
+  const std::string f = str(env, file);
+  if (f == japanesePaths.dictFile && offset == japanesePaths.dictOffset && length == japanesePaths.dictLength) return;
+  japanesePaths.dictFile = f;
+  japanesePaths.dictOffset = offset;
+  japanesePaths.dictLength = length;
+  core->stop(Lang::Japanese);
+}
+
+// 日本語's model (japanese.gguf); a change restarts 日本語.
+void setJapaneseModel(JNIEnv *env, jclass, jstring model) {
+  std::lock_guard g(lock);
+  const std::string m = str(env, model);
+  if (m == japaneseModel.model) return;
+  japaneseModel.model = m;
+  japaneseModel.threads = std::thread::hardware_concurrency() > 1 ? 2 : 1;
+  japaneseModel.nextWords = true;
+  japaneseModel.fieldText = true;
+  japaneseModel.polling = true;
   core->stop(Lang::Japanese);
 }
 
@@ -411,12 +431,19 @@ jobject current(JNIEnv *env, jclass) {
   return state(env, true);
 }
 
-// For 中文's model's callback: the state only while 中文 is the language and Rime runs, else null. It reads under
-// the lock stop() takes, so a callback queued before a stop (an idle stop, a reinstall) finds nothing and starts
-// nothing; state() would start Rime again on files being replaced.
+// For 中文's model's callback: the state only while 中文 is the language and PinyinEngine runs, else null. It reads
+// under the lock stop() takes, so a callback queued before a stop (an idle stop, a reinstall) finds nothing and
+// starts nothing; state() would start it again on files being replaced.
 jobject chineseState(JNIEnv *env, jclass) {
   std::lock_guard g(lock);
   if (core->language() != Lang::Chinese || !core->running(Lang::Chinese)) return nullptr;
+  return state(env, true);
+}
+
+// For 日本語's model's callback: the state only while 日本語 is the language and KanaKanjiEngine runs, else null.
+jobject japaneseState(JNIEnv *env, jclass) {
+  std::lock_guard g(lock);
+  if (core->language() != Lang::Japanese || !core->running(Lang::Japanese)) return nullptr;
   return state(env, true);
 }
 
@@ -469,19 +496,6 @@ jstring forgetError(JNIEnv *env, jclass, jint l) {
   return jstr(env, e ? e->forgetError() : std::string{});
 }
 
-jbyteArray importUserDictionary(JNIEnv *env, jclass, jbyteArray text) {
-  std::string in(env->GetArrayLength(text), '\0');
-  env->GetByteArrayRegion(text, 0, static_cast<jsize>(in.size()), reinterpret_cast<jbyte *>(in.data()));
-  std::string out;
-  {
-    std::lock_guard g(lock);
-    out = sebtype::importMozcUserDictionary(in);
-  }
-  jbyteArray bytes = env->NewByteArray(static_cast<jsize>(out.size()));
-  env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(out.size()), reinterpret_cast<const jbyte *>(out.data()));
-  return bytes;
-}
-
 }  // namespace
 
 extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *javaVm, void *) {
@@ -500,10 +514,11 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *javaVm, void *) {
                     is = std::string("(ILjava/lang/String;)") + S,
                     t = std::string("(Ljava/lang/String;)") + S, iiii = std::string("(IIII)") + S;
   const JNINativeMethod methods[] = {
-      {"configure", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+      {"configure", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
        reinterpret_cast<void *>(configure)},
       {"setChineseDict", "(Ljava/lang/String;JJ)V", reinterpret_cast<void *>(setChineseDict)},
-      {"setMozcData", "(Ljava/lang/String;Ljava/lang/String;JJ)V", reinterpret_cast<void *>(setMozcData)},
+      {"setJapaneseDict", "(Ljava/lang/String;JJ)V", reinterpret_cast<void *>(setJapaneseDict)},
+      {"setJapaneseModel", "(Ljava/lang/String;)V", reinterpret_cast<void *>(setJapaneseModel)},
       {"setEnglishPaths", "(Ljava/lang/String;JJLjava/lang/String;Ljava/lang/String;)V",
        reinterpret_cast<void *>(setEnglishPaths)},
       {"setChineseModel", "(Ljava/lang/String;)V", reinterpret_cast<void *>(setChineseModel)},
@@ -528,6 +543,7 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *javaVm, void *) {
       {"clear", st.c_str(), reinterpret_cast<void *>(clear)},
       {"state", st.c_str(), reinterpret_cast<void *>(current)},
       {"chineseState", st.c_str(), reinterpret_cast<void *>(chineseState)},
+      {"japaneseState", st.c_str(), reinterpret_cast<void *>(japaneseState)},
       {"settle", st.c_str(), reinterpret_cast<void *>(settle)},
       {"setAlternate", "(Z)V", reinterpret_cast<void *>(setAlternate)},
       {"start", "(I)Z", reinterpret_cast<void *>(start)},
@@ -538,13 +554,13 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *javaVm, void *) {
       {"save", "(I)V", reinterpret_cast<void *>(save)},
       {"forget", "(I)V", reinterpret_cast<void *>(forget)},
       {"forgetError", "(I)Ljava/lang/String;", reinterpret_cast<void *>(forgetError)},
-      {"importMozcUserDictionary", "([B)[B", reinterpret_cast<void *>(importUserDictionary)},
   };
   jclass cls = env->FindClass("dev/sebb/sebtype/core/NativeCore");
   if (!cls || env->RegisterNatives(cls, methods, sizeof(methods) / sizeof(methods[0])) != JNI_OK) return JNI_ERR;
   nativeCore = static_cast<jclass>(env->NewGlobalRef(cls));
   englishReady = env->GetStaticMethodID(cls, "englishReady", "()V");
   chineseReady = env->GetStaticMethodID(cls, "chineseReady", "()V");
-  if (!englishReady || !chineseReady) return JNI_ERR;
+  japaneseReady = env->GetStaticMethodID(cls, "japaneseReady", "()V");
+  if (!englishReady || !chineseReady || !japaneseReady) return JNI_ERR;
   return JNI_VERSION_1_6;
 }

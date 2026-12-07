@@ -105,7 +105,7 @@ row(
     "Memory (PSS) in 日 alone",
     mb(out("ja-alone").get("pss_kb")),
     "ja-alone",
-    "only Mozc: Rime stopped after 中 was left",
+    "only 日: 中 stopped after 中 was left",
 )
 row(
     "Memory (PSS) after fast typing EN",

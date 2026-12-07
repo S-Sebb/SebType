@@ -68,9 +68,11 @@ check package-id grep -q "package: name='$pkg'" <<<"$badging"
 check app-label grep -q "application-label:'SebType'" <<<"$badging"
 check arm64-only bash -c "[[ \$(unzip -Z1 '$apk' 'lib/*' | cut -d/ -f2 | sort -u) == arm64-v8a ]]"
 check signed-sebtype bash -c "'$bt/apksigner' verify --print-certs '$apk' | grep -q 'CN=SebType'"
-# Japanese works with nothing imported only if Mozc's dictionary is in the APK, stored uncompressed (Mozc maps it).
-mozc_dict=$(grep -A3 'raw/builtin_mozc_data$' <<<"$("$bt/aapt2" dump resources "$apk")" | awk '$1 == "(ja)" {print $3}')
-check mozc-dictionary bash -c "[[ -n '$mozc_dict' ]] && unzip -Zl '$apk' '$mozc_dict' | grep -q ' stor '"
+# The Japanese binary lexicon (ja.dict) and model (japanese.gguf) are stored uncompressed in the APK, with no Mozc library or data (#565).
+check japanese-dict-bundled bash -c 'l=$(unzip -Zl "$1") &&
+  grep "assets/japanese/ja.dict$" <<<"$l" | grep -q " stor " &&
+  grep "assets/japanese/japanese.gguf$" <<<"$l" | grep -q " stor " &&
+  ! grep -qE "libmozc\.so|builtin_mozc_data" <<<"$l"' _ "$apk"
 # One set of pages for all three languages.
 assets=$(unzip -Z1 "$apk" 'assets/layouts/*')
 layouts="letters.json symbols.json symbols2.json numbers.json numpad.json pin.json date.json time.json datetime.json phone.json"
@@ -102,10 +104,10 @@ make_bumped() {
 export -f make_bumped; export apk bt bumped out
 check bumped-apk bash -c make_bumped
 
-# The trim (#6, #262, #564): no voice input, no Rime/GPL assets, and only English, Japanese and Chinese
+# The trim (#6, #262, #564, #565): no voice input, no Rime/GPL assets, no Mozc library/data, and only English, Japanese and Chinese
 # translations; nothing of FUTO's: no class under org.futo but the keyboard's service, which keeps its name
 # for the update (#262), and none of FUTO's files (its English model and dictionary, emoji names, layouts).
-check trimmed bash -c 'bad=$(unzip -Z1 "$1" | grep -iE "futo|ml4_q6_k|main_en\.dict|emoji_i18n|supplemental_emotes|\.yaml$|^assets/rime/")
+check trimmed bash -c 'bad=$(unzip -Z1 "$1" | grep -iE "futo|ml4_q6_k|main_en\.dict|emoji_i18n|supplemental_emotes|\.yaml$|^assets/rime/|libmozc\.so|builtin_mozc_data")
   [[ -z $bad ]] || { echo "still in the APK: $bad"; exit 1; }
   ! grep -q RECORD_AUDIO <<<"$2" || { echo "RECORD_AUDIO permission"; exit 1; }
   grep -qx "locales: .--_--. .ja. .zh-CN." <<<"$2" || { grep "^locales" <<<"$2"; exit 1; }

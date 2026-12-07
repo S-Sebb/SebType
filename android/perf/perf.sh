@@ -484,12 +484,12 @@ phase_cold-open() { # switch to another keyboard and back with SebType's process
   save_pid # a fresh process by design
   sleep "$settle"; local m; m=$(pss_kb fresh); echo "pss_idle_kb=$m" # a fresh process, EN, idle
 }
-phase_ja-alone() { # 日 with only Mozc loaded: in a fresh process, through 中 to 日, then past Rime's idle stop
+phase_ja-alone() { # 日 with only KanaKanjiEngine loaded: in a fresh process, through 中 to 日, then past 中文's idle stop
   . "$work/geometry"
   open_field; globe_pick 中文; sleep 5; globe_pick 日本語; sleep 5
   [[ $(probe_lang) == ja ]] || { echo "ja-alone: the keyboard doesn't type in 日 after picking it" >&2; return 1; }
   open_field; taps 300 'nihongo konnichiha E'
-  sleep "${IDLE_UNLOAD_S:-200}" # Rime stops ENGINE_IDLE_MS after 中 was left; Mozc stays while 日 is in use
+  sleep "${IDLE_UNLOAD_S:-200}" # 中文 stops ENGINE_IDLE_MS after 中 was left; 日 stays while 日 is in use
   open_field; taps 300 'arigatou toukyou E'
   sleep "$settle"; local m; m=$(pss_kb ja-alone); echo "pss_kb=$m"
 }

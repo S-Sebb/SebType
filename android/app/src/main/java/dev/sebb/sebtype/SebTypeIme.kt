@@ -153,8 +153,13 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         get() = prefs.getFloat(heightKey, 1f)
         set(value) = prefs.edit().putFloat(heightKey, value).apply()
     private val refreshClip = Runnable { refresh() }
-    /** When core stops holding 中文's list shown for the model's, Rime's shows if that hasn't come (#711) */
-    private val listWaitOver = Runnable { NativeCore.onChineseReady?.run() }
+    /** When core stops holding 中文's or 日本語's list shown for the model's, the base list shows if that hasn't come (#711) */
+    private val listWaitOver = Runnable {
+        when (lang) {
+            CHINESE -> NativeCore.onChineseReady?.run()
+            JAPANESE -> NativeCore.onJapaneseReady?.run()
+        }
+    }
     /** Keyboard Modes shows the height in place of the modes (Resize Keyboard) */
     private var resizing = false
     /** What the last shown result was typing; keys still on the engine thread may have changed it. */
@@ -205,6 +210,9 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             waiting.drain()
             if (views) refresh()
         }
+        Engines.onJapanesePrepared = {
+            if (views) japaneseContextIfMissed()
+        }
         // From English's worker: the model's strip for the word being typed (#310), or next words for the
         // text so far. In 26-key QWERTY the word's letters are in the field already; in 9-key T9 the LM's
         // re-ranking may change the top candidate shown in the preedit (#739).
@@ -215,10 +223,14 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             }
         }
         // From 中文's model (#264): its order and candidates for what is typed, or next words after a commit.
-        // Rime's list showed already; only the list changes. A callback can come after Rime stopped (idle, a
-        // reinstall): chineseState() then gives null and, unlike state(), doesn't start it again.
+        // PinyinEngine's list showed already; only the list changes. A callback can come after it stopped (idle,
+        // a reinstall): chineseState() then gives null and, unlike state(), doesn't start it again.
         NativeCore.onChineseReady = Runnable {
             post({ chineseState() }) { if (it != null && views && lang == CHINESE) show(it, applyText = false) }
+        }
+        // From 日本語's model (#565): its reranking, beam candidates, or next words after a commit.
+        NativeCore.onJapaneseReady = Runnable {
+            post({ japaneseState() }) { if (it != null && views && lang == JAPANESE) show(it, applyText = false) }
         }
         // A fresh install starts in English (#35).
         lang = onLanguage(prefs.getInt("language", ENGLISH), Engines.languages())
@@ -229,8 +241,10 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
     override fun onDestroy() {
         Engines.onChange = null
+        Engines.onJapanesePrepared = null
         NativeCore.onEnglishReady = null
         NativeCore.onChineseReady = null
+        NativeCore.onJapaneseReady = null
         Engines.saveChinese(this)
         Engines.saveJapanese()
         Engines.saveEnglish()
@@ -455,6 +469,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         // English reads the words around the cursor for its corrections and next words, and reopens the word
         // the cursor went into; a move inside the word being typed moves its cursor.
         if (lang == CHINESE && toEngine && external) chineseContext()
+        if (lang == JAPANESE && toEngine && external) japaneseContext()
         if (lang == ENGLISH && toEngine) {
             if (external || finishT9Inside) englishContext()
             else if (editor.movedInside >= 0) {
@@ -522,6 +537,30 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     }
 
     /**
+     * 日本語's model reads the text before the cursor for its next words and its ranking, after it changed other
+     * than by what 日本語 committed. Only a running engine is told: asking a stopped one would start it on the
+     * keys' thread instead of [Engines.prepareJapanese]'s background thread.
+     */
+    private fun japaneseContext() {
+        val around = aroundForEngine()
+        post({
+            if (!running(JAPANESE)) return@post null
+            setContext(around.before, around.after, false)
+            state()
+        }) {
+            if (it != null) show(it, applyText = false)
+        }
+    }
+
+    private var japaneseNeedsContext = false
+
+    private fun japaneseContextIfMissed() {
+        if (!japaneseNeedsContext || lang != JAPANESE || !toEngine) return
+        japaneseNeedsContext = false
+        japaneseContext()
+    }
+
+    /**
      * Settings' English options and the personal dictionary's English words (Android's user dictionary,
      * read on the engine thread): core/ makes its dictionary of them again only when they changed.
      */
@@ -551,9 +590,11 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         editor.checked = lang == ENGLISH
         val around = aroundForEngine()
         val before = if (lang == ENGLISH && toEngine) around.before else null
-        // 中文's model reads it too, from a running Rime only: asking a stopped one would start it here (#351).
+        // 中文's and 日本語's models read it too, from a running engine only: asking a stopped one would start it here (#351).
         val chineseBefore = if (lang == CHINESE && toEngine) around.before else null
         chineseNeedsContext = lang == CHINESE && !toEngine
+        val japaneseBefore = if (lang == JAPANESE && toEngine) around.before else null
+        japaneseNeedsContext = lang == JAPANESE && toEngine
         post({
             clear()
             selectLanguage(lang)
@@ -562,21 +603,29 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             engineText.enter(before.orEmpty())
             before?.let { setContext(it, around.after, !around.reopen) }
             if (chineseBefore != null && running(CHINESE)) setContext(chineseBefore, around.after, false)
-            // A new field (or 日本語 again) starts on あ (#38). Mozc starts on あ by itself; asking a stopped
-            // one would load it here, ahead of the keys.
-            if (lang == JAPANESE && running(JAPANESE)) setAlternate(false)
+            // A new field (or 日本語 again) starts on あ (#38). KanaKanjiEngine starts on あ by itself; asking a
+            // stopped one would load it here, ahead of the keys.
+            var jaContextSent = false
+            if (lang == JAPANESE && running(JAPANESE)) {
+                setAlternate(false)
+                if (japaneseBefore != null) {
+                    setContext(japaneseBefore, around.after, false)
+                    jaContextSent = true
+                }
+            }
             // The word the cursor is at, reopened: it becomes the composing text
-            before?.let { state().takeIf { it.recompose }?.recorded() }
-        }) {
-            if (it != null) show(it)
+            Pair(before?.let { state().takeIf { it.recompose }?.recorded() }, jaContextSent)
+        }) { (recomposed, jaContextSent) ->
+            if (jaContextSent && this.lang == JAPANESE) japaneseNeedsContext = false
+            if (recomposed != null) show(recomposed)
         }
         keysSent = null
         when (lang) {
             CHINESE -> Engines.prepareChinese(this)
             JAPANESE -> {
                 katakana = false
-                // Words added elsewhere while Mozc was stopped (Android's settings) reach it as it starts (#97).
-                PersonalWords.refreshMozc(this, starting = true)
+                // Words added elsewhere while 日本語 was stopped (Android's settings) reach it as it starts (#97).
+                PersonalWords.refreshJapanese(this, starting = true)
                 Engines.prepareJapanese(this)
             }
         }
@@ -710,6 +759,11 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         if (!toEngine) return commit(text)
         // READY can reach this key before Engines.onChange does.
         chineseContextIfMissed()
+        if (lang == JAPANESE && japaneseNeedsContext) {
+            japaneseNeedsContext = false
+            val around = aroundForEngine()
+            NativeCore.post { setContext(around.before, around.after, false) }
+        }
         // A long-press popup alternate (or Chinese sidebar punctuation) commits literally after flushing
         // any active composition so '-' never pages candidates and '_' stays literal (#739).
         if (lang == CHINESE && alternate) {

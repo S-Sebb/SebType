@@ -36,20 +36,23 @@ object Backup {
     private const val LEGACY_ENGLISH = "userdict/"
     private const val LEGACY_JAPANESE = "ext/"
 
-    /** Folders of the app's data, by their entry prefix in a backup */
-    private fun folders(context: Context) = mapOf(
+    /** Folders included in new exports, by their entry prefix in a backup */
+    private fun exportFolders(context: Context) = mapOf(
         "rime/user/" to Engines.userDir(context),
-        "mozc/" to Engines.mozcDir(context),
+        "japanese/" to Engines.japaneseDir(context),
         "english/" to Data.englishDir(context),
         "ja-dictionaries/" to PersonalWords.importedDir(context),
     )
 
+    /** Folders accepted on restore (including legacy v0.3.x `mozc/` backups), by their entry prefix */
+    private fun importFolders(context: Context) = exportFolders(context) + ("mozc/" to Engines.mozcDir(context))
+
     fun fileName(time: Long) = "SebTypeSettings_${java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.ROOT).format(time)}.backup"
 
     suspend fun export(context: Context, out: OutputStream, clipboard: Boolean) = withContext(Dispatchers.IO) {
-        // What 中文 and Mozc hold in memory goes to their files first.
+        // What 中文 and 日本語 hold in memory goes to their files first.
         Engines.saveChineseSync(context)
-        Engines.saveJapanese()
+        Engines.saveJapaneseSync(context)
         ZipOutputStream(out.buffered()).use { zip ->
             fun put(name: String, bytes: ByteArray) {
                 zip.putNextEntry(ZipEntry(name))
@@ -65,10 +68,10 @@ object Backup {
             if (Prefs.file(context).isFile) put(PREFS, Prefs.exported(context))
             putFile(CONF, Engines.settingsFile(context))
             put(WORDS, PersonalWord.json(PersonalWords.all(context)).toByteArray())
-            folders(context).forEach { (prefix, dir) ->
+            exportFolders(context).forEach { (prefix, dir) ->
                 dir.walkTopDown()
                     .onEnter { !it.name.endsWith(".migrated") }
-                    .filter { it.isFile && !it.name.endsWith(".new") && !it.name.endsWith(".migrated") && it.name != "LOCK" }
+                    .filter { it.isFile && !it.name.endsWith(".new") && !it.name.endsWith(".tmp") && !it.name.endsWith(".migrated") && it.name != "LOCK" }
                     .forEach { file ->
                         val name = prefix + file.relativeTo(dir).invariantSeparatorsPath
                         if (name != INSTALLATION) putFile(name, file)
@@ -118,18 +121,22 @@ object Backup {
             val keys = have.map { Triple(it.word, it.locale, it.shortcut) }.toSet()
             PersonalWord.list(file.readText()).filter { Triple(it.word, it.locale, it.shortcut) !in keys }
         }
-        // Today's app's names for English's learned words and the imported Mozc files.
+        // Today's app's names for English's learned words and the imported Japanese dictionary files.
         File(from, LEGACY_ENGLISH).listFiles()?.forEach { moveInto(it, File(from, "english/${it.name}")) }
         File(from, LEGACY_JAPANESE).listFiles { f -> " ja " in f.name }?.forEach { moveInto(it, File(from, "ja-dictionaries/${it.name}")) }
-        val dirs = folders(context).mapNotNull { (prefix, dir) -> File(from, prefix).takeIf { it.isDirectory }?.let { prefix to (it to dir) } }.toMap()
+        val dirs = importFolders(context).mapNotNull { (prefix, dir) -> File(from, prefix).takeIf { it.isDirectory }?.let { prefix to (it to dir) } }.toMap()
         val clipboard = File(from, CLIPBOARD).takeIf { it.isFile }
         if (prefs == null && conf == null && words == null && dirs.isEmpty() && clipboard == null) throw IOException("Not a SebType backup")
 
         val oldConf = Engines.settingsFile(context).takeIf { it.isFile }?.readText()
         val swap = Swap(originals.apply { deleteRecursively() }) // nothing left to put back: an empty or half-made folder
         var imported: Prefs.Imported? = null
-        val stop = listOf("rime/user/" to NativeCore.CHINESE, "mozc/" to NativeCore.JAPANESE, "english/" to NativeCore.ENGLISH)
-            .filter { it.first in dirs }.map { it.second }
+        val legacyMozcOnly = "mozc/" in dirs && "japanese/" !in dirs
+        val stop = buildList {
+            if ("rime/user/" in dirs) add(NativeCore.CHINESE)
+            if ("japanese/" in dirs || "mozc/" in dirs || "ja-dictionaries/" in dirs) add(NativeCore.JAPANESE)
+            if ("english/" in dirs) add(NativeCore.ENGLISH)
+        }
         val rawConfFuzzy = conf?.let { RimeMigration.iniValue(it, "Chinese", "Fuzzy") }
         try {
             imported = prefs?.let { Prefs.import(context, it) }
@@ -146,6 +153,13 @@ object Backup {
                         RimeMigration.resetMarker(dir.second)
                         RimeMigration.migrateUserDir(dir.second)
                     }
+                }
+                // Restoring a v0.3.x backup (mozc/ without japanese/): clear native japanese/ atomically inside
+                // the swap so JaStore::migrateFromLegacyMozc() re-migrates the restored .mozc/ cleanly, while
+                // keeping full rollback if a later restore step fails.
+                if (legacyMozcOnly) {
+                    val emptyJa = File(from, ".empty-japanese").apply { mkdirs() }
+                    swap.replace(emptyJa, Engines.japaneseDir(context))
                 }
                 if (clipboard != null) {
                     swap.replaceFile(clipboard, File(context.filesDir, CLIPBOARD))
@@ -178,7 +192,7 @@ object Backup {
         } else if (rawConfFuzzy != null) {
             Prefs.set(context, Prefs.FUZZY, "")
         }
-        PersonalWords.refreshMozc(context)
+        PersonalWords.refreshJapanese(context)
         Log.w(TAG, "Imported a settings backup")
     }
 

@@ -20,7 +20,7 @@
     <string name="sebtype_settings_globe_zh">中文</string>
     <string name="sebtype_settings_globe_ja">日本語</string>
     <string name="sebtype_settings_zh_engine">SebType 拼音</string>
-    <string name="sebtype_settings_ja_engine">Mozc 罗马字</string>
+    <string name="sebtype_settings_ja_engine">SebType 罗马字</string>
     <string name="sebtype_settings_layout">键盘布局</string>
     <string name="sebtype_settings_layout_qwerty">26键（全键盘）</string>
     <string name="sebtype_settings_layout_9key">9键（九宫格）</string>
@@ -32,7 +32,7 @@
     <string name="sebtype_settings_my_words">我的词语</string>
     <string name="sebtype_settings_my_words_en">个人词典</string>
     <string name="sebtype_settings_my_words_zh">你自己的词，输入其拼音时排在首位</string>
-    <string name="sebtype_settings_my_words_ja">Mozc 用户词典</string>
+    <string name="sebtype_settings_my_words_ja">你自己的词和导入的词典</string>
     <string name="sebtype_settings_off">关</string>
     <string name="sebtype_settings_zh_emoji">候选词中显示表情</string>
     <string name="sebtype_settings_zh_emoji_subtitle">在有对应表情的词旁显示表情</string>
@@ -101,7 +101,7 @@
     <string name="settings_about_subtitle">版本、提示、帮助、许可</string>
     <string name="settings_tips">提示</string>
     <string name="settings_tips_subtitle">容易错过的手势</string>
-    <string name="settings_credits_subtitle">Mozc、llama.cpp 等</string>
+    <string name="settings_credits_subtitle">llama.cpp、AOSP LatinIME 等</string>
     <string name="settings_fuzzy">模糊拼音</string>
     <string name="settings_half_width_space">使用半角空格</string>
     <string name="settings_half_width_space_subtitle">总是使用半角空格</string>

@@ -7,9 +7,8 @@ The Android app and its build: SebType's own code, under the Apache License 2.0 
 - app/src/main/res/font/sebtype_pixelify_semibold.ttf: Pixelify Sans, under the SIL Open Font License 1.1
   (../art/fonts/OFL-PixelifySans.txt).
 - The data the app's build copies in: the English dictionary and model (../NOTICE), the Chinese dictionary
-  and model (CC BY-SA 4.0, ../data/chinese/LICENSE and ../NOTICE), and Mozc's Japanese dictionary
-  (app/mozc-dictionary.sh builds it from ../engines/mozc; Mozc's BSD-3-Clause and its data's licences,
-  ../engines/mozc/LICENSE).
+  and model (CC BY-SA 4.0, ../data/chinese/LICENSE and ../NOTICE), and the Japanese dictionary and model
+  (CC BY-SA 4.0, ../data/japanese/LICENSE and ../NOTICE).
 - native/src/main/cpp/cmake/Helper.cmake: from RimeJni's build scripts (MIT, native/src/main/cpp/cmake/LICENSE)
   with SebType's changes; native/NOTICE.md and native/src/main/assets/licenses/ list the libraries native/ builds.
 - gradlew, gradlew.bat and gradle/wrapper/: Gradle's wrapper, Apache-2.0.

@@ -1050,9 +1050,9 @@ SCREENS = [
         (
             HOME["about"],
             labels("许可与致谢", "Licence and credits", "ライセンスとクレジット"),
-            (("Mozc",), 0),
+            (("SebType's Japanese dictionary (ja.dict)",), 0),
         ),
-        ("Mozc-LICENSE.txt",),
+        ("Japanese-dict-LICENSE.txt",),
     ),
 ]
 
@@ -3526,7 +3526,7 @@ def sync_learned_conversions():
         lambda: (
             other
             in root(
-                f"cat /data/data/{PKG}/.mozc/mozc_learned/{OTHER_DEVICE}.txt 2>/dev/null; true"
+                f"cat /data/data/{PKG}/files/japanese/mozc_learned/{OTHER_DEVICE}.txt 2>/dev/null; true"
             )
         ),
         30,
@@ -3547,7 +3547,7 @@ def sync_learned_conversions():
 
     def on_phone(written):
         return written in root(
-            f"cat /data/data/{PKG}/.mozc/mozc_learned/{OTHER_DEVICE}.txt 2>/dev/null; true"
+            f"cat /data/data/{PKG}/files/japanese/mozc_learned/{OTHER_DEVICE}.txt 2>/dev/null; true"
         )
 
     before = [

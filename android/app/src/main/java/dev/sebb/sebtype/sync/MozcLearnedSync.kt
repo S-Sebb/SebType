@@ -18,15 +18,21 @@ object MozcLearnedSync {
     /** Every device ID this Mozc folder's record went up under (sebtype_sync.py's OWN_LEARNED). */
     const val OWN = "mozc_learned.own"
 
-    /** One changes when Rime's installation is made anew: the record under an older one is this phone's own,
+    /** One changes when the installation ID is made anew: the record under an older one is this phone's own,
      *  never another device's to learn (#415 review). */
-    fun ownIds(mozcDir: File): Set<String> =
-        File(mozcDir, OWN).takeIf { it.isFile }?.readText()?.split(Regex("\\s+"))?.filter { it.isNotEmpty() }?.toSet().orEmpty()
+    fun ownIds(dir: File): Set<String> =
+        File(dir, OWN).takeIf { it.isFile }?.readText()?.split(Regex("\\s+"))?.filter { it.isNotEmpty() }?.toSet().orEmpty()
+
+    /** Union of [ownIds] across multiple directories (current `japanese/` and legacy `.mozc/`). */
+    fun ownIds(vararg dirs: File): Set<String> = dirs.flatMapTo(LinkedHashSet()) { ownIds(it) }
 
     /** Keeps [id] among [ownIds], before the record goes up under it. */
-    fun keepOwnId(mozcDir: File, id: String) {
-        val ids = ownIds(mozcDir)
-        if(id !in ids) File(mozcDir, OWN).writeText((ids + id).sorted().joinToString("") { "$it\n" })
+    fun keepOwnId(dir: File, id: String) {
+        val ids = ownIds(dir)
+        if(id !in ids) {
+            dir.mkdirs()
+            File(dir, OWN).writeText((ids + id).sorted().joinToString("") { "$it\n" })
+        }
     }
 
     /**
