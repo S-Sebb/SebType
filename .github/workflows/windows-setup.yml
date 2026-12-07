@@ -1,10 +1,9 @@
 # SebType's Windows installer (#73): SebType-setup-<version>.exe, built with Inno Setup from
 # pc/windows/setup/sebtype.iss. It packs SebType's text service and server (windows/, over core/, #190)
-# with SebType's own zero-GPL Chinese dictionaries (data/chinese/zh.dict, data/wubi/wb86.dict, #564, #738)
-# and model (engines/sebtype-lm/chinese.gguf), Mozc (sebtype-mozc.dll from engines/mozc, by
-# pc/windows/mozc/build.ps1), the Configurator (configurator.yml) and the installer's pictures
-# (pc/windows/setup/pictures.py). The setup is the run's artifact "sebtype-setup";
-# pc/windows/setup/test-tcsbackend.sh tests it.
+# with SebType's own zero-GPL Chinese dictionaries (data/chinese/zh.dict, data/wubi/wb86.dict, #564, #738),
+# Japanese dictionary (data/japanese/ja.dict, #565), models (engines/sebtype-lm/{chinese,japanese}.gguf),
+# the Configurator (configurator.yml) and the installer's pictures (pc/windows/setup/pictures.py). The setup
+# is the run's artifact "sebtype-setup"; pc/windows/setup/test-tcsbackend.sh tests it.
 # The account's artifact storage is shared with other repos (#418): every artifact is kept 1 day, main's setup
 # 3 (android/release.sh attaches it after the VERSION bump's run), and the setup job deletes the parts it packed.
 name: Windows setup
@@ -17,13 +16,12 @@ on:
       - windows/**
       - core/**
       - pc/windows/**
-      - engines/mozc/**
       - engines/sebtype-lm/**
       - pc/icons/**
       - pc/configurator/**
-      - pc/linux/mozc-keymap.tsv
       - data/chinese/**
       - data/wubi/**
+      - data/japanese/**
       - art/make-icon.py
       - art/fonts/**
       - art/icon.png
@@ -72,16 +70,16 @@ jobs:
           if (-not $msvc) { throw 'failed to read MSVC toolset version' }
           "vcpkg=$vcpkgRev" >> $env:GITHUB_OUTPUT
           "msvc=$msvc" >> $env:GITHUB_OUTPUT
-      # Everything the service build reads except chinese.gguf, zh.dict and wb86.dict (copied fresh from git
-      # after cache restore so the cache entry stays tiny, #727).
+      # Everything the service build reads except chinese.gguf, japanese.gguf, zh.dict, wb86.dict, and
+      # ja.dict (copied fresh from git after cache restore so the cache entry stays tiny, #727).
       - id: inputs
         run: |
-          "hash=${{ hashFiles('windows/**', 'core/**', 'engines/sebtype-lm/CMakeLists.txt', 'engines/sebtype-lm/fetch-llama.sh', 'engines/sebtype-lm/*.cpp', 'engines/sebtype-lm/*.h', 'engines/mozc/src/sebtype/sebtype_mozc.def', 'engines/mozc/src/protocol/*.proto', 'pc/icons/**', 'data/chinese/LICENSE', 'data/chinese/SOURCE.txt', 'data/wubi/LICENSE', 'data/wubi/SOURCE.txt', 'android/native/src/main/assets/licenses/Llamafile-sgemm-LICENSE.txt', 'android/native/src/main/assets/licenses/YaRN-LICENSE.txt') }}" >> $env:GITHUB_OUTPUT
+          "hash=${{ hashFiles('windows/**', 'core/**', 'engines/sebtype-lm/CMakeLists.txt', 'engines/sebtype-lm/fetch-llama.sh', 'engines/sebtype-lm/*.cpp', 'engines/sebtype-lm/*.h', 'pc/icons/**', 'data/chinese/LICENSE', 'data/chinese/SOURCE.txt', 'data/wubi/LICENSE', 'data/wubi/SOURCE.txt', 'data/japanese/LICENSE', 'data/japanese/SOURCE.txt', 'android/native/src/main/assets/licenses/Llamafile-sgemm-LICENSE.txt', 'android/native/src/main/assets/licenses/YaRN-LICENSE.txt') }}" >> $env:GITHUB_OUTPUT
       - uses: actions/cache/restore@v4
         id: built
         with:
           path: out/service
-          key: service-build-v2-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}-${{ steps.inputs.outputs.hash }}
+          key: service-build-v3-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}-${{ steps.inputs.outputs.hash }}
       - if: steps.built.outputs.cache-hit != 'true'
         run: New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
       - uses: actions/cache/restore@v4
@@ -89,7 +87,7 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true'
         with:
           path: vcpkg-cache
-          key: vcpkg-protobuf-opencc-static-rel-${{ runner.os }}-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}-${{ hashFiles('windows/build.ps1') }}
+          key: vcpkg-opencc-static-rel-${{ runner.os }}-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}-${{ hashFiles('windows/build.ps1') }}
       - uses: actions/cache/restore@v4
         id: llama-cache
         if: steps.built.outputs.cache-hit != 'true'
@@ -103,22 +101,22 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true' && steps.vcpkg-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         with:
           path: vcpkg-cache
-          key: vcpkg-protobuf-opencc-static-rel-${{ runner.os }}-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}-${{ hashFiles('windows/build.ps1') }}
+          key: vcpkg-opencc-static-rel-${{ runner.os }}-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}-${{ hashFiles('windows/build.ps1') }}
       - uses: actions/cache/save@v4
         if: steps.built.outputs.cache-hit != 'true' && steps.llama-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         with:
           path: llama-prebuilt
           key: llama-prebuilt-v1-${{ runner.os }}-${{ steps.toolchain.outputs.msvc }}-${{ hashFiles('engines/sebtype-lm/fetch-llama.sh', 'windows/build.ps1') }}
-      # Keep chinese.gguf, zh.dict and wb86.dict (already in git) out of the Actions cache entry.
+      # Keep chinese.gguf, japanese.gguf, zh.dict, wb86.dict, and ja.dict (already in git) out of the Actions cache entry.
       - if: steps.built.outputs.cache-hit != 'true'
-        run: Remove-Item -Force out/service/chinese.gguf, out/service/zh.dict, out/service/wb86.dict
+        run: Remove-Item -Force out/service/chinese.gguf, out/service/japanese.gguf, out/service/zh.dict, out/service/wb86.dict, out/service/ja.dict
       - uses: actions/cache/save@v4
         if: steps.built.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         with:
           path: out/service
-          key: service-build-v2-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}-${{ steps.inputs.outputs.hash }}
+          key: service-build-v3-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}-${{ steps.inputs.outputs.hash }}
       - name: Stage model and dictionaries
-        run: Copy-Item engines/sebtype-lm/chinese.gguf, data/chinese/zh.dict, data/wubi/wb86.dict out/service/ -Force
+        run: Copy-Item engines/sebtype-lm/chinese.gguf, engines/sebtype-lm/japanese.gguf, data/chinese/zh.dict, data/wubi/wb86.dict, data/japanese/ja.dict out/service/ -Force
       - uses: actions/upload-artifact@v4
         with:
           name: sebtype-service
@@ -146,69 +144,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  mozc:
-    runs-on: windows-2022
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@v4
-      # The DLL depends only on these; a run with the same ones reuses it, a PR's run main's.
-      - id: inputs
-        run: |
-          "hash=${{ hashFiles('engines/mozc/**', 'pc/windows/mozc/**') }}" >> $env:GITHUB_OUTPUT
-      - uses: actions/cache@v4
-        id: cache
-        with:
-          path: out/mozc
-          key: mozc-dll-${{ steps.inputs.outputs.hash }}
-      - uses: actions/setup-python@v5
-        if: steps.cache.outputs.cache-hit != 'true'
-        with:
-          python-version: '3.13'
-      # Bazel's caches from main's last build, so a change to engines/mozc recompiles only what it touches.
-      - uses: actions/cache/restore@v4
-        if: steps.cache.outputs.cache-hit != 'true'
-        with:
-          path: D:\m\bazel-cache
-          key: mozc-bazel-${{ steps.inputs.outputs.hash }}
-          restore-keys: mozc-bazel-
-      - name: Build
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          $start = Get-Date
-          $mozc = pc/windows/mozc/build.ps1 -WorkDir D:\m -BazelCache D:\m\bazel-cache | Select-Object -Last 1
-          New-Item -ItemType Directory -Force out | Out-Null
-          Copy-Item -Recurse $mozc out/mozc
-          # Bazel marks the disk cache entries it reads or writes; the rest are from older sources and
-          # would only grow the saved cache.
-          $old = Get-ChildItem -Recurse -File D:\m\bazel-cache\disk | Where-Object LastWriteTime -lt $start
-          $old | Remove-Item
-          $left = Get-ChildItem -Recurse -File D:\m\bazel-cache | Measure-Object -Sum Length
-          Write-Host "Bazel cache: dropped $(@($old).Count) unused entries, kept $($left.Count) ($([int]($left.Sum / 1MB)) MB)"
-      # Only main's (and a manual run's) builds are saved: PRs build on main's, and each saved cache
-      # takes GBs of the repository's cache space.
-      - uses: actions/cache/save@v4
-        if: steps.cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
-        with:
-          path: D:\m\bazel-cache
-          key: mozc-bazel-${{ steps.inputs.outputs.hash }}
-      # The DLL loads in a process of its own and converts (as in sebtype-server.exe): its C interface, its
-      # built-in dictionary and Mozc's Windows code without mozc_server around it (#233).
-      - name: Convert
-        run: |
-          $o = "nihongo`t日本語", "toukyou`t東京" | python -I pc/linux/perf-mozc.py out/mozc/sebtype-mozc.dll "$env:RUNNER_TEMP\mozc-profile" 1
-          $o
-          if ($LASTEXITCODE -or -not ($o -contains 'top1=2/2')) { throw 'Mozc in sebtype-mozc.dll did not convert' }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mozc
-          path: out/mozc
-          if-no-files-found: error
-          retention-days: 1
-
   setup:
-    needs: [configurator, pictures, mozc, service]
+    needs: [configurator, pictures, service]
     runs-on: windows-2022
     permissions:
       contents: read
@@ -263,23 +200,26 @@ jobs:
             Get-Content "$env:LOCALAPPDATA\SebType\setup.log", "$env:ProgramFiles\SebType\setup.log" -ErrorAction SilentlyContinue
             throw "Setup failed ($($p.ExitCode))"
           }
-      # The dictionaries and licences Setup installed (#544, #564, #738): a folder per part, zero librime / GPL-3.0
-      # rime-ice files, and none for what isn't linked.
+      # The dictionaries and licences Setup installed (#544, #564, #565, #738): a folder per part, zero
+      # librime / GPL-3.0 rime-ice / Mozc / Protobuf files, and none for what isn't linked.
       - name: Dictionaries and Licences
         run: |
           $app = "$env:ProgramFiles\SebType"
-          foreach ($f in 'zh.dict', 'wb86.dict', 'chinese.gguf') {
+          foreach ($f in 'zh.dict', 'wb86.dict', 'ja.dict', 'chinese.gguf', 'japanese.gguf') {
             if (-not (Test-Path "$app\$f")) { throw "missing installed file: $f" }
           }
-          foreach ($forbidden in 'rime.dll', 'rime-data.zip', 'licenses\rime', 'licenses\Rime-data-GPL-3.0.txt') {
-            if (Test-Path "$app\$forbidden") { throw "obsolete Rime file still installed: $forbidden" }
+          foreach ($forbidden in 'rime.dll', 'rime-data.zip', 'licenses\rime', 'licenses\Rime-data-GPL-3.0.txt',
+              'sebtype-mozc.dll', 'mozc-keymap.tsv', 'licenses\mozc',
+              'licenses\server\protobuf-LICENSE.txt', 'licenses\server\abseil-LICENSE.txt', 'licenses\server\utf8-range-LICENSE.txt') {
+            if (Test-Path "$app\$forbidden") { throw "obsolete file still installed: $forbidden" }
           }
           $l = "$app\licenses"
           Get-ChildItem -Recurse -File $l | ForEach-Object { $_.FullName.Substring($l.Length + 1) }
           $missing = 'SebType-LICENSE.txt',
             'server\zh-dict-LICENSE.txt', 'server\zh-dict-SOURCE.txt',
             'server\wb86-dict-LICENSE.txt', 'server\wb86-dict-SOURCE.txt',
-            'server\llama.cpp-LICENSE.txt', 'server\protobuf-LICENSE.txt', 'mozc\Mozc-LICENSE.txt', 'mozc\WIL-LICENSE.txt',
+            'server\ja-dict-LICENSE.txt', 'server\ja-dict-SOURCE.txt',
+            'server\llama.cpp-LICENSE.txt',
             'python\Python-LICENSE.txt', 'python\Python-incorporated-software.txt', 'python\HACL-LICENSE.txt',
             'configurator\crates-LICENSE.txt' |
             Where-Object { -not (Test-Path "$l\$_") }
@@ -291,6 +231,9 @@ jobs:
           }
           if (-not (Select-String -Quiet 'LGPL-3.0-or-later' "$l\server\wb86-dict-LICENSE.txt")) {
             throw "server\wb86-dict-LICENSE.txt missing LGPL-3.0-or-later notice"
+          }
+          if (-not (Select-String -Quiet 'CC BY-SA 4.0' "$l\server\ja-dict-LICENSE.txt") -or -not (Select-String -Quiet 'zero GPL' "$l\server\ja-dict-LICENSE.txt")) {
+            throw "server\ja-dict-LICENSE.txt missing CC BY-SA 4.0 / zero GPL notice"
           }
           if (Get-ChildItem -Recurse $l -Filter '*tclap*') { throw "tclap's licence: it isn't linked" }
           if (-not (Select-String -Quiet 'Permission is hereby granted' "$l\python\HACL-LICENSE.txt")) { throw "python\HACL-LICENSE.txt has no MIT notice" }
@@ -336,7 +279,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ids = gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" --jq '.artifacts[] |
-            select(.name | IN("sebtype-service", "setup-pictures", "mozc")) | .id'
+            select(.name | IN("sebtype-service", "setup-pictures")) | .id'
           if ($LASTEXITCODE) { throw "listing the run's artifacts failed ($LASTEXITCODE)" }
           foreach ($id in $ids) {
             gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id"
