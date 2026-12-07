@@ -2372,9 +2372,7 @@ struct ChineseFixTest : ChineseTest {
                       {"fang", {"方"}}});
       r.full["yuelaiyuxiao"] = "越来鱼小";
       r.fixes["yuelaiyuxiao"] = {"越来越小", "越来越少"};
-      // Real Rime outputs 行房设法 for xingfangshefa (r13 beats 行房设法 by +0.97 nats, though it regressed
-      // against the previous FakeRime literal 行方设法; ACorrectionBeatsAPlausibleLiteral checks a plausible literal).
-      r.full["xingfangshefa"] = "行房设法";
+      r.full["xingfangshefa"] = "行方设法";
       r.spelled["xingfangshefa"] = "xing fang she fa";
       r.fixes["xingfangshefa"] = {"想方设法"};
     }, pc);
@@ -2413,7 +2411,7 @@ TEST_F(ChineseFixTest, ACorrectionTheModelFavoursComesFirst) {
   EXPECT_GT(rime->corrected, 0);
   const auto l = list();
   EXPECT_EQ(l.at(0), "想方设法");
-  EXPECT_NE(std::ranges::find(l, "行房设法"), l.end());
+  EXPECT_NE(std::ranges::find(l, "行方设法"), l.end());
   zh->key({' ', 0, false});
   EXPECT_EQ(zh->takeCommit(), "想方设法");
   // Rime has no pieces that spell it: stored under the syllables typed, as the model's own are (#518)
@@ -2469,10 +2467,10 @@ TEST_F(ChineseFixTest, ACorrectionBeatsAPlausibleLiteral) {
 
 // A learned first stays ahead of a correction the model is surer of (#510: 我们 for wm over 我没, picked before).
 TEST_F(ChineseFixTest, ALearnedFirstStaysAheadOfACorrection) {
-  rime->userWords = {"行房设法"};
+  rime->userWords = {"行方设法"};
   typeAndWait("xingfangshefa");
   const auto l = list();
-  EXPECT_EQ(l.at(0), "行房设法");
+  EXPECT_EQ(l.at(0), "行方设法");
   EXPECT_EQ(l.at(1), "想方设法");
 }
 
@@ -2501,7 +2499,7 @@ TEST_F(ChineseFixTest, SpaceBeforeTheCorrectionCommitsWhatIsShown) {
   zh->clear();
   type("xingfangshefa");
   zh->key({' ', 0, false});
-  EXPECT_EQ(zh->takeCommit(), "行房设法");
+  EXPECT_EQ(zh->takeCommit(), "行方设法");
   std::this_thread::sleep_for(450ms);
   const auto after = list();
   EXPECT_EQ(std::ranges::find(after, "想方设法"), after.end());

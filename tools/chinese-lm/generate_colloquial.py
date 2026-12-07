@@ -24,11 +24,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 CATEGORIES = ("idiom", "yi-jiu", "yue-yue", "split-verb", "transit-location")
 CATEGORY_WEIGHTS = {
-    "idiom": 0.22,
-    "yi-jiu": 0.22,
-    "yue-yue": 0.22,
-    "split-verb": 0.22,
-    "transit-location": 0.12,
+    "idiom": 0.225,
+    "yi-jiu": 0.225,
+    "yue-yue": 0.225,
+    "split-verb": 0.225,
+    "transit-location": 0.10,
 }
 R12_CATEGORIES = ("idiom", "yi-jiu", "yue-yue", "split-verb")
 SPLIT_VERBS = [
@@ -57,7 +57,6 @@ SPLIT_VERBS = [
 ]
 TRANSIT_ANCHORS = [
     "高铁站",
-    "火车站",
     "地铁站",
     "公交站",
     "长途车站",
@@ -220,7 +219,7 @@ def request(category, idioms, rng):
     else:
         raise ValueError(f"unknown category: {category}")
     return (
-        "写二十四句简体中文短句，像熟人在手机上打字。每句约八到三十个字。"
+        "写二十四句简体中文短句，像熟人在手机上打字。每句约六到十八个字，简短自然。"
         "一行一句，用中文逗号断句，不要用空格、编号、引号、解释、例句标题或人名。"
         f"话题可从{topics}等生活场景选，句式不要重复。{rule}",
         anchors,

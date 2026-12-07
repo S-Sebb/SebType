@@ -16,9 +16,9 @@ these scripts or their data, goes into the apps.
 - **Pinyin examples in the text.** In front of a span of jieba words (once per ~30 characters, within a
   clause, at most 25 characters and 64 letters: core gives the model a whole long input, #563), the training
   text holds the letters typed for it: `<T>`, the letters, `<S>`, the span, `<E>`. The letters are its full
-  pinyin (41 %), full pinyin with a phone typo or a single pinyin confusion, the app's fuzzy pairs among them
-  (23 %), whole-span fuzzy pinyin (`common.fuzzy_span`: flat/retroflex and/or front/back nasal confusions across
-  eligible syllables, including compound confusions like `shen` → `seng`, #620, 6 %), initials only, zh/ch/sh
+  pinyin (43 %), full pinyin with a phone typo or a single pinyin confusion, the app's fuzzy pairs among them
+  (24 %), whole-span fuzzy pinyin (`common.fuzzy_span`: flat/retroflex and/or front/back nasal confusions across
+  eligible syllables, including compound confusions like `shen` → `seng`, #620, 3 %), initials only, zh/ch/sh
   whole in a third (10 %), its last syllable cut short (15 %) or some syllables abbreviated (5 %); half type lve
   and nve as lue and nue, as rime-ice takes them (`common.py`, `pack.py`).
   The pinyin is read for the whole clause, by pypinyin corrected by 白霜's dictionary (`common.py readings`).
@@ -67,12 +67,22 @@ snapshot (optionally sharded across GPUs with `--shard K/N` and combined with `-
 
 ```sh
 qwen4_python tools/chinese-lm/generate_colloquial.py QWEN4_DIR THUOCL_chengyu.txt \
-    RUN_DIR/synthetic/shard0.tsv 76000 638 --shard 0/2
+    RUN_DIR/synthetic/shard0.tsv 100000 638 --shard 0/3 --max-prefix6 20 --batch-size 24
 qwen4_python tools/chinese-lm/generate_colloquial.py QWEN4_DIR THUOCL_chengyu.txt \
-    RUN_DIR/synthetic/shard1.tsv 76000 638 --shard 1/2
+    RUN_DIR/synthetic/shard1.tsv 100000 638 --shard 1/3 --max-prefix6 20 --batch-size 24
+qwen4_python tools/chinese-lm/generate_colloquial.py QWEN4_DIR THUOCL_chengyu.txt \
+    RUN_DIR/synthetic/shard2.tsv 100000 638 --shard 2/3 --max-prefix6 20 --batch-size 24
 python tools/chinese-lm/generate_colloquial.py --merge \
-    RUN_DIR/data/src/synthetic-colloquial.tsv RUN_DIR/synthetic/shard0.tsv RUN_DIR/synthetic/shard1.tsv \
+    RUN_DIR/data/src/synthetic-colloquial.tsv RUN_DIR/synthetic/shard0.tsv RUN_DIR/synthetic/shard1.tsv RUN_DIR/synthetic/shard2.tsv \
     --max-prefix6 20 --seed 638
+```
+
+After 8B training, cosine-tail checkpoint averaging (`average.py`) can be evaluated alongside single checkpoints
+on the dev sets (`select.sh`):
+
+```sh
+python tools/chinese-lm/average.py RUN_DIR/ckpt/r13/avg3 \
+    RUN_DIR/ckpt/r13/step-13500 RUN_DIR/ckpt/r13/step-15000 RUN_DIR/ckpt/r13
 ```
 
 `qwen4_python` is a separate generation venv (`transformers==5.26.0`, `accelerate==1.16.0`, PyTorch with CUDA

@@ -14,7 +14,7 @@
 
 - `zh_lm.h`, `zh_lm.cpp`: the Chinese model's loader (#259, #264), SebType's own code under the Apache License 2.0.
 - `chinese.gguf`: the Chinese model, trained by [tools/chinese-lm](../../tools/chinese-lm/README.md) (release
-  r13, step 12,000, #620, #638, #572), 17,103,328 bytes, sha256 `1833cbfbf51efd24d888ee7a5a3f336fe0f47860ca01c0cefcad821ab2a022f8`.
+  r13, avg3 of steps 13,500 / 15,000 / 15,258, #620, #638, #572), 17,123,328 bytes, sha256 `5e58a0a19e23255b8fc1ab767aa3d2d43eb5948116d2e705fc1b6541f2aa92f5`.
   CC BY-SA 4.0 too, as part of its text is share-alike, with its sources credited in [NOTICE](../../NOTICE)
   and listed in [SOURCES.md](../../tools/chinese-lm/SOURCES.md). `core/src/chinese.cpp` runs it around Rime;
   the Chinese harness (`android/test/chinese-lm/run.sh`) measures it.

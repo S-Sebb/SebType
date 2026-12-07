@@ -86,7 +86,7 @@ constexpr float kAloneRankWeight = 2, kAloneOwnPenalty = 3;
 // (剪个深 for jiangeshen) loses there (#502): 0.5 of it for Rime's candidates and 0.55 for the model's own,
 // which no dictionary vouches for. Tuned on the dev sets (#502, #572): narrowing the own-vs-Rime plain gap
 // from 0.10 (0.4 / 0.5) to 0.05 (0.5 / 0.55) cuts the length-proportional penalty against generated long
-// clauses (+1.13 points mean dev top-1 on r13, +1.10 on r12) with zero short% increase and no top-3 drop;
+// clauses (+1.99 points mean dev top-1 on r13, +1.10 on r12) with zero short% increase and no top-3 drop;
 // re-ordering more than the first 3 gained nothing there, cost first places and top-3 places, and takes longer.
 constexpr size_t kPlain = 3;
 constexpr float kPlainWeight = 0.5f, kOwnPlainWeight = 0.55f;

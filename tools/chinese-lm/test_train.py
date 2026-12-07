@@ -139,6 +139,16 @@ assert "wozaisengzenghuocezang" in station_typed, (
 )
 sz_typed = [pack.typed_for(random.Random(s), sz_sy) for s in range(20000)]
 assert "wozaisengzen" in sz_typed and "wozaisengzeng" in sz_typed
+# Valid-syllable filtering: nasal/hypercorrection never produces nonexistent syllables like tiang, din, yuang, shong.
+for bad_sy, forbidden in (
+    (["tian", "qi"], "tiang"),
+    (["yi", "ding"], "din"),
+    (["yuan", "yin"], "yuang"),
+    (["fa", "song"], "shong"),
+):
+    for s in range(500):
+        got = common.fuzzy_span(random.Random(s), bad_sy)
+        assert got is None or forbidden not in got, (bad_sy, got)
 print(
     f"PASS fuzzy_span: wozaisengzen {sz_typed.count('wozaisengzen')}/20000, "
     f"wozaisengzenghuocezang {station_typed.count('wozaisengzenghuocezang')}/20000"
@@ -175,6 +185,9 @@ for seed_word in (*TRANSIT_ANCHORS, *TRANSIT_CITIES):
     assert not any(seed_word in t for t in reported_targets), (
         f"seed {seed_word!r} overlaps reported.tsv"
     )
+assert "火车站" not in TRANSIT_ANCHORS, (
+    "core_test.cpp target phrase anchor must stay out"
+)
 
 rng = random.Random(638)
 for cat in CATEGORIES:
@@ -253,4 +266,27 @@ with tempfile.TemporaryDirectory() as d:
     assert common.SYNTHETIC not in pack.passes(data, "dev", [])
 print(
     "PASS synthetic chat: requested pattern, sharding, prefix-6 cap, normalized deduplication, held-out text excluded"
+)
+
+import average
+import torch
+from safetensors.torch import load_file, save_file
+
+with tempfile.TemporaryDirectory() as d:
+    base = Path(d)
+    for name, val in (("c1", 1.0), ("c2", 3.0)):
+        cdir = base / name
+        cdir.mkdir()
+        (cdir / "config.json").write_text('{"n":1}\n', encoding="utf-8")
+        save_file(
+            {"w": torch.tensor([val, val + 2.0], dtype=torch.bfloat16)},
+            str(cdir / "model.safetensors"),
+        )
+    out = base / "avg"
+    assert average.average_checkpoints(out, [base / "c1", base / "c2"]) == 1
+    got = load_file(str(out / "model.safetensors"))["w"]
+    assert got.dtype == torch.bfloat16 and got.tolist() == [2.0, 4.0], got
+    assert (out / "config.json").exists()
+print(
+    "PASS average: unweighted safetensors checkpoint averaging preserves dtype and metadata"
 )
