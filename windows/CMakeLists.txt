@@ -1,6 +1,5 @@
 # SebType on Windows: the server (sebtype-server.exe, with SebType's own 中文 Pinyin/Wubi 86 engines and
-# chinese.gguf) and the text service (sebtype.dll). The server runs Mozc from sebtype-mozc.dll
-# (pc/windows/mozc/build.ps1), installed beside it.
+# chinese.gguf, plus SebType's own 日本語 KanaKanjiEngine and japanese.gguf) and the text service (sebtype.dll).
 #   cmake -S windows -B build -DSEBTYPE_ICONS=<make_icons.py's output> -DLLAMA_PREBUILT=<prebuilt llama.cpp>
 # A 32-bit build for 32-bit apps takes -DSEBTYPE_TIP_ONLY=ON: the text service alone; it reaches the 64-bit
 # server over its pipe.
@@ -44,25 +43,18 @@ if(NOT SEBTYPE_TIP_ONLY)
   target_include_directories(pipe-test PRIVATE src ../core/include)
 endif()
 
-# The server, with SebType's own 中文 Pinyin + Wubi 86 engines (#564, #738) and in-process Mozc (#233).
+# The server, with SebType's own 中文 Pinyin + Wubi 86 (#564, #738) and 日本語 KanaKanji (#565) engines.
 if(NOT SEBTYPE_TIP_ONLY)
-  # sebtype-mozc.dll's import library, from the exports Bazel builds it with: the DLL itself isn't needed here.
-  set(MOZC_DEF ${CMAKE_CURRENT_SOURCE_DIR}/../engines/mozc/src/sebtype/sebtype_mozc.def)
-  set(MOZC_IMPLIB ${CMAKE_CURRENT_BINARY_DIR}/sebtype-mozc.lib)
-  add_custom_command(OUTPUT ${MOZC_IMPLIB}
-    COMMAND ${CMAKE_AR} /nologo /machine:x64 /def:${MOZC_DEF} /out:${MOZC_IMPLIB} DEPENDS ${MOZC_DEF})
-  add_custom_target(sebtype-mozc-implib DEPENDS ${MOZC_IMPLIB})
-
-  # Build SebType's own zero-GPL Pinyin + Wubi 86 engines and core's Mozc engine.
-  set(SEBTYPE_MOZC ON CACHE BOOL "" FORCE)
-  set(SEBTYPE_MOZC_LIB ${MOZC_IMPLIB} CACHE FILEPATH "" FORCE)
+  # Build SebType's own zero-GPL Pinyin, Wubi 86, and Japanese engines (no Mozc / Protobuf).
+  set(SEBTYPE_MOZC OFF CACHE BOOL "" FORCE)
   set(SEBTYPE_PINYIN ON CACHE BOOL "" FORCE)
   set(SEBTYPE_WUBI ON CACHE BOOL "" FORCE)
-  set(SEBTYPE_JAPANESE OFF CACHE BOOL "" FORCE)
+  set(SEBTYPE_JAPANESE ON CACHE BOOL "" FORCE)
   set(SEBTYPE_TESTS OFF CACHE BOOL "" FORCE)
-  # 中文's model (#495): use prebuilt llama.cpp static libs when supplied (cached by CI, #727),
+  # 中文's and 日本語's models (#495, #565): use prebuilt llama.cpp static libs when supplied (cached by CI, #727),
   # otherwise build llama.cpp's source in LLAMA_DIR for any x64 CPU with AVX2 (the server checks).
   set(SEBTYPE_CHINESE_MODEL ON CACHE BOOL "" FORCE)
+  set(SEBTYPE_JAPANESE_MODEL ON CACHE BOOL "" FORCE)
   set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
   if(LLAMA_PREBUILT)
     foreach(lib llama ggml ggml-base ggml-cpu)
@@ -74,7 +66,6 @@ if(NOT SEBTYPE_TIP_ONLY)
       INTERFACE_LINK_LIBRARIES "ggml;ggml-base;ggml-cpu")
   endif()
   add_subdirectory(../core core)
-  add_dependencies(sebtype-mozc sebtype-mozc-implib)
 
   add_executable(rime-migrate-test test/rime_migrate_test.cpp)
   target_include_directories(rime-migrate-test PRIVATE src ../core/src)
@@ -82,7 +73,6 @@ if(NOT SEBTYPE_TIP_ONLY)
 
   add_executable(sebtype-server WIN32 src/server.cpp)
   target_link_libraries(sebtype-server PRIVATE
-    sebtype-pinyin sebtype-wubi sebtype-chinese sebtype_zh_lm sebtype-mozc advapi32 shell32 ole32 delayimp)
-  # Mozc's DLL loads at the first 日本語 key, not with the server: 中文 alone doesn't map its dictionary.
-  target_link_options(sebtype-server PRIVATE /DELAYLOAD:sebtype-mozc.dll)
+    sebtype-pinyin sebtype-wubi sebtype-chinese sebtype_zh_lm
+    sebtype-japanese sebtype-japanese-model advapi32 shell32 ole32)
 endif()

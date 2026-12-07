@@ -8,7 +8,7 @@ in SebType's folder. Why each step exists: pc/windows/README.md.
   setup.ps1 -Machine -Undo / -User -Undo        # uninstall
 
 -Languages lists SebType's languages to set up: en (the US layout first), zh (SebType's 中文: Pinyin and
-Wubi 86) and ja (SebType's 日本語: Mozc). Both are profiles of SebType's text service (windows/, #190),
+Wubi 86) and ja (SebType's 日本語: Kana-Kanji). Both are profiles of SebType's text service (windows/, #190),
 which Setup installs and registers next to this file with its server. A language set up before and left out now is removed as at
 uninstall, its learned words deleted. Safe to rerun: an upgrade reruns both with the new files and keeps
 learned words. -User saves how the account was before its first run (%LOCALAPPDATA%\SebType\setup.json
@@ -91,12 +91,6 @@ function Stop-Mozc {
   Get-Process mozc_* -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*\Mozc\*' -or $_.Path -like "$PSScriptRoot\*" } |
     Stop-Process -Force -ErrorAction SilentlyContinue
 }
-# Mozc in this session's SebType server reads its settings when it starts: /mozc has it save and close, and
-# the next 日本語 key starts it again (no server: nothing to do).
-function Restart-Mozc {
-  if (Test-Path $Server) { (Start-Process -PassThru -FilePath $Server -ArgumentList '/mozc').WaitForExit() }
-  Stop-Mozc
-}
 
 
 # ===================================================================================== the machine
@@ -136,7 +130,9 @@ if (-not $User) { throw 'say -Machine or -User' }
 # ======================================================================================== the user
 $RimeUser = Join-Path $env:APPDATA 'Rime'
 $ZhUser = Join-Path $env:APPDATA 'SebType\chinese'
+$JaUser = Join-Path $env:APPDATA 'SebType\japanese'
 $MozcUser = Join-Path $env:USERPROFILE 'AppData\LocalLow\Mozc'
+$MozcLocal = Join-Path $env:LOCALAPPDATA 'Mozc'
 $StateDir = Join-Path $env:LOCALAPPDATA 'SebType'
 $StateFile = Join-Path $StateDir 'setup.json'
 $ToggleKey = 'HKCU:\Keyboard Layout\Toggle'
@@ -186,37 +182,6 @@ Add-Type -Namespace SebType -Name User32 -MemberDefinition @'
 '@
 function Update-ToggleKeys { [void][SebType.User32]::SystemParametersInfo(0x5B, 0, [IntPtr]::Zero, 0) } # SPI_SETLANGTOGGLE
 
-# Mozc's config is a mozc.config.Config protobuf. Sets session_keymap (41) = CUSTOM (0) and
-# custom_keymap_table (42) = the TSV, keeping every other field, as pc/linux/setup-ime.sh does.
-function Set-Keymap([byte[]]$data, [byte[]]$table) {
-  function VarInt([uint64]$n) {
-    $out = [Collections.Generic.List[byte]]::new()
-    do { $b = [byte]($n -band 0x7F); $n = $n -shr 7; if ($n) { $b = $b -bor 0x80 }; $out.Add($b) } while ($n)
-    $out.ToArray()
-  }
-  function ReadVarInt([ref]$i) {
-    [uint64]$n = 0; $shift = 0
-    do { $c = $data[$i.Value++]; $n = $n -bor ([uint64]($c -band 0x7F) -shl $shift); $shift += 7 } while ($c -band 0x80)
-    $n
-  }
-  $before = [Collections.Generic.List[byte]]::new(); $after = [Collections.Generic.List[byte]]::new()
-  $i = 0
-  while ($i -lt $data.Length) {
-    $start = $i; $key = ReadVarInt ([ref]$i)
-    switch ($key -band 7) {
-      0 { $null = ReadVarInt ([ref]$i) }
-      1 { $i += 8 }
-      2 { $n = ReadVarInt ([ref]$i); $i += $n }
-      5 { $i += 4 }
-      default { throw "config1.db: unexpected protobuf wire type $($key -band 7)" }
-    }
-    $field = $key -shr 3
-    if ($field -lt 41) { $before.AddRange([byte[]]$data[$start..($i - 1)]) }
-    elseif ($field -gt 42) { $after.AddRange([byte[]]$data[$start..($i - 1)]) }
-  }
-  [byte[]]($before + (VarInt (41 -shl 3)) + (VarInt 0) + (VarInt (42 -shl 3 -bor 2)) + (VarInt $table.Length) + $table + $after)
-}
-
 # How the account was before SebType's first run, so -Undo can put it back. Written before anything changes.
 if (Test-Path $StateFile) {
   $state = Get-Content $StateFile -Raw -Encoding utf8 | ConvertFrom-Json
@@ -241,11 +206,8 @@ if (Test-Path $StateFile) {
     # The text services the account had settings for, without SebType's (see Languages).
     # A new account may have none yet (seen in #271's test user).
     TipKeys = @(Get-ChildItem 'HKCU:\Software\Microsoft\CTF\TIP' -ErrorAction SilentlyContinue | ForEach-Object PSChildName | Where-Object { $_ -notin $Clsid, $WeaselClsid, $MozcClsid })
-    # Another Mozc's folder from before SebType: the user's own, put back when SebType goes.
-    MozcBackup = if (Test-Path $MozcUser) { "$backup\Mozc" } else { $null }
   }
   foreach ($name in $ToggleNames) { $state.Toggle | Add-Member $name (Get-RegValue $ToggleKey $name) }
-  if ($state.MozcBackup) { Copy-Item $MozcUser $state.MozcBackup -Recurse }
 }
 function Save-State { $state | ConvertTo-Json -Depth 5 | Set-Content $StateFile -Encoding utf8 }
 Save-State
@@ -261,17 +223,18 @@ $removed = @($state.Chosen | Where-Object { $_ -notin $want })
 # $Unsynced (#271), and come back when their language is set up again; Setup's message says where (exit 2).
 $SyncFile = Join-Path $StateDir 'sync.json'
 $Unsynced = Join-Path $StateDir 'unsynced'
+$hasSync = Test-Path $SyncFile
 $unsent = $kept = $false
-if ($removed -and (Test-Path $SyncFile)) {
+if ($removed -and $hasSync) {
   $p = Start-Process -Wait -PassThru (Join-Path $PSScriptRoot 'sebtype-configurator.exe') '--sync-before-removal'
   $unsent = $p.ExitCode -ne 0
   Write-Output "user: $(if ($unsent) { 'sync failed' } else { 'synced' }) before learned words are deleted (exit $($p.ExitCode))"
 }
 # Removes a language's learned words, or keeps them in $Unsynced when the sync couldn't send them.
 # Surfaces move/remove failures cleanly instead of silently swallowing errors.
-function Remove-Words([string]$dir, [string]$name) {
+function Remove-Words([string]$dir, [string]$name, [bool]$keep = $unsent) {
   if (-not (Test-Path $dir)) { return 'deleted' }
-  if (-not $unsent) {
+  if (-not $keep) {
     Remove-Item $dir -Recurse -Force
     return 'deleted'
   }
@@ -282,11 +245,12 @@ function Remove-Words([string]$dir, [string]$name) {
   $script:kept = $true
   "kept in $target, not synced"
 }
-# Words kept that way come back when their language is set up again (including legacy Rime unsynced backups).
-foreach ($l in @(@('zh', $ZhUser, 'Chinese'), @('zh', $RimeUser, 'Rime'), @('ja', $MozcUser, 'Mozc'))) {
+# Words kept that way come back when their language is set up again (including legacy Rime/Mozc unsynced backups).
+foreach ($l in @(@('zh', $ZhUser, 'Chinese'), @('zh', $RimeUser, 'Rime'), @('ja', $JaUser, 'Japanese'), @('ja', $MozcUser, 'Mozc'))) {
   $from = Join-Path $Unsynced $l[2]
   if ($l[0] -in $want -and (Test-Path $from)) {
-    if ($l[0] -eq 'zh') { Stop-Server } else { Restart-Mozc }
+    Stop-Server
+    if ($l[0] -eq 'ja') { Stop-Mozc }
     New-Item -ItemType Directory -Force $l[1] | Out-Null
     Get-ChildItem $from -Force | ForEach-Object {
       Remove-Item (Join-Path $l[1] $_.Name) -Recurse -Force -ErrorAction SilentlyContinue
@@ -313,22 +277,18 @@ if ('zh' -in $want) {
   }
 }
 
-# Japanese: Mozc's keymap gets a Shift tap for あ ⇄ English and Alt+` for あ ⇄ ア (pc/linux/mozc-keymap.tsv,
-# Decisions #2, #117); every other setting stays. Mozc reads it only when it starts, and the account's
-# server may run it already. So a changed keymap restarts this account's Mozc; the next key starts it again
-# with the new keymap.
+# Japanese: SebType's own zero-GPL KanaKanjiEngine (ja.dict + japanese.gguf, #565), installed beside
+# sebtype-server.exe with no Mozc DLL or keymap patch. Existing legacy Mozc user data
+# (%USERPROFILE%\AppData\LocalLow\Mozc or %LOCALAPPDATA%\Mozc) is migrated once into
+# %APPDATA%\SebType\japanese via /deploy.
 if ('ja' -in $want) {
-  if (-not (Test-Path (Join-Path $PSScriptRoot 'sebtype-mozc.dll'))) { throw "Mozc isn't installed next to setup.ps1" }
-  $db = Join-Path $MozcUser 'config1.db'
-  # A new account has no config1.db yet. (An empty array from an if would arrive as $null.)
-  $data = [byte[]]::new(0)
-  if (Test-Path $db) { $data = [IO.File]::ReadAllBytes($db) }
-  $new = Set-Keymap $data ([IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'mozc-keymap.tsv')))
-  if ([Convert]::ToBase64String($data) -ne [Convert]::ToBase64String($new)) {
-    New-Item -ItemType Directory -Force $MozcUser | Out-Null
-    [IO.File]::WriteAllBytes($db, $new)
-    Restart-Mozc
-    Write-Output 'user: Mozc keymap'
+  if (-not (Test-Path $Server)) { throw "SebType's text service isn't installed next to setup.ps1" }
+  foreach ($asset in 'ja.dict', 'japanese.gguf') {
+    if (-not (Test-Path (Join-Path $PSScriptRoot $asset))) { throw "$asset isn't installed next to setup.ps1" }
+  }
+  New-Item -ItemType Directory -Force $JaUser | Out-Null
+  if (((Test-Path $MozcUser) -or (Test-Path $MozcLocal)) -and -not (Test-Path (Join-Path $JaUser 'ja_migrated.stamp'))) {
+    $redeploy = $true
   }
 }
 
@@ -386,9 +346,23 @@ if ('zh' -in $removed) {
   Write-Output "user: Chinese removed, its learned words $words"
 }
 if ('ja' -in $removed) {
-  Restart-Mozc
-  $words = Remove-Words $MozcUser 'Mozc'
-  if ($state.MozcBackup) { Copy-Item $state.MozcBackup $MozcUser -Recurse }
+  Stop-Server
+  Stop-Mozc
+  # Until Stage 4d switches Windows Configurator sync to %APPDATA%\SebType\japanese, --sync-before-removal
+  # does not upload native Japanese stores; keep non-empty $JaUser in $Unsynced when sync is enabled so
+  # uninstalling never drops unsynced native Japanese learning.
+  $jaHasData = (Test-Path $JaUser) -and [bool](Get-ChildItem $JaUser -Force | Select-Object -First 1)
+  $words = Remove-Words $JaUser 'Japanese' ($unsent -or ($hasSync -and $jaHasData))
+  if ($state.PSObject.Properties['MozcBackup']) {
+    if ($state.MozcBackup) {
+      $mozcWords = Remove-Words $MozcUser 'Mozc'
+      if ($mozcWords -ne 'deleted') { $words = "$words; legacy Mozc $mozcWords" }
+      Copy-Item $state.MozcBackup $MozcUser -Recurse
+    } elseif (Test-Path $MozcUser) {
+      $mozcWords = Remove-Words $MozcUser 'Mozc'
+      if ($mozcWords -ne 'deleted') { $words = "$words; legacy Mozc $mozcWords" }
+    }
+  }
   Remove-Item "HKCU:\Software\Microsoft\CTF\TIP\$Clsid\LanguageProfile\0x00000411", "HKCU:\Software\Microsoft\CTF\TIP\$MozcClsid" -Recurse -ErrorAction SilentlyContinue
   Write-Output "user: Japanese removed, its learned words $words"
 }
@@ -447,15 +421,16 @@ if (-not $Undo) {
     if ($LASTEXITCODE) { throw "scheduling 'SebType update check' failed ($LASTEXITCODE): $($out -join ' ')" }
   } finally { Remove-Item $taskXml -ErrorAction SilentlyContinue }
   Write-Output 'user: daily update check scheduled'
-  # Migrate legacy %APPDATA%\Rime user data into %APPDATA%\SebType\chinese once (runs in this user's server
-  # or locally when none runs). Setup starts no server (from an elevated Setup it would be out of the apps'
-  # reach): the text service starts it at the first key, the Run key at logon.
+  # Migrate legacy %APPDATA%\Rime and %USERPROFILE%\AppData\LocalLow\Mozc user data into
+  # %APPDATA%\SebType\{chinese,japanese} once (runs in this user's server or locally when none runs).
+  # Setup starts no server (from an elevated Setup it would be out of the apps' reach): the text service
+  # starts it at the first key, the Run key at logon.
   if ($redeploy) {
     $t = [Diagnostics.Stopwatch]::StartNew()
     $p = Start-Process -PassThru -FilePath $Server -ArgumentList '/deploy'
-    if (-not $p.WaitForExit(330000)) { Stop-Process -Id $p.Id -Force; throw "Chinese deploy/migration took over 5 minutes" }
-    if ($p.ExitCode) { throw "Chinese deploy/migration failed ($($p.ExitCode))" }
-    Write-Output "user: Chinese migrated/deployed in $([int]$t.Elapsed.TotalSeconds) s"
+    if (-not $p.WaitForExit(330000)) { Stop-Process -Id $p.Id -Force; throw "SebType deploy/migration took over 5 minutes" }
+    if ($p.ExitCode) { throw "SebType deploy/migration failed ($($p.ExitCode))" }
+    Write-Output "user: SebType migrated/deployed in $([int]$t.Elapsed.TotalSeconds) s"
   }
   $state.Chosen = $want
   Save-State

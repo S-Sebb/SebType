@@ -1,15 +1,15 @@
 // SebType on Windows: the one server per user and session. It hosts the core (SebType's own 中文
-// Pinyin/Wubi 86 engines with chinese.gguf, and Mozc in sebtype-mozc.dll loaded at the first 日本語 key)
-// for the text service in every app, which reach it over a named pipe: one process, so learned words have
-// one writer. Each app window has its own language (#665), which its text service sends with each request.
-// Apache-2.0, SebType.
+// Pinyin/Wubi 86 engines with chinese.gguf, and SebType's own 日本語 KanaKanjiEngine with ja.dict
+// and japanese.gguf) for the text service in every app, which reach it over a named pipe: one process,
+// so learned words have one writer. Each app window has its own language (#665), which its text service
+// sends with each request. Apache-2.0, SebType.
 //
 //   sebtype-server.exe [/error:N]                 serves (started at logon, or by the text service, with the
 //                                                 error its call met, for server.log)
 //   sebtype-server.exe /deploy|/sync|/quit|/mozc|/settings
 //                                                 tells the server (/deploy and /sync run locally when none
-//                                                 runs), for setup and the Configurator; /mozc: Mozc reads
-//                                                 its files again; /settings: the core reads sebtype.conf
+//                                                 runs), for setup and the Configurator; /mozc: 日本語 reads
+//                                                 its user stores again; /settings: the core reads sebtype.conf
 //                                                 again (swapping Pinyin/Wubi if Scheme changed), before it
 //                                                 returns (#374); exit codes as /forget's, 7 the server
 //                                                 running is too old to (none running reads it when it starts);
@@ -69,7 +69,25 @@ std::string u8(const std::filesystem::path &p) { return utf8(p.wstring()); }
 
 std::filesystem::path settingsPath() { return knownFolder(FOLDERID_RoamingAppData) / L"SebType" / L"sebtype.conf"; }
 std::filesystem::path chineseUserDir() { return knownFolder(FOLDERID_RoamingAppData) / L"SebType" / L"chinese"; }
+std::filesystem::path japaneseUserDir() { return knownFolder(FOLDERID_RoamingAppData) / L"SebType" / L"japanese"; }
 std::filesystem::path legacyRimeDir() { return knownFolder(FOLDERID_RoamingAppData) / L"Rime"; }
+bool hasMozcUserData(const std::filesystem::path &dir) {
+  std::error_code ec;
+  if (!std::filesystem::is_directory(dir, ec)) return false;
+  for (const wchar_t *name : {L"mozc_learned.txt", L"mozc_learned.forgotten", L"mozc_learned",
+                              L"user_dictionary.db", L"config1.db", L"history.db"}) {
+    if (std::filesystem::exists(dir / name, ec)) return true;
+  }
+  return false;
+}
+
+std::filesystem::path legacyMozcDir() {
+  const auto low = knownFolder(FOLDERID_LocalAppDataLow) / L"Mozc";
+  if (hasMozcUserData(low)) return low;
+  const auto local = knownFolder(FOLDERID_LocalAppData) / L"Mozc";
+  if (hasMozcUserData(local)) return local;
+  return low;
+}
 
 // %TEMP%\rime.sebtype: server.log (no console; path kept for compatibility with existing test scripts and bug reports).
 std::filesystem::path logDir() {
@@ -138,11 +156,34 @@ Settings readSettings() {
   return out;
 }
 
-// SebType's Chinese model (#495), beside the server. ggml is built for AVX2 (windows/CMakeLists.txt): an older CPU
-// types with the dictionary engine alone rather than crash the server.
+// SebType's Chinese and Japanese models (#495, #565), beside the server. ggml is built for AVX2
+// (windows/CMakeLists.txt): an older CPU types with the dictionary engine alone rather than crash the server.
 std::string chineseModel() {
   const auto model = exeDir() / L"chinese.gguf";
   return IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE) && std::filesystem::exists(model) ? u8(model) : "";
+}
+
+std::string japaneseModel() {
+  const auto model = exeDir() / L"japanese.gguf";
+  return IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE) && std::filesystem::exists(model) ? u8(model) : "";
+}
+
+// One-time seamless migration of legacy Windows Mozc learned history, user_dictionary.db, and
+// config1.db space width into %APPDATA%\SebType\japanese (#565).
+void ensureJapaneseMigrated() {
+  const auto jaDirPath = japaneseUserDir();
+  const auto mozcDir = legacyMozcDir();
+  std::error_code ec;
+  if (!hasMozcUserData(mozcDir) ||
+      std::filesystem::exists(jaDirPath / L"ja_migrated.stamp", ec)) {
+    return;
+  }
+  makeJapanese({"", 0, 0, u8(jaDirPath), u8(mozcDir), false});
+  if (std::filesystem::exists(jaDirPath / L"ja_migrated.stamp", ec)) {
+    note("日本語: migrated legacy Mozc data from " + u8(mozcDir));
+  } else {
+    note("日本語: legacy Mozc migration incomplete (stamp not written; will retry)");
+  }
 }
 
 // One-time seamless migration of legacy Windows Rime userdb / custom_phrase.txt / menu/page_size
@@ -261,14 +302,29 @@ std::unique_ptr<Engine> makeEngine(Lang lang) {
     paths.fieldText = false;  // the context is what was typed since the last key the app took itself
     return withChineseModel(std::move(pinyin), paths, nullptr);
   }
-  // Mozc loads in its own thread, and 日本語 is grey until then (#312).
+  // SebType's own zero-GPL Japanese KanaKanjiEngine (ja.dict + japanese.gguf, #565).
   if (lang == Lang::Japanese) {
-    note("日本語: loading Mozc");
-    MozcPaths paths{u8(knownFolder(FOLDERID_LocalAppDataLow) / L"Mozc")};
-    paths.preload = u8(exeDir() / L"sebtype-mozc.dll");
-    paths.laterSuggestions = true;
-    paths.log = [](const std::string &line) { note("日本語: " + line); };
-    return makeMozc(paths);
+    const std::string jaDir = u8(japaneseUserDir());
+    const std::string jaDict = u8(exeDir() / L"ja.dict");
+    const std::string legacyMozc = u8(legacyMozcDir());
+    static const std::string model = japaneseModel();
+    const int threads = std::clamp<int>(std::thread::hardware_concurrency() >= 4 ? 2 : 1, 1, 2);
+    JapanesePaths jp;
+    jp.dictFile = jaDict;
+    jp.userDir = jaDir;
+    jp.legacyMozcDir = legacyMozc;
+    jp.touch = false;
+    auto ja = makeJapanese(jp);
+    note(model.empty() ? "日本語: KanaKanjiEngine alone (no japanese.gguf, or a CPU without AVX2)"
+                       : "日本語: with its model");
+    if (model.empty()) return ja;
+    JapaneseModelPaths mp;
+    mp.model = model;
+    mp.threads = threads;
+    mp.nextWords = false;  // the box shows only while typing
+    mp.fieldText = false;  // the context is what was typed since the last key the app took itself
+    mp.polling = false;    // no spinning cores (#666, #676)
+    return withJapaneseModel(std::move(ja), mp, nullptr);
   }
   return nullptr;
 }
@@ -324,12 +380,12 @@ Reply state(bool taken, std::string commit = {}) {
   r.taken = taken;
   r.commit = commit + core->takeCommit();
   r.deleteBefore = core->takeEdit().deleteBefore;
-  r.preedit = core->preedit();
-  // Before the page: a list that comes while the page is read is then still refreshed for (#627).
+  // Before preedit and page: a list or conversion that arrives while they are read is still refreshed for (#627, #565).
   if (Engine *e = core->running(core->language())) {
     r.updating = e->updating();
     r.listComing = e->listComing();
   }
+  r.preedit = core->preedit();
   r.page = core->page();
   r.aux = core->aux();
   r.lang = core->language();
@@ -359,20 +415,28 @@ void followField(bool learning) {
 
 bool deploy() {
   const bool migrated = ensureRimeMigrated();
+  if (!core->running(Lang::Japanese)) ensureJapaneseMigrated();
   reloadSettings(/*force=*/true);
   if (Engine *zh = core->running(Lang::Chinese);
       zh && zh->composing() && core->settings().chineseScheme != activeChineseScheme) {
     // Keep user preedit intact; applyPendingSchemeSwap() will swap to a fresh engine once composition ends.
-    if (Engine *ja = core->running(Lang::Japanese)) ja->deploy();
+    if (Engine *ja = core->running(Lang::Japanese)) {
+      ja->save();
+      ja->deploy();
+    }
     return migrated;
   }
   core->engine(Lang::Chinese);
+  if (Engine *ja = core->running(Lang::Japanese)) ja->save();
   core->forEachEngine([](Engine &e) { e.deploy(); });
   return migrated;
 }
 
-void reloadMozc() {
-  if (Engine *mozc = core->running(Lang::Japanese)) mozc->reload();
+void reloadJapanese() {
+  if (Engine *ja = core->running(Lang::Japanese)) {
+    ja->save();
+    ja->reload();
+  }
 }
 
 // The language of the app that asks: Windows keeps one per app window (#665). What another app was typing in
@@ -478,25 +542,41 @@ Reply handle(const Request &q, HANDLE pipe) {
       r.refreshed = true;
       return r;
     }
-    case Op::Deploy:  // reloads Chinese user stores / settings and Mozc's page size
+    case Op::Deploy:  // reloads Chinese and Japanese user stores / settings
       if (!deploy()) deployError = "legacy Rime migration failed";
       break;
-    case Op::Mozc:  // in the background: 日本語 is grey until it is done (#312)
-      reloadMozc();
+    case Op::Mozc:  // reloads Japanese user stores (kept as /mozc for Configurator compatibility)
+      reloadJapanese();
       break;
     // A sync's: these drop what is being typed, so they wait until typing is idle (#373); runChores does them.
     case Op::DeployWhenIdle: core->whenIdle(Core::Chore::Deploy, [] { deploy(); }); break;
-    case Op::MozcWhenIdle: core->whenIdle(Core::Chore::ReloadJapanese, reloadMozc); break;
+    case Op::MozcWhenIdle: core->whenIdle(Core::Chore::ReloadJapanese, reloadJapanese); break;
     case Op::Sync:
       core->whenIdle(Core::Chore::Save, [] {
         core->engine(Lang::Chinese);
         core->forEachEngine([](Engine &e) { e.save(); });
+        if (!core->running(Lang::Japanese)) {
+          std::error_code ec;
+          const auto jaDirPath = japaneseUserDir();
+          if (std::filesystem::exists(jaDirPath / L"ja_learned.wal", ec)) {
+            makeJapanese({"", 0, 0, u8(jaDirPath), u8(legacyMozcDir()), false})->save();
+          }
+        }
       });
       break;
     case Op::Quit: break;
-    case Op::Forget:  // at once, under the lock: no key reaches the engine meanwhile (Mozc's goes on in the
-                      // background); never on the idle queue, the Configurator waits for it
-      if (Engine *e = core->engine(q.lang)) {
+    case Op::Forget:  // at once, under the lock: no key reaches the engine meanwhile;
+                      // never on the idle queue, the Configurator waits for it
+      if (q.lang == Lang::Japanese && !core->running(Lang::Japanese)) {
+        auto ja = makeJapanese({"", 0, 0, u8(japaneseUserDir()), u8(legacyMozcDir()), false});
+        ja->forget();
+        extraForgetError = ja->forgetError();
+        ja.reset();
+        if (extraForgetError.empty()) {
+          std::error_code ec;
+          std::filesystem::remove(japaneseUserDir() / L"ja_learned.tsv", ec);
+        }
+      } else if (Engine *e = core->engine(q.lang)) {
         e->forget();
         if (q.lang == Lang::Chinese) extraForgetError = forgetOtherChineseScheme();
       }
@@ -507,12 +587,12 @@ Reply handle(const Request &q, HANDLE pipe) {
   // Apply any deferred Chinese scheme swap immediately once composition has ended (after collecting commit/state).
   applyPendingSchemeSwap();
   r.settings = q.op == Op::Settings;
+  r.forgets = q.op == Op::Forget;
   if (Engine *e = core->running(q.lang)) {  // for /forget
-    r.forgets = q.op == Op::Forget;
     r.langBusy = e->busy();
     r.forgetError = e->forgetError();
-    if (r.forgetError.empty() && !extraForgetError.empty()) r.forgetError = std::move(extraForgetError);
   }
+  if (r.forgetError.empty() && !extraForgetError.empty()) r.forgetError = std::move(extraForgetError);
   if (!deployError.empty()) r.forgetError = std::move(deployError);
   return r;
 }
@@ -536,11 +616,9 @@ void serve(HANDLE pipe) {
     Reply r = handle(q, pipe);
     r.keeps = q.op != Op::Quit;
     out = encode(r);
-    // For the worker (#674): Mozc's suggestions for the key, which the text service's Refresh reads (中文's
-    // list comes from its model's own worker, update() has none to make), and the language an app turned to,
-    // ready for its first key.
-    gate->later(r.updating && r.lang == Lang::Japanese,
-                q.op == Op::Language || q.op == Op::FocusIn ? q.lang : Lang::English);
+    // Warm the language an app turned to, ready for its first key (both 中文 and 日本語 compute
+    // LM lists on their own model workers, so update() has nothing to do).
+    gate->later(false, q.op == Op::Language || q.op == Op::FocusIn ? q.lang : Lang::English);
     quit = q.op == Op::Quit;
     quitBy = q.client;
     return !quit;
@@ -589,7 +667,7 @@ int run() {
   // The popup's words in Windows' display language when it is 中文 or 日本語 (#205).
   const LANGID ui = PRIMARYLANGID(GetUserDefaultUILanguage());
   host.setUiLanguage(ui == LANG_CHINESE ? Lang::Chinese : ui == LANG_JAPANESE ? Lang::Japanese : Lang::English);
-  // The deploys, syncs, Mozc reloads, and direct sebtype.conf edits, once typing is idle (#373, #738).
+  // The deploys, syncs, Japanese reloads, and direct sebtype.conf edits, once typing is idle (#373, #738).
   std::thread([] {
     for (;; Sleep(1000)) {
       std::lock_guard<std::mutex> hold(lock);
@@ -643,7 +721,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   else if (_wcsicmp(arg.c_str(), L"/settings") == 0) q.op = Op::Settings;
   else return run();
   Reply r;
-  // No server: nothing to tell, and one reads Mozc's files when it starts.
+  // No server: nothing to tell, and one reads its user stores when it starts.
   if (q.op == Op::Quit || q.op == Op::Mozc) return call(q, r, 5000), 0;
   const auto failed = [&](int code, const char *what) {
     note(std::string(utf8(arg)) + ": " + what + " (error " + std::to_string(GetLastError()) + "), exit " +
@@ -666,7 +744,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (!mine && GetTickCount() - start > 300000) return failed(3, "the server didn't answer");
     }
     if (mine) {
-      // None runs: the next one reads sebtype.conf, and Mozc its files, when it starts.
+      // None runs: the next one reads sebtype.conf and its user stores when it starts.
       if (q.op == Op::Settings || q.op == Op::MozcWhenIdle) {
         ReleaseMutex(single);
         CloseHandle(single);
@@ -674,17 +752,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       const DWORD start = GetTickCount();
       if (q.op == Op::Forget && q.lang == Lang::Japanese) {
-        Engine *e = makeEngine(Lang::Japanese).release();  // never closed: exiting ends its threads
-        e->forget();
-        for (; e->busy(); Sleep(200))
-          if (GetTickCount() - start > 300000) return failed(5, "still busy after 5 minutes");
+        auto ja = makeJapanese({"", 0, 0, u8(japaneseUserDir()), u8(legacyMozcDir()), false});
+        ja->forget();
+        r.forgetError = ja->forgetError();
+        ja.reset();
+        if (r.forgetError.empty()) {
+          std::error_code ec;
+          std::filesystem::remove(japaneseUserDir() / L"ja_learned.tsv", ec);
+        }
         note(utf8(arg) + " in this process: " + std::to_string((GetTickCount() - start) / 1000) + " s");
-        r.forgetError = e->forgetError();
         ReleaseMutex(single);
         CloseHandle(single);
         return r.forgetError.empty() ? 0 : failed(6, r.forgetError.c_str());
       }
-      // Chinese standalone /deploy, /sync, /forget:zh: run lightweight store operations without loading chinese.gguf.
+      // Standalone /deploy, /sync, /forget:zh: run lightweight store operations without loading GGUF models.
       if (!ensureRimeMigrated()) {
         ReleaseMutex(single);
         CloseHandle(single);
@@ -708,6 +789,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (std::filesystem::exists(zhDirPath / L"wb86_learned.wal", ec)) {
           makeWubi({"", 0, 0, zhDir, nullptr, {}})->save();
         }
+        const auto jaDirPath = japaneseUserDir();
+        if (std::filesystem::exists(jaDirPath / L"ja_learned.wal", ec)) {
+          makeJapanese({"", 0, 0, u8(jaDirPath), u8(legacyMozcDir()), false})->save();
+        }
+      } else if (q.op == Op::Deploy) {
+        ensureJapaneseMigrated();
       }
       note(utf8(arg) + " in this process: " + std::to_string((GetTickCount() - start) / 1000) + " s");
       ReleaseMutex(single);

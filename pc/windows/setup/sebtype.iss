@@ -3,10 +3,10 @@
 ; .github/workflows/windows-setup.yml:
 ;   ISCC /DIn=<folder of the workflow's artifacts> [/DBuild=<n>] pc/windows/setup/sebtype.iss
 ; It installs SebType's text service and server (windows/, #190) with SebType's own zero-GPL Chinese
-; Pinyin/Wubi 86 engines (zh.dict, wb86.dict, chinese.gguf, #564, #738) and Mozc (sebtype-mozc.dll, which
-; the server runs, #233). The steps themselves are setup.ps1's: -Machine (elevated) removes the Weasel and Mozc
-; that SebType installed before #190, -User (as the person who runs Setup) sets up their account. Why each step
-; exists: ../README.md.
+; Pinyin/Wubi 86 engines (zh.dict, wb86.dict, chinese.gguf, #564, #738) and Japanese Kana-Kanji engine
+; (ja.dict, japanese.gguf, #565). The steps themselves are setup.ps1's: -Machine (elevated) removes the
+; Weasel and Mozc that SebType installed before #190, -User (as the person who runs Setup) sets up their
+; account. Why each step exists: ../README.md.
 
 ; The version is SebType's one version, the phone's too (VERSION, #420).
 #define VersionFile FileOpen(SourcePath + "\..\..\..\VERSION")
@@ -22,11 +22,8 @@
 #define Repo SourcePath + "\..\..\.."
 
 #define Service In + "\sebtype-service"
-#if !FileExists(Service + "\sebtype-server.exe") || !FileExists(Service + "\x86\sebtype.dll") || !FileExists(Service + "\zh.dict") || !FileExists(Service + "\wb86.dict")
-  #error SebType's text service or Chinese dictionaries (windows/build.ps1) are missing from /DIn
-#endif
-#if !FileExists(In + "\mozc\sebtype-mozc.dll")
-  #error Mozc (pc/windows/mozc/build.ps1) is missing from /DIn\mozc
+#if !FileExists(Service + "\sebtype-server.exe") || !FileExists(Service + "\x86\sebtype.dll") || !FileExists(Service + "\zh.dict") || !FileExists(Service + "\wb86.dict") || !FileExists(Service + "\ja.dict") || !FileExists(Service + "\chinese.gguf") || !FileExists(Service + "\japanese.gguf")
+  #error SebType's text service, dictionaries or models (windows/build.ps1) are missing from /DIn
 #endif
 
 ; Python's embeddable package, for the Configurator's sync (#180): python.ps1 puts it in In\python.
@@ -81,9 +78,9 @@ Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
 en.WelcomeLabel1=Hi! Let's set up SebType
 zh.WelcomeLabel1=你好！来装 SebType 吧
 ja.WelcomeLabel1=こんにちは！SebType をはじめよう
-en.WelcomeLabel2=SebType types Chinese, Japanese and English on this PC, just like on your phone.%n%nIt sets up Chinese (SebType's Pinyin and Wubi 86), Japanese (SebType's Mozc) and the SebType Configurator, and makes Win+Space the one key that switches language.%n%nAlready have SebType? This updates it and keeps every word it has learned.
-zh.WelcomeLabel2=SebType 让这台电脑像你的手机一样输入中文、日本語和英文。%n%n它会装好中文（SebType 拼音和五笔86）、日本語（SebType 的 Mozc）和 SebType 设置，并让 Win+Space 成为切换语言的唯一按键。%n%n已经装过 SebType？这次会更新它，并保留它学会的每一个词。
-ja.WelcomeLabel2=SebType で、この PC でもスマホと同じように中国語・日本語・英語を入力できます。%n%n中国語（SebType のピンインと五筆86）、日本語（SebType の Mozc）と SebType 設定をインストールし、言語の切り替えを Win+Space ひとつにします。%n%nSebType をもうお使いですか？アップデートしても、覚えた言葉はそのまま残ります。
+en.WelcomeLabel2=SebType types Chinese, Japanese and English on this PC, just like on your phone.%n%nIt sets up Chinese (SebType's Pinyin and Wubi 86), Japanese (SebType's Romaji) and the SebType Configurator, and makes Win+Space the one key that switches language.%n%nAlready have SebType? This updates it and keeps every word it has learned.
+zh.WelcomeLabel2=SebType 让这台电脑像你的手机一样输入中文、日本語和英文。%n%n它会装好中文（SebType 拼音和五笔86）、日本語（SebType 罗马字）和 SebType 设置，并让 Win+Space 成为切换语言的唯一按键。%n%n已经装过 SebType？这次会更新它，并保留它学会的每一个词。
+ja.WelcomeLabel2=SebType で、この PC でもスマホと同じように中国語・日本語・英語を入力できます。%n%n中国語（SebType のピンインと五筆86）、日本語（SebType のローマ字）と SebType 設定をインストールし、言語の切り替えを Win+Space ひとつにします。%n%nSebType をもうお使いですか？アップデートしても、覚えた言葉はそのまま残ります。
 en.WizardSelectTasks=Your languages
 zh.WizardSelectTasks=你的语言
 ja.WizardSelectTasks=使う言語
@@ -123,9 +120,9 @@ ja.English=English（US キーボード）
 en.Chinese=中文 Chinese (Pinyin / Wubi 86)
 zh.Chinese=中文（拼音 / 五笔86）
 ja.Chinese=中文 中国語（ピンイン / 五筆86）
-en.Japanese=日本語 Japanese (SebType's Mozc)
-zh.Japanese=日本語（SebType 的 Mozc）
-ja.Japanese=日本語（SebType の Mozc）
+en.Japanese=日本語 Japanese (Romaji)
+zh.Japanese=日本語（罗马字）
+ja.Japanese=日本語（ローマ字）
 en.Shortcuts=Shortcuts
 zh.Shortcuts=快捷方式
 ja.Shortcuts=ショートカット
@@ -166,37 +163,28 @@ Source: "setup.ps1"; DestDir: "{app}"; Flags: ignoreversion
 ; The Configurator's update (#422): the person's side and the admin side, run from here, where only admins write.
 Source: "update-user.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "start-setup.ps1"; DestDir: "{app}"; Flags: ignoreversion
-; The text service (64-bit, and 32-bit for 32-bit apps), its server, SebType's Chinese dictionaries and model,
-; and Mozc. An app that has the text service loaded keeps it until it closes.
+; The text service (64-bit, and 32-bit for 32-bit apps), its server, SebType's dictionaries and models.
+; An app that has the text service loaded keeps it until it closes.
 Source: "{#Service}\sebtype-server.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Service}\sebtype.dll"; DestDir: "{app}"; Flags: ignoreversion regserver
 Source: "{#Service}\x86\sebtype.dll"; DestDir: "{app}\x86"; Flags: ignoreversion regserver 32bit
-; 中文's model (#495) and zero-GPL Pinyin / Wubi 86 binary dictionaries (#564, #738).
+; 中文's and 日本語's models (#495, #565) and zero-GPL binary dictionaries (#564, #565, #738).
 Source: "{#Service}\chinese.gguf"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Service}\japanese.gguf"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Service}\zh.dict"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Service}\wb86.dict"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#In}\mozc\sebtype-mozc.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Repo}\pc\linux\mozc-keymap.tsv"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Service}\ja.dict"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#In}\sebtype-configurator\sebtype-configurator.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PythonDir}\*"; Excludes: "\licenses"; DestDir: "{app}\python"; Flags: ignoreversion recursesubdirs
 Source: "{#Pictures}\sebtype.ico"; DestDir: "{app}"; Flags: ignoreversion
-; The licences of what SebType ships (#544, #564, #738), one folder per part so that no library's text
-; replaces another's: SebType's own, server\ (what sebtype-server.exe links and bundles, including zh.dict and
-; wb86.dict), mozc\ (sebtype-mozc.dll: Mozc with its dictionary's sources, the texts the phone ships, its
-; protobuf with utf8_range, Abseil and WIL), python\ (python.ps1's) and configurator\ (the crates in
-; sebtype-configurator.exe, configurator.yml's, #548).
+; The licences of what SebType ships (#544, #564, #565, #738), one folder per part so that no library's text
+; replaces another's: SebType's own, server\ (what sebtype-server.exe links and bundles, including zh.dict,
+; wb86.dict, and ja.dict), python\ (python.ps1's) and configurator\ (the crates in sebtype-configurator.exe,
+; configurator.yml's, #548).
 Source: "{#Repo}\LICENSE-SebType"; DestDir: "{app}\licenses"; DestName: "SebType-LICENSE.txt"; Flags: ignoreversion
 Source: "{#Repo}\NOTICE"; DestDir: "{app}\licenses"; DestName: "SebType-NOTICE.txt"; Flags: ignoreversion
 Source: "{#Repo}\LICENSE-LGPL-2.1"; DestDir: "{app}\licenses"; DestName: "LGPL-2.1.txt"; Flags: ignoreversion
 Source: "{#Service}\licenses\*"; DestDir: "{app}\licenses\server"; Flags: ignoreversion
-Source: "{#Repo}\engines\mozc\LICENSE"; DestDir: "{app}\licenses\mozc"; DestName: "Mozc-LICENSE.txt"; Flags: ignoreversion
-Source: "{#Repo}\engines\mozc\src\data\dictionary_oss\README.txt"; DestDir: "{app}\licenses\mozc"; DestName: "Mozc-dictionary-LICENSE.txt"; Flags: ignoreversion
-Source: "{#Repo}\android\native\src\main\assets\licenses\Japanese-usage-dictionary-LICENSE.txt"; DestDir: "{app}\licenses\mozc"; Flags: ignoreversion
-Source: "{#Repo}\android\native\src\main\assets\licenses\Japan-Post-zipcode-NOTICE.txt"; DestDir: "{app}\licenses\mozc"; Flags: ignoreversion
-Source: "{#Repo}\android\native\src\main\assets\licenses\Protobuf-LICENSE.txt"; DestDir: "{app}\licenses\mozc"; Flags: ignoreversion
-Source: "{#Repo}\android\native\src\main\assets\licenses\Utf8-range-LICENSE.txt"; DestDir: "{app}\licenses\mozc"; Flags: ignoreversion
-Source: "{#Service}\licenses\abseil-LICENSE.txt"; DestDir: "{app}\licenses\mozc"; Flags: ignoreversion
-Source: "WIL-LICENSE.txt"; DestDir: "{app}\licenses\mozc"; Flags: ignoreversion
 Source: "{#PythonDir}\licenses\*"; DestDir: "{app}\licenses\python"; Flags: ignoreversion
 Source: "{#In}\sebtype-configurator\crates-LICENSE.txt"; DestDir: "{app}\licenses\configurator"; Flags: ignoreversion
 ; The uninstaller's look: it runs from {app}, without Setup's own files.
@@ -242,6 +230,9 @@ Type: filesandordirs; Name: "{app}\python"
 Type: files; Name: "{app}\rime.dll*"
 Type: files; Name: "{app}\rime-data.zip"
 Type: filesandordirs; Name: "{app}\data"
+; Mozc DLL and keymap from SebType before #565 (moved aside in PrepareToInstall if still loaded)
+Type: files; Name: "{app}\sebtype-mozc.dll*"
+Type: files; Name: "{app}\mozc-keymap.tsv"
 Type: files; Name: "{app}\mozc_server.exe*"
 Type: files; Name: "{app}\msvcp140*.dll*"
 Type: files; Name: "{app}\vcruntime140*.dll*"
@@ -255,6 +246,7 @@ Type: files; Name: "{app}\x86\sebtype.dll.*.old"
 Type: files; Name: "{app}\sebtype-server.exe.*.old"
 Type: files; Name: "{app}\zh.dict.*.old"
 Type: files; Name: "{app}\wb86.dict.*.old"
+Type: files; Name: "{app}\ja.dict.*.old"
 Type: files; Name: "{app}\rime.dll.*.old"
 Type: files; Name: "{app}\sebtype-mozc.dll.*.old"
 Type: files; Name: "{app}\mozc_server.exe.*.old"
@@ -527,6 +519,7 @@ begin
   MoveAside(ExpandConstant('{app}\sebtype-server.exe'));
   MoveAside(ExpandConstant('{app}\zh.dict'));
   MoveAside(ExpandConstant('{app}\wb86.dict'));
+  MoveAside(ExpandConstant('{app}\ja.dict'));
   MoveAside(ExpandConstant('{app}\rime.dll'));
   MoveAside(ExpandConstant('{app}\sebtype-mozc.dll'));
   // Mozc's own server and its C++ runtime, from SebType before #233 ([InstallDelete] deletes them)

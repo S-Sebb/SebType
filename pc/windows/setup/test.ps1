@@ -516,14 +516,14 @@ if ($Typing) {
         $since = Get-Date
         if ($lang -eq 'zh') { if (-not (Wait-Until 90 { (First zh) -eq '你' })) { throw '中文 never typed 你 for ni' } }
         elseif (-not (Wait-Until 90 { ($script:firstJa = First ja) -match '[あア]' })) {
-          # What tells a language that never came (the field holds a, or Rime's 中文) from a Mozc that never loaded
-          # (sebtype-mozc.dll not in the server) or never opened (nothing in its profile folder)
+          # What tells a language that never came (the field holds a, or 中文) from a Japanese engine that never opened
           $server = @(Get-Process sebtype-server -ErrorAction SilentlyContinue | Where-Object SessionId -EQ (Get-Process -Id $PID).SessionId)
-          $dll = try { [bool]($server.Modules | Where-Object ModuleName -EQ 'sebtype-mozc.dll') } catch { "unknown ($($_.Exception.Message))" }
-          $profile = (Get-ChildItem "$env:USERPROFILE\AppData\LocalLow\Mozc" -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Length)" }) -join ', '
+          $hasDict = Test-Path "$App\ja.dict"
+          $hasModel = Test-Path "$App\japanese.gguf"
+          $profile = (Get-ChildItem "$env:APPDATA\SebType\japanese" -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Length)" }) -join ', '
           $log = (Get-Content "$env:TEMP\rime.sebtype\server.log" -Tail 5 -ErrorAction SilentlyContinue) -join ' | '
           # A failure, but 中文's words, typed already, still say what they drew.
-          $failed += "日本語 never typed kana for a in 90 s: the field held '$script:firstJa', active $($tsf::Active()), mode $($tsf::Mode()), sebtype-server $(if ($server) { "running (sebtype-mozc.dll loaded: $dll, CPU $([int]($server | Measure-Object CPU -Sum).Sum) s)" } else { 'not running' }), LocalLow\Mozc: $(if ($profile) { $profile } else { 'empty or missing' }); server.log: $log"
+          $failed += "日本語 never typed kana for a in 90 s: the field held '$script:firstJa', active $($tsf::Active()), mode $($tsf::Mode()), sebtype-server $(if ($server) { "running (ja.dict: $hasDict, japanese.gguf: $hasModel, CPU $([int]($server | Measure-Object CPU -Sum).Sum) s)" } else { 'not running' }), SebType\japanese: $(if ($profile) { $profile } else { 'empty or missing' }); server.log: $log"
           continue
         }
         $ready = [int]((Get-Date) - $since).TotalSeconds
@@ -1135,6 +1135,7 @@ namespace SebTypeSetupTest {
       hotkeys = (reg.exe query 'HKCU\Control Panel\Input Method\Hot Keys' /s 2>$null) -join "`n"
       tipKeys = (Get-ChildItem HKCU:\Software\Microsoft\CTF\TIP -ErrorAction SilentlyContinue).PSChildName -join ','
       chinese = Test-Path "$env:APPDATA\SebType\chinese"
+      japanese = Test-Path "$env:APPDATA\SebType\japanese"
       rime = Test-Path "$env:APPDATA\Rime"
       mozc = Test-Path "$env:USERPROFILE\AppData\LocalLow\Mozc"
       rimeSettings = Test-Path HKCU:\Software\Rime
@@ -1165,9 +1166,11 @@ namespace SebTypeSetupTest {
       if ($missing) { throw "missing: $($missing -join ', ')" }
       if ($entry.DisplayName -ne 'SebType' -or $entry.DisplayIcon -notlike '*sebtype.ico') { throw "Apps lists '$($entry.DisplayName)' with icon $($entry.DisplayIcon)" }
       if ((Test-Path $WeaselKey) -or (Mozc-Installed)) { throw "Weasel ($(Test-Path $WeaselKey)) or Mozc ($(Mozc-Installed)) is installed" }
-      $missing = @("$App\sebtype-server.exe", "$App\sebtype.dll", "$App\x86\sebtype.dll", "$App\zh.dict", "$App\wb86.dict", "$App\sebtype-mozc.dll" | Where-Object { -not (Test-Path $_) })
+      $missing = @("$App\sebtype-server.exe", "$App\sebtype.dll", "$App\x86\sebtype.dll", "$App\zh.dict", "$App\wb86.dict", "$App\ja.dict", "$App\chinese.gguf", "$App\japanese.gguf" | Where-Object { -not (Test-Path $_) })
       if ($missing) { throw "missing: $($missing -join ', ')" }
-      if (Test-Path "$App\rime.dll") { throw 'legacy rime.dll is still installed' }
+      foreach ($obsolete in 'rime.dll', 'sebtype-mozc.dll') {
+        if (Test-Path "$App\$obsolete") { throw "legacy $obsolete is still installed" }
+      }
       $dll = (Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\CLSID\$Clsid\InprocServer32" -ErrorAction SilentlyContinue).'(default)'
       if ($dll -ne "$App\sebtype.dll") { throw "the text service is registered as '$dll'" }
       $menu = Start-Menu
@@ -1202,14 +1205,13 @@ namespace SebTypeSetupTest {
     if ('ja' -in $langs) {
       Check "$round-japanese" {
         $name = (Get-Item "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$Clsid\LanguageProfile\0x00000411\$JaProfile").GetValue('Description')
-        $db = "$env:USERPROFILE\AppData\LocalLow\Mozc\config1.db"
         if ($name -ne '日本語') { throw "the Japanese input method reads '$name'" }
-        if (-not (Test-Path $db) -or -not ([Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($db)) -match '(?s)IMEOn.*InputModeSwitchKanaType')) { throw 'no SebType keymap in config1.db' }
-        'named 日本語, with SebType''s keymap (Shift tap for English, Alt+` for ア)'
+        if (-not (Test-Path "$env:APPDATA\SebType\japanese") -or -not (Test-Path "$App\ja.dict") -or -not (Test-Path "$App\japanese.gguf")) { throw 'SebType Japanese user folder or assets (ja.dict, japanese.gguf) missing' }
+        'named 日本語; native ja.dict + japanese.gguf installed, %APPDATA%\SebType\japanese ready'
       }
     }
   }
-  $learned = "$env:APPDATA\SebType\chinese\SEBTYPE-TEST", "$env:USERPROFILE\AppData\LocalLow\Mozc\SEBTYPE-TEST"
+  $learned = "$env:APPDATA\SebType\chinese\SEBTYPE-TEST", "$env:APPDATA\SebType\japanese\SEBTYPE-TEST"
 
   try {
     if ($Only -eq 'compare') {
@@ -1403,15 +1405,22 @@ namespace SebTypeSetupTest {
         if (-not (Test-Path $WeaselKey) -or -not (Mozc-Installed)) { throw "$(Split-Path -Leaf $old) installed no Weasel or Mozc" }
         "$(Split-Path -Leaf $old): Weasel and Mozc"
       }
-      $learned | ForEach-Object { New-Item -Force $_ | Out-Null }
+      $legacyLearned = "$env:APPDATA\Rime\SEBTYPE-TEST", "$env:USERPROFILE\AppData\LocalLow\Mozc\SEBTYPE-TEST"
+      $legacyLearned | ForEach-Object { New-Item -Force $_ | Out-Null }
+      [IO.File]::WriteAllText("$env:USERPROFILE\AppData\LocalLow\Mozc\mozc_learned.txt", "# SebType mozc_learned 1`nもふてすと`tモフ試験語`t1760000000`n", [Text.UTF8Encoding]::new($false))
       Check 'upgrade-install' { Silent upgrade-install @(); 'silent, over the SebType with Weasel and Mozc' }
       Check-Installed upgrade en, zh, ja "en-US[0409:00000409] zh-Hans-CN[$ZhTip] ja[$JaTip]"
       Check 'upgrade-keeps-learned-words' {
-        $gone = @($learned | Where-Object { -not (Test-Path $_) })
+        $gone = @($legacyLearned | Where-Object { -not (Test-Path $_) })
         if ($gone) { throw "gone: $($gone -join ', ')" }
+        $jaMigrated = "$env:APPDATA\SebType\japanese\ja_learned.tsv"
+        if (-not (Test-Path "$env:APPDATA\SebType\japanese\ja_migrated.stamp") -or -not (Test-Path $jaMigrated) -or
+            -not [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($jaMigrated)).Contains('モフ試験語')) {
+          throw 'legacy Mozc learned word was not migrated to %APPDATA%\SebType\japanese'
+        }
         $old = @("HKLM:\SOFTWARE\Microsoft\CTF\TIP\$WeaselClsid", "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$MozcClsid", "HKCU:\Software\Microsoft\CTF\TIP\$WeaselClsid", "HKCU:\Software\Microsoft\CTF\TIP\$MozcClsid" | Where-Object { Test-Path $_ })
         if ($old) { throw "left: $($old -join ', ')" }
-        'Rime and Mozc learned words kept; Weasel''s and Mozc''s registrations gone'
+        'Rime and Mozc learned words kept and migrated to SebType native stores; Weasel''s and Mozc''s registrations gone'
       }
       Typing all
       Silent-Uninstall upgrade
@@ -1877,7 +1886,7 @@ Set-Content '$out\cred-delete.txt' "`$ok `$e"
     Check 'round1-upgrade-keeps-learned-words' {
       $gone = @($learned | Where-Object { -not (Test-Path $_) })
       if ($gone) { throw "gone: $($gone -join ', ')" }
-      'the Chinese and Mozc learned-word folders stay'
+      'the Chinese and Japanese learned-word folders stay'
     }
     # Windows turns a text service's profile off for the user when the language list changes, unless
     # it is enabled by default (#65; setup.ps1 -Machine). Then Japanese must still type.
@@ -1903,7 +1912,7 @@ Set-Content '$out\cred-delete.txt' "`$ok `$e"
     Check 'round1-uninstall-deletes-learned-words' {
       $kept = @($learned | Where-Object { Test-Path $_ })
       if ($kept) { throw "kept: $($kept -join ', ')" }
-      'the Chinese and Mozc folders are gone'
+      'the Chinese and Japanese folders are gone'
     }
     Check-AsBefore round1
 

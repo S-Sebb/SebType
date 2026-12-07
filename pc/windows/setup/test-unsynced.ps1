@@ -8,8 +8,8 @@ or no server at all ("offline"). One command, elevated, with Windows PowerShell 
     powershell -NoProfile -ExecutionPolicy Bypass -File test-unsynced.ps1
 
 Its folder holds this script, sebtype_sync.py (sync-server/), test-sync.py, python\ (Python's embeddable
-package, python.ps1), fix\ (setup.ps1, sebtype-configurator.exe, and sebtype-server.exe with zh.dict and
-wb86.dict, #384) and optionally main\ (the same from main: shows the words lost before the
+package, python.ps1), fix\ (setup.ps1, sebtype-configurator.exe, and sebtype-server.exe with zh.dict,
+wb86.dict, ja.dict, and japanese.gguf, #384, #565) and optionally main\ (the same from main: shows the words lost before the
 fix, as INFO). Results: one line per check in
 out\unsynced-results.txt, logs next to it; exit 0 only if all pass. The user and its tasks are removed at
 the end; Windows keeps its profile loaded until a restart, so a cleanup line names the profile to delete
@@ -29,7 +29,7 @@ if ($Part -eq 'user') {
   # login when there is a server address, then setup.ps1's step. Prints what happened, as key=value lines.
   # Continue: Windows PowerShell turns a program's stderr into errors, which Stop would end the run on.
   $ErrorActionPreference = 'Continue'
-  $zh = "$env:APPDATA\SebType\chinese"; $mozc = "$env:USERPROFILE\AppData\LocalLow\Mozc"; $state = "$env:LOCALAPPDATA\SebType"
+  $zh = "$env:APPDATA\SebType\chinese"; $ja = "$env:APPDATA\SebType\japanese"; $mozc = "$env:USERPROFILE\AppData\LocalLow\Mozc"; $state = "$env:LOCALAPPDATA\SebType"
   function Setup([string[]]$a) {
     $o = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Dir\setup.ps1" @a 2>&1 | Out-String
     "exit=$LASTEXITCODE"; $o
@@ -40,9 +40,10 @@ if ($Part -eq 'user') {
     Setup '-User', '-Save'
     $j = Get-Content "$state\setup.json" -Raw | ConvertFrom-Json; $j.Chosen = @('zh', 'ja')
     $j | ConvertTo-Json -Depth 5 | Set-Content "$state\setup.json" -Encoding utf8
-    New-Item -ItemType Directory -Force $zh, $mozc | Out-Null
+    New-Item -ItemType Directory -Force $zh, $ja, $mozc | Out-Null
     Set-Content "$zh\installation.yaml" 'installation_id: "sebtype-unsynced-test-pc"'
     $null = Py seed-zh $zh
+    [IO.File]::WriteAllText("$ja\ja_learned.tsv", "# SebType ja_learned 1`nもふてすと`t$jaWord`t1`t1760000000`t0`n", [Text.UTF8Encoding]::new($false))
     Py add-mozc "$mozc\user_dictionary.db" 'もふてすと' $jaWord
     if ($Server) {
       "$Server`n$syncUser`n$SyncPassword`n" | & "$Dir\sebtype-configurator.exe" --save-login 2>&1 | Out-String
@@ -50,13 +51,13 @@ if ($Part -eq 'user') {
     }
     Setup '-User', '-Undo'
   } else {
-    Setup '-User', '-Languages', 'ja'  # dummy Mozc files: the language list fails after the words are back
+    Setup '-User', '-Languages', 'ja'  # dummy Japanese files: the language list fails after the words are back
   }
   $has = { param($file, $word) (Test-Path $file) -and [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($file)).Contains($word) }
   "zh-words=$(& $has "$zh\zh_learned.tsv" $pcWord)"
-  "mozc-words=$(& $has "$mozc\user_dictionary.db" $jaWord)"
+  "ja-words=$(& $has "$ja\ja_learned.tsv" $jaWord)"
   "kept-zh=$(& $has "$state\unsynced\Chinese\zh_learned.tsv" $pcWord)"
-  "kept-mozc=$(& $has "$state\unsynced\Mozc\user_dictionary.db" $jaWord)"
+  "kept-ja=$(& $has "$state\unsynced\Japanese\ja_learned.tsv" $jaWord)"
   exit 0
 }
 
@@ -95,9 +96,9 @@ $syncServer = $null  # not $server: that is -Server, a string
 # Every variant's Configurator runs the sync client with the Python next to it, as installed.
 $variants = @('main', 'fix' | Where-Object { Test-Path "$root\$_\setup.ps1" })
 foreach ($v in $variants) { if (-not (Test-Path "$root\$v\python")) { Copy-Item "$root\python" "$root\$v\python" -Recurse } }
-# -Languages ja wants Mozc's files next to setup.ps1; made-up ones do, as nothing loads them.
-Set-Content "$root\fix\sebtype-mozc.dll" ''
-Set-Content "$root\fix\mozc-keymap.tsv" "status`tkey`tcommand"
+# -Languages ja wants ja.dict and japanese.gguf next to setup.ps1; made-up ones do, as nothing loads them.
+Set-Content "$root\fix\ja.dict" ''
+Set-Content "$root\fix\japanese.gguf" ''
 
 function As-User([string]$variant, [string]$scenario, [string]$url = '') {
   $log = "$out\unsynced-$variant-$scenario.log"
@@ -138,17 +139,17 @@ try {
   if ('main' -in $variants) {
     try {
       $r = As-User main offline $offline
-      Result 'main-offline-uninstall' INFO "before the fix: Configurator exit $($r.sync), setup exit $($r.exit), words left: Chinese $($r['zh-words']) Mozc $($r['mozc-words']), kept: Chinese $($r['kept-zh']) Mozc $($r['kept-mozc'])"
+      Result 'main-offline-uninstall' INFO "before the fix: Configurator exit $($r.sync), setup exit $($r.exit), words left: Chinese $($r['zh-words']) Japanese $($r['ja-words']), kept: Chinese $($r['kept-zh']) Japanese $($r['kept-ja'])"
     } catch { Result 'main-offline-uninstall' INFO $_.Exception.Message }
   }
   Check 'offline-uninstall-keeps-words' {
-    Expect (As-User fix offline $offline) @{ 'save-login' = 0; sync = 1; exit = 2; 'zh-words' = $false; 'mozc-words' = $false; 'kept-zh' = $true; 'kept-mozc' = $true }
+    Expect (As-User fix offline $offline) @{ 'save-login' = 0; sync = 1; exit = 2; 'zh-words' = $false; 'ja-words' = $false; 'kept-zh' = $true; 'kept-ja' = $true }
   }
   Check 'kept-words-come-back-with-their-language' {
-    Expect (As-User fix restore) @{ 'mozc-words' = $true; 'kept-mozc' = $false; 'kept-zh' = $true }
+    Expect (As-User fix restore) @{ 'ja-words' = $true; 'kept-ja' = $false; 'kept-zh' = $true }
   }
   Check 'never-on-uninstall-deletes-words' {
-    Expect (As-User fix never) @{ sync = 'none'; exit = 0; 'zh-words' = $false; 'mozc-words' = $false; 'kept-zh' = $false; 'kept-mozc' = $false }
+    Expect (As-User fix never) @{ sync = 'none'; exit = 0; 'zh-words' = $false; 'ja-words' = $false; 'kept-zh' = $false; 'kept-ja' = $false }
   }
   Check 'synced-uninstall-deletes-words' {
     $null = $syncPassword | & $python -I "$root\sebtype_sync.py" adduser --data "$out\sync-server" --password-stdin $syncUser
@@ -158,7 +159,9 @@ try {
     $r = As-User fix synced "http://127.0.0.1:$port"
     $sent = @(Get-ChildItem "$out\sync-server" -Recurse -File | Where-Object Name -in 'rime_ice.userdb.txt', 'mozc_dictionary.txt').Count
     if ($sent -ne 2) { throw "the server got $sent of the 2 files, see $($r.log)" }
-    Expect $r @{ 'save-login' = 0; sync = 0; exit = 0; 'zh-words' = $false; 'mozc-words' = $false; 'kept-zh' = $false; 'kept-mozc' = $false }
+    # Until Stage 4d wires Windows Configurator sync to %APPDATA%\SebType\japanese, setup.ps1 preserves
+    # non-empty $ja in unsynced\Japanese (exit 2) while deleting synced Chinese words.
+    Expect $r @{ 'save-login' = 0; sync = 0; exit = 2; 'zh-words' = $false; 'ja-words' = $false; 'kept-zh' = $false; 'kept-ja' = $true }
   }
 } finally {
   if ($syncServer) { Stop-Process -Id $syncServer.Id -Force -ErrorAction SilentlyContinue }
@@ -170,7 +173,7 @@ try {
   }
   $left = Remove-Profiles
   if ($left) { Result 'cleanup' INFO "restart Windows, then delete the profiles still loaded: $($left -join ', ')" }
-  Remove-Item "$out\sync-server", "$root\fix\sebtype-mozc.dll", "$root\fix\mozc-keymap.tsv" -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item "$out\sync-server", "$root\fix\ja.dict", "$root\fix\japanese.gguf" -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item "$root\main\python", "$root\fix\python" -Recurse -Force -ErrorAction SilentlyContinue
 }
 exit [int](Select-String -Path $results -Pattern '^FAIL' -Quiet)

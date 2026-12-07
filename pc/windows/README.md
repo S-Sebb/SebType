@@ -2,7 +2,8 @@
 
 On Windows, SebType is one text service with two input methods, 中文 and 日本語, over SebType's core
 ([`windows/`](../../windows), #190): Chinese is SebType's own zero-GPL Pinyin (`zh.dict` + `chinese.gguf`, #564)
-and optional Wubi 86 (`wb86.dict`, #738) engines, Japanese is SebType's Mozc (see Japanese below). English is Windows' plain US
+and optional Wubi 86 (`wb86.dict`, #738) engines, Japanese is SebType's own zero-GPL Kana-Kanji engine
+(`ja.dict` + `japanese.gguf`, #565). English is Windows' plain US
 layout. One installer, `SebType-setup-<version>.exe`, installs, upgrades and removes all of it.
 
 ## The installer (#73)
@@ -12,12 +13,12 @@ layout. One installer, `SebType-setup-<version>.exe`, installs, upgrades and rem
 checkered cloth behind every page, the cream card with the pig, Jersey 10 and Nunito for English, and the
 phone's icon at every Windows size. `setup/pictures.py` draws the pictures from `art/make-icon.py` and
 `pc/icons`. The run builds what the installer packs in parallel jobs: the text
-service and its server (`windows/build.ps1`, with `zh.dict`, `wb86.dict`, and `chinese.gguf`),
-Mozc (`mozc/build.ps1`, cached until its inputs change), and the Configurator
+service and its server (`windows/build.ps1`, with `zh.dict`, `wb86.dict`, `ja.dict`, `chinese.gguf`, and
+`japanese.gguf`), and the Configurator
 (`configurator.yml`). The licences of what it installs go in `licenses\` in SebType's folder (#544), a folder per
-part: SebType's own and the Chinese dictionaries' (`zh.dict`, `wb86.dict`), then `server\` (which `windows/build.ps1`
-collects from what it builds into `sebtype-server.exe`: llama.cpp, protobuf, Abseil, OpenCC, marisa-trie, darts-clone,
-RapidJSON), `mozc\`, and `python\` (`python.ps1`'s). The Configurator's Rust crates have none there yet (#548).
+part: SebType's own, `server\` (which `windows/build.ps1` collects from what it builds into and bundles with
+`sebtype-server.exe`: `zh.dict`, `wb86.dict`, `ja.dict`, llama.cpp, OpenCC, marisa-trie, darts-clone,
+RapidJSON), `python\` (`python.ps1`'s), and `configurator\` (`crates-LICENSE.txt`, #548).
 
 Setup speaks English, 中文 and 日本語: it follows Windows' display language, English otherwise, and its
 first dialog lets the person pick. Its pages are the welcome, the languages (English, 中文 and 日本語, each
@@ -55,9 +56,11 @@ uninstall, with its learned words. So an upgrade can add or drop Chinese or Japa
 the choice for the next upgrade.
 
 **Upgrade.** Running a newer (or the same) Setup again replaces the program files, the text service and
-the Chinese dictionaries, and keeps everything learned: SebType's Chinese store (`%APPDATA%\SebType\chinese`:
-`zh_learned.tsv`, `wb86_learned.tsv`, `zh_my_words.tsv`), `sebtype.conf`, and Mozc's user dictionary and history.
-Upgrading from v0.3.x migrates legacy `%APPDATA%\Rime` learned words, My words, and settings once. Apps that have the text service loaded keep
+the dictionaries, and keeps everything learned: SebType's Chinese store (`%APPDATA%\SebType\chinese`:
+`zh_learned.tsv`, `wb86_learned.tsv`, `zh_my_words.tsv`), SebType's Japanese store (`%APPDATA%\SebType\japanese`:
+`ja_learned.tsv`, `ja_my_words.tsv`, `ja_imported/`), and `sebtype.conf`.
+Upgrading from v0.3.x migrates legacy `%APPDATA%\Rime` and `%USERPROFILE%\AppData\LocalLow\Mozc` learned words,
+My words, and settings once. Apps that have the text service loaded keep
 the old DLL until they close: Setup moves it aside (`sebtype.dll.<n>.old`, deleted at the next restart)
 and never asks to close apps. Over a SebType from before #190, Setup uninstalls its Weasel and Mozc;
 their learned words are in the same folders and stay. The candidate window starts in its default look
@@ -113,7 +116,7 @@ check off, Check now checks at once. `-User -Undo` removes the task, `update.jso
 | Text service | Machine: Setup registers `sebtype.dll` (64-bit, and `x86\sebtype.dll` for 32-bit apps) with both profiles enabled by default (`HKLM\SOFTWARE\Microsoft\CTF\TIP\<SebType>\LanguageProfile\…`), and starts `sebtype-server.exe` at every logon (`HKLM\…\Run`). It removes the Weasel and Mozc SebType installed before #190 | See [`windows/`](../../windows). Profiles enabled by default stay on when the language list changes later (#65) |
 | Chinese dictionaries | Installs `zh.dict` and `wb86.dict` beside `sebtype-server.exe` and creates `%APPDATA%\SebType\chinese` | SebType's zero-GPL Pinyin and Wubi 86 engines (#564, #738) mmap the dictionaries directly with no Rime deployment step. Existing `%APPDATA%\Rime` user data is migrated once |
 | 简/繁, typo correction, candidates per page | Handled directly in SebType's core and `%APPDATA%\SebType\sebtype.conf` (`[Chinese]` and `[Candidates] PageSize`, default 6) | Ctrl+Shift+F toggles 简/繁 (#36); PC typo correction (#46, #133) is built into `PinyinEngine`; Configurator writes `sebtype.conf` and applies live via `sebtype-server.exe /settings` |
-| Japanese keys | SebType's keymap (`pc/linux/mozc-keymap.tsv`) into Mozc's settings, `%USERPROFILE%\AppData\LocalLow\Mozc\config1.db`, its other settings kept; then `sebtype-server.exe /mozc` restarts Mozc, as it reads the keymap only when it starts | The same keymap as on Linux; the core handles the Shift tap (あ ⇄ English) and Alt+\` (あ ⇄ ア) itself (#117) |
+| Japanese engine | Installs `ja.dict` and `japanese.gguf` beside `sebtype-server.exe` and creates `%APPDATA%\SebType\japanese` | SebType's zero-GPL Kana-Kanji engine + Japanese LM (#565) with built-in MS-IME romaji/conversion keys, Shift tap (あ ⇄ English), and Alt+\` (あ ⇄ ア). Existing `%USERPROFILE%\AppData\LocalLow\Mozc` user data is migrated once |
 | Input methods | Language list: the chosen ones first, EN (US layout first) → 中文 (SebType's only) → 日本語 (SebType's only), then the account's other languages. Other Chinese and Japanese IMEs are taken off those two languages, not uninstalled | Win+Space cycles the list in this order. One input method per language, so Win+Space is the only switch |
 | Switch keys | `HKCU\Keyboard Layout\Toggle`: Hotkey, Language Hotkey and Layout Hotkey = 3 (none), applied at once | Alt+Shift and Ctrl+Shift no longer switch language |
 | Per-window input | "Let me use a different input method for each app window" on | Each app keeps its own language and a new one starts in the first, the home language (English by default), as on Linux (#665): a game started while another app types 中文 gets its keys as typed. A game switched to 中文 once comes back in 中文 while it runs, as Windows keeps each window's choice; Win+Space there gives English again |
@@ -278,40 +281,9 @@ language bar item shows the tray icon. Both run in the test user's own Remote De
 a logon task: a process started as another user inside someone else's session fails to start
 (0xC0000142).
 
-## Japanese: SebType's Mozc (#65)
+## Japanese: SebType's Kana-Kanji engine (#565)
 
-Windows Japanese is open-source [Mozc](https://github.com/google/mozc), built by SebType, instead of
-Google 日本語入力, whose tray icons are fixed in its signed program (#63). It is the same engine as on
-Linux and the phone: `sebtype-server.exe` runs Mozc in its own process, from `sebtype-mozc.dll`, as the
-Linux add-on does (#233), and the tray, keys and menu come from the text service and the core. Setup writes SebType's keymap,
-`pc/linux/mozc-keymap.tsv`, into Mozc's settings (above). Mozc's own Windows text service, renderer and
-installer are not built: SebType's text service replaces them (#190).
-
-### Build
-
-```powershell
-pwsh pc/windows/mozc/build.ps1 -WorkDir D:\sebtype-mozc   # -> D:\sebtype-mozc\out\mozc\sebtype-mozc.dll
-```
-
-It builds on Windows, because Mozc's Windows build needs MSVC's headers and libraries and the Windows SDK,
-which don't cross-build from Linux. The build machine needs Visual Studio 2022 or its Build Tools (C++ x64
-tools, a Windows 11 SDK) and Python 3.12+; the preflight says which is missing and prints the `winget` line
-to install it (as admin). Everything else is fetched and pinned: `mozc/versions.psd1` pins Bazelisk, and
-Mozc's `update_deps.py` pins LLVM and MSYS2. The build itself needs no admin rights and no Developer Mode
-(Bazel runs without symlinks).
-
-The script copies SebType's Mozc, `engines/mozc` (Mozc 3.35.6354 with SebType's changes), over the kept
-tree in `-WorkDir` and builds `//sebtype:sebtype_mozc_win` with Bazel (8 jobs). A rebuild compiles only what
-changed. The DLL exports only the C interface in `engines/mozc/src/sebtype/sebtype_mozc.def` and has the C++
-runtime built in (`/MT`), so it needs no runtime DLLs and shares no C++ types with the server, which loads
-it at the first 日本語 key (delay-loaded). The installer removes `mozc_server.exe` and its runtime DLLs from
-installs before #233.
-
-### Dictionary
-
-On YukaROG (Mozc 3.35.6354, 2026-11-10, through Mozc's own text service): key p50/p95/max
-0.39/1.38/3.34 ms, Space 0.42/0.73/2.25 ms, server start 124 ms, 31 MB RAM; top-1 97 of 104 common words
-and phrases. The misses were reasonable first guesses that need one more Space: kodomo → 子ども (子供),
-kinou → 機能 (昨日), satou → 砂糖 (佐藤), suzuki → スズキ (鈴木), yamada → ヤマダ (山田), takahashi → 高梁
-(高橋), and the homophone sentence (記者の記者が記者で帰社した for 貴社の記者が汽車で帰社した). The
-engine is the same on Linux, where `pc/linux/perf.sh` measures it.
+Windows Japanese uses SebType's own zero-GPL `KanaKanjiEngine` (`ja.dict`) wrapped in `withJapaneseModel`
+(`japanese.gguf`), built directly into `sebtype-server.exe` with no `sebtype-mozc.dll` or Bazel build.
+User learned words and dictionaries live in `%APPDATA%\SebType\japanese` (`ja_learned.tsv`, `ja_my_words.tsv`,
+`ja_imported/`), with automatic one-time migration from legacy `%USERPROFILE%\AppData\LocalLow\Mozc`.
