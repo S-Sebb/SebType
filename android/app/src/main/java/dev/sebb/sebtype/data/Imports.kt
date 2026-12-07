@@ -25,18 +25,27 @@ sealed interface Import {
 
         fun of(bytes: ByteArray): Import? {
             if (bytes.size >= 4 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()) return Backup
-            val lines = lines(bytes.copyOf(minOf(bytes.size, HEAD_BYTES)), cut = bytes.size > HEAD_BYTES)
+            val head = bytes.copyOf(minOf(bytes.size, HEAD_BYTES))
+            val cut = bytes.size > HEAD_BYTES
+            val lines = lines(head, cut)
+            val jaLines = japaneseLines(head, cut)
             return when {
                 rimeLearnedWords(lines) -> RimeLearnedWords
                 rimeWordList(lines) -> RimeWordList
-                msIme(lines) || mozc(lines) -> MozcDictionary
+                japaneseHeader(jaLines) || japaneseUserDict(jaLines) -> MozcDictionary
                 else -> englishWords(bytes)?.let { EnglishWords(it) }
             }
         }
 
-        /** The lines of [bytes], without one cut off at its end. */
+        /** The lines of [bytes] decoded as UTF-8, without one cut off at its end. */
         private fun lines(bytes: ByteArray, cut: Boolean): List<String> {
             val lines = String(bytes, Charsets.UTF_8).removePrefix("\uFEFF").lines()
+            return if (cut) lines.dropLast(1) else lines
+        }
+
+        /** The lines of [bytes] decoded with UTF-8 / UTF-16 / Shift-JIS auto-detection for Japanese dictionaries. */
+        private fun japaneseLines(bytes: ByteArray, cut: Boolean): List<String> {
+            val lines = JapaneseData.decodeUserDictText(bytes, truncated = cut).removePrefix("\uFEFF").lines().map { it.trimEnd('\r') }
             return if (cut) lines.dropLast(1) else lines
         }
 
@@ -56,19 +65,29 @@ sealed interface Import {
             return columns == null || ("text" in columns && "code" in columns)
         }
 
-        /** Microsoft IME's dictionary tool export, which Mozc imports too */
-        private fun msIme(lines: List<String>) = lines.firstOrNull()?.startsWith("!Microsoft IME Dictionary Tool") == true
+        /** MS-IME (`!Microsoft IME Dictionary Tool`) or ATOK (`!!ATOK_TANGO_TEXT_HEADER_...`) header */
+        private fun japaneseHeader(lines: List<String>): Boolean {
+            val first = lines.firstOrNull() ?: return false
+            return first.startsWith("!Microsoft IME Dictionary Tool") || first.startsWith("!!ATOK_TANGO_TEXT_HEADER")
+        }
 
         private fun isKana(c: Char) = Character.UnicodeBlock.of(c).let {
             it == Character.UnicodeBlock.HIRAGANA || it == Character.UnicodeBlock.KATAKANA
         } || c in "ー・"
 
-        /** Mozc's own export: `reading<TAB>word<TAB>part of speech[<TAB>comment]` lines with no header. */
-        private fun mozc(lines: List<String>): Boolean {
-            val entries = lines.filter { it.isNotBlank() && !it.startsWith("#") }.take(20).ifEmpty { return false }
+        /** Mozc/SebType TSV (`reading<TAB>word<TAB>pos`) or Kotoeri CSV (`"reading","word","pos"`) without header. */
+        private fun japaneseUserDict(lines: List<String>): Boolean {
+            val entries = lines.filter { it.isNotBlank() && !it.startsWith("#") && !it.startsWith("!") && !it.startsWith("//") }
+                .take(20).ifEmpty { return false }
             return entries.all { line ->
-                val f = line.split('\t')
-                f.size >= 3 && f[0].isNotEmpty() && f[0].all(::isKana) && f[1].isNotEmpty()
+                val f = when {
+                    '\t' in line -> line.split('\t')
+                    ',' in line -> JapaneseData.parseCsvLine(line)
+                    else -> return@all false
+                }
+                val reading = f.getOrNull(0)?.trim().orEmpty()
+                val word = f.getOrNull(1)?.trim().orEmpty()
+                f.size >= 3 && reading.isNotEmpty() && reading.all(::isKana) && word.isNotEmpty()
             }
         }
 

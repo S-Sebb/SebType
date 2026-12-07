@@ -3,10 +3,5 @@
 -keep class dev.sebb.sebtype.core.NativeState { <init>(...); }
 -keep class dev.sebb.sebtype.core.NativeCore { native <methods>; }
 
-# Mozc's user dictionary file is protobuf-lite, which reads its message fields by name.
--keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite {
-    <fields>;
-}
-
-# English's and 中文's worker threads call them from native code.
--keep class dev.sebb.sebtype.core.NativeCore { void englishReady(); void chineseReady(); }
+# English's, 中文's and 日本語's worker threads call them from native code.
+-keep class dev.sebb.sebtype.core.NativeCore { void englishReady(); void chineseReady(); void japaneseReady(); }

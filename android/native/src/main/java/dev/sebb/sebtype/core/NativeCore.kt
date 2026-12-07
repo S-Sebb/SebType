@@ -9,9 +9,9 @@ import java.util.concurrent.CountDownLatch
 
 /**
  * The phone's way into SebType's core (core/ in the repository, the PCs' engine code): one process-wide
- * Core with 中文 (SebType's PinyinEngine + Chinese model), 日本語 (Mozc in this process) and English (AOSP's
- * decoder and SebType's model), in libsebtype.so (sebtype_jni.cpp). Calls are synchronous and take one lock,
- * so the keyboard and the background setup can both call it.
+ * Core with 中文 (SebType's PinyinEngine + Chinese model), 日本語 (SebType's KanaKanjiEngine + Japanese model)
+ * and English (AOSP's decoder and SebType's model), in libsebtype.so (sebtype_jni.cpp). Calls are synchronous
+ * and take one lock, so the keyboard and the background setup can both call it.
  *
  * The keyboard calls it only through [post] (#241): a 中 or 日 key takes 10–60 ms in the engines, more
  * than a frame, so the main thread hands each call to one engine thread and shows its result when it
@@ -94,11 +94,13 @@ object NativeCore {
     const val KEYS_NINE_KEY = 3
 
     /** Once per process; [conf] is sebtype.conf's text. Later calls only change the paths. */
-    @JvmStatic external fun configure(chineseUser: String, mozcProfile: String, conf: String)
+    @JvmStatic external fun configure(chineseUser: String, japaneseUser: String, legacyMozcDir: String, conf: String)
     /** 中文's binary dictionary (zh.dict, a region of [file]; length 0: all of it); a change restarts 中文. */
     @JvmStatic external fun setChineseDict(file: String, offset: Long, length: Long)
-    /** Mozc's profile and dictionary (a region of [file]; length 0: all of it); a change restarts 日本語. */
-    @JvmStatic external fun setMozcData(profile: String, file: String, offset: Long, length: Long)
+    /** 日本語's binary dictionary (ja.dict, a region of [file]; length 0: all of it); a change restarts 日本語. */
+    @JvmStatic external fun setJapaneseDict(file: String, offset: Long, length: Long)
+    /** 日本語's model (japanese.gguf); a change restarts 日本語. Until this is called KanaKanjiEngine runs alone. */
+    @JvmStatic external fun setJapaneseModel(model: String)
     /**
      * English's dictionary (a region of [dictionary]; length 0: all of it), its model file and where it keeps
      * learned words; a change restarts English. Until this is called there is no English engine.
@@ -146,6 +148,8 @@ object NativeCore {
     @JvmStatic external fun state(): NativeState
     /** [state] while 中文 is the language and its engine runs, else null: it never starts a stopped engine. */
     @JvmStatic external fun chineseState(): NativeState?
+    /** [state] while 日本語 is the language and its engine runs, else null: it never starts a stopped engine. */
+    @JvmStatic external fun japaneseState(): NativeState?
     /** 简 ⇄ 繁, あ ⇄ ア */
     @JvmStatic external fun setAlternate(on: Boolean)
 
@@ -157,13 +161,10 @@ object NativeCore {
     @JvmStatic external fun stop(lang: Int)
     @JvmStatic external fun deploy(lang: Int)
     @JvmStatic external fun save(lang: Int)
-    /** Forgets what the engine learned itself (English, 中文, or Mozc's history). */
+    /** Forgets what the engine learned itself (English, 中文, or 日本語). */
     @JvmStatic external fun forget(lang: Int)
     /** Error message from the last [forget] call on a running engine, or empty if it succeeded. */
     @JvmStatic external fun forgetError(lang: Int): String
-
-    /** A user dictionary file in a format Mozc imports, as a serialized UserDictionary. */
-    @JvmStatic external fun importMozcUserDictionary(text: ByteArray): ByteArray
 
     /** Called on the main thread when English's model has ranked the word typed or found the next words. */
     @Volatile @JvmStatic var onEnglishReady: Runnable? = null
@@ -179,6 +180,14 @@ object NativeCore {
     /** From 中文's model's worker thread (sebtype_jni.cpp) */
     @JvmStatic fun chineseReady() {
         main.post { onChineseReady?.run() }
+    }
+
+    /** Called on the main thread when 日本語's model has ranked what is typed or found the next words. */
+    @Volatile @JvmStatic var onJapaneseReady: Runnable? = null
+
+    /** From 日本語's model's worker thread (sebtype_jni.cpp) */
+    @JvmStatic fun japaneseReady() {
+        main.post { onJapaneseReady?.run() }
     }
 
     /** X11's keysym for a character: Latin-1 as it is, the rest as Unicode keysyms. */

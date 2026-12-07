@@ -27,14 +27,14 @@ import androidx.compose.ui.unit.dp
 import dev.sebb.sebtype.R
 import dev.sebb.sebtype.data.ChineseData
 import dev.sebb.sebtype.data.ChineseWord
+import dev.sebb.sebtype.data.MozcPos
 import dev.sebb.sebtype.data.PersonalWord
 import dev.sebb.sebtype.data.PersonalWords
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.mozc.android.inputmethod.japanese.protobuf.ProtoUserDictionaryStorage.UserDictionary.PosType
 
 // My words (#41, #14): each language's own words. English's and 日本語's are Android's personal dictionary,
-// which the sync shares (日本語's also go into Mozc's user dictionary); 中文's are Rime's custom phrases.
+// which the sync shares (日本語's also go into SebType's ja_my_words.tsv); 中文's are zh_my_words.tsv.
 
 @Composable
 private fun AddRow(onClick: () -> Unit) = Card {
@@ -142,7 +142,7 @@ fun JapaneseWordsScreen(nav: Nav) = Screen("日本語", nav::back) {
     }
     val labels = listOf(stringResource(R.string.settings_reading), stringResource(R.string.sebtype_settings_word))
     if (adding) WordDialog(stringResource(R.string.settings_add), labels, close = { adding = false }) { (reading, word) ->
-        PersonalWords.add(context, listOf(PersonalWord.japanese(reading, word, PosType.NOUN)))
+        PersonalWords.add(context, listOf(PersonalWord.japanese(reading, word, MozcPos.NOUN)))
         changes++
     }
     editing?.let { old ->

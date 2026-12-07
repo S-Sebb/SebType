@@ -357,7 +357,13 @@ private fun ForgetDialog(close: () -> Unit) {
         confirmButton = {
             TextButton(onClick = {
                 val app = context.applicationContext
-                LearnedWords.forget(app, language) { Toast.makeText(app, R.string.sebtype_settings_forgotten, Toast.LENGTH_SHORT).show() }
+                LearnedWords.forget(app, language) { ok ->
+                    Toast.makeText(
+                        app,
+                        if (ok) R.string.sebtype_settings_forgotten else R.string.sebtype_settings_forget_failed,
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
                 close()
             }) { Text(stringResource(R.string.sebtype_settings_forget_button)) }
         },

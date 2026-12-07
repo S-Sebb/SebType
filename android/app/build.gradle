@@ -5,20 +5,6 @@ plugins {
     id 'org.jetbrains.kotlin.plugin.compose'
 }
 
-// Mozc's Japanese dictionary, a raw resource for 日本語: built with Bazel from engines/mozc (mozc-dictionary.sh,
-// #335) only when it changes, as :native's libmozc.so; Gradle's build cache serves it to every worktree.
-final def mozcSrc = file('../../engines/mozc/src')
-final def mozcDictDir = layout.buildDirectory.dir('generated/mozc-dictionary')
-tasks.register('mozcDictionary', Exec) {
-    inputs.files(fileTree(mozcSrc) { exclude 'bazel-*', 'MODULE.bazel.lock' }).withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.file('mozc-dictionary.sh').withPathSensitivity(PathSensitivity.RELATIVE)
-    // tools/mozc-bazel.sh runs Bazel; the list pins Bazel and what it downloads
-    inputs.files('../../tools/mozc-bazel.sh', '../../tools/mozc-downloads.tsv').withPathSensitivity(PathSensitivity.RELATIVE)
-    outputs.dir mozcDictDir
-    outputs.cacheIf { true }
-    environment 'ANDROID_NDK_HOME', android.ndkDirectory.absolutePath
-    commandLine 'bash', file('mozc-dictionary.sh').absolutePath, mozcDictDir.get().asFile.absolutePath
-}
 // English's dictionary (data/en-dict) and SebType's model (engines/sebtype-lm), both stored uncompressed: the
 // dictionary is read straight from the APK, the model copied out once (llama.cpp maps a file of its own).
 final def englishDir = layout.buildDirectory.dir('generated/sebtype-english')
@@ -35,12 +21,18 @@ tasks.register('copyChinese', Sync) {
     from('../../engines/sebtype-lm') { include 'chinese.gguf' }
     into chineseDir.map { it.dir('chinese') }
 }
+// 日本語's dictionary (data/japanese/ja.dict, #565) and model (engines/sebtype-lm/japanese.gguf, #565), both stored
+// uncompressed: ja.dict is mmapped straight from the APK, the model copied out once (llama.cpp maps its own file).
+final def japaneseDir = layout.buildDirectory.dir('generated/sebtype-japanese')
+tasks.register('copyJapanese', Sync) {
+    from('../../data/japanese') { include 'ja.dict' }
+    from('../../engines/sebtype-lm') { include 'japanese.gguf' }
+    into japaneseDir.map { it.dir('japanese') }
+}
 // The licence texts of what the app ships that :native's assets/licenses doesn't hold, copied from where the
 // repository keeps them; Settings › About › Licence and credits shows them (credits.tsv names each row's).
 final def licencesDir = layout.buildDirectory.dir('generated/sebtype-licences')
 tasks.register('copyLicences', Sync) {
-    from('../../engines/mozc/LICENSE') { rename { 'Mozc-LICENSE.txt' } }
-    from('../../engines/mozc/src/data/dictionary_oss/README.txt') { rename { 'Mozc-dictionary-LICENSE.txt' } }
     from('../../art/fonts') {
         include 'OFL-Nunito.txt', 'OFL-PixelifySans.txt'
         rename { it.replace('OFL-', '').replace('.txt', '-OFL.txt') }
@@ -54,7 +46,7 @@ tasks.register('copyLicences', Sync) {
         filter { line -> started = started || line.trim() == 'Apache License'; started ? line : null }
     }
     // Standard MIT permission notice without an individual copyright line, for MIT data sources (jieba, pypinyin, THUOCL)
-    from('../native/src/main/cpp/cmake/LICENSE') {
+    from('../native/src/main/assets/licenses/Llama.cpp-LICENSE.txt') {
         rename { 'MIT.txt' }
         def started = false
         filter { line -> started = started || line.startsWith('Permission is hereby granted'); started ? line : null }
@@ -64,9 +56,14 @@ tasks.register('copyLicences', Sync) {
         include 'LICENSE', 'SOURCE.txt'
         rename { it == 'LICENSE' ? 'Chinese-dict-LICENSE.txt' : 'Chinese-dict-SOURCE.txt' }
     }
+    // SebType's zero-GPL Japanese dictionary (data/japanese/ja.dict, CC BY-SA 4.0) and its source manifest
+    from('../../data/japanese') {
+        include 'LICENSE', 'SOURCE.txt'
+        rename { it == 'LICENSE' ? 'Japanese-dict-LICENSE.txt' : 'Japanese-dict-SOURCE.txt' }
+    }
     into licencesDir.map { it.dir('licenses') }
 }
-preBuild.dependsOn 'mozcDictionary', 'copyEnglish', 'copyChinese', 'copyLicences'
+preBuild.dependsOn 'copyEnglish', 'copyChinese', 'copyJapanese', 'copyLicences'
 
 android {
     namespace 'dev.sebb.sebtype'
@@ -108,13 +105,12 @@ android {
 
     sourceSets {
         main {
-            res.srcDirs += [mozcDictDir]
-            assets.srcDirs += [englishDir, chineseDir, licencesDir]
+            assets.srcDirs += [englishDir, chineseDir, japaneseDir, licencesDir]
         }
     }
 
     androidResources {
-        noCompress 'dict', 'gguf' // Mozc, English and Chinese read their dictionaries straight from the APK
+        noCompress 'dict', 'gguf' // English, Chinese and Japanese read their dictionaries straight from the APK
     }
 
     packagingOptions {

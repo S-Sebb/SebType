@@ -36,6 +36,7 @@ import dev.sebb.sebtype.Engines
 import dev.sebb.sebtype.core.ChineseWordSync
 import dev.sebb.sebtype.core.NativeCore
 import dev.sebb.sebtype.data.ChineseData
+import dev.sebb.sebtype.data.JapaneseData
 import dev.sebb.sebtype.data.RimeMigration
 import android.os.UserManager
 import java.util.UUID
@@ -209,6 +210,13 @@ object Sync {
     internal const val ZH_LEARNED_REMOTE = "zh_learned.userdb.txt"
     internal const val ZH_LEARNED_LOCAL = "zh_learned.txt"
     private const val LEGACY_RIME_LEARNED = "rime_ice.userdb.txt"
+    /**
+     * SebType's KanaKanjiEngine learned-words sync file: uploaded under `.userdb.txt` so existing sync servers
+     * accept it unchanged, and stored locally as `japanese/ja_learned/<dev>.tsv` where `core/src/ja_store.cpp`
+     * reads it. A v0.3.x-compatible `mozc_learned.txt` is also uploaded alongside it so peers still running Mozc
+     * receive Android's newly learned conversions during the rollout.
+     */
+    internal const val JA_LEARNED_REMOTE = "ja_learned.userdb.txt"
 
     sealed interface Status {
         data object Off : Status
@@ -284,14 +292,14 @@ object Sync {
 
     @Volatile private var mozcReplay: MozcLearnedSync.Replay? = null
 
-    // Stopped through the keys' thread, so it lands between this keyboard's keys and the next one's; Mozc
-    // learns the records as it starts again with 日本語.
+    // Reloaded through the keys' thread when hidden, so it lands between this keyboard's keys and the next one's;
+    // KanaKanjiEngine reloads `ja_learned/*.tsv` and `mozc_learned/*.txt` in place via deploy().
     private fun replay(context: Context) = mozcReplay ?: synchronized(this) {
         val app = context.applicationContext
         mozcReplay ?: MozcLearnedSync.Replay(lazy { File(app.noBackupFilesDir, "sync/mozc-restart") }, { NativeCore.post { it() } }) {
             if(NativeCore.running(NativeCore.JAPANESE)) {
                 NativeCore.save(NativeCore.JAPANESE)
-                NativeCore.stop(NativeCore.JAPANESE)
+                NativeCore.deploy(NativeCore.JAPANESE)
             }
         }.also { mozcReplay = it }
     }
@@ -374,15 +382,20 @@ object Sync {
     /** One sync; null if Rime was busy (the keyboard came up), so it is left for the next one. */
     private suspend fun syncWith(context: Context, server: SyncServer): Status? {
         val sync = File(user(context), "sync")
+        val jaDir = Engines.japaneseDir(context)
+        val legacyMozcDir = Engines.mozcDir(context)
         var remote = server.list()
         val own = ensureInstallationId(user(context))
         PersonalDictionarySync.dropOldChineseCopies(context, sync)
-        val mine = MozcLearnedSync.ownIds(Engines.mozcDir(context))
-        // Devices that already publish SebType's zh_learned format supersede their legacy rime_ice.userdb.txt.
+        val mine = MozcLearnedSync.ownIds(jaDir, legacyMozcDir)
+        // Devices that already publish SebType's native formats supersede their legacy Rime/Mozc files.
         val hasNewZh = remote.filter { it.name == ZH_LEARNED_REMOTE }.map { it.device }.toSet()
+        val hasNewJa = remote.filter { it.name == JA_LEARNED_REMOTE }.map { it.device }.toSet()
         for(file in remote) {
             val dictionary = file.name in PersonalDictionarySync.FILES
-            val picks = file.name == MozcLearnedSync.FILE
+            val jaLearned = file.name == JA_LEARNED_REMOTE
+            val legacyJaPicks = file.name == MozcLearnedSync.FILE
+            val picks = jaLearned || legacyJaPicks
             val zhLearned = file.name == ZH_LEARNED_REMOTE
             if(file.device == own || !DEVICE.matches(file.device) || !(dictionary || picks || FILE.matches(file.name))) continue
             // Skip legacy Rime snapshot once a peer publishes zh_learned.userdb.txt.
@@ -390,9 +403,15 @@ object Sync {
                 File(sync, "${file.device}/$LEGACY_RIME_LEARNED").delete()
                 continue
             }
+            // Skip legacy mozc_learned.txt once a peer publishes ja_learned.userdb.txt.
+            if(legacyJaPicks && file.device in hasNewJa) {
+                File(jaDir, "${JapaneseData.LEGACY_LEARNED_SYNC_DIR}/${file.device}.txt").delete()
+                continue
+            }
             if(picks && (file.size > MozcLearnedSync.MAX_BYTES || file.device in mine)) continue
             val local = when {
-                picks -> File(Engines.mozcDir(context), "${MozcLearnedSync.DIR}/${file.device}.txt")
+                jaLearned -> File(jaDir, "${JapaneseData.LEARNED_SYNC_DIR}/${file.device}.tsv")
+                legacyJaPicks -> File(jaDir, "${JapaneseData.LEGACY_LEARNED_SYNC_DIR}/${file.device}.txt")
                 zhLearned -> File(sync, "${file.device}/$ZH_LEARNED_LOCAL")
                 else -> File(sync, "${file.device}/${file.name}")
             }
@@ -406,6 +425,7 @@ object Sync {
             val tmp = File(local.path + ".tmp")
             tmp.writeBytes(bytes)
             if(!tmp.renameTo(local)) throw IOException("can't save a download")
+            if(jaLearned) File(jaDir, "${JapaneseData.LEGACY_LEARNED_SYNC_DIR}/${file.device}.txt").delete()
             if(picks) replay(context).mark() else if(!dictionary) markMerge(context)
         }
         // Also one left pending by an earlier sync that failed after its download.
@@ -426,8 +446,16 @@ object Sync {
         }
 
         val uploaded = remote.filter { it.device == own }.associate { it.name to it.sha256 }
-        val record = File(Engines.mozcDir(context), MozcLearnedSync.FILE).takeIf { it.isFile }
-        if(record != null) MozcLearnedSync.keepOwnId(Engines.mozcDir(context), own)
+        Engines.saveJapaneseSync(context)
+        val jaEntries = JapaneseData.readOwnLearned(jaDir, legacyMozcDir)
+        val jaUploads = LinkedHashMap<String, ByteArray>()
+        if(jaEntries.isNotEmpty() || JA_LEARNED_REMOTE in uploaded) {
+            jaUploads[JA_LEARNED_REMOTE] = JapaneseData.formatLearnedTsv(jaEntries).toByteArray()
+        }
+        if(jaEntries.isNotEmpty() || MozcLearnedSync.FILE in uploaded) {
+            jaUploads[MozcLearnedSync.FILE] = JapaneseData.formatMozcLearnedTxt(jaEntries).toByteArray()
+        }
+        if(jaUploads.isNotEmpty()) MozcLearnedSync.keepOwnId(jaDir, own)
         val zhFile = File(user(context), ChineseData.LEARNED)
         val zhEntries = if(zhFile.isFile) RimeMigration.parseLearnedTsv(zhFile.readText()) else emptyList()
         val zhUploads = LinkedHashMap<String, ByteArray>()
@@ -439,7 +467,7 @@ object Sync {
         if(zhEntries.isNotEmpty() || LEGACY_RIME_LEARNED in uploaded) {
             zhUploads[LEGACY_RIME_LEARNED] = RimeMigration.formatRimeUserdbSnapshot(zhEntries).toByteArray()
         }
-        val files = zhUploads + listOfNotNull(record?.let { MozcLearnedSync.FILE to it.readBytes() })
+        val files = zhUploads + jaUploads
         MozcLearnedSync.uploadAll((files + PersonalDictionarySync.snapshots(context)).filter { (name, bytes) -> uploaded[name] != sha256(bytes) }) { name, bytes ->
             server.upload(own, name, bytes)
         }

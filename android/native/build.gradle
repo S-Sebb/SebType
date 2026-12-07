@@ -1,20 +1,14 @@
-// SebType's native library for the phone (#191, #564): libsebtype.so, core/ (the PCs' engine code) with
-// SebType's own zero-GPL Chinese Pinyin engine (sebtype-pinyin), Chinese & English models on llama.cpp
-// (engines/sebtype-lm), English (AOSP's decoder in engines/latinime) and the JNI glue NativeCore.kt calls;
-// and libmozc.so, built from engines/mozc with Bazel, the same Mozc the PCs run, which libsebtype.so links
-// to and core/ calls in this process.
+// SebType's native library for the phone (#191, #564, #565): libsebtype.so, core/ (the PCs' engine code) with
+// SebType's own zero-GPL Chinese Pinyin engine (sebtype-pinyin) and Japanese KanaKanji engine (sebtype-japanese),
+// Chinese, Japanese & English models on llama.cpp (engines/sebtype-lm), English (AOSP's decoder in
+// engines/latinime), and the JNI glue NativeCore.kt calls.
 plugins {
     id 'com.android.library'
     id 'org.jetbrains.kotlin.android'
-    id 'com.google.protobuf'
 }
 
 final def repoRoot = rootDir.parentFile
-// In the cache folder android/build.sh passes on (linux/versions.sh), or ~/scratch/SebType/cache.
-final def depsCache = "${System.getenv('SEBTYPE_CACHE_DIR') ?: System.getProperty('user.home') + '/scratch/SebType/cache'}/rime-android"
-final def mozcSrc = file('../../engines/mozc/src')
 final def abis = (findProperty('sebtypeAbis') ?: 'arm64-v8a').split(',') as List
-final def mozcLibs = layout.buildDirectory.dir('generated/mozc/jniLibs')
 final def nativeLicences = layout.buildDirectory.dir('generated/native-licenses')
 // llama.cpp (MIT) at the commit engines/sebtype-lm pins, fetched once into the shared cache.
 final def llamaDir = providers.exec { commandLine 'bash', file('../../engines/sebtype-lm/fetch-llama.sh').absolutePath }
@@ -32,20 +26,18 @@ android {
             abiFilters(*abis)
         }
         externalNativeBuild.cmake {
-            // protobuf-lite + protoc for Mozc's protocol are downloaded (pinned, checksum-checked) once into
-            // a cache every worktree shares.
             arguments "-DSEBTYPE_CORE_DIR=${repoRoot}/core",
-                "-DMOZC_LIBS_DIR=${mozcLibs.get().asFile.absolutePath}",
-                "-DNATIVE_DEPS_CACHE=${depsCache}",
-                '-DSEBTYPE_ENGLISH=ON', '-DSEBTYPE_CHINESE_MODEL=ON', "-DLLAMA_DIR=${llamaDir}",
+                '-DSEBTYPE_ENGLISH=ON', '-DSEBTYPE_CHINESE_MODEL=ON',
+                '-DSEBTYPE_JAPANESE=ON', '-DSEBTYPE_JAPANESE_MODEL=ON',
+                "-DLLAMA_DIR=${llamaDir}",
                 '-DCMAKE_BUILD_TYPE=Release'
             // SebType (#225): Ninja runs at most build.sh's BUILD_JOBS compiles at once (by default, one a core).
             if (findProperty('sebtypeJobs')) {
                 arguments "-DCMAKE_JOB_POOLS=jobs=${findProperty('sebtypeJobs')}", '-DCMAKE_JOB_POOL_COMPILE=jobs', '-DCMAKE_JOB_POOL_LINK=jobs'
             }
-            // Paths relative to the checkout, the deps cache and the SDK, and no per-checkout compile folder (as
+            // Paths relative to the checkout, the SDK and llama.cpp, and no per-checkout compile folder (as
             // in app/build.gradle): the library is the same from every checkout and machine (#223, #229).
-            final def prefixMaps = ["-ffile-prefix-map=${repoRoot}/=", "-ffile-prefix-map=${depsCache}/=rime-android/",
+            final def prefixMaps = ["-ffile-prefix-map=${repoRoot}/=",
                                     "-ffile-prefix-map=${android.sdkDirectory}/=android-sdk/",
                                     "-ffile-prefix-map=${llamaDir}/=llama.cpp/",
                                     '-ffile-compilation-dir=.']
@@ -73,15 +65,9 @@ android {
     }
     sourceSets {
         main {
-            // Only package licenses of libraries Android actually ships (Marisa-trie, OpenCC, and
-            // RapidJSON in src/main/assets/licenses/ are copied by linux/sebtype.spec).
+            // Only package licenses of libraries Android actually ships (Marisa-trie, OpenCC, Protobuf,
+            // RapidJSON, and Utf8-range in src/main/assets/licenses/ are still copied by linux/sebtype.spec).
             assets.srcDirs = [nativeLicences]
-            jniLibs.srcDirs = [mozcLibs]
-            // Mozc's user dictionary file, which the keyboard writes (JapaneseIME's refreshMozcDictionaries).
-            proto {
-                srcDir mozcSrc
-                include 'protocol/user_dictionary_storage.proto'
-            }
         }
     }
 }
@@ -89,42 +75,11 @@ android {
 tasks.register('copyNativeLicences', Sync) {
     from('src/main/assets/licenses') {
         include 'AOSP-LatinIME-LICENSE.txt',
-            'Japanese-usage-dictionary-LICENSE.txt',
-            'Japan-Post-zipcode-NOTICE.txt',
             'Llama.cpp-LICENSE.txt',
             'Llamafile-sgemm-LICENSE.txt',
-            'Protobuf-LICENSE.txt',
-            'Utf8-range-LICENSE.txt',
             'YaRN-LICENSE.txt'
     }
     into nativeLicences.map { it.dir('licenses') }
 }
 
-// Bazel builds only when engines/mozc changes; Gradle's build cache serves the result to every worktree.
-// MODULE.bazel.lock is Bazel's own output (gitignored): only checkouts where Bazel already ran have it, so as
-// an input it made a new checkout miss the cache and run Bazel (#250).
-tasks.register('buildMozcNative', Exec) {
-    inputs.files(fileTree(mozcSrc) { exclude 'bazel-*', 'MODULE.bazel.lock' }).withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.file('build-mozc.sh').withPathSensitivity(PathSensitivity.RELATIVE)
-    // tools/mozc-bazel.sh runs Bazel; the list pins Bazel and what it downloads
-    inputs.files('../../tools/mozc-bazel.sh', '../../tools/mozc-downloads.tsv').withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.property('abis', abis)
-    outputs.dir mozcLibs
-    outputs.cacheIf { true }
-    environment 'ANDROID_NDK_HOME', android.ndkDirectory.absolutePath
-    commandLine(['bash', file('build-mozc.sh').absolutePath, mozcLibs.get().asFile.absolutePath] + abis)
-}
-preBuild.dependsOn 'buildMozcNative', 'copyNativeLicences'
-
-protobuf {
-    protoc { artifact = 'com.google.protobuf:protoc:3.8.0' }
-    generateProtoTasks {
-        all().each { task ->
-            task.builtins { java { option 'lite' } }
-        }
-    }
-}
-
-dependencies {
-    api 'com.google.protobuf:protobuf-javalite:3.8.0'
-}
+preBuild.dependsOn 'copyNativeLicences'

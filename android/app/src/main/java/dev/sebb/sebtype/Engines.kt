@@ -1,7 +1,6 @@
 package dev.sebb.sebtype
 
 import android.content.Context
-import android.content.res.Configuration
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -12,14 +11,13 @@ import dev.sebb.sebtype.core.NativeCore.JAPANESE
 import dev.sebb.sebtype.data.RimeMigration
 import java.io.File
 import java.io.IOException
-import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
  * The engines behind English, 中文 and 日本語, in core/ ([NativeCore]): their files, sebtype.conf (the
- * settings the phone shares with the PCs), Chinese's dictionary/migration setup, English's and 中文's models
- * copied out of the APK, and stopping an engine nobody has used for a while. Setup and engine starts run on
- * background threads, one per engine, so 日本語 never waits behind 中文's setup; typing calls [NativeCore] on
+ * settings the phone shares with the PCs), Chinese's dictionary/migration setup, English's, 中文's and 日本語's
+ * models copied out of the APK, and stopping an engine nobody has used for a while. Setup and engine starts run
+ * on background threads, one per engine, so 日本語 never waits behind 中文's setup; typing calls [NativeCore] on
  * its engine thread ([NativeCore.post]).
  */
 object Engines {
@@ -31,6 +29,8 @@ object Engines {
     private const val ENGLISH_MODEL = "english/english.gguf"
     private const val CHINESE_DICT = "chinese/zh.dict"
     private const val CHINESE_MODEL = "chinese/chinese.gguf"
+    private const val JAPANESE_DICT = "japanese/ja.dict"
+    private const val JAPANESE_MODEL = "japanese/japanese.gguf"
 
     enum class Chinese { PREPARING, READY, FAILED }
 
@@ -40,6 +40,9 @@ object Engines {
     /** Called on the main thread when [chinese] changes */
     var onChange: (() -> Unit)? = null
 
+    /** Called on the main thread when [prepareJapanese] finishes starting 日本語 */
+    var onJapanesePrepared: (() -> Unit)? = null
+
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "SebType 中文") }
     private val japanese = Executors.newSingleThreadExecutor { Thread(it, "SebType 日本語") }
     private val english = Executors.newSingleThreadExecutor { Thread(it, "SebType English") }
@@ -47,9 +50,13 @@ object Engines {
     @Volatile private var appContext: Context? = null
     private var configured = false
     private var japaneseStopped = false
+    @Volatile private var japaneseInUse = false
+    @Volatile private var pendingJapaneseModel: String? = null
 
     /** User data directory for 中文 (`zh_learned.tsv`, `zh_my_words.tsv`, `zh_user_words.tsv`, `sync/`, `installation.yaml`). */
     fun userDir(context: Context) = File(context.filesDir, "rime/user")
+    /** User data directory for 日本語 (`ja_learned.tsv`, `ja_my_words.tsv`, `ja_imported/`, `ja_bigrams.tsv`). */
+    fun japaneseDir(context: Context) = File(context.filesDir, "japanese")
     private fun mozcProfile(context: Context) = File(context.applicationInfo.dataDir, ".mozc")
     private fun confFile(context: Context) = File(context.filesDir, "sebtype.conf")
 
@@ -75,7 +82,8 @@ object Engines {
         val saved = if (file.isFile) file.readText() else ""
         NativeCore.configure(
             userDir(app).apply { mkdirs() }.path,
-            mozcProfile(app).apply { mkdirs() }.path,
+            japaneseDir(app).apply { mkdirs() }.path,
+            mozcProfile(app).path,
             saved,
         )
         if (file.isFile) conf = NativeCore.settings() else save(app)
@@ -83,15 +91,14 @@ object Engines {
         app.assets.openFd(CHINESE_DICT).use {
             NativeCore.setChineseDict(app.applicationInfo.sourceDir, it.startOffset, it.length)
         }
-        // Mozc maps its dictionary straight out of the APK, where it is stored uncompressed. The resource
-        // has a real file only for Japanese, so it is opened as Japanese.
-        val ja = app.createConfigurationContext(Configuration(app.resources.configuration).apply { setLocale(Locale.JAPANESE) })
-        ja.resources.openRawResourceFd(R.raw.builtin_mozc_data).use {
-            NativeCore.setMozcData(mozcProfile(app).path, app.applicationInfo.sourceDir, it.startOffset, it.length)
+        // 日本語's binary lexicon maps straight out of the APK, where it is stored uncompressed.
+        app.assets.openFd(JAPANESE_DICT).use {
+            NativeCore.setJapaneseDict(app.applicationInfo.sourceDir, it.startOffset, it.length)
         }
         configured = true
         prepareEnglish(app)
         prepareChineseModel(app)
+        prepareJapaneseModel(app)
     }
 
     /**
@@ -140,6 +147,27 @@ object Engines {
         val model = File(app.noBackupFilesDir, CHINESE_MODEL).path
         if (copyModel(app, CHINESE_MODEL, worker) { NativeCore.setChineseModel(model) })
             NativeCore.setChineseModel(model)
+    }
+
+    /**
+     * 日本語's model (#565) loads with KanaKanjiEngine and stops with it. It is copied on 日本語's own thread,
+     * ahead of its first start, so a first start doesn't restart it; until it is there KanaKanjiEngine runs alone.
+     * If the copy finishes while 日本語 is actively in use, attaching the model waits until 日本語 leaves use so
+     * an active composition is never reset mid-word.
+     */
+    private fun prepareJapaneseModel(app: Context) {
+        val model = File(app.noBackupFilesDir, JAPANESE_MODEL).path
+        if (copyModel(app, JAPANESE_MODEL, japanese) {
+                if (!NativeCore.running(JAPANESE) || !japaneseInUse) {
+                    pendingJapaneseModel = null
+                    NativeCore.setJapaneseModel(model)
+                } else {
+                    pendingJapaneseModel = model
+                }
+            }) {
+            pendingJapaneseModel = null
+            NativeCore.setJapaneseModel(model)
+        }
     }
 
     /** Saves the words English learned (AOSP's user history, in its files). */
@@ -254,15 +282,20 @@ object Engines {
         main.post { onChange?.invoke() }
     }
 
-    /** Starts 日本語 in the background, so its first key doesn't wait for Mozc to load. */
+    /** Starts 日本語 in the background, so its first key doesn't wait for KanaKanjiEngine + model to load. */
     fun prepareJapanese(context: Context) {
         val app = context.applicationContext
         japanese.execute {
             configure(app)
             if (NativeCore.running(JAPANESE)) return@execute
+            pendingJapaneseModel?.let {
+                pendingJapaneseModel = null
+                NativeCore.setJapaneseModel(it)
+            }
             val t0 = SystemClock.elapsedRealtime()
-            NativeCore.start(JAPANESE)
-            if (japaneseStopped) Log.w(TAG, "Mozc loaded again in ${SystemClock.elapsedRealtime() - t0} ms")
+            val started = NativeCore.start(JAPANESE)
+            if (japaneseStopped) Log.w(TAG, "Japanese loaded again in ${SystemClock.elapsedRealtime() - t0} ms")
+            if (started) main.post { onJapanesePrepared?.invoke() }
         }
     }
 
@@ -274,6 +307,19 @@ object Engines {
         if (lang == NativeCore.ENGLISH) return
         idleStops.remove(lang)?.let { main.removeCallbacks(it) }
         if (used) using += lang else using -= lang
+        if (lang == JAPANESE) {
+            japaneseInUse = used
+            if (!used && pendingJapaneseModel != null) {
+                japanese.execute {
+                    val model = pendingJapaneseModel
+                    if (model != null && !japaneseInUse) {
+                        pendingJapaneseModel = null
+                        if (NativeCore.running(JAPANESE)) NativeCore.save(JAPANESE)
+                        NativeCore.setJapaneseModel(model)
+                    }
+                }
+            }
+        }
         if (used) return
         val stop = Runnable {
             idleStops.remove(lang)
@@ -289,7 +335,7 @@ object Engines {
                     NativeCore.save(JAPANESE)
                     NativeCore.stop(JAPANESE)
                     japaneseStopped = true
-                    Log.w(TAG, "Mozc unloaded")
+                    Log.w(TAG, "Japanese unloaded")
                 }
             }
         }
@@ -297,8 +343,49 @@ object Engines {
         main.postDelayed(stop, IDLE_MS)
     }
 
-    /** Saves what 日本語 learned (Mozc in this process saves only when asked). */
+    /** Compacts 日本語's learned-word WAL and saves bigrams asynchronously. */
     fun saveJapanese() = japanese.execute { if (NativeCore.running(JAPANESE)) NativeCore.save(JAPANESE) }
+
+    /** Compacts 日本語's learned-word WAL and saves bigrams synchronously (for backups and sync). */
+    fun saveJapaneseSync(context: Context) {
+        val app = context.applicationContext
+        japanese.submit {
+            configure(app)
+            if (NativeCore.running(JAPANESE)) NativeCore.save(JAPANESE)
+        }.get()
+    }
+
+    /**
+     * Forgets 日本語's learned words through KanaKanjiEngine (`ja_learned.forgotten` watermarks + deleting
+     * `ja_learned.tsv`/`.wal` and `ja_bigrams.tsv`), preserving `ja_my_words.tsv` and `ja_imported/`.
+     */
+    fun forgetJapanese(context: Context, done: (Boolean) -> Unit = {}) {
+        val app = context.applicationContext
+        japanese.execute {
+            var ok = false
+            try {
+                configure(app)
+                val wasRunning = NativeCore.running(JAPANESE)
+                if (NativeCore.start(JAPANESE)) {
+                    // Reload any newly downloaded peer snapshots before computing forget watermarks so
+                    // pending sync files cannot resurrect forgotten words on the next reload.
+                    if (wasRunning) NativeCore.deploy(JAPANESE)
+                    NativeCore.forget(JAPANESE)
+                    val err = NativeCore.forgetError(JAPANESE)
+                    if (err.isNotEmpty()) {
+                        Log.w(TAG, "Forgetting 日本語's learned words failed: $err")
+                    } else {
+                        ok = true
+                    }
+                }
+                if (!wasRunning) NativeCore.stop(JAPANESE)
+            } catch (e: Exception) {
+                Log.w(TAG, "Forgetting 日本語's learned words failed", e)
+            } finally {
+                main.post { done(ok) }
+            }
+        }
+    }
 
     // --- For the settings and the sync (#254) ---
 
