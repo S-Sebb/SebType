@@ -93,8 +93,8 @@ class CoreParams:
     alone_rank_weight: float = 2.0
     alone_own_penalty: float = 3.0
     plain: int = 3
-    plain_weight: float = 0.4
-    own_plain_weight: float = 0.5
+    plain_weight: float = 0.5
+    own_plain_weight: float = 0.55
     typos: int = 2
     fix_lead: float = 0.5
     fix_floor: float = 4.0

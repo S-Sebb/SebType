@@ -2418,11 +2418,9 @@ TEST_F(ChineseFixTest, ACorrectionTheModelFavoursComesFirst) {
   EXPECT_EQ(rime->taught, (std::vector<std::string>{"xing fang she fa\t想方设法"}));
 }
 
-// Both of fuzzy pinyin's confusions in one syllable cost nothing (#563): zang for 站, seng for 深. The model
-// doesn't read them itself, but Rime's correction stays. Every character has its reading: one without
-// would match any letters.
-// Disabled as a known r12 regression (seng → shen/sheng weakness, #620); approved for 0.3.0.
-TEST_F(ChineseFixTest, DISABLED_ACorrectionWithBothConfusionsInOneSyllableStays) {
+// Both of fuzzy pinyin's confusions in one syllable cost nothing (#563): zang for 站, seng for 深.
+// Re-enabled (passes again; #620 probes are tracked in android/test/chinese-lm/reported.tsv).
+TEST_F(ChineseFixTest, ACorrectionWithBothConfusionsInOneSyllableStays) {
   const std::string in = "wozaisengzenghuocezang";
   start({}, [&](FakeRime &r) {
     r.words.insert({{"wo", {"我"}}, {"zai", {"在"}}, {"shen", {"深"}}, {"zhen", {"圳"}}, {"huo", {"火"}},
@@ -2454,6 +2452,17 @@ TEST_F(ChineseFixTest, ACorrectionIsASlipOfNeighbouringKeys) {
       EXPECT_EQ(l.at(0), "心不在焉") << testing::PrintToString(l);
     }
   }
+}
+
+TEST_F(ChineseFixTest, ACorrectionBeatsAPlausibleLiteral) {
+  start({}, [](FakeRime &r) {
+    r.words.insert({{"wo", {"我"}}, {"bu", {"不"}}, {"xiang", {"想"}}, {"qu", {"去"}}});
+    r.full["wobuxingqu"] = "我不兴趣";
+    r.spelled["wobuxingqu"] = "wo bu xing qu";
+    r.fixes["wobuxingqu"] = {"我不想去"};
+  });
+  typeAndWait("wobuxingqu");
+  EXPECT_EQ(list().at(0), "我不想去");
 }
 
 // A learned first stays ahead of a correction the model is surer of (#510: 我们 for wm over 我没, picked before).

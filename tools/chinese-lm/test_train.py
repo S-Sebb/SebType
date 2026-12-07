@@ -92,7 +92,16 @@ from pathlib import Path
 
 import common
 import corpus
-from generate_colloquial import sentences
+from generate_colloquial import (
+    CATEGORIES,
+    TRANSIT_ANCHORS,
+    TRANSIT_CITIES,
+    category_quotas,
+    merge_shards,
+    parse_shard,
+    request,
+    sentences,
+)
 
 before = common.reading("嗯这条路很长")
 with tempfile.TemporaryDirectory() as d:
@@ -111,15 +120,136 @@ print(
     f"PASS readings: 嗯这条路很长 read {' '.join(before)} by pypinyin, {' '.join(after)} with 白霜's"
 )
 
-prompt_reply = "1. 周末我想去河边散个步。\n明天记得带雨伞\nhttps://example.com"
+# fuzzy_span (#620): multi-syllable and compound (shen -> seng) confusions without touching -ong/-iong or
+# non-eligible spans, and wired into pack.typed_for().
+assert common.fuzzy_span(random.Random(0), ["ni", "hao", "ma"]) is None
+zhong_out = {common.fuzzy_span(random.Random(s), ["zhong", "guo"]) for s in range(200)}
+assert not any(
+    k and ("zhon" in k or "zon" in k and "zong" not in k) for k in zhong_out
+), zhong_out
+assert "zongguo" in zhong_out, zhong_out
+
+sz_sy = ["wo", "zai", "shen", "zhen"]
+sz_fuzzy = [common.fuzzy_span(random.Random(s), sz_sy) for s in range(1000)]
+assert "wozaisengzen" in sz_fuzzy and "wozaisengzeng" in sz_fuzzy, set(sz_fuzzy[:20])
+station_sy = ["wo", "zai", "shen", "zhen", "huo", "che", "zhan"]
+station_typed = [pack.typed_for(random.Random(s), station_sy) for s in range(20000)]
+assert "wozaisengzenghuocezang" in station_typed, (
+    "pack.typed_for must produce compound multi-syllable fuzzy spans"
+)
+sz_typed = [pack.typed_for(random.Random(s), sz_sy) for s in range(20000)]
+assert "wozaisengzen" in sz_typed and "wozaisengzeng" in sz_typed
+# Valid-syllable filtering: nasal/hypercorrection never produces nonexistent syllables like tiang, din, yuang, shong.
+for bad_sy, forbidden in (
+    (["tian", "qi"], "tiang"),
+    (["yi", "ding"], "din"),
+    (["yuan", "yin"], "yuang"),
+    (["fa", "song"], "shong"),
+):
+    for s in range(500):
+        got = common.fuzzy_span(random.Random(s), bad_sy)
+        assert got is None or forbidden not in got, (bad_sy, got)
+print(
+    f"PASS fuzzy_span: wozaisengzen {sz_typed.count('wozaisengzen')}/20000, "
+    f"wozaisengzenghuocezang {station_typed.count('wozaisengzenghuocezang')}/20000"
+)
+
+# generate_colloquial helpers (#638): sharding, category quotas, comma prompt, think stripping, prefix-6 cap.
+assert parse_shard(None) == (0, 1)
+assert parse_shard("0/2") == (0, 2) and parse_shard("1/2") == (1, 2)
+for bad in ("2/2", "-1/2", "0/0", "abc"):
+    try:
+        parse_shard(bad)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(f"parse_shard should reject {bad!r}")
+
+full_q = category_quotas(100000)
+assert sum(full_q.values()) == 100000 and set(full_q) == set(CATEGORIES)
+assert "chat" not in CATEGORIES and "transit-location" in CATEGORIES
+shards3 = [category_quotas(100000, shard_index=i, num_shards=3) for i in range(3)]
+assert {c: sum(q[c] for q in shards3) for c in CATEGORIES} == full_q
+q0 = category_quotas(76000, shard_index=0, num_shards=2)
+q1 = category_quotas(76000, shard_index=1, num_shards=2)
+assert {c: q0[c] + q1[c] for c in CATEGORIES} == category_quotas(76000)
+
+# Never seed reported.tsv targets verbatim in transit-location seeds.
+reported_path = (
+    Path(__file__).resolve().parents[2] / "android/test/chinese-lm/reported.tsv"
+)
+reported_targets = [
+    row.split("\t")[1]
+    for row in reported_path.read_text(encoding="utf-8").splitlines()
+    if row.strip()
+]
+for seed_word in (*TRANSIT_ANCHORS, *TRANSIT_CITIES):
+    assert not any(seed_word in t for t in reported_targets), (
+        f"seed {seed_word!r} overlaps reported.tsv"
+    )
+assert "火车站" not in TRANSIT_ANCHORS, (
+    "core_test.cpp target phrase anchor must stay out"
+)
+
+rng = random.Random(638)
+for cat in CATEGORIES:
+    prompt, anchors = request(
+        cat, ["一举两得", "画蛇添足", "半途而废", "实事求是"], rng
+    )
+    assert "用中文逗号断句，不要用空格" in prompt
+    if cat in ("idiom", "split-verb", "transit-location"):
+        assert len(anchors) == 4
+    else:
+        assert anchors == ()
+
+prompt_reply = "<think>先想一下</think>\n1. 周末我想去河边散个步。\n明天记得带雨伞\nhttps://example.com"
 assert list(sentences("split-verb", ("散个步",), prompt_reply)) == [
     "周末我想去河边散个步"
 ]
 assert list(sentences("yi-jiu", (), "我一到站就告诉你\n我现在想告诉你")) == [
     "我一到站就告诉你"
 ]
+assert list(
+    sentences(
+        "transit-location",
+        ("高铁站", "杭州"),
+        "刚到高铁站出站口，你到哪了\n今天天气不错",
+    )
+) == ["刚到高铁站出站口，你到哪了"]
+
 with tempfile.TemporaryDirectory() as d:
     run = Path(d)
+    (run / "s0.tsv").write_text(
+        "yi-jiu\t一到周末我就想在家睡懒觉\n"
+        "yi-jiu\t一到周末我就想去公园散步\n"
+        "yi-jiu\t一到周末我就想喝杯热奶茶\n"
+        "idiom\t週末我想去河邊散個步\n",
+        encoding="utf-8",
+    )
+    (run / "s1.tsv").write_text(
+        "yi-jiu\t一到周末我就想在家睡懒觉\n"
+        "yi-jiu\t一到周末我就想看场好电影\n"
+        "idiom\t周末我想去河边散个步\n",
+        encoding="utf-8",
+    )
+    merged = merge_shards(
+        run / "merged.tsv", [run / "s0.tsv", run / "s1.tsv"], max_prefix6=2, seed=638
+    )
+    # 3 distinct lines share prefix "一到周末我就", capped to 2; traditional/simplified duplicate collapsed to 1.
+    assert len(merged) == 3, merged
+    assert sum(1 for _, t in merged if t.startswith("一到周末我就")) == 2
+
+    # Small batches (--batch-size 4 < len(CATEGORIES)) must rotate across all categories without starvation.
+    from generate_colloquial import next_batch_categories
+
+    seen_prompts = {c: 0 for c in CATEGORIES}
+    cur = 0
+    for _ in range(5):
+        batch_cats, cur = next_batch_categories(list(CATEGORIES), 4, cur)
+        for c in batch_cats:
+            seen_prompts[c] += 1
+    assert all(v == 4 for v in seen_prompts.values()), seen_prompts
+
     (run / "dev").mkdir()
     (run / "dev/dev-fixture.tsv").write_text(
         "一会儿\tkey\t等你回电话\t\n", encoding="utf-8"
@@ -128,7 +258,7 @@ with tempfile.TemporaryDirectory() as d:
     data = run / "data/corpus"
     data.mkdir()
     (run / "data/src" / f"{common.SYNTHETIC}.tsv").write_text(
-        "split-verb\t週末我想去河邊散個步\nsplit-verb\t周末我想去河边散个步\nchat\t一会儿等你回电话\n",
+        "split-verb\t週末我想去河邊散個步\nsplit-verb\t周末我想去河边散个步\ntransit-location\t一会儿等你回电话\n",
         encoding="utf-8",
     )
     corpus.write_synthetic(run, corpus.Writer(data, set()))
@@ -137,5 +267,47 @@ with tempfile.TemporaryDirectory() as d:
     ) == "周末我想去河边散个步\n"
     assert common.SYNTHETIC not in pack.passes(data, "dev", [])
 print(
-    "PASS synthetic chat: requested pattern, normalized deduplication, held-out text excluded"
+    "PASS synthetic chat: requested pattern, sharding, prefix-6 cap, normalized deduplication, held-out text excluded"
+)
+
+import average
+import torch
+from safetensors.torch import load_file, save_file
+
+with tempfile.TemporaryDirectory() as d:
+    base = Path(d)
+    for name, val in (("c1", 1.0), ("c2", 3.0)):
+        cdir = base / name
+        cdir.mkdir()
+        (cdir / "config.json").write_text('{"n":1}\n', encoding="utf-8")
+        save_file(
+            {"w": torch.tensor([val, val + 2.0], dtype=torch.bfloat16)},
+            str(cdir / "model.safetensors"),
+        )
+    out = base / "avg"
+    assert average.average_checkpoints(out, [base / "c1", base / "c2"]) == 1
+    got = load_file(str(out / "model.safetensors"))["w"]
+    assert got.dtype == torch.bfloat16 and got.tolist() == [2.0, 4.0], got
+    assert (out / "config.json").exists()
+    bad_shape = base / "bad_shape"
+    bad_shape.mkdir()
+    save_file(
+        {"w": torch.tensor([1.0], dtype=torch.bfloat16)},
+        str(bad_shape / "model.safetensors"),
+    )
+    bad_key = base / "bad_key"
+    bad_key.mkdir()
+    save_file(
+        {"other": torch.tensor([1.0, 2.0], dtype=torch.bfloat16)},
+        str(bad_key / "model.safetensors"),
+    )
+    for bad in (bad_shape, bad_key):
+        try:
+            average.average_checkpoints(base / "bad_out", [base / "c1", bad])
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"average_checkpoints should reject {bad.name}")
+print(
+    "PASS average: unweighted safetensors checkpoint averaging preserves dtype and metadata"
 )

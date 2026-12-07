@@ -83,11 +83,13 @@ constexpr float kRankWeight = 0.5f, kOwnRank = 4;
 constexpr float kAloneRankWeight = 2, kAloneOwnPenalty = 3;
 // The first kPlain by that score are then re-ordered with part of their log probability as plain text after
 // the context (zh_lm plain()) added, so that a text that fits the letters only by a wrong first character
-// (剪个深 for jiangeshen) loses there (#502): 0.4 of it for Rime's candidates and 0.5 for the model's own, which
-// no dictionary vouches for. Tuned on the dev sets; re-ordering more than the first 3 gained nothing there,
-// cost first places and top-3 places, and takes longer.
+// (剪个深 for jiangeshen) loses there (#502): 0.5 of it for Rime's candidates and 0.55 for the model's own,
+// which no dictionary vouches for. Tuned on the dev sets (#502, #572): narrowing the own-vs-Rime plain gap
+// from 0.10 (0.4 / 0.5) to 0.05 (0.5 / 0.55) cuts the length-proportional penalty against generated long
+// clauses (+1.99 points mean dev top-1 on r13, +1.10 on r12) with zero short% increase and no top-3 drop;
+// re-ordering more than the first 3 gained nothing there, cost first places and top-3 places, and takes longer.
 constexpr size_t kPlain = 3;
-constexpr float kPlainWeight = 0.4f, kOwnPlainWeight = 0.5f;
+constexpr float kPlainWeight = 0.5f, kOwnPlainWeight = 0.55f;
 constexpr size_t kNextWords = 5;
 // The edits (Readings::edits) a candidate may be from the letters typed: two typos, the most a test item has
 // (#563). A left-out syllable of two letters or more costs 3, or 2 where a letter typed as spelled parts its own.
