@@ -102,6 +102,32 @@ pub fn has_page_size(text: &str) -> bool {
     value(text, "Candidates", "PageSize").is_some()
 }
 
+/// Whether `text` explicitly contains a `[Japanese]` section.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn has_japanese_section(text: &str) -> bool {
+    text.lines().any(|l| l.trim() == "[Japanese]")
+}
+
+/// Reads Japanese settings from `[Japanese]` (matching `core/src/core.cpp`).
+#[cfg_attr(windows, allow(dead_code))]
+pub fn japanese(text: &str) -> crate::mozc::Japanese {
+    crate::mozc::Japanese {
+        half_width_space: value(text, "Japanese", "HalfWidthSpace") == Some("true"),
+    }
+}
+
+/// Writes Japanese settings into `[Japanese]` in place (omitting default `HalfWidthSpace=false`,
+/// while preserving any unrecognized keys in `[Japanese]`).
+#[cfg_attr(windows, allow(dead_code))]
+pub fn set_japanese(text: &str, j: &crate::mozc::Japanese) -> String {
+    set_key(
+        text,
+        "Japanese",
+        "HalfWidthSpace",
+        j.half_width_space.then_some("true"),
+    )
+}
+
 /// Reads Chinese settings from `[Chinese]` and `[Candidates] PageSize` (matching `core/src/core.cpp`).
 pub fn chinese(text: &str) -> Chinese {
     let mut c = Chinese::default();
@@ -276,5 +302,32 @@ mod tests {
         assert_eq!(value(&after_reset, "Chinese", "Traditional"), None);
         assert_eq!(value(&after_reset, "Chinese", "Scheme"), None);
         assert_eq!(value(&after_reset, "Candidates", "PageSize"), Some("10"));
+    }
+
+    #[test]
+    fn japanese_settings_round_trip_and_preserve_sibling_keys() {
+        let base = "[Languages]\nOrder=en,zh,ja\n[Japanese]\nCustomFlag=keep\n";
+        assert!(has_japanese_section(base));
+        assert!(!japanese(base).half_width_space);
+
+        let on = crate::mozc::Japanese {
+            half_width_space: true,
+        };
+        let saved = set_japanese(base, &on);
+        assert_eq!(value(&saved, "Japanese", "HalfWidthSpace"), Some("true"));
+        assert_eq!(value(&saved, "Japanese", "CustomFlag"), Some("keep"));
+        assert_eq!(japanese(&saved), on);
+
+        let off = set_japanese(&saved, &crate::mozc::Japanese::default());
+        assert_eq!(value(&off, "Japanese", "HalfWidthSpace"), None);
+        assert_eq!(value(&off, "Japanese", "CustomFlag"), Some("keep"));
+        assert!(!japanese(&off).half_width_space);
+
+        let clean = set_japanese("[Languages]\nOrder=en,zh,ja\n", &on);
+        assert_eq!(clean, "[Languages]\nOrder=en,zh,ja\n[Japanese]\nHalfWidthSpace=true\n");
+        assert_eq!(
+            set_japanese(&clean, &crate::mozc::Japanese::default()),
+            "[Languages]\nOrder=en,zh,ja\n"
+        );
     }
 }

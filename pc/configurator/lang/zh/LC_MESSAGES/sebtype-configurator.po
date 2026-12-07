@@ -109,6 +109,9 @@ msgstr "中文学到的词和顺序会被删除，无法恢复。你自己的词
 msgid "The words and order Mozc learned are deleted for good. The user dictionary stays."
 msgstr "Mozc 学到的词和顺序会被删除，无法恢复。用户词典保留。"
 
+msgid "The words and order 日本語 learned are deleted for good. Your own words stay."
+msgstr "日本語学到的词和顺序会被删除，无法恢复。你自己的词保留。"
+
 msgid "Cancel"
 msgstr "取消"
 
@@ -141,6 +144,9 @@ msgstr "{} · 仅用于拼音混输"
 
 msgid "Mozc romaji"
 msgstr "Mozc 罗马字"
+
+msgid "Romaji"
+msgstr "罗马字"
 
 msgid "The US keyboard"
 msgstr "美式键盘"
@@ -199,6 +205,9 @@ msgstr "未找到 Mozc"
 msgid "Mozc's user dictionary"
 msgstr "Mozc 用户词典"
 
+msgid "Your own words, first when you type their reading"
+msgstr "你自己的词，输入其读音时排在首位"
+
 msgid "The system's US keyboard"
 msgstr "系统美式键盘"
 
@@ -243,6 +252,9 @@ msgstr "搜索：单词或读音"
 
 msgid "Mozc's user dictionary. Readings are in hiragana, e.g. {}."
 msgstr "Mozc 的用户词典。读音用平假名，例如 {}。"
+
+msgid "Your own Japanese words. Readings are in hiragana, e.g. {}."
+msgstr "你自己的日语词语。读音用平假名，例如 {}。"
 
 msgid "Reading (hiragana)"
 msgstr "读音（平假名）"
@@ -315,6 +327,9 @@ msgstr "忘记…"
 
 msgid "Deletes Mozc's typing history; the user dictionary stays"
 msgstr "删除 Mozc 的输入历史；用户词典保留"
+
+msgid "Deletes the words 日本語 learned; your own words stay"
+msgstr "删除日本語学到的词；你自己的词保留"
 
 msgid "Clipboard history comes from the system ({}), not from here."
 msgstr "剪贴板历史由系统提供（{}），这里没有。"
@@ -481,8 +496,8 @@ msgstr "你好！来装 SebType 吧"
 msgid "SebType types Chinese, Japanese and English on this PC, just like on your phone."
 msgstr "SebType 让这台电脑像你的手机一样输入中文、日本語和英文。"
 
-msgid "This installs Chinese (Pinyin and Wubi 86), Japanese (SebType's Mozc), and the SebType Configurator."
-msgstr "它会装好中文（拼音与五笔86）、日本語（SebType 的 Mozc）和 SebType 设置。"
+msgid "This installs Chinese (Pinyin and Wubi 86), Japanese, and the SebType Configurator."
+msgstr "它会装好中文（拼音与五笔86）、日本語和 SebType 设置。"
 
 msgid "Already have SebType? This updates it and keeps every word it has learned."
 msgstr "已经装过 SebType？这次会更新它，并保留它学会的每一个词。"
@@ -505,8 +520,8 @@ msgstr "安装未能完成"
 msgid "Approve the administrator prompt when asked. The words SebType has learned stay."
 msgstr "请在提示时批准管理员授权。SebType 学会的词都会保留。"
 
-msgid "Configuring Fcitx5, Chinese, Mozc, and SebType Configurator…"
-msgstr "正在配置 Fcitx5、中文、Mozc 和 SebType 设置…"
+msgid "Configuring Fcitx5, Chinese, Japanese, and SebType Configurator…"
+msgstr "正在配置 Fcitx5、中文、日本語和 SebType 设置…"
 
 msgid "Retry"
 msgstr "重试"

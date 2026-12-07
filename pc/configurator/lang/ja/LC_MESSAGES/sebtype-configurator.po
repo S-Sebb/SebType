@@ -109,6 +109,9 @@ msgstr "中文が学習した単語と順番は削除され、元に戻せませ
 msgid "The words and order Mozc learned are deleted for good. The user dictionary stays."
 msgstr "Mozc が学習した単語と順番は削除され、元に戻せません。ユーザー辞書は残ります。"
 
+msgid "The words and order 日本語 learned are deleted for good. Your own words stay."
+msgstr "日本語が学習した単語と順番は削除され、元に戻せません。自分で追加した単語は残ります。"
+
 msgid "Cancel"
 msgstr "キャンセル"
 
@@ -141,6 +144,9 @@ msgstr "{} · ピンイン混在"
 
 msgid "Mozc romaji"
 msgstr "Mozc ローマ字入力"
+
+msgid "Romaji"
+msgstr "ローマ字入力"
 
 msgid "The US keyboard"
 msgstr "US キーボード"
@@ -199,6 +205,9 @@ msgstr "Mozc が見つかりません"
 msgid "Mozc's user dictionary"
 msgstr "Mozc のユーザー辞書"
 
+msgid "Your own words, first when you type their reading"
+msgstr "自分で追加した単語。その読みで最初に出ます"
+
 msgid "The system's US keyboard"
 msgstr "システムの US キーボード"
 
@@ -243,6 +252,9 @@ msgstr "検索：単語または読み"
 
 msgid "Mozc's user dictionary. Readings are in hiragana, e.g. {}."
 msgstr "Mozc のユーザー辞書です。読みはひらがなで入力します（例：{}）。"
+
+msgid "Your own Japanese words. Readings are in hiragana, e.g. {}."
+msgstr "自分で追加する日本語の単語です。読みはひらがなで入力します（例：{}）。"
 
 msgid "Reading (hiragana)"
 msgstr "読み（ひらがな）"
@@ -315,6 +327,9 @@ msgstr "消去…"
 
 msgid "Deletes Mozc's typing history; the user dictionary stays"
 msgstr "Mozc の入力履歴を削除します。ユーザー辞書は残ります"
+
+msgid "Deletes the words 日本語 learned; your own words stay"
+msgstr "日本語が学習した単語を削除します。自分で追加した単語は残ります"
 
 msgid "Clipboard history comes from the system ({}), not from here."
 msgstr "クリップボード履歴はシステム（{}）の機能で、ここにはありません。"
@@ -481,8 +496,8 @@ msgstr "こんにちは！SebType をはじめよう"
 msgid "SebType types Chinese, Japanese and English on this PC, just like on your phone."
 msgstr "SebType で、この PC でもスマホと同じように中国語・日本語・英語を入力できます。"
 
-msgid "This installs Chinese (Pinyin and Wubi 86), Japanese (SebType's Mozc), and the SebType Configurator."
-msgstr "中国語（ピンイン・五筆86）、日本語（SebType の Mozc）、SebType 設定をインストールします。"
+msgid "This installs Chinese (Pinyin and Wubi 86), Japanese, and the SebType Configurator."
+msgstr "中国語（ピンイン・五筆86）、日本語、SebType 設定をインストールします。"
 
 msgid "Already have SebType? This updates it and keeps every word it has learned."
 msgstr "SebType をもうお使いですか？アップデートしても、覚えた言葉はそのまま残ります。"
@@ -505,8 +520,8 @@ msgstr "インストールが完了しませんでした"
 msgid "Approve the administrator prompt when asked. The words SebType has learned stay."
 msgstr "管理者認証が表示されたら許可してください。SebType が覚えた言葉はそのまま残ります。"
 
-msgid "Configuring Fcitx5, Chinese, Mozc, and SebType Configurator…"
-msgstr "Fcitx5、中国語、Mozc、SebType 設定を構成しています…"
+msgid "Configuring Fcitx5, Chinese, Japanese, and SebType Configurator…"
+msgstr "Fcitx5、中国語、日本語、SebType 設定を構成しています…"
 
 msgid "Retry"
 msgstr "やり直す"

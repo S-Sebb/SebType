@@ -6,29 +6,29 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(SEBTYPE_TESTS "Build the core's unit tests" ON)
-# SebType's own zero-GPL 中文 Pinyin (#564) and Wubi 86 (#738) engines + 中文 model (#495): zero librime.
+# SebType's own zero-GPL 中文 Pinyin (#564), Wubi 86 (#738), and 日本語 KanaKanjiEngine (#565) + models
+# (#495, #565): zero librime, zero Mozc, zero protobuf.
 # sebtype.spec passes prebuilt static libs in SEBTYPE_LLAMA_DIR; standalone CMake builds fall back to
 # llama.cpp's source in LLAMA_DIR (engines/sebtype-lm/fetch-llama.sh) with GGML_NATIVE=OFF so the binary
 # runs on any x86-64 CPU with AVX2 rather than the build host's (the add-on checks the CPU before loading).
-set(SEBTYPE_MOZC ON CACHE BOOL "" FORCE)
+set(SEBTYPE_MOZC OFF CACHE BOOL "" FORCE)
 set(SEBTYPE_PINYIN ON CACHE BOOL "" FORCE)
 set(SEBTYPE_WUBI ON CACHE BOOL "" FORCE)
+set(SEBTYPE_JAPANESE ON CACHE BOOL "" FORCE)
 set(SEBTYPE_CHINESE_MODEL ON CACHE BOOL "" FORCE)
+set(SEBTYPE_JAPANESE_MODEL ON CACHE BOOL "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
-# Static dependencies sebtype.spec builds into SEBTYPE_DEPS (marisa, OpenCC for core/src/chinese.cpp, and
-# protobuf for Mozc), so the package needs no soname a Fedora release can drop (#540).
+# Static dependencies sebtype.spec builds into SEBTYPE_DEPS (marisa and OpenCC for core/src/chinese.cpp),
+# so the package needs no soname a Fedora release can drop (#540).
 set(SEBTYPE_DEPS "" CACHE PATH "The static libraries sebtype.spec builds")
 if(SEBTYPE_DEPS)
   set(deps ${SEBTYPE_DEPS}/lib)
   set(Marisa_INCLUDE_PATH ${SEBTYPE_DEPS}/include CACHE PATH "" FORCE)
   set(Opencc_INCLUDE_PATH ${SEBTYPE_DEPS}/include CACHE PATH "" FORCE)
-  set(Protobuf_INCLUDE_DIR ${SEBTYPE_DEPS}/include CACHE PATH "" FORCE)
   set(Marisa_LIBRARY ${deps}/libmarisa.a CACHE FILEPATH "" FORCE)
   set(Opencc_LIBRARY "${deps}/libopencc.a;${deps}/libmarisa.a" CACHE STRING "" FORCE)
-  set(Protobuf_LIBRARY ${deps}/libprotobuf.a CACHE FILEPATH "" FORCE)
-  set(Protobuf_PROTOC_EXECUTABLE ${SEBTYPE_DEPS}/bin/protoc CACHE FILEPATH "" FORCE)
   # core-test's OpenCC tables: the bundled OpenCC's
   set(ZH_OPENCC ${SEBTYPE_DEPS}/share/opencc CACHE PATH "" FORCE)
   # core/ takes this target for 中文's model (core/CMakeLists.txt)
@@ -67,24 +67,22 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(PNG REQUIRED IMPORTED_TARGET libpng)
 
 add_library(sebtype MODULE src/sebtype.cpp src/tray.cpp)
-# Mozc's library (SEBTYPE_MOZC_LIB, from Bazel) goes to %{_libdir}/sebtype, beside Fcitx5's add-on folder. Set
-# on the target: Fcitx5's compiler settings override CMAKE_INSTALL_RPATH.
-set_target_properties(sebtype PROPERTIES PREFIX "" INSTALL_RPATH "$ORIGIN/../sebtype" INSTALL_RPATH_USE_LINK_PATH OFF)
-# llama.cpp's, ggml's, OpenCC's and protobuf's symbols stay inside the add-on: another add-on in Fcitx5's process
+set_target_properties(sebtype PROPERTIES PREFIX "" INSTALL_RPATH_USE_LINK_PATH OFF)
+# llama.cpp's, ggml's and OpenCC's symbols stay inside the add-on: another add-on in Fcitx5's process
 # may bring its own.
 target_link_options(sebtype PRIVATE -Wl,--exclude-libs,ALL)
-target_link_libraries(sebtype sebtype-mozc sebtype-pinyin sebtype-wubi sebtype-chinese sebtype_zh_lm
+target_link_libraries(sebtype sebtype-pinyin sebtype-wubi sebtype-chinese sebtype_zh_lm
+  sebtype-japanese sebtype-japanese-model
   Fcitx5::Core Fcitx5::Module::DBus Fcitx5::Module::NotificationItem PkgConfig::PNG)
 
 install(TARGETS sebtype DESTINATION "${CMAKE_INSTALL_LIBDIR}/fcitx5")
-if(SEBTYPE_MOZC_LIB)
-  install(PROGRAMS ${SEBTYPE_MOZC_LIB} DESTINATION "${CMAKE_INSTALL_LIBDIR}/sebtype")
-endif()
 install(FILES data/sebtype.conf DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/addon")
 install(FILES data/notificationitem.conf DESTINATION "${CMAKE_INSTALL_DATADIR}/sebtype/fcitx5/addon")
 install(FILES ${CMAKE_SOURCE_DIR}/../engines/sebtype-lm/chinese.gguf DESTINATION "${CMAKE_INSTALL_DATADIR}/sebtype")
+install(FILES ${CMAKE_SOURCE_DIR}/../engines/sebtype-lm/japanese.gguf DESTINATION "${CMAKE_INSTALL_DATADIR}/sebtype")
 install(FILES ${CMAKE_SOURCE_DIR}/../data/chinese/zh.dict DESTINATION "${CMAKE_INSTALL_DATADIR}/sebtype")
 install(FILES ${CMAKE_SOURCE_DIR}/../data/wubi/wb86.dict DESTINATION "${CMAKE_INSTALL_DATADIR}/sebtype")
+install(FILES ${CMAKE_SOURCE_DIR}/../data/japanese/ja.dict DESTINATION "${CMAKE_INSTALL_DATADIR}/sebtype")
 
 # The tray icons (../pc/icons), each size drawn at its own pixels (#275). The tray item sends every size from
 # sebtype/tray as its pixmaps (#441). The menu's icons are named sebtype-<state> in hicolor, where every icon

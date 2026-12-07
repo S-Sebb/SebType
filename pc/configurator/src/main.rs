@@ -263,10 +263,11 @@ fn save_candidates(c: &rime::Chinese, k: &Candidates) -> std::io::Result<()> {
     Ok(())
 }
 fn apply_japanese(j: mozc::Japanese) -> Result<Toast, Toast> {
-    if mozc::save(&platform::mozc_dir(), &j).map_err(err)? {
+    if platform::save_japanese_settings(&j).map_err(err)? {
         platform::restart_mozc();
+        return Ok(say(Msg::JaNextTime));
     }
-    Ok(say(Msg::JaNextTime))
+    Ok(say(Msg::Applied))
 }
 
 /// Learning in sebtype.conf, which the input method applies at once. Then an older Configurator's learning
@@ -301,18 +302,47 @@ fn migrate_chinese_store_locked() -> std::io::Result<bool> {
     })?
 }
 
-/// An older Configurator's learning off moves into sebtype.conf (#374), and legacy Rime learned
-/// words, My words, and settings migrate once into SebType's Chinese store + `sebtype.conf` (#564):
-/// at every start and from setup (--migrate) on an upgrade.
+#[cfg(target_os = "linux")]
+fn migrate_japanese_store_locked() -> std::io::Result<bool> {
+    sync::words_locked(|| {
+        migrate::migrate_mozc_to_store(
+            &platform::mozc_dir(),
+            &platform::ja_dir(),
+            &platform::conf_path(),
+            Some(&platform::rime_dir()),
+        )
+    })?
+}
+
+fn migrate_stores_locked() -> std::io::Result<()> {
+    let zh_err = migrate_chinese_store_locked().err();
+    #[cfg(target_os = "linux")]
+    let ja_err = migrate_japanese_store_locked().err();
+    #[cfg(not(target_os = "linux"))]
+    let ja_err: Option<std::io::Error> = None;
+    if let Some(e) = &zh_err {
+        eprintln!("chinese-store migration: {e}");
+    }
+    if let Some(e) = &ja_err {
+        eprintln!("japanese-store migration: {e}");
+    }
+    if let Some(e) = zh_err.or(ja_err) {
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// An older Configurator's learning off moves into sebtype.conf (#374), and legacy Rime / Mozc
+/// learned words, My words, and settings migrate once into SebType's native stores + `sebtype.conf`
+/// (#564, #565): at every start and from setup (--migrate) on an upgrade.
 fn migrate_learning() -> std::io::Result<()> {
-    let rime_err = migrate_chinese_store_locked().err();
+    let store_err = migrate_stores_locked().err();
     let learn_res = if migrate::old_learning_off(&platform::rime_dir(), &platform::mozc_dir()) {
         apply_learning(false)
     } else {
         drop_old_learning()
     };
-    if let Some(e) = rime_err {
-        eprintln!("chinese-store migration: {e}");
+    if let Some(e) = store_err {
         if learn_res.is_ok() {
             return Err(e);
         }
@@ -349,9 +379,9 @@ fn load(app: &AppWindow, ui: &Ui) {
     let s = app.global::<State>();
     let (rime_dir, mozc_dir) = (platform::rime_dir(), platform::mozc_dir());
     s.set_zh_available(platform::zh_available());
-    s.set_ja_available(mozc_dir.is_dir());
+    s.set_ja_available(platform::ja_available());
     let c = platform::chinese_settings();
-    let j = mozc::load(&mozc_dir).unwrap_or_default();
+    let j = platform::japanese_settings();
     s.set_zh_scheme(i32::from(c.scheme == rime::Scheme::Wubi86));
     s.set_zh_script(i32::from(c.traditional));
     s.set_zh_full_punct(c.full_width_punctuation);
@@ -382,7 +412,7 @@ fn load(app: &AppWindow, ui: &Ui) {
 /// Shows My words as the files hold them now.
 fn show_words(ui: &Ui) {
     show_zh(ui, platform::zh_words());
-    show_ja(ui, mozc::words(&platform::mozc_dir()).unwrap_or_default());
+    show_ja(ui, platform::ja_words());
 }
 
 fn show_zh(ui: &Ui, words: Vec<rime::Word>) {
@@ -490,7 +520,6 @@ fn import() -> Result<Option<Backup>, Toast> {
     if b.sebtype_configurator != 1 {
         return Err(say(Msg::NotABackup));
     }
-    let mozc_dir = platform::mozc_dir();
     if platform::zh_available() {
         platform::save_chinese_settings(&b.chinese).map_err(err)?;
         sync::words_locked(|| platform::save_zh_words(&b.chinese_words))
@@ -498,9 +527,9 @@ fn import() -> Result<Option<Backup>, Toast> {
             .map_err(err)?;
         platform::redeploy_rime().map_err(err)?;
     }
-    if mozc_dir.is_dir() {
-        mozc::save(&mozc_dir, &b.japanese).map_err(err)?;
-        sync::words_locked(|| mozc::save_words(&mozc_dir, &b.japanese_words))
+    if platform::ja_available() {
+        platform::save_japanese_settings(&b.japanese).map_err(err)?;
+        sync::words_locked(|| platform::save_ja_words(&b.japanese_words))
             .and_then(|r| r)
             .map_err(err)?;
         platform::restart_mozc();
@@ -686,13 +715,10 @@ fn main() -> Result<(), slint::PlatformError> {
         println!("{}", option_env!("SEBTYPE_SOURCES").unwrap_or("dev"));
         return Ok(());
     }
-    // Disk-only one-time Rime -> PinyinStore migration called from Fcitx5's addon startup
+    // Disk-only one-time Rime / Mozc -> native store migration called from Fcitx5's addon startup
     // (linux/src/sebtype.cpp): touches no D-Bus so it can never deadlock a blocked Fcitx5 process.
-    if std::env::args().any(|a| a == "--migrate-chinese-store") {
-        let res = migrate_chinese_store_locked();
-        if let Err(e) = &res {
-            eprintln!("chinese-store migration: {e}");
-        }
+    if std::env::args().any(|a| a == "--migrate-stores" || a == "--migrate-chinese-store") {
+        let res = migrate_stores_locked();
         std::process::exit(i32::from(res.is_err()));
     }
     // Setup's step on an install or upgrade (pc/linux/setup-ime.sh, pc/windows/setup/setup.ps1): --migrate
@@ -1099,7 +1125,7 @@ fn main() -> Result<(), slint::PlatformError> {
             show_ja(&ui, all);
             let weak = weak.clone();
             run(Box::new(move || {
-                let all = sync::words_locked(|| mozc::add_word(&platform::mozc_dir(), w))
+                let all = sync::words_locked(|| platform::add_ja_word(w))
                     .and_then(|r| r)
                     .map_err(err)?;
                 let _ = weak.upgrade_in_event_loop(|_| with_ui(|ui| show_ja(ui, all)));
@@ -1127,7 +1153,7 @@ fn main() -> Result<(), slint::PlatformError> {
             run(Box::new(move || {
                 let draft = new.clone();
                 let outcome =
-                    sync::words_locked(|| mozc::edit_word(&platform::mozc_dir(), &shown, i, new))
+                    sync::words_locked(|| platform::edit_ja_word(&shown, i, new))
                         .and_then(|r| r)
                         .map_err(err)?;
                 edited(
@@ -1165,7 +1191,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let weak = weak.clone();
             run(Box::new(move || {
                 let saved =
-                    sync::words_locked(|| mozc::remove_word(&platform::mozc_dir(), &shown, i))
+                    sync::words_locked(|| platform::remove_ja_word(&shown, i))
                         .and_then(|r| r)
                         .map_err(err)?;
                 saved_or_reload(&weak, saved)?;
@@ -1204,7 +1230,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 japanese: japanese(&st),
                 candidates: candidates(&st),
                 chinese_words: ui.zh_shown.borrow().clone(),
-                japanese_words: mozc::words(&platform::mozc_dir()).unwrap_or_default(),
+                japanese_words: platform::ja_words(),
                 learning: Some(st.get_learn()),
             };
             let file = st.get_backup_file().into();
@@ -1438,8 +1464,9 @@ mod tests {
         "Mozc", "Nunito", "Win+Space", "Shift", "Alt+`", "Ctrl+Shift+F", "日本語 あ ↔ ア", "中文 简 ↔ 繁", "Win+V",
         "Klipper", "A−", "A+", "小明", "xiaoming", "せぶ → SebType", "ni hao", "你好", "你号", "拟好", "你", "呢", "泥", "尼",
         "妮", "倪",
-        "SebType Pinyin · Wubi 86 (zh.dict · wb86.dict)", "Fcitx5 · llama.cpp · OpenCC",
-        "llama.cpp · OpenCC", "BSD-3-Clause", "CC-BY-SA-4.0 · LGPL-3.0+",
+        "SebType Pinyin · Wubi 86 (zh.dict · wb86.dict)", "SebType Japanese (ja.dict)",
+        "Fcitx5 · llama.cpp · OpenCC", "llama.cpp · OpenCC", "BSD-3-Clause",
+        "CC-BY-SA-4.0 · LGPL-3.0+", "CC-BY-SA-4.0 · BSD-3-Clause · Apache-2.0",
         "LGPL-2.1+ · MIT · Apache-2.0", "MIT · Apache-2.0",
         "SIL Open Font License 1.1", ".json", "sync.example.com",
         // The Picnic box's page arrows, drawn (pages.slint).

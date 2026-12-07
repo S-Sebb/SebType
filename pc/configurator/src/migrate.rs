@@ -290,6 +290,163 @@ pub fn migrate_rime_to_store(
     Ok(true)
 }
 
+/// One-time migration from legacy Mozc (`mozc_dir`: `user_dictionary.db`, `config1.db`,
+/// `mozc_learned.txt`, `mozc_learned.forgotten`, `mozc_learned/<dev>.txt`, `mozc_learned.own`)
+/// into SebType's zero-GPL Japanese store (`ja_dir`) and `sebtype.conf` (`conf_path`).
+/// Idempotent via `<ja_dir>/.mozc-migrated`; leaves `mozc_dir` untouched.
+/// If C++ `JaStore::migrateFromLegacyMozc()` already wrote `ja_migrated.stamp`, learned words and
+/// My words are skipped so forgotten/deleted entries are never resurrected, while `[Japanese]`
+/// settings (`HalfWidthSpace`), old learning-off, and `mozc_learned.own` are still migrated once.
+/// Writes `ja_migrated.stamp` alongside `.mozc-migrated` so C++ skips redundant re-migration.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn migrate_mozc_to_store(
+    mozc_dir: &Path,
+    ja_dir: &Path,
+    conf_path: &Path,
+    rime_dir: Option<&Path>,
+) -> io::Result<bool> {
+    let marker = ja_dir.join(".mozc-migrated");
+    if marker.exists() {
+        return Ok(false);
+    }
+    if !mozc_dir.is_dir() {
+        return Ok(false);
+    }
+    let udb = mozc_dir.join("user_dictionary.db");
+    let cfg = mozc_dir.join("config1.db");
+    let learned_txt = mozc_dir.join("mozc_learned.txt");
+    let forgotten_file = mozc_dir.join("mozc_learned.forgotten");
+    let others_dir = mozc_dir.join("mozc_learned");
+    let own_file = mozc_dir.join(mozc::MOZC_LEARNED_OWN);
+    let has_legacy = udb.is_file()
+        || cfg.is_file()
+        || learned_txt.is_file()
+        || forgotten_file.is_file()
+        || others_dir.is_dir()
+        || own_file.is_file();
+    if !has_legacy {
+        return Ok(false);
+    }
+
+    fs::create_dir_all(ja_dir)?;
+    let cpp_migrated = ja_dir.join(mozc::JA_MIGRATED_STAMP).exists();
+
+    if !cpp_migrated {
+        // 1. Forgotten watermarks
+        let mut fstate = mozc::JaForgottenState::default();
+        if forgotten_file.is_file() {
+            let text = fs::read_to_string(&forgotten_file)?;
+            fstate = mozc::parse_ja_forgotten(&text);
+            let dst = ja_dir.join(mozc::JA_LEARNED_FORGOTTEN);
+            if !dst.exists() {
+                write_file(&dst, mozc::format_ja_forgotten(&fstate))?;
+            }
+        }
+
+        // 2. Own mozc_learned.txt -> ja_learned.tsv (respecting forgotten.here cutoff)
+        let dst_learned = ja_dir.join(mozc::JA_LEARNED_TSV);
+        if learned_txt.is_file() && !dst_learned.exists() {
+            let text = fs::read_to_string(&learned_txt)?;
+            let mut merged: BTreeMap<(String, String), mozc::JaLearnedEntry> = BTreeMap::new();
+            for e in mozc::parse_mozc_learned_txt(&text) {
+                if fstate.here > 0 && e.last_time <= fstate.here {
+                    continue;
+                }
+                let key = (e.reading.clone(), e.surface.clone());
+                match merged.get_mut(&key) {
+                    None => {
+                        merged.insert(key, e);
+                    }
+                    Some(cur) => {
+                        cur.commits += e.commits;
+                        cur.last_time = cur.last_time.max(e.last_time);
+                    }
+                }
+            }
+            if !merged.is_empty() {
+                let entries: Vec<mozc::JaLearnedEntry> = merged.into_values().collect();
+                write_file(&dst_learned, mozc::format_ja_learned_tsv(&entries))?;
+            }
+        }
+
+        // 3. Peer mozc_learned/<dev>.txt -> ja_dir/mozc_learned/<dev>.txt
+        if others_dir.is_dir() {
+            for entry in fs::read_dir(&others_dir)? {
+                let entry = entry?;
+                let p = entry.path();
+                if !p.is_file() || p.extension().is_none_or(|e| e != "txt") {
+                    continue;
+                }
+                let dst = ja_dir.join("mozc_learned").join(entry.file_name());
+                if !dst.exists() {
+                    write_file(&dst, fs::read(&p)?)?;
+                }
+            }
+        }
+
+        // 4. User dictionaries: SebType / SebType sync -> ja_my_words.tsv; other dicts -> ja_imported/mozc_migrated.tsv
+        if udb.is_file() {
+            let legacy_my = mozc::words(mozc_dir)?;
+            if !legacy_my.is_empty() {
+                let mut merged = mozc::store_words(ja_dir);
+                for w in legacy_my {
+                    if !merged.iter().any(|existing| existing.same(&w)) {
+                        merged.push(w);
+                    }
+                }
+                mozc::save_store_words(ja_dir, &merged)?;
+            }
+            let legacy_other = mozc::non_sebtype_words(mozc_dir)?;
+            let dst_imp = ja_dir.join(mozc::JA_IMPORTED_DIR).join("mozc_migrated.tsv");
+            if !legacy_other.is_empty() && !dst_imp.exists() {
+                write_file(&dst_imp, mozc::format_store_words(&legacy_other))?;
+            }
+        }
+    }
+
+    // 5. Settings: config1.db space_character_form -> sebtype.conf [Japanese] HalfWidthSpace,
+    // and old NO_HISTORY learning-off -> sebtype.conf [Learning] On=false.
+    let mut half_width_space = false;
+    if cfg.is_file() {
+        let j = mozc::load(mozc_dir).unwrap_or_default();
+        half_width_space = j.half_width_space;
+        let old_conf = fs::read_to_string(conf_path).unwrap_or_default();
+        let mut new_conf = old_conf.clone();
+        if !conf::has_japanese_section(&new_conf) && j.half_width_space {
+            new_conf = conf::set_japanese(&new_conf, &j);
+        }
+        let legacy_learning_off = rime_dir.map_or_else(
+            || mozc::old_learning_off(mozc_dir),
+            |r| old_mozc(r, mozc_dir),
+        );
+        if legacy_learning_off && conf::learning(&new_conf) {
+            new_conf = conf::set_learning(&new_conf, false);
+        }
+        if new_conf != old_conf {
+            write_file(conf_path, new_conf)?;
+        }
+    }
+
+    // 6. Preserve mozc_learned.own device IDs so sync never pulls back this device's old records.
+    if own_file.is_file() {
+        let dst_own = ja_dir.join(mozc::MOZC_LEARNED_OWN);
+        if !dst_own.exists() {
+            write_file(&dst_own, fs::read(&own_file)?)?;
+        }
+    }
+
+    write_file(&marker, "1\n")?;
+    let stamp = ja_dir.join(mozc::JA_MIGRATED_STAMP);
+    if !stamp.exists() {
+        let mut text = String::from("migrated=1\nsource=configurator\n");
+        if half_width_space {
+            text.push_str("half_width_space=1\n");
+        }
+        write_file(&stamp, text)?;
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,6 +755,94 @@ mod tests {
         assert!(bridge.join("sync/win-pc-1/mozc_dictionary.txt").is_file());
         assert!(bridge.join("sync/win-pc-1/zh_my_words.userdb.txt").is_file());
         assert!(!bridge.join("sync/phone-1/rime_ice.userdb.txt").exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn mozc_migrates_words_learned_peers_settings_and_respects_cpp_stamp() {
+        let (d, rime, mozc_dir, _pending) = dirs("migrate-mozc-store");
+        let ja_dir = d.join("sebtype/japanese");
+        let conf_path = d.join("sebtype/sebtype.conf");
+
+        // Seed legacy Mozc: config1.db (HalfWidthSpace=true), user_dictionary.db (SebType + other dict),
+        // mozc_learned.forgotten, mozc_learned.txt (one older than cutoff, one newer), peer snapshot, mozc_learned.own.
+        mozc::save(
+            &mozc_dir,
+            &mozc::Japanese {
+                half_width_space: true,
+            },
+        )
+        .unwrap();
+        let entry = |reading: &str, word: &str, pos: u64, comment: &str| {
+            let mut e = proto::bytes_field(1, reading.as_bytes());
+            e.extend(proto::bytes_field(2, word.as_bytes()));
+            e.extend(proto::varint_field(5, pos));
+            if !comment.is_empty() {
+                e.extend(proto::bytes_field(4, comment.as_bytes()));
+            }
+            proto::bytes_field(4, &e)
+        };
+        let dict = |id: u64, name: &str, entries: &[Vec<u8>]| {
+            let mut d = proto::varint_field(1, id);
+            d.extend(proto::bytes_field(3, name.as_bytes()));
+            for e in entries {
+                d.extend(e);
+            }
+            proto::bytes_field(2, &d)
+        };
+        let mut storage = dict(1, "SebType", &[entry("せぶ", "SebType", 4, "アプリ")]);
+        storage.extend(dict(2, "CustomTool", &[entry("がいぶ", "外部語", 1, "")]));
+        fs::write(mozc_dir.join("user_dictionary.db"), storage).unwrap();
+        fs::write(mozc_dir.join("mozc_learned.forgotten"), "1700000100\n").unwrap();
+        fs::write(
+            mozc_dir.join("mozc_learned.txt"),
+            "# SebType mozc_learned 1\nふるい\t古い\t1700000050\nあたらしい\t新しい\t1700000200\n",
+        )
+        .unwrap();
+        fs::create_dir_all(mozc_dir.join("mozc_learned")).unwrap();
+        fs::write(
+            mozc_dir.join("mozc_learned/phone-1.txt"),
+            "# SebType mozc_learned 1\nふぉん\tフォン\t1700000300\n",
+        )
+        .unwrap();
+        fs::write(mozc_dir.join(mozc::MOZC_LEARNED_OWN), "old-pc-id\n").unwrap();
+
+        assert!(migrate_mozc_to_store(&mozc_dir, &ja_dir, &conf_path, Some(&rime)).unwrap());
+        assert!(ja_dir.join(".mozc-migrated").is_file());
+        assert!(ja_dir.join(mozc::JA_MIGRATED_STAMP).is_file());
+
+        // My words + imported other dict
+        let my = mozc::store_words(&ja_dir);
+        assert_eq!(my.len(), 1);
+        assert_eq!((my[0].reading.as_str(), my[0].word.as_str(), my[0].pos), ("せぶ", "SebType", 1));
+        assert!(fs::read_to_string(ja_dir.join("ja_imported/mozc_migrated.tsv"))
+            .unwrap()
+            .contains("がいぶ\t外部語\t1"));
+        // Learned: older than forgotten.here skipped, newer kept; peer preserved.
+        let learned = mozc::read_store_learned(&ja_dir);
+        assert_eq!(learned.len(), 1);
+        assert_eq!(learned[0].surface, "新しい");
+        assert!(ja_dir.join("mozc_learned/phone-1.txt").is_file());
+        assert_eq!(
+            fs::read_to_string(ja_dir.join(mozc::MOZC_LEARNED_OWN)).unwrap(),
+            "old-pc-id\n"
+        );
+        // HalfWidthSpace migrated into sebtype.conf
+        assert!(conf::japanese(&fs::read_to_string(&conf_path).unwrap()).half_width_space);
+        // Idempotent second run
+        assert!(!migrate_mozc_to_store(&mozc_dir, &ja_dir, &conf_path, Some(&rime)).unwrap());
+
+        // If C++ already wrote ja_migrated.stamp (and user later forgot learned words), Rust must
+        // NOT resurrect learned words or My words, while still migrating HalfWidthSpace into sebtype.conf.
+        let ja_dir2 = d.join("sebtype/japanese2");
+        let conf_path2 = d.join("sebtype/sebtype2.conf");
+        fs::create_dir_all(&ja_dir2).unwrap();
+        fs::write(ja_dir2.join(mozc::JA_MIGRATED_STAMP), "migrated=1\nhalf_width_space=1\n").unwrap();
+        assert!(migrate_mozc_to_store(&mozc_dir, &ja_dir2, &conf_path2, Some(&rime)).unwrap());
+        assert!(mozc::read_store_learned(&ja_dir2).is_empty());
+        assert!(mozc::store_words(&ja_dir2).is_empty());
+        assert!(conf::japanese(&fs::read_to_string(&conf_path2).unwrap()).half_width_space);
+
         fs::remove_dir_all(&d).unwrap();
     }
 }

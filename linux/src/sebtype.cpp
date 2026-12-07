@@ -54,6 +54,7 @@ fs::path configHome() { return env("XDG_CONFIG_HOME", env("HOME", "") + "/.confi
 fs::path dataHome() { return env("XDG_DATA_HOME", env("HOME", "") + "/.local/share"); }
 fs::path settingsPath() { return configHome() / "sebtype" / "sebtype.conf"; }
 fs::path zhUserDir() { return dataHome() / "sebtype" / "chinese"; }
+fs::path jaUserDir() { return dataHome() / "sebtype" / "japanese"; }
 
 std::string readFile(const fs::path &path) {
   std::ifstream f(path);
@@ -77,48 +78,60 @@ bool writeFile(const fs::path &path, const std::string &text) {
   return !ec;
 }
 
-Settings readSettings() {
+Settings readSettings(bool defaultJapanese = true) {
   Settings s = Settings::parse(readFile(settingsPath()));
-  // Default omitted [Chinese] keys explicitly so reverting a setting back to default in sebtype.conf
-  // updates a running PinyinEngine/WubiEngine on reloadConfig().
+  // Default omitted [Chinese] and [Japanese] keys explicitly so reverting a setting back to default
+  // in sebtype.conf updates running engines on reloadConfig().
   if (!s.traditional) s.traditional = false;
   if (!s.fullWidthPunctuation) s.fullWidthPunctuation = true;
   if (!s.emoji) s.emoji = true;
+  if (defaultJapanese && !s.halfWidthSpace) s.halfWidthSpace = false;
   return s;
 }
 
-// Mozc's own profile folder (base/system_util.cc): ~/.mozc when it exists, else XDG's. The Configurator
-// (pc/configurator/src/linux.rs) and setup-ime.sh use the same rule (#274).
-std::string mozcProfile() {
+// Legacy Mozc profile folder (base/system_util.cc): ~/.mozc when it exists, else XDG's. Used only as
+// the one-time migration source when upgrading off Mozc (#565).
+std::string legacyMozcProfile() {
   fs::path old = fs::path(env("HOME", "")) / ".mozc";
   return fs::is_directory(old) ? old.string() : (configHome() / "mozc").string();
 }
 
-// One-time upgrade migration from legacy ~/.local/share/fcitx5/rime into ~/.local/share/sebtype/chinese and
-// sebtype.conf if sebtype-setup didn't already run `sebtype-configurator --migrate`. Uses the disk-only
-// `--migrate-chinese-store` entry point so the child never calls D-Bus back into this blocked Fcitx5 process.
-void maybeMigrateRime(const fs::path &zhDir) {
+// One-time upgrade migration from legacy ~/.local/share/fcitx5/rime and legacy ~/.mozc (~/.config/mozc)
+// into ~/.local/share/sebtype/{chinese,japanese} and sebtype.conf if sebtype-setup didn't already run
+// `sebtype-configurator --migrate`. Uses the disk-only `--migrate-stores` entry point so the child never
+// calls D-Bus back into this blocked Fcitx5 process.
+void maybeMigrateLegacy() {
   static bool tried = false;
   if (tried) return;
   tried = true;
   std::error_code ec;
-  if (fs::exists(zhDir / ".rime-migrated", ec)) return;
+  const fs::path zhDir = zhUserDir();
   const fs::path rimeDir = fcitx::StandardPaths::global().userDirectory(fcitx::StandardPathsType::PkgData) / "rime";
-  if (!fs::is_directory(rimeDir, ec)) return;
-  if (!fs::exists(rimeDir / "rime_ice.userdb", ec) && !fs::exists(rimeDir / "custom_phrase.txt", ec) &&
-      !fs::exists(rimeDir / "rime_ice.custom.yaml", ec) && !fs::exists(rimeDir / "sync", ec) &&
-      !fs::exists(rimeDir / "installation.yaml", ec)) {
-    return;
-  }
+  const bool needRime = !fs::exists(zhDir / ".rime-migrated", ec) && fs::is_directory(rimeDir, ec) &&
+                        (fs::exists(rimeDir / "rime_ice.userdb", ec) ||
+                         fs::exists(rimeDir / "custom_phrase.txt", ec) ||
+                         fs::exists(rimeDir / "rime_ice.custom.yaml", ec) ||
+                         fs::exists(rimeDir / "sync", ec) ||
+                         fs::exists(rimeDir / "installation.yaml", ec));
+  const fs::path jaDir = jaUserDir();
+  const fs::path mozcDir = legacyMozcProfile();
+  const bool needMozc = !fs::exists(jaDir / ".mozc-migrated", ec) && fs::is_directory(mozcDir, ec) &&
+                        (fs::exists(mozcDir / "user_dictionary.db", ec) ||
+                         fs::exists(mozcDir / "config1.db", ec) ||
+                         fs::exists(mozcDir / "mozc_learned.txt", ec) ||
+                         fs::exists(mozcDir / "mozc_learned.forgotten", ec) ||
+                         fs::is_directory(mozcDir / "mozc_learned", ec) ||
+                         fs::exists(mozcDir / "mozc_learned.own", ec));
+  if (!needRime && !needMozc) return;
   const fs::path sysBin = "/usr/libexec/sebtype/sebtype-configurator";
   const fs::path userBin = dataHome() / "sebtype" / "configurator" / "sebtype-configurator";
   // Prefer the RPM-installed binary over the per-user copy so a dnf upgrade never runs a stale
-  // per-user binary that lacks --migrate-chinese-store and opens a GUI window.
+  // per-user binary that lacks --migrate-stores and opens a GUI window.
   const fs::path bin = ::access(sysBin.c_str(), X_OK) == 0 ? sysBin : (::access(userBin.c_str(), X_OK) == 0 ? userBin : fs::path{});
   if (bin.empty()) return;
   // Prepare exe and argv before fork() so the child performs only async-signal-safe calls before execv().
   const std::string exe = bin.string();
-  char argFlag[] = "--migrate-chinese-store";
+  char argFlag[] = "--migrate-stores";
   char *const argv[] = {const_cast<char *>(exe.c_str()), argFlag, nullptr};
   const pid_t pid = ::fork();
   if (pid == 0) {
@@ -149,7 +162,7 @@ void maybeMigrateRime(const fs::path &zhDir) {
       std::this_thread::sleep_for(std::chrono::milliseconds(25));
     }
     if (!exited) {
-      FCITX_WARN() << "sebtype: Rime migration timed out after 10 s; terminating child";
+      FCITX_WARN() << "sebtype: legacy store migration timed out after 10 s; terminating child";
       ::kill(pid, SIGTERM);
       const auto killDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
       while (::waitpid(pid, &status, WNOHANG) == 0 && std::chrono::steady_clock::now() < killDeadline) {
@@ -160,7 +173,7 @@ void maybeMigrateRime(const fs::path &zhDir) {
         while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
       }
     } else if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-      FCITX_WARN() << "sebtype: Rime migration exited with status " << status;
+      FCITX_WARN() << "sebtype: legacy store migration exited with status " << status;
     }
   }
 }
@@ -173,19 +186,40 @@ std::string wb86Dict() {
   return fcitx::StandardPaths::global().locate(fcitx::StandardPathsType::Data, "sebtype/wb86.dict").string();
 }
 
-// SebType's Chinese model (#495), installed beside the tray icons; found in XDG's data folders, so the tests'
-// unpacked RPM finds its own. ggml is built for AVX2 with FMA and F16C (linux/CMakeLists.txt's GGML_NATIVE=OFF):
-// an older CPU types with Pinyin/Wubi alone rather than crash Fcitx5.
-std::string chineseModel() {
+std::string jaDict() {
+  return fcitx::StandardPaths::global().locate(fcitx::StandardPathsType::Data, "sebtype/ja.dict").string();
+}
+
+// SebType's Chinese and Japanese models (#495, #565), installed beside the tray icons; found in XDG's data
+// folders, so the tests' unpacked RPM finds its own. ggml is built for AVX2 with FMA and F16C
+// (linux/CMakeLists.txt's GGML_NATIVE=OFF): an older CPU types with the base engine alone rather than crash Fcitx5.
+bool cpuSupportsGgml() {
   __builtin_cpu_init();
-  if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma") || !__builtin_cpu_supports("f16c")) return {};
+  return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("f16c");
+}
+
+std::string chineseModel() {
+  if (!cpuSupportsGgml()) return {};
   return fcitx::StandardPaths::global().locate(fcitx::StandardPathsType::Data, "sebtype/chinese.gguf").string();
 }
 
-// Initializes settings after running one-time Rime migration so upgraded settings take effect on first start.
+std::string japaneseModel() {
+  if (!cpuSupportsGgml()) return {};
+  return fcitx::StandardPaths::global().locate(fcitx::StandardPathsType::Data, "sebtype/japanese.gguf").string();
+}
+
+// Whether Japanese migration has completed (or there is no legacy Mozc profile to migrate from).
+// When false (e.g. standalone build without sebtype-configurator), leave halfWidthSpace unset so
+// JapaneseEngine can still honor config1.db's migratedHalfWidthSpace() on startup and reloadConfig().
+bool hasMigratedJapanese() {
+  std::error_code ec;
+  return fs::exists(jaUserDir() / ".mozc-migrated", ec) || !fs::is_directory(legacyMozcProfile(), ec);
+}
+
+// Initializes settings after running one-time legacy Rime/Mozc migration so upgraded settings take effect on first start.
 Settings initSettings() {
-  maybeMigrateRime(zhUserDir());
-  return readSettings();
+  maybeMigrateLegacy();
+  return readSettings(/*defaultJapanese=*/hasMigratedJapanese());
 }
 
 }  // namespace
@@ -196,7 +230,7 @@ std::unique_ptr<Engine> SebTypeEngine::makeEngine(Lang lang) {
   if (lang == Lang::Chinese) {
     std::error_code ec;
     fs::create_directories(zhDir, ec);
-    maybeMigrateRime(zhDir);
+    maybeMigrateLegacy();
     static const std::string model = chineseModel();
     const unsigned cpus = std::thread::hardware_concurrency();
     const int threads = cpus >= 16 ? 4 : cpus >= 4 ? 2 : 1;
@@ -254,10 +288,30 @@ std::unique_ptr<Engine> SebTypeEngine::makeEngine(Lang lang) {
     paths.readings = "";      // PinyinEngine provides charReadings() directly from zh.dict
     // The model's list arrives on its worker: drawn from Fcitx5's loop, in the box as it is (#495).
     return withChineseModel(std::move(pinyin), paths, [this] {
-      instance_->eventDispatcher().schedule([this] { modelReady(); });
+      instance_->eventDispatcher().schedule([this] { modelReady(Lang::Chinese); });
     });
   }
-  return makeMozc({mozcProfile()});
+  const fs::path jaDir = jaUserDir();
+  std::error_code ec;
+  fs::create_directories(jaDir, ec);
+  maybeMigrateLegacy();
+  JapanesePaths jaPaths;
+  jaPaths.dictFile = jaDict();
+  jaPaths.userDir = jaDir.string();
+  jaPaths.legacyMozcDir = legacyMozcProfile();
+  jaPaths.touch = false;
+  auto ja = makeJapanese(jaPaths);
+  static const std::string jaModel = japaneseModel();
+  if (jaModel.empty()) return ja;
+  JapaneseModelPaths jaModelPaths;
+  jaModelPaths.model = jaModel;
+  jaModelPaths.threads = 2;
+  jaModelPaths.nextWords = false;  // the box shows only while typing, as without the model
+  jaModelPaths.fieldText = false;  // the context is what was typed since the last key the app took itself
+  jaModelPaths.polling = false;    // disable llama.cpp spin-polling on PC (#666)
+  return withJapaneseModel(std::move(ja), jaModelPaths, [this] {
+    instance_->eventDispatcher().schedule([this] { modelReady(Lang::Japanese); });
+  });
 }
 
 namespace {
@@ -559,7 +613,7 @@ std::string SebTypeEngine::subMode(const fcitx::InputMethodEntry &, fcitx::Input
 }
 
 void SebTypeEngine::reloadConfig() {
-  const Settings next = readSettings();
+  const Settings next = readSettings(/*defaultJapanese=*/hasMigratedJapanese());
   const bool schemeChanged = next.chineseScheme != activeScheme_;
   activeScheme_ = next.chineseScheme;
   if (schemeChanged) {
@@ -569,34 +623,42 @@ void SebTypeEngine::reloadConfig() {
     if (waitEnd_) waitEnd_->setEnabled(false);
   }
   core_->setSettings(next);
+  if (auto *ja = core_->running(Lang::Japanese)) {
+    ja->save();
+    ja->deploy();
+  }
   update(instance_->mostRecentInputContext());
 }
 
-// Fcitx5's autosave and the sync's Save (#373): Rime's save ends its session, so it waits until typing is idle.
+// Fcitx5's autosave and the sync's Save (#373): compacts WALs to disk once typing is idle.
 // Fcitx5's own save before it exits is done at once.
 void SebTypeEngine::save() {
   if (instance_->exiting()) return core_->forEachEngine([](Engine &e) { e.save(); });
   whenIdle(Core::Chore::Save, [this] { core_->forEachEngine([](Engine &e) { e.save(); }); });
 }
 
-// The Configurator's changes deploy or restart Mozc at once. A sync's pull asks with -when-idle: those drop
-// what is being typed, so they wait until typing is idle (#373).
+// The Configurator's changes reload user stores at once. A sync's pull asks with -when-idle: those wait
+// until typing is idle (#373). Legacy "mozc" / "mozc-when-idle" paths stay accepted alongside "japanese".
 void SebTypeEngine::setSubConfig(const std::string &path, const fcitx::RawConfig &) {
   const auto deploy = [this] {
     core_->engine(Lang::Chinese);
-    core_->forEachEngine([](Engine &e) { e.deploy(); });  // Rime's, and Mozc's page size
+    // Flush unsaved Japanese bigrams/WAL before generic deploy reloads every running engine.
+    if (auto *ja = core_->running(Lang::Japanese)) ja->save();
+    core_->forEachEngine([](Engine &e) { e.deploy(); });
     updateStatus(instance_->mostRecentInputContext());
   };
-  // Mozc reads its settings and dictionaries when it starts: it saves and closes, and the next 日本語 key starts
-  // it again.
-  const auto restartMozc = [this] {
-    core_->stop(Lang::Japanese);
+  const auto reloadJapanese = [this] {
+    if (auto *ja = core_->running(Lang::Japanese)) {
+      ja->save();
+      ja->deploy();
+    }
     update(instance_->mostRecentInputContext());
   };
   if (path == "deploy") deploy();
-  else if (path == "mozc") restartMozc();
+  else if (path == "mozc" || path == "japanese") reloadJapanese();
   else if (path == "deploy-when-idle") whenIdle(Core::Chore::Deploy, deploy);
-  else if (path == "mozc-when-idle") whenIdle(Core::Chore::ReloadJapanese, restartMozc);
+  else if (path == "mozc-when-idle" || path == "japanese-when-idle")
+    whenIdle(Core::Chore::ReloadJapanese, reloadJapanese);
 }
 
 void SebTypeEngine::whenIdle(Core::Chore chore, std::function<void()> work) {
@@ -618,6 +680,12 @@ void SebTypeEngine::whenIdle(Core::Chore chore, std::function<void()> work) {
 
 std::string SebTypeEngine::forget(Lang lang) {
   Engine *e = core_->engine(lang);
+  if (lang == Lang::Japanese) {
+    // Flush and reload first so any peer snapshot already written on disk by sync (awaiting idle
+    // reload) is loaded and watermarked by forget() too.
+    e->save();
+    e->deploy();
+  }
   e->forget();
   std::string err = e->forgetError();
   // When forgetting 中文 while in Pinyin mode, also forget any Wubi 86 learned store so switching to Wubi
@@ -752,9 +820,9 @@ void SebTypeEngine::update(fcitx::InputContext *ic, bool showCurrent) {
   updateStatus(ic);
 }
 
-void SebTypeEngine::modelReady() {
+void SebTypeEngine::modelReady(Lang lang) {
   auto *ic = instance_->mostRecentInputContext();
-  if (ic && ic->hasFocus() && core_->language() == Lang::Chinese && core_->running(Lang::Chinese)) update(ic);
+  if (ic && ic->hasFocus() && core_->language() == lang && core_->running(lang)) update(ic);
 }
 
 void SebTypeEngine::hidePopupLater(fcitx::InputContext *ic) {

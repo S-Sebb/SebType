@@ -68,7 +68,7 @@ live_dry() {
     ~/.local/share/icons/SebType ~/.local/share/sebtype ~/.local/share/fcitx5/inputmethod ~/.local/share/fcitx5/addon ~/.local/share/fcitx5/rime/rime_ice.custom.yaml -type f -exec md5sum {} + 2>/dev/null | sort)
   # An account never set up (a kde-emu session's empty HOME) has every change still to make.
   timeout 60 ./setup-ime.sh --dry-run | tee /dev/stderr | grep '^would:' | { [[ -d ~/.local/share/sebtype ]] || { cat >/dev/null; exit 1; }; grep -v -e 'unused Flatpak override' -e 'install SebType Configurator' -e 'typo correction to a PC keyboard' \
-    -e "install SebType's Chinese data" -e "set Mozc's keymap" -e "^would: replace SebType's old librime" \
+    -e "install SebType's Chinese data" -e "^would: replace SebType's old librime" \
     -e 'English ⇄ the last other language' -e 'remove the old SebType icon theme' -e '^would: name \(mozc 日本語\|keyboard-us English\) ' \
     -e "turn off Fcitx5's .* hotkeys" -e "^would: remove .*, Fcitx5's own settings" -e "^would: install SebType's input method" \
     -e "^would: show SebType's tray menu" -e '^would: give Rime (fcitx5-rime) its own name back' \
@@ -153,7 +153,7 @@ fake_run() { mkdir -p "$h/scratch/SebType/cache/sebtype"
 
 fresh_dry() {
   local o; o=$(fake_run --dry-run < /dev/null) || return 1; echo "$o"
-  [[ $(grep -c '^would:' <<<"$o") == 17 ]] && grep -q 'QT_IM_MODULE=fcitx$' <<<"$(grep warning <<<"$o")" &&
+  [[ $(grep -c '^would:' <<<"$o") == 16 ]] && grep -q 'QT_IM_MODULE=fcitx$' <<<"$(grep warning <<<"$o")" &&
     [[ ! -e $h/.config/kwinrc && ! -e $fake/kga.log && ! -e $fake/deploy.log && $(wc -c < "$h/.config/mozc/config1.db") == 11 && ! -e $h/.config/environment.d && -f $h/.local/share/flatpak/overrides/com.qq.QQ ]]
 }
 check fresh-dry-run-changes-nothing fresh_dry
@@ -171,7 +171,7 @@ fresh_apply() {
     grep -q 'Default us 2 sebtype  pinyin de$' "$fake/set.log" && grep -q 'SetCurrentIM s sebtype$' "$fake/current-im.log" &&
     grep -qx 'systemctl --user set-environment XMODIFIERS=@im=fcitx' "$fake/systemctl.log" && [[ ! -e $fake/sudo.log ]] &&
     cmp ../../linux/data/notificationitem.conf "$h/.local/share/fcitx5/addon/notificationitem.conf" &&
-    fcitx_hotkeys && mozc_keymap && tray_icons && [[ ! -e $h/.local/share/fcitx5/inputmethod/rime.conf ]] &&
+    fcitx_hotkeys && [[ $(wc -c < "$h/.config/mozc/config1.db") == 11 ]] && tray_icons && [[ ! -e $h/.local/share/fcitx5/inputmethod/rime.conf ]] &&
     grep -qx 'Name=日本語' "$h/.local/share/fcitx5/inputmethod/mozc.conf" &&
     grep -qx 'Name=English' "$h/.local/share/fcitx5/inputmethod/keyboard-us.conf" &&
     [[ ! -e $h/.local/share/fcitx5/rime/sebtype-data.txt ]] &&
@@ -186,15 +186,17 @@ restarted_once() {
     ! grep -q 'Virtual Keyboard\|log in again' <<<"$1" && [[ $(grep -c 'KWin reconfigure' "$fake/qdbus.log") -ge 3 ]] &&
     [[ $(kreadconfig6 --file "$h/.config/kwinrc" --group Wayland --key InputMethod) == /usr/share/applications/org.fcitx.Fcitx5.desktop ]]
 }
-# The Configurator is in the app menu, starts this account's copy of the build, and has the pig icon.
+# The Configurator is in the app menu, starts the RPM binary when installed (else this account's copy),
+# and has the pig icon.
 configurator() {
-  local d=$h/.local/share
+  local d=$h/.local/share expect_bin=$h/.local/share/sebtype/configurator/sebtype-configurator
+  [[ -x /usr/libexec/sebtype/sebtype-configurator ]] && expect_bin=/usr/libexec/sebtype/sebtype-configurator
   cmp ../configurator/target/release/sebtype-configurator "$d/sebtype/configurator/sebtype-configurator" &&
-    grep -qx "Exec=$d/sebtype/configurator/sebtype-configurator" "$d/applications/sebtype-configurator.desktop" &&
+    grep -qx "Exec=$expect_bin" "$d/applications/sebtype-configurator.desktop" &&
     desktop-file-validate "$d/applications/sebtype-configurator.desktop" &&
     [[ -f $d/icons/hicolor/192x192/apps/sebtype-configurator.png ]] &&
     # the daily update check (#422)
-    grep -qx "ExecStart=\"$d/sebtype/configurator/sebtype-configurator\" --check-updates" "$h/.config/systemd/user/sebtype-update.service" &&
+    grep -qx "ExecStart=\"$expect_bin\" --check-updates" "$h/.config/systemd/user/sebtype-update.service" &&
     grep -qx 'OnCalendar=daily' "$h/.config/systemd/user/sebtype-update.timer"
 }
 # Fcitx5's own switchers are empty, so Super+Space reaches SebType's input method (#190), all windows share
@@ -211,20 +213,18 @@ fcitx_hotkeys() {
     [[ $(grep -cxE 'TriggerKey=|DirectUnicodeMode=' "${c%/*}/conf/unicode.conf") == 2 ]] &&
     ls "$h"/.local/share/sebtype/backup/*/config && [[ -e $fake/reload.log ]]
 }
-# The keymap replaces fields 41 and 42 in place; fields 1 and 43 are kept. Alt+` switches あ ⇄ ア
-# (Precomposition), and nothing else: the Shift tap is the only way to English (#117).
-mozc_keymap() {
-  local db=$h/.config/mozc/config1.db
-  cmp <(head -c 9 "$db") <(printf '\x0a\x02\x08\x01\xc8\x02\x00\xd2\x02') &&
-    cmp <(tail -c 4 "$db") <(printf '\xda\x02\x01x') && grep -qF $'Precomposition\tAlt `\tInputModeSwitchKanaType' "$db" &&
-    [[ $(grep -caF 'Alt `' "$db") == 1 ]] &&
-    ls "$h"/.local/share/sebtype/backup/*/config1.db
-}
 # Setup leaves the icon theme alone (#278): the tray icons come with SebType's RPM, in hicolor.
 tray_icons() {
   [[ $(kreadconfig6 --file "$h/.config/kdeglobals" --group Icons --key Theme) == Fluent-dark &&
     ! -e $h/.local/share/icons/SebType && ! -e $fake/emit.log ]]
 }
+# The RPM ships ja.dict + japanese.gguf and zero libsebtype-mozc.so (#565).
+rpm_ja_data() {
+  [[ $(head -c 4 "$own/usr/share/sebtype/ja.dict") == SBJA ]] &&
+    [[ $(head -c 4 "$own/usr/share/sebtype/japanese.gguf") == GGUF ]] &&
+    [[ ! -e "$own/usr/lib64/sebtype/libsebtype-mozc.so" && ! -e "$own/usr/libexec/sebtype/mozc-keymap.tsv" ]]
+}
+check rpm-has-japanese-data-and-no-mozc rpm_ja_data
 # The RPM has every icon the add-on asks for: each state of pc/icons at every size it draws, for the tray's
 # pixmaps (#441), and as sebtype-<state> at each hicolor size, for the menu.
 rpm_icons() {
@@ -689,34 +689,33 @@ if [[ -n ${DISPLAY-} ]] && command -v fcitx5 dbus-run-session >/dev/null && pyth
 else result SKIP pill-theme "needs an X display, fcitx5, dbus-run-session and python3-gobject"
 fi
 
-# Upgrade from mozc_server (#233): a profile that SebType's last release with Mozc's own server learned in
-# (a conversion's second candidate, picked once) and a word in SebType's user dictionary still convert the
-# same in Mozc in Fcitx5's process. Both runs: a private Fcitx5 (as above) on a fourth fake account. The old
-# release's mozc_server is overlaid at the path it was built for (its watchdog checks it) and stopped after.
-old_rpm=$SEBTYPE_CACHE/sebtype-0.1.0-5.fc44.x86_64.rpm  # the last release before #233
+# Upgrade from legacy Mozc (#565): a legacy ~/.config/mozc profile with user_dictionary.db (My words),
+# config1.db (HalfWidthSpace), and mozc_learned.txt migrates once into ~/.local/share/sebtype/japanese and
+# sebtype.conf; typing nihongo, the migrated My word, and the migrated learned word works, and Forget clears
+# learned words while keeping My words.
 mozc_upgrade() {
-  local h=$fake/upgrade old=$fake/old-build p rc
-  mkdir -p "$h/.config/fcitx5" "$h/.config/mozc" "$old"
+  local h=$fake/upgrade
+  mkdir -p "$h/.config/fcitx5" "$h/.config/mozc"
+  # SebType's user dictionary as the Configurator wrote it (pc/configurator/src/mozc.rs): もふてすと → モフ試験語, a noun.
+  python3 - "$h/.config/mozc" <<'PY'
+import os, sys
+d = sys.argv[1]
+def f(n, v): return bytes([n << 3 | 2, len(v)]) + v if isinstance(v, bytes) else bytes([n << 3, v])
+entry = f(1, 'もふてすと'.encode()) + f(2, 'モフ試験語'.encode()) + f(5, 1)
+open(os.path.join(d, 'user_dictionary.db'), 'wb').write(f(2, f(1, 7) + f(3, b'SebType') + f(4, entry)))
+open(os.path.join(d, 'config1.db'), 'wb').write(bytes([47 << 3 & 0x7f | 0x80, 47 << 3 >> 7, 2]))
+open(os.path.join(d, 'mozc_learned.txt'), 'w', encoding='utf-8').write('# SebType mozc_learned 1\nきしゃ\t汽車\t1700000100\n')
+PY
   fake_run < /dev/null > /dev/null || return 1
   printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=sebtype\n\n[Groups/0/Items/0]\nName=sebtype\nLayout=\n\n[GroupOrder]\n0=Default\n' \
     > "$h/.config/fcitx5/profile"
-  # SebType's user dictionary as the Configurator writes it (pc/configurator/src/mozc.rs): もふてすと → モフ試験語, a noun.
-  python3 - "$h/.config/mozc/user_dictionary.db" <<'PY'
-import sys
-def f(n, v): return bytes([n << 3 | 2, len(v)]) + v if isinstance(v, bytes) else bytes([n << 3, v])
-entry = f(1, 'もふてすと'.encode()) + f(2, 'モフ試験語'.encode()) + f(5, 1)
-open(sys.argv[1], 'wb').write(f(2, f(1, 7) + f(3, b'SebType') + f(4, entry)))
-PY
-  rpm2cpio "$old_rpm" | (cd "$old" && cpio -idm --quiet; s=$?; cat >/dev/null; exit $s) || return 1
-  local old_fcitx=(env "FCITX_ADDON_DIRS=$old/usr/lib64/fcitx5:/usr/lib64/fcitx5" "XDG_DATA_DIRS=$old/usr/share:/usr/share"
-    bwrap --dev-bind / / --overlay-src /usr/libexec --overlay-src "$old/usr/libexec" --ro-overlay /usr/libexec)
-  type_ja() { # mode (learn: kikai, Space, Space, Return; check: kikai and mofutesuto, Space, Return), command...
-    private_bus "$h" 60 "${@:2}" python3 - "$1" "$fake/fcitx5-upgrade-$1.log" <<'PY'
+  local now
+  now=$(private_bus "$h" 60 "${own_fcitx[@]}" python3 - "$fake/fcitx5-upgrade.log" <<'PY'
 import subprocess, sys, time
 from gi.repository import Gio, GLib
 KEYS = {'space': (0x20, 65), 'Return': (0xff0d, 36)} | {c: (ord(c), 0) for c in 'abcdefghijklmnopqrstuvwxyz'}
 fcitx = subprocess.Popen(['fcitx5', '-k', '--disable=all', '--enable=dbus,dbusfrontend,keyboard,sebtype'],
-                         stdout=subprocess.DEVNULL, stderr=open(sys.argv[2], 'w'))
+                         stdout=subprocess.DEVNULL, stderr=open(sys.argv[1], 'w'))
 bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 def call(path, iface, method, sig=None, *args):
     return bus.call_sync('org.fcitx.Fcitx5', path, iface, method, GLib.Variant(sig, args) if sig else None,
@@ -737,30 +736,29 @@ def tap(name):
     for release in (False, True): call(ic, IC, 'ProcessKeyEvent', '(uuubu)', sym, code, 0, release, 0)
     end = time.time() + 0.05
     while time.time() < end: GLib.MainContext.default().iteration(False)
-def word(romaji, spaces):
+def word(romaji):
     committed.clear()
-    for k in list(romaji) + ['space'] * spaces + ['Return']: tap(k)
+    for k in list(romaji) + ['space', 'Return']: tap(k)
     print(''.join(committed))
-if sys.argv[1] == 'learn': word('kikai', 2)
-else: word('kikai', 1); word('mofutesuto', 1)
-call(*CONTROLLER, 'Exit')  # Fcitx5 saves on the way out: SYNC_DATA
+word('nihongo')
+word('kisha')
+word('mofutesuto')
+assert call('/sebtype', 'org.sebtype.Core1', 'Forget', '(s)', 'ja')[0] == ''
+word('mofutesuto')
+call(*CONTROLLER, 'Exit')
 fcitx.wait(20)
 PY
-  }
-  local learned now
-  learned=$(type_ja learn "${old_fcitx[@]}"); rc=$?
-  for p in $(pgrep -x mozc_server); do grep -qzx "HOME=$h" "/proc/$p/environ" 2>/dev/null && kill "$p"; done
-  if ((rc != 0)) || [[ -z $learned ]] || ! ls "$h/.config/mozc/segment.db"; then
-    echo "the old release learned nothing: '$learned'"; return 1
-  fi
-  now=$(type_ja check "${own_fcitx[@]}") || return 1
-  echo "picked with mozc_server: $learned; in-process now: ${now//$'\n'/, }"
-  [[ $now == "$learned"$'\n'モフ試験語 ]]
+  ) || return 1
+  echo "upgraded Japanese outputs: ${now//$'\n'/, }"
+  [[ $now == $'日本語\n汽車\nモフ試験語\nモフ試験語' ]] &&
+    [[ -f "$h/.local/share/sebtype/japanese/.mozc-migrated" ]] &&
+    ! grep -q $'^きしゃ\t汽車\t' "$h/.local/share/sebtype/japanese"/ja_learned.{tsv,wal} 2>/dev/null &&
+    [[ -f "$h/.local/share/sebtype/japanese/ja_learned.forgotten" ]] &&
+    grep -qx 'HalfWidthSpace=true' "$h/.config/sebtype/sebtype.conf"
 }
-if [[ ! -f $old_rpm ]]; then result SKIP mozc-profile-from-mozc-server "no $old_rpm (the release before #233) cached"
-elif command -v fcitx5 dbus-run-session >/dev/null && python3 -c 'from gi.repository import Gio' 2>/dev/null; then
-  check mozc-profile-from-mozc-server mozc_upgrade
-else result SKIP mozc-profile-from-mozc-server "needs fcitx5, dbus-run-session and python3-gobject"
+if command -v fcitx5 dbus-run-session >/dev/null && python3 -c 'from gi.repository import Gio' 2>/dev/null; then
+  check mozc-legacy-upgrade-migration mozc_upgrade
+else result SKIP mozc-legacy-upgrade-migration "needs fcitx5, dbus-run-session and python3-gobject"
 fi
 
 # Chinese label (#69) and SebType's Chinese data (#102): a private Fcitx5 (as above) running SebType's input method (#190) on a
@@ -1270,15 +1268,25 @@ idle_refresh()
 check('zh: after a cut-off migration, what was learned is back', LANGS['zh'][0](), learned['zh'])
 check('after a cut-off migration, nothing left to do', os.path.exists(PENDING), False)
 check('learning on after the migration', learning(True), True)
-# Forgetting 日本語 as the Configurator does (forget_mozc): Mozc restarts at once, saving and closing, then its
-# history files go; Mozc closing later (here as Fcitx5 exits) writes nothing back (#373).
-HISTORY = [os.path.join(sys.argv[2], f) for f in ('segment.db', 'boundary.db', 'cform.db', '.history.db')]
-call(*CONTROLLER, 'SetConfig', '(sv)', 'fcitx://config/addon/sebtype/mozc', GLib.Variant('s', ''))
-removed = [f for f in HISTORY if os.path.exists(f)]
-for f in removed: os.remove(f)
-check('ja: forgetting finds the history Mozc saved as it closed', bool(removed), True)
+# Forgetting 日本語 as the Configurator does (forget_mozc): Forget("ja") clears ja_learned.{tsv,wal}
+# and records ja_learned.forgotten; Fcitx5 exiting writes no forgotten entries back (#375, #565).
+JA_DIR = os.path.join(os.environ['XDG_DATA_HOME'], 'sebtype', 'japanese')
+def ja_learned_entries():
+    out = []
+    for name in ('ja_learned.tsv', 'ja_learned.wal'):
+        p = os.path.join(JA_DIR, name)
+        if os.path.exists(p):
+            for line in open(p, encoding='utf-8'):
+                s = line.strip()
+                if s and not s.startswith('#'):
+                    out.append(s)
+    return out
+check('ja: native store recorded learned history before forget', bool(ja_learned_entries()), True)
+check('ja: Forget clears native learned history', call(*SEBTYPE, 'Forget', '(s)', 'ja')[0], '')
+check('ja: learned entries gone after Forget', ja_learned_entries(), [])
+check('ja: ja_learned.forgotten written', os.path.isfile(os.path.join(JA_DIR, 'ja_learned.forgotten')), True)
 fcitx.terminate(); fcitx.wait(10)
-check('ja: forgotten history stays gone after Mozc closes', [f for f in HISTORY if os.path.exists(f)], [])
+check('ja: forgotten entries stay gone after Fcitx5 closes', ja_learned_entries(), [])
 sys.exit(0 if ok else 1)
 PY
   local rc=$? p
