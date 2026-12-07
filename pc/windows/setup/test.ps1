@@ -63,7 +63,7 @@ nobody's own input settings change, then removes the user and its profile:
    install with /TASKS="en,ja" and the same language checks, and its silent uninstall.
 -Only compare: the performance run (#54, #659): a silent install, what it put in the Start menu, then
    SebType's 中文 and 日本語 next to Weixin IME (微信输入法, #674) and the Microsoft Japanese IME, the same keys typed in
-   the TSF text field, timed per key, with their memory: one untimed word of each, then -CompareRuns runs
+   the TSF text field (in the session, TsfHost.Type, not through FreeRDP: #689), timed per key, with their memory: one untimed word of each, then -CompareRuns runs
    (default 5) of each, interleaved, each in a fresh process; 10+ minutes of mixed SebType typing
    (-SoakMinutes, default 12; 0 for none); a silent uninstall. -CompareImes picks the input methods.
    Numbers in out\compare-<ime>-r<n>.txt, which compare-table.py turns into the side-by-side table.
@@ -186,15 +186,29 @@ if ($Typing) {
     $tsf = [SebType.TsfHost]
     $tsf::StopToastHost = $true  # the throwaway test user's session: a toast left in front may be closed (#562)
     # Keys come from the Remote Desktop client (rdp-keys.py through test-tcsbackend.sh's tunnel), as a person's.
+    # The compare runs time each key, so theirs are typed here instead (TsfHost.Type, #689): over the VPN at
+    # its peak they arrived bunched. Their lone Shift taps, which switch modes and are never timed, still come
+    # from the client: Weixin IME's 中/英 ignored an injected Shift. The other checks need only the keys' order,
+    # which the tunnel keeps.
     $keys = Wait-Until 30 { try { New-Object Net.Sockets.TcpClient '127.0.0.1', 47812 } catch { $null } }
     if (-not $keys) { throw 'no key server at 127.0.0.1:47812 (rdp-keys.py, through the SSH tunnel)' }
     $kw = New-Object IO.StreamWriter $keys.GetStream(); $kw.AutoFlush = $true
     $kr = New-Object IO.StreamReader $keys.GetStream()
+    $keys.ReceiveTimeout = 60000  # a key server that never answers fails the check, not the phase's time limit
     function Keys {  # X keysym names or chords (Alt_L+grave), pressed in order
       $line = ($args | ForEach-Object { $_ }) -join ' '
       Add-Content "$out\keys-$Typing.txt" "$(Get-Date -f HH:mm:ss.fff) $line"
-      $kw.WriteLine($line); $r = $kr.ReadLine()
-      if ($r -ne 'ok') { throw "keys $line`: $r" }
+      if ($Typing -like 'compare-*' -and $line -ne 'Shift_L') { $tsf::Type($line) } else {
+        if ($Typing -like 'compare-*') { $null = $tsf::RawKeys() }
+        $deadline = (Get-Date).AddSeconds(60)
+        $kw.WriteLine($line)
+        try { $r = $kr.ReadLine() } catch [IO.IOException] { throw "keys $line`: no answer from the key server in 60 s" }
+        if ($r -ne 'ok') { throw "keys $line`: $r" }
+        # Its release seen by the hook (a0^) first: keys typed here could overtake it on the link. Within the
+        # same 60 s as the answer.
+        $left = [int][math]::Max(1, ($deadline - (Get-Date)).TotalSeconds)
+        if ($Typing -like 'compare-*' -and -not (Wait-Until $left { $tsf::RawKeys() -match 'a0\^' })) { throw "Shift_L didn't reach the session in 60 s" }
+      }
       Start-Sleep -Milliseconds 500
     }
     function TypeText($s) { Keys ($s.ToCharArray() | ForEach-Object { if ($_ -eq ' ') { 'space' } else { "$_" } }) }
@@ -340,11 +354,16 @@ if ($Typing) {
         Mem base
         Use $ime
         Out conversion_mode $tsf::Mode()  # TSF's: its low bit is 中 or かな
-        # The first key alone, given a second: a cold input method may take longer than the gap to the next key.
-        $null = $tsf::TakeTimes(); Keys $words[0].Substring(0, 1); $tsf::Settle(1000)
-        $k, $e = $tsf::TakeTimes() -split '\|'; $k = Ms $k; $e = Ms $e
+        # The first key alone, given up to 10 s to change the text: a cold input method may take longer than the
+        # gap to the next key (Weixin IME's first key in a fresh app took 2 s and more, #689).
+        # Polled with a plain sleep, not Settle, which waits up to 60 s for a stalled field: only a change within
+        # 10 s of the key's down counts.
+        $null = $tsf::TakeTimes(); Keys $words[0].Substring(0, 1)
+        $k = @(); $e = @(); $until = (Get-Date).AddSeconds(10)
+        $inTime = { @($e | Where-Object { $k.Count -and $_ -ge $k[0] -and $_ - $k[0] -le 10000 }) }
+        do { Start-Sleep -Milliseconds 100; $tk, $te = $tsf::TakeTimes() -split '\|'; $k += Ms $tk; $e += Ms $te } until ((& $inTime).Count -or (Get-Date) -gt $until)
         if ($k.Count -ne 1) { throw "the hook saw $($k.Count) keys for the first key" }
-        $fe = @($e | Where-Object { $_ -ge $k[0] } | Select-Object -First 1)
+        $fe = @(& $inTime | Select-Object -First 1)
         $first = if ($fe) { '{0:F1}' -f ($fe[0] - $k[0]) } else { -1 }
         Keys Escape; $tsf::Settle(200)
         # Weixin IME's English letter outlasts Escape: Shift, its 中/英 key, until a letter composes. That
@@ -1979,7 +1998,7 @@ try {
   Set-Content $rdp $user, $password
   Mark 'test user made, its logon written'
   # The comparison's runs and soak take longer than the other modes (#659).
-  $minutes = if ($Only -eq 'compare') { 25 + 2 * $CompareRuns * @($CompareImes -split ',').Count + $SoakMinutes } else { 50 }
+  $minutes = if ($Only -eq 'compare') { 25 + 3 * $CompareRuns * @($CompareImes -split ',').Count + $SoakMinutes } else { 50 }
   if (-not (Wait-Until ($minutes * 60) { Test-Path "$out\driver-done" })) {
     Result driver FAIL $(if (Test-Path "$out\driver-results.txt") { "the run took over $minutes minutes" } else { "no Remote Desktop logon of $user in $minutes minutes" })
   }

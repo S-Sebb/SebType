@@ -8,29 +8,29 @@ depends	device	TCSBackEnd
 depends	windows	Windows Server 2022 Datacenter 21H2 build 20348.4052
 depends	weixin	wetype_tip_x64.dll 3.0.3.11
 depends	msime	imjptip.dll 10.0.20348.3692
-measured	date	2026-11-30
-measured	harness	944e24fa75, table rules 54a12247b2 (#674's final run, 2026-11-30 14:50 UTC)
-measured	runs	COMPARE_RUNS=3
-measured	app-start-kb	72120
+measured	date	2026-12-07
+measured	harness	4ca520f9c0
+measured	runs	COMPARE_RUNS=5
+measured	app-start-kb	75044
 # row	name	version	unit	values	label
-row	zh-key-p50	1	ms	45,35.3,38.4	中文 per key p50, all passes
-row	zh-key-p95	1	ms	242.9,123.2,125.9	中文 per key p95, all passes
-row	zh-missed	1	%	50,44.5513,41.9872	中文 keys missed (no change before the next key), all passes
-row	zh-cold-p50	1	ms	60.9,50.2,46.8	中文 per key p50, cold first pass
-row	zh-cold-p95	1	ms	340.1,166.8,127	中文 per key p95, cold first pass
-row	zh-cold-missed	1	%	59.6154,41.3462,45.1923	中文 keys missed, cold first pass
-row	zh-first-key	1	ms	478.7,981.9,1123.4	中文 first key in a fresh app
-row	zh-in-app-memory	1	MB	13.0742,12.6641,13.0547	中文 in the app (private, after typing − the app's starting memory)
-row	ja-key-p50	1	ms	1,1,1	日本語 per key p50, all passes
-row	ja-key-p95	1	ms	4.1,3.3,2.6	日本語 per key p95, all passes
-row	ja-missed	1	%	9.0535,9.0535,4.11523	日本語 keys missed (no change before the next key), all passes
-row	ja-cold-p50	1	ms	1,1,1	日本語 per key p50, cold first pass
-row	ja-cold-p95	1	ms	2.2,2.4,3	日本語 per key p95, cold first pass
-row	ja-cold-missed	1	%	12.3457,7.40741,2.46914	日本語 keys missed, cold first pass
-row	ja-first-key	1	ms	48.9,50.2,48	日本語 first key in a fresh app
-row	ja-convert-p50	1	ms	14.8,18.1,11.3	日本語 conversion (Space) p50
-row	ja-convert-p95	1	ms	69.2,22.9,23.6	日本語 conversion (Space) p95
-row	ja-convert-missed	1	%	33.3333,61.9048,38.0952	日本語 conversions missed
-row	ja-in-app-memory	1	MB	9.28906,9.03906,8.96484	日本語 in the app (private, after typing − the app's starting memory)
-row	own-process-memory	1	MB	192.445,194.566,194.523	own processes (private): SebType's sebtype-server, Weixin IME's wetype_*
-row	all-languages-memory	1	MB	214.809,216.27,216.543	both languages in use: own processes and both in-app parts
+row	zh-key-p50	2	ms	10.4,25.8,33.5,5.7,8.4	中文 per key p50, all passes
+row	zh-key-p95	2	ms	59.6,86,116.3,70.8,56.3	中文 per key p95, all passes
+row	zh-missed	2	%	1.60256,15.3846,17.6282,0.961538,0.961538	中文 keys missed (no change before the next key), all passes
+row	zh-cold-p50	2	ms	35,34.6,47.7,31.9,23.1	中文 per key p50, cold first pass
+row	zh-cold-p95	2	ms	79.6,103.8,139.5,95.6,75.1	中文 per key p95, cold first pass
+row	zh-cold-missed	2	%	3.84615,20.1923,32.6923,2.88462,2.88462	中文 keys missed, cold first pass
+row	zh-first-key	2	ms	1312.3,599.1,777.6,805.3,963.7	中文 first key in a fresh app
+row	zh-in-app-memory	1	MB	11.2461,10.8477,10.6992,10.9766,10.9766	中文 in the app (private, after typing − the app's starting memory)
+row	ja-key-p50	2	ms	0.7,0.7,0.7,0.6,0.6	日本語 per key p50, all passes
+row	ja-key-p95	2	ms	5.6,4.7,4,2.3,1.7	日本語 per key p95, all passes
+row	ja-missed	2	%	0,0,0,0,0	日本語 keys missed (no change before the next key), all passes
+row	ja-cold-p50	2	ms	0.7,0.7,0.7,0.6,0.6	日本語 per key p50, cold first pass
+row	ja-cold-p95	2	ms	2.3,2.8,1.6,6.2,1.2	日本語 per key p95, cold first pass
+row	ja-cold-missed	2	%	0,0,0,0,0	日本語 keys missed, cold first pass
+row	ja-first-key	2	ms	41.8,40.6,30.8,16.3,33.9	日本語 first key in a fresh app
+row	ja-convert-p50	2	ms	7.1,7.5,7.1,7.1,7.8	日本語 conversion (Space) p50
+row	ja-convert-p95	2	ms	16.7,19.8,26,10.4,15.6	日本語 conversion (Space) p95
+row	ja-convert-missed	2	%	14.2857,14.2857,14.2857,14.2857,14.2857	日本語 conversions missed
+row	ja-in-app-memory	1	MB	6.90234,6.74219,6.77734,6.74219,6.83594	日本語 in the app (private, after typing − the app's starting memory)
+row	own-process-memory	1	MB	251.48,251.594,252.613,251.641,250.988	own processes (private): SebType's sebtype-server, Weixin IME's wetype_*
+row	all-languages-memory	1	MB	269.629,269.184,270.09,269.359,268.801	both languages in use: own processes and both in-app parts
