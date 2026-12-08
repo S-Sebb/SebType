@@ -267,7 +267,7 @@ class UpdatesTest {
     }
 
     private class FakeHost(
-        var state: Updates.SessionState? = Updates.SessionState(active = false, progress = 0f),
+        var state: Updates.SessionState? = Updates.SessionState(progress = 0f),
         var throwOnLaunch: RuntimeException? = null,
     ) : Updates.InstallHost {
         val launched = mutableListOf<Intent>()
@@ -280,13 +280,21 @@ class UpdatesTest {
         }
     }
 
+    private suspend fun waitUntil(timeoutMs: Long = 2_000L, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+        while (!condition()) {
+            if (System.nanoTime() >= deadline) break
+            delay(10L)
+        }
+    }
+
     @Test
     fun pendingUserActionLaunchesOnForegroundHostOrQueuesUntilResume() {
         val host = FakeHost()
         val confirm = Intent()
 
         // Foreground host present -> launches immediately
-        Updates.beginCommit(42, host::sessionState, host::abandonSession)
+        Updates.beginCommit(42, host::sessionState)
         Updates.onInstallerResult(
             sessionId = 42,
             resultStatus = PackageInstaller.STATUS_PENDING_USER_ACTION,
@@ -304,7 +312,7 @@ class UpdatesTest {
         Updates.resetForTest()
         val pausedHost = FakeHost()
         val queuedConfirm = Intent()
-        Updates.beginCommit(77, pausedHost::sessionState, pausedHost::abandonSession)
+        Updates.beginCommit(77, pausedHost::sessionState)
         Updates.onInstallerResult(
             sessionId = 77,
             resultStatus = PackageInstaller.STATUS_PENDING_USER_ACTION,
@@ -326,7 +334,7 @@ class UpdatesTest {
     @Test
     fun pendingUserActionFailureOrMissingIntentAbandonsAndReportsError() {
         val failingHost = FakeHost(throwOnLaunch = SecurityException("blocked"))
-        Updates.beginCommit(11, failingHost::sessionState, failingHost::abandonSession)
+        Updates.beginCommit(11, failingHost::sessionState)
         Updates.onInstallerResult(
             sessionId = 11,
             resultStatus = PackageInstaller.STATUS_PENDING_USER_ACTION,
@@ -341,7 +349,7 @@ class UpdatesTest {
 
         Updates.resetForTest()
         val missingIntentHost = FakeHost()
-        Updates.beginCommit(12, missingIntentHost::sessionState, missingIntentHost::abandonSession)
+        Updates.beginCommit(12, missingIntentHost::sessionState)
         Updates.onInstallerResult(
             sessionId = 12,
             resultStatus = PackageInstaller.STATUS_PENDING_USER_ACTION,
@@ -358,7 +366,7 @@ class UpdatesTest {
     @Test
     fun staleSessionRecoversOnResumeAndIgnoresOldSessionCallbacks() {
         val host = FakeHost()
-        Updates.beginCommit(50, host::sessionState, host::abandonSession)
+        Updates.beginCommit(50, host::sessionState)
         Updates.onInstallerResult(
             sessionId = 50,
             resultStatus = PackageInstaller.STATUS_PENDING_USER_ACTION,
@@ -388,7 +396,7 @@ class UpdatesTest {
         // Queued confirmation whose session already expired before resume -> resets without launching
         Updates.resetForTest()
         val expiredHost = FakeHost(state = null)
-        Updates.beginCommit(51, expiredHost::sessionState, expiredHost::abandonSession)
+        Updates.beginCommit(51, expiredHost::sessionState)
         Updates.onInstallerResult(
             sessionId = 51,
             resultStatus = PackageInstaller.STATUS_PENDING_USER_ACTION,
@@ -404,27 +412,27 @@ class UpdatesTest {
     }
 
     @Test
-    fun stalledOrphanedSessionsRecoverViaWatchdog() = runBlocking {
+    fun stalledWatchdogsResetUiWithoutAbandoningApprovedSession() = runBlocking {
         Updates.commitTimeoutMs = 30L
         Updates.launchTimeoutMs = 30L
         Updates.reconcilePollMs = 20L
         Updates.resumeStallTimeoutMs = 60L
         Updates.installTimeoutMs = 200L
 
-        // 1. Commit never receives STATUS_PENDING_USER_ACTION and session sits inactive -> fails and abandons
-        val commitHost = FakeHost(state = Updates.SessionState(active = false, progress = 0f))
-        Updates.beginCommit(91, commitHost::sessionState, commitHost::abandonSession)
-        delay(120L)
+        // 1. Commit never receives STATUS_PENDING_USER_ACTION -> resets UI to Failed without abandoning
+        val commitHost = FakeHost(state = Updates.SessionState(progress = 0f))
+        Updates.beginCommit(91, commitHost::sessionState)
+        waitUntil { Updates.status.value is Updates.Status.Failed }
         assertEquals(Updates.Status.Failed(R.string.update_install_failed_generic), Updates.status.value)
-        assertEquals(listOf(91), commitHost.abandoned)
+        assertTrue("timeout must not abandon session", commitHost.abandoned.isEmpty())
 
-        // 2. Prompt launched and resumed with an orphaned inactive session -> resets to Idle and abandons
+        // 2. Prompt launched and resumed with stalled progress -> resets UI to Idle without abandoning
         Updates.resetForTest()
         Updates.reconcilePollMs = 20L
         Updates.resumeStallTimeoutMs = 60L
         Updates.installTimeoutMs = 200L
-        val orphanHost = FakeHost(state = Updates.SessionState(active = false, progress = 0f))
-        Updates.beginCommit(92, orphanHost::sessionState, orphanHost::abandonSession)
+        val orphanHost = FakeHost(state = Updates.SessionState(progress = 0f))
+        Updates.beginCommit(92, orphanHost::sessionState)
         Updates.onInstallerResult(
             sessionId = 92,
             resultStatus = PackageInstaller.STATUS_PENDING_USER_ACTION,
@@ -435,8 +443,45 @@ class UpdatesTest {
             abandon = orphanHost::abandonSession,
         )
         Updates.reconcileInstalling(orphanHost)
-        delay(140L)
+        waitUntil { Updates.status.value == Updates.Status.Idle }
         assertEquals(Updates.Status.Idle, Updates.status.value)
-        assertEquals(listOf(92), orphanHost.abandoned)
+        assertTrue("timeout must not abandon session", orphanHost.abandoned.isEmpty())
+    }
+
+    @Test
+    fun commitWatchdogDoesNotClobberConfirmationArrivingDuringSessionQuery() = runBlocking {
+        Updates.commitTimeoutMs = 20L
+        val queryEntered = CountDownLatch(1)
+        val allowQueryReturn = CountDownLatch(1)
+        val host = FakeHost(state = Updates.SessionState(progress = 0f))
+
+        Updates.beginCommit(93) {
+            queryEntered.countDown()
+            allowQueryReturn.await()
+            Updates.SessionState(progress = 0f)
+        }
+        queryEntered.await()
+        // Confirmation arrives while watchCommit is mid-query outside installLock
+        Updates.onInstallerResult(
+            sessionId = 93,
+            resultStatus = PackageInstaller.STATUS_PENDING_USER_ACTION,
+            confirmIntent = Intent(),
+            message = "",
+            foregroundHost = host,
+            sessionState = host::sessionState,
+            abandon = host::abandonSession,
+        )
+        allowQueryReturn.countDown()
+        delay(60L)
+        assertEquals(Updates.Status.Installing, Updates.status.value)
+        assertEquals(1, host.launched.size)
+        assertTrue(host.abandoned.isEmpty())
+    }
+
+    @Test
+    fun olderFetchGenerationCannotOverwriteNewerAppliedRelease() {
+        assertTrue(Updates.shouldApplyGeneration(2L))
+        assertFalse(Updates.shouldApplyGeneration(1L))
+        assertTrue(Updates.shouldApplyGeneration(3L))
     }
 }
