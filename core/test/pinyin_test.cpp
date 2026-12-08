@@ -1868,11 +1868,12 @@ TEST(PinyinLatticeTest, LearnedPrefixNoPoisonSyntheticCapAndSingleCharSurfacing)
   EXPECT_EQ(shuixing[0].preedit, "shui xing");
   EXPECT_EQ(shuixing[1].text, "水星");
   EXPECT_EQ(shuixing[2].text, "水性");
-  for (const auto &c : shuixing) {
-    EXPECT_NE(c.text, "水洗那个");
-    EXPECT_NE(c.text, "水洗哪个");
-    EXPECT_NE(c.text, "水洗你跟");
-    EXPECT_NE(c.preedit, "shui xi n g");
+  // Neither the head words nor the surfaced prefixes contain the poisoned split
+  for (size_t i = 0; i < std::min<size_t>(shuixing.size(), 6u); ++i) {
+    EXPECT_NE(shuixing[i].text, "水洗那个");
+    EXPECT_NE(shuixing[i].text, "水洗哪个");
+    EXPECT_NE(shuixing[i].text, "水洗你跟");
+    EXPECT_NE(shuixing[i].preedit, "shui xi n g");
   }
 
   // 3. Learned prefix "身" does NOT poison "shenji" with synthetic "身及"/"身即"/"身级" (#759)
@@ -1882,26 +1883,27 @@ TEST(PinyinLatticeTest, LearnedPrefixNoPoisonSyntheticCapAndSingleCharSurfacing)
   EXPECT_EQ(shenji[1].text, "神级");
   EXPECT_EQ(shenji[2].text, "神迹");
   EXPECT_EQ(shenji[3].text, "神技");
-  for (const auto &c : shenji) {
-    EXPECT_NE(c.text, "身及");
-    EXPECT_NE(c.text, "身即");
-    EXPECT_NE(c.text, "身级");
-  }
   // Learned "身" surfaces immediately as the first single-char prefix right after the real words
   EXPECT_EQ(shenji[4].text, "身");
   EXPECT_LT(shenji[4].rawEnd, 6u);
+  for (size_t i = 0; i < std::min<size_t>(shenji.size(), 8u); ++i) {
+    EXPECT_NE(shenji[i].text, "身及");
+    EXPECT_NE(shenji[i].text, "身即");
+    EXPECT_NE(shenji[i].text, "身级");
+  }
 
-  // 4. Synthetic multi-arc spam capped & single characters surfaced on jintian & shiji (#760)
-  auto jintian = lattice.decode("jintian", nullptr, 12, false);
-  ASSERT_GE(jintian.size(), 4u);
+  // 4. Synthetic multi-arc spam deferred behind single chars on jintian & shiji (#760)
+  auto jintian = lattice.decode("jintian", nullptr, 20, false);
+  ASSERT_GE(jintian.size(), 6u);
   EXPECT_EQ(jintian[0].text, "今天");
   auto jinPos = std::ranges::find_if(jintian, [](const DecodedCandidate &c) { return c.text == "今"; });
+  auto jinEnd = std::ranges::find_if(jintian, [](const DecodedCandidate &c) { return c.text == "仅"; });
   ASSERT_NE(jinPos, jintian.end());
+  ASSERT_NE(jinEnd, jintian.end());
   EXPECT_LE(jinPos - jintian.begin(), 3);
-  for (const auto &c : jintian) {
-    EXPECT_NE(c.text, "金天");
-    EXPECT_NE(c.text, "进天");
-    EXPECT_NE(c.text, "近天");
+  for (const char *synth : {"金天", "进天", "近天"}) {
+    auto it = std::ranges::find_if(jintian, [&](const DecodedCandidate &c) { return c.text == synth; });
+    EXPECT_TRUE(it == jintian.end() || it > jinEnd) << synth << " cut ahead of single chars";
   }
 
   auto shiji = lattice.decode("shiji", nullptr, 25, false);
@@ -1927,8 +1929,12 @@ TEST(PinyinLatticeTest, LearnedPrefixNoPoisonSyntheticCapAndSingleCharSurfacing)
   auto ang = lattice.decode("ang", nullptr, 12, false);
   auto angChar = std::ranges::find_if(ang, [](const DecodedCandidate &c) { return c.text == "肮"; });
   auto anGuo = std::ranges::find_if(ang, [](const DecodedCandidate &c) { return c.text == "安国"; });
+  auto anPrefix = std::ranges::find_if(ang, [](const DecodedCandidate &c) { return c.text == "安"; });
   ASSERT_NE(angChar, ang.end());
   EXPECT_TRUE(anGuo == ang.end() || angChar < anGuo);
+  // Split-prefix candidate "安" is preserved in deep paging behind single-syllable "ang" readings
+  ASSERT_NE(anPrefix, ang.end());
+  EXPECT_GT(anPrefix, angChar);
 
   // 6. PinyinEngine::preeditFor(index) returns the exact preedit for a non-zero full-span candidate
   TempDir tmp("preedit_for");
@@ -2012,12 +2018,29 @@ TEST(PinyinLatticeTest, RealDictLearnedPrefixAndSingleCharSurfacing) {
   EXPECT_LE(diIt - de.begin(), 4);
   EXPECT_TRUE(diErIt == de.end() || diIt < diErIt);
 
-  auto ang = lattice.decode("ang", nullptr, 15, false);
+  auto ang = lattice.decode("ang", nullptr, 60, false);
   auto angIt = std::ranges::find_if(ang, [](const DecodedCandidate &c) { return c.text == "肮"; });
   auto anGuoIt = std::ranges::find_if(ang, [](const DecodedCandidate &c) { return c.text == "安国"; });
+  auto anPrefixIt = std::ranges::find_if(ang, [](const DecodedCandidate &c) { return c.text == "安"; });
   ASSERT_NE(angIt, ang.end());
   EXPECT_LE(angIt - ang.begin(), 4);
   EXPECT_TRUE(anGuoIt == ang.end() || angIt < anGuoIt);
+  ASSERT_NE(anPrefixIt, ang.end());
+  EXPECT_GT(anPrefixIt, angIt);
+
+  // Explicit syllable separators that look like a single syllable when quotes are stripped (pi'an, xi'ang)
+  // must never be misclassified as single syllables or produce empty candidate lists.
+  auto pian = lattice.decode("pi'an", nullptr, 30, false);
+  ASSERT_GE(pian.size(), 10u);
+  EXPECT_EQ(pian[0].preedit, "pi an");
+
+  auto xiang = lattice.decode("xi'ang", nullptr, 30, false);
+  ASSERT_GE(xiang.size(), 10u);
+  EXPECT_EQ(xiang[0].preedit, "xi ang");
+
+  // Deep paging still preserves deferred multi-syllable composed alternatives (e.g. nihaoma -> 你好嘛).
+  auto nihaoma = lattice.decode("nihaoma", nullptr, 40, false);
+  EXPECT_TRUE(std::ranges::any_of(nihaoma, [](const DecodedCandidate &c) { return c.text == "你好嘛"; }));
 }
 
 // --- 9-key (T9 / 九宫格) Pinyin Engine & Syllable-Prefix Sidebar Tests (#739) ---

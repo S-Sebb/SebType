@@ -782,7 +782,7 @@ class Chinese final : public Engine {
     if (!misread.empty()) {
       const size_t n = syllables(rime_->preedit().text());
       for (int i = 0; i < int(rime.size()) && i < misreadAfter; i++)
-        if (wholeInput(rime[i].text, n)) after = i;
+        if (!rime[i].partial && wholeInput(rime[i].text, n)) after = i;
     }
     const auto addMisread = [&] {
       for (auto &m : misread) items.push_back(std::move(m));
@@ -953,8 +953,8 @@ class Chinese final : public Engine {
           const int fetch = std::max({13, paths_.dumpScoreCount, 2 * d.pageSize});
           const auto base = rime_->candidates(fetch);
           for (size_t i = 0; i < base.size(); i++)
-            d.rime.push_back({static_cast<int>(i), base[i].text, base[i].text, wholeInput(base[i].text, n),
-                              base[i].learned, base[i].sentence});
+            d.rime.push_back({static_cast<int>(i), base[i].text, base[i].text,
+                              !base[i].partial && wholeInput(base[i].text, n), base[i].learned, base[i].sentence});
           paths_.onDump(d);
         }
         return;
@@ -967,14 +967,15 @@ class Chinese final : public Engine {
         const auto cps = codePoints(c.text);
         return !cps.empty() && std::ranges::all_of(cps, han);
       };
+      const auto isWhole = [&](const Candidate &c) {
+        return job.nineKey ? isNineKeyWhole(c) : (!c.partial && wholeInput(c.text, n));
+      };
       for (size_t i = 0; i < rime.size(); i++)
-        if (job.nineKey ? isNineKeyWhole(rime[i]) : wholeInput(rime[i].text, n))
-          job.rime.push_back(rime[i].text), job.rimeIndex.push_back(int(i));
-      job.word = !rime.empty() && !rime[0].sentence &&
-                 (job.nineKey ? isNineKeyWhole(rime[0]) : wholeInput(rime[0].text, n));
+        if (isWhole(rime[i])) job.rime.push_back(rime[i].text), job.rimeIndex.push_back(int(i));
+      job.word = !rime.empty() && !rime[0].sentence && isWhole(rime[0]);
       job.hasWholeWord = !job.nineKey && n >= 2 &&
                          std::ranges::any_of(rime, [&](const Candidate &c) {
-                           return !c.sentence && wholeInput(c.text, n);
+                           return !c.sentence && !c.partial && wholeInput(c.text, n);
                          });
       if (!job.nineKey && rime_->corrects()) {
         job.pageSize = rime_->pageSize();
@@ -987,7 +988,7 @@ class Chinese final : public Engine {
         const int fetch = std::max({13, paths_.dumpScoreCount, 2 * job.pageSize});
         const auto full = rime_->candidates(fetch);
         for (size_t i = 0; i < full.size(); i++)
-          job.dumpRime.push_back({static_cast<int>(i), full[i].text, full[i].text, wholeInput(full[i].text, n),
+          job.dumpRime.push_back({static_cast<int>(i), full[i].text, full[i].text, isWhole(full[i]),
                                   full[i].learned, full[i].sentence});
       }
     } else if (!text || !paths_.nextWords || (!context_.empty() && context_.back() == '\n')) {
@@ -1201,7 +1202,7 @@ class Chinese final : public Engine {
     if (dump) {
       dump->ranked = true;
       dump->alone = alone;
-      dump->word = guardMisread;
+      dump->word = job.word;
       dump->syllables = static_cast<int>(job.syllables.size());
       dump->letters = static_cast<int>(letters.size());
       dump->pageSize = job.pageSize;

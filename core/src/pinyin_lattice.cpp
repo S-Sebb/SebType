@@ -625,9 +625,14 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
   }
 
   const std::string compact = stripQuotes(input);
-  const uint16_t exactSingleSylId = dict_->findSyllable(compact);
-  const bool isCommonSingleSyl =
-      exactSingleSylId != 0 && exactSingleSylId < sylBestUnigram_.size() && sylBestUnigram_[exactSingleSylId] > -12.0f;
+  bool isCommonSingleSyl = false;
+  for (const auto &sa : sylDag[start0]) {
+    if (sa.kind == kArcExact && sa.nextPos == n && sa.sylId < sylBestUnigram_.size() &&
+        sylBestUnigram_[sa.sylId] > -12.0f) {
+      isCommonSingleSyl = true;
+      break;
+    }
+  }
 
   // Helper to append a word arc avoiding exact duplicates at same (start, end, text)
   auto addArc = [&](size_t pos, WordArc arc) {
@@ -1331,9 +1336,14 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
   }
 
   const std::string compact = stripQuotes(activeInput);
-  const uint16_t singleSylId = dict_->findSyllable(compact);
-  const bool isCommonSingleSyl =
-      singleSylId != 0 && singleSylId < sylBestUnigram_.size() && sylBestUnigram_[singleSylId] > -12.0f;
+  bool isCommonSingleSyl = false;
+  for (const auto &sa : dag1[start0]) {
+    if (sa.kind == kArcExact && sa.nextPos == n && sa.sylId < sylBestUnigram_.size() &&
+        sylBestUnigram_[sa.sylId] > -12.0f) {
+      isCommonSingleSyl = true;
+      break;
+    }
+  }
 
   // Collect all full-span single-word arcs from lattice1[start0] sorted by arc score.
   std::vector<const WordArc *> fullArcs;
@@ -1415,8 +1425,6 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     return deepFullCache;
   };
 
-  size_t deferredSentFrom = full.size();
-
   if (isCommonSingleSyl) {
     // On a common exact single syllable (e.g. "de", "ang"), emit common single-character readings first
     // so multi-char abbreviations ("第二"/"点儿") and partial-last compounds ("安国"/"鞍钢") never cut
@@ -1462,10 +1470,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       size_t sentEmitted = 0;
       for (size_t i = 0; i < full.size(); ++i) {
         if (full[i].sentence) {
-          if (sentEmitted >= headSent) {
-            if (topSyls >= 4 && deferredSentFrom == full.size()) deferredSentFrom = i;
-            continue;
-          }
+          if (sentEmitted >= headSent) continue;
           ++sentEmitted;
         }
         pushUnique(full[i]);
@@ -1509,8 +1514,9 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
 
   // Compute split-aligned prefix candidates once so common prefixes/single characters surface immediately
   // after high-confidence full-span words (never buried behind dozens of deepFull/deepAbbr tail words, #760).
+  // Always populate aligned/unaligned even on single syllables so Tier 4 preserves split prefixes in deep paging.
   std::vector<const WordArc *> aligned, unaligned;
-  if (!out.empty() && !isCommonSingleSyl) {
+  if (!out.empty()) {
     std::unordered_set<size_t> topEnds;
     size_t curPos = start0;
     const std::string &topPre = out[0].preedit;
@@ -1537,8 +1543,9 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     std::sort(aligned.begin(), aligned.end(), byLenScore);
     std::sort(unaligned.begin(), unaligned.end(), byLenScore);
 
-    // Tier 2: bring top aligned prefix & single-character candidates forward ahead of deepFull/deepAbbr tail.
-    if (static_cast<int>(out.size()) < maxCandidates && !aligned.empty()) {
+    // Tier 2: bring top aligned prefix & single-character candidates forward ahead of deepFull/deepAbbr tail
+    // (on common single syllables, keep split prefixes in Tier 4 behind everyday single-character readings).
+    if (!isCommonSingleSyl && static_cast<int>(out.size()) < maxCandidates && !aligned.empty()) {
       const bool hasMultiPrefix = std::ranges::any_of(aligned, [](const WordArc *a) { return a->sylCount > 1; });
       const size_t multiCap = hasMultiPrefix ? 4u : 0u;
       size_t multiAdded = 0, totalAdded = 0;
@@ -1632,7 +1639,8 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     }
   }
 
-  // Tier 4: Remaining aligned & unaligned prefix candidates, plus deferred multi-word sentence alternatives (4+ syls).
+  // Tier 4: Remaining aligned & unaligned prefix candidates, plus any deferred full-span candidates
+  // (lower-ranked composed sentences and Pass 2 corrections) so deep paging preserves every candidate.
   if (static_cast<int>(out.size()) < maxCandidates) {
     for (const WordArc *a : aligned) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
@@ -1644,9 +1652,9 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       pushUnique({a->text, {}, a->preedit, a->canonicalCode, a->nextPos, a->unigram - a->extraCost + a->userBonus,
                   a->learned, false, a->exactFull, false, false});
     }
-    for (size_t i = deferredSentFrom; i < full.size(); ++i) {
+    for (const auto &c : full) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
-      pushUnique(full[i]);
+      pushUnique(c);
     }
   }
 

@@ -2071,7 +2071,8 @@ struct ChineseTest : testing::Test {
 
   void SetUp() override { start(); }
   // pc: as the PCs' hosts set it up (#495), with no next words and no field text.
-  void start(std::chrono::milliseconds delay = {}, std::function<void(FakeRime &)> setUp = {}, bool pc = false) {
+  void start(std::chrono::milliseconds delay = {}, std::function<void(FakeRime &)> setUp = {}, bool pc = false,
+             std::function<void(ChineseModelPaths &)> setPaths = {}) {
     zh.reset();
     auto r = std::make_unique<FakeRime>();
     if (setUp) setUp(*r);
@@ -2097,6 +2098,7 @@ struct ChineseTest : testing::Test {
     ChineseModelPaths paths{model, ZH_OPENCC, 1, delay};
     paths.readings = readings;
     paths.nextWords = paths.fieldText = !pc;
+    if (setPaths) setPaths(paths);
     zh = withChineseModel(std::move(r), paths, [this] {
       std::lock_guard g(mutex);
       readies++;
@@ -3073,5 +3075,34 @@ TEST_F(ChineseTest, PreeditMatchesPromotedTopCandidate) {
   ASSERT_FALSE(l.empty());
   EXPECT_NE(l[0], "水洗那个");
   EXPECT_EQ(zh->preedit().text(), "shui xing");
+}
+
+// #759: A multi-char selectable prefix (partial == true, e.g. "比奥" covering "biao" on "biaole")
+// must NOT count as a whole-input word, enter LM scoring, or enable the misread guard.
+TEST_F(ChineseTest, PartialPrefixWithSameHanCountNeverTriggersWholeWordGuard) {
+  ChineseRankDump lastDump;
+  start(
+      {},
+      [](FakeRime &r) {
+        r.words["biao"] = {"比奥", "表"};
+        r.words["le"] = {"了"};
+        r.full["biaole"] = "表了";
+        r.spelled["biaole"] = "biao le";
+      },
+      false,
+      [&](ChineseModelPaths &p) {
+        p.onDump = [&](const ChineseRankDump &d) { lastDump = d; };
+      });
+  zh->setContext("", "", false);
+  typeAndWait("biaole");
+  ASSERT_TRUE(lastDump.ranked);
+  EXPECT_FALSE(lastDump.word);
+  auto biAo = std::ranges::find_if(lastDump.rime, [](const auto &c) { return c.text == "比奥"; });
+  ASSERT_NE(biAo, lastDump.rime.end());
+  EXPECT_FALSE(biAo->whole);
+  EXPECT_FALSE(biAo->scored);
+  for (const auto &g : lastDump.generated) {
+    EXPECT_FALSE(g.misread) << "partial prefix 比奥 enabled misread guard for " << g.text;
+  }
 }
 #endif
