@@ -293,7 +293,8 @@ class UpdatesTest {
         val host = FakeHost()
         val confirm = Intent()
 
-        // Foreground host present -> launches immediately
+        // Foreground host present -> launches immediately without posting a queued-prompt notification
+        var queuedNotifications = 0
         Updates.beginCommit(42, host::sessionState)
         Updates.onInstallerResult(
             sessionId = 42,
@@ -303,12 +304,14 @@ class UpdatesTest {
             foregroundHost = host,
             sessionState = host::sessionState,
             abandon = host::abandonSession,
+            onPromptQueued = { queuedNotifications++ },
         )
         assertEquals(1, host.launched.size)
         assertSame(confirm, host.launched.single())
+        assertEquals(0, queuedNotifications)
         assertEquals(Updates.Status.Installing, Updates.status.value)
 
-        // Paused (no foreground host) -> queues confirmation and launches on resume when session is still alive
+        // Paused (no foreground host) -> queues confirmation, notifies user, and launches on resume when session is still alive
         Updates.resetForTest()
         val pausedHost = FakeHost()
         val queuedConfirm = Intent()
@@ -321,8 +324,10 @@ class UpdatesTest {
             foregroundHost = null,
             sessionState = pausedHost::sessionState,
             abandon = pausedHost::abandonSession,
+            onPromptQueued = { queuedNotifications++ },
         )
         assertTrue(pausedHost.launched.isEmpty())
+        assertEquals(1, queuedNotifications)
         assertEquals(Updates.Status.Installing, Updates.status.value)
 
         Updates.reconcileInstalling(pausedHost)
@@ -483,5 +488,140 @@ class UpdatesTest {
         assertTrue(Updates.shouldApplyGeneration(2L))
         assertFalse(Updates.shouldApplyGeneration(1L))
         assertTrue(Updates.shouldApplyGeneration(3L))
+    }
+
+    @Test
+    fun latePendingUserActionAfterCommitTimeoutIsStillAcceptedForLastSession() = runBlocking {
+        Updates.commitTimeoutMs = 20L
+        val host = FakeHost(state = Updates.SessionState(progress = 0f))
+        Updates.beginCommit(94, host::sessionState)
+        waitUntil { Updates.status.value is Updates.Status.Failed }
+        assertEquals(Updates.Status.Failed(R.string.update_install_failed_generic), Updates.status.value)
+
+        // Late prompt arrives for session 94 while no newer install started -> still launches
+        val lateConfirm = Intent()
+        Updates.onInstallerResult(
+            sessionId = 94,
+            resultStatus = PackageInstaller.STATUS_PENDING_USER_ACTION,
+            confirmIntent = lateConfirm,
+            message = "",
+            foregroundHost = host,
+            sessionState = host::sessionState,
+            abandon = host::abandonSession,
+        )
+        assertEquals(Updates.Status.Installing, Updates.status.value)
+        assertEquals(1, host.launched.size)
+        assertSame(lateConfirm, host.launched.single())
+
+        // If a newer download already started, a late prompt for an old session is ignored
+        Updates.resetForTest()
+        Updates.commitTimeoutMs = 20L
+        val host2 = FakeHost(state = Updates.SessionState(progress = 0f))
+        Updates.beginCommit(95, host2::sessionState)
+        waitUntil { Updates.status.value is Updates.Status.Failed }
+        Updates.status.value = Updates.Status.Downloading(10)
+        Updates.onInstallerResult(
+            sessionId = 95,
+            resultStatus = PackageInstaller.STATUS_PENDING_USER_ACTION,
+            confirmIntent = Intent(),
+            message = "",
+            foregroundHost = host2,
+            sessionState = host2::sessionState,
+            abandon = host2::abandonSession,
+        )
+        assertTrue(host2.launched.isEmpty())
+        assertEquals(Updates.Status.Downloading(10), Updates.status.value)
+    }
+
+    @Test
+    fun unpausedLaunchWatchdogRecoversAfterOneProgressTickThenStall() = runBlocking {
+        Updates.reconcilePollMs = 15L
+        Updates.launchTimeoutMs = 45L
+        Updates.installTimeoutMs = 300L
+
+        var polls = 0
+        val host = FakeHost()
+        Updates.beginCommit(96) { Updates.SessionState(progress = 0f) }
+        Updates.onInstallerResult(
+            sessionId = 96,
+            resultStatus = PackageInstaller.STATUS_PENDING_USER_ACTION,
+            confirmIntent = Intent(),
+            message = "",
+            foregroundHost = host,
+            sessionState = {
+                polls++
+                // Ticks once from 0f -> 0.5f, then stalls permanently
+                Updates.SessionState(progress = if (polls <= 1) 0f else 0.5f)
+            },
+            abandon = host::abandonSession,
+        )
+        waitUntil { Updates.status.value is Updates.Status.Failed }
+        assertEquals(Updates.Status.Failed(R.string.update_install_failed_generic), Updates.status.value)
+        assertTrue("timeout must not abandon session", host.abandoned.isEmpty())
+    }
+
+    @Test
+    fun manualCheckClearsCheckingStatusWhenSupersededByNewerDailyCheck() {
+        val newer = Updates.Release("0.4.1", "https://example.invalid/0.4.1.apk")
+        val older = Updates.Release("0.4.0", "https://example.invalid/0.4.0.apk")
+        var persisted: Updates.Release? = null
+
+        // Manual check (gen 1) starts; daily check (gen 2) finishes first and applies 0.4.1
+        Updates.status.value = Updates.Status.Checking
+        assertTrue(Updates.completeCheckGeneration(2L, notify = true, release = newer) {
+            persisted = it
+            Updates.available.value = it
+        })
+        assertEquals(newer, persisted)
+        assertEquals(Updates.Status.Checking, Updates.status.value)
+
+        // Superseded manual check (gen 1) succeeds with stale 0.4.0 -> must not overwrite 0.4.1, must clear Checking
+        assertFalse(Updates.completeCheckGeneration(1L, notify = false, release = older) {
+            persisted = it
+            Updates.available.value = it
+        })
+        assertEquals(newer, persisted)
+        assertEquals(Updates.Status.Idle, Updates.status.value)
+
+        // Superseded manual check (gen 1) failing when newer daily check found UpToDate -> clears Checking to UpToDate
+        Updates.resetForTest()
+        Updates.status.value = Updates.Status.Checking
+        assertTrue(Updates.completeCheckGeneration(2L, notify = true, release = null) {
+            Updates.available.value = it
+        })
+        Updates.failCheckGeneration(1L, notify = false)
+        assertEquals(Updates.Status.UpToDate, Updates.status.value)
+    }
+
+    @Test
+    fun backgroundRefreshSkipsNetworkWhenAutoCheckIsDisabled() = runBlocking {
+        var fetchCount = 0
+        var resolvedCount = 0
+        val skipped = Updates.runBackgroundRefresh(
+            autoCheckEnabled = { false },
+            fetch = {
+                fetchCount++
+                latest("v0.4.1", "SebType-0.4.1-arm64-v8a.apk")
+            },
+            versionName = "0.3.1",
+            onResolved = { _, _ -> resolvedCount++ },
+        )
+        assertFalse(skipped)
+        assertEquals(0, fetchCount)
+        assertEquals(0, resolvedCount)
+
+        var resolvedRelease: Updates.Release? = null
+        val ran = Updates.runBackgroundRefresh(
+            autoCheckEnabled = { true },
+            fetch = {
+                fetchCount++
+                latest("v0.4.1", "SebType-0.4.1-arm64-v8a.apk")
+            },
+            versionName = "0.3.1",
+            onResolved = { _, r -> resolvedRelease = r },
+        )
+        assertTrue(ran)
+        assertEquals(1, fetchCount)
+        assertEquals("0.4.1", resolvedRelease?.version)
     }
 }
