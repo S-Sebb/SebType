@@ -1,12 +1,17 @@
 package dev.sebb.sebtype
 
+import android.content.Intent
+import android.content.pm.PackageInstaller
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -15,6 +20,10 @@ import java.io.IOException
 import java.util.concurrent.CountDownLatch
 
 class UpdatesTest {
+    @After
+    fun tearDown() {
+        Updates.resetForTest()
+    }
     /** GitHub's latest release as its API answers, cut to what the check reads */
     private fun latest(tag: String, vararg assets: String, body: Any? = null): String {
         val o = JSONObject()
@@ -171,5 +180,263 @@ class UpdatesTest {
 
         assertEquals(emptyList<Updates.NoteLine>(), Updates.parseNotes(null))
         assertEquals(emptyList<Updates.NoteLine>(), Updates.parseNotes("   \n  "))
+    }
+
+    @Test
+    fun parseNotesHandlesInlineCodeWithBoldAndEdgeCases() {
+        val md = """
+            ### Fixed
+            - Use `Updates.install()` to refresh `/releases/latest`.
+            - **Fix `PackageInstaller` hang** on Android 15.
+            - Literal `a ** b` stays code, and **bold with `**` inside** works.
+            - Keeps `unclosed code as plain text.
+            - Ignores `` empty ticks as plain text.
+            - `<script>alert(1)</script>` stays plain text in code.
+        """.trimIndent()
+
+        assertEquals(
+            listOf(
+                Updates.NoteLine.Heading("Fixed"),
+                Updates.NoteLine.Bullet(listOf(
+                    Updates.NoteSpan("Use "),
+                    Updates.NoteSpan("Updates.install()", code = true),
+                    Updates.NoteSpan(" to refresh "),
+                    Updates.NoteSpan("/releases/latest", code = true),
+                    Updates.NoteSpan("."),
+                )),
+                Updates.NoteLine.Bullet(listOf(
+                    Updates.NoteSpan("Fix ", bold = true),
+                    Updates.NoteSpan("PackageInstaller", bold = true, code = true),
+                    Updates.NoteSpan(" hang", bold = true),
+                    Updates.NoteSpan(" on Android 15."),
+                )),
+                Updates.NoteLine.Bullet(listOf(
+                    Updates.NoteSpan("Literal "),
+                    Updates.NoteSpan("a ** b", code = true),
+                    Updates.NoteSpan(" stays code, and "),
+                    Updates.NoteSpan("bold with ", bold = true),
+                    Updates.NoteSpan("**", bold = true, code = true),
+                    Updates.NoteSpan(" inside", bold = true),
+                    Updates.NoteSpan(" works."),
+                )),
+                Updates.NoteLine.Bullet(listOf(
+                    Updates.NoteSpan("Keeps `unclosed code as plain text."),
+                )),
+                Updates.NoteLine.Bullet(listOf(
+                    Updates.NoteSpan("Ignores `` empty ticks as plain text."),
+                )),
+                Updates.NoteLine.Bullet(listOf(
+                    Updates.NoteSpan("<script>alert(1)</script>", code = true),
+                    Updates.NoteSpan(" stays plain text in code."),
+                )),
+            ),
+            Updates.parseNotes(md),
+        )
+    }
+
+    @Test
+    fun resolveForInstallRefreshesStaleCachedReleaseBeforeDownload() = runBlocking {
+        var persisted: Updates.Release? = Updates.Release("0.4.0", "https://example.invalid/0.4.0.apk", "old notes")
+        val freshJson = latest("v0.4.1", "SebType-0.4.1-arm64-v8a.apk", body = "### Fixed\n- New notes.")
+        val result = Updates.resolveForInstall({ freshJson }, "0.3.1") { persisted = it }
+        val expected = Updates.Release(
+            "0.4.1",
+            "https://github.com/S-Sebb/SebType/releases/download/v0.4.1/SebType-0.4.1-arm64-v8a.apk",
+            "### Fixed\n- New notes.",
+        )
+        assertEquals(Updates.InstallRefresh.Ready(expected), result)
+        assertEquals(expected, persisted)
+    }
+
+    @Test
+    fun resolveForInstallClearsStaleReleaseWhenUpToDateAndKeepsCacheOnError() = runBlocking {
+        var persisted: Updates.Release? = Updates.Release("0.4.0", "https://example.invalid/0.4.0.apk")
+        val upToDateJson = latest("v0.3.1", "SebType-0.3.1-arm64-v8a.apk")
+        assertEquals(
+            Updates.InstallRefresh.UpToDate,
+            Updates.resolveForInstall({ upToDateJson }, "0.3.1") { persisted = it },
+        )
+        assertNull(persisted)
+
+        var resolvedCalled = false
+        assertEquals(
+            Updates.InstallRefresh.Failed,
+            Updates.resolveForInstall({ throw IOException("offline") }, "0.3.1") { resolvedCalled = true },
+        )
+        assertFalse(resolvedCalled)
+    }
+
+    private class FakeHost(
+        var state: Updates.SessionState? = Updates.SessionState(active = false, progress = 0f),
+        var throwOnLaunch: RuntimeException? = null,
+    ) : Updates.InstallHost {
+        val launched = mutableListOf<Intent>()
+        val abandoned = mutableListOf<Int>()
+        override fun sessionState(sessionId: Int): Updates.SessionState? = state
+        override fun abandonSession(sessionId: Int) { abandoned += sessionId }
+        override fun launchConfirmation(intent: Intent) {
+            throwOnLaunch?.let { throw it }
+            launched += intent
+        }
+    }
+
+    @Test
+    fun pendingUserActionLaunchesOnForegroundHostOrQueuesUntilResume() {
+        val host = FakeHost()
+        val confirm = Intent()
+
+        // Foreground host present -> launches immediately
+        Updates.beginCommit(42, host::sessionState, host::abandonSession)
+        Updates.onInstallerResult(
+            sessionId = 42,
+            resultStatus = PackageInstaller.STATUS_PENDING_USER_ACTION,
+            confirmIntent = confirm,
+            message = "",
+            foregroundHost = host,
+            sessionState = host::sessionState,
+            abandon = host::abandonSession,
+        )
+        assertEquals(1, host.launched.size)
+        assertSame(confirm, host.launched.single())
+        assertEquals(Updates.Status.Installing, Updates.status.value)
+
+        // Paused (no foreground host) -> queues confirmation and launches on resume when session is still alive
+        Updates.resetForTest()
+        val pausedHost = FakeHost()
+        val queuedConfirm = Intent()
+        Updates.beginCommit(77, pausedHost::sessionState, pausedHost::abandonSession)
+        Updates.onInstallerResult(
+            sessionId = 77,
+            resultStatus = PackageInstaller.STATUS_PENDING_USER_ACTION,
+            confirmIntent = queuedConfirm,
+            message = "",
+            foregroundHost = null,
+            sessionState = pausedHost::sessionState,
+            abandon = pausedHost::abandonSession,
+        )
+        assertTrue(pausedHost.launched.isEmpty())
+        assertEquals(Updates.Status.Installing, Updates.status.value)
+
+        Updates.reconcileInstalling(pausedHost)
+        assertEquals(1, pausedHost.launched.size)
+        assertSame(queuedConfirm, pausedHost.launched.single())
+        assertEquals(Updates.Status.Installing, Updates.status.value)
+    }
+
+    @Test
+    fun pendingUserActionFailureOrMissingIntentAbandonsAndReportsError() {
+        val failingHost = FakeHost(throwOnLaunch = SecurityException("blocked"))
+        Updates.beginCommit(11, failingHost::sessionState, failingHost::abandonSession)
+        Updates.onInstallerResult(
+            sessionId = 11,
+            resultStatus = PackageInstaller.STATUS_PENDING_USER_ACTION,
+            confirmIntent = Intent(),
+            message = "",
+            foregroundHost = failingHost,
+            sessionState = failingHost::sessionState,
+            abandon = failingHost::abandonSession,
+        )
+        assertEquals(listOf(11), failingHost.abandoned)
+        assertEquals(Updates.Status.Failed(R.string.update_install_failed, "blocked"), Updates.status.value)
+
+        Updates.resetForTest()
+        val missingIntentHost = FakeHost()
+        Updates.beginCommit(12, missingIntentHost::sessionState, missingIntentHost::abandonSession)
+        Updates.onInstallerResult(
+            sessionId = 12,
+            resultStatus = PackageInstaller.STATUS_PENDING_USER_ACTION,
+            confirmIntent = null,
+            message = "",
+            foregroundHost = missingIntentHost,
+            sessionState = missingIntentHost::sessionState,
+            abandon = missingIntentHost::abandonSession,
+        )
+        assertEquals(listOf(12), missingIntentHost.abandoned)
+        assertEquals(Updates.Status.Failed(R.string.update_install_failed_generic), Updates.status.value)
+    }
+
+    @Test
+    fun staleSessionRecoversOnResumeAndIgnoresOldSessionCallbacks() {
+        val host = FakeHost()
+        Updates.beginCommit(50, host::sessionState, host::abandonSession)
+        Updates.onInstallerResult(
+            sessionId = 50,
+            resultStatus = PackageInstaller.STATUS_PENDING_USER_ACTION,
+            confirmIntent = Intent(),
+            message = "",
+            foregroundHost = host,
+            sessionState = host::sessionState,
+            abandon = host::abandonSession,
+        )
+        // A late callback from an older abandoned session must not clobber session 50
+        Updates.onInstallerResult(
+            sessionId = 49,
+            resultStatus = PackageInstaller.STATUS_FAILURE_ABORTED,
+            confirmIntent = null,
+            message = "",
+            foregroundHost = host,
+            sessionState = host::sessionState,
+            abandon = host::abandonSession,
+        )
+        assertEquals(Updates.Status.Installing, Updates.status.value)
+
+        // Session vanished after prompt dismissed without STATUS_FAILURE_ABORTED -> resume resets immediately
+        host.state = null
+        Updates.reconcileInstalling(host)
+        assertEquals(Updates.Status.Idle, Updates.status.value)
+
+        // Queued confirmation whose session already expired before resume -> resets without launching
+        Updates.resetForTest()
+        val expiredHost = FakeHost(state = null)
+        Updates.beginCommit(51, expiredHost::sessionState, expiredHost::abandonSession)
+        Updates.onInstallerResult(
+            sessionId = 51,
+            resultStatus = PackageInstaller.STATUS_PENDING_USER_ACTION,
+            confirmIntent = Intent(),
+            message = "",
+            foregroundHost = null,
+            sessionState = expiredHost::sessionState,
+            abandon = expiredHost::abandonSession,
+        )
+        Updates.reconcileInstalling(expiredHost)
+        assertTrue(expiredHost.launched.isEmpty())
+        assertEquals(Updates.Status.Idle, Updates.status.value)
+    }
+
+    @Test
+    fun stalledOrphanedSessionsRecoverViaWatchdog() = runBlocking {
+        Updates.commitTimeoutMs = 30L
+        Updates.launchTimeoutMs = 30L
+        Updates.reconcilePollMs = 20L
+        Updates.resumeStallTimeoutMs = 60L
+        Updates.installTimeoutMs = 200L
+
+        // 1. Commit never receives STATUS_PENDING_USER_ACTION and session sits inactive -> fails and abandons
+        val commitHost = FakeHost(state = Updates.SessionState(active = false, progress = 0f))
+        Updates.beginCommit(91, commitHost::sessionState, commitHost::abandonSession)
+        delay(120L)
+        assertEquals(Updates.Status.Failed(R.string.update_install_failed_generic), Updates.status.value)
+        assertEquals(listOf(91), commitHost.abandoned)
+
+        // 2. Prompt launched and resumed with an orphaned inactive session -> resets to Idle and abandons
+        Updates.resetForTest()
+        Updates.reconcilePollMs = 20L
+        Updates.resumeStallTimeoutMs = 60L
+        Updates.installTimeoutMs = 200L
+        val orphanHost = FakeHost(state = Updates.SessionState(active = false, progress = 0f))
+        Updates.beginCommit(92, orphanHost::sessionState, orphanHost::abandonSession)
+        Updates.onInstallerResult(
+            sessionId = 92,
+            resultStatus = PackageInstaller.STATUS_PENDING_USER_ACTION,
+            confirmIntent = Intent(),
+            message = "",
+            foregroundHost = orphanHost,
+            sessionState = orphanHost::sessionState,
+            abandon = orphanHost::abandonSession,
+        )
+        Updates.reconcileInstalling(orphanHost)
+        delay(140L)
+        assertEquals(Updates.Status.Idle, Updates.status.value)
+        assertEquals(listOf(92), orphanHost.abandoned)
     }
 }

@@ -104,6 +104,11 @@ class SettingsActivity : ComponentActivity() {
         Updates.resumed(this)
     }
 
+    override fun onPause() {
+        Updates.paused(this)
+        super.onPause()
+    }
+
     override fun onDestroy() {
         contentResolver.unregisterContentObserver(keyboards)
         super.onDestroy()
