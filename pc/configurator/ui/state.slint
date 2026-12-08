@@ -94,6 +94,8 @@ export global State {
     in property <string> update-checked;        // when the last check went through
     in property <string> update-error;          // why the check or the install failed
     in property <[UpdateNote]> update-notes;    // parsed release notes for update-version (#428)
+    in property <float> update-progress;        // 0.0..=1.0 while downloading (#766)
+    in property <string> update-progress-text;  // e.g. "42% · 32.1 / 76.4 MB" (#766)
 
     // What the last change did, shown for a moment (main.rs's toast); app.slint words it.
     in-out property <Msg> toast;
@@ -128,5 +130,6 @@ export global State {
     callback open-help();
     callback update-auto-changed();
     callback check-updates();
+    callback refresh-updates();
     callback install-update();
 }

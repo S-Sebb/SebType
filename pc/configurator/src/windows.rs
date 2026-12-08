@@ -647,9 +647,21 @@ pub fn notify_update(
     Ok(())
 }
 
+#[link(name = "user32")]
+extern "system" {
+    fn AllowSetForegroundWindow(dwProcessId: u32) -> i32;
+}
+
+const UPDATE_APPROVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(150);
+
 /// update-user.ps1's command line, installed next to this exe in Program Files (only admins can write
 /// there): short, whatever the paths.
-fn update_user_command(app: &Path, setup: &Path, sha: &str) -> Vec<std::ffi::OsString> {
+fn update_user_command(
+    app: &Path,
+    setup: &Path,
+    sha: &str,
+    owner_pid: u32,
+) -> Vec<std::ffi::OsString> {
     let mut args: Vec<std::ffi::OsString> = [
         "-NoProfile",
         "-NonInteractive",
@@ -665,6 +677,8 @@ fn update_user_command(app: &Path, setup: &Path, sha: &str) -> Vec<std::ffi::OsS
         setup.into(),
         "-Sha".into(),
         sha.into(),
+        "-OwnerPid".into(),
+        owner_pid.to_string().into(),
     ]);
     args
 }
@@ -674,30 +688,21 @@ fn update_user_command(app: &Path, setup: &Path, sha: &str) -> Vec<std::ffi::OsS
 /// steps as them. Returns once UAC is approved; the caller then quits, so Setup can replace this exe,
 /// and the About page opens again afterwards. The download stays: update-user.ps1 removes it.
 pub fn install_update(files: &[crate::update::Download]) -> io::Result<()> {
-    use io::BufRead;
     let (setup, sha) = files.first().ok_or_else(|| io::Error::other("no setup"))?;
     let exe = env::current_exe()?;
     let app = exe.parent().ok_or_else(|| io::Error::other("no folder"))?;
     let mut user = Command::new("powershell.exe")
-        .args(update_user_command(app, setup, sha))
+        .args(update_user_command(app, setup, sha, std::process::id()))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .creation_flags(NO_WINDOW)
         .spawn()?;
-    let mut line = String::new();
-    io::BufReader::new(user.stdout.take().unwrap()).read_line(&mut line)?;
-    match line.trim() {
-        "approved" => Ok(()), // it runs on: Setup, then this person's steps
-        "cancelled" => Err(io::Error::other(
-            "not allowed: the admin prompt was cancelled",
-        )),
-        l => Err(io::Error::other(
-            l.strip_prefix("error: ")
-                .unwrap_or("the update didn't start")
-                .to_string(),
-        )),
+    // Grant update-user.ps1 permission to surface the UAC prompt in front of Configurator (#768).
+    unsafe {
+        AllowSetForegroundWindow(user.id());
     }
+    crate::update::await_approval(&mut user, UPDATE_APPROVAL_TIMEOUT)
 }
 
 /// What a finished update's own side couldn't do, once (update-user.ps1).
@@ -852,9 +857,20 @@ mod tests {
             Path::new(r"C:\Program Files\SebType"),
             &Path::new(&long).join("SebType-setup-0.2.0.exe"),
             &"0".repeat(64),
+            1234,
         );
         let length: usize = args.iter().map(|a| a.len() + 3).sum();
         assert!(length < 1000, "{length}");
+    }
+
+    /// #768: pre-UAC steps in update-user.ps1 are bounded (no unbounded -Wait) and UAC uses ShellExecuteEx.
+    #[test]
+    fn update_user_bounds_pre_uac_steps_and_surfaces_uac() {
+        let script = include_str!("../../windows/setup/update-user.ps1");
+        assert!(!script.contains("Start-Process -Wait"));
+        assert!(script.contains("WaitForExit(10000)"));
+        assert!(script.contains("ShellExecuteEx"));
+        assert!(script.contains("-OwnerPid"));
     }
 
     #[test]
