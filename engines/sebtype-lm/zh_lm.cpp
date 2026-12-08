@@ -228,6 +228,44 @@ const float *Model::advance(const std::vector<int> &prefix) {
     return llama_get_logits_ith(mCtx, -1);
 }
 
+void Model::ensureLetters(const std::vector<int> &ctx, const std::string &typed) {
+    Timer timer{profile.us[Profile::Advance]};
+    if (mCached.size() < ctx.size() || !std::equal(ctx.begin(), ctx.end(), mCached.begin())) advance(ctx);
+    std::vector<int> want = ctx;
+    want.push_back(mT);
+    for (char c : typed.substr(0, MAX_LETTERS))
+        if (c >= 'a' && c <= 'z') want.push_back(mLetter[c - 'a']);
+    size_t keep = ctx.size();
+    while (keep < mCached.size() && keep < want.size() && mCached[keep] == want[keep]) keep++;
+    if (keep == want.size() && mCached.size() == want.size()) return;
+    clearBranches();
+    llama_memory_t mem = llama_get_memory(mCtx);
+    if (mCached.size() > keep) {
+        llama_memory_seq_rm(mem, 0, keep, -1);
+        mCached.resize(keep);
+    }
+    if (keep == want.size()) return;
+    llama_batch batch = llama_batch_init(1, 0, 1);
+    for (size_t i = keep; i < want.size(); i++) {
+        batch.n_tokens = 1;
+        batch.token[0] = want[i];
+        batch.pos[0] = i;
+        batch.n_seq_id[0] = 1;
+        batch.seq_id[0][0] = 0;
+        batch.logits[0] = false;
+        profile.decodes++, profile.tokens += 1;
+        if (llama_decode(mCtx, batch) != 0) {
+            llama_batch_free(batch);
+            mCached.clear();
+            llama_memory_seq_rm(mem, 0, -1, -1);
+            clearBranches();
+            throw std::runtime_error("zh-lm: decoding failed");
+        }
+        mCached.push_back(want[i]);
+    }
+    llama_batch_free(batch);
+}
+
 void Model::decodeExample(const std::vector<int> &prefix, const std::vector<std::vector<int>> &followers,
                           bool allowAside) {
     std::optional<Timer> timer{{profile.us[Profile::BranchCache]}};
@@ -327,7 +365,13 @@ float Model::logEnd(const float *logits) const { return logSigmoid(logits[mB]); 
 std::vector<float> Model::score(const std::string &context, const std::string &typed,
                                 const std::vector<std::string> &texts) {
     std::optional<Timer> timer{{profile.us[Profile::Prefix]}};
-    const auto prefix = examplePrefix(context, typed);
+    const auto ctx = contextTokens(context);
+    std::vector<int> prefix = ctx;
+    prefix.push_back(mT);
+    for (char c : typed.substr(0, MAX_LETTERS))
+        if (c >= 'a' && c <= 'z') prefix.push_back(mLetter[c - 'a']);
+    prefix.push_back(mS);
+    ensureLetters(ctx, typed);
     std::vector<std::vector<int>> pieces, followers;
     for (const auto &text : texts) {
         pieces.push_back(tokenize(text));
@@ -400,9 +444,13 @@ std::vector<Text> Model::generate(const std::string &context, const std::string 
         float norm;
     };
     std::optional<Timer> timer{{profile.us[Profile::Prefix]}};
+    const auto ctx = contextTokens(context);
     const auto prefix = examplePrefix(context, typed);
     timer.reset();
-    if (prefix != mExample) decodeExample(prefix, {}, false);
+    if (prefix != mExample) {
+        ensureLetters(ctx, typed);
+        decodeExample(prefix, {}, false);
+    }
     const int first = mBranches + 1;
     if (mBranches + 2 * width > MAX_BRANCHES) throw std::runtime_error("zh-lm: too many branches");
     mBranches += 2 * width;  // the next decode clears them

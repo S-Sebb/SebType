@@ -96,6 +96,11 @@ int main(int argc, char **argv) {
     // A same-prefix score() (as fix() calls between rank()'s generate() and the next keystroke) must keep
     // mGuesses intact so the extending keystroke still batches them into its branch tree (#769).
     model.prime("");
+    model.score("", "zoulai", zoulaiCands);  // cache prefix without generating guesses
+    model.profile.tokens = 0;
+    model.score("", "zoulaiz", zoulaiCands);
+    const uint64_t cachedNoGuessTokens = model.profile.tokens;
+    model.prime("");
     model.score("", "zoulai", zoulaiCands);
     model.generate("", "zoulai", 3, 6);
     model.score("", "zoulai", {"走开"});  // same prefix (fix()-style rescore)
@@ -108,10 +113,12 @@ int main(int argc, char **argv) {
     model.profile.tokens = 0;
     model.score("", "zoulaiz", zoulaiCands);
     const uint64_t extendedDirectTokens = model.profile.tokens;
-    const bool keepsGuesses = extendedWithFixTokens == extendedDirectTokens && extendedWithFixTokens > 4;
+    const bool keepsGuesses =
+        extendedWithFixTokens == extendedDirectTokens && extendedWithFixTokens > cachedNoGuessTokens;
     if (!keepsGuesses)
-        fprintf(stderr, "same-prefix score lost mGuesses reuse: with_fix=%llu direct=%llu\n",
-                (unsigned long long)extendedWithFixTokens, (unsigned long long)extendedDirectTokens);
+        fprintf(stderr, "same-prefix score lost mGuesses reuse: with_fix=%llu direct=%llu no_guess=%llu\n",
+                (unsigned long long)extendedWithFixTokens, (unsigned long long)extendedDirectTokens,
+                (unsigned long long)cachedNoGuessTokens);
     printf("%s: same-prefix score keeps cross-keystroke guess reuse\n", keepsGuesses ? "PASS" : "FAIL");
     failed += !keepsGuesses;
     return failed ? 1 : 0;

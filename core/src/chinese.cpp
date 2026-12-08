@@ -104,11 +104,14 @@ constexpr int kTeachCandidates = 60;    // Rime's candidates searched for each p
 // candidate, also alone: it is Rime's reading, where the beam's guesses get kAloneOwnPenalty.
 constexpr float kFixLead = 0.5f, kFixFloor = 4;
 // On composed 4+ syllable sentences with no full-span dictionary word, runner-up sentence clones are deferred
-// below prefixes when they trail #1 in conditional & plain LM score and read as unnatural Chinese (per-char
-// plain log-prob <= kSentenceClonePlainPerChar), or when they trail #1 massively in conditional LM score
-// (#769). Fluent alternatives (e.g. 我的眼镜不见了, 它们正在等待, 大指挥家) stay on page 1.
-constexpr float kSentenceCloneCondMargin = 1.4f, kSentenceClonePlainMargin = 1.2f,
-                kSentenceClonePlainPerChar = -5.5f, kSentenceCloneTailCondMargin = 4.0f;
+// below prefixes when their plain-text fluency is poor (per-char plain log-prob <= kSentenceClonePlainPerChar)
+// and they trail #1 in both conditional and plain LM score, or for secondary lattice variants (rime > 0) with
+// very poor fluency (<= kSentenceCloneSecondaryPlainPerChar) and a large conditional gap (#769). Tail candidates
+// outside kPlain are plain-scored before deciding so fluent alternatives (e.g. 可能还是要相处几次, 尼采玩笑,
+// 我的眼镜不见了, 大指挥家) stay on page 1.
+constexpr float kSentenceCloneCondMargin = 1.0f, kSentenceClonePlainMargin = 1.2f, kSentenceCloneLmMargin = 2.5f,
+                kSentenceClonePlainPerChar = -5.5f, kSentenceCloneSecondaryCondMargin = 4.0f,
+                kSentenceCloneSecondaryPlainPerChar = -6.0f;
 namespace ks {
 constexpr uint32_t space = 0x20, BackSpace = 0xff08, Up = 0xff52, Down = 0xff54, Page_Up = 0xff55, Page_Down = 0xff56,
                    KP_0 = 0xffb0;
@@ -1287,37 +1290,57 @@ class Chinese final : public Engine {
     const auto better = [&](size_t a, size_t b) { return score[a] > score[b]; };
     std::stable_sort(order.begin(), order.end(), better);
     const auto head = order.begin() + std::min(order.size(), kPlain);
+    const bool checkClones = !job.nineKey && !job.word && !job.hasWholeWord && job.syllables.size() >= 4 &&
+                             order.size() > 1;
+    // Batch plain() for the top kPlain items plus any deferral-eligible runner-ups on 4+ syllable composed
+    // sentences into a single tree decode (sharing common sentence prefixes so tail fluency costs almost nothing
+    // and fluent tail alternatives like 尼采玩笑 are never blindly deferred, #769). Only the first kPlain items
+    // are re-ordered by plain().
+    std::vector<size_t> plainIdx;
     std::vector<std::string> best;
-    for (auto i = order.begin(); i != head; ++i) best.push_back(items[*i].simplified);
+    const size_t headCount = static_cast<size_t>(head - order.begin());
+    for (size_t j = 0; j < headCount; j++) {
+      plainIdx.push_back(order[j]);
+      best.push_back(items[order[j]].simplified);
+    }
+    if (checkClones) {
+      for (size_t j = headCount; j < order.size(); j++) {
+        if (!items[order[j]].misread) {
+          plainIdx.push_back(order[j]);
+          best.push_back(items[order[j]].simplified);
+        }
+      }
+    }
     const std::vector<float> plain = model.plain(context, best);
     std::vector<bool> hasPlain(items.size(), false);
     std::vector<float> plainScore(items.size(), 0.0f);
     for (size_t j = 0; j < plain.size(); j++) {
-      if (plainCache) plainCache->emplace(items[order[j]].simplified, plain[j]);
-      score[order[j]] += (items[order[j]].rime < 0 ? kOwnPlainWeight : kPlainWeight) * plain[j];
-      hasPlain[order[j]] = true;
-      plainScore[order[j]] = plain[j];
+      const size_t idx = plainIdx[j];
+      if (j < headCount) score[idx] += (items[idx].rime < 0 ? kOwnPlainWeight : kPlainWeight) * plain[j];
+      if (!std::isfinite(plain[j])) continue;
+      if (plainCache) plainCache->emplace(items[idx].simplified, plain[j]);
+      hasPlain[idx] = true;
+      plainScore[idx] = plain[j];
     }
     std::stable_sort(order.begin(), head, better);
     // Misreadings last, as list() shows them: the first is the one shown first.
     std::ranges::stable_partition(order, [&](size_t i) { return !items[i].misread; });
-    if (!job.nineKey && !job.word && !job.hasWholeWord && job.syllables.size() >= 4 && order.size() > 1 &&
-        !items[order[0]].misread) {
+    if (checkClones && !items[order[0]].misread) {
       const size_t top = order[0];
       const float bestCond = cond[top];
       for (size_t k = 1; k < order.size(); k++) {
         const size_t idx = order[k];
         Item &it = items[idx];
-        if (it.misread) continue;
+        if (it.misread || !hasPlain[top] || !hasPlain[idx]) continue;
         const float condGap = bestCond - cond[idx];
-        if (hasPlain[top] && hasPlain[idx]) {
-          const float plainGap = plainScore[top] - plainScore[idx];
-          const float chars = static_cast<float>(std::max<size_t>(codePoints(it.simplified).size(), 1));
-          const bool unnatural = plainScore[idx] / chars <= kSentenceClonePlainPerChar;
-          if ((unnatural && condGap >= kSentenceCloneCondMargin && plainGap >= kSentenceClonePlainMargin) ||
-              (condGap >= kSentenceCloneTailCondMargin && plainGap >= kSentenceClonePlainMargin))
-            it.deferred = true;
-        } else if (condGap >= kSentenceCloneTailCondMargin) {
+        const float plainGap = plainScore[top] - plainScore[idx];
+        const float lmGap = condGap + kPlainWeight * plainGap;
+        const float chars = static_cast<float>(std::max<size_t>(codePoints(it.simplified).size(), 1));
+        const float plainPerChar = plainScore[idx] / chars;
+        if ((condGap >= kSentenceCloneCondMargin && plainGap >= kSentenceClonePlainMargin &&
+             lmGap >= kSentenceCloneLmMargin && plainPerChar <= kSentenceClonePlainPerChar) ||
+            (it.rime > 0 && condGap >= kSentenceCloneSecondaryCondMargin &&
+             plainPerChar <= kSentenceCloneSecondaryPlainPerChar)) {
           it.deferred = true;
         }
       }

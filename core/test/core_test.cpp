@@ -3273,21 +3273,25 @@ TEST(ChinesePinyinModelTest, RepeatedTypingAfterCancelIsDeterministic) {
     eng->key({0xff1b, 0, false});
     waitIdle();
 
-    std::vector<std::string> baseline;
-    const std::string word = "zoulaizhe";
-    for (int rep = 0; rep < 4; ++rep) {
-      const int delayMs = (rep % 2 == 0) ? 0 : 10;
-      for (char c : word) {
-        eng->key({static_cast<uint32_t>(c), 0, false});
-        if (delayMs) std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+    for (const std::string word : {"zoulaizhe", "erbaiershiergerenle"}) {
+      std::vector<std::string> baseline;
+      // Compare slow (wait per key), fast (0ms burst), medium (10ms), and slow again after Escape/Backspace.
+      for (int rep = 0; rep < 4; ++rep) {
+        const bool waitEach = (rep == 0 || rep == 3);
+        const int delayMs = (rep == 2) ? 10 : 0;
+        for (char c : word) {
+          eng->key({static_cast<uint32_t>(c), 0, false});
+          if (waitEach) waitIdle();
+          else if (delayMs) std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+        }
+        waitIdle();
+        const auto cur = texts(*eng);
+        if (rep == 0) baseline = cur;
+        else EXPECT_EQ(cur, baseline) << "async word=" << word << " rep=" << rep;
+        if (rep % 2 == 0) eng->key({0xff1b, 0, false});
+        else for (size_t i = 0; i < word.size(); ++i) eng->key({0xff08, 0, false});
+        waitIdle();
       }
-      waitIdle();
-      const auto cur = texts(*eng);
-      if (rep == 0) baseline = cur;
-      else EXPECT_EQ(cur, baseline) << "async rep=" << rep;
-      if (rep % 2 == 0) eng->key({0xff1b, 0, false});
-      else for (size_t i = 0; i < word.size(); ++i) eng->key({0xff08, 0, false});
-      waitIdle();
     }
   }
 }
@@ -3349,6 +3353,19 @@ TEST(ChinesePinyinModelTest, DominatedSentenceClonesDeferredBelowPrefixes) {
   const auto yj = query("wodeyanjingbujianle");
   ASSERT_GE(yj.size(), 3u);
   EXPECT_NE(std::find(yj.begin(), yj.begin() + 3, "我的眼镜不见了"), yj.begin() + 3) << testing::PrintToString(yj);
+
+  // Fluent runner-up interpretations stay on page 1 even with larger conditional gaps or outside kPlain (#769).
+  const auto xc = query("kenenghaishiyaoxiangchujici");
+  ASSERT_GE(xc.size(), 5u);
+  EXPECT_NE(std::find(xc.begin(), xc.begin() + 5, "可能还是要相处几次"), xc.begin() + 5)
+      << testing::PrintToString(xc);
+
+  eng->setContext(
+      "张雪峰去世消息证实后，互联网上曾受过他指导服务的很多毕业学生表示哀悼，也有意见不合的网友开“");
+  const auto nc = query("nicaiwanxiao");
+  ASSERT_GE(nc.size(), 5u);
+  EXPECT_NE(std::find(nc.begin(), nc.begin() + 5, "尼采玩笑"), nc.begin() + 5) << testing::PrintToString(nc);
+  eng->setContext("");
 }
 #endif
 #endif

@@ -70,6 +70,9 @@ private:
     std::vector<int> contextTokens(const std::string &context) const;
     std::vector<int> examplePrefix(const std::string &context, const std::string &typed) const;
     const float *advance(const std::vector<int> &prefix);
+    // Ensures seq 0 holds CTX followed by [mT, typed letters...], decoding each new letter one token at a time
+    // so the KV cache is identical regardless of typing speed / skipped intermediate keystrokes (#769).
+    void ensureLetters(const std::vector<int> &ctx, const std::string &typed);
     void clearBranches();
     void release();  // frees the model, its context and its threads
     // Decodes the example PREFIX after what the cache holds of it, and FOLLOWERS after it as a tree, each on a
