@@ -647,9 +647,22 @@ pub fn notify_update(
     Ok(())
 }
 
+#[link(name = "user32")]
+extern "system" {
+    fn AllowSetForegroundWindow(dwProcessId: u32) -> i32;
+}
+
+/// Bounds only the pre-UAC steps in update-user.ps1 (server stop <= 18s + setup.ps1 -Save <= 60s).
+const UPDATE_PRE_UAC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+
 /// update-user.ps1's command line, installed next to this exe in Program Files (only admins can write
 /// there): short, whatever the paths.
-fn update_user_command(app: &Path, setup: &Path, sha: &str) -> Vec<std::ffi::OsString> {
+fn update_user_command(
+    app: &Path,
+    setup: &Path,
+    sha: &str,
+    owner_pid: u32,
+) -> Vec<std::ffi::OsString> {
     let mut args: Vec<std::ffi::OsString> = [
         "-NoProfile",
         "-NonInteractive",
@@ -665,6 +678,8 @@ fn update_user_command(app: &Path, setup: &Path, sha: &str) -> Vec<std::ffi::OsS
         setup.into(),
         "-Sha".into(),
         sha.into(),
+        "-OwnerPid".into(),
+        owner_pid.to_string().into(),
     ]);
     args
 }
@@ -673,31 +688,25 @@ fn update_user_command(app: &Path, setup: &Path, sha: &str) -> Vec<std::ffi::OsS
 /// one UAC prompt from a copy start-setup.ps1 checked where only admins can write, and this person's
 /// steps as them. Returns once UAC is approved; the caller then quits, so Setup can replace this exe,
 /// and the About page opens again afterwards. The download stays: update-user.ps1 removes it.
-pub fn install_update(files: &[crate::update::Download]) -> io::Result<()> {
-    use io::BufRead;
+pub fn install_update(
+    files: &[crate::update::Download],
+    on_elevating: impl FnMut(),
+) -> io::Result<()> {
     let (setup, sha) = files.first().ok_or_else(|| io::Error::other("no setup"))?;
     let exe = env::current_exe()?;
     let app = exe.parent().ok_or_else(|| io::Error::other("no folder"))?;
     let mut user = Command::new("powershell.exe")
-        .args(update_user_command(app, setup, sha))
+        .args(update_user_command(app, setup, sha, std::process::id()))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .creation_flags(NO_WINDOW)
         .spawn()?;
-    let mut line = String::new();
-    io::BufReader::new(user.stdout.take().unwrap()).read_line(&mut line)?;
-    match line.trim() {
-        "approved" => Ok(()), // it runs on: Setup, then this person's steps
-        "cancelled" => Err(io::Error::other(
-            "not allowed: the admin prompt was cancelled",
-        )),
-        l => Err(io::Error::other(
-            l.strip_prefix("error: ")
-                .unwrap_or("the update didn't start")
-                .to_string(),
-        )),
+    // Grant update-user.ps1 permission to surface the UAC prompt in front of Configurator (#768).
+    unsafe {
+        AllowSetForegroundWindow(user.id());
     }
+    crate::update::await_approval(&mut user, UPDATE_PRE_UAC_TIMEOUT, on_elevating)
 }
 
 /// What a finished update's own side couldn't do, once (update-user.ps1).
@@ -852,9 +861,11 @@ mod tests {
             Path::new(r"C:\Program Files\SebType"),
             &Path::new(&long).join("SebType-setup-0.2.0.exe"),
             &"0".repeat(64),
+            1234,
         );
         let length: usize = args.iter().map(|a| a.len() + 3).sum();
         assert!(length < 1000, "{length}");
+        assert!(args.windows(2).any(|w| w[0] == "-OwnerPid" && w[1] == "1234"));
     }
 
     #[test]

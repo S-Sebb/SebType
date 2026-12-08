@@ -749,6 +749,8 @@ component SyncLoginPage inherits Page {
 
 component AboutPage inherits Page {
     title: @tr("About");
+    // Refresh cached release metadata in the background when opening About (#765).
+    init => { State.refresh-updates(); }
     Card {
         HorizontalLayout {
             padding: Theme.row-padding-x;
@@ -769,69 +771,132 @@ component AboutPage inherits Page {
         property <UpdateStatus> st: State.update-status;
         property <bool> busy: st == UpdateStatus.checking || st == UpdateStatus.downloading || st == UpdateStatus.installing;
         property <bool> offer: st == UpdateStatus.available || st == UpdateStatus.failed;
-        Row {
-            title: st == UpdateStatus.none ? @tr("Not checked yet")
-                : st == UpdateStatus.checking ? @tr("Checking…")
-                : st == UpdateStatus.up-to-date ? @tr("SebType is up to date")
-                : st == UpdateStatus.available ? @tr("SebType {} is available", State.update-version)
-                : st == UpdateStatus.offline ? @tr("Can't reach GitHub")
-                : st == UpdateStatus.downloading ? @tr("Downloading SebType {}…", State.update-version)
-                : st == UpdateStatus.installing ? @tr("Installing SebType {}…", State.update-version)
-                : st == UpdateStatus.installed ? @tr("SebType {} is installed. Reopen this window", State.update-version)
-                : @tr("The update didn't install");
-            detail: st == UpdateStatus.up-to-date ? @tr("Last checked {}", State.update-checked)
-                : st == UpdateStatus.available ? @tr("You have {}. Installing it needs an administrator's approval", State.update-installed)
-                : st == UpdateStatus.installed ? @tr("Log out and in, or turn Virtual Keyboard off and on, to use it")
-                : (st == UpdateStatus.offline || st == UpdateStatus.failed) ? State.update-error
-                : "";
-            if !busy && st != UpdateStatus.installed: VerticalLayout { alignment: center;
-                Button {
-                    text: st == UpdateStatus.available ? @tr("Update…") : st == UpdateStatus.failed ? @tr("Try again") : @tr("Check now");
-                    primary: st == UpdateStatus.available;
-                    clicked => { if offer { State.install-update(); } else { State.check-updates(); } }
+        property <string> update-title: st == UpdateStatus.none ? @tr("Not checked yet")
+            : st == UpdateStatus.checking ? @tr("Checking…")
+            : st == UpdateStatus.up-to-date ? @tr("SebType is up to date")
+            : st == UpdateStatus.available ? @tr("SebType {} is available", State.update-version)
+            : st == UpdateStatus.offline ? @tr("Can't reach GitHub")
+            : st == UpdateStatus.downloading ? @tr("Downloading SebType {}…", State.update-version)
+            : st == UpdateStatus.installing ? @tr("Installing SebType {}…", State.update-version)
+            : st == UpdateStatus.installed ? @tr("SebType {} is installed. Reopen this window", State.update-version)
+            : @tr("The update didn't install");
+        property <string> update-detail: st == UpdateStatus.up-to-date ? @tr("Last checked {}", State.update-checked)
+            : st == UpdateStatus.available ? @tr("You have {}. Installing it needs an administrator's approval", State.update-installed)
+            : st == UpdateStatus.downloading ? State.update-progress-text
+            : st == UpdateStatus.installing ? (State.update-awaiting-uac ? @tr("Waiting for administrator approval — check the taskbar") : "")
+            : st == UpdateStatus.installed ? @tr("Log out and in, or turn Virtual Keyboard off and on, to use it")
+            : (st == UpdateStatus.offline || st == UpdateStatus.failed) ? State.update-error
+            : "";
+        VerticalLayout {
+            padding-left: Theme.row-padding-x;
+            padding-right: Theme.row-padding-x;
+            padding-top: 10px;
+            padding-bottom: 10px;
+            spacing: 6px;
+            // Explicit width on the title keeps height-for-width exact when buttons sit beside it (#765).
+            Rectangle {
+                property <bool> show-actions: !busy && st != UpdateStatus.installed;
+                property <length> actions-w: show-actions ? actions.preferred-width + 12px : 0px;
+                height: max(title-label.preferred-height, show-actions ? actions.preferred-height : 0px);
+                title-label := Text {
+                    x: 0;
+                    y: (parent.height - self.height) / 2;
+                    width: max(0px, parent.width - parent.actions-w);
+                    height: self.preferred-height;
+                    text: update-title;
+                    color: Theme.ink;
+                    font-size: Theme.body-size;
+                    wrap: word-wrap;
+                }
+                actions := HorizontalLayout {
+                    x: parent.width - self.preferred-width;
+                    y: (parent.height - self.height) / 2;
+                    width: self.preferred-width;
+                    height: self.preferred-height;
+                    spacing: 8px;
+                    if parent.show-actions && offer: VerticalLayout { alignment: center;
+                        Button {
+                            text: @tr("Check now");
+                            clicked => { State.check-updates(); }
+                        }
+                    }
+                    if parent.show-actions: VerticalLayout { alignment: center;
+                        Button {
+                            text: st == UpdateStatus.available ? @tr("Update…") : st == UpdateStatus.failed ? @tr("Try again") : @tr("Check now");
+                            primary: st == UpdateStatus.available;
+                            clicked => { if offer { State.install-update(); } else { State.check-updates(); } }
+                        }
+                    }
+                }
+            }
+            if update-detail != "": Text {
+                text: update-detail;
+                color: Theme.muted;
+                font-size: Theme.detail-size;
+                wrap: word-wrap;
+            }
+            if st == UpdateStatus.downloading: VerticalLayout {
+                padding-top: 2px;
+                padding-bottom: 2px;
+                PixelFrame {
+                    height: 20px;
+                    fill: Theme.off-track;
+                    shadow: false;
+                    Rectangle {
+                        height: 10px;
+                        clip: true;
+                        Rectangle {
+                            x: 0;
+                            width: parent.width * max(0.0, min(1.0, State.update-progress));
+                            height: parent.height;
+                            background: Theme.key;
+                            animate width { duration: 120ms; }
+                        }
+                    }
                 }
             }
         }
         if State.update-notes.length > 0: Divider { }
-        if State.update-notes.length > 0: notes-scroll := ScrollView {
-            height: min(notes-content.preferred-height, 240px);
-            notes-content := VerticalLayout {
-                width: notes-scroll.visible-width;
-                padding-left: Theme.row-padding-x;
-                padding-right: Theme.row-padding-x;
-                padding-top: 10px;
-                padding-bottom: 12px;
-                spacing: 4px;
-                alignment: start;
-                for line[i] in State.update-notes: VerticalLayout {
-                    padding-top: line.kind == 0 && i > 0 ? 6px : 0px;
-                    if line.kind == 0: Text {
-                        text: line.heading;
-                        color: Theme.ink;
+        if State.update-notes.length > 0: VerticalLayout {
+            padding-left: Theme.row-padding-x;
+            padding-right: Theme.row-padding-x;
+            padding-top: 10px;
+            padding-bottom: 12px;
+            spacing: 6px;
+            alignment: start;
+            for line[i] in State.update-notes: VerticalLayout {
+                padding-top: line.kind == 0 && i > 0 ? 6px : 0px;
+                if line.kind == 0: Text {
+                    text: line.heading;
+                    color: Theme.ink;
+                    font-size: Theme.detail-size;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                if line.kind == 1: Rectangle {
+                    property <length> bullet-col: 14px;
+                    height: max(bullet-mark.preferred-height, bullet-body.preferred-height);
+                    bullet-mark := Text {
+                        x: 0;
+                        y: 0;
+                        width: parent.bullet-col;
+                        text: "•";
+                        color: Theme.muted;
                         font-size: Theme.detail-size;
-                        font-weight: 700;
-                        wrap: word-wrap;
                     }
-                    if line.kind == 1: HorizontalLayout {
-                        spacing: 6px;
-                        Text {
-                            text: "•";
-                            color: Theme.muted;
-                            font-size: Theme.detail-size;
-                            horizontal-stretch: 0;
-                        }
-                        StyledText {
-                            text: line.body;
-                            default-color: Theme.ink;
-                            default-font-size: Theme.detail-size;
-                            horizontal-stretch: 1;
-                        }
-                    }
-                    if line.kind == 2: StyledText {
+                    bullet-body := StyledText {
+                        x: parent.bullet-col;
+                        y: 0;
+                        width: max(0px, parent.width - parent.bullet-col);
                         text: line.body;
                         default-color: Theme.ink;
                         default-font-size: Theme.detail-size;
                     }
+                }
+                if line.kind == 2: StyledText {
+                    text: line.body;
+                    default-color: Theme.ink;
+                    default-font-size: Theme.detail-size;
                 }
             }
         }

@@ -436,6 +436,9 @@ msgstr "SebType {} をダウンロードしています…"
 msgid "Installing SebType {}…"
 msgstr "SebType {} をインストールしています…"
 
+msgid "Waiting for administrator approval — check the taskbar"
+msgstr "管理者の承認を待っています — タスクバーを確認してください"
+
 msgid "SebType {} is installed. Reopen this window"
 msgstr "SebType {} を導入済み。画面を開き直してください"
 

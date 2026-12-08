@@ -8,8 +8,10 @@ use crate::platform;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
+    io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 const API: &str = "https://api.github.com/repos/S-Sebb/SebType/releases/latest";
@@ -103,11 +105,12 @@ pub struct Available {
     pub notes: String,
 }
 
-/// One styled run inside a release-notes line (#428).
+/// One styled run inside a release-notes line (#428, #764).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteSpan {
     pub text: String,
     pub bold: bool,
+    pub code: bool,
 }
 
 /// One block of a GitHub release's body, parsed without HTML (#428).
@@ -119,7 +122,7 @@ pub enum NoteLine {
 }
 
 /// Parses GitHub release notes markdown into headings (`#`/`##`/`###`), bullets (`- `/` * `),
-/// and plain lines with inline `**bold**` spans. Untrusted HTML or other markdown stays plain text.
+/// and plain lines with inline `**bold**` and `` `code` `` spans. Untrusted HTML or other markdown stays plain text.
 pub fn parse_notes(markdown: &str) -> Vec<NoteLine> {
     let mut out = Vec::new();
     for raw in markdown.lines() {
@@ -139,50 +142,124 @@ pub fn parse_notes(markdown: &str) -> Vec<NoteLine> {
         } else if let Some(rest) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
             let text = rest.trim();
             if !text.is_empty() {
-                out.push(NoteLine::Bullet(parse_inline_bold(text)));
+                out.push(NoteLine::Bullet(parse_inline(text)));
             }
         } else {
-            out.push(NoteLine::Text(parse_inline_bold(line)));
+            out.push(NoteLine::Text(parse_inline(line)));
         }
     }
     out
 }
 
-pub fn parse_inline_bold(text: &str) -> Vec<NoteSpan> {
+fn push_span(spans: &mut Vec<NoteSpan>, text: &str, bold: bool, code: bool) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(last) = spans.last_mut() {
+        if last.bold == bold && last.code == code {
+            last.text.push_str(text);
+            return;
+        }
+    }
+    spans.push(NoteSpan {
+        text: text.to_string(),
+        bold,
+        code,
+    });
+}
+
+fn parse_inline_code(text: &str, bold: bool, spans: &mut Vec<NoteSpan>) {
+    let mut i = 0;
+    let mut plain_start = 0;
+    while i < text.len() {
+        let Some(open_rel) = text[i..].find('`') else {
+            break;
+        };
+        let open = i + open_rel;
+        let Some(close_rel) = text[open + 1..].find('`') else {
+            break;
+        };
+        let close = open + 1 + close_rel;
+        if close == open + 1 {
+            i = close + 1;
+            continue;
+        }
+        push_span(spans, &text[plain_start..open], bold, false);
+        push_span(spans, &text[open + 1..close], bold, true);
+        i = close + 1;
+        plain_start = i;
+    }
+    if plain_start < text.len() {
+        push_span(spans, &text[plain_start..], bold, false);
+    }
+}
+
+/// Finds the matching `**` for an opening `**` at `start`, skipping over matched `` `...` `` spans.
+fn find_bold_close(text: &str, mut i: usize) -> Option<usize> {
+    while i < text.len() {
+        let next_bold = text[i..].find("**").map(|p| i + p);
+        let next_code = text[i..].find('`').map(|p| i + p);
+        match (next_bold, next_code) {
+            (Some(b), Some(c)) if c < b => {
+                if let Some(end_rel) = text[c + 1..].find('`') {
+                    i = c + 1 + end_rel + 1;
+                } else {
+                    return Some(b);
+                }
+            }
+            (Some(b), _) => return Some(b),
+            (None, _) => return None,
+        }
+    }
+    None
+}
+
+pub fn parse_inline(text: &str) -> Vec<NoteSpan> {
     let mut spans = Vec::new();
     let mut i = 0;
     let mut plain_start = 0;
     while i < text.len() {
-        let Some(open_rel) = text[i..].find("**") else {
-            break;
+        let next_bold = text[i..].find("**").map(|p| i + p);
+        let next_code = text[i..].find('`').map(|p| i + p);
+        let pick_code = match (next_bold, next_code) {
+            (None, None) => break,
+            (Some(b), Some(c)) => c < b,
+            (None, Some(_)) => true,
+            (Some(_), None) => false,
         };
-        let open = i + open_rel;
-        let Some(close_rel) = text[open + 2..].find("**") else {
-            break;
-        };
-        let close = open + 2 + close_rel;
-        if close == open + 2 {
+        if pick_code {
+            let c = next_code.unwrap();
+            let Some(close_rel) = text[c + 1..].find('`') else {
+                i = c + 1;
+                continue;
+            };
+            let close = c + 1 + close_rel;
+            if close == c + 1 {
+                i = close + 1;
+                continue;
+            }
+            push_span(&mut spans, &text[plain_start..c], false, false);
+            push_span(&mut spans, &text[c + 1..close], false, true);
+            i = close + 1;
+            plain_start = i;
+        } else {
+            let b = next_bold.unwrap();
+            let Some(close) = find_bold_close(text, b + 2) else {
+                i = b + 2;
+                continue;
+            };
+            if close == b + 2 {
+                i = close + 2;
+                continue;
+            }
+            push_span(&mut spans, &text[plain_start..b], false, false);
+            parse_inline_code(&text[b + 2..close], true, &mut spans);
             i = close + 2;
-            continue;
+            plain_start = i;
         }
-        if open > plain_start {
-            spans.push(NoteSpan {
-                text: text[plain_start..open].to_string(),
-                bold: false,
-            });
-        }
-        spans.push(NoteSpan {
-            text: text[open + 2..close].to_string(),
-            bold: true,
-        });
-        i = close + 2;
-        plain_start = i;
     }
     if plain_start < text.len() {
-        spans.push(NoteSpan {
-            text: text[plain_start..].to_string(),
-            bold: false,
-        });
+        push_span(&mut spans, &text[plain_start..], false, false);
     }
     spans
 }
@@ -196,25 +273,35 @@ fn escape_markdown(text: &str, out: &mut String) {
     }
 }
 
-/// Converts parsed inline bold spans to Slint StyledText without interpreting raw HTML or other markdown.
+/// Converts parsed inline bold and code spans to Slint StyledText without interpreting raw HTML or
+/// other markdown. Inline code spans have their backticks stripped and render in the normal body
+/// font (preserving bold inside `**...**`) so CJK glyphs like `睡醒` aren't shrunk into a smaller
+/// fallback monospace font (#764).
 pub fn spans_to_styled_text(spans: &[NoteSpan]) -> slint::StyledText {
     let mut md = String::new();
-    for span in spans {
-        if span.bold {
-            let trimmed = span.text.trim();
+    let mut i = 0;
+    while i < spans.len() {
+        let bold = spans[i].bold;
+        let mut run = String::new();
+        while i < spans.len() && spans[i].bold == bold {
+            run.push_str(&spans[i].text);
+            i += 1;
+        }
+        if bold {
+            let trimmed = run.trim();
             if trimmed.is_empty() {
-                escape_markdown(&span.text, &mut md);
+                escape_markdown(&run, &mut md);
             } else {
-                let start = span.text.find(trimmed).unwrap();
+                let start = run.find(trimmed).unwrap();
                 let end = start + trimmed.len();
-                md.push_str(&span.text[..start]);
+                md.push_str(&run[..start]);
                 md.push_str("**");
                 escape_markdown(trimmed, &mut md);
                 md.push_str("**");
-                md.push_str(&span.text[end..]);
+                md.push_str(&run[end..]);
             }
         } else {
-            escape_markdown(&span.text, &mut md);
+            escape_markdown(&run, &mut md);
         }
     }
     slint::StyledText::from_markdown(&md).unwrap_or_else(|_| {
@@ -378,57 +465,156 @@ pub fn private_dir() -> std::io::Result<PathBuf> {
 /// A downloaded file and the SHA-256 it was checked against, which the install checks again.
 pub type Download = (PathBuf, String);
 
-/// Downloads the assets into dir: each only from the release's download address, whole (the size
-/// GitHub gives) and with the release's SHA-256.
-pub fn download(assets: &[Asset], dir: &Path) -> Result<Vec<Download>, String> {
+/// Formats live download progress as `(fraction 0.0..=1.0, "42% · 32.1 / 76.4 MB")` (#766).
+pub fn format_download_progress(downloaded: u64, total: u64) -> (f32, String) {
+    if total == 0 {
+        return (0.0, String::new());
+    }
+    let clamped = downloaded.min(total);
+    let frac = (clamped as f64 / total as f64).clamp(0.0, 1.0) as f32;
+    let pct = (clamped.saturating_mul(100) / total).min(100);
+    let mb = |b: u64| b as f64 / 1_048_576.0;
+    (frac, format!("{pct}% · {:.1} / {:.1} MB", mb(clamped), mb(total)))
+}
+
+/// Downloads the assets into dir while reporting `(downloaded_bytes, total_bytes)` progress (#766).
+/// Preserves every integrity check: host prefix, exact byte size, and SHA-256.
+pub fn download_with_progress(
+    assets: &[Asset],
+    dir: &Path,
+    mut on_progress: impl FnMut(u64, u64),
+) -> Result<Vec<Download>, String> {
     let (_, downloads) = source();
-    assets
-        .iter()
-        .map(|a| {
-            let url = &a.browser_download_url;
-            if !url.starts_with(&downloads) {
-                return Err(format!("{} isn't from {downloads}", a.name));
+    let total: u64 = assets.iter().map(|a| a.size).sum();
+    let mut done_assets: u64 = 0;
+    on_progress(0, total);
+    let mut results = Vec::with_capacity(assets.len());
+    for a in assets {
+        let url = &a.browser_download_url;
+        if !url.starts_with(&downloads) {
+            return Err(format!("{} isn't from {downloads}", a.name));
+        }
+        let sha = sha256(a)?;
+        let (part, path) = (dir.join(format!("{}.part", a.name)), dir.join(&a.name));
+        let mut child = curl(url)
+            .args(["--max-time", "1800"])
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("curl: {e}"))?;
+        let mut stdout = child.stdout.take().unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+        let stderr_thread = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr.read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).trim().to_string()
+        });
+
+        let mut asset_bytes: u64 = 0;
+        let mut oversized = false;
+        let write_res: io::Result<()> = (|| {
+            let file = fs::File::create(&part)?;
+            let mut writer = BufWriter::with_capacity(64 * 1024, file);
+            let mut buf = [0u8; 64 * 1024];
+            let mut last_report = Instant::now();
+            let mut last_pct: Option<u64> = None;
+            loop {
+                let n = stdout.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                asset_bytes = asset_bytes.saturating_add(n as u64);
+                if asset_bytes > a.size {
+                    oversized = true;
+                    break;
+                }
+                writer.write_all(&buf[..n])?;
+                let cur = done_assets.saturating_add(asset_bytes);
+                let pct = (total > 0).then(|| cur.saturating_mul(100) / total);
+                if pct != last_pct || last_report.elapsed() >= Duration::from_millis(80) {
+                    on_progress(cur, total);
+                    last_pct = pct;
+                    last_report = Instant::now();
+                }
             }
-            let sha = sha256(a)?;
-            let (part, path) = (dir.join(format!("{}.part", a.name)), dir.join(&a.name));
-            let out = curl(url)
-                .args(["--max-time", "1800", "-o"])
-                .arg(&part)
-                .arg(url)
-                .output()
-                .map_err(|e| format!("curl: {e}"))?;
-            if !out.status.success() {
-                return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-            }
-            let size = fs::metadata(&part).map_or(0, |m| m.len());
-            let got = sha256_file(&part).map_err(|e| e.to_string())?;
-            let wrong = if size != a.size {
-                Some(format!("{}: {size} bytes, not {}", a.name, a.size))
-            } else {
-                (got != sha).then(|| format!("{}: its SHA-256 isn't the release's", a.name))
-            };
-            if let Some(e) = wrong {
+            writer.flush()
+        })();
+        drop(stdout);
+        if oversized || write_res.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait().map_err(|e| format!("curl: {e}"));
+        let stderr_text = stderr_thread.join().unwrap_or_default();
+
+        if oversized {
+            let _ = fs::remove_file(&part);
+            return Err(format!("{}: {asset_bytes} bytes, not {}", a.name, a.size));
+        }
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&part);
+            return Err(e.to_string());
+        }
+        let status = match status {
+            Ok(s) => s,
+            Err(e) => {
                 let _ = fs::remove_file(&part);
                 return Err(e);
             }
-            fs::rename(&part, &path).map_err(|e| e.to_string())?;
-            Ok((path, sha))
-        })
-        .collect()
+        };
+        if !status.success() {
+            let _ = fs::remove_file(&part);
+            return Err(if stderr_text.is_empty() {
+                format!("the download exited with {status}")
+            } else {
+                stderr_text
+            });
+        }
+        let size = fs::metadata(&part).map_or(0, |m| m.len());
+        let got = sha256_file(&part).map_err(|e| {
+            let _ = fs::remove_file(&part);
+            e.to_string()
+        })?;
+        let wrong = if size != a.size {
+            Some(format!("{}: {size} bytes, not {}", a.name, a.size))
+        } else {
+            (got != sha).then(|| format!("{}: its SHA-256 isn't the release's", a.name))
+        };
+        if let Some(e) = wrong {
+            let _ = fs::remove_file(&part);
+            return Err(e);
+        }
+        fs::rename(&part, &path).map_err(|e| {
+            let _ = fs::remove_file(&part);
+            e.to_string()
+        })?;
+        done_assets = done_assets.saturating_add(a.size);
+        on_progress(done_assets, total);
+        results.push((path, sha));
+    }
+    Ok(results)
 }
 
-fn now() -> i64 {
+/// Minimum seconds between automatic background update refreshes when opening the About page (#765).
+pub const AUTO_REFRESH_SECS: i64 = 60;
+
+pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-/// Checks and keeps the outcome: the newer version and its release notes, if any.
-pub fn check_and_save() -> Result<Option<String>, String> {
-    let found = check()?;
-    let mut u = load();
-    u.checked = now();
-    match &found {
+/// Whether opening About should trigger a silent background check against GitHub (#765).
+pub fn should_auto_refresh(u: &Update, current_time: i64) -> bool {
+    u.auto
+        && (u.checked <= 0 || current_time < u.checked || current_time - u.checked >= AUTO_REFRESH_SECS)
+}
+
+/// Applies a fresh GitHub check result to cached `Update` metadata in place (#765).
+pub fn apply_check(u: &mut Update, found: Option<&Available>, checked: i64) {
+    u.checked = checked;
+    match found {
         Some(a) => {
             u.latest = a.version.clone();
             u.notes = a.notes.clone();
@@ -438,8 +624,211 @@ pub fn check_and_save() -> Result<Option<String>, String> {
             u.notes.clear();
         }
     }
+}
+
+/// Saves a fresh GitHub check result into `update.json` and returns the updated state (#765).
+pub fn save_check(found: Option<&Available>) -> Update {
+    let mut u = load();
+    apply_check(&mut u, found, now());
     let _ = save(&u);
+    u
+}
+
+/// Checks and keeps the outcome: the newer version and its release notes, if any.
+pub fn check_and_save() -> Result<Option<String>, String> {
+    let found = check()?;
+    save_check(found.as_ref());
     Ok(found.map(|a| a.version))
+}
+
+/// Waits for `update-user.ps1` to finish pre-UAC steps and report `"approved"`, `"cancelled"`, or
+/// `"error: ..."` on stdout while draining stderr so errors are never discarded and Configurator
+/// never wedges on `Installing…` (#768).
+///
+/// `pre_uac_timeout` bounds only the phase before `update-user.ps1` prints `"elevating"` (stopping
+/// the server and `setup.ps1 -User -Save`). Once `"elevating"` arrives, UAC is on screen and we
+/// wait for its outcome without killing the helper mid-elevation so an approved installer can never
+/// race with retry/cleanup.
+#[cfg(any(windows, test))]
+pub fn await_approval(
+    child: &mut std::process::Child,
+    pre_uac_timeout: Duration,
+    mut on_elevating: impl FnMut(),
+) -> io::Result<()> {
+    use std::io::BufRead;
+    use std::sync::{mpsc, Arc, Mutex};
+
+    const MAX_STDERR: usize = 4096;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("update helper has no stdout"))?;
+    let stderr = child.stderr.take();
+
+    let stderr_buf = Arc::new(Mutex::new(String::new()));
+    let (stderr_done_tx, stderr_done_rx) = mpsc::channel::<()>();
+    let has_stderr = stderr.is_some();
+    if let Some(mut err) = stderr {
+        let buf = stderr_buf.clone();
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 1024];
+            let mut raw = Vec::new();
+            while let Ok(n) = err.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                if raw.len() < MAX_STDERR {
+                    let take = n.min(MAX_STDERR - raw.len());
+                    raw.extend_from_slice(&chunk[..take]);
+                    if let Ok(mut guard) = buf.lock() {
+                        *guard = String::from_utf8_lossy(&raw).trim().to_string();
+                    }
+                }
+            }
+            let _ = stderr_done_tx.send(());
+        });
+    }
+
+    let (tx, rx) = mpsc::channel::<io::Result<Option<String>>>();
+    std::thread::spawn(move || {
+        let mut reader = io::BufReader::new(stdout);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => {
+                    let _ = tx.send(Ok(None));
+                    return;
+                }
+                Ok(_) => {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let done = trimmed != "elevating";
+                    if tx.send(Ok(Some(trimmed.to_string()))).is_err() || done {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            }
+        }
+    });
+
+    let reap = |child: &mut std::process::Child, kill_now: bool| -> Option<std::process::ExitStatus> {
+        if kill_now {
+            let _ = child.kill();
+            return child.wait().ok();
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Some(status),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                _ => {
+                    let _ = child.kill();
+                    return child.wait().ok();
+                }
+            }
+        }
+    };
+
+    let collect_stderr = || -> String {
+        if has_stderr {
+            // Bounded wait so a grandchild inheriting the stderr handle can never hang error recovery.
+            let _ = stderr_done_rx.recv_timeout(Duration::from_millis(250));
+        }
+        stderr_buf
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    };
+
+    // Phase 1: pre-UAC steps are bounded by `pre_uac_timeout`.
+    let first = match rx.recv_timeout(pre_uac_timeout) {
+        Ok(msg) => msg,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let _ = reap(child, true);
+            let err_out = collect_stderr();
+            let base = "the update timed out before the administrator prompt";
+            let msg = if err_out.is_empty() {
+                base.to_string()
+            } else {
+                format!("{base}: {err_out}")
+            };
+            return Err(io::Error::other(msg));
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => Ok(None),
+    };
+
+    // Phase 2: once `"elevating"` arrives, notify UI and wait for the UAC decision without killing the helper.
+    let outcome = match first {
+        Ok(Some(ref l)) if l == "elevating" => {
+            on_elevating();
+            match rx.recv() {
+                Ok(msg) => msg,
+                Err(_) => Ok(None),
+            }
+        }
+        other => other,
+    };
+
+    match outcome {
+        Ok(Some(ref l)) if l == "approved" => {
+            // Do not wait for child exit or stderr EOF: update-user.ps1 keeps running Setup
+            // after this window closes so Setup can replace sebtype-configurator.exe.
+            Ok(())
+        }
+        Ok(Some(ref l)) if l == "cancelled" => {
+            let _ = reap(child, false);
+            Err(io::Error::other(
+                "not allowed: the admin prompt was cancelled",
+            ))
+        }
+        Ok(Some(l)) => {
+            let status = reap(child, false);
+            let err_out = collect_stderr();
+            let msg = if let Some(reason) = l.strip_prefix("error: ") {
+                reason.to_string()
+            } else {
+                format!("the update didn't start ({l})")
+            };
+            let full = match (err_out.is_empty(), status) {
+                (false, _) if !msg.contains(&err_out) => format!("{msg}: {err_out}"),
+                (true, Some(s)) if !s.success() && !l.starts_with("error: ") => {
+                    format!("{msg} (exit {})", s)
+                }
+                _ => msg,
+            };
+            Err(io::Error::other(full))
+        }
+        Ok(None) => {
+            let status = reap(child, false);
+            let err_out = collect_stderr();
+            let msg = if !err_out.is_empty() {
+                format!("the update didn't start: {err_out}")
+            } else if let Some(s) = status {
+                format!("the update didn't start ({s})")
+            } else {
+                "the update didn't start".to_string()
+            };
+            Err(io::Error::other(msg))
+        }
+        Err(e) => {
+            let _ = reap(child, true);
+            let err_out = collect_stderr();
+            if err_out.is_empty() {
+                Err(e)
+            } else {
+                Err(io::Error::other(format!("{e}: {err_out}")))
+            }
+        }
+    }
 }
 
 /// The schedule's daily check (`--check-updates`).
@@ -592,11 +981,13 @@ mod tests {
     }
 
     const HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+    static UPDATE_URL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// A file that isn't whole, isn't the release's or doesn't come from its address is never kept.
     #[test]
     fn a_download_is_whole_and_from_the_release() {
         use std::io::{Read, Write};
+        let _guard = UPDATE_URL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(format!("target/test-tmp/update-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -623,27 +1014,34 @@ mod tests {
             digest: Some(format!("sha256:{sha}")),
         };
         let here = format!("http://127.0.0.1:{port}/SebType-setup-0.2.0.exe");
-        let got = download(&[at(5, here.clone(), HELLO)], &dir).unwrap();
+        let got = download_with_progress(&[at(5, here.clone(), HELLO)], &dir, |_, _| {}).unwrap();
         assert_eq!(fs::read(&got[0].0).unwrap(), b"hello");
         assert_eq!(got[0].1, HELLO);
         fs::remove_file(&got[0].0).unwrap();
-        assert!(download(&[at(6, here.clone(), HELLO)], &dir)
-            .unwrap_err()
-            .contains("5 bytes, not 6"));
+        assert!(
+            download_with_progress(&[at(6, here.clone(), HELLO)], &dir, |_, _| {})
+                .unwrap_err()
+                .contains("5 bytes, not 6")
+        );
         let other = "0".repeat(64);
-        assert!(download(&[at(5, here.clone(), &other)], &dir)
-            .unwrap_err()
-            .contains("SHA-256 isn't the release's"));
+        assert!(
+            download_with_progress(&[at(5, here.clone(), &other)], &dir, |_, _| {})
+                .unwrap_err()
+                .contains("SHA-256 isn't the release's")
+        );
         let mut none = at(5, here, HELLO);
         none.digest = None;
-        assert!(download(&[none], &dir).unwrap_err().contains("no SHA-256"));
-        assert!(download(
+        assert!(download_with_progress(&[none], &dir, |_, _| {})
+            .unwrap_err()
+            .contains("no SHA-256"));
+        assert!(download_with_progress(
             &[at(
                 5,
                 "https://example.com/SebType-setup-0.2.0.exe".into(),
                 HELLO
             )],
-            &dir
+            &dir,
+            |_, _| {}
         )
         .is_err());
         assert!(fs::read_dir(&dir).unwrap().next().is_none(), "nothing kept");
@@ -756,10 +1154,11 @@ mod tests {
     }
 
     #[test]
-    fn parse_notes_handles_headings_bullets_bold_and_edge_cases() {
-        let span = |text: &str, bold: bool| NoteSpan {
+    fn parse_notes_handles_headings_bullets_bold_code_and_edge_cases() {
+        let span = |text: &str, bold: bool, code: bool| NoteSpan {
             text: text.into(),
             bold,
+            code,
         };
         let md = "\
 ### New
@@ -768,45 +1167,77 @@ mod tests {
 
 ## Improved
 - Faster **startup** and **prediction** on launch.
+- Words like `睡醒` and **`--update`** render without raw backticks.
+- Keeps `a **not bold** b` literal inside code.
 
 # Fixed
 - Keeps **unclosed bold as plain text.
-- Ignores **** empty markers.
-<b>Raw HTML</b> stays plain text.
+- Keeps `unclosed code as plain text.
+- Ignores **** and `` empty markers.
+<b>Raw HTML</b> and `<i>html in code</i>` stay safe.
 ";
         assert_eq!(
             parse_notes(md),
             vec![
                 NoteLine::Heading("New".into()),
                 NoteLine::Bullet(vec![
-                    span("Automatic updates.", true),
-                    span(" Checks GitHub once a day.", false),
+                    span("Automatic updates.", true, false),
+                    span(" Checks GitHub once a day.", false, false),
                 ]),
-                NoteLine::Bullet(vec![span("Plain bullet without bold.", false)]),
+                NoteLine::Bullet(vec![span("Plain bullet without bold.", false, false)]),
                 NoteLine::Heading("Improved".into()),
                 NoteLine::Bullet(vec![
-                    span("Faster ", false),
-                    span("startup", true),
-                    span(" and ", false),
-                    span("prediction", true),
-                    span(" on launch.", false),
+                    span("Faster ", false, false),
+                    span("startup", true, false),
+                    span(" and ", false, false),
+                    span("prediction", true, false),
+                    span(" on launch.", false, false),
+                ]),
+                NoteLine::Bullet(vec![
+                    span("Words like ", false, false),
+                    span("睡醒", false, true),
+                    span(" and ", false, false),
+                    span("--update", true, true),
+                    span(" render without raw backticks.", false, false),
+                ]),
+                NoteLine::Bullet(vec![
+                    span("Keeps ", false, false),
+                    span("a **not bold** b", false, true),
+                    span(" literal inside code.", false, false),
                 ]),
                 NoteLine::Heading("Fixed".into()),
-                NoteLine::Bullet(vec![span("Keeps **unclosed bold as plain text.", false)]),
-                NoteLine::Bullet(vec![span("Ignores **** empty markers.", false)]),
-                NoteLine::Text(vec![span("<b>Raw HTML</b> stays plain text.", false)]),
+                NoteLine::Bullet(vec![span(
+                    "Keeps **unclosed bold as plain text.",
+                    false,
+                    false
+                )]),
+                NoteLine::Bullet(vec![span(
+                    "Keeps `unclosed code as plain text.",
+                    false,
+                    false
+                )]),
+                NoteLine::Bullet(vec![span(
+                    "Ignores **** and `` empty markers.",
+                    false,
+                    false
+                )]),
+                NoteLine::Text(vec![
+                    span("<b>Raw HTML</b> and ", false, false),
+                    span("<i>html in code</i>", false, true),
+                    span(" stay safe.", false, false),
+                ]),
             ]
         );
 
         assert_eq!(parse_notes(""), Vec::<NoteLine>::new());
         assert_eq!(parse_notes("   \n\t\n  "), Vec::<NoteLine>::new());
 
-        // spans_to_styled_text safely converts all lines without errors or interpreting raw HTML.
+        // spans_to_styled_text renders code spans cleanly in body font (no backticks, no monospace shrink)
+        // and converts bold spans (including bold code spans) without interpreting raw HTML.
         for line in parse_notes(md) {
             if let NoteLine::Bullet(spans) | NoteLine::Text(spans) = line {
                 let plain: String = spans.iter().map(|s| s.text.as_str()).collect();
                 let styled = spans_to_styled_text(&spans);
-                // Bold spans differ from plain text; plain/HTML-only lines match plain text.
                 if spans.iter().any(|s| s.bold) {
                     assert_ne!(styled, slint::StyledText::from_plain_text(&plain));
                 } else {
@@ -814,5 +1245,174 @@ mod tests {
                 }
             }
         }
+        // Adjacent bold + bold-code spans without spaces merge cleanly without broken `****`.
+        let adjacent = parse_inline("**foo`bar`**");
+        let plain: String = adjacent.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(plain, "foobar");
+        assert_ne!(
+            spans_to_styled_text(&adjacent),
+            slint::StyledText::from_plain_text(&plain)
+        );
+    }
+
+    #[test]
+    fn download_with_progress_reports_monotonic_bytes_and_verifies_sha() {
+        use sha2::Digest;
+        use std::io::{Read, Write};
+        let _guard = UPDATE_URL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let payload = vec![b'x'; 256 * 1024];
+        let sha = format!("{:x}", sha2::Sha256::digest(&payload));
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "target/test-tmp/update-progress-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let body = payload.clone();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = server.accept() {
+                let mut req = [0; 1024];
+                let _ = s.read(&mut req);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(header.as_bytes());
+                for chunk in body.chunks(32 * 1024) {
+                    let _ = s.write_all(chunk);
+                    let _ = s.flush();
+                }
+            }
+        });
+        std::env::set_var(
+            "SEBTYPE_UPDATE_URL",
+            format!("http://127.0.0.1:{port}/latest.json"),
+        );
+
+        let a = Asset {
+            name: "SebType-setup-0.4.1-linux-x86_64.sh".into(),
+            size: payload.len() as u64,
+            browser_download_url: format!(
+                "http://127.0.0.1:{port}/SebType-setup-0.4.1-linux-x86_64.sh"
+            ),
+            digest: Some(format!("sha256:{sha}")),
+        };
+        let mut events = Vec::new();
+        let got = download_with_progress(&[a], &dir, |done, total| {
+            events.push((done, total));
+        })
+        .unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(fs::read(&got[0].0).unwrap().len(), payload.len());
+        assert_eq!(events.first(), Some(&(0, payload.len() as u64)));
+        assert_eq!(
+            events.last(),
+            Some(&(payload.len() as u64, payload.len() as u64))
+        );
+        assert!(
+            events.windows(2).all(|w| w[0].0 <= w[1].0 && w[0].1 == w[1].1),
+            "progress must be monotonic: {events:?}"
+        );
+        assert!(events.len() >= 3, "expected intermediate progress updates: {events:?}");
+
+        let (frac, text) = format_download_progress(32 * 1024 * 1024, 64 * 1024 * 1024);
+        assert!((frac - 0.5).abs() < 1e-6);
+        assert_eq!(text, "50% · 32.0 / 64.0 MB");
+        assert_eq!(format_download_progress(0, 0), (0.0, String::new()));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_check_refreshes_cached_version_notes_and_auto_refresh_window() {
+        let mut u = Update {
+            auto: true,
+            checked: 1000,
+            latest: "0.4.0".into(),
+            notes: "old notes".into(),
+            notified: "0.4.0".into(),
+        };
+        assert!(!should_auto_refresh(&u, 1030));
+        assert!(should_auto_refresh(&u, 1060));
+        assert!(should_auto_refresh(&u, 500)); // clock moved backwards
+        assert!(should_auto_refresh(&Update::default(), 1000));
+        assert!(!should_auto_refresh(&Update { auto: false, ..u.clone() }, 2000));
+
+        let fresh = Available {
+            version: "0.4.1".into(),
+            assets: vec![],
+            notes: "### Fixed\n- New notes.".into(),
+        };
+        apply_check(&mut u, Some(&fresh), 2000);
+        assert_eq!(u.checked, 2000);
+        assert_eq!(u.latest, "0.4.1");
+        assert_eq!(u.notes, "### Fixed\n- New notes.");
+        assert_eq!(u.notified, "0.4.0"); // preserved
+
+        apply_check(&mut u, None, 3000);
+        assert_eq!(u.checked, 3000);
+        assert_eq!(u.latest, "");
+        assert_eq!(u.notes, "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn await_approval_handles_approved_cancelled_stderr_and_timeout() {
+        let spawn = |script: &str| {
+            Command::new("sh")
+                .args(["-c", script])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+
+        // Approved returns promptly even while child continues running (mirrors update-user.ps1).
+        let mut ok_child = spawn("printf 'approved\\n'; sleep 5");
+        let t0 = Instant::now();
+        let mut elevated = 0;
+        await_approval(&mut ok_child, Duration::from_secs(3), || elevated += 1).unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(2));
+        assert_eq!(elevated, 0);
+        let _ = ok_child.kill();
+        let _ = ok_child.wait();
+
+        // Two-phase elevating -> approved fires on_elevating once and succeeds even after pre_uac_timeout.
+        let mut uac_child =
+            spawn("printf 'elevating\\n'; sleep 0.35; printf 'approved\\n'; sleep 5");
+        let mut elevated = 0;
+        await_approval(&mut uac_child, Duration::from_millis(150), || elevated += 1).unwrap();
+        assert_eq!(elevated, 1);
+        let _ = uac_child.kill();
+        let _ = uac_child.wait();
+
+        // Cancelled after elevating fires on_elevating and reports the standard message.
+        let mut cancel_child = spawn("printf 'elevating\\ncancelled\\n'; exit 2");
+        let mut elevated = 0;
+        let e =
+            await_approval(&mut cancel_child, Duration::from_secs(3), || elevated += 1).unwrap_err();
+        assert_eq!(elevated, 1);
+        assert!(e.to_string().contains("cancelled"), "{e}");
+
+        // Silent EOF with stderr surfaces stderr instead of discarding it.
+        let mut err_child = spawn("printf 'powershell parse boom\\n' >&2; exit 1");
+        let e = await_approval(&mut err_child, Duration::from_secs(3), || {}).unwrap_err();
+        assert!(e.to_string().contains("powershell parse boom"), "{e}");
+
+        // Hung pre-UAC helper times out and kills the child instead of wedging forever.
+        let mut hung_child = spawn("printf 'stuck in pre-uac\\n' >&2; sleep 30");
+        let mut elevated = 0;
+        let e = await_approval(&mut hung_child, Duration::from_millis(200), || {
+            elevated += 1
+        })
+        .unwrap_err();
+        assert_eq!(elevated, 0);
+        assert!(e.to_string().contains("timed out"), "{e}");
+        assert!(e.to_string().contains("stuck in pre-uac"), "{e}");
     }
 }

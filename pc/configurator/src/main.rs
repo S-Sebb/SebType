@@ -25,7 +25,14 @@ use windows as platform;
 
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
-use std::{rc::Rc, sync::mpsc, time::Duration};
+use std::{
+    rc::Rc,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc, Mutex,
+    },
+    time::Duration,
+};
 
 slint::include_modules!();
 
@@ -602,10 +609,77 @@ fn sync_job(
     });
 }
 
-/// The About page's update section, from the last check.
-fn show_update(app: &AppWindow, u: &update::Update) {
+/// Generation counter and save lock for update checks/installs so stale background refreshes
+/// never overwrite newer cached metadata on disk or in the UI (#765).
+static UPDATE_OP: AtomicU64 = AtomicU64::new(0);
+static UPDATE_REFRESH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static UPDATE_SAVE_LOCK: Mutex<()> = Mutex::new(());
+
+fn save_check_if_current_with(
+    gen: u64,
+    found: Option<&update::Available>,
+    load: impl FnOnce() -> update::Update,
+    save: impl FnOnce(&update::Update) -> std::io::Result<()>,
+) -> Option<update::Update> {
+    let _guard = UPDATE_SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if UPDATE_OP.load(Ordering::SeqCst) != gen {
+        return None;
+    }
+    let mut u = load();
+    update::apply_check(&mut u, found, update::now());
+    let _ = save(&u);
+    Some(u)
+}
+
+/// Saves a fresh check result only if `UPDATE_OP` still equals `gen`, serialized under `UPDATE_SAVE_LOCK`.
+fn save_check_if_current(gen: u64, found: Option<&update::Available>) -> Option<update::Update> {
+    save_check_if_current_with(gen, found, update::load, update::save)
+}
+
+fn save_update_auto_with(
+    auto: bool,
+    load: impl FnOnce() -> update::Update,
+    save: impl FnOnce(&update::Update) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let _guard = UPDATE_SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut u = load();
+    u.auto = auto;
+    save(&u)
+}
+
+/// Persists the "Check for updates automatically" toggle under `UPDATE_SAVE_LOCK` so an in-flight
+/// background refresh can never overwrite the user's choice on disk.
+fn save_update_auto(auto: bool) -> std::io::Result<()> {
+    save_update_auto_with(auto, update::load, update::save)
+}
+
+fn build_update_notes(markdown: &str) -> Vec<UpdateNote> {
+    update::parse_notes(markdown)
+        .into_iter()
+        .map(|line| match line {
+            update::NoteLine::Heading(h) => UpdateNote {
+                kind: 0,
+                heading: h.into(),
+                body: Default::default(),
+            },
+            update::NoteLine::Bullet(spans) => UpdateNote {
+                kind: 1,
+                heading: Default::default(),
+                body: update::spans_to_styled_text(&spans),
+            },
+            update::NoteLine::Text(spans) => UpdateNote {
+                kind: 2,
+                heading: Default::default(),
+                body: update::spans_to_styled_text(&spans),
+            },
+        })
+        .collect()
+}
+
+/// Syncs About's update metadata (version, release notes, last-checked time) without changing
+/// `update_status` or `update_auto` (the user's toggle is owned by the UI and saved via `save_update_auto`).
+fn apply_update_metadata(app: &AppWindow, u: &update::Update) -> Option<String> {
     let st = app.global::<State>();
-    st.set_update_auto(u.auto);
     st.set_update_checked(
         chrono::DateTime::from_timestamp(u.checked, 0)
             .map(|t| {
@@ -620,31 +694,23 @@ fn show_update(app: &AppWindow, u: &update::Update) {
     // An update installed since the check isn't newer any more.
     let newer = update::newer(&platform::installed_version(), &u.latest);
     st.set_update_version(newer.clone().unwrap_or_default().into());
-    let notes: Vec<UpdateNote> = if newer.is_some() {
-        update::parse_notes(&u.notes)
-            .into_iter()
-            .map(|line| match line {
-                update::NoteLine::Heading(h) => UpdateNote {
-                    kind: 0,
-                    heading: h.into(),
-                    body: Default::default(),
-                },
-                update::NoteLine::Bullet(spans) => UpdateNote {
-                    kind: 1,
-                    heading: Default::default(),
-                    body: update::spans_to_styled_text(&spans),
-                },
-                update::NoteLine::Text(spans) => UpdateNote {
-                    kind: 2,
-                    heading: Default::default(),
-                    body: update::spans_to_styled_text(&spans),
-                },
-            })
-            .collect()
+    let notes = if newer.is_some() {
+        build_update_notes(&u.notes)
     } else {
         Vec::new()
     };
     st.set_update_notes(ModelRc::new(VecModel::from(notes)));
+    newer
+}
+
+/// The About page's update section, from the last check.
+fn show_update(app: &AppWindow, u: &update::Update) {
+    let newer = apply_update_metadata(app, u);
+    let st = app.global::<State>();
+    st.set_update_progress(0.0);
+    st.set_update_progress_text(Default::default());
+    st.set_update_awaiting_uac(false);
+    st.set_update_error(Default::default());
     st.set_update_status(match (newer, u.checked) {
         (Some(_), _) => UpdateStatus::Available,
         (None, 0) => UpdateStatus::None,
@@ -652,37 +718,168 @@ fn show_update(app: &AppWindow, u: &update::Update) {
     });
 }
 
+fn is_update_busy(status: UpdateStatus) -> bool {
+    matches!(
+        status,
+        UpdateStatus::Checking
+            | UpdateStatus::Downloading
+            | UpdateStatus::Installing
+            | UpdateStatus::Installed
+    )
+}
+
+fn set_update_status_now(app: &AppWindow, status: UpdateStatus, error: String) {
+    let st = app.global::<State>();
+    st.set_update_status(status);
+    st.set_update_error(error.into());
+    if status != UpdateStatus::Downloading {
+        st.set_update_progress(0.0);
+        st.set_update_progress_text(Default::default());
+    }
+    if status != UpdateStatus::Installing {
+        st.set_update_awaiting_uac(false);
+    }
+}
+
 fn set_update_status(weak: &slint::Weak<AppWindow>, status: UpdateStatus, error: String) {
-    let _ = weak.upgrade_in_event_loop(move |app| {
-        let st = app.global::<State>();
-        st.set_update_status(status);
-        st.set_update_error(error.into());
-    });
+    let _ = weak.upgrade_in_event_loop(move |app| set_update_status_now(&app, status, error));
 }
 
 /// Check now, off the window's thread.
 fn check_updates(weak: slint::Weak<AppWindow>) {
-    set_update_status(&weak, UpdateStatus::Checking, String::new());
-    std::thread::spawn(move || match update::check_and_save() {
-        Ok(_) => {
-            let _ = weak.upgrade_in_event_loop(|app| show_update(&app, &update::load()));
+    if let Some(app) = weak.upgrade() {
+        if is_update_busy(app.global::<State>().get_update_status()) {
+            return;
         }
-        Err(e) => set_update_status(&weak, UpdateStatus::Offline, e),
+        set_update_status_now(&app, UpdateStatus::Checking, String::new());
+    } else {
+        set_update_status(&weak, UpdateStatus::Checking, String::new());
+    }
+    let gen = UPDATE_OP.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::spawn(move || match update::check() {
+        Ok(found) => {
+            if let Some(u) = save_check_if_current(gen, found.as_ref()) {
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    if UPDATE_OP.load(Ordering::SeqCst) == gen {
+                        show_update(&app, &u);
+                    }
+                });
+            }
+        }
+        Err(e) => {
+            if UPDATE_OP.load(Ordering::SeqCst) == gen {
+                set_update_status(&weak, UpdateStatus::Offline, e);
+            }
+        }
+    });
+}
+
+/// Silent background refresh when opening About (#765): updates cached release version and notes
+/// without flashing Checking… or wiping out cached release info when offline.
+fn refresh_updates(weak: slint::Weak<AppWindow>) {
+    let Some(app) = weak.upgrade() else { return };
+    let status = app.global::<State>().get_update_status();
+    if is_update_busy(status) || status == UpdateStatus::Failed {
+        return;
+    }
+    if !update::should_auto_refresh(&update::load(), update::now()) {
+        return;
+    }
+    if UPDATE_REFRESH_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let gen = UPDATE_OP.load(Ordering::SeqCst);
+    std::thread::spawn(move || {
+        let res = update::check();
+        UPDATE_REFRESH_IN_FLIGHT.store(false, Ordering::SeqCst);
+        if let Ok(found) = res {
+            if let Some(u) = save_check_if_current(gen, found.as_ref()) {
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    let cur = app.global::<State>().get_update_status();
+                    if UPDATE_OP.load(Ordering::SeqCst) == gen
+                        && !is_update_busy(cur)
+                        && cur != UpdateStatus::Failed
+                    {
+                        show_update(&app, &u);
+                    }
+                });
+            }
+        }
     });
 }
 
 /// Update…: the release's files, checked, then the system's installer with its admin prompt. On Windows
 /// Setup replaces this exe, so the window closes once Setup has started.
 fn install_update(weak: slint::Weak<AppWindow>) {
-    set_update_status(&weak, UpdateStatus::Downloading, String::new());
+    if let Some(app) = weak.upgrade() {
+        if is_update_busy(app.global::<State>().get_update_status()) {
+            return;
+        }
+        let st = app.global::<State>();
+        st.set_update_progress(0.0);
+        st.set_update_progress_text(Default::default());
+        set_update_status_now(&app, UpdateStatus::Downloading, String::new());
+    } else {
+        set_update_status(&weak, UpdateStatus::Downloading, String::new());
+    }
+    let gen = UPDATE_OP.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
-        let installed = (|| {
-            let available = update::check()?.ok_or("SebType is up to date".to_string())?;
-            let dir = update::private_dir().map_err(|e| e.to_string())?;
-            let installed = update::download(&available.assets, &dir).and_then(|paths| {
-                set_update_status(&weak, UpdateStatus::Installing, String::new());
-                platform::install_update(&paths).map_err(|e| e.to_string())
+        let available = match update::check() {
+            Ok(Some(a)) => a,
+            Ok(None) => {
+                if let Some(saved) = save_check_if_current(gen, None) {
+                    let _ = weak.upgrade_in_event_loop(move |app| {
+                        if UPDATE_OP.load(Ordering::SeqCst) == gen {
+                            show_update(&app, &saved);
+                        }
+                    });
+                }
+                return;
+            }
+            Err(e) => {
+                set_update_status(&weak, UpdateStatus::Failed, e);
+                return;
+            }
+        };
+        // Immediately sync the UI and saved cache with the freshly fetched release (#765).
+        if let Some(saved) = save_check_if_current(gen, Some(&available)) {
+            let _ = weak.upgrade_in_event_loop(move |app| {
+                if UPDATE_OP.load(Ordering::SeqCst) == gen {
+                    apply_update_metadata(&app, &saved);
+                }
             });
+        }
+        let installed = (|| {
+            let dir = update::private_dir().map_err(|e| e.to_string())?;
+            let weak_progress = weak.clone();
+            let installed =
+                update::download_with_progress(&available.assets, &dir, move |done, total| {
+                    let (frac, text) = update::format_download_progress(done, total);
+                    let _ = weak_progress.upgrade_in_event_loop(move |app| {
+                        if UPDATE_OP.load(Ordering::SeqCst) == gen {
+                            let st = app.global::<State>();
+                            if st.get_update_status() == UpdateStatus::Downloading {
+                                st.set_update_progress(frac);
+                                st.set_update_progress_text(text.into());
+                            }
+                        }
+                    });
+                })
+                .and_then(|paths| {
+                    set_update_status(&weak, UpdateStatus::Installing, String::new());
+                    let weak_uac = weak.clone();
+                    platform::install_update(&paths, move || {
+                        let _ = weak_uac.upgrade_in_event_loop(move |app| {
+                            if UPDATE_OP.load(Ordering::SeqCst) == gen {
+                                let st = app.global::<State>();
+                                if st.get_update_status() == UpdateStatus::Installing {
+                                    st.set_update_awaiting_uac(true);
+                                }
+                            }
+                        });
+                    })
+                    .map_err(|e| e.to_string())
+                });
             // Windows' update goes on after this window closes, and removes the download once Setup has
             // its own copy (update-user.ps1); a failed one leaves it here.
             if cfg!(not(windows)) || installed.is_err() {
@@ -904,11 +1101,8 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(p) = arg("--sub") {
         nav.set_sub(p);
     }
-    // The update's notification (#422): the About page, checking.
+    // The update's notification (#422): the About page, opened after its status is set below.
     let from_notification = args.iter().any(|a| a == "--update");
-    if from_notification {
-        nav.set_page(5);
-    }
 
     let jobs = worker(app.as_weak());
     let run = {
@@ -1359,13 +1553,14 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     s.on_open_help(|| platform::open_url("https://github.com/S-Sebb/SebType/issues"));
 
-    show_update(&app, &update::load());
+    let initial_update = update::load();
+    s.set_update_auto(initial_update.auto);
+    show_update(&app, &initial_update);
     s.on_update_auto_changed({
         let weak = app.as_weak();
         move || {
-            let mut u = update::load();
-            u.auto = weak.unwrap().global::<State>().get_update_auto();
-            let saved = update::save(&u);
+            let auto = weak.unwrap().global::<State>().get_update_auto();
+            let saved = save_update_auto(auto);
             if let (Some(app), Err(e)) = (weak.upgrade(), saved) {
                 toast(&app, err(e));
             }
@@ -1375,6 +1570,10 @@ fn main() -> Result<(), slint::PlatformError> {
         let weak = app.as_weak();
         move || check_updates(weak.clone())
     });
+    s.on_refresh_updates({
+        let weak = app.as_weak();
+        move || refresh_updates(weak.clone())
+    });
     s.on_install_update({
         let weak = app.as_weak();
         move || install_update(weak.clone())
@@ -1382,9 +1581,10 @@ fn main() -> Result<(), slint::PlatformError> {
     if from_notification {
         // after an update, what of it didn't work (Windows: its own side runs on after this window closed)
         match platform::update_error() {
-            Some(e) => set_update_status(&app.as_weak(), UpdateStatus::Failed, e),
+            Some(e) => set_update_status_now(&app, UpdateStatus::Failed, e),
             None => check_updates(app.as_weak()),
         }
+        nav.set_page(5);
     }
 
     app.run()
@@ -1549,5 +1749,55 @@ mod tests {
             );
         }
         assert!(untranslated.is_empty(), "\n{}", untranslated.join("\n"));
+    }
+
+    #[test]
+    fn update_auto_toggle_and_check_save_serialize_under_lock() {
+        use std::sync::{Arc, Mutex};
+
+        let store = Arc::new(Mutex::new(crate::update::Update {
+            auto: true,
+            checked: 100,
+            latest: "0.4.0".into(),
+            notes: "old".into(),
+            notified: String::new(),
+        }));
+        let load = {
+            let store = store.clone();
+            move || store.lock().unwrap().clone()
+        };
+        let save = {
+            let store = store.clone();
+            move |u: &crate::update::Update| -> std::io::Result<()> {
+                *store.lock().unwrap() = u.clone();
+                Ok(())
+            }
+        };
+
+        let gen = super::UPDATE_OP.fetch_add(1, super::Ordering::SeqCst) + 1;
+        // User toggles auto off before the in-flight refresh saves: refresh preserves auto=false.
+        super::save_update_auto_with(false, load.clone(), save.clone()).unwrap();
+        let fresh = crate::update::Available {
+            version: "0.4.1".into(),
+            assets: vec![],
+            notes: "new".into(),
+        };
+        let saved =
+            super::save_check_if_current_with(gen, Some(&fresh), load.clone(), save.clone())
+                .unwrap();
+        assert!(!saved.auto, "in-flight refresh must preserve toggled auto=false");
+        assert_eq!(saved.latest, "0.4.1");
+        assert!(!load().auto);
+
+        // Stale generation never overwrites newer saved metadata on disk.
+        let newer_gen = super::UPDATE_OP.fetch_add(1, super::Ordering::SeqCst) + 1;
+        assert_ne!(gen, newer_gen);
+        let stale = crate::update::Available {
+            version: "0.4.0".into(),
+            assets: vec![],
+            notes: "stale".into(),
+        };
+        assert!(super::save_check_if_current_with(gen, Some(&stale), load.clone(), save).is_none());
+        assert_eq!(load().latest, "0.4.1");
     }
 }
