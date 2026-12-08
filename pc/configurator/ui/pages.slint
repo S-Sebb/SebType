@@ -783,6 +783,7 @@ component AboutPage inherits Page {
         property <string> update-detail: st == UpdateStatus.up-to-date ? @tr("Last checked {}", State.update-checked)
             : st == UpdateStatus.available ? @tr("You have {}. Installing it needs an administrator's approval", State.update-installed)
             : st == UpdateStatus.downloading ? State.update-progress-text
+            : st == UpdateStatus.installing ? (State.update-awaiting-uac ? @tr("Waiting for administrator approval — check the taskbar") : "")
             : st == UpdateStatus.installed ? @tr("Log out and in, or turn Virtual Keyboard off and on, to use it")
             : (st == UpdateStatus.offline || st == UpdateStatus.failed) ? State.update-error
             : "";

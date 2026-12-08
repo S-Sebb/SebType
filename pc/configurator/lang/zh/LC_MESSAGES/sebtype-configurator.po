@@ -436,6 +436,9 @@ msgstr "正在下载 SebType {}…"
 msgid "Installing SebType {}…"
 msgstr "正在安装 SebType {}…"
 
+msgid "Waiting for administrator approval — check the taskbar"
+msgstr "等待管理员授权 — 请查看任务栏"
+
 msgid "SebType {} is installed. Reopen this window"
 msgstr "SebType {} 已安装，请重新打开本窗口"
 

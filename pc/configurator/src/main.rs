@@ -615,13 +615,42 @@ static UPDATE_OP: AtomicU64 = AtomicU64::new(0);
 static UPDATE_REFRESH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static UPDATE_SAVE_LOCK: Mutex<()> = Mutex::new(());
 
-/// Saves a fresh check result only if `UPDATE_OP` still equals `gen`, serialized under `UPDATE_SAVE_LOCK`.
-fn save_check_if_current(gen: u64, found: Option<&update::Available>) -> Option<update::Update> {
+fn save_check_if_current_with(
+    gen: u64,
+    found: Option<&update::Available>,
+    load: impl FnOnce() -> update::Update,
+    save: impl FnOnce(&update::Update) -> std::io::Result<()>,
+) -> Option<update::Update> {
     let _guard = UPDATE_SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if UPDATE_OP.load(Ordering::SeqCst) != gen {
         return None;
     }
-    Some(update::save_check(found))
+    let mut u = load();
+    update::apply_check(&mut u, found, update::now());
+    let _ = save(&u);
+    Some(u)
+}
+
+/// Saves a fresh check result only if `UPDATE_OP` still equals `gen`, serialized under `UPDATE_SAVE_LOCK`.
+fn save_check_if_current(gen: u64, found: Option<&update::Available>) -> Option<update::Update> {
+    save_check_if_current_with(gen, found, update::load, update::save)
+}
+
+fn save_update_auto_with(
+    auto: bool,
+    load: impl FnOnce() -> update::Update,
+    save: impl FnOnce(&update::Update) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let _guard = UPDATE_SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut u = load();
+    u.auto = auto;
+    save(&u)
+}
+
+/// Persists the "Check for updates automatically" toggle under `UPDATE_SAVE_LOCK` so an in-flight
+/// background refresh can never overwrite the user's choice on disk.
+fn save_update_auto(auto: bool) -> std::io::Result<()> {
+    save_update_auto_with(auto, update::load, update::save)
 }
 
 fn build_update_notes(markdown: &str) -> Vec<UpdateNote> {
@@ -647,10 +676,10 @@ fn build_update_notes(markdown: &str) -> Vec<UpdateNote> {
         .collect()
 }
 
-/// Syncs About's update metadata (version, release notes, last-checked time) without changing `update_status`.
+/// Syncs About's update metadata (version, release notes, last-checked time) without changing
+/// `update_status` or `update_auto` (the user's toggle is owned by the UI and saved via `save_update_auto`).
 fn apply_update_metadata(app: &AppWindow, u: &update::Update) -> Option<String> {
     let st = app.global::<State>();
-    st.set_update_auto(u.auto);
     st.set_update_checked(
         chrono::DateTime::from_timestamp(u.checked, 0)
             .map(|t| {
@@ -680,6 +709,7 @@ fn show_update(app: &AppWindow, u: &update::Update) {
     let st = app.global::<State>();
     st.set_update_progress(0.0);
     st.set_update_progress_text(Default::default());
+    st.set_update_awaiting_uac(false);
     st.set_update_error(Default::default());
     st.set_update_status(match (newer, u.checked) {
         (Some(_), _) => UpdateStatus::Available,
@@ -705,6 +735,9 @@ fn set_update_status_now(app: &AppWindow, status: UpdateStatus, error: String) {
     if status != UpdateStatus::Downloading {
         st.set_update_progress(0.0);
         st.set_update_progress_text(Default::default());
+    }
+    if status != UpdateStatus::Installing {
+        st.set_update_awaiting_uac(false);
     }
 }
 
@@ -834,7 +867,18 @@ fn install_update(weak: slint::Weak<AppWindow>) {
                 })
                 .and_then(|paths| {
                     set_update_status(&weak, UpdateStatus::Installing, String::new());
-                    platform::install_update(&paths).map_err(|e| e.to_string())
+                    let weak_uac = weak.clone();
+                    platform::install_update(&paths, move || {
+                        let _ = weak_uac.upgrade_in_event_loop(move |app| {
+                            if UPDATE_OP.load(Ordering::SeqCst) == gen {
+                                let st = app.global::<State>();
+                                if st.get_update_status() == UpdateStatus::Installing {
+                                    st.set_update_awaiting_uac(true);
+                                }
+                            }
+                        });
+                    })
+                    .map_err(|e| e.to_string())
                 });
             // Windows' update goes on after this window closes, and removes the download once Setup has
             // its own copy (update-user.ps1); a failed one leaves it here.
@@ -1509,13 +1553,14 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     s.on_open_help(|| platform::open_url("https://github.com/S-Sebb/SebType/issues"));
 
-    show_update(&app, &update::load());
+    let initial_update = update::load();
+    s.set_update_auto(initial_update.auto);
+    show_update(&app, &initial_update);
     s.on_update_auto_changed({
         let weak = app.as_weak();
         move || {
-            let mut u = update::load();
-            u.auto = weak.unwrap().global::<State>().get_update_auto();
-            let saved = update::save(&u);
+            let auto = weak.unwrap().global::<State>().get_update_auto();
+            let saved = save_update_auto(auto);
             if let (Some(app), Err(e)) = (weak.upgrade(), saved) {
                 toast(&app, err(e));
             }
@@ -1704,5 +1749,55 @@ mod tests {
             );
         }
         assert!(untranslated.is_empty(), "\n{}", untranslated.join("\n"));
+    }
+
+    #[test]
+    fn update_auto_toggle_and_check_save_serialize_under_lock() {
+        use std::sync::{Arc, Mutex};
+
+        let store = Arc::new(Mutex::new(crate::update::Update {
+            auto: true,
+            checked: 100,
+            latest: "0.4.0".into(),
+            notes: "old".into(),
+            notified: String::new(),
+        }));
+        let load = {
+            let store = store.clone();
+            move || store.lock().unwrap().clone()
+        };
+        let save = {
+            let store = store.clone();
+            move |u: &crate::update::Update| -> std::io::Result<()> {
+                *store.lock().unwrap() = u.clone();
+                Ok(())
+            }
+        };
+
+        let gen = super::UPDATE_OP.fetch_add(1, super::Ordering::SeqCst) + 1;
+        // User toggles auto off before the in-flight refresh saves: refresh preserves auto=false.
+        super::save_update_auto_with(false, load.clone(), save.clone()).unwrap();
+        let fresh = crate::update::Available {
+            version: "0.4.1".into(),
+            assets: vec![],
+            notes: "new".into(),
+        };
+        let saved =
+            super::save_check_if_current_with(gen, Some(&fresh), load.clone(), save.clone())
+                .unwrap();
+        assert!(!saved.auto, "in-flight refresh must preserve toggled auto=false");
+        assert_eq!(saved.latest, "0.4.1");
+        assert!(!load().auto);
+
+        // Stale generation never overwrites newer saved metadata on disk.
+        let newer_gen = super::UPDATE_OP.fetch_add(1, super::Ordering::SeqCst) + 1;
+        assert_ne!(gen, newer_gen);
+        let stale = crate::update::Available {
+            version: "0.4.0".into(),
+            assets: vec![],
+            notes: "stale".into(),
+        };
+        assert!(super::save_check_if_current_with(gen, Some(&stale), load.clone(), save).is_none());
+        assert_eq!(load().latest, "0.4.1");
     }
 }

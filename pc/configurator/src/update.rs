@@ -273,64 +273,35 @@ fn escape_markdown(text: &str, out: &mut String) {
     }
 }
 
-fn push_code_markdown(text: &str, out: &mut String) {
-    // Choose a backtick fence longer than any run of backticks inside `text`.
-    let mut max_run = 0usize;
-    let mut cur = 0usize;
-    for b in text.bytes() {
-        if b == b'`' {
-            cur += 1;
-            max_run = max_run.max(cur);
-        } else {
-            cur = 0;
-        }
-    }
-    let fence = max_run + 1;
-    let needs_pad = text.starts_with('`')
-        || text.ends_with('`')
-        || (text.starts_with(' ') && text.ends_with(' ') && !text.trim().is_empty());
-    for _ in 0..fence {
-        out.push('`');
-    }
-    if needs_pad {
-        out.push(' ');
-    }
-    out.push_str(text);
-    if needs_pad {
-        out.push(' ');
-    }
-    for _ in 0..fence {
-        out.push('`');
-    }
-}
-
-/// Converts parsed inline bold and code spans to Slint StyledText without interpreting raw HTML or other markdown.
+/// Converts parsed inline bold and code spans to Slint StyledText without interpreting raw HTML or
+/// other markdown. Inline code spans have their backticks stripped and render in the normal body
+/// font (preserving bold inside `**...**`) so CJK glyphs like `睡醒` aren't shrunk into a smaller
+/// fallback monospace font (#764).
 pub fn spans_to_styled_text(spans: &[NoteSpan]) -> slint::StyledText {
     let mut md = String::new();
-    for span in spans {
-        if span.code {
-            if span.bold {
-                md.push_str("**");
-                push_code_markdown(&span.text, &mut md);
-                md.push_str("**");
-            } else {
-                push_code_markdown(&span.text, &mut md);
-            }
-        } else if span.bold {
-            let trimmed = span.text.trim();
+    let mut i = 0;
+    while i < spans.len() {
+        let bold = spans[i].bold;
+        let mut run = String::new();
+        while i < spans.len() && spans[i].bold == bold {
+            run.push_str(&spans[i].text);
+            i += 1;
+        }
+        if bold {
+            let trimmed = run.trim();
             if trimmed.is_empty() {
-                escape_markdown(&span.text, &mut md);
+                escape_markdown(&run, &mut md);
             } else {
-                let start = span.text.find(trimmed).unwrap();
+                let start = run.find(trimmed).unwrap();
                 let end = start + trimmed.len();
-                md.push_str(&span.text[..start]);
+                md.push_str(&run[..start]);
                 md.push_str("**");
                 escape_markdown(trimmed, &mut md);
                 md.push_str("**");
-                md.push_str(&span.text[end..]);
+                md.push_str(&run[end..]);
             }
         } else {
-            escape_markdown(&span.text, &mut md);
+            escape_markdown(&run, &mut md);
         }
     }
     slint::StyledText::from_markdown(&md).unwrap_or_else(|_| {
@@ -682,6 +653,7 @@ pub fn check_and_save() -> Result<Option<String>, String> {
 pub fn await_approval(
     child: &mut std::process::Child,
     pre_uac_timeout: Duration,
+    mut on_elevating: impl FnMut(),
 ) -> io::Result<()> {
     use std::io::BufRead;
     use std::sync::{mpsc, Arc, Mutex};
@@ -794,12 +766,15 @@ pub fn await_approval(
         Err(mpsc::RecvTimeoutError::Disconnected) => Ok(None),
     };
 
-    // Phase 2: once `"elevating"` arrives, wait for the UAC decision without killing the helper.
+    // Phase 2: once `"elevating"` arrives, notify UI and wait for the UAC decision without killing the helper.
     let outcome = match first {
-        Ok(Some(ref l)) if l == "elevating" => match rx.recv() {
-            Ok(msg) => msg,
-            Err(_) => Ok(None),
-        },
+        Ok(Some(ref l)) if l == "elevating" => {
+            on_elevating();
+            match rx.recv() {
+                Ok(msg) => msg,
+                Err(_) => Ok(None),
+            }
+        }
         other => other,
     };
 
@@ -1257,19 +1232,27 @@ mod tests {
         assert_eq!(parse_notes(""), Vec::<NoteLine>::new());
         assert_eq!(parse_notes("   \n\t\n  "), Vec::<NoteLine>::new());
 
-        // spans_to_styled_text safely converts all lines without errors or interpreting raw HTML.
+        // spans_to_styled_text renders code spans cleanly in body font (no backticks, no monospace shrink)
+        // and converts bold spans (including bold code spans) without interpreting raw HTML.
         for line in parse_notes(md) {
             if let NoteLine::Bullet(spans) | NoteLine::Text(spans) = line {
                 let plain: String = spans.iter().map(|s| s.text.as_str()).collect();
                 let styled = spans_to_styled_text(&spans);
-                // Bold/code spans differ from plain text; plain/HTML-only lines match plain text.
-                if spans.iter().any(|s| s.bold || s.code) {
+                if spans.iter().any(|s| s.bold) {
                     assert_ne!(styled, slint::StyledText::from_plain_text(&plain));
                 } else {
                     assert_eq!(styled, slint::StyledText::from_plain_text(&plain));
                 }
             }
         }
+        // Adjacent bold + bold-code spans without spaces merge cleanly without broken `****`.
+        let adjacent = parse_inline("**foo`bar`**");
+        let plain: String = adjacent.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(plain, "foobar");
+        assert_ne!(
+            spans_to_styled_text(&adjacent),
+            slint::StyledText::from_plain_text(&plain)
+        );
     }
 
     #[test]
@@ -1392,30 +1375,43 @@ mod tests {
         // Approved returns promptly even while child continues running (mirrors update-user.ps1).
         let mut ok_child = spawn("printf 'approved\\n'; sleep 5");
         let t0 = Instant::now();
-        await_approval(&mut ok_child, Duration::from_secs(3)).unwrap();
+        let mut elevated = 0;
+        await_approval(&mut ok_child, Duration::from_secs(3), || elevated += 1).unwrap();
         assert!(t0.elapsed() < Duration::from_secs(2));
+        assert_eq!(elevated, 0);
         let _ = ok_child.kill();
         let _ = ok_child.wait();
 
-        // Two-phase elevating -> approved succeeds even if the user answers UAC after pre_uac_timeout.
-        let mut uac_child = spawn("printf 'elevating\\n'; sleep 0.35; printf 'approved\\n'; sleep 5");
-        await_approval(&mut uac_child, Duration::from_millis(150)).unwrap();
+        // Two-phase elevating -> approved fires on_elevating once and succeeds even after pre_uac_timeout.
+        let mut uac_child =
+            spawn("printf 'elevating\\n'; sleep 0.35; printf 'approved\\n'; sleep 5");
+        let mut elevated = 0;
+        await_approval(&mut uac_child, Duration::from_millis(150), || elevated += 1).unwrap();
+        assert_eq!(elevated, 1);
         let _ = uac_child.kill();
         let _ = uac_child.wait();
 
-        // Cancelled after elevating reports the standard message.
+        // Cancelled after elevating fires on_elevating and reports the standard message.
         let mut cancel_child = spawn("printf 'elevating\\ncancelled\\n'; exit 2");
-        let e = await_approval(&mut cancel_child, Duration::from_secs(3)).unwrap_err();
+        let mut elevated = 0;
+        let e =
+            await_approval(&mut cancel_child, Duration::from_secs(3), || elevated += 1).unwrap_err();
+        assert_eq!(elevated, 1);
         assert!(e.to_string().contains("cancelled"), "{e}");
 
         // Silent EOF with stderr surfaces stderr instead of discarding it.
         let mut err_child = spawn("printf 'powershell parse boom\\n' >&2; exit 1");
-        let e = await_approval(&mut err_child, Duration::from_secs(3)).unwrap_err();
+        let e = await_approval(&mut err_child, Duration::from_secs(3), || {}).unwrap_err();
         assert!(e.to_string().contains("powershell parse boom"), "{e}");
 
         // Hung pre-UAC helper times out and kills the child instead of wedging forever.
         let mut hung_child = spawn("printf 'stuck in pre-uac\\n' >&2; sleep 30");
-        let e = await_approval(&mut hung_child, Duration::from_millis(200)).unwrap_err();
+        let mut elevated = 0;
+        let e = await_approval(&mut hung_child, Duration::from_millis(200), || {
+            elevated += 1
+        })
+        .unwrap_err();
+        assert_eq!(elevated, 0);
         assert!(e.to_string().contains("timed out"), "{e}");
         assert!(e.to_string().contains("stuck in pre-uac"), "{e}");
     }

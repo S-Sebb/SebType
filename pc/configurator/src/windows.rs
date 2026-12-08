@@ -688,7 +688,10 @@ fn update_user_command(
 /// one UAC prompt from a copy start-setup.ps1 checked where only admins can write, and this person's
 /// steps as them. Returns once UAC is approved; the caller then quits, so Setup can replace this exe,
 /// and the About page opens again afterwards. The download stays: update-user.ps1 removes it.
-pub fn install_update(files: &[crate::update::Download]) -> io::Result<()> {
+pub fn install_update(
+    files: &[crate::update::Download],
+    on_elevating: impl FnMut(),
+) -> io::Result<()> {
     let (setup, sha) = files.first().ok_or_else(|| io::Error::other("no setup"))?;
     let exe = env::current_exe()?;
     let app = exe.parent().ok_or_else(|| io::Error::other("no folder"))?;
@@ -703,7 +706,7 @@ pub fn install_update(files: &[crate::update::Download]) -> io::Result<()> {
     unsafe {
         AllowSetForegroundWindow(user.id());
     }
-    crate::update::await_approval(&mut user, UPDATE_PRE_UAC_TIMEOUT)
+    crate::update::await_approval(&mut user, UPDATE_PRE_UAC_TIMEOUT, on_elevating)
 }
 
 /// What a finished update's own side couldn't do, once (update-user.ps1).

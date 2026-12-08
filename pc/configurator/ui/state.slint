@@ -96,6 +96,7 @@ export global State {
     in property <[UpdateNote]> update-notes;    // parsed release notes for update-version (#428)
     in property <float> update-progress;        // 0.0..=1.0 while downloading (#766)
     in property <string> update-progress-text;  // e.g. "42% · 32.1 / 76.4 MB" (#766)
+    in property <bool> update-awaiting-uac;     // Windows UAC prompt is on screen (#768)
 
     // What the last change did, shown for a moment (main.rs's toast); app.slint words it.
     in-out property <Msg> toast;

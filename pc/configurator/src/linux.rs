@@ -1263,7 +1263,10 @@ pub(crate) fn installed_configurator() -> PathBuf {
 /// Installs the release's RPMs through the self-extracting installer with the system's admin prompt
 /// (polkit), then sebtype-setup's part for this account, without one (pc/linux/README.md). The input
 /// method runs the new version once Fcitx5 restarts, at the next login: never restarted here.
-pub fn install_update(files: &[crate::update::Download]) -> io::Result<()> {
+pub fn install_update(
+    files: &[crate::update::Download],
+    _on_elevating: impl FnMut(),
+) -> io::Result<()> {
     if files.len() != 1 {
         return Err(io::Error::other("no installer"));
     }
