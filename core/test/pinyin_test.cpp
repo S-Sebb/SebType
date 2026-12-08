@@ -2083,6 +2083,27 @@ TEST(PinyinLatticeTest, RealDictLearnedPrefixAndSingleCharSurfacing) {
     EXPECT_NE(c.preedit, "hu a ha o le");
     EXPECT_NE(c.text, "糊啊哈哦了");
   }
+
+  // Learned sub-spans ("危机", "安慰", "微", "吉", "安") must NOT fracture "weijianwei"
+  // into 4 syllables "wei ji an wei"; exact word "卫健委" ranks #1.
+  UserStore wjwStore;
+  wjwStore.init("", &dict);
+  for (int i = 0; i < 5; ++i) {
+    wjwStore.learn("wei ji", "危机", true);
+    wjwStore.learn("an wei", "安慰", true);
+    wjwStore.learn("wei", "微", true);
+    wjwStore.learn("ji", "吉", true);
+    wjwStore.learn("an", "安", true);
+  }
+  auto wjw = lattice.decode("weijianwei", &wjwStore, 12, false);
+  ASSERT_FALSE(wjw.empty());
+  EXPECT_EQ(wjw[0].text, "卫健委");
+  EXPECT_EQ(wjw[0].preedit, "wei jian wei");
+  EXPECT_FALSE(wjw[0].sentence);
+  for (const auto &c : wjw) {
+    EXPECT_NE(c.preedit, "wei ji an wei");
+    EXPECT_NE(c.text, "危机安慰");
+  }
 }
 
 // --- 9-key (T9 / 九宫格) Pinyin Engine & Syllable-Prefix Sidebar Tests (#739) ---
