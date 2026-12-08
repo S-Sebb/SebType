@@ -583,7 +583,10 @@ std::vector<std::vector<PinyinLattice::SylArc>> PinyinLattice::parseSyllables(st
           }
         }
 
-        for (const auto &[tid, cost] : bestSlip) {
+        std::vector<std::pair<uint16_t, float>> sortedSlips(bestSlip.begin(), bestSlip.end());
+        std::sort(sortedSlips.begin(), sortedSlips.end(),
+                  [](const auto &a, const auto &b) { return a.first < b.first; });
+        for (const auto &[tid, cost] : sortedSlips) {
           dag[pos].push_back({static_cast<uint16_t>(pos), end, nextP, tid, 1, 0, dict_->syllable(tid).initId, cost,
                               kArcSlip, 1});
         }
@@ -699,8 +702,12 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
             }
           });
           if (!hits.empty()) {
-            std::sort(hits.begin(), hits.end(),
-                      [](const PartialHit &a, const PartialHit &b) { return (a.uni - a.pen) > (b.uni - b.pen); });
+            std::sort(hits.begin(), hits.end(), [](const PartialHit &a, const PartialHit &b) {
+              const float sa = a.uni - a.pen;
+              const float sb = b.uni - b.pen;
+              if (sa != sb) return sa > sb;
+              return a.wordId != b.wordId ? a.wordId < b.wordId : a.sylId < b.sylId;
+            });
             const size_t keep = nextDepth == 1 ? kMaxSinglePostings : kMaxMultiPostings;
             const std::string_view rawSpan = input.substr(sa.start, sa.end - sa.start);
             const std::string pre = f.preedit.empty() ? std::string(rawSpan) : (f.preedit + " " + std::string(rawSpan));
@@ -1097,7 +1104,7 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
     if (dp[pos].empty()) continue;
     // Prune dp[pos] to top beamCap distinct states (ignoring edits when unlimitedEdits is set)
     if (dp[pos].size() > static_cast<size_t>(beamCap)) {
-      std::sort(dp[pos].begin(), dp[pos].end(), [](const State &a, const State &b) { return a.score > b.score; });
+      std::stable_sort(dp[pos].begin(), dp[pos].end(), [](const State &a, const State &b) { return a.score > b.score; });
       std::vector<State> pruned;
       pruned.reserve(beamCap);
       for (const auto &s : dp[pos]) {
@@ -1131,7 +1138,7 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
   if (dp[n].empty()) return {};
 
   // Sort terminal states at position n
-  std::sort(dp[n].begin(), dp[n].end(), [](const State &a, const State &b) { return a.score > b.score; });
+  std::stable_sort(dp[n].begin(), dp[n].end(), [](const State &a, const State &b) { return a.score > b.score; });
 
   auto buildCandidate = [&](const std::vector<std::pair<int, int>> &revArcs, float score) {
     DecodedCandidate cand;
@@ -1191,14 +1198,16 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
       int pos;
       int stateIdx;
       uint8_t suffixEdits;
+      uint64_t order;
       std::vector<std::pair<int, int>> revArcs;
-      bool operator<(const BackNode &o) const { return fScore < o.fScore; }
+      bool operator<(const BackNode &o) const { return fScore != o.fScore ? fScore < o.fScore : order > o.order; }
     };
 
     std::priority_queue<BackNode> pq;
+    uint64_t nextOrder = 0;
     const size_t seedCount = std::min<size_t>(dp[n].size(), static_cast<size_t>(kBest * 4));
     for (size_t i = 0; i < seedCount; ++i) {
-      pq.push({dp[n][i].score, 0.0f, static_cast<int>(n), static_cast<int>(i), 0, {}});
+      pq.push({dp[n][i].score, 0.0f, static_cast<int>(n), static_cast<int>(i), 0, nextOrder++, {}});
     }
 
     int expansions = 0;
@@ -1229,14 +1238,15 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
         const float newF = pst.score + newSuffix;
         auto rev = cur.revArcs;
         rev.emplace_back(st.prevPos, st.arcIdx);
-        pq.push({newF, newSuffix, st.prevPos, psi, static_cast<uint8_t>(cur.suffixEdits + a.edits), std::move(rev)});
+        pq.push({newF, newSuffix, st.prevPos, psi, static_cast<uint8_t>(cur.suffixEdits + a.edits), nextOrder++,
+                 std::move(rev)});
         if (psi >= 2 && cur.revArcs.size() >= 2) break;
       }
     }
   }
 
-  std::sort(results.begin(), results.end(),
-            [](const DecodedCandidate &a, const DecodedCandidate &b) { return a.score > b.score; });
+  std::stable_sort(results.begin(), results.end(),
+                   [](const DecodedCandidate &a, const DecodedCandidate &b) { return a.score > b.score; });
   return results;
 }
 
@@ -1354,7 +1364,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       bestSingleWordScore = std::max(bestSingleWordScore, a.unigram - kWordPenalty - a.extraCost + a.userBonus);
     }
   }
-  std::sort(fullArcs.begin(), fullArcs.end(), [](const WordArc *a, const WordArc *b) {
+  std::stable_sort(fullArcs.begin(), fullArcs.end(), [](const WordArc *a, const WordArc *b) {
     return (a->unigram - a->extraCost + a->userBonus) > (b->unigram - b->extraCost + b->userBonus);
   });
 
@@ -1398,8 +1408,8 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
                           f.exactFull && (sa.kind == kArcExact), std::move(nextPre), std::move(nextCode)});
       }
     }
-    std::sort(deepFull.begin(), deepFull.end(),
-              [](const DecodedCandidate &a, const DecodedCandidate &b) { return a.score > b.score; });
+    std::stable_sort(deepFull.begin(), deepFull.end(),
+                     [](const DecodedCandidate &a, const DecodedCandidate &b) { return a.score > b.score; });
     return deepFull;
   };
 
@@ -1528,8 +1538,8 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       if (a->end != b->end) return a->end > b->end;
       return (a->unigram - a->extraCost + a->userBonus) > (b->unigram - b->extraCost + b->userBonus);
     };
-    std::sort(aligned.begin(), aligned.end(), byLenScore);
-    std::sort(unaligned.begin(), unaligned.end(), byLenScore);
+    std::stable_sort(aligned.begin(), aligned.end(), byLenScore);
+    std::stable_sort(unaligned.begin(), unaligned.end(), byLenScore);
 
     // Tier 2: bring top aligned prefix & single-character candidates forward ahead of deepFull/deepAbbr tail
     // (on common single syllables, keep split prefixes in Tier 4 behind everyday single-character readings).
@@ -1618,8 +1628,8 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
           astack.push_back(std::move(nxt));
         }
       }
-      std::sort(deepAbbr.begin(), deepAbbr.end(),
-                [](const DecodedCandidate &a, const DecodedCandidate &b) { return a.score > b.score; });
+      std::stable_sort(deepAbbr.begin(), deepAbbr.end(),
+                       [](const DecodedCandidate &a, const DecodedCandidate &b) { return a.score > b.score; });
       for (auto &c : deepAbbr) {
         if (static_cast<int>(out.size()) >= maxCandidates) break;
         pushUnique(std::move(c));
@@ -1661,8 +1671,8 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
                                     sa.kind == kArcExact, false, false});
           }
         }
-        std::sort(deepFirstSyl.begin(), deepFirstSyl.end(),
-                  [](const DecodedCandidate &a, const DecodedCandidate &b) { return a.score > b.score; });
+        std::stable_sort(deepFirstSyl.begin(), deepFirstSyl.end(),
+                         [](const DecodedCandidate &a, const DecodedCandidate &b) { return a.score > b.score; });
       }
     }
     size_t deepFirstIdx = 0;
@@ -2126,8 +2136,12 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildNineKeyWord
             });
           }
           if (!hits.empty()) {
-            std::sort(hits.begin(), hits.end(),
-                      [](const PartialHit &a, const PartialHit &b) { return (a.uni - a.pen) > (b.uni - b.pen); });
+            std::sort(hits.begin(), hits.end(), [](const PartialHit &a, const PartialHit &b) {
+              const float sa = a.uni - a.pen;
+              const float sb = b.uni - b.pen;
+              if (sa != sb) return sa > sb;
+              return a.wordId != b.wordId ? a.wordId < b.wordId : a.sylId < b.sylId;
+            });
             const size_t keep =
                 (nextDepth == 1 && constrainedPrefix) ? kMaxSinglePostings
                                                       : (nextDepth == 1 ? kNineKeySinglePostings : kNineKeyMultiPostings);
@@ -2390,7 +2404,7 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildNineKeyWord
     //    all learned arcs and top candidates at every distinct end position.
     if (lattice[startPos].size() > kMaxNineKeyArcsPerPos) {
       auto &vec = lattice[startPos];
-      std::sort(vec.begin(), vec.end(), [](const WordArc &a, const WordArc &b) {
+      std::stable_sort(vec.begin(), vec.end(), [](const WordArc &a, const WordArc &b) {
         if (a.learned != b.learned) return a.learned > b.learned;
         return (a.unigram - a.extraCost + a.userBonus) > (b.unigram - b.extraCost + b.userBonus);
       });
@@ -2857,8 +2871,8 @@ NineKeyDecodeResult PinyinLattice::decodeNineKey(std::string_view activeInput,
                           f.exactFull && (sa.kind == kArcExact), curSep, std::move(nextPre), std::move(nextCode)});
       }
     }
-    std::sort(deepFull.begin(), deepFull.end(),
-              [](const DecodedCandidate &a, const DecodedCandidate &b) { return a.score > b.score; });
+    std::stable_sort(deepFull.begin(), deepFull.end(),
+                     [](const DecodedCandidate &a, const DecodedCandidate &b) { return a.score > b.score; });
     for (auto &c : deepFull) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
       pushUnique(std::move(c));
@@ -2916,8 +2930,8 @@ NineKeyDecodeResult PinyinLattice::decodeNineKey(std::string_view activeInput,
           astack.push_back(std::move(nxt));
         }
       }
-      std::sort(deepAbbr.begin(), deepAbbr.end(),
-                [](const DecodedCandidate &a, const DecodedCandidate &b) { return a.score > b.score; });
+      std::stable_sort(deepAbbr.begin(), deepAbbr.end(),
+                       [](const DecodedCandidate &a, const DecodedCandidate &b) { return a.score > b.score; });
       for (auto &c : deepAbbr) {
         if (static_cast<int>(out.size()) >= maxCandidates) break;
         pushUnique(std::move(c));
@@ -2951,8 +2965,8 @@ NineKeyDecodeResult PinyinLattice::decodeNineKey(std::string_view activeInput,
       if (a->end != b->end) return a->end > b->end;
       return (a->unigram - a->extraCost + a->userBonus) > (b->unigram - b->extraCost + b->userBonus);
     };
-    std::sort(aligned.begin(), aligned.end(), byLenScore);
-    std::sort(unaligned.begin(), unaligned.end(), byLenScore);
+    std::stable_sort(aligned.begin(), aligned.end(), byLenScore);
+    std::stable_sort(unaligned.begin(), unaligned.end(), byLenScore);
     for (const WordArc *a : aligned) {
       pushUnique({a->text, {}, a->preedit, a->canonicalCode, a->nextPos, a->unigram - a->extraCost + a->userBonus,
                   a->learned, false, a->exactFull, false, false});

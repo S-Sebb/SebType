@@ -119,6 +119,11 @@ if(SEBTYPE_TESTS)
     target_link_libraries(core-test sebtype-chinese)
     target_compile_definitions(core-test PRIVATE SEBTYPE_CHINESE_MODEL
       ZH_MODEL="${ENGINES}/sebtype-lm/chinese.gguf" ZH_OPENCC="${ZH_OPENCC}")
+    if(SEBTYPE_PINYIN)
+      target_link_libraries(core-test sebtype-pinyin)
+      target_compile_definitions(core-test PRIVATE SEBTYPE_PINYIN
+        ZH_DICT="${CMAKE_CURRENT_SOURCE_DIR}/../data/chinese/zh.dict")
+    endif()
   endif()
   add_test(NAME core-test COMMAND core-test)
   if(SEBTYPE_PINYIN)

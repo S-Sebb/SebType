@@ -103,6 +103,11 @@ constexpr int kTeachCandidates = 60;    // Rime's candidates searched for each p
 // their first places; weighing Rime's next corrections too gained nothing. The correction counts as Rime's 5th
 // candidate, also alone: it is Rime's reading, where the beam's guesses get kAloneOwnPenalty.
 constexpr float kFixLead = 0.5f, kFixFloor = 4;
+// On composed 4+ syllable sentences with no full-span dictionary word, runner-up sentence clones whose
+// conditional LM log-probability and combined conditional+plain LM score trail #1 by at least these margins
+// (without penalizing valid model-generated alternatives like 她 vs 他 via ownPenalty) are deferred below
+// prefixes so page 1 isn't cluttered (#769).
+constexpr float kSentenceCloneCondMargin = 1.8f, kSentenceCloneLmMargin = 2.65f, kSentenceCloneTailCondMargin = 3.0f;
 namespace ks {
 constexpr uint32_t space = 0x20, BackSpace = 0xff08, Up = 0xff52, Down = 0xff54, Page_Up = 0xff55, Page_Down = 0xff56,
                    KP_0 = 0xffb0;
@@ -287,24 +292,52 @@ struct Readings {
           for (size_t k = j + 1; k <= std::min(n, j + 6); k++) next.in[k] = std::min(next.in[k], least(at, j));
         excess(next);
       } else {
+        // 1. Full readings (including fuzzy confusions) with up to kTypos edits: every character must consume
+        //    at least one typed letter (`have` vs `skip`), and missing letters count as `off` so two adjacent
+        //    typos of any kind cost at least 3.
         for (const std::string &r : confusions(*rd)) {
-          std::vector<Row> rows{at};  // rows[m]: after the reading's first m letters
+          Row skip = at, have = blank();
+          std::vector<Row> allRows{at};  // min(skip, have) after the reading's first m letters, for swaps
           for (size_t m = 0; m < r.size(); m++) {
-            Row row = blank();
-            const Row &prev = rows[m];
+            Row nextSkip = blank(), nextHave = blank(), all = blank();
             for (size_t j = 0; j <= n; j++) {
-              row.in[j] = prev.in[j] + 1, row.off[j] = prev.off[j] + 1;  // r[m] missing
-              if (j && r[m] == typed[j - 1]) row.in[j] = std::min(row.in[j], least(prev, j - 1));
-              if (j && r[m] != typed[j - 1]) row.off[j] = std::min(row.off[j], off(prev, j - 1, slip(r[m], j)));
+              nextSkip.off[j] = off(skip, j, 1);  // r[m] missing (still 0 typed letters consumed)
+              nextHave.off[j] = off(have, j, 1);  // r[m] missing (after >= 1 typed letter consumed)
+              if (j && r[m] == typed[j - 1])
+                nextHave.in[j] = std::min(nextHave.in[j], std::min(least(skip, j - 1), least(have, j - 1)));
+              if (j && r[m] != typed[j - 1]) {
+                const int sc = slip(r[m], j);
+                nextHave.off[j] = std::min(nextHave.off[j], std::min(off(skip, j - 1, sc), off(have, j - 1, sc)));
+              }
               if (m && j >= 2 && r[m] == typed[j - 2] && r[m - 1] == typed[j - 1])
-                row.in[j] = std::min(row.in[j], least(rows[m - 1], j - 2) + 1);
+                nextHave.in[j] = std::min(nextHave.in[j], least(allRows[m - 1], j - 2) + 1);
             }
-            excess(row);
-            for (size_t j = 0; j <= n; j++)  // the reading may end here, cut short
-              next.in[j] = std::min(next.in[j], row.in[j]), next.off[j] = std::min(next.off[j], row.off[j]);
-            rows.push_back(std::move(row));
+            excess(nextHave);
+            for (size_t j = 0; j <= n; j++) {
+              all.in[j] = std::min(nextSkip.in[j], nextHave.in[j]);
+              all.off[j] = std::min(nextSkip.off[j], nextHave.off[j]);
+            }
+            skip = std::move(nextSkip);
+            have = std::move(nextHave);
+            allRows.push_back(std::move(all));
+          }
+          for (size_t j = 0; j <= n; j++) {
+            next.in[j] = std::min(next.in[j], have.in[j]);
+            next.off[j] = std::min(next.off[j], have.off[j]);
           }
         }
+        // 2. Cut-short readings (abbreviations like zd -> 知道, partial syllables like ranh -> 然后): must be a
+        //    non-empty exact prefix of a real reading of this character (never a confused z->zh expansion or an
+        //    edited/empty cut-short prefix, which let wrong-length 走来走去 match zoulaizhe, #769).
+        for (const std::string &r : *rd) {
+          for (size_t len = 1; len < r.size(); len++) {
+            for (size_t j = len; j <= n; j++) {
+              if (typed.compare(j - len, len, r, 0, len) == 0)
+                next.in[j] = std::min(next.in[j], least(at, j - len));
+            }
+          }
+        }
+        excess(next);
       }
       at = std::move(next);
       // No edit is taken back: once every prefix costs more, so does the whole.
@@ -314,9 +347,12 @@ struct Readings {
   }
 
   // READINGS and their confusions, alone and together (zang for zhan): zh, ch, sh as z, c, s and n as ng, and
-  // the other way (as tools/chinese-lm/common.py's typos make them; ng as n is a reading cut short).
+  // the other way (as tools/chinese-lm/common.py's typos make them).
   static std::vector<std::string> confusions(const std::vector<std::string> &readings) {
     std::vector<std::string> out;
+    const auto add = [&](std::string s) {
+      if (!s.empty() && std::ranges::find(out, s) == out.end()) out.push_back(std::move(s));
+    };
     for (const std::string &r : readings) {
       std::string other;  // r with its initial confused
       if (r.size() > 2 && r[1] == 'h' && std::string_view("zcs").find(r[0]) != std::string_view::npos)
@@ -325,8 +361,9 @@ struct Readings {
         other = r.substr(0, 1) + 'h' + r.substr(1);
       for (const std::string &v : {r, other}) {
         if (v.empty()) continue;
-        out.push_back(v);
-        if (v.ends_with("an") || v.ends_with("en") || v.ends_with("in")) out.push_back(v + 'g');
+        add(v);
+        if (v.ends_with("an") || v.ends_with("en") || v.ends_with("in")) add(v + 'g');
+        if (v.ends_with("ang") || v.ends_with("eng") || v.ends_with("ing")) add(v.substr(0, v.size() - 1));
       }
     }
     return out;
@@ -629,6 +666,7 @@ class Chinese final : public Engine {
     int rime = -1;           // Rime's index; -1: the model's own
     std::string simplified;  // the model's own: its text as the model wrote it
     bool misread = false;    // the model's own, reading the letters otherwise than Rime (#503)
+    bool deferred = false;   // heavily dominated runner-up composed sentence, placed below prefixes (#769)
     std::string code;        // the model's own: the input's syllables to learn it under ("mao gou ji ya", #518)
   };
   // What the worker is asked for: the model's list for Rime's input (empty: next words) after CONTEXT.
@@ -782,13 +820,21 @@ class Chinese final : public Engine {
     // common characters of what was typed come first (淡 is Rime's 6th for dan).
     const int misreadAfter = 2 * rime_->pageSize();
     const auto rime = rime_->candidates(std::max(max, misreadAfter));
-    std::vector<Item> misread;
+    std::vector<Item> misread, deferred;
+    std::vector<int> deferredRime;
     // The model's misreadings (but those Rime lists too: fuzzy pinyin on) come after the last of Rime's first
-    // two pages that spells the whole input.
+    // two pages that spells the whole input; heavily dominated runner-up sentences come after Rime's prefixes (#769).
     if (model)
-      for (auto &it : *model)
-        (it.misread && std::ranges::find(rime, it.candidate.text, &Candidate::text) == rime.end() ? misread : items)
-            .push_back(std::move(it));
+      for (auto &it : *model) {
+        if (it.deferred && !(it.rime == 0 && !rime.empty() && rime[0].learned)) {
+          if (it.rime >= 0) deferredRime.push_back(it.rime);
+          deferred.push_back(std::move(it));
+        } else if (it.misread && std::ranges::find(rime, it.candidate.text, &Candidate::text) == rime.end()) {
+          misread.push_back(std::move(it));
+        } else {
+          items.push_back(std::move(it));
+        }
+      }
     int after = -1;
     if (!misread.empty()) {
       const size_t n = syllables(rime_->preedit().text());
@@ -799,15 +845,30 @@ class Chinese final : public Engine {
       for (auto &m : misread) items.push_back(std::move(m));
       misread.clear();
     };
+    const auto addDeferred = [&] {
+      for (auto &d : deferred) items.push_back(std::move(d));
+      deferred.clear();
+    };
     if (after < 0) addMisread();
     for (size_t i = 0; i < rime.size(); i++) {
+      if (std::ranges::find(deferredRime, int(i)) != deferredRime.end()) {
+        if (int(i) == after) addMisread();
+        if (int(i) == misreadAfter - 1) addDeferred();
+        continue;
+      }
       if (std::ranges::none_of(items, [&](const Item &it) { return it.rime == int(i); })) {
         auto same = std::ranges::find_if(items, [&](const Item &it) { return it.rime < 0 && it.candidate.text == rime[i].text; });
         if (same != items.end()) same->rime = int(i), same->candidate.comment = rime[i].comment;
-        else items.push_back({rime[i], int(i), {}});
+        else {
+          auto sameDef = std::ranges::find_if(deferred, [&](const Item &it) { return it.rime < 0 && it.candidate.text == rime[i].text; });
+          if (sameDef != deferred.end()) sameDef->rime = int(i), sameDef->candidate.comment = rime[i].comment;
+          else items.push_back({rime[i], int(i), {}});
+        }
       }
       if (int(i) == after) addMisread();
+      if (int(i) == misreadAfter - 1) addDeferred();
     }
+    addDeferred();
     // A word the user taught Rime or added under My words, which Rime puts first, stays first: the model can't
     // see what the user picked before (#482), scores only Han text (sebword for qqzz) and Rime's corrections
     // may outscore it (我们 over 我没 learned for wm, #510). An unlearned first is ranked like the others:
@@ -1003,6 +1064,12 @@ class Chinese final : public Engine {
                                   full[i].learned, full[i].sentence});
       }
     } else if (!text || !paths_.nextWords || (!context_.empty() && context_.back() == '\n')) {
+      shown_.clear();
+      shownRev_ = rev_;
+      shownComposing_ = false;
+      shownInput_.clear();
+      shownPreedit_.clear();
+      heldUntil_.reset();
       return want(std::nullopt);
     }
     want(std::move(job));
@@ -1072,7 +1139,7 @@ class Chinese final : public Engine {
           TraceSection section("SebType zh rank");
           items = rank(*model, readings, job, context, t2s, s2t, first, dump ? &*dump : nullptr,
                        dump ? &plainCache : nullptr);
-          if (!job.fix.empty() && first) {
+          if (!job.fix.empty() && first && revNow_ == job.rev) {
             TraceSection fixSection("SebType zh fix");
             fix(*model, readings, job, context, items, *first, s2t, dump ? &*dump : nullptr);
           }
@@ -1153,6 +1220,7 @@ class Chinese final : public Engine {
     std::vector<std::string> texts;
     for (const auto &t : job.rime) texts.push_back(job.traditional ? t2s(t) : t);
     std::vector<float> score = model.score(context, letters, texts);
+    std::vector<float> cond = score;
     std::vector<float> rawScore;
     if (dump) rawScore = score;
     const bool alone = std::ranges::none_of(codePoints(context), han);
@@ -1184,12 +1252,14 @@ class Chinese final : public Engine {
         if (dup || edits > kTypos) continue;
         items.push_back(own(g.text, job.traditional, s2t));
         items.back().misread = misread;
+        cond.push_back(g.logProb);
         score.push_back(g.logProb - ownPenalty);
         continue;
       }
       if (dup || readings.edits(g.text, letters) > kTypos) continue;
       items.push_back(own(g.text, job.traditional, s2t));
       items.back().misread = guardMisread && !readings.spell(g.text, job.syllables);
+      cond.push_back(g.logProb);
       score.push_back(g.logProb - ownPenalty);
     }
     std::vector<size_t> order(items.size());
@@ -1200,13 +1270,34 @@ class Chinese final : public Engine {
     std::vector<std::string> best;
     for (auto i = order.begin(); i != head; ++i) best.push_back(items[*i].simplified);
     const std::vector<float> plain = model.plain(context, best);
+    std::vector<bool> hasPlain(items.size(), false);
+    std::vector<float> plainScore(items.size(), 0.0f);
     for (size_t j = 0; j < plain.size(); j++) {
       if (plainCache) plainCache->emplace(items[order[j]].simplified, plain[j]);
       score[order[j]] += (items[order[j]].rime < 0 ? kOwnPlainWeight : kPlainWeight) * plain[j];
+      hasPlain[order[j]] = true;
+      plainScore[order[j]] = plain[j];
     }
     std::stable_sort(order.begin(), head, better);
     // Misreadings last, as list() shows them: the first is the one shown first.
     std::ranges::stable_partition(order, [&](size_t i) { return !items[i].misread; });
+    if (!job.nineKey && !job.word && !job.hasWholeWord && job.syllables.size() >= 4 && order.size() > 1 &&
+        !items[order[0]].misread) {
+      const size_t top = order[0];
+      const float bestCond = cond[top];
+      for (size_t k = 1; k < order.size(); k++) {
+        const size_t idx = order[k];
+        Item &it = items[idx];
+        if (it.misread) continue;
+        const float condGap = bestCond - cond[idx];
+        if (hasPlain[top] && hasPlain[idx]) {
+          const float lmGap = condGap + kPlainWeight * (plainScore[top] - plainScore[idx]);
+          if (condGap >= kSentenceCloneCondMargin && lmGap >= kSentenceCloneLmMargin) it.deferred = true;
+        } else if (condGap >= kSentenceCloneTailCondMargin) {
+          it.deferred = true;
+        }
+      }
+    }
     std::vector<Item> out;
     for (size_t i : order) out.push_back(std::move(items[i]));
     if (!order.empty()) first = score[order[0]];
@@ -1260,9 +1351,10 @@ class Chinese final : public Engine {
     else return;
     Item item = own(job.fix, job.traditional, s2t);
     if (const auto same = std::ranges::find(items, job.fix, &Item::simplified); same != items.end()) {
-      if (size_t(same - items.begin()) <= at) return;  // as high already
+      if (!same->deferred && !same->misread && size_t(same - items.begin()) <= at) return;  // as high already
       item = std::move(*same);
       item.misread = false;  // Rime's reading
+      item.deferred = false;
       items.erase(same);
     }
     items.insert(items.begin() + std::min(at, items.size()), std::move(item));

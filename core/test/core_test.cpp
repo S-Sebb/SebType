@@ -3130,4 +3130,207 @@ TEST_F(ChineseTest, PreeditDoesNotMutateHeldListOrAlterPick) {
   EXPECT_EQ(zh->takeCommit(), "");
   EXPECT_TRUE(zh->composing());
 }
+
+// #769: Wrong-length / wrong-reading LM beam (走来走去 for zoulaizhe) must not pass Readings::edits() via
+// confused z->zh cut-short + edited cut-short prefix and beat exact 3-syllable candidates (走来着 / 走来这).
+TEST_F(ChineseTest, WrongLengthIdiomDoesNotBeatExactThreeSyllablePhrase) {
+  start({}, [](FakeRime &r) {
+    r.words["zou"] = {"走"};
+    r.words["lai"] = {"来"};
+    r.words["zhe"] = {"这", "着"};
+    r.words["qu"] = {"去"};
+    r.full["zoulaizhe"] = "走来这";
+    r.spelled["zoulaizhe"] = "zou lai zhe";
+  });
+  typeAndWait("zoulaizhe");
+  const auto l = list();
+  ASSERT_FALSE(l.empty());
+  EXPECT_EQ(std::ranges::find(l, "走来走去"), l.end()) << testing::PrintToString(l);
+  EXPECT_TRUE(l[0] == "走来这" || l[0] == "走来着") << testing::PrintToString(l);
+}
+
+#ifdef SEBTYPE_PINYIN
+// #769: End-to-end checks on real PinyinEngine (zh.dict) + withChineseModel (chinese.gguf):
+// 1. zoulaizhe never ranks wrong-length 走来走去 at #1 (or ahead of 走来着/走来这), while keeping typo fixes
+//    (wobuxingqu -> 我不想去, youkuaiyoouhao -> 又快又好) and abbreviations (zm, zdl, ranh).
+// 2. Repeated typings after cancelling (Escape or Backspace to empty, PC and phone, sync and async multi-thread)
+//    return the exact same deterministic candidate order at every prefix.
+// 3. Dominated synthetic sentence clones on shoudongfugaianzhuang (手动复盖安装, 手动扶盖安装) are deferred
+//    below prefixes (手动) so page 1 stays clean without hiding genuine close alternatives (大指挥家).
+TEST(ChinesePinyinModelTest, ZoulaizheTypoRecoveryAndAbbreviations) {
+  PinyinPaths pp{ZH_DICT, 0, 0, "", true};
+  auto base = makePinyin(pp);
+  ASSERT_TRUE(base->available());
+  Settings s;
+  s.pageSize = 6;
+  base->applySettings(s, true);
+  ChineseModelPaths zhPaths{ZH_MODEL, "", 1};
+  zhPaths.synchronous = true;
+  auto eng = withChineseModel(std::move(base), zhPaths, nullptr);
+
+  auto query = [&](const std::string &in, int max = 10) {
+    eng->clear();
+    eng->setContext("", "", false);
+    for (char c : in) eng->key({static_cast<uint32_t>(c), 0, false});
+    std::vector<std::string> out;
+    for (const auto &c : eng->candidates(max)) out.push_back(c.text);
+    return out;
+  };
+
+  const auto zlz = query("zoulaizhe");
+  ASSERT_GE(zlz.size(), 2u);
+  EXPECT_EQ(std::ranges::find(zlz, "走来走去"), zlz.end()) << testing::PrintToString(zlz);
+  EXPECT_TRUE(zlz[0] == "走来这" || zlz[0] == "走来着") << testing::PrintToString(zlz);
+  EXPECT_NE(std::ranges::find(zlz, "走来着"), zlz.end()) << testing::PrintToString(zlz);
+
+  const auto wbxq = query("wobuxingqu");
+  ASSERT_FALSE(wbxq.empty());
+  EXPECT_EQ(wbxq[0], "我不想去") << testing::PrintToString(wbxq);
+
+  const auto ykyh = query("youkuaiyoouhao");
+  ASSERT_FALSE(ykyh.empty());
+  EXPECT_EQ(ykyh[0], "又快又好") << testing::PrintToString(ykyh);
+
+  const auto zm = query("zm");
+  EXPECT_NE(std::ranges::find(zm, "怎么"), zm.end()) << testing::PrintToString(zm);
+  const auto zdl = query("zdl");
+  EXPECT_NE(std::ranges::find(zdl, "知道了"), zdl.end()) << testing::PrintToString(zdl);
+  const auto ranh = query("ranh");
+  ASSERT_FALSE(ranh.empty());
+  EXPECT_EQ(ranh[0], "然后") << testing::PrintToString(ranh);
+}
+
+TEST(ChinesePinyinModelTest, RepeatedTypingAfterCancelIsDeterministic) {
+  auto texts = [](Engine &e) {
+    std::vector<std::string> out;
+    for (const auto &c : e.candidates(10)) out.push_back(c.text);
+    return out;
+  };
+
+  // Synchronous: verify every prefix matches across 3 repetitions for PC/phone and Escape/Backspace cancel.
+  for (bool pc : {true, false}) {
+    for (bool useEscape : {true, false}) {
+      PinyinPaths pp{ZH_DICT, 0, 0, "", !pc};
+      auto base = makePinyin(pp);
+      ASSERT_TRUE(base->available());
+      Settings s;
+      s.pageSize = 6;
+      base->applySettings(s, true);
+      ChineseModelPaths zhPaths{ZH_MODEL, "", 1};
+      zhPaths.synchronous = true;
+      zhPaths.nextWords = !pc;
+      zhPaths.fieldText = !pc;
+      zhPaths.polling = !pc;
+      auto eng = withChineseModel(std::move(base), zhPaths, nullptr);
+
+      for (const std::string word : {"zoulaizhe", "womendouqu", "dazhihuijia"}) {
+        std::vector<std::vector<std::string>> baseline(word.size());
+        for (int rep = 0; rep < 3; ++rep) {
+          for (size_t i = 0; i < word.size(); ++i) {
+            eng->key({static_cast<uint32_t>(word[i]), 0, false});
+            const auto cur = texts(*eng);
+            if (rep == 0) baseline[i] = cur;
+            else EXPECT_EQ(cur, baseline[i]) << "pc=" << pc << " esc=" << useEscape << " word=" << word
+                                             << " prefix=" << word.substr(0, i + 1) << " rep=" << rep;
+          }
+          if (useEscape) {
+            eng->key({0xff1b, 0, false});
+          } else {
+            for (size_t i = 0; i < word.size(); ++i) eng->key({0xff08, 0, false});
+          }
+          ASSERT_FALSE(eng->composing());
+        }
+      }
+    }
+  }
+
+  // Async multi-thread (threads=4) with realistic keystroke cadence triggering mid-beam stale aborts.
+  {
+    PinyinPaths pp{ZH_DICT, 0, 0, "", false};
+    auto base = makePinyin(pp);
+    ASSERT_TRUE(base->available());
+    Settings s;
+    s.pageSize = 6;
+    base->applySettings(s, true);
+    ChineseModelPaths zhPaths{ZH_MODEL, "", 4};
+    zhPaths.nextWords = false;
+    zhPaths.fieldText = false;
+    zhPaths.polling = false;
+    std::mutex mu;
+    std::condition_variable cv;
+    int readies = 0;
+    auto eng = withChineseModel(std::move(base), zhPaths, [&] {
+      std::lock_guard g(mu);
+      ++readies;
+      cv.notify_all();
+    });
+    auto waitIdle = [&] {
+      for (int i = 0; i < 1000 && eng->updating(); ++i) std::this_thread::sleep_for(5ms);
+      std::this_thread::sleep_for(15ms);
+    };
+    eng->key({'a', 0, false});
+    waitIdle();
+    eng->key({0xff1b, 0, false});
+    waitIdle();
+
+    std::vector<std::string> baseline;
+    const std::string word = "zoulaizhe";
+    for (int rep = 0; rep < 4; ++rep) {
+      const int delayMs = (rep % 2 == 0) ? 0 : 10;
+      for (char c : word) {
+        eng->key({static_cast<uint32_t>(c), 0, false});
+        if (delayMs) std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+      }
+      waitIdle();
+      const auto cur = texts(*eng);
+      if (rep == 0) baseline = cur;
+      else EXPECT_EQ(cur, baseline) << "async rep=" << rep;
+      if (rep % 2 == 0) eng->key({0xff1b, 0, false});
+      else for (size_t i = 0; i < word.size(); ++i) eng->key({0xff08, 0, false});
+      waitIdle();
+    }
+  }
+}
+
+TEST(ChinesePinyinModelTest, DominatedSentenceClonesDeferredBelowPrefixes) {
+  PinyinPaths pp{ZH_DICT, 0, 0, "", false};
+  auto base = makePinyin(pp);
+  ASSERT_TRUE(base->available());
+  Settings s;
+  s.pageSize = 6;
+  base->applySettings(s, true);
+  ChineseModelPaths zhPaths{ZH_MODEL, "", 1};
+  zhPaths.synchronous = true;
+  zhPaths.nextWords = false;
+  zhPaths.fieldText = false;
+  auto eng = withChineseModel(std::move(base), zhPaths, nullptr);
+
+  auto query = [&](const std::string &in, int max = 14) {
+    eng->clear();
+    for (char c : in) eng->key({static_cast<uint32_t>(c), 0, false});
+    std::vector<std::string> out;
+    for (const auto &c : eng->candidates(max)) out.push_back(c.text);
+    return out;
+  };
+
+  // shoudongfugaianzhuang: 手动覆盖安装 at #1, prefix 手动 right behind it (no 手动复盖安装 / 手动扶盖安装 on page 1).
+  const auto sd6 = query("shoudongfugaianzhuang", 6);
+  const auto sd = query("shoudongfugaianzhuang", 24);
+  ASSERT_GE(sd6.size(), 6u);
+  ASSERT_GE(sd.size(), sd6.size());
+  for (size_t i = 0; i < sd6.size(); ++i) EXPECT_EQ(sd6[i], sd[i]) << "paging shifted index " << i;
+  EXPECT_EQ(sd[0], "手动覆盖安装") << testing::PrintToString(sd);
+  EXPECT_EQ(sd[1], "手动") << testing::PrintToString(sd);
+  for (size_t i = 0; i < 6; ++i) {
+    EXPECT_NE(sd[i], "手动复盖安装") << testing::PrintToString(sd);
+    EXPECT_NE(sd[i], "手动扶盖安装") << testing::PrintToString(sd);
+  }
+
+  // Genuine close sentence alternatives (dazhihuijia -> 大致回家 / 大指挥家) stay together on page 1.
+  const auto dz = query("dazhihuijia");
+  ASSERT_GE(dz.size(), 3u);
+  const auto top3End = dz.begin() + 3;
+  EXPECT_NE(std::find(dz.begin(), top3End, "大指挥家"), top3End) << testing::PrintToString(dz);
+}
+#endif
 #endif

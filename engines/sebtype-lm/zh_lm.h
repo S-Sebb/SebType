@@ -73,8 +73,10 @@ private:
     void clearBranches();
     void release();  // frees the model, its context and its threads
     // Decodes the example PREFIX after what the cache holds of it, and FOLLOWERS after it as a tree, each on a
-    // sequence of its own, in one batch, into mNodes.
-    void decodeExample(const std::vector<int> &prefix, const std::vector<std::vector<int>> &followers);
+    // sequence of its own, in one batch, into mNodes. ALLOW_ASIDE keeps seq 0's longer cached example intact
+    // (used only by plain() right after score()).
+    void decodeExample(const std::vector<int> &prefix, const std::vector<std::vector<int>> &followers,
+                       bool allowAside = false);
     // Each of PATHS' log probability in the tree decodeExample() left, with <B> at an <E>; -inf for one left out.
     std::vector<float> pathScores(const std::vector<std::vector<int>> &paths);
     // log softmax over every token but <B>.
@@ -102,6 +104,7 @@ private:
     };
     std::vector<int> mExample;
     std::map<std::vector<int>, Node> mNodes;
+    std::vector<int> mGuessesPrefix;  // the example prefix mGuesses came from
     std::vector<std::vector<int>> mGuesses;  // generate()'s last candidates, which score() decodes too
     std::pair<size_t, std::vector<Text>> mEmptyWords;  // nextWords() for an empty field, and its N
 };

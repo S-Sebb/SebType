@@ -68,5 +68,29 @@ int main(int argc, char **argv) {
     }
     printf("%s: plain() beside score()'s example changes neither\n", same ? "PASS" : "FAIL");
     failed += !same;
+    // Shorter prefix after a longer cached example (cancel / backspace, #769): score() + generate() must
+    // match a fresh model instead of attending to stale cached suffix tokens on seq 0.
+    const std::vector<std::string> zoulaiCands{"走来"};
+    model.prime("");
+    const auto freshScore = model.score("", "zoulai", zoulaiCands);
+    const auto freshGen = model.generate("", "zoulai", 3, 6);
+    model.score("", "zoulaizhe", {"走来这", "走来着"});
+    model.generate("", "zoulaizhe", 3, 9);
+    const auto afterScore = model.score("", "zoulai", zoulaiCands);
+    const auto afterGen = model.generate("", "zoulai", 3, 6);
+    bool cancelDet = freshScore.size() == afterScore.size() && freshGen.size() == afterGen.size();
+    for (size_t i = 0; cancelDet && i < freshScore.size(); i++)
+        cancelDet &= std::fabs(freshScore[i] - afterScore[i]) < 1e-4f;
+    for (size_t i = 0; cancelDet && i < freshGen.size(); i++)
+        cancelDet &= freshGen[i].text == afterGen[i].text && std::fabs(freshGen[i].logProb - afterGen[i].logProb) < 1e-4f;
+    if (!cancelDet) {
+        fprintf(stderr, "shorter prefix after longer cached example drifted:\n  fresh:");
+        for (const auto &g : freshGen) fprintf(stderr, " %s=%.4f", g.text.c_str(), g.logProb);
+        fprintf(stderr, "\n  after:");
+        for (const auto &g : afterGen) fprintf(stderr, " %s=%.4f", g.text.c_str(), g.logProb);
+        fprintf(stderr, "\n");
+    }
+    printf("%s: shorter prefix after longer cached example stays deterministic\n", cancelDet ? "PASS" : "FAIL");
+    failed += !cancelDet;
     return failed ? 1 : 0;
 }
