@@ -243,6 +243,80 @@ struct Readings {
     return it->second.empty() ? nullptr : &it->second;
   }
 
+  // If SYLLABLES contains any unambiguous 4+ letter adjacent-key transposition of a canonical syllable
+  // (e.g. "huagn"/"haung" -> "huang", "zhogn" -> "zhong") that is neither a valid syllable/prefix/2-syllable split,
+  // nor 1 near-key substitution or extra adjacent key from any syllable, nor a cross-boundary swap with a neighbour,
+  // and canonicalizing all such tokens yields a complete canonical syllable sequence, returns that sequence.
+  std::vector<std::string> canonicalizeSwaps(const std::vector<std::string> &syl, size_t rawLetterCount) const {
+    if (syl.empty()) return {};
+    size_t totalLen = 0;
+    for (const auto &s : syl) totalLen += s.size();
+    if (totalLen != rawLetterCount) return {};
+
+    auto isPrefix = [&](const std::string &tok) {
+      const auto it = syllables.lower_bound(tok);
+      return it != syllables.end() && it->starts_with(tok);
+    };
+    auto canSplit = [&](const std::string &tok) {
+      for (size_t k = 1; k < tok.size(); k++)
+        if (syllables.count(tok.substr(0, k)) && syllables.count(tok.substr(k))) return true;
+      return false;
+    };
+    auto hasNearSubOrExtra = [&](const std::string &tok) {
+      for (size_t i = 0; i < tok.size(); i++) {
+        std::string s = tok;
+        for (char c = 'a'; c <= 'z'; c++) {
+          if (c == tok[i] || !nearKey(c, tok[i])) continue;
+          s[i] = c;
+          if (syllables.count(s)) return true;
+        }
+      }
+      for (size_t i = 0; i < tok.size(); i++) {
+        const bool nearAdj = (i > 0 && nearKey(tok[i - 1], tok[i])) || (i + 1 < tok.size() && nearKey(tok[i + 1], tok[i]));
+        if (!nearAdj) continue;
+        if (syllables.count(tok.substr(0, i) + tok.substr(i + 1))) return true;
+      }
+      return false;
+    };
+    auto hasCrossBoundarySwap = [&](const std::string &a, const std::string &b) {
+      const std::string ab = a + b;
+      for (size_t i = 0; i + 1 < ab.size(); i++) {
+        if (ab[i] == ab[i + 1]) continue;
+        std::string s = ab;
+        std::swap(s[i], s[i + 1]);
+        for (size_t k = 1; k < s.size(); k++) {
+          if (k == a.size()) continue;
+          if (syllables.count(s.substr(0, k)) && syllables.count(s.substr(k))) return true;
+        }
+      }
+      return false;
+    };
+
+    std::vector<std::string> out = syl;
+    bool anySwap = false;
+    for (size_t idx = 0; idx < syl.size(); idx++) {
+      const std::string &tok = syl[idx];
+      if (syllables.count(tok)) continue;
+      if (tok.size() < 4 || isPrefix(tok) || canSplit(tok) || hasNearSubOrExtra(tok)) return {};
+      if (idx > 0 && hasCrossBoundarySwap(syl[idx - 1], tok)) return {};
+      if (idx + 1 < syl.size() && hasCrossBoundarySwap(tok, syl[idx + 1])) return {};
+      std::string found;
+      for (size_t i = 0; i + 1 < tok.size(); i++) {
+        if (tok[i] == tok[i + 1]) continue;
+        std::string s = tok;
+        std::swap(s[i], s[i + 1]);
+        if (syllables.count(s)) {
+          if (!found.empty() && found != s) return {};
+          found = std::move(s);
+        }
+      }
+      if (found.empty()) return {};
+      out[idx] = std::move(found);
+      anySwap = true;
+    }
+    return anySwap ? out : std::vector<std::string>{};
+  }
+
   // Whether TEXT reads as SYLLABLES as Rime reads them: a character per syllable, each with that syllable
   // among its readings, or one starting with it where the syllable is no whole one (an initial, "zho").
   bool spell(const std::string &text, const std::vector<std::string> &syl) const {
@@ -1154,17 +1228,27 @@ class Chinese final : public Engine {
       std::optional<ChineseRankDump> dump;
       std::unordered_map<std::string, float> plainCache;
       if (job.dump && !job.input.empty()) dump.emplace();
+      std::string rawLetters;
+      for (char c : job.input)
+        if (c != '\'') rawLetters += c;
+      const std::vector<std::string> canonSyls =
+          job.nineKey ? std::vector<std::string>{} : readings.canonicalizeSwaps(job.syllables, rawLetters.size());
+      std::string modelLetters = rawLetters;
+      if (!canonSyls.empty()) {
+        modelLetters.clear();
+        for (const auto &s : canonSyls) modelLetters += s;
+      }
       try {
         if (job.input.empty()) {
           TraceSection section("SebType zh next");
           for (const auto &w : model->nextWords(context, kNextWords)) items.push_back(own(w.text, job.traditional, s2t));
         } else {
           TraceSection section("SebType zh rank");
-          items = rank(*model, readings, job, context, t2s, s2t, first, dump ? &*dump : nullptr,
-                       dump ? &plainCache : nullptr);
+          items = rank(*model, readings, job, context, rawLetters, modelLetters, canonSyls, t2s, s2t, first,
+                       dump ? &*dump : nullptr, dump ? &plainCache : nullptr);
           if (!job.fix.empty() && first && revNow_ == job.rev) {
             TraceSection fixSection("SebType zh fix");
-            fix(*model, readings, job, context, items, *first, s2t, dump ? &*dump : nullptr);
+            fix(*model, readings, job, context, rawLetters, modelLetters, items, *first, s2t, dump ? &*dump : nullptr);
           }
         }
       } catch (const std::exception &e) {
@@ -1174,7 +1258,7 @@ class Chinese final : public Engine {
       }
       if (dump && job.rev == revNow_) {
         try {
-          finishDump(*model, readings, job, context, s2t, *dump, plainCache);
+          finishDump(*model, readings, job, context, rawLetters, modelLetters, s2t, *dump, plainCache);
           if (job.rev == revNow_ && paths_.onDump) paths_.onDump(*dump);
         } catch (const std::exception &e) {
           std::fprintf(stderr, "sebtype: dump: %s\n", e.what());
@@ -1184,13 +1268,17 @@ class Chinese final : public Engine {
       l.lock();
       if (job.rev != revNow_) continue;  // typed on meanwhile
       // A pick of the model's own is learned under the syllables typed (#518): only whole ones (not initials,
-      // "w m"), a character each, as Rime's user dictionary keeps its words.
-      if (!job.syllables.empty() &&
-          std::ranges::all_of(job.syllables, [&](const std::string &s) { return readings.syllables.count(s) > 0; })) {
+      // "w m"), a character each, as Rime's user dictionary keeps its words. When an unambiguous transposition
+      // was canonicalized (#773), learn matching candidates under the canonical syllables.
+      const auto &learnSyls = canonSyls.empty() ? job.syllables : canonSyls;
+      if (!learnSyls.empty() &&
+          std::ranges::all_of(learnSyls, [&](const std::string &s) { return readings.syllables.count(s) > 0; })) {
         std::string code;
-        for (const auto &s : job.syllables) code += (code.empty() ? "" : " ") + s;
+        for (const auto &s : learnSyls) code += (code.empty() ? "" : " ") + s;
         for (auto &it : items)
-          if (it.rime < 0 && wholeInput(it.simplified, job.syllables.size())) it.code = code;
+          if (it.rime < 0 && wholeInput(it.simplified, learnSyls.size()) &&
+              (canonSyls.empty() || readings.spell(it.simplified, canonSyls)))
+            it.code = code;
       }
       result_ = std::move(items);
       resultRev_ = job.rev;
@@ -1209,7 +1297,9 @@ class Chinese final : public Engine {
 
   // Rime's scored candidates and the model's own, best first, by the experiment's rule.
   std::vector<Item> rank(zh_lm::Model &model, const Readings &readings, const Job &job, const std::string &context,
-                         Converter &t2s, Converter &s2t, std::optional<float> &first, ChineseRankDump *dump = nullptr,
+                         const std::string &rawLetters, const std::string &modelLetters,
+                         const std::vector<std::string> &canonSyls, Converter &t2s, Converter &s2t,
+                         std::optional<float> &first, ChineseRankDump *dump = nullptr,
                          std::unordered_map<std::string, float> *plainCache = nullptr) {
     if (job.nineKey) {
       std::vector<std::string> texts;
@@ -1237,12 +1327,9 @@ class Chinese final : public Engine {
       if (!order.empty()) first = score[order[0]];
       return out;
     }
-    std::string letters;
-    for (char c : job.input)
-      if (c != '\'') letters += c;
     std::vector<std::string> texts;
     for (const auto &t : job.rime) texts.push_back(job.traditional ? t2s(t) : t);
-    std::vector<float> score = model.score(context, letters, texts);
+    std::vector<float> score = model.score(context, modelLetters, texts);
     std::vector<float> cond = score;
     std::vector<float> rawScore;
     if (dump) rawScore = score;
@@ -1258,18 +1345,20 @@ class Chinese final : public Engine {
     const bool skipGen =
         beam == 0 || (paths_.maxGenSyllables > 0 && static_cast<int>(job.syllables.size()) > paths_.maxGenSyllables);
     const auto generated = skipGen ? std::vector<zh_lm::Text>{}
-                                   : model.generate(context, letters, beam, static_cast<int>(letters.size()));
+                                   : model.generate(context, modelLetters, beam, static_cast<int>(modelLetters.size()));
     if (revNow_ != job.rev) return {};
+    const auto &spellSyls = canonSyls.empty() ? job.syllables : canonSyls;
     const bool allFullSyls =
-        !job.syllables.empty() &&
-        std::ranges::all_of(job.syllables, [&](const std::string &s) { return readings.syllables.count(s) > 0; });
-    const bool guardMisread = job.word || (job.hasWholeWord && allFullSyls);
+        !spellSyls.empty() &&
+        std::ranges::all_of(spellSyls, [&](const std::string &s) { return readings.syllables.count(s) > 0; });
+    const bool wordSpells = job.word && !texts.empty() && readings.spell(texts[0], spellSyls);
+    const bool guardMisread = wordSpells || (job.hasWholeWord && allFullSyls);
     for (size_t gi = 0; gi < generated.size(); gi++) {
       const auto &g = generated[gi];
       const bool dup = std::ranges::any_of(items, [&](const Item &it) { return it.simplified == g.text; });
       if (dump) {
-        const int edits = readings.edits(g.text, letters);
-        const bool misread = guardMisread && !readings.spell(g.text, job.syllables);
+        const int edits = readings.edits(g.text, rawLetters);
+        const bool misread = guardMisread && !readings.spell(g.text, spellSyls);
         dump->generated.push_back({static_cast<int>(gi), job.traditional ? s2t(g.text) : g.text, g.text, g.logProb, 0,
                                    edits, edits > kTypos, misread});
         if (dup || edits > kTypos) continue;
@@ -1279,9 +1368,9 @@ class Chinese final : public Engine {
         score.push_back(g.logProb - ownPenalty);
         continue;
       }
-      if (dup || readings.edits(g.text, letters) > kTypos) continue;
+      if (dup || readings.edits(g.text, rawLetters) > kTypos) continue;
       items.push_back(own(g.text, job.traditional, s2t));
-      items.back().misread = guardMisread && !readings.spell(g.text, job.syllables);
+      items.back().misread = guardMisread && !readings.spell(g.text, spellSyls);
       cond.push_back(g.logProb);
       score.push_back(g.logProb - ownPenalty);
     }
@@ -1353,7 +1442,7 @@ class Chinese final : public Engine {
       dump->alone = alone;
       dump->word = job.word;
       dump->syllables = static_cast<int>(job.syllables.size());
-      dump->letters = static_cast<int>(letters.size());
+      dump->letters = static_cast<int>(rawLetters.size());
       dump->pageSize = job.pageSize;
       dump->scoreCount = job.scoreCount;
       dump->beam = beam;
@@ -1376,15 +1465,13 @@ class Chinese final : public Engine {
   // Puts Rime's correction into the model's list ITEMS, whose first scored FIRST: first when the model is
   // at most kFixLead less sure of it, last on the first page when at most kFixFloor less sure.
   void fix(zh_lm::Model &model, const Readings &readings, const Job &job, const std::string &context,
-           std::vector<Item> &items, float first, Converter &s2t, ChineseRankDump *dump = nullptr) {
-    std::string letters;
-    for (char c : job.input)
-      if (c != '\'') letters += c;
-    const int edits = readings.edits(job.fix, letters);
+           const std::string &rawLetters, const std::string &modelLetters, std::vector<Item> &items, float first,
+           Converter &s2t, ChineseRankDump *dump = nullptr) {
+    const int edits = readings.edits(job.fix, rawLetters);
     if (dump)
       dump->fix = {job.traditional ? s2t(job.fix) : job.fix, job.fix, edits, edits > kTypos, false, 0, 0};
     if (edits > kTypos) return;  // as the model's own (#563)
-    const float cond = model.score(context, letters, {job.fix})[0];
+    const float cond = model.score(context, modelLetters, {job.fix})[0];
     const float pl = model.plain(context, {job.fix})[0];
     if (dump) {
       dump->fix->scored = true;
@@ -1415,11 +1502,8 @@ class Chinese final : public Engine {
   // Populates remaining conditional and plain scores in DUMP after rank() and fix() complete, so tune.py can
   // vary kScored, kPlain and all ranking weights without altering production ranking results.
   void finishDump(zh_lm::Model &model, const Readings &readings, const Job &job, const std::string &context,
-                  Converter &s2t, ChineseRankDump &dump,
-                  std::unordered_map<std::string, float> &plainCache) {
-    std::string letters;
-    for (char c : job.input)
-      if (c != '\'') letters += c;
+                  const std::string &rawLetters, const std::string &modelLetters, Converter &s2t,
+                  ChineseRankDump &dump, std::unordered_map<std::string, float> &plainCache) {
     // Score additional base-engine whole-input candidates up to dumpScoreCount in safe chunks (<= 4) so
     // zh_lm's TREE_MAX is never exceeded.
     if (paths_.dumpScoreCount > job.scoreCount) {
@@ -1432,7 +1516,7 @@ class Chinese final : public Engine {
         std::vector<std::string> chunk;
         chunk.reserve(end - off);
         for (size_t k = off; k < end; k++) chunk.push_back(dump.rime[extraIdx[k]].simplified);
-        const auto scores = model.score(context, letters, chunk);
+        const auto scores = model.score(context, modelLetters, chunk);
         for (size_t k = off; k < end; k++) {
           dump.rime[extraIdx[k]].scored = true;
           dump.rime[extraIdx[k]].cond = scores[k - off];
@@ -1441,10 +1525,10 @@ class Chinese final : public Engine {
     }
     // If job.fix was present but fix() didn't run (e.g. rank() produced no items), record its metadata & scores.
     if (!job.fix.empty() && !dump.fix) {
-      const int edits = readings.edits(job.fix, letters);
+      const int edits = readings.edits(job.fix, rawLetters);
       dump.fix = {job.traditional ? s2t(job.fix) : job.fix, job.fix, edits, edits > kTypos, false, 0, 0};
       if (edits <= kTypos) {
-        dump.fix->cond = model.score(context, letters, {job.fix})[0];
+        dump.fix->cond = model.score(context, modelLetters, {job.fix})[0];
         dump.fix->plain = model.plain(context, {job.fix})[0];
         dump.fix->scored = true;
       }

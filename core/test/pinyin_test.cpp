@@ -881,6 +881,120 @@ TEST(PinyinDecoderTest, Pass2TypoSlipsAndCorrections) {
   EXPECT_EQ(corr[0].text, "越来越小");
 }
 
+TEST(PinyinDecoderTest, TransposedPinyinPass2FullWordsAlignedPrefixesAndLearning) {
+  MiniDictBuilder b;
+  b.addChar("黄", {"huang"}, -3.5f);
+  b.addChar("皇", {"huang"}, -4.0f);
+  b.addChar("晃", {"huang"}, -4.5f);
+  b.addChar("慌", {"huang"}, -4.7f);
+  b.addChar("荒", {"huang"}, -4.9f);
+  b.addChar("煌", {"huang"}, -5.1f);
+  b.addChar("幌", {"huang"}, -5.3f);
+  b.addChar("谎", {"huang"}, -5.5f);
+  b.addChar("话", {"hua"}, -3.2f);
+  b.addChar("花", {"hua"}, -3.4f);
+  b.addChar("华", {"hua"}, -3.6f);
+  b.addChar("化", {"hua"}, -3.7f);
+  b.addChar("画", {"hua"}, -3.8f);
+  b.addChar("划", {"hua"}, -4.0f);
+  b.addChar("滑", {"hua"}, -4.2f);
+  b.addChar("桦", {"hua"}, -4.5f);
+  b.addChar("哈", {"ha"}, -3.6f);
+  b.addChar("蛤", {"ha"}, -4.8f);
+  b.addChar("门", {"men"}, -3.8f);
+  b.addChar("们", {"men"}, -3.5f);
+  b.addChar("焖", {"men"}, -5.5f);
+  b.addChar("个", {"ge"}, -3.0f);
+  b.addChar("能", {"neng"}, -3.5f);
+  b.addWord("功能", {"gong", "neng"}, -4.0f);
+  b.addWord("黄门", {"huang", "men"}, -5.0f);
+  b.addWord("黄焖", {"huang", "men"}, -5.4f);
+  b.addWord("皇门", {"huang", "men"}, -5.8f);
+  b.addWord("晃门", {"huang", "men"}, -6.1f);
+  b.addWord("慌门", {"huang", "men"}, -6.4f);
+
+  TempDir tmp("transposed");
+  const std::string dictPath = writeDictFile(tmp.path, b.build());
+  auto engine = makePinyin({dictPath, 0, 0, tmp.str(), false});
+  ASSERT_TRUE(engine->available());
+
+  // 1. Clean and both transposed spellings (ng->gn, ua->au) recover all >4 full-span huang-men words
+  //    AND surface aligned huang single-char prefixes (黄, 皇, ...) ahead of unaligned Pass 1 hua/ha scraps.
+  for (const auto &[typed, wantPre] :
+       std::vector<std::pair<std::string, std::string>>{
+           {"huangmen", "huang men"}, {"huagnmen", "huagn men"}, {"haungmen", "haung men"}}) {
+    engine->clear();
+    typeStr(*engine, typed);
+    EXPECT_EQ(engine->preedit().text(), wantPre) << typed;
+    const auto cands = engine->candidates(24);
+    auto idxOf = [&](std::string_view txt) -> int {
+      for (size_t i = 0; i < cands.size(); ++i)
+        if (cands[i].text == txt) return static_cast<int>(i);
+      return -1;
+    };
+    EXPECT_EQ(idxOf("黄门"), 0) << typed;
+    EXPECT_EQ(idxOf("黄焖"), 1) << typed;
+    EXPECT_GE(idxOf("慌门"), 0) << typed;  // 5th full-span dict word (past Pass 2's 4-best Viterbi cap)
+    EXPECT_LT(idxOf("慌门"), 6) << typed;
+
+    const int huangIdx = idxOf("黄");
+    const int huang2Idx = idxOf("皇");
+    ASSERT_GE(huangIdx, 0) << typed;
+    ASSERT_GE(huang2Idx, 0) << typed;
+    EXPECT_TRUE(cands[huangIdx].partial) << typed;
+    EXPECT_LT(huangIdx, 8) << typed;
+    // Unaligned Pass 1 hua/ha scraps must never jump ahead of aligned Pass 2 huang single characters.
+    for (const char *scrap : {"话", "花", "画", "哈"}) {
+      const int scrapIdx = idxOf(scrap);
+      if (scrapIdx >= 0) EXPECT_LT(huangIdx, scrapIdx) << typed << " scrap=" << scrap;
+    }
+  }
+
+  // 2. Single-syllable transposition ("huagn" / "haung") surfaces >4 huang characters without Pass 1 junk cutting in.
+  for (const std::string &single : {"huagn", "haung"}) {
+    const auto cands = engine->tryTyping(single, 8, Field::Text);
+    ASSERT_GE(cands.size(), 6u) << single;
+    EXPECT_EQ(cands[0].text, "黄") << single;
+    EXPECT_EQ(cands[4].text, "荒") << single;
+    EXPECT_EQ(cands[5].text, "煌") << single;
+  }
+
+  // 3. Partial-picking aligned Pass 2 prefix "黄" on "huagnmen" leaves "men", commits "黄焖", and learns it
+  //    under canonical "huang men" so subsequent huangmen/huagnmen/haungmen rank "黄焖" first.
+  engine->clear();
+  typeStr(*engine, "huagnmen");
+  const auto cands = engine->candidates(12);
+  int huangIdx = -1;
+  for (size_t i = 0; i < cands.size(); ++i) {
+    if (cands[i].text == "黄") {
+      huangIdx = static_cast<int>(i);
+      break;
+    }
+  }
+  ASSERT_GE(huangIdx, 0);
+  engine->selectAt(huangIdx);
+  EXPECT_TRUE(engine->composing());
+  EXPECT_EQ(engine->preedit().text(), "黄men");
+  const auto rem = engine->candidates(10);
+  int menIdx = -1;
+  for (size_t i = 0; i < rem.size(); ++i) {
+    if (rem[i].text == "焖") {
+      menIdx = static_cast<int>(i);
+      break;
+    }
+  }
+  ASSERT_GE(menIdx, 0);
+  engine->selectAt(menIdx);
+  EXPECT_FALSE(engine->composing());
+  EXPECT_EQ(engine->takeCommit(), "黄焖");
+
+  for (const std::string &typed : {"huangmen", "huagnmen", "haungmen"}) {
+    const auto learned = engine->tryTyping(typed, 6, Field::Text);
+    ASSERT_FALSE(learned.empty()) << typed;
+    EXPECT_EQ(learned[0].text, "黄焖") << typed;
+  }
+}
+
 // --- 4. Engine interaction: partial picks, paging, modes, punctuation, date/time ---
 
 TEST(PinyinEngineTest, PartialPicksPreeditBackspaceAndPaging) {
