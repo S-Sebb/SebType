@@ -158,6 +158,7 @@ class PinyinLattice {
                                                 const std::vector<std::vector<WordArc>> &arcs, int kBest,
                                                 int maxEdits, bool requireEdit) const;
   static bool isSuspect(const DecodedCandidate &top, std::string_view input);
+  bool isCommonExactSingleSyllable(const std::vector<std::vector<SylArc>> &dag, size_t start0, size_t n) const;
 
   const PinyinDict *dict_ = nullptr;
   bool touch_ = false;

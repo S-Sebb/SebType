@@ -1757,6 +1757,387 @@ TEST(PinyinLatticeTest, PartialLastMNNoSplitCollapseAndCleanCorrections) {
   }
 }
 
+TEST(PinyinLatticeTest, LearnedPrefixNoPoisonSyntheticCapAndSingleCharSurfacing) {
+  MiniDictBuilder b;
+  // shuixing / shuixi / ng
+  b.addChar("睡", {"shui"}, -9.8f);
+  b.addChar("醒", {"xing"}, -10.5f);
+  b.addChar("水", {"shui"}, -8.3f);
+  b.addChar("星", {"xing"}, -9.5f);
+  b.addChar("性", {"xing"}, -9.0f);
+  b.addChar("洗", {"xi"}, -9.8f);
+  b.addChar("那", {"na"}, -6.5f);
+  b.addChar("哪", {"na"}, -8.0f);
+  b.addChar("个", {"ge"}, -5.5f);
+  b.addChar("你", {"ni"}, -5.8f);
+  b.addChar("跟", {"gen"}, -8.5f);
+  b.addWord("睡醒", {"shui", "xing"}, -12.3f);
+  b.addWord("水星", {"shui", "xing"}, -12.6f);
+  b.addWord("水性", {"shui", "xing"}, -12.8f);
+  b.addWord("水洗", {"shui", "xi"}, -14.3f);
+  b.addWord("那个", {"na", "ge"}, -7.0f);
+  b.addWord("哪个", {"na", "ge"}, -9.1f);
+  b.addWord("你跟", {"ni", "gen"}, -10.0f);
+
+  // shenji / shen / ji
+  b.addChar("神", {"shen"}, -8.8f);
+  b.addChar("身", {"shen"}, -9.2f);
+  b.addChar("深", {"shen"}, -9.4f);
+  b.addChar("审", {"shen"}, -10.8f);
+  b.addChar("及", {"ji"}, -6.8f);
+  b.addChar("即", {"ji"}, -7.9f);
+  b.addChar("级", {"ji"}, -9.1f);
+  b.addChar("计", {"ji"}, -9.2f);
+  b.addChar("迹", {"ji"}, -10.0f);
+  b.addChar("技", {"ji"}, -9.5f);
+  b.addWord("审计", {"shen", "ji"}, -10.8f);
+  b.addWord("神级", {"shen", "ji"}, -12.7f);
+  b.addWord("神迹", {"shen", "ji"}, -13.7f);
+  b.addWord("神技", {"shen", "ji"}, -16.3f);
+
+  // jintian (few real words + many single chars that used to form cartesian combos)
+  b.addChar("今", {"jin"}, -8.3f);
+  b.addChar("金", {"jin"}, -8.4f);
+  b.addChar("进", {"jin"}, -8.5f);
+  b.addChar("近", {"jin"}, -8.6f);
+  b.addChar("仅", {"jin"}, -8.7f);
+  b.addChar("天", {"tian"}, -7.5f);
+  b.addChar("田", {"tian"}, -9.0f);
+  b.addWord("今天", {"jin", "tian"}, -8.3f);
+  b.addWord("津田", {"jin", "tian"}, -13.7f);
+
+  // shiji (prolific 2-char homophones so single chars must interleave ahead of deepFull tail)
+  b.addChar("是", {"shi"}, -4.3f);
+  b.addChar("时", {"shi"}, -6.4f);
+  b.addChar("事", {"shi"}, -7.9f);
+  b.addChar("市", {"shi"}, -8.0f);
+  const char *shijiWords[] = {"世纪", "实际", "时机", "事迹", "市级", "史记",
+                              "诗集", "试剂", "市集", "史迹", "十几", "史籍"};
+  for (int i = 0; i < 12; ++i) {
+    b.addWord(shijiWords[i], {"shi", "ji"}, -8.5f - static_cast<float>(i) * 0.4f, false);
+  }
+
+  // de & ang (single syllables competing with abbr / partial-last words)
+  b.addChar("的", {"de"}, -3.2f);
+  b.addChar("得", {"de"}, -6.7f);
+  b.addChar("德", {"de"}, -8.1f);
+  b.addChar("地", {"di", "de"}, -6.6f);  // secondary reading pen=2.0 -> eff=-8.6
+  b.addChar("第", {"di"}, -7.5f);
+  b.addChar("二", {"er"}, -7.2f);
+  b.addChar("点", {"dian"}, -7.8f);
+  b.addChar("儿", {"er"}, -8.2f);
+  b.addWord("第二", {"di", "er"}, -8.5f);
+  b.addWord("点儿", {"dian", "er"}, -9.2f);
+
+  b.addChar("昂", {"ang"}, -10.8f);
+  b.addChar("盎", {"ang"}, -13.2f);
+  b.addChar("肮", {"ang"}, -14.5f);
+  b.addChar("安", {"an"}, -8.0f);
+  b.addChar("国", {"guo"}, -7.5f);
+  b.addChar("钢", {"gang"}, -9.5f);
+  b.addWord("安国", {"an", "guo"}, -12.0f);
+  b.addWord("鞍钢", {"an", "gang"}, -12.5f);
+
+  const auto bytes = b.build();
+  PinyinDict dict;
+  ASSERT_TRUE(dict.openBuffer(bytes));
+  PinyinLattice lattice;
+  lattice.init(&dict, false);
+
+  UserStore store;
+  store.init("", &dict);
+  store.learn("shui xi", "水洗", true);
+  store.learn("shen", "身", true);
+  store.learn("di er", "第二", true);
+
+  // 1. Exact full-span learned entries still pin at rank 0
+  auto sx = lattice.decode("shuixi", &store, 6, false);
+  ASSERT_FALSE(sx.empty());
+  EXPECT_EQ(sx[0].text, "水洗");
+  EXPECT_TRUE(sx[0].learned);
+
+  auto sh = lattice.decode("shen", &store, 6, false);
+  ASSERT_FALSE(sh.empty());
+  EXPECT_EQ(sh[0].text, "身");
+  EXPECT_TRUE(sh[0].learned);
+
+  // 2. Learned prefix "水洗" does NOT poison "shuixing" with "水洗那个"/"shui xi n g" (#759)
+  auto shuixing = lattice.decode("shuixing", &store, 12, false);
+  ASSERT_GE(shuixing.size(), 3u);
+  EXPECT_EQ(shuixing[0].text, "睡醒");
+  EXPECT_EQ(shuixing[0].preedit, "shui xing");
+  EXPECT_EQ(shuixing[1].text, "水星");
+  EXPECT_EQ(shuixing[2].text, "水性");
+  // Neither the head words nor the surfaced prefixes contain the poisoned split
+  for (size_t i = 0; i < std::min<size_t>(shuixing.size(), 6u); ++i) {
+    EXPECT_NE(shuixing[i].text, "水洗那个");
+    EXPECT_NE(shuixing[i].text, "水洗哪个");
+    EXPECT_NE(shuixing[i].text, "水洗你跟");
+    EXPECT_NE(shuixing[i].preedit, "shui xi n g");
+  }
+
+  // 3. Learned prefix "身" does NOT poison "shenji" with synthetic "身及"/"身即"/"身级" (#759)
+  auto shenji = lattice.decode("shenji", &store, 12, false);
+  ASSERT_GE(shenji.size(), 5u);
+  EXPECT_EQ(shenji[0].text, "审计");
+  EXPECT_EQ(shenji[1].text, "神级");
+  EXPECT_EQ(shenji[2].text, "神迹");
+  EXPECT_EQ(shenji[3].text, "神技");
+  // Learned "身" surfaces immediately as the first single-char prefix right after the real words
+  EXPECT_EQ(shenji[4].text, "身");
+  EXPECT_LT(shenji[4].rawEnd, 6u);
+  for (size_t i = 0; i < std::min<size_t>(shenji.size(), 8u); ++i) {
+    EXPECT_NE(shenji[i].text, "身及");
+    EXPECT_NE(shenji[i].text, "身即");
+    EXPECT_NE(shenji[i].text, "身级");
+  }
+
+  // 4. Synthetic multi-arc spam deferred behind single chars on jintian & shiji (#760)
+  auto jintian = lattice.decode("jintian", nullptr, 20, false);
+  ASSERT_GE(jintian.size(), 6u);
+  EXPECT_EQ(jintian[0].text, "今天");
+  auto jinPos = std::ranges::find_if(jintian, [](const DecodedCandidate &c) { return c.text == "今"; });
+  auto jinEnd = std::ranges::find_if(jintian, [](const DecodedCandidate &c) { return c.text == "仅"; });
+  ASSERT_NE(jinPos, jintian.end());
+  ASSERT_NE(jinEnd, jintian.end());
+  EXPECT_LE(jinPos - jintian.begin(), 3);
+  for (const char *synth : {"金天", "进天", "近天"}) {
+    auto it = std::ranges::find_if(jintian, [&](const DecodedCandidate &c) { return c.text == synth; });
+    EXPECT_TRUE(it == jintian.end() || it > jinEnd) << synth << " cut ahead of single chars";
+  }
+
+  auto shiji = lattice.decode("shiji", nullptr, 25, false);
+  auto shiPos = std::ranges::find_if(shiji, [](const DecodedCandidate &c) { return c.text == "是"; });
+  ASSERT_NE(shiPos, shiji.end());
+  EXPECT_LE(shiPos - shiji.begin(), 7);
+  // Deep paging still preserves all 12 two-char homophones
+  int shijiFound = 0;
+  for (const char *w : shijiWords) {
+    if (std::ranges::any_of(shiji, [&](const DecodedCandidate &c) { return c.text == w; })) ++shijiFound;
+  }
+  EXPECT_EQ(shijiFound, 12);
+
+  // 5. Common single syllables ("de", "ang"): single chars ahead of abbr/partial-last words,
+  //    and learned abbreviation "第二" does not hijack exact single syllable "de" (#759, #760)
+  auto de = lattice.decode("de", &store, 12, false);
+  auto diChar = std::ranges::find_if(de, [](const DecodedCandidate &c) { return c.text == "地"; });
+  auto diEr = std::ranges::find_if(de, [](const DecodedCandidate &c) { return c.text == "第二"; });
+  ASSERT_NE(diChar, de.end());
+  EXPECT_EQ(de[0].text, "的");
+  EXPECT_TRUE(diEr == de.end() || diChar < diEr);
+
+  auto ang = lattice.decode("ang", nullptr, 12, false);
+  auto angChar = std::ranges::find_if(ang, [](const DecodedCandidate &c) { return c.text == "肮"; });
+  auto anGuo = std::ranges::find_if(ang, [](const DecodedCandidate &c) { return c.text == "安国"; });
+  auto anPrefix = std::ranges::find_if(ang, [](const DecodedCandidate &c) { return c.text == "安"; });
+  ASSERT_NE(angChar, ang.end());
+  EXPECT_TRUE(anGuo == ang.end() || angChar < anGuo);
+  // Split-prefix candidate "安" is preserved in deep paging behind single-syllable "ang" readings
+  ASSERT_NE(anPrefix, ang.end());
+  EXPECT_GT(anPrefix, angChar);
+
+  // 6. PinyinEngine::preeditFor(index) returns the exact preedit for a non-zero full-span candidate
+  TempDir tmp("preedit_for");
+  const std::string dictPath = writeDictFile(tmp.path, bytes);
+  auto eng = makePinyin({dictPath, 0, 0, tmp.str(), false});
+  ASSERT_TRUE(eng->available());
+  typeStr(*eng, "shuixing");
+  EXPECT_EQ(eng->preeditFor(0).text(), "shui xing");
+  EXPECT_EQ(eng->preeditFor(1).text(), "shui xing");
+}
+
+TEST(PinyinLatticeTest, RealDictLearnedPrefixAndSingleCharSurfacing) {
+  const char *dictEnv = std::getenv("SEBTYPE_TEST_ZH_DICT");
+#ifdef SEBTYPE_ZH_DICT
+  const std::string realDict = (dictEnv && *dictEnv) ? std::string(dictEnv) : std::string(SEBTYPE_ZH_DICT);
+#else
+  const std::string realDict = (dictEnv && *dictEnv) ? std::string(dictEnv) : std::string{};
+#endif
+  if (realDict.empty() || !fs::exists(realDict))
+    GTEST_SKIP() << "Set SEBTYPE_TEST_ZH_DICT to a zh.dict path to run real-dictionary #759/#760 tests";
+
+  PinyinDict dict;
+  ASSERT_TRUE(dict.openFile(realDict));
+  PinyinLattice lattice;
+  lattice.init(&dict, false);
+
+  UserStore store;
+  store.init("", &dict);
+  store.learn("shui xi", "水洗", true);
+  store.learn("shen", "身", true);
+
+  // shuixing: clean & with 水洗 learned
+  for (const UserStore *st : {static_cast<const UserStore *>(nullptr), static_cast<const UserStore *>(&store)}) {
+    auto c = lattice.decode("shuixing", st, 12, false);
+    ASSERT_GE(c.size(), 3u);
+    EXPECT_EQ(c[0].text, "睡醒");
+    EXPECT_EQ(c[0].preedit, "shui xing");
+    for (const auto &item : c) {
+      EXPECT_NE(item.preedit, "shui xi n g");
+      EXPECT_NE(item.text, "水洗那个");
+      EXPECT_NE(item.text, "水洗哪个");
+    }
+  }
+
+  // shenji: clean & with 身 learned
+  for (const UserStore *st : {static_cast<const UserStore *>(nullptr), static_cast<const UserStore *>(&store)}) {
+    auto c = lattice.decode("shenji", st, 15, false);
+    ASSERT_GE(c.size(), 8u);
+    EXPECT_EQ(c[0].text, "审计");
+    EXPECT_EQ(c[1].text, "神级");
+    EXPECT_EQ(c[2].text, "神迹");
+    for (size_t i = 0; i < 6; ++i) {
+      EXPECT_FALSE(c[i].sentence) << "unexpected synthetic combo at rank " << i << ": " << c[i].text;
+    }
+    auto singleIt = std::ranges::find_if(c, [](const DecodedCandidate &x) { return x.rawEnd < 6u; });
+    ASSERT_NE(singleIt, c.end());
+    EXPECT_LE(singleIt - c.begin(), 7);
+  }
+
+  // jintian, shiji, yishi: single chars surfaced early
+  auto jintian = lattice.decode("jintian", nullptr, 12, false);
+  auto jinIt = std::ranges::find_if(jintian, [](const DecodedCandidate &c) { return c.text == "今"; });
+  ASSERT_NE(jinIt, jintian.end());
+  EXPECT_LE(jinIt - jintian.begin(), 4);
+
+  auto shiji = lattice.decode("shiji", nullptr, 20, false);
+  auto shiIt = std::ranges::find_if(shiji, [](const DecodedCandidate &c) { return c.text == "是"; });
+  ASSERT_NE(shiIt, shiji.end());
+  EXPECT_LE(shiIt - shiji.begin(), 7);
+
+  auto yishi = lattice.decode("yishi", nullptr, 20, false);
+  auto yiIt = std::ranges::find_if(yishi, [](const DecodedCandidate &c) { return c.text == "以" || c.text == "一"; });
+  ASSERT_NE(yiIt, yishi.end());
+  EXPECT_LE(yiIt - yishi.begin(), 7);
+
+  // de & ang: common single chars ahead of abbr/partial-last words
+  auto de = lattice.decode("de", nullptr, 15, false);
+  auto diIt = std::ranges::find_if(de, [](const DecodedCandidate &c) { return c.text == "地"; });
+  auto diErIt = std::ranges::find_if(de, [](const DecodedCandidate &c) { return c.text == "第二"; });
+  ASSERT_NE(diIt, de.end());
+  EXPECT_LE(diIt - de.begin(), 4);
+  EXPECT_TRUE(diErIt == de.end() || diIt < diErIt);
+
+  auto ang = lattice.decode("ang", nullptr, 60, false);
+  auto angIt = std::ranges::find_if(ang, [](const DecodedCandidate &c) { return c.text == "肮"; });
+  auto anGuoIt = std::ranges::find_if(ang, [](const DecodedCandidate &c) { return c.text == "安国"; });
+  auto anPrefixIt = std::ranges::find_if(ang, [](const DecodedCandidate &c) { return c.text == "安"; });
+  ASSERT_NE(angIt, ang.end());
+  EXPECT_LE(angIt - ang.begin(), 4);
+  EXPECT_TRUE(anGuoIt == ang.end() || angIt < anGuoIt);
+  ASSERT_NE(anPrefixIt, ang.end());
+  EXPECT_GT(anPrefixIt, angIt);
+
+  // Explicit syllable separators that look like a single syllable when quotes are stripped (pi'an, xi'ang)
+  // must never be misclassified as single syllables or produce empty candidate lists.
+  auto pian = lattice.decode("pi'an", nullptr, 30, false);
+  ASSERT_GE(pian.size(), 10u);
+  EXPECT_EQ(pian[0].preedit, "pi an");
+
+  auto xiang = lattice.decode("xi'ang", nullptr, 30, false);
+  ASSERT_GE(xiang.size(), 10u);
+  EXPECT_EQ(xiang[0].preedit, "xi ang");
+
+  // Deep paging still preserves deferred multi-syllable composed alternatives (e.g. nihaoma -> 你好嘛).
+  auto nihaoma = lattice.decode("nihaoma", nullptr, 40, false);
+  EXPECT_TRUE(std::ranges::any_of(nihaoma, [](const DecodedCandidate &c) { return c.text == "你好嘛"; }));
+
+  // Exact multi-syllable words and strong partial-last words on inputs that also parse as a single syllable
+  // (xian -> 西安, huan -> 华南, tian -> 提案, yuan -> 预案) must stay near the top in their natural score order.
+  auto rankOf = [&](std::string_view in, std::string_view target, int limit) -> int {
+    auto list = lattice.decode(in, nullptr, limit, false);
+    for (int i = 0; i < static_cast<int>(list.size()); ++i) {
+      if (list[i].text == target) return i;
+    }
+    return -1;
+  };
+  const int xiAnRank = rankOf("xian", "西安", 20);
+  EXPECT_GE(xiAnRank, 0);
+  EXPECT_LE(xiAnRank, 10);
+
+  const int huaNanRank = rankOf("huan", "华南", 20);
+  EXPECT_GE(huaNanRank, 0);
+  EXPECT_LE(huaNanRank, 8);
+
+  const int tiAnRank = rankOf("tian", "提案", 20);
+  EXPECT_GE(tiAnRank, 0);
+  EXPECT_LE(tiAnRank, 8);
+
+  const int yuAnRank = rankOf("yuan", "预案", 20);
+  EXPECT_GE(yuAnRank, 0);
+  EXPECT_LE(yuAnRank, 15);
+
+  // Learned single-char/fragment entries ("糊", "啊", "哈", "哦", "啊哈") must NOT fracture "huahaole"
+  // into 5 syllables "hu a ha o le" ("糊啊哈哦了").
+  UserStore huaStore;
+  huaStore.init("", &dict);
+  huaStore.learn("hu", "糊", true);
+  huaStore.learn("a", "啊", true);
+  huaStore.learn("ha", "哈", true);
+  huaStore.learn("o", "哦", true);
+  huaStore.learn("a ha", "啊哈", true);
+  auto huahaole = lattice.decode("huahaole", &huaStore, 12, false);
+  ASSERT_GE(huahaole.size(), 5u);
+  EXPECT_EQ(huahaole[0].preedit, "hua hao le");
+  for (const auto &c : huahaole) {
+    EXPECT_NE(c.preedit, "hu a ha o le");
+    EXPECT_NE(c.text, "糊啊哈哦了");
+  }
+
+  // Genuine OOV 3-syllable word ("weijianwei" -> 卫 + 健 + 委) clean and with learned sub-spans
+  // ("危机", "安慰", "微", "吉", "安"): never fractures into "wei ji an wei", never floods page 1 with
+  // artificial multi-char combos, surfaces single chars early, and reaches rank-13+ first-syllable chars
+  // (e.g. "委"/"味" on "weijianwei", "坚"/"简" on "jianwei") in multi-syllable deep paging.
+  UserStore wjwStore;
+  wjwStore.init("", &dict);
+  for (int i = 0; i < 5; ++i) {
+    wjwStore.learn("wei ji", "危机", true);
+    wjwStore.learn("an wei", "安慰", true);
+    wjwStore.learn("wei", "微", true);
+    wjwStore.learn("ji", "吉", true);
+    wjwStore.learn("an", "安", true);
+  }
+  for (const UserStore *st : {static_cast<const UserStore *>(nullptr), static_cast<const UserStore *>(&wjwStore)}) {
+    auto wjw = lattice.decode("weijianwei", st, 40, false);
+    ASSERT_GE(wjw.size(), 25u);
+    EXPECT_EQ(wjw[0].preedit, "wei jian wei");
+    for (const auto &c : wjw) {
+      EXPECT_NE(c.preedit, "wei ji an wei");
+      EXPECT_NE(c.text, "危机安慰");
+    }
+    // At most 2 artificial composed 3-char combos ahead of prefixes/single characters
+    int headSentCount = 0;
+    for (size_t i = 0; i < 6; ++i) {
+      if (wjw[i].sentence) ++headSentCount;
+    }
+    EXPECT_LE(headSentCount, 2);
+
+    // "卫" is easily reachable in weijianwei, and rank-13+ first-syllable char "委" is reachable without backspacing
+    auto weiGuardIt = std::ranges::find_if(wjw, [](const DecodedCandidate &c) { return c.text == "卫"; });
+    auto weiCommIt = std::ranges::find_if(wjw, [](const DecodedCandidate &c) { return c.text == "委"; });
+    ASSERT_NE(weiGuardIt, wjw.end());
+    EXPECT_LE(weiGuardIt - wjw.begin(), 18);
+    EXPECT_EQ(weiGuardIt->rawEnd, 3u);
+    ASSERT_NE(weiCommIt, wjw.end());
+    EXPECT_EQ(weiCommIt->rawEnd, 3u);
+  }
+
+  // Remaining steps of OOV picking: "jianwei" -> "健" (+ rank-13+ char "坚"), then "wei" -> "委".
+  auto jianwei = lattice.decode("jianwei", nullptr, 40, false);
+  auto jianIt = std::ranges::find_if(jianwei, [](const DecodedCandidate &c) { return c.text == "健"; });
+  auto jian13It = std::ranges::find_if(jianwei, [](const DecodedCandidate &c) { return c.text == "坚"; });
+  ASSERT_NE(jianIt, jianwei.end());
+  EXPECT_LE(jianIt - jianwei.begin(), 15);
+  EXPECT_EQ(jianIt->rawEnd, 4u);
+  ASSERT_NE(jian13It, jianwei.end());
+  EXPECT_EQ(jian13It->rawEnd, 4u);
+
+  auto weiOnly = lattice.decode("wei", nullptr, 25, false);
+  auto weiOnlyComm = std::ranges::find_if(weiOnly, [](const DecodedCandidate &c) { return c.text == "委"; });
+  ASSERT_NE(weiOnlyComm, weiOnly.end());
+  EXPECT_LE(weiOnlyComm - weiOnly.begin(), 18);
+}
+
 // --- 9-key (T9 / 九宫格) Pinyin Engine & Syllable-Prefix Sidebar Tests (#739) ---
 
 TEST(PinyinNineKeyTest, WordsSentencesAbbrPartialSeparatorAndSidebar) {
@@ -2354,6 +2735,24 @@ TEST(PinyinNineKeyTest, RealDictSmokeAndLongLatency) {
   engine->learn("wo men", "我们");
   EXPECT_EQ(top1("966"), "我们");
   EXPECT_EQ(top1("9663"), "我们");
+
+  // Sub-span learned prefix calibration in 9-key lattice (#759):
+  // learning "shen -> 身" still pins "身" at rank 0 for full-span 7436, but must NOT poison 743654 ("shenji")
+  // ahead of real full-span words like "审计"/"神级"/"神迹".
+  engine->learn("shen", "身");
+  auto c7436 = engine->tryTyping("7436", 6, Field::Text);
+  ASSERT_FALSE(c7436.empty());
+  EXPECT_EQ(c7436[0].text, "身");
+  EXPECT_TRUE(c7436[0].learned);
+
+  auto c743654 = engine->tryTyping("743654", 8, Field::Text);
+  ASSERT_GE(c743654.size(), 3u);
+  EXPECT_EQ(c743654[0].text, "审计");
+  for (size_t i = 0; i < 3; ++i) {
+    EXPECT_NE(c743654[i].text, "身及");
+    EXPECT_NE(c743654[i].text, "身即");
+    EXPECT_NE(c743654[i].text, "身级");
+  }
 
   // Latency bound on long 24-digit sentence and 26-digit adversarial input
   PinyinDict dict;

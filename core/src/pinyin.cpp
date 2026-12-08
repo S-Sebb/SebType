@@ -424,7 +424,11 @@ class PinyinEngine final : public Engine {
 
   std::string takeCommit() override { return std::exchange(commit_, {}); }
 
-  Preedit preedit() override {
+  Preedit preedit() override { return preeditWithCandidate(0); }
+
+  Preedit preeditFor(int index) override { return preeditWithCandidate(index); }
+
+  Preedit preeditWithCandidate(int index) {
     Preedit p;
     if (!composing()) return p;
     std::string lockedText;
@@ -435,8 +439,12 @@ class PinyinEngine final : public Engine {
     const std::string_view active = activeInput();
     std::string shown(active);
     if (!active.empty()) {
-      ensureCandidates(1);
-      if (!cands_.empty() && !cands_[0].preedit.empty() && cands_[0].rawEnd == active.size()) {
+      const int want = index >= 0 ? (index + 1) : 1;
+      ensureCandidates(want);
+      if (index >= 0 && index < static_cast<int>(cands_.size()) && !cands_[index].preedit.empty() &&
+          cands_[index].rawEnd == active.size()) {
+        shown = cands_[index].preedit;
+      } else if (!cands_.empty() && !cands_[0].preedit.empty() && cands_[0].rawEnd == active.size()) {
         shown = cands_[0].preedit;
       }
       if (isNineKeySession() && active.back() == '\'' && !shown.empty() && shown.back() != '\'') {
@@ -812,10 +820,8 @@ class PinyinEngine final : public Engine {
     pub.text = traditional_ ? dict_.toTraditional(c.text) : c.text;
     pub.comment = c.comment;
     pub.partial = c.rawEnd < activeInput().size();
-    if (isFirst) {
-      pub.learned = c.learned;
-      pub.sentence = c.sentence;
-    }
+    pub.sentence = c.sentence;
+    if (isFirst) pub.learned = c.learned;
     return pub;
   }
 
