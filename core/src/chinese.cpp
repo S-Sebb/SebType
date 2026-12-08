@@ -1386,8 +1386,7 @@ class Chinese final : public Engine {
       items.erase(same);
     }
     item.pageEnd = pageEnd;
-    if (at == 0) items.insert(items.begin(), std::move(item));
-    else items.insert(items.begin() + std::min(at, items.size()), std::move(item));
+    items.insert(items.begin() + std::min(at, items.size()), std::move(item));
   }
 
   // Populates remaining conditional and plain scores in DUMP after rank() and fix() complete, so tune.py can
