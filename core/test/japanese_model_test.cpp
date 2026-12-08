@@ -963,3 +963,58 @@ TEST(JapaneseModelTest, KatakanaModeAsyncMidCompositionToggleUpdatesImmediately)
   ASSERT_FALSE(cands.empty());
   EXPECT_EQ(cands[0].text, "効く");
 }
+
+#ifdef JA_DICT
+// 11. Full dictionary + LM: "ita" in katakana mode must rank "イタ" ahead of same-reading variant "ヰタ" (#758).
+TEST(JapaneseModelTest, FullDictKatakanaModeItaRanksExactAheadOfSameReadingVariant) {
+  if (!fs::exists(JA_DICT)) GTEST_SKIP() << "Full ja.dict not present at " << JA_DICT;
+  TempDir td("kata-full-lm");
+
+  // Touch + LM
+  {
+    JapanesePaths jp{JA_DICT, 0, 0, (td.path / "u_touch").string(), "", /*touch=*/true};
+    JapaneseModelPaths mp;
+    mp.model = JA_MODEL;
+    mp.threads = 2;
+    mp.synchronous = true;
+    mp.nextWords = true;
+    mp.fieldText = true;
+    auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+    ASSERT_TRUE(eng->available());
+    eng->applySettings(Settings{}, /*learning=*/false);
+    eng->setAlternate(true);
+
+    typeAscii(*eng, "ita");
+    auto cands = eng->candidates(15);
+    ASSERT_FALSE(cands.empty());
+    EXPECT_NE(cands[0].text, "ヰタ");
+    EXPECT_TRUE(isKatakanaText(cands[0].text)) << "got: " << cands[0].text;
+    int itaIdx = -1, wiIdx = -1;
+    for (int i = 0; i < static_cast<int>(cands.size()); ++i) {
+      if (cands[static_cast<size_t>(i)].text == "イタ" && itaIdx < 0) itaIdx = i;
+      if (cands[static_cast<size_t>(i)].text == "ヰタ" && wiIdx < 0) wiIdx = i;
+    }
+    ASSERT_GE(itaIdx, 0);
+    if (wiIdx >= 0) EXPECT_LT(itaIdx, wiIdx);
+  }
+
+  // PC Space conversion + LM
+  {
+    JapanesePaths jp{JA_DICT, 0, 0, (td.path / "u_pc").string(), "", /*touch=*/false};
+    JapaneseModelPaths mp;
+    mp.model = JA_MODEL;
+    mp.threads = 2;
+    mp.synchronous = true;
+    mp.nextWords = false;
+    mp.fieldText = true;
+    auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+    ASSERT_TRUE(eng->available());
+    eng->applySettings(Settings{}, /*learning=*/false);
+    eng->setAlternate(true);
+
+    typeAscii(*eng, "ita");
+    eng->key({kSpace, 0, false});
+    EXPECT_EQ(eng->preedit().text(), "イタ");
+  }
+}
+#endif

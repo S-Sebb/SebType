@@ -1946,6 +1946,29 @@ TEST(JaLatticeTest, KatakanaModePredictPrioritizesExactAndKatakanaCompletions) {
           << "exact katakana missing at limit=" << limit;
     }
   }
+
+  // 9. Same-reading katakana variant (e.g. ヰタ for いた) must stay below exact katakana (イタ),
+  // even when the variant has a lower dictionary cost than イタ.
+  {
+    MiniJaDictBuilder vb;
+    vb.addEntry("いた", "板", 1, 1, 2800);
+    vb.addEntry("いた", "ヰタ", 1, 1, 3200);
+    vb.addEntry("いた", "イタ", 1, 1, 6500);
+    JaDict vdict;
+    ASSERT_TRUE(vdict.openBuffer(vb.build()));
+    JaLattice vlat;
+    vlat.init(&vdict, /*touch=*/true);
+
+    auto preds = vlat.predict("いた", "ita", nullptr, true, 12, /*katakanaMode=*/true);
+    ASSERT_GE(preds.size(), 2u);
+    EXPECT_EQ(preds[0].text, "イタ");
+    EXPECT_EQ(preds[1].text, "ヰタ");
+
+    auto convs = vlat.convertNBest("いた", nullptr, true, 5, /*katakanaMode=*/true);
+    ASSERT_GE(convs.size(), 2u);
+    EXPECT_EQ(convs[0].segments[0].surface, "イタ");
+    EXPECT_EQ(convs[1].segments[0].surface, "ヰタ");
+  }
 }
 
 TEST(JapaneseEngineTest, KatakanaModePcRankingConversionAndMidCompositionToggle) {
@@ -1977,6 +2000,15 @@ TEST(JapaneseEngineTest, KatakanaModePcRankingConversionAndMidCompositionToggle)
 
   eng->key({kSpace});
   EXPECT_EQ(eng->preedit().text(), "ニホンゴ");
+  EXPECT_TRUE(eng->page().empty());
+  // Toggling mode while candidate window is closed keeps it closed.
+  eng->setAlternate(false);
+  EXPECT_EQ(eng->preedit().text(), "日本語");
+  EXPECT_TRUE(eng->page().empty());
+  eng->setAlternate(true);
+  EXPECT_EQ(eng->preedit().text(), "ニホンゴ");
+  EXPECT_TRUE(eng->page().empty());
+
   // Second Space opens candidate list and advances to alternative #2 ("日本語"), keeping "ニホンゴ" at #1.
   eng->key({kSpace});
   auto pg = eng->page();
@@ -1985,11 +2017,22 @@ TEST(JapaneseEngineTest, KatakanaModePcRankingConversionAndMidCompositionToggle)
   EXPECT_EQ(pg.items[1].text, "日本語");
   EXPECT_EQ(eng->preedit().text(), "日本語");
 
-  // Mid-conversion toggle back to hiragana, then katakana.
+  // Mid-conversion toggle while candidate window is open preserves window visibility and updates page/aux immediately.
   eng->setAlternate(false);
   EXPECT_EQ(eng->preedit().text(), "日本語");
+  EXPECT_FALSE(eng->aux().empty());
+  pg = eng->page();
+  ASSERT_GE(pg.items.size(), 2u);
+  EXPECT_EQ(pg.items[0].text, "日本語");
+  EXPECT_EQ(pg.cursor, 0);
+
   eng->setAlternate(true);
   EXPECT_EQ(eng->preedit().text(), "ニホンゴ");
+  EXPECT_FALSE(eng->aux().empty());
+  pg = eng->page();
+  ASSERT_GE(pg.items.size(), 2u);
+  EXPECT_EQ(pg.items[0].text, "ニホンゴ");
+  EXPECT_EQ(pg.cursor, 0);
   eng->key({kEscape});
   eng->key({kEscape});
 
@@ -2099,4 +2142,84 @@ TEST(JapaneseEngineTest, KatakanaModeTouchRankingConversionAndMidCompositionTogg
   EXPECT_EQ(eng->preedit().text(), "ワタシハガクセイデス");
   eng->key({kReturn});
   EXPECT_EQ(eng->takeCommit(), "ワタシハガクセイデス");
+
+  // 3. Touch undo after switching mode rebuilds the restored conversion in the active mode.
+  eng->setAlternate(false);
+  typeAscii(*eng, "nihongo");
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().text(), "日本語");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "日本語");
+
+  eng->setAlternate(true);
+  ASSERT_TRUE(eng->alternate());
+  ASSERT_TRUE(eng->undo());
+  EXPECT_TRUE(eng->alternate());
+  EXPECT_EQ(eng->preedit().text(), "ニホンゴ");
+  ASSERT_FALSE(eng->candidates(10).empty());
+  EXPECT_EQ(eng->candidates(10)[0].text, "ニホンゴ");
+
+  // Reverse direction: commit conversion in ア, switch to あ, then undo -> restores in あ.
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "ニホンゴ");
+  eng->setAlternate(false);
+  ASSERT_FALSE(eng->alternate());
+  ASSERT_TRUE(eng->undo());
+  EXPECT_FALSE(eng->alternate());
+  EXPECT_EQ(eng->preedit().text(), "日本語");
+  ASSERT_FALSE(eng->candidates(10).empty());
+  EXPECT_EQ(eng->candidates(10)[0].text, "日本語");
 }
+
+#ifdef JA_DICT
+TEST(JapaneseEngineTest, FullDictKatakanaModeExactItaBeatsSameReadingVariant) {
+  if (!fs::exists(JA_DICT)) GTEST_SKIP() << "Full ja.dict not present at " << JA_DICT;
+  TempDir tmp("kata_full_dict");
+
+  for (bool touch : {false, true}) {
+    JapanesePaths paths;
+    paths.dictFile = JA_DICT;
+    paths.userDir = (tmp.path / (touch ? "u_touch" : "u_pc")).string();
+    paths.touch = touch;
+
+    auto eng = makeJapanese(paths);
+    ASSERT_TRUE(eng->available());
+    eng->applySettings(Settings{}, /*learning=*/false);
+    eng->setAlternate(true);
+
+    // "ita" must rank exact "イタ" strictly ahead of same-reading variant "ヰタ" in prediction (only genuine
+    // longer katakana completions like "イタリア" may precede "イタ") and select "イタ" #1 on Space conversion.
+    typeAscii(*eng, "ita");
+    EXPECT_EQ(eng->preedit().text(), "イタ");
+    auto cands = eng->candidates(15);
+    ASSERT_FALSE(cands.empty());
+    int itaIdx = -1, wiIdx = -1;
+    for (int i = 0; i < static_cast<int>(cands.size()); ++i) {
+      if (cands[static_cast<size_t>(i)].text == "イタ" && itaIdx < 0) itaIdx = i;
+      if (cands[static_cast<size_t>(i)].text == "ヰタ" && wiIdx < 0) wiIdx = i;
+    }
+    ASSERT_GE(itaIdx, 0) << "exact katakana イタ missing, touch=" << touch;
+    ASSERT_GE(wiIdx, 0) << "same-reading variant ヰタ should remain available below イタ, touch=" << touch;
+    EXPECT_LT(itaIdx, wiIdx) << "exact katakana イタ must outrank same-reading variant ヰタ, touch=" << touch;
+    for (int i = 0; i < itaIdx; ++i) {
+      EXPECT_TRUE(isKatakanaText(cands[static_cast<size_t>(i)].text));
+      EXPECT_GT(utf8CharCount(cands[static_cast<size_t>(i)].text), utf8CharCount("イタ"))
+          << "only genuine longer katakana completions may rank ahead of exact イタ, got: "
+          << cands[static_cast<size_t>(i)].text;
+    }
+
+    eng->key({kSpace});
+    EXPECT_EQ(eng->preedit().text(), "イタ") << "touch=" << touch;
+    auto convCands = eng->candidates(15);
+    ASSERT_FALSE(convCands.empty());
+    EXPECT_EQ(convCands[0].text, "イタ") << "touch=" << touch;
+
+    // Genuine longer katakana completion ("コンピュータ") still ranks ahead of non-word fragment ("コンピュ").
+    eng->clear();
+    typeAscii(*eng, "konpyu");
+    auto konpyuCands = eng->candidates(10);
+    ASSERT_GE(konpyuCands.size(), 2u);
+    EXPECT_EQ(konpyuCands[0].text, "コンピュータ") << "touch=" << touch;
+  }
+}
+#endif

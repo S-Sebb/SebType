@@ -489,6 +489,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     firstSegBoost_ = std::move(firstSegBoost);
     f9Cycle_ = 0;
     f10Cycle_ = 0;
+    if (windowVisible_ && !segments_.empty()) ensureSegmentCandidates(focusedSeg_);
   }
 
   void applyGeneratedConversion(std::string surface, std::vector<std::string> firstSegBoost) override {
@@ -508,6 +509,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     firstSegBoost_ = std::move(firstSegBoost);
     f9Cycle_ = 0;
     f10Cycle_ = 0;
+    if (windowVisible_ && !segments_.empty()) ensureSegmentCandidates(focusedSeg_);
   }
 
   void commitLmCandidate(const std::string &reading, const std::string &surface, bool recordLearn) override {
@@ -536,6 +538,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     size_t focusedSeg = 0;
     int predCursor = -1;
     State prevState = State::Composition;
+    bool katakanaMode = false;
     std::string prevLastCommittedSurface;
     uint16_t prevLastCommittedRid = 0;
     uint32_t prevLastCommittedEntryId = UINT32_MAX;
@@ -590,15 +593,22 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     focusedSeg_ = snap.focusedSeg;
     state_ = snap.prevState;
     windowVisible_ = false;
-    if (state_ == State::Composition || state_ == State::Prediction) {
+    const bool modeChanged = (snap.katakanaMode != isKatakanaMode());
+    if (state_ == State::Conversion && modeChanged) {
+      lastNBestReading_.clear();
+      lastNBest_.clear();
+      lastNBestK_ = 0;
+      enterConversion(noHistory_);
+    } else if (state_ == State::Composition || state_ == State::Prediction) {
       refreshSuggestions();
       if (state_ == State::Prediction) {
         if (suggestions_.empty()) {
           state_ = State::Composition;
           predCursor_ = -1;
         } else {
-          predCursor_ = std::clamp(snap.predCursor >= 0 ? snap.predCursor : 0, 0,
-                                   static_cast<int>(suggestions_.size()) - 1);
+          predCursor_ = modeChanged ? 0
+                                    : std::clamp(snap.predCursor >= 0 ? snap.predCursor : 0, 0,
+                                                 static_cast<int>(suggestions_.size()) - 1);
         }
       }
     }
@@ -621,6 +631,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     snap.focusedSeg = focusedSeg_;
     snap.predCursor = predCursor_;
     snap.prevState = prevState;
+    snap.katakanaMode = isKatakanaMode();
     snap.prevLastCommittedSurface = lastCommittedSurface_;
     snap.prevLastCommittedRid = lastCommittedRid_;
     snap.prevLastCommittedEntryId = lastCommittedEntryId_;
@@ -903,10 +914,13 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
   void refreshAfterModeChange() {
     if (state_ == State::Precomposition) return;
     if (state_ == State::Conversion) {
+      const bool wasWindowVisible = windowVisible_;
       lastNBestReading_.clear();
       lastNBest_.clear();
       lastNBestK_ = 0;
       enterConversion(noHistory_);
+      windowVisible_ = wasWindowVisible;
+      if (windowVisible_ && !segments_.empty()) ensureSegmentCandidates(focusedSeg_);
       if (touch_) refreshTouchConversionList();
       return;
     }

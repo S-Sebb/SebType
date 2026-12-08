@@ -1239,11 +1239,24 @@ std::vector<ConversionResult> JaLattice::convertNBest(std::string_view reading, 
                        const bool aPinned = a.myWord || a.learned;
                        const bool bPinned = b.myWord || b.learned;
                        if (aPinned != bPinned) return aPinned;
-                       if (a.totalCost != b.totalCost) return a.totalCost < b.totalCost;
                        const bool aExact = (joinedSurface(a) == exactKata);
                        const bool bExact = (joinedSurface(b) == exactKata);
-                       return aExact && !bExact;
+                       if (aExact != bExact) return aExact;
+                       return a.totalCost < b.totalCost;
                      });
+    // Ensure non-learned same-reading katakana variants (e.g. ヰタ for いた) stay strictly higher cost
+    // than exactKata so downstream LM scoring preserves exactKata's lattice prior.
+    int32_t exactResultCost = costCap;
+    for (const auto &cr : kataResults) {
+      if (joinedSurface(cr) == exactKata) {
+        exactResultCost = std::min(exactResultCost, cr.totalCost);
+      }
+    }
+    for (auto &cr : kataResults) {
+      if (!cr.myWord && !cr.learned && joinedSurface(cr) != exactKata && cr.totalCost <= exactResultCost) {
+        cr.totalCost = exactResultCost + 1;
+      }
+    }
 
     results.clear();
     results.reserve(static_cast<size_t>(kBest));
@@ -1678,13 +1691,30 @@ std::vector<JaCandidate> JaLattice::predict(std::string_view reading, std::strin
       exactCand.rid = nounPos_;
       kataPool.push_back(std::move(exactCand));
     }
+    int32_t exactKataCost = costCap;
+    for (const auto &c : kataPool) {
+      if (c.text == exactKata && c.cost < exactKataCost) exactKataCost = c.cost;
+    }
+    // Tier 0: genuine longer katakana completions beating exactKata;
+    // Tier 1: exact katakana of the typed letters;
+    // Tier 2: same-reading katakana variants (e.g. ヰタ for いた) and higher-cost completions.
+    auto kataTier = [&](const JaCandidate &c) -> int {
+      if (c.reading.size() > reading.size() && c.cost < exactKataCost) return 0;
+      if (c.text == exactKata) return 1;
+      return 2;
+    };
     std::stable_sort(kataPool.begin(), kataPool.end(), [&](const JaCandidate &a, const JaCandidate &b) {
+      const int ta = kataTier(a);
+      const int tb = kataTier(b);
+      if (ta != tb) return ta < tb;
       if (a.cost != b.cost) return a.cost < b.cost;
-      const bool aExact = (a.text == exactKata);
-      const bool bExact = (b.text == exactKata);
-      if (aExact != bExact) return aExact;
       return a.reading.size() < b.reading.size();
     });
+    for (auto &c : kataPool) {
+      if (c.text != exactKata && c.reading.size() <= reading.size() && c.cost <= exactKataCost) {
+        c.cost = exactKataCost + 1;
+      }
+    }
     for (auto &c : kataPool) {
       // Reserve the final slot for exactKata if somehow crowded out by maxCandidates completions.
       if (!seen.contains(exactKata) && !out.empty() && static_cast<int>(out.size()) + 1 >= maxCandidates &&
