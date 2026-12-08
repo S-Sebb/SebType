@@ -1838,6 +1838,10 @@ def build(args) -> None:
         # Credit standalone single-char occurrences to the primary reading so function-word polyphones
         # (了/le vs liao, 的/de vs di, 和/he vs huo, 都/dou vs du, 着/zhe vs zhao) do not over-weight rare readings.
         masses[0] += 0.5 * single_probs.get(ch, 0.0)
+        # Structural adverbial particle 地 (de, e.g. 慢慢地) occurs standalone rather than inside 2-char words,
+        # so credit a modest share of standalone mass to its overridden `de` reading (keeps 地 top-4 on `de`).
+        if ch == "地" and len(sids) >= 2 and sids[1] == SYL_TO_ID["de"]:
+            masses[1] += 0.15 * single_probs.get(ch, 0.0)
         # Give the override/primary reading a floor so it stays primary unless strongly contradicted
         max_m = max(masses) if masses else 0.0
         if cp in char_ov:

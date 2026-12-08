@@ -81,7 +81,7 @@ Pinned upstream sources:
   SHA-256: 1515e7c33d226243635b8f72a8643235eb4f57f6759181e3de16e9ea20db63d5
 - SebType reading_overrides.tsv (data/chinese/reading_overrides.tsv)
   License: Apache-2.0
-  SHA-256: a321d14c70e49af1f4ebc44522c9c9d2020225f6cc00745c301a71af31035486
+  SHA-256: 5c5e75637002bcbe129dd8224dde10539c42216ea248c0bf1cbe8a93441bf00d
 - SebType non-LCCC Chinese LM train-split counts (corpus-counts-fresh.tsv)
   Generator: data/chinese/extract_counts.py over tools/chinese-lm/corpus.py non-LCCC train splits
   Sources: Wikipedia/Wikinews/Wikibooks/Wikiquote/Wikivoyage (CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR), OpenAssistant oasst2 (Apache-2.0), KdConv (Apache-2.0), HundredCV-Chat (Apache-2.0), Chinese Meetings (CC BY-SA 4.0); see tools/chinese-lm/SOURCES.md
@@ -89,13 +89,13 @@ Pinned upstream sources:
   SHA-256: 5acc2f5004931a8feba2232ef71ef3df35582591d9a9ee6ac7647f3e6cc4f6b0
 
 Build summary:
-  file_bytes: 14517384
+  file_bytes: 14517408
   file_mb: 13.84 MB
-  sha256: e06957ce4c59838281c84c52620b7143c6b4777ac4e447d236a569bfbfcd28b4
+  sha256: 7ec051a3b026c63752c4266c6bc86f31605deb3ac0edffa58357403f1579bc9e
   syllables: 418
   chars: 27628
-  words: 282602
-  postings: 288810
+  words: 282603
+  postings: 288811
   abbr_keys: 56695
   bigrams: 450000
   s2t_phrases: 49096

@@ -1916,6 +1916,8 @@ struct FakeRime : Engine {
       {"wo", {"我", "握"}}, {"ai", {"爱", "挨"}}, {"ni", {"你", "泥"}}, {"hao", {"好"}}, {"nihao", {"你好"}}};
   std::map<std::string, std::string> full{{"woaini", "握挨泥"}, {"nihao", "你好"}};
   std::map<std::string, std::string> spelled;  // an input's syllables, where preedit()'s rule can't find them
+  std::map<std::string, std::string> candPreedit;  // optional per-candidate preedit text for preeditFor()
+  std::map<char32_t, std::vector<std::string>> extraReadings;  // optional charReadings() overrides
   std::string in, chosen, commit;
   size_t done = 0;
   bool alt = false;
@@ -1984,6 +1986,20 @@ struct FakeRime : Engine {
     if (!chosen.empty()) p.segments.push_back({chosen, true, false});
     p.segments.push_back({syl, true, true});
     return p;
+  }
+  Preedit preeditFor(int index) override {
+    Preedit p = preedit();
+    const auto l = list();
+    if (index >= 0 && index < int(l.size()) && !p.segments.empty()) {
+      if (auto it = candPreedit.find(l[index].text); it != candPreedit.end()) {
+        p.segments.back().text = it->second;
+      }
+    }
+    return p;
+  }
+  std::vector<std::string> charReadings(char32_t cp) const override {
+    if (auto it = extraReadings.find(cp); it != extraReadings.end()) return it->second;
+    return {};
   }
   std::string input() override { return in; }
   bool composing() override { return !in.empty(); }
@@ -3005,5 +3021,57 @@ TEST_F(ChineseTest, NineKeyPublishesFreshBaseCandidatesAndRejectsStaleTaps) {
   const auto c64 = list();
   ASSERT_FALSE(c64.empty());
   EXPECT_EQ(c64[0], "米");
+}
+
+// #759: Even if Rime's rank-0 candidate is a multi-arc sentence on 2+ full syllables, a real full-span
+// dictionary word in Rime's scored pool still enables the misread guard so wrong-reading LM beams
+// (e.g. 神经 shen jing / 升级 sheng ji on "shenji") never jump ahead of exact words.
+TEST_F(ChineseTest, MisreadGuardHoldsBehindSentenceWhenFullSpanWordExists) {
+  start({}, [](FakeRime &r) {
+    r.words["shen"] = {"神", "身", "审"};
+    r.words["ji"] = {"计", "迹", "级", "技", "及"};
+    r.words["jing"] = {"经"};
+    r.words["sheng"] = {"升"};
+    r.words["shenji"] = {"审计", "神迹", "神级", "神技"};
+    r.full["shenji"] = "身及";  // synthetic sentence at rank 0 ahead of real full-span words!
+    r.spelled["shenji"] = "shen ji";
+  });
+  zh->setContext("他简直是个", "", false);
+  typeAndWait("shenji");
+  const auto l = list();
+  const auto shenjing = std::ranges::find(l, "神经");
+  for (const char *exact : {"审计", "神迹", "神级", "神技"}) {
+    const auto pos = std::ranges::find(l, exact);
+    ASSERT_NE(pos, l.end()) << exact << " missing from " << testing::PrintToString(l);
+    if (shenjing != l.end()) {
+      EXPECT_LT(pos, shenjing) << exact << " buried behind 神经 in " << testing::PrintToString(l);
+    }
+  }
+}
+
+// #759: Displayed preedit matches the actually shown top candidate when the LM promotes a Rime candidate
+// with a different syllable split (preeditFor) or its own generated word (charReadings split).
+TEST_F(ChineseTest, PreeditMatchesPromotedTopCandidate) {
+  start({}, [](FakeRime &r) {
+    r.words["shui"] = {"水", "睡"};
+    r.words["xing"] = {"星", "性", "醒"};
+    r.words["shuixing"] = {"水星", "睡醒"};
+    r.full["shuixing"] = "水洗那个";
+    r.spelled["shuixing"] = "shui xi n g";
+    r.candPreedit["水星"] = "shui xing";
+    r.candPreedit["睡醒"] = "shui xing";
+    r.extraReadings[U'水'] = {"shui"};
+    r.extraReadings[U'睡'] = {"shui"};
+    r.extraReadings[U'星'] = {"xing"};
+    r.extraReadings[U'性'] = {"xing"};
+    r.extraReadings[U'醒'] = {"xing"};
+    r.extraReadings[U'行'] = {"xing"};
+  });
+  zh->setContext("刚", "", false);
+  typeAndWait("shuixing");
+  const auto l = list();
+  ASSERT_FALSE(l.empty());
+  EXPECT_NE(l[0], "水洗那个");
+  EXPECT_EQ(zh->preedit().text(), "shui xing");
 }
 #endif

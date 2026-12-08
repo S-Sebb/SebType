@@ -26,11 +26,19 @@ constexpr float kPassthroughPenalty = 25.0f;
 constexpr float kLearnedBonus = 9.0f;
 constexpr float kMyWordBonus = 11.0f;
 constexpr float kUserWordBonus = 2.5f;
+constexpr float kSubSpanLearnedBase = 0.8f;
+constexpr float kSubSpanMyWordBonus = 2.0f;
+constexpr float kSubSpanUserWordBonus = 0.5f;
+constexpr float kMidAbbrSplitExtra = 3.5f;
 constexpr int kBeamWidth = 12;
 constexpr int kMaxWordSyls = 8;
 constexpr int kMaxSinglePostings = 12;
 constexpr int kMaxMultiPostings = 8;
 constexpr int kMaxFullBest = 10;
+constexpr size_t kHeadFullMultiWords = 6;
+constexpr size_t kHeadAlignedPrefixes = 8;
+constexpr float kCommonSingleCharFloor = -16.0f;
+constexpr float kSyntheticVsWordMargin = 2.8f;
 constexpr int kNineKeySinglePostings = 8;
 constexpr int kNineKeyMultiPostings = 6;
 constexpr int kMaxNineKeyTrieExpansions = 384;
@@ -605,6 +613,22 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
     if (pos + 1 <= n && sylDag[pos].empty()) reachable[skipQuotes(input, pos + 1)] = true;
   }
 
+  // Track positions strictly inside a valid exact syllable so non-initial abbreviations cannot
+  // cheaply split an exact full syllable (e.g. "shui xi n g" competing with "shui xing").
+  std::vector<bool> insideExactSyl(n + 1, false);
+  for (size_t pos = start0; pos < n; ++pos) {
+    for (const auto &sa : sylDag[pos]) {
+      if (sa.kind == kArcExact && sa.end > pos + 1) {
+        for (size_t k = pos + 1; k < sa.end && k <= n; ++k) insideExactSyl[k] = true;
+      }
+    }
+  }
+
+  const std::string compact = stripQuotes(input);
+  const uint16_t exactSingleSylId = dict_->findSyllable(compact);
+  const bool isCommonSingleSyl =
+      exactSingleSylId != 0 && exactSingleSylId < sylBestUnigram_.size() && sylBestUnigram_[exactSingleSylId] > -12.0f;
+
   // Helper to append a word arc avoiding exact duplicates at same (start, end, text)
   auto addArc = [&](size_t pos, WordArc arc) {
     auto &vec = lattice[pos];
@@ -737,14 +761,16 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
     if (store) {
       struct UserFrame {
         size_t pos;
+        uint32_t trieTarget;
         uint8_t depth;
         float cost;
+        float minSylUni;
         bool exactFull;
         std::string preedit;
         std::string code;
       };
       std::vector<UserFrame> ustack;
-      ustack.push_back({startPos, 0, 0.0f, true, {}, {}});
+      ustack.push_back({startPos, 0, 0, 0.0f, 0.0f, true, {}, {}});
       while (!ustack.empty()) {
         UserFrame uf = std::move(ustack.back());
         ustack.pop_back();
@@ -754,20 +780,60 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
           const std::string_view sylTxt = dict_->syllableText(sa.sylId);
           std::string nextCode = uf.code.empty() ? std::string(sylTxt) : (uf.code + " " + std::string(sylTxt));
           if (!store->hasCodePrefix(nextCode)) continue;
+          uint32_t nextTrie = UINT32_MAX;
+          if (uf.trieTarget != UINT32_MAX && !(uf.trieTarget & kTrieLeafBit)) {
+            if (!dict_->trieStep(uf.trieTarget, sa.sylId, nextTrie)) nextTrie = UINT32_MAX;
+          }
+          const float sylUni =
+              (sa.sylId < sylBestUnigram_.size()) ? sylBestUnigram_[sa.sylId] : -12.0f;
+          const float nextMinSylUni = uf.depth == 0 ? sylUni : std::min(uf.minSylUni, sylUni);
+          const uint8_t nextDepth = static_cast<uint8_t>(uf.depth + 1);
           const std::string_view rawSpan = input.substr(sa.start, sa.end - sa.start);
           std::string nextPre = uf.preedit.empty() ? std::string(rawSpan) : (uf.preedit + " " + std::string(rawSpan));
           const bool nextExact = uf.exactFull && (sa.kind == kArcExact);
+          const bool isFullSpan = (startPos == start0 && sa.nextPos == n);
           const auto matches = store->lookupExact(nextCode);
           for (size_t mi = 0; mi < matches.size(); ++mi) {
             const auto &um = matches[mi];
             const float rankTie = -static_cast<float>(mi) * 0.01f;
-            const float bonus = (um.myWord ? kMyWordBonus : um.learned ? kLearnedBonus : kUserWordBonus) + rankTie;
-            addArc(startPos, {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, UINT32_MAX, um.text, nextPre, nextCode,
-                              -2.0f, uf.cost + sa.cost, bonus, static_cast<uint8_t>(uf.depth + 1), 0, true, um.learned,
-                              nextExact, false});
+            uint32_t dictWid = UINT32_MAX;
+            float dictUni = 0.0f;
+            bool inDict = false;
+            if (nextTrie != UINT32_MAX) {
+              for (uint32_t packed : dict_->postingsFor(nextTrie)) {
+                const uint32_t wid = postingWordId(packed);
+                if (dict_->wordText(wid) == um.text) {
+                  const float rpen = postingReadingPenalty(packed);
+                  dictUni = dict_->wordUnigram(wid) - rpen;
+                  dictWid = (nextDepth == 1 && rpen > 0.5f) ? UINT32_MAX : wid;
+                  inDict = true;
+                  break;
+                }
+              }
+            }
+            float baseUni = -2.0f;
+            float bonus = 0.0f;
+            if (isFullSpan) {
+              bonus = (um.myWord ? kMyWordBonus : um.learned ? kLearnedBonus : kUserWordBonus) + rankTie;
+            } else {
+              // Anchor sub-span learned/user arcs to dictionary unigram scale with a modest preference
+              // boost so a learned prefix (e.g. 水洗 or 身) never overwhelms real full-span dictionary words.
+              const float oovUni = std::clamp(nextMinSylUni - 2.5f, -14.0f, -6.0f);
+              baseUni = inDict ? dictUni : oovUni;
+              const float freqBoost =
+                  (um.learned && !um.myWord)
+                      ? std::min(1.0f, 0.25f * std::log1p(static_cast<float>(std::max(um.commits, 0))))
+                      : 0.0f;
+              bonus = (um.myWord ? kSubSpanMyWordBonus
+                                 : um.learned ? (kSubSpanLearnedBase + freqBoost) : kSubSpanUserWordBonus) +
+                      rankTie;
+            }
+            addArc(startPos, {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, dictWid, um.text, nextPre, nextCode,
+                              baseUni, uf.cost + sa.cost, bonus, nextDepth, 0, nextDepth > 1, um.learned, nextExact,
+                              false});
           }
-          if (uf.depth + 1 < 32 && sa.nextPos < n) {
-            ustack.push_back({sa.nextPos, static_cast<uint8_t>(uf.depth + 1), uf.cost + sa.cost, nextExact,
+          if (nextDepth < 32 && sa.nextPos < n) {
+            ustack.push_back({sa.nextPos, nextTrie, nextDepth, uf.cost + sa.cost, nextMinSylUni, nextExact,
                               std::move(nextPre), std::move(nextCode)});
           }
         }
@@ -822,23 +888,33 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
               const uint32_t key = packAbbrKey(seq, nxt.len);
               const auto wids = dict_->abbrLookup(key);
               const size_t cap = std::min<size_t>(wids.size(), 6);
-              const float abbrCost = nxt.len >= 3 ? 2.0f : kAbbrPenalty;
+              const float splitExtra = (startPos > start0 && insideExactSyl[startPos]) ? kMidAbbrSplitExtra : 0.0f;
+              const float abbrCost = (nxt.len >= 3 ? 2.0f : kAbbrPenalty) + splitExtra;
               for (size_t i = 0; i < cap; ++i) {
                 const uint32_t wid = wids[i];
                 addArc(startPos, {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, wid, dict_->wordText(wid),
                                   nxt.preedit, nxt.preedit, dict_->wordUnigram(wid), abbrCost, 0.0f, nxt.len, 0,
                                   true, false, false, false});
               }
-              if (store) {
+              // Only apply UserStore abbreviation matches across the FULL span (matching 9-key), and avoid
+              // pinning non-MyWord learned abbreviations ahead of common exact single syllables (e.g. de/an).
+              if (store && startPos == start0 && sa.nextPos == n) {
                 const auto amatches = store->lookupAbbr(key);
                 for (size_t mi = 0; mi < amatches.size(); ++mi) {
                   const auto &um = amatches[mi];
                   const float rankTie = -static_cast<float>(mi) * 0.01f;
-                  const float bonus =
-                      (um.myWord ? kMyWordBonus : um.learned ? kLearnedBonus : kUserWordBonus) + rankTie;
-                  addArc(startPos, {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, UINT32_MAX, um.text,
-                                    nxt.preedit, um.code, -2.0f, 0.2f, bonus, nxt.len, 0, true, um.learned, false,
-                                    false});
+                  if (isCommonSingleSyl && !um.myWord) {
+                    const float bonus = (um.learned ? kSubSpanLearnedBase : kSubSpanUserWordBonus) + rankTie;
+                    addArc(startPos, {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, UINT32_MAX, um.text,
+                                      nxt.preedit, um.code, -11.0f, abbrCost, bonus, nxt.len, 0, true, false, false,
+                                      false});
+                  } else {
+                    const float bonus =
+                        (um.myWord ? kMyWordBonus : um.learned ? kLearnedBonus : kUserWordBonus) + rankTie;
+                    addArc(startPos, {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, UINT32_MAX, um.text,
+                                      nxt.preedit, um.code, -2.0f, 0.2f, bonus, nxt.len, 0, true, um.learned, false,
+                                      false});
+                  }
                 }
               }
             }
@@ -887,7 +963,6 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
   }
 
   // 5. Full-span custom codes (My words like qqzz -> sebword) & Pinned Han shortcuts (d->的, ig->一个, umu->有没有)
-  const std::string compact = stripQuotes(input);
   if (!correctionsOnly && !compact.empty()) {
     if (store) {
       const auto customMatches = store->lookupCustomCode(compact);
@@ -1255,41 +1330,28 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     }
   }
 
-  // Emit full-span Viterbi/A* paths, interleaving split-aligned prefix candidates on multi-arc sentences
-  // (>= 5 syllables) so page 1 stays pickable while deferred full-span alternatives follow the prefixes.
-  size_t topSyls = 0;
-  if (!full.empty() && full[0].sentence) {
-    bool inTok = false;
-    for (char c : full[0].preedit) {
-      const bool isAl = (c != ' ' && c != '\'');
-      if (isAl && !inTok) ++topSyls;
-      inTok = isAl;
+  const std::string compact = stripQuotes(activeInput);
+  const uint16_t singleSylId = dict_->findSyllable(compact);
+  const bool isCommonSingleSyl =
+      singleSylId != 0 && singleSylId < sylBestUnigram_.size() && sylBestUnigram_[singleSylId] > -12.0f;
+
+  // Collect all full-span single-word arcs from lattice1[start0] sorted by arc score.
+  std::vector<const WordArc *> fullArcs;
+  bool hasExactSingleWord = false;
+  float bestSingleWordScore = -std::numeric_limits<float>::infinity();
+  for (const auto &a : lattice1[start0]) {
+    if (a.nextPos == n && !a.hasPassthrough) {
+      fullArcs.push_back(&a);
+      if (a.exactFull) hasExactSingleWord = true;
+      bestSingleWordScore = std::max(bestSingleWordScore, a.unigram - kWordPenalty - a.extraCost + a.userBonus);
     }
   }
-  // On multi-arc sentences (5+ syllables), place up to 4 full-span Viterbi sentences first (filling
-  // chinese.cpp's kScored=4 window) followed immediately by split-aligned prefix candidates on page 1.
-  const bool interleavePrefix = !full.empty() && full[0].sentence && topSyls >= 5;
-  const size_t headFull = interleavePrefix ? std::min<size_t>(full.size(), 4u) : full.size();
-  for (size_t i = 0; i < headFull; ++i) pushUnique(full[i]);
+  std::sort(fullArcs.begin(), fullArcs.end(), [](const WordArc *a, const WordArc *b) {
+    return (a->unigram - a->extraCost + a->userBonus) > (b->unigram - b->extraCost + b->userBonus);
+  });
 
-  // Emit additional full-span single-word postings (important for single syllables like "ni" -> 你, 尼, 拟, 泥...)
-  // and full-span abbreviations (like "zd" -> 知道, 重点, 制度...)
-  {
-    std::vector<const WordArc *> fullArcs;
-    for (const auto &a : lattice1[start0]) {
-      if (a.nextPos == n && !a.hasPassthrough) fullArcs.push_back(&a);
-    }
-    std::sort(fullArcs.begin(), fullArcs.end(), [](const WordArc *a, const WordArc *b) {
-      return (a->unigram - a->extraCost + a->userBonus) > (b->unigram - b->extraCost + b->userBonus);
-    });
-    for (const WordArc *a : fullArcs) {
-      pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
-                  false, a->exactFull, false, false});
-    }
-  }
-
-  // Enumerate all remaining full-span trie postings (single- and multi-syllable) so deep paging never drops homophones.
-  if (static_cast<int>(out.size()) < maxCandidates) {
+  // Helper to enumerate all full-span trie postings lazily when needed for deep paging or single-syllable heads.
+  auto collectDeepFull = [&]() {
     struct DeepFrame {
       uint32_t trieTarget;
       size_t pos;
@@ -1330,9 +1392,181 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     }
     std::sort(deepFull.begin(), deepFull.end(),
               [](const DecodedCandidate &a, const DecodedCandidate &b) { return a.score > b.score; });
-    for (auto &c : deepFull) {
+    return deepFull;
+  };
+
+  size_t topSyls = 0;
+  if (!full.empty()) {
+    bool inTok = false;
+    for (char c : full[0].preedit) {
+      const bool isAl = (c != ' ' && c != '\'');
+      if (isAl && !inTok) ++topSyls;
+      inTok = isAl;
+    }
+  }
+
+  std::vector<DecodedCandidate> deepFullCache;
+  bool deepFullBuilt = false;
+  auto ensureDeepFull = [&]() -> const std::vector<DecodedCandidate> & {
+    if (!deepFullBuilt) {
+      deepFullCache = collectDeepFull();
+      deepFullBuilt = true;
+    }
+    return deepFullCache;
+  };
+
+  size_t deferredSentFrom = full.size();
+
+  if (isCommonSingleSyl) {
+    // On a common exact single syllable (e.g. "de", "ang"), emit common single-character readings first
+    // so multi-char abbreviations ("第二"/"点儿") and partial-last compounds ("安国"/"鞍钢") never cut
+    // ahead of everyday single characters like "地" or "肮".
+    size_t singleEmitted = 0;
+    for (const WordArc *a : fullArcs) {
+      if (a->isWord) continue;
+      const float eff = a->unigram - a->extraCost + a->userBonus;
+      if (singleEmitted < 8 || eff >= kCommonSingleCharFloor) {
+        const size_t before = out.size();
+        pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, eff, a->learned, false, a->exactFull, false, false});
+        if (out.size() > before) ++singleEmitted;
+      }
+    }
+    if (static_cast<int>(out.size()) < maxCandidates) {
+      for (const auto &c : ensureDeepFull()) {
+        if (static_cast<int>(out.size()) >= maxCandidates) break;
+        if (c.preedit.find(' ') != std::string::npos || c.preedit.find('\'') != std::string::npos) continue;
+        if (singleEmitted < 8 || c.score >= kCommonSingleCharFloor) {
+          const size_t before = out.size();
+          pushUnique(c);
+          if (out.size() > before) ++singleEmitted;
+        }
+      }
+    }
+    // Follow with multi-char abbreviation/partial-last arcs (and any Pass 2 slip candidates).
+    for (const WordArc *a : fullArcs) {
+      pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
+                  false, a->exactFull, false, false});
+    }
+    for (const auto &c : full) {
+      if (!c.sentence) pushUnique(c);
+    }
+  } else {
+    // Multi-syllable / abbreviation / partial-last input:
+    // Avoid flooding page 1 with up to 10 synthetic multi-arc cartesian character combos (#760).
+    const bool pureSentence = !full.empty() && full[0].sentence && !hasExactSingleWord;
+    if (pureSentence) {
+      // Multi-word sentence/phrase with no full-span dictionary word:
+      // 4+ syllables keep 4 Viterbi sentences for chinese.cpp's kScored=4 window before interleaving prefixes;
+      // 3-syllable phrases keep at most 2; 2-syllable phrases keep only the single best composed phrase.
+      const size_t headSent = (topSyls >= 4) ? 4u : (topSyls == 3 ? 2u : 1u);
+      size_t sentEmitted = 0;
+      for (size_t i = 0; i < full.size(); ++i) {
+        if (full[i].sentence) {
+          if (sentEmitted >= headSent) {
+            if (topSyls >= 4 && deferredSentFrom == full.size()) deferredSentFrom = i;
+            continue;
+          }
+          ++sentEmitted;
+        }
+        pushUnique(full[i]);
+      }
+      if (!hasExactSingleWord || fuzzyMask_ != 0) {
+        for (const WordArc *a : fullArcs) {
+          if (out.size() >= kHeadFullMultiWords) break;
+          pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
+                      false, a->exactFull, false, false});
+        }
+      }
+    } else {
+      // Real full-span word(s) exist (or Pass 2 slip fixes):
+      // Emit up to kHeadFullMultiWords high-confidence real full-span words first, allowing at most 1
+      // competitive exact composed sentence rather than cartesian character combos.
+      bool emittedSynthetic = false;
+      for (const auto &c : full) {
+        if (out.size() >= kHeadFullMultiWords) break;
+        if (c.sentence) {
+          if (emittedSynthetic) continue;
+          if (hasExactSingleWord && (!c.exactFull || c.score < bestSingleWordScore - kSyntheticVsWordMargin)) continue;
+          emittedSynthetic = true;
+        }
+        pushUnique(c);
+      }
+      for (const WordArc *a : fullArcs) {
+        if (out.size() >= kHeadFullMultiWords) break;
+        if (hasExactSingleWord && !a->exactFull) continue;
+        pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
+                    false, a->exactFull, false, false});
+      }
+      if (!hasExactSingleWord || fuzzyMask_ != 0) {
+        for (const WordArc *a : fullArcs) {
+          if (out.size() >= kHeadFullMultiWords) break;
+          pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
+                      false, a->exactFull, false, false});
+        }
+      }
+    }
+  }
+
+  // Compute split-aligned prefix candidates once so common prefixes/single characters surface immediately
+  // after high-confidence full-span words (never buried behind dozens of deepFull/deepAbbr tail words, #760).
+  std::vector<const WordArc *> aligned, unaligned;
+  if (!out.empty() && !isCommonSingleSyl) {
+    std::unordered_set<size_t> topEnds;
+    size_t curPos = start0;
+    const std::string &topPre = out[0].preedit;
+    for (size_t i = 0; i < topPre.size();) {
+      while (i < topPre.size() && (topPre[i] == ' ' || topPre[i] == '\'')) ++i;
+      size_t s = i;
+      while (i < topPre.size() && topPre[i] != ' ' && topPre[i] != '\'') ++i;
+      if (i > s) {
+        curPos += (i - s);
+        if (curPos < n) topEnds.insert(curPos);
+        curPos = skipQuotes(activeInput, curPos);
+        if (curPos < n) topEnds.insert(curPos);
+      }
+    }
+    for (const auto &a : lattice1[start0]) {
+      if (a.nextPos >= n || a.hasPassthrough) continue;
+      if (topEnds.count(a.end) || topEnds.count(a.nextPos)) aligned.push_back(&a);
+      else unaligned.push_back(&a);
+    }
+    auto byLenScore = [](const WordArc *a, const WordArc *b) {
+      if (a->end != b->end) return a->end > b->end;
+      return (a->unigram - a->extraCost + a->userBonus) > (b->unigram - b->extraCost + b->userBonus);
+    };
+    std::sort(aligned.begin(), aligned.end(), byLenScore);
+    std::sort(unaligned.begin(), unaligned.end(), byLenScore);
+
+    // Tier 2: bring top aligned prefix & single-character candidates forward ahead of deepFull/deepAbbr tail.
+    if (static_cast<int>(out.size()) < maxCandidates && !aligned.empty()) {
+      const bool hasMultiPrefix = std::ranges::any_of(aligned, [](const WordArc *a) { return a->sylCount > 1; });
+      const size_t multiCap = hasMultiPrefix ? 4u : 0u;
+      size_t multiAdded = 0, totalAdded = 0;
+      for (const WordArc *a : aligned) {
+        if (totalAdded >= kHeadAlignedPrefixes || static_cast<int>(out.size()) >= maxCandidates) break;
+        if (a->sylCount > 1 && multiAdded >= multiCap) continue;
+        const size_t before = out.size();
+        pushUnique({a->text, {}, a->preedit, a->canonicalCode, a->nextPos, a->unigram - a->extraCost + a->userBonus,
+                    a->learned, false, a->exactFull, false, false});
+        if (out.size() > before) {
+          ++totalAdded;
+          if (a->sylCount > 1) ++multiAdded;
+        }
+      }
+    }
+  }
+
+  // Tier 3: Remaining full-span single-word arcs, deep trie homophones, and deep abbreviation matches
+  // so deep paging never drops any dictionary word or abbreviation.
+  if (static_cast<int>(out.size()) < maxCandidates) {
+    for (const WordArc *a : fullArcs) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
-      pushUnique(std::move(c));
+      pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
+                  false, a->exactFull, false, false});
+    }
+    for (const auto &c : ensureDeepFull()) {
+      if (static_cast<int>(out.size()) >= maxCandidates) break;
+      pushUnique(c);
     }
 
     // Also enumerate all remaining full-span abbreviation matches (2..4 initials) so abbreviation paging never truncates at 6.
@@ -1398,55 +1632,25 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     }
   }
 
-  // --- Split-aligned prefix candidates (sebtype_split.lua parity) ---
-  if (!out.empty() && static_cast<int>(out.size()) < maxCandidates) {
-    // Compute byte end positions of the top candidate's syllables
-    std::unordered_set<size_t> topEnds;
-    size_t curPos = start0;
-    const std::string &topPre = out[0].preedit;
-    for (size_t i = 0; i < topPre.size();) {
-      while (i < topPre.size() && (topPre[i] == ' ' || topPre[i] == '\'')) ++i;
-      size_t s = i;
-      while (i < topPre.size() && topPre[i] != ' ' && topPre[i] != '\'') ++i;
-      if (i > s) {
-        curPos += (i - s);
-        if (curPos < n) topEnds.insert(curPos);
-        curPos = skipQuotes(activeInput, curPos);
-        if (curPos < n) topEnds.insert(curPos);
-      }
-    }
-
-    std::vector<const WordArc *> aligned, unaligned;
-    for (const auto &a : lattice1[start0]) {
-      if (a.nextPos >= n || a.hasPassthrough) continue;
-      if (topEnds.count(a.end) || topEnds.count(a.nextPos)) aligned.push_back(&a);
-      else unaligned.push_back(&a);
-    }
-    auto byLenScore = [](const WordArc *a, const WordArc *b) {
-      if (a->end != b->end) return a->end > b->end;
-      return (a->unigram - a->extraCost + a->userBonus) > (b->unigram - b->extraCost + b->userBonus);
-    };
-    std::sort(aligned.begin(), aligned.end(), byLenScore);
-    std::sort(unaligned.begin(), unaligned.end(), byLenScore);
-
+  // Tier 4: Remaining aligned & unaligned prefix candidates, plus deferred multi-word sentence alternatives (4+ syls).
+  if (static_cast<int>(out.size()) < maxCandidates) {
     for (const WordArc *a : aligned) {
+      if (static_cast<int>(out.size()) >= maxCandidates) break;
       pushUnique({a->text, {}, a->preedit, a->canonicalCode, a->nextPos, a->unigram - a->extraCost + a->userBonus,
                   a->learned, false, a->exactFull, false, false});
     }
-    // Keep up to 2 unaligned split prefixes visible, then remaining ones after aligned
     for (const WordArc *a : unaligned) {
+      if (static_cast<int>(out.size()) >= maxCandidates) break;
       pushUnique({a->text, {}, a->preedit, a->canonicalCode, a->nextPos, a->unigram - a->extraCost + a->userBonus,
                   a->learned, false, a->exactFull, false, false});
     }
-  }
-
-  // Emit any deferred full-span sentence alternatives beyond headFull ahead of split prefixes
-  if (interleavePrefix && static_cast<int>(out.size()) < maxCandidates) {
-    for (size_t i = headFull; i < full.size(); ++i) pushUnique(full[i]);
+    for (size_t i = deferredSentFrom; i < full.size(); ++i) {
+      if (static_cast<int>(out.size()) >= maxCandidates) break;
+      pushUnique(full[i]);
+    }
   }
 
   // --- English & CN-EN auxiliary candidates (demoted below exact Han matches) ---
-  const std::string compact = stripQuotes(activeInput);
   if (!compact.empty() && static_cast<int>(out.size()) < maxCandidates) {
     const auto latn = dict_->lookupLatin(compact);
     for (const auto &lm : latn) {
@@ -1942,8 +2146,10 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildNineKeyWord
     if (store) {
       struct UserFrame {
         size_t pos;
+        uint32_t trieTarget;
         uint8_t depth;
         float cost;
+        float minSylUni;
         bool exactFull;
         bool prevSep;
         uint16_t uSylId;
@@ -1953,7 +2159,7 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildNineKeyWord
         std::string code;
       };
       std::vector<UserFrame> ustack;
-      ustack.push_back({startPos, 0, 0.0f, true, false, 0, 0, 0, {}, {}});
+      ustack.push_back({startPos, 0, 0, 0.0f, 0.0f, true, false, 0, 0, 0, {}, {}});
       int uExp = 0;
       while (!ustack.empty() && uExp < kMaxNineKeyUserExpansions) {
         UserFrame uf = std::move(ustack.back());
@@ -1965,9 +2171,18 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildNineKeyWord
           const std::string_view sylTxt = dict_->syllableText(sa.sylId);
           std::string nextCode = uf.code.empty() ? std::string(sylTxt) : (uf.code + " " + std::string(sylTxt));
           if (!store->hasCodePrefix(nextCode)) continue;
+          uint32_t nextTrie = UINT32_MAX;
+          if (uf.trieTarget != UINT32_MAX && !(uf.trieTarget & kTrieLeafBit)) {
+            if (!dict_->trieStep(uf.trieTarget, sa.sylId, nextTrie)) nextTrie = UINT32_MAX;
+          }
+          const float sylUni =
+              (sa.sylId < sylBestUnigram_.size()) ? sylBestUnigram_[sa.sylId] : -12.0f;
+          const float nextMinSylUni = uf.depth == 0 ? sylUni : std::min(uf.minSylUni, sylUni);
+          const uint8_t nextDepth = static_cast<uint8_t>(uf.depth + 1);
           const bool curSep = sa.locked || (sa.nextPos > sa.end);
           std::string nextPre = joinPreedit(uf.preedit, uf.prevSep, sylTxt);
           const bool nextExact = uf.exactFull && (sa.kind == kArcExact);
+          const bool isFullSpan = (startPos == start0 && sa.nextPos == n);
           const uint16_t uSylId = (sa.start == unlockedStart && sa.kind == kArcExact) ? sa.sylId : uf.uSylId;
           const uint16_t uEnd = (sa.start == unlockedStart && sa.kind == kArcExact) ? sa.end : uf.uEnd;
           const uint16_t uNext = (sa.start == unlockedStart && sa.kind == kArcExact) ? sa.nextPos : uf.uNext;
@@ -1975,18 +2190,45 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildNineKeyWord
           for (size_t mi = 0; mi < matches.size(); ++mi) {
             const auto &um = matches[mi];
             const float rankTie = -static_cast<float>(mi) * 0.01f;
-            const float freqBoost = um.learned && !um.myWord
-                                        ? std::min(2.0f, 0.25f * std::log1p(static_cast<float>(std::max(um.commits, 0))))
-                                        : 0.0f;
-            const float bonus =
-                (um.myWord ? kMyWordBonus : um.learned ? kLearnedBonus : kUserWordBonus) + freqBoost + rankTie;
+            uint32_t dictWid = UINT32_MAX;
+            float dictUni = 0.0f;
+            bool inDict = false;
+            if (nextTrie != UINT32_MAX) {
+              for (uint32_t packed : dict_->postingsFor(nextTrie)) {
+                const uint32_t wid = postingWordId(packed);
+                if (dict_->wordText(wid) == um.text) {
+                  const float rpen = postingReadingPenalty(packed);
+                  dictUni = dict_->wordUnigram(wid) - rpen;
+                  dictWid = (nextDepth == 1 && rpen > 0.5f) ? UINT32_MAX : wid;
+                  inDict = true;
+                  break;
+                }
+              }
+            }
+            float baseUni = -2.0f;
+            float bonus = 0.0f;
+            if (isFullSpan) {
+              const float freqBoost = um.learned && !um.myWord
+                                          ? std::min(2.0f, 0.25f * std::log1p(static_cast<float>(std::max(um.commits, 0))))
+                                          : 0.0f;
+              bonus = (um.myWord ? kMyWordBonus : um.learned ? kLearnedBonus : kUserWordBonus) + freqBoost + rankTie;
+            } else {
+              const float oovUni = std::clamp(nextMinSylUni - 2.5f, -14.0f, -6.0f);
+              baseUni = inDict ? dictUni : oovUni;
+              const float freqBoost = um.learned && !um.myWord
+                                          ? std::min(1.0f, 0.25f * std::log1p(static_cast<float>(std::max(um.commits, 0))))
+                                          : 0.0f;
+              bonus = (um.myWord ? kSubSpanMyWordBonus
+                                 : um.learned ? (kSubSpanLearnedBase + freqBoost) : kSubSpanUserWordBonus) +
+                      rankTie;
+            }
             addArc(startPos,
-                   {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, UINT32_MAX, um.text, nextPre, nextCode, -2.0f,
-                    uf.cost + sa.cost, bonus, static_cast<uint8_t>(uf.depth + 1), 0, true, um.learned, nextExact, false,
-                    curSep, uSylId, uEnd, uNext, um.myWord, um.commits, um.lastTime, um.weight});
+                   {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, dictWid, um.text, nextPre, nextCode, baseUni,
+                    uf.cost + sa.cost, bonus, nextDepth, 0, nextDepth > 1, um.learned, nextExact, false, curSep, uSylId,
+                    uEnd, uNext, um.myWord, um.commits, um.lastTime, um.weight});
           }
-          if (uf.depth + 1 < 32 && sa.nextPos < n) {
-            ustack.push_back({sa.nextPos, static_cast<uint8_t>(uf.depth + 1), uf.cost + sa.cost, nextExact, curSep,
+          if (nextDepth < 32 && sa.nextPos < n) {
+            ustack.push_back({sa.nextPos, nextTrie, nextDepth, uf.cost + sa.cost, nextMinSylUni, nextExact, curSep,
                               uSylId, uEnd, uNext, std::move(nextPre), std::move(nextCode)});
           }
         }

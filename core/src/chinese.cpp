@@ -434,7 +434,23 @@ class Chinese final : public Engine {
     return std::exchange(commit_, {});
   }
 
-  Preedit preedit() override { return rime_->preedit(); }
+  Preedit preedit() override {
+    if (rime_->composing()) {
+      if (shownRev_ != rev_ || shownResult_ != results_) {
+        bool readyNow = false;
+        {
+          std::lock_guard g(mutex_);
+          readyNow = (resultRev_ == rev_);
+        }
+        if (readyNow) list(std::max(rime_->pageSize(), 1) + 1, false);
+      }
+      if (modelShown_ && shownRev_ == rev_ && !shown_.empty()) {
+        if (shown_[0].rime >= 0) return rime_->preeditFor(shown_[0].rime);
+        if (!shown_[0].simplified.empty()) return preeditForModelText(shown_[0].simplified);
+      }
+    }
+    return rime_->preedit();
+  }
   std::string aux() override { return rime_->aux(); }
   bool composing() override { return rime_->composing(); }
   std::string unfinished() override { return rime_->unfinished(); }
@@ -615,11 +631,72 @@ class Chinese final : public Engine {
     int pageSize = 0;
     std::vector<std::string> syllables;  // Rime's, for the input
     bool word = false;                   // Rime's first is a dictionary word for all of it (#503)
+    bool hasWholeWord = false;           // 2+ syllables with a full-span dictionary word in Rime's top pool (#759)
     bool nineKey = false;                // 9-key (T9) digit input: rescore base candidates with plain() (#739)
     bool dump = false;                   // harness dump=1 (#572)
     int scoreCount = 0;
     std::vector<ChineseRankDump::RimeCandidate> dumpRime;
   };
+
+  // Aligns the active preedit syllable spacing to a model-generated candidate when its characters
+  // exactly spell the typed ASCII letters via charReadings() (#759).
+  Preedit preeditForModelText(const std::string &simplified) {
+    Preedit base = rime_->preedit();
+    if (base.segments.empty() || !base.segments.back().highlight || keys_ == Keys::NineKey) return base;
+    const std::string &oldActive = base.segments.back().text;
+    std::string letters;
+    letters.reserve(oldActive.size());
+    for (char c : oldActive) {
+      if (c >= 'a' && c <= 'z') letters.push_back(c);
+      else if (c != ' ') return base;
+    }
+    const auto cps = codePoints(simplified);
+    if (letters.empty() || cps.empty() || cps.size() > 16 || !std::ranges::all_of(cps, han)) return base;
+    std::vector<std::vector<std::string>> rds(cps.size());
+    for (size_t i = 0; i < cps.size(); ++i) {
+      rds[i] = rime_->charReadings(cps[i]);
+      if (rds[i].empty()) return base;
+    }
+    std::vector<std::string> parts;
+    parts.reserve(cps.size());
+    int steps = 0;
+    auto dfs = [&](auto &self, size_t idx, size_t pos) -> bool {
+      if (++steps > 256) return false;
+      if (idx == cps.size()) return pos == letters.size();
+      for (const std::string &r : rds[idx]) {
+        if (!r.empty() && pos + r.size() <= letters.size() && letters.compare(pos, r.size(), r) == 0) {
+          parts.push_back(r);
+          if (self(self, idx + 1, pos + r.size())) return true;
+          parts.pop_back();
+        }
+      }
+      return false;
+    };
+    if (!dfs(dfs, 0, 0)) return base;
+    std::string spaced;
+    for (const auto &s : parts) {
+      if (!spaced.empty()) spaced += ' ';
+      spaced += s;
+    }
+    if (spaced != oldActive) {
+      size_t lockedBytes = 0;
+      for (size_t i = 0; i + 1 < base.segments.size(); ++i) lockedBytes += base.segments[i].text.size();
+      if (base.cursor > static_cast<int>(lockedBytes)) {
+        const size_t oldOff = static_cast<size_t>(base.cursor) - lockedBytes;
+        size_t targetLetters = 0;
+        for (size_t i = 0; i < oldOff && i < oldActive.size(); ++i)
+          if (oldActive[i] >= 'a' && oldActive[i] <= 'z') ++targetLetters;
+        size_t seenLetters = 0, newOff = 0;
+        while (newOff < spaced.size() && seenLetters < targetLetters) {
+          if (spaced[newOff] >= 'a' && spaced[newOff] <= 'z') ++seenLetters;
+          ++newOff;
+        }
+        base.cursor = static_cast<int>(lockedBytes + newOff);
+      }
+      base.segments.back().text = std::move(spaced);
+    }
+    return base;
+  }
 
   // A digit on the top row or the keypad, with which Rime picks too; -1: none.
   static int digitOf(uint32_t sym) {
@@ -895,6 +972,10 @@ class Chinese final : public Engine {
           job.rime.push_back(rime[i].text), job.rimeIndex.push_back(int(i));
       job.word = !rime.empty() && !rime[0].sentence &&
                  (job.nineKey ? isNineKeyWhole(rime[0]) : wholeInput(rime[0].text, n));
+      job.hasWholeWord = !job.nineKey && n >= 2 &&
+                         std::ranges::any_of(rime, [&](const Candidate &c) {
+                           return !c.sentence && wholeInput(c.text, n);
+                         });
       if (!job.nineKey && rime_->corrects()) {
         job.pageSize = rime_->pageSize();
         job.fix = correction(job.input);
@@ -1076,12 +1157,16 @@ class Chinese final : public Engine {
     const auto generated = skipGen ? std::vector<zh_lm::Text>{}
                                    : model.generate(context, letters, beam, static_cast<int>(letters.size()));
     if (revNow_ != job.rev) return {};
+    const bool allFullSyls =
+        !job.syllables.empty() &&
+        std::ranges::all_of(job.syllables, [&](const std::string &s) { return readings.syllables.count(s) > 0; });
+    const bool guardMisread = job.word || (job.hasWholeWord && allFullSyls);
     for (size_t gi = 0; gi < generated.size(); gi++) {
       const auto &g = generated[gi];
       const bool dup = std::ranges::any_of(items, [&](const Item &it) { return it.simplified == g.text; });
       if (dump) {
         const int edits = readings.edits(g.text, letters);
-        const bool misread = job.word && !readings.spell(g.text, job.syllables);
+        const bool misread = guardMisread && !readings.spell(g.text, job.syllables);
         dump->generated.push_back({static_cast<int>(gi), job.traditional ? s2t(g.text) : g.text, g.text, g.logProb, 0,
                                    edits, edits > kTypos, misread});
         if (dup || edits > kTypos) continue;
@@ -1092,7 +1177,7 @@ class Chinese final : public Engine {
       }
       if (dup || readings.edits(g.text, letters) > kTypos) continue;
       items.push_back(own(g.text, job.traditional, s2t));
-      items.back().misread = job.word && !readings.spell(g.text, job.syllables);
+      items.back().misread = guardMisread && !readings.spell(g.text, job.syllables);
       score.push_back(g.logProb - ownPenalty);
     }
     std::vector<size_t> order(items.size());
@@ -1116,7 +1201,7 @@ class Chinese final : public Engine {
     if (dump) {
       dump->ranked = true;
       dump->alone = alone;
-      dump->word = job.word;
+      dump->word = guardMisread;
       dump->syllables = static_cast<int>(job.syllables.size());
       dump->letters = static_cast<int>(letters.size());
       dump->pageSize = job.pageSize;

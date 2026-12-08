@@ -27,6 +27,8 @@ class Engine {
   // Text to commit since the last call.
   virtual std::string takeCommit() = 0;
   virtual Preedit preedit() = 0;
+  // Preedit reflecting candidate INDEX when it covers the whole active input, or preedit() by default.
+  virtual Preedit preeditFor(int /*index*/) { return preedit(); }
   virtual std::string aux() { return {}; }
   virtual bool composing() = 0;
   // The keys typed as the engine keeps them (Rime's input: "nihao"), for a model around it.
