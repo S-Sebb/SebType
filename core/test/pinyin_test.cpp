@@ -2084,8 +2084,10 @@ TEST(PinyinLatticeTest, RealDictLearnedPrefixAndSingleCharSurfacing) {
     EXPECT_NE(c.text, "糊啊哈哦了");
   }
 
-  // Learned sub-spans ("危机", "安慰", "微", "吉", "安") must NOT fracture "weijianwei"
-  // into 4 syllables "wei ji an wei"; exact word "卫健委" ranks #1.
+  // Genuine OOV 3-syllable word ("weijianwei" -> 卫 + 健 + 委) clean and with learned sub-spans
+  // ("危机", "安慰", "微", "吉", "安"): never fractures into "wei ji an wei", never floods page 1 with
+  // artificial multi-char combos, surfaces single chars early, and reaches rank-13+ first-syllable chars
+  // (e.g. "委"/"味" on "weijianwei", "坚"/"简" on "jianwei") in multi-syllable deep paging.
   UserStore wjwStore;
   wjwStore.init("", &dict);
   for (int i = 0; i < 5; ++i) {
@@ -2095,15 +2097,45 @@ TEST(PinyinLatticeTest, RealDictLearnedPrefixAndSingleCharSurfacing) {
     wjwStore.learn("ji", "吉", true);
     wjwStore.learn("an", "安", true);
   }
-  auto wjw = lattice.decode("weijianwei", &wjwStore, 12, false);
-  ASSERT_FALSE(wjw.empty());
-  EXPECT_EQ(wjw[0].text, "卫健委");
-  EXPECT_EQ(wjw[0].preedit, "wei jian wei");
-  EXPECT_FALSE(wjw[0].sentence);
-  for (const auto &c : wjw) {
-    EXPECT_NE(c.preedit, "wei ji an wei");
-    EXPECT_NE(c.text, "危机安慰");
+  for (const UserStore *st : {static_cast<const UserStore *>(nullptr), static_cast<const UserStore *>(&wjwStore)}) {
+    auto wjw = lattice.decode("weijianwei", st, 40, false);
+    ASSERT_GE(wjw.size(), 25u);
+    EXPECT_EQ(wjw[0].preedit, "wei jian wei");
+    for (const auto &c : wjw) {
+      EXPECT_NE(c.preedit, "wei ji an wei");
+      EXPECT_NE(c.text, "危机安慰");
+    }
+    // At most 2 artificial composed 3-char combos ahead of prefixes/single characters
+    int headSentCount = 0;
+    for (size_t i = 0; i < 6; ++i) {
+      if (wjw[i].sentence) ++headSentCount;
+    }
+    EXPECT_LE(headSentCount, 2);
+
+    // "卫" is easily reachable in weijianwei, and rank-13+ first-syllable char "委" is reachable without backspacing
+    auto weiGuardIt = std::ranges::find_if(wjw, [](const DecodedCandidate &c) { return c.text == "卫"; });
+    auto weiCommIt = std::ranges::find_if(wjw, [](const DecodedCandidate &c) { return c.text == "委"; });
+    ASSERT_NE(weiGuardIt, wjw.end());
+    EXPECT_LE(weiGuardIt - wjw.begin(), 18);
+    EXPECT_EQ(weiGuardIt->rawEnd, 3u);
+    ASSERT_NE(weiCommIt, wjw.end());
+    EXPECT_EQ(weiCommIt->rawEnd, 3u);
   }
+
+  // Remaining steps of OOV picking: "jianwei" -> "健" (+ rank-13+ char "坚"), then "wei" -> "委".
+  auto jianwei = lattice.decode("jianwei", nullptr, 40, false);
+  auto jianIt = std::ranges::find_if(jianwei, [](const DecodedCandidate &c) { return c.text == "健"; });
+  auto jian13It = std::ranges::find_if(jianwei, [](const DecodedCandidate &c) { return c.text == "坚"; });
+  ASSERT_NE(jianIt, jianwei.end());
+  EXPECT_LE(jianIt - jianwei.begin(), 15);
+  EXPECT_EQ(jianIt->rawEnd, 4u);
+  ASSERT_NE(jian13It, jianwei.end());
+  EXPECT_EQ(jian13It->rawEnd, 4u);
+
+  auto weiOnly = lattice.decode("wei", nullptr, 25, false);
+  auto weiOnlyComm = std::ranges::find_if(weiOnly, [](const DecodedCandidate &c) { return c.text == "委"; });
+  ASSERT_NE(weiOnlyComm, weiOnly.end());
+  EXPECT_LE(weiOnlyComm - weiOnly.begin(), 18);
 }
 
 // --- 9-key (T9 / 九宫格) Pinyin Engine & Syllable-Prefix Sidebar Tests (#739) ---

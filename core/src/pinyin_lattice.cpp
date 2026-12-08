@@ -1627,13 +1627,53 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     }
   }
 
-  // Tier 4: Remaining aligned & unaligned prefix candidates, plus any deferred full-span candidates
-  // (lower-ranked composed sentences and Pass 2 corrections) so deep paging preserves every candidate.
+  // Tier 4: Remaining aligned prefixes, common first-syllable single characters beyond kMaxSinglePostings
+  // (score >= -16.0 so everyday chars like 委/味/坚/简 are immediately reachable on OOV multi-syllable
+  // inputs without backspacing), unaligned prefixes, deferred full-span candidates (e.g. 你好嘛), and
+  // finally rare tail first-syllable single characters so every dictionary character stays reachable.
   if (static_cast<int>(out.size()) < maxCandidates) {
     for (const WordArc *a : aligned) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
       pushUnique({a->text, {}, a->preedit, a->canonicalCode, a->nextPos, a->unigram - a->extraCost + a->userBonus,
                   a->learned, false, a->exactFull, false, false});
+    }
+    std::vector<DecodedCandidate> deepFirstSyl;
+    if (!out.empty() && !isCommonSingleSyl && static_cast<int>(out.size()) < maxCandidates) {
+      const std::string &topPre = out[0].preedit;
+      size_t s = 0;
+      while (s < topPre.size() && (topPre[s] == ' ' || topPre[s] == '\'')) ++s;
+      size_t e = s;
+      while (e < topPre.size() && topPre[e] != ' ' && topPre[e] != '\'') ++e;
+      const size_t firstLen = e - s;
+      if (firstLen > 0 && start0 + firstLen < n) {
+        const size_t firstEnd = start0 + firstLen;
+        for (const auto &sa : dag1[start0]) {
+          if ((sa.kind != kArcExact && sa.kind != kArcFuzzy) || sa.end != firstEnd || sa.nextPos >= n) continue;
+          uint32_t tgt = 0;
+          if (!dict_->trieStep(0, sa.sylId, tgt)) continue;
+          const std::string rawSpan(activeInput.substr(sa.start, sa.end - sa.start));
+          const std::string sylTxt(dict_->syllableText(sa.sylId));
+          const auto posts = dict_->postingsFor(tgt);
+          for (uint32_t packed : posts) {
+            const uint32_t wid = postingWordId(packed);
+            const float eff = dict_->wordUnigram(wid) - postingReadingPenalty(packed) - sa.cost;
+            deepFirstSyl.push_back({dict_->wordText(wid), {}, rawSpan, sylTxt, sa.nextPos, eff, false, false,
+                                    sa.kind == kArcExact, false, false});
+          }
+        }
+        std::sort(deepFirstSyl.begin(), deepFirstSyl.end(),
+                  [](const DecodedCandidate &a, const DecodedCandidate &b) { return a.score > b.score; });
+      }
+    }
+    size_t deepFirstIdx = 0;
+    size_t deepFirstAdded = 0;
+    for (; deepFirstIdx < deepFirstSyl.size() && deepFirstAdded < 16 &&
+           deepFirstSyl[deepFirstIdx].score >= kCommonSingleCharFloor;
+         ++deepFirstIdx) {
+      if (static_cast<int>(out.size()) >= maxCandidates) break;
+      const size_t before = out.size();
+      pushUnique(std::move(deepFirstSyl[deepFirstIdx]));
+      if (out.size() > before) ++deepFirstAdded;
     }
     for (const WordArc *a : unaligned) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
@@ -1643,6 +1683,10 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     for (const auto &c : full) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
       pushUnique(c);
+    }
+    for (; deepFirstIdx < deepFirstSyl.size(); ++deepFirstIdx) {
+      if (static_cast<int>(out.size()) >= maxCandidates) break;
+      pushUnique(std::move(deepFirstSyl[deepFirstIdx]));
     }
   }
 
