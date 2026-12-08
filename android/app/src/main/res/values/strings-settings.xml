@@ -179,6 +179,7 @@
     <string name="update_download_failed">Download failed. Tap to try again</string>
     <string name="update_not_sebtype">The download isn\'t SebType. Tap to try again</string>
     <string name="update_install_failed">Android didn\'t install it: %1$s</string>
+    <string name="update_install_failed_generic">Couldn\'t install the update. Tap to try again</string>
     <string name="update_auto">Check for updates automatically</string>
     <string name="update_auto_subtitle">Once a day, with a notification when there is a new version</string>
 </resources>

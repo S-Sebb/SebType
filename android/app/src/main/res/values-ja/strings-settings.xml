@@ -175,6 +175,7 @@
     <string name="update_download_failed">ダウンロードに失敗しました。タップして再試行</string>
     <string name="update_not_sebtype">ダウンロードしたものは SebType ではありません。タップして再試行</string>
     <string name="update_install_failed">Android がインストールしませんでした: %1$s</string>
+    <string name="update_install_failed_generic">アップデートをインストールできませんでした。タップして再試行</string>
     <string name="update_auto">アップデートを自動で確認</string>
     <string name="update_auto_subtitle">1 日 1 回。新しいバージョンがあれば通知します</string>
 </resources>

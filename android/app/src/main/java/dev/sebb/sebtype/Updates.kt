@@ -24,20 +24,22 @@ import dev.sebb.sebtype.settings.SettingsActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.lang.ref.WeakReference
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.TimeUnit
@@ -55,7 +57,7 @@ object Updates {
     data class Release(val version: String, val apk: String, val notes: String? = null)
 
     /** One styled run inside a release-notes line */
-    data class NoteSpan(val text: String, val bold: Boolean = false)
+    data class NoteSpan(val text: String, val bold: Boolean = false, val code: Boolean = false)
 
     /** One block of a GitHub release's body, parsed without HTML (#428) */
     sealed interface NoteLine {
@@ -90,6 +92,43 @@ object Updates {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     // [available] as saved, read by [start]: a notification tapped after the process died waits for it.
     private val restored = CompletableDeferred<Unit>()
+    private val installLock = Any()
+    private var foregroundActivity: WeakReference<Activity>? = null
+    private var activeAttempt: InstallAttempt? = null
+    private var lastSessionId: Int = PackageInstaller.SessionInfo.INVALID_ID
+    private var watchdogJob: Job? = null
+    private var checkJob: Job? = null
+    private var installJob: Job? = null
+    private var fetchGeneration: Long = 0L
+    private var appliedGeneration: Long = 0L
+
+    // Mutable internal timeouts and [resetForTest] exist for unit tests.
+    internal var commitTimeoutMs = 20_000L
+    internal var launchTimeoutMs = 15_000L
+    internal var reconcilePollMs = 1_000L
+    internal var resumeStallTimeoutMs = 15_000L
+    internal var installTimeoutMs = 60_000L
+
+    internal data class SessionState(val progress: Float)
+
+    internal interface InstallHost {
+        fun sessionState(sessionId: Int): SessionState?
+        fun abandonSession(sessionId: Int)
+        fun launchConfirmation(intent: Intent)
+    }
+
+    internal data class InstallAttempt(
+        val sessionId: Int,
+        val pendingConfirmation: Intent? = null,
+        val confirmationLaunched: Boolean = false,
+        val sawPauseAfterLaunch: Boolean = false,
+    )
+
+    internal sealed interface InstallRefresh {
+        data class Ready(val release: Release) : InstallRefresh
+        data object UpToDate : InstallRefresh
+        data object Failed : InstallRefresh
+    }
 
     suspend fun awaitRestored() = restored.await()
 
@@ -160,7 +199,7 @@ object Updates {
 
     /**
      * Parses GitHub release notes markdown into headings (`###`), bullets (`- `), and plain lines with inline
-     * `**bold**` spans. Untrusted HTML or other markdown is rendered as plain text.
+     * `**bold**` and `` `code` `` spans. Untrusted HTML or other markdown is rendered as plain text.
      */
     fun parseNotes(markdown: String?): List<NoteLine> {
         if (markdown.isNullOrBlank()) return emptyList()
@@ -172,33 +211,67 @@ object Updates {
                 line.startsWith("### ") -> line.removePrefix("### ").trim().takeIf { it.isNotEmpty() }
                     ?.let { out += NoteLine.Heading(it) }
                 line.startsWith("- ") -> line.removePrefix("- ").trim().takeIf { it.isNotEmpty() }
-                    ?.let { out += NoteLine.Bullet(parseInlineBold(it)) }
-                else -> out += NoteLine.Text(parseInlineBold(line))
+                    ?.let { out += NoteLine.Bullet(parseInline(it)) }
+                else -> out += NoteLine.Text(parseInline(line))
             }
         }
         return out
     }
 
-    internal fun parseInlineBold(text: String): List<NoteSpan> {
+    internal fun parseInline(text: String, bold: Boolean = false): List<NoteSpan> {
         val spans = mutableListOf<NoteSpan>()
         var i = 0
         var plainStart = 0
-        while (i < text.length) {
-            val open = text.indexOf("**", i)
-            if (open < 0) break
-            val close = text.indexOf("**", open + 2)
-            if (close < 0) break
-            if (close == open + 2) {
-                i = close + 2
-                continue
-            }
-            if (open > plainStart) spans += NoteSpan(text.substring(plainStart, open), bold = false)
-            spans += NoteSpan(text.substring(open + 2, close), bold = true)
-            i = close + 2
-            plainStart = i
+        fun flushPlain(end: Int) {
+            if (end > plainStart) spans += NoteSpan(text.substring(plainStart, end), bold = bold, code = false)
         }
-        if (plainStart < text.length) spans += NoteSpan(text.substring(plainStart), bold = false)
+        while (i < text.length) {
+            if (text[i] == '`') {
+                val close = text.indexOf('`', i + 1)
+                if (close > i + 1) {
+                    flushPlain(i)
+                    spans += NoteSpan(text.substring(i + 1, close), bold = bold, code = true)
+                    i = close + 1
+                    plainStart = i
+                    continue
+                } else if (close == i + 1) {
+                    i = close + 1
+                    continue
+                }
+            } else if (!bold && text.startsWith("**", i)) {
+                val close = findClosingBold(text, i + 2)
+                if (close > i + 2) {
+                    flushPlain(i)
+                    spans += parseInline(text.substring(i + 2, close), bold = true)
+                    i = close + 2
+                    plainStart = i
+                    continue
+                } else if (close == i + 2) {
+                    i = close + 2
+                    continue
+                }
+            }
+            i++
+        }
+        flushPlain(text.length)
         return spans
+    }
+
+    private fun findClosingBold(text: String, from: Int): Int {
+        var i = from
+        while (i < text.length) {
+            if (text[i] == '`') {
+                val close = text.indexOf('`', i + 1)
+                if (close >= i + 1) {
+                    i = close + 1
+                    continue
+                }
+            } else if (text.startsWith("**", i)) {
+                return i
+            }
+            i++
+        }
+        return -1
     }
 
     private fun saved(context: Context): Release? {
@@ -213,6 +286,70 @@ object Updates {
         return null
     }
 
+    private fun nextFetchGeneration(): Long = synchronized(installLock) { ++fetchGeneration }
+
+    internal fun shouldApplyGeneration(generation: Long): Boolean = synchronized(installLock) {
+        if (generation < appliedGeneration) return false
+        appliedGeneration = generation
+        true
+    }
+
+    internal fun completeCheckGeneration(
+        generation: Long,
+        notify: Boolean,
+        release: Release?,
+        persist: (Release?) -> Unit,
+    ): Boolean = synchronized(installLock) {
+        if (isInstallActive() || installJob?.isActive == true) {
+            false
+        } else if (generation < appliedGeneration) {
+            if (!notify && status.value == Status.Checking) {
+                status.value = if (available.value == null) Status.UpToDate else Status.Idle
+            }
+            false
+        } else {
+            appliedGeneration = generation
+            persist(release)
+            if (!notify) status.value = if (release == null) Status.UpToDate else Status.Idle
+            true
+        }
+    }
+
+    internal fun failCheckGeneration(generation: Long, notify: Boolean) {
+        synchronized(installLock) {
+            if (!notify && !isInstallActive() && installJob?.isActive != true) {
+                if (generation >= appliedGeneration) status.value = Status.CheckFailed
+                else if (status.value == Status.Checking) {
+                    status.value = if (available.value == null) Status.UpToDate else Status.Idle
+                }
+            }
+        }
+    }
+
+    private fun persistReleaseIfLatest(context: Context, generation: Long, release: Release?): Boolean =
+        synchronized(installLock) {
+            if (generation < appliedGeneration) return false
+            appliedGeneration = generation
+            persistRelease(context, release)
+            true
+        }
+
+    private fun persistRelease(context: Context, release: Release?) {
+        store(context).edit().apply {
+            if (release == null) remove("version").remove("apk").remove("notes")
+            else {
+                putString("version", release.version).putString("apk", release.apk)
+                if (release.notes == null) remove("notes") else putString("notes", release.notes)
+            }
+        }.apply()
+        available.value = release
+    }
+
+    private fun isInstallActive(): Boolean {
+        val s = status.value
+        return s is Status.Downloading || s == Status.Installing || s == Status.NeedsPermission
+    }
+
     /**
      * GitHub's answer ([fetch], blocking) as a newer release. A check whose job was stopped (its switch turned off)
      * ends here with a CancellationException, even if its request ignored the interrupt and finished.
@@ -223,9 +360,73 @@ object Updates {
         return release(json, versionName)
     }
 
+    /** Refreshes the latest release right before downloading so a stale cached APK is never installed (#765). */
+    internal suspend fun resolveForInstall(
+        fetch: () -> String,
+        versionName: String,
+        onResolved: (Release?) -> Unit,
+    ): InstallRefresh {
+        val fresh = try {
+            fetchRelease(fetch, versionName)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Update refresh before install failed (${e.javaClass.simpleName})")
+            return InstallRefresh.Failed
+        }
+        onResolved(fresh)
+        return if (fresh != null) InstallRefresh.Ready(fresh) else InstallRefresh.UpToDate
+    }
+
+    /** Runs a silent background refresh only when automatic checks are enabled (#765). */
+    internal suspend fun runBackgroundRefresh(
+        autoCheckEnabled: suspend () -> Boolean,
+        fetch: () -> String,
+        versionName: String,
+        onResolved: (Long, Release?) -> Unit,
+    ): Boolean {
+        if (!autoCheckEnabled()) return false
+        val gen = nextFetchGeneration()
+        val release = try {
+            fetchRelease(fetch, versionName)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Background update refresh failed (${e.javaClass.simpleName})")
+            return false
+        }
+        onResolved(gen, release)
+        return true
+    }
+
+    /** Silent background refresh when opening Settings › About (#765): updates cached release/notes only if auto-check is on. */
+    fun refresh(context: Context) {
+        val app = context.applicationContext
+        if (!enabled(app)) return
+        synchronized(installLock) {
+            if (isInstallActive() || installJob?.isActive == true || checkJob?.isActive == true) return
+            checkJob = scope.launch {
+                val url = updateSource(app) ?: return@launch
+                runBackgroundRefresh(
+                    autoCheckEnabled = { Prefs.flow(app, Prefs.UPDATE_CHECK).first() },
+                    fetch = { get(url) },
+                    versionName = BuildConfig.VERSION_NAME,
+                ) { gen, release ->
+                    completeCheckGeneration(gen, notify = true, release = release) { persistRelease(app, it) }
+                }
+            }
+        }
+    }
+
     fun checkNow(context: Context) {
         val app = context.applicationContext
-        scope.launch { check(app, notify = false) }
+        synchronized(installLock) {
+            if (isInstallActive() || installJob?.isActive == true) return
+            if (status.value == Status.Checking && checkJob?.isActive == true) return
+            checkJob?.cancel()
+            status.value = Status.Checking
+            checkJob = scope.launch { check(app, notify = false) }
+        }
     }
 
     /**
@@ -234,6 +435,7 @@ object Updates {
      */
     suspend fun check(context: Context, notify: Boolean): Boolean = withContext(Dispatchers.IO) {
         val url = updateSource(context) ?: return@withContext true
+        val gen = nextFetchGeneration()
         if (!notify) status.value = Status.Checking
         val release = try {
             fetchRelease({ get(url) }, BuildConfig.VERSION_NAME)
@@ -241,21 +443,13 @@ object Updates {
             throw e
         } catch (e: Exception) { // the network, or a page that isn't GitHub's JSON
             Log.w(TAG, "Update check failed (${e.javaClass.simpleName})")
-            if (!notify) status.value = Status.CheckFailed
+            failCheckGeneration(gen, notify)
             return@withContext false
         }
-        val p = store(context)
-        p.edit().apply {
-            if (release == null) remove("version").remove("apk").remove("notes")
-            else {
-                putString("version", release.version).putString("apk", release.apk)
-                if (release.notes == null) remove("notes") else putString("notes", release.notes)
-            }
-        }.apply()
-        available.value = release
-        if (!notify) status.value = if (release == null) Status.UpToDate else Status.Idle
+        val applied = completeCheckGeneration(gen, notify, release) { persistRelease(context, it) }
         // Not once the switch is off: turning it off stops the job, but its request may have finished already.
-        if (notify && release != null && p.getString("notified", null) != release.version &&
+        val p = store(context)
+        if (applied && notify && release != null && p.getString("notified", null) != release.version &&
             Prefs.flow(context, Prefs.UPDATE_CHECK).first() && notifyOf(context, release)
         ) {
             p.edit().putString("notified", release.version).apply()
@@ -287,7 +481,21 @@ object Updates {
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
 
     /** False where SebType may not notify (Android 13+ asks first, Settings › About) */
-    private fun notifyOf(context: Context, release: Release): Boolean {
+    private fun notifyOf(context: Context, release: Release): Boolean =
+        postUpdateNotification(
+            context,
+            context.getString(R.string.update_available, release.version),
+            context.getString(R.string.update_tap),
+        )
+
+    /** Notifies the user to return to Settings when the install prompt arrived while the app was backgrounded (#768). */
+    private fun notifyReadyToInstall(context: Context): Boolean {
+        val title = available.value?.let { context.getString(R.string.update_available, it.version) }
+            ?: context.getString(R.string.update_channel)
+        return postUpdateNotification(context, title, context.getString(R.string.update_tap))
+    }
+
+    private fun postUpdateNotification(context: Context, title: String, text: String): Boolean {
         val nm = NotificationManagerCompat.from(context)
         if (!nm.areNotificationsEnabled()) return false
         nm.createNotificationChannel(NotificationChannelCompat.Builder(CHANNEL, NotificationManagerCompat.IMPORTANCE_DEFAULT)
@@ -296,8 +504,8 @@ object Updates {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notification = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(context.getString(R.string.update_available, release.version))
-            .setContentText(context.getString(R.string.update_tap))
+            .setContentTitle(title)
+            .setContentText(text)
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
@@ -309,9 +517,10 @@ object Updates {
         }
     }
 
-    /** Downloads [available] and hands it to Android's installer, first sending the user to allow that if needed. */
+    /** Refreshes the latest release, downloads its APK and hands it to Android's installer, asking permission first if needed. */
     fun install(activity: Activity) {
-        val release = available.value ?: return
+        if (status.value == Status.Installing) reconcileInstalling(activityHost(activity))
+        if (available.value == null) return
         val now = status.value
         if (now is Status.Downloading || now == Status.Installing) return
         if (Build.VERSION.SDK_INT >= 26 && !activity.packageManager.canRequestPackageInstalls()) {
@@ -320,14 +529,439 @@ object Updates {
             return
         }
         val app = activity.applicationContext
-        status.value = Status.Downloading(0)
-        scope.launch { download(app, release) }
+        val url = updateSource(app) ?: return
+        synchronized(installLock) {
+            if (installJob?.isActive == true) return
+            checkJob?.cancel()
+            val gen = ++fetchGeneration
+            status.value = Status.Downloading(0)
+            installJob = scope.launch {
+                when (val refreshed = resolveForInstall({ get(url) }, BuildConfig.VERSION_NAME) {
+                    persistReleaseIfLatest(app, gen, it)
+                }) {
+                    is InstallRefresh.Ready -> download(app, refreshed.release)
+                    InstallRefresh.UpToDate -> status.value = Status.UpToDate
+                    InstallRefresh.Failed -> status.value = Status.Failed(R.string.update_check_failed)
+                }
+            }
+        }
     }
 
-    /** From the settings' onResume: back from allowing installs, the install goes on. */
+    /** From the settings' onResume: continues after permission, launches queued confirmation, or reconciles a finished session. */
     fun resumed(activity: Activity) {
-        if (status.value == Status.NeedsPermission && Build.VERSION.SDK_INT >= 26 &&
-            activity.packageManager.canRequestPackageInstalls()) install(activity)
+        synchronized(installLock) {
+            foregroundActivity = WeakReference(activity)
+        }
+        if (status.value == Status.NeedsPermission) {
+            if (Build.VERSION.SDK_INT >= 26 && activity.packageManager.canRequestPackageInstalls()) install(activity)
+            else status.value = Status.Idle
+            return
+        }
+        if (status.value == Status.Installing) {
+            reconcileInstalling(activityHost(activity))
+        }
+    }
+
+    /** From the settings' onPause: drops foreground activity reference and marks confirmation as shown if launched. */
+    fun paused(activity: Activity) {
+        synchronized(installLock) {
+            if (foregroundActivity?.get() === activity) foregroundActivity = null
+            val cur = activeAttempt
+            if (cur != null && cur.confirmationLaunched && !cur.sawPauseAfterLaunch) {
+                activeAttempt = cur.copy(sawPauseAfterLaunch = true)
+                watchdogJob?.cancel()
+                watchdogJob = null
+            }
+        }
+    }
+
+    private fun sessionState(context: Context, sessionId: Int): SessionState? =
+        context.packageManager.packageInstaller.getSessionInfo(sessionId)?.let { SessionState(it.progress) }
+
+    private fun abandonSession(context: Context, sessionId: Int) {
+        runCatching { context.packageManager.packageInstaller.abandonSession(sessionId) }
+    }
+
+    private fun activityHost(activity: Activity) = object : InstallHost {
+        override fun sessionState(sessionId: Int) = sessionState(activity, sessionId)
+        override fun abandonSession(sessionId: Int) = abandonSession(activity, sessionId)
+        override fun launchConfirmation(intent: Intent) {
+            NotificationManagerCompat.from(activity).cancel(JOB)
+            activity.startActivity(intent)
+        }
+    }
+
+    private fun failedStatus(detail: String): Status.Failed {
+        val trimmed = detail.trim()
+        return if (trimmed.isEmpty()) Status.Failed(R.string.update_install_failed_generic)
+        else Status.Failed(R.string.update_install_failed, trimmed)
+    }
+
+    private fun clearAttemptIfSame(
+        sessionId: Int,
+        nextStatus: Status,
+        cancelWatchdog: Boolean = true,
+        predicate: (InstallAttempt) -> Boolean = { true },
+    ): Boolean =
+        synchronized(installLock) {
+            val cur = activeAttempt
+            if (cur == null || cur.sessionId != sessionId || status.value != Status.Installing || !predicate(cur)) {
+                return false
+            }
+            activeAttempt = null
+            val job = watchdogJob
+            watchdogJob = null
+            if (cancelWatchdog) job?.cancel()
+            status.value = nextStatus
+            true
+        }
+
+    private fun cancelAttemptIfSame(sessionId: Int) {
+        synchronized(installLock) {
+            val cur = activeAttempt
+            if (cur == null || cur.sessionId != sessionId) return
+            activeAttempt = null
+            watchdogJob?.cancel()
+            watchdogJob = null
+        }
+    }
+
+    internal fun beginCommit(
+        sessionId: Int,
+        sessionState: (Int) -> SessionState?,
+    ) {
+        synchronized(installLock) {
+            watchdogJob?.cancel()
+            lastSessionId = sessionId
+            activeAttempt = InstallAttempt(sessionId = sessionId)
+            status.value = Status.Installing
+            watchdogJob = scope.launch { watchCommit(sessionId, sessionState) }
+        }
+    }
+
+    private suspend fun watchCommit(
+        sessionId: Int,
+        sessionState: (Int) -> SessionState?,
+    ) {
+        val isWaitingForPrompt: (InstallAttempt) -> Boolean = {
+            !it.confirmationLaunched && it.pendingConfirmation == null
+        }
+        delay(commitTimeoutMs)
+        val waiting = synchronized(installLock) {
+            val cur = activeAttempt
+            cur != null && cur.sessionId == sessionId && status.value == Status.Installing && isWaitingForPrompt(cur)
+        }
+        if (!waiting) return
+        val state = runCatching { sessionState(sessionId) }.getOrNull()
+        val next = if (state == null) Status.Idle else Status.Failed(R.string.update_install_failed_generic)
+        // Reset UI so the user can retry without abandoning a session that may still be verifying or installing.
+        clearAttemptIfSame(sessionId, next, cancelWatchdog = false, predicate = isWaitingForPrompt)
+    }
+
+    private suspend fun watchUnpausedLaunch(
+        sessionId: Int,
+        sessionState: (Int) -> SessionState?,
+    ) {
+        val isUnpausedLaunch: (InstallAttempt) -> Boolean = {
+            it.confirmationLaunched && !it.sawPauseAfterLaunch
+        }
+        val initial = runCatching { sessionState(sessionId) }.getOrNull()
+        var lastProgress = initial?.progress ?: 0f
+        var stalledMs = 0L
+        var totalMs = 0L
+        val pollMs = minOf(reconcilePollMs, launchTimeoutMs).coerceAtLeast(1L)
+        while (totalMs < installTimeoutMs) {
+            delay(pollMs)
+            totalMs += pollMs
+            val stillUnpaused = synchronized(installLock) {
+                val cur = activeAttempt
+                cur != null && cur.sessionId == sessionId && status.value == Status.Installing && isUnpausedLaunch(cur)
+            }
+            if (!stillUnpaused) return
+            val state = runCatching { sessionState(sessionId) }.getOrNull()
+            if (state == null) {
+                clearAttemptIfSame(sessionId, Status.Idle, cancelWatchdog = false, predicate = isUnpausedLaunch)
+                return
+            }
+            if (state.progress > lastProgress) {
+                lastProgress = state.progress
+                stalledMs = 0L
+            } else {
+                stalledMs += pollMs
+            }
+            if (stalledMs >= launchTimeoutMs) {
+                clearAttemptIfSame(
+                    sessionId,
+                    Status.Failed(R.string.update_install_failed_generic),
+                    cancelWatchdog = false,
+                    predicate = isUnpausedLaunch,
+                )
+                return
+            }
+        }
+        clearAttemptIfSame(
+            sessionId,
+            Status.Failed(R.string.update_install_failed_generic),
+            cancelWatchdog = false,
+            predicate = isUnpausedLaunch,
+        )
+    }
+
+    private suspend fun watchResumedSession(
+        sessionId: Int,
+        initial: SessionState,
+        sessionState: (Int) -> SessionState?,
+    ) {
+        val isLaunched: (InstallAttempt) -> Boolean = { it.confirmationLaunched }
+        var lastProgress = initial.progress
+        var stalledMs = 0L
+        var totalMs = 0L
+        while (totalMs < installTimeoutMs) {
+            delay(reconcilePollMs)
+            totalMs += reconcilePollMs
+            val stillSame = synchronized(installLock) {
+                val cur = activeAttempt
+                cur != null && cur.sessionId == sessionId && status.value == Status.Installing && isLaunched(cur)
+            }
+            if (!stillSame) return
+            val state = runCatching { sessionState(sessionId) }.getOrNull()
+            if (state == null) {
+                clearAttemptIfSame(sessionId, Status.Idle, cancelWatchdog = false, predicate = isLaunched)
+                return
+            }
+            if (state.progress > lastProgress) {
+                lastProgress = state.progress
+                stalledMs = 0L
+            } else {
+                stalledMs += reconcilePollMs
+            }
+            if (stalledMs >= resumeStallTimeoutMs) {
+                // Only reset the UI so retries work; never abandon a user-approved install that may still be scanning/dexopting.
+                clearAttemptIfSame(sessionId, Status.Idle, cancelWatchdog = false, predicate = isLaunched)
+                return
+            }
+        }
+        clearAttemptIfSame(sessionId, Status.Idle, cancelWatchdog = false, predicate = isLaunched)
+    }
+
+    internal fun onInstallerBroadcast(
+        context: Context,
+        sessionId: Int,
+        resultStatus: Int,
+        confirmIntent: Intent?,
+        message: String,
+    ) {
+        val app = context.applicationContext
+        val activity = synchronized(installLock) {
+            foregroundActivity?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+        }
+        onInstallerResult(
+            sessionId = sessionId,
+            resultStatus = resultStatus,
+            confirmIntent = confirmIntent,
+            message = message,
+            foregroundHost = activity?.let { activityHost(it) },
+            sessionState = { sessionState(app, it) },
+            abandon = { abandonSession(app, it) },
+            onPromptQueued = { notifyReadyToInstall(app) },
+        )
+    }
+
+    private fun launchAndWatchConfirmation(
+        sessionId: Int,
+        confirmIntent: Intent,
+        host: InstallHost,
+        sessionState: (Int) -> SessionState?,
+        abandon: (Int) -> Unit,
+    ) {
+        try {
+            host.launchConfirmation(confirmIntent)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Update confirmation launch failed (${e.javaClass.simpleName})")
+            if (clearAttemptIfSame(sessionId, failedStatus(e.message.orEmpty())) &&
+                sessionId != PackageInstaller.SessionInfo.INVALID_ID) {
+                abandon(sessionId)
+            }
+            return
+        }
+        if (sessionId != PackageInstaller.SessionInfo.INVALID_ID) {
+            synchronized(installLock) {
+                val cur = activeAttempt
+                if (cur != null && cur.sessionId == sessionId && cur.confirmationLaunched &&
+                    !cur.sawPauseAfterLaunch && status.value == Status.Installing) {
+                    watchdogJob = scope.launch { watchUnpausedLaunch(sessionId, sessionState) }
+                }
+            }
+        }
+    }
+
+    internal fun onInstallerResult(
+        sessionId: Int,
+        resultStatus: Int,
+        confirmIntent: Intent?,
+        message: String,
+        foregroundHost: InstallHost?,
+        sessionState: (Int) -> SessionState?,
+        abandon: (Int) -> Unit,
+        onPromptQueued: () -> Unit = {},
+    ) {
+        val cur = synchronized(installLock) {
+            val attempt = activeAttempt
+            if (attempt != null && sessionId != PackageInstaller.SessionInfo.INVALID_ID && attempt.sessionId != sessionId) {
+                return
+            }
+            if (attempt == null) {
+                val lateForLast = resultStatus == PackageInstaller.STATUS_PENDING_USER_ACTION &&
+                    sessionId != PackageInstaller.SessionInfo.INVALID_ID &&
+                    sessionId == lastSessionId &&
+                    installJob?.isActive != true &&
+                    status.value !is Status.Downloading &&
+                    status.value != Status.NeedsPermission
+                if (!lateForLast && status.value != Status.Installing) return
+                if (lateForLast) status.value = Status.Installing
+            }
+            attempt
+        }
+        val id = cur?.sessionId ?: sessionId
+        when (resultStatus) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                if (confirmIntent == null) {
+                    synchronized(installLock) {
+                        activeAttempt = null
+                        if (lastSessionId == id) lastSessionId = PackageInstaller.SessionInfo.INVALID_ID
+                        watchdogJob?.cancel()
+                        watchdogJob = null
+                        status.value = failedStatus(message)
+                    }
+                    if (id != PackageInstaller.SessionInfo.INVALID_ID) abandon(id)
+                    return
+                }
+                if (foregroundHost != null) {
+                    synchronized(installLock) {
+                        watchdogJob?.cancel()
+                        watchdogJob = null
+                        activeAttempt = (cur ?: InstallAttempt(id)).copy(
+                            pendingConfirmation = null,
+                            confirmationLaunched = true,
+                            sawPauseAfterLaunch = false,
+                        )
+                    }
+                    launchAndWatchConfirmation(id, confirmIntent, foregroundHost, sessionState, abandon)
+                } else {
+                    synchronized(installLock) {
+                        watchdogJob?.cancel()
+                        watchdogJob = null
+                        activeAttempt = (cur ?: InstallAttempt(id)).copy(
+                            pendingConfirmation = confirmIntent,
+                            confirmationLaunched = false,
+                            sawPauseAfterLaunch = false,
+                        )
+                    }
+                    onPromptQueued()
+                }
+            }
+            PackageInstaller.STATUS_SUCCESS, PackageInstaller.STATUS_FAILURE_ABORTED -> {
+                synchronized(installLock) {
+                    activeAttempt = null
+                    if (lastSessionId == id) lastSessionId = PackageInstaller.SessionInfo.INVALID_ID
+                    watchdogJob?.cancel()
+                    watchdogJob = null
+                    status.value = Status.Idle
+                }
+            }
+            else -> {
+                synchronized(installLock) {
+                    activeAttempt = null
+                    if (lastSessionId == id) lastSessionId = PackageInstaller.SessionInfo.INVALID_ID
+                    watchdogJob?.cancel()
+                    watchdogJob = null
+                    status.value = failedStatus(message)
+                }
+            }
+        }
+    }
+
+    internal fun reconcileInstalling(host: InstallHost) {
+        val attempt = synchronized(installLock) {
+            if (status.value != Status.Installing) return
+            val a = activeAttempt
+            if (a == null) {
+                if (installJob?.isActive == true) return
+                watchdogJob?.cancel()
+                watchdogJob = null
+                status.value = Status.Idle
+                return
+            }
+            a
+        }
+        val state = if (attempt.sessionId != PackageInstaller.SessionInfo.INVALID_ID) {
+            runCatching { host.sessionState(attempt.sessionId) }.getOrNull()
+        } else null
+
+        if (attempt.pendingConfirmation != null) {
+            if (attempt.sessionId != PackageInstaller.SessionInfo.INVALID_ID && state == null) {
+                clearAttemptIfSame(attempt.sessionId, Status.Idle)
+                return
+            }
+            val toLaunch = synchronized(installLock) {
+                val cur = activeAttempt
+                if (cur == null || cur.sessionId != attempt.sessionId || cur.pendingConfirmation == null) return
+                watchdogJob?.cancel()
+                watchdogJob = null
+                activeAttempt = cur.copy(
+                    pendingConfirmation = null,
+                    confirmationLaunched = true,
+                    sawPauseAfterLaunch = false,
+                )
+                cur.pendingConfirmation
+            }
+            launchAndWatchConfirmation(attempt.sessionId, toLaunch, host, host::sessionState, host::abandonSession)
+            return
+        }
+
+        if (attempt.confirmationLaunched) {
+            if (attempt.sessionId == PackageInstaller.SessionInfo.INVALID_ID || state == null) {
+                clearAttemptIfSame(attempt.sessionId, Status.Idle)
+                return
+            }
+            synchronized(installLock) {
+                val cur = activeAttempt
+                if (cur != null && cur.sessionId == attempt.sessionId && status.value == Status.Installing) {
+                    watchdogJob?.cancel()
+                    watchdogJob = scope.launch {
+                        watchResumedSession(attempt.sessionId, state, host::sessionState)
+                    }
+                }
+            }
+            return
+        }
+
+        if (attempt.sessionId != PackageInstaller.SessionInfo.INVALID_ID && state == null) {
+            clearAttemptIfSame(attempt.sessionId, Status.Idle)
+        }
+    }
+
+    internal fun resetForTest() {
+        synchronized(installLock) {
+            foregroundActivity = null
+            activeAttempt = null
+            lastSessionId = PackageInstaller.SessionInfo.INVALID_ID
+            watchdogJob?.cancel()
+            watchdogJob = null
+            checkJob?.cancel()
+            checkJob = null
+            installJob?.cancel()
+            installJob = null
+            fetchGeneration = 0L
+            appliedGeneration = 0L
+            status.value = Status.Idle
+            available.value = null
+            commitTimeoutMs = 20_000L
+            launchTimeoutMs = 15_000L
+            reconcilePollMs = 1_000L
+            resumeStallTimeoutMs = 15_000L
+            installTimeoutMs = 60_000L
+        }
     }
 
     private fun download(context: Context, release: Release) {
@@ -366,7 +1000,7 @@ object Updates {
             status.value = Status.Failed(R.string.update_download_failed)
         } catch (e: RuntimeException) { // the installer refused the session
             Log.w(TAG, "Update handoff failed (${e.javaClass.simpleName})")
-            status.value = Status.Failed(R.string.update_install_failed, e.message.orEmpty())
+            status.value = failedStatus(e.message.orEmpty())
         } finally {
             apk.delete()
         }
@@ -374,6 +1008,17 @@ object Updates {
 
     private fun hand(context: Context, apk: File) {
         val installer = context.packageManager.packageInstaller
+        val previousId = synchronized(installLock) {
+            val old = activeAttempt?.sessionId ?: lastSessionId
+            activeAttempt = null
+            lastSessionId = PackageInstaller.SessionInfo.INVALID_ID
+            watchdogJob?.cancel()
+            watchdogJob = null
+            old
+        }
+        if (previousId != PackageInstaller.SessionInfo.INVALID_ID) {
+            abandonSession(context, previousId)
+        }
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
             .apply { setAppPackageName(context.packageName) }
         val id = installer.createSession(params)
@@ -381,15 +1026,24 @@ object Updates {
         // Mutable: the installer adds its status and, for the user's confirmation, its own screen
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
         val answers = PendingIntent.getBroadcast(context, id, Intent(context, UpdateInstalled::class.java), flags)
-        handOff(object : InstallSession {
-            override fun write(apk: File) = session.openWrite("SebType.apk", 0, apk.length()).use { out ->
-                apk.inputStream().use { it.copyTo(out) }
-                session.fsync(out)
-            }
-            override fun commit() = session.commit(answers.intentSender)
-            override fun abandon() = session.abandon()
-            override fun close() = session.close()
-        }, apk)
+        try {
+            handOff(object : InstallSession {
+                override fun write(apk: File) = session.openWrite("SebType.apk", 0, apk.length()).use { out ->
+                    apk.inputStream().use { it.copyTo(out) }
+                    session.fsync(out)
+                }
+                override fun commit() {
+                    beginCommit(id) { sessionState(context, it) }
+                    session.commit(answers.intentSender)
+                }
+                override fun abandon() = session.abandon()
+                override fun close() = session.close()
+            }, apk)
+        } catch (e: Exception) {
+            cancelAttemptIfSame(id)
+            abandonSession(context, id)
+            throw e
+        }
     }
 
     /** What [handOff] does with a PackageInstaller session; a fake in the unit tests */
@@ -431,14 +1085,10 @@ class UpdateJob : JobService() {
 /** Android's installer answering [Updates]' install */
 class UpdateInstalled : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
-            // Its "Do you want to update this app?" screen
-            PackageInstaller.STATUS_PENDING_USER_ACTION ->
-                IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java)
-                    ?.let { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-            PackageInstaller.STATUS_SUCCESS, PackageInstaller.STATUS_FAILURE_ABORTED -> Updates.status.value = Updates.Status.Idle
-            else -> Updates.status.value = Updates.Status.Failed(R.string.update_install_failed,
-                intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty())
-        }
+        val sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, PackageInstaller.SessionInfo.INVALID_ID)
+        val resultStatus = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        val confirmIntent = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java)
+        val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
+        Updates.onInstallerBroadcast(context, sessionId, resultStatus, confirmIntent, message)
     }
 }

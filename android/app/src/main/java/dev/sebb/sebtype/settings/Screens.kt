@@ -385,10 +385,13 @@ fun AboutScreen(nav: Nav) = Screen(stringResource(R.string.sebtype_settings_abou
         NavItem(stringResource(R.string.sebtype_settings_credits), stringResource(R.string.settings_credits_subtitle)) { nav.go("credits") }
     }
     if (remember { Updates.enabled(context) }) {
+        LaunchedEffect(Unit) { Updates.refresh(context) }
+        val release by Updates.available.collectAsState()
         SectionTag(stringResource(R.string.update_channel))
         Card {
             UpdateItem()
             ReleaseNotes()
+            if (release != null) CheckUpdatesItem()
             AutoUpdateSwitch()
         }
     }
@@ -428,8 +431,39 @@ private fun ReleaseNotes() {
 
 private fun noteSpans(spans: List<Updates.NoteSpan>) = buildAnnotatedString {
     for (span in spans) {
-        if (span.bold) withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(span.text) }
+        val style = when {
+            span.bold && span.code -> SpanStyle(
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                background = Line.copy(alpha = 0.4f),
+            )
+            span.bold -> SpanStyle(fontWeight = FontWeight.Bold)
+            span.code -> SpanStyle(
+                fontFamily = FontFamily.Monospace,
+                background = Line.copy(alpha = 0.4f),
+            )
+            else -> null
+        }
+        if (style != null) withStyle(style) { append(span.text) }
         else append(span.text)
+    }
+}
+
+/** Explicit re-check row on About when an update is already listed (#765). */
+@Composable
+private fun CheckUpdatesItem() {
+    val context = LocalContext.current
+    val status by Updates.status.collectAsState()
+    val busy = status is Updates.Status.Downloading ||
+        status == Updates.Status.Installing ||
+        status == Updates.Status.NeedsPermission
+    val subtitle = stringResource(when (status) {
+        Updates.Status.Checking -> R.string.update_checking
+        Updates.Status.CheckFailed -> R.string.update_check_failed
+        else -> R.string.update_check_subtitle
+    })
+    NavItem(stringResource(R.string.update_check), subtitle, arrow = false) {
+        if (!busy) Updates.checkNow(context)
     }
 }
 
