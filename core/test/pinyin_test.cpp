@@ -2136,6 +2136,14 @@ TEST(PinyinLatticeTest, RealDictLearnedPrefixAndSingleCharSurfacing) {
   auto weiOnlyComm = std::ranges::find_if(weiOnly, [](const DecodedCandidate &c) { return c.text == "委"; });
   ASSERT_NE(weiOnlyComm, weiOnly.end());
   EXPECT_LE(weiOnlyComm - weiOnly.begin(), 18);
+
+  // #769: Repeated lattice decoding on multi-syllable sentences produces identical deterministic order.
+  auto sd = lattice.decode("shoudongfugaianzhuang", nullptr, 30, false);
+  ASSERT_GE(sd.size(), 6u);
+  EXPECT_EQ(sd[0].text, "手动覆盖安装");
+  auto sd2 = lattice.decode("shoudongfugaianzhuang", nullptr, 30, false);
+  ASSERT_EQ(sd.size(), sd2.size());
+  for (size_t i = 0; i < sd.size(); ++i) EXPECT_EQ(sd[i].text, sd2[i].text);
 }
 
 // --- 9-key (T9 / 九宫格) Pinyin Engine & Syllable-Prefix Sidebar Tests (#739) ---

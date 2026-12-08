@@ -219,6 +219,7 @@ const float *Model::advance(const std::vector<int> &prefix) {
             llama_batch_free(batch);
             mCached.clear();
             llama_memory_seq_rm(mem, 0, -1, -1);
+            clearBranches();
             throw std::runtime_error("zh-lm: decoding failed");
         }
     }
@@ -227,7 +228,46 @@ const float *Model::advance(const std::vector<int> &prefix) {
     return llama_get_logits_ith(mCtx, -1);
 }
 
-void Model::decodeExample(const std::vector<int> &prefix, const std::vector<std::vector<int>> &followers) {
+void Model::ensureLetters(const std::vector<int> &ctx, const std::string &typed) {
+    Timer timer{profile.us[Profile::Advance]};
+    if (mCached.size() < ctx.size() || !std::equal(ctx.begin(), ctx.end(), mCached.begin())) advance(ctx);
+    std::vector<int> want = ctx;
+    want.push_back(mT);
+    for (char c : typed.substr(0, MAX_LETTERS))
+        if (c >= 'a' && c <= 'z') want.push_back(mLetter[c - 'a']);
+    size_t keep = ctx.size();
+    while (keep < mCached.size() && keep < want.size() && mCached[keep] == want[keep]) keep++;
+    if (keep == want.size() && mCached.size() == want.size()) return;
+    clearBranches();
+    llama_memory_t mem = llama_get_memory(mCtx);
+    if (mCached.size() > keep) {
+        llama_memory_seq_rm(mem, 0, keep, -1);
+        mCached.resize(keep);
+    }
+    if (keep == want.size()) return;
+    llama_batch batch = llama_batch_init(1, 0, 1);
+    for (size_t i = keep; i < want.size(); i++) {
+        batch.n_tokens = 1;
+        batch.token[0] = want[i];
+        batch.pos[0] = i;
+        batch.n_seq_id[0] = 1;
+        batch.seq_id[0][0] = 0;
+        batch.logits[0] = false;
+        profile.decodes++, profile.tokens += 1;
+        if (llama_decode(mCtx, batch) != 0) {
+            llama_batch_free(batch);
+            mCached.clear();
+            llama_memory_seq_rm(mem, 0, -1, -1);
+            clearBranches();
+            throw std::runtime_error("zh-lm: decoding failed");
+        }
+        mCached.push_back(want[i]);
+    }
+    llama_batch_free(batch);
+}
+
+void Model::decodeExample(const std::vector<int> &prefix, const std::vector<std::vector<int>> &followers,
+                          bool allowAside) {
     std::optional<Timer> timer{{profile.us[Profile::BranchCache]}};
     // The tree: a token for each distinct start of a follower, on the sequence of every follower through it.
     std::map<std::vector<int>, size_t> at;
@@ -253,8 +293,10 @@ void Model::decodeExample(const std::vector<int> &prefix, const std::vector<std:
     while (keep < mCached.size() && keep < prefix.size() && mCached[keep] == prefix[keep]) keep++;
     keep = std::min(keep, prefix.size() - 1);  // the last token is decoded again for its logits
     // A tree after a start of what the cache holds (plain()'s, after the context of score()'s example) goes
-    // aside, on the branches alone: the cache keeps the example for the next key.
-    const bool aside = nSeqs > 0 && keep + 1 == prefix.size() && mCached.size() > prefix.size();
+    // aside, on the branches alone: the cache keeps the example for the next key. Only plain() sets allowAside;
+    // score()/generate() always update seq 0 so shorter prefixes after cancel/backspace never attend to stale
+    // tokens on seq 0 (#769).
+    const bool aside = allowAside && nSeqs > 0 && keep + 1 == prefix.size() && mCached.size() > prefix.size();
     const int from = aside ? 1 : 0;
     clearBranches();
     llama_memory_t mem = llama_get_memory(mCtx);
@@ -292,6 +334,7 @@ void Model::decodeExample(const std::vector<int> &prefix, const std::vector<std:
             llama_batch_free(batch);
             mCached.clear();
             llama_memory_seq_rm(mem, 0, -1, -1);
+            clearBranches();
             throw std::runtime_error("zh-lm: decoding failed");
         }
         // The next decode overwrites the logits.
@@ -322,19 +365,35 @@ float Model::logEnd(const float *logits) const { return logSigmoid(logits[mB]); 
 std::vector<float> Model::score(const std::string &context, const std::string &typed,
                                 const std::vector<std::string> &texts) {
     std::optional<Timer> timer{{profile.us[Profile::Prefix]}};
-    const auto prefix = examplePrefix(context, typed);
+    const auto ctx = contextTokens(context);
+    std::vector<int> prefix = ctx;
+    prefix.push_back(mT);
+    for (char c : typed.substr(0, MAX_LETTERS))
+        if (c >= 'a' && c <= 'z') prefix.push_back(mLetter[c - 'a']);
+    prefix.push_back(mS);
+    ensureLetters(ctx, typed);
     std::vector<std::vector<int>> pieces, followers;
     for (const auto &text : texts) {
         pieces.push_back(tokenize(text));
         followers.push_back(pieces.back());
         pieces.back().push_back(mE);
     }
-    // The last key's own candidates go in the batch too, unscored: the beam often follows them again, and a
-    // token in this batch costs about half of one in a step of its own.
-    for (const auto &g : mGuesses)
-        if (std::find(followers.begin(), followers.end(), g) == followers.end()) followers.push_back(g);
+    // Reuse the last key's generated candidates in this batch (half the cost of a step of their own) when this
+    // example extends that typing session (same context, strictly more typed letters). Keep mGuesses intact on
+    // an identical prefix (e.g. fix() scoring an extra candidate for the same keystroke) without adding them to
+    // followers so 1-letter repeat-after-cancel stays identical while the next keystroke still reuses them (#769).
+    const bool samePrefix = !mGuessesPrefix.empty() && prefix == mGuessesPrefix;
+    const bool extendsPrev = mGuessesPrefix.size() >= 2 && prefix.size() > mGuessesPrefix.size() &&
+                             std::equal(mGuessesPrefix.begin(), mGuessesPrefix.end() - 1, prefix.begin());
+    if (!extendsPrev && !samePrefix) {
+        mGuesses.clear();
+        mGuessesPrefix.clear();
+    }
+    if (extendsPrev)
+        for (const auto &g : mGuesses)
+            if (std::find(followers.begin(), followers.end(), g) == followers.end()) followers.push_back(g);
     timer.reset();
-    decodeExample(prefix, followers);
+    decodeExample(prefix, followers, false);
     return pathScores(pieces);
 }
 
@@ -342,7 +401,7 @@ std::vector<float> Model::plain(const std::string &context, const std::vector<st
     if (texts.empty()) return {};
     std::vector<std::vector<int>> pieces;
     for (const auto &text : texts) pieces.push_back(tokenize(text));
-    decodeExample(contextTokens(context), pieces);
+    decodeExample(contextTokens(context), pieces, true);
     return pathScores(pieces);
 }
 
@@ -368,6 +427,7 @@ std::vector<float> Model::pathScores(const std::vector<std::vector<int>> &paths)
 
 void Model::prime(const std::string &context) {
     mGuesses.clear();
+    mGuessesPrefix.clear();
     advance(contextTokens(context));
 }
 
@@ -384,15 +444,19 @@ std::vector<Text> Model::generate(const std::string &context, const std::string 
         float norm;
     };
     std::optional<Timer> timer{{profile.us[Profile::Prefix]}};
+    const auto ctx = contextTokens(context);
     const auto prefix = examplePrefix(context, typed);
     timer.reset();
-    if (prefix != mExample) decodeExample(prefix, {});
+    if (prefix != mExample) {
+        ensureLetters(ctx, typed);
+        decodeExample(prefix, {}, false);
+    }
     const int first = mBranches + 1;
     if (mBranches + 2 * width > MAX_BRANCHES) throw std::runtime_error("zh-lm: too many branches");
     mBranches += 2 * width;  // the next decode clears them
     llama_memory_t mem = llama_get_memory(mCtx);
     const Node &root = mNodes.at({});
-    std::vector<Beam> beams{{{}, 0, 0, root.logits.data(), root.norm}};
+    std::vector<Beam> beams{{{}, 0, root.seq, root.logits.data(), root.norm}};
     struct Done {
         std::vector<int> tokens;
         float logProb;
@@ -403,6 +467,7 @@ std::vector<Text> Model::generate(const std::string &context, const std::string 
         if (stale && stale()) {  // typed on: the result would go unread
             llama_batch_free(batch);
             mGuesses.clear();
+            mGuessesPrefix.clear();
             return {};
         }
         struct Option {
@@ -421,12 +486,13 @@ std::vector<Text> Model::generate(const std::string &context, const std::string 
             if (step == maxChars) continue;
             std::vector<int> top = mHan;
             const size_t k = std::min<size_t>(width, top.size());
-            std::partial_sort(top.begin(), top.begin() + k, top.end(), [&](int a, int b) { return l[a] > l[b]; });
+            std::partial_sort(top.begin(), top.begin() + k, top.end(),
+                              [&](int a, int b) { return l[a] != l[b] ? l[a] > l[b] : a < b; });
             for (size_t j = 0; j < k; j++) options.push_back({i, top[j], beams[i].logProb + l[top[j]] - norm});
         }
-        std::sort(options.begin(), options.end(), [](const Option &a, const Option &b) { return a.logProb > b.logProb; });
+        std::stable_sort(options.begin(), options.end(), [](const Option &a, const Option &b) { return a.logProb > b.logProb; });
         if (options.size() > static_cast<size_t>(width)) options.resize(width);
-        std::sort(done.begin(), done.end(), [](const Done &a, const Done &b) { return a.logProb > b.logProb; });
+        std::stable_sort(done.begin(), done.end(), [](const Done &a, const Done &b) { return a.logProb > b.logProb; });
         // Extending a beam only lowers its probability: stop once WIDTH finished ones beat every beam left.
         if (options.empty() || (static_cast<int>(done.size()) >= width && done[width - 1].logProb > options[0].logProb)) break;
         timer.emplace(profile.us[Profile::BeamCache]);
@@ -475,6 +541,7 @@ std::vector<Text> Model::generate(const std::string &context, const std::string 
     if (done.size() > static_cast<size_t>(width)) done.resize(width);
     std::vector<Text> out;
     mGuesses.clear();
+    mGuessesPrefix = prefix;
     for (const Done &d : done) {
         std::string text;
         for (int t : d.tokens) text += mText[t];
@@ -492,6 +559,8 @@ std::vector<Text> Model::nextWords(const std::string &context, size_t n) {
         float logProb;  // of its characters, and of no word ending inside it
         int seq;
     };
+    mGuesses.clear();
+    mGuessesPrefix.clear();
     const auto ctx = contextTokens(context);
     // An empty field's are always the same, and asked for as it opens, while the phone is busiest (#264).
     const bool empty = ctx.size() == 1;
@@ -522,10 +591,11 @@ std::vector<Text> Model::nextWords(const std::string &context, size_t n) {
             const float norm = logNorm(l);
             std::vector<int> top = mHan;
             const size_t k = std::min<size_t>(live[i].tokens.empty() ? NEXT_FIRST : 2, top.size());
-            std::partial_sort(top.begin(), top.begin() + k, top.end(), [&](int a, int b) { return l[a] > l[b]; });
+            std::partial_sort(top.begin(), top.begin() + k, top.end(),
+                              [&](int a, int b) { return l[a] != l[b] ? l[a] > l[b] : a < b; });
             for (size_t j = 0; j < k; j++) options.push_back({i, top[j], live[i].logProb + goOn + l[top[j]] - norm});
         }
-        std::sort(options.begin(), options.end(), [](const Option &a, const Option &b) { return a.logProb > b.logProb; });
+        std::stable_sort(options.begin(), options.end(), [](const Option &a, const Option &b) { return a.logProb > b.logProb; });
         if (options.size() > static_cast<size_t>(NEXT_BEAM)) options.resize(NEXT_BEAM);
         // Words can't get likelier than the prefixes they extend: stop once N words beat every prefix.
         std::stable_sort(words.begin(), words.end(), [](const Text &a, const Text &b) { return a.logProb > b.logProb; });
