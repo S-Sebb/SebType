@@ -104,6 +104,30 @@ bool isKanji(char32_t cp) {
          cp == 0x3005;
 }
 
+bool isKatakanaText(std::string_view s) {
+  if (s.empty()) return false;
+  bool hasKana = false;
+  for (size_t pos = 0; pos < s.size();) {
+    const char32_t cp = nextCodepoint(s, pos);
+    if (isKatakana(cp) || (cp >= 0x30F7 && cp <= 0x30FA)) {
+      hasKana = true;
+    } else if (cp == 0x30FB || cp == 0x30FC || cp == 0x30FD || cp == 0x30FE) {
+      // ・, ー, ヽ, ヾ
+    } else {
+      return false;
+    }
+  }
+  return hasKana;
+}
+
+bool hasKanaText(std::string_view s) {
+  for (size_t pos = 0; pos < s.size();) {
+    const char32_t cp = nextCodepoint(s, pos);
+    if (isHiragana(cp) || isKatakana(cp) || (cp >= 0x30F7 && cp <= 0x30FA)) return true;
+  }
+  return false;
+}
+
 std::string hiraganaToKatakana(std::string_view s) {
   std::string out;
   out.reserve(s.size());

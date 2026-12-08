@@ -909,7 +909,7 @@ ConversionResult JaLattice::convert(std::string_view reading, const JaStore *sto
 }
 
 std::vector<ConversionResult> JaLattice::convertNBest(std::string_view reading, const JaStore *store, bool useHistory,
-                                                      int kBest) const {
+                                                      int kBest, bool katakanaMode) const {
   std::vector<ConversionResult> results;
   if (kBest <= 0) return results;
   const SpanSlice sl = sliceReading(reading);
@@ -1117,11 +1117,149 @@ std::vector<ConversionResult> JaLattice::convertNBest(std::string_view reading, 
       results.push_back(std::move(cr));
     }
   }
+  if (katakanaMode && hasKanaText(reading)) {
+    const std::string exactKata = hiraganaToKatakana(reading);
+    const int32_t nounConn =
+        (dict_ && dict_->valid()) ? (dict_->connCost(0, nounPos_) + dict_->connCost(nounPos_, 0)) : 0;
+    constexpr int32_t kExactKataMaxWordCost = 5800;
+    const int32_t exactKataCostCap = nounConn + kExactKataMaxWordCost;
+
+    auto joinedSurface = [](const ConversionResult &cr) {
+      std::string s;
+      for (const auto &seg : cr.segments) s += seg.surface;
+      return s;
+    };
+
+    std::vector<ConversionResult> kataResults;
+    std::vector<ConversionResult> otherResults;
+    std::unordered_set<std::string> seenKata;
+    bool hasExactKata = false;
+    for (auto &cr : results) {
+      const std::string full = joinedSurface(cr);
+      if (full == exactKata || isKatakanaText(full)) {
+        if (full == exactKata) {
+          hasExactKata = true;
+          if (cr.totalCost > exactKataCostCap) cr.totalCost = exactKataCostCap;
+          cr.hasFallback = false;
+        }
+        if (seenKata.insert(full).second) kataResults.push_back(std::move(cr));
+      } else {
+        otherResults.push_back(std::move(cr));
+      }
+    }
+
+    if (store) {
+      const auto umatches = store->lookupExact(reading);
+      for (const auto &m : umatches) {
+        if (!useHistory && m.learned && !m.myWord) continue;
+        if (!m.myWord && !m.learned) continue;
+        if (m.surface != exactKata && !isKatakanaText(m.surface)) continue;
+        if (!seenKata.insert(m.surface).second) continue;
+        const UserPosInfo up = (dict_ && dict_->valid()) ? dict_->lookupUserPos(m.posType) : UserPosInfo{};
+        BunsetsuSegment seg;
+        seg.startChar = 0;
+        seg.endChar = sl.M;
+        seg.reading = std::string(reading);
+        seg.surface = m.surface;
+        seg.lid = up.lid;
+        seg.rid = up.rid;
+        seg.cost = m.myWord ? std::min<int32_t>(up.cost, 1600) : std::max<int32_t>(800, up.cost - 1400);
+        ConversionResult cr;
+        cr.totalCost = seg.cost + ((dict_ && dict_->valid())
+                                       ? (dict_->connCost(0, up.lid) + dict_->connCost(up.rid, 0))
+                                       : 0);
+        cr.learned = m.learned;
+        cr.myWord = m.myWord;
+        cr.segments.push_back(std::move(seg));
+        if (m.surface == exactKata) hasExactKata = true;
+        kataResults.push_back(std::move(cr));
+      }
+    }
+
+    if (!hasExactKata) {
+      uint32_t exactEid = UINT32_MAX;
+      uint16_t exactLid = nounPos_;
+      uint16_t exactRid = nounPos_;
+      int32_t exactWordCost = kExactKataMaxWordCost;
+      int32_t exactTotalCost = exactKataCostCap;
+      if (dict_ && dict_->valid()) {
+        uint32_t cur = 0;
+        bool ok = true;
+        for (uint8_t kid : sl.kanaIds) {
+          if (kid == 0 || (cur & kTrieLeafBit)) {
+            ok = false;
+            break;
+          }
+          uint32_t nxt = 0;
+          if (!dict_->trieStep(cur, kid, nxt)) {
+            ok = false;
+            break;
+          }
+          cur = nxt;
+        }
+        if (ok) {
+          uint32_t scratch = 0;
+          for (uint32_t eid : dict_->postingsFor(cur, scratch)) {
+            const JaEntry &e = dict_->entry(eid);
+            if (e.cost > 6800) break;
+            const std::string surf = dict_->entrySurface(eid, reading);
+            if (surf != exactKata) continue;
+            if (store && store->isSuppressed(reading, surf)) continue;
+            const int32_t tc = e.cost + dict_->connCost(0, e.lid) + dict_->connCost(e.rid, 0);
+            if (tc < exactTotalCost || exactEid == UINT32_MAX) {
+              exactEid = eid;
+              exactLid = e.lid;
+              exactRid = e.rid;
+              exactWordCost = e.cost;
+              exactTotalCost = std::min(tc, exactKataCostCap);
+            }
+          }
+        }
+      }
+      BunsetsuSegment seg;
+      seg.startChar = 0;
+      seg.endChar = sl.M;
+      seg.reading = std::string(reading);
+      seg.surface = exactKata;
+      seg.entryId = exactEid;
+      seg.lid = exactLid;
+      seg.rid = exactRid;
+      seg.cost = exactWordCost;
+      ConversionResult cr;
+      cr.totalCost = exactTotalCost;
+      cr.hasFallback = false;
+      cr.segments.push_back(std::move(seg));
+      kataResults.push_back(std::move(cr));
+    }
+
+    std::stable_sort(kataResults.begin(), kataResults.end(),
+                     [&](const ConversionResult &a, const ConversionResult &b) {
+                       const bool aPinned = a.myWord || a.learned;
+                       const bool bPinned = b.myWord || b.learned;
+                       if (aPinned != bPinned) return aPinned;
+                       if (a.totalCost != b.totalCost) return a.totalCost < b.totalCost;
+                       const bool aExact = (joinedSurface(a) == exactKata);
+                       const bool bExact = (joinedSurface(b) == exactKata);
+                       return aExact && !bExact;
+                     });
+
+    results.clear();
+    results.reserve(static_cast<size_t>(kBest));
+    for (auto &cr : kataResults) {
+      if (static_cast<int>(results.size()) >= kBest) break;
+      results.push_back(std::move(cr));
+    }
+    for (auto &cr : otherResults) {
+      if (static_cast<int>(results.size()) >= kBest) break;
+      results.push_back(std::move(cr));
+    }
+  }
   return results;
 }
 
 bool JaLattice::resizeSegment(std::vector<BunsetsuSegment> &segments, size_t focusIdx, int deltaChars,
-                              std::string_view fullReading, const JaStore *store, bool useHistory) const {
+                              std::string_view fullReading, const JaStore *store, bool useHistory,
+                              bool katakanaMode) const {
   if (focusIdx >= segments.size() || deltaChars == 0) return false;
   const SpanSlice fullSl = sliceReading(fullReading);
   const size_t totalM = fullSl.M;
@@ -1137,23 +1275,29 @@ bool JaLattice::resizeSegment(std::vector<BunsetsuSegment> &segments, size_t foc
   // Decode resized segment [segStart, newEnd)
   const std::string_view segRead =
       fullReading.substr(fullSl.charOff[segStart], fullSl.charOff[newEnd] - fullSl.charOff[segStart]);
-  const SpanSlice segSl = sliceReading(segRead);
-  const auto segLat = buildLattice(segRead, segSl, store, useHistory, false);
-  const ViterbiPath segPath = runViterbi(segLat, segSl.M, prevRid, 0);
 
   BunsetsuSegment resized;
   resized.startChar = segStart;
   resized.endChar = newEnd;
   resized.reading = std::string(segRead);
-  if (!segPath.nodes.empty()) {
-    for (const auto &n : segPath.nodes) resized.surface += n.surface;
-    resized.lid = segPath.nodes.front().lid;
-    resized.rid = segPath.nodes.back().rid;
-    resized.cost = segPath.totalCost;
-  } else {
-    resized.surface = resized.reading;
+  if (katakanaMode && hasKanaText(segRead)) {
+    resized.surface = hiraganaToKatakana(segRead);
     resized.lid = nounPos_;
     resized.rid = nounPos_;
+  } else {
+    const SpanSlice segSl = sliceReading(segRead);
+    const auto segLat = buildLattice(segRead, segSl, store, useHistory, false);
+    const ViterbiPath segPath = runViterbi(segLat, segSl.M, prevRid, 0);
+    if (!segPath.nodes.empty()) {
+      for (const auto &n : segPath.nodes) resized.surface += n.surface;
+      resized.lid = segPath.nodes.front().lid;
+      resized.rid = segPath.nodes.back().rid;
+      resized.cost = segPath.totalCost;
+    } else {
+      resized.surface = resized.reading;
+      resized.lid = nounPos_;
+      resized.rid = nounPos_;
+    }
   }
 
   // Keep prefix segments before focusIdx, insert resized, then re-segment tail [newEnd, totalM)
@@ -1162,18 +1306,29 @@ bool JaLattice::resizeSegment(std::vector<BunsetsuSegment> &segments, size_t foc
 
   if (newEnd < totalM) {
     const std::string_view tailRead = fullReading.substr(fullSl.charOff[newEnd]);
-    const SpanSlice tailSl = sliceReading(tailRead);
-    const auto tailLat = buildLattice(tailRead, tailSl, store, useHistory, false);
-    const ViterbiPath tailPath = runViterbi(tailLat, tailSl.M, segments.back().rid, 0);
-    auto tailSegs = groupBunsetsu(tailPath.nodes, tailSl, tailRead, newEnd);
-    for (auto &ts : tailSegs) segments.push_back(std::move(ts));
+    if (katakanaMode && hasKanaText(tailRead)) {
+      BunsetsuSegment tailSeg;
+      tailSeg.startChar = newEnd;
+      tailSeg.endChar = totalM;
+      tailSeg.reading = std::string(tailRead);
+      tailSeg.surface = hiraganaToKatakana(tailRead);
+      tailSeg.lid = nounPos_;
+      tailSeg.rid = nounPos_;
+      segments.push_back(std::move(tailSeg));
+    } else {
+      const SpanSlice tailSl = sliceReading(tailRead);
+      const auto tailLat = buildLattice(tailRead, tailSl, store, useHistory, false);
+      const ViterbiPath tailPath = runViterbi(tailLat, tailSl.M, segments.back().rid, 0);
+      auto tailSegs = groupBunsetsu(tailPath.nodes, tailSl, tailRead, newEnd);
+      for (auto &ts : tailSegs) segments.push_back(std::move(ts));
+    }
   }
   return true;
 }
 
 std::vector<JaCandidate> JaLattice::segmentCandidates(std::string_view segReading, std::string_view segRaw,
                                                       uint16_t prevRid, uint16_t nextLid, const JaStore *store,
-                                                      bool useHistory, int maxCandidates) const {
+                                                      bool useHistory, int maxCandidates, bool katakanaMode) const {
   std::vector<JaCandidate> out;
   if (segReading.empty()) return out;
   std::unordered_set<std::string> seen;
@@ -1183,6 +1338,10 @@ std::vector<JaCandidate> JaLattice::segmentCandidates(std::string_view segReadin
     if (static_cast<int>(out.size()) >= maxCandidates) return;
     if (seen.insert(c.text).second) out.push_back(std::move(c));
   };
+
+  const bool kataActive = katakanaMode && hasKanaText(segReading);
+  const std::string exactKata = kataActive ? RomajiBuffer::toFullKatakana(segReading) : std::string{};
+  std::vector<JaCandidate> nonKataUser;
 
   // 1. Exact user matches (My words & learned picks) pinned at top when history enabled
   if (store) {
@@ -1200,7 +1359,11 @@ std::vector<JaCandidate> JaLattice::segmentCandidates(std::string_view segReadin
       c.learned = m.learned;
       c.myWord = m.myWord;
       c.fromHistory = m.learned && !m.myWord;
-      pushUnique(std::move(c));
+      if (kataActive && c.text != exactKata && !isKatakanaText(c.text)) {
+        nonKataUser.push_back(std::move(c));
+      } else {
+        pushUnique(std::move(c));
+      }
     }
   }
 
@@ -1208,7 +1371,34 @@ std::vector<JaCandidate> JaLattice::segmentCandidates(std::string_view segReadin
   const SpanSlice sl = sliceReading(segReading);
   const auto lat = buildLattice(segReading, sl, store, useHistory, touch_);
   auto nbest = runAStarNBest(lat, sl.M, prevRid, nextLid, std::min(maxCandidates, 24), segReading);
-  for (auto &c : nbest) pushUnique(std::move(c));
+  if (kataActive) {
+    // Prioritize exact full-width katakana, then any other katakana lattice candidates, before non-katakana forms.
+    bool emittedExact = false;
+    for (auto &c : nbest) {
+      if (c.text == exactKata) {
+        pushUnique(std::move(c));
+        emittedExact = true;
+        break;
+      }
+    }
+    if (!emittedExact) {
+      JaCandidate fk;
+      fk.text = exactKata;
+      fk.reading = std::string(segReading);
+      fk.lid = nounPos_;
+      fk.rid = nounPos_;
+      pushUnique(std::move(fk));
+    }
+    for (auto &c : nbest) {
+      if (!c.text.empty() && isKatakanaText(c.text)) pushUnique(std::move(c));
+    }
+    for (auto &c : nonKataUser) pushUnique(std::move(c));
+    for (auto &c : nbest) {
+      if (!c.text.empty()) pushUnique(std::move(c));
+    }
+  } else {
+    for (auto &c : nbest) pushUnique(std::move(c));
+  }
 
   // 3. Deterministic mode forms: Hiragana, Full Katakana, Half Katakana, Full/Half Alnum
   {
@@ -1307,7 +1497,7 @@ std::vector<JaCandidate> JaLattice::decodeNBest(std::string_view reading, const 
 }
 
 std::vector<JaCandidate> JaLattice::predict(std::string_view reading, std::string_view rawAscii, const JaStore *store,
-                                            bool useHistory, int maxCandidates) const {
+                                            bool useHistory, int maxCandidates, bool katakanaMode) const {
   std::vector<JaCandidate> out;
   if (reading.empty() || maxCandidates <= 0) return out;
   std::unordered_set<std::string> seen;
@@ -1317,7 +1507,15 @@ std::vector<JaCandidate> JaLattice::predict(std::string_view reading, std::strin
     if (seen.insert(c.text).second) out.push_back(std::move(c));
   };
 
+  const bool kataActive = katakanaMode && hasKanaText(reading);
+  const std::string exactKata = kataActive ? hiraganaToKatakana(reading) : std::string{};
+  const int32_t nounConn =
+      (dict_ && dict_->valid()) ? (dict_->connCost(0, nounPos_) + dict_->connCost(nounPos_, 0)) : 0;
+  constexpr int32_t kExactKataMaxWordCost = 5800;
+  const int32_t exactKataCostCap = nounConn + kExactKataMaxWordCost;
+
   // 1. User history & My words (exact + prefix completions)
+  std::vector<JaCandidate> nonKataUser;
   if (store) {
     const auto umatches = store->lookupPrefix(reading, static_cast<size_t>(maxCandidates));
     for (const auto &m : umatches) {
@@ -1333,7 +1531,11 @@ std::vector<JaCandidate> JaLattice::predict(std::string_view reading, std::strin
       c.learned = m.learned;
       c.myWord = m.myWord;
       c.fromHistory = m.learned && !m.myWord;
-      pushUnique(std::move(c));
+      if (kataActive && c.text != exactKata && !isKatakanaText(c.text)) {
+        nonKataUser.push_back(std::move(c));
+      } else {
+        pushUnique(std::move(c));
+      }
     }
   }
 
@@ -1341,14 +1543,26 @@ std::vector<JaCandidate> JaLattice::predict(std::string_view reading, std::strin
   // so common prefix completions (e.g. にほ -> 日本語) naturally outrank rare exact homophones (2歩).
   const SpanSlice sl = sliceReading(reading);
   std::vector<JaCandidate> pool;
+  std::vector<JaCandidate> kataPool;
+  bool hasExactKataInPool = false;
   const int exactCount = touch_ ? std::min(maxCandidates, 6) : std::min(maxCandidates, 4);
   if (sl.M > 0) {
     auto nbest = decodeNBest(reading, store, useHistory, exactCount, 0, 0);
-    for (auto &c : nbest) pool.push_back(std::move(c));
+    for (auto &c : nbest) {
+      if (kataActive && (c.text == exactKata || isKatakanaText(c.text))) {
+        if (c.text == exactKata) {
+          hasExactKataInPool = true;
+          if (c.cost > exactKataCostCap) c.cost = exactKataCostCap;
+        }
+        kataPool.push_back(std::move(c));
+      } else {
+        pool.push_back(std::move(c));
+      }
+    }
   }
 
-  // 3. Dictionary TRIE prefix completions (BFS up to +8 kana deeper, capped at 1500 nodes)
-  if (dict_ && dict_->valid() && sl.M >= 2 && sl.M <= 12) {
+  // 3. Dictionary TRIE exact katakana lookup & prefix completions (BFS up to +8 kana deeper, capped at 1500 nodes)
+  if (dict_ && dict_->valid() && sl.M >= 1) {
     uint32_t cur = 0;
     bool ok = true;
     for (uint8_t kid : sl.kanaIds) {
@@ -1364,7 +1578,32 @@ std::vector<JaCandidate> JaLattice::predict(std::string_view reading, std::strin
       cur = nxt;
     }
 
-    if (ok && !(cur & kTrieLeafBit)) {
+    if (ok && kataActive) {
+      uint32_t scratch = 0;
+      const auto posts = dict_->postingsFor(cur, scratch);
+      for (uint32_t eid : posts) {
+        const JaEntry &e = dict_->entry(eid);
+        if (e.cost > 6800) break;
+        std::string surf = dict_->entrySurface(eid, reading);
+        if (surf.empty()) continue;
+        if (store && store->isSuppressed(reading, surf)) continue;
+        if (surf != exactKata && !isKatakanaText(surf)) continue;
+        JaCandidate c;
+        c.text = std::move(surf);
+        c.reading = std::string(reading);
+        c.cost = e.cost + dict_->connCost(0, e.lid) + dict_->connCost(e.rid, 0);
+        if (c.text == exactKata) {
+          hasExactKataInPool = true;
+          if (c.cost > exactKataCostCap) c.cost = exactKataCostCap;
+        }
+        c.entryId = eid;
+        c.lid = e.lid;
+        c.rid = e.rid;
+        kataPool.push_back(std::move(c));
+      }
+    }
+
+    if (ok && sl.M >= 2 && sl.M <= 12 && !(cur & kTrieLeafBit)) {
       struct BfsNode {
         uint32_t target;
         std::string readUtf8;
@@ -1395,14 +1634,27 @@ std::vector<JaCandidate> JaLattice::predict(std::string_view reading, std::strin
         const BfsNode bn = q[head++];
         if (bn.depth > 0) {
           const auto posts = dict_->postingsFor(bn.target, scratch);
-          size_t taken = 0;
+          size_t takenKata = 0;
+          size_t takenOther = 0;
           for (uint32_t eid : posts) {
-            if (taken >= 2) break;
+            if (kataActive ? (takenKata >= 2 && takenOther >= 2) : (takenOther >= 2)) break;
             const JaEntry &e = dict_->entry(eid);
             if (e.cost > 6800) break;  // postings are sorted ascending by cost
             std::string surf = dict_->entrySurface(eid, bn.readUtf8);
             if (surf.empty()) continue;
             if (store && store->isSuppressed(bn.readUtf8, surf)) continue;
+            const bool isKata = kataActive && isKatakanaText(surf);
+            if (kataActive) {
+              if (isKata) {
+                if (takenKata >= 2) continue;
+                ++takenKata;
+              } else {
+                if (takenOther >= 2) continue;
+                ++takenOther;
+              }
+            } else {
+              ++takenOther;
+            }
             JaCandidate c;
             c.text = std::move(surf);
             c.reading = bn.readUtf8;
@@ -1411,8 +1663,8 @@ std::vector<JaCandidate> JaLattice::predict(std::string_view reading, std::strin
             c.entryId = eid;
             c.lid = e.lid;
             c.rid = e.rid;
-            pool.push_back(std::move(c));
-            ++taken;
+            if (isKata) kataPool.push_back(std::move(c));
+            else pool.push_back(std::move(c));
           }
         }
         if (bn.depth < kMaxDepth && !(bn.target & kTrieLeafBit)) {
@@ -1425,6 +1677,33 @@ std::vector<JaCandidate> JaLattice::predict(std::string_view reading, std::strin
         }
       }
     }
+  }
+
+  if (kataActive) {
+    if (!hasExactKataInPool) {
+      JaCandidate exactCand;
+      exactCand.text = exactKata;
+      exactCand.reading = std::string(reading);
+      exactCand.cost = exactKataCostCap;
+      exactCand.lid = nounPos_;
+      exactCand.rid = nounPos_;
+      kataPool.push_back(std::move(exactCand));
+    }
+    std::stable_sort(kataPool.begin(), kataPool.end(), [&](const JaCandidate &a, const JaCandidate &b) {
+      if (a.cost != b.cost) return a.cost < b.cost;
+      const bool aExact = (a.text == exactKata);
+      const bool bExact = (b.text == exactKata);
+      if (aExact != bExact) return aExact;
+      return a.reading.size() < b.reading.size();
+    });
+    for (auto &c : kataPool) {
+      // Reserve the final slot for exactKata if somehow crowded out by maxCandidates completions.
+      if (!seen.contains(exactKata) && static_cast<int>(out.size()) + 1 >= maxCandidates && c.text != exactKata) {
+        continue;
+      }
+      pushUnique(std::move(c));
+    }
+    for (auto &c : nonKataUser) pushUnique(std::move(c));
   }
 
   std::sort(pool.begin(), pool.end(), [](const JaCandidate &a, const JaCandidate &b) { return a.cost < b.cost; });

@@ -59,16 +59,17 @@ class JaLattice {
 
   // Top-K full-sentence conversion paths WITH exact bunsetsu segmentation (used by withJapaneseModel PC rescoring).
   std::vector<ConversionResult> convertNBest(std::string_view reading, const JaStore *store, bool useHistory = true,
-                                             int kBest = 6) const;
+                                             int kBest = 6, bool katakanaMode = false) const;
 
   // Resizes segments[focusIdx] by deltaChars (-1 shrink, +1 expand), re-decoding the focused segment and tail.
   bool resizeSegment(std::vector<BunsetsuSegment> &segments, size_t focusIdx, int deltaChars,
-                     std::string_view fullReading, const JaStore *store, bool useHistory = true) const;
+                     std::string_view fullReading, const JaStore *store, bool useHistory = true,
+                     bool katakanaMode = false) const;
 
   // Populates full candidate list for a single segment (lattice N-best + history + mode transforms + single kanji + symbols).
   std::vector<JaCandidate> segmentCandidates(std::string_view segReading, std::string_view segRaw, uint16_t prevRid,
                                              uint16_t nextLid, const JaStore *store, bool useHistory,
-                                             int maxCandidates = 40) const;
+                                             int maxCandidates = 40, bool katakanaMode = false) const;
 
   // Full-sentence N-best paths (used by touch mixed conversion & Stage 2c/3 ja_lm rescoring).
   std::vector<JaCandidate> decodeNBest(std::string_view reading, const JaStore *store, bool useHistory,
@@ -76,7 +77,7 @@ class JaLattice {
 
   // Live suggestion / prefix completion (Composition state on PC & mixed conversion on touch).
   std::vector<JaCandidate> predict(std::string_view reading, std::string_view rawAscii, const JaStore *store,
-                                   bool useHistory, int maxCandidates = 12) const;
+                                   bool useHistory, int maxCandidates = 12, bool katakanaMode = false) const;
 
   // Zero-query next-word suggestions after committing prevSurface (mobile touch mode).
   std::vector<JaCandidate> nextWords(std::string_view prevSurface, uint16_t prevRid, const JaStore *store,
