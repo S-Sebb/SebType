@@ -3367,5 +3367,91 @@ TEST(ChinesePinyinModelTest, DominatedSentenceClonesDeferredBelowPrefixes) {
   EXPECT_NE(std::find(nc.begin(), nc.begin() + 5, "尼采玩笑"), nc.begin() + 5) << testing::PrintToString(nc);
   eng->setContext("");
 }
+
+// #773: Transposed pinyin typos for 黄焖 (huagnmen, haungmen) recover huang men cleanly without
+// collapsing to Pass 1 hua/ha single chars or demoting LM-generated 黄焖 via false misread guarding.
+TEST(ChinesePinyinModelTest, TransposedPinyinHuangmenSurfacesWordAndFirstSyllable) {
+  for (bool touch : {false, true}) {
+    const auto userDir = std::filesystem::temp_directory_path() /
+                         ("sebtype-zh-773-" + std::to_string(getpid()) + "-" + (touch ? "1" : "0"));
+    std::filesystem::remove_all(userDir);
+    std::filesystem::create_directories(userDir);
+
+    PinyinPaths pp{ZH_DICT, 0, 0, userDir.string(), touch};
+    auto base = makePinyin(pp);
+    ASSERT_TRUE(base->available());
+    Settings s;
+    s.pageSize = 6;
+    base->applySettings(s, true);
+    ChineseModelPaths zhPaths{ZH_MODEL, "", 1};
+    zhPaths.synchronous = true;
+    auto eng = withChineseModel(std::move(base), zhPaths, nullptr);
+    eng->applySettings(s, true);
+
+    auto query = [&](const std::string &ctx, const std::string &in, int max = 12) {
+      eng->clear();
+      eng->setContext(ctx, "", false);
+      for (char c : in) eng->key({static_cast<uint32_t>(c), 0, false});
+      std::vector<std::string> out;
+      for (const auto &c : eng->candidates(max)) out.push_back(c.text);
+      return std::pair{eng->preedit().text(), out};
+    };
+
+    for (const auto &[typed, wantPre] :
+         std::vector<std::pair<std::string, std::string>>{
+             {"huangmen", "huang men"}, {"huagnmen", "huagn men"}, {"haungmen", "haung men"}}) {
+      // Alone (empty context): 黄焖 AND first-syllable prefix 黄 both appear on page 1 (top 6),
+      // ahead of unaligned Pass 1 hua/ha single-char scraps.
+      const auto [preAlone, alone] = query("", typed);
+      EXPECT_EQ(preAlone, wantPre) << "touch=" << touch << " in=" << typed;
+      ASSERT_GE(alone.size(), 6u) << "touch=" << touch << " in=" << typed;
+      const auto p1End = alone.begin() + 6;
+      EXPECT_NE(std::find(alone.begin(), p1End, "黄焖"), p1End)
+          << "touch=" << touch << " in=" << typed << " " << testing::PrintToString(alone);
+      const auto huangIt = std::find(alone.begin(), p1End, "黄");
+      EXPECT_NE(huangIt, p1End) << "touch=" << touch << " in=" << typed << " " << testing::PrintToString(alone);
+      for (const char *scrap : {"话", "花", "画", "哈"}) {
+        const auto scrapIt = std::ranges::find(alone, scrap);
+        if (scrapIt != alone.end()) {
+          EXPECT_LT(huangIt, scrapIt) << "touch=" << touch << " in=" << typed << " scrap=" << scrap;
+        }
+      }
+
+      // With food context: 黄焖 ranks #1 on clean and both transposed inputs.
+      const auto [preCtx, withCtx] = query("我吃", typed);
+      EXPECT_EQ(preCtx, wantPre) << "touch=" << touch << " in=" << typed;
+      ASSERT_FALSE(withCtx.empty());
+      EXPECT_EQ(withCtx[0], "黄焖") << "touch=" << touch << " in=" << typed << " " << testing::PrintToString(withCtx);
+    }
+
+    // Ambiguous 4-letter slip/swap typos must NOT be over-canonicalized into the wrong reading.
+    EXPECT_EQ(query("", "zuhiou").second.at(0), "最后");
+    EXPECT_EQ(query("", "wanershiuji").second.at(0), "玩儿手机");
+    EXPECT_EQ(query("", "kauishi").second.at(0), "开始");
+
+    // Picking model-generated 黄焖 on huagnmen teaches it under canonical "huang men",
+    // so subsequent huangmen / haungmen recall 黄焖 at #1 even without context.
+    eng->clear();
+    eng->setContext("", "", false);
+    for (char c : std::string("huagnmen")) eng->key({static_cast<uint32_t>(c), 0, false});
+    const auto list = eng->candidates(6);
+    int hmIdx = -1;
+    for (size_t i = 0; i < list.size(); ++i) {
+      if (list[i].text == "黄焖") {
+        hmIdx = static_cast<int>(i);
+        break;
+      }
+    }
+    ASSERT_GE(hmIdx, 0);
+    eng->selectAt(hmIdx);
+    EXPECT_EQ(eng->takeCommit(), "黄焖");
+    EXPECT_EQ(query("", "huangmen").second.at(0), "黄焖");
+    EXPECT_EQ(query("", "haungmen").second.at(0), "黄焖");
+
+    eng.reset();
+    std::error_code ec;
+    std::filesystem::remove_all(userDir, ec);
+  }
+}
 #endif
 #endif

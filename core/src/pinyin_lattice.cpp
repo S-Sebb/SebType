@@ -768,6 +768,7 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
         size_t pos;
         uint32_t trieTarget;
         uint8_t depth;
+        uint8_t edits;
         float cost;
         float minSylUni;
         bool exactFull;
@@ -775,13 +776,17 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
         std::string code;
       };
       std::vector<UserFrame> ustack;
-      ustack.push_back({startPos, 0, 0, 0.0f, 0.0f, true, {}, {}});
+      ustack.push_back({startPos, 0, 0, 0, 0.0f, 0.0f, true, {}, {}});
       while (!ustack.empty()) {
         UserFrame uf = std::move(ustack.back());
         ustack.pop_back();
         if (uf.pos >= n || uf.depth >= 32) continue;
         for (const auto &sa : sylDag[uf.pos]) {
-          if (sa.kind != kArcExact && sa.kind != kArcFuzzy) continue;
+          if (sa.kind != kArcExact && sa.kind != kArcFuzzy &&
+              !(allowSlips && sa.kind == kArcSlip && uf.edits + sa.edits <= maxWordEdits)) {
+            continue;
+          }
+          const uint8_t nextEdits = static_cast<uint8_t>(uf.edits + sa.edits);
           const std::string_view sylTxt = dict_->syllableText(sa.sylId);
           std::string nextCode = uf.code.empty() ? std::string(sylTxt) : (uf.code + " " + std::string(sylTxt));
           if (!store->hasCodePrefix(nextCode)) continue;
@@ -834,11 +839,11 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
                       rankTie;
             }
             addArc(startPos, {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, dictWid, um.text, nextPre, nextCode,
-                              baseUni, uf.cost + sa.cost, bonus, nextDepth, 0, nextDepth > 1, um.learned, nextExact,
-                              false});
+                              baseUni, uf.cost + sa.cost, bonus, nextDepth, nextEdits, nextDepth > 1, um.learned,
+                              nextExact, false});
           }
           if (nextDepth < 32 && sa.nextPos < n) {
-            ustack.push_back({sa.nextPos, nextTrie, nextDepth, uf.cost + sa.cost, nextMinSylUni, nextExact,
+            ustack.push_back({sa.nextPos, nextTrie, nextDepth, nextEdits, uf.cost + sa.cost, nextMinSylUni, nextExact,
                               std::move(nextPre), std::move(nextCode)});
           }
         }
@@ -1299,9 +1304,11 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
   auto full = runViterbiNBest(activeInput, lattice1, kMaxFullBest, 0, false);
 
   // --- Pass 2: Slip lattice if Pass 1 looks suspect() ---
+  std::vector<std::vector<SylArc>> dag2;
+  std::vector<std::vector<WordArc>> lattice2;
   if (full.empty() || isSuspect(full[0], activeInput)) {
-    const auto dag2 = parseSyllables(activeInput, true);
-    const auto lattice2 = buildWordLattice(activeInput, dag2, store, true, 1);
+    dag2 = parseSyllables(activeInput, true);
+    lattice2 = buildWordLattice(activeInput, dag2, store, true, 1);
     auto corr = runViterbiNBest(activeInput, lattice2, 4, 2, true);
     if (!corr.empty()) {
       // Merge Pass 2 candidates ahead of fragmented Pass 1 candidates if higher scoring (never overriding exactFull)
@@ -1326,6 +1333,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       full = std::move(merged);
     }
   }
+  const bool pass2Won = !lattice2.empty() && !full.empty() && full[0].hasSlip;
 
   std::unordered_set<std::string> seen;
   auto pushUnique = [&](DecodedCandidate c) {
@@ -1353,15 +1361,25 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
   const std::string compact = stripQuotes(activeInput);
   const bool isCommonSingleSyl = isCommonExactSingleSyllable(dag1, start0, n);
 
-  // Collect all full-span single-word arcs from lattice1[start0] sorted by arc score.
+  // Collect all full-span single-word arcs from lattice1[start0] (plus Pass 2 slip full-span words when Pass 2 won).
   std::vector<const WordArc *> fullArcs;
   bool hasExactSingleWord = false;
+  bool hasSlipSingleWord = false;
   float bestSingleWordScore = -std::numeric_limits<float>::infinity();
   for (const auto &a : lattice1[start0]) {
     if (a.nextPos == n && !a.hasPassthrough) {
       fullArcs.push_back(&a);
       if (a.exactFull) hasExactSingleWord = true;
       bestSingleWordScore = std::max(bestSingleWordScore, a.unigram - kWordPenalty - a.extraCost + a.userBonus);
+    }
+  }
+  if (pass2Won) {
+    for (const auto &a : lattice2[start0]) {
+      if (a.nextPos == n && !a.hasPassthrough && a.edits > 0) {
+        fullArcs.push_back(&a);
+        hasSlipSingleWord = true;
+        bestSingleWordScore = std::max(bestSingleWordScore, a.unigram - kWordPenalty - a.extraCost + a.userBonus);
+      }
     }
   }
   std::stable_sort(fullArcs.begin(), fullArcs.end(), [](const WordArc *a, const WordArc *b) {
@@ -1374,40 +1392,50 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       uint32_t trieTarget;
       size_t pos;
       uint8_t depth;
+      uint8_t edits;
       float cost;
       bool exactFull;
       std::string preedit;
       std::string code;
     };
-    std::vector<DeepFrame> dstack;
-    dstack.push_back({0, start0, 0, 0.0f, true, {}, {}});
     std::vector<DecodedCandidate> deepFull;
-    while (!dstack.empty()) {
-      DeepFrame f = std::move(dstack.back());
-      dstack.pop_back();
-      if (f.pos == n && f.depth > 0) {
-        const auto posts = dict_->postingsFor(f.trieTarget);
-        for (uint32_t packed : posts) {
-          const uint32_t wid = postingWordId(packed);
-          const float eff = dict_->wordUnigram(wid) - postingReadingPenalty(packed) - f.cost;
-          deepFull.push_back({dict_->wordText(wid), {}, f.preedit, f.code, n, eff, false, false, f.exactFull, false,
-                              false});
+    auto walkDag = [&](const std::vector<std::vector<SylArc>> &dag, uint8_t maxEdits, bool requireSlip) {
+      std::vector<DeepFrame> dstack;
+      dstack.push_back({0, start0, 0, 0, 0.0f, true, {}, {}});
+      while (!dstack.empty()) {
+        DeepFrame f = std::move(dstack.back());
+        dstack.pop_back();
+        if (f.pos == n && f.depth > 0) {
+          if (requireSlip && f.edits == 0) continue;
+          const auto posts = dict_->postingsFor(f.trieTarget);
+          for (uint32_t packed : posts) {
+            const uint32_t wid = postingWordId(packed);
+            const float eff = dict_->wordUnigram(wid) - postingReadingPenalty(packed) - f.cost;
+            deepFull.push_back({dict_->wordText(wid), {}, f.preedit, f.code, n, eff, false, false, f.exactFull,
+                                f.edits > 0, false});
+          }
+          continue;
         }
-        continue;
+        if (f.pos >= n || f.depth >= kMaxWordSyls || (f.trieTarget & kTrieLeafBit)) continue;
+        for (const auto &sa : dag[f.pos]) {
+          if (sa.kind != kArcExact && sa.kind != kArcFuzzy &&
+              !(maxEdits > 0 && sa.kind == kArcSlip && f.edits + sa.edits <= maxEdits)) {
+            continue;
+          }
+          uint32_t nextTgt = 0;
+          if (!dict_->trieStep(f.trieTarget, sa.sylId, nextTgt)) continue;
+          const std::string_view rawSpan = activeInput.substr(sa.start, sa.end - sa.start);
+          const std::string_view sylTxt = dict_->syllableText(sa.sylId);
+          std::string nextPre = f.preedit.empty() ? std::string(rawSpan) : (f.preedit + " " + std::string(rawSpan));
+          std::string nextCode = f.code.empty() ? std::string(sylTxt) : (f.code + " " + std::string(sylTxt));
+          dstack.push_back({nextTgt, sa.nextPos, static_cast<uint8_t>(f.depth + 1),
+                            static_cast<uint8_t>(f.edits + sa.edits), f.cost + sa.cost,
+                            f.exactFull && (sa.kind == kArcExact), std::move(nextPre), std::move(nextCode)});
+        }
       }
-      if (f.pos >= n || f.depth >= kMaxWordSyls || (f.trieTarget & kTrieLeafBit)) continue;
-      for (const auto &sa : dag1[f.pos]) {
-        if (sa.kind != kArcExact && sa.kind != kArcFuzzy) continue;
-        uint32_t nextTgt = 0;
-        if (!dict_->trieStep(f.trieTarget, sa.sylId, nextTgt)) continue;
-        const std::string_view rawSpan = activeInput.substr(sa.start, sa.end - sa.start);
-        const std::string_view sylTxt = dict_->syllableText(sa.sylId);
-        std::string nextPre = f.preedit.empty() ? std::string(rawSpan) : (f.preedit + " " + std::string(rawSpan));
-        std::string nextCode = f.code.empty() ? std::string(sylTxt) : (f.code + " " + std::string(sylTxt));
-        dstack.push_back({nextTgt, sa.nextPos, static_cast<uint8_t>(f.depth + 1), f.cost + sa.cost,
-                          f.exactFull && (sa.kind == kArcExact), std::move(nextPre), std::move(nextCode)});
-      }
-    }
+    };
+    walkDag(dag1, 0, false);
+    if (pass2Won && !dag2.empty()) walkDag(dag2, 1, true);
     std::stable_sort(deepFull.begin(), deepFull.end(),
                      [](const DecodedCandidate &a, const DecodedCandidate &b) { return a.score > b.score; });
     return deepFull;
@@ -1445,13 +1473,14 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       const float eff = a->unigram - a->extraCost + a->userBonus;
       if (exactEmitted >= 4 || eff < kCommonSingleCharFloor) break;
       const size_t before = out.size();
-      pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, eff, a->learned, false, a->exactFull, false, false});
+      pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, eff, a->learned, false, a->exactFull, a->edits > 0,
+                  false});
       if (out.size() > before) ++exactEmitted;
     }
     // Follow with all remaining full-span arcs in natural score order (and any Pass 2 slip candidates).
     for (const WordArc *a : fullArcs) {
       pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
-                  false, a->exactFull, false, false});
+                  false, a->exactFull, a->edits > 0, false});
     }
     for (const auto &c : full) {
       if (!c.sentence) pushUnique(c);
@@ -1459,7 +1488,8 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
   } else {
     // Multi-syllable / abbreviation / partial-last input:
     // Avoid flooding page 1 with up to 10 synthetic multi-arc cartesian character combos (#760).
-    const bool pureSentence = !full.empty() && full[0].sentence && !hasExactSingleWord;
+    const bool hasFullSingleWord = hasExactSingleWord || hasSlipSingleWord;
+    const bool pureSentence = !full.empty() && full[0].sentence && !hasFullSingleWord;
     if (pureSentence) {
       // Multi-word sentence/phrase with no full-span dictionary word:
       // 4+ syllables keep 4 Viterbi sentences for chinese.cpp's kScored=4 window before interleaving prefixes;
@@ -1477,19 +1507,22 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
         for (const WordArc *a : fullArcs) {
           if (out.size() >= kHeadFullMultiWords) break;
           pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
-                      false, a->exactFull, false, false});
+                      false, a->exactFull, a->edits > 0, false});
         }
       }
     } else {
       // Real full-span word(s) exist (or Pass 2 slip fixes):
       // Emit up to kHeadFullMultiWords high-confidence real full-span words first, allowing at most 1
-      // competitive exact composed sentence rather than cartesian character combos.
+      // competitive composed sentence rather than cartesian character combos or fragmented Pass 1 garbage.
       bool emittedSynthetic = false;
       for (const auto &c : full) {
         if (out.size() >= kHeadFullMultiWords) break;
         if (c.sentence) {
           if (emittedSynthetic) continue;
-          if (hasExactSingleWord && (!c.exactFull || c.score < bestSingleWordScore - kSyntheticVsWordMargin)) continue;
+          if (hasFullSingleWord) {
+            const bool matchesMode = hasExactSingleWord ? c.exactFull : c.hasSlip;
+            if (!matchesMode || c.score < bestSingleWordScore - kSyntheticVsWordMargin) continue;
+          }
           emittedSynthetic = true;
         }
         pushUnique(c);
@@ -1498,13 +1531,13 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
         if (out.size() >= kHeadFullMultiWords) break;
         if (hasExactSingleWord && !a->exactFull) continue;
         pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
-                    false, a->exactFull, false, false});
+                    false, a->exactFull, a->edits > 0, false});
       }
       if (!hasExactSingleWord || fuzzyMask_ != 0) {
         for (const WordArc *a : fullArcs) {
           if (out.size() >= kHeadFullMultiWords) break;
           pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
-                      false, a->exactFull, false, false});
+                      false, a->exactFull, a->edits > 0, false});
         }
       }
     }
@@ -1512,10 +1545,14 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
 
   // Compute split-aligned prefix candidates once so common prefixes/single characters surface immediately
   // after high-confidence full-span words (never buried behind dozens of deepFull/deepAbbr tail words, #760).
+  // When Pass 2 slip decoding won (#773), include Pass 2 aligned prefix arcs matching out[0]'s slip reading
+  // so the slip-corrected first syllable (e.g. huagn/haung -> 黄/皇) surfaces ahead of unaligned Pass 1 scraps (hua/ha).
   // Always populate aligned/unaligned even on single syllables so Tier 4 preserves split prefixes in deep paging.
   std::vector<const WordArc *> aligned, unaligned;
+  std::string topFirstCanon;
   if (!out.empty()) {
     std::unordered_set<size_t> topEnds;
+    std::vector<std::pair<size_t, size_t>> preEndPairs;
     size_t curPos = start0;
     const std::string &topPre = out[0].preedit;
     for (size_t i = 0; i < topPre.size();) {
@@ -1524,15 +1561,62 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       while (i < topPre.size() && topPre[i] != ' ' && topPre[i] != '\'') ++i;
       if (i > s) {
         curPos += (i - s);
-        if (curPos < n) topEnds.insert(curPos);
+        const size_t rawEnd = curPos;
+        if (rawEnd < n) topEnds.insert(rawEnd);
         curPos = skipQuotes(activeInput, curPos);
         if (curPos < n) topEnds.insert(curPos);
+        preEndPairs.emplace_back(rawEnd, curPos);
       }
     }
+    std::unordered_map<size_t, std::string> endToCanonPrefix;
+    if (pass2Won && out[0].hasSlip && !out[0].canonicalCode.empty()) {
+      std::vector<std::string_view> codeToks;
+      const std::string_view code = out[0].canonicalCode;
+      for (size_t i = 0; i < code.size();) {
+        while (i < code.size() && code[i] == ' ') ++i;
+        const size_t s = i;
+        while (i < code.size() && code[i] != ' ') ++i;
+        if (i > s) codeToks.push_back(code.substr(s, i - s));
+      }
+      if (!codeToks.empty()) topFirstCanon.assign(codeToks[0]);
+      if (codeToks.size() == preEndPairs.size()) {
+        std::string accum;
+        for (size_t k = 0; k + 1 < codeToks.size(); ++k) {
+          if (!accum.empty()) accum += ' ';
+          accum.append(codeToks[k]);
+          if (preEndPairs[k].first < n) endToCanonPrefix[preEndPairs[k].first] = accum;
+          if (preEndPairs[k].second < n) endToCanonPrefix[preEndPairs[k].second] = accum;
+        }
+      }
+    }
+    auto expectedCanonFor = [&](const WordArc &a) -> const std::string * {
+      auto it = endToCanonPrefix.find(a.end);
+      if (it == endToCanonPrefix.end()) it = endToCanonPrefix.find(a.nextPos);
+      return it == endToCanonPrefix.end() ? nullptr : &it->second;
+    };
+    std::unordered_set<uint16_t> pass1AlignedEnds;
     for (const auto &a : lattice1[start0]) {
       if (a.nextPos >= n || a.hasPassthrough) continue;
-      if (topEnds.count(a.end) || topEnds.count(a.nextPos)) aligned.push_back(&a);
-      else unaligned.push_back(&a);
+      if (topEnds.count(a.end) || topEnds.count(a.nextPos)) {
+        if (const std::string *expected = expectedCanonFor(a); expected && a.canonicalCode != *expected) {
+          unaligned.push_back(&a);
+          continue;
+        }
+        aligned.push_back(&a);
+        pass1AlignedEnds.insert(a.end);
+      } else {
+        unaligned.push_back(&a);
+      }
+    }
+    if (pass2Won && !lattice2.empty() && out[0].hasSlip && !endToCanonPrefix.empty()) {
+      for (const auto &a : lattice2[start0]) {
+        if (a.nextPos >= n || a.hasPassthrough || a.edits == 0) continue;
+        if (!topEnds.count(a.end) && !topEnds.count(a.nextPos)) continue;
+        if (pass1AlignedEnds.count(a.end)) continue;
+        const std::string *expected = expectedCanonFor(a);
+        if (!expected || a.canonicalCode != *expected) continue;
+        aligned.push_back(&a);
+      }
     }
     auto byLenScore = [](const WordArc *a, const WordArc *b) {
       if (a->end != b->end) return a->end > b->end;
@@ -1552,7 +1636,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
         if (a->sylCount > 1 && multiAdded >= multiCap) continue;
         const size_t before = out.size();
         pushUnique({a->text, {}, a->preedit, a->canonicalCode, a->nextPos, a->unigram - a->extraCost + a->userBonus,
-                    a->learned, false, a->exactFull, false, false});
+                    a->learned, false, a->exactFull, a->edits > 0, false});
         if (out.size() > before) {
           ++totalAdded;
           if (a->sylCount > 1) ++multiAdded;
@@ -1567,7 +1651,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     for (const WordArc *a : fullArcs) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
       pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
-                  false, a->exactFull, false, false});
+                  false, a->exactFull, a->edits > 0, false});
     }
     for (const auto &c : ensureDeepFull()) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
@@ -1645,9 +1729,10 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     for (const WordArc *a : aligned) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
       pushUnique({a->text, {}, a->preedit, a->canonicalCode, a->nextPos, a->unigram - a->extraCost + a->userBonus,
-                  a->learned, false, a->exactFull, false, false});
+                  a->learned, false, a->exactFull, a->edits > 0, false});
     }
     std::vector<DecodedCandidate> deepFirstSyl;
+    float deepFirstFloor = kCommonSingleCharFloor;
     if (!out.empty() && !isCommonSingleSyl && static_cast<int>(out.size()) < maxCandidates) {
       const std::string &topPre = out[0].preedit;
       size_t s = 0;
@@ -1671,6 +1756,26 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
                                     sa.kind == kArcExact, false, false});
           }
         }
+        if (deepFirstSyl.empty() && pass2Won && !dag2.empty() && out[0].hasSlip && !topFirstCanon.empty()) {
+          float minSlipCost = std::numeric_limits<float>::infinity();
+          for (const auto &sa : dag2[start0]) {
+            if (sa.kind != kArcSlip || sa.end != firstEnd || sa.nextPos >= n) continue;
+            const std::string_view sylTxt = dict_->syllableText(sa.sylId);
+            if (sylTxt != topFirstCanon) continue;
+            uint32_t tgt = 0;
+            if (!dict_->trieStep(0, sa.sylId, tgt)) continue;
+            minSlipCost = std::min(minSlipCost, sa.cost);
+            const std::string rawSpan(activeInput.substr(sa.start, sa.end - sa.start));
+            const auto posts = dict_->postingsFor(tgt);
+            for (uint32_t packed : posts) {
+              const uint32_t wid = postingWordId(packed);
+              const float eff = dict_->wordUnigram(wid) - postingReadingPenalty(packed) - sa.cost;
+              deepFirstSyl.push_back({dict_->wordText(wid), {}, rawSpan, std::string(sylTxt), sa.nextPos, eff, false,
+                                      false, false, true, false});
+            }
+          }
+          if (std::isfinite(minSlipCost)) deepFirstFloor = kCommonSingleCharFloor - minSlipCost;
+        }
         std::stable_sort(deepFirstSyl.begin(), deepFirstSyl.end(),
                          [](const DecodedCandidate &a, const DecodedCandidate &b) { return a.score > b.score; });
       }
@@ -1678,7 +1783,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     size_t deepFirstIdx = 0;
     size_t deepFirstAdded = 0;
     for (; deepFirstIdx < deepFirstSyl.size() && deepFirstAdded < 16 &&
-           deepFirstSyl[deepFirstIdx].score >= kCommonSingleCharFloor;
+           deepFirstSyl[deepFirstIdx].score >= deepFirstFloor;
          ++deepFirstIdx) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
       const size_t before = out.size();
