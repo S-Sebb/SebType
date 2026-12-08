@@ -2041,6 +2041,48 @@ TEST(PinyinLatticeTest, RealDictLearnedPrefixAndSingleCharSurfacing) {
   // Deep paging still preserves deferred multi-syllable composed alternatives (e.g. nihaoma -> 你好嘛).
   auto nihaoma = lattice.decode("nihaoma", nullptr, 40, false);
   EXPECT_TRUE(std::ranges::any_of(nihaoma, [](const DecodedCandidate &c) { return c.text == "你好嘛"; }));
+
+  // Exact multi-syllable words and strong partial-last words on inputs that also parse as a single syllable
+  // (xian -> 西安, huan -> 华南, tian -> 提案, yuan -> 预案) must stay near the top in their natural score order.
+  auto rankOf = [&](std::string_view in, std::string_view target, int limit) -> int {
+    auto list = lattice.decode(in, nullptr, limit, false);
+    for (int i = 0; i < static_cast<int>(list.size()); ++i) {
+      if (list[i].text == target) return i;
+    }
+    return -1;
+  };
+  const int xiAnRank = rankOf("xian", "西安", 20);
+  EXPECT_GE(xiAnRank, 0);
+  EXPECT_LE(xiAnRank, 10);
+
+  const int huaNanRank = rankOf("huan", "华南", 20);
+  EXPECT_GE(huaNanRank, 0);
+  EXPECT_LE(huaNanRank, 8);
+
+  const int tiAnRank = rankOf("tian", "提案", 20);
+  EXPECT_GE(tiAnRank, 0);
+  EXPECT_LE(tiAnRank, 8);
+
+  const int yuAnRank = rankOf("yuan", "预案", 20);
+  EXPECT_GE(yuAnRank, 0);
+  EXPECT_LE(yuAnRank, 15);
+
+  // Learned single-char/fragment entries ("糊", "啊", "哈", "哦", "啊哈") must NOT fracture "huahaole"
+  // into 5 syllables "hu a ha o le" ("糊啊哈哦了").
+  UserStore huaStore;
+  huaStore.init("", &dict);
+  huaStore.learn("hu", "糊", true);
+  huaStore.learn("a", "啊", true);
+  huaStore.learn("ha", "哈", true);
+  huaStore.learn("o", "哦", true);
+  huaStore.learn("a ha", "啊哈", true);
+  auto huahaole = lattice.decode("huahaole", &huaStore, 12, false);
+  ASSERT_GE(huahaole.size(), 5u);
+  EXPECT_EQ(huahaole[0].preedit, "hua hao le");
+  for (const auto &c : huahaole) {
+    EXPECT_NE(c.preedit, "hu a ha o le");
+    EXPECT_NE(c.text, "糊啊哈哦了");
+  }
 }
 
 // --- 9-key (T9 / 九宫格) Pinyin Engine & Syllable-Prefix Sidebar Tests (#739) ---
@@ -2640,6 +2682,24 @@ TEST(PinyinNineKeyTest, RealDictSmokeAndLongLatency) {
   engine->learn("wo men", "我们");
   EXPECT_EQ(top1("966"), "我们");
   EXPECT_EQ(top1("9663"), "我们");
+
+  // Sub-span learned prefix calibration in 9-key lattice (#759):
+  // learning "shen -> 身" still pins "身" at rank 0 for full-span 7436, but must NOT poison 743654 ("shenji")
+  // ahead of real full-span words like "审计"/"神级"/"神迹".
+  engine->learn("shen", "身");
+  auto c7436 = engine->tryTyping("7436", 6, Field::Text);
+  ASSERT_FALSE(c7436.empty());
+  EXPECT_EQ(c7436[0].text, "身");
+  EXPECT_TRUE(c7436[0].learned);
+
+  auto c743654 = engine->tryTyping("743654", 8, Field::Text);
+  ASSERT_GE(c743654.size(), 3u);
+  EXPECT_EQ(c743654[0].text, "审计");
+  for (size_t i = 0; i < 3; ++i) {
+    EXPECT_NE(c743654[i].text, "身及");
+    EXPECT_NE(c743654[i].text, "身即");
+    EXPECT_NE(c743654[i].text, "身级");
+  }
 
   // Latency bound on long 24-digit sentence and 26-digit adversarial input
   PinyinDict dict;

@@ -37,7 +37,7 @@ constexpr int kMaxMultiPostings = 8;
 constexpr int kMaxFullBest = 10;
 constexpr size_t kHeadFullMultiWords = 6;
 constexpr size_t kHeadAlignedPrefixes = 8;
-constexpr float kCommonSingleCharFloor = -16.0f;
+constexpr float kCommonSingleCharFloor = -15.0f;
 constexpr float kSyntheticVsWordMargin = 2.8f;
 constexpr int kNineKeySinglePostings = 8;
 constexpr int kNineKeyMultiPostings = 6;
@@ -625,14 +625,7 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
   }
 
   const std::string compact = stripQuotes(input);
-  bool isCommonSingleSyl = false;
-  for (const auto &sa : sylDag[start0]) {
-    if (sa.kind == kArcExact && sa.nextPos == n && sa.sylId < sylBestUnigram_.size() &&
-        sylBestUnigram_[sa.sylId] > -12.0f) {
-      isCommonSingleSyl = true;
-      break;
-    }
-  }
+  const bool isCommonSingleSyl = isCommonExactSingleSyllable(sylDag, start0, n);
 
   // Helper to append a word arc avoiding exact duplicates at same (start, end, text)
   auto addArc = [&](size_t pos, WordArc arc) {
@@ -1247,6 +1240,18 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
   return results;
 }
 
+bool PinyinLattice::isCommonExactSingleSyllable(const std::vector<std::vector<SylArc>> &dag, size_t start0,
+                                                size_t n) const {
+  if (start0 >= dag.size()) return false;
+  for (const auto &sa : dag[start0]) {
+    if (sa.kind == kArcExact && sa.nextPos == n && sa.sylId < sylBestUnigram_.size() &&
+        sylBestUnigram_[sa.sylId] > -12.0f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool PinyinLattice::isSuspect(const DecodedCandidate &top, std::string_view /*input*/) {
   if (top.hasPassthrough) return true;
   // Check for orphan non-final single-letter initial mixed with full syllables (sebtype_typo.lua:144)
@@ -1336,14 +1341,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
   }
 
   const std::string compact = stripQuotes(activeInput);
-  bool isCommonSingleSyl = false;
-  for (const auto &sa : dag1[start0]) {
-    if (sa.kind == kArcExact && sa.nextPos == n && sa.sylId < sylBestUnigram_.size() &&
-        sylBestUnigram_[sa.sylId] > -12.0f) {
-      isCommonSingleSyl = true;
-      break;
-    }
-  }
+  const bool isCommonSingleSyl = isCommonExactSingleSyllable(dag1, start0, n);
 
   // Collect all full-span single-word arcs from lattice1[start0] sorted by arc score.
   std::vector<const WordArc *> fullArcs;
@@ -1426,31 +1424,21 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
   };
 
   if (isCommonSingleSyl) {
-    // On a common exact single syllable (e.g. "de", "ang"), emit common single-character readings first
+    // On a common exact single syllable (e.g. "de", "ang"), surface up to 4 common exact readings first
     // so multi-char abbreviations ("第二"/"点儿") and partial-last compounds ("安国"/"鞍钢") never cut
-    // ahead of everyday single characters like "地" or "肮".
-    size_t singleEmitted = 0;
+    // ahead of everyday single characters like "地" or "肮", then emit the rest of fullArcs in pure score
+    // order so exact multi-syllable words ("西安", "提案", "预案") and strong partial-last words ("华南",
+    // "戛纳") keep their natural ranks instead of being buried behind rare characters.
+    size_t exactEmitted = 0;
     for (const WordArc *a : fullArcs) {
-      if (a->isWord) continue;
+      if (!a->exactFull) continue;
       const float eff = a->unigram - a->extraCost + a->userBonus;
-      if (singleEmitted < 8 || eff >= kCommonSingleCharFloor) {
-        const size_t before = out.size();
-        pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, eff, a->learned, false, a->exactFull, false, false});
-        if (out.size() > before) ++singleEmitted;
-      }
+      if (exactEmitted >= 4 || eff < kCommonSingleCharFloor) break;
+      const size_t before = out.size();
+      pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, eff, a->learned, false, a->exactFull, false, false});
+      if (out.size() > before) ++exactEmitted;
     }
-    if (static_cast<int>(out.size()) < maxCandidates) {
-      for (const auto &c : ensureDeepFull()) {
-        if (static_cast<int>(out.size()) >= maxCandidates) break;
-        if (c.preedit.find(' ') != std::string::npos || c.preedit.find('\'') != std::string::npos) continue;
-        if (singleEmitted < 8 || c.score >= kCommonSingleCharFloor) {
-          const size_t before = out.size();
-          pushUnique(c);
-          if (out.size() > before) ++singleEmitted;
-        }
-      }
-    }
-    // Follow with multi-char abbreviation/partial-last arcs (and any Pass 2 slip candidates).
+    // Follow with all remaining full-span arcs in natural score order (and any Pass 2 slip candidates).
     for (const WordArc *a : fullArcs) {
       pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
                   false, a->exactFull, false, false});

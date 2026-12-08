@@ -3105,4 +3105,29 @@ TEST_F(ChineseTest, PartialPrefixWithSameHanCountNeverTriggersWholeWordGuard) {
     EXPECT_FALSE(g.misread) << "partial prefix 比奥 enabled misread guard for " << g.text;
   }
 }
+
+// #759: Reading preedit() while a newer model result is ready must be strictly read-only: it must NOT
+// call list(), mutate shown_, or alter what a subsequent selectAt() commits against the held list.
+TEST_F(ChineseTest, PreeditDoesNotMutateHeldListOrAlterPick) {
+  start();
+  zh->setContext("", "", false);
+  typeAndWait("ni");
+  const auto shownBefore = list();
+  ASSERT_FALSE(shownBefore.empty());
+  ASSERT_EQ(shownBefore[0], "你");
+
+  // Type "hao" to compose "nihao" and wait for the model to finish WITHOUT fetching a new candidate list.
+  const int before = readyCount();
+  type("hao");
+  ASSERT_TRUE(ready(before));
+
+  // Reading preedit() must not replace shown_ ("你") with "你好".
+  const Preedit p = zh->preedit();
+  EXPECT_EQ(p.text(), "ni hao");
+
+  // Picking index 0 still acts on the held candidate ("你"), NOT the unshown "你好".
+  zh->selectAt(0);
+  EXPECT_EQ(zh->takeCommit(), "");
+  EXPECT_TRUE(zh->composing());
+}
 #endif

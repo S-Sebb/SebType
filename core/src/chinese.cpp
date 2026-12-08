@@ -436,17 +436,28 @@ class Chinese final : public Engine {
 
   Preedit preedit() override {
     if (rime_->composing()) {
-      if (shownRev_ != rev_ || shownResult_ != results_) {
-        bool readyNow = false;
-        {
-          std::lock_guard g(mutex_);
-          readyNow = (resultRev_ == rev_);
-        }
-        if (readyNow) list(std::max(rime_->pageSize(), 1) + 1, false);
-      }
       if (modelShown_ && shownRev_ == rev_ && !shown_.empty()) {
         if (shown_[0].rime >= 0) return rime_->preeditFor(shown_[0].rime);
         if (!shown_[0].simplified.empty()) return preeditForModelText(shown_[0].simplified);
+      }
+      // Hosts like Android/Windows read preedit() right before candidates()/page() once ready() fires:
+      // inspect the ready model top candidate strictly read-only without mutating shown_ or breaking list hold.
+      int topRime = -1;
+      std::string topSimplified;
+      bool hasReadyTop = false;
+      {
+        std::lock_guard g(mutex_);
+        if (resultRev_ == rev_ && !result_.empty() && !result_[0].misread) {
+          hasReadyTop = true;
+          topRime = result_[0].rime;
+          topSimplified = result_[0].simplified;
+        }
+      }
+      if (hasReadyTop) {
+        const auto firstRime = rime_->candidates(1);
+        if (!firstRime.empty() && firstRime[0].learned) return rime_->preeditFor(0);
+        if (topRime >= 0) return rime_->preeditFor(topRime);
+        if (!topSimplified.empty()) return preeditForModelText(topSimplified);
       }
     }
     return rime_->preedit();
