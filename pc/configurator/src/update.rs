@@ -506,13 +506,6 @@ pub fn format_download_progress(downloaded: u64, total: u64) -> (f32, String) {
     (frac, format!("{pct}% · {:.1} / {:.1} MB", mb(clamped), mb(total)))
 }
 
-/// Downloads the assets into dir: each only from the release's download address, whole (the size
-/// GitHub gives) and with the release's SHA-256.
-#[cfg(test)]
-pub fn download(assets: &[Asset], dir: &Path) -> Result<Vec<Download>, String> {
-    download_with_progress(assets, dir, |_, _| {})
-}
-
 /// Downloads the assets into dir while reporting `(downloaded_bytes, total_bytes)` progress (#766).
 /// Preserves every integrity check: host prefix, exact byte size, and SHA-256.
 pub fn download_with_progress(
@@ -602,7 +595,7 @@ pub fn download_with_progress(
         if !status.success() {
             let _ = fs::remove_file(&part);
             return Err(if stderr_text.is_empty() {
-                format!("curl exited with {status}")
+                format!("the download exited with {status}")
             } else {
                 stderr_text
             });
@@ -643,7 +636,8 @@ pub fn now() -> i64 {
 
 /// Whether opening About should trigger a silent background check against GitHub (#765).
 pub fn should_auto_refresh(u: &Update, current_time: i64) -> bool {
-    u.checked <= 0 || current_time < u.checked || current_time - u.checked >= AUTO_REFRESH_SECS
+    u.auto
+        && (u.checked <= 0 || current_time < u.checked || current_time - u.checked >= AUTO_REFRESH_SECS)
 }
 
 /// Applies a fresh GitHub check result to cached `Update` metadata in place (#765).
@@ -676,12 +670,18 @@ pub fn check_and_save() -> Result<Option<String>, String> {
     Ok(found.map(|a| a.version))
 }
 
-/// Waits for `update-user.ps1` to report `"approved"`, `"cancelled"`, or `"error: ..."` on stdout
-/// while draining stderr so errors are never discarded and Configurator never wedges on `Installing…` (#768).
+/// Waits for `update-user.ps1` to finish pre-UAC steps and report `"approved"`, `"cancelled"`, or
+/// `"error: ..."` on stdout while draining stderr so errors are never discarded and Configurator
+/// never wedges on `Installing…` (#768).
+///
+/// `pre_uac_timeout` bounds only the phase before `update-user.ps1` prints `"elevating"` (stopping
+/// the server and `setup.ps1 -User -Save`). Once `"elevating"` arrives, UAC is on screen and we
+/// wait for its outcome without killing the helper mid-elevation so an approved installer can never
+/// race with retry/cleanup.
 #[cfg(any(windows, test))]
 pub fn await_approval(
     child: &mut std::process::Child,
-    timeout: Duration,
+    pre_uac_timeout: Duration,
 ) -> io::Result<()> {
     use std::io::BufRead;
     use std::sync::{mpsc, Arc, Mutex};
@@ -730,8 +730,11 @@ pub fn await_approval(
                 }
                 Ok(_) => {
                     let trimmed = line.trim();
-                    if !trimmed.is_empty() {
-                        let _ = tx.send(Ok(Some(trimmed.to_string())));
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let done = trimmed != "elevating";
+                    if tx.send(Ok(Some(trimmed.to_string()))).is_err() || done {
                         return;
                     }
                 }
@@ -774,19 +777,45 @@ pub fn await_approval(
             .unwrap_or_default()
     };
 
-    match rx.recv_timeout(timeout) {
-        Ok(Ok(Some(ref l))) if l == "approved" => {
+    // Phase 1: pre-UAC steps are bounded by `pre_uac_timeout`.
+    let first = match rx.recv_timeout(pre_uac_timeout) {
+        Ok(msg) => msg,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let _ = reap(child, true);
+            let err_out = collect_stderr();
+            let base = "the update timed out before the administrator prompt";
+            let msg = if err_out.is_empty() {
+                base.to_string()
+            } else {
+                format!("{base}: {err_out}")
+            };
+            return Err(io::Error::other(msg));
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => Ok(None),
+    };
+
+    // Phase 2: once `"elevating"` arrives, wait for the UAC decision without killing the helper.
+    let outcome = match first {
+        Ok(Some(ref l)) if l == "elevating" => match rx.recv() {
+            Ok(msg) => msg,
+            Err(_) => Ok(None),
+        },
+        other => other,
+    };
+
+    match outcome {
+        Ok(Some(ref l)) if l == "approved" => {
             // Do not wait for child exit or stderr EOF: update-user.ps1 keeps running Setup
             // after this window closes so Setup can replace sebtype-configurator.exe.
             Ok(())
         }
-        Ok(Ok(Some(ref l))) if l == "cancelled" => {
+        Ok(Some(ref l)) if l == "cancelled" => {
             let _ = reap(child, false);
             Err(io::Error::other(
                 "not allowed: the admin prompt was cancelled",
             ))
         }
-        Ok(Ok(Some(l))) => {
+        Ok(Some(l)) => {
             let status = reap(child, false);
             let err_out = collect_stderr();
             let msg = if let Some(reason) = l.strip_prefix("error: ") {
@@ -803,7 +832,7 @@ pub fn await_approval(
             };
             Err(io::Error::other(full))
         }
-        Ok(Ok(None)) => {
+        Ok(None) => {
             let status = reap(child, false);
             let err_out = collect_stderr();
             let msg = if !err_out.is_empty() {
@@ -815,7 +844,7 @@ pub fn await_approval(
             };
             Err(io::Error::other(msg))
         }
-        Ok(Err(e)) => {
+        Err(e) => {
             let _ = reap(child, true);
             let err_out = collect_stderr();
             if err_out.is_empty() {
@@ -823,29 +852,6 @@ pub fn await_approval(
             } else {
                 Err(io::Error::other(format!("{e}: {err_out}")))
             }
-        }
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            let _ = reap(child, true);
-            let err_out = collect_stderr();
-            let base = "the update timed out waiting for administrator approval";
-            let msg = if err_out.is_empty() {
-                base.to_string()
-            } else {
-                format!("{base}: {err_out}")
-            };
-            Err(io::Error::other(msg))
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            let status = reap(child, false);
-            let err_out = collect_stderr();
-            let msg = if !err_out.is_empty() {
-                format!("the update didn't start: {err_out}")
-            } else if let Some(s) = status {
-                format!("the update didn't start ({s})")
-            } else {
-                "the update didn't start".to_string()
-            };
-            Err(io::Error::other(msg))
         }
     }
 }
@@ -1033,27 +1039,34 @@ mod tests {
             digest: Some(format!("sha256:{sha}")),
         };
         let here = format!("http://127.0.0.1:{port}/SebType-setup-0.2.0.exe");
-        let got = download(&[at(5, here.clone(), HELLO)], &dir).unwrap();
+        let got = download_with_progress(&[at(5, here.clone(), HELLO)], &dir, |_, _| {}).unwrap();
         assert_eq!(fs::read(&got[0].0).unwrap(), b"hello");
         assert_eq!(got[0].1, HELLO);
         fs::remove_file(&got[0].0).unwrap();
-        assert!(download(&[at(6, here.clone(), HELLO)], &dir)
-            .unwrap_err()
-            .contains("5 bytes, not 6"));
+        assert!(
+            download_with_progress(&[at(6, here.clone(), HELLO)], &dir, |_, _| {})
+                .unwrap_err()
+                .contains("5 bytes, not 6")
+        );
         let other = "0".repeat(64);
-        assert!(download(&[at(5, here.clone(), &other)], &dir)
-            .unwrap_err()
-            .contains("SHA-256 isn't the release's"));
+        assert!(
+            download_with_progress(&[at(5, here.clone(), &other)], &dir, |_, _| {})
+                .unwrap_err()
+                .contains("SHA-256 isn't the release's")
+        );
         let mut none = at(5, here, HELLO);
         none.digest = None;
-        assert!(download(&[none], &dir).unwrap_err().contains("no SHA-256"));
-        assert!(download(
+        assert!(download_with_progress(&[none], &dir, |_, _| {})
+            .unwrap_err()
+            .contains("no SHA-256"));
+        assert!(download_with_progress(
             &[at(
                 5,
                 "https://example.com/SebType-setup-0.2.0.exe".into(),
                 HELLO
             )],
-            &dir
+            &dir,
+            |_, _| {}
         )
         .is_err());
         assert!(fs::read_dir(&dir).unwrap().next().is_none(), "nothing kept");
@@ -1344,6 +1357,7 @@ mod tests {
         assert!(should_auto_refresh(&u, 1060));
         assert!(should_auto_refresh(&u, 500)); // clock moved backwards
         assert!(should_auto_refresh(&Update::default(), 1000));
+        assert!(!should_auto_refresh(&Update { auto: false, ..u.clone() }, 2000));
 
         let fresh = Available {
             version: "0.4.1".into(),
@@ -1383,8 +1397,14 @@ mod tests {
         let _ = ok_child.kill();
         let _ = ok_child.wait();
 
-        // Cancelled reports the standard message.
-        let mut cancel_child = spawn("printf 'cancelled\\n'; exit 2");
+        // Two-phase elevating -> approved succeeds even if the user answers UAC after pre_uac_timeout.
+        let mut uac_child = spawn("printf 'elevating\\n'; sleep 0.35; printf 'approved\\n'; sleep 5");
+        await_approval(&mut uac_child, Duration::from_millis(150)).unwrap();
+        let _ = uac_child.kill();
+        let _ = uac_child.wait();
+
+        // Cancelled after elevating reports the standard message.
+        let mut cancel_child = spawn("printf 'elevating\\ncancelled\\n'; exit 2");
         let e = await_approval(&mut cancel_child, Duration::from_secs(3)).unwrap_err();
         assert!(e.to_string().contains("cancelled"), "{e}");
 
@@ -1393,10 +1413,10 @@ mod tests {
         let e = await_approval(&mut err_child, Duration::from_secs(3)).unwrap_err();
         assert!(e.to_string().contains("powershell parse boom"), "{e}");
 
-        // Hung helper times out and kills the child instead of wedging forever.
-        let mut hung_child = spawn("printf 'waiting for uac\\n' >&2; sleep 30");
+        // Hung pre-UAC helper times out and kills the child instead of wedging forever.
+        let mut hung_child = spawn("printf 'stuck in pre-uac\\n' >&2; sleep 30");
         let e = await_approval(&mut hung_child, Duration::from_millis(200)).unwrap_err();
         assert!(e.to_string().contains("timed out"), "{e}");
-        assert!(e.to_string().contains("waiting for uac"), "{e}");
+        assert!(e.to_string().contains("stuck in pre-uac"), "{e}");
     }
 }

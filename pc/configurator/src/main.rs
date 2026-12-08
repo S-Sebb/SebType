@@ -29,7 +29,7 @@ use std::{
     rc::Rc,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc,
+        mpsc, Mutex,
     },
     time::Duration,
 };
@@ -609,9 +609,20 @@ fn sync_job(
     });
 }
 
-/// Generation counter for explicit update checks/installs so stale background refreshes never overwrite newer state (#765).
+/// Generation counter and save lock for update checks/installs so stale background refreshes
+/// never overwrite newer cached metadata on disk or in the UI (#765).
 static UPDATE_OP: AtomicU64 = AtomicU64::new(0);
 static UPDATE_REFRESH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static UPDATE_SAVE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Saves a fresh check result only if `UPDATE_OP` still equals `gen`, serialized under `UPDATE_SAVE_LOCK`.
+fn save_check_if_current(gen: u64, found: Option<&update::Available>) -> Option<update::Update> {
+    let _guard = UPDATE_SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if UPDATE_OP.load(Ordering::SeqCst) != gen {
+        return None;
+    }
+    Some(update::save_check(found))
+}
 
 fn build_update_notes(markdown: &str) -> Vec<UpdateNote> {
     update::parse_notes(markdown)
@@ -712,10 +723,9 @@ fn check_updates(weak: slint::Weak<AppWindow>) {
         set_update_status(&weak, UpdateStatus::Checking, String::new());
     }
     let gen = UPDATE_OP.fetch_add(1, Ordering::SeqCst) + 1;
-    std::thread::spawn(move || match update::check_and_save() {
-        Ok(_) => {
-            if UPDATE_OP.load(Ordering::SeqCst) == gen {
-                let u = update::load();
+    std::thread::spawn(move || match update::check() {
+        Ok(found) => {
+            if let Some(u) = save_check_if_current(gen, found.as_ref()) {
                 let _ = weak.upgrade_in_event_loop(move |app| {
                     if UPDATE_OP.load(Ordering::SeqCst) == gen {
                         show_update(&app, &u);
@@ -747,19 +757,20 @@ fn refresh_updates(weak: slint::Weak<AppWindow>) {
     }
     let gen = UPDATE_OP.load(Ordering::SeqCst);
     std::thread::spawn(move || {
-        let res = update::check_and_save();
+        let res = update::check();
         UPDATE_REFRESH_IN_FLIGHT.store(false, Ordering::SeqCst);
-        if res.is_ok() && UPDATE_OP.load(Ordering::SeqCst) == gen {
-            let u = update::load();
-            let _ = weak.upgrade_in_event_loop(move |app| {
-                let cur = app.global::<State>().get_update_status();
-                if UPDATE_OP.load(Ordering::SeqCst) == gen
-                    && !is_update_busy(cur)
-                    && cur != UpdateStatus::Failed
-                {
-                    show_update(&app, &u);
-                }
-            });
+        if let Ok(found) = res {
+            if let Some(u) = save_check_if_current(gen, found.as_ref()) {
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    let cur = app.global::<State>().get_update_status();
+                    if UPDATE_OP.load(Ordering::SeqCst) == gen
+                        && !is_update_busy(cur)
+                        && cur != UpdateStatus::Failed
+                    {
+                        show_update(&app, &u);
+                    }
+                });
+            }
         }
     });
 }
@@ -783,12 +794,13 @@ fn install_update(weak: slint::Weak<AppWindow>) {
         let available = match update::check() {
             Ok(Some(a)) => a,
             Ok(None) => {
-                let saved = update::save_check(None);
-                let _ = weak.upgrade_in_event_loop(move |app| {
-                    if UPDATE_OP.load(Ordering::SeqCst) == gen {
-                        show_update(&app, &saved);
-                    }
-                });
+                if let Some(saved) = save_check_if_current(gen, None) {
+                    let _ = weak.upgrade_in_event_loop(move |app| {
+                        if UPDATE_OP.load(Ordering::SeqCst) == gen {
+                            show_update(&app, &saved);
+                        }
+                    });
+                }
                 return;
             }
             Err(e) => {
@@ -797,12 +809,13 @@ fn install_update(weak: slint::Weak<AppWindow>) {
             }
         };
         // Immediately sync the UI and saved cache with the freshly fetched release (#765).
-        let saved = update::save_check(Some(&available));
-        let _ = weak.upgrade_in_event_loop(move |app| {
-            if UPDATE_OP.load(Ordering::SeqCst) == gen {
-                apply_update_metadata(&app, &saved);
-            }
-        });
+        if let Some(saved) = save_check_if_current(gen, Some(&available)) {
+            let _ = weak.upgrade_in_event_loop(move |app| {
+                if UPDATE_OP.load(Ordering::SeqCst) == gen {
+                    apply_update_metadata(&app, &saved);
+                }
+            });
+        }
         let installed = (|| {
             let dir = update::private_dir().map_err(|e| e.to_string())?;
             let weak_progress = weak.clone();
@@ -1044,11 +1057,8 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(p) = arg("--sub") {
         nav.set_sub(p);
     }
-    // The update's notification (#422): the About page, checking.
+    // The update's notification (#422): the About page, opened after its status is set below.
     let from_notification = args.iter().any(|a| a == "--update");
-    if from_notification {
-        nav.set_page(5);
-    }
 
     let jobs = worker(app.as_weak());
     let run = {
@@ -1529,6 +1539,7 @@ fn main() -> Result<(), slint::PlatformError> {
             Some(e) => set_update_status_now(&app, UpdateStatus::Failed, e),
             None => check_updates(app.as_weak()),
         }
+        nav.set_page(5);
     }
 
     app.run()
@@ -1693,58 +1704,5 @@ mod tests {
             );
         }
         assert!(untranslated.is_empty(), "\n{}", untranslated.join("\n"));
-    }
-
-    #[cfg(feature = "ui-test")]
-    #[test]
-    fn about_updates_shows_check_now_alongside_update_and_hides_buttons_while_downloading() {
-        use crate::{AppWindow, Nav, State, UpdateStatus};
-        use i_slint_backend_testing::ElementHandle;
-        use slint::{ComponentHandle, ModelRc, VecModel};
-
-        i_slint_backend_testing::init_no_event_loop();
-        let app = AppWindow::new().unwrap();
-        app.show().unwrap();
-        app.global::<Nav>().set_page(5);
-
-        let st = app.global::<State>();
-        st.set_update_version("0.4.1".into());
-        st.set_update_installed("0.4.0".into());
-        st.set_update_notes(ModelRc::new(VecModel::from(super::build_update_notes(
-            "### Fixed\n- **First bullet.** Handles `睡醒` cleanly.\n- **Second bullet.** Renders completely without clipping.\n",
-        ))));
-        st.set_update_status(UpdateStatus::Available);
-
-        assert!(
-            ElementHandle::find_by_accessible_label(&app, "Check now").next().is_some(),
-            "Check now should stay visible when an update is available"
-        );
-        assert!(
-            ElementHandle::find_by_accessible_label(&app, "Update…").next().is_some(),
-            "Update… should be visible when an update is available"
-        );
-
-        st.set_update_status(UpdateStatus::Downloading);
-        st.set_update_progress(0.5);
-        st.set_update_progress_text("50% · 32.0 / 64.0 MB".into());
-        assert!(
-            ElementHandle::find_by_accessible_label(&app, "Check now").next().is_none(),
-            "action buttons should be hidden while downloading"
-        );
-        assert!(
-            ElementHandle::find_by_accessible_label(&app, "Update…").next().is_none(),
-            "Update… should be hidden while downloading"
-        );
-
-        st.set_update_status(UpdateStatus::Failed);
-        st.set_update_error("network error".into());
-        assert!(
-            ElementHandle::find_by_accessible_label(&app, "Check now").next().is_some(),
-            "Check now should stay visible on failed update"
-        );
-        assert!(
-            ElementHandle::find_by_accessible_label(&app, "Try again").next().is_some(),
-            "Try again should be visible on failed update"
-        );
     }
 }

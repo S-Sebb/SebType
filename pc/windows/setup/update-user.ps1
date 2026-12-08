@@ -39,17 +39,19 @@ function Quote-Arg([string]$a) {
   if ($a -match '[\s"]') { return '"' + ($a -replace '"', '\"') + '"' }
   return $a
 }
-function Step([string[]]$arguments, [int]$timeoutSec = 60) {
-  Log "running setup.ps1 $($arguments -join ' ') (timeout=${timeoutSec}s)"
+function Step([string[]]$arguments, [int]$timeoutSec = 0) {
+  Log "running setup.ps1 $($arguments -join ' ') (timeout=$(if ($timeoutSec -gt 0) { "${timeoutSec}s" } else { 'none' }))"
   $argList = (@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "$App\setup.ps1") + $arguments |
     ForEach-Object { Quote-Arg $_ }) -join ' '
   $proc = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" `
     -ArgumentList $argList -WindowStyle Hidden -PassThru
   $null = $proc.Handle
-  if (-not $proc.WaitForExit($timeoutSec * 1000)) {
-    Log "setup.ps1 $($arguments -join ' ') timed out after ${timeoutSec}s; terminating"
-    try { $proc.Kill() } catch {}
-    Fail "setup.ps1 $($arguments -join ' ') timed out after ${timeoutSec}s (%LOCALAPPDATA%\SebType\setup.log)"
+  if ($timeoutSec -gt 0) {
+    if (-not $proc.WaitForExit($timeoutSec * 1000)) {
+      Log "setup.ps1 $($arguments -join ' ') timed out after ${timeoutSec}s; terminating"
+      try { $proc.Kill() } catch {}
+      Fail "setup.ps1 $($arguments -join ' ') timed out after ${timeoutSec}s (%LOCALAPPDATA%\SebType\setup.log)"
+    }
   }
   $proc.WaitForExit()
   $code = $proc.ExitCode
@@ -166,6 +168,8 @@ public static int WaitAndClose(System.IntPtr hProcess) {
   } catch {
     Log "Add-Type SebType.Uac unavailable, falling back to Start-Process: $($_.Exception.Message)"
   }
+  # Signal Configurator that pre-UAC steps finished and the UAC prompt is about to appear (#768).
+  [Console]::Out.WriteLine('elevating'); [Console]::Out.Flush()
   if ($useShellExec) {
     Log "requesting UAC elevation via ShellExecuteEx (ownerHwnd=$ownerHwnd)"
     $err = [SebType.Uac]::LaunchElevated($ownerHwnd, $psExe, $arguments, [ref]$hSetup)
@@ -217,7 +221,7 @@ if (-not $NoSetup) {
 # The languages Setup set up, which it keeps for the next one.
 $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{5C1E7A52-3D8B-4F7E-9E0B-7B3B5A1C7354}_is1'
 $languages = ((Get-ItemProperty $key).'Inno Setup: Selected Tasks' -split '[, ]+' | Where-Object { $_ -in 'en', 'zh', 'ja' }) -join ','
-Step @('-User', '-Languages', $languages) 120
+Step @('-User', '-Languages', $languages) 0
 Log 'reopening Configurator About page'
 Start-Process "$App\sebtype-configurator.exe" '--update'
 exit 0
