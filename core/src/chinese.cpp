@@ -1351,8 +1351,14 @@ class Chinese final : public Engine {
     const bool allFullSyls =
         !spellSyls.empty() &&
         std::ranges::all_of(spellSyls, [&](const std::string &s) { return readings.syllables.count(s) > 0; });
-    const bool wordSpells = job.word && !texts.empty() && readings.spell(texts[0], spellSyls);
-    const bool guardMisread = wordSpells || (job.hasWholeWord && allFullSyls);
+    const bool allSpellable =
+        !spellSyls.empty() &&
+        std::ranges::all_of(spellSyls, [&](const std::string &s) {
+          if (readings.syllables.count(s) > 0) return true;
+          const auto it = readings.syllables.lower_bound(s);
+          return it != readings.syllables.end() && it->starts_with(s);
+        });
+    const bool guardMisread = (job.word && allSpellable) || (job.hasWholeWord && allFullSyls);
     for (size_t gi = 0; gi < generated.size(); gi++) {
       const auto &g = generated[gi];
       const bool dup = std::ranges::any_of(items, [&](const Item &it) { return it.simplified == g.text; });

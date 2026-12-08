@@ -1549,6 +1549,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
   // so the slip-corrected first syllable (e.g. huagn/haung -> 黄/皇) surfaces ahead of unaligned Pass 1 scraps (hua/ha).
   // Always populate aligned/unaligned even on single syllables so Tier 4 preserves split prefixes in deep paging.
   std::vector<const WordArc *> aligned, unaligned;
+  std::string topFirstCanon;
   if (!out.empty()) {
     std::unordered_set<size_t> topEnds;
     std::vector<std::pair<size_t, size_t>> preEndPairs;
@@ -1577,6 +1578,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
         while (i < code.size() && code[i] != ' ') ++i;
         if (i > s) codeToks.push_back(code.substr(s, i - s));
       }
+      if (!codeToks.empty()) topFirstCanon.assign(codeToks[0]);
       if (codeToks.size() == preEndPairs.size()) {
         std::string accum;
         for (size_t k = 0; k + 1 < codeToks.size(); ++k) {
@@ -1587,17 +1589,18 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
         }
       }
     }
+    auto expectedCanonFor = [&](const WordArc &a) -> const std::string * {
+      auto it = endToCanonPrefix.find(a.end);
+      if (it == endToCanonPrefix.end()) it = endToCanonPrefix.find(a.nextPos);
+      return it == endToCanonPrefix.end() ? nullptr : &it->second;
+    };
     std::unordered_set<uint16_t> pass1AlignedEnds;
     for (const auto &a : lattice1[start0]) {
       if (a.nextPos >= n || a.hasPassthrough) continue;
       if (topEnds.count(a.end) || topEnds.count(a.nextPos)) {
-        if (!endToCanonPrefix.empty()) {
-          auto it = endToCanonPrefix.find(a.end);
-          if (it == endToCanonPrefix.end()) it = endToCanonPrefix.find(a.nextPos);
-          if (it != endToCanonPrefix.end() && a.canonicalCode != it->second) {
-            unaligned.push_back(&a);
-            continue;
-          }
+        if (const std::string *expected = expectedCanonFor(a); expected && a.canonicalCode != *expected) {
+          unaligned.push_back(&a);
+          continue;
         }
         aligned.push_back(&a);
         pass1AlignedEnds.insert(a.end);
@@ -1605,16 +1608,13 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
         unaligned.push_back(&a);
       }
     }
-    if (pass2Won && !lattice2.empty() && out[0].hasSlip) {
+    if (pass2Won && !lattice2.empty() && out[0].hasSlip && !endToCanonPrefix.empty()) {
       for (const auto &a : lattice2[start0]) {
         if (a.nextPos >= n || a.hasPassthrough || a.edits == 0) continue;
         if (!topEnds.count(a.end) && !topEnds.count(a.nextPos)) continue;
         if (pass1AlignedEnds.count(a.end)) continue;
-        if (!endToCanonPrefix.empty()) {
-          auto it = endToCanonPrefix.find(a.end);
-          if (it == endToCanonPrefix.end()) it = endToCanonPrefix.find(a.nextPos);
-          if (it == endToCanonPrefix.end() || a.canonicalCode != it->second) continue;
-        }
+        const std::string *expected = expectedCanonFor(a);
+        if (!expected || a.canonicalCode != *expected) continue;
         aligned.push_back(&a);
       }
     }
@@ -1756,21 +1756,12 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
                                     sa.kind == kArcExact, false, false});
           }
         }
-        if (deepFirstSyl.empty() && pass2Won && !dag2.empty() && out[0].hasSlip) {
-          std::string_view firstCanon;
-          {
-            const std::string_view code = out[0].canonicalCode;
-            size_t cs = 0;
-            while (cs < code.size() && code[cs] == ' ') ++cs;
-            size_t ce = cs;
-            while (ce < code.size() && code[ce] != ' ') ++ce;
-            if (ce > cs) firstCanon = code.substr(cs, ce - cs);
-          }
+        if (deepFirstSyl.empty() && pass2Won && !dag2.empty() && out[0].hasSlip && !topFirstCanon.empty()) {
           float minSlipCost = std::numeric_limits<float>::infinity();
           for (const auto &sa : dag2[start0]) {
             if (sa.kind != kArcSlip || sa.end != firstEnd || sa.nextPos >= n) continue;
             const std::string_view sylTxt = dict_->syllableText(sa.sylId);
-            if (!firstCanon.empty() && sylTxt != firstCanon) continue;
+            if (sylTxt != topFirstCanon) continue;
             uint32_t tgt = 0;
             if (!dict_->trieStep(0, sa.sylId, tgt)) continue;
             minSlipCost = std::min(minSlipCost, sa.cost);
