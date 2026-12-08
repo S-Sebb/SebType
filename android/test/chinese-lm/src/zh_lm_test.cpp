@@ -6,6 +6,7 @@
 //   zh_lm_test MODEL.gguf
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -92,5 +93,26 @@ int main(int argc, char **argv) {
     }
     printf("%s: shorter prefix after longer cached example stays deterministic\n", cancelDet ? "PASS" : "FAIL");
     failed += !cancelDet;
+    // A same-prefix score() (as fix() calls between rank()'s generate() and the next keystroke) must keep
+    // mGuesses intact so the extending keystroke still batches them into its branch tree (#769).
+    model.prime("");
+    model.score("", "zoulai", zoulaiCands);
+    model.generate("", "zoulai", 3, 6);
+    model.score("", "zoulai", {"走开"});  // same prefix (fix()-style rescore)
+    model.profile.tokens = 0;
+    model.score("", "zoulaiz", zoulaiCands);
+    const uint64_t extendedWithFixTokens = model.profile.tokens;
+    model.prime("");
+    model.score("", "zoulai", zoulaiCands);
+    model.generate("", "zoulai", 3, 6);
+    model.profile.tokens = 0;
+    model.score("", "zoulaiz", zoulaiCands);
+    const uint64_t extendedDirectTokens = model.profile.tokens;
+    const bool keepsGuesses = extendedWithFixTokens == extendedDirectTokens && extendedWithFixTokens > 4;
+    if (!keepsGuesses)
+        fprintf(stderr, "same-prefix score lost mGuesses reuse: with_fix=%llu direct=%llu\n",
+                (unsigned long long)extendedWithFixTokens, (unsigned long long)extendedDirectTokens);
+    printf("%s: same-prefix score keeps cross-keystroke guess reuse\n", keepsGuesses ? "PASS" : "FAIL");
+    failed += !keepsGuesses;
     return failed ? 1 : 0;
 }

@@ -3326,11 +3326,29 @@ TEST(ChinesePinyinModelTest, DominatedSentenceClonesDeferredBelowPrefixes) {
     EXPECT_NE(sd[i], "手动扶盖安装") << testing::PrintToString(sd);
   }
 
-  // Genuine close sentence alternatives (dazhihuijia -> 大致回家 / 大指挥家) stay together on page 1.
+  // ranqifeizhangjia: 燃气费涨价 at #1, prefix 燃气 right behind it (no 燃气飞长假 / 燃气肺胀钾 on page 1).
+  const auto rq6 = query("ranqifeizhangjia", 6);
+  const auto rq = query("ranqifeizhangjia", 24);
+  ASSERT_GE(rq6.size(), 6u);
+  ASSERT_GE(rq.size(), rq6.size());
+  for (size_t i = 0; i < rq6.size(); ++i) EXPECT_EQ(rq6[i], rq[i]) << "paging shifted index " << i;
+  EXPECT_EQ(rq[0], "燃气费涨价") << testing::PrintToString(rq);
+  EXPECT_EQ(rq[1], "燃气") << testing::PrintToString(rq);
+  for (size_t i = 0; i < 6; ++i) {
+    EXPECT_NE(rq[i], "燃气飞长假") << testing::PrintToString(rq);
+    EXPECT_NE(rq[i], "燃气肺胀钾") << testing::PrintToString(rq);
+  }
+
+  // Genuine close sentence alternatives (dazhihuijia -> 大致回家 / 大指挥家, wodeyanjingbujianle -> 我的眼镜不见了)
+  // stay on page 1.
   const auto dz = query("dazhihuijia");
   ASSERT_GE(dz.size(), 3u);
   const auto top3End = dz.begin() + 3;
   EXPECT_NE(std::find(dz.begin(), top3End, "大指挥家"), top3End) << testing::PrintToString(dz);
+
+  const auto yj = query("wodeyanjingbujianle");
+  ASSERT_GE(yj.size(), 3u);
+  EXPECT_NE(std::find(yj.begin(), yj.begin() + 3, "我的眼镜不见了"), yj.begin() + 3) << testing::PrintToString(yj);
 }
 #endif
 #endif

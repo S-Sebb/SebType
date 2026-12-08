@@ -103,11 +103,12 @@ constexpr int kTeachCandidates = 60;    // Rime's candidates searched for each p
 // their first places; weighing Rime's next corrections too gained nothing. The correction counts as Rime's 5th
 // candidate, also alone: it is Rime's reading, where the beam's guesses get kAloneOwnPenalty.
 constexpr float kFixLead = 0.5f, kFixFloor = 4;
-// On composed 4+ syllable sentences with no full-span dictionary word, runner-up sentence clones whose
-// conditional LM log-probability and combined conditional+plain LM score trail #1 by at least these margins
-// (without penalizing valid model-generated alternatives like 她 vs 他 via ownPenalty) are deferred below
-// prefixes so page 1 isn't cluttered (#769).
-constexpr float kSentenceCloneCondMargin = 1.8f, kSentenceCloneLmMargin = 2.65f, kSentenceCloneTailCondMargin = 3.0f;
+// On composed 4+ syllable sentences with no full-span dictionary word, runner-up sentence clones are deferred
+// below prefixes when they trail #1 in conditional & plain LM score and read as unnatural Chinese (per-char
+// plain log-prob <= kSentenceClonePlainPerChar), or when they trail #1 massively in conditional LM score
+// (#769). Fluent alternatives (e.g. 我的眼镜不见了, 它们正在等待, 大指挥家) stay on page 1.
+constexpr float kSentenceCloneCondMargin = 1.4f, kSentenceClonePlainMargin = 1.2f,
+                kSentenceClonePlainPerChar = -5.5f, kSentenceCloneTailCondMargin = 4.0f;
 namespace ks {
 constexpr uint32_t space = 0x20, BackSpace = 0xff08, Up = 0xff52, Down = 0xff54, Page_Up = 0xff55, Page_Down = 0xff56,
                    KP_0 = 0xffb0;
@@ -667,6 +668,7 @@ class Chinese final : public Engine {
     std::string simplified;  // the model's own: its text as the model wrote it
     bool misread = false;    // the model's own, reading the letters otherwise than Rime (#503)
     bool deferred = false;   // heavily dominated runner-up composed sentence, placed below prefixes (#769)
+    bool pageEnd = false;    // floor-threshold fix() correction, placed last on page 1 (#478, #769)
     std::string code;        // the model's own: the input's syllables to learn it under ("mao gou ji ya", #518)
   };
   // What the worker is asked for: the model's list for Rime's input (empty: next words) after CONTEXT.
@@ -818,10 +820,19 @@ class Chinese final : public Engine {
     }
     // Two of Rime's pages (10): about what the phone's bar and its expanded view's first row show, so the
     // common characters of what was typed come first (淡 is Rime's 6th for dan).
+    const int pageEndAt = std::max(rime_->pageSize(), 1) - 1;
     const int misreadAfter = 2 * rime_->pageSize();
     const auto rime = rime_->candidates(std::max(max, misreadAfter));
-    std::vector<Item> misread, deferred;
+    std::vector<Item> misread, deferred, pageEnd;
     std::vector<int> deferredRime;
+    const auto addPageEnd = [&] {
+      for (auto &p : pageEnd) items.push_back(std::move(p));
+      pageEnd.clear();
+    };
+    const auto pushItem = [&](Item &&it) {
+      items.push_back(std::move(it));
+      if (!pageEnd.empty() && int(items.size()) >= pageEndAt) addPageEnd();
+    };
     // The model's misreadings (but those Rime lists too: fuzzy pinyin on) come after the last of Rime's first
     // two pages that spells the whole input; heavily dominated runner-up sentences come after Rime's prefixes (#769).
     if (model)
@@ -829,10 +840,13 @@ class Chinese final : public Engine {
         if (it.deferred && !(it.rime == 0 && !rime.empty() && rime[0].learned)) {
           if (it.rime >= 0) deferredRime.push_back(it.rime);
           deferred.push_back(std::move(it));
+        } else if (it.pageEnd) {
+          if (int(items.size()) >= pageEndAt) items.push_back(std::move(it));
+          else pageEnd.push_back(std::move(it));
         } else if (it.misread && std::ranges::find(rime, it.candidate.text, &Candidate::text) == rime.end()) {
           misread.push_back(std::move(it));
         } else {
-          items.push_back(std::move(it));
+          pushItem(std::move(it));
         }
       }
     int after = -1;
@@ -842,10 +856,11 @@ class Chinese final : public Engine {
         if (!rime[i].partial && wholeInput(rime[i].text, n)) after = i;
     }
     const auto addMisread = [&] {
-      for (auto &m : misread) items.push_back(std::move(m));
+      for (auto &m : misread) pushItem(std::move(m));
       misread.clear();
     };
     const auto addDeferred = [&] {
+      addPageEnd();
       for (auto &d : deferred) items.push_back(std::move(d));
       deferred.clear();
     };
@@ -856,13 +871,18 @@ class Chinese final : public Engine {
         if (int(i) == misreadAfter - 1) addDeferred();
         continue;
       }
-      if (std::ranges::none_of(items, [&](const Item &it) { return it.rime == int(i); })) {
+      if (std::ranges::none_of(items, [&](const Item &it) { return it.rime == int(i); }) &&
+          std::ranges::none_of(pageEnd, [&](const Item &it) { return it.rime == int(i); })) {
         auto same = std::ranges::find_if(items, [&](const Item &it) { return it.rime < 0 && it.candidate.text == rime[i].text; });
         if (same != items.end()) same->rime = int(i), same->candidate.comment = rime[i].comment;
         else {
-          auto sameDef = std::ranges::find_if(deferred, [&](const Item &it) { return it.rime < 0 && it.candidate.text == rime[i].text; });
-          if (sameDef != deferred.end()) sameDef->rime = int(i), sameDef->candidate.comment = rime[i].comment;
-          else items.push_back({rime[i], int(i), {}});
+          auto samePage = std::ranges::find_if(pageEnd, [&](const Item &it) { return it.rime < 0 && it.candidate.text == rime[i].text; });
+          if (samePage != pageEnd.end()) samePage->rime = int(i), samePage->candidate.comment = rime[i].comment;
+          else {
+            auto sameDef = std::ranges::find_if(deferred, [&](const Item &it) { return it.rime < 0 && it.candidate.text == rime[i].text; });
+            if (sameDef != deferred.end()) sameDef->rime = int(i), sameDef->candidate.comment = rime[i].comment;
+            else pushItem({rime[i], int(i), {}});
+          }
         }
       }
       if (int(i) == after) addMisread();
@@ -1291,8 +1311,12 @@ class Chinese final : public Engine {
         if (it.misread) continue;
         const float condGap = bestCond - cond[idx];
         if (hasPlain[top] && hasPlain[idx]) {
-          const float lmGap = condGap + kPlainWeight * (plainScore[top] - plainScore[idx]);
-          if (condGap >= kSentenceCloneCondMargin && lmGap >= kSentenceCloneLmMargin) it.deferred = true;
+          const float plainGap = plainScore[top] - plainScore[idx];
+          const float chars = static_cast<float>(std::max<size_t>(codePoints(it.simplified).size(), 1));
+          const bool unnatural = plainScore[idx] / chars <= kSentenceClonePlainPerChar;
+          if ((unnatural && condGap >= kSentenceCloneCondMargin && plainGap >= kSentenceClonePlainMargin) ||
+              (condGap >= kSentenceCloneTailCondMargin && plainGap >= kSentenceClonePlainMargin))
+            it.deferred = true;
         } else if (condGap >= kSentenceCloneTailCondMargin) {
           it.deferred = true;
         }
@@ -1346,18 +1370,24 @@ class Chinese final : public Engine {
     }
     const float lp = cond - kRankWeight * std::log1p(kOwnRank) + kPlainWeight * pl;
     size_t at;
+    bool pageEnd = false;
     if (lp > first - kFixLead) at = 0;
-    else if (lp > first - kFixFloor) at = std::max(job.pageSize, 1) - 1;
+    else if (lp > first - kFixFloor) at = std::max(job.pageSize, 1) - 1, pageEnd = true;
     else return;
     Item item = own(job.fix, job.traditional, s2t);
     if (const auto same = std::ranges::find(items, job.fix, &Item::simplified); same != items.end()) {
-      if (!same->deferred && !same->misread && size_t(same - items.begin()) <= at) return;  // as high already
+      const size_t before = static_cast<size_t>(std::count_if(items.begin(), same, [](const Item &it) {
+        return !it.deferred && !it.misread;
+      }));
+      if (!same->deferred && !same->misread && before <= at) return;  // as high already
       item = std::move(*same);
       item.misread = false;  // Rime's reading
       item.deferred = false;
       items.erase(same);
     }
-    items.insert(items.begin() + std::min(at, items.size()), std::move(item));
+    item.pageEnd = pageEnd;
+    if (at == 0) items.insert(items.begin(), std::move(item));
+    else items.insert(items.begin() + std::min(at, items.size()), std::move(item));
   }
 
   // Populates remaining conditional and plain scores in DUMP after rank() and fix() complete, so tune.py can

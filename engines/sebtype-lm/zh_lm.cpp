@@ -334,16 +334,20 @@ std::vector<float> Model::score(const std::string &context, const std::string &t
         followers.push_back(pieces.back());
         pieces.back().push_back(mE);
     }
-    // Reuse the last key's generated candidates only when this example extends that typing session (same
-    // context, strictly more typed letters), so cancelled/backspaced sessions never leak stale guesses (#769).
+    // Reuse the last key's generated candidates in this batch (half the cost of a step of their own) when this
+    // example extends that typing session (same context, strictly more typed letters). Keep mGuesses intact on
+    // an identical prefix (e.g. fix() scoring an extra candidate for the same keystroke) without adding them to
+    // followers so 1-letter repeat-after-cancel stays identical while the next keystroke still reuses them (#769).
+    const bool samePrefix = !mGuessesPrefix.empty() && prefix == mGuessesPrefix;
     const bool extendsPrev = mGuessesPrefix.size() >= 2 && prefix.size() > mGuessesPrefix.size() &&
                              std::equal(mGuessesPrefix.begin(), mGuessesPrefix.end() - 1, prefix.begin());
-    if (!extendsPrev) {
+    if (!extendsPrev && !samePrefix) {
         mGuesses.clear();
         mGuessesPrefix.clear();
     }
-    for (const auto &g : mGuesses)
-        if (std::find(followers.begin(), followers.end(), g) == followers.end()) followers.push_back(g);
+    if (extendsPrev)
+        for (const auto &g : mGuesses)
+            if (std::find(followers.begin(), followers.end(), g) == followers.end()) followers.push_back(g);
     timer.reset();
     decodeExample(prefix, followers, false);
     return pathScores(pieces);
