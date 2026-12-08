@@ -1281,10 +1281,49 @@ std::vector<JaUserMatch> JaStore::lookupExact(std::string_view reading) const {
   return it->second;
 }
 
-std::vector<JaUserMatch> JaStore::lookupPrefix(std::string_view readingPrefix, size_t maxResults) const {
+std::vector<JaUserMatch> JaStore::lookupPrefix(std::string_view readingPrefix, size_t maxResults,
+                                               bool katakanaFirst) const {
   std::vector<JaUserMatch> out;
   if (readingPrefix.empty() || maxResults == 0) return out;
   const std::string pfx(readingPrefix);
+  const auto rankOrder = [](const JaUserMatch &a, const JaUserMatch &b) {
+    if (a.myWord != b.myWord) return a.myWord > b.myWord;
+    if (a.lastTime != b.lastTime) return a.lastTime > b.lastTime;
+    if (a.commits != b.commits) return a.commits > b.commits;
+    return a.reading.size() < b.reading.size();
+  };
+
+  if (katakanaFirst && hasKanaText(readingPrefix)) {
+    const std::string exactKata = hiraganaToKatakana(readingPrefix);
+    std::vector<JaUserMatch> kataOut;
+    std::vector<JaUserMatch> otherOut;
+    const size_t cap = maxResults * 4;
+    for (auto it = orderedByReading_.lower_bound(pfx); it != orderedByReading_.end(); ++it) {
+      if (!it->first.starts_with(pfx)) break;
+      for (const auto &m : it->second) {
+        if (m.surface == exactKata || isKatakanaText(m.surface)) {
+          if (kataOut.size() < cap) kataOut.push_back(m);
+        } else if (otherOut.size() < cap) {
+          otherOut.push_back(m);
+        }
+        if (kataOut.size() >= cap) break;
+      }
+      if (kataOut.size() >= cap) break;
+    }
+    std::sort(kataOut.begin(), kataOut.end(), rankOrder);
+    std::sort(otherOut.begin(), otherOut.end(), rankOrder);
+    out.reserve(std::min(maxResults, kataOut.size() + otherOut.size()));
+    for (auto &m : kataOut) {
+      if (out.size() >= maxResults) break;
+      out.push_back(std::move(m));
+    }
+    for (auto &m : otherOut) {
+      if (out.size() >= maxResults) break;
+      out.push_back(std::move(m));
+    }
+    return out;
+  }
+
   for (auto it = orderedByReading_.lower_bound(pfx); it != orderedByReading_.end(); ++it) {
     if (!it->first.starts_with(pfx)) break;
     for (const auto &m : it->second) {
@@ -1293,12 +1332,7 @@ std::vector<JaUserMatch> JaStore::lookupPrefix(std::string_view readingPrefix, s
     }
     if (out.size() >= maxResults * 4) break;
   }
-  std::sort(out.begin(), out.end(), [](const JaUserMatch &a, const JaUserMatch &b) {
-    if (a.myWord != b.myWord) return a.myWord > b.myWord;
-    if (a.lastTime != b.lastTime) return a.lastTime > b.lastTime;
-    if (a.commits != b.commits) return a.commits > b.commits;
-    return a.reading.size() < b.reading.size();
-  });
+  std::sort(out.begin(), out.end(), rankOrder);
   if (out.size() > maxResults) out.resize(maxResults);
   return out;
 }

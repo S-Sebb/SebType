@@ -119,6 +119,8 @@ class JaLattice {
                                          std::string_view reading) const;
   std::vector<BunsetsuSegment> groupBunsetsu(const std::vector<LatticeNode> &path, const SpanSlice &sl,
                                              std::string_view fullReading, size_t baseCharOffset) const;
+  int32_t exactKataCostCap() const;
+  bool walkTrie(const SpanSlice &sl, uint32_t &outNode) const;
 
   const JaDict *dict_ = nullptr;
   bool touch_ = false;

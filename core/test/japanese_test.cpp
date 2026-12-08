@@ -1901,6 +1901,51 @@ TEST(JaLatticeTest, KatakanaModePredictPrioritizesExactAndKatakanaCompletions) {
   ASSERT_FALSE(sebuKata.empty());
   EXPECT_EQ(sebuKata[0].text, "セブタイプ");
   EXPECT_TRUE(sebuKata[0].myWord);
+
+  // 7. Many non-katakana My Words (>30) matching prefix "かめ" must not crowd out a katakana My Word ("カメラマン").
+  {
+    TempDir tmpCrowd("kata_crowd_nonkata");
+    {
+      std::ofstream mw(tmpCrowd.path / "ja_my_words.tsv");
+      for (int i = 0; i < 35; ++i) {
+        std::string sfx;
+        appendUtf8(static_cast<char32_t>(0x3042 + i), sfx);
+        mw << "かめ" << sfx << "\t亀" << i << "\t名詞\n";
+      }
+      mw << "かめらまん\tカメラマン\t名詞\n";
+    }
+    JaStore crowdStore;
+    crowdStore.init(tmpCrowd.path.string(), "", &dict);
+    for (int limit : {18, 30}) {
+      auto preds = lat.predict("かめ", "kame", &crowdStore, true, limit, /*katakanaMode=*/true);
+      ASSERT_FALSE(preds.empty());
+      EXPECT_EQ(preds[0].text, "カメラマン") << "limit=" << limit;
+      EXPECT_TRUE(std::ranges::any_of(preds, [](const JaCandidate &c) { return c.text == "カメ"; }))
+          << "limit=" << limit;
+    }
+  }
+
+  // 8. Many katakana My Words (>30) matching prefix "かめ" must still reserve a slot for exact "カメ".
+  {
+    TempDir tmpFull("kata_crowd_exact");
+    {
+      std::ofstream mw(tmpFull.path / "ja_my_words.tsv");
+      for (int i = 0; i < 35; ++i) {
+        std::string sfxHira, sfxKata;
+        appendUtf8(static_cast<char32_t>(0x3042 + i), sfxHira);
+        appendUtf8(static_cast<char32_t>(0x30A2 + i), sfxKata);
+        mw << "かめ" << sfxHira << "\tカメ" << sfxKata << "\t名詞\n";
+      }
+    }
+    JaStore fullStore;
+    fullStore.init(tmpFull.path.string(), "", &dict);
+    for (int limit : {18, 30}) {
+      auto preds = lat.predict("かめ", "kame", &fullStore, true, limit, /*katakanaMode=*/true);
+      EXPECT_EQ(static_cast<int>(preds.size()), limit);
+      EXPECT_TRUE(std::ranges::any_of(preds, [](const JaCandidate &c) { return c.text == "カメ"; }))
+          << "exact katakana missing at limit=" << limit;
+    }
+  }
 }
 
 TEST(JapaneseEngineTest, KatakanaModePcRankingConversionAndMidCompositionToggle) {

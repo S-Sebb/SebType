@@ -359,10 +359,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     direct_ = on;
   }
 
-  bool alternate() override {
-    if (touch_) return katakanaMode_;
-    return romaji_.mode() == InputMode::FullKatakana || romaji_.mode() == InputMode::HalfKatakana;
-  }
+  bool alternate() override { return isKatakanaMode(); }
   void setAlternate(bool on) override {
     const bool prevAlt = alternate();
     if (touch_) {
@@ -452,9 +449,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
   std::vector<RankedConversion> nBestConversions(int k) const override {
     const std::string read = romaji_.reading(true);
     if (read.empty() || k <= 0) return {};
-    const bool kata = (touch_ ? katakanaMode_
-                              : (romaji_.mode() == InputMode::FullKatakana ||
-                                 romaji_.mode() == InputMode::HalfKatakana));
+    const bool kata = isKatakanaMode();
     const bool useCache = (read == lastNBestReading_ && noHistory_ == lastNBestNoHistory_ &&
                            kata == lastNBestKatakana_ && !lastNBest_.empty() && k <= lastNBestK_);
     auto nbest = useCache ? lastNBest_ : lattice_.convertNBest(read, &store_, !noHistory_, k, kata);
@@ -549,6 +544,11 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
   };
 
   // --- Helpers ---
+
+  bool isKatakanaMode() const {
+    if (touch_) return katakanaMode_;
+    return romaji_.mode() == InputMode::FullKatakana || romaji_.mode() == InputMode::HalfKatakana;
+  }
 
   void resetComposition() {
     romaji_.clear();
