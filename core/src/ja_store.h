@@ -108,7 +108,8 @@ class JaStore {
 
   // Lookups (read-only; remain active even when learning == false / incognito).
   std::vector<JaUserMatch> lookupExact(std::string_view reading) const;
-  std::vector<JaUserMatch> lookupPrefix(std::string_view readingPrefix, size_t maxResults) const;
+  std::vector<JaUserMatch> lookupPrefix(std::string_view readingPrefix, size_t maxResults,
+                                        bool katakanaFirst = false) const;
   std::vector<JaNextMatch> lookupNext(std::string_view prevSurface, size_t maxResults) const;
   bool isSuppressed(std::string_view reading, std::string_view surface) const;
 

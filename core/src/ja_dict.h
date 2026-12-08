@@ -21,6 +21,8 @@ int utf8ByteOffset(std::string_view s, size_t chars);
 bool isHiragana(char32_t cp);
 bool isKatakana(char32_t cp);
 bool isKanji(char32_t cp);
+bool isKatakanaText(std::string_view s);
+bool hasKanaText(std::string_view s);
 
 std::string hiraganaToKatakana(std::string_view s);
 std::string katakanaToHiragana(std::string_view s);

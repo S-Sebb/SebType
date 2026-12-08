@@ -171,6 +171,7 @@ class JapaneseModel final : public Engine {
     const bool plain = !k.release && !(k.mods & (mod::Ctrl | mod::Alt | mod::Super));
     const bool isTouch = bridge_ ? bridge_->isTouch() : paths_.fieldText;
     const bool wasConversion = bridge_ && bridge_->inConversion();
+    const bool wasAlternate = base_->alternate();
 
     // If a PC Conversion LM rerank is still in flight and the user presses a key that commits or inspects
     // the conversion (Enter, Space, arrows, Tab), briefly wait up to kListWait so fast typists get the LM pick.
@@ -206,10 +207,16 @@ class JapaneseModel final : public Engine {
 
     if (!k.release) {
       const bool nowConversion = bridge_ && bridge_->inConversion();
+      const bool nowAlternate = base_->alternate();
       const bool enteredConversion = !wasConversion && nowConversion && !bridge_->isForcedModeTransform() &&
                                      !bridge_->isNoHistory();
-      changed(enteredConversion, isTouch);
+      const bool modeChangedInConversion = wasConversion && nowConversion && (wasAlternate != nowAlternate) &&
+                                           !bridge_->isForcedModeTransform() && !bridge_->isNoHistory();
+      changed(enteredConversion || modeChangedInConversion, isTouch);
       syncApplied();
+      if ((wasAlternate != nowAlternate) && (!bridge_ || (bridge_->isTouch() && !bridge_->inConversion()))) {
+        list(std::max(base_->pageSize() * 2, 30), /*allowHold=*/false);
+      }
     }
     return taken;
   }
@@ -363,8 +370,18 @@ class JapaneseModel final : public Engine {
   bool shiftTapSwitches(uint32_t sym) override { return base_->shiftTapSwitches(sym); }
   bool alternate() override { return base_->alternate(); }
   void setAlternate(bool on) override {
+    const bool prevAlt = base_->alternate();
+    const bool prevLatin = base_->latin();
+    const bool isTouch = bridge_ ? bridge_->isTouch() : paths_.fieldText;
     base_->setAlternate(on);
-    changed(/*enteredConversion=*/false, bridge_ ? bridge_->isTouch() : paths_.fieldText);
+    if (prevAlt == base_->alternate() && prevLatin == base_->latin()) return;
+    const bool inConv =
+        bridge_ && bridge_->inConversion() && !bridge_->isForcedModeTransform() && !bridge_->isNoHistory();
+    changed(/*enteredConversion=*/(!isTouch && inConv), isTouch);
+    syncApplied();
+    if (!bridge_ || (bridge_->isTouch() && !bridge_->inConversion())) {
+      list(std::max(base_->pageSize() * 2, 30), /*allowHold=*/false);
+    }
   }
 
   std::vector<Candidate> candidates(int max) override {
@@ -502,6 +519,7 @@ class JapaneseModel final : public Engine {
     size_t kanaLen = 0;
     bool touch = false;
     bool pendingNonN = false;
+    bool katakanaMode = false;
     bool dump = false;
     // For Kind::Conversion:
     std::vector<ja::RankedConversion> conversions;
@@ -707,10 +725,14 @@ class JapaneseModel final : public Engine {
         }
       }
       // Preserve ALL leading learned / My-words precedence from base ahead of unlearned LM suggestions
-      // (matches chinese.cpp #482 / #510).
+      // (matches chinese.cpp #482 / #510). In katakana mode, only katakana learned/My-words stay pinned ahead.
       if (modelItems) {
+        const std::string curInput = base_->composing() ? base_->input() : std::string{};
+        const bool kataPinOnly = base_->alternate() && ja::hasKanaText(curInput);
+        const std::string exactKata = kataPinOnly ? ja::hiraganaToKatakana(curInput) : std::string{};
         size_t dst = 0;
         for (size_t bi = 0; bi < base.size() && base[bi].learned; ++bi) {
+          if (kataPinOnly && base[bi].text != exactKata && !ja::isKatakanaText(base[bi].text)) break;
           const auto at = std::find_if(items.begin() + static_cast<ptrdiff_t>(dst), items.end(),
                                        [&](const Item &it) { return it.baseIdx == static_cast<int>(bi); });
           if (at != items.end()) {
@@ -819,9 +841,16 @@ class JapaneseModel final : public Engine {
         want(std::nullopt);
         return;
       }
+      const bool katakanaMode = base_->alternate() && ja::hasKanaText(reading);
+      const std::string exactKata = katakanaMode ? ja::hiraganaToKatakana(reading) : std::string{};
       int k = scoreCount(/*touch=*/false);
       if (paths_.scoreCount <= 0 && kLen <= 5) k = std::max(k, 5);
       auto convs = bridge_->nBestConversions(k);
+      if (katakanaMode) {
+        std::erase_if(convs, [&](const ja::RankedConversion &c) {
+          return c.text != exactKata && !ja::isKatakanaText(c.text);
+        });
+      }
       if (convs.empty()) {
         want(std::nullopt);
         return;
@@ -861,6 +890,7 @@ class JapaneseModel final : public Engine {
       job.reading = reading;
       job.kanaLen = kLen;
       job.touch = false;
+      job.katakanaMode = katakanaMode;
       job.dump = wantDump;
       job.conversions = std::move(competitive);
       want(std::move(job));
@@ -894,6 +924,14 @@ class JapaneseModel final : public Engine {
         return;
       }
 
+      const bool katakanaMode = base_->alternate() && ja::hasKanaText(reading);
+      const std::string exactKata = katakanaMode ? ja::hiraganaToKatakana(reading) : std::string{};
+      auto eligibleText = [&](std::string_view text) {
+        if (!allJapaneseText(text)) return false;
+        if (!katakanaMode) return true;
+        return text == exactKata || ja::isKatakanaText(text);
+      };
+
       int k = scoreCount(/*touch=*/true);
       if (paths_.scoreCount <= 0 && kLen <= 5) {
         k = std::max(k, 6);
@@ -907,12 +945,13 @@ class JapaneseModel final : public Engine {
       job.kanaLen = kLen;
       job.touch = isTouch;
       job.pendingNonN = pendingNonN;
+      job.katakanaMode = katakanaMode;
       job.dump = wantDump;
 
       if (bridge_) {
         const auto baseList = bridge_->currentBaseList(std::max(k + 4, 12));
         for (size_t i = 0; i < baseList.size() && static_cast<int>(job.baseTexts.size()) < k; ++i) {
-          if (allJapaneseText(baseList[i].text)) {
+          if (eligibleText(baseList[i].text)) {
             job.baseTexts.push_back(baseList[i].text);
             job.baseIndices.push_back(static_cast<int>(i));
             job.baseCosts.push_back(baseList[i].cost);
@@ -920,10 +959,15 @@ class JapaneseModel final : public Engine {
             job.baseMyWord.push_back(baseList[i].myWord);
           }
         }
+        if (katakanaMode && job.baseTexts.size() < 2 &&
+            (beamWidth(/*touch=*/true) == 0 || kLen < 2 || kLen > 5)) {
+          want(std::nullopt);
+          return;
+        }
       } else {
         const auto baseList = base_->candidates(std::max(k + 4, 12));
         for (size_t i = 0; i < baseList.size() && static_cast<int>(job.baseTexts.size()) < k; ++i) {
-          if (allJapaneseText(baseList[i].text)) {
+          if (eligibleText(baseList[i].text)) {
             job.baseTexts.push_back(baseList[i].text);
             job.baseIndices.push_back(static_cast<int>(i));
             job.baseCosts.push_back(0);
@@ -1355,7 +1399,8 @@ class JapaneseModel final : public Engine {
       for (const auto &g : generated) {
         const bool dup = std::ranges::any_of(pool, [&](const Scored &s) { return s.text == g.text; });
         const bool okLen = generatedLengthPlausible(g.text, job.kanaLen, /*allowPrefixCompletion=*/false);
-        if (!dup && okLen && std::isfinite(g.logProb)) {
+        const bool okKata = !job.katakanaMode || ja::isKatakanaText(g.text);
+        if (!dup && okLen && okKata && std::isfinite(g.logProb)) {
           pool.push_back({-1, g.text, g.logProb, g.logProb - oPen});
         }
       }
@@ -1404,7 +1449,8 @@ class JapaneseModel final : public Engine {
       }
       for (size_t i = 0; i < generated.size(); ++i) {
         const auto it = plainScores.find(generated[i].text);
-        const bool okLen = generatedLengthPlausible(generated[i].text, job.kanaLen, false);
+        const bool okLen = generatedLengthPlausible(generated[i].text, job.kanaLen, false) &&
+                           (!job.katakanaMode || ja::isKatakanaText(generated[i].text));
         dump->generated.push_back({static_cast<int>(i), generated[i].text, generated[i].logProb,
                                    it != plainScores.end() ? it->second : 0.0f, okLen});
       }
@@ -1584,7 +1630,8 @@ class JapaneseModel final : public Engine {
         const auto &g = generated[gi];
         const bool dup = std::ranges::any_of(pool, [&](const Scored &s) { return s.item.candidate.text == g.text; });
         const bool okLen = generatedLengthPlausible(g.text, job.kanaLen, allowPrefix);
-        if (!dup && okLen && std::isfinite(g.logProb)) {
+        const bool okKata = !job.katakanaMode || ja::isKatakanaText(g.text);
+        if (!dup && okLen && okKata && std::isfinite(g.logProb)) {
           Item it;
           it.candidate.text = g.text;
           it.baseIdx = -1;
@@ -1651,7 +1698,8 @@ class JapaneseModel final : public Engine {
       }
       for (size_t i = 0; i < generated.size(); ++i) {
         const auto it = plainScores.find(generated[i].text);
-        const bool okLen = generatedLengthPlausible(generated[i].text, job.kanaLen, allowPrefix);
+        const bool okLen = generatedLengthPlausible(generated[i].text, job.kanaLen, allowPrefix) &&
+                           (!job.katakanaMode || ja::isKatakanaText(generated[i].text));
         dump->generated.push_back({static_cast<int>(i), generated[i].text, generated[i].logProb,
                                    it != plainScores.end() ? it->second : 0.0f, okLen});
       }

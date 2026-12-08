@@ -359,18 +359,19 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     direct_ = on;
   }
 
-  bool alternate() override {
-    if (touch_) return katakanaMode_;
-    return romaji_.mode() == InputMode::FullKatakana || romaji_.mode() == InputMode::HalfKatakana;
-  }
+  bool alternate() override { return isKatakanaMode(); }
   void setAlternate(bool on) override {
+    const bool prevAlt = alternate();
     if (touch_) {
       katakanaMode_ = on;
+      if (keys_ == Keys::Kana) {
+        romaji_.setMode(on ? InputMode::FullKatakana : InputMode::Hiragana);
+      }
+    } else {
+      direct_ = false;
       romaji_.setMode(on ? InputMode::FullKatakana : InputMode::Hiragana);
-      return;
     }
-    direct_ = false;
-    romaji_.setMode(on ? InputMode::FullKatakana : InputMode::Hiragana);
+    if (prevAlt != alternate()) refreshAfterModeChange();
   }
 
   void setField(Field field) override { field_ = field; }
@@ -448,9 +449,10 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
   std::vector<RankedConversion> nBestConversions(int k) const override {
     const std::string read = romaji_.reading(true);
     if (read.empty() || k <= 0) return {};
-    const bool useCache = (read == lastNBestReading_ && noHistory_ == lastNBestNoHistory_ && !lastNBest_.empty() &&
-                           k <= lastNBestK_);
-    auto nbest = useCache ? lastNBest_ : lattice_.convertNBest(read, &store_, !noHistory_, k);
+    const bool kata = isKatakanaMode();
+    const bool useCache = (read == lastNBestReading_ && noHistory_ == lastNBestNoHistory_ &&
+                           kata == lastNBestKatakana_ && !lastNBest_.empty() && k <= lastNBestK_);
+    auto nbest = useCache ? lastNBest_ : lattice_.convertNBest(read, &store_, !noHistory_, k, kata);
     std::vector<RankedConversion> out;
     out.reserve(std::min<size_t>(nbest.size(), static_cast<size_t>(k)));
     for (size_t i = 0; i < nbest.size() && static_cast<int>(i) < k; ++i) {
@@ -487,6 +489,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     firstSegBoost_ = std::move(firstSegBoost);
     f9Cycle_ = 0;
     f10Cycle_ = 0;
+    if (windowVisible_ && !segments_.empty()) ensureSegmentCandidates(focusedSeg_);
   }
 
   void applyGeneratedConversion(std::string surface, std::vector<std::string> firstSegBoost) override {
@@ -506,6 +509,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     firstSegBoost_ = std::move(firstSegBoost);
     f9Cycle_ = 0;
     f10Cycle_ = 0;
+    if (windowVisible_ && !segments_.empty()) ensureSegmentCandidates(focusedSeg_);
   }
 
   void commitLmCandidate(const std::string &reading, const std::string &surface, bool recordLearn) override {
@@ -534,6 +538,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     size_t focusedSeg = 0;
     int predCursor = -1;
     State prevState = State::Composition;
+    bool katakanaMode = false;
     std::string prevLastCommittedSurface;
     uint16_t prevLastCommittedRid = 0;
     uint32_t prevLastCommittedEntryId = UINT32_MAX;
@@ -542,6 +547,11 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
   };
 
   // --- Helpers ---
+
+  bool isKatakanaMode() const {
+    if (touch_) return katakanaMode_;
+    return romaji_.mode() == InputMode::FullKatakana || romaji_.mode() == InputMode::HalfKatakana;
+  }
 
   void resetComposition() {
     romaji_.clear();
@@ -554,6 +564,8 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     forcedModeTransform_ = false;
     firstSegBoost_.clear();
     lastNBestReading_.clear();
+    lastNBestNoHistory_ = false;
+    lastNBestKatakana_ = false;
     lastNBest_.clear();
     lastNBestK_ = 0;
     f9Cycle_ = 0;
@@ -581,15 +593,22 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     focusedSeg_ = snap.focusedSeg;
     state_ = snap.prevState;
     windowVisible_ = false;
-    if (state_ == State::Composition || state_ == State::Prediction) {
+    const bool modeChanged = (snap.katakanaMode != isKatakanaMode());
+    if (state_ == State::Conversion && modeChanged) {
+      lastNBestReading_.clear();
+      lastNBest_.clear();
+      lastNBestK_ = 0;
+      enterConversion(noHistory_);
+    } else if (state_ == State::Composition || state_ == State::Prediction) {
       refreshSuggestions();
       if (state_ == State::Prediction) {
         if (suggestions_.empty()) {
           state_ = State::Composition;
           predCursor_ = -1;
         } else {
-          predCursor_ = std::clamp(snap.predCursor >= 0 ? snap.predCursor : 0, 0,
-                                   static_cast<int>(suggestions_.size()) - 1);
+          predCursor_ = modeChanged ? 0
+                                    : std::clamp(snap.predCursor >= 0 ? snap.predCursor : 0, 0,
+                                                 static_cast<int>(suggestions_.size()) - 1);
         }
       }
     }
@@ -612,6 +631,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     snap.focusedSeg = focusedSeg_;
     snap.predCursor = predCursor_;
     snap.prevState = prevState;
+    snap.katakanaMode = isKatakanaMode();
     snap.prevLastCommittedSurface = lastCommittedSurface_;
     snap.prevLastCommittedRid = lastCommittedRid_;
     snap.prevLastCommittedEntryId = lastCommittedEntryId_;
@@ -776,7 +796,8 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     const uint16_t nextLid = segIdx + 1 < segments_.size() ? segments_[segIdx + 1].lid : 0;
     const std::string segRaw = romaji_.rawSlice(seg.startChar, seg.endChar);
     seg.raw = segRaw;
-    seg.candidates = lattice_.segmentCandidates(seg.reading, segRaw, prevRid, nextLid, &store_, !noHistory_, 40);
+    seg.candidates =
+        lattice_.segmentCandidates(seg.reading, segRaw, prevRid, nextLid, &store_, !noHistory_, 40, alternate());
     // Ensure seg.surface is at index 0 (or find its existing index)
     int found = -1;
     for (int i = 0; i < static_cast<int>(seg.candidates.size()); ++i) {
@@ -848,11 +869,13 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     const std::string read = romaji_.reading(true);
     if (read.empty()) return;
     noHistory_ = withoutHistory;
+    const bool kata = alternate();
     constexpr int kCachedNBest = 5;
-    auto nbest = lattice_.convertNBest(read, &store_, !withoutHistory, kCachedNBest);
+    auto nbest = lattice_.convertNBest(read, &store_, !withoutHistory, kCachedNBest, kata);
     if (nbest.empty() || nbest[0].segments.empty()) return;
     lastNBestReading_ = read;
     lastNBestNoHistory_ = withoutHistory;
+    lastNBestKatakana_ = kata;
     lastNBestK_ = kCachedNBest;
     lastNBest_ = std::move(nbest);
     segments_ = lastNBest_[0].segments;
@@ -874,7 +897,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     predCursor_ = -1;
     const std::string read = romaji_.reading(true);
     if (read.empty()) return;
-    suggestions_ = lattice_.predict(read, romaji_.rawAscii(), &store_, true, 18);
+    suggestions_ = lattice_.predict(read, romaji_.rawAscii(), &store_, true, 18, alternate());
   }
 
   void refreshTouchList() {
@@ -885,7 +908,37 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
                        : std::vector<JaCandidate>{};
       return;
     }
-    touchList_ = lattice_.predict(read, romaji_.rawAscii(), &store_, true, 30);
+    touchList_ = lattice_.predict(read, romaji_.rawAscii(), &store_, true, 30, alternate());
+  }
+
+  void refreshAfterModeChange() {
+    if (state_ == State::Precomposition) return;
+    if (state_ == State::Conversion) {
+      const bool wasWindowVisible = windowVisible_;
+      lastNBestReading_.clear();
+      lastNBest_.clear();
+      lastNBestK_ = 0;
+      enterConversion(noHistory_);
+      windowVisible_ = wasWindowVisible;
+      if (windowVisible_ && !segments_.empty()) ensureSegmentCandidates(focusedSeg_);
+      if (touch_) refreshTouchConversionList();
+      return;
+    }
+    if (touch_) {
+      refreshTouchList();
+      return;
+    }
+    const bool wasPrediction = (state_ == State::Prediction);
+    refreshSuggestions();
+    if (wasPrediction) {
+      if (suggestions_.empty()) {
+        state_ = State::Composition;
+        predCursor_ = -1;
+      } else {
+        state_ = State::Prediction;
+        predCursor_ = 0;
+      }
+    }
   }
 
   void refreshTouchConversionList() {
@@ -956,7 +1009,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
   void resizeFocusedSegment(int delta) {
     if (state_ != State::Conversion || focusedSeg_ >= segments_.size()) return;
     const std::string fullRead = romaji_.reading(true);
-    if (lattice_.resizeSegment(segments_, focusedSeg_, delta, fullRead, &store_, !noHistory_)) {
+    if (lattice_.resizeSegment(segments_, focusedSeg_, delta, fullRead, &store_, !noHistory_, alternate())) {
       for (auto &seg : segments_) seg.raw = romaji_.rawSlice(seg.startChar, seg.endChar);
       windowVisible_ = false;
       forcedModeTransform_ = true;
@@ -1016,16 +1069,13 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
         setLatin(true);
         return true;
       case ks::Hiragana:
-        direct_ = false;
-        romaji_.setMode(InputMode::Hiragana);
+        setAlternate(false);
         return true;
       case ks::Katakana:
-        direct_ = false;
-        romaji_.setMode(InputMode::FullKatakana);
+        setAlternate(true);
         return true;
       case ks::Hiragana_Katakana:
-        direct_ = false;
-        romaji_.setMode(romaji_.mode() == InputMode::Hiragana ? InputMode::FullKatakana : InputMode::Hiragana);
+        setAlternate(romaji_.mode() == InputMode::Hiragana);
         return true;
       case ks::Eisu_toggle:
         if (direct_) {
@@ -1033,7 +1083,9 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
         } else if (romaji_.mode() == InputMode::HalfAlnum) {
           romaji_.setMode(InputMode::Hiragana);
         } else {
+          const bool wasAlt = alternate();
           romaji_.setMode(InputMode::HalfAlnum);
+          if (wasAlt != alternate()) refreshAfterModeChange();
         }
         return true;
       default:
@@ -1583,6 +1635,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
   std::vector<std::string> firstSegBoost_;
   std::string lastNBestReading_;
   bool lastNBestNoHistory_ = false;
+  bool lastNBestKatakana_ = false;
   int lastNBestK_ = 0;
   std::vector<ConversionResult> lastNBest_;
   int f9Cycle_ = 0;

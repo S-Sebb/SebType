@@ -803,3 +803,218 @@ TEST(JapaneseModelTest, LmSuggestionOnPartialPrefixOrPendingRomajiDoesNotPollute
     }
   }
 }
+
+// 9. Katakana mode with Japanese LM: reranking, beam generation, Space conversion, and mid-composition toggle (#758).
+TEST(JapaneseModelTest, KatakanaModeTouchAndPcRespectKatakanaAcrossLmRerankAndBeams) {
+  TempDir td("kata-lm");
+  MiniJaDict d;
+  d.addEntry("きく", "聞く", 4, 4, 3000);
+  d.addEntry("きく", "聴く", 4, 4, 3200);
+  d.addEntry("きく", "効く", 4, 4, 3300);
+  d.addEntry("おんがく", "音楽", 1, 1, 2400);
+  d.addEntry("を", "を", 2, 2, 800);
+  d.addEntry("しんかんせん", "新幹線", 1, 1, 2200);
+  d.addEntry("こんぴゅーた", "コンピュータ", 1, 1, 3000);
+  const auto bytes = d.build();
+  const fs::path dictPath = td.path / "kata.dict";
+  {
+    std::ofstream out(dictPath, std::ios::binary);
+    out.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  }
+
+  // A. Touch mode (synchronous)
+  {
+    JapanesePaths jp{dictPath.string(), 0, 0, (td.path / "u_touch").string(), "", /*touch=*/true};
+    JapaneseModelPaths mp;
+    mp.model = JA_MODEL;
+    mp.threads = 2;
+    mp.synchronous = true;
+    mp.nextWords = true;
+    mp.fieldText = true;
+    auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+    ASSERT_TRUE(eng->available());
+    eng->applySettings(Settings{}, /*learning=*/false);
+
+    // Context strongly favors kanji "効く", yet katakana mode keeps "キク" at #1.
+    eng->setAlternate(true);
+    eng->setContext("薬が", "", false);
+    typeAscii(*eng, "kiku");
+    auto cands = eng->candidates(10);
+    ASSERT_FALSE(cands.empty());
+    EXPECT_EQ(cands[0].text, "キク");
+
+    // Prefix where LM beam strongly generates kanji "新幹線" must NOT outrank "シンカン" in katakana mode.
+    eng->clear();
+    eng->setContext("東京から", "", false);
+    typeAscii(*eng, "shinkan");
+    cands = eng->candidates(10);
+    ASSERT_FALSE(cands.empty());
+    EXPECT_EQ(cands[0].text, "シンカン");
+
+    // Mid-composition toggle ア -> あ immediately restores kanji LM completion "新幹線"; あ -> ア restores "シンカン".
+    eng->setAlternate(false);
+    cands = eng->candidates(10);
+    ASSERT_FALSE(cands.empty());
+    EXPECT_EQ(cands[0].text, "新幹線");
+
+    eng->setAlternate(true);
+    cands = eng->candidates(10);
+    ASSERT_FALSE(cands.empty());
+    EXPECT_EQ(cands[0].text, "シンカン");
+
+    // Predicted katakana completion ("コンピュータ") CAN rank ahead of fragment ("コンピュ") in katakana mode.
+    eng->clear();
+    eng->setContext("", "", false);
+    typeAscii(*eng, "konpyu");
+    cands = eng->candidates(10);
+    ASSERT_GE(cands.size(), 2u);
+    EXPECT_TRUE(isKatakanaText(cands[0].text)) << "Expected katakana completion at #1, got: " << cands[0].text;
+    EXPECT_EQ(cands[0].text, "コンピュータ");
+  }
+
+  // B. PC Conversion mode (synchronous)
+  {
+    JapanesePaths jp{dictPath.string(), 0, 0, (td.path / "u_pc").string(), "", /*touch=*/false};
+    JapaneseModelPaths mp;
+    mp.model = JA_MODEL;
+    mp.threads = 2;
+    mp.synchronous = true;
+    mp.nextWords = false;
+    mp.fieldText = true;
+    auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+    ASSERT_TRUE(eng->available());
+    eng->applySettings(Settings{}, /*learning=*/false);
+
+    eng->setAlternate(true);
+    typeAscii(*eng, "ongakuwokiku");
+    eng->key({kSpace, 0, false});
+    EXPECT_EQ(eng->preedit().text(), "オンガクヲキク");
+
+    // Toggling back to hiragana mid-conversion re-runs LM homophone reranking -> "音楽を聴く".
+    eng->setAlternate(false);
+    EXPECT_EQ(eng->preedit().text(), "音楽を聴く");
+
+    // Toggling back to katakana mid-conversion returns to "オンガクヲキク".
+    eng->setAlternate(true);
+    EXPECT_EQ(eng->preedit().text(), "オンガクヲキク");
+  }
+}
+
+// 10. Async Touch mode: toggling あ -> ア mid-composition immediately exposes katakana candidates without stale hold.
+TEST(JapaneseModelTest, KatakanaModeAsyncMidCompositionToggleUpdatesImmediately) {
+  TempDir td("kata-async");
+  const std::string dictPath = writeFixtureDict(td.path);
+
+  std::mutex mu;
+  std::condition_variable cv;
+  int readyCount = 0;
+
+  JapanesePaths jp{dictPath, 0, 0, (td.path / "user").string(), "", /*touch=*/true};
+  JapaneseModelPaths mp;
+  mp.model = JA_MODEL;
+  mp.threads = 1;
+  mp.rankDelay = std::chrono::milliseconds(80);
+  mp.synchronous = false;
+  mp.nextWords = true;
+  mp.fieldText = true;
+
+  auto eng = withJapaneseModel(makeJapanese(jp), mp, [&] {
+    std::lock_guard g(mu);
+    ++readyCount;
+    cv.notify_all();
+  });
+  ASSERT_TRUE(eng->available());
+  eng->applySettings(Settings{}, /*learning=*/false);
+
+  eng->setContext("薬が", "", false);
+  typeAscii(*eng, "kiku");
+  {
+    std::unique_lock l(mu);
+    ASSERT_TRUE(cv.wait_for(l, std::chrono::seconds(15), [&] { return readyCount >= 1; }));
+  }
+  auto cands = eng->candidates(10);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "効く");
+
+  // Toggle あ -> ア mid-composition: candidates() MUST show "キク" immediately even while async rankDelay is active!
+  const int beforeKataReady = readyCount;
+  eng->setAlternate(true);
+  cands = eng->candidates(10);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "キク");
+
+  // Once the async katakana LM job finishes, "キク" MUST still be #1.
+  {
+    std::unique_lock l(mu);
+    ASSERT_TRUE(cv.wait_for(l, std::chrono::seconds(15), [&] { return readyCount > beforeKataReady; }));
+  }
+  cands = eng->candidates(10);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "キク");
+
+  // Toggle ア -> あ mid-composition: once async LM job finishes, "効く" returns to #1.
+  const int beforeHiraReady = readyCount;
+  eng->setAlternate(false);
+  {
+    std::unique_lock l(mu);
+    ASSERT_TRUE(cv.wait_for(l, std::chrono::seconds(15), [&] { return readyCount > beforeHiraReady; }));
+  }
+  cands = eng->candidates(10);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "効く");
+}
+
+#ifdef JA_DICT
+// 11. Full dictionary + LM: "ita" in katakana mode must rank "イタ" ahead of same-reading variant "ヰタ" (#758).
+TEST(JapaneseModelTest, FullDictKatakanaModeItaRanksExactAheadOfSameReadingVariant) {
+  if (!fs::exists(JA_DICT)) GTEST_SKIP() << "Full ja.dict not present at " << JA_DICT;
+  TempDir td("kata-full-lm");
+
+  // Touch + LM
+  {
+    JapanesePaths jp{JA_DICT, 0, 0, (td.path / "u_touch").string(), "", /*touch=*/true};
+    JapaneseModelPaths mp;
+    mp.model = JA_MODEL;
+    mp.threads = 2;
+    mp.synchronous = true;
+    mp.nextWords = true;
+    mp.fieldText = true;
+    auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+    ASSERT_TRUE(eng->available());
+    eng->applySettings(Settings{}, /*learning=*/false);
+    eng->setAlternate(true);
+
+    typeAscii(*eng, "ita");
+    auto cands = eng->candidates(15);
+    ASSERT_FALSE(cands.empty());
+    EXPECT_NE(cands[0].text, "ヰタ");
+    EXPECT_TRUE(isKatakanaText(cands[0].text)) << "got: " << cands[0].text;
+    int itaIdx = -1, wiIdx = -1;
+    for (int i = 0; i < static_cast<int>(cands.size()); ++i) {
+      if (cands[static_cast<size_t>(i)].text == "イタ" && itaIdx < 0) itaIdx = i;
+      if (cands[static_cast<size_t>(i)].text == "ヰタ" && wiIdx < 0) wiIdx = i;
+    }
+    ASSERT_GE(itaIdx, 0);
+    if (wiIdx >= 0) EXPECT_LT(itaIdx, wiIdx);
+  }
+
+  // PC Space conversion + LM
+  {
+    JapanesePaths jp{JA_DICT, 0, 0, (td.path / "u_pc").string(), "", /*touch=*/false};
+    JapaneseModelPaths mp;
+    mp.model = JA_MODEL;
+    mp.threads = 2;
+    mp.synchronous = true;
+    mp.nextWords = false;
+    mp.fieldText = true;
+    auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+    ASSERT_TRUE(eng->available());
+    eng->applySettings(Settings{}, /*learning=*/false);
+    eng->setAlternate(true);
+
+    typeAscii(*eng, "ita");
+    eng->key({kSpace, 0, false});
+    EXPECT_EQ(eng->preedit().text(), "イタ");
+  }
+}
+#endif

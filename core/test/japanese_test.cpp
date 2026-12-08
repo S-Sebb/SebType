@@ -1831,3 +1831,395 @@ TEST(JaStoreTest, ReloadPreservesBigramUndoWhenSaveFails) {
   EXPECT_TRUE(store.lookupNext("東京", 5).empty())
       << "undone bigram must NOT be resurrected from stale ja_bigrams.tsv when saveBigrams() fails";
 }
+
+TEST(JaLatticeTest, KatakanaModePredictPrioritizesExactAndKatakanaCompletions) {
+  TempDir tmp("kata_predict");
+  MiniJaDictBuilder b;
+  b.addEntry("にほんご", "日本語", 1, 1, 2600);
+  b.addEntry("わたし", "私", 1, 1, 3000);
+  b.addEntry("わたし", "渡し", 1, 1, 5200);
+  b.addEntry("かめ", "亀", 1, 1, 3000);
+  b.addEntry("かめら", "カメラ", 1, 1, 3000);
+  b.addEntry("かめらまん", "カメラマン", 1, 1, 3400);
+  b.addEntry("こんぴゅーた", "コンピュータ", 1, 1, 3200);
+  b.addEntry("にほん", "日本", 5, 5, 2400);
+  b.addEntry("にほん", "ニホン", 1, 1, 4800);
+  b.addEntry("にほんざる", "ニホンザル", 1, 1, 6200);
+
+  JaDict dict;
+  ASSERT_TRUE(dict.openBuffer(b.build()));
+  JaLattice lat;
+  lat.init(&dict, /*touch=*/true);
+
+  {
+    std::ofstream mw(tmp.path / "ja_my_words.tsv");
+    mw << "せぶ\tセブタイプ\t固有名詞\n";
+  }
+  JaStore store;
+  store.init(tmp.path.string(), "", &dict);
+  // Learn non-katakana "私" so we verify it does not hijack katakana mode while staying #1 in hiragana mode.
+  store.learn("わたし", "私", /*learning=*/true);
+
+  // 1. Regular native word in katakana mode -> exact katakana #1, kanji fallback still present after.
+  auto nihongoKata = lat.predict("にほんご", "nihongo", &store, true, 12, /*katakanaMode=*/true);
+  ASSERT_FALSE(nihongoKata.empty());
+  EXPECT_EQ(nihongoKata[0].text, "ニホンゴ");
+  EXPECT_TRUE(std::ranges::any_of(nihongoKata, [](const JaCandidate &c) { return c.text == "日本語"; }));
+
+  // Normal hiragana mode unchanged: kanji #1.
+  auto nihongoHira = lat.predict("にほんご", "nihongo", &store, true, 12, /*katakanaMode=*/false);
+  ASSERT_FALSE(nihongoHira.empty());
+  EXPECT_EQ(nihongoHira[0].text, "日本語");
+
+  // 2. Non-katakana learned word "私" must NOT outrank "ワタシ" in katakana mode, but stays #1 in hiragana mode.
+  auto watashiKata = lat.predict("わたし", "watashi", &store, true, 12, /*katakanaMode=*/true);
+  ASSERT_FALSE(watashiKata.empty());
+  EXPECT_EQ(watashiKata[0].text, "ワタシ");
+  auto watashiHira = lat.predict("わたし", "watashi", &store, true, 12, /*katakanaMode=*/false);
+  ASSERT_FALSE(watashiHira.empty());
+  EXPECT_EQ(watashiHira[0].text, "私");
+
+  // 3. Exact katakana word ("カメラ") ranks #1 ahead of its longer katakana completion ("カメラマン").
+  auto kameraKata = lat.predict("かめら", "kamera", &store, true, 12, /*katakanaMode=*/true);
+  ASSERT_GE(kameraKata.size(), 2u);
+  EXPECT_EQ(kameraKata[0].text, "カメラ");
+  EXPECT_EQ(kameraKata[1].text, "カメラマン");
+
+  // 4. Fragment ("コンピュ") allows strong predicted katakana completion ("コンピュータ") to rank #1 ahead of it.
+  auto konpyuKata = lat.predict("こんぴゅ", "konpyu", &store, true, 12, /*katakanaMode=*/true);
+  ASSERT_GE(konpyuKata.size(), 2u);
+  EXPECT_EQ(konpyuKata[0].text, "コンピュータ");
+  EXPECT_EQ(konpyuKata[1].text, "コンピュ");
+
+  // 5. Exact katakana ("ニホン") beats rare katakana completion ("ニホンザル").
+  auto nihonKata = lat.predict("にほん", "nihon", &store, true, 12, /*katakanaMode=*/true);
+  ASSERT_FALSE(nihonKata.empty());
+  EXPECT_EQ(nihonKata[0].text, "ニホン");
+
+  // 6. Katakana My-word ("セブタイプ") stays pinned at #1 in katakana mode.
+  auto sebuKata = lat.predict("せぶ", "sebu", &store, true, 12, /*katakanaMode=*/true);
+  ASSERT_FALSE(sebuKata.empty());
+  EXPECT_EQ(sebuKata[0].text, "セブタイプ");
+  EXPECT_TRUE(sebuKata[0].myWord);
+
+  // 7. Many non-katakana My Words (>30) matching prefix "かめ" must not crowd out a katakana My Word ("カメラマン").
+  {
+    TempDir tmpCrowd("kata_crowd_nonkata");
+    {
+      std::ofstream mw(tmpCrowd.path / "ja_my_words.tsv");
+      for (int i = 0; i < 35; ++i) {
+        std::string sfx;
+        appendUtf8(static_cast<char32_t>(0x3042 + i), sfx);
+        mw << "かめ" << sfx << "\t亀" << i << "\t名詞\n";
+      }
+      mw << "かめらまん\tカメラマン\t名詞\n";
+    }
+    JaStore crowdStore;
+    crowdStore.init(tmpCrowd.path.string(), "", &dict);
+    for (int limit : {18, 30}) {
+      auto preds = lat.predict("かめ", "kame", &crowdStore, true, limit, /*katakanaMode=*/true);
+      ASSERT_FALSE(preds.empty());
+      EXPECT_EQ(preds[0].text, "カメラマン") << "limit=" << limit;
+      EXPECT_TRUE(std::ranges::any_of(preds, [](const JaCandidate &c) { return c.text == "カメ"; }))
+          << "limit=" << limit;
+    }
+  }
+
+  // 8. Many katakana My Words (>30) matching prefix "かめ" must still reserve a slot for exact "カメ".
+  {
+    TempDir tmpFull("kata_crowd_exact");
+    {
+      std::ofstream mw(tmpFull.path / "ja_my_words.tsv");
+      for (int i = 0; i < 35; ++i) {
+        std::string sfxHira, sfxKata;
+        appendUtf8(static_cast<char32_t>(0x3042 + i), sfxHira);
+        appendUtf8(static_cast<char32_t>(0x30A2 + i), sfxKata);
+        mw << "かめ" << sfxHira << "\tカメ" << sfxKata << "\t名詞\n";
+      }
+    }
+    JaStore fullStore;
+    fullStore.init(tmpFull.path.string(), "", &dict);
+    for (int limit : {18, 30}) {
+      auto preds = lat.predict("かめ", "kame", &fullStore, true, limit, /*katakanaMode=*/true);
+      EXPECT_EQ(static_cast<int>(preds.size()), limit);
+      EXPECT_TRUE(std::ranges::any_of(preds, [](const JaCandidate &c) { return c.text == "カメ"; }))
+          << "exact katakana missing at limit=" << limit;
+    }
+  }
+
+  // 9. Same-reading katakana variant (e.g. ヰタ for いた) must stay below exact katakana (イタ),
+  // even when the variant has a lower dictionary cost than イタ.
+  {
+    MiniJaDictBuilder vb;
+    vb.addEntry("いた", "板", 1, 1, 2800);
+    vb.addEntry("いた", "ヰタ", 1, 1, 3200);
+    vb.addEntry("いた", "イタ", 1, 1, 6500);
+    JaDict vdict;
+    ASSERT_TRUE(vdict.openBuffer(vb.build()));
+    JaLattice vlat;
+    vlat.init(&vdict, /*touch=*/true);
+
+    auto preds = vlat.predict("いた", "ita", nullptr, true, 12, /*katakanaMode=*/true);
+    ASSERT_GE(preds.size(), 2u);
+    EXPECT_EQ(preds[0].text, "イタ");
+    EXPECT_EQ(preds[1].text, "ヰタ");
+
+    auto convs = vlat.convertNBest("いた", nullptr, true, 5, /*katakanaMode=*/true);
+    ASSERT_GE(convs.size(), 2u);
+    EXPECT_EQ(convs[0].segments[0].surface, "イタ");
+    EXPECT_EQ(convs[1].segments[0].surface, "ヰタ");
+  }
+}
+
+TEST(JapaneseEngineTest, KatakanaModePcRankingConversionAndMidCompositionToggle) {
+  TempDir tmp("kata_pc");
+  const fs::path dictPath = tmp.path / "ja.dict";
+  {
+    auto bytes = buildStandardFixture();
+    std::ofstream f(dictPath, std::ios::binary);
+    f.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  }
+
+  JapanesePaths paths;
+  paths.dictFile = dictPath.string();
+  paths.userDir = (tmp.path / "user").string();
+  paths.touch = false;
+
+  auto eng = makeJapanese(paths);
+  ASSERT_TRUE(eng->available());
+  eng->applySettings(Settings{}, /*learning=*/false);
+
+  // 1. Katakana mode: typing "nihongo" ranks "ニホンゴ" #1 in suggestions and Space conversion.
+  eng->setAlternate(true);
+  ASSERT_TRUE(eng->alternate());
+  typeAscii(*eng, "nihongo");
+  EXPECT_EQ(eng->preedit().text(), "ニホンゴ");
+  auto cands = eng->candidates(10);
+  ASSERT_FALSE(cands.empty());
+  EXPECT_EQ(cands[0].text, "ニホンゴ");
+
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().text(), "ニホンゴ");
+  EXPECT_TRUE(eng->page().empty());
+  // Toggling mode while candidate window is closed keeps it closed.
+  eng->setAlternate(false);
+  EXPECT_EQ(eng->preedit().text(), "日本語");
+  EXPECT_TRUE(eng->page().empty());
+  eng->setAlternate(true);
+  EXPECT_EQ(eng->preedit().text(), "ニホンゴ");
+  EXPECT_TRUE(eng->page().empty());
+
+  // Second Space opens candidate list and advances to alternative #2 ("日本語"), keeping "ニホンゴ" at #1.
+  eng->key({kSpace});
+  auto pg = eng->page();
+  ASSERT_GE(pg.items.size(), 2u);
+  EXPECT_EQ(pg.items[0].text, "ニホンゴ");
+  EXPECT_EQ(pg.items[1].text, "日本語");
+  EXPECT_EQ(eng->preedit().text(), "日本語");
+
+  // Mid-conversion toggle while candidate window is open preserves window visibility and updates page/aux immediately.
+  eng->setAlternate(false);
+  EXPECT_EQ(eng->preedit().text(), "日本語");
+  EXPECT_FALSE(eng->aux().empty());
+  pg = eng->page();
+  ASSERT_GE(pg.items.size(), 2u);
+  EXPECT_EQ(pg.items[0].text, "日本語");
+  EXPECT_EQ(pg.cursor, 0);
+
+  eng->setAlternate(true);
+  EXPECT_EQ(eng->preedit().text(), "ニホンゴ");
+  EXPECT_FALSE(eng->aux().empty());
+  pg = eng->page();
+  ASSERT_GE(pg.items.size(), 2u);
+  EXPECT_EQ(pg.items[0].text, "ニホンゴ");
+  EXPECT_EQ(pg.cursor, 0);
+  eng->key({kEscape});
+  eng->key({kEscape});
+
+  // 2. Mid-composition toggle via Katakana (0xff26) / Hiragana (0xff25) keys immediately refreshes suggestions.
+  eng->setAlternate(false);
+  typeAscii(*eng, "watashi");
+  ASSERT_FALSE(eng->candidates(10).empty());
+  EXPECT_EQ(eng->candidates(10)[0].text, "私");
+
+  constexpr uint32_t kHiraganaKey = 0xff25;
+  constexpr uint32_t kKatakanaKey = 0xff26;
+  EXPECT_TRUE(eng->key({kKatakanaKey}));
+  EXPECT_TRUE(eng->alternate());
+  EXPECT_EQ(eng->preedit().text(), "ワタシ");
+  ASSERT_FALSE(eng->candidates(10).empty());
+  EXPECT_EQ(eng->candidates(10)[0].text, "ワタシ");
+
+  EXPECT_TRUE(eng->key({kHiraganaKey}));
+  EXPECT_FALSE(eng->alternate());
+  EXPECT_EQ(eng->preedit().text(), "わたし");
+  ASSERT_FALSE(eng->candidates(10).empty());
+  EXPECT_EQ(eng->candidates(10)[0].text, "私");
+  eng->key({kEscape});
+
+  // 3. Mid-prediction toggle (Tab -> Prediction state) immediately updates page & preedit.
+  typeAscii(*eng, "nihongo");
+  eng->key({kTab});
+  ASSERT_FALSE(eng->page().items.empty());
+  EXPECT_EQ(eng->page().items[0].text, "日本語");
+  EXPECT_EQ(eng->preedit().text(), "日本語");
+
+  eng->setAlternate(true);
+  ASSERT_FALSE(eng->page().items.empty());
+  EXPECT_EQ(eng->page().items[0].text, "ニホンゴ");
+  EXPECT_EQ(eng->preedit().text(), "ニホンゴ");
+
+  eng->setAlternate(false);
+  ASSERT_FALSE(eng->page().items.empty());
+  EXPECT_EQ(eng->page().items[0].text, "日本語");
+  EXPECT_EQ(eng->preedit().text(), "日本語");
+  eng->key({kEscape});
+  eng->key({kEscape});
+
+  // 4. Multi-word Space conversion and resize in katakana mode keeps katakana surface.
+  eng->setAlternate(true);
+  typeAscii(*eng, "watashihagakuseidesu");
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().text(), "ワタシハガクセイデス");
+  eng->key({kLeft, mod::Shift});
+  EXPECT_EQ(eng->preedit().text(), "ワタシハガクセイデス");
+  ASSERT_EQ(eng->preedit().segments.size(), 2u);
+  EXPECT_EQ(eng->preedit().segments[0].text, "ワタシハガクセイデ");
+  EXPECT_EQ(eng->preedit().segments[1].text, "ス");
+}
+
+TEST(JapaneseEngineTest, KatakanaModeTouchRankingConversionAndMidCompositionToggle) {
+  TempDir tmp("kata_touch");
+  const fs::path dictPath = tmp.path / "ja.dict";
+  {
+    auto bytes = buildStandardFixture();
+    std::ofstream f(dictPath, std::ios::binary);
+    f.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  }
+
+  JapanesePaths paths;
+  paths.dictFile = dictPath.string();
+  paths.userDir = (tmp.path / "user").string();
+  paths.touch = true;
+
+  auto eng = makeJapanese(paths);
+  ASSERT_TRUE(eng->available());
+  eng->applySettings(Settings{}, /*learning=*/false);
+
+  // 1. Mid-composition toggle on Touch immediately refreshes touchList_ and preedit.
+  typeAscii(*eng, "nihongo");
+  EXPECT_EQ(eng->preedit().text(), "にほんご");
+  ASSERT_FALSE(eng->candidates(10).empty());
+  EXPECT_EQ(eng->candidates(10)[0].text, "日本語");
+
+  eng->setAlternate(true);
+  EXPECT_TRUE(eng->alternate());
+  EXPECT_EQ(eng->preedit().text(), "ニホンゴ");
+  ASSERT_FALSE(eng->candidates(10).empty());
+  EXPECT_EQ(eng->candidates(10)[0].text, "ニホンゴ");
+
+  eng->setAlternate(false);
+  EXPECT_FALSE(eng->alternate());
+  EXPECT_EQ(eng->preedit().text(), "にほんご");
+  ASSERT_FALSE(eng->candidates(10).empty());
+  EXPECT_EQ(eng->candidates(10)[0].text, "日本語");
+  eng->clear();
+
+  // 2. Touch Space conversion in katakana mode and mid-conversion toggle.
+  eng->setAlternate(true);
+  typeAscii(*eng, "watashihagakuseidesu");
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().text(), "ワタシハガクセイデス");
+  ASSERT_FALSE(eng->candidates(10).empty());
+  EXPECT_EQ(eng->candidates(10)[0].text, "ワタシハガクセイデス");
+
+  eng->setAlternate(false);
+  EXPECT_EQ(eng->preedit().text(), "私は学生です");
+  ASSERT_FALSE(eng->candidates(10).empty());
+  EXPECT_EQ(eng->candidates(10)[0].text, "私は");
+
+  eng->setAlternate(true);
+  EXPECT_EQ(eng->preedit().text(), "ワタシハガクセイデス");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "ワタシハガクセイデス");
+
+  // 3. Touch undo after switching mode rebuilds the restored conversion in the active mode.
+  eng->setAlternate(false);
+  typeAscii(*eng, "nihongo");
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().text(), "日本語");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "日本語");
+
+  eng->setAlternate(true);
+  ASSERT_TRUE(eng->alternate());
+  ASSERT_TRUE(eng->undo());
+  EXPECT_TRUE(eng->alternate());
+  EXPECT_EQ(eng->preedit().text(), "ニホンゴ");
+  ASSERT_FALSE(eng->candidates(10).empty());
+  EXPECT_EQ(eng->candidates(10)[0].text, "ニホンゴ");
+
+  // Reverse direction: commit conversion in ア, switch to あ, then undo -> restores in あ.
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "ニホンゴ");
+  eng->setAlternate(false);
+  ASSERT_FALSE(eng->alternate());
+  ASSERT_TRUE(eng->undo());
+  EXPECT_FALSE(eng->alternate());
+  EXPECT_EQ(eng->preedit().text(), "日本語");
+  ASSERT_FALSE(eng->candidates(10).empty());
+  EXPECT_EQ(eng->candidates(10)[0].text, "日本語");
+}
+
+#ifdef JA_DICT
+TEST(JapaneseEngineTest, FullDictKatakanaModeExactItaBeatsSameReadingVariant) {
+  if (!fs::exists(JA_DICT)) GTEST_SKIP() << "Full ja.dict not present at " << JA_DICT;
+  TempDir tmp("kata_full_dict");
+
+  for (bool touch : {false, true}) {
+    JapanesePaths paths;
+    paths.dictFile = JA_DICT;
+    paths.userDir = (tmp.path / (touch ? "u_touch" : "u_pc")).string();
+    paths.touch = touch;
+
+    auto eng = makeJapanese(paths);
+    ASSERT_TRUE(eng->available());
+    eng->applySettings(Settings{}, /*learning=*/false);
+    eng->setAlternate(true);
+
+    // "ita" must rank exact "イタ" strictly ahead of same-reading variant "ヰタ" in prediction (only genuine
+    // longer katakana completions like "イタリア" may precede "イタ") and select "イタ" #1 on Space conversion.
+    typeAscii(*eng, "ita");
+    EXPECT_EQ(eng->preedit().text(), "イタ");
+    auto cands = eng->candidates(15);
+    ASSERT_FALSE(cands.empty());
+    int itaIdx = -1, wiIdx = -1;
+    for (int i = 0; i < static_cast<int>(cands.size()); ++i) {
+      if (cands[static_cast<size_t>(i)].text == "イタ" && itaIdx < 0) itaIdx = i;
+      if (cands[static_cast<size_t>(i)].text == "ヰタ" && wiIdx < 0) wiIdx = i;
+    }
+    ASSERT_GE(itaIdx, 0) << "exact katakana イタ missing, touch=" << touch;
+    ASSERT_GE(wiIdx, 0) << "same-reading variant ヰタ should remain available below イタ, touch=" << touch;
+    EXPECT_LT(itaIdx, wiIdx) << "exact katakana イタ must outrank same-reading variant ヰタ, touch=" << touch;
+    for (int i = 0; i < itaIdx; ++i) {
+      EXPECT_TRUE(isKatakanaText(cands[static_cast<size_t>(i)].text));
+      EXPECT_GT(utf8CharCount(cands[static_cast<size_t>(i)].text), utf8CharCount("イタ"))
+          << "only genuine longer katakana completions may rank ahead of exact イタ, got: "
+          << cands[static_cast<size_t>(i)].text;
+    }
+
+    eng->key({kSpace});
+    EXPECT_EQ(eng->preedit().text(), "イタ") << "touch=" << touch;
+    auto convCands = eng->candidates(15);
+    ASSERT_FALSE(convCands.empty());
+    EXPECT_EQ(convCands[0].text, "イタ") << "touch=" << touch;
+
+    // Genuine longer katakana completion ("コンピュータ") still ranks ahead of non-word fragment ("コンピュ").
+    eng->clear();
+    typeAscii(*eng, "konpyu");
+    auto konpyuCands = eng->candidates(10);
+    ASSERT_GE(konpyuCands.size(), 2u);
+    EXPECT_EQ(konpyuCands[0].text, "コンピュータ") << "touch=" << touch;
+  }
+}
+#endif
