@@ -16,7 +16,7 @@ and SHA-256 checksums):
 - OpenCC dictionaries — Apache License 2.0 (Copyright Carbo Kuo)
 - Unicode CLDR emoji annotations — Unicode License v3
 - SebType reading_overrides.tsv — Apache License 2.0
-- SebType non-LCCC Chinese LM train-split corpus counts (when --corpus-counts is passed; see SOURCE.txt and tools/chinese-lm/SOURCES.md): Wikimedia Chinese dumps (CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR), OpenAssistant oasst2 / KdConv / HundredCV-Chat (Apache-2.0), Chinese Meetings (CC BY-SA 4.0)
+- SebType non-LCCC Chinese LM train-split corpus counts & lexical discovery (when --corpus-counts is passed; see SOURCE.txt and tools/chinese-lm/SOURCES.md): Wikimedia Chinese dumps & Wikipedia 20231101.zh train-split titles (CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR), OpenAssistant oasst2 / KdConv / HundredCV-Chat / synthetic-colloquial (Apache-2.0), Chinese Meetings (CC BY-SA 4.0)
 - SebType en_US.dict (data/en-dict/en_US.dict):
   - Words from AOSP LatinIME en_US word list (Copyright The Android Open Source Project, Apache-2.0;
     Includes Dictionaries © Lexiteria LLC. Used by permission.)
