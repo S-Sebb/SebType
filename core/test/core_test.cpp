@@ -3330,14 +3330,15 @@ TEST(ChinesePinyinModelTest, DominatedSentenceClonesDeferredBelowPrefixes) {
     EXPECT_NE(sd[i], "手动扶盖安装") << testing::PrintToString(sd);
   }
 
-  // ranqifeizhangjia: 燃气费涨价 at #1, prefix 燃气 right behind it (no 燃气飞长假 / 燃气肺胀钾 on page 1).
+  // ranqifeizhangjia: 燃气费涨价 at #1, prefixes 燃气费 / 燃气 right behind it (no 燃气飞长假 / 燃气肺胀钾 on page 1).
   const auto rq6 = query("ranqifeizhangjia", 6);
   const auto rq = query("ranqifeizhangjia", 24);
   ASSERT_GE(rq6.size(), 6u);
   ASSERT_GE(rq.size(), rq6.size());
   for (size_t i = 0; i < rq6.size(); ++i) EXPECT_EQ(rq6[i], rq[i]) << "paging shifted index " << i;
   EXPECT_EQ(rq[0], "燃气费涨价") << testing::PrintToString(rq);
-  EXPECT_EQ(rq[1], "燃气") << testing::PrintToString(rq);
+  EXPECT_EQ(rq[1], "燃气费") << testing::PrintToString(rq);
+  EXPECT_EQ(rq[2], "燃气") << testing::PrintToString(rq);
   for (size_t i = 0; i < 6; ++i) {
     EXPECT_NE(rq[i], "燃气飞长假") << testing::PrintToString(rq);
     EXPECT_NE(rq[i], "燃气肺胀钾") << testing::PrintToString(rq);

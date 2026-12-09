@@ -1593,8 +1593,8 @@ def write_manifests(out_dir: Path, corpus_counts: Path | None, stats: dict) -> N
         lines.extend(
             [
                 f"- SebType non-LCCC Chinese LM train-split counts ({corpus_counts.name})",
-                "  Generator: data/chinese/extract_counts.py over tools/chinese-lm/corpus.py non-LCCC train splits",
-                "  Sources: Wikipedia/Wikinews/Wikibooks/Wikiquote/Wikivoyage (CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR), OpenAssistant oasst2 (Apache-2.0), KdConv (Apache-2.0), HundredCV-Chat (Apache-2.0), Chinese Meetings (CC BY-SA 4.0); see tools/chinese-lm/SOURCES.md",
+                "  Generator: data/chinese/extract_counts.py (full-lexicon segmentation + Wikipedia train-title & PMI/entropy discovery) over tools/chinese-lm/corpus.py non-LCCC train splits",
+                "  Sources: Wikipedia 20231101.zh articles & train-split titles / Wikinews / Wikibooks / Wikiquote / Wikivoyage / Wikisource (vernacular) (CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR), OpenAssistant oasst2 / KdConv / HundredCV-Chat / synthetic-colloquial (Apache-2.0), Chinese Meetings (CC BY-SA 4.0); see tools/chinese-lm/SOURCES.md",
                 "  License: CC BY-SA 4.0 (aggregate, 0% GPL)",
                 f"  SHA-256: {counts_sha}",
             ]
@@ -1627,7 +1627,7 @@ and SHA-256 checksums):
 - OpenCC dictionaries — Apache License 2.0 (Copyright Carbo Kuo)
 - Unicode CLDR emoji annotations — Unicode License v3
 - SebType reading_overrides.tsv — Apache License 2.0
-- SebType non-LCCC Chinese LM train-split corpus counts (when --corpus-counts is passed; see SOURCE.txt and tools/chinese-lm/SOURCES.md): Wikimedia Chinese dumps (CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR), OpenAssistant oasst2 / KdConv / HundredCV-Chat (Apache-2.0), Chinese Meetings (CC BY-SA 4.0)
+- SebType non-LCCC Chinese LM train-split corpus counts & lexical discovery (when --corpus-counts is passed; see SOURCE.txt and tools/chinese-lm/SOURCES.md): Wikimedia Chinese dumps & Wikipedia 20231101.zh train-split titles (CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR), OpenAssistant oasst2 / KdConv / HundredCV-Chat / synthetic-colloquial (Apache-2.0), Chinese Meetings (CC BY-SA 4.0)
 - SebType en_US.dict (data/en-dict/en_US.dict):
   - Words from AOSP LatinIME en_US word list (Copyright The Android Open Source Project, Apache-2.0;
     Includes Dictionaries © Lexiteria LLC. Used by permission.)
@@ -1715,9 +1715,9 @@ def build(args) -> None:
         | set(phrase_ov.keys())
     )
     if has_corpus:
-        # Include corpus words with true unweighted raw count >= 5 (single chars >= 1)
+        # Include corpus-attested words (single chars >= 1; multi-char >= 3 from full-lexicon extraction)
         for w, c in corpus_uni_raw.items():
-            if len(w) == 1 or c >= 5:
+            if len(w) == 1 or c >= 3:
                 all_vocab.add(w)
     # Guarantee all used single chars are present
     for cp in chars_sorted:
@@ -1726,8 +1726,9 @@ def build(args) -> None:
     total_jf = float(sum(jieba_freq.values())) or 1.0
     total_tf = float(sum(thuocl_freq.values())) or 1.0
 
+    single_raw: dict[str, tuple[float, int, float, float, float]] = {}
     single_probs: dict[str, float] = {}
-    multi_probs: dict[str, float] = {}
+    multi_candidates: list[tuple[float, int, int, int, str, float]] = []
     for w in all_vocab:
         if not all(ord(c) in cp_to_cid for c in w):
             continue
@@ -1739,23 +1740,59 @@ def build(args) -> None:
         in_ov = w in phrase_ov
         p_j = jf / total_jf
         p_t = tf / total_tf
-        p_dict = (2.0e-7 if in_cedict else 0.0) + (3.0e-6 if in_ov else 0.0)
+        # Gentle prior for CC-CEDICT so dictionary words survive without overpowering corpus-attested modern words
+        p_dict = (1.0e-8 if in_cedict else 0.0) + (3.0e-6 if in_ov else 0.0)
         if has_corpus:
             p_c = cm / total_uni_mix
             prob = 0.68 * p_c + 0.26 * p_j + 0.06 * p_t + p_dict
         else:
+            p_c = 0.0
             prob = 0.84 * p_j + 0.16 * p_t + p_dict
         if len(w) == 1:
+            single_raw[w] = (p_c, rc, p_j, p_t, p_dict)
             single_probs[w] = max(prob, 1.0e-8)
         else:
-            # Skip ultra-rare noisy entries unless in CEDICT / overrides / true raw count >= 5
-            if prob < 1.2e-7 and not in_cedict and not in_ov and rc < 5:
+            # Principled per-source survival cutoffs (#779):
+            # - always keep overrides and CC-CEDICT
+            # - keep THUOCL with tf >= 20 (or corpus-attested rc >= 3)
+            # - keep jieba with jf >= 5 (or corpus-attested rc >= 3)
+            # - keep discovered corpus words with rc >= 3 (already filtered by Wiki/PMI+entropy in extract_counts.py)
+            survives = in_ov or in_cedict or tf >= 20 or jf >= 5 or rc >= 3
+            if not survives:
                 continue
-            multi_probs[w] = max(prob, 5.0e-8)
+            # Sort by true unclamped score + raw counts before applying the log-prob floor
+            multi_candidates.append((prob, rc, jf, tf, w, max(prob, 2.0e-8)))
 
     # Keep all single chars + top max_words multi-char words
     max_multi = args.max_words
-    top_multi = sorted(multi_probs.items(), key=lambda x: (-x[1], x[0]))[:max_multi]
+    multi_candidates.sort(key=lambda x: (-x[0], -x[1], -x[2], -x[3], x[4]))
+    top_multi = [
+        (w, floored) for _p, _rc, _jf, _tf, w, floored in multi_candidates[:max_multi]
+    ]
+
+    if has_corpus:
+        # Calibrate single-char priors from corpus standalone + in-word usage rather than 2012 jieba dict.txt
+        # single-char counts (which inflate rare/traditional chars like 簡, 僭, 鍏, 紟 over 健, 卫, 委, 肮).
+        # Preserve the total single-char mass relative to multi-char words.
+        tot_single_target = sum(single_probs.values()) or 1.0
+        in_word_mass: dict[str, float] = defaultdict(float)
+        for w, mass in top_multi:
+            for ch in w:
+                in_word_mass[ch] += mass
+        tot_iw = sum(in_word_mass.values()) or 1.0
+        tot_sc = sum(v[0] for v in single_raw.values()) or 1.0
+        tot_jc = sum(v[2] for v in single_raw.values() if v[1] > 0) or 1.0
+        for ch, (p_c, rc, p_j, p_t, p_dict) in single_raw.items():
+            f_c = p_c / tot_sc
+            f_iw = in_word_mass.get(ch, 0.0) / tot_iw
+            f_j = (p_j / tot_jc) if rc > 0 else 0.0
+            prob_ch = (
+                tot_single_target * (0.68 * f_c + 0.27 * f_iw + 0.05 * f_j)
+                + 0.01 * p_t
+                + p_dict
+            )
+            single_probs[ch] = max(prob_ch, 1.0e-8)
+
     kept_words: list[tuple[str, float]] = (
         sorted(single_probs.items(), key=lambda x: (-x[1], x[0])) + top_multi
     )
@@ -1777,6 +1814,18 @@ def build(args) -> None:
     # 5. Resolve readings for multi-char words & estimate per-(char, syl) weights
     char_syl_mass: dict[tuple[int, int], float] = defaultdict(float)
 
+    # Subword reading table for polyphonic fallback composition (priority: phrase_ov > phrase_readings > cedict_words)
+    subword_readings: dict[str, list[int]] = {}
+    for _sw, _rlist in cedict_words.items():
+        if len(_sw) >= 2 and _rlist:
+            subword_readings[_sw] = [SYL_TO_ID[s] for s in _rlist[0]]
+    for _sw, _syls in phrase_readings.items():
+        if len(_sw) >= 2:
+            subword_readings[_sw] = [SYL_TO_ID[s] for s in _syls]
+    for _sw, _rlist in phrase_ov.items():
+        if len(_sw) >= 2 and _rlist:
+            subword_readings[_sw] = [SYL_TO_ID[s] for s in _rlist[0]]
+
     def resolve_multi_readings(w: str) -> list[list[int]]:
         if w in phrase_ov:
             return [[SYL_TO_ID[s] for s in r] for r in phrase_ov[w]]
@@ -1793,7 +1842,23 @@ def build(args) -> None:
                     ):
                         out.append(sids)
         if not out:
-            out.append([SYL_TO_ID[char_readings[ord(c)][0]] for c in w])
+            # Compose via longest-match subword readings (lengths 4..2) before single-char fallback
+            n = len(w)
+            composed: list[int] = []
+            i = 0
+            while i < n:
+                matched = False
+                for j in range(min(n, i + 4), i + 1, -1):
+                    sub = subword_readings.get(w[i:j])
+                    if sub is not None:
+                        composed.extend(sub)
+                        i = j
+                        matched = True
+                        break
+                if not matched:
+                    composed.append(SYL_TO_ID[char_readings[ord(w[i])][0]])
+                    i += 1
+            out.append(composed)
         return out[:2]  # primary + at most 1 secondary reading
 
     postings_by_syls: list[tuple[tuple[int, ...], int, int]] = []
@@ -1992,10 +2057,10 @@ def main() -> int:
         help="Optional TSV of train-split unigram/bigram counts",
     )
     ap.add_argument(
-        "--max-words", type=int, default=260000, help="Maximum multi-char words to keep"
+        "--max-words", type=int, default=900000, help="Maximum multi-char words to keep"
     )
     ap.add_argument(
-        "--max-bigrams", type=int, default=450000, help="Maximum word bigrams to keep"
+        "--max-bigrams", type=int, default=2000000, help="Maximum word bigrams to keep"
     )
     ap.add_argument(
         "--offline",

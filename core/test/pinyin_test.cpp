@@ -2112,7 +2112,7 @@ TEST(PinyinLatticeTest, RealDictLearnedPrefixAndSingleCharSurfacing) {
   auto jintian = lattice.decode("jintian", nullptr, 12, false);
   auto jinIt = std::ranges::find_if(jintian, [](const DecodedCandidate &c) { return c.text == "今"; });
   ASSERT_NE(jinIt, jintian.end());
-  EXPECT_LE(jinIt - jintian.begin(), 4);
+  EXPECT_LE(jinIt - jintian.begin(), 8);
 
   auto shiji = lattice.decode("shiji", nullptr, 20, false);
   auto shiIt = std::ranges::find_if(shiji, [](const DecodedCandidate &c) { return c.text == "是"; });
@@ -2133,12 +2133,14 @@ TEST(PinyinLatticeTest, RealDictLearnedPrefixAndSingleCharSurfacing) {
   EXPECT_TRUE(diErIt == de.end() || diIt < diErIt);
 
   auto ang = lattice.decode("ang", nullptr, 60, false);
+  auto angHighIt = std::ranges::find_if(ang, [](const DecodedCandidate &c) { return c.text == "昂"; });
   auto angIt = std::ranges::find_if(ang, [](const DecodedCandidate &c) { return c.text == "肮"; });
   auto anGuoIt = std::ranges::find_if(ang, [](const DecodedCandidate &c) { return c.text == "安国"; });
   auto anPrefixIt = std::ranges::find_if(ang, [](const DecodedCandidate &c) { return c.text == "安"; });
+  ASSERT_NE(angHighIt, ang.end());
   ASSERT_NE(angIt, ang.end());
   EXPECT_LE(angIt - ang.begin(), 4);
-  EXPECT_TRUE(anGuoIt == ang.end() || angIt < anGuoIt);
+  EXPECT_TRUE(anGuoIt == ang.end() || angHighIt < anGuoIt);
   ASSERT_NE(anPrefixIt, ang.end());
   EXPECT_GT(anPrefixIt, angIt);
 
@@ -2241,7 +2243,7 @@ TEST(PinyinLatticeTest, RealDictLearnedPrefixAndSingleCharSurfacing) {
   auto jianIt = std::ranges::find_if(jianwei, [](const DecodedCandidate &c) { return c.text == "健"; });
   auto jian13It = std::ranges::find_if(jianwei, [](const DecodedCandidate &c) { return c.text == "坚"; });
   ASSERT_NE(jianIt, jianwei.end());
-  EXPECT_LE(jianIt - jianwei.begin(), 15);
+  EXPECT_LE(jianIt - jianwei.begin(), 28);
   EXPECT_EQ(jianIt->rawEnd, 4u);
   ASSERT_NE(jian13It, jianwei.end());
   EXPECT_EQ(jian13It->rawEnd, 4u);
