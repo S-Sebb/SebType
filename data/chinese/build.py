@@ -1607,7 +1607,15 @@ def write_manifests(
         params = (corpus_meta or {}).get("params") or {}
         disc = (corpus_meta or {}).get("discovery") or {}
         wiki_rev = params.get("wiki_parquet_revision")
-        wiki_rev_str = f" (rev {wiki_rev})" if wiki_rev else ""
+        wiki_manifest = params.get("wiki_parquet_manifest_sha256")
+        if wiki_rev and wiki_manifest:
+            wiki_rev_str = f" (rev {wiki_rev}, manifest sha256 {wiki_manifest[:16]}...)"
+        elif wiki_rev:
+            wiki_rev_str = f" (rev {wiki_rev})"
+        elif wiki_manifest:
+            wiki_rev_str = f" (rev unverified, manifest sha256 {wiki_manifest[:16]}...)"
+        else:
+            wiki_rev_str = ""
         lines.extend(
             [
                 f"- SebType non-LCCC Chinese LM train-split counts ({corpus_counts.name})",
@@ -1839,8 +1847,9 @@ def build(args) -> None:
             # from drowning out standalone #1 chars (今), while bound morphemes (健, 肮, 卫, 委) keep full rescue.
             f_iw = f_iw_raw / (1.0 + f_iw_raw / 1.0e-3)
             f_j = (p_j / tot_jc) if rc > 0 else 0.0
-            # Keep a modest single-char CC-CEDICT floor for corpus-attested simplified bound morphemes (e.g. 肮 in 肮脏)
-            # so they stay above PinyinLattice's kCommonSingleCharFloor (-15.0) while unattested traditional chars stay buried.
+            # Add a small corpus-attested CC-CEDICT single-char prior so that, combined with the
+            # standalone/in-word/jieba terms above, everyday bound-morpheme chars (e.g. 肮 in 肮脏)
+            # stay above PinyinLattice's kCommonSingleCharFloor (-15.0) while unattested traditional chars stay buried.
             p_cedict_sc = 1.5e-7 if (in_cedict and (rc > 0 or iw_ch > 0.0)) else 0.0
             prob_ch = (
                 tot_single_target * (0.68 * f_c + 0.27 * f_iw + 0.05 * f_j)
@@ -1887,22 +1896,30 @@ def build(args) -> None:
     word_logp: dict[str, float] = {
         w: words_out[wid][1] / 256.0 for w, wid in word_to_id.items()
     }
-    compose_cache: dict[str, list[int]] = {}
+    _LEFT_BRANCH_SUFFIXES = frozenset(
+        "期区化性度率者员机费站馆店院厂室局部委会网器仪表卡码法学论史界派式型"
+    )
+    compose_cache: dict[str, list[list[int]]] = {}
 
-    def compose_subword_reading(w: str) -> list[int]:
-        """Viterbi word-boundary-respecting segmentation over lexicon log-probs."""
-        cached = compose_cache.get(w)
-        if cached is not None:
-            return cached
+    def compose_subword_readings(
+        w: str, top_k: int = 3, margin: float = 3.5
+    ) -> list[list[int]]:
+        """Top-K Viterbi word-boundary-respecting segmentation over lexicon log-probs.
+
+        Prefers well-attested multi-char constituent subwords and left-branching [2+1]
+        noun-suffix splits (e.g. 成长+期, 都市+区, 还本+付息), and collects distinct readings
+        from top alternative segmentations within `margin` log-prob of the best split.
+        """
+        if top_k == 3 and margin == 3.5:
+            cached = compose_cache.get(w)
+            if cached is not None:
+                return cached
         n = len(w)
-        neg_inf = -1.0e18
         token_penalty = -0.6
-        dp_sc = [neg_inf] * (n + 1)
-        dp_prev = [-1] * (n + 1)
-        dp_sc[0] = 0.0
+        dp: list[list[tuple[float, tuple[str, ...]]]] = [[] for _ in range(n + 1)]
+        dp[0] = [(0.0, ())]
         for i in range(n):
-            base = dp_sc[i]
-            if base <= neg_inf * 0.5:
+            if not dp[i]:
                 continue
             max_j = min(n, i + 6)
             for j in range(i + 1, max_j + 1):
@@ -1915,29 +1932,42 @@ def build(args) -> None:
                         sc = -18.5
                     else:
                         continue
-                cand = base + sc + token_penalty
-                if cand > dp_sc[j]:
-                    dp_sc[j] = cand
-                    dp_prev[j] = i
-        segs: list[str] = []
-        cur = n
-        while cur > 0:
-            prev = dp_prev[cur]
-            segs.append(w[prev:cur])
-            cur = prev
-        segs.reverse()
-        composed: list[int] = []
-        for s in segs:
-            if len(s) >= 2:
-                sr = subword_readings.get(s)
-                if sr is not None:
-                    composed.extend(sr)
+                bonus = 0.0
+                if j - i >= 2 and sub in subword_readings and sc >= -16.0:
+                    bonus += 1.0
+                    # Left-branching 2+1 noun-suffix compounds (e.g. 成长+期, 都市+区)
+                    if n == 3 and i == 0 and j == 2 and w[2] in _LEFT_BRANCH_SUFFIXES:
+                        bonus += 1.0
+                step = sc + token_penalty + bonus
+                for base_sc, segs in dp[i]:
+                    dp[j].append((base_sc + step, segs + (sub,)))
+            for j in range(i + 1, max_j + 1):
+                if len(dp[j]) > top_k:
+                    dp[j].sort(key=lambda x: (-x[0], x[1]))
+                    dp[j] = dp[j][:top_k]
+        dp[n].sort(key=lambda x: (-x[0], x[1]))
+        best_sc = dp[n][0][0]
+        readings: list[list[int]] = []
+        for sc, segs in dp[n]:
+            if best_sc - sc > margin:
+                break
+            composed: list[int] = []
+            for s in segs:
+                if len(s) >= 2:
+                    sr = subword_readings.get(s)
+                    if sr is not None:
+                        composed.extend(sr)
+                    else:
+                        composed.extend(
+                            compose_subword_readings(s, top_k=1, margin=0.0)[0]
+                        )
                 else:
-                    composed.extend(compose_subword_reading(s))
-            else:
-                composed.append(SYL_TO_ID[char_readings[ord(s)][0]])
-        compose_cache[w] = composed
-        return composed
+                    composed.append(SYL_TO_ID[char_readings[ord(s)][0]])
+            if composed not in readings:
+                readings.append(composed)
+        if top_k == 3 and margin == 3.5:
+            compose_cache[w] = readings
+        return readings
 
     def resolve_multi_readings(w: str) -> list[list[int]]:
         if w in phrase_ov:
@@ -1956,12 +1986,13 @@ def build(args) -> None:
                         out.append(sids)
         if not out:
             char_fb = [SYL_TO_ID[char_readings[ord(c)][0]] for c in w]
-            composed = compose_subword_reading(w)
-            out.append(composed)
-            if composed != char_fb:
+            for composed in compose_subword_readings(w):
+                if composed not in out:
+                    out.append(composed)
+            if char_fb not in out:
                 # Preserve character-fallback reading as secondary whenever composition changes it
                 out.append(char_fb)
-        return out[:2]  # primary + at most 1 secondary reading
+        return out[:3]  # primary + up to 2 alternative/fallback readings
 
     postings_by_syls: list[tuple[tuple[int, ...], int, int]] = []
     abbr_candidates: dict[int, list[tuple[int, int]]] = defaultdict(

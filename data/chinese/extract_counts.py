@@ -75,12 +75,16 @@ _BAN_BOUNDARY_BOTH = set(
 BAN_START_CHARS = _BAN_BOUNDARY_BOTH | set(
     "刚曾均皆乃即若如虽因故则亦其之所者某各每凡别莫勿真"
 )
-BAN_END_CHARS = _BAN_BOUNDARY_BOTH | set("个些著")
-BAN_START_TOKENS = set("年月日时分秒起至等该此第约些每各某其本需应须有会能要想由可后前")
-BAN_START_1PLUS2_TOKENS = set("众回人")
-BAN_END_TOKENS = set("起至等该此第约个些每各某其需应须有会由时所")
-BAN_END_3PLUS_TOKENS = set("前后")
-MEASURE_START_TOKENS = set("个张部本只条位名件套辆架艘座场次项种款批届期集季级号型线枚")
+BAN_END_CHARS = _BAN_BOUNDARY_BOTH | set("个些")
+BAN_START_TOKENS = set(
+    "年月日时分秒起至等该此第约些每各某其本需应须有会能要想由可后前越较说"
+)
+BAN_START_1PLUS2_TOKENS = set("众回人来去")
+BAN_END_TOKENS = set("起至等该此第约个些每各某其需应须有会由时所要到著")
+BAN_END_3PLUS_TOKENS = set("前后来的")
+MEASURE_START_TOKENS = set(
+    "个张部本只条位名件套辆架艘座场次项种款批届期集季级号型线枚家句任"
+)
 NUMERAL_CHARS = set("一二两三四五六七八九十百千万亿半几多")
 CLASSIFIER_CHARS = set(
     "个张部本只条位名台件套辆架艘座场次项种款批届期集季级枚块片颗支根把朵间家户份斤克米岁年天月日"
@@ -237,6 +241,12 @@ BAN_INNER_TOKENS = {
     "那里",
     "这么",
     "那么",
+    "部副",
+    "局副",
+    "厅副",
+    "委副",
+    "处副",
+    "院副",
 }
 
 # Fixed priority order for deterministic deduplication across token splits.
@@ -259,21 +269,27 @@ STRICT_NOUN_SUFFIXES = set("机员站码费柜器锅卡餐馆店厂厅院票税�
 _PAREN_DISAMBIG_RE = re.compile(r"\s*[\(（][^)）]*[\)）]\s*$")
 
 
-def _is_taiwan_zhu_variant(w: str, static_set: set[str]) -> bool:
+def _is_taiwan_zhu_variant(w: str, static_zhu_words: frozenset[str]) -> bool:
+    """Reject Taiwan 牠 and any discovered 著 word lacking a known static multi-char 著 substring."""
     if "牠" in w:
         return True
     if "著" not in w:
         return False
-    if w[-1] == "著":
-        return True
-    return w.replace("著", "着") in static_set
+    return not any(zw in w for zw in static_zhu_words)
 
 
-def _is_fragment_tokens(tokens: tuple[str, ...], w: str, static_set: set[str]) -> bool:
+def _is_fragment_tokens(
+    tokens: tuple[str, ...],
+    w: str,
+    static_zhu_words: frozenset[str],
+    jieba_words: set[str],
+) -> bool:
     """Reject syntactic phrase fragments, measure/numeral phrases, position edges, and Taiwan 著 variants."""
     if not is_common_bmp_han(w):
         return True
-    if _is_taiwan_zhu_variant(w, static_set):
+    if _is_taiwan_zhu_variant(w, static_zhu_words):
+        return True
+    if "著" in tokens:
         return True
     if len(tokens) == 2 and len(tokens[0]) >= 2 and tokens[0] == tokens[1]:
         return True
@@ -288,8 +304,8 @@ def _is_fragment_tokens(tokens: tuple[str, ...], w: str, static_set: set[str]) -
     for t in tokens:
         if t in BAN_INNER_TOKENS:
             return True
-    # Measure/classifier prefix before a multi-char noun (blocks 部电影, 张专辑, 个国家, 级武器; preserves 个税, 走位)
-    if len(t0) == 1 and t0 in MEASURE_START_TOKENS and len(w) >= 3:
+    # Measure/classifier prefix (blocks both 1+1 and 1+2+ non-jieba discoveries like 个网, 家店, 句话, 家公司, 任总统, 部电影, 张专辑, 个国家; preserves 个税 in jieba & 走位)
+    if len(t0) == 1 and t0 in MEASURE_START_TOKENS and w not in jieba_words:
         return True
     if t0 == "个" and len(tokens) == 2 and tokens[1] in {"月", "人", "年", "天"}:
         return True
@@ -383,8 +399,8 @@ def _convert_t2s(
     return "".join(out)
 
 
-def detect_wiki_parquet_revision(wiki_parquet_dir: Path) -> str:
-    """Detect pinned Wikipedia parquet revision from directory metadata or tools/chinese-lm/fetch.sh."""
+def detect_wiki_parquet_revision(wiki_parquet_dir: Path) -> str | None:
+    """Read verified Wikipedia parquet revision from directory metadata, or return None if unverified."""
     for cand in (
         wiki_parquet_dir / "REVISION",
         wiki_parquet_dir / ".revision",
@@ -395,19 +411,26 @@ def detect_wiki_parquet_revision(wiki_parquet_dir: Path) -> str:
             val = cand.read_text(encoding="utf-8").strip()
             if val:
                 return val
-    fetch_sh = REPO / "tools/chinese-lm/fetch.sh"
-    if fetch_sh.is_file():
-        m = re.search(
-            r"hf\s+wikipedia\s+wikimedia/wikipedia\s+([0-9a-fA-F]{7,40})\b",
-            fetch_sh.read_text(encoding="utf-8"),
-        )
-        if m:
-            return m.group(1)
-    return "b04c8d1c"
+    return None
+
+
+def hash_wiki_parquets(wiki_parquet_dir: Path) -> tuple[str, list[dict]]:
+    """Hash the exact sorted *.parquet files read and compute a combined manifest SHA-256."""
+    parquets = sorted(wiki_parquet_dir.glob("*.parquet"))
+    if not parquets:
+        raise FileNotFoundError(f"No *.parquet files found in {wiki_parquet_dir}")
+    file_entries: list[dict] = []
+    manifest_h = hashlib.sha256()
+    for p in parquets:
+        sz = p.stat().st_size
+        sha = sha256_file(p)
+        file_entries.append({"name": p.name, "bytes": sz, "sha256": sha})
+        manifest_h.update(f"{p.name}\t{sz}\t{sha}\n".encode())
+    return manifest_h.hexdigest(), file_entries
 
 
 def load_wiki_train_titles(
-    wiki_parquet_dir: Path, cache_dir: Path, static_set: set[str]
+    wiki_parquet_dir: Path, cache_dir: Path, static_zhu_words: frozenset[str]
 ) -> set[str]:
     """Extract clean simplified 2-8 Han titles from train-split Wikipedia 20231101.zh parquets."""
     import pyarrow.parquet as pq
@@ -452,7 +475,7 @@ def load_wiki_train_titles(
                         and is_common_bmp_han(t)
                         and t[0] not in BAN_START_CHARS
                         and t[-1] not in BAN_END_CHARS
-                        and not _is_taiwan_zhu_variant(t, static_set)
+                        and not _is_taiwan_zhu_variant(t, static_zhu_words)
                     ):
                         titles.add(t)
     return titles
@@ -558,20 +581,29 @@ def _build_chunk_tasks(
 
 _P1_TOK = None
 _P1_STATIC: set[str] = set()
+_P1_STATIC_ZHU: frozenset[str] = frozenset()
+_P1_JIEBA_WORDS: set[str] = set()
 _P1_WIKI: set[str] = set()
 _P1_WIKI_PREF: set[str] = set()
 
 
 def _init_p1(
-    dict_path: str, static_set: set[str], wiki_titles: set[str], wiki_prefixes: set[str]
+    dict_path: str,
+    static_set: set[str],
+    static_zhu_words: frozenset[str],
+    jieba_words: set[str],
+    wiki_titles: set[str],
+    wiki_prefixes: set[str],
 ) -> None:
-    global _P1_TOK, _P1_STATIC, _P1_WIKI, _P1_WIKI_PREF
+    global _P1_TOK, _P1_STATIC, _P1_STATIC_ZHU, _P1_JIEBA_WORDS, _P1_WIKI, _P1_WIKI_PREF
     import jieba
 
     jieba.setLogLevel(60)
     _P1_TOK = jieba.Tokenizer(dictionary=dict_path)
     _P1_TOK.initialize()
     _P1_STATIC = static_set
+    _P1_STATIC_ZHU = static_zhu_words
+    _P1_JIEBA_WORDS = jieba_words
     _P1_WIKI = wiki_titles
     _P1_WIKI_PREF = wiki_prefixes
 
@@ -579,6 +611,8 @@ def _init_p1(
 def _process_p1_run(
     run: list[str],
     static: set[str],
+    static_zhu: frozenset[str],
+    jieba_words: set[str],
     wiki: set[str],
     wpref: set[str],
     bi: Counter[tuple[str, str]],
@@ -595,21 +629,23 @@ def _process_p1_run(
         l01 = len(t0) + len(t1)
         if l01 <= 5:
             w01 = t0 + t1
-            if w01 not in static and not _is_fragment_tokens((t0, t1), w01, static):
+            if w01 not in static and not _is_fragment_tokens(
+                (t0, t1), w01, static_zhu, jieba_words
+            ):
                 bi[(t0, t1)] += 1
         # Pure 3-char (1+1+1) & 4-char (1+1+1+1) single-char token runs (e.g. 卫健委, 黄焖鸡, 哔哩哔哩)
         if len(t0) == 1 and len(t1) == 1 and i + 2 < n and len(run[i + 2]) == 1:
             t2 = run[i + 2]
             w012 = t0 + t1 + t2
             if w012 not in static and not _is_fragment_tokens(
-                (t0, t1, t2), w012, static
+                (t0, t1, t2), w012, static_zhu, jieba_words
             ):
                 tri[(t0, t1, t2)] += 1
             if i + 3 < n and len(run[i + 3]) == 1:
                 t3 = run[i + 3]
                 w0123 = w012 + t3
                 if w0123 not in static and not _is_fragment_tokens(
-                    (t0, t1, t2, t3), w0123, static
+                    (t0, t1, t2, t3), w0123, static_zhu, jieba_words
                 ):
                     quad[(t0, t1, t2, t3)] += 1
         # Token-aligned Wikipedia titles (2..8 chars) with full boundary-ban & fragment hygiene
@@ -621,7 +657,7 @@ def _process_p1_run(
                     break
                 if acc in wiki and acc not in static:
                     toks = tuple(run[i : j + 1])
-                    if not _is_fragment_tokens(toks, acc, static):
+                    if not _is_fragment_tokens(toks, acc, static_zhu, jieba_words):
                         wiki_hits[acc] += 1
                         wiki_splits[toks] += 1
                         line_wiki_seen.add(acc)
@@ -650,6 +686,8 @@ def _pass1_chunk(
     }
     cut = _P1_TOK.cut
     static = _P1_STATIC
+    static_zhu = _P1_STATIC_ZHU
+    jieba_words = _P1_JIEBA_WORDS
     wiki = _P1_WIKI
     wpref = _P1_WIKI_PREF
 
@@ -683,6 +721,8 @@ def _pass1_chunk(
                         _process_p1_run(
                             run,
                             static,
+                            static_zhu,
+                            jieba_words,
                             wiki,
                             wpref,
                             bi,
@@ -697,6 +737,8 @@ def _pass1_chunk(
                 _process_p1_run(
                     run,
                     static,
+                    static_zhu,
+                    jieba_words,
                     wiki,
                     wpref,
                     bi,
@@ -797,6 +839,8 @@ def discover_modern_lexicon(
     corpus_files: list[Path],
     static_dict_path: Path,
     static_set: set[str],
+    static_zhu_words: frozenset[str],
+    jieba_words: set[str],
     wiki_titles: set[str],
     workers: int,
     min_wiki_count: int,
@@ -841,7 +885,14 @@ def discover_modern_lexicon(
     with mp.Pool(
         min(workers, len(tasks)),
         initializer=_init_p1,
-        initargs=(str(static_dict_path), static_set, wiki_titles, wiki_prefixes),
+        initargs=(
+            str(static_dict_path),
+            static_set,
+            static_zhu_words,
+            jieba_words,
+            wiki_titles,
+            wiki_prefixes,
+        ),
     ) as pool:
         for is_non_wiki, u, b, t, q, wh, ws, wl in pool.imap(_pass1_chunk, tasks):
             uni.update(u)
@@ -1366,6 +1417,8 @@ def main() -> int:
     discovery_stats: dict | None = None
     discovered_words: dict[str, tuple[str, int, float, float]] = {}
     wiki_parquet_rev: str | None = None
+    wiki_parquet_manifest_sha: str | None = None
+    wiki_parquet_files: list[dict] | None = None
 
     with tempfile.TemporaryDirectory(prefix="sebtype_zh_lex_") as tmpdir:
         tmp_path = Path(tmpdir)
@@ -1404,21 +1457,34 @@ def main() -> int:
             )
 
             if not args.no_discover:
+                static_zhu_words = frozenset(
+                    w for w in static_set if len(w) >= 2 and "著" in w
+                )
+                jieba_words = set(jieba_freq.keys())
                 wiki_titles: set[str] = set()
                 if args.wiki_parquet_dir:
                     wiki_dir = args.wiki_parquet_dir.expanduser()
                     wiki_parquet_rev = detect_wiki_parquet_revision(wiki_dir)
+                    wiki_parquet_manifest_sha, wiki_parquet_files = hash_wiki_parquets(
+                        wiki_dir
+                    )
                     wiki_titles = load_wiki_train_titles(
-                        wiki_dir, cache_dir, static_set
+                        wiki_dir, cache_dir, static_zhu_words
+                    )
+                    rev_disp = (
+                        wiki_parquet_rev[:8] if wiki_parquet_rev else "unverified"
                     )
                     print(
-                        f"[{time.time() - t0:.1f}s] Loaded {len(wiki_titles):,} simplified train-split Wikipedia titles (rev={wiki_parquet_rev[:8]})",
+                        f"[{time.time() - t0:.1f}s] Loaded {len(wiki_titles):,} simplified train-split Wikipedia titles "
+                        f"(rev={rev_disp}, manifest_sha256={wiki_parquet_manifest_sha[:16]}...)",
                         flush=True,
                     )
                 discovered_words, discovery_stats = discover_modern_lexicon(
                     corpus_files=active_files,
                     static_dict_path=static_dict_path,
                     static_set=static_set,
+                    static_zhu_words=static_zhu_words,
+                    jieba_words=jieba_words,
                     wiki_titles=wiki_titles,
                     workers=args.workers,
                     min_wiki_count=args.min_wiki_count,
@@ -1560,6 +1626,7 @@ def main() -> int:
     extract_params = {
         "no_discover": bool(args.no_discover),
         "wiki_parquet_revision": wiki_parquet_rev,
+        "wiki_parquet_manifest_sha256": wiki_parquet_manifest_sha,
         "min_wiki_count": args.min_wiki_count,
         "min_wiki_lines": args.min_wiki_lines,
         "min_wiki_pmi": args.min_wiki_pmi,
@@ -1607,6 +1674,7 @@ def main() -> int:
             "git_sha": git_head(),
             "command": sys.argv,
             "params": extract_params,
+            "wiki_parquet_files": wiki_parquet_files,
             "overlap": overlap_info,
             "discovery": discovery_stats,
             "sources": source_meta,
