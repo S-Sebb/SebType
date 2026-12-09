@@ -448,6 +448,28 @@ TEST_F(CoreTest, ChineseCapsLockIsDeterministicAndIgnoresRepeat) {
   EXPECT_EQ(core.preedit().text(), "n");
   core.clear();
 
+  // Focus-in sync after Caps Lock turned OFF outside SebType (same app, no reset): clears Caps-English.
+  tap(0xffe5, 0);
+  ASSERT_TRUE(core.capsLock());
+  ASSERT_TRUE(core.latin());
+  core.setCapsLock(false);
+  EXPECT_FALSE(core.capsLock());
+  EXPECT_FALSE(core.latin());
+  EXPECT_EQ(core.icon(), "zh");
+  EXPECT_TRUE(tap('n', 0));
+  EXPECT_EQ(core.preedit().text(), "n");
+  core.clear();
+
+  // Focus-in sync with Caps Lock already OFF preserves ordinary Shift-English (abc).
+  shiftTap();
+  ASSERT_TRUE(core.latin());
+  ASSERT_EQ(core.icon(), "zh-a");
+  core.setCapsLock(false);
+  EXPECT_TRUE(core.latin());
+  EXPECT_EQ(core.icon(), "zh-a");
+  shiftTap();
+  ASSERT_FALSE(core.latin());
+
   // Ctrl+CapsLock / Alt+CapsLock chords do not toggle Chinese English mode.
   tap(0xffe5, mod::Ctrl);
   tap(0xffe5, mod::Alt);

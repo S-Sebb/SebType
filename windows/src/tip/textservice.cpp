@@ -679,8 +679,8 @@ bool TextService::key(WPARAM wParam, LPARAM lParam, bool release, Key &out) {
     return false;
   }
   if (state[VK_CAPITAL] & 1) mods |= mod::Lock;
-  // Windows toggles VK_CAPITAL on non-repeat key-down unless Ctrl or Alt is held; invert to report
-  // the state before this press, as X11 says it.
+  // Invert non-chord VK_CAPITAL key-downs to report the state before this press, as X11 says it
+  // (Core ignores Ctrl/Alt+CapsLock chords regardless).
   if (vk == VK_CAPITAL && !release && !(mods & (mod::Ctrl | mod::Alt))) mods ^= mod::Lock;
 
   uint32_t sym = special(vk, extended, scan);
@@ -1292,7 +1292,6 @@ void TextService::menu(int index) {
 // A click on the button while the app closed the keyboard opens it again, as Microsoft's IMEs do.
 void TextService::toggleLatin() {
   if (!compartmentValue(threadMgr_, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, 1)) return setOpen();
-  foreground_ = true;  // a taskbar click may briefly blur/refocus this thread; keep the user's toggle
   if (send({Op::Latin})) apply(context_);
 }
 

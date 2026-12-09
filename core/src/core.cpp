@@ -276,8 +276,12 @@ void Core::cancelShift() {
 }
 
 void Core::setCapsLock(bool on) {
+  const bool wasCaps = capsLock_;
   capsLock_ = on;
   capsDown_ = false;
+  // If OS Caps Lock turned off while unfocused, exit Chinese Caps-Lock English mode too (#778);
+  // preserve ordinary Shift-English when Caps Lock was already off.
+  if (wasCaps && !on) endLatin(Lang::Chinese);
 }
 
 void Core::selectLanguage(Lang lang) { switchTo(lang); }

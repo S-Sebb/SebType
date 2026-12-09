@@ -576,15 +576,15 @@ void SebTypeEngine::activate(const fcitx::InputMethodEntry &, fcitx::InputContex
   bool explicitSwitch = false;
   if (event.type() == fcitx::EventType::InputContextSwitchInputMethod) {
     const auto &sw = static_cast<const fcitx::InputContextSwitchInputMethodEvent &>(event);
-    if (!sw.oldInputMethod().empty() && sw.oldInputMethod() != "sebtype") {
+    const bool userSwitch = !sw.oldInputMethod().empty() && sw.oldInputMethod() != "sebtype" &&
+                            sw.reason() != fcitx::InputMethodSwitchedReason::GroupChange &&
+                            sw.reason() != fcitx::InputMethodSwitchedReason::CapabilityChanged;
+    if (userSwitch) {
       core_->endLatin(core_->language());  // switching into SebType from another IM starts fresh (#489)
     }
     const auto &list = instance_->inputMethodManager().currentGroup().inputMethodList();
     const bool isFirst = !list.empty() && list.front().name() == "sebtype";
-    explicitSwitch = !sw.oldInputMethod().empty() && sw.oldInputMethod() != "sebtype" &&
-                     sw.reason() != fcitx::InputMethodSwitchedReason::GroupChange &&
-                     sw.reason() != fcitx::InputMethodSwitchedReason::CapabilityChanged &&
-                     (!isFirst || instance_->globalConfig().showFirstInputMethodInformation());
+    explicitSwitch = userSwitch && (!isFirst || instance_->globalConfig().showFirstInputMethodInformation());
   }
   update(event.inputContext(), explicitSwitch);
 }
