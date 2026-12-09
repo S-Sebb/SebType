@@ -1104,7 +1104,23 @@ TEST(PinyinEngineTest, ModesTraditionalEmojiPunctuationAndDateTime) {
   EXPECT_TRUE(engine->latin());
   EXPECT_EQ(engine->takeCommit(), "nihao");
   EXPECT_FALSE(engine->key({'a', 0, false}));  // Latin passes keys straight through
-  engine->key({kCaps_Lock, 0, false});         // Caps Lock toggles Latin off
+  // Deterministic Caps Lock sync (#778): turning Caps Lock ON (mods=0) keeps Latin on; turning OFF (mod::Lock) exits Latin.
+  engine->key({kCaps_Lock, 0, false});
+  EXPECT_TRUE(engine->latin());
+  engine->key({kCaps_Lock, mod::Lock, false});
+  EXPECT_FALSE(engine->latin());
+  // Turning Caps Lock OFF when already in Chinese must not invert into Latin.
+  engine->key({kCaps_Lock, mod::Lock, false});
+  EXPECT_FALSE(engine->latin());
+  // Typing with mod::Lock set passes letters and punctuation straight through (committing active composition).
+  typeStr(*engine, "ni");
+  EXPECT_FALSE(engine->key({'A', mod::Lock, false}));
+  EXPECT_EQ(engine->takeCommit(), "ni");
+  EXPECT_FALSE(engine->key({',', mod::Lock, false}));
+  EXPECT_TRUE(engine->takeCommit().empty());
+  // Ctrl/Alt + Caps Lock chords do not toggle Latin.
+  engine->key({kCaps_Lock, mod::Ctrl, false});
+  engine->key({kCaps_Lock, mod::Alt, false});
   EXPECT_FALSE(engine->latin());
 
   // Password & Plain fields pass through without composing

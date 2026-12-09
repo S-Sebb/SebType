@@ -405,6 +405,7 @@ uint32_t coreMods(fcitx::KeyStates s) {
   if (s.test(fcitx::KeyState::Ctrl)) m |= mod::Ctrl;
   if (s.test(fcitx::KeyState::Alt)) m |= mod::Alt;
   if (s.test(fcitx::KeyState::Super) || s.test(fcitx::KeyState::Super2)) m |= mod::Super;
+  if (s.test(fcitx::KeyState::MousePressed)) m |= mod::Mouse;
   return m;
 }
 
@@ -566,6 +567,9 @@ void SebTypeEngine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &e
 
 void SebTypeEngine::activate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
   core_->focusApp(appOf(event.inputContext()));
+  // Focus entering any field/window starts in the language itself rather than leftover Shift-English (#778);
+  // OS Caps Lock (capsLock_) still keeps Chinese in ABC until Caps Lock is turned off.
+  core_->endLatin(core_->language());
   followField(event.inputContext());
   bool explicitSwitch = false;
   if (event.type() == fcitx::EventType::InputContextSwitchInputMethod) {

@@ -68,6 +68,22 @@ uint32_t ownMod(uint32_t sym) {
   return 0;
 }
 
+// Polls/drains async state for mouse buttons and modifier keys that Windows or apps can handle without
+// routing through TSF (Shift+Click, Shift+Win+S, Shift+Alt+Tab). Called with includeSinceLast=false on
+// Shift press to drain stale press bits and detect already-held buttons/chords, and with true on Shift
+// release to catch any click or chord that happened while Shift was held (#778).
+bool shiftPollDisqualifiers(bool includeSinceLast, const BYTE state[256]) {
+  static constexpr int kVks[] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+                                 VK_LWIN,    VK_RWIN,    VK_CONTROL, VK_MENU};
+  const SHORT mask = includeSinceLast ? static_cast<SHORT>(0x8001) : static_cast<SHORT>(0x8000);
+  bool hit = false;
+  for (int vk : kVks) {
+    const SHORT async = GetAsyncKeyState(vk);
+    if ((state[vk] & 0x80) || (async & mask)) hit = true;
+  }
+  return hit;
+}
+
 // --- Display attributes: what is typed (dotted) and the segment being converted (bold), as Mozc drew them ---
 
 class AttributeInfo final : public ITfDisplayAttributeInfo {
@@ -265,6 +281,9 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr *threadMgr, TfClientId clientI
   threadMgr_->AddRef();
   clientId_ = clientId;
   leaving_ = false;
+  foreground_ = true;
+  shiftFocus_ = nullptr;
+  shiftInterrupted_ = false;
 
   ITfSource *source = nullptr;
   if (SUCCEEDED(threadMgr_->QueryInterface(IID_ITfSource, reinterpret_cast<void **>(&source)))) {
@@ -321,6 +340,9 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr *threadMgr, TfClientId clientI
 
 STDMETHODIMP TextService::Deactivate() {
   leaving_ = true;
+  foreground_ = true;
+  shiftFocus_ = nullptr;
+  shiftInterrupted_ = false;
   forgetHeld();
   if (composition_ && context_) {
     editSession(context_, clientId_, [this](TfEditCookie ec) { return endComposition(ec, context_); });
@@ -436,6 +458,7 @@ void TextService::setLanguage(REFGUID profile) {
   lang_ = lang;
   Request q{Op::Language};
   q.lang = lang;
+  q.key.mods = (GetKeyState(VK_CAPITAL) & 1) ? mod::Lock : 0;
   const std::string unsent = std::exchange(reply_.commit, {});  // an edit's that hasn't run: it goes in first
   if (!send(q)) {  // no server: the button shows the language, unavailable
     reply_ = {};
@@ -481,15 +504,34 @@ STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr *focused, ITfDocumentMgr *) 
 }
 
 // The thread's keyboard focus: only the app in front watches whether its language is ready again.
+// Alt+Tabbing back to an app whose focused ITfDocumentMgr did not change fires OnSetFocus(TRUE) without
+// ITfThreadMgrEventSink::OnSetFocus, so notify the server to reset temporary Shift-English and refresh the icon (#778).
 STDMETHODIMP TextService::OnSetFocus(BOOL foreground) {
-  if (foreground) watchReadiness();
-  else stopWatching(), stopRefreshing(), dropHeld();
+  if (foreground) {
+    const bool returning = !std::exchange(foreground_, true);
+    if (returning && context_ && !composition_ && reply_.commit.empty()) {
+      Request q{Op::FocusIn};
+      q.lang = lang_;
+      q.learning = field(context_) != Field::Private;
+      q.key.mods = (GetKeyState(VK_CAPITAL) & 1) ? mod::Lock : 0;
+      send(q);
+      if (button_) button_->update();
+    }
+    watchReadiness();
+  } else {
+    foreground_ = false;
+    shiftFocus_ = nullptr;
+    shiftInterrupted_ = true;
+    stopWatching(), stopRefreshing(), dropHeld();
+  }
   return S_OK;
 }
 
 void TextService::focus(ITfDocumentMgr *focused) {
   // What was being typed goes into the field it was typed in (#277), as Microsoft's IMEs and Mozc do: the
   // core gives it on FocusOut (pinyin as its letters, Japanese as converted), and it replaces the composition.
+  shiftFocus_ = nullptr;
+  shiftInterrupted_ = true;
   forgetHeld();
   if (context_) {
     // A server that doesn't answer, or another app typed since: what showed, with what a settling edit that hasn't
@@ -514,9 +556,11 @@ void TextService::focus(ITfDocumentMgr *focused) {
   stopWatching();
   stopRefreshing();
   if (focused && SUCCEEDED(focused->GetTop(&context_)) && context_) {
+    foreground_ = true;
     Request q{Op::FocusIn};
     q.lang = lang_;
     q.learning = field(context_) != Field::Private;
+    q.key.mods = (GetKeyState(VK_CAPITAL) & 1) ? mod::Lock : 0;
     send(q);
     watchReadiness();
   }
@@ -570,7 +614,11 @@ TextService::Field TextService::field(ITfContext *context) {
 bool TextService::key(WPARAM wParam, LPARAM lParam, bool release, Key &out) {
   const UINT vk = static_cast<UINT>(wParam), scan = (lParam >> 16) & 0xff;
   const bool extended = (lParam >> 24) & 1;
+  const bool repeat = !release && ((lParam >> 30) & 1);
   if (vk == VK_PROCESSKEY || vk == VK_PACKET) return false;
+  // Ignore OS auto-repeat on Caps Lock and Shift so holding them never toggles Caps Lock repeatedly
+  // or refreshes Core's Shift-tap timestamp past kShiftTap (#778).
+  if (repeat && (vk == VK_CAPITAL || vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT)) return false;
   BYTE state[256];
   if (!GetKeyboardState(state)) return false;
   uint32_t mods = 0;
@@ -578,10 +626,16 @@ bool TextService::key(WPARAM wParam, LPARAM lParam, bool release, Key &out) {
   if (state[VK_CONTROL] & 0x80) mods |= mod::Ctrl;
   if (state[VK_MENU] & 0x80) mods |= mod::Alt;
   // Keys with Win held are Windows' own shortcuts: Win+Space switches the input method itself, and the
-  // core's own Win+Space switch would switch a second time.
-  if ((state[VK_LWIN] | state[VK_RWIN]) & 0x80) return false;
+  // core's own Win+Space switch would switch a second time. Mark Shift interrupted so Shift+Win+... never
+  // triggers a Shift tap when Win is released before Shift (#778).
+  if ((state[VK_LWIN] | state[VK_RWIN]) & 0x80) {
+    shiftInterrupted_ = true;
+    return false;
+  }
   if (state[VK_CAPITAL] & 1) mods |= mod::Lock;
-  if (vk == VK_CAPITAL && !release) mods ^= mod::Lock;  // the state before this press, as X11 says it
+  // Windows toggles VK_CAPITAL on non-repeat key-down unless Ctrl or Alt is held; invert to report
+  // the state before this press, as X11 says it.
+  if (vk == VK_CAPITAL && !release && !(mods & (mod::Ctrl | mod::Alt))) mods ^= mod::Lock;
 
   uint32_t sym = special(vk, extended, scan);
   // Windows' Japanese keyboard layer hands Alt+` to the text service as the Kanji key (Hankaku/Zenkaku,
@@ -597,6 +651,19 @@ bool TextService::key(WPARAM wParam, LPARAM lParam, bool release, Key &out) {
     sym = ch[0] < 0x100 ? ch[0] : 0x01000000 | ch[0];
   }
   if (const uint32_t own = ownMod(sym)) mods = release ? mods | own : mods & ~own;
+  if (sym == 0xffe1 || sym == 0xffe2) {
+    if (!release) {
+      shiftInterrupted_ = false;
+      shiftFocus_ = GetFocus();
+      if (shiftPollDisqualifiers(false, state)) mods |= mod::Mouse;
+    } else {
+      const bool disqualified =
+          shiftPollDisqualifiers(true, state) || shiftInterrupted_ || (shiftFocus_ && GetFocus() != shiftFocus_);
+      shiftInterrupted_ = false;
+      shiftFocus_ = nullptr;
+      if (disqualified) mods |= mod::Mouse;
+    }
+  }
   out = {sym, mods, release};
   return true;
 }
@@ -1165,6 +1232,7 @@ void TextService::menu(int index) {
 // A click on the button while the app closed the keyboard opens it again, as Microsoft's IMEs do.
 void TextService::toggleLatin() {
   if (!compartmentValue(threadMgr_, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, 1)) return setOpen();
+  foreground_ = true;  // a taskbar click may briefly blur/refocus this thread; keep the user's toggle
   if (send({Op::Latin})) apply(context_);
 }
 

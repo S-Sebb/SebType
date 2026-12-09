@@ -513,11 +513,16 @@ Reply handle(const Request &q, HANDLE pipe) {
     case Op::FocusIn:  // another app's typing, in another language, goes: its FocusOut keeps what it showed (#688)
       reloadSettings(/*force=*/false);
       followField(q.learning);
+      core->cancelShift();
+      core->setCapsLock((q.key.mods & mod::Lock) != 0);
       if (follow(q.lang)) composer.drop();
+      core->endLatin(q.lang);  // switching focus/apps resets temporary Shift-English (#778)
       core->takeNotice(true);
       break;
     case Op::Language:  // also from another keyboard, which the core never saw: the language starts fresh (#489)
       reloadSettings(/*force=*/false);
+      core->cancelShift();
+      core->setCapsLock((q.key.mods & mod::Lock) != 0);
       if (core->language() != q.lang) {
         // The switch commits what was typed into the app that typed it, not another app's: that one's is dropped,
         // and its FocusOut keeps what it showed (#688).

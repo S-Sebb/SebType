@@ -10,7 +10,7 @@ namespace sebtype {
 // Keys use X11 keysyms and modifier bits on every platform: librime takes them as they are, and Mozc's
 // key translation was written for them. A frontend converts its platform's keys once.
 namespace mod {
-constexpr uint32_t Shift = 1 << 0, Lock = 1 << 1, Ctrl = 1 << 2, Alt = 1 << 3, Super = 1 << 6;
+constexpr uint32_t Shift = 1 << 0, Lock = 1 << 1, Ctrl = 1 << 2, Alt = 1 << 3, Super = 1 << 6, Mouse = 1 << 8;
 }
 struct Key {
   uint32_t sym = 0;

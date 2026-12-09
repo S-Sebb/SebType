@@ -198,6 +198,9 @@ class TextService final : public ITfTextInputProcessorEx,
   Lang lang_ = Lang::Chinese;
   Reply reply_;
   bool leaving_ = false;  // another keyboard is being activated: what was typed is dropped (#301)
+  bool foreground_ = true;        // false while another app/window has foreground (ITfKeyEventSink::OnSetFocus)
+  HWND shiftFocus_ = nullptr;     // GetFocus() when Shift was pressed, to cancel Shift-tap across focus changes
+  bool shiftInterrupted_ = false; // Win shortcut or focus loss happened while Shift was down
   bool pinyinRow_ = true;  // pinyinRowSetting(), read as each word starts
   // What is typed shows in the app's text, not the window's pinyin row: 日本語's always.
   bool inlinePreedit() const { return reply_.lang == Lang::Japanese || !pinyinRow_; }
