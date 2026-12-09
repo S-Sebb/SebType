@@ -3670,5 +3670,114 @@ TEST(ChinesePinyinModelTest, TransposedPinyinHuangmenSurfacesWordAndFirstSyllabl
     std::filesystem::remove_all(userDir, ec);
   }
 }
+
+// #779/#777/#776: Unified scoring invariants across PC (touch=false) and phone (touch=true):
+// 1. Fuzzy OFF protects valid exact 2-3 syllable readings (no phonetic/slip hijacks or misread hallucinations).
+// 2. Fuzzy ON applies hybrid fuzzy penalties: frequent fuzzy words beat rare exact words while everyday exact
+//    words stay near the top.
+// 3. 3-syllable 1+2 diversity (大虾仁, 小虾仁) and 3-syllable clone deferral (存款机+存款, 燃气费+燃气).
+TEST(ChinesePinyinModelTest, UnifiedScoringFuzzyGuardOneTwoAndCloneHygiene) {
+  for (bool touch : {false, true}) {
+    PinyinPaths pp{ZH_DICT, 0, 0, "", touch};
+    auto base = makePinyin(pp);
+    ASSERT_TRUE(base->available());
+    Settings s;
+    s.pageSize = 6;
+    s.fuzzyPinyin = 0;
+    base->applySettings(s, false);
+    ChineseModelPaths zhPaths{ZH_MODEL, "", 1};
+    zhPaths.synchronous = true;
+    auto eng = withChineseModel(std::move(base), zhPaths, nullptr);
+    eng->applySettings(s, false);
+
+    auto query = [&](const std::string &ctx, const std::string &in, int max = 12) {
+      eng->clear();
+      eng->setContext(ctx, "", false);
+      for (char c : in) eng->key({static_cast<uint32_t>(c), 0, false});
+      std::vector<std::string> out;
+      for (const auto &c : eng->candidates(max)) out.push_back(c.text);
+      return out;
+    };
+    auto rankOf = [](const std::vector<std::string> &l, const std::string &w) -> int {
+      auto it = std::ranges::find(l, w);
+      return it == l.end() ? -1 : static_cast<int>(it - l.begin());
+    };
+
+    // 1. Fuzzy OFF: exact readings protected and wrong-length / misread hallucinations filtered.
+    const auto zwOff = query("", "zouwei");
+    EXPECT_GE(rankOf(zwOff, "走位"), 0) << testing::PrintToString(zwOff);
+    EXPECT_LT(rankOf(zwOff, "走位"), 3) << testing::PrintToString(zwOff);
+    EXPECT_EQ(rankOf(zwOff, "周围"), -1) << testing::PrintToString(zwOff);
+    EXPECT_EQ(rankOf(zwOff, "作为"), -1) << testing::PrintToString(zwOff);
+
+    const auto ds = query("", "doushao");
+    ASSERT_FALSE(ds.empty());
+    EXPECT_EQ(ds[0], "都少") << testing::PrintToString(ds);
+    EXPECT_EQ(rankOf(ds, "多少"), -1) << testing::PrintToString(ds);
+
+    const auto sx = query("", "suanxiang");
+    ASSERT_FALSE(sx.empty());
+    EXPECT_EQ(sx[0], "蒜香") << testing::PrintToString(sx);
+    EXPECT_EQ(rankOf(sx, "双向"), -1) << testing::PrintToString(sx);
+    EXPECT_EQ(query("", "saunxiang").at(0), "蒜香");
+
+    const auto ca = query("", "changan");
+    ASSERT_FALSE(ca.empty());
+    EXPECT_EQ(ca[0], "长安") << testing::PrintToString(ca);
+    EXPECT_EQ(rankOf(ca, "长安南"), -1) << testing::PrintToString(ca);
+
+    EXPECT_EQ(query("", "zishi").at(0), "姿势");
+    EXPECT_EQ(rankOf(query("", "zishi"), "只是"), -1);
+    EXPECT_EQ(rankOf(query("", "zishi"), "知识"), -1);
+    EXPECT_LT(rankOf(query("", "gongshi"), "公式"), 2);
+    EXPECT_EQ(rankOf(query("", "gongshi"), "公司"), -1);
+    EXPECT_EQ(query("", "zidao").at(0), "自导");
+    EXPECT_EQ(rankOf(query("", "zidao"), "知道"), -1);
+    EXPECT_EQ(query("", "zuyi").at(0), "足以");
+    EXPECT_EQ(rankOf(query("", "zuyi"), "注意"), -1);
+    EXPECT_EQ(rankOf(query("", "yijin"), "已经"), -1);
+    EXPECT_EQ(rankOf(query("", "sijian"), "时间"), -1);
+    EXPECT_EQ(rankOf(query("", "xihua"), "喜欢"), -1);
+
+    // 2. 3-syllable 1+2 diversity and 3-syllable clone deferral.
+    EXPECT_EQ(query("", "xiaoxiaren").at(0), "小虾仁");
+    EXPECT_EQ(query("我想吃", "daxiaren").at(0), "大虾仁");
+    const auto dxrAlone = query("", "daxiaren");
+    EXPECT_GE(rankOf(dxrAlone, "大虾仁"), 0) << testing::PrintToString(dxrAlone);
+    EXPECT_LT(rankOf(dxrAlone, "大虾仁"), 6) << testing::PrintToString(dxrAlone);
+
+    const auto ckj = query("", "cunkuanji");
+    ASSERT_GE(ckj.size(), 3u);
+    EXPECT_EQ(ckj[0], "存款机") << testing::PrintToString(ckj);
+    const int ckPrefix = rankOf(ckj, "存款");
+    ASSERT_GE(ckPrefix, 0) << testing::PrintToString(ckj);
+    EXPECT_LT(ckPrefix, 4) << testing::PrintToString(ckj);
+    if (const int bad = rankOf(ckj, "存款记"); bad >= 0) EXPECT_LT(ckPrefix, bad);
+
+    const auto rqf = query("", "ranqifei");
+    ASSERT_GE(rqf.size(), 2u);
+    EXPECT_EQ(rqf[0], "燃气费") << testing::PrintToString(rqf);
+    EXPECT_EQ(rqf[1], "燃气") << testing::PrintToString(rqf);
+
+    // 3. Fuzzy ON: hybrid behavior (frequent fuzzy wins #1 while everyday exact stays top-2/top-3).
+    s.fuzzyPinyin = fuzzy::ALL;
+    eng->applySettings(s, false);
+    EXPECT_EQ(query("", "zidao").at(0), "知道");
+    EXPECT_EQ(query("", "zuyi").at(0), "注意");
+    EXPECT_EQ(query("", "sijian").at(0), "时间");
+    EXPECT_EQ(query("", "yijin").at(0), "已经");
+
+    const auto zsOn = query("", "zishi");
+    EXPECT_GE(rankOf(zsOn, "姿势"), 0) << testing::PrintToString(zsOn);
+    EXPECT_LT(rankOf(zsOn, "姿势"), 2) << testing::PrintToString(zsOn);
+    const auto gsOn = query("", "gongshi");
+    EXPECT_GE(rankOf(gsOn, "公式"), 0) << testing::PrintToString(gsOn);
+    EXPECT_LT(rankOf(gsOn, "公式"), 2) << testing::PrintToString(gsOn);
+    const auto zwOn = query("", "zouwei");
+    EXPECT_EQ(zwOn.at(0), "周围") << testing::PrintToString(zwOn);
+    EXPECT_GE(rankOf(zwOn, "走位"), 0) << testing::PrintToString(zwOn);
+    EXPECT_LT(rankOf(zwOn, "走位"), 3) << testing::PrintToString(zwOn);
+  }
+}
 #endif
 #endif

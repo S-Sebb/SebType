@@ -14,7 +14,7 @@ namespace sebtype::pinyin {
 
 namespace {
 
-constexpr float kFuzzyCost = 2.0f;
+constexpr float kFuzzyCost = 2.75f;
 constexpr float kPartialLastCost = 0.25f;
 constexpr float kAbbrPenalty = 2.8f;
 constexpr float kNineKeyAbbr2Penalty = 2.5f;
@@ -39,6 +39,8 @@ constexpr size_t kHeadFullMultiWords = 6;
 constexpr size_t kHeadAlignedPrefixes = 8;
 constexpr float kCommonSingleCharFloor = -15.0f;
 constexpr float kSyntheticVsWordMargin = 2.8f;
+constexpr float kWordOverSyntheticMargin = 1.0f;
+constexpr float kOneTwoTailWindow = 4.0f;
 constexpr int kNineKeySinglePostings = 8;
 constexpr int kNineKeyMultiPostings = 6;
 constexpr int kMaxNineKeyTrieExpansions = 384;
@@ -201,35 +203,16 @@ void PinyinLattice::buildSlipMap() {
     const std::string_view y = dict_->syllableText(id);
     const size_t len = y.size();
     // 1. Single-letter omission (never drop initial letter y[0]; len > 2 matches Rime's sebtype_corr).
-    //    Symmetric Mandarin phonetic confusions (z<->zh, c<->ch, s<->sh, n<->ng) share kPhoneticCost in
-    //    both directions (omission and insertion below), matching core/src/chinese.cpp's confusions().
-    static constexpr float kPhoneticCost = 2.2f;
+    //    Phonetic confusions (z<->zh, c<->ch, s<->sh, n<->ng) are NOT given a special discount or insertion
+    //    edge here when fuzzy pinyin is off (#779); enabled fuzzy pairs are handled by buildFuzzyMap().
     if (len > 2) {
       for (size_t i = 1; i < len; ++i) {
         std::string s;
         s.reserve(len - 1);
         s.append(y.substr(0, i));
         s.append(y.substr(i + 1));
-        if (s != y) {
-          const bool isRetroflex = (i == 1 && y[1] == 'h' && (y[0] == 'z' || y[0] == 'c' || y[0] == 's'));
-          const bool isNasal = (i == len - 1 && y[i] == 'g' && len >= 3 && y[i - 1] == 'n');
-          addSlip(s, id, (isRetroflex || isNasal) ? kPhoneticCost : cOmit_);
-        }
+        if (s != y) addSlip(s, id, cOmit_);
       }
-    }
-    // 1b. Symmetric phonetic insertion (typed zh/ch/sh for z/c/s, or -ng for -n)
-    if (len >= 2 && (y[0] == 'z' || y[0] == 'c' || y[0] == 's') && y[1] != 'h') {
-      std::string s;
-      s.reserve(len + 1);
-      s.push_back(y[0]);
-      s.push_back('h');
-      s.append(y.substr(1));
-      addSlip(s, id, kPhoneticCost);
-    }
-    if (len >= 2 && y.back() == 'n') {
-      std::string s(y);
-      s.push_back('g');
-      addSlip(s, id, kPhoneticCost);
     }
     // 2. Single-letter doubling
     for (size_t i = 0; i < len; ++i) {
@@ -1461,6 +1444,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     return deepFullCache;
   };
 
+  std::vector<DecodedCandidate> deferredOneTwo;
   if (isCommonSingleSyl) {
     // On a common exact single syllable (e.g. "de", "ang"), surface up to 4 common exact readings first
     // so multi-char abbreviations ("第二"/"点儿") and partial-last compounds ("安国"/"鞍钢") never cut
@@ -1493,15 +1477,72 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     if (pureSentence) {
       // Multi-word sentence/phrase with no full-span dictionary word:
       // 4+ syllables keep 4 Viterbi sentences for chinese.cpp's kScored=4 window before interleaving prefixes;
-      // 3-syllable phrases keep at most 2; 2-syllable phrases keep only the single best composed phrase.
-      const size_t headSent = (topSyls >= 4) ? 4u : (topSyls == 3 ? 2u : 1u);
-      size_t sentEmitted = 0;
-      for (size_t i = 0; i < full.size(); ++i) {
-        if (full[i].sentence) {
-          if (sentEmitted >= headSent) continue;
-          ++sentEmitted;
+      // 3-syllable phrases preserve 1+2 vs 2+1 structural diversity (#779) while keeping only 2 sentences ahead
+      // of prefixes on page 1 (and surfacing up to 3 distinct-suffix 1+2 candidates at the front of Tier 3 for
+      // chinese.cpp's LM reranker); 2-syllable phrases keep only the single best composed phrase.
+      if (topSyls == 3) {
+        std::unordered_map<std::string, DecodedCandidate> bestByWord2;
+        for (const auto &a1 : lattice1[start0]) {
+          if (a1.sylCount != 1 || !a1.exactFull || a1.hasPassthrough || a1.nextPos >= n) continue;
+          for (const auto &a2 : lattice1[a1.nextPos]) {
+            if (a2.sylCount != 2 || !a2.exactFull || a2.hasPassthrough || a2.nextPos != n) continue;
+            float lm2 = a2.unigram - kBackoffPenalty;
+            if (a1.wordId != UINT32_MAX && a2.wordId != UINT32_MAX) {
+              if (auto bg = dict_->bigramLogProb(a1.wordId, a2.wordId)) lm2 = *bg;
+            }
+            const float sc = (a1.unigram - kWordPenalty - a1.extraCost + a1.userBonus) +
+                             (lm2 - kWordPenalty - a2.extraCost + a2.userBonus);
+            auto it = bestByWord2.find(a2.text);
+            if (it == bestByWord2.end() || sc > it->second.score) {
+              DecodedCandidate c;
+              c.text = a1.text + a2.text;
+              c.preedit = a1.preedit + " " + a2.preedit;
+              c.canonicalCode = a1.canonicalCode + " " + a2.canonicalCode;
+              c.rawEnd = n;
+              c.score = sc;
+              c.sentence = true;
+              c.exactFull = true;
+              bestByWord2[a2.text] = std::move(c);
+            }
+          }
         }
-        pushUnique(full[i]);
+        std::vector<DecodedCandidate> oneTwo;
+        oneTwo.reserve(bestByWord2.size());
+        for (auto &[_, c] : bestByWord2) oneTwo.push_back(std::move(c));
+        std::stable_sort(oneTwo.begin(), oneTwo.end(), [](const DecodedCandidate &a, const DecodedCandidate &b) {
+          return a.score != b.score ? a.score > b.score : a.text < b.text;
+        });
+
+        pushUnique(full[0]);
+        bool emittedOneTwoHead = false;
+        size_t oneTwoIdx = 0;
+        for (; oneTwoIdx < oneTwo.size(); ++oneTwoIdx) {
+          if (oneTwo[oneTwoIdx].text == full[0].text) continue;
+          pushUnique(oneTwo[oneTwoIdx]);
+          emittedOneTwoHead = true;
+          ++oneTwoIdx;
+          break;
+        }
+        if (!emittedOneTwoHead && full.size() > 1) pushUnique(full[1]);
+        // Keep up to 2 more distinct-suffix 1+2 candidates within kOneTwoTailWindow at the front of Tier 3
+        // so chinese.cpp can score 1+2 alternatives alongside 2+1 without crowding page 1 prefixes.
+        if (!oneTwo.empty()) {
+          const float floorScore = oneTwo[0].score - kOneTwoTailWindow;
+          for (; oneTwoIdx < oneTwo.size() && deferredOneTwo.size() < 2; ++oneTwoIdx) {
+            if (oneTwo[oneTwoIdx].score < floorScore) break;
+            if (oneTwo[oneTwoIdx].text != full[0].text) deferredOneTwo.push_back(std::move(oneTwo[oneTwoIdx]));
+          }
+        }
+      } else {
+        const size_t headSent = (topSyls >= 4) ? 4u : 1u;
+        size_t sentEmitted = 0;
+        for (size_t i = 0; i < full.size(); ++i) {
+          if (full[i].sentence) {
+            if (sentEmitted >= headSent) continue;
+            ++sentEmitted;
+          }
+          pushUnique(full[i]);
+        }
       }
       if (!hasExactSingleWord || fuzzyMask_ != 0) {
         for (const WordArc *a : fullArcs) {
@@ -1514,6 +1555,17 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       // Real full-span word(s) exist (or Pass 2 slip fixes):
       // Emit up to kHeadFullMultiWords high-confidence real full-span words first, allowing at most 1
       // competitive composed sentence rather than cartesian character combos or fragmented Pass 1 garbage.
+      // When fuzzy is off and an exact full-span dictionary word exists (e.g. 存款机, 自导), prefer the real
+      // dictionary word at slot 0 unless a composed sentence beats it by > kWordOverSyntheticMargin (#779).
+      if (hasExactSingleWord && fuzzyMask_ == 0 && !full.empty() && full[0].sentence &&
+          full[0].score < bestSingleWordScore + kWordOverSyntheticMargin) {
+        for (const WordArc *a : fullArcs) {
+          if (!a->exactFull) continue;
+          pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
+                      false, a->exactFull, a->edits > 0, false});
+          break;
+        }
+      }
       bool emittedSynthetic = false;
       for (const auto &c : full) {
         if (out.size() >= kHeadFullMultiWords) break;
@@ -1538,6 +1590,34 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
           if (out.size() >= kHeadFullMultiWords) break;
           pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
                       false, a->exactFull, a->edits > 0, false});
+        }
+      }
+      // When fuzzy pinyin is ON and an exact full-span dictionary word exists (e.g. 走位, 姿势, 公式, 自导),
+      // guarantee the best exact full-span word stays inside the top 3 so it always reaches chinese.cpp's LM
+      // window and never gets buried behind a wall of fuzzy homophones (#779).
+      if (hasExactSingleWord && fuzzyMask_ != 0 && !out.empty()) {
+        const size_t topCheck = std::min<size_t>(out.size(), 3);
+        const bool hasExactTop = std::any_of(out.begin(), out.begin() + static_cast<ptrdiff_t>(topCheck),
+                                             [](const DecodedCandidate &c) { return c.exactFull && !c.sentence; });
+        if (!hasExactTop) {
+          for (const WordArc *a : fullArcs) {
+            if (!a->exactFull) continue;
+            DecodedCandidate exactCand{a->text, {}, a->preedit, a->canonicalCode, n,
+                                       a->unigram - a->extraCost + a->userBonus, a->learned, false, true,
+                                       a->edits > 0, false};
+            const auto existing = std::ranges::find(out, exactCand.text, &DecodedCandidate::text);
+            const size_t insertAt = std::min<size_t>(2, out.size());
+            if (existing != out.end()) {
+              DecodedCandidate moved = std::move(*existing);
+              out.erase(existing);
+              out.insert(out.begin() + static_cast<ptrdiff_t>(std::min(insertAt, out.size())), std::move(moved));
+            } else {
+              seen.insert(exactCand.text);
+              out.insert(out.begin() + static_cast<ptrdiff_t>(insertAt), std::move(exactCand));
+              if (static_cast<int>(out.size()) > maxCandidates) out.resize(static_cast<size_t>(maxCandidates));
+            }
+            break;
+          }
         }
       }
     }
@@ -1645,9 +1725,13 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     }
   }
 
-  // Tier 3: Remaining full-span single-word arcs, deep trie homophones, and deep abbreviation matches
-  // so deep paging never drops any dictionary word or abbreviation.
+  // Tier 3: Remaining full-span single-word arcs, deferred 3-syl 1+2 diversity candidates, deep trie
+  // homophones, and deep abbreviation matches so deep paging never drops any dictionary word or abbreviation.
   if (static_cast<int>(out.size()) < maxCandidates) {
+    for (auto &c : deferredOneTwo) {
+      if (static_cast<int>(out.size()) >= maxCandidates) break;
+      pushUnique(std::move(c));
+    }
     for (const WordArc *a : fullArcs) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
       pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,

@@ -78,9 +78,18 @@ namespace {
 constexpr int kScored = 4, kBeam = 3;
 constexpr float kRankWeight = 0.5f, kOwnRank = 4;
 // With no Chinese text before the cursor the model knows no more than Rime's dictionary, which it otherwise
-// overrules for words typed alone (按住 → 安卓, #482): there Rime's order weighs 2 · ln(1 + rank) and the
-// model's own candidates 3 more. Tuned on dev sets typed with nothing before them (words, clauses, typos).
+// overrules for words typed alone (按住 → 安卓, #482): when Rime's first is a real full-span dictionary word
+// (`job.word`), Rime's order weighs 2 · ln(1 + rank) and the model's own candidates 3 more. Synthetic composed
+// sentences (`!job.word`, e.g. 晓霞人 vs 小虾仁) use the normal LM weights so fluent alternatives compete fairly.
 constexpr float kAloneRankWeight = 2, kAloneOwnPenalty = 3;
+// Unified scoring priors & mismatch penalties (#779):
+// - Real full-span dictionary words get a modest prior over synthetic composed sentences / generated fragments.
+// - Enabled fuzzy-pinyin confusions pay kLmFuzzyPenalty per confused syllable (paired with lattice kFuzzyCost)
+//   so high-frequency fuzzy words (知道, 注意, 时间) still beat rare exact words (自导, 四溅) while everyday
+//   exact words (走位, 姿势, 公式) stay on top. (When fuzzy is off, guardMisread drops disabled-fuzzy readings
+//   whenever a valid exact word exists, while zh_lm's own conditional log-prob prices unguarded clauses & edits.)
+constexpr float kRealWordPrior = 1.2f;
+constexpr float kLmFuzzyPenalty = 2.75f;
 // The first kPlain by that score are then re-ordered with part of their log probability as plain text after
 // the context (zh_lm plain()) added, so that a text that fits the letters only by a wrong first character
 // (剪个深 for jiangeshen) loses there (#502): 0.5 of it for Rime's candidates and 0.55 for the model's own,
@@ -96,22 +105,17 @@ constexpr size_t kNextWords = 5;
 constexpr int kTypos = 2;
 constexpr size_t kContextBytes = 1000;  // the field's text before the cursor kept; the model reads 64 characters
 constexpr int kTeachCandidates = 60;    // Rime's candidates searched for each piece of a model's candidate
-// Phrase-level correction (#478): how far (log probability) Rime's best correction may trail the list's first
-// and still go first, or go last on the first page. Tuned on the slip set with the clean sets as the guard
-// (android/test/chinese-lm/tune_fix.py, with #482's weights for text typed alone): the model's own beam already
-// finds most of what it is surer of, and trailing by more than 0.5 cost the partial-pinyin and abbreviation sets
-// their first places; weighing Rime's next corrections too gained nothing. The correction counts as Rime's 5th
-// candidate, also alone: it is Rime's reading, where the beam's guesses get kAloneOwnPenalty.
-constexpr float kFixLead = 0.5f, kFixFloor = 4;
-// On composed 4+ syllable sentences with no full-span dictionary word, runner-up sentence clones are deferred
-// below prefixes when their plain-text fluency is poor (per-char plain log-prob <= kSentenceClonePlainPerChar)
-// and they trail #1 in both conditional and plain LM score, or for secondary lattice variants (rime > 0) with
-// very poor fluency (<= kSentenceCloneSecondaryPlainPerChar) and a large conditional gap (#769). Tail candidates
-// outside kPlain are plain-scored before deciding so fluent alternatives (e.g. 可能还是要相处几次, 尼采玩笑,
-// 我的眼镜不见了, 大指挥家) stay on page 1.
+// Phrase-level correction (#478, unified into rank() in #779): Rime's best correction enters rank()'s unified
+// scoring pool (with the same misread guard, fuzzy/edit penalties, and plain() rerank as every other candidate).
+// If it does not reach top kPlain, it is kept on page 1 only while within kFixFloor of #1's combined score.
+constexpr float kFixFloor = 4.0f;
+// On 3+ syllable inputs, non-word runner-up sentence clones (synthetic composed sentences or LM-generated
+// fragments, never real full-span dictionary words) are deferred below prefixes when their plain-text fluency is
+// poor and they trail #1 (#769, #779). Tail candidates outside kPlain are plain-scored before deciding so fluent
+// alternatives (e.g. 可能还是要相处几次, 尼采玩笑, 我的眼镜不见了, 大指挥家, 大虾仁) stay on page 1.
 constexpr float kSentenceCloneCondMargin = 1.0f, kSentenceClonePlainMargin = 1.2f, kSentenceCloneLmMargin = 2.5f,
                 kSentenceClonePlainPerChar = -5.5f, kSentenceCloneSecondaryCondMargin = 4.0f,
-                kSentenceCloneSecondaryPlainPerChar = -6.0f;
+                kSentenceCloneSecondaryPlainPerChar = -6.0f, kWordTopCloneScoreMargin = 2.0f;
 namespace ks {
 constexpr uint32_t space = 0x20, BackSpace = 0xff08, Up = 0xff52, Down = 0xff54, Page_Up = 0xff55, Page_Down = 0xff56,
                    KP_0 = 0xffb0;
@@ -317,45 +321,64 @@ struct Readings {
     return anySwap ? out : std::vector<std::string>{};
   }
 
+  struct MatchResult {
+    int edits = 0;
+    int enabledFuzzy = 0;
+    int disabledFuzzy = 0;
+  };
+
+  struct Variant {
+    std::string text;
+    int enabledFuzzy = 0;
+    int disabledFuzzy = 0;
+  };
+
   // Whether TEXT reads as SYLLABLES as Rime reads them: a character per syllable, each with that syllable
-  // among its readings, or one starting with it where the syllable is no whole one (an initial, "zho").
-  bool spell(const std::string &text, const std::vector<std::string> &syl) const {
+  // among its readings (or a fuzzy-pinyin reading enabled in FUZZYMASK), or one starting with it where the
+  // syllable is no whole one (an initial, "zho").
+  bool spell(const std::string &text, const std::vector<std::string> &syl, uint16_t fuzzyMask = 0) const {
     const auto cps = codePoints(text);
     if (cps.size() != syl.size()) return false;
     for (size_t i = 0; i < cps.size(); i++) {
       const auto *rd = lookup(cps[i]);
       if (!rd) return false;
       const bool whole = syllables.count(syl[i]) > 0;
-      if (std::ranges::none_of(*rd, [&](const std::string &r) { return whole ? r == syl[i] : r.starts_with(syl[i]); }))
-        return false;
+      const bool exact =
+          std::ranges::any_of(*rd, [&](const std::string &r) { return whole ? r == syl[i] : r.starts_with(syl[i]); });
+      if (exact) continue;
+      if (!whole || fuzzyMask == 0) return false;
+      const auto vars = variants(*rd, fuzzyMask);
+      const bool fuzzyHit = std::ranges::any_of(vars, [&](const Variant &v) {
+        return v.disabledFuzzy == 0 && v.text == syl[i];
+      });
+      if (!fuzzyHit) return false;
     }
     return true;
   }
 
-  // The fewest edits from the letters TYPED to what TEXT's characters spell, each by one of its readings,
-  // that reading confused as fuzzy pinyin's users type it throughout (zh as z, ng as n, either way, and both
-  // in one syllable), or its first letters (zd for 知道, ranh for 然后): a letter typed otherwise or in excess,
-  // one missing, or two swapped in a syllable cost 1, but a letter typed otherwise or in excess right after
-  // another costs 2, as does one that isn't a neighbouring key's: tou is no slip for tao (林宇滔 for linyutou,
-  // #612). So a syllable left out (bu) costs at least 3 where its letters are together, also where a reading
-  // takes one of its letters (dai for 大 in dadafa), and two typos side by side at least 3. A character without
-  // readings spells any 1-6 letters. Above kTypos it stops, at kTypos + 1.
-  int edits(const std::string &text, const std::string &typed) const {
+  // The fewest edits (and, as secondary tie-breakers, disabled/enabled fuzzy confusions) from the letters TYPED
+  // to what TEXT's characters spell, each by one of its readings, fuzzy variants, or its first letters (zd for
+  // 知道, ranh for 然后): a letter typed otherwise or in excess, one missing, or two swapped in a syllable cost 1,
+  // but a letter typed otherwise or in excess right after another costs 2, as does one that isn't a neighbouring
+  // key's: tou is no slip for tao (林宇滔 for linyutou, #612). Above kTypos edits it stops, at kTypos + 1.
+  MatchResult match(const std::string &text, const std::string &typed, uint16_t fuzzyMask = 0) const {
     const size_t n = typed.size();
-    // A letter typed for, or beside, another (to double it) costs 1 only next to it on the keyboard, where a
-    // finger slips (common.py's typos, #46's phone data).
+    constexpr int kEditShift = 16;
+    constexpr int kDisShift = 8;
+    constexpr int kInf = 1 << 28;
     const auto slip = [&](char aimed, size_t j) { return nearKey(aimed, typed[j - 1]) ? 1 : 2; };
     const auto extra = [&](size_t j) {
       return std::min(j >= 2 ? slip(typed[j - 2], j) : 2, j < n ? slip(typed[j], j) : 2);
     };
-    // For each prefix of TYPED, the fewest edits to it from the letters spelled so far, its last letter typed
-    // as spelled (in) or otherwise or in excess (off).
     struct Row {
       std::vector<int> in, off;
     };
-    const auto blank = [&] { return Row{std::vector<int>(n + 1, 1 << 20), std::vector<int>(n + 1, 1 << 20)}; };
+    const auto blank = [&] { return Row{std::vector<int>(n + 1, kInf), std::vector<int>(n + 1, kInf)}; };
     const auto least = [](const Row &r, size_t j) { return std::min(r.in[j], r.off[j]); };
-    const auto off = [](const Row &r, size_t j, int c = 1) { return std::min(r.in[j] + c, r.off[j] + 2); };  // one more off
+    const auto addCost = [](int v, int delta) { return v >= kInf ? kInf : v + delta; };
+    const auto off = [&](const Row &r, size_t j, int c = 1) {
+      return std::min(addCost(r.in[j], c << kEditShift), addCost(r.off[j], 2 << kEditShift));
+    };
     const auto excess = [&](Row &r) {
       for (size_t j = 1; j <= n; j++) r.off[j] = std::min(r.off[j], off(r, j - 1, extra(j)));
     };
@@ -370,17 +393,26 @@ struct Readings {
           for (size_t k = j + 1; k <= std::min(n, j + 6); k++) next.in[k] = std::min(next.in[k], least(at, j));
         excess(next);
       } else {
-        // 1. Full readings (including fuzzy confusions) with up to kTypos edits: every character must consume
-        //    at least one typed letter (`have` vs `skip`), and missing letters count as `off` so two adjacent
-        //    typos of any kind cost at least 3.
-        for (const std::string &r : confusions(*rd)) {
-          Row skip = at, have = blank();
-          std::vector<Row> allRows{at};  // min(skip, have) after the reading's first m letters, for swaps
+        // 1. Full readings (including enabled and disabled fuzzy confusions) with up to kTypos edits: every
+        //    character must consume at least one typed letter (`have` vs `skip`), and missing letters count as
+        //    `off` so two adjacent typos of any kind cost at least 3.
+        for (const Variant &v : variants(*rd, fuzzyMask)) {
+          const int fuzzyDelta = (v.disabledFuzzy << kDisShift) + v.enabledFuzzy;
+          Row skip = at;
+          if (fuzzyDelta > 0) {
+            for (size_t j = 0; j <= n; j++) {
+              skip.in[j] = addCost(skip.in[j], fuzzyDelta);
+              skip.off[j] = addCost(skip.off[j], fuzzyDelta);
+            }
+          }
+          Row have = blank();
+          std::vector<Row> allRows{skip};
+          const std::string &r = v.text;
           for (size_t m = 0; m < r.size(); m++) {
             Row nextSkip = blank(), nextHave = blank(), all = blank();
             for (size_t j = 0; j <= n; j++) {
-              nextSkip.off[j] = off(skip, j, 1);  // r[m] missing (still 0 typed letters consumed)
-              nextHave.off[j] = off(have, j, 1);  // r[m] missing (after >= 1 typed letter consumed)
+              nextSkip.off[j] = off(skip, j, 1);
+              nextHave.off[j] = off(have, j, 1);
               if (j && r[m] == typed[j - 1])
                 nextHave.in[j] = std::min(nextHave.in[j], std::min(least(skip, j - 1), least(have, j - 1)));
               if (j && r[m] != typed[j - 1]) {
@@ -388,7 +420,7 @@ struct Readings {
                 nextHave.off[j] = std::min(nextHave.off[j], std::min(off(skip, j - 1, sc), off(have, j - 1, sc)));
               }
               if (m && j >= 2 && r[m] == typed[j - 2] && r[m - 1] == typed[j - 1])
-                nextHave.in[j] = std::min(nextHave.in[j], least(allRows[m - 1], j - 2) + 1);
+                nextHave.in[j] = std::min(nextHave.in[j], addCost(least(allRows[m - 1], j - 2), 1 << kEditShift));
             }
             excess(nextHave);
             for (size_t j = 0; j <= n; j++) {
@@ -418,30 +450,99 @@ struct Readings {
         excess(next);
       }
       at = std::move(next);
-      // No edit is taken back: once every prefix costs more, so does the whole.
-      if (std::ranges::min(at.in) > kTypos && std::ranges::min(at.off) > kTypos) return kTypos + 1;
+      if ((std::ranges::min(at.in) >> kEditShift) > kTypos && (std::ranges::min(at.off) >> kEditShift) > kTypos)
+        return {kTypos + 1, 0, 0};
     }
-    return least(at, n);
+    const int best = least(at, n);
+    const int e = best >> kEditShift;
+    if (e > kTypos) return {kTypos + 1, 0, 0};
+    return {e, best & 0xff, (best >> kDisShift) & 0xff};
   }
 
-  // READINGS and their confusions, alone and together (zang for zhan): zh, ch, sh as z, c, s and n as ng, and
-  // the other way (as tools/chinese-lm/common.py's typos make them).
-  static std::vector<std::string> confusions(const std::vector<std::string> &readings) {
-    std::vector<std::string> out;
-    const auto add = [&](std::string s) {
-      if (!s.empty() && std::ranges::find(out, s) == out.end()) out.push_back(std::move(s));
+  int edits(const std::string &text, const std::string &typed, uint16_t fuzzyMask = 0) const {
+    return match(text, typed, fuzzyMask).edits;
+  }
+
+  // READINGS and their fuzzy variants, matching PinyinLattice::buildFuzzyMap() for enabled bits in FUZZYMASK,
+  // while tracking non-enabled z/c/s↔zh/ch/sh and -n↔-ng confusions as disabledFuzzy so unguarded multi-syllable
+  // fuzzy clauses can still be scored with an explicit penalty (#779).
+  static std::vector<Variant> variants(const std::vector<std::string> &readings, uint16_t fuzzyMask) {
+    std::vector<Variant> out;
+    const auto add = [&](std::string s, int en, int dis) {
+      if (s.empty()) return;
+      for (auto &v : out) {
+        if (v.text == s) {
+          if (dis < v.disabledFuzzy || (dis == v.disabledFuzzy && en < v.enabledFuzzy)) {
+            v.enabledFuzzy = en;
+            v.disabledFuzzy = dis;
+          }
+          return;
+        }
+      }
+      out.push_back({std::move(s), en, dis});
     };
     for (const std::string &r : readings) {
-      std::string other;  // r with its initial confused
-      if (r.size() > 2 && r[1] == 'h' && std::string_view("zcs").find(r[0]) != std::string_view::npos)
-        other = r.substr(0, 1) + r.substr(2);
-      else if (r.size() > 1 && std::string_view("zcs").find(r[0]) != std::string_view::npos)
-        other = r.substr(0, 1) + 'h' + r.substr(1);
-      for (const std::string &v : {r, other}) {
-        if (v.empty()) continue;
-        add(v);
-        if (v.ends_with("an") || v.ends_with("en") || v.ends_with("in")) add(v + 'g');
-        if (v.ends_with("ang") || v.ends_with("eng") || v.ends_with("ing")) add(v.substr(0, v.size() - 1));
+      std::vector<Variant> initVars;
+      initVars.push_back({r, 0, 0});
+      auto trySwapPrefix = [&](std::string_view from, std::string_view to, bool enabled, bool allowDisabled) {
+        if (!enabled && !allowDisabled) return;
+        if (r.starts_with(from)) {
+          if (from.size() == 1 && (from[0] == 'z' || from[0] == 'c' || from[0] == 's') && r.size() >= 2 && r[1] == 'h')
+            return;
+          initVars.push_back(
+              {std::string(to) + r.substr(from.size()), enabled ? 1 : 0, enabled ? 0 : 1});
+        }
+      };
+      trySwapPrefix("z", "zh", (fuzzyMask & fuzzy::Z_ZH) != 0, true);
+      trySwapPrefix("zh", "z", (fuzzyMask & fuzzy::Z_ZH) != 0, true);
+      trySwapPrefix("c", "ch", (fuzzyMask & fuzzy::C_CH) != 0, true);
+      trySwapPrefix("ch", "c", (fuzzyMask & fuzzy::C_CH) != 0, true);
+      trySwapPrefix("s", "sh", (fuzzyMask & fuzzy::S_SH) != 0, true);
+      trySwapPrefix("sh", "s", (fuzzyMask & fuzzy::S_SH) != 0, true);
+      trySwapPrefix("l", "n", (fuzzyMask & fuzzy::L_N) != 0, false);
+      trySwapPrefix("n", "l", (fuzzyMask & fuzzy::L_N) != 0, false);
+      trySwapPrefix("f", "h", (fuzzyMask & fuzzy::F_H) != 0, false);
+      trySwapPrefix("h", "f", (fuzzyMask & fuzzy::F_H) != 0, false);
+      trySwapPrefix("r", "l", (fuzzyMask & fuzzy::R_L) != 0, false);
+      trySwapPrefix("l", "r", (fuzzyMask & fuzzy::R_L) != 0, false);
+      trySwapPrefix("k", "g", (fuzzyMask & fuzzy::K_G) != 0, false);
+      trySwapPrefix("g", "k", (fuzzyMask & fuzzy::K_G) != 0, false);
+
+      for (const Variant &iv : initVars) {
+        add(iv.text, iv.enabledFuzzy, iv.disabledFuzzy);
+        auto tryFinal = [&](std::string_view from, std::string_view to, bool enabled) {
+          if (iv.text.size() >= from.size() && std::string_view(iv.text).ends_with(from)) {
+            add(iv.text.substr(0, iv.text.size() - from.size()) + std::string(to),
+                iv.enabledFuzzy + (enabled ? 1 : 0), iv.disabledFuzzy + (enabled ? 0 : 1));
+          }
+        };
+        const bool isIan = iv.text.ends_with("ian") || iv.text.ends_with("iang");
+        const bool isUan = iv.text.ends_with("uan") || iv.text.ends_with("uang");
+        if (!isIan && !isUan) {
+          const bool en = (fuzzyMask & fuzzy::AN_ANG) != 0;
+          tryFinal("an", "ang", en);
+          tryFinal("ang", "an", en);
+        }
+        {
+          const bool en = (fuzzyMask & fuzzy::EN_ENG) != 0;
+          tryFinal("en", "eng", en);
+          tryFinal("eng", "en", en);
+        }
+        {
+          const bool en = (fuzzyMask & fuzzy::IN_ING) != 0;
+          tryFinal("in", "ing", en);
+          tryFinal("ing", "in", en);
+        }
+        if (isIan) {
+          const bool en = (fuzzyMask & fuzzy::IAN_IANG) != 0;
+          tryFinal("ian", "iang", en);
+          tryFinal("iang", "ian", en);
+        }
+        if (isUan) {
+          const bool en = (fuzzyMask & fuzzy::UAN_UANG) != 0;
+          tryFinal("uan", "uang", en);
+          tryFinal("uang", "uan", en);
+        }
       }
     }
     return out;
@@ -737,6 +838,7 @@ class Chinese final : public Engine {
     return std::max(left, std::chrono::milliseconds(1));
   }
   std::string input() override { return rime_->input(); }
+  uint16_t fuzzyPinyin() const override { return rime_->fuzzyPinyin(); }
 
  private:
   struct Item {
@@ -754,9 +856,11 @@ class Chinese final : public Engine {
     std::string context, input;
     std::vector<std::string> rime;  // Rime's candidates the model scores
     std::vector<int> rimeIndex;     // their indexes in Rime's list
+    std::vector<bool> rimeSentence; // whether each job.rime[i] is a synthetic composed sentence
     bool traditional;
     std::string fix;                     // Rime's best correction of the input, weighed in the list (#478, #694, #711)
     int pageSize = 0;
+    uint16_t fuzzyMask = 0;              // active fuzzy-pinyin mask from the base engine (#779)
     std::vector<std::string> syllables;  // Rime's, for the input
     bool word = false;                   // Rime's first is a dictionary word for all of it (#503)
     bool hasWholeWord = false;           // 2+ syllables with a full-span dictionary word in Rime's top pool (#759)
@@ -1090,7 +1194,7 @@ class Chinese final : public Engine {
     modelShown_ = false;
     highlight_ = 0;
     const bool wantDump = paths_.onDump && (!paths_.dumpActive || paths_.dumpActive());
-    Job job{rev_, context_, {}, {}, {}, rime_->alternate()};
+    Job job{rev_, context_, {}, {}, {}, {}, rime_->alternate()};
     const bool text = field_ == Field::Text && !rime_->latin();
     if (rime_->composing()) {
       const Preedit p = rime_->preedit();
@@ -1129,6 +1233,7 @@ class Chinese final : public Engine {
         return;
       }
       job.nineKey = nineKeyInput;
+      job.fuzzyMask = rime_->fuzzyPinyin();
       job.syllables = syllableList(p.text());
       const auto rime = rime_->candidates(scored);
       const auto isNineKeyWhole = [](const Candidate &c) {
@@ -1139,8 +1244,27 @@ class Chinese final : public Engine {
       const auto isWhole = [&](const Candidate &c) {
         return job.nineKey ? isNineKeyWhole(c) : (!c.partial && wholeInput(c.text, n));
       };
-      for (size_t i = 0; i < rime.size(); i++)
-        if (isWhole(rime[i])) job.rime.push_back(rime[i].text), job.rimeIndex.push_back(int(i));
+      for (size_t i = 0; i < rime.size(); i++) {
+        if (isWhole(rime[i])) {
+          job.rime.push_back(rime[i].text);
+          job.rimeIndex.push_back(int(i));
+          job.rimeSentence.push_back(rime[i].sentence);
+        }
+      }
+      // On 3-syllable pure composed sentences (no full-span dictionary word at slot 0), Tier 3 distinct-word
+      // 1+2 candidates sit right after page-1 prefixes: pull up to `scored` whole-span candidates so LM reranking
+      // sees both 2+1 and 1+2 alternatives (e.g. 大虾仁 alongside 大吓人, #779).
+      if (!job.nineKey && n == 3 && !rime.empty() && rime[0].sentence &&
+          static_cast<int>(job.rime.size()) < scored) {
+        const auto more = rime_->candidates(std::max(scored, 14));
+        for (size_t i = rime.size(); i < more.size() && static_cast<int>(job.rime.size()) < scored; i++) {
+          if (isWhole(more[i])) {
+            job.rime.push_back(more[i].text);
+            job.rimeIndex.push_back(int(i));
+            job.rimeSentence.push_back(more[i].sentence);
+          }
+        }
+      }
       job.word = !rime.empty() && !rime[0].sentence && isWhole(rime[0]);
       job.hasWholeWord = !job.nineKey && n >= 2 &&
                          std::ranges::any_of(rime, [&](const Candidate &c) {
@@ -1223,7 +1347,6 @@ class Chinese final : public Engine {
       working_ = job.rev;
       l.unlock();
       std::vector<Item> items;
-      std::optional<float> first;  // the score of the list's first, which a correction must beat
       std::string context = job.traditional ? t2s(job.context) : job.context;
       std::optional<ChineseRankDump> dump;
       std::unordered_map<std::string, float> plainCache;
@@ -1244,12 +1367,8 @@ class Chinese final : public Engine {
           for (const auto &w : model->nextWords(context, kNextWords)) items.push_back(own(w.text, job.traditional, s2t));
         } else {
           TraceSection section("SebType zh rank");
-          items = rank(*model, readings, job, context, rawLetters, modelLetters, canonSyls, t2s, s2t, first,
+          items = rank(*model, readings, job, context, rawLetters, modelLetters, canonSyls, t2s, s2t,
                        dump ? &*dump : nullptr, dump ? &plainCache : nullptr);
-          if (!job.fix.empty() && first && revNow_ == job.rev) {
-            TraceSection fixSection("SebType zh fix");
-            fix(*model, readings, job, context, rawLetters, modelLetters, items, *first, s2t, dump ? &*dump : nullptr);
-          }
         }
       } catch (const std::exception &e) {
         std::fprintf(stderr, "sebtype: %s\n", e.what());
@@ -1277,7 +1396,7 @@ class Chinese final : public Engine {
         for (const auto &s : learnSyls) code += (code.empty() ? "" : " ") + s;
         for (auto &it : items)
           if (it.rime < 0 && wholeInput(it.simplified, learnSyls.size()) &&
-              (canonSyls.empty() || readings.spell(it.simplified, canonSyls)))
+              (canonSyls.empty() || readings.spell(it.simplified, canonSyls, job.fuzzyMask)))
             it.code = code;
       }
       result_ = std::move(items);
@@ -1295,11 +1414,11 @@ class Chinese final : public Engine {
     return {{traditional ? s2t(text) : text, {}}, -1, text};
   }
 
-  // Rime's scored candidates and the model's own, best first, by the experiment's rule.
+  // Rime's scored candidates, Rime's best correction (when any), and the model's own, unified and best first (#779).
   std::vector<Item> rank(zh_lm::Model &model, const Readings &readings, const Job &job, const std::string &context,
                          const std::string &rawLetters, const std::string &modelLetters,
                          const std::vector<std::string> &canonSyls, Converter &t2s, Converter &s2t,
-                         std::optional<float> &first, ChineseRankDump *dump = nullptr,
+                         ChineseRankDump *dump = nullptr,
                          std::unordered_map<std::string, float> *plainCache = nullptr) {
     if (job.nineKey) {
       std::vector<std::string> texts;
@@ -1324,29 +1443,9 @@ class Chinese final : public Engine {
       std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return score[a] > score[b]; });
       std::vector<Item> out;
       for (size_t i : order) out.push_back(std::move(items[i]));
-      if (!order.empty()) first = score[order[0]];
       return out;
     }
-    std::vector<std::string> texts;
-    for (const auto &t : job.rime) texts.push_back(job.traditional ? t2s(t) : t);
-    std::vector<float> score = model.score(context, modelLetters, texts);
-    std::vector<float> cond = score;
-    std::vector<float> rawScore;
-    if (dump) rawScore = score;
-    const bool alone = std::ranges::none_of(codePoints(context), han);
-    const float rankWeight = alone ? kAloneRankWeight : kRankWeight;
-    const float ownPenalty = alone ? kAloneOwnPenalty : kRankWeight * std::log1p(kOwnRank);
-    std::vector<Item> items;
-    for (size_t i = 0; i < texts.size(); i++) {
-      score[i] -= rankWeight * std::log1p(float(job.rimeIndex[i]));
-      items.push_back({{job.rime[i], {}}, job.rimeIndex[i], texts[i]});
-    }
-    const int beam = paths_.beam > 0 ? paths_.beam : (paths_.beam < 0 ? 0 : kBeam);
-    const bool skipGen =
-        beam == 0 || (paths_.maxGenSyllables > 0 && static_cast<int>(job.syllables.size()) > paths_.maxGenSyllables);
-    const auto generated = skipGen ? std::vector<zh_lm::Text>{}
-                                   : model.generate(context, modelLetters, beam, static_cast<int>(modelLetters.size()));
-    if (revNow_ != job.rev) return {};
+
     const auto &spellSyls = canonSyls.empty() ? job.syllables : canonSyls;
     const bool allFullSyls =
         !spellSyls.empty() &&
@@ -1359,90 +1458,243 @@ class Chinese final : public Engine {
           return it != readings.syllables.end() && it->starts_with(s);
         });
     const bool guardMisread = (job.word && allSpellable) || (job.hasWholeWord && allFullSyls);
+
+    std::vector<std::string> texts;
+    for (const auto &t : job.rime) texts.push_back(job.traditional ? t2s(t) : t);
+    const size_t rimeCount = texts.size();
+
+    // Fold Rime's phrase-level correction into the same batched model.score() call (#779) so it is weighed on
+    // the exact same scale (with misread guard, fuzzy/edit penalties, and plain() rerank) as every other candidate.
+    std::string fixSimp;
+    Readings::MatchResult fixMatch{};
+    int fixTextIdx = -1;
+    int fixDupRimeIdx = -1;
+    if (!job.fix.empty()) {
+      fixSimp = job.traditional ? t2s(job.fix) : job.fix;
+      fixMatch = readings.match(fixSimp, rawLetters, job.fuzzyMask);
+      if (dump) {
+        dump->fix = {job.fix, fixSimp, fixMatch.edits, fixMatch.edits > kTypos, false, 0, 0};
+      }
+      if (fixMatch.edits <= kTypos) {
+        for (size_t i = 0; i < rimeCount; i++) {
+          if (texts[i] == fixSimp) {
+            fixDupRimeIdx = static_cast<int>(i);
+            break;
+          }
+        }
+        if (fixDupRimeIdx < 0) {
+          fixTextIdx = static_cast<int>(texts.size());
+          texts.push_back(fixSimp);
+        }
+      }
+    }
+
+    std::vector<float> rawScore = texts.empty() ? std::vector<float>{} : model.score(context, modelLetters, texts);
+    if (revNow_ != job.rev) return {};
+    const bool alone = std::ranges::none_of(codePoints(context), han);
+    const bool aloneWord = alone && job.word;
+    const float rankWeight = aloneWord ? kAloneRankWeight : kRankWeight;
+    const float ownPenalty = aloneWord ? kAloneOwnPenalty : kRankWeight * std::log1p(kOwnRank);
+    const float fixPenalty = kRankWeight * std::log1p(kOwnRank);
+    const auto mismatchPenalty = [](const Readings::MatchResult &m) {
+      return kLmFuzzyPenalty * static_cast<float>(m.enabledFuzzy);
+    };
+
+    std::vector<Item> items;
+    std::vector<float> cond;
+    std::vector<float> score;
+    std::vector<bool> isRealWord;
+    std::vector<bool> isFixItem;
+
+    for (size_t i = 0; i < rimeCount; i++) {
+      const bool realWord = i < job.rimeSentence.size() && !job.rimeSentence[i];
+      const int effRank = job.word ? job.rimeIndex[i] : static_cast<int>(i);
+      const Readings::MatchResult m = readings.match(texts[i], rawLetters, job.fuzzyMask);
+      const float c = rawScore[i];
+      float sc = c - rankWeight * std::log1p(static_cast<float>(effRank)) - mismatchPenalty(m);
+      if (realWord) sc += kRealWordPrior;
+      items.push_back({{job.rime[i], {}}, job.rimeIndex[i], texts[i]});
+      cond.push_back(c);
+      score.push_back(sc);
+      isRealWord.push_back(realWord);
+      isFixItem.push_back(false);
+    }
+
+    int fixItemIdx = -1;
+    if (fixTextIdx >= 0 && static_cast<size_t>(fixTextIdx) < rawScore.size()) {
+      const float c = rawScore[fixTextIdx];
+      if (dump && dump->fix) {
+        dump->fix->cond = c;
+        dump->fix->scored = true;
+      }
+      const bool misread = guardMisread && !readings.spell(fixSimp, spellSyls, job.fuzzyMask);
+      fixItemIdx = static_cast<int>(items.size());
+      Item it = own(fixSimp, job.traditional, s2t);
+      it.misread = misread;
+      items.push_back(std::move(it));
+      cond.push_back(c);
+      score.push_back(c - fixPenalty - mismatchPenalty(fixMatch));
+      isRealWord.push_back(false);
+      isFixItem.push_back(true);
+    } else if (fixDupRimeIdx >= 0 && dump && dump->fix && static_cast<size_t>(fixDupRimeIdx) < rawScore.size()) {
+      dump->fix->cond = rawScore[fixDupRimeIdx];
+      dump->fix->scored = true;
+    }
+
+    const int beam = paths_.beam > 0 ? paths_.beam : (paths_.beam < 0 ? 0 : kBeam);
+    const bool skipGen =
+        beam == 0 || (paths_.maxGenSyllables > 0 && static_cast<int>(job.syllables.size()) > paths_.maxGenSyllables);
+    const auto generated = skipGen ? std::vector<zh_lm::Text>{}
+                                   : model.generate(context, modelLetters, beam, static_cast<int>(modelLetters.size()));
+    if (revNow_ != job.rev) return {};
     for (size_t gi = 0; gi < generated.size(); gi++) {
       const auto &g = generated[gi];
       const bool dup = std::ranges::any_of(items, [&](const Item &it) { return it.simplified == g.text; });
+      const Readings::MatchResult m = readings.match(g.text, rawLetters, job.fuzzyMask);
+      const bool misread = guardMisread && !readings.spell(g.text, spellSyls, job.fuzzyMask);
       if (dump) {
-        const int edits = readings.edits(g.text, rawLetters);
-        const bool misread = guardMisread && !readings.spell(g.text, spellSyls);
         dump->generated.push_back({static_cast<int>(gi), job.traditional ? s2t(g.text) : g.text, g.text, g.logProb, 0,
-                                   edits, edits > kTypos, misread});
-        if (dup || edits > kTypos) continue;
-        items.push_back(own(g.text, job.traditional, s2t));
-        items.back().misread = misread;
-        cond.push_back(g.logProb);
-        score.push_back(g.logProb - ownPenalty);
-        continue;
+                                   m.edits, m.edits > kTypos, misread});
       }
-      if (dup || readings.edits(g.text, rawLetters) > kTypos) continue;
+      if (dup || m.edits > kTypos) continue;
       items.push_back(own(g.text, job.traditional, s2t));
-      items.back().misread = guardMisread && !readings.spell(g.text, spellSyls);
+      items.back().misread = misread;
       cond.push_back(g.logProb);
-      score.push_back(g.logProb - ownPenalty);
+      score.push_back(g.logProb - ownPenalty - mismatchPenalty(m));
+      isRealWord.push_back(false);
+      isFixItem.push_back(false);
     }
+
     std::vector<size_t> order(items.size());
     for (size_t i = 0; i < order.size(); i++) order[i] = i;
     const auto better = [&](size_t a, size_t b) { return score[a] > score[b]; };
     std::stable_sort(order.begin(), order.end(), better);
-    const auto head = order.begin() + std::min(order.size(), kPlain);
-    const bool checkClones = !job.nineKey && !job.word && !job.hasWholeWord && job.syllables.size() >= 4 &&
-                             order.size() > 1;
-    // Batch plain() for the top kPlain items plus any deferral-eligible runner-ups on 4+ syllable composed
-    // sentences into a single tree decode (sharing common sentence prefixes so tail fluency costs almost nothing
-    // and fluent tail alternatives like 尼采玩笑 are never blindly deferred, #769). Only the first kPlain items
-    // are re-ordered by plain().
+    // Partition misreadings AFTER initial sort and BEFORE selecting top kPlain so misread candidates never
+    // steal kPlain slots from valid exact candidates (#779).
+    const auto cleanEnd = std::ranges::stable_partition(order, [&](size_t i) { return !items[i].misread; }).begin();
+    const size_t cleanCount = static_cast<size_t>(cleanEnd - order.begin());
+    const size_t activeCount = cleanCount > 0 ? cleanCount : order.size();
+    const size_t headCount = std::min(activeCount, kPlain);
+    const bool checkClones = !job.nineKey && job.syllables.size() >= 3 && activeCount > 1;
+
+    // Batch plain() for the top kPlain clean items, any clean fix item outside top kPlain, and any
+    // deferral-eligible non-word runner-ups on 3+ syllable inputs into a single tree decode (#769, #779).
     std::vector<size_t> plainIdx;
     std::vector<std::string> best;
-    const size_t headCount = static_cast<size_t>(head - order.begin());
-    for (size_t j = 0; j < headCount; j++) {
-      plainIdx.push_back(order[j]);
-      best.push_back(items[order[j]].simplified);
-    }
-    if (checkClones) {
-      for (size_t j = headCount; j < order.size(); j++) {
-        if (!items[order[j]].misread) {
-          plainIdx.push_back(order[j]);
-          best.push_back(items[order[j]].simplified);
-        }
+    auto queuePlain = [&](size_t idx) {
+      if (std::ranges::find(plainIdx, idx) == plainIdx.end()) {
+        plainIdx.push_back(idx);
+        best.push_back(items[idx].simplified);
+      }
+    };
+    for (size_t j = 0; j < headCount; j++) queuePlain(order[j]);
+    bool fixExtraPlain = false;
+    if (fixItemIdx >= 0 && !items[fixItemIdx].misread) {
+      const bool inHead = std::ranges::find(plainIdx, static_cast<size_t>(fixItemIdx)) != plainIdx.end();
+      if (!inHead) {
+        queuePlain(static_cast<size_t>(fixItemIdx));
+        fixExtraPlain = true;
       }
     }
-    const std::vector<float> plain = model.plain(context, best);
+    if (checkClones) {
+      for (size_t j = headCount; j < activeCount; j++) {
+        if (!isRealWord[order[j]]) queuePlain(order[j]);
+      }
+    }
+    const std::vector<float> plain = best.empty() ? std::vector<float>{} : model.plain(context, best);
     std::vector<bool> hasPlain(items.size(), false);
+    std::vector<bool> appliedPlain(items.size(), false);
     std::vector<float> plainScore(items.size(), 0.0f);
+    const auto plainWeightFor = [&](size_t idx) {
+      return (items[idx].rime < 0 && !isFixItem[idx]) ? kOwnPlainWeight : kPlainWeight;
+    };
+    const auto combinedScore = [&](size_t idx) {
+      return score[idx] + ((!appliedPlain[idx] && hasPlain[idx]) ? plainWeightFor(idx) * plainScore[idx] : 0.0f);
+    };
     for (size_t j = 0; j < plain.size(); j++) {
       const size_t idx = plainIdx[j];
-      if (j < headCount) score[idx] += (items[idx].rime < 0 ? kOwnPlainWeight : kPlainWeight) * plain[j];
+      const bool applyPlain = j < headCount || (fixExtraPlain && static_cast<int>(idx) == fixItemIdx);
+      if (applyPlain) {
+        score[idx] += plainWeightFor(idx) * plain[j];
+        appliedPlain[idx] = true;
+      }
       if (!std::isfinite(plain[j])) continue;
       if (plainCache) plainCache->emplace(items[idx].simplified, plain[j]);
       hasPlain[idx] = true;
       plainScore[idx] = plain[j];
     }
-    std::stable_sort(order.begin(), head, better);
-    // Misreadings last, as list() shows them: the first is the one shown first.
-    std::ranges::stable_partition(order, [&](size_t i) { return !items[i].misread; });
-    if (checkClones && !items[order[0]].misread) {
+    if (dump && dump->fix && dump->fix->scored) {
+      if (fixItemIdx >= 0 && hasPlain[fixItemIdx]) dump->fix->plain = plainScore[fixItemIdx];
+      else if (fixDupRimeIdx >= 0 && hasPlain[fixDupRimeIdx]) dump->fix->plain = plainScore[fixDupRimeIdx];
+    }
+
+    std::stable_sort(order.begin(), order.begin() + static_cast<std::ptrdiff_t>(headCount), better);
+    // For 3+ syllable tail candidates already plain()-scored by checkClones, order the tail by combined
+    // cond + plain score too (leaving top kPlain untouched) so fluent 1+2 phrases (e.g. 大虾仁) outrank
+    // weaker tail variants.
+    if (checkClones && activeCount > headCount) {
+      std::stable_sort(order.begin() + static_cast<std::ptrdiff_t>(headCount),
+                       order.begin() + static_cast<std::ptrdiff_t>(activeCount),
+                       [&](size_t a, size_t b) { return combinedScore(a) > combinedScore(b); });
+    }
+
+    // Integrate an out-of-head clean fix candidate on the same combined score scale: promote it into head if it
+    // outscores head items, keep it as pageEnd while within kFixFloor of #1, or drop it if far worse.
+    if (fixItemIdx >= 0 && !items[fixItemIdx].misread && !order.empty()) {
+      const size_t fIdx = static_cast<size_t>(fixItemIdx);
+      const float topScore = score[order[0]];
+      if (fixExtraPlain) {
+        auto pos = std::ranges::find(order, fIdx);
+        if (pos != order.end()) {
+          if (score[fIdx] > score[order[headCount - 1]]) {
+            order.erase(pos);
+            size_t ins = 0;
+            while (ins < headCount && score[order[ins]] >= score[fIdx]) ins++;
+            order.insert(order.begin() + static_cast<std::ptrdiff_t>(ins), fIdx);
+          } else if (score[fIdx] >= topScore - kFixFloor) {
+            items[fIdx].pageEnd = true;
+          } else {
+            order.erase(pos);
+          }
+        }
+      } else if (order[0] != fIdx && score[fIdx] < topScore - kFixFloor) {
+        auto pos = std::ranges::find(order, fIdx);
+        if (pos != order.end()) order.erase(pos);
+      }
+    }
+
+    if (checkClones && !order.empty() && !items[order[0]].misread) {
       const size_t top = order[0];
       const float bestCond = cond[top];
+      const float bestScore = combinedScore(top);
+      const bool topIsWord = isRealWord[top];
       for (size_t k = 1; k < order.size(); k++) {
         const size_t idx = order[k];
         Item &it = items[idx];
-        if (it.misread || !hasPlain[top] || !hasPlain[idx]) continue;
+        if (it.misread || isRealWord[idx] || !hasPlain[top] || !hasPlain[idx]) continue;
         const float condGap = bestCond - cond[idx];
         const float plainGap = plainScore[top] - plainScore[idx];
         const float lmGap = condGap + kPlainWeight * plainGap;
+        const float scoreGap = bestScore - combinedScore(idx);
         const float chars = static_cast<float>(std::max<size_t>(codePoints(it.simplified).size(), 1));
         const float plainPerChar = plainScore[idx] / chars;
-        if ((condGap >= kSentenceCloneCondMargin && plainGap >= kSentenceClonePlainMargin &&
+        const bool deferComposed =
+            (condGap >= kSentenceCloneCondMargin && plainGap >= kSentenceClonePlainMargin &&
              lmGap >= kSentenceCloneLmMargin && plainPerChar <= kSentenceClonePlainPerChar) ||
-            (it.rime > 0 && condGap >= kSentenceCloneSecondaryCondMargin &&
-             plainPerChar <= kSentenceCloneSecondaryPlainPerChar)) {
-          it.deferred = true;
-        }
+            (condGap >= kSentenceCloneSecondaryCondMargin && plainPerChar <= kSentenceCloneSecondaryPlainPerChar);
+        const bool deferWordTop =
+            topIsWord && scoreGap >= kWordTopCloneScoreMargin && plainPerChar <= kSentenceClonePlainPerChar;
+        if (deferComposed || deferWordTop) it.deferred = true;
       }
     }
+
+    // When the misread guard is active and at least one clean exact candidate exists, drop misread items
+    // outright so invalid readings (e.g. 长安南 on changan, 周围 on zouwei with fuzzy off) never pollute the list.
     std::vector<Item> out;
-    for (size_t i : order) out.push_back(std::move(items[i]));
-    if (!order.empty()) first = score[order[0]];
+    for (size_t i : order) {
+      if (guardMisread && cleanCount > 0 && items[i].misread) continue;
+      out.push_back(std::move(items[i]));
+    }
     if (dump) {
       dump->ranked = true;
       dump->alone = alone;
@@ -1468,44 +1720,7 @@ class Chinese final : public Engine {
     return out;
   }
 
-  // Puts Rime's correction into the model's list ITEMS, whose first scored FIRST: first when the model is
-  // at most kFixLead less sure of it, last on the first page when at most kFixFloor less sure.
-  void fix(zh_lm::Model &model, const Readings &readings, const Job &job, const std::string &context,
-           const std::string &rawLetters, const std::string &modelLetters, std::vector<Item> &items, float first,
-           Converter &s2t, ChineseRankDump *dump = nullptr) {
-    const int edits = readings.edits(job.fix, rawLetters);
-    if (dump)
-      dump->fix = {job.traditional ? s2t(job.fix) : job.fix, job.fix, edits, edits > kTypos, false, 0, 0};
-    if (edits > kTypos) return;  // as the model's own (#563)
-    const float cond = model.score(context, modelLetters, {job.fix})[0];
-    const float pl = model.plain(context, {job.fix})[0];
-    if (dump) {
-      dump->fix->scored = true;
-      dump->fix->cond = cond;
-      dump->fix->plain = pl;
-    }
-    const float lp = cond - kRankWeight * std::log1p(kOwnRank) + kPlainWeight * pl;
-    size_t at;
-    bool pageEnd = false;
-    if (lp > first - kFixLead) at = 0;
-    else if (lp > first - kFixFloor) at = std::max(job.pageSize, 1) - 1, pageEnd = true;
-    else return;
-    Item item = own(job.fix, job.traditional, s2t);
-    if (const auto same = std::ranges::find(items, job.fix, &Item::simplified); same != items.end()) {
-      const size_t before = static_cast<size_t>(std::count_if(items.begin(), same, [](const Item &it) {
-        return !it.deferred && !it.misread;
-      }));
-      if (!same->deferred && !same->misread && before <= at) return;  // as high already
-      item = std::move(*same);
-      item.misread = false;  // Rime's reading
-      item.deferred = false;
-      items.erase(same);
-    }
-    item.pageEnd = pageEnd;
-    items.insert(items.begin() + std::min(at, items.size()), std::move(item));
-  }
-
-  // Populates remaining conditional and plain scores in DUMP after rank() and fix() complete, so tune.py can
+  // Populates remaining conditional and plain scores in DUMP after rank() completes, so tune.py can
   // vary kScored, kPlain and all ranking weights without altering production ranking results.
   void finishDump(zh_lm::Model &model, const Readings &readings, const Job &job, const std::string &context,
                   const std::string &rawLetters, const std::string &modelLetters, Converter &s2t,
@@ -1529,9 +1744,9 @@ class Chinese final : public Engine {
         }
       }
     }
-    // If job.fix was present but fix() didn't run (e.g. rank() produced no items), record its metadata & scores.
+    // If job.fix was present but rank() didn't populate dump.fix, record its metadata & scores.
     if (!job.fix.empty() && !dump.fix) {
-      const int edits = readings.edits(job.fix, rawLetters);
+      const int edits = readings.edits(job.fix, rawLetters, job.fuzzyMask);
       dump.fix = {job.traditional ? s2t(job.fix) : job.fix, job.fix, edits, edits > kTypos, false, 0, 0};
       if (edits <= kTypos) {
         dump.fix->cond = model.score(context, modelLetters, {job.fix})[0];
@@ -1549,6 +1764,7 @@ class Chinese final : public Engine {
     for (const auto &r : dump.rime)
       if (r.scored) addNeed(r.simplified);
     for (const auto &g : dump.generated) addNeed(g.simplified);
+    if (dump.fix && dump.fix->scored) addNeed(dump.fix->simplified);
     // Score missing plain() texts in chunks of at most 3 (matching kPlain) so TREE_MAX is never exceeded.
     for (size_t off = 0; off < needPlain.size(); off += 3) {
       const size_t end = std::min(needPlain.size(), off + 3);
@@ -1559,6 +1775,7 @@ class Chinese final : public Engine {
     for (auto &r : dump.rime)
       if (r.scored) r.plain = plainCache.at(r.simplified);
     for (auto &g : dump.generated) g.plain = plainCache.at(g.simplified);
+    if (dump.fix && dump.fix->scored) dump.fix->plain = plainCache.at(dump.fix->simplified);
   }
 
   std::unique_ptr<Engine> rime_;
