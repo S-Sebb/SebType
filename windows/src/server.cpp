@@ -266,6 +266,7 @@ std::mutex lock;
 Core *core = nullptr;
 CoreGate *gate = nullptr;  // the requests' turns at core, under lock
 Composer composer;         // under lock
+uint32_t focusedClient = 0;  // under lock: PID of last focused app, so same-app focus keeps Shift-English (#778)
 ChineseScheme activeChineseScheme = ChineseScheme::Pinyin;        // under lock
 std::optional<ChineseScheme> deferredChineseScheme;               // under lock
 FileStamp lastConfStamp;                                          // under lock
@@ -458,6 +459,13 @@ bool follow(Lang lang) {
   return true;
 }
 
+// The requesting app's process ID: from Request::client, or the named pipe peer PID for older TIPs (#778).
+uint32_t clientPid(const Request &q, HANDLE pipe) {
+  if (q.client != 0) return q.client;
+  ULONG pid = 0;
+  return GetNamedPipeClientProcessId(pipe, &pid) ? static_cast<uint32_t>(pid) : 0;
+}
+
 Reply handle(const Request &q, HANDLE pipe) {
   const DWORD asked = GetTickCount();
   const auto hold = gate->enter(q);
@@ -489,6 +497,7 @@ Reply handle(const Request &q, HANDLE pipe) {
   if (composer.ignores(q)) return idle(q.lang);
   if (composer.takesOver(q)) core->clear();
   const bool reset = composer.resets(q);
+  const uint32_t pid = clientPid(q, pipe);
   bool taken = false;
   std::string commit;
   std::string extraForgetError;
@@ -497,6 +506,10 @@ Reply handle(const Request &q, HANDLE pipe) {
     case Op::Key:  // in the app's language: the apps share one core, and another app's focus may have moved it
       follow(q.lang);
       followField(q.learning);
+      if (pid != 0) {
+        if (focusedClient != 0 && pid != focusedClient) core->endLatin(q.lang);
+        focusedClient = pid;
+      }
       if (!q.before.empty()) core->setContext(q.before);
       taken = core->key(q.key);
       break;
@@ -516,13 +529,18 @@ Reply handle(const Request &q, HANDLE pipe) {
       core->cancelShift();
       core->setCapsLock((q.key.mods & mod::Lock) != 0);
       if (follow(q.lang)) composer.drop();
-      core->endLatin(q.lang);  // switching focus/apps resets temporary Shift-English (#778)
+      // Reset temporary Shift-English only on app switches; preserve it across same-app fields, menus, and find bars (#778).
+      if (pid != 0) {
+        if (focusedClient != 0 && pid != focusedClient) core->endLatin(q.lang);
+        focusedClient = pid;
+      }
       core->takeNotice(true);
       break;
     case Op::Language:  // also from another keyboard, which the core never saw: the language starts fresh (#489)
       reloadSettings(/*force=*/false);
       core->cancelShift();
       core->setCapsLock((q.key.mods & mod::Lock) != 0);
+      if (pid != 0) focusedClient = pid;
       if (core->language() != q.lang) {
         // The switch commits what was typed into the app that typed it, not another app's: that one's is dropped,
         // and its FocusOut keeps what it showed (#688).

@@ -95,6 +95,8 @@ class TextService final : public ITfTextInputProcessorEx,
   void page(bool next);
   void menu(int index);
   void toggleLatin();
+  // Called by the thread-local WH_MOUSE hook while Shift is armed to cancel Shift-tap on Shift+Click/Scroll (#778).
+  void cancelPendingShift() { shiftInterrupted_ = true; }
   const Reply &reply() const { return reply_; }
 
   // For the edit sessions (edit.cpp).
@@ -111,6 +113,8 @@ class TextService final : public ITfTextInputProcessorEx,
  private:
   // A key as the server takes it, from Windows' key message; false for keys SebType never takes.
   bool key(WPARAM wParam, LPARAM lParam, bool release, Key &out);
+  void armShiftHook();
+  void disarmShiftHook();
   // Asks the server (starting it when none answers) and applies the reply in an edit session.
   bool send(const Request &request);
   // replay: the held keys go to the app after the edit (#330).

@@ -68,20 +68,14 @@ uint32_t ownMod(uint32_t sym) {
   return 0;
 }
 
-// Polls/drains async state for mouse buttons and modifier keys that Windows or apps can handle without
-// routing through TSF (Shift+Click, Shift+Win+S, Shift+Alt+Tab). Called with includeSinceLast=false on
-// Shift press to drain stale press bits and detect already-held buttons/chords, and with true on Shift
-// release to catch any click or chord that happened while Shift was held (#778).
-bool shiftPollDisqualifiers(bool includeSinceLast, const BYTE state[256]) {
-  static constexpr int kVks[] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2,
-                                 VK_LWIN,    VK_RWIN,    VK_CONTROL, VK_MENU};
-  const SHORT mask = includeSinceLast ? static_cast<SHORT>(0x8001) : static_cast<SHORT>(0x8000);
-  bool hit = false;
+// Checks currently held mouse buttons and Win keys (high bit 0x8000 only — never the racy cross-process
+// low bit of GetAsyncKeyState). Ctrl/Alt are already reported in mods and checked by Core::key() (#778).
+bool anyMouseOrWinHeld(const BYTE state[256]) {
+  static constexpr int kVks[] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2, VK_LWIN, VK_RWIN};
   for (int vk : kVks) {
-    const SHORT async = GetAsyncKeyState(vk);
-    if ((state[vk] & 0x80) || (async & mask)) hit = true;
+    if ((state[vk] & 0x80) || GetAsyncKeyState(vk) < 0) return true;
   }
-  return hit;
+  return false;
 }
 
 // --- Display attributes: what is typed (dotted) and the segment being converted (bold), as Mozc drew them ---
@@ -190,6 +184,30 @@ Guarded server;
 thread_local TextService *watching = nullptr;
 thread_local TextService *refreshing = nullptr;
 thread_local TextService *drawWaiting = nullptr;  // its keys wait for a drawing (drawTimer_)
+// Thread-scoped WH_MOUSE hook installed only while Shift is armed (Shift-down -> Shift-up / next key / blur)
+// to latch completed Shift+Click and Shift+Scroll without relying on GetAsyncKeyState's racy low bit (#778).
+thread_local HHOOK shiftMouseHook = nullptr;
+thread_local TextService *shiftMouseOwner = nullptr;
+
+LRESULT CALLBACK shiftMouseProc(int code, WPARAM wParam, LPARAM lParam) {
+  if (code >= 0 && shiftMouseOwner) {
+    switch (wParam) {
+      case WM_LBUTTONDOWN:
+      case WM_RBUTTONDOWN:
+      case WM_MBUTTONDOWN:
+      case WM_XBUTTONDOWN:
+      case WM_NCLBUTTONDOWN:
+      case WM_NCRBUTTONDOWN:
+      case WM_NCMBUTTONDOWN:
+      case WM_NCXBUTTONDOWN:
+      case WM_MOUSEWHEEL:
+      case WM_MOUSEHWHEEL:
+        shiftMouseOwner->cancelPendingShift();
+        break;
+    }
+  }
+  return CallNextHookEx(shiftMouseHook, code, wParam, lParam);
+}
 
 bool notReady(const std::string &icon) { return icon.ends_with("-wait") || icon.ends_with("-off"); }
 
@@ -237,7 +255,31 @@ std::filesystem::path serverPath() {
 
 TextService::TextService() { ++dllRefs; }
 
-TextService::~TextService() { --dllRefs; }
+TextService::~TextService() {
+  disarmShiftHook();
+  --dllRefs;
+}
+
+void TextService::armShiftHook() {
+  if (shiftMouseOwner == this && shiftMouseHook) return;
+  if (shiftMouseHook) {
+    UnhookWindowsHookEx(shiftMouseHook);
+    shiftMouseHook = nullptr;
+    shiftMouseOwner = nullptr;
+  }
+  shiftMouseOwner = this;
+  shiftMouseHook = SetWindowsHookExW(WH_MOUSE, shiftMouseProc, nullptr, GetCurrentThreadId());
+  if (!shiftMouseHook) shiftMouseOwner = nullptr;
+}
+
+void TextService::disarmShiftHook() {
+  if (shiftMouseOwner != this) return;
+  if (shiftMouseHook) {
+    UnhookWindowsHookEx(shiftMouseHook);
+    shiftMouseHook = nullptr;
+  }
+  shiftMouseOwner = nullptr;
+}
 
 STDMETHODIMP TextService::QueryInterface(REFIID riid, void **out) {
   if (riid == IID_IUnknown || riid == IID_ITfTextInputProcessor || riid == IID_ITfTextInputProcessorEx)
@@ -341,6 +383,7 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr *threadMgr, TfClientId clientI
 STDMETHODIMP TextService::Deactivate() {
   leaving_ = true;
   foreground_ = true;
+  disarmShiftHook();
   shiftFocus_ = nullptr;
   shiftInterrupted_ = false;
   forgetHeld();
@@ -520,6 +563,7 @@ STDMETHODIMP TextService::OnSetFocus(BOOL foreground) {
     watchReadiness();
   } else {
     foreground_ = false;
+    disarmShiftHook();
     shiftFocus_ = nullptr;
     shiftInterrupted_ = true;
     stopWatching(), stopRefreshing(), dropHeld();
@@ -530,6 +574,7 @@ STDMETHODIMP TextService::OnSetFocus(BOOL foreground) {
 void TextService::focus(ITfDocumentMgr *focused) {
   // What was being typed goes into the field it was typed in (#277), as Microsoft's IMEs and Mozc do: the
   // core gives it on FocusOut (pinyin as its letters, Japanese as converted), and it replaces the composition.
+  disarmShiftHook();
   shiftFocus_ = nullptr;
   shiftInterrupted_ = true;
   forgetHeld();
@@ -629,6 +674,7 @@ bool TextService::key(WPARAM wParam, LPARAM lParam, bool release, Key &out) {
   // core's own Win+Space switch would switch a second time. Mark Shift interrupted so Shift+Win+... never
   // triggers a Shift tap when Win is released before Shift (#778).
   if ((state[VK_LWIN] | state[VK_RWIN]) & 0x80) {
+    disarmShiftHook();
     shiftInterrupted_ = true;
     return false;
   }
@@ -647,7 +693,13 @@ bool TextService::key(WPARAM wParam, LPARAM lParam, bool release, Key &out) {
     state[VK_MENU] = state[VK_LMENU] = state[VK_RMENU] = 0;
     wchar_t ch[4];
     // 0x4: leaves the keyboard state (dead keys) alone.
-    if (ToUnicodeEx(vk, scan, state, ch, 4, 0x4, GetKeyboardLayout(0)) != 1) return false;
+    if (ToUnicodeEx(vk, scan, state, ch, 4, 0x4, GetKeyboardLayout(0)) != 1) {
+      if (!release) {
+        disarmShiftHook();
+        shiftInterrupted_ = true;
+      }
+      return false;
+    }
     sym = ch[0] < 0x100 ? ch[0] : 0x01000000 | ch[0];
   }
   if (const uint32_t own = ownMod(sym)) mods = release ? mods | own : mods & ~own;
@@ -655,14 +707,22 @@ bool TextService::key(WPARAM wParam, LPARAM lParam, bool release, Key &out) {
     if (!release) {
       shiftInterrupted_ = false;
       shiftFocus_ = GetFocus();
-      if (shiftPollDisqualifiers(false, state)) mods |= mod::Mouse;
+      if (anyMouseOrWinHeld(state) || (mods & (mod::Ctrl | mod::Alt | mod::Super))) {
+        disarmShiftHook();
+        mods |= mod::NoTap;
+      } else {
+        armShiftHook();
+      }
     } else {
+      disarmShiftHook();
       const bool disqualified =
-          shiftPollDisqualifiers(true, state) || shiftInterrupted_ || (shiftFocus_ && GetFocus() != shiftFocus_);
+          anyMouseOrWinHeld(state) || shiftInterrupted_ || (shiftFocus_ && GetFocus() != shiftFocus_);
       shiftInterrupted_ = false;
       shiftFocus_ = nullptr;
-      if (disqualified) mods |= mod::Mouse;
+      if (disqualified) mods |= mod::NoTap;
     }
+  } else if (!release) {
+    disarmShiftHook();
   }
   out = {sym, mods, release};
   return true;

@@ -332,7 +332,18 @@ TEST_F(CoreTest, SwitchingBetweenSameLanguageAppsResetsShiftEnglish) {
   ASSERT_TRUE(core.latin());
   EXPECT_EQ(core.icon(), "zh-a");
 
-  // Browser (Chinese, abc) -> WeChat (Chinese): must land in Chinese, not abc.
+  // Browser (Chinese, abc) -> same app (e.g. field switch, find bar, menu close): must preserve abc,
+  // while still cancelling any pending Shift press so it cannot false-trigger.
+  press(Shift_L);
+  core.focusApp("browser");
+  EXPECT_EQ(core.language(), Lang::Chinese);
+  EXPECT_TRUE(core.latin());
+  EXPECT_EQ(core.icon(), "zh-a");
+  now += 100ms;
+  release(Shift_L, mod::Shift);
+  EXPECT_TRUE(core.latin());  // pending Shift was disarmed, so abc stayed on instead of flipping
+
+  // Browser (Chinese, abc) -> WeChat (Chinese): different app must land in Chinese, not abc.
   core.focusApp("wechat");
   EXPECT_EQ(core.language(), Lang::Chinese);
   EXPECT_FALSE(core.latin());
@@ -444,21 +455,21 @@ TEST_F(CoreTest, ChineseCapsLockIsDeterministicAndIgnoresRepeat) {
   EXPECT_FALSE(core.latin());
 }
 
-// #778: Shift-tap must not false-trigger on chords released with modifiers, Shift+Click (mod::Mouse),
+// #778: Shift-tap must not false-trigger on chords released with modifiers, mouse/interrupt (mod::NoTap),
 // OS Shift auto-repeat while held past kShiftTap, both Shifts held, or cancelShift/focusOut.
 TEST_F(CoreTest, ShiftTapGuardsAgainstChordsMouseRepeatAndFocusChanges) {
   core.selectLanguage(Lang::Chinese);
 
-  // Release arriving with Alt/Ctrl/Super (e.g. compositor-grabbed Shift+Alt+Tab or Shift+Super+Left).
-  for (uint32_t m : {mod::Alt, mod::Ctrl, mod::Super, mod::Mouse}) {
+  // Release arriving with Alt/Ctrl/Super/NoTap (e.g. compositor-grabbed chord or Shift+Click).
+  for (uint32_t m : {mod::Alt, mod::Ctrl, mod::Super, mod::NoTap}) {
     press(Shift_L);
     now += 100ms;
     release(Shift_L, mod::Shift | m);
     EXPECT_FALSE(core.latin()) << "mods=" << m;
   }
 
-  // Shift pressed while mouse button already held (drag + Shift).
-  press(Shift_L, mod::Mouse);
+  // Shift pressed while disqualified (e.g. mouse button already held during drag + Shift).
+  press(Shift_L, mod::NoTap);
   now += 100ms;
   release(Shift_L, mod::Shift);
   EXPECT_FALSE(core.latin());

@@ -423,7 +423,7 @@ bool Core::key(const Key &k) {
     if (wasCaps && !capsLock_ && lang_ == Lang::Chinese && e) e->setLatin(false);
   }
 
-  constexpr uint32_t kCancelShiftMods = mod::Ctrl | mod::Alt | mod::Super | mod::Mouse;
+  constexpr uint32_t kCancelShiftMods = mod::Ctrl | mod::Alt | mod::Super | mod::NoTap;
   if (k.release) {
     if (auto it = std::ranges::find(swallow_, k.sym); it != swallow_.end()) {
       swallow_.erase(it);
