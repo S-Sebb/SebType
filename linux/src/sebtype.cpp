@@ -405,6 +405,9 @@ uint32_t coreMods(fcitx::KeyStates s) {
   if (s.test(fcitx::KeyState::Ctrl)) m |= mod::Ctrl;
   if (s.test(fcitx::KeyState::Alt)) m |= mod::Alt;
   if (s.test(fcitx::KeyState::Super) || s.test(fcitx::KeyState::Super2)) m |= mod::Super;
+  // X11 reports currently held mouse buttons in KeyStates (catches Shift+Drag / Drag+Shift; Wayland IM
+  // protocols do not carry pointer state, though clicks that reset/blur the IC still disarm Shift in reset()).
+  if (s.test(fcitx::KeyState::MousePressed)) m |= mod::NoTap;
   return m;
 }
 
@@ -565,17 +568,23 @@ void SebTypeEngine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &e
 }
 
 void SebTypeEngine::activate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
+  // Core::focusApp() resets Shift-English on app switches (including between two Chinese apps) while
+  // preserving Shift-English across fields, menus, and find bars within the same app (#778), and always
+  // disarms any pending Shift press.
   core_->focusApp(appOf(event.inputContext()));
   followField(event.inputContext());
   bool explicitSwitch = false;
   if (event.type() == fcitx::EventType::InputContextSwitchInputMethod) {
     const auto &sw = static_cast<const fcitx::InputContextSwitchInputMethodEvent &>(event);
+    const bool userSwitch = !sw.oldInputMethod().empty() && sw.oldInputMethod() != "sebtype" &&
+                            sw.reason() != fcitx::InputMethodSwitchedReason::GroupChange &&
+                            sw.reason() != fcitx::InputMethodSwitchedReason::CapabilityChanged;
+    if (userSwitch) {
+      core_->endLatin(core_->language());  // switching into SebType from another IM starts fresh (#489)
+    }
     const auto &list = instance_->inputMethodManager().currentGroup().inputMethodList();
     const bool isFirst = !list.empty() && list.front().name() == "sebtype";
-    explicitSwitch = !sw.oldInputMethod().empty() && sw.oldInputMethod() != "sebtype" &&
-                     sw.reason() != fcitx::InputMethodSwitchedReason::GroupChange &&
-                     sw.reason() != fcitx::InputMethodSwitchedReason::CapabilityChanged &&
-                     (!isFirst || instance_->globalConfig().showFirstInputMethodInformation());
+    explicitSwitch = userSwitch && (!isFirst || instance_->globalConfig().showFirstInputMethodInformation());
   }
   update(event.inputContext(), explicitSwitch);
 }

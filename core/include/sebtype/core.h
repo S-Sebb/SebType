@@ -51,6 +51,10 @@ class Core {
   // Every switch of the core does it for the language left; Windows also when it switches into SebType from
   // another keyboard, which the core never sees.
   void endLatin(Lang lang);
+  // Cancels any armed Shift-tap or held Caps-Lock state without dropping another app's preedit.
+  void cancelShift();
+  // Syncs the OS Caps Lock state when focus enters a window before any key arrives.
+  void setCapsLock(bool on);
   const Settings &settings() const { return settings_; }
   void setSettings(Settings settings);
 
@@ -163,6 +167,7 @@ class Core {
   std::map<std::string, AppLanguages> apps_;  // the apps focus left
   std::string app_;                           // the focused one
   bool capsLock_ = false;
+  bool capsDown_ = false;   // Caps Lock key is held down, to ignore auto-repeat presses until release
   uint32_t shiftDown_ = 0;  // the Shift key pressed alone, until another key comes
   std::chrono::steady_clock::time_point shiftAt_;
   std::chrono::steady_clock::time_point lastKey_;  // or the start, before any

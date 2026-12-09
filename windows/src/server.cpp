@@ -266,6 +266,7 @@ std::mutex lock;
 Core *core = nullptr;
 CoreGate *gate = nullptr;  // the requests' turns at core, under lock
 Composer composer;         // under lock
+uint32_t focusedClient = 0;  // under lock: PID of last focused app, so same-app focus keeps Shift-English (#778)
 ChineseScheme activeChineseScheme = ChineseScheme::Pinyin;        // under lock
 std::optional<ChineseScheme> deferredChineseScheme;               // under lock
 FileStamp lastConfStamp;                                          // under lock
@@ -458,6 +459,38 @@ bool follow(Lang lang) {
   return true;
 }
 
+// The requesting app's process ID: from Request::client, or the named pipe peer PID for older TIPs (#778).
+uint32_t clientPid(const Request &q, HANDLE pipe) {
+  if (q.client != 0) return q.client;
+  ULONG pid = 0;
+  return GetNamedPipeClientProcessId(pipe, &pid) ? static_cast<uint32_t>(pid) : 0;
+}
+
+bool isTaskbarWindow(HWND hwnd) {
+  wchar_t cls[64];
+  const int n = GetClassNameW(hwnd, cls, 64);
+  if (n <= 0) return false;
+  return _wcsicmp(cls, L"Shell_TrayWnd") == 0 ||
+         _wcsicmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
+         _wcsicmp(cls, L"NotifyIconOverflowWindow") == 0 ||
+         _wcsicmp(cls, L"TopLevelWindowForOverflowXamlIsland") == 0;
+}
+
+void CALLBACK onForegroundWindow(HWINEVENTHOOK, DWORD, HWND hwnd, LONG, LONG, DWORD, DWORD) {
+  if (!hwnd || isTaskbarWindow(hwnd)) return;
+  DWORD fgPid = 0;
+  GetWindowThreadProcessId(hwnd, &fgPid);
+  if (fgPid == 0) return;
+  std::lock_guard<std::mutex> hold(lock);
+  if (focusedClient != 0 && fgPid != focusedClient) {
+    // Another app took foreground (including plain Windows English apps that send no SebType requests):
+    // end temporary Shift-English so returning to the previous app starts fresh (#778).
+    core->endLatin(Lang::Chinese);
+    core->endLatin(Lang::Japanese);
+    focusedClient = fgPid;
+  }
+}
+
 Reply handle(const Request &q, HANDLE pipe) {
   const DWORD asked = GetTickCount();
   const auto hold = gate->enter(q);
@@ -489,6 +522,7 @@ Reply handle(const Request &q, HANDLE pipe) {
   if (composer.ignores(q)) return idle(q.lang);
   if (composer.takesOver(q)) core->clear();
   const bool reset = composer.resets(q);
+  const uint32_t pid = clientPid(q, pipe);
   bool taken = false;
   std::string commit;
   std::string extraForgetError;
@@ -497,6 +531,10 @@ Reply handle(const Request &q, HANDLE pipe) {
     case Op::Key:  // in the app's language: the apps share one core, and another app's focus may have moved it
       follow(q.lang);
       followField(q.learning);
+      if (pid != 0) {
+        if (focusedClient != 0 && pid != focusedClient) core->endLatin(q.lang);
+        focusedClient = pid;
+      }
       if (!q.before.empty()) core->setContext(q.before);
       taken = core->key(q.key);
       break;
@@ -513,17 +551,27 @@ Reply handle(const Request &q, HANDLE pipe) {
     case Op::FocusIn:  // another app's typing, in another language, goes: its FocusOut keeps what it showed (#688)
       reloadSettings(/*force=*/false);
       followField(q.learning);
+      core->cancelShift();
       if (follow(q.lang)) composer.drop();
+      core->setCapsLock((q.key.mods & mod::Lock) != 0);
+      // Reset temporary Shift-English only on app switches; preserve it across same-app fields, menus, and find bars (#778).
+      if (pid != 0) {
+        if (focusedClient != 0 && pid != focusedClient) core->endLatin(q.lang);
+        focusedClient = pid;
+      }
       core->takeNotice(true);
       break;
     case Op::Language:  // also from another keyboard, which the core never saw: the language starts fresh (#489)
       reloadSettings(/*force=*/false);
+      core->cancelShift();
+      if (pid != 0) focusedClient = pid;
       if (core->language() != q.lang) {
         // The switch commits what was typed into the app that typed it, not another app's: that one's is dropped,
         // and its FocusOut keeps what it showed (#688).
         if (!composer.mine(q)) core->clear(), composer.drop();
         core->selectLanguage(q.lang);
       }
+      core->setCapsLock((q.key.mods & mod::Lock) != 0);
       core->endLatin(q.lang);
       core->takeNotice(true);
       break;
@@ -534,6 +582,7 @@ Reply handle(const Request &q, HANDLE pipe) {
     }
     case Op::Latin:
       // As Weasel's and Mozc's buttons did; what was being typed goes in as letters.
+      if (pid != 0) focusedClient = pid;
       if (Engine *e = core->engine(core->language())) {
         e->setLatin(!e->latin());
         commit = e->takeCommit();
@@ -678,6 +727,18 @@ int run() {
       std::lock_guard<std::mutex> hold(lock);
       reloadSettings(/*force=*/false);
       core->runChores();
+    }
+  }).detach();
+  // Watch desktop foreground app changes so switching away through a plain-English app (which sends no
+  // SebType requests) and back still resets temporary Shift-English (#778).
+  std::thread([] {
+    if (SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, onForegroundWindow, 0, 0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)) {
+      MSG msg;
+      while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+      }
     }
   }).detach();
   const std::wstring name = pipeName();

@@ -182,11 +182,18 @@ class PinyinEngine final : public Engine {
   bool key(const Key &k) override {
     if (k.release) return false;
     if (k.sym == ks::Caps_Lock) {
-      setLatin(!latin_);
+      if (!(k.mods & (mod::Ctrl | mod::Alt | mod::Super))) setLatin(!(k.mods & mod::Lock));
       return false;
     }
     if (plain_ || !dict_.valid()) return false;
     if (latin_) return false;
+    if (k.mods & mod::Lock) {
+      if (composing()) {
+        commit_ += rawInput_;
+        clear();
+      }
+      return false;
+    }
 
     const bool hasCtrl = (k.mods & mod::Ctrl) != 0;
     const bool hasAltOrSuper = (k.mods & (mod::Alt | mod::Super)) != 0;

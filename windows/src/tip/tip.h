@@ -95,6 +95,8 @@ class TextService final : public ITfTextInputProcessorEx,
   void page(bool next);
   void menu(int index);
   void toggleLatin();
+  // Called by the thread-local WH_MOUSE hook while Shift is armed to cancel Shift-tap on Shift+Click/Scroll (#778).
+  void cancelPendingShift() { shiftInterrupted_ = true; }
   const Reply &reply() const { return reply_; }
 
   // For the edit sessions (edit.cpp).
@@ -111,6 +113,8 @@ class TextService final : public ITfTextInputProcessorEx,
  private:
   // A key as the server takes it, from Windows' key message; false for keys SebType never takes.
   bool key(WPARAM wParam, LPARAM lParam, bool release, Key &out);
+  void armShiftHook();
+  void disarmShiftHook();
   // Asks the server (starting it when none answers) and applies the reply in an edit session.
   bool send(const Request &request);
   // replay: the held keys go to the app after the edit (#330).
@@ -198,6 +202,9 @@ class TextService final : public ITfTextInputProcessorEx,
   Lang lang_ = Lang::Chinese;
   Reply reply_;
   bool leaving_ = false;  // another keyboard is being activated: what was typed is dropped (#301)
+  bool foreground_ = true;        // false while another app/window has foreground (ITfKeyEventSink::OnSetFocus)
+  HWND shiftFocus_ = nullptr;     // GetFocus() when Shift was pressed, to cancel Shift-tap across focus changes
+  bool shiftInterrupted_ = false; // Win shortcut or focus loss happened while Shift was down
   bool pinyinRow_ = true;  // pinyinRowSetting(), read as each word starts
   // What is typed shows in the app's text, not the window's pinyin row: 日本語's always.
   bool inlinePreedit() const { return reply_.lang == Lang::Japanese || !pinyinRow_; }

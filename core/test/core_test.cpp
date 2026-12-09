@@ -321,6 +321,222 @@ TEST_F(CoreTest, CapsLockShowsCapitalA) {
   EXPECT_EQ(core.icon(), "ja-a");
 }
 
+// #778: switching between two apps that share Chinese (or Japanese) still resets temporary Shift-English
+// and clears unfinished typing, while keeping hardware Caps Lock reflected when Caps Lock is physically on.
+TEST_F(CoreTest, SwitchingBetweenSameLanguageAppsResetsShiftEnglish) {
+  core.focusApp("wechat");
+  core.selectLanguage(Lang::Chinese);
+  core.focusApp("browser");
+  core.selectLanguage(Lang::Chinese);
+  shiftTap();
+  ASSERT_TRUE(core.latin());
+  EXPECT_EQ(core.icon(), "zh-a");
+
+  // Browser (Chinese, abc) -> same app (e.g. field switch, find bar, menu close): must preserve abc,
+  // while still cancelling any pending Shift press so it cannot false-trigger.
+  press(Shift_L);
+  core.focusApp("browser");
+  EXPECT_EQ(core.language(), Lang::Chinese);
+  EXPECT_TRUE(core.latin());
+  EXPECT_EQ(core.icon(), "zh-a");
+  now += 100ms;
+  release(Shift_L, mod::Shift);
+  EXPECT_TRUE(core.latin());  // pending Shift was disarmed, so abc stayed on instead of flipping
+
+  // Browser (Chinese, abc) -> WeChat (Chinese): different app must land in Chinese, not abc.
+  core.focusApp("wechat");
+  EXPECT_EQ(core.language(), Lang::Chinese);
+  EXPECT_FALSE(core.latin());
+  EXPECT_EQ(core.icon(), "zh");
+
+  // Unfinished preedit and an armed Shift press do not leak across same-language app switches either.
+  type("ni");
+  press(Shift_L);
+  core.focusApp("browser");
+  EXPECT_FALSE(engines[Lang::Chinese]->composing());
+  now += 100ms;
+  release(Shift_L, mod::Shift);
+  EXPECT_FALSE(core.latin());
+
+  // Hardware Caps Lock stays reflected as zh-caps across app switches until turned off.
+  tap(0xffe5);
+  EXPECT_TRUE(core.capsLock());
+  EXPECT_EQ(core.icon(), "zh-caps");
+  core.focusApp("wechat");
+  EXPECT_TRUE(core.capsLock());
+  EXPECT_EQ(core.icon(), "zh-caps");
+  EXPECT_TRUE(core.latin());
+  tap(0xffe5, mod::Lock);
+  EXPECT_FALSE(core.capsLock());
+  EXPECT_FALSE(core.latin());
+  EXPECT_EQ(core.icon(), "zh");
+}
+
+// #778: Caps Lock in Chinese syncs deterministically with OS mod::Lock (never inverts, ignores key repeat,
+// exits cleanly if Caps Lock turns off externally, and isn't desynced by Shift taps while Caps Lock is on).
+TEST_F(CoreTest, ChineseCapsLockIsDeterministicAndIgnoresRepeat) {
+  core.selectLanguage(Lang::Chinese);
+  core.takeNotice(true);
+
+  // Turning Caps Lock ON enters ABC and commits active composition.
+  type("ni");
+  press(0xffe5, 0);
+  EXPECT_TRUE(core.capsLock());
+  EXPECT_TRUE(core.latin());
+  EXPECT_EQ(core.icon(), "zh-caps");
+  EXPECT_EQ(core.takeNotice(true), "ABC");
+  EXPECT_EQ(core.takeCommit(), "ni");
+
+  // Repeated Caps Lock key-downs while held must be ignored (no flip, no extra popup).
+  press(0xffe5, 0);
+  press(0xffe5, mod::Lock);
+  EXPECT_TRUE(core.capsLock());
+  EXPECT_TRUE(core.latin());
+  EXPECT_EQ(core.icon(), "zh-caps");
+  EXPECT_EQ(core.takeNotice(true), "");
+  release(0xffe5, mod::Lock);
+
+  // Shift tap while Caps Lock is ON must not flip out of ABC or emit a bogus Chinese notice.
+  press(Shift_L, mod::Lock);
+  now += 100ms;
+  release(Shift_L, mod::Shift | mod::Lock);
+  EXPECT_TRUE(core.capsLock());
+  EXPECT_TRUE(core.latin());
+  EXPECT_EQ(core.icon(), "zh-caps");
+  EXPECT_EQ(core.takeNotice(true), "");
+
+  // Turning Caps Lock OFF returns cleanly to Chinese.
+  tap(0xffe5, mod::Lock);
+  EXPECT_FALSE(core.capsLock());
+  EXPECT_FALSE(core.latin());
+  EXPECT_EQ(core.icon(), "zh");
+  EXPECT_EQ(core.takeNotice(true), "中文");
+
+  // Shift-English (abc) -> Caps Lock ON (ABC) -> Caps Lock OFF -> Chinese (not stuck in abc).
+  shiftTap();
+  EXPECT_EQ(core.icon(), "zh-a");
+  EXPECT_EQ(core.takeNotice(true), "abc");
+  tap(0xffe5, 0);
+  EXPECT_EQ(core.icon(), "zh-caps");
+  EXPECT_EQ(core.takeNotice(true), "ABC");
+  tap(0xffe5, mod::Lock);
+  EXPECT_FALSE(core.latin());
+  EXPECT_EQ(core.icon(), "zh");
+  EXPECT_EQ(core.takeNotice(true), "中文");
+
+  // Caps Lock turned ON in English, then switching to Chinese and turning it OFF must NOT invert to abc.
+  core.selectLanguage(Lang::English);
+  tap(0xffe5, 0);
+  core.selectLanguage(Lang::Chinese);
+  core.takeNotice(true);
+  EXPECT_TRUE(core.capsLock());
+  EXPECT_TRUE(core.latin());
+  EXPECT_EQ(core.icon(), "zh-caps");
+  tap(0xffe5, mod::Lock);
+  EXPECT_FALSE(core.capsLock());
+  EXPECT_FALSE(core.latin());
+  EXPECT_EQ(core.icon(), "zh");
+  EXPECT_EQ(core.takeNotice(true), "中文");
+
+  // Caps Lock turned OFF externally (next letter arrives with mods=0): Chinese resumes immediately.
+  tap(0xffe5, 0);
+  ASSERT_TRUE(core.capsLock());
+  ASSERT_TRUE(core.latin());
+  EXPECT_TRUE(tap('n', 0));
+  EXPECT_FALSE(core.capsLock());
+  EXPECT_FALSE(core.latin());
+  EXPECT_EQ(core.preedit().text(), "n");
+  core.clear();
+
+  // Focus-in sync after Caps Lock turned OFF outside SebType (same app, no reset): clears Caps-English.
+  tap(0xffe5, 0);
+  ASSERT_TRUE(core.capsLock());
+  ASSERT_TRUE(core.latin());
+  core.setCapsLock(false);
+  EXPECT_FALSE(core.capsLock());
+  EXPECT_FALSE(core.latin());
+  EXPECT_EQ(core.icon(), "zh");
+  EXPECT_TRUE(tap('n', 0));
+  EXPECT_EQ(core.preedit().text(), "n");
+  core.clear();
+
+  // Focus-in sync with Caps Lock already OFF preserves ordinary Shift-English (abc).
+  shiftTap();
+  ASSERT_TRUE(core.latin());
+  ASSERT_EQ(core.icon(), "zh-a");
+  core.setCapsLock(false);
+  EXPECT_TRUE(core.latin());
+  EXPECT_EQ(core.icon(), "zh-a");
+  shiftTap();
+  ASSERT_FALSE(core.latin());
+
+  // Ctrl+CapsLock / Alt+CapsLock chords do not toggle Chinese English mode.
+  tap(0xffe5, mod::Ctrl);
+  tap(0xffe5, mod::Alt);
+  EXPECT_FALSE(core.capsLock());
+  EXPECT_FALSE(core.latin());
+}
+
+// #778: Shift-tap must not false-trigger on chords released with modifiers, mouse/interrupt (mod::NoTap),
+// OS Shift auto-repeat while held past kShiftTap, both Shifts held, or cancelShift/focusOut.
+TEST_F(CoreTest, ShiftTapGuardsAgainstChordsMouseRepeatAndFocusChanges) {
+  core.selectLanguage(Lang::Chinese);
+
+  // Release arriving with Alt/Ctrl/Super/NoTap (e.g. compositor-grabbed chord or Shift+Click).
+  for (uint32_t m : {mod::Alt, mod::Ctrl, mod::Super, mod::NoTap}) {
+    press(Shift_L);
+    now += 100ms;
+    release(Shift_L, mod::Shift | m);
+    EXPECT_FALSE(core.latin()) << "mods=" << m;
+  }
+
+  // Shift pressed while disqualified (e.g. mouse button already held during drag + Shift).
+  press(Shift_L, mod::NoTap);
+  now += 100ms;
+  release(Shift_L, mod::Shift);
+  EXPECT_FALSE(core.latin());
+
+  // Shift held past kShiftTap with repeated Shift key-down events (Windows auto-repeat): must not refresh shiftAt_.
+  press(Shift_L);
+  now += 350ms;
+  press(Shift_L);
+  now += 200ms;
+  press(Shift_L);
+  now += 50ms;
+  release(Shift_L, mod::Shift);  // 600ms total since initial press
+  EXPECT_FALSE(core.latin());
+
+  // Both Shift keys held together.
+  press(Shift_L);
+  press(Shift_R, mod::Shift);
+  now += 100ms;
+  release(Shift_R, mod::Shift);
+  release(Shift_L, mod::Shift);
+  EXPECT_FALSE(core.latin());
+
+  // cancelShift() and focusOut() disarm a pending Shift press.
+  press(Shift_L);
+  core.cancelShift();
+  now += 100ms;
+  release(Shift_L, mod::Shift);
+  EXPECT_FALSE(core.latin());
+
+  press(Shift_L);
+  core.focusOut();
+  now += 100ms;
+  release(Shift_L, mod::Shift);
+  EXPECT_FALSE(core.latin());
+
+  // Fast typing rollover ('a' down -> Shift_L down -> 'a' up -> Shift_L up) still triggers cleanly.
+  press('a');
+  press(Shift_L);
+  now += 40ms;
+  release('a');
+  now += 40ms;
+  release(Shift_L, mod::Shift);
+  EXPECT_TRUE(core.latin());
+}
+
 TEST_F(CoreTest, CtrlShiftFTogglesTraditionalInChineseOnly) {
   chord(mod::Ctrl | mod::Shift, 'F');  // English: reaches the app
   EXPECT_FALSE(core.alternate());

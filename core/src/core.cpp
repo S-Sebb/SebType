@@ -226,6 +226,8 @@ void Core::forEachEngine(const std::function<void(Engine &)> &fn) {
 
 void Core::switchTo(Lang lang) {
   if (lang == lang_) return;
+  shiftDown_ = 0;
+  capsDown_ = false;
   // The PCs type in what focus moving away does (#301): pinyin as its letters, Japanese as converted.
   if (settings_.commitOnSwitch) commit_ += unfinished();
   if (auto *e = running(lang_)) e->clear();
@@ -237,6 +239,9 @@ void Core::switchTo(Lang lang) {
 }
 
 void Core::focusApp(const std::string &app) {
+  shiftDown_ = 0;
+  capsDown_ = false;
+  swallow_.clear();
   if (app == app_) return;
   if (!app_.empty()) apps_[app_] = {lang_, ownOther_ ? std::optional(lastOther_) : std::nullopt};
   app_ = app;
@@ -247,9 +252,11 @@ void Core::focusApp(const std::string &app) {
   if (std::ranges::find(settings_.languages, next.lang) == settings_.languages.end()) next.lang = home;
   ownOther_ = next.lastOther && isOther(*next.lastOther);
   lastOther_ = ownOther_ ? *next.lastOther : recentOther_;
-  if (next.lang == lang_) return;
+  // Switching apps always clears any leftover composition and temporary Shift-English (#778),
+  // even when both apps use the same language.
   if (auto *e = running(lang_)) e->clear();
   endLatin(lang_);  // as a switch ends it (#489): the engine is every app's
+  if (next.lang == lang_) return;
   lang_ = next.lang;
   warned_ = false;
 }
@@ -261,6 +268,20 @@ void Core::forgetApp(const std::string &app) {
 
 void Core::endLatin(Lang lang) {
   if (auto *e = running(lang); e && e->latin()) e->setLatin(false);
+}
+
+void Core::cancelShift() {
+  shiftDown_ = 0;
+  capsDown_ = false;
+}
+
+void Core::setCapsLock(bool on) {
+  const bool wasCaps = capsLock_;
+  capsLock_ = on;
+  capsDown_ = false;
+  // If OS Caps Lock turned off while unfocused, exit Chinese Caps-Lock English mode too (#778);
+  // preserve ordinary Shift-English when Caps Lock was already off.
+  if (wasCaps && !on) endLatin(Lang::Chinese);
 }
 
 void Core::selectLanguage(Lang lang) { switchTo(lang); }
@@ -373,22 +394,50 @@ bool Core::runChores() {
 }
 
 bool Core::key(const Key &k) {
-  if (k.sym == ks::Caps_Lock) {
-    if (!k.release) capsLock_ = !(k.mods & mod::Lock);  // the state before this press
-  } else {
-    capsLock_ = k.mods & mod::Lock;
-  }
   Engine *e = current();
   lastKey_ = clock_();
 
+  if (k.sym == ks::Caps_Lock) {
+    if (k.release) {
+      capsDown_ = false;
+      return false;
+    }
+    shiftDown_ = 0;
+    if (capsDown_) return false;  // ignore Caps Lock auto-repeat while held (#778)
+    capsDown_ = true;
+    if (k.mods & (mod::Ctrl | mod::Alt | mod::Super)) return false;
+    const bool wasCaps = capsLock_;
+    capsLock_ = !(k.mods & mod::Lock);  // the state before this press -> state after
+    if (!e) return false;
+    const bool wasLatin = e->latin();
+    if (lang_ == Lang::Chinese) e->setLatin(capsLock_);
+    const bool taken = e->key(k);
+    commit_ += e->takeCommit();
+    if (lang_ == Lang::Chinese && readiness() == Readiness::Ready && (capsLock_ != wasCaps || e->latin() != wasLatin))
+      notice_ = true;
+    return taken;
+  }
+
+  capsDown_ = false;
+  if (!k.release) {
+    const bool wasCaps = capsLock_;
+    capsLock_ = (k.mods & mod::Lock) != 0;
+    // If OS Caps Lock was turned off externally (without delivering Caps_Lock), leave Chinese
+    // Caps-Lock English mode so lowercase letters resume Chinese instead of getting stuck (#778).
+    if (wasCaps && !capsLock_ && lang_ == Lang::Chinese && e) e->setLatin(false);
+  }
+
+  constexpr uint32_t kCancelShiftMods = mod::Ctrl | mod::Alt | mod::Super | mod::NoTap;
   if (k.release) {
     if (auto it = std::ranges::find(swallow_, k.sym); it != swallow_.end()) {
       swallow_.erase(it);
       return true;
     }
-    if (isShift(k.sym) && shiftDown_ == k.sym) {
-      shiftDown_ = 0;
-      if (e && clock_() - shiftAt_ <= kShiftTap && e->shiftTapSwitches(k.sym)) {
+    if (isShift(k.sym)) {
+      const uint32_t armed = std::exchange(shiftDown_, 0);
+      if (armed == k.sym && e && !(k.mods & kCancelShiftMods) &&
+          !(lang_ == Lang::Chinese && (capsLock_ || (k.mods & mod::Lock))) &&
+          clock_() - shiftAt_ <= kShiftTap && e->shiftTapSwitches(k.sym)) {
         e->setLatin(!e->latin());
         commit_ += e->takeCommit();
         notice_ = lang_ == Lang::Chinese;
@@ -396,9 +445,17 @@ bool Core::key(const Key &k) {
       }
       return false;
     }
-  } else if (isShift(k.sym) && !(k.mods & (mod::Ctrl | mod::Alt | mod::Super))) {
-    shiftDown_ = k.sym;
-    shiftAt_ = clock_();
+  } else if (isShift(k.sym)) {
+    if (k.mods & kCancelShiftMods) {
+      shiftDown_ = 0;
+    } else if (shiftDown_ == k.sym) {
+      // Auto-repeat of the held Shift key: preserve shiftAt_ so holding past kShiftTap never fires (#778).
+    } else if (shiftDown_ != 0) {
+      shiftDown_ = 0;  // both Shift keys pressed together
+    } else {
+      shiftDown_ = k.sym;
+      shiftAt_ = clock_();
+    }
   } else {
     shiftDown_ = 0;
   }
@@ -424,7 +481,7 @@ bool Core::key(const Key &k) {
       return take();
     }
   }
-  if (!e || (isModifier(k.sym) && k.sym != ks::Caps_Lock)) return false;
+  if (!e || isModifier(k.sym)) return false;
   // A typed key while the language isn't ready goes to the app as typed; the popup says why, once (#275).
   if (!k.release && !(k.mods & (mod::Ctrl | mod::Alt | mod::Super))) {
     const Readiness r = readiness();
@@ -452,7 +509,7 @@ std::string Core::takeNotice(bool compact) {
   Engine *e = current();
   std::string name = compact ? (lang_ == Lang::English ? "en" : lang_ == Lang::Japanese ? "あ" : "中文") : langName(lang_);
   const Words *subMode = nullptr;
-  if (e && lang_ == Lang::Chinese && e->latin()) {
+  if (e && lang_ == Lang::Chinese && (e->latin() || capsLock_)) {
     if (compact) return capsLock_ ? "ABC" : "abc";
     subMode = &kZhLatin;
   } else if (e && lang_ == Lang::Japanese) {
@@ -503,13 +560,14 @@ std::string Core::unfinished() {
 
 void Core::clear() {
   shiftDown_ = 0;
+  capsDown_ = false;
   swallow_.clear();
   if (auto *e = running(lang_)) e->clear();
 }
 
 bool Core::latin() {
   auto *e = current();
-  return e && e->latin();
+  return e && (e->latin() || (lang_ == Lang::Chinese && capsLock_));
 }
 
 bool Core::alternate() {
@@ -542,7 +600,8 @@ std::string Core::icon(Lang lang, Engine *e) {
   if (const Readiness r = readinessOf(e); r != Readiness::Ready) return notReadyIcon(lang, r);
   switch (lang) {
     case Lang::Chinese:
-      if (e && e->latin()) return capsLock_ ? "zh-caps" : "zh-a";
+      if (capsLock_) return "zh-caps";
+      if (e && e->latin()) return "zh-a";
       return "zh";
     case Lang::Japanese:
       if (e && e->latin()) return capsLock_ ? "ja-caps" : "ja-a";

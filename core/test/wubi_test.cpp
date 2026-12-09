@@ -1342,4 +1342,37 @@ TEST_F(WubiTest, OptionalLmTieBreaking) {
   EXPECT_EQ(e->candidates(3)[0].text, "一");
 }
 
+TEST_F(WubiTest, CapsLockSyncsWithModLockAndNeverInverts) {
+  auto e = makeWubi({dictPath, 0, 0, (tmpDir / "user").string(), nullptr, {}});
+  ASSERT_TRUE(e->available());
+
+  // Caps Lock ON (mods=0) commits active raw input and enters Latin.
+  typeStr(*e, "kh");
+  EXPECT_FALSE(e->key({kCaps_Lock, 0, false}));
+  EXPECT_TRUE(e->latin());
+  EXPECT_EQ(e->takeCommit(), "kh");
+
+  // Pressing Caps Lock ON again while already in Latin stays in Latin (no blind flip).
+  EXPECT_FALSE(e->key({kCaps_Lock, 0, false}));
+  EXPECT_TRUE(e->latin());
+
+  // Caps Lock OFF (mod::Lock) returns to Chinese; repeating OFF stays in Chinese (no inversion).
+  EXPECT_FALSE(e->key({kCaps_Lock, mod::Lock, false}));
+  EXPECT_FALSE(e->latin());
+  EXPECT_FALSE(e->key({kCaps_Lock, mod::Lock, false}));
+  EXPECT_FALSE(e->latin());
+
+  // Keys with mod::Lock set pass through without Chinese punctuation interception (and commit composing input).
+  typeStr(*e, "kh");
+  EXPECT_FALSE(e->key({'A', mod::Lock, false}));
+  EXPECT_EQ(e->takeCommit(), "kh");
+  EXPECT_FALSE(e->key({',', mod::Lock, false}));
+  EXPECT_TRUE(e->takeCommit().empty());
+
+  // Ctrl/Alt + Caps Lock chords do not toggle Latin.
+  EXPECT_FALSE(e->key({kCaps_Lock, mod::Ctrl, false}));
+  EXPECT_FALSE(e->key({kCaps_Lock, mod::Alt, false}));
+  EXPECT_FALSE(e->latin());
+}
+
 }  // namespace
