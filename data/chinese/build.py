@@ -1524,11 +1524,20 @@ def load_corpus_counts(path: Path | None):
     raw_bi: dict[tuple[str, str], int] = {}
     mix_uni: dict[str, float] = {}
     mix_bi: dict[tuple[str, str], float] = {}
+    meta: dict = {}
     has_mix = False
     if not path:
-        return raw_uni, raw_bi, mix_uni, mix_bi
+        return raw_uni, raw_bi, mix_uni, mix_bi, meta
     with open(path, "r", encoding="utf-8") as f:
         for line in f:
+            if line.startswith("# meta:"):
+                try:
+                    parsed = json.loads(line[len("# meta:") :].strip())
+                    if isinstance(parsed, dict):
+                        meta.update(parsed)
+                except json.JSONDecodeError:
+                    pass
+                continue
             parts = line.rstrip("\n").split("\t")
             if not parts:
                 continue
@@ -1551,10 +1560,15 @@ def load_corpus_counts(path: Path | None):
         tot_b = float(sum(raw_bi.values())) or 1.0
         mix_uni = {w: c / tot_u for w, c in raw_uni.items()}
         mix_bi = {k: c / tot_b for k, c in raw_bi.items()}
-    return raw_uni, raw_bi, mix_uni, mix_bi
+    return raw_uni, raw_bi, mix_uni, mix_bi, meta
 
 
-def write_manifests(out_dir: Path, corpus_counts: Path | None, stats: dict) -> None:
+def write_manifests(
+    out_dir: Path,
+    corpus_counts: Path | None,
+    stats: dict,
+    corpus_meta: dict | None = None,
+) -> None:
     lines = [
         "SebType Chinese Binary Lexicon (zh.dict) — Source Manifest",
         "==========================================================",
@@ -1590,15 +1604,40 @@ def write_manifests(out_dir: Path, corpus_counts: Path | None, stats: dict) -> N
     )
     if corpus_counts:
         counts_sha = sha256_file(corpus_counts)
+        params = (corpus_meta or {}).get("params") or {}
+        disc = (corpus_meta or {}).get("discovery") or {}
+        wiki_rev = params.get("wiki_parquet_revision")
+        wiki_rev_str = f" (rev {wiki_rev})" if wiki_rev else ""
         lines.extend(
             [
                 f"- SebType non-LCCC Chinese LM train-split counts ({corpus_counts.name})",
                 "  Generator: data/chinese/extract_counts.py (full-lexicon segmentation + Wikipedia train-title & PMI/entropy discovery) over tools/chinese-lm/corpus.py non-LCCC train splits",
-                "  Sources: Wikipedia 20231101.zh articles & train-split titles / Wikinews / Wikibooks / Wikiquote / Wikivoyage / Wikisource (vernacular) (CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR), OpenAssistant oasst2 / KdConv / HundredCV-Chat / synthetic-colloquial (Apache-2.0), Chinese Meetings (CC BY-SA 4.0); see tools/chinese-lm/SOURCES.md",
+                f"  Sources: Wikipedia 20231101.zh{wiki_rev_str} articles & train-split titles / Wikinews / Wikibooks / Wikiquote / Wikivoyage / Wikisource (vernacular) (CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR), OpenAssistant oasst2 / KdConv / HundredCV-Chat / synthetic-colloquial (Apache-2.0), Chinese Meetings (CC BY-SA 4.0); see tools/chinese-lm/SOURCES.md",
                 "  License: CC BY-SA 4.0 (aggregate, 0% GPL)",
                 f"  SHA-256: {counts_sha}",
             ]
         )
+        if params:
+            param_str = ", ".join(
+                f"{k}={params[k]}"
+                for k in sorted(params.keys())
+                if params[k] is not None
+            )
+            lines.append(f"  Extract params: {param_str}")
+        if disc:
+            disc_str = ", ".join(
+                f"{k}={disc[k]}"
+                for k in (
+                    "wiki_titles_loaded",
+                    "wiki_accepted",
+                    "pmi_sfx_accepted",
+                    "pmi_accepted",
+                    "total_discovered",
+                )
+                if k in disc
+            )
+            if disc_str:
+                lines.append(f"  Discovery: {disc_str}")
     lines.extend(
         [
             "",
@@ -1671,9 +1710,17 @@ def build(args) -> None:
     jieba_freq = load_jieba(fetched["jieba"])
     cedict_words, cedict_cn_en = load_cedict(fetched["cedict"])
     thuocl_freq = load_thuocl([fetched[f"thuocl_{n}"] for n in THUOCL_FILES])
-    corpus_uni_raw, corpus_bi_raw, corpus_uni_mix, corpus_bi_mix = load_corpus_counts(
-        Path(args.corpus_counts) if args.corpus_counts else None
+    corpus_uni_raw, corpus_bi_raw, corpus_uni_mix, corpus_bi_mix, corpus_meta = (
+        load_corpus_counts(Path(args.corpus_counts) if args.corpus_counts else None)
     )
+    if args.extract_record:
+        rec_path = Path(args.extract_record).expanduser()
+        if rec_path.is_file():
+            rec_data = json.loads(rec_path.read_text(encoding="utf-8"))
+            if isinstance(rec_data, dict):
+                for key in ("params", "discovery"):
+                    if rec_data.get(key):
+                        corpus_meta[key] = rec_data[key]
 
     # OpenCC tables
     st_ch, st_ph = load_opencc_table(fetched["opencc_st_chars"])
@@ -1749,7 +1796,7 @@ def build(args) -> None:
             p_c = 0.0
             prob = 0.84 * p_j + 0.16 * p_t + p_dict
         if len(w) == 1:
-            single_raw[w] = (p_c, rc, p_j, p_t, p_dict)
+            single_raw[w] = (p_c, rc, p_j, p_t, p_dict, in_cedict)
             single_probs[w] = max(prob, 1.0e-8)
         else:
             # Principled per-source survival cutoffs (#779):
@@ -1771,25 +1818,35 @@ def build(args) -> None:
     ]
 
     if has_corpus:
-        # Calibrate single-char priors from corpus standalone + in-word usage rather than 2012 jieba dict.txt
+        # Calibrate single-char priors from corpus standalone + corpus in-word usage rather than 2012 jieba
         # single-char counts (which inflate rare/traditional chars like 簡, 僭, 鍏, 紟 over 健, 卫, 委, 肮).
         # Preserve the total single-char mass relative to multi-char words.
         tot_single_target = sum(single_probs.values()) or 1.0
         in_word_mass: dict[str, float] = defaultdict(float)
-        for w, mass in top_multi:
-            for ch in w:
-                in_word_mass[ch] += mass
+        for w, cm in corpus_uni_mix.items():
+            if len(w) >= 2 and cm > 0.0:
+                mass = cm / total_uni_mix
+                for ch in w:
+                    in_word_mass[ch] += mass
         tot_iw = sum(in_word_mass.values()) or 1.0
         tot_sc = sum(v[0] for v in single_raw.values()) or 1.0
         tot_jc = sum(v[2] for v in single_raw.values() if v[1] > 0) or 1.0
-        for ch, (p_c, rc, p_j, p_t, p_dict) in single_raw.items():
+        for ch, (p_c, rc, p_j, p_t, p_dict, in_cedict) in single_raw.items():
+            iw_ch = in_word_mass.get(ch, 0.0)
             f_c = p_c / tot_sc
-            f_iw = in_word_mass.get(ch, 0.0) / tot_iw
+            f_iw_raw = iw_ch / tot_iw
+            # Smooth saturation prevents mega-frequent compound-glue chars (e.g. 进 in 进行)
+            # from drowning out standalone #1 chars (今), while bound morphemes (健, 肮, 卫, 委) keep full rescue.
+            f_iw = f_iw_raw / (1.0 + f_iw_raw / 1.0e-3)
             f_j = (p_j / tot_jc) if rc > 0 else 0.0
+            # Keep a modest single-char CC-CEDICT floor for corpus-attested simplified bound morphemes (e.g. 肮 in 肮脏)
+            # so they stay above PinyinLattice's kCommonSingleCharFloor (-15.0) while unattested traditional chars stay buried.
+            p_cedict_sc = 1.5e-7 if (in_cedict and (rc > 0 or iw_ch > 0.0)) else 0.0
             prob_ch = (
                 tot_single_target * (0.68 * f_c + 0.27 * f_iw + 0.05 * f_j)
                 + 0.01 * p_t
                 + p_dict
+                + p_cedict_sc
             )
             single_probs[ch] = max(prob_ch, 1.0e-8)
 
@@ -1814,7 +1871,8 @@ def build(args) -> None:
     # 5. Resolve readings for multi-char words & estimate per-(char, syl) weights
     char_syl_mass: dict[tuple[int, int], float] = defaultdict(float)
 
-    # Subword reading table for polyphonic fallback composition (priority: phrase_ov > phrase_readings > cedict_words)
+    # Subword reading table for segmentation-aware polyphonic fallback composition
+    # (priority: phrase_ov > phrase_readings > cedict_words)
     subword_readings: dict[str, list[int]] = {}
     for _sw, _rlist in cedict_words.items():
         if len(_sw) >= 2 and _rlist:
@@ -1825,6 +1883,61 @@ def build(args) -> None:
     for _sw, _rlist in phrase_ov.items():
         if len(_sw) >= 2 and _rlist:
             subword_readings[_sw] = [SYL_TO_ID[s] for s in _rlist[0]]
+
+    word_logp: dict[str, float] = {
+        w: words_out[wid][1] / 256.0 for w, wid in word_to_id.items()
+    }
+    compose_cache: dict[str, list[int]] = {}
+
+    def compose_subword_reading(w: str) -> list[int]:
+        """Viterbi word-boundary-respecting segmentation over lexicon log-probs."""
+        cached = compose_cache.get(w)
+        if cached is not None:
+            return cached
+        n = len(w)
+        neg_inf = -1.0e18
+        token_penalty = -0.6
+        dp_sc = [neg_inf] * (n + 1)
+        dp_prev = [-1] * (n + 1)
+        dp_sc[0] = 0.0
+        for i in range(n):
+            base = dp_sc[i]
+            if base <= neg_inf * 0.5:
+                continue
+            max_j = min(n, i + 6)
+            for j in range(i + 1, max_j + 1):
+                if i == 0 and j == n:
+                    continue
+                sub = w[i:j]
+                sc = word_logp.get(sub)
+                if sc is None:
+                    if j == i + 1:
+                        sc = -18.5
+                    else:
+                        continue
+                cand = base + sc + token_penalty
+                if cand > dp_sc[j]:
+                    dp_sc[j] = cand
+                    dp_prev[j] = i
+        segs: list[str] = []
+        cur = n
+        while cur > 0:
+            prev = dp_prev[cur]
+            segs.append(w[prev:cur])
+            cur = prev
+        segs.reverse()
+        composed: list[int] = []
+        for s in segs:
+            if len(s) >= 2:
+                sr = subword_readings.get(s)
+                if sr is not None:
+                    composed.extend(sr)
+                else:
+                    composed.extend(compose_subword_reading(s))
+            else:
+                composed.append(SYL_TO_ID[char_readings[ord(s)][0]])
+        compose_cache[w] = composed
+        return composed
 
     def resolve_multi_readings(w: str) -> list[list[int]]:
         if w in phrase_ov:
@@ -1842,23 +1955,12 @@ def build(args) -> None:
                     ):
                         out.append(sids)
         if not out:
-            # Compose via longest-match subword readings (lengths 4..2) before single-char fallback
-            n = len(w)
-            composed: list[int] = []
-            i = 0
-            while i < n:
-                matched = False
-                for j in range(min(n, i + 4), i + 1, -1):
-                    sub = subword_readings.get(w[i:j])
-                    if sub is not None:
-                        composed.extend(sub)
-                        i = j
-                        matched = True
-                        break
-                if not matched:
-                    composed.append(SYL_TO_ID[char_readings[ord(w[i])][0]])
-                    i += 1
+            char_fb = [SYL_TO_ID[char_readings[ord(c)][0]] for c in w]
+            composed = compose_subword_reading(w)
             out.append(composed)
+            if composed != char_fb:
+                # Preserve character-fallback reading as secondary whenever composition changes it
+                out.append(char_fb)
         return out[:2]  # primary + at most 1 secondary reading
 
     postings_by_syls: list[tuple[tuple[int, ...], int, int]] = []
@@ -2029,7 +2131,10 @@ def build(args) -> None:
         "latn_entries": len(latn_entries),
     }
     write_manifests(
-        out_dir, Path(args.corpus_counts) if args.corpus_counts else None, stats
+        out_dir,
+        Path(args.corpus_counts) if args.corpus_counts else None,
+        stats,
+        corpus_meta=corpus_meta,
     )
     print(f"Built {out_path} ({stats['file_mb']}, sha256={stats['sha256'][:16]}...)")
     for k, v in stats.items():
@@ -2057,7 +2162,12 @@ def main() -> int:
         help="Optional TSV of train-split unigram/bigram counts",
     )
     ap.add_argument(
-        "--max-words", type=int, default=900000, help="Maximum multi-char words to keep"
+        "--extract-record",
+        default=None,
+        help="Optional JSON provenance record from extract_counts.py",
+    )
+    ap.add_argument(
+        "--max-words", type=int, default=800000, help="Maximum multi-char words to keep"
     )
     ap.add_argument(
         "--max-bigrams", type=int, default=2000000, help="Maximum word bigrams to keep"

@@ -82,21 +82,23 @@ Pinned upstream sources:
 - SebType reading_overrides.tsv (data/chinese/reading_overrides.tsv)
   License: Apache-2.0
   SHA-256: 5c5e75637002bcbe129dd8224dde10539c42216ea248c0bf1cbe8a93441bf00d
-- SebType non-LCCC Chinese LM train-split counts (corpus-counts-779-v5.tsv)
+- SebType non-LCCC Chinese LM train-split counts (corpus-counts-779-v8.tsv)
   Generator: data/chinese/extract_counts.py (full-lexicon segmentation + Wikipedia train-title & PMI/entropy discovery) over tools/chinese-lm/corpus.py non-LCCC train splits
-  Sources: Wikipedia 20231101.zh articles & train-split titles / Wikinews / Wikibooks / Wikiquote / Wikivoyage / Wikisource (vernacular) (CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR), OpenAssistant oasst2 / KdConv / HundredCV-Chat / synthetic-colloquial (Apache-2.0), Chinese Meetings (CC BY-SA 4.0); see tools/chinese-lm/SOURCES.md
+  Sources: Wikipedia 20231101.zh (rev b04c8d1ceb2f5cd4588862100d08de323dccfbaa) articles & train-split titles / Wikinews / Wikibooks / Wikiquote / Wikivoyage / Wikisource (vernacular) (CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR), OpenAssistant oasst2 / KdConv / HundredCV-Chat / synthetic-colloquial (Apache-2.0), Chinese Meetings (CC BY-SA 4.0); see tools/chinese-lm/SOURCES.md
   License: CC BY-SA 4.0 (aggregate, 0% GPL)
-  SHA-256: dd98ee4e72da64dbf018e31ff9eb9a8278a9bf20e2dc502a5be3bb641e1d863a
+  SHA-256: 54d841f7c0faae3e6fde0f10b3cc760855611a7cd213fb48fb99e9c4bba9f3e0
+  Extract params: max_bigrams=3000000, max_pmi_discovered=200000, max_wiki_discovered=200000, min_bi_raw=3, min_entropy=1.0, min_low_count_entropy=0.65, min_pmi=4.0, min_pmi_count=5, min_strict_suffix_pmi=1.0, min_suffix_pmi=3.0, min_wiki_count=12, min_wiki_lines=6, min_wiki_pmi=0.1, no_discover=False, wiki_parquet_revision=b04c8d1ceb2f5cd4588862100d08de323dccfbaa
+  Discovery: wiki_titles_loaded=892004, wiki_accepted=200000, pmi_sfx_accepted=25286, pmi_accepted=200000, total_discovered=400000
 
 Build summary:
-  file_bytes: 47397376
-  file_mb: 45.20 MB
-  sha256: 4accb295fd91c9bc0862aa981bd8000a7e8c0987146ead8ddb59b84f7d376a0b
+  file_bytes: 39358544
+  file_mb: 37.54 MB
+  sha256: af3eec21e0b451a6349715e3dd205faf81f8eec9cecd9acab61e529b8820514c
   syllables: 418
   chars: 27675
-  words: 900083
-  postings: 906294
-  abbr_keys: 147921
+  words: 750325
+  postings: 764466
+  abbr_keys: 110312
   bigrams: 2000000
   s2t_phrases: 49096
   t2s_phrases: 278

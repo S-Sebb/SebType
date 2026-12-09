@@ -49,7 +49,7 @@ REPO = HERE.parents[1]
 # news ~20%, encyclopedia/general prose ~44%.
 DEFAULT_WEIGHTS: dict[str, float] = {
     "meetings": 0.12,
-    "hundredcv": 0.11,
+    "hundredcv": 0.12,
     "tatoeba": 0.04,
     "kdconv": 0.03,
     "oasst2": 0.04,
@@ -59,7 +59,7 @@ DEFAULT_WEIGHTS: dict[str, float] = {
     "wikibooks": 0.035,
     "wikiquote": 0.028,
     "wikivoyage": 0.027,
-    "wikisource": 0.015,
+    "wikisource": 0.005,
 }
 
 EXCLUDED_STEMS: set[str] = set()
@@ -70,14 +70,23 @@ EXCLUDED_STEMS: set[str] = set()
 # while preserving true lexical compounds & modern entities (年终奖, 共享单车, 工作日, etc.).
 _BAN_BOUNDARY_BOTH = set(
     "的了着过是在和与及或而但却也就都很太更最把被让给向往从对于以为将并且又再还才只仅"
-    "吗呢吧啊呀哦嗯啦嘛哈喔哎唉我你他她它咱您这那哪谁不没"
+    "吗呢吧啊呀哦嗯啦嘛哈喔哎唉我你他她它咱您这那哪谁不没地得挺蛮"
 )
 BAN_START_CHARS = _BAN_BOUNDARY_BOTH | set(
-    "刚曾均皆乃即若如虽因故则亦其之所者某各每凡别莫勿挺蛮真"
+    "刚曾均皆乃即若如虽因故则亦其之所者某各每凡别莫勿真"
 )
-BAN_END_CHARS = _BAN_BOUNDARY_BOTH | set("个些")
-BAN_START_TOKENS = set("年月日时分秒起至等该此第约些每各某其本需应须")
-BAN_END_TOKENS = set("起至等该此第约个些每各某其需应须")
+BAN_END_CHARS = _BAN_BOUNDARY_BOTH | set("个些著")
+BAN_START_TOKENS = set("年月日时分秒起至等该此第约些每各某其本需应须有会能要想由可后前")
+BAN_START_1PLUS2_TOKENS = set("众回人")
+BAN_END_TOKENS = set("起至等该此第约个些每各某其需应须有会由时所")
+BAN_END_3PLUS_TOKENS = set("前后")
+MEASURE_START_TOKENS = set("个张部本只条位名件套辆架艘座场次项种款批届期集季级号型线枚")
+NUMERAL_CHARS = set("一二两三四五六七八九十百千万亿半几多")
+CLASSIFIER_CHARS = set(
+    "个张部本只条位名台件套辆架艘座场次项种款批届期集季级枚块片颗支根把朵间家户份斤克米岁年天月日"
+)
+POSITION_WORDS = set("上中下里内")
+POS_2CHAR_SECOND = set("有是为所去来到看说做面边头方因")
 BAN_INNER_TOKENS = {
     "一个",
     "一种",
@@ -124,6 +133,10 @@ BAN_INNER_TOKENS = {
     "他们",
     "她们",
     "它们",
+    "咱们",
+    "大家",
+    "别人",
+    "人家",
     "这个",
     "那个",
     "这些",
@@ -175,21 +188,131 @@ BAN_INNER_TOKENS = {
     "属于",
     "名为",
     "称为",
+    "然后",
+    "不过",
+    "其实",
+    "当然",
+    "应该",
+    "觉得",
+    "感觉",
+    "知道",
+    "认为",
+    "希望",
+    "想要",
+    "需要",
+    "必须",
+    "有点",
+    "比较",
+    "非常",
+    "特别",
+    "真的",
+    "确实",
+    "肯定",
+    "一定",
+    "听起来",
+    "看起来",
+    "说起来",
+    "许多",
+    "很多",
+    "离开",
+    "亲自",
+    "除了",
+    "甚至",
+    "通常",
+    "实际",
+    "任何",
+    "全部",
+    "所有",
+    "部分",
+    "主要",
+    "正在",
+    "曾经",
+    "刚刚",
+    "刚才",
+    "现在",
+    "最近",
+    "这边",
+    "那边",
+    "这里",
+    "那里",
+    "这么",
+    "那么",
 }
 
-# Wikipedia title boundary filter (allows e.g. 花呗, 饿了么 while rejecting particle fragments).
-WIKI_BAN_EDGE = set("的了着吗呢吧啊呀哦嗯啦嘛")
+# Fixed priority order for deterministic deduplication across token splits.
+KIND_PRIORITY: dict[str, int] = {
+    "pmi_sfx": 4,
+    "pmi_bi": 3,
+    "pmi_hi": 2,
+    "pmi_tri": 1,
+    "pmi_quad": 0,
+}
 
-# Productive Chinese lexical compound suffixes (allow gentler PMI floor with branching entropy).
+# Productive Chinese lexical compound suffixes (must be a 1-char suffix token t1s).
 PRODUCTIVE_SUFFIX_CHARS = set(
     "机员站码费柜委器车锅卡群区包馆店厂厅院局网餐菜茶粉面饼饭粥汤酒药病症炎术仪镜灯扇炉箱锁表环笔纸书版号牌证券票税险贷款账薪假班课考题卷分级率度量值力感型式法制化性学论史图谱录集传记歌戏赛屏桩帧猫"
 )
 # High-precision morphological noun-head suffixes for 2-char content word + 1-char suffix (e.g. 存款机, 高速费).
-# Because both halves can be very frequent independently in Wikipedia (causing negative raw PMI),
-# allow these 2+1 noun compounds with c >= 5 and branching-entropy validation.
+# Requires positive PMI (>= min_strict_suffix_pmi) + boundary bans + branching-entropy validation.
 STRICT_NOUN_SUFFIXES = set("机员站码费柜器锅卡餐馆店厂厅院票税险锁灯仪桩屏")
 
 _PAREN_DISAMBIG_RE = re.compile(r"\s*[\(（][^)）]*[\)）]\s*$")
+
+
+def _is_taiwan_zhu_variant(w: str, static_set: set[str]) -> bool:
+    if "牠" in w:
+        return True
+    if "著" not in w:
+        return False
+    if w[-1] == "著":
+        return True
+    return w.replace("著", "着") in static_set
+
+
+def _is_fragment_tokens(tokens: tuple[str, ...], w: str, static_set: set[str]) -> bool:
+    """Reject syntactic phrase fragments, measure/numeral phrases, position edges, and Taiwan 著 variants."""
+    if not is_common_bmp_han(w):
+        return True
+    if _is_taiwan_zhu_variant(w, static_set):
+        return True
+    if len(tokens) == 2 and len(tokens[0]) >= 2 and tokens[0] == tokens[1]:
+        return True
+    if w[0] in BAN_START_CHARS or w[-1] in BAN_END_CHARS:
+        return True
+    t0 = tokens[0]
+    tn = tokens[-1]
+    if t0 in BAN_START_TOKENS or (len(w) >= 3 and t0 in BAN_START_1PLUS2_TOKENS):
+        return True
+    if tn in BAN_END_TOKENS or (len(w) >= 3 and tn in BAN_END_3PLUS_TOKENS):
+        return True
+    for t in tokens:
+        if t in BAN_INNER_TOKENS:
+            return True
+    # Measure/classifier prefix before a multi-char noun (blocks 部电影, 张专辑, 个国家, 级武器; preserves 个税, 走位)
+    if len(t0) == 1 and t0 in MEASURE_START_TOKENS and len(w) >= 3:
+        return True
+    if t0 == "个" and len(tokens) == 2 and tokens[1] in {"月", "人", "年", "天"}:
+        return True
+    # Numeral + classifier prefix (blocks 两台机, 万张票, 两个人, 三个月, 一枚银牌, 一人, 三人, 一词, 一书)
+    if len(t0) == 2 and t0[0] in NUMERAL_CHARS and t0[1] in CLASSIFIER_CHARS:
+        return True
+    if (
+        len(t0) == 1
+        and t0 in NUMERAL_CHARS
+        and len(tokens) == 2
+        and (
+            tokens[1] in CLASSIFIER_CHARS
+            or tokens[1] in {"人", "词", "职", "书", "名", "位"}
+        )
+    ):
+        return True
+    # Position-word fragments (blocks 情况下, 比赛中, 中遇到, 上有, 中有; preserves 内卷, 上分, 下单)
+    if len(tn) == 1 and tn in POSITION_WORDS:
+        return True
+    if len(t0) == 1 and t0 in POSITION_WORDS:
+        if len(w) >= 3 or (len(w) == 2 and tn in POS_2CHAR_SECOND):
+            return True
+    return False
 
 
 def is_han_word(w: str) -> bool:
@@ -228,11 +351,11 @@ def _shannon_entropy(counts: dict[str, int]) -> float:
     tot = sum(counts.values())
     if tot <= 1:
         return 0.0
-    h = 0.0
-    for c in counts.values():
+    terms = []
+    for c in sorted(counts.values()):
         p = c / tot
-        h -= p * math.log(p)
-    return h
+        terms.append(-p * math.log(p))
+    return math.fsum(terms)
 
 
 def _convert_t2s(
@@ -260,12 +383,40 @@ def _convert_t2s(
     return "".join(out)
 
 
-def load_wiki_train_titles(wiki_parquet_dir: Path, cache_dir: Path) -> set[str]:
+def detect_wiki_parquet_revision(wiki_parquet_dir: Path) -> str:
+    """Detect pinned Wikipedia parquet revision from directory metadata or tools/chinese-lm/fetch.sh."""
+    for cand in (
+        wiki_parquet_dir / "REVISION",
+        wiki_parquet_dir / ".revision",
+        wiki_parquet_dir.parent / "REVISION",
+        wiki_parquet_dir.parent / ".revision",
+    ):
+        if cand.is_file():
+            val = cand.read_text(encoding="utf-8").strip()
+            if val:
+                return val
+    fetch_sh = REPO / "tools/chinese-lm/fetch.sh"
+    if fetch_sh.is_file():
+        m = re.search(
+            r"hf\s+wikipedia\s+wikimedia/wikipedia\s+([0-9a-fA-F]{7,40})\b",
+            fetch_sh.read_text(encoding="utf-8"),
+        )
+        if m:
+            return m.group(1)
+    return "b04c8d1c"
+
+
+def load_wiki_train_titles(
+    wiki_parquet_dir: Path, cache_dir: Path, static_set: set[str]
+) -> set[str]:
     """Extract clean simplified 2-8 Han titles from train-split Wikipedia 20231101.zh parquets."""
     import pyarrow.parquet as pq
 
     sys.path.insert(0, str(HERE))
     import build as bmod
+
+    sys.path.insert(0, str(REPO / "tools/chinese-lm"))
+    from common import split as corpus_split
 
     ts_ch, ts_ph = bmod.load_opencc_table(
         cache_dir / bmod.SOURCES["opencc_ts_chars"]["filename"]
@@ -291,12 +442,7 @@ def load_wiki_train_titles(wiki_parquet_dir: Path, cache_dir: Path) -> set[str]:
             ):
                 if not title:
                     continue
-                # Match tools/chinese-lm/common.py HELD["wikipedia"] = (0, 20)
-                h = (
-                    int(hashlib.md5(f"wikipedia:{doc_id}".encode()).hexdigest()[:8], 16)
-                    % 10000
-                )
-                if h < 20:
+                if corpus_split("wikipedia", doc_id) != "train":
                     continue
                 t = _PAREN_DISAMBIG_RE.sub("", title.strip())
                 if 2 <= len(t) <= 8 and is_han_word(t):
@@ -304,8 +450,9 @@ def load_wiki_train_titles(wiki_parquet_dir: Path, cache_dir: Path) -> set[str]:
                     if (
                         2 <= len(t) <= 8
                         and is_common_bmp_han(t)
-                        and t[0] not in WIKI_BAN_EDGE
-                        and t[-1] not in WIKI_BAN_EDGE
+                        and t[0] not in BAN_START_CHARS
+                        and t[-1] not in BAN_END_CHARS
+                        and not _is_taiwan_zhu_variant(t, static_set)
                     ):
                         titles.add(t)
     return titles
@@ -438,6 +585,7 @@ def _process_p1_run(
     tri: Counter[tuple[str, str, str]],
     quad: Counter[tuple[str, str, str, str]],
     wiki_hits: Counter[str],
+    wiki_splits: Counter[tuple[str, ...]],
     line_wiki_seen: set[str],
 ) -> None:
     n = len(run)
@@ -447,60 +595,24 @@ def _process_p1_run(
         l01 = len(t0) + len(t1)
         if l01 <= 5:
             w01 = t0 + t1
-            if (
-                w01 not in static
-                and not (len(t0) >= 2 and t0 == t1)
-                and not (
-                    t0 == "个"
-                    and t1
-                    in {
-                        "月",
-                        "人",
-                        "年",
-                        "天",
-                        "小时",
-                        "星期",
-                        "礼拜",
-                        "地方",
-                        "问题",
-                        "时候",
-                    }
-                )
-                and is_common_bmp_han(w01)
-                and w01[0] not in BAN_START_CHARS
-                and w01[-1] not in BAN_END_CHARS
-                and t0 not in BAN_START_TOKENS
-                and t1 not in BAN_END_TOKENS
-                and t0 not in BAN_INNER_TOKENS
-                and t1 not in BAN_INNER_TOKENS
-            ):
+            if w01 not in static and not _is_fragment_tokens((t0, t1), w01, static):
                 bi[(t0, t1)] += 1
         # Pure 3-char (1+1+1) & 4-char (1+1+1+1) single-char token runs (e.g. 卫健委, 黄焖鸡, 哔哩哔哩)
         if len(t0) == 1 and len(t1) == 1 and i + 2 < n and len(run[i + 2]) == 1:
             t2 = run[i + 2]
             w012 = t0 + t1 + t2
-            if (
-                w012 not in static
-                and is_common_bmp_han(w012)
-                and w012[0] not in BAN_START_CHARS
-                and w012[-1] not in BAN_END_CHARS
-                and t0 not in BAN_START_TOKENS
-                and t2 not in BAN_END_TOKENS
+            if w012 not in static and not _is_fragment_tokens(
+                (t0, t1, t2), w012, static
             ):
                 tri[(t0, t1, t2)] += 1
             if i + 3 < n and len(run[i + 3]) == 1:
                 t3 = run[i + 3]
                 w0123 = w012 + t3
-                if (
-                    w0123 not in static
-                    and is_common_bmp_han(w0123)
-                    and w0123[0] not in BAN_START_CHARS
-                    and w0123[-1] not in BAN_END_CHARS
-                    and t0 not in BAN_START_TOKENS
-                    and t3 not in BAN_END_TOKENS
+                if w0123 not in static and not _is_fragment_tokens(
+                    (t0, t1, t2, t3), w0123, static
                 ):
                     quad[(t0, t1, t2, t3)] += 1
-        # Token-aligned Wikipedia titles (2..8 chars)
+        # Token-aligned Wikipedia titles (2..8 chars) with full boundary-ban & fragment hygiene
         if wpref and t0 in wpref:
             acc = t0
             for j in range(i + 1, min(n, i + 8)):
@@ -508,8 +620,11 @@ def _process_p1_run(
                 if len(acc) > 8:
                     break
                 if acc in wiki and acc not in static:
-                    wiki_hits[acc] += 1
-                    line_wiki_seen.add(acc)
+                    toks = tuple(run[i : j + 1])
+                    if not _is_fragment_tokens(toks, acc, static):
+                        wiki_hits[acc] += 1
+                        wiki_splits[toks] += 1
+                        line_wiki_seen.add(acc)
                 if acc not in wpref:
                     break
 
@@ -523,10 +638,16 @@ def _pass1_chunk(
     Counter[tuple[str, str, str]],
     Counter[tuple[str, str, str, str]],
     Counter[str],
+    Counter[tuple[str, ...]],
     Counter[str],
 ]:
     path, start, end = args
-    is_non_wiki = Path(path).stem not in {"wikipedia", "wikisource"}
+    # Exclude Wikipedia, Wikisource, and synthetic-colloquial from the non-Wikipedia discovery bonus
+    is_non_wiki = Path(path).stem not in {
+        "wikipedia",
+        "wikisource",
+        "synthetic-colloquial",
+    }
     cut = _P1_TOK.cut
     static = _P1_STATIC
     wiki = _P1_WIKI
@@ -537,6 +658,7 @@ def _pass1_chunk(
     tri: Counter[tuple[str, str, str]] = Counter()
     quad: Counter[tuple[str, str, str, str]] = Counter()
     wiki_hits: Counter[str] = Counter()
+    wiki_splits: Counter[tuple[str, ...]] = Counter()
     wiki_lines: Counter[str] = Counter()
 
     with open(path, "rb") as f:
@@ -567,16 +689,26 @@ def _pass1_chunk(
                             tri,
                             quad,
                             wiki_hits,
+                            wiki_splits,
                             line_wiki_seen,
                         )
                     run.clear()
             if len(run) >= 2:
                 _process_p1_run(
-                    run, static, wiki, wpref, bi, tri, quad, wiki_hits, line_wiki_seen
+                    run,
+                    static,
+                    wiki,
+                    wpref,
+                    bi,
+                    tri,
+                    quad,
+                    wiki_hits,
+                    wiki_splits,
+                    line_wiki_seen,
                 )
             for w in line_wiki_seen:
                 wiki_lines[w] += 1
-    return is_non_wiki, uni, bi, tri, quad, wiki_hits, wiki_lines
+    return is_non_wiki, uni, bi, tri, quad, wiki_hits, wiki_splits, wiki_lines
 
 
 # --- Pass 2: Fast Left/Right Character Branching Entropy for PMI Candidates ---
@@ -669,9 +801,11 @@ def discover_modern_lexicon(
     workers: int,
     min_wiki_count: int,
     min_wiki_lines: int,
+    min_wiki_pmi: float,
     min_pmi_count: int,
     min_pmi: float,
     min_suffix_pmi: float,
+    min_strict_suffix_pmi: float,
     min_entropy: float,
     min_low_count_entropy: float,
     max_wiki_discovered: int,
@@ -700,6 +834,7 @@ def discover_modern_lexicon(
     tri_nw: Counter[tuple[str, str, str]] = Counter()
     quad_nw: Counter[tuple[str, str, str, str]] = Counter()
     wiki_hits: Counter[str] = Counter()
+    wiki_splits: Counter[tuple[str, ...]] = Counter()
     wiki_lines: Counter[str] = Counter()
     wiki_nonwiki_hits: Counter[str] = Counter()
 
@@ -708,12 +843,13 @@ def discover_modern_lexicon(
         initializer=_init_p1,
         initargs=(str(static_dict_path), static_set, wiki_titles, wiki_prefixes),
     ) as pool:
-        for is_non_wiki, u, b, t, q, wh, wl in pool.imap_unordered(_pass1_chunk, tasks):
+        for is_non_wiki, u, b, t, q, wh, ws, wl in pool.imap(_pass1_chunk, tasks):
             uni.update(u)
             bi.update(b)
             tri.update(t)
             quad.update(q)
             wiki_hits.update(wh)
+            wiki_splits.update(ws)
             wiki_lines.update(wl)
             if is_non_wiki:
                 bi_nw.update(b)
@@ -727,59 +863,101 @@ def discover_modern_lexicon(
         flush=True,
     )
 
-    # 1. Corpus-attested Wikipedia titles (prioritize conversational/news attestation, then distinct-line diversity)
-    wiki_ranked: list[tuple[int, int, int, str]] = []
-    for w, c in wiki_hits.items():
+    # 1. Corpus-attested Wikipedia titles with boundary bans + positive-PMI cohesion gate
+    wiki_best_split: dict[str, tuple[int, tuple[str, ...]]] = {}
+    for toks, sc in sorted(wiki_splits.items()):
+        w = "".join(toks)
+        prev = wiki_best_split.get(w)
+        if prev is None or sc > prev[0] or (sc == prev[0] and toks < prev[1]):
+            wiki_best_split[w] = (sc, toks)
+
+    wiki_ranked: list[tuple[int, int, int, float, str]] = []
+    wiki_pmi_rejected = 0
+    for w in sorted(wiki_hits.keys()):
+        c = wiki_hits[w]
         lc = wiki_lines.get(w, 0)
         nw = wiki_nonwiki_hits.get(w, 0)
-        if (c >= min_wiki_count and lc >= min_wiki_lines) or (nw >= 3 and lc >= 2):
-            wiki_ranked.append((1 if nw >= 2 else 0, lc + 5 * nw, c, w))
-    wiki_ranked.sort(key=lambda x: (-x[0], -x[1], -x[2], x[3]))
-    wiki_accepted: dict[str, tuple[int, int]] = {
-        w: (c, lc_score)
-        for _nw_flag, lc_score, c, w in wiki_ranked[:max_wiki_discovered]
+        if not (
+            (c >= min_wiki_count and lc >= min_wiki_lines) or (nw >= 3 and lc >= 2)
+        ):
+            continue
+        split_entry = wiki_best_split.get(w)
+        if split_entry is None:
+            continue
+        sc, toks = split_entry
+        k = len(toks)
+        denom = 1.0
+        for tok in toks:
+            denom *= max(uni[tok], 1)
+        wpmi = (1.0 / (k - 1)) * math.log((sc * (tot_tok ** (k - 1))) / denom)
+        if wpmi < min_wiki_pmi:
+            wiki_pmi_rejected += 1
+            continue
+        wiki_ranked.append((1 if nw >= 2 else 0, lc + 5 * nw, c, wpmi, w))
+    wiki_ranked.sort(key=lambda x: (-x[0], -x[1], -x[2], -x[3], x[4]))
+    wiki_total_passed = len(wiki_ranked)
+    wiki_accepted: dict[str, tuple[int, float]] = {
+        w: (c, wpmi)
+        for _nw_flag, _lc_score, c, wpmi, w in wiki_ranked[:max_wiki_discovered]
     }
 
     # 2. Pre-filter PMI compound candidates (excluding words already accepted as Wiki titles)
-    # Three-tier cohesion gate calibrated for Chinese common-char compounds + productive suffixes:
-    #   Tier 1: high-count common-char compounds (c >= 20, pmi >= 2.0; c >= 50, pmi >= 1.5; c >= 100, pmi >= 1.0) -> minH >= 2.2
-    #   Tier 2: cohesive medium-count compounds (c >= 8, pmi >= 3.2; or modern chat/news c_nw >= 3, c >= 4, pmi >= 3.0) -> minH >= 1.2
-    #   Tier 3: productive lexical suffixes (c >= 3, pmi >= 3.0) -> gentle entropy floor
-    pmi_cands: dict[str, tuple[int, int, float, str]] = {}
-    for (t0s, t1s), c in bi.items():
+    # Deterministic deduplication across token splits via (weighted_c, raw_c, kind_priority, pmi, toks).
+    pmi_cands: dict[str, tuple[int, int, float, str, tuple[str, ...]]] = {}
+
+    def _consider_pmi(
+        w: str, c: int, c_nw: int, pmi: float, kind: str, toks: tuple[str, ...]
+    ) -> None:
+        key_new = (c + 10 * c_nw, c, KIND_PRIORITY[kind], pmi, toks)
+        prev = pmi_cands.get(w)
+        if prev is None:
+            pmi_cands[w] = (c, c_nw, pmi, kind, toks)
+            return
+        pc, pc_nw, ppmi, pkind, ptoks = prev
+        key_old = (pc + 10 * pc_nw, pc, KIND_PRIORITY[pkind], ppmi, ptoks)
+        if key_new > key_old:
+            pmi_cands[w] = (c, c_nw, pmi, kind, toks)
+
+    for (t0s, t1s), c in sorted(bi.items()):
         if c < 3:
             continue
         w = t0s + t1s
         if w in wiki_accepted:
             continue
         c_nw = bi_nw.get((t0s, t1s), 0)
-        is_suffix = w[-1] in PRODUCTIVE_SUFFIX_CHARS
+        is_suffix = len(t1s) == 1 and t1s in PRODUCTIVE_SUFFIX_CHARS
         is_strict_noun_sfx = (
             len(t0s) == 2 and len(t1s) == 1 and t1s in STRICT_NOUN_SUFFIXES
         )
         if not is_suffix and c < 8 and not (c_nw >= 3 and c >= 5):
             continue
         pmi = math.log((c * tot_tok) / (uni[t0s] * uni[t1s]))
-        if (is_suffix and pmi >= min_suffix_pmi) or (
-            is_strict_noun_sfx and c >= 5 and pmi >= -3.0
-        ):
-            kind = "pmi_sfx"
-        elif (c >= 8 and pmi >= 3.2) or (c_nw >= 3 and c >= 5 and pmi >= 3.2):
-            kind = "pmi_bi"
-        elif (
-            (c >= 20 and pmi >= 2.0)
-            or (c >= 50 and pmi >= 1.5)
-            or (c >= 100 and pmi >= 1.0)
-        ):
-            kind = "pmi_hi"
+        if len(w) >= 4:
+            if is_suffix and c >= 20 and pmi >= max(min_suffix_pmi, 5.0):
+                kind = "pmi_sfx"
+            elif (c >= 15 and pmi >= 6.8) or (c >= 60 and pmi >= 6.0):
+                kind = "pmi_bi"
+            else:
+                continue
         else:
-            continue
-        prev = pmi_cands.get(w)
-        if prev is None or (c + 15 * c_nw) > (prev[0] + 15 * prev[1]):
-            pmi_cands[w] = (c, c_nw, pmi, kind)
+            if (is_suffix and pmi >= min_suffix_pmi) or (
+                is_strict_noun_sfx and c >= 5 and pmi >= min_strict_suffix_pmi
+            ):
+                kind = "pmi_sfx"
+            elif (c >= 18 and pmi >= 3.8) or (c_nw >= 3 and c >= 6 and pmi >= 3.5):
+                kind = "pmi_bi"
+            elif (
+                (c >= 30 and pmi >= 2.2)
+                or (c >= 50 and pmi >= 1.5)
+                or (c >= 100 and pmi >= 1.0)
+            ):
+                kind = "pmi_hi"
+            else:
+                continue
+        _consider_pmi(w, c, c_nw, pmi, kind, (t0s, t1s))
 
     tri_pmi_floor = max(min_pmi, 4.5)
-    for (t0s, t1s, t2s), c in tri.items():
+    for (t0s, t1s, t2s), c in sorted(tri.items()):
         c_nw = tri_nw.get((t0s, t1s, t2s), 0)
         if c < min_pmi_count and c_nw < 3:
             continue
@@ -788,11 +966,9 @@ def discover_modern_lexicon(
             continue
         pmi = 0.5 * math.log((c * tot_tok * tot_tok) / (uni[t0s] * uni[t1s] * uni[t2s]))
         if pmi >= tri_pmi_floor:
-            prev = pmi_cands.get(w)
-            if prev is None or (c + 15 * c_nw) > (prev[0] + 15 * prev[1]):
-                pmi_cands[w] = (c, c_nw, pmi, "pmi_tri")
+            _consider_pmi(w, c, c_nw, pmi, "pmi_tri", (t0s, t1s, t2s))
 
-    for (t0s, t1s, t2s, t3s), c in quad.items():
+    for (t0s, t1s, t2s, t3s), c in sorted(quad.items()):
         c_nw = quad_nw.get((t0s, t1s, t2s, t3s), 0)
         if c < min_pmi_count and c_nw < 3:
             continue
@@ -803,9 +979,7 @@ def discover_modern_lexicon(
             (c * (tot_tok**3)) / (uni[t0s] * uni[t1s] * uni[t2s] * uni[t3s])
         )
         if pmi >= tri_pmi_floor:
-            prev = pmi_cands.get(w)
-            if prev is None or (c + 15 * c_nw) > (prev[0] + 15 * prev[1]):
-                pmi_cands[w] = (c, c_nw, pmi, "pmi_quad")
+            _consider_pmi(w, c, c_nw, pmi, "pmi_quad", (t0s, t1s, t2s, t3s))
 
     # Free Pass 1 memory before spawning Pass 2 workers!
     del (
@@ -817,6 +991,8 @@ def discover_modern_lexicon(
         tri_nw,
         quad_nw,
         wiki_hits,
+        wiki_splits,
+        wiki_best_split,
         wiki_lines,
         wiki_nonwiki_hits,
         wiki_prefixes,
@@ -825,11 +1001,12 @@ def discover_modern_lexicon(
     gc.collect()
 
     print(
-        f"  [{time.time() - t0:.1f}s] Pre-filter: wiki_accepted={len(wiki_accepted):,}, pmi_cands={len(pmi_cands):,}",
+        f"  [{time.time() - t0:.1f}s] Pre-filter: wiki_accepted={len(wiki_accepted):,} "
+        f"(passed={wiki_total_passed:,}, pmi_rejected={wiki_pmi_rejected:,}), pmi_cands={len(pmi_cands):,}",
         flush=True,
     )
 
-    # 3. Pass 2: Left & right character branching entropy on PMI candidates
+    # 3. Pass 2: Left & right character branching entropy on PMI candidates (deterministic pool.imap)
     cands_by_len: dict[int, set[str]] = defaultdict(set)
     for w in pmi_cands:
         cands_by_len[len(w)].add(w)
@@ -845,7 +1022,7 @@ def discover_modern_lexicon(
         initializer=_init_p2,
         initargs=(dict(cands_by_len),),
     ) as pool:
-        for lc, rc in pool.imap_unordered(_pass2_chunk, tasks):
+        for lc, rc in pool.imap(_pass2_chunk, tasks):
             for w, d in lc.items():
                 dst = left_all.get(w)
                 if dst is None:
@@ -868,33 +1045,43 @@ def discover_modern_lexicon(
     n_wiki_kept = 0
     n_pmi_kept = 0
 
-    for w, (c, _lc) in wiki_accepted.items():
-        discovered[w] = ("wiki", c, 0.0, 0.0)
+    for w, (c, wpmi) in wiki_accepted.items():
+        discovered[w] = ("wiki", c, wpmi, 0.0)
         n_wiki_kept += 1
 
     pmi_sfx_passed: list[tuple[float, int, str, str, float, float]] = []
     pmi_other_passed: list[tuple[float, int, str, str, float, float]] = []
-    for w, (c, c_nw, pmi, kind) in pmi_cands.items():
+    for w in sorted(pmi_cands.keys()):
+        c, c_nw, pmi, kind, _toks = pmi_cands[w]
         hl = _shannon_entropy(left_all.get(w, {}))
         hr = _shannon_entropy(right_all.get(w, {}))
         mh = min(hl, hr)
         mxh = max(hl, hr)
         if kind == "pmi_hi":
-            passed = mh >= 2.2
+            passed = mh >= (3.0 if (pmi < 2.0 and c >= 60) else 2.6)
         elif kind == "pmi_sfx":
-            passed = mh >= 0.50 or (mxh >= 1.5 and mh >= 0.35)
+            if len(w) >= 4:
+                passed = mh >= 1.8
+            else:
+                passed = mh >= 0.80 or (mxh >= 1.8 and mh >= 0.50)
         elif kind == "pmi_bi":
-            passed = (
-                mh >= max(min_entropy, 1.2)
-                or (c_nw >= 3 and mh >= 0.65)
-                or (c >= 15 and pmi >= 3.5 and mxh >= 2.0 and mh >= 0.45)
-            )
+            if len(w) >= 4:
+                passed = mh >= 2.2
+            else:
+                passed = (
+                    mh >= max(min_entropy, 2.1)
+                    or (c_nw >= 3 and mh >= 0.85)
+                    or (c >= 50 and pmi >= 3.8 and mxh >= 2.5 and mh >= 0.85)
+                )
         else:  # pmi_tri, pmi_quad
             passed = mh >= min_low_count_entropy
         if not passed:
             continue
-        # Rank passing lexical compounds by domain-balanced corpus frequency * context freedom
-        score = float(c + 15 * c_nw) * min(max(mh, 0.5), 3.0)
+        # Prioritize cohesive 2-3 char everyday compounds by frequency * context freedom * PMI
+        len_bonus = 2.0 if len(w) == 2 else 1.4 if len(w) == 3 else 1.0
+        score = (
+            float(c + 10 * c_nw) * min(max(mh, 0.5), 3.5) * max(pmi, 1.0) * len_bonus
+        )
         entry = (score, c, w, kind, pmi, mh)
         if kind == "pmi_sfx":
             pmi_sfx_passed.append(entry)
@@ -903,7 +1090,7 @@ def discover_modern_lexicon(
 
     pmi_sfx_passed.sort(key=lambda x: (-x[0], -x[1], x[2]))
     pmi_other_passed.sort(key=lambda x: (-x[0], -x[1], x[2]))
-    sfx_quota = min(len(pmi_sfx_passed), max_pmi_discovered // 3)
+    sfx_quota = min(len(pmi_sfx_passed), max_pmi_discovered // 5)
     other_quota = max(0, max_pmi_discovered - sfx_quota)
     pmi_selected = pmi_sfx_passed[:sfx_quota] + pmi_other_passed[:other_quota]
     pmi_total_passed = len(pmi_sfx_passed) + len(pmi_other_passed)
@@ -916,7 +1103,12 @@ def discover_modern_lexicon(
 
     stats = {
         "wiki_titles_loaded": len(wiki_titles),
+        "wiki_passed_pmi": wiki_total_passed,
+        "wiki_pmi_rejected": wiki_pmi_rejected,
         "wiki_accepted": n_wiki_kept,
+        "pmi_sfx_passed_entropy": len(pmi_sfx_passed),
+        "pmi_sfx_accepted": sfx_quota,
+        "pmi_other_passed_entropy": len(pmi_other_passed),
         "pmi_passed_entropy": pmi_total_passed,
         "pmi_accepted": n_pmi_kept,
         "total_discovered": len(discovered),
@@ -924,7 +1116,8 @@ def discover_modern_lexicon(
     }
     print(
         f"  [{time.time() - t0:.1f}s] Discovered {len(discovered):,} modern words "
-        f"(wiki={n_wiki_kept:,}, pmi+entropy={n_pmi_kept:,} [sfx={sfx_quota:,}] / {pmi_total_passed:,} passed)",
+        f"(wiki={n_wiki_kept:,}/{wiki_total_passed:,}, pmi+entropy={n_pmi_kept:,} "
+        f"[sfx={sfx_quota:,}/{len(pmi_sfx_passed):,}] / {pmi_total_passed:,} passed)",
         flush=True,
     )
     return discovered, stats
@@ -933,10 +1126,13 @@ def discover_modern_lexicon(
 # --- Final Counting Pass (Full-Lexicon Segmentation, HMM=False) ---
 
 _COUNT_TOK = None
+_COUNT_TOK_DICT: str | None = None
 
 
 def _init_count(jieba_dict: str | None) -> None:
-    global _COUNT_TOK
+    global _COUNT_TOK, _COUNT_TOK_DICT
+    if _COUNT_TOK is not None and _COUNT_TOK_DICT == jieba_dict:
+        return
     import jieba
 
     jieba.setLogLevel(60)
@@ -944,6 +1140,7 @@ def _init_count(jieba_dict: str | None) -> None:
         jieba.Tokenizer(dictionary=jieba_dict) if jieba_dict else jieba.Tokenizer()
     )
     _COUNT_TOK.initialize()
+    _COUNT_TOK_DICT = jieba_dict
 
 
 def _count_chunk(
@@ -982,7 +1179,8 @@ def count_file(
     size = path.stat().st_size
     if size == 0:
         return Counter(), Counter()
-    n_chunks = 1 if size < (16 << 20) else max(1, min(workers, size // (16 << 20) + 1))
+    max_w = min(workers, 12)
+    n_chunks = 1 if size < (16 << 20) else max(1, min(max_w, size // (16 << 20) + 1))
     step = size // n_chunks
     tasks = [
         (str(path), i * step, (i + 1) * step if i + 1 < n_chunks else size)
@@ -993,8 +1191,9 @@ def count_file(
         return _count_chunk(tasks[0])
     uni: Counter[str] = Counter()
     bi: Counter[tuple[str, str]] = Counter()
-    with mp.Pool(len(tasks), initializer=_init_count, initargs=(jieba_dict,)) as pool:
-        for u, b in pool.imap_unordered(_count_chunk, tasks):
+    ctx = mp.get_context("spawn")
+    with ctx.Pool(len(tasks), initializer=_init_count, initargs=(jieba_dict,)) as pool:
+        for u, b in pool.imap(_count_chunk, tasks):
             uni.update(u)
             bi.update(b)
     return uni, bi
@@ -1084,15 +1283,17 @@ def main() -> int:
         default=None,
         help="Optional output TSV path for discovered modern lexicon diagnostics",
     )
-    ap.add_argument("--min-wiki-count", type=int, default=5)
-    ap.add_argument("--min-wiki-lines", type=int, default=3)
+    ap.add_argument("--min-wiki-count", type=int, default=12)
+    ap.add_argument("--min-wiki-lines", type=int, default=6)
+    ap.add_argument("--min-wiki-pmi", type=float, default=0.1)
     ap.add_argument("--min-pmi-count", type=int, default=5)
     ap.add_argument("--min-pmi", type=float, default=4.0)
     ap.add_argument("--min-suffix-pmi", type=float, default=3.0)
+    ap.add_argument("--min-strict-suffix-pmi", type=float, default=1.0)
     ap.add_argument("--min-entropy", type=float, default=1.0)
     ap.add_argument("--min-low-count-entropy", type=float, default=0.65)
-    ap.add_argument("--max-wiki-discovered", type=int, default=250_000)
-    ap.add_argument("--max-pmi-discovered", type=int, default=300_000)
+    ap.add_argument("--max-wiki-discovered", type=int, default=200_000)
+    ap.add_argument("--max-pmi-discovered", type=int, default=200_000)
     ap.add_argument(
         "--per-source-cache",
         type=Path,
@@ -1164,6 +1365,7 @@ def main() -> int:
 
     discovery_stats: dict | None = None
     discovered_words: dict[str, tuple[str, int, float, float]] = {}
+    wiki_parquet_rev: str | None = None
 
     with tempfile.TemporaryDirectory(prefix="sebtype_zh_lex_") as tmpdir:
         tmp_path = Path(tmpdir)
@@ -1204,11 +1406,13 @@ def main() -> int:
             if not args.no_discover:
                 wiki_titles: set[str] = set()
                 if args.wiki_parquet_dir:
+                    wiki_dir = args.wiki_parquet_dir.expanduser()
+                    wiki_parquet_rev = detect_wiki_parquet_revision(wiki_dir)
                     wiki_titles = load_wiki_train_titles(
-                        args.wiki_parquet_dir.expanduser(), cache_dir
+                        wiki_dir, cache_dir, static_set
                     )
                     print(
-                        f"[{time.time() - t0:.1f}s] Loaded {len(wiki_titles):,} simplified train-split Wikipedia titles",
+                        f"[{time.time() - t0:.1f}s] Loaded {len(wiki_titles):,} simplified train-split Wikipedia titles (rev={wiki_parquet_rev[:8]})",
                         flush=True,
                     )
                 discovered_words, discovery_stats = discover_modern_lexicon(
@@ -1219,9 +1423,11 @@ def main() -> int:
                     workers=args.workers,
                     min_wiki_count=args.min_wiki_count,
                     min_wiki_lines=args.min_wiki_lines,
+                    min_wiki_pmi=args.min_wiki_pmi,
                     min_pmi_count=args.min_pmi_count,
                     min_pmi=args.min_pmi,
                     min_suffix_pmi=args.min_suffix_pmi,
+                    min_strict_suffix_pmi=args.min_strict_suffix_pmi,
                     min_entropy=args.min_entropy,
                     min_low_count_entropy=args.min_low_count_entropy,
                     max_wiki_discovered=args.max_wiki_discovered,
@@ -1278,7 +1484,11 @@ def main() -> int:
         extractor_sha = sha256_file(Path(__file__).resolve())
 
         print("Final Pass: full-lexicon unigram & bigram counting...", flush=True)
-        for path in active_files:
+        # Process the largest file last so dead bigrams (< min_bi_raw and unseen in prior sources)
+        # need not be inserted into raw_bi/mix_bi (bit-identical output, much lower peak RAM).
+        count_order = sorted(active_files, key=lambda p: (p.stat().st_size, p.name))
+        for idx, path in enumerate(count_order):
+            is_last_source = idx == len(count_order) - 1
             name = path.stem
             w = norm_w[name]
             src_sha = sha256_file(path)
@@ -1328,17 +1538,49 @@ def main() -> int:
                 "unique_bigrams": len(bi),
             }
             raw_uni.update(uni)
-            raw_bi.update(bi)
             inv_u = w / tot_u
             for k, v in uni.items():
                 mix_uni[k] = mix_uni.get(k, 0.0) + v * inv_u
             inv_b = w / tot_b
-            for k, v in bi.items():
-                mix_bi[k] = mix_bi.get(k, 0.0) + v * inv_b
+            if is_last_source:
+                min_bi = args.min_bi_raw
+                for k, v in bi.items():
+                    prev_rc = raw_bi.get(k, 0)
+                    new_rc = prev_rc + v
+                    if new_rc >= min_bi:
+                        raw_bi[k] = new_rc
+                        mix_bi[k] = mix_bi.get(k, 0.0) + v * inv_b
+            else:
+                raw_bi.update(bi)
+                for k, v in bi.items():
+                    mix_bi[k] = mix_bi.get(k, 0.0) + v * inv_b
+            del uni, bi
+            gc.collect()
+
+    extract_params = {
+        "no_discover": bool(args.no_discover),
+        "wiki_parquet_revision": wiki_parquet_rev,
+        "min_wiki_count": args.min_wiki_count,
+        "min_wiki_lines": args.min_wiki_lines,
+        "min_wiki_pmi": args.min_wiki_pmi,
+        "min_pmi_count": args.min_pmi_count,
+        "min_pmi": args.min_pmi,
+        "min_suffix_pmi": args.min_suffix_pmi,
+        "min_strict_suffix_pmi": args.min_strict_suffix_pmi,
+        "min_entropy": args.min_entropy,
+        "min_low_count_entropy": args.min_low_count_entropy,
+        "max_wiki_discovered": args.max_wiki_discovered,
+        "max_pmi_discovered": args.max_pmi_discovered,
+        "min_bi_raw": args.min_bi_raw,
+        "max_bigrams": args.max_bigrams,
+    }
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     n_u = n_b = 0
     with open(args.out, "w", encoding="utf-8") as f:
+        f.write(
+            f"# meta: {json.dumps({'params': extract_params, 'discovery': discovery_stats}, sort_keys=True, ensure_ascii=False)}\n"
+        )
         # Sort deterministically by (-mix_prob, -raw_cnt, word)
         for k in sorted(mix_uni.keys(), key=lambda x: (-mix_uni[x], -raw_uni[x], x)):
             rc = raw_uni[k]
@@ -1364,6 +1606,7 @@ def main() -> int:
         rec = {
             "git_sha": git_head(),
             "command": sys.argv,
+            "params": extract_params,
             "overlap": overlap_info,
             "discovery": discovery_stats,
             "sources": source_meta,
