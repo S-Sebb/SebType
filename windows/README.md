@@ -40,7 +40,7 @@ says what it sets up.
 windows/build.ps1 -Out <dir>
 ```
 
-It needs Visual Studio 2022 with C++, vcpkg (opencc, linked statically), Python and git.
+It needs Visual Studio 2022 with C++, Python and git.
 `.github/workflows/windows-setup.yml` runs it on GitHub's Windows runner and packs the result into Setup.
 The C++ runtime is linked into each file, since the DLL loads into every app.
 

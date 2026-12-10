@@ -28,7 +28,6 @@ WORK_CACHE=$BAZEL_CACHE/mozc/work
 mkdir -p "$WORK_CACHE"
 
 t_prep=$SECONDS
-deps_hash=$(sebtype_deps_hash)
 llama_hash=$(sebtype_llama_hash)
 configurator_hash=$(sebtype_configurator_hash)
 configurator_license_hash=$(sebtype_configurator_license_hash)
@@ -43,10 +42,6 @@ comp_ready() {
   for f in "$@"; do [[ -s $dir/$f ]] || return 1; done
 }
 cached_list=() built_list=()
-deps_cached=0
-if comp_ready deps "$deps_hash" root/lib/libopencc.a root/lib/libmarisa.a; then
-  deps_cached=1; cached_list+=(SEBTYPE_DEPS)
-else built_list+=(SEBTYPE_DEPS); fi
 llama_cached=0
 if comp_ready llama "$llama_hash" lib/libllama.a lib/libggml.a lib/libggml-cpu.a lib/libggml-base.a LICENSE; then
   llama_cached=1; cached_list+=(llama)
@@ -60,11 +55,6 @@ else built_list+=(configurator-license); fi
 
 stage=$(rpm_stage)
 trap 'rm -rf "$stage"' EXIT
-if ((!deps_cached)); then
-  for ((i = 0; i < ${#SEBTYPE_DEPS[@]}; i += 3)); do
-    fetch_pinned "${SEBTYPE_DEPS[@]:i:3}" "$stage/sources"
-  done
-fi
 if ((!cfg_lic_cached)); then
   fetch_pinned "${CARGO_ABOUT[@]}" "$stage/sources"
 fi
@@ -101,14 +91,14 @@ inner=$(cat <<'EOF2'
 set -euo pipefail
 ver=$1 rel=$2 ncpus=$3
 shift 3
-deps_h=$1 llama_h=$2 cfg_h=$3 cfg_lic_h=$4
+llama_h=$1 cfg_h=$2 cfg_lic_h=$3
 rm -rf /work/sebtype-top
 : > /out/sebtype-timings.log
 t_rpm=$SECONDS
 rpmbuild -bb --define '_topdir /work/sebtype-top' --define '_sourcedir /sources' --define "sebtype_version $ver" \
   --define "sebtype_release $rel" --define 'debug_package %{nil}' --define "_smp_build_ncpus $ncpus" \
   --define 'cache_root /work' \
-  --define "deps_hash $deps_h" --define "llama_hash $llama_h" \
+  --define "llama_hash $llama_h" \
   --define "configurator_hash $cfg_h" --define "configurator_license_hash $cfg_lic_h" \
   --define 'timings_log /out/sebtype-timings.log' \
   /pkg.spec > /work/sebtype-build.log 2>&1 || { tail -30 /work/sebtype-build.log; exit 1; }
@@ -133,7 +123,7 @@ build_lock 120 "sebtype build" \
   podman run --rm --cpus "$BUILD_JOBS" --memory "${BUILD_MEMORY_GB}g" --memory-swap "${BUILD_MEMORY_GB}g" -v "$WORK_CACHE:/work:Z" \
   -v "$stage/sources:/sources:ro,Z" -v "$stage/rpms:/out:Z" -v "$here/sebtype.spec:/pkg.spec:ro,Z" "$image" \
   bash -c "$inner" inner "$SEBTYPE_VERSION" "$SEBTYPE_RPM_RELEASE" "$BUILD_JOBS" \
-  "$deps_hash" "$llama_hash" "$configurator_hash" "$configurator_license_hash" || rc=$?
+  "$llama_hash" "$configurator_hash" "$configurator_license_hash" || rc=$?
 [[ -s $stage/rpms/sebtype-timings.log ]] && cat "$stage/rpms/sebtype-timings.log" >&2
 ((rc == 0)) || exit "$rc"
 rpm=$(sebtype_rpm "$key")

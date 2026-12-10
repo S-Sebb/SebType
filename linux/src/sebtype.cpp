@@ -279,9 +279,9 @@ std::unique_ptr<Engine> SebTypeEngine::makeEngine(Lang lang) {
     }
     auto pinyin = makePinyin({zhDict(), 0, 0, zhDir.string(), /*touch=*/false});
     if (model.empty()) return pinyin;
-    // OpenCC and readings come directly from PinyinEngine (zh.dict) when opencc/readings paths are empty (#564).
+    // 简/繁 tables and character readings come directly from PinyinEngine (zh.dict) (#564).
     // Two threads on >=4 CPUs, four on >=16 CPUs; polling disabled to avoid spinning cores (#666).
-    ChineseModelPaths paths{model, /*opencc=*/"", threads};
+    ChineseModelPaths paths{model, threads};
     paths.polling = false;
     paths.nextWords = false;  // the box shows only while typing, as without the model
     paths.fieldText = false;  // the context is what was typed since the last key the app took itself

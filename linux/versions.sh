@@ -6,7 +6,7 @@
 # the Chinese and Japanese dictionaries/models, and setup's user part, so a PC updates without a checkout.
 # SebType's version, the phone's and Windows' too (VERSION, #420).
 SEBTYPE_VERSION=$(<"$(dirname "${BASH_SOURCE[0]}")/../VERSION")
-SEBTYPE_RPM_RELEASE=6.fc44
+SEBTYPE_RPM_RELEASE=7.fc44
 SEBTYPE_RPM=sebtype-$SEBTYPE_VERSION-$SEBTYPE_RPM_RELEASE.x86_64.rpm
 SEBTYPE_LINUX_SETUP=SebType-setup-$SEBTYPE_VERSION-linux-x86_64.sh
 # CACHE: the folder of SebType's build caches and pinned tools, which every worktree on the machine shares:
@@ -34,14 +34,12 @@ SEBTYPE_CACHE=$CACHE/sebtype
 # What build.sh packs: SEBTYPE_SOURCES as sebtype.tar.gz, and llama.cpp at fetch-llama.sh's pin as
 # llama.tar.gz. The Configurator takes the sync client and the phone's pig and font; 中文 uses SebType's
 # own zero-GPL Pinyin (#564) and Wubi 86 (#738) dictionaries (zh.dict, wb86.dict) with chinese.gguf (#495);
-# 日本語 uses SebType's own zero-GPL KanaKanjiEngine (#565) dictionary (ja.dict) with japanese.gguf;
-# SEBTYPE_DEPS provides static marisa and OpenCC.
+# 日本語 uses SebType's own zero-GPL KanaKanjiEngine (#565) dictionary (ja.dict) with japanese.gguf.
 SEBTYPE_SOURCES=(VERSION core linux pc/icons pc/linux/setup-ime.sh pc/configurator
   sync-server/sebtype_sync.py android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
   android/app/src/main/res/font/sebtype_nunito_extrabold.ttf
   data/chinese/zh.dict data/chinese/LICENSE data/wubi/wb86.dict data/wubi/LICENSE
   data/japanese/ja.dict data/japanese/LICENSE data/japanese/SOURCE.txt
-  android/native/src/main/assets/licenses
   engines/sebtype-lm/CMakeLists.txt engines/sebtype-lm/fetch-llama.sh engines/sebtype-lm/sebtype_lm.cpp
   engines/sebtype-lm/sebtype_lm.h engines/sebtype-lm/zh_lm.cpp engines/sebtype-lm/zh_lm.h engines/sebtype-lm/chinese.gguf
   engines/sebtype-lm/ja_lm.cpp engines/sebtype-lm/ja_lm.h engines/sebtype-lm/japanese.gguf)
@@ -53,15 +51,8 @@ SEBTYPE_NOT_BUILT=(pc/configurator/test.sh pc/configurator/test-update.py pc/con
 # fedora:44 as of 2026-11-09; its packages are what the builds link against.
 BUILD_IMAGE=registry.fedoraproject.org/fedora@sha256:a90c26f38ee1fb33444bbec8b598d8cc9aec7cc6455f8163df7d050e5d073a4f
 
-# Static dependencies built into the add-on (#540) so sebtype needs no Fedora soname that changes across
-# releases (F45 has libopencc.so.1.2): marisa + OpenCC for core/src/chinese.cpp.
-# Name, URL, sha256; build.sh passes each as <name>.tar.gz.
-SEBTYPE_DEPS=(
-  marisa https://github.com/s-yata/marisa-trie/archive/refs/tags/v0.3.1.tar.gz 986ed5e2967435e3a3932a8c95980993ae5a196111e377721f0849cad4e807f3
-  opencc https://github.com/BYVoid/OpenCC/archive/refs/tags/ver.1.2.0.tar.gz f4f86eb25e239450d075081e08594801aa063c298d21d9f6c6aa85cd55241962
-)
-# cargo-about, which writes the licences of the Configurator's crates (#548): the release's Linux binary. Name,
-# URL, sha256, as SEBTYPE_DEPS; configurator.yml pins its Windows binary.
+# cargo-about, which writes the licences of the Configurator's crates (#548): the release's Linux binary.
+# Name, URL, sha256; configurator.yml pins its Windows binary.
 CARGO_ABOUT=(cargo-about https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-x86_64-unknown-linux-musl.tar.gz
   3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4)
 
@@ -129,17 +120,6 @@ sebtype_builder_hash() {
     printf '%s\n' "$BUILD_IMAGE" "rpm-build dnf5-command(builddep) v1"
     grep -E '^BuildRequires:' "$root/linux/sebtype.spec"
   } | sha256sum | head -c 12
-}
-sebtype_deps_hash() {
-  local root i
-  root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-  {
-    printf '%s\n' "deps-v3" "$(sebtype_builder_hash)"
-    _sebtype_spec_recipe "$root" deps
-    for ((i = 0; i < ${#SEBTYPE_DEPS[@]}; i += 3)); do
-      printf '%s %s %s\n' "${SEBTYPE_DEPS[i]}" "${SEBTYPE_DEPS[i + 1]}" "${SEBTYPE_DEPS[i + 2]}"
-    done
-  } | sha256sum | head -c 16
 }
 sebtype_llama_hash() {
   local root

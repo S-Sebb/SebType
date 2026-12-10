@@ -17,11 +17,6 @@ get_filename_component(NATIVE_BUILD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../bu
 
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
-# core/src/chinese.cpp delegates Traditional/Simplified conversion to PinyinEngine's built-in zh.dict OpenCC
-# tables when ChineseModelPaths::opencc is empty; satisfy core/CMakeLists.txt's libopencc link without OpenCC.
-add_library(libopencc INTERFACE)
-target_include_directories(libopencc INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/opencc_stub)
-
 # core/: build sebtype-logic, sebtype-pinyin, sebtype-japanese, sebtype-japanese-model, sebtype-english, sebtype-chinese.
 set(SEBTYPE_PINYIN ON CACHE BOOL "" FORCE)
 set(SEBTYPE_WUBI OFF CACHE BOOL "" FORCE)

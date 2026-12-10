@@ -379,9 +379,9 @@ int main(int argc, char **argv) {
     s.fuzzyPinyin = static_cast<uint16_t>(opt.fuzzyMask);
     engine->applySettings(s, true);
     if (core) {
-        // Leave opencc and readings empty so core/src/chinese.cpp uses PinyinEngine's built-in OpenCC
-        // tables and zh.dict CHAR readings (zero external data dependency).
-        sebtype::ChineseModelPaths zh{modelPath, "", opt.threads};
+        // core/src/chinese.cpp uses PinyinEngine's built-in zh.dict tables and CHAR readings
+        // (zero external data dependency).
+        sebtype::ChineseModelPaths zh{modelPath, opt.threads};
         zh.synchronous = true;
         zh.polling = opt.polling;
         if (opt.generateSet) zh.beam = opt.generate > 0 ? opt.generate : -1;

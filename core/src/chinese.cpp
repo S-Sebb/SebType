@@ -35,8 +35,9 @@
 // pieces that spell it didn't do that: on the phone Rime's menu holds typo corrections (就 for ji), which
 // Rime learns nothing from. Initials (w m for 我没) have no syllables to store under: there it teaches Rime by
 // selecting the pieces that spell it.
-// 繁: Rime converts its own candidates (rime-ice's traditionalization); the model reads simplified text, so
-// OpenCC's t2s turns Rime's candidates and the field's text into it, and s2t the model's into 繁.
+// 繁: the underlying engine converts its own candidates (zh.dict's built-in OpenCC tables); the model reads
+// simplified text, so Engine::toSimplified turns candidates and the field's text into it, and
+// Engine::toTraditional turns the model's into 繁.
 //
 // Typos that read as valid pinyin (#478: yuelaiyuxiao, 越来越小 meant): when Rime has typo corrections enabled
 // (Engine::corrects), the caller's thread reads Rime's best correction in a session of its own
@@ -44,8 +45,6 @@
 // shows (#694, #711): first when the model is about as sure of it as of the list's first, else on the first
 // page when nearly as sure.
 #include <sebtype/hosts.h>
-
-#include <opencc.h>
 
 #include <algorithm>
 #include <array>
@@ -621,34 +620,17 @@ bool wholeInput(const std::string &text, size_t syllableCount) {
   return cps.size() == syllableCount && std::ranges::all_of(cps, han);
 }
 
-// OpenCC's conversion with one of its configs, opened when first needed; delegates to the engine's built-in
-// converter when no external OpenCC folder is configured.
+// Delegates 简 ⇄ 繁 conversion to the underlying engine's built-in zh.dict tables.
 class Converter {
  public:
-  Converter(std::string config, std::function<std::string(std::string_view)> fallback)
-      : config_(std::move(config)), fallback_(std::move(fallback)) {}
-  ~Converter() {
-    if (handle_ != opencc_t(-1) && handle_) opencc_close(handle_);
-  }
-  std::string operator()(const std::string &text) {
+  explicit Converter(std::function<std::string(std::string_view)> fn) : fn_(std::move(fn)) {}
+  std::string operator()(const std::string &text) const {
     if (text.empty()) return text;
-    if (config_.empty()) return fallback_ ? fallback_(text) : text;
-    if (!handle_) {
-      handle_ = opencc_open(config_.c_str());
-      if (handle_ == opencc_t(-1)) std::fprintf(stderr, "sebtype: can't open OpenCC's %s\n", config_.c_str());
-    }
-    if (handle_ == opencc_t(-1)) return text;
-    char *out = opencc_convert_utf8(handle_, text.c_str(), text.size());
-    if (!out) return text;
-    std::string s(out);
-    opencc_convert_utf8_free(out);
-    return s;
+    return fn_ ? fn_(text) : text;
   }
 
  private:
-  std::string config_;
-  std::function<std::string(std::string_view)> fallback_;
-  opencc_t handle_ = nullptr;
+  std::function<std::string(std::string_view)> fn_;
 };
 
 class Chinese final : public Engine {
@@ -1407,10 +1389,8 @@ class Chinese final : public Engine {
 
   void work() {
     std::unique_ptr<zh_lm::Model> model;
-    Converter s2t(paths_.opencc.empty() ? std::string{} : paths_.opencc + "/s2t.json",
-                  [this](std::string_view s) { return rime_->toTraditional(s); }),
-        t2s(paths_.opencc.empty() ? std::string{} : paths_.opencc + "/t2s.json",
-            [this](std::string_view s) { return rime_->toSimplified(s); });
+    const Converter s2t([this](std::string_view s) { return rime_->toTraditional(s); }),
+        t2s([this](std::string_view s) { return rime_->toSimplified(s); });
     const Readings readings(paths_.readings, rime_.get());
     {
       TraceSection section("SebType zh load");
@@ -1502,14 +1482,14 @@ class Chinese final : public Engine {
     }
   }
 
-  static Item own(const std::string &text, bool traditional, Converter &s2t) {
+  static Item own(const std::string &text, bool traditional, const Converter &s2t) {
     return {{traditional ? s2t(text) : text, {}}, -1, text};
   }
 
   // Rime's scored candidates, Rime's best correction (when any), and the model's own, unified and best first (#779).
   std::vector<Item> rank(zh_lm::Model &model, const Readings &readings, const Job &job, const std::string &context,
                          const std::string &rawLetters, const std::string &modelLetters,
-                         const std::vector<std::string> &canonSyls, Converter &t2s, Converter &s2t,
+                         const std::vector<std::string> &canonSyls, const Converter &t2s, const Converter &s2t,
                          ChineseRankDump *dump = nullptr,
                          std::unordered_map<std::string, float> *plainCache = nullptr) {
     if (job.nineKey) {
@@ -2106,7 +2086,7 @@ class Chinese final : public Engine {
   // Populates remaining conditional and plain scores in DUMP after rank() completes, so tune.py can
   // vary kScored, kPlain and all ranking weights without altering production ranking results.
   void finishDump(zh_lm::Model &model, const Readings &readings, const Job &job, const std::string &context,
-                  const std::string &rawLetters, const std::string &modelLetters, Converter &s2t,
+                  const std::string &rawLetters, const std::string &modelLetters, const Converter &s2t,
                   ChineseRankDump &dump, std::unordered_map<std::string, float> &plainCache) {
     // Score additional base-engine whole-input candidates up to dumpScoreCount in safe chunks (<= 4) so
     // zh_lm's TREE_MAX is never exceeded.

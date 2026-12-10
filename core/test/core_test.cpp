@@ -2156,11 +2156,21 @@ struct FakeRime : Engine {
     size_t letters;
     bool partial = false;
   };
-  std::string shown(std::string t) const {
-    if (alt)
-      for (size_t at; (at = t.find("爱")) != std::string::npos;) t.replace(at, 3, "愛");
+  std::string toTraditional(std::string_view s) const override {
+    std::string t(s);
+    for (const auto &[from, to] : std::vector<std::pair<std::string_view, std::string_view>>{
+             {"头发", "頭髮"}, {"爱", "愛"}, {"气", "氣"}, {"头", "頭"}, {"发", "發"}})
+      for (size_t at = 0; (at = t.find(from, at)) != std::string::npos; at += to.size()) t.replace(at, from.size(), to);
     return t;
   }
+  std::string toSimplified(std::string_view s) const override {
+    std::string t(s);
+    for (const auto &[from, to] : std::vector<std::pair<std::string_view, std::string_view>>{
+             {"頭髮", "头发"}, {"愛", "爱"}, {"氣", "气"}, {"頭", "头"}, {"發", "发"}})
+      for (size_t at = 0; (at = t.find(from, at)) != std::string::npos; at += to.size()) t.replace(at, from.size(), to);
+    return t;
+  }
+  std::string shown(std::string t) const { return alt ? toTraditional(t) : t; }
   std::vector<Item> list() const {
     std::vector<Item> out;
     const std::string left = in.substr(done);
@@ -2278,7 +2288,7 @@ struct FakeRime : Engine {
   }
 };
 
-// The model around FakeRime, with the committed model and the system's OpenCC tables.
+// The model around FakeRime, with the committed model.
 struct ChineseTest : testing::Test {
   std::mutex mutex;
   std::condition_variable cv;
@@ -2313,7 +2323,7 @@ struct ChineseTest : testing::Test {
         for (size_t at = 0; at + 3 <= text.size() && each >> one; at += 3) out << text.substr(at, 3) << '\t' << one << '\n';
       }
     }
-    ChineseModelPaths paths{model, ZH_OPENCC, 1, delay};
+    ChineseModelPaths paths{model, 1, delay};
     paths.readings = readings;
     paths.nextWords = paths.fieldText = !pc;
     if (setPaths) setPaths(paths);
@@ -3074,7 +3084,7 @@ TEST_F(ChineseTest, RankDumpCapturesRankingFeaturesWithoutChangingOutput) {
   auto r = std::make_unique<FakeRime>();
   r->words["dan"] = {"但", "单", "弹", "蛋", "淡", "丹", "氮", "胆"};
   const auto readings = std::filesystem::temp_directory_path() / ("sebtype-readings-" + std::to_string(getpid()));
-  ChineseModelPaths paths{model, ZH_OPENCC, 1};
+  ChineseModelPaths paths{model, 1};
   paths.synchronous = true;
   paths.readings = readings;
   paths.dumpScoreCount = 6;
@@ -3383,7 +3393,7 @@ TEST(ChinesePinyinModelTest, ZoulaizheTypoRecoveryAndAbbreviations) {
   Settings s;
   s.pageSize = 6;
   base->applySettings(s, true);
-  ChineseModelPaths zhPaths{ZH_MODEL, "", 1};
+  ChineseModelPaths zhPaths{ZH_MODEL, 1};
   zhPaths.synchronous = true;
   auto eng = withChineseModel(std::move(base), zhPaths, nullptr);
 
@@ -3435,7 +3445,7 @@ TEST(ChinesePinyinModelTest, RepeatedTypingAfterCancelIsDeterministic) {
       Settings s;
       s.pageSize = 6;
       base->applySettings(s, true);
-      ChineseModelPaths zhPaths{ZH_MODEL, "", 1};
+      ChineseModelPaths zhPaths{ZH_MODEL, 1};
       zhPaths.synchronous = true;
       zhPaths.nextWords = !pc;
       zhPaths.fieldText = !pc;
@@ -3471,7 +3481,7 @@ TEST(ChinesePinyinModelTest, RepeatedTypingAfterCancelIsDeterministic) {
     Settings s;
     s.pageSize = 6;
     base->applySettings(s, true);
-    ChineseModelPaths zhPaths{ZH_MODEL, "", 4};
+    ChineseModelPaths zhPaths{ZH_MODEL, 4};
     zhPaths.nextWords = false;
     zhPaths.fieldText = false;
     zhPaths.polling = false;
@@ -3522,7 +3532,7 @@ TEST(ChinesePinyinModelTest, DominatedSentenceClonesDeferredBelowPrefixes) {
   Settings s;
   s.pageSize = 6;
   base->applySettings(s, true);
-  ChineseModelPaths zhPaths{ZH_MODEL, "", 1};
+  ChineseModelPaths zhPaths{ZH_MODEL, 1};
   zhPaths.synchronous = true;
   zhPaths.nextWords = false;
   zhPaths.fieldText = false;
@@ -3603,7 +3613,7 @@ TEST(ChinesePinyinModelTest, TransposedPinyinHuangmenSurfacesWordAndFirstSyllabl
     Settings s;
     s.pageSize = 6;
     base->applySettings(s, true);
-    ChineseModelPaths zhPaths{ZH_MODEL, "", 1};
+    ChineseModelPaths zhPaths{ZH_MODEL, 1};
     zhPaths.synchronous = true;
     auto eng = withChineseModel(std::move(base), zhPaths, nullptr);
     eng->applySettings(s, true);
@@ -3688,7 +3698,7 @@ TEST(ChinesePinyinModelTest, UnifiedScoringFuzzyGuardOneTwoAndCloneHygiene) {
     s.pageSize = 6;
     s.fuzzyPinyin = 0;
     base->applySettings(s, false);
-    ChineseModelPaths zhPaths{ZH_MODEL, "", 1};
+    ChineseModelPaths zhPaths{ZH_MODEL, 1};
     zhPaths.synchronous = true;
     auto eng = withChineseModel(std::move(base), zhPaths, nullptr);
     eng->applySettings(s, false);
@@ -3816,7 +3826,7 @@ TEST(ChinesePinyinModelTest, MultiWordFuzzyOffAndCompoundProtection) {
     s.pageSize = 6;
     s.fuzzyPinyin = 0;
     base->applySettings(s, true);
-    ChineseModelPaths zhPaths{ZH_MODEL, "", 1};
+    ChineseModelPaths zhPaths{ZH_MODEL, 1};
     zhPaths.synchronous = true;
     auto eng = withChineseModel(std::move(base), zhPaths, nullptr);
     eng->applySettings(s, true);
@@ -4012,6 +4022,31 @@ TEST(ChinesePinyinModelTest, MultiWordFuzzyOffAndCompoundProtection) {
     std::error_code ec;
     std::filesystem::remove_all(userDir, ec);
   }
+}
+
+TEST(ChinesePinyinModelTest, TraditionalUsesBuiltInDictTables) {
+  PinyinPaths pp{ZH_DICT, 0, 0, "", false};
+  auto base = makePinyin(pp);
+  ASSERT_TRUE(base->available());
+  Settings s;
+  s.pageSize = 6;
+  base->applySettings(s, false);
+  ChineseModelPaths zhPaths{ZH_MODEL, 1};
+  zhPaths.synchronous = true;
+  auto eng = withChineseModel(std::move(base), zhPaths, nullptr);
+  eng->setAlternate(true);
+
+  for (char c : std::string("toufa")) eng->key({static_cast<uint32_t>(c), 0, false});
+  std::vector<std::string> l;
+  for (const auto &c : eng->candidates(10)) l.push_back(c.text);
+  EXPECT_NE(std::ranges::find(l, "頭髮"), l.end()) << testing::PrintToString(l);
+  EXPECT_EQ(std::ranges::find(l, "頭發"), l.end()) << testing::PrintToString(l);
+
+  eng->clear();
+  eng->setContext("今天天氣很", "", false);
+  std::vector<std::string> next;
+  for (const auto &c : eng->candidates(10)) next.push_back(c.text);
+  EXPECT_NE(std::ranges::find(next, "好"), next.end()) << testing::PrintToString(next);
 }
 #endif
 #endif

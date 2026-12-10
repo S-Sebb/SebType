@@ -97,5 +97,5 @@ tests run with `test/japanese.sh`, and the Japanese harness (`android/test/japan
 - SebType's Chinese dictionaries are CC BY-SA 4.0 ([data/chinese/LICENSE](../data/chinese/LICENSE)) and
   LGPL-3.0-or-later ([data/wubi/LICENSE](../data/wubi/LICENSE)); SebType's Japanese dictionary is CC BY-SA 4.0
   ([data/japanese/LICENSE](../data/japanese/LICENSE)); SebType's English, Chinese and Japanese models are
-  CC BY-SA 4.0 (`engines/LICENSE`, `NOTICE`); OpenCC (linked on Linux/Windows, dictionaries embedded in
-  `zh.dict`/`wb86.dict`) is Apache-2.0.
+  CC BY-SA 4.0 (`engines/LICENSE`, `NOTICE`); OpenCC dictionaries (embedded in
+  `zh.dict`/`wb86.dict`) are Apache-2.0.

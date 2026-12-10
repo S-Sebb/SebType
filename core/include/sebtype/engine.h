@@ -79,8 +79,8 @@ class Engine {
   // 中文 (#518): puts TEXT (simplified) into Rime's user dictionary under CODE, the syllables typed
   // ("mao gou ji ya"), as if Rime had offered it and the user had picked it.
   virtual void learn(const std::string & /*code*/, const std::string & /*text*/) {}
-  // Optional built-in 简 ⇄ 繁 conversion and per-character readings hooks (used by chinese.cpp when
-  // backed by PinyinEngine so external OpenCC / sebtype_readings.txt files are optional).
+  // Built-in 简 ⇄ 繁 conversion and per-character readings hooks (used by chinese.cpp via
+  // PinyinEngine's zh.dict tables so no external conversion or reading files are needed).
   virtual std::string toTraditional(std::string_view s) const { return std::string(s); }
   virtual std::string toSimplified(std::string_view s) const { return std::string(s); }
   virtual std::vector<std::string> charReadings(char32_t /*cp*/) const { return {}; }

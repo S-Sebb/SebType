@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds core_test with SebType's Chinese model around a stand-in engine and runs it, on
-# yanglab16 in the pinned Fedora container, for its OpenCC. llama.cpp and GoogleTest are fetched at pinned
+# yanglab16 in the pinned Fedora container. llama.cpp and GoogleTest are fetched at pinned
 # commits into the cache (linux/versions.sh).
 #
 #   core/test/chinese.sh [GTEST_FILTER]
@@ -14,7 +14,7 @@ if [[ ! ${CORE_IN_LOCK:-} ]]; then
   log=$TASK_OUT/core-chinese.log
   mkdir -p "$TASK_OUT"
   fedora_container
-  extra="opencc-devel cmake ninja-build gtest-devel"
+  extra="cmake ninja-build gtest-devel"
   if [[ ${#container[@]} -gt 0 ]]; then
     base=${container[-1]}
     image=localhost/sebtype-fedora-core:$(sha256sum <<<"$base $extra" | head -c 12)

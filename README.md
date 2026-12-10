@@ -131,8 +131,8 @@ came from:
 | SebType's language models: `engines/sebtype-lm/english.gguf`, `chinese.gguf` and `japanese.gguf` | CC BY-SA 4.0 ([engines/LICENSE](engines/LICENSE), [NOTICE](NOTICE)) |
 | SebType's tray in `linux/src/tray.*` (ported from Fcitx5's notificationitem) | LGPL-2.1-or-later, like Fcitx5 ([LICENSE-LGPL-2.1](LICENSE-LGPL-2.1)) |
 | The Rust crates built into the SebType Configurator on Windows and Linux (Slint, winit, keyring with dbus on Linux, and what they link) | Their own licences (MIT, Apache-2.0, BSD, BSL-1.0, ISC, Zlib, Unicode-3.0, Slint's Royalty-free 2.0 and dbus's AFL-2.1), which Setup installs in `licenses\configurator\` and the Linux package in `/usr/share/licenses/sebtype/configurator-crates-LICENSE` |
-| The libraries in SebType's Windows `sebtype-server.exe` (llama.cpp, OpenCC, marisa-trie, darts-clone, RapidJSON), and the Python that runs sync | Their own licences, which Setup installs in `licenses\` in SebType's folder |
-| What SebType's core links, built into the Linux add-on and the phone's native library (their licences in the package and in `android/native/src/main/assets/licenses/`): llama.cpp, llamafile's sgemm and YaRN (in ggml), RapidJSON (in OpenCC on Linux); marisa-trie (on Linux, dual-licensed, BSD-2-Clause taken); OpenCC (on Linux); AOSP LatinIME's decoder (on the phone) | MIT; BSD-2-Clause or LGPL-2.1-or-later; Apache-2.0 |
+| The libraries in SebType's Windows `sebtype-server.exe` (llama.cpp), and the Python that runs sync | Their own licences, which Setup installs in `licenses\` in SebType's folder |
+| What SebType's core links, built into the Linux add-on and the phone's native library (their licences in the package and in `android/native/src/main/assets/licenses/`): llama.cpp, llamafile's sgemm and YaRN (in ggml); AOSP LatinIME's decoder (on the phone) | MIT; Apache-2.0 |
 
 </details>
 
