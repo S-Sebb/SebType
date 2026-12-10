@@ -42,9 +42,16 @@ BuildRequires:  cmake
 BuildRequires:  ninja-build
 BuildRequires:  pkgconf-pkg-config
 BuildRequires:  fcitx5-devel
-# The tray's pixmaps (PNG) and standalone daemon's sd-event/sd-bus loop (#789)
+# The tray's pixmaps (PNG) and standalone daemon's sd-event/sd-bus, Wayland IM, X11, and Cairo/Pango stack (#789)
 BuildRequires:  pkgconfig(libpng)
 BuildRequires:  systemd-devel
+BuildRequires:  wayland-devel
+BuildRequires:  wayland-protocols-devel
+BuildRequires:  plasma-wayland-protocols
+BuildRequires:  libxkbcommon-devel
+BuildRequires:  libxcb-devel
+BuildRequires:  cairo-devel
+BuildRequires:  pango-devel
 BuildRequires:  gtest-devel
 BuildRequires:  python3
 BuildRequires:  git-core

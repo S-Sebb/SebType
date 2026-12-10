@@ -15,6 +15,10 @@
 
 namespace sebtype::daemon {
 
+namespace ui {
+class PopupController;
+}  // namespace ui
+
 struct AppOptions {
   bool headless = false;
   bool kwinManaged = false;
@@ -58,8 +62,12 @@ class SebTypeApp {
 
   Core &core() { return *core_; }
   const Core &core() const { return *core_; }
+  Lang uiLanguage() const { return uiLanguage_; }
   sd_event *eventLoop() const { return event_; }
   const AppOptions &options() const { return options_; }
+
+  void setPopupController(ui::PopupController *popup) { popupController_ = popup; }
+  ui::PopupController *popupController() const { return popupController_; }
 
   std::filesystem::path configDir() const;
   std::filesystem::path settingsPath() const;
@@ -141,6 +149,8 @@ class SebTypeApp {
   ChineseScheme activeScheme_ = ChineseScheme::Pinyin;
   std::unique_ptr<Core> core_;
   FrontendSink *activeFrontend_ = nullptr;
+  ui::PopupController *popupController_ = nullptr;
+  Lang uiLanguage_ = Lang::English;
   std::string activeAppId_;
   std::string lastIcon_;
   Lang lastLang_ = Lang::English;

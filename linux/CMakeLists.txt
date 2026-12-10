@@ -1,6 +1,6 @@
 # SebType's Fcitx5 add-on over SebType's core (../core). Built by build.sh into the sebtype RPM.
 cmake_minimum_required(VERSION 3.24)
-project(sebtype-linux CXX)
+project(sebtype-linux C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
@@ -48,6 +48,60 @@ include(GNUInstallDirs)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(PNG REQUIRED IMPORTED_TARGET libpng)
 pkg_check_modules(SYSTEMD REQUIRED IMPORTED_TARGET libsystemd)
+pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
+pkg_check_modules(WAYLAND_PROTOCOLS REQUIRED wayland-protocols)
+pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
+pkg_check_modules(XCB REQUIRED IMPORTED_TARGET xcb)
+pkg_check_modules(XCB_RANDR REQUIRED IMPORTED_TARGET xcb-randr)
+pkg_check_modules(CAIRO REQUIRED IMPORTED_TARGET cairo)
+pkg_check_modules(PANGO REQUIRED IMPORTED_TARGET pango)
+pkg_check_modules(PANGOCAIRO REQUIRED IMPORTED_TARGET pangocairo)
+pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
+
+find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
+pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
+find_path(PLASMA_WAYLAND_PROTOCOLS_DIR plasma-window-management.xml
+  PATHS /usr/share/plasma-wayland-protocols /usr/local/share/plasma-wayland-protocols
+  REQUIRED)
+
+set(SEBTYPE_WL_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/protocols")
+file(MAKE_DIRECTORY "${SEBTYPE_WL_GEN_DIR}")
+
+function(sebtype_wayland_protocol NAME XML_PATH NEED_CODE)
+  set(HDR "${SEBTYPE_WL_GEN_DIR}/${NAME}-client-protocol.h")
+  add_custom_command(
+    OUTPUT "${HDR}"
+    COMMAND "${WAYLAND_SCANNER}" client-header "${XML_PATH}" "${HDR}"
+    DEPENDS "${XML_PATH}"
+    COMMENT "Generating Wayland client header ${NAME}-client-protocol.h")
+  list(APPEND SEBTYPE_WL_GEN_HEADERS "${HDR}")
+  set(SEBTYPE_WL_GEN_HEADERS "${SEBTYPE_WL_GEN_HEADERS}" PARENT_SCOPE)
+  if(NEED_CODE)
+    set(SRC "${SEBTYPE_WL_GEN_DIR}/${NAME}-protocol.c")
+    add_custom_command(
+      OUTPUT "${SRC}"
+      COMMAND "${WAYLAND_SCANNER}" private-code "${XML_PATH}" "${SRC}"
+      DEPENDS "${XML_PATH}" "${HDR}"
+      COMMENT "Generating Wayland private-code ${NAME}-protocol.c")
+    list(APPEND SEBTYPE_WL_GEN_SOURCES "${SRC}")
+    set(SEBTYPE_WL_GEN_SOURCES "${SEBTYPE_WL_GEN_SOURCES}" PARENT_SCOPE)
+  endif()
+endfunction()
+
+sebtype_wayland_protocol(input-method-unstable-v1
+  "${WAYLAND_PROTOCOLS_DIR}/unstable/input-method/input-method-unstable-v1.xml" TRUE)
+sebtype_wayland_protocol(text-input-unstable-v1
+  "${WAYLAND_PROTOCOLS_DIR}/unstable/text-input/text-input-unstable-v1.xml" FALSE)
+sebtype_wayland_protocol(viewporter
+  "${WAYLAND_PROTOCOLS_DIR}/stable/viewporter/viewporter.xml" TRUE)
+sebtype_wayland_protocol(fractional-scale-v1
+  "${WAYLAND_PROTOCOLS_DIR}/staging/fractional-scale/fractional-scale-v1.xml" TRUE)
+sebtype_wayland_protocol(plasma-window-management
+  "${PLASMA_WAYLAND_PROTOCOLS_DIR}/plasma-window-management.xml" TRUE)
+
+add_library(sebtype-wayland-protocols STATIC ${SEBTYPE_WL_GEN_SOURCES} ${SEBTYPE_WL_GEN_HEADERS})
+target_include_directories(sebtype-wayland-protocols PUBLIC "${SEBTYPE_WL_GEN_DIR}")
+target_link_libraries(sebtype-wayland-protocols PUBLIC PkgConfig::WAYLAND_CLIENT)
 
 file(STRINGS "${CMAKE_SOURCE_DIR}/../VERSION" SEBTYPE_VERSION_STR LIMIT_COUNT 1)
 string(STRIP "${SEBTYPE_VERSION_STR}" SEBTYPE_VERSION_STR)
@@ -61,22 +115,35 @@ target_link_libraries(sebtype sebtype-pinyin sebtype-wubi sebtype-chinese sebtyp
   sebtype-japanese sebtype-japanese-model
   Fcitx5::Core Fcitx5::Module::DBus Fcitx5::Module::NotificationItem PkgConfig::PNG)
 
-# Standalone Apache-2.0 Linux daemon (/usr/bin/sebtype-im, Issue #789 Phase 3 PR 1).
+# Standalone Apache-2.0 Linux daemon (/usr/bin/sebtype-im, Issue #789 Phase 3 PR 1 + PR 2).
 # Built alongside the Fcitx5 add-on so main stays unbroken until PR 4 cutover.
 add_library(sebtype-daemon-lib STATIC
   src/daemon/app.cpp
   src/daemon/control_service.cpp
   src/daemon/tray_service.cpp
-  src/daemon/ibus_portal.cpp)
+  src/daemon/ibus_portal.cpp
+  src/daemon/wayland_im.cpp
+  src/daemon/ui/candidate_layout.cpp
+  src/daemon/ui/candidate_renderer.cpp
+  src/daemon/ui/wayland_popup.cpp
+  src/daemon/ui/x11_popup.cpp
+  src/daemon/ui/popup_controller.cpp)
+target_compile_options(sebtype-daemon-lib PRIVATE -Wall -Wextra)
 target_include_directories(sebtype-daemon-lib PUBLIC src/daemon)
 target_link_libraries(sebtype-daemon-lib PUBLIC
   sebtype-pinyin sebtype-wubi sebtype-chinese sebtype_zh_lm
   sebtype-japanese sebtype-japanese-model
-  PkgConfig::SYSTEMD PkgConfig::PNG)
+  sebtype-wayland-protocols
+  PkgConfig::SYSTEMD PkgConfig::PNG
+  PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON
+  PkgConfig::XCB PkgConfig::XCB_RANDR
+  PkgConfig::CAIRO PkgConfig::PANGO PkgConfig::PANGOCAIRO PkgConfig::FONTCONFIG)
 
 add_executable(sebtype-im src/daemon/main.cpp)
 set_target_properties(sebtype-im PROPERTIES INSTALL_RPATH_USE_LINK_PATH OFF)
+target_compile_options(sebtype-im PRIVATE -Wall -Wextra)
 target_compile_definitions(sebtype-im PRIVATE SEBTYPE_VERSION="${SEBTYPE_VERSION_STR}")
+target_link_options(sebtype-im PRIVATE -Wl,--as-needed)
 target_link_libraries(sebtype-im PRIVATE sebtype-daemon-lib)
 
 if(SEBTYPE_TESTS)
@@ -89,6 +156,21 @@ if(SEBTYPE_TESTS)
   add_executable(ibus-portal-test test/ibus_portal_test.cpp)
   target_link_libraries(ibus-portal-test PRIVATE sebtype-daemon-lib GTest::gtest_main)
   add_test(NAME ibus-portal-test COMMAND ibus-portal-test)
+
+  add_executable(wayland-im-test test/wayland_im_test.cpp)
+  target_compile_options(wayland-im-test PRIVATE -Wall -Wextra)
+  target_compile_definitions(wayland-im-test PRIVATE
+    SEBTYPE_ZH_DICT="${CMAKE_SOURCE_DIR}/../data/chinese/zh.dict"
+    SEBTYPE_JA_DICT="${CMAKE_SOURCE_DIR}/../data/japanese/ja.dict")
+  target_link_libraries(wayland-im-test PRIVATE sebtype-daemon-lib GTest::gtest_main)
+  add_test(NAME wayland-im-test COMMAND wayland-im-test)
+
+  add_executable(candidate-layout-test test/candidate_layout_test.cpp)
+  target_compile_options(candidate-layout-test PRIVATE -Wall -Wextra)
+  target_compile_definitions(candidate-layout-test PRIVATE
+    SEBTYPE_PIG_PNG="${CMAKE_SOURCE_DIR}/../windows/data/sebtype-logo.png")
+  target_link_libraries(candidate-layout-test PRIVATE sebtype-daemon-lib GTest::gtest_main)
+  add_test(NAME candidate-layout-test COMMAND candidate-layout-test)
 endif()
 
 install(TARGETS sebtype DESTINATION "${CMAKE_INSTALL_LIBDIR}/fcitx5")

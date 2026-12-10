@@ -118,6 +118,7 @@ class IbusContext final : public FrontendSink {
   // FrontendSink
   bool wantsPreeditInPanel(Lang lang, bool pinyinRowSetting) const override;
   void applyUpdate(const PanelUpdate &update) override;
+  void hideNotice() override;
 
  private:
   void emitCommitText(const std::string &text);

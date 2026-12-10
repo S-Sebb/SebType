@@ -3,6 +3,8 @@
 #include "control_service.h"
 #include "ibus_portal.h"
 #include "tray_service.h"
+#include "ui/popup_controller.h"
+#include "wayland_im.h"
 
 #include <systemd/sd-bus.h>
 #include <systemd/sd-event.h>
@@ -126,11 +128,18 @@ int main(int argc, char **argv) {
     return 1;
   }
 
+  sebtype::daemon::ui::PopupController popup(&app, event, bus);
+  app.setPopupController(&popup);
+  popup.start();
+
   sebtype::daemon::TrayService tray(&app, bus, event);
   tray.start();
 
   sebtype::daemon::IbusPortal ibus(&app, bus, event);
   ibus.start();
+
+  sebtype::daemon::WaylandIm wayland(&app, event, &popup);
+  wayland.start();
 
   r = sd_event_loop(event);
   if (r < 0) {
@@ -138,7 +147,9 @@ int main(int argc, char **argv) {
   }
 
   app.shutdown();
+  wayland.stop();
   ibus.stop();
+  popup.stop();
   tray.stop();
   control.stop();
 
