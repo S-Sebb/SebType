@@ -83,13 +83,18 @@ constexpr float kRankWeight = 0.5f, kOwnRank = 4;
 // sentences (`!job.word`, e.g. 晓霞人 vs 小虾仁) use the normal LM weights so fluent alternatives compete fairly.
 constexpr float kAloneRankWeight = 2, kAloneOwnPenalty = 3;
 // Unified scoring priors & mismatch penalties (#779):
-// - Real full-span dictionary words get a modest prior over synthetic composed sentences / generated fragments.
-// - Enabled fuzzy-pinyin confusions pay kLmFuzzyPenalty per confused syllable (paired with lattice kFuzzyCost)
-//   so high-frequency fuzzy words (知道, 注意, 时间) still beat rare exact words (自导, 四溅) while everyday
-//   exact words (走位, 姿势, 公式) stay on top. (When fuzzy is off, guardMisread drops disabled-fuzzy readings
-//   whenever a valid exact word exists, while zh_lm's own conditional log-prob prices unguarded clauses & edits.)
-constexpr float kRealWordPrior = 1.2f;
+// - Synthetic composed sentences (sentence=true) pay kSyntheticSentencePenalty when a real full-span dictionary
+//   word exists in Rime's scored pool (preferring 存款机 over 存款+及 without penalizing model.generate() on
+//   abbreviations, partial inputs, or typo/fuzzy clauses).
+// - When guardMisread is active (a real full-span dictionary word exists): disabled-fuzzy readings are dropped,
+//   while enabled fuzzy-pinyin confusions pay kLmFuzzyPenalty per confused syllable (matching lattice kFuzzyCost)
+//   so frequent fuzzy words (知道, 注意, 时间, 上班) beat rare exact words while everyday exact words stay on top.
+// - On unguarded multi-syllable clauses (!guardMisread): disabled-fuzzy readings pay kDisabledFuzzyClausePenalty
+//   while enabled fuzzy readings pay 0 extra in LM (already priced by lattice kFuzzyCost + zh_lm cond), so turning
+//   fuzzy ON strictly reduces the penalty on every input (zero penalty inversion).
+constexpr float kSyntheticSentencePenalty = 1.2f;
 constexpr float kLmFuzzyPenalty = 2.75f;
+constexpr float kDisabledFuzzyClausePenalty = 0.5f;
 // The first kPlain by that score are then re-ordered with part of their log probability as plain text after
 // the context (zh_lm plain()) added, so that a text that fits the letters only by a wrong first character
 // (剪个深 for jiangeshen) loses there (#502): 0.5 of it for Rime's candidates and 0.55 for the model's own,
@@ -115,7 +120,7 @@ constexpr float kFixFloor = 4.0f;
 // alternatives (e.g. 可能还是要相处几次, 尼采玩笑, 我的眼镜不见了, 大指挥家, 大虾仁) stay on page 1.
 constexpr float kSentenceCloneCondMargin = 1.0f, kSentenceClonePlainMargin = 1.2f, kSentenceCloneLmMargin = 2.5f,
                 kSentenceClonePlainPerChar = -5.5f, kSentenceCloneSecondaryCondMargin = 4.0f,
-                kSentenceCloneSecondaryPlainPerChar = -6.0f, kWordTopCloneScoreMargin = 2.0f;
+                kSentenceCloneSecondaryPlainPerChar = -6.0f, kWordTopCloneScoreMargin = 1.5f;
 namespace ks {
 constexpr uint32_t space = 0x20, BackSpace = 0xff08, Up = 0xff52, Down = 0xff54, Page_Up = 0xff55, Page_Down = 0xff56,
                    KP_0 = 0xffb0;
@@ -512,8 +517,12 @@ struct Readings {
         add(iv.text, iv.enabledFuzzy, iv.disabledFuzzy);
         auto tryFinal = [&](std::string_view from, std::string_view to, bool enabled) {
           if (iv.text.size() >= from.size() && std::string_view(iv.text).ends_with(from)) {
-            add(iv.text.substr(0, iv.text.size() - from.size()) + std::string(to),
-                iv.enabledFuzzy + (enabled ? 1 : 0), iv.disabledFuzzy + (enabled ? 0 : 1));
+            // Match PinyinLattice::buildFuzzyMap(): charge at most 1 fuzzy step per syllable even when both
+            // initial and final are fuzzy-swapped (e.g. san -> shang). If either swap is disabled, mark the
+            // syllable as disabledFuzzy so spell() rejects it when that bit is off.
+            const bool anyDisabled = iv.disabledFuzzy > 0 || !enabled;
+            add(iv.text.substr(0, iv.text.size() - from.size()) + std::string(to), anyDisabled ? 0 : 1,
+                anyDisabled ? 1 : 0);
           }
         };
         const bool isIan = iv.text.ends_with("ian") || iv.text.ends_with("iang");
@@ -1035,6 +1044,7 @@ class Chinese final : public Engine {
       const size_t n = syllables(rime_->preedit().text());
       for (int i = 0; i < int(rime.size()) && i < misreadAfter; i++)
         if (!rime[i].partial && wholeInput(rime[i].text, n)) after = i;
+      if (after >= 0 && !rime.empty()) after = std::max(after, std::min<int>(int(rime.size()) - 1, 2));
     }
     const auto addMisread = [&] {
       for (auto &m : misread) pushItem(std::move(m));
@@ -1492,12 +1502,14 @@ class Chinese final : public Engine {
     std::vector<float> rawScore = texts.empty() ? std::vector<float>{} : model.score(context, modelLetters, texts);
     if (revNow_ != job.rev) return {};
     const bool alone = std::ranges::none_of(codePoints(context), han);
-    const bool aloneWord = alone && job.word;
+    const bool pureSynth = !job.rimeSentence.empty() && job.rimeSentence[0];
+    const bool aloneWord = alone && !pureSynth;
     const float rankWeight = aloneWord ? kAloneRankWeight : kRankWeight;
     const float ownPenalty = aloneWord ? kAloneOwnPenalty : kRankWeight * std::log1p(kOwnRank);
     const float fixPenalty = kRankWeight * std::log1p(kOwnRank);
-    const auto mismatchPenalty = [](const Readings::MatchResult &m) {
-      return kLmFuzzyPenalty * static_cast<float>(m.enabledFuzzy);
+    const auto mismatchPenalty = [guardMisread](const Readings::MatchResult &m) {
+      if (guardMisread) return kLmFuzzyPenalty * static_cast<float>(m.enabledFuzzy);
+      return kDisabledFuzzyClausePenalty * static_cast<float>(m.disabledFuzzy);
     };
 
     std::vector<Item> items;
@@ -1505,19 +1517,21 @@ class Chinese final : public Engine {
     std::vector<float> score;
     std::vector<bool> isRealWord;
     std::vector<bool> isFixItem;
+    std::vector<Readings::MatchResult> itemMatch;
 
     for (size_t i = 0; i < rimeCount; i++) {
       const bool realWord = i < job.rimeSentence.size() && !job.rimeSentence[i];
-      const int effRank = job.word ? job.rimeIndex[i] : static_cast<int>(i);
+      const int effRank = pureSynth ? static_cast<int>(i) : job.rimeIndex[i];
       const Readings::MatchResult m = readings.match(texts[i], rawLetters, job.fuzzyMask);
       const float c = rawScore[i];
       float sc = c - rankWeight * std::log1p(static_cast<float>(effRank)) - mismatchPenalty(m);
-      if (realWord) sc += kRealWordPrior;
+      if (job.hasWholeWord && !realWord) sc -= kSyntheticSentencePenalty;
       items.push_back({{job.rime[i], {}}, job.rimeIndex[i], texts[i]});
       cond.push_back(c);
       score.push_back(sc);
       isRealWord.push_back(realWord);
       isFixItem.push_back(false);
+      itemMatch.push_back(m);
     }
 
     int fixItemIdx = -1;
@@ -1536,6 +1550,7 @@ class Chinese final : public Engine {
       score.push_back(c - fixPenalty - mismatchPenalty(fixMatch));
       isRealWord.push_back(false);
       isFixItem.push_back(true);
+      itemMatch.push_back(fixMatch);
     } else if (fixDupRimeIdx >= 0 && dump && dump->fix && static_cast<size_t>(fixDupRimeIdx) < rawScore.size()) {
       dump->fix->cond = rawScore[fixDupRimeIdx];
       dump->fix->scored = true;
@@ -1563,6 +1578,7 @@ class Chinese final : public Engine {
       score.push_back(g.logProb - ownPenalty - mismatchPenalty(m));
       isRealWord.push_back(false);
       isFixItem.push_back(false);
+      itemMatch.push_back(m);
     }
 
     std::vector<size_t> order(items.size());
@@ -1681,18 +1697,26 @@ class Chinese final : public Engine {
         const bool deferComposed =
             (condGap >= kSentenceCloneCondMargin && plainGap >= kSentenceClonePlainMargin &&
              lmGap >= kSentenceCloneLmMargin && plainPerChar <= kSentenceClonePlainPerChar) ||
-            (condGap >= kSentenceCloneSecondaryCondMargin && plainPerChar <= kSentenceCloneSecondaryPlainPerChar);
+            (it.rime != 0 && condGap >= kSentenceCloneSecondaryCondMargin &&
+             plainPerChar <= kSentenceCloneSecondaryPlainPerChar);
         const bool deferWordTop =
             topIsWord && scoreGap >= kWordTopCloneScoreMargin && plainPerChar <= kSentenceClonePlainPerChar;
         if (deferComposed || deferWordTop) it.deferred = true;
       }
     }
 
-    // When the misread guard is active and at least one clean exact candidate exists, drop misread items
-    // outright so invalid readings (e.g. 长安南 on changan, 周围 on zouwei with fuzzy off) never pollute the list.
+    // When the misread guard is active and at least one clean exact candidate exists:
+    // - Drop wrong-length LM hallucinations (e.g. 3-char 长安南 on 2-syl changan) and readings relying on a
+    //   disabled fuzzy pair (e.g. 周围 on zouwei, 双向 on suanxiang, 知道 on zidao when fuzzy is off).
+    // - Keep genuine same-length typo/slip corrections (e.g. xihua -> 喜欢, doushao -> 多少, zouwei -> 作为)
+    //   marked misread so list() demotes them below exact candidates rather than deleting them (#779).
     std::vector<Item> out;
     for (size_t i : order) {
-      if (guardMisread && cleanCount > 0 && items[i].misread) continue;
+      if (guardMisread && cleanCount > 0 && items[i].misread) {
+        const bool wrongLength = codePoints(items[i].simplified).size() != spellSyls.size();
+        const bool disabledFuzzy = itemMatch[i].disabledFuzzy > 0;
+        if (wrongLength || disabledFuzzy) continue;
+      }
       out.push_back(std::move(items[i]));
     }
     if (dump) {

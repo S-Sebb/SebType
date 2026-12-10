@@ -1349,11 +1349,20 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
   bool hasExactSingleWord = false;
   bool hasSlipSingleWord = false;
   float bestSingleWordScore = -std::numeric_limits<float>::infinity();
+  float bestExactSingleWordScore = -std::numeric_limits<float>::infinity();
+  const WordArc *bestExactSingleWordArc = nullptr;
   for (const auto &a : lattice1[start0]) {
     if (a.nextPos == n && !a.hasPassthrough) {
       fullArcs.push_back(&a);
-      if (a.exactFull) hasExactSingleWord = true;
-      bestSingleWordScore = std::max(bestSingleWordScore, a.unigram - kWordPenalty - a.extraCost + a.userBonus);
+      const float arcScore = a.unigram - kWordPenalty - a.extraCost + a.userBonus;
+      bestSingleWordScore = std::max(bestSingleWordScore, arcScore);
+      if (a.exactFull) {
+        hasExactSingleWord = true;
+        if (!bestExactSingleWordArc || arcScore > bestExactSingleWordScore) {
+          bestExactSingleWordScore = arcScore;
+          bestExactSingleWordArc = &a;
+        }
+      }
     }
   }
   if (pass2Won) {
@@ -1481,56 +1490,125 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       // of prefixes on page 1 (and surfacing up to 3 distinct-suffix 1+2 candidates at the front of Tier 3 for
       // chinese.cpp's LM reranker); 2-syllable phrases keep only the single best composed phrase.
       if (topSyls == 3) {
+        // Symmetric 1+2 vs 2+1 structural diversity with quality floor (#779):
+        // Enumerate both exact 1+2 (deduped by trailing 2-char word) and exact 2+1 (deduped by leading 2-char word),
+        // identify full[0]'s structure, and inject the structurally opposite pattern at slot 1 only when it sits
+        // within kOneTwoHeadFloor of full[0].score (falling back to full[1] otherwise).
+        constexpr float kOneTwoHeadFloor = 4.5f;
         std::unordered_map<std::string, DecodedCandidate> bestByWord2;
+        std::unordered_map<std::string, DecodedCandidate> bestByWord1;
+        auto bestStructScore = [&](const std::unordered_map<std::string, DecodedCandidate> &m,
+                                   const std::string &txt) {
+          float best = -std::numeric_limits<float>::infinity();
+          for (const auto &[_, c] : m) {
+            if (c.text == txt && c.score > best) best = c.score;
+          }
+          return best;
+        };
         for (const auto &a1 : lattice1[start0]) {
-          if (a1.sylCount != 1 || !a1.exactFull || a1.hasPassthrough || a1.nextPos >= n) continue;
-          for (const auto &a2 : lattice1[a1.nextPos]) {
-            if (a2.sylCount != 2 || !a2.exactFull || a2.hasPassthrough || a2.nextPos != n) continue;
-            float lm2 = a2.unigram - kBackoffPenalty;
-            if (a1.wordId != UINT32_MAX && a2.wordId != UINT32_MAX) {
-              if (auto bg = dict_->bigramLogProb(a1.wordId, a2.wordId)) lm2 = *bg;
+          if (!a1.exactFull || a1.hasPassthrough || a1.nextPos >= n) continue;
+          if (a1.sylCount == 1) {
+            for (const auto &a2 : lattice1[a1.nextPos]) {
+              if (a2.sylCount != 2 || !a2.exactFull || a2.hasPassthrough || a2.nextPos != n) continue;
+              float lm2 = a2.unigram - kBackoffPenalty;
+              if (a1.wordId != UINT32_MAX && a2.wordId != UINT32_MAX) {
+                if (auto bg = dict_->bigramLogProb(a1.wordId, a2.wordId)) lm2 = *bg;
+              }
+              const float sc = (a1.unigram - kWordPenalty - a1.extraCost + a1.userBonus) +
+                               (lm2 - kWordPenalty - a2.extraCost + a2.userBonus);
+              auto it = bestByWord2.find(a2.text);
+              if (it == bestByWord2.end() || sc > it->second.score) {
+                DecodedCandidate c;
+                c.text = a1.text + a2.text;
+                c.preedit = a1.preedit + " " + a2.preedit;
+                c.canonicalCode = a1.canonicalCode + " " + a2.canonicalCode;
+                c.rawEnd = n;
+                c.score = sc;
+                c.sentence = true;
+                c.exactFull = true;
+                bestByWord2[a2.text] = std::move(c);
+              }
             }
-            const float sc = (a1.unigram - kWordPenalty - a1.extraCost + a1.userBonus) +
-                             (lm2 - kWordPenalty - a2.extraCost + a2.userBonus);
-            auto it = bestByWord2.find(a2.text);
-            if (it == bestByWord2.end() || sc > it->second.score) {
-              DecodedCandidate c;
-              c.text = a1.text + a2.text;
-              c.preedit = a1.preedit + " " + a2.preedit;
-              c.canonicalCode = a1.canonicalCode + " " + a2.canonicalCode;
-              c.rawEnd = n;
-              c.score = sc;
-              c.sentence = true;
-              c.exactFull = true;
-              bestByWord2[a2.text] = std::move(c);
+          } else if (a1.sylCount == 2) {
+            for (const auto &a2 : lattice1[a1.nextPos]) {
+              if (a2.sylCount != 1 || !a2.exactFull || a2.hasPassthrough || a2.nextPos != n) continue;
+              float lm2 = a2.unigram - kBackoffPenalty;
+              if (a1.wordId != UINT32_MAX && a2.wordId != UINT32_MAX) {
+                if (auto bg = dict_->bigramLogProb(a1.wordId, a2.wordId)) lm2 = *bg;
+              }
+              const float sc = (a1.unigram - kWordPenalty - a1.extraCost + a1.userBonus) +
+                               (lm2 - kWordPenalty - a2.extraCost + a2.userBonus);
+              auto it = bestByWord1.find(a1.text);
+              if (it == bestByWord1.end() || sc > it->second.score) {
+                DecodedCandidate c;
+                c.text = a1.text + a2.text;
+                c.preedit = a1.preedit + " " + a2.preedit;
+                c.canonicalCode = a1.canonicalCode + " " + a2.canonicalCode;
+                c.rawEnd = n;
+                c.score = sc;
+                c.sentence = true;
+                c.exactFull = true;
+                bestByWord1[a1.text] = std::move(c);
+              }
             }
           }
         }
-        std::vector<DecodedCandidate> oneTwo;
-        oneTwo.reserve(bestByWord2.size());
-        for (auto &[_, c] : bestByWord2) oneTwo.push_back(std::move(c));
-        std::stable_sort(oneTwo.begin(), oneTwo.end(), [](const DecodedCandidate &a, const DecodedCandidate &b) {
-          return a.score != b.score ? a.score > b.score : a.text < b.text;
-        });
+        auto sortPool = [](std::unordered_map<std::string, DecodedCandidate> &m) {
+          std::vector<DecodedCandidate> v;
+          v.reserve(m.size());
+          for (auto &[_, c] : m) v.push_back(std::move(c));
+          std::stable_sort(v.begin(), v.end(), [](const DecodedCandidate &a, const DecodedCandidate &b) {
+            return a.score != b.score ? a.score > b.score : a.text < b.text;
+          });
+          return v;
+        };
+        const float topOneTwoSc = bestStructScore(bestByWord2, full[0].text);
+        const float topTwoOneSc = bestStructScore(bestByWord1, full[0].text);
+        const bool topIsOneTwo = std::isfinite(topOneTwoSc) && (!std::isfinite(topTwoOneSc) || topOneTwoSc >= topTwoOneSc);
+        std::vector<DecodedCandidate> oneTwo = sortPool(bestByWord2);
+        std::vector<DecodedCandidate> twoOne = sortPool(bestByWord1);
+        std::vector<DecodedCandidate> &opposite = topIsOneTwo ? twoOne : oneTwo;
 
         pushUnique(full[0]);
-        bool emittedOneTwoHead = false;
-        size_t oneTwoIdx = 0;
-        for (; oneTwoIdx < oneTwo.size(); ++oneTwoIdx) {
-          if (oneTwo[oneTwoIdx].text == full[0].text) continue;
-          pushUnique(oneTwo[oneTwoIdx]);
-          emittedOneTwoHead = true;
-          ++oneTwoIdx;
+        bool emittedOppositeHead = false;
+        size_t oppIdx = 0;
+        const float headFloor = full[0].score - kOneTwoHeadFloor;
+        for (; oppIdx < opposite.size(); ++oppIdx) {
+          if (opposite[oppIdx].text == full[0].text) continue;
+          if (opposite[oppIdx].score < headFloor) break;
+          pushUnique(opposite[oppIdx]);
+          emittedOppositeHead = true;
+          ++oppIdx;
           break;
         }
-        if (!emittedOneTwoHead && full.size() > 1) pushUnique(full[1]);
-        // Keep up to 2 more distinct-suffix 1+2 candidates within kOneTwoTailWindow at the front of Tier 3
-        // so chinese.cpp can score 1+2 alternatives alongside 2+1 without crowding page 1 prefixes.
-        if (!oneTwo.empty()) {
-          const float floorScore = oneTwo[0].score - kOneTwoTailWindow;
-          for (; oneTwoIdx < oneTwo.size() && deferredOneTwo.size() < 2; ++oneTwoIdx) {
-            if (oneTwo[oneTwoIdx].score < floorScore) break;
-            if (oneTwo[oneTwoIdx].text != full[0].text) deferredOneTwo.push_back(std::move(oneTwo[oneTwoIdx]));
+        if (!emittedOppositeHead && full.size() > 1) pushUnique(full[1]);
+        // Keep up to 2 more distinct-word candidates at the front of Tier 3 for chinese.cpp's 4-slot LM window:
+        // - When full[0] is 2+1 (the common case, e.g. 打下人), keep up to 2 more distinct-word 1+2 candidates
+        //   (e.g. 大下人, 大虾仁) within kOneTwoTailWindow of opposite[0].
+        // - When full[0] is already 1+2 (e.g. 大击退 on dajitui), keep 1 next distinct-word 1+2 (e.g. 大鸡腿)
+        //   and 1 next distinct-word 2+1 so both segmentation structures get 2 slots in the LM window.
+        if (topIsOneTwo) {
+          const float sameFloor = full[0].score - kOneTwoTailWindow;
+          for (const auto &c : oneTwo) {
+            if (c.text == full[0].text) continue;
+            if (c.score < sameFloor) break;
+            deferredOneTwo.push_back(c);
+            break;
+          }
+          if (emittedOppositeHead && !opposite.empty()) {
+            const float oppFloor = std::max(opposite[0].score - kOneTwoTailWindow,
+                                            full[0].score - (kOneTwoHeadFloor + kOneTwoTailWindow));
+            for (; oppIdx < opposite.size() && deferredOneTwo.size() < 2; ++oppIdx) {
+              if (opposite[oppIdx].score < oppFloor) break;
+              if (opposite[oppIdx].text != full[0].text) deferredOneTwo.push_back(std::move(opposite[oppIdx]));
+            }
+          }
+        } else if (emittedOppositeHead && !opposite.empty()) {
+          const float tailFloor =
+              std::max(opposite[0].score - kOneTwoTailWindow, full[0].score - (kOneTwoHeadFloor + kOneTwoTailWindow));
+          for (; oppIdx < opposite.size() && deferredOneTwo.size() < 2; ++oppIdx) {
+            if (opposite[oppIdx].score < tailFloor) break;
+            if (opposite[oppIdx].text != full[0].text) deferredOneTwo.push_back(std::move(opposite[oppIdx]));
           }
         }
       } else {
@@ -1556,15 +1634,12 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       // Emit up to kHeadFullMultiWords high-confidence real full-span words first, allowing at most 1
       // competitive composed sentence rather than cartesian character combos or fragmented Pass 1 garbage.
       // When fuzzy is off and an exact full-span dictionary word exists (e.g. 存款机, 自导), prefer the real
-      // dictionary word at slot 0 unless a composed sentence beats it by > kWordOverSyntheticMargin (#779).
-      if (hasExactSingleWord && fuzzyMask_ == 0 && !full.empty() && full[0].sentence &&
-          full[0].score < bestSingleWordScore + kWordOverSyntheticMargin) {
-        for (const WordArc *a : fullArcs) {
-          if (!a->exactFull) continue;
-          pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
-                      false, a->exactFull, a->edits > 0, false});
-          break;
-        }
+      // dictionary word at slot 0 unless a composed sentence beats that exact word's own score by > kWordOverSyntheticMargin (#779).
+      if (bestExactSingleWordArc && fuzzyMask_ == 0 && !full.empty() && full[0].sentence &&
+          full[0].score < bestExactSingleWordScore + kWordOverSyntheticMargin) {
+        const WordArc *a = bestExactSingleWordArc;
+        pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
+                    false, a->exactFull, a->edits > 0, false});
       }
       bool emittedSynthetic = false;
       for (const auto &c : full) {
@@ -1608,9 +1683,11 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
             const auto existing = std::ranges::find(out, exactCand.text, &DecodedCandidate::text);
             const size_t insertAt = std::min<size_t>(2, out.size());
             if (existing != out.end()) {
-              DecodedCandidate moved = std::move(*existing);
-              out.erase(existing);
-              out.insert(out.begin() + static_cast<ptrdiff_t>(std::min(insertAt, out.size())), std::move(moved));
+              if (static_cast<size_t>(existing - out.begin()) >= 3) {
+                DecodedCandidate moved = std::move(*existing);
+                out.erase(existing);
+                out.insert(out.begin() + static_cast<ptrdiff_t>(std::min(insertAt, out.size())), std::move(moved));
+              }
             } else {
               seen.insert(exactCand.text);
               out.insert(out.begin() + static_cast<ptrdiff_t>(insertAt), std::move(exactCand));

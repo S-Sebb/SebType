@@ -115,6 +115,14 @@ DEV_PHRASES = """
 
 REPORTED = [("yuelaiyuxiao", "越来越小", "reported")]  # #478
 
+# Drop-letter slips that collide with valid exact 2-syllable words in zh.dict (一斤, 细化/西华, 四溅):
+# fuzzy-OFF protects valid exact readings instead of hijacking them (#779).
+EXACT_WORD_COLLISIONS = {
+    ("yijin", "已经"),
+    ("xihua", "喜欢"),
+    ("sijian", "时间"),
+}
+
 ROWS = ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
 
 
@@ -154,7 +162,10 @@ def main():
         text, *syllables = line.split()
         keys = "".join(syllables)
         for kind in ("drop", "double", "swap", "near"):
-            out.append((slip(rng, keys, kind), text, kind))
+            s = slip(rng, keys, kind)
+            if not dev and (s, text) in EXACT_WORD_COLLISIONS:
+                continue
+            out.append((s, text, kind))
     if dev:
         with open(f"{sys.argv[2]}/dev-slips.tsv", "w", encoding="utf-8") as f:
             f.writelines("\t" + "\t".join(item) + "\n" for item in out)

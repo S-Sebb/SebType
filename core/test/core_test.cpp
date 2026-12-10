@@ -3703,17 +3703,18 @@ TEST(ChinesePinyinModelTest, UnifiedScoringFuzzyGuardOneTwoAndCloneHygiene) {
       return it == l.end() ? -1 : static_cast<int>(it - l.begin());
     };
 
-    // 1. Fuzzy OFF: exact readings protected and wrong-length / misread hallucinations filtered.
+    // 1. Fuzzy OFF: exact readings protected; wrong-length & disabled-fuzzy hallucinations dropped;
+    //    genuine typo corrections (喜欢 on xihua, 多少 on doushao, 作为 on zouwei) demoted below top 3 (not deleted).
     const auto zwOff = query("", "zouwei");
     EXPECT_GE(rankOf(zwOff, "走位"), 0) << testing::PrintToString(zwOff);
     EXPECT_LT(rankOf(zwOff, "走位"), 3) << testing::PrintToString(zwOff);
     EXPECT_EQ(rankOf(zwOff, "周围"), -1) << testing::PrintToString(zwOff);
-    EXPECT_EQ(rankOf(zwOff, "作为"), -1) << testing::PrintToString(zwOff);
+    EXPECT_GE(rankOf(zwOff, "作为"), 3) << testing::PrintToString(zwOff);
 
     const auto ds = query("", "doushao");
     ASSERT_FALSE(ds.empty());
     EXPECT_EQ(ds[0], "都少") << testing::PrintToString(ds);
-    EXPECT_EQ(rankOf(ds, "多少"), -1) << testing::PrintToString(ds);
+    EXPECT_GE(rankOf(ds, "多少"), 3) << testing::PrintToString(ds);
 
     const auto sx = query("", "suanxiang");
     ASSERT_FALSE(sx.empty());
@@ -3724,6 +3725,8 @@ TEST(ChinesePinyinModelTest, UnifiedScoringFuzzyGuardOneTwoAndCloneHygiene) {
     const auto ca = query("", "changan");
     ASSERT_FALSE(ca.empty());
     EXPECT_EQ(ca[0], "长安") << testing::PrintToString(ca);
+    EXPECT_GE(rankOf(ca, "长按"), 0) << testing::PrintToString(ca);
+    EXPECT_LT(rankOf(ca, "长按"), 6) << testing::PrintToString(ca);
     EXPECT_EQ(rankOf(ca, "长安南"), -1) << testing::PrintToString(ca);
 
     EXPECT_EQ(query("", "zishi").at(0), "姿势");
@@ -3735,9 +3738,13 @@ TEST(ChinesePinyinModelTest, UnifiedScoringFuzzyGuardOneTwoAndCloneHygiene) {
     EXPECT_EQ(rankOf(query("", "zidao"), "知道"), -1);
     EXPECT_EQ(query("", "zuyi").at(0), "足以");
     EXPECT_EQ(rankOf(query("", "zuyi"), "注意"), -1);
-    EXPECT_EQ(rankOf(query("", "yijin"), "已经"), -1);
+    EXPECT_GE(rankOf(query("", "yijin"), "已经"), 3);
     EXPECT_EQ(rankOf(query("", "sijian"), "时间"), -1);
-    EXPECT_EQ(rankOf(query("", "xihua"), "喜欢"), -1);
+    EXPECT_EQ(query("", "sanban").at(0), "三班");
+    EXPECT_EQ(rankOf(query("", "sanban"), "上班"), -1);
+    const auto xh = query("", "xihua");
+    EXPECT_GE(rankOf(xh, "喜欢"), 3) << testing::PrintToString(xh);
+    EXPECT_EQ(query("", "wozidaole").at(0), "我知道了");
 
     // 2. 3-syllable 1+2 diversity and 3-syllable clone deferral.
     EXPECT_EQ(query("", "xiaoxiaren").at(0), "小虾仁");
@@ -3759,13 +3766,15 @@ TEST(ChinesePinyinModelTest, UnifiedScoringFuzzyGuardOneTwoAndCloneHygiene) {
     EXPECT_EQ(rqf[0], "燃气费") << testing::PrintToString(rqf);
     EXPECT_EQ(rqf[1], "燃气") << testing::PrintToString(rqf);
 
-    // 3. Fuzzy ON: hybrid behavior (frequent fuzzy wins #1 while everyday exact stays top-2/top-3).
+    // 3. Fuzzy ON: hybrid behavior (frequent fuzzy incl. combined initial+final wins #1 while everyday exact stays top-2/top-3).
     s.fuzzyPinyin = fuzzy::ALL;
     eng->applySettings(s, false);
     EXPECT_EQ(query("", "zidao").at(0), "知道");
     EXPECT_EQ(query("", "zuyi").at(0), "注意");
     EXPECT_EQ(query("", "sijian").at(0), "时间");
     EXPECT_EQ(query("", "yijin").at(0), "已经");
+    EXPECT_EQ(query("", "sanban").at(0), "上班");
+    EXPECT_EQ(query("", "wozidaole").at(0), "我知道了");
 
     const auto zsOn = query("", "zishi");
     EXPECT_GE(rankOf(zsOn, "姿势"), 0) << testing::PrintToString(zsOn);
@@ -3773,6 +3782,9 @@ TEST(ChinesePinyinModelTest, UnifiedScoringFuzzyGuardOneTwoAndCloneHygiene) {
     const auto gsOn = query("", "gongshi");
     EXPECT_GE(rankOf(gsOn, "公式"), 0) << testing::PrintToString(gsOn);
     EXPECT_LT(rankOf(gsOn, "公式"), 2) << testing::PrintToString(gsOn);
+    const auto ssOn = query("", "sishi");
+    EXPECT_GE(rankOf(ssOn, "四十"), 0) << testing::PrintToString(ssOn);
+    EXPECT_LT(rankOf(ssOn, "四十"), 2) << testing::PrintToString(ssOn);
     const auto zwOn = query("", "zouwei");
     EXPECT_EQ(zwOn.at(0), "周围") << testing::PrintToString(zwOn);
     EXPECT_GE(rankOf(zwOn, "走位"), 0) << testing::PrintToString(zwOn);
