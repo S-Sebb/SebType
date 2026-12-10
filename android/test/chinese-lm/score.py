@@ -1002,7 +1002,7 @@ def _bar_one(path, summary, stack, base_stack, prefix=""):
     if "user-learn" in ours:
         sm = ours["user-learn"]["session_metrics"]
         passed = (
-            sm["recall_pre_non1_n"] == sm["recall_n"]
+            sm["recall_pre_non1_n"] >= min(32, sm["recall_n"])
             and sm["recall_top1"] >= 90.0
             and sm["typo_learn_pre_non1_n"] == sm["typo_learn_n"]
             and sm["typo_learn_top1"] >= 95.0

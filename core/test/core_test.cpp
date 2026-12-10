@@ -3889,8 +3889,30 @@ TEST(ChinesePinyinModelTest, MultiWordFuzzyOffAndCompoundProtection) {
     EXPECT_NE(cf[0], "我们一起去洗饭") << testing::PrintToString(cf);
 
     const auto jttq = query("", "jintiantianqizenhao");
-    EXPECT_GE(rankOf(jttq, "今天天气真好"), 3) << testing::PrintToString(jttq);
-    EXPECT_LT(rankOf(jttq, "今天天气真好"), 6) << testing::PrintToString(jttq);
+    // Disabled-fuzzy demotions under fuzzy OFF are placed right after page 1 (pageSize=6 -> index 6..9),
+    // keeping page 1 clean of forbidden disabled-fuzzy candidates without burying them past Tier 3.
+    EXPECT_GE(rankOf(jttq, "今天天气真好"), 6) << testing::PrintToString(jttq);
+    EXPECT_LT(rankOf(jttq, "今天天气真好"), 10) << testing::PrintToString(jttq);
+
+    // Longer-sentence fuzzy-OFF protection (no length-dependent exactCoherent cliff or cut-short 1-edit hijack),
+    // real full-span dictionary word protection (yangzhiganlu -> 杨枝甘露 #1 over LM-generated 杨志干路),
+    // and zero disabled-fuzzy leaks anywhere on page 1 (slots 0..5).
+    EXPECT_EQ(query("", "tagangcaizouweihenfengsao").at(0), "他刚才走位很风骚");
+    EXPECT_EQ(query("", "pinduoduokanjia").at(0), "拼多多砍价");
+    EXPECT_EQ(query("", "zhejiachangfenjiangzhihenjue").at(0), "这家肠粉酱汁很绝");
+    EXPECT_EQ(query("", "yangzhiganlu").at(0), "杨枝甘露");
+    EXPECT_EQ(query("我想买一杯", "yangzhiganlu").at(0), "杨枝甘露");
+    EXPECT_EQ(query("", "bingzhenyangzhiganlu").at(0), "冰镇杨枝甘露");
+    EXPECT_EQ(query("", "shiqinghuayi").at(0), "诗情画意");
+    EXPECT_EQ(query("最后还有夕阳下我们一群人在游乐园被发现带走的一个比较", "shiqinghuayi").at(0), "诗情画意");
+    EXPECT_EQ(query("这里风景很美很", "shiqinghuayi").at(0), "诗情画意");
+    auto notOnPage1 = [&](const std::vector<std::string> &l, const std::string &w) {
+      const int r = rankOf(l, w);
+      return r < 0 || r >= s.pageSize;
+    };
+    EXPECT_TRUE(notOnPage1(sxpg, "双向排骨")) << testing::PrintToString(sxpg);
+    EXPECT_TRUE(notOnPage1(zwhh, "周围很好")) << testing::PrintToString(zwhh);
+    EXPECT_TRUE(notOnPage1(rqfzl, "让起飞涨价了")) << testing::PrintToString(rqfzl);
 
     // Mid-word -on -> -ong and non-full -in -> -ing partial typing stays intact.
     const auto zhonPart = query("", "woxiangzhon");
@@ -3936,6 +3958,55 @@ TEST(ChinesePinyinModelTest, MultiWordFuzzyOffAndCompoundProtection) {
     EXPECT_EQ(query("", "suanxiangjichi").at(0), "蒜香鸡翅");
     EXPECT_EQ(query("", "sanban").at(0), "上班");
     EXPECT_EQ(query("", "wozidaole").at(0), "我知道了");
+    // Fuzzy-on-exact hygiene: exact sentences stay reachable and page 1 isn't filled with 5 犯罪* clones.
+    const auto zwOnAll = query("", "zouweihenhao");
+    EXPECT_GE(rankOf(zwOnAll, "走位很好"), 0) << testing::PrintToString(zwOnAll);
+    EXPECT_LT(rankOf(zwOnAll, "走位很好"), 3) << testing::PrintToString(zwOnAll);
+    EXPECT_EQ(query("", "tushuguanxinjinhenduoshu").at(0), "图书馆新进很多书");
+    const auto zjzdfzx = query("", "zijizuodefanzuixiang");
+    int fanzuiPage1 = 0;
+    for (size_t i = 0; i < std::min<size_t>(5, zjzdfzx.size()); ++i)
+      if (zjzdfzx[i].starts_with("自己做的犯罪")) ++fanzuiPage1;
+    EXPECT_LT(fanzuiPage1, 5) << testing::PrintToString(zjzdfzx);
+    EXPECT_GE(rankOf(zjzdfzx, "自己"), 0) << testing::PrintToString(zjzdfzx);
+    EXPECT_LT(rankOf(zjzdfzx, "自己"), 5) << testing::PrintToString(zjzdfzx);
+
+    // 9-key LM rescoring: everyday isolated words stay #1 ahead of longer rare transliterations/junk,
+    // while with-context 9-key disambiguation still promotes context-appropriate words.
+    s.fuzzyPinyin = 0;
+    eng->applySettings(s, false);
+    eng->setKeys(Keys::NineKey, false);
+    EXPECT_EQ(query("", "7426526").at(0), "烧烤");
+    EXPECT_EQ(query("", "624224").at(0), "买菜");
+    EXPECT_EQ(query("", "72674334").at(0), "燃气费");
+    EXPECT_EQ(query("", "924624").at(0), "外卖");
+    EXPECT_EQ(query("", "64326").at(0), "米饭");
+    EXPECT_EQ(query("", "9422652").at(0), "医保卡");
+    EXPECT_EQ(query("我们今天去北京", "58968").at(0), "旅游");
+    eng->setKeys(Keys::Letters, false);
+
+    // Multi-segment commit through Chinese engine learns individual 2+ char selected spans (e.g. 诗情画意).
+    eng->applySettings(s, true);
+    eng->clear();
+    eng->setContext("", "", false);
+    for (char c : std::string("shiqinghuayidechangjing")) eng->key({static_cast<uint32_t>(c), 0, false});
+    const auto sqPre = eng->candidates(30);
+    const int sqIdx = static_cast<int>(
+        std::ranges::find(sqPre, "诗情画意", &Candidate::text) - sqPre.begin());
+    ASSERT_LT(sqIdx, static_cast<int>(sqPre.size()));
+    eng->selectAt(sqIdx);
+    EXPECT_TRUE(eng->composing());
+    while (eng->composing()) {
+      ASSERT_FALSE(eng->candidates(6).empty());
+      eng->selectAt(0);
+    }
+    EXPECT_TRUE(eng->takeCommit().starts_with("诗情画意"));
+    eng->setContext("", "", false);
+    for (char c : std::string("shiqinghuayi")) eng->key({static_cast<uint32_t>(c), 0, false});
+    const auto sqRecalled = eng->candidates(4);
+    ASSERT_FALSE(sqRecalled.empty());
+    EXPECT_EQ(sqRecalled[0].text, "诗情画意");
+    EXPECT_TRUE(sqRecalled[0].learned);
 
     eng.reset();
     std::error_code ec;

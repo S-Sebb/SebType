@@ -35,7 +35,7 @@ constexpr int kBeamWidth = 12;
 constexpr int kMaxWordSyls = 8;
 constexpr int kMaxSinglePostings = 12;
 constexpr int kMaxMultiPostings = 8;
-constexpr int kMaxFullBest = 16;
+constexpr int kMaxFullBest = 24;
 constexpr int kMaxNineKeyFullBest = 10;
 constexpr size_t kHeadFullMultiWords = 6;
 constexpr size_t kHeadAlignedPrefixes = 8;
@@ -696,7 +696,10 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
             const size_t keep = nextDepth == 1 ? kMaxSinglePostings : kMaxMultiPostings;
             const std::string_view rawSpan = input.substr(sa.start, sa.end - sa.start);
             const std::string pre = f.preedit.empty() ? std::string(rawSpan) : (f.preedit + " " + std::string(rawSpan));
-            const float partialExtra = (nextDepth == 1 && startPos > start0 && rawSpan.size() == 1) ? 5.0f : 0.0f;
+            const float partialExtra =
+                (nextDepth == 1 && startPos > start0 && rawSpan.size() == 1)
+                    ? 5.0f
+                    : (startPos > start0 && rawSpan.size() == 1 && insideExactSyl[sa.start] ? 4.5f : 0.0f);
             for (size_t i = 0; i < hits.size() && i < keep; ++i) {
               const std::string_view sylTxt = dict_->syllableText(hits[i].sylId);
               const std::string code = f.code.empty() ? std::string(sylTxt) : (f.code + " " + std::string(sylTxt));
@@ -1160,6 +1163,11 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
       }
       prevWordId = a.wordId;
       prevSylCount = a.sylCount;
+      if (it == revArcs.rbegin()) {
+        cand.firstWordBytes = static_cast<uint8_t>(std::min<size_t>(a.text.size(), 255));
+        cand.firstWordSyls = a.sylCount;
+      }
+      cand.lastWordBytes = static_cast<uint8_t>(std::min<size_t>(a.text.size(), 255));
       cand.text += a.text;
       if (!cand.preedit.empty()) cand.preedit += (prevSep ? '\'' : ' ');
       cand.preedit += a.preedit;
@@ -1178,9 +1186,11 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
   std::unordered_set<std::string> seenTexts;
 
   // 1. Reconstruct top direct forward Viterbi paths in O(N) without any expansion budget limit so even
-  //    very long compositions (100+ syllables) ALWAYS produce guaranteed full-span candidates (#563).
-  for (size_t i = 0; i < dp[n].size() && static_cast<int>(results.size()) < kBest; ++i) {
-    if (requireEdit && dp[n][i].edits == 0) continue;
+  //    very long compositions (100+ syllables) ALWAYS produce guaranteed full-span candidates (#563),
+  //    reserving tail slots beyond forwardCap for backward A* when kBest > forwardCap.
+  const int forwardCap = std::min(kBest, 16);
+  auto reconstructDirect = [&](size_t i) {
+    if (requireEdit && dp[n][i].edits == 0) return;
     std::vector<std::pair<int, int>> rev;
     int pos = static_cast<int>(n);
     int si = static_cast<int>(i);
@@ -1198,9 +1208,11 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
       DecodedCandidate cand = buildCandidate(rev, dp[n][i].score);
       if (seenTexts.insert(cand.text).second) results.push_back(std::move(cand));
     }
-  }
+  };
+  for (size_t i = 0; i < dp[n].size() && static_cast<int>(results.size()) < forwardCap; ++i) reconstructDirect(i);
 
-  // 2. Bounded backward A* N-Best search for additional diverse alternatives (budget scaled with input length)
+  // 2. Bounded backward A* N-Best search for true global N-best paths (recovering alternative earlier-span
+  //    words like 长按/新进/指示/自导 that forward Viterbi collapsed under a higher-scoring prefix).
   if (static_cast<int>(results.size()) < kBest) {
     struct BackNode {
       float fScore;
@@ -1215,13 +1227,19 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
 
     std::priority_queue<BackNode> pq;
     uint64_t nextOrder = 0;
-    const size_t seedCount = std::min<size_t>(dp[n].size(), static_cast<size_t>(kBest * 4));
-    for (size_t i = 0; i < seedCount; ++i) {
-      pq.push({dp[n][i].score, 0.0f, static_cast<int>(n), static_cast<int>(i), 0, nextOrder++, {}});
+    std::unordered_set<uint64_t> seededTermArcs;
+    const size_t maxSeeds = static_cast<size_t>(std::max(kBest * 2, 32));
+    for (size_t i = 0; i < dp[n].size() && seededTermArcs.size() < maxSeeds; ++i) {
+      const State &st = dp[n][i];
+      if (st.prevPos < 0 || st.arcIdx < 0) continue;
+      const uint64_t key =
+          (static_cast<uint64_t>(static_cast<uint32_t>(st.prevPos)) << 32) | static_cast<uint32_t>(st.arcIdx);
+      if (!seededTermArcs.insert(key).second) continue;
+      pq.push({st.score, 0.0f, static_cast<int>(n), static_cast<int>(i), 0, nextOrder++, {}});
     }
 
     int expansions = 0;
-    const int maxExpansions = std::max(256, static_cast<int>(n) * 8);
+    const int maxExpansions = std::clamp(static_cast<int>(n) * 16, 256, 1024);
 
     while (!pq.empty() && static_cast<int>(results.size()) < kBest && expansions < maxExpansions) {
       BackNode cur = std::move(const_cast<BackNode &>(pq.top()));
@@ -1250,10 +1268,11 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
         rev.emplace_back(st.prevPos, st.arcIdx);
         pq.push({newF, newSuffix, st.prevPos, psi, static_cast<uint8_t>(cur.suffixEdits + a.edits), nextOrder++,
                  std::move(rev)});
-        if (psi >= 2 && cur.revArcs.size() >= 2) break;
       }
     }
   }
+  // Backfill remaining slots from direct forward Viterbi paths if backward A* hit its expansion cap early.
+  for (size_t i = 0; i < dp[n].size() && static_cast<int>(results.size()) < kBest; ++i) reconstructDirect(i);
 
   std::stable_sort(results.begin(), results.end(),
                    [](const DecodedCandidate &a, const DecodedCandidate &b) { return a.score > b.score; });
@@ -1641,6 +1660,14 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
         size_t sentEmitted = 0;
         bool emittedBackedOffTailChar = false;
         std::unordered_set<uint32_t> seenSinglePrevTailWords;
+        std::unordered_map<std::string, int> seenPrefixNoLastChar;
+        auto prefixNoLastChar = [](const DecodedCandidate &c) -> std::string {
+          if (c.lastWordBytes == 0 || c.lastWordBytes >= c.text.size()) return {};
+          // Only collapse candidates differing solely in a single-character trailing word,
+          // preserving distinct multi-character trailing words.
+          if (c.lastWordBytes > 4) return {};
+          return c.text.substr(0, c.text.size() - c.lastWordBytes);
+        };
         std::vector<DecodedCandidate> deferredDupTail;
         std::vector<DecodedCandidate> deferredWeakBackoff;
         for (size_t i = 0; i < full.size(); ++i) {
@@ -1658,9 +1685,9 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
               deferredWeakBackoff.push_back(full[i]);
               continue;
             }
-            // Cap sentences ending in a backed-off single character (e.g. 打下+人, 大侠+人, 大夏+人, 打下+任)
-            // to 1 in the 4-slot LM head, and dedup 1-char + <2+-char word> endings (大+吓人, 达+吓人, 打+吓人)
-            // by trailing word so structurally distinct endings (大+虾仁) reach the LM scoring window.
+            // Cap sentences ending in a backed-off / weak-bigram single character to 1 in the 4-slot LM head,
+            // dedup 1-char + <2+-char word> endings by trailing word, and cap 1-char tail-only clones
+            // to 2 so distinct earlier-span words reach the LM window.
             if (headSent > 1 && full[i].backedOffTailCharId != UINT32_MAX) {
               if (emittedBackedOffTailChar) {
                 deferredDupTail.push_back(full[i]);
@@ -1672,6 +1699,15 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
               deferredDupTail.push_back(full[i]);
               continue;
             }
+            if (headSent > 1) {
+              if (const std::string pfx = prefixNoLastChar(full[i]); !pfx.empty()) {
+                if (seenPrefixNoLastChar[pfx] >= 2) {
+                  deferredDupTail.push_back(full[i]);
+                  continue;
+                }
+                ++seenPrefixNoLastChar[pfx];
+              }
+            }
             ++sentEmitted;
           }
           pushUnique(full[i]);
@@ -1682,15 +1718,59 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
           pushUnique(deferredDupTail[dupIdx++]);
           ++sentEmitted;
         }
-        // When fuzzy pinyin is ON on a 4+ syllable pure sentence, ensure the best exact-reading sentence(s)
-        // stay inside the top-headSent LM window so fuzzy homophones (e.g. 双向*) cannot lock them out.
+        // If all 4 head slots share the exact same prefix-without-last-word (or, on 4-syllable phrases, the exact
+        // same leading 2+-char word), swap only slot 3 with the best candidate having a distinct leading/prefix word
+        // within a tight score window so genuinely distinct homophones reach chinese.gguf without disturbing slots 0..2.
+        if (headSent >= 4 && out.size() >= 4) {
+          auto pfxNoLast = [](const DecodedCandidate &c) -> std::string_view {
+            if (c.lastWordBytes == 0 || c.lastWordBytes >= c.text.size()) return {};
+            return std::string_view(c.text).substr(0, c.text.size() - c.lastWordBytes);
+          };
+          auto leadWord = [](const DecodedCandidate &c) -> std::string_view {
+            if (c.firstWordSyls < 2 || c.firstWordBytes == 0 || c.firstWordBytes >= c.text.size()) return {};
+            return std::string_view(c.text).substr(0, c.firstWordBytes);
+          };
+          const std::string_view p0 = pfxNoLast(out[0]);
+          const std::string_view lw0 = (topSyls == 4) ? leadWord(out[0]) : std::string_view{};
+          const bool allSamePrefix =
+              !p0.empty() && pfxNoLast(out[1]) == p0 && pfxNoLast(out[2]) == p0 && pfxNoLast(out[3]) == p0;
+          const bool allSameLead =
+              !lw0.empty() && out[1].text.starts_with(lw0) && out[2].text.starts_with(lw0) &&
+              out[3].text.starts_with(lw0);
+          if (allSamePrefix || allSameLead) {
+            constexpr float kDistinctPrefixGap = 8.5f;
+            for (const auto &c : full) {
+              if (!c.sentence || seen.contains(c.text)) continue;
+              if (c.score < full[0].score - kDistinctPrefixGap) break;
+              const bool distinct = allSameLead ? !c.text.starts_with(lw0)
+                                                : (!pfxNoLast(c).empty() && pfxNoLast(c) != p0);
+              if (distinct) {
+                deferredSent.push_back(std::move(out[3]));
+                seen.erase(deferredSent.back().text);
+                out[3] = c;
+                seen.insert(out[3].text);
+                break;
+              }
+            }
+          }
+        }
+        // When fuzzy pinyin is ON on a 4+ syllable pure sentence, ensure up to 2 diverse exact-reading sentences
+        // stay inside the top-headSent LM window so fuzzy near-duplicate clones cannot lock them out.
         if (fuzzyMask_ != 0 && headSent > 1 && !out.empty()) {
           const size_t headCheck = std::min(out.size(), headSent);
-          const bool hasExactHead = std::any_of(out.begin(), out.begin() + static_cast<ptrdiff_t>(headCheck),
-                                                [](const DecodedCandidate &c) { return c.exactFull; });
-          if (!hasExactHead) {
+          size_t exactCount = 0;
+          std::unordered_set<std::string> exactSeenPrefix;
+          for (size_t hi = 0; hi < headCheck; ++hi) {
+            if (out[hi].exactFull) {
+              ++exactCount;
+              if (auto pfx = prefixNoLastChar(out[hi]); !pfx.empty()) exactSeenPrefix.insert(std::move(pfx));
+            }
+          }
+          const size_t targetExact = std::min<size_t>(2, headSent - 1);
+          if (exactCount < targetExact) {
+            const size_t need = targetExact - exactCount;
             std::vector<DecodedCandidate> exactCands;
-            std::vector<DecodedCandidate> exTailCharFallback;
+            std::vector<DecodedCandidate> exFallback;
             std::unordered_set<uint32_t> exSingleTail;
             auto pickExactFrom = [&](const std::vector<DecodedCandidate> &src) {
               for (const auto &c : src) {
@@ -1698,18 +1778,23 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
                 if (std::ranges::any_of(exactCands, [&](const DecodedCandidate &e) { return e.text == c.text; }))
                   continue;
                 if (c.backedOffTailCharId != UINT32_MAX) {
-                  if (exTailCharFallback.empty()) exTailCharFallback.push_back(c);
+                  if (exFallback.size() < need) exFallback.push_back(c);
                   continue;
                 }
                 if (c.singlePrevTailWordId != UINT32_MAX && !exSingleTail.insert(c.singlePrevTailWordId).second) {
                   continue;
                 }
+                const std::string pfx = prefixNoLastChar(c);
+                if (!pfx.empty() && !exactSeenPrefix.insert(pfx).second) {
+                  if (exFallback.size() < need) exFallback.push_back(c);
+                  continue;
+                }
                 exactCands.push_back(c);
-                if (exactCands.size() >= 2) break;
+                if (exactCands.size() >= need) break;
               }
             };
             pickExactFrom(full);
-            if (exactCands.size() < 2) {
+            if (exactCands.size() < need) {
               std::vector<std::vector<WordArc>> exactLat(lattice1.size());
               for (size_t p = 0; p < lattice1.size(); ++p) {
                 for (const auto &a : lattice1[p]) {
@@ -1719,21 +1804,23 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
               auto exactFull = runViterbiNBest(activeInput, exactLat, kMaxFullBest, 0, false);
               pickExactFrom(exactFull);
             }
-            if (exactCands.size() < 2 && !exTailCharFallback.empty() &&
-                std::ranges::none_of(exactCands,
-                                     [&](const DecodedCandidate &e) { return e.text == exTailCharFallback[0].text; })) {
-              exactCands.push_back(std::move(exTailCharFallback[0]));
+            for (auto &fb : exFallback) {
+              if (exactCands.size() >= need) break;
+              if (std::ranges::none_of(exactCands, [&](const DecodedCandidate &e) { return e.text == fb.text; }))
+                exactCands.push_back(std::move(fb));
             }
-            const size_t baseSlot = headSent >= exactCands.size() ? headSent - exactCands.size() : 0;
-            for (size_t ei = 0; ei < exactCands.size(); ++ei) {
-              const size_t slot = baseSlot + ei;
-              if (out.size() > slot) {
-                deferredSent.push_back(std::move(out[slot]));
+            // Replace non-exact slots from the tail of out[1..headCheck-1] (never displacing out[0] or exact items).
+            size_t ei = 0;
+            while (ei < exactCands.size() && out.size() < headSent) {
+              pushUnique(std::move(exactCands[ei++]));
+            }
+            for (size_t slot = headCheck; ei < exactCands.size() && slot > 1; --slot) {
+              const size_t idx = slot - 1;
+              if (idx < out.size() && !out[idx].exactFull) {
+                deferredSent.push_back(std::move(out[idx]));
                 seen.erase(deferredSent.back().text);
-                out[slot] = std::move(exactCands[ei]);
-                seen.insert(out[slot].text);
-              } else {
-                pushUnique(std::move(exactCands[ei]));
+                out[idx] = std::move(exactCands[ei++]);
+                seen.insert(out[idx].text);
               }
             }
           }

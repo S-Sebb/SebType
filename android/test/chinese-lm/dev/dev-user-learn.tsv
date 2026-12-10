@@ -37,9 +37,9 @@
 	xiabanla	下班啦	s=17;action=commit_top1
 	xiaban	下班	s=17;action=verify_typo_learn
 	xiaban	下班	s=17;action=verify_antipoison;no_hijack=下班来
-	xihuam	喜欢	s=18;action=commit_top1
-	xihuan	喜欢	s=18;action=verify_typo_learn
-	xihuan	喜欢	s=18;action=verify_antipoison;no_hijack=西华门
+	shijiam	时间	s=18;action=commit_top1
+	shijian	时间	s=18;action=verify_typo_learn
+	shijian	时间	s=18;action=verify_antipoison;no_hijack=是假冒
 	chendazhuang	陈大壮	s=19;action=commit
 	chendazhuang	陈大壮	s=19;action=verify_recall
 	chendazhuang	陈大壮	s=19;action=forget

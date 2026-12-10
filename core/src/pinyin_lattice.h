@@ -28,6 +28,9 @@ struct DecodedCandidate {
   bool hasSingleCharBackoff = false; // used a backed-off 1-char -> 1-char transition
   uint32_t backedOffTailCharId = UINT32_MAX; // final 1-char wordId if preceded by a backoff transition
   uint32_t singlePrevTailWordId = UINT32_MAX; // final 2+-char wordId if preceded by a 1-char word
+  uint8_t firstWordBytes = 0;  // UTF-8 byte length of leading lattice arc's text
+  uint8_t lastWordBytes = 0;   // UTF-8 byte length of trailing lattice arc's text
+  uint8_t firstWordSyls = 0;   // syllable count of leading lattice arc
 };
 
 // A 9-key syllable or prefix locked via the syllable-prefix sidebar (#739).

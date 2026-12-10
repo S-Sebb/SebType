@@ -154,6 +154,7 @@ def main():
             "three-syl",
             "fuzzy-on-exact",
             "ninekey-chat",
+            "user-learn",
         ):
             df = dev_dir / f"dev-{entry['file']}"
             if not df.is_file():

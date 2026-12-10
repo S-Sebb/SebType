@@ -3120,6 +3120,26 @@ TEST(PinyinLatticeTest, SingleCharBackoffDoesNotBeatRealMultiCharCompounds) {
     ASSERT_FALSE(dxrLearned.empty());
     EXPECT_EQ(dxrLearned[0].text, "蒜香大虾仁");
 
+    // Multi-word LM-head diversity on real zh.dict:
+    // - changanfuzhi must not fill all 4 head slots with identical 长安* tail clones.
+    // - yangzhiganlu keeps real 4-char dictionary word 杨枝甘露 at #1.
+    // - backward A* + tail-char diversity surfaces 图书馆新进很多书 inside the top-4 LM window.
+    auto cafz = realLat.decode("changanfuzhi", nullptr, 6, false);
+    ASSERT_GE(cafz.size(), 4u);
+    int changanHead = 0;
+    for (size_t i = 0; i < 4; ++i)
+      if (cafz[i].text.starts_with("长安")) ++changanHead;
+    EXPECT_LT(changanHead, 4);
+
+    auto yzgl = realLat.decode("yangzhiganlu", nullptr, 6, false);
+    ASSERT_FALSE(yzgl.empty());
+    EXPECT_EQ(yzgl[0].text, "杨枝甘露");
+
+    auto tsg = realLat.decode("tushuguanxinjinhenduoshu", nullptr, 6, false);
+    ASSERT_GE(tsg.size(), 4u);
+    EXPECT_TRUE(std::any_of(tsg.begin(), tsg.begin() + 4,
+                            [](const DecodedCandidate &c) { return c.text == "图书馆新进很多书"; }));
+
     // Retired from variants:ue benchmark (100% deterministic dict alias): verify lue/nue -> lve/nve on real zh.dict.
     auto zl = realLat.decode("zhanlue", nullptr, 6, false);
     ASSERT_FALSE(zl.empty());
@@ -3127,5 +3147,125 @@ TEST(PinyinLatticeTest, SingleCharBackoffDoesNotBeatRealMultiCharCompounds) {
     auto nd = realLat.decode("nuedai", nullptr, 6, false);
     ASSERT_FALSE(nd.empty());
     EXPECT_EQ(nd[0].text, "虐待");
+
+    // Multi-segment commit on real zh.dict learns explicitly-selected 2+ char spans (e.g. 诗情画意) standalone.
+    TempDir learnTmp("multiseg-real");
+    auto realEng = makePinyin({std::string(dictPath), 0, 0, learnTmp.str(), false});
+    ASSERT_TRUE(realEng->available());
+    Settings rs;
+    realEng->applySettings(rs, true);
+    typeStr(*realEng, "shiqinghuayidechangjing");
+    const auto pre = realEng->candidates(30);
+    int sqhyIdx = -1;
+    for (int i = 0; i < static_cast<int>(pre.size()); ++i) {
+      if (pre[i].text == "诗情画意") {
+        sqhyIdx = i;
+        break;
+      }
+    }
+    ASSERT_GE(sqhyIdx, 0);
+    realEng->selectAt(sqhyIdx);
+    EXPECT_TRUE(realEng->composing());
+    while (realEng->composing()) realEng->selectAt(0);
+    EXPECT_TRUE(realEng->takeCommit().starts_with("诗情画意"));
+
+    const auto recalled = realEng->tryTyping("shiqinghuayi", 6, Field::Text);
+    ASSERT_FALSE(recalled.empty());
+    EXPECT_EQ(recalled[0].text, "诗情画意");
+    EXPECT_TRUE(recalled[0].learned);
   }
+}
+
+TEST(PinyinEngineTest, MultiSegmentCommitLearnsMultiCharSpansSkipsSingleChar) {
+  TempDir tmp("multiseg");
+  MiniDictBuilder db;
+  db.addWord("诗情画意", {"shi", "qing", "hua", "yi"}, -14.0f);
+  db.addWord("事情", {"shi", "qing"}, -8.0f);
+  db.addWord("华裔", {"hua", "yi"}, -9.0f);
+  db.addChar("的", {"de"}, -5.0f);
+  db.addChar("得", {"de"}, -6.0f);
+  db.addWord("场景", {"chang", "jing"}, -10.0f);
+  db.addWord("长景", {"chang", "jing"}, -11.0f);
+  const std::string dictPath = writeDictFile(tmp.path, db.build());
+  auto engine = makePinyin({dictPath, 0, 0, tmp.str(), false});
+  ASSERT_TRUE(engine->available());
+  Settings s;
+  engine->applySettings(s, true);
+
+  typeStr(*engine, "shiqinghuayidechangjing");
+  auto findIdx = [&](std::string_view want) {
+    const auto list = engine->candidates(20);
+    for (int i = 0; i < static_cast<int>(list.size()); ++i) {
+      if (list[i].text == want) return i;
+    }
+    return -1;
+  };
+  const int p1 = findIdx("诗情画意");
+  ASSERT_GE(p1, 0);
+  engine->selectAt(p1);
+  ASSERT_TRUE(engine->composing());
+
+  // Pick 1-char "得" (not #1) and 2-char "长景" (not #1) to finish.
+  const int p2 = findIdx("得");
+  ASSERT_GE(p2, 0);
+  engine->selectAt(p2);
+  ASSERT_TRUE(engine->composing());
+
+  const int p3 = findIdx("长景");
+  ASSERT_GE(p3, 0);
+  engine->selectAt(p3);
+  EXPECT_FALSE(engine->composing());
+  EXPECT_EQ(engine->takeCommit(), "诗情画意得长景");
+
+  // Multi-char selected spans (诗情画意, 长景) are learned standalone; 1-char span (得) is NOT.
+  const auto sq = engine->tryTyping("shiqinghuayi", 6, Field::Text);
+  ASSERT_FALSE(sq.empty());
+  EXPECT_EQ(sq[0].text, "诗情画意");
+  EXPECT_TRUE(sq[0].learned);
+
+  const auto cj = engine->tryTyping("changjing", 6, Field::Text);
+  ASSERT_FALSE(cj.empty());
+  EXPECT_EQ(cj[0].text, "长景");
+  EXPECT_TRUE(cj[0].learned);
+
+  const auto de = engine->tryTyping("de", 6, Field::Text);
+  ASSERT_FALSE(de.empty());
+  EXPECT_EQ(de[0].text, "的");
+  EXPECT_FALSE(de[0].learned);
+
+  // Pressing Space (index=0) on a lattice-composed sentence remainder ("的场景") must NOT learn that composed
+  // glue standalone, while still learning the explicitly-locked prefix ("诗情画意") and full phrase.
+  TempDir tmp2("multiseg-rem");
+  auto eng2 = makePinyin({dictPath, 0, 0, tmp2.str(), false});
+  ASSERT_TRUE(eng2->available());
+  eng2->applySettings(s, true);
+  typeStr(*eng2, "shiqinghuayidechangjing");
+  const auto pre2 = eng2->candidates(20);
+  int idx2 = -1;
+  for (int i = 0; i < static_cast<int>(pre2.size()); ++i) {
+    if (pre2[i].text == "诗情画意") {
+      idx2 = i;
+      break;
+    }
+  }
+  ASSERT_GE(idx2, 0);
+  eng2->selectAt(idx2);
+  ASSERT_TRUE(eng2->composing());
+  const auto rem2 = eng2->candidates(6);
+  ASSERT_FALSE(rem2.empty());
+  EXPECT_EQ(rem2[0].text, "的场景");
+  EXPECT_TRUE(rem2[0].sentence);
+  eng2->selectAt(0);  // Space / top composed remainder
+  EXPECT_FALSE(eng2->composing());
+  EXPECT_EQ(eng2->takeCommit(), "诗情画意的场景");
+
+  const auto sq2 = eng2->tryTyping("shiqinghuayi", 6, Field::Text);
+  ASSERT_FALSE(sq2.empty());
+  EXPECT_EQ(sq2[0].text, "诗情画意");
+  EXPECT_TRUE(sq2[0].learned);
+
+  const auto dcj = eng2->tryTyping("dechangjing", 6, Field::Text);
+  ASSERT_FALSE(dcj.empty());
+  EXPECT_EQ(dcj[0].text, "的场景");
+  EXPECT_FALSE(dcj[0].learned);
 }

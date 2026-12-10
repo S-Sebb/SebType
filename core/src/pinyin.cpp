@@ -15,6 +15,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -582,11 +583,32 @@ class PinyinEngine final : public Engine {
       fullCode += cand.canonicalCode;
     }
 
-    // Learn only Han phrases/words (skip date/time, emoji, ASCII English)
-    if (learning_ && !fullCode.empty() && !fullSimp.empty()) {
-      const auto cps = pinyin::utf8Codepoints(fullSimp);
-      if (!cps.empty() && std::ranges::all_of(cps, pinyin::isHan)) {
-        store_.learn(fullCode, fullSimp, true);
+    // Learn only Han phrases/words (skip date/time, emoji, ASCII English).
+    // For multi-segment commits (!locked_.empty()), also learn each explicitly-selected 2+ char Han span
+    // (deduplicated within the commit, skipping lattice-composed Space remainders) so tapping a prefix like
+    // 诗情画意 inside a longer composition remembers it standalone too.
+    if (learning_) {
+      std::unordered_set<std::string> learnedSpans;
+      auto learnHan = [&](const std::string &code, const std::string &text, size_t minChars) {
+        if (code.empty() || text.empty()) return;
+        const auto cps = pinyin::utf8Codepoints(text);
+        if (cps.size() < minChars || !std::ranges::all_of(cps, pinyin::isHan)) return;
+        std::string key;
+        key.reserve(code.size() + 1 + text.size());
+        key.append(code);
+        key.push_back('\0');
+        key.append(text);
+        if (!learnedSpans.insert(std::move(key)).second) return;
+        store_.learn(code, text, true);
+      };
+      learnHan(fullCode, fullSimp, 1);
+      if (!locked_.empty()) {
+        for (const auto &sp : locked_) {
+          if (sp.simplifiedText != fullSimp) learnHan(sp.canonicalCode, sp.simplifiedText, 2);
+        }
+        if (cand.text != fullSimp && (!cand.sentence || index > 0)) {
+          learnHan(cand.canonicalCode, cand.text, 2);
+        }
       }
     }
 
