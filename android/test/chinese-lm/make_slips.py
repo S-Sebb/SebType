@@ -2,10 +2,10 @@
 correction puts the intended phrase first or on page 1.
 
   python3 -I make_slips.py SETS_DIR [HARNESS_SETS_DIR]
-      writes slips.tsv (keys, phrase, kind) into SETS_DIR, and the same items in the Chinese harness's
+      writes slips-pc.tsv (keys, phrase, kind) into SETS_DIR, and the same items in the Chinese harness's
       form (context, keys, phrase, kind; android/test/chinese-lm/sets) into HARNESS_SETS_DIR
   python3 -I make_slips.py --dev DEV_DIR
-      writes dev-slips.tsv, in the harness's form, from DEV_PHRASES: other phrases of the same kinds, for the
+      writes dev-slips-pc.tsv, in the harness's form, from DEV_PHRASES: other phrases of the same kinds, for the
       Chinese model's checkpoint choice (tools/chinese-lm/select.sh), which must not see the test set's (#557)
 
 Each phrase gets one slip of each kind, at a seeded random letter: drop (a letter missing), double (a
@@ -167,13 +167,13 @@ def main():
                 continue
             out.append((s, text, kind))
     if dev:
-        with open(f"{sys.argv[2]}/dev-slips.tsv", "w", encoding="utf-8") as f:
+        with open(f"{sys.argv[2]}/dev-slips-pc.tsv", "w", encoding="utf-8") as f:
             f.writelines("\t" + "\t".join(item) + "\n" for item in out)
         return
-    with open(f"{sys.argv[1]}/slips.tsv", "w", encoding="utf-8") as f:
+    with open(f"{sys.argv[1]}/slips-pc.tsv", "w", encoding="utf-8") as f:
         f.writelines("\t".join(item) + "\n" for item in out)
     if sys.argv[2:]:
-        with open(f"{sys.argv[2]}/slips.tsv", "w", encoding="utf-8") as f:
+        with open(f"{sys.argv[2]}/slips-pc.tsv", "w", encoding="utf-8") as f:
             f.writelines("\t" + "\t".join(item) + "\n" for item in out)
 
 

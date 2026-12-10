@@ -1,32 +1,31 @@
-"""Makes the Chinese harness's sets (#259) from held-out, openly licensed text: the test documents of the chat
-sources (tools/chinese-lm/common.py's split(): meetings, HundredCV-Chat, Tatoeba, KdConv and oasst2, #557) and
-the 200 newest published articles of Chinese Wikinews (news). The dev sets, for tuning, come the same way from
-the dev documents and the 400 Wikinews articles before those. Training sees none of them
-(tools/chinese-lm/corpus.py leaves them out; overlap.py checks).
+"""Makes the Chinese harness's corpus-backed sets (#259, 4-tier overhaul) from held-out, openly licensed text:
+the test documents of the chat sources (tools/chinese-lm/common.py's split(): cleaned meetings, Tatoeba,
+KdConv, and capped ≤10% HundredCV-Chat; oasst2 excluded as AI-lecture prose) and the 200 newest published
+articles of Chinese Wikinews (news). The dev sets, for tuning, come the same way from the dev documents and
+the 400 Wikinews articles before those. Training sees none of them (tools/chinese-lm/corpus.py leaves them
+out; overlap.py checks).
 
   make_sets.py SRC_DIR READINGS OUT_DIR [--dev] [--exclude-corpus CORPUS_DIR]
 
 SRC_DIR is a training run's data/src (tools/chinese-lm/fetch.sh), READINGS its data/readings.tsv
-(common.py readings). Each set is a TSV of `context<TAB>keys<TAB>target<TAB>note`: the field's text before the
-item, the letters typed, the text meant, and the note: for typos and variants their kind, for clauses their
-words. A chat set takes its items from the sources by QUOTA, the others filling in for one that runs out.
-Seed 259; the same sources give the same sets. The pinyin is read for the item's whole clause (common.reading).
+(common.py readings). Each set is a TSV of `context<TAB>keys<TAB>target<TAB>note`.
+Seed 259; the same sources give the same sets.
 
-| Set | Items | What is typed |
+| Set | Test / Dev | What is typed |
 |---|---|---|
-| sent-chat, sent-news | 800 each (sent-chat 800 + reported.tsv: REPORTED) | a clause of 2-12 Han characters in full pinyin |
-| long-chat, long-news | 200 each | a clause of 13-25 Han characters in full pinyin, about as many of each length (#563) |
-| long-typo-chat, long-typo-news | 199-200 | long-chat's and long-news's clauses with typos as typo's (an item a typo leaves as it was is left out) |
-| fuzzy-chat, fuzzy-news | 300 each at most | sent's and long's clauses with 2 or more of zh, ch, sh, each typed as z, c, s, as fuzzy pinyin's users type them |
-| abbr-chat, abbr-news | 400 each | a 2-4-character word as its syllables' first letters (zd → 知道) |
-| partial-chat, partial-news | 400 each | a 2-4-character word in full pinyin but its last syllable's first letter (ranh → 然后) |
-| typo | 800 (500 chat, 300 news) | a clause of 2-8 characters with one phone typo or pinyin confusion (10 % two) |
-| next-chat, next-news | 1,500 and 1,000 | nothing: the next word (jieba's) after the text before it |
-| variants | up to 300 (100 each) | spellings that training's pinyin didn't have before #557: lue/nue for lve/nve and zh/ch/sh whole in abbreviations (chsh → 城市), which Rime takes, and one of the app's other fuzzy pairs (l/n, f/h, r/l, k/g), which it takes only when the user turns that pair on (off by default, as here: a typo to fix) |
+| sent-chat, sent-news | 500 (+fuzzy-OFF reported) / 400; dev 250 / 200 | 2-12 Han char clause in full pinyin |
+| long-chat, long-news | 120 / 120; dev 60 / 60 | 13-25 Han char clause in full pinyin |
+| long-typo-chat, long-typo-news | 100 / 100; dev 50 / 50 | long-* clauses with touch typos (slip/omit/double/swap) |
+| fuzzy-on-chat, fuzzy-on-news | 250 (+fuzzy-ON reported) / 150; dev 125 / 75 | 3-12 char clauses with Southern flat-tongue + nasal fuzzy (fuzzyMask=903) |
+| abbr-chat, abbr-news | 300 / 200; dev 150 / 100 | 2-4 char words abbreviated (incl. zh/ch/sh full-initial abbrs) |
+| partial-chat, partial-news | 300 / 200; dev 150 / 100 | 2-4 char words partial (quota-balanced across sources) |
+| typo | 500 (300 chat, 200 news); dev 250 | 2-8 char clauses with phone touch typos (no fuzzy-OFF contradiction) |
+| next-chat, next-news | 1000 / 500; dev 500 / 250 | next-word prediction after cleaned context |
 """
 
 import itertools
 import random
+import re
 import sys
 from pathlib import Path
 
@@ -37,21 +36,140 @@ import overlap
 
 jieba.setLogLevel(60)
 CONTEXT = 64  # characters of the field's text kept before an item
-# Clauses the owner reported (context, text), kept in the test's sent-chat after its drawn ones; score.py's bar
-# wants each first (#612).
 REPORTED = [
     l.split("\t")
     for l in (Path(__file__).parent / "reported.tsv")
     .read_text(encoding="utf-8")
     .splitlines()
+    if l.strip()
 ]
+
+# Chat source quotas: oasst2 dropped (AI lectures/poetry); hundredcv hard-capped at <=10% per set.
 QUOTA = {
-    "meetings": 0.4,
-    "hundredcv": 0.2,
-    "tatoeba": 0.2,
-    "kdconv": 0.1,
-    "oasst2": 0.1,
+    "meetings": 0.40,
+    "tatoeba": 0.30,
+    "kdconv": 0.20,
+    "hundredcv": 0.10,
 }
+HUNDREDCV_MAX_SHARE = 0.10
+
+# ASR disfluency, stutter, traditional 著 aspect particle, and known ground-truth typo filters for clean chat sets.
+ASR_FILLER = re.compile(r"[呃嗯]")
+ASR_STUTTER_1 = re.compile(r"([你我他她它这那就把给在去来活心放让有是的如除说和了])\1")
+ASR_STUTTER_3 = re.compile(r"([一-龥])\1\1")
+VALID_AAA = {
+    "哈哈哈",
+    "呵呵呵",
+    "嘿嘿嘿",
+    "行行行",
+    "冲冲冲",
+    "好好好",
+    "对对对",
+    "是是是",
+}
+ASR_STUTTER_2 = re.compile(r"([一-龥]{2})\1")
+# Traditional aspect particle 著 (e.g. 坐著/拍著) that OpenCC t2s leaves untouched; allow legit 著名/著作/显著/etc.
+TRAD_ZHU = re.compile(r"(?<![显名原土执编])著(?![名作述录称])")
+VALID_ABAB = {
+    "好的好的",
+    "可以可以",
+    "收到收到",
+    "懂了懂了",
+    "辛苦辛苦",
+    "加油加油",
+    "算了算了",
+    "行吧行吧",
+    "走吧走吧",
+    "来吧来吧",
+    "吃吧吃吧",
+    "谢谢谢谢",
+    "考虑考虑",
+    "商量商量",
+    "研究研究",
+    "休息休息",
+    "收拾收拾",
+    "打听打听",
+    "活动活动",
+    "溜达溜达",
+    "放松放松",
+    "整理整理",
+    "检查检查",
+    "了解了解",
+    "沟通沟通",
+    "交流交流",
+    "讨论讨论",
+    "思考思考",
+    "准备准备",
+    "练习练习",
+    "复习复习",
+    "意思意思",
+    "体验体验",
+    "感受感受",
+    "品尝品尝",
+    "欣赏欣赏",
+    "参观参观",
+    "介绍介绍",
+    "解释解释",
+    "确认确认",
+    "对比对比",
+    "参考参考",
+    "尝试尝试",
+    "测试测试",
+    "调整调整",
+    "总结总结",
+    "回顾回顾",
+    "分析分析",
+    "暖和暖和",
+    "凉快凉快",
+    "热闹热闹",
+    "开心开心",
+    "舒服舒服",
+    "轻松轻松",
+    "清醒清醒",
+    "锻炼锻炼",
+    "表现表现",
+}
+BAD_SOURCE_TYPOS = ("伯伯尔语", "差出来", "看的出来")
+
+# Touch-only typo distribution (no fuzzy `confuse` under fuzzyMask=0).
+TOUCH_TYPO_KINDS = ["slip", "omit", "double", "swap"]
+TOUCH_TYPO_WEIGHTS = [50, 30, 10, 10]
+
+
+def clean_chat_text(s):
+    if not s:
+        return None
+    s = s.replace("甚么", "什么")
+    if ASR_FILLER.search(s):
+        return None
+    if any(b in s for b in BAD_SOURCE_TYPOS):
+        return None
+    return s
+
+
+def has_asr_stutter(s):
+    if ASR_FILLER.search(s):
+        return True
+    if TRAD_ZHU.search(s):
+        return True
+    if ASR_STUTTER_1.search(s):
+        return True
+    for m in ASR_STUTTER_3.finditer(s):
+        if m.group(0) not in VALID_AAA:
+            return True
+    for m in ASR_STUTTER_2.finditer(s):
+        if m.group(0) not in VALID_ABAB:
+            return True
+    return False
+
+
+def valid_chat_clause(ctx, c):
+    if has_asr_stutter(c) or (ctx and has_asr_stutter(ctx)):
+        return False
+    # Empty-context 她/它 cannot be disambiguated from 他 without prior context.
+    if not ctx and ("她" in c or "它" in c):
+        return False
+    return True
 
 
 def texts(src, dev):
@@ -59,41 +177,78 @@ def texts(src, dev):
     split = "dev" if dev else "test"
     chat = {s: [] for s in QUOTA}
     for source, s, _, turns in common.chat(src):
-        if s == split:
-            chat[source] += [t for t in map(common.clean, turns) if t]
+        if s == split and source in chat:
+            for t in turns:
+                ct = common.clean(t)
+                ct = clean_chat_text(ct)
+                if ct:
+                    chat[source].append(ct)
     arts = common.news_split(src)[split]
     news = [t for _, _, ps in arts for t in map(common.clean, ps) if t]
     return {"chat": chat, "news": news}, [(i, title) for i, title, _ in arts]
 
 
-def pooled(rng, pool, make, *args):
-    """MAKE's items from POOL; a chat pool's from each source, mixed by QUOTA (mix())."""
-    if isinstance(pool, dict):
-        return mix({s: make(rng, p, *args) for s, p in pool.items()})
-    return make(rng, pool, *args)
-
-
-def mix(lists):
-    """LISTS' items in turn, each source's share of any first items its QUOTA while it has items left."""
+def mix(lists, caps=None):
+    """LISTS' items in turn, each source's share matching QUOTA while respecting optional per-source CAPS."""
     at = {s: 0 for s in lists}
     out = []
     while True:
-        left = [s for s in lists if at[s] < len(lists[s])]
+        left = [
+            s
+            for s in lists
+            if at[s] < len(lists[s])
+            and (caps is None or s not in caps or at[s] < caps[s])
+        ]
         if not left:
             return out
         s = min(left, key=lambda s: (at[s] / QUOTA[s], s))
-        out.append(lists[s][at[s]])
+        out.append((s, lists[s][at[s]]))
         at[s] += 1
 
 
-def clause_items(rng, pool, lo, hi):
+def take_pooled(lists_or_flat, n, key, skip=(), caps=None, partial=False):
+    """Take N unique items from either a per-source dict (quota-mixed with optional CAPS) or a flat list."""
+    if isinstance(lists_or_flat, dict):
+        at = {s: 0 for s in lists_or_flat}
+        taken_src = {s: 0 for s in lists_or_flat}
+        seen, out = set(), []
+        while len(out) < n:
+            left = [
+                s
+                for s in lists_or_flat
+                if at[s] < len(lists_or_flat[s])
+                and (caps is None or s not in caps or taken_src[s] < caps[s])
+            ]
+            if not left:
+                break
+            s = min(left, key=lambda s: (taken_src[s] / QUOTA[s], s))
+            it = lists_or_flat[s][at[s]]
+            at[s] += 1
+            if skip and (it[0] + it[1]) in skip:
+                continue
+            k = key(it)
+            if k in seen:
+                continue
+            seen.add(k)
+            out.append(it)
+            taken_src[s] += 1
+        if len(out) < n and not partial:
+            raise SystemExit(f"only {len(out)} items for a set of {n}")
+        return out
+    return unique(lists_or_flat, n, key, partial=partial, skip=skip)
+
+
+def clause_items(rng, pool, lo, hi, is_chat=False):
     out = []
     for text in pool:
         for start, c in common.clauses(text):
             if lo <= len(c) <= hi:
+                ctx = text[max(0, start - CONTEXT) : start]
+                if is_chat and not valid_chat_clause(ctx, c):
+                    continue
                 sy = common.syllables(c)
                 if sy:
-                    out.append((text[max(0, start - CONTEXT) : start], c, sy))
+                    out.append((ctx, c, sy))
     rng.shuffle(out)
     return out
 
@@ -104,55 +259,86 @@ def spread(items, lo, hi):
     return [it for row in itertools.zip_longest(*by) for it in row if it]
 
 
-def word_items(rng, pool):
+def word_items(rng, pool, is_chat=False):
     out = []
     for text in pool:
         at, reading = 0, common.reading(text)
         for w in jieba.cut(text):
             if 2 <= len(w) <= 4 and common.HAN_RUN.fullmatch(w):
+                ctx = text[max(0, at - CONTEXT) : at]
+                if is_chat and not valid_chat_clause(ctx, w):
+                    at += len(w)
+                    continue
                 sy = reading[at : at + len(w)]
                 if None not in sy:
-                    out.append((text[max(0, at - CONTEXT) : at], w, sy))
+                    out.append((ctx, w, sy))
             at += len(w)
     rng.shuffle(out)
     return out
 
 
-def next_items(rng, pool, per_text):
+def next_items(rng, pool, per_text, is_chat=False):
     out = []
     for text in pool:
         words, at, here = list(jieba.cut(text)), 0, []
         for w in words:
             if at >= 2 and len(w) <= 4 and common.HAN_RUN.fullmatch(w):
-                here.append((text[max(0, at - CONTEXT) : at], w))
+                ctx = text[max(0, at - CONTEXT) : at]
+                if not is_chat or (not has_asr_stutter(ctx) and not has_asr_stutter(w)):
+                    here.append((ctx, w))
             at += len(w)
-        out += rng.sample(
-            here, min(per_text, len(here))
-        )  # a few from each text, for variety
+        out += rng.sample(here, min(per_text, len(here)))
     rng.shuffle(out)
     return out
 
 
-def with_typo(rng, sy):
-    """The keys for the syllables SY with one phone typo or pinyin confusion (10 % two), and their kinds."""
-    keys, kind = common.typo(rng, sy)
+def with_touch_typo(rng, sy):
+    """Touch-only typo (slip/omit/double/swap; 10 % two typos) — never injects fuzzy confusions under fuzzy=0."""
+    kind = rng.choices(TOUCH_TYPO_KINDS, TOUCH_TYPO_WEIGHTS)[0]
+    keys, kind = common.typo(rng, sy, kind)
     if rng.random() < 0.1:
-        keys, kind2 = common.typo(
-            rng, [keys], rng.choice(["slip", "omit", "double", "swap"])
-        )
+        kind2 = rng.choices(TOUCH_TYPO_KINDS, TOUCH_TYPO_WEIGHTS)[0]
+        keys, kind2 = common.typo(rng, [keys], kind2)
         kind += "+" + kind2
     return keys, kind
 
 
-def fuzzy(sy):
-    """The keys for the syllables SY with each zh, ch and sh typed as z, c and s, and how many were."""
-    out = [x[0] + x[2:] if x[:2] in ("zh", "ch", "sh") else x for x in sy]
-    return "".join(out), sum(x != y for x, y in zip(sy, out))
+def fuzzy_southern(rng, sy):
+    """Apply realistic Southern flat-tongue + nasal fuzzy spellings strictly within fuzzyMask=903
+    (Z_ZH|C_CH|S_SH|AN_ANG|EN_ENG|IN_ING). Returns (keys, n_mutated, kinds_str)."""
+    out = []
+    n_flat = 0
+    n_nasal = 0
+    for s in sy:
+        cur = s
+        # Flat-tongue: zh/ch/sh -> z/c/s (primary Southern pattern), plus occasional reverse z/c/s -> zh/ch/sh
+        if cur[:2] in ("zh", "ch", "sh"):
+            cur = cur[0] + cur[2:]
+            n_flat += 1
+        elif cur[:1] in ("z", "c", "s") and rng.random() < 0.15:
+            cur = cur[0] + "h" + cur[1:]
+            n_flat += 1
+        # Front/back nasal within AN_ANG | EN_ENG | IN_ING (not ian/iang or uan/uang which are outside 903!)
+        if cur.endswith(("ang", "eng", "ing")) and not cur.endswith(("iang", "uang")):
+            cur = cur[:-1]
+            n_nasal += 1
+        elif (
+            cur.endswith(("an", "en", "in"))
+            and not cur.endswith(("ian", "uan"))
+            and rng.random() < 0.25
+        ):
+            cur = cur + "g"
+            n_nasal += 1
+        out.append(cur)
+    kinds = []
+    if n_flat:
+        kinds.append(f"{n_flat} flat")
+    if n_nasal:
+        kinds.append(f"{n_nasal} nasal")
+    return "".join(out), n_flat + n_nasal, "+".join(kinds)
 
 
 def unique(items, n, key, partial=False, skip=()):
-    """The first N items with distinct KEYs (with PARTIAL, as many as there are, up to N), skipping any item
-    whose context + target is in SKIP."""
     seen, out = set(), []
     for it in items:
         if skip and (it[0] + it[1]) in skip:
@@ -169,7 +355,6 @@ def unique(items, n, key, partial=False, skip=()):
 
 
 def find_overlaps(corpus_dir, out_dir):
-    """Return the set of (ctx + target) strings in OUT_DIR's TSVs that overlap CORPUS_DIR (using overlap.py)."""
     items, _ = overlap.harness([out_dir])
     _, hit_items, _ = overlap.scan_corpus(corpus_dir, items)
     return {items[k][1] for k in hit_items}
@@ -179,35 +364,99 @@ def write(path, rows):
     path.write_text("".join("\t".join(r) + "\n" for r in rows), encoding="utf-8")
 
 
+def cap_dict(n):
+    return {"hundredcv": max(1, int(n * HUNDREDCV_MAX_SHARE))}
+
+
 def build(pools, arts, out, dev, skip):
     rng = random.Random(2590 if dev else 259)
     typo_rng = random.Random(2591 if dev else 2592)
+    fz_rng = random.Random(9030 if dev else 903)
     prefix = "dev-" if dev else ""
     scale = 0.5 if dev else 1
     write(out / f"{prefix}wikinews-articles.tsv", [(str(i), t) for i, t in arts])
-    typos, sents, words_all, short_all = [], {}, [], []
-    # News has fewer, longer texts: more next words come from each paragraph.
-    for src, n_typo, n_next, per_text in (
-        ("chat", 500, 1500, 2),
-        ("news", 300, 1000, 8),
+
+    reported_off = [
+        r for r in REPORTED if not (len(r) > 3 and r[3].startswith("fuzzy="))
+    ]
+    reported_fz = [r for r in REPORTED if len(r) > 3 and r[3].startswith("fuzzy=")]
+
+    typos = []
+    for src, n_sent, n_typo, n_abbr, n_part, n_next, n_fuzzy, per_text in (
+        ("chat", 500, 300, 300, 300, 1000, 250, 2),
+        ("news", 400, 200, 200, 200, 500, 150, 8),
     ):
+        is_chat = src == "chat"
+        n_sent_s = int(n_sent * scale)
+        n_typo_s = int(n_typo * scale)
+        n_abbr_s = int(n_abbr * scale)
+        n_part_s = int(n_part * scale)
+        n_next_s = int(n_next * scale)
+        n_fuzzy_s = int(n_fuzzy * scale)
+
         if isinstance(pools[src], dict):
             clause_lists = {
-                s: clause_items(rng, p, 2, 12) for s, p in pools[src].items()
+                s: clause_items(rng, p, 2, 12, is_chat=is_chat)
+                for s, p in pools[src].items()
             }
-            clauses = mix(clause_lists)
-            short_rev = mix(
-                {
-                    s: [x for x in lst[::-1] if len(x[1]) <= 8]
-                    for s, lst in clause_lists.items()
-                }
+            sent = take_pooled(
+                clause_lists,
+                n_sent_s,
+                lambda x: x[1],
+                skip=skip,
+                caps=cap_dict(n_sent_s),
             )
+            sent_targets = {x[1] for x in sent}
+            # Disjoint short clauses for typo (reverse order) and 3-12 char clauses for fuzzy-on-*
+            short_rev = {
+                s: [x for x in lst[::-1] if len(x[1]) <= 8 and x[1] not in sent_targets]
+                for s, lst in clause_lists.items()
+            }
+            typo_items = take_pooled(
+                short_rev, n_typo_s, lambda x: x[1], skip=skip, caps=cap_dict(n_typo_s)
+            )
+            typo_targets = {x[1] for x in typo_items}
+            fuzzy_pool = {
+                s: [
+                    x
+                    for x in lst
+                    if 3 <= len(x[1]) <= 12
+                    and x[1] not in sent_targets
+                    and x[1] not in typo_targets
+                ]
+                for s, lst in clause_lists.items()
+            }
+            word_lists = {
+                s: word_items(rng, p, is_chat=is_chat) for s, p in pools[src].items()
+            }
+            word_first = {s: lst[: len(lst) // 2] for s, lst in word_lists.items()}
+            word_second = {s: lst[len(lst) // 2 :] for s, lst in word_lists.items()}
+            next_lists = {
+                s: next_items(rng, p, per_text, is_chat=is_chat)
+                for s, p in pools[src].items()
+            }
         else:
-            clauses = clause_items(rng, pools[src], 2, 12)
-            short_rev = [x for x in clauses[::-1] if len(x[1]) <= 8]
-        sent = unique(clauses, int(800 * scale), lambda x: x[1], skip=skip)
-        sents[src] = sent
-        # The note: the clause's words (jieba), for the word accuracy.
+            clauses = clause_items(rng, pools[src], 2, 12, is_chat=False)
+            sent = unique(clauses, n_sent_s, lambda x: x[1], skip=skip)
+            sent_targets = {x[1] for x in sent}
+            short_rev = [
+                x for x in clauses[::-1] if len(x[1]) <= 8 and x[1] not in sent_targets
+            ]
+            typo_items = unique(short_rev, n_typo_s, lambda x: x[1], skip=skip)
+            typo_targets = {x[1] for x in typo_items}
+            fuzzy_pool = [
+                x
+                for x in clauses
+                if 3 <= len(x[1]) <= 12
+                and x[1] not in sent_targets
+                and x[1] not in typo_targets
+            ]
+            words = word_items(rng, pools[src], is_chat=False)
+            word_first = words[: len(words) // 2]
+            word_second = words[len(words) // 2 :]
+            next_lists = next_items(rng, pools[src], per_text, is_chat=False)
+
+        # sent-* (fuzzy OFF)
         write(
             out / f"{prefix}sent-{src}.tsv",
             [(c, "".join(sy), t, " ".join(jieba.cut(t))) for c, t, sy in sent]
@@ -218,88 +467,162 @@ def build(pools, arts, out, dev, skip):
                     r[1],
                     " ".join(jieba.cut(r[1])),
                 )
-                for r in (REPORTED if src == "chat" and not dev else [])
+                for r in (reported_off if is_chat and not dev else [])
             ],
         )
-        words = pooled(rng, pools[src], word_items)
-        abbr = unique(words, int(400 * scale), lambda x: x[1], skip=skip)
+
+        # abbr-* (83% standard first-letter + 17% zh/ch/sh full-initial, absorbing variants:chsh)
+        n_chsh = int(round(n_abbr_s * 0.17))
+        n_std = n_abbr_s - n_chsh
+        abbr_std = take_pooled(
+            word_first,
+            n_std,
+            lambda x: x[1],
+            skip=skip,
+            caps=cap_dict(n_std) if is_chat else None,
+        )
+        std_targets = {x[1] for x in abbr_std}
+        if isinstance(word_first, dict):
+            chsh_pool = {
+                s: [
+                    x
+                    for x in lst
+                    if x[1] not in std_targets
+                    and any(y[:2] in ("zh", "ch", "sh") for y in x[2])
+                ]
+                for s, lst in word_first.items()
+            }
+        else:
+            chsh_pool = [
+                x
+                for x in word_first
+                if x[1] not in std_targets
+                and any(y[:2] in ("zh", "ch", "sh") for y in x[2])
+            ]
+        abbr_chsh = take_pooled(
+            chsh_pool,
+            n_chsh,
+            lambda x: x[1],
+            skip=skip,
+            caps=cap_dict(n_chsh) if is_chat else None,
+        )
         write(
             out / f"{prefix}abbr-{src}.tsv",
-            [(c, common.abbreviated(sy), t, "") for c, t, sy in abbr],
+            [(c, common.abbreviated(sy), t, "abbr") for c, t, sy in abbr_std]
+            + [(c, common.abbreviated(sy, True), t, "chsh") for c, t, sy in abbr_chsh],
         )
-        part = unique(
-            words[len(words) // 2 :], int(400 * scale), lambda x: x[1], skip=skip
+
+        # partial-* (fixed quota balance: second half of EACH source's word list!)
+        part = take_pooled(
+            word_second,
+            n_part_s,
+            lambda x: x[1],
+            skip=skip,
+            caps=cap_dict(n_part_s) if is_chat else None,
         )
         write(
             out / f"{prefix}partial-{src}.tsv",
             [(c, common.partial(sy), t, "") for c, t, sy in part],
         )
-        short = [x for x in clauses if len(x[1]) <= 8]
-        for c, t, sy in unique(
-            short_rev, int(n_typo * scale), lambda x: x[1], skip=skip
-        ):
-            keys, kind = with_typo(typo_rng, sy)
+
+        # typo (phone touch typos only; no fuzzy confusions)
+        for c, t, sy in typo_items:
+            keys, kind = with_touch_typo(typo_rng, sy)
             if keys != "".join(sy):
                 typos.append((c, keys, t, kind))
-        nxt = unique(
-            pooled(rng, pools[src], next_items, per_text),
-            int(n_next * scale),
+
+        # next-* (cleaned contexts)
+        nxt = take_pooled(
+            next_lists,
+            n_next_s,
             lambda x: x,
             skip=skip,
+            caps=cap_dict(n_next_s) if is_chat else None,
         )
         write(out / f"{prefix}next-{src}.tsv", [(c, "", w, "") for c, w in nxt])
-        words_all += words
-        short_all += short
+
+        # fuzzy-on-* (realistic 3-12 char clauses with Southern flat-tongue + nasal fuzzyMask=903)
+        def make_fz_candidates(lst):
+            out_fz = []
+            for c, t, sy in lst:
+                keys, n_mut, note = fuzzy_southern(fz_rng, sy)
+                min_mut = 1 if len(t) <= 5 else 2
+                if n_mut >= min_mut and keys != "".join(sy):
+                    out_fz.append((c, t, keys, note))
+            return out_fz
+
+        if isinstance(fuzzy_pool, dict):
+            fz_lists = {s: make_fz_candidates(lst) for s, lst in fuzzy_pool.items()}
+            fz_picked = take_pooled(
+                fz_lists,
+                n_fuzzy_s,
+                lambda x: x[1],
+                skip=skip,
+                caps=cap_dict(n_fuzzy_s),
+                partial=True,
+            )
+        else:
+            fz_picked = unique(
+                make_fz_candidates(fuzzy_pool),
+                n_fuzzy_s,
+                lambda x: x[1],
+                skip=skip,
+                partial=True,
+            )
+        write(
+            out / f"{prefix}fuzzy-on-{src}.tsv",
+            [(c, keys, t, note) for c, t, keys, note in fz_picked]
+            + [
+                (
+                    r[0],
+                    r[2],
+                    r[1],
+                    r[3],
+                )
+                for r in (reported_fz if is_chat and not dev else [])
+            ],
+        )
+
     write(out / f"{prefix}typo.tsv", typos)
-    # Clauses longer than the sentence sets' (#563), with a generator of their own.
+
+    # Long clauses (right-sized: 120 test / 60 dev; long-typo 100 test / 50 dev)
     rng = random.Random(5630 if dev else 563)
-    # Their typos too (Rime splits a misspelled syllable: xiagn as xia g n), with another.
     slips = random.Random(5631 if dev else 5632)
     for src in ("chat", "news"):
-        long = unique(
-            spread(pooled(rng, pools[src], clause_items, 13, 25), 13, 25),
-            int(200 * scale),
-            lambda x: x[1],
-            skip=skip,
-        )
+        is_chat = src == "chat"
+        n_long = int(120 * scale)
+        n_ltypo = int(100 * scale)
+        if isinstance(pools[src], dict):
+            long_lists = {
+                s: spread(clause_items(rng, p, 13, 25, is_chat=is_chat), 13, 25)
+                for s, p in pools[src].items()
+            }
+            long = take_pooled(
+                long_lists,
+                n_long,
+                lambda x: x[1],
+                skip=skip,
+                caps=cap_dict(n_long),
+            )
+        else:
+            long = unique(
+                spread(clause_items(rng, pools[src], 13, 25, is_chat=False), 13, 25),
+                n_long,
+                lambda x: x[1],
+                skip=skip,
+            )
         write(
             out / f"{prefix}long-{src}.tsv",
             [(c, "".join(sy), t, " ".join(jieba.cut(t))) for c, t, sy in long],
         )
-        typed = [(c, *with_typo(slips, sy), t, "".join(sy)) for c, t, sy in long]
-        write(
-            out / f"{prefix}long-typo-{src}.tsv",
-            [(c, keys, t, kind) for c, keys, kind, t, full in typed if keys != full],
-        )
-        # Fuzzy pinyin typed throughout (#563): the clauses above with two zh/ch/sh or more, long ones first.
-        typed = [(c, *fuzzy(sy), t) for c, t, sy in long + sents[src]]
-        write(
-            out / f"{prefix}fuzzy-{src}.tsv",
-            [(c, keys, t, f"{n} z/c/s") for c, keys, n, t in typed if n >= 2][
-                : int(300 * scale)
-            ],
-        )
-    # Spellings Rime takes that the training letters lacked before #557, chat and news together.
-    rng = random.Random(5570 if dev else 557)
-    rng.shuffle(words_all)
-    rng.shuffle(short_all)
-    n = int(100 * scale)
-    ue = [x for x in words_all if any(y in ("lve", "nve") for y in x[2])]
-    chsh = [x for x in words_all if any(y[:2] in ("zh", "ch", "sh") for y in x[2])]
-    rows = [
-        (c, common.ue("".join(sy)), t, "ue")
-        for c, t, sy in unique(ue, n, lambda x: x[1], partial=True, skip=skip)
-    ]
-    rows += [
-        (c, common.abbreviated(sy, True), t, "zh/ch/sh abbreviated")
-        for c, t, sy in unique(chsh, n, lambda x: x[1], partial=True, skip=skip)
-    ]
-    fz = [(c, t, f) for c, t, sy in short_all if (f := common.fuzzy(rng, sy))]
-    rows += [
-        (c, "".join(f), t, "fuzzy")
-        for c, t, f in unique(fz, n, lambda x: x[1], partial=True, skip=skip)
-    ]
-    write(out / f"{prefix}variants.tsv", rows)
+        ltypo_rows = []
+        for c, t, sy in long:
+            keys, kind = with_touch_typo(slips, sy)
+            if keys != "".join(sy):
+                ltypo_rows.append((c, keys, t, kind))
+            if len(ltypo_rows) == n_ltypo:
+                break
+        write(out / f"{prefix}long-typo-{src}.tsv", ltypo_rows)
 
 
 def main():
@@ -314,7 +637,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     pools, arts = texts(src, dev)
     skip = set()
-    for round_no in range(1, 10):
+    for round_no in range(1, 20):
         build(pools, arts, out, dev, skip)
         if not exclude:
             break

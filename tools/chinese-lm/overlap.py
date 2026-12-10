@@ -16,16 +16,22 @@ import sys
 from pathlib import Path
 
 SETS = Path(__file__).resolve().parents[2] / "android/test/chinese-lm/sets"
+DEV_SETS = Path(__file__).resolve().parents[2] / "android/test/chinese-lm/dev"
 N = 10
 
 
 def harness(dirs):
     items, tails = [], set()
     for f in sorted(f for d in dirs for f in d.glob("*.tsv")):
-        if "wikinews-articles" in f.name:
+        if "wikinews-articles" in f.name or f.name == "manifest.tsv":
             continue
         for line in f.read_text(encoding="utf-8").splitlines():
-            ctx, _, target = line.split("\t")[:3]
+            if not line.strip() or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) < 3:
+                continue
+            ctx, _, target = parts[:3]
             if len(ctx + target) >= 6:
                 items.append((f.stem, ctx + target))
             if f.stem.removeprefix("dev-").startswith("next-") and len(ctx) >= 4:
@@ -107,7 +113,13 @@ def scan_corpus(corpus_dir, items, tails=()):
 
 
 def main(run):
-    items, tails = harness([SETS, Path(run) / "dev"])
+    dirs = [SETS]
+    if DEV_SETS.is_dir():
+        dirs.append(DEV_SETS)
+    run_dev = Path(run) / "dev"
+    if run_dev.is_dir():
+        dirs.append(run_dev)
+    items, tails = harness(dirs)
     lines, hit_items, hit_tails = scan_corpus(Path(run) / "data/corpus", items, tails)
     print(
         f"corpus lines sharing 10 characters in a row (or a whole short item) with an item: {lines}"

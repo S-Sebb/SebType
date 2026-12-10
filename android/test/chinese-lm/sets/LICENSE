@@ -1,16 +1,21 @@
-The Chinese harness's test sets, made by ../make_sets.py from openly licensed text. None of it is the user's own
-words or userdb. Each file keeps its sources' licences (tools/chinese-lm/SOURCES.md has the revisions):
+The Chinese harness's 4-tier test sets (see manifest.tsv). None of it is the user's own words or userdb.
+Each file keeps its sources' licences (tools/chinese-lm/SOURCES.md has the revisions):
 
-- The chat sets (*-chat.tsv, and the chat items in typo.tsv and variants.tsv): the test documents
-  (tools/chinese-lm/common.py's split()) of
+- Curated sets (chat-daily.tsv, chat-spoken.tsv, compounds-in-phrase.tsv, exact-protect.tsv, three-syl.tsv,
+  fuzzy-on-exact.tsv, fuzzy-exact.tsv, ninekey-chat.tsv, user-learn.tsv, slips-pc.tsv, manifest.tsv, and
+  their dev mirrors in ../dev/dev-*.tsv): hand-authored and audited for SebType, Apache-2.0 (../../../../LICENSE-SebType).
+- Corpus-backed chat sets (sent-chat.tsv, long-chat.tsv, long-typo-chat.tsv, fuzzy-on-chat.tsv,
+  abbr-chat.tsv, partial-chat.tsv, next-chat.tsv, and the chat items in typo.tsv): the held-out test
+  documents (tools/chinese-lm/common.py's split()) of
   - AliMeeting (OpenSLR 119) and AISHELL-4 (OpenSLR 111): their evaluation and test meetings' transcripts,
     Creative Commons Attribution-ShareAlike 4.0, by Alibaba DAMO Academy and AISHELL. The files that hold
     them are therefore CC BY-SA 4.0 as a whole;
-  - HundredCV-Chat (Jax-dan), Apache-2.0;
+  - HundredCV-Chat (Jax-dan, capped <=10%), Apache-2.0;
   - Tatoeba's Mandarin sentences, Creative Commons Attribution 2.0 France, by Tatoeba's contributors;
-  - KdConv (thu-coai, Zhou et al. 2020), Apache-2.0;
-  - OpenAssistant oasst2, Apache-2.0, by the OpenAssistant contributors.
-- The news sets (*-news.tsv, and the news items in typo.tsv and variants.tsv): Chinese Wikinews articles
+  - KdConv (thu-coai, Zhou et al. 2020), Apache-2.0.
+- Corpus-backed news sets (sent-news.tsv, long-news.tsv, long-typo-news.tsv, fuzzy-on-news.tsv,
+  abbr-news.tsv, partial-news.tsv, next-news.tsv, and the news items in typo.tsv): Chinese Wikinews articles
   (https://zh.wikinews.org, the 200 newest published in the dump of 2026-11-01; wikinews-articles.tsv lists
   each one's page id), Creative Commons Attribution 2.5, by Wikinews's contributors.
-- The pinyin, abbreviations and typos in every file are generated (Apache-2.0, ../../../../LICENSE-SebType).
+- The pinyin, abbreviations, 9-key digits, fuzzy spellings and typos in every file are generated
+  (Apache-2.0, ../../../../LICENSE-SebType).
