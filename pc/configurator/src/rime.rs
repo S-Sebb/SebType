@@ -333,7 +333,7 @@ pub fn bridge_snapshots(bridge_dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum YamlValue {
     Null,
     Str(String),
@@ -519,12 +519,147 @@ fn is_doc_marker(line: &str, marker: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
 }
 
+/// Parses a YAML block scalar (`|` or `>`, with optional chomp `-`/`+` and indent `1`..=`9`).
+fn parse_yaml_block_scalar(header: &str, lines: &[&str], idx: &mut usize) -> Result<String, String> {
+    #[derive(Clone, Copy)]
+    enum Chomp {
+        Clip,
+        Strip,
+        Keep,
+    }
+    let folded = header.starts_with('>');
+    let rest = &header[1..];
+    let indicator_end = rest
+        .find(|c: char| c == ' ' || c == '\t')
+        .unwrap_or(rest.len());
+    let indicators = &rest[..indicator_end];
+    if !trailing_comment_or_empty(&rest[indicator_end..]) {
+        return Err("invalid block scalar header".into());
+    }
+    let mut chomp = None;
+    let mut explicit_indent = None;
+    for ch in indicators.chars() {
+        match ch {
+            '-' if chomp.is_none() => chomp = Some(Chomp::Strip),
+            '+' if chomp.is_none() => chomp = Some(Chomp::Keep),
+            '1'..='9' if explicit_indent.is_none() => explicit_indent = Some((ch as u8 - b'0') as usize),
+            _ => return Err("invalid block scalar indicator".into()),
+        }
+    }
+    let chomp = chomp.unwrap_or(Chomp::Clip);
+
+    let mut raw_lines: Vec<&str> = Vec::new();
+    let mut detected_indent = explicit_indent;
+    while *idx < lines.len() {
+        let line = lines[*idx];
+        let spaces = line.bytes().take_while(|&b| b == b' ').count();
+        let all_spaces = spaces == line.len();
+        if all_spaces {
+            raw_lines.push(line);
+            *idx += 1;
+            continue;
+        }
+        let indent = match detected_indent {
+            Some(n) => n,
+            None => {
+                if spaces == 0 {
+                    break;
+                }
+                detected_indent = Some(spaces);
+                spaces
+            }
+        };
+        if spaces < indent {
+            break;
+        }
+        raw_lines.push(line);
+        *idx += 1;
+    }
+
+    let indent = detected_indent.unwrap_or(0);
+    let stripped: Vec<&str> = raw_lines
+        .into_iter()
+        .map(|l| {
+            let spaces = l.bytes().take_while(|&b| b == b' ').count();
+            if spaces == l.len() {
+                if spaces > indent { &l[indent..] } else { "" }
+            } else {
+                &l[indent..]
+            }
+        })
+        .collect();
+
+    let Some(last_non_empty) = stripped.iter().rposition(|l| !l.is_empty()) else {
+        return Ok(match chomp {
+            Chomp::Keep => "\n".repeat(stripped.len()),
+            Chomp::Strip | Chomp::Clip => String::new(),
+        });
+    };
+    let trailing_empty = stripped.len() - 1 - last_non_empty;
+    let content = &stripped[..=last_non_empty];
+
+    let mut out = String::new();
+    if !folded {
+        for (i, line) in content.iter().enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            out.push_str(line);
+        }
+    } else {
+        let mut i = 0;
+        while i < content.len() {
+            let line = content[i];
+            if line.is_empty() {
+                let mut blanks = 0;
+                while i + blanks < content.len() && content[i + blanks].is_empty() {
+                    blanks += 1;
+                }
+                let prev_more = i > 0 && content[i - 1].starts_with([' ', '\t']);
+                let next_more = content
+                    .get(i + blanks)
+                    .is_some_and(|l| l.starts_with([' ', '\t']));
+                let newlines = if i == 0 || prev_more || next_more {
+                    blanks + usize::from(i > 0)
+                } else {
+                    blanks
+                };
+                for _ in 0..newlines {
+                    out.push('\n');
+                }
+                i += blanks;
+                continue;
+            }
+            if i > 0 && !content[i - 1].is_empty() {
+                let prev_more = content[i - 1].starts_with([' ', '\t']);
+                let cur_more = line.starts_with([' ', '\t']);
+                out.push(if prev_more || cur_more { '\n' } else { ' ' });
+            }
+            out.push_str(line);
+            i += 1;
+        }
+    }
+
+    match chomp {
+        Chomp::Strip => {}
+        Chomp::Clip => out.push('\n'),
+        Chomp::Keep => {
+            out.push('\n');
+            for _ in 0..trailing_empty {
+                out.push('\n');
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Parses a top-level YAML mapping (as used by Rime's `installation.yaml`, #396).
 /// Rejects multiple documents, duplicate keys, non-mapping root nodes, and malformed scalars.
 fn parse_installation_yaml(text: &str) -> Result<HashMap<String, YamlValue>, String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let lines: Vec<&str> = text.lines().map(|l| l.trim_end_matches('\r')).collect();
     let mut map = HashMap::new();
+    let mut anchors: HashMap<String, YamlValue> = HashMap::new();
     let mut seen_doc_start = false;
     let mut seen_content = false;
     let mut seen_null_root = false;
@@ -621,22 +756,65 @@ fn parse_installation_yaml(text: &str) -> Result<HashMap<String, YamlValue>, Str
         seen_content = true;
 
         let mut val = after_colon.trim_start_matches([' ', '\t']);
-        // Optional YAML tag (e.g., `!!str`, `!!int`, `!!null`, `!<tag:yaml.org,2002:str>`).
-        let tag = if val.starts_with('!') {
-            let end = val
-                .find(|c: char| c == ' ' || c == '\t')
-                .unwrap_or(val.len());
-            let t = &val[..end];
-            val = val[end..].trim_start_matches([' ', '\t']);
-            Some(t)
-        } else {
-            None
-        };
+        // Optional YAML node properties (`!tag` and/or `&anchor`, in either order).
+        let mut tag: Option<&str> = None;
+        let mut anchor: Option<&str> = None;
+        loop {
+            if val.starts_with('!') && tag.is_none() {
+                let end = val
+                    .find(|c: char| c == ' ' || c == '\t')
+                    .unwrap_or(val.len());
+                tag = Some(&val[..end]);
+                val = val[end..].trim_start_matches([' ', '\t']);
+            } else if let Some(rest) = val.strip_prefix('&') {
+                if anchor.is_some() {
+                    return Err("duplicate anchor on node".into());
+                }
+                let end = rest
+                    .find(|c: char| c == ' ' || c == '\t')
+                    .unwrap_or(rest.len());
+                let name = &rest[..end];
+                if name.is_empty() || name.contains(['[', ']', '{', '}', ',']) {
+                    return Err("invalid anchor name".into());
+                }
+                anchor = Some(name);
+                val = rest[end..].trim_start_matches([' ', '\t']);
+            } else {
+                break;
+            }
+        }
         let tag_str = matches!(tag, Some("!!str" | "!<tag:yaml.org,2002:str>"));
         let tag_null = matches!(tag, Some("!!null" | "!<tag:yaml.org,2002:null>"));
         let tag_other = tag.is_some() && !tag_str && !tag_null;
 
-        let parsed = if val.is_empty() || val.starts_with('#') {
+        let parsed = if let Some(rest) = val.strip_prefix('*') {
+            if tag.is_some() || anchor.is_some() {
+                return Err("alias node cannot carry tag or anchor properties".into());
+            }
+            let end = rest
+                .find(|c: char| c == ' ' || c == '\t')
+                .unwrap_or(rest.len());
+            let name = &rest[..end];
+            if name.is_empty()
+                || name.contains(['[', ']', '{', '}', ','])
+                || !trailing_comment_or_empty(&rest[end..])
+            {
+                return Err("invalid alias syntax".into());
+            }
+            anchors
+                .get(name)
+                .cloned()
+                .ok_or_else(|| format!("unknown alias *{name}"))?
+        } else if val.starts_with(['|', '>']) {
+            let block = parse_yaml_block_scalar(val, &lines, &mut idx)?;
+            if tag_other {
+                YamlValue::Other
+            } else if tag_null {
+                YamlValue::Null
+            } else {
+                YamlValue::Str(block)
+            }
+        } else if val.is_empty() || val.starts_with('#') {
             // Check for indented nested block under this key (ignored unless referenced as string).
             let mut has_nested = false;
             while idx < lines.len() {
@@ -698,6 +876,9 @@ fn parse_installation_yaml(text: &str) -> Result<HashMap<String, YamlValue>, Str
             }
         };
 
+        if let Some(name) = anchor {
+            anchors.insert(name.to_string(), parsed.clone());
+        }
         map.insert(key, parsed);
     }
 
@@ -1488,6 +1669,52 @@ mod tests {
         assert!(parse_installation_yaml("a: 'unterminated\n").is_err());
         assert!(parse_installation_yaml("a: \"unterminated\n").is_err());
         assert!(parse_installation_yaml("---\na: 1\n...\nb: 2\n").is_err());
+
+        // Block scalars (literal/folded, chomping/indent indicators) under both sync_dir and unrelated keys.
+        let with_blocks = format!(
+            "notes: |\n  first line\n  second line\n\
+             folded: >2-\n  hello\n  world\n\
+             sync_dir: |-\n  {path}\n\
+             installation_id: >-\n  block-pc\n"
+        );
+        fs::write(d.join("installation.yaml"), &with_blocks).unwrap();
+        assert_eq!(sync_folder(&d).unwrap(), home);
+        assert_eq!(installation_id(&d).as_deref(), Some("block-pc"));
+        let parsed_blocks = parse_installation_yaml(&with_blocks).unwrap();
+        assert_eq!(
+            parsed_blocks.get("notes"),
+            Some(&YamlValue::Str("first line\nsecond line\n".into()))
+        );
+        assert_eq!(
+            parsed_blocks.get("folded"),
+            Some(&YamlValue::Str("hello world".into()))
+        );
+        assert_eq!(
+            parse_installation_yaml("k: |+\n  hi\n\n\n").unwrap().get("k"),
+            Some(&YamlValue::Str("hi\n\n\n".into()))
+        );
+        assert_eq!(
+            parse_installation_yaml("k: >-\n  a\n  b\n\n  c\n")
+                .unwrap()
+                .get("k"),
+            Some(&YamlValue::Str("a b\nc".into()))
+        );
+
+        // Anchors (&anchor) and aliases (*alias), including combined with explicit tags.
+        let with_anchors = format!(
+            "installation_id: &id desktop\n\
+             alias_id: *id\n\
+             base_dir: &sd !!str '{path}'\n\
+             sync_dir: *sd\n"
+        );
+        fs::write(d.join("installation.yaml"), &with_anchors).unwrap();
+        assert_eq!(installation_id(&d).as_deref(), Some("desktop"));
+        assert_eq!(sync_folder(&d).unwrap(), home);
+        assert_eq!(
+            parse_installation_yaml(&with_anchors).unwrap().get("alias_id"),
+            Some(&YamlValue::Str("desktop".into()))
+        );
+        assert!(parse_installation_yaml("sync_dir: *unknown\n").is_err());
 
         // bridge_snapshots finds .userdb.txt snapshots and excludes zh_my_words.userdb.txt.
         fs::create_dir_all(d.join("sync/phone")).unwrap();

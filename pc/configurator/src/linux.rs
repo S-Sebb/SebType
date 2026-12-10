@@ -962,6 +962,8 @@ mod secret_service {
     impl Session {
         fn open() -> io::Result<Self> {
             let conn = Connection::session().map_err(io::Error::other)?;
+            // Intentional: the per-user D-Bus session bus is a UID-restricted local Unix socket,
+            // so the spec-mandated "plain" Secret Service session avoids bundling DH/AES crypto crates.
             let reply = conn
                 .call_method(
                     Some(DEST),
