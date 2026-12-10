@@ -229,7 +229,7 @@ impl Common {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(dead_code)] // each system makes only its own
 pub enum Need {
-    /// Linux: Fcitx5 runs SebType's input method. The button runs SebType's setup for this account again.
+    /// Linux: sebtype-im runs under KWin. The button runs SebType's setup for this account again.
     InputMethod,
     /// Linux: KDE's session started with XMODIFIERS and without a global IM module, which only a login
     /// gives the apps it starts (X11 apps reach SebType through XMODIFIERS). The button logs out.

@@ -1,6 +1,7 @@
-//! Linux: Fcitx5 with SebType's input method (linux/, #190), which hosts SebType's own zero-GPL
-//! Pinyin/Wubi Chinese and Japanese KanaKanjiEngine, set up by pc/linux/setup-ime.sh. A running
-//! Fcitx5 is told over D-Bus (busctl); without one, the files are written and read when it starts.
+//! Linux: standalone SebType input method daemon (`/usr/bin/sebtype-im`, linux/, #190, #789), which hosts
+//! SebType's own zero-GPL Pinyin/Wubi Chinese and Japanese KanaKanjiEngine, set up by pc/linux/setup-ime.sh.
+//! A running `sebtype-im` is told over D-Bus (`dev.sebb.SebType.Control1` via zbus); without one, the files
+//! are written and read when it starts.
 
 use crate::{conf, mozc, rime, write_file, Candidates};
 use std::{
@@ -19,50 +20,10 @@ pub fn ui_font(lang: &str) -> &'static str {
         "Noto Sans CJK SC"
     }
 }
-const PICNIC: &str = "sebtype-picnic";
-/// SebType's pig (logo.svg) at the start of the Picnic window (#94), inside its top left corner as Windows
-/// draws it, so the window is one flat rectangle (#461). Fcitx5 scales theme images with the DPI but not
-/// with the font, so the pig and the margins are sized here, in px at 96 dpi.
-fn picnic_files(font_size: i32) -> [(&'static str, String); 6] {
-    // A line of Noto Sans CJK is 1.448 em, 2 px taller than Microsoft YaHei's on Windows: the pig is
-    // Windows' (its row and the 12 px margin, by 10/7), 52 px at 14 pt, at the 12 px margin, and the rows
-    // start 6 + 9 px right of it. Its 3 px TextMargin is the content's too. The arrows' images are as
-    // tall as the pinyin row (TextMargin 4 + 4), so they sit on its middle.
-    let line = (f64::from(font_size) * 4.0 / 3.0 * 1.448).round() as i32;
-    let height = (line - 2 + 12) * 10 / 7;
-    let width = height * 158 / 160; // the logo image is 158x160
-    let row = line + 8;
-    let arrow = |svg: &str| {
-        svg.replace("@ROW@", &row.to_string())
-            .replace("@MIDDLE@", &(f64::from(row) / 2.0).to_string())
-    };
-    [
-        (
-            "theme.conf",
-            include_str!("../fcitx5-theme/theme.conf")
-                .replace("@CONTENT_LEFT@", &(12 + width + 6 + 9 - 3).to_string()),
-        ),
-        (
-            "logo.svg",
-            include_str!("../fcitx5-theme/logo.svg")
-                .replace("@WIDTH@", &width.to_string())
-                .replace("@HEIGHT@", &height.to_string()),
-        ),
-        (
-            "panel.svg",
-            include_str!("../fcitx5-theme/panel.svg").into(),
-        ),
-        (
-            "highlight.svg",
-            include_str!("../fcitx5-theme/highlight.svg").into(),
-        ),
-        ("prev.svg", arrow(include_str!("../fcitx5-theme/prev.svg"))),
-        ("next.svg", arrow(include_str!("../fcitx5-theme/next.svg"))),
-    ]
-}
 
 /// SebType's languages, as its settings name them.
 const LANGS: [&str; 3] = ["en", "zh", "ja"];
+const SEBTYPE_DESKTOP: &str = "/usr/share/applications/dev.sebb.SebType.desktop";
 
 fn home() -> PathBuf {
     PathBuf::from(env::var_os("HOME").unwrap_or_default())
@@ -104,7 +65,7 @@ pub fn ja_available() -> bool {
 pub fn mozc_dir() -> PathBuf {
     mozc_profile(&home(), &config())
 }
-/// Legacy Mozc's profile rule (which `linux/src/sebtype.cpp` follows for one-time migration):
+/// Legacy Mozc's profile rule (which `linux/src/daemon/app.cpp` follows for one-time migration):
 /// ~/.mozc when an older Mozc made it, else XDG's mozc folder.
 fn mozc_profile(home: &Path, config: &Path) -> PathBuf {
     let old = home.join(".mozc");
@@ -114,79 +75,136 @@ fn mozc_profile(home: &Path, config: &Path) -> PathBuf {
         config.join("mozc")
     }
 }
-/// SebType's own settings, which its input method reads (core/: Settings).
+/// SebType's own settings, which its input method reads (core/: Settings, [Candidates]).
 pub fn conf_path() -> PathBuf {
     config().join("sebtype/sebtype.conf")
 }
 fn settings() -> PathBuf {
     conf_path()
 }
-fn classicui() -> PathBuf {
-    config().join("fcitx5/conf/classicui.conf")
-}
-fn theme_dir() -> PathBuf {
-    data().join("fcitx5/themes").join(PICNIC)
+
+/// One-time migration from legacy 0.4.x `~/.config/fcitx5/conf/classicui.conf` into `sebtype.conf`
+/// `[Candidates]`.
+pub fn migrate_classicui() -> io::Result<bool> {
+    let changed = crate::migrate::migrate_classicui(
+        &config().join("fcitx5/conf/classicui.conf"),
+        &conf_path(),
+    )?;
+    if changed && control::running() {
+        let _ = control::reload_config();
+    }
+    Ok(changed)
 }
 
-fn busctl(args: &[&str]) -> io::Result<String> {
-    let out = Command::new("busctl").arg("--user").args(args).output()?;
-    if !out.status.success() {
-        return Err(io::Error::other(
-            String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-/// Calls the running Fcitx5's controller. Never starts one: D-Bus would start it outside KWin, where
-/// Wayland apps don't reach it.
-fn controller(method: &str, args: &[&str]) -> io::Result<String> {
-    let mut a = vec![
-        "--json=short",
-        "--auto-start=no",
-        "call",
-        "org.fcitx.Fcitx5",
-        "/controller",
-        "org.fcitx.Fcitx.Controller1",
-        method,
-    ];
-    a.extend_from_slice(args);
-    busctl(&a)
-}
-fn fcitx_running() -> bool {
-    busctl(&["status", "org.fcitx.Fcitx5"]).is_ok()
-}
-fn reload_addon(addon: &str) {
-    if fcitx_running() {
-        let _ = controller("ReloadAddonConfig", &["s", addon]);
-    }
-}
+/// Session D-Bus client for standalone `sebtype-im` (`dev.sebb.SebType.Control1`) and KDE session helpers.
+mod control {
+    use std::io;
+    use zbus::{blocking::Connection, zvariant::DynamicType};
 
-// --- INI files (Fcitx5's addon configs) ---
+    const BUS: &str = "dev.sebb.SebType";
+    const PATH: &str = "/dev/sebb/SebType";
+    const IFACE: &str = "dev.sebb.SebType.Control1";
 
-fn ini_get(text: &str, key: &str) -> Option<String> {
-    text.lines()
-        .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
-        .map(|v| v.trim().trim_matches('"').to_string())
-}
-/// Sets a key of a section-less config (classicui.conf), keeping its comments.
-fn ini_set(text: &str, key: &str, value: &str) -> String {
-    let line = format!("{key}={value}");
-    let mut found = false;
-    let mut out: Vec<String> = text
-        .lines()
-        .map(|l| {
-            if !found && l.strip_prefix(key).is_some_and(|r| r.starts_with('=')) {
-                found = true;
-                line.clone()
-            } else {
-                l.to_string()
-            }
-        })
-        .collect();
-    if !found {
-        out.push(line);
+    fn session() -> io::Result<Connection> {
+        Connection::session().map_err(io::Error::other)
     }
-    out.join("\n") + "\n"
+
+    fn has_owner(conn: &Connection, name: &str) -> bool {
+        conn.call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "NameHasOwner",
+            &(name,),
+        )
+        .ok()
+        .and_then(|r| r.body().deserialize::<bool>().ok())
+        .unwrap_or(false)
+    }
+
+    pub fn running() -> bool {
+        session().ok().is_some_and(|c| has_owner(&c, BUS))
+    }
+
+    pub fn kwin_running() -> bool {
+        session().ok().is_some_and(|c| has_owner(&c, "org.kde.KWin"))
+    }
+
+    fn call<B: serde::Serialize + DynamicType>(
+        method: &str,
+        body: &B,
+    ) -> io::Result<zbus::Message> {
+        let conn = session()?;
+        if !has_owner(&conn, BUS) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "sebtype-im is not running",
+            ));
+        }
+        conn.call_method(Some(BUS), PATH, Some(IFACE), method, body)
+            .map_err(io::Error::other)
+    }
+
+    pub fn reload_config() -> io::Result<()> {
+        call("ReloadConfig", &())?;
+        Ok(())
+    }
+
+    pub fn deploy(when_idle: bool) -> io::Result<()> {
+        call("Deploy", &(when_idle,))?;
+        Ok(())
+    }
+
+    pub fn reload_japanese(when_idle: bool) -> io::Result<()> {
+        call("ReloadJapanese", &(when_idle,))?;
+        Ok(())
+    }
+
+    pub fn save() -> io::Result<()> {
+        call("Save", &())?;
+        Ok(())
+    }
+
+    pub fn forget(lang: &str) -> io::Result<()> {
+        let reply = call("Forget", &(lang,))?;
+        let err: String = reply.body().deserialize().map_err(io::Error::other)?;
+        if err.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::other(err))
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn state() -> io::Result<(String, bool, bool, String)> {
+        let reply = call("State", &())?;
+        reply.body().deserialize().map_err(io::Error::other)
+    }
+
+    #[allow(dead_code)]
+    pub fn set_language(lang: &str) -> io::Result<()> {
+        call("SetLanguage", &(lang,))?;
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub fn quit() -> io::Result<()> {
+        call("Quit", &())?;
+        Ok(())
+    }
+
+    pub fn prompt_logout() -> io::Result<()> {
+        let conn = session()?;
+        conn.call_method(
+            Some("org.kde.LogoutPrompt"),
+            "/LogoutPrompt",
+            Some("org.kde.LogoutPrompt"),
+            "promptLogout",
+            &(),
+        )
+        .map_err(io::Error::other)?;
+        Ok(())
+    }
 }
 
 // --- Languages: SebType's settings, in Super+Space order (the first is home) ---
@@ -220,12 +238,12 @@ pub fn set_langs(langs: &[(String, bool)]) -> io::Result<()> {
     set_settings(|old| conf::set_section(old, "Languages", &order)).map(|_| ())
 }
 
-/// sebtype.conf with `change` made; the input method reads it again when it changed.
+/// sebtype.conf with `change` made; `sebtype-im` reads it again when it changed.
 fn set_settings(change: impl FnOnce(&str) -> String) -> io::Result<bool> {
     let old = fs::read_to_string(settings()).unwrap_or_default();
     let changed = write_file(&settings(), &change(&old))?;
-    if changed {
-        reload_addon("sebtype");
+    if changed && control::running() {
+        let _ = control::reload_config();
     }
     Ok(changed)
 }
@@ -237,7 +255,7 @@ pub fn chinese_settings() -> rime::Chinese {
 }
 
 /// Saves Chinese settings (including `[Chinese] Scheme=` and `[Candidates] PageSize=`) into
-/// `sebtype.conf` and reloads SebType's Fcitx5 addon immediately. Always reloads when Fcitx5 is
+/// `sebtype.conf` and reloads `sebtype-im` immediately. Always reloads when `sebtype-im` is
 /// running so a retry after a transient failure still applies. Returns `Ok(false)`.
 pub fn save_chinese_settings(c: &rime::Chinese) -> io::Result<bool> {
     let path = settings();
@@ -245,8 +263,8 @@ pub fn save_chinese_settings(c: &rime::Chinese) -> io::Result<bool> {
         &path,
         &conf::set_chinese(&fs::read_to_string(&path).unwrap_or_default(), c),
     )?;
-    if fcitx_running() {
-        controller("ReloadAddonConfig", &["s", "sebtype"])?;
+    if control::running() {
+        control::reload_config()?;
     }
     Ok(false)
 }
@@ -281,16 +299,16 @@ pub fn japanese_settings() -> mozc::Japanese {
     conf::japanese(&fs::read_to_string(settings()).unwrap_or_default())
 }
 
-/// Saves Japanese settings (`[Japanese] HalfWidthSpace`) into `sebtype.conf` and reloads SebType's
-/// Fcitx5 addon immediately. Returns `Ok(false)` (instant apply, no restart needed).
+/// Saves Japanese settings (`[Japanese] HalfWidthSpace`) into `sebtype.conf` and reloads `sebtype-im`
+/// immediately. Returns `Ok(false)` (instant apply, no restart needed).
 pub fn save_japanese_settings(j: &mozc::Japanese) -> io::Result<bool> {
     let path = settings();
     write_file(
         &path,
         &conf::set_japanese(&fs::read_to_string(&path).unwrap_or_default(), j),
     )?;
-    if fcitx_running() {
-        controller("ReloadAddonConfig", &["s", "sebtype"])?;
+    if control::running() {
+        control::reload_config()?;
     }
     Ok(false)
 }
@@ -324,168 +342,59 @@ pub fn remove_ja_word(shown: &[mozc::Word], i: usize) -> io::Result<bool> {
 pub fn learning() -> bool {
     conf::learning(&fs::read_to_string(settings()).unwrap_or_default())
 }
-/// Fcitx5 has applied it when this returns. Told again on a retry, as the file may already say so while the
-/// add-on doesn't (#374); Fcitx5 not running reads it when it starts.
+/// `sebtype-im` has applied it when this returns. Told again on a retry, as the file may already say so
+/// while the daemon doesn't (#374); when not running, it reads `sebtype.conf` on startup.
 pub fn set_learning(on: bool) -> io::Result<()> {
     let path = settings();
     write_file(
         &path,
         &conf::set_learning(&fs::read_to_string(&path).unwrap_or_default(), on),
     )?;
-    if fcitx_running() {
-        controller("ReloadAddonConfig", &["s", "sebtype"])?;
+    if control::running() {
+        control::reload_config()?;
     }
     Ok(())
 }
 
-// --- The candidate window: Fcitx5's classic UI draws it for Chinese and Japanese alike ---
+// --- The candidate window: sebtype.conf's [Candidates], read by sebtype-im ---
 
 pub fn candidates() -> Candidates {
-    let ui = fs::read_to_string(classicui()).unwrap_or_default();
-    let font = ini_get(&ui, "Font").unwrap_or_else(|| "Sans 10".into());
-    Candidates {
-        vertical: ini_get(&ui, "Vertical Candidate List").as_deref() == Some("True"),
-        font_size: font
-            .rsplit(' ')
-            .next()
-            .and_then(|n| n.parse().ok())
-            .unwrap_or(10),
-        picnic: ini_get(&ui, "Theme").as_deref() == Some(PICNIC),
-        pinyin_row: conf::value(
-            &fs::read_to_string(settings()).unwrap_or_default(),
-            "Candidates",
-            "PinyinRow",
-        ) != Some("0"),
-    }
+    conf::candidates(&fs::read_to_string(settings()).unwrap_or_default(), false, true)
 }
 
-/// Whether a candidate window style was ever chosen: Picnic now, or once (it remembered the look it
-/// replaced). Before that, setup offers Picnic (#471).
+/// Whether a candidate window style was ever saved: before that, setup offers Picnic (#471).
 pub fn candidates_chosen() -> bool {
-    candidates().picnic || theme_dir().join("previous").exists()
+    conf::has_candidates_picnic(&fs::read_to_string(settings()).unwrap_or_default())
 }
 
-/// The pinyin row is sebtype.conf's (the input method's); the rest classicui's.
+/// Writes `[Candidates]` (`Vertical`, `FontSize`, `Picnic`, `PinyinRow`) into `sebtype.conf`, preserving
+/// `PageSize` and all other sections, and reloads `sebtype-im` if running.
 pub fn set_candidates(c: &Candidates) -> io::Result<bool> {
-    set_settings(|old| {
-        conf::set_key(
-            old,
-            "Candidates",
-            "PinyinRow",
-            if c.pinyin_row { None } else { Some("0") },
-        )
-    })?;
-    let path = classicui();
-    let mut ui = fs::read_to_string(&path).unwrap_or_default();
-    let tf = |b: bool| if b { "True" } else { "False" };
-    ui = ini_set(&ui, "Vertical Candidate List", tf(c.vertical));
-    let font = ini_get(&ui, "Font").unwrap_or_else(|| "Sans 10".into());
-    let family = font
-        .rsplit_once(' ')
-        .filter(|(_, n)| n.parse::<f32>().is_ok())
-        .map_or(font.as_str(), |(f, _)| f);
-    ui = ini_set(&ui, "Font", &format!("\"{family} {}\"", c.font_size));
-
-    let saved = theme_dir().join("previous");
-    let current = (ini_get(&ui, "Theme"), ini_get(&ui, "DarkTheme"));
-    let mut theme_changed = false;
-    if c.picnic {
-        theme_changed = write_picnic(c.font_size)?;
-        if current.0.as_deref() != Some(PICNIC) {
-            // Remember the system look, for 系统样式 and for setup-ime.sh --undo-configurator.
-            let (t, d) = (
-                current.0.unwrap_or("default".into()),
-                current.1.unwrap_or("default".into()),
-            );
-            fs::write(&saved, format!("Theme={t}\nDarkTheme={d}\n"))?;
-        }
-        ui = ini_set(&ui, "Theme", PICNIC);
-        ui = ini_set(&ui, "DarkTheme", PICNIC);
-    } else if current.0.as_deref() == Some(PICNIC) {
-        let prev = fs::read_to_string(&saved).unwrap_or_default();
-        ui = ini_set(
-            &ui,
-            "Theme",
-            &ini_get(&prev, "Theme").unwrap_or("default".into()),
-        );
-        ui = ini_set(
-            &ui,
-            "DarkTheme",
-            &ini_get(&prev, "DarkTheme").unwrap_or("default".into()),
-        );
-    }
-    let changed = write_file(&path, &ui)? | theme_changed;
-    if changed {
-        reload_addon("classicui");
-    }
-    Ok(changed)
-}
-
-/// Picnic's files for the font size; whether any changed.
-fn write_picnic(font_size: i32) -> io::Result<bool> {
-    fs::create_dir_all(theme_dir())?;
-    // SebType's input method swaps theme.conf for the switch popup's pill under the same lock
-    // (linux/src/sebtype.cpp, setPill), so neither writes over the other's (#628).
-    let lock = fs::File::create(theme_dir().join("theme.lock"))?;
-    lock.lock()?;
-    let mut changed = false;
-    for (name, text) in picnic_files(font_size) {
-        changed |= write_file(&theme_dir().join(name), &text)?;
-    }
-    Ok(changed)
-}
-
-/// Setup's step on an upgrade (--migrate): a window already in Picnic takes this version's files, which
-/// the Configurator otherwise writes only when its style or size is applied, so 0.2.0's corners came
-/// back only on Apply (#695).
-pub fn refresh_picnic() -> io::Result<()> {
-    let c = candidates();
-    if c.picnic && write_picnic(c.font_size)? {
-        reload_addon("classicui");
-    }
-    Ok(())
+    set_settings(|old| conf::set_candidates(old, c))
 }
 
 // --- Engines ---
 
-/// Rime's deploy, by SebType's input method: Rime rereads its files and rebuilds what changed.
+/// Reloads Chinese user stores (`zh_my_words.tsv` and synced snapshots) and settings in `sebtype-im`.
 pub fn redeploy_rime() -> io::Result<()> {
-    if fcitx_running() {
-        controller(
-            "SetConfig",
-            &["sv", "fcitx://config/addon/sebtype/deploy", "s", ""],
-        )?;
+    if control::running() {
+        control::deploy(false)?;
     }
     Ok(())
 }
 
-/// SebType's input method forgets before it answers (#375): the engine closes its files, deletes what it
-/// learned and opens new ones, between two keys. Its answer is what it couldn't delete, and why. Without
-/// Fcitx5 nothing has them open.
+/// `sebtype-im` forgets before it answers (#375): the engine closes its files, deletes what it learned
+/// and opens new ones, between two keys. Its answer is what it couldn't delete, and why. Without
+/// `sebtype-im` nothing has them open.
 fn forget(lang: &str) -> io::Result<()> {
-    let out = busctl(&[
-        "--json=short",
-        "call",
-        "org.fcitx.Fcitx5",
-        "/sebtype",
-        "org.sebtype.Core1",
-        "Forget",
-        "s",
-        lang,
-    ])?;
-    let answer: serde_json::Value = serde_json::from_str(&out).map_err(io::Error::other)?;
-    match answer["data"][0].as_str() {
-        Some("") => Ok(()),
-        Some(left) => Err(io::Error::other(left.to_string())),
-        None => Err(io::Error::other(format!("Forget answered {out}"))),
-    }
+    control::forget(lang)
 }
 
 pub fn forget_rime() -> io::Result<usize> {
     crate::sync::words_locked(|| {
         let dir = zh_dir();
         let bridge = rime::bridge_snapshots(&sync_bridge_dir())?;
-        if !fcitx_running() {
+        if !control::running() {
             rime::record_snapshot_watermarks(&dir, &bridge)?;
             let n = rime::forget_store(&dir)? + bridge.len();
             for p in &bridge {
@@ -497,7 +406,7 @@ pub fn forget_rime() -> io::Result<usize> {
         let n = rime::store_learned(&dir)?.len() + bridge.len();
         forget("zh")?;
         // Record on-disk snapshot watermarks under words_locked before removing snapshots so a
-        // snapshot written since Fcitx5 last loaded is never resurrected on the next sync.
+        // snapshot written since sebtype-im last loaded is never resurrected on the next sync.
         let mut all_snaps = snaps.clone();
         all_snaps.extend(bridge.iter().cloned());
         rime::record_snapshot_watermarks(&dir, &all_snaps)?;
@@ -511,13 +420,10 @@ pub fn forget_rime() -> io::Result<usize> {
     })?
 }
 
-/// Reloads Japanese user words and synced learned files in SebType's Fcitx5 add-on immediately.
+/// Reloads Japanese user words and synced learned files in `sebtype-im` immediately.
 pub fn restart_mozc() {
-    if fcitx_running() {
-        let _ = controller(
-            "SetConfig",
-            &["sv", "fcitx://config/addon/sebtype/japanese", "s", ""],
-        );
+    if control::running() {
+        let _ = control::reload_japanese(false);
     }
 }
 /// Forgets SebType's native Japanese learned words (`ja_learned.{tsv,wal,forgotten}`, `ja_bigrams.tsv`,
@@ -527,7 +433,7 @@ pub fn forget_mozc() -> io::Result<usize> {
     crate::sync::words_locked(|| {
         let dir = ja_dir();
         let bridge_mozc = sync_bridge_dir().join("mozc");
-        if !fcitx_running() {
+        if !control::running() {
             // Read & validate bridge snapshots before deleting local history so an error aborts cleanly.
             let bridge = mozc::bridge_learned_snapshots(&bridge_mozc)?;
             let bridge_wms = mozc::read_snapshot_watermarks(&bridge)?;
@@ -554,42 +460,31 @@ pub fn python() -> Command {
     Command::new("python3")
 }
 
-/// Rime's deploy and Mozc's restart for a sync's pull: the input method does them once typing is idle,
+/// Chinese and Japanese store reloads for a sync's pull: `sebtype-im` does them once typing is idle,
 /// as they drop what is being typed (#373). The Configurator's own changes and forgetting do them at once.
 pub fn redeploy_rime_when_idle() -> io::Result<()> {
-    if fcitx_running() {
-        controller(
-            "SetConfig",
-            &[
-                "sv",
-                "fcitx://config/addon/sebtype/deploy-when-idle",
-                "s",
-                "",
-            ],
-        )?;
+    if control::running() {
+        control::deploy(true)?;
     }
     Ok(())
 }
-/// Fcitx5 returns once it has the request.
+/// `sebtype-im` returns once it has queued the request.
 pub fn queue_rime_redeploy() -> io::Result<()> {
     redeploy_rime_when_idle()
 }
 pub fn restart_mozc_when_idle() -> io::Result<()> {
-    if fcitx_running() {
-        controller(
-            "SetConfig",
-            &["sv", "fcitx://config/addon/sebtype/japanese-when-idle", "s", ""],
-        )?;
+    if control::running() {
+        control::reload_japanese(true)?;
     }
     Ok(())
 }
 
-/// Asks a running Fcitx5 to flush SebType's engines before sync exports learned entries.
+/// Asks a running `sebtype-im` to flush SebType's engines before sync exports learned entries.
 /// `rime::read_store_learned` already replays any uncompacted `.wal` entries, so there is no
 /// need to block waiting for idle compaction.
 pub fn sync_rime(_own: &Path) -> io::Result<()> {
-    if fcitx_running() {
-        let _ = controller("Save", &[]);
+    if control::running() {
+        let _ = control::save();
     }
     Ok(())
 }
@@ -1299,43 +1194,26 @@ pub(crate) fn run_root_installer(installer: &Path) -> io::Result<()> {
     }
 }
 
-/// Parses a string reply, e.g. `busctl --json=short call ... CurrentInputMethodGroup`
-/// (`{"type":"s","data":["Default"]}`).
-fn parse_string(json: &str) -> Option<String> {
-    let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    v.get("data")?.get(0)?.as_str().map(str::to_string)
-}
-
-/// True when Fcitx5 is running on the session bus and every app types with `sebtype` (#442): its current
-/// group starts on it, and Fcitx5's state, which all apps share (setup-ime.sh, step 8), isn't switched to the
-/// group's other input methods. Not CurrentInputMethod: it answers for the last text field focused,
-/// keyboard-us for a password field such as the install's admin prompt, until another takes focus (#693).
+/// True when `sebtype-im` is running on the session bus (`dev.sebb.SebType`).
 pub(crate) fn sebtype_active() -> bool {
-    let Some(ims) = controller("CurrentInputMethodGroup", &[])
-        .ok()
-        .and_then(|out| parse_string(&out))
-        .and_then(|g| controller("InputMethodGroupInfo", &["s", &g]).ok())
-        .and_then(|out| parse_group(&out))
-        .map(|(_, ims)| ims)
-    else {
-        return false;
-    };
-    // State 2: switched to another input method of the group, which every app then types with.
-    let other = || controller("State", &[]).is_ok_and(|out| out.contains(r#""data":[2]"#));
-    ims.first().is_some_and(|(im, _)| im == "sebtype") && (ims.len() == 1 || !other())
+    control::running()
 }
 
-/// Parses `... InputMethodGroupInfo s <group>`
-/// (`{"type":"sa(ss)","data":["us",[["sebtype",""],["rime",""]]]}`): its layout and input methods.
-fn parse_group(json: &str) -> Option<(String, Vec<(String, String)>)> {
-    let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    let layout = v["data"][0].as_str()?.to_string();
-    let ims = v["data"][1]
-        .as_array()?
-        .iter()
-        .map(|im| Some((im[0].as_str()?.to_string(), im[1].as_str()?.to_string())))
-        .collect::<Option<_>>()?;
-    Some((layout, ims))
+/// True when KWin's `[Wayland] InputMethod` points to `dev.sebb.SebType.desktop` (or KWin is not running).
+fn kwin_input_method_ok() -> bool {
+    if !control::kwin_running() {
+        return true;
+    }
+    if let Ok(out) = Command::new("kreadconfig6")
+        .args(["--file", "kwinrc", "--group", "Wayland", "--key", "InputMethod"])
+        .output()
+    {
+        if out.status.success() {
+            return String::from_utf8_lossy(&out.stdout).trim() == SEBTYPE_DESKTOP;
+        }
+    }
+    let text = fs::read_to_string(config().join("kwinrc")).unwrap_or_default();
+    conf::value(&text, "Wayland", "InputMethod") == Some(SEBTYPE_DESKTOP)
 }
 
 // --- The setup wizard's ready check (#445) ---
@@ -1420,7 +1298,7 @@ fn session_env() -> String {
 }
 
 fn session_ready(environ: &str) -> bool {
-    environ.lines().any(|l| l == "XMODIFIERS=@im=fcitx") && !environ.lines().any(im_module_line)
+    environ.lines().any(|l| l == "XMODIFIERS=@im=sebtype") && !environ.lines().any(im_module_line)
 }
 
 /// This account's processes named `name`.
@@ -1451,12 +1329,13 @@ fn parent(pid: u32) -> Option<u32> {
         .ok()
 }
 
-/// Fcitx5s not started by KWin: Wayland apps reach only the one KWin runs (System Settings → Virtual Keyboard).
-fn fcitx_outside_kwin() -> Vec<u32> {
-    if busctl(&["status", "org.kde.KWin"]).is_err() {
+/// `sebtype-im` instances not started by KWin: Wayland apps reach only the one KWin runs
+/// (System Settings → Virtual Keyboard).
+fn sebtype_outside_kwin() -> Vec<u32> {
+    if !control::kwin_running() {
         return Vec::new();
     }
-    procs("fcitx5")
+    procs("sebtype-im")
         .into_iter()
         .filter(|&pid| {
             parent(pid)
@@ -1466,13 +1345,13 @@ fn fcitx_outside_kwin() -> Vec<u32> {
         .collect()
 }
 
-/// What the wizard's last page shows: SebType's input method running where every app reaches it, any
+/// What the wizard's last page shows: `sebtype-im` running under KWin where every app reaches it, any
 /// global IM module, and a session started with what setup-ime.sh set (#445).
 pub(crate) fn ready_checks() -> Vec<(crate::setup::Need, bool)> {
     use crate::setup::Need;
     let mut checks = vec![(
         Need::InputMethod,
-        sebtype_active() && fcitx_outside_kwin().is_empty(),
+        sebtype_active() && kwin_input_method_ok() && sebtype_outside_kwin().is_empty(),
     )];
     checks.extend(im_modules(&env_files()).into_iter().map(|n| (n, false)));
     // Only when it's needed: most sessions have what setup set from the start.
@@ -1486,9 +1365,9 @@ pub(crate) fn ready_checks() -> Vec<(crate::setup::Need, bool)> {
 pub(crate) fn fix(need: &crate::setup::Need) -> io::Result<()> {
     use crate::setup::Need;
     match need {
-        // An Fcitx5 KWin didn't start goes, so setup's restart under KWin (#442) starts the one apps reach.
+        // A `sebtype-im` KWin didn't start goes, so setup's restart under KWin (#442) starts the one apps reach.
         Need::InputMethod => {
-            let stray = fcitx_outside_kwin();
+            let stray = sebtype_outside_kwin();
             for pid in &stray {
                 let _ = Command::new("kill").arg(pid.to_string()).status();
             }
@@ -1503,14 +1382,7 @@ pub(crate) fn fix(need: &crate::setup::Need) -> io::Result<()> {
             run_user_setup()
         }
         // Plasma's own Log out dialog, where the person confirms.
-        Need::LogIn => busctl(&[
-            "call",
-            "org.kde.LogoutPrompt",
-            "/LogoutPrompt",
-            "org.kde.LogoutPrompt",
-            "promptLogout",
-        ])
-        .map(|_| ()),
+        Need::LogIn => control::prompt_logout(),
         Need::ImModule { file, line, text } => {
             if fs::OpenOptions::new().append(true).open(file).is_ok() {
                 turn_off_line(file, *line, text)
@@ -1586,8 +1458,8 @@ pub(crate) fn installed_configurator() -> PathBuf {
 }
 
 /// Installs the release's RPMs through the self-extracting installer with the system's admin prompt
-/// (polkit), then sebtype-setup's part for this account, without one (pc/linux/README.md). The input
-/// method runs the new version once Fcitx5 restarts, at the next login: never restarted here.
+/// (polkit), then sebtype-setup's part for this account, without one (pc/linux/README.md). sebtype-setup
+/// restarts `sebtype-im` under KWin when its binary changed.
 pub fn install_update(
     files: &[crate::update::Download],
     _on_elevating: impl FnMut(),
@@ -1711,21 +1583,12 @@ mod tests {
         assert!(turn_off_line(&f, 1, "GTK_IM_MODULE=ibus").is_err());
         let _ = fs::remove_dir_all(&d);
 
-        assert!(session_ready("HOME=/home/a\nXMODIFIERS=@im=fcitx\n"));
+        assert!(session_ready("HOME=/home/a\nXMODIFIERS=@im=sebtype\n"));
+        assert!(!session_ready("HOME=/home/a\nXMODIFIERS=@im=fcitx\n"));
         assert!(!session_ready("HOME=/home/a\n"));
         assert!(!session_ready(
-            "XMODIFIERS=@im=fcitx\nGTK_IM_MODULE=fcitx\n"
+            "XMODIFIERS=@im=sebtype\nGTK_IM_MODULE=ibus\n"
         ));
-    }
-
-    #[test]
-    fn parses_a_string_from_busctl_json() {
-        assert_eq!(
-            parse_string(r#"{"type":"s","data":["Default"]}"#).as_deref(),
-            Some("Default")
-        );
-        assert_eq!(parse_string(r#"{"type":"s","data":[]}"#), None);
-        assert_eq!(parse_string("not json"), None);
     }
 
     /// The network coming back plans a sync (#377): the path unit's service only plans it, so it never
@@ -1792,26 +1655,6 @@ mod tests {
     }
 
     #[test]
-    fn picnic_logo_follows_the_font_size() {
-        for (size, w, h, margin) in [(9, 37, 38, 61), (14, 51, 52, 75), (24, 79, 80, 103)] {
-            let files = picnic_files(size);
-            let text = |name: &str| &files.iter().find(|(n, _)| *n == name).unwrap().1;
-            assert!(text("logo.svg").starts_with(&format!(
-                "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{w}\" height=\"{h}\" "
-            )), "logo at {size} pt");
-            assert!(
-                text("theme.conf")
-                    .contains(&format!("[InputPanel/ContentMargin]\nLeft={margin}\n")),
-                "margin at {size} pt"
-            );
-            assert!(
-                files.iter().all(|(_, t)| !t.contains('@')),
-                "a placeholder left at {size} pt"
-            );
-        }
-    }
-
-    #[test]
     fn mozc_profile_prefers_legacy_folder_like_mozc() {
         // In the crate's target/, not /tmp (#211); removed when the test passes.
         let home = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
@@ -1827,122 +1670,13 @@ mod tests {
         fs::remove_dir_all(&home).unwrap();
     }
 
-    #[test]
-    fn ini_set_replaces_or_appends_and_keeps_comments() {
-        let t = "# Theme\nTheme=plasma\n# Font\nFont=\"Noto Sans 10\"\n";
-        assert_eq!(
-            ini_set(t, "Theme", PICNIC),
-            "# Theme\nTheme=sebtype-picnic\n# Font\nFont=\"Noto Sans 10\"\n"
-        );
-        assert_eq!(ini_get(t, "Font").as_deref(), Some("Noto Sans 10"));
-        assert!(ini_set(t, "DarkTheme", "x").ends_with("DarkTheme=x\n"));
-    }
-
-    /// Picnic's files are written under theme.lock, which SebType's input method takes with flock(2) while it
-    /// swaps theme.conf for the switch popup's pill (#628); flock(1) stands in for it. A write waits while the
-    /// lock is held and then goes through whole, and a lock file its killed holder left doesn't hold one up.
-    /// Run alone (test.sh's theme-lock): it points XDG_DATA_HOME and XDG_CONFIG_HOME at a folder of its own.
+    /// The real `sebtype-im` daemon takes what the app writes: run by test.sh in a
+    /// private D-Bus session with its own `sebtype-im`, never the desktop's.
     #[test]
     #[ignore]
-    fn picnic_write_waits_for_the_input_methods_lock() {
-        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-            "target/test-tmp/theme-lock-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&d);
-        env::set_var("XDG_DATA_HOME", d.join("data"));
-        env::set_var("XDG_CONFIG_HOME", d.join("config"));
-        fs::create_dir_all(theme_dir()).unwrap();
-        let (lock, held) = (theme_dir().join("theme.lock"), d.join("held"));
-        // -o: the lock is flock's own, as the input method's is its process's, so a kill frees it.
-        let hold = |secs: &str| {
-            let _ = fs::remove_file(&held);
-            let holder = Command::new("flock")
-                .arg("-o")
-                .arg(&lock)
-                .args(["sh", "-c"])
-                .arg(format!("touch '{}'; sleep {secs}", held.display()))
-                .spawn()
-                .unwrap();
-            let start = Instant::now();
-            while !held.exists() {
-                assert!(
-                    start.elapsed() < Duration::from_secs(10),
-                    "flock never held it"
-                );
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            holder
-        };
-        let theme = |size| {
-            picnic_files(size)
-                .into_iter()
-                .find(|(n, _)| *n == "theme.conf")
-                .unwrap()
-                .1
-        };
-        let mut picnic = Candidates {
-            vertical: false,
-            font_size: 12,
-            picnic: true,
-            pinyin_row: true,
-        };
-
-        let mut holder = hold("2");
-        let start = Instant::now();
-        assert!(set_candidates(&picnic).unwrap());
-        let waited = start.elapsed();
-        holder.wait().unwrap();
-        assert!(
-            waited >= Duration::from_millis(1500),
-            "wrote under the held lock after {waited:?}"
-        );
-        assert_eq!(
-            fs::read_to_string(theme_dir().join("theme.conf")).unwrap(),
-            theme(12)
-        );
-
-        let mut holder = hold("30");
-        holder.kill().unwrap();
-        holder.wait().unwrap();
-        assert!(lock.exists());
-        picnic.font_size = 14;
-        let start = Instant::now();
-        assert!(set_candidates(&picnic).unwrap());
-        assert!(
-            start.elapsed() < Duration::from_secs(1),
-            "a killed holder's lock held it {:?}",
-            start.elapsed()
-        );
-        assert_eq!(
-            fs::read_to_string(theme_dir().join("theme.conf")).unwrap(),
-            theme(14)
-        );
-
-        // An upgrade's setup step rewrites an older version's files (#695), and leaves a window that
-        // isn't Picnic alone.
-        let panel = theme_dir().join("panel.svg");
-        fs::write(&panel, "0.3.0's").unwrap();
-        refresh_picnic().unwrap();
-        assert_eq!(
-            fs::read_to_string(&panel).unwrap(),
-            include_str!("../fcitx5-theme/panel.svg")
-        );
-        picnic.picnic = false;
-        set_candidates(&picnic).unwrap();
-        fs::write(&panel, "0.3.0's").unwrap();
-        refresh_picnic().unwrap();
-        assert_eq!(fs::read_to_string(&panel).unwrap(), "0.3.0's");
-        fs::remove_dir_all(&d).unwrap();
-    }
-
-    /// The real Fcitx5 and SebType's Chinese engine take what the app writes: run by test.sh in a
-    /// private D-Bus session with its own Fcitx5 with SebType's input method, never the desktop's.
-    #[test]
-    #[ignore]
-    fn private_fcitx5_takes_languages_and_chinese_settings() {
+    fn private_sebtype_takes_languages_and_chinese_settings() {
         use crate::rime::{self, Chinese, Scheme};
-        assert!(fcitx_running(), "no Fcitx5 on this bus");
+        assert!(control::running(), "no sebtype-im on this bus");
         let on = |v: &[(&str, bool)]| {
             v.iter()
                 .map(|(i, b)| (i.to_string(), *b))
@@ -1987,8 +1721,8 @@ mod tests {
         set_learning(true).unwrap();
         assert!(learning());
 
-        // Picnic with SebType's pig (#94); test.sh then draws this window in a nested KWin.
-        // 中文's pinyin row off and on again (#447): preserves [Candidates] PageSize.
+        // Picnic with SebType's pig (#94) and 中文's pinyin row off and on again (#447), preserving PageSize.
+        assert!(!candidates_chosen());
         let mut picnic = Candidates {
             vertical: false,
             font_size: 14,
@@ -1996,6 +1730,7 @@ mod tests {
             pinyin_row: false,
         };
         assert!(set_candidates(&picnic).unwrap());
+        assert!(candidates_chosen());
         assert!(!candidates().pinyin_row);
         assert_eq!(
             conf::value(
@@ -2009,24 +1744,20 @@ mod tests {
         picnic.pinyin_row = true;
         set_candidates(&picnic).unwrap();
         assert!(candidates().pinyin_row);
-        assert_eq!(chinese_settings().page_size, 8);
-        assert!(fs::read_to_string(theme_dir().join("logo.svg"))
-            .unwrap()
-            .contains(" width=\"51\" height=\"52\" "));
         assert!(candidates().picnic);
+        assert_eq!(chinese_settings().page_size, 8);
 
         // Back to default Chinese settings (Scheme=pinyin omitted).
         save_chinese_settings(&Chinese::default()).unwrap();
         assert!(!fs::read_to_string(settings()).unwrap().contains("Scheme="));
     }
 
-    /// The Configurator's forget while SebType's input method has Chinese and Mozc open: run by
-    /// pc/linux/test-forget.py in test.sh's private Fcitx5, which types before and after (#375).
+    /// The Configurator's forget while `sebtype-im` has Chinese and Japanese open: run by
+    /// pc/linux/test-forget.py in test.sh's private `sebtype-im`, which types before and after (#375).
     #[test]
     #[ignore]
-    fn private_fcitx5_forgets() {
-        assert!(fcitx_running(), "no Fcitx5 on this bus");
-        // Mozc may hold what it learned in memory only: it saves every few minutes.
+    fn private_sebtype_forgets() {
+        assert!(control::running(), "no sebtype-im on this bus");
         let (rime, mozc) = (forget_rime(), forget_mozc());
         println!("Rime: {rime:?}, Mozc: {mozc:?}");
         assert!(rime.is_ok() && mozc.is_ok());

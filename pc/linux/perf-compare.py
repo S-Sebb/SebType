@@ -1,4 +1,4 @@
-# perf.sh's rows from perf-fcitx5.py's runs (#659, #666):
+# perf.sh's rows from perf-sebtype.py's runs (#659, #666, #789):
 #   python3 perf-compare.py stale <reference.tsv> <machine> <os> <keyboards>
 #   python3 perf-compare.py <work> <runs> <perf-baseline.tsv> <reference.tsv> <machine> <os> <keyboards> <commit> \
 #     <model bytes> [write] [measured]
@@ -34,7 +34,7 @@ COMMENT = [
 def load(which, run):
     return dict(
         line.strip().split("=", 1)
-        for line in open(f"{work}/fcitx5-{which}-{run}.out")
+        for line in open(f"{work}/sebtype-{which}-{run}.out")
         if "=" in line
     )
 
@@ -143,7 +143,7 @@ model = [
     ("model-rss", "RSS after 中文 and 日本語", "MB", mb("ja_rss_kb")),
     (
         "model-zh-cpu",
-        "Fcitx5's CPU time while 中文 is typed",
+        "sebtype-im's CPU time while 中文 is typed",
         "ms",
         lambda d: int(d["zh_cpu_ms"]),
     ),

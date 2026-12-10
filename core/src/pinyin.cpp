@@ -460,7 +460,7 @@ class PinyinEngine final : public Engine {
       }
       p.segments.push_back({shown, true, true});
     }
-    // Keep cursor=0 during normal typing at end of composition (matching fcitx5-rime / design.md),
+    // Keep cursor=0 during normal typing at end of composition (matching SebType's PC composition contract),
     // and reflect the exact byte position inside the displayed preedit when moved via Left/Right/moveCursor.
     if (cursorPos_ >= rawInput_.size()) {
       p.cursor = 0;

@@ -246,20 +246,12 @@ pub(crate) fn fix(need: &crate::setup::Need) -> io::Result<()> {
 // --- The candidate window: sebtype.conf's [Candidates], which the text service reads ---
 
 pub fn candidates() -> Candidates {
-    let text = fs::read_to_string(conf_path()).unwrap_or_default();
-    let get = |key| conf::value(&text, "Candidates", key);
-    Candidates {
-        vertical: get("Vertical") != Some("0"),
-        font_size: get("FontSize").and_then(|v| v.parse().ok()).unwrap_or(14),
-        picnic: get("Picnic") == Some("1"),
-        pinyin_row: get("PinyinRow") != Some("0"),
-    }
+    conf::candidates(&fs::read_to_string(conf_path()).unwrap_or_default(), true, false)
 }
 
 /// Whether a candidate window style was ever saved: before that, setup offers Picnic (#471).
 pub fn candidates_chosen() -> bool {
-    let text = fs::read_to_string(conf_path()).unwrap_or_default();
-    conf::value(&text, "Candidates", "Picnic").is_some()
+    conf::has_candidates_picnic(&fs::read_to_string(conf_path()).unwrap_or_default())
 }
 
 /// sebtype.conf with `change` made; true when it changed.
@@ -271,14 +263,7 @@ fn edit_conf(change: impl FnOnce(&str) -> String) -> io::Result<bool> {
 /// Writes the candidate-window visual keys into `[Candidates]`, preserving `[Candidates] PageSize`
 /// and every other section (`[Chinese]`, `[Learning]`, etc.).
 fn set_candidates_conf(old: &str, c: &Candidates) -> String {
-    let vertical = (c.vertical as u8).to_string();
-    let font_size = c.font_size.to_string();
-    let picnic = (c.picnic as u8).to_string();
-    let pinyin_row = (c.pinyin_row as u8).to_string();
-    let s = conf::set_key(old, "Candidates", "Vertical", Some(&vertical));
-    let s = conf::set_key(&s, "Candidates", "FontSize", Some(&font_size));
-    let s = conf::set_key(&s, "Candidates", "Picnic", Some(&picnic));
-    conf::set_key(&s, "Candidates", "PinyinRow", Some(&pinyin_row))
+    conf::set_candidates(old, c)
 }
 
 /// The text service reads the window's look when it next shows it: nothing to restart.

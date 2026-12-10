@@ -135,7 +135,7 @@ TEST_F(CoreTest, WinSpaceTogglesHomeAndLastOtherLanguage) {
   EXPECT_EQ(core.language(), Lang::English);
   winSpace();
   EXPECT_EQ(core.language(), Lang::Chinese);
-  EXPECT_EQ(core.takeNotice(false), "中文");  // Fcitx5's popup, as it read before
+  EXPECT_EQ(core.takeNotice(false), "中文");  // language switch pill notice
   EXPECT_EQ(core.takeNotice(false), "");  // once
   shiftTap();
   EXPECT_EQ(core.takeNotice(true), "abc");

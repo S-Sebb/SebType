@@ -1,4 +1,5 @@
-# SebType's Fcitx5 add-on over SebType's core (../core). Built by build.sh into the sebtype RPM.
+# SebType's standalone Linux input method daemon (/usr/bin/sebtype-im) over SebType's core (../core).
+# Built by build.sh into the sebtype RPM. Zero Fcitx5, 100% Apache-2.0.
 cmake_minimum_required(VERSION 3.24)
 project(sebtype-linux C CXX)
 set(CMAKE_CXX_STANDARD 20)
@@ -10,7 +11,7 @@ option(SEBTYPE_TESTS "Build the core's unit tests" ON)
 # (#495, #565): zero librime, zero Mozc, zero protobuf.
 # sebtype.spec passes prebuilt static libs in SEBTYPE_LLAMA_DIR; standalone CMake builds fall back to
 # llama.cpp's source in LLAMA_DIR (engines/sebtype-lm/fetch-llama.sh) with GGML_NATIVE=OFF so the binary
-# runs on any x86-64 CPU with AVX2 rather than the build host's (the add-on checks the CPU before loading).
+# runs on any x86-64 CPU with AVX2 rather than the build host's (the daemon checks the CPU before loading).
 set(SEBTYPE_PINYIN ON CACHE BOOL "" FORCE)
 set(SEBTYPE_WUBI ON CACHE BOOL "" FORCE)
 set(SEBTYPE_JAPANESE ON CACHE BOOL "" FORCE)
@@ -40,10 +41,6 @@ if(SEBTYPE_TESTS)
 endif()
 add_subdirectory(../core core)
 
-find_package(Fcitx5Core REQUIRED)
-find_package(Fcitx5ModuleDBus REQUIRED)
-find_package(Fcitx5ModuleNotificationItem REQUIRED)
-include("${FCITX_INSTALL_CMAKECONFIG_DIR}/Fcitx5Utils/Fcitx5CompilerSettings.cmake" OPTIONAL)
 include(GNUInstallDirs)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(PNG REQUIRED IMPORTED_TARGET libpng)
@@ -105,17 +102,7 @@ target_link_libraries(sebtype-wayland-protocols PUBLIC PkgConfig::WAYLAND_CLIENT
 file(STRINGS "${CMAKE_SOURCE_DIR}/../VERSION" SEBTYPE_VERSION_STR LIMIT_COUNT 1)
 string(STRIP "${SEBTYPE_VERSION_STR}" SEBTYPE_VERSION_STR)
 
-add_library(sebtype MODULE src/sebtype.cpp src/tray.cpp)
-set_target_properties(sebtype PROPERTIES PREFIX "" INSTALL_RPATH_USE_LINK_PATH OFF)
-# llama.cpp's and ggml's symbols stay inside the add-on: another add-on in Fcitx5's process
-# may bring its own.
-target_link_options(sebtype PRIVATE -Wl,--exclude-libs,ALL)
-target_link_libraries(sebtype sebtype-pinyin sebtype-wubi sebtype-chinese sebtype_zh_lm
-  sebtype-japanese sebtype-japanese-model
-  Fcitx5::Core Fcitx5::Module::DBus Fcitx5::Module::NotificationItem PkgConfig::PNG)
-
-# Standalone Apache-2.0 Linux daemon (/usr/bin/sebtype-im, Issue #789 Phase 3 PR 1 + PR 2 + PR 3).
-# Built alongside the Fcitx5 add-on so main stays unbroken until PR 4 cutover.
+# Standalone Apache-2.0 Linux input method daemon (/usr/bin/sebtype-im, Issue #789).
 add_library(sebtype-daemon-lib STATIC
   src/daemon/app.cpp
   src/daemon/control_service.cpp
@@ -149,11 +136,13 @@ target_link_libraries(sebtype-im PRIVATE sebtype-daemon-lib)
 if(SEBTYPE_TESTS)
   find_package(GTest REQUIRED)
   add_executable(dbus-tray-test test/dbus_tray_test.cpp)
+  target_compile_options(dbus-tray-test PRIVATE -Wall -Wextra)
   target_compile_definitions(dbus-tray-test PRIVATE SEBTYPE_ICONS_DIR="${CMAKE_SOURCE_DIR}/../pc/icons")
   target_link_libraries(dbus-tray-test PRIVATE sebtype-daemon-lib GTest::gtest_main)
   add_test(NAME dbus-tray-test COMMAND dbus-tray-test)
 
   add_executable(ibus-portal-test test/ibus_portal_test.cpp)
+  target_compile_options(ibus-portal-test PRIVATE -Wall -Wextra)
   target_link_libraries(ibus-portal-test PRIVATE sebtype-daemon-lib GTest::gtest_main)
   add_test(NAME ibus-portal-test COMMAND ibus-portal-test)
 
@@ -181,9 +170,9 @@ if(SEBTYPE_TESTS)
   add_test(NAME xim-protocol-test COMMAND xim-protocol-test)
 endif()
 
-install(TARGETS sebtype DESTINATION "${CMAKE_INSTALL_LIBDIR}/fcitx5")
-install(FILES data/sebtype.conf DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/addon")
-install(FILES data/notificationitem.conf DESTINATION "${CMAKE_INSTALL_DATADIR}/sebtype/fcitx5/addon")
+install(TARGETS sebtype-im RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+install(FILES data/dev.sebb.SebType.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
+install(FILES ${CMAKE_SOURCE_DIR}/../windows/data/sebtype-logo.png DESTINATION "${CMAKE_INSTALL_DATADIR}/sebtype" RENAME picnic-pig.png)
 install(FILES ${CMAKE_SOURCE_DIR}/../engines/sebtype-lm/chinese.gguf DESTINATION "${CMAKE_INSTALL_DATADIR}/sebtype")
 install(FILES ${CMAKE_SOURCE_DIR}/../engines/sebtype-lm/japanese.gguf DESTINATION "${CMAKE_INSTALL_DATADIR}/sebtype")
 install(FILES ${CMAKE_SOURCE_DIR}/../data/chinese/zh.dict DESTINATION "${CMAKE_INSTALL_DATADIR}/sebtype")

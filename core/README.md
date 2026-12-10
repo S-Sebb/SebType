@@ -16,7 +16,7 @@ SebType's languages share:
 - the settings (`sebtype.conf`: `~/.config/sebtype/` on Linux, `%APPDATA%\SebType\` on Windows, the app's files on the phone);
 - the tray: its icon names (the files in `pc/icons/`) and its menu.
 
-A frontend feeds it keys and draws what it says: on Linux the Fcitx5 add-on in [`linux/`](../linux), on
+A frontend feeds it keys and draws what it says: on Linux the standalone daemon (`sebtype-im`) in [`linux/`](../linux), on
 Windows the text service and its server in [`windows/`](../windows), on Android the app through JNI in
 [`android/native/`](../android/native).
 
@@ -62,8 +62,8 @@ Nor do they pass the field's text (`fieldText`): the model's context is what was
 itself with nothing composing (Backspace, an arrow, Ctrl+A) or a focus change ends it. Their hosts read the box
 through `page()`, whose next read is the turn for typo corrections, and `updating()` holds until those are weighed.
 Character readings (`#563`) and OpenCC tables live inside `zh.dict` (no external reading files needed).
-llama.cpp is built for AVX2 (`GGML_NATIVE=OFF`), and an older CPU gets `PinyinEngine` alone. The Fcitx5 add-on draws the
-model's list from Fcitx5's loop when `ready` comes; Windows' text service, across the server's pipe, asks again
+llama.cpp is built for AVX2 (`GGML_NATIVE=OFF`), and an older CPU gets `PinyinEngine` alone. On Linux, `sebtype-im` draws the
+model's list from its `sd-event` loop when `ready` comes; Windows' text service, across the server's pipe, asks again
 (`Op::Refresh`) every 16 ms while the reply says `Engine::updating()`. `chinese.gguf` ships in the RPM
 (`/usr/share/sebtype`) and beside `sebtype-server.exe`.
 

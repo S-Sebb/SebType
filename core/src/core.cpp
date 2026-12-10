@@ -499,9 +499,8 @@ bool Core::key(const Key &k) {
   return taken;
 }
 
-// What Fcitx5's popup read for fcitx5-rime, fcitx5-mozc and the keyboard, as setup-ime.sh named them
-// (Instance::showInputMethodInformation): the label in compact mode, else the name, and the submode in
-// brackets. Only 中文's English mode had a short submode label, which compact mode shows alone.
+// Language/mode pill text shown briefly after a switch: the short label in compact mode, else the
+// language name with submode in brackets. Only 中文's English mode has a short submode label ("abc"/"ABC").
 std::string Core::takeNotice(bool compact) {
   if (!std::exchange(notice_, false)) return {};
   if (const Readiness r = std::exchange(notReady_, Readiness::Ready); r != Readiness::Ready)

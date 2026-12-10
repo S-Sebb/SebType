@@ -1,23 +1,11 @@
 #!/usr/bin/env bash
-# Measures SebType's input method (#45, #190) without touching the live Fcitx5 session:
-#   - SebType next to the reference keyboards (#659, Decisions #2 2026-11-29: SebType ships when it's no worse on
-#     any row, within run-to-run noise): the same 中文 and 日本語 typing in a private Fcitx5 with this tree's build
-#     (#655) and in one with the same build without its 中文 model (PinyinEngine alone), each in its own D-Bus session with
-#     a throwaway profile, never the desktop's, FCITX_RUNS times each (default 3), in turn, under nobara-pc's lock
-#     there (perf-fcitx5.py), against the reference's numbers stored for the machine: Fcitx5's Pinyin
-#     (fcitx5-chinese-addons) and fcitx5-mozc, typed the same way (perf-reference/<machine>.tsv, #684). When they
-#     are stale (another OS, kernel or package version, or a row measured another way) or with PERF_REFERENCE=1,
-#     the reference runs in turn with SebType's, and the file is rewritten from those runs, to be committed. Like
-#     for like (Decisions #2 2026-11-29, #666): 中文 key → box p50 / p95 with PinyinEngine alone, 日本語's, RSS at start,
-#     RSS after 中文 and 日本語 without the model, and the first start's peak, with the model. A row is worse when
-#     SebType's median is above the reference's by more than the noise: the larger spread (max - min) of SebType's
-#     runs and the stored ones. The model's own cost, what it adds to the 中文 key's p50 / p95, to the RSS after 中文 and
-#     日本語 and to Fcitx5's CPU time while 中文 is typed (each run's with less without), is compared with
-#     0.3.0's on the same machine (perf-baseline.tsv): it grew when it is above by more than the larger noise
-#     of the two. PERF_BASELINE=1 writes this run's in, after a whole batch with the model loaded in each run.
+# Measures SebType's standalone Linux daemon (/usr/bin/sebtype-im, #45, #190, #789) without touching the live
+# session: runs sebtype-im with and without chinese.gguf (PinyinEngine alone) in private D-Bus sessions
+# (SEBTYPE_RUNS times each, default 3), and compares latency, RSS, and model cost against the stored machine
+# reference (perf-reference/<machine>.tsv) and 0.3.0 model baseline (perf-baseline.tsv).
 # SebType's RPM (linux/build.sh) is unpacked here.
 # One line per check in ~/scratch/SebType/<issue>/pc-perf-results.txt, the table in pc-perf.md next to it.
-# Exit 0 unless a check fails or SebType is worse on a row. RUNS (default 5) repeats the engines' typing sets.
+# Exit 0 unless a check fails or SebType is worse on a row.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
@@ -28,121 +16,91 @@ out=$TASK_OUT; mkdir -p "$out"
 results=$out/pc-perf-results.txt; : > "$results"
 table=$out/pc-perf.md
 runs=${RUNS:-5}
-fcitx_runs=${FCITX_RUNS:-3}
-# Temporary work dir removed on exit.
+daemon_runs=${SEBTYPE_RUNS:-${FCITX_RUNS:-3}}
 work=$(mktemp -d "$out/pc-perf.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 own=$work/own
 
 result() { echo "$1 $2${3:+: $3}" | tee -a "$results"; }
-check() { # name timeout command...: PASS with the command's key=value output, or FAIL with its log
+check() {
   local name=$1 t=$2; shift 2
   if timeout "$t" "$@" > "$work/$name.out" 2> "$out/pc-perf-$name.log"; then
     result PASS "$name" "$(tr '\n' ' ' < "$work/$name.out")"
   else result FAIL "$name" "see $out/pc-perf-$name.log"; fi
 }
-val() { sed -n "s/^$2=//p" "$work/$1.out" 2>/dev/null; } # check key -> value
-ms() { if [[ -n $1 ]]; then awk -v u="$1" 'BEGIN { printf "%.1f ms", u / 1000 }'; else echo –; fi; }
+val() { sed -n "s/^$2=//p" "$work/$1.out" 2>/dev/null; }
 mb() { [[ -n $1 ]] && echo "$(( $1 / 1024 )) MB"; }
 
 # Preflight
-for x in python3 bwrap rpm2cpio fcitx5 devq; do command -v $x >/dev/null || { echo "preflight: $x missing"; exit 1; }; done
+for x in python3 bwrap rpm2cpio devq; do command -v $x >/dev/null || { echo "preflight: $x missing"; exit 1; }; done
 python3 -c 'import dbus, gi' 2>/dev/null || { echo "preflight: python3-dbus or python3-gobject missing"; exit 1; }
-# One run has no noise: any difference would be a verdict.
-((fcitx_runs >= 2)) || { echo "preflight: FCITX_RUNS must be 2 or more, to measure the noise"; exit 1; }
-[[ -f /usr/share/fcitx5/addon/pinyin.conf && -f /usr/share/fcitx5/addon/mozc.conf ]] ||
-  { echo "preflight: the reference keyboards are missing: sudo dnf install fcitx5-chinese-addons fcitx5-mozc"; exit 1; }
+((daemon_runs >= 2)) || { echo "preflight: SEBTYPE_RUNS must be 2 or more, to measure the noise"; exit 1; }
 sebtype_unpack "$own" || { echo "preflight: linux/build.sh failed"; exit 1; }
 
-# Generic phrases only: abbreviations (ranh, lh), words and a long sentence.
 printf '%s\n' nihongo konnichiha arigatou toukyou shinkansen watashihagakuseidesu kyouhaiitenkidesune \
   > "$work/romaji.txt"
-
-# SebType, SebType without its 中文 model, and the reference in private Fcitx5s: the desktop's may run another
-# version, or none (#655). Each run has its own profile, so each SebType run's first start deploys Rime. On
-# nobara-pc the runs take its lock, as a first start fills the CPU while Rime deploys, and timings want the
-# machine quiet; a kde-emu session on yanglab16 has its own desktop and takes none (device-testing skill).
 printf '%s\n' nihao ranhou ranh lh hh zhongguo women xiexie zaijian shurufa dianhua kaihui wozhidaole meiguanxi \
   jintiantianqizenmeyang youkuaiyouhao xianzai mingtian pengyou gongzuo diannao shouji > "$work/zh-inputs.txt"
-# The reference only when its stored numbers can't be compared with
-machine=${SEBTYPE_HOST%%-kde-*}  # a kde-emu session runs on its host's hardware
+
+machine=${SEBTYPE_HOST%%-kde-*}
 reference=$here/perf-reference/$machine.tsv
 os="$(. /etc/os-release && echo "$PRETTY_NAME"), kernel $(uname -r)"
-keyboards=$(rpm -q fcitx5 fcitx5-chinese-addons fcitx5-mozc | paste -sd ' ')
-# A reference measured with uncommitted harness changes says so
 harness=$(git -C "$here" rev-parse --short HEAD)$([[ -z $(git -C "$here" status --porcelain -- . ../../tools/perf_reference.py ':!perf-reference') ]] || echo +changes)
-stale=$(python3 -I "$here/perf-compare.py" stale "$reference" "$machine" "$os" "$keyboards")
-[[ ${PERF_REFERENCE-} == 1 ]] && stale=${stale:-PERF_REFERENCE=1}
-variants="sebtype sebtype-pinyin${stale:+ reference}"
-[[ -n $stale ]] && echo "measuring the reference keyboards too: ${stale//$'\n'/; }"
-for run in $(seq "$fcitx_runs"); do
-  for which in sebtype sebtype-pinyin; do
-    fcitx5_profile "$work/home-$which-$run/config/fcitx5/profile" sebtype
-  done
-  fcitx5_profile "$work/home-reference-$run/config/fcitx5/profile" pinyin mozc
-done
-# Without the model: the add-on finds none in XDG's data folders (linux/src/sebtype.cpp's chineseModel), in a
-# copy of the build without it, with an installed SebType's hidden.
+
+# Without the model: hide chinese.gguf from both the unpacked tree and any system /usr/share/sebtype.
 cp -al "$own" "$work/own-pinyin"; rm "$work/own-pinyin/usr/share/sebtype/chinese.gguf"
 hide=(); [[ -d /usr/share/sebtype ]] && hide=(bwrap --dev-bind / / --tmpfs /usr/share/sebtype)
 read -ra env_model <<<"$(sebtype_env "$own")"
 read -ra env_pinyin <<<"$(sebtype_env "$work/own-pinyin")"
-cat > "$work/fcitx5-runs.sh" <<EOF
+
+cat > "$work/daemon-runs.sh" <<EOF
 source ${here@Q}/../../tools/lib.sh
-for run in \$(seq $fcitx_runs); do
-  for which in $variants; do
+for run in \$(seq $daemon_runs); do
+  for which in sebtype sebtype-pinyin; do
     h=${work@Q}/home-\$which-\$run env=() cmd=()
+    mkdir -p "\$h/config" "\$h/data"
     case \$which in
       sebtype) env=(${env_model[*]@Q}) ;;
       sebtype-pinyin) env=(${env_pinyin[*]@Q}) cmd=(${hide[*]@Q}) ;;
     esac
     private_dbus ${work@Q} -i PATH=${PATH@Q} "\${env[@]}" HOME="\$h" XDG_CONFIG_HOME="\$h/config" XDG_DATA_HOME="\$h/data" -- \
-      "\${cmd[@]}" timeout 600 python3 ${here@Q}/perf-fcitx5.py ${out@Q} \$which \$run ${work@Q}/zh-inputs.txt ${work@Q}/romaji.txt \
-      > ${work@Q}/fcitx5-\$which-\$run.out
+      "\${cmd[@]}" timeout 600 python3 ${here@Q}/perf-sebtype.py ${out@Q} \$which \$run ${work@Q}/zh-inputs.txt ${work@Q}/romaji.txt \
+      > ${work@Q}/sebtype-\$which-\$run.out
     rc=\$?
     stop_sandbox "\$h"
-    ((rc == 0)) || { echo "\$which run \$run failed, see ${out@Q}/pc-perf-fcitx5-\$which-\$run.log"; exit 1; }
+    ((rc == 0)) || { echo "\$which run \$run failed, see ${out@Q}/pc-perf-sebtype-\$which-\$run.log"; exit 1; }
   done
 done
 EOF
-lock=(devq -w 1200 -m $((fcitx_runs * 6)) -n "sebtype pc perf fcitx5 vs reference" /tmp/agent-locks/devices/nobara-pc.lock)
+
+lock=(devq -w 1200 -m $((daemon_runs * 6)) -n "sebtype pc perf" /tmp/agent-locks/devices/nobara-pc.lock)
 [[ $SEBTYPE_HOST == *-kde-* ]] && lock=()
 load_before=$(cut -d' ' -f1-3 /proc/loadavg)
-check fcitx5-runs $((fcitx_runs * 1800 + 1200)) "${lock[@]}" bash "$work/fcitx5-runs.sh"
+check sebtype-runs $((daemon_runs * 1200 + 600)) "${lock[@]}" bash "$work/daemon-runs.sh"
 load_after=$(cut -d' ' -f1-3 /proc/loadavg)
-# The baseline only from a whole batch of runs.
-write=(); [[ ${PERF_BASELINE-} == 1 ]] && grep -q '^PASS fcitx5-runs' "$results" && write=(write)
-[[ ${PERF_BASELINE-} == 1 && -z ${write[*]} ]] && result FAIL perf-baseline "not written: the Fcitx5 runs failed"
-# A stale reference is stored only from a whole batch of runs, and never compared with
-measured=(); : > "$work/compare.out"
-if [[ -n $stale ]]; then
-  if grep -q '^PASS fcitx5-runs' "$results"; then
-    measured=(measured)
-  else result FAIL fcitx5-reference "stale (${stale//$'\n'/; }) and not measured: the Fcitx5 runs failed"; fi
-fi
-[[ -n $stale && -z ${measured[*]} ]] ||
-  python3 -I "$here/perf-compare.py" "$work" "$fcitx_runs" "$here/perf-baseline.tsv" "$reference" "$machine" "$os" \
-    "$keyboards" "$harness" "$(stat -c %s "$own/usr/share/sebtype/chinese.gguf")" "${write[@]}" "${measured[@]}" \
-    > "$work/compare.out" 2> "$out/pc-perf-compare.log" || result FAIL fcitx5-compare "see $out/pc-perf-compare.log"
-# perf-compare.py writes the file before it compares: its last line means it did
-if [[ -n ${measured[*]} ]] && grep -q '^loaded' "$work/compare.out"; then
-  result PASS fcitx5-reference "measured (${stale//$'\n'/; }); $reference rewritten: commit it"
-elif [[ -n ${measured[*]} ]]; then result FAIL fcitx5-reference "measured, but not written: see $out/pc-perf-compare.log"; fi
+
+write=(); [[ ${PERF_BASELINE-} == 1 ]] && grep -q '^PASS sebtype-runs' "$results" && write=(write)
+[[ ${PERF_BASELINE-} == 1 && -z ${write[*]} ]] && result FAIL perf-baseline "not written: sebtype-runs failed"
+
+: > "$work/compare.out"
+python3 -I "$here/perf-compare.py" "$work" "$daemon_runs" "$here/perf-baseline.tsv" "$reference" "$machine" "$os" \
+  "sebtype-im" "$harness" "$(stat -c %s "$own/usr/share/sebtype/chinese.gguf")" "${write[@]}" \
+  > "$work/compare.out" 2> "$out/pc-perf-compare.log" || result FAIL sebtype-compare "see $out/pc-perf-compare.log"
+
 while IFS=$'\t' read -r kind name _ a b c d e f; do
   if [[ $kind == loaded ]]; then
-    # Without the model the model rows below would pass on a cost of about 0.
-    result "$([[ $a == yes ]] && echo PASS || echo FAIL)" fcitx5-model-loaded "the model's RSS per run: $name"
+    result "$([[ $a == yes ]] && echo PASS || echo FAIL)" sebtype-model-loaded "the model's RSS per run: $name"
   elif [[ $kind == ref ]]; then
-    result "$([[ $d == worse ]] && echo FAIL || echo PASS)" "fcitx5-$name" "SebType $a, reference $b, noise $c: $d"
+    result "$([[ $d == worse ]] && echo FAIL || echo PASS)" "sebtype-$name" "SebType $a, reference $b, noise $c: $d"
   elif [[ $f == "no baseline" ]]; then
-    result SKIP "fcitx5-$name" "the model costs $c; perf-baseline.tsv has no 0.3.0 cost for $machine (PERF_BASELINE=1 writes it)"
-  else result "$([[ $f == grew ]] && echo FAIL || echo PASS)" "fcitx5-$name" "the model costs $c, 0.3.0 $d, noise $e: $f"; fi
+    result SKIP "sebtype-$name" "the model costs $c; perf-baseline.tsv has no 0.3.0 cost for $machine (PERF_BASELINE=1 writes it)"
+  else result "$([[ $f == grew ]] && echo FAIL || echo PASS)" "sebtype-$name" "the model costs $c, 0.3.0 $d, noise $e: $f"; fi
 done < "$work/compare.out"
 
 {
   echo "SebType PC baseline ($SEBTYPE_HOST, $(date -I), $runs runs)"
   echo
-  echo "SebType next to the reference (Fcitx5's Pinyin and fcitx5-mozc) in private Fcitx5s on $machine: medians of $fcitx_runs runs of SebType and of the reference's runs in ${reference#"$here/"} ($(sed -n 's/^measured\t\([a-z]*\)\t/\1 /p' "$reference" 2>/dev/null | paste -sd ';' | sed 's/;/; /g')); noise is the larger spread of either's runs. Load average (1, 5, 15 min) before the runs $load_before, after $load_after"
+  echo "SebType standalone daemon (sebtype-im) vs stored reference on $machine: medians of $daemon_runs runs; noise is the larger spread. Load average (1, 5, 15 min) before $load_before, after $load_after"
   echo
   echo "| Row | SebType | Reference | Noise | SebType is |"
   echo "|---|---|---|---|---|"
@@ -154,7 +112,7 @@ done < "$work/compare.out"
   echo "|---|---|---|---|---|---|---|"
   while IFS=$'\t' read -r kind _ label a b c d e f; do [[ $kind == model ]] && echo "| $label | $a | $b | $c | $d | $e | $f |"; done < "$work/compare.out"
   echo
-  echo "SebType's RSS after 中文 in its first run, by kind: anonymous (heap, model, llama.cpp's buffers) $(mb "$(val fcitx5-sebtype-1 zh_anon_kb)"), SebType dict/model mappings $(mb "$(val fcitx5-sebtype-1 zh_dict_files_kb)"), libraries $(mb "$(val fcitx5-sebtype-1 zh_other_files_kb)")"
+  echo "SebType's RSS after 中文 in its first run, by kind: anonymous (heap, model, llama.cpp's buffers) $(mb "$(val sebtype-sebtype-1 zh_anon_kb)"), SebType dict/model mappings $(mb "$(val sebtype-sebtype-1 zh_dict_files_kb)"), libraries $(mb "$(val sebtype-sebtype-1 zh_other_files_kb)")"
 } > "$table"
 cat "$table"
 

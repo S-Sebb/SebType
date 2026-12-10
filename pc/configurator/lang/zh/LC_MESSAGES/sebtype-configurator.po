@@ -505,8 +505,8 @@ msgstr "安装未能完成"
 msgid "Approve the administrator prompt when asked. The words SebType has learned stay."
 msgstr "请在提示时批准管理员授权。SebType 学会的词都会保留。"
 
-msgid "Configuring Fcitx5, Chinese, Japanese, and SebType Configurator…"
-msgstr "正在配置 Fcitx5、中文、日本語和 SebType 设置…"
+msgid "Configuring SebType, Chinese, Japanese, and SebType Configurator…"
+msgstr "正在配置 SebType、中文、日本語和 SebType 设置…"
 
 msgid "Retry"
 msgstr "重试"

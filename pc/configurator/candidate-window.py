@@ -1,18 +1,12 @@
 #!/usr/bin/env python3
-"""Types into a private Fcitx5 on this D-Bus session and saves its candidate window (#94), for test.sh.
+"""Types into a private sebtype-im on this D-Bus session and saves its candidate window (#94), for test.sh.
 
     candidate-window.py OUT.png [KEYS [LANG]]   # needs python3-dbus, python3-xlib, Pillow, NumPy; nihao zh
 
-Runs inside a nested KWin with Xwayland, where Fcitx5 draws with X11 (classicui on xcb). It talks to Fcitx5
-as an app would (an input context with inline preedit, in SebType's LANG; with KEYS "", the popup of a switch
-to LANG; with SWITCH=1, KEYS typed at once after that switch), waits for the window's size to settle, saves
-its pixels over a light desktop and prints `WIDTHxHEIGHT LOGO_PIXELS FLAT GAP BORDER FILL ICON ROUND`: the pink pixels
-where the Picnic theme draws SebType's pig, left of the candidates, 1 if the window is one flat rectangle (#461): its
-top border drawn at the left and the right, as no tab rising above it is, and how many px more room the
-text has at its left than at its right (about 0 for the switch popup's pill, #476), the left border's colour
-and the fill's inside it, the tray's icon (sebtype-zh) then, and 1 if the box has 0.2.0's round corners and
-shadow (#695): nothing drawn 2 px in from its top corners and its bottom left one, and the shadow's tan along
-its bottom.
+Runs inside a nested KWin with Xwayland, where sebtype-im draws its X11 ARGB popup. It talks to sebtype-im
+via org.freedesktop.portal.IBus and dev.sebb.SebType.Control1 (with KEYS "", the popup of a switch to LANG;
+with SWITCH=1, KEYS typed at once after that switch), waits for the window's size to settle, saves its pixels
+over a light desktop and prints `WIDTHxHEIGHT LOGO_PIXELS FLAT GAP BORDER FILL ICON ROUND`.
 """
 
 import os
@@ -26,24 +20,21 @@ from Xlib import X, display
 
 out, keys, lang = (sys.argv[1:] + ["nihao", "zh"][len(sys.argv) - 2 :])[:3]
 bus = dbus.SessionBus()
-fcitx = bus.get_object("org.fcitx.Fcitx5", "/org/freedesktop/portal/inputmethod")
-path, _ = dbus.Interface(fcitx, "org.fcitx.Fcitx.InputMethod1").CreateInputContext(
-    [("program", "kate")]
-)
+portal = bus.get_object("org.freedesktop.portal.IBus", "/org/freedesktop/IBus")
+path = dbus.Interface(portal, "org.freedesktop.IBus.Portal").CreateInputContext("kate")
 ic = dbus.Interface(
-    bus.get_object("org.fcitx.Fcitx5", path), "org.fcitx.Fcitx.InputContext1"
+    bus.get_object("org.freedesktop.portal.IBus", path),
+    "org.freedesktop.IBus.InputContext",
 )
-ic.SetCapability(
-    dbus.UInt64((1 << 1) | (1 << 4))
-)  # Preedit | FormattedPreedit: the app shows the preedit
+# PREEDIT (1<<0) | FOCUS (1<<3)
+ic.SetCapabilities(dbus.UInt32((1 << 0) | (1 << 3)))
 ic.FocusIn()
-ic.SetCursorRect(60, 60, 1, 20)
+ic.SetCursorLocation(dbus.Int32(60), dbus.Int32(60), dbus.Int32(1), dbus.Int32(20))
 core = dbus.Interface(
-    bus.get_object("org.fcitx.Fcitx5", "/sebtype"), "org.sebtype.Core1"
+    bus.get_object("dev.sebb.SebType", "/dev/sebb/SebType"),
+    "dev.sebb.SebType.Control1",
 )
-if not keys or os.environ.get(
-    "SWITCH"
-):  # the switch's popup (no KEYS: ""), or KEYS typed over it
+if not keys or os.environ.get("SWITCH"):
     core.SetLanguage("zh" if lang == "en" else "en")
     time.sleep(1.5)
 core.SetLanguage(lang)
@@ -51,18 +42,16 @@ core.SetLanguage(lang)
 
 def type_keys(keysyms):
     for k in keysyms:
-        for release in (False, True):
-            ic.ProcessKeyEvent(
-                dbus.UInt32(k), dbus.UInt32(0), dbus.UInt32(0), release, dbus.UInt32(0)
-            )
+        ic.ProcessKeyEvent(dbus.UInt32(k), dbus.UInt32(0), dbus.UInt32(0))
+        ic.ProcessKeyEvent(dbus.UInt32(k), dbus.UInt32(0), dbus.UInt32(1 << 30))
 
 
 def window():
-    """Fcitx5's mapped input window and its size."""
+    """sebtype-im's mapped popup window and its size."""
     for w in display_.screen().root.query_tree().children:
         if (
             w.get_attributes().map_state == X.IsViewable
-            and (w.get_wm_class() or ("",))[0] == "fcitx"
+            and (w.get_wm_class() or ("",))[0] == "sebtype-im"
         ):
             g = w.get_geometry()
             return w, (g.width, g.height)
@@ -82,7 +71,6 @@ def settled():
 
 
 display_ = display.Display()
-# Keys typed while Rime still loads its schema show nothing: then clear (Esc) and type them again.
 for _ in range(3):
     type_keys(map(ord, keys))
     w, size = settled()

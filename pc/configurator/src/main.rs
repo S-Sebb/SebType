@@ -908,23 +908,23 @@ fn main() -> Result<(), slint::PlatformError> {
         println!("{}", option_env!("SEBTYPE_SOURCES").unwrap_or("dev"));
         return Ok(());
     }
-    // Disk-only one-time Rime / Mozc -> native store migration called from Fcitx5's addon startup
-    // (linux/src/sebtype.cpp): touches no D-Bus so it can never deadlock a blocked Fcitx5 process.
+    // Disk-only one-time Rime / Mozc -> native store migration called from sebtype-im startup
+    // (linux/src/daemon/app.cpp): touches no D-Bus so it can never deadlock the starting daemon.
     if std::env::args().any(|a| a == "--migrate-stores" || a == "--migrate-chinese-store") {
         let res = migrate_stores_locked();
         std::process::exit(i32::from(res.is_err()));
     }
     // Setup's step on an install or upgrade (pc/linux/setup-ime.sh, pc/windows/setup/setup.ps1): --migrate
     // only migrates, and exits 1 if that failed.
+    #[cfg(target_os = "linux")]
+    if let Err(e) = platform::migrate_classicui() {
+        eprintln!("candidates migration: {e}");
+    }
     let migrated = migrate_learning();
     if let Err(e) = &migrated {
         eprintln!("learning: {e}");
     }
     if std::env::args().any(|a| a == "--migrate") {
-        #[cfg(target_os = "linux")]
-        if let Err(e) = platform::refresh_picnic() {
-            eprintln!("picnic: {e}");
-        }
         std::process::exit(i32::from(migrated.is_err()));
     }
     // The schedule's sync (platform::schedule), and Setup's before it deletes learned words: no window.
@@ -1661,9 +1661,9 @@ mod tests {
         "Klipper", "A−", "A+", "小明", "xiaoming", "せぶ → SebType", "ni hao", "你好", "你号", "拟好", "你", "呢", "泥", "尼",
         "妮", "倪",
         "SebType Pinyin · Wubi 86 (zh.dict · wb86.dict)", "SebType Japanese (ja.dict)",
-        "Fcitx5 · llama.cpp", "llama.cpp",
+        "llama.cpp",
         "CC-BY-SA-4.0 · LGPL-3.0+", "CC-BY-SA-4.0 · BSD-3-Clause · Apache-2.0",
-        "LGPL-2.1+ · MIT", "MIT",
+        "MIT",
         "SIL Open Font License 1.1", ".json", "sync.example.com",
         // The Picnic box's page arrows, drawn (pages.slint).
         "M8.5 0L15.5 7L8.5 14", "M15.5 0L8.5 7L15.5 14",

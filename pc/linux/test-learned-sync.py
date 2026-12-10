@@ -1,4 +1,4 @@
-# Japanese learned conversions sync (#409, #565), in a private Fcitx5 this script starts, through a local sebtype_sync.py
+# Japanese learned conversions sync (#409, #565, #789), in a private sebtype-im this script starts, through a local sebtype_sync.py
 # server (pc/configurator/test.sh's private-learned-sync, inside its private D-Bus session and sandbox):
 #   python3 test-learned-sync.py <out> <configurator tests executable> <configurator>
 # with SEBTYPE_TEST_SYNC_SERVER, _USER and _PASSWORD set. This PC picks a conversion and a made-up phone, on the
@@ -16,7 +16,7 @@ import sys
 import time
 import urllib.request
 
-from private_fcitx import Fcitx
+from private_sebtype import SebTypeDaemon
 
 out, tests, app = sys.argv[1:4]
 server, user, password = (
@@ -97,7 +97,7 @@ def own_entries():
 
 def sync():
     """The Configurator's sync; once it pulled the phone's record into ja_dir/mozc_learned/<phone>.txt,
-    Fcitx5 reloads the Japanese store once typing is idle (5 s)."""
+    sebtype-im reloads the Japanese store once typing is idle (5 s)."""
     if not configurator("--sync"):
         return False
     record = f"{ja_dir}/mozc_learned/{PHONE}.txt"
@@ -120,7 +120,7 @@ login = subprocess.run(
     capture_output=True,
     timeout=60,
 )
-f = Fcitx(f"{out}/learned-sync-fcitx5.log")
+f = SebTypeDaemon(f"{out}/learned-sync-sebtype.log")
 # Ensure both Chinese and Japanese engines are reachable, then probe baseline first candidates
 # with learning off so native KanaKanjiEngine doesn't record the probe commits.
 ready = (

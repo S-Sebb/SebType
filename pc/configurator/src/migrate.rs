@@ -1,7 +1,7 @@
 //! An older Configurator's learning off (#374), which hid the learned words: rime-ice's enable_user_dict
 //! and Mozc's NO_HISTORY. It moves to sebtype.conf, and the engines read their settings again.
 
-use crate::{conf, leveldb, mozc, rime, write_file};
+use crate::{conf, leveldb, mozc, rime, write_file, Candidates};
 use std::{collections::BTreeMap, fs, io, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -446,6 +446,43 @@ pub fn migrate_mozc_to_store(
     Ok(true)
 }
 
+/// One-time migration of candidate-window appearance from legacy 0.4.x
+/// `~/.config/fcitx5/conf/classicui.conf` into `~/.config/sebtype/sebtype.conf` `[Candidates]`
+/// (`Vertical`, `FontSize`, `Picnic`), preserving `PinyinRow`, `PageSize`, and all other sections.
+/// No-op if `[Candidates] Picnic` is already present in `sebtype.conf` or `classicui.conf` does
+/// not exist. Returns `Ok(true)` when migration wrote `sebtype.conf`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn migrate_classicui(classicui_path: &Path, conf_path: &Path) -> io::Result<bool> {
+    let old_conf = fs::read_to_string(conf_path).unwrap_or_default();
+    if conf::has_candidates_picnic(&old_conf) {
+        return Ok(false);
+    }
+    let Ok(ui) = fs::read_to_string(classicui_path) else {
+        return Ok(false);
+    };
+    let get = |key: &str| {
+        ui.lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+            .map(|v| v.trim().trim_matches('"').to_string())
+    };
+    let vertical = get("Vertical Candidate List")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+    let font_size = get("Font")
+        .and_then(|f| f.rsplit_once(' ').map(|(_, n)| n.to_string()).or(Some(f)))
+        .and_then(|n| n.parse::<f32>().ok())
+        .map(|n| (n.round() as i32).clamp(8, 72))
+        .unwrap_or(14);
+    let picnic = get("Theme").as_deref() == Some("sebtype-picnic");
+    let pinyin_row = conf::value(&old_conf, "Candidates", "PinyinRow") != Some("0");
+    let c = Candidates {
+        vertical,
+        font_size,
+        picnic,
+        pinyin_row,
+    };
+    write_file(conf_path, conf::set_candidates(&old_conf, &c))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -480,11 +517,11 @@ mod tests {
         fs::write(mozc.join("config1.db"), no_history()).unwrap();
         assert!(old_learning_off(&rime, &mozc));
         let done = RefCell::new(Vec::new());
-        // Rime's refresh fails (as if Fcitx5 or the server didn't take it): the old settings are gone, so
+        // Rime's refresh fails (as if sebtype-im or the server didn't take it): the old settings are gone, so
         // only the list remembers what is left to do.
         let failing = |e| {
             if e == Engine::Rime {
-                return Err(io::Error::other("Fcitx5 didn't answer"));
+                return Err(io::Error::other("daemon didn't answer"));
             }
             done.borrow_mut().push(e);
             Ok(())
@@ -841,6 +878,51 @@ mod tests {
         assert!(mozc::read_store_learned(&ja_dir2).is_empty());
         assert!(mozc::store_words(&ja_dir2).is_empty());
         assert!(conf::japanese(&fs::read_to_string(&conf_path2).unwrap()).half_width_space);
+
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn classicui_migrates_once_and_preserves_existing_sections() {
+        let (d, _, _, _) = dirs("migrate-classicui");
+        let ui = d.join("classicui.conf");
+        let conf_path = d.join("sebtype.conf");
+        fs::write(
+            &conf_path,
+            "[Chinese]\nTraditional=true\n[Candidates]\nPageSize=8\nPinyinRow=0\n",
+        )
+        .unwrap();
+        fs::write(
+            &ui,
+            "# legacy 0.4.x\nVertical Candidate List=True\nFont=\"Noto Sans 16\"\nTheme=sebtype-picnic\n",
+        )
+        .unwrap();
+
+        assert!(migrate_classicui(&ui, &conf_path).unwrap());
+        let text = fs::read_to_string(&conf_path).unwrap();
+        let c = conf::candidates(&text, false, true);
+        assert_eq!(
+            c,
+            Candidates {
+                vertical: true,
+                font_size: 16,
+                picnic: true,
+                pinyin_row: false,
+            }
+        );
+        assert_eq!(conf::value(&text, "Candidates", "PageSize"), Some("8"));
+        assert!(conf::chinese(&text).traditional);
+
+        // Idempotent once [Candidates] Picnic is present, even if classicui.conf changes later.
+        fs::write(&ui, "Vertical Candidate List=False\nFont=\"Sans 10\"\nTheme=default\n").unwrap();
+        assert!(!migrate_classicui(&ui, &conf_path).unwrap());
+        assert_eq!(conf::candidates(&fs::read_to_string(&conf_path).unwrap(), false, true), c);
+
+        // Non-picnic theme migrates Picnic=0.
+        let conf_path2 = d.join("sebtype2.conf");
+        assert!(migrate_classicui(&ui, &conf_path2).unwrap());
+        let c2 = conf::candidates(&fs::read_to_string(&conf_path2).unwrap(), false, true);
+        assert!(!c2.picnic && !c2.vertical && c2.font_size == 10 && c2.pinyin_row);
 
         fs::remove_dir_all(&d).unwrap();
     }

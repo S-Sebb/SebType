@@ -195,7 +195,7 @@ While sync is on, `sebtype-configurator --sync` runs every half hour, as on the 
 timer (`sebtype-sync.timer`, also two minutes after login) on Linux, a Task Scheduler task
 ("SebType sync", while you're logged on) on Windows. Each run is the three steps below with this
 `sebtype_sync.py`, built into the Configurator: `pull`, saving SebType's native Chinese and Japanese
-stores (`Fcitx5`'s save on Linux, `sebtype-server.exe /sync` on Windows), `push`, with the password on
+stores (`dev.sebb.SebType.Control1.Save` on Linux, `sebtype-server.exe /sync` on Windows), `push`, with the password on
 the client's stdin (`--password-stdin`) and the backward-compatible Japanese sync-bridge dictionary and
 learned snapshots included. When Japanese words came in or went, or another device's learned conversions
 came in, SebType's Japanese engine reloads, once typing is idle, to read them. On Windows the Configurator runs it with the Python that Setup installs next to it.
@@ -208,38 +208,35 @@ the server: if sync was ever on, Setup syncs first (Decisions #2), then removes 
 
 This is what the Configurator does; without it, the client runs like this.
 
-Rime's user dir is `~/.local/share/fcitx5/rime`. Its sync folder is `sync/` inside it unless
+SebType's Chinese user dir is `~/.local/share/sebtype/chinese`. Its sync folder is `sync/` inside it unless
 `installation.yaml` there names another one with `sync_dir`. To keep it elsewhere, for example in a
 folder another tool backs up, add to `installation.yaml`:
 
 ```yaml
-sync_dir: "/home/alice/rime-sync"
+sync_dir: "/home/alice/sebtype-sync"
 ```
 
-and restart fcitx5. The PC's own folder is `sync_dir/<installation_id>`, with the `installation_id`
+and restart `sebtype-im`. The PC's own folder is `sync_dir/<installation_id>`, with the `installation_id`
 from the same file.
 
-One sync on the PC has three steps: download the other devices' snapshots, let Rime merge them and
+One sync on the PC has three steps: download the other devices' snapshots, let `sebtype-im` merge them and
 write the PC's own, upload that. Put the password in a file only you can read
 (`install -m 600 /dev/null ~/.config/sebtype-sync-password`, then write it in), or give it on stdin with
 `--password-stdin` instead of `--password-file`, and run:
 
 ```sh
-R=~/.local/share/fcitx5/rime
+R=~/.local/share/sebtype/chinese
 python3 sebtype_sync.py pull --server https://sync.example.com --user alice \
     --password-file ~/.config/sebtype-sync-password --rime-dir "$R"
-# fcitx5 saves its addons' data on this call, and SebType's input method saves Rime's with Rime's sync
-gdbus call --session --dest org.fcitx.Fcitx5 --object-path /controller \
-    --method org.fcitx.Fcitx.Controller1.Save
-sleep 5   # Rime merges in the background
+# sebtype-im flushes its Chinese and Japanese stores and sync snapshot on this call
+busctl --user call dev.sebb.SebType /dev/sebb/SebType dev.sebb.SebType.Control1 Save
 python3 sebtype_sync.py push --server https://sync.example.com --user alice \
     --password-file ~/.config/sebtype-sync-password --rime-dir "$R"
 ```
 
-fcitx5 also saves, and so syncs, when it quits (at logout). To sync regularly, run the three steps
+`sebtype-im` also saves when it quits (at logout). To sync regularly, run the three steps
 from a systemd user timer or cron. `pull` and `push` send only files that changed, and only the PC's
-own snapshot goes up. A Save while Rime is still busy (deploying after fcitx5 starts) is skipped: if
-the PC's snapshot didn't change, save again. `delete` (with the same login options, no Rime dir) deletes
+own snapshot goes up. `delete` (with the same login options, no Rime dir) deletes
 every device's files on the server. The client exits with 3 when the server refuses the login.
 
 On Windows the user dir is `%APPDATA%\Rime`; the same `pull` and `push` work with
@@ -274,9 +271,9 @@ python3 sebtype_sync.py push ... --rime-dir "$R" --mozc-db ~/.config/mozc/user_d
 ```
 
 If Mozc's dictionary tool is open, `pull` stops without changing anything and says so. Before it changes the dictionary it keeps the old one as `user_dictionary.db.sebtype-backup`.
-Mozc reads its dictionary when it starts, so new words come up once it restarts: the Configurator's sync
-restarts it, and by hand `busctl --user call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 SetConfig
-sv fcitx://config/addon/sebtype/mozc s ''` (Linux) or `sebtype-server.exe /mozc` (Windows) does.
+SebType's Japanese engine reloads its user dictionary when notified: the Configurator's sync
+triggers a reload, and by hand `busctl --user call dev.sebb.SebType /dev/sebb/SebType
+dev.sebb.SebType.Control1 ReloadJapanese b false` (Linux) or `sebtype-server.exe /mozc` (Windows) does.
 
 On Windows, Google 日本語入力 is the same engine with the same dictionary file,
 `%USERPROFILE%\AppData\LocalLow\Google\Google Japanese Input\user_dictionary.db`. Close its
@@ -289,8 +286,8 @@ Microsoft IME keeps no file this can sync.
 made-up devices syncing through it, made-up Mozc dictionaries (adding, deleting and adding again,
 conflicts, and a client from before #273), a crash report, and the command line with the password on
 stdin. The phone's side of the same rules is in `android/build.sh unit-tests`. The Configurator's sync is checked by `SEBTYPE_CHECKS=private-sync
-pc/configurator/test.sh`: this server on the PC with a throwaway login, a private keyring, Fcitx5, Rime
-and Mozc in a sandbox, made-up words both ways, and delete. The phone side is
+pc/configurator/test.sh`: this server on the PC with a throwaway login, a private keyring, and a private
+`sebtype-im` daemon in a sandbox, made-up words both ways, and delete. The phone side is
 checked on the emulator by `SEBTYPE_CHECKS=first-install,sync android/test/emulator.sh`
 (`sync-crash-report` crashes SebType and finds the report in the crash folder)
 ([docs/development.md](../docs/development.md)).
