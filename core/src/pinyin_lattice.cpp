@@ -1724,8 +1724,9 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
                                      [&](const DecodedCandidate &e) { return e.text == exTailCharFallback[0].text; })) {
               exactCands.push_back(std::move(exTailCharFallback[0]));
             }
+            const size_t baseSlot = headSent >= exactCands.size() ? headSent - exactCands.size() : 0;
             for (size_t ei = 0; ei < exactCands.size(); ++ei) {
-              const size_t slot = headSent - 1 - ei;
+              const size_t slot = baseSlot + ei;
               if (out.size() > slot) {
                 deferredSent.push_back(std::move(out[slot]));
                 seen.erase(deferredSent.back().text);
@@ -1927,9 +1928,13 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       if (static_cast<int>(out.size()) >= maxCandidates) break;
       pushUnique(std::move(c));
     }
+    constexpr size_t kMaxDeferredSent = 4;
+    size_t deferredSentEmitted = 0;
     for (auto &c : deferredSent) {
-      if (static_cast<int>(out.size()) >= maxCandidates) break;
+      if (deferredSentEmitted >= kMaxDeferredSent || static_cast<int>(out.size()) >= maxCandidates) break;
+      const size_t before = out.size();
       pushUnique(std::move(c));
+      if (out.size() > before) ++deferredSentEmitted;
     }
     for (const WordArc *a : fullArcs) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;

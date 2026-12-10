@@ -106,6 +106,7 @@ constexpr float kLmFuzzyClausePenalty = 0.75f;
 constexpr float kLmDoubleFuzzyClauseExtra = 4.0f;
 constexpr float kDisabledFuzzyClausePenalty = 4.3f;
 constexpr float kDisabledDoubleFuzzyClauseExtra = 0.5f;
+constexpr float kDisabledFuzzyExactCond = -10.0f;
 constexpr float kDisabledFuzzyExactCondPerChar = -2.1f;
 constexpr float kLmEditPenalty = 0.75f;
 constexpr float kEditCondGap = 1.5f;
@@ -391,23 +392,23 @@ struct Readings {
   MatchResult match(const std::string &text, const std::string &typed, uint16_t fuzzyMask = 0,
                     bool blockTrailingNg = false) const {
     const size_t n = typed.size();
-    constexpr int kEditShift = 22;
-    constexpr int kDisShift = 16;
-    constexpr int kDisDblShift = 10;
-    constexpr int kDblShift = 5;
-    constexpr int kInf = 1 << 28;
-    const auto slip = [&](char aimed, size_t j) { return nearKey(aimed, typed[j - 1]) ? 1 : 2; };
-    const auto extra = [&](size_t j) {
-      return std::min(j >= 2 ? slip(typed[j - 2], j) : 2, j < n ? slip(typed[j], j) : 2);
+    constexpr int kEditShift = 32;
+    constexpr int kDisShift = 24;
+    constexpr int kDisDblShift = 16;
+    constexpr int kDblShift = 8;
+    constexpr uint64_t kInf = uint64_t{1} << 56;
+    const auto slip = [&](char aimed, size_t j) -> uint64_t { return nearKey(aimed, typed[j - 1]) ? 1 : 2; };
+    const auto extra = [&](size_t j) -> uint64_t {
+      return std::min(j >= 2 ? slip(typed[j - 2], j) : uint64_t{2}, j < n ? slip(typed[j], j) : uint64_t{2});
     };
     struct Row {
-      std::vector<int> in, off;
+      std::vector<uint64_t> in, off;
     };
-    const auto blank = [&] { return Row{std::vector<int>(n + 1, kInf), std::vector<int>(n + 1, kInf)}; };
+    const auto blank = [&] { return Row{std::vector<uint64_t>(n + 1, kInf), std::vector<uint64_t>(n + 1, kInf)}; };
     const auto least = [](const Row &r, size_t j) { return std::min(r.in[j], r.off[j]); };
-    const auto addCost = [](int v, int delta) { return v >= kInf ? kInf : v + delta; };
-    const auto off = [&](const Row &r, size_t j, int c = 1) {
-      return std::min(addCost(r.in[j], c << kEditShift), addCost(r.off[j], 2 << kEditShift));
+    const auto addCost = [](uint64_t v, uint64_t delta) { return v >= kInf ? kInf : v + delta; };
+    const auto off = [&](const Row &r, size_t j, uint64_t c = 1) {
+      return std::min(addCost(r.in[j], c << kEditShift), addCost(r.off[j], uint64_t{2} << kEditShift));
     };
     const auto excess = [&](Row &r) {
       for (size_t j = 1; j <= n; j++) r.off[j] = std::min(r.off[j], off(r, j - 1, extra(j)));
@@ -427,8 +428,10 @@ struct Readings {
         //    character must consume at least one typed letter (`have` vs `skip`), and missing letters count as
         //    `off` so two adjacent typos of any kind cost at least 3.
         for (const Variant &v : variants(*rd, fuzzyMask)) {
-          const int fuzzyDelta = (v.disabledFuzzy << kDisShift) + (v.disabledDoubleFuzzy << kDisDblShift) +
-                                 (v.doubleFuzzy << kDblShift) + v.enabledFuzzy;
+          const uint64_t fuzzyDelta = (static_cast<uint64_t>(v.disabledFuzzy) << kDisShift) +
+                                      (static_cast<uint64_t>(v.disabledDoubleFuzzy) << kDisDblShift) +
+                                      (static_cast<uint64_t>(v.doubleFuzzy) << kDblShift) +
+                                      static_cast<uint64_t>(v.enabledFuzzy);
           Row skip = at;
           if (fuzzyDelta > 0) {
             for (size_t j = 0; j <= n; j++) {
@@ -447,11 +450,12 @@ struct Readings {
               if (j && r[m] == typed[j - 1])
                 nextHave.in[j] = std::min(nextHave.in[j], std::min(least(skip, j - 1), least(have, j - 1)));
               if (j && r[m] != typed[j - 1]) {
-                const int sc = slip(r[m], j);
+                const uint64_t sc = slip(r[m], j);
                 nextHave.off[j] = std::min(nextHave.off[j], std::min(off(skip, j - 1, sc), off(have, j - 1, sc)));
               }
               if (m && j >= 2 && r[m] == typed[j - 2] && r[m - 1] == typed[j - 1])
-                nextHave.in[j] = std::min(nextHave.in[j], addCost(least(allRows[m - 1], j - 2), 1 << kEditShift));
+                nextHave.in[j] =
+                    std::min(nextHave.in[j], addCost(least(allRows[m - 1], j - 2), uint64_t{1} << kEditShift));
             }
             excess(nextHave);
             for (size_t j = 0; j <= n; j++) {
@@ -486,13 +490,15 @@ struct Readings {
         excess(next);
       }
       at = std::move(next);
-      if ((std::ranges::min(at.in) >> kEditShift) > kTypos && (std::ranges::min(at.off) >> kEditShift) > kTypos)
+      if ((std::ranges::min(at.in) >> kEditShift) > static_cast<uint64_t>(kTypos) &&
+          (std::ranges::min(at.off) >> kEditShift) > static_cast<uint64_t>(kTypos))
         return {kTypos + 1, 0, 0, 0, 0};
     }
-    const int best = least(at, n);
-    const int e = best >> kEditShift;
-    if (e > kTypos) return {kTypos + 1, 0, 0, 0, 0};
-    return {e, best & 0x1f, (best >> kDblShift) & 0x1f, (best >> kDisShift) & 0x3f, (best >> kDisDblShift) & 0x3f};
+    const uint64_t best = least(at, n);
+    const uint64_t e = best >> kEditShift;
+    if (e > static_cast<uint64_t>(kTypos)) return {kTypos + 1, 0, 0, 0, 0};
+    return {static_cast<int>(e), static_cast<int>(best & 0xff), static_cast<int>((best >> kDblShift) & 0xff),
+            static_cast<int>((best >> kDisShift) & 0xff), static_cast<int>((best >> kDisDblShift) & 0xff)};
   }
 
   int edits(const std::string &text, const std::string &typed, uint16_t fuzzyMask = 0) const {
@@ -1081,8 +1087,12 @@ class Chinese final : public Engine {
     int after = -1;
     if (!misread.empty()) {
       const size_t n = syllables(rime_->preedit().text());
-      for (int i = 0; i < int(rime.size()) && i < misreadAfter; i++)
+      // Only count head full-input candidates before prefixes so Tier-3 deferred sentences/homophones
+      // never push misread-demoted typo fixes past page 1.
+      for (int i = 0; i < int(rime.size()) && i < misreadAfter; i++) {
         if (!rime[i].partial && wholeInput(rime[i].text, n)) after = i;
+        else if (after >= 0) break;
+      }
       if (after >= 0 && !rime.empty()) after = std::max(after, std::min<int>(int(rime.size()) - 1, 2));
     }
     const int misreadMinItems = std::min<int>(3, int(rime.size()));
@@ -1772,35 +1782,43 @@ class Chinese final : public Engine {
     }
 
     // On valid full-syllable multi-syllable inputs where an exact candidate exists:
-    // - Drop ALL disabled-fuzzy LM/fix generations (even at #1) whenever a plausible exact candidate exists
-    //   (cond/char > kDisabledFuzzyExactCondPerChar), so Fuzzy OFF blocks hijacks like 调整严重 on diaozhenyanzhong
-    //   while still allowing severely garbled southern-fuzzy typos (wozaisengzen -> 我在深圳, cond/char -3.90).
-    // - Always drop disabled-fuzzy LM/fix runner-ups trailing an exact candidate.
-    // Run BEFORE checkClones so a dropped disabled-fuzzy #1 cannot defer valid exact candidates below prefixes.
-    if (allFullSyls && job.syllables.size() >= 2 && cleanCount > 0 && !order.empty()) {
+    // - Demote ALL disabled-fuzzy LM/fix generations to misread (outside top 3, still reachable on page 1) whenever
+    //   a genuinely coherent exact candidate exists (both total cond > kDisabledFuzzyExactCond and cond/char >
+    //   kDisabledFuzzyExactCondPerChar, so a long fluent prefix cannot mask a garbled differing word like
+    //   我们一起去此番 on womenyiqiqucifan).
+    // - Always demote disabled-fuzzy LM/fix runner-ups trailing an exact candidate.
+    // Run BEFORE checkClones so a demoted disabled-fuzzy #1 cannot defer valid exact candidates below prefixes.
+    if (allFullSyls && !guardMisread && job.syllables.size() >= 2 && cleanCount > 0 && !order.empty()) {
       size_t topExactPos = order.size();
+      float bestExactCond = -std::numeric_limits<float>::infinity();
       float bestExactCondPerChar = -std::numeric_limits<float>::infinity();
       for (size_t pos = 0; pos < order.size(); pos++) {
         const size_t idx = order[pos];
         if (!items[idx].misread && itemMatch[idx].edits == 0 && itemMatch[idx].disabledFuzzy == 0) {
           if (topExactPos == order.size()) topExactPos = pos;
+          bestExactCond = std::max(bestExactCond, cond[idx]);
           const float chars = static_cast<float>(std::max<size_t>(codePoints(items[idx].simplified).size(), 1));
           bestExactCondPerChar = std::max(bestExactCondPerChar, cond[idx] / chars);
         }
       }
       if (topExactPos < order.size()) {
-        const bool dropAllDisabled = bestExactCondPerChar > kDisabledFuzzyExactCondPerChar;
-        const size_t startPos = dropAllDisabled ? 0 : topExactPos + 1;
-        std::vector<size_t> kept;
-        kept.reserve(order.size());
-        for (size_t pos = 0; pos < order.size(); pos++) {
+        const bool exactCoherent =
+            bestExactCond > kDisabledFuzzyExactCond && bestExactCondPerChar > kDisabledFuzzyExactCondPerChar;
+        const size_t startPos = exactCoherent ? 0 : topExactPos + 1;
+        bool demotedFuzzy = false;
+        for (size_t pos = startPos; pos < order.size(); pos++) {
           const size_t idx = order[pos];
-          if (pos >= startPos && items[idx].rime < 0 && itemMatch[idx].disabledFuzzy > 0) continue;
-          kept.push_back(idx);
+          if (items[idx].rime < 0 && !items[idx].misread && itemMatch[idx].disabledFuzzy > 0) {
+            items[idx].misread = true;
+            items[idx].pageEnd = false;
+            demotedFuzzy = true;
+          }
         }
-        order = std::move(kept);
-        cleanCount = static_cast<size_t>(
-            std::ranges::count_if(order, [&](size_t i) { return !items[i].misread; }));
+        if (demotedFuzzy) {
+          const auto newCleanEnd =
+              std::ranges::stable_partition(order, [&](size_t i) { return !items[i].misread; }).begin();
+          cleanCount = static_cast<size_t>(newCleanEnd - order.begin());
+        }
       }
     }
 
