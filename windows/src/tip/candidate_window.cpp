@@ -167,10 +167,20 @@ void CandidateWindow::loadStyle(UINT dpi) {
   styleLoaded_ = true;
 }
 
-IDWriteTextLayout *CandidateWindow::textLayout(const std::wstring &text) {
+IDWriteTextLayout *CandidateWindow::textLayout(const std::wstring &text, float maxWidth, bool ellipsis) {
   IDWriteTextLayout *layout = nullptr;
-  if (format_)
-    dwrite_->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), format_, 1e5f, 1e5f, &layout);
+  if (format_ &&
+      SUCCEEDED(dwrite_->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), format_, maxWidth, 1e5f,
+                                          &layout)) &&
+      ellipsis) {
+    layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    IDWriteInlineObject *sign = nullptr;
+    if (SUCCEEDED(dwrite_->CreateEllipsisTrimmingSign(format_, &sign))) {
+      const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+      layout->SetTrimming(&trimming, sign);
+      sign->Release();
+    }
+  }
   return layout;
 }
 
@@ -240,13 +250,19 @@ void CandidateWindow::draw() {
           D2D1::RoundedRect(D2D1::RectF(b.l - inflate, b.t - inflate, b.r + inflate, b.b + inflate), radius, radius),
           brush);
     };
-    auto text = [&](const std::wstring &t, const Box &b, UINT32 c) {
-      IDWriteTextLayout *layout = textLayout(t);
+    auto text = [&](const std::wstring &t, const Box &b, UINT32 c, bool constrain = false) {
+      if (constrain && b.empty()) return;
+      IDWriteTextLayout *layout =
+          constrain ? textLayout(t, std::max(0.0f, b.r - b.l), /*ellipsis=*/true) : textLayout(t);
       if (!layout) return;
       color(c);
       // Emoji in their own colours (Segoe UI Emoji's colour layers); the brush still colours the rest.
       // Colour only changes how glyphs are painted, not their advances, so measure() still matches.
-      target_->DrawTextLayout(D2D1::Point2F(b.l, b.t), layout, brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+      const D2D1_DRAW_TEXT_OPTIONS opts =
+          constrain ? static_cast<D2D1_DRAW_TEXT_OPTIONS>(D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT |
+                                                          D2D1_DRAW_TEXT_OPTIONS_CLIP)
+                    : D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
+      target_->DrawTextLayout(D2D1::Point2F(b.l, b.t), layout, brush, opts);
       layout->Release();
     };
 
@@ -264,7 +280,7 @@ void CandidateWindow::draw() {
       if (hi) fill(l.preeditBoxes[i], pad, kRoundCorner * s, style_.colors.hiliteBack);
       text(l.preedit[i], l.preeditBoxes[i], hi ? style_.colors.hiliteText : style_.colors.text);
     }
-    if (!l.aux.empty()) text(l.aux, l.auxBox, style_.colors.text);
+    if (!l.aux.empty()) text(l.aux, l.auxBox, style_.colors.text, /*constrain=*/true);
     for (size_t i = 0; i < l.cells.size(); ++i) {
       const auto &c = l.cells[i];
       const bool hi = static_cast<int>(i) == cursor_;

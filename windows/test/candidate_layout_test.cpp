@@ -94,6 +94,66 @@ int main() {
     CHECK(l.nextBox.r == l.width - 12);
   }
 
+  // Inline preedit with aux in the top row (PC Japanese romaji aux): aux sits beside the page arrows without
+  // overlap, shifts beside the pig in Picnic, and widens cleanly if aux grows on a later page.
+  {
+    CandidateLayout l;
+    l.vertical = true;
+    l.aux = L"ojousama";
+    l.cells = {{L"", L"お嬢様", L""}, {L"", L"おじょうさま", L""}};
+    l.hasNext = true;
+    l.maxWidth = 1000;
+    l.run(measure);
+    CHECK(l.preeditBoxes.empty());
+    CHECK(l.auxBox.l == 12 && l.auxBox.t == 12);
+    CHECK(l.nextBox.t == l.auxBox.t && l.nextBox.b == l.auxBox.b);
+    CHECK(l.auxBox.r < l.prevBox.l && l.prevBox.r < l.nextBox.l && l.nextBox.r == l.width - 12);
+    CHECK(l.auxBox.b < l.cells[0].all.t);
+
+    CandidateLayout wider = l;
+    wider.aux = L"ojousama  10/18";
+    wider.hasPrev = true;
+    wider.keepWidth = l.width;
+    wider.run(measure);
+    CHECK(wider.width > l.width);
+    CHECK(wider.auxBox.r < wider.prevBox.l && wider.nextBox.r == wider.width - 12);
+
+    CandidateLayout picnicAux = l;
+    picnicAux.picnic = true;
+    picnicAux.run(measure);
+    CHECK(!picnicAux.pigBox.empty() && picnicAux.pigBox.r < picnicAux.auxBox.l);
+    CHECK(picnicAux.auxBox.r < picnicAux.prevBox.l && picnicAux.nextBox.r == picnicAux.width - 12);
+
+    // Narrow monitor (maxWidth = 300) with a long romaji aux + arrows: auxBox is clamped before prevBox
+    // (leaving kSpacing = 10 px gap) and inside the card margin, both in normal and Picnic layouts.
+    CandidateLayout narrow;
+    narrow.vertical = true;
+    narrow.aux = L"watashihanihongononyuuryokutesutowoshiteimasu  10/18";
+    narrow.cells = {{L"", L"私は日本語の入力テスト", L""}, {L"", L"わたしはにほんご", L""}};
+    narrow.hasPrev = narrow.hasNext = true;
+    narrow.maxWidth = 300;
+    narrow.run(measure);
+    CHECK(narrow.width <= 300);
+    CHECK(narrow.auxBox.r <= narrow.prevBox.l - 10);
+    CHECK(narrow.auxBox.r <= narrow.width - 12);
+    CHECK(narrow.auxBox.r > narrow.auxBox.l);
+
+    CandidateLayout narrowPicnic = narrow;
+    narrowPicnic.picnic = true;
+    narrowPicnic.run(measure);
+    CHECK(!narrowPicnic.pigBox.empty() && narrowPicnic.pigBox.r < narrowPicnic.auxBox.l);
+    CHECK(narrowPicnic.auxBox.r <= narrowPicnic.prevBox.l - 10);
+    CHECK(narrowPicnic.auxBox.r <= narrowPicnic.width - 12);
+
+    // Narrow monitor without arrows: auxBox clamps to the right card margin.
+    CandidateLayout narrowNoArrows = narrow;
+    narrowNoArrows.hasPrev = narrowNoArrows.hasNext = false;
+    narrowNoArrows.run(measure);
+    CHECK(narrowNoArrows.width <= 300);
+    CHECK(narrowNoArrows.auxBox.r <= narrowNoArrows.width - 12);
+    CHECK(narrowNoArrows.auxBox.r > narrowNoArrows.auxBox.l);
+  }
+
   // Clicks: a candidate, an arrow, and the faint arrow of a page that doesn't exist.
   CHECK(first.hit(first.cells[2].all.l + 1, first.cells[2].all.t + 1) == 2);
   CHECK(first.hit(first.nextBox.l + 1, first.nextBox.t + 1) == CandidateLayout::kNext);

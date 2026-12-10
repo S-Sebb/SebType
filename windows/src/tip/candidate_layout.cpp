@@ -164,6 +164,11 @@ void CandidateLayout::run(const Measure &measure) {
       prevBox = nextBox;
       prevBox.move(-(arrowsW - arrowW), 0);
     }
+    // Clamp aux to the available width before the arrows (or card margin) so long romaji never overlaps them.
+    if (!aux.empty()) {
+      const float maxAuxR = width - margin - (arrows && preedit.empty() ? spacing + arrowsW : 0);
+      auxBox.r = std::min(auxBox.r, std::max(auxBox.l, maxAuxR));
+    }
 
     if (!picnic) break;
     // The pig, left of the rows from the first one down: its height is the first candidate row's and a margin,

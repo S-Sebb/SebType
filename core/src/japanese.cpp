@@ -140,14 +140,22 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
   std::string aux() override {
     if (touch_) return {};
     if (state_ == State::Conversion && windowVisible_ && focusedSeg_ < segments_.size()) {
+      ensureSegmentCandidates(focusedSeg_);
       const auto &seg = segments_[focusedSeg_];
       if (!seg.candidates.empty()) {
-        return std::to_string(seg.selectedIndex + 1) + "/" + std::to_string(seg.candidates.size());
+        const int idx = std::clamp(seg.selectedIndex, 0, static_cast<int>(seg.candidates.size()) - 1);
+        const std::string count = std::to_string(idx + 1) + "/" + std::to_string(seg.candidates.size());
+        return seg.raw.empty() ? count : seg.raw + "  " + count;
       }
     }
     if (state_ == State::Prediction && !suggestions_.empty()) {
-      const int idx = std::max(predCursor_, 0);
-      return std::to_string(idx + 1) + "/" + std::to_string(suggestions_.size());
+      const int idx = std::clamp(predCursor_, 0, static_cast<int>(suggestions_.size()) - 1);
+      const std::string count = std::to_string(idx + 1) + "/" + std::to_string(suggestions_.size());
+      const std::string raw = romaji_.rawAscii();
+      return raw.empty() ? count : raw + "  " + count;
+    }
+    if (state_ == State::Composition && !suggestions_.empty()) {
+      return romaji_.rawAscii();
     }
     return {};
   }
