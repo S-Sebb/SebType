@@ -53,22 +53,17 @@ jobs:
     defaults:
       run:
         shell: pwsh
-    env:
-      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
     steps:
       - uses: actions/checkout@v4
-      # Key service outputs, vcpkg and prebuilt llama.cpp on the runner's vcpkg commit and MSVC toolset so
-      # runner image updates miss cleanly instead of shipping stale libraries or skipping cache saves (#727).
+      # Key service outputs and prebuilt llama.cpp on the runner's MSVC toolset so runner image updates miss
+      # cleanly instead of shipping stale libraries or skipping cache saves (#727).
       - id: toolchain
         run: |
-          $vcpkgRev = (git -c safe.directory=* -C $env:VCPKG_INSTALLATION_ROOT rev-parse --short=12 HEAD).Trim()
-          if ($LASTEXITCODE -or -not $vcpkgRev) { throw 'failed to read vcpkg commit' }
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vs = & $vswhere -latest -property installationPath | Select-Object -First 1
           if ($LASTEXITCODE -or -not $vs) { throw 'failed to locate Visual Studio' }
           $msvc = (Get-Content "$vs\VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt" -Raw).Trim()
           if (-not $msvc) { throw 'failed to read MSVC toolset version' }
-          "vcpkg=$vcpkgRev" >> $env:GITHUB_OUTPUT
           "msvc=$msvc" >> $env:GITHUB_OUTPUT
       # Everything the service build reads except chinese.gguf, japanese.gguf, zh.dict, wb86.dict, and
       # ja.dict (copied fresh from git after cache restore so the cache entry stays tiny, #727).
@@ -79,15 +74,7 @@ jobs:
         id: built
         with:
           path: out/service
-          key: service-build-v3-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}-${{ steps.inputs.outputs.hash }}
-      - if: steps.built.outputs.cache-hit != 'true'
-        run: New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
-      - uses: actions/cache/restore@v4
-        id: vcpkg-cache
-        if: steps.built.outputs.cache-hit != 'true'
-        with:
-          path: vcpkg-cache
-          key: vcpkg-opencc-static-rel-${{ runner.os }}-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}-${{ hashFiles('windows/build.ps1') }}
+          key: service-build-v4-${{ steps.toolchain.outputs.msvc }}-${{ steps.inputs.outputs.hash }}
       - uses: actions/cache/restore@v4
         id: llama-cache
         if: steps.built.outputs.cache-hit != 'true'
@@ -97,11 +84,6 @@ jobs:
       - name: Build
         if: steps.built.outputs.cache-hit != 'true'
         run: windows/build.ps1 -Out out/service -LlamaPrebuilt llama-prebuilt
-      - uses: actions/cache/save@v4
-        if: steps.built.outputs.cache-hit != 'true' && steps.vcpkg-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
-        with:
-          path: vcpkg-cache
-          key: vcpkg-opencc-static-rel-${{ runner.os }}-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}-${{ hashFiles('windows/build.ps1') }}
       - uses: actions/cache/save@v4
         if: steps.built.outputs.cache-hit != 'true' && steps.llama-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         with:
@@ -114,7 +96,7 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         with:
           path: out/service
-          key: service-build-v3-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.msvc }}-${{ steps.inputs.outputs.hash }}
+          key: service-build-v4-${{ steps.toolchain.outputs.msvc }}-${{ steps.inputs.outputs.hash }}
       - name: Stage model and dictionaries
         run: Copy-Item engines/sebtype-lm/chinese.gguf, engines/sebtype-lm/japanese.gguf, data/chinese/zh.dict, data/wubi/wb86.dict, data/japanese/ja.dict out/service/ -Force
       - uses: actions/upload-artifact@v4
@@ -235,7 +217,6 @@ jobs:
           if (-not (Select-String -Quiet 'CC BY-SA 4.0' "$l\server\ja-dict-LICENSE.txt") -or -not (Select-String -Quiet 'zero GPL' "$l\server\ja-dict-LICENSE.txt")) {
             throw "server\ja-dict-LICENSE.txt missing CC BY-SA 4.0 / zero GPL notice"
           }
-          if (Get-ChildItem -Recurse $l -Filter '*tclap*') { throw "tclap's licence: it isn't linked" }
           if (-not (Select-String -Quiet 'Permission is hereby granted' "$l\python\HACL-LICENSE.txt")) { throw "python\HACL-LICENSE.txt has no MIT notice" }
           # The Configurator's crates (#548; configurator.yml checks that each has its text): Slint's Royalty-free
           # licence, whose text only Slint's crates carry.

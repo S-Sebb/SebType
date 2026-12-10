@@ -181,7 +181,6 @@ struct ChineseRankDump {
 // Rime's first ones, its own candidates and, with nothing typed, the next words follow from its worker thread.
 struct ChineseModelPaths {
   std::string model;   // engines/sebtype-lm/chinese.gguf, loaded on the worker as the engine starts
-  std::string opencc;  // the folder with OpenCC's s2t.json and t2s.json (rime-data's opencc/), for 繁
   int threads = 1;     // the model's
   std::chrono::milliseconds rankDelay{0};  // tests: each list takes this much longer, as on a slow phone
   // The Chinese harness (android/test/chinese-lm): each change returns once the model's list for it has

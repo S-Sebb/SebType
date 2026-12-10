@@ -4,16 +4,14 @@
 # models (core/src/chinese.cpp, core/src/japanese_model.cpp on llama.cpp, chinese.gguf, japanese.gguf).
 # With it, what setup's user part installs into each account (#421), in %%{_libexecdir}/sebtype: setup itself
 # (sebtype-setup) and the Configurator (pc/configurator), so a PC with this package needs no checkout or build tools.
-# Static dependencies (versions.sh's SEBTYPE_DEPS: marisa, OpenCC) are built in (#540): the package
-# needs no soname a Fedora release can drop, only glibc's, GCC's, Fcitx5's, libpng's and fontconfig's, so
-# Fedora system upgrades go through cleanly.
+# llama.cpp is linked statically into the add-on: the package needs no soname a Fedora release can drop,
+# only glibc's, GCC's, Fcitx5's, libpng's and fontconfig's, so Fedora system upgrades go through cleanly.
 # build.sh sets the version, release, and cache_root (which keeps the crates and cached components).
 
 # Private add-on library: nothing else may link it.
 %global __provides_exclude_from ^%{_libdir}/fcitx5/.*\\.so$
 
 # Per-component cache hashes passed by build.sh (#727); defaults keep rpmspec queries working standalone.
-%{!?deps_hash:%global deps_hash dev}
 %{!?llama_hash:%global llama_hash dev}
 %{!?configurator_hash:%global configurator_hash dev}
 %{!?configurator_license_hash:%global configurator_license_hash dev}
@@ -26,21 +24,17 @@ Summary:        SebType: English, 中文 and 日本語 in one Fcitx5 input metho
 # SebType's code Apache-2.0; the tray LGPL-2.1-or-later (Fcitx5's); zh.dict CC-BY-SA-4.0 (data/chinese/LICENSE);
 # wb86.dict LGPL-3.0-or-later (data/wubi/LICENSE); ja.dict CC-BY-SA-4.0 with Apache-2.0, BSD-3-Clause,
 # mecab-ipadic, Public Domain, Unicode-3.0 upstream notices (data/japanese/LICENSE); llama.cpp MIT, the Chinese
-# and Japanese models CC-BY-SA-4.0; static deps: marisa-trie BSD-2-Clause or LGPL-2.1-or-later (taken as
-# BSD-2-Clause), OpenCC Apache-2.0, RapidJSON (in OpenCC) MIT; the Configurator's crates their own.
+# and Japanese models CC-BY-SA-4.0; the Configurator's crates their own.
 # Zero GPL-only code or data.
-License:        MIT and LGPL-2.1-or-later and LGPL-3.0-or-later and BSD-3-Clause and (BSD-2-Clause or LGPL-2.1-or-later) and Unicode-3.0 and Public Domain and mecab-ipadic and Apache-2.0 and CC-BY-SA-4.0
+License:        MIT and LGPL-2.1-or-later and LGPL-3.0-or-later and BSD-3-Clause and Unicode-3.0 and Public Domain and mecab-ipadic and Apache-2.0 and CC-BY-SA-4.0
 URL:            https://github.com/S-Sebb/SebType
 
 # versions.sh's SEBTYPE_SOURCES, packed by build.sh
 Source0:        sebtype.tar.gz
 # llama.cpp at engines/sebtype-lm/fetch-llama.sh's pin, packed by build.sh
 Source1:        llama.tar.gz
-# versions.sh's SEBTYPE_DEPS (marisa, opencc)
-Source2:        marisa.tar.gz
-Source3:        opencc.tar.gz
 # versions.sh's CARGO_ABOUT
-Source4:        cargo-about.tar.gz
+Source2:        cargo-about.tar.gz
 
 BuildRequires:  gcc-c++
 BuildRequires:  gcc
@@ -77,9 +71,6 @@ add-on, with SebType's tray menu.
 %prep
 t_prep=$SECONDS
 %setup -q -c -n sebtype
-for f in Marisa-trie OpenCC RapidJSON; do
-  cp android/native/src/main/assets/licenses/$f-LICENSE.txt "$(tr A-Z a-z <<<"$f")-LICENSE"
-done
 cp data/chinese/LICENSE zh-dict-LICENSE
 cp data/wubi/LICENSE wb86-dict-LICENSE
 cp data/japanese/LICENSE ja-dict-LICENSE
@@ -90,15 +81,9 @@ if [[ ! ( -f $llama_cache/.ready && -s $llama_cache/lib/libllama.a && -s $llama_
       && -s $llama_cache/lib/libggml-cpu.a && -s $llama_cache/lib/libggml-base.a && -s $llama_cache/LICENSE ) ]]; then
   tar -xf %{SOURCE1}
 fi
-deps_cache=%{cache_root}/components/deps/%{deps_hash}
-if [[ ! ( -f $deps_cache/.ready && -s $deps_cache/root/lib/libopencc.a && -s $deps_cache/root/lib/libmarisa.a ) ]]; then
-  for d in marisa opencc; do
-    mkdir -p "deps/$d" && tar -C "deps/$d" --no-same-owner --strip-components=1 -xf "%{_sourcedir}/$d.tar.gz"
-  done
-fi
 cfg_lic_cache=%{cache_root}/components/configurator-license/%{configurator_license_hash}
 if [[ ! ( -f $cfg_lic_cache/.ready && -s $cfg_lic_cache/configurator-crates-LICENSE ) ]]; then
-  mkdir cargo-about && tar -C cargo-about --no-same-owner --strip-components=1 -xf %{SOURCE4}
+  mkdir cargo-about && tar -C cargo-about --no-same-owner --strip-components=1 -xf %{SOURCE2}
 fi
 echo "phase prep: $((SECONDS - t_prep)) s" | tee -a "%{timings_log}"
 
@@ -115,38 +100,7 @@ publish_component() {
   fi
 }
 
-# 1. SEBTYPE_DEPS (marisa, OpenCC), static and position-independent, into a cached prefix for the add-on
-# (linux/CMakeLists.txt). Their own policies predate CMake 4; OpenCC takes marisa from there without DartsDict.
-# --- recipe: deps ---
-t=$SECONDS
-deps_cache=%{cache_root}/components/deps/%{deps_hash}
-if [[ -f $deps_cache/.ready && -s $deps_cache/root/lib/libopencc.a && -s $deps_cache/root/lib/libmarisa.a ]]; then
-  touch -c "$deps_cache/.ready"
-  root=$deps_cache/root
-  record_phase SEBTYPE_DEPS $((SECONDS - t)) cached
-else
-  mkdir -p "$(dirname "$deps_cache")"
-  tmp=$(mktemp -d "$(dirname "$deps_cache")/.tmp.%{deps_hash}.XXXXXX")
-  root=$tmp/root
-  mkdir -p "$root"/{bin,include,lib,share}
-  ncpus=%{_smp_build_ncpus}
-  build_dep() {
-    local jobs=$1 d=$2; shift 2
-    cmake -S "deps/$d" -B "deps/build/$d" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$root" \
-      -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-      -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_TESTING=OFF -DCMAKE_CXX_FLAGS="${CXXFLAGS-} -I$root/include ${cxxflags-}" \
-      -DCMAKE_EXE_LINKER_FLAGS="-L$root/lib" "$@" >/dev/null &&
-      ninja -C "deps/build/$d" -j "$jobs" install || { echo "build_dep $d failed" >&2; return 1; }
-  }
-  build_dep "$ncpus" marisa -DENABLE_TOOLS=OFF
-  build_dep "$ncpus" opencc -DENABLE_DARTS=OFF -DUSE_SYSTEM_MARISA=ON -DLIBMARISA="$root/lib/libmarisa.a"
-  publish_component "$tmp" "$deps_cache"
-  root=$deps_cache/root
-  record_phase SEBTYPE_DEPS $((SECONDS - t)) built
-fi
-# --- end: deps ---
-
-# 2. llama.cpp static libs (AVX2/FMA/F16C, GGML_NATIVE=OFF) for SebType's Chinese and Japanese models (#495, #565).
+# 1. llama.cpp static libs (AVX2/FMA/F16C, GGML_NATIVE=OFF) for SebType's Chinese and Japanese models (#495, #565).
 # --- recipe: llama ---
 t=$SECONDS
 llama_cache=%{cache_root}/components/llama/%{llama_hash}
@@ -175,16 +129,16 @@ else
 fi
 # --- end: llama ---
 
-# 3. SebType core + Fcitx5 add-on + unit tests (Pinyin + Wubi 86 + Japanese + Chinese/Japanese models; zero librime/Mozc).
+# 2. SebType core + Fcitx5 add-on + unit tests (Pinyin + Wubi 86 + Japanese + Chinese/Japanese models; zero librime/Mozc).
 t=$SECONDS
 cmake -S linux -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=%{_prefix} \
   -DCMAKE_INSTALL_LIBDIR=%{_lib} \
   -DSEBTYPE_PINYIN=ON -DSEBTYPE_WUBI=ON -DSEBTYPE_JAPANESE=ON -DSEBTYPE_JAPANESE_MODEL=ON \
-  -DSEBTYPE_LLAMA_DIR="$llama_cache" -DSEBTYPE_DEPS="$root"
+  -DSEBTYPE_LLAMA_DIR="$llama_cache"
 ninja -C build -j %{_smp_build_ncpus}
 record_phase sebtype $((SECONDS - t)) built
 
-# 5. Rust Configurator binary (cached by configurator_sources + BUILD_IMAGE, including VERSION).
+# 3. Rust Configurator binary (cached by configurator_sources + BUILD_IMAGE, including VERSION).
 # The crates download once into cache_root; the build folder stays there too, so a rebuild compiles what changed.
 # The sources' hash, built in (sebtype-configurator --sources), makes Cargo rebuild what changed: their times are 0.
 # No debug info: build.sh packs none (debug_package is nil), and with it the fat-LTO link runs out of memory (#496).
@@ -207,7 +161,7 @@ else
 fi
 # --- end: configurator ---
 
-# 6. The licences of the crates built into the Configurator (#548, pc/configurator/about.toml). cargo-about
+# 4. The licences of the crates built into the Configurator (#548, pc/configurator/about.toml). cargo-about
 # reads every platform's crates (cargo metadata), so those the build didn't need are fetched into the cache too.
 # Verified against cargo tree before caching so a cache hit skips Cargo completely.
 # --- recipe: configurator-license ---
@@ -259,7 +213,7 @@ ln -s ../libexec/sebtype/setup-ime.sh %{buildroot}%{_bindir}/sebtype-setup
 echo "phase install: $((SECONDS - t)) s" | tee -a "%{timings_log}"
 
 %files
-%license llama.cpp-LICENSE marisa-trie-LICENSE opencc-LICENSE rapidjson-LICENSE
+%license llama.cpp-LICENSE
 %license zh-dict-LICENSE wb86-dict-LICENSE ja-dict-LICENSE ja-dict-SOURCE.txt configurator-crates-LICENSE
 %{_libdir}/fcitx5/sebtype.so
 %{_datadir}/fcitx5/addon/sebtype.conf

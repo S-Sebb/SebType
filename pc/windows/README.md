@@ -17,8 +17,7 @@ service and its server (`windows/build.ps1`, with `zh.dict`, `wb86.dict`, `ja.di
 `japanese.gguf`), and the Configurator
 (`configurator.yml`). The licences of what it installs go in `licenses\` in SebType's folder (#544), a folder per
 part: SebType's own, `server\` (which `windows/build.ps1` collects from what it builds into and bundles with
-`sebtype-server.exe`: `zh.dict`, `wb86.dict`, `ja.dict`, llama.cpp, OpenCC, marisa-trie, darts-clone,
-RapidJSON), `python\` (`python.ps1`'s), and `configurator\` (`crates-LICENSE.txt`, #548).
+`sebtype-server.exe`: `zh.dict`, `wb86.dict`, `ja.dict`, llama.cpp), `python\` (`python.ps1`'s), and `configurator\` (`crates-LICENSE.txt`, #548).
 
 Setup speaks English, 中文 and 日本語: it follows Windows' display language, English otherwise, and its
 first dialog lets the person pick. Its pages are the welcome, the languages (English, 中文 and 日本語, each

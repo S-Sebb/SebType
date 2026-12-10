@@ -19,7 +19,7 @@ BUILD_JOBS=6 GRADLE_WORKERS=4
 BUILD_MEMORY_GB=8
 
 # yanglab16, the lab's shared machine: a build gets half its 96 threads and 32 GB, runs in the pinned Fedora
-# (fedora_container: its Ubuntu lacks Fedora's Rust/OpenCC/Fcitx5 packages), and the Android build's tools are pinned in
+# (fedora_container: its Ubuntu lacks Fedora's Rust/Fcitx5 packages), and the Android build's tools are pinned in
 # CACHE (tools/android-tools.sh). The build container sees SEBTYPE_HOST through --env-host: its own host
 # name is the container's, and it has no hostname command.
 if [[ ${SEBTYPE_HOST:=$(uname -n)} == yanglab16* ]]; then
@@ -54,7 +54,7 @@ export ANDROID_HOME=${ANDROID_HOME:-$HOME/Android/Sdk}
 JDK21=${JAVA_HOME_21:-$(ls -d "$HOME"/.local/share/jdks/jdk-21* 2>/dev/null | tail -1 || true)}  # none: no Android build here
 
 # fedora_container [PODMAN_OPTION...]: on yanglab16, sets container to the command that runs a build there
-# in the pinned Fedora nobara-pc runs (linux/versions.sh), with what builds take from the system: OpenCC,
+# in the pinned Fedora nobara-pc runs (linux/versions.sh), with what builds take from the system:
 # gcc/g++, Rust and fontconfig for the Configurator, python, git for llama.cpp's pinned
 # checkout (engines/sebtype-lm/fetch-llama.sh). It runs as tony with an empty home (Java takes it from the
 # user, not HOME), its CPUs and memory capped, the scratch folders where they are (under both their paths),
@@ -63,7 +63,7 @@ JDK21=${JAVA_HOME_21:-$(ls -d "$HOME"/.local/share/jdks/jdk-21* 2>/dev/null | ta
 fedora_container() {
   container=()
   [[ $SEBTYPE_HOST == yanglab16* && ! -f /run/.containerenv ]] || return 0
-  local rpms='opencc gcc gcc-c++ cargo rust fontconfig-devel python3 python-unversioned-command unzip zip diffutils findutils which git'
+  local rpms='gcc gcc-c++ cargo rust fontconfig-devel python3 python-unversioned-command unzip zip diffutils findutils which git'
   local image nas root d mounts=()
   root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
   image=localhost/sebtype-fedora:$(sha256sum <<<"$BUILD_IMAGE $rpms" | head -c 12)

@@ -303,10 +303,10 @@ std::unique_ptr<Engine> makeEngine(Lang lang) {
     auto pinyin = makePinyin({zhDict, 0, 0, zhDir, false});
     note(model.empty() ? "中文: Pinyin alone (no chinese.gguf, or a CPU without AVX2)" : "中文: with its model");
     if (model.empty()) return pinyin;
-    // OpenCC s2t/t2s and character readings come from PinyinEngine's built-in zh.dict tables
-    // (opencc and readings left empty: zero external Rime/OpenCC files required).
+    // 简/繁 tables and character readings come from PinyinEngine's built-in zh.dict tables
+    // (readings left empty: zero external files required).
     // No polling, as on Linux (#676).
-    ChineseModelPaths paths{model, "", threads};
+    ChineseModelPaths paths{model, threads};
     paths.polling = false;
     paths.nextWords = false;  // the box shows only while typing
     paths.fieldText = false;  // the context is what was typed since the last key the app took itself

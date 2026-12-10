@@ -29,7 +29,6 @@ on:
       - data/japanese/ja.dict
       - data/japanese/LICENSE
       - data/japanese/SOURCE.txt
-      - android/native/src/main/assets/licenses/**
       - engines/sebtype-lm/**
       - tools/lib.sh
       - .github/workflows/linux-rpm.yml
@@ -60,7 +59,6 @@ jobs:
             echo "rpm=$SEBTYPE_RPM"
             echo "setup=$SEBTYPE_LINUX_SETUP"
             echo "builder_hash=$(sebtype_builder_hash)"
-            echo "deps_hash=$(sebtype_deps_hash)"
             echo "llama_hash=$(sebtype_llama_hash)"
             echo "configurator_hash=$(sebtype_configurator_hash)"
             echo "configurator_license_hash=$(sebtype_configurator_license_hash)"
@@ -82,14 +80,9 @@ jobs:
           rm -f "$RUNNER_TEMP/builder-image.tar"
           echo "Loaded builder image in $((SECONDS - t)) s"
 
-      # Small immutable component outputs (~30 MiB total across all 4), each keyed solely on its own inputs.
+      # Small immutable component outputs (~25 MiB total across all 3), each keyed solely on its own inputs.
       # Unchanged components hit main's cache immediately (no save); changed components save their small output
       # so follow-up commits on the same PR reuse them without bloating the quota.
-      - uses: actions/cache@v4
-        id: deps
-        with:
-          path: ${{ env.WORK }}/components/deps/${{ steps.inputs.outputs.deps_hash }}
-          key: linux-deps-${{ steps.inputs.outputs.deps_hash }}
       - uses: actions/cache@v4
         id: llama
         with:

@@ -229,10 +229,10 @@ so a rebuild compiles only what changed. It runs the core's unit tests too. The 
 `~/scratch/SebType/cache/sebtype` has a hash of the sources it packs (`sebtype_key`), so setup and the tests
 use the one built from their own checkout's code and build it when it's missing (#326).
 
-What core/ links (`marisa-trie` and `OpenCC`, `linux/versions.sh`'s `SEBTYPE_DEPS`) is linked
-statically into the add-on (#540) so `sebtype` does not break on Fedora release upgrades when shared library
-sonames change. The package needs only glibc's, GCC's, Fcitx5's, libpng's and fontconfig's, and
-`linux/test-rpms.sh` verifies both that and that `sebtype.so` links zero librime, Mozc, Protobuf or GPL-3.0 code.
+`llama.cpp` is linked statically into the add-on so `sebtype` does not break on Fedora release upgrades
+when shared library sonames change. The package needs only glibc's, GCC's, Fcitx5's, libpng's and
+fontconfig's, and `linux/test-rpms.sh` verifies both that and that `sebtype.so` links zero librime, Mozc,
+Protobuf or GPL-3.0 code.
 
 Before #190, setup installed SebType's own builds of fcitx5-mozc (#66), fcitx5-rime (#117) and Fcitx5
 (#182), from sources in this repo. The input method replaced them, and their sources and packaging are

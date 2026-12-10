@@ -166,8 +166,8 @@ no_librime() {
 }
 check no-librime-or-mozc no_librime
 
-# The package needs no library a Fedora release may drop or rename (#540): the add-on links marisa and
-# OpenCC statically, and needs only glibc's, GCC's, Fcitx5's, libpng's and fontconfig's.
+# The package needs no library a Fedora release may drop or rename (#540): llama.cpp is linked statically,
+# and the package needs only glibc's, GCC's, Fcitx5's, libpng's and fontconfig's.
 stable_sonames() {
   local requires
   requires=$(rpm -q --requires sebtype) || return 1
@@ -220,7 +220,7 @@ expected() {
   done
   [[ $(readlink -f /usr/bin/sebtype-setup) == /usr/libexec/sebtype/setup-ime.sh ]] || { echo "sebtype-setup isn't setup"; return 1; }
   # The licences of the dictionaries and static libraries the add-on carries (zero GPL-3.0).
-  for f in llama.cpp marisa-trie opencc rapidjson zh-dict wb86-dict ja-dict; do
+  for f in llama.cpp zh-dict wb86-dict ja-dict; do
     [[ -s /usr/share/licenses/sebtype/$f-LICENSE ]] || { echo "missing: $f's licence"; return 1; }
   done
   for f in librime librime-lua librime-octagram glog yaml-cpp snappy leveldb lua protobuf abseil utf8-range mozc; do

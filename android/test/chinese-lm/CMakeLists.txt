@@ -1,6 +1,6 @@
 # The Chinese harness (#259, #564): zhbench, core/'s zero-GPL PinyinEngine (core/src/pinyin*.cpp over
 # data/chinese/zh.dict) and SebType's Chinese model on llama.cpp (LLAMA_DIR, engines/sebtype-lm/fetch-llama.sh).
-# Zero librime or external OpenCC dependency (opencc_stub delegates s2t/t2s to PinyinEngine's zh.dict tables).
+# Zero external engine dependencies (s2t/t2s uses PinyinEngine's built-in zh.dict tables).
 cmake_minimum_required(VERSION 3.22)
 project(chinese_harness C CXX)
 set(CMAKE_CXX_STANDARD 20)
@@ -21,7 +21,6 @@ add_subdirectory(${LLAMA_DIR} llama EXCLUDE_FROM_ALL)
 
 # The model's loader and core/'s Chinese engine around PinyinEngine, as the keyboard builds them (#264, #564).
 set(CORE ${CMAKE_CURRENT_SOURCE_DIR}/../../../core)
-set(OPENCC_STUB ${CMAKE_CURRENT_SOURCE_DIR}/../../native/src/main/cpp/opencc_stub)
 add_subdirectory(${CORE}/../engines/sebtype-lm sebtype-lm)
 add_executable(zhbench
   src/main.cpp
@@ -31,7 +30,7 @@ add_executable(zhbench
   ${CORE}/src/pinyin_lattice.cpp
   ${CORE}/src/pinyin_store.cpp
   ${CORE}/src/pinyin.cpp)
-target_include_directories(zhbench PRIVATE ${CORE}/include ${OPENCC_STUB})
+target_include_directories(zhbench PRIVATE ${CORE}/include)
 target_link_libraries(zhbench PRIVATE sebtype_zh_lm pthread)
 
 add_executable(zh_lm_test src/zh_lm_test.cpp)

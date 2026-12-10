@@ -12,7 +12,7 @@ option(SEBTYPE_PINYIN "Build SebType's own 中文 Pinyin engine (zero external d
 option(SEBTYPE_WUBI "Build SebType's own 中文 Wubi 86 engine (zero external deps)" ${_SEBTYPE_PINYIN_DEFAULT})
 option(SEBTYPE_JAPANESE "Build SebType's own 日本語 engine (zero external deps)" ${_SEBTYPE_PINYIN_DEFAULT})
 option(SEBTYPE_ENGLISH "Build English (AOSP's decoder and SebType's model, engines/latinime and engines/sebtype-lm)" OFF)
-option(SEBTYPE_CHINESE_MODEL "Build SebType's Chinese model around PinyinEngine (engines/sebtype-lm, OpenCC)" OFF)
+option(SEBTYPE_CHINESE_MODEL "Build SebType's Chinese model around PinyinEngine (engines/sebtype-lm)" OFF)
 option(SEBTYPE_JAPANESE_MODEL "Build SebType's Japanese model around KanaKanjiEngine (engines/sebtype-lm)" OFF)
 
 # Switching, menus and paging: no engine needed, so the unit tests link only this.
@@ -73,22 +73,11 @@ if(SEBTYPE_ENGLISH)
   target_include_directories(sebtype-english PRIVATE $<TARGET_PROPERTY:llama,SOURCE_DIR>)
 endif()
 
-# 中文's model around PinyinEngine (src/chinese.cpp, #264), with OpenCC for 繁 when built with an external
-# OpenCC (libopencc on Linux, opencc_stub on Android where PinyinEngine's built-in zh.dict tables convert,
-# vcpkg's OpenCC on Windows, pkg-config's elsewhere).
+# 中文's model around PinyinEngine (src/chinese.cpp, #264); 简 ⇄ 繁 conversion uses PinyinEngine's
+# built-in zh.dict tables (Engine::toTraditional / Engine::toSimplified).
 if(SEBTYPE_CHINESE_MODEL)
   add_library(sebtype-chinese STATIC src/chinese.cpp)
-  if(TARGET libopencc)
-    set(OPENCC_TARGET libopencc)
-  elseif(WIN32)
-    find_package(OpenCC CONFIG REQUIRED)  # vcpkg's (windows/build.ps1)
-    set(OPENCC_TARGET OpenCC::OpenCC)
-  else()
-    find_package(PkgConfig REQUIRED)
-    pkg_check_modules(OpenCC REQUIRED IMPORTED_TARGET opencc)
-    set(OPENCC_TARGET PkgConfig::OpenCC)
-  endif()
-  target_link_libraries(sebtype-chinese PUBLIC sebtype-logic PRIVATE sebtype_zh_lm ${OPENCC_TARGET})
+  target_link_libraries(sebtype-chinese PUBLIC sebtype-logic PRIVATE sebtype_zh_lm)
 endif()
 
 # 日本語's model around KanaKanjiEngine (src/japanese_model.cpp, #565).
@@ -113,12 +102,10 @@ if(SEBTYPE_TESTS)
       EN_LEGACY_HISTORY="${CMAKE_CURRENT_SOURCE_DIR}/test/data/UserHistoryDictionary.en_US.dict")
   endif()
   if(SEBTYPE_CHINESE_MODEL)
-    # The model around a stand-in Rime: the committed model, and OpenCC's tables (ZH_OPENCC: the system's,
-    # or linux/'s bundled OpenCC's).
-    set(ZH_OPENCC /usr/share/opencc CACHE PATH "The folder with OpenCC's s2t.json and t2s.json")
+    # The model around a stand-in engine (and real PinyinEngine when SEBTYPE_PINYIN is ON): the committed model.
     target_link_libraries(core-test sebtype-chinese)
     target_compile_definitions(core-test PRIVATE SEBTYPE_CHINESE_MODEL
-      ZH_MODEL="${ENGINES}/sebtype-lm/chinese.gguf" ZH_OPENCC="${ZH_OPENCC}")
+      ZH_MODEL="${ENGINES}/sebtype-lm/chinese.gguf")
     if(SEBTYPE_PINYIN)
       target_link_libraries(core-test sebtype-pinyin)
       target_compile_definitions(core-test PRIVATE SEBTYPE_PINYIN

@@ -3,7 +3,7 @@
 ## Project License
 
 `:native`, the phone's native library (#191, #564, #565): SebType's own files (build.gradle,
-src/main/cpp/CMakeLists.txt, src/main/cpp/opencc_stub/opencc.h, src/main/cpp/sebtype_jni.cpp and
+src/main/cpp/CMakeLists.txt, src/main/cpp/sebtype_jni.cpp and
 src/main/java/) are under the Apache License 2.0 in ../../LICENSE-SebType.
 It links core/ (../../core, including SebType's own zero-GPL Chinese Pinyin engine and Japanese
 KanaKanjiEngine), AOSP LatinIME's decoder (../../engines/latinime, Apache-2.0), and llama.cpp (MIT), which
@@ -12,8 +12,7 @@ KanaKanjiEngine), AOSP LatinIME's decoder (../../engines/latinime, Apache-2.0), 
 ## Third-party License
 
 `src/main/assets/licenses` holds third-party native license texts; `android/native/build.gradle`'s
-`copyNativeLicences` task packages the 4 files below into the Android APK (Marisa-trie, OpenCC, and
-RapidJSON remain alongside them while `linux/sebtype.spec` still copies them).
+`copyNativeLicences` task packages the 4 files below into the Android APK.
 
 ### Files
 

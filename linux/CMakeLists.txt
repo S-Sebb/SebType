@@ -19,23 +19,6 @@ set(SEBTYPE_JAPANESE_MODEL ON CACHE BOOL "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
-# Static dependencies sebtype.spec builds into SEBTYPE_DEPS (marisa and OpenCC for core/src/chinese.cpp),
-# so the package needs no soname a Fedora release can drop (#540).
-set(SEBTYPE_DEPS "" CACHE PATH "The static libraries sebtype.spec builds")
-if(SEBTYPE_DEPS)
-  set(deps ${SEBTYPE_DEPS}/lib)
-  set(Marisa_INCLUDE_PATH ${SEBTYPE_DEPS}/include CACHE PATH "" FORCE)
-  set(Opencc_INCLUDE_PATH ${SEBTYPE_DEPS}/include CACHE PATH "" FORCE)
-  set(Marisa_LIBRARY ${deps}/libmarisa.a CACHE FILEPATH "" FORCE)
-  set(Opencc_LIBRARY "${deps}/libopencc.a;${deps}/libmarisa.a" CACHE STRING "" FORCE)
-  # core-test's OpenCC tables: the bundled OpenCC's
-  set(ZH_OPENCC ${SEBTYPE_DEPS}/share/opencc CACHE PATH "" FORCE)
-  # core/ takes this target for 中文's model (core/CMakeLists.txt)
-  add_library(libopencc INTERFACE)
-  target_link_libraries(libopencc INTERFACE ${Opencc_LIBRARY})
-  target_include_directories(libopencc INTERFACE ${SEBTYPE_DEPS}/include/opencc)
-endif()
-
 # sebtype.spec passes prebuilt static llama.cpp (SEBTYPE_LLAMA_DIR) from its component cache; standalone
 # `cmake -S linux` builds fall back to LLAMA_DIR inside core/CMakeLists.txt.
 set(SEBTYPE_LLAMA_DIR "" CACHE PATH "Prebuilt static llama.cpp prefix with lib/ and include/ (sebtype.spec component cache)")
@@ -67,7 +50,7 @@ pkg_check_modules(PNG REQUIRED IMPORTED_TARGET libpng)
 
 add_library(sebtype MODULE src/sebtype.cpp src/tray.cpp)
 set_target_properties(sebtype PROPERTIES PREFIX "" INSTALL_RPATH_USE_LINK_PATH OFF)
-# llama.cpp's, ggml's and OpenCC's symbols stay inside the add-on: another add-on in Fcitx5's process
+# llama.cpp's and ggml's symbols stay inside the add-on: another add-on in Fcitx5's process
 # may bring its own.
 target_link_options(sebtype PRIVATE -Wl,--exclude-libs,ALL)
 target_link_libraries(sebtype sebtype-pinyin sebtype-wubi sebtype-chinese sebtype_zh_lm

@@ -254,14 +254,13 @@ void setEnglishPaths(JNIEnv *env, jclass, jstring dictionary, jlong offset, jlon
   core->stop(Lang::English);
 }
 
-// 中文's model (chinese.gguf); opencc and readings stay empty so core/src/chinese.cpp uses PinyinEngine's
-// built-in zh.dict OpenCC tables and character readings. A change restarts 中文.
+// 中文's model (chinese.gguf); core/src/chinese.cpp uses PinyinEngine's built-in zh.dict tables
+// and character readings (readings stays empty). A change restarts 中文.
 void setChineseModel(JNIEnv *env, jclass, jstring model) {
   std::lock_guard g(lock);
   const std::string m = str(env, model);
   if (m == chineseModel.model) return;
   chineseModel.model = m;
-  chineseModel.opencc.clear();
   chineseModel.readings.clear();
   // 2 threads: on the A001 (#264) they took 中's ranking from 16 / 26 ms per key (p50 / p95) with 4 to 9 / 15 ms.
   // 4 left no big core for the keyboard's own threads, which the model's then waited for at every step.

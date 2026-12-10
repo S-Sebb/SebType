@@ -1,6 +1,6 @@
 ﻿# Builds SebType's Windows text service and server (windows/, over core/):
 #   windows/build.ps1 [-Out <dir>] [-Work <dir>] [-LlamaPrebuilt <dir>]
-# Needs Visual Studio 2022 with C++, vcpkg ($env:VCPKG_INSTALLATION_ROOT), Python and git
+# Needs Visual Studio 2022 with C++, Python and git
 # (GitHub's windows-2022 runner has them; .github/workflows/windows-setup.yml runs this). Writes
 # sebtype-server.exe and sebtype.dll (64-bit), x86\sebtype.dll (for 32-bit apps), 中文's model chinese.gguf,
 # 日本語's model japanese.gguf, SebType's zero-GPL dictionaries zh.dict, wb86.dict, and ja.dict, and
@@ -26,21 +26,6 @@ $Work = (Resolve-Path $Work).Path
 $src = $PSScriptRoot
 
 Invoke-Checked 'make icons' { python -I "$src\make_icons.py" "$src\..\pc\icons" "$Work\icons" }
-
-# OpenCC (required by core/CMakeLists.txt's sebtype-chinese target), with the C++ runtime linked in like
-# everything else here. A release-only static triplet avoids unused Debug libs (#727).
-$vcpkg = $env:VCPKG_INSTALLATION_ROOT
-$triplet = 'x64-windows-static-rel'
-$triplets = (New-Item -ItemType Directory -Force "$Work\triplets").FullName
-Set-Content "$triplets\$triplet.cmake" @(
-  'set(VCPKG_TARGET_ARCHITECTURE x64)'
-  'set(VCPKG_CRT_LINKAGE static)'
-  'set(VCPKG_LIBRARY_LINKAGE static)'
-  'set(VCPKG_BUILD_TYPE release)'
-)
-Invoke-Checked 'vcpkg install' {
-  & "$vcpkg\vcpkg.exe" install "--overlay-triplets=$triplets" "--host-triplet=$triplet" "opencc:$triplet"
-}
 
 # llama.cpp for 中文's and 日本語's models, at engines/sebtype-lm/fetch-llama.sh's commit: built standalone once into
 # -LlamaPrebuilt (so llama.cpp enables MSBuild UseMultiToolTask and CI can cache the static libs, #727).
@@ -101,9 +86,7 @@ if (-not $llamaReady) {
 
 $common = @("-DSEBTYPE_ICONS=$Work\icons")
 Invoke-Checked 'configure x64' {
-  cmake -S $src -B "$Work\x64" -A x64 @common "-DCMAKE_TOOLCHAIN_FILE=$vcpkg\scripts\buildsystems\vcpkg.cmake" `
-    "-DVCPKG_TARGET_TRIPLET=$triplet" "-DVCPKG_HOST_TRIPLET=$triplet" "-DVCPKG_OVERLAY_TRIPLETS=$triplets" `
-    -DCMAKE_FIND_PACKAGE_PREFER_CONFIG=ON "-DLLAMA_PREBUILT=$LlamaPrebuilt"
+  cmake -S $src -B "$Work\x64" -A x64 @common "-DLLAMA_PREBUILT=$LlamaPrebuilt"
 }
 Invoke-Checked 'build x64' { cmake --build "$Work\x64" --config Release --parallel }
 Invoke-Checked 'candidate layout test' { & "$Work\x64\Release\candidate-layout-test.exe" }
@@ -119,9 +102,8 @@ Copy-Item "$Work\x64\Release\sebtype-server.exe", "$Work\x64\Release\sebtype.dll
 Copy-Item "$Work\x86\Release\sebtype.dll" "$Out\x86" -Force
 
 # The licences of what the server links in and bundles (#544, #564, #565, #738): llama.cpp's (ggml's too)
-# with the notices of the code ggml took from llamafile and YaRN, SebType's zero-GPL Chinese Pinyin,
-# Wubi 86 & Japanese dictionary notices, and those of the vcpkg packages linked: OpenCC with marisa-trie,
-# darts-clone and RapidJSON (not tclap: only OpenCC's tools).
+# with the notices of the code ggml took from llamafile and YaRN, and SebType's zero-GPL Chinese Pinyin,
+# Wubi 86 & Japanese dictionary notices.
 $licences = New-Item -ItemType Directory -Force "$Out\licenses"
 Copy-Item "$LlamaPrebuilt\LICENSE" "$licences\llama.cpp-LICENSE.txt" -Force
 Copy-Item "$src\..\android\native\src\main\assets\licenses\Llamafile-sgemm-LICENSE.txt", `
@@ -132,6 +114,3 @@ Copy-Item "$src\..\data\wubi\LICENSE" "$licences\wb86-dict-LICENSE.txt" -Force
 Copy-Item "$src\..\data\wubi\SOURCE.txt" "$licences\wb86-dict-SOURCE.txt" -Force
 Copy-Item "$src\..\data\japanese\LICENSE" "$licences\ja-dict-LICENSE.txt" -Force
 Copy-Item "$src\..\data\japanese\SOURCE.txt" "$licences\ja-dict-SOURCE.txt" -Force
-foreach ($p in 'opencc', 'marisa-trie', 'darts-clone', 'rapidjson') {
-  Copy-Item "$vcpkg\installed\$triplet\share\$p\copyright" "$licences\$p-LICENSE.txt" -Force
-}
