@@ -3053,3 +3053,71 @@ TEST(PinyinLatticeTest, FuzzyMaskGatingExactRetentionAndOneTwoDiversity) {
   ASSERT_FALSE(zdOn.empty());
   EXPECT_EQ(zdOn[0].text, "知道");
 }
+
+// Backed-off single-character chains (e.g. 算+向/想 + 大, 算+相继+吃) must not beat real 2-char
+// dictionary compounds covering the same span (蒜香+大, 蒜香+鸡翅) in Viterbi decoding.
+TEST(PinyinLatticeTest, SingleCharBackoffDoesNotBeatRealMultiCharCompounds) {
+  MiniDictBuilder b;
+  b.addChar("蒜", {"suan"}, -12.5f);
+  b.addChar("香", {"xiang"}, -9.5f);
+  b.addChar("算", {"suan"}, -9.15f);
+  uint32_t wXiang1 = b.addWord("想", {"xiang"}, -6.95f);
+  uint32_t wXiang2 = b.addWord("向", {"xiang"}, -7.30f);
+  uint32_t wDa = b.addWord("大", {"da"}, -7.14f);
+  b.addChar("虾", {"xia"}, -12.07f);
+  b.addChar("仁", {"ren"}, -10.5f);
+  b.addChar("鸡", {"ji"}, -10.0f);
+  b.addChar("翅", {"chi"}, -12.5f);
+  b.addChar("吃", {"chi"}, -8.22f);
+  b.addChar("相", {"xiang"}, -8.98f);
+  b.addChar("继", {"ji"}, -9.49f);
+  b.addWord("蒜香", {"suan", "xiang"}, -17.68f);
+  b.addWord("虾仁", {"xia", "ren"}, -14.27f);
+  b.addWord("鸡翅", {"ji", "chi"}, -14.27f);
+  b.addWord("相继", {"xiang", "ji"}, -10.45f);
+  b.addBigram(wXiang1, wDa, -7.0f);
+  b.addBigram(wXiang2, wDa, -7.22f);
+
+  const auto bytes = b.build();
+  PinyinDict dict;
+  ASSERT_TRUE(dict.openBuffer(bytes));
+  PinyinLattice lattice;
+  lattice.init(&dict, false);
+  lattice.setFuzzyMask(0);
+
+  auto sxjc = lattice.decode("suanxiangjichi", nullptr, 6, false);
+  ASSERT_GE(sxjc.size(), 2u);
+  // Real 2+2 compound 蒜香+鸡翅 stays in top-2 (ahead of backed-off 算+香+鸡翅).
+  EXPECT_TRUE(std::any_of(sxjc.begin(), sxjc.begin() + 2, [](const DecodedCandidate &c) { return c.text == "蒜香鸡翅"; }));
+
+  auto sxdxr = lattice.decode("suanxiangdaxiaren", nullptr, 6, false);
+  ASSERT_FALSE(sxdxr.empty());
+  EXPECT_EQ(sxdxr[0].text, "蒜香大虾仁");
+
+  if (const char *dictPath = std::getenv("SEBTYPE_TEST_ZH_DICT"); dictPath && *dictPath) {
+    PinyinDict realDict;
+    ASSERT_TRUE(realDict.openFile(dictPath));
+    PinyinLattice realLat;
+    realLat.init(&realDict, false);
+    realLat.setFuzzyMask(0);
+
+    // Real zh.dict: 蒜香鸡翅 enters the top-4 LM scoring window instead of losing to 算相继吃/算相机吃/算相继持.
+    auto jc = realLat.decode("suanxiangjichi", nullptr, 6, false);
+    ASSERT_GE(jc.size(), 4u);
+    EXPECT_TRUE(std::any_of(jc.begin(), jc.begin() + 4, [](const DecodedCandidate &c) { return c.text == "蒜香鸡翅"; }));
+
+    // Real zh.dict: cold suanxiangdaxiaren (unlearned UserStore) keeps 蒜香* at #1 AND surfaces 蒜香大虾仁
+    // inside the top-4 LM scoring window via backed-off tail char / single-prev tail word diversity.
+    // With 大虾仁 learned, 蒜香大虾仁 ranks #1 ahead of 算向大虾仁 / 算想大虾仁.
+    auto dxr = realLat.decode("suanxiangdaxiaren", nullptr, 6, false);
+    ASSERT_GE(dxr.size(), 4u);
+    EXPECT_TRUE(dxr[0].text.starts_with("蒜香")) << dxr[0].text;
+    EXPECT_TRUE(std::any_of(dxr.begin(), dxr.begin() + 4, [](const DecodedCandidate &c) { return c.text == "蒜香大虾仁"; }));
+
+    UserStore store;
+    store.learn("da xia ren", "大虾仁", true);
+    auto dxrLearned = realLat.decode("suanxiangdaxiaren", &store, 6, false);
+    ASSERT_FALSE(dxrLearned.empty());
+    EXPECT_EQ(dxrLearned[0].text, "蒜香大虾仁");
+  }
+}

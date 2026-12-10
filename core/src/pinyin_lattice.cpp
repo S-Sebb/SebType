@@ -20,8 +20,9 @@ constexpr float kAbbrPenalty = 2.8f;
 constexpr float kNineKeyAbbr2Penalty = 2.5f;
 constexpr float kNineKeyAbbr3Penalty = 4.8f;
 constexpr float kNineKeyAbbr4Penalty = 6.5f;
-constexpr float kWordPenalty = 1.2f;
-constexpr float kBackoffPenalty = 1.5f;
+constexpr float kWordPenalty = 1.5f;
+constexpr float kBackoffPenalty = 1.8f;
+constexpr float kSingleCharBackoffPenalty = 2.0f;
 constexpr float kPassthroughPenalty = 25.0f;
 constexpr float kLearnedBonus = 9.0f;
 constexpr float kMyWordBonus = 11.0f;
@@ -34,7 +35,8 @@ constexpr int kBeamWidth = 12;
 constexpr int kMaxWordSyls = 8;
 constexpr int kMaxSinglePostings = 12;
 constexpr int kMaxMultiPostings = 8;
-constexpr int kMaxFullBest = 10;
+constexpr int kMaxFullBest = 16;
+constexpr int kMaxNineKeyFullBest = 10;
 constexpr size_t kHeadFullMultiWords = 6;
 constexpr size_t kHeadAlignedPrefixes = 8;
 constexpr float kCommonSingleCharFloor = -15.0f;
@@ -1067,22 +1069,29 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
     int prevStateIdx = -1;
     int arcIdx = -1;
     uint8_t edits = 0;
+    uint8_t prevSylCount = 0;
   };
 
   // Forward Viterbi: at each pos, keep top kBeamWidth states
   std::vector<std::vector<State>> dp(n + 1);
-  dp[start0].push_back({0.0f, UINT32_MAX, -1, -1, -1, 0});
+  dp[start0].push_back({0.0f, UINT32_MAX, -1, -1, -1, 0, 0});
 
   auto arcTransitionScore = [&](const State &st, const WordArc &arc) -> float {
     float lm = arc.unigram;
+    bool backedOff = false;
     if (st.prevPos >= 0) {
       if (st.prevWordId != UINT32_MAX && arc.wordId != UINT32_MAX) {
         if (auto bg = dict_->bigramLogProb(st.prevWordId, arc.wordId)) lm = *bg;
-        else lm = arc.unigram - kBackoffPenalty;
+        else {
+          lm = arc.unigram - kBackoffPenalty;
+          backedOff = true;
+        }
       } else {
         lm = arc.unigram - kBackoffPenalty;
+        backedOff = true;
       }
     }
+    if (backedOff && st.prevSylCount == 1 && arc.sylCount == 1) lm -= kSingleCharBackoffPenalty;
     return lm - kWordPenalty - arc.extraCost + arc.userBonus;
   };
 
@@ -1098,7 +1107,9 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
       for (const auto &s : dp[pos]) {
         bool dup = false;
         for (const auto &p : pruned) {
-          if (p.prevWordId == s.prevWordId && (unlimitedEdits || p.edits == s.edits)) {
+          if (p.prevWordId == s.prevWordId &&
+              (p.prevWordId != UINT32_MAX || (p.prevSylCount == 1) == (s.prevSylCount == 1)) &&
+              (unlimitedEdits || p.edits == s.edits)) {
             dup = true;
             break;
           }
@@ -1118,7 +1129,7 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
         if (!unlimitedEdits && st.edits + arc.edits > maxEdits) continue;
         const float nextScore = st.score + arcTransitionScore(st, arc);
         const uint8_t nextE = static_cast<uint8_t>(std::min<int>(255, st.edits + arc.edits));
-        dp[arc.nextPos].push_back({nextScore, arc.wordId, static_cast<int>(pos), si, ai, nextE});
+        dp[arc.nextPos].push_back({nextScore, arc.wordId, static_cast<int>(pos), si, ai, nextE, arc.sylCount});
       }
     }
   }
@@ -1136,8 +1147,19 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
     cand.exactFull = !revArcs.empty();
     cand.learned = (revArcs.size() == 1);
     bool prevSep = false;
+    uint32_t prevWordId = UINT32_MAX;
+    uint8_t prevSylCount = 0;
     for (auto it = revArcs.rbegin(); it != revArcs.rend(); ++it) {
       const WordArc &a = arcs[it->first][it->second];
+      const bool hasBg = (prevWordId != UINT32_MAX && a.wordId != UINT32_MAX &&
+                          dict_->bigramLogProb(prevWordId, a.wordId).has_value());
+      if (prevSylCount == 1 && a.sylCount == 1 && !hasBg) cand.hasSingleCharBackoff = true;
+      if (revArcs.size() >= 2 && std::next(it) == revArcs.rend()) {
+        if (a.sylCount == 1 && !hasBg) cand.backedOffTailCharId = a.wordId;
+        if (a.sylCount >= 2 && prevSylCount == 1 && a.wordId != UINT32_MAX) cand.singlePrevTailWordId = a.wordId;
+      }
+      prevWordId = a.wordId;
+      prevSylCount = a.sylCount;
       cand.text += a.text;
       if (!cand.preedit.empty()) cand.preedit += (prevSep ? '\'' : ' ');
       cand.preedit += a.preedit;
@@ -1454,6 +1476,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
   };
 
   std::vector<DecodedCandidate> deferredOneTwo;
+  std::vector<DecodedCandidate> deferredSent;
   if (isCommonSingleSyl) {
     // On a common exact single syllable (e.g. "de", "ang"), surface up to 4 common exact readings first
     // so multi-char abbreviations ("第二"/"点儿") and partial-last compounds ("安国"/"鞍钢") never cut
@@ -1612,15 +1635,111 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
           }
         }
       } else {
+        constexpr float kHeadSentenceFloor = 3.5f;
+        constexpr float kHeadMaxScoreGap = 10.0f;
         const size_t headSent = (topSyls >= 4) ? 4u : 1u;
         size_t sentEmitted = 0;
+        bool emittedBackedOffTailChar = false;
+        std::unordered_set<uint32_t> seenSinglePrevTailWords;
+        std::vector<DecodedCandidate> deferredDupTail;
+        std::vector<DecodedCandidate> deferredWeakBackoff;
         for (size_t i = 0; i < full.size(); ++i) {
           if (full[i].sentence) {
-            if (sentEmitted >= headSent) continue;
+            if (sentEmitted >= headSent) {
+              deferredSent.push_back(full[i]);
+              continue;
+            }
+            if (sentEmitted > 0 && full[i].score < full[0].score - kHeadMaxScoreGap) {
+              deferredWeakBackoff.push_back(full[i]);
+              continue;
+            }
+            if (sentEmitted > 0 && !full[0].hasSingleCharBackoff && full[i].hasSingleCharBackoff &&
+                full[i].score < full[0].score - kHeadSentenceFloor) {
+              deferredWeakBackoff.push_back(full[i]);
+              continue;
+            }
+            // Cap sentences ending in a backed-off single character (e.g. 打下+人, 大侠+人, 大夏+人, 打下+任)
+            // to 1 in the 4-slot LM head, and dedup 1-char + <2+-char word> endings (大+吓人, 达+吓人, 打+吓人)
+            // by trailing word so structurally distinct endings (大+虾仁) reach the LM scoring window.
+            if (headSent > 1 && full[i].backedOffTailCharId != UINT32_MAX) {
+              if (emittedBackedOffTailChar) {
+                deferredDupTail.push_back(full[i]);
+                continue;
+              }
+              emittedBackedOffTailChar = true;
+            } else if (headSent > 1 && full[i].singlePrevTailWordId != UINT32_MAX &&
+                       !seenSinglePrevTailWords.insert(full[i].singlePrevTailWordId).second) {
+              deferredDupTail.push_back(full[i]);
+              continue;
+            }
             ++sentEmitted;
           }
           pushUnique(full[i]);
         }
+        // Backfill remaining head slots from deferred duplicate-tail sentences if needed.
+        size_t dupIdx = 0;
+        while (sentEmitted < headSent && dupIdx < deferredDupTail.size()) {
+          pushUnique(deferredDupTail[dupIdx++]);
+          ++sentEmitted;
+        }
+        // When fuzzy pinyin is ON on a 4+ syllable pure sentence, ensure the best exact-reading sentence(s)
+        // stay inside the top-headSent LM window so fuzzy homophones (e.g. 双向*) cannot lock them out.
+        if (fuzzyMask_ != 0 && headSent > 1 && !out.empty()) {
+          const size_t headCheck = std::min(out.size(), headSent);
+          const bool hasExactHead = std::any_of(out.begin(), out.begin() + static_cast<ptrdiff_t>(headCheck),
+                                                [](const DecodedCandidate &c) { return c.exactFull; });
+          if (!hasExactHead) {
+            std::vector<DecodedCandidate> exactCands;
+            std::vector<DecodedCandidate> exTailCharFallback;
+            std::unordered_set<uint32_t> exSingleTail;
+            auto pickExactFrom = [&](const std::vector<DecodedCandidate> &src) {
+              for (const auto &c : src) {
+                if (!c.exactFull || seen.contains(c.text)) continue;
+                if (std::ranges::any_of(exactCands, [&](const DecodedCandidate &e) { return e.text == c.text; }))
+                  continue;
+                if (c.backedOffTailCharId != UINT32_MAX) {
+                  if (exTailCharFallback.empty()) exTailCharFallback.push_back(c);
+                  continue;
+                }
+                if (c.singlePrevTailWordId != UINT32_MAX && !exSingleTail.insert(c.singlePrevTailWordId).second) {
+                  continue;
+                }
+                exactCands.push_back(c);
+                if (exactCands.size() >= 2) break;
+              }
+            };
+            pickExactFrom(full);
+            if (exactCands.size() < 2) {
+              std::vector<std::vector<WordArc>> exactLat(lattice1.size());
+              for (size_t p = 0; p < lattice1.size(); ++p) {
+                for (const auto &a : lattice1[p]) {
+                  if (a.exactFull) exactLat[p].push_back(a);
+                }
+              }
+              auto exactFull = runViterbiNBest(activeInput, exactLat, kMaxFullBest, 0, false);
+              pickExactFrom(exactFull);
+            }
+            if (exactCands.size() < 2 && !exTailCharFallback.empty() &&
+                std::ranges::none_of(exactCands,
+                                     [&](const DecodedCandidate &e) { return e.text == exTailCharFallback[0].text; })) {
+              exactCands.push_back(std::move(exTailCharFallback[0]));
+            }
+            const size_t baseSlot = headSent >= exactCands.size() ? headSent - exactCands.size() : 0;
+            for (size_t ei = 0; ei < exactCands.size(); ++ei) {
+              const size_t slot = baseSlot + ei;
+              if (out.size() > slot) {
+                deferredSent.push_back(std::move(out[slot]));
+                seen.erase(deferredSent.back().text);
+                out[slot] = std::move(exactCands[ei]);
+                seen.insert(out[slot].text);
+              } else {
+                pushUnique(std::move(exactCands[ei]));
+              }
+            }
+          }
+        }
+        for (; dupIdx < deferredDupTail.size(); ++dupIdx) deferredSent.push_back(std::move(deferredDupTail[dupIdx]));
+        for (auto &c : deferredWeakBackoff) deferredSent.push_back(std::move(c));
       }
       if (!hasExactSingleWord || fuzzyMask_ != 0) {
         for (const WordArc *a : fullArcs) {
@@ -1808,6 +1927,14 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     for (auto &c : deferredOneTwo) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
       pushUnique(std::move(c));
+    }
+    constexpr size_t kMaxDeferredSent = 4;
+    size_t deferredSentEmitted = 0;
+    for (auto &c : deferredSent) {
+      if (deferredSentEmitted >= kMaxDeferredSent || static_cast<int>(out.size()) >= maxCandidates) break;
+      const size_t before = out.size();
+      pushUnique(std::move(c));
+      if (out.size() > before) ++deferredSentEmitted;
     }
     for (const WordArc *a : fullArcs) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
@@ -2981,7 +3108,7 @@ NineKeyDecodeResult PinyinLattice::decodeNineKey(std::string_view activeInput,
 
   const auto dag = parseNineKeySyllables(activeInput, lockedSyls);
   const auto lattice = buildNineKeyWordLattice(activeInput, dag, lockedSyls, store, unlockedStart);
-  auto full = runViterbiNBest(activeInput, lattice, kMaxFullBest, 0, false);
+  auto full = runViterbiNBest(activeInput, lattice, kMaxNineKeyFullBest, 0, false);
 
   auto &out = res.candidates;
   std::unordered_set<std::string> seen;
