@@ -48,7 +48,7 @@ class CandidateWindow {
   void draw();
   void place(const RECT &caret);
   void page(bool next);
-  IDWriteTextLayout *textLayout(const std::wstring &text);
+  IDWriteTextLayout *textLayout(const std::wstring &text, float maxWidth = 1e5f, bool ellipsis = false);
   Box measure(const std::wstring &text, float x, float y);
   ID2D1Bitmap *pig();
 

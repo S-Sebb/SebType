@@ -2248,13 +2248,14 @@ TEST(JapaneseEngineTest, PcAuxDisplaysRawRomajiAcrossStatesAndTouchStaysEmpty) {
   EXPECT_TRUE(eng->aux().empty());
   EXPECT_TRUE(eng->page().empty());
 
-  // Lone consonant in Composition: aux stays in sync with page() (non-empty iff suggestions exist).
+  // Lone consonant in Composition: on this fixture predict("k", "k") yields fallback candidate "k",
+  // so both page() and aux() are non-empty and agree; backspacing to empty clears both.
   typeAscii(*eng, "k");
-  if (eng->page().empty()) {
-    EXPECT_TRUE(eng->aux().empty());
-  } else {
-    EXPECT_EQ(eng->aux(), "k");
-  }
+  const Page kPage = eng->page();
+  EXPECT_EQ(kPage.empty(), eng->aux().empty());
+  ASSERT_EQ(kPage.items.size(), 1u);
+  EXPECT_EQ(kPage.items[0].text, "k");
+  EXPECT_EQ(eng->aux(), "k");
   eng->key({kBackSpace});
   EXPECT_TRUE(eng->aux().empty());
   EXPECT_TRUE(eng->page().empty());
