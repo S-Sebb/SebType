@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds SebType's Linux input method RPM (#190): the Fcitx5 add-on over core/ (zero-GPL Chinese Pinyin/Wubi 86
-# and Japanese KanaKanjiEngine + models), with sebtype.spec in the pinned Fedora container (versions.sh).
+# Builds SebType's Linux input method RPM (#190, #789): the standalone sebtype-im daemon over core/ (zero-GPL
+# Chinese Pinyin/Wubi 86 and Japanese KanaKanjiEngine + models), with sebtype.spec in the pinned Fedora container (versions.sh).
 # Prints the RPM's path, named by a hash of the sources it packs (versions.sh's sebtype_key, #326), so each
 # tree's tests find their own code's RPM.
 #

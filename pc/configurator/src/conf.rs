@@ -1,7 +1,10 @@
 //! sebtype.conf, SebType's own settings (core/: Settings), shared with the input method (Linux) and the
 //! text service (Windows): INI sections, each written whole, the others kept.
 
-use crate::rime::{Chinese, Scheme, FUZZY, FUZZY_NAMES};
+use crate::{
+    rime::{Chinese, Scheme, FUZZY, FUZZY_NAMES},
+    Candidates,
+};
 
 /// A key of `section`.
 pub fn value<'a>(text: &'a str, section: &str, key: &str) -> Option<&'a str> {
@@ -100,6 +103,41 @@ pub fn has_chinese_section(text: &str) -> bool {
 /// Whether `text` explicitly contains `[Candidates] PageSize`.
 pub fn has_page_size(text: &str) -> bool {
     value(text, "Candidates", "PageSize").is_some()
+}
+
+/// Whether `text` explicitly contains `[Candidates] Picnic`.
+pub fn has_candidates_picnic(text: &str) -> bool {
+    value(text, "Candidates", "Picnic").is_some()
+}
+
+/// Reads candidate-window visual settings from `[Candidates]` in `sebtype.conf`.
+/// `default_vertical` and `default_picnic` capture platform defaults (Linux: horizontal + Picnic;
+/// Windows: vertical + system until chosen).
+pub fn candidates(text: &str, default_vertical: bool, default_picnic: bool) -> Candidates {
+    let get = |key| value(text, "Candidates", key);
+    let bool_val = |v: &str| v == "1" || v.eq_ignore_ascii_case("true");
+    Candidates {
+        vertical: get("Vertical").map_or(default_vertical, bool_val),
+        font_size: get("FontSize")
+            .and_then(|v| v.parse::<i32>().ok())
+            .map(|n| n.clamp(8, 72))
+            .unwrap_or(14),
+        picnic: get("Picnic").map_or(default_picnic, bool_val),
+        pinyin_row: get("PinyinRow").map_or(true, bool_val),
+    }
+}
+
+/// Writes the candidate-window visual keys (`Vertical`, `FontSize`, `Picnic`, `PinyinRow`) into
+/// `[Candidates]`, preserving `[Candidates] PageSize` and every other section.
+pub fn set_candidates(text: &str, c: &Candidates) -> String {
+    let vertical = (c.vertical as u8).to_string();
+    let font_size = c.font_size.clamp(8, 72).to_string();
+    let picnic = (c.picnic as u8).to_string();
+    let pinyin_row = (c.pinyin_row as u8).to_string();
+    let s = set_key(text, "Candidates", "Vertical", Some(&vertical));
+    let s = set_key(&s, "Candidates", "FontSize", Some(&font_size));
+    let s = set_key(&s, "Candidates", "Picnic", Some(&picnic));
+    set_key(&s, "Candidates", "PinyinRow", Some(&pinyin_row))
 }
 
 /// Whether `text` explicitly contains a `[Japanese]` section.
@@ -326,5 +364,31 @@ mod tests {
             set_japanese(&clean, &crate::mozc::Japanese::default()),
             "[Languages]\nOrder=en,zh,ja\n"
         );
+    }
+
+    #[test]
+    fn candidates_round_trip_and_preserve_page_size() {
+        let base = "[Languages]\nOrder=en,zh,ja\n[Candidates]\nPageSize=8\n";
+        assert!(!has_candidates_picnic(base));
+        let linux_def = candidates(base, false, true);
+        assert_eq!(
+            linux_def,
+            Candidates {
+                vertical: false,
+                font_size: 14,
+                picnic: true,
+                pinyin_row: true,
+            }
+        );
+        let custom = Candidates {
+            vertical: true,
+            font_size: 16,
+            picnic: false,
+            pinyin_row: false,
+        };
+        let saved = set_candidates(base, &custom);
+        assert!(has_candidates_picnic(&saved));
+        assert_eq!(value(&saved, "Candidates", "PageSize"), Some("8"));
+        assert_eq!(candidates(&saved, false, true), custom);
     }
 }

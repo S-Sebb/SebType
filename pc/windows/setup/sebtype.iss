@@ -183,7 +183,6 @@ Source: "{#Pictures}\sebtype.ico"; DestDir: "{app}"; Flags: ignoreversion
 ; configurator.yml's, #548).
 Source: "{#Repo}\LICENSE-SebType"; DestDir: "{app}\licenses"; DestName: "SebType-LICENSE.txt"; Flags: ignoreversion
 Source: "{#Repo}\NOTICE"; DestDir: "{app}\licenses"; DestName: "SebType-NOTICE.txt"; Flags: ignoreversion
-Source: "{#Repo}\LICENSE-LGPL-2.1"; DestDir: "{app}\licenses"; DestName: "LGPL-2.1.txt"; Flags: ignoreversion
 Source: "{#Service}\licenses\*"; DestDir: "{app}\licenses\server"; Flags: ignoreversion
 Source: "{#PythonDir}\licenses\*"; DestDir: "{app}\licenses\python"; Flags: ignoreversion
 Source: "{#In}\sebtype-configurator\crates-LICENSE.txt"; DestDir: "{app}\licenses\configurator"; Flags: ignoreversion

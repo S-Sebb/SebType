@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""test-game-keys.sh's checks, inside its nested KWin: a browser over D-Bus in 中文, then sdl-game.py on a rootful
-Xwayland, through XIM, typed into with xdotool. Results: <out>/results.txt; exit 1 if a check fails. SebType's own, Apache-2.0."""
+"""test-game-keys.sh's checks, inside its nested KWin: a browser over IBus portal in 中文, then sdl-game.py
+on a rootful Xwayland through sebtype-im's XIM server, typed into with xdotool.
+Results: <out>/results.txt; exit 1 if a check fails. SebType's own, Apache-2.0."""
 
 import os
 import select
@@ -11,7 +12,17 @@ import time
 from gi.repository import Gio, GLib
 
 out, game_py = sys.argv[1:]
-FCITX, IC = "org.fcitx.Fcitx5", "org.fcitx.Fcitx.InputContext1"
+CTRL_BUS, CTRL_PATH, CTRL_IFACE = (
+    "dev.sebb.SebType",
+    "/dev/sebb/SebType",
+    "dev.sebb.SebType.Control1",
+)
+IBUS_BUS, IBUS_IFACE = (
+    "org.freedesktop.portal.IBus",
+    "org.freedesktop.IBus.InputContext",
+)
+IBUS_RELEASE_MASK = 1 << 30
+IBUS_SUPER_MASK = 1 << 26
 bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 
 
@@ -34,9 +45,9 @@ def wait(cond, secs):
         time.sleep(0.01)
 
 
-def call(path, iface, method, sig=None, *args):
+def call(dest, path, iface, method, sig=None, *args):
     return bus.call_sync(
-        FCITX,
+        dest,
         path,
         iface,
         method,
@@ -49,60 +60,69 @@ def call(path, iface, method, sig=None, *args):
 
 
 def lang():
-    return call("/sebtype", "org.sebtype.Core1", "State")[0]
+    return call(CTRL_BUS, CTRL_PATH, CTRL_IFACE, "State")[0]
 
 
 def up():
     try:
-        lang()
-        return True
+        dbg = call(CTRL_BUS, CTRL_PATH, CTRL_IFACE, "DebugInfo")[0]
+        return "xim_server=active" in dbg
     except GLib.Error:
         return False
 
 
 if not wait(up, 20):
-    sys.exit(not result("fcitx5-up", False, "SebType never came on the bus"))
+    sys.exit(not result("sebtype-up", False, "sebtype-im never came on the bus/XIM"))
 
-# The browser: 中文, Rime deployed.
-browser, _ = call(
-    "/org/freedesktop/portal/inputmethod",
-    "org.fcitx.Fcitx.InputMethod1",
+# The browser: 中文 via IBus portal.
+browser = call(
+    IBUS_BUS,
+    "/org/freedesktop/IBus",
+    "org.freedesktop.IBus.Portal",
     "CreateInputContext",
-    "(a(ss))",
-    [("program", "firefox")],
-)
-call(browser, IC, "SetCapability", "(t)", 1 << 1 | 1 << 4 | 1 << 39)
-call(browser, IC, "FocusIn")
+    "(s)",
+    "firefox",
+)[0]
+call(IBUS_BUS, browser, IBUS_IFACE, "SetCapabilities", "(u)", (1 << 0) | (1 << 3))
+call(IBUS_BUS, browser, IBUS_IFACE, "FocusIn")
 
 
-def key(sym, code, state=0, release=False):
-    call(browser, IC, "ProcessKeyEvent", "(uuubu)", sym, code, state, release, 0)
+def key(sym, state=0, release=False):
+    call(
+        IBUS_BUS,
+        browser,
+        IBUS_IFACE,
+        "ProcessKeyEvent",
+        "(uuu)",
+        sym,
+        0,
+        state | (IBUS_RELEASE_MASK if release else 0),
+    )
 
 
-key(0xFFEB, 133)
-key(0x20, 65, 0x40)
-key(0x20, 65, 0x40, True)
-key(0xFFEB, 133, 0x40, True)
+key(0xFFEB)
+key(0x20, IBUS_SUPER_MASK)
+key(0x20, IBUS_SUPER_MASK, True)
+key(0xFFEB, IBUS_SUPER_MASK, True)
 
 
-def rime_ready():  # Rime deploys on first use; the tray icon is zh-wait until it's done (#275)
-    return call("/sebtype", "org.sebtype.Core1", "State")[3] == "sebtype-zh"
+def zh_ready():
+    return call(CTRL_BUS, CTRL_PATH, CTRL_IFACE, "State")[3] == "sebtype-zh"
 
 
-if not (lang() == "zh" and wait(rime_ready, 150)):
+if not (lang() == "zh" and wait(zh_ready, 30)):
     sys.exit(
         not result(
             "browser-in-chinese",
             False,
             f"the browser is in {lang()!r}, the icon "
-            f"{call('/sebtype', 'org.sebtype.Core1', 'State')[3]!r}",
+            f"{call(CTRL_BUS, CTRL_PATH, CTRL_IFACE, 'State')[3]!r}",
         )
     )
 
-# The game, on X11, typing through Fcitx5's XIM as SDL3 does there. The browser lets focus go as a window
-# does: its context and the game's share no focus group.
-call(browser, IC, "FocusOut")
-env = {**os.environ, "SDL_VIDEODRIVER": "x11", "XMODIFIERS": "@im=fcitx"}
+# The game, on X11, typing through sebtype-im's XIM server as SDL3 does there.
+call(IBUS_BUS, browser, IBUS_IFACE, "FocusOut")
+env = {**os.environ, "SDL_VIDEODRIVER": "x11", "XMODIFIERS": "@im=sebtype"}
 with open(f"{out}/sdl-game.log", "w") as log:
     game = subprocess.Popen(
         [sys.executable, game_py, "60"],
@@ -115,10 +135,9 @@ with open(f"{out}/sdl-game.log", "w") as log:
 lines, rest = [], [b""]
 
 
-def read(secs):  # the game's lines that come within secs
+def read(secs):
     end = time.time() + secs
     while time.time() < end:
-        # The pipe itself, not its buffered reader: select can't see lines already in that buffer.
         if select.select([game.stdout], [], [], 0.05)[0]:
             chunk = os.read(game.stdout.fileno(), 4096)
             if not chunk:
@@ -134,9 +153,7 @@ def xdotool(*args):
     ).stdout
 
 
-read(
-    5
-)  # with no window manager the game takes the focus as it shows; xdotool may not find SDL3's window by name
+read(5)
 if win := xdotool("search", "--name", "SebType game").split():
     xdotool("windowfocus", win[0])
 read(3)
@@ -156,8 +173,8 @@ def typed(*keys):
     return [line for line in lines if line.startswith(("text", "editing"))]
 
 
-def contexts():  # Fcitx5's input contexts, their programs and focus, for a failure's line
-    info = call("/controller", "org.fcitx.Fcitx.Controller1", "DebugInfo")[0]
+def contexts():
+    info = call(CTRL_BUS, CTRL_PATH, CTRL_IFACE, "DebugInfo")[0]
     return " | ".join(line.strip() for line in info.splitlines() if line.strip())
 
 
@@ -173,16 +190,15 @@ was = lang()
 typed("super+space")
 switched = lang()
 got = typed("w", "a")
-# SebType takes them into 中文's pinyin, which the game may not show (SDL's XIM leaves it to Fcitx5's panel).
 ok &= result(
     "game-keys-reach-sebtype",
     switched == "zh" and not any(line.startswith("text") for line in got),
     f"the game was in {was!r}, Win+Space there {switched!r}, then w a gave {got}",
 )
-typed("super+space")  # the game left in English, so the browser's 中文 below is its own
+typed("super+space")
 game.stdin.close()
 game.wait(10)
-call(browser, IC, "FocusIn")
+call(IBUS_BUS, browser, IBUS_IFACE, "FocusIn")
 wait(lambda: False, 0.2)
 ok &= result(
     "browser-keeps-chinese",

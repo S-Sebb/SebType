@@ -606,7 +606,7 @@ mod tests {
         }
     }
 
-    /// The client against a real sebtype_sync.py server, both ways, with a private keyring, Fcitx5, Rime
+    /// The client against a real sebtype_sync.py server, both ways, with a private keyring and sebtype-im,
     /// and Mozc: run by test.sh in a private D-Bus session on a sandbox account, never the desktop's.
     /// Made-up words and a throwaway login only.
     #[test]

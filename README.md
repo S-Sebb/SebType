@@ -56,7 +56,7 @@
 | Where | How |
 |---|---|
 | **Android** (arm64) | `SebType-<version>-arm64-v8a.apk` from the latest release, then open SebType and turn it on; it updates itself |
-| **Linux** (KDE Plasma on Wayland, Fedora or Nobara) | `SebType-setup-<version>-linux-x86_64.sh` from the [latest release](https://github.com/S-Sebb/SebType/releases/latest) (`sh SebType-setup-<version>-linux-x86_64.sh`): the `sebtype` add-on over Fedora's Fcitx5, in every app, XWayland ones too |
+| **Linux** (KDE Plasma on Wayland, Fedora or Nobara) | `SebType-setup-<version>-linux-x86_64.sh` from the [latest release](https://github.com/S-Sebb/SebType/releases/latest) (`sh SebType-setup-<version>-linux-x86_64.sh`): SebType's own standalone Linux input daemon (`sebtype-im`), in every app, XWayland ones too |
 | **Windows** (64-bit) | `SebType-setup-<version>.exe` from the [latest release](https://github.com/S-Sebb/SebType/releases/latest): SebType's own text service, with English, 中文 and 日本語 each optional |
 
 SebType's app id is `dev.sebb.sebtype`, so it installs next to other keyboards such as Gboard. On the PCs,
@@ -108,7 +108,7 @@ SebType is its own keyboard for Android, Linux and Windows. It builds on these p
 - **SebType Pinyin & Wubi 86** (`data/chinese/zh.dict`, `data/wubi/wb86.dict`): Chinese input (built from jieba, pypinyin, THUOCL, CC-CEDICT, OpenCC, Unicode CLDR, and fcitx/libime's Wubi 86 table)
 - **SebType Japanese** (`data/japanese/ja.dict`): Japanese input (built from Mozc OSS dictionary data, NAIST IPAdic, WorksApplications SudachiDict, EDRDG JMdict, and Unicode CLDR)
 - **[llama.cpp](https://github.com/ggml-org/llama.cpp)**: English, Chinese and Japanese suggestions and corrections on SebType's own models
-- **[Fcitx5](https://github.com/fcitx/fcitx5)**: input on Linux; [Weasel](https://github.com/rime/weasel): the layout of the Windows candidate window
+- **[Weasel](https://github.com/rime/weasel)**: the layout inspiration for the PC candidate window
 - **[AOSP LatinIME](https://android.googlesource.com/platform/packages/inputmethods/LatinIME)** (en_US word list), **[wordfreq](https://github.com/rspeer/wordfreq)** and **[SCOWL](https://wordlist.aspell.net)**: the English dictionary's words, frequencies and checks
 - **Nunito**, **Pixelify Sans**, **Jersey 10** and **Noto Sans CJK**: the fonts
 
@@ -129,10 +129,9 @@ came from:
 | SebType's Chinese dictionaries: `data/chinese/zh.dict` (jieba, pypinyin, THUOCL, CC-CEDICT, OpenCC, Unicode CLDR, SebType's corpus counts and reading overrides) and `data/wubi/wb86.dict` (fcitx/libime Wubi 86 table, jieba, OpenCC) | CC BY-SA 4.0 ([data/chinese/LICENSE](data/chinese/LICENSE)) and LGPL-3.0-or-later ([data/wubi/LICENSE](data/wubi/LICENSE)) |
 | SebType's Japanese dictionary: `data/japanese/ja.dict` (Mozc OSS dictionary data, NAIST IPAdic, WorksApplications SudachiDict, EDRDG JMdict, Unicode CLDR emoji annotations, and SebType's corpus counts) | CC BY-SA 4.0 ([data/japanese/LICENSE](data/japanese/LICENSE)) |
 | SebType's language models: `engines/sebtype-lm/english.gguf`, `chinese.gguf` and `japanese.gguf` | CC BY-SA 4.0 ([engines/LICENSE](engines/LICENSE), [NOTICE](NOTICE)) |
-| SebType's tray in `linux/src/tray.*` (ported from Fcitx5's notificationitem) | LGPL-2.1-or-later, like Fcitx5 ([LICENSE-LGPL-2.1](LICENSE-LGPL-2.1)) |
 | The Rust crates built into the SebType Configurator on Windows and Linux (Slint, winit, and what they link) | Their own licences (MIT, Apache-2.0, BSD, BSL-1.0, ISC, Zlib, Unicode-3.0, and Slint's Royalty-free 2.0), which Setup installs in `licenses\configurator\` and the Linux package in `/usr/share/licenses/sebtype/configurator-crates-LICENSE` |
 | The libraries in SebType's Windows `sebtype-server.exe` (llama.cpp), and the Python that runs sync | Their own licences, which Setup installs in `licenses\` in SebType's folder |
-| What SebType's core links, built into the Linux add-on and the phone's native library (their licences in the package and in `android/native/src/main/assets/licenses/`): llama.cpp, llamafile's sgemm and YaRN (in ggml) | MIT |
+| What SebType's core links, built into the Linux daemon (`sebtype-im`) and the phone's native library (their licences in the package and in `android/native/src/main/assets/licenses/`): llama.cpp, llamafile's sgemm and YaRN (in ggml) | MIT |
 
 </details>
 

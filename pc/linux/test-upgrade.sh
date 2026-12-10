@@ -67,14 +67,13 @@ if ! kde-emu "$session" root bash -c "echo '$USER ALL=(ALL) NOPASSWD: ALL' > /et
   echo "preflight: the session's setup failed (see $out/session.log)"; exit 1
 fi
 
-# Fcitx5 under KWin, as a Plasma login starts it; apps' accessibility on, as a screen reader turns it on (Slint
-# shows its window there only then); a Secret Service with an open keyring (the session's ksecretd asks for a
-# wallet password first): gnome-keyring's, unencrypted; the sync server with its throwaway login.
+# Apps' accessibility on, as a screen reader turns it on (Slint shows its window there only then);
+# a Secret Service with an open keyring (the session's ksecretd asks for a wallet password first):
+# gnome-keyring's, unencrypted; the sync server with its throwaway login.
 check session 60 'busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true
 k=~/.local/share/keyrings; mkdir -p "$k"; echo -n login > "$k/default"
 printf "[keyring]\ndisplay-name=login\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n" > "$k/login.keyring"
 pgrep -x ksecretd | xargs -r kill; gnome-keyring-daemon --replace --components=secrets -d
-kwriteconfig6 --notify --file kwinrc --group Wayland --key InputMethod /usr/share/applications/org.fcitx.Fcitx5.desktop
 rm -rf "$out/sync-server"; head -c 18 /dev/urandom | base64 > "$out/password"
 python3 -I "$server" adduser --data "$out/sync-server" --password-stdin "$user" < "$out/password"
 setsid python3 -I "$server" serve --data "$out/sync-server" --port 8765 > "$out/sync-server.log" 2>&1 < /dev/null &
@@ -96,14 +95,14 @@ check finished-0-3-0-setup 120 'rm ~/.local/share/sebtype/setup
 mkdir -p "$out/stub"; printf "#!/bin/sh\nexit 0\n" > "$out/stub/systemctl"; chmod 755 "$out/stub/systemctl"
 { echo "$url"; echo "$user"; cat "$out/password"; } | PATH=$out/stub:$PATH "$app" --save-login
 cat ~/.local/share/sebtype/sync.json; syncs'
-# The session's /etc/profile.d/fcitx5.sh sets global IM modules, which the last page asks to turn off: only it shows.
+# If the image has global IM modules set (e.g. /etc/profile.d/fcitx5.sh), the last page asks to turn them off.
 check upgrade-shows-only-what-is-left 900 'upgrade left
 grep -qxF "Almost ready" "$out/left-texts.txt"
-grep -q "GTK_IM_MODULE" "$out/left-texts.txt"
 kill "$(pgrep -f "sebtype-configurato[r] --setup ")"'
-# With them off, as the page's button would have the person do, every check passes: no page at all.
-check fix-im-modules 60 'f=/etc/profile.d/fcitx5.sh; sudo sed -i -E "s/^([[:space:]]*)(export (GTK|QT)_IM_MODULE)/\1# \2/" $f; cat $f
-! grep -Eq "^[[:space:]]*export (GTK|QT)_IM_MODULE" $f'
+# With global IM modules off and XMODIFIERS=@im=sebtype in the session, every check passes: no page at all.
+check fix-im-modules 60 'for f in /etc/profile.d/fcitx5.sh; do
+  [[ -f $f ]] && sudo sed -i -E "s/^([[:space:]]*)(export (GTK|QT)_IM_MODULE)/\1# \2/" "$f"
+done'
 check upgrade-shows-no-wizard 900 'upgrade upgrade
 ! grep -qxF "Almost ready" "$out/upgrade-texts.txt" || { echo "a ready check failed:"; texts; exit 1; }
 [[ $(cat "$out/upgrade.exit") == 0 ]] || { echo "the installer exited with $(cat "$out/upgrade.exit")"; cat "$out/upgrade-installer.log"; exit 1; }'

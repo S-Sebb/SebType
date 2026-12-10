@@ -22,6 +22,7 @@ on:
       - sync-server/sebtype_sync.py
       - android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
       - android/app/src/main/res/font/sebtype_nunito_extrabold.ttf
+      - windows/data/sebtype-logo.png
       - data/chinese/zh.dict
       - data/chinese/LICENSE
       - data/wubi/wb86.dict

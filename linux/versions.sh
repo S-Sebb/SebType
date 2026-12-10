@@ -1,12 +1,12 @@
 # shellcheck shell=bash
-# SebType's Linux package: the input method (#190), the Fcitx5 add-on over SebType's core with zero-GPL
-# Pinyin/Wubi 86 and Japanese engines in it, packaged by sebtype.spec (build.sh). Sourced by the build
-# scripts, pc/linux/setup-ime.sh and the tests. Bump SEBTYPE_RPM_RELEASE when what build.sh packs
-# (SEBTYPE_SOURCES) changes. A release carries the sebtype RPM (#421) with the add-on, the Configurator,
+# SebType's Linux package: the standalone input method daemon (/usr/bin/sebtype-im, #190, #789) over SebType's
+# core with zero-GPL Pinyin/Wubi 86 and Japanese engines in it, packaged by sebtype.spec (build.sh). Sourced
+# by the build scripts, pc/linux/setup-ime.sh and the tests. Bump SEBTYPE_RPM_RELEASE when what build.sh packs
+# (SEBTYPE_SOURCES) changes. A release carries the sebtype RPM (#421) with sebtype-im, the Configurator,
 # the Chinese and Japanese dictionaries/models, and setup's user part, so a PC updates without a checkout.
 # SebType's version, the phone's and Windows' too (VERSION, #420).
 SEBTYPE_VERSION=$(<"$(dirname "${BASH_SOURCE[0]}")/../VERSION")
-SEBTYPE_RPM_RELEASE=8.fc44
+SEBTYPE_RPM_RELEASE=9.fc44
 SEBTYPE_RPM=sebtype-$SEBTYPE_VERSION-$SEBTYPE_RPM_RELEASE.x86_64.rpm
 SEBTYPE_LINUX_SETUP=SebType-setup-$SEBTYPE_VERSION-linux-x86_64.sh
 # CACHE: the folder of SebType's build caches and pinned tools, which every worktree on the machine shares:
@@ -162,8 +162,8 @@ sebtype_configurator_deps_hash() {
 # sebtype_rpm <key>: the cached RPM built from sources with that key (#326): two trees on different code
 # never share one, and a tree whose sources haven't changed reuses its own.
 sebtype_rpm() { echo "$SEBTYPE_CACHE/sebtype-$SEBTYPE_VERSION-$SEBTYPE_RPM_RELEASE.$1.x86_64.rpm"; }
-# sebtype_unpack <dir>: this tree's RPM (built first if it isn't cached) unpacked into <dir>, for a private
-# Fcitx5 that runs it uninstalled with sebtype_run's prefix, or with sebtype_env's variables.
+# sebtype_unpack <dir>: this tree's RPM (built first if it isn't cached) unpacked into <dir>, for running
+# sebtype-im uninstalled with sebtype_run's prefix, or with sebtype_env's variables.
 sebtype_unpack() {
   local key rpm
   key=$(sebtype_key) || return 1
@@ -176,10 +176,10 @@ sebtype_unpack() {
   # Drained after cpio's trailer so rpm2cpio doesn't die of SIGPIPE under pipefail.
   rpm2cpio "$rpm" | (cd "$1" && cpio -idm --quiet; s=$?; cat >/dev/null; exit $s)
 }
-sebtype_env() { # <dir>: Fcitx5 finds the add-on there before its own
-  echo "FCITX_ADDON_DIRS=$1/usr/lib64/fcitx5:/usr/lib64/fcitx5" "XDG_DATA_DIRS=$1/usr/share:/usr/share"
+sebtype_env() { # <dir>: sebtype-im finds its binary and data there before the system's
+  echo "SEBTYPE_IM=$1/usr/bin/sebtype-im" "XDG_DATA_DIRS=$1/usr/share:/usr/share"
 }
-# sebtype_run <dir>: the command prefix that runs a private Fcitx5 as if the RPM were installed.
+# sebtype_run <dir>: the command prefix that runs sebtype-im as if the RPM were installed.
 sebtype_run() {
-  echo "env $(sebtype_env "$1") bwrap --dev-bind / /"
+  echo "env $(sebtype_env "$1")"
 }

@@ -1,19 +1,16 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2329  # the checks run through check()
-# Tests a release's Linux installer (#421, #427) as the Configurator's update installs it (#422), in a fresh
-# pinned Fedora (versions.sh) with Fedora's Rime (fcitx5-rime, librime and its plugins), or with an older
-# release installed over it first: --install-rpms-only installs sebtype and leaves Fedora's librime as it is,
-# or puts it back where an older release had replaced it (#527); SebType's version is VERSION's, every
-# installed file is the package's, the files setup's user part copies are this checkout's, every library finds
-# what it links, the add-on uses SebType's own Pinyin/Wubi engine (no librime), the package needs only sonames Fedora keeps across releases,
-# Fcitx5 loads the add-on, sebtype-setup runs cleanly as a normal user, a Rime profile from before the update
-# keeps its learned words, My words and settings, a system update and a later
-# librime-predict install work, removing sebtype leaves Fedora's Rime working, and with sebtype installed
-# again the upgrade to the next Fedora release goes through and Fcitx5 still loads it (#540).
+# Tests a release's Linux installer (#421, #427, #789) as the Configurator's update installs it (#422), in a
+# fresh pinned Fedora (versions.sh), or with an older release installed over it first:
+# - Zero fcitx5* RPM dependencies and zero LGPL-2.1 license files
+# - ABI-stable core OS sonames only (stable_sonames)
+# - Headless /usr/bin/sebtype-im D-Bus smoke test (Control1 + IBus portal + mock StatusNotifierWatcher)
+# - Fresh install and 0.4.x upgrade migration (classicui.conf -> sebtype.conf [Candidates], 90-sebtype-im.conf
+#   -> @im=sebtype, wechat.desktop -> QT_IM_MODULE=ibus IBUS_USE_PORTAL=1, old Fcitx5 shims cleaned)
+# - Legacy Rime & Mozc learned words, My words, settings, hot-swap, ReloadConfig, Forget, and fallback migration
+# - Clean removal and next Fedora release upgrade (dnf --releasever distro-sync)
 #
 #   linux/test-rpms.sh [--skip-release-upgrade] INSTALLER [OLD_INSTALLER]
-#                                                  # SebType-setup-<version>-linux-x86_64.sh (CI's artifact
-#                                                  # sebtype-linux-setup); OLD_INSTALLER: a release's, e.g. 0.2.0's
 #
 # One line per check; logs in ~/scratch/SebType/<task>/test-rpms/. Exits 0 only when all pass.
 set -uo pipefail
@@ -71,25 +68,36 @@ check() { # name function...: each within 15 minutes (timeout can't run a functi
   elif ((rc == 77)); then echo "SKIP $name: $(tail -n 1 "/log/$name.log")"
   else echo "FAIL $name ($((SECONDS - t))s): see test-rpms/$name.log"; tail -n 30 "/log/$name.log" || true; failed=1; fi
 }
+
 rime=(librime librime-lua librime-octagram librime-tools fcitx5-rime)
+has_old=0; [[ -f /old.sh ]] && has_old=1
 
 echo 'throttle=35M' >> /etc/dnf/dnf.conf
-dnf -y -q install fcitx5 "${rime[@]}" binutils dbus-daemon python3-gobject-base > /log/before.log 2>&1 ||
-  { echo "preflight: Fedora's fcitx5 and Rime don't install (see test-rpms/before.log)"; exit 1; }
-if [[ -f /old.sh ]]; then
+if ((has_old)); then
+  # Upgrade test over an older release (e.g. 0.2.0): keep Fedora's Rime intact and restore Fedora's librime.
+  dnf -y -q install fcitx5 "${rime[@]}" binutils dbus-daemon python3-gobject-base > /log/before.log 2>&1 ||
+    { echo "preflight: Fedora's fcitx5 and Rime don't install (see test-rpms/before.log)"; exit 1; }
   sh /old.sh --install-rpms-only > /log/old.log 2>&1 || { echo "preflight: the old installer fails (see test-rpms/old.log)"; exit 1; }
+else
+  # Fresh install test: ZERO fcitx5 packages in the container! Only librime-tools for seeding a legacy LevelDB fixture.
+  dnf -y -q install librime-tools binutils dbus-daemon python3-gobject-base > /log/before.log 2>&1 ||
+    { echo "preflight: container test prerequisites failed to install (see test-rpms/before.log)"; exit 1; }
 fi
-rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' 'sebtype*' 'librime*' 'fcitx5-rime*' | sort > /log/packages-before.txt
+rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' 'sebtype*' 'librime*' 'fcitx5*' | sort > /log/packages-before.txt
 
-# A user's legacy Rime + Mozc profile from before the update, which it must keep (#540, #564, #565):
-# 3000 learned Chinese words in LevelDB + My words + Traditional Chinese on, and legacy Mozc
-# user_dictionary.db (SebType + other dict), config1.db (HalfWidthSpace=true), and mozc_learned.txt.
+# Seed a user's legacy Rime + Mozc profile AND 0.4.x Fcitx5 upgrade artifacts (#540, #564, #565, #789).
 home=/tmp/sebtype-tester user_rime=/tmp/sebtype-tester/.local/share/fcitx5/rime user_mozc=/tmp/sebtype-tester/.config/mozc
 as_tester() { chroot --userspec=1000:1000 / env HOME="$home" USER=tester "$@"; }
 seed_profile() {
   local header i
   echo "tester:x:1000:1000::$home:/bin/bash" >> /etc/passwd  # for D-Bus
-  mkdir -p "$user_rime" "$user_mozc" && chown -R 1000:1000 "$home" || return 1
+  mkdir -p "$user_rime" "$user_mozc" \
+    "$home/.config/fcitx5/conf" \
+    "$home/.config/environment.d" \
+    "$home/.local/share/fcitx5/addon" \
+    "$home/.local/share/fcitx5/themes/sebtype-picnic" \
+    "$home/.local/share/applications" &&
+    chown -R 1000:1000 "$home" || return 1
   header=$'# Rime user dictionary\n#@/db_name\trime_ice\n#@/db_type\tuserdb\n#@/rime_version\t1.16.1'
   { echo "$header"; for ((i = 1; i <= 3000; i++)); do printf 'ce shi %d \t测试词条%d\tc=3 d=3 t=1\n' "$i" "$i"; done; } > /tmp/learned.txt
   printf '%s\nling \t另一条\tc=1 d=1 t=1\n' "$header" > /tmp/one-more.txt
@@ -116,11 +124,20 @@ open(os.path.join(d, "mozc_learned.txt"), "w", encoding="utf-8").write(
     "# SebType mozc_learned 1\nきしゃ\t汽車\t1700000100\n"
 )
 PY
+  # Seed 0.4.x upgrade artifacts to verify seamless cutover during sebtype-setup.
+  as_tester sh -c "
+    printf 'Vertical Candidate List=True\nFont=\"Noto Sans 16\"\nTheme=sebtype-picnic\n' > '$home/.config/fcitx5/conf/classicui.conf'
+    printf '[Addon]\nName=SebType Tray\nLibrary=sebtype\n' > '$home/.local/share/fcitx5/addon/notificationitem.conf'
+    printf '[Metadata]\nName=SebType Picnic\n' > '$home/.local/share/fcitx5/themes/sebtype-picnic/theme.conf'
+    printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=sebtype\n\n[Groups/0/Items/0]\nName=sebtype\nLayout=\n\n[GroupOrder]\n0=Default\n' > '$home/.config/fcitx5/profile'
+    printf 'XMODIFIERS=@im=fcitx\n' > '$home/.config/environment.d/90-sebtype-im.conf'
+    printf '[Desktop Entry]\nName=WeChat\nExec=env QT_IM_MODULE=fcitx /usr/bin/wechat %%U\n' > '$home/.local/share/applications/wechat.desktop'
+  "
 }
-seed_profile > /log/seed-profile.log 2>&1 || { echo "preflight: the Rime profile doesn't seed (see test-rpms/seed-profile.log)"; exit 1; }
+seed_profile > /log/seed-profile.log 2>&1 || { echo "preflight: profile seed failed (see test-rpms/seed-profile.log)"; exit 1; }
 
-# Fedora's Rime packages are Fedora's and as Fedora packed them, and those not installed before still aren't.
 fedora_rime() {
+  ((has_old)) || return 0
   local p
   for p in "${rime[@]}"; do
     [[ $(rpm -q --qf '%{RELEASE}' "$p") == *.fc44 && $(rpm -q --qf '%{RELEASE}' "$p") != *sebtype* ]] || { echo "$p: $(rpm -q "$p")"; return 1; }
@@ -131,15 +148,14 @@ fedora_rime() {
   done
 }
 
-# The update's admin step (#427): extracts and verifies the embedded RPM and installs sebtype; Fedora's librime
-# stays, or comes back where an older release had put SebType's in its place.
+# 1. Install the RPM via the self-extracting installer.
 update() {
   sh /installer.sh --help &&
     sh /installer.sh --install-rpms-only
 }
 check update-installs update
 
-# sebtype is VERSION's; Fedora's Rime is Fedora's; setup's versions.sh knows VERSION.
+# 2. Version and Fedora Rime checks.
 versions() {
   local want
   want=$(< /src/VERSION)
@@ -149,100 +165,185 @@ versions() {
 }
 check versions versions
 
-# Every file of the package is as packed (size, digest, mode, links).
+# 3. Every file of the package is as packed.
 verify() { rpm -V sebtype && rpm -ql sebtype; }
 check files-as-packed verify
 
-# The add-on uses SebType's own zero-GPL Pinyin/Wubi Chinese (#564, #738) and Japanese (#565) engines:
-# it links no librime, Mozc, protobuf, glog, yaml-cpp, leveldb, snappy or lua, exports no Rime/Mozc
-# symbols, ships zero libsebtype-mozc.so, and carries zero GPL-3.0 code.
-no_librime() {
-  local so=/usr/lib64/fcitx5/sebtype.so lic
-  ! ldd "$so" | grep -iE 'rime|mozc|protobuf|glog|yaml-cpp|leveldb|snappy|lua' &&
-    ! nm -D --defined-only "$so" | grep -E 'rime_get_api|Rime[A-Z]|4rime|sebtype_mozc' &&
-    nm -D --defined-only "$so" | grep -q fcitx_addon_factory_instance &&
-    [[ ! -e /usr/lib64/sebtype/libsebtype-mozc.so && ! -d /usr/lib64/sebtype ]] &&
-    lic=$(rpm -q --qf '%{LICENSE}\n' sebtype) && ! grep -qiE '(^|[^A-Za-z])GPL-3\.0' <<<"$lic"
+# 4. Zero Fcitx5 dependencies, zero LGPL-2.1, zero GPL-3.0, zero librime/Mozc.
+no_fcitx5_or_lgpl() {
+  local bin=/usr/bin/sebtype-im reqs lic files
+  reqs=$(rpm -q --requires sebtype) || return 1
+  ! grep -qiE 'fcitx5|librime|mozc' <<<"$reqs" || { echo "unexpected dependency in Requires:"; grep -iE 'fcitx5|librime|mozc' <<<"$reqs"; return 1; }
+  if ((!has_old)); then
+    ! rpm -qa 'fcitx5*' | grep . || { echo "fcitx5 package was installed on fresh install"; rpm -qa 'fcitx5*'; return 1; }
+  fi
+  ! ldd "$bin" | grep -iE 'fcitx|rime|mozc|protobuf|glog|yaml-cpp|leveldb|snappy|lua' || return 1
+  ! nm -D --defined-only "$bin" | grep -E 'rime_get_api|Rime[A-Z]|4rime|sebtype_mozc|fcitx_addon' || return 1
+  lic=$(rpm -q --qf '%{LICENSE}\n' sebtype) || return 1
+  echo "License: $lic"
+  ! grep -qiE '(^|[^A-Za-z])GPL-3\.0|LGPL-2\.1' <<<"$lic" || { echo "disallowed license in RPM: $lic"; return 1; }
+  files=$(rpm -ql sebtype) || return 1
+  ! grep -qiE 'fcitx5|LGPL-2\.1|libsebtype-mozc|mozc-keymap|licenses/sebtype/.*mozc' <<<"$files" || {
+    echo "unexpected legacy file in sebtype RPM:"
+    grep -iE 'fcitx5|LGPL-2\.1|libsebtype-mozc|mozc-keymap|licenses/sebtype/.*mozc' <<<"$files"
+    return 1
+  }
 }
-check no-librime-or-mozc no_librime
+check no-fcitx5-or-lgpl no_fcitx5_or_lgpl
 
-# The package needs no library a Fedora release may drop or rename (#540): llama.cpp is linked statically,
-# and the package needs only glibc's, GCC's, Fcitx5's, libpng's and fontconfig's.
+# 5. Only ABI-frozen Fedora core OS SONAMEs (#540, #789).
 stable_sonames() {
-  local requires
+  local requires bad
   requires=$(rpm -q --requires sebtype) || return 1
-  ! grep '\.so' <<<"$requires" |
-    grep -vE '^(libc|libm|libstdc\+\+|libgcc_s|ld-linux-x86-64)\.so\.[0-9]+\(|^libFcitx5(Core|Config|Utils)\.so|^libpng16\.so\.16\(|^libfontconfig\.so\.1\('
+  bad=$(grep '\.so' <<<"$requires" |
+    grep -vE '^(libc|libm|libstdc\+\+|libgcc_s|ld-linux-x86-64)\.so\.[0-9]+\(|^libsystemd\.so\.0\(|^libwayland-client\.so\.0\(|^libxkbcommon\.so\.0\(|^libxcb(-randr)?\.so\.0\(|^libxcb\.so\.1\(|^libcairo\.so\.2\(|^libpango(cairo)?-1\.0\.so\.0\(|^libg(object|lib)-2\.0\.so\.0\(|^libpng16\.so\.16\(|^libfontconfig\.so\.1\(' || true)
+  if [[ -n $bad ]]; then
+    echo "unexpected non-allowlisted sonames:"
+    echo "$bad"
+    return 1
+  fi
+  grep '\.so' <<<"$requires"
 }
 check stable-sonames stable_sonames
 
-# Fcitx5 loads the add-on and its input method, without a display, in its own D-Bus session.
-# Exits as soon as both log lines appear, keeping 20 s as the upper-bound timeout.
-fcitx5_loads() {
-  local h logf rc
+# 6. Headless /usr/bin/sebtype-im D-Bus smoke test (Control1 + IBus portal + mock StatusNotifierWatcher).
+daemon_loads() {
+  local h
   h=$(mktemp -d)
-  logf=$(mktemp)
-  HOME=$h timeout 20 dbus-run-session -- bash -c '
-    logf=$1
-    fcitx5 --verbose="*=5" --disable=all --enable=dbus,keyboard,sebtype >"$logf" 2>&1 &
-    pid=$!
-    ok=0
-    for ((i = 0; i < 100; i++)); do
-      if grep -q "Loaded addon sebtype" "$logf" && grep -q "input method(s) in addon sebtype" "$logf"; then
-        ok=1
-        break
-      fi
-      kill -0 "$pid" 2>/dev/null || break
-      sleep 0.2
-    done
-    kill "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-    exit $((1 - ok))
-  ' _ "$logf"
-  rc=$?
-  ((rc == 0)) || cat "$logf"
-  rm -rf "$h" "$logf"
+  HOME=$h XDG_CONFIG_HOME=$h/.config XDG_DATA_HOME=$h/.local/share timeout 30 dbus-run-session -- python3 - /src/VERSION <<'PY'
+import os, subprocess, sys, time
+from gi.repository import Gio, GLib
+
+want_ver = open(sys.argv[1], encoding="utf-8").read().strip()
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+ctx = GLib.MainContext.default()
+
+WATCHER_XML = """
+<node><interface name="org.kde.StatusNotifierWatcher">
+  <method name="RegisterStatusNotifierItem"><arg type="s" name="service" direction="in"/></method>
+  <property name="RegisteredStatusNotifierItems" type="as" access="read"/>
+  <property name="IsStatusNotifierHostRegistered" type="b" access="read"/>
+  <property name="ProtocolVersion" type="i" access="read"/>
+</interface></node>
+"""
+registered = []
+node = Gio.DBusNodeInfo.new_for_xml(WATCHER_XML)
+def on_watcher(_c, _s, _p, _i, method, params, inv):
+    if method == "RegisterStatusNotifierItem":
+        registered.append(params.unpack()[0])
+    inv.return_value(None)
+bus.register_object("/StatusNotifierWatcher", node.interfaces[0], on_watcher, None, None)
+bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+              "RequestName", GLib.Variant("(su)", ("org.kde.StatusNotifierWatcher", 0)),
+              GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE, 5000, None)
+
+def wait_until(pred, timeout=8.0, desc="condition"):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return
+        if not ctx.iteration(False):
+            time.sleep(0.01)
+    raise RuntimeError(f"timed out waiting for {desc}")
+
+def has_name(name):
+    return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                         "NameHasOwner", GLib.Variant("(s)", (name,)),
+                         GLib.VariantType("(b)"), Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+
+proc = subprocess.Popen(["/usr/bin/sebtype-im", "--headless"])
+try:
+    wait_until(lambda: has_name("dev.sebb.SebType"), desc="dev.sebb.SebType")
+    wait_until(lambda: has_name("org.freedesktop.portal.IBus"), desc="org.freedesktop.portal.IBus")
+
+    def ctrl(method, sig=None, *args):
+        return bus.call_sync("dev.sebb.SebType", "/dev/sebb/SebType", "dev.sebb.SebType.Control1",
+                             method, GLib.Variant(sig, args) if sig else None, None,
+                             Gio.DBusCallFlags.NO_AUTO_START, 10000, None).unpack()
+
+    assert ctrl("Version") == (want_ver,), ctrl("Version")
+    assert ctrl("State") == ("en", False, False, "sebtype-en"), ctrl("State")
+
+    # Tray registration + IconPixmap + DBusMenu
+    wait_until(lambda: len(registered) >= 1, desc="SNI registration")
+    tray = registered[-1]
+    pixmaps = bus.call_sync(tray, "/StatusNotifierItem", "org.freedesktop.DBus.Properties", "Get",
+                            GLib.Variant("(ss)", ("org.kde.StatusNotifierItem", "IconPixmap")),
+                            GLib.VariantType("(v)"), Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+    assert len(pixmaps) >= 6, len(pixmaps)
+    rev, layout = bus.call_sync(tray, "/MenuBar", "com.canonical.dbusmenu", "GetLayout",
+                                GLib.Variant("(iias)", (0, -1, [])), None,
+                                Gio.DBusCallFlags.NONE, 5000, None).unpack()
+    labels = {c[1].get("label", ""): c[0] for c in layout[2]}
+    assert {"English", "中文", "日本語", "Restart", "Exit"} <= set(labels), labels
+
+    # IBus typing smoke check
+    ic = bus.call_sync("org.freedesktop.portal.IBus", "/org/freedesktop/IBus", "org.freedesktop.IBus.Portal",
+                       "CreateInputContext", GLib.Variant("(s)", ("rpm-smoke",)),
+                       GLib.VariantType("(o)"), Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+    commits = []
+    bus.signal_subscribe("org.freedesktop.portal.IBus", "org.freedesktop.IBus.InputContext", "CommitText",
+                         ic, None, 0, lambda _c, _s, _p, _i, _n, p: commits.append(p.unpack()[0][2]))
+    bus.call_sync("org.freedesktop.portal.IBus", ic, "org.freedesktop.IBus.InputContext", "SetCapabilities",
+                  GLib.Variant("(u)", (1 | (1 << 3),)), None, Gio.DBusCallFlags.NONE, 5000, None)
+    bus.call_sync("org.freedesktop.portal.IBus", ic, "org.freedesktop.IBus.InputContext", "FocusIn",
+                  None, None, Gio.DBusCallFlags.NONE, 5000, None)
+    ctrl("SetLanguage", "(s)", "zh")
+    for kv in [ord(c) for c in "nihao"] + [0x20]:
+        bus.call_sync("org.freedesktop.portal.IBus", ic, "org.freedesktop.IBus.InputContext", "ProcessKeyEvent",
+                      GLib.Variant("(uuu)", (kv, 0, 0)), None, Gio.DBusCallFlags.NONE, 5000, None)
+        bus.call_sync("org.freedesktop.portal.IBus", ic, "org.freedesktop.IBus.InputContext", "ProcessKeyEvent",
+                      GLib.Variant("(uuu)", (kv, 0, 1 << 30)), None, Gio.DBusCallFlags.NONE, 5000, None)
+    wait_until(lambda: "你好" in "".join(commits), desc="IBus Pinyin commit 你好")
+
+    ctrl("Quit")
+    assert proc.wait(timeout=10) == 0
+finally:
+    if proc.poll() is None:
+        proc.terminate()
+        proc.wait(timeout=5)
+print("daemon-loads OK")
+PY
+  local rc=$?
+  rm -rf "$h"
   return "$rc"
 }
-check fcitx5-loads fcitx5_loads
+check daemon-loads daemon_loads
 
+# 7. Expected installed files, licenses, and exact checkout parity.
 expected() {
   local f
-  for f in /usr/lib64/fcitx5/sebtype.so /usr/share/fcitx5/addon/sebtype.conf \
-    /usr/share/sebtype/fcitx5/addon/notificationitem.conf /usr/libexec/sebtype/sebtype-configurator \
+  for f in /usr/bin/sebtype-im /usr/share/applications/dev.sebb.SebType.desktop \
+    /usr/share/sebtype/picnic-pig.png /usr/libexec/sebtype/sebtype-configurator \
     /usr/share/sebtype/zh.dict /usr/share/sebtype/wb86.dict /usr/share/sebtype/ja.dict \
     /usr/share/sebtype/chinese.gguf /usr/share/sebtype/japanese.gguf \
     /usr/share/licenses/sebtype/ja-dict-SOURCE.txt; do
     [[ -s $f ]] || { echo "missing: $f"; return 1; }
   done
-  for f in /usr/lib64/sebtype/libsebtype-mozc.so /usr/libexec/sebtype/rime-data.zip /usr/libexec/sebtype/mozc-keymap.tsv; do
+  for f in /usr/lib64/fcitx5/sebtype.so /usr/share/fcitx5/addon/sebtype.conf \
+    /usr/share/sebtype/fcitx5/addon/notificationitem.conf \
+    /usr/lib64/sebtype/libsebtype-mozc.so /usr/libexec/sebtype/rime-data.zip /usr/libexec/sebtype/mozc-keymap.tsv; do
     [[ ! -e $f ]] || { echo "unexpected legacy file: $f"; return 1; }
   done
   [[ $(readlink -f /usr/bin/sebtype-setup) == /usr/libexec/sebtype/setup-ime.sh ]] || { echo "sebtype-setup isn't setup"; return 1; }
-  # The licences of the dictionaries and static libraries the add-on carries (zero GPL-3.0).
   for f in llama.cpp zh-dict wb86-dict ja-dict; do
     [[ -s /usr/share/licenses/sebtype/$f-LICENSE ]] || { echo "missing: $f's licence"; return 1; }
   done
   for f in librime librime-lua librime-octagram glog yaml-cpp snappy leveldb lua protobuf abseil utf8-range mozc; do
     [[ ! -e /usr/share/licenses/sebtype/$f-LICENSE ]] || { echo "unexpected legacy licence: $f"; return 1; }
   done
-  if rpm -ql sebtype | grep -qiE 'libsebtype-mozc|mozc-keymap|licenses/sebtype/.*mozc'; then
-    echo "unexpected Mozc file or licence in sebtype RPM"
-    return 1
-  fi
-  # The Configurator's crates (#548; the spec's %check checks that each has its text): Slint's Royalty-free
-  # licence, whose text only Slint's crates carry.
   f=/usr/share/licenses/sebtype/configurator-crates-LICENSE
   grep -q 'Slint Royalty-free Desktop, Mobile, and Web Applications License' "$f" ||
     { echo "not the Configurator's crates' licences: $f"; return 1; }
-  # What setup's user part copies is this checkout's.
-  # rpmbuild makes setup's #!/usr/bin/env bash /usr/bin/bash.
-  cmp <(tail -n +2 /src/pc/linux/setup-ime.sh) <(tail -n +2 /usr/libexec/sebtype/setup-ime.sh) &&
-    cmp /src/linux/data/notificationitem.conf /usr/share/sebtype/fcitx5/addon/notificationitem.conf &&
-    cmp /src/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png /usr/libexec/sebtype/sebtype-configurator.png
+  same_bytes() { [[ $(sha256sum < "$1") == $(sha256sum < "$2") ]]; }
+  [[ $(tail -n +2 /src/pc/linux/setup-ime.sh | sha256sum) == $(tail -n +2 /usr/libexec/sebtype/setup-ime.sh | sha256sum) ]] &&
+    same_bytes /src/linux/data/dev.sebb.SebType.desktop /usr/share/applications/dev.sebb.SebType.desktop &&
+    same_bytes /src/windows/data/sebtype-logo.png /usr/share/sebtype/picnic-pig.png &&
+    same_bytes /src/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png /usr/libexec/sebtype/sebtype-configurator.png
 }
 check files-expected expected
 
+# 8. Every ELF links cleanly.
 links() { local out; { out=$(ldd "$1") && ! grep 'not found' <<<"$out"; } || { echo "$1: $out"; return 1; }; }
 libraries() {
   local f bad=0
@@ -255,6 +356,7 @@ libraries() {
 }
 check libraries-found libraries
 
+# 9. Dictionary and model magic bytes.
 dict_data() {
   [[ $(head -c 4 /usr/share/sebtype/zh.dict) == SBZH ]] &&
     [[ $(head -c 4 /usr/share/sebtype/wb86.dict) == SBWB ]] &&
@@ -264,36 +366,35 @@ dict_data() {
 }
 check dict-and-model-data dict_data
 
-# Runs without a window: setup's --migrate on an account with nothing to move.
-# and was built from this checkout's sources, not kept from an earlier build (#423).
+# 10. Configurator runs headless and matches checkout sources.
 configurator() {
   HOME=$(mktemp -d) /usr/libexec/sebtype/sebtype-configurator --migrate &&
     [[ $(/usr/libexec/sebtype/sebtype-configurator --sources) == "$(configurator_sources /src)" ]]
 }
 check configurator-runs configurator
 
-# The user part of the installer: sebtype-setup runs cleanly as a non-root user (without needing useradd/su),
-# on the profile seeded before the update, migrates Rime & Mozc data into ~/.local/share/sebtype/{chinese,japanese},
-# and writes ~/.config/fcitx5/profile with sebtype even when Fcitx5 isn't running (#442, #564, #565).
+# 11. User setup + 0.4.x upgrade cutover (classicui.conf -> sebtype.conf, @im=sebtype, WeChat IBus portal, shim cleanup).
 user_setup() {
-  local profile=$home/.config/fcitx5/profile
+  local conf=$home/.config/sebtype/sebtype.conf
   as_tester /usr/bin/sebtype-setup </dev/null &&
     [[ -x "$home/.local/share/sebtype/configurator/sebtype-configurator" ]] &&
     grep -qx 'Exec=/usr/libexec/sebtype/sebtype-configurator' "$home/.local/share/applications/sebtype-configurator.desktop" &&
     grep -qx 'ExecStart="/usr/libexec/sebtype/sebtype-configurator" --check-updates' "$home/.config/systemd/user/sebtype-update.service" &&
     [[ -f "$home/.local/share/sebtype/chinese/.rime-migrated" ]] &&
     [[ -f "$home/.local/share/sebtype/japanese/.mozc-migrated" ]] &&
-    [[ ! -e "$home/.local/share/fcitx5/rime/sebtype-data.txt" ]] &&
-    [[ -f "$profile" ]] &&
-    grep -qx 'Name=sebtype' "$profile" &&
-    ! grep -qxE 'Name=(keyboard-us|rime|mozc)' "$profile"
+    grep -qx 'Picnic=1' "$conf" &&
+    grep -qx 'FontSize=16' "$conf" &&
+    grep -qx 'Vertical=1' "$conf" &&
+    grep -qx 'XMODIFIERS=@im=sebtype' "$home/.config/environment.d/90-sebtype-im.conf" &&
+    grep -q 'QT_IM_MODULE=ibus IBUS_USE_PORTAL=1' "$home/.local/share/applications/wechat.desktop" &&
+    ! grep -q 'QT_IM_MODULE=fcitx' "$home/.local/share/applications/wechat.desktop" &&
+    [[ ! -e "$home/.local/share/fcitx5/addon/notificationitem.conf" ]] &&
+    [[ ! -e "$home/.local/share/fcitx5/themes/sebtype-picnic" ]] &&
+    ! grep -qx 'Name=sebtype' "$home/.config/fcitx5/profile"
 }
 check user-setup user_setup
 
-# The profile seeded before the update keeps every learned word, My words and settings after migrating off
-# librime (#540, #564) and Mozc (#565), Fcitx5 loads PinyinEngine/Wubi86 and KanaKanjiEngine+japanese.gguf,
-# verifies real D-Bus Japanese typing ("nihongo " -> "日本語"), Forget, ReloadAddonConfig reloading ja_my_words.tsv,
-# and Fcitx5's fallback migration prefers /usr/libexec/sebtype/sebtype-configurator over a stale per-user copy.
+# 12. Migrated learned words, My words, hot-swap, ReloadConfig, Forget, and stale-binary fallback migration.
 learned_words() {
   local zh_dir=$home/.local/share/sebtype/chinese ja_dir=$home/.local/share/sebtype/japanese conf=$home/.config/sebtype/sebtype.conf n
   n=$(grep -c '测试词条' "$zh_dir/zh_learned.tsv") || true
@@ -311,95 +412,92 @@ import os, subprocess, sys, time
 from gi.repository import Gio, GLib
 
 conf, ja_dir = sys.argv[1], sys.argv[2]
-fcitx = subprocess.Popen(["fcitx5", "--disable=all", "--enable=dbus,dbusfrontend,keyboard,sebtype"])
+daemon = subprocess.Popen(["/usr/bin/sebtype-im", "--headless"])
 try:
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-    def call(path, iface, method, sig=None, *args):
-        return bus.call_sync(
-            "org.fcitx.Fcitx5", path, iface, method,
-            GLib.Variant(sig, args) if sig else None,
-            None, Gio.DBusCallFlags.NO_AUTO_START, 10000, None,
-        ).unpack()
+    ctx = GLib.MainContext.default()
 
-    SEBTYPE = ("/sebtype", "org.sebtype.Core1")
-    CTRL = ("/controller", "org.fcitx.Fcitx.Controller1")
-    IC = "org.fcitx.Fcitx.InputContext1"
+    def ctrl(method, sig=None, *args):
+        return bus.call_sync(
+            "dev.sebb.SebType", "/dev/sebb/SebType", "dev.sebb.SebType.Control1", method,
+            GLib.Variant(sig, args) if sig else None, None,
+            Gio.DBusCallFlags.NO_AUTO_START, 10000, None,
+        ).unpack()
 
     for _ in range(100):
         try:
-            call(*SEBTYPE, "State")
+            ctrl("State")
             break
         except GLib.Error:
-            if fcitx.poll() is not None:
-                raise RuntimeError(f"fcitx5 exited early: {fcitx.returncode}")
-            time.sleep(0.2)
+            if daemon.poll() is not None:
+                raise RuntimeError(f"sebtype-im exited early: {daemon.returncode}")
+            time.sleep(0.1)
     else:
-        raise RuntimeError("timed out waiting for Fcitx5 /sebtype D-Bus")
+        raise RuntimeError("timed out waiting for dev.sebb.SebType")
 
-    ic, _ = call(
-        "/org/freedesktop/portal/inputmethod",
-        "org.fcitx.Fcitx.InputMethod1",
-        "CreateInputContext",
-        "(a(ss))",
-        [("program", "sebtype-rpm-test")],
-    )
+    ic = bus.call_sync(
+        "org.freedesktop.portal.IBus", "/org/freedesktop/IBus", "org.freedesktop.IBus.Portal",
+        "CreateInputContext", GLib.Variant("(s)", ("sebtype-rpm-test",)),
+        GLib.VariantType("(o)"), Gio.DBusCallFlags.NO_AUTO_START, 10000, None,
+    ).unpack()[0]
     committed = []
     def on_signal(_c, _s, _p, _i, name, params):
-        if name == "CommitString":
-            committed.append(params.unpack()[0])
-    bus.signal_subscribe(None, IC, "CommitString", ic, None, 0, on_signal)
-    call(ic, IC, "SetCapability", "(t)", (1 << 1) | (1 << 4))
-    call(ic, IC, "FocusIn")
-    call(*SEBTYPE, "SetLanguage", "(s)", "zh")
-    state = call(*SEBTYPE, "State")
+        if name == "CommitText":
+            committed.append(params.unpack()[0][2])
+    bus.signal_subscribe("org.freedesktop.portal.IBus", "org.freedesktop.IBus.InputContext",
+                         "CommitText", ic, None, 0, on_signal)
+    def ic_call(method, sig=None, *args):
+        return bus.call_sync(
+            "org.freedesktop.portal.IBus", ic, "org.freedesktop.IBus.InputContext", method,
+            GLib.Variant(sig, args) if sig else None, None,
+            Gio.DBusCallFlags.NO_AUTO_START, 10000, None,
+        )
+    ic_call("SetCapabilities", "(u)", (1 << 0) | (1 << 3))
+    ic_call("FocusIn")
+    ctrl("SetLanguage", "(s)", "zh")
+    state = ctrl("State")
     assert state[3] == "sebtype-zh", f"unexpected Pinyin state: {state}"
 
-    KEYS = {
-        **{c: (ord(c), 0) for c in "abcdefghijklmnopqrstuvwxyz"},
-        " ": (0x20, 65),
-        "\n": (0xFF0D, 36),
-    }
+    KEYS = {**{c: ord(c) for c in "abcdefghijklmnopqrstuvwxyz"}, " ": 0x20, "\n": 0xFF0D}
     def pump(secs=0.05):
         end = time.time() + secs
         while time.time() < end:
-            GLib.MainContext.default().iteration(False)
+            ctx.iteration(False)
             time.sleep(0.005)
     def type_keys(seq):
         committed.clear()
         for ch in seq:
-            sym, code = KEYS[ch]
-            call(ic, IC, "ProcessKeyEvent", "(uuubu)", sym, code, 0, False, 0)
-            call(ic, IC, "ProcessKeyEvent", "(uuubu)", sym, code, 0, True, 0)
-            pump(0.03)
-        pump(0.2)
+            kv = KEYS[ch]
+            ic_call("ProcessKeyEvent", "(uuu)", kv, 0, 0)
+            ic_call("ProcessKeyEvent", "(uuu)", kv, 0, 1 << 30)
+            pump(0.02)
+        pump(0.15)
         return "".join(committed)
 
     # 1. Pinyin mode: "nihao " commits 你好; "g " does NOT commit Wubi level-1 一.
     open(conf, "w").write("[Chinese]\nTraditional=false\n[Japanese]\nHalfWidthSpace=true\n")
-    call(*CTRL, "ReloadAddonConfig", "(s)", "sebtype")
+    ctrl("ReloadConfig")
     got = type_keys("nihao ")
     assert got == "你好", f"Pinyin nihao committed {got!r}, want '你好'"
     got_g = type_keys("g ")
-    assert got_g != "一", f"Pinyin g unexpectedly committed Wubi code '一'"
+    assert got_g != "一", "Pinyin g unexpectedly committed Wubi code '一'"
 
-    # 2. Hot-swap to Wubi 86 via sebtype.conf + ReloadAddonConfig: "g " commits 一 (#738).
+    # 2. Hot-swap to Wubi 86 via sebtype.conf + ReloadConfig: "g " commits 一 (#738).
     open(conf, "w").write("[Chinese]\nTraditional=false\nScheme=wubi86\n[Japanese]\nHalfWidthSpace=true\n")
-    call(*CTRL, "ReloadAddonConfig", "(s)", "sebtype")
-    call(*CTRL, "SetConfig", "(sv)", "fcitx://config/addon/sebtype/deploy", GLib.Variant("s", ""))
+    ctrl("ReloadConfig")
+    ctrl("Deploy", "(b)", False)
     got_wb = type_keys("g ")
     assert got_wb == "一", f"Wubi 86 g committed {got_wb!r}, want '一'"
 
     # 3. Hot-swap back to Pinyin: "nihao " commits 你好 again.
     open(conf, "w").write("[Chinese]\nTraditional=true\n[Japanese]\nHalfWidthSpace=true\n")
-    call(*CTRL, "ReloadAddonConfig", "(s)", "sebtype")
+    ctrl("ReloadConfig")
     got_back = type_keys("nihao ")
     assert got_back == "你好", f"Pinyin after swap committed {got_back!r}, want '你好'"
 
     # 4. Native Japanese KanaKanjiEngine + japanese.gguf (#565):
-    # "nihongo \n" commits 日本語; migrated My word and learned word work; Forget clears learned but keeps My words;
-    # ReloadAddonConfig reloads newly added ja_my_words.tsv entries.
-    call(*SEBTYPE, "SetLanguage", "(s)", "ja")
-    ja_state = call(*SEBTYPE, "State")
+    ctrl("SetLanguage", "(s)", "ja")
+    ja_state = ctrl("State")
     assert ja_state[3] == "sebtype-hira", f"unexpected Japanese state: {ja_state}"
     got_ja = type_keys("nihongo \n")
     assert got_ja == "日本語", f"Japanese nihongo committed {got_ja!r}, want '日本語'"
@@ -408,15 +506,15 @@ try:
     got_learned = type_keys("kisha \n")
     assert got_learned == "汽車", f"migrated Japanese learned word committed {got_learned!r}, want '汽車'"
 
-    # ReloadAddonConfig reloads ja_my_words.tsv without restarting Fcitx5.
+    # ReloadConfig reloads ja_my_words.tsv without restarting sebtype-im.
     with open(os.path.join(ja_dir, "ja_my_words.tsv"), "a", encoding="utf-8") as f:
         f.write("せぶてすと\tセブ試験\t1\n")
-    call(*CTRL, "ReloadAddonConfig", "(s)", "sebtype")
+    ctrl("ReloadConfig")
     got_reloaded = type_keys("sebutesuto \n")
     assert got_reloaded == "セブ試験", f"reloaded Japanese My word committed {got_reloaded!r}, want 'セブ試験'"
 
     # Forget("ja") wipes ja_learned.{tsv,wal}, writes ja_learned.forgotten, and preserves ja_my_words.tsv.
-    forget_err = call(*SEBTYPE, "Forget", "(s)", "ja")[0]
+    forget_err = ctrl("Forget", "(s)", "ja")[0]
     assert forget_err == "", f"Forget('ja') failed: {forget_err!r}"
     assert not os.path.exists(os.path.join(ja_dir, "ja_learned.tsv")), "ja_learned.tsv survived Forget"
     assert not os.path.exists(os.path.join(ja_dir, "ja_learned.wal")), "ja_learned.wal survived Forget"
@@ -426,20 +524,19 @@ try:
     got_kisha_after = type_keys("kisha \n")
     assert got_kisha_after != "汽車", f"forgotten word 汽車 stayed first after Forget: {got_kisha_after!r}"
 
-    call(*CTRL, "Exit")
-    fcitx.wait(timeout=10)
+    ctrl("Quit")
+    daemon.wait(timeout=10)
 finally:
-    if fcitx.poll() is None:
-        fcitx.terminate()
-        fcitx.wait(timeout=5)
+    if daemon.poll() is None:
+        daemon.terminate()
+        daemon.wait(timeout=5)
 PY
 
-  # Upgrade migration with a stale per-user configurator binary: Fcitx5 must prefer the RPM binary
-  # (/usr/libexec/sebtype/sebtype-configurator) and never run the stale per-user copy, migrating both
-  # legacy Rime and legacy Mozc cleanly.
+  # Upgrade migration with a stale per-user configurator binary: sebtype-im must prefer the RPM binary
+  # (/usr/libexec/sebtype/sebtype-configurator) and never run the stale per-user copy.
   local stale_home=/tmp/sebtype-stale-upgrade
   rm -rf "$stale_home"
-  mkdir -p "$stale_home/.local/share/fcitx5/rime" "$stale_home/.config/mozc" "$stale_home/.local/share/sebtype/configurator" "$stale_home/.config/fcitx5"
+  mkdir -p "$stale_home/.local/share/fcitx5/rime" "$stale_home/.config/mozc" "$stale_home/.local/share/sebtype/configurator"
   printf '# SebType: My words\n升级词\tshengji\n' > "$stale_home/.local/share/fcitx5/rime/custom_phrase.txt"
   printf 'patch:\n  switches/@2/reset: 1  # SebType: start in 繁體\n' > "$stale_home/.local/share/fcitx5/rime/rime_ice.custom.yaml"
   python3 - "$stale_home/.config/mozc" <<'PY'
@@ -459,8 +556,6 @@ open(os.path.join(d, "mozc_learned.txt"), "w", encoding="utf-8").write(
     "# SebType mozc_learned 1\nとうき\t冬季\t1700000200\n"
 )
 PY
-  printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=sebtype\n\n[Groups/0/Items/0]\nName=sebtype\nLayout=\n\n[GroupOrder]\n0=Default\n' \
-    > "$stale_home/.config/fcitx5/profile"
   cat > "$stale_home/.local/share/sebtype/configurator/sebtype-configurator" <<'EOF'
 #!/bin/sh
 touch "$HOME/.stale-bin-called"
@@ -469,24 +564,36 @@ exit 42
 EOF
   chmod +x "$stale_home/.local/share/sebtype/configurator/sebtype-configurator"
   chown -R 1000:1000 "$stale_home"
-  chroot --userspec=1000:1000 / env HOME="$stale_home" USER=tester timeout 20 dbus-run-session -- bash -c '
-    set -euo pipefail
-    fcitx5 --disable=all --enable=dbus,keyboard,sebtype &
-    pid=$!
-    trap '\''kill "$pid" 2>/dev/null || true'\'' EXIT
-    ready=0
-    for ((i = 0; i < 60; i++)); do
-      if busctl --user call org.fcitx.Fcitx5 /sebtype org.sebtype.Core1 State >/dev/null 2>&1; then
-        ready=1
-        break
-      fi
-      sleep 0.2
-    done
-    ((ready)) || { echo "fcitx5 timed out during stale-binary upgrade migration"; exit 1; }
-    busctl --user call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 Exit
-    wait "$pid"
-    trap - EXIT
-  ' || return 1
+  chroot --userspec=1000:1000 / env HOME="$stale_home" USER=tester timeout 20 dbus-run-session -- python3 - <<'PY' || return 1
+import subprocess, sys, time
+from gi.repository import Gio, GLib
+
+daemon = subprocess.Popen(["/usr/bin/sebtype-im", "--headless"])
+try:
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    deadline = time.monotonic() + 12.0
+    ready = False
+    while time.monotonic() < deadline:
+        try:
+            bus.call_sync("dev.sebb.SebType", "/dev/sebb/SebType",
+                          "dev.sebb.SebType.Control1", "State",
+                          None, GLib.VariantType("(sbbs)"),
+                          Gio.DBusCallFlags.NONE, 1000, None)
+            ready = True
+            break
+        except Exception:
+            time.sleep(0.1)
+    if not ready:
+        sys.exit("sebtype-im timed out during stale-binary upgrade migration")
+    bus.call_sync("dev.sebb.SebType", "/dev/sebb/SebType",
+                  "dev.sebb.SebType.Control1", "Quit",
+                  None, None, Gio.DBusCallFlags.NONE, 2000, None)
+    daemon.wait(timeout=5)
+finally:
+    if daemon.poll() is None:
+        daemon.terminate()
+        daemon.wait(timeout=5)
+PY
   [[ ! -e "$stale_home/.stale-bin-called" ]] || { echo "stale per-user configurator binary was executed"; return 1; }
   [[ -f "$stale_home/.local/share/sebtype/chinese/.rime-migrated" ]] || { echo "fallback Rime migration did not complete"; return 1; }
   [[ -f "$stale_home/.local/share/sebtype/japanese/.mozc-migrated" ]] || { echo "fallback Mozc migration did not complete"; return 1; }
@@ -499,38 +606,40 @@ EOF
 }
 check learned-words-kept learned_words
 
-# A system update (Nobara's updater runs distro-sync, which moves every package to the repositories' version,
-# #527) and an upgrade change neither sebtype nor Fedora's Rime.
+# 13. System update keeps sebtype intact.
 system_update() {
   dnf -y --best distro-sync && dnf -y upgrade &&
     [[ $(rpm -q --qf '%{VERSION}-%{RELEASE}' sebtype) == "$(< /src/VERSION)-$SEBTYPE_RPM_RELEASE" ]] && fedora_rime
 }
 check system-update system_update
 
-# Fedora's librime-predict installs later, beside Fedora's librime.
-predict() { dnf -y install librime-predict && rpm -V librime-predict; }
-check librime-predict-later predict
+# 14. Clean removal (and if Fedora Rime was present in the upgrade test, leaves it intact).
+if ((has_old)); then
+  predict() { dnf -y install librime-predict && rpm -V librime-predict; }
+  check librime-predict-later predict
+  remove() {
+    local f
+    dnf -y remove sebtype && ! rpm -q sebtype && rpm -V "${rime[@]}" librime-predict || return 1
+    for f in /usr/lib64/fcitx5/librime.so /usr/lib64/librime.so.1 /usr/lib64/rime-plugins/*.so; do
+      links "$f" || return 1
+    done
+  }
+  check remove-leaves-fedora-rime remove
+else
+  remove_clean() {
+    dnf -y remove sebtype && ! rpm -q sebtype && [[ ! -e /usr/bin/sebtype-im && ! -e /usr/share/applications/dev.sebb.SebType.desktop ]]
+  }
+  check remove-clean remove_clean
+fi
 
-# Removing sebtype leaves Fedora's Rime installed, as packed and finding what it links.
-remove() {
-  local f
-  dnf -y remove sebtype && ! rpm -q sebtype && rpm -V "${rime[@]}" librime-predict || return 1
-  for f in /usr/lib64/fcitx5/librime.so /usr/lib64/librime.so.1 /usr/lib64/rime-plugins/*.so; do
-    links "$f" || return 1
-  done
-}
-check remove-leaves-fedora-rime remove
-
-# The next Fedora release's upgrade (dnf --releasever distro-sync, #540) goes through with sebtype installed,
-# keeps it, and every library still finds what it links and the add-on loads. Skipped only while Fedora's
-# mirrors say that release has no repository yet.
+# 15. Next Fedora release upgrade (dnf --releasever distro-sync, #540).
 release_upgrade() {
   local next meta
   next=$(($(rpm -E %fedora) + 1))
   meta=$(curl --limit-rate 35M -sSf --retry 3 "https://mirrors.fedoraproject.org/metalink?repo=fedora-$next&arch=$(uname -m)") || return 1
   if grep -q 'invalid repo' <<<"$meta"; then echo "Fedora $next has no repository yet"; return 77; fi
   sh /installer.sh --install-rpms-only && dnf -y --releasever="$next" distro-sync &&
-    [[ $(rpm -E %fedora) == "$next" ]] && rpm -V sebtype && libraries && fcitx5_loads
+    [[ $(rpm -E %fedora) == "$next" ]] && rpm -V sebtype && libraries && daemon_loads
 }
 if ((skip_release_upgrade)); then
   echo "SKIP release-upgrade: skipped (--skip-release-upgrade)"

@@ -12,7 +12,7 @@
 namespace sebtype::daemon::ui {
 namespace {
 
-// Layout metrics in logical pixels at 100% scale (matching Windows candidate_layout.cpp & fcitx5-theme).
+// Layout metrics in logical pixels at 100% scale (matching Windows candidate_layout.cpp).
 constexpr float kMargin = 12.0f;
 constexpr float kSpacing = 10.0f;
 constexpr float kVertCandidateSpacing = 5.0f;

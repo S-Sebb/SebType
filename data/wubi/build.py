@@ -96,6 +96,13 @@ SOURCES = {
         "license": "GPL-3.0",
         "desc": "GNU General Public License v3.0 text (required companion to LGPL-3.0)",
     },
+    "lgpl_2_1": {
+        "url": "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt",
+        "sha256": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95",
+        "filename": "wubi/lgpl-2.1.txt",
+        "license": "LGPL-2.1",
+        "desc": "GNU Lesser General Public License v2.1 text (FSF, for fcitx/libime wbx.txt)",
+    },
 }
 
 FLAG_SINGLE_CHAR = 1 << 0
@@ -496,7 +503,7 @@ def write_manifests(out_dir: Path, fetched: dict[str, Path], stats: dict) -> Non
 
     mit_jieba = fetched["jieba_license"].read_text(encoding="utf-8").strip()
     apache_text = (ROOT / "LICENSE-SebType").read_text(encoding="utf-8").strip()
-    lgpl21_text = (ROOT / "LICENSE-LGPL-2.1").read_text(encoding="utf-8").strip()
+    lgpl21_text = fetched["lgpl_2_1"].read_text(encoding="utf-8").strip()
     lgpl30_text = fetched["lgpl_3_0"].read_text(encoding="utf-8").strip()
     gpl30_text = fetched["gpl_3_0"].read_text(encoding="utf-8").strip()
     lic = f"""SebType wb86.dict License Notice

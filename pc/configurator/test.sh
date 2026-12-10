@@ -2,13 +2,13 @@
 # Checks the SebType Configurator (#72) on Linux without touching the live desktop: unit tests, every
 # string translated into 中文 and 日本語 (#118), the release build, every screen opened in English, 中文
 # and 日本語 as the system language in a nested virtual KWin (screenshots kept) in SebType's own title bar
-# (#439), the setup wizard's last three pages in Picnic and the System style (#444, #471; the last with steps left, #445), a private Fcitx5 and
-# Rime taking what the app writes, the Picnic candidate window it writes drawn with SebType's pig (#94),
+# (#439), the setup wizard's last three pages in Picnic and the System style (#444, #471; the last with steps left, #445), a private sebtype-im
+# taking what the app writes, the Picnic candidate window it draws with SebType's pig (#94),
 # its sync with a local sebtype_sync.py server both ways (#180), its forgetting of learned words while the engines run (#375), its daily update check against a release served here (#422), and its install by setup-ime.sh. Engine files are copies in a
 # sandbox; learned words are never copied or forgotten. One line per check in
 # ~/scratch/SebType/<issue>/configurator-test-results.txt; logs and screenshots next to it.
 # SEBTYPE_CHECKS=a,b runs only the checks whose names start with a or b (picnic-candidate-window draws
-# what private-fcitx5-and-rime wrote, so it needs that one named too).
+# what private-sebtype wrote, so it needs that one named too).
 set -uo pipefail
 self=$(readlink -f "$0")  # the devq re-exec below needs a path that still resolves after this cd
 cd "$(dirname "$self")" || exit 1
@@ -32,12 +32,12 @@ check() { # name, timeout seconds, command or exported function...
 }
 
 # Preflight
-for c in dbus-run-session kwin_wayland spectacle fcitx5 desktop-file-validate; do
+for c in dbus-run-session kwin_wayland spectacle desktop-file-validate; do
   command -v "$c" >/dev/null || { echo "preflight: $c missing"; exit 1; }
 done
 python3 -c 'import dbus, Xlib, PIL, numpy' 2>/dev/null || { echo "preflight: python3-dbus, python3-xlib, python3-pillow and python3-numpy needed"; exit 1; }
 command -v xrdb >/dev/null || { echo "preflight: xrdb missing"; exit 1; }
-# SebType's input method (#190), built once and cached, runs uninstalled in the private Fcitx5s below.
+# SebType's standalone daemon (#190, #789), built once and cached, runs uninstalled below.
 # shellcheck source=../../linux/versions.sh
 source ../../linux/versions.sh
 own=$out/configurator-own
@@ -60,7 +60,7 @@ fi
 doc_portal document-portal-before before
 export DOC_PORTAL_CHECKED=1
 
-own_env=$(sebtype_env "$own")  # word-split where it is used: Fcitx5 finds SebType's add-on there
+own_env=$(sebtype_env "$own")  # word-split where it is used: sebtype-im and its data
 export own_env
 
 bin=$PWD/target/release/sebtype-configurator tests=$PWD/target/release/sebtype-configurator-test
@@ -70,8 +70,6 @@ check every-string-translated 300 "$tests" every_string_is_translated
 release_build() { ldd "$bin" && ! ldd "$bin" | grep -q 'not found'; }
 export -f release_build; export bin
 check release-build 60 release_build
-# Picnic's files wait for SebType's input method's theme.lock, and a killed holder's doesn't hold them up (#628).
-check theme-lock 60 "$tests" --ignored --exact linux::tests::picnic_write_waits_for_the_input_methods_lock
 
 # A sandbox account: SebType's Chinese data, settings files written here and made-up My words (#410).
 # Nothing of this account's comes in: no dictionary, learned words, snapshot, backup or settings file,
@@ -89,7 +87,6 @@ sandbox() { # [dir], $sb by default
   printf 'installation_id: "sebtype-test-pc"\n' > "$zh/installation.yaml"
   printf '小明\txiaoming\n张伟\tzhangwei\n' > "$zh/zh_my_words.tsv"
   printf 'せぶ\tSebType\t1\nもふ\tモフ\t1\n' > "$ja/ja_my_words.tsv"
-  fcitx5_profile "$sb/config/fcitx5/profile" sebtype
 }
 sandbox
 
@@ -141,7 +138,7 @@ SH
   notes="### New$(printf '\\n- **Change %s.** Something SebType does better now.' $(seq 12))"
   printf '{"auto": true, "checked": %s, "latest": "99.0.0", "notified": "", "notes": "%s"}\n' "$(date +%s)" "$notes" > "$sb/data/sebtype/update.json"
   # The wizard's last page (#445) with a global IM module to turn off, in the sandbox's own profile, and no
-  # Fcitx5 on the private bus: its two steps left, each with its button.
+  # sebtype-im on the private bus: its two steps left, each with its button.
   echo 'export GTK_IM_MODULE=fcitx' > "$sb/.profile"
   private_dbus "$sb" -u WAYLAND_DISPLAY -u DISPLAY HOME="$sb" XDG_CONFIG_HOME="$sb/config" XDG_DATA_HOME="$sb/data" -- \
     kwin_wayland --virtual --no-lockscreen --socket "wl$$" --width 1000 --height 700 --exit-with-session \
@@ -200,39 +197,41 @@ SH
 export -f sync_check_shots; export tests
 check every-screen-sync-check 120 sync_check_shots
 
-# Fcitx5 and Rime take the languages and Chinese settings the app writes (the ignored Rust test).
+# sebtype-im takes the languages and Chinese settings the app writes (the ignored Rust test).
 # shellcheck disable=SC2016,SC2086  # the inner script gets its paths as arguments; own_env is split
-private_fcitx5() {
+private_sebtype() {
   private_dbus "$sb" -i PATH="$PATH" $own_env HOME="$sb" XDG_CONFIG_HOME="$sb/config" XDG_DATA_HOME="$sb/data" \
     -- bash -c '
-      fcitx5 -k --disable=all --enable=dbus,keyboard,sebtype > "$1/fcitx5.log" 2>&1 & f=$!
-      for _ in $(seq 50); do busctl --user status org.fcitx.Fcitx5 >/dev/null 2>&1 && break; sleep 0.2; done
-      "$2" --ignored --exact linux::tests::private_fcitx5_takes_languages_and_chinese_settings
+      "$SEBTYPE_IM" --headless > "$1/sebtype-im.log" 2>&1 & f=$!
+      for _ in $(seq 50); do busctl --user status dev.sebb.SebType >/dev/null 2>&1 && break; sleep 0.2; done
+      "$2" --ignored --exact linux::tests::private_sebtype_takes_languages_and_chinese_settings
       rc=$?; kill $f; wait $f; exit $rc' _ "$sb" "$tests"
 }
-export -f private_fcitx5; export tests
-check private-fcitx5-and-rime 300 private_fcitx5
+export -f private_sebtype; export tests
+check private-sebtype 300 private_sebtype
 
-# The Picnic window that test wrote draws SebType's pig at the start (#94), inside one flat rectangle (#461)
+# The Picnic window draws SebType's pig at the start (#94), inside one flat rectangle (#461)
 # with 0.2.0's round corners and shadow (#695):
 # 中文 horizontal and vertical with the pinyin row over the candidates, 中文 with that row off (#447) and
 # 日本語, and the popups of switches to 中文, EN and 日本語, pills bordered in the tray key's colours without
-# the pig's room, then 中文 typed at once over the first, with the pig back (#476). A private Fcitx5 on X11 in a nested KWin, typed into over D-Bus. The screenshots are kept for the eye.
+# the pig's room, then 中文 typed at once over the first, with the pig back (#476). A private sebtype-im
+# on X11 in a nested KWin, typed into over IBus portal. The screenshots are kept for the eye.
 picnic_window() {
   cat > "$sb/picnic.sh" <<'SH'
 #!/usr/bin/env bash
 here=$1 sb=$2 out=$3
 exec >> "$out/configurator-picnic.status" 2>&1  # KWin doesn't pass its client's output on
-unset WAYLAND_DISPLAY  # Fcitx5 draws on Xwayland, where the window can be read back
+unset WAYLAND_DISPLAY  # sebtype-im draws its X11Popup on Xwayland, where the window can be read back
 echo "Xft.dpi: 96" | xrdb -merge
-ui=$sb/config/fcitx5/conf/classicui.conf conf=$sb/config/sebtype/sebtype.conf
+conf=$sb/config/sebtype/sebtype.conf
 cp "$conf" "$conf.kept"
 for o in horizontal vertical no-pinyin-row ja switch switch-en switch-ja switch-then-type; do
-  sed -i "s/^Vertical Candidate List=.*/Vertical Candidate List=$([[ $o == vertical ]] && echo True || echo False)/" "$ui"
-  cp "$conf.kept" "$conf"; [[ $o == no-pinyin-row ]] && printf '[Candidates]\nPinyinRow=0\n' >> "$conf"
-  fcitx5 -k --disable=all --enable=dbus,dbusfrontend,xcb,classicui,keyboard,sebtype > "$out/configurator-picnic-fcitx5-$o.log" 2>&1 & f=$!
-  for _ in $(seq 100); do busctl --user status org.fcitx.Fcitx5 >/dev/null 2>&1 && break; sleep 0.1; done
-  sleep 1  # PinyinEngine loads zh.dict instantly
+  cp "$conf.kept" "$conf"
+  sed -i "s/^Vertical=.*/Vertical=$([[ $o == vertical ]] && echo 1 || echo 0)/" "$conf"
+  [[ $o == no-pinyin-row ]] && sed -i 's/^PinyinRow=.*/PinyinRow=0/' "$conf"
+  "$SEBTYPE_IM" > "$out/configurator-picnic-sebtype-$o.log" 2>&1 & f=$!
+  for _ in $(seq 100); do busctl --user status dev.sebb.SebType >/dev/null 2>&1 && break; sleep 0.1; done
+  sleep 1
   case $o in ja) keys=("nihongo  " ja) ;; switch) keys=("" zh) ;; switch-en | switch-ja) keys=("" "${o#switch-}") ;; *) keys=(nihao zh) ;; esac  # Windows' test's keys
   read -r size pink flat gap border fill icon round < <([[ $o == switch-then-type ]] && export SWITCH=1; python3 "$here/candidate-window.py" "$out/configurator-picnic-$o.png" "${keys[@]}")
   kill $f; wait $f
@@ -248,10 +247,6 @@ for o in horizontal vertical no-pinyin-row ja switch switch-en switch-ja switch-
     echo "$o ok: $size, $pink logo pixels, flat with round corners and a shadow, #$fill"
   else echo "$o: no logo in a flat, round rectangle (${size:-no window}, ${pink:-0} logo pixels, flat ${flat:-0}, round ${round:-0})"; fi
 done
-# The candidate box's theme is back once Fcitx5 quits, even within the popup's second.
-theme=$sb/data/fcitx5/themes/sebtype-picnic
-if [[ ! -e $theme/theme.box ]] && ! grep -qzP 'ContentMargin\]\nLeft=9\n' "$theme/theme.conf"; then echo "box-theme ok: back"
-else echo "box-theme: $(grep -A2 ContentMargin "$theme/theme.conf" | tr '\n' ' ')"; fi
 mv "$conf.kept" "$conf"
 SH
   chmod +x "$sb/picnic.sh"; rm -f "$out/configurator-picnic.status"
@@ -259,14 +254,14 @@ SH
   private_dbus "$sb" -u WAYLAND_DISPLAY -u DISPLAY $own_env HOME="$sb" XDG_CONFIG_HOME="$sb/config" XDG_DATA_HOME="$sb/data" -- \
     kwin_wayland --virtual --xwayland --no-lockscreen --socket "wp$$" --width 1000 --height 700 --exit-with-session \
     "$sb/picnic.sh $PWD $sb $out" > "$out/configurator-picnic-kwin.log" 2>&1
-  cat "$out/configurator-picnic.status"; [[ $(grep -c ' ok: ' "$out/configurator-picnic.status") == 9 ]]
+  cat "$out/configurator-picnic.status"; [[ $(grep -c ' ok: ' "$out/configurator-picnic.status") == 8 ]]
 }
 export -f picnic_window
 check picnic-candidate-window 450 picnic_window
 
 # Sync (#180) with a sebtype_sync.py server on this PC, both ways, then delete on the server: a sandbox
-# of its own (the checks above change its settings), with a made-up device id and no sync_dir, so Rime
-# writes only there, a throwaway login in a private keyring (gnome-keyring), and made-up words.
+# of its own (the checks above change its settings), with a made-up device id, a throwaway login in a
+# private keyring (gnome-keyring), and made-up words.
 # shellcheck disable=SC2016,SC2086  # the inner script gets its paths as arguments; own_env is split
 private_sync() {
   local d=$sb/sync-account port
@@ -280,16 +275,16 @@ private_sync() {
       printf "%s\n" "$SEBTYPE_TEST_SYNC_PASSWORD" | python3 -I "$server" adduser --data "$d/server" --password-stdin sebtype-test || exit 1
       python3 -I "$server" serve --data "$d/server" --port "$port" > "$d/server.log" 2>&1 & s=$!
       head -c 18 /dev/urandom | base64 | gnome-keyring-daemon --unlock --components=secrets --daemonize > /dev/null
-      fcitx5 -k --disable=all --enable=dbus,dbusfrontend,keyboard,sebtype > "$d/fcitx5.log" 2>&1 & f=$!
-      for _ in $(seq 50); do busctl --user status org.fcitx.Fcitx5 >/dev/null 2>&1 && break; sleep 0.2; done
+      "$SEBTYPE_IM" --headless > "$d/sebtype-im.log" 2>&1 & f=$!
+      for _ in $(seq 50); do busctl --user status dev.sebb.SebType >/dev/null 2>&1 && break; sleep 0.2; done
       export SEBTYPE_TEST_SYNC_SERVER=http://127.0.0.1:$port SEBTYPE_TEST_SYNC_USER=sebtype-test SEBTYPE_TEST_SYNC_PASSWORD
       "$here/target/release/sebtype-configurator-test" --ignored --exact sync::tests::private_server_syncs_both_ways_and_delete_clears_it
       rc=$?; kill $f $s; wait $f $s
-      cp "$d/fcitx5.log" "$4/configurator-test-private-sync-fcitx5.log"
+      cp "$d/sebtype-im.log" "$4/configurator-test-private-sync-sebtype-im.log"
       ls -lR --time-style=+%T "$XDG_DATA_HOME/sebtype/chinese" > "$4/configurator-test-private-sync-zh.txt" 2>&1
       exit $rc' _ "$d" "$PWD" "$port" "$out"
 }
-export -f private_sync sandbox fcitx5_profile
+export -f private_sync sandbox
 check private-sync 300 private_sync
 
 # Forget learned words while SebType's Chinese and Japanese engines are open, then type, then restart (#375, #565): a

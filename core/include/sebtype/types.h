@@ -9,7 +9,7 @@ namespace sebtype {
 
 // Keys use X11 keysyms and modifier bits on every platform: librime takes them as they are, and Mozc's
 // key translation was written for them. A frontend converts its platform's keys once.
-// NoTap (1 << 8, matching X11 Button1Mask / Fcitx5 KeyState::MousePressed) tells Core not to treat a
+// NoTap (1 << 8, matching X11 Button1Mask) tells Core not to treat a
 // Shift press/release as a bare Shift-tap (e.g. mouse button held/clicked, focus change, or OS shortcut).
 namespace mod {
 constexpr uint32_t Shift = 1 << 0, Lock = 1 << 1, Ctrl = 1 << 2, Alt = 1 << 3, Super = 1 << 6, NoTap = 1 << 8;

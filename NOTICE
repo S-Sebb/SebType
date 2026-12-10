@@ -25,7 +25,6 @@ SebType: which licence covers which part (README.md, "Licences", has the details
   - engines/sebtype-lm/japanese.gguf: SebType's Japanese model, CC BY-SA 4.0 (credits below).
   - android/app/src/main/res/font/sebtype_nunito_extrabold.ttf and sebtype_pixelify_semibold.ttf, the fonts in
     art/fonts/, and the glyph outlines in pc/icons/ (Noto Sans CJK and Nunito): the SIL Open Font License 1.1.
-  - linux/src/tray.h and tray.cpp, ported from Fcitx5's notificationitem: LGPL-2.1-or-later (LICENSE-LGPL-2.1).
   - android/gradlew, android/gradlew.bat and android/gradle/wrapper/: Gradle's wrapper, Apache-2.0.
 - Projects SebType builds or bundles keep their own licences: llama.cpp
   (with llamafile's sgemm and YaRN in ggml) MIT. The Windows candidate

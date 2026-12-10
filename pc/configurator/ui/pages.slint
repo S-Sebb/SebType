@@ -40,7 +40,7 @@ component LanguagesPage inherits Page {
             : id == "ja" ? @tr("Romaji") : @tr("The US keyboard");
     }
 
-    // Linux: Win+Space is Fcitx5's trigger key, English ⇄ the last other language (#93).
+    // Linux: Win+Space is SebType's language switch, English ⇄ the last other language (#93).
     Info { text: State.system == "Windows" ? @tr("Win+Space switches between the languages that are on, in this order. Drag ≡ to reorder.")
         : @tr("Win+Space switches between the first language and the other one you used last; pick the others from the tray menu. Drag ≡ to reorder."); }
     Card {
@@ -357,7 +357,7 @@ component JaWordsPage inherits Page {
     }
 }
 
-// The Picnic box's page arrow (fcitx5-theme/prev.svg, next.svg) at 3/4 size: the same at any font size.
+// The Picnic box's page arrow at 3/4 size: the same at any font size.
 component Arrow inherits Path {
     in property <color> ink;
     in property <bool> next;
@@ -371,8 +371,8 @@ component Arrow inherits Path {
     fill: transparent;
 }
 
-// The candidate window as it will look, redrawn as the settings change. Picnic is the box SebType
-// installs (fcitx5-theme, #464) at 3/4 of its size: flat cream with 4 px corners, the pig in its top
+// The candidate window as it will look, redrawn as the settings change. Picnic is SebType's own
+// candidate box (#464) at 3/4 of its size: flat cream with 4 px corners, the pig in its top
 // left corner, the pinyin on a pink pill with the page arrows at the row's end (the row stays when the
 // pinyin is in the text, for the arrows), and "1." labels.
 component CandidateSample inherits Rectangle {
@@ -920,8 +920,8 @@ component AboutPage inherits Page {
         }
         Divider { }
         Row {
-            title: State.system == "Windows" ? "llama.cpp" : "Fcitx5 · llama.cpp";
-            detail: State.system == "Windows" ? "MIT" : "LGPL-2.1+ · MIT";
+            title: "llama.cpp";
+            detail: "MIT";
         }
         Divider { }
         Row {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks that two checkouts on different code each test their own RPM: builds started at once each package
 # their own code (#305), and the cache keeps one RPM per sources, not per version (#326). Copies this checkout
-# twice, gives each copy a marker comment in linux/data/sebtype.conf, has sebtype_unpack build both together
+# twice, gives each copy a marker comment in linux/data/dev.sebb.SebType.desktop, has sebtype_unpack build both together
 # and looks for each marker in what it unpacked. Then a copy whose sources haven't changed reuses its RPM, and
 # one whose sources changed by a line, uncommitted, gets another.
 #
@@ -25,7 +25,7 @@ trap 'rm -rf "$work" "${rpms[@]}"' EXIT
 pids=()
 for c in a b; do
   git -C "$root" ls-files -co --exclude-standard | rsync -a --files-from=- "$root/" "$work/$c/"
-  echo "# parallel-build-$c" >>"$work/$c/linux/data/sebtype.conf"
+  echo "# parallel-build-$c" >>"$work/$c/linux/data/dev.sebb.SebType.desktop"
   # sebtype_key hashes the files git sees.
   git -C "$work/$c" init -q && git -C "$work/$c" add -A
   rpms+=("$(cd "$work/$c" && source linux/versions.sh && sebtype_rpm "$(sebtype_key)")")
@@ -42,7 +42,7 @@ for i in 0 1; do
   if ! wait "${pids[i]}"; then
     echo "FAIL $c: build failed (log: $TASK_OUT/parallel-build-$c.log)"; status=1; continue
   fi
-  conf=$work/$c-own/usr/share/fcitx5/addon/sebtype.conf
+  conf=$work/$c-own/usr/share/applications/dev.sebb.SebType.desktop
   if grep -q "^# parallel-build-$c$" "$conf"; then
     echo "PASS $c: it unpacked its own RPM, ${rpms[i]##*/}"
   else

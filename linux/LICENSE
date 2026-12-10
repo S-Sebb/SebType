@@ -1,3 +1,1 @@
-SebType's own code, under the Apache License 2.0 in ../LICENSE-SebType, except:
-- src/tray.h and src/tray.cpp: ported from Fcitx5's notificationitem, under Fcitx5's licence
-  (LGPL-2.1-or-later, ../LICENSE-LGPL-2.1).
+SebType's own code, under the Apache License 2.0 in ../LICENSE-SebType.

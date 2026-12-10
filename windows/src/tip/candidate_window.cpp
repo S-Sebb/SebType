@@ -347,7 +347,7 @@ void CandidateWindow::show(const Reply &reply, bool preeditRow, const RECT &care
   l.cells.clear();
   for (size_t i = 0; i < reply.page.items.size(); ++i) {
     CandidateLayout::Cell c;
-    // The core's labels end in Fcitx's space, Rime's as "1 " and Mozc's as "1. "; Weasel showed "%s.".
+    // The core's labels end in a trailing space ("1 " or "1. "); Windows shows "%s.".
     if (i < reply.page.labels.size()) {
       c.label = utf16(reply.page.labels[i]);
       while (!c.label.empty() && c.label.back() == L' ') c.label.pop_back();

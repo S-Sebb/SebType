@@ -7,7 +7,8 @@ import { SyncCheck, SyncText } from "state.slint";
 
 // One of the last page's checks (#445). kind: 0 SebType's input method runs where apps reach it (Linux),
 // 1 the session started with what setup set (Linux), 2 a global IM module in `file` at `line` (Linux; `own`:
-// the person's file, which the button changes), 3 SebType's text service in Windows' language list.
+// the person's file, which the button changes), 3 SebType's text service in Windows' language list,
+// 4 leftover fcitx5-autostart / running fcitx5 conflicting with sebtype-im (Linux).
 export struct ReadyCheck { kind: int, ok: bool, own: bool, file: string, line: int, text: string }
 
 export global SetupState {
@@ -72,6 +73,7 @@ component CheckRow inherits HorizontalLayout {
         text: root.check.kind == 0 ? (root.check.ok ? @tr("SebType's input method is on in every app") : @tr("SebType's input method isn't on in every app yet"))
             : root.check.kind == 1 ? (root.check.ok ? @tr("Apps start with SebType's settings") : @tr("Log out and back in once, so apps like Steam and WINE type with SebType too"))
             : root.check.kind == 2 ? (root.check.ok ? @tr("Turned off: {}", root.check.text) : @tr("\"{0}\" in {1} (line {2}) keeps apps from using SebType", root.check.text, root.check.file, root.check.line))
+            : root.check.kind == 4 ? (root.check.ok ? @tr("Conflicting Fcitx5 autostart removed") : @tr("Leftover fcitx5-autostart conflicts with SebType; remove it with: sudo dnf remove fcitx5-autostart"))
             : root.check.ok ? @tr("SebType is in Windows' input methods")
             : @tr("SebType is missing from Windows' input methods for 中文 or 日本語");
         color: Theme.ink;
@@ -87,6 +89,7 @@ component CheckRow inherits HorizontalLayout {
                 : root.check.kind == 0 ? @tr("Turn on")
                 : root.check.kind == 1 ? @tr("Log out")
                 : root.check.kind == 2 ? (root.check.own ? @tr("Turn off") : @tr("Open file"))
+                : root.check.kind == 4 ? @tr("Remove")
                 : @tr("Add");
             primary: true;
             enabled: !root.busy;
@@ -318,7 +321,7 @@ export component SetupWindow inherits Window {
                             if SetupState.install-phase != 2: Text {
                                 text: SetupState.install-phase == 0
                                     ? @tr("Approve the administrator prompt when asked. The words SebType has learned stay.")
-                                    : @tr("Configuring Fcitx5, Chinese, Japanese, and SebType Configurator…");
+                                    : @tr("Configuring SebType, Chinese, Japanese, and SebType Configurator…");
                                 color: Theme.muted;
                                 font-size: Theme.detail-size;
                                 horizontal-alignment: center;

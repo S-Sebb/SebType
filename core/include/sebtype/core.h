@@ -129,8 +129,8 @@ class Core {
   std::string icon(Lang lang);
   std::vector<MenuItem> menu();
   void activate(const MenuItem &item);
-  // The popup after a switch of language or of 中文's English mode, once, as Fcitx5 showed it
-  // (compact: its CompactInputMethodInformation), or at the first key typed while the language isn't ready;
+  // The popup after a switch of language or of 中文's English mode, once
+  // (compact: short label such as "abc"/"en"/"あ"), or at the first key typed while the language isn't ready;
   // empty when there is none.
   std::string takeNotice(bool compact);
   // Marks the current language/mode to be announced by the next takeNotice().

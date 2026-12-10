@@ -1,15 +1,13 @@
-# SebType's Linux input method (#190): one Fcitx5 add-on over SebType's core (core/, linux/), which hosts
-# SebType's own zero-GPL 中文 Pinyin (#564), optional Wubi 86 (#738), and 日本語 KanaKanjiEngine (#565)
+# SebType's standalone Linux input method (#190, #789): /usr/bin/sebtype-im over SebType's core (core/, linux/),
+# hosting SebType's own zero-GPL 中文 Pinyin (#564), optional Wubi 86 (#738), and 日本語 KanaKanjiEngine (#565)
 # (data/chinese/zh.dict, data/wubi/wb86.dict, data/japanese/ja.dict), with SebType's Chinese and Japanese
 # models (core/src/chinese.cpp, core/src/japanese_model.cpp on llama.cpp, chinese.gguf, japanese.gguf).
 # With it, what setup's user part installs into each account (#421), in %%{_libexecdir}/sebtype: setup itself
 # (sebtype-setup) and the Configurator (pc/configurator), so a PC with this package needs no checkout or build tools.
-# llama.cpp is linked statically into the add-on: the package needs no soname a Fedora release can drop,
-# only glibc's, GCC's, Fcitx5's, libpng's and fontconfig's, so Fedora system upgrades go through cleanly.
+# llama.cpp is linked statically into sebtype-im: the package needs no soname a Fedora release can drop,
+# only ABI-stable core OS libraries (glibc, GCC, systemd, wayland-client, xkbcommon, xcb, cairo, pango,
+# libpng, fontconfig), so Fedora system upgrades go through cleanly.
 # build.sh sets the version, release, and cache_root (which keeps the crates and cached components).
-
-# Private add-on library: nothing else may link it.
-%global __provides_exclude_from ^%{_libdir}/fcitx5/.*\\.so$
 
 # Per-component cache hashes passed by build.sh (#727); defaults keep rpmspec queries working standalone.
 %{!?llama_hash:%global llama_hash dev}
@@ -20,13 +18,13 @@
 Name:           sebtype
 Version:        %{sebtype_version}
 Release:        %{sebtype_release}
-Summary:        SebType: English, 中文 and 日本語 in one Fcitx5 input method
-# SebType's code Apache-2.0; the tray LGPL-2.1-or-later (Fcitx5's); zh.dict CC-BY-SA-4.0 (data/chinese/LICENSE);
-# wb86.dict LGPL-3.0-or-later (data/wubi/LICENSE); ja.dict CC-BY-SA-4.0 with Apache-2.0, BSD-3-Clause,
-# mecab-ipadic, Public Domain, Unicode-3.0 upstream notices (data/japanese/LICENSE); llama.cpp MIT, the Chinese
-# and Japanese models CC-BY-SA-4.0; the Configurator's crates their own.
-# Zero GPL-only code or data.
-License:        MIT and LGPL-2.1-or-later and LGPL-3.0-or-later and BSD-3-Clause and Unicode-3.0 and Public Domain and mecab-ipadic and Apache-2.0 and CC-BY-SA-4.0
+Summary:        SebType: standalone English, 中文 and 日本語 input method
+# SebType's code (including sebtype-im, tray, Wayland IM, XIM, IBus portal, and candidate renderer) Apache-2.0;
+# zh.dict CC-BY-SA-4.0 (data/chinese/LICENSE); wb86.dict LGPL-3.0-or-later (data/wubi/LICENSE);
+# ja.dict CC-BY-SA-4.0 with Apache-2.0, BSD-3-Clause, mecab-ipadic, Public Domain, Unicode-3.0 upstream notices
+# (data/japanese/LICENSE); llama.cpp MIT, the Chinese and Japanese models CC-BY-SA-4.0;
+# the Configurator's crates their own. Zero GPL-only or LGPL-2.1 code.
+License:        MIT and LGPL-3.0-or-later and BSD-3-Clause and Unicode-3.0 and Public Domain and mecab-ipadic and Apache-2.0 and CC-BY-SA-4.0
 URL:            https://github.com/S-Sebb/SebType
 
 # versions.sh's SEBTYPE_SOURCES, packed by build.sh
@@ -41,8 +39,7 @@ BuildRequires:  gcc
 BuildRequires:  cmake
 BuildRequires:  ninja-build
 BuildRequires:  pkgconf-pkg-config
-BuildRequires:  fcitx5-devel
-# The tray's pixmaps (PNG) and standalone daemon's sd-event/sd-bus, Wayland IM, X11, and Cairo/Pango stack (#789)
+# Standalone sebtype-im daemon: sd-event/sd-bus, Wayland IM, X11/XIM, Cairo/Pango, and PNG icons (#789)
 BuildRequires:  pkgconfig(libpng)
 BuildRequires:  systemd-devel
 BuildRequires:  wayland-devel
@@ -60,11 +57,6 @@ BuildRequires:  cargo
 BuildRequires:  rust
 BuildRequires:  fontconfig-devel
 
-Requires:       fcitx5
-Requires:       fcitx5-data
-# What setup's first step installs, so an update installs a new one with this package: Fcitx5's modules for
-# XWayland and older apps.
-Requires:       fcitx5-autostart fcitx5-qt fcitx5-qt5 fcitx5-qt6 fcitx5-gtk fcitx5-gtk2 fcitx5-gtk3 fcitx5-gtk4
 # setup's user part
 Requires:       python3
 # The tray icons' folders; its file trigger updates hicolor's icon cache.
@@ -73,8 +65,9 @@ Requires:       hicolor-icon-theme
 ExcludeArch:    ppc ppc64 sparcv9 sparc64 s390x %{ix86}
 
 %description
-SebType's input method: English, Chinese (Pinyin and optional Wubi 86) and Japanese in one Fcitx5
-add-on, with SebType's tray menu.
+SebType's standalone Linux input method: English, Chinese (Pinyin and optional Wubi 86) and Japanese
+in one native Wayland/XWayland daemon (/usr/bin/sebtype-im) with Picnic and KDE System candidate
+windows and a native system tray menu.
 
 %prep
 t_prep=$SECONDS
@@ -137,7 +130,7 @@ else
 fi
 # --- end: llama ---
 
-# 2. SebType core + Fcitx5 add-on + unit tests (Pinyin + Wubi 86 + Japanese + Chinese/Japanese models; zero librime/Mozc).
+# 2. SebType core + standalone sebtype-im daemon + unit tests (Pinyin + Wubi 86 + Japanese + Chinese/Japanese models).
 t=$SECONDS
 cmake -S linux -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=%{_prefix} \
   -DCMAKE_INSTALL_LIBDIR=%{_lib} \
@@ -223,9 +216,10 @@ echo "phase install: $((SECONDS - t)) s" | tee -a "%{timings_log}"
 %files
 %license llama.cpp-LICENSE
 %license zh-dict-LICENSE wb86-dict-LICENSE ja-dict-LICENSE ja-dict-SOURCE.txt configurator-crates-LICENSE
-%{_libdir}/fcitx5/sebtype.so
-%{_datadir}/fcitx5/addon/sebtype.conf
-%{_datadir}/sebtype/fcitx5/addon/notificationitem.conf
+%{_bindir}/sebtype-im
+%{_bindir}/sebtype-setup
+%{_datadir}/applications/dev.sebb.SebType.desktop
+%{_datadir}/sebtype/picnic-pig.png
 %{_datadir}/sebtype/tray
 %{_datadir}/sebtype/chinese.gguf
 %{_datadir}/sebtype/japanese.gguf
@@ -234,5 +228,4 @@ echo "phase install: $((SECONDS - t)) s" | tee -a "%{timings_log}"
 %{_datadir}/sebtype/ja.dict
 %{_datadir}/icons/hicolor/*/status/sebtype-*.png
 %{_datadir}/icons/hicolor/scalable/status/sebtype-*.svg
-%{_bindir}/sebtype-setup
 %{_libexecdir}/sebtype

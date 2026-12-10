@@ -229,7 +229,7 @@ impl Common {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(dead_code)] // each system makes only its own
 pub enum Need {
-    /// Linux: Fcitx5 runs SebType's input method. The button runs SebType's setup for this account again.
+    /// Linux: sebtype-im runs under KWin. The button runs SebType's setup for this account again.
     InputMethod,
     /// Linux: KDE's session started with XMODIFIERS and without a global IM module, which only a login
     /// gives the apps it starts (X11 apps reach SebType through XMODIFIERS). The button logs out.
@@ -243,6 +243,9 @@ pub enum Need {
     },
     /// Windows: each 中文 and 日本語 in the language list has SebType's text service. The button adds it.
     Languages,
+    /// Linux: leftover `fcitx5-autostart` / `/etc/profile.d/fcitx5.sh` or a running `fcitx5` process
+    /// competing with standalone `sebtype-im` after upgrading from 0.4.x (#789).
+    ConflictAutostart,
 }
 
 /// This check's rows, with those an earlier one showed and this one doesn't find any more kept, done, in
@@ -277,6 +280,7 @@ fn ready_rows(checks: &[(Need, bool)], _lang: &str) -> Vec<crate::ReadyCheck> {
                     (2, home_short(file), *line as i32, text.clone())
                 }
                 Need::Languages => (3, String::new(), 0, String::new()),
+                Need::ConflictAutostart => (4, String::new(), 0, String::new()),
             };
             // A line in the person's own file is turned off by the button; a system file opens.
             let own = matches!(need, Need::ImModule { file, .. }

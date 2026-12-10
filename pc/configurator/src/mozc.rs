@@ -309,7 +309,7 @@ pub fn learned(dir: &Path) -> usize {
     HISTORY.iter().filter(|f| dir.join(f).exists()).count()
 }
 
-/// Deletes Mozc's history files, with no Mozc running (Linux without Fcitx5); how many there were. As
+/// Deletes Mozc's history files when no daemon is running; how many there were. As
 /// SebType's Mozc forgets (core/src/mozc_inprocess.cpp): the record of what was picked here is emptied, the
 /// other devices' are kept as learned, and the time is kept, so only what any device picks from now on comes
 /// back (#409).

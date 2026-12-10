@@ -19,7 +19,7 @@ BUILD_JOBS=6 GRADLE_WORKERS=4
 BUILD_MEMORY_GB=8
 
 # yanglab16, the lab's shared machine: a build gets half its 96 threads and 32 GB, runs in the pinned Fedora
-# (fedora_container: its Ubuntu lacks Fedora's Rust/Fcitx5 packages), and the Android build's tools are pinned in
+# (fedora_container: its Ubuntu lacks Fedora's Rust/RPM packages), and the Android build's tools are pinned in
 # CACHE (tools/android-tools.sh). The build container sees SEBTYPE_HOST through --env-host: its own host
 # name is the container's, and it has no hostname command.
 if [[ ${SEBTYPE_HOST:=$(uname -n)} == yanglab16* ]]; then
@@ -141,17 +141,8 @@ build_lock() {
     -p MemorySwapMax=0 nice -n 19 ionice -c 3 "$@"
 }
 
-# fcitx5_profile FILE IM...: a Fcitx5 profile with one group of these input methods, the first its default.
-fcitx5_profile() {
-  local file=$1 i=0 im; shift
-  mkdir -p "$(dirname "$file")"
-  { printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=%s\n' "$1"
-    for im in "$@"; do printf '\n[Groups/0/Items/%d]\nName=%s\nLayout=\n' $((i++)) "$im"; done
-    printf '\n[GroupOrder]\n0=Default\n'; } > "$file"
-}
-
 # private_dbus DIR [ENV...] -- CMD...: CMD in a private D-Bus session that can't reach the user's desktop.
-# Every test that starts its own D-Bus (a private Fcitx5, a nested KWin) goes through it. ENV goes to env
+# Every test that starts its own D-Bus (a private sebtype-im, a nested KWin) goes through it. ENV goes to env
 # (-i, -u NAME, NAME=VALUE). DIR is a throwaway directory the caller removes; the session's files go in it.
 # - Its own XDG_RUNTIME_DIR (#176): in the user's, anything that touches the Documents portal starts a
 #   second xdg-document-portal on the user's $XDG_RUNTIME_DIR/doc, and the user's mount goes when it
