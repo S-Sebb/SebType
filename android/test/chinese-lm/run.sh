@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# The Chinese harness (#259, #564): runs PinyinEngine alone (core/'s PinyinEngine on data/chinese/zh.dict),
-# PinyinEngine re-ranked by SebType's Chinese model (tools/chinese-lm), and the keyboard's own code
-# (core/src/chinese.cpp around PinyinEngine, #264) on the sets in sets/, twice, checks that the two runs agree
-# and that the keyboard's 中文 passes the quality bar against the same code with the reference model, run beside
-# it (score.py --bar, #557).
+# The Chinese harness (#259, #564, 4-tier overhaul): runs PinyinEngine alone (data/chinese/zh.dict) and
+# the keyboard's own code (core/src/chinese.cpp around PinyinEngine, #264) alongside the reference model
+# on every set in sets/manifest.tsv, twice, checks that the two runs agree and that the keyboard's 中文
+# passes the quality bar (score.py --bar, #557).
 #
-#   [SEBTYPE_ZH_MODEL=PATH] [SEBTYPE_ZH_REF=REV] [SEBTYPE_ZH_OPTIONS="rerank=4 rankWeight=1.5"] \
+#   [SEBTYPE_ZH_MODEL=PATH] [SEBTYPE_ZH_REF=REV] [CHINESE_MODEL_STACK=1] \
+#     [SEBTYPE_ZH_OPTIONS="rerank=4 rankWeight=1.5"] \
 #     [SEBTYPE_ZH_GEN_OPTIONS="generate=2 generatedRank=2"] android/test/chinese-lm/run.sh
 #
-# PATH is a GGUF file, by default the shipped engines/sebtype-lm/chinese.gguf; the options are zhbench's model
-# stack's. The reference is engines/sebtype-lm/chinese.gguf at REV, by default origin/main: the model the
-# default branch ships. With SEBTYPE_ZH_GEN_OPTIONS, a third stack runs the model with both sets of options.
-# One line per check in ~/scratch/SebType/<issue>/test-chinese-lm-results.txt, the table
-# (docs/experiments/2026-11-16-chinese-lm.md's) in chinese/table.md next to it, logs in chinese/run1/ and run2/.
+# PATH is a GGUF file, by default the shipped engines/sebtype-lm/chinese.gguf. The reference is
+# engines/sebtype-lm/chinese.gguf at REV, by default origin/main. The standalone `model` stack is opt-in
+# (CHINESE_MODEL_STACK=1) since score.py --bar checks `core` vs `ref`.
+# One line per check in ~/scratch/SebType/<issue>/test-chinese-lm-results.txt, the table in
+# chinese/table.md next to it, logs in chinese/run1/ and run2/.
 # Exit 0 only if all pass. It runs only on yanglab16 (bench.sh).
 set -uo pipefail
 cd "$(dirname "$0")/../../.."
@@ -24,9 +24,12 @@ results=$out/test-chinese-lm-results.txt
 mkdir -p "$out/chinese"; : > "$results"
 result() { echo "$1 $2${3:+: $3}" | tee -a "$results"; }
 
-for s in sent-chat sent-news long-chat long-news long-typo-chat long-typo-news fuzzy-chat fuzzy-news abbr-chat abbr-news partial-chat partial-news typo slips variants exact-protect exact-multiword fuzzy-exact three-syl next-chat next-news; do
-  [[ -s $here/sets/$s.tsv ]] || { echo "preflight: $here/sets/$s.tsv missing"; exit 1; }
-done
+manifest=$here/sets/manifest.tsv
+[[ -s $manifest ]] || { echo "preflight: $manifest missing"; exit 1; }
+while IFS=$'\t' read -r name file _; do
+  [[ -z $name || $name == name || $name == \#* ]] && continue
+  [[ -s $here/sets/$file ]] || { echo "preflight: $here/sets/$file missing"; exit 1; }
+done < "$manifest"
 
 model=${SEBTYPE_ZH_MODEL:-engines/sebtype-lm/chinese.gguf}
 ref_rev=${SEBTYPE_ZH_REF:-origin/main}
@@ -38,8 +41,10 @@ ref_beam=$(git show "$ref_rev:core/src/chinese.cpp" | sed -n 's/.*kBeam = \([0-9
 read -ra options <<< "${SEBTYPE_ZH_OPTIONS:-}"
 read -ra gen <<< "${SEBTYPE_ZH_GEN_OPTIONS:-}"
 ((${#gen[@]})) && options+=(-- "${gen[@]}")
+model_stack=${CHINESE_MODEL_STACK:-0}
 bench() { # timeout: the build lock's wait (3 h for its 120 minutes) and the run
-  CHINESE_CORE=1 CHINESE_REF=$ref CHINESE_REF_BEAM=$ref_beam timeout 18000 $here/bench.sh "$1" $model "${options[@]}"
+  CHINESE_CORE=1 CHINESE_MODEL_STACK=$model_stack CHINESE_REF=$ref CHINESE_REF_BEAM=$ref_beam \
+    timeout 18000 $here/bench.sh "$1" $model "${options[@]}"
 }
 for run in run1 run2; do
   if bench $run > "$out/chinese/$run.log" 2>&1 && [[ -s $out/chinese/$run/summary.json ]]; then

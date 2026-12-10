@@ -48,7 +48,7 @@ step "$run/dev/dev-typo.tsv" $harness/make_sets.py common.py "$d/readings.tsv.st
   $py $harness/make_sets.py "$d/src" "$d/readings.tsv" "$run/dev" --dev
 corpus() { $py corpus.py "$run" && $py overlap.py "$run"; }
 # Keep the dev slips in the overlap filter before building the corpus, including the synthetic chat.
-step "$run/dev/dev-slips.tsv" "$harness/make_slips.py" -- \
+step "$run/dev/dev-slips-pc.tsv" "$harness/make_slips.py" -- \
   $py "$harness/make_slips.py" --dev "$run/dev"
 step "$d/corpus/wikipedia.txt" corpus.py overlap.py common.py $harness/sets "$run/dev" "$d/src" -- corpus
 step "$d/tokenizer.model" tokenizer.py "$d/corpus/wikipedia.txt.stamp" -- $py tokenizer.py "$run"

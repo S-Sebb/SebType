@@ -1,9 +1,9 @@
-"""Scores the Chinese harness's results (#259).
+"""Scores the Chinese harness's 4-tier results (#259, 4-tier overhaul).
 
 score.py OUT_DIR [SETS_DIR]      summary.json of one run (bench.sh's STACK.SET.tsv and .keys files; the sets
                                  in SETS_DIR, default sets/: a dev run's are in its dev folder)
 score.py --compare RUN1 RUN2     exit 1 unless every item's results are equal and per-key p50 and p95 within 25 %
-score.py --table RUN1 RUN2       the report's table: run 1, with run 2's latency in brackets
+score.py --table RUN1 RUN2       the report's 4-tier markdown table: run 1, with run 2's latency in brackets
 score.py --profile OUT_DIR       where a key's time goes, per stack (zhbench's profile=1 .prof files)
 score.py --bar SUMMARY [STACK [BASE]]
                                  exit 1 unless STACK (default core, plus pinyin-core when present) passes the
@@ -12,10 +12,16 @@ score.py --bar SUMMARY [STACK [BASE]]
 
 import difflib
 import json
+import struct
 import sys
 from pathlib import Path
 
-SETS = Path(__file__).resolve().parent / "sets"
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+SETS = HERE / "sets"
+MANIFEST = SETS / "manifest.tsv"
+ZH_DICT = REPO / "data/chinese/zh.dict"
+
 STACKS = {
     "rime": "Legacy: Rime, rime-ice + 白霜 + octagram",
     "pinyin": "SebType's PinyinEngine alone (zh.dict, #564)",
@@ -26,9 +32,127 @@ STACKS = {
     "pinyin-core": "SebType's 中文: the model around PinyinEngine in core/ (#564)",
 }
 
+BAR_TIME = 1.25
+
 
 def pct(n, d):
     return round(100 * n / d, 1) if d else 0.0
+
+
+def load_manifest():
+    if not MANIFEST.is_file():
+        return [], {}
+    lines = MANIFEST.read_text(encoding="utf-8").splitlines()
+    hdr = lines[0].split("\t")
+    rows = []
+    by_name = {}
+    for line in lines[1:]:
+        if not line.strip() or line.startswith("#"):
+            continue
+        d = dict(zip(hdr, line.split("\t")))
+        d["tier"] = int(d["tier"])
+        d["fuzzyMask"] = int(d["fuzzyMask"])
+        d["touch"] = int(d["touch"])
+        d["nineKey"] = int(d["nineKey"])
+        d["session"] = int(d["session"])
+        d["bar_tol"] = float(d["bar_tol"])
+        rows.append(d)
+        by_name[d["name"]] = d
+    return rows, by_name
+
+
+def load_zh_dict(path=ZH_DICT):
+    """Load char readings and 2..4-char word unigrams directly from SBZH zh.dict (stdlib only)."""
+    if not path.is_file():
+        return None, None
+    data = path.read_bytes()
+    if len(data) < 24 or data[:4] != b"SBZH":
+        return None, None
+    _, _, _, _, _, nsec = struct.unpack_from("<4sIIIII", data, 0)
+    secs = {}
+    for i in range(nsec):
+        tag, off, sz, cnt = struct.unpack_from("<4sIII", data, 24 + i * 16)
+        secs[tag.decode("ascii")] = (off, sz, cnt)
+    if "SYLB" not in secs or "CHAR" not in secs or "WORD" not in secs:
+        return None, None
+    soff, _, scnt = secs["SYLB"]
+    syls = []
+    for i in range(scnt):
+        raw, slen = struct.unpack_from("<8sB", data, soff + i * 12)
+        syls.append(raw[:slen].decode("ascii"))
+    coff, _, _ = secs["CHAR"]
+    char_cnt, read_cnt, _, _ = struct.unpack_from("<IIII", data, coff)
+    cps = struct.unpack_from(f"<{char_cnt}I", data, coff + 16)
+    roffs = struct.unpack_from(f"<{char_cnt + 1}I", data, coff + 16 + char_cnt * 4)
+    rsyls = struct.unpack_from(
+        f"<{read_cnt}H", data, coff + 16 + char_cnt * 4 + (char_cnt + 1) * 4
+    )
+    chars = [chr(c) for c in cps]
+    char_reads = {
+        chars[i]: {syls[rsyls[j]] for j in range(roffs[i], roffs[i + 1])}
+        for i in range(char_cnt)
+    }
+    woff, _, _ = secs["WORD"]
+    word_cnt, total_chars, _, _ = struct.unpack_from("<IIII", data, woff)
+    meta_off = woff + 16
+    ch_off = meta_off + word_cnt * 8
+    ch_ids = struct.unpack_from(f"<{total_chars}H", data, ch_off)
+    words = {}
+    for i in range(word_cnt):
+        co, cl, q8 = struct.unpack_from("<IHh", data, meta_off + i * 8)
+        if 2 <= cl <= 4:
+            w = "".join(chars[ch_ids[co + j]] for j in range(cl))
+            u = q8 / 256.0
+            if w not in words or u > words[w]:
+                words[w] = u
+    return char_reads, words
+
+
+def min_compound_u(text, words):
+    if not words:
+        return None
+    best = None
+    n = len(text)
+    for wlen in (4, 3, 2):
+        for i in range(n - wlen + 1):
+            sub = text[i : i + wlen]
+            u = words.get(sub)
+            if u is not None and (best is None or u < best):
+                best = u
+    return best
+
+
+def can_spell_exact(text, keys, char_reads):
+    """True iff TEXT can be spelled exactly by KEYS using zh.dict char readings (zero fuzzy/edits)."""
+    if not text or not keys or not char_reads:
+        return True
+    n = len(text)
+    memo = {}
+
+    def dfs(ci, ki):
+        if ci == n:
+            return ki == len(keys)
+        st = (ci, ki)
+        if st in memo:
+            return memo[st]
+        allowed = char_reads.get(text[ci])
+        if not allowed:
+            memo[st] = False
+            return False
+        for rd in allowed:
+            if keys.startswith(rd, ki) and dfs(ci + 1, ki + len(rd)):
+                memo[st] = True
+                return True
+            if rd == "lve" and keys.startswith("lue", ki) and dfs(ci + 1, ki + 3):
+                memo[st] = True
+                return True
+            if rd == "nve" and keys.startswith("nue", ki) and dfs(ci + 1, ki + 3):
+                memo[st] = True
+                return True
+        memo[st] = False
+        return False
+
+    return dfs(0, 0)
 
 
 def words_right(target, words, top1):
@@ -51,68 +175,268 @@ def percentile(xs, p):
     )
 
 
+def parse_session_note(note):
+    res = {"s": "", "action": "verify", "no_hijack": []}
+    for tok in note.split(";"):
+        if tok.startswith("s="):
+            res["s"] = tok[2:]
+        elif tok.startswith("action="):
+            res["action"] = tok[7:]
+        elif tok.startswith("no_hijack="):
+            res["no_hijack"] = [x for x in tok[10:].split(",") if x]
+    return res
+
+
+def resolve_set_path(sets_dir, name, manifest_by_name):
+    is_dev = name.startswith("dev-")
+    base = name.removeprefix("dev-")
+    entry = manifest_by_name.get(base)
+    if entry:
+        fname = f"dev-{entry['file']}" if is_dev else entry["file"]
+        p = sets_dir / fname
+        if p.is_file():
+            return p, entry
+    return sets_dir / f"{name}.tsv", entry
+
+
 def summarise(out, sets=SETS):
     out, sets = Path(out), Path(sets)
+    _, by_name = load_manifest()
+    char_reads, dict_words = load_zh_dict()
     summary = {}
     for stack in STACKS:
         files = sorted(out.glob(f"{stack}.*.tsv"))
         if not files:
             continue
         s = summary[stack] = {}
-        keys, nxt, rss = [], [], 0
+        keys_t, nxt_t, rss = [], [], 0
         for f in files:
             name = f.stem.split(".", 1)[1]
             kind = name.removeprefix("dev-")
+            set_path, entry = resolve_set_path(sets, name, by_name)
+            role = entry["role"] if entry else ""
+            fuzzy_mask = entry["fuzzyMask"] if entry else 0
+            nine_key = entry["nineKey"] if entry else 0
+            is_session = (entry["session"] == 1) if entry else (kind == "user-learn")
+
             items = [
                 l.split("\t")
-                for l in (sets / f"{name}.tsv").read_text(encoding="utf-8").splitlines()
+                for l in set_path.read_text(encoding="utf-8").splitlines()
+                if l.strip()
             ]
-            rows = [l.split("\t") for l in f.read_text(encoding="utf-8").splitlines()]
+            rows = [
+                l.split("\t")
+                for l in f.read_text(encoding="utf-8").splitlines()
+                if l.strip()
+            ]
             assert len(rows) == len(items), f"{f}: {len(rows)} of {len(items)} items"
             ranks = [int(r[0]) for r in rows]
             n = len(ranks)
-            m = {
-                "items": n,
-                "top1": pct(sum(r == 0 for r in ranks), n),
-                "top3": pct(sum(0 <= r < 3 for r in ranks), n),
-                "page1": pct(sum(0 <= r < 5 for r in ranks), n),  # rime-ice's page of 5
-            }
-            if kind.startswith(("sent-", "long-")):
-                total = right = short = 0
+
+            if is_session:
+                # Session-aware scoring for user-learn
+                rec_ok = rec_n = ap_ok = ap_n = tl_ok = tl_n = fg_ok = fg_n = 0
+                verify_ranks = []
                 for it, r in zip(items, rows):
-                    top1 = r[3].split("|")[0] if r[3] else ""
-                    short += len(top1) < len(it[2])
-                    if "typo" not in name:  # the note: the clause's words
-                        words = it[3].split(" ")
+                    sn = parse_session_note(it[3] if len(it) > 3 else "")
+                    act = sn["action"]
+                    rank = int(r[0])
+                    cands = r[3].split("|") if len(r) > 3 and r[3] else []
+                    if act == "verify_recall":
+                        rec_n += 1
+                        rec_ok += int(rank == 0)
+                        verify_ranks.append(rank)
+                    elif act == "verify_typo_learn":
+                        tl_n += 1
+                        tl_ok += int(rank == 0)
+                        verify_ranks.append(rank)
+                    elif act == "verify_antipoison":
+                        ap_n += 1
+                        bad = any(b in cands[:5] for b in sn["no_hijack"])
+                        ap_ok += int(not bad)
+                        verify_ranks.append(rank)
+                    elif act == "forget":
+                        fg_n += 1
+                        # Forgotten OOV custom word must no longer be rank 0
+                        fg_ok += int(rank != 0)
+                vn = len(verify_ranks)
+                m = {
+                    "items": n,
+                    "verify_items": vn,
+                    "top1": pct(sum(r == 0 for r in verify_ranks), vn),
+                    "top3": pct(sum(0 <= r < 3 for r in verify_ranks), vn),
+                    "page1": pct(sum(0 <= r < 5 for r in verify_ranks), vn),
+                    "session_metrics": {
+                        "recall_n": rec_n,
+                        "recall_top1": pct(rec_ok, rec_n),
+                        "antipoison_n": ap_n,
+                        "antipoison_clean": pct(ap_ok, ap_n),
+                        "typo_learn_n": tl_n,
+                        "typo_learn_top1": pct(tl_ok, tl_n),
+                        "forget_n": fg_n,
+                        "forget_clean": pct(fg_ok, fg_n),
+                    },
+                }
+            else:
+                m = {
+                    "items": n,
+                    "top1": pct(sum(r == 0 for r in ranks), n),
+                    "top3": pct(sum(0 <= r < 3 for r in ranks), n),
+                    "page1": pct(sum(0 <= r < 5 for r in ranks), n),
+                }
+                is_next = role == "next" or kind.startswith("next-")
+                if not is_next:
+                    # Page-1 hygiene metrics across all typed sets
+                    short = wrong_len = clone_n = clone_bad = miss3_n = prefix_ok = 0
+                    hijack_n = hijack_bad = 0
+                    check_exact_hijack = (
+                        fuzzy_mask == 0
+                        and nine_key == 0
+                        and role in ("chat", "sent", "compounds", "spoken", "three_syl")
+                    )
+                    for it, r in zip(items, rows):
+                        tgt = it[2]
+                        cands = r[3].split("|") if len(r) > 3 and r[3] else []
+                        top1 = cands[0] if cands else ""
+                        if len(top1) < len(tgt):
+                            short += 1
+                        if len(top1) != len(tgt):
+                            wrong_len += 1
+                        if len(tgt) >= 3:
+                            clone_n += 1
+                            top3 = cands[:3]
+                            # >=2 of top-3 share the same wrong 2-char prefix
+                            p2 = [
+                                c[:2] for c in top3 if len(c) >= 2 and c[:2] != tgt[:2]
+                            ]
+                            if len(p2) != len(set(p2)):
+                                clone_bad += 1
+                            if int(r[0]) != 0:
+                                miss3_n += 1
+                                if any(c.startswith(tgt[:2]) for c in cands[:5]):
+                                    prefix_ok += 1
+                        if role == "exact_protect":
+                            note = it[3] if len(it) > 3 else ""
+                            if note.startswith("no_hijack="):
+                                hijack_n += 1
+                                bads = note.split("=", 1)[1].split(",")
+                                if any(b in cands[:5] for b in bads):
+                                    hijack_bad += 1
+                        elif check_exact_hijack and char_reads and top1:
+                            if len(top1) == len(tgt):
+                                hijack_n += 1
+                                if not can_spell_exact(top1, it[1], char_reads):
+                                    hijack_bad += 1
+                    m["wrong_len"] = pct(wrong_len, n)
+                    m["short"] = pct(short, n)
+                    if clone_n:
+                        m["clone_clutter"] = pct(clone_bad, clone_n)
+                    if miss3_n:
+                        m["prefix_reach"] = pct(prefix_ok, miss3_n)
+                    if hijack_n:
+                        m["hijack_rate"] = pct(hijack_bad, hijack_n)
+
+                # Word accuracy on clause sets
+                if (
+                    kind.startswith(("sent-", "long-", "chat-daily"))
+                    and "typo" not in kind
+                ):
+                    total = right = 0
+                    for it, r in zip(items, rows):
+                        top1 = r[3].split("|")[0] if len(r) > 3 and r[3] else ""
+                        words = it[3].split(" ") if len(it) > 3 and it[3] else [it[2]]
                         total += len(words)
                         right += words_right(it[2], words, top1)
-                if total:
-                    m["words"] = pct(right, total)
-                # A first candidate that leaves out part of what was typed (#563).
-                m["short"] = pct(short, n)
-            if kind in ("typo", "variants"):
-                kinds = {}
-                for it, r in zip(items, ranks):
-                    k = it[3].split("+")[0] if "+" not in it[3] else "two"
-                    kinds.setdefault(k, []).append(r == 0)
-                m["top1_by_kind"] = {
-                    k: pct(sum(v), len(v)) for k, v in sorted(kinds.items())
-                }
+                    if total:
+                        m["words"] = pct(right, total)
+
+                # Sub-kind breakdown on typo, abbr, chat-spoken, three-syl, ninekey-chat
+                if role in (
+                    "typo",
+                    "abbr",
+                    "spoken",
+                    "three_syl",
+                    "ninekey",
+                ) or kind in (
+                    "typo",
+                    "abbr-chat",
+                    "abbr-news",
+                    "chat-spoken",
+                    "three-syl",
+                    "ninekey-chat",
+                ):
+                    kinds = {}
+                    for it, r in zip(items, ranks):
+                        raw_k = it[3] if len(it) > 3 and it[3] else "other"
+                        k = "two" if "+" in raw_k else raw_k.split(" ")[0]
+                        kinds.setdefault(k, []).append(r == 0)
+                    if len(kinds) > 1:
+                        m["top1_by_kind"] = {
+                            k: pct(sum(v), len(v)) for k, v in sorted(kinds.items())
+                        }
+
+                # Frequency-stratified & length-stratified slices on core chat/compound sets
+                if dict_words and kind in (
+                    "chat-daily",
+                    "sent-chat",
+                    "compounds-in-phrase",
+                    "compounds-in-phrase-fz",
+                    "fuzzy-on-exact",
+                    "fuzzy-on-exact-all",
+                ):
+                    freq_b = {"top5k": [], "mid": [], "tail13": [], "tail15": []}
+                    len_b = {"2-4": [], "5-8": [], "9+": []}
+                    for it, r in zip(items, ranks):
+                        tgt = it[2]
+                        u = min_compound_u(tgt, dict_words)
+                        if u is None or u >= -10.95:
+                            freq_b["top5k"].append(r)
+                        elif u >= -13.0:
+                            freq_b["mid"].append(r)
+                        else:
+                            freq_b["tail13"].append(r)
+                            if u < -15.0:
+                                freq_b["tail15"].append(r)
+                        L = len(tgt)
+                        if L <= 4:
+                            len_b["2-4"].append(r)
+                        elif L <= 8:
+                            len_b["5-8"].append(r)
+                        else:
+                            len_b["9+"].append(r)
+                    m["by_freq"] = {
+                        k: {
+                            "n": len(v),
+                            "top1": pct(sum(x == 0 for x in v), len(v)),
+                            "top3": pct(sum(0 <= x < 3 for x in v), len(v)),
+                        }
+                        for k, v in freq_b.items()
+                        if v
+                    }
+                    m["by_len"] = {
+                        k: {
+                            "n": len(v),
+                            "top1": pct(sum(x == 0 for x in v), len(v)),
+                            "top3": pct(sum(0 <= x < 3 for x in v), len(v)),
+                        }
+                        for k, v in len_b.items()
+                        if v
+                    }
+
             s[name] = m
             times = [l for l in (out / f"{f.name}.keys").read_text().splitlines()]
             rss = max(rss, int(times[-1].split()[1]))
-            (nxt if kind.startswith("next-") else keys).extend(
+            (nxt_t if (role == "next" or kind.startswith("next-")) else keys_t).extend(
                 float(t) for t in times[:-1]
             )
-        s["key_ms"] = [percentile(keys, 0.5), percentile(keys, 0.95)]
-        s["next_ms"] = [percentile(nxt, 0.5), percentile(nxt, 0.95)]
+        s["key_ms"] = [percentile(keys_t, 0.5), percentile(keys_t, 0.95)]
+        s["next_ms"] = [percentile(nxt_t, 0.5), percentile(nxt_t, 0.95)]
         s["rss_mb"] = round(rss / 1024)
     return summary
 
 
 def compare(a, b):
-    """Every item's rank and first three candidates must match (so every count does), and p50 and p95 per key.
-    Each run's folder must hold every set its summary scored, with every item."""
+    """Every item's rank, top-5 candidates, and tags must match, and per-key p50 and p95 within 25 %."""
     da, db = Path(a).parent, Path(b).parent
     sa, sb = json.loads(Path(a).read_text()), json.loads(Path(b).read_text())
     for d, s in ((da, sa), (db, sb)):
@@ -156,98 +480,184 @@ def table(a, b):
     def row(label, f):
         rows.append(f"| {label} | " + " | ".join(f(s) for s in stacks) + " |")
 
-    for src in ("chat", "news"):
-        n = a[stacks[0]][f"sent-{src}"]["items"]
+    def has(nm):
+        return all(nm in a[s] for s in stacks)
+
+    # Tier 1: Core Everyday Chat
+    if has("chat-daily"):
+        n = a[stacks[0]]["chat-daily"]["items"]
         row(
-            f"Sentence right at rank 1, full pinyin ({src}, {n} clauses)",
-            lambda s: f"{a[s][f'sent-{src}']['top1']} %",
+            f"**[T1]** Everyday WeChat chat top-1 / top-3 (`chat-daily`, {n})",
+            lambda s: f"{a[s]['chat-daily']['top1']} / {a[s]['chat-daily']['top3']} %",
         )
-        row(
-            f"Words right in the first candidate ({src})",
-            lambda s: f"{a[s][f'sent-{src}']['words']} %",
-        )
-    for src in ("chat", "news"):
-        n = a[stacks[0]][f"long-{src}"]["items"]
-        row(
-            f"Long clause right at rank 1 / first shorter than typed (13-25 characters, {src}, {n})",
-            lambda s: (
-                f"{a[s][f'long-{src}']['top1']} / {a[s][f'long-{src}']['short']} %"
-            ),
-        )
-    for src in ("chat", "news"):
-        n = a[stacks[0]][f"long-typo-{src}"]["items"]
-        row(
-            f"… with typos: right at rank 1 / in the top 3 / first shorter than typed ({src}, {n})",
-            lambda s: (
-                f"{a[s][f'long-typo-{src}']['top1']} / {a[s][f'long-typo-{src}']['top3']}"
-                f" / {a[s][f'long-typo-{src}']['short']} %"
-            ),
-        )
-    for src in ("chat", "news"):
-        n = a[stacks[0]][f"fuzzy-{src}"]["items"]
-        row(
-            f"Clause right at rank 1 / in the top 3, every zh, ch, sh typed as z, c, s ({src}, {n})",
-            lambda s: (
-                f"{a[s][f'fuzzy-{src}']['top1']} / {a[s][f'fuzzy-{src}']['top3']} %"
-            ),
-        )
-    for kind, what in (
-        ("abbr", "abbreviated, zd → 知道"),
-        ("partial", "last syllable abbreviated, ranh → 然后"),
-    ):
-        for src in ("chat", "news"):
-            n = a[stacks[0]][f"{kind}-{src}"]["items"]
+        if "tail13" in a[stacks[0]]["chat-daily"].get("by_freq", {}):
+            nt = a[stacks[0]]["chat-daily"]["by_freq"]["tail13"]["n"]
             row(
-                f"Word first / in the top 3, {what} ({src}, {n})",
+                f"… `chat-daily` tail `u < -13` top-1 / top-3 ({nt})",
                 lambda s: (
-                    f"{a[s][f'{kind}-{src}']['top1']} / {a[s][f'{kind}-{src}']['top3']} %"
+                    f"{a[s]['chat-daily']['by_freq']['tail13']['top1']} / {a[s]['chat-daily']['by_freq']['tail13']['top3']} %"
                 ),
             )
-    n = a[stacks[0]]["typo"]["items"]
-    row(
-        f"Typo fixed: intended text first / in the top 3 (phone typos and confusions, {n})",
-        lambda s: f"{a[s]['typo']['top1']} / {a[s]['typo']['top3']} %",
-    )
-    row("… on the first page (5)", lambda s: f"{a[s]['typo']['page1']} %")
-    for k in a[stacks[0]]["typo"]["top1_by_kind"]:
-        row(f"… first, {k}", lambda s: f"{a[s]['typo']['top1_by_kind'][k]} %")
-    # #478: everyday phrases with one dropped, doubled, swapped or neighbouring letter (make-slips.py).
-    n = a[stacks[0]]["slips"]["items"]
-    row(
-        f"Slip fixed: intended phrase first / on the first page (one slip in a common phrase, {n})",
-        lambda s: f"{a[s]['slips']['top1']} / {a[s]['slips']['page1']} %",
-    )
-    n = a[stacks[0]]["variants"]["items"]
-    row(
-        f"Spellings training lacked before #557 (lue, chsh; fuzzy pairs, off in Rime by default): intended text first / in the top 3 ({n})",
-        lambda s: f"{a[s]['variants']['top1']} / {a[s]['variants']['top3']} %",
-    )
-    for k in a[stacks[0]]["variants"]["top1_by_kind"]:
-        row(f"… first, {k}", lambda s: f"{a[s]['variants']['top1_by_kind'][k]} %")
-    for name, label in (
-        ("exact-protect", "Exact reading protected, fuzzy off (top-1 / top-3)"),
+        row(
+            "… `chat-daily` hijack / clone-clutter / wrong-len",
+            lambda s: (
+                f"{a[s]['chat-daily'].get('hijack_rate', 0.0)} / "
+                f"{a[s]['chat-daily'].get('clone_clutter', 0.0)} / "
+                f"{a[s]['chat-daily'].get('wrong_len', 0.0)} %"
+            ),
+        )
+    if has("chat-spoken"):
+        n = a[stacks[0]]["chat-spoken"]["items"]
+        row(
+            f"**[T1]** Spoken split-个 & context homophones top-1 / top-3 (`chat-spoken`, {n})",
+            lambda s: (
+                f"{a[s]['chat-spoken']['top1']} / {a[s]['chat-spoken']['top3']} %"
+            ),
+        )
+    for src in ("chat", "news"):
+        nm = f"sent-{src}"
+        if not has(nm):
+            continue
+        n = a[stacks[0]][nm]["items"]
+        row(
+            f"**[T1]** Clean sentence top-1 / words (`{nm}`, {n})",
+            lambda s, nm=nm: f"{a[s][nm]['top1']} / {a[s][nm].get('words', 0.0)} %",
+        )
+        if src == "chat" and "tail13" in a[stacks[0]][nm].get("by_freq", {}):
+            nt = a[stacks[0]][nm]["by_freq"]["tail13"]["n"]
+            row(
+                f"… `sent-chat` tail `u < -13` top-1 / top-3 ({nt})",
+                lambda s, nm=nm: (
+                    f"{a[s][nm]['by_freq']['tail13']['top1']} / {a[s][nm]['by_freq']['tail13']['top3']} %"
+                ),
+            )
+    for src in ("chat", "news"):
+        nm = f"long-{src}"
+        if has(nm):
+            n = a[stacks[0]][nm]["items"]
+            row(
+                f"**[T1]** Long clause top-1 / short (`{nm}`, {n})",
+                lambda s, nm=nm: f"{a[s][nm]['top1']} / {a[s][nm]['short']} %",
+            )
+
+    # Tier 2: Long-Tail Compounds & Exact Protection
+    for nm, label in (
         (
-            "exact-multiword",
-            "Multi-word everyday compounds protected, fuzzy off (top-1 / top-3)",
+            "compounds-in-phrase",
+            "**[T2]** Tail compounds in phrase, fuzzy OFF (top-1 / top-3 / page-1)",
+        ),
+        (
+            "compounds-in-phrase-fz",
+            "**[T2]** Tail compounds in phrase, fuzzy=4095 (top-1 / top-3 / page-1)",
+        ),
+        (
+            "exact-protect",
+            "**[T2]** Unified exact-protect, fuzzy OFF (top-1 / top-3 / page-1)",
+        ),
+        ("three-syl", "**[T2]** 3-syllable 1+2 / 2+1 / word3 (top-1 / top-3 / page-1)"),
+    ):
+        if has(nm):
+            n = a[stacks[0]][nm]["items"]
+            row(
+                f"{label} (`{nm}`, {n})",
+                lambda s, nm=nm: (
+                    f"{a[s][nm]['top1']} / {a[s][nm]['top3']} / {a[s][nm]['page1']} %"
+                ),
+            )
+
+    # Tier 3: Fuzzy Pinyin (Fuzzy ON)
+    for nm, label in (
+        ("fuzzy-on-chat", "**[T3]** Fuzzy chat, Southern fuzzy=903 (top-1 / top-3)"),
+        ("fuzzy-on-news", "**[T3]** Fuzzy news, Southern fuzzy=903 (top-1 / top-3)"),
+        (
+            "fuzzy-on-exact",
+            "**[T3]** Clean exact sentences under fuzzy=903 (top-1 / top-3)",
+        ),
+        (
+            "fuzzy-on-exact-all",
+            "**[T3]** Clean exact sentences under fuzzy=4095 (top-1 / top-3)",
         ),
         (
             "fuzzy-exact",
-            "Hybrid fuzzy on: frequent fuzzy + everyday exact (top-1 / top-3)",
+            "**[T3]** Hybrid fuzzy=4095 balance + l/n,f/h,r/l,k/g (top-1 / top-3)",
         ),
-        ("three-syl", "3-syllable 1+2 phrases & words (top-1 / top-3)"),
     ):
-        if name in a[stacks[0]]:
-            n = a[stacks[0]][name]["items"]
+        if has(nm):
+            n = a[stacks[0]][nm]["items"]
             row(
-                f"{label} ({n})",
-                lambda s, nm=name: f"{a[s][nm]['top1']} / {a[s][nm]['top3']} %",
+                f"{label} (`{nm}`, {n})",
+                lambda s, nm=nm: f"{a[s][nm]['top1']} / {a[s][nm]['top3']} %",
             )
-    for src in ("chat", "news"):
-        n = a[stacks[0]][f"next-{src}"]["items"]
+
+    # Tier 4: Typos, Shorthand, Next-Word & Platform Modes
+    if has("typo"):
+        n = a[stacks[0]]["typo"]["items"]
         row(
-            f"Next word in the top 3, nothing typed ({src}, {n})",
-            lambda s: f"{a[s][f'next-{src}']['top3']} %",
+            f"**[T4]** Phone touch typos top-1 / top-3 / page-1 (`typo`, touch=1, {n})",
+            lambda s: (
+                f"{a[s]['typo']['top1']} / {a[s]['typo']['top3']} / {a[s]['typo']['page1']} %"
+            ),
         )
+        for k in a[stacks[0]]["typo"].get("top1_by_kind", {}):
+            row(
+                f"… `typo` first, {k}",
+                lambda s, k=k: f"{a[s]['typo']['top1_by_kind'][k]} %",
+            )
+    if has("slips-pc"):
+        n = a[stacks[0]]["slips-pc"]["items"]
+        row(
+            f"**[T4]** PC ANSI slips top-1 / page-1 (`slips-pc`, touch=0, {n})",
+            lambda s: f"{a[s]['slips-pc']['top1']} / {a[s]['slips-pc']['page1']} %",
+        )
+    for src in ("chat", "news"):
+        nm = f"long-typo-{src}"
+        if has(nm):
+            n = a[stacks[0]][nm]["items"]
+            row(
+                f"**[T4]** Long typo top-1 / top-3 / short (`{nm}`, {n})",
+                lambda s, nm=nm: (
+                    f"{a[s][nm]['top1']} / {a[s][nm]['top3']} / {a[s][nm]['short']} %"
+                ),
+            )
+    for kind, what in (
+        ("abbr", "abbreviated + ch/sh"),
+        ("partial", "last syllable abbreviated"),
+    ):
+        for src in ("chat", "news"):
+            nm = f"{kind}-{src}"
+            if has(nm):
+                n = a[stacks[0]][nm]["items"]
+                row(
+                    f"**[T4]** Word {what} top-1 / top-3 (`{nm}`, {n})",
+                    lambda s, nm=nm: f"{a[s][nm]['top1']} / {a[s][nm]['top3']} %",
+                )
+    for src in ("chat", "news"):
+        nm = f"next-{src}"
+        if has(nm):
+            n = a[stacks[0]][nm]["items"]
+            row(
+                f"**[T4]** Next word top-3 (`{nm}`, {n})",
+                lambda s, nm=nm: f"{a[s][nm]['top3']} %",
+            )
+    if has("ninekey-chat"):
+        n = a[stacks[0]]["ninekey-chat"]["items"]
+        row(
+            f"**[T4]** 9-key (T9) chat top-1 / top-3 / page-1 (`ninekey-chat`, {n})",
+            lambda s: (
+                f"{a[s]['ninekey-chat']['top1']} / {a[s]['ninekey-chat']['top3']} / {a[s]['ninekey-chat']['page1']} %"
+            ),
+        )
+    if has("user-learn"):
+        sm0 = a[stacks[0]]["user-learn"]["session_metrics"]
+        row(
+            f"**[T4]** UserStore sessions: recall / antipoison / forget (`user-learn`, {sm0['recall_n']}/{sm0['antipoison_n']}/{sm0['forget_n']})",
+            lambda s: (
+                f"{a[s]['user-learn']['session_metrics']['recall_top1']} / "
+                f"{a[s]['user-learn']['session_metrics']['antipoison_clean']} / "
+                f"{a[s]['user-learn']['session_metrics']['forget_clean']} %"
+            ),
+        )
+
     row(
         "Per key, ms p50 / p95 (run 2 in brackets)",
         lambda s: (
@@ -263,34 +673,18 @@ def table(a, b):
     print("\n".join([head, "|---|" + "---|" * len(stacks)] + rows))
 
 
-# The bar (#557): the keyboard's 中文 against the same code with the reference model, in the same run, so a worse
-# model fails. A set's first and top 3 may be at most BAR_POINTS lower (a few items: a retrain moves some either
-# way), and the latency's p95 at most BAR_TIME above. The reference's latency is measured beside the model's,
-# their jobs taking turns: the machine's load moved the same model's next-word p95 from 13.2 to 16.9 ms between
-# runs, which a stored number can't tell from a slower model (#557's r3 "rose" to 20.4 ms; run again just after
-# the shipped model, it took 14.3 ms to its 16.9).
-BAR_POINTS, BAR_TIME = 2.0, 1.25
-BAR_SETS = [
-    "sent-chat",
-    "sent-news",
-    "long-chat",
-    "long-news",
-    "abbr-chat",
-    "abbr-news",
-    "partial-chat",
-    "partial-news",
-    "long-typo-chat",
-    "long-typo-news",
-    "fuzzy-chat",
-    "fuzzy-news",
-    "typo",
-    "slips",
-    "variants",
-    "exact-protect",
-    "exact-multiword",
-    "fuzzy-exact",
-    "three-syl",
-]
+# Calibrated absolute guardrails on origin/main (fc3f87bb51) so future engine regressions
+# cannot hide behind ref while keeping honest baselines for newly surfaced failure modes.
+ABSOLUTE_FLOORS = {
+    "chat-spoken": {"top1": 88.0, "top3": 94.0},
+    "compounds-in-phrase": {"top1": 50.0, "top3": 60.0, "page1": 62.0},
+    "compounds-in-phrase-fz": {"top1": 48.0, "top3": 56.0, "page1": 58.0},
+    "exact-protect": {"top1": 82.0, "top3": 90.0, "page1": 95.0},
+    "three-syl": {"top1": 85.0, "top3": 90.0, "page1": 95.0},
+    "fuzzy-on-exact": {"top1": 76.0, "top3": 85.0},
+    "fuzzy-on-exact-all": {"top1": 76.0, "top3": 85.0},
+    "ninekey-chat": {"top1": 65.0, "top3": 78.0},
+}
 
 
 def _bar_one(path, summary, stack, base_stack, prefix=""):
@@ -300,26 +694,105 @@ def _bar_one(path, summary, stack, base_stack, prefix=""):
         )
         return False
     ours, base = summary[stack], summary[base_stack]
+    manifest, by_name = load_manifest()
     checks = []
-    for name in BAR_SETS:
-        for k in ("top1", "top3"):
+
+    for entry in manifest:
+        name = entry["name"]
+        if name not in ours or name not in base:
+            print(f"FAIL {prefix}missing set {name!r} in summary")
+            return False
+        tol = entry["bar_tol"]
+        role = entry["role"]
+        if role == "next":
             checks.append(
                 (
-                    f"{prefix}{name} {k} >= {base_stack} - {BAR_POINTS}",
-                    ours[name][k],
-                    base[name][k] - BAR_POINTS,
+                    f"{prefix}{name} top3 >= {base_stack} - {tol}",
+                    ours[name]["top3"],
+                    base[name]["top3"] - tol,
                     1,
                 )
             )
-    for name in ("next-chat", "next-news"):
-        checks.append(
-            (
-                f"{prefix}{name} top3 >= {base_stack} - {BAR_POINTS}",
-                ours[name]["top3"],
-                base[name]["top3"] - BAR_POINTS,
-                1,
+        elif role == "session":
+            os_m = ours[name]["session_metrics"]
+            bs_m = base[name]["session_metrics"]
+            checks.append(
+                (
+                    f"{prefix}{name} recall_top1 >= {base_stack} - {tol}",
+                    os_m["recall_top1"],
+                    bs_m["recall_top1"] - tol,
+                    1,
+                )
             )
-        )
+            checks.append(
+                (
+                    f"{prefix}{name} antipoison_clean >= {base_stack} - {tol}",
+                    os_m["antipoison_clean"],
+                    bs_m["antipoison_clean"] - tol,
+                    1,
+                )
+            )
+        else:
+            for k in ("top1", "top3"):
+                checks.append(
+                    (
+                        f"{prefix}{name} {k} >= {base_stack} - {tol}",
+                        ours[name][k],
+                        base[name][k] - tol,
+                        1,
+                    )
+                )
+
+    # Frequency-stratified u < -13 tail bars on chat-daily & sent-chat
+    for name in ("chat-daily", "sent-chat"):
+        if (
+            name in ours
+            and name in base
+            and "tail13" in ours[name].get("by_freq", {})
+            and "tail13" in base[name].get("by_freq", {})
+        ):
+            checks.append(
+                (
+                    f"{prefix}{name}[u<-13] top1 >= {base_stack} - 2.0",
+                    ours[name]["by_freq"]["tail13"]["top1"],
+                    base[name]["by_freq"]["tail13"]["top1"] - 2.0,
+                    1,
+                )
+            )
+
+    # Page-1 hygiene relative bars on chat-daily, sent-chat, compounds-in-phrase
+    for name in ("chat-daily", "sent-chat", "compounds-in-phrase"):
+        if name not in ours or name not in base:
+            continue
+        if "hijack_rate" in ours[name] and "hijack_rate" in base[name]:
+            checks.append(
+                (
+                    f"{prefix}{name} hijack_rate <= {base_stack} + 1.0",
+                    ours[name]["hijack_rate"],
+                    round(base[name]["hijack_rate"] + 1.0, 2),
+                    -1,
+                )
+            )
+        if "clone_clutter" in ours[name] and "clone_clutter" in base[name]:
+            checks.append(
+                (
+                    f"{prefix}{name} clone_clutter <= {base_stack} + 1.5",
+                    ours[name]["clone_clutter"],
+                    round(base[name]["clone_clutter"] + 1.5, 2),
+                    -1,
+                )
+            )
+        if "wrong_len" in ours[name] and "wrong_len" in base[name]:
+            checks.append(
+                (
+                    f"{prefix}{name} wrong_len <= {base_stack} + 1.0",
+                    ours[name]["wrong_len"],
+                    round(base[name]["wrong_len"] + 1.0, 2),
+                    -1,
+                )
+            )
+
+    # Latency relative bars
     for k in ("key_ms", "next_ms"):
         checks.append(
             (
@@ -329,62 +802,17 @@ def _bar_one(path, summary, stack, base_stack, prefix=""):
                 -1,
             )
         )
+
     ok = True
     for name, value, limit, sign in checks:
         passed = (value - limit) * sign >= 0
         ok &= passed
         print(f"{'PASS' if passed else 'FAIL'} {name}: {value} (bar {round(limit, 2)})")
-    # The clauses the owner reported (reported.tsv, in sent-chat) come first (#612).
-    sets = Path(__file__).parent / "sets"
-    items = [
-        l.split("\t")
-        for l in (sets / "sent-chat.tsv").read_text(encoding="utf-8").splitlines()
-    ]
-    rows = [
-        l.split("\t")
-        for l in (Path(path).parent / f"{stack}.sent-chat.tsv")
-        .read_text(encoding="utf-8")
-        .splitlines()
-    ]
-    for fields in (
-        l.split("\t")
-        for l in (Path(__file__).parent / "reported.tsv")
-        .read_text(encoding="utf-8")
-        .splitlines()
-        if l.strip()
-    ):
-        context, text = fields[0], fields[1]
-        keys = fields[2] if len(fields) > 2 and fields[2] else None
-        tracked = len(fields) > 3 and fields[3] == "track"
-        row = next(
-            (
-                r
-                for i, r in zip(items, rows)
-                if i[0] == context and i[2] == text and (keys is None or i[1] == keys)
-            ),
-            None,
-        )
-        if row is None:
-            ok = False
-            label = f"{context + ' | ' if context else ''}{keys + ' → ' if keys else ''}{text}"
-            print(f"FAIL {prefix}reported {label} not in sent-chat")
-            continue
-        passed = row[0] == "0"
-        if tracked:
-            status = "PASS" if passed else "INFO"
-            print(
-                f"{status} {prefix}tracked {context + ' | ' if context else ''}{row[1]} → {text} (rank {row[0]}): {row[3]}"
-            )
-        else:
-            ok &= passed
-            print(
-                f"{'PASS' if passed else 'FAIL'} {prefix}reported {context + ' | ' if context else ''}{row[1]} → {text} first: {row[3]}"
-            )
 
-    # Absolute #779/#777/#776 guardrails (independent of ref so regressions cannot hide behind ref).
-    def _load_set_rows(set_name):
-        it_path = sets / f"{set_name}.tsv"
-        r_path = Path(path).parent / f"{stack}.{set_name}.tsv"
+    # Helper to load set + output rows
+    def _load_set_rows(run_name):
+        it_path, _ = resolve_set_path(SETS, run_name, by_name)
+        r_path = Path(path).parent / f"{stack}.{run_name}.tsv"
         if not it_path.exists() or not r_path.exists():
             return None, None
         return (
@@ -400,58 +828,87 @@ def _bar_one(path, summary, stack, base_stack, prefix=""):
             ],
         )
 
+    # Owner-reported regressions (reported.tsv): fuzzy-OFF rows in sent-chat, fuzzy=903 rows in fuzzy-on-chat
+    sc_items, sc_rows = _load_set_rows("sent-chat")
+    fz_items, fz_rows = _load_set_rows("fuzzy-on-chat")
+    for fields in (
+        l.split("\t")
+        for l in (HERE / "reported.tsv").read_text(encoding="utf-8").splitlines()
+        if l.strip()
+    ):
+        context, text = fields[0], fields[1]
+        keys = fields[2] if len(fields) > 2 and fields[2] else None
+        flag = fields[3] if len(fields) > 3 else ""
+        tracked = flag == "track"
+        is_fz = flag.startswith("fuzzy=")
+        target_set = "fuzzy-on-chat" if is_fz else "sent-chat"
+        it_list, r_list = (fz_items, fz_rows) if is_fz else (sc_items, sc_rows)
+        row = (
+            next(
+                (
+                    r
+                    for i, r in zip(it_list, r_list)
+                    if i[0] == context
+                    and i[2] == text
+                    and (keys is None or i[1] == keys)
+                ),
+                None,
+            )
+            if it_list and r_list
+            else None
+        )
+        if row is None:
+            ok = False
+            label = f"{context + ' | ' if context else ''}{keys + ' → ' if keys else ''}{text}"
+            print(f"FAIL {prefix}reported {label} not in {target_set}")
+            continue
+        passed = row[0] == "0"
+        if tracked:
+            status = "PASS" if passed else "INFO"
+            print(
+                f"{status} {prefix}tracked[{target_set}] {context + ' | ' if context else ''}{row[1]} → {text} (rank {row[0]}): {row[3]}"
+            )
+        else:
+            ok &= passed
+            print(
+                f"{'PASS' if passed else 'FAIL'} {prefix}reported[{target_set}] {context + ' | ' if context else ''}{row[1]} → {text} first: {row[3]}"
+            )
+
+    # Absolute exact-protect guard (0 hijacks in top-3; slots 4-5 page-1 leaks reported for visibility)
     ep_items, ep_rows = _load_set_rows("exact-protect")
     if ep_items is not None:
-        hijacks = []
+        hijacks_top3 = []
+        hijacks_slot45 = []
         for it, r in zip(ep_items, ep_rows):
             note = it[3] if len(it) > 3 else ""
             if note.startswith("no_hijack="):
-                top3 = r[3].split("|") if len(r) > 3 else []
+                cands = r[3].split("|") if len(r) > 3 and r[3] else []
+                top3 = cands[:3]
+                slot45 = cands[3:5]
                 for bad in note.split("=", 1)[1].split(","):
                     if bad in top3:
-                        hijacks.append(f"{it[1]}→{bad} (got {r[3]})")
+                        hijacks_top3.append(f"{it[1]}→{bad} (got {r[3]})")
+                    elif bad in slot45:
+                        hijacks_slot45.append(f"{it[1]}→{bad}")
+        ep = ours["exact-protect"]
+        fl = ABSOLUTE_FLOORS["exact-protect"]
         passed = (
-            not hijacks
-            and ours["exact-protect"]["top3"] >= 90.0
-            and ours["exact-protect"]["page1"] >= 95.0
+            not hijacks_top3
+            and ep["top1"] >= fl["top1"]
+            and ep["top3"] >= fl["top3"]
+            and ep["page1"] >= fl["page1"]
         )
         ok &= passed
         detail = (
-            ", ".join(hijacks[:5])
-            if hijacks
-            else f"top3={ours['exact-protect']['top3']} page1={ours['exact-protect']['page1']}"
+            ", ".join(hijacks_top3[:5])
+            if hijacks_top3
+            else f"top1={ep['top1']} top3={ep['top3']} page1={ep['page1']} slot4_5_leaks={len(hijacks_slot45)}"
         )
         print(
-            f"{'PASS' if passed else 'FAIL'} {prefix}exact-protect guard (0 hijacks, top3>=90, page1>=95): {detail}"
+            f"{'PASS' if passed else 'FAIL'} {prefix}exact-protect guard (0 top-3 hijacks, top1>={fl['top1']}, top3>={fl['top3']}, page1>={fl['page1']}): {detail}"
         )
 
-    em_items, em_rows = _load_set_rows("exact-multiword")
-    if em_items is not None:
-        hijacks = []
-        for it, r in zip(em_items, em_rows):
-            note = it[3] if len(it) > 3 else ""
-            if note.startswith("no_hijack="):
-                top3 = r[3].split("|") if len(r) > 3 else []
-                for bad in note.split("=", 1)[1].split(","):
-                    if bad in top3:
-                        hijacks.append(f"{it[1]}→{bad} (got {r[3]})")
-        em = ours["exact-multiword"]
-        passed = (
-            not hijacks
-            and em["top1"] >= 82.0
-            and em["top3"] >= 90.0
-            and em["page1"] >= 90.0
-        )
-        ok &= passed
-        detail = (
-            ", ".join(hijacks[:5])
-            if hijacks
-            else f"top1={em['top1']} top3={em['top3']} page1={em['page1']}"
-        )
-        print(
-            f"{'PASS' if passed else 'FAIL'} {prefix}exact-multiword guard (0 hijacks, top1>=82, top3>=90, page1>=90): {detail}"
-        )
-
+    # Absolute fuzzy-exact hybrid guard
     fe_items, fe_rows = _load_set_rows("fuzzy-exact")
     if fe_items is not None:
         misses = []
@@ -462,7 +919,7 @@ def _bar_one(path, summary, stack, base_stack, prefix=""):
                 misses.append(f"{it[1]}→{it[2]} want #1 got r={rank} ({r[3]})")
             elif note == "exact_top2" and not (0 <= rank < 2):
                 misses.append(f"{it[1]}→{it[2]} want top2 got r={rank} ({r[3]})")
-            elif note == "exact_top3" and not (0 <= rank < 3):
+            elif note in ("exact_top3", "fuzzy_top3") and not (0 <= rank < 3):
                 misses.append(f"{it[1]}→{it[2]} want top3 got r={rank} ({r[3]})")
         passed = not misses
         ok &= passed
@@ -475,14 +932,29 @@ def _bar_one(path, summary, stack, base_stack, prefix=""):
             f"{'PASS' if passed else 'FAIL'} {prefix}fuzzy-exact hybrid guard: {detail}"
         )
 
-    ts_items, _ = _load_set_rows("three-syl")
-    if ts_items is not None:
-        ts = ours["three-syl"]
-        passed = ts["top1"] >= 85.0 and ts["top3"] >= 90.0 and ts["page1"] >= 95.0
+    # Absolute calibrated floors for compounds-in-phrase, three-syl, fuzzy-on-exact, ninekey-chat
+    for set_nm, floors in ABSOLUTE_FLOORS.items():
+        if set_nm == "exact-protect" or set_nm not in ours:
+            continue
+        m = ours[set_nm]
+        passed = all(m[k] >= v for k, v in floors.items())
+        ok &= passed
+        spec = ", ".join(f"{k}>={v}" for k, v in floors.items())
+        got = " ".join(f"{k}={m[k]}" for k in floors)
+        print(f"{'PASS' if passed else 'FAIL'} {prefix}{set_nm} floor ({spec}): {got}")
+
+    # Absolute user-learn session guard
+    if "user-learn" in ours:
+        sm = ours["user-learn"]["session_metrics"]
+        passed = (
+            sm["recall_top1"] >= 90.0
+            and sm["antipoison_clean"] >= 95.0
+            and sm["forget_clean"] >= 95.0
+        )
         ok &= passed
         print(
-            f"{'PASS' if passed else 'FAIL'} {prefix}three-syl guard (top1>=85, top3>=90, page1>=95): "
-            f"top1={ts['top1']} top3={ts['top3']} page1={ts['page1']}"
+            f"{'PASS' if passed else 'FAIL'} {prefix}user-learn guard (recall>=90, antipoison>=95, forget>=95): "
+            f"recall={sm['recall_top1']} antipoison={sm['antipoison_clean']} typo_learn={sm['typo_learn_top1']} forget={sm['forget_clean']}"
         )
 
     return ok

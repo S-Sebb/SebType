@@ -6,9 +6,11 @@
 //   zhbench DICT USER SET OUT [MODEL.gguf] [NAME=VALUE...]
 //
 // SET: lines of context<TAB>keys<TAB>target<TAB>note (make_sets.py). OUT gets a line per item:
-// rank<TAB>keys<TAB>target<TAB>first three candidates joined by |, rank being the target's place in the list
-// (0 first, -1 not in the first 10). OUT.keys gets each key's time in microseconds: the key, the candidates
-// read and, with a model, its work. Its last line is the process's peak RSS in kB.
+// rank<TAB>keys<TAB>target<TAB>first five candidates joined by |<TAB>first five candidate tags joined by |,
+// rank being the target's place in the list (0 first, -1 not in the first 10). Tags combine L (learned),
+// S (sentence), P (partial), W (dict word / whole), or G (legacy model-generated). OUT.keys gets each key's
+// time in microseconds: the key, the candidates read and, with a model, its work. Its last line is the
+// process's peak RSS in kB.
 // NAME=VALUE sets a ranking weight (Options below), tuned on the dev sets (tune.py); dump=1 writes, after each
 // item's last key, every candidate the model scored to OUT.dump: item, base engine's rank (-1: the model's own,
 // even when base has it too, so tune.py can try fewer base candidates), the model's log probability, the text.
@@ -67,6 +69,8 @@ struct Options {
     int touch = 1;                  // phone Gaussian (1, default) vs PC ANSI (0)
     int enginePageSize = 5;         // base pageSize for benchmark parity with baselines
     int fuzzyMask = 0;              // fuzzy pinyin bitmask (sebtype::fuzzy::*, 0 = off)
+    int nineKey = 0;                // 1: Keys::NineKey (T9 / 九宫格) mode
+    int session = 0;                // 1: stateful UserStore session mode (s=<id>;action=commit|commit_top1|verify|forget|learn:...)
     bool generateSet = false;       // true if generate=N was explicitly passed on the command line
 };
 
@@ -179,6 +183,88 @@ std::vector<std::string> texts(const std::vector<sebtype::Candidate> &list) {
     return out;
 }
 
+std::string candTag(const sebtype::Candidate &c) {
+    std::string t;
+    if (c.learned) t.push_back('L');
+    if (c.sentence) t.push_back('S');
+    if (c.partial) t.push_back('P');
+    return t.empty() ? "W" : t;
+}
+
+std::string toNineKeyDigits(std::string_view s) {
+    static constexpr const char *kMap = "22233344455566677778889999";
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) {
+        if (c >= 'a' && c <= 'z') out.push_back(kMap[c - 'a']);
+        else if (c >= 'A' && c <= 'Z') out.push_back(kMap[c - 'A']);
+        else out.push_back(static_cast<char>(c));
+    }
+    return out;
+}
+
+struct SessionNote {
+    std::string sessionId;
+    std::string action = "verify";
+    std::string learnCode;
+};
+
+SessionNote parseSessionNote(std::string_view note) {
+    SessionNote sn;
+    size_t pos = 0;
+    while (pos <= note.size()) {
+        const size_t sep = note.find(';', pos);
+        const std::string_view tok = sep == std::string_view::npos ? note.substr(pos) : note.substr(pos, sep - pos);
+        if (tok.starts_with("s=")) sn.sessionId = std::string(tok.substr(2));
+        else if (tok.starts_with("action=")) {
+            const std::string_view act = tok.substr(7);
+            if (act.starts_with("learn:")) {
+                sn.action = "learn";
+                sn.learnCode = std::string(act.substr(6));
+            } else {
+                sn.action = std::string(act);
+            }
+        }
+        if (sep == std::string_view::npos) break;
+        pos = sep + 1;
+    }
+    return sn;
+}
+
+void commitTarget(sebtype::Engine &engine, const std::string &target) {
+    if (!engine.composing() || target.empty()) {
+        engine.clear();
+        return;
+    }
+    auto cands = engine.candidates(60);
+    for (size_t i = 0; i < cands.size(); ++i) {
+        if (cands[i].text == target) {
+            engine.selectAt(static_cast<int>(i));
+            engine.takeCommit();
+            if (engine.composing()) engine.clear();
+            return;
+        }
+    }
+    std::string rem = target;
+    for (int step = 0; step < 16 && engine.composing() && !rem.empty(); ++step) {
+        cands = engine.candidates(60);
+        int bestIdx = -1;
+        size_t bestLen = 0;
+        for (size_t i = 0; i < cands.size(); ++i) {
+            const auto &t = cands[i].text;
+            if (!t.empty() && t.size() > bestLen && rem.starts_with(t)) {
+                bestIdx = static_cast<int>(i);
+                bestLen = t.size();
+            }
+        }
+        if (bestIdx < 0) break;
+        engine.selectAt(bestIdx);
+        rem.erase(0, bestLen);
+    }
+    engine.takeCommit();
+    if (engine.composing()) engine.clear();
+}
+
 // Rime's candidates with the model's order over the first opt.rerank (and its own candidates among them).
 std::vector<std::string> rerank(zh_lm::Model &model, const Options &opt, const std::string &context,
                                 const std::string &typed, std::vector<std::string> list, Scored *scored = nullptr) {
@@ -257,7 +343,8 @@ int main(int argc, char **argv) {
                                               {"plainTop", &opt.plainTop}, {"scoreCount", &opt.scoreCount},
                                               {"maxGenSyllables", &opt.maxGenSyllables}, {"coreDump", &opt.coreDump},
                                               {"dumpRerank", &opt.dumpRerank}, {"touch", &opt.touch},
-                                              {"enginePageSize", &opt.enginePageSize}, {"fuzzyMask", &opt.fuzzyMask}};
+                                              {"enginePageSize", &opt.enginePageSize}, {"fuzzyMask", &opt.fuzzyMask},
+                                              {"nineKey", &opt.nineKey}, {"session", &opt.session}};
         if (key == "engine") opt.engine = val;
         else if (key == "dict") opt.dict = val;
         else if (floats.count(key)) *floats.at(key) = std::stof(val);
@@ -307,6 +394,7 @@ int main(int argc, char **argv) {
         }
         engine = sebtype::withChineseModel(std::move(engine), zh, nullptr);
     }
+    if (opt.nineKey) engine->setKeys(sebtype::Keys::NineKey, false);
 
     std::ifstream in(argv[3]);
     std::ofstream out(argv[4]), keysOut(std::string(argv[4]) + ".keys");
@@ -318,76 +406,120 @@ int main(int argc, char **argv) {
         prof << "\tdecodes\ttokens\n";
     }
     int item = -1;
+    std::string prevSession;
     std::string line;
     using clock = std::chrono::steady_clock;
     while (std::getline(in, line)) {
         const auto f = split(line, '\t');
         if (f.size() < 3) continue;
         const std::string &context = f[0], &keys = f[1], &target = f[2];
+        const std::string note = f.size() > 3 ? f[3] : std::string();
         item++;
+        SessionNote sn;
+        if (opt.session) {
+            sn = parseSessionNote(note);
+            if (!sn.sessionId.empty() && sn.sessionId != prevSession) {
+                engine->clear();
+                engine->forget();
+                prevSession = sn.sessionId;
+            }
+            if (sn.action == "forget") {
+                engine->clear();
+                engine->forget();
+            } else if (sn.action == "learn") {
+                engine->clear();
+                if (!sn.learnCode.empty()) engine->learn(sn.learnCode, target);
+                if (keys.empty()) {
+                    out << "-1\t" << keys << "\t" << target << "\t\t\n";
+                    continue;
+                }
+            }
+        }
+        const std::string typedKeys = opt.nineKey && !keys.empty() ? toNineKeyDigits(keys) : keys;
         engine->clear();
+        std::vector<sebtype::Candidate> candObjs;
         std::vector<std::string> list;
+        std::vector<std::string> tagList;
         if (core) {
             // As the keyboard: the field's text before the cursor (untimed), then the keys, or for a next
             // word the text's last two characters typed in.
             std::string before = context;
-            if (keys.empty())
+            if (typedKeys.empty())
                 for (int n = 0; n < 2 && !before.empty(); n++) {
                     while ((static_cast<unsigned char>(before.back()) & 0xc0) == 0x80) before.pop_back();
                     before.pop_back();
                 }
             engine->setContext(before, "", false);
             const auto t0 = clock::now();
-            if (keys.empty()) engine->setContext(context, "", false);
+            if (typedKeys.empty()) engine->setContext(context, "", false);
             currentItem = item;
-            for (size_t i = 0; i < keys.size(); i++) {
+            for (size_t i = 0; i < typedKeys.size(); i++) {
                 const auto k0 = clock::now();
                 sebtype::Key k;
-                k.sym = static_cast<unsigned char>(keys[i]);
-                dumpNow = opt.coreDump && (i + 1 == keys.size());
+                k.sym = static_cast<unsigned char>(typedKeys[i]);
+                dumpNow = opt.coreDump && (i + 1 == typedKeys.size());
                 engine->key(k);
                 dumpNow = false;
                 list = texts(engine->candidates(opt.pageSize));
                 keysOut << std::chrono::duration<double, std::micro>(clock::now() - k0).count() << "\n";
             }
-            list = texts(engine->candidates(13));
-            if (keys.empty()) keysOut << std::chrono::duration<double, std::micro>(clock::now() - t0).count() << "\n";
+            candObjs = engine->candidates(13);
+            list = texts(candObjs);
+            for (const auto &c : candObjs) tagList.push_back(candTag(c));
+            if (typedKeys.empty()) keysOut << std::chrono::duration<double, std::micro>(clock::now() - t0).count() << "\n";
         }
         // The keyboard reads the text before the cursor when it changes, before any key: untimed, as in the
         // English harness. A next word is timed from the commit of the text's last two characters.
         if (model && !core) {
             std::string before = context;
-            if (keys.empty())
+            if (typedKeys.empty())
                 for (int n = 0; n < 2 && !before.empty(); n++) {
                     while ((static_cast<unsigned char>(before.back()) & 0xc0) == 0x80) before.pop_back();
                     before.pop_back();
                 }
             model->prime(before);
         }
-        if (keys.empty() && !core) {
+        if (typedKeys.empty() && !core) {
             const auto t0 = clock::now();
-            list = texts(engine->candidates(10));
+            candObjs = engine->candidates(10);
+            list = texts(candObjs);
+            for (const auto &c : candObjs) tagList.push_back(candTag(c));
             if (model)
-                for (const auto &w : model->nextWords(context, 3)) list.push_back(w.text);
+                for (const auto &w : model->nextWords(context, 3)) {
+                    list.push_back(w.text);
+                    tagList.push_back("G");
+                }
             keysOut << std::chrono::duration<double, std::micro>(clock::now() - t0).count() << "\n";
         }
-        for (size_t i = 0; i < keys.size() && !core; i++) {
+        for (size_t i = 0; i < typedKeys.size() && !core; i++) {
             const auto t0 = clock::now();
             sebtype::Key k;
-            k.sym = static_cast<unsigned char>(keys[i]);
+            k.sym = static_cast<unsigned char>(typedKeys[i]);
             engine->key(k);
-            const bool last = i + 1 == keys.size();
-            list = texts(engine->candidates(last ? 10 : std::max(opt.pageSize, model ? opt.rerank : 0)));
+            const bool last = i + 1 == typedKeys.size();
+            candObjs = engine->candidates(last ? 10 : std::max(opt.pageSize, model ? opt.rerank : 0));
+            list = texts(candObjs);
+            std::map<std::string, std::string> baseTag;
+            if (last) {
+                for (const auto &c : candObjs) baseTag.emplace(c.text, candTag(c));
+            }
             const double baseUs = std::chrono::duration<double, std::micro>(clock::now() - t0).count();
             if (model) model->profile = {};
             Scored scored;
-            if (model) list = rerank(*model, opt, context, keys.substr(0, i + 1), list, last && opt.dump ? &scored : nullptr);
+            if (model) list = rerank(*model, opt, context, typedKeys.substr(0, i + 1), list, last && opt.dump ? &scored : nullptr);
+            if (last) {
+                tagList.clear();
+                for (const auto &txt : list) {
+                    auto it = baseTag.find(txt);
+                    tagList.push_back(it != baseTag.end() ? it->second : "G");
+                }
+            }
             for (size_t j = 0; j < scored.rime.size(); j++)
                 dump << item << "\t" << j << "\t" << scored.logProb[j] << "\t" << scored.rime[j] << "\n";
             for (const auto &g : scored.generated) dump << item << "\t-1\t" << g.logProb << "\t" << g.text << "\n";
             if (model && last && opt.dump && opt.fix) {
                 std::vector<std::string> fixes;
-                for (const auto &c : engine->corrections(keys, opt.fix)) {
+                for (const auto &c : engine->corrections(typedKeys, opt.fix)) {
                     const auto cps = c.text;
                     bool hanOnly = !cps.empty();
                     for (size_t b = 0; b < cps.size();) {
@@ -397,7 +529,7 @@ int main(int argc, char **argv) {
                     }
                     if (hanOnly) fixes.push_back(c.text);
                 }
-                const auto lp = model->score(context, keys, fixes);
+                const auto lp = model->score(context, typedKeys, fixes);
                 for (size_t j = 0; j < fixes.size(); j++) dump << item << "\t-2\t" << lp[j] << "\t" << fixes[j] << "\n";
             }
             keysOut << std::chrono::duration<double, std::micro>(clock::now() - t0).count() << "\n";
@@ -410,9 +542,23 @@ int main(int argc, char **argv) {
         int rank = -1;
         for (size_t i = 0; i < list.size() && i < 10 && rank < 0; i++)
             if (list[i] == target) rank = static_cast<int>(i);
-        std::string top;
-        for (size_t i = 0; i < list.size() && i < 3; i++) top += (i ? "|" : "") + list[i];
-        out << rank << "\t" << keys << "\t" << target << "\t" << top << "\n";
+        std::string top, topTags;
+        for (size_t i = 0; i < list.size() && i < 5; i++) {
+            top += (i ? "|" : "") + list[i];
+            topTags += (i ? "|" : "") + (i < tagList.size() ? tagList[i] : std::string("W"));
+        }
+        out << rank << "\t" << keys << "\t" << target << "\t" << top << "\t" << topTags << "\n";
+        if (opt.session) {
+            if (sn.action == "commit") {
+                commitTarget(*engine, target);
+            } else if (sn.action == "commit_top1") {
+                if (!list.empty()) {
+                    engine->selectAt(0);
+                    engine->takeCommit();
+                }
+                if (engine->composing()) engine->clear();
+            }
+        }
     }
     keysOut << "rss_kb " << peakRssKb() << "\n";
     return 0;

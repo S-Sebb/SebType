@@ -22,10 +22,15 @@ N = 10
 def harness(dirs):
     items, tails = [], set()
     for f in sorted(f for d in dirs for f in d.glob("*.tsv")):
-        if "wikinews-articles" in f.name:
+        if "wikinews-articles" in f.name or f.name == "manifest.tsv":
             continue
         for line in f.read_text(encoding="utf-8").splitlines():
-            ctx, _, target = line.split("\t")[:3]
+            if not line.strip() or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) < 3:
+                continue
+            ctx, _, target = parts[:3]
             if len(ctx + target) >= 6:
                 items.append((f.stem, ctx + target))
             if f.stem.removeprefix("dev-").startswith("next-") and len(ctx) >= 4:

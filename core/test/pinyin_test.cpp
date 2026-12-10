@@ -3119,5 +3119,13 @@ TEST(PinyinLatticeTest, SingleCharBackoffDoesNotBeatRealMultiCharCompounds) {
     auto dxrLearned = realLat.decode("suanxiangdaxiaren", &store, 6, false);
     ASSERT_FALSE(dxrLearned.empty());
     EXPECT_EQ(dxrLearned[0].text, "蒜香大虾仁");
+
+    // Retired from variants:ue benchmark (100% deterministic dict alias): verify lue/nue -> lve/nve on real zh.dict.
+    auto zl = realLat.decode("zhanlue", nullptr, 6, false);
+    ASSERT_FALSE(zl.empty());
+    EXPECT_EQ(zl[0].text, "战略");
+    auto nd = realLat.decode("nuedai", nullptr, 6, false);
+    ASSERT_FALSE(nd.empty());
+    EXPECT_EQ(nd[0].text, "虐待");
   }
 }

@@ -38,10 +38,15 @@ def items(run):
     out = []
     for d in (SETS, Path(run) / "dev"):
         for f in sorted(d.glob("*.tsv")):
-            if "wikinews-articles" in f.name:
+            if "wikinews-articles" in f.name or f.name == "manifest.tsv":
                 continue
             for line in f.read_text(encoding="utf-8").splitlines():
-                ctx, _, target = line.split("\t")[:3]
+                if not line.strip() or line.startswith("#"):
+                    continue
+                parts = line.split("\t")
+                if len(parts) < 3:
+                    continue
+                ctx, _, target = parts[:3]
                 out.append(ctx + target)
     return out
 

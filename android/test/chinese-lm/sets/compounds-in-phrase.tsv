@@ -1,0 +1,200 @@
+	suanxiangpaigu	蒜香排骨	food 蒜 香 排骨
+	suanxiangdaxiaren	蒜香大虾仁	food 蒜 香大 虾仁
+	suanxiangjichi	蒜香鸡翅	food 蒜 香 鸡翅
+	maisuanxiangjichi	买蒜香鸡翅	food 买 蒜 香 鸡翅
+	chisuanxiangpaigu	吃蒜香排骨	food 吃 蒜 香 排骨
+	suanxiangxiaolongxia	蒜香小龙虾	food 蒜 香 小龙虾
+	suanxiangqiezi	蒜香茄子	food 蒜 香 茄子
+	suanxiangkaoshenghao	蒜香烤生蚝	food 蒜香 烤生 蚝
+	dianfensuanxiangxia	点份蒜香虾	food 点份 蒜 香 虾
+	zouweihenhao	走位很好	gaming 走位 很 好
+	tazouweihenhao	他走位很好	gaming 他 走位 很 好
+	zouweitaifengsao	走位太风骚	gaming 走位 太 风骚
+	zouweiduojineng	走位躲技能	gaming 走位 躲 技能
+	changanyixia	长按一下	tech 长 按 一下
+	changanfuzhi	长按复制	tech 长 按 复制
+	changanbaocuntupian	长按保存图片	tech 长 按 保存 图片
+	changansanmiaokaiji	长按三秒开机	tech 长 按 三秒 开机
+	qucunkuanjiquqian	去存款机取钱	errands 去 存款 机取 钱
+	zidongcunkuanji	自动存款机	errands 自动 存款 机
+	cunkuanjitunkale	存款机吞卡了	errands 存款 机吞卡 了
+	ranqifeizhangjiale	燃气费涨价了	errands 燃气 费 涨价 了
+	jiaoyixiaranqifei	交一下燃气费	errands 交 一下 燃气 费
+	charanqifeizhangdan	查燃气费账单	errands 查 燃气 费 账单
+	kaolengmianjiadan	烤冷面加蛋	food 烤 冷面 加蛋
+	kaolengmianjiakaochang	烤冷面加烤肠	food 烤 冷面 加烤 肠
+	maifenkaolengmian	买份烤冷面	food 买份 烤 冷面
+	luosifenjiafuzhu	螺蛳粉加腐竹	food 螺蛳 粉加 腐竹
+	chiwanluosifen	吃碗螺蛳粉	food 吃 碗 螺蛳 粉
+	luosifentaichoule	螺蛳粉太臭了	food 螺蛳 粉太臭 了
+	huangmenjimifan	黄焖鸡米饭	food 黄焖 鸡 米饭
+	diangehuangmenji	点个黄焖鸡	food 点个 黄焖 鸡
+	suancaiyuwaimai	酸菜鱼外卖	food 酸菜鱼 外卖
+	chidunsuancaiyu	吃顿酸菜鱼	food 吃顿 酸菜鱼
+	linyutouloushuile	淋浴头漏水了	errands 淋浴 头 漏水 了
+	huangexinlinyutou	换个新淋浴头	errands 换个 新 淋浴 头
+	chongdianbaomeidianle	充电宝没电了	tech 充电 宝没电 了
+	jiegechongdianbao	借个充电宝	tech 借个 充电 宝
+	shuageyibaoka	刷个医保卡	errands 刷个 医保卡
+	yibaokaguahao	医保卡挂号	errands 医保卡 挂号
+	lanyaerjimeidian	蓝牙耳机没电	tech 蓝牙 耳机 没 电
+	lanyaerjilianbushang	蓝牙耳机连不上	tech 蓝牙 耳机 连不上
+	luyouqichongqi	路由器重启	tech 路由器 重启
+	chongqiluyouqi	重启路由器	tech 重启 路由器
+	jixiejianpanhaoyong	机械键盘好用	tech 机械 键盘 好用
+	maibajixiejianpan	买把机械键盘	tech 买 把 机械 键盘
+	kongqizhaguoshipu	空气炸锅食谱	food 空气 炸锅 食谱
+	kongqizhaguokaochi	空气炸锅烤翅	food 空气 炸锅 烤 翅
+	gaotiezhanchukou	高铁站出口	errands 高铁 站 出口
+	qugaotiezhanjieren	去高铁站接人	errands 去 高铁 站 接人
+	waimaiyuandaole	外卖员到了	shop 外卖 员到 了
+	waimaiyuandadianhua	外卖员打电话	shop 外卖 员 打电话
+	kuaidiyuanfangyizhan	快递员放驿站	shop 快递 员放 驿站
+	geikuaidiyuankaimen	给快递员开门	shop 给 快递 员 开门
+	cainiaoyizhanqujian	菜鸟驿站取件	shop 菜鸟 驿站 取件
+	qucainiaoyizhan	去菜鸟驿站	shop 去 菜鸟 驿站
+	pinduoduomaizhijin	拼多多买纸巾	shop 拼 多多 买 纸巾
+	pinduoduobaiyibutie	拼多多百亿补贴	shop 拼 多多 百亿 补贴
+	shoubudaoyanzhengma	收不到验证码	tech 收不到 验证码
+	shuruyanzhengma	输入验证码	tech 输入 验证码
+	tuanzhanfengkuangdiaozhen	团战疯狂掉帧	gaming 团战 疯狂 掉 帧
+	huamianyanzhongdiaozhen	画面严重掉帧	gaming 画面 严重 掉 帧
+	shoujifatangyanzhong	手机发烫严重	tech 手机 发烫 严重
+	wanyouxifatang	玩游戏发烫	tech 玩游戏 发烫
+	dianshitoupingshibai	电视投屏失败	tech 电视 投屏 失败
+	shoujitoupingkanju	手机投屏看剧	tech 手机 投屏 看剧
+	huangenshujuxian	换根数据线	tech 换根 数据线
+	kuaichongshujuxian	快充数据线	tech 快充 数据线
+	xikongtiaolvwang	洗空调滤网	errands 洗 空调 滤网
+	huanjingshuiqilvwang	换净水器滤网	errands 换 净水器 滤网
+	wangaofengduche	晚高峰堵车	errands 晚 高峰 堵车
+	bikaiwangaofeng	避开晚高峰	errands 避开 晚 高峰
+	jipiaogaiqianfei	机票改签费	errands 机票 改签 费
+	shenqingjipiaogaiqian	申请机票改签	errands 申请 机票 改签
+	chekuchongdianzhuang	车库充电桩	errands 车库 充电 桩
+	zhaogechongdianzhuang	找个充电桩	errands 找个 充电 桩
+	jiaoshuidianfei	交水电费	errands 交 水电费
+	shuidianfeizhangjia	水电费涨价	errands 水电费 涨价
+	tuihuoyunfeixian	退货运费险	shop 退 货运费 险
+	maileyunfeixian	买了运费险	shop 买 了 运费 险
+	saomafukuanba	扫码付款吧	shop 扫码 付款 吧
+	shoujisaomadiancan	手机扫码点餐	shop 手机 扫码 点餐
+	yiyuanguahaonan	医院挂号难	errands 医院 挂号 难
+	wangshangtiqianguahao	网上提前挂号	errands 网上 提前 挂号
+	diannaoyoudiankadun	电脑有点卡顿	tech 电脑 有点 卡顿
+	shipinbofangkadun	视频播放卡顿	tech 视频 播放 卡顿
+	dapaiweishangfen	打排位上分	gaming 打 排位 上分
+	shuangpaidapaiwei	双排打排位	gaming 双排 打 排位
+	shuxingjiadiangonglve	属性加点攻略	gaming 属性 加点 攻略
+	jinengjiadiantuijian	技能加点推荐	gaming 技能 加点 推荐
+	qingzhengpipixia	清蒸皮皮虾	food 清蒸 皮皮虾
+	jiaoyanpipixia	椒盐皮皮虾	food 椒盐 皮皮虾
+	maizhidiwangxie	买只帝王蟹	food 买 只 帝王 蟹
+	laibeiyangzhiganlu	来杯杨枝甘露	food 来杯 杨枝 甘露
+	mangguoximilu	芒果西米露	food 芒果 西米露
+	yunimashunaicha	芋泥麻薯奶茶	food 芋泥 麻薯 奶茶
+	shuangbeiyeguobuding	双倍椰果布丁	food 双倍 椰果 布丁
+	xiancaoyuyuandouhua	仙草芋圆豆花	food 仙草 芋圆 豆花
+	hongtangbingfenjialiao	红糖冰粉加料	food 红糖 冰粉 加料
+	bingtanghuluhaochi	冰糖葫芦好吃	food 冰糖葫芦 好吃
+	tangchaolizixiang	糖炒栗子香	food 糖 炒栗子 香
+	laifenshouzhuabing	来份手抓饼	food 来份 手 抓 饼
+	jianbingguozijiala	煎饼果子加辣	food 煎饼果子 加辣
+	maijigeshengjianbao	买几个生煎包	food 买 几个 生煎包
+	wuhanreganmian	武汉热干面	food 武汉 热干面
+	dianfenmalaxiangguo	点份麻辣香锅	food 点份 麻辣 香锅
+	chidunmaoxuewang	吃顿毛血旺	food 吃顿 毛血旺
+	maoxuewangjiayaxue	毛血旺加鸭血	food 毛血旺 加鸭血
+	zhengzongguobaorou	正宗锅包肉	food 正宗 锅包肉
+	laifentiebanshao	来份铁板烧	food 来份 铁板烧
+	jietouzhachuanhaochi	街头炸串好吃	food 街头 炸串 好吃
+	chengdumaocaiwaimai	成都冒菜外卖	food 成都 冒菜 外卖
+	guangdongjidanchangfen	广东鸡蛋肠粉	food 广东 鸡蛋 肠粉
+	mizhichashaofan	蜜汁叉烧饭	food 蜜汁 叉烧饭
+	zaochaxiajiaohuang	早茶虾饺皇	food 早茶 虾饺 皇
+	nuomishaomaizhenxiang	糯米烧麦真香	food 糯米 烧麦 真香
+	xianroujiamo	西安肉夹馍	food 西安 肉夹馍
+	henanhulatang	河南胡辣汤	food 河南 胡辣汤
+	shichuanyangrouchuan	十串羊肉串	food 十串 羊肉串
+	suanrongkaoqiezi	蒜蓉烤茄子	food 蒜蓉 烤 茄子
+	xizhihuajiafen	锡纸花甲粉	food 锡纸 花甲 粉
+	suanrongkaoshenghao	蒜蓉烤生蚝	food 蒜蓉 烤生 蚝
+	tankaodashanbei	炭烤大扇贝	food 炭烤 大 扇贝
+	bingshengyenatie	冰生椰拿铁	food 冰生 椰拿铁
+	remochanatie	热抹茶拿铁	food 热抹 茶 拿 铁
+	yuanweitilamisu	原味提拉米苏	food 原味 提拉 米苏
+	naiyoupaofuhaochi	奶油泡芙好吃	food 奶油 泡 芙 好吃
+	pushidantachulu	葡式蛋挞出炉	food 葡式 蛋挞 出炉
+	cuishutiaozhanfanqie	脆薯条蘸番茄	food 脆 薯条 蘸 番茄
+	huoguofeiniujuan	火锅肥牛卷	food 火锅 肥牛 卷
+	weilahongyouguodi	微辣红油锅底	food 微辣 红油 锅底
+	daxiarenchaodan	大虾仁炒蛋	food 大 虾仁 炒蛋
+	qingdouchaoxiaren	青豆炒虾仁	food 青豆 炒 虾仁
+	kelejichixiang	可乐鸡翅香	food 可乐 鸡翅 香
+	kaoaoerliangjichi	烤奥尔良鸡翅	food 烤 奥尔良 鸡翅
+	hongshaoxiaopaigu	红烧小排骨	food 红烧 小 排骨
+	tangcupaigufan	糖醋排骨饭	food 糖醋排骨 饭
+	qingzhengluyuxian	清蒸鲈鱼鲜	food 清蒸 鲈鱼 鲜
+	malaxiaolongxia	麻辣小龙虾	food 麻辣 小龙虾
+	suanrongxiaolongxia	蒜蓉小龙虾	food 蒜蓉 小龙虾
+	xianglaxiaolongxia	香辣小龙虾	food 香辣 小龙虾
+	hongshaodapaimian	红烧大排面	food 红烧 大 排面
+	shaxianbanmianbianrou	沙县拌面扁肉	food 沙县 拌面 扁肉
+	chichaoshanniurouguo	吃潮汕牛肉锅	food 吃 潮汕 牛肉 锅
+	xianqiediaolongfeiniu	鲜切吊龙肥牛	food 鲜切 吊龙 肥牛
+	cuimaoduhehuanghou	脆毛肚和黄喉	food 脆 毛肚 和 黄喉
+	huoguojiafenxiahua	火锅加份虾滑	food 火锅 加份 虾 滑
+	zhaxianglingjuanxitang	炸响铃卷吸汤	food 炸 响铃 卷 吸汤
+	kaowuhuaroushengcai	烤五花肉生菜	food 烤 五花肉 生菜
+	baojiangzhishiniangao	爆浆芝士年糕	food 爆浆 芝士 年糕
+	hongtangcibasucui	红糖糍粑酥脆	food 红糖 糍粑 酥脆
+	xianzhaxiaosurou	现炸小酥肉	food 现炸 小 酥 肉
+	guangshiganchaoniuhe	广式干炒牛河	food 广式 干 炒 牛河
+	xianxiayuntunmian	鲜虾云吞面	food 鲜虾 云吞面
+	pidanshourouzhou	皮蛋瘦肉粥	food 皮蛋 瘦肉粥
+	shuangpinaijiahongdou	双皮奶加红豆	food 双皮奶 加 红豆
+	jiangzhuangnainuanwei	姜撞奶暖胃	food 姜撞奶 暖 胃
+	bingheitangzhenzhunai	冰黑糖珍珠奶	food 冰 黑糖 珍珠 奶
+	haiyanzhishinaigai	海盐芝士奶盖	food 海盐 芝士 奶盖
+	duorouputaoqubing	多肉葡萄去冰	food 多肉 葡萄 去 冰
+	shoudaningmengcha	手打柠檬茶	food 手打 柠檬茶
+	yashixiangdongningcha	鸭屎香冻柠茶	food 鸭 屎 香冻 柠茶
+	molinailvshaobing	茉莉奶绿少冰	food 茉莉 奶绿少 冰
+	xiandanhuangrouzong	咸蛋黄肉粽	food 咸蛋 黄肉 粽
+	xianrouxiaolongbao	鲜肉小笼包	food 鲜肉 小笼包
+	dianfenjingweizhajiangmian	点份京味炸酱面	food 点份 京味 炸酱面
+	shanxidaoxiaomian	山西刀削面	food 山西 刀削面
+	sichuandandanmian	四川担担面	food 四川 担担面
+	guoqiaomixianjiarou	过桥米线加肉	food 过桥米线 加肉
+	chongqingwanzamian	重庆豌杂面	food 重庆 豌 杂面
+	ganguoniuwaxiang	干锅牛蛙香	food 干锅 牛蛙 香
+	ganguofeichangla	干锅肥肠辣	food 干锅 肥肠 辣
+	fanqiedunniunan	番茄炖牛腩	food 番茄 炖 牛腩
+	galijipaifan	咖喱鸡排饭	food 咖喱鸡 排饭
+	jiaoyanyansuji	椒盐盐酥鸡	food 椒盐 盐 酥 鸡
+	hupifengzhuaruannuo	虎皮凤爪软糯	food 虎皮 凤爪 软 糯
+	paojiaofengzhuagoula	泡椒凤爪够辣	food 泡椒 凤爪 够 辣
+	rousongxiaobeihaochi	肉松小贝好吃	food 肉松 小贝 好吃
+	haiyanjianshuibao	海盐碱水包	food 海盐 碱水 包
+	liulianqiancengdangao	榴莲千层蛋糕	food 榴莲 千层 蛋糕
+晚上吃点啥？	dianfensuanxiangpaigu	点份蒜香排骨	food 点份 蒜 香 排骨
+帮我挑个菜	laipansuanxiangdaxiaren	来盘蒜香大虾仁	food 来盘 蒜 香大 虾仁
+游戏打得咋样？	zouweiduodazhao	走位躲大招	gaming 走位 躲大招
+图片怎么存？	changanbaocundaoxiangce	长按保存到相册	tech 长 按 保存 到 相册
+银行怎么取钱？	qucunkuanjicaozuo	去存款机操作	errands 去 存款 机 操作
+月底交啥费？	baranqifeijiaole	把燃气费交了	errands 把 燃气 费交 了
+浴室哪里坏了？	linyutouchushuixiao	淋浴头出水小	errands 淋浴 头 出水 小
+买啥早饭好？	laigeshouzhuabingjiadan	来个手抓饼加蛋	food 来个 手 抓 饼 加蛋
+夜宵吃啥呀？	dianfenkaolengmianba	点份烤冷面吧	food 点份 烤 冷面 吧
+快递放哪了？	zaicainiaoyizhanne	在菜鸟驿站呢	shop 在 菜鸟 驿站 呢
+电脑怎么回事？	qiechuangkouyoudiankadun	切窗口有点卡顿	tech 切 窗口 有点 卡顿
+电视怎么连？	yongshoujitoupingjiuxing	用手机投屏就行	tech 用 手机 投屏 就 行
+耳机怎么没声？	lanyaerjimeidianle	蓝牙耳机没电了	tech 蓝牙 耳机 没电 了
+去医院带啥？	daishenfenzhengyibaoka	带身份证医保卡	errands 带 身份证 医保卡
+怎么那么堵？	ganshangwangaofengle	赶上晚高峰了	errands 赶上 晚 高峰 了
+航班改了吗？	gangbanwanjipiaogaiqian	刚办完机票改签	errands 刚 办完 机票 改签
+空调不凉了	gaixikongtiaolvwangle	该洗空调滤网了	errands 该 洗 空调 滤网 了
+网断了咋办？	baluyouqichongqixia	把路由器重启下	tech 把 路由器 重启 下
+登录要啥？	shushoujiyanzhengma	输手机验证码	tech 输 手机 验证码
+键盘响不响？	qingzhoujixiejianpanxiang	青轴机械键盘响	tech 青轴 机械 键盘 响
+排骨怎么做？	yongkongqizhaguokao	用空气炸锅烤	food 用 空气 炸锅 烤

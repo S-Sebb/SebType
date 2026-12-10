@@ -536,21 +536,23 @@ def verify_parity(
             cands = simulate_core(it, p)
             sim_top = "|".join(cands[:3])
             sim_top1 = cands[0] if cands else ""
-            act_top1 = it.actual_top.split("|")[0] if it.actual_top else ""
+            act_cands = it.actual_top.split("|") if it.actual_top else []
+            act_top1 = act_cands[0] if act_cands else ""
+            act_top3 = "|".join(act_cands[:3])
             sim_rank = target_rank(cands, it.target)
             if sim_top1 == act_top1:
                 top1_ok += 1
-            if sim_top == it.actual_top:
+            if sim_top == act_top3:
                 top3_ok += 1
             if sim_rank == it.actual_rank:
                 rank_ok += 1
             if (
                 sim_top1 != act_top1
-                or sim_top != it.actual_top
+                or sim_top != act_top3
                 or sim_rank != it.actual_rank
             ):
                 mismatches.append(
-                    (name, it.item, sim_top, it.actual_top, sim_rank, it.actual_rank)
+                    (name, it.item, sim_top, act_top3, sim_rank, it.actual_rank)
                 )
     return total, top1_ok, top3_ok, rank_ok, mismatches
 
