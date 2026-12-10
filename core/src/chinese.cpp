@@ -116,6 +116,8 @@ constexpr float kEditNegGapCondFloor = -4.0f;
 constexpr float kEditWeakPlainGain = 3.5f;
 constexpr float kTwoEditCondGap = 0.5f;
 constexpr float kEditExactPlainPerChar = -6.6f;
+constexpr float kRealWordGenPlainMargin = 3.5f;
+constexpr float kRealWordGenPlainPerChar = -5.6f;
 // The first kPlain by that score are then re-ordered with part of their log probability as plain text after
 // the context (zh_lm plain()) added, so that a text that fits the letters only by a wrong first character
 // (剪个深 for jiangeshen) loses there (#502): 0.5 of it for Rime's candidates and 0.55 for the model's own,
@@ -1089,6 +1091,7 @@ class Chinese final : public Engine {
     // heavily dominated runner-up sentences come after Rime's prefixes (#769).
     if (model)
       for (auto &it : *model) {
+        if (it.rime >= 0 && size_t(it.rime) < rime.size()) it.candidate.learned = rime[it.rime].learned;
         if (it.deferred && !(it.rime == 0 && !rime.empty() && rime[0].learned)) {
           if (it.rime >= 0) deferredRime.push_back(it.rime);
           deferred.push_back(std::move(it));
@@ -1698,10 +1701,8 @@ class Chinese final : public Engine {
         fixExtraPlain = true;
       }
     }
-    if (checkClones) {
-      for (size_t j = headCount; j < activeCount; j++) {
-        if (!isRealWord[order[j]]) queuePlain(order[j]);
-      }
+    for (size_t j = headCount; j < activeCount; j++) {
+      if (checkClones || isRealWord[order[j]]) queuePlain(order[j]);
     }
     const std::vector<float> plain = best.empty() ? std::vector<float>{} : model.plain(context, best);
     std::vector<bool> hasPlain(items.size(), false);
@@ -1732,30 +1733,48 @@ class Chinese final : public Engine {
 
     std::stable_sort(order.begin(), order.begin() + static_cast<std::ptrdiff_t>(headCount), better);
     // For 3+ syllable tail candidates already plain()-scored by checkClones, order the tail by combined
-    // cond + plain score too (leaving top kPlain untouched), except when unvouched LM beam clones crowded all
-    // Rime candidates out of top kPlain: let the best plain-scored Rime tail candidate compete on the same
-    // combined scale so real compound phrases (e.g. 港式叉烧包, 焦糖布丁蛋挞, 微辣麻辣香锅) aren't locked out.
-    if (checkClones && activeCount > headCount) {
-      std::stable_sort(order.begin() + static_cast<std::ptrdiff_t>(headCount),
-                       order.begin() + static_cast<std::ptrdiff_t>(activeCount),
-                       [&](size_t a, size_t b) { return combinedScore(a) > combinedScore(b); });
-      const bool headHasRime = std::any_of(
-          order.begin(), order.begin() + static_cast<std::ptrdiff_t>(headCount),
-          [&](size_t idx) { return items[idx].rime >= 0; });
-      if (!headHasRime) {
-        for (size_t pos = headCount; pos < activeCount; ++pos) {
-          const size_t rIdx = order[pos];
-          if (items[rIdx].rime >= 0 && hasPlain[rIdx]) {
-            const float comb = combinedScore(rIdx);
-            if (comb > score[order[headCount - 1]]) {
-              score[rIdx] = comb;
-              appliedPlain[rIdx] = true;
-              order.erase(order.begin() + static_cast<std::ptrdiff_t>(pos));
-              size_t ins = 0;
-              while (ins < headCount && score[order[ins]] >= score[rIdx]) ins++;
-              order.insert(order.begin() + static_cast<std::ptrdiff_t>(ins), rIdx);
+    // cond + plain score too (leaving top kPlain untouched). Never let unvouched LM beam generations crowd
+    // real full-span dictionary words (isRealWord) or all Rime candidates out of head competition: let any
+    // plain-scored tail isRealWord (and the best Rime tail candidate when head has none) compete on the same
+    // combinedScore scale.
+    if (activeCount > headCount) {
+      if (checkClones) {
+        std::stable_sort(order.begin() + static_cast<std::ptrdiff_t>(headCount),
+                         order.begin() + static_cast<std::ptrdiff_t>(activeCount),
+                         [&](size_t a, size_t b) { return combinedScore(a) > combinedScore(b); });
+      }
+      for (size_t pos = headCount; pos < activeCount; ++pos) {
+        const size_t rIdx = order[pos];
+        if (!isRealWord[rIdx] || !hasPlain[rIdx]) continue;
+        const float comb = combinedScore(rIdx);
+        if (comb > score[order[headCount - 1]]) {
+          score[rIdx] = comb;
+          appliedPlain[rIdx] = true;
+          order.erase(order.begin() + static_cast<std::ptrdiff_t>(pos));
+          size_t ins = 0;
+          while (ins < headCount && score[order[ins]] >= score[rIdx]) ins++;
+          order.insert(order.begin() + static_cast<std::ptrdiff_t>(ins), rIdx);
+        }
+      }
+      if (checkClones) {
+        const bool headHasRime = std::any_of(
+            order.begin(), order.begin() + static_cast<std::ptrdiff_t>(headCount),
+            [&](size_t idx) { return items[idx].rime >= 0; });
+        if (!headHasRime) {
+          for (size_t pos = headCount; pos < activeCount; ++pos) {
+            const size_t rIdx = order[pos];
+            if (items[rIdx].rime >= 0 && hasPlain[rIdx]) {
+              const float comb = combinedScore(rIdx);
+              if (comb > score[order[headCount - 1]]) {
+                score[rIdx] = comb;
+                appliedPlain[rIdx] = true;
+                order.erase(order.begin() + static_cast<std::ptrdiff_t>(pos));
+                size_t ins = 0;
+                while (ins < headCount && score[order[ins]] >= score[rIdx]) ins++;
+                order.insert(order.begin() + static_cast<std::ptrdiff_t>(ins), rIdx);
+              }
+              break;
             }
-            break;
           }
         }
       }
@@ -1778,11 +1797,70 @@ class Chinese final : public Engine {
             items[fIdx].pageEnd = true;
           } else {
             order.erase(pos);
+            if (cleanCount > 0) --cleanCount;
           }
         }
       } else if (order[0] != fIdx && score[fIdx] < topScore - kFixFloor) {
         auto pos = std::ranges::find(order, fIdx);
-        if (pos != order.end()) order.erase(pos);
+        if (pos != order.end()) {
+          order.erase(pos);
+          if (cleanCount > 0) --cleanCount;
+        }
+      }
+    }
+
+    // On 3+ full-syllable inputs where an exact full-span real dictionary word exists (e.g. 诗情画意, 杨枝甘露,
+    // 干个杯), prevent unvouched 0-edit LM beam generations (rime < 0, !isFixItem) from hijacking the real word
+    // when the small LM gives frequent-char gibberish higher cond (e.g. 养质甘露, 湿情华意, 是清华以/一, 干戈贝)
+    // unless plain() clearly shows the generation is a genuinely fluent multi-word phrase.
+    if (allFullSyls && !job.nineKey && job.hasWholeWord && job.syllables.size() >= 3 && cleanCount > 0 &&
+        !order.empty()) {
+      const size_t nClean = std::min(cleanCount, order.size());
+      size_t bestRealIdx = items.size();
+      float bestRealComb = -std::numeric_limits<float>::infinity();
+      float bestRealPlain = -std::numeric_limits<float>::infinity();
+      for (size_t pos = 0; pos < nClean; ++pos) {
+        const size_t idx = order[pos];
+        if (isRealWord[idx] && !items[idx].misread && itemMatch[idx].edits == 0 && itemMatch[idx].cutShort == 0 &&
+            itemMatch[idx].enabledFuzzy == 0 && itemMatch[idx].disabledFuzzy == 0) {
+          const float comb = combinedScore(idx);
+          if (bestRealIdx == items.size() || comb > bestRealComb) {
+            bestRealIdx = idx;
+            bestRealComb = comb;
+          }
+          if (hasPlain[idx]) bestRealPlain = std::max(bestRealPlain, plainScore[idx]);
+        }
+      }
+      if (bestRealIdx < items.size() && hasPlain[bestRealIdx]) {
+        bool adjusted = false;
+        for (size_t pos = 0; pos < nClean; ++pos) {
+          const size_t idx = order[pos];
+          if (items[idx].rime >= 0 || isFixItem[idx] || items[idx].misread) continue;
+          if (itemMatch[idx].edits != 0 || itemMatch[idx].cutShort != 0 || itemMatch[idx].disabledFuzzy != 0) continue;
+          const float chars = static_cast<float>(std::max<size_t>(codePoints(items[idx].simplified).size(), 1));
+          const bool clearlyFluent =
+              hasPlain[idx] && std::isfinite(bestRealPlain) &&
+              (plainScore[idx] - bestRealPlain >= kRealWordGenPlainMargin) &&
+              (plainScore[idx] / chars >= kRealWordGenPlainPerChar);
+          if (!clearlyFluent && combinedScore(idx) >= bestRealComb) {
+            if (!appliedPlain[idx] && hasPlain[idx]) {
+              score[idx] = combinedScore(idx);
+              appliedPlain[idx] = true;
+            }
+            score[idx] = bestRealComb - 0.01f * static_cast<float>(pos + 1);
+            adjusted = true;
+          }
+        }
+        if (adjusted) {
+          for (size_t pos = 0; pos < nClean; ++pos) {
+            const size_t idx = order[pos];
+            if (!appliedPlain[idx] && hasPlain[idx]) {
+              score[idx] = combinedScore(idx);
+              appliedPlain[idx] = true;
+            }
+          }
+          std::stable_sort(order.begin(), order.begin() + static_cast<std::ptrdiff_t>(nClean), better);
+        }
       }
     }
 

@@ -3901,7 +3901,11 @@ TEST(ChinesePinyinModelTest, MultiWordFuzzyOffAndCompoundProtection) {
     EXPECT_EQ(query("", "pinduoduokanjia").at(0), "拼多多砍价");
     EXPECT_EQ(query("", "zhejiachangfenjiangzhihenjue").at(0), "这家肠粉酱汁很绝");
     EXPECT_EQ(query("", "yangzhiganlu").at(0), "杨枝甘露");
+    EXPECT_EQ(query("我想买一杯", "yangzhiganlu").at(0), "杨枝甘露");
     EXPECT_EQ(query("", "bingzhenyangzhiganlu").at(0), "冰镇杨枝甘露");
+    EXPECT_EQ(query("", "shiqinghuayi").at(0), "诗情画意");
+    EXPECT_EQ(query("最后还有夕阳下我们一群人在游乐园被发现带走的一个比较", "shiqinghuayi").at(0), "诗情画意");
+    EXPECT_EQ(query("这里风景很美很", "shiqinghuayi").at(0), "诗情画意");
     auto notOnPage1 = [&](const std::vector<std::string> &l, const std::string &w) {
       const int r = rankOf(l, w);
       return r < 0 || r >= s.pageSize;
@@ -3980,6 +3984,29 @@ TEST(ChinesePinyinModelTest, MultiWordFuzzyOffAndCompoundProtection) {
     EXPECT_EQ(query("", "9422652").at(0), "医保卡");
     EXPECT_EQ(query("我们今天去北京", "58968").at(0), "旅游");
     eng->setKeys(Keys::Letters, false);
+
+    // Multi-segment commit through Chinese engine learns individual 2+ char selected spans (e.g. 诗情画意).
+    eng->applySettings(s, true);
+    eng->clear();
+    eng->setContext("", "", false);
+    for (char c : std::string("shiqinghuayidechangjing")) eng->key({static_cast<uint32_t>(c), 0, false});
+    const auto sqPre = eng->candidates(30);
+    const int sqIdx = static_cast<int>(
+        std::ranges::find(sqPre, "诗情画意", &Candidate::text) - sqPre.begin());
+    ASSERT_LT(sqIdx, static_cast<int>(sqPre.size()));
+    eng->selectAt(sqIdx);
+    EXPECT_TRUE(eng->composing());
+    while (eng->composing()) {
+      ASSERT_FALSE(eng->candidates(6).empty());
+      eng->selectAt(0);
+    }
+    EXPECT_TRUE(eng->takeCommit().starts_with("诗情画意"));
+    eng->setContext("", "", false);
+    for (char c : std::string("shiqinghuayi")) eng->key({static_cast<uint32_t>(c), 0, false});
+    const auto sqRecalled = eng->candidates(4);
+    ASSERT_FALSE(sqRecalled.empty());
+    EXPECT_EQ(sqRecalled[0].text, "诗情画意");
+    EXPECT_TRUE(sqRecalled[0].learned);
 
     eng.reset();
     std::error_code ec;
