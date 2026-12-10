@@ -4,10 +4,10 @@
 use crate::{patch, write_file};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
 };
-use yaml_rust2::{Yaml, YamlLoader};
 
 const SCHEMA_PATCH: &str = "rime_ice.custom.yaml";
 pub const PHRASES: &str = "custom_phrase.txt";
@@ -333,30 +333,577 @@ pub fn bridge_snapshots(bridge_dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum YamlValue {
+    Null,
+    Str(String),
+    Other,
+}
+
+/// Parses a YAML single-quoted scalar starting at the opening `'`.
+/// Returns `(decoded, rest_after_closing_quote)`.
+fn parse_yaml_single_quoted(s: &str) -> Result<(String, &str), String> {
+    let mut chars = s.strip_prefix('\'').ok_or("expected single quote")?.char_indices();
+    let mut out = String::new();
+    while let Some((i, ch)) = chars.next() {
+        if ch == '\'' {
+            let rest = &s[1 + i + 1..];
+            if rest.starts_with('\'') {
+                out.push('\'');
+                chars.next();
+            } else {
+                return Ok((out, rest));
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    Err("unterminated single-quoted string".into())
+}
+
+/// Parses a YAML double-quoted scalar starting at the opening `"`.
+/// Returns `(decoded, rest_after_closing_quote)`.
+fn parse_yaml_double_quoted(s: &str) -> Result<(String, &str), String> {
+    let inner = s.strip_prefix('"').ok_or("expected double quote")?;
+    let mut chars = inner.char_indices();
+    let mut out = String::new();
+    while let Some((i, ch)) = chars.next() {
+        match ch {
+            '"' => return Ok((out, &inner[i + 1..])),
+            '\\' => {
+                let Some((_, esc)) = chars.next() else {
+                    return Err("unterminated escape in double-quoted string".into());
+                };
+                match esc {
+                    '\\' => out.push('\\'),
+                    '"' => out.push('"'),
+                    '/' => out.push('/'),
+                    '0' => out.push('\0'),
+                    'a' => out.push('\x07'),
+                    'b' => out.push('\x08'),
+                    't' | '\t' => out.push('\t'),
+                    'n' => out.push('\n'),
+                    'v' => out.push('\x0b'),
+                    'f' => out.push('\x0c'),
+                    'r' => out.push('\r'),
+                    'e' => out.push('\x1b'),
+                    ' ' => out.push(' '),
+                    'N' => out.push('\u{0085}'),
+                    '_' => out.push('\u{00a0}'),
+                    'L' => out.push('\u{2028}'),
+                    'P' => out.push('\u{2029}'),
+                    'x' | 'u' | 'U' => {
+                        let digits = match esc {
+                            'x' => 2,
+                            'u' => 4,
+                            _ => 8,
+                        };
+                        let mut hex = String::with_capacity(digits);
+                        for _ in 0..digits {
+                            let Some((_, h)) = chars.next() else {
+                                return Err("short unicode escape".into());
+                            };
+                            hex.push(h);
+                        }
+                        let code = u32::from_str_radix(&hex, 16)
+                            .map_err(|_| "invalid hex escape".to_string())?;
+                        let decoded =
+                            char::from_u32(code).ok_or_else(|| "invalid unicode scalar".to_string())?;
+                        out.push(decoded);
+                    }
+                    other => return Err(format!("unknown escape \\{other}")),
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    Err("unterminated double-quoted string".into())
+}
+
+fn trailing_comment_or_empty(rest: &str) -> bool {
+    let trimmed = rest.trim_start_matches([' ', '\t']);
+    trimmed.is_empty() || trimmed.starts_with('#')
+}
+
+/// Strips a YAML inline comment (`#` preceded by space/tab) from a plain scalar and trims edges.
+fn strip_plain_comment(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] == b'#' && (i == 0 || bytes[i - 1] == b' ' || bytes[i - 1] == b'\t') {
+            return s[..i].trim_end_matches([' ', '\t']);
+        }
+    }
+    s.trim_end_matches([' ', '\t'])
+}
+
+/// Validates that a single-line flow collection (`[...]` or `{...}`) is syntactically balanced.
+fn validate_flow(s: &str) -> Result<(), String> {
+    let mut stack = Vec::new();
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' => {
+                let (_, rest) = parse_yaml_single_quoted(&s[i..])?;
+                i = s.len() - rest.len();
+                continue;
+            }
+            b'"' => {
+                let (_, rest) = parse_yaml_double_quoted(&s[i..])?;
+                i = s.len() - rest.len();
+                continue;
+            }
+            b'[' => stack.push(b']'),
+            b'{' => stack.push(b'}'),
+            b']' | b'}' => {
+                if stack.pop() != Some(bytes[i]) {
+                    return Err("mismatched flow delimiter".into());
+                }
+                if stack.is_empty() {
+                    if !trailing_comment_or_empty(&s[i + 1..]) {
+                        return Err("trailing tokens after flow value".into());
+                    }
+                    return Ok(());
+                }
+            }
+            b'#' if i == 0 || bytes[i - 1] == b' ' || bytes[i - 1] == b'\t' => break,
+            _ => {}
+        }
+        i += 1;
+    }
+    if stack.is_empty() {
+        Ok(())
+    } else {
+        Err("unterminated flow collection".into())
+    }
+}
+
+/// Classifies an untagged YAML 1.2 Core Schema plain scalar.
+fn classify_plain_scalar(s: &str) -> YamlValue {
+    if matches!(s, "" | "~" | "null" | "Null" | "NULL") {
+        return YamlValue::Null;
+    }
+    if matches!(s, "true" | "True" | "TRUE" | "false" | "False" | "FALSE") {
+        return YamlValue::Other;
+    }
+    // YAML 1.2 integers: decimal, hex (0x...), octal (0o...)
+    let unsigned = s.strip_prefix(['+', '-']).unwrap_or(s);
+    if !unsigned.is_empty() && unsigned.bytes().all(|b| b.is_ascii_digit()) {
+        return YamlValue::Other;
+    }
+    if let Some(hex) = s.strip_prefix("0x") {
+        if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return YamlValue::Other;
+        }
+    }
+    if let Some(oct) = s.strip_prefix("0o") {
+        if !oct.is_empty() && oct.bytes().all(|b| matches!(b, b'0'..=b'7')) {
+            return YamlValue::Other;
+        }
+    }
+    // YAML 1.2 floats (.inf, .nan, decimal/exponent floats)
+    if matches!(
+        unsigned,
+        ".inf" | ".Inf" | ".INF" | ".nan" | ".NaN" | ".NAN"
+    ) {
+        return YamlValue::Other;
+    }
+    if unsigned.contains(['.', 'e', 'E']) && s.parse::<f64>().is_ok() {
+        return YamlValue::Other;
+    }
+    YamlValue::Str(s.to_string())
+}
+
+fn is_doc_marker(line: &str, marker: &str) -> bool {
+    line.strip_prefix(marker)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
+}
+
+/// Parses a YAML block scalar (`|` or `>`, with optional chomp `-`/`+` and indent `1`..=`9`).
+fn parse_yaml_block_scalar(header: &str, lines: &[&str], idx: &mut usize) -> Result<String, String> {
+    #[derive(Clone, Copy)]
+    enum Chomp {
+        Clip,
+        Strip,
+        Keep,
+    }
+    let folded = header.starts_with('>');
+    let rest = &header[1..];
+    let indicator_end = rest
+        .find(|c: char| c == ' ' || c == '\t')
+        .unwrap_or(rest.len());
+    let indicators = &rest[..indicator_end];
+    if !trailing_comment_or_empty(&rest[indicator_end..]) {
+        return Err("invalid block scalar header".into());
+    }
+    let mut chomp = None;
+    let mut explicit_indent = None;
+    for ch in indicators.chars() {
+        match ch {
+            '-' if chomp.is_none() => chomp = Some(Chomp::Strip),
+            '+' if chomp.is_none() => chomp = Some(Chomp::Keep),
+            '1'..='9' if explicit_indent.is_none() => explicit_indent = Some((ch as u8 - b'0') as usize),
+            _ => return Err("invalid block scalar indicator".into()),
+        }
+    }
+    let chomp = chomp.unwrap_or(Chomp::Clip);
+
+    let mut raw_lines: Vec<&str> = Vec::new();
+    let mut detected_indent = explicit_indent;
+    while *idx < lines.len() {
+        let line = lines[*idx];
+        let spaces = line.bytes().take_while(|&b| b == b' ').count();
+        let all_spaces = spaces == line.len();
+        if all_spaces {
+            raw_lines.push(line);
+            *idx += 1;
+            continue;
+        }
+        let indent = match detected_indent {
+            Some(n) => n,
+            None => {
+                if spaces == 0 {
+                    break;
+                }
+                detected_indent = Some(spaces);
+                spaces
+            }
+        };
+        if spaces < indent {
+            break;
+        }
+        raw_lines.push(line);
+        *idx += 1;
+    }
+
+    let indent = detected_indent.unwrap_or(0);
+    let stripped: Vec<&str> = raw_lines
+        .into_iter()
+        .map(|l| {
+            let spaces = l.bytes().take_while(|&b| b == b' ').count();
+            if spaces == l.len() {
+                if spaces > indent { &l[indent..] } else { "" }
+            } else {
+                &l[indent..]
+            }
+        })
+        .collect();
+
+    let Some(last_non_empty) = stripped.iter().rposition(|l| !l.is_empty()) else {
+        return Ok(match chomp {
+            Chomp::Keep => "\n".repeat(stripped.len()),
+            Chomp::Strip | Chomp::Clip => String::new(),
+        });
+    };
+    let trailing_empty = stripped.len() - 1 - last_non_empty;
+    let content = &stripped[..=last_non_empty];
+
+    let mut out = String::new();
+    if !folded {
+        for (i, line) in content.iter().enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            out.push_str(line);
+        }
+    } else {
+        let mut i = 0;
+        while i < content.len() {
+            let line = content[i];
+            if line.is_empty() {
+                let mut blanks = 0;
+                while i + blanks < content.len() && content[i + blanks].is_empty() {
+                    blanks += 1;
+                }
+                let prev_more = i > 0 && content[i - 1].starts_with([' ', '\t']);
+                let next_more = content
+                    .get(i + blanks)
+                    .is_some_and(|l| l.starts_with([' ', '\t']));
+                let newlines = if i == 0 || prev_more || next_more {
+                    blanks + usize::from(i > 0)
+                } else {
+                    blanks
+                };
+                for _ in 0..newlines {
+                    out.push('\n');
+                }
+                i += blanks;
+                continue;
+            }
+            if i > 0 && !content[i - 1].is_empty() {
+                let prev_more = content[i - 1].starts_with([' ', '\t']);
+                let cur_more = line.starts_with([' ', '\t']);
+                out.push(if prev_more || cur_more { '\n' } else { ' ' });
+            }
+            out.push_str(line);
+            i += 1;
+        }
+    }
+
+    match chomp {
+        Chomp::Strip => {}
+        Chomp::Clip => out.push('\n'),
+        Chomp::Keep => {
+            out.push('\n');
+            for _ in 0..trailing_empty {
+                out.push('\n');
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Parses a top-level YAML mapping (as used by Rime's `installation.yaml`, #396).
+/// Rejects multiple documents, duplicate keys, non-mapping root nodes, and malformed scalars.
+fn parse_installation_yaml(text: &str) -> Result<HashMap<String, YamlValue>, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let lines: Vec<&str> = text.lines().map(|l| l.trim_end_matches('\r')).collect();
+    let mut map = HashMap::new();
+    let mut anchors: HashMap<String, YamlValue> = HashMap::new();
+    let mut seen_doc_start = false;
+    let mut seen_content = false;
+    let mut seen_null_root = false;
+    let mut seen_doc_end = false;
+    let mut idx = 0;
+
+    while idx < lines.len() {
+        let raw = lines[idx];
+        idx += 1;
+        let trimmed = raw.trim_matches([' ', '\t']);
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if seen_doc_end {
+            return Err("not one YAML mapping".into());
+        }
+        if !seen_doc_start && !seen_content && raw.starts_with('%') {
+            continue;
+        }
+        if is_doc_marker(raw, "---") {
+            if seen_doc_start || seen_content {
+                return Err("not one YAML mapping".into());
+            }
+            seen_doc_start = true;
+            let rest = raw[3..].trim_start_matches([' ', '\t']);
+            if !rest.is_empty() && !rest.starts_with('#') {
+                if matches!(strip_plain_comment(rest), "~" | "null" | "Null" | "NULL" | "{}") {
+                    seen_null_root = true;
+                    seen_content = true;
+                } else {
+                    return Err("not one YAML mapping".into());
+                }
+            }
+            continue;
+        }
+        if is_doc_marker(raw, "...") {
+            seen_doc_end = true;
+            continue;
+        }
+        if seen_null_root {
+            return Err("not one YAML mapping".into());
+        }
+        if raw.starts_with([' ', '\t']) {
+            return Err("unexpected indentation".into());
+        }
+        if raw == "-" || raw.starts_with("- ") || raw.starts_with("-\t") || raw.starts_with('[') {
+            return Err("not one YAML mapping".into());
+        }
+        if !seen_content
+            && matches!(strip_plain_comment(raw), "~" | "null" | "Null" | "NULL" | "{}")
+        {
+            seen_null_root = true;
+            seen_content = true;
+            continue;
+        }
+
+        // Parse top-level key and ':' separator.
+        let (key, after_colon) = if raw.starts_with('\'') {
+            let (k, rest) = parse_yaml_single_quoted(raw)?;
+            let rest = rest.trim_start_matches([' ', '\t']);
+            let after = rest
+                .strip_prefix(':')
+                .filter(|r| r.is_empty() || r.starts_with([' ', '\t']))
+                .ok_or_else(|| "not one YAML mapping".to_string())?;
+            (k, after)
+        } else if raw.starts_with('"') {
+            let (k, rest) = parse_yaml_double_quoted(raw)?;
+            let rest = rest.trim_start_matches([' ', '\t']);
+            let after = rest
+                .strip_prefix(':')
+                .filter(|r| r.is_empty() || r.starts_with([' ', '\t']))
+                .ok_or_else(|| "not one YAML mapping".to_string())?;
+            (k, after)
+        } else {
+            let bytes = raw.as_bytes();
+            let colon = (0..bytes.len())
+                .find(|&i| {
+                    bytes[i] == b':'
+                        && (i + 1 == bytes.len()
+                            || bytes[i + 1] == b' '
+                            || bytes[i + 1] == b'\t')
+                })
+                .ok_or_else(|| "not one YAML mapping".to_string())?;
+            let k = raw[..colon].trim_end_matches([' ', '\t']);
+            if k.is_empty() || k.contains(['[', ']', '{', '}']) {
+                return Err("not one YAML mapping".into());
+            }
+            (k.to_string(), &raw[colon + 1..])
+        };
+
+        if map.contains_key(&key) {
+            return Err(format!("duplicate key {key:?}"));
+        }
+        seen_content = true;
+
+        let mut val = after_colon.trim_start_matches([' ', '\t']);
+        // Optional YAML node properties (`!tag` and/or `&anchor`, in either order).
+        let mut tag: Option<&str> = None;
+        let mut anchor: Option<&str> = None;
+        loop {
+            if val.starts_with('!') && tag.is_none() {
+                let end = val
+                    .find(|c: char| c == ' ' || c == '\t')
+                    .unwrap_or(val.len());
+                tag = Some(&val[..end]);
+                val = val[end..].trim_start_matches([' ', '\t']);
+            } else if let Some(rest) = val.strip_prefix('&') {
+                if anchor.is_some() {
+                    return Err("duplicate anchor on node".into());
+                }
+                let end = rest
+                    .find(|c: char| c == ' ' || c == '\t')
+                    .unwrap_or(rest.len());
+                let name = &rest[..end];
+                if name.is_empty() || name.contains(['[', ']', '{', '}', ',']) {
+                    return Err("invalid anchor name".into());
+                }
+                anchor = Some(name);
+                val = rest[end..].trim_start_matches([' ', '\t']);
+            } else {
+                break;
+            }
+        }
+        let tag_str = matches!(tag, Some("!!str" | "!<tag:yaml.org,2002:str>"));
+        let tag_null = matches!(tag, Some("!!null" | "!<tag:yaml.org,2002:null>"));
+        let tag_other = tag.is_some() && !tag_str && !tag_null;
+
+        let parsed = if let Some(rest) = val.strip_prefix('*') {
+            if tag.is_some() || anchor.is_some() {
+                return Err("alias node cannot carry tag or anchor properties".into());
+            }
+            let end = rest
+                .find(|c: char| c == ' ' || c == '\t')
+                .unwrap_or(rest.len());
+            let name = &rest[..end];
+            if name.is_empty()
+                || name.contains(['[', ']', '{', '}', ','])
+                || !trailing_comment_or_empty(&rest[end..])
+            {
+                return Err("invalid alias syntax".into());
+            }
+            anchors
+                .get(name)
+                .cloned()
+                .ok_or_else(|| format!("unknown alias *{name}"))?
+        } else if val.starts_with(['|', '>']) {
+            let block = parse_yaml_block_scalar(val, &lines, &mut idx)?;
+            if tag_other {
+                YamlValue::Other
+            } else if tag_null {
+                YamlValue::Null
+            } else {
+                YamlValue::Str(block)
+            }
+        } else if val.is_empty() || val.starts_with('#') {
+            // Check for indented nested block under this key (ignored unless referenced as string).
+            let mut has_nested = false;
+            while idx < lines.len() {
+                let next = lines[idx];
+                let next_trimmed = next.trim_matches([' ', '\t']);
+                if next_trimmed.is_empty() || next_trimmed.starts_with('#') {
+                    idx += 1;
+                } else if next.starts_with([' ', '\t']) {
+                    has_nested = true;
+                    idx += 1;
+                } else {
+                    break;
+                }
+            }
+            if has_nested || tag_other {
+                YamlValue::Other
+            } else if tag_str {
+                YamlValue::Str(String::new())
+            } else {
+                YamlValue::Null
+            }
+        } else if val.starts_with('\'') {
+            let (s, rest) = parse_yaml_single_quoted(val)?;
+            if !trailing_comment_or_empty(rest) {
+                return Err("trailing characters after single-quoted string".into());
+            }
+            if tag_other {
+                YamlValue::Other
+            } else if tag_null {
+                YamlValue::Null
+            } else {
+                YamlValue::Str(s)
+            }
+        } else if val.starts_with('"') {
+            let (s, rest) = parse_yaml_double_quoted(val)?;
+            if !trailing_comment_or_empty(rest) {
+                return Err("trailing characters after double-quoted string".into());
+            }
+            if tag_other {
+                YamlValue::Other
+            } else if tag_null {
+                YamlValue::Null
+            } else {
+                YamlValue::Str(s)
+            }
+        } else if val.starts_with(['[', '{']) {
+            validate_flow(val)?;
+            YamlValue::Other
+        } else {
+            let plain = strip_plain_comment(val);
+            if tag_str {
+                YamlValue::Str(plain.to_string())
+            } else if tag_null {
+                YamlValue::Null
+            } else if tag_other {
+                YamlValue::Other
+            } else {
+                classify_plain_scalar(plain)
+            }
+        };
+
+        if let Some(name) = anchor {
+            anchors.insert(name.to_string(), parsed.clone());
+        }
+        map.insert(key, parsed);
+    }
+
+    Ok(map)
+}
+
 /// installation.yaml's top-level entries; none when there is no file yet (before Rime's first start). An
 /// error when it isn't one YAML mapping (a key twice too): what Rime makes of that isn't guessed.
-fn installation(dir: &Path) -> io::Result<yaml_rust2::yaml::Hash> {
+fn installation(dir: &Path) -> io::Result<HashMap<String, YamlValue>> {
     let file = dir.join("installation.yaml");
     let text = match fs::read_to_string(&file) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(HashMap::new()),
         r => r?,
     };
-    let bad = |why: String| io::Error::other(format!("{}: {why}", file.display()));
-    let mut docs = YamlLoader::load_from_str(&text).map_err(|e| bad(e.to_string()))?;
-    match (docs.pop(), docs.is_empty()) {
-        (None | Some(Yaml::Null), true) => Ok(Default::default()),
-        (Some(Yaml::Hash(h)), true) => Ok(h),
-        _ => Err(bad("not one YAML mapping".into())),
-    }
+    parse_installation_yaml(&text)
+        .map_err(|why| io::Error::other(format!("{}: {why}", file.display())))
 }
 
 /// Rime's sync folder: installation.yaml's sync_dir, else `<dir>/sync` (Rime's deployment_tasks.cc). Only
 /// a missing or null sync_dir is the default and only a text a path: anything else (a tag that doesn't fit,
 /// a number, a list) is refused, and a relative path too, which Rime takes from its working directory.
 pub fn sync_folder(dir: &Path) -> io::Result<PathBuf> {
-    let sync = match installation(dir)?.get(&Yaml::String("sync_dir".into())) {
-        None | Some(Yaml::Null) => return Ok(dir.join("sync")),
-        Some(Yaml::String(v)) => PathBuf::from(v),
+    let sync = match installation(dir)?.get("sync_dir") {
+        None | Some(YamlValue::Null) => return Ok(dir.join("sync")),
+        Some(YamlValue::Str(v)) => PathBuf::from(v),
         Some(other) => {
             return Err(io::Error::other(format!(
                 "installation.yaml's sync_dir {other:?} isn't a path"
@@ -373,12 +920,10 @@ pub fn sync_folder(dir: &Path) -> io::Result<PathBuf> {
 
 /// The `installation_id` stored in `<dir>/installation.yaml`, if present.
 pub fn installation_id(dir: &Path) -> Option<String> {
-    installation(dir)
-        .ok()?
-        .get(&Yaml::String("installation_id".into()))?
-        .as_str()
-        .filter(|v| !v.is_empty())
-        .map(str::to_string)
+    match installation(dir).ok()?.get("installation_id")? {
+        YamlValue::Str(v) if !v.is_empty() => Some(v.clone()),
+        _ => None,
+    }
 }
 
 /// Ensures `<dir>/installation.yaml` exists with a valid `installation_id` (preserving one from
@@ -1104,6 +1649,72 @@ mod tests {
             fs::write(d.join("installation.yaml"), &yaml).unwrap();
             assert_eq!(sync_folder(&d).ok(), want, "{yaml}");
         }
+
+        // Real-world installation.yaml features: BOM, CRLF, leading/trailing markers, comments,
+        // single-quote escaping, unicode escapes, and unrelated nested keys.
+        let realistic = format!(
+            "\u{feff}---\r\n# Rime installation\r\ndistribution_code_name: Weasel\r\n\
+             distribution_name: \"\\u5c0f\\u72fc\\u6beb\" # comment\r\n\
+             installation_id: 'sebtype-pc-1' # device id\r\n\
+             extra:\r\n  nested: 1\r\n\
+             sync_dir: '{path}'  # keep #rime inside quotes\r\n...\r\n"
+        );
+        fs::write(d.join("installation.yaml"), &realistic).unwrap();
+        assert_eq!(installation_id(&d).as_deref(), Some("sebtype-pc-1"));
+        assert_eq!(sync_folder(&d).unwrap(), home);
+        assert_eq!(
+            parse_installation_yaml("a: 'it''s here'\n").unwrap().get("a"),
+            Some(&YamlValue::Str("it's here".into()))
+        );
+        assert!(parse_installation_yaml("a: 'unterminated\n").is_err());
+        assert!(parse_installation_yaml("a: \"unterminated\n").is_err());
+        assert!(parse_installation_yaml("---\na: 1\n...\nb: 2\n").is_err());
+
+        // Block scalars (literal/folded, chomping/indent indicators) under both sync_dir and unrelated keys.
+        let with_blocks = format!(
+            "notes: |\n  first line\n  second line\n\
+             folded: >2-\n  hello\n  world\n\
+             sync_dir: |-\n  {path}\n\
+             installation_id: >-\n  block-pc\n"
+        );
+        fs::write(d.join("installation.yaml"), &with_blocks).unwrap();
+        assert_eq!(sync_folder(&d).unwrap(), home);
+        assert_eq!(installation_id(&d).as_deref(), Some("block-pc"));
+        let parsed_blocks = parse_installation_yaml(&with_blocks).unwrap();
+        assert_eq!(
+            parsed_blocks.get("notes"),
+            Some(&YamlValue::Str("first line\nsecond line\n".into()))
+        );
+        assert_eq!(
+            parsed_blocks.get("folded"),
+            Some(&YamlValue::Str("hello world".into()))
+        );
+        assert_eq!(
+            parse_installation_yaml("k: |+\n  hi\n\n\n").unwrap().get("k"),
+            Some(&YamlValue::Str("hi\n\n\n".into()))
+        );
+        assert_eq!(
+            parse_installation_yaml("k: >-\n  a\n  b\n\n  c\n")
+                .unwrap()
+                .get("k"),
+            Some(&YamlValue::Str("a b\nc".into()))
+        );
+
+        // Anchors (&anchor) and aliases (*alias), including combined with explicit tags.
+        let with_anchors = format!(
+            "installation_id: &id desktop\n\
+             alias_id: *id\n\
+             base_dir: &sd !!str '{path}'\n\
+             sync_dir: *sd\n"
+        );
+        fs::write(d.join("installation.yaml"), &with_anchors).unwrap();
+        assert_eq!(installation_id(&d).as_deref(), Some("desktop"));
+        assert_eq!(sync_folder(&d).unwrap(), home);
+        assert_eq!(
+            parse_installation_yaml(&with_anchors).unwrap().get("alias_id"),
+            Some(&YamlValue::Str("desktop".into()))
+        );
+        assert!(parse_installation_yaml("sync_dir: *unknown\n").is_err());
 
         // bridge_snapshots finds .userdb.txt snapshots and excludes zh_my_words.userdb.txt.
         fs::create_dir_all(d.join("sync/phone")).unwrap();

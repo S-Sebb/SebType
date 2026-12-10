@@ -12,12 +12,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rfd = "0.15"
 sys-locale = "0.3"
-# The time of the last sync, in this PC's time zone.
+# The time of the last sync, in this PC's time zone (already linked by Slint's i-slint-core).
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-# installation.yaml, read as Rime (yaml-cpp) reads it (#396).
-yaml-rust2 = "0.13"
-# An update's files, checked against the release's SHA-256 (#422).
-sha2 = "0.10"
 
 [dev-dependencies]
 # The wizard's widgets in a unit test, headless (#631); the same release as slint.
@@ -31,14 +27,11 @@ update-test = []
 # widgets in a window need (#631).
 ui-test = []
 
-# The sync password (#180): Secret Service on Linux (libdbus built in, so no dbus-devel is needed),
-# Credential Manager on Windows.
+# Linux desktop notifications (#422) and Secret Service sync password (#180) over the pure-Rust
+# zbus 5 crate already linked by Slint's winit backend.
 [target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "3.6", features = ["sync-secret-service", "crypto-rust", "vendored"] }
-# The update's notification (#422), on the libdbus keyring builds in.
-dbus = "0.9"
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 [target.'cfg(windows)'.dependencies]
-keyring = { version = "3.6", features = ["windows-native"] }
 # Windows also has Slint's software renderer, for where there is no OpenGL 2: a Remote Desktop session, a VM
 # without a GPU (#471). Linux has Mesa's, and the RPM's LTO build runs out of memory with both.
 slint = { version = "1.18", default-features = false, features = ["renderer-software"] }
