@@ -14,7 +14,6 @@ The Android app and its build: SebType's own code, under the Apache License 2.0 
 - native/NOTICE.md and native/src/main/assets/licenses/ list the third-party native libraries native/ builds.
 - gradlew, gradlew.bat and gradle/wrapper/: Gradle's wrapper, Apache-2.0.
 - test/english/sets/: the English harness's test sets keep their sources' licences (test/english/sets/LICENSE).
-  The pristine AOSP LatinIME it builds (Apache-2.0) is fetched at build time, not kept here.
 
 app/src/main/java/org/futo/inputmethod/latin/LatinIME.kt is SebType's own class: only its name is kept from
 the FUTO-based app SebType's keyboard replaced (#262), so that an update from it keeps SebType chosen.

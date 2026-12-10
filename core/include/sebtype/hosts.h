@@ -113,15 +113,15 @@ struct JapaneseModelPaths {
 std::unique_ptr<Engine> withJapaneseModel(std::unique_ptr<Engine> base, const JapaneseModelPaths &paths,
                                           std::function<void()> ready);
 
-// English on the phone (#244): pristine AOSP LatinIME's decoder (engines/latinime) finds the words near the
-// letters typed, SebType's model (engines/sebtype-lm) ranks them, decides what a space corrects and predicts the
-// next words. The PCs keep plain English (their factories return no English engine).
+// English on the phone (#244, #789): SebType's own zero-external-dependency C++20 decoder finds the words
+// near the letters typed, SebType's model (engines/sebtype-lm) ranks them, decides what a space corrects and
+// predicts the next words. The PCs keep plain English (their factories return no English engine).
 struct EnglishPaths {
   // The main dictionary (data/en-dict/en_US.dict), a region of a file (length 0: all of it).
   std::string dictionary;
   int64_t dictionaryOffset = 0, dictionaryLength = 0;
   std::string model;    // SebType's model (engines/sebtype-lm/english.gguf); loaded on the first letter typed
-  std::string userDir;  // learned words: AOSP's user-history dictionary in userDir/en_history
+  std::string userDir;  // learned words: userDir/en_history.tsv (migrates legacy ver4 history once)
   std::chrono::milliseconds rankDelay{0};  // tests: each ranking takes this much longer, as on a slow phone
 };
 // READY runs on the engine's worker thread when the model has ranked the word being typed or found next words

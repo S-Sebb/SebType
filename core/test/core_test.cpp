@@ -809,7 +809,7 @@ struct EnglishTest : testing::Test {
 };
 
 TEST_F(EnglishTest, SpaceCorrectsTyposAndKeepsWords) {
-  // Without the model (before it has loaded), AOSP's own rule decides.
+  // Without the model (before it has loaded), the decoder's own rule decides.
   start("");
   type("teh ");
   EXPECT_EQ(en->takeCommit(), "the ");
@@ -1566,7 +1566,7 @@ TEST_F(EnglishTest, PunctuationAfterAPickJoinsTheWord) {  // #39
   EXPECT_EQ(en->takeCommit(), ".");
 }
 
-// #280: Backspace right after a correction puts back what was typed, as today's app (AOSP's revertCommit):
+// #280: Backspace right after a correction puts back what was typed:
 // after a space the word is open again, never corrected, and the space comes back before the next word.
 TEST_F(EnglishTest, BackspaceRightAfterACorrectionPutsBackWhatWasTyped) {
   start("");

@@ -39,11 +39,16 @@ tasks.register('copyLicences', Sync) {
     }
     from('../../LICENSE-SebType') { rename { 'SebType-LICENSE.txt' } }
     from('../../NOTICE') { rename { 'SebType-NOTICE.txt' } }
-    // AOSP's notice without its copyright line: the plain Apache License 2.0, for the other Apache-2.0 parts
-    from('../../engines/latinime/NOTICE') {
+    // Plain Apache License 2.0 text (without SebType's preamble/appendix), for the other Apache-2.0 parts
+    from('../../LICENSE-SebType') {
         rename { 'Apache-2.0.txt' }
-        def started = false
-        filter { line -> started = started || line.trim() == 'Apache License'; started ? line : null }
+        def inBody = false
+        filter { line ->
+            if (line.trim() == 'Apache License') inBody = true
+            if (!inBody) return null
+            if (line.trim() == 'END OF TERMS AND CONDITIONS') inBody = false
+            line
+        }
     }
     // Standard MIT permission notice without an individual copyright line, for MIT data sources (jieba, pypinyin, THUOCL)
     from('../native/src/main/assets/licenses/Llama.cpp-LICENSE.txt') {

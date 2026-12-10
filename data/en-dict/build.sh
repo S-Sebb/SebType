@@ -10,7 +10,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-# AOSP LatinIME's en_US word list (Apache-2.0), at the commit engines/latinime comes from. Gitiles serves
+# AOSP LatinIME's en_US word list (Apache-2.0) at a pinned commit. Gitiles serves
 # it base64-encoded.
 AOSP_LIST_URL='https://android.googlesource.com/platform/packages/inputmethods/LatinIME/+/127336e9f29d69607eab55982324b210279ae8c5/dictionaries/en_US_wordlist.combined.gz?format=TEXT'
 AOSP_LIST_SHA256=0f78dd455b532be169a23f233227b811fabced4b5bd7fc9c40cc05839793bcbd

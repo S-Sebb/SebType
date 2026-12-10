@@ -11,7 +11,7 @@ endif()
 option(SEBTYPE_PINYIN "Build SebType's own 中文 Pinyin engine (zero external deps)" ${_SEBTYPE_PINYIN_DEFAULT})
 option(SEBTYPE_WUBI "Build SebType's own 中文 Wubi 86 engine (zero external deps)" ${_SEBTYPE_PINYIN_DEFAULT})
 option(SEBTYPE_JAPANESE "Build SebType's own 日本語 engine (zero external deps)" ${_SEBTYPE_PINYIN_DEFAULT})
-option(SEBTYPE_ENGLISH "Build English (AOSP's decoder and SebType's model, engines/latinime and engines/sebtype-lm)" OFF)
+option(SEBTYPE_ENGLISH "Build SebType's own English engine (zero external decoder deps + engines/sebtype-lm)" OFF)
 option(SEBTYPE_CHINESE_MODEL "Build SebType's Chinese model around PinyinEngine (engines/sebtype-lm)" OFF)
 option(SEBTYPE_JAPANESE_MODEL "Build SebType's Japanese model around KanaKanjiEngine (engines/sebtype-lm)" OFF)
 
@@ -55,22 +55,10 @@ if(SEBTYPE_ENGLISH OR SEBTYPE_CHINESE_MODEL OR SEBTYPE_JAPANESE_MODEL)
   endif()
 endif()
 
-# English: AOSP LatinIME's decoder, untouched (Apache-2.0), called without Java, and SebType's model.
-# jni.h, for the decoder's types: the NDK's on Android, a JDK's (JAVA_HOME) elsewhere.
+# English: SebType's own zero-external-dependency C++20 decoder (en_dict, en_store, en_decoder) and SebType's model.
 if(SEBTYPE_ENGLISH)
-  file(GLOB_RECURSE LATINIME_SRC ${ENGINES}/latinime/src/*.cpp)
-  add_library(latinime STATIC ${LATINIME_SRC})
-  target_include_directories(latinime PUBLIC ${ENGINES}/latinime/src)
-  set_target_properties(latinime PROPERTIES CXX_STANDARD 17)
-  target_compile_options(latinime PRIVATE -w)
-  if(NOT ANDROID)
-    find_path(JNI_H jni.h PATHS ENV JAVA_HOME PATH_SUFFIXES include REQUIRED NO_DEFAULT_PATH)
-    target_include_directories(latinime PUBLIC ${JNI_H} ${JNI_H}/linux)
-  endif()
-  add_library(sebtype-english STATIC src/english.cpp)
-  target_link_libraries(sebtype-english PUBLIC sebtype-logic PRIVATE latinime sebtype_lm)
-  # llama.cpp's Unicode tables (src/unicode.h), linked already, for Java's letters in english.cpp
-  target_include_directories(sebtype-english PRIVATE $<TARGET_PROPERTY:llama,SOURCE_DIR>)
+  add_library(sebtype-english STATIC src/en_dict.cpp src/en_store.cpp src/en_decoder.cpp src/english.cpp)
+  target_link_libraries(sebtype-english PUBLIC sebtype-logic PRIVATE sebtype_lm)
 endif()
 
 # 中文's model around PinyinEngine (src/chinese.cpp, #264); 简 ⇄ 繁 conversion uses PinyinEngine's

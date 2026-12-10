@@ -2,7 +2,6 @@
 .externalNativeBuild/
 .gradle/
 .idea/
-LatinIME.iml
 build/
 local.properties
 .cxx

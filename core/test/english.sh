@@ -29,7 +29,6 @@ if [[ ! -f $gtest/install/lib/cmake/GTest/GTestConfig.cmake ]]; then
   ninja -C "$gtest/build" install
 fi
 
-export JAVA_HOME=${JAVA_HOME:-$JDK21}  # for jni.h
 build=core/build/english
 cmake -S core -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSEBTYPE_ENGLISH=ON \
   -DLLAMA_DIR="$(engines/sebtype-lm/fetch-llama.sh)" -DCMAKE_PREFIX_PATH="$gtest/install"

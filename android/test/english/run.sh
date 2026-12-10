@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# The English quality harness (#231, stage 0 of docs/plans/android-own-keyboard.md): runs pristine AOSP's
-# decoder, SebType's model on it, and the keyboard's English (core/src/english.cpp, #244) on the test sets in
-# sets/, twice, checks that the two runs agree and that the keyboard's English
-# passes the plan's quality bar (§2) against today.json, the FUTO-based app's English (FUTO's decoder and
-# transformer) as this harness measured it on 2026-11-17, before that app was removed (#262).
+# The English quality harness (#231, #789): runs SebType's English engine (core/src/english.cpp, native C++20
+# decoder + SebType's model) on the test sets in sets/, twice, checks that the two runs agree and that the
+# keyboard's English passes the quality bar against today.json (frozen 2026-11-17 baseline + #556 floors).
 #
 #   android/test/english/run.sh
 #

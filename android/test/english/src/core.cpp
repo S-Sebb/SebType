@@ -1,5 +1,5 @@
-// The new keyboard's English (#244): core/src/english.cpp, AOSP's decoder on the rebuilt dictionary with
-// SebType's model, driven as the keyboard drives it: the text before the word, then one key at a time.
+// The new keyboard's English (#244, #789): core/src/english.cpp, SebType's native decoder on the rebuilt
+// dictionary with SebType's model, driven as the keyboard drives it: the text before the word, then one key at a time.
 #include <algorithm>
 #include <condition_variable>
 #include <fstream>

@@ -10,7 +10,7 @@ import java.util.concurrent.CountDownLatch
 /**
  * The phone's way into SebType's core (core/ in the repository, the PCs' engine code): one process-wide
  * Core with 中文 (SebType's PinyinEngine + Chinese model), 日本語 (SebType's KanaKanjiEngine + Japanese model)
- * and English (AOSP's decoder and SebType's model), in libsebtype.so (sebtype_jni.cpp). Calls are synchronous
+ * and English (SebType's decoder and model), in libsebtype.so (sebtype_jni.cpp). Calls are synchronous
  * and take one lock, so the keyboard and the background setup can both call it.
  *
  * The keyboard calls it only through [post] (#241): a 中 or 日 key takes 10–60 ms in the engines, more

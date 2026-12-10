@@ -1,7 +1,7 @@
-// SebType's native library for the phone (#191, #564, #565): libsebtype.so, core/ (the PCs' engine code) with
-// SebType's own zero-GPL Chinese Pinyin engine (sebtype-pinyin) and Japanese KanaKanji engine (sebtype-japanese),
-// Chinese, Japanese & English models on llama.cpp (engines/sebtype-lm), English (AOSP's decoder in
-// engines/latinime), and the JNI glue NativeCore.kt calls.
+// SebType's native library for the phone (#191, #564, #565, #789): libsebtype.so, core/ (the PCs' engine code)
+// with SebType's own zero-GPL Chinese Pinyin engine (sebtype-pinyin), Japanese KanaKanji engine (sebtype-japanese),
+// and English decoder (sebtype-english), plus Chinese, Japanese & English models on llama.cpp (engines/sebtype-lm),
+// and the JNI glue NativeCore.kt calls.
 plugins {
     id 'com.android.library'
     id 'org.jetbrains.kotlin.android'
@@ -73,8 +73,7 @@ android {
 
 tasks.register('copyNativeLicences', Sync) {
     from('src/main/assets/licenses') {
-        include 'AOSP-LatinIME-LICENSE.txt',
-            'Llama.cpp-LICENSE.txt',
+        include 'Llama.cpp-LICENSE.txt',
             'Llamafile-sgemm-LICENSE.txt',
             'YaRN-LICENSE.txt'
     }

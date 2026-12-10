@@ -57,5 +57,23 @@
    "word_ms_p50": 48.28,
    "word_ms_p95": 138.29
   }
+ },
+ "floor": {
+  "apostrophes": {
+   "capitalised": 0,
+   "fixed": 36.5
+  },
+  "capitals": {
+   "fixed": 41.2
+  },
+  "contractions": {
+   "capitalised": 0,
+   "fixed": 70.0
+  },
+  "homographs": {
+   "capitalised": 0,
+   "kept fixed": 68.4,
+   "restored fixed": 41.7
+  }
  }
 }
