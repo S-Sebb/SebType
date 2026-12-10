@@ -109,8 +109,12 @@ pub fn refresh_schedule() -> io::Result<Sync> {
     change_schedule(&dir(), |_| {}, platform::schedule)
 }
 
-fn keyring() -> keyring::Result<keyring::Entry> {
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+fn get_password() -> io::Result<String> {
+    platform::get_sync_password(KEYRING_SERVICE, KEYRING_USER)
+}
+
+fn set_password(password: &str) -> io::Result<()> {
+    platform::set_sync_password(KEYRING_SERVICE, KEYRING_USER, password)
 }
 
 /// "host", "host:port/path" or "https://…" as an https URL without a trailing slash, as the phone takes
@@ -141,9 +145,7 @@ pub fn normalize_server(text: &str) -> Option<String> {
 
 /// Saves a login. A first one turns sync on; a changed one keeps sync as it was (as the phone).
 pub fn save_login(server: String, user: String, password: &str) -> Result<Sync, String> {
-    keyring()
-        .and_then(|k| k.set_password(password))
-        .map_err(|e| e.to_string())?;
+    set_password(password).map_err(|e| e.to_string())?;
     let login = |s: &mut Sync| {
         let first = s.user.is_empty();
         (s.server, s.user, s.status) = (server, user, Status::NotYet);
@@ -204,7 +206,7 @@ pub fn check_saved() -> Option<Check> {
     if s.user.is_empty() {
         return None;
     }
-    Some(match keyring().and_then(|k| k.get_password()) {
+    Some(match get_password() {
         Ok(password) => check(&s.server, &s.user, &password),
         Err(_) => Check::LoginFailed,
     })
@@ -212,9 +214,7 @@ pub fn check_saved() -> Option<Check> {
 
 /// Runs sebtype_sync.py with the login: its output, or how it failed.
 fn client(s: &Sync, args: &[&std::ffi::OsStr]) -> Result<String, Failed> {
-    let password = keyring()
-        .and_then(|k| k.get_password())
-        .map_err(|_| Failed::Login)?;
+    let password = get_password().map_err(|_| Failed::Login)?;
     run_client(&s.server, &s.user, &password, args).map_err(|code| match code {
         Some(3) => Failed::Login,
         _ => Failed::Offline,
@@ -693,7 +693,7 @@ mod tests {
             "pulumoci\t普噜莫词\t名詞\t\t1000\n",
         );
 
-        keyring().unwrap().set_password(&password).unwrap();
+        set_password(&password).unwrap();
         let on = Sync {
             enabled: true,
             server: server.clone(),
@@ -728,12 +728,9 @@ mod tests {
         );
 
         // A wrong password is the status line's, and touches nothing.
-        keyring()
-            .unwrap()
-            .set_password("made-up-wrong-password")
-            .unwrap();
+        set_password("made-up-wrong-password").unwrap();
         assert_eq!(run(false).unwrap_err().status, Status::LoginFailed);
-        keyring().unwrap().set_password(&password).unwrap();
+        set_password(&password).unwrap();
 
         // Turned off, the schedule's sync does nothing; Setup's, before it deletes learned words, still
         // syncs, since sync was on.
@@ -757,10 +754,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn private_login() {
         let var = |n: &str| std::env::var(n).unwrap_or_else(|_| panic!("{n} not set"));
-        keyring()
-            .unwrap()
-            .set_password(&var("SEBTYPE_TEST_SYNC_PASSWORD"))
-            .unwrap();
+        set_password(&var("SEBTYPE_TEST_SYNC_PASSWORD")).unwrap();
         save(&Sync {
             enabled: true,
             ever_on: true,

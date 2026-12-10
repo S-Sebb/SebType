@@ -652,6 +652,170 @@ extern "system" {
     fn AllowSetForegroundWindow(dwProcessId: u32) -> i32;
 }
 
+mod credential_manager {
+    use std::{ffi::c_void, io, ptr};
+
+    const CRED_TYPE_GENERIC: u32 = 1;
+    const CRED_PERSIST_ENTERPRISE: u32 = 3;
+    const CRED_MAX_CREDENTIAL_BLOB_SIZE: usize = 5 * 512;
+
+    #[repr(C)]
+    struct FileTime {
+        dw_low_date_time: u32,
+        dw_high_date_time: u32,
+    }
+
+    #[repr(C)]
+    struct CredentialW {
+        flags: u32,
+        cred_type: u32,
+        target_name: *mut u16,
+        comment: *mut u16,
+        last_written: FileTime,
+        credential_blob_size: u32,
+        credential_blob: *mut u8,
+        persist: u32,
+        attribute_count: u32,
+        attributes: *mut c_void,
+        target_alias: *mut u16,
+        user_name: *mut u16,
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn CredReadW(
+            target_name: *const u16,
+            cred_type: u32,
+            flags: u32,
+            credential: *mut *mut CredentialW,
+        ) -> i32;
+        fn CredWriteW(credential: *const CredentialW, flags: u32) -> i32;
+        fn CredFree(buffer: *mut c_void);
+    }
+
+    fn zeroize_bytes(bytes: &mut [u8]) {
+        for b in bytes {
+            // SAFETY: `b` is a valid, aligned mutable reference to a `u8` in `bytes`.
+            unsafe { ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn zeroize_u16(words: &mut [u16]) {
+        for w in words {
+            // SAFETY: `w` is a valid, aligned mutable reference to a `u16` in `words`.
+            unsafe { ptr::write_volatile(w, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn to_wide_z(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// TargetName convention shared with setup.ps1: `<user>.<service>`.
+    fn target_name(service: &str, user: &str) -> Vec<u16> {
+        to_wide_z(&format!("{user}.{service}"))
+    }
+
+    pub fn get_password(service: &str, user: &str) -> io::Result<String> {
+        let target = target_name(service, user);
+        let mut cred_ptr: *mut CredentialW = ptr::null_mut();
+        // SAFETY: `target` is NUL-terminated UTF-16 and `cred_ptr` receives a CredFree-owned pointer on success.
+        let ok = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred_ptr) };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let result = (|| {
+            // SAFETY: `CredReadW` succeeded so `cred_ptr` is non-null and valid until `CredFree`.
+            let cred = unsafe { &*cred_ptr };
+            let len = cred.credential_blob_size as usize;
+            if len == 0 {
+                return Ok(String::new());
+            }
+            if cred.credential_blob.is_null() || len % 2 != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "credential blob is not valid UTF-16",
+                ));
+            }
+            // SAFETY: `credential_blob` points to `len` readable/writable bytes owned by `cred_ptr`.
+            let blob = unsafe { std::slice::from_raw_parts_mut(cred.credential_blob, len) };
+            let mut words: Vec<u16> = blob
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            zeroize_bytes(blob);
+            let decoded = String::from_utf16(&words)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e));
+            zeroize_u16(&mut words);
+            decoded
+        })();
+        // SAFETY: `cred_ptr` was allocated by `CredReadW`.
+        unsafe { CredFree(cred_ptr.cast()) };
+        result
+    }
+
+    pub fn set_password(service: &str, user: &str, password: &str) -> io::Result<()> {
+        let mut words: Vec<u16> = password.encode_utf16().collect();
+        let byte_len = words.len() * 2;
+        if byte_len > CRED_MAX_CREDENTIAL_BLOB_SIZE {
+            zeroize_u16(&mut words);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "sync password exceeds Windows Credential Manager limit",
+            ));
+        }
+        let mut blob = Vec::with_capacity(byte_len);
+        for &w in &words {
+            blob.extend_from_slice(&w.to_le_bytes());
+        }
+        zeroize_u16(&mut words);
+
+        let mut target = target_name(service, user);
+        let mut user_w = to_wide_z(user);
+        let mut comment_w = to_wide_z("SebType sync");
+        let cred = CredentialW {
+            flags: 0,
+            cred_type: CRED_TYPE_GENERIC,
+            target_name: target.as_mut_ptr(),
+            comment: comment_w.as_mut_ptr(),
+            last_written: FileTime {
+                dw_low_date_time: 0,
+                dw_high_date_time: 0,
+            },
+            credential_blob_size: blob.len() as u32,
+            credential_blob: if blob.is_empty() {
+                ptr::null_mut()
+            } else {
+                blob.as_mut_ptr()
+            },
+            persist: CRED_PERSIST_ENTERPRISE,
+            attribute_count: 0,
+            attributes: ptr::null_mut(),
+            target_alias: ptr::null_mut(),
+            user_name: user_w.as_mut_ptr(),
+        };
+        // SAFETY: All non-null pointers in `cred` remain valid for the duration of `CredWriteW`.
+        let ok = unsafe { CredWriteW(&cred, 0) };
+        zeroize_bytes(&mut blob);
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+/// Reads the sync password from Windows Credential Manager (`<user>.<service>`).
+pub fn get_sync_password(service: &str, user: &str) -> io::Result<String> {
+    credential_manager::get_password(service, user)
+}
+
+/// Stores the sync password in Windows Credential Manager (`<user>.<service>`).
+pub fn set_sync_password(service: &str, user: &str, password: &str) -> io::Result<()> {
+    credential_manager::set_password(service, user, password)
+}
+
 /// Bounds only the pre-UAC steps in update-user.ps1 (server stop <= 18s + setup.ps1 -Save <= 60s).
 const UPDATE_PRE_UAC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 

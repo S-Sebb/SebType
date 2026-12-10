@@ -827,73 +827,90 @@ pub fn notify_update(
     action: &str,
     shown: &mut dyn FnMut(),
 ) -> io::Result<()> {
-    use dbus::{
-        arg::{PropMap, Variant},
-        blocking::Connection,
-        message::MatchRule,
+    use std::collections::HashMap;
+    use std::sync::mpsc;
+    use zbus::{
+        blocking::{Connection, MessageIterator},
+        message::Type as MessageType,
+        zvariant::Value,
+        MatchRule,
     };
-    use std::sync::{Arc, Mutex};
+
     const NAME: &str = "org.freedesktop.Notifications";
-    let c = Connection::new_session().map_err(io::Error::other)?;
-    // (the notification's id, clicked or closed): the signals may come before Notify returns
-    let seen: Arc<Mutex<(u32, Vec<(u32, bool)>)>> = Default::default();
-    let s = seen.clone();
-    c.add_match(
-        MatchRule::new_signal(NAME, "ActionInvoked"),
-        move |(id, _): (u32, String), _, _| {
-            s.lock().unwrap().1.push((id, true));
-            true
-        },
-    )
-    .map_err(io::Error::other)?;
-    let s = seen.clone();
-    c.add_match(
-        MatchRule::new_signal(NAME, "NotificationClosed"),
-        move |(id, _): (u32, u32), _, _| {
-            s.lock().unwrap().1.push((id, false));
-            true
-        },
-    )
-    .map_err(io::Error::other)?;
-    let mut hints = PropMap::new();
-    hints.insert(
-        "desktop-entry".into(),
-        Variant(Box::new("sebtype-configurator".to_string())),
-    );
-    let (id,): (u32,) = c
-        .with_proxy(
-            NAME,
-            "/org/freedesktop/Notifications",
-            Duration::from_secs(10),
-        )
-        .method_call(
-            NAME,
+    const PATH: &str = "/org/freedesktop/Notifications";
+    let conn = Connection::session().map_err(io::Error::other)?;
+    // Subscribe before Notify so signals emitted immediately after Notify are never missed.
+    let rule = MatchRule::builder()
+        .msg_type(MessageType::Signal)
+        .interface(NAME)
+        .map_err(io::Error::other)?
+        .build();
+    let iter = MessageIterator::for_match_rule(rule, &conn, Some(64)).map_err(io::Error::other)?;
+    let (tx, rx) = mpsc::channel::<(u32, bool)>();
+    std::thread::spawn(move || {
+        for msg in iter {
+            let Ok(msg) = msg else { break };
+            let header = msg.header();
+            let Some(member) = header.member() else {
+                continue;
+            };
+            let event = match member.as_str() {
+                "ActionInvoked" => msg
+                    .body()
+                    .deserialize::<(u32, String)>()
+                    .ok()
+                    .map(|(id, _)| (id, true)),
+                "NotificationClosed" => msg
+                    .body()
+                    .deserialize::<(u32, u32)>()
+                    .ok()
+                    .map(|(id, _)| (id, false)),
+                _ => None,
+            };
+            if let Some(ev) = event {
+                if tx.send(ev).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    let mut hints: HashMap<&str, Value<'_>> = HashMap::new();
+    hints.insert("desktop-entry", Value::from("sebtype-configurator"));
+    let actions = vec!["default", action, "update", action];
+    let reply = conn
+        .call_method(
+            Some(NAME),
+            PATH,
+            Some(NAME),
             "Notify",
             // stays until it is clicked or closed
-            (
+            &(
                 "SebType",
                 0u32,
                 "sebtype-configurator",
                 summary,
                 body,
-                vec!["default", action, "update", action],
+                actions,
                 hints,
                 0i32,
             ),
         )
         .map_err(io::Error::other)?;
-    seen.lock().unwrap().0 = id;
+    let id: u32 = reply.body().deserialize().map_err(io::Error::other)?;
     shown();
+
     let end = Instant::now() + Duration::from_secs(12 * 3600);
     let outcome = loop {
-        if let Some(&(_, clicked)) = seen.lock().unwrap().1.iter().find(|(n, _)| *n == id) {
-            break Some(clicked);
-        }
-        if Instant::now() >= end {
+        let Some(wait) = end.checked_duration_since(Instant::now()) else {
             break None;
+        };
+        match rx.recv_timeout(wait) {
+            Ok((sig_id, clicked)) if sig_id == id => break Some(clicked),
+            Ok(_) => continue,
+            Err(mpsc::RecvTimeoutError::Timeout) => break None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break None,
         }
-        c.process(Duration::from_secs(30))
-            .map_err(io::Error::other)?;
     };
     match outcome {
         Some(true) => {
@@ -902,16 +919,330 @@ pub fn notify_update(
         }
         Some(false) => {}
         None => {
-            let _: Result<(), _> = c
-                .with_proxy(
-                    NAME,
-                    "/org/freedesktop/Notifications",
-                    Duration::from_secs(10),
-                )
-                .method_call(NAME, "CloseNotification", (id,));
+            let _ = conn.call_method(Some(NAME), PATH, Some(NAME), "CloseNotification", &(id,));
         }
     }
     Ok(())
+}
+
+/// Zeroes a byte slice in place with volatile writes so secret material is not left in heap memory.
+fn zeroize_bytes(bytes: &mut [u8]) {
+    for b in bytes {
+        // SAFETY: `b` is a valid, aligned mutable reference to a `u8` in `bytes`.
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+mod secret_service {
+    use super::zeroize_bytes;
+    use std::collections::HashMap;
+    use std::io;
+    use zbus::{
+        blocking::{Connection, MessageIterator},
+        message::Type as MessageType,
+        zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value},
+        MatchRule,
+    };
+
+    const DEST: &str = "org.freedesktop.secrets";
+    const ROOT: &str = "/org/freedesktop/secrets";
+    const IFACE_SERVICE: &str = "org.freedesktop.Secret.Service";
+    const IFACE_COLLECTION: &str = "org.freedesktop.Secret.Collection";
+    const IFACE_ITEM: &str = "org.freedesktop.Secret.Item";
+    const IFACE_SESSION: &str = "org.freedesktop.Secret.Session";
+    const IFACE_PROMPT: &str = "org.freedesktop.Secret.Prompt";
+    const IFACE_PROPS: &str = "org.freedesktop.DBus.Properties";
+
+    struct Session {
+        conn: Connection,
+        path: OwnedObjectPath,
+    }
+
+    impl Session {
+        fn open() -> io::Result<Self> {
+            let conn = Connection::session().map_err(io::Error::other)?;
+            let reply = conn
+                .call_method(
+                    Some(DEST),
+                    ROOT,
+                    Some(IFACE_SERVICE),
+                    "OpenSession",
+                    &("plain", Value::from("")),
+                )
+                .map_err(io::Error::other)?;
+            let (_output, path): (OwnedValue, OwnedObjectPath) =
+                reply.body().deserialize().map_err(io::Error::other)?;
+            Ok(Self { conn, path })
+        }
+
+        fn prompt(&self, prompt_path: &OwnedObjectPath) -> io::Result<OwnedValue> {
+            let rule = MatchRule::builder()
+                .msg_type(MessageType::Signal)
+                .path(prompt_path.as_ref())
+                .map_err(io::Error::other)?
+                .interface(IFACE_PROMPT)
+                .map_err(io::Error::other)?
+                .member("Completed")
+                .map_err(io::Error::other)?
+                .build();
+            let mut iter =
+                MessageIterator::for_match_rule(rule, &self.conn, Some(8)).map_err(io::Error::other)?;
+            self.conn
+                .call_method(
+                    Some(DEST),
+                    prompt_path.as_ref(),
+                    Some(IFACE_PROMPT),
+                    "Prompt",
+                    &("",),
+                )
+                .map_err(io::Error::other)?;
+            let msg = iter
+                .next()
+                .ok_or_else(|| io::Error::other("keyring prompt closed"))?
+                .map_err(io::Error::other)?;
+            let (dismissed, result): (bool, OwnedValue) =
+                msg.body().deserialize().map_err(io::Error::other)?;
+            if dismissed {
+                return Err(io::Error::other("keyring prompt dismissed"));
+            }
+            Ok(result)
+        }
+
+        fn unlock(&self, objects: &[ObjectPath<'_>]) -> io::Result<()> {
+            let reply = self
+                .conn
+                .call_method(
+                    Some(DEST),
+                    ROOT,
+                    Some(IFACE_SERVICE),
+                    "Unlock",
+                    &(objects,),
+                )
+                .map_err(io::Error::other)?;
+            let (_unlocked, prompt): (Vec<OwnedObjectPath>, OwnedObjectPath) =
+                reply.body().deserialize().map_err(io::Error::other)?;
+            if prompt.as_str() != "/" {
+                self.prompt(&prompt)?;
+            }
+            Ok(())
+        }
+
+        fn is_locked(&self, path: &OwnedObjectPath, iface: &str) -> io::Result<bool> {
+            let reply = self
+                .conn
+                .call_method(
+                    Some(DEST),
+                    path.as_ref(),
+                    Some(IFACE_PROPS),
+                    "Get",
+                    &(iface, "Locked"),
+                )
+                .map_err(io::Error::other)?;
+            let val: OwnedValue = reply.body().deserialize().map_err(io::Error::other)?;
+            bool::try_from(val).map_err(io::Error::other)
+        }
+
+        fn default_collection(&self) -> io::Result<Option<OwnedObjectPath>> {
+            let reply = self
+                .conn
+                .call_method(
+                    Some(DEST),
+                    ROOT,
+                    Some(IFACE_SERVICE),
+                    "ReadAlias",
+                    &("default",),
+                )
+                .map_err(io::Error::other)?;
+            let path: OwnedObjectPath = reply.body().deserialize().map_err(io::Error::other)?;
+            Ok((path.as_str() != "/").then_some(path))
+        }
+
+        fn ensure_default_collection(&self) -> io::Result<OwnedObjectPath> {
+            let path = match self.default_collection()? {
+                Some(p) => p,
+                None => {
+                    let mut props: HashMap<&str, Value<'_>> = HashMap::new();
+                    props.insert("org.freedesktop.Secret.Collection.Label", Value::from("Default"));
+                    let reply = self
+                        .conn
+                        .call_method(
+                            Some(DEST),
+                            ROOT,
+                            Some(IFACE_SERVICE),
+                            "CreateCollection",
+                            &(props, "default"),
+                        )
+                        .map_err(io::Error::other)?;
+                    let (created, prompt): (OwnedObjectPath, OwnedObjectPath) =
+                        reply.body().deserialize().map_err(io::Error::other)?;
+                    if created.as_str() != "/" {
+                        created
+                    } else if prompt.as_str() != "/" {
+                        let v = self.prompt(&prompt)?;
+                        OwnedObjectPath::try_from(v).map_err(io::Error::other)?
+                    } else {
+                        return Err(io::Error::other("could not create default keyring collection"));
+                    }
+                }
+            };
+            if self.is_locked(&path, IFACE_COLLECTION)? {
+                self.unlock(&[path.as_ref()])?;
+            }
+            Ok(path)
+        }
+
+        /// Finds an existing item matching `service` + `user` with `target=default`,
+        /// falling back to legacy default-collection entries without `target`.
+        fn find_item(&self, service: &str, user: &str) -> io::Result<Option<OwnedObjectPath>> {
+            let attrs = HashMap::from([
+                ("target", "default"),
+                ("service", service),
+                ("username", user),
+            ]);
+            let reply = self
+                .conn
+                .call_method(
+                    Some(DEST),
+                    ROOT,
+                    Some(IFACE_SERVICE),
+                    "SearchItems",
+                    &(attrs,),
+                )
+                .map_err(io::Error::other)?;
+            let (unlocked, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) =
+                reply.body().deserialize().map_err(io::Error::other)?;
+            if let Some(item) = unlocked.into_iter().next() {
+                return Ok(Some(item));
+            }
+            if let Some(item) = locked.into_iter().next() {
+                self.unlock(&[item.as_ref()])?;
+                return Ok(Some(item));
+            }
+            // Fallback for items in the default collection without a `target` attribute.
+            if let Some(col) = self.default_collection()? {
+                let legacy = HashMap::from([("service", service), ("username", user)]);
+                let reply = self
+                    .conn
+                    .call_method(
+                        Some(DEST),
+                        col.as_ref(),
+                        Some(IFACE_COLLECTION),
+                        "SearchItems",
+                        &(legacy,),
+                    )
+                    .map_err(io::Error::other)?;
+                let items: Vec<OwnedObjectPath> =
+                    reply.body().deserialize().map_err(io::Error::other)?;
+                if let Some(item) = items.into_iter().next() {
+                    if self.is_locked(&item, IFACE_ITEM)? {
+                        self.unlock(&[item.as_ref()])?;
+                    }
+                    return Ok(Some(item));
+                }
+            }
+            Ok(None)
+        }
+    }
+
+    impl Drop for Session {
+        fn drop(&mut self) {
+            let _ = self.conn.call_method(
+                Some(DEST),
+                self.path.as_ref(),
+                Some(IFACE_SESSION),
+                "Close",
+                &(),
+            );
+        }
+    }
+
+    pub fn get_password(service: &str, user: &str) -> io::Result<String> {
+        let ss = Session::open()?;
+        let item = ss
+            .find_item(service, user)?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no password in keyring"))?;
+        let reply = ss
+            .conn
+            .call_method(
+                Some(DEST),
+                item.as_ref(),
+                Some(IFACE_ITEM),
+                "GetSecret",
+                &(ss.path.as_ref(),),
+            )
+            .map_err(io::Error::other)?;
+        let (_session, _params, value, _content_type): (
+            OwnedObjectPath,
+            Vec<u8>,
+            Vec<u8>,
+            String,
+        ) = reply.body().deserialize().map_err(io::Error::other)?;
+        String::from_utf8(value).map_err(|e| {
+            let mut bytes = e.into_bytes();
+            zeroize_bytes(&mut bytes);
+            io::Error::new(io::ErrorKind::InvalidData, "keyring secret is not valid UTF-8")
+        })
+    }
+
+    pub fn set_password(service: &str, user: &str, password: &str) -> io::Result<()> {
+        let ss = Session::open()?;
+        let secret: (ObjectPath<'_>, &[u8], &[u8], &str) = (
+            ss.path.as_ref(),
+            &[],
+            password.as_bytes(),
+            "text/plain",
+        );
+        if let Some(item) = ss.find_item(service, user)? {
+            ss.conn
+                .call_method(
+                    Some(DEST),
+                    item.as_ref(),
+                    Some(IFACE_ITEM),
+                    "SetSecret",
+                    &(secret,),
+                )
+                .map_err(io::Error::other)?;
+            return Ok(());
+        }
+        let col = ss.ensure_default_collection()?;
+        let label = format!("{user}@{service}:default");
+        let attrs = HashMap::from([
+            ("service", service),
+            ("username", user),
+            ("target", "default"),
+            ("application", "sebtype-configurator"),
+        ]);
+        let mut props: HashMap<&str, Value<'_>> = HashMap::new();
+        props.insert("org.freedesktop.Secret.Item.Label", Value::from(label.as_str()));
+        props.insert("org.freedesktop.Secret.Item.Attributes", Value::from(attrs));
+        let reply = ss
+            .conn
+            .call_method(
+                Some(DEST),
+                col.as_ref(),
+                Some(IFACE_COLLECTION),
+                "CreateItem",
+                &(props, secret, true),
+            )
+            .map_err(io::Error::other)?;
+        let (created, prompt): (OwnedObjectPath, OwnedObjectPath) =
+            reply.body().deserialize().map_err(io::Error::other)?;
+        if created.as_str() == "/" && prompt.as_str() != "/" {
+            ss.prompt(&prompt)?;
+        }
+        Ok(())
+    }
+}
+
+/// Reads the sync password from the desktop Secret Service (`org.freedesktop.secrets`).
+pub fn get_sync_password(service: &str, user: &str) -> io::Result<String> {
+    secret_service::get_password(service, user)
+}
+
+/// Stores the sync password in the desktop Secret Service (`org.freedesktop.secrets`).
+pub fn set_sync_password(service: &str, user: &str, password: &str) -> io::Result<()> {
+    secret_service::set_password(service, user, password)
 }
 
 /// The admin side of an update, run as root: copies the installer into a new folder only root can
@@ -954,15 +1285,7 @@ pub(crate) fn last_line(out: &std::process::Output, or: &str) -> String {
 /// Runs the self-extracting installer's root RPM step through pkexec, verifying its SHA-256 inside
 /// a root-only temp directory (TOCTOU-safe).
 pub(crate) fn run_root_installer(installer: &Path) -> io::Result<()> {
-    use sha2::{Digest, Sha256};
-    let mut file = fs::File::open(installer)?;
-    let mut hasher = Sha256::new();
-    io::copy(&mut file, &mut hasher)?;
-    let sha = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
+    let sha = crate::update::sha256_file(installer)?;
     let files = vec![(installer.to_path_buf(), sha)];
     let out = root_install(&["pkexec", "/bin/sh"], &files).output()?;
     match out.status.code() {

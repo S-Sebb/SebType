@@ -452,8 +452,8 @@ $bar = Get-WinLanguageBarOption
 if ($bar.IsLegacySwitchingMode -ne $state.LegacySwitchingMode) {
   Set-WinLanguageBarOption -UseLegacySwitchMode:$state.LegacySwitchingMode -UseLegacyLanguageBar:$bar.IsLegacyLanguageBar
 }
-# Sync's schedule, its login in Credential Manager (a generic credential, named as the keyring crate
-# names it) and its files. The server's copy stays (Decisions #2). With the Configurator's schedule lock
+# Sync's schedule, its login in Credential Manager (a generic credential, named `<user>.<service>` by
+# the Configurator) and its files. The server's copy stays (Decisions #2). With the Configurator's schedule lock
 # (sync.rs, schedule_locked), so a Configurator's startup refresh can't make the task again: it waits,
 # then finds sync.json gone (#401). Released before the lock file goes, so none locks a new one meanwhile.
 # A Configurator holds it for seconds; one stuck holding it (suspended, or waiting on schtasks) mustn't
