@@ -14,7 +14,7 @@ Seed 259; the same sources give the same sets. The pinyin is read for the item's
 
 | Set | Items | What is typed |
 |---|---|---|
-| sent-chat, sent-news | 800 each (sent-chat 805: REPORTED) | a clause of 2-12 Han characters in full pinyin |
+| sent-chat, sent-news | 800 each (sent-chat 800 + reported.tsv: REPORTED) | a clause of 2-12 Han characters in full pinyin |
 | long-chat, long-news | 200 each | a clause of 13-25 Han characters in full pinyin, about as many of each length (#563) |
 | long-typo-chat, long-typo-news | 199-200 | long-chat's and long-news's clauses with typos as typo's (an item a typo leaves as it was is left out) |
 | fuzzy-chat, fuzzy-news | 300 each at most | sent's and long's clauses with 2 or more of zh, ch, sh, each typed as z, c, s, as fuzzy pinyin's users type them |

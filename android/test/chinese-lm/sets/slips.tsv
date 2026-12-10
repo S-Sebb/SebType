@@ -147,11 +147,9 @@
 	xiaanzaijidianle	现在几点了	double
 	xainzaijidianle	现在几点了	swap
 	xiahzaijidianle	现在几点了	near
-	yijin	已经	drop
 	yiijing	已经	double
 	yijign	已经	swap
 	yujing	已经	near
-	xihua	喜欢	drop
 	xihuaan	喜欢	double
 	ixhuan	喜欢	swap
 	xihuaj	喜欢	near
@@ -163,7 +161,6 @@
 	peengyou	朋友	double
 	pengoyu	朋友	swap
 	penghou	朋友	near
-	sijian	时间	drop
 	shiijian	时间	double
 	shijain	时间	swap
 	shinian	时间	near

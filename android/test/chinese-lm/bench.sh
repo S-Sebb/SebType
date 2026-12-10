@@ -95,12 +95,14 @@ for set in "${sets[@]}"; do
     [[ $set == *wikinews-articles.tsv ]] && continue
     name=$(basename "$set" .tsv)
     user_dir="$work/user-$stack-$name"
+    set_opts=()
+    [[ $name == fuzzy-exact ]] && set_opts+=(fuzzyMask=4095)
     args=("$dict" "$user_dir" "$set" "$out/$stack.$name.tsv")
-    [[ $stack == pinyin ]] && args+=("${pinyin_options[@]}")
-    [[ $stack == model ]] && args+=("$model" "${options[@]}" "${pinyin_options[@]}")
-    [[ $stack == gen ]] && args+=("$model" "${options[@]}" "${gen[@]}" "${pinyin_options[@]}")
-    [[ $stack == core ]] && args+=("$model" core=1 "${options[@]}" "${pinyin_options[@]}")
-    [[ $stack == ref ]] && args+=("$CHINESE_REF" core=1 "${options[@]}" ${CHINESE_REF_BEAM:+generate="$CHINESE_REF_BEAM"} "${pinyin_options[@]}")
+    [[ $stack == pinyin ]] && args+=("${set_opts[@]}" "${pinyin_options[@]}")
+    [[ $stack == model ]] && args+=("$model" "${options[@]}" "${set_opts[@]}" "${pinyin_options[@]}")
+    [[ $stack == gen ]] && args+=("$model" "${options[@]}" "${gen[@]}" "${set_opts[@]}" "${pinyin_options[@]}")
+    [[ $stack == core ]] && args+=("$model" core=1 "${options[@]}" "${set_opts[@]}" "${pinyin_options[@]}")
+    [[ $stack == ref ]] && args+=("$CHINESE_REF" core=1 "${options[@]}" ${CHINESE_REF_BEAM:+generate="$CHINESE_REF_BEAM"} "${set_opts[@]}" "${pinyin_options[@]}")
     cmd=$(printf '%q ' "$build/zhbench" "${args[@]}")
     jobs+=("mkdir -p $(printf '%q' "$user_dir") && $cmd")
   done

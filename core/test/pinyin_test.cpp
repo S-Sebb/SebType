@@ -37,9 +37,9 @@ class MiniDictBuilder {
     static const char *kSyls[] = {
         "a",    "an",    "ang",   "ba",   "bai",  "ban",  "bang", "bei",  "ben",  "beng", "bi",   "bian", "bin",
         "bing", "bu",    "ca",    "cai",  "can",  "cang", "cha",  "chai", "chan", "chang","che",  "chen", "cheng","chi",  "chong",
-        "chu",  "chun",  "ci",    "da",   "dan",  "dang", "dao",  "de",   "di",   "dian", "dou",  "dong", "du",   "duan",
+        "chu",  "chun",  "ci",    "cun",  "da",   "dan",  "dang", "dao",  "de",   "di",   "dian", "dou",  "dong", "du",   "duan",
         "duo",  "e",     "en",    "eng",  "er",   "fa",   "fan",  "fang", "fei",  "fen",  "feng", "fu",   "ga",
-        "gan",  "gang",  "gao",   "ge",   "gei",  "gen",  "geng", "gong", "gou",  "gu",   "guan", "guang","guo",  "ha",
+        "gan",  "gang",  "gao",   "ge",   "gei",  "gen",  "geng", "gong", "gou",  "gu",   "gua",  "guan", "guang","guo",  "ha",
         "hai",  "han",   "hang",  "hao",  "he",   "hen",  "heng", "hong", "hou",  "hu",   "hua",  "huan", "huang","hui",
         "ji",   "jia",   "jian",  "jiang","jiao", "jie",  "jin",  "jing", "jiu",  "ju",   "jue",  "ka",   "kan",
         "kang", "ke",    "ken",   "keng", "kong", "ku",   "kuai", "kuan", "kuang","la",   "lai",  "lan",  "lang",
@@ -55,7 +55,7 @@ class MiniDictBuilder {
         "weng", "wo",    "wu",    "xi",   "xia",  "xian", "xiang","xiao", "xie",  "xin",  "xing", "xiong","xu",   "xuan",
         "xue",  "ya",    "yan",   "yang", "yao",  "ye",   "yi",   "yin",  "ying", "yong", "you",  "yu",   "yuan",
         "yue",  "yun",   "za",    "zai",  "zan",  "zang", "zao",  "ze",   "zen",  "zeng", "zha",  "zhan", "zhang",
-        "zhao", "zhe",   "zhen",  "zheng","zhi",  "zhong","zhou", "zhu",  "zhuan","zhuang","zi",  "zong", "zu",
+        "zhao", "zhe",   "zhen",  "zheng","zhi",  "zhong","zhou", "zhu",  "zhuan","zhuang","zi",  "zong", "zou",  "zu",
         "zuan", "zuo",
     };
     for (const char *s : kSyls) {
@@ -2918,4 +2918,138 @@ TEST(PinyinNineKeyTest, RealDictSmokeAndLongLatency) {
     EXPECT_LT(avgMs, 50.0) << "seq=" << seq << " avgMs=" << avgMs;
 #endif
   }
+}
+
+// #779: Lattice-level invariants:
+// 1. Phonetic slips (z↔zh, c↔ch, s↔sh, n↔ng) are gated on fuzzyMask (not cheaply priced when fuzzy is off),
+//    including non-word inputs (zidao -> 知道) and combined initial+final fuzzy (sanban -> 上班).
+// 2. Real full-span words beat closely-competing synthetic glue (存款机 vs 存款+及) when fuzzy is off.
+// 3. When fuzzy is on, everyday exact full-span words stay reachable in the top 3 for LM reranking.
+// 4. 3-syllable pure composed sentences preserve symmetric 1+2 vs 2+1 diversity with a quality floor.
+TEST(PinyinLatticeTest, FuzzyMaskGatingExactRetentionAndOneTwoDiversity) {
+  MiniDictBuilder b;
+  // 1. zouwei vs zhouwei (fuzzy Z_ZH), zidao vs zhidao (no exact word for zidao), sanban vs shangban (S_SH+AN_ANG)
+  b.addChar("走", {"zou"}, -6.5f);
+  b.addChar("位", {"wei"}, -7.0f);
+  b.addChar("周", {"zhou"}, -6.0f);
+  b.addChar("围", {"wei"}, -7.5f);
+  b.addWord("走位", {"zou", "wei"}, -15.5f);
+  b.addWord("周围", {"zhou", "wei"}, -9.6f);
+
+  b.addChar("字", {"zi"}, -6.8f);
+  b.addChar("道", {"dao"}, -6.8f);
+  b.addChar("知", {"zhi"}, -6.2f);
+  b.addWord("知道", {"zhi", "dao"}, -6.8f);
+
+  b.addChar("三", {"san"}, -5.8f);
+  b.addChar("上", {"shang"}, -5.2f);
+  b.addChar("班", {"ban"}, -7.0f);
+  b.addWord("三班", {"san", "ban"}, -12.5f);
+  b.addWord("上班", {"shang", "ban"}, -8.2f);
+
+  // 2. cunkuanji: real 3-char word vs synthetic 2+1 glue
+  b.addChar("存", {"cun"}, -7.2f);
+  b.addChar("款", {"kuan"}, -7.8f);
+  b.addChar("机", {"ji"}, -6.9f);
+  b.addChar("及", {"ji"}, -5.2f);
+  b.addWord("存款", {"cun", "kuan"}, -10.5f);
+  b.addWord("存款机", {"cun", "kuan", "ji"}, -17.6f);
+
+  // 3a. daxiaren: 2+1 winner (打下+人) keeping 1+2 diversity (大+吓人, 大+虾仁)
+  b.addChar("大", {"da"}, -6.0f);
+  b.addChar("打", {"da"}, -6.8f);
+  b.addChar("下", {"xia"}, -6.2f);
+  b.addChar("吓", {"xia"}, -8.5f);
+  b.addChar("虾", {"xia"}, -9.0f);
+  b.addChar("人", {"ren"}, -4.5f);
+  b.addChar("仁", {"ren"}, -8.2f);
+  b.addWord("打下", {"da", "xia"}, -9.8f);
+  b.addWord("吓人", {"xia", "ren"}, -11.5f);
+  b.addWord("虾仁", {"xia", "ren"}, -13.2f);
+
+  // 3b. daxigua: 1+2 winner (大+西瓜) keeping competitive 2+1 (打戏+瓜) at slot 1
+  b.addChar("西", {"xi"}, -6.5f);
+  b.addChar("戏", {"xi"}, -7.2f);
+  b.addChar("瓜", {"gua"}, -7.0f);
+  b.addWord("西瓜", {"xi", "gua"}, -8.5f);
+  b.addWord("打戏", {"da", "xi"}, -10.5f);
+
+  // 3c. dajiangguo: 2+1 winner (大将+国) with an overly weak 1+2 (大+姜果) below quality floor -> full[1] kept
+  b.addChar("将", {"jiang"}, -6.5f);
+  b.addChar("姜", {"jiang"}, -9.5f);
+  b.addChar("国", {"guo"}, -5.5f);
+  b.addChar("果", {"guo"}, -7.5f);
+  b.addWord("大将", {"da", "jiang"}, -9.2f);
+  b.addWord("大江", {"da", "jiang"}, -9.8f);
+  b.addWord("姜果", {"jiang", "guo"}, -18.0f);
+
+  const auto bytes = b.build();
+  PinyinDict dict;
+  ASSERT_TRUE(dict.openBuffer(bytes));
+  PinyinLattice lattice;
+  lattice.init(&dict, false);
+
+  // Fuzzy OFF: zouwei has 走位 first and never emits 周围; zidao (no exact word) does not emit 知道 in decode(),
+  // and decodeCorrections("zidao") pays full omission cost (no kPhoneticCost discount) rather than cheap fuzzy.
+  lattice.setFuzzyMask(0);
+  auto zwOff = lattice.decode("zouwei", nullptr, 6, false);
+  ASSERT_FALSE(zwOff.empty());
+  EXPECT_EQ(zwOff[0].text, "走位");
+  EXPECT_TRUE(std::ranges::none_of(zwOff, [](const DecodedCandidate &c) { return c.text == "周围"; }));
+
+  auto zdOff = lattice.decode("zidao", nullptr, 6, false);
+  ASSERT_FALSE(zdOff.empty());
+  EXPECT_EQ(zdOff[0].text, "字道");
+  EXPECT_TRUE(std::ranges::none_of(zdOff, [](const DecodedCandidate &c) { return c.text == "知道"; }));
+  auto zdCorr = lattice.decodeCorrections("zidao", 4);
+  for (const auto &c : zdCorr) EXPECT_TRUE(c.hasSlip);
+
+  // Combined initial+final fuzzy (sanban -> 上班): requires BOTH S_SH and AN_ANG enabled, and charges 1x kFuzzyCost.
+  lattice.setFuzzyMask(fuzzy::S_SH);
+  auto sbHalf = lattice.decode("sanban", nullptr, 6, false);
+  EXPECT_TRUE(std::ranges::none_of(sbHalf, [](const DecodedCandidate &c) { return c.text == "上班"; }));
+
+  lattice.setFuzzyMask(fuzzy::S_SH | fuzzy::AN_ANG);
+  auto sbBoth = lattice.decode("sanban", nullptr, 6, false);
+  ASSERT_GE(sbBoth.size(), 2u);
+  EXPECT_EQ(sbBoth[0].text, "上班");
+  EXPECT_EQ(sbBoth[1].text, "三班");
+
+  lattice.setFuzzyMask(0);
+  // Real 3-char word 存款机 stays slot 0 ahead of closely-competing synthetic 存款+及.
+  auto ckj = lattice.decode("cunkuanji", nullptr, 6, false);
+  ASSERT_FALSE(ckj.empty());
+  EXPECT_EQ(ckj[0].text, "存款机");
+  EXPECT_FALSE(ckj[0].sentence);
+
+  // 3a. 2+1 winner (打下人) keeps 1+2 (大吓人 at slot 1, 大虾仁 in Tier 3).
+  auto dxr = lattice.decode("daxiaren", nullptr, 14, false);
+  ASSERT_GE(dxr.size(), 2u);
+  EXPECT_EQ(dxr[0].text, "打下人");
+  EXPECT_EQ(dxr[1].text, "大吓人");
+  EXPECT_TRUE(std::ranges::any_of(dxr, [](const DecodedCandidate &c) { return c.text == "大虾仁"; }));
+
+  // 3b. Symmetric: 1+2 winner (大西瓜) keeps competitive 2+1 (打戏瓜) at slot 1.
+  auto dxg = lattice.decode("daxigua", nullptr, 10, false);
+  ASSERT_GE(dxg.size(), 2u);
+  EXPECT_EQ(dxg[0].text, "大西瓜");
+  EXPECT_EQ(dxg[1].text, "打戏瓜");
+
+  // 3c. Quality floor: weak 1+2 (大姜果) far below full[0] (大将国) does NOT hijack slot 1 from full[1] (大江国).
+  auto djg = lattice.decode("dajiangguo", nullptr, 10, false);
+  ASSERT_GE(djg.size(), 2u);
+  EXPECT_EQ(djg[0].text, "大将国");
+  EXPECT_EQ(djg[1].text, "大江国");
+
+  // Fuzzy ON (Z_ZH): both 周围 (fuzzy) and exact 走位 stay within the top 3 for LM reranking; 知道 wins zidao.
+  lattice.setFuzzyMask(fuzzy::Z_ZH);
+  auto zwOn = lattice.decode("zouwei", nullptr, 6, false);
+  ASSERT_GE(zwOn.size(), 2u);
+  const auto end3 = zwOn.begin() + std::min<size_t>(3, zwOn.size());
+  EXPECT_TRUE(std::any_of(zwOn.begin(), end3, [](const DecodedCandidate &c) { return c.text == "周围"; }));
+  EXPECT_TRUE(std::any_of(zwOn.begin(), end3, [](const DecodedCandidate &c) { return c.text == "走位"; }));
+
+  auto zdOn = lattice.decode("zidao", nullptr, 6, false);
+  ASSERT_FALSE(zdOn.empty());
+  EXPECT_EQ(zdOn[0].text, "知道");
 }

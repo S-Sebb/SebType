@@ -652,6 +652,7 @@ class PinyinEngine final : public Engine {
   std::string toTraditional(std::string_view s) const override { return dict_.toTraditional(s); }
   std::string toSimplified(std::string_view s) const override { return dict_.toSimplified(s); }
   std::vector<std::string> charReadings(char32_t cp) const override { return dict_.charReadings(cp); }
+  uint16_t fuzzyPinyin() const override { return lattice_.fuzzyMask(); }
 
   void setField(Field field) override {
     plain_ = (field == Field::Password || field == Field::Plain);

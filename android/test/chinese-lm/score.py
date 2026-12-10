@@ -224,6 +224,20 @@ def table(a, b):
     )
     for k in a[stacks[0]]["variants"]["top1_by_kind"]:
         row(f"… first, {k}", lambda s: f"{a[s]['variants']['top1_by_kind'][k]} %")
+    for name, label in (
+        ("exact-protect", "Exact reading protected, fuzzy off (top-1 / top-3)"),
+        (
+            "fuzzy-exact",
+            "Hybrid fuzzy on: frequent fuzzy + everyday exact (top-1 / top-3)",
+        ),
+        ("three-syl", "3-syllable 1+2 phrases & words (top-1 / top-3)"),
+    ):
+        if name in a[stacks[0]]:
+            n = a[stacks[0]][name]["items"]
+            row(
+                f"{label} ({n})",
+                lambda s, nm=name: f"{a[s][nm]['top1']} / {a[s][nm]['top3']} %",
+            )
     for src in ("chat", "news"):
         n = a[stacks[0]][f"next-{src}"]["items"]
         row(
@@ -268,6 +282,9 @@ BAR_SETS = [
     "typo",
     "slips",
     "variants",
+    "exact-protect",
+    "fuzzy-exact",
+    "three-syl",
 ]
 
 
@@ -358,6 +375,84 @@ def _bar_one(path, summary, stack, base_stack, prefix=""):
             print(
                 f"{'PASS' if passed else 'FAIL'} {prefix}reported {context + ' | ' if context else ''}{row[1]} → {text} first: {row[3]}"
             )
+
+    # Absolute #779/#777/#776 guardrails (independent of ref so regressions cannot hide behind ref).
+    def _load_set_rows(set_name):
+        it_path = sets / f"{set_name}.tsv"
+        r_path = Path(path).parent / f"{stack}.{set_name}.tsv"
+        if not it_path.exists() or not r_path.exists():
+            return None, None
+        return (
+            [
+                l.split("\t")
+                for l in it_path.read_text(encoding="utf-8").splitlines()
+                if l.strip()
+            ],
+            [
+                l.split("\t")
+                for l in r_path.read_text(encoding="utf-8").splitlines()
+                if l.strip()
+            ],
+        )
+
+    ep_items, ep_rows = _load_set_rows("exact-protect")
+    if ep_items is not None:
+        hijacks = []
+        for it, r in zip(ep_items, ep_rows):
+            note = it[3] if len(it) > 3 else ""
+            if note.startswith("no_hijack="):
+                top3 = r[3].split("|") if len(r) > 3 else []
+                for bad in note.split("=", 1)[1].split(","):
+                    if bad in top3:
+                        hijacks.append(f"{it[1]}→{bad} (got {r[3]})")
+        passed = (
+            not hijacks
+            and ours["exact-protect"]["top3"] >= 90.0
+            and ours["exact-protect"]["page1"] >= 95.0
+        )
+        ok &= passed
+        detail = (
+            ", ".join(hijacks[:5])
+            if hijacks
+            else f"top3={ours['exact-protect']['top3']} page1={ours['exact-protect']['page1']}"
+        )
+        print(
+            f"{'PASS' if passed else 'FAIL'} {prefix}exact-protect guard (0 hijacks, top3>=90, page1>=95): {detail}"
+        )
+
+    fe_items, fe_rows = _load_set_rows("fuzzy-exact")
+    if fe_items is not None:
+        misses = []
+        for it, r in zip(fe_items, fe_rows):
+            rank = int(r[0])
+            note = it[3] if len(it) > 3 else ""
+            if note == "fuzzy_top1" and rank != 0:
+                misses.append(f"{it[1]}→{it[2]} want #1 got r={rank} ({r[3]})")
+            elif note == "exact_top2" and not (0 <= rank < 2):
+                misses.append(f"{it[1]}→{it[2]} want top2 got r={rank} ({r[3]})")
+            elif note == "exact_top3" and not (0 <= rank < 3):
+                misses.append(f"{it[1]}→{it[2]} want top3 got r={rank} ({r[3]})")
+        passed = not misses
+        ok &= passed
+        detail = (
+            ", ".join(misses[:5])
+            if misses
+            else f"top1={ours['fuzzy-exact']['top1']} top3={ours['fuzzy-exact']['top3']}"
+        )
+        print(
+            f"{'PASS' if passed else 'FAIL'} {prefix}fuzzy-exact hybrid guard: {detail}"
+        )
+
+    ts_items, _ = _load_set_rows("three-syl")
+    if ts_items is not None:
+        ts = ours["three-syl"]
+        passed = ts["top1"] >= 85.0 and ts["top3"] >= 90.0 and ts["page1"] >= 95.0
+        ok &= passed
+        print(
+            f"{'PASS' if passed else 'FAIL'} {prefix}three-syl guard (top1>=85, top3>=90, page1>=95): "
+            f"top1={ts['top1']} top3={ts['top3']} page1={ts['page1']}"
+        )
+
     return ok
 
 

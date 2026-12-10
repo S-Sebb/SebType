@@ -66,6 +66,7 @@ struct Options {
     std::string dict;               // optional override for argv[1] (zh.dict path)
     int touch = 1;                  // phone Gaussian (1, default) vs PC ANSI (0)
     int enginePageSize = 5;         // base pageSize for benchmark parity with baselines
+    int fuzzyMask = 0;              // fuzzy pinyin bitmask (sebtype::fuzzy::*, 0 = off)
     bool generateSet = false;       // true if generate=N was explicitly passed on the command line
 };
 
@@ -256,7 +257,7 @@ int main(int argc, char **argv) {
                                               {"plainTop", &opt.plainTop}, {"scoreCount", &opt.scoreCount},
                                               {"maxGenSyllables", &opt.maxGenSyllables}, {"coreDump", &opt.coreDump},
                                               {"dumpRerank", &opt.dumpRerank}, {"touch", &opt.touch},
-                                              {"enginePageSize", &opt.enginePageSize}};
+                                              {"enginePageSize", &opt.enginePageSize}, {"fuzzyMask", &opt.fuzzyMask}};
         if (key == "engine") opt.engine = val;
         else if (key == "dict") opt.dict = val;
         else if (floats.count(key)) *floats.at(key) = std::stof(val);
@@ -288,6 +289,7 @@ int main(int argc, char **argv) {
         return std::cerr << "failed to open pinyin dict " << dictPath << "\n", 1;
     sebtype::Settings s;
     s.pageSize = opt.enginePageSize;
+    s.fuzzyPinyin = static_cast<uint16_t>(opt.fuzzyMask);
     engine->applySettings(s, true);
     if (core) {
         // Leave opencc and readings empty so core/src/chinese.cpp uses PinyinEngine's built-in OpenCC
