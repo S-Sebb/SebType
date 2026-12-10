@@ -28,7 +28,7 @@ struct PredictedWord {
 };
 
 // SebType's own English user-history store (userDir/en_history.tsv), with forgetting-curve decay,
-// bigram/trigram context boosting, atomic saves, and one-time legacy AOSP ver4 migration.
+// bigram/trigram context boosting, atomic saves, and one-time legacy ver4 history migration.
 class EnHistoryStore {
  public:
   static constexpr std::string_view kHeader = "# SebType en_history 1\n";
@@ -36,8 +36,14 @@ class EnHistoryStore {
   static constexpr size_t kMaxNgrams = 20000;
   static constexpr int kAutoValidateCount = 3;  // unknown typed word becomes valid after 3 uses
 
+  struct LegacyWord {
+    std::string word;
+    int32_t count = 1;
+    bool valid = false;
+  };
+
   bool open(const std::string &userDir);
-  void save();
+  bool save();
   void forget();
 
   void learn(const NgramContext &ctx, const std::string &word, bool knownOrPicked, int64_t nowSec);
@@ -52,8 +58,9 @@ class EnHistoryStore {
   // Next-word predictions for ctx (sorted best-first).
   std::vector<PredictedWord> predict(const NgramContext &ctx, size_t maxResults, int64_t nowSec) const;
 
-  // Extracts all non-deleted terminal words from a legacy AOSP ver4 dictionary directory (.body file).
-  static std::vector<std::string> extractLegacyVer4Words(const std::string &dictDir);
+  // Extracts validated words from a legacy ver4 dictionary directory (.header + .body files).
+  // Returns false if the directory's binary files are unreadable or malformed.
+  static bool extractLegacyVer4Words(const std::string &dictDir, std::vector<LegacyWord> &out);
 
  private:
   struct WordEntry {
@@ -68,7 +75,7 @@ class EnHistoryStore {
 
   std::string filePath() const;
   bool loadFile(const std::string &path);
-  void migrateLegacyDir(const std::string &dirPath);
+  bool collectLegacyDir(const std::string &dirPath);
   void rebuildTrie(int64_t nowSec);
   static float decayedCount(int32_t count, int64_t lastTime, int64_t nowSec);
   static uint8_t unigramFreq(float effCount);

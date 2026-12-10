@@ -42,18 +42,12 @@ tasks.register('copyLicences', Sync) {
     // Plain Apache License 2.0 text (without SebType's preamble/appendix), for the other Apache-2.0 parts
     from('../../LICENSE-SebType') {
         rename { 'Apache-2.0.txt' }
-        def started = false
-        def ended = false
+        def inBody = false
         filter { line ->
-            if (!started && line.trim() == 'Apache License') started = true
-            if (started && !ended) {
-                if (line.trim() == 'END OF TERMS AND CONDITIONS') {
-                    ended = true
-                    return line
-                }
-                return line
-            }
-            return null
+            if (line.trim() == 'Apache License') inBody = true
+            if (!inBody) return null
+            if (line.trim() == 'END OF TERMS AND CONDITIONS') inBody = false
+            line
         }
     }
     // Standard MIT permission notice without an individual copyright line, for MIT data sources (jieba, pypinyin, THUOCL)

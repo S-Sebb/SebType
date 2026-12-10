@@ -121,7 +121,7 @@ struct EnglishPaths {
   std::string dictionary;
   int64_t dictionaryOffset = 0, dictionaryLength = 0;
   std::string model;    // SebType's model (engines/sebtype-lm/english.gguf); loaded on the first letter typed
-  std::string userDir;  // learned words: userDir/en_history.tsv (migrates legacy AOSP ver4 history once)
+  std::string userDir;  // learned words: userDir/en_history.tsv (migrates legacy ver4 history once)
   std::chrono::milliseconds rankDelay{0};  // tests: each ranking takes this much longer, as on a slow phone
 };
 // READY runs on the engine's worker thread when the model has ranked the word being typed or found next words

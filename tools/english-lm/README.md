@@ -86,7 +86,7 @@ the pipeline's own code, before the typo bank. `dev.sh` with a checkpoint also c
 the checkpoint's (`parity.py`, on `dev_sets.py`'s `parity.tsv`). The dev sets leave out a query whose last 8
 words are in a training file. `select.sh` leaves out a checkpoint whose next-word top 3 falls more than a point
 below the best checkpoint's on a set. The harness's bar (`score.py --bar`) needs each new set (contractions,
-apostrophes, capitals, and homographs' kept and restored rows apart) fixed at least as often as AOSP and the
+apostrophes, capitals, and homographs' kept and restored rows apart) fixed at least as often as the frozen floor in `today.json` and the
 text-message sets near FUTO's.
 
 The full retrain (#556), with `RUN_DIR` holding the sources from `fetch.sh`. First copy r2's tokenizer (on

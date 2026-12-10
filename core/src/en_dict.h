@@ -8,6 +8,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace sebtype::en {
@@ -122,7 +123,7 @@ class MemoryTrie {
   bool empty() const { return nodes_.size() <= 1; }
   uint32_t rootChildrenOffset() const { return nodes_.size() > 1 ? 0u : kNoOffset; }
 
-  // Inserts or updates a word entry. If notAWord is true, keeps any existing real-word flag unless overwriteWord is true.
+  // Inserts or updates a word entry (replaces shortcuts when replaceShortcuts is true, otherwise appends).
   void put(std::u32string_view cps, uint8_t freq, bool notAWord, std::vector<ShortcutTarget> shortcuts = {},
            bool replaceShortcuts = true);
   bool removeWord(std::u32string_view cps);

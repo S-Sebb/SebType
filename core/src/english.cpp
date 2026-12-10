@@ -46,7 +46,7 @@ using en::T9Candidate;
 using en::T9Step;
 
 // Modest autocorrection threshold, the rule until the model has loaded.
-constexpr float kAutocorrectThreshold = 0.185f;
+constexpr float kAutocorrectThreshold = 0.20f;
 // Double-space period timeout.
 constexpr std::chrono::milliseconds kDoubleSpace{1100};
 constexpr size_t kNextWords = 5;        // the model's next words asked for; blocked ones leave the list

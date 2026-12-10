@@ -48,10 +48,9 @@ I_FORMS = {"I", "I'm", "I'll", "I'd", "I've"}
 HOMOGRAPH_BARE = {typed for _, typed, _ in HOMOGRAPHS}
 QUALITY = ("changed", "fixed", "top1", "top3", "items")
 STACKS = (
-    ("today", "Today (2026-11-17, frozen): FUTO's decoder + transformer"),
-    ("aosp", "Pristine AOSP decoder + AOSP's dictionary"),
-    ("sebtype", "Pristine AOSP decoder + SebType's model"),
-    ("core", "New keyboard: core/'s English + rebuilt dictionary"),
+    ("today", "Today (2026-11-17, frozen): legacy keyboard"),
+    ("sebtype", "SebType decoder + SebType's model"),
+    ("core", "SebType: core/'s native English + rebuilt dictionary"),
 )
 
 
@@ -189,10 +188,10 @@ def table(s1, s2, today=None):
 
 
 def bar(path, today_path):
-    """The plan's quality bar (§2): the keyboard's English against today's, one line per gated row."""
-    today = json.loads(Path(today_path).read_text())["today"]
-    summary = json.loads(Path(path).read_text())
-    ours, aosp = summary["core"], summary["aosp"]
+    """The quality bar: SebType's English against today.json's frozen baselines and #556 floors, one line per gated row."""
+    ref = json.loads(Path(today_path).read_text())
+    today, floor = ref["today"], ref["floor"]
+    ours = json.loads(Path(path).read_text())["core"]
     checks = []
     for set_name in ("phone-typos", "misspellings", "text-typos"):
         for k in ("fixed", "top1", "top3"):
@@ -221,7 +220,7 @@ def bar(path, today_path):
                 1,
             )
         )
-    # #556's sets: today.json has no numbers for them, so the bar is AOSP's decoder alone, in the same run.
+    # #556's sets: frozen reference floors in today.json.
     for set_name, k in (
         ("contractions", "fixed"),
         ("apostrophes", "fixed"),
@@ -230,7 +229,7 @@ def bar(path, today_path):
         ("capitals", "fixed"),
     ):
         checks.append(
-            (f"{set_name} {k} >= AOSP's", ours[set_name][k], aosp[set_name][k], 1)
+            (f"{set_name} {k} >= floor", ours[set_name][k], floor[set_name][k], 1)
         )
     # A contraction committed in a title's case, "O'Clock" for "o'clock" (#556).
     capitalised = lambda s: sum(
@@ -238,14 +237,13 @@ def bar(path, today_path):
     )
     checks.append(
         (
-            "contractions, apostrophes, homographs capitalised wrongly <= AOSP's",
+            "contractions, apostrophes, homographs capitalised wrongly <= floor",
             capitalised(ours),
-            capitalised(aosp),
+            capitalised(floor),
             -1,
         )
     )
-    # And one that lost its capital (#556). The keyboard's own numbers, not AOSP's: AOSP loses 250, the
-    # keyboard none in these three sets, so a bar at AOSP's would let 30 sentence-start contractions go.
+    # And one that lost its capital (#556).
     checks.append(
         (
             "contractions, apostrophes, homographs lowercased wrongly",

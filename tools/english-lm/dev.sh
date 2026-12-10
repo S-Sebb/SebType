@@ -10,7 +10,6 @@ run=$1 model=$2 ckpt=${3:-}
 py=$HOME/scratch/SebType/cache/english-lm-venv/bin/python
 cd "$(dirname "$0")/../.."
 source tools/lib.sh
-export JAVA_HOME=$JDK21  # for jni.h
 here=android/test/english
 
 # wait_all PID...: waits for every one, then fails if any did. A bare wait returns 0 whatever the runs did, and
@@ -20,9 +19,8 @@ wait_all() {
   for pid in "$@"; do wait "$pid" || failed=1; done
   ((failed == 0)) || { echo "dev.sh: a harness run failed" >&2; return 1; }
 }
-aosp=$HOME/scratch/SebType/cache/aosp-latinime-127336e9f29d
 build=$run/harness-build
-cmake -S $here -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DAOSP_JNI="$aosp/native/jni" \
+cmake -S $here -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DLLAMA_DIR="$(engines/sebtype-lm/fetch-llama.sh)" > "$run/dev/build.log"
 build_lock 30 english-lm-dev ninja -C "$build" -j "$BUILD_JOBS" english-sebtype >> "$run/dev/build.log"
 out=$run/dev/out

@@ -10,6 +10,11 @@
 #include <sstream>
 #include <unordered_set>
 
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#endif
+
 namespace sebtype::en {
 namespace {
 
@@ -84,32 +89,162 @@ bool readVer4CodePoint(const uint8_t *buf, size_t len, size_t &pos, char32_t &ou
 
 }  // namespace
 
-// --- Legacy AOSP ver4 word extractor (for one-time migration from FUTO / earlier SebType) ---
+// --- Legacy ver4 word extractor (for one-time migration from earlier user-history directories) ---
 
-std::vector<std::string> EnHistoryStore::extractLegacyVer4Words(const std::string &dictDir) {
-  std::vector<std::string> out;
-  std::error_code ec;
-  if (!fs::is_directory(dictDir, ec)) return out;
+namespace {
 
-  // Locate the .body file inside dictDir (named <basename>.body).
-  fs::path bodyPath;
-  for (const auto &entry : fs::directory_iterator(dictDir, ec)) {
-    if (entry.is_regular_file(ec) && entry.path().extension() == ".body") {
-      bodyPath = entry.path();
-      break;
+struct LegacyMeta {
+  int32_t count = 0;
+  bool valid = false;
+};
+
+// Reads whether HAS_HISTORICAL_INFO is enabled in a ver4 .header file (defaults to true for user history).
+bool readVer4HasHistoricalInfo(const fs::path &headerPath) {
+  std::ifstream in(headerPath, std::ios::binary);
+  if (!in) return true;
+  std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  const size_t keyPos = raw.find("HAS_HISTORICAL_INFO\x1f");
+  if (keyPos == std::string::npos) return true;
+  const size_t valPos = keyPos + 20;
+  if (valPos < raw.size() && raw[valPos] == '0') return false;
+  return true;
+}
+
+// Walks the root bitmap trie in ver4 section 2 (language-model unigram map) to recover per-terminalId
+// validity flags and counts. Rejects BOS, invalid, not-a-word, blacklisted, offensive, and zero-count entries.
+bool parseVer4UnigramMeta(const uint8_t *buf, size_t len, bool hasHistoricalInfo,
+                          std::unordered_map<uint32_t, LegacyMeta> &metaOut) {
+  constexpr size_t kRootPos = 128;  // 32 x 4-byte empty-table link header
+  constexpr size_t kEntrySize = 7;  // 4-byte field0 + 3-byte field1
+  constexpr uint32_t kValueFlag = 0x400000u;
+  constexpr uint32_t kValueMask = 0x3FFFFFu;
+  constexpr uint32_t kLinkFlag = 0x800000u;
+  constexpr uint32_t kLinkMask = 0x7FFFFFu;
+  constexpr uint8_t kRejectFlags = 0x01u | 0x02u | 0x04u | 0x08u | 0x10u;
+
+  if (len < kRootPos + kEntrySize || ((len - kRootPos) % kEntrySize) != 0) return false;
+  const size_t numEntries = (len - kRootPos) / kEntrySize;
+  auto readEntry = [&](size_t idx, uint32_t &f0, uint32_t &f1) -> bool {
+    if (idx >= numEntries) return false;
+    const size_t off = kRootPos + idx * kEntrySize;
+    f0 = readBe32(buf + off);
+    f1 = readBe24(buf + off + 4);
+    return true;
+  };
+
+  std::vector<size_t> bitmapStack;
+  std::unordered_set<size_t> visited;
+  bitmapStack.push_back(0);  // root bitmap entry at index 0
+
+  while (!bitmapStack.empty()) {
+    const size_t bmIdx = bitmapStack.back();
+    bitmapStack.pop_back();
+    if (!visited.insert(bmIdx).second) continue;
+
+    uint32_t bitmap = 0, link = 0;
+    if (!readEntry(bmIdx, bitmap, link)) return false;
+    if ((link & (kValueFlag | kLinkFlag)) != 0 || bitmap == 0) continue;
+
+    // Count set bits in bitmap to determine the child table's entry count.
+    size_t childCount = 0;
+    for (uint32_t b = bitmap; b != 0; b &= (b - 1)) ++childCount;
+    const size_t tableIdx = static_cast<size_t>(link);
+    if (tableIdx == 0 || tableIdx + childCount > numEntries) return false;
+
+    for (size_t k = 0; k < childCount; ++k) {
+      uint32_t f0 = 0, f1 = 0;
+      if (!readEntry(tableIdx + k, f0, f1)) return false;
+      const bool isValue = (f1 & kValueFlag) != 0;
+      const bool isLink = (f1 & kLinkFlag) != 0;
+      if (!isValue && !isLink) {
+        if (f0 != 0) bitmapStack.push_back(tableIdx + k);
+        continue;
+      }
+
+      uint64_t encoded = 0;
+      if (isLink) {
+        const size_t valIdx = static_cast<size_t>(f1 & kLinkMask);
+        uint32_t vf0 = 0, vf1 = 0;
+        if (!readEntry(valIdx, vf0, vf1)) return false;
+        encoded = (uint64_t(vf0) << 24) | uint64_t(vf1);
+      } else {
+        const uint32_t rawVal = f1 & kValueMask;
+        if (rawVal == kValueMask) continue;  // invalid sentinel
+        encoded = rawVal;
+      }
+
+      if (hasHistoricalInfo) {
+        const uint8_t flags = static_cast<uint8_t>((encoded >> 48) & 0xFFu);
+        const int32_t count = static_cast<int32_t>(encoded & 0xFFFFu);
+        if ((flags & kRejectFlags) == 0 && count > 0) {
+          metaOut[f0] = {count, true};
+        }
+      } else {
+        const uint8_t flags = static_cast<uint8_t>((encoded >> 8) & 0xFFu);
+        const uint8_t prob = static_cast<uint8_t>(encoded & 0xFFu);
+        if ((flags & kRejectFlags) == 0 && prob > 0) {
+          metaOut[f0] = {1, true};
+        }
+      }
     }
   }
-  if (bodyPath.empty()) return out;
+  return true;
+}
+
+}  // namespace
+
+bool EnHistoryStore::extractLegacyVer4Words(const std::string &dictDir, std::vector<LegacyWord> &out) {
+  out.clear();
+  std::error_code ec;
+  if (!fs::is_directory(dictDir, ec)) return false;
+
+  // Locate the .body and optional .header files inside dictDir.
+  fs::path bodyPath, headerPath;
+  bool hasAnyEntry = false;
+  for (const auto &entry : fs::directory_iterator(dictDir, ec)) {
+    if (ec) return false;
+    hasAnyEntry = true;
+    if (entry.is_regular_file(ec)) {
+      if (entry.path().extension() == ".body") bodyPath = entry.path();
+      else if (entry.path().extension() == ".header") headerPath = entry.path();
+    }
+  }
+  if (!hasAnyEntry) return true;  // confirmed empty legacy directory
+  if (bodyPath.empty()) return false;
 
   std::ifstream in(bodyPath, std::ios::binary);
-  if (!in) return out;
+  if (!in) return false;
   std::vector<uint8_t> raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  if (raw.size() < 4) return out;
-  const uint32_t trieSize = readBe32(raw.data());
-  if (trieSize == 0 || 4u + trieSize > raw.size()) return out;
+  if (raw.size() < 4) return false;
 
-  const uint8_t *trie = raw.data() + 4;
-  const size_t len = trieSize;
+  // Split .body into length-prefixed sections using overflow-safe size_t bounds checks.
+  struct Section {
+    const uint8_t *data;
+    size_t size;
+  };
+  std::vector<Section> sections;
+  size_t off = 0;
+  while (off < raw.size()) {
+    if (raw.size() - off < 4) return false;
+    const size_t secSize = static_cast<size_t>(readBe32(raw.data() + off));
+    off += 4;
+    if (secSize > raw.size() - off) return false;
+    sections.push_back({raw.data() + off, secSize});
+    off += secSize;
+  }
+  if (sections.empty() || sections[0].size == 0) return false;
+
+  // Parse unigram validity metadata from section 2 when present.
+  std::unordered_map<uint32_t, LegacyMeta> unigramMeta;
+  bool hasMeta = false;
+  if (sections.size() >= 3 && sections[2].size > 0) {
+    const bool hasHist = headerPath.empty() ? true : readVer4HasHistoricalInfo(headerPath);
+    hasMeta = parseVer4UnigramMeta(sections[2].data, sections[2].size, hasHist, unigramMeta);
+    if (!hasMeta) return false;  // corrupted language-model section; do not drop the legacy dir
+  }
+
+  const uint8_t *trie = sections[0].data;
+  const size_t len = sections[0].size;
 
   // Iterative DFS over ver4 dynamic Patricia trie node arrays.
   struct Frame {
@@ -144,10 +279,10 @@ std::vector<std::string> EnHistoryStore::extractLegacyVer4Words(const std::strin
       }
       for (uint32_t i = 0; i < count && pos < len; ++i) {
         size_t nodePos = pos;
-        // Follow moved-node indirection (bounded to prevent cycles in corrupt files).
         size_t nextSiblingPos = 0;
         bool validNode = false;
         uint8_t flags = 0;
+        uint32_t terminalId = 0;
         std::vector<char32_t> chars;
         size_t childrenPos = len;  // sentinel = no children
 
@@ -172,7 +307,8 @@ std::vector<std::string> EnHistoryStore::extractLegacyVer4Words(const std::strin
           }
           if (flags & kFlagTerminal) {
             if (p + 4 > len) break;
-            p += 4;  // 4-byte terminal ID
+            terminalId = readBe32(trie + p);
+            p += 4;
           }
           const size_t childBase = p;
           const int32_t childOff = readVer4Sint24(trie, len, p);
@@ -201,15 +337,23 @@ std::vector<std::string> EnHistoryStore::extractLegacyVer4Words(const std::strin
         std::vector<char32_t> word = frame.prefix;
         word.insert(word.end(), chars.begin(), chars.end());
         if ((flags & kFlagTerminal) && !deleted && !nonTerm && !word.empty() &&
-            word.size() < static_cast<size_t>(kMaxWordLength)) {
-          // Skip beginning-of-sentence marker entries (ver4 encodes BOS with control char 0x1E).
-          if (word[0] >= 0x20) out.push_back(utf8Encode(word.data(), word.size()));
+            word.size() < static_cast<size_t>(kMaxWordLength) && word[0] >= 0x20) {
+          // Skip non-printable control-character sentinel entries (e.g. beginning-of-sentence markers).
+          if (hasMeta) {
+            const auto mit = unigramMeta.find(terminalId);
+            if (mit != unigramMeta.end() && mit->second.valid) {
+              out.push_back({utf8Encode(word.data(), word.size()), std::max(mit->second.count, 1), true});
+            }
+          } else {
+            // Without unigram validity metadata, never promote unknown entries straight to valid.
+            out.push_back({utf8Encode(word.data(), word.size()), std::max(1, kAutoValidateCount - 1), false});
+          }
         }
         if (childrenPos < len && word.size() < static_cast<size_t>(kMaxWordLength)) {
           stack.push_back({childrenPos, std::move(word)});
         }
       }
-      // Follow forward link to next PtNodeArray in chain, if any.
+      // Follow forward link to next node array in chain, if any.
       if (pos + 3 > len) break;
       const size_t linkPos = pos;
       const int32_t linkOff = readVer4Sint24(trie, len, pos);
@@ -219,7 +363,7 @@ std::vector<std::string> EnHistoryStore::extractLegacyVer4Words(const std::strin
       arrayPos = size_t(nextArr);
     }
   }
-  return out;
+  return true;
 }
 
 // --- EnHistoryStore ---
@@ -259,32 +403,37 @@ bool EnHistoryStore::open(const std::string &userDir) {
   fs::create_directories(userDir_, ec);
   loadFile(filePath());
 
-  // One-time migration from legacy AOSP ver4 user history directories (earlier SebType's en_history/
-  // and FUTO Keyboard's UserHistoryDictionary.en_US.dict/).
-  migrateLegacyDir(userDir_ + "/en_history");
-  migrateLegacyDir(userDir_ + "/UserHistoryDictionary.en_US.dict");
+  // One-time migration from legacy ver4 user-history directories (earlier SebType's en_history/
+  // and FUTO Keyboard's UserHistoryDictionary.en_US.dict/). Only remove legacy directories after
+  // extraction succeeds AND the migrated history has been saved to disk.
+  std::vector<std::string> migratedDirs;
+  for (const std::string &legacyDir : {userDir_ + "/en_history", userDir_ + "/UserHistoryDictionary.en_US.dict"}) {
+    if (collectLegacyDir(legacyDir)) migratedDirs.push_back(legacyDir);
+  }
 
   rebuildTrie(static_cast<int64_t>(std::time(nullptr)));
-  if (dirty_) save();
+  const bool saved = !dirty_ || save();
+  if (saved) {
+    for (const std::string &dir : migratedDirs) fs::remove_all(dir, ec);
+  }
   return true;
 }
 
-void EnHistoryStore::migrateLegacyDir(const std::string &dirPath) {
+bool EnHistoryStore::collectLegacyDir(const std::string &dirPath) {
   std::error_code ec;
-  if (!fs::exists(dirPath, ec)) return;
+  if (!fs::exists(dirPath, ec) || !fs::is_directory(dirPath, ec)) return false;
+  std::vector<LegacyWord> legacyWords;
+  if (!extractLegacyVer4Words(dirPath, legacyWords)) return false;
   const int64_t now = static_cast<int64_t>(std::time(nullptr));
-  if (fs::is_directory(dirPath, ec)) {
-    const auto legacyWords = extractLegacyVer4Words(dirPath);
-    for (const std::string &w : legacyWords) {
-      if (w.empty()) continue;
-      auto &e = words_[w];
-      e.count = std::max(e.count, 1);
-      e.lastTime = std::max(e.lastTime, now);
-      e.valid = true;
-      dirty_ = true;
-    }
+  for (const LegacyWord &lw : legacyWords) {
+    if (lw.word.empty()) continue;
+    auto &e = words_[lw.word];
+    e.count = std::max(e.count, lw.count);
+    e.lastTime = std::max(e.lastTime, now);
+    if (lw.valid) e.valid = true;
+    dirty_ = true;
   }
-  fs::remove_all(dirPath, ec);
+  return true;
 }
 
 bool EnHistoryStore::loadFile(const std::string &path) {
@@ -446,11 +595,12 @@ std::vector<PredictedWord> EnHistoryStore::predict(const NgramContext &ctx, size
   return out;
 }
 
-void EnHistoryStore::save() {
-  if (userDir_.empty() || !dirty_) return;
+bool EnHistoryStore::save() {
+  if (userDir_.empty() || !dirty_) return true;
   const int64_t now = static_cast<int64_t>(std::time(nullptr));
 
-  // Prune words if exceeding cap, keeping highest decayed count.
+  // Prune words if exceeding cap, keeping highest decayed count, and keep in-memory trie in sync.
+  bool prunedWords = false;
   if (words_.size() > kMaxWords) {
     std::vector<std::pair<float, std::string>> ranked;
     ranked.reserve(words_.size());
@@ -458,7 +608,9 @@ void EnHistoryStore::save() {
     std::nth_element(ranked.begin(), ranked.begin() + kMaxWords, ranked.end(),
                      [](const auto &a, const auto &b) { return a.first > b.first; });
     for (size_t i = kMaxWords; i < ranked.size(); ++i) words_.erase(ranked[i].second);
+    prunedWords = true;
   }
+  if (prunedWords) rebuildTrie(now);
 
   // Collect n-grams (pruning stale or deleted targets).
   struct FlatNgram {
@@ -495,7 +647,7 @@ void EnHistoryStore::save() {
   const std::string tmp = dest + ".tmp";
   {
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) return;
+    if (!out) return false;
     out << kHeader;
     for (const auto &[w, e] : words_) {
       out << "W\t" << w << '\t' << e.count << '\t' << (e.valid ? '1' : '0') << '\t' << e.lastTime << '\n';
@@ -504,10 +656,29 @@ void EnHistoryStore::save() {
       out << "B\t" << n.p1 << '\t' << n.p2 << '\t' << n.word << '\t' << n.e.count << '\t' << n.e.lastTime << '\n';
     }
     out.flush();
-    if (!out) return;
+    if (!out) return false;
   }
-  std::rename(tmp.c_str(), dest.c_str());
+
+  bool replaced = false;
+#ifdef _WIN32
+  auto toWide = [](const std::string &s) -> std::wstring {
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), n);
+    return w;
+  };
+  const std::wstring wtmp = toWide(tmp);
+  const std::wstring wdest = toWide(dest);
+  if (!wtmp.empty() && !wdest.empty()) {
+    replaced = MoveFileExW(wtmp.c_str(), wdest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+  }
+#else
+  replaced = (std::rename(tmp.c_str(), dest.c_str()) == 0);
+#endif
+  if (!replaced) return false;
   dirty_ = false;
+  return true;
 }
 
 void EnHistoryStore::forget() {

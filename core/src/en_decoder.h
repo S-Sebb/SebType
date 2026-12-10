@@ -56,7 +56,7 @@ class ProximityMap {
     char primaryBase = 0;        // 'a'..'z' or 0
     char32_t primaryCode = 0;    // raw typed codepoint
     uint32_t proxMask = 0;       // bit i set if ('a' + i) is proximate to this tap
-    float dist[26]{};            // sweet-spot normalized distance to each letter 'a'..'z'
+    float dist[26]{};            // 2D Gaussian squared key-cell distance from tap to each key center 'a'..'z'
     bool hasSpaceProx = false;
     float distSpace = 4.0f;
   };
@@ -68,7 +68,7 @@ class ProximityMap {
   struct KeyGeom {
     char32_t code = 0;
     int x = 0, y = 0, w = 0, h = 0;
-    float sx = 0.0f, sy = 0.0f, sr = 0.0f;  // sweet-spot center & radius
+    float cx = 0.0f, cy = 0.0f;  // geometric key center
   };
 
   std::vector<KeyGeom> keys_;

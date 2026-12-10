@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Builds the English harness and runs every stack on every test set.
+# Builds the English harness and runs SebType's English engine on every test set.
 #
 #   android/test/english/bench.sh RUN_NAME
 #
 # Writes the raw results and score.py's summary to ~/scratch/SebType/<issue>/english/RUN_NAME/ and prints
-# the summary's path last. The build fetches pristine AOSP LatinIME at a pinned commit into the cache.
+# the summary's path last.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 source tools/lib.sh
@@ -20,39 +20,24 @@ if [[ ! ${ENGLISH_IN_LOCK:-} ]]; then
   echo "$out/summary.json"
   exit
 fi
-# Pristine AOSP LatinIME (Apache-2.0) from AOSP's own repository, never FUTO's copy (§4 of the plan).
-AOSP_URL=https://android.googlesource.com/platform/packages/inputmethods/LatinIME
-AOSP_COMMIT=127336e9f29d69607eab55982324b210279ae8c5
-aosp=$SCRATCH/cache/aosp-latinime-${AOSP_COMMIT:0:12}
 
-if [[ $(git -C "$aosp" rev-parse HEAD 2>/dev/null) != "$AOSP_COMMIT" ]]; then
-  rm -rf "$aosp.part" && git init -q "$aosp.part"
-  git -C "$aosp.part" fetch -q --depth 1 "$AOSP_URL" "$AOSP_COMMIT"
-  git -C "$aosp.part" checkout -q FETCH_HEAD
-  rm -rf "$aosp" && mv "$aosp.part" "$aosp"
-fi
-
-export JAVA_HOME=${JAVA_HOME:-$JDK21}  # for jni.h
 mkdir -p "$out"
 rm -f "$out"/*.tsv
 build=$here/build
 # SebType's own model: the committed one (engines/sebtype-lm/english.gguf), or SEBTYPE_MODEL, a GGUF file on
-# this machine (tools/english-lm). llama.cpp (MIT) is fetched at a pinned commit too.
+# this machine (tools/english-lm). llama.cpp (MIT) is fetched at a pinned commit.
 model=${SEBTYPE_MODEL:-engines/sebtype-lm/english.gguf}
 llama=$(engines/sebtype-lm/fetch-llama.sh)
-cmake -S $here -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release -DAOSP_JNI="$aosp/native/jni" -DLLAMA_DIR="$llama" \
+cmake -S $here -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLAMA_DIR="$llama" \
   > "$out/build.log"
-ninja -C $build -j "$BUILD_JOBS" >> "$out/build.log"
+ninja -C $build -j "$BUILD_JOBS" english-core >> "$out/build.log"
 
-# Stacks: name, executable, its files. core is the keyboard's English (core/src/english.cpp on the rebuilt
-# dictionary, #244), which the plan's bar gates against today.json: the FUTO-based app's English, measured on
-# its last main before it was removed (#262).
+# core is SebType's English engine (core/src/english.cpp + native C++20 decoder on data/en-dict/en_US.dict),
+# gated by score.py --bar against today.json.
 stacks=(
-  "aosp english-aosp $here/layout.tsv $aosp/java/res/raw/main_en.dict"
-  "sebtype english-sebtype $here/layout.tsv $aosp/java/res/raw/main_en.dict $model"
   "core english-core $here/layout.tsv data/en-dict/en_US.dict $model"
 )
-# One process per stack and set; each runs on one thread (the model's own setting), BUILD_JOBS at a time.
+# One process per set; each runs on one thread (the model's own setting), BUILD_JOBS at a time.
 jobs=()
 for s in "${stacks[@]}"; do
   read -r name exe files <<< "$s"

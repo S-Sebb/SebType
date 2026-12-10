@@ -30,7 +30,7 @@ on llama.cpp. The decoder finds the words near the keys tapped (`Engine::setLayo
 on a worker thread when the first letter is typed; until then the decoder's autocorrect rule decides. Next
 words are computed on that thread for the text before the cursor (`Engine::setContext`) and announced
 through the `ready` callback; before the model has loaded, the user history's word pairs stand in. Learned
-words go to `en_history.tsv` in the user folder (with one-time migration from legacy AOSP ver4 history;
+words go to `en_history.tsv` in the user folder (with one-time migration from legacy ver4 history;
 none when learning is off), offensive words are never suggested or learned, a word after "@" lists e-mail
 domains, and punctuation after a picked word joins it (#39). CMake builds it with `-DSEBTYPE_ENGLISH=ON`.
 

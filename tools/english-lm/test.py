@@ -332,30 +332,20 @@ check(
 )
 
 # The bar: a model that fixes nothing in text messages fails it, and so does one that keeps every homograph
-# as typed (19 of the harness's 31 rows: 61.3 %, over AOSP's 58.1 %).
+# as typed (19 of the harness's 31 rows: 61.3 %, with restored fixed 0 % below the floor).
 today_path = HERE.parents[1] / "android/test/english/today.json"
-today = json.loads(today_path.read_text())["today"]
-# AOSP's numbers as in the pilots' runs (it loses 250 capitals); a keyboard that passes, as pilot r4's core
-# would with the clean word fixed: no capital lost but 50 "i" for "I" and 3 names.
-aosp = json.loads(json.dumps(today))
-for k, lowered in (
-    ("contractions", 55),
-    ("apostrophes", 32),
-    ("homographs", 0),
-    ("capitals", 163),
-):
-    aosp[k] = {
-        "fixed": 50.0,
-        "kept fixed": 50.0,
-        "restored fixed": 50.0,
+ref = json.loads(today_path.read_text())
+today, floor = ref["today"], ref["floor"]
+good = json.loads(json.dumps(today))
+for k in ("contractions", "apostrophes", "homographs", "capitals"):
+    good[k] = {
+        "fixed": floor[k].get("fixed", 80.0),
+        "kept fixed": floor[k].get("kept fixed", 80.0),
+        "restored fixed": floor[k].get("restored fixed", 50.0),
         "capitalised": 0,
-        "lowercased": lowered,
+        "lowercased": 0,
         "lowercased I": 0,
     }
-aosp["homographs"].update({"fixed": 58.1, "kept fixed": 63.2, "restored fixed": 50.0})
-good = json.loads(json.dumps(aosp))
-for k in ("contractions", "apostrophes", "homographs"):
-    good[k]["lowercased"] = 0
 good["capitals"].update({"lowercased": 53, "lowercased I": 50})
 
 
@@ -412,7 +402,7 @@ def passes(change):
     core = json.loads(json.dumps(good))
     change(core)
     with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
-        (Path(d) / "s.json").write_text(json.dumps({"core": core, "aosp": aosp}))
+        (Path(d) / "s.json").write_text(json.dumps({"core": core}))
         return score.bar(Path(d) / "s.json", today_path)
 
 
@@ -434,7 +424,7 @@ check(
     not passes(lambda c: c["contractions"].update(capitalised=1)),
 )
 check(
-    "bar: 30 sentence-start contractions lowercased fail, though AOSP loses 87",
+    "bar: 30 sentence-start contractions lowercased fail",
     not passes(lambda c: c["contractions"].update(lowercased=30)),
 )
 check(
