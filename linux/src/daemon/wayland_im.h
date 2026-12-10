@@ -80,6 +80,7 @@ ContentPolicy contentPolicyFromTextInput(uint32_t hint, uint32_t purpose);
 uint32_t utf8DeleteBytesBefore(std::string_view surroundingText, uint32_t cursorBytes, int deleteCodePoints);
 PreeditPayload buildPreeditPayload(const Preedit &preedit, std::string_view unfinished);
 std::string normalizeAppId(std::string_view appId, std::string_view resourceName = {});
+float outputLogicalWidth(int32_t modeWidth, int32_t modeHeight, int32_t transform, int32_t scale);
 
 // Pure active-window focus tracker prioritizing newly activated windows over stale ACTIVE flags.
 class WindowFocusTracker {
@@ -284,6 +285,8 @@ class WaylandIm final : public WaylandContextSink {
     uint32_t globalName = 0;
     wl_output *proxy = nullptr;
     int32_t modeWidth = 0;
+    int32_t modeHeight = 0;
+    int32_t transform = WL_OUTPUT_TRANSFORM_NORMAL;
     int32_t scale = 1;
   };
 

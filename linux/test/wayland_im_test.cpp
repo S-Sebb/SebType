@@ -186,6 +186,14 @@ TEST(WaylandImTest, NormalizeAppId) {
   EXPECT_EQ(wayland::normalizeAppId("org.kde.konsole"), "org.kde.konsole");
   EXPECT_EQ(wayland::normalizeAppId("", "steam"), "steam");
   EXPECT_EQ(wayland::normalizeAppId("", ""), "wayland-unknown");
+
+  // Rotated Wayland outputs swap width/height before dividing by scale.
+  EXPECT_FLOAT_EQ(wayland::outputLogicalWidth(2560, 1440, WL_OUTPUT_TRANSFORM_NORMAL, 2), 1280.0f);
+  EXPECT_FLOAT_EQ(wayland::outputLogicalWidth(2560, 1440, WL_OUTPUT_TRANSFORM_180, 2), 1280.0f);
+  EXPECT_FLOAT_EQ(wayland::outputLogicalWidth(2560, 1440, WL_OUTPUT_TRANSFORM_90, 2), 720.0f);
+  EXPECT_FLOAT_EQ(wayland::outputLogicalWidth(2560, 1440, WL_OUTPUT_TRANSFORM_270, 2), 720.0f);
+  EXPECT_FLOAT_EQ(wayland::outputLogicalWidth(2560, 1440, WL_OUTPUT_TRANSFORM_FLIPPED_90, 1), 1440.0f);
+  EXPECT_FLOAT_EQ(wayland::outputLogicalWidth(2560, 1440, WL_OUTPUT_TRANSFORM_FLIPPED_270, 1), 1440.0f);
 }
 
 TEST(WaylandImTest, BareShiftTapForwardsBothPressAndReleaseNeverStuckShift) {

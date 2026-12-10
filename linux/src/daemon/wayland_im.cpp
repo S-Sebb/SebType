@@ -94,6 +94,15 @@ std::string normalizeAppId(std::string_view appId, std::string_view resourceName
   return std::string(chosen);
 }
 
+float outputLogicalWidth(int32_t modeWidth, int32_t modeHeight, int32_t transform, int32_t scale) {
+  const bool rotated = (transform == WL_OUTPUT_TRANSFORM_90 || transform == WL_OUTPUT_TRANSFORM_270 ||
+                        transform == WL_OUTPUT_TRANSFORM_FLIPPED_90 ||
+                        transform == WL_OUTPUT_TRANSFORM_FLIPPED_270);
+  const int32_t horizPx = rotated ? modeHeight : modeWidth;
+  if (horizPx <= 0) return 0.0f;
+  return static_cast<float>(horizPx) / static_cast<float>(std::max<int32_t>(1, scale));
+}
+
 // --- WindowFocusTracker ---
 
 WindowFocusTracker::Entry *WindowFocusTracker::find(uint64_t id) {
@@ -946,13 +955,18 @@ void WaylandIm::onPrimaryGlobalRemove(void *data, wl_registry *, uint32_t name) 
   }
 }
 
-void WaylandIm::onOutputGeometry(void *, wl_output *, int32_t, int32_t, int32_t, int32_t, int32_t, const char *,
-                                 const char *, int32_t) {}
+void WaylandIm::onOutputGeometry(void *data, wl_output *, int32_t, int32_t, int32_t, int32_t, int32_t, const char *,
+                                 const char *, int32_t transform) {
+  auto *out = static_cast<TrackedOutput *>(data);
+  out->transform = transform;
+  out->owner->updateOutputWidth(out);
+}
 
-void WaylandIm::onOutputMode(void *data, wl_output *, uint32_t flags, int32_t width, int32_t, int32_t) {
+void WaylandIm::onOutputMode(void *data, wl_output *, uint32_t flags, int32_t width, int32_t height, int32_t) {
   auto *out = static_cast<TrackedOutput *>(data);
   if (flags & WL_OUTPUT_MODE_CURRENT) {
     out->modeWidth = width;
+    out->modeHeight = height;
     out->owner->updateOutputWidth(out);
   }
 }
@@ -972,9 +986,11 @@ void WaylandIm::onOutputName(void *, wl_output *, const char *) {}
 void WaylandIm::onOutputDescription(void *, wl_output *, const char *) {}
 
 void WaylandIm::updateOutputWidth(TrackedOutput *out) {
-  if (!out || !popup_ || out->modeWidth <= 0) return;
-  const float logicalW = static_cast<float>(out->modeWidth) / static_cast<float>(std::max<int32_t>(1, out->scale));
-  popup_->setOutputLogicalWidth(out->proxy, logicalW);
+  if (!out || !popup_) return;
+  const float logicalW = wayland::outputLogicalWidth(out->modeWidth, out->modeHeight, out->transform, out->scale);
+  if (logicalW > 0.0f) {
+    popup_->setOutputLogicalWidth(out->proxy, logicalW);
+  }
 }
 
 void WaylandIm::onObserverGlobal(void *data, wl_registry *reg, uint32_t name, const char *iface, uint32_t version) {

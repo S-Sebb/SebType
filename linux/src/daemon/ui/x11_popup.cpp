@@ -189,6 +189,10 @@ bool X11Popup::start() {
 }
 
 void X11Popup::stop() {
+  if (drainDefer_) {
+    sd_event_source_unref(drainDefer_);
+    drainDefer_ = nullptr;
+  }
   if (ioSource_) {
     sd_event_source_unref(ioSource_);
     ioSource_ = nullptr;
@@ -226,7 +230,7 @@ xcb_atom_t X11Popup::internAtom(const char *name) {
   if (!reply) return XCB_ATOM_NONE;
   const xcb_atom_t atom = reply->atom;
   std::free(reply);
-  drainQueuedEvents();
+  scheduleDrainQueuedEvents();
   return atom;
 }
 
@@ -264,7 +268,7 @@ void X11Popup::refreshScale() {
     scale_ = std::clamp(dpi / 96.0f, 1.0f, 4.0f);
   }
   std::free(reply);
-  drainQueuedEvents();
+  scheduleDrainQueuedEvents();
 }
 
 const std::vector<MonitorRect> &X11Popup::ensureMonitors() {
@@ -276,7 +280,7 @@ const std::vector<MonitorRect> &X11Popup::ensureMonitors() {
   auto resCookie = xcb_randr_get_screen_resources_current(conn_, screen_->root);
   auto *res = xcb_randr_get_screen_resources_current_reply(conn_, resCookie, nullptr);
   if (!res) {
-    drainQueuedEvents();
+    scheduleDrainQueuedEvents();
     return cachedMonitors_;
   }
 
@@ -296,7 +300,7 @@ const std::vector<MonitorRect> &X11Popup::ensureMonitors() {
     }
   }
   std::free(res);
-  drainQueuedEvents();
+  scheduleDrainQueuedEvents();
   return cachedMonitors_;
 }
 
@@ -413,6 +417,24 @@ void X11Popup::dispatchEvent(xcb_generic_event_t *ev) {
     }
     default: break;
   }
+}
+
+void X11Popup::scheduleDrainQueuedEvents() {
+  if (!event_ || !conn_) return;
+  if (!drainDefer_) {
+    sd_event_add_defer(event_, &drainDefer_, &X11Popup::onDrainDefer, this);
+  } else {
+    sd_event_source_set_enabled(drainDefer_, SD_EVENT_ONESHOT);
+  }
+}
+
+int X11Popup::onDrainDefer(sd_event_source *, void *userdata) {
+  auto *self = static_cast<X11Popup *>(userdata);
+  self->drainQueuedEvents();
+  if (self->conn_ && xcb_connection_has_error(self->conn_)) {
+    self->stop();
+  }
+  return 0;
 }
 
 void X11Popup::drainQueuedEvents() {

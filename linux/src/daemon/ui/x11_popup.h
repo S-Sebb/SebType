@@ -74,15 +74,18 @@ class X11Popup {
   const std::vector<MonitorRect> &ensureMonitors();
   void blitLastBuffer();
   void dispatchEvent(xcb_generic_event_t *ev);
+  void scheduleDrainQueuedEvents();
   void drainQueuedEvents();
   void handleXcbEvents();
 
   static int onXcbIo(sd_event_source *src, int fd, uint32_t revents, void *userdata);
+  static int onDrainDefer(sd_event_source *src, void *userdata);
 
   sd_event *event_ = nullptr;
   xcb_connection_t *conn_ = nullptr;
   xcb_screen_t *screen_ = nullptr;
   sd_event_source *ioSource_ = nullptr;
+  sd_event_source *drainDefer_ = nullptr;
 
   uint8_t depth_ = 32;
   xcb_visualid_t visual_ = XCB_NONE;
