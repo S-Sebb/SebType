@@ -1,6 +1,7 @@
 // SebType Apache-2.0 IBus Portal frontend (org.freedesktop.portal.IBus over sd-bus).
 // Written from scratch for SebType. Apache-2.0, SebType.
 #include "ibus_portal.h"
+#include "ui/popup_controller.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -343,10 +344,12 @@ void IbusContext::unexport() {
   bus_ = nullptr;
 }
 
-bool IbusContext::wantsPreeditInPanel(Lang, bool) const {
-  // Without an X11 popup renderer (PR 1 / headless mode), render inline preedit whenever the client supports it.
-  // PR 2 will override this when an X11Popup is attached and PinyinRow is enabled.
-  return (capabilities_ & ibus::kCapPreeditText) == 0;
+bool IbusContext::wantsPreeditInPanel(Lang lang, bool pinyinRowSetting) const {
+  if ((capabilities_ & ibus::kCapPreeditText) == 0) return true;
+  if (auto *popup = portal_->app()->popupController(); popup && popup->hasX11Popup()) {
+    return lang == Lang::Chinese && pinyinRowSetting;
+  }
+  return false;
 }
 
 void IbusContext::onFocusIn() {
@@ -371,6 +374,7 @@ void IbusContext::onFocusOut() {
   hideClientPreedit();
   hideLookupTable();
   hideAuxiliaryText();
+  if (auto *popup = app->popupController()) popup->hide(/*immediate=*/true);
   app->clearActiveFrontend(this);
 }
 
@@ -387,6 +391,7 @@ void IbusContext::onReset() {
   hideClientPreedit();
   hideLookupTable();
   hideAuxiliaryText();
+  if (auto *popup = app->popupController()) popup->hide(/*immediate=*/true);
 }
 
 void IbusContext::onContentType(uint32_t purpose, uint32_t hints) {
@@ -402,6 +407,7 @@ void IbusContext::onContentType(uint32_t purpose, uint32_t hints) {
       hideClientPreedit();
       hideLookupTable();
       hideAuxiliaryText();
+      if (auto *popup = app->popupController()) popup->hide(/*immediate=*/true);
     } else {
       maybeRequestSurroundingText();
     }
@@ -492,6 +498,19 @@ void IbusContext::applyUpdate(const PanelUpdate &u) {
     } else if (auxVisible_) {
       hideAuxiliaryText();
     }
+  }
+
+  if (auto *popup = portal_->app()->popupController(); popup && popup->hasX11Popup()) {
+    auto *app = portal_->app();
+    const bool trad = app->core().language() == Lang::Chinese && app->core().alternate();
+    popup->showUpdate(ui::PopupBackend::X11, u, app->core().language(), app->uiLanguage(), trad, app->core().icon(),
+                      ui::CaretRect{cursorX_, cursorY_, cursorW_, cursorH_, hasCursor_});
+  }
+}
+
+void IbusContext::hideNotice() {
+  if (auto *popup = portal_->app()->popupController()) {
+    popup->hideNotice();
   }
 }
 
@@ -662,6 +681,11 @@ int IbusContext::onSetCursorLocation(sd_bus_message *m, void *userdata, sd_bus_e
   self->cursorW_ = w;
   self->cursorH_ = h;
   self->hasCursor_ = true;
+  if (self->portal_->focusedContext() == self) {
+    if (auto *popup = self->portal_->app()->popupController()) {
+      popup->repositionX11(ui::CaretRect{x, y, w, h, true});
+    }
+  }
   return sd_bus_reply_method_return(m, "");
 }
 
@@ -671,11 +695,9 @@ int IbusContext::onSetCursorLocationRelative(sd_bus_message *m, void *userdata, 
   int32_t x = 0, y = 0, w = 0, h = 0;
   int r = sd_bus_message_read(m, "iiii", &x, &y, &w, &h);
   if (r < 0) return r;
-  self->cursorX_ = x;
-  self->cursorY_ = y;
-  self->cursorW_ = w;
-  self->cursorH_ = h;
-  self->hasCursor_ = true;
+  // Surface-relative coordinates cannot be used directly as absolute X11 root coordinates.
+  // Clear hasCursor_ so X11Popup falls back safely instead of jumping near the screen origin.
+  self->hasCursor_ = false;
   return sd_bus_reply_method_return(m, "");
 }
 

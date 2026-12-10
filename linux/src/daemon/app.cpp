@@ -86,7 +86,8 @@ SebTypeApp::SebTypeApp(sd_event *event, AppOptions options)
   Settings initial = readSettings(/*defaultJapanese=*/hasMigratedJapanese());
   activeScheme_ = initial.chineseScheme;
   core_ = std::make_unique<Core>([this](Lang l) { return makeEngine(l); }, std::move(initial));
-  core_->setUiLanguage(systemLanguage());
+  uiLanguage_ = systemLanguage();
+  core_->setUiLanguage(uiLanguage_);
   lastIcon_ = core_->icon();
   lastLang_ = core_->language();
   lastAlternate_ = core_->alternate();

@@ -6,7 +6,7 @@
 # the Chinese and Japanese dictionaries/models, and setup's user part, so a PC updates without a checkout.
 # SebType's version, the phone's and Windows' too (VERSION, #420).
 SEBTYPE_VERSION=$(<"$(dirname "${BASH_SOURCE[0]}")/../VERSION")
-SEBTYPE_RPM_RELEASE=7.fc44
+SEBTYPE_RPM_RELEASE=8.fc44
 SEBTYPE_RPM=sebtype-$SEBTYPE_VERSION-$SEBTYPE_RPM_RELEASE.x86_64.rpm
 SEBTYPE_LINUX_SETUP=SebType-setup-$SEBTYPE_VERSION-linux-x86_64.sh
 # CACHE: the folder of SebType's build caches and pinned tools, which every worktree on the machine shares:
@@ -38,6 +38,7 @@ SEBTYPE_CACHE=$CACHE/sebtype
 SEBTYPE_SOURCES=(VERSION core linux pc/icons pc/linux/setup-ime.sh pc/configurator
   sync-server/sebtype_sync.py android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
   android/app/src/main/res/font/sebtype_nunito_extrabold.ttf
+  windows/data/sebtype-logo.png
   data/chinese/zh.dict data/chinese/LICENSE data/wubi/wb86.dict data/wubi/LICENSE
   data/japanese/ja.dict data/japanese/LICENSE data/japanese/SOURCE.txt
   engines/sebtype-lm/CMakeLists.txt engines/sebtype-lm/fetch-llama.sh engines/sebtype-lm/sebtype_lm.cpp
