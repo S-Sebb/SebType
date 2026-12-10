@@ -11,48 +11,28 @@
 namespace sebtype::en {
 namespace {
 
-// --- SebType Spatial, Edit, and Log-Frequency Scoring Parameters ---
-// All edit penalties are expressed in clean "edit-equivalent" units (~1.0 = one spelling error)
-// paired with the dictionary's quantized log-frequency prior and pure key-center 2D Gaussian geometry.
-constexpr float kKeyDistWeight = 0.15f;        // 2D Gaussian negative log-likelihood weight (nx^2 + ny^2)
-constexpr float kDeadzoneRadiusSq = 0.0625f;   // 0.25 key-cell deadzone around geometric key center
-constexpr float kNeighborRadiusRatio = 1.20f;  // adjacent key bounding-box proximity radius (in key widths)
-constexpr float kRarityWeight = 1.10f;         // negative log-prior weight relative to spatial/edit penalty
-constexpr float kNeighborSlipCost = 0.08f;     // adjacent-key slip base cost
-constexpr float kFirstCharSlipCost = 0.10f;    // adjacent-key slip on initial character
-constexpr float kInitialSlipCost = 0.08f;      // one-time penalty on first proximity slip in a word
-constexpr float kSeparatorOmitCost = 0.10f;    // omitted apostrophe or hyphen (free of edit budget)
-constexpr float kLetterOmitCost = 0.48f;       // omitted letter
-constexpr float kRepeatOmitCost = 0.35f;       // omitted repeated letter (e.g. "accomodate")
-constexpr float kFirstLetterOmitCost = 0.52f;  // omitted initial letter
-constexpr float kInsertCost = 0.72f;           // inserted extra tap
-constexpr float kTrailingInsertCost = 0.80f;   // extra trailing tap
-constexpr float kRepeatInsertCost = 0.55f;     // accidental double tap of previous key
-constexpr float kNeighborInsertCost = 0.65f;   // accidental extra tap near previous key
-constexpr float kFirstInsertCost = 0.65f;      // extra leading tap
-constexpr float kTransposeCost = 0.55f;        // adjacent letter transposition
-constexpr float kPhoneticSwapCost = 0.50f;     // vowel / phonetic spelling confusion on len >= 5 words
-constexpr float kFarSubCost = 0.85f;           // arbitrary non-adjacent consonant substitution
-constexpr float kSplitOmitCost = 0.58f;        // 2-word split for omitted space
-constexpr float kSplitSubBaseCost = 0.42f;     // 2-word split when tap lands near spacebar
-constexpr float kSplitSubDistWeight = 0.32f;   // spacebar distance slope for space substitution
-constexpr float kSplitUpperCost = 0.30f;       // capitalized second word after space split
-constexpr float kCompleteStartCost = 0.45f;    // base cost for prefix completion
-constexpr float kCompleteStepCost = 0.008f;    // incremental cost per completed character
-constexpr float kTerminalSlipCost = 0.06f;     // terminal tie-break when candidate used proximity slips
-constexpr float kTerminalEditCost = 0.04f;     // terminal tie-break when candidate used an edit
-constexpr float kTerminalSplitCost = 0.25f;    // terminal tie-break for 2-word splits
-constexpr float kEnergyBudgetBase = 1.15f;     // base energy budget for hinge likelihood
-constexpr float kEnergyBudgetPerChar = 0.11f;  // per-character budget growth
-constexpr float kHingeCurve = 0.10f;           // gentle quadratic curvature on hinge likelihood
-constexpr float kExactMatchBonus = 1.15f;      // promotion for exact non-completion matches
-constexpr float kCaseMismatchPenalty = 0.01f;  // case-only difference on exact base match
-constexpr float kAccentMismatchPenalty = 0.02f;
-
-constexpr float kMaxPenaltyBase = 1.05f;
-constexpr float kMaxPenaltyPerChar = 0.18f;
-constexpr int kMinSplitWordFreq = 40;
-constexpr int kMinSplitCappedWordFreq = 120;
+// --- SebType Noisy-Channel Scoring Model ---
+// Beam search accumulates a negative log-likelihood (NLL) in edit-equivalent units from
+// 2D key-center distance, unified edit penalties, and the dictionary's quantized log-frequency
+// prior. Final scores convert NLL to a Gaussian RBF likelihood exp(-beta * (nll / norm)^2) in (0, 1)
+// (plus 1.0 for exact non-completion matches), and normalizedScore() applies an exponential
+// edit-distance decay so downstream LM ranking sees a smooth log-likelihood.
+constexpr float kTouchWeight = 0.20f;        // 2D Gaussian squared key-cell distance weight
+constexpr float kTouchDeadzoneSq = 0.0625f;  // 0.25-key flat center tolerance
+constexpr float kNeighborRadius = 1.20f;     // adjacent-key search radius (in key widths)
+constexpr float kSlipCost = 0.15f;           // adjacent-key proximity slip penalty
+constexpr float kPriorWeight = 1.25f;        // negative log-prior weight on (255 - freq) / 255
+constexpr float kOmitCost = 0.50f;           // omitted letter (0.5x repeat letter; 0.2x '/'/'-' separator)
+constexpr float kInsertCost = 0.75f;         // extra tap (0.75x repeat of previous key)
+constexpr float kTransposeCost = 0.60f;      // adjacent letter transposition
+constexpr float kSubCost = 0.90f;            // non-adjacent substitution (0.6x vowel/phonetic pair on len >= 5)
+constexpr float kSplitCost = 0.75f;          // 2-word split for omitted space (cheaper near spacebar)
+constexpr float kCompleteCost = 0.50f;       // prefix completion base cost (+0.01 per extra char)
+constexpr float kScoreBeta = 3.5f;           // Gaussian RBF sharpness: exp(-beta * (nll / norm)^2)
+constexpr float kLengthNormSlope = 0.15f;    // length normalization: norm = 1 + kLengthNormSlope * N
+constexpr float kEditDecay = 1.25f;          // exponential edit decay in normalizedScore()
+constexpr float kStyleMismatchCost = 0.02f;  // exact base match with accent diff (0.5x case-only)
+constexpr int kMinSplitFreq = 64;            // minimum first-word frequency for 2-word splits
 
 // Beam & completion caps (high recall on phone typos & misspellings with sub-ms latency).
 constexpr size_t kBeamWidthFirst = 260;
@@ -162,9 +142,9 @@ void visitNextChar(const Trie &trie, const BeamState &st, Fn &&fn) {
 }
 
 // Computes exact/case/accent/proximity/spelling-confusion/substitution cost of matching `ch` against `tap`.
-inline bool scoreCharStep(const ProximityMap::TapInfo &tap, int inputIdx, int inputSize, uint8_t maxEdits,
-                          bool allowNonProxSub, const BeamState &cur, char32_t ch, float &addCost, bool &isProx,
-                          bool &isEdit, uint8_t &nextExactFlags) {
+inline bool scoreCharStep(const ProximityMap::TapInfo &tap, int inputSize, uint8_t maxEdits, bool allowNonProxSub,
+                          const BeamState &cur, char32_t ch, float &addCost, bool &isProx, bool &isEdit,
+                          uint8_t &nextExactFlags) {
   const char chBase = baseAsciiLetter(ch);
   const char32_t chLower = toLowerLatin(ch);
   const char32_t tapLower = toLowerLatin(tap.primaryCode);
@@ -176,7 +156,7 @@ inline bool scoreCharStep(const ProximityMap::TapInfo &tap, int inputIdx, int in
   if ((tap.primaryBase != 0 && chBase == tap.primaryBase) ||
       (tap.primaryBase == 0 && ch == tap.primaryCode)) {
     const float d2 = (chBase >= 'a' && chBase <= 'z') ? tap.dist[chBase - 'a'] : 0.0f;
-    addCost = kKeyDistWeight * d2;
+    addCost = kTouchWeight * d2;
     if (ch != tap.primaryCode) {
       if (chLower == tapLower) {
         nextExactFlags |= 2u;
@@ -194,9 +174,7 @@ inline bool scoreCharStep(const ProximityMap::TapInfo &tap, int inputIdx, int in
     const int bi = chBase - 'a';
     if ((tap.proxMask & (1u << bi)) != 0) {
       isProx = true;
-      float c = kKeyDistWeight * tap.dist[bi] + (inputIdx == 0 ? kFirstCharSlipCost : kNeighborSlipCost);
-      if (cur.proxCount == 0) c += kInitialSlipCost;
-      addCost = c;
+      addCost = kTouchWeight * tap.dist[bi] + kSlipCost;
       return true;
     }
   }
@@ -204,11 +182,9 @@ inline bool scoreCharStep(const ProximityMap::TapInfo &tap, int inputIdx, int in
   if (!allowNonProxSub || cur.edits >= maxEdits || chBase == 0 || inputSize <= 1) return false;
   isEdit = true;
   if (inputSize >= 5 && isSpellingConfusion(tap.primaryBase, chBase)) {
-    const float d2 = (chBase >= 'a' && chBase <= 'z') ? std::min(tap.dist[chBase - 'a'], 1.5f) : 1.0f;
-    addCost = kPhoneticSwapCost + 0.02f * d2;
+    addCost = 0.6f * kSubCost;
   } else {
-    const float d2 = (chBase >= 'a' && chBase <= 'z') ? std::min(tap.dist[chBase - 'a'], 2.0f) : 1.0f;
-    addCost = kFarSubCost + 0.02f * d2;
+    addCost = kSubCost;
   }
   return true;
 }
@@ -283,24 +259,19 @@ void pruneLayer(std::vector<BeamState> &layer, size_t maxKeep) {
 }
 
 int scoreCandidate(const BeamState &st, int inputSize, uint8_t effFreq, bool isCompletion) {
-  float penalty = st.spatialCost;
-  if (st.wordCount > 1) penalty += kTerminalSplitCost;
-  if (st.proxCount > 0) penalty += kTerminalSlipCost;
-  if (st.edits > 0) penalty += kTerminalEditCost;
-
-  const float energy = penalty + st.prevWordLangCost + kRarityWeight * wordRarity(effFreq);
-  const float budget = kEnergyBudgetBase + kEnergyBudgetPerChar * static_cast<float>(inputSize);
-  const float ratio = energy / budget;
-  float score = (ratio < 1.0f) ? (1.0f - ratio) * (1.0f - kHingeCurve * ratio) : 0.0f;
+  const float nll = st.spatialCost + st.prevWordLangCost + kPriorWeight * wordRarity(effFreq);
+  const float norm = 1.0f + kLengthNormSlope * static_cast<float>(inputSize);
+  const float r = nll / norm;
+  float score = std::exp(-kScoreBeta * r * r);
 
   if (!isCompletion && st.wordCount == 1 && st.isExactBase() && st.edits == 0 && st.proxCount == 0 &&
       st.wordLen == inputSize) {
     if (effFreq == 0) {
-      if (!st.hasCaseMismatch() && !st.hasAccentMismatch()) score += kExactMatchBonus;
+      if (!st.hasCaseMismatch() && !st.hasAccentMismatch()) score += 1.0f;
     } else {
-      score += kExactMatchBonus;
-      if (st.hasCaseMismatch()) score -= kCaseMismatchPenalty;
-      if (st.hasAccentMismatch()) score -= kAccentMismatchPenalty;
+      score += 1.0f;
+      if (st.hasCaseMismatch()) score -= 0.5f * kStyleMismatchCost;
+      if (st.hasAccentMismatch()) score -= kStyleMismatchCost;
     }
   }
   return static_cast<int>(score * kScoreScale);
@@ -340,7 +311,7 @@ void collectExactCompletions(const Trie &trie, const BeamState &seed, int inputS
     const std::string wordStr = utf8Encode(buf, len);
     const uint8_t effFreq = freqCb ? freqCb(wordStr, rawFreq) : rawFreq;
     BeamState tmp = seed;
-    tmp.spatialCost = seed.spatialCost + kCompleteStartCost + kCompleteStepCost * static_cast<float>(extraChars - 1);
+    tmp.spatialCost = seed.spatialCost + kCompleteCost + 0.01f * static_cast<float>(extraChars - 1);
     tmp.exactFlags = 0;
     const int score = scoreCandidate(tmp, inputSize, effFreq, true);
     pushResult(results, {wordStr, score, CandidateKind::Word, extraChars == 1}, maxResults);
@@ -410,7 +381,7 @@ std::vector<DecoderWord> runSuggest(const Trie &trie, const ProximityMap &prox, 
 
   const auto taps = prox.buildTaps(typed, xs, ys);
   const uint8_t maxEdits = (N <= 1) ? 0 : (N <= 4 ? 1 : 2);
-  const float maxPenalty = kMaxPenaltyBase + kMaxPenaltyPerChar * static_cast<float>(N);
+  const float maxPenalty = 1.0f + 0.20f * static_cast<float>(N);
 
   std::vector<std::vector<BeamState>> layers(static_cast<size_t>(N + 1));
   BeamState root;
@@ -436,10 +407,10 @@ std::vector<DecoderWord> runSuggest(const Trie &trie, const ProximityMap &prox, 
       if (st.wordLen + 2 >= kMaxWordLength) return false;
       if (st.spatialCost > maxPenalty * 0.55f) return false;
       const uint8_t eff = freqCb ? evalFreq(utf8Encode(st.word, st.wordLen), st.freq) : st.freq;
-      if (eff < kMinSplitWordFreq) return false;
+      if (eff < kMinSplitFreq) return false;
       const bool shortCapped = st.wordLen < 4 && st.word[0] != toLowerLatin(st.word[0]);
-      if (shortCapped && eff < kMinSplitCappedWordFreq) return false;
-      firstRarityCost = kRarityWeight * wordRarity(eff);
+      if (shortCapped && eff < kMinSplitFreq * 2) return false;
+      firstRarityCost = kPriorWeight * wordRarity(eff);
       return true;
     };
 
@@ -449,7 +420,7 @@ std::vector<DecoderWord> runSuggest(const Trie &trie, const ProximityMap &prox, 
       const BeamState st = curLayer[sIdx];
       float firstRarity = 0.0f;
       if (canSplitWord(st, firstRarity)) {
-        const float sc = st.spatialCost + kSplitOmitCost;
+        const float sc = st.spatialCost + kSplitCost;
         if (sc <= maxPenalty) {
           BeamState split;
           split.nodeOffset = kNoOffset;
@@ -476,7 +447,7 @@ std::vector<DecoderWord> runSuggest(const Trie &trie, const ProximityMap &prox, 
       if (tap.hasSpaceProx && i + 1 < N) {
         float firstRarity = 0.0f;
         if (canSplitWord(st, firstRarity)) {
-          const float sc = st.spatialCost + kSplitSubBaseCost + kSplitSubDistWeight * tap.distSpace;
+          const float sc = st.spatialCost + 0.6f * kSplitCost + 0.4f * kSplitCost * tap.distSpace;
           if (sc <= maxPenalty) {
             BeamState split;
             split.nodeOffset = kNoOffset;
@@ -497,17 +468,9 @@ std::vector<DecoderWord> runSuggest(const Trie &trie, const ProximityMap &prox, 
 
       // 2. Insertion (extra typed character tap[i]).
       if (allowEdits && N >= 2 && (i > 0 || st.wordCount == 1)) {
-        float insCost = kInsertCost;
-        if (i == N - 1) {
-          insCost = kTrailingInsertCost;
-        } else if (i > 0 && tap.primaryBase != 0 && tap.primaryBase == taps[static_cast<size_t>(i - 1)].primaryBase) {
-          insCost = kRepeatInsertCost;
-        } else if (i > 0 && tap.primaryBase != 0 &&
-                   (taps[static_cast<size_t>(i - 1)].proxMask & (1u << (tap.primaryBase - 'a'))) != 0) {
-          insCost = kNeighborInsertCost;
-        } else if (i == 0) {
-          insCost = kFirstInsertCost;
-        }
+        const bool isRepeatTap =
+            i > 0 && tap.primaryBase != 0 && tap.primaryBase == taps[static_cast<size_t>(i - 1)].primaryBase;
+        const float insCost = isRepeatTap ? (0.75f * kInsertCost) : kInsertCost;
         if (st.spatialCost + insCost <= maxPenalty) {
           BeamState ins = st;
           ins.spatialCost += insCost;
@@ -524,7 +487,7 @@ std::vector<DecoderWord> runSuggest(const Trie &trie, const ProximityMap &prox, 
       visitNextChar(trie, st, [&](char32_t ch, bool fromEdge, const NodeView *childPtr) {
         float multiUpperCost = 0.0f;
         if (st.wordCount > 1 && st.wordLen > 0 && st.word[st.wordLen - 1] == ' ' && ch != toLowerLatin(ch)) {
-          multiUpperCost = kSplitUpperCost;
+          multiUpperCost = 0.3f * kSplitCost;
         }
         auto makeChState = [&]() -> BeamState {
           return fromEdge ? advanceMidEdge(st, ch) : advanceChildNode(st, *childPtr);
@@ -535,7 +498,7 @@ std::vector<DecoderWord> runSuggest(const Trie &trie, const ProximityMap &prox, 
           float addCost = 0.0f;
           bool isProx = false, isEdit = false;
           uint8_t nextExact = st.exactFlags;
-          if (scoreCharStep(tap, i, N, maxEdits, allowEdits && st.wordCount == 1, st, ch, addCost, isProx, isEdit,
+          if (scoreCharStep(tap, N, maxEdits, allowEdits && st.wordCount == 1, st, ch, addCost, isProx, isEdit,
                             nextExact)) {
             const float total = st.spatialCost + addCost + multiUpperCost;
             if (total <= maxPenalty) {
@@ -555,13 +518,11 @@ std::vector<DecoderWord> runSuggest(const Trie &trie, const ProximityMap &prox, 
         const bool regularOmit = allowEdits && st.wordCount == 1 && !intentional && chBase != 0 &&
                                  chBase != tap.primaryBase && st.wordLen < kMaxWordLength - 1;
         if (intentional || regularOmit) {
-          float omitCost = kLetterOmitCost;
+          float omitCost = kOmitCost;
           if (intentional) {
-            omitCost = kSeparatorOmitCost;
-          } else if (i == 0) {
-            omitCost = kFirstLetterOmitCost;
+            omitCost = 0.2f * kOmitCost;
           } else if (st.wordLen > 0 && toBaseLower(st.word[st.wordLen - 1]) == toBaseLower(ch)) {
-            omitCost = kRepeatOmitCost;
+            omitCost = 0.5f * kOmitCost;
           }
           if (st.spatialCost + omitCost + multiUpperCost <= maxPenalty) {
             const BeamState chSt = makeChState();
@@ -572,10 +533,8 @@ std::vector<DecoderWord> runSuggest(const Trie &trie, const ProximityMap &prox, 
               const bool gcProx = !gcExact && gcBase >= 'a' && gcBase <= 'z' &&
                                   (tap.proxMask & (1u << (gcBase - 'a'))) != 0;
               if (!gcExact && !gcProx) return;
-              float stepCost = 0.0f;
-              if (gcBase >= 'a' && gcBase <= 'z') stepCost = kKeyDistWeight * tap.dist[gcBase - 'a'];
-              if (gcProx)
-                stepCost += (i == 0 ? kFirstCharSlipCost : kNeighborSlipCost) + (st.proxCount == 0 ? kInitialSlipCost : 0.0f);
+              float stepCost = (gcBase >= 'a' && gcBase <= 'z') ? kTouchWeight * tap.dist[gcBase - 'a'] : 0.0f;
+              if (gcProx) stepCost += kSlipCost;
               const float total = st.spatialCost + omitCost + stepCost + multiUpperCost;
               if (total <= maxPenalty) {
                 BeamState ns = gcEdge ? advanceMidEdge(chSt, gc) : advanceChildNode(chSt, *gcPtr);
@@ -596,7 +555,7 @@ std::vector<DecoderWord> runSuggest(const Trie &trie, const ProximityMap &prox, 
               (chBase >= 'a' && chBase <= 'z' && (nextTap.proxMask & (1u << (chBase - 'a'))) != 0);
           if (chMatchesNext) {
             const float d1 = (chBase >= 'a' && chBase <= 'z') ? nextTap.dist[chBase - 'a'] : 0.0f;
-            if (st.spatialCost + kTransposeCost + kKeyDistWeight * d1 <= maxPenalty) {
+            if (st.spatialCost + kTransposeCost + kTouchWeight * d1 <= maxPenalty) {
               const BeamState chSt = makeChState();
               visitNextChar(trie, chSt, [&](char32_t gc, bool gcEdge, const NodeView *gcPtr) {
                 const char gcBase = baseAsciiLetter(gc);
@@ -605,7 +564,7 @@ std::vector<DecoderWord> runSuggest(const Trie &trie, const ProximityMap &prox, 
                                           (gcBase >= 'a' && gcBase <= 'z' && (tap.proxMask & (1u << (gcBase - 'a'))) != 0);
                 if (!gcMatchesCur) return;
                 const float d2 = (gcBase >= 'a' && gcBase <= 'z') ? tap.dist[gcBase - 'a'] : 0.0f;
-                const float total = st.spatialCost + kTransposeCost + kKeyDistWeight * (d1 + d2) + multiUpperCost;
+                const float total = st.spatialCost + kTransposeCost + kTouchWeight * (d1 + d2) + multiUpperCost;
                 if (total <= maxPenalty) {
                   BeamState ns = gcEdge ? advanceMidEdge(chSt, gc) : advanceChildNode(chSt, *gcPtr);
                   ns.spatialCost = total;
@@ -648,7 +607,7 @@ std::vector<DecoderWord> runSuggest(const Trie &trie, const ProximityMap &prox, 
           if (exactShortcut) {
             pushResult(results, {sc.word, kWhitelistScore, CandidateKind::Whitelist, true},
                        static_cast<size_t>(maxResults));
-          } else if (st.spatialCost <= 0.65f) {
+          } else if (st.spatialCost <= 0.75f) {
             const int scScore = scoreCandidate(st, N, std::max<uint8_t>(effFreq, 180), false);
             pushResult(results, {sc.word, scScore, CandidateKind::Word, true}, static_cast<size_t>(maxResults));
           }
@@ -696,7 +655,7 @@ std::vector<DecoderWord> runSuggest(const Trie &trie, const ProximityMap &prox, 
         if (visits >= kMaxFuzzyCompletionVisits) return;
         visits++;
         BeamState next = fromEdge ? advanceMidEdge(cur.st, ch) : advanceChildNode(cur.st, *childPtr);
-        next.spatialCost += (cur.extraDepth == 0) ? kCompleteStartCost : kCompleteStepCost;
+        next.spatialCost += (cur.extraDepth == 0) ? kCompleteCost : 0.01f;
         next.exactFlags = 0;
         if (next.spatialCost > maxPenalty + 0.55f) return;
 
@@ -934,7 +893,7 @@ std::vector<ProximityMap::TapInfo> ProximityMap::buildTaps(const std::vector<cha
   std::vector<TapInfo> out(typed.size());
   const float invW = keyW_ > 0.0f ? 1.0f / keyW_ : 1.0f / 108.0f;
   const float invH = keyH_ > 0.0f ? 1.0f / keyH_ : 1.0f / 160.0f;
-  const float proxThresh = kNeighborRadiusRatio * keyW_;
+  const float proxThresh = kNeighborRadius * keyW_;
   const float proxThreshSq = proxThresh * proxThresh;
 
   for (size_t i = 0; i < typed.size(); ++i) {
@@ -967,7 +926,7 @@ std::vector<ProximityMap::TapInfo> ProximityMap::buildTaps(const std::vector<cha
       const float nx = (fx - g.cx) * invW;
       const float ny = (fy - g.cy) * invH;
       const float d2 = nx * nx + ny * ny;
-      t.dist[b] = (d2 <= kDeadzoneRadiusSq) ? 0.0f : d2;
+      t.dist[b] = (d2 <= kTouchDeadzoneSq) ? 0.0f : d2;
 
       const float rx = fx - std::clamp(fx, float(g.x), float(g.x + g.w));
       const float ry = fy - std::clamp(fy, float(g.y), float(g.y + g.h));
@@ -989,7 +948,7 @@ std::vector<ProximityMap::TapInfo> ProximityMap::buildTaps(const std::vector<cha
         const float nx = (fx - cx) * invW;
         const float ny = (fy - sg.cy) * invH;
         const float d2 = nx * nx + ny * ny;
-        t.distSpace = (d2 <= kDeadzoneRadiusSq) ? 0.0f : d2;
+        t.distSpace = (d2 <= kTouchDeadzoneSq) ? 0.0f : d2;
       }
     }
   }
@@ -1032,18 +991,14 @@ int damerauLevenshtein(std::u32string_view a, std::u32string_view b) {
 
 float normalizedScore(std::u32string_view typed, std::string_view word, int score) {
   if (typed.empty() || word.empty() || score <= 0) return 0.0f;
+  if (score >= kWhitelistScore / 2) return static_cast<float>(score) / static_cast<float>(kScoreScale);
   const auto after = utf8Decode(word);
   if (after.empty()) return 0.0f;
-  const int afterLen = static_cast<int>(after.size());
-  int spaces = 0;
-  for (char32_t c : after)
-    if (c == ' ') ++spaces;
-  if (spaces == afterLen) return 0.0f;
-
+  const size_t maxLen = std::max(typed.size(), after.size());
   const int dist = damerauLevenshtein(typed, std::u32string_view(after.data(), after.size()));
-  if (dist >= afterLen) return 0.0f;
-  const float weight = 1.0f - static_cast<float>(dist) / static_cast<float>(afterLen);
-  return (static_cast<float>(score) / static_cast<float>(kScoreScale)) * weight;
+  if (dist >= static_cast<int>(maxLen)) return 0.0f;
+  const float editDecay = std::exp(-kEditDecay * static_cast<float>(dist) / static_cast<float>(maxLen));
+  return (static_cast<float>(score) / static_cast<float>(kScoreScale)) * editDecay;
 }
 
 // --- T9 Helpers ---

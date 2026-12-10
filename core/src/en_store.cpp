@@ -270,14 +270,15 @@ bool EnHistoryStore::extractLegacyVer4Words(const std::string &dictDir, std::vec
 
     size_t arrayPos = frame.arrayPos;
     while (arrayPos < len) {
-      if (!visitedArrays.insert(arrayPos).second) break;
+      if (!visitedArrays.insert(arrayPos).second) return false;
       size_t pos = arrayPos;
       uint32_t count = trie[pos++];
       if (count & 0x80u) {
-        if (pos >= len) break;
+        if (pos >= len) return false;
         count = ((count & 0x7Fu) << 8) | trie[pos++];
       }
-      for (uint32_t i = 0; i < count && pos < len; ++i) {
+      for (uint32_t i = 0; i < count; ++i) {
+        if (pos >= len) return false;
         size_t nodePos = pos;
         size_t nextSiblingPos = 0;
         bool validNode = false;
@@ -286,50 +287,59 @@ bool EnHistoryStore::extractLegacyVer4Words(const std::string &dictDir, std::vec
         std::vector<char32_t> chars;
         size_t childrenPos = len;  // sentinel = no children
 
-        for (int hops = 0; hops < 8 && nodePos < len; ++hops) {
+        for (int hops = 0; hops < 8; ++hops) {
+          if (nodePos >= len) return false;
           size_t p = nodePos;
           const size_t headPos = nodePos;
           flags = trie[p++];
+          if (p + 3 > len) return false;
           const int32_t parentOff = readVer4Sint24(trie, len, p);
           chars.clear();
           if (flags & kFlagMulti) {
+            bool sawEnd = false;
             while (p < len) {
               char32_t cp = 0;
               bool isEnd = false;
-              if (!readVer4CodePoint(trie, len, p, cp, isEnd)) break;
-              if (isEnd) break;
+              if (!readVer4CodePoint(trie, len, p, cp, isEnd)) return false;
+              if (isEnd) {
+                sawEnd = true;
+                break;
+              }
               if (chars.size() < static_cast<size_t>(kMaxWordLength)) chars.push_back(cp);
             }
+            if (!sawEnd) return false;
           } else {
             char32_t cp = 0;
             bool isEnd = false;
-            if (readVer4CodePoint(trie, len, p, cp, isEnd) && !isEnd) chars.push_back(cp);
+            if (!readVer4CodePoint(trie, len, p, cp, isEnd) || isEnd) return false;
+            chars.push_back(cp);
           }
           if (flags & kFlagTerminal) {
-            if (p + 4 > len) break;
+            if (p + 4 > len) return false;
             terminalId = readBe32(trie + p);
             p += 4;
           }
+          if (p + 3 > len) return false;
           const size_t childBase = p;
           const int32_t childOff = readVer4Sint24(trie, len, p);
           if (hops == 0) nextSiblingPos = p;
           if ((flags & kMaskMoved) == kFlagMoved) {
-            if (parentOff == kOffsetInvalid) break;
+            if (parentOff == kOffsetInvalid) return false;
             const int64_t dest = (parentOff == kOffsetZero) ? int64_t(headPos) : int64_t(headPos) + parentOff;
-            if (dest < 0 || size_t(dest) >= len) break;
+            if (dest < 0 || size_t(dest) >= len) return false;
             nodePos = size_t(dest);
             continue;
           }
           if (childOff != kOffsetInvalid) {
             const int64_t cpTarget = (childOff == kOffsetZero) ? int64_t(childBase) : int64_t(childBase) + childOff;
-            if (cpTarget >= 0 && size_t(cpTarget) < len) childrenPos = size_t(cpTarget);
+            if (cpTarget < 0 || size_t(cpTarget) >= len) return false;
+            childrenPos = size_t(cpTarget);
           }
           validNode = true;
           break;
         }
-        if (nextSiblingPos <= pos) break;
+        if (!validNode || nextSiblingPos <= pos) return false;
         pos = nextSiblingPos;
-        if (!validNode) continue;
 
         const uint8_t moveState = flags & kMaskMoved;
         const bool deleted = (moveState == kFlagDeleted);
@@ -354,12 +364,12 @@ bool EnHistoryStore::extractLegacyVer4Words(const std::string &dictDir, std::vec
         }
       }
       // Follow forward link to next node array in chain, if any.
-      if (pos + 3 > len) break;
+      if (pos + 3 > len) return false;
       const size_t linkPos = pos;
       const int32_t linkOff = readVer4Sint24(trie, len, pos);
       if (linkOff == kOffsetInvalid) break;
       const int64_t nextArr = int64_t(linkPos) + linkOff;
-      if (nextArr < 0 || size_t(nextArr) >= len) break;
+      if (nextArr < 0 || size_t(nextArr) >= len) return false;
       arrayPos = size_t(nextArr);
     }
   }
@@ -656,7 +666,11 @@ bool EnHistoryStore::save() {
       out << "B\t" << n.p1 << '\t' << n.p2 << '\t' << n.word << '\t' << n.e.count << '\t' << n.e.lastTime << '\n';
     }
     out.flush();
-    if (!out) return false;
+    out.close();
+    if (!out) {
+      fs::remove(tmp, ec);
+      return false;
+    }
   }
 
   bool replaced = false;
