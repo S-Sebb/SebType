@@ -2171,6 +2171,161 @@ TEST(JapaneseEngineTest, KatakanaModeTouchRankingConversionAndMidCompositionTogg
   EXPECT_EQ(eng->candidates(10)[0].text, "日本語");
 }
 
+TEST(JapaneseEngineTest, PcAuxDisplaysRawRomajiAcrossStatesAndTouchStaysEmpty) {
+  TempDir tmp("aux_romaji");
+  const fs::path dictPath = tmp.path / "ja.dict";
+  {
+    auto bytes = buildStandardFixture();
+    std::ofstream f(dictPath, std::ios::binary);
+    f.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  }
+
+  JapanesePaths pcPaths;
+  pcPaths.dictFile = dictPath.string();
+  pcPaths.userDir = (tmp.path / "pc_user").string();
+  pcPaths.touch = false;
+
+  auto eng = makeJapanese(pcPaths);
+  ASSERT_TRUE(eng->available());
+  eng->applySettings(Settings{}, /*learning=*/false);
+
+  // Precomposition: aux is empty.
+  EXPECT_TRUE(eng->aux().empty());
+
+  // Composition with suggestions: aux shows raw typed romaji while preedit stays inline kana.
+  typeAscii(*eng, "nihongo");
+  EXPECT_EQ(eng->preedit().text(), "にほんご");
+  ASSERT_FALSE(eng->page().empty());
+  EXPECT_EQ(eng->aux(), "nihongo");
+
+  // Pending trailing consonant: aux reflects raw typed ASCII including pending consonant.
+  eng->key({kBackSpace});  // deletes 'ご' -> "にほん" (raw "nihon")
+  typeAscii(*eng, "g");
+  EXPECT_EQ(eng->preedit().text(), "にほんg");
+  ASSERT_FALSE(eng->page().empty());
+  EXPECT_EQ(eng->aux(), "nihong");
+
+  // Finish word again and check Katakana mode still shows raw romaji in aux.
+  typeAscii(*eng, "o");
+  EXPECT_EQ(eng->preedit().text(), "にほんご");
+  EXPECT_EQ(eng->aux(), "nihongo");
+  eng->setAlternate(true);
+  EXPECT_EQ(eng->preedit().text(), "ニホンゴ");
+  EXPECT_EQ(eng->aux(), "nihongo");
+  eng->setAlternate(false);
+  EXPECT_EQ(eng->preedit().text(), "にほんご");
+  EXPECT_EQ(eng->aux(), "nihongo");
+
+  // Prediction state (Tab): aux shows "<raw>  <idx>/<total>" and advances with Down/Tab.
+  const size_t totalPred = eng->candidates(100).size();
+  ASSERT_GE(totalPred, 2u);
+  eng->key({kTab});
+  EXPECT_EQ(eng->aux(), "nihongo  1/" + std::to_string(totalPred));
+  eng->key({kDown});
+  EXPECT_EQ(eng->aux(), "nihongo  2/" + std::to_string(totalPred));
+  // Escape back to Composition drops the counter and keeps raw romaji.
+  eng->key({kEscape});
+  EXPECT_EQ(eng->aux(), "nihongo");
+
+  // Conversion: first Space keeps candidate window hidden (both page and aux empty).
+  eng->key({kSpace});
+  EXPECT_TRUE(eng->page().empty());
+  EXPECT_TRUE(eng->aux().empty());
+
+  // Second Space opens candidate window; calling aux() before page() (Linux order) must work consistently.
+  eng->key({kSpace});
+  const std::string auxBeforePage = eng->aux();
+  const Page pg = eng->page();
+  ASSERT_GE(pg.items.size(), 2u);
+  const size_t totalConv = eng->candidates(100).size();
+  EXPECT_EQ(auxBeforePage, "nihongo  2/" + std::to_string(totalConv));
+  EXPECT_EQ(eng->aux(), auxBeforePage);
+
+  // Cancel back to Composition, then Escape to Precomposition -> aux empty.
+  eng->key({kEscape});
+  EXPECT_EQ(eng->aux(), "nihongo");
+  eng->key({kEscape});
+  EXPECT_TRUE(eng->aux().empty());
+  EXPECT_TRUE(eng->page().empty());
+
+  // Lone consonant in Composition: aux stays in sync with page() (non-empty iff suggestions exist).
+  typeAscii(*eng, "k");
+  if (eng->page().empty()) {
+    EXPECT_TRUE(eng->aux().empty());
+  } else {
+    EXPECT_EQ(eng->aux(), "k");
+  }
+  eng->key({kBackSpace});
+  EXPECT_TRUE(eng->aux().empty());
+  EXPECT_TRUE(eng->page().empty());
+
+  // Multi-segment Conversion: focused segment switches, resize, mode transform, and partial commit.
+  typeAscii(*eng, "watashihagakuseidesu");
+  EXPECT_EQ(eng->aux(), "watashihagakuseidesu");
+  eng->key({kSpace});  // 1st Space: hidden
+  ASSERT_EQ(eng->preedit().segments.size(), 2u);
+  EXPECT_TRUE(eng->aux().empty());
+  EXPECT_TRUE(eng->page().empty());
+
+  eng->key({kSpace});  // 2nd Space: seg 0 ("わたしは" / "watashiha") visible
+  const std::string seg0Aux = eng->aux();
+  EXPECT_EQ(seg0Aux.rfind("watashiha  2/", 0), 0u) << "got: " << seg0Aux;
+  EXPECT_FALSE(eng->page().empty());
+
+  // Move focus right to seg 1 ("がくせいです" / "gakuseidesu"): hides window.
+  eng->key({kRight});
+  EXPECT_TRUE(eng->aux().empty());
+  EXPECT_TRUE(eng->page().empty());
+
+  // Open window on seg 1 (calling aux() before page()): shows seg 1 raw romaji.
+  eng->key({kSpace});
+  const std::string seg1Aux = eng->aux();
+  EXPECT_EQ(seg1Aux.rfind("gakuseidesu  2/", 0), 0u) << "got: " << seg1Aux;
+  EXPECT_FALSE(eng->page().empty());
+
+  // Resize seg 1 shorter (Shift+Left): hides window; Space reopens with resized segment's raw slice.
+  eng->key({kLeft, mod::Shift});
+  EXPECT_TRUE(eng->aux().empty());
+  eng->key({kSpace});
+  const std::string resizedAux = eng->aux();
+  EXPECT_EQ(resizedAux.rfind("gakuseide  2/", 0), 0u) << "got: " << resizedAux;
+
+  // F7 mode transform hides window; Space reopens with segment raw slice.
+  eng->key({kF7});
+  EXPECT_TRUE(eng->aux().empty());
+  eng->key({kSpace});
+  const std::string f7Aux = eng->aux();
+  EXPECT_EQ(f7Aux.rfind("gakuseide  2/", 0), 0u) << "got: " << f7Aux;
+
+  // Move back to seg 0 and commit first segment only (Ctrl+Down): hides window, remaining seg keeps its raw slice
+  // and its prior selectedIndex (1 -> Space advances to index 2, i.e. "3/N").
+  eng->key({kHome});
+  eng->key({kDown, mod::Ctrl});
+  EXPECT_TRUE(eng->aux().empty());
+  eng->key({kSpace});
+  const std::string afterPartialAux = eng->aux();
+  EXPECT_EQ(afterPartialAux, "gakuseide  3/" + std::to_string(eng->candidates(100).size()));
+  eng->clear();
+
+  // Touch mode: aux() must always stay empty so Android is completely unaffected.
+  JapanesePaths touchPaths;
+  touchPaths.dictFile = dictPath.string();
+  touchPaths.userDir = (tmp.path / "touch_user").string();
+  touchPaths.touch = true;
+
+  auto touchEng = makeJapanese(touchPaths);
+  ASSERT_TRUE(touchEng->available());
+  touchEng->applySettings(Settings{}, /*learning=*/false);
+  EXPECT_TRUE(touchEng->aux().empty());
+  typeAscii(*touchEng, "nihongo");
+  ASSERT_FALSE(touchEng->candidates(10).empty());
+  EXPECT_TRUE(touchEng->aux().empty());
+  touchEng->key({kSpace});
+  EXPECT_TRUE(touchEng->aux().empty());
+  touchEng->key({kSpace});
+  EXPECT_TRUE(touchEng->aux().empty());
+}
+
 #ifdef JA_DICT
 TEST(JapaneseEngineTest, FullDictKatakanaModeExactItaBeatsSameReadingVariant) {
   if (!fs::exists(JA_DICT)) GTEST_SKIP() << "Full ja.dict not present at " << JA_DICT;

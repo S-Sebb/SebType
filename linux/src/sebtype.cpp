@@ -798,7 +798,7 @@ void SebTypeEngine::update(fcitx::InputContext *ic, bool showCurrent) {
     else panel.setClientPreedit(text);
     const auto aux = core_->aux();
     const Page page = core_->page();
-    if (!aux.empty()) panel.setAuxUp(fcitx::Text(aux));
+    if (!aux.empty()) panel.setAuxUp(fcitx::Text(inPanel && !text.empty() ? aux + " " : aux));
     // Windows' box keeps its top row, with the page arrows, over candidates alone (#447).
     else if (!page.empty() && (!inPanel || text.empty())) panel.setAuxUp(fcitx::Text(" "));
     if (!page.empty()) panel.setCandidateList(std::make_unique<List>(this, ic, page));
