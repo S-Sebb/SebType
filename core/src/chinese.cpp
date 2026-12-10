@@ -107,12 +107,13 @@ constexpr float kLmDoubleFuzzyClauseExtra = 4.0f;
 constexpr float kDisabledFuzzyClausePenalty = 4.3f;
 constexpr float kDisabledDoubleFuzzyClauseExtra = 0.5f;
 constexpr float kDisabledFuzzyRescueCondGap = 10.0f;
+constexpr float kDisabledFuzzyLongRescueCondGap = 6.5f;
 constexpr float kDisabledFuzzyRescuePlainGap = 7.0f;
+constexpr float kDisabledFuzzyLongRescuePlainGap = 6.0f;
 constexpr float kLmEditPenalty = 0.75f;
 constexpr float kEditCondGap = 1.5f;
 constexpr float kEditCondFloor = -2.5f;
 constexpr float kEditCondPerChar = -0.65f;
-constexpr float kEditNegGapCondFloor = -4.0f;
 constexpr float kEditWeakPlainGain = 3.5f;
 constexpr float kTwoEditCondGap = 0.5f;
 constexpr float kEditExactPlainPerChar = -6.6f;
@@ -481,8 +482,8 @@ struct Readings {
         //    non-empty exact prefix of a real reading of this character (never a confused z->zh expansion or an
         //    edited/empty cut-short prefix, which let wrong-length 走来走去 match zoulaizhe, #769).
         //    When all syllables are complete full pinyin (blockTrailingNg == true), record cutShort so
-        //    missing-letter rewrites (e.g. re->ren 人米饭, la->lai 黄焖鸡未来, jia->jian 拼多多看见) pay edit
-        //    penalties and enter the edit guard without dropping legitimate multi-slip corrections (e.g. xiexinei).
+        //    missing-letter prefix rewrites (e.g. re->ren, la->lai, jia->jian) pay edit penalties and enter
+        //    the 1-edit guard without dropping legitimate multi-slip corrections.
         const uint64_t cutDelta = blockTrailingNg ? (uint64_t{1} << kCutShift) : uint64_t{0};
         for (const std::string &r : *rd) {
           for (size_t len = 1; len < r.size(); len++) {
@@ -1140,13 +1141,18 @@ class Chinese final : public Engine {
       if (std::ranges::none_of(items, [&](const Item &it) { return it.rime == int(i); }) &&
           std::ranges::none_of(pageEnd, [&](const Item &it) { return it.rime == int(i); })) {
         auto same = std::ranges::find_if(items, [&](const Item &it) { return it.rime < 0 && it.candidate.text == rime[i].text; });
-        if (same != items.end()) same->rime = int(i), same->candidate.comment = rime[i].comment;
+        if (same != items.end())
+          same->rime = int(i), same->candidate.comment = rime[i].comment, same->candidate.learned = rime[i].learned;
         else {
           auto samePage = std::ranges::find_if(pageEnd, [&](const Item &it) { return it.rime < 0 && it.candidate.text == rime[i].text; });
-          if (samePage != pageEnd.end()) samePage->rime = int(i), samePage->candidate.comment = rime[i].comment;
+          if (samePage != pageEnd.end())
+            samePage->rime = int(i), samePage->candidate.comment = rime[i].comment,
+            samePage->candidate.learned = rime[i].learned;
           else {
             auto sameDef = std::ranges::find_if(deferred, [&](const Item &it) { return it.rime < 0 && it.candidate.text == rime[i].text; });
-            if (sameDef != deferred.end()) sameDef->rime = int(i), sameDef->candidate.comment = rime[i].comment;
+            if (sameDef != deferred.end())
+              sameDef->rime = int(i), sameDef->candidate.comment = rime[i].comment,
+              sameDef->candidate.learned = rime[i].learned;
             else pushItem({rime[i], int(i), {}});
           }
         }
@@ -1513,7 +1519,7 @@ class Chinese final : public Engine {
       const bool alone = std::ranges::none_of(codePoints(context), han);
       // With no Chinese context and a real single dictionary word at #1, PinyinEngine's zh.dict word-frequency
       // ranking already reflects exact digit-constrained priors, whereas isolated plain() has no digit constraint
-      // and biases toward news/proper-noun/function-char sequences (e.g. 烧烤->斯波坎, 米饭->你到, 重要->中央).
+      // and biases toward longer proper nouns and multi-syllable collisions.
       if (alone && job.word) return {};
       std::vector<float> score = model.plain(context, texts);
       const bool hasRealWord = std::ranges::any_of(job.rimeSentence, [](bool s) { return !s; });
@@ -1865,9 +1871,8 @@ class Chinese final : public Engine {
     }
 
     // On valid full-syllable multi-word inputs where a coherent exact phrase exists (plain/char > kEditExactPlainPerChar),
-    // demote low-confidence edited LM/fix candidates (m.edits > 0) so plain() cannot let weak typo rewrites hijack
-    // coherent exact phrases (e.g. 作为很好 on zouweihenhao, 他刚才作为很风骚, 我自己带了这些环保袋, 黄焖鸡未来)
-    // while still allowing genuine typo fixes to rescue garbled exact readings (e.g. 想方设法 over 行方设法).
+    // demote low-confidence edited or cut-short LM/fix candidates so plain() cannot let weak typo rewrites hijack
+    // coherent exact phrases while still allowing genuine typo fixes to rescue garbled exact readings.
     if (allFullSyls && !guardMisread && cleanCount > 0) {
       float bestExactCond = -std::numeric_limits<float>::infinity();
       float bestExactCondPerChar = -std::numeric_limits<float>::infinity();
@@ -1890,18 +1895,18 @@ class Chinese final : public Engine {
         bool demotedAny = false;
         for (size_t i : order) {
           if (items[i].rime >= 0 || items[i].misread || isRealWord[i] || (isFixItem[i] && !job.fixSentence)) continue;
-          const int edits = itemMatch[i].edits + itemMatch[i].cutShort;
+          const int realEdits = itemMatch[i].edits;
+          const int edits = realEdits + itemMatch[i].cutShort;
           if (edits <= 0) continue;
           const float chars = static_cast<float>(std::max<size_t>(codePoints(items[i].simplified).size(), 1));
           const float gap = cond[i] - bestExactCond;
-          const float plainGain =
-              (hasPlain[i] && std::isfinite(bestExactPlain)) ? (plainScore[i] - bestExactPlain) : 0.0f;
+          const bool hasPlainBoth = hasPlain[i] && std::isfinite(bestExactPlain);
+          const float plainGain = hasPlainBoth ? (plainScore[i] - bestExactPlain) : 0.0f;
           const bool lowConf =
-              (edits == 1 && gap < kEditCondGap &&
+              (realEdits <= 1 && gap < kEditCondGap &&
                ((cond[i] < kEditCondFloor && (cond[i] / chars) < kEditCondPerChar) ||
-                (gap < 0.0f && cond[i] < kEditNegGapCondFloor) ||
-                plainGain < kEditWeakPlainGain)) ||
-              (edits >= 2 && gap < kTwoEditCondGap);
+                (hasPlainBoth && plainGain < kEditWeakPlainGain))) ||
+              (realEdits >= 2 && gap < kTwoEditCondGap);
           if (lowConf) {
             items[i].misread = true;
             items[i].pageEnd = false;
@@ -1917,9 +1922,8 @@ class Chinese final : public Engine {
 
     // On valid full-syllable multi-syllable inputs where an exact candidate exists:
     // - Demote disabled-fuzzy LM/fix generations right after page 1 (afterPage1=true, keeping page 1 clean of
-    //   forbidden fuzzy-OFF candidates like 双向排骨/周围很好/让起飞涨价了) unless the exact reading is genuinely
-    //   garbled (cond/char < kDisabledFuzzyRescueExactCondPerChar) AND the disabled-fuzzy candidate beats it
-    //   decisively in BOTH cond and plain (e.g. womenyiqiqucifan -> 我们一起去吃饭 over 我们一起去此番).
+    //   disabled-fuzzy candidates when fuzzy is off) unless the disabled-fuzzy candidate outscores the best exact
+    //   reading decisively in BOTH cond and plain (rescuing genuine typos on garbled exact readings).
     // - Always demote disabled-fuzzy LM/fix runner-ups trailing an exact candidate.
     // Run BEFORE checkClones so a demoted disabled-fuzzy #1 cannot defer valid exact candidates below prefixes.
     if (allFullSyls && !guardMisread && job.syllables.size() >= 2 && cleanCount > 0 && !order.empty()) {
@@ -1940,10 +1944,14 @@ class Chinese final : public Engine {
         for (size_t pos = 0; pos < order.size(); pos++) {
           const size_t idx = order[pos];
           if (items[idx].rime < 0 && !items[idx].misread && itemMatch[idx].disabledFuzzy > 0) {
+            const float needCond =
+                job.syllables.size() >= 7 ? kDisabledFuzzyLongRescueCondGap : kDisabledFuzzyRescueCondGap;
+            const float needPlain =
+                job.syllables.size() >= 7 ? kDisabledFuzzyLongRescuePlainGap : kDisabledFuzzyRescuePlainGap;
             const bool rescueGarbled =
-                pos < topExactPos && (cond[idx] - bestExactCond >= kDisabledFuzzyRescueCondGap) &&
+                pos < topExactPos && (cond[idx] - bestExactCond >= needCond) &&
                 hasPlain[idx] && std::isfinite(bestExactPlain) &&
-                (plainScore[idx] - bestExactPlain >= kDisabledFuzzyRescuePlainGap);
+                (plainScore[idx] - bestExactPlain >= needPlain);
             if (!rescueGarbled) {
               items[idx].misread = true;
               items[idx].afterPage1 = true;
@@ -2003,7 +2011,7 @@ class Chinese final : public Engine {
             itemMatch[idx].disabledFuzzy == 0;
         const bool isOwnGen = (it.rime < 0 && !isFixItem[idx]);
         // When a fuzzy candidate won #1 (fuzzy ON), never defer the top exact-reading sentence below prefixes
-        // so exact phrases like 走位很好 / 蒜香大虾仁 / 火花四溅挺危险的 stay right on page 1.
+        // so exact-pinyin phrases stay reachable on page 1.
         if (topIsFuzzy && isExact && !keptExactUnderFuzzy) {
           keptExactUnderFuzzy = true;
           if (const std::string p = prefix2(it.simplified); !p.empty()) {
@@ -2028,21 +2036,22 @@ class Chinese final : public Engine {
              plainPerChar <= kSentenceCloneSecondaryPlainPerChar);
         const bool deferWordTop =
             topIsWord && scoreGap >= kWordTopCloneScoreMargin && plainPerChar <= kSentenceClonePlainPerChar;
-        // Defer near-duplicate unvouched LM beam clones sharing the exact same leading 2-char prefix with a
-        // higher-ranked candidate when their plain fluency is weak (or sharing all chars except the final char
-        // with a higher-ranked candidate, e.g. 自己做的犯罪项|相, 长安府志|府治), without deferring
-        // real Rime candidates or much more fluent runner-ups.
+        // Defer near-duplicate unvouched LM beam clones or weak fuzzy clones sharing the same leading 2-char
+        // prefix or full stem (all characters except the final character) with a higher-ranked candidate when
+        // their plain fluency is weak, without deferring distinct fluent runner-up words.
         const std::string p = prefix2(it.simplified);
         const std::string st = stemExceptLast(it.simplified);
         const bool deferOwnClone =
             isOwnGen && !p.empty() &&
-            ((plainGap >= 0.0f &&
+            ((scoreGap >= 0.5f && plainGap >= 0.0f &&
               ((keptOwnPrefix2[p] >= 1 && plainPerChar <= -5.2f) ||
                (keptPrefix2[p] >= 1 && plainPerChar <= -5.6f))) ||
-             (!st.empty() && keptStem[st] >= 1 && plainPerChar <= -4.2f && plainGap >= -1.5f));
+             (!st.empty() && keptStem[st] >= 1 && plainPerChar <= -4.2f && plainGap >= -1.5f &&
+              (chars >= 6.0f || condGap >= 1.0f)));
         const bool deferFuzzyClone =
-            !isOwnGen && !p.empty() && it.rime != 0 && itemMatch[idx].enabledFuzzy > 0 && keptPrefix2[p] >= 1 &&
-            scoreGap >= 0.5f;
+            !isOwnGen && it.rime != 0 && itemMatch[idx].enabledFuzzy > 0 && scoreGap >= 0.5f &&
+            ((!st.empty() && keptStem[st] >= 1 && plainPerChar <= -5.2f && plainGap >= 0.0f) ||
+             (!p.empty() && keptPrefix2[p] >= 1 && plainGap >= 3.0f && plainPerChar <= -5.6f));
         if (deferComposed || deferWordTop || deferOwnClone || deferFuzzyClone) {
           it.deferred = true;
         } else {

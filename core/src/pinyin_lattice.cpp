@@ -1663,8 +1663,8 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
         std::unordered_map<std::string, int> seenPrefixNoLastChar;
         auto prefixNoLastChar = [](const DecodedCandidate &c) -> std::string {
           if (c.lastWordBytes == 0 || c.lastWordBytes >= c.text.size()) return {};
-          // Only collapse candidates differing solely in a single-character trailing word (e.g. 书/树/数/属, 想/向/像/相),
-          // preserving distinct 2-char trailing words (e.g. 超市/潮湿/超时, 积劳/记牢).
+          // Only collapse candidates differing solely in a single-character trailing word,
+          // preserving distinct multi-character trailing words.
           if (c.lastWordBytes > 4) return {};
           return c.text.substr(0, c.text.size() - c.lastWordBytes);
         };
@@ -1685,9 +1685,8 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
               deferredWeakBackoff.push_back(full[i]);
               continue;
             }
-            // Cap sentences ending in a backed-off / weak-bigram single character (e.g. 打下+人, 大侠+人, 大夏+人)
-            // to 1 in the 4-slot LM head, dedup 1-char + <2+-char word> endings (大+吓人, 达+吓人, 打+吓人)
-            // by trailing word, and cap 1-char tail-only clones (图书馆薪金很多书|树|数|属, 自己做的犯罪想|向|像|相)
+            // Cap sentences ending in a backed-off / weak-bigram single character to 1 in the 4-slot LM head,
+            // dedup 1-char + <2+-char word> endings by trailing word, and cap 1-char tail-only clones
             // to 2 so distinct earlier-span words reach the LM window.
             if (headSent > 1 && full[i].backedOffTailCharId != UINT32_MAX) {
               if (emittedBackedOffTailChar) {
@@ -1719,10 +1718,9 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
           pushUnique(deferredDupTail[dupIdx++]);
           ++sentEmitted;
         }
-        // If all 4 head slots share the exact same prefix-without-last-word (or, on 4-5 syllable phrases, the exact
-        // same leading 2+-char word, e.g. 长安复制|长安赋值|长安府之|长安福祉), swap only slot 3 with the best
-        // candidate having a distinct leading/prefix word within a tight score window so genuinely distinct homophones
-        // reach chinese.gguf without disturbing slots 0..2.
+        // If all 4 head slots share the exact same prefix-without-last-word (or, on 4-syllable phrases, the exact
+        // same leading 2+-char word), swap only slot 3 with the best candidate having a distinct leading/prefix word
+        // within a tight score window so genuinely distinct homophones reach chinese.gguf without disturbing slots 0..2.
         if (headSent >= 4 && out.size() >= 4) {
           auto pfxNoLast = [](const DecodedCandidate &c) -> std::string_view {
             if (c.lastWordBytes == 0 || c.lastWordBytes >= c.text.size()) return {};
@@ -1757,7 +1755,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
           }
         }
         // When fuzzy pinyin is ON on a 4+ syllable pure sentence, ensure up to 2 diverse exact-reading sentences
-        // stay inside the top-headSent LM window so fuzzy clones (e.g. 双向*, 执导*, 犯罪*) cannot lock them out.
+        // stay inside the top-headSent LM window so fuzzy near-duplicate clones cannot lock them out.
         if (fuzzyMask_ != 0 && headSent > 1 && !out.empty()) {
           const size_t headCheck = std::min(out.size(), headSent);
           size_t exactCount = 0;

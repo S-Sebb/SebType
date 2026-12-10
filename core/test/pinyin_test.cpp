@@ -3232,4 +3232,40 @@ TEST(PinyinEngineTest, MultiSegmentCommitLearnsMultiCharSpansSkipsSingleChar) {
   ASSERT_FALSE(de.empty());
   EXPECT_EQ(de[0].text, "的");
   EXPECT_FALSE(de[0].learned);
+
+  // Pressing Space (index=0) on a lattice-composed sentence remainder ("的场景") must NOT learn that composed
+  // glue standalone, while still learning the explicitly-locked prefix ("诗情画意") and full phrase.
+  TempDir tmp2("multiseg-rem");
+  auto eng2 = makePinyin({dictPath, 0, 0, tmp2.str(), false});
+  ASSERT_TRUE(eng2->available());
+  eng2->applySettings(s, true);
+  typeStr(*eng2, "shiqinghuayidechangjing");
+  const auto pre2 = eng2->candidates(20);
+  int idx2 = -1;
+  for (int i = 0; i < static_cast<int>(pre2.size()); ++i) {
+    if (pre2[i].text == "诗情画意") {
+      idx2 = i;
+      break;
+    }
+  }
+  ASSERT_GE(idx2, 0);
+  eng2->selectAt(idx2);
+  ASSERT_TRUE(eng2->composing());
+  const auto rem2 = eng2->candidates(6);
+  ASSERT_FALSE(rem2.empty());
+  EXPECT_EQ(rem2[0].text, "的场景");
+  EXPECT_TRUE(rem2[0].sentence);
+  eng2->selectAt(0);  // Space / top composed remainder
+  EXPECT_FALSE(eng2->composing());
+  EXPECT_EQ(eng2->takeCommit(), "诗情画意的场景");
+
+  const auto sq2 = eng2->tryTyping("shiqinghuayi", 6, Field::Text);
+  ASSERT_FALSE(sq2.empty());
+  EXPECT_EQ(sq2[0].text, "诗情画意");
+  EXPECT_TRUE(sq2[0].learned);
+
+  const auto dcj = eng2->tryTyping("dechangjing", 6, Field::Text);
+  ASSERT_FALSE(dcj.empty());
+  EXPECT_EQ(dcj[0].text, "的场景");
+  EXPECT_FALSE(dcj[0].learned);
 }
