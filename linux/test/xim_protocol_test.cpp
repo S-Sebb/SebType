@@ -73,6 +73,7 @@ class MockXimSink final : public XimTransportSink {
   }
   void closeClient(uint32_t clientId) override { closedClients.push_back(clientId); }
   std::string resolveClientApp(uint32_t clientWindow, uint32_t focusWindow) override {
+    ++resolveClientAppCalls;
     if (auto it = appByWindow.find(clientWindow); it != appByWindow.end()) return it->second;
     if (auto it = appByWindow.find(focusWindow); it != appByWindow.end()) return it->second;
     return {};
@@ -127,6 +128,7 @@ class MockXimSink final : public XimTransportSink {
   std::vector<ui::CaretRect> repositions;
   int popupHides = 0;
   int popupHideNotices = 0;
+  int resolveClientAppCalls = 0;
   std::function<void()> onPopupUpdateHook;
 };
 
@@ -345,12 +347,31 @@ TEST(XimWireTest, WmClassAndXkbRulesAndLocalesAndButtonMask) {
   EXPECT_EQ(rules.variant, "intl");
   EXPECT_EQ(rules.options, "ctrl:nocaps");
 
-  const std::string locs = xim::buildLocalesReply("fr_FR.UTF-8");
+  const std::string locs = xim::buildLocalesReply("el_GR.UTF-8");
   EXPECT_TRUE(locs.starts_with("@locale="));
-  EXPECT_NE(locs.find("en_US"), std::string::npos);
-  EXPECT_NE(locs.find("zh_CN"), std::string::npos);
-  EXPECT_NE(locs.find("ja_JP"), std::string::npos);
-  EXPECT_NE(locs.find("fr_FR"), std::string::npos);
+  for (const char *expected :
+       {"C", "POSIX", "en", "en_US", "zh", "zh_CN", "zh_TW", "ja", "ja_JP", "ko_KR", "fr_FR", "de_DE", "es_ES",
+        "pt_BR", "ru_RU", "uk_UA", "cs_CZ", "el_GR", "el"}) {
+    EXPECT_NE(locs.find(expected), std::string::npos) << "missing locale " << expected;
+  }
+
+  // Core X11 keyboard mapping helper: unshifted, shifted, CapsLock, group 1, NumLock keypad.
+  // Keycodes 10..11 with 4 syms per keycode:
+  //   kc 10: group 0 = ('a', 'A'), group 1 = ('q', 'Q') (simulating non-US layout)
+  //   kc 11: group 0 = (KP_End, KP_1), group 1 = (0, 0)
+  const std::vector<uint32_t> table = {
+      'a', 'A', 'q', 'Q',
+      XKB_KEY_KP_End, XKB_KEY_KP_1, 0, 0,
+  };
+  EXPECT_EQ(xim::lookupCoreKeysym(table, 10, 11, 4, 10, 0x0000), static_cast<uint32_t>('a'));
+  EXPECT_EQ(xim::lookupCoreKeysym(table, 10, 11, 4, 10, 0x0001), static_cast<uint32_t>('A'));  // Shift
+  EXPECT_EQ(xim::lookupCoreKeysym(table, 10, 11, 4, 10, 0x0002), static_cast<uint32_t>('A'));  // Lock
+  EXPECT_EQ(xim::lookupCoreKeysym(table, 10, 11, 4, 10, 1u << 13), static_cast<uint32_t>('q'));  // Group 1
+  EXPECT_EQ(xim::lookupCoreKeysym(table, 10, 11, 4, 10, (1u << 13) | 0x0001), static_cast<uint32_t>('Q'));
+  EXPECT_EQ(xim::lookupCoreKeysym(table, 10, 11, 4, 11, 0x0000), static_cast<uint32_t>(XKB_KEY_KP_End));
+  EXPECT_EQ(xim::lookupCoreKeysym(table, 10, 11, 4, 11, 0x0010), static_cast<uint32_t>(XKB_KEY_KP_1));  // NumLock
+  EXPECT_EQ(xim::lookupCoreKeysym(table, 10, 11, 4, 11, 0x0011), static_cast<uint32_t>(XKB_KEY_KP_End));  // NumLock+Shift
+  EXPECT_EQ(xim::lookupCoreKeysym(table, 10, 11, 4, 99, 0x0000), 0u);
 
   EXPECT_EQ(xim::keyModsFromX11State(0x0001u), mod::Shift);
   EXPECT_EQ(xim::keyModsFromX11State(0x0002u), mod::Lock);
@@ -645,6 +666,24 @@ TEST(XimProtocolTest, SyncReplyRaiiGuardInvariantEveryBranch) {
   EXPECT_EQ(sink.sent[0].opcode(), xim::kOpError);
   EXPECT_EQ(sink.sent[1].opcode(), xim::kOpSyncReply);
 
+  // Branch 5b: Wire-level truncated XIM_FORWARD_EVENT (header lengthUnits > packet size,
+  // but imid/icid/flag with sync bit are present) -> XIM_ERROR + XIM_SYNC_REPLY.
+  sink.sent.clear();
+  {
+    // Header claims lengthUnits = 10 (40 bytes payload), but only 6 payload bytes arrive.
+    std::vector<uint8_t> truncPkt = {
+        xim::kOpForwardEvent, 0,
+        10, 0,                             // lengthUnits = 10 (little-endian)
+        static_cast<uint8_t>(imid), 0,     // imid
+        static_cast<uint8_t>(icid), 0,     // icid
+        xim::kForwardFlagSynchronous, 0,   // flag = synchronous
+    };
+    proto.handlePacket(cid, truncPkt);
+  }
+  ASSERT_EQ(sink.sent.size(), 2u);
+  EXPECT_EQ(sink.sent[0].opcode(), xim::kOpError);
+  EXPECT_EQ(sink.sent[1].opcode(), xim::kOpSyncReply);
+
   // Branch 6: IC destroyed re-entrantly MID-EVENT -> STILL guarantees XIM_SYNC_REPLY!
   sink.sent.clear();
   bool destroyedMidEvent = false;
@@ -765,6 +804,18 @@ TEST(XimProtocolTest, ResetIcAndPerAppLanguageMemoryAndMalformedPackets) {
   proto.handlePacket(cid, makeSimpleIcPacket(order, xim::kOpSetIcFocus, 1, 1));
   EXPECT_EQ(app.activeAppId(), "ChatApp");
   EXPECT_EQ(app.core().language(), Lang::Chinese);
+
+  // Unnamed window: repeated XNSpotLocation updates must NOT trigger repeated resolveClientApp walks.
+  proto.handlePacket(cid, makeCreateIc(order, 1, 0x9999, 0x9999, true, 10, 10));  // ic 3 = unnamed
+  const int callsAfterCreate = sink.resolveClientAppCalls;
+  proto.handlePacket(cid, makeSimpleIcPacket(order, xim::kOpSetIcFocus, 1, 3));
+  const int callsAfterFirstFocus = sink.resolveClientAppCalls;
+  EXPECT_EQ(callsAfterFirstFocus, callsAfterCreate + 1);
+  // Repeated spot moves should perform zero additional parent-window walks.
+  for (int i = 0; i < 5; ++i) {
+    proto.handlePacket(cid, makeSetSpot(order, 1, 3, static_cast<int16_t>(20 + i * 5), 40));
+  }
+  EXPECT_EQ(sink.resolveClientAppCalls, callsAfterFirstFocus);
 
   // Malformed / truncated packets must never crash or read out of bounds.
   const std::vector<std::vector<uint8_t>> garbage = {

@@ -220,7 +220,13 @@ XkbRuleNamesData parseXkbRulesNames(std::string_view raw) {
 }
 
 std::string buildLocalesReply(std::string_view envLocale) {
-  std::vector<std::string> locales = {"C", "POSIX", "en_US", "en_GB", "zh_CN", "zh_TW", "zh_HK", "zh_SG", "ja_JP"};
+  std::vector<std::string> locales = {
+      "C",     "POSIX", "en",    "en_US", "en_GB", "en_AU", "en_CA", "zh",    "zh_CN", "zh_TW", "zh_HK",
+      "zh_SG", "ja",    "ja_JP", "ko",    "ko_KR", "fr",    "fr_FR", "fr_CA", "de",    "de_DE", "de_AT",
+      "de_CH", "es",    "es_ES", "es_MX", "pt",    "pt_BR", "pt_PT", "it",    "it_IT", "nl",    "nl_NL",
+      "pl",    "pl_PL", "ru",    "ru_RU", "sv",    "sv_SE", "tr",    "tr_TR", "vi",    "vi_VN", "th",
+      "th_TH", "uk",    "uk_UA", "cs",    "cs_CZ",
+  };
 
   auto maybeAdd = [&](std::string_view loc) {
     if (loc.empty()) return;
@@ -232,6 +238,12 @@ std::string buildLocalesReply(std::string_view envLocale) {
     }
     if (std::ranges::find(locales, loc) == locales.end()) {
       locales.emplace_back(loc);
+    }
+    if (const size_t under = loc.find('_'); under != std::string_view::npos && under > 0) {
+      const std::string_view lang = loc.substr(0, under);
+      if (std::ranges::find(locales, lang) == locales.end()) {
+        locales.emplace_back(lang);
+      }
     }
   };
 
@@ -252,6 +264,45 @@ std::string buildLocalesReply(std::string_view envLocale) {
     reply += locales[i];
   }
   return reply;
+}
+
+uint32_t lookupCoreKeysym(std::span<const uint32_t> keysyms, uint8_t minKeycode, uint8_t maxKeycode,
+                          uint8_t symsPerKeycode, uint8_t keycode, uint16_t state) {
+  if (symsPerKeycode == 0 || keycode < minKeycode || keycode > maxKeycode) return 0u;
+  const size_t base = static_cast<size_t>(keycode - minKeycode) * symsPerKeycode;
+  if (base >= keysyms.size()) return 0u;
+
+  auto symAt = [&](size_t col) -> uint32_t {
+    if (col >= symsPerKeycode || base + col >= keysyms.size()) return 0u;
+    return keysyms[base + col];
+  };
+
+  const size_t group = static_cast<size_t>((state >> 13) & 0x03u);
+  size_t colBase = 0u;
+  if (group > 0u && (group * 2u) < symsPerKeycode && symAt(group * 2u) != 0u) {
+    colBase = group * 2u;
+  }
+
+  const uint32_t col0 = symAt(colBase);
+  const uint32_t col1 = symAt(colBase + 1u);
+  if (col0 == 0u && col1 == 0u) return 0u;
+
+  const bool shifted = (state & 0x0001u) != 0;
+  const bool locked = (state & 0x0002u) != 0;
+  const bool numLock = (state & 0x0010u) != 0;
+  const bool isKeypadNav = (col0 >= XKB_KEY_KP_Home && col0 <= XKB_KEY_KP_Delete);
+
+  if (numLock && isKeypadNav && col1 != 0u) {
+    return shifted ? col0 : col1;
+  }
+  if (shifted) {
+    if (col1 != 0u) return col1;
+    return static_cast<uint32_t>(xkb_keysym_to_upper(static_cast<xkb_keysym_t>(col0)));
+  }
+  if (locked) {
+    return static_cast<uint32_t>(xkb_keysym_to_upper(static_cast<xkb_keysym_t>(col0)));
+  }
+  return col0;
 }
 
 bool parseX11KeyEvent(std::span<const uint8_t> bytes, ByteOrder order, X11KeyEventData &out) {
@@ -540,6 +591,21 @@ void XimProtocol::handlePacket(uint32_t clientId, std::span<const uint8_t> rawPa
                                    : static_cast<uint16_t>(b2 | (b3 << 8));
   const size_t payloadBytes = static_cast<size_t>(lengthUnits) * 4u;
   if (4u + payloadBytes > rawPacket.size()) {
+    // If a truncated XIM_FORWARD_EVENT already carries imid/icid/flag with the synchronous bit,
+    // arm SyncReplyGuard before returning XIM_ERROR so libX11 never deadlocks waiting for XIM_SYNC_REPLY.
+    if (major == xim::kOpForwardEvent && rawPacket.size() >= 10u) {
+      xim::WireReader tr(rawPacket.subspan(4u, 6u), client->byteOrder);
+      uint16_t imid = 0;
+      uint16_t icid = 0;
+      uint16_t flag = 0;
+      if (tr.readU16(imid) && tr.readU16(icid) && tr.readU16(flag)) {
+        SyncReplyGuard syncGuard(this, clientId, imid, icid, (flag & xim::kForwardFlagSynchronous) != 0);
+        if (client->connected) {
+          sendError(*client, imid, icid, xim::kErrorBadProtocol, "truncated XIM_FORWARD_EVENT");
+        }
+        return;
+      }
+    }
     if (client->connected) {
       sendError(*client, 0, 0, xim::kErrorBadProtocol, "truncated packet");
     }
@@ -997,7 +1063,8 @@ void XimProtocol::handleSetIcValues(ClientState &client, xim::WireReader &reader
   bool windowChanged = false;
   xim::WireReader ar(attrsSpan, client.byteOrder);
   parseIcAttributes(ar, *ic, spotChanged, windowChanged, /*depth=*/0);
-  if (windowChanged || !ic->namedApp) {
+  if (windowChanged) {
+    ic->focusResolveTried = false;
     resolveIcApp(client.clientId, *ic);
   }
 
@@ -1136,7 +1203,8 @@ void XimProtocol::focusIc(uint32_t clientId, uint16_t imid, uint16_t icid) {
   }
   InputContext *ic = findIc(clientId, imid, icid);
   if (!ic) return;
-  if (!ic->namedApp) {
+  if (!ic->namedApp && !ic->focusResolveTried) {
+    ic->focusResolveTried = true;
     resolveIcApp(clientId, *ic);
   }
   focusedClientId_ = clientId;
@@ -1700,6 +1768,14 @@ void XimServer::reloadKeymap() {
 }
 
 uint32_t XimServer::translateKeycode(uint8_t keycode, uint16_t state) {
+  // Prefer the X11 core keyboard mapping (refreshed on MappingNotify): on XWayland, _XKB_RULES_NAMES
+  // can remain at "us" even when KWin switches to another layout, whereas the core mapping reflects
+  // the real active layout.
+  const uint32_t coreSym =
+      xim::lookupCoreKeysym(coreKeysyms_, coreMinKeycode_, coreMaxKeycode_, coreSymsPerKeycode_, keycode, state);
+  if (coreSym != XKB_KEY_NoSymbol) return coreSym;
+
+  // Fallback to xkbcommon when core mapping is unavailable or empty for this keycode.
   if (xkbState_ && xkbKeymap_) {
     auto modBit = [](xkb_mod_index_t idx) -> xkb_mod_mask_t {
       return (idx != XKB_MOD_INVALID && idx < 32) ? (1u << idx) : 0u;
@@ -1721,21 +1797,6 @@ uint32_t XimServer::translateKeycode(uint8_t keycode, uint16_t state) {
     if (sym != XKB_KEY_NoSymbol) return static_cast<uint32_t>(sym);
   }
 
-  // Fallback to X11 core keyboard mapping table.
-  if (coreSymsPerKeycode_ > 0 && keycode >= coreMinKeycode_ && keycode <= coreMaxKeycode_) {
-    const size_t base = static_cast<size_t>(keycode - coreMinKeycode_) * coreSymsPerKeycode_;
-    if (base < coreKeysyms_.size()) {
-      const bool shifted = (state & 0x0001u) != 0;
-      const bool locked = (state & 0x0002u) != 0;
-      uint32_t sym = coreKeysyms_[base];
-      if (shifted && coreSymsPerKeycode_ >= 2 && base + 1u < coreKeysyms_.size() && coreKeysyms_[base + 1u] != 0) {
-        sym = coreKeysyms_[base + 1u];
-      } else if (locked && sym >= 'a' && sym <= 'z') {
-        sym = sym - 'a' + 'A';
-      }
-      return sym;
-    }
-  }
   return 0u;
 }
 
@@ -2042,42 +2103,74 @@ void XimServer::handleProtocolMessage(const xcb_client_message_event_t *cm, bool
   auto cIt = clientsById_.find(cid);
   if (cIt == clientsById_.end()) return;
 
-  auto &rx = cIt->second.rxBuffer;
+  auto &conn = cIt->second;
+  auto &rx = conn.rxBuffer;
 
   if (cm->format == 8) {
-    if (rx.size() + 20u > xim::kMaxPacketBytes) {
-      rx.clear();
-      return;
+    if (!conn.discardUntilFinalChunk) {
+      if (rx.size() + 20u > xim::kMaxPacketBytes) {
+        rx.clear();
+        conn.discardUntilFinalChunk = true;
+      } else {
+        rx.insert(rx.end(), cm->data.data8, cm->data.data8 + 20u);
+      }
     }
-    rx.insert(rx.end(), cm->data.data8, cm->data.data8 + 20u);
   } else if (cm->format == 32) {
     const uint32_t byteLen = cm->data.data32[0];
     const xcb_atom_t propAtom = static_cast<xcb_atom_t>(cm->data.data32[1]);
-    if (propAtom == XCB_ATOM_NONE || byteLen == 0 || byteLen > xim::kMaxPacketBytes) {
+    if (propAtom == XCB_ATOM_NONE) {
       rx.clear();
-      return;
-    }
-    const uint32_t longLen = (byteLen + 3u) / 4u + 1u;
-    auto cookie = xcb_get_property(conn_, /*_delete=*/1, cm->window, propAtom, XCB_ATOM_ANY, 0, longLen);
-    auto *reply = xcb_get_property_reply(conn_, cookie, nullptr);
-    if (!reply) {
+      conn.discardUntilFinalChunk = true;
+    } else if (conn.discardUntilFinalChunk || byteLen == 0 || byteLen > xim::kMaxPacketBytes ||
+               rx.size() + byteLen > xim::kMaxPacketBytes) {
+      xcb_delete_property(conn_, cm->window, propAtom);
+      rx.clear();
+      conn.discardUntilFinalChunk = true;
+    } else {
+      // Drain the full property by advancing the 32-bit word offset until bytes_after == 0,
+      // then delete the property once completely read.
+      constexpr uint32_t kChunkLongs = 16384u;  // 64 KiB per request
+      uint32_t longOffset = 0u;
+      while (!conn.discardUntilFinalChunk) {
+        auto cookie = xcb_get_property(conn_, /*_delete=*/0, cm->window, propAtom, XCB_ATOM_ANY, longOffset,
+                                       kChunkLongs);
+        auto *reply = xcb_get_property_reply(conn_, cookie, nullptr);
+        if (!reply) {
+          rx.clear();
+          conn.discardUntilFinalChunk = true;
+          break;
+        }
+        const int propBytes = xcb_get_property_value_length(reply);
+        const uint32_t bytesAfter = reply->bytes_after;
+        const auto *data = static_cast<const uint8_t *>(xcb_get_property_value(reply));
+        if (propBytes > 0) {
+          const size_t n = static_cast<size_t>(propBytes);
+          if (rx.size() + n > xim::kMaxPacketBytes) {
+            rx.clear();
+            conn.discardUntilFinalChunk = true;
+          } else {
+            rx.insert(rx.end(), data, data + n);
+            longOffset += static_cast<uint32_t>((n + 3u) / 4u);
+          }
+        }
+        std::free(reply);
+        if (bytesAfter == 0u || propBytes <= 0) {
+          break;
+        }
+      }
+      xcb_delete_property(conn_, cm->window, propAtom);
       scheduleDrainQueuedEvents();
-      rx.clear();
-      return;
     }
-    const int propBytes = xcb_get_property_value_length(reply);
-    const auto *data = static_cast<const uint8_t *>(xcb_get_property_value(reply));
-    const size_t take = std::min<size_t>(static_cast<size_t>(std::max(0, propBytes)), byteLen);
-    if (take > 0 && rx.size() + take <= xim::kMaxPacketBytes) {
-      rx.insert(rx.end(), data, data + take);
-    }
-    std::free(reply);
-    scheduleDrainQueuedEvents();
   } else {
     return;
   }
 
   if (!moreData) {
+    if (conn.discardUntilFinalChunk) {
+      conn.discardUntilFinalChunk = false;
+      rx.clear();
+      return;
+    }
     // Move buffer out before dispatch because handlePacket may remove the client on XIM_DISCONNECT.
     std::vector<uint8_t> packet = std::move(rx);
     rx.clear();

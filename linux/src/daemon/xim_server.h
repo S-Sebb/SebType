@@ -241,6 +241,8 @@ std::string parseWmClass(std::string_view raw);
 uint32_t keyModsFromX11State(uint16_t state);
 XkbRuleNamesData parseXkbRulesNames(std::string_view raw);
 std::string buildLocalesReply(std::string_view envLocale = {});
+uint32_t lookupCoreKeysym(std::span<const uint32_t> keysyms, uint8_t minKeycode, uint8_t maxKeycode,
+                          uint8_t symsPerKeycode, uint8_t keycode, uint16_t state);
 bool parseX11KeyEvent(std::span<const uint8_t> bytes, ByteOrder order, X11KeyEventData &out);
 std::array<uint8_t, 32> serializeX11KeyEvent(const X11KeyEventData &ev, ByteOrder order);
 
@@ -312,6 +314,7 @@ class XimProtocol final : public FrontendSink {
     uint32_t lineSpace = 0;
     std::string program;
     bool namedApp = false;
+    bool focusResolveTried = false;
     std::unordered_set<uint8_t> forwardedKeys;
     std::unordered_set<uint8_t> swallowedKeys;
   };
@@ -437,6 +440,7 @@ class XimServer final : public XimTransportSink {
     xcb_window_t clientCommWin = XCB_NONE;
     xcb_window_t serverCommWin = XCB_NONE;
     std::vector<uint8_t> rxBuffer;
+    bool discardUntilFinalChunk = false;
   };
 
   bool connectX11();
@@ -499,6 +503,9 @@ class XimServer final : public XimTransportSink {
   xcb_atom_t atomNetWmPid_ = XCB_ATOM_NONE;
   xcb_atom_t atomXkbRulesNames_ = XCB_ATOM_NONE;
 
+  // Bounded 64-slot rotating property ring for >20 B outgoing packets: XIM's static full-synchronous
+  // event flow drains replies before the next client event, keeping in-flight large packets far below 64
+  // while avoiding unbounded X11 server atom interning over long sessions.
   static constexpr size_t kRotatingPropAtoms = 64;
   std::array<xcb_atom_t, kRotatingPropAtoms> outgoingPropAtoms_{};
   size_t outgoingPropSeq_ = 0;
