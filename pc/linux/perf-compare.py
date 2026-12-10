@@ -1,20 +1,18 @@
 # perf.sh's rows from perf-sebtype.py's runs (#659, #666, #789):
-#   python3 perf-compare.py stale <reference.tsv> <machine> <os> <keyboards>
-#   python3 perf-compare.py <work> <runs> <perf-baseline.tsv> <reference.tsv> <machine> <os> <keyboards> <commit> \
-#     <model bytes> [write] [measured]
-# Like for like (Decisions #2 2026-11-29) with the reference keyboards' numbers stored for the machine
-# (perf-reference/<machine>.tsv, #684, tools/perf_reference.py): the medians of the runs' values; SebType is worse
-# when its median is above the reference's by more than the noise, the larger spread (max - min) of SebType's runs
-# and the stored ones. "stale" prints why the stored reference can't be compared with (another OS, keyboard
-# version, or a row measured another way: bump a row's version when a change measures it another way), one reason a
-# line; perf.sh then runs the reference too, and "measured" compares with those runs and stores them.
+#   python3 perf-compare.py <work> <runs> <perf-baseline.tsv> <reference.tsv> <machine> <commit> <model bytes> [write]
+# When <reference.tsv> exists (perf-reference/<machine>.tsv, #684, tools/perf_reference.py), compares
+# standalone sebtype-im's medians against the stored reference; SebType is worse when its median is above
+# the reference's by more than the noise (the larger spread max - min of SebType's runs and the stored ones).
+# When <reference.tsv> does not exist on this machine, emits a `noref` skip line and still computes the
+# 中文 model-cost rows against perf-baseline.tsv.
 # The 中文 model's own cost: each run's value with the model less the same run's without it, the median,
 # against 0.3.0's on the same machine; it grew when it is above by more than the larger noise of the two.
 # "write" puts this run's cost in the baseline file in place of the machine's, unless a run's model didn't
-# load: with it Fcitx5's RSS grows by more than chinese.gguf's size (its weights and buffers), without it
+# load: with it sebtype-im's RSS grows by more than chinese.gguf's size (its weights and buffers), without it
 # the costs would all be about 0, and smaller than 0.3.0's.
-# Prints a tab-separated line per row: ref, name, label, SebType, reference, noise, verdict; model, name,
-# label, with the model, without, the cost, 0.3.0's, noise, verdict; or loaded, the runs' RSS costs, -, verdict.
+# Prints a tab-separated line per row: ref, name, label, SebType, reference, noise, verdict; noref, reason;
+# model, name, label, with the model, without, the cost, 0.3.0's, noise, verdict; or loaded, the runs' RSS
+# costs, -, verdict.
 import datetime
 import statistics
 import sys
@@ -23,12 +21,6 @@ from pathlib import Path
 # python3 -I drops the script's own folder from the path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import perf_reference
-
-COMMENT = [
-    "Fcitx5's Pinyin and fcitx5-mozc on this machine, which pc/linux/perf.sh compares SebType with (#684): each",
-    "row's value per private Fcitx5 run. perf.sh measures them again (and rewrites this file, to be committed) when",
-    "a depends line or a row's version no longer matches, or with PERF_REFERENCE=1 (pc/linux/perf-compare.py).",
-]
 
 
 def load(which, run):
@@ -89,53 +81,31 @@ compared = [  # name, version, label, unit, SebType's variant, a run's value
     ),
 ]
 
-
-def depends(machine, os, keyboards):
-    return {"machine": machine, "os": os, "keyboards": keyboards}
-
-
-if sys.argv[1] == "stale":
-    versions = {name: version for name, version, *_ in compared}
-    print(
-        "\n".join(perf_reference.stale(sys.argv[2], depends(*sys.argv[3:6]), versions))
-    )
-    sys.exit()
-
-work, runs, baseline, reference, machine, os, keyboards, commit = (
+work, runs, baseline, reference, machine, commit = (
     sys.argv[1],
     int(sys.argv[2]),
-    *sys.argv[3:9],
+    *sys.argv[3:7],
 )
-model_mb = int(sys.argv[9]) / 2**20
-write, measured = "write" in sys.argv[10:], "measured" in sys.argv[10:]
+model_mb = int(sys.argv[7]) / 2**20
+write = "write" in sys.argv[8:]
 data = {
-    w: [load(w, r) for r in range(1, runs + 1)]
-    for w in ("sebtype", "sebtype-pinyin") + (("reference",) if measured else ())
+    w: [load(w, r) for r in range(1, runs + 1)] for w in ("sebtype", "sebtype-pinyin")
 }
-if measured:
-    perf_reference.write(
-        reference,
-        COMMENT,
-        depends(machine, os, keyboards),
-        {},
-        {
-            "date": datetime.date.today().isoformat(),
-            "harness": commit,
-            "runs": f"FCITX_RUNS={runs}",
-        },
-        [
-            (n, v, u, [value(d) for d in data["reference"]], label)
-            for n, v, label, u, _, value in compared
-        ],
-    )
-stored = perf_reference.read(reference)[1]
-for name, _, label, unit, which, value in compared:
-    ms, mr, noise, verdict = perf_reference.compare(
-        [value(d) for d in data[which]], stored[name][2]
-    )
-    print(
-        f"ref\t{name}\t{label}\t{ms:.1f} {unit}\t{mr:.1f} {unit}\t±{noise:.1f} {unit}\t{verdict}"
-    )
+
+ref_path = Path(reference)
+if ref_path.is_file():
+    stored = perf_reference.read(reference)[1]
+    for name, _, label, unit, which, value in compared:
+        if name not in stored:
+            continue
+        ms, mr, noise, verdict = perf_reference.compare(
+            [value(d) for d in data[which]], stored[name][2]
+        )
+        print(
+            f"ref\t{name}\t{label}\t{ms:.1f} {unit}\t{mr:.1f} {unit}\t±{noise:.1f} {unit}\t{verdict}"
+        )
+else:
+    print(f"noref\tno stored reference file {ref_path.name} for {machine}")
 
 model = [
     ("model-zh-p50", "中文 key → box, p50", "ms", key("zh", 0.5)),

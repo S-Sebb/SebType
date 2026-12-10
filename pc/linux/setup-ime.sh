@@ -226,14 +226,19 @@ if ((undo_all)); then
   SEBTYPE_UNDO_ALL=1 "$self" --undo-configurator || undos_failed+=(--undo-configurator)
   SEBTYPE_UNDO_ALL=1 "$self" --undo-librime || undos_failed+=(--undo-librime)
 
-  # Restore KWin [Wayland] InputMethod from backup/kwin-im.txt (or clear it if set to SebType).
+  # Restore KWin [Wayland] InputMethod from backup/kwin-im.txt only if that .desktop still exists on disk;
+  # otherwise clear it so KWin is never left pointing at a missing file.
   if command -v kreadconfig6 >/dev/null 2>&1 && command -v kwriteconfig6 >/dev/null 2>&1; then
     cur_im=$(kreadconfig6 --file kwinrc --group Wayland --key InputMethod)
     if [[ $cur_im == "$sebtype_desktop" ]]; then
       prev_im=; [[ -f $kwin_im_backup ]] && prev_im=$(<"$kwin_im_backup")
-      if [[ -n $prev_im ]]; then
+      if [[ -n $prev_im && -f $prev_im ]]; then
         echo "change: restore KWin's virtual keyboard to $prev_im in $config/kwinrc"
       else
+        if [[ -n $prev_im ]]; then
+          echo "warning: saved KWin virtual keyboard $prev_im no longer exists; clearing $config/kwinrc"
+        fi
+        prev_im=
         echo "change: clear KWin's virtual keyboard in $config/kwinrc"
       fi
       kwin_set_im "$prev_im" || undos_failed+=(kwin-inputmethod)
@@ -259,7 +264,8 @@ if ((undo_all)); then
   backups=$data/sebtype/backup
   oldest() {
     local b LC_ALL=C
-    for b in "$backups"/*/"$1"; do [[ -f $b ]] && { echo "$b"; return; }; done
+    for b in "$backups"/*/"$1"; do [[ -f $b ]] && { echo "$b"; return 0; }; done
+    return 0
   }
   if [[ -f $wechat_desktop ]]; then
     if grep -qx 'X-SebType-Managed=true' "$wechat_desktop" 2>/dev/null; then
@@ -270,6 +276,161 @@ if ((undo_all)); then
       cp -pT "$b" "$wechat_desktop"
     fi
   fi
+
+  # Restore legacy 0.4.x Fcitx5 groups & hotkey backups (groups.tsv, profile, config, conf/*.conf, mozc/config1.db)
+  # before archiving $backups, so a 0.4.x upgrader who rolls back to Fcitx5 gets their setup back cleanly.
+  groups_record=$backups/groups.tsv
+  if [[ -f $config/fcitx5/profile ]] && { [[ -f $groups_record ]] || [[ -n $(oldest profile) ]]; }; then
+    python3 - "$config/fcitx5/profile" "$backups" "$groups_record" <<'PY' || undos_failed+=(fcitx5-profile)
+import os, re, sys, tempfile
+
+def sections(text):
+    out, cur = [], None
+    for raw in text.splitlines():
+        s = raw.strip()
+        if s.startswith('[') and s.endswith(']'):
+            cur = [s[1:-1], []]
+            out.append(cur)
+        elif cur is not None and s:
+            cur[1].append(raw)
+    return out
+
+def kv(lines):
+    return dict(l.split('=', 1) for l in lines if '=' in l)
+
+def groups(secs):
+    g = {}
+    for name, lines in secs:
+        if m := re.fullmatch(r'Groups/(\d+)', name):
+            g.setdefault(int(m[1]), [[], {}])[0] = lines
+        elif m := re.fullmatch(r'Groups/(\d+)/Items/(\d+)', name):
+            g.setdefault(int(m[1]), [[], {}])[1][int(m[2])] = lines
+    return [(lines, [items[i] for i in sorted(items)]) for _, (lines, items) in sorted(g.items())]
+
+def ini(v):
+    if v is not None and len(v) >= 2 and v[0] == v[-1] == '"':
+        v = re.sub(r'\\([\\n"])', lambda m: '\n' if m[1] == 'n' else m[1], v[1:-1])
+    return v
+
+def gname(lines):
+    return ini(kv(lines).get('Name'))
+
+def unesc(v):
+    return re.sub(r'\\(.)', lambda m: {'t': '\t', 'n': '\n'}.get(m[1], m[1]), v)
+
+link, backups, record = sys.argv[1:4]
+path = os.path.realpath(link)
+text = open(path, encoding='utf-8').read()
+secs = sections(text)
+current = groups(secs)
+
+taken, made, default_before, default_after = {}, set(), {}, {}
+if os.path.isfile(record):
+    for line in open(record, encoding='utf-8').read().splitlines():
+        if not line.strip():
+            continue
+        group, created, before_im, after_im, ims = map(unesc, line.split('\t'))
+        got = taken.setdefault(group, [])
+        for tok in ims.split():
+            im, layout = (tok.split(':', 1) + [''])[:2]
+            if im and im not in [x for x, _ in got]:
+                got.append((im, layout))
+        if created == '1':
+            made.add(group)
+        if before_im and before_im != 'sebtype':
+            default_before.setdefault(group, before_im)
+        default_after.setdefault(group, {'sebtype'}).add(after_im)
+
+before = {}
+if os.path.isdir(backups):
+    for folder in sorted(os.listdir(backups)):
+        b = os.path.join(backups, folder, 'profile')
+        if not os.path.isfile(b):
+            continue
+        for lines, items in groups(sections(open(b, encoding='utf-8').read())):
+            if all(kv(i).get('Name') != 'sebtype' for i in items):
+                before[gname(lines)] = (
+                    kv(lines).get('DefaultIM'),
+                    [(kv(i)['Name'], kv(i).get('Layout', '')) for i in items
+                     if kv(i).get('Name') in ('keyboard-us', 'rime', 'mozc')],
+                )
+
+changed = False
+kept, dropped = [], set()
+for lines, items in current:
+    group = gname(lines)
+    names = [kv(i).get('Name') for i in items]
+    has_sebtype = 'sebtype' in names
+    old_default, old = before.get(group, (None, []))
+    back = list(taken.get(group, []))
+    back += [i for i in old if i[0] not in [im for im, _ in back]]
+    if has_sebtype or back or group in made:
+        default = default_before.get(group) or old_default
+        if has_sebtype:
+            at = names.index('sebtype')
+            items = [i for i, im in zip(items, names) if im != 'sebtype']
+            items = items[:at] + [[f'Name={im}', f'Layout={layout}'] for im, layout in back if im not in names] + items[at:]
+            changed = True
+        else:
+            # 0.5 upgrade cleanup may have already replaced Name=sebtype with keyboard-<layout>;
+            # restore any items taken out by 0.4.x that are still missing from this group.
+            missing_items = [[f'Name={im}', f'Layout={layout}'] for im, layout in back if im not in names]
+            if missing_items:
+                items = items + missing_items
+                changed = True
+        if not items and group in made:
+            dropped.add(group)
+            changed = True
+            continue
+        if not items:
+            items = [[f"Name=keyboard-{kv(lines).get('Default Layout') or 'us'}", 'Layout=']]
+            changed = True
+        names = [kv(i).get('Name') for i in items]
+        now = kv(lines).get('DefaultIM')
+        fallback_kbd = f"keyboard-{kv(lines).get('Default Layout') or 'us'}"
+        if default and default in names and (now in default_after.get(group, {'sebtype'}) or now == fallback_kbd or now not in names):
+            if now != default:
+                lines = [f'DefaultIM={default}' if l.split('=', 1)[0] == 'DefaultIM' else l for l in lines]
+                changed = True
+    kept.append((lines, items))
+
+if not changed:
+    sys.exit(0)
+if not kept:
+    print(f"change: remove {link}, whose groups setup made for SebType's input method")
+    os.remove(link)
+    sys.exit(0)
+out = []
+for g, (lines, items) in enumerate(kept):
+    out += [f'[Groups/{g}]', *lines, '']
+    for i, item in enumerate(items):
+        out += [f'[Groups/{g}/Items/{i}]', *item, '']
+for sec, lines in secs:
+    if sec == 'GroupOrder':
+        order = [v for k, v in sorted(kv(lines).items(), key=lambda p: int(p[0])) if ini(v) not in dropped]
+        lines = [f'{k}={v}' for k, v in enumerate(order)]
+    elif re.fullmatch(r'Groups/\d+(/Items/\d+)?', sec):
+        continue
+    out += [f'[{sec}]', *lines, '']
+print(f"change: restore legacy Fcitx5 groups in {path}")
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.profile.')
+try:
+    os.chmod(fd, os.stat(path).st_mode & 0o7777)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(out).rstrip('\n') + '\n')
+    os.replace(tmp, path)
+except BaseException:
+    os.unlink(tmp)
+    raise
+PY
+  fi
+  mozc_dir=$config/mozc; [[ -d $HOME/.mozc ]] && mozc_dir=$HOME/.mozc
+  for f in "$config/fcitx5/config" "$config/fcitx5/conf/"{clipboard,unicode,quickphrase}.conf "$mozc_dir/config1.db"; do
+    b=$(oldest "${f##*/}")
+    [[ -n $b ]] || continue
+    echo "change: put back $f from $b"
+    mkdir -p "${f%/*}" && cp -pT "$b" "$f" || undos_failed+=("${f##*/}")
+  done
 
   # Clean any legacy 0.4.x Fcitx5 shims left behind.
   f=$data/fcitx5/addon/notificationitem.conf
@@ -404,16 +565,47 @@ for id in com.qq.QQ com.tencent.WeChat; do
 done
 
 # 6. WeChat launcher: WeChat bundles its own Qt on X11 and talks to sebtype-im's IBus Portal bridge when
-# QT_IM_MODULE=ibus and IBUS_USE_PORTAL=1 are set. Also upgrades 0.4.x QT_IM_MODULE=fcitx entries cleanly.
+# QT_IM_MODULE=ibus and IBUS_USE_PORTAL=1 are set. Upgrades 0.4.x QT_IM_MODULE=fcitx entries and ensures
+# both QT_IM_MODULE=ibus and IBUS_USE_PORTAL=1 are present independently.
 wechat_src=$wechat_desktop; [[ -f $wechat_src ]] || wechat_src=/usr/share/applications/wechat.desktop
-if [[ -f $wechat_src ]] && grep '^Exec=' "$wechat_src" | grep -qvE 'QT_IM_MODULE=ibus.*IBUS_USE_PORTAL=1|IBUS_USE_PORTAL=1.*QT_IM_MODULE=ibus'; then
+if [[ -f $wechat_src ]] && {
+  grep '^Exec=' "$wechat_src" | grep -qvE '(^|[[:space:]])QT_IM_MODULE=ibus([[:space:]]|$)' ||
+  grep '^Exec=' "$wechat_src" | grep -qvE '(^|[[:space:]])IBUS_USE_PORTAL=1([[:space:]]|$)'
+}; then
   if change "set QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 for WeChat in $wechat_desktop"; then
     tmp=$(mktemp)
-    if grep -q 'QT_IM_MODULE=fcitx' "$wechat_src"; then
-      sed 's/QT_IM_MODULE=fcitx/QT_IM_MODULE=ibus IBUS_USE_PORTAL=1/g' "$wechat_src" > "$tmp"
-    else
-      sed '/QT_IM_MODULE=ibus/!s/^Exec=/Exec=env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 /' "$wechat_src" > "$tmp"
-    fi
+    python3 - "$wechat_src" "$tmp" <<'PY'
+import re, sys
+
+src, dst = sys.argv[1:3]
+out = []
+for line in open(src, encoding="utf-8"):
+    if line.startswith("Exec="):
+        body = line[5:].rstrip("\n")
+        body = re.sub(r"\bQT_IM_MODULE=fcitx5?\b", "QT_IM_MODULE=ibus", body)
+        tokens = body.split()
+        has_qt = "QT_IM_MODULE=ibus" in tokens
+        has_portal = "IBUS_USE_PORTAL=1" in tokens
+        if has_qt and not has_portal:
+            tokens.insert(tokens.index("QT_IM_MODULE=ibus") + 1, "IBUS_USE_PORTAL=1")
+            if tokens and tokens[0] != "env" and "=" in tokens[0]:
+                tokens.insert(0, "env")
+            body = " ".join(tokens)
+        elif has_portal and not has_qt:
+            tokens.insert(tokens.index("IBUS_USE_PORTAL=1"), "QT_IM_MODULE=ibus")
+            if tokens and tokens[0] != "env" and "=" in tokens[0]:
+                tokens.insert(0, "env")
+            body = " ".join(tokens)
+        elif not has_qt and not has_portal:
+            if body.startswith("env "):
+                body = f"env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 {body[4:]}"
+            else:
+                body = f"env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 {body}"
+        out.append(f"Exec={body}\n")
+    else:
+        out.append(line)
+open(dst, "w", encoding="utf-8").writelines(out)
+PY
     if [[ $wechat_src == "$wechat_desktop" ]]; then
       save "$wechat_desktop"
     else
@@ -460,6 +652,15 @@ if [[ -d $old_picnic_theme ]] &&
   rm -rf "$old_picnic_theme"
 fi
 clean_legacy_fcitx5_profile
+if rpm -q --quiet fcitx5-autostart 2>/dev/null; then
+  if ((!checkout)); then
+    warn "fcitx5-autostart is still installed and can launch Fcitx5 alongside SebType at login (and set XMODIFIERS=@im=fcitx): remove it with 'sudo dnf remove fcitx5-autostart'"
+  elif change "remove fcitx5-autostart so Fcitx5 doesn't compete with SebType at login (asks before using sudo)"; then
+    read -rp "Remove fcitx5-autostart with 'sudo dnf remove fcitx5-autostart'? [y/N] " answer || answer=
+    if [[ $answer == [yY]* ]]; then sudo dnf remove -y fcitx5-autostart
+    else warn "fcitx5-autostart stays installed: remove it with 'sudo dnf remove fcitx5-autostart'"; fi
+  fi
+fi
 
 # 9. SebType Configurator (#72): settings app, one-time migration (--migrate), and daily update check (#422).
 src_app=$here/../configurator built=$src_app/target/release/sebtype-configurator

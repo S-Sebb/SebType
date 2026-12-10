@@ -446,13 +446,64 @@ pub fn migrate_mozc_to_store(
     Ok(true)
 }
 
+/// True when `classicui.conf` / Fcitx5 config / SebType backup show evidence of a prior 0.4.x
+/// SebType installation rather than a brand-new 0.5 user who previously used plain Fcitx5.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn has_prior_sebtype_04x(
+    classicui_theme: Option<&str>,
+    fcitx5_profile: &Path,
+    fcitx5_data_dir: &Path,
+    sebtype_backup_dir: &Path,
+) -> bool {
+    if classicui_theme == Some("sebtype-picnic") {
+        return true;
+    }
+    if fs::read_to_string(fcitx5_profile)
+        .is_ok_and(|p| p.lines().any(|l| l.trim() == "Name=sebtype"))
+    {
+        return true;
+    }
+    if fs::read_to_string(fcitx5_data_dir.join("addon/notificationitem.conf"))
+        .is_ok_and(|c| c.lines().any(|l| l.trim() == "Library=sebtype"))
+    {
+        return true;
+    }
+    if fcitx5_data_dir.join("themes/sebtype-picnic").is_dir() {
+        return true;
+    }
+    if sebtype_backup_dir.join("groups.tsv").is_file() {
+        return true;
+    }
+    if let Ok(entries) = fs::read_dir(sebtype_backup_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir()
+                && (p.join("profile").is_file()
+                    || p.join("config").is_file()
+                    || p.join("classicui.conf").is_file())
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// One-time migration of candidate-window appearance from legacy 0.4.x
 /// `~/.config/fcitx5/conf/classicui.conf` into `~/.config/sebtype/sebtype.conf` `[Candidates]`
 /// (`Vertical`, `FontSize`, `Picnic`), preserving `PinyinRow`, `PageSize`, and all other sections.
+/// Gated on evidence of a prior 0.4.x SebType install so a brand-new 0.5 user who previously used
+/// plain Fcitx5 keeps SebType's default Picnic theme.
 /// No-op if `[Candidates] Picnic` is already present in `sebtype.conf` or `classicui.conf` does
 /// not exist. Returns `Ok(true)` when migration wrote `sebtype.conf`.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub fn migrate_classicui(classicui_path: &Path, conf_path: &Path) -> io::Result<bool> {
+pub fn migrate_classicui(
+    classicui_path: &Path,
+    fcitx5_profile: &Path,
+    fcitx5_data_dir: &Path,
+    sebtype_backup_dir: &Path,
+    conf_path: &Path,
+) -> io::Result<bool> {
     let old_conf = fs::read_to_string(conf_path).unwrap_or_default();
     if conf::has_candidates_picnic(&old_conf) {
         return Ok(false);
@@ -465,6 +516,15 @@ pub fn migrate_classicui(classicui_path: &Path, conf_path: &Path) -> io::Result<
             .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
             .map(|v| v.trim().trim_matches('"').to_string())
     };
+    let theme = get("Theme");
+    if !has_prior_sebtype_04x(
+        theme.as_deref(),
+        fcitx5_profile,
+        fcitx5_data_dir,
+        sebtype_backup_dir,
+    ) {
+        return Ok(false);
+    }
     let vertical = get("Vertical Candidate List")
         .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
     let font_size = get("Font")
@@ -472,7 +532,7 @@ pub fn migrate_classicui(classicui_path: &Path, conf_path: &Path) -> io::Result<
         .and_then(|n| n.parse::<f32>().ok())
         .map(|n| (n.round() as i32).clamp(8, 72))
         .unwrap_or(14);
-    let picnic = get("Theme").as_deref() == Some("sebtype-picnic");
+    let picnic = theme.as_deref() == Some("sebtype-picnic");
     let pinyin_row = conf::value(&old_conf, "Candidates", "PinyinRow") != Some("0");
     let c = Candidates {
         vertical,
@@ -886,6 +946,9 @@ mod tests {
     fn classicui_migrates_once_and_preserves_existing_sections() {
         let (d, _, _, _) = dirs("migrate-classicui");
         let ui = d.join("classicui.conf");
+        let profile = d.join("profile");
+        let fcitx_data = d.join("fcitx5-data");
+        let backup = d.join("backup");
         let conf_path = d.join("sebtype.conf");
         fs::write(
             &conf_path,
@@ -898,7 +961,7 @@ mod tests {
         )
         .unwrap();
 
-        assert!(migrate_classicui(&ui, &conf_path).unwrap());
+        assert!(migrate_classicui(&ui, &profile, &fcitx_data, &backup, &conf_path).unwrap());
         let text = fs::read_to_string(&conf_path).unwrap();
         let c = conf::candidates(&text, false, true);
         assert_eq!(
@@ -915,14 +978,48 @@ mod tests {
 
         // Idempotent once [Candidates] Picnic is present, even if classicui.conf changes later.
         fs::write(&ui, "Vertical Candidate List=False\nFont=\"Sans 10\"\nTheme=default\n").unwrap();
-        assert!(!migrate_classicui(&ui, &conf_path).unwrap());
+        assert!(!migrate_classicui(&ui, &profile, &fcitx_data, &backup, &conf_path).unwrap());
         assert_eq!(conf::candidates(&fs::read_to_string(&conf_path).unwrap(), false, true), c);
 
-        // Non-picnic theme migrates Picnic=0.
+        // 0.4.x user who explicitly chose System style (Theme=default) with SebType backup evidence
+        // migrates Picnic=0.
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join("groups.tsv"), "Default\t0\tkeyboard-us\tsebtype\tkeyboard-us:\n")
+            .unwrap();
         let conf_path2 = d.join("sebtype2.conf");
-        assert!(migrate_classicui(&ui, &conf_path2).unwrap());
+        assert!(migrate_classicui(&ui, &profile, &fcitx_data, &backup, &conf_path2).unwrap());
         let c2 = conf::candidates(&fs::read_to_string(&conf_path2).unwrap(), false, true);
         assert!(!c2.picnic && !c2.vertical && c2.font_size == 10 && c2.pinyin_row);
+
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn classicui_is_skipped_for_plain_fcitx5_user_without_prior_sebtype() {
+        let (d, _, _, _) = dirs("migrate-classicui-plain");
+        let ui = d.join("classicui.conf");
+        let profile = d.join("profile");
+        let fcitx_data = d.join("fcitx5-data");
+        let backup = d.join("backup");
+        let conf_path = d.join("sebtype.conf");
+        fs::create_dir_all(&backup).unwrap();
+        // Fresh 0.5 setup writes kwin-im.txt; that must NOT count as 0.4.x SebType evidence.
+        fs::write(backup.join("kwin-im.txt"), "/usr/share/applications/org.fcitx.Fcitx5.desktop")
+            .unwrap();
+        // Plain Fcitx5 user with default theme and no SebType in profile.
+        fs::write(&ui, "Vertical Candidate List=True\nFont=\"Sans 12\"\nTheme=default\n").unwrap();
+        fs::write(
+            &profile,
+            "[Groups/0]\nName=Default\nDefaultIM=rime\n[Groups/0/Items/0]\nName=keyboard-us\n[Groups/0/Items/1]\nName=rime\n",
+        )
+        .unwrap();
+        // Even if Rime migration already wrote [Chinese] into sebtype.conf, Picnic must stay default.
+        fs::write(&conf_path, "[Chinese]\nTraditional=false\n").unwrap();
+
+        assert!(!migrate_classicui(&ui, &profile, &fcitx_data, &backup, &conf_path).unwrap());
+        let text = fs::read_to_string(&conf_path).unwrap();
+        assert!(!conf::has_candidates_picnic(&text));
+        assert!(conf::candidates(&text, false, true).picnic);
 
         fs::remove_dir_all(&d).unwrap();
     }

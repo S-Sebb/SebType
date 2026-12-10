@@ -633,3 +633,12 @@ msgstr "どれもあとから SebType 設定で変更できます。"
 
 msgid "Next"
 msgstr "次へ"
+
+msgid "Conflicting Fcitx5 autostart removed"
+msgstr "競合する Fcitx5 の自動起動を削除しました"
+
+msgid "Leftover fcitx5-autostart conflicts with SebType; remove it with: sudo dnf remove fcitx5-autostart"
+msgstr "残っている fcitx5-autostart が SebType と競合します。次のコマンドで削除してください: sudo dnf remove fcitx5-autostart"
+
+msgid "Remove"
+msgstr "削除"

@@ -84,10 +84,13 @@ fn settings() -> PathBuf {
 }
 
 /// One-time migration from legacy 0.4.x `~/.config/fcitx5/conf/classicui.conf` into `sebtype.conf`
-/// `[Candidates]`.
+/// `[Candidates]`, gated on evidence of a prior 0.4.x SebType installation.
 pub fn migrate_classicui() -> io::Result<bool> {
     let changed = crate::migrate::migrate_classicui(
         &config().join("fcitx5/conf/classicui.conf"),
+        &config().join("fcitx5/profile"),
+        &data().join("fcitx5"),
+        &sebtype_dir().join("backup"),
         &conf_path(),
     )?;
     if changed && control::running() {
@@ -1345,14 +1348,39 @@ fn sebtype_outside_kwin() -> Vec<u32> {
         .collect()
 }
 
+fn rpm_installed(pkg: &str) -> bool {
+    Command::new("rpm")
+        .args(["-q", "--quiet", pkg])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn fcitx5_autostart_conflict(
+    profile_d: &Path,
+    autostart: &Path,
+    running_fcitx5: bool,
+    pkg_installed: bool,
+) -> bool {
+    profile_d.exists() || autostart.exists() || running_fcitx5 || pkg_installed
+}
+
 /// What the wizard's last page shows: `sebtype-im` running under KWin where every app reaches it, any
-/// global IM module, and a session started with what setup-ime.sh set (#445).
+/// leftover `fcitx5-autostart` / running `fcitx5` conflict, any global IM module, and a session started
+/// with what setup-ime.sh set (#445, #789).
 pub(crate) fn ready_checks() -> Vec<(crate::setup::Need, bool)> {
     use crate::setup::Need;
     let mut checks = vec![(
         Need::InputMethod,
         sebtype_active() && kwin_input_method_ok() && sebtype_outside_kwin().is_empty(),
     )];
+    if fcitx5_autostart_conflict(
+        Path::new("/etc/profile.d/fcitx5.sh"),
+        Path::new("/etc/xdg/autostart/org.fcitx.Fcitx5.desktop"),
+        !procs("fcitx5").is_empty(),
+        rpm_installed("fcitx5-autostart"),
+    ) {
+        checks.push((Need::ConflictAutostart, false));
+    }
     checks.extend(im_modules(&env_files()).into_iter().map(|n| (n, false)));
     // Only when it's needed: most sessions have what setup set from the start.
     if !session_ready(&session_env()) {
@@ -1390,6 +1418,31 @@ pub(crate) fn fix(need: &crate::setup::Need) -> io::Result<()> {
                 // A system file: the person's editor, which asks for the admin password to save.
                 Command::new("xdg-open").arg(file).spawn().map(|_| ())
             }
+        }
+        Need::ConflictAutostart => {
+            if rpm_installed("fcitx5-autostart") {
+                let out = Command::new("pkexec")
+                    .args(["dnf", "remove", "-y", "fcitx5-autostart"])
+                    .output()?;
+                match out.status.code() {
+                    Some(0) => {}
+                    Some(126 | 127) => {
+                        return Err(io::Error::other(
+                            "cancelled — remove it manually with: sudo dnf remove fcitx5-autostart",
+                        ));
+                    }
+                    _ => {
+                        return Err(io::Error::other(format!(
+                            "{} — run: sudo dnf remove fcitx5-autostart",
+                            last_line(&out, "dnf remove fcitx5-autostart failed")
+                        )));
+                    }
+                }
+            }
+            for pid in procs("fcitx5") {
+                let _ = Command::new("kill").arg(pid.to_string()).status();
+            }
+            Ok(())
         }
         Need::Languages => Ok(()),
     }
@@ -1589,6 +1642,20 @@ mod tests {
         assert!(!session_ready(
             "XMODIFIERS=@im=sebtype\nGTK_IM_MODULE=ibus\n"
         ));
+
+        let cd = std::env::temp_dir().join(format!("sebtype-fcitx-conflict-{}", std::process::id()));
+        fs::create_dir_all(&cd).unwrap();
+        let prof = cd.join("fcitx5.sh");
+        let auto = cd.join("org.fcitx.Fcitx5.desktop");
+        assert!(!fcitx5_autostart_conflict(&prof, &auto, false, false));
+        assert!(fcitx5_autostart_conflict(&prof, &auto, true, false));
+        assert!(fcitx5_autostart_conflict(&prof, &auto, false, true));
+        fs::write(&prof, "export XMODIFIERS=@im=fcitx\n").unwrap();
+        assert!(fcitx5_autostart_conflict(&prof, &auto, false, false));
+        let _ = fs::remove_file(&prof);
+        fs::write(&auto, "[Desktop Entry]\n").unwrap();
+        assert!(fcitx5_autostart_conflict(&prof, &auto, false, false));
+        let _ = fs::remove_dir_all(&cd);
     }
 
     /// The network coming back plans a sync (#377): the path unit's service only plans it, so it never

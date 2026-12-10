@@ -170,12 +170,13 @@ open(path, "w", encoding="utf-8").write("\n".join(out) + ("\n" if out else ""))
 PY'
 fi
 
-stub rpm 'p=${*: -1}; [[ $p == sebtype || -f $FAKE/$p ]] || exit 0
+stub rpm 'p=${*: -1}; [[ $p == sebtype || $p == fcitx5-autostart || -f $FAKE/$p ]] || exit 0
 [[ -s $FAKE/$p ]] || { [[ $* == *--quiet* ]] || echo "package $p is not installed"; exit 1; }; [[ $2 == --qf ]] && cat "$FAKE/$p"; true'
 stub sudo "echo \"sudo \$*\" >> \"\$FAKE/sudo.log\"
 case \"\$*\" in
   'dnf install -y '*/sebtype-$SEBTYPE_VERSION-*) echo -n '$SEBTYPE_VERSION-$SEBTYPE_RPM_RELEASE' > \"\$FAKE/sebtype\" ;;
   'dnf distro-sync -y librime'*) for p in \"\${@:4}\"; do echo -n '1.16.1-2.fc44' > \"\$FAKE/\$p\"; done ;;
+  'dnf remove -y fcitx5-autostart') rm -f \"\$FAKE/fcitx5-autostart\" ;;
 esac"
 stub systemctl 'echo "systemctl $*" >> "$FAKE/systemctl.log"
 case "$*" in
@@ -308,6 +309,50 @@ upgrade_04x() {
 }
 check upgrade-from-0.4.x upgrade_04x
 
+# WeChat launcher: missing IBUS_USE_PORTAL=1 when QT_IM_MODULE=ibus is present (and vice versa) must both be fixed idempotently.
+wechat_partial_env() {
+  local w=$fake/home-wechat o
+  mkdir -p "$w/.local/share/applications" "$w/.config"
+  # Case 1: QT_IM_MODULE=ibus already present, IBUS_USE_PORTAL=1 missing
+  printf '[Desktop Entry]\nName=WeChat\nExec=env QT_IM_MODULE=ibus /usr/bin/wechat %%U\n' > "$w/.local/share/applications/wechat.desktop"
+  o=$(env -i PATH="$fake/bin:$PATH" HOME="$w" FAKE="$fake" XDG_CONFIG_HOME="$w/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$w/.local/share" timeout 60 ./setup-ime.sh < /dev/null) || return 1
+  echo "$o"
+  grep -q '^Exec=env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 /usr/bin/wechat %U$' "$w/.local/share/applications/wechat.desktop" || return 1
+  # Second run must not report a WeChat change again.
+  o=$(env -i PATH="$fake/bin:$PATH" HOME="$w" FAKE="$fake" XDG_CONFIG_HOME="$w/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$w/.local/share" timeout 60 ./setup-ime.sh < /dev/null) || return 1
+  ! grep -q 'WeChat' <<<"$o" || return 1
+  # Case 2: IBUS_USE_PORTAL=1 already present, QT_IM_MODULE=ibus missing
+  printf '[Desktop Entry]\nName=WeChat\nExec=env IBUS_USE_PORTAL=1 /usr/bin/wechat %%U\n' > "$w/.local/share/applications/wechat.desktop"
+  o=$(env -i PATH="$fake/bin:$PATH" HOME="$w" FAKE="$fake" XDG_CONFIG_HOME="$w/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$w/.local/share" timeout 60 ./setup-ime.sh < /dev/null) || return 1
+  grep -q '^Exec=env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 /usr/bin/wechat %U$' "$w/.local/share/applications/wechat.desktop" || return 1
+}
+check wechat-partial-env wechat_partial_env
+
+# Leftover fcitx5-autostart detection in checkout mode (prompt/remove) and release mode (clear warning).
+fcitx5_autostart_check() {
+  local o rel=$fake/release-dir
+  echo -n '5.1.12-1.fc44' > "$fake/fcitx5-autostart"
+  # Release mode: warn with exact sudo dnf remove fcitx5-autostart command.
+  mkdir -p "$rel"
+  cp ./setup-ime.sh "$rel/setup-ime.sh"
+  cp "$own/usr/libexec/sebtype/versions.sh" "$rel/versions.sh"
+  chmod +x "$rel/setup-ime.sh"
+  o=$(env -i PATH="$fake/bin:$PATH" HOME="$h" FAKE="$fake" XDG_CONFIG_HOME="$h/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$h/.local/share" timeout 60 "$rel/setup-ime.sh" < /dev/null) || return 1
+  echo "$o"
+  grep -q 'warning: fcitx5-autostart is still installed .*sudo dnf remove fcitx5-autostart' <<<"$o" || { rm -f "$fake/fcitx5-autostart"; return 1; }
+  # Checkout mode: declining warns, accepting invokes sudo dnf remove -y fcitx5-autostart.
+  o=$(echo n | fake_run) || { rm -f "$fake/fcitx5-autostart"; return 1; }
+  grep -q 'warning: fcitx5-autostart stays installed: remove it with' <<<"$o" || { rm -f "$fake/fcitx5-autostart"; return 1; }
+  : > "$fake/sudo.log"
+  o=$(echo y | fake_run) || { rm -f "$fake/fcitx5-autostart"; return 1; }
+  grep -qx 'sudo dnf remove -y fcitx5-autostart' "$fake/sudo.log" && [[ ! -e $fake/fcitx5-autostart ]]
+}
+check fcitx5-autostart-warning fcitx5_autostart_check
+
 # Running sebtype-im whose /proc/$pid/exe is marked (deleted) triggers a clean restart under KWin.
 deleted_exe_restart() {
   local o s=0
@@ -371,6 +416,57 @@ undo_all() {
     [[ ! -d $h/.local/share/sebtype/backup ]]
 }
 check undo-all undo_all
+
+# --undo-all on a 0.4.x upgrader restores legacy Fcitx5 backups (groups.tsv, config, conf/*.conf) and only
+# restores kwin-im.txt when the target .desktop file still exists on disk.
+undo_all_04x_rollback() {
+  local r=$fake/home-undo04x o existing_desktop=$fake/prev-im.desktop
+  mkdir -p "$r/.config/fcitx5/conf" "$r/.local/share/sebtype/backup/20260101_000000"
+  printf '[Desktop Entry]\nName=Prev\n' > "$existing_desktop"
+  printf '[Wayland]\nInputMethod=/usr/share/applications/dev.sebb.SebType.desktop\n' > "$r/.config/kwinrc"
+  # 1. Missing .desktop in kwin-im.txt must clear kwinrc rather than point at a nonexistent path.
+  printf '/usr/share/applications/nonexistent-im.desktop' > "$r/.local/share/sebtype/backup/kwin-im.txt"
+  printf 'Default\t0\trime\tsebtype\tkeyboard-us: rime: mozc:\n' > "$r/.local/share/sebtype/backup/groups.tsv"
+  printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=keyboard-us\n\n[Groups/0/Items/0]\nName=keyboard-us\nLayout=\n\n[GroupOrder]\n0=Default\n' > "$r/.config/fcitx5/profile"
+  printf '[Behavior]\nShareInputState=No\n' > "$r/.local/share/sebtype/backup/20260101_000000/config"
+  printf 'TriggerKey=\n' > "$r/.config/fcitx5/config"
+  printf 'TriggerKey=Control+semicolon\n' > "$r/.local/share/sebtype/backup/20260101_000000/clipboard.conf"
+  printf 'TriggerKey=\n' > "$r/.config/fcitx5/conf/clipboard.conf"
+  o=$(env -i PATH="$fake/bin:$PATH" HOME="$r" FAKE="$fake" XDG_CONFIG_HOME="$r/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$r/.local/share" timeout 60 ./setup-ime.sh --undo-all < /dev/null) || return 1
+  echo "$o"
+  [[ -z $(PATH="$fake/bin:$PATH" XDG_CONFIG_HOME="$r/.config" kreadconfig6 --file kwinrc --group Wayland --key InputMethod) ]] &&
+    grep -qx 'DefaultIM=rime' "$r/.config/fcitx5/profile" &&
+    grep -qx 'Name=rime' "$r/.config/fcitx5/profile" &&
+    grep -qx 'Name=mozc' "$r/.config/fcitx5/profile" &&
+    grep -qx 'ShareInputState=No' "$r/.config/fcitx5/config" &&
+    grep -qx 'TriggerKey=Control+semicolon' "$r/.config/fcitx5/conf/clipboard.conf" &&
+    [[ ! -d $r/.local/share/sebtype/backup ]] || return 1
+  # 2. Existing .desktop in kwin-im.txt is restored.
+  mkdir -p "$r/.local/share/sebtype/backup"
+  printf '[Wayland]\nInputMethod=/usr/share/applications/dev.sebb.SebType.desktop\n' > "$r/.config/kwinrc"
+  printf '%s' "$existing_desktop" > "$r/.local/share/sebtype/backup/kwin-im.txt"
+  o=$(env -i PATH="$fake/bin:$PATH" HOME="$r" FAKE="$fake" XDG_CONFIG_HOME="$r/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$r/.local/share" timeout 60 ./setup-ime.sh --undo-all < /dev/null) || return 1
+  [[ $(PATH="$fake/bin:$PATH" XDG_CONFIG_HOME="$r/.config" kreadconfig6 --file kwinrc --group Wayland --key InputMethod) == "$existing_desktop" ]]
+}
+check undo-all-04x-rollback undo_all_04x_rollback
+
+# perf-compare.py must skip reference rows cleanly when perf-reference/<machine>.tsv does not exist.
+perf_compare_no_ref() {
+  local pw=$fake/perf-work o
+  mkdir -p "$pw"
+  for run in 1 2; do
+    printf 'start_rss_kb=20000\nja_rss_kb=220000\nfirst_hwm_kb=230000\nzh_keys_us=5000,6000\nja_keys_us=3000,4000\nzh_cpu_ms=40\n' > "$pw/sebtype-sebtype-$run.out"
+    printf 'start_rss_kb=20000\nja_rss_kb=60000\nfirst_hwm_kb=70000\nzh_keys_us=1000,1500\nja_keys_us=3000,4000\nzh_cpu_ms=10\n' > "$pw/sebtype-sebtype-pinyin-$run.out"
+  done
+  o=$(python3 -I ./perf-compare.py "$pw" 2 ./perf-baseline.tsv "$pw/nonexistent-ref.tsv" nobara-pc abc123 100000000) || return 1
+  echo "$o"
+  grep -q $'^noref\t' <<<"$o" &&
+    grep -q $'^model\tmodel-zh-p50\t' <<<"$o" &&
+    grep -q $'^loaded\t.*\tyes$' <<<"$o"
+}
+check perf-compare-no-ref perf_compare_no_ref
 
 doc_portal document-portal-kept after
 ! grep -q '^FAIL' "$results"

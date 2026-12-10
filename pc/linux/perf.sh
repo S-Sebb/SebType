@@ -16,7 +16,7 @@ out=$TASK_OUT; mkdir -p "$out"
 results=$out/pc-perf-results.txt; : > "$results"
 table=$out/pc-perf.md
 runs=${RUNS:-5}
-daemon_runs=${SEBTYPE_RUNS:-${FCITX_RUNS:-3}}
+daemon_runs=${SEBTYPE_RUNS:-3}
 work=$(mktemp -d "$out/pc-perf.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 own=$work/own
@@ -44,7 +44,6 @@ printf '%s\n' nihao ranhou ranh lh hh zhongguo women xiexie zaijian shurufa dian
 
 machine=${SEBTYPE_HOST%%-kde-*}
 reference=$here/perf-reference/$machine.tsv
-os="$(. /etc/os-release && echo "$PRETTY_NAME"), kernel $(uname -r)"
 harness=$(git -C "$here" rev-parse --short HEAD)$([[ -z $(git -C "$here" status --porcelain -- . ../../tools/perf_reference.py ':!perf-reference') ]] || echo +changes)
 
 # Without the model: hide chinese.gguf from both the unpacked tree and any system /usr/share/sebtype.
@@ -83,8 +82,8 @@ write=(); [[ ${PERF_BASELINE-} == 1 ]] && grep -q '^PASS sebtype-runs' "$results
 [[ ${PERF_BASELINE-} == 1 && -z ${write[*]} ]] && result FAIL perf-baseline "not written: sebtype-runs failed"
 
 : > "$work/compare.out"
-python3 -I "$here/perf-compare.py" "$work" "$daemon_runs" "$here/perf-baseline.tsv" "$reference" "$machine" "$os" \
-  "sebtype-im" "$harness" "$(stat -c %s "$own/usr/share/sebtype/chinese.gguf")" "${write[@]}" \
+python3 -I "$here/perf-compare.py" "$work" "$daemon_runs" "$here/perf-baseline.tsv" "$reference" "$machine" \
+  "$harness" "$(stat -c %s "$own/usr/share/sebtype/chinese.gguf")" "${write[@]}" \
   > "$work/compare.out" 2> "$out/pc-perf-compare.log" || result FAIL sebtype-compare "see $out/pc-perf-compare.log"
 
 while IFS=$'\t' read -r kind name _ a b c d e f; do
@@ -92,6 +91,8 @@ while IFS=$'\t' read -r kind name _ a b c d e f; do
     result "$([[ $a == yes ]] && echo PASS || echo FAIL)" sebtype-model-loaded "the model's RSS per run: $name"
   elif [[ $kind == ref ]]; then
     result "$([[ $d == worse ]] && echo FAIL || echo PASS)" "sebtype-$name" "SebType $a, reference $b, noise $c: $d"
+  elif [[ $kind == noref ]]; then
+    result SKIP sebtype-reference "$name"
   elif [[ $f == "no baseline" ]]; then
     result SKIP "sebtype-$name" "the model costs $c; perf-baseline.tsv has no 0.3.0 cost for $machine (PERF_BASELINE=1 writes it)"
   else result "$([[ $f == grew ]] && echo FAIL || echo PASS)" "sebtype-$name" "the model costs $c, 0.3.0 $d, noise $e: $f"; fi
@@ -100,12 +101,17 @@ done < "$work/compare.out"
 {
   echo "SebType PC baseline ($SEBTYPE_HOST, $(date -I), $runs runs)"
   echo
-  echo "SebType standalone daemon (sebtype-im) vs stored reference on $machine: medians of $daemon_runs runs; noise is the larger spread. Load average (1, 5, 15 min) before $load_before, after $load_after"
-  echo
-  echo "| Row | SebType | Reference | Noise | SebType is |"
-  echo "|---|---|---|---|---|"
-  while IFS=$'\t' read -r kind _ label a b c d _; do [[ $kind == ref ]] && echo "| $label | $a | $b | $c | $d |"; done < "$work/compare.out"
-  echo
+  if grep -q $'^ref\t' "$work/compare.out"; then
+    echo "SebType standalone daemon (sebtype-im) vs stored reference on $machine: medians of $daemon_runs runs; noise is the larger spread. Load average (1, 5, 15 min) before $load_before, after $load_after"
+    echo
+    echo "| Row | SebType | Reference | Noise | SebType is |"
+    echo "|---|---|---|---|---|"
+    while IFS=$'\t' read -r kind _ label a b c d _; do [[ $kind == ref ]] && echo "| $label | $a | $b | $c | $d |"; done < "$work/compare.out"
+    echo
+  else
+    echo "SebType standalone daemon (sebtype-im) on $machine: medians of $daemon_runs runs (no stored perf-reference/$machine.tsv). Load average (1, 5, 15 min) before $load_before, after $load_after"
+    echo
+  fi
   echo "The 中文 model's cost: each run's value with the model less without it, the median, against 0.3.0's on $machine (perf-baseline.tsv)"
   echo
   echo "| Row | With the model | Without | The model's cost | 0.3.0 | Noise | The cost |"
