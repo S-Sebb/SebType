@@ -114,7 +114,7 @@ target_link_libraries(sebtype sebtype-pinyin sebtype-wubi sebtype-chinese sebtyp
   sebtype-japanese sebtype-japanese-model
   Fcitx5::Core Fcitx5::Module::DBus Fcitx5::Module::NotificationItem PkgConfig::PNG)
 
-# Standalone Apache-2.0 Linux daemon (/usr/bin/sebtype-im, Issue #789 Phase 3 PR 1 + PR 2).
+# Standalone Apache-2.0 Linux daemon (/usr/bin/sebtype-im, Issue #789 Phase 3 PR 1 + PR 2 + PR 3).
 # Built alongside the Fcitx5 add-on so main stays unbroken until PR 4 cutover.
 add_library(sebtype-daemon-lib STATIC
   src/daemon/app.cpp
@@ -122,6 +122,7 @@ add_library(sebtype-daemon-lib STATIC
   src/daemon/tray_service.cpp
   src/daemon/ibus_portal.cpp
   src/daemon/wayland_im.cpp
+  src/daemon/xim_server.cpp
   src/daemon/ui/candidate_layout.cpp
   src/daemon/ui/candidate_renderer.cpp
   src/daemon/ui/wayland_popup.cpp
@@ -170,6 +171,14 @@ if(SEBTYPE_TESTS)
     SEBTYPE_PIG_PNG="${CMAKE_SOURCE_DIR}/../windows/data/sebtype-logo.png")
   target_link_libraries(candidate-layout-test PRIVATE sebtype-daemon-lib GTest::gtest_main)
   add_test(NAME candidate-layout-test COMMAND candidate-layout-test)
+
+  add_executable(xim-protocol-test test/xim_protocol_test.cpp)
+  target_compile_options(xim-protocol-test PRIVATE -Wall -Wextra)
+  target_compile_definitions(xim-protocol-test PRIVATE
+    SEBTYPE_ZH_DICT="${CMAKE_SOURCE_DIR}/../data/chinese/zh.dict"
+    SEBTYPE_JA_DICT="${CMAKE_SOURCE_DIR}/../data/japanese/ja.dict")
+  target_link_libraries(xim-protocol-test PRIVATE sebtype-daemon-lib GTest::gtest_main)
+  add_test(NAME xim-protocol-test COMMAND xim-protocol-test)
 endif()
 
 install(TARGETS sebtype DESTINATION "${CMAKE_INSTALL_LIBDIR}/fcitx5")

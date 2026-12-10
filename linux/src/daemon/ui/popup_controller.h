@@ -33,6 +33,7 @@ class PopupController {
   void stop();
 
   void setWaylandPopup(WaylandPopup *popup);
+  void reconnectX11();
   bool hasX11Popup() const { return x11Popup_ && x11Popup_->connected(); }
   bool hasWaylandPopup() const { return waylandPopup_ && waylandPopup_->isReady(); }
   const CandidateConfig &config() const { return renderer_.config(); }
