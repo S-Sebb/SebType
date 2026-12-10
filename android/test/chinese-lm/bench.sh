@@ -118,14 +118,14 @@ while IFS=$'\t' read -r name file tier role fuzzy_mask touch nine_key session ba
   entries+=("$run_name"$'\t'"$set_path"$'\t'"$fuzzy_mask"$'\t'"$touch"$'\t'"$nine_key"$'\t'"$session")
 done < "$manifest"
 
-# For --dev, also pick up any extra ad-hoc dev-*.tsv not listed in manifest.tsv (e.g., unit tests).
+# For --dev, warn and skip any unknown dev-*.tsv not listed in manifest.tsv (e.g. stale dev sets from older
+# runs) instead of silently running them with default fuzzyMask=0.
 if [[ $dev ]]; then
   for set_path in "$dev"/dev-*.tsv; do
     [[ -s $set_path ]] || continue
     [[ $set_path == *wikinews-articles.tsv ]] && continue
     [[ -n ${seen_dev_files["$set_path"]:-} ]] && continue
-    run_name=$(basename "$set_path" .tsv)
-    entries+=("$run_name"$'\t'"$set_path"$'\t'0$'\t'1$'\t'0$'\t'0)
+    echo "bench.sh --dev: skipping unlisted dev set not in sets/manifest.tsv: $(basename "$set_path")" >&2
   done
 fi
 

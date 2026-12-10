@@ -2,8 +2,8 @@ The Chinese harness's 4-tier test sets (see manifest.tsv). None of it is the use
 Each file keeps its sources' licences (tools/chinese-lm/SOURCES.md has the revisions):
 
 - Curated sets (chat-daily.tsv, chat-spoken.tsv, compounds-in-phrase.tsv, exact-protect.tsv, three-syl.tsv,
-  fuzzy-on-exact.tsv, fuzzy-exact.tsv, ninekey-chat.tsv, user-learn.tsv, slips-pc.tsv, manifest.tsv):
-  hand-authored and audited for SebType, Apache-2.0 (../../../../LICENSE-SebType).
+  fuzzy-on-exact.tsv, fuzzy-exact.tsv, ninekey-chat.tsv, user-learn.tsv, slips-pc.tsv, manifest.tsv, and
+  their dev mirrors in ../dev/dev-*.tsv): hand-authored and audited for SebType, Apache-2.0 (../../../../LICENSE-SebType).
 - Corpus-backed chat sets (sent-chat.tsv, long-chat.tsv, long-typo-chat.tsv, fuzzy-on-chat.tsv,
   abbr-chat.tsv, partial-chat.tsv, next-chat.tsv, and the chat items in typo.tsv): the held-out test
   documents (tools/chinese-lm/common.py's split()) of

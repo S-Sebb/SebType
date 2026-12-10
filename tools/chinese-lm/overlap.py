@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 SETS = Path(__file__).resolve().parents[2] / "android/test/chinese-lm/sets"
+DEV_SETS = Path(__file__).resolve().parents[2] / "android/test/chinese-lm/dev"
 N = 10
 
 
@@ -112,7 +113,13 @@ def scan_corpus(corpus_dir, items, tails=()):
 
 
 def main(run):
-    items, tails = harness([SETS, Path(run) / "dev"])
+    dirs = [SETS]
+    if DEV_SETS.is_dir():
+        dirs.append(DEV_SETS)
+    run_dev = Path(run) / "dev"
+    if run_dev.is_dir():
+        dirs.append(run_dev)
+    items, tails = harness(dirs)
     lines, hit_items, hit_tails = scan_corpus(Path(run) / "data/corpus", items, tails)
     print(
         f"corpus lines sharing 10 characters in a row (or a whole short item) with an item: {lines}"

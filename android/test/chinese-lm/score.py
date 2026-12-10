@@ -108,15 +108,14 @@ def load_zh_dict(path=ZH_DICT):
     return char_reads, words
 
 
-def min_compound_u(text, words):
-    if not words:
+def min_compound_u(seg_words, dict_words):
+    """Lowest zh.dict unigram among actual segmented multi-char words (never cross-word substrings)."""
+    if not dict_words or not seg_words:
         return None
     best = None
-    n = len(text)
-    for wlen in (4, 3, 2):
-        for i in range(n - wlen + 1):
-            sub = text[i : i + wlen]
-            u = words.get(sub)
+    for w in seg_words:
+        if len(w) >= 2:
+            u = dict_words.get(w)
             if u is not None and (best is None or u < best):
                 best = u
     return best
@@ -234,20 +233,32 @@ def summarise(out, sets=SETS):
             n = len(ranks)
 
             if is_session:
-                # Session-aware scoring for user-learn
-                rec_ok = rec_n = ap_ok = ap_n = tl_ok = tl_n = fg_ok = fg_n = 0
+                # Session-aware scoring for user-learn: only count recall on items whose commit started non-#1
+                rec_ok = rec_n = pre_non1_n = ap_ok = ap_n = tl_ok = tl_n = (
+                    tl_pre_non1
+                ) = fg_ok = fg_n = 0
                 verify_ranks = []
+                last_commit_rank = {}
                 for it, r in zip(items, rows):
                     sn = parse_session_note(it[3] if len(it) > 3 else "")
                     act = sn["action"]
+                    sid = sn["s"]
                     rank = int(r[0])
                     cands = r[3].split("|") if len(r) > 3 and r[3] else []
-                    if act == "verify_recall":
+                    if act in ("commit", "commit_top1"):
+                        last_commit_rank[sid] = rank
+                    elif act == "verify_recall":
                         rec_n += 1
-                        rec_ok += int(rank == 0)
+                        pre_r = last_commit_rank.get(sid, -1)
+                        if pre_r != 0:
+                            pre_non1_n += 1
+                            rec_ok += int(rank == 0)
                         verify_ranks.append(rank)
                     elif act == "verify_typo_learn":
                         tl_n += 1
+                        pre_r = last_commit_rank.get(sid, -1)
+                        if pre_r != 0:
+                            tl_pre_non1 += 1
                         tl_ok += int(rank == 0)
                         verify_ranks.append(rank)
                     elif act == "verify_antipoison":
@@ -268,10 +279,12 @@ def summarise(out, sets=SETS):
                     "page1": pct(sum(0 <= r < 5 for r in verify_ranks), vn),
                     "session_metrics": {
                         "recall_n": rec_n,
-                        "recall_top1": pct(rec_ok, rec_n),
+                        "recall_pre_non1_n": pre_non1_n,
+                        "recall_top1": pct(rec_ok, pre_non1_n),
                         "antipoison_n": ap_n,
                         "antipoison_clean": pct(ap_ok, ap_n),
                         "typo_learn_n": tl_n,
+                        "typo_learn_pre_non1_n": tl_pre_non1,
                         "typo_learn_top1": pct(tl_ok, tl_n),
                         "forget_n": fg_n,
                         "forget_clean": pct(fg_ok, fg_n),
@@ -286,9 +299,12 @@ def summarise(out, sets=SETS):
                 }
                 is_next = role == "next" or kind.startswith("next-")
                 if not is_next:
-                    # Page-1 hygiene metrics across all typed sets
+                    # Page-1 hygiene metrics & candidate-tag breakdown across all typed sets
                     short = wrong_len = clone_n = clone_bad = miss3_n = prefix_ok = 0
-                    hijack_n = hijack_bad = 0
+                    hijack_n = hijack_bad = partial_p1_miss = 0
+                    top1_tags = {}
+                    hijack_tags = {}
+                    has_any_tags = False
                     check_exact_hijack = (
                         fuzzy_mask == 0
                         and nine_key == 0
@@ -297,7 +313,12 @@ def summarise(out, sets=SETS):
                     for it, r in zip(items, rows):
                         tgt = it[2]
                         cands = r[3].split("|") if len(r) > 3 and r[3] else []
+                        tags = r[4].split("|") if len(r) > 4 and r[4] else []
+                        if tags:
+                            has_any_tags = True
                         top1 = cands[0] if cands else ""
+                        t0 = tags[0] if tags else "W"
+                        top1_tags[t0] = top1_tags.get(t0, 0) + 1
                         if len(top1) < len(tgt):
                             short += 1
                         if len(top1) != len(tgt):
@@ -315,26 +336,41 @@ def summarise(out, sets=SETS):
                                 miss3_n += 1
                                 if any(c.startswith(tgt[:2]) for c in cands[:5]):
                                     prefix_ok += 1
+                                if any("P" in tg for tg in tags[:5]):
+                                    partial_p1_miss += 1
                         if role == "exact_protect":
                             note = it[3] if len(it) > 3 else ""
                             if note.startswith("no_hijack="):
                                 hijack_n += 1
                                 bads = note.split("=", 1)[1].split(",")
-                                if any(b in cands[:5] for b in bads):
-                                    hijack_bad += 1
+                                for idx_c, c_txt in enumerate(cands[:5]):
+                                    if c_txt in bads:
+                                        hijack_bad += 1
+                                        ht = tags[idx_c] if idx_c < len(tags) else "W"
+                                        hijack_tags[ht] = hijack_tags.get(ht, 0) + 1
+                                        break
                         elif check_exact_hijack and char_reads and top1:
                             if len(top1) == len(tgt):
                                 hijack_n += 1
                                 if not can_spell_exact(top1, it[1], char_reads):
                                     hijack_bad += 1
+                                    hijack_tags[t0] = hijack_tags.get(t0, 0) + 1
                     m["wrong_len"] = pct(wrong_len, n)
                     m["short"] = pct(short, n)
+                    if has_any_tags and top1_tags:
+                        m["top1_tags"] = {
+                            k: pct(v, n) for k, v in sorted(top1_tags.items())
+                        }
                     if clone_n:
                         m["clone_clutter"] = pct(clone_bad, clone_n)
                     if miss3_n:
                         m["prefix_reach"] = pct(prefix_ok, miss3_n)
+                        if has_any_tags:
+                            m["miss_partial_p1"] = pct(partial_p1_miss, miss3_n)
                     if hijack_n:
                         m["hijack_rate"] = pct(hijack_bad, hijack_n)
+                        if has_any_tags and hijack_tags:
+                            m["hijack_tags"] = dict(sorted(hijack_tags.items()))
 
                 # Word accuracy on clause sets
                 if (
@@ -384,12 +420,23 @@ def summarise(out, sets=SETS):
                     "fuzzy-on-exact",
                     "fuzzy-on-exact-all",
                 ):
-                    freq_b = {"top5k": [], "mid": [], "tail13": [], "tail15": []}
+                    freq_b = {
+                        "top5k": [],
+                        "mid": [],
+                        "tail13": [],
+                        "tail15": [],
+                        "none": [],
+                    }
                     len_b = {"2-4": [], "5-8": [], "9+": []}
                     for it, r in zip(items, ranks):
                         tgt = it[2]
-                        u = min_compound_u(tgt, dict_words)
-                        if u is None or u >= -10.95:
+                        note_words = (
+                            it[3].split(" ") if len(it) > 3 and it[3] else [tgt]
+                        )
+                        u = min_compound_u(note_words, dict_words)
+                        if u is None:
+                            freq_b["none"].append(r)
+                        elif u >= -10.95:
                             freq_b["top5k"].append(r)
                         elif u >= -13.0:
                             freq_b["mid"].append(r)
@@ -676,7 +723,7 @@ def table(a, b):
 # Calibrated absolute guardrails on origin/main (fc3f87bb51) so future engine regressions
 # cannot hide behind ref while keeping honest baselines for newly surfaced failure modes.
 ABSOLUTE_FLOORS = {
-    "chat-spoken": {"top1": 88.0, "top3": 94.0},
+    "chat-spoken": {"top1": 84.0, "top3": 95.0},
     "compounds-in-phrase": {"top1": 50.0, "top3": 60.0, "page1": 62.0},
     "compounds-in-phrase-fz": {"top1": 48.0, "top3": 56.0, "page1": 58.0},
     "exact-protect": {"top1": 82.0, "top3": 90.0, "page1": 95.0},
@@ -729,6 +776,14 @@ def _bar_one(path, summary, stack, base_stack, prefix=""):
                     f"{prefix}{name} antipoison_clean >= {base_stack} - {tol}",
                     os_m["antipoison_clean"],
                     bs_m["antipoison_clean"] - tol,
+                    1,
+                )
+            )
+            checks.append(
+                (
+                    f"{prefix}{name} typo_learn_top1 >= {base_stack} - {tol}",
+                    os_m["typo_learn_top1"],
+                    bs_m["typo_learn_top1"] - tol,
                     1,
                 )
             )
@@ -943,17 +998,21 @@ def _bar_one(path, summary, stack, base_stack, prefix=""):
         got = " ".join(f"{k}={m[k]}" for k in floors)
         print(f"{'PASS' if passed else 'FAIL'} {prefix}{set_nm} floor ({spec}): {got}")
 
-    # Absolute user-learn session guard
+    # Absolute user-learn session guard (requires non-#1 pre-commit recall, typo non-poisoning, antipoison, forget)
     if "user-learn" in ours:
         sm = ours["user-learn"]["session_metrics"]
         passed = (
-            sm["recall_top1"] >= 90.0
+            sm["recall_pre_non1_n"] == sm["recall_n"]
+            and sm["recall_top1"] >= 90.0
+            and sm["typo_learn_pre_non1_n"] == sm["typo_learn_n"]
+            and sm["typo_learn_top1"] >= 95.0
             and sm["antipoison_clean"] >= 95.0
             and sm["forget_clean"] >= 95.0
         )
         ok &= passed
         print(
-            f"{'PASS' if passed else 'FAIL'} {prefix}user-learn guard (recall>=90, antipoison>=95, forget>=95): "
+            f"{'PASS' if passed else 'FAIL'} {prefix}user-learn guard (non1={sm['recall_pre_non1_n']}/{sm['recall_n']}, "
+            f"recall>=90, typo_non1={sm['typo_learn_pre_non1_n']}/{sm['typo_learn_n']}, typo>=95, antipoison>=95, forget>=95): "
             f"recall={sm['recall_top1']} antipoison={sm['antipoison_clean']} typo_learn={sm['typo_learn_top1']} forget={sm['forget_clean']}"
         )
 

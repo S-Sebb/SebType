@@ -85,7 +85,7 @@ def can_spell(target, keys, char_reads):
 
 
 def main():
-    dev_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+    dev_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else (HERE / "dev")
     manifest = load_manifest()
     char_reads = load_zh_dict_readings(ZH_DICT) if ZH_DICT.exists() else None
     errors = []
@@ -148,6 +148,7 @@ def main():
         # Test/dev disjointness check for curated sets
         if dev_dir and name in (
             "chat-daily",
+            "chat-spoken",
             "compounds-in-phrase",
             "exact-protect",
             "three-syl",

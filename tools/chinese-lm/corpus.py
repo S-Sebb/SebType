@@ -26,6 +26,7 @@ import common
 import pyarrow.parquet as pq
 
 SETS = Path(__file__).resolve().parents[2] / "android/test/chinese-lm/sets"
+DEV_SETS = Path(__file__).resolve().parents[2] / "android/test/chinese-lm/dev"
 N = 10
 # yanglab16 is shared and its disk is the NAS: few workers keep within a small share of its CPUs and I/O.
 WORKERS = 12
@@ -36,7 +37,13 @@ grams = whole = None
 def items(run):
     """The test and dev items' text: context and target, as typed into one field."""
     out = []
-    for d in (SETS, Path(run) / "dev"):
+    dirs = [SETS]
+    if DEV_SETS.is_dir():
+        dirs.append(DEV_SETS)
+    run_dev = Path(run) / "dev"
+    if run_dev.is_dir():
+        dirs.append(run_dev)
+    for d in dirs:
         for f in sorted(d.glob("*.tsv")):
             if "wikinews-articles" in f.name or f.name == "manifest.tsv":
                 continue

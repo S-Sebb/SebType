@@ -52,7 +52,7 @@ A slip that still reads as pinyin (`yuelaiyuxiao`, #478) gets a second look once
 worker's list comes with a second `ready`, and on that turn the engine's thread asks `PinyinEngine::corrections()` for
 typo-corrected readings. Once typing pauses for 0.3 s the model weighs the best one against its list: it goes first when
 the model is at most 0.5 (in log probability) less sure of it than of the list's first, otherwise last on the
-first page when at most 4 less sure, tuned on `android/test/chinese-lm/sets/slips.tsv` (`android/test/chinese-lm/tune_fix.py`). A
+first page when at most 4 less sure, tuned on `android/test/chinese-lm/sets/slips-pc.tsv` (`android/test/chinese-lm/tune_fix.py`). A
 key or a pick before the corrected list comes drops it; only a key during the weighing itself, one phrase's
 score, waits for it. Its trace sections, "SebType zh load", "zh rank", "zh next", "zh
 fixes" (the lookup), "zh fix" (the weighing) and "zh pick", are in `android/perf`'s traces.

@@ -47,10 +47,15 @@ step "$d/readings.tsv" common.py "$d/src/rime-frost-schemas.zip" -- \
 step "$run/dev/dev-typo.tsv" $harness/make_sets.py common.py "$d/readings.tsv.stamp" "$d/src" -- \
   $py $harness/make_sets.py "$d/src" "$d/readings.tsv" "$run/dev" --dev
 corpus() { $py corpus.py "$run" && $py overlap.py "$run"; }
-# Keep the dev slips in the overlap filter before building the corpus, including the synthetic chat.
+# Keep the dev slips and committed curated dev sets in the overlap filter before building the corpus.
 step "$run/dev/dev-slips-pc.tsv" "$harness/make_slips.py" -- \
   $py "$harness/make_slips.py" --dev "$run/dev"
-step "$d/corpus/wikipedia.txt" corpus.py overlap.py common.py $harness/sets "$run/dev" "$d/src" -- corpus
+copy_curated_dev() {
+  mkdir -p "$run/dev"
+  cp "$harness"/dev/dev-*.tsv "$run/dev/"
+}
+step "$run/dev/dev-chat-daily.tsv" "$harness/dev" -- copy_curated_dev
+step "$d/corpus/wikipedia.txt" corpus.py overlap.py common.py $harness/sets $harness/dev "$run/dev" "$d/src" -- corpus
 step "$d/tokenizer.model" tokenizer.py "$d/corpus/wikipedia.txt.stamp" -- $py tokenizer.py "$run"
 packed=(pack.py common.py "$d/tokenizer.model.stamp" "$d/corpus/wikipedia.txt.stamp")
 step "$d/dev.0.bin" "${packed[@]}" -- $py pack.py "$run" dev 0

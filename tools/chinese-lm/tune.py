@@ -174,6 +174,44 @@ def _as_float(v: object) -> float:
     return float(v)  # handles JSON numbers and "-inf" / "inf" / "nan"
 
 
+MANIFEST_PATH = (
+    Path(__file__).resolve().parents[2] / "android/test/chinese-lm/sets/manifest.tsv"
+)
+
+
+def _load_manifest_files() -> dict[str, str]:
+    if not MANIFEST_PATH.is_file():
+        return {}
+    lines = MANIFEST_PATH.read_text(encoding="utf-8").splitlines()
+    if not lines:
+        return {}
+    hdr = lines[0].split("\t")
+    ni, fi = hdr.index("name"), hdr.index("file")
+    out: dict[str, str] = {}
+    for line in lines[1:]:
+        if not line.strip() or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) > max(ni, fi):
+            out[parts[ni]] = parts[fi]
+    return out
+
+
+def resolve_dev_set_file(dev_path: Path, name: str) -> Path:
+    """Resolve a dev run name (including manifest alias sets like dev-compounds-in-phrase-fz) to its TSV."""
+    direct = dev_path / f"{name}.tsv"
+    if direct.exists():
+        return direct
+    is_dev = name.startswith("dev-")
+    base = name.removeprefix("dev-")
+    mapped = _load_manifest_files().get(base)
+    if mapped:
+        candidate = dev_path / (f"dev-{mapped}" if is_dev else mapped)
+        if candidate.exists():
+            return candidate
+    return direct
+
+
 def load_core_dump(
     dev_dir: Path | str,
     dump_dir: Path | str,
@@ -191,7 +229,7 @@ def load_core_dump(
         name = f.name[len(stack) + 1 : -len(".tsv.dump")]
         if name.startswith(("dev-next", "next-")):
             continue
-        dev_file = dev_path / f"{name}.tsv"
+        dev_file = resolve_dev_set_file(dev_path, name)
         if not dev_file.exists():
             raise FileNotFoundError(f"Missing dev set file {dev_file} for dump {f}")
         targets = [
@@ -1100,15 +1138,16 @@ def run_core_mode(args: argparse.Namespace) -> int:
 
 def load(dev, dumps):
     sets = {}
+    dev_path = Path(dev)
     for f in sorted(Path(dumps).glob("model.dev-*.tsv.dump")):
         name = f.name.split(".")[1]
         if name.startswith("dev-next"):
             continue
+        dev_file = resolve_dev_set_file(dev_path, name)
         targets = [
             l.split("\t")[2]
-            for l in (Path(dev) / f"{name}.tsv")
-            .read_text(encoding="utf-8")
-            .splitlines()
+            for l in dev_file.read_text(encoding="utf-8").splitlines()
+            if len(l.split("\t")) >= 3
         ]
         pools = defaultdict(list)
         for line in f.read_text(encoding="utf-8").splitlines():

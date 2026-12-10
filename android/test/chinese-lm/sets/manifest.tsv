@@ -22,7 +22,7 @@ abbr-chat	abbr-chat.tsv	4	abbr	0	1	0	0	1.5
 abbr-news	abbr-news.tsv	4	abbr	0	1	0	0	2.0
 partial-chat	partial-chat.tsv	4	partial	0	1	0	0	1.5
 partial-news	partial-news.tsv	4	partial	0	1	0	0	2.0
-next-chat	next-chat.tsv	4	next	0	1	0	0	1.0
-next-news	next-news.tsv	4	next	0	1	0	0	1.0
+next-chat	next-chat.tsv	4	next	0	1	0	0	2.0
+next-news	next-news.tsv	4	next	0	1	0	0	2.0
 ninekey-chat	ninekey-chat.tsv	4	ninekey	0	1	1	0	1.5
 user-learn	user-learn.tsv	4	session	0	1	0	1	2.0

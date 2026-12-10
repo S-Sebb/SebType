@@ -21,12 +21,37 @@ PAGE = 5
 W = 0.5
 
 
+MANIFEST = Path(__file__).resolve().parent / "sets/manifest.tsv"
+
+
+def resolve_dev_set_file(sets_dir, name):
+    sets_path = Path(sets_dir)
+    direct = sets_path / f"dev-{name}.tsv"
+    if direct.exists():
+        return direct
+    if MANIFEST.is_file():
+        lines = MANIFEST.read_text(encoding="utf-8").splitlines()
+        if lines:
+            hdr = lines[0].split("\t")
+            ni, fi = hdr.index("name"), hdr.index("file")
+            for line in lines[1:]:
+                if not line.strip() or line.startswith("#"):
+                    continue
+                parts = line.split("\t")
+                if len(parts) > max(ni, fi) and parts[ni] == name:
+                    mapped = sets_path / f"dev-{parts[fi]}"
+                    if mapped.exists():
+                        return mapped
+    return direct
+
+
 def load(out, sets, name):
     items = [
         l.split("\t")
-        for l in (Path(sets) / f"dev-{name}.tsv")
+        for l in resolve_dev_set_file(sets, name)
         .read_text(encoding="utf-8")
         .splitlines()
+        if l.strip()
     ]
     rows = [
         l.split("\t")
@@ -128,4 +153,5 @@ def main():
             )
 
 
-main()
+if __name__ == "__main__":
+    main()

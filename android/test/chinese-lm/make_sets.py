@@ -53,11 +53,36 @@ QUOTA = {
 }
 HUNDREDCV_MAX_SHARE = 0.10
 
-# ASR disfluency, stutter, and known ground-truth typo filters for cleaned chat sets.
+# ASR disfluency, stutter, traditional 著 aspect particle, and known ground-truth typo filters for clean chat sets.
 ASR_FILLER = re.compile(r"[呃嗯]")
-ASR_STUTTER_1 = re.compile(r"([你我他她它这那就把给在去来活心放让有是])\1")
+ASR_STUTTER_1 = re.compile(r"([你我他她它这那就把给在去来活心放让有是的如除说和了])\1")
+ASR_STUTTER_3 = re.compile(r"([一-龥])\1\1")
+VALID_AAA = {
+    "哈哈哈",
+    "呵呵呵",
+    "嘿嘿嘿",
+    "行行行",
+    "冲冲冲",
+    "好好好",
+    "对对对",
+    "是是是",
+}
 ASR_STUTTER_2 = re.compile(r"([一-龥]{2})\1")
+# Traditional aspect particle 著 (e.g. 坐著/拍著) that OpenCC t2s leaves untouched; allow legit 著名/著作/显著/etc.
+TRAD_ZHU = re.compile(r"(?<![显名原土执编])著(?![名作述录称])")
 VALID_ABAB = {
+    "好的好的",
+    "可以可以",
+    "收到收到",
+    "懂了懂了",
+    "辛苦辛苦",
+    "加油加油",
+    "算了算了",
+    "行吧行吧",
+    "走吧走吧",
+    "来吧来吧",
+    "吃吧吃吧",
+    "谢谢谢谢",
     "考虑考虑",
     "商量商量",
     "研究研究",
@@ -125,8 +150,13 @@ def clean_chat_text(s):
 def has_asr_stutter(s):
     if ASR_FILLER.search(s):
         return True
+    if TRAD_ZHU.search(s):
+        return True
     if ASR_STUTTER_1.search(s):
         return True
+    for m in ASR_STUTTER_3.finditer(s):
+        if m.group(0) not in VALID_AAA:
+            return True
     for m in ASR_STUTTER_2.finditer(s):
         if m.group(0) not in VALID_ABAB:
             return True
@@ -607,7 +637,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     pools, arts = texts(src, dev)
     skip = set()
-    for round_no in range(1, 10):
+    for round_no in range(1, 20):
         build(pools, arts, out, dev, skip)
         if not exclude:
             break
