@@ -42,8 +42,9 @@ BuildRequires:  cmake
 BuildRequires:  ninja-build
 BuildRequires:  pkgconf-pkg-config
 BuildRequires:  fcitx5-devel
-# The tray's pixmaps (PNG)
+# The tray's pixmaps (PNG) and standalone daemon's sd-event/sd-bus loop (#789)
 BuildRequires:  pkgconfig(libpng)
+BuildRequires:  systemd-devel
 BuildRequires:  gtest-devel
 BuildRequires:  python3
 BuildRequires:  git-core

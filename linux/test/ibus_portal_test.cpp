@@ -1,0 +1,92 @@
+// Unit tests for SebType's Apache-2.0 IBus Portal protocol helpers. Apache-2.0, SebType.
+#include "ibus_portal.h"
+
+#include <gtest/gtest.h>
+
+namespace sebtype::daemon {
+namespace {
+
+TEST(IbusPortalTest, KeyModifierAndReleaseTranslation) {
+  const Key press = ibus::keyFromIbus(0x20, ibus::kSuperMask);
+  EXPECT_EQ(press.sym, 0x20u);
+  EXPECT_EQ(press.mods, mod::Super);
+  EXPECT_FALSE(press.release);
+
+  // X11/Qt Mod4Mask also maps to mod::Super.
+  const Key mod4Press = ibus::keyFromIbus(0x20, ibus::kMod4Mask);
+  EXPECT_EQ(mod4Press.mods, mod::Super);
+
+  const Key chord = ibus::keyFromIbus('f', ibus::kShiftMask | ibus::kLockMask | ibus::kControlMask |
+                                               ibus::kMod1Mask | ibus::kButtonMask | ibus::kReleaseMask);
+  EXPECT_EQ(chord.sym, static_cast<uint32_t>('f'));
+  EXPECT_EQ(chord.mods, mod::Shift | mod::Lock | mod::Ctrl | mod::Alt | mod::NoTap);
+  EXPECT_TRUE(chord.release);
+}
+
+TEST(IbusPortalTest, ContentTypePasswordAndIncognitoPolicies) {
+  // Normal text field
+  EXPECT_EQ(ibus::contentPolicyFromIbus(0, 0), (ibus::ContentPolicy{false, Field::Text, true}));
+  // URL (5), Email (6), Uppercase words (1<<5), Uppercase sentences (1<<6) must NOT bypass IME or disable learning.
+  EXPECT_EQ(ibus::contentPolicyFromIbus(5, 0), (ibus::ContentPolicy{false, Field::Text, true}));
+  EXPECT_EQ(ibus::contentPolicyFromIbus(6, 0), (ibus::ContentPolicy{false, Field::Text, true}));
+  EXPECT_EQ(ibus::contentPolicyFromIbus(0, 1u << 5), (ibus::ContentPolicy{false, Field::Text, true}));
+  EXPECT_EQ(ibus::contentPolicyFromIbus(0, 1u << 6), (ibus::ContentPolicy{false, Field::Text, true}));
+
+  // Password (8), PIN (9), and HIDDEN_TEXT (1<<12) bypass IME completely.
+  EXPECT_EQ(ibus::contentPolicyFromIbus(ibus::kPurposePassword, 0), (ibus::ContentPolicy{true, Field::Password, false}));
+  EXPECT_EQ(ibus::contentPolicyFromIbus(ibus::kPurposePin, 0), (ibus::ContentPolicy{true, Field::Password, false}));
+  EXPECT_EQ(ibus::contentPolicyFromIbus(0, ibus::kHintHiddenText), (ibus::ContentPolicy{true, Field::Password, false}));
+
+  // PRIVATE (1<<11) keeps IME active while disabling learning.
+  EXPECT_EQ(ibus::contentPolicyFromIbus(0, ibus::kHintPrivate), (ibus::ContentPolicy{false, Field::Text, false}));
+  // Password takes precedence over PRIVATE.
+  EXPECT_EQ(ibus::contentPolicyFromIbus(ibus::kPurposePassword, ibus::kHintPrivate),
+            (ibus::ContentPolicy{true, Field::Password, false}));
+}
+
+TEST(IbusPortalTest, GenericClientNameClassification) {
+  EXPECT_TRUE(ibus::isGenericClientName(""));
+  EXPECT_TRUE(ibus::isGenericClientName("QIBusInputContext"));
+  EXPECT_TRUE(ibus::isGenericClientName("gtk-im"));
+  EXPECT_TRUE(ibus::isGenericClientName("gtk3-im"));
+  EXPECT_TRUE(ibus::isGenericClientName("gtk4-im"));
+  EXPECT_FALSE(ibus::isGenericClientName("wechat"));
+  EXPECT_FALSE(ibus::isGenericClientName("firefox"));
+  EXPECT_FALSE(ibus::isGenericClientName("onlyoffice"));
+}
+
+TEST(IbusPortalTest, Utf8HelpersAndPreeditConversion) {
+  const std::string mixed = "a你好😀b";  // 1 + 3 + 3 + 4 + 1 = 12 bytes, 5 code points
+  EXPECT_EQ(ibus::utf8CodePointCount(mixed), 5u);
+  EXPECT_EQ(ibus::utf8ByteOffsetForCodePoints(mixed, 0), 0u);
+  EXPECT_EQ(ibus::utf8ByteOffsetForCodePoints(mixed, 1), 1u);
+  EXPECT_EQ(ibus::utf8ByteOffsetForCodePoints(mixed, 3), 7u);
+  EXPECT_EQ(ibus::utf8ByteOffsetForCodePoints(mixed, 4), 11u);
+  EXPECT_EQ(ibus::utf8ByteOffsetForCodePoints(mixed, 5), 12u);
+  EXPECT_EQ(ibus::utf8ByteOffsetForCodePoints(mixed, 99), 12u);
+  EXPECT_EQ(ibus::utf8CodePointsInPrefix(mixed, 7), 3u);
+  EXPECT_EQ(ibus::utf8CodePointsInPrefix(mixed, 11), 4u);
+
+  Preedit p;
+  p.segments.push_back({"日本", /*underline=*/true, /*highlight=*/true});
+  p.segments.push_back({"ご", /*underline=*/true, /*highlight=*/false});
+  p.cursor = 6;  // byte offset after "日本" (2 code points)
+
+  const ibus::PreeditData data = ibus::buildPreeditData(p);
+  EXPECT_TRUE(data.visible);
+  EXPECT_EQ(data.text, "日本ご");
+  EXPECT_EQ(data.cursorPos, 2u);
+  ASSERT_EQ(data.attrs.size(), 4u);
+  EXPECT_EQ(data.attrs[0], (ibus::PreeditAttr{ibus::kAttrTypeUnderline, ibus::kAttrUnderlineSingle, 0, 2}));
+  EXPECT_EQ(data.attrs[1], (ibus::PreeditAttr{ibus::kAttrTypeForeground, 0xffffffu, 0, 2}));
+  EXPECT_EQ(data.attrs[2], (ibus::PreeditAttr{ibus::kAttrTypeBackground, 0xc2506au, 0, 2}));
+  EXPECT_EQ(data.attrs[3], (ibus::PreeditAttr{ibus::kAttrTypeUnderline, ibus::kAttrUnderlineSingle, 2, 3}));
+
+  const ibus::PreeditData empty = ibus::buildPreeditData(Preedit{});
+  EXPECT_FALSE(empty.visible);
+  EXPECT_TRUE(empty.text.empty());
+  EXPECT_EQ(empty.cursorPos, 0u);
+}
+
+}  // namespace
+}  // namespace sebtype::daemon

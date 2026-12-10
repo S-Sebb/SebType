@@ -47,6 +47,10 @@ include("${FCITX_INSTALL_CMAKECONFIG_DIR}/Fcitx5Utils/Fcitx5CompilerSettings.cma
 include(GNUInstallDirs)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(PNG REQUIRED IMPORTED_TARGET libpng)
+pkg_check_modules(SYSTEMD REQUIRED IMPORTED_TARGET libsystemd)
+
+file(STRINGS "${CMAKE_SOURCE_DIR}/../VERSION" SEBTYPE_VERSION_STR LIMIT_COUNT 1)
+string(STRIP "${SEBTYPE_VERSION_STR}" SEBTYPE_VERSION_STR)
 
 add_library(sebtype MODULE src/sebtype.cpp src/tray.cpp)
 set_target_properties(sebtype PROPERTIES PREFIX "" INSTALL_RPATH_USE_LINK_PATH OFF)
@@ -56,6 +60,36 @@ target_link_options(sebtype PRIVATE -Wl,--exclude-libs,ALL)
 target_link_libraries(sebtype sebtype-pinyin sebtype-wubi sebtype-chinese sebtype_zh_lm
   sebtype-japanese sebtype-japanese-model
   Fcitx5::Core Fcitx5::Module::DBus Fcitx5::Module::NotificationItem PkgConfig::PNG)
+
+# Standalone Apache-2.0 Linux daemon (/usr/bin/sebtype-im, Issue #789 Phase 3 PR 1).
+# Built alongside the Fcitx5 add-on so main stays unbroken until PR 4 cutover.
+add_library(sebtype-daemon-lib STATIC
+  src/daemon/app.cpp
+  src/daemon/control_service.cpp
+  src/daemon/tray_service.cpp
+  src/daemon/ibus_portal.cpp)
+target_include_directories(sebtype-daemon-lib PUBLIC src/daemon)
+target_link_libraries(sebtype-daemon-lib PUBLIC
+  sebtype-pinyin sebtype-wubi sebtype-chinese sebtype_zh_lm
+  sebtype-japanese sebtype-japanese-model
+  PkgConfig::SYSTEMD PkgConfig::PNG)
+
+add_executable(sebtype-im src/daemon/main.cpp)
+set_target_properties(sebtype-im PROPERTIES INSTALL_RPATH_USE_LINK_PATH OFF)
+target_compile_definitions(sebtype-im PRIVATE SEBTYPE_VERSION="${SEBTYPE_VERSION_STR}")
+target_link_libraries(sebtype-im PRIVATE sebtype-daemon-lib)
+
+if(SEBTYPE_TESTS)
+  find_package(GTest REQUIRED)
+  add_executable(dbus-tray-test test/dbus_tray_test.cpp)
+  target_compile_definitions(dbus-tray-test PRIVATE SEBTYPE_ICONS_DIR="${CMAKE_SOURCE_DIR}/../pc/icons")
+  target_link_libraries(dbus-tray-test PRIVATE sebtype-daemon-lib GTest::gtest_main)
+  add_test(NAME dbus-tray-test COMMAND dbus-tray-test)
+
+  add_executable(ibus-portal-test test/ibus_portal_test.cpp)
+  target_link_libraries(ibus-portal-test PRIVATE sebtype-daemon-lib GTest::gtest_main)
+  add_test(NAME ibus-portal-test COMMAND ibus-portal-test)
+endif()
 
 install(TARGETS sebtype DESTINATION "${CMAKE_INSTALL_LIBDIR}/fcitx5")
 install(FILES data/sebtype.conf DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/addon")
