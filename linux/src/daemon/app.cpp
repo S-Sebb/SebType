@@ -297,10 +297,9 @@ std::unique_ptr<Engine> SebTypeApp::makeEngine(Lang lang) {
 
     auto pinyin = makePinyin({locateAsset("zh.dict"), 0, 0, zhDir.string(), /*touch=*/false});
     if (model.empty()) return pinyin;
-    // Empty opencc and readings paths use PinyinEngine's built-in zh.dict conversion and readings tables.
+    // Empty readings path uses PinyinEngine's built-in zh.dict conversion and readings tables.
     ChineseModelPaths paths;
     paths.model = model;
-    paths.opencc = "";
     paths.threads = threads;
     paths.polling = false;
     paths.nextWords = false;
