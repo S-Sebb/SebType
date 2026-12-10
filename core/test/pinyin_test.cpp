@@ -3120,6 +3120,26 @@ TEST(PinyinLatticeTest, SingleCharBackoffDoesNotBeatRealMultiCharCompounds) {
     ASSERT_FALSE(dxrLearned.empty());
     EXPECT_EQ(dxrLearned[0].text, "蒜香大虾仁");
 
+    // Multi-word LM-head diversity on real zh.dict:
+    // - changanfuzhi must not fill all 4 head slots with identical 长安* tail clones.
+    // - yangzhiganlu keeps real 4-char dictionary word 杨枝甘露 at #1.
+    // - backward A* + tail-char diversity surfaces 图书馆新进很多书 inside the top-4 LM window.
+    auto cafz = realLat.decode("changanfuzhi", nullptr, 6, false);
+    ASSERT_GE(cafz.size(), 4u);
+    int changanHead = 0;
+    for (size_t i = 0; i < 4; ++i)
+      if (cafz[i].text.starts_with("长安")) ++changanHead;
+    EXPECT_LT(changanHead, 4);
+
+    auto yzgl = realLat.decode("yangzhiganlu", nullptr, 6, false);
+    ASSERT_FALSE(yzgl.empty());
+    EXPECT_EQ(yzgl[0].text, "杨枝甘露");
+
+    auto tsg = realLat.decode("tushuguanxinjinhenduoshu", nullptr, 6, false);
+    ASSERT_GE(tsg.size(), 4u);
+    EXPECT_TRUE(std::any_of(tsg.begin(), tsg.begin() + 4,
+                            [](const DecodedCandidate &c) { return c.text == "图书馆新进很多书"; }));
+
     // Retired from variants:ue benchmark (100% deterministic dict alias): verify lue/nue -> lve/nve on real zh.dict.
     auto zl = realLat.decode("zhanlue", nullptr, 6, false);
     ASSERT_FALSE(zl.empty());
