@@ -69,6 +69,17 @@ def main():
         print(f"usage: {sys.argv[0]} <sebtype-im-binary> <repo-root>", file=sys.stderr)
         return 2
 
+    # Guard against hijacking a live desktop session bus: re-exec under a private dbus-run-session.
+    if os.environ.get("SEBTYPE_TEST_PRIVATE_BUS") != "1":
+        env = os.environ.copy()
+        env["SEBTYPE_TEST_PRIVATE_BUS"] = "1"
+        env.pop("DBUS_SESSION_BUS_ADDRESS", None)
+        os.execvpe(
+            "dbus-run-session",
+            ["dbus-run-session", "--", sys.executable, *sys.argv],
+            env,
+        )
+
     daemon_bin = os.path.abspath(sys.argv[1])
     repo_root = os.path.abspath(sys.argv[2])
     expected_version = (
@@ -384,6 +395,7 @@ def main():
         commits = []
         preedits = []
         lookups = []
+        require_surrounding = []
 
         def on_ibus_sig(conn, sender, path, iface, sig, params):
             vals = params.unpack()
@@ -394,6 +406,8 @@ def main():
             elif sig == "UpdateLookupTable":
                 cands = [c[2] for c in vals[0][7]]
                 lookups.append(cands)
+            elif sig == "RequireSurroundingText":
+                require_surrounding.append(True)
 
         sub_ibus = bus.signal_subscribe(
             "org.freedesktop.portal.IBus",
@@ -403,6 +417,29 @@ def main():
             None,
             Gio.DBusSignalFlags.NONE,
             on_ibus_sig,
+        )
+
+        # Second D-Bus connection acting as an unrelated/sandboxed client to verify unicast signals + ownership ACLs.
+        eavesdrop_conn = Gio.DBusConnection.new_for_address_sync(
+            addr,
+            Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+            | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+            None,
+            None,
+        )
+        leaked_signals = []
+
+        def on_leaked_sig(conn, sender, path, iface, sig, params):
+            leaked_signals.append((path, sig, params.unpack()))
+
+        sub_leak = eavesdrop_conn.signal_subscribe(
+            "org.freedesktop.portal.IBus",
+            "org.freedesktop.IBus.InputContext",
+            None,
+            ic_path,
+            None,
+            Gio.DBusSignalFlags.NONE,
+            on_leaked_sig,
         )
 
         def ic_call(method, sig=None, *args):
@@ -418,6 +455,7 @@ def main():
                 None,
             )
 
+        # Verify RequireSurroundingText emits on focused non-password context with SurroundingText capability
         ic_call(
             "SetCapabilities",
             "(u)",
@@ -428,6 +466,30 @@ def main():
             | IBUS_CAP_SURROUNDING,
         )
         ic_call("FocusIn")
+        wait_until(
+            ctx,
+            lambda: len(require_surrounding) == 1,
+            timeout=2.0,
+            desc="RequireSurroundingText on FocusIn",
+        )
+
+        # Verify RequireSurroundingText is NOT emitted on password fields, and IS emitted once leaving password mode
+        ic_call("FocusOut")
+        require_surrounding.clear()
+        ic_call("SetContentType", "(uu)", IBUS_PURPOSE_PASSWORD, 0)
+        ic_call("FocusIn")
+        pump(ctx, 0.1)
+        assert len(require_surrounding) == 0, (
+            f"RequireSurroundingText must not fire on password field: {require_surrounding}"
+        )
+        ic_call("SetContentType", "(uu)", 0, 0)
+        wait_until(
+            ctx,
+            lambda: len(require_surrounding) == 1,
+            timeout=2.0,
+            desc="RequireSurroundingText after leaving password",
+        )
+        print("PASS IBus RequireSurroundingText (normal vs password)")
 
         def send_keys(text_keys):
             for kv in text_keys:
@@ -440,6 +502,7 @@ def main():
         commits.clear()
         preedits.clear()
         lookups.clear()
+        leaked_signals.clear()
         send_keys([ord(c) for c in "nihao"] + [0x20])
         wait_until(
             ctx,
@@ -453,7 +516,90 @@ def main():
         assert any(len(cands) > 0 for cands in lookups), (
             f"expected lookup table signals, got {lookups}"
         )
-        print("PASS IBus Pinyin typing + preedit + lookup table + commit")
+        pump(ctx, 0.1)
+        assert not leaked_signals, (
+            f"other D-Bus connection received leaked IBus signals: {leaked_signals}"
+        )
+
+        # Verify ownership ACLs: foreign connection is denied Reset, Destroy, Properties.Set/Get on victim's IC
+        def assert_access_denied(fn, desc):
+            try:
+                fn()
+            except GLib.Error as e:
+                assert "AccessDenied" in e.message, (
+                    f"{desc}: expected AccessDenied, got {e.message!r}"
+                )
+                return
+            raise AssertionError(f"{desc}: expected AccessDenied error, call succeeded")
+
+        assert_access_denied(
+            lambda: eavesdrop_conn.call_sync(
+                "org.freedesktop.portal.IBus",
+                ic_path,
+                "org.freedesktop.IBus.InputContext",
+                "Reset",
+                None,
+                None,
+                Gio.DBusCallFlags.NONE,
+                5000,
+                None,
+            ),
+            "foreign Reset",
+        )
+        assert_access_denied(
+            lambda: eavesdrop_conn.call_sync(
+                "org.freedesktop.portal.IBus",
+                ic_path,
+                "org.freedesktop.IBus.Service",
+                "Destroy",
+                None,
+                None,
+                Gio.DBusCallFlags.NONE,
+                5000,
+                None,
+            ),
+            "foreign Destroy",
+        )
+        assert_access_denied(
+            lambda: eavesdrop_conn.call_sync(
+                "org.freedesktop.portal.IBus",
+                ic_path,
+                "org.freedesktop.DBus.Properties",
+                "Set",
+                GLib.Variant(
+                    "(ssv)",
+                    (
+                        "org.freedesktop.IBus.InputContext",
+                        "ContentType",
+                        GLib.Variant("(uu)", (8, 0)),
+                    ),
+                ),
+                None,
+                Gio.DBusCallFlags.NONE,
+                5000,
+                None,
+            ),
+            "foreign Properties.Set",
+        )
+        assert_access_denied(
+            lambda: eavesdrop_conn.call_sync(
+                "org.freedesktop.portal.IBus",
+                ic_path,
+                "org.freedesktop.DBus.Properties",
+                "Get",
+                GLib.Variant(
+                    "(ss)", ("org.freedesktop.IBus.InputContext", "ContentType")
+                ),
+                None,
+                Gio.DBusCallFlags.NONE,
+                5000,
+                None,
+            ),
+            "foreign Properties.Get",
+        )
+        eavesdrop_conn.signal_unsubscribe(sub_leak)
+        eavesdrop_conn.close_sync(None)
+        print("PASS IBus Pinyin typing + unicast signal isolation + ownership ACLs")
 
         # Wubi 86 hot-swap via sebtype.conf + ReloadConfig: "g " -> "一"
         conf_path = os.path.join(cfg_dir, "sebtype.conf")

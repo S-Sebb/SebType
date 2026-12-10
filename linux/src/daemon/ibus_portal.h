@@ -128,6 +128,10 @@ class IbusContext final : public FrontendSink {
   void hideClientPreedit();
   void hideLookupTable();
   void hideAuxiliaryText();
+  void maybeRequestSurroundingText();
+  sd_bus_message *newContextSignal(const char *member) const;
+  void emitSimpleSignal(const char *member) const;
+  int checkOwner(sd_bus_message *m, sd_bus_error *retError) const;
 
   static const sd_bus_vtable kIcVtable[];
   static const sd_bus_vtable kServiceVtable[];
@@ -171,6 +175,7 @@ class IbusContext final : public FrontendSink {
   uint32_t surroundingCursor_ = 0;
   uint32_t surroundingAnchor_ = 0;
   bool hasSurrounding_ = false;
+  bool surroundingRequested_ = false;
 
   int32_t cursorX_ = 0, cursorY_ = 0, cursorW_ = 0, cursorH_ = 0;
   bool hasCursor_ = false;

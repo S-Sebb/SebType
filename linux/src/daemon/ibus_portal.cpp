@@ -287,6 +287,7 @@ const sd_bus_vtable IbusContext::kIcVtable[] = {
     SD_BUS_SIGNAL("UpdateLookupTable", "vb", 0),
     SD_BUS_SIGNAL("ShowLookupTable", "", 0),
     SD_BUS_SIGNAL("HideLookupTable", "", 0),
+    SD_BUS_SIGNAL("RequireSurroundingText", "", 0),
     SD_BUS_SIGNAL("DeleteSurroundingText", "iu", 0),
     SD_BUS_SIGNAL("ForwardKeyEvent", "uuu", 0),
     SD_BUS_SIGNAL("Enabled", "", 0),
@@ -354,9 +355,11 @@ void IbusContext::onFocusIn() {
   app->focusApp(appId_);
   app->core().setField(policy_.field, policy_.learning);
   app->updateStatus();
+  maybeRequestSurroundingText();
 }
 
 void IbusContext::onFocusOut() {
+  surroundingRequested_ = false;
   auto *app = portal_->app();
   const bool inPanel = wantsPreeditInPanel(app->core().language(), app->core().settings().pinyinRow);
   if (!inPanel && clientCommitPreedit_) {
@@ -390,6 +393,7 @@ void IbusContext::onContentType(uint32_t purpose, uint32_t hints) {
   purpose_ = purpose;
   hints_ = hints;
   policy_ = ibus::contentPolicyFromIbus(purpose, hints);
+  if (policy_.bypassIme) surroundingRequested_ = false;
   if (portal_->focusedContext() == this) {
     auto *app = portal_->app();
     app->core().setField(policy_.field, policy_.learning);
@@ -398,8 +402,51 @@ void IbusContext::onContentType(uint32_t purpose, uint32_t hints) {
       hideClientPreedit();
       hideLookupTable();
       hideAuxiliaryText();
+    } else {
+      maybeRequestSurroundingText();
     }
   }
+}
+
+void IbusContext::maybeRequestSurroundingText() {
+  if (portal_->focusedContext() != this || policy_.bypassIme ||
+      (capabilities_ & ibus::kCapSurroundingText) == 0) {
+    surroundingRequested_ = false;
+    return;
+  }
+  if (!surroundingRequested_) {
+    surroundingRequested_ = true;
+    emitSimpleSignal("RequireSurroundingText");
+  }
+}
+
+sd_bus_message *IbusContext::newContextSignal(const char *member) const {
+  if (!bus_ || sender_.empty()) return nullptr;
+  sd_bus_message *sig = nullptr;
+  if (sd_bus_message_new_signal(bus_, &sig, objectPath_.c_str(), IbusPortal::kIcInterface, member) < 0) {
+    return nullptr;
+  }
+  if (sd_bus_message_set_destination(sig, sender_.c_str()) < 0) {
+    sd_bus_message_unref(sig);
+    return nullptr;
+  }
+  return sig;
+}
+
+void IbusContext::emitSimpleSignal(const char *member) const {
+  sd_bus_message *sig = newContextSignal(member);
+  if (!sig) return;
+  sd_bus_send(bus_, sig, nullptr);
+  sd_bus_message_unref(sig);
+}
+
+int IbusContext::checkOwner(sd_bus_message *m, sd_bus_error *retError) const {
+  const char *caller = m ? sd_bus_message_get_sender(m) : nullptr;
+  if (!caller || sender_.empty() || sender_ != caller) {
+    return sd_bus_error_setf(retError, SD_BUS_ERROR_ACCESS_DENIED,
+                             "InputContext %s belongs to another D-Bus connection", objectPath_.c_str());
+  }
+  return 0;
 }
 
 void IbusContext::applyUpdate(const PanelUpdate &u) {
@@ -449,9 +496,8 @@ void IbusContext::applyUpdate(const PanelUpdate &u) {
 }
 
 void IbusContext::emitCommitText(const std::string &text) {
-  if (!bus_) return;
-  sd_bus_message *sig = nullptr;
-  if (sd_bus_message_new_signal(bus_, &sig, objectPath_.c_str(), IbusPortal::kIcInterface, "CommitText") < 0) return;
+  sd_bus_message *sig = newContextSignal("CommitText");
+  if (!sig) return;
   if (appendIbusTextVariant(sig, text) >= 0) {
     sd_bus_send(bus_, sig, nullptr);
   }
@@ -459,9 +505,12 @@ void IbusContext::emitCommitText(const std::string &text) {
 }
 
 void IbusContext::emitDeleteSurroundingText(int32_t offset, uint32_t nchars) {
-  if (!bus_) return;
-  sd_bus_emit_signal(bus_, objectPath_.c_str(), IbusPortal::kIcInterface, "DeleteSurroundingText", "iu", offset,
-                     nchars);
+  sd_bus_message *sig = newContextSignal("DeleteSurroundingText");
+  if (!sig) return;
+  if (sd_bus_message_append(sig, "iu", offset, nchars) >= 0) {
+    sd_bus_send(bus_, sig, nullptr);
+  }
+  sd_bus_message_unref(sig);
 }
 
 void IbusContext::emitPreedit(const ibus::PreeditData &data) {
@@ -470,9 +519,9 @@ void IbusContext::emitPreedit(const ibus::PreeditData &data) {
   lastPreedit_ = data;
   preeditVisible_ = data.visible;
 
-  sd_bus_message *sig = nullptr;
   const char *sigName = clientCommitPreedit_ ? "UpdatePreeditTextWithMode" : "UpdatePreeditText";
-  if (sd_bus_message_new_signal(bus_, &sig, objectPath_.c_str(), IbusPortal::kIcInterface, sigName) < 0) return;
+  sd_bus_message *sig = newContextSignal(sigName);
+  if (!sig) return;
   int r = appendIbusTextVariant(sig, data.text, data.attrs);
   const int vis = data.visible ? 1 : 0;
   if (r >= 0) {
@@ -486,9 +535,9 @@ void IbusContext::emitPreedit(const ibus::PreeditData &data) {
   sd_bus_message_unref(sig);
 
   if (data.visible && !wasVisible) {
-    sd_bus_emit_signal(bus_, objectPath_.c_str(), IbusPortal::kIcInterface, "ShowPreeditText", "");
+    emitSimpleSignal("ShowPreeditText");
   } else if (!data.visible && wasVisible) {
-    sd_bus_emit_signal(bus_, objectPath_.c_str(), IbusPortal::kIcInterface, "HidePreeditText", "");
+    emitSimpleSignal("HidePreeditText");
   }
 }
 
@@ -502,10 +551,8 @@ void IbusContext::emitLookupTable(const Page &page) {
   const bool wasVisible = lookupVisible_;
   lookupVisible_ = true;
 
-  sd_bus_message *sig = nullptr;
-  if (sd_bus_message_new_signal(bus_, &sig, objectPath_.c_str(), IbusPortal::kIcInterface, "UpdateLookupTable") < 0) {
-    return;
-  }
+  sd_bus_message *sig = newContextSignal("UpdateLookupTable");
+  if (!sig) return;
   const uint32_t pageSize = static_cast<uint32_t>(std::max(1, portal_->app()->core().settings().pageSize));
   int r = appendIbusLookupTableVariant(sig, page, pageSize);
   const int vis = 1;
@@ -514,14 +561,14 @@ void IbusContext::emitLookupTable(const Page &page) {
   sd_bus_message_unref(sig);
 
   if (!wasVisible) {
-    sd_bus_emit_signal(bus_, objectPath_.c_str(), IbusPortal::kIcInterface, "ShowLookupTable", "");
+    emitSimpleSignal("ShowLookupTable");
   }
 }
 
 void IbusContext::hideLookupTable() {
   if (!lookupVisible_ || !bus_) return;
   lookupVisible_ = false;
-  sd_bus_emit_signal(bus_, objectPath_.c_str(), IbusPortal::kIcInterface, "HideLookupTable", "");
+  emitSimpleSignal("HideLookupTable");
 }
 
 void IbusContext::emitAuxiliaryText(const std::string &text) {
@@ -530,10 +577,8 @@ void IbusContext::emitAuxiliaryText(const std::string &text) {
   lastAux_ = text;
   auxVisible_ = true;
 
-  sd_bus_message *sig = nullptr;
-  if (sd_bus_message_new_signal(bus_, &sig, objectPath_.c_str(), IbusPortal::kIcInterface, "UpdateAuxiliaryText") < 0) {
-    return;
-  }
+  sd_bus_message *sig = newContextSignal("UpdateAuxiliaryText");
+  if (!sig) return;
   int r = appendIbusTextVariant(sig, text);
   const int vis = 1;
   if (r >= 0) r = sd_bus_message_append_basic(sig, 'b', &vis);
@@ -541,7 +586,7 @@ void IbusContext::emitAuxiliaryText(const std::string &text) {
   sd_bus_message_unref(sig);
 
   if (!wasVisible) {
-    sd_bus_emit_signal(bus_, objectPath_.c_str(), IbusPortal::kIcInterface, "ShowAuxiliaryText", "");
+    emitSimpleSignal("ShowAuxiliaryText");
   }
 }
 
@@ -549,11 +594,12 @@ void IbusContext::hideAuxiliaryText() {
   if (!auxVisible_ || !bus_) return;
   auxVisible_ = false;
   lastAux_.clear();
-  sd_bus_emit_signal(bus_, objectPath_.c_str(), IbusPortal::kIcInterface, "HideAuxiliaryText", "");
+  emitSimpleSignal("HideAuxiliaryText");
 }
 
-int IbusContext::onProcessKeyEvent(sd_bus_message *m, void *userdata, sd_bus_error *) {
+int IbusContext::onProcessKeyEvent(sd_bus_message *m, void *userdata, sd_bus_error *retError) {
   auto *self = static_cast<IbusContext *>(userdata);
+  if (int r = self->checkOwner(m, retError); r < 0) return r;
   uint32_t keyval = 0, keycode = 0, state = 0;
   int r = sd_bus_message_read(m, "uuu", &keyval, &keycode, &state);
   if (r < 0) return r;
@@ -584,26 +630,30 @@ int IbusContext::onProcessKeyEvent(sd_bus_message *m, void *userdata, sd_bus_err
   return sd_bus_reply_method_return(m, "b", taken);
 }
 
-int IbusContext::onFocusInCall(sd_bus_message *m, void *userdata, sd_bus_error *) {
+int IbusContext::onFocusInCall(sd_bus_message *m, void *userdata, sd_bus_error *retError) {
   auto *self = static_cast<IbusContext *>(userdata);
+  if (int r = self->checkOwner(m, retError); r < 0) return r;
   self->portal_->focusContext(self);
   return sd_bus_reply_method_return(m, "");
 }
 
-int IbusContext::onFocusOutCall(sd_bus_message *m, void *userdata, sd_bus_error *) {
+int IbusContext::onFocusOutCall(sd_bus_message *m, void *userdata, sd_bus_error *retError) {
   auto *self = static_cast<IbusContext *>(userdata);
+  if (int r = self->checkOwner(m, retError); r < 0) return r;
   self->portal_->unfocusContext(self);
   return sd_bus_reply_method_return(m, "");
 }
 
-int IbusContext::onResetCall(sd_bus_message *m, void *userdata, sd_bus_error *) {
+int IbusContext::onResetCall(sd_bus_message *m, void *userdata, sd_bus_error *retError) {
   auto *self = static_cast<IbusContext *>(userdata);
+  if (int r = self->checkOwner(m, retError); r < 0) return r;
   self->onReset();
   return sd_bus_reply_method_return(m, "");
 }
 
-int IbusContext::onSetCursorLocation(sd_bus_message *m, void *userdata, sd_bus_error *) {
+int IbusContext::onSetCursorLocation(sd_bus_message *m, void *userdata, sd_bus_error *retError) {
   auto *self = static_cast<IbusContext *>(userdata);
+  if (int r = self->checkOwner(m, retError); r < 0) return r;
   int32_t x = 0, y = 0, w = 0, h = 0;
   int r = sd_bus_message_read(m, "iiii", &x, &y, &w, &h);
   if (r < 0) return r;
@@ -615,8 +665,9 @@ int IbusContext::onSetCursorLocation(sd_bus_message *m, void *userdata, sd_bus_e
   return sd_bus_reply_method_return(m, "");
 }
 
-int IbusContext::onSetCursorLocationRelative(sd_bus_message *m, void *userdata, sd_bus_error *) {
+int IbusContext::onSetCursorLocationRelative(sd_bus_message *m, void *userdata, sd_bus_error *retError) {
   auto *self = static_cast<IbusContext *>(userdata);
+  if (int r = self->checkOwner(m, retError); r < 0) return r;
   int32_t x = 0, y = 0, w = 0, h = 0;
   int r = sd_bus_message_read(m, "iiii", &x, &y, &w, &h);
   if (r < 0) return r;
@@ -628,17 +679,20 @@ int IbusContext::onSetCursorLocationRelative(sd_bus_message *m, void *userdata, 
   return sd_bus_reply_method_return(m, "");
 }
 
-int IbusContext::onSetCapabilities(sd_bus_message *m, void *userdata, sd_bus_error *) {
+int IbusContext::onSetCapabilities(sd_bus_message *m, void *userdata, sd_bus_error *retError) {
   auto *self = static_cast<IbusContext *>(userdata);
+  if (int r = self->checkOwner(m, retError); r < 0) return r;
   uint32_t caps = 0;
   int r = sd_bus_message_read(m, "u", &caps);
   if (r < 0) return r;
   self->capabilities_ = caps;
+  self->maybeRequestSurroundingText();
   return sd_bus_reply_method_return(m, "");
 }
 
-int IbusContext::onSetContentType(sd_bus_message *m, void *userdata, sd_bus_error *) {
+int IbusContext::onSetContentType(sd_bus_message *m, void *userdata, sd_bus_error *retError) {
   auto *self = static_cast<IbusContext *>(userdata);
+  if (int r = self->checkOwner(m, retError); r < 0) return r;
   uint32_t purpose = 0, hints = 0;
   int r = sd_bus_message_read(m, "uu", &purpose, &hints);
   if (r < 0) return r;
@@ -646,8 +700,9 @@ int IbusContext::onSetContentType(sd_bus_message *m, void *userdata, sd_bus_erro
   return sd_bus_reply_method_return(m, "");
 }
 
-int IbusContext::onSetSurroundingText(sd_bus_message *m, void *userdata, sd_bus_error *) {
+int IbusContext::onSetSurroundingText(sd_bus_message *m, void *userdata, sd_bus_error *retError) {
   auto *self = static_cast<IbusContext *>(userdata);
+  if (int r = self->checkOwner(m, retError); r < 0) return r;
   std::string text;
   const bool parsed = readIbusTextVariant(m, text);
   uint32_t cursorPos = 0, anchorPos = 0;
@@ -662,7 +717,9 @@ int IbusContext::onSetSurroundingText(sd_bus_message *m, void *userdata, sd_bus_
   return sd_bus_reply_method_return(m, "");
 }
 
-int IbusContext::onPropertyActivate(sd_bus_message *m, void *, sd_bus_error *) {
+int IbusContext::onPropertyActivate(sd_bus_message *m, void *userdata, sd_bus_error *retError) {
+  auto *self = static_cast<IbusContext *>(userdata);
+  if (int r = self->checkOwner(m, retError); r < 0) return r;
   const char *name = nullptr;
   uint32_t state = 0;
   int r = sd_bus_message_read(m, "su", &name, &state);
@@ -670,15 +727,18 @@ int IbusContext::onPropertyActivate(sd_bus_message *m, void *, sd_bus_error *) {
   return sd_bus_reply_method_return(m, "");
 }
 
-int IbusContext::onSetEngine(sd_bus_message *m, void *, sd_bus_error *) {
+int IbusContext::onSetEngine(sd_bus_message *m, void *userdata, sd_bus_error *retError) {
+  auto *self = static_cast<IbusContext *>(userdata);
+  if (int r = self->checkOwner(m, retError); r < 0) return r;
   const char *name = nullptr;
   int r = sd_bus_message_read(m, "s", &name);
   if (r < 0) return r;
   return sd_bus_reply_method_return(m, "");
 }
 
-int IbusContext::onDestroy(sd_bus_message *m, void *userdata, sd_bus_error *) {
+int IbusContext::onDestroy(sd_bus_message *m, void *userdata, sd_bus_error *retError) {
   auto *self = static_cast<IbusContext *>(userdata);
+  if (int r = self->checkOwner(m, retError); r < 0) return r;
   const uint64_t id = self->id_;
   auto *portal = self->portal_;
   int r = sd_bus_reply_method_return(m, "");
@@ -686,15 +746,17 @@ int IbusContext::onDestroy(sd_bus_message *m, void *userdata, sd_bus_error *) {
   return r;
 }
 
-int IbusContext::getContentTypeProp(sd_bus *, const char *, const char *, const char *, sd_bus_message *reply, void *u,
-                                    sd_bus_error *) {
+int IbusContext::getContentTypeProp(sd_bus *b, const char *, const char *, const char *, sd_bus_message *reply, void *u,
+                                    sd_bus_error *err) {
   auto *self = static_cast<IbusContext *>(u);
+  if (int r = self->checkOwner(sd_bus_get_current_message(b), err); r < 0) return r;
   return sd_bus_message_append(reply, "(uu)", self->purpose_, self->hints_);
 }
 
-int IbusContext::setContentTypeProp(sd_bus *, const char *, const char *, const char *, sd_bus_message *val, void *u,
-                                    sd_bus_error *) {
+int IbusContext::setContentTypeProp(sd_bus *b, const char *, const char *, const char *, sd_bus_message *val, void *u,
+                                    sd_bus_error *err) {
   auto *self = static_cast<IbusContext *>(u);
+  if (int r = self->checkOwner(sd_bus_get_current_message(b), err); r < 0) return r;
   uint32_t purpose = 0, hints = 0;
   int r = sd_bus_message_read(val, "(uu)", &purpose, &hints);
   if (r < 0) return r;
@@ -702,20 +764,22 @@ int IbusContext::setContentTypeProp(sd_bus *, const char *, const char *, const 
   return 0;
 }
 
-int IbusContext::getClientCommitPreeditProp(sd_bus *, const char *, const char *, const char *, sd_bus_message *reply,
-                                            void *u, sd_bus_error *) {
+int IbusContext::getClientCommitPreeditProp(sd_bus *b, const char *, const char *, const char *, sd_bus_message *reply,
+                                            void *u, sd_bus_error *err) {
   auto *self = static_cast<IbusContext *>(u);
-  const int b = self->clientCommitPreedit_ ? 1 : 0;
-  return sd_bus_message_append(reply, "(b)", b);
+  if (int r = self->checkOwner(sd_bus_get_current_message(b), err); r < 0) return r;
+  const int bval = self->clientCommitPreedit_ ? 1 : 0;
+  return sd_bus_message_append(reply, "(b)", bval);
 }
 
-int IbusContext::setClientCommitPreeditProp(sd_bus *, const char *, const char *, const char *, sd_bus_message *val,
-                                            void *u, sd_bus_error *) {
+int IbusContext::setClientCommitPreeditProp(sd_bus *b, const char *, const char *, const char *, sd_bus_message *val,
+                                            void *u, sd_bus_error *err) {
   auto *self = static_cast<IbusContext *>(u);
-  int b = 0;
-  int r = sd_bus_message_read(val, "(b)", &b);
+  if (int r = self->checkOwner(sd_bus_get_current_message(b), err); r < 0) return r;
+  int bval = 0;
+  int r = sd_bus_message_read(val, "(b)", &bval);
   if (r < 0) return r;
-  self->clientCommitPreedit_ = (b != 0);
+  self->clientCommitPreedit_ = (bval != 0);
   return 0;
 }
 

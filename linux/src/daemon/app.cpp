@@ -194,6 +194,9 @@ void SebTypeApp::maybeMigrateLegacy() {
   char *const argv[] = {const_cast<char *>(exe.c_str()), argFlag, nullptr};
   const pid_t pid = ::fork();
   if (pid == 0) {
+    sigset_t empty;
+    sigemptyset(&empty);
+    ::sigprocmask(SIG_SETMASK, &empty, nullptr);
     const int devnull = ::open("/dev/null", O_RDWR);
     if (devnull >= 0) {
       ::dup2(devnull, STDIN_FILENO);
