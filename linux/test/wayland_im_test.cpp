@@ -3,6 +3,8 @@
 #include "wayland_im.h"
 
 #include <gtest/gtest.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include <filesystem>
@@ -381,6 +383,183 @@ TEST(WaylandImTest, PerAppLanguageMemoryViaActiveAppId) {
   // Switching back to Firefox restores Chinese.
   session.setActiveAppId("org.mozilla.firefox");
   EXPECT_EQ(app.core().language(), Lang::Chinese);
+}
+
+TEST(WaylandImTest, PreeditEmitsWhenCursorOrStylingChangesWithIdenticalText) {
+  ScopedTempDir tmp;
+  SebTypeApp app(nullptr, testAppOpts(tmp.path()));
+  MockWaylandSink sink;
+  WaylandImSession session(&app, &sink);
+
+  session.onActivate();
+  session.onCommitState(5);
+
+  PanelUpdate u1;
+  u1.preeditInPanel = false;
+  u1.preedit.segments = {{"日本", true, true}, {"ご", true, false}};
+  u1.preedit.cursor = 6;
+  u1.unfinished = "日本ご";
+  session.applyUpdate(u1);
+  ASSERT_EQ(sink.preedits.size(), 1u);
+
+  // Exact duplicate must be suppressed.
+  session.applyUpdate(u1);
+  EXPECT_EQ(sink.preedits.size(), 1u);
+
+  // Moving only the cursor with identical text MUST emit a new preedit update.
+  PanelUpdate u2 = u1;
+  u2.preedit.cursor = 9;
+  session.applyUpdate(u2);
+  ASSERT_EQ(sink.preedits.size(), 2u);
+  EXPECT_EQ(sink.preedits[1].cursor, 9);
+
+  // Shifting highlight from segment 0 to segment 1 with identical text & cursor MUST emit a new preedit update.
+  PanelUpdate u3 = u2;
+  u3.preedit.segments = {{"日本", true, false}, {"ご", true, true}};
+  session.applyUpdate(u3);
+  ASSERT_EQ(sink.preedits.size(), 3u);
+  ASSERT_EQ(sink.preedits[2].styles.size(), 3u);
+  EXPECT_EQ(sink.preedits[2].styles[2], (wayland::PreeditStyleSpan{6, 3, wayland::kPreeditStyleHighlight}));
+}
+
+TEST(WaylandImTest, DeactivateCommitsPendingPanelPreedit) {
+  ScopedTempDir tmp;
+  SebTypeApp app(nullptr, testAppOpts(tmp.path()));
+  MockWaylandSink sink;
+  WaylandImSession session(&app, &sink);
+
+  session.onActivate();
+  session.onCommitState(9);
+  app.selectLanguage(Lang::Chinese);
+
+  // Type "ni" in Chinese with PinyinRow=true (preeditInPanel=true).
+  constexpr uint32_t kKeyN = 49;
+  constexpr uint32_t kKeyI = 23;
+  session.onKey(10, kKeyN, XKB_KEY_n, 0, wayland::kKeyStatePressed, true);
+  session.onKey(20, kKeyN, XKB_KEY_n, 0, wayland::kKeyStateReleased, true);
+  session.onKey(30, kKeyI, XKB_KEY_i, 0, wayland::kKeyStatePressed, true);
+  session.onKey(40, kKeyI, XKB_KEY_i, 0, wayland::kKeyStateReleased, true);
+  EXPECT_FALSE(app.core().preedit().empty());
+  EXPECT_TRUE(sink.commits.empty());
+
+  // Deactivating must commit the unfinished pinyin instead of discarding it.
+  session.onDeactivate();
+  ASSERT_EQ(sink.commits.size(), 1u);
+  EXPECT_EQ(sink.commits[0].first, 9u);
+  EXPECT_EQ(sink.commits[0].second, "ni");
+}
+
+TEST(WaylandImTest, WindowFocusTrackerPrioritizesNewlyActivatedWindowAndRemovesObserverWindows) {
+  constexpr uint32_t kActive = 1u;
+  wayland::WindowFocusTracker tracker;
+
+  tracker.addWindow(1, /*fromObserver=*/false);
+  tracker.setAppId(1, "org.mozilla.firefox.desktop");
+  tracker.addWindow(2, /*fromObserver=*/true);
+  tracker.setAppId(2, "org.kde.konsole.desktop");
+
+  EXPECT_TRUE(tracker.setState(1, kActive, kActive));
+  EXPECT_EQ(tracker.activeAppId(), "org.mozilla.firefox");
+
+  // Window 2 becomes ACTIVE *before* window 1 loses ACTIVE -> must switch immediately to konsole!
+  EXPECT_TRUE(tracker.setState(2, kActive, kActive));
+  EXPECT_EQ(tracker.activeAppId(), "org.kde.konsole");
+
+  // Window 1 later drops ACTIVE -> konsole stays active.
+  EXPECT_FALSE(tracker.setState(1, 0, kActive));
+  EXPECT_EQ(tracker.activeAppId(), "org.kde.konsole");
+
+  // Removing observer windows removes window 2 cleanly while keeping window 1.
+  tracker.removeObserverWindows();
+  EXPECT_EQ(tracker.size(), 1u);
+}
+
+TEST(WaylandImTest, DisplaySourceRepeatedPrepareAcrossNonWaylandWakeupsDoesNotDeadlock) {
+  int fds[2] = {-1, -1};
+  ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, fds), 0);
+
+  wl_display *display = wl_display_connect_to_fd(fds[0]);
+  ASSERT_NE(display, nullptr);
+
+  sd_event *event = nullptr;
+  ASSERT_GE(sd_event_new(&event), 0);
+
+  struct State {
+    sd_event *event = nullptr;
+    int peerFd = -1;
+    int ticks = 0;
+    bool disconnected = false;
+    sd_event_source *timer = nullptr;
+  } st{event, fds[1], 0, false, nullptr};
+
+  WaylandDisplaySource source;
+  ASSERT_TRUE(source.attach(event, display, [&] {
+    st.disconnected = true;
+    sd_event_exit(event, 0);
+  }));
+
+  auto armTimer = [&](uint64_t delayUs) {
+    uint64_t now = 0;
+    sd_event_now(event, CLOCK_MONOTONIC, &now);
+    if (!st.timer) {
+      sd_event_add_time(
+          event, &st.timer, CLOCK_MONOTONIC, now + delayUs, 1000,
+          [](sd_event_source *src, uint64_t, void *userdata) -> int {
+            auto *s = static_cast<State *>(userdata);
+            ++s->ticks;
+            if (s->ticks < 6) {
+              uint64_t t = 0;
+              sd_event_now(s->event, CLOCK_MONOTONIC, &t);
+              sd_event_source_set_time(src, t + 2000);
+              sd_event_source_set_enabled(src, SD_EVENT_ONESHOT);
+              return 0;
+            }
+            if (s->ticks == 6) {
+              // After 6 interleaved non-Wayland wakeups (each triggering onPrepare), send a valid
+              // wl_display::delete_id event (object=1, opcode=1, size=12, id=99) so onIo calls
+              // wl_display_read_events(). With the double-prepare bug, this deadlocks forever.
+              const uint32_t msg[3] = {1u, (12u << 16) | 1u, 99u};
+              const ssize_t w = ::write(s->peerFd, msg, sizeof(msg));
+              (void)w;
+              uint64_t t = 0;
+              sd_event_now(s->event, CLOCK_MONOTONIC, &t);
+              sd_event_source_set_time(src, t + 5000);
+              sd_event_source_set_enabled(src, SD_EVENT_ONESHOT);
+              return 0;
+            }
+            // Finally close the peer socket and verify disconnect callback fires cleanly.
+            ::close(s->peerFd);
+            s->peerFd = -1;
+            return 0;
+          },
+          &st);
+    }
+  };
+  armTimer(2000);
+
+  // Safety timeout: if wl_display_read_events were ever to deadlock, fail cleanly instead of hanging.
+  sd_event_source *watchdog = nullptr;
+  uint64_t now = 0;
+  sd_event_now(event, CLOCK_MONOTONIC, &now);
+  sd_event_add_time(
+      event, &watchdog, CLOCK_MONOTONIC, now + 2000000, 1000,
+      [](sd_event_source *, uint64_t, void *userdata) -> int {
+        sd_event_exit(static_cast<sd_event *>(userdata), 1);
+        return 0;
+      },
+      event);
+
+  const int rc = sd_event_loop(event);
+  EXPECT_EQ(rc, 0);
+  EXPECT_GE(st.ticks, 6);
+  EXPECT_TRUE(st.disconnected);
+
+  source.detach();
+  if (st.timer) sd_event_source_unref(st.timer);
+  if (watchdog) sd_event_source_unref(watchdog);
+  if (st.peerFd >= 0) ::close(st.peerFd);
+  wl_display_disconnect(display);
+  sd_event_unref(event);
 }
 
 }  // namespace

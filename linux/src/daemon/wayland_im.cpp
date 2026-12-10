@@ -94,7 +94,226 @@ std::string normalizeAppId(std::string_view appId, std::string_view resourceName
   return std::string(chosen);
 }
 
+// --- WindowFocusTracker ---
+
+WindowFocusTracker::Entry *WindowFocusTracker::find(uint64_t id) {
+  for (auto &w : windows_) {
+    if (w.id == id) return &w;
+  }
+  return nullptr;
+}
+
+void WindowFocusTracker::addWindow(uint64_t id, bool fromObserver) {
+  if (find(id)) return;
+  windows_.push_back(Entry{id, fromObserver, {}, {}, 0});
+}
+
+void WindowFocusTracker::removeWindow(uint64_t id) {
+  const auto it = std::ranges::find_if(windows_, [id](const Entry &e) { return e.id == id; });
+  if (it == windows_.end()) return;
+  windows_.erase(it);
+  if (activeId_ == id) {
+    activeId_ = 0;
+    recomputeFallback(lastActiveFlag_);
+  }
+}
+
+void WindowFocusTracker::removeObserverWindows() {
+  std::erase_if(windows_, [](const Entry &e) { return e.fromObserver; });
+  if (activeId_ != 0 && !find(activeId_)) {
+    activeId_ = 0;
+    recomputeFallback(lastActiveFlag_);
+  }
+}
+
+void WindowFocusTracker::setAppId(uint64_t id, std::string_view appId) {
+  Entry *e = find(id);
+  if (!e) return;
+  e->appId.assign(appId);
+  if (activeId_ == id) {
+    updateActiveAppIdFrom(e);
+  }
+}
+
+void WindowFocusTracker::setResourceName(uint64_t id, std::string_view resourceName) {
+  Entry *e = find(id);
+  if (!e) return;
+  e->resourceName.assign(resourceName);
+  if (activeId_ == id) {
+    updateActiveAppIdFrom(e);
+  }
+}
+
+bool WindowFocusTracker::setState(uint64_t id, uint32_t flags, uint32_t activeFlag) {
+  lastActiveFlag_ = activeFlag;
+  Entry *e = find(id);
+  if (!e) return false;
+  const bool wasActive = (e->state & activeFlag) != 0;
+  const bool nowActive = (flags & activeFlag) != 0;
+  e->state = flags;
+
+  if (nowActive && !wasActive) {
+    // Prioritize the newly activated window even if the previously active window's deactivate event arrives later.
+    activeId_ = id;
+    return updateActiveAppIdFrom(e);
+  }
+  if (!nowActive && activeId_ == id) {
+    activeId_ = 0;
+    return recomputeFallback(activeFlag);
+  }
+  if (nowActive && activeId_ == 0) {
+    activeId_ = id;
+    return updateActiveAppIdFrom(e);
+  }
+  return false;
+}
+
+bool WindowFocusTracker::updateActiveAppIdFrom(const Entry *entry) {
+  if (!entry) return false;
+  const std::string next = normalizeAppId(entry->appId, entry->resourceName);
+  if (next == activeAppId_) return false;
+  activeAppId_ = next;
+  return true;
+}
+
+bool WindowFocusTracker::recomputeFallback(uint32_t activeFlag) {
+  for (const auto &w : windows_) {
+    if (w.state & activeFlag) {
+      activeId_ = w.id;
+      return updateActiveAppIdFrom(&w);
+    }
+  }
+  return false;
+}
+
 }  // namespace wayland
+
+// --- WaylandDisplaySource ---
+
+bool WaylandDisplaySource::attach(sd_event *event, wl_display *display, DisconnectCallback onDisconnect) {
+  detach();
+  if (!event || !display) return false;
+  const int fd = wl_display_get_fd(display);
+  if (fd < 0) return false;
+
+  display_ = display;
+  onDisconnect_ = std::move(onDisconnect);
+  readPrepared_ = false;
+
+  int r = sd_event_add_io(event, &ioSource_, fd, EPOLLIN | EPOLLHUP | EPOLLERR, &WaylandDisplaySource::onIo, this);
+  if (r < 0) {
+    display_ = nullptr;
+    onDisconnect_ = {};
+    return false;
+  }
+  r = sd_event_source_set_prepare(ioSource_, &WaylandDisplaySource::onPrepare);
+  if (r < 0) {
+    detach();
+    return false;
+  }
+  return true;
+}
+
+void WaylandDisplaySource::detach() {
+  if (readPrepared_ && display_) {
+    wl_display_cancel_read(display_);
+    readPrepared_ = false;
+  }
+  if (ioSource_) {
+    sd_event_source_unref(ioSource_);
+    ioSource_ = nullptr;
+  }
+  display_ = nullptr;
+  onDisconnect_ = {};
+}
+
+int WaylandDisplaySource::onPrepare(sd_event_source *src, void *userdata) {
+  auto *self = static_cast<WaylandDisplaySource *>(userdata);
+  if (!self || !self->display_) return 0;
+
+  // sd-event invokes prepare on every loop iteration, including after non-Wayland wakeups
+  // (D-Bus, timers, X11). Cancel any prior prepared read before re-preparing so libwayland's
+  // reader_count never exceeds 1 (which would deadlock wl_display_read_events).
+  if (self->readPrepared_) {
+    wl_display_cancel_read(self->display_);
+    self->readPrepared_ = false;
+  }
+
+  while (wl_display_prepare_read(self->display_) != 0) {
+    if (wl_display_dispatch_pending(self->display_) < 0) {
+      auto cb = self->onDisconnect_;
+      self->detach();
+      if (cb) cb();
+      return 0;
+    }
+    if (!self->display_) return 0;
+  }
+  self->readPrepared_ = true;
+
+  uint32_t events = EPOLLIN | EPOLLHUP | EPOLLERR;
+  if (wl_display_flush(self->display_) < 0) {
+    if (errno == EAGAIN) {
+      events |= EPOLLOUT;
+    } else {
+      wl_display_cancel_read(self->display_);
+      self->readPrepared_ = false;
+      auto cb = self->onDisconnect_;
+      self->detach();
+      if (cb) cb();
+      return 0;
+    }
+  }
+  sd_event_source_set_io_events(src, events);
+  return 0;
+}
+
+int WaylandDisplaySource::onIo(sd_event_source *, int, uint32_t revents, void *userdata) {
+  auto *self = static_cast<WaylandDisplaySource *>(userdata);
+  if (!self || !self->display_) return 0;
+
+  if (revents & (EPOLLHUP | EPOLLERR)) {
+    if (self->readPrepared_) {
+      wl_display_cancel_read(self->display_);
+      self->readPrepared_ = false;
+    }
+    auto cb = self->onDisconnect_;
+    self->detach();
+    if (cb) cb();
+    return 0;
+  }
+
+  if (revents & EPOLLIN) {
+    if (self->readPrepared_) {
+      self->readPrepared_ = false;
+      if (wl_display_read_events(self->display_) < 0) {
+        auto cb = self->onDisconnect_;
+        self->detach();
+        if (cb) cb();
+        return 0;
+      }
+    }
+    if (wl_display_dispatch_pending(self->display_) < 0) {
+      auto cb = self->onDisconnect_;
+      self->detach();
+      if (cb) cb();
+      return 0;
+    }
+    if (!self->display_) return 0;
+  } else if (self->readPrepared_) {
+    wl_display_cancel_read(self->display_);
+    self->readPrepared_ = false;
+  }
+
+  if (revents & EPOLLOUT) {
+    if (wl_display_flush(self->display_) < 0 && errno != EAGAIN) {
+      auto cb = self->onDisconnect_;
+      self->detach();
+      if (cb) cb();
+      return 0;
+    }
+  }
+  return 0;
+}
 
 // --- WaylandImSession ---
 
@@ -127,8 +346,7 @@ void WaylandImSession::onActivate() {
   forwardedKeys_.clear();
   swallowedKeys_.clear();
   clientPreeditVisible_ = false;
-  lastClientPreedit_.clear();
-  lastClientCommit_.clear();
+  lastClientPreedit_ = {};
   cancelRepeat();
 
   if (app_) {
@@ -148,7 +366,11 @@ void WaylandImSession::onDeactivate() {
     const bool inPanel = wantsPreeditInPanel(app_->core().language(), app_->core().settings().pinyinRow);
     if (inPanel) {
       app_->core().focusOut();
-      (void)app_->core().takeCommit();  // KWin already blurred the client surface
+      const std::string commit = app_->core().takeCommit();
+      if (!commit.empty() && sink_) {
+        clearClientPreedit();
+        sink_->sendCommitString(serial_, commit);
+      }
     } else {
       app_->core().clear();
     }
@@ -162,8 +384,7 @@ void WaylandImSession::onDeactivate() {
   surroundingCursor_ = 0;
   surroundingAnchor_ = 0;
   clientPreeditVisible_ = false;
-  lastClientPreedit_.clear();
-  lastClientCommit_.clear();
+  lastClientPreedit_ = {};
 }
 
 void WaylandImSession::onReset() {
@@ -315,10 +536,9 @@ void WaylandImSession::cancelRepeat() {
 }
 
 void WaylandImSession::clearClientPreedit() {
-  if (!clientPreeditVisible_ && lastClientPreedit_.empty()) return;
+  if (!clientPreeditVisible_ && lastClientPreedit_.text.empty()) return;
   clientPreeditVisible_ = false;
-  lastClientPreedit_.clear();
-  lastClientCommit_.clear();
+  lastClientPreedit_ = {};
   if (sink_) {
     sink_->sendPreeditString(serial_, "", "");
   }
@@ -356,16 +576,14 @@ void WaylandImSession::applyUpdate(const PanelUpdate &u) {
     const wayland::PreeditPayload payload = wayland::buildPreeditPayload(u.preedit, u.unfinished);
     if (payload.text.empty()) {
       clearClientPreedit();
-    } else if (!clientPreeditVisible_ || payload.text != lastClientPreedit_ ||
-               payload.commitText != lastClientCommit_) {
+    } else if (!clientPreeditVisible_ || payload != lastClientPreedit_) {
       for (const auto &span : payload.styles) {
         sink_->sendPreeditStyling(span.index, span.length, span.style);
       }
       sink_->sendPreeditCursor(payload.cursorBytes);
       sink_->sendPreeditString(serial_, payload.text, payload.commitText);
       clientPreeditVisible_ = true;
-      lastClientPreedit_ = payload.text;
-      lastClientCommit_ = payload.commitText;
+      lastClientPreedit_ = payload;
     }
   }
 
@@ -437,7 +655,7 @@ bool WaylandIm::start() {
   wl_registry_add_listener(registry_, &primaryReg, this);
   wl_display_roundtrip(display_);
 
-  if (!attachDisplayLoop(primaryLoop_, display_, /*isPrimary=*/true)) {
+  if (!primaryLoop_.attach(event_, display_, [this] { handlePrimaryDisconnect(); })) {
     stop();
     return false;
   }
@@ -461,7 +679,7 @@ bool WaylandIm::start() {
 }
 
 void WaylandIm::stop() {
-  cleanupContext();
+  cleanupContext(/*allowCommit=*/false);
 
   if (popupController_ && popup_) {
     popupController_->setWaylandPopup(nullptr);
@@ -473,13 +691,26 @@ void WaylandIm::stop() {
     repeatTimer_ = nullptr;
   }
 
+  // Destroy observer-owned windows before disconnecting observerDisplay_, then primary windows before display_.
+  stopObserverDisplay();
+
   for (auto &w : windows_) {
     if (w && w->proxy) org_kde_plasma_window_destroy(w->proxy);
   }
   windows_.clear();
 
-  stopObserverDisplay();
-  detachDisplayLoop(primaryLoop_);
+  for (auto &o : outputs_) {
+    if (o && o->proxy) {
+      if (wl_proxy_get_version(reinterpret_cast<wl_proxy *>(o->proxy)) >= WL_OUTPUT_RELEASE_SINCE_VERSION) {
+        wl_output_release(o->proxy);
+      } else {
+        wl_output_destroy(o->proxy);
+      }
+    }
+  }
+  outputs_.clear();
+
+  primaryLoop_.detach();
 
   if (primaryPwm_) {
     org_kde_plasma_window_management_destroy(primaryPwm_);
@@ -539,8 +770,24 @@ void WaylandIm::cleanupXkb() {
   }
 }
 
-void WaylandIm::cleanupContext() {
+void WaylandIm::cleanupContext(bool allowCommit) {
+  if (!allowCommit) {
+    // Disconnected or shutting down: destroy proxies first so session_.onDeactivate() won't write to a dead socket.
+    if (grab_) {
+      wl_keyboard_destroy(grab_);
+      grab_ = nullptr;
+    }
+    if (ctx_) {
+      zwp_input_method_context_v1_destroy(ctx_);
+      ctx_ = nullptr;
+    }
+    session_.onDeactivate();
+    return;
+  }
   session_.onDeactivate();
+  if (display_ && wl_display_get_error(display_) == 0) {
+    wl_display_flush(display_);
+  }
   if (grab_) {
     wl_keyboard_destroy(grab_);
     grab_ = nullptr;
@@ -551,111 +798,14 @@ void WaylandIm::cleanupContext() {
   }
 }
 
-bool WaylandIm::attachDisplayLoop(DisplayLoop &loop, wl_display *display, bool isPrimary) {
-  loop.owner = this;
-  loop.display = display;
-  loop.isPrimary = isPrimary;
-  loop.readPrepared = false;
-  const int fd = wl_display_get_fd(display);
-  if (fd < 0) return false;
-  int r = sd_event_add_io(event_, &loop.ioSource, fd, EPOLLIN | EPOLLHUP | EPOLLERR, &WaylandIm::onDisplayIo, &loop);
-  if (r < 0) return false;
-  r = sd_event_source_set_prepare(loop.ioSource, &WaylandIm::onDisplayPrepare);
-  if (r < 0) {
-    sd_event_source_unref(loop.ioSource);
-    loop.ioSource = nullptr;
-    return false;
-  }
-  return true;
-}
-
-void WaylandIm::detachDisplayLoop(DisplayLoop &loop) {
-  if (loop.readPrepared && loop.display) {
-    wl_display_cancel_read(loop.display);
-    loop.readPrepared = false;
-  }
-  if (loop.ioSource) {
-    sd_event_source_unref(loop.ioSource);
-    loop.ioSource = nullptr;
-  }
-  loop.display = nullptr;
-}
-
-int WaylandIm::onDisplayPrepare(sd_event_source *src, void *userdata) {
-  auto *loop = static_cast<DisplayLoop *>(userdata);
-  if (!loop || !loop->display) return 0;
-
-  while (wl_display_prepare_read(loop->display) != 0) {
-    if (wl_display_dispatch_pending(loop->display) < 0) {
-      if (loop->isPrimary) loop->owner->handlePrimaryDisconnect();
-      else loop->owner->stopObserverDisplay();
-      return 0;
-    }
-  }
-  loop->readPrepared = true;
-
-  uint32_t events = EPOLLIN | EPOLLHUP | EPOLLERR;
-  if (wl_display_flush(loop->display) < 0) {
-    if (errno == EAGAIN) {
-      events |= EPOLLOUT;
-    } else {
-      wl_display_cancel_read(loop->display);
-      loop->readPrepared = false;
-      if (loop->isPrimary) loop->owner->handlePrimaryDisconnect();
-      else loop->owner->stopObserverDisplay();
-      return 0;
-    }
-  }
-  sd_event_source_set_io_events(src, events);
-  return 0;
-}
-
-int WaylandIm::onDisplayIo(sd_event_source *, int, uint32_t revents, void *userdata) {
-  auto *loop = static_cast<DisplayLoop *>(userdata);
-  if (!loop || !loop->display) return 0;
-
-  if (revents & (EPOLLHUP | EPOLLERR)) {
-    if (loop->readPrepared) {
-      wl_display_cancel_read(loop->display);
-      loop->readPrepared = false;
-    }
-    if (loop->isPrimary) loop->owner->handlePrimaryDisconnect();
-    else loop->owner->stopObserverDisplay();
-    return 0;
-  }
-
-  if (revents & EPOLLIN) {
-    if (loop->readPrepared) {
-      loop->readPrepared = false;
-      if (wl_display_read_events(loop->display) < 0) {
-        if (loop->isPrimary) loop->owner->handlePrimaryDisconnect();
-        else loop->owner->stopObserverDisplay();
-        return 0;
-      }
-    }
-    if (wl_display_dispatch_pending(loop->display) < 0) {
-      if (loop->isPrimary) loop->owner->handlePrimaryDisconnect();
-      else loop->owner->stopObserverDisplay();
-      return 0;
-    }
-  } else if (loop->readPrepared) {
-    wl_display_cancel_read(loop->display);
-    loop->readPrepared = false;
-  }
-
-  if (revents & EPOLLOUT) {
-    if (wl_display_flush(loop->display) < 0 && errno != EAGAIN) {
-      if (loop->isPrimary) loop->owner->handlePrimaryDisconnect();
-      else loop->owner->stopObserverDisplay();
-      return 0;
-    }
-  }
-  return 0;
-}
-
 void WaylandIm::handlePrimaryDisconnect() {
-  detachDisplayLoop(primaryLoop_);
-  cleanupContext();
+  primaryLoop_.detach();
+  cleanupContext(/*allowCommit=*/false);
+  // Always detach WaylandPopup so PopupController never holds a pointer into a disconnected display.
+  if (popupController_ && popup_) {
+    popupController_->setWaylandPopup(nullptr);
+  }
+  popup_.reset();
   if (app_ && app_->options().kwinManaged) {
     app_->requestQuit();
   }
@@ -677,13 +827,24 @@ void WaylandIm::startObserverDisplay() {
     stopObserverDisplay();
     return;
   }
-  if (!attachDisplayLoop(observerLoop_, observerDisplay_, /*isPrimary=*/false)) {
+  if (!observerLoop_.attach(event_, observerDisplay_, [this] { stopObserverDisplay(); })) {
     stopObserverDisplay();
   }
 }
 
 void WaylandIm::stopObserverDisplay() {
-  detachDisplayLoop(observerLoop_);
+  observerLoop_.detach();
+  // Destroy all observer-owned org_kde_plasma_window proxies BEFORE disconnecting observerDisplay_.
+  for (auto &w : windows_) {
+    if (w && w->fromObserver && w->proxy) {
+      org_kde_plasma_window_destroy(w->proxy);
+      w->proxy = nullptr;
+    }
+  }
+  std::erase_if(windows_, [](const auto &w) { return !w || w->fromObserver; });
+  focusTracker_.removeObserverWindows();
+  session_.setActiveAppId(focusTracker_.activeAppId());
+
   if (observerPwm_) {
     org_kde_plasma_window_management_destroy(observerPwm_);
     observerPwm_ = nullptr;
@@ -702,6 +863,9 @@ void WaylandIm::maybeCreatePopup() {
   if (popup_ || !display_ || !compositor_ || !shm_ || !inputPanel_) return;
   popup_ = std::make_unique<ui::WaylandPopup>(display_, compositor_, shm_, inputPanel_, viewporter_,
                                               fractionalScaleMgr_, seat_);
+  for (auto &o : outputs_) {
+    if (o) updateOutputWidth(o.get());
+  }
   if (popupController_) {
     popupController_->setWaylandPopup(popup_.get());
   }
@@ -734,6 +898,22 @@ void WaylandIm::onPrimaryGlobal(void *data, wl_registry *reg, uint32_t name, con
   } else if (std::strcmp(iface, wp_fractional_scale_manager_v1_interface.name) == 0) {
     self->fractionalScaleMgr_ = static_cast<wp_fractional_scale_manager_v1 *>(
         wl_registry_bind(reg, name, &wp_fractional_scale_manager_v1_interface, 1u));
+  } else if (std::strcmp(iface, wl_output_interface.name) == 0) {
+    auto out = std::make_unique<TrackedOutput>();
+    out->owner = self;
+    out->globalName = name;
+    out->proxy = static_cast<wl_output *>(
+        wl_registry_bind(reg, name, &wl_output_interface, std::min<uint32_t>(version, 4u)));
+    static const wl_output_listener kOutListener = {
+        &WaylandIm::onOutputGeometry,
+        &WaylandIm::onOutputMode,
+        &WaylandIm::onOutputDone,
+        &WaylandIm::onOutputScale,
+        &WaylandIm::onOutputName,
+        &WaylandIm::onOutputDescription,
+    };
+    wl_output_add_listener(out->proxy, &kOutListener, out.get());
+    self->outputs_.push_back(std::move(out));
   } else if (std::strcmp(iface, org_kde_plasma_window_management_interface.name) == 0) {
     const uint32_t bindVer = std::min<uint32_t>(version, 16u);
     self->primaryPwm_ = static_cast<org_kde_plasma_window_management *>(
@@ -750,7 +930,52 @@ void WaylandIm::onPrimaryGlobal(void *data, wl_registry *reg, uint32_t name, con
   }
 }
 
-void WaylandIm::onPrimaryGlobalRemove(void *, wl_registry *, uint32_t) {}
+void WaylandIm::onPrimaryGlobalRemove(void *data, wl_registry *, uint32_t name) {
+  auto *self = static_cast<WaylandIm *>(data);
+  auto it = std::ranges::find_if(self->outputs_, [name](const auto &o) { return o && o->globalName == name; });
+  if (it != self->outputs_.end()) {
+    if (self->popup_) self->popup_->removeOutput((*it)->proxy);
+    if ((*it)->proxy) {
+      if (wl_proxy_get_version(reinterpret_cast<wl_proxy *>((*it)->proxy)) >= WL_OUTPUT_RELEASE_SINCE_VERSION) {
+        wl_output_release((*it)->proxy);
+      } else {
+        wl_output_destroy((*it)->proxy);
+      }
+    }
+    self->outputs_.erase(it);
+  }
+}
+
+void WaylandIm::onOutputGeometry(void *, wl_output *, int32_t, int32_t, int32_t, int32_t, int32_t, const char *,
+                                 const char *, int32_t) {}
+
+void WaylandIm::onOutputMode(void *data, wl_output *, uint32_t flags, int32_t width, int32_t, int32_t) {
+  auto *out = static_cast<TrackedOutput *>(data);
+  if (flags & WL_OUTPUT_MODE_CURRENT) {
+    out->modeWidth = width;
+    out->owner->updateOutputWidth(out);
+  }
+}
+
+void WaylandIm::onOutputDone(void *data, wl_output *) {
+  auto *out = static_cast<TrackedOutput *>(data);
+  out->owner->updateOutputWidth(out);
+}
+
+void WaylandIm::onOutputScale(void *data, wl_output *, int32_t factor) {
+  auto *out = static_cast<TrackedOutput *>(data);
+  out->scale = std::max<int32_t>(1, factor);
+  out->owner->updateOutputWidth(out);
+}
+
+void WaylandIm::onOutputName(void *, wl_output *, const char *) {}
+void WaylandIm::onOutputDescription(void *, wl_output *, const char *) {}
+
+void WaylandIm::updateOutputWidth(TrackedOutput *out) {
+  if (!out || !popup_ || out->modeWidth <= 0) return;
+  const float logicalW = static_cast<float>(out->modeWidth) / static_cast<float>(std::max<int32_t>(1, out->scale));
+  popup_->setOutputLogicalWidth(out->proxy, logicalW);
+}
 
 void WaylandIm::onObserverGlobal(void *data, wl_registry *reg, uint32_t name, const char *iface, uint32_t version) {
   auto *self = static_cast<WaylandIm *>(data);
@@ -774,7 +999,7 @@ void WaylandIm::onObserverGlobalRemove(void *, wl_registry *, uint32_t) {}
 
 void WaylandIm::onImActivate(void *data, zwp_input_method_v1 *, zwp_input_method_context_v1 *ctx) {
   auto *self = static_cast<WaylandIm *>(data);
-  self->cleanupContext();
+  self->cleanupContext(/*allowCommit=*/true);
   self->ctx_ = ctx;
 
   static const zwp_input_method_context_v1_listener kCtxListener = {
@@ -815,7 +1040,7 @@ void WaylandIm::onImActivate(void *data, zwp_input_method_v1 *, zwp_input_method
 void WaylandIm::onImDeactivate(void *data, zwp_input_method_v1 *, zwp_input_method_context_v1 *ctx) {
   auto *self = static_cast<WaylandIm *>(data);
   if (self->ctx_ == ctx) {
-    self->cleanupContext();
+    self->cleanupContext(/*allowCommit=*/true);
   } else if (ctx) {
     zwp_input_method_context_v1_destroy(ctx);
   }
@@ -941,21 +1166,24 @@ void WaylandIm::onPwmWindow(void *data, org_kde_plasma_window_management *mgr, u
   auto *self = static_cast<WaylandIm *>(data);
   if (wl_proxy_get_version(reinterpret_cast<wl_proxy *>(mgr)) >= 13u) return;
   org_kde_plasma_window *win = org_kde_plasma_window_management_get_window(mgr, id);
-  if (win) self->registerPlasmaWindow(win);
+  if (win) self->registerPlasmaWindow(win, /*fromObserver=*/(mgr == self->observerPwm_));
 }
 
 void WaylandIm::onPwmWindowWithUuid(void *data, org_kde_plasma_window_management *mgr, uint32_t, const char *uuid) {
   auto *self = static_cast<WaylandIm *>(data);
   if (!uuid || !*uuid) return;
   org_kde_plasma_window *win = org_kde_plasma_window_management_get_window_by_uuid(mgr, uuid);
-  if (win) self->registerPlasmaWindow(win);
+  if (win) self->registerPlasmaWindow(win, /*fromObserver=*/(mgr == self->observerPwm_));
 }
 
-void WaylandIm::registerPlasmaWindow(org_kde_plasma_window *win) {
+void WaylandIm::registerPlasmaWindow(org_kde_plasma_window *win, bool fromObserver) {
   auto tw = std::make_unique<TrackedWindow>();
   tw->owner = this;
+  tw->id = nextWindowId_++;
+  tw->fromObserver = fromObserver;
   tw->proxy = win;
   TrackedWindow *raw = tw.get();
+  focusTracker_.addWindow(tw->id, fromObserver);
   windows_.push_back(std::move(tw));
 
   static const org_kde_plasma_window_listener kWinListener = {
@@ -985,43 +1213,30 @@ void WaylandIm::registerPlasmaWindow(org_kde_plasma_window *win) {
 void WaylandIm::removePlasmaWindow(TrackedWindow *tw) {
   auto it = std::ranges::find_if(windows_, [tw](const auto &p) { return p.get() == tw; });
   if (it != windows_.end()) {
+    const uint64_t id = (*it)->id;
     if ((*it)->proxy) org_kde_plasma_window_destroy((*it)->proxy);
     windows_.erase(it);
-    recomputeActiveApp();
-  }
-}
-
-void WaylandIm::recomputeActiveApp() {
-  for (const auto &w : windows_) {
-    if (w && (w->state & ORG_KDE_PLASMA_WINDOW_MANAGEMENT_STATE_ACTIVE)) {
-      session_.setActiveAppId(wayland::normalizeAppId(w->appId, w->resourceName));
-      return;
-    }
+    focusTracker_.removeWindow(id);
+    session_.setActiveAppId(focusTracker_.activeAppId());
   }
 }
 
 void WaylandIm::onWinAppIdChanged(void *data, org_kde_plasma_window *, const char *appId) {
   auto *tw = static_cast<TrackedWindow *>(data);
-  tw->appId = appId ? appId : "";
-  if (tw->state & ORG_KDE_PLASMA_WINDOW_MANAGEMENT_STATE_ACTIVE) {
-    tw->owner->recomputeActiveApp();
-  }
+  tw->owner->focusTracker_.setAppId(tw->id, appId ? appId : "");
+  tw->owner->session_.setActiveAppId(tw->owner->focusTracker_.activeAppId());
 }
 
 void WaylandIm::onWinResourceNameChanged(void *data, org_kde_plasma_window *, const char *resourceName) {
   auto *tw = static_cast<TrackedWindow *>(data);
-  tw->resourceName = resourceName ? resourceName : "";
-  if (tw->state & ORG_KDE_PLASMA_WINDOW_MANAGEMENT_STATE_ACTIVE) {
-    tw->owner->recomputeActiveApp();
-  }
+  tw->owner->focusTracker_.setResourceName(tw->id, resourceName ? resourceName : "");
+  tw->owner->session_.setActiveAppId(tw->owner->focusTracker_.activeAppId());
 }
 
 void WaylandIm::onWinStateChanged(void *data, org_kde_plasma_window *, uint32_t flags) {
   auto *tw = static_cast<TrackedWindow *>(data);
-  tw->state = flags;
-  if (flags & ORG_KDE_PLASMA_WINDOW_MANAGEMENT_STATE_ACTIVE) {
-    tw->owner->recomputeActiveApp();
-  }
+  tw->owner->focusTracker_.setState(tw->id, flags, ORG_KDE_PLASMA_WINDOW_MANAGEMENT_STATE_ACTIVE);
+  tw->owner->session_.setActiveAppId(tw->owner->focusTracker_.activeAppId());
 }
 
 void WaylandIm::onWinUnmapped(void *data, org_kde_plasma_window *) {

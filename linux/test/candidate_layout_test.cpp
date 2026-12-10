@@ -209,6 +209,11 @@ TEST(CandidateLayoutTest, X11DpiParsingAndMonitorClamping) {
   EXPECT_EQ(placePopupRect({100, 1020, 2, 24, true}, 300, 90, mons, 3840, 1080), (std::pair<int32_t, int32_t>{100, 926}));
   // Near right edge of second monitor: clamps within second monitor.
   EXPECT_EQ(placePopupRect({3700, 300, 2, 24, true}, 300, 90, mons, 3840, 1080), (std::pair<int32_t, int32_t>{3540, 328}));
+
+  // Monitor logical width respects selected monitor and HiDPI scale.
+  const std::vector<MonitorRect> mixedMons = {{0, 0, 1920, 1080}, {1920, 0, 3200, 1080}};
+  EXPECT_FLOAT_EQ(monitorLogicalWidthForCaret({100, 100, 2, 20, true}, mixedMons, 3200, 1.5f), 1920.0f / 1.5f - 24.0f);
+  EXPECT_FLOAT_EQ(monitorLogicalWidthForCaret({2100, 100, 2, 20, true}, mixedMons, 3200, 2.0f), 1280.0f / 2.0f - 24.0f);
 }
 
 TEST(CandidateLayoutTest, HeadlessCairoRenderAndOptionalPreviewExport) {

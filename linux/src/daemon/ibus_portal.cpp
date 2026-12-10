@@ -695,16 +695,9 @@ int IbusContext::onSetCursorLocationRelative(sd_bus_message *m, void *userdata, 
   int32_t x = 0, y = 0, w = 0, h = 0;
   int r = sd_bus_message_read(m, "iiii", &x, &y, &w, &h);
   if (r < 0) return r;
-  self->cursorX_ = x;
-  self->cursorY_ = y;
-  self->cursorW_ = w;
-  self->cursorH_ = h;
-  self->hasCursor_ = true;
-  if (self->portal_->focusedContext() == self) {
-    if (auto *popup = self->portal_->app()->popupController()) {
-      popup->repositionX11(ui::CaretRect{x, y, w, h, true});
-    }
-  }
+  // Surface-relative coordinates cannot be used directly as absolute X11 root coordinates.
+  // Clear hasCursor_ so X11Popup falls back safely instead of jumping near the screen origin.
+  self->hasCursor_ = false;
   return sd_bus_reply_method_return(m, "");
 }
 

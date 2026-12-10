@@ -56,7 +56,6 @@ pkg_check_modules(XCB_RANDR REQUIRED IMPORTED_TARGET xcb-randr)
 pkg_check_modules(CAIRO REQUIRED IMPORTED_TARGET cairo)
 pkg_check_modules(PANGO REQUIRED IMPORTED_TARGET pango)
 pkg_check_modules(PANGOCAIRO REQUIRED IMPORTED_TARGET pangocairo)
-pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
 
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
@@ -137,7 +136,7 @@ target_link_libraries(sebtype-daemon-lib PUBLIC
   PkgConfig::SYSTEMD PkgConfig::PNG
   PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON
   PkgConfig::XCB PkgConfig::XCB_RANDR
-  PkgConfig::CAIRO PkgConfig::PANGO PkgConfig::PANGOCAIRO PkgConfig::FONTCONFIG)
+  PkgConfig::CAIRO PkgConfig::PANGO PkgConfig::PANGOCAIRO)
 
 add_executable(sebtype-im src/daemon/main.cpp)
 set_target_properties(sebtype-im PROPERTIES INSTALL_RPATH_USE_LINK_PATH OFF)

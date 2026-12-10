@@ -17,6 +17,8 @@ namespace sebtype::daemon::ui {
 namespace {
 
 constexpr int32_t kCaretGapPx = 4;
+constexpr float kMonitorMarginLogical = 24.0f;
+constexpr float kMinMaxWidthLogical = 240.0f;
 
 std::string_view trimView(std::string_view s) {
   while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
@@ -77,6 +79,25 @@ std::pair<int32_t, int32_t> placePopupRect(const CaretRect &caret, int32_t popup
   x = std::clamp(x, mon.left, maxX);
   y = std::clamp(y, mon.top, maxY);
   return {x, y};
+}
+
+float monitorLogicalWidthForCaret(const CaretRect &caret, const std::vector<MonitorRect> &monitors,
+                                  int32_t screenW, float scale) {
+  int32_t physW = std::max<int32_t>(1, screenW);
+  if (!monitors.empty()) {
+    const MonitorRect *chosen = &monitors.front();
+    if (caret.valid) {
+      for (const auto &m : monitors) {
+        if (m.contains(caret.x, caret.y)) {
+          chosen = &m;
+          break;
+        }
+      }
+    }
+    physW = std::max<int32_t>(1, chosen->right - chosen->left);
+  }
+  const float logicalW = static_cast<float>(physW) / std::max(0.5f, scale);
+  return std::max(kMinMaxWidthLogical, logicalW - kMonitorMarginLogical);
 }
 
 X11Popup::X11Popup(sd_event *event) : event_(event) {}
@@ -144,7 +165,20 @@ bool X11Popup::start() {
   xcb_create_gc(conn_, gc_, window_, 0, nullptr);
 
   setupWindowHints();
+
+  // Subscribe to RandR screen/CRTC changes so monitor geometry stays cached across keystrokes.
+  const xcb_query_extension_reply_t *randrExt = xcb_get_extension_data(conn_, &xcb_randr_id);
+  if (randrExt && randrExt->present) {
+    hasRandr_ = true;
+    randrEventBase_ = randrExt->first_event;
+    xcb_randr_select_input(conn_, screen_->root,
+                           XCB_RANDR_NOTIFY_MASK_SCREEN_CHANGE | XCB_RANDR_NOTIFY_MASK_CRTC_CHANGE |
+                               XCB_RANDR_NOTIFY_MASK_OUTPUT_CHANGE);
+  }
+  monitorsDirty_ = true;
+
   refreshScale();
+  (void)ensureMonitors();
   xcb_flush(conn_);
 
   const int fd = xcb_get_file_descriptor(conn_);
@@ -177,6 +211,10 @@ void X11Popup::stop() {
     conn_ = nullptr;
   }
   screen_ = nullptr;
+  hasRandr_ = false;
+  randrEventBase_ = 0;
+  cachedMonitors_.clear();
+  monitorsDirty_ = true;
   mapped_ = false;
   lastBuffer_ = {};
 }
@@ -188,6 +226,7 @@ xcb_atom_t X11Popup::internAtom(const char *name) {
   if (!reply) return XCB_ATOM_NONE;
   const xcb_atom_t atom = reply->atom;
   std::free(reply);
+  drainQueuedEvents();
   return atom;
 }
 
@@ -225,15 +264,21 @@ void X11Popup::refreshScale() {
     scale_ = std::clamp(dpi / 96.0f, 1.0f, 4.0f);
   }
   std::free(reply);
+  drainQueuedEvents();
 }
 
-std::vector<MonitorRect> X11Popup::queryMonitors() const {
-  std::vector<MonitorRect> out;
-  if (!conn_ || !screen_) return out;
+const std::vector<MonitorRect> &X11Popup::ensureMonitors() {
+  if (!monitorsDirty_) return cachedMonitors_;
+  cachedMonitors_.clear();
+  monitorsDirty_ = false;
+  if (!conn_ || !screen_ || !hasRandr_) return cachedMonitors_;
 
   auto resCookie = xcb_randr_get_screen_resources_current(conn_, screen_->root);
   auto *res = xcb_randr_get_screen_resources_current_reply(conn_, resCookie, nullptr);
-  if (!res) return out;
+  if (!res) {
+    drainQueuedEvents();
+    return cachedMonitors_;
+  }
 
   const int nCrtc = xcb_randr_get_screen_resources_current_crtcs_length(res);
   xcb_randr_crtc_t *crtcs = xcb_randr_get_screen_resources_current_crtcs(res);
@@ -244,14 +289,21 @@ std::vector<MonitorRect> X11Popup::queryMonitors() const {
     auto *ci = xcb_randr_get_crtc_info_reply(conn_, cCookie, nullptr);
     if (ci) {
       if (ci->width > 0 && ci->height > 0) {
-        out.push_back({ci->x, ci->y, static_cast<int32_t>(ci->x) + static_cast<int32_t>(ci->width),
-                       static_cast<int32_t>(ci->y) + static_cast<int32_t>(ci->height)});
+        cachedMonitors_.push_back({ci->x, ci->y, static_cast<int32_t>(ci->x) + static_cast<int32_t>(ci->width),
+                                   static_cast<int32_t>(ci->y) + static_cast<int32_t>(ci->height)});
       }
       std::free(ci);
     }
   }
   std::free(res);
-  return out;
+  drainQueuedEvents();
+  return cachedMonitors_;
+}
+
+float X11Popup::monitorLogicalWidth(const CaretRect &caret) {
+  if (!connected() || !screen_) return 1200.0f;
+  const auto &monitors = ensureMonitors();
+  return monitorLogicalWidthForCaret(caret, monitors, screen_->width_in_pixels, scale_);
 }
 
 bool X11Popup::present(const RenderedBuffer &buffer, const CaretRect &caret) {
@@ -265,7 +317,7 @@ bool X11Popup::present(const RenderedBuffer &buffer, const CaretRect &caret) {
   curW_ = buffer.physWidth;
   curH_ = buffer.physHeight;
 
-  const auto monitors = queryMonitors();
+  const auto &monitors = ensureMonitors();
   const auto [x, y] =
       placePopupRect(caret, curW_, curH_, monitors, screen_->width_in_pixels, screen_->height_in_pixels);
 
@@ -291,7 +343,7 @@ bool X11Popup::present(const RenderedBuffer &buffer, const CaretRect &caret) {
 
 void X11Popup::reposition(const CaretRect &caret) {
   if (!connected() || !mapped_) return;
-  const auto monitors = queryMonitors();
+  const auto &monitors = ensureMonitors();
   const auto [x, y] =
       placePopupRect(caret, curW_, curH_, monitors, screen_->width_in_pixels, screen_->height_in_pixels);
   const uint32_t cfgVals[] = {static_cast<uint32_t>(x), static_cast<uint32_t>(y)};
@@ -327,37 +379,54 @@ void X11Popup::hide() {
   mapped_ = false;
 }
 
+void X11Popup::dispatchEvent(xcb_generic_event_t *ev) {
+  const uint8_t type = ev->response_type & ~0x80u;
+  if (hasRandr_ &&
+      (type == randrEventBase_ + XCB_RANDR_SCREEN_CHANGE_NOTIFY || type == randrEventBase_ + XCB_RANDR_NOTIFY)) {
+    monitorsDirty_ = true;
+    return;
+  }
+  switch (type) {
+    case XCB_EXPOSE: {
+      auto *ex = reinterpret_cast<xcb_expose_event_t *>(ev);
+      if (ex->count == 0 && mapped_) {
+        blitLastBuffer();
+        xcb_flush(conn_);
+      }
+      break;
+    }
+    case XCB_BUTTON_PRESS: {
+      auto *bp = reinterpret_cast<xcb_button_press_event_t *>(ev);
+      if (bp->detail == 4 && onScroll_) {
+        onScroll_(/*nextPage=*/false);
+      } else if (bp->detail == 5 && onScroll_) {
+        onScroll_(/*nextPage=*/true);
+      }
+      break;
+    }
+    case XCB_BUTTON_RELEASE: {
+      auto *br = reinterpret_cast<xcb_button_release_event_t *>(ev);
+      if (br->detail == 1 && onClick_) {
+        onClick_(static_cast<float>(br->event_x) / scale_, static_cast<float>(br->event_y) / scale_);
+      }
+      break;
+    }
+    default: break;
+  }
+}
+
+void X11Popup::drainQueuedEvents() {
+  if (!conn_) return;
+  while (xcb_generic_event_t *ev = xcb_poll_for_queued_event(conn_)) {
+    dispatchEvent(ev);
+    std::free(ev);
+  }
+}
+
 void X11Popup::handleXcbEvents() {
   if (!conn_) return;
   while (xcb_generic_event_t *ev = xcb_poll_for_event(conn_)) {
-    const uint8_t type = ev->response_type & ~0x80u;
-    switch (type) {
-      case XCB_EXPOSE: {
-        auto *ex = reinterpret_cast<xcb_expose_event_t *>(ev);
-        if (ex->count == 0 && mapped_) {
-          blitLastBuffer();
-          xcb_flush(conn_);
-        }
-        break;
-      }
-      case XCB_BUTTON_PRESS: {
-        auto *bp = reinterpret_cast<xcb_button_press_event_t *>(ev);
-        if (bp->detail == 4 && onScroll_) {
-          onScroll_(/*nextPage=*/false);
-        } else if (bp->detail == 5 && onScroll_) {
-          onScroll_(/*nextPage=*/true);
-        }
-        break;
-      }
-      case XCB_BUTTON_RELEASE: {
-        auto *br = reinterpret_cast<xcb_button_release_event_t *>(ev);
-        if (br->detail == 1 && onClick_) {
-          onClick_(static_cast<float>(br->event_x) / scale_, static_cast<float>(br->event_y) / scale_);
-        }
-        break;
-      }
-      default: break;
-    }
+    dispatchEvent(ev);
     std::free(ev);
   }
   if (xcb_connection_has_error(conn_)) {

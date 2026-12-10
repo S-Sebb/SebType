@@ -154,6 +154,9 @@ void PopupController::showUpdate(PopupBackend backend, const PanelUpdate &update
     st.uiLang = uiLang;
     st.traditional = traditional;
     st.keepWidth = keepW;
+    st.maxWidth = (backend == PopupBackend::Wayland && waylandPopup_) ? waylandPopup_->maxLogicalWidth()
+                  : (backend == PopupBackend::X11 && x11Popup_)       ? x11Popup_->monitorLogicalWidth(caret)
+                                                                      : 1200.0f;
 
     buf = renderer_.renderCandidates(st, scale);
     pageWord_ = word;
@@ -251,6 +254,7 @@ void PopupController::handleScaleChanged(float newScale) {
   if (hasLastCandidates_) {
     RenderState st = lastRenderState_;
     st.keepWidth = 0.0f;
+    st.maxWidth = waylandPopup_->maxLogicalWidth();
     buf = renderer_.renderCandidates(st, newScale);
     keepWidth_ = renderer_.lastLayout().width;
   } else if (showingNotice_) {

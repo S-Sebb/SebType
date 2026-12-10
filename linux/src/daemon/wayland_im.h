@@ -81,7 +81,67 @@ uint32_t utf8DeleteBytesBefore(std::string_view surroundingText, uint32_t cursor
 PreeditPayload buildPreeditPayload(const Preedit &preedit, std::string_view unfinished);
 std::string normalizeAppId(std::string_view appId, std::string_view resourceName = {});
 
+// Pure active-window focus tracker prioritizing newly activated windows over stale ACTIVE flags.
+class WindowFocusTracker {
+ public:
+  void addWindow(uint64_t id, bool fromObserver);
+  void removeWindow(uint64_t id);
+  void removeObserverWindows();
+  void setAppId(uint64_t id, std::string_view appId);
+  void setResourceName(uint64_t id, std::string_view resourceName);
+  // Updates state flags; returns true if the resolved active app ID changed.
+  bool setState(uint64_t id, uint32_t flags, uint32_t activeFlag);
+
+  const std::string &activeAppId() const { return activeAppId_; }
+  size_t size() const { return windows_.size(); }
+
+ private:
+  struct Entry {
+    uint64_t id = 0;
+    bool fromObserver = false;
+    std::string appId;
+    std::string resourceName;
+    uint32_t state = 0;
+  };
+
+  Entry *find(uint64_t id);
+  bool updateActiveAppIdFrom(const Entry *entry);
+  bool recomputeFallback(uint32_t activeFlag);
+
+  std::vector<Entry> windows_;
+  uint64_t activeId_ = 0;
+  uint32_t lastActiveFlag_ = 1u;
+  std::string activeAppId_ = "wayland-unknown";
+};
+
 }  // namespace wayland
+
+// Non-blocking wl_display integration with sd-event.
+// Cancels stale prepared reads across non-Wayland wakeups so libwayland's reader_count never deadlocks.
+class WaylandDisplaySource {
+ public:
+  using DisconnectCallback = std::function<void()>;
+
+  WaylandDisplaySource() = default;
+  ~WaylandDisplaySource() { detach(); }
+
+  WaylandDisplaySource(const WaylandDisplaySource &) = delete;
+  WaylandDisplaySource &operator=(const WaylandDisplaySource &) = delete;
+
+  bool attach(sd_event *event, wl_display *display, DisconnectCallback onDisconnect);
+  void detach();
+  bool attached() const { return ioSource_ != nullptr; }
+  bool readPrepared() const { return readPrepared_; }
+
+ private:
+  static int onPrepare(sd_event_source *src, void *userdata);
+  static int onIo(sd_event_source *src, int fd, uint32_t revents, void *userdata);
+
+  wl_display *display_ = nullptr;
+  sd_event_source *ioSource_ = nullptr;
+  DisconnectCallback onDisconnect_;
+  bool readPrepared_ = false;
+};
 
 // Abstract output sink for zwp_input_method_context_v1 requests and repeat timer control.
 // Implemented by the live WaylandIm backend and mocked in wayland-im-test.
@@ -173,8 +233,7 @@ class WaylandImSession final : public FrontendSink {
   uint32_t repeatMods_ = 0;
 
   bool clientPreeditVisible_ = false;
-  std::string lastClientPreedit_;
-  std::string lastClientCommit_;
+  wayland::PreeditPayload lastClientPreedit_{};
 };
 
 // Live Wayland Input Method frontend connecting to KWin via WAYLAND_SOCKET / WAYLAND_DISPLAY.
@@ -213,37 +272,32 @@ class WaylandIm final : public WaylandContextSink {
   void onPopupHideNotice() override;
 
  private:
-  struct DisplayLoop {
-    WaylandIm *owner = nullptr;
-    wl_display *display = nullptr;
-    sd_event_source *ioSource = nullptr;
-    bool isPrimary = false;
-    bool readPrepared = false;
-  };
-
   struct TrackedWindow {
     WaylandIm *owner = nullptr;
+    uint64_t id = 0;
+    bool fromObserver = false;
     org_kde_plasma_window *proxy = nullptr;
-    std::string appId;
-    std::string resourceName;
-    uint32_t state = 0;
   };
 
-  bool attachDisplayLoop(DisplayLoop &loop, wl_display *display, bool isPrimary);
-  void detachDisplayLoop(DisplayLoop &loop);
+  struct TrackedOutput {
+    WaylandIm *owner = nullptr;
+    uint32_t globalName = 0;
+    wl_output *proxy = nullptr;
+    int32_t modeWidth = 0;
+    int32_t scale = 1;
+  };
+
   void handlePrimaryDisconnect();
   void startObserverDisplay();
   void stopObserverDisplay();
-  void cleanupContext();
+  void cleanupContext(bool allowCommit);
   void cleanupXkb();
   void maybeCreatePopup();
-  void registerPlasmaWindow(org_kde_plasma_window *win);
+  void registerPlasmaWindow(org_kde_plasma_window *win, bool fromObserver);
   void removePlasmaWindow(TrackedWindow *tw);
-  void recomputeActiveApp();
+  void updateOutputWidth(TrackedOutput *out);
   uint32_t currentXkbMods() const;
 
-  static int onDisplayPrepare(sd_event_source *src, void *userdata);
-  static int onDisplayIo(sd_event_source *src, int fd, uint32_t revents, void *userdata);
   static int onRepeatTimeout(sd_event_source *src, uint64_t usec, void *userdata);
 
   // Registry listeners (primary + optional observer)
@@ -251,6 +305,16 @@ class WaylandIm final : public WaylandContextSink {
   static void onPrimaryGlobalRemove(void *data, wl_registry *reg, uint32_t name);
   static void onObserverGlobal(void *data, wl_registry *reg, uint32_t name, const char *iface, uint32_t version);
   static void onObserverGlobalRemove(void *data, wl_registry *reg, uint32_t name);
+
+  // wl_output
+  static void onOutputGeometry(void *data, wl_output *out, int32_t x, int32_t y, int32_t pw, int32_t ph,
+                               int32_t subpixel, const char *make, const char *model, int32_t transform);
+  static void onOutputMode(void *data, wl_output *out, uint32_t flags, int32_t width, int32_t height,
+                           int32_t refresh);
+  static void onOutputDone(void *data, wl_output *out);
+  static void onOutputScale(void *data, wl_output *out, int32_t factor);
+  static void onOutputName(void *data, wl_output *out, const char *name);
+  static void onOutputDescription(void *data, wl_output *out, const char *desc);
 
   // zwp_input_method_v1
   static void onImActivate(void *data, zwp_input_method_v1 *im, zwp_input_method_context_v1 *ctx);
@@ -289,12 +353,12 @@ class WaylandIm final : public WaylandContextSink {
 
   wl_display *display_ = nullptr;
   wl_registry *registry_ = nullptr;
-  DisplayLoop primaryLoop_{};
+  WaylandDisplaySource primaryLoop_;
 
   // Optional secondary observer display if KWin doesn't expose plasma_window_management on WAYLAND_SOCKET.
   wl_display *observerDisplay_ = nullptr;
   wl_registry *observerRegistry_ = nullptr;
-  DisplayLoop observerLoop_{};
+  WaylandDisplaySource observerLoop_;
 
   wl_compositor *compositor_ = nullptr;
   wl_shm *shm_ = nullptr;
@@ -320,7 +384,10 @@ class WaylandIm final : public WaylandContextSink {
   xkb_mod_index_t superIdx_ = XKB_MOD_INVALID;
 
   sd_event_source *repeatTimer_ = nullptr;
+  uint64_t nextWindowId_ = 1;
+  wayland::WindowFocusTracker focusTracker_;
   std::vector<std::unique_ptr<TrackedWindow>> windows_;
+  std::vector<std::unique_ptr<TrackedOutput>> outputs_;
   std::unique_ptr<ui::WaylandPopup> popup_;
 };
 

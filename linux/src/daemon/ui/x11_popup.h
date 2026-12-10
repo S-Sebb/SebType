@@ -37,6 +37,8 @@ float parseXftDpi(std::string_view resourceManager);
 std::pair<int32_t, int32_t> placePopupRect(const CaretRect &caret, int32_t popupW, int32_t popupH,
                                            const std::vector<MonitorRect> &monitors, int32_t screenW,
                                            int32_t screenH);
+float monitorLogicalWidthForCaret(const CaretRect &caret, const std::vector<MonitorRect> &monitors,
+                                  int32_t screenW, float scale);
 
 class X11Popup {
  public:
@@ -56,6 +58,7 @@ class X11Popup {
   bool connected() const { return conn_ != nullptr && window_ != XCB_NONE; }
   bool isMapped() const { return mapped_; }
   float scale() const { return scale_; }
+  float monitorLogicalWidth(const CaretRect &caret);
   void refreshScale();
 
   void setClickCallback(ClickCallback cb) { onClick_ = std::move(cb); }
@@ -68,8 +71,10 @@ class X11Popup {
  private:
   xcb_atom_t internAtom(const char *name);
   void setupWindowHints();
-  std::vector<MonitorRect> queryMonitors() const;
+  const std::vector<MonitorRect> &ensureMonitors();
   void blitLastBuffer();
+  void dispatchEvent(xcb_generic_event_t *ev);
+  void drainQueuedEvents();
   void handleXcbEvents();
 
   static int onXcbIo(sd_event_source *src, int fd, uint32_t revents, void *userdata);
@@ -84,6 +89,11 @@ class X11Popup {
   xcb_colormap_t colormap_ = XCB_NONE;
   xcb_window_t window_ = XCB_NONE;
   xcb_gcontext_t gc_ = XCB_NONE;
+
+  bool hasRandr_ = false;
+  uint8_t randrEventBase_ = 0;
+  std::vector<MonitorRect> cachedMonitors_;
+  bool monitorsDirty_ = true;
 
   bool mapped_ = false;
   float scale_ = 1.0f;

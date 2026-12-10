@@ -9,6 +9,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <unordered_map>
+#include <vector>
 
 struct zwp_input_panel_v1;
 struct zwp_input_panel_surface_v1;
@@ -35,6 +37,10 @@ class WaylandPopup {
   bool isReady() const { return surface_ != nullptr && panelSurface_ != nullptr; }
   bool isMapped() const { return mapped_; }
   float scale() const { return scale_; }
+  float maxLogicalWidth() const;
+
+  void setOutputLogicalWidth(wl_output *output, float logicalWidth);
+  void removeOutput(wl_output *output);
 
   void setClickCallback(ClickCallback cb) { onClick_ = std::move(cb); }
   void setScrollCallback(ScrollCallback cb) { onScroll_ = std::move(cb); }
@@ -113,6 +119,9 @@ class WaylandPopup {
   double axisAccum_ = 0.0;
   int32_t axis120Accum_ = 0;
   bool gotAxis120ThisFrame_ = false;
+
+  std::unordered_map<wl_output *, float> outputWidths_;
+  std::vector<wl_output *> enteredOutputs_;
 
   ClickCallback onClick_;
   ScrollCallback onScroll_;

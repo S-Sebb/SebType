@@ -18,6 +18,37 @@ namespace sebtype::daemon::ui {
 
 namespace {
 constexpr double kAxisStepThreshold = 15.0;
+constexpr float kPopupMarginLogical = 24.0f;
+constexpr float kMinMaxWidthLogical = 240.0f;
+constexpr float kDefaultMonitorWidthPx = 1920.0f;
+}  // namespace
+
+void WaylandPopup::setOutputLogicalWidth(wl_output *output, float logicalWidth) {
+  if (!output || logicalWidth <= 0.0f) return;
+  outputWidths_[output] = logicalWidth;
+}
+
+void WaylandPopup::removeOutput(wl_output *output) {
+  outputWidths_.erase(output);
+  std::erase(enteredOutputs_, output);
+}
+
+float WaylandPopup::maxLogicalWidth() const {
+  float best = 0.0f;
+  for (wl_output *out : enteredOutputs_) {
+    if (auto it = outputWidths_.find(out); it != outputWidths_.end() && it->second > 0.0f) {
+      best = (best == 0.0f) ? it->second : std::min(best, it->second);
+    }
+  }
+  if (best == 0.0f) {
+    for (const auto &[_, w] : outputWidths_) {
+      if (w > 0.0f) best = (best == 0.0f) ? w : std::min(best, w);
+    }
+  }
+  if (best == 0.0f) {
+    best = kDefaultMonitorWidthPx / std::max(1.0f, scale_);
+  }
+  return std::max(kMinMaxWidthLogical, best - kPopupMarginLogical);
 }
 
 WaylandPopup::WaylandPopup(wl_display *display, wl_compositor *compositor, wl_shm *shm,
@@ -249,8 +280,17 @@ void WaylandPopup::onBufferRelease(void *data, wl_buffer *) {
   slot->busy = false;
 }
 
-void WaylandPopup::onSurfaceEnter(void *, wl_surface *, wl_output *) {}
-void WaylandPopup::onSurfaceLeave(void *, wl_surface *, wl_output *) {}
+void WaylandPopup::onSurfaceEnter(void *data, wl_surface *, wl_output *out) {
+  auto *self = static_cast<WaylandPopup *>(data);
+  if (out && std::ranges::find(self->enteredOutputs_, out) == self->enteredOutputs_.end()) {
+    self->enteredOutputs_.push_back(out);
+  }
+}
+
+void WaylandPopup::onSurfaceLeave(void *data, wl_surface *, wl_output *out) {
+  auto *self = static_cast<WaylandPopup *>(data);
+  std::erase(self->enteredOutputs_, out);
+}
 
 void WaylandPopup::onSurfacePreferredScale(void *data, wl_surface *, int32_t factor) {
   auto *self = static_cast<WaylandPopup *>(data);
