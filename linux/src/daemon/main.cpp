@@ -5,6 +5,7 @@
 #include "tray_service.h"
 #include "ui/popup_controller.h"
 #include "wayland_im.h"
+#include "xim_server.h"
 
 #include <systemd/sd-bus.h>
 #include <systemd/sd-event.h>
@@ -141,12 +142,16 @@ int main(int argc, char **argv) {
   sebtype::daemon::WaylandIm wayland(&app, event, &popup);
   wayland.start();
 
+  sebtype::daemon::XimServer xim(&app, event, &popup);
+  xim.start();
+
   r = sd_event_loop(event);
   if (r < 0) {
     std::fprintf(stderr, "sebtype-im: sd_event_loop exited with error: %s\n", std::strerror(-r));
   }
 
   app.shutdown();
+  xim.stop();
   wayland.stop();
   ibus.stop();
   popup.stop();

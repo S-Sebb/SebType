@@ -53,13 +53,7 @@ void PopupController::start() {
   }
 
   if (app_ && !app_->options().headless && event_) {
-    x11Popup_ = std::make_unique<X11Popup>(event_);
-    if (x11Popup_->start()) {
-      x11Popup_->setClickCallback([this](float x, float y) { handleClick(x, y); });
-      x11Popup_->setScrollCallback([this](bool next) { handleScroll(next); });
-    } else {
-      x11Popup_.reset();
-    }
+    reconnectX11();
   }
 
   // Subscribe to XDG Desktop Portal theme changes for instant Breeze Light/Dark switching.
@@ -96,6 +90,16 @@ void PopupController::setWaylandPopup(WaylandPopup *popup) {
     waylandPopup_->setClickCallback([this](float x, float y) { handleClick(x, y); });
     waylandPopup_->setScrollCallback([this](bool next) { handleScroll(next); });
     waylandPopup_->setScaleCallback([this](float s) { handleScaleChanged(s); });
+  }
+}
+
+void PopupController::reconnectX11() {
+  if (!app_ || app_->options().headless || !event_ || hasX11Popup()) return;
+  auto next = std::make_unique<X11Popup>(event_);
+  if (next->start()) {
+    next->setClickCallback([this](float x, float y) { handleClick(x, y); });
+    next->setScrollCallback([this](bool nextPage) { handleScroll(nextPage); });
+    x11Popup_ = std::move(next);
   }
 }
 
