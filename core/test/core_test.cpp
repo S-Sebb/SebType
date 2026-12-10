@@ -2148,6 +2148,8 @@ struct FakeRime : Engine {
   std::vector<std::string> sidebar;
   std::map<int, std::vector<std::string>> lockedWords;
   int lockedSidebar = -1;
+  uint16_t fuzzyMask = 0;
+  uint16_t fuzzyPinyin() const override { return fuzzyMask; }
 
   struct Item {
     std::string text;
@@ -2418,11 +2420,12 @@ TEST_F(ChineseTest, TheModelsFixOfATypoInALongClauseComesFirst) {
   EXPECT_EQ(l[0], "刚刚参加工作就有车的人还想怎样") << testing::PrintToString(l);
 }
 
-// Fuzzy pinyin typed throughout (#563): zesiwodesu, 3 syllables short of their h, is 这是我的书 to the model.
-// Rime, without fuzzy pinyin, reads it as written (速 for su).
+// Fuzzy pinyin typed throughout (#563): zesiwodesu, 3 syllables short of their h, is 这是我的书 to the model
+// when fuzzy pinyin (Z_ZH | S_SH) is enabled, even when the base engine only emits the non-fuzzy reading.
 TEST_F(ChineseTest, TheModelsReadingOfFuzzyPinyinComesFirst) {
   const std::string in = "zesiwodesu";
   start({}, [&](FakeRime &r) {
+    r.fuzzyMask = fuzzy::Z_ZH | fuzzy::S_SH;
     r.words["zhe"] = {"这"}, r.words["shi"] = {"是"}, r.words["shu"] = {"书"};
     r.full[in] = "则是我的速", r.spelled[in] = "ze si wo de su";
   });
@@ -3744,7 +3747,7 @@ TEST(ChinesePinyinModelTest, UnifiedScoringFuzzyGuardOneTwoAndCloneHygiene) {
     EXPECT_EQ(rankOf(query("", "sanban"), "上班"), -1);
     const auto xh = query("", "xihua");
     EXPECT_GE(rankOf(xh, "喜欢"), 3) << testing::PrintToString(xh);
-    EXPECT_EQ(query("", "wozidaole").at(0), "我知道了");
+    EXPECT_EQ(rankOf(query("", "wozidaole"), "我知道了"), -1);
 
     // 2. 3-syllable 1+2 diversity and 3-syllable clone deferral.
     EXPECT_EQ(query("", "xiaoxiaren").at(0), "小虾仁");
@@ -3865,9 +3868,30 @@ TEST(ChinesePinyinModelTest, MultiWordFuzzyOffAndCompoundProtection) {
     EXPECT_EQ(rankOf(rqfzl, "让起飞涨价了"), -1) << testing::PrintToString(rqfzl);
     EXPECT_EQ(rankOf(rqfzl, "让其非张家乐"), -1) << testing::PrintToString(rqfzl);
 
-    // suanxiangdaxiaren: zero 双向打下人; once 大虾仁 is learned (as in real usage), 蒜香大虾仁 ranks #1.
+    // Fuzzy OFF drops disabled-fuzzy #1 hijacks too (diaozhenyanzhong -> no 调整严重; wozidaole -> no 我知道了).
+    const auto dzyz = query("", "diaozhenyanzhong");
+    EXPECT_EQ(rankOf(dzyz, "调整严重"), -1) << testing::PrintToString(dzyz);
+    EXPECT_GE(rankOf(dzyz, "掉帧严重"), 0) << testing::PrintToString(dzyz);
+
+    const auto wzdlOff = query("", "wozidaole");
+    EXPECT_EQ(rankOf(wzdlOff, "我知道了"), -1) << testing::PrintToString(wzdlOff);
+
+    // Mid-word -on -> -ong and non-full -in -> -ing partial typing stays intact.
+    const auto zhonPart = query("", "woxiangzhon");
+    EXPECT_TRUE(std::ranges::any_of(zhonPart, [](const std::string &t) { return t.starts_with("我想中"); }))
+        << testing::PrintToString(zhonPart);
+
+    // Cold suanxiangdaxiaren (fresh unlearned UserStore):
+    // - Zero 双向打下人 hijack; 蒜香大虾仁 reaches page 1 cold with no context and ranks #1 cold with context.
+    // - Once 大虾仁 is learned (as in real usage), 蒜香大虾仁 ranks #1 with no context too.
     const auto sxdxrCold = query("", "suanxiangdaxiaren");
     EXPECT_EQ(rankOf(sxdxrCold, "双向打下人"), -1) << testing::PrintToString(sxdxrCold);
+    EXPECT_GE(rankOf(sxdxrCold, "蒜香大虾仁"), 0) << testing::PrintToString(sxdxrCold);
+    EXPECT_LT(rankOf(sxdxrCold, "蒜香大虾仁"), 5) << testing::PrintToString(sxdxrCold);
+
+    const auto sxdxrColdCtx = query("我想吃", "suanxiangdaxiaren");
+    ASSERT_FALSE(sxdxrColdCtx.empty());
+    EXPECT_EQ(sxdxrColdCtx[0], "蒜香大虾仁") << testing::PrintToString(sxdxrColdCtx);
 
     eng->clear();
     eng->setContext("我想吃", "", false);
@@ -3884,8 +3908,8 @@ TEST(ChinesePinyinModelTest, MultiWordFuzzyOffAndCompoundProtection) {
     EXPECT_EQ(sxdxr[0], "蒜香大虾仁") << testing::PrintToString(sxdxr);
     EXPECT_EQ(rankOf(sxdxr, "双向打下人"), -1) << testing::PrintToString(sxdxr);
 
-    // Fuzzy ON: Z_ZH recovers wozidaole -> 我知道了; ALL keeps 蒜香排骨 #1 (double-fuzzy suan->shuang
-    // penalized on clauses) and sanban -> 上班 #1.
+    // Fuzzy ON: Z_ZH recovers wozidaole -> 我知道了; ALL keeps 蒜香排骨 #1, 蒜香鸡翅 #1 (double-fuzzy
+    // suan->shuang penalized on clauses), and sanban -> 上班 #1.
     s.fuzzyPinyin = fuzzy::Z_ZH;
     eng->applySettings(s, false);
     EXPECT_EQ(query("", "wozidaole").at(0), "我知道了");
@@ -3893,6 +3917,7 @@ TEST(ChinesePinyinModelTest, MultiWordFuzzyOffAndCompoundProtection) {
     s.fuzzyPinyin = fuzzy::ALL;
     eng->applySettings(s, false);
     EXPECT_EQ(query("", "suanxiangpaigu").at(0), "蒜香排骨");
+    EXPECT_EQ(query("", "suanxiangjichi").at(0), "蒜香鸡翅");
     EXPECT_EQ(query("", "sanban").at(0), "上班");
     EXPECT_EQ(query("", "wozidaole").at(0), "我知道了");
 

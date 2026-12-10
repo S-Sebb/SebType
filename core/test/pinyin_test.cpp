@@ -3106,11 +3106,13 @@ TEST(PinyinLatticeTest, SingleCharBackoffDoesNotBeatRealMultiCharCompounds) {
     ASSERT_GE(jc.size(), 4u);
     EXPECT_TRUE(std::any_of(jc.begin(), jc.begin() + 4, [](const DecodedCandidate &c) { return c.text == "蒜香鸡翅"; }));
 
-    // Real zh.dict: suanxiangdaxiaren keeps 蒜香* ahead of single-char 算+想/算+像 splits; with 大虾仁 learned,
-    // 蒜香大虾仁 ranks #1 ahead of 算向大虾仁 / 算想大虾仁.
+    // Real zh.dict: cold suanxiangdaxiaren (unlearned UserStore) keeps 蒜香* at #1 AND surfaces 蒜香大虾仁
+    // inside the top-4 LM scoring window via backed-off tail char / single-prev tail word diversity.
+    // With 大虾仁 learned, 蒜香大虾仁 ranks #1 ahead of 算向大虾仁 / 算想大虾仁.
     auto dxr = realLat.decode("suanxiangdaxiaren", nullptr, 6, false);
-    ASSERT_FALSE(dxr.empty());
+    ASSERT_GE(dxr.size(), 4u);
     EXPECT_TRUE(dxr[0].text.starts_with("蒜香")) << dxr[0].text;
+    EXPECT_TRUE(std::any_of(dxr.begin(), dxr.begin() + 4, [](const DecodedCandidate &c) { return c.text == "蒜香大虾仁"; }));
 
     UserStore store;
     store.learn("da xia ren", "大虾仁", true);
