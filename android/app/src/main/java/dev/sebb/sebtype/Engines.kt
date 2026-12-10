@@ -170,7 +170,7 @@ object Engines {
         }
     }
 
-    /** Saves the words English learned (AOSP's user history, in its files). */
+    /** Saves the words English learned (core/'s English history store). */
     fun saveEnglish() = english.execute { if (NativeCore.running(NativeCore.ENGLISH)) NativeCore.save(NativeCore.ENGLISH) }
 
     private fun hasPendingChineseWal(context: Context): Boolean =

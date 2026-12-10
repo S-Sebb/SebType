@@ -11,7 +11,7 @@ import kotlin.math.roundToInt
 
 /** Where the new app keeps its data besides Rime's and Mozc's folders ([Engines]). */
 object Data {
-    /** English's learned words (core/'s English engine, `en_history`) */
+    /** English's learned words (core/'s English engine, `en_history.tsv`) */
     fun englishDir(context: Context) = File(context.filesDir, "english")
 }
 
@@ -31,7 +31,7 @@ object Migration {
     private const val OLD_LEARNING = "pref_key_use_personalized_dicts"
 
     fun run(context: Context) {
-        // English's learned words: the same AOSP format; core/'s engine learns them anew on its first start.
+        // English's learned words: legacy ver4 format; core/'s English engine migrates them on its first start.
         val english = File(context.filesDir, ENGLISH_HISTORY)
         if (english.isDirectory) {
             val to = File(Data.englishDir(context).apply { mkdirs() }, ENGLISH_HISTORY)

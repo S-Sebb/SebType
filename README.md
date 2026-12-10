@@ -107,9 +107,9 @@ SebType is its own keyboard for Android, Linux and Windows. It builds on these p
 
 - **SebType Pinyin & Wubi 86** (`data/chinese/zh.dict`, `data/wubi/wb86.dict`): Chinese input (built from jieba, pypinyin, THUOCL, CC-CEDICT, OpenCC, Unicode CLDR, and fcitx/libime's Wubi 86 table)
 - **SebType Japanese** (`data/japanese/ja.dict`): Japanese input (built from Mozc OSS dictionary data, NAIST IPAdic, WorksApplications SudachiDict, EDRDG JMdict, and Unicode CLDR)
-- **[AOSP LatinIME](https://android.googlesource.com/platform/packages/inputmethods/LatinIME)**, [llama.cpp](https://github.com/ggml-org/llama.cpp): English, Chinese and Japanese suggestions and corrections on SebType's own models
+- **[llama.cpp](https://github.com/ggml-org/llama.cpp)**: English, Chinese and Japanese suggestions and corrections on SebType's own models
 - **[Fcitx5](https://github.com/fcitx/fcitx5)**: input on Linux; [Weasel](https://github.com/rime/weasel): the layout of the Windows candidate window
-- **[wordfreq](https://github.com/rspeer/wordfreq)** and [SCOWL](https://wordlist.aspell.net): the English dictionary's frequencies and checks
+- **[AOSP LatinIME](https://android.googlesource.com/platform/packages/inputmethods/LatinIME)** (en_US word list), **[wordfreq](https://github.com/rspeer/wordfreq)** and **[SCOWL](https://wordlist.aspell.net)**: the English dictionary's words, frequencies and checks
 - **Nunito**, **Pixelify Sans**, **Jersey 10** and **Noto Sans CJK**: the fonts
 
 SebType's own code is under the [Apache 2.0 licence](LICENSE-SebType). Until 2026-11 (#262) the Android app
@@ -132,7 +132,7 @@ came from:
 | SebType's tray in `linux/src/tray.*` (ported from Fcitx5's notificationitem) | LGPL-2.1-or-later, like Fcitx5 ([LICENSE-LGPL-2.1](LICENSE-LGPL-2.1)) |
 | The Rust crates built into the SebType Configurator on Windows and Linux (Slint, winit, and what they link) | Their own licences (MIT, Apache-2.0, BSD, BSL-1.0, ISC, Zlib, Unicode-3.0, and Slint's Royalty-free 2.0), which Setup installs in `licenses\configurator\` and the Linux package in `/usr/share/licenses/sebtype/configurator-crates-LICENSE` |
 | The libraries in SebType's Windows `sebtype-server.exe` (llama.cpp), and the Python that runs sync | Their own licences, which Setup installs in `licenses\` in SebType's folder |
-| What SebType's core links, built into the Linux add-on and the phone's native library (their licences in the package and in `android/native/src/main/assets/licenses/`): llama.cpp, llamafile's sgemm and YaRN (in ggml); AOSP LatinIME's decoder (on the phone) | MIT; Apache-2.0 |
+| What SebType's core links, built into the Linux add-on and the phone's native library (their licences in the package and in `android/native/src/main/assets/licenses/`): llama.cpp, llamafile's sgemm and YaRN (in ggml) | MIT |
 
 </details>
 

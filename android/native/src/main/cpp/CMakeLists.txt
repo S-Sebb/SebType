@@ -1,7 +1,7 @@
-# libsebtype.so, the phone's native library (#191, #564, #565): core/ with SebType's own zero-GPL Chinese
-# Pinyin engine (sebtype-pinyin over mmapped zh.dict), Chinese LM (sebtype-chinese), Japanese KanaKanji
-# engine (sebtype-japanese over mmapped ja.dict), Japanese LM (sebtype-japanese-model), English (AOSP
-# LatinIME + SebType's model), and the JNI glue NativeCore.kt calls.
+# libsebtype.so, the phone's native library (#191, #564, #565, #789): core/ with SebType's own zero-GPL
+# Chinese Pinyin engine (sebtype-pinyin over mmapped zh.dict), Chinese LM (sebtype-chinese), Japanese
+# KanaKanji engine (sebtype-japanese over mmapped ja.dict), Japanese LM (sebtype-japanese-model), English
+# (sebtype-english over mmapped en_US.dict + SebType's model), and the JNI glue NativeCore.kt calls.
 cmake_minimum_required(VERSION 3.22)
 project(sebtype-native CXX C)
 

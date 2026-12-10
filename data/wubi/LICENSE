@@ -46,8 +46,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 This licence covers SebType's own code: core/, linux/, windows/, pc/, art/, data/, docs/, sync-server/,
 tools/, engines/sebtype-lm/, .github/ and android/, except the files from other projects that README.md
-("Licences") and NOTICE list. Each of those folders has a LICENSE file naming its exceptions. engines/
-holds pristine AOSP LatinIME, under its own licence (engines/LICENSE).
+("Licences") and NOTICE list. Each of those folders has a LICENSE file naming its exceptions.
 
                                  Apache License
                            Version 2.0, January 2004

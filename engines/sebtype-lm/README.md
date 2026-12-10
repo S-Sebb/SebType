@@ -23,5 +23,5 @@ The models are committed, not fetched, so that builds work offline and with no r
 held until stage 6). A new model replaces the file, and this README's size and hash, in the PR that shows it
 passes its harness (`android/test/english/run.sh`, `android/test/chinese-lm/run.sh`).
 
-`core/src/english.cpp` runs it behind `core/`: AOSP's decoder (`engines/latinime`) finds the candidates, and
-the model ranks them, decides what a space corrects and predicts the next words.
+`core/src/english.cpp` runs it behind `core/`: SebType's own English decoder (`core/src/en_*.cpp`) finds
+the candidates, and the model ranks them, decides what a space corrects and predicts the next words.

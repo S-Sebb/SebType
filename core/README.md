@@ -22,17 +22,17 @@ Windows the text service and its server in [`windows/`](../windows), on Android 
 
 ## English
 
-`src/english.cpp` (`makeEnglish` in `include/sebtype/hosts.h`) runs AOSP LatinIME's decoder, copied unchanged
-into [`engines/latinime`](../engines/latinime), called directly without Java, on the dictionary
-`data/en-dict/en_US.dict`, and SebType's model ([`engines/sebtype-lm`](../engines/sebtype-lm)) on llama.cpp.
-The decoder finds the words near the keys tapped (`Engine::setLayout` gives their rectangles, `Key::x` and `y`
-the touch point); the model ranks them and decides what a space corrects. The model loads on a worker thread when
-the first letter is typed; until then AOSP's own autocorrect rule decides. Next words are computed on that thread
-for the text before the cursor (`Engine::setContext`) and announced through the `ready` callback; before the
-model has loaded, the dictionaries' word pairs stand in. Learned words go to AOSP's user-history dictionary in
-the user folder (none when learning is off), offensive words are never suggested or learned, a word after "@"
-lists e-mail domains, and punctuation after a picked word joins it (#39). CMake builds it with
-`-DSEBTYPE_ENGLISH=ON`.
+`src/english.cpp` (`makeEnglish` in `include/sebtype/hosts.h`) runs SebType's own zero-external-dependency
+C++20 English decoder (`src/en_dict.cpp`, `src/en_decoder.cpp`, `src/en_store.cpp`) on the mmapped
+dictionary `data/en-dict/en_US.dict`, and SebType's model ([`engines/sebtype-lm`](../engines/sebtype-lm))
+on llama.cpp. The decoder finds the words near the keys tapped (`Engine::setLayout` gives their rectangles,
+`Key::x` and `y` the touch point); the model ranks them and decides what a space corrects. The model loads
+on a worker thread when the first letter is typed; until then the decoder's autocorrect rule decides. Next
+words are computed on that thread for the text before the cursor (`Engine::setContext`) and announced
+through the `ready` callback; before the model has loaded, the user history's word pairs stand in. Learned
+words go to `en_history.tsv` in the user folder (with one-time migration from legacy AOSP ver4 history;
+none when learning is off), offensive words are never suggested or learned, a word after "@" lists e-mail
+domains, and punctuation after a picked word joins it (#39). CMake builds it with `-DSEBTYPE_ENGLISH=ON`.
 
 ## 中文's model
 
@@ -93,7 +93,6 @@ tests run with `test/japanese.sh`, and the Japanese harness (`android/test/japan
 ## Licences and credits
 
 - SebType's own code here is Apache-2.0 ([LICENSE-SebType](../LICENSE-SebType)).
-- AOSP LatinIME's decoder is Apache-2.0 (`engines/latinime/NOTICE`).
 - SebType's Chinese dictionaries are CC BY-SA 4.0 ([data/chinese/LICENSE](../data/chinese/LICENSE)) and
   LGPL-3.0-or-later ([data/wubi/LICENSE](../data/wubi/LICENSE)); SebType's Japanese dictionary is CC BY-SA 4.0
   ([data/japanese/LICENSE](../data/japanese/LICENSE)); SebType's English, Chinese and Japanese models are

@@ -56,7 +56,7 @@ before it; r3 added everyday sources and texting style but fixed fewer misspelli
 - Exported to GGUF and quantised to Q8_0 (`export.sh`): Q6_K, FUTO's, ran 1.4 times as slow on a phone's little
   cores (#406).
 
-On the phone, AOSP's decoder finds the candidates for the typed letters. The model scores each of the first 6
+On the phone, SebType's English decoder finds the candidates for the typed letters. The model scores each of the first 6
 and the typed word as `context <T>typed<S>candidate`, and `decide()` in `engines/sebtype-lm/sebtype_lm.cpp`
 adds the decoder's own score to rank them and to decide whether a space corrects the word. Its weights are
 tuned on dev sets made from held-out corpus lines (`dev_sets.py`, `tune.py`), never on the harness's sets.
