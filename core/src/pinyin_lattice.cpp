@@ -20,8 +20,9 @@ constexpr float kAbbrPenalty = 2.8f;
 constexpr float kNineKeyAbbr2Penalty = 2.5f;
 constexpr float kNineKeyAbbr3Penalty = 4.8f;
 constexpr float kNineKeyAbbr4Penalty = 6.5f;
-constexpr float kWordPenalty = 1.2f;
-constexpr float kBackoffPenalty = 1.5f;
+constexpr float kWordPenalty = 1.5f;
+constexpr float kBackoffPenalty = 1.8f;
+constexpr float kSingleCharBackoffPenalty = 2.0f;
 constexpr float kPassthroughPenalty = 25.0f;
 constexpr float kLearnedBonus = 9.0f;
 constexpr float kMyWordBonus = 11.0f;
@@ -1067,22 +1068,29 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
     int prevStateIdx = -1;
     int arcIdx = -1;
     uint8_t edits = 0;
+    uint8_t prevSylCount = 0;
   };
 
   // Forward Viterbi: at each pos, keep top kBeamWidth states
   std::vector<std::vector<State>> dp(n + 1);
-  dp[start0].push_back({0.0f, UINT32_MAX, -1, -1, -1, 0});
+  dp[start0].push_back({0.0f, UINT32_MAX, -1, -1, -1, 0, 0});
 
   auto arcTransitionScore = [&](const State &st, const WordArc &arc) -> float {
     float lm = arc.unigram;
+    bool backedOff = false;
     if (st.prevPos >= 0) {
       if (st.prevWordId != UINT32_MAX && arc.wordId != UINT32_MAX) {
         if (auto bg = dict_->bigramLogProb(st.prevWordId, arc.wordId)) lm = *bg;
-        else lm = arc.unigram - kBackoffPenalty;
+        else {
+          lm = arc.unigram - kBackoffPenalty;
+          backedOff = true;
+        }
       } else {
         lm = arc.unigram - kBackoffPenalty;
+        backedOff = true;
       }
     }
+    if (backedOff && st.prevSylCount == 1 && arc.sylCount == 1) lm -= kSingleCharBackoffPenalty;
     return lm - kWordPenalty - arc.extraCost + arc.userBonus;
   };
 
@@ -1118,7 +1126,7 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
         if (!unlimitedEdits && st.edits + arc.edits > maxEdits) continue;
         const float nextScore = st.score + arcTransitionScore(st, arc);
         const uint8_t nextE = static_cast<uint8_t>(std::min<int>(255, st.edits + arc.edits));
-        dp[arc.nextPos].push_back({nextScore, arc.wordId, static_cast<int>(pos), si, ai, nextE});
+        dp[arc.nextPos].push_back({nextScore, arc.wordId, static_cast<int>(pos), si, ai, nextE, arc.sylCount});
       }
     }
   }
@@ -1136,8 +1144,17 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
     cand.exactFull = !revArcs.empty();
     cand.learned = (revArcs.size() == 1);
     bool prevSep = false;
+    uint32_t prevWordId = UINT32_MAX;
+    uint8_t prevSylCount = 0;
     for (auto it = revArcs.rbegin(); it != revArcs.rend(); ++it) {
       const WordArc &a = arcs[it->first][it->second];
+      if (prevSylCount == 1 && a.sylCount == 1) {
+        const bool hasBg = (prevWordId != UINT32_MAX && a.wordId != UINT32_MAX &&
+                            dict_->bigramLogProb(prevWordId, a.wordId).has_value());
+        if (!hasBg) cand.hasSingleCharBackoff = true;
+      }
+      prevWordId = a.wordId;
+      prevSylCount = a.sylCount;
       cand.text += a.text;
       if (!cand.preedit.empty()) cand.preedit += (prevSep ? '\'' : ' ');
       cand.preedit += a.preedit;
@@ -1612,11 +1629,15 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
           }
         }
       } else {
+        constexpr float kHeadSentenceFloor = 3.5f;
         const size_t headSent = (topSyls >= 4) ? 4u : 1u;
         size_t sentEmitted = 0;
         for (size_t i = 0; i < full.size(); ++i) {
           if (full[i].sentence) {
             if (sentEmitted >= headSent) continue;
+            if (sentEmitted > 0 && !full[0].hasSingleCharBackoff && full[i].hasSingleCharBackoff &&
+                full[i].score < full[0].score - kHeadSentenceFloor)
+              continue;
             ++sentEmitted;
           }
           pushUnique(full[i]);

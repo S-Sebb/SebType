@@ -25,6 +25,7 @@ struct DecodedCandidate {
   bool exactFull = false;      // every syllable was exact full pinyin
   bool hasSlip = false;        // used Pass 2 typo/slip edit
   bool hasPassthrough = false; // fell back to raw ASCII passthrough
+  bool hasSingleCharBackoff = false; // used a backed-off 1-char -> 1-char transition
 };
 
 // A 9-key syllable or prefix locked via the syllable-prefix sidebar (#739).

@@ -227,6 +227,10 @@ def table(a, b):
     for name, label in (
         ("exact-protect", "Exact reading protected, fuzzy off (top-1 / top-3)"),
         (
+            "exact-multiword",
+            "Multi-word everyday compounds protected, fuzzy off (top-1 / top-3)",
+        ),
+        (
             "fuzzy-exact",
             "Hybrid fuzzy on: frequent fuzzy + everyday exact (top-1 / top-3)",
         ),
@@ -283,6 +287,7 @@ BAR_SETS = [
     "slips",
     "variants",
     "exact-protect",
+    "exact-multiword",
     "fuzzy-exact",
     "three-syl",
 ]
@@ -418,6 +423,33 @@ def _bar_one(path, summary, stack, base_stack, prefix=""):
         )
         print(
             f"{'PASS' if passed else 'FAIL'} {prefix}exact-protect guard (0 hijacks, top3>=90, page1>=95): {detail}"
+        )
+
+    em_items, em_rows = _load_set_rows("exact-multiword")
+    if em_items is not None:
+        hijacks = []
+        for it, r in zip(em_items, em_rows):
+            note = it[3] if len(it) > 3 else ""
+            if note.startswith("no_hijack="):
+                top3 = r[3].split("|") if len(r) > 3 else []
+                for bad in note.split("=", 1)[1].split(","):
+                    if bad in top3:
+                        hijacks.append(f"{it[1]}→{bad} (got {r[3]})")
+        em = ours["exact-multiword"]
+        passed = (
+            not hijacks
+            and em["top1"] >= 82.0
+            and em["top3"] >= 90.0
+            and em["page1"] >= 90.0
+        )
+        ok &= passed
+        detail = (
+            ", ".join(hijacks[:5])
+            if hijacks
+            else f"top1={em['top1']} top3={em['top3']} page1={em['page1']}"
+        )
+        print(
+            f"{'PASS' if passed else 'FAIL'} {prefix}exact-multiword guard (0 hijacks, top1>=82, top3>=90, page1>=90): {detail}"
         )
 
     fe_items, fe_rows = _load_set_rows("fuzzy-exact")

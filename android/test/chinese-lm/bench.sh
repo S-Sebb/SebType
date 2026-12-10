@@ -96,7 +96,9 @@ for set in "${sets[@]}"; do
     name=$(basename "$set" .tsv)
     user_dir="$work/user-$stack-$name"
     set_opts=()
-    [[ $name == fuzzy-exact ]] && set_opts+=(fuzzyMask=4095)
+    case $name in
+      fuzzy-exact|fuzzy-chat|fuzzy-news|dev-fuzzy-chat|dev-fuzzy-news) set_opts+=(fuzzyMask=4095) ;;
+    esac
     args=("$dict" "$user_dir" "$set" "$out/$stack.$name.tsv")
     [[ $stack == pinyin ]] && args+=("${set_opts[@]}" "${pinyin_options[@]}")
     [[ $stack == model ]] && args+=("$model" "${options[@]}" "${set_opts[@]}" "${pinyin_options[@]}")

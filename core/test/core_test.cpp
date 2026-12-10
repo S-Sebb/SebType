@@ -3738,7 +3738,7 @@ TEST(ChinesePinyinModelTest, UnifiedScoringFuzzyGuardOneTwoAndCloneHygiene) {
     EXPECT_EQ(rankOf(query("", "zidao"), "知道"), -1);
     EXPECT_EQ(query("", "zuyi").at(0), "足以");
     EXPECT_EQ(rankOf(query("", "zuyi"), "注意"), -1);
-    EXPECT_GE(rankOf(query("", "yijin"), "已经"), 3);
+    EXPECT_EQ(rankOf(query("", "yijin"), "已经"), -1);
     EXPECT_EQ(rankOf(query("", "sijian"), "时间"), -1);
     EXPECT_EQ(query("", "sanban").at(0), "三班");
     EXPECT_EQ(rankOf(query("", "sanban"), "上班"), -1);
@@ -3789,6 +3789,116 @@ TEST(ChinesePinyinModelTest, UnifiedScoringFuzzyGuardOneTwoAndCloneHygiene) {
     EXPECT_EQ(zwOn.at(0), "周围") << testing::PrintToString(zwOn);
     EXPECT_GE(rankOf(zwOn, "走位"), 0) << testing::PrintToString(zwOn);
     EXPECT_LT(rankOf(zwOn, "走位"), 3) << testing::PrintToString(zwOn);
+  }
+}
+
+// Multi-word exact-reading protection with fuzzy OFF (and calibrated fuzzy ON):
+// - Disabled-fuzzy and low-confidence edit generations (双向排骨, 双向继持, 周围很好, 作为很好, 买双险,
+//   长安以西, 让起飞涨价了, 双向打下人) must not hijack coherent multi-word exact phrases when fuzzy is OFF.
+// - Single-char backoff penalty + alone exact-LM prior keep 蒜香鸡翅 / 蒜香排骨 / 走位很好 / 买蒜香 /
+//   蒜香大虾仁 (with 大虾仁 learned) on top.
+// - With fuzzy ON (Z_ZH / ALL), wozidaole -> 我知道了, sanban -> 上班, and suanxiangpaigu -> 蒜香排骨 all hold.
+TEST(ChinesePinyinModelTest, MultiWordFuzzyOffAndCompoundProtection) {
+  for (bool touch : {false, true}) {
+    const auto userDir = std::filesystem::temp_directory_path() /
+                         ("sebtype-zh-mw-" + std::to_string(getpid()) + "-" + (touch ? "1" : "0"));
+    std::filesystem::remove_all(userDir);
+    std::filesystem::create_directories(userDir);
+
+    PinyinPaths pp{ZH_DICT, 0, 0, userDir.string(), touch};
+    auto base = makePinyin(pp);
+    ASSERT_TRUE(base->available());
+    Settings s;
+    s.pageSize = 6;
+    s.fuzzyPinyin = 0;
+    base->applySettings(s, true);
+    ChineseModelPaths zhPaths{ZH_MODEL, "", 1};
+    zhPaths.synchronous = true;
+    auto eng = withChineseModel(std::move(base), zhPaths, nullptr);
+    eng->applySettings(s, true);
+
+    auto query = [&](const std::string &ctx, const std::string &in, int max = 12) {
+      eng->clear();
+      eng->setContext(ctx, "", false);
+      for (char c : in) eng->key({static_cast<uint32_t>(c), 0, false});
+      std::vector<std::string> out;
+      for (const auto &c : eng->candidates(max)) out.push_back(c.text);
+      return out;
+    };
+    auto rankOf = [](const std::vector<std::string> &l, const std::string &w) -> int {
+      auto it = std::ranges::find(l, w);
+      return it == l.end() ? -1 : static_cast<int>(it - l.begin());
+    };
+
+    const auto sxpg = query("", "suanxiangpaigu");
+    ASSERT_FALSE(sxpg.empty());
+    EXPECT_EQ(sxpg[0], "蒜香排骨") << testing::PrintToString(sxpg);
+    EXPECT_EQ(rankOf(sxpg, "双向排骨"), -1) << testing::PrintToString(sxpg);
+    EXPECT_EQ(rankOf(sxpg, "双向排股"), -1) << testing::PrintToString(sxpg);
+
+    const auto zwhh = query("", "zouweihenhao");
+    ASSERT_FALSE(zwhh.empty());
+    EXPECT_EQ(zwhh[0], "走位很好") << testing::PrintToString(zwhh);
+    EXPECT_EQ(rankOf(zwhh, "周围很好"), -1) << testing::PrintToString(zwhh);
+    const int zwhhEdit = rankOf(zwhh, "作为很好");
+    EXPECT_TRUE(zwhhEdit < 0 || zwhhEdit >= 3) << testing::PrintToString(zwhh);
+
+    const auto msx = query("", "maisuanxiang");
+    EXPECT_GE(rankOf(msx, "买蒜香"), 0) << testing::PrintToString(msx);
+    EXPECT_LT(rankOf(msx, "买蒜香"), 2) << testing::PrintToString(msx);
+    EXPECT_EQ(rankOf(msx, "买双险"), -1) << testing::PrintToString(msx);
+
+    const auto cayx = query("", "changanyixia");
+    const int cayxBad = rankOf(cayx, "长安以西");
+    EXPECT_TRUE(cayxBad < 0 || cayxBad >= 3) << testing::PrintToString(cayx);
+
+    const auto sxjc = query("", "suanxiangjichi");
+    ASSERT_FALSE(sxjc.empty());
+    EXPECT_EQ(sxjc[0], "蒜香鸡翅") << testing::PrintToString(sxjc);
+    EXPECT_EQ(rankOf(sxjc, "双向继持"), -1) << testing::PrintToString(sxjc);
+    EXPECT_EQ(rankOf(sxjc, "双向继次"), -1) << testing::PrintToString(sxjc);
+    EXPECT_EQ(rankOf(sxjc, "双向继齿"), -1) << testing::PrintToString(sxjc);
+
+    const auto rqfzl = query("", "ranqifeizhangjiale");
+    ASSERT_FALSE(rqfzl.empty());
+    EXPECT_EQ(rqfzl[0], "燃气费涨价了") << testing::PrintToString(rqfzl);
+    EXPECT_EQ(rankOf(rqfzl, "让起飞涨价了"), -1) << testing::PrintToString(rqfzl);
+    EXPECT_EQ(rankOf(rqfzl, "让其非张家乐"), -1) << testing::PrintToString(rqfzl);
+
+    // suanxiangdaxiaren: zero 双向打下人; once 大虾仁 is learned (as in real usage), 蒜香大虾仁 ranks #1.
+    const auto sxdxrCold = query("", "suanxiangdaxiaren");
+    EXPECT_EQ(rankOf(sxdxrCold, "双向打下人"), -1) << testing::PrintToString(sxdxrCold);
+
+    eng->clear();
+    eng->setContext("我想吃", "", false);
+    for (char c : std::string("daxiaren")) eng->key({static_cast<uint32_t>(c), 0, false});
+    const auto dxrCands = eng->candidates(6);
+    const int dxrIdx = static_cast<int>(
+        std::ranges::find(dxrCands, "大虾仁", &Candidate::text) - dxrCands.begin());
+    ASSERT_LT(dxrIdx, static_cast<int>(dxrCands.size()));
+    eng->selectAt(dxrIdx);
+    EXPECT_EQ(eng->takeCommit(), "大虾仁");
+
+    const auto sxdxr = query("", "suanxiangdaxiaren");
+    ASSERT_FALSE(sxdxr.empty());
+    EXPECT_EQ(sxdxr[0], "蒜香大虾仁") << testing::PrintToString(sxdxr);
+    EXPECT_EQ(rankOf(sxdxr, "双向打下人"), -1) << testing::PrintToString(sxdxr);
+
+    // Fuzzy ON: Z_ZH recovers wozidaole -> 我知道了; ALL keeps 蒜香排骨 #1 (double-fuzzy suan->shuang
+    // penalized on clauses) and sanban -> 上班 #1.
+    s.fuzzyPinyin = fuzzy::Z_ZH;
+    eng->applySettings(s, false);
+    EXPECT_EQ(query("", "wozidaole").at(0), "我知道了");
+
+    s.fuzzyPinyin = fuzzy::ALL;
+    eng->applySettings(s, false);
+    EXPECT_EQ(query("", "suanxiangpaigu").at(0), "蒜香排骨");
+    EXPECT_EQ(query("", "sanban").at(0), "上班");
+    EXPECT_EQ(query("", "wozidaole").at(0), "我知道了");
+
+    eng.reset();
+    std::error_code ec;
+    std::filesystem::remove_all(userDir, ec);
   }
 }
 #endif
