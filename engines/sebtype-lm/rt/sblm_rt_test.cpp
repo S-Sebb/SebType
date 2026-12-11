@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <random>
 #include <string>
@@ -292,6 +293,23 @@ void testFp16Roundtrip() {
         const float tol = std::max(1e-4f, std::fabs(v) * 2e-3f);
         CHECK(std::fabs(r - v) <= tol, "fp16 roundtrip error");
     }
+    // Verify IEEE-754 subnormal round-to-nearest-even matches hardware F16C/NEON bit-for-bit.
+    const float subnormals[8] = {
+        std::ldexp(1.0f, -25),                  // exact midpoint 0..min_subnormal -> 0 (even)
+        std::ldexp(1.0f, -25) * 1.0001f,        // just above midpoint -> 1
+        std::ldexp(3.0f, -25),                  // midpoint 1..2 -> 2 (even)
+        std::ldexp(5.0f, -25),                  // midpoint 2..3 -> 2 (even)
+        std::ldexp(1.0f, -14) - std::ldexp(1.0f, -25),  // rounds up to smallest normal 2^-14
+        -std::ldexp(3.0f, -25),                 // negative midpoint -> -2 (even)
+        std::ldexp(1.0f, -26),                  // underflows to +0
+        -std::ldexp(1.0f, -26),                 // underflows to -0
+    };
+    uint16_t hwOut[8] = {};
+    sblm::detectKernels().f32ToFp16(subnormals, hwOut, 8);
+    for (int i = 0; i < 8; ++i) {
+        const uint16_t sc = sblm::f32ToFp16Scalar(subnormals[i]);
+        CHECK(sc == hwOut[i], "f32ToFp16Scalar subnormal rounding differs from hardware SIMD");
+    }
     std::printf("[PASS] testFp16Roundtrip\n");
 }
 
@@ -512,8 +530,89 @@ void testTreeKvCacheAndCanonAndNgramParity() {
     treeSess.freeCells({c12, a13, a14, a15, b1, b16, b17});
     CHECK(treeSess.usedCells() == static_cast<int>(prefix.size()), "freeCells leak");
 
+    // Verify ancestor chain guard rejects orphaned/freed/reused parent cells cleanly
+    {
+        sblm::Session guardSess(model, 1, false, 16);
+        const int32_t c0 = guardSess.allocCell(1, -1);
+        const int32_t c1 = guardSess.allocCell(8, c0);
+        const int32_t c2 = guardSess.allocCell(9, c1);
+        std::vector<float> tmp;
+        const sblm::Session::BatchItem okBatch[] = {{c0, false}, {c1, false}, {c2, true}};
+        CHECK(guardSess.evalBatch(okBatch, 3, tmp) == 1, "valid chain eval");
+        // Free parent c1 -> c2's ancestor chain is now broken (dead cell)
+        guardSess.freeCell(c1);
+        const sblm::Session::BatchItem badDead[] = {{c2, true}};
+        CHECK(guardSess.evalBatch(badDead, 1, tmp) == -1, "dead ancestor must fail");
+        // Reallocate c1 as a root (pos=0) -> c2 (pos=2) now points to pos=0 (!= 1), must still fail!
+        const int32_t reused = guardSess.allocCell(10, -1);
+        CHECK(reused == c1, "expected slot reuse");
+        CHECK(guardSess.evalBatch(badDead, 1, tmp) == -1, "reused ancestor with mismatched pos must fail");
+    }
+
     std::printf("[PASS] testTreeKvCacheAndCanonAndNgramParity (maxSimdDiff=%.2e, maxTreeDiff=%.2e)\n",
                 maxSimdDiff, maxTreeDiff);
+}
+
+void testLoaderValidationHardening() {
+    const auto good = makeSyntheticSblm(/*isBpe=*/false, /*useConv=*/true, /*useNgram=*/true, /*useQkNorm=*/true, 777);
+
+    // 1. Truncated header and truncated payload
+    {
+        sblm::Model m;
+        CHECK(!m.openBuffer(std::vector<uint8_t>(good.begin(), good.begin() + 64)), "truncated header must fail");
+        CHECK(!m.openBuffer(std::vector<uint8_t>(good.begin(), good.end() - 128)), "truncated payload must fail");
+    }
+
+    // 2. Overflowing n_heads * head_dim (wraps in 32-bit unsigned multiplication to d_model=64)
+    {
+        auto buf = good;
+        sblm::SblmHeader hdr{};
+        std::memcpy(&hdr, buf.data(), sizeof(hdr));
+        hdr.n_heads = 0x10001u;
+        hdr.head_dim = 0x10000u;
+        std::memcpy(buf.data(), &hdr, sizeof(hdr));
+        sblm::Model m;
+        CHECK(!m.openBuffer(buf), "overflowing n_heads*head_dim must fail");
+    }
+
+    // 3. Out-of-range special token IDs (tok_b_id == vocab_size, bos_id == -2, unk_id == -1)
+    for (int mode = 0; mode < 3; ++mode) {
+        auto buf = good;
+        sblm::SblmHeader hdr{};
+        std::memcpy(&hdr, buf.data(), sizeof(hdr));
+        if (mode == 0) hdr.tok_b_id = static_cast<int32_t>(hdr.vocab_size);
+        else if (mode == 1) hdr.bos_id = -2;
+        else hdr.unk_id = -1;
+        std::memcpy(buf.data(), &hdr, sizeof(hdr));
+        sblm::Model m;
+        CHECK(!m.openBuffer(buf), "out-of-range special token ID must fail");
+    }
+
+    // 4. Misaligned F32 tensor (non-4-byte-aligned APK slice offset)
+    {
+        const std::string misFile = (std::filesystem::temp_directory_path() / "sblm_test_misaligned.apk").string();
+        {
+            std::ofstream f(misFile, std::ios::binary);
+            std::vector<char> pad(4097, 0);  // offset 4097 is not 4-byte aligned!
+            f.write(pad.data(), static_cast<std::streamsize>(pad.size()));
+            f.write(reinterpret_cast<const char *>(good.data()), static_cast<std::streamsize>(good.size()));
+        }
+        sblm::Model m;
+        CHECK(!m.openFile(misFile, 4097, static_cast<int64_t>(good.size())), "misaligned APK F32 offset must fail");
+        std::remove(misFile.c_str());
+    }
+
+    // 5. Model::close() clears tokenizer state (no dangling string_views)
+    {
+        sblm::Model m;
+        CHECK(m.openBuffer(good), "good model must open");
+        CHECK(m.tokenizer().vocabSize() > 0, "tokenizer populated");
+        m.close();
+        CHECK(!m.isValid(), "model invalid after close");
+        CHECK(m.tokenizer().vocabSize() == 0, "tokenizer cleared on close");
+    }
+
+    std::printf("[PASS] testLoaderValidationHardening\n");
 }
 
 void testMmapOffsetAndWrappers() {
@@ -521,8 +620,9 @@ void testMmapOffsetAndWrappers() {
     auto zhBytes = makeSyntheticSblm(/*isBpe=*/false, /*useConv=*/true, /*useNgram=*/true, /*useQkNorm=*/true, 101);
     auto enBytes = makeSyntheticSblm(/*isBpe=*/true, /*useConv=*/true, /*useNgram=*/true, /*useQkNorm=*/true, 202);
 
-    const std::string zhApk = "/tmp/sblm_test_zh.apk";
-    const std::string enFile = "/tmp/sblm_test_en.sblm";
+    const auto tmpDir = std::filesystem::temp_directory_path();
+    const std::string zhApk = (tmpDir / "sblm_test_zh.apk").string();
+    const std::string enFile = (tmpDir / "sblm_test_en.sblm").string();
     const int64_t apkOffset = 4096;
     {
         std::ofstream f(zhApk, std::ios::binary);
@@ -603,6 +703,7 @@ int main() {
     testThreadPool();
     testSimdVsScalarKernels();
     testTreeKvCacheAndCanonAndNgramParity();
+    testLoaderValidationHardening();
     testMmapOffsetAndWrappers();
     if (gFailures > 0) {
         std::fprintf(stderr, "FAILED: %d check(s) failed\n", gFailures);

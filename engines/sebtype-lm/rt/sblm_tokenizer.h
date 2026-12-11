@@ -15,6 +15,7 @@ namespace sblm {
 class Tokenizer {
 public:
     bool init(const SblmHeader &hdr, const uint8_t *vocabData, size_t vocabBytes);
+    void clear();
 
     int vocabSize() const { return mVocabSize; }
     bool isBpe() const { return mIsBpe; }

@@ -60,6 +60,7 @@ private:
     std::vector<int> examplePrefix(const std::string &context, const std::string &typed) const;
     std::vector<float> advance(const std::vector<int> &prefix);
     void clearBranches();
+    void resetState();
     void decodeExample(const std::vector<int> &prefix, const std::vector<std::vector<int>> &followers);
     std::vector<float> pathScores(const std::vector<std::vector<int>> &paths);
     float logNorm(const float *logits) const;

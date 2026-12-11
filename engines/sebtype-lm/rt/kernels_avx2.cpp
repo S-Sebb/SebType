@@ -23,7 +23,12 @@ inline float hsum256(__m256 v) {
 }
 
 inline float fp16ToF32Hw(uint16_t h) {
-    return _cvtsh_ss(h);
+    return _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128(static_cast<int>(h))));
+}
+
+// Guaranteed zero upper 128 bits across GCC, Clang, and MSVC.
+inline __m256i biasLane0(int32_t v) {
+    return _mm256_zextsi128_si256(_mm_cvtsi32_si128(v));
 }
 
 void quantizeRowQ8Avx2(const float *x, ActQ8 *out, int cols) {
@@ -129,21 +134,21 @@ void gemmQ4_0_4x8Avx2(const BlockQ4_0_4x8 *w, const ActQ8 *x, float *y, int gBeg
                     const float wd = fp16ToF32Hw(blk.d[r]);
 
                     a0 = fmaQ4Block(u, _mm256_load_si256(reinterpret_cast<const __m256i *>(x0[b].qs)),
-                                    _mm256_castsi128_si256(_mm_cvtsi32_si128(x0[b].neg8_sum)), ones16, wd * x0[b].d, a0);
+                                    biasLane0(x0[b].neg8_sum), ones16, wd * x0[b].d, a0);
                     a1 = fmaQ4Block(u, _mm256_load_si256(reinterpret_cast<const __m256i *>(x1[b].qs)),
-                                    _mm256_castsi128_si256(_mm_cvtsi32_si128(x1[b].neg8_sum)), ones16, wd * x1[b].d, a1);
+                                    biasLane0(x1[b].neg8_sum), ones16, wd * x1[b].d, a1);
                     a2 = fmaQ4Block(u, _mm256_load_si256(reinterpret_cast<const __m256i *>(x2[b].qs)),
-                                    _mm256_castsi128_si256(_mm_cvtsi32_si128(x2[b].neg8_sum)), ones16, wd * x2[b].d, a2);
+                                    biasLane0(x2[b].neg8_sum), ones16, wd * x2[b].d, a2);
                     a3 = fmaQ4Block(u, _mm256_load_si256(reinterpret_cast<const __m256i *>(x3[b].qs)),
-                                    _mm256_castsi128_si256(_mm_cvtsi32_si128(x3[b].neg8_sum)), ones16, wd * x3[b].d, a3);
+                                    biasLane0(x3[b].neg8_sum), ones16, wd * x3[b].d, a3);
                     a4 = fmaQ4Block(u, _mm256_load_si256(reinterpret_cast<const __m256i *>(x4[b].qs)),
-                                    _mm256_castsi128_si256(_mm_cvtsi32_si128(x4[b].neg8_sum)), ones16, wd * x4[b].d, a4);
+                                    biasLane0(x4[b].neg8_sum), ones16, wd * x4[b].d, a4);
                     a5 = fmaQ4Block(u, _mm256_load_si256(reinterpret_cast<const __m256i *>(x5[b].qs)),
-                                    _mm256_castsi128_si256(_mm_cvtsi32_si128(x5[b].neg8_sum)), ones16, wd * x5[b].d, a5);
+                                    biasLane0(x5[b].neg8_sum), ones16, wd * x5[b].d, a5);
                     a6 = fmaQ4Block(u, _mm256_load_si256(reinterpret_cast<const __m256i *>(x6[b].qs)),
-                                    _mm256_castsi128_si256(_mm_cvtsi32_si128(x6[b].neg8_sum)), ones16, wd * x6[b].d, a6);
+                                    biasLane0(x6[b].neg8_sum), ones16, wd * x6[b].d, a6);
                     a7 = fmaQ4Block(u, _mm256_load_si256(reinterpret_cast<const __m256i *>(x7[b].qs)),
-                                    _mm256_castsi128_si256(_mm_cvtsi32_si128(x7[b].neg8_sum)), ones16, wd * x7[b].d, a7);
+                                    biasLane0(x7[b].neg8_sum), ones16, wd * x7[b].d, a7);
                 }
 
                 const int row = rBase + r;
@@ -179,22 +184,22 @@ void gemmQ4_0_4x8Avx2(const BlockQ4_0_4x8 *w, const ActQ8 *x, float *y, int gBeg
                     const float wd1 = fp16ToF32Hw(blk.d[rHalf + 1]);
 
                     const __m256i xq0 = _mm256_load_si256(reinterpret_cast<const __m256i *>(x0[b].qs));
-                    const __m256i b0 = _mm256_castsi128_si256(_mm_cvtsi32_si128(x0[b].neg8_sum));
+                    const __m256i b0 = biasLane0(x0[b].neg8_sum);
                     a00 = fmaQ4Block(u0, xq0, b0, ones16, wd0 * x0[b].d, a00);
                     a10 = fmaQ4Block(u1, xq0, b0, ones16, wd1 * x0[b].d, a10);
 
                     const __m256i xq1 = _mm256_load_si256(reinterpret_cast<const __m256i *>(x1[b].qs));
-                    const __m256i b1 = _mm256_castsi128_si256(_mm_cvtsi32_si128(x1[b].neg8_sum));
+                    const __m256i b1 = biasLane0(x1[b].neg8_sum);
                     a01 = fmaQ4Block(u0, xq1, b1, ones16, wd0 * x1[b].d, a01);
                     a11 = fmaQ4Block(u1, xq1, b1, ones16, wd1 * x1[b].d, a11);
 
                     const __m256i xq2 = _mm256_load_si256(reinterpret_cast<const __m256i *>(x2[b].qs));
-                    const __m256i b2 = _mm256_castsi128_si256(_mm_cvtsi32_si128(x2[b].neg8_sum));
+                    const __m256i b2 = biasLane0(x2[b].neg8_sum);
                     a02 = fmaQ4Block(u0, xq2, b2, ones16, wd0 * x2[b].d, a02);
                     a12 = fmaQ4Block(u1, xq2, b2, ones16, wd1 * x2[b].d, a12);
 
                     const __m256i xq3 = _mm256_load_si256(reinterpret_cast<const __m256i *>(x3[b].qs));
-                    const __m256i b3 = _mm256_castsi128_si256(_mm_cvtsi32_si128(x3[b].neg8_sum));
+                    const __m256i b3 = biasLane0(x3[b].neg8_sum);
                     a03 = fmaQ4Block(u0, xq3, b3, ones16, wd0 * x3[b].d, a03);
                     a13 = fmaQ4Block(u1, xq3, b3, ones16, wd1 * x3[b].d, a13);
                 }
@@ -223,9 +228,9 @@ void gemmQ4_0_4x8Avx2(const BlockQ4_0_4x8 *w, const ActQ8 *x, float *y, int gBeg
             for (int b = 0; b < nb; ++b) {
                 const BlockQ4_0_4x8 &blk = tileRow[b];
                 const __m256i xq0 = _mm256_load_si256(reinterpret_cast<const __m256i *>(x0[b].qs));
-                const __m256i b0 = _mm256_castsi128_si256(_mm_cvtsi32_si128(x0[b].neg8_sum));
+                const __m256i b0 = biasLane0(x0[b].neg8_sum);
                 const __m256i xq1 = _mm256_load_si256(reinterpret_cast<const __m256i *>(x1[b].qs));
-                const __m256i b1 = _mm256_castsi128_si256(_mm_cvtsi32_si128(x1[b].neg8_sum));
+                const __m256i b1 = biasLane0(x1[b].neg8_sum);
 
                 const __m256i u0 = unpackQ4Unsigned(blk.qs[0], maskLo);
                 const float wd0 = fp16ToF32Hw(blk.d[0]);
@@ -269,7 +274,7 @@ void gemmQ4_0_4x8Avx2(const BlockQ4_0_4x8 *w, const ActQ8 *x, float *y, int gBeg
             for (int b = 0; b < nb; ++b) {
                 const BlockQ4_0_4x8 &blk = tileRow[b];
                 const __m256i xq = _mm256_load_si256(reinterpret_cast<const __m256i *>(x0[b].qs));
-                const __m256i b0 = _mm256_castsi128_si256(_mm_cvtsi32_si128(x0[b].neg8_sum));
+                const __m256i b0 = biasLane0(x0[b].neg8_sum);
                 const float xd = x0[b].d;
 
                 a0 = fmaQ4Block(unpackQ4Unsigned(blk.qs[0], maskLo), xq, b0, ones16, fp16ToF32Hw(blk.d[0]) * xd, a0);

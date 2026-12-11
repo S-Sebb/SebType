@@ -161,6 +161,7 @@ private:
     std::vector<float> mK;
     std::vector<float> mV;
     std::vector<float> mAttnOut;
+    std::vector<float> mAttnScores;
     std::vector<float> mGate;
     std::vector<float> mUp;
     std::vector<float> mTmp;

@@ -6,11 +6,14 @@
 
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
-inline void cpuRelax() { _mm_pause(); }
+static inline void cpuRelax() { _mm_pause(); }
+#elif defined(_MSC_VER) && defined(_M_ARM64)
+#include <intrin.h>
+static inline void cpuRelax() { __yield(); }
 #elif defined(__aarch64__) || defined(_M_ARM64)
-inline void cpuRelax() { __asm__ volatile("yield" ::: "memory"); }
+static inline void cpuRelax() { __asm__ volatile("yield" ::: "memory"); }
 #else
-inline void cpuRelax() { std::this_thread::yield(); }
+static inline void cpuRelax() { std::this_thread::yield(); }
 #endif
 
 namespace sblm {

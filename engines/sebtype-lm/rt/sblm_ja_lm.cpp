@@ -174,6 +174,15 @@ void Model::clearBranches() {
     mNodes.clear();
 }
 
+void Model::resetState() {
+    mSession->reset();
+    mCached.clear();
+    mCachedCells.clear();
+    mBranchCells.clear();
+    mExample.clear();
+    mNodes.clear();
+}
+
 std::vector<float> Model::advance(const std::vector<int> &prefix) {
     Timer timer{profile.us[Profile::Advance]};
     clearBranches();
@@ -190,9 +199,7 @@ std::vector<float> Model::advance(const std::vector<int> &prefix) {
     for (size_t i = keep; i < prefix.size(); ++i) {
         const int32_t c = mSession->allocCell(prefix[i], parent);
         if (c < 0) {
-            mSession->reset();
-            mCached.clear();
-            mCachedCells.clear();
+            resetState();
             throw std::runtime_error("sblm-ja-lm: arena full in advance()");
         }
         mCached.push_back(prefix[i]);
@@ -204,9 +211,7 @@ std::vector<float> Model::advance(const std::vector<int> &prefix) {
     profile.decodes++;
     profile.tokens += static_cast<int>(batch.size());
     if (mSession->evalBatch(batch.data(), static_cast<int>(batch.size()), logits) != 1) {
-        mSession->reset();
-        mCached.clear();
-        mCachedCells.clear();
+        resetState();
         throw std::runtime_error("sblm-ja-lm: evalBatch failed in advance()");
     }
     return logits;
@@ -253,7 +258,10 @@ void Model::decodeExample(const std::vector<int> &prefix, const std::vector<std:
     int32_t rootCell = keep > 0 ? mCachedCells[keep - 1] : -1;
     for (size_t i = keep; i < prefix.size(); ++i) {
         const int32_t c = mSession->allocCell(prefix[i], rootCell);
-        if (c < 0) throw std::runtime_error("sblm-ja-lm: arena full for prefix");
+        if (c < 0) {
+            resetState();
+            throw std::runtime_error("sblm-ja-lm: arena full for prefix");
+        }
         if (aside) {
             mBranchCells.push_back(c);
         } else {
@@ -268,7 +276,10 @@ void Model::decodeExample(const std::vector<int> &prefix, const std::vector<std:
     for (size_t i = 0; i < paths.size(); ++i) {
         const int32_t parent = parentIdx[i] < 0 ? rootCell : treeCells[static_cast<size_t>(parentIdx[i])];
         const int32_t c = mSession->allocCell(paths[i].back(), parent);
-        if (c < 0) throw std::runtime_error("sblm-ja-lm: arena full for tree");
+        if (c < 0) {
+            resetState();
+            throw std::runtime_error("sblm-ja-lm: arena full for tree");
+        }
         mBranchCells.push_back(c);
         treeCells[i] = c;
         batch.push_back({c, true});
@@ -280,7 +291,7 @@ void Model::decodeExample(const std::vector<int> &prefix, const std::vector<std:
     profile.tokens += static_cast<int>(batch.size());
     const int nLogits = mSession->evalBatch(batch.data(), static_cast<int>(batch.size()), logits);
     if (nLogits != static_cast<int>(1 + paths.size())) {
-        clearBranches();
+        resetState();
         throw std::runtime_error("sblm-ja-lm: evalBatch failed in decodeExample()");
     }
 
@@ -433,7 +444,10 @@ std::vector<float> Model::scoreFast(const std::string &context, const std::strin
     int32_t rootCell = keep > 0 ? mCachedCells[keep - 1] : -1;
     for (size_t i = keep; i < prefix.size(); ++i) {
         const int32_t c = mSession->allocCell(prefix[i], rootCell);
-        if (c < 0) throw std::runtime_error("sblm-ja-lm: arena full in scoreFast()");
+        if (c < 0) {
+            resetState();
+            throw std::runtime_error("sblm-ja-lm: arena full in scoreFast()");
+        }
         if (aside) {
             mBranchCells.push_back(c);
         } else {
@@ -450,7 +464,10 @@ std::vector<float> Model::scoreFast(const std::string &context, const std::strin
     for (size_t i = 0; i < paths.size(); ++i) {
         const int32_t parent = parentIdx[i] < 0 ? rootCell : treeCells[static_cast<size_t>(parentIdx[i])];
         const int32_t c = mSession->allocCell(paths[i].back(), parent);
-        if (c < 0) throw std::runtime_error("sblm-ja-lm: arena full in scoreFast() tree");
+        if (c < 0) {
+            resetState();
+            throw std::runtime_error("sblm-ja-lm: arena full in scoreFast() tree");
+        }
         mBranchCells.push_back(c);
         treeCells[i] = c;
         batch.push_back({c, needLogits[i]});
@@ -463,7 +480,7 @@ std::vector<float> Model::scoreFast(const std::string &context, const std::strin
     profile.tokens += static_cast<int>(batch.size());
     const int nLogits = mSession->evalBatch(batch.data(), static_cast<int>(batch.size()), logits);
     if (nLogits != static_cast<int>(logitNodeOrder.size())) {
-        clearBranches();
+        resetState();
         throw std::runtime_error("sblm-ja-lm: evalBatch failed in scoreFast()");
     }
 

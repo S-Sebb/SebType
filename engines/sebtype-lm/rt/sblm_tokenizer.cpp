@@ -54,7 +54,27 @@ std::string replaceSpSpace(std::string_view raw) {
 
 }  // namespace
 
+void Tokenizer::clear() {
+    mVocabSize = 0;
+    mIsBpe = false;
+    mAddDummyPrefix = false;
+    mBosId = -1;
+    mEosId = -1;
+    mUnkId = 0;
+    mTokTId = -1;
+    mTokSId = -1;
+    mTokEId = -1;
+    mTokBId = -1;
+    mRaw.clear();
+    mText.clear();
+    mTypes.clear();
+    mScores.clear();
+    mPieceToId.clear();
+    for (int &b : mByteToken) b = -1;
+}
+
 bool Tokenizer::init(const SblmHeader &hdr, const uint8_t *vocabData, size_t vocabBytes) {
+    clear();
     mVocabSize = static_cast<int>(hdr.vocab_size);
     mIsBpe = (hdr.flags & kFlagTokenizerBpe) != 0;
     mAddDummyPrefix = (hdr.flags & kFlagAddDummyPrefix) != 0;
@@ -67,8 +87,9 @@ bool Tokenizer::init(const SblmHeader &hdr, const uint8_t *vocabData, size_t voc
     mTokBId = hdr.tok_b_id;
 
     if (mVocabSize <= 0) return false;
-    const size_t tableBytes = static_cast<size_t>(mVocabSize) * sizeof(SblmVocabEntry);
-    if (tableBytes > vocabBytes) return false;
+    const uint64_t tableBytes64 = static_cast<uint64_t>(mVocabSize) * sizeof(SblmVocabEntry);
+    if (tableBytes64 > vocabBytes) return false;
+    const size_t tableBytes = static_cast<size_t>(tableBytes64);
 
     const auto *entries = reinterpret_cast<const SblmVocabEntry *>(vocabData);
     const char *strPool = reinterpret_cast<const char *>(vocabData + tableBytes);
@@ -78,14 +99,13 @@ bool Tokenizer::init(const SblmHeader &hdr, const uint8_t *vocabData, size_t voc
     mText.resize(static_cast<size_t>(mVocabSize));
     mTypes.resize(static_cast<size_t>(mVocabSize));
     mScores.resize(static_cast<size_t>(mVocabSize));
-    mPieceToId.clear();
     mPieceToId.reserve(static_cast<size_t>(mVocabSize) * 2);
-    for (int &b : mByteToken) b = -1;
 
     for (int id = 0; id < mVocabSize; ++id) {
         SblmVocabEntry e{};
         std::memcpy(&e, entries + id, sizeof(SblmVocabEntry));
-        if (static_cast<size_t>(e.str_offset) + e.str_len > strPoolBytes) {
+        if (static_cast<uint64_t>(e.str_offset) + e.str_len > strPoolBytes) {
+            clear();
             return false;
         }
         const std::string_view raw(strPool + e.str_offset, e.str_len);

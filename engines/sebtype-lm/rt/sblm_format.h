@@ -126,7 +126,8 @@ struct alignas(32) ActQ8 {
 static_assert(sizeof(ActQ8) == 64, "ActQ8 must be 64 bytes");
 
 // Portable IEEE-754 binary16 <-> binary32 conversion (zero UB, zero external deps).
-inline float fp16ToF32Scalar(uint16_t h) {
+// Internal linkage (static inline) so per-ISA TUs never leak weak/COMDAT symbols into scalar paths.
+static inline float fp16ToF32Scalar(uint16_t h) {
     const uint32_t sign = static_cast<uint32_t>(h & 0x8000u) << 16;
     const uint32_t exp = (h >> 10) & 0x1Fu;
     const uint32_t mant = h & 0x03FFu;
@@ -153,16 +154,24 @@ inline float fp16ToF32Scalar(uint16_t h) {
     return std::bit_cast<float>(bits);
 }
 
-inline uint16_t f32ToFp16Scalar(float f) {
+static inline uint16_t f32ToFp16Scalar(float f) {
     const uint32_t bits = std::bit_cast<uint32_t>(f);
     const uint32_t sign = (bits >> 16) & 0x8000u;
     const int32_t exp = static_cast<int32_t>((bits >> 23) & 0xFFu) - 127 + 15;
     const uint32_t mant = bits & 0x007FFFFFu;
     if (exp <= 0) {
         if (exp < -10) return static_cast<uint16_t>(sign);
-        const uint32_t m = (mant | 0x00800000u) >> (14 - exp);
-        const uint32_t round_bit = (mant | 0x00800000u) >> (13 - exp);
-        return static_cast<uint16_t>(sign | (m + (round_bit & 1u)));
+        // Subnormal binary16 with IEEE-754 round-to-nearest-even (matches hardware F16C).
+        const uint32_t sig = mant | 0x00800000u;
+        const int shift = 14 - exp;  // in [14, 24]
+        uint32_t m = sig >> shift;
+        const uint32_t mask = (1u << shift) - 1u;
+        const uint32_t rem = sig & mask;
+        const uint32_t half = 1u << (shift - 1);
+        if (rem > half || (rem == half && (m & 1u))) {
+            ++m;
+        }
+        return static_cast<uint16_t>(sign | m);
     }
     if (exp >= 31) {
         if (((bits >> 23) & 0xFFu) == 0xFFu && mant != 0) {

@@ -8,7 +8,9 @@
 #include <unordered_map>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <fcntl.h>
@@ -35,6 +37,7 @@ Model::~Model() { close(); }
 
 void Model::close() {
     mValid = false;
+    mTokenizer.clear();
     mTokEmb = nullptr;
     mFinalNorm = nullptr;
     mLayers.clear();
@@ -150,27 +153,64 @@ bool Model::parseMapped(const uint8_t *base, size_t size) {
     std::memcpy(&mHeader, base, sizeof(SblmHeader));
     if (std::memcmp(mHeader.magic, kSblmMagic, 4) != 0) return false;
     if (mHeader.version != kSblmVersion) return false;
-    if (mHeader.vocab_size == 0 || mHeader.n_layers == 0 || mHeader.d_model == 0 ||
-        mHeader.ffn_dim == 0 || mHeader.n_heads == 0 || mHeader.n_kv_heads == 0 ||
-        mHeader.head_dim == 0 || mHeader.max_ctx == 0) {
+
+    // Sensible upper bounds + checked 64-bit arithmetic to reject malformed headers cleanly.
+    constexpr uint32_t kMaxVocab = 262144;
+    constexpr uint32_t kMaxLayers = 64;
+    constexpr uint32_t kMaxDModel = 4096;
+    constexpr uint32_t kMaxFfnDim = 16384;
+    constexpr uint32_t kMaxHeads = 128;
+    constexpr uint32_t kMaxHeadDim = 256;
+    constexpr uint32_t kMaxCtx = 4096;
+    constexpr uint32_t kMaxTensors = 2048;
+    constexpr uint32_t kMaxNgramBuckets = 16777216;
+    constexpr uint32_t kMaxNgramDim = 256;
+
+    if (mHeader.vocab_size == 0 || mHeader.vocab_size > kMaxVocab ||
+        mHeader.n_layers == 0 || mHeader.n_layers > kMaxLayers ||
+        mHeader.d_model == 0 || mHeader.d_model > kMaxDModel ||
+        mHeader.ffn_dim == 0 || mHeader.ffn_dim > kMaxFfnDim ||
+        mHeader.n_heads == 0 || mHeader.n_heads > kMaxHeads ||
+        mHeader.n_kv_heads == 0 || mHeader.n_kv_heads > mHeader.n_heads ||
+        mHeader.head_dim == 0 || mHeader.head_dim > kMaxHeadDim ||
+        mHeader.max_ctx == 0 || mHeader.max_ctx > kMaxCtx ||
+        mHeader.n_tensors == 0 || mHeader.n_tensors > kMaxTensors) {
+        return false;
+    }
+    if (!std::isfinite(mHeader.rope_theta) || mHeader.rope_theta <= 0.0f ||
+        !std::isfinite(mHeader.rms_norm_eps) || mHeader.rms_norm_eps <= 0.0f) {
         return false;
     }
     if ((mHeader.d_model % kQuantGroup) != 0 || (mHeader.ffn_dim % kQuantGroup) != 0) return false;
-    if (mHeader.n_heads * mHeader.head_dim != mHeader.d_model) return false;
+    if (static_cast<uint64_t>(mHeader.n_heads) * static_cast<uint64_t>(mHeader.head_dim) !=
+        static_cast<uint64_t>(mHeader.d_model)) {
+        return false;
+    }
     if ((mHeader.n_heads % mHeader.n_kv_heads) != 0) return false;
     if ((mHeader.head_dim % 2) != 0) return false;
-    if (((mHeader.n_kv_heads * mHeader.head_dim) % 4) != 0) return false;
+    const uint64_t kvDim64 = static_cast<uint64_t>(mHeader.n_kv_heads) * static_cast<uint64_t>(mHeader.head_dim);
+    if (kvDim64 == 0 || kvDim64 > mHeader.d_model || (kvDim64 % 4) != 0) return false;
+
+    // Validate special token IDs against vocab_size (-1 permitted only for optional tokens).
+    const int64_t vSigned = static_cast<int64_t>(mHeader.vocab_size);
+    auto validOptTok = [vSigned](int32_t id) { return id == -1 || (id >= 0 && static_cast<int64_t>(id) < vSigned); };
+    if (mHeader.unk_id < 0 || static_cast<int64_t>(mHeader.unk_id) >= vSigned) return false;
+    if (!validOptTok(mHeader.bos_id) || !validOptTok(mHeader.eos_id) || !validOptTok(mHeader.tok_t_id) ||
+        !validOptTok(mHeader.tok_s_id) || !validOptTok(mHeader.tok_e_id) || !validOptTok(mHeader.tok_b_id)) {
+        return false;
+    }
+    if (hasBoundaryHead() && mHeader.tok_b_id < 0) return false;
 
     if (mHeader.vocab_offset > size || mHeader.vocab_bytes > size - mHeader.vocab_offset) return false;
     if (!mTokenizer.init(mHeader, base + mHeader.vocab_offset, static_cast<size_t>(mHeader.vocab_bytes))) {
         return false;
     }
 
-    const size_t tableBytes = static_cast<size_t>(mHeader.n_tensors) * sizeof(SblmTensorDesc);
-    if (mHeader.tensors_offset > size || tableBytes > size - mHeader.tensors_offset) return false;
+    const uint64_t tableBytes64 = static_cast<uint64_t>(mHeader.n_tensors) * sizeof(SblmTensorDesc);
+    if (mHeader.tensors_offset > size || tableBytes64 > size - mHeader.tensors_offset) return false;
 
     std::unordered_map<std::string, SblmTensorDesc> tensors;
-    tensors.reserve(mHeader.n_tensors * 2);
+    tensors.reserve(static_cast<size_t>(mHeader.n_tensors) * 2);
     const auto *descs = reinterpret_cast<const SblmTensorDesc *>(base + mHeader.tensors_offset);
     for (uint32_t i = 0; i < mHeader.n_tensors; ++i) {
         SblmTensorDesc d{};
@@ -181,40 +221,49 @@ bool Model::parseMapped(const uint8_t *base, size_t size) {
     }
 
     auto findTensor = [&](const std::string &name, Dtype wantDtype, uint32_t wantD0, uint32_t wantD1,
-                          size_t wantBytes) -> const uint8_t * {
+                          uint64_t wantBytes) -> const uint8_t * {
         const auto it = tensors.find(name);
         if (it == tensors.end()) return nullptr;
         const auto &d = it->second;
         if (static_cast<Dtype>(d.dtype) != wantDtype) return nullptr;
         if (d.dims[0] != wantD0 || d.dims[1] != wantD1) return nullptr;
         if (d.n_bytes != wantBytes) return nullptr;
-        return base + d.offset;
+        const uint8_t *ptr = base + d.offset;
+        // Enforce 4-byte alignment for directly mapped float* tensors (including APK slice base offset).
+        if (wantDtype == Dtype::F32 && (reinterpret_cast<uintptr_t>(ptr) % alignof(float)) != 0) {
+            return nullptr;
+        }
+        return ptr;
     };
 
     const uint32_t V = mHeader.vocab_size;
     const uint32_t D = mHeader.d_model;
     const uint32_t F = mHeader.ffn_dim;
-    const uint32_t KVD = mHeader.n_kv_heads * mHeader.head_dim;
+    const uint32_t KVD = static_cast<uint32_t>(kvDim64);
     const uint32_t HD = mHeader.head_dim;
 
-    auto q8Bytes = [](uint32_t r, uint32_t c) -> size_t {
-        return static_cast<size_t>(r) * (c / kQuantGroup) * sizeof(BlockQ8_0);
+    auto f32Bytes = [](uint64_t elems) -> uint64_t { return elems * 4ULL; };
+    auto q8Bytes = [](uint64_t r, uint64_t c) -> uint64_t {
+        return r * (c / kQuantGroup) * sizeof(BlockQ8_0);
     };
-    auto q4Bytes = [](uint32_t r, uint32_t c) -> size_t {
-        return static_cast<size_t>(r) * (c / kQuantGroup) * sizeof(BlockQ4_0);
+    auto q4Bytes = [](uint64_t r, uint64_t c) -> uint64_t {
+        return r * (c / kQuantGroup) * sizeof(BlockQ4_0);
     };
-    auto q4_4x8Bytes = [](uint32_t r, uint32_t c) -> size_t {
-        return static_cast<size_t>(r / 4) * (c / kQuantGroup) * sizeof(BlockQ4_0_4x8);
+    auto q4_4x8Bytes = [](uint64_t r, uint64_t c) -> uint64_t {
+        return (r / 4ULL) * (c / kQuantGroup) * sizeof(BlockQ4_0_4x8);
     };
 
     mTokEmb = reinterpret_cast<const BlockQ8_0 *>(findTensor("tok_emb", Dtype::Q8_0, V, D, q8Bytes(V, D)));
-    mFinalNorm = reinterpret_cast<const float *>(findTensor("final_norm", Dtype::F32, D, 1, size_t(D) * 4));
+    mFinalNorm = reinterpret_cast<const float *>(findTensor("final_norm", Dtype::F32, D, 1, f32Bytes(D)));
     if (!mTokEmb || !mFinalNorm) return false;
 
     if (hasNgram()) {
         const uint32_t B = mHeader.ngram_buckets;
         const uint32_t ND = mHeader.ngram_dim;
-        if (B == 0 || (B & (B - 1)) != 0 || ND == 0 || (ND % kQuantGroup) != 0) return false;
+        if (B == 0 || B > kMaxNgramBuckets || (B & (B - 1)) != 0 ||
+            ND == 0 || ND > kMaxNgramDim || (ND % kQuantGroup) != 0) {
+            return false;
+        }
         if (ngramIsQ4()) {
             mNgramTableQ4 = reinterpret_cast<const BlockQ4_0 *>(
                 findTensor("ngram.table", Dtype::Q4_0, B, ND, q4Bytes(B, ND)));
@@ -225,11 +274,11 @@ bool Model::parseMapped(const uint8_t *base, size_t size) {
             if (!mNgramTableQ8) return false;
         }
         mNgramProj = reinterpret_cast<const float *>(
-            findTensor("ngram.proj", Dtype::F32, D, 3 * ND, size_t(D) * 3 * ND * 4));
+            findTensor("ngram.proj", Dtype::F32, D, 3 * ND, f32Bytes(static_cast<uint64_t>(D) * 3ULL * ND)));
         mNgramNorm = reinterpret_cast<const float *>(
-            findTensor("ngram.norm", Dtype::F32, D, 1, size_t(D) * 4));
+            findTensor("ngram.norm", Dtype::F32, D, 1, f32Bytes(D)));
         const float *gatePtr = reinterpret_cast<const float *>(
-            findTensor("ngram.gate", Dtype::F32, 1, 1, 4));
+            findTensor("ngram.gate", Dtype::F32, 1, 1, 4ULL));
         if (!mNgramProj || !mNgramNorm || !gatePtr) return false;
         mNgramGate = *gatePtr;
     }
@@ -241,20 +290,21 @@ bool Model::parseMapped(const uint8_t *base, size_t size) {
         if (hasCanonConv()) {
             if (mHeader.conv_kernel != 4) return false;
             lw.canon = reinterpret_cast<const float *>(
-                findTensor(p + "canon", Dtype::F32, mHeader.conv_kernel, D, size_t(mHeader.conv_kernel) * D * 4));
+                findTensor(p + "canon", Dtype::F32, mHeader.conv_kernel, D,
+                           f32Bytes(static_cast<uint64_t>(mHeader.conv_kernel) * D)));
             if (!lw.canon) return false;
         }
-        lw.norm1 = reinterpret_cast<const float *>(findTensor(p + "norm1", Dtype::F32, D, 1, size_t(D) * 4));
+        lw.norm1 = reinterpret_cast<const float *>(findTensor(p + "norm1", Dtype::F32, D, 1, f32Bytes(D)));
         lw.wq = reinterpret_cast<const BlockQ4_0_4x8 *>(findTensor(p + "wq", Dtype::Q4_0_4x8, D, D, q4_4x8Bytes(D, D)));
         lw.wk = reinterpret_cast<const BlockQ4_0_4x8 *>(findTensor(p + "wk", Dtype::Q4_0_4x8, KVD, D, q4_4x8Bytes(KVD, D)));
         lw.wv = reinterpret_cast<const BlockQ4_0_4x8 *>(findTensor(p + "wv", Dtype::Q4_0_4x8, KVD, D, q4_4x8Bytes(KVD, D)));
         lw.wo = reinterpret_cast<const BlockQ4_0_4x8 *>(findTensor(p + "wo", Dtype::Q4_0_4x8, D, D, q4_4x8Bytes(D, D)));
         if (hasQkNorm()) {
-            lw.qNorm = reinterpret_cast<const float *>(findTensor(p + "q_norm", Dtype::F32, HD, 1, size_t(HD) * 4));
-            lw.kNorm = reinterpret_cast<const float *>(findTensor(p + "k_norm", Dtype::F32, HD, 1, size_t(HD) * 4));
+            lw.qNorm = reinterpret_cast<const float *>(findTensor(p + "q_norm", Dtype::F32, HD, 1, f32Bytes(HD)));
+            lw.kNorm = reinterpret_cast<const float *>(findTensor(p + "k_norm", Dtype::F32, HD, 1, f32Bytes(HD)));
             if (!lw.qNorm || !lw.kNorm) return false;
         }
-        lw.norm2 = reinterpret_cast<const float *>(findTensor(p + "norm2", Dtype::F32, D, 1, size_t(D) * 4));
+        lw.norm2 = reinterpret_cast<const float *>(findTensor(p + "norm2", Dtype::F32, D, 1, f32Bytes(D)));
         lw.wGate = reinterpret_cast<const BlockQ4_0_4x8 *>(findTensor(p + "w_gate", Dtype::Q4_0_4x8, F, D, q4_4x8Bytes(F, D)));
         lw.wUp = reinterpret_cast<const BlockQ4_0_4x8 *>(findTensor(p + "w_up", Dtype::Q4_0_4x8, F, D, q4_4x8Bytes(F, D)));
         lw.wDown = reinterpret_cast<const BlockQ4_0_4x8 *>(findTensor(p + "w_down", Dtype::Q4_0_4x8, D, F, q4_4x8Bytes(D, F)));
@@ -449,15 +499,35 @@ int Session::evalBatch(const BatchItem *items, int count, std::vector<float> &lo
     const float eps = h.rms_norm_eps;
     const float invSqrtHd = 1.0f / std::sqrt(static_cast<float>(hDim));
 
+    // Validate cells and collect ancestor chains first (verifying every ancestor is alive with
+    // strictly decreasing pos == child.pos - 1, preventing cycles or attendance to freed/reused cells).
+    const size_t M = static_cast<size_t>(count);
+    std::vector<std::vector<int32_t>> chains(M);
+    size_t maxChainLen = 0;
     for (int m = 0; m < count; ++m) {
         const int32_t c = items[m].cell;
         if (c < 0 || c >= mMaxCells || !mCells[static_cast<size_t>(c)].alive) return -1;
         const int32_t tok = mCells[static_cast<size_t>(c)].token;
         if (tok < 0 || tok >= V) return -1;
+
+        auto &ch = chains[static_cast<size_t>(m)];
+        int32_t cur = c;
+        int32_t expectedPos = mCells[static_cast<size_t>(cur)].pos;
+        if (expectedPos < 0 || expectedPos >= static_cast<int32_t>(h.max_ctx)) return -1;
+        ch.reserve(static_cast<size_t>(expectedPos + 1));
+        while (cur >= 0) {
+            if (cur >= mMaxCells) return -1;
+            const Cell &cc = mCells[static_cast<size_t>(cur)];
+            if (!cc.alive || cc.pos != expectedPos) return -1;
+            ch.push_back(cur);
+            cur = cc.parent;
+            --expectedPos;
+        }
+        if (expectedPos != -1) return -1;
+        maxChainLen = std::max(maxChainLen, ch.size());
     }
 
     // Ensure scratch buffers fit `count` tokens
-    const size_t M = static_cast<size_t>(count);
     const size_t maxNb = static_cast<size_t>(std::max(nbD, nbF));
     if (mX.size() < M * D) mX.resize(M * D);
     if (mNormBuf.size() < M * std::max(D, F)) mNormBuf.resize(M * std::max(D, F));
@@ -466,6 +536,8 @@ int Session::evalBatch(const BatchItem *items, int count, std::vector<float> &lo
     if (mK.size() < M * kvDim) mK.resize(M * kvDim);
     if (mV.size() < M * kvDim) mV.resize(M * kvDim);
     if (mAttnOut.size() < M * D) mAttnOut.resize(M * D);
+    const size_t totalHeadsSz = M * static_cast<size_t>(nH);
+    if (mAttnScores.size() < totalHeadsSz * maxChainLen) mAttnScores.resize(totalHeadsSz * maxChainLen);
     if (mGate.size() < M * F) mGate.resize(M * F);
     if (mUp.size() < M * F) mUp.resize(M * F);
     if (mTmp.size() < M * D) mTmp.resize(M * D);
@@ -478,18 +550,6 @@ int Session::evalBatch(const BatchItem *items, int count, std::vector<float> &lo
         mKernels.dequantQ8_0Row(mModel.tokEmb() + static_cast<size_t>(tok) * nbD, xm, nbD);
         if (mModel.hasNgram()) {
             computeNgram(c, xm);
-        }
-    }
-
-    // Pre-collect ancestor chains for all items in the batch (max_ctx <= 512, tiny stack/vector)
-    std::vector<std::vector<int32_t>> chains(M);
-    for (int m = 0; m < count; ++m) {
-        auto &ch = chains[static_cast<size_t>(m)];
-        int32_t cur = items[m].cell;
-        ch.reserve(static_cast<size_t>(mCells[static_cast<size_t>(cur)].pos + 1));
-        while (cur >= 0) {
-            ch.push_back(cur);
-            cur = mCells[static_cast<size_t>(cur)].parent;
         }
     }
 
@@ -595,17 +655,16 @@ int Session::evalBatch(const BatchItem *items, int count, std::vector<float> &lo
             mKernels.f32ToFp16(vm, layerV + static_cast<size_t>(c) * kvDim, kvDim);
         }
 
-        // 2d. Exact ancestor-chain causal GQA attention (parallel over M * nH)
+        // 2d. Exact ancestor-chain causal GQA attention (parallel over M * nH; hoisted score scratch)
         const int totalHeads = count * nH;
         mPool.parallelFor(totalHeads, 4, [&](int idx0, int idx1) {
-            std::vector<float> scores;
             for (int idx = idx0; idx < idx1; ++idx) {
                 const int m = idx / nH;
                 const int hi = idx % nH;
                 const int kvh = hi / kvGroup;
                 const auto &ch = chains[static_cast<size_t>(m)];
                 const int len = static_cast<int>(ch.size());
-                scores.resize(static_cast<size_t>(len));
+                float *scores = mAttnScores.data() + static_cast<size_t>(idx) * maxChainLen;
 
                 const float *qh = mQ.data() + static_cast<size_t>(m) * D + static_cast<size_t>(hi) * hDim;
                 float maxScore = -INFINITY;
@@ -613,20 +672,20 @@ int Session::evalBatch(const BatchItem *items, int count, std::vector<float> &lo
                     const uint16_t *kh = layerK + static_cast<size_t>(ch[static_cast<size_t>(t)]) * kvDim +
                                          static_cast<size_t>(kvh) * hDim;
                     const float sc = mKernels.dotF32F16(qh, kh, hDim) * invSqrtHd;
-                    scores[static_cast<size_t>(t)] = sc;
+                    scores[t] = sc;
                     if (sc > maxScore) maxScore = sc;
                 }
                 float sumExp = 0.0f;
                 for (int t = 0; t < len; ++t) {
-                    const float w = std::exp(scores[static_cast<size_t>(t)] - maxScore);
-                    scores[static_cast<size_t>(t)] = w;
+                    const float w = std::exp(scores[t] - maxScore);
+                    scores[t] = w;
                     sumExp += w;
                 }
                 const float invSum = 1.0f / sumExp;
                 float *oh = mAttnOut.data() + static_cast<size_t>(m) * D + static_cast<size_t>(hi) * hDim;
                 std::memset(oh, 0, static_cast<size_t>(hDim) * sizeof(float));
                 for (int t = 0; t < len; ++t) {
-                    const float prob = scores[static_cast<size_t>(t)] * invSum;
+                    const float prob = scores[t] * invSum;
                     const uint16_t *vh = layerV + static_cast<size_t>(ch[static_cast<size_t>(t)]) * kvDim +
                                          static_cast<size_t>(kvh) * hDim;
                     mKernels.axpyF32F16(oh, vh, prob, hDim);

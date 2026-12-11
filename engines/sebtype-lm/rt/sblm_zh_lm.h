@@ -57,6 +57,7 @@ private:
     std::vector<float> advance(const std::vector<int> &prefix);
     void ensureLetters(const std::vector<int> &ctx, const std::string &typed);
     void clearBranches();
+    void resetState();
     void decodeExample(const std::vector<int> &prefix, const std::vector<std::vector<int>> &followers,
                        bool allowAside = false);
     std::vector<float> pathScores(const std::vector<std::vector<int>> &paths);
