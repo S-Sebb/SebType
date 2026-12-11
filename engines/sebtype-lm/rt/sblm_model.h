@@ -105,6 +105,8 @@ public:
         int32_t parent = -1;
         int32_t pos = 0;
         bool alive = false;
+        uint64_t gen = 0;
+        uint64_t parentGen = 0;
     };
 
     struct BatchItem {
@@ -144,6 +146,7 @@ private:
     int mMaxCells = 512;
     int mUsedCells = 0;
     int mNextHint = 0;
+    uint64_t mNextGen = 1;
 
     std::vector<Cell> mCells;
 

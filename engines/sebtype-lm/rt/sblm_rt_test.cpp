@@ -547,6 +547,11 @@ void testTreeKvCacheAndCanonAndNgramParity() {
         const int32_t reused = guardSess.allocCell(10, -1);
         CHECK(reused == c1, "expected slot reuse");
         CHECK(guardSess.evalBatch(badDead, 1, tmp) == -1, "reused ancestor with mismatched pos must fail");
+        // Free and reallocate c1 at the SAME position (pos=1) under the SAME root c0 -> generation guard catches it!
+        guardSess.freeCell(reused);
+        const int32_t reusedSamePos = guardSess.allocCell(11, c0);
+        CHECK(reusedSamePos == c1, "expected same-position slot reuse");
+        CHECK(guardSess.evalBatch(badDead, 1, tmp) == -1, "reused ancestor at same pos must fail via gen check");
     }
 
     std::printf("[PASS] testTreeKvCacheAndCanonAndNgramParity (maxSimdDiff=%.2e, maxTreeDiff=%.2e)\n",

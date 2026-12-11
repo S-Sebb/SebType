@@ -362,16 +362,18 @@ Session::Session(const Model &model, int threads, bool polling, int maxCells, co
 int32_t Session::allocCell(int32_t token, int32_t parent) {
     if (mUsedCells >= mMaxCells) return -1;
     int32_t pos = 0;
+    uint64_t parentGen = 0;
     if (parent >= 0) {
         if (parent >= mMaxCells || !mCells[static_cast<size_t>(parent)].alive) return -1;
         pos = mCells[static_cast<size_t>(parent)].pos + 1;
+        parentGen = mCells[static_cast<size_t>(parent)].gen;
     }
     if (pos >= static_cast<int32_t>(mModel.header().max_ctx)) return -1;
 
     for (int i = 0; i < mMaxCells; ++i) {
         const int idx = (mNextHint + i) % mMaxCells;
         if (!mCells[static_cast<size_t>(idx)].alive) {
-            mCells[static_cast<size_t>(idx)] = {token, parent, pos, true};
+            mCells[static_cast<size_t>(idx)] = {token, parent, pos, true, mNextGen++, parentGen};
             ++mUsedCells;
             mNextHint = (idx + 1) % mMaxCells;
             return idx;
@@ -513,13 +515,15 @@ int Session::evalBatch(const BatchItem *items, int count, std::vector<float> &lo
         auto &ch = chains[static_cast<size_t>(m)];
         int32_t cur = c;
         int32_t expectedPos = mCells[static_cast<size_t>(cur)].pos;
+        uint64_t expectedGen = mCells[static_cast<size_t>(cur)].gen;
         if (expectedPos < 0 || expectedPos >= static_cast<int32_t>(h.max_ctx)) return -1;
         ch.reserve(static_cast<size_t>(expectedPos + 1));
         while (cur >= 0) {
             if (cur >= mMaxCells) return -1;
             const Cell &cc = mCells[static_cast<size_t>(cur)];
-            if (!cc.alive || cc.pos != expectedPos) return -1;
+            if (!cc.alive || cc.pos != expectedPos || cc.gen != expectedGen) return -1;
             ch.push_back(cur);
+            expectedGen = cc.parentGen;
             cur = cc.parent;
             --expectedPos;
         }
