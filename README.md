@@ -3,7 +3,11 @@
 </p>
 
 <p align="center">
-  <a href="#demos"><strong>Demos</strong></a> &nbsp;·&nbsp;
+  <strong>SebType</strong> is a fast, private, offline keyboard for <strong>中文</strong>, <strong>日本語</strong>, and <strong>English</strong> across Android, Linux, and Windows.<br />
+  Every device shares the same engines, dictionaries, and language models — so words rank the same on phone and PC.
+</p>
+
+<p align="center">
   <a href="#features"><strong>Features</strong></a> &nbsp;·&nbsp;
   <a href="#install"><strong>Install</strong></a> &nbsp;·&nbsp;
   <a href="#shortcuts"><strong>Shortcuts</strong></a> &nbsp;·&nbsp;
@@ -12,16 +16,35 @@
   <a href="#credits-and-licences"><strong>Licences</strong></a>
 </p>
 
----
-
-## Demos
-
 <p align="center">
   <img src="docs/readme/demo-pc.gif" width="780" alt="Animated demo of SebType typing Chinese Pinyin (nihao → 你好, abbreviated ranh → 然后), switching via language pill (中 → あ), and converting Japanese romaji (nihongo → 日本語)" /><br />
-  <sub><strong>Live PC typing demo</strong> — full &amp; abbreviated Chinese Pinyin (<code>nihao</code> → 你好, <code>ranh</code> → 然后), instant language pill (<code>中</code> → <code>あ</code>), and Japanese romaji conversion (<code>nihongo</code> → 日本語).</sub>
+  <sub><strong>Live PC typing demo</strong> — full &amp; abbreviated Pinyin (<code>nihao</code> → 你好, <code>ranh</code> → 然后), language pill switch (<code>中</code> → <code>あ</code>), and Japanese romaji conversion (<code>nihongo</code> → 日本語).</sub>
 </p>
 
-### Phone & Desktop Gallery
+---
+
+## Features
+
+### Smart, identical typing in 中文, 日本語 & English
+
+One input method covers all three languages with built-in neural language models running completely locally — no cloud calls, no latency spikes, and identical candidate rankings across Android, Linux, and Windows.
+
+- **中文 Pinyin & Wubi 86:** Full, abbreviated (`ranh` → **然后**), and fuzzy Pinyin, instant 简体 ⇄ 繁體 switching, inline emoji candidates, plus optional **Wubi 86** on PC.
+- **日本語 Romaji Kana-Kanji:** Sentence-level conversion (`nihongo` → **日本語**), live predictions as you type, and one-key Hiragana ⇄ Katakana switching.
+- **English:** Smart autocorrect and next-word prediction tuned for everyday typing.
+
+<p align="center">
+  <img src="docs/readme/pc-candidates-picnic.png" width="760" alt="SebType Picnic candidate boxes: horizontal Chinese with inline emoji, horizontal Japanese romaji, and vertical abbreviated Chinese" /><br />
+  <sub><strong>Picnic candidate boxes</strong> — horizontal &amp; vertical layouts with SebType's pixel pig and inline emoji.</sub>
+</p>
+
+### One unified keyboard on Android
+
+Switch between English, 中文, and 日本語 without fighting three different keyboard layouts or losing your typing rhythm.
+
+- **Shared 3-language layout:** Tap **🌐** next to Space to jump between English and your last language (or hold **🌐** for all languages); keys stay in the same place across every mode.
+- **Desktop-grade prediction on mobile:** Uses the exact same dictionaries and on-device language models as SebType on Linux and Windows.
+- **Clean, distraction-free setup:** Installs cleanly alongside Gboard with simple Picnic settings cards for languages, keyboard feel, privacy, and self-hosted sync.
 
 <table>
   <tr>
@@ -36,38 +59,37 @@
   </tr>
 </table>
 
-<p align="center">
-  <img src="docs/readme/pc-candidates-picnic.png" width="760" alt="SebType Picnic candidate boxes: horizontal Chinese with inline emoji, horizontal Japanese romaji, and vertical abbreviated Chinese" /><br />
-  <sub><strong>Picnic candidate boxes</strong> — horizontal &amp; vertical layouts with SebType's pixel pig and inline emoji.</sub>
-</p>
+### Native look & instant feedback on Linux and Windows
+
+SebType integrates directly as a standalone Linux input method (native Wayland and XWayland apps including Steam, WINE/Proton, WeChat, and Java) and a native Windows TSF text service (`x64` and `x86` apps).
+
+- **Picnic or System appearance:** Keep SebType's warm peach-gingham **Picnic** look, or switch to **System** mode to follow KDE Breeze Light and Dark palettes automatically.
+- **Horizontal or vertical candidates:** Choose compact horizontal bars or classic vertical lists to fit your workflow.
 
 <p align="center">
   <img src="docs/readme/pc-candidates-system.png" width="760" alt="SebType System candidate boxes in KDE Breeze Light and Dark themes" /><br />
-  <sub><strong>System theme</strong> — adapts automatically to your desktop's light &amp; dark palette.</sub>
+  <sub><strong>System theme</strong> — adapts automatically to KDE Breeze Light and Dark without extra configuration.</sub>
 </p>
+
+Whenever you switch languages with **`Win+Space`** or flip Hiragana ⇄ Katakana with <strong><code>Alt+`</code></strong>, a compact **caret language pill** flashes right next to your cursor — so you always know which language is active before typing a single character, without glancing away at the system tray.
 
 <p align="center">
   <img src="docs/readme/pc-pills.png" width="760" alt="SebType caret language switch pills: EN, 中, あ, ア" /><br />
   <sub><strong>Caret language pills</strong> — instant visual feedback on <code>Win+Space</code> and <code>Alt+`</code>.</sub>
 </p>
 
+### Configure everything in one place
+
+**SebType Configurator** gives Linux and Windows the same clear settings experience as Android — no hand-editing config files required.
+
+- **Languages & input rules:** Drag to reorder languages, toggle Pinyin or Wubi 86, choose 简体/繁體 defaults, and configure fuzzy pinyin, punctuation, and emoji candidates.
+- **Personal dictionary & appearance:** Add custom words, switch between Picnic and System themes, and adjust candidate box orientation and sizing.
+- **Privacy & sync controls:** Pause learning, wipe learned words, or connect your self-hosted sync server from one desktop app.
+
 <p align="center">
-  <img src="docs/readme/pc-configurator.png" width="680" alt="SebType Configurator showing Languages (English, 中文 Pinyin/Wubi 86, 日本語 Romaji), 简体/繁體, punctuation, and emoji toggles" /><br />
-  <sub><strong>SebType Configurator</strong> (Linux &amp; Windows) — reorder languages, toggle Pinyin / Wubi 86, 简体 / 繁體, fuzzy pinyin, custom words, themes, privacy, and self-hosted sync.</sub>
+  <img src="docs/readme/pc-configurator.png" width="720" alt="SebType Configurator showing Languages (English, 中文 Pinyin/Wubi 86, 日本語 Romaji), 简体/繁體, punctuation, and emoji toggles" /><br />
+  <sub><strong>SebType Configurator</strong> (Linux &amp; Windows) — one settings app for languages, appearance, privacy, and sync.</sub>
 </p>
-
----
-
-## Features
-
-| Feature | Highlight |
-|---|---|
-| **Three languages, one keyboard** | **中文 Pinyin** (full, abbreviated, fuzzy pinyin, 简体/繁體, inline emoji) plus optional **Wubi 86** on PC, **日本語 Romaji Kana-Kanji**, and **English** with smart autocorrect. `ranh` gives **然后**, `nihongo` gives **日本語**. |
-| **Identical everywhere** | Android, Linux, and Windows all run the exact same typing engines, dictionaries, and neural language models — words rank the same on every device, and all three phone languages share one layout. |
-| **Smart on-device prediction** | Built-in neural language models for Chinese, Japanese, and English run locally on your device — accurate sentence-level conversion and next-word prediction with zero cloud calls. |
-| **Picnic & System looks** | Soft peach-gingham **Picnic** theme with SebType's pixel pig across the phone keyboard, PC candidate boxes, Configurator, and Windows installer — or switch to **System** mode to follow KDE Breeze light and dark themes automatically. |
-| **Self-contained & lightweight** | Standalone native input method on Linux (Wayland and XWayland apps), native TSF text service on Windows, and a clean Android keyboard app with a unified desktop Configurator. |
-| **Learns locally, syncs privately** | Words you choose rise to the top automatically and sync between your phone and PCs only through a lightweight server you host yourself. |
 
 ---
 
@@ -78,10 +100,8 @@ Download the latest installers from **[GitHub Releases](https://github.com/S-Seb
 | Platform | Package | Quick install |
 |---|---|---|
 | **Android** (`arm64-v8a`) | `SebType-<version>-arm64-v8a.apk` | Install the APK, open **SebType**, and enable it in System Settings. App ID `dev.sebb.sebtype` installs cleanly alongside Gboard and checks GitHub Releases for updates. |
-| **Linux** (KDE Plasma Wayland, Fedora / Nobara) | `SebType-setup-<version>-linux-x86_64.sh` | Run `sh SebType-setup-<version>-linux-x86_64.sh` — installs SebType's standalone Linux input method and Configurator for native Wayland and XWayland apps (Steam, WINE/Proton, WeChat, Java). See [Linux setup](pc/linux/README.md). |
+| **Linux** (KDE Plasma Wayland, Fedora / Nobara) | `SebType-setup-<version>-linux-x86_64.sh` | Run `sh SebType-setup-<version>-linux-x86_64.sh` — installs SebType's standalone Linux input method and Configurator for native Wayland and XWayland apps. See [Linux setup](pc/linux/README.md). |
 | **Windows** (`x64`) | `SebType-setup-<version>.exe` | Run the Picnic Setup installer — installs SebType's native TSF text service (`x64` + `x86` app support) and Configurator, with English, 中文, and 日本語 each optional. See [Windows setup](pc/windows/README.md). |
-
-On Linux and Windows, open **SebType Configurator** from your app menu to reorder languages, switch between Pinyin and Wubi 86, configure fuzzy pinyin, add personal words, choose Picnic or System appearance, and manage privacy & sync.
 
 ---
 
@@ -89,7 +109,7 @@ On Linux and Windows, open **SebType Configurator** from your app menu to reorde
 
 | Action | Android Phone | Linux & Windows PC |
 |---|---|---|
-| **Switch language** | Tap **🌐** next to Space (English ⇄ last other language; hold **🌐** for all languages & keyboards; turn off *Quick switch* for EN → 中 → 日 cycling) | **`Win+Space`** — on Linux, home language ⇄ last other language (pick the third from the tray menu); on Windows, native OS switch EN → 中 → 日 |
+| **Switch language** | Tap **🌐** next to Space (English ⇄ last language; hold **🌐** for all languages; disable *Quick switch* for EN → 中 → 日 cycling) | **`Win+Space`** — on Linux, home language ⇄ last language (pick the third from the tray menu); on Windows, native OS switch EN → 中 → 日 |
 | **Temporary English letters** (in 中文 / 日本語) | — | Tap **`Shift`** once (tap again to return) |
 | **简体 ⇄ 繁體** | Keyboard menu | **`Ctrl+Shift+F`** |
 | **あ ⇄ ア** (Hiragana / Katakana) | Mode chip | <strong><code>Alt+`</code></strong> |
@@ -101,7 +121,7 @@ Language order is customizable in the phone's **Settings › Languages** or in *
 ## Sync & Privacy
 
 ### Self-hosted sync
-There is **no SebType cloud**. [`sync-server`](sync-server/README.md) is a small, zero-dependency Python 3 standard-library HTTPS server with scrypt-hashed logins that you run on your own machine. Point your phone (**Settings › Sync & backup**) and PCs (**SebType Configurator**) at your server to sync:
+There is **no SebType cloud**. [`sync-server`](sync-server/README.md) is a lightweight, zero-dependency Python 3 standard-library HTTPS server with scrypt-hashed logins that you run on your own machine. Point your phone (**Settings › Sync & backup**) and PCs (**SebType Configurator**) at your server to sync:
 
 - Learned Chinese phrases and **My words**
 - Learned Japanese conversions and personal Japanese dictionary
