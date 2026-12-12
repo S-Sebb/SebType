@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Chooses a run's checkpoint on the dev sets (#557): exports each of train.py's (every save_every steps, and
-# the last), runs the keyboard's own code with it on the dev sets (bench.sh --dev, core stack) and prints, per
-# checkpoint, the mean top-1 over the typed sets and the next-word top 3 of chat and news; then the best: the
-# highest mean top-1 among the checkpoints whose next-word top 3 (chat's and news's mean) is within NEXT_MARGIN
-# points of the best checkpoint's. Then checks the best export against its checkpoint (parity.py). On yanglab16.
+# Chooses a SebType-Next run's checkpoint on the dev sets (#557, #790): exports each .pt checkpoint
+# (step-*.pt, ckpt_step_*.pt, avg3.pt) via export.sh, runs the keyboard's own code with it on the dev
+# sets (bench.sh --dev, core stack) and prints, per checkpoint, the mean top-1 over the typed sets and
+# the next-word top 3 of chat and news; then the best: the highest mean top-1 among the checkpoints
+# whose next-word top 3 (chat's and news's mean) is within NEXT_MARGIN points of the best checkpoint's.
+# Then checks the best export against its checkpoint (parity.py). On yanglab16.
 #
 #   tools/chinese-lm/select.sh RUN_DIR NAME
 set -euo pipefail
@@ -17,15 +18,15 @@ mkdir -p "$sel"
 results=$sel/results.txt
 : > "$results"
 repo=$(realpath "$here/../..")
+ckpt_dir=$run/ckpt/$name
+tok=$ckpt_dir/tokenizer.model
+[[ -s $tok ]] || tok=$run/data/tokenizer.model
 stamp_inputs() {
   local ckpt=$1
   {
-    local tok=$ckpt/tokenizer.model
-    [[ -f $tok ]] || tok=$run/data/tokenizer.model
     for f in \
-      "$ckpt/model.safetensors" "$ckpt/config.json" \
-      "$tok" "$ckpt/tokenizer.json" \
-      "$here/export.sh" "$repo/tools/english-lm/export.sh" \
+      "$ckpt" "$(dirname "$ckpt")/config.json" "$tok" \
+      "$here/export.sh" "$repo/tools/sebtype-lm/export_sblm.py" "$repo/tools/sebtype-lm/sebtype_next.py" \
       "$bench" "$repo/android/test/chinese-lm/score.py" \
       "$repo/core/src/chinese.cpp" "$repo/core/include/sebtype/hosts.h" \
       "$repo/core/src/pinyin.cpp" "$repo/core/src/pinyin_dict.cpp" "$repo/core/src/pinyin_lattice.cpp" "$repo/core/src/pinyin_store.cpp" \
@@ -33,7 +34,7 @@ stamp_inputs() {
       "$repo/engines/sebtype-lm/zh_lm.h" "$repo/engines/sebtype-lm/zh_lm.cpp"; do
       [[ -f $f ]] && sha256sum "$f"
     done
-    for d in "$run/dev" "$repo/android/test/chinese-lm/src"; do
+    for d in "$run/dev" "$repo/android/test/chinese-lm/src" "$repo/engines/sebtype-lm/rt"; do
       [[ -d $d ]] || continue
       find -L "$d" -type f | LC_ALL=C sort | while IFS= read -r p; do
         printf '%s\n' "${p#"$d"/}"
@@ -42,15 +43,18 @@ stamp_inputs() {
     done
   } | sha256sum | cut -c1-16
 }
-for ckpt in "$run"/ckpt/"$name"/step-* "$run/ckpt/$name"; do
-  [[ -s $ckpt/model.safetensors ]] || continue
-  c=$(basename "$ckpt")
+shopt -s nullglob
+ckpts=("$ckpt_dir"/step-*.pt "$ckpt_dir"/ckpt_step_*.pt "$ckpt_dir"/avg3.pt)
+shopt -u nullglob
+for ckpt in "${ckpts[@]}"; do
+  [[ -s $ckpt ]] || continue
+  c=$(basename "$ckpt" .pt)
   sblm=$sel/$c.sblm
   # A rerun keeps the results for this checkpoint only while the summary, .sblm, parity dump, and input stamp match.
   stamp=$(stamp_inputs "$ckpt")
   if [[ ! -s $sel/$c/summary.json || ! -s $sblm || ! -s $sel/$c/model.dev-sent-chat.tsv.dump || $(cat "$sel/$c/summary.json.stamp" 2>/dev/null) != "$stamp" ]]; then
     rm -f "$sel/$c/summary.json.stamp"
-    "$here/export.sh" "$ckpt" "$run/data/tokenizer.model" "$sblm" > /dev/null
+    "$here/export.sh" "$ckpt" "$tok" "$sblm" > /dev/null
     # dump=1: the model stack's scores, for parity.py.
     CHINESE_CORE=1 "$bench" --dev "$run/dev" "$sel/$c" "$sblm" dump=1 > "$sel/$c.log" 2>&1 ||
       { echo "select.sh: bench.sh failed on $ckpt; the end of $sel/$c.log:" >&2; tail -n 20 "$sel/$c.log" >&2; exit 1; }
@@ -71,8 +75,7 @@ best=$(awk -v m=$NEXT_MARGIN '
     for (i = 1; i <= NR; i++)
       if (next3[i] < top - m) print name[i] ": next-word top 3 more than " m " point(s) below the best, left out" > "/dev/stderr"
       else if (!best || typed[i] > typed[best]) best = i
+    if (!NR) { print "select.sh: no checkpoint was evaluated" > "/dev/stderr"; exit 1 }
     print name[best] }' "$results")
 echo "best: $best"
-ckpt=$run/ckpt/$name/$best
-[[ $best == "$name" ]] && ckpt=$run/ckpt/$name
-$py "$here/parity.py" "$ckpt" "$run/dev/dev-sent-chat.tsv" "$sel/$best/model.dev-sent-chat.tsv.dump"
+$py "$here/parity.py" "$ckpt_dir/$best.pt" "$run/dev/dev-sent-chat.tsv" "$sel/$best/model.dev-sent-chat.tsv.dump" 200 "$tok"

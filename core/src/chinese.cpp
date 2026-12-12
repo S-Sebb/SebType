@@ -2021,7 +2021,8 @@ class Chinese final : public Engine {
             topIsWord && scoreGap >= kWordTopCloneScoreMargin && plainPerChar <= kSentenceClonePlainPerChar;
         // Defer near-duplicate unvouched LM beam clones or weak fuzzy clones sharing the same leading 2-char
         // prefix or full stem (all characters except the final character) with a higher-ranked candidate when
-        // their plain fluency is weak, without deferring distinct fluent runner-up words.
+        // their plain fluency is weak, plus clearly low-confidence own generations (plainGap >= 4.0 and
+        // plainPerChar <= -5.8 trailing #1 by >= 1.0), without deferring distinct fluent runner-up words.
         const std::string p = prefix2(it.simplified);
         const std::string st = stemExceptLast(it.simplified);
         const bool deferOwnClone =

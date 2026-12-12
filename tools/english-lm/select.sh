@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Chooses a run's checkpoint on the dev sets: exports each of train.py's (every save_every steps, and the
-# last), runs dev.sh on it and prints tune.py's gain at the shipped weights and the next-word top 3 per
-# checkpoint, then the best:
+# Chooses a SebType-Next run's checkpoint on the dev sets: exports each .pt checkpoint (step-*.pt,
+# ckpt_step_*.pt, avg3.pt) via export.sh, runs dev.sh on it and prints tune.py's gain at the shipped
+# weights and the next-word top 3 per checkpoint, then the best:
 # the highest gain among the checkpoints whose next-chat, next-news and next-texts top 3 are each within
 # NEXT_MARGIN points of the best checkpoint's on that set (the gain counts typos only). On yanglab16.
 #
@@ -13,12 +13,19 @@ NEXT_MARGIN=1
 mkdir -p "$run/select"
 results=$run/select/results.txt
 : > "$results"
-for ckpt in "$run"/ckpt/"$name"/step-* "$run/ckpt/$name"; do
-  [[ -s $ckpt/model.safetensors ]] || continue
-  sblm=$run/select/$(basename "$ckpt").sblm
+ckpt_dir=$run/ckpt/$name
+tok=$ckpt_dir/tokenizer.model
+[[ -s $tok ]] || tok=$run/data/tokenizer.model
+shopt -s nullglob
+ckpts=("$ckpt_dir"/step-*.pt "$ckpt_dir"/ckpt_step_*.pt "$ckpt_dir"/avg3.pt)
+shopt -u nullglob
+for ckpt in "${ckpts[@]}"; do
+  [[ -s $ckpt ]] || continue
+  stem=$(basename "$ckpt" .pt)
+  sblm=$run/select/$stem.sblm
   rm -f "$sblm.log"
   # A checkpoint that fails (a save cut short, an export off its checkpoint) is skipped; the others still run.
-  if ! "$here/export.sh" "$ckpt" "$run/data/tokenizer.model" "$sblm" > "$sblm.export.txt" 2>&1; then
+  if ! "$here/export.sh" "$ckpt" "$tok" "$sblm" > "$sblm.export.txt" 2>&1; then
     echo "select.sh: export failed on $ckpt, skipped; the end of its output and of $sblm.log:" >&2
     tail -n 5 "$sblm.export.txt" "$sblm.log" >&2 2> /dev/null || true
     continue
@@ -28,7 +35,7 @@ for ckpt in "$run"/ckpt/"$name"/step-* "$run/ckpt/$name"; do
     tail -n 20 "$sblm.dev.txt" >&2 || true
     continue
   fi
-  line="$(basename "$ckpt") $(sed -n 's/^GAIN \([^ ]*\).*/\1/p' "$sblm.dev.txt") $(sed -n 's/^NEXT //p' "$sblm.dev.txt")"
+  line="$stem $(sed -n 's/^GAIN \([^ ]*\).*/\1/p' "$sblm.dev.txt") $(sed -n 's/^NEXT //p' "$sblm.dev.txt")"
   echo "$line" | tee -a "$results"
 done
 # Each line: checkpoint, gain, next-chat, next-news, next-texts top 3. The bests of the three sets may be

@@ -4,7 +4,7 @@
 # weights tune.py finds for it. With the checkpoint the model was exported from, it also checks the export
 # against it (parity.py). On yanglab16, for one model at a time.
 #
-#   tools/english-lm/dev.sh RUN_DIR MODEL.sblm [CKPT_DIR]
+#   tools/english-lm/dev.sh RUN_DIR MODEL.sblm [CKPT.pt_OR_DIR]
 set -euo pipefail
 run=$1 model=$2 ckpt=${3:-}
 py=$HOME/scratch/SebType/cache/english-lm-venv/bin/python

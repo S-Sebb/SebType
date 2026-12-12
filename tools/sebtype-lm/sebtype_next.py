@@ -163,7 +163,7 @@ class NgramHashEmbedding(nn.Module):
         ngram_dim: int,
         d_model: int,
         bos_id: int = 1,
-        rms_norm_eps: float = 1e-6,
+        rms_norm_eps: float = 1e-5,
     ):
         super().__init__()
         if num_buckets <= 0 or (num_buckets & (num_buckets - 1)) != 0:
@@ -221,7 +221,7 @@ class GQAAttention(nn.Module):
         n_heads: int,
         n_kv: int,
         qk_norm: bool = True,
-        rms_norm_eps: float = 1e-6,
+        rms_norm_eps: float = 1e-5,
     ):
         super().__init__()
         if d % n_heads != 0:
@@ -317,7 +317,7 @@ class SebTypeNextConfig:
     ngram_dim: int = 32
     bos_id: int = 1
     rope_theta: float = 10000.0
-    rms_norm_eps: float = 1e-6
+    rms_norm_eps: float = 1e-5
     use_mtp: bool = False
     name: str = "sebtype-next"
 
@@ -348,10 +348,10 @@ class SebTypeNextConfig:
         return asdict(self)
 
 
-# Option 1A presets from REPORT.md
+# Option 1A presets (SebType-Next 0.5.0, #790)
 PRESET_ZH = SebTypeNextConfig(
     name="sebtype-next-zh",
-    vocab_size=6081,
+    vocab_size=6587,
     context=512,
     layers=16,
     d=512,
@@ -364,7 +364,7 @@ PRESET_ZH = SebTypeNextConfig(
     ngram_buckets=1048576,
     ngram_dim=32,
     rope_theta=10000.0,
-    rms_norm_eps=1e-6,
+    rms_norm_eps=1e-5,
     use_mtp=True,
 )
 
@@ -383,7 +383,7 @@ PRESET_JA = SebTypeNextConfig(
     ngram_buckets=1048576,
     ngram_dim=32,
     rope_theta=10000.0,
-    rms_norm_eps=1e-6,
+    rms_norm_eps=1e-5,
     use_mtp=True,
 )
 
@@ -402,7 +402,7 @@ PRESET_EN = SebTypeNextConfig(
     ngram_buckets=1048576,
     ngram_dim=32,
     rope_theta=10000.0,
-    rms_norm_eps=1e-6,
+    rms_norm_eps=1e-5,
     use_mtp=True,
 )
 
@@ -499,11 +499,27 @@ class SebTypeNextLM(nn.Module):
 def load_checkpoint(
     path: str | Path, map_location: str = "cpu"
 ) -> tuple[SebTypeNextLM, SebTypeNextConfig]:
-    """Load either a SebTypeNextLM or pilot_train.py checkpoint into SebTypeNextLM."""
-    ckpt = torch.load(path, map_location=map_location, weights_only=False)
-    cfg_dict = ckpt["config"]
+    """Load a SebTypeNextLM checkpoint (.pt file or directory containing avg3.pt)."""
+    import json
+
+    p = Path(path)
+    if p.is_dir():
+        cand = p / "avg3.pt"
+        if not cand.is_file():
+            pts = sorted(p.glob("*.pt"))
+            if not pts:
+                raise FileNotFoundError(f"No .pt checkpoint found in {p}")
+            cand = pts[-1]
+        p = cand
+    ckpt = torch.load(p, map_location=map_location, weights_only=False)
+    cfg_dict = dict(ckpt["config"])
+    sib_cfg = p.parent / "config.json"
+    if sib_cfg.is_file():
+        disk_cfg = json.loads(sib_cfg.read_text(encoding="utf-8"))
+        for k in ("rms_norm_eps", "rope_theta", "bos_id"):
+            if k in disk_cfg and k not in cfg_dict:
+                cfg_dict[k] = disk_cfg[k]
     sd = ckpt["state_dict"]
-    # Detect pilot_train.py checkpoints (have optimizer/qat_start_frac keys, no rms_norm_eps).
     is_pilot = "qat_start_frac" in cfg_dict and "rms_norm_eps" not in cfg_dict
     cfg = SebTypeNextConfig.from_dict(cfg_dict, is_pilot_ckpt=is_pilot)
     cfg.use_mtp = False

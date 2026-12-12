@@ -54,9 +54,9 @@ tools/chinese-lm/prepare.sh RUN_DIR                     # readings, dev sets, co
                                                         # tokenizer, packed tokens; a step reruns when its inputs change
 python android/test/chinese-lm/make_sets.py RUN_DIR/data/src RUN_DIR/data/readings.tsv android/test/chinese-lm/sets \
     --exclude-corpus RUN_DIR/data/corpus                # only when rebuilding the committed test sets against an existing corpus
-python tools/chinese-lm/train.py RUN_DIR tools/chinese-lm/config.json   # one GPU; a checkpoint every save_every steps
-tools/chinese-lm/select.sh RUN_DIR NAME                 # the best checkpoint on the dev sets, and its export's parity
-cp RUN_DIR/select/NAME/BEST.sblm engines/sebtype-lm/chinese.sblm
+python tools/sebtype-lm/train_sblm.py zh --data-dir RUN_DIR/data --work-dir RUN_DIR/ckpt/zh   # one GPU (Muon+WSD+QAT+avg3)
+tools/chinese-lm/select.sh RUN_DIR zh                   # the best .pt checkpoint on the dev sets, and its export's parity
+cp RUN_DIR/select/zh/BEST.sblm engines/sebtype-lm/chinese.sblm
 android/test/chinese-lm/run.sh                          # from nobara-pc: the harness, and the bar against the
                                                         # default branch's model run beside it
 ```

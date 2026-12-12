@@ -39,12 +39,12 @@ tools/japanese-lm/prepare.sh ~/scratch/SebType/ja-lm
 ~/scratch/SebType/cache/japanese-lm-venv/bin/python tools/japanese-lm/test_train.py
 
 # 4. Train on lab GPU (via tmux track.sh gpu)
-~/scratch/SebType/cache/japanese-lm-venv/bin/python tools/japanese-lm/train.py \
-    ~/scratch/SebType/ja-lm tools/japanese-lm/config.json
+~/scratch/SebType/cache/japanese-lm-venv/bin/python tools/sebtype-lm/train_sblm.py \
+    ja --data-dir ~/scratch/SebType/ja-lm/data --work-dir ~/scratch/SebType/ja-lm/ckpt/ja
 
 # 5. Export .sblm & verify loader + PyTorch parity
-tools/japanese-lm/export.sh ~/scratch/SebType/ja-lm/ckpt/avg3.pt ~/scratch/SebType/ja-lm/tokenizer.model engines/sebtype-lm/japanese.sblm
+tools/japanese-lm/export.sh ~/scratch/SebType/ja-lm/ckpt/ja/avg3.pt ~/scratch/SebType/ja-lm/data/tokenizer.model engines/sebtype-lm/japanese.sblm
 ja_lm_test engines/sebtype-lm/japanese.sblm
-~/scratch/SebType/cache/japanese-lm-venv/bin/python tools/sebtype-lm/parity_test.py \
-    --sblm-parity /path/to/sblm-parity --zh-tok /path/to/zh/tokenizer.model --ja-tok ~/scratch/SebType/ja-lm/tokenizer.model --work-dir /tmp/parity
+~/scratch/SebType/cache/japanese-lm-venv/bin/python tools/japanese-lm/parity.py \
+    ~/scratch/SebType/ja-lm/ckpt/ja/avg3.pt engines/sebtype-lm/japanese.sblm /path/to/ja_lm_test
 ```

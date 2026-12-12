@@ -235,6 +235,9 @@ Type: files; Name: "{app}\mozc-keymap.tsv"
 Type: files; Name: "{app}\mozc_server.exe*"
 Type: files; Name: "{app}\msvcp140*.dll*"
 Type: files; Name: "{app}\vcruntime140*.dll*"
+; legacy pre-0.5.0 .gguf models replaced by sebtype-rt .sblm (#790)
+Type: files; Name: "{app}\*.gguf"
+Type: files; Name: "{app}\*.gguf.*.old"
 
 [UninstallDelete]
 ; the update's checked copies of Setup (#422, start-setup.ps1)

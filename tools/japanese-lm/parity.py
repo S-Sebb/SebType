@@ -1,13 +1,16 @@
 """Checks an exported Japanese .sblm model (through engines/sebtype-lm/ja_lm.cpp via ja_lm_test)
-against its PyTorch checkpoint on CPU (#565).
+against its SebType-Next PyTorch checkpoint (in Q4_0 body + Q4_0 N-gram + Q8_0 emb fake-quant mode)
+on CPU (#565, #790).
 
-  parity.py CKPT_DIR SBLM_PATH JA_LM_TEST_BIN
+  parity.py CKPT.pt_OR_DIR SBLM_PATH JA_LM_TEST_BIN [TOKENIZER.model]
 
 Verifies:
 1. Conditional score() parity across homophones, hiragana-stay greetings, katakana, partial
    romaji, prefix completion, a multi-line >64-char context, and a <0xXX> byte-fallback char.
-2. Plain-text plain() parity against PyTorch fp32 (no <T>/<S>/<E>/<B>).
+2. Plain-text plain() parity against PyTorch (no <T>/<S>/<E>/<B>).
 """
+
+from __future__ import annotations
 
 import statistics
 import subprocess
@@ -16,7 +19,9 @@ from pathlib import Path
 
 import sentencepiece as spm
 import torch
-from transformers import LlamaForCausalLM
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sebtype-lm"))
+from sebtype_next import load_checkpoint, set_quant_mode
 
 MEDIAN = 0.15
 TOP_MISS = 0.05
@@ -79,6 +84,21 @@ PLAIN_PROBES = [
         ["勉強する", "学習する"],
     ),
 ]
+
+
+def _find_tokenizer(ckpt_path: str, explicit: str | None = None) -> Path:
+    if explicit:
+        return Path(explicit)
+    p = Path(ckpt_path)
+    base = p if p.is_dir() else p.parent
+    for cand in (
+        base / "tokenizer.model",
+        base.parent / "tokenizer.model",
+        base.parent.parent / "data/tokenizer.model",
+    ):
+        if cand.is_file():
+            return cand
+    raise FileNotFoundError(f"Could not locate tokenizer.model beside {ckpt_path}")
 
 
 def tokenize_sp(sp, text: str) -> list[int]:
@@ -150,10 +170,15 @@ def run_sblm_plain(
     return out
 
 
-def main(ckpt: str, sblm_path: str, ja_lm_test: str) -> bool:
+def main(
+    ckpt: str, sblm_path: str, ja_lm_test: str, tokenizer: str | None = None
+) -> bool:
     torch.set_num_threads(8)
-    sp = spm.SentencePieceProcessor(model_file=str(Path(ckpt) / "tokenizer.model"))
-    model = LlamaForCausalLM.from_pretrained(ckpt, torch_dtype=torch.float32).eval()
+    tok_path = _find_tokenizer(ckpt, tokenizer)
+    sp = spm.SentencePieceProcessor(model_file=str(tok_path))
+    model, _ = load_checkpoint(ckpt, map_location="cpu")
+    model.eval()
+    set_quant_mode(model, "q4_0", "q8_0", "q4_0")
     T, S, E, B = (sp.piece_to_id(p) for p in ("<T>", "<S>", "<E>", "<B>"))
 
     # Confirm byte-fallback probes actually exercise <0xXX> fallback tokens, and multiline probes exceed 64 chars
@@ -180,9 +205,8 @@ def main(ckpt: str, sblm_path: str, ja_lm_test: str) -> bool:
         for text, glp in zip(cands, g_scores):
             ids = tokenize_sp(sp, text) + [E]
             with torch.no_grad():
-                logits = model(torch.tensor([prefix + ids])).logits[
-                    0, len(prefix) - 1 :
-                ]
+                full_logits, _ = model(torch.tensor([prefix + ids], dtype=torch.long))
+                logits = full_logits[0, len(prefix) - 1 :].float()
             norm = torch.cat([logits[:, :B], logits[:, B + 1 :]], 1).logsumexp(-1)
             ours = sum(
                 logits[j, tok].item() - norm[j].item() for j, tok in enumerate(ids)
@@ -212,9 +236,8 @@ def main(ckpt: str, sblm_path: str, ja_lm_test: str) -> bool:
         for text, glp in zip(cands, g_scores):
             ids = tokenize_sp(sp, text)
             with torch.no_grad():
-                logits = model(torch.tensor([prefix + ids])).logits[
-                    0, len(prefix) - 1 : -1
-                ]
+                full_logits, _ = model(torch.tensor([prefix + ids], dtype=torch.long))
+                logits = full_logits[0, len(prefix) - 1 : -1].float()
             norm = torch.cat([logits[:, :B], logits[:, B + 1 :]], 1).logsumexp(-1)
             ours = sum(
                 logits[j, tok].item() - norm[j].item() for j, tok in enumerate(ids)
@@ -235,4 +258,4 @@ def main(ckpt: str, sblm_path: str, ja_lm_test: str) -> bool:
 
 
 if __name__ == "__main__":
-    sys.exit(0 if main(*sys.argv[1:4]) else 1)
+    sys.exit(0 if main(*sys.argv[1:5]) else 1)
