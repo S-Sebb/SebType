@@ -1,0 +1,157 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="412" viewBox="0 0 840 412" role="img" aria-label="SebType 0.5.0 SebType-Next language model benchmarks vs 0.4.4">
+  <defs>
+    <style>
+      .title { font: 800 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", sans-serif; fill: #4A2F22; }
+      .sub { font: 500 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", sans-serif; fill: #755542; }
+      .col-title { font: 800 14.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", "Noto Sans CJK SC", sans-serif; fill: #4A2F22; }
+      .col-meta { font: 600 10.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #755542; }
+      .metric-lbl { font: 600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #4A2F22; }
+      .metric-val { font: 600 10.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #6B5040; }
+      .delta { font: 800 10.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #FFFFFF; }
+      .kpi-num { font: 800 16px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #4A2F22; }
+      .kpi-lbl { font: 600 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #755542; }
+      .legend { font: 600 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #6B5040; }
+    </style>
+  </defs>
+  <rect x="2" y="5" width="836" height="405" rx="18" fill="#E7C9A4"/>
+  <rect x="2" y="2" width="836" height="404" rx="18" fill="#FFFBF3" stroke="#5B331C" stroke-width="2.2"/>
+  <text x="24" y="34" class="title">SebType-Next (0.5.0) vs 0.4.4 — On-Device Neural LM Gains</text>
+  <text x="24" y="53" class="sub">16-layer Option 1A (GQA-2, QK-Norm, Canon Conv1d, 1M×32 N-gram memory) on zero-dep C++20/SIMD sebtype-rt</text>
+  <rect x="606" y="22" width="12" height="8" rx="3" fill="#C9B39E"/>
+  <text x="623" y="30" class="legend">0.4.4 baseline</text>
+  <rect x="708" y="22" width="12" height="8" rx="3" fill="#C2506A"/>
+  <text x="725" y="30" class="legend">0.5.0 (.sblm · Δ pts)</text>
+  <rect x="22" y="68" width="256" height="248" rx="12" fill="#FFF7E8" stroke="#DEC5AA" stroke-width="1.4"/>
+  <rect x="23" y="69" width="254" height="42" rx="11" fill="#F1ECF9"/>
+  <rect x="23" y="98" width="254" height="14" fill="#F1ECF9"/>
+  <line x1="23" y1="112" x2="277" y2="112" stroke="#E6D2BC" stroke-width="1"/>
+  <circle cx="38" cy="89" r="5" fill="#7C63BA"/>
+  <text x="50" y="90" class="col-title">English</text>
+  <text x="50" y="105" class="col-meta">english.sblm · 67.4 MiB</text>
+  <text x="36" y="130" class="metric-lbl">homographs (restored)</text>
+  <rect x="214" y="119" width="50" height="15" rx="7.5" fill="#7C63BA"/>
+  <text x="239.0" y="130" text-anchor="middle" class="delta">+25.0</text>
+  <rect x="36" y="136" width="228" height="7" rx="3.5" fill="#EFE2D3"/>
+  <rect x="36" y="136" width="189.9" height="7" rx="3.5" fill="#7C63BA"/>
+  <rect x="36" y="136" width="132.9" height="7" rx="3.5" fill="#C9B39E" opacity="0.72"/>
+  <line x1="168.9" y1="135" x2="168.9" y2="144" stroke="#5B331C" stroke-width="1.2"/>
+  <text x="36" y="155" class="metric-val">58.3% → 83.3%</text>
+  <text x="36" y="176" class="metric-lbl">next-news (top-3)</text>
+  <rect x="214" y="165" width="50" height="15" rx="7.5" fill="#7C63BA"/>
+  <text x="239.0" y="176" text-anchor="middle" class="delta">+3.3</text>
+  <rect x="36" y="182" width="228" height="7" rx="3.5" fill="#EFE2D3"/>
+  <rect x="36" y="182" width="106.9" height="7" rx="3.5" fill="#7C63BA"/>
+  <rect x="36" y="182" width="99.4" height="7" rx="3.5" fill="#C9B39E" opacity="0.72"/>
+  <line x1="135.4" y1="181" x2="135.4" y2="190" stroke="#5B331C" stroke-width="1.2"/>
+  <text x="36" y="201" class="metric-val">43.6% → 46.9%</text>
+  <text x="36" y="222" class="metric-lbl">apostrophes (top-1)</text>
+  <rect x="214" y="211" width="50" height="15" rx="7.5" fill="#7C63BA"/>
+  <text x="239.0" y="222" text-anchor="middle" class="delta">+3.0</text>
+  <rect x="36" y="228" width="228" height="7" rx="3.5" fill="#EFE2D3"/>
+  <rect x="36" y="228" width="198.4" height="7" rx="3.5" fill="#7C63BA"/>
+  <rect x="36" y="228" width="191.5" height="7" rx="3.5" fill="#C9B39E" opacity="0.72"/>
+  <line x1="227.5" y1="227" x2="227.5" y2="236" stroke="#5B331C" stroke-width="1.2"/>
+  <text x="36" y="247" class="metric-val">84.0% → 87.0%</text>
+  <text x="36" y="268" class="metric-lbl">next-chat (top-3)</text>
+  <rect x="214" y="257" width="50" height="15" rx="7.5" fill="#7C63BA"/>
+  <text x="239.0" y="268" text-anchor="middle" class="delta">+1.7</text>
+  <rect x="36" y="274" width="228" height="7" rx="3.5" fill="#EFE2D3"/>
+  <rect x="36" y="274" width="101.7" height="7" rx="3.5" fill="#7C63BA"/>
+  <rect x="36" y="274" width="97.8" height="7" rx="3.5" fill="#C9B39E" opacity="0.72"/>
+  <line x1="133.8" y1="273" x2="133.8" y2="282" stroke="#5B331C" stroke-width="1.2"/>
+  <text x="36" y="293" class="metric-val">42.9% → 44.6%</text>
+  <rect x="292" y="68" width="256" height="248" rx="12" fill="#FFF7E8" stroke="#DEC5AA" stroke-width="1.4"/>
+  <rect x="293" y="69" width="254" height="42" rx="11" fill="#FDE8ED"/>
+  <rect x="293" y="98" width="254" height="14" fill="#FDE8ED"/>
+  <line x1="293" y1="112" x2="547" y2="112" stroke="#E6D2BC" stroke-width="1"/>
+  <circle cx="308" cy="89" r="5" fill="#C2506A"/>
+  <text x="320" y="90" class="col-title">中文 Chinese</text>
+  <text x="320" y="105" class="col-meta">chinese.sblm · 47.8 MiB</text>
+  <text x="306" y="130" class="metric-lbl">long-typo-chat (top-1)</text>
+  <rect x="484" y="119" width="50" height="15" rx="7.5" fill="#C2506A"/>
+  <text x="509.0" y="130" text-anchor="middle" class="delta">+6.0</text>
+  <rect x="306" y="136" width="228" height="7" rx="3.5" fill="#EFE2D3"/>
+  <rect x="306" y="136" width="148.2" height="7" rx="3.5" fill="#C2506A"/>
+  <rect x="306" y="136" width="134.5" height="7" rx="3.5" fill="#C9B39E" opacity="0.72"/>
+  <line x1="440.5" y1="135" x2="440.5" y2="144" stroke="#5B331C" stroke-width="1.2"/>
+  <text x="306" y="155" class="metric-val">59.0% → 65.0%</text>
+  <text x="306" y="176" class="metric-lbl">long-chat (top-1)</text>
+  <rect x="484" y="165" width="50" height="15" rx="7.5" fill="#C2506A"/>
+  <text x="509.0" y="176" text-anchor="middle" class="delta">+5.8</text>
+  <rect x="306" y="182" width="228" height="7" rx="3.5" fill="#EFE2D3"/>
+  <rect x="306" y="182" width="176.7" height="7" rx="3.5" fill="#C2506A"/>
+  <rect x="306" y="182" width="163.5" height="7" rx="3.5" fill="#C9B39E" opacity="0.72"/>
+  <line x1="469.5" y1="181" x2="469.5" y2="190" stroke="#5B331C" stroke-width="1.2"/>
+  <text x="306" y="201" class="metric-val">71.7% → 77.5%</text>
+  <text x="306" y="222" class="metric-lbl">fuzzy-on-news (top-1)</text>
+  <rect x="484" y="211" width="50" height="15" rx="7.5" fill="#C2506A"/>
+  <text x="509.0" y="222" text-anchor="middle" class="delta">+5.3</text>
+  <rect x="306" y="228" width="228" height="7" rx="3.5" fill="#EFE2D3"/>
+  <rect x="306" y="228" width="173.3" height="7" rx="3.5" fill="#C2506A"/>
+  <rect x="306" y="228" width="161.2" height="7" rx="3.5" fill="#C9B39E" opacity="0.72"/>
+  <line x1="467.2" y1="227" x2="467.2" y2="236" stroke="#5B331C" stroke-width="1.2"/>
+  <text x="306" y="247" class="metric-val">70.7% → 76.0%</text>
+  <text x="306" y="268" class="metric-lbl">24-set held-out mean</text>
+  <rect x="484" y="257" width="50" height="15" rx="7.5" fill="#C2506A"/>
+  <text x="509.0" y="268" text-anchor="middle" class="delta">+1.38</text>
+  <rect x="306" y="274" width="228" height="7" rx="3.5" fill="#EFE2D3"/>
+  <rect x="306" y="274" width="173.5" height="7" rx="3.5" fill="#C2506A"/>
+  <rect x="306" y="274" width="170.3" height="7" rx="3.5" fill="#C9B39E" opacity="0.72"/>
+  <line x1="476.3" y1="273" x2="476.3" y2="282" stroke="#5B331C" stroke-width="1.2"/>
+  <text x="306" y="293" class="metric-val">74.7% → 76.1%</text>
+  <rect x="562" y="68" width="256" height="248" rx="12" fill="#FFF7E8" stroke="#DEC5AA" stroke-width="1.4"/>
+  <rect x="563" y="69" width="254" height="42" rx="11" fill="#FEF3DF"/>
+  <rect x="563" y="98" width="254" height="14" fill="#FEF3DF"/>
+  <line x1="563" y1="112" x2="817" y2="112" stroke="#E6D2BC" stroke-width="1"/>
+  <circle cx="578" cy="89" r="5" fill="#D47E14"/>
+  <text x="590" y="90" class="col-title">日本語 Japanese</text>
+  <text x="590" y="105" class="col-meta">japanese.sblm · 47.2 MiB</text>
+  <text x="576" y="130" class="metric-lbl">predict-chat (top-3)</text>
+  <rect x="754" y="119" width="50" height="15" rx="7.5" fill="#D47E14"/>
+  <text x="779.0" y="130" text-anchor="middle" class="delta">+7.2</text>
+  <rect x="576" y="136" width="228" height="7" rx="3.5" fill="#EFE2D3"/>
+  <rect x="576" y="136" width="134.5" height="7" rx="3.5" fill="#D47E14"/>
+  <rect x="576" y="136" width="118.1" height="7" rx="3.5" fill="#C9B39E" opacity="0.72"/>
+  <line x1="694.1" y1="135" x2="694.1" y2="144" stroke="#5B331C" stroke-width="1.2"/>
+  <text x="576" y="155" class="metric-val">51.8% → 59.0%</text>
+  <text x="576" y="176" class="metric-lbl">predict-news (top-3)</text>
+  <rect x="754" y="165" width="50" height="15" rx="7.5" fill="#D47E14"/>
+  <text x="779.0" y="176" text-anchor="middle" class="delta">+4.6</text>
+  <rect x="576" y="182" width="228" height="7" rx="3.5" fill="#EFE2D3"/>
+  <rect x="576" y="182" width="143.2" height="7" rx="3.5" fill="#D47E14"/>
+  <rect x="576" y="182" width="132.7" height="7" rx="3.5" fill="#C9B39E" opacity="0.72"/>
+  <line x1="708.7" y1="181" x2="708.7" y2="190" stroke="#5B331C" stroke-width="1.2"/>
+  <text x="576" y="201" class="metric-val">58.2% → 62.8%</text>
+  <text x="576" y="222" class="metric-lbl">typo (top-1)</text>
+  <rect x="754" y="211" width="50" height="15" rx="7.5" fill="#D47E14"/>
+  <text x="779.0" y="222" text-anchor="middle" class="delta">+3.0</text>
+  <rect x="576" y="228" width="228" height="7" rx="3.5" fill="#EFE2D3"/>
+  <rect x="576" y="228" width="70.7" height="7" rx="3.5" fill="#D47E14"/>
+  <rect x="576" y="228" width="63.8" height="7" rx="3.5" fill="#C9B39E" opacity="0.72"/>
+  <line x1="639.8" y1="227" x2="639.8" y2="236" stroke="#5B331C" stroke-width="1.2"/>
+  <text x="576" y="247" class="metric-val">28.0% → 31.0%</text>
+  <text x="576" y="268" class="metric-lbl">hiragana-stay (top-1)</text>
+  <rect x="754" y="257" width="50" height="15" rx="7.5" fill="#D47E14"/>
+  <text x="779.0" y="268" text-anchor="middle" class="delta">+2.0</text>
+  <rect x="576" y="274" width="228" height="7" rx="3.5" fill="#EFE2D3"/>
+  <rect x="576" y="274" width="203.4" height="7" rx="3.5" fill="#D47E14"/>
+  <rect x="576" y="274" width="198.8" height="7" rx="3.5" fill="#C9B39E" opacity="0.72"/>
+  <line x1="774.8" y1="273" x2="774.8" y2="282" stroke="#5B331C" stroke-width="1.2"/>
+  <text x="576" y="293" class="metric-val">87.2% → 89.2%</text>
+  <rect x="22.0" y="330" width="190.0" height="62" rx="11" fill="#FFF7E8" stroke="#DEC5AA" stroke-width="1.4"/>
+  <rect x="23.0" y="342" width="4" height="38" rx="2" fill="#C2506A"/>
+  <text x="37.0" y="357" class="kpi-num">5.3 MB</text>
+  <text x="37.0" y="376" class="kpi-lbl">Load RSS (zero-repack mmap)</text>
+  <rect x="224.0" y="330" width="190.0" height="62" rx="11" fill="#FFF7E8" stroke="#DEC5AA" stroke-width="1.4"/>
+  <rect x="225.0" y="342" width="4" height="38" rx="2" fill="#7C63BA"/>
+  <text x="239.0" y="357" class="kpi-num">0 External Deps</text>
+  <text x="239.0" y="376" class="kpi-lbl">Pure C++20/SIMD runtime</text>
+  <rect x="426.0" y="330" width="190.0" height="62" rx="11" fill="#FFF7E8" stroke="#DEC5AA" stroke-width="1.4"/>
+  <rect x="427.0" y="342" width="4" height="38" rx="2" fill="#D47E14"/>
+  <text x="441.0" y="357" class="kpi-num">&lt; 0.02 nats</text>
+  <text x="441.0" y="376" class="kpi-lbl">C++ vs PyTorch Q4_0 parity</text>
+  <rect x="628.0" y="330" width="190.0" height="62" rx="11" fill="#FFF7E8" stroke="#DEC5AA" stroke-width="1.4"/>
+  <rect x="629.0" y="342" width="4" height="38" rx="2" fill="#3D7A46"/>
+  <text x="643.0" y="357" class="kpi-num">Direct APK mmap</text>
+  <text x="643.0" y="376" class="kpi-lbl">Zero extraction on Android</text>
+</svg>

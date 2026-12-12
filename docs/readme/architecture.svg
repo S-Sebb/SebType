@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="474" viewBox="0 0 840 474" role="img" aria-label="SebType 0.5.0 layered zero-dependency C++20 architecture diagram">
+  <defs>
+    <style>
+      .h1 { font: 800 17px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #4A2F22; }
+      .sub { font: 500 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #755542; }
+      .layer-lbl { font: 800 10.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #755542; letter-spacing: 0.5px; }
+      .box-title { font: 800 12.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #4A2F22; }
+      .box-title-sans { font: 800 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #4A2F22; }
+      .box-desc { font: 500 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #694D3D; }
+      .pill-txt { font: 700 10.2px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #4A2F22; }
+      .white-title { font: 800 13.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #FFFFFF; }
+      .white-sub { font: 500 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #FDE8ED; }
+      .chip-dark { font: 700 10.2px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #4A2F22; }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#8C644C"/>
+    </marker>
+  </defs>
+  <rect x="2" y="5" width="836" height="467" rx="18" fill="#E7C9A4"/>
+  <rect x="2" y="2" width="836" height="466" rx="18" fill="#FFFBF3" stroke="#5B331C" stroke-width="2.2"/>
+  <text x="24" y="32" class="h1">SebType 0.5.0 — Layered Zero-Dependency Architecture</text>
+  <text x="24" y="50" class="sub">One shared Apache-2.0 C++20 core &amp; SIMD runtime powering Android, Linux, and Windows frontends</text>
+  <text x="24" y="68" class="layer-lbl">PLATFORM FRONTENDS &amp; TOOLS</text>
+  <rect x="22" y="76" width="150" height="68" rx="10" fill="#FDE8ED" stroke="#C2506A" stroke-width="1.5"/>
+  <text x="32" y="94" class="box-title">android/</text>
+  <text x="32" y="108" class="pill-txt" fill="#C2506A">Kotlin + JNI</text>
+  <text x="32" y="123" class="box-desc">Direct APK mmap</text>
+  <text x="32" y="136" class="box-desc">arm64 keyboard</text>
+  <rect x="183" y="76" width="150" height="68" rx="10" fill="#FEF3DF" stroke="#D47E14" stroke-width="1.5"/>
+  <text x="193" y="94" class="box-title">linux/</text>
+  <text x="193" y="108" class="pill-txt" fill="#D47E14">sebtype-im</text>
+  <text x="193" y="123" class="box-desc">Wayland · XIM · IBus</text>
+  <text x="193" y="136" class="box-desc">Cairo/Pango · Tray</text>
+  <rect x="344" y="76" width="150" height="68" rx="10" fill="#F1ECF9" stroke="#7C63BA" stroke-width="1.5"/>
+  <text x="354" y="94" class="box-title">windows/</text>
+  <text x="354" y="108" class="pill-txt" fill="#7C63BA">TSF + server</text>
+  <text x="354" y="123" class="box-desc">sebtype.dll (x64/x86)</text>
+  <text x="354" y="136" class="box-desc">sebtype-server.exe</text>
+  <rect x="505" y="76" width="150" height="68" rx="10" fill="#E9F5EA" stroke="#3D7A46" stroke-width="1.5"/>
+  <text x="515" y="94" class="box-title">pc/configurator/</text>
+  <text x="515" y="108" class="pill-txt" fill="#3D7A46">Rust + Slint</text>
+  <text x="515" y="123" class="box-desc">Settings GUI</text>
+  <text x="515" y="136" class="box-desc">&amp; setup wizard</text>
+  <rect x="666" y="76" width="150" height="68" rx="10" fill="#FFF3E6" stroke="#A46B3C" stroke-width="1.5"/>
+  <text x="676" y="94" class="box-title">sync-server/</text>
+  <text x="676" y="108" class="pill-txt" fill="#A46B3C">Python stdlib</text>
+  <text x="676" y="123" class="box-desc">Self-hosted HTTPS</text>
+  <text x="676" y="136" class="box-desc">per-device sync</text>
+  <line x1="97.0" y1="144" x2="97.0" y2="163" stroke="#8C644C" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="258.0" y1="144" x2="258.0" y2="163" stroke="#8C644C" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="419.0" y1="144" x2="419.0" y2="163" stroke="#8C644C" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="580.0" y1="144" x2="580.0" y2="163" stroke="#8C644C" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+  <rect x="22" y="172" width="796" height="104" rx="12" fill="#FFF7E8" stroke="#5B331C" stroke-width="1.8"/>
+  <text x="36" y="192" class="box-title-sans">core/ — Shared C++20 Input Core (Apache-2.0)</text>
+  <text x="355" y="192" class="sub">Core · Pager · Settings (sebtype.conf) · Switch &amp; Tray State</text>
+  <rect x="36" y="204" width="184" height="58" rx="9" fill="#FDE8ED" stroke="#C2506A" stroke-width="1.4"/>
+  <text x="46" y="224" class="box-title">PinyinEngine</text>
+  <text x="46" y="243" class="box-desc">zh_learned · OpenCC s2t/t2s</text>
+  <rect x="231" y="204" width="184" height="58" rx="9" fill="#FDE8ED" stroke="#C2506A" stroke-width="1.4"/>
+  <text x="241" y="224" class="box-title">WubiEngine</text>
+  <text x="241" y="243" class="box-desc">Wubi 86 · z wildcard · Pinyin</text>
+  <rect x="426" y="204" width="184" height="58" rx="9" fill="#FEF3DF" stroke="#D47E14" stroke-width="1.4"/>
+  <text x="436" y="224" class="box-title">KanaKanjiEngine</text>
+  <text x="436" y="243" class="box-desc">Romaji · Viterbi lattice · JaStore</text>
+  <rect x="621" y="204" width="184" height="58" rx="9" fill="#F1ECF9" stroke="#7C63BA" stroke-width="1.4"/>
+  <text x="631" y="224" class="box-title">EnglishEngine</text>
+  <text x="631" y="243" class="box-desc">Spatial touch decoder · EnStore</text>
+  <line x1="162" y1="276" x2="162" y2="297" stroke="#8C644C" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="470" y1="276" x2="470" y2="297" stroke="#8C644C" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="680" y1="276" x2="680" y2="297" stroke="#8C644C" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="22" y="299" width="282" height="68" rx="12" fill="#FFF3E2" stroke="#8C644C" stroke-width="1.6"/>
+  <text x="34" y="321" class="box-title">Zero-Copy Dict Readers</text>
+  <text x="34" y="338" class="box-desc">mmapped tries · Viterbi lattice</text>
+  <text x="34" y="353" class="box-desc">built-in OpenCC s2t/t2s · APK slice</text>
+  <rect x="318" y="299" width="500" height="68" rx="12" fill="#5B331C"/>
+  <text x="332" y="321" class="white-title">sebtype-rt (engines/sebtype-lm/rt/)</text>
+  <text x="332" y="338" class="white-sub">Zero-dep C++20/SIMD: AVX2+FMA · ARM64 NEON+sdot · Scalar</text>
+  <rect x="332.0" y="346" width="118.4" height="15" rx="7.5" fill="#FFF7E8"/>
+  <text x="391.2" y="357" text-anchor="middle" class="chip-dark">512-Cell KV Tree</text>
+  <rect x="457.4" y="346" width="112.0" height="15" rx="7.5" fill="#FFF7E8"/>
+  <text x="513.4" y="357" text-anchor="middle" class="chip-dark">Q4_0_4x8 &amp; Q8_0</text>
+  <rect x="576.4" y="346" width="92.8" height="15" rx="7.5" fill="#FFF7E8"/>
+  <text x="622.8" y="357" text-anchor="middle" class="chip-dark">Canon Conv1d</text>
+  <rect x="676.2" y="346" width="92.8" height="15" rx="7.5" fill="#FFF7E8"/>
+  <text x="722.6" y="357" text-anchor="middle" class="chip-dark">1M×32 N-gram</text>
+  <line x1="162" y1="367" x2="162" y2="387" stroke="#8C644C" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="568" y1="367" x2="568" y2="387" stroke="#8C644C" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="22" y="389" width="356" height="64" rx="11" fill="#FFF7E8" stroke="#DEC5AA" stroke-width="1.6"/>
+  <text x="34" y="410" class="box-title-sans">Self-Owned Binary Dictionaries (data/)</text>
+  <rect x="34.0" y="420" width="63.3" height="22" rx="6" fill="#FDE8ED" stroke="#D8C2AE" stroke-width="1"/>
+  <text x="65.7" y="434.5" text-anchor="middle" class="pill-txt">zh.dict</text>
+  <rect x="104.3" y="420" width="77.1" height="22" rx="6" fill="#FDE8ED" stroke="#D8C2AE" stroke-width="1"/>
+  <text x="142.9" y="434.5" text-anchor="middle" class="pill-txt">wb86.dict</text>
+  <rect x="188.4" y="420" width="63.3" height="22" rx="6" fill="#FEF3DF" stroke="#D8C2AE" stroke-width="1"/>
+  <text x="220.1" y="434.5" text-anchor="middle" class="pill-txt">ja.dict</text>
+  <rect x="258.7" y="420" width="84.0" height="22" rx="6" fill="#F1ECF9" stroke="#D8C2AE" stroke-width="1"/>
+  <text x="300.7" y="434.5" text-anchor="middle" class="pill-txt">en_US.dict</text>
+  <rect x="392" y="389" width="426" height="64" rx="11" fill="#FFF7E8" stroke="#DEC5AA" stroke-width="1.6"/>
+  <text x="406" y="410" class="box-title-sans">SebType-Next .sblm Models (engines/sebtype-lm/)</text>
+  <rect x="406.0" y="420" width="128" height="22" rx="6" fill="#FDE8ED" stroke="#D8C2AE" stroke-width="1"/>
+  <text x="470.0" y="434.5" text-anchor="middle" font-size="9.6" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#4A2F22">chinese.sblm · 47.8M</text>
+  <rect x="542.0" y="420" width="128" height="22" rx="6" fill="#FEF3DF" stroke="#D8C2AE" stroke-width="1"/>
+  <text x="606.0" y="434.5" text-anchor="middle" font-size="9.6" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#4A2F22">japanese.sblm · 47.2M</text>
+  <rect x="678.0" y="420" width="128" height="22" rx="6" fill="#F1ECF9" stroke="#D8C2AE" stroke-width="1"/>
+  <text x="742.0" y="434.5" text-anchor="middle" font-size="9.6" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#4A2F22">english.sblm · 67.4M</text>
+</svg>
