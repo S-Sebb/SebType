@@ -8,8 +8,8 @@
 # One line per check in ~/scratch/SebType/<issue>/test-english-results.txt, and the baseline table (the
 # docs/perf/ format) in english/table.md next to it; logs in english/run1/ and run2/. Exit 0 only if all pass.
 # A run takes about 15 minutes on yanglab16.
-# SEBTYPE_MODEL=PATH (a GGUF file, tools/english-lm) tries another model in place of the
-# committed engines/sebtype-lm/english.gguf.
+# SEBTYPE_MODEL=PATH (an .sblm file, tools/english-lm) tries another model in place of the
+# committed engines/sebtype-lm/english.sblm.
 set -uo pipefail
 cd "$(dirname "$0")/../../.."
 source tools/lib.sh

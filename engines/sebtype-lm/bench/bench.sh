@@ -25,10 +25,9 @@ if [[ ${1:-} != time && ! -s $articles ]]; then
 make_sets.fetch_wikinews(sys.argv[1] + ".part", 60)' "$articles" && mv "$articles.part" "$articles"
 fi
 build=engines/sebtype-lm/bench/build
-cmake -S engines/sebtype-lm/bench -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DLLAMA_DIR="$(engines/sebtype-lm/fetch-llama.sh)" > /dev/null
+cmake -S engines/sebtype-lm/bench -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release > /dev/null
 ninja -C $build -j "$BUILD_JOBS" sebtype-lm-window > /dev/null
-model=engines/sebtype-lm/english.gguf
+model=engines/sebtype-lm/english.sblm
 {
   echo "$(uname -n), model $(sha256sum $model | cut -c1-12)"
   $build/sebtype-lm-window $model time

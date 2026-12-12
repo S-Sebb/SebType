@@ -1,6 +1,7 @@
 # SebType on Windows: the server (sebtype-server.exe, with SebType's own 中文 Pinyin/Wubi 86 engines and
-# chinese.gguf, plus SebType's own 日本語 KanaKanjiEngine and japanese.gguf) and the text service (sebtype.dll).
-#   cmake -S windows -B build -DSEBTYPE_ICONS=<make_icons.py's output> -DLLAMA_PREBUILT=<prebuilt llama.cpp>
+# chinese.sblm, plus SebType's own 日本語 KanaKanjiEngine and japanese.sblm on sebtype-rt) and the text
+# service (sebtype.dll).
+#   cmake -S windows -B build -DSEBTYPE_ICONS=<make_icons.py's output>
 # A 32-bit build for 32-bit apps takes -DSEBTYPE_TIP_ONLY=ON: the text service alone; it reaches the 64-bit
 # server over its pipe.
 cmake_minimum_required(VERSION 3.20)
@@ -12,7 +13,6 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 option(SEBTYPE_TIP_ONLY "Build only the text service" OFF)
 set(SEBTYPE_ICONS "" CACHE PATH "The tray icons, from make_icons.py")
-set(LLAMA_PREBUILT "" CACHE PATH "Prebuilt llama.cpp (include/, lib/{llama,ggml,ggml-base,ggml-cpu}.lib)")
 
 add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 if(MSVC)
@@ -50,20 +50,9 @@ if(NOT SEBTYPE_TIP_ONLY)
   set(SEBTYPE_WUBI ON CACHE BOOL "" FORCE)
   set(SEBTYPE_JAPANESE ON CACHE BOOL "" FORCE)
   set(SEBTYPE_TESTS OFF CACHE BOOL "" FORCE)
-  # 中文's and 日本語's models (#495, #565): use prebuilt llama.cpp static libs when supplied (cached by CI, #727),
-  # otherwise build llama.cpp's source in LLAMA_DIR for any x64 CPU with AVX2 (the server checks).
+  # 中文's and 日本語's models (#495, #565, #790) on sebtype-rt (zero external deps, runtime AVX2/scalar dispatch).
   set(SEBTYPE_CHINESE_MODEL ON CACHE BOOL "" FORCE)
   set(SEBTYPE_JAPANESE_MODEL ON CACHE BOOL "" FORCE)
-  set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
-  if(LLAMA_PREBUILT)
-    foreach(lib llama ggml ggml-base ggml-cpu)
-      add_library(${lib} STATIC IMPORTED GLOBAL)
-      set_target_properties(${lib} PROPERTIES IMPORTED_LOCATION "${LLAMA_PREBUILT}/lib/${lib}.lib")
-    endforeach()
-    set_target_properties(llama PROPERTIES
-      INTERFACE_INCLUDE_DIRECTORIES "${LLAMA_PREBUILT}/include"
-      INTERFACE_LINK_LIBRARIES "ggml;ggml-base;ggml-cpu")
-  endif()
   add_subdirectory(../core core)
 
   add_executable(rime-migrate-test test/rime_migrate_test.cpp)

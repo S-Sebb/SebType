@@ -1,5 +1,5 @@
-"""Checks an exported GGUF against its checkpoint (#557): the scores the phone's scorer gave Rime's candidates
-on a dev set (zhbench's dump=1, through llama.cpp: engines/sebtype-lm/zh_lm.cpp's score()) against the
+"""Checks an exported .sblm model against its checkpoint (#557): the scores the phone's scorer gave PinyinEngine's candidates
+on a dev set (zhbench's dump=1, through sebtype-rt: engines/sebtype-lm/zh_lm.cpp's score()) against the
 checkpoint's own for the same examples, on the CPU.
 
   parity.py CKPT_DIR SET.tsv SET.dump [ITEMS]     (default 200 items)

@@ -14,7 +14,7 @@
 #include <vector>
 
 #include "sblm_model.h"
-#include "sblm_zh_lm.h"
+#include "zh_lm.h"
 
 namespace {
 
@@ -130,7 +130,7 @@ void benchZhKeysWorkload(const std::string &path, int threads, int rounds) {
         return std::chrono::duration<double, std::milli>(clock::now() - t0).count();
     };
 
-    sblm_zh_lm::Model model(path, threads, /*polling=*/false);
+    zh_lm::Model model(path, threads, /*polling=*/false);
     // Realistic candidate lists matching sebtype-zh-keys's exact typed sentence
     // ("nihao women jintiantianqihenhao ranhou zhongguo ")
     struct Step {

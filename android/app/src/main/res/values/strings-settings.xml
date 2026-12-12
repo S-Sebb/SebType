@@ -107,7 +107,7 @@
     <string name="settings_about_subtitle">Version, tips, help, licences</string>
     <string name="settings_tips">Tips</string>
     <string name="settings_tips_subtitle">Gestures that are easy to miss</string>
-    <string name="settings_credits_subtitle">llama.cpp, wordfreq, SCOWL and others</string>
+    <string name="settings_credits_subtitle">SebType dictionaries, wordfreq, SCOWL and others</string>
     <string name="settings_fuzzy">Fuzzy Pinyin</string>
     <string name="settings_half_width_space">Use half-width space</string>
     <string name="settings_half_width_space_subtitle">Always use half-width space</string>

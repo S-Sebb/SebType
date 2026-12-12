@@ -16,21 +16,14 @@
 #include <thread>
 #include <vector>
 
-#include "ggml-backend.h"
+#include "sblm_kernels.h"
 #include "zh_lm.h"
 
 int main(int argc, char **argv) {
     if (argc < 3) return std::fprintf(stderr, "usage: sebtype-zh-keys MODEL THREADS [ROUNDS [GAP_MS]]\n"), 2;
     const int threads = std::atoi(argv[2]), rounds = argc > 3 ? std::atoi(argv[3]) : 3;
     const auto gap = std::chrono::milliseconds(argc > 4 ? std::atoi(argv[4]) : 0);  // between keys, as perf.sh's 700
-    // A build with llama.cpp's CPU code in variants (the phone's): the best one next to the binary.
-    const std::string self = argv[0];
-    ggml_backend_load_all_from_path(self.find('/') == std::string::npos ? "." : self.substr(0, self.rfind('/')).c_str());
-    std::fprintf(stderr, "CPU:");
-    ggml_backend_reg_t cpu = ggml_backend_reg_by_name("CPU");
-    if (auto features = reinterpret_cast<ggml_backend_get_features_t>(ggml_backend_reg_get_proc_address(cpu, "ggml_backend_get_features")))
-        for (auto *f = features(cpu); f->name; f++) std::fprintf(stderr, " %s=%s", f->name, f->value);
-    std::fprintf(stderr, "\n");
+    std::fprintf(stderr, "CPU: backend=%s\n", sblm::detectKernels().name);
     zh_lm::Model model(argv[1], threads), rime(argv[1], 1);
     const std::string typed = "nihao women jintiantianqihenhao ranhou zhongguo ";
     std::vector<double> rank, next;

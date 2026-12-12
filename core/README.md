@@ -25,7 +25,7 @@ Windows the text service and its server in [`windows/`](../windows), on Android 
 `src/english.cpp` (`makeEnglish` in `include/sebtype/hosts.h`) runs SebType's own zero-external-dependency
 C++20 English decoder (`src/en_dict.cpp`, `src/en_decoder.cpp`, `src/en_store.cpp`) on the mmapped
 dictionary `data/en-dict/en_US.dict`, and SebType's model ([`engines/sebtype-lm`](../engines/sebtype-lm))
-on llama.cpp. The decoder finds the words near the keys tapped (`Engine::setLayout` gives their rectangles,
+on `sebtype-rt`. The decoder finds the words near the keys tapped (`Engine::setLayout` gives their rectangles,
 `Key::x` and `y` the touch point); the model ranks them and decides what a space corrects. The model loads
 on a worker thread when the first letter is typed; until then the decoder's autocorrect rule decides. Next
 words are computed on that thread for the text before the cursor (`Engine::setContext`) and announced
@@ -62,16 +62,16 @@ Nor do they pass the field's text (`fieldText`): the model's context is what was
 itself with nothing composing (Backspace, an arrow, Ctrl+A) or a focus change ends it. Their hosts read the box
 through `page()`, whose next read is the turn for typo corrections, and `updating()` holds until those are weighed.
 Character readings (`#563`) and OpenCC tables live inside `zh.dict` (no external reading files needed).
-llama.cpp is built for AVX2 (`GGML_NATIVE=OFF`), and an older CPU gets `PinyinEngine` alone. On Linux, `sebtype-im` draws the
+`sebtype-rt` dispatches AVX2 or portable scalar kernels at runtime, so the models run on any x86-64 CPU. On Linux, `sebtype-im` draws the
 model's list from its `sd-event` loop when `ready` comes; Windows' text service, across the server's pipe, asks again
-(`Op::Refresh`) every 16 ms while the reply says `Engine::updating()`. `chinese.gguf` ships in the RPM
+(`Op::Refresh`) every 16 ms while the reply says `Engine::updating()`. `chinese.sblm` ships in the RPM
 (`/usr/share/sebtype`) and beside `sebtype-server.exe`.
 
 ## 日本語's model
 
 `src/japanese_model.cpp` (`withJapaneseModel` in `include/sebtype/hosts.h`, `-DSEBTYPE_JAPANESE_MODEL=ON`,
 #565) wraps `KanaKanjiEngine` (`src/japanese.cpp` + `data/japanese/ja.dict`) with SebType's Japanese language
-model (`engines/sebtype-lm/japanese.gguf`, `ja_lm`). The dictionary lattice returns candidates immediately; on
+model (`engines/sebtype-lm/japanese.sblm`, `ja_lm`). The dictionary lattice returns candidates immediately; on
 a worker thread the model reranks whole-clause conversions and predicts next phrases, announcing updates
 through the `ready` callback. User learned words, bigrams, My words, and one-time legacy Mozc migration live
 in `JaStore` (`src/ja_store.cpp`).

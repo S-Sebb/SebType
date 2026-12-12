@@ -1661,9 +1661,7 @@ mod tests {
         "Klipper", "A−", "A+", "小明", "xiaoming", "せぶ → SebType", "ni hao", "你好", "你号", "拟好", "你", "呢", "泥", "尼",
         "妮", "倪",
         "SebType Pinyin · Wubi 86 (zh.dict · wb86.dict)", "SebType Japanese (ja.dict)",
-        "llama.cpp",
         "CC-BY-SA-4.0 · LGPL-3.0+", "CC-BY-SA-4.0 · BSD-3-Clause · Apache-2.0",
-        "MIT",
         "SIL Open Font License 1.1", ".json", "sync.example.com",
         // The Picnic box's page arrows, drawn (pages.slint).
         "M8.5 0L15.5 7L8.5 14", "M15.5 0L8.5 7L15.5 14",

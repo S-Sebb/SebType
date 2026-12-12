@@ -8,7 +8,7 @@
 # The 中文 model's own cost: each run's value with the model less the same run's without it, the median,
 # against 0.3.0's on the same machine; it grew when it is above by more than the larger noise of the two.
 # "write" puts this run's cost in the baseline file in place of the machine's, unless a run's model didn't
-# load: with it sebtype-im's RSS grows by more than chinese.gguf's size (its weights and buffers), without it
+# load: with it sebtype-im's RSS grows by more than chinese.sblm's size (its weights and buffers), without it
 # the costs would all be about 0, and smaller than 0.3.0's.
 # Prints a tab-separated line per row: ref, name, label, SebType, reference, noise, verdict; noref, reason;
 # model, name, label, with the model, without, the cost, 0.3.0's, noise, verdict; or loaded, the runs' RSS
@@ -158,7 +158,7 @@ rss = [
 ]
 loaded = min(rss) > model_mb
 print(
-    f"loaded\t{', '.join(f'{x:.1f}' for x in rss)} MB, chinese.gguf {model_mb:.1f} MB\t-\t{'yes' if loaded else 'no'}"
+    f"loaded\t{', '.join(f'{x:.1f}' for x in rss)} MB, chinese.sblm {model_mb:.1f} MB\t-\t{'yes' if loaded else 'no'}"
 )
 if write and loaded:
     kept = [l for l in lines if l[0].startswith("#") or l[0] != machine]

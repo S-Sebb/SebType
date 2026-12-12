@@ -6,24 +6,11 @@ project(english_harness C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-# Run at -O3 as in the app. x86-64-v3 (AVX2) lets ggml use SIMD, as it uses NEON on the phone.
+# Run at -O3 as in the app. sebtype-rt dispatches AVX2/scalar at runtime.
 set(CMAKE_C_FLAGS_RELEASE "-O3 -DNDEBUG")
 set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
-add_compile_options(-march=x86-64-v3 -fexceptions -DHAVE_PTHREAD)
+add_compile_options(-fexceptions -DHAVE_PTHREAD)
 
-if(NOT LLAMA_DIR)
-  message(FATAL_ERROR "LLAMA_DIR: llama.cpp checkout (engines/sebtype-lm/fetch-llama.sh)")
-endif()
-
-foreach(off LLAMA_BUILD_TESTS LLAMA_BUILD_TOOLS LLAMA_BUILD_EXAMPLES LLAMA_BUILD_SERVER LLAMA_CURL
-            BUILD_SHARED_LIBS GGML_NATIVE GGML_OPENMP GGML_AVX512 GGML_BACKEND_DL)
-  set(${off} OFF CACHE BOOL "" FORCE)
-endforeach()
-foreach(on GGML_AVX GGML_AVX2 GGML_FMA GGML_F16C GGML_BMI2)
-  set(${on} ON CACHE BOOL "" FORCE)
-endforeach()
-
-add_subdirectory(${LLAMA_DIR} llama EXCLUDE_FROM_ALL)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../../engines/sebtype-lm sebtype-lm)
 
 set(SEBTYPE_ENGLISH ON CACHE BOOL "" FORCE)

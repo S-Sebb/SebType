@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Measures SebType's standalone Linux daemon (/usr/bin/sebtype-im, #45, #190, #789) without touching the live
-# session: runs sebtype-im with and without chinese.gguf (PinyinEngine alone) in private D-Bus sessions
+# session: runs sebtype-im with and without chinese.sblm (PinyinEngine alone) in private D-Bus sessions
 # (SEBTYPE_RUNS times each, default 3), and compares latency, RSS, and model cost against the stored machine
 # reference (perf-reference/<machine>.tsv) and 0.3.0 model baseline (perf-baseline.tsv).
 # SebType's RPM (linux/build.sh) is unpacked here.
@@ -46,8 +46,8 @@ machine=${SEBTYPE_HOST%%-kde-*}
 reference=$here/perf-reference/$machine.tsv
 harness=$(git -C "$here" rev-parse --short HEAD)$([[ -z $(git -C "$here" status --porcelain -- . ../../tools/perf_reference.py ':!perf-reference') ]] || echo +changes)
 
-# Without the model: hide chinese.gguf from both the unpacked tree and any system /usr/share/sebtype.
-cp -al "$own" "$work/own-pinyin"; rm "$work/own-pinyin/usr/share/sebtype/chinese.gguf"
+# Without the model: hide chinese.sblm from both the unpacked tree and any system /usr/share/sebtype.
+cp -al "$own" "$work/own-pinyin"; rm "$work/own-pinyin/usr/share/sebtype/chinese.sblm"
 hide=(); [[ -d /usr/share/sebtype ]] && hide=(bwrap --dev-bind / / --tmpfs /usr/share/sebtype)
 read -ra env_model <<<"$(sebtype_env "$own")"
 read -ra env_pinyin <<<"$(sebtype_env "$work/own-pinyin")"
@@ -83,7 +83,7 @@ write=(); [[ ${PERF_BASELINE-} == 1 ]] && grep -q '^PASS sebtype-runs' "$results
 
 : > "$work/compare.out"
 python3 -I "$here/perf-compare.py" "$work" "$daemon_runs" "$here/perf-baseline.tsv" "$reference" "$machine" \
-  "$harness" "$(stat -c %s "$own/usr/share/sebtype/chinese.gguf")" "${write[@]}" \
+  "$harness" "$(stat -c %s "$own/usr/share/sebtype/chinese.sblm")" "${write[@]}" \
   > "$work/compare.out" 2> "$out/pc-perf-compare.log" || result FAIL sebtype-compare "see $out/pc-perf-compare.log"
 
 while IFS=$'\t' read -r kind name _ a b c d e f; do
@@ -118,7 +118,7 @@ done < "$work/compare.out"
   echo "|---|---|---|---|---|---|---|"
   while IFS=$'\t' read -r kind _ label a b c d e f; do [[ $kind == model ]] && echo "| $label | $a | $b | $c | $d | $e | $f |"; done < "$work/compare.out"
   echo
-  echo "SebType's RSS after 中文 in its first run, by kind: anonymous (heap, model, llama.cpp's buffers) $(mb "$(val sebtype-sebtype-1 zh_anon_kb)"), SebType dict/model mappings $(mb "$(val sebtype-sebtype-1 zh_dict_files_kb)"), libraries $(mb "$(val sebtype-sebtype-1 zh_other_files_kb)")"
+  echo "SebType's RSS after 中文 in its first run, by kind: anonymous (heap, model, sebtype-rt's buffers) $(mb "$(val sebtype-sebtype-1 zh_anon_kb)"), SebType dict/model mappings $(mb "$(val sebtype-sebtype-1 zh_dict_files_kb)"), libraries $(mb "$(val sebtype-sebtype-1 zh_other_files_kb)")"
 } > "$table"
 cat "$table"
 

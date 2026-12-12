@@ -12,13 +12,13 @@
 #include <string>
 #include <vector>
 
-#include "sblm_en_lm.h"
+#include "ja_lm.h"
 #include "sblm_format.h"
-#include "sblm_ja_lm.h"
 #include "sblm_kernels.h"
 #include "sblm_model.h"
 #include "sblm_threadpool.h"
-#include "sblm_zh_lm.h"
+#include "sebtype_lm.h"
+#include "zh_lm.h"
 
 namespace {
 
@@ -648,7 +648,7 @@ void testMmapOffsetAndWrappers() {
 
     // Test ZH wrapper with APK offset/length
     {
-        sblm_zh_lm::Model zh(zhApk, 2, false, apkOffset, static_cast<int64_t>(zhBytes.size()));
+        zh_lm::Model zh(zhApk, 2, false, apkOffset, static_cast<int64_t>(zhBytes.size()));
         zh.prime("你好");
         const auto sc1 = zh.score("你好", "women", {"我们", "今天"});
         CHECK(sc1.size() == 2 && std::isfinite(sc1[0]) && std::isfinite(sc1[1]), "zh score finite");
@@ -666,7 +666,7 @@ void testMmapOffsetAndWrappers() {
 
     // Test JA wrapper with APK offset/length
     {
-        sblm_ja_lm::Model ja(zhApk, 2, false, apkOffset, static_cast<int64_t>(zhBytes.size()));
+        ja_lm::Model ja(zhApk, 2, false, apkOffset, static_cast<int64_t>(zhBytes.size()));
         ja.prime("東京");
         const auto sc = ja.score("東京", "あい", {"あい", "東京"});
         const auto scFast = ja.scoreFast("東京", "あい", {"あい", "東京"});
@@ -685,14 +685,14 @@ void testMmapOffsetAndWrappers() {
 
     // Test EN BPE wrapper
     {
-        sblm_en_lm::Model en(enFile, 2, false);
+        sebtype_lm::Model en(enFile, 2, false);
         const auto sc = en.score("hello", "helo", {"hello", "world", "helo"}, false);
         CHECK(sc.size() == 3 && std::isfinite(sc[0]) && std::isfinite(sc[1]) && std::isfinite(sc[2]), "en score");
         const auto ic = en.scoreInContext("hello", {"world", "the"});
         CHECK(ic.size() == 2 && std::isfinite(ic[0]) && std::isfinite(ic[1]), "en scoreInContext");
         const auto nw = en.nextWords("hello", 3);
         CHECK(!nw.empty(), "en nextWords");
-        const auto ranked = sblm_en_lm::rank(en, "hello", "helo", {{"hello", 1.0f}, {"world", 0.5f}}, false);
+        const auto ranked = sebtype_lm::rank(en, "hello", "helo", {{"hello", 1.0f}, {"world", 0.5f}}, false);
         CHECK(!ranked.committed.empty(), "en rank");
     }
 

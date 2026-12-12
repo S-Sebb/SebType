@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Converts a checkpoint (train.py) to GGUF, quantised to Q6_K, with the English model's export.
+# Exports a SebType-Next Chinese checkpoint (.pt + tokenizer.model) to .sblm via tools/sebtype-lm/export_sblm.py.
 #
-#   tools/chinese-lm/export.sh CKPT_DIR OUT.gguf
-LM_VENV=$HOME/scratch/SebType/cache/chinese-lm-venv LM_NAME="SebType Chinese" LM_QUANT=Q6_K exec "$(dirname "$0")/../english-lm/export.sh" "$@"
+#   tools/chinese-lm/export.sh CKPT.pt TOKENIZER.model OUT.sblm
+set -euo pipefail
+venv=${LM_VENV:-$HOME/scratch/SebType/cache/chinese-lm-venv}
+exec "$venv/bin/python" "$(dirname "$0")/../sebtype-lm/export_sblm.py" \
+  --ckpt "$1" --tokenizer "$2" --out "$3" --verify

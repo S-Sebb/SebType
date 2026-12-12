@@ -1,7 +1,7 @@
-"""Checks an exported Japanese GGUF (through engines/sebtype-lm/ja_lm.cpp via ja_lm_test)
+"""Checks an exported Japanese .sblm model (through engines/sebtype-lm/ja_lm.cpp via ja_lm_test)
 against its PyTorch checkpoint on CPU (#565).
 
-  parity.py CKPT_DIR GGUF_PATH JA_LM_TEST_BIN
+  parity.py CKPT_DIR SBLM_PATH JA_LM_TEST_BIN
 
 Verifies:
 1. Conditional score() parity across homophones, hiragana-stay greetings, katakana, partial
@@ -107,13 +107,13 @@ def _escape_nl(s: str) -> str:
     return s.replace("\n", "\\n")
 
 
-def run_gguf(gguf: str, ja_lm_test: str, probes=PROBES) -> list[list[float]]:
+def run_sblm(sblm_path: str, ja_lm_test: str, probes=PROBES) -> list[list[float]]:
     inp = "".join(
         f"{_escape_nl(ctx)}\t{typed}\t{'|'.join(cands)}\n"
         for ctx, typed, cands in probes
     )
     res = subprocess.run(
-        [ja_lm_test, "--score", gguf],
+        [ja_lm_test, "--score", sblm_path],
         input=inp,
         text=True,
         capture_output=True,
@@ -129,12 +129,12 @@ def run_gguf(gguf: str, ja_lm_test: str, probes=PROBES) -> list[list[float]]:
     return out
 
 
-def run_gguf_plain(
-    gguf: str, ja_lm_test: str, probes=PLAIN_PROBES
+def run_sblm_plain(
+    sblm_path: str, ja_lm_test: str, probes=PLAIN_PROBES
 ) -> list[list[float]]:
     inp = "".join(f"{_escape_nl(ctx)}\t{'|'.join(cands)}\n" for ctx, cands in probes)
     res = subprocess.run(
-        [ja_lm_test, "--plain", gguf],
+        [ja_lm_test, "--plain", sblm_path],
         input=inp,
         text=True,
         capture_output=True,
@@ -150,7 +150,7 @@ def run_gguf_plain(
     return out
 
 
-def main(ckpt: str, gguf: str, ja_lm_test: str) -> bool:
+def main(ckpt: str, sblm_path: str, ja_lm_test: str) -> bool:
     torch.set_num_threads(8)
     sp = spm.SentencePieceProcessor(model_file=str(Path(ckpt) / "tokenizer.model"))
     model = LlamaForCausalLM.from_pretrained(ckpt, torch_dtype=torch.float32).eval()
@@ -169,9 +169,9 @@ def main(ckpt: str, gguf: str, ja_lm_test: str) -> bool:
     )
 
     # 1. Conditional score() parity
-    gguf_scores = run_gguf(gguf, ja_lm_test)
+    sblm_scores = run_sblm(sblm_path, ja_lm_test)
     diffs, misses = [], 0
-    for (ctx, typed, cands), g_scores in zip(PROBES, gguf_scores):
+    for (ctx, typed, cands), g_scores in zip(PROBES, sblm_scores):
         line = ctx.rsplit("\n", 1)[-1]
         ctx_toks = tokenize_sp(sp, line[-CONTEXT_CHARS:])[-CONTEXT_CHARS:]
         typ_toks = tokenize_sp(sp, filter_typed(typed))[:MAX_INPUT]
@@ -199,13 +199,13 @@ def main(ckpt: str, gguf: str, ja_lm_test: str) -> bool:
             misses += 1
             print(
                 f"  MISMATCH ({ctx[-16:]} | {typed}): pt={cands[pt_order[0]]} ({pt_scores[pt_order[0]]:.2f}) "
-                f"vs gguf={cands[g_best]} ({g_scores[g_best]:.2f})"
+                f"vs sblm={cands[g_best]} ({g_scores[g_best]:.2f})"
             )
 
     # 2. Plain-text plain() parity
-    gguf_plain = run_gguf_plain(gguf, ja_lm_test)
+    sblm_plain = run_sblm_plain(sblm_path, ja_lm_test)
     plain_diffs = []
-    for (ctx, cands), g_scores in zip(PLAIN_PROBES, gguf_plain):
+    for (ctx, cands), g_scores in zip(PLAIN_PROBES, sblm_plain):
         line = ctx.rsplit("\n", 1)[-1]
         ctx_toks = tokenize_sp(sp, line[-CONTEXT_CHARS:])[-CONTEXT_CHARS:]
         prefix = [sp.bos_id()] + ctx_toks

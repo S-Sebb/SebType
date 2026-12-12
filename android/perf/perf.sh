@@ -358,7 +358,7 @@ phase_zh-deploy() { # the first-run Chinese setup (model copy & migration / piny
     [[ $setup_line == *"self-test passed"* ]] || { echo "Chinese setup failed: $setup_line" >&2; return 1; }
   fi
   echo "setup_ms=$(sed -n 's/.*\(Set up pinyin\|Prepared pinyin ahead\) in \([0-9]*\) ms.*/\2/p' <<<"$setup_line")"
-  echo "install_ms=$(grep -m1 'Copied chinese/chinese.gguf in' <<<"$log" | sed -n 's/.*Copied chinese\/chinese\.gguf in \([0-9]*\) ms.*/\1/p')"
+  echo "install_ms=0"
   local pid now; pid=$(sed -n 's/^[A-Z]\/SebType *( *\([0-9]*\)).*\(Set up pinyin\|Prepared pinyin ahead\) in.*/\1/p' <<<"$setup_line")
   now=$(sh pidof "$pkg")
   [[ -n $pid && $pid == "$now" ]] || { echo "the keyboard restarted after its Chinese setup (pid ${pid:-?}, now ${now:-none}): its peak memory is gone" >&2; return 1; }

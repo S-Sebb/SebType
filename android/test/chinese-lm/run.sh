@@ -8,8 +8,9 @@
 #     [SEBTYPE_ZH_OPTIONS="rerank=4 rankWeight=1.5"] \
 #     [SEBTYPE_ZH_GEN_OPTIONS="generate=2 generatedRank=2"] android/test/chinese-lm/run.sh
 #
-# PATH is a GGUF file, by default the shipped engines/sebtype-lm/chinese.gguf. The reference is
-# engines/sebtype-lm/chinese.gguf at REV, by default origin/main. The standalone `model` stack is opt-in
+# PATH is an .sblm file, by default the shipped engines/sebtype-lm/chinese.sblm. The reference is
+# engines/sebtype-lm/chinese.sblm at REV, by default origin/main (or SEBTYPE_ZH_BASELINE=SUMMARY.json when
+# REV does not yet ship chinese.sblm). The standalone `model` stack is opt-in
 # (CHINESE_MODEL_STACK=1) since score.py --bar checks `core` vs `ref`.
 # One line per check in ~/scratch/SebType/<issue>/test-chinese-lm-results.txt, the table in
 # chinese/table.md next to it, logs in chinese/run1/ and run2/.
@@ -31,13 +32,24 @@ while IFS=$'\t' read -r name file _; do
   [[ -s $here/sets/$file ]] || { echo "preflight: $here/sets/$file missing"; exit 1; }
 done < "$manifest"
 
-model=${SEBTYPE_ZH_MODEL:-engines/sebtype-lm/chinese.gguf}
+model=${SEBTYPE_ZH_MODEL:-engines/sebtype-lm/chinese.sblm}
 ref_rev=${SEBTYPE_ZH_REF:-origin/main}
-ref=$out/chinese/reference.gguf
-git show "$ref_rev:engines/sebtype-lm/chinese.gguf" > "$ref" ||
-  { echo "preflight: no reference model at $ref_rev"; exit 1; }
-ref_beam=$(git show "$ref_rev:core/src/chinese.cpp" | sed -n 's/.*kBeam = \([0-9][0-9]*\).*/\1/p' | head -1)
-[[ $ref_beam ]] || { echo "preflight: could not read kBeam at $ref_rev"; exit 1; }
+ref=
+ref_beam=
+bar_base_args=()
+if [[ -n ${SEBTYPE_ZH_BASELINE:-} ]]; then
+  [[ -s $SEBTYPE_ZH_BASELINE ]] || { echo "preflight: SEBTYPE_ZH_BASELINE missing: $SEBTYPE_ZH_BASELINE"; exit 1; }
+  bar_base_args=(--baseline "$SEBTYPE_ZH_BASELINE")
+elif git cat-file -e "$ref_rev:engines/sebtype-lm/chinese.sblm" 2>/dev/null; then
+  ref=$out/chinese/reference.sblm
+  git show "$ref_rev:engines/sebtype-lm/chinese.sblm" > "$ref" ||
+    { echo "preflight: could not extract reference model at $ref_rev"; exit 1; }
+  ref_beam=$(git show "$ref_rev:core/src/chinese.cpp" | sed -n 's/.*kBeam = \([0-9][0-9]*\).*/\1/p' | head -1)
+  [[ $ref_beam ]] || { echo "preflight: could not read kBeam at $ref_rev"; exit 1; }
+else
+  echo "preflight: no engines/sebtype-lm/chinese.sblm at $ref_rev (set SEBTYPE_ZH_BASELINE=SUMMARY.json)"
+  exit 1
+fi
 read -ra options <<< "${SEBTYPE_ZH_OPTIONS:-}"
 read -ra gen <<< "${SEBTYPE_ZH_GEN_OPTIONS:-}"
 ((${#gen[@]})) && options+=(-- "${gen[@]}")
@@ -64,8 +76,8 @@ if [[ -s $s1 && -s $s2 ]]; then
   python3 -I $here/score.py --table "$s1" "$s2" > "$out/chinese/table.md" &&
     result PASS table "$out/chinese/table.md" || result FAIL table
   bar1=0 bar2=0
-  python3 -I $here/score.py --bar "$s1" > "$out/chinese/bar.txt" || bar1=$?
-  python3 -I $here/score.py --bar "$s2" > "$out/chinese/bar2.txt" || bar2=$?
+  python3 -I $here/score.py --bar "${bar_base_args[@]}" "$s1" > "$out/chinese/bar.txt" || bar1=$?
+  python3 -I $here/score.py --bar "${bar_base_args[@]}" "$s2" > "$out/chinese/bar2.txt" || bar2=$?
   if ((bar1 == 0 && bar2 == 0)); then
     result PASS bar "$out/chinese/bar.txt (run2: $out/chinese/bar2.txt)"
   else

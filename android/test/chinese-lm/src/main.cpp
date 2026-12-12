@@ -3,7 +3,7 @@
 // and with a model (tools/chinese-lm) re-ranks them on every key and, with nothing typed, predicts the next words.
 // Apache-2.0, SebType.
 //
-//   zhbench DICT USER SET OUT [MODEL.gguf] [NAME=VALUE...]
+//   zhbench DICT USER SET OUT [MODEL.sblm] [NAME=VALUE...]
 //
 // SET: lines of context<TAB>keys<TAB>target<TAB>note (make_sets.py). OUT gets a line per item:
 // rank<TAB>keys<TAB>target<TAB>first five candidates joined by |<TAB>first five candidate tags joined by |,
@@ -57,7 +57,7 @@ struct Options {
     int dump = 0;
     int profile = 0;
     int threads = 1;       // the model's
-    int polling = 1;       // core=1: llama.cpp's polling (ChineseModelPaths::polling, #676)
+    int polling = 1;       // core=1: sebtype-rt threadpool polling (ChineseModelPaths::polling, #676)
     int core = 0;
     int fix = 0;           // Rime's corrections (sebtype_corr, #478) the model scores after the last key, dumped as -2
     int scoreCount = 0;       // core=1: override ChineseModelPaths::scoreCount (0: core's default)
@@ -316,7 +316,7 @@ long peakRssKb() {
 
 int main(int argc, char **argv) {
     if (argc < 5) {
-        std::cerr << "usage: zhbench DICT USER SET OUT [MODEL.gguf] [NAME=VALUE...]\n";
+        std::cerr << "usage: zhbench DICT USER SET OUT [MODEL.sblm] [NAME=VALUE...]\n";
         return 2;
     }
     Options opt;
@@ -324,7 +324,7 @@ int main(int argc, char **argv) {
     int optStart = 5;
     if (argc > 5) {
         const std::string_view a5(argv[5]);
-        if (a5.ends_with(".gguf") || a5.find('=') == std::string_view::npos) {
+        if (a5.ends_with(".sblm") || a5.find('=') == std::string_view::npos) {
             if (!a5.empty() && a5 != "-") modelPath = std::string(a5);
             optStart = 6;
         }

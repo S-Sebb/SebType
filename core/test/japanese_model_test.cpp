@@ -434,6 +434,7 @@ TEST(JapaneseModelTest, PcConversionRescoresHomophonesAndPreservesSegments) {
   EXPECT_TRUE(eng->key({kBackSpace, mod::Ctrl, false}));
   EXPECT_TRUE(eng->composing());
   eng->clear();
+  eng->setContext("", "", false);
 
   // "薬が効く"
   typeAscii(*eng, "kusurigakiku");
@@ -580,7 +581,7 @@ TEST(JapaneseModelTest, PasswordPrivacyAndMissingModelFallbackAndCleanShutdown) 
   {
     JapanesePaths jp{dictPath, 0, 0, (td.path / "u1").string(), "", /*touch=*/true};
     JapaneseModelPaths mp;
-    mp.model = (td.path / "nonexistent.gguf").string();
+    mp.model = (td.path / "nonexistent.sblm").string();
     mp.synchronous = true;
     auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
     ASSERT_TRUE(eng->available());
@@ -627,11 +628,11 @@ TEST(JapaneseModelTest, PasswordPrivacyAndMissingModelFallbackAndCleanShutdown) 
     EXPECT_FALSE(lateReady.load());
   }
 
-  // requireModel=true causes available() to return false when GGUF cannot load.
+  // requireModel=true causes available() to return false when .sblm cannot load.
   {
     JapanesePaths jp{dictPath, 0, 0, (td.path / "u4").string(), "", /*touch=*/true};
     JapaneseModelPaths mp;
-    mp.model = (td.path / "nonexistent.gguf").string();
+    mp.model = (td.path / "nonexistent.sblm").string();
     mp.requireModel = true;
     auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
     EXPECT_FALSE(eng->available());

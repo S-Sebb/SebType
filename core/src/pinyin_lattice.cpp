@@ -1720,7 +1720,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
         }
         // If all 4 head slots share the exact same prefix-without-last-word (or, on 4-syllable phrases, the exact
         // same leading 2+-char word), swap only slot 3 with the best candidate having a distinct leading/prefix word
-        // within a tight score window so genuinely distinct homophones reach chinese.gguf without disturbing slots 0..2.
+        // within a tight score window so genuinely distinct homophones reach chinese.sblm without disturbing slots 0..2.
         if (headSent >= 4 && out.size() >= 4) {
           auto pfxNoLast = [](const DecodedCandidate &c) -> std::string_view {
             if (c.lastWordBytes == 0 || c.lastWordBytes >= c.text.size()) return {};

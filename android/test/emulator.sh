@@ -68,20 +68,20 @@ check package-id grep -q "package: name='$pkg'" <<<"$badging"
 check app-label grep -q "application-label:'SebType'" <<<"$badging"
 check arm64-only bash -c "[[ \$(unzip -Z1 '$apk' 'lib/*' | cut -d/ -f2 | sort -u) == arm64-v8a ]]"
 check signed-sebtype bash -c "'$bt/apksigner' verify --print-certs '$apk' | grep -q 'CN=SebType'"
-# The Japanese binary lexicon (ja.dict) and model (japanese.gguf) are stored uncompressed in the APK, with no Mozc library or data (#565).
+# The Japanese binary lexicon (ja.dict) and model (japanese.sblm) are stored uncompressed in the APK, with no Mozc library or data (#565).
 check japanese-dict-bundled bash -c 'l=$(unzip -Zl "$1") &&
   grep "assets/japanese/ja.dict$" <<<"$l" | grep -q " stor " &&
-  grep "assets/japanese/japanese.gguf$" <<<"$l" | grep -q " stor " &&
+  grep "assets/japanese/japanese.sblm$" <<<"$l" | grep -q " stor " &&
   ! grep -qE "libmozc\.so|builtin_mozc_data" <<<"$l"' _ "$apk"
 # One set of pages for all three languages.
 assets=$(unzip -Z1 "$apk" 'assets/layouts/*')
 layouts="letters.json symbols.json symbols2.json numbers.json numpad.json pin.json date.json time.json datetime.json phone.json"
 check uniform-layouts bash -c 'for f in $2; do
   grep -qx "assets/layouts/$f" <<<"$1" || { echo "missing $f"; exit 1; }; done' _ "$assets" "$layouts"
-# The Chinese binary lexicon (zh.dict) and model (chinese.gguf) are stored uncompressed in the APK, with no Rime data (#564).
+# The Chinese binary lexicon (zh.dict) and model (chinese.sblm) are stored uncompressed in the APK, with no Rime data (#564).
 check chinese-dict-bundled bash -c 'l=$(unzip -Zl "$1") &&
   grep "assets/chinese/zh.dict$" <<<"$l" | grep -q " stor " &&
-  grep "assets/chinese/chinese.gguf$" <<<"$l" | grep -q " stor " &&
+  grep "assets/chinese/chinese.sblm$" <<<"$l" | grep -q " stor " &&
   ! grep -q "assets/rime/" <<<"$l"' _ "$apk"
 
 # The same APK with a test marker asset added and re-signed: what an update APK looks like to the app.

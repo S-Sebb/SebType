@@ -47,10 +47,6 @@ RUN dnf -y --setopt=throttle=35M install cmake ninja-build && dnf clean all"
       [[ $s == ja-pc || $s == ja-touch || $s == ja-core ]] && want_lm=1
     done
   fi
-  llama_dir=${LLAMA_DIR:-}
-  if ((want_lm)) && [[ -z $llama_dir ]]; then
-    llama_dir=$(engines/sebtype-lm/fetch-llama.sh)
-  fi
   default_jobs=16
   if ((want_lm)); then
     default_jobs=1
@@ -58,7 +54,7 @@ RUN dnf -y --setopt=throttle=35M install cmake ninja-build && dnf clean all"
   build_lock 10 japanese-harness "${container[@]}" \
     env JAPANESE_IN_CONTAINER=1 ISSUE="${ISSUE:-}" \
     JA_DICT="${JA_DICT:-}" JA_MODEL="${JA_MODEL:-}" JA_MODEL_OPTIONS="${JA_MODEL_OPTIONS:-}" \
-    LLAMA_DIR="$llama_dir" JAPANESE_JOBS="${JAPANESE_JOBS:-$default_jobs}" \
+    JAPANESE_JOBS="${JAPANESE_JOBS:-$default_jobs}" \
     "$here/bench.sh" "$@" >&2
   [[ ${1:-} == --dev ]] && exit
   printf '%s\n' "$TASK_OUT/japanese/$1"/*.tsv "$TASK_OUT/japanese/$1/summary.json"
@@ -117,12 +113,11 @@ done
 ja_dict=${JA_DICT:-data/japanese/ja.dict}
 [[ -s $ja_dict ]] || { echo "bench.sh: ja.dict missing at $ja_dict" >&2; exit 1; }
 
-ja_model=${JA_MODEL:-engines/sebtype-lm/japanese.gguf}
+ja_model=${JA_MODEL:-engines/sebtype-lm/japanese.sblm}
 cmake_lm_args=(-DSEBTYPE_HARNESS_JA_LM=OFF)
 if ((need_ja_lm)); then
-  [[ -s $ja_model ]] || { echo "bench.sh: japanese.gguf missing at $ja_model" >&2; exit 1; }
-  [[ -d ${LLAMA_DIR:-} ]] || { echo "bench.sh: LLAMA_DIR missing: ${LLAMA_DIR:-}" >&2; exit 1; }
-  cmake_lm_args=(-DSEBTYPE_HARNESS_JA_LM=ON -DLLAMA_DIR="$LLAMA_DIR")
+  [[ -s $ja_model ]] || { echo "bench.sh: japanese.sblm missing at $ja_model" >&2; exit 1; }
+  cmake_lm_args=(-DSEBTYPE_HARNESS_JA_LM=ON)
 fi
 
 build=$TASK_OUT/japanese/build-$(pwd -P | sha256sum | head -c 8)

@@ -1,37 +1,22 @@
-// SebType's Japanese model on llama.cpp's public API (llama.h). Mirrors zh_lm.cpp with Japanese
-// script filters (Kanji + Hiragana + Katakana + ー + 々) and canonical hiragana (+ optional
-// trailing ASCII romaji) <T> inputs from tools/japanese-lm/pack.py (#565).
-// Apache-2.0, SebType.
+// SebType's Japanese model on sebtype-rt (.sblm). Apache-2.0, SebType.
 #include "ja_lm.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
-#include <map>
-#include <mutex>
 #include <optional>
 #include <stdexcept>
-
-#include "ggml-backend.h"
-#include "ggml-cpu.h"
-#include "llama.h"
 
 namespace ja_lm {
 namespace {
 
-constexpr size_t CONTEXT_CHARS = 64;  // max field context chars before cursor (and max context tokens)
-// Unified KV-cache cells shared across all sequences: the example prefix (<=64 context + <=64 typed),
-// candidate tree (<=240), and beam steps stay well under 512. BATCH=256 caps logits & compute buffers
-// (#264: 1,024 cells and 512 batch cost ~20 MB extra RAM).
-constexpr int CELLS = 512, BATCH = 256;
-constexpr size_t TREE_MAX = 240;  // candidates exceeding TREE_MAX are omitted and score -inf
-constexpr int MAX_BRANCHES = 48;  // score() candidate sequences + 2*width temporary beam sequences
+constexpr size_t CONTEXT_CHARS = 64;
+constexpr int CELLS = 512;
+constexpr size_t TREE_MAX = 240;
 constexpr int NEXT_FIRST = 8;
 constexpr int NEXT_BEAM = 6;
-constexpr int NEXT_MAX = 6;  // covers >99.6 % of Japanese next-word targets
+constexpr int NEXT_MAX = 6;
 
-// Decodes one UTF-8 codepoint starting at S[POS], advancing POS; returns 0 on invalid sequence.
 char32_t nextCodepoint(const std::string &s, size_t &pos) {
     if (pos >= s.size()) return 0;
     const unsigned char c = static_cast<unsigned char>(s[pos]);
@@ -68,12 +53,12 @@ char32_t nextCodepoint(const std::string &s, size_t &pos) {
 }
 
 bool isJapanese(char32_t c) {
-    return (c >= 0x3400 && c <= 0x4dbf) ||  // CJK Extension A
-           (c >= 0x4e00 && c <= 0x9fff) ||  // CJK Unified Ideographs (Kanji)
-           (c >= 0x3041 && c <= 0x3096) ||  // Hiragana (ぁ..ゖ)
-           (c >= 0x30a1 && c <= 0x30f6) ||  // Katakana (ァ..ヶ)
-           c == 0x30fc ||                   // Prolongation mark ー
-           c == 0x3005;                     // Kanji iteration mark 々
+    return (c >= 0x3400 && c <= 0x4dbf) ||
+           (c >= 0x4e00 && c <= 0x9fff) ||
+           (c >= 0x3041 && c <= 0x3096) ||
+           (c >= 0x30a1 && c <= 0x30f6) ||
+           c == 0x30fc ||
+           c == 0x3005;
 }
 
 bool isSingleJapanesePiece(const std::string &s) {
@@ -83,10 +68,10 @@ bool isSingleJapanesePiece(const std::string &s) {
 }
 
 bool isTypedChar(char32_t c) {
-    return (c >= 0x3041 && c <= 0x3096) ||  // Hiragana
-           c == 0x30fc ||                   // ー
-           (c >= 'a' && c <= 'z') ||        // ASCII romaji
-           c == '\'' || c == '-';           // n' / ー
+    return (c >= 0x3041 && c <= 0x3096) ||
+           c == 0x30fc ||
+           (c >= 'a' && c <= 'z') ||
+           c == '\'' || c == '-';
 }
 
 std::string lastChars(const std::string &s, size_t n) {
@@ -102,125 +87,57 @@ struct Timer {
     Timer(double &slot) : slot(slot) {}
     double &slot;
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-    ~Timer() { slot += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count(); }
+    ~Timer() {
+        slot += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+    }
 };
 
 float logSigmoid(float x) { return x >= 0 ? -std::log1p(std::exp(-x)) : x - std::log1p(std::exp(x)); }
 
 }  // namespace
 
-Model::Model(const std::string &path, int threads, bool polling) {
-    static std::once_flag backend;
-    std::call_once(backend, [] {
-        llama_log_set([](ggml_log_level level, const char *text, void *) {
-            if (level >= GGML_LOG_LEVEL_ERROR) fputs(text, stderr);
-        }, nullptr);
-        llama_backend_init();
-    });
-    try {
-        auto mp = llama_model_default_params();
-        mp.n_gpu_layers = 0;
-        // Read rather than mmap so ggml's repacked CPU weights do not double-count resident pages (#406).
-        mp.load_mode = LLAMA_LOAD_MODE_NONE;
-        mp.progress_callback = [](float, void *) { return true; };
-        mModel = llama_model_load_from_file(path.c_str(), mp);
-        if (!mModel) throw std::runtime_error("ja-lm: can't load " + path);
-        auto cp = llama_context_default_params();
-        cp.n_ctx = CELLS;
-        cp.n_batch = cp.n_ubatch = BATCH;
-        cp.n_seq_max = MAX_BRANCHES + 1;
-        cp.n_threads = cp.n_threads_batch = threads;
-        cp.kv_unified = true;
-        cp.no_perf = true;
-        mCtx = llama_init_from_model(mModel, cp);
-        if (!mCtx) throw std::runtime_error("ja-lm: can't make a context for " + path);
-        if (threads > 1) {
-            ggml_backend_reg_t cpu = ggml_backend_reg_by_name("CPU");
-            auto make = reinterpret_cast<decltype(&ggml_threadpool_new)>(
-                ggml_backend_reg_get_proc_address(cpu, "ggml_threadpool_new"));
-            mFreePool = reinterpret_cast<void (*)(ggml_threadpool *)>(
-                ggml_backend_reg_get_proc_address(cpu, "ggml_threadpool_free"));
-            auto params = ggml_threadpool_params_default(threads);
-            if (!polling) params.poll = 0;
-            mPool = make && mFreePool ? make(&params) : nullptr;
-            if (mPool) llama_attach_threadpool(mCtx, mPool, nullptr);
-        }
-        mVocab = llama_model_get_vocab(mModel);
-        mVocabSize = llama_vocab_n_tokens(mVocab);
-        mBos = llama_vocab_bos(mVocab);
+Model::Model(const std::string &path, int threads, bool polling, int64_t offset, int64_t length) {
+    if (!mModel.openFile(path, offset, length)) {
+        throw std::runtime_error("sblm-ja-lm: can't load " + path);
+    }
+    const auto &tok = mModel.tokenizer();
+    mVocabSize = tok.vocabSize();
+    mBos = tok.bosId();
+    mT = tok.tokTId();
+    mS = tok.tokSId();
+    mE = tok.tokEId();
+    mB = tok.tokBId();
+    if (mBos < 0 || mT < 0 || mS < 0 || mE < 0 || mB < 0) {
+        throw std::runtime_error("sblm-ja-lm: missing special tokens (<T>/<S>/<E>/<B>/<s>)");
+    }
 
-        static const std::vector<std::string> kStandaloneParticles = {
-            "は", "が", "の", "を", "に", "で", "と", "も", "へ", "や", "か", "ね", "よ", "わ",
-        };
-        mText.resize(mVocabSize);
-        for (int t = 0; t < mVocabSize; t++) {
-            const std::string raw = llama_vocab_get_text(mVocab, t);
-            mPiece.emplace(raw, t);
-            char buf[64];
-            const int n = llama_token_to_piece(mVocab, t, buf, sizeof buf, 0, true);
-            mText[t] = n > 0 ? std::string(buf, n) : "";
-            const bool control = llama_vocab_is_control(mVocab, t) || llama_vocab_is_eog(mVocab, t);
-            if (!control && isSingleJapanesePiece(mText[t])) {
-                mJa.push_back(t);
-                if (std::find(kStandaloneParticles.begin(), kStandaloneParticles.end(), mText[t]) !=
-                    kStandaloneParticles.end()) {
-                    mStandaloneJa.push_back(t);
-                }
+    static const std::vector<std::string> kStandaloneParticles = {
+        "は", "が", "の", "を", "に", "で", "と", "も", "へ", "や", "か", "ね", "よ", "わ",
+    };
+    for (int t = 0; t < mVocabSize; ++t) {
+        if (tok.isControl(t) || t == mT || t == mS || t == mE || t == mB) continue;
+        const std::string &txt = tok.pieceText(t);
+        if (isSingleJapanesePiece(txt)) {
+            mJa.push_back(t);
+            if (std::find(kStandaloneParticles.begin(), kStandaloneParticles.end(), txt) !=
+                kStandaloneParticles.end()) {
+                mStandaloneJa.push_back(t);
             }
         }
-        auto id = [&](const std::string &s) {
-            auto it = mPiece.find(s);
-            if (it == mPiece.end()) throw std::runtime_error("ja-lm: no piece " + s + ": not SebType's Japanese model");
-            return it->second;
-        };
-        mT = id("<T>"), mS = id("<S>"), mE = id("<E>"), mB = id("<B>");
-        if (mJa.empty()) throw std::runtime_error("ja-lm: no Japanese pieces in vocabulary");
-    } catch (...) {
-        release();
-        throw;
     }
+    if (mJa.empty()) throw std::runtime_error("sblm-ja-lm: no Japanese pieces in vocabulary");
+    mSession = std::make_unique<sblm::Session>(mModel, threads, polling, CELLS);
 }
 
-Model::~Model() { release(); }
-
-void Model::release() {
-    if (mCtx) llama_free(mCtx);
-    if (mPool) mFreePool(mPool);
-    if (mModel) llama_model_free(mModel);
-    mCtx = nullptr;
-    mPool = nullptr;
-    mModel = nullptr;
-}
-
-// Character-level tokenization matching tools/japanese-lm/pack.py (one piece per character, or
-// byte fallback <0xXX>, without SentencePiece's dummy space prefix).
 std::vector<int> Model::tokenize(const std::string &text) const {
-    std::vector<int> out;
-    for (size_t i = 0; i < text.size();) {
-        const unsigned char c = static_cast<unsigned char>(text[i]);
-        const size_t n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1;
-        const std::string ch = text.substr(i, n);
-        i += ch.size();
-        if (auto it = mPiece.find(ch == " " ? "\u2581" : ch); it != mPiece.end()) {
-            out.push_back(it->second);
-            continue;
-        }
-        for (unsigned char b : ch) {
-            char hex[8];
-            snprintf(hex, sizeof hex, "<0x%02X>", b);
-            auto it = mPiece.find(hex);
-            if (it == mPiece.end()) throw std::runtime_error(std::string("ja-lm: missing byte fallback piece ") + hex);
-            out.push_back(it->second);
-        }
-    }
-    return out;
+    return mModel.tokenizer().encodeChar(text, false);
 }
 
 std::vector<int> Model::contextTokens(const std::string &context) const {
     const auto nl = context.rfind('\n');
     std::vector<int> out{mBos};
     const auto text = tokenize(lastChars(nl == std::string::npos ? context : context.substr(nl + 1), CONTEXT_CHARS));
-    out.insert(out.end(), text.end() - std::min(text.size(), CONTEXT_CHARS), text.end());
+    out.insert(out.end(), text.end() - static_cast<std::ptrdiff_t>(std::min(text.size(), CONTEXT_CHARS)), text.end());
     return out;
 }
 
@@ -229,7 +146,7 @@ std::vector<int> Model::typedTokens(const std::string &typed) const {
     filtered.reserve(typed.size());
     for (size_t pos = 0; pos < typed.size();) {
         const size_t start = pos;
-        char32_t cp = nextCodepoint(typed, pos);
+        const char32_t cp = nextCodepoint(typed, pos);
         if (cp >= 'A' && cp <= 'Z') {
             filtered.push_back(static_cast<char>(cp - 'A' + 'a'));
         } else if (isTypedChar(cp)) {
@@ -251,135 +168,156 @@ std::vector<int> Model::examplePrefix(const std::string &context, const std::str
 }
 
 void Model::clearBranches() {
-    llama_memory_t mem = llama_get_memory(mCtx);
-    for (int s = 1; s <= mBranches; s++) llama_memory_seq_rm(mem, s, -1, -1);
-    mBranches = 0;
+    mSession->freeCells(mBranchCells);
+    mBranchCells.clear();
     mExample.clear();
     mNodes.clear();
 }
 
-const float *Model::advance(const std::vector<int> &prefix) {
+void Model::resetState() {
+    mSession->reset();
+    mCached.clear();
+    mCachedCells.clear();
+    mBranchCells.clear();
+    mExample.clear();
+    mNodes.clear();
+}
+
+std::vector<float> Model::advance(const std::vector<int> &prefix) {
     Timer timer{profile.us[Profile::Advance]};
     clearBranches();
-    llama_memory_t mem = llama_get_memory(mCtx);
     size_t keep = 0;
-    while (keep < mCached.size() && keep < prefix.size() && mCached[keep] == prefix[keep]) keep++;
+    while (keep < mCached.size() && keep < prefix.size() && mCached[keep] == prefix[keep]) ++keep;
     keep = std::min(keep, prefix.size() - 1);
-    llama_memory_seq_rm(mem, 0, keep, -1);
-    const int nBatch = llama_n_batch(mCtx);
-    llama_batch batch = llama_batch_init(nBatch, 0, 1);
-    for (size_t start = keep; start < prefix.size(); start += nBatch) {
-        batch.n_tokens = 0;
-        for (size_t i = start; i < prefix.size() && i < start + nBatch; i++) {
-            const int k = batch.n_tokens++;
-            batch.token[k] = prefix[i];
-            batch.pos[k] = i;
-            batch.n_seq_id[k] = 1;
-            batch.seq_id[k][0] = 0;
-            batch.logits[k] = i + 1 == prefix.size();
+    for (size_t i = keep; i < mCachedCells.size(); ++i) mSession->freeCell(mCachedCells[i]);
+    mCached.resize(keep);
+    mCachedCells.resize(keep);
+
+    std::vector<sblm::Session::BatchItem> batch;
+    batch.reserve(prefix.size() - keep);
+    int32_t parent = keep > 0 ? mCachedCells[keep - 1] : -1;
+    for (size_t i = keep; i < prefix.size(); ++i) {
+        const int32_t c = mSession->allocCell(prefix[i], parent);
+        if (c < 0) {
+            resetState();
+            throw std::runtime_error("sblm-ja-lm: arena full in advance()");
         }
-        profile.decodes++, profile.tokens += batch.n_tokens;
-        if (llama_decode(mCtx, batch) != 0) {
-            llama_batch_free(batch);
-            mCached.clear();
-            llama_memory_seq_rm(mem, 0, -1, -1);
-            throw std::runtime_error("ja-lm: decoding failed");
-        }
+        mCached.push_back(prefix[i]);
+        mCachedCells.push_back(c);
+        batch.push_back({c, i + 1 == prefix.size()});
+        parent = c;
     }
-    llama_batch_free(batch);
-    mCached = prefix;
-    return llama_get_logits_ith(mCtx, -1);
+    std::vector<float> logits;
+    profile.decodes++;
+    profile.tokens += static_cast<int>(batch.size());
+    if (mSession->evalBatch(batch.data(), static_cast<int>(batch.size()), logits) != 1) {
+        resetState();
+        throw std::runtime_error("sblm-ja-lm: evalBatch failed in advance()");
+    }
+    return logits;
 }
 
 void Model::decodeExample(const std::vector<int> &prefix, const std::vector<std::vector<int>> &followers) {
     std::optional<Timer> timer{{profile.us[Profile::BranchCache]}};
     std::map<std::vector<int>, size_t> at;
-    std::vector<std::vector<int>> paths, seqs;
-    int nSeqs = 0;
+    std::vector<std::vector<int>> paths;
+    std::vector<int> parentIdx;
     for (const auto &f : followers) {
         if (f.empty()) continue;
         size_t added = 0;
-        for (size_t n = 1; n <= f.size(); n++) added += !at.count({f.begin(), f.begin() + n});
+        for (size_t n = 1; n <= f.size(); ++n) added += !at.count({f.begin(), f.begin() + static_cast<std::ptrdiff_t>(n)});
         if (paths.size() + added > TREE_MAX) continue;
-        if (++nSeqs > MAX_BRANCHES) throw std::runtime_error("ja-lm: too many branches");
         std::vector<int> path;
+        int prev = -1;
         for (int t : f) {
             path.push_back(t);
             auto [it, inserted] = at.emplace(path, paths.size());
-            if (inserted) paths.push_back(path), seqs.emplace_back();
-            seqs[it->second].push_back(nSeqs);
-        }
-    }
-    size_t keep = 0;
-    while (keep < mCached.size() && keep < prefix.size() && mCached[keep] == prefix[keep]) keep++;
-    keep = std::min(keep, prefix.size() - 1);
-    // When decoding a strict prefix of what seq 0 already holds (e.g. plain() right after score(), or
-    // backspace), decode "aside" on branch sequences 1..nSeqs only so seq 0 keeps the longer cached prefix.
-    const bool aside = nSeqs > 0 && keep + 1 == prefix.size() && mCached.size() > prefix.size();
-    const int from = aside ? 1 : 0;
-    clearBranches();
-    llama_memory_t mem = llama_get_memory(mCtx);
-    if (!aside) llama_memory_seq_rm(mem, 0, keep, -1);
-    for (int s = 1; s <= nSeqs; s++) llama_memory_seq_cp(mem, 0, s, -1, aside ? keep : -1);
-    mBranches = nSeqs;
-    const size_t tail = prefix.size() - keep, total = tail + paths.size();
-    const size_t nBatch = llama_n_batch(mCtx);
-    llama_batch batch = llama_batch_init(std::min(total, nBatch), 0, nSeqs + 1);
-    auto node = [&](const float *l, int seq) { return Node{seq, logNorm(l), std::vector<float>(l, l + mVocabSize)}; };
-    for (size_t first = 0; first < total; first += nBatch) {
-        const size_t last = std::min(total, first + nBatch);
-        batch.n_tokens = 0;
-        for (size_t i = first; i < last; i++) {
-            const int k = batch.n_tokens++;
-            if (i < tail) {
-                batch.token[k] = prefix[keep + i];
-                batch.pos[k] = keep + i;
-                batch.n_seq_id[k] = nSeqs + 1 - from;
-                for (int s = from; s <= nSeqs; s++) batch.seq_id[k][s - from] = s;
-                batch.logits[k] = i + 1 == tail;
-            } else {
-                const auto &path = paths[i - tail];
-                const auto &on = seqs[i - tail];
-                batch.token[k] = path.back();
-                batch.pos[k] = prefix.size() + path.size() - 1;
-                batch.n_seq_id[k] = on.size();
-                for (size_t s = 0; s < on.size(); s++) batch.seq_id[k][s] = on[s];
-                batch.logits[k] = true;
+            if (inserted) {
+                paths.push_back(path);
+                parentIdx.push_back(prev);
             }
-        }
-        timer.emplace(profile.us[Profile::BranchDecode]);
-        profile.decodes++, profile.tokens += batch.n_tokens;
-        if (llama_decode(mCtx, batch) != 0) {
-            llama_batch_free(batch);
-            mCached.clear();
-            llama_memory_seq_rm(mem, 0, -1, -1);
-            clearBranches();
-            throw std::runtime_error("ja-lm: decoding failed");
-        }
-        timer.emplace(profile.us[Profile::ScoreNorm]);
-        for (size_t i = std::max(first, tail - 1); i < last; i++) {
-            const float *l = llama_get_logits_ith(mCtx, i - first);
-            if (i < tail) mNodes.emplace(std::vector<int>{}, node(l, from));
-            else mNodes.emplace(paths[i - tail], node(l, seqs[i - tail][0]));
+            prev = static_cast<int>(it->second);
         }
     }
-    llama_batch_free(batch);
+
+    size_t keep = 0;
+    while (keep < mCached.size() && keep < prefix.size() && mCached[keep] == prefix[keep]) ++keep;
+    keep = std::min(keep, prefix.size() - 1);
+    const bool aside = !paths.empty() && keep + 1 == prefix.size() && mCached.size() > prefix.size();
+
+    clearBranches();
+    if (!aside) {
+        for (size_t i = keep; i < mCachedCells.size(); ++i) mSession->freeCell(mCachedCells[i]);
+        mCached.resize(keep);
+        mCachedCells.resize(keep);
+    }
+
+    std::vector<sblm::Session::BatchItem> batch;
+    batch.reserve((prefix.size() - keep) + paths.size());
+
+    int32_t rootCell = keep > 0 ? mCachedCells[keep - 1] : -1;
+    for (size_t i = keep; i < prefix.size(); ++i) {
+        const int32_t c = mSession->allocCell(prefix[i], rootCell);
+        if (c < 0) {
+            resetState();
+            throw std::runtime_error("sblm-ja-lm: arena full for prefix");
+        }
+        if (aside) {
+            mBranchCells.push_back(c);
+        } else {
+            mCached.push_back(prefix[i]);
+            mCachedCells.push_back(c);
+        }
+        batch.push_back({c, i + 1 == prefix.size()});
+        rootCell = c;
+    }
+
+    std::vector<int32_t> treeCells(paths.size(), -1);
+    for (size_t i = 0; i < paths.size(); ++i) {
+        const int32_t parent = parentIdx[i] < 0 ? rootCell : treeCells[static_cast<size_t>(parentIdx[i])];
+        const int32_t c = mSession->allocCell(paths[i].back(), parent);
+        if (c < 0) {
+            resetState();
+            throw std::runtime_error("sblm-ja-lm: arena full for tree");
+        }
+        mBranchCells.push_back(c);
+        treeCells[i] = c;
+        batch.push_back({c, true});
+    }
+
+    timer.emplace(profile.us[Profile::BranchDecode]);
+    std::vector<float> logits;
+    profile.decodes++;
+    profile.tokens += static_cast<int>(batch.size());
+    const int nLogits = mSession->evalBatch(batch.data(), static_cast<int>(batch.size()), logits);
+    if (nLogits != static_cast<int>(1 + paths.size())) {
+        resetState();
+        throw std::runtime_error("sblm-ja-lm: evalBatch failed in decodeExample()");
+    }
+
+    timer.emplace(profile.us[Profile::ScoreNorm]);
+    auto makeNode = [&](const float *l, int32_t cell) {
+        return Node{cell, logNorm(l), std::vector<float>(l, l + mVocabSize)};
+    };
+    mNodes.emplace(std::vector<int>{}, makeNode(logits.data(), rootCell));
+    for (size_t i = 0; i < paths.size(); ++i) {
+        const float *l = logits.data() + (i + 1) * static_cast<size_t>(mVocabSize);
+        mNodes.emplace(paths[i], makeNode(l, treeCells[i]));
+    }
     mExample = prefix;
-    if (!aside) mCached = prefix;
 }
 
 float Model::logNorm(const float *logits) const {
     const int split = (mB >= 0 && mB < mVocabSize) ? mB : mVocabSize;
     float top = -INFINITY;
-    for (int t = 0; t < split; t++) top = std::max(top, logits[t]);
-    for (int t = split + 1; t < mVocabSize; t++) top = std::max(top, logits[t]);
+    for (int t = 0; t < split; ++t) top = std::max(top, logits[t]);
+    for (int t = split + 1; t < mVocabSize; ++t) top = std::max(top, logits[t]);
     float sum = 0.0f;
-    // Skip logits < top - 16 (each contributes < 1.1e-7 to sum >= 1.0; avoids >95% of expf calls).
     const float cutoff = top - 16.0f;
-    for (int t = 0; t < split; t++) {
+    for (int t = 0; t < split; ++t) {
         if (logits[t] > cutoff) sum += std::exp(logits[t] - top);
     }
-    for (int t = split + 1; t < mVocabSize; t++) {
+    for (int t = split + 1; t < mVocabSize; ++t) {
         if (logits[t] > cutoff) sum += std::exp(logits[t] - top);
     }
     return top + std::log(sum);
@@ -417,27 +355,29 @@ std::vector<float> Model::scoreFast(const std::string &context, const std::strin
     }
     timer.emplace(profile.us[Profile::BranchCache]);
     std::map<std::vector<int>, size_t> at;
-    std::vector<std::vector<int>> paths, seqs;
+    std::vector<std::vector<int>> paths;
+    std::vector<int> parentIdx;
     std::vector<bool> omitted(pieces.size(), false);
-    int nSeqs = 0;
     for (size_t ci = 0; ci < pieces.size(); ++ci) {
         const auto &p = pieces[ci];
-        if (p.size() <= 1) continue;  // empty text -> only mE at root
+        if (p.size() <= 1) continue;
         const size_t flen = p.size() - 1;
         size_t added = 0;
-        for (size_t n = 1; n <= flen; ++n) added += !at.count({p.begin(), p.begin() + n});
+        for (size_t n = 1; n <= flen; ++n) added += !at.count({p.begin(), p.begin() + static_cast<std::ptrdiff_t>(n)});
         if (paths.size() + added > TREE_MAX) {
             omitted[ci] = true;
             continue;
         }
-        if (++nSeqs > MAX_BRANCHES) throw std::runtime_error("ja-lm: too many branches");
         std::vector<int> path;
-        path.reserve(flen);
+        int prev = -1;
         for (size_t n = 0; n < flen; ++n) {
             path.push_back(p[n]);
             auto [it, inserted] = at.emplace(path, paths.size());
-            if (inserted) paths.push_back(path), seqs.emplace_back();
-            seqs[it->second].push_back(nSeqs);
+            if (inserted) {
+                paths.push_back(path);
+                parentIdx.push_back(prev);
+            }
+            prev = static_cast<int>(it->second);
         }
     }
 
@@ -454,7 +394,6 @@ std::vector<float> Model::scoreFast(const std::string &context, const std::strin
         const auto &p = pieces[ci];
         size_t nodeIdx = rootIdx;
         std::vector<int> path;
-        path.reserve(p.size());
         for (size_t j = 0; j < p.size(); ++j) {
             queries[nodeIdx].push_back({ci, p[j]});
             if (j + 1 < p.size()) {
@@ -469,8 +408,6 @@ std::vector<float> Model::scoreFast(const std::string &context, const std::strin
         }
     }
 
-    // Any node where ALL valid candidates take the exact same next token (not mE) adds an identical
-    // additive constant to every candidate's log-probability; skip output projection + logNorm there.
     std::vector<bool> needLogits(rootIdx + 1, false);
     for (size_t u = 0; u <= rootIdx; ++u) {
         const auto &qs = queries[u];
@@ -492,62 +429,71 @@ std::vector<float> Model::scoreFast(const std::string &context, const std::strin
     }
 
     size_t keep = 0;
-    while (keep < mCached.size() && keep < prefix.size() && mCached[keep] == prefix[keep]) keep++;
+    while (keep < mCached.size() && keep < prefix.size() && mCached[keep] == prefix[keep]) ++keep;
     keep = std::min(keep, prefix.size() - 1);
-    const bool aside = nSeqs > 0 && keep + 1 == prefix.size() && mCached.size() > prefix.size();
-    const int from = aside ? 1 : 0;
+    const bool aside = !paths.empty() && keep + 1 == prefix.size() && mCached.size() > prefix.size();
     clearBranches();
-    llama_memory_t mem = llama_get_memory(mCtx);
-    if (!aside) llama_memory_seq_rm(mem, 0, keep, -1);
-    for (int s = 1; s <= nSeqs; s++) llama_memory_seq_cp(mem, 0, s, -1, aside ? keep : -1);
-    mBranches = nSeqs;
-    const size_t tail = prefix.size() - keep, total = tail + paths.size();
-    const size_t nBatch = llama_n_batch(mCtx);
-    llama_batch batch = llama_batch_init(std::min(total, nBatch), 0, nSeqs + 1);
-    for (size_t first = 0; first < total; first += nBatch) {
-        const size_t last = std::min(total, first + nBatch);
-        batch.n_tokens = 0;
-        for (size_t i = first; i < last; i++) {
-            const int k = batch.n_tokens++;
-            if (i < tail) {
-                batch.token[k] = prefix[keep + i];
-                batch.pos[k] = keep + i;
-                batch.n_seq_id[k] = nSeqs + 1 - from;
-                for (int s = from; s <= nSeqs; s++) batch.seq_id[k][s - from] = s;
-                batch.logits[k] = (i + 1 == tail) && needLogits[rootIdx];
-            } else {
-                const auto &path = paths[i - tail];
-                const auto &on = seqs[i - tail];
-                batch.token[k] = path.back();
-                batch.pos[k] = prefix.size() + path.size() - 1;
-                batch.n_seq_id[k] = on.size();
-                for (size_t s = 0; s < on.size(); s++) batch.seq_id[k][s] = on[s];
-                batch.logits[k] = needLogits[i - tail];
-            }
+    if (!aside) {
+        for (size_t i = keep; i < mCachedCells.size(); ++i) mSession->freeCell(mCachedCells[i]);
+        mCached.resize(keep);
+        mCachedCells.resize(keep);
+    }
+
+    std::vector<sblm::Session::BatchItem> batch;
+    std::vector<size_t> logitNodeOrder;
+    int32_t rootCell = keep > 0 ? mCachedCells[keep - 1] : -1;
+    for (size_t i = keep; i < prefix.size(); ++i) {
+        const int32_t c = mSession->allocCell(prefix[i], rootCell);
+        if (c < 0) {
+            resetState();
+            throw std::runtime_error("sblm-ja-lm: arena full in scoreFast()");
         }
-        timer.emplace(profile.us[Profile::BranchDecode]);
-        profile.decodes++, profile.tokens += batch.n_tokens;
-        if (llama_decode(mCtx, batch) != 0) {
-            llama_batch_free(batch);
-            mCached.clear();
-            llama_memory_seq_rm(mem, 0, -1, -1);
-            clearBranches();
-            throw std::runtime_error("ja-lm: decoding failed");
+        if (aside) {
+            mBranchCells.push_back(c);
+        } else {
+            mCached.push_back(prefix[i]);
+            mCachedCells.push_back(c);
         }
-        timer.emplace(profile.us[Profile::ScoreNorm]);
-        for (size_t i = std::max(first, tail - 1); i < last; i++) {
-            const size_t u = (i < tail) ? rootIdx : (i - tail);
-            if (!needLogits[u]) continue;
-            const float *l = llama_get_logits_ith(mCtx, i - first);
-            const float norm = logNorm(l);
-            for (const auto &[ci, tok] : queries[u]) {
-                out[ci] += l[tok] - norm;
-                if (tok == mE) out[ci] += logEnd(l);
-            }
+        const bool need = (i + 1 == prefix.size()) && needLogits[rootIdx];
+        batch.push_back({c, need});
+        if (need) logitNodeOrder.push_back(rootIdx);
+        rootCell = c;
+    }
+
+    std::vector<int32_t> treeCells(paths.size(), -1);
+    for (size_t i = 0; i < paths.size(); ++i) {
+        const int32_t parent = parentIdx[i] < 0 ? rootCell : treeCells[static_cast<size_t>(parentIdx[i])];
+        const int32_t c = mSession->allocCell(paths[i].back(), parent);
+        if (c < 0) {
+            resetState();
+            throw std::runtime_error("sblm-ja-lm: arena full in scoreFast() tree");
+        }
+        mBranchCells.push_back(c);
+        treeCells[i] = c;
+        batch.push_back({c, needLogits[i]});
+        if (needLogits[i]) logitNodeOrder.push_back(i);
+    }
+
+    timer.emplace(profile.us[Profile::BranchDecode]);
+    std::vector<float> logits;
+    profile.decodes++;
+    profile.tokens += static_cast<int>(batch.size());
+    const int nLogits = mSession->evalBatch(batch.data(), static_cast<int>(batch.size()), logits);
+    if (nLogits != static_cast<int>(logitNodeOrder.size())) {
+        resetState();
+        throw std::runtime_error("sblm-ja-lm: evalBatch failed in scoreFast()");
+    }
+
+    timer.emplace(profile.us[Profile::ScoreNorm]);
+    for (size_t li = 0; li < logitNodeOrder.size(); ++li) {
+        const size_t u = logitNodeOrder[li];
+        const float *l = logits.data() + li * static_cast<size_t>(mVocabSize);
+        const float norm = logNorm(l);
+        for (const auto &[ci, tok] : queries[u]) {
+            out[ci] += l[tok] - norm;
+            if (tok == mE) out[ci] += logEnd(l);
         }
     }
-    llama_batch_free(batch);
-    if (!aside) mCached = prefix;
     return out;
 }
 
@@ -564,14 +510,14 @@ std::vector<float> Model::pathScores(const std::vector<std::vector<int>> &paths)
     std::vector<float> out;
     for (const auto &p : paths) {
         std::vector<int> path;
-        out.push_back(0);
-        for (size_t j = 0; j < p.size(); j++) {
+        out.push_back(0.0f);
+        for (size_t j = 0; j < p.size(); ++j) {
             const auto n = mNodes.find(path);
             if (n == mNodes.end()) {
                 out.back() = -INFINITY;
                 break;
             }
-            out.back() += n->second.logits[p[j]] - n->second.norm;
+            out.back() += n->second.logits[static_cast<size_t>(p[j])] - n->second.norm;
             if (p[j] == mE) out.back() += logEnd(n->second.logits.data());
             path.push_back(p[j]);
         }
@@ -586,14 +532,10 @@ void Model::prime(const std::string &context) {
 
 std::vector<Text> Model::generate(const std::string &context, const std::string &typed, int width, int maxChars) {
     if (width <= 0 || maxChars <= 0) return {};
-    // Beam search uses two ping-pong bands of WIDTH temporary sequences (first..first+2*width-1)
-    // right after score()'s tree sequences (1..savedBranches). Steps that hit mNodes reuse score()'s
-    // cached KV states at zero decode cost. On return/cancellation/throw, temporary beam sequences
-    // are released and mBranches is restored so repeated generate() calls never exhaust MAX_BRANCHES.
     struct Beam {
         std::vector<int> tokens;
         float logProb;
-        int seq;
+        int32_t cell;
         const float *logits;
         float norm;
     };
@@ -601,33 +543,25 @@ std::vector<Text> Model::generate(const std::string &context, const std::string 
     const auto prefix = examplePrefix(context, typed);
     timer.reset();
     if (prefix != mExample) decodeExample(prefix, {});
-    const int savedBranches = mBranches;
-    const int first = savedBranches + 1;
-    if (savedBranches + 2 * width > MAX_BRANCHES) throw std::runtime_error("ja-lm: too many branches");
-    mBranches = savedBranches + 2 * width;
-    llama_memory_t mem = llama_get_memory(mCtx);
-    struct BeamGuard {
-        llama_memory_t mem;
-        int first, count, saved;
-        int &branches;
-        bool active = true;
-        ~BeamGuard() {
-            if (!active) return;
-            for (int s = first; s < first + count; s++) llama_memory_seq_rm(mem, s, -1, -1);
-            branches = saved;
-        }
-    } guard{mem, first, 2 * width, savedBranches, mBranches};
+
     const Node &root = mNodes.at({});
-    std::vector<Beam> beams{{{}, 0, root.seq, root.logits.data(), root.norm}};
+    std::vector<Beam> beams{{{}, 0.0f, root.cell, root.logits.data(), root.norm}};
     struct Done {
         std::vector<int> tokens;
         float logProb;
     };
     std::vector<Done> done;
-    llama_batch batch = llama_batch_init(width, 0, 1);
-    for (int step = 0; step <= maxChars && !beams.empty(); step++) {
+    std::vector<std::vector<float>> stepLogits;
+    std::vector<int32_t> tempCells;
+
+    auto releaseTemp = [&] {
+        mSession->freeCells(tempCells);
+        tempCells.clear();
+    };
+
+    for (int step = 0; step <= maxChars && !beams.empty(); ++step) {
         if (stale && stale()) {
-            llama_batch_free(batch);
+            releaseTemp();
             mGuesses.clear();
             return {};
         }
@@ -638,73 +572,80 @@ std::vector<Text> Model::generate(const std::string &context, const std::string 
         };
         timer.emplace(profile.us[Profile::BeamNorm]);
         std::vector<Option> options;
-        for (size_t i = 0; i < beams.size(); i++) {
+        for (size_t i = 0; i < beams.size(); ++i) {
             const float *l = beams[i].logits;
             const float norm = std::isnan(beams[i].norm) ? logNorm(l) : beams[i].norm;
-            if (!beams[i].tokens.empty())
+            if (!beams[i].tokens.empty()) {
                 done.push_back({beams[i].tokens, beams[i].logProb + l[mE] - norm + logEnd(l)});
+            }
             if (step == maxChars) continue;
             std::vector<int> top = mJa;
-            const size_t k = std::min<size_t>(width, top.size());
-            std::partial_sort(top.begin(), top.begin() + k, top.end(), [&](int a, int b) { return l[a] > l[b]; });
-            for (size_t j = 0; j < k; j++) options.push_back({i, top[j], beams[i].logProb + l[top[j]] - norm});
+            const size_t k = std::min<size_t>(static_cast<size_t>(width), top.size());
+            std::partial_sort(top.begin(), top.begin() + static_cast<std::ptrdiff_t>(k), top.end(),
+                              [&](int a, int b) { return l[a] != l[b] ? l[a] > l[b] : a < b; });
+            for (size_t j = 0; j < k; ++j) {
+                options.push_back({i, top[j], beams[i].logProb + l[top[j]] - norm});
+            }
         }
-        std::sort(options.begin(), options.end(), [](const Option &a, const Option &b) { return a.logProb > b.logProb; });
-        if (options.size() > static_cast<size_t>(width)) options.resize(width);
-        std::sort(done.begin(), done.end(), [](const Done &a, const Done &b) { return a.logProb > b.logProb; });
-        if (options.empty() || (static_cast<int>(done.size()) >= width && done[width - 1].logProb > options[0].logProb)) break;
+        std::stable_sort(options.begin(), options.end(),
+                         [](const Option &a, const Option &b) { return a.logProb > b.logProb; });
+        if (options.size() > static_cast<size_t>(width)) options.resize(static_cast<size_t>(width));
+        std::stable_sort(done.begin(), done.end(),
+                         [](const Done &a, const Done &b) { return a.logProb > b.logProb; });
+        if (options.empty() ||
+            (static_cast<int>(done.size()) >= width && done[static_cast<size_t>(width - 1)].logProb > options[0].logProb)) {
+            break;
+        }
+
         timer.emplace(profile.us[Profile::BeamCache]);
-        const int base = step % 2 ? first + width : first;
         std::vector<Beam> next;
         std::vector<size_t> decoded;
-        batch.n_tokens = 0;
-        for (size_t j = 0; j < options.size(); j++) {
+        std::vector<sblm::Session::BatchItem> batch;
+        for (size_t j = 0; j < options.size(); ++j) {
             const Beam &parent = beams[options[j].beam];
             std::vector<int> tokens = parent.tokens;
             tokens.push_back(options[j].token);
             if (auto it = mNodes.find(tokens); it != mNodes.end()) {
-                next.push_back({tokens, options[j].logProb, it->second.seq, it->second.logits.data(), it->second.norm});
+                next.push_back({tokens, options[j].logProb, it->second.cell, it->second.logits.data(), it->second.norm});
                 continue;
             }
-            const int seq = base + static_cast<int>(j);
-            const int pos = prefix.size() + parent.tokens.size();
-            llama_memory_seq_rm(mem, seq, -1, -1);
-            llama_memory_seq_cp(mem, parent.seq, seq, -1, -1);
-            llama_memory_seq_rm(mem, seq, pos, -1);
-            next.push_back({tokens, options[j].logProb, seq, nullptr, NAN});
-            decoded.push_back(next.size() - 1);
-            const int k = batch.n_tokens++;
-            batch.token[k] = options[j].token;
-            batch.pos[k] = pos;
-            batch.n_seq_id[k] = 1;
-            batch.seq_id[k][0] = seq;
-            batch.logits[k] = true;
-        }
-        for (const Beam &b : beams)
-            if (b.seq >= first) llama_memory_seq_rm(mem, b.seq, -1, -1);
-        if (batch.n_tokens > 0) {
-            timer.emplace(profile.us[Profile::BeamDecode]);
-            profile.decodes++, profile.tokens += batch.n_tokens;
-            if (llama_decode(mCtx, batch) != 0) {
-                llama_batch_free(batch);
-                guard.active = false;
-                mCached.clear();
-                llama_memory_seq_rm(mem, 0, -1, -1);
-                clearBranches();
-                throw std::runtime_error("ja-lm: decoding failed");
+            const int32_t c = mSession->allocCell(options[j].token, parent.cell);
+            if (c < 0) {
+                releaseTemp();
+                throw std::runtime_error("sblm-ja-lm: arena full in generate()");
             }
-            for (size_t j = 0; j < decoded.size(); j++) next[decoded[j]].logits = llama_get_logits_ith(mCtx, j);
+            tempCells.push_back(c);
+            next.push_back({tokens, options[j].logProb, c, nullptr, NAN});
+            decoded.push_back(next.size() - 1);
+            batch.push_back({c, true});
+        }
+        if (!batch.empty()) {
+            timer.emplace(profile.us[Profile::BeamDecode]);
+            profile.decodes++;
+            profile.tokens += static_cast<int>(batch.size());
+            stepLogits.emplace_back();
+            if (mSession->evalBatch(batch.data(), static_cast<int>(batch.size()), stepLogits.back()) !=
+                static_cast<int>(batch.size())) {
+                releaseTemp();
+                throw std::runtime_error("sblm-ja-lm: evalBatch failed in generate()");
+            }
+            const float *base = stepLogits.back().data();
+            for (size_t j = 0; j < decoded.size(); ++j) {
+                next[decoded[j]].logits = base + j * static_cast<size_t>(mVocabSize);
+            }
         }
         beams = std::move(next);
     }
+
+    releaseTemp();
     timer.reset();
-    llama_batch_free(batch);
-    if (done.size() > static_cast<size_t>(width)) done.resize(width);
+    if (done.size() > static_cast<size_t>(width)) done.resize(static_cast<size_t>(width));
+    const auto &tok = mModel.tokenizer();
     std::vector<Text> out;
     mGuesses.clear();
     for (const Done &d : done) {
         std::string text;
-        for (int t : d.tokens) text += mText[t];
+        for (int t : d.tokens) text += tok.pieceText(t);
         out.push_back({text, d.logProb});
         mGuesses.push_back(d.tokens);
     }
@@ -716,81 +657,85 @@ std::vector<Text> Model::nextWords(const std::string &context, size_t n) {
     struct Prefix {
         std::vector<int> tokens;
         float logProb;
-        int seq;
+        int32_t cell;
     };
     const auto ctx = contextTokens(context);
     const bool empty = ctx.size() == 1;
     if (empty && mEmptyWords.first == n) return mEmptyWords.second;
-    const float *first = advance(ctx);
-    llama_memory_t mem = llama_get_memory(mCtx);
-    mBranches = 2 * NEXT_BEAM;
-    std::vector<Prefix> live{{{}, 0, 0}};
-    std::vector<const float *> logits{first};
+
+    std::vector<float> curLogits = advance(ctx);
+    const int32_t rootCell = mCachedCells.back();
+    std::vector<Prefix> live{{{}, 0.0f, rootCell}};
     std::vector<Text> words;
-    llama_batch batch = llama_batch_init(NEXT_BEAM, 0, 1);
-    for (int len = 1; len <= NEXT_MAX; len++) {
+    std::vector<int32_t> tempCells;
+    const auto &tok = mModel.tokenizer();
+
+    for (int len = 1; len <= NEXT_MAX; ++len) {
         struct Option {
             size_t prefix;
             int token;
             float logProb;
         };
         std::vector<Option> options;
-        for (size_t i = 0; i < live.size(); i++) {
-            const float *l = logits[i];
-            const float goOn = live[i].tokens.empty() ? 0 : logSigmoid(-l[mB]);
+        for (size_t i = 0; i < live.size(); ++i) {
+            const float *l = curLogits.data() + i * static_cast<size_t>(mVocabSize);
+            const float goOn = live[i].tokens.empty() ? 0.0f : logSigmoid(-l[mB]);
             if (!live[i].tokens.empty()) {
                 std::string text;
-                for (int t : live[i].tokens) text += mText[t];
+                for (int t : live[i].tokens) text += tok.pieceText(t);
                 words.push_back({text, live[i].logProb + logEnd(l)});
             }
             const float norm = logNorm(l);
             std::vector<int> top = mJa;
             const size_t k = std::min<size_t>(live[i].tokens.empty() ? NEXT_FIRST : 2, top.size());
-            std::partial_sort(top.begin(), top.begin() + k, top.end(), [&](int a, int b) { return l[a] > l[b]; });
-            for (size_t j = 0; j < k; j++) options.push_back({i, top[j], live[i].logProb + goOn + l[top[j]] - norm});
+            std::partial_sort(top.begin(), top.begin() + static_cast<std::ptrdiff_t>(k), top.end(),
+                              [&](int a, int b) { return l[a] != l[b] ? l[a] > l[b] : a < b; });
+            for (size_t j = 0; j < k; ++j) {
+                options.push_back({i, top[j], live[i].logProb + goOn + l[top[j]] - norm});
+            }
         }
-        std::sort(options.begin(), options.end(), [](const Option &a, const Option &b) { return a.logProb > b.logProb; });
-        if (options.size() > static_cast<size_t>(NEXT_BEAM)) options.resize(NEXT_BEAM);
-        std::stable_sort(words.begin(), words.end(), [](const Text &a, const Text &b) { return a.logProb > b.logProb; });
+        std::stable_sort(options.begin(), options.end(),
+                         [](const Option &a, const Option &b) { return a.logProb > b.logProb; });
+        if (options.size() > static_cast<size_t>(NEXT_BEAM)) options.resize(static_cast<size_t>(NEXT_BEAM));
+        std::stable_sort(words.begin(), words.end(),
+                         [](const Text &a, const Text &b) { return a.logProb > b.logProb; });
         if (options.empty() || (words.size() >= n && words[n - 1].logProb > options[0].logProb)) break;
-        const int base = len % 2 ? 1 : NEXT_BEAM + 1;
+
         std::vector<Prefix> next;
-        batch.n_tokens = 0;
-        for (size_t j = 0; j < options.size(); j++) {
+        std::vector<sblm::Session::BatchItem> batch;
+        for (size_t j = 0; j < options.size(); ++j) {
             const Prefix &parent = live[options[j].prefix];
-            const int seq = base + static_cast<int>(j);
-            llama_memory_seq_rm(mem, seq, -1, -1);
-            llama_memory_seq_cp(mem, parent.seq, seq, -1, -1);
-            next.push_back({parent.tokens, options[j].logProb, seq});
+            const int32_t c = mSession->allocCell(options[j].token, parent.cell);
+            if (c < 0) {
+                mSession->freeCells(tempCells);
+                throw std::runtime_error("sblm-ja-lm: arena full in nextWords()");
+            }
+            tempCells.push_back(c);
+            next.push_back({parent.tokens, options[j].logProb, c});
             next.back().tokens.push_back(options[j].token);
-            const int k = batch.n_tokens++;
-            batch.token[k] = options[j].token;
-            batch.pos[k] = ctx.size() + parent.tokens.size();
-            batch.n_seq_id[k] = 1;
-            batch.seq_id[k][0] = seq;
-            batch.logits[k] = true;
+            batch.push_back({c, true});
         }
-        for (const Prefix &p : live)
-            if (p.seq != 0) llama_memory_seq_rm(mem, p.seq, -1, -1);
-        if (llama_decode(mCtx, batch) != 0) {
-            llama_batch_free(batch);
-            mCached.clear();
-            llama_memory_seq_rm(mem, 0, -1, -1);
-            clearBranches();
-            throw std::runtime_error("ja-lm: decoding failed");
+        profile.decodes++;
+        profile.tokens += static_cast<int>(batch.size());
+        if (mSession->evalBatch(batch.data(), static_cast<int>(batch.size()), curLogits) !=
+            static_cast<int>(batch.size())) {
+            mSession->freeCells(tempCells);
+            throw std::runtime_error("sblm-ja-lm: evalBatch failed in nextWords()");
         }
         live = std::move(next);
-        logits.clear();
-        for (size_t j = 0; j < live.size(); j++) logits.push_back(llama_get_logits_ith(mCtx, j));
     }
-    llama_batch_free(batch);
-    for (size_t i = 0; i < live.size(); i++)
+
+    for (size_t i = 0; i < live.size(); ++i) {
         if (static_cast<int>(live[i].tokens.size()) == NEXT_MAX) {
             std::string text;
-            for (int t : live[i].tokens) text += mText[t];
-            words.push_back({text, live[i].logProb + logEnd(logits[i])});
+            for (int t : live[i].tokens) text += tok.pieceText(t);
+            const float *l = curLogits.data() + i * static_cast<size_t>(mVocabSize);
+            words.push_back({text, live[i].logProb + logEnd(l)});
         }
-    std::stable_sort(words.begin(), words.end(), [](const Text &a, const Text &b) { return a.logProb > b.logProb; });
+    }
+    mSession->freeCells(tempCells);
+    std::stable_sort(words.begin(), words.end(),
+                     [](const Text &a, const Text &b) { return a.logProb > b.logProb; });
     if (words.size() > n) words.resize(n);
     if (empty) mEmptyWords = {n, words};
     return words;
@@ -800,13 +745,13 @@ std::vector<Text> Model::nextWordsFast(const std::string &context, const std::ve
                                        size_t n) {
     if (n == 0) return {};
     const auto ctx = contextTokens(context);
-    const float *l = advance(ctx);
+    const std::vector<float> logits = advance(ctx);
+    const float *l = logits.data();
+    const auto &tok = mModel.tokenizer();
 
     std::vector<Text> out;
     out.reserve(candidates.size() + n);
 
-    // Score provided dictionary/bigram candidates by their exact first-token neural logit
-    // (constant logNorm shift cancels identically across all items on the same logits vector).
     for (size_t i = 0; i < candidates.size(); ++i) {
         const auto toks = tokenize(candidates[i]);
         if (toks.empty()) continue;
@@ -814,7 +759,6 @@ std::vector<Text> Model::nextWordsFast(const std::string &context, const std::ve
         if (std::isfinite(lp)) out.push_back({candidates[i], lp});
     }
 
-    // Scan only valid standalone 1-char Japanese particles (avoids emitting dangling fragments like ど/忘).
     const size_t k = std::min<size_t>(n, mStandaloneJa.size());
     std::vector<int> top;
     top.reserve(k);
@@ -837,7 +781,7 @@ std::vector<Text> Model::nextWordsFast(const std::string &context, const std::ve
         }
     }
     for (int t : top) {
-        const std::string &txt = mText[t];
+        const std::string &txt = tok.pieceText(t);
         const float lp = l[t] - 0.35f;
         const bool dup = std::any_of(out.begin(), out.end(), [&](const Text &w) { return w.text == txt; });
         if (!dup && std::isfinite(lp)) out.push_back({txt, lp});

@@ -16,9 +16,9 @@ import java.util.concurrent.Executors
 /**
  * The engines behind English, 中文 and 日本語, in core/ ([NativeCore]): their files, sebtype.conf (the
  * settings the phone shares with the PCs), Chinese's dictionary/migration setup, English's, 中文's and 日本語's
- * models copied out of the APK, and stopping an engine nobody has used for a while. Setup and engine starts run
- * on background threads, one per engine, so 日本語 never waits behind 中文's setup; typing calls [NativeCore] on
- * its engine thread ([NativeCore.post]).
+ * `.sblm` models mmapped straight out of the APK with zero extraction, and stopping an engine nobody has used
+ * for a while. Setup and engine starts run on background threads, one per engine, so 日本語 never waits behind
+ * 中文's setup; typing calls [NativeCore] on its engine thread ([NativeCore.post]).
  */
 object Engines {
     const val TAG = "SebType"
@@ -26,11 +26,11 @@ object Engines {
     /** An engine stops this long after its language was last in use (#56), and starts again when needed. */
     private const val IDLE_MS = 3 * 60_000L
 
-    private const val ENGLISH_MODEL = "english/english.gguf"
+    private const val ENGLISH_MODEL = "english/english.sblm"
     private const val CHINESE_DICT = "chinese/zh.dict"
-    private const val CHINESE_MODEL = "chinese/chinese.gguf"
+    private const val CHINESE_MODEL = "chinese/chinese.sblm"
     private const val JAPANESE_DICT = "japanese/ja.dict"
-    private const val JAPANESE_MODEL = "japanese/japanese.gguf"
+    private const val JAPANESE_MODEL = "japanese/japanese.sblm"
 
     enum class Chinese { PREPARING, READY, FAILED }
 
@@ -50,8 +50,6 @@ object Engines {
     @Volatile private var appContext: Context? = null
     private var configured = false
     private var japaneseStopped = false
-    @Volatile private var japaneseInUse = false
-    @Volatile private var pendingJapaneseModel: String? = null
 
     /** User data directory for 中文 (`zh_learned.tsv`, `zh_my_words.tsv`, `zh_user_words.tsv`, `sync/`, `installation.yaml`). */
     fun userDir(context: Context) = File(context.filesDir, "rime/user")
@@ -87,86 +85,36 @@ object Engines {
             saved,
         )
         if (file.isFile) conf = NativeCore.settings() else save(app)
-        // 中文's binary lexicon maps straight out of the APK, where it is stored uncompressed.
+        // Dictionaries and .sblm models are stored uncompressed and mmapped straight out of the APK.
+        val apk = app.applicationInfo.sourceDir
         app.assets.openFd(CHINESE_DICT).use {
-            NativeCore.setChineseDict(app.applicationInfo.sourceDir, it.startOffset, it.length)
+            NativeCore.setChineseDict(apk, it.startOffset, it.length)
         }
-        // 日本語's binary lexicon maps straight out of the APK, where it is stored uncompressed.
+        app.assets.openFd(CHINESE_MODEL).use {
+            NativeCore.setChineseModel(apk, it.startOffset, it.length)
+        }
         app.assets.openFd(JAPANESE_DICT).use {
-            NativeCore.setJapaneseDict(app.applicationInfo.sourceDir, it.startOffset, it.length)
+            NativeCore.setJapaneseDict(apk, it.startOffset, it.length)
+        }
+        app.assets.openFd(JAPANESE_MODEL).use {
+            NativeCore.setJapaneseModel(apk, it.startOffset, it.length)
+        }
+        app.assets.openFd("english/en_US.dict").use { dictFd ->
+            app.assets.openFd(ENGLISH_MODEL).use { modelFd ->
+                NativeCore.setEnglishPaths(
+                    apk, dictFd.startOffset, dictFd.length,
+                    apk, modelFd.startOffset, modelFd.length,
+                    File(app.filesDir, "english").apply { mkdirs() }.path,
+                )
+            }
         }
         configured = true
-        prepareEnglish(app)
-        prepareChineseModel(app)
-        prepareJapaneseModel(app)
-    }
-
-    /**
-     * A model in the APK's assets ([asset]) copied out once per install or update (llama.cpp maps a file of
-     * its own) to the same path under noBackupFilesDir, on [on]: whether it is there already, and [copied]
-     * on [on] once it is.
-     */
-    private fun copyModel(app: Context, asset: String, on: java.util.concurrent.Executor, copied: () -> Unit): Boolean {
-        val installed = app.packageManager.getPackageInfo(app.packageName, 0).lastUpdateTime.toString()
-        val model = File(app.noBackupFilesDir, asset)
-        val marker = File(model.path + ".installed")
-        if (marker.isFile && marker.readText() == installed && model.isFile) return true
-        on.execute {
-            val t0 = SystemClock.elapsedRealtime()
-            model.parentFile!!.mkdirs()
-            marker.delete()
-            val part = File(model.path + ".part")
-            app.assets.open(asset).use { input -> part.outputStream().use { input.copyTo(it, 1 shl 16) } }
-            if (!part.renameTo(model)) throw IOException("Can't write ${model.path}")
-            marker.writeText(installed)
-            Log.w(TAG, "Copied $asset in ${SystemClock.elapsedRealtime() - t0} ms")
-            copied()
-        }
-        return false
-    }
-
-    /**
-     * English reads its dictionary straight out of the APK. Until its model is copied out English runs without
-     * it, as before its first letter (it loads only once a letter is typed, Decisions #2).
-     */
-    private fun prepareEnglish(app: Context) {
-        val model = File(app.noBackupFilesDir, ENGLISH_MODEL)
-        fun setPaths(withModel: Boolean) = app.assets.openFd("english/en_US.dict").use {
-            NativeCore.setEnglishPaths(app.applicationInfo.sourceDir, it.startOffset, it.length,
-                if (withModel) model.path else "", File(app.filesDir, "english").apply { mkdirs() }.path)
-        }
-        setPaths(copyModel(app, ENGLISH_MODEL, english) { main.post { setPaths(true) } })
-    }
-
-    /**
-     * 中文's model (#264) loads with PinyinEngine and stops with it. It is copied on 中文's own thread, ahead of
-     * the setup's start of 中文, so a first start doesn't restart it; until it is there PinyinEngine runs alone.
-     * Traditional/Simplified and character readings come directly from `zh.dict`.
-     */
-    private fun prepareChineseModel(app: Context) {
-        val model = File(app.noBackupFilesDir, CHINESE_MODEL).path
-        if (copyModel(app, CHINESE_MODEL, worker) { NativeCore.setChineseModel(model) })
-            NativeCore.setChineseModel(model)
-    }
-
-    /**
-     * 日本語's model (#565) loads with KanaKanjiEngine and stops with it. It is copied on 日本語's own thread,
-     * ahead of its first start, so a first start doesn't restart it; until it is there KanaKanjiEngine runs alone.
-     * If the copy finishes while 日本語 is actively in use, attaching the model waits until 日本語 leaves use so
-     * an active composition is never reset mid-word.
-     */
-    private fun prepareJapaneseModel(app: Context) {
-        val model = File(app.noBackupFilesDir, JAPANESE_MODEL).path
-        if (copyModel(app, JAPANESE_MODEL, japanese) {
-                if (!NativeCore.running(JAPANESE) || !japaneseInUse) {
-                    pendingJapaneseModel = null
-                    NativeCore.setJapaneseModel(model)
-                } else {
-                    pendingJapaneseModel = model
-                }
-            }) {
-            pendingJapaneseModel = null
-            NativeCore.setJapaneseModel(model)
+        // Reclaim storage from legacy pre-0.5.0 extracted model copies if present.
+        english.execute {
+            for (sub in arrayOf("english", "chinese", "japanese")) {
+                val dir = File(app.noBackupFilesDir, sub)
+                if (dir.isDirectory) dir.deleteRecursively()
+            }
         }
     }
 
@@ -288,10 +236,6 @@ object Engines {
         japanese.execute {
             configure(app)
             if (NativeCore.running(JAPANESE)) return@execute
-            pendingJapaneseModel?.let {
-                pendingJapaneseModel = null
-                NativeCore.setJapaneseModel(it)
-            }
             val t0 = SystemClock.elapsedRealtime()
             val started = NativeCore.start(JAPANESE)
             if (japaneseStopped) Log.w(TAG, "Japanese loaded again in ${SystemClock.elapsedRealtime() - t0} ms")
@@ -307,19 +251,6 @@ object Engines {
         if (lang == NativeCore.ENGLISH) return
         idleStops.remove(lang)?.let { main.removeCallbacks(it) }
         if (used) using += lang else using -= lang
-        if (lang == JAPANESE) {
-            japaneseInUse = used
-            if (!used && pendingJapaneseModel != null) {
-                japanese.execute {
-                    val model = pendingJapaneseModel
-                    if (model != null && !japaneseInUse) {
-                        pendingJapaneseModel = null
-                        if (NativeCore.running(JAPANESE)) NativeCore.save(JAPANESE)
-                        NativeCore.setJapaneseModel(model)
-                    }
-                }
-            }
-        }
         if (used) return
         val stop = Runnable {
             idleStops.remove(lang)

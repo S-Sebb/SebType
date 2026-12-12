@@ -31,7 +31,7 @@ def kinds(pid):
         if not head[0].endswith(":"):
             name = head[5] if len(head) > 5 else ""
         elif head[0] == "Rss:":
-            if "/sebtype/" in name and name.endswith((".dict", ".gguf")):
+            if "/sebtype/" in name and name.endswith((".dict", ".sblm")):
                 kind = "dict_files"
             elif name.startswith("/"):
                 kind = "other_files"

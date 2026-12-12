@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds core_test with the English engine and runs it.
-# GoogleTest and llama.cpp are fetched at pinned commits into the cache (linux/versions.sh).
+# GoogleTest is fetched at a pinned commit into the cache (linux/versions.sh).
 #
 #   core/test/english.sh
 #
@@ -31,6 +31,6 @@ fi
 
 build=core/build/english
 cmake -S core -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSEBTYPE_ENGLISH=ON \
-  -DLLAMA_DIR="$(engines/sebtype-lm/fetch-llama.sh)" -DCMAKE_PREFIX_PATH="$gtest/install"
+  -DCMAKE_PREFIX_PATH="$gtest/install"
 ninja -C $build -j "$BUILD_JOBS" core-test
 $build/core-test

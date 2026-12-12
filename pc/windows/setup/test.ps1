@@ -538,11 +538,11 @@ if ($Typing) {
           # What tells a language that never came (the field holds a, or 中文) from a Japanese engine that never opened
           $server = @(Get-Process sebtype-server -ErrorAction SilentlyContinue | Where-Object SessionId -EQ (Get-Process -Id $PID).SessionId)
           $hasDict = Test-Path "$App\ja.dict"
-          $hasModel = Test-Path "$App\japanese.gguf"
+          $hasModel = Test-Path "$App\japanese.sblm"
           $profile = (Get-ChildItem "$env:APPDATA\SebType\japanese" -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Length)" }) -join ', '
           $log = (Get-Content "$env:TEMP\rime.sebtype\server.log" -Tail 5 -ErrorAction SilentlyContinue) -join ' | '
           # A failure, but 中文's words, typed already, still say what they drew.
-          $failed += "日本語 never typed kana for a in 90 s: the field held '$script:firstJa', active $($tsf::Active()), mode $($tsf::Mode()), sebtype-server $(if ($server) { "running (ja.dict: $hasDict, japanese.gguf: $hasModel, CPU $([int]($server | Measure-Object CPU -Sum).Sum) s)" } else { 'not running' }), SebType\japanese: $(if ($profile) { $profile } else { 'empty or missing' }); server.log: $log"
+          $failed += "日本語 never typed kana for a in 90 s: the field held '$script:firstJa', active $($tsf::Active()), mode $($tsf::Mode()), sebtype-server $(if ($server) { "running (ja.dict: $hasDict, japanese.sblm: $hasModel, CPU $([int]($server | Measure-Object CPU -Sum).Sum) s)" } else { 'not running' }), SebType\japanese: $(if ($profile) { $profile } else { 'empty or missing' }); server.log: $log"
           continue
         }
         $ready = [int]((Get-Date) - $since).TotalSeconds
@@ -1185,7 +1185,7 @@ namespace SebTypeSetupTest {
       if ($missing) { throw "missing: $($missing -join ', ')" }
       if ($entry.DisplayName -ne 'SebType' -or $entry.DisplayIcon -notlike '*sebtype.ico') { throw "Apps lists '$($entry.DisplayName)' with icon $($entry.DisplayIcon)" }
       if ((Test-Path $WeaselKey) -or (Mozc-Installed)) { throw "Weasel ($(Test-Path $WeaselKey)) or Mozc ($(Mozc-Installed)) is installed" }
-      $missing = @("$App\sebtype-server.exe", "$App\sebtype.dll", "$App\x86\sebtype.dll", "$App\zh.dict", "$App\wb86.dict", "$App\ja.dict", "$App\chinese.gguf", "$App\japanese.gguf" | Where-Object { -not (Test-Path $_) })
+      $missing = @("$App\sebtype-server.exe", "$App\sebtype.dll", "$App\x86\sebtype.dll", "$App\zh.dict", "$App\wb86.dict", "$App\ja.dict", "$App\chinese.sblm", "$App\japanese.sblm" | Where-Object { -not (Test-Path $_) })
       if ($missing) { throw "missing: $($missing -join ', ')" }
       foreach ($obsolete in 'rime.dll', 'sebtype-mozc.dll') {
         if (Test-Path "$App\$obsolete") { throw "legacy $obsolete is still installed" }
@@ -1225,8 +1225,8 @@ namespace SebTypeSetupTest {
       Check "$round-japanese" {
         $name = (Get-Item "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$Clsid\LanguageProfile\0x00000411\$JaProfile").GetValue('Description')
         if ($name -ne '日本語') { throw "the Japanese input method reads '$name'" }
-        if (-not (Test-Path "$env:APPDATA\SebType\japanese") -or -not (Test-Path "$App\ja.dict") -or -not (Test-Path "$App\japanese.gguf")) { throw 'SebType Japanese user folder or assets (ja.dict, japanese.gguf) missing' }
-        'named 日本語; native ja.dict + japanese.gguf installed, %APPDATA%\SebType\japanese ready'
+        if (-not (Test-Path "$env:APPDATA\SebType\japanese") -or -not (Test-Path "$App\ja.dict") -or -not (Test-Path "$App\japanese.sblm")) { throw 'SebType Japanese user folder or assets (ja.dict, japanese.sblm) missing' }
+        'named 日本語; native ja.dict + japanese.sblm installed, %APPDATA%\SebType\japanese ready'
       }
     }
   }

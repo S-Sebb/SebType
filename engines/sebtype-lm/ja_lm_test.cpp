@@ -3,8 +3,8 @@
 // and a --score mode used by tools/japanese-lm/parity.py against the PyTorch checkpoint.
 // Apache-2.0, SebType.
 //
-//   ja_lm_test MODEL.gguf
-//   ja_lm_test --score MODEL.gguf < probes.tsv
+//   ja_lm_test MODEL.sblm
+//   ja_lm_test --score MODEL.sblm < probes.tsv
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -132,7 +132,7 @@ int main(int argc, char **argv) {
     if (argc == 3 && std::string(argv[1]) == "--score") return scoreMode(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--plain") return plainMode(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--probe") return probeMode(argv[2]);
-    if (argc != 2) return fprintf(stderr, "usage: ja_lm_test [--score|--plain|--probe] MODEL.gguf\n"), 2;
+    if (argc != 2) return fprintf(stderr, "usage: ja_lm_test [--score|--plain|--probe] MODEL.sblm\n"), 2;
 
     ja_lm::Model model(argv[1]);
     int failed = 0;
@@ -154,8 +154,9 @@ int main(int argc, char **argv) {
     model.profile = {};
     const auto together = model.score(context, typed, texts);
     int treeFailed = 0;
-    if (model.profile.decodes < 2) {
-        fprintf(stderr, "expected multi-batch tree decode (>=2 decodes), got %d\n", model.profile.decodes);
+    if (model.profile.decodes < 1 || model.profile.tokens < 260) {
+        fprintf(stderr, "expected tree decode (>=1 decode, >=260 tokens), got %d decodes / %d tokens\n",
+                model.profile.decodes, model.profile.tokens);
         treeFailed++;
     }
     for (size_t t = 0; t < texts.size(); t++) {

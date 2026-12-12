@@ -4,8 +4,6 @@
 // so the keyboard's engine thread (NativeCore.post) and the background setup never run core/ at once.
 // A call that changes what is typed returns all of it in one NativeState. Apache-2.0, SebType.
 #include <android/log.h>
-#include <dlfcn.h>
-#include <ggml-backend.h>
 #include <jni.h>
 #include <unistd.h>
 #include <sebtype/core.h>
@@ -229,12 +227,14 @@ void setJapaneseDict(JNIEnv *env, jclass, jstring file, jlong offset, jlong leng
   core->stop(Lang::Japanese);
 }
 
-// 日本語's model (japanese.gguf); a change restarts 日本語.
-void setJapaneseModel(JNIEnv *env, jclass, jstring model) {
+// 日本語's model (japanese.sblm, a region of the APK; length 0: all of it); a change restarts 日本語.
+void setJapaneseModel(JNIEnv *env, jclass, jstring file, jlong offset, jlong length) {
   std::lock_guard g(lock);
-  const std::string m = str(env, model);
-  if (m == japaneseModel.model) return;
+  const std::string m = str(env, file);
+  if (m == japaneseModel.model && offset == japaneseModel.modelOffset && length == japaneseModel.modelLength) return;
   japaneseModel.model = m;
+  japaneseModel.modelOffset = offset;
+  japaneseModel.modelLength = length;
   japaneseModel.threads = std::thread::hardware_concurrency() > 1 ? 2 : 1;
   japaneseModel.nextWords = true;
   japaneseModel.fieldText = true;
@@ -243,32 +243,33 @@ void setJapaneseModel(JNIEnv *env, jclass, jstring model) {
 }
 
 void setEnglishPaths(JNIEnv *env, jclass, jstring dictionary, jlong offset, jlong length, jstring model,
-                     jstring userDir) {
+                     jlong modelOffset, jlong modelLength, jstring userDir) {
   std::lock_guard g(lock);
   EnglishPaths p{str(env, dictionary), offset, length, str(env, model), str(env, userDir)};
+  p.modelOffset = modelOffset;
+  p.modelLength = modelLength;
   if (p.dictionary == englishPaths.dictionary && p.dictionaryOffset == englishPaths.dictionaryOffset &&
       p.dictionaryLength == englishPaths.dictionaryLength && p.model == englishPaths.model &&
+      p.modelOffset == englishPaths.modelOffset && p.modelLength == englishPaths.modelLength &&
       p.userDir == englishPaths.userDir)
     return;
   englishPaths = p;
   core->stop(Lang::English);
 }
 
-// 中文's model (chinese.gguf); core/src/chinese.cpp uses PinyinEngine's built-in zh.dict tables
-// and character readings (readings stays empty). A change restarts 中文.
-void setChineseModel(JNIEnv *env, jclass, jstring model) {
+// 中文's model (chinese.sblm, a region of the APK; length 0: all of it); core/src/chinese.cpp uses
+// PinyinEngine's built-in zh.dict tables and character readings (readings stays empty). A change restarts 中文.
+void setChineseModel(JNIEnv *env, jclass, jstring file, jlong offset, jlong length) {
   std::lock_guard g(lock);
-  const std::string m = str(env, model);
-  if (m == chineseModel.model) return;
+  const std::string m = str(env, file);
+  if (m == chineseModel.model && offset == chineseModel.modelOffset && length == chineseModel.modelLength) return;
   chineseModel.model = m;
+  chineseModel.modelOffset = offset;
+  chineseModel.modelLength = length;
   chineseModel.readings.clear();
   // 2 threads: on the A001 (#264) they took 中's ranking from 16 / 26 ms per key (p50 / p95) with 4 to 9 / 15 ms.
   // 4 left no big core for the keyboard's own threads, which the model's then waited for at every step.
-  // llama.cpp's polling stays on (Linux turns it off): on the Redmi K50 Pro, 2 runs each, the same candidates,
-  // 中 key → first list p50 / p95 was 35.1 / 49.0 ms with it and 37.5 / 50.7 ms without (±1.3 / ±1.5), and the
-  // model's ranking p95 24 against 26 ms, over its 20 ms budget already, for 14% less of the keyboard's CPU while
-  // 中 is typed (11.6 s against 13.5 s) and no change in the battery's temperature. 4 threads: 34.7 / 48.8 ms for
-  // 30 s of CPU with polling, 36.1 / 51.5 ms for 19.5 s without (#676).
+  // sebtype-rt's brief inter-decode polling stays on on mobile (Linux/Windows turn it off, #676).
   chineseModel.threads = std::thread::hardware_concurrency() > 1 ? 2 : 1;
   core->stop(Lang::Chinese);
 }
@@ -500,12 +501,6 @@ jstring forgetError(JNIEnv *env, jclass, jint l) {
 extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *javaVm, void *) {
   vm = javaVm;
   stderrToLog();
-  // llama.cpp's CPU code (CMakeLists.txt): of the variants next to this library, ggml loads the best this phone
-  // runs, before any model loads.
-  if (Dl_info self; dladdr(reinterpret_cast<void *>(&JNI_OnLoad), &self) && self.dli_fname) {
-    const std::string dir = self.dli_fname;
-    ggml_backend_load_all_from_path(dir.substr(0, dir.rfind('/')).c_str());
-  }
   JNIEnv *env;
   if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
   constexpr const char *S = "Ldev/sebb/sebtype/core/NativeState;";
@@ -517,10 +512,10 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *javaVm, void *) {
        reinterpret_cast<void *>(configure)},
       {"setChineseDict", "(Ljava/lang/String;JJ)V", reinterpret_cast<void *>(setChineseDict)},
       {"setJapaneseDict", "(Ljava/lang/String;JJ)V", reinterpret_cast<void *>(setJapaneseDict)},
-      {"setJapaneseModel", "(Ljava/lang/String;)V", reinterpret_cast<void *>(setJapaneseModel)},
-      {"setEnglishPaths", "(Ljava/lang/String;JJLjava/lang/String;Ljava/lang/String;)V",
+      {"setJapaneseModel", "(Ljava/lang/String;JJ)V", reinterpret_cast<void *>(setJapaneseModel)},
+      {"setEnglishPaths", "(Ljava/lang/String;JJLjava/lang/String;JJLjava/lang/String;)V",
        reinterpret_cast<void *>(setEnglishPaths)},
-      {"setChineseModel", "(Ljava/lang/String;)V", reinterpret_cast<void *>(setChineseModel)},
+      {"setChineseModel", "(Ljava/lang/String;JJ)V", reinterpret_cast<void *>(setChineseModel)},
       {"setSettings", "(Ljava/lang/String;)V", reinterpret_cast<void *>(setSettings)},
       {"setEnglishOptions", "(ZZ[Ljava/lang/String;[I[Ljava/lang/String;)V", reinterpret_cast<void *>(setEnglishOptions)},
       {"settings", "()Ljava/lang/String;", reinterpret_cast<void *>(settings)},

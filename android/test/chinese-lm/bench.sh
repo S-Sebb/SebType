@@ -4,16 +4,16 @@
 # the build lock and under its caps.
 #
 #   [CHINESE_CORE=1] [CHINESE_MODEL_STACK=0|1] [CHINESE_PINYIN_DICT=PATH] \
-#     android/test/chinese-lm/bench.sh RUN_NAME [MODEL.gguf [NAME=VALUE...] [-- NAME=VALUE...]]
+#     android/test/chinese-lm/bench.sh RUN_NAME [MODEL.sblm [NAME=VALUE...] [-- NAME=VALUE...]]
 #                                    NAME=VALUE: zhbench's options; after --, those a third stack ("gen", the
 #                                    model with its own candidates) adds to them. CHINESE_CORE=1 adds the
 #                                    keyboard's own code ("core", zhbench's core=1), with the model;
-#                                    CHINESE_REF=REF.gguf with it, that code with REF too ("ref": run.sh's bar).
+#                                    CHINESE_REF=REF.sblm with it, that code with REF too ("ref": run.sh's bar).
 #                                    CHINESE_MODEL_STACK=0 skips the standalone "model" stack (run.sh default).
 #                                    CHINESE_PINYIN_DICT defaults to data/chinese/zh.dict.
 #                                    CHINESE_PINYIN_OPTIONS adds extra zhbench options to every stack.
 #   [CHINESE_CORE=1|only|pinyin-only] [CHINESE_PINYIN_DICT=PATH] \
-#     android/test/chinese-lm/bench.sh --dev DEV_DIR OUT_DIR [MODEL.gguf [NAME=VALUE...]]
+#     android/test/chinese-lm/bench.sh --dev DEV_DIR OUT_DIR [MODEL.sblm [NAME=VALUE...]]
 #                                    runs on the dev sets in DEV_DIR (tune.py, tools/chinese-lm/select.sh), with
 #                                    score.py's OUT_DIR/summary.json. CHINESE_CORE=only|pinyin-only runs core
 #                                    alone. Pass coreDump=1 to dump core's features for tune.py --core without
@@ -29,10 +29,8 @@ here=android/test/chinese-lm
 if [[ ! ${CHINESE_IN_LOCK:-} ]]; then
   dict=${CHINESE_PINYIN_DICT:-data/chinese/zh.dict}
   dict_real=$(realpath -e "$dict") || { echo "preflight: CHINESE_PINYIN_DICT not found: $dict" >&2; exit 1; }
-  # llama.cpp (MIT) is fetched at its pinned commit out here, before the build lock.
-  llama=$(engines/sebtype-lm/fetch-llama.sh)
   # Only the results' paths go to stdout: each set's, which score.py --compare reads, and the summary's last.
-  build_lock 120 chinese-harness env CHINESE_IN_LOCK=1 ISSUE="${ISSUE:-}" LLAMA_DIR="$llama" \
+  build_lock 120 chinese-harness env CHINESE_IN_LOCK=1 ISSUE="${ISSUE:-}" \
     CHINESE_CORE="${CHINESE_CORE:-}" CHINESE_MODEL_STACK="${CHINESE_MODEL_STACK:-}" \
     CHINESE_REF="${CHINESE_REF:-}" CHINESE_REF_BEAM="${CHINESE_REF_BEAM:-}" \
     CHINESE_PINYIN_DICT="$dict_real" CHINESE_PINYIN_OPTIONS="${CHINESE_PINYIN_OPTIONS:-}" \
@@ -65,7 +63,7 @@ trap 'rm -rf "$work"' EXIT
 # folder to its source folder.
 build=$TASK_OUT/chinese/build-$(pwd -P | sha256sum | head -c 8)
 
-cmake -S $here -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLAMA_DIR="$LLAMA_DIR" > "$out/build.log"
+cmake -S $here -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release > "$out/build.log"
 ninja -C "$build" -j "$BUILD_JOBS" zhbench zh_lm_test >> "$out/build.log"
 [[ $model ]] && "$build/zh_lm_test" "$model" | tee -a "$out/test.log" >&2
 [[ ${CHINESE_REF:-} ]] && "$build/zh_lm_test" "$CHINESE_REF" | tee -a "$out/test.log" >&2

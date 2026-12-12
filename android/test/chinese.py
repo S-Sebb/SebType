@@ -387,9 +387,9 @@ def wait_set_up(timeout=240):
         "Chinese to be set up", lambda: re.search(SET_UP, logcat()), timeout, 2
     )
     text = logcat()
-    # "rime-ice" in builds from before #40; PinyinEngine copies chinese.gguf instead of rime-data.zip.
+    # "rime-ice" in builds from before #40; sebtype-rt mmaps .sblm straight out of the APK (zero copy).
     install = re.search(
-        r"(?:Installed the bundled (?:rime-ice|Chinese data)|Copied chinese/chinese\.gguf) in (\d+) ms",
+        r"Installed the bundled (?:rime-ice|Chinese data) in (\d+) ms",
         text,
     )
     adb("logcat", "-c")
@@ -819,8 +819,8 @@ def normal_still_learns(code):
 def update_over_itself():
     adb("logcat", "-c")
     adb("install", "-r", bumped_apk, timeout=300)
-    # The update itself prepares Chinese ahead (and re-copies chinese.gguf on lastUpdateTime change).
-    wait_for(
+    # The update itself prepares Chinese ahead (models mmap straight out of the APK with zero extraction).
+    prep = wait_for(
         "Chinese update prep",
         lambda: re.search(
             r"(?:Prepared pinyin ahead in|Set up (?:rime_ice|pinyin) in) (\d+) ms",
@@ -829,13 +829,6 @@ def update_over_itself():
         240,
         2,
     )
-    text = logcat()
-    install = re.search(
-        r"(?:Installed the bundled (?:rime-ice|Chinese data)|Copied chinese/chinese\.gguf) in (\d+) ms",
-        text,
-    )
-    if install is None:
-        raise Fail("the update didn't refresh the bundled Chinese model/data")
     # Android drops the keyboard's binding on an update and, on the emulator, may not rebind it on the
     # first selection; a second one brings it up.
     wait_for(
@@ -847,7 +840,7 @@ def update_over_itself():
         open_field()
     except Fail:
         open_field()
-    return f"the update alone refreshed Chinese assets in {install.group(1)} ms"
+    return f"the update alone prepared Chinese in {prep.group(1)} ms"
 
 
 def failure_is_visible():

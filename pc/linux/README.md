@@ -1,8 +1,8 @@
 # SebType on Linux (KDE Plasma, Wayland)
 
 On Linux, SebType is a standalone 100% Apache-2.0 input daemon (`/usr/bin/sebtype-im`, `linux/`, #789) over
-SebType's core (`core/`), which hosts SebType's own zero-GPL Chinese engines (Pinyin `zh.dict` + `chinese.gguf`, #564;
-optional Wubi 86 `wb86.dict`, #738), SebType's own zero-GPL Japanese Kana-Kanji engine (`ja.dict` + `japanese.gguf`, #565)
+SebType's core (`core/`), which hosts SebType's own zero-GPL Chinese engines (Pinyin `zh.dict` + `chinese.sblm`, #564;
+optional Wubi 86 `wb86.dict`, #738), SebType's own zero-GPL Japanese Kana-Kanji engine (`ja.dict` + `japanese.sblm`, #565)
 and plain English, and switches between them itself. It speaks Wayland `zwp_input_method_v1` directly to KWin,
 `org.freedesktop.portal.IBus` for XWayland/Flatpak/Qt apps, and XIM (`@im=sebtype`) for Steam, WINE/Proton, Java,
 and Xlib/SDL games, drawing its own Cairo/Pango Picnic & System candidate window and StatusNotifierItem tray icon.
@@ -28,8 +28,8 @@ asking. Files it replaces are backed up to `~/.local/share/sebtype/backup/<time>
 
 A release carries one self-extracting installer (`SebType-setup-<version>-linux-x86_64.sh`), built by CI
 (`.github/workflows/linux-rpm.yml`, #421, #427, #435) with `linux/build-installer.sh`: it packs the `sebtype`
-RPM (with `/usr/bin/sebtype-im`, `dev.sebb.SebType.desktop`, `zh.dict`, `wb86.dict`, `ja.dict`, `chinese.gguf`,
-`japanese.gguf`, and `sebtype-configurator`) with its SHA-256 manifest. In a graphical session
+RPM (with `/usr/bin/sebtype-im`, `dev.sebb.SebType.desktop`, `zh.dict`, `wb86.dict`, `ja.dict`, `chinese.sblm`,
+`japanese.sblm`, and `sebtype-configurator`) with its SHA-256 manifest. In a graphical session
 (unless `--no-gui` is passed) it launches the Picnic-themed GUI setup wizard (`sebtype-configurator --setup`),
 falling back to terminal mode when headless or if the GUI cannot start. Besides the daemon,
 `sebtype` holds what the per-account steps copy from: the Configurator and
@@ -179,17 +179,17 @@ for the active language with its key, followed by SebType Configurator and Quit.
   `zwp_input_panel_surface_v1` (`overlay_panel`) on Wayland and override-redirect X11 windows for XIM/IBus,
   configured via `~/.config/sebtype/sebtype.conf [Candidates]`.
 - **Engines & user data:** Hosts SebType's zero-GPL Pinyin/Wubi 86 engines (`zh.dict`, `wb86.dict`,
-  `chinese.gguf`) and Japanese Kana-Kanji engine (`ja.dict`, `japanese.gguf`) in-process. Chinese learned
+  `chinese.sblm`) and Japanese Kana-Kanji engine (`ja.dict`, `japanese.sblm`) in-process. Chinese learned
   words live in `~/.local/share/sebtype/chinese` (migrated once from `~/.local/share/fcitx5/rime`), and
   Japanese learned words live in `~/.local/share/sebtype/japanese` (migrated once from `~/.config/mozc`).
 
 `linux/build.sh` builds the `sebtype` RPM in a pinned Fedora container (`linux/versions.sh`), packaging
 `/usr/bin/sebtype-im`, `dev.sebb.SebType.desktop`, `picnic-pig.png`, `sebtype-configurator`, `zh.dict`,
-`wb86.dict`, `ja.dict`, `chinese.gguf`, and `japanese.gguf`, and runs all CTest suites in `%check`.
+`wb86.dict`, `ja.dict`, `chinese.sblm`, and `japanese.sblm`, and runs all CTest suites in `%check`.
 Component and Rust caches stay in `~/scratch/SebType/cache/mozc/work`, so a rebuild compiles only what
 changed.
 
-`llama.cpp` is linked statically into `sebtype-im` so `sebtype` does not break on Fedora release upgrades
+`sebtype-rt` is linked statically into `sebtype-im` with zero external ML dependencies, so `sebtype` does not break on Fedora release upgrades
 when shared library sonames change. The package depends only on stable core OS/Wayland/XCB/Cairo/Pango/systemd
 libraries (`linux/test-rpms.sh` verifies zero external IM framework dependencies, zero LGPL-2.1 license files,
 zero librime/Mozc/Protobuf/GPL-3.0 code, and `stable-sonames`).

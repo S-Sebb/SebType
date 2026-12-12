@@ -3,7 +3,7 @@
   train.py RUN_DIR CONFIG.json
 
 CONFIG (config.json) sets the model's shape and the schedule. Writes RUN_DIR/ckpt/NAME/: the model in
-Hugging Face's Llama format with the tokenizer (export.sh converts it to GGUF), and train.log; every
+PyTorch checkpoint with the tokenizer (tools/sebtype-lm/export_sblm.py converts it to .sblm), and train.log; every
 save_every steps a checkpoint in ckpt/NAME/step-N/ too, for select.sh to choose from on the dev sets. Each eval
 prints PROGRESS step/steps and the dev loss: over all tokens, and over the first piece of the word after <S>
 (the correction examples).

@@ -60,7 +60,6 @@ jobs:
             echo "rpm=$SEBTYPE_RPM"
             echo "setup=$SEBTYPE_LINUX_SETUP"
             echo "builder_hash=$(sebtype_builder_hash)"
-            echo "llama_hash=$(sebtype_llama_hash)"
             echo "configurator_hash=$(sebtype_configurator_hash)"
             echo "configurator_license_hash=$(sebtype_configurator_license_hash)"
             echo "configurator_deps_hash=$(sebtype_configurator_deps_hash)"
@@ -81,14 +80,9 @@ jobs:
           rm -f "$RUNNER_TEMP/builder-image.tar"
           echo "Loaded builder image in $((SECONDS - t)) s"
 
-      # Small immutable component outputs (~25 MiB total across all 3), each keyed solely on its own inputs.
+      # Small immutable component outputs (~20 MiB total across both), each keyed solely on its own inputs.
       # Unchanged components hit main's cache immediately (no save); changed components save their small output
       # so follow-up commits on the same PR reuse them without bloating the quota.
-      - uses: actions/cache@v4
-        id: llama
-        with:
-          path: ${{ env.WORK }}/components/llama/${{ steps.inputs.outputs.llama_hash }}
-          key: linux-llama-${{ steps.inputs.outputs.llama_hash }}
       - uses: actions/cache@v4
         id: configurator
         with:

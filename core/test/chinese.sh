@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Builds core_test with SebType's Chinese model around a stand-in engine and runs it, on
-# yanglab16 in the pinned Fedora container. llama.cpp and GoogleTest are fetched at pinned
-# commits into the cache (linux/versions.sh).
+# yanglab16 in the pinned Fedora container.
 #
 #   core/test/chinese.sh [GTEST_FILTER]
 #
@@ -23,16 +22,13 @@ if [[ ! ${CORE_IN_LOCK:-} ]]; then
 RUN dnf -y install $extra && dnf clean all" >/dev/null
     container=("${container[@]:0:${#container[@]}-1}" -w "$(pwd -P)" "$image")
   fi
-  # llama.cpp is fetched out here: the container has git, but this keeps one checkout for every build.
-  llama=$(engines/sebtype-lm/fetch-llama.sh)
-  build_lock 30 core-chinese "${container[@]}" env CORE_IN_LOCK=1 LLAMA_DIR="$llama" core/test/chinese.sh "$@" \
+  build_lock 30 core-chinese "${container[@]}" env CORE_IN_LOCK=1 core/test/chinese.sh "$@" \
     > "$log" 2>&1 || { status=$?; tail -40 "$log" >&2; }
   echo "$log"
   exit "${status:-0}"
 fi
 
 build=$TASK_OUT/core-chinese-build-$(pwd -P | sha256sum | head -c 8)
-cmake -S core -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSEBTYPE_CHINESE_MODEL=ON \
-  -DLLAMA_DIR="$LLAMA_DIR"
+cmake -S core -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSEBTYPE_CHINESE_MODEL=ON
 ninja -C "$build" -j "$BUILD_JOBS" core-test
 "$build/core-test" ${1:+--gtest_filter="$1"}

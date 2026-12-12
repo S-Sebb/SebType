@@ -10,13 +10,11 @@ venv=$cache/chinese-lm-venv
 export HF_HOME=$cache/hf UV_CACHE_DIR=$cache/uv
 
 # PyTorch and Transformers (training), sentencepiece (the tokenizer), pyarrow (Wikipedia's parquet),
-# mwparserfromhell (Wikinews's wikitext), pypinyin (the pinyin typed for the text), OpenCC's tables in pure
-# Python (繁 → 简), and gguf from llama.cpp (the export).
+# mwparserfromhell (Wikinews's wikitext), pypinyin (the pinyin typed for the text), and OpenCC's tables in pure
+# Python (繁 → 简).
 [[ -x $venv/bin/python ]] || uv venv -q --python 3.12 "$venv"
 uv pip install -q --python "$venv/bin/python" --index-strategy unsafe-best-match \
   --extra-index-url https://download.pytorch.org/whl/cu128 -r "$(dirname "$0")/requirements.txt"
-llama=$("$(dirname "$0")/../../engines/sebtype-lm/fetch-llama.sh")
-uv pip install -q --python "$venv/bin/python" "$llama/gguf-py"
 
 # One download at a time, each capped (tools/hf-fetch.sh): together they would fill the lab's shared port.
 here=$(realpath "$(dirname "$0")")

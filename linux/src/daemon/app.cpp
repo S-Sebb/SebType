@@ -60,15 +60,6 @@ fs::path legacyMozcProfile() {
   return fs::is_directory(old, ec) ? old : (xdgConfigHome() / "mozc");
 }
 
-bool cpuSupportsGgml() {
-#if defined(__x86_64__) || defined(_M_X64)
-  __builtin_cpu_init();
-  return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("f16c");
-#else
-  return true;
-#endif
-}
-
 }  // namespace
 
 SebTypeApp::SebTypeApp(sd_event *event, AppOptions options)
@@ -244,13 +235,12 @@ void SebTypeApp::maybeMigrateLegacy() {
 std::unique_ptr<Engine> SebTypeApp::makeEngine(Lang lang) {
   if (lang == Lang::English) return nullptr;
 
-  const bool ggmlOk = cpuSupportsGgml();
   if (lang == Lang::Chinese) {
     const fs::path zhDir = zhUserDir();
     std::error_code ec;
     fs::create_directories(zhDir, ec);
     maybeMigrateLegacy();
-    const std::string model = ggmlOk ? locateAsset("chinese.gguf") : std::string{};
+    const std::string model = locateAsset("chinese.sblm");
     const unsigned cpus = std::thread::hardware_concurrency();
     const int threads = cpus >= 16 ? 4 : cpus >= 4 ? 2 : 1;
 
@@ -320,7 +310,7 @@ std::unique_ptr<Engine> SebTypeApp::makeEngine(Lang lang) {
   jaPaths.touch = false;
   auto ja = makeJapanese(jaPaths);
 
-  const std::string jaModel = ggmlOk ? locateAsset("japanese.gguf") : std::string{};
+  const std::string jaModel = locateAsset("japanese.sblm");
   if (jaModel.empty()) return ja;
   JapaneseModelPaths jaModelPaths;
   jaModelPaths.model = jaModel;

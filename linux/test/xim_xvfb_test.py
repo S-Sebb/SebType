@@ -410,8 +410,8 @@ def main():
         (os.path.join(repo_root, "data/chinese/zh.dict"), "zh.dict"),
         (os.path.join(repo_root, "data/wubi/wb86.dict"), "wb86.dict"),
         (os.path.join(repo_root, "data/japanese/ja.dict"), "ja.dict"),
-        (os.path.join(repo_root, "engines/sebtype-lm/chinese.gguf"), "chinese.gguf"),
-        (os.path.join(repo_root, "engines/sebtype-lm/japanese.gguf"), "japanese.gguf"),
+        (os.path.join(repo_root, "engines/sebtype-lm/chinese.sblm"), "chinese.sblm"),
+        (os.path.join(repo_root, "engines/sebtype-lm/japanese.sblm"), "japanese.sblm"),
         (os.path.join(repo_root, "pc/icons"), "tray"),
         (os.path.join(repo_root, "windows/data/sebtype-logo.png"), "picnic-pig.png"),
     ]:

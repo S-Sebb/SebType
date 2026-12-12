@@ -1067,7 +1067,8 @@ class JapaneseModel final : public Engine {
       TraceSection section("SebType ja load");
       try {
         if (!paths_.model.empty()) {
-          model = std::make_unique<ja_lm::Model>(paths_.model, paths_.threads, paths_.polling);
+          model = std::make_unique<ja_lm::Model>(paths_.model, paths_.threads, paths_.polling,
+                                                 paths_.modelOffset, paths_.modelLength);
         }
       } catch (const std::exception &e) {
         std::fprintf(stderr, "sebtype: %s\n", e.what());

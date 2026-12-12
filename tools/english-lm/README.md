@@ -1,15 +1,16 @@
 # SebType's English model
 
 Stage 7 of [the plan for SebType's own Android keyboard](../../docs/plans/android-own-keyboard.md) (#236):
-SebType's own English language model, trained from scratch on openly licensed text ([SOURCES.md](SOURCES.md)),
-to replace FUTO's `ml4_q6_k.gguf`. The phone runs it through `engines/sebtype-lm/` on llama.cpp. The English
+SebType's own English language model (`engines/sebtype-lm/english.sblm`), trained from scratch on openly licensed text ([SOURCES.md](SOURCES.md)),
+and run through `engines/sebtype-lm/` on `sebtype-rt`. The English
 harness (`android/test/english/run.sh` with `SEBTYPE_MODEL`) measures it against the plan's quality bar, and
 [docs/perf/2026-11-15-english.md](../../docs/perf/2026-11-15-english.md) has the results.
 
-The committed model is r5e (#556): r4 fine-tuned on this folder's data as of commit `2d4666bc`, with
-`config-r5e.json` (1,506 steps on 0.88B fresh tokens from `pack.py RUN_DIR train 5 0.2 0.4`, starting at r4's
-last learning rate). Its checkpoint at step 1,250 is `select.sh`'s pick (dev gain 107.77 at the shipped
-weights, r4's 107.45; GGUF sha256 `a27343797c2847951cf4d6089f48dd5db098896a14d737a19316c9bf4d55a1c3`). Its data
+The committed model is `SebType-Next` 0.5.0 (#790): Option 1A (`16L / d=640 / ffn=1792 / H=10 / KV=2`, QK-Norm,
+Canon `Conv1d(k=4)`, `1M×32` multi-order N-gram hash memory, `context=512`, `rms_norm_eps=1e-5`, `vocab=16,384`
+BPE, 114.95M total / 81.33M active params) trained on the `r5e` corpus (10.00B tokens, Muon + WSD + final-15%
+`Q4_0`/`Q8_0` QAT + `avg3`), exported to `.sblm` (70,665,920 bytes, sha256
+`bea59693a0167a2c6c08d53db7ddd284d5ebc01c465260e0700a8382bb518b40`). Its data
 differs from r4's in texting style: apostrophes are left out only in the letters typed, not in the text the
 model learns to predict (#561), and text is written txt; and a word's short form is never one of its typos, as
 the bank had txt for text (#556). A new model ships if it misses none of the harness's bar rows and gets more
@@ -23,8 +24,9 @@ before it; r3 added everyday sources and texting style but fixed fewer misspelli
 
 ## The model
 
-- A Llama-style transformer: 8 layers, width 512, 8 heads, feed-forward 1,536, input and output embeddings
-  shared, 256 tokens of context. 35.7M parameters, about FUTO's size. `config.json` has the training settings.
+- A `SebType-Next` Option 1A transformer: 16 layers, width 640, 10 query / 2 KV GQA heads, QK-Norm, Canon
+  causal depthwise `Conv1d(k=4)`, `1M×32` multi-order N-gram hash memory, feed-forward 1,792, tied input/output
+  embeddings, `rms_norm_eps=1e-5`, 512 tokens of context (114.95M total / 81.33M active parameters). `config.json` has the training settings.
 - SebType's own tokenizer: SentencePiece BPE with 16,384 pieces, trained on the corpus (`tokenizer.py`). r3
   kept r2's (`tokenizer.model` in r2's checkpoint, copied into the run's `data/` before `prepare.sh`).
 - **Correction examples in the text.** In front of 5 % of the words, the training text holds the letters
@@ -53,8 +55,7 @@ before it; r3 added everyday sources and texting style but fixed fewer misspelli
   "gonna" only before a verb (`pack.py`). The real text messages of the NUS SMS Corpus (2 passes in the pilot's sampling, 5.9 now) show the
   model the true mix. The share was
   chosen on the dev sets with short trials ([the report](../../docs/experiments/2026-11-16-english-everyday-text.md)).
-- Exported to GGUF and quantised to Q8_0 (`export.sh`): Q6_K, FUTO's, ran 1.4 times as slow on a phone's little
-  cores (#406).
+- Exported to `.sblm` (`tools/sebtype-lm/export_sblm.py`): `Q4_0_4x8` 2D linear body + `Q4_0` N-gram table + `Q8_0` tied embeddings.
 
 On the phone, SebType's English decoder finds the candidates for the typed letters. The model scores each of the first 6
 and the typed word as `context <T>typed<S>candidate`, and `decide()` in `engines/sebtype-lm/sebtype_lm.cpp`
@@ -67,14 +68,14 @@ With nothing typed, the model alone gives the next words.
 On yanglab16, with the corpus, checkpoints and logs in `~/scratch/SebType/<issue>/`:
 
 ```sh
-tools/english-lm/fetch.sh RUN_DIR                 # venv, llama.cpp, the sources (~12 GB)
+tools/english-lm/fetch.sh RUN_DIR                 # venv and corpus sources (~12 GB)
 tools/english-lm/prepare.sh RUN_DIR [SEEDS...]    # corpus, tokenizer, test.py, typo bank, dev sets, tokens
 python tools/english-lm/train.py RUN_DIR tools/english-lm/config.json   # one GPU
 tools/english-lm/select.sh RUN_DIR NAME           # each checkpoint's dev gain and next-word top 3, the best last
-tools/english-lm/export.sh RUN_DIR/ckpt/NAME/step-N RUN_DIR/sebtype-en.gguf   # the best one
-tools/english-lm/dev.sh RUN_DIR RUN_DIR/sebtype-en.gguf [CKPT_DIR]      # dev numbers, tuned weights, parity
+tools/english-lm/export.sh RUN_DIR/ckpt/avg3.pt RUN_DIR/data/tokenizer.model RUN_DIR/sebtype-en.sblm
+tools/english-lm/dev.sh RUN_DIR RUN_DIR/sebtype-en.sblm [CKPT_DIR]      # dev numbers, tuned weights, parity
 python tools/english-lm/overlap.py RUN_DIR        # the corpus doesn't hold the harness's sentences
-SEBTYPE_MODEL=RUN_DIR/sebtype-en.gguf android/test/english/run.sh       # the harness, from nobara-pc
+SEBTYPE_MODEL=RUN_DIR/sebtype-en.sblm android/test/english/run.sh       # the harness
 ```
 
 `python` is the venv's (`~/scratch/SebType/cache/english-lm-venv/bin/python`). The data steps use 8 to 16
@@ -82,7 +83,7 @@ processes and the build 24 (yanglab16's build lock), leaving most of the shared 
 idle GPU (`nvidia-smi`), about 4 GB of its memory.
 
 `prepare.sh` keeps each step's output while its code and inputs are the same, and runs `test.py`, checks of
-the pipeline's own code, before the typo bank. `dev.sh` with a checkpoint also checks the GGUF's scores against
+the pipeline's own code, before the typo bank. `dev.sh` with a checkpoint also checks the `.sblm` scores against
 the checkpoint's (`parity.py`, on `dev_sets.py`'s `parity.tsv`). The dev sets leave out a query whose last 8
 words are in a training file. `select.sh` leaves out a checkpoint whose next-word top 3 falls more than a point
 below the best checkpoint's on a set. The harness's bar (`score.py --bar`) needs each new set (contractions,

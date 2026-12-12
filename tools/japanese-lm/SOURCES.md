@@ -48,7 +48,7 @@ Realized raw-character mix across all 9 sources: **84.00 %** Wikipedia, **9.75 %
 
 ## Final artifact provenance & checksums (`ja-r1`)
 
-> **Provenance note:** `train.0..5.{bin,wb}`, `corpus-counts.tsv`, `tokenizer.model`, `ckpt/ja-r1`, and `engines/sebtype-lm/japanese.gguf` were built prior to the final post-training `dev.0` / script hardening and `ruff format` pass; the training corpus, domain mix (84.00 / 9.75 / 6.25 %), and 0-leak audit across all 9 sources were verified on HEAD, and `dev.0.{bin,wb}` were rebuilt cleanly with `test` paragraphs stripped before re-evaluating `ckpt/ja-r1`.
+> **Provenance note:** `train.0..5.{bin,wb}`, `corpus-counts.tsv`, and `tokenizer.model` were built from the 9 audited sources below (0/0 train & dev leaks verified across all sources, and `dev.0.{bin,wb}` stripped of held-out `test` paragraphs) and used to train the `SebType-Next` 0.5.0 Japanese model (`engines/sebtype-lm/japanese.sblm`).
 
 - **Train corpus:** 26,832,858 unique train lines across 9 manifest sources (verified healthy everyday counts: `おはようございます` 255 lines, `ありがとうございます` 764, `よろしくお願いします` 306, `コンピューター` 10,907, `プログラマー` 2,968, `トランプ大統領` 600).
 - **Train-split lexicon counts (`corpus-counts.tsv`, published strictly after `overlap.py --audit-sources`):** 221,402,638 bytes, 1,047,876 `U<TAB>reading<TAB>surface<TAB>count` unigrams + 9,196,859 `B<TAB>w1<TAB>w2<TAB>count` bigrams, SHA-256 `f448d3133586a64abbb71dc943264e2e5666d3ddb6852cd95191fca027fdf882`.
@@ -62,8 +62,8 @@ Realized raw-character mix across all 9 sources: **84.00 %** Wikipedia, **9.75 %
   - `train.4.bin` / `train.4.wb`: `425df6c9e556a9bb543a5429246005810f2adb3fba4f5388b4b2f458d2d98d3b` / `7ac1a51f3596f1bd92566fcf7cb3f9ccc9fd655de2a9eaecf2c4bae5de3250c6`
   - `train.5.bin` / `train.5.wb`: `8755f7d074f04a21be0f57bcc4425fc3acb3e34c9d0f516f856ed2f49ad91674` / `0ab11047fb527b79e07045380f65a1724b25ae8d69390dd49cf58e3e7d24a9d6`
 - **PyTorch checkpoint (`ckpt/ja-r1/model.safetensors`):** SHA-256 `7215e3547909f6f5a8447855ef910944dd75909924f2f844bbd9cafe2e80dd78`.
-- **Exported GGUF (`engines/sebtype-lm/japanese.gguf`):** 17,420,992 bytes (`Q8_0`), SHA-256 `16d92420b91f910c4ea715a694102679d8fb068f850a3e57cad25eea01dc2a9b`.
+- **Exported `.sblm` (`engines/sebtype-lm/japanese.sblm`, `SebType-Next` 0.5.0):** 49,499,648 bytes (`Q4_0_4x8` body + `Q4_0` N-gram + `Q8_0` tied embeddings), SHA-256 `9c1100adde108176642dd619178e19ffb13981fa0d941793096da4a2523e5fc2`.
 
 ## Model licence
 
-The trained model (`engines/sebtype-lm/japanese.gguf`) is licensed under **CC BY-SA 4.0** (matching `engines/sebtype-lm/chinese.gguf` and `engines/sebtype-lm/english.gguf`) because share-alike Wikimedia sources contribute to training. All scripts in `tools/japanese-lm/` and `engines/sebtype-lm/ja_lm.{h,cpp}` are **Apache-2.0**.
+The trained model (`engines/sebtype-lm/japanese.sblm`) is licensed under **CC BY-SA 4.0** (matching `engines/sebtype-lm/chinese.sblm` and `engines/sebtype-lm/english.sblm`) because share-alike Wikimedia sources contribute to training. All scripts in `tools/japanese-lm/` and `engines/sebtype-lm/ja_lm.{h,cpp}` are **Apache-2.0**.

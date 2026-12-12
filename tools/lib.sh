@@ -55,8 +55,7 @@ JDK21=${JAVA_HOME_21:-$(ls -d "$HOME"/.local/share/jdks/jdk-21* 2>/dev/null | ta
 
 # fedora_container [PODMAN_OPTION...]: on yanglab16, sets container to the command that runs a build there
 # in the pinned Fedora nobara-pc runs (linux/versions.sh), with what builds take from the system:
-# gcc/g++, Rust and fontconfig for the Configurator, python, git for llama.cpp's pinned
-# checkout (engines/sebtype-lm/fetch-llama.sh). It runs as tony with an empty home (Java takes it from the
+# gcc/g++, Rust and fontconfig for the Configurator, python, and git. It runs as tony with an empty home (Java takes it from the
 # user, not HOME), its CPUs and memory capped, the scratch folders where they are (under both their paths),
 # CACHE, and the checkout at its own (physical) path, with its git folder.
 # Elsewhere, to nothing: the build runs on the host.

@@ -1,5 +1,5 @@
-"""Checks an exported GGUF against its checkpoint: the log probabilities the phone's scorer gave on a dev set
-(dev.sh's SET.dump, through llama.cpp) against the checkpoint's own for the same tokens, on the CPU. Each
+"""Checks an exported .sblm model against its checkpoint: the log probabilities the phone's scorer gave on a dev set
+(dev.sh's SET.dump, through sebtype-rt) against the checkpoint's own for the same tokens, on the CPU. Each
 word's pieces' alone: its score adds where it ends and a contraction's share, which no token gives (#609).
 
   parity.py CKPT_DIR SET.tsv SET.dump [ITEMS]     (default every item)

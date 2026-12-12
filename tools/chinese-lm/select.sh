@@ -45,14 +45,14 @@ stamp_inputs() {
 for ckpt in "$run"/ckpt/"$name"/step-* "$run/ckpt/$name"; do
   [[ -s $ckpt/model.safetensors ]] || continue
   c=$(basename "$ckpt")
-  gguf=$sel/$c.gguf
-  # A rerun keeps the results for this checkpoint only while the summary, GGUF, parity dump, and input stamp match.
+  sblm=$sel/$c.sblm
+  # A rerun keeps the results for this checkpoint only while the summary, .sblm, parity dump, and input stamp match.
   stamp=$(stamp_inputs "$ckpt")
-  if [[ ! -s $sel/$c/summary.json || ! -s $gguf || ! -s $sel/$c/model.dev-sent-chat.tsv.dump || $(cat "$sel/$c/summary.json.stamp" 2>/dev/null) != "$stamp" ]]; then
+  if [[ ! -s $sel/$c/summary.json || ! -s $sblm || ! -s $sel/$c/model.dev-sent-chat.tsv.dump || $(cat "$sel/$c/summary.json.stamp" 2>/dev/null) != "$stamp" ]]; then
     rm -f "$sel/$c/summary.json.stamp"
-    "$here/export.sh" "$ckpt" "$gguf" > /dev/null
+    "$here/export.sh" "$ckpt" "$run/data/tokenizer.model" "$sblm" > /dev/null
     # dump=1: the model stack's scores, for parity.py.
-    CHINESE_CORE=1 "$bench" --dev "$run/dev" "$sel/$c" "$gguf" dump=1 > "$sel/$c.log" 2>&1 ||
+    CHINESE_CORE=1 "$bench" --dev "$run/dev" "$sel/$c" "$sblm" dump=1 > "$sel/$c.log" 2>&1 ||
       { echo "select.sh: bench.sh failed on $ckpt; the end of $sel/$c.log:" >&2; tail -n 20 "$sel/$c.log" >&2; exit 1; }
     echo "$stamp" > "$sel/$c/summary.json.stamp"
   fi

@@ -15,20 +15,20 @@ results=$run/select/results.txt
 : > "$results"
 for ckpt in "$run"/ckpt/"$name"/step-* "$run/ckpt/$name"; do
   [[ -s $ckpt/model.safetensors ]] || continue
-  gguf=$run/select/$(basename "$ckpt").gguf
-  rm -f "$gguf.log"
+  sblm=$run/select/$(basename "$ckpt").sblm
+  rm -f "$sblm.log"
   # A checkpoint that fails (a save cut short, an export off its checkpoint) is skipped; the others still run.
-  if ! "$here/export.sh" "$ckpt" "$gguf" > "$gguf.export.txt" 2>&1; then
-    echo "select.sh: export failed on $ckpt, skipped; the end of its output and of $gguf.log:" >&2
-    tail -n 5 "$gguf.export.txt" "$gguf.log" >&2 2> /dev/null || true
+  if ! "$here/export.sh" "$ckpt" "$run/data/tokenizer.model" "$sblm" > "$sblm.export.txt" 2>&1; then
+    echo "select.sh: export failed on $ckpt, skipped; the end of its output and of $sblm.log:" >&2
+    tail -n 5 "$sblm.export.txt" "$sblm.log" >&2 2> /dev/null || true
     continue
   fi
-  if ! "$here/dev.sh" "$run" "$gguf" "$ckpt" > "$gguf.dev.txt" 2>&1; then
-    echo "select.sh: dev.sh failed on $ckpt, skipped; the end of $gguf.dev.txt:" >&2
-    tail -n 20 "$gguf.dev.txt" >&2 || true
+  if ! "$here/dev.sh" "$run" "$sblm" "$ckpt" > "$sblm.dev.txt" 2>&1; then
+    echo "select.sh: dev.sh failed on $ckpt, skipped; the end of $sblm.dev.txt:" >&2
+    tail -n 20 "$sblm.dev.txt" >&2 || true
     continue
   fi
-  line="$(basename "$ckpt") $(sed -n 's/^GAIN \([^ ]*\).*/\1/p' "$gguf.dev.txt") $(sed -n 's/^NEXT //p' "$gguf.dev.txt")"
+  line="$(basename "$ckpt") $(sed -n 's/^GAIN \([^ ]*\).*/\1/p' "$sblm.dev.txt") $(sed -n 's/^NEXT //p' "$sblm.dev.txt")"
   echo "$line" | tee -a "$results"
 done
 # Each line: checkpoint, gain, next-chat, next-news, next-texts top 3. The bests of the three sets may be
