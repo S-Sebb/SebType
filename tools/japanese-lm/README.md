@@ -1,10 +1,10 @@
 # SebType's Japanese model
 
-SebType's tiny Llama-architecture Japanese language model (`engines/sebtype-lm/japanese.gguf`, #565), trained from scratch on openly licensed Japanese text ([SOURCES.md](SOURCES.md)) and loaded by `engines/sebtype-lm/ja_lm.{h,cpp}` on llama.cpp with zero extra runtime dependencies.
+SebType's `SebType-Next` Japanese language model (`engines/sebtype-lm/japanese.sblm`, #565, #790), trained from scratch on openly licensed Japanese text ([SOURCES.md](SOURCES.md)) and loaded by `engines/sebtype-lm/ja_lm.{h,cpp}` on `sebtype-rt` with zero external runtime dependencies.
 
 ## Architecture & training format
 
-- **Model:** 8-layer Llama (`hidden_size=384`, `intermediate_size=1024`, `num_attention_heads=6`, `num_key_value_heads=6`, tied embeddings, `context=256`, `vocab_size=5,500`, 16.3M parameters) exported to `Q8_0` GGUF (17.42 MB).
+- **Model (`SebType-Next` 0.5.0):** 16-layer GQA transformer (`d=512`, `ffn=1536`, `n_heads=8`, `n_kv=2`, `head_dim=64`, QK-Norm, RoPE `theta=10000`, RMSNorm `eps=1e-5`, Canon causal depthwise `Conv1d(k=4)`, `1M×32` multi-order N-gram hash memory, tied embeddings, `context=512`, `vocab_size=5,500`, 84.71M total / 51.10M active params) trained with Muon + Adaptive WSD + final-15% `Q4_0`/`Q8_0` QAT + `avg3`, exported to `.sblm` (49.50 MB).
 - **Tokenizer (`tokenizer.py`):** SentencePiece `char` model (`character_coverage=0.9998`, `byte_fallback=True`, `normalization_rule_name="identity"`, `add_dummy_prefix=False`) with guaranteed single-token coverage for all Hiragana (`ぁ-ゖ`), Katakana (`ァ-ヶ`), `ー`, `々`, ASCII `a-z`, `'`, `-`, and the 4 special tokens `<T>`, `<S>`, `<E>`, `<B>`.
 - **Canonical hiragana `<T>` examples (`pack.py`):**
   - Inline format: `context <T>にほんごをべんきょうする<S>日本語を勉強する<E>`.
@@ -14,13 +14,11 @@ SebType's tiny Llama-architecture Japanese language model (`engines/sebtype-lm/j
 - **Word boundaries (`<B>`):** Never appears in input text; trained via binary cross-entropy on SudachiPy `SplitMode.B` morpheme ends for `nextWords()` and candidate end scoring.
 - **Train-split lexicon counts (`corpus.py --counts`):** Published only after `overlap.py --audit-sources` passes; emits reading/surface unigrams (`U\treading\tsurface\tcount`) and surface bigrams (`B\tw1\tw2\tcount`) matching `data/japanese/build.py`'s `load_corpus_counts()` for Stage 3's `ja.dict` frequency blending.
 
-## Results (`ja-r1`)
+## Results (`SebType-Next` 0.5.0 on `ja-r1` corpus)
 
-- **Full 8B run (`ja-r1`, 15,258 steps on 1× H100 NVL, 80 min over 6 rebalanced shards `train.0..5` = 5.96B unique packed tokens):** `dev_loss 2.4320`, `span_loss 0.2257`, `boundary_loss 0.1105` (re-evaluated on clean `dev.0` with all held-out `test` paragraphs excluded; 0/0 train & dev leaks across all 9 sources).
-- **Exported model (`engines/sebtype-lm/japanese.gguf`):** 17,420,992 bytes (17.42 MB `Q8_0`), SHA-256 `16d92420b91f910c4ea715a694102679d8fb068f850a3e57cad25eea01dc2a9b`, 16.3M parameters, 5,500 vocab pieces (CC BY-SA 4.0; see `NOTICE` and `SOURCES.md`).
-- **GGUF parity (`parity.py` vs PyTorch fp32):**
-  - `score()`: 72 scores across 27 probes (including multi-line >64-char final line and `<0xXX>` byte-fallback chars `🍣`/`𠀋`), **0.0309 nats** median diff (max 0.3555), **0/27** top-1 mismatches (margin > 0.1 nats).
-  - `plain()`: 9 scores across 4 probes (including multi-line >64-char final line), **0.0880 nats** median diff (max 0.5044).
+- **Training (6.68B tokens, 12,750 steps, `avg3` of 11,625 / 12,187 / 12,750):** `Q4_0_target` `ctx=512` `dev_loss 2.2130` (`PPL 9.14`, `-0.2131 nats` vs 0.4.4 `ja-r1` `2.4261`), `span_loss 0.1661` (`-26.2%` vs `0.2252`).
+- **Exported model (`engines/sebtype-lm/japanese.sblm`):** 49,499,648 bytes (47.21 MiB), SHA-256 `9c1100adde108176642dd619178e19ffb13981fa0d941793096da4a2523e5fc2`, 84.71M total / 51.10M active parameters, 5,500 vocab pieces (CC BY-SA 4.0; see `NOTICE` and `SOURCES.md`).
+- **`.sblm` parity (`tools/sebtype-lm/parity_test.py` & `sblm-parity`):** exact SentencePiece tokenizer parity, `0.00e+00` tree/batch vs sequential diff, and `< 0.02 nats` median diff vs PyTorch `Q4_0` + `Q8_0`.
 - **Qualitative probes (`ja_lm_test --score` / `--probe`):**
   - Greetings & hiragana-stay: `ありがとうございます` (-0.06) vs `有難うございます` (-4.43); `おはようございます` (-0.02) vs `お早うございます` (-4.54); `よろしくお願いします` (-3.44) vs `宜しくお願いします` (-6.42); `こと` (-0.58) vs `事` (-0.95); `ください` (-0.13) vs `下さい` (-2.14).
   - Homophones: `音楽を|きく` → `聴く` (-0.40) vs `聞く` (-1.47); `薬が|きく` → `効く` (-0.05) vs `利く` (-5.25); `話を|きく` → `聞く` (-0.11) vs `聴く` (-2.71); `朝|はやい` → `早い` (-0.05) vs `速い` (-4.24); `走るのが|はやい` → `速い` (-0.28) vs `早い` (-1.54); `川に|はし` → `橋` (-0.13) vs `端` (-8.12); `ご飯を|はし` → `箸` (-1.40) vs `橋` (-9.09); `道の|はし` → `橋` (-0.06) vs `端` (-3.87) *(miss — road/bridge association)*.
@@ -41,12 +39,12 @@ tools/japanese-lm/prepare.sh ~/scratch/SebType/ja-lm
 ~/scratch/SebType/cache/japanese-lm-venv/bin/python tools/japanese-lm/test_train.py
 
 # 4. Train on lab GPU (via tmux track.sh gpu)
-~/scratch/SebType/cache/japanese-lm-venv/bin/python tools/japanese-lm/train.py \
-    ~/scratch/SebType/ja-lm tools/japanese-lm/config.json
+~/scratch/SebType/cache/japanese-lm-venv/bin/python tools/sebtype-lm/train_sblm.py \
+    ja --data-dir ~/scratch/SebType/ja-lm/data --work-dir ~/scratch/SebType/ja-lm/ckpt/ja
 
-# 5. Export Q8_0 GGUF & verify loader + PyTorch parity (score() + plain())
-tools/japanese-lm/export.sh ~/scratch/SebType/ja-lm/ckpt/ja-r1 engines/sebtype-lm/japanese.gguf
-ja_lm_test engines/sebtype-lm/japanese.gguf
+# 5. Export .sblm & verify loader + PyTorch parity
+tools/japanese-lm/export.sh ~/scratch/SebType/ja-lm/ckpt/ja/avg3.pt ~/scratch/SebType/ja-lm/data/tokenizer.model engines/sebtype-lm/japanese.sblm
+ja_lm_test engines/sebtype-lm/japanese.sblm
 ~/scratch/SebType/cache/japanese-lm-venv/bin/python tools/japanese-lm/parity.py \
-    ~/scratch/SebType/ja-lm/ckpt/ja-r1 engines/sebtype-lm/japanese.gguf /path/to/ja_lm_test
+    ~/scratch/SebType/ja-lm/ckpt/ja/avg3.pt engines/sebtype-lm/japanese.sblm /path/to/ja_lm_test
 ```

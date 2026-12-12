@@ -53,8 +53,8 @@ rpm_standalone() {
     [[ $(head -c 4 "$own/usr/share/sebtype/zh.dict") == SBZH ]] &&
     [[ $(head -c 4 "$own/usr/share/sebtype/wb86.dict") == SBWB ]] &&
     [[ $(head -c 4 "$own/usr/share/sebtype/ja.dict") == SBJA ]] &&
-    [[ $(head -c 4 "$own/usr/share/sebtype/chinese.gguf") == GGUF ]] &&
-    [[ $(head -c 4 "$own/usr/share/sebtype/japanese.gguf") == GGUF ]] &&
+    [[ $(head -c 4 "$own/usr/share/sebtype/chinese.sblm") == SBLM ]] &&
+    [[ $(head -c 4 "$own/usr/share/sebtype/japanese.sblm") == SBLM ]] &&
     [[ ! -e "$own/usr/lib64/fcitx5" && ! -e "$own/usr/share/fcitx5" && ! -e "$own/usr/lib64/sebtype/libsebtype-mozc.so" ]]
 }
 check rpm-has-standalone-files rpm_standalone

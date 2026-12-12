@@ -6,8 +6,8 @@ says what it sets up.
 
 - `sebtype-server.exe` (`src/server.cpp`): one per user and session, started at logon (or by the text
   service at the first key). It hosts the core — SebType's own zero-GPL 中文 Pinyin (`zh.dict` +
-  `chinese.gguf`, #564), optional Wubi 86 (`wb86.dict` with Pinyin fallback and `zh_lm`, #738), and
-  日本語 Kana-Kanji (`ja.dict` + `japanese.gguf`, #565) engines — and every app reaches it over a named
+  `chinese.sblm`, #564, #790), optional Wubi 86 (`wb86.dict` with Pinyin fallback and `zh_lm`, #738), and
+  日本語 Kana-Kanji (`ja.dict` + `japanese.sblm`, #565, #790) engines — and every app reaches it over a named
   pipe, `\\.\pipe\SebType.<session>.<user>` (`src/pipe.h`, `src/protocol.h`). One process means one writer
   for learned words (`%APPDATA%\SebType\chinese`, migrated once from legacy `%APPDATA%\Rime`; and
   `%APPDATA%\SebType\japanese`, migrated once from legacy `%USERPROFILE%\AppData\LocalLow\Mozc` or `%LOCALAPPDATA%\Mozc`); the

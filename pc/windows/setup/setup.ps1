@@ -277,13 +277,13 @@ if ('zh' -in $want) {
   }
 }
 
-# Japanese: SebType's own zero-GPL KanaKanjiEngine (ja.dict + japanese.gguf, #565), installed beside
+# Japanese: SebType's own zero-GPL KanaKanjiEngine (ja.dict + japanese.sblm, #565), installed beside
 # sebtype-server.exe with no Mozc DLL or keymap patch. Existing legacy Mozc user data
 # (%USERPROFILE%\AppData\LocalLow\Mozc or %LOCALAPPDATA%\Mozc) is migrated once into
 # %APPDATA%\SebType\japanese via /deploy.
 if ('ja' -in $want) {
   if (-not (Test-Path $Server)) { throw "SebType's text service isn't installed next to setup.ps1" }
-  foreach ($asset in 'ja.dict', 'japanese.gguf') {
+  foreach ($asset in 'ja.dict', 'japanese.sblm') {
     if (-not (Test-Path (Join-Path $PSScriptRoot $asset))) { throw "$asset isn't installed next to setup.ps1" }
   }
   New-Item -ItemType Directory -Force $JaUser | Out-Null

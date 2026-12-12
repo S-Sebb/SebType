@@ -6,7 +6,7 @@
 # the Chinese and Japanese dictionaries/models, and setup's user part, so a PC updates without a checkout.
 # SebType's version, the phone's and Windows' too (VERSION, #420).
 SEBTYPE_VERSION=$(<"$(dirname "${BASH_SOURCE[0]}")/../VERSION")
-SEBTYPE_RPM_RELEASE=9.fc44
+SEBTYPE_RPM_RELEASE=10.fc44
 SEBTYPE_RPM=sebtype-$SEBTYPE_VERSION-$SEBTYPE_RPM_RELEASE.x86_64.rpm
 SEBTYPE_LINUX_SETUP=SebType-setup-$SEBTYPE_VERSION-linux-x86_64.sh
 # CACHE: the folder of SebType's build caches and pinned tools, which every worktree on the machine shares:
@@ -31,19 +31,19 @@ else
   CACHE=$HOME/scratch/SebType/cache
 fi
 SEBTYPE_CACHE=$CACHE/sebtype
-# What build.sh packs: SEBTYPE_SOURCES as sebtype.tar.gz, and llama.cpp at fetch-llama.sh's pin as
-# llama.tar.gz. The Configurator takes the sync client and the phone's pig and font; 中文 uses SebType's
-# own zero-GPL Pinyin (#564) and Wubi 86 (#738) dictionaries (zh.dict, wb86.dict) with chinese.gguf (#495);
-# 日本語 uses SebType's own zero-GPL KanaKanjiEngine (#565) dictionary (ja.dict) with japanese.gguf.
+# What build.sh packs: SEBTYPE_SOURCES as sebtype.tar.gz. The Configurator takes the sync client and the
+# phone's pig and font; 中文 uses SebType's own zero-GPL Pinyin (#564) and Wubi 86 (#738) dictionaries
+# (zh.dict, wb86.dict) with chinese.sblm (#495, #790); 日本語 uses SebType's own zero-GPL
+# KanaKanjiEngine (#565) dictionary (ja.dict) with japanese.sblm, both run by sebtype-rt (engines/sebtype-lm/rt).
 SEBTYPE_SOURCES=(VERSION core linux pc/icons pc/linux/setup-ime.sh pc/configurator
   sync-server/sebtype_sync.py android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
   android/app/src/main/res/font/sebtype_nunito_extrabold.ttf
   windows/data/sebtype-logo.png
   data/chinese/zh.dict data/chinese/LICENSE data/wubi/wb86.dict data/wubi/LICENSE
   data/japanese/ja.dict data/japanese/LICENSE data/japanese/SOURCE.txt
-  engines/sebtype-lm/CMakeLists.txt engines/sebtype-lm/fetch-llama.sh engines/sebtype-lm/sebtype_lm.cpp
-  engines/sebtype-lm/sebtype_lm.h engines/sebtype-lm/zh_lm.cpp engines/sebtype-lm/zh_lm.h engines/sebtype-lm/chinese.gguf
-  engines/sebtype-lm/ja_lm.cpp engines/sebtype-lm/ja_lm.h engines/sebtype-lm/japanese.gguf)
+  engines/sebtype-lm/CMakeLists.txt engines/sebtype-lm/rt engines/sebtype-lm/sebtype_lm.cpp
+  engines/sebtype-lm/sebtype_lm.h engines/sebtype-lm/zh_lm.cpp engines/sebtype-lm/zh_lm.h engines/sebtype-lm/chinese.sblm
+  engines/sebtype-lm/ja_lm.cpp engines/sebtype-lm/ja_lm.h engines/sebtype-lm/japanese.sblm)
 # The files in SEBTYPE_SOURCES' folders that no build reads, left out of the packed sources and so of the keys:
 # a change to a test doesn't rebuild the RPM (#578).
 SEBTYPE_NOT_BUILT=(pc/configurator/test.sh pc/configurator/test-update.py pc/configurator/candidate-window.py
@@ -121,15 +121,6 @@ sebtype_builder_hash() {
     printf '%s\n' "$BUILD_IMAGE" "rpm-build dnf5-command(builddep) v1"
     grep -E '^BuildRequires:' "$root/linux/sebtype.spec"
   } | sha256sum | head -c 12
-}
-sebtype_llama_hash() {
-  local root
-  root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-  {
-    printf '%s\n' "llama-v1" "$(sebtype_builder_hash)"
-    _sebtype_spec_recipe "$root" llama
-    (cd "$root" && sha256sum engines/sebtype-lm/fetch-llama.sh)
-  } | sha256sum | head -c 16
 }
 sebtype_configurator_hash() {
   local root

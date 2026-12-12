@@ -85,8 +85,8 @@ struct JapaneseRankDump {
 // reranking over top candidates, beam generation (prefix/typo/OOV), and post-commit next words follow from its
 // worker thread.
 struct JapaneseModelPaths {
-  std::string model;                        // engines/sebtype-lm/japanese.gguf, loaded on the worker at start
-  int threads = 1;                          // llama.cpp worker threads
+  std::string model;                        // engines/sebtype-lm/japanese.sblm (or APK path when modelLength > 0)
+  int threads = 1;                          // sebtype-rt worker threads
   std::chrono::milliseconds rankDelay{0};   // tests: artificial delay per ranking, as on a slow phone
   bool synchronous = false;                 // true for jabench harness (deterministic blocking per change)
   bool requireModel = false;                // true for benchmarks: available() waits for load and fails if model fails
@@ -107,6 +107,7 @@ struct JapaneseModelPaths {
   // Optional dump hook for dev tuning (unused in production).
   std::function<bool()> dumpActive;
   std::function<void(const JapaneseRankDump &)> onDump;
+  int64_t modelOffset = 0, modelLength = 0;  // Android direct APK mmap slice (length 0: whole file)
 };
 // READY runs on the worker when the model's list/conversion for what is typed (or the next words) has come:
 // the frontend posts it to its own thread and reads candidates()/preedit()/page() there.
@@ -120,9 +121,11 @@ struct EnglishPaths {
   // The main dictionary (data/en-dict/en_US.dict), a region of a file (length 0: all of it).
   std::string dictionary;
   int64_t dictionaryOffset = 0, dictionaryLength = 0;
-  std::string model;    // SebType's model (engines/sebtype-lm/english.gguf); loaded on the first letter typed
+  std::string model;    // SebType's model (engines/sebtype-lm/english.sblm, or APK path when modelLength > 0)
   std::string userDir;  // learned words: userDir/en_history.tsv (migrates legacy ver4 history once)
   std::chrono::milliseconds rankDelay{0};  // tests: each ranking takes this much longer, as on a slow phone
+  int64_t modelOffset = 0, modelLength = 0;  // Android direct APK mmap slice (length 0: whole file)
+  int threads = 0;  // 0: default (2 when hardware_concurrency > 1, matching Chinese & Japanese)
 };
 // READY runs on the engine's worker thread when the model has ranked the word being typed or found next words
 // for the text so far: the frontend posts it to its own thread and reads candidates() there.
@@ -180,7 +183,7 @@ struct ChineseRankDump {
 // SebType's Chinese model around 中文's engine (#264): RIME's candidates show at once; the model's order over
 // Rime's first ones, its own candidates and, with nothing typed, the next words follow from its worker thread.
 struct ChineseModelPaths {
-  std::string model;   // engines/sebtype-lm/chinese.gguf, loaded on the worker as the engine starts
+  std::string model;   // engines/sebtype-lm/chinese.sblm (or APK path when modelLength > 0)
   int threads = 1;     // the model's
   std::chrono::milliseconds rankDelay{0};  // tests: each list takes this much longer, as on a slow phone
   // The Chinese harness (android/test/chinese-lm): each change returns once the model's list for it has
@@ -195,7 +198,7 @@ struct ChineseModelPaths {
   // this engine committed and the characters it let through, and any other key it lets through with nothing
   // composing (Backspace, an arrow, Ctrl+A) or a focus change ends it, as the app's text is no longer known.
   bool fieldText = true;
-  // The model's threads spin between decodes (llama.cpp's polling) instead of sleeping: Linux and Windows turn it off (#666, #676).
+  // The model's threads spin briefly between decodes instead of sleeping immediately: Linux and Windows turn it off (#666, #676).
   bool polling = true;
   // Number of base-engine candidates scored by zh_lm (0: default 4).
   int scoreCount = 0;
@@ -207,6 +210,7 @@ struct ChineseModelPaths {
   std::function<bool()> dumpActive;
   std::function<void(const ChineseRankDump &)> onDump;
   int dumpScoreCount = 0;  // 0: only score what rank() scores; >0: also score base candidates up to this count
+  int64_t modelOffset = 0, modelLength = 0;  // Android direct APK mmap slice (length 0: whole file)
 };
 // READY runs on the worker when the model's list for what is typed (or the next words) has come: the
 // frontend posts it to its own thread and reads candidates() there, as for English.

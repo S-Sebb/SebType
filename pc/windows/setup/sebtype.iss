@@ -3,8 +3,8 @@
 ; .github/workflows/windows-setup.yml:
 ;   ISCC /DIn=<folder of the workflow's artifacts> [/DBuild=<n>] pc/windows/setup/sebtype.iss
 ; It installs SebType's text service and server (windows/, #190) with SebType's own zero-GPL Chinese
-; Pinyin/Wubi 86 engines (zh.dict, wb86.dict, chinese.gguf, #564, #738) and Japanese Kana-Kanji engine
-; (ja.dict, japanese.gguf, #565). The steps themselves are setup.ps1's: -Machine (elevated) removes the
+; Pinyin/Wubi 86 engines (zh.dict, wb86.dict, chinese.sblm, #564, #738) and Japanese Kana-Kanji engine
+; (ja.dict, japanese.sblm, #565). The steps themselves are setup.ps1's: -Machine (elevated) removes the
 ; Weasel and Mozc that SebType installed before #190, -User (as the person who runs Setup) sets up their
 ; account. Why each step exists: ../README.md.
 
@@ -22,7 +22,7 @@
 #define Repo SourcePath + "\..\..\.."
 
 #define Service In + "\sebtype-service"
-#if !FileExists(Service + "\sebtype-server.exe") || !FileExists(Service + "\x86\sebtype.dll") || !FileExists(Service + "\zh.dict") || !FileExists(Service + "\wb86.dict") || !FileExists(Service + "\ja.dict") || !FileExists(Service + "\chinese.gguf") || !FileExists(Service + "\japanese.gguf")
+#if !FileExists(Service + "\sebtype-server.exe") || !FileExists(Service + "\x86\sebtype.dll") || !FileExists(Service + "\zh.dict") || !FileExists(Service + "\wb86.dict") || !FileExists(Service + "\ja.dict") || !FileExists(Service + "\chinese.sblm") || !FileExists(Service + "\japanese.sblm")
   #error SebType's text service, dictionaries or models (windows/build.ps1) are missing from /DIn
 #endif
 
@@ -168,9 +168,9 @@ Source: "start-setup.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Service}\sebtype-server.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Service}\sebtype.dll"; DestDir: "{app}"; Flags: ignoreversion regserver
 Source: "{#Service}\x86\sebtype.dll"; DestDir: "{app}\x86"; Flags: ignoreversion regserver 32bit
-; 中文's and 日本語's models (#495, #565) and zero-GPL binary dictionaries (#564, #565, #738).
-Source: "{#Service}\chinese.gguf"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Service}\japanese.gguf"; DestDir: "{app}"; Flags: ignoreversion
+; 中文's and 日本語's models (#495, #565, #790) and zero-GPL binary dictionaries (#564, #565, #738).
+Source: "{#Service}\chinese.sblm"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Service}\japanese.sblm"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Service}\zh.dict"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Service}\wb86.dict"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Service}\ja.dict"; DestDir: "{app}"; Flags: ignoreversion
@@ -235,6 +235,9 @@ Type: files; Name: "{app}\mozc-keymap.tsv"
 Type: files; Name: "{app}\mozc_server.exe*"
 Type: files; Name: "{app}\msvcp140*.dll*"
 Type: files; Name: "{app}\vcruntime140*.dll*"
+; legacy pre-0.5.0 .gguf models replaced by sebtype-rt .sblm (#790)
+Type: files; Name: "{app}\*.gguf"
+Type: files; Name: "{app}\*.gguf.*.old"
 
 [UninstallDelete]
 ; the update's checked copies of Setup (#422, start-setup.ps1)
@@ -246,6 +249,8 @@ Type: files; Name: "{app}\sebtype-server.exe.*.old"
 Type: files; Name: "{app}\zh.dict.*.old"
 Type: files; Name: "{app}\wb86.dict.*.old"
 Type: files; Name: "{app}\ja.dict.*.old"
+Type: files; Name: "{app}\chinese.sblm.*.old"
+Type: files; Name: "{app}\japanese.sblm.*.old"
 Type: files; Name: "{app}\rime.dll.*.old"
 Type: files; Name: "{app}\sebtype-mozc.dll.*.old"
 Type: files; Name: "{app}\mozc_server.exe.*.old"
@@ -519,6 +524,8 @@ begin
   MoveAside(ExpandConstant('{app}\zh.dict'));
   MoveAside(ExpandConstant('{app}\wb86.dict'));
   MoveAside(ExpandConstant('{app}\ja.dict'));
+  MoveAside(ExpandConstant('{app}\chinese.sblm'));
+  MoveAside(ExpandConstant('{app}\japanese.sblm'));
   MoveAside(ExpandConstant('{app}\rime.dll'));
   MoveAside(ExpandConstant('{app}\sebtype-mozc.dll'));
   // Mozc's own server and its C++ runtime, from SebType before #233 ([InstallDelete] deletes them)

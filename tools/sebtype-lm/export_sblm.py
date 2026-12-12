@@ -21,6 +21,7 @@ Apache-2.0, SebType.
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import struct
 import sys
@@ -385,6 +386,8 @@ def export_model_to_sblm(
         "n_tensors": len(tensors),
         "flags": flags,
         "vocab_size": cfg.vocab_size,
+        "rms_norm_eps": float(cfg.rms_norm_eps),
+        "rope_theta": float(cfg.rope_theta),
         "is_bpe": tok_meta["is_bpe"],
         "add_dummy_prefix": tok_meta["add_dummy_prefix"],
     }
@@ -445,6 +448,11 @@ def main() -> None:
     )
     ap.add_argument("--out", required=True, help="Output .sblm path")
     ap.add_argument(
+        "--config",
+        default="",
+        help="Optional config.json (defaults to sibling config.json next to --ckpt if present)",
+    )
+    ap.add_argument(
         "--ngram-quant",
         choices=("q4_0", "q8_0"),
         default="q4_0",
@@ -456,6 +464,15 @@ def main() -> None:
     args = ap.parse_args()
 
     model, cfg = load_checkpoint(args.ckpt, map_location="cpu")
+    cfg_json_path = (
+        Path(args.config) if args.config else Path(args.ckpt).with_name("config.json")
+    )
+    if cfg_json_path.is_file():
+        cfg_json = json.loads(cfg_json_path.read_text(encoding="utf-8"))
+        if "rms_norm_eps" in cfg_json:
+            cfg.rms_norm_eps = float(cfg_json["rms_norm_eps"])
+        if "rope_theta" in cfg_json:
+            cfg.rope_theta = float(cfg_json["rope_theta"])
     info = export_model_to_sblm(
         model.state_dict(),
         cfg,
@@ -468,6 +485,7 @@ def main() -> None:
     print(
         f"Exported {info['path']} ({info['bytes'] / 1e6:.2f} MB, "
         f"{info['n_tensors']} tensors, vocab={info['vocab_size']}, "
+        f"rms_norm_eps={info['rms_norm_eps']:g}, rope_theta={info['rope_theta']:g}, "
         f"bpe={info['is_bpe']}, dummy_prefix={info['add_dummy_prefix']})"
     )
 

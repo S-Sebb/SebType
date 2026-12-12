@@ -37,19 +37,9 @@ if(SEBTYPE_JAPANESE)
   target_link_libraries(sebtype-japanese PUBLIC sebtype-logic)
 endif()
 
-# SebType's models on llama.cpp (engines/sebtype-lm): the parent adds llama.cpp first, or LLAMA_DIR names its
-# source (engines/sebtype-lm/fetch-llama.sh).
+# SebType's models on sebtype-rt (engines/sebtype-lm/rt): zero external dependencies.
 set(ENGINES ${CMAKE_CURRENT_SOURCE_DIR}/../engines)
 if(SEBTYPE_ENGLISH OR SEBTYPE_CHINESE_MODEL OR SEBTYPE_JAPANESE_MODEL)
-  if(NOT TARGET llama)
-    foreach(off LLAMA_BUILD_TESTS LLAMA_BUILD_TOOLS LLAMA_BUILD_EXAMPLES LLAMA_BUILD_SERVER LLAMA_CURL
-                BUILD_SHARED_LIBS GGML_OPENMP GGML_BACKEND_DL)
-      set(${off} OFF CACHE BOOL "" FORCE)
-    endforeach()
-    add_subdirectory(${LLAMA_DIR} llama EXCLUDE_FROM_ALL)
-    # llama.cpp is C++17: in C++20 its u8"" literals are char8_t, which MSVC won't take as char (#495).
-    set_target_properties(llama PROPERTIES CXX_STANDARD 17)
-  endif()
   if(NOT TARGET sebtype_lm)
     add_subdirectory(${ENGINES}/sebtype-lm sebtype-lm)
   endif()
@@ -86,14 +76,14 @@ if(SEBTYPE_TESTS)
     target_link_libraries(core-test sebtype-english sebtype_lm)
     target_compile_definitions(core-test PRIVATE SEBTYPE_ENGLISH
       EN_DICT="${CMAKE_CURRENT_SOURCE_DIR}/../data/en-dict/en_US.dict"
-      EN_MODEL="${ENGINES}/sebtype-lm/english.gguf" EN_USER_DIR="${CMAKE_CURRENT_BINARY_DIR}/english-user"
+      EN_MODEL="${ENGINES}/sebtype-lm/english.sblm" EN_USER_DIR="${CMAKE_CURRENT_BINARY_DIR}/english-user"
       EN_LEGACY_HISTORY="${CMAKE_CURRENT_SOURCE_DIR}/test/data/UserHistoryDictionary.en_US.dict")
   endif()
   if(SEBTYPE_CHINESE_MODEL)
     # The model around a stand-in engine (and real PinyinEngine when SEBTYPE_PINYIN is ON): the committed model.
     target_link_libraries(core-test sebtype-chinese)
     target_compile_definitions(core-test PRIVATE SEBTYPE_CHINESE_MODEL
-      ZH_MODEL="${ENGINES}/sebtype-lm/chinese.gguf")
+      ZH_MODEL="${ENGINES}/sebtype-lm/chinese.sblm")
     if(SEBTYPE_PINYIN)
       target_link_libraries(core-test sebtype-pinyin)
       target_compile_definitions(core-test PRIVATE SEBTYPE_PINYIN
@@ -129,17 +119,17 @@ if(SEBTYPE_TESTS)
     target_include_directories(japanese-model-test PRIVATE src)
     target_link_libraries(japanese-model-test sebtype-japanese-model sebtype-japanese GTest::gtest_main)
     target_compile_definitions(japanese-model-test PRIVATE
-      JA_MODEL="${ENGINES}/sebtype-lm/japanese.gguf"
+      JA_MODEL="${ENGINES}/sebtype-lm/japanese.sblm"
       JA_DICT="${CMAKE_CURRENT_SOURCE_DIR}/../data/japanese/ja.dict")
     add_test(NAME japanese-model-test COMMAND japanese-model-test)
   endif()
   if(EXISTS "${ENGINES}/sebtype-lm/rt/CMakeLists.txt")
-    if(NOT TARGET sebtype_rt)
-      set(SBLM_BUILD_TESTS ON CACHE BOOL "" FORCE)
-      add_subdirectory(${ENGINES}/sebtype-lm/rt sebtype-rt)
-    elseif(NOT TARGET sblm-rt-test)
+    if(NOT TARGET sebtype_lm)
+      add_subdirectory(${ENGINES}/sebtype-lm sebtype-lm)
+    endif()
+    if(NOT TARGET sblm-rt-test)
       add_executable(sblm-rt-test ${ENGINES}/sebtype-lm/rt/sblm_rt_test.cpp)
-      target_link_libraries(sblm-rt-test PRIVATE sblm_zh_lm sblm_ja_lm sblm_en_lm)
+      target_link_libraries(sblm-rt-test PRIVATE sebtype_zh_lm sebtype_ja_lm sebtype_lm)
       if(MSVC)
         target_compile_options(sblm-rt-test PRIVATE /W4)
       else()

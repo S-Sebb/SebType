@@ -3,7 +3,7 @@
 // score()'s example in the cache.
 // Apache-2.0, SebType.
 //
-//   zh_lm_test MODEL.gguf
+//   zh_lm_test MODEL.sblm
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -14,7 +14,7 @@
 #include "zh_lm.h"
 
 int main(int argc, char **argv) {
-    if (argc != 2) return fprintf(stderr, "usage: zh_lm_test MODEL.gguf\n"), 2;
+    if (argc != 2) return fprintf(stderr, "usage: zh_lm_test MODEL.sblm\n"), 2;
     zh_lm::Model model(argv[1]);
     // Six texts of 40 characters, each starting with another one: 240 tree nodes (the most it takes), over the
     // 256 tokens of a batch with the example's.

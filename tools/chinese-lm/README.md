@@ -4,13 +4,16 @@ Born of the experiment of #259: can a small Chinese transformer, trained from sc
 ([SOURCES.md](SOURCES.md)), beat today's 中文 (Rime: rime-ice, 白霜's dictionary and octagram grammar) at the
 first candidate, typo fixes and next words, at about the English model's size and speed? The harness is
 `android/test/chinese-lm/`, and [docs/experiments/2026-11-16-chinese-lm.md](../../docs/experiments/2026-11-16-chinese-lm.md)
-has its results. The keyboard's 中文 ships the model as `engines/sebtype-lm/chinese.gguf`; only the model, not
+has its results. The keyboard's 中文 ships the model as `engines/sebtype-lm/chinese.sblm`; only the model, not
 these scripts or their data, goes into the apps.
 
 ## The model
 
-- A Llama-style transformer like the English one (`tools/english-lm`), so llama.cpp runs it unchanged:
-  `config.json` has its size and training settings.
+- `SebType-Next` Option 1A architecture (`16L / d=512 / ffn=1536 / H=8 / KV=2`, QK-Norm, Canon Conv1d(k=4),
+  `1M×32` multi-order N-gram hash memory, `context=512`, `rms_norm_eps=1e-5`, `vocab=6,587`), exported via
+  `tools/sebtype-lm/export_sblm.py` to `.sblm` (`Q4_0_4x8` body + `Q4_0` N-gram + `Q8_0` tied embeddings,
+  50,107,328 bytes, sha256 `90307ad81a1383aab3bcd51d8f84f0345ef6b2b775b67bb7e84838e435da6194`) and run by
+  `sebtype-rt` (`engines/sebtype-lm/rt/`).
 - A character vocabulary: SentencePiece `char` over the corpus's ~6,100 commonest characters, the letters a–z,
   and byte fallback for the rest (`tokenizer.py`). The context needs no word segmentation.
 - **Pinyin examples in the text.** In front of a span of jieba words (once per ~30 characters, within a
@@ -45,15 +48,15 @@ tunes those settings on dev sets (`make_sets.py --dev`), never on the test sets.
 On yanglab16, with the corpus, checkpoints and logs in `~/scratch/SebType/<issue>/`:
 
 ```sh
-tools/chinese-lm/fetch.sh RUN_DIR                       # venv, llama.cpp's gguf, the sources (~14 GB kept; the
+tools/chinese-lm/fetch.sh RUN_DIR                       # venv and corpus sources (~14 GB kept; the
                                                         # meetings' archives stream by, ~100 GB, once)
 tools/chinese-lm/prepare.sh RUN_DIR                     # readings, dev sets, corpus (overlap.py checks it),
                                                         # tokenizer, packed tokens; a step reruns when its inputs change
 python android/test/chinese-lm/make_sets.py RUN_DIR/data/src RUN_DIR/data/readings.tsv android/test/chinese-lm/sets \
     --exclude-corpus RUN_DIR/data/corpus                # only when rebuilding the committed test sets against an existing corpus
-python tools/chinese-lm/train.py RUN_DIR tools/chinese-lm/config.json   # one GPU; a checkpoint every save_every steps
-tools/chinese-lm/select.sh RUN_DIR NAME                 # the best checkpoint on the dev sets, and its export's parity
-cp RUN_DIR/select/NAME/BEST.gguf engines/sebtype-lm/chinese.gguf
+python tools/sebtype-lm/train_sblm.py zh --data-dir RUN_DIR/data --work-dir RUN_DIR/ckpt/zh   # one GPU (Muon+WSD+QAT+avg3)
+tools/chinese-lm/select.sh RUN_DIR zh                   # the best .pt checkpoint on the dev sets, and its export's parity
+cp RUN_DIR/select/zh/BEST.sblm engines/sebtype-lm/chinese.sblm
 android/test/chinese-lm/run.sh                          # from nobara-pc: the harness, and the bar against the
                                                         # default branch's model run beside it
 ```

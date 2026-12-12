@@ -20,9 +20,6 @@ Okio	Apache-2.0	https://github.com/square/okio	licenses/Apache-2.0.txt
 Nunito	OFL-1.1	https://github.com/googlefonts/nunito	licenses/Nunito-OFL.txt
 Pixelify Sans	OFL-1.1	https://github.com/eifetx/Pixelify-Sans	licenses/PixelifySans-OFL.txt
 AOSP LatinIME (English word list)	Apache-2.0	https://android.googlesource.com/platform/packages/inputmethods/LatinIME	licenses/Apache-2.0.txt,licenses/SebType-NOTICE.txt
-llama.cpp and ggml	MIT	https://github.com/ggml-org/llama.cpp	licenses/Llama.cpp-LICENSE.txt
-llamafile's sgemm (in ggml)	MIT	https://github.com/Mozilla-Ocho/llamafile	licenses/Llamafile-sgemm-LICENSE.txt
-YaRN (in ggml)	MIT	https://github.com/jquesnelle/yarn	licenses/YaRN-LICENSE.txt
 SebType's English model	CC-BY-SA-4.0	https://github.com/S-Sebb/SebType/tree/main/tools/english-lm	licenses/SebType-NOTICE.txt
 SebType's Chinese model	CC-BY-SA-4.0	https://github.com/S-Sebb/SebType/tree/main/tools/chinese-lm	licenses/SebType-NOTICE.txt
 SebType's Japanese model	CC-BY-SA-4.0	https://github.com/S-Sebb/SebType/tree/main/tools/japanese-lm	licenses/SebType-NOTICE.txt

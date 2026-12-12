@@ -9,7 +9,7 @@ or no server at all ("offline"). One command, elevated, with Windows PowerShell 
 
 Its folder holds this script, sebtype_sync.py (sync-server/), test-sync.py, python\ (Python's embeddable
 package, python.ps1), fix\ (setup.ps1, sebtype-configurator.exe, and sebtype-server.exe with zh.dict,
-wb86.dict, ja.dict, and japanese.gguf, #384, #565) and optionally main\ (the same from main: shows the words lost before the
+wb86.dict, ja.dict, and japanese.sblm, #384, #565) and optionally main\ (the same from main: shows the words lost before the
 fix, as INFO). Results: one line per check in
 out\unsynced-results.txt, logs next to it; exit 0 only if all pass. The user and its tasks are removed at
 the end; Windows keeps its profile loaded until a restart, so a cleanup line names the profile to delete
@@ -96,9 +96,9 @@ $syncServer = $null  # not $server: that is -Server, a string
 # Every variant's Configurator runs the sync client with the Python next to it, as installed.
 $variants = @('main', 'fix' | Where-Object { Test-Path "$root\$_\setup.ps1" })
 foreach ($v in $variants) { if (-not (Test-Path "$root\$v\python")) { Copy-Item "$root\python" "$root\$v\python" -Recurse } }
-# -Languages ja wants ja.dict and japanese.gguf next to setup.ps1; made-up ones do, as nothing loads them.
+# -Languages ja wants ja.dict and japanese.sblm next to setup.ps1; made-up ones do, as nothing loads them.
 Set-Content "$root\fix\ja.dict" ''
-Set-Content "$root\fix\japanese.gguf" ''
+Set-Content "$root\fix\japanese.sblm" ''
 
 function As-User([string]$variant, [string]$scenario, [string]$url = '') {
   $log = "$out\unsynced-$variant-$scenario.log"
@@ -171,7 +171,7 @@ try {
   }
   $left = Remove-Profiles
   if ($left) { Result 'cleanup' INFO "restart Windows, then delete the profiles still loaded: $($left -join ', ')" }
-  Remove-Item "$out\sync-server", "$root\fix\ja.dict", "$root\fix\japanese.gguf" -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item "$out\sync-server", "$root\fix\ja.dict", "$root\fix\japanese.sblm" -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item "$root\main\python", "$root\fix\python" -Recurse -Force -ErrorAction SilentlyContinue
 }
 exit [int](Select-String -Path $results -Pattern '^FAIL' -Quiet)

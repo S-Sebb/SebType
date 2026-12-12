@@ -1,6 +1,6 @@
 // SebType on Windows: the one server per user and session. It hosts the core (SebType's own 中文
-// Pinyin/Wubi 86 engines with chinese.gguf, and SebType's own 日本語 KanaKanjiEngine with ja.dict
-// and japanese.gguf) for the text service in every app, which reach it over a named pipe: one process,
+// Pinyin/Wubi 86 engines with chinese.sblm, and SebType's own 日本語 KanaKanjiEngine with ja.dict
+// and japanese.sblm on sebtype-rt) for the text service in every app, which reach it over a named pipe: one process,
 // so learned words have one writer. Each app window has its own language (#665), which its text service
 // sends with each request. Apache-2.0, SebType.
 //
@@ -164,16 +164,16 @@ Settings readSettings() {
   return out;
 }
 
-// SebType's Chinese and Japanese models (#495, #565), beside the server. ggml is built for AVX2
-// (windows/CMakeLists.txt): an older CPU types with the dictionary engine alone rather than crash the server.
+// SebType's Chinese and Japanese models (#495, #565, #790), beside the server. sebtype-rt dispatches
+// AVX2 or scalar kernels at runtime, so the models run on any x64 CPU.
 std::string chineseModel() {
-  const auto model = exeDir() / L"chinese.gguf";
-  return IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE) && std::filesystem::exists(model) ? u8(model) : "";
+  const auto model = exeDir() / L"chinese.sblm";
+  return std::filesystem::exists(model) ? u8(model) : "";
 }
 
 std::string japaneseModel() {
-  const auto model = exeDir() / L"japanese.gguf";
-  return IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE) && std::filesystem::exists(model) ? u8(model) : "";
+  const auto model = exeDir() / L"japanese.sblm";
+  return std::filesystem::exists(model) ? u8(model) : "";
 }
 
 // One-time seamless migration of legacy Windows Mozc learned history, user_dictionary.db, and
@@ -216,7 +216,7 @@ bool ensureRimeMigrated() {
 }
 
 // Async-loaded zh_lm::Model wrapper for Wubi 86 ambiguous-code tie-breaking (#738).
-// Loads chinese.gguf on a detached background thread via shared_ptr + cancel atomic so Wubi starts
+// Loads chinese.sblm on a detached background thread via shared_ptr + cancel atomic so Wubi starts
 // immediately and destroying WubiEngine on scheme swap never blocks the server lock waiting on model load.
 struct WubiLm {
   struct State {
@@ -295,13 +295,13 @@ std::unique_ptr<Engine> makeEngine(Lang lang) {
           return lm->score(ctx, texts);
         };
       }
-      note(model.empty() ? "中文: Wubi 86 alone (no chinese.gguf, or a CPU without AVX2)"
+      note(model.empty() ? "中文: Wubi 86 alone (no chinese.sblm)"
                          : "中文: Wubi 86 with Pinyin fallback and zh_lm");
       return makeWubi(std::move(wp));
     }
 
     auto pinyin = makePinyin({zhDict, 0, 0, zhDir, false});
-    note(model.empty() ? "中文: Pinyin alone (no chinese.gguf, or a CPU without AVX2)" : "中文: with its model");
+    note(model.empty() ? "中文: Pinyin alone (no chinese.sblm)" : "中文: with its model");
     if (model.empty()) return pinyin;
     // 简/繁 tables and character readings come from PinyinEngine's built-in zh.dict tables
     // (readings left empty: zero external files required).
@@ -312,7 +312,7 @@ std::unique_ptr<Engine> makeEngine(Lang lang) {
     paths.fieldText = false;  // the context is what was typed since the last key the app took itself
     return withChineseModel(std::move(pinyin), paths, nullptr);
   }
-  // SebType's own zero-GPL Japanese KanaKanjiEngine (ja.dict + japanese.gguf, #565).
+  // SebType's own zero-GPL Japanese KanaKanjiEngine (ja.dict + japanese.sblm, #565).
   if (lang == Lang::Japanese) {
     const std::string jaDir = u8(japaneseUserDir());
     const std::string jaDict = u8(exeDir() / L"ja.dict");
@@ -325,7 +325,7 @@ std::unique_ptr<Engine> makeEngine(Lang lang) {
     jp.legacyMozcDir = legacyMozc;
     jp.touch = false;
     auto ja = makeJapanese(jp);
-    note(model.empty() ? "日本語: KanaKanjiEngine alone (no japanese.gguf, or a CPU without AVX2)"
+    note(model.empty() ? "日本語: KanaKanjiEngine alone (no japanese.sblm)"
                        : "日本語: with its model");
     if (model.empty()) return ja;
     JapaneseModelPaths mp;
@@ -827,7 +827,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         CloseHandle(single);
         return r.forgetError.empty() ? 0 : failed(6, r.forgetError.c_str());
       }
-      // Standalone /deploy, /sync, /forget:zh: run lightweight store operations without loading GGUF models.
+      // Standalone /deploy, /sync, /forget:zh: run lightweight store operations without loading LM models.
       if (!ensureRimeMigrated()) {
         ReleaseMutex(single);
         CloseHandle(single);

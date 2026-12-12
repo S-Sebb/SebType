@@ -20,24 +20,22 @@ SebType: which licence covers which part (README.md, "Licences", has the details
   - wb86.dict (built by data/wubi/build.py): fcitx/libime table-20240108.tar.zst (wbx.txt, Copyright
     2002-2005 Yuking and 2014-2026 Weng Xuetian / CSSlayer, LGPL-2.1-or-later), jieba dict.txt (MIT),
     and OpenCC 1.1.9 dictionaries (Apache-2.0); compiled binary distributed under LGPL-3.0-or-later.
-  - engines/sebtype-lm/english.gguf: SebType's English model, CC BY-SA 4.0 (credits below).
-  - engines/sebtype-lm/chinese.gguf: SebType's Chinese model, CC BY-SA 4.0 (credits below).
-  - engines/sebtype-lm/japanese.gguf: SebType's Japanese model, CC BY-SA 4.0 (credits below).
+  - engines/sebtype-lm/english.sblm: SebType-Next English model, CC BY-SA 4.0 (credits below).
+  - engines/sebtype-lm/chinese.sblm: SebType-Next Chinese model, CC BY-SA 4.0 (credits below).
+  - engines/sebtype-lm/japanese.sblm: SebType-Next Japanese model, CC BY-SA 4.0 (credits below).
   - android/app/src/main/res/font/sebtype_nunito_extrabold.ttf and sebtype_pixelify_semibold.ttf, the fonts in
     art/fonts/, and the glyph outlines in pc/icons/ (Noto Sans CJK and Nunito): the SIL Open Font License 1.1.
   - android/gradlew, android/gradlew.bat and android/gradle/wrapper/: Gradle's wrapper, Apache-2.0.
-- Projects SebType builds or bundles keep their own licences: llama.cpp
-  (with llamafile's sgemm and YaRN in ggml) MIT. The Windows candidate
-  window takes its layout numbers and aqua colours from Weasel (GPL-3.0) as settings, not its code
-  (windows/README.md).
+- The Windows candidate window takes its layout numbers and aqua colours from Weasel (GPL-3.0) as settings,
+  not its code (windows/README.md).
 
 Until #262 (2026-11) the Android app was a modified FUTO Keyboard. The app SebType ships now contains none
 of FUTO Keyboard's code or data, only the keyboard service's class name (org.futo.inputmethod.latin.LatinIME,
 SebType's own class), kept so an update from that app keeps SebType chosen. Git history keeps the earlier app
 under its licence, the FUTO Source First License 1.1.
 
-The Windows setup installs this notice with the licences of the libraries and dictionaries it ships (zh.dict,
-wb86.dict, ja.dict, llama.cpp and the rest) in licenses\ in SebType's folder.
+The Windows setup installs this notice with the licences of the dictionaries and tools it ships (zh.dict,
+wb86.dict, ja.dict, Python and the Configurator's crates) in licenses\ in SebType's folder.
 
 The credits for SebType's dictionaries and language models follow.
 
@@ -68,8 +66,9 @@ Its added words were checked against SCOWL's en_US-large word list (https://word
   any purpose.  It is provided "as is" without express or implied warranty.
 
 
-SebType's English model (engines/sebtype-lm/english.gguf, trained by tools/english-lm, release r5e) is licensed
-under the Creative Commons Attribution-ShareAlike 4.0 licence (https://creativecommons.org/licenses/by-sa/4.0/).
+SebType's English model (engines/sebtype-lm/english.sblm, SebType-Next 0.5.0, trained on the tools/english-lm
+r5e corpus) is licensed under the Creative Commons Attribution-ShareAlike 4.0 licence
+(https://creativecommons.org/licenses/by-sa/4.0/).
 It was trained on, and is adapted from, these openly licensed texts (tools/english-lm/SOURCES.md has the
 revisions):
 
@@ -85,8 +84,9 @@ revisions):
 - Topical-Chat, by Amazon: CDLA-Sharing 1.0.
 - Tatoeba (English sentences, export of 2026-11-14), by Tatoeba's contributors: CC BY 2.0 FR.
 
-SebType's Chinese model (engines/sebtype-lm/chinese.gguf, trained by tools/chinese-lm, release r13) is licensed
-under the Creative Commons Attribution-ShareAlike 4.0 licence (https://creativecommons.org/licenses/by-sa/4.0/).
+SebType's Chinese model (engines/sebtype-lm/chinese.sblm, SebType-Next 0.5.0, trained on the tools/chinese-lm
+r13b corpus) is licensed under the Creative Commons Attribution-ShareAlike 4.0 licence
+(https://creativecommons.org/licenses/by-sa/4.0/).
 It was trained on, and is adapted from, these openly licensed texts (tools/chinese-lm/SOURCES.md has the
 revisions):
 
@@ -104,8 +104,8 @@ revisions):
 - Synthetic colloquial Chinese generated with Qwen4-35B-A3B-FP8 (Qwen, Apache-2.0), seeded in part
   with the THUOCL idiom list (copyright 2018 THUNLP, MIT).
 
-SebType's Japanese model (engines/sebtype-lm/japanese.gguf, trained by tools/japanese-lm, release ja-r1) is
-licensed under the Creative Commons Attribution-ShareAlike 4.0 licence
+SebType's Japanese model (engines/sebtype-lm/japanese.sblm, SebType-Next 0.5.0, trained on the tools/japanese-lm
+ja-r1 corpus) is licensed under the Creative Commons Attribution-ShareAlike 4.0 licence
 (https://creativecommons.org/licenses/by-sa/4.0/). It was trained on, and is adapted from, these openly
 licensed texts (tools/japanese-lm/SOURCES.md has the revisions and checksums):
 

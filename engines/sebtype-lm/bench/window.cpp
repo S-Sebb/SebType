@@ -15,7 +15,6 @@
 #include <string>
 #include <vector>
 
-#include "llama.h"
 #include "sebtype_lm.h"
 
 namespace {
@@ -84,18 +83,9 @@ int time(sebtype_lm::Model &model) {
     return 0;
 }
 
-int quality(sebtype_lm::Model &model, const std::string &modelPath, const std::string &paragraphs) {
-    llama_model *vocabModel = [&] {
-        auto p = llama_model_default_params();
-        p.vocab_only = true;
-        return llama_model_load_from_file(modelPath.c_str(), p);
-    }();
-    const llama_vocab *vocab = llama_model_get_vocab(vocabModel);
-    auto tokens = [&](const std::string &text) {
-        std::vector<llama_token> out(text.size() + 2);
-        out.resize(std::max(0, llama_tokenize(vocab, text.data(), text.size(), out.data(), out.size(), true, false)));
-        return out;
-    };
+int quality(sebtype_lm::Model &model, const std::string &paragraphs) {
+    const auto &tok = model.rawModel().tokenizer();
+    auto tokens = [&](const std::string &text) { return tok.encode(text, true); };
     std::vector<std::string> lines;
     std::ifstream in(paragraphs);
     for (std::string line; std::getline(in, line);)
@@ -106,7 +96,7 @@ int quality(sebtype_lm::Model &model, const std::string &modelPath, const std::s
         int n = 0, top1 = 0, top3 = 0, every = 0;
         double decoded = 0, jobs = 0, longest = 0;
         for (const std::string &line : lines) {
-            std::vector<llama_token> cached;
+            std::vector<int> cached;
             std::string last;
             for (size_t i = 1; i < line.size(); i++) {
                 if (line[i - 1] != ' ' || line[i] == ' ') continue;
@@ -134,7 +124,6 @@ int quality(sebtype_lm::Model &model, const std::string &modelPath, const std::s
                "window at most %.0f tokens\n",
                r.max, r.step, 100.0 * top1 / n, 100.0 * (top1 + top3) / n, n, decoded / jobs, longest);
     }
-    llama_model_free(vocabModel);
     return 0;
 }
 
@@ -145,6 +134,6 @@ int main(int argc, char **argv) {
     sebtype_lm::Model model(argv[1], 1);
     const std::string mode = argv[2];
     if (mode == "time") return time(model);
-    if (mode == "quality" && argc == 4) return quality(model, argv[1], argv[3]);
+    if (mode == "quality" && argc == 4) return quality(model, argv[3]);
     return fprintf(stderr, "usage: %s MODEL time | MODEL quality PARAGRAPHS\n", argv[0]), 2;
 }

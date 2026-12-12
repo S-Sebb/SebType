@@ -36,7 +36,7 @@ namespace {
 struct Options {
     std::string engine = "ja-dict";  // ja-dict | ja-core
     std::string dict;             // path to ja.dict when engine=ja-dict or ja-core
-    std::string model;            // path to japanese.gguf when engine=ja-core
+    std::string model;            // path to japanese.sblm when engine=ja-core
     std::string mode = "pc";
     int convert = -1;  // -1 = auto (1 for pc, 0 for touch)
     int top = 10;

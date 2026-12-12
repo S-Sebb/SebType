@@ -15,8 +15,6 @@ here=$(realpath "$(dirname "$0")")
 [[ -x $venv/bin/python ]] || uv venv -q --python 3.12 "$venv"
 uv pip install -q --python "$venv/bin/python" --index-strategy unsafe-best-match \
   --extra-index-url https://download.pytorch.org/whl/cu128 -r "$here/requirements.txt"
-llama=$("$here/../../engines/sebtype-lm/fetch-llama.sh")
-uv pip install -q --python "$venv/bin/python" "$llama/gguf-py"
 
 hf_fetch=$here/../hf-fetch.sh
 hf() { "$hf_fetch" "$venv/bin/python" "$@"; }

@@ -1,15 +1,15 @@
-// SebType's English model (tools/english-lm) on llama.cpp: next words, and how likely each of the decoder's
-// candidates is the word meant by the letters typed so far.
+// SebType's English model (tools/english-lm) on sebtype-rt (.sblm): next words, and how likely each of the
+// decoder's candidates is the word meant by the letters typed so far. Apache-2.0, SebType.
 #pragma once
 
+#include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
-struct llama_context;
-struct llama_model;
-struct llama_vocab;
+#include "sblm_model.h"
 
 namespace sebtype_lm {
 
@@ -29,9 +29,11 @@ struct PieceScores {
 
 class Model {
 public:
-    // Loads the GGUF model at PATH; the model runs on THREADS threads.
-    explicit Model(const std::string &path, int threads = 1);
-    ~Model();
+    // Loads the .sblm model at PATH (optionally a [OFFSET, OFFSET+LENGTH) byte slice for zero-copy APK mmap);
+    // the model runs on THREADS threads.
+    explicit Model(const std::string &path, int threads = 1, bool polling = false,
+                   int64_t offset = 0, int64_t length = 0);
+    ~Model() = default;
     Model(const Model &) = delete;
     Model &operator=(const Model &) = delete;
 
@@ -61,22 +63,22 @@ public:
     // starting where the last call's window started while that leaves 150 to 300 characters (#359).
     std::string window(const std::string &context) const;
 
+    const sblm::Model &rawModel() const { return mModel; }
+    const sblm::Session &session() const { return *mSession; }
+
 private:
     std::vector<int> tokenize(const std::string &text, bool bos) const;
     std::vector<int> contextTokens(const std::string &context);
-    // Brings sequence 0 to PREFIX, decoding only what the cache doesn't hold; returns the logits after it.
-    const float *advance(const std::vector<int> &prefix);
-    // Decodes each of FOLLOWERS on a sequence of its own, after sequence 0's tokens before its place in FROM
-    // (empty: all of them), with logits only at the tokens READ marks, and returns their indices for
-    // branchLogits(). The branches are gone at the next call.
+    std::vector<float> advance(const std::vector<int> &prefix);
     std::vector<std::vector<int>> branch(const std::vector<std::vector<int>> &followers,
                                          const std::vector<size_t> &from,
-                                         const std::vector<std::vector<bool>> &read);
-    // The logits after the token at index AT of branch()'s last call.
-    const float *branchLogits(int at);
-    // What is read from a row of logits, in one pass over the vocabulary, which costs 0.5 ms on a phone's
-    // little cores (#406): its normaliser, log P(the word before ends here), and the likeliest piece continuing
-    // that word (-1 if none).
+                                         const std::vector<std::vector<bool>> &read,
+                                         std::vector<int32_t> *outNodeCells = nullptr);
+    const float *branchLogits(int at) const;
+    void dropBranches();
+
+    // What is read from a row of logits, in one pass over the vocabulary: its normaliser,
+    // log P(the word before ends here), and the likeliest piece continuing that word (-1 if none).
     struct Row {
         float top;
         float log;
@@ -85,29 +87,28 @@ private:
     };
     Row row(const float *logits) const;
     static float logSoftmax(const float *logits, int token, const Row &r);
-    // Drops the sequences branch() left.
-    void dropBranches();
 
-    llama_model *mModel = nullptr;
-    llama_context *mCtx = nullptr;
-    const llama_vocab *mVocab = nullptr;
+    sblm::Model mModel;
+    std::unique_ptr<sblm::Session> mSession;
     int mVocabSize = 0;
     int mTypo = -1, mSep = -1;          // <T> and <S>: a correction example's start and its word's start
     std::vector<int> mLetter;            // the piece of each letter a-z and the apostrophe, as typed
     std::vector<bool> mEndsWord;         // pieces that can't continue a word: a new word, punctuation, </s>
     std::vector<bool> mWordStart;        // pieces that start a word with a letter: next-word candidates
     std::vector<std::string> mText;      // each piece's text, "▁" as a space
-    std::vector<int> mCached;            // the tokens sequence 0 holds
+
+    std::vector<int> mCached;            // the tokens cached on the main trunk
+    std::vector<int32_t> mCachedCells;   // corresponding KV cells for mCached
+    std::vector<int32_t> mBranchCells;   // temporary KV cells allocated by branch()
+    std::vector<float> mBranchLogits;
+    std::vector<int> mBranchLogitSlot;   // node index -> logit row index (-1 if not read)
     std::string mWindow;                 // the last window read
-    int mBranches = 0;                   // sequences 1..mBranches that branch() left
-    // The logits branch() read when its tokens took more than one batch, by index (empty: they are llama's).
-    std::map<int, std::vector<float>> mSplitLogits;
 };
 
 // The keyboard's strip and autocorrection from the decoder's candidates and the model's scores.
 struct Candidate {
     std::string word;
-    float decoderScore;  // the decoder's normalised score for the typed letters
+    float decoderScore;    // the decoder's normalised score for the typed letters
     bool learned = false;  // the typed letters start it, and only the user's learned or personal words have it
 };
 struct Ranked {

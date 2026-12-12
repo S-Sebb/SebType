@@ -103,7 +103,7 @@
     <string name="settings_about_subtitle">バージョン、ヒント、ヘルプ、ライセンス</string>
     <string name="settings_tips">ヒント</string>
     <string name="settings_tips_subtitle">見落としやすいジェスチャー</string>
-    <string name="settings_credits_subtitle">llama.cpp、wordfreq、SCOWL ほか</string>
+    <string name="settings_credits_subtitle">jieba、wordfreq、SCOWL ほか</string>
     <string name="settings_fuzzy">あいまいピンイン</string>
     <string name="settings_half_width_space">半角スペースを使用</string>
     <string name="settings_half_width_space_subtitle">常に半角スペースを使用します</string>

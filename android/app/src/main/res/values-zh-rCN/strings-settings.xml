@@ -102,7 +102,7 @@
     <string name="settings_about_subtitle">版本、提示、帮助、许可</string>
     <string name="settings_tips">提示</string>
     <string name="settings_tips_subtitle">容易错过的手势</string>
-    <string name="settings_credits_subtitle">llama.cpp、wordfreq、SCOWL 等</string>
+    <string name="settings_credits_subtitle">jieba、wordfreq、SCOWL 等</string>
     <string name="settings_fuzzy">模糊拼音</string>
     <string name="settings_half_width_space">使用半角空格</string>
     <string name="settings_half_width_space_subtitle">总是使用半角空格</string>

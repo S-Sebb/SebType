@@ -1,16 +1,15 @@
 # SebType's standalone Linux input method (#190, #789): /usr/bin/sebtype-im over SebType's core (core/, linux/),
 # hosting SebType's own zero-GPL 中文 Pinyin (#564), optional Wubi 86 (#738), and 日本語 KanaKanjiEngine (#565)
 # (data/chinese/zh.dict, data/wubi/wb86.dict, data/japanese/ja.dict), with SebType's Chinese and Japanese
-# models (core/src/chinese.cpp, core/src/japanese_model.cpp on llama.cpp, chinese.gguf, japanese.gguf).
+# models (core/src/chinese.cpp, core/src/japanese_model.cpp on sebtype-rt, chinese.sblm, japanese.sblm).
 # With it, what setup's user part installs into each account (#421), in %%{_libexecdir}/sebtype: setup itself
 # (sebtype-setup) and the Configurator (pc/configurator), so a PC with this package needs no checkout or build tools.
-# llama.cpp is linked statically into sebtype-im: the package needs no soname a Fedora release can drop,
-# only ABI-stable core OS libraries (glibc, GCC, systemd, wayland-client, xkbcommon, xcb, cairo, pango,
-# libpng, fontconfig), so Fedora system upgrades go through cleanly.
+# sebtype-rt is linked statically into sebtype-im with zero external ML deps: the package needs no soname a
+# Fedora release can drop, only ABI-stable core OS libraries (glibc, GCC, systemd, wayland-client, xkbcommon,
+# xcb, cairo, pango, libpng, fontconfig), so Fedora system upgrades go through cleanly.
 # build.sh sets the version, release, and cache_root (which keeps the crates and cached components).
 
 # Per-component cache hashes passed by build.sh (#727); defaults keep rpmspec queries working standalone.
-%{!?llama_hash:%global llama_hash dev}
 %{!?configurator_hash:%global configurator_hash dev}
 %{!?configurator_license_hash:%global configurator_license_hash dev}
 %{!?timings_log:%global timings_log /work/sebtype-timings.log}
@@ -19,20 +18,18 @@ Name:           sebtype
 Version:        %{sebtype_version}
 Release:        %{sebtype_release}
 Summary:        SebType: standalone English, 中文 and 日本語 input method
-# SebType's code (including sebtype-im, tray, Wayland IM, XIM, IBus portal, and candidate renderer) Apache-2.0;
-# zh.dict CC-BY-SA-4.0 (data/chinese/LICENSE); wb86.dict LGPL-3.0-or-later (data/wubi/LICENSE);
+# SebType's code (including sebtype-im, sebtype-rt, tray, Wayland IM, XIM, IBus portal, and candidate renderer)
+# Apache-2.0; zh.dict CC-BY-SA-4.0 (data/chinese/LICENSE); wb86.dict LGPL-3.0-or-later (data/wubi/LICENSE);
 # ja.dict CC-BY-SA-4.0 with Apache-2.0, BSD-3-Clause, mecab-ipadic, Public Domain, Unicode-3.0 upstream notices
-# (data/japanese/LICENSE); llama.cpp MIT, the Chinese and Japanese models CC-BY-SA-4.0;
+# (data/japanese/LICENSE); the Chinese and Japanese models CC-BY-SA-4.0;
 # the Configurator's crates their own. Zero GPL-only or LGPL-2.1 code.
 License:        MIT and LGPL-3.0-or-later and BSD-3-Clause and Unicode-3.0 and Public Domain and mecab-ipadic and Apache-2.0 and CC-BY-SA-4.0
 URL:            https://github.com/S-Sebb/SebType
 
 # versions.sh's SEBTYPE_SOURCES, packed by build.sh
 Source0:        sebtype.tar.gz
-# llama.cpp at engines/sebtype-lm/fetch-llama.sh's pin, packed by build.sh
-Source1:        llama.tar.gz
 # versions.sh's CARGO_ABOUT
-Source2:        cargo-about.tar.gz
+Source1:        cargo-about.tar.gz
 
 BuildRequires:  gcc-c++
 BuildRequires:  gcc
@@ -76,15 +73,10 @@ cp data/chinese/LICENSE zh-dict-LICENSE
 cp data/wubi/LICENSE wb86-dict-LICENSE
 cp data/japanese/LICENSE ja-dict-LICENSE
 cp data/japanese/SOURCE.txt ja-dict-SOURCE.txt
-# Unpack third-party sources only for components whose cache entry in cache_root/components isn't ready.
-llama_cache=%{cache_root}/components/llama/%{llama_hash}
-if [[ ! ( -f $llama_cache/.ready && -s $llama_cache/lib/libllama.a && -s $llama_cache/lib/libggml.a \
-      && -s $llama_cache/lib/libggml-cpu.a && -s $llama_cache/lib/libggml-base.a && -s $llama_cache/LICENSE ) ]]; then
-  tar -xf %{SOURCE1}
-fi
+# Unpack third-party tools only for components whose cache entry in cache_root/components isn't ready.
 cfg_lic_cache=%{cache_root}/components/configurator-license/%{configurator_license_hash}
 if [[ ! ( -f $cfg_lic_cache/.ready && -s $cfg_lic_cache/configurator-crates-LICENSE ) ]]; then
-  mkdir cargo-about && tar -C cargo-about --no-same-owner --strip-components=1 -xf %{SOURCE2}
+  mkdir cargo-about && tar -C cargo-about --no-same-owner --strip-components=1 -xf %{SOURCE1}
 fi
 echo "phase prep: $((SECONDS - t_prep)) s" | tee -a "%{timings_log}"
 
@@ -101,41 +93,11 @@ publish_component() {
   fi
 }
 
-# 1. llama.cpp static libs (AVX2/FMA/F16C, GGML_NATIVE=OFF) for SebType's Chinese and Japanese models (#495, #565).
-# --- recipe: llama ---
-t=$SECONDS
-llama_cache=%{cache_root}/components/llama/%{llama_hash}
-if [[ -f $llama_cache/.ready && -s $llama_cache/lib/libllama.a && -s $llama_cache/lib/libggml.a \
-      && -s $llama_cache/lib/libggml-cpu.a && -s $llama_cache/lib/libggml-base.a && -s $llama_cache/LICENSE ]]; then
-  touch -c "$llama_cache/.ready"
-  cp "$llama_cache/LICENSE" llama.cpp-LICENSE
-  record_phase llama $((SECONDS - t)) cached
-else
-  cmake -S llama -B llama-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_CXX_STANDARD=17 \
-    -DCMAKE_ARCHIVE_OUTPUT_DIRECTORY="$PWD/llama-build/lib" \
-    -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_BACKEND_DL=OFF \
-    -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
-    -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_COMMON=OFF -DLLAMA_CURL=OFF >/dev/null
-  ninja -C llama-build -j %{_smp_build_ncpus} llama
-  mkdir -p "$(dirname "$llama_cache")"
-  tmp=$(mktemp -d "$(dirname "$llama_cache")/.tmp.%{llama_hash}.XXXXXX")
-  mkdir -p "$tmp/lib" "$tmp/include"
-  cp llama-build/lib/libllama.a llama-build/lib/libggml.a llama-build/lib/libggml-cpu.a llama-build/lib/libggml-base.a "$tmp/lib/"
-  cp llama/include/*.h llama/ggml/include/*.h "$tmp/include/"
-  cp llama/LICENSE "$tmp/LICENSE"
-  publish_component "$tmp" "$llama_cache"
-  cp "$llama_cache/LICENSE" llama.cpp-LICENSE
-  record_phase llama $((SECONDS - t)) built
-fi
-# --- end: llama ---
-
-# 2. SebType core + standalone sebtype-im daemon + unit tests (Pinyin + Wubi 86 + Japanese + Chinese/Japanese models).
+# 1. SebType core + sebtype-rt + standalone sebtype-im daemon + unit tests (Pinyin + Wubi 86 + Japanese + models).
 t=$SECONDS
 cmake -S linux -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=%{_prefix} \
   -DCMAKE_INSTALL_LIBDIR=%{_lib} \
-  -DSEBTYPE_PINYIN=ON -DSEBTYPE_WUBI=ON -DSEBTYPE_JAPANESE=ON -DSEBTYPE_JAPANESE_MODEL=ON \
-  -DSEBTYPE_LLAMA_DIR="$llama_cache"
+  -DSEBTYPE_PINYIN=ON -DSEBTYPE_WUBI=ON -DSEBTYPE_JAPANESE=ON -DSEBTYPE_JAPANESE_MODEL=ON
 ninja -C build -j %{_smp_build_ncpus}
 record_phase sebtype $((SECONDS - t)) built
 
@@ -214,15 +176,14 @@ ln -s ../libexec/sebtype/setup-ime.sh %{buildroot}%{_bindir}/sebtype-setup
 echo "phase install: $((SECONDS - t)) s" | tee -a "%{timings_log}"
 
 %files
-%license llama.cpp-LICENSE
 %license zh-dict-LICENSE wb86-dict-LICENSE ja-dict-LICENSE ja-dict-SOURCE.txt configurator-crates-LICENSE
 %{_bindir}/sebtype-im
 %{_bindir}/sebtype-setup
 %{_datadir}/applications/dev.sebb.SebType.desktop
 %{_datadir}/sebtype/picnic-pig.png
 %{_datadir}/sebtype/tray
-%{_datadir}/sebtype/chinese.gguf
-%{_datadir}/sebtype/japanese.gguf
+%{_datadir}/sebtype/chinese.sblm
+%{_datadir}/sebtype/japanese.sblm
 %{_datadir}/sebtype/zh.dict
 %{_datadir}/sebtype/wb86.dict
 %{_datadir}/sebtype/ja.dict

@@ -1,24 +1,23 @@
-// SebType's Japanese model (tools/japanese-lm) on llama.cpp (#565): scores Japanese conversion
-// candidates given context + canonical hiragana (plus optional trailing ASCII romaji), generates
-// beam candidates, computes plain-text scores, and predicts next words. Not thread-safe: one
-// thread at a time. Apache-2.0, SebType.
+// SebType's Japanese model (tools/japanese-lm) on sebtype-rt (.sblm, #565, #790): scores Japanese conversion
+// candidates given context + canonical hiragana (plus optional trailing ASCII romaji), generates beam
+// candidates, computes plain-text scores, and predicts next words. Not thread-safe: one thread at a time.
+// Apache-2.0, SebType.
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
-struct ggml_threadpool;
-struct llama_context;
-struct llama_model;
-struct llama_vocab;
+#include "sblm_model.h"
 
 namespace ja_lm {
 
 // Maximum typed input tokens read by the model (canonical hiragana + optional trailing ASCII
-// romaji): with context, candidate, and <E>, stays within the 256-token training window.
+// romaji): with context, candidate, and <E>, stays within the context window.
 // Avoid MAX_INPUT (collides with glibc <limits.h> macro on Linux/GCC 15).
 constexpr size_t kMaxInput = 64;
 
@@ -38,9 +37,11 @@ struct Text {
 
 class Model {
 public:
-    // POLLING: worker threads spin for the next decode (llama.cpp's default) instead of sleeping.
-    explicit Model(const std::string &path, int threads = 1, bool polling = true);
-    ~Model();
+    // POLLING: worker threads briefly spin for the next decode instead of sleeping immediately.
+    // OFFSET/LENGTH: optional byte slice inside a container file (e.g., zero-copy Android APK mmap).
+    explicit Model(const std::string &path, int threads = 1, bool polling = true,
+                   int64_t offset = 0, int64_t length = 0);
+    ~Model() = default;
     Model(const Model &) = delete;
     Model &operator=(const Model &) = delete;
 
@@ -74,6 +75,9 @@ public:
     // and mild rank prior) blended with valid standalone single-character Japanese particles.
     std::vector<Text> nextWordsFast(const std::string &context, const std::vector<std::string> &candidates, size_t n);
 
+    const sblm::Model &rawModel() const { return mModel; }
+    const sblm::Session &session() const { return *mSession; }
+
     Profile profile;
     // Queried between generate() steps: returning true aborts early with empty output.
     std::function<bool()> stale;
@@ -83,29 +87,27 @@ private:
     std::vector<int> contextTokens(const std::string &context) const;
     std::vector<int> typedTokens(const std::string &typed) const;
     std::vector<int> examplePrefix(const std::string &context, const std::string &typed) const;
-    const float *advance(const std::vector<int> &prefix);
+    std::vector<float> advance(const std::vector<int> &prefix);
     void clearBranches();
-    void release();
+    void resetState();
     void decodeExample(const std::vector<int> &prefix, const std::vector<std::vector<int>> &followers);
     std::vector<float> pathScores(const std::vector<std::vector<int>> &paths);
     float logNorm(const float *logits) const;
     float logEnd(const float *logits) const;
 
-    llama_model *mModel = nullptr;
-    llama_context *mCtx = nullptr;
-    ggml_threadpool *mPool = nullptr;
-    void (*mFreePool)(ggml_threadpool *) = nullptr;
-    const llama_vocab *mVocab = nullptr;
+    sblm::Model mModel;
+    std::unique_ptr<sblm::Session> mSession;
     int mVocabSize = 0;
     int mT = -1, mS = -1, mE = -1, mB = -1, mBos = -1;
-    std::vector<int> mJa;  // single-char Japanese pieces (Kanji, Hiragana, Katakana, ー, 々)
-    std::vector<int> mStandaloneJa;  // valid standalone 1-char particles for single-pass nextWordsFast()
-    std::vector<std::string> mText;
-    std::map<std::string, int> mPiece;
+    std::vector<int> mJa;
+    std::vector<int> mStandaloneJa;
+
     std::vector<int> mCached;
-    int mBranches = 0;
+    std::vector<int32_t> mCachedCells;
+    std::vector<int32_t> mBranchCells;
+
     struct Node {
-        int seq;
+        int32_t cell;
         float norm;
         std::vector<float> logits;
     };

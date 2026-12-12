@@ -4,7 +4,7 @@
 
 Writes RUN_DIR/data/tokenizer.model. Pieces never cross a space (a word starts with "▁"), so the decoder's
 candidates map to whole pieces. Byte fallback covers any character the corpus didn't have. Normalisation is
-off: corpus.py folds the text, and llama.cpp's tokenizer, which runs it on the phone, doesn't normalise.
+off: corpus.py folds the text, and sebtype-rt's tokenizer, which runs it on the phone, doesn't normalise.
 <T> and <S> are control pieces for correction examples: "<T>typed letters<S>intended word" (pack.py).
 """
 

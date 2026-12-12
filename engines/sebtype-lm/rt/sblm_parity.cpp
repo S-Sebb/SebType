@@ -28,10 +28,10 @@
 #include <string>
 #include <vector>
 
-#include "sblm_en_lm.h"
-#include "sblm_ja_lm.h"
+#include "ja_lm.h"
 #include "sblm_model.h"
-#include "sblm_zh_lm.h"
+#include "sebtype_lm.h"
+#include "zh_lm.h"
 
 namespace {
 
@@ -206,7 +206,7 @@ int modeTokenize(const std::string &modelPath, bool addBos) {
 }
 
 int modeZhScore(const std::string &modelPath, int threads) {
-    sblm_zh_lm::Model model(modelPath, threads, false);
+    zh_lm::Model model(modelPath, threads, false);
     std::string line;
     while (std::getline(std::cin, line)) {
         if (line.empty()) continue;
@@ -224,7 +224,7 @@ int modeZhScore(const std::string &modelPath, int threads) {
 }
 
 int modeZhPlain(const std::string &modelPath, int threads) {
-    sblm_zh_lm::Model model(modelPath, threads, false);
+    zh_lm::Model model(modelPath, threads, false);
     std::string line;
     while (std::getline(std::cin, line)) {
         if (line.empty()) continue;
@@ -240,7 +240,7 @@ int modeZhPlain(const std::string &modelPath, int threads) {
 }
 
 int modeZhGen(const std::string &modelPath, int width, int maxChars, int threads) {
-    sblm_zh_lm::Model model(modelPath, threads, false);
+    zh_lm::Model model(modelPath, threads, false);
     std::string line;
     while (std::getline(std::cin, line)) {
         if (line.empty()) continue;
@@ -256,7 +256,7 @@ int modeZhGen(const std::string &modelPath, int width, int maxChars, int threads
 }
 
 int modeZhNext(const std::string &modelPath, size_t n, int threads) {
-    sblm_zh_lm::Model model(modelPath, threads, false);
+    zh_lm::Model model(modelPath, threads, false);
     std::string line;
     while (std::getline(std::cin, line)) {
         const auto out = model.nextWords(line, n);

@@ -1339,7 +1339,10 @@ class English : public Engine {
         l.unlock();
         try {
           TraceSection section("SebType load");
-          auto model = std::make_unique<sebtype_lm::Model>(paths_.model, 1);
+          const int threads = paths_.threads > 0 ? paths_.threads
+                                                 : (std::thread::hardware_concurrency() > 1 ? 2 : 1);
+          auto model = std::make_unique<sebtype_lm::Model>(paths_.model, threads, false,
+                                                           paths_.modelOffset, paths_.modelLength);
           std::lock_guard g(modelMutex_);
           model_ = std::move(model);
           model_ready_ = true;

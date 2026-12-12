@@ -9,19 +9,14 @@ cache=$HOME/scratch/SebType/cache
 venv=$cache/english-lm-venv
 export HF_HOME=$cache/hf UV_CACHE_DIR=$cache/uv
 
-# Python packages, pinned to the versions r4's recipe was checked with: PyTorch and Hugging Face Transformers
-# (training), sentencepiece (the tokenizer), pyarrow (the parquet sources), mwparserfromhell (Wikinews's
-# wikitext), and below, gguf from llama.cpp (the export).
+# Python packages: PyTorch, sentencepiece (the tokenizer), pyarrow (the parquet sources), and
+# mwparserfromhell (Wikinews's wikitext).
 if [[ ! -x $venv/bin/python ]]; then
   uv venv -q --python 3.12 "$venv"
 fi
 uv pip install -q --python "$venv/bin/python" --index-strategy unsafe-best-match \
   --extra-index-url https://download.pytorch.org/whl/cu128 \
   -r "$(dirname "$0")/requirements.txt"
-
-# llama.cpp (MIT) at a pinned commit: the GGUF converter, the quantizer and the library the loader links.
-llama=$("$(dirname "$0")/../../engines/sebtype-lm/fetch-llama.sh")
-uv pip install -q --python "$venv/bin/python" "$llama/gguf-py"
 
 # One download at a time, each capped (tools/hf-fetch.sh): together they would fill the lab's shared port.
 hf_fetch=$(realpath "$(dirname "$0")/../hf-fetch.sh")

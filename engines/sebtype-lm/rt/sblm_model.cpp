@@ -350,7 +350,7 @@ Session::Session(const Model &model, int threads, bool polling, int maxCells, co
     mKCache.resize(static_cast<size_t>(h.n_layers) * static_cast<size_t>(mMaxCells) * kvDim, 0);
     mVCache.resize(static_cast<size_t>(h.n_layers) * static_cast<size_t>(mMaxCells) * kvDim, 0);
     if (mModel.hasCanonConv()) {
-        mCanonCache.resize(static_cast<size_t>(h.n_layers) * static_cast<size_t>(mMaxCells) * h.d_model, 0);
+        mCanonCache.resize(static_cast<size_t>(h.n_layers) * static_cast<size_t>(mMaxCells) * h.d_model, 0.0f);
     }
     if (mModel.hasNgram()) {
         mNgramCat.resize(3u * h.ngram_dim);
@@ -579,11 +579,11 @@ int Session::evalBatch(const BatchItem *items, int count, std::vector<float> &lo
 
         // 2a. Optional Canon depthwise causal Conv1d(k=4): x = x + conv(x)
         if (useConv) {
-            uint16_t *layerCanon = mCanonCache.data() + static_cast<size_t>(l) * canonLayerStride;
+            float *layerCanon = mCanonCache.data() + static_cast<size_t>(l) * canonLayerStride;
             for (int m = 0; m < count; ++m) {
                 const float *xm = mX.data() + static_cast<size_t>(m) * D;
-                uint16_t *dst = layerCanon + static_cast<size_t>(items[m].cell) * D;
-                mKernels.f32ToFp16(xm, dst, D);
+                float *dst = layerCanon + static_cast<size_t>(items[m].cell) * D;
+                std::memcpy(dst, xm, static_cast<size_t>(D) * sizeof(float));
             }
             const float *w0 = lw.canon + 0 * D;  // t-3
             const float *w1 = lw.canon + 1 * D;  // t-2
@@ -596,9 +596,9 @@ int Session::evalBatch(const BatchItem *items, int count, std::vector<float> &lo
                 const int32_t p3 = (p2 >= 0) ? mCells[static_cast<size_t>(p2)].parent : -1;
 
                 float *xm = mX.data() + static_cast<size_t>(m) * D;
-                const uint16_t *x1 = (p1 >= 0) ? (layerCanon + static_cast<size_t>(p1) * D) : nullptr;
-                const uint16_t *x2 = (p2 >= 0) ? (layerCanon + static_cast<size_t>(p2) * D) : nullptr;
-                const uint16_t *x3 = (p3 >= 0) ? (layerCanon + static_cast<size_t>(p3) * D) : nullptr;
+                const float *x1 = (p1 >= 0) ? (layerCanon + static_cast<size_t>(p1) * D) : nullptr;
+                const float *x2 = (p2 >= 0) ? (layerCanon + static_cast<size_t>(p2) * D) : nullptr;
+                const float *x3 = (p3 >= 0) ? (layerCanon + static_cast<size_t>(p3) * D) : nullptr;
 
                 mKernels.canonConvAdd(xm, x1, x2, x3, w0, w1, w2, w3, D);
             }

@@ -192,22 +192,22 @@ void f32ToFp16RowNeon(const float *src, uint16_t *dst, int n) {
     for (; i < n; ++i) dst[i] = f32ToFp16Scalar(src[i]);
 }
 
-void canonConvAddNeon(float *xm, const uint16_t *x1, const uint16_t *x2, const uint16_t *x3,
+void canonConvAddNeon(float *xm, const float *x1, const float *x2, const float *x3,
                       const float *w0, const float *w1, const float *w2, const float *w3, int n) {
     int d = 0;
     for (; d + 3 < n; d += 4) {
         const float32x4_t vx = vld1q_f32(xm + d);
         float32x4_t vy = vmulq_f32(vld1q_f32(w3 + d), vx);
-        if (x1) vy = vfmaq_f32(vy, vld1q_f32(w2 + d), vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16(x1 + d))));
-        if (x2) vy = vfmaq_f32(vy, vld1q_f32(w1 + d), vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16(x2 + d))));
-        if (x3) vy = vfmaq_f32(vy, vld1q_f32(w0 + d), vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16(x3 + d))));
+        if (x1) vy = vfmaq_f32(vy, vld1q_f32(w2 + d), vld1q_f32(x1 + d));
+        if (x2) vy = vfmaq_f32(vy, vld1q_f32(w1 + d), vld1q_f32(x2 + d));
+        if (x3) vy = vfmaq_f32(vy, vld1q_f32(w0 + d), vld1q_f32(x3 + d));
         vst1q_f32(xm + d, vaddq_f32(vx, vy));
     }
     for (; d < n; ++d) {
         float y = w3[d] * xm[d];
-        if (x1) y += w2[d] * fp16ToF32Arm(x1[d]);
-        if (x2) y += w1[d] * fp16ToF32Arm(x2[d]);
-        if (x3) y += w0[d] * fp16ToF32Arm(x3[d]);
+        if (x1) y += w2[d] * x1[d];
+        if (x2) y += w1[d] * x2[d];
+        if (x3) y += w0[d] * x3[d];
         xm[d] += y;
     }
 }

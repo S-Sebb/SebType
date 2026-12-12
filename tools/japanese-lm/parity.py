@@ -1,13 +1,16 @@
-"""Checks an exported Japanese GGUF (through engines/sebtype-lm/ja_lm.cpp via ja_lm_test)
-against its PyTorch checkpoint on CPU (#565).
+"""Checks an exported Japanese .sblm model (through engines/sebtype-lm/ja_lm.cpp via ja_lm_test)
+against its SebType-Next PyTorch checkpoint (in Q4_0 body + Q4_0 N-gram + Q8_0 emb fake-quant mode)
+on CPU (#565, #790).
 
-  parity.py CKPT_DIR GGUF_PATH JA_LM_TEST_BIN
+  parity.py CKPT.pt_OR_DIR SBLM_PATH JA_LM_TEST_BIN [TOKENIZER.model]
 
 Verifies:
 1. Conditional score() parity across homophones, hiragana-stay greetings, katakana, partial
    romaji, prefix completion, a multi-line >64-char context, and a <0xXX> byte-fallback char.
-2. Plain-text plain() parity against PyTorch fp32 (no <T>/<S>/<E>/<B>).
+2. Plain-text plain() parity against PyTorch (no <T>/<S>/<E>/<B>).
 """
+
+from __future__ import annotations
 
 import statistics
 import subprocess
@@ -16,7 +19,9 @@ from pathlib import Path
 
 import sentencepiece as spm
 import torch
-from transformers import LlamaForCausalLM
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sebtype-lm"))
+from sebtype_next import load_checkpoint, set_quant_mode
 
 MEDIAN = 0.15
 TOP_MISS = 0.05
@@ -81,6 +86,21 @@ PLAIN_PROBES = [
 ]
 
 
+def _find_tokenizer(ckpt_path: str, explicit: str | None = None) -> Path:
+    if explicit:
+        return Path(explicit)
+    p = Path(ckpt_path)
+    base = p if p.is_dir() else p.parent
+    for cand in (
+        base / "tokenizer.model",
+        base.parent / "tokenizer.model",
+        base.parent.parent / "data/tokenizer.model",
+    ):
+        if cand.is_file():
+            return cand
+    raise FileNotFoundError(f"Could not locate tokenizer.model beside {ckpt_path}")
+
+
 def tokenize_sp(sp, text: str) -> list[int]:
     out = []
     for ch in text:
@@ -107,13 +127,13 @@ def _escape_nl(s: str) -> str:
     return s.replace("\n", "\\n")
 
 
-def run_gguf(gguf: str, ja_lm_test: str, probes=PROBES) -> list[list[float]]:
+def run_sblm(sblm_path: str, ja_lm_test: str, probes=PROBES) -> list[list[float]]:
     inp = "".join(
         f"{_escape_nl(ctx)}\t{typed}\t{'|'.join(cands)}\n"
         for ctx, typed, cands in probes
     )
     res = subprocess.run(
-        [ja_lm_test, "--score", gguf],
+        [ja_lm_test, "--score", sblm_path],
         input=inp,
         text=True,
         capture_output=True,
@@ -129,12 +149,12 @@ def run_gguf(gguf: str, ja_lm_test: str, probes=PROBES) -> list[list[float]]:
     return out
 
 
-def run_gguf_plain(
-    gguf: str, ja_lm_test: str, probes=PLAIN_PROBES
+def run_sblm_plain(
+    sblm_path: str, ja_lm_test: str, probes=PLAIN_PROBES
 ) -> list[list[float]]:
     inp = "".join(f"{_escape_nl(ctx)}\t{'|'.join(cands)}\n" for ctx, cands in probes)
     res = subprocess.run(
-        [ja_lm_test, "--plain", gguf],
+        [ja_lm_test, "--plain", sblm_path],
         input=inp,
         text=True,
         capture_output=True,
@@ -150,10 +170,15 @@ def run_gguf_plain(
     return out
 
 
-def main(ckpt: str, gguf: str, ja_lm_test: str) -> bool:
+def main(
+    ckpt: str, sblm_path: str, ja_lm_test: str, tokenizer: str | None = None
+) -> bool:
     torch.set_num_threads(8)
-    sp = spm.SentencePieceProcessor(model_file=str(Path(ckpt) / "tokenizer.model"))
-    model = LlamaForCausalLM.from_pretrained(ckpt, torch_dtype=torch.float32).eval()
+    tok_path = _find_tokenizer(ckpt, tokenizer)
+    sp = spm.SentencePieceProcessor(model_file=str(tok_path))
+    model, _ = load_checkpoint(ckpt, map_location="cpu")
+    model.eval()
+    set_quant_mode(model, "q4_0", "q8_0", "q4_0")
     T, S, E, B = (sp.piece_to_id(p) for p in ("<T>", "<S>", "<E>", "<B>"))
 
     # Confirm byte-fallback probes actually exercise <0xXX> fallback tokens, and multiline probes exceed 64 chars
@@ -169,9 +194,9 @@ def main(ckpt: str, gguf: str, ja_lm_test: str) -> bool:
     )
 
     # 1. Conditional score() parity
-    gguf_scores = run_gguf(gguf, ja_lm_test)
+    sblm_scores = run_sblm(sblm_path, ja_lm_test)
     diffs, misses = [], 0
-    for (ctx, typed, cands), g_scores in zip(PROBES, gguf_scores):
+    for (ctx, typed, cands), g_scores in zip(PROBES, sblm_scores):
         line = ctx.rsplit("\n", 1)[-1]
         ctx_toks = tokenize_sp(sp, line[-CONTEXT_CHARS:])[-CONTEXT_CHARS:]
         typ_toks = tokenize_sp(sp, filter_typed(typed))[:MAX_INPUT]
@@ -180,9 +205,8 @@ def main(ckpt: str, gguf: str, ja_lm_test: str) -> bool:
         for text, glp in zip(cands, g_scores):
             ids = tokenize_sp(sp, text) + [E]
             with torch.no_grad():
-                logits = model(torch.tensor([prefix + ids])).logits[
-                    0, len(prefix) - 1 :
-                ]
+                full_logits, _ = model(torch.tensor([prefix + ids], dtype=torch.long))
+                logits = full_logits[0, len(prefix) - 1 :].float()
             norm = torch.cat([logits[:, :B], logits[:, B + 1 :]], 1).logsumexp(-1)
             ours = sum(
                 logits[j, tok].item() - norm[j].item() for j, tok in enumerate(ids)
@@ -199,22 +223,21 @@ def main(ckpt: str, gguf: str, ja_lm_test: str) -> bool:
             misses += 1
             print(
                 f"  MISMATCH ({ctx[-16:]} | {typed}): pt={cands[pt_order[0]]} ({pt_scores[pt_order[0]]:.2f}) "
-                f"vs gguf={cands[g_best]} ({g_scores[g_best]:.2f})"
+                f"vs sblm={cands[g_best]} ({g_scores[g_best]:.2f})"
             )
 
     # 2. Plain-text plain() parity
-    gguf_plain = run_gguf_plain(gguf, ja_lm_test)
+    sblm_plain = run_sblm_plain(sblm_path, ja_lm_test)
     plain_diffs = []
-    for (ctx, cands), g_scores in zip(PLAIN_PROBES, gguf_plain):
+    for (ctx, cands), g_scores in zip(PLAIN_PROBES, sblm_plain):
         line = ctx.rsplit("\n", 1)[-1]
         ctx_toks = tokenize_sp(sp, line[-CONTEXT_CHARS:])[-CONTEXT_CHARS:]
         prefix = [sp.bos_id()] + ctx_toks
         for text, glp in zip(cands, g_scores):
             ids = tokenize_sp(sp, text)
             with torch.no_grad():
-                logits = model(torch.tensor([prefix + ids])).logits[
-                    0, len(prefix) - 1 : -1
-                ]
+                full_logits, _ = model(torch.tensor([prefix + ids], dtype=torch.long))
+                logits = full_logits[0, len(prefix) - 1 : -1].float()
             norm = torch.cat([logits[:, :B], logits[:, B + 1 :]], 1).logsumexp(-1)
             ours = sum(
                 logits[j, tok].item() - norm[j].item() for j, tok in enumerate(ids)
@@ -235,4 +258,4 @@ def main(ckpt: str, gguf: str, ja_lm_test: str) -> bool:
 
 
 if __name__ == "__main__":
-    sys.exit(0 if main(*sys.argv[1:4]) else 1)
+    sys.exit(0 if main(*sys.argv[1:5]) else 1)

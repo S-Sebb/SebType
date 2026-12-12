@@ -70,18 +70,19 @@
 namespace sebtype {
 namespace {
 
-// The experiment's tuned stack (#259, tune.py on the dev sets): the model scores Rime's first 4, adds a beam
-// of its own, and ranks by its log probability less 0.5 · ln(1 + Rime's rank), its own counting as rank 4. The
-// beam is 3 wide since #557's retrain: at 2 it dropped 大指挥家 for dazhihuijia (#574), its 大指 behind 大致 and
-// 大智 after two letters' syllables, and 3 scored no dev set lower by more than a point, at about 15 % more time
-// per key.
+// The tuned stack (#259, #790, calibrated on the 23 dev sets for SebType-Next): the model scores Rime's first
+// 4, adds a beam of its own, and ranks by its log probability less 0.75 · ln(1 + Rime's rank), its own counting
+// as rank 4. The beam is 3 wide since #557's retrain: at 2 it dropped 大指挥家 for dazhihuijia (#574), its 大指
+// behind 大致 and 大智 after two letters' syllables, and 3 scored no dev set lower by more than a point, at
+// about 15 % more time per key.
 constexpr int kScored = 4, kBeam = 3;
-constexpr float kRankWeight = 0.5f, kOwnRank = 4;
+constexpr float kRankWeight = 0.75f, kOwnRank = 4;
 // With no Chinese text before the cursor the model knows no more than Rime's dictionary, which it otherwise
 // overrules for words typed alone (按住 → 安卓, #482): when Rime's first is a real full-span dictionary word
-// (`job.word`), Rime's order weighs 2 · ln(1 + rank) and the model's own candidates 3 more. Synthetic composed
-// sentences (`!job.word`, e.g. 晓霞人 vs 小虾仁) use the normal LM weights so fluent alternatives compete fairly.
-constexpr float kAloneRankWeight = 2, kAloneOwnPenalty = 3;
+// (`job.word`), Rime's order weighs 2.75 · ln(1 + rank) and the model's own candidates 6 more. Synthetic
+// composed sentences (`!job.word`, e.g. 晓霞人 vs 小虾仁) use the normal LM weights so fluent alternatives compete
+// fairly.
+constexpr float kAloneRankWeight = 2.75f, kAloneOwnPenalty = 6;
 // Unified scoring priors & mismatch penalties (#779):
 // - Synthetic composed sentences (sentence=true) pay kSyntheticSentencePenalty when a real full-span dictionary
 //   word exists in Rime's scored pool (preferring 存款机 over 存款+及 without penalizing model.generate() on
@@ -99,13 +100,13 @@ constexpr float kAloneRankWeight = 2, kAloneOwnPenalty = 3;
 //   so plain() cannot let them hijack coherent exact phrases (e.g. 作为很好 on zouweihenhao, 长安以西 on changanyixia).
 // - When typing a full-pinyin phrase with no context (alone && pureSynth && allFullSyls), unvouched LM generations
 //   uniformly pay kAloneOwnPenalty so single-char LM soups (买算向, 算向大虾仁) do not override real compounds.
-constexpr float kSyntheticSentencePenalty = 1.2f;
-constexpr float kLmFuzzyPenalty = 2.1f;
+constexpr float kSyntheticSentencePenalty = 2.2f;
+constexpr float kLmFuzzyPenalty = 2.5f;
 constexpr float kLmFuzzyClausePenalty = 0.75f;
 constexpr float kLmDoubleFuzzyClauseExtra = 4.0f;
-constexpr float kDisabledFuzzyClausePenalty = 4.3f;
+constexpr float kDisabledFuzzyClausePenalty = 5.5f;
 constexpr float kDisabledDoubleFuzzyClauseExtra = 0.5f;
-constexpr float kDisabledFuzzyRescueCondGap = 10.0f;
+constexpr float kDisabledFuzzyRescueCondGap = 13.0f;
 constexpr float kDisabledFuzzyLongRescueCondGap = 6.5f;
 constexpr float kDisabledFuzzyRescuePlainGap = 7.0f;
 constexpr float kDisabledFuzzyLongRescuePlainGap = 6.0f;
@@ -120,13 +121,11 @@ constexpr float kRealWordGenPlainMargin = 3.5f;
 constexpr float kRealWordGenPlainPerChar = -5.6f;
 // The first kPlain by that score are then re-ordered with part of their log probability as plain text after
 // the context (zh_lm plain()) added, so that a text that fits the letters only by a wrong first character
-// (剪个深 for jiangeshen) loses there (#502): 0.5 of it for Rime's candidates and 0.55 for the model's own,
-// which no dictionary vouches for. Tuned on the dev sets (#502, #572): narrowing the own-vs-Rime plain gap
-// from 0.10 (0.4 / 0.5) to 0.05 (0.5 / 0.55) cuts the length-proportional penalty against generated long
-// clauses (+1.99 points mean dev top-1 on r13, +1.10 on r12) with zero short% increase and no top-3 drop;
-// re-ordering more than the first 3 gained nothing there, cost first places and top-3 places, and takes longer.
+// (剪个深 for jiangeshen) loses there (#502): 0.78 of it for Rime's candidates and 0.83 for the model's own,
+// which no dictionary vouches for (calibrated on the 23 dev sets for SebType-Next in #790, keeping #572's 0.05
+// own-vs-Rime gap; +0.71 pts mean dev top-1 over the 0.4.4 r13 weights).
 constexpr size_t kPlain = 3;
-constexpr float kPlainWeight = 0.5f, kOwnPlainWeight = 0.55f;
+constexpr float kPlainWeight = 0.78f, kOwnPlainWeight = 0.83f;
 constexpr size_t kNextWords = 5;
 // The edits (Readings::edits) a candidate may be from the letters typed: two typos, the most a test item has
 // (#563). A left-out syllable of two letters or more costs 3, or 2 where a letter typed as spelled parts its own.
@@ -252,7 +251,8 @@ struct Readings {
       }
       return;
     }
-    std::ifstream in(std::filesystem::u8path(path));  // UTF-8, as Windows' %APPDATA% may not be ASCII
+    std::ifstream in(std::filesystem::path(std::u8string_view(
+        reinterpret_cast<const char8_t *>(path.data()), path.size())));  // UTF-8, as Windows' %APPDATA% may not be ASCII
     if (!in) std::fprintf(stderr, "sebtype: can't read %s\n", path.c_str());
     for (std::string line; std::getline(in, line);) {
       const size_t tab = line.find('\t');
@@ -1395,7 +1395,10 @@ class Chinese final : public Engine {
     {
       TraceSection section("SebType zh load");
       try {
-        if (!paths_.model.empty()) model = std::make_unique<zh_lm::Model>(paths_.model, paths_.threads, paths_.polling);
+        if (!paths_.model.empty()) {
+          model = std::make_unique<zh_lm::Model>(paths_.model, paths_.threads, paths_.polling,
+                                                 paths_.modelOffset, paths_.modelLength);
+        }
       } catch (const std::exception &e) {
         std::fprintf(stderr, "sebtype: %s\n", e.what());
       }
@@ -2018,7 +2021,8 @@ class Chinese final : public Engine {
             topIsWord && scoreGap >= kWordTopCloneScoreMargin && plainPerChar <= kSentenceClonePlainPerChar;
         // Defer near-duplicate unvouched LM beam clones or weak fuzzy clones sharing the same leading 2-char
         // prefix or full stem (all characters except the final character) with a higher-ranked candidate when
-        // their plain fluency is weak, without deferring distinct fluent runner-up words.
+        // their plain fluency is weak, plus clearly low-confidence own generations (plainGap >= 4.0 and
+        // plainPerChar <= -5.8 trailing #1 by >= 1.0), without deferring distinct fluent runner-up words.
         const std::string p = prefix2(it.simplified);
         const std::string st = stemExceptLast(it.simplified);
         const bool deferOwnClone =
@@ -2026,6 +2030,9 @@ class Chinese final : public Engine {
             ((scoreGap >= 0.5f && plainGap >= 0.0f &&
               ((keptOwnPrefix2[p] >= 1 && plainPerChar <= -5.2f) ||
                (keptPrefix2[p] >= 1 && plainPerChar <= -5.6f))) ||
+             (scoreGap >= 1.0f &&
+              ((keptPrefix2[p] >= 1 && plainPerChar <= -6.2f) ||
+               (plainGap >= 4.0f && plainPerChar <= -5.8f))) ||
              (!st.empty() && keptStem[st] >= 1 && plainPerChar <= -4.2f && plainGap >= -1.5f &&
               (chars >= 6.0f || condGap >= 1.0f)));
         const bool deferFuzzyClone =

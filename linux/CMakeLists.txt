@@ -8,33 +8,13 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(SEBTYPE_TESTS "Build the core's unit tests" ON)
 # SebType's own zero-GPL 中文 Pinyin (#564), Wubi 86 (#738), and 日本語 KanaKanjiEngine (#565) + models
-# (#495, #565): zero librime, zero Mozc, zero protobuf.
-# sebtype.spec passes prebuilt static libs in SEBTYPE_LLAMA_DIR; standalone CMake builds fall back to
-# llama.cpp's source in LLAMA_DIR (engines/sebtype-lm/fetch-llama.sh) with GGML_NATIVE=OFF so the binary
-# runs on any x86-64 CPU with AVX2 rather than the build host's (the daemon checks the CPU before loading).
+# (#495, #565, #790) on sebtype-rt (zero external deps, runtime AVX2/scalar dispatch): zero librime, zero Mozc.
 set(SEBTYPE_PINYIN ON CACHE BOOL "" FORCE)
 set(SEBTYPE_WUBI ON CACHE BOOL "" FORCE)
 set(SEBTYPE_JAPANESE ON CACHE BOOL "" FORCE)
 set(SEBTYPE_CHINESE_MODEL ON CACHE BOOL "" FORCE)
 set(SEBTYPE_JAPANESE_MODEL ON CACHE BOOL "" FORCE)
-set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-
-# sebtype.spec passes prebuilt static llama.cpp (SEBTYPE_LLAMA_DIR) from its component cache; standalone
-# `cmake -S linux` builds fall back to LLAMA_DIR inside core/CMakeLists.txt.
-set(SEBTYPE_LLAMA_DIR "" CACHE PATH "Prebuilt static llama.cpp prefix with lib/ and include/ (sebtype.spec component cache)")
-if(SEBTYPE_LLAMA_DIR)
-  find_package(Threads REQUIRED)
-  add_library(llama STATIC IMPORTED)
-  set_target_properties(llama PROPERTIES
-    IMPORTED_LOCATION "${SEBTYPE_LLAMA_DIR}/lib/libllama.a"
-    INTERFACE_INCLUDE_DIRECTORIES "${SEBTYPE_LLAMA_DIR}/include")
-  target_link_libraries(llama INTERFACE
-    "${SEBTYPE_LLAMA_DIR}/lib/libggml.a"
-    "${SEBTYPE_LLAMA_DIR}/lib/libggml-cpu.a"
-    "${SEBTYPE_LLAMA_DIR}/lib/libggml-base.a"
-    Threads::Threads ${CMAKE_DL_LIBS} m)
-endif()
 
 if(SEBTYPE_TESTS)
   enable_testing()
@@ -173,8 +153,8 @@ endif()
 install(TARGETS sebtype-im RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(FILES data/dev.sebb.SebType.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
 install(FILES ${CMAKE_SOURCE_DIR}/../windows/data/sebtype-logo.png DESTINATION "${CMAKE_INSTALL_DATADIR}/sebtype" RENAME picnic-pig.png)
-install(FILES ${CMAKE_SOURCE_DIR}/../engines/sebtype-lm/chinese.gguf DESTINATION "${CMAKE_INSTALL_DATADIR}/sebtype")
-install(FILES ${CMAKE_SOURCE_DIR}/../engines/sebtype-lm/japanese.gguf DESTINATION "${CMAKE_INSTALL_DATADIR}/sebtype")
+install(FILES ${CMAKE_SOURCE_DIR}/../engines/sebtype-lm/chinese.sblm DESTINATION "${CMAKE_INSTALL_DATADIR}/sebtype")
+install(FILES ${CMAKE_SOURCE_DIR}/../engines/sebtype-lm/japanese.sblm DESTINATION "${CMAKE_INSTALL_DATADIR}/sebtype")
 install(FILES ${CMAKE_SOURCE_DIR}/../data/chinese/zh.dict DESTINATION "${CMAKE_INSTALL_DATADIR}/sebtype")
 install(FILES ${CMAKE_SOURCE_DIR}/../data/wubi/wb86.dict DESTINATION "${CMAKE_INSTALL_DATADIR}/sebtype")
 install(FILES ${CMAKE_SOURCE_DIR}/../data/japanese/ja.dict DESTINATION "${CMAKE_INSTALL_DATADIR}/sebtype")

@@ -107,7 +107,7 @@ SebType is its own keyboard for Android, Linux and Windows. It builds on these p
 
 - **SebType Pinyin & Wubi 86** (`data/chinese/zh.dict`, `data/wubi/wb86.dict`): Chinese input (built from jieba, pypinyin, THUOCL, CC-CEDICT, OpenCC, Unicode CLDR, and fcitx/libime's Wubi 86 table)
 - **SebType Japanese** (`data/japanese/ja.dict`): Japanese input (built from Mozc OSS dictionary data, NAIST IPAdic, WorksApplications SudachiDict, EDRDG JMdict, and Unicode CLDR)
-- **[llama.cpp](https://github.com/ggml-org/llama.cpp)**: English, Chinese and Japanese suggestions and corrections on SebType's own models
+- **SebType-Next & `sebtype-rt`** (`engines/sebtype-lm/`): SebType's own zero-external-dependency C++20/SIMD inference runtime and English, Chinese and Japanese language models (`.sblm`)
 - **[Weasel](https://github.com/rime/weasel)**: the layout inspiration for the PC candidate window
 - **[AOSP LatinIME](https://android.googlesource.com/platform/packages/inputmethods/LatinIME)** (en_US word list), **[wordfreq](https://github.com/rspeer/wordfreq)** and **[SCOWL](https://wordlist.aspell.net)**: the English dictionary's words, frequencies and checks
 - **Nunito**, **Pixelify Sans**, **Jersey 10** and **Noto Sans CJK**: the fonts
@@ -128,10 +128,9 @@ came from:
 | The Picnic theme's fonts Nunito and Pixelify Sans, and the glyph outlines in the `pc/icons/` tray icons (Noto Sans CJK and Nunito) | SIL Open Font License 1.1 ([art/fonts/OFL-Nunito.txt](art/fonts/OFL-Nunito.txt), [art/fonts/OFL-PixelifySans.txt](art/fonts/OFL-PixelifySans.txt)) |
 | SebType's Chinese dictionaries: `data/chinese/zh.dict` (jieba, pypinyin, THUOCL, CC-CEDICT, OpenCC, Unicode CLDR, SebType's corpus counts and reading overrides) and `data/wubi/wb86.dict` (fcitx/libime Wubi 86 table, jieba, OpenCC) | CC BY-SA 4.0 ([data/chinese/LICENSE](data/chinese/LICENSE)) and LGPL-3.0-or-later ([data/wubi/LICENSE](data/wubi/LICENSE)) |
 | SebType's Japanese dictionary: `data/japanese/ja.dict` (Mozc OSS dictionary data, NAIST IPAdic, WorksApplications SudachiDict, EDRDG JMdict, Unicode CLDR emoji annotations, and SebType's corpus counts) | CC BY-SA 4.0 ([data/japanese/LICENSE](data/japanese/LICENSE)) |
-| SebType's language models: `engines/sebtype-lm/english.gguf`, `chinese.gguf` and `japanese.gguf` | CC BY-SA 4.0 ([engines/LICENSE](engines/LICENSE), [NOTICE](NOTICE)) |
+| SebType's language models: `engines/sebtype-lm/english.sblm`, `chinese.sblm` and `japanese.sblm` | CC BY-SA 4.0 ([engines/LICENSE](engines/LICENSE), [NOTICE](NOTICE)) |
 | The Rust crates built into the SebType Configurator on Windows and Linux (Slint, winit, and what they link) | Their own licences (MIT, Apache-2.0, BSD, BSL-1.0, ISC, Zlib, Unicode-3.0, and Slint's Royalty-free 2.0), which Setup installs in `licenses\configurator\` and the Linux package in `/usr/share/licenses/sebtype/configurator-crates-LICENSE` |
-| The libraries in SebType's Windows `sebtype-server.exe` (llama.cpp), and the Python that runs sync | Their own licences, which Setup installs in `licenses\` in SebType's folder |
-| What SebType's core links, built into the Linux daemon (`sebtype-im`) and the phone's native library (their licences in the package and in `android/native/src/main/assets/licenses/`): llama.cpp, llamafile's sgemm and YaRN (in ggml) | MIT |
+| The Python that runs sync on Windows | Its own licences, which Setup installs in `licenses\python\` in SebType's folder |
 
 </details>
 

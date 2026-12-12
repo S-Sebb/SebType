@@ -1019,8 +1019,14 @@ def _bar_one(path, summary, stack, base_stack, prefix=""):
     return ok
 
 
-def bar(path, stack=None, base_stack=None):
+def bar(path, stack=None, base_stack=None, baseline_path=None):
     summary = json.loads(Path(path).read_text())
+    if baseline_path is not None and "ref" not in summary:
+        base_summary = json.loads(Path(baseline_path).read_text())
+        if "core" in base_summary:
+            summary["ref"] = base_summary["core"]
+        elif "ref" in base_summary:
+            summary["ref"] = base_summary["ref"]
     if stack is not None:
         ref = base_stack or (
             "core" if stack == "pinyin-core" and "core" in summary else "ref"
@@ -1074,6 +1080,11 @@ if __name__ == "__main__":
     elif sys.argv[1] == "--profile":
         profile(sys.argv[2])
     elif sys.argv[1] == "--bar":
-        sys.exit(0 if bar(*sys.argv[2:5]) else 1)
+        args = sys.argv[2:]
+        baseline_path = None
+        if len(args) >= 2 and args[0] == "--baseline":
+            baseline_path = args[1]
+            args = args[2:]
+        sys.exit(0 if bar(*args[:3], baseline_path=baseline_path) else 1)
     else:
         print(json.dumps(summarise(*sys.argv[1:3]), ensure_ascii=False, indent=1))

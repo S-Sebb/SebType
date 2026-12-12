@@ -3,12 +3,12 @@
   train.py RUN_DIR CONFIG.json
 
 CONFIG (config.json) sets the model's shape and the schedule. Writes RUN_DIR/ckpt/NAME/: the model in
-Hugging Face's Llama format with the tokenizer (export.sh converts it to GGUF), and train.log; every
+PyTorch checkpoint with the tokenizer (tools/sebtype-lm/export_sblm.py converts it to .sblm), and train.log; every
 save_every steps a checkpoint in ckpt/NAME/step-N/ too, for select.sh to choose from on the dev sets. Each eval
 prints PROGRESS step/steps and the dev losses: over the text, over the spans after <S> (the pinyin examples,
 with their <E>), and the word boundaries' (the <B> logit's binary cross entropy).
 
-The model is a plain Llama, so llama.cpp runs it as it is. Its <B> row is never an input: the softmax over the
+The model is exported to .sblm for sebtype-rt. Its <B> row is never an input: the softmax over the
 next token leaves it out, and its logit alone, through a sigmoid, is the chance that a word ends at the token
 just read.
 

@@ -1,7 +1,7 @@
 # SebType's Windows installer (#73): SebType-setup-<version>.exe, built with Inno Setup from
 # pc/windows/setup/sebtype.iss. It packs SebType's text service and server (windows/, over core/, #190)
 # with SebType's own zero-GPL Chinese dictionaries (data/chinese/zh.dict, data/wubi/wb86.dict, #564, #738),
-# Japanese dictionary (data/japanese/ja.dict, #565), models (engines/sebtype-lm/{chinese,japanese}.gguf),
+# Japanese dictionary (data/japanese/ja.dict, #565), models (engines/sebtype-lm/{chinese,japanese}.sblm),
 # the Configurator (configurator.yml) and the installer's pictures (pc/windows/setup/pictures.py). The setup
 # is the run's artifact "sebtype-setup"; pc/windows/setup/test-tcsbackend.sh tests it.
 # The account's artifact storage is shared with other repos (#418): every artifact is kept 1 day, main's setup
@@ -29,7 +29,6 @@ on:
       - sync-server/test_sebtype_sync.py
       - android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
       - android/app/src/main/res/font/sebtype_nunito_extrabold.ttf
-      - android/native/src/main/assets/licenses/**
       - .github/workflows/windows-setup.yml
       - .github/workflows/configurator.yml
       - .github/apt-install.sh
@@ -55,8 +54,8 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
-      # Key service outputs and prebuilt llama.cpp on the runner's MSVC toolset so runner image updates miss
-      # cleanly instead of shipping stale libraries or skipping cache saves (#727).
+      # Key service outputs on the runner's MSVC toolset so runner image updates miss cleanly instead of
+      # shipping stale libraries or skipping cache saves (#727).
       - id: toolchain
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -65,40 +64,29 @@ jobs:
           $msvc = (Get-Content "$vs\VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt" -Raw).Trim()
           if (-not $msvc) { throw 'failed to read MSVC toolset version' }
           "msvc=$msvc" >> $env:GITHUB_OUTPUT
-      # Everything the service build reads except chinese.gguf, japanese.gguf, zh.dict, wb86.dict, and
+      # Everything the service build reads except chinese.sblm, japanese.sblm, zh.dict, wb86.dict, and
       # ja.dict (copied fresh from git after cache restore so the cache entry stays tiny, #727).
       - id: inputs
         run: |
-          "hash=${{ hashFiles('windows/**', 'core/**', 'engines/sebtype-lm/CMakeLists.txt', 'engines/sebtype-lm/fetch-llama.sh', 'engines/sebtype-lm/*.cpp', 'engines/sebtype-lm/*.h', 'pc/icons/**', 'data/chinese/LICENSE', 'data/chinese/SOURCE.txt', 'data/wubi/LICENSE', 'data/wubi/SOURCE.txt', 'data/japanese/LICENSE', 'data/japanese/SOURCE.txt', 'android/native/src/main/assets/licenses/Llamafile-sgemm-LICENSE.txt', 'android/native/src/main/assets/licenses/YaRN-LICENSE.txt') }}" >> $env:GITHUB_OUTPUT
+          "hash=${{ hashFiles('windows/**', 'core/**', 'engines/sebtype-lm/CMakeLists.txt', 'engines/sebtype-lm/*.cpp', 'engines/sebtype-lm/*.h', 'engines/sebtype-lm/rt/**', 'pc/icons/**', 'data/chinese/LICENSE', 'data/chinese/SOURCE.txt', 'data/wubi/LICENSE', 'data/wubi/SOURCE.txt', 'data/japanese/LICENSE', 'data/japanese/SOURCE.txt') }}" >> $env:GITHUB_OUTPUT
       - uses: actions/cache/restore@v4
         id: built
         with:
           path: out/service
-          key: service-build-v4-${{ steps.toolchain.outputs.msvc }}-${{ steps.inputs.outputs.hash }}
-      - uses: actions/cache/restore@v4
-        id: llama-cache
-        if: steps.built.outputs.cache-hit != 'true'
-        with:
-          path: llama-prebuilt
-          key: llama-prebuilt-v1-${{ runner.os }}-${{ steps.toolchain.outputs.msvc }}-${{ hashFiles('engines/sebtype-lm/fetch-llama.sh', 'windows/build.ps1') }}
+          key: service-build-v5-${{ steps.toolchain.outputs.msvc }}-${{ steps.inputs.outputs.hash }}
       - name: Build
         if: steps.built.outputs.cache-hit != 'true'
-        run: windows/build.ps1 -Out out/service -LlamaPrebuilt llama-prebuilt
-      - uses: actions/cache/save@v4
-        if: steps.built.outputs.cache-hit != 'true' && steps.llama-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
-        with:
-          path: llama-prebuilt
-          key: llama-prebuilt-v1-${{ runner.os }}-${{ steps.toolchain.outputs.msvc }}-${{ hashFiles('engines/sebtype-lm/fetch-llama.sh', 'windows/build.ps1') }}
-      # Keep chinese.gguf, japanese.gguf, zh.dict, wb86.dict, and ja.dict (already in git) out of the Actions cache entry.
+        run: windows/build.ps1 -Out out/service
+      # Keep chinese.sblm, japanese.sblm, zh.dict, wb86.dict, and ja.dict (already in git) out of the Actions cache entry.
       - if: steps.built.outputs.cache-hit != 'true'
-        run: Remove-Item -Force out/service/chinese.gguf, out/service/japanese.gguf, out/service/zh.dict, out/service/wb86.dict, out/service/ja.dict
+        run: Remove-Item -Force out/service/chinese.sblm, out/service/japanese.sblm, out/service/zh.dict, out/service/wb86.dict, out/service/ja.dict
       - uses: actions/cache/save@v4
         if: steps.built.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         with:
           path: out/service
-          key: service-build-v4-${{ steps.toolchain.outputs.msvc }}-${{ steps.inputs.outputs.hash }}
+          key: service-build-v5-${{ steps.toolchain.outputs.msvc }}-${{ steps.inputs.outputs.hash }}
       - name: Stage model and dictionaries
-        run: Copy-Item engines/sebtype-lm/chinese.gguf, engines/sebtype-lm/japanese.gguf, data/chinese/zh.dict, data/wubi/wb86.dict, data/japanese/ja.dict out/service/ -Force
+        run: Copy-Item engines/sebtype-lm/chinese.sblm, engines/sebtype-lm/japanese.sblm, data/chinese/zh.dict, data/wubi/wb86.dict, data/japanese/ja.dict out/service/ -Force
       - uses: actions/upload-artifact@v4
         with:
           name: sebtype-service
@@ -187,7 +175,7 @@ jobs:
       - name: Dictionaries and Licences
         run: |
           $app = "$env:ProgramFiles\SebType"
-          foreach ($f in 'zh.dict', 'wb86.dict', 'ja.dict', 'chinese.gguf', 'japanese.gguf') {
+          foreach ($f in 'zh.dict', 'wb86.dict', 'ja.dict', 'chinese.sblm', 'japanese.sblm') {
             if (-not (Test-Path "$app\$f")) { throw "missing installed file: $f" }
           }
           foreach ($forbidden in 'rime.dll', 'rime-data.zip', 'licenses\rime', 'licenses\Rime-data-GPL-3.0.txt',
@@ -201,7 +189,6 @@ jobs:
             'server\zh-dict-LICENSE.txt', 'server\zh-dict-SOURCE.txt',
             'server\wb86-dict-LICENSE.txt', 'server\wb86-dict-SOURCE.txt',
             'server\ja-dict-LICENSE.txt', 'server\ja-dict-SOURCE.txt',
-            'server\llama.cpp-LICENSE.txt',
             'python\Python-LICENSE.txt', 'python\Python-incorporated-software.txt', 'python\HACL-LICENSE.txt',
             'configurator\crates-LICENSE.txt' |
             Where-Object { -not (Test-Path "$l\$_") }

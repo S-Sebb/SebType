@@ -1,13 +1,13 @@
-The input engines the phone and both PCs share, each under its project's licence:
-- sebtype-lm/: SebType's language model loader, SebType's own code under the Apache License 2.0 (LICENSE-SebType
-  at the repository's root). It builds on llama.cpp (MIT), which it fetches and doesn't copy.
-- sebtype-lm/english.gguf: SebType's English model (tools/english-lm, release r5e), under the Creative
-  Commons Attribution-ShareAlike 4.0 licence (https://creativecommons.org/licenses/by-sa/4.0/), because
-  part of its training text is share-alike. Its sources are credited in ../NOTICE and
-  ../tools/english-lm/SOURCES.md.
-- sebtype-lm/chinese.gguf: SebType's Chinese model (tools/chinese-lm, release r13), under the same Creative
-  Commons Attribution-ShareAlike 4.0 licence, for the same reason. Its sources are credited in ../NOTICE and
+The input engines the phone and both PCs share, each under its licence:
+- sebtype-lm/: SebType's zero-external-dependency C++20/SIMD inference runtime (`rt/`) and language model
+  wrappers (`sebtype_lm.{h,cpp}`, `zh_lm.{h,cpp}`, `ja_lm.{h,cpp}`), SebType's own code under the Apache
+  License 2.0 (LICENSE-SebType at the repository's root).
+- sebtype-lm/english.sblm: SebType-Next English model (0.5.0, r5e corpus), under the Creative Commons
+  Attribution-ShareAlike 4.0 licence (https://creativecommons.org/licenses/by-sa/4.0/), because part of its
+  training text is share-alike. Its sources are credited in ../NOTICE and ../tools/english-lm/SOURCES.md.
+- sebtype-lm/chinese.sblm: SebType-Next Chinese model (0.5.0, r13b corpus), under the same Creative Commons
+  Attribution-ShareAlike 4.0 licence, for the same reason. Its sources are credited in ../NOTICE and
   ../tools/chinese-lm/SOURCES.md.
-- sebtype-lm/japanese.gguf: SebType's Japanese model (tools/japanese-lm, release ja-r1), under the same Creative
+- sebtype-lm/japanese.sblm: SebType-Next Japanese model (0.5.0, ja-r1 corpus), under the same Creative
   Commons Attribution-ShareAlike 4.0 licence, for the same reason. Its sources are credited in ../NOTICE and
   ../tools/japanese-lm/SOURCES.md.

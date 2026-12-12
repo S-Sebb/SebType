@@ -509,22 +509,22 @@ void f32ToFp16RowAvx2(const float *src, uint16_t *dst, int n) {
     for (; i < n; ++i) dst[i] = f32ToFp16Scalar(src[i]);
 }
 
-void canonConvAddAvx2(float *xm, const uint16_t *x1, const uint16_t *x2, const uint16_t *x3,
+void canonConvAddAvx2(float *xm, const float *x1, const float *x2, const float *x3,
                       const float *w0, const float *w1, const float *w2, const float *w3, int n) {
     int d = 0;
     for (; d + 7 < n; d += 8) {
         const __m256 vx = _mm256_loadu_ps(xm + d);
         __m256 vy = _mm256_mul_ps(_mm256_loadu_ps(w3 + d), vx);
-        if (x1) vy = _mm256_fmadd_ps(_mm256_loadu_ps(w2 + d), _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i *>(x1 + d))), vy);
-        if (x2) vy = _mm256_fmadd_ps(_mm256_loadu_ps(w1 + d), _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i *>(x2 + d))), vy);
-        if (x3) vy = _mm256_fmadd_ps(_mm256_loadu_ps(w0 + d), _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i *>(x3 + d))), vy);
+        if (x1) vy = _mm256_fmadd_ps(_mm256_loadu_ps(w2 + d), _mm256_loadu_ps(x1 + d), vy);
+        if (x2) vy = _mm256_fmadd_ps(_mm256_loadu_ps(w1 + d), _mm256_loadu_ps(x2 + d), vy);
+        if (x3) vy = _mm256_fmadd_ps(_mm256_loadu_ps(w0 + d), _mm256_loadu_ps(x3 + d), vy);
         _mm256_storeu_ps(xm + d, _mm256_add_ps(vx, vy));
     }
     for (; d < n; ++d) {
         float y = w3[d] * xm[d];
-        if (x1) y += w2[d] * fp16ToF32Hw(x1[d]);
-        if (x2) y += w1[d] * fp16ToF32Hw(x2[d]);
-        if (x3) y += w0[d] * fp16ToF32Hw(x3[d]);
+        if (x1) y += w2[d] * x1[d];
+        if (x2) y += w1[d] * x2[d];
+        if (x3) y += w0[d] * x3[d];
         xm[d] += y;
     }
 }

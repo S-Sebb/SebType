@@ -24,11 +24,10 @@ fi
 mkdir -p "$out"
 rm -f "$out"/*.tsv
 build=$here/build
-# SebType's own model: the committed one (engines/sebtype-lm/english.gguf), or SEBTYPE_MODEL, a GGUF file on
-# this machine (tools/english-lm). llama.cpp (MIT) is fetched at a pinned commit.
-model=${SEBTYPE_MODEL:-engines/sebtype-lm/english.gguf}
-llama=$(engines/sebtype-lm/fetch-llama.sh)
-cmake -S $here -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLAMA_DIR="$llama" \
+# SebType's own model: the committed one (engines/sebtype-lm/english.sblm), or SEBTYPE_MODEL, an .sblm file on
+# this machine (tools/english-lm).
+model=${SEBTYPE_MODEL:-engines/sebtype-lm/english.sblm}
+cmake -S $here -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   > "$out/build.log"
 ninja -C $build -j "$BUILD_JOBS" english-core >> "$out/build.log"
 

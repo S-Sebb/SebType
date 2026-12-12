@@ -316,7 +316,7 @@ expected() {
   for f in /usr/bin/sebtype-im /usr/share/applications/dev.sebb.SebType.desktop \
     /usr/share/sebtype/picnic-pig.png /usr/libexec/sebtype/sebtype-configurator \
     /usr/share/sebtype/zh.dict /usr/share/sebtype/wb86.dict /usr/share/sebtype/ja.dict \
-    /usr/share/sebtype/chinese.gguf /usr/share/sebtype/japanese.gguf \
+    /usr/share/sebtype/chinese.sblm /usr/share/sebtype/japanese.sblm \
     /usr/share/licenses/sebtype/ja-dict-SOURCE.txt; do
     [[ -s $f ]] || { echo "missing: $f"; return 1; }
   done
@@ -326,7 +326,7 @@ expected() {
     [[ ! -e $f ]] || { echo "unexpected legacy file: $f"; return 1; }
   done
   [[ $(readlink -f /usr/bin/sebtype-setup) == /usr/libexec/sebtype/setup-ime.sh ]] || { echo "sebtype-setup isn't setup"; return 1; }
-  for f in llama.cpp zh-dict wb86-dict ja-dict; do
+  for f in zh-dict wb86-dict ja-dict; do
     [[ -s /usr/share/licenses/sebtype/$f-LICENSE ]] || { echo "missing: $f's licence"; return 1; }
   done
   for f in librime librime-lua librime-octagram glog yaml-cpp snappy leveldb lua protobuf abseil utf8-range mozc; do
@@ -361,8 +361,8 @@ dict_data() {
   [[ $(head -c 4 /usr/share/sebtype/zh.dict) == SBZH ]] &&
     [[ $(head -c 4 /usr/share/sebtype/wb86.dict) == SBWB ]] &&
     [[ $(head -c 4 /usr/share/sebtype/ja.dict) == SBJA ]] &&
-    [[ $(head -c 4 /usr/share/sebtype/chinese.gguf) == GGUF ]] &&
-    [[ $(head -c 4 /usr/share/sebtype/japanese.gguf) == GGUF ]]
+    [[ $(head -c 4 /usr/share/sebtype/chinese.sblm) == SBLM ]] &&
+    [[ $(head -c 4 /usr/share/sebtype/japanese.sblm) == SBLM ]]
 }
 check dict-and-model-data dict_data
 
@@ -495,7 +495,7 @@ try:
     got_back = type_keys("nihao ")
     assert got_back == "你好", f"Pinyin after swap committed {got_back!r}, want '你好'"
 
-    # 4. Native Japanese KanaKanjiEngine + japanese.gguf (#565):
+    # 4. Native Japanese KanaKanjiEngine + japanese.sblm (#565):
     ctrl("SetLanguage", "(s)", "ja")
     ja_state = ctrl("State")
     assert ja_state[3] == "sebtype-hira", f"unexpected Japanese state: {ja_state}"

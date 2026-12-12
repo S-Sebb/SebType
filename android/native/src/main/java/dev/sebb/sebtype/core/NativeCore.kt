@@ -99,15 +99,23 @@ object NativeCore {
     @JvmStatic external fun setChineseDict(file: String, offset: Long, length: Long)
     /** 日本語's binary dictionary (ja.dict, a region of [file]; length 0: all of it); a change restarts 日本語. */
     @JvmStatic external fun setJapaneseDict(file: String, offset: Long, length: Long)
-    /** 日本語's model (japanese.gguf); a change restarts 日本語. Until this is called KanaKanjiEngine runs alone. */
-    @JvmStatic external fun setJapaneseModel(model: String)
+    /** 日本語's model (japanese.sblm, a region of [file]; length 0: all of it); a change restarts 日本語. */
+    @JvmStatic external fun setJapaneseModel(file: String, offset: Long, length: Long)
     /**
-     * English's dictionary (a region of [dictionary]; length 0: all of it), its model file and where it keeps
+     * English's dictionary and model (each a region of its file; length 0: all of it) and where it keeps
      * learned words; a change restarts English. Until this is called there is no English engine.
      */
-    @JvmStatic external fun setEnglishPaths(dictionary: String, offset: Long, length: Long, model: String, userDir: String)
-    /** 中文's model (chinese.gguf); a change restarts 中文. Until this is called PinyinEngine runs alone. */
-    @JvmStatic external fun setChineseModel(model: String)
+    @JvmStatic external fun setEnglishPaths(
+        dictionary: String,
+        offset: Long,
+        length: Long,
+        model: String,
+        modelOffset: Long,
+        modelLength: Long,
+        userDir: String,
+    )
+    /** 中文's model (chinese.sblm, a region of [file]; length 0: all of it); a change restarts 中文. */
+    @JvmStatic external fun setChineseModel(file: String, offset: Long, length: Long)
     @JvmStatic external fun setSettings(conf: String)
     /** English's phone options: autocorrect, the double-space period, the personal dictionary's English words */
     @JvmStatic external fun setEnglishOptions(autocorrect: Boolean, doubleSpacePeriod: Boolean, words: Array<String>, frequencies: IntArray, shortcuts: Array<String?>)

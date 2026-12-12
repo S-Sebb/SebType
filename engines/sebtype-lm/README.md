@@ -1,27 +1,39 @@
-# SebType's models and their loaders
+# SebType's models and `sebtype-rt` inference runtime
 
-- `sebtype_lm.h`, `sebtype_lm.cpp`: the loader on llama.cpp (MIT, fetched at a pinned commit by
-  `fetch-llama.sh`), SebType's own code under the Apache License 2.0.
-- `bench/bench.sh`: how long the next words take after an empty field and after 20,000 characters, and how
+- `rt/`: `sebtype-rt`, SebType's zero-external-dependency C++20/SIMD inference runtime (Apache-2.0, #789, #790)
+  with runtime-dispatched AVX2+FMA+F16C, ARMv8.2-A+dotprod, ARM64 NEON, and portable scalar kernels, zero-copy
+  mmap loading (including direct APK slice offsets), and parent-indexed KV-tree arenas.
+- `sebtype_lm.h`, `sebtype_lm.cpp`: the English model loader on `sebtype-rt` (Apache-2.0).
+- `zh_lm.h`, `zh_lm.cpp`: the Chinese model loader on `sebtype-rt` (#259, #264, #790, Apache-2.0).
+- `ja_lm.h`, `ja_lm.cpp`: the Japanese model loader on `sebtype-rt` (#565, #790, Apache-2.0).
+- `bench/bench.sh`: how long English next words take after an empty field and after 20,000 characters, and how
   often the next word is predicted with each context window (#359).
-- `bench/zh-keys.sh`: the Chinese model's jobs per key on a phone, timed on its big and little cores, with the
-  app's llama.cpp build (#264, [results](../../docs/perf/2026-11-19-chinese-model.md)).
-- `english.gguf`: the model, trained by [tools/english-lm](../../tools/english-lm/README.md) (release r2, #236),
-  quantised to Q8_0 (#406), 38,305,184 bytes, sha256 `58b90c6c60a96cdb69ba5d4a38d0a6a6c20bd22018fc02565d9c284ceb67beec`. It is
-  licensed under CC BY-SA 4.0 (Decisions 6 of [the plan](../../docs/plans/android-own-keyboard.md)), with its
-  training sources credited in [NOTICE](../../NOTICE) and listed in
-  [SOURCES.md](../../tools/english-lm/SOURCES.md).
+- `bench/zh-keys.sh`: the Chinese model's jobs per key on a phone, timed on its big and little cores (#264).
 
-- `zh_lm.h`, `zh_lm.cpp`: the Chinese model's loader (#259, #264), SebType's own code under the Apache License 2.0.
-- `chinese.gguf`: the Chinese model, trained by [tools/chinese-lm](../../tools/chinese-lm/README.md) (release
-  r13, avg3 of steps 13,500 / 15,000 / 15,258, #620, #638, #572), 17,123,328 bytes, sha256 `5e58a0a19e23255b8fc1ab767aa3d2d43eb5948116d2e705fc1b6541f2aa92f5`.
-  CC BY-SA 4.0 too, as part of its text is share-alike, with its sources credited in [NOTICE](../../NOTICE)
-  and listed in [SOURCES.md](../../tools/chinese-lm/SOURCES.md). `core/src/chinese.cpp` runs it around Rime;
-  the Chinese harness (`android/test/chinese-lm/run.sh`) measures it.
+## Shipped `SebType-Next` `.sblm` models (0.5.0, CC BY-SA 4.0)
 
-The models are committed, not fetched, so that builds work offline and with no release to host it (releases are
-held until stage 6). A new model replaces the file, and this README's size and hash, in the PR that shows it
-passes its harness (`android/test/english/run.sh`, `android/test/chinese-lm/run.sh`).
+All three models use the `SebType-Next` Option 1A architecture (`16L`, GQA with `n_kv=2`, `head_dim=64`, QK-Norm,
+RoPE `theta=10000.0`, RMSNorm `eps=1e-5`, Canon causal depthwise `Conv1d(k=4)`, SwiGLU, tied `Q8_0` `tok_emb`,
+`Q4_0_4x8` 2D linear weights, `1M×32` `Q4_0` multi-order 2/3/4-gram hash memory, `context=512`), trained with
+Muon + WSD + final-15% `Q4_0`/`Q8_0` QAT + `avg3` checkpoint averaging, and exported with
+`tools/sebtype-lm/export_sblm.py`.
 
-`core/src/english.cpp` runs it behind `core/`: SebType's own English decoder (`core/src/en_*.cpp`) finds
-the candidates, and the model ranks them, decides what a space corrects and predicts the next words.
+- `english.sblm`: `16L / d=640 / ffn=1792 / H=10 / KV=2`, `vocab=16,384` (BPE, `r5e` corpus, 10.00B tokens),
+  70,665,920 bytes (67.39 MiB), sha256 `bea59693a0167a2c6c08d53db7ddd284d5ebc01c465260e0700a8382bb518b40`.
+  Licensed under CC BY-SA 4.0; training sources credited in [NOTICE](../../NOTICE) and listed in
+  [tools/english-lm/SOURCES.md](../../tools/english-lm/SOURCES.md).
+- `chinese.sblm`: `16L / d=512 / ffn=1536 / H=8 / KV=2`, `vocab=6,587` (char, `r13b` corpus, 3.51B tokens),
+  50,107,328 bytes (47.79 MiB), sha256 `90307ad81a1383aab3bcd51d8f84f0345ef6b2b775b67bb7e84838e435da6194`.
+  Licensed under CC BY-SA 4.0; training sources credited in [NOTICE](../../NOTICE) and listed in
+  [tools/chinese-lm/SOURCES.md](../../tools/chinese-lm/SOURCES.md).
+- `japanese.sblm`: `16L / d=512 / ffn=1536 / H=8 / KV=2`, `vocab=5,500` (char, `ja-r1` corpus, 6.68B tokens),
+  49,499,648 bytes (47.21 MiB), sha256 `9c1100adde108176642dd619178e19ffb13981fa0d941793096da4a2523e5fc2`.
+  Licensed under CC BY-SA 4.0; training sources credited in [NOTICE](../../NOTICE) and listed in
+  [tools/japanese-lm/SOURCES.md](../../tools/japanese-lm/SOURCES.md).
+
+The models are committed directly so builds work offline. A new model replaces its `.sblm` file, and this
+README's size and hash, in the PR that verifies its downstream C++ harness
+(`android/test/english/run.sh`, `android/test/chinese-lm/run.sh`, `android/test/japanese-lm/run.sh`).
+
+`core/src/english.cpp`, `core/src/chinese.cpp`, and `core/src/japanese_model.cpp` wrap SebType's native
+C++20 decoders with these models behind `core/`.
