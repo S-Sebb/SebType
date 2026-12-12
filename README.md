@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/readme/hero-banner.png" width="840" alt="SebType v0.5.0 — One keyboard for 中文, 日本語 & English on Android, Linux, and Windows" />
+  <img src="docs/readme/hero-banner.png" width="840" alt="SebType — One keyboard for 中文, 日本語 & English on Android, Linux, and Windows" />
 </p>
 
 <p align="center">
@@ -17,33 +17,42 @@
 ## Demos
 
 <p align="center">
-  <img src="docs/readme/demo-pc.gif" width="780" alt="Animated demo of SebType 0.5.0 typing Chinese Pinyin (nihao → 你好, abbreviated ranh → 然后), switching via language pill (中 → あ), and typing Japanese romaji (nihongo → 日本語)" /><br />
-  <sub><strong>Live PC typing demo</strong> — rendered directly from SebType 0.5.0's C++20 engines, <code>SebType-Next</code> neural LMs, and Cairo/Pango popup renderer: full &amp; abbreviated Pinyin (<code>nihao</code> → 你好, <code>ranh</code> → 然后), instant language pill (<code>中</code> → <code>あ</code>), and Japanese romaji (<code>nihongo</code> → 日本語).</sub>
+  <img src="docs/readme/demo-pc.gif" width="780" alt="Animated demo of SebType typing Chinese Pinyin (nihao → 你好, abbreviated ranh → 然后), switching via language pill (中 → あ), and converting Japanese romaji (nihongo → 日本語)" /><br />
+  <sub><strong>Live PC typing demo</strong> — full &amp; abbreviated Chinese Pinyin (<code>nihao</code> → 你好, <code>ranh</code> → 然后), instant language pill (<code>中</code> → <code>あ</code>), and Japanese romaji conversion (<code>nihongo</code> → 日本語).</sub>
 </p>
 
 ### Phone & Desktop Gallery
 
 <table>
   <tr>
-    <td width="58%" align="center" valign="top">
-      <img src="docs/readme/pc-candidates-picnic.png" width="100%" alt="SebType 0.5.0 Picnic candidate windows: horizontal Chinese with emoji, horizontal Japanese, and vertical abbreviated Chinese" /><br />
-      <sub><strong>Picnic candidate boxes</strong> — horizontal &amp; vertical layouts with pixel pig and inline emoji</sub><br /><br />
-      <img src="docs/readme/pc-candidates-system.png" width="100%" alt="SebType 0.5.0 System candidate windows in KDE Breeze Light and Dark themes" /><br />
-      <sub><strong>System theme</strong> — adapts automatically to your desktop's light &amp; dark palette</sub><br /><br />
-      <img src="docs/readme/pc-pills.png" width="100%" alt="SebType 0.5.0 caret language switch pills: EN, 中, あ, ア" /><br />
-      <sub><strong>Caret language pills</strong> — instant visual feedback on <code>Win+Space</code> and <code>Alt+`</code></sub>
+    <td width="58%" align="center" valign="bottom">
+      <img src="docs/readme/phone-keyboard.png" width="380" alt="SebType's keyboard on Android in the Picnic look, showing Chinese candidates for ni" /><br />
+      <sub><strong>Android keyboard</strong> — unified layout across 中文, 日本語 &amp; English</sub>
     </td>
-    <td width="42%" align="center" valign="top">
-      <img src="docs/readme/phone-keyboard.png" width="100%" alt="SebType's keyboard on Android in the Picnic look, with Chinese candidates" /><br />
-      <sub><strong>Android keyboard</strong> — unified layout across 中文, 日本語 &amp; English</sub><br /><br />
-      <img src="docs/readme/phone-settings.png" width="245" alt="SebType's settings on Android: Languages, Keyboard, Privacy, Sync and backup, About" /><br />
+    <td width="42%" align="center" valign="bottom">
+      <img src="docs/readme/phone-settings.png" width="245" alt="SebType's settings on Android: Languages, Keyboard, Privacy, Sync & backup, About" /><br />
       <sub><strong>Android settings</strong> — clean Picnic cards, zero clutter</sub>
     </td>
   </tr>
 </table>
 
 <p align="center">
-  <img src="docs/readme/pc-configurator.png" width="660" alt="SebType 0.5.0 Configurator showing Languages (English, 中文 Pinyin/Wubi 86, 日本語 Romaji), 简体/繁體, punctuation, and emoji toggles" /><br />
+  <img src="docs/readme/pc-candidates-picnic.png" width="760" alt="SebType Picnic candidate boxes: horizontal Chinese with inline emoji, horizontal Japanese romaji, and vertical abbreviated Chinese" /><br />
+  <sub><strong>Picnic candidate boxes</strong> — horizontal &amp; vertical layouts with SebType's pixel pig and inline emoji.</sub>
+</p>
+
+<p align="center">
+  <img src="docs/readme/pc-candidates-system.png" width="760" alt="SebType System candidate boxes in KDE Breeze Light and Dark themes" /><br />
+  <sub><strong>System theme</strong> — adapts automatically to your desktop's light &amp; dark palette.</sub>
+</p>
+
+<p align="center">
+  <img src="docs/readme/pc-pills.png" width="760" alt="SebType caret language switch pills: EN, 中, あ, ア" /><br />
+  <sub><strong>Caret language pills</strong> — instant visual feedback on <code>Win+Space</code> and <code>Alt+`</code>.</sub>
+</p>
+
+<p align="center">
+  <img src="docs/readme/pc-configurator.png" width="680" alt="SebType Configurator showing Languages (English, 中文 Pinyin/Wubi 86, 日本語 Romaji), 简体/繁體, punctuation, and emoji toggles" /><br />
   <sub><strong>SebType Configurator</strong> (Linux &amp; Windows) — reorder languages, toggle Pinyin / Wubi 86, 简体 / 繁體, fuzzy pinyin, custom words, themes, privacy, and self-hosted sync.</sub>
 </p>
 
@@ -51,20 +60,14 @@
 
 ## Features
 
-| | Highlight |
+| Feature | Highlight |
 |---|---|
-| **Three languages, one keyboard** | **中文 Pinyin** (full, abbreviated, fuzzy pinyin, 简体/繁體, inline emoji) plus optional **Wubi 86** on PC (`zh.dict`, `wb86.dict`), **日本語 Romaji Kana-Kanji** (`ja.dict`), and **English** (`en_US.dict`). `ranh` gives **然后**, `nihongo` gives **日本語**. |
-| **Identical everywhere** | Android, Linux, and Windows all run the exact same Apache-2.0 C++20 engines, binary dictionaries, and neural models — words rank the same on every device, and all three phone languages share one layout. |
-| **SebType-Next neural LMs** | On-device 16-layer neural language models (`chinese.sblm` 47.8 MiB, `japanese.sblm` 47.2 MiB, `english.sblm` 67.4 MiB) running on SebType's zero-external-dependency C++20/SIMD **`sebtype-rt`** engine with `5.3 MB` load RSS and direct uncompressed APK `mmap` on Android. |
-| **Picnic & System looks** | Soft peach-gingham **Picnic** theme with SebType's pixel pig across the phone keyboard, PC candidate boxes, Configurator, and Windows installer — or switch to **System** mode to follow KDE Breeze light/dark automatically. |
-| **Zero external engine baggage** | 100% self-owned Apache-2.0 input stack: standalone Linux daemon (`sebtype-im` speaking Wayland `zwp_input_method_v1`, XWayland XIM, IBus portal, and D-Bus tray), native Windows TSF text service, and slim Rust/Slint Configurator. |
+| **Three languages, one keyboard** | **中文 Pinyin** (full, abbreviated, fuzzy pinyin, 简体/繁體, inline emoji) plus optional **Wubi 86** on PC, **日本語 Romaji Kana-Kanji**, and **English** with smart autocorrect. `ranh` gives **然后**, `nihongo` gives **日本語**. |
+| **Identical everywhere** | Android, Linux, and Windows all run the exact same typing engines, dictionaries, and neural language models — words rank the same on every device, and all three phone languages share one layout. |
+| **Smart on-device prediction** | Built-in neural language models for Chinese, Japanese, and English run locally on your device — accurate sentence-level conversion and next-word prediction with zero cloud calls. |
+| **Picnic & System looks** | Soft peach-gingham **Picnic** theme with SebType's pixel pig across the phone keyboard, PC candidate boxes, Configurator, and Windows installer — or switch to **System** mode to follow KDE Breeze light and dark themes automatically. |
+| **Self-contained & lightweight** | Standalone native input method on Linux (Wayland and XWayland apps), native TSF text service on Windows, and a clean Android keyboard app with a unified desktop Configurator. |
 | **Learns locally, syncs privately** | Words you choose rise to the top automatically and sync between your phone and PCs only through a lightweight server you host yourself. |
-
-### On-Device Neural Language Model Quality (0.5.0)
-
-<p align="center">
-  <img src="docs/readme/lm-benchmarks.svg" width="840" alt="SebType-Next 0.5.0 vs 0.4.4 language model benchmarks across English, Chinese, and Japanese plus 5.3 MB zero-repack load RSS" />
-</p>
 
 ---
 
@@ -75,7 +78,7 @@ Download the latest installers from **[GitHub Releases](https://github.com/S-Seb
 | Platform | Package | Quick install |
 |---|---|---|
 | **Android** (`arm64-v8a`) | `SebType-<version>-arm64-v8a.apk` | Install the APK, open **SebType**, and enable it in System Settings. App ID `dev.sebb.sebtype` installs cleanly alongside Gboard and checks GitHub Releases for updates. |
-| **Linux** (KDE Plasma Wayland, Fedora / Nobara) | `SebType-setup-<version>-linux-x86_64.sh` | Run `sh SebType-setup-<version>-linux-x86_64.sh` — installs SebType's standalone `/usr/bin/sebtype-im` daemon + Configurator for native Wayland and XWayland apps (Steam, WINE/Proton, WeChat, Java). See [Linux setup](pc/linux/README.md). |
+| **Linux** (KDE Plasma Wayland, Fedora / Nobara) | `SebType-setup-<version>-linux-x86_64.sh` | Run `sh SebType-setup-<version>-linux-x86_64.sh` — installs SebType's standalone Linux input method and Configurator for native Wayland and XWayland apps (Steam, WINE/Proton, WeChat, Java). See [Linux setup](pc/linux/README.md). |
 | **Windows** (`x64`) | `SebType-setup-<version>.exe` | Run the Picnic Setup installer — installs SebType's native TSF text service (`x64` + `x86` app support) and Configurator, with English, 中文, and 日本語 each optional. See [Windows setup](pc/windows/README.md). |
 
 On Linux and Windows, open **SebType Configurator** from your app menu to reorder languages, switch between Pinyin and Wubi 86, configure fuzzy pinyin, add personal words, choose Picnic or System appearance, and manage privacy & sync.
@@ -115,18 +118,14 @@ Everything is saved locally first and syncs quietly in the background — typing
 
 ## For Developers
 
-SebType 0.5.0 is built as a single, self-contained C++20 core and SIMD runtime shared cleanly across Android, Linux, and Windows — with zero external IME frameworks or third-party inference runtimes.
-
-<p align="center">
-  <img src="docs/readme/architecture.svg" width="840" alt="SebType 0.5.0 layered zero-dependency architecture diagram showing Android/Linux/Windows/Configurator/Sync frontends, C++20 core, Zero-Copy Dict Readers, sebtype-rt SIMD runtime, binary dictionaries, and .sblm models" />
-</p>
+SebType is built around a single, self-contained Apache-2.0 C++20 core (`core/`) and zero-dependency SIMD inference runtime (`sebtype-rt`, running on-device `SebType-Next` `.sblm` models with `5.3 MB` load RSS and direct uncompressed APK `mmap` on Android), shared cleanly across Android, Linux (`sebtype-im`), and Windows (TSF).
 
 ### Repository Map
 
 | Component | Stack | Description & Docs |
 |---|---|---|
 | [`core/`](core/README.md) | C++20 | Shared `sebtype::Core`, paging, settings (`sebtype.conf`), `PinyinEngine`, `WubiEngine`, `KanaKanjiEngine`, and `EnglishEngine` |
-| [`engines/sebtype-lm/`](engines/sebtype-lm/README.md) | C++20 / SIMD | Zero-dep `sebtype-rt` inference runtime (AVX2+FMA+F16C, ARM64 NEON+`sdot`, scalar), `parent[cell]` KV-tree arena, and shipped `.sblm` models |
+| [`engines/sebtype-lm/`](engines/sebtype-lm/README.md) | C++20 / SIMD | Zero-dep `sebtype-rt` inference runtime (AVX2+FMA+F16C, ARM64 NEON+`sdot`, scalar), `parent[cell]` KV-tree arena, and shipped `.sblm` models (`chinese.sblm`, `japanese.sblm`, `english.sblm`) |
 | [`linux/`](linux/) & [`pc/linux/`](pc/linux/README.md) | C++20 / Cairo / Pango | Standalone Apache-2.0 `/usr/bin/sebtype-im` daemon (`zwp_input_method_v1`, XIM, IBus portal, Cairo/Pango UI, D-Bus StatusNotifierItem tray) + Fedora RPM packaging |
 | [`windows/`](windows/README.md) & [`pc/windows/`](pc/windows/README.md) | C++20 / TSF / Inno Setup | Native Windows Text Services Framework (`sebtype.dll` x64/x86 + `sebtype-server.exe`) and Picnic Setup installer |
 | [`android/`](android/) | Kotlin / C++20 JNI | `dev.sebb.sebtype` arm64 keyboard app with unified 3-language layout and zero-copy uncompressed APK `.sblm` / `.dict` `mmap` |
@@ -194,7 +193,7 @@ SebType's own code is licensed under the **[Apache License 2.0](LICENSE-SebType)
 | **`data/chinese/zh.dict`** (jieba, pypinyin, THUOCL, CC-CEDICT, OpenCC dictionaries, Unicode CLDR, SebType corpus counts &amp; reading overrides) | CC BY-SA 4.0 ([data/chinese/LICENSE](data/chinese/LICENSE)) |
 | **`data/wubi/wb86.dict`** (fcitx/libime Wubi 86 table, jieba, OpenCC dictionaries) | LGPL-3.0-or-later ([data/wubi/LICENSE](data/wubi/LICENSE)) |
 | **`data/japanese/ja.dict`** (Mozc OSS dictionary data, NAIST IPAdic, SudachiDict, EDRDG JMdict, Unicode CLDR, SebType corpus counts) | CC BY-SA 4.0 ([data/japanese/LICENSE](data/japanese/LICENSE)) |
-| **`engines/sebtype-lm/{english,chinese,japanese}.sblm`** (`SebType-Next` 0.5.0 models trained on open corpora listed in [NOTICE](NOTICE)) | CC BY-SA 4.0 ([engines/LICENSE](engines/LICENSE), [NOTICE](NOTICE)) |
+| **`engines/sebtype-lm/{english,chinese,japanese}.sblm`** (`SebType-Next` models trained on open corpora listed in [NOTICE](NOTICE)) | CC BY-SA 4.0 ([engines/LICENSE](engines/LICENSE), [NOTICE](NOTICE)) |
 | **`android/app/src/main/assets/emoji/emoji.txt`** (Unicode emoji list &amp; CLDR annotations + SebType ASCII faces) | Unicode License v3 |
 | **Fonts &amp; tray glyph outlines** (Nunito, Pixelify Sans, Jersey 10, Noto Sans CJK) | SIL Open Font License 1.1 ([OFL-Nunito](art/fonts/OFL-Nunito.txt), [OFL-PixelifySans](art/fonts/OFL-PixelifySans.txt)) |
 | **SebType Configurator Rust crates** (Slint, winit, and transitive dependencies) | MIT, Apache-2.0, BSD, BSL-1.0, ISC, Zlib, Unicode-3.0, Slint Royalty-free 2.0 (installed in `licenses\configurator\` on Windows and `/usr/share/licenses/sebtype/configurator-crates-LICENSE` on Linux) |
