@@ -608,7 +608,13 @@ check learned-words-kept learned_words
 
 # 13. System update keeps sebtype intact.
 system_update() {
-  dnf -y --best distro-sync && dnf -y upgrade &&
+  local best=--best
+  if ((has_old)); then
+    # Legacy 0.2.0 leaves Fedora's fcitx5-qt6 installed, which SebType 0.5.0 no longer depends on,
+    # so an upstream Fedora qt6-qtbase/fcitx5-qt6 rebuild lag must not break SebType CI.
+    best=--no-best
+  fi
+  dnf -y "$best" distro-sync && dnf -y "$best" upgrade &&
     [[ $(rpm -q --qf '%{VERSION}-%{RELEASE}' sebtype) == "$(< /src/VERSION)-$SEBTYPE_RPM_RELEASE" ]] && fedora_rime
 }
 check system-update system_update
