@@ -138,7 +138,7 @@ class IbusContext final : public FrontendSink {
   void hideAuxiliaryText();
   void maybeRequestSurroundingText();
   bool hasTrustedScope() const;
-  void forwardSurroundingContext();
+  void forwardSurroundingContext(bool allowStart = false);
   void invalidatePushedContext();
   sd_bus_message *newContextSignal(const char *member) const;
   void emitSimpleSignal(const char *member) const;

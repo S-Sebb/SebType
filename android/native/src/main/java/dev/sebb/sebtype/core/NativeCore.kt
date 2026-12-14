@@ -207,6 +207,7 @@ object NativeCore {
     const val XK_Return = 0xff0d
     const val XK_Left = 0xff51
     const val XK_Right = 0xff53
+    const val XK_Delete = 0xffff
 }
 
 /** What is typed after a call (sebtype_jni.cpp's state()). Positions are in UTF-16 units, as Android's. */

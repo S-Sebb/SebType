@@ -222,7 +222,7 @@ class WaylandImSession final : public FrontendSink {
   void clearClientPreedit();
   void applyContentPolicy();
   void applyScope();
-  void forwardSurroundingContext();
+  void forwardSurroundingContext(bool allowStart = false);
   void invalidatePushedContext();
 
   SebTypeApp *app_ = nullptr;

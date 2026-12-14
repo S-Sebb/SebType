@@ -469,15 +469,21 @@ WaylandImSession::WaylandImSession(SebTypeApp *app, WaylandContextSink *sink, Cl
 
 void WaylandImSession::setActiveAppId(const std::string &appId) {
   const std::string norm = wayland::normalizeAppId(appId);
-  if (norm == activeAppId_) return;
+  if (norm == activeAppId_) {
+    // If onActivate(appIdSynced=false) left scope cleared while waiting for the window observer,
+    // confirming the same app ID now settles the session and enables its trusted scope (#815).
+    if (active_ && app_ && !appIdSettledInSession_ && !norm.empty() && norm != "wayland-unknown") {
+      appIdSettledInSession_ = true;
+      applyScope();
+    }
+    return;
+  }
   activeAppId_ = norm;
   if (!active_ || !app_) return;
 
   const bool withinGrace = (clock_() - activatedAt_) <= kLateAppIdGrace;
   const bool lateInitialSettle = !appIdSettledInSession_ && withinGrace;
-  if (norm != "wayland-unknown") {
-    appIdSettledInSession_ = true;
-  }
+  appIdSettledInSession_ = (norm != "wayland-unknown");
 
   if (lateInitialSettle && sessionUserOverride_) {
     // Late observerDisplay_ focus settle after the user already switched language/mode or began
@@ -650,7 +656,9 @@ void WaylandImSession::onCommitState(uint32_t serial) {
 
 void WaylandImSession::applyScope() {
   if (!app_) return;
-  const bool named = !activeAppId_.empty() && activeAppId_ != "wayland-unknown";
+  // Never reuse a previous session's appId for RecentContext until the window observer has
+  // confirmed the active window for this session (appIdSettledInSession_, #815).
+  const bool named = appIdSettledInSession_ && !activeAppId_.empty() && activeAppId_ != "wayland-unknown";
   app_->core().setScope(activeAppId_, named);
 }
 
@@ -659,12 +667,18 @@ void WaylandImSession::invalidatePushedContext() {
   lastContext_ = {};
 }
 
-void WaylandImSession::forwardSurroundingContext() {
+void WaylandImSession::forwardSurroundingContext(bool allowStart) {
   if (!active_ || !app_ || !hasSurrounding_) return;
   if (policy_.bypassIme || policy_.field == Field::Password) return;
   if (app_->core().field() == Field::Password) return;
   const Lang lang = app_->core().language();
-  if (Engine *e = app_->core().running(lang); e && e->composing()) return;
+  Engine *e = app_->core().running(lang);
+  if (!e) {
+    // Do not cold-start a stopped engine on focus/surrounding_text; wait until a typing key arrives.
+    if (!allowStart || lang == Lang::English) return;
+  } else if (e->composing()) {
+    return;
+  }
 
   const SurroundingContext next =
       extractSurroundingContext(surroundingText_, surroundingCursor_, surroundingAnchor_);
@@ -782,9 +796,12 @@ void WaylandImSession::onKey(uint32_t time, uint32_t keycode, uint32_t sym, uint
 
     const auto before = modeSnapshot();
     const bool capsBefore = app_->core().capsLock();
-    if (!isModifier(sym)) invalidatePushedContext();
     Key k{sym, mods, /*release=*/false};
     k.repeat = repeated;
+    if (typesText(k) && hasSurrounding_ && !hasPushedContext_) {
+      forwardSurroundingContext(/*allowStart=*/true);
+    }
+    if (!isModifier(sym)) invalidatePushedContext();
     const bool taken = app_->processKey(k, this);
     const auto after = modeSnapshot();
     if (std::get<0>(after) != std::get<0>(before)) {
@@ -1621,26 +1638,32 @@ void WaylandIm::removePlasmaWindow(TrackedWindow *tw) {
     if ((*it)->proxy) org_kde_plasma_window_destroy((*it)->proxy);
     windows_.erase(it);
     focusTracker_.removeWindow(id);
-    session_.setActiveAppId(focusTracker_.activeAppId());
+    if (focusTracker_.hasActiveWindow()) session_.setActiveAppId(focusTracker_.activeAppId());
   }
 }
 
 void WaylandIm::onWinAppIdChanged(void *data, org_kde_plasma_window *, const char *appId) {
   auto *tw = static_cast<TrackedWindow *>(data);
   tw->owner->focusTracker_.setAppId(tw->id, appId ? appId : "");
-  tw->owner->session_.setActiveAppId(tw->owner->focusTracker_.activeAppId());
+  if (tw->owner->focusTracker_.hasActiveWindow()) {
+    tw->owner->session_.setActiveAppId(tw->owner->focusTracker_.activeAppId());
+  }
 }
 
 void WaylandIm::onWinResourceNameChanged(void *data, org_kde_plasma_window *, const char *resourceName) {
   auto *tw = static_cast<TrackedWindow *>(data);
   tw->owner->focusTracker_.setResourceName(tw->id, resourceName ? resourceName : "");
-  tw->owner->session_.setActiveAppId(tw->owner->focusTracker_.activeAppId());
+  if (tw->owner->focusTracker_.hasActiveWindow()) {
+    tw->owner->session_.setActiveAppId(tw->owner->focusTracker_.activeAppId());
+  }
 }
 
 void WaylandIm::onWinStateChanged(void *data, org_kde_plasma_window *, uint32_t flags) {
   auto *tw = static_cast<TrackedWindow *>(data);
   tw->owner->focusTracker_.setState(tw->id, flags, ORG_KDE_PLASMA_WINDOW_MANAGEMENT_STATE_ACTIVE);
-  tw->owner->session_.setActiveAppId(tw->owner->focusTracker_.activeAppId());
+  if (tw->owner->focusTracker_.hasActiveWindow()) {
+    tw->owner->session_.setActiveAppId(tw->owner->focusTracker_.activeAppId());
+  }
 }
 
 void WaylandIm::onWinUnmapped(void *data, org_kde_plasma_window *) {

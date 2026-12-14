@@ -34,24 +34,45 @@ class MockEngine final : public Engine {
   bool key(const Key &k) override {
     if (!k.release && k.sym == 'a') {
       commit_ = "你";
+      composing_ = false;
+      return true;
+    }
+    if (!k.release && k.sym == 'n') {
+      composing_ = true;
+      preeditText_ = "n";
       return true;
     }
     return false;
   }
   std::string takeCommit() override { return std::exchange(commit_, {}); }
-  Preedit preedit() override { return {}; }
+  Preedit preedit() override {
+    Preedit p;
+    if (!preeditText_.empty()) p.segments.push_back({preeditText_, true, false});
+    return p;
+  }
   Page page() override { return {}; }
   void select(int) override {}
   void changePage(bool) override {}
-  void clear() override {}
-  void flush() override {}
-  bool composing() override { return false; }
+  void clear() override {
+    composing_ = false;
+    preeditText_.clear();
+    liveContext_.clear();
+    ++clearCount;
+  }
+  void flush() override {
+    if (composing_) {
+      commit_ = std::exchange(preeditText_, {});
+      composing_ = false;
+    }
+  }
+  bool composing() override { return composing_; }
   bool latin() override { return false; }
   void setLatin(bool) override {}
   bool alternate() override { return false; }
   void setAlternate(bool) override {}
 
   void setContext(const std::string &before, const std::string &after, bool selection) override {
+    liveContext_ = before;
     contextCalls.push_back({before, after, selection});
   }
   void setRecentContext(const RecentContext *recent, const std::string &scope) override {
@@ -62,9 +83,13 @@ class MockEngine final : public Engine {
   std::vector<ContextCall> contextCalls;
   const RecentContext *recentPtr = nullptr;
   std::string recentScope;
+  std::string liveContext_;
+  int clearCount = 0;
 
  private:
   std::string commit_;
+  std::string preeditText_;
+  bool composing_ = false;
 };
 
 void testProtocolHasBeforeRoundTrip() {
@@ -211,12 +236,122 @@ void testHybridSetContextAndPasswordGating() {
   CHECK(zh->contextCalls.size() == 4);
 }
 
+void testFocusInDoesNotColdStartStoppedEngine() {
+  int factoryCalls = 0;
+  Settings s;
+  s.languages = {Lang::Chinese, Lang::English};
+  Core core(
+      [&](Lang l) -> std::unique_ptr<Engine> {
+        if (l == Lang::Chinese) {
+          ++factoryCalls;
+          return std::make_unique<MockEngine>();
+        }
+        return nullptr;
+      },
+      s);
+  applyClientScope(core, 7001);
+  CHECK(core.running(Lang::Chinese) == nullptr);
+
+  Request focusIn{Op::FocusIn};
+  focusIn.lang = Lang::Chinese;
+  focusIn.before = "冷启动不应发生";
+  focusIn.hasBefore = true;
+  applyRequestContext(core, focusIn);
+  CHECK(factoryCalls == 0 && core.running(Lang::Chinese) == nullptr);
+
+  // First Op::Key with hasBefore=true does start the engine and apply context.
+  Request keyReq{Op::Key};
+  keyReq.lang = Lang::Chinese;
+  keyReq.before = "首次按键上下文";
+  keyReq.hasBefore = true;
+  applyRequestContext(core, keyReq);
+  CHECK(factoryCalls == 1 && core.running(Lang::Chinese) != nullptr);
+}
+
+void testInterleavedFocusInDelayedFocusOutAndFirstKeyTakeover() {
+  MockEngine *zh = nullptr;
+  Settings s;
+  s.languages = {Lang::Chinese, Lang::English};
+  Core core(
+      [&](Lang l) -> std::unique_ptr<Engine> {
+        if (l == Lang::Chinese) {
+          auto e = std::make_unique<MockEngine>();
+          zh = e.get();
+          return e;
+        }
+        return nullptr;
+      },
+      s);
+  core.engine(Lang::Chinese);
+
+  Composer composer;
+  uint32_t focusedScopePid = 0;
+
+  // 1. App A (authPid=100, thread=10) commits "你" (into pendingTurn_) and starts composing "n".
+  applyClientScope(core, 100);
+  focusedScopePid = 100;
+  Request aCommit{Op::Key};
+  aCommit.client = 100, aCommit.thread = 10, aCommit.lang = Lang::Chinese, aCommit.key = {'a', 0, false};
+  composer.resets(aCommit);
+  CHECK(core.key(aCommit.key) && core.takeCommit() == "你");
+
+  Request aComp{Op::Key};
+  aComp.client = 100, aComp.thread = 10, aComp.lang = Lang::Chinese, aComp.key = {'n', 0, false};
+  composer.resets(aComp);
+  CHECK(core.key(aComp.key) && zh->composing());
+
+  // 2. App B (authPid=200, thread=20, SAME language Chinese) sends FocusIn with hasBefore="今天".
+  // Must resolve App A's ownership BEFORE switching scope and BEFORE applying App B's hasBefore!
+  Request bFocusIn{Op::FocusIn};
+  bFocusIn.client = 200, bFocusIn.thread = 20, bFocusIn.lang = Lang::Chinese;
+  bFocusIn.before = "今天", bFocusIn.hasBefore = true;
+  CHECK(resolveOtherComposer(core, composer, bFocusIn));
+  CHECK(!zh->composing());
+  // App A's pending turn "你" was flushed to App A's own scope (win-pid:100), never App B's!
+  CHECK(core.recentContext().recentText("win-pid:100") == "你");
+  CHECK(core.recentContext().recentText("win-pid:200").empty());
+
+  applyClientScope(core, 200);
+  focusedScopePid = 200;
+  applyRequestContext(core, bFocusIn);
+  CHECK(core.activeScope() == "win-pid:200");
+  CHECK(zh->liveContext_ == "今天");
+
+  // 3. Delayed FocusOut from App A arrives: composer.resets() is false, so App B's scope and context stay intact.
+  Request aFocusOut{Op::FocusOut};
+  aFocusOut.client = 100, aFocusOut.thread = 10, aFocusOut.lang = Lang::Chinese;
+  CHECK(!composer.resets(aFocusOut));
+  CHECK(!clearClientScopeOnFocusOut(core, /*authPid=*/100, focusedScopePid, /*isActiveComposer=*/false));
+  CHECK(core.activeScope() == "win-pid:200");
+  CHECK(core.recentContext().recentText("win-pid:200").empty());
+
+  // 4. First key from App B arrives (with hasBefore=false, e.g. locked TSF on keydown):
+  // shouldClearOnTakeOver MUST be false so App B's FocusIn context ("今天") is NOT wiped!
+  Request bFirstKey{Op::Key};
+  bFirstKey.client = 200, bFirstKey.thread = 20, bFirstKey.lang = Lang::Chinese, bFirstKey.key = {'n', 0, false};
+  bFirstKey.hasBefore = false;
+  const int clearsBefore = zh->clearCount;
+  CHECK(!shouldClearOnTakeOver(core, composer, bFirstKey));
+  composer.resets(bFirstKey);
+  CHECK(zh->clearCount == clearsBefore);
+  CHECK(zh->liveContext_ == "今天");
+  CHECK(core.key(bFirstKey.key) && zh->composing());
+
+  // 5. Contrast: if App C (300, 30) sends Op::Key directly WITHOUT FocusIn while App B still owns composer,
+  // shouldClearOnTakeOver MUST be true so App B's composition is cleared.
+  Request cDirectKey{Op::Key};
+  cDirectKey.client = 300, cDirectKey.thread = 30, cDirectKey.lang = Lang::Chinese, cDirectKey.key = {'n', 0, false};
+  CHECK(shouldClearOnTakeOver(core, composer, cDirectKey));
+}
+
 }  // namespace
 
 int main() {
   testProtocolHasBeforeRoundTrip();
   testTrustedPidScopeAndFocusOut();
   testHybridSetContextAndPasswordGating();
+  testFocusInDoesNotColdStartStoppedEngine();
+  testInterleavedFocusInDelayedFocusOutAndFirstKeyTakeover();
   std::printf(failures ? "server context test: %d failed\n" : "server context test: all passed\n", failures);
   return failures ? 1 : 0;
 }

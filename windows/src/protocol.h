@@ -63,6 +63,7 @@ struct Request {
 // of the same app (#674), nor an app whose FocusOut came after another app began typing (#688).
 struct Composer {
   uint32_t client = 0, thread = 0;
+  bool active() const { return client != 0 || thread != 0; }
   bool mine(const Request &q) const { return q.client == client && q.thread == thread; }
   // A key-up from another app or thread than the one typing, late from the app typed in before: it neither takes
   // the typing over nor reaches the core, where it would drop what the one typing has typed.

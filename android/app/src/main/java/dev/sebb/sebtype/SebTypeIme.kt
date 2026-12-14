@@ -531,10 +531,15 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
      * than by what 中文 committed. Only a running Rime is told: asking a stopped one would start it (#351),
      * and it reads the text when the field is entered next.
      */
-    private fun chineseContext() {
+    private fun chineseContext(allowFlushTurn: Boolean = true, clearPendingTurn: Boolean = false) {
         val around = aroundForEngine()
         post({
             if (!running(CHINESE)) return@post null
+            // On delete / direct-edit paths, never let an empty field flush deleted or unsent text
+            // from Core::pendingTurn_ into RecentContext as if it had been sent (#815).
+            if ((clearPendingTurn || (!allowFlushTurn && around.before.isEmpty())) && !engineComposing) {
+                key(NativeCore.XK_Delete, 0)
+            }
             setContext(around.before, around.after, false)
             state()
         }) {
@@ -561,10 +566,15 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
      * than by what 日本語 committed. Only a running engine is told: asking a stopped one would start it on the
      * keys' thread instead of [Engines.prepareJapanese]'s background thread.
      */
-    private fun japaneseContext() {
+    private fun japaneseContext(allowFlushTurn: Boolean = true, clearPendingTurn: Boolean = false) {
         val around = aroundForEngine()
         post({
             if (!running(JAPANESE)) return@post null
+            // On delete / direct-edit paths, never let an empty field flush deleted or unsent text
+            // from Core::pendingTurn_ into RecentContext as if it had been sent (#815).
+            if ((clearPendingTurn || (!allowFlushTurn && around.before.isEmpty())) && !engineComposing) {
+                key(NativeCore.XK_Delete, 0)
+            }
             setContext(around.before, around.after, false)
             state()
         }) {
@@ -583,13 +593,14 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     /**
      * Refreshes 中文 / 日本語 context after direct field mutations (non-composing Backspace, emoji,
      * long-press punctuation, clipboard paste, cursor/delete swipes) whose [Editor.expect] causes
-     * [onUpdateSelection] to treat them as internal rather than external edits.
+     * [onUpdateSelection] to treat them as internal rather than external edits. Never flushes
+     * [Core::pendingTurn_] into RecentContext on empty-field delete/move paths (#815).
      */
-    private fun syncCjkContext() {
+    private fun syncCjkContext(clearPendingTurn: Boolean = false) {
         if (!toEngine) return
         when (lang) {
-            CHINESE -> chineseContext()
-            JAPANESE -> japaneseContext()
+            CHINESE -> chineseContext(allowFlushTurn = false, clearPendingTurn = clearPendingTurn)
+            JAPANESE -> japaneseContext(allowFlushTurn = false, clearPendingTurn = clearPendingTurn)
         }
     }
 
@@ -767,9 +778,25 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             }
             Code.DELETE -> {
                 resetMultiTap()
-                whileComposing(NativeCore.XK_BackSpace) {
-                    editor.deleteBefore()
-                    syncCjkContext()
+                if (toEngine) {
+                    chineseContextIfMissed()
+                    val curLang = lang
+                    post({
+                        if (engineComposing) key(NativeCore.XK_BackSpace, 0).recorded()
+                        else {
+                            // Feed idle BackSpace to Core::key so Core::pendingTurn_ pops the deleted char (#815).
+                            if (running(curLang)) key(NativeCore.XK_BackSpace, 0)
+                            null
+                        }
+                    }) {
+                        if (it != null) show(it)
+                        else {
+                            editor.deleteBefore()
+                            syncCjkContext()
+                        }
+                    }
+                } else {
+                    NativeCore.after { editor.deleteBefore() }
                 }
             }
             Code.SYMBOLS -> { resetMultiTap(); setPage(if (page != Page.SYMBOLS) Page.SYMBOLS else Page.LETTERS) }
@@ -1112,7 +1139,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             if (done) autoShift()
             // English reads the text the words went from (#280)
             if (done && english && toEngine) englishContext()
-            else if (done) syncCjkContext()
+            else if (done) syncCjkContext(clearPendingTurn = true)
         }
     }
 

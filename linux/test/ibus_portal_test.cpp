@@ -3,6 +3,9 @@
 
 #include <gtest/gtest.h>
 
+#include <filesystem>
+#include <unistd.h>
+
 namespace sebtype::daemon {
 namespace {
 
@@ -115,8 +118,17 @@ TEST(IbusPortalTest, ExtractSurroundingContextCodePointOffsets) {
 }
 
 TEST(IbusPortalTest, TrustedScopeAndHybridSurroundingText) {
+  namespace fs = std::filesystem;
+  const fs::path tmp = fs::temp_directory_path() / ("sebtype-ibus-test-" + std::to_string(::getpid()));
+  std::error_code ec;
+  fs::remove_all(tmp, ec);
+  fs::create_directories(tmp / "data", ec);
+  fs::create_symlink(SEBTYPE_ZH_DICT, tmp / "data" / "zh.dict", ec);
+
   AppOptions opts;
   opts.headless = true;
+  opts.configDir = (tmp / "cfg").string();
+  opts.dataDir = (tmp / "data").string();
   opts.allowLegacyMigration = false;
   SebTypeApp app(nullptr, opts);
   IbusPortal portal(&app, nullptr, nullptr);
@@ -126,7 +138,19 @@ TEST(IbusPortalTest, TrustedScopeAndHybridSurroundingText) {
   IbusContext genericCtx(&portal, 2, "/org/freedesktop/IBus/InputContext_2", ":1.11", "gtk3-im", /*namedApp=*/true);
   IbusContext unnamedCtx(&portal, 3, "/org/freedesktop/IBus/InputContext_3", ":1.12", "ibus-ic-3", /*namedApp=*/false);
 
-  // Cached surrounding text received before FocusIn is forwarded when FocusIn runs.
+  // Surrounding text must NOT cold-start a stopped engine.
+  portal.focusContext(&wechat);
+  app.selectLanguage(Lang::Chinese);
+  app.core().stop(Lang::Chinese);
+  ASSERT_EQ(app.core().running(Lang::Chinese), nullptr);
+  EXPECT_EQ(app.core().activeScope(), "wechat");
+  wechat.onSurroundingText("未启动时的上下文", 8, 8);
+  EXPECT_EQ(app.core().running(Lang::Chinese), nullptr);
+  EXPECT_EQ(wechat.contextPushCount(), 0u);
+
+  // Once the engine is running, cached surrounding text is forwarded when FocusIn runs.
+  ASSERT_NE(app.core().engine(Lang::Chinese), nullptr);
+  portal.unfocusContext(&wechat);
   wechat.onSurroundingText("你好世界", 2, 2);
   EXPECT_EQ(wechat.contextPushCount(), 0u);  // not focused yet
   portal.focusContext(&wechat);
@@ -158,6 +182,8 @@ TEST(IbusPortalTest, TrustedScopeAndHybridSurroundingText) {
   portal.focusContext(&unnamedCtx);
   EXPECT_TRUE(app.core().activeScope().empty());
   portal.unfocusContext(&unnamedCtx);
+
+  fs::remove_all(tmp, ec);
 }
 
 }  // namespace

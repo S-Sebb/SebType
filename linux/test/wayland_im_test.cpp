@@ -1559,16 +1559,36 @@ TEST(WaylandImTest, TrustedScopeRejectsWaylandUnknownAndClearsOnDeactivate) {
   session.onDeactivate();
   EXPECT_TRUE(app.core().activeScope().empty());
 
-  // Re-activating on a known app restores its scope immediately.
+  // Re-activating on a known app with appIdSynced=true restores its scope immediately.
   session.onActivate(/*appIdSynced=*/true);
   session.onCommitState(2);
   EXPECT_EQ(app.core().activeScope(), "org.mozilla.firefox");
+
+  // Unsynchronized activation (appIdSynced=false) with stale previous appId MUST keep scope
+  // cleared until the window observer confirms the active window (even when it confirms the same app!).
+  session.onDeactivate();
+  EXPECT_TRUE(app.core().activeScope().empty());
+  session.onActivate(/*appIdSynced=*/false);
+  session.onCommitState(3);
+  EXPECT_EQ(session.activeAppId(), "org.mozilla.firefox");
+  EXPECT_TRUE(app.core().activeScope().empty());
+  // Observer confirms the same app -> settles session and enables its trusted scope.
+  session.setActiveAppId("org.mozilla.firefox.desktop");
+  EXPECT_EQ(app.core().activeScope(), "org.mozilla.firefox");
+
+  // Unsynchronized activation followed by settlement to a different app switches scope to the new app.
+  session.onDeactivate();
+  session.onActivate(/*appIdSynced=*/false);
+  session.onCommitState(4);
+  EXPECT_TRUE(app.core().activeScope().empty());
+  session.setActiveAppId("org.kde.kate.desktop");
+  EXPECT_EQ(app.core().activeScope(), "org.kde.kate");
 
   // RebindApp path (late settle after user override) also sets trusted scope.
   session.onDeactivate();
   session.setActiveAppId("wayland-unknown");
   session.onActivate(/*appIdSynced=*/false);
-  session.onCommitState(3);
+  session.onCommitState(5);
   EXPECT_TRUE(app.core().activeScope().empty());
   constexpr uint32_t kKeySpace = 57;
   session.onKey(10, kKeySpace, XKB_KEY_space, mod::Super, wayland::kKeyStatePressed, true);
@@ -1589,22 +1609,28 @@ TEST(WaylandImTest, HybridSurroundingTextDedupComposingAndPasswordGating) {
   session.onCommitState(1);
   app.selectLanguage(Lang::Chinese);
 
-  // Client that never sends surrounding_text -> zero setContext pushes (own-commit tracking untouched).
+  // Stopped engine must NOT be cold-started by surrounding_text on commit_state.
+  app.core().stop(Lang::Chinese);
+  ASSERT_EQ(app.core().running(Lang::Chinese), nullptr);
+  session.onSurroundingText("未启动时的上下文", 24, 24);
+  session.onCommitState(2);
+  EXPECT_EQ(app.core().running(Lang::Chinese), nullptr);
   EXPECT_EQ(session.contextPushCount(), 0u);
 
-  // First surrounding_text + commit_state forwards context once.
-  session.onSurroundingText("今天天气不错", 18, 18);
-  session.onCommitState(2);
-  EXPECT_EQ(session.contextPushCount(), 1u);
-
-  // Redundant identical surrounding_text + commit_state must be deduplicated.
+  // Once the engine is running, surrounding_text + commit_state forwards context once.
+  ASSERT_NE(app.core().engine(Lang::Chinese), nullptr);
   session.onSurroundingText("今天天气不错", 18, 18);
   session.onCommitState(3);
   EXPECT_EQ(session.contextPushCount(), 1u);
 
+  // Redundant identical surrounding_text + commit_state must be deduplicated.
+  session.onSurroundingText("今天天气不错", 18, 18);
+  session.onCommitState(4);
+  EXPECT_EQ(session.contextPushCount(), 1u);
+
   // Changed text forwards once more.
   session.onSurroundingText("今天天气真好", 18, 18);
-  session.onCommitState(4);
+  session.onCommitState(5);
   EXPECT_EQ(session.contextPushCount(), 2u);
 
   // While composing, surrounding_text updates must NOT push setContext.
@@ -1613,7 +1639,7 @@ TEST(WaylandImTest, HybridSurroundingTextDedupComposingAndPasswordGating) {
   session.onKey(110, kKeyN, XKB_KEY_n, 0, wayland::kKeyStateReleased, true);
   ASSERT_TRUE(app.core().running(Lang::Chinese) && app.core().running(Lang::Chinese)->composing());
   session.onSurroundingText("今天天气真好n", 19, 19);
-  session.onCommitState(5);
+  session.onCommitState(6);
   EXPECT_EQ(session.contextPushCount(), 2u);
 
   // Password field: even when surrounding_text arrives BEFORE content_type in the same commit_state batch,
@@ -1623,7 +1649,7 @@ TEST(WaylandImTest, HybridSurroundingTextDedupComposingAndPasswordGating) {
   const uint64_t pushesBeforePwd = session.contextPushCount();
   session.onSurroundingText("super-secret-password", 21, 21);
   session.onContentType(0, wayland::kContentPurposePassword);
-  session.onCommitState(6);
+  session.onCommitState(7);
   EXPECT_EQ(session.contextPushCount(), pushesBeforePwd);
   EXPECT_EQ(app.core().field(), Field::Password);
   EXPECT_TRUE(app.core().activeScope().empty());

@@ -380,13 +380,19 @@ void IbusContext::invalidatePushedContext() {
   lastContext_ = {};
 }
 
-void IbusContext::forwardSurroundingContext() {
+void IbusContext::forwardSurroundingContext(bool allowStart) {
   if (!portal_ || portal_->focusedContext() != this || !hasSurrounding_) return;
   if (policy_.bypassIme || policy_.field == Field::Password) return;
   auto *app = portal_->app();
   if (!app || app->core().field() == Field::Password) return;
   const Lang lang = app->core().language();
-  if (Engine *e = app->core().running(lang); e && e->composing()) return;
+  Engine *e = app->core().running(lang);
+  if (!e) {
+    // Do not cold-start a stopped engine on FocusIn/SetSurroundingText; wait for a typing key.
+    if (!allowStart || lang == Lang::English) return;
+  } else if (e->composing()) {
+    return;
+  }
 
   const SurroundingContext next =
       ibus::extractSurroundingContext(surroundingText_, surroundingCursor_, surroundingAnchor_);
@@ -723,6 +729,8 @@ int IbusContext::onProcessKeyEvent(sd_bus_message *m, void *userdata, sd_bus_err
     self->invalidatePushedContext();
     app->core().setContext(self->surroundingText_.substr(0, byteOff), {},
                            self->surroundingAnchor_ != self->surroundingCursor_);
+  } else if (!k.release && typesText(k) && self->hasSurrounding_ && !self->hasPushedContext_) {
+    self->forwardSurroundingContext(/*allowStart=*/true);
   }
   if (!k.release && !isModifier(k.sym)) self->invalidatePushedContext();
 

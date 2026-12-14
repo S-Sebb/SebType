@@ -211,6 +211,10 @@ LRESULT CALLBACK shiftMouseProc(int code, WPARAM wParam, LPARAM lParam) {
 
 bool notReady(const std::string &icon) { return icon.ends_with("-wait") || icon.ends_with("-off"); }
 
+bool isLatinIcon(const std::string &icon) {
+  return icon == "en" || icon.ends_with("-a") || icon.ends_with("-caps");
+}
+
 bool samePreedit(const Preedit &a, const Preedit &b) {
   return a.cursor == b.cursor &&
          std::equal(a.segments.begin(), a.segments.end(), b.segments.begin(), b.segments.end(),
@@ -1213,7 +1217,9 @@ bool TextService::keyEvent(ITfContext *context, WPARAM wParam, LPARAM lParam, bo
       q.hasBefore = true;
     }
   } else if (!composition_ && !release && !isModifier(q.key.sym) &&
-             !(q.key.mods & (mod::Ctrl | mod::Alt | mod::Super))) {
+             !(q.key.mods & (mod::Ctrl | mod::Alt | mod::Super)) &&
+             (lang_ == Lang::Chinese || lang_ == Lang::Japanese) && !isLatinIcon(reply_.icon) &&
+             !(lang_ == Lang::Chinese && (q.key.mods & mod::Lock))) {
     q.hasBefore = textBefore(context, kMaxSurroundingUnits, q.before);
   }
   // Behind a settling edit, every key waits its turn, whether or not the server answers again: its reply would

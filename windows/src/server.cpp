@@ -266,8 +266,9 @@ constexpr wchar_t kServerMutex[] = L"Local\\SebType.Server";
 std::mutex lock;
 Core *core = nullptr;
 CoreGate *gate = nullptr;  // the requests' turns at core, under lock
-Composer composer;         // under lock
-uint32_t focusedClient = 0;  // under lock: PID of last focused app, so same-app focus keeps Shift-English (#778)
+Composer composer;              // under lock
+uint32_t focusedClient = 0;     // under lock: PID of last focused app, so same-app focus keeps Shift-English (#778)
+uint32_t focusedScopePid = 0;   // under lock: kernel-authenticated peer PID owning core's active RecentContext scope (#815)
 ChineseScheme activeChineseScheme = ChineseScheme::Pinyin;        // under lock
 std::optional<ChineseScheme> deferredChineseScheme;               // under lock
 FileStamp lastConfStamp;                                          // under lock
@@ -460,11 +461,19 @@ bool follow(Lang lang) {
   return true;
 }
 
+// Kernel-authenticated named-pipe peer PID for trusted RecentContext scoping (#815).
+// Never trusts caller-supplied Request::client; returns 0 (disabling scoping) if the query fails.
+uint32_t authenticatedPipePid(HANDLE pipe) {
+  ULONG pid = 0;
+  return (pipe && pipe != INVALID_HANDLE_VALUE && GetNamedPipeClientProcessId(pipe, &pid))
+             ? static_cast<uint32_t>(pid)
+             : 0;
+}
+
 // The requesting app's process ID: from Request::client, or the named pipe peer PID for older TIPs (#778).
 uint32_t clientPid(const Request &q, HANDLE pipe) {
   if (q.client != 0) return q.client;
-  ULONG pid = 0;
-  return GetNamedPipeClientProcessId(pipe, &pid) ? static_cast<uint32_t>(pid) : 0;
+  return authenticatedPipePid(pipe);
 }
 
 bool isTaskbarWindow(HWND hwnd) {
@@ -488,8 +497,11 @@ void CALLBACK onForegroundWindow(HWINEVENTHOOK, DWORD, HWND hwnd, LONG, LONG, DW
     // end temporary Shift-English so returning to the previous app starts fresh (#778).
     core->endLatin(Lang::Chinese);
     core->endLatin(Lang::Japanese);
-    core->setScope("", false);
     focusedClient = fgPid;
+  }
+  if (focusedScopePid != 0 && fgPid != focusedScopePid) {
+    core->setScope("", false);
+    focusedScopePid = 0;
   }
 }
 
@@ -522,9 +534,10 @@ Reply handle(const Request &q, HANDLE pipe) {
   // Another app's or window's typing isn't carried on in this one's field (#688): it starts fresh; a late key-up
   // from the app typed in before doesn't touch it.
   if (composer.ignores(q)) return idle(q.lang);
-  if (composer.takesOver(q)) core->clear();
+  if (shouldClearOnTakeOver(*core, composer, q)) core->clear();
   const bool reset = composer.resets(q);
   const uint32_t pid = clientPid(q, pipe);
+  const uint32_t authPid = authenticatedPipePid(pipe);
   bool taken = false;
   std::string commit;
   std::string extraForgetError;
@@ -537,7 +550,8 @@ Reply handle(const Request &q, HANDLE pipe) {
         if (focusedClient != 0 && pid != focusedClient) core->endLatin(q.lang);
         focusedClient = pid;
       }
-      applyClientScope(*core, pid);
+      applyClientScope(*core, authPid);
+      focusedScopePid = authPid;
       applyRequestContext(*core, q);
       taken = core->key(q.key);
       break;
@@ -545,15 +559,16 @@ Reply handle(const Request &q, HANDLE pipe) {
     case Op::Page: core->changePage(q.next); break;
     case Op::FocusOut:  // another app's typing since stays its own: a late FocusOut neither commits nor drops it
       if (!reset) {
-        clearClientScopeOnFocusOut(*core, pid, focusedClient, /*isActiveComposer=*/false);
+        if (clearClientScopeOnFocusOut(*core, authPid, focusedScopePid, /*isActiveComposer=*/false)) focusedScopePid = 0;
         Reply r = idle(q.lang);
         r.pending = true;  // its text service keeps what it showed (leftInField)
         return r;
       }
       core->focusOut();
-      clearClientScopeOnFocusOut(*core, pid, focusedClient, /*isActiveComposer=*/true);
+      if (clearClientScopeOnFocusOut(*core, authPid, focusedScopePid, /*isActiveComposer=*/true)) focusedScopePid = 0;
       break;
-    case Op::FocusIn:  // another app's typing, in another language, goes: its FocusOut keeps what it showed (#688)
+    case Op::FocusIn:  // another app's typing goes under its own scope before switching scope/context (#688, #815)
+      resolveOtherComposer(*core, composer, q);
       reloadSettings(/*force=*/false);
       followField(q.learning);
       core->cancelShift();
@@ -564,15 +579,18 @@ Reply handle(const Request &q, HANDLE pipe) {
         if (focusedClient != 0 && pid != focusedClient) core->endLatin(q.lang);
         focusedClient = pid;
       }
-      applyClientScope(*core, pid);
+      applyClientScope(*core, authPid);
+      focusedScopePid = authPid;
       applyRequestContext(*core, q);
       core->takeNotice(true);
       break;
     case Op::Language:  // also from another keyboard, which the core never saw: the language starts fresh (#489)
+      resolveOtherComposer(*core, composer, q);
       reloadSettings(/*force=*/false);
       core->cancelShift();
       if (pid != 0) focusedClient = pid;
-      applyClientScope(*core, pid);
+      applyClientScope(*core, authPid);
+      focusedScopePid = authPid;
       if (core->language() != q.lang) {
         // The switch commits what was typed into the app that typed it, not another app's: that one's is dropped,
         // and its FocusOut keeps what it showed (#688).
@@ -591,7 +609,8 @@ Reply handle(const Request &q, HANDLE pipe) {
     case Op::Latin:
       // As Weasel's and Mozc's buttons did; what was being typed goes in as letters.
       if (pid != 0) focusedClient = pid;
-      applyClientScope(*core, pid);
+      applyClientScope(*core, authPid);
+      focusedScopePid = authPid;
       if (Engine *e = core->engine(core->language())) {
         e->setLatin(!e->latin());
         commit = e->takeCommit();
@@ -675,10 +694,9 @@ SECURITY_ATTRIBUTES *pipeSecurity() {
 // One app's connection: its requests in turn, until it closes it (pipe.h's Guarded keeps it for its next keys).
 void serve(HANDLE pipe) {
   uint32_t quitBy = 0;
-  uint32_t lastPid = 0;
+  const uint32_t authPid = authenticatedPipePid(pipe);
   bool quit = false;
   serveConnection(pipe, [&](const Request &q, std::string &out) {
-    if (const uint32_t p = clientPid(q, pipe); p != 0) lastPid = p;
     Reply r = handle(q, pipe);
     r.keeps = q.op != Op::Quit;
     out = encode(r);
@@ -690,9 +708,9 @@ void serve(HANDLE pipe) {
     return !quit;
   });
   if (!quit) {
-    if (lastPid != 0) {
+    if (authPid != 0) {
       std::lock_guard<std::mutex> hold(lock);
-      clearClientScopeOnFocusOut(*core, lastPid, focusedClient, /*isActiveComposer=*/false);
+      if (clearClientScopeOnFocusOut(*core, authPid, focusedScopePid, /*isActiveComposer=*/false)) focusedScopePid = 0;
     }
     return;
   }
