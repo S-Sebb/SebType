@@ -21,6 +21,7 @@ struct Key {
   // Where a touch keyboard's key was tapped, in the pixels of the Layout it gave the engine; -1: not known
   // (the key's centre is taken).
   int x = -1, y = -1;
+  bool repeat = false;
 };
 // A touch keyboard sends characters: a tap of "a" is keysym a. Latin-1 keysyms are their code points, any
 // other character is X11's Unicode keysym.

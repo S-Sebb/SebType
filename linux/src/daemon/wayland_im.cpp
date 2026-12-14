@@ -362,7 +362,6 @@ void WaylandImSession::onActivate() {
   surroundingAnchor_ = 0;
   forwardedKeys_.clear();
   swallowedKeys_.clear();
-  compositorRepeat_ = false;
   clientPreeditVisible_ = false;
   lastClientPreedit_ = {};
   cancelRepeat();
@@ -396,7 +395,6 @@ void WaylandImSession::onDeactivate() {
   }
 
   active_ = false;
-  compositorRepeat_ = false;
   forwardedKeys_.clear();
   swallowedKeys_.clear();
   surroundingText_.clear();
@@ -477,22 +475,28 @@ void WaylandImSession::onKey(uint32_t time, uint32_t keycode, uint32_t sym, uint
   const bool released = (state == wayland::kKeyStateReleased);
   if (!pressed && !repeated && !released) return;
 
-  if (repeated) {
-    // Compositor-driven key repeat (wl_keyboard v10+): disable local timer repeat for this session.
-    compositorRepeat_ = true;
-    cancelRepeat();
+  if (repeated && repeatRate_ > 0) {
+    // IME-driven repeat is active (< v10 client with non-zero repeat_info): ignore compositor
+    // REPEATED events (which KWin 6.7+ may still emit on the v10 grab) so the local sd-event
+    // repeat timer and client-side repeat do not double-fire or forward REPEATED states that
+    // KWin drops for < v10 clients.
+    return;
   }
 
   if (policy_.bypassIme) {
     cancelRepeat();
+    uint32_t forwardState = state;
     if (pressed || repeated) {
-      swallowedKeys_.erase(keycode);
+      const bool wasSwallowed = (swallowedKeys_.erase(keycode) > 0);
       forwardedKeys_.insert(keycode);
+      if (repeated && wasSwallowed) {
+        forwardState = wayland::kKeyStatePressed;
+      }
     } else {
       forwardedKeys_.erase(keycode);
       swallowedKeys_.erase(keycode);
     }
-    sink_->sendForwardKey(serial_, time, keycode, state);
+    sink_->sendForwardKey(serial_, time, keycode, forwardState);
     return;
   }
 
@@ -505,13 +509,14 @@ void WaylandImSession::onKey(uint32_t time, uint32_t keycode, uint32_t sym, uint
       app_->core().setContext(surroundingText_.substr(0, clamped), {}, surroundingAnchor_ != surroundingCursor_);
     }
 
-    const Key k{sym, mods, /*release=*/false};
+    Key k{sym, mods, /*release=*/false};
+    k.repeat = repeated;
     const bool taken = app_->processKey(k, this);
     if (taken) {
       if (pressed) {
         forwardedKeys_.erase(keycode);
         swallowedKeys_.insert(keycode);
-        if (repeatRate_ > 0 && !compositorRepeat_ && keyRepeats) {
+        if (repeatRate_ > 0 && keyRepeats) {
           repeatingKey_ = keycode;
           repeatSym_ = sym;
           repeatMods_ = mods;
@@ -525,9 +530,13 @@ void WaylandImSession::onKey(uint32_t time, uint32_t keycode, uint32_t sym, uint
       // - a key previously forwarded stays in forwardedKeys_ (release still forwarded),
       // - a key pressed before focus entered stays in neither (release still forwarded).
     } else {
-      swallowedKeys_.erase(keycode);
+      const bool wasSwallowed = (swallowedKeys_.erase(keycode) > 0);
       forwardedKeys_.insert(keycode);
-      sink_->sendForwardKey(serial_, time, keycode, state);
+      // When handing off a key whose initial press was swallowed by the IME, emit PRESSED
+      // first (then REPEATED on subsequent ticks) to satisfy wl_keyboard v10 ordering and
+      // avoid KWin 6.6.x dropping an orphan REPEATED.
+      const uint32_t forwardState = (repeated && wasSwallowed) ? wayland::kKeyStatePressed : state;
+      sink_->sendForwardKey(serial_, time, keycode, forwardState);
     }
     return;
   }
@@ -567,7 +576,8 @@ void WaylandImSession::onRepeatTimerTick() {
     app_->core().setContext(surroundingText_.substr(0, clamped), {}, surroundingAnchor_ != surroundingCursor_);
   }
 
-  const Key k{sym, mods, /*release=*/false};
+  Key k{sym, mods, /*release=*/false};
+  k.repeat = true;
   const bool taken = app_->processKey(k, this);
   if (!active_ || policy_.bypassIme || !repeatingKey_.has_value() || *repeatingKey_ != keycode || repeatRate_ <= 0) {
     cancelRepeat();
@@ -1093,6 +1103,11 @@ void WaylandIm::onImActivate(void *data, zwp_input_method_v1 *, zwp_input_method
   self->grab_ = zwp_input_method_context_v1_grab_keyboard(self->ctx_);
   if (self->grab_) {
     self->grabVersion_ = wl_proxy_get_version(reinterpret_cast<wl_proxy *>(self->grab_));
+    if (self->grabVersion_ < WL_KEYBOARD_REPEAT_INFO_SINCE_VERSION) {
+      self->session_.setRepeatInfo(/*rate=*/25, /*delay=*/600);
+    } else {
+      self->session_.setRepeatInfo(/*rate=*/0, /*delay=*/600);
+    }
     static const wl_keyboard_listener kKbListener = {
         &WaylandIm::onKbKeymap,
         &WaylandIm::onKbEnter,

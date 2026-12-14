@@ -228,9 +228,8 @@ class WaylandImSession final : public FrontendSink {
   std::unordered_set<uint32_t> forwardedKeys_;
   std::unordered_set<uint32_t> swallowedKeys_;
 
-  int32_t repeatRate_ = 25;
+  int32_t repeatRate_ = 0;
   int32_t repeatDelay_ = 600;
-  bool compositorRepeat_ = false;
   std::optional<uint32_t> repeatingKey_;
   uint32_t repeatSym_ = 0;
   uint32_t repeatMods_ = 0;
