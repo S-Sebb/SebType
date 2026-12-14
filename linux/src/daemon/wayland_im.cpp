@@ -717,7 +717,6 @@ void WaylandImSession::onKey(uint32_t time, uint32_t keycode, uint32_t sym, uint
       }
     } else {
       unsettledShiftSym_ = 0;
-      pendingUnsettledShiftTapSym_ = 0;
     }
     if (sym == XKB_KEY_BackSpace && (mods & mod::Ctrl) && !surroundingText_.empty()) {
       const size_t clamped = std::min<size_t>(surroundingCursor_, surroundingText_.size());
@@ -786,7 +785,7 @@ void WaylandImSession::onKey(uint32_t time, uint32_t keycode, uint32_t sym, uint
         (now - activatedAt_) <= kLateAppIdGrace && app_->core().language() == Lang::English &&
         !(mods & kCancelShiftMods) && !(mods & mod::Lock) && !app_->core().capsLock() &&
         (now - unsettledShiftAt_) <= kShiftTapWindow) {
-      pendingUnsettledShiftTapSym_ = (pendingUnsettledShiftTapSym_ == sym) ? 0u : sym;
+      pendingUnsettledShiftTapSym_ = pendingUnsettledShiftTapSym_ ? 0u : sym;
     }
   }
 
@@ -1376,7 +1375,7 @@ void WaylandIm::onImActivate(void *data, zwp_input_method_v1 *, zwp_input_method
 
   // Reconcile pending active-window updates from the secondary observer connection before
   // activating the session so onActivate() focuses the newly clicked app rather than a stale one.
-  const bool appIdSynced = self->syncObserverDisplay();
+  const bool appIdSynced = self->syncObserverDisplay() && self->focusTracker_.hasActiveWindow();
   self->session_.onActivate(appIdSynced);
 }
 

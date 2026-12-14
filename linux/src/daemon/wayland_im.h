@@ -96,6 +96,7 @@ class WindowFocusTracker {
   bool setState(uint64_t id, uint32_t flags, uint32_t activeFlag);
 
   const std::string &activeAppId() const { return activeAppId_; }
+  bool hasActiveWindow() const { return activeId_ != 0; }
   size_t size() const { return windows_.size(); }
 
  private:

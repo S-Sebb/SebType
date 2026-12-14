@@ -468,15 +468,25 @@ TEST(WaylandImTest, WindowFocusTrackerPrioritizesNewlyActivatedWindowAndRemovesO
   tracker.addWindow(2, /*fromObserver=*/true);
   tracker.setAppId(2, "org.kde.konsole.desktop");
 
+  EXPECT_FALSE(tracker.hasActiveWindow());
   EXPECT_TRUE(tracker.setState(1, kActive, kActive));
+  EXPECT_TRUE(tracker.hasActiveWindow());
   EXPECT_EQ(tracker.activeAppId(), "org.mozilla.firefox");
 
   // Window 2 becomes ACTIVE *before* window 1 loses ACTIVE -> must switch immediately to konsole!
   EXPECT_TRUE(tracker.setState(2, kActive, kActive));
+  EXPECT_TRUE(tracker.hasActiveWindow());
   EXPECT_EQ(tracker.activeAppId(), "org.kde.konsole");
 
   // Window 1 later drops ACTIVE -> konsole stays active.
   EXPECT_FALSE(tracker.setState(1, 0, kActive));
+  EXPECT_TRUE(tracker.hasActiveWindow());
+  EXPECT_EQ(tracker.activeAppId(), "org.kde.konsole");
+
+  // When the active window drops ACTIVE before the next window gains ACTIVE, activeAppId_ stays stale
+  // while hasActiveWindow() reports false so onImActivate() does not treat the stale app as settled.
+  EXPECT_FALSE(tracker.setState(2, 0, kActive));
+  EXPECT_FALSE(tracker.hasActiveWindow());
   EXPECT_EQ(tracker.activeAppId(), "org.kde.konsole");
 
   // Removing observer windows removes window 2 cleanly while keeping window 1.
@@ -1274,7 +1284,7 @@ TEST(WaylandImTest, MidSessionAppSwitchAfterSyncedActivationOrGracePreservesPerA
   session.onDeactivate();
 
   // Case 2: Unsynced activation (e.g. observer sync timed out), user switches app-b to Chinese,
-  // and > kLateAppIdGrace (500 ms) later switches to app-c mid-session before deactivate.
+  // and > kLateAppIdGrace (300 ms) later switches to app-c mid-session before deactivate.
   // Past the grace period, must save app-b's Chinese and start app-c in home language (English).
   session.setActiveAppId("app-b");
   session.onActivate(/*appIdSynced=*/false);
@@ -1353,7 +1363,7 @@ TEST(WaylandImTest, CompletedShiftTapInStaleEnglishReplaysWhenLateSettledAppIsCh
   EXPECT_FALSE(app.core().latin());
   session.onDeactivate();
 
-  // 3. Negative case: Shift tap completed in stale English, but late settle arrives AFTER the 300 ms grace.
+  // 3. Typing 'a' right after a completed Shift tap in stale English must NOT cancel replay.
   session.setActiveAppId("org.kde.konsole");
   session.onActivate(/*appIdSynced=*/true);
   session.onDeactivate();
@@ -1362,6 +1372,42 @@ TEST(WaylandImTest, CompletedShiftTapInStaleEnglishReplaysWhenLateSettledAppIsCh
   session.onKey(300, kKeyLeftShift, XKB_KEY_Shift_L, 0, wayland::kKeyStatePressed, false);
   now += std::chrono::milliseconds(40);
   session.onKey(340, kKeyLeftShift, XKB_KEY_Shift_L, mod::Shift, wayland::kKeyStateReleased, false);
+  session.onKey(350, kKeyA, XKB_KEY_a, 0, wayland::kKeyStatePressed, true);
+  session.onKey(360, kKeyA, XKB_KEY_a, 0, wayland::kKeyStateReleased, true);
+  now += std::chrono::milliseconds(20);
+  session.setActiveAppId("com.t3tools.T3Code");
+  EXPECT_EQ(app.core().language(), Lang::Chinese);
+  EXPECT_TRUE(app.core().latin());
+  session.onDeactivate();
+
+  // 4. Tapping Shift_L then Shift_R cancels out (even number of toggles).
+  constexpr uint32_t kKeyRightShift = 54;
+  session.setActiveAppId("org.kde.konsole");
+  session.onActivate(/*appIdSynced=*/true);
+  session.onDeactivate();
+
+  session.onActivate(/*appIdSynced=*/false);
+  session.onKey(400, kKeyLeftShift, XKB_KEY_Shift_L, 0, wayland::kKeyStatePressed, false);
+  now += std::chrono::milliseconds(20);
+  session.onKey(420, kKeyLeftShift, XKB_KEY_Shift_L, mod::Shift, wayland::kKeyStateReleased, false);
+  session.onKey(440, kKeyRightShift, XKB_KEY_Shift_R, 0, wayland::kKeyStatePressed, false);
+  now += std::chrono::milliseconds(20);
+  session.onKey(460, kKeyRightShift, XKB_KEY_Shift_R, mod::Shift, wayland::kKeyStateReleased, false);
+  now += std::chrono::milliseconds(20);
+  session.setActiveAppId("com.t3tools.T3Code");
+  EXPECT_EQ(app.core().language(), Lang::Chinese);
+  EXPECT_FALSE(app.core().latin());
+  session.onDeactivate();
+
+  // 5. Negative case: Shift tap completed in stale English, but late settle arrives AFTER the 300 ms grace.
+  session.setActiveAppId("org.kde.konsole");
+  session.onActivate(/*appIdSynced=*/true);
+  session.onDeactivate();
+
+  session.onActivate(/*appIdSynced=*/false);
+  session.onKey(500, kKeyLeftShift, XKB_KEY_Shift_L, 0, wayland::kKeyStatePressed, false);
+  now += std::chrono::milliseconds(40);
+  session.onKey(540, kKeyLeftShift, XKB_KEY_Shift_L, mod::Shift, wayland::kKeyStateReleased, false);
   now += std::chrono::milliseconds(400);  // past kLateAppIdGrace
   session.setActiveAppId("com.t3tools.T3Code");
   EXPECT_EQ(app.core().language(), Lang::Chinese);
