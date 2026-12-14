@@ -168,6 +168,38 @@ def table(s1, s2, today=None):
         "clean",
         lambda x, y: f"{x['saved']} %",
     )
+    if any("ctx-long" in a[k] for k in cols):
+        row(
+            f"Long-context right word committed (`ctx-long`, {n('ctx-long')})",
+            "ctx-long",
+            lambda x, y: f"{x['fixed']} % (top1 {x['top1']} / top3 {x['top3']} %)",
+        )
+        ref_cl = next(a[k]["ctx-long"] for k in cols if "ctx-long" in a[k])
+        for bk in ref_cl.get("by_ctx_bin", {}):
+            nb = ref_cl["by_ctx_bin"][bk]["n"]
+            row(
+                f"… `ctx-long` [{bk} BPE toks] committed ({nb})",
+                "ctx-long",
+                lambda x, y, bk=bk: (
+                    f"{x['by_ctx_bin'][bk]['fixed']} %"
+                    if bk in x.get("by_ctx_bin", {})
+                    else "–"
+                ),
+            )
+    if any("ctx-multiturn" in a[k] for k in cols):
+        ref_mt = next(a[k]["ctx-multiturn"] for k in cols if "ctx-multiturn" in a[k])
+        mm0 = ref_mt.get("multiturn_metrics", {})
+        row(
+            f"Multi-turn sessions: turn fixed / entity shield / forget (`ctx-multiturn`, {mm0.get('turn_n', 0)}/{mm0.get('entity_n', 0)}/{mm0.get('forget_n', 0)})",
+            "ctx-multiturn",
+            lambda x, y: (
+                f"{x['multiturn_metrics']['turn_fixed']} / "
+                f"{x['multiturn_metrics']['entity_shield']} / "
+                f"{x['multiturn_metrics']['forget_n']} ({x['fixed']} %)"
+                if "multiturn_metrics" in x
+                else f"{x['fixed']} %"
+            ),
+        )
     lat = lambda p50, p95: lambda x, y: f"{x[p50]} / {x[p95]} ({y[p50]} / {y[p95]})"
     for s, name in (("clean", "clean words"), ("phone-typos", "phone typos")):
         row(
@@ -273,7 +305,8 @@ def bar(path, today_path):
             sum(
                 v["gained apostrophes"]
                 for n, v in ours.items()
-                if n != "homographs" and "gained apostrophes" in v
+                if n not in ("homographs", "ctx-long", "ctx-multiturn")
+                and "gained apostrophes" in v
             ),
             2,
             -1,
@@ -305,13 +338,35 @@ def wrong_case(row, wrong):
     )
 
 
+def _load_notes(set_name):
+    p = Path(__file__).parent / "sets" / f"{set_name}.tsv"
+    if not p.is_file():
+        return []
+    notes = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        if not line:
+            continue
+        f = line.split("\t")
+        notes.append(f[5] if len(f) > 5 else "")
+    return notes
+
+
+def _parse_note(note):
+    out = {}
+    for tok in note.split(";"):
+        if "=" in tok:
+            k, v = tok.split("=", 1)
+            out[k] = v
+    return out
+
+
 def main(run_dir):
     summary = {}
     for f in sorted(Path(run_dir).glob("*.tsv")):
         stack, set_name = f.name.split(".")[:2]
-        rows = [line.split("\t") for line in f.read_text().splitlines()]
-        keys = [int(t) for r in rows for t in r[4].split(",")]
-        words = [sum(int(t) for t in r[4].split(",")) for r in rows]
+        rows = [line.split("\t") for line in f.read_text().splitlines() if line]
+        keys = [int(t) for r in rows for t in r[4].split(",") if t]
+        words = [sum(int(t) for t in r[4].split(",") if t) for r in rows]
         top3 = [r[3].split(",") if r[3] else [] for r in rows]
         s = {"items": len(rows)}
         if set_name.startswith("next-"):
@@ -320,6 +375,47 @@ def main(run_dir):
                 len(rows),
             )
             s["ms_p50"], s["ms_p95"] = quantile(keys, 0.5), quantile(keys, 0.95)
+        elif set_name == "ctx-multiturn":
+            notes = _load_notes(set_name)
+            turn_rows, ent_rows, fg_rows = [], [], []
+            for idx, (r, t) in enumerate(zip(rows, top3)):
+                nd = _parse_note(notes[idx] if idx < len(notes) else "")
+                act = nd.get("action", "")
+                if act == "verify_turn":
+                    turn_rows.append((r, t))
+                elif act == "verify_entity":
+                    ent_rows.append((r, t))
+                elif act == "forget":
+                    fg_rows.append((r, t))
+            vrows = turn_rows + ent_rows
+            vn = len(vrows)
+            s["verify_items"] = vn
+            s["fixed"] = pct(sum(r[2] == r[1] for r, _ in vrows), vn)
+            s["top1"] = pct(sum(t[:1] == [r[1]] for r, t in vrows), vn)
+            s["top3"] = pct(sum(r[1] in t for r, t in vrows), vn)
+            s["multiturn_metrics"] = {
+                "turn_n": len(turn_rows),
+                "turn_fixed": pct(
+                    sum(r[2] == r[1] for r, _ in turn_rows), len(turn_rows)
+                ),
+                "turn_top1": pct(
+                    sum(t[:1] == [r[1]] for r, t in turn_rows), len(turn_rows)
+                ),
+                "turn_top3": pct(sum(r[1] in t for r, t in turn_rows), len(turn_rows)),
+                "entity_n": len(ent_rows),
+                "entity_shield": pct(
+                    sum(r[2] == r[1] for r, _ in ent_rows), len(ent_rows)
+                ),
+                "forget_n": len(fg_rows),
+                "forget_unshielded": pct(
+                    sum(r[2] != r[1] for r, _ in fg_rows), len(fg_rows)
+                ),
+            }
+            s["key_ms_p50"], s["key_ms_p95"] = quantile(keys, 0.5), quantile(keys, 0.95)
+            s["word_ms_p50"], s["word_ms_p95"] = (
+                quantile(words, 0.5),
+                quantile(words, 0.95),
+            )
         else:
             bare_ok = HOMOGRAPH_BARE if set_name == "text-typos" else set()
             s["gained apostrophes"] = sum(
@@ -358,6 +454,33 @@ def main(run_dir):
                     sum(t[:1] == [r[1]] for r, t in zip(rows, top3)), len(rows)
                 )
                 s["top3"] = pct(sum(r[1] in t for r, t in zip(rows, top3)), len(rows))
+                if set_name == "ctx-long":
+                    notes = _load_notes(set_name)
+                    bins, kinds = {}, {}
+                    for idx, (r, t) in enumerate(zip(rows, top3)):
+                        nd = _parse_note(notes[idx] if idx < len(notes) else "")
+                        bins.setdefault(nd.get("bin", "other"), []).append((r, t))
+                        kinds.setdefault(nd.get("kind", "other"), []).append((r, t))
+                    if bins:
+                        s["by_ctx_bin"] = {
+                            bk: {
+                                "n": len(v),
+                                "fixed": pct(sum(r[2] == r[1] for r, _ in v), len(v)),
+                                "top1": pct(sum(t[:1] == [r[1]] for r, t in v), len(v)),
+                                "top3": pct(sum(r[1] in t for r, t in v), len(v)),
+                            }
+                            for bk, v in sorted(bins.items())
+                        }
+                    if kinds:
+                        s["by_kind"] = {
+                            kk: {
+                                "n": len(v),
+                                "fixed": pct(sum(r[2] == r[1] for r, _ in v), len(v)),
+                                "top1": pct(sum(t[:1] == [r[1]] for r, t in v), len(v)),
+                                "top3": pct(sum(r[1] in t for r, t in v), len(v)),
+                            }
+                            for kk, v in sorted(kinds.items())
+                        }
             s["key_ms_p50"], s["key_ms_p95"] = quantile(keys, 0.5), quantile(keys, 0.95)
             s["word_ms_p50"], s["word_ms_p95"] = (
                 quantile(words, 0.5),

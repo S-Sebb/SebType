@@ -12,6 +12,7 @@ struct Item {
     std::string typed;    // the letters typed; empty for a next-word prediction
     std::string target;   // the word the user meant
     std::vector<int> xs, ys;  // one touch point per typed letter, in layout.tsv's pixels
+    std::string note;     // optional 6th column (e.g. s=<id>;action=turn_commit|verify_turn|verify_entity|forget)
 };
 
 struct Word {
@@ -35,6 +36,11 @@ public:
     // Before the first letter of a typed item, untimed: what the keyboard does before the user types (the
     // core stack sets the field's text and lets its next words come).
     virtual void begin(const Item & /*item*/) {}
+    // Stateful multi-turn session hooks (active when core stack is constructed with session=1).
+    virtual bool sessionMode() const { return false; }
+    virtual void forget() {}
+    virtual Output commitTurn(const Item & /*item*/, bool /*send*/) { return {}; }
+    virtual void endVerify() {}
 };
 
 // Made by sebtype.cpp or core.cpp, whichever the executable is built with. ARGS: the files it loads.

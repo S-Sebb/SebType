@@ -302,3 +302,52 @@ with tempfile.TemporaryDirectory() as d:
     )
     assert remaining == ["\tshizuoka\t静岡\t地名"], remaining
 print("PASS corpus, overlap & build.py corpus-counts round-trip")
+
+# --long-context packing: turn joining with '。', 250-450 char chunks, >= 35% of <T>..<S> at 150-380 tokens from <s>
+joined_ja = pack.join_turns_ja(
+    ["今日はいい天気ですね", "公園へ行きましょう！", "いいですね"]
+)
+assert joined_ja == "今日はいい天気ですね。公園へ行きましょう！いいですね", joined_ja
+sample_turns = [
+    "今日は渋谷の駅前にある新しい図書館へ行って、日本語の自然言語処理に関する専門書を三冊ほど借りてきました",
+    "帰り道に商店街の喫茶店で温かい珈琲を飲みながら、週末の旅行計画と宿の予約について友達とゆっくり話し合いました",
+    "来月の連休には京都の古い寺社を巡ってから、鴨川沿いの小さな料理屋で旬の京野菜を味わう予定になっています",
+    "天気が良ければ早朝に嵐山まで歩いて、竹林の道を散策してから川下りの船にも乗ってみたいと考えています",
+    "写真好きな同僚から借りた広角レンズも持っていくので、紅葉の風景をたくさん撮影して記録に残すつもりです",
+]
+ja_chunks = pack.pack_long_chunks(sample_turns * 2)
+assert ja_chunks and all(
+    pack.LONG_CHUNK_MIN <= len(c) <= pack.LONG_CHUNK_MAX for c in ja_chunks
+)
+positions_from_bos = []
+for sd in range(60):
+    t_lc, wb_lc, recs_lc = [], [], []
+    pack.segment(
+        random.Random(sd),
+        ja_chunks[0],
+        t_lc,
+        wb_lc,
+        recs_lc,
+        alone=3,
+        long_context=True,
+    )
+    assert len(t_lc) == len(wb_lc)
+    all_toks = list(t_lc)
+    for rec, rb in recs_lc:
+        assert len(rec) == len(rb)
+        all_toks.extend(rec)
+    last_bos = 0
+    for idx, tok_id in enumerate(all_toks):
+        if tok_id == pack.BOS:
+            last_bos = idx
+        elif tok_id == pack.T:
+            positions_from_bos.append(idx - last_bos)
+deep_frac = sum(150 <= p <= 380 for p in positions_from_bos) / max(
+    1, len(positions_from_bos)
+)
+assert deep_frac >= 0.35, (
+    f"expected >= 35% of <T>..<S> at 150-380 tokens from <s>, got {deep_frac:.1%}"
+)
+print(
+    f"PASS pack --long-context: {deep_frac:.1%} of <T>..<S> examples sit at 150-380 tokens from <s>"
+)

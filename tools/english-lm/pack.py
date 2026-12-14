@@ -91,6 +91,9 @@ HINT = 0.05
 TWO_WORDS = 0.05
 APOSTROPHE_TYPED = 0.15
 CONTEXT_CHARS = 300
+LONG_CONTEXT_CHARS = 1600
+LONG_CHUNK_MIN_CHARS = 600
+EN_TURN_PUNCT = frozenset(".!?,;:")
 CHAT = {"soda", "bst", "topical-chat"}
 # Bare forms that are words too but in chat and text messages almost always a contraction missing its
 # apostrophe (topical-chat: cant 641, can't 3,605): there an example writes the contraction (#556).
@@ -260,12 +263,56 @@ class Texting:
         return s if s and " " not in word and self.rng.random() < self.short else None
 
 
-def segments(line):
+def join_turns_en(turns):
+    """Join consecutive English turns matching PR 1 runtime (sebtype_lm.cpp: '. ' if unpunctuated, ' ' otherwise)."""
+    out = []
+    for raw in turns:
+        t = raw.strip()
+        if not t:
+            continue
+        if out:
+            sep = " " if out[-1][-1] in EN_TURN_PUNCT else ". "
+            out.append(sep)
+        out.append(t)
+    return "".join(out)
+
+
+def pack_long_chunks_en(
+    turns,
+    min_chars=LONG_CHUNK_MIN_CHARS,
+    max_chars=LONG_CONTEXT_CHARS,
+):
+    """Group consecutive English turns/paragraphs into contiguous 600-1600 char chunks (~150-400 BPE tokens)."""
+    chunks = []
+    cur = []
+    cur_len = 0
+    for raw in turns:
+        t = raw.strip()
+        if not t:
+            continue
+        sep_len = 0 if not cur else (1 if cur[-1][-1] in EN_TURN_PUNCT else 2)
+        if cur and cur_len + sep_len + len(t) > max_chars:
+            joined = join_turns_en(cur)
+            if len(joined) >= min_chars:
+                chunks.append(joined)
+            cur = [t]
+            cur_len = len(t)
+        else:
+            cur.append(t)
+            cur_len += sep_len + len(t)
+    if cur:
+        joined = join_turns_en(cur)
+        if len(joined) >= min_chars:
+            chunks.append(joined)
+    return chunks
+
+
+def segments(line, context_chars=CONTEXT_CHARS):
     """LINE cut between words into pieces of at most CONTEXT_CHARS."""
     out = []
-    while len(line) > CONTEXT_CHARS:
-        cut = line.rfind(" ", 0, CONTEXT_CHARS + 1)
-        cut = cut if cut > 0 else CONTEXT_CHARS
+    while len(line) > context_chars:
+        cut = line.rfind(" ", 0, context_chars + 1)
+        cut = cut if cut > 0 else context_chars
         out.append(line[:cut])
         line = line[cut:].lstrip(" ")
     return out + [line] if line else out
@@ -303,11 +350,11 @@ def examples(rng, seg):
     return out
 
 
-def encode_line(rng, line, texting, chat=False):
+def encode_line(rng, line, texting, chat=False, *, context_chars=CONTEXT_CHARS):
     """LINE's token ids, its correction examples in it; TEXTING: a Texting or None; CHAT: from a chat source
     or text messages."""
     out = []
-    segs = segments(line)
+    segs = segments(line, context_chars=context_chars)
     # Whether each segment starts a sentence: the line's first, or one cut after a sentence's end.
     starts = [True] + [
         bool(re.search(SENTENCE_END + r"[\"')\]]*$", s))
@@ -398,8 +445,209 @@ def encode(part):
     return np.array(out, dtype=np.uint16)
 
 
-def main(run, split, seed, text_share=TEXTING, scale=1.0):
-    text_share, scale = float(text_share), float(scale)
+def encode_lines_batch(part):
+    """Encode an in-memory batch of pre-grouped long-context lines with LONG_CONTEXT_CHARS."""
+    lines, seed, text_share, chat, context_chars = part
+    rng = random.Random(seed)
+    out = []
+    for line in lines:
+        texting = Texting(rng) if rng.random() < text_share else None
+        out += encode_line(rng, line, texting, chat, context_chars=context_chars)
+    return np.array(out, dtype=np.uint16)
+
+
+def _long_context_parts(run, split, seed, text_share, scale):
+    """Build contiguous multi-turn dialogue and multi-paragraph (<=1600 char) batches for --long-context FT.
+
+    Strictly excludes *.dev.txt lines when split=='train', oasst1 prompts, excluded enwikinews titles,
+    and scrubs every 5..8 word n-gram against ALL android/test/english/sets/*.tsv (including new ctx-* sets).
+    """
+    import gzip
+    import json
+
+    import corpus as corpus_mod
+
+    run = Path(run)
+    src = run / "data/src"
+    corpus_dir = run / "data/corpus"
+    eval_grams = corpus_mod.harness_ngrams()
+
+    def leaks_eval(text):
+        w = corpus_mod.WORDS.findall(text.lower())
+        return any(
+            " ".join(w[i : i + k]) in eval_grams
+            for k in (5, 6, 7, 8)
+            for i in range(len(w) - k + 1)
+        )
+
+    # Collect held-out dev lines so train split NEVER includes any *.dev.txt document or turn
+    dev_hashes = set()
+    if split == "train" and corpus_dir.is_dir():
+        for df in corpus_dir.glob("*.dev.txt"):
+            with open(df, encoding="utf-8") as fh:
+                for line in fh:
+                    s = line.rstrip("\n")
+                    if s:
+                        dev_hashes.add(hash(s))
+
+    corpus_mod.EXCLUDE = eval_grams
+
+    def docs_to_chunks(docs, is_train):
+        out_chunks = []
+        for doc in docs:
+            if is_train and any(hash(s) in dev_hashes for s in doc):
+                continue
+            for ch in pack_long_chunks_en(doc):
+                if not is_train or not leaks_eval(ch):
+                    out_chunks.append(ch)
+        return out_chunks
+
+    by_source = {}
+    if src.is_dir():
+        # Reproduce exact oasst1 exclusions
+        oasst1_path = src / "oasst1/2023-04-12_oasst_prompts.messages.jsonl.gz"
+        excl_ids, excl_texts = set(), set()
+        if oasst1_path.is_file():
+            prompts = [json.loads(l) for l in gzip.open(oasst1_path, "rt")]
+            excl_ids = {m["message_id"] for m in prompts}
+            excl_texts = {m["text"].strip() for m in prompts}
+
+        def split_docs(name, docs):
+            rng_s = random.Random(name)
+            dev_rate = corpus_mod.DEV_SHARE.get(name, 0.002)
+            kept = []
+            for doc in docs:
+                is_dev = rng_s.random() < dev_rate
+                if (split == "dev") == is_dev:
+                    kept.append(doc)
+            return kept
+
+        if (src / "oasst2/2023-11-05_oasst2_all.messages.jsonl.gz").is_file():
+            docs = corpus_mod.oasst(
+                src / "oasst2/2023-11-05_oasst2_all.messages.jsonl.gz",
+                excl_ids,
+                excl_texts,
+            )
+            by_source["oasst2"] = docs_to_chunks(
+                split_docs("oasst2", docs), split == "train"
+            )
+        if (src / "dolly/databricks-dolly-15k.jsonl").is_file():
+            docs = corpus_mod.dolly(src / "dolly/databricks-dolly-15k.jsonl")
+            by_source["dolly"] = docs_to_chunks(
+                split_docs("dolly", docs), split == "train"
+            )
+        if (src / "bst/data").is_dir():
+            docs = [
+                d
+                for f in sorted((src / "bst/data").glob("*.parquet"))
+                for d in corpus_mod.bst(f)
+            ]
+            by_source["bst"] = docs_to_chunks(split_docs("bst", docs), split == "train")
+        if (src / "topical-chat").is_dir():
+            docs = corpus_mod.topical_chat(
+                sorted((src / "topical-chat").glob("*.json"))
+            )
+            by_source["topical-chat"] = docs_to_chunks(
+                split_docs("topical-chat", docs), split == "train"
+            )
+        if (src / "soda").is_dir():
+            docs = [
+                d
+                for f in sorted((src / "soda").glob("*.parquet"))
+                for d in corpus_mod.soda(f)
+            ]
+            by_source["soda"] = docs_to_chunks(
+                split_docs("soda", docs), split == "train"
+            )
+
+    # Prose long-context chunks from corpus/*.txt (already excludes oasst1, 200 wikinews, dev split)
+    for name in ("wikinews", "simplewiki", "wikipedia"):
+        p = corpus_dir / (f"{name}.txt" if split == "train" else f"{name}.dev.txt")
+        if not p.is_file() or p.stat().st_size == 0:
+            continue
+        paras = []
+        with open(p, encoding="utf-8") as fh:
+            for line in fh:
+                s = line.rstrip("\n")
+                if s and (split != "train" or not leaks_eval(s)):
+                    paras.append(s)
+        by_source[name] = [
+            ch
+            for ch in pack_long_chunks_en(paras)
+            if split != "train" or not leaks_eval(ch)
+        ]
+
+    ft_mix = {
+        "soda": 2.0,
+        "topical-chat": 3.0,
+        "bst": 4.0,
+        "oasst2": 4.0,
+        "dolly": 3.0,
+        "wikinews": 3.0,
+        "simplewiki": 0.8,
+        "wikipedia": 0.25,
+    }
+    rng = random.Random(f"long:{split}:{seed}")
+    parts = []
+    for name, lines in by_source.items():
+        if not lines:
+            continue
+        passes = ft_mix.get(name, 1.0) * scale if split == "train" else 1.0
+        share = text_share if split == "train" and name in CHAT else 0.0
+        chat = name in CHAT | {"nus-sms"}
+        print(
+            f"[long-context] {name}: {len(lines)} chunks, {passes:.2f} passes",
+            flush=True,
+        )
+        whole, frac = int(passes), passes - int(passes)
+        for p in range(whole + (frac > 0)):
+            part_lines = (
+                lines if p < whole else rng.sample(lines, round(len(lines) * frac))
+            )
+            part_lines = part_lines[:]
+            rng.shuffle(part_lines)
+            for i in range(0, len(part_lines), 4000):
+                parts.append(
+                    (
+                        part_lines[i : i + 4000],
+                        f"{name}:{seed}.{p}:{i}",
+                        share,
+                        chat,
+                        LONG_CONTEXT_CHARS,
+                    )
+                )
+    rng.shuffle(parts)
+    return parts
+
+
+def main(run, split, seed, *args):
+    long_context = False
+    pos = []
+    for a in args:
+        if a in ("--long-context", "--continual-ft"):
+            long_context = True
+        else:
+            pos.append(a)
+    text_share = float(pos[0]) if len(pos) >= 1 else TEXTING
+    scale = float(pos[1]) if len(pos) >= 2 else 1.0
+    out = Path(run) / f"data/{split}.{seed}.bin"
+    total = 0
+    if long_context:
+        parts = _long_context_parts(run, split, seed, text_share, scale)
+        with (
+            mp.Pool(16, initializer=init, initargs=(run,)) as pool,
+            open(out, "wb") as f,
+        ):
+            for k, ids in enumerate(pool.imap(encode_lines_batch, parts)):
+                ids.tofile(f)
+                total += len(ids)
+                print(
+                    f"PROGRESS {k + 1}/{len(parts)} {total / 1e9:.2f}B tokens",
+                    flush=True,
+                )
+        print(f"{out.name}: {total:,} tokens")
+        return
+
     corpus = Path(run) / "data/corpus"
     rng = random.Random(f"{split}:{seed}")
     parts = []
@@ -418,8 +666,6 @@ def main(run, split, seed, text_share=TEXTING, scale=1.0):
                 c + (f"{seed}.{p}", share, 1.0 if p < whole else frac) for c in chunks
             ]
     rng.shuffle(parts)
-    out = Path(run) / f"data/{split}.{seed}.bin"
-    total = 0
     with mp.Pool(16, initializer=init, initargs=(run,)) as pool, open(out, "wb") as f:
         for k, ids in enumerate(
             pool.imap(encode, parts)

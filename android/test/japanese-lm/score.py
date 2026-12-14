@@ -133,10 +133,31 @@ def summarise(out: str | Path, sets: str | Path = SETS) -> dict:
             ]
             assert len(rows) == len(items), f"{f}: {len(rows)} of {len(items)} items"
             all_ranks = [int(r[0]) for r in rows]
-            scored_pairs = [
-                (it, r, rk) for it, r, rk in zip(items, rows, all_ranks) if rk != -2
-            ]
-            skipped = len(rows) - len(scored_pairs)
+            if kind == "ctx-multiturn":
+                turn_pairs = []
+                ent_pairs = []
+                fg_ok = fg_n = 0
+                for it, r, rk in zip(items, rows, all_ranks):
+                    note = it[3] if len(it) > 3 else ""
+                    act = "verify"
+                    for tok in note.split(";"):
+                        if tok.startswith("action="):
+                            act = tok[7:]
+                            break
+                    if act == "verify_turn":
+                        turn_pairs.append((it, r, rk))
+                    elif act == "verify_entity":
+                        ent_pairs.append((it, r, rk))
+                    elif act == "forget":
+                        fg_n += 1
+                        fg_ok += int(rk != 0)
+                scored_pairs = turn_pairs + ent_pairs
+                skipped = 0
+            else:
+                scored_pairs = [
+                    (it, r, rk) for it, r, rk in zip(items, rows, all_ranks) if rk != -2
+                ]
+                skipped = len(rows) - len(scored_pairs)
             ranks = [rk for _, _, rk in scored_pairs]
             n = len(ranks)
 
@@ -156,8 +177,43 @@ def summarise(out: str | Path, sets: str | Path = SETS) -> dict:
                 "page1": pct(sum(0 <= r < PAGE_SIZE for r in ranks), n),
                 "cer": round(100.0 * edits / chars, 2) if chars else 0.0,
             }
+            if kind == "ctx-multiturn":
+                tr = [rk for _, _, rk in turn_pairs]
+                er = [rk for _, _, rk in ent_pairs]
+                m["verify_items"] = n
+                m["multiturn_metrics"] = {
+                    "turn_n": len(tr),
+                    "turn_top1": pct(sum(x == 0 for x in tr), len(tr)),
+                    "turn_top3": pct(sum(0 <= x < 3 for x in tr), len(tr)),
+                    "entity_n": len(er),
+                    "entity_top1": pct(sum(x == 0 for x in er), len(er)),
+                    "entity_top3": pct(sum(0 <= x < 3 for x in er), len(er)),
+                    "forget_n": fg_n,
+                    "forget_clean": pct(fg_ok, fg_n),
+                }
             if skipped:
                 m["skipped"] = skipped
+
+            if kind == "ctx-long-span":
+                ctx_b: dict[str, list[int]] = {}
+                for it, _, rk in scored_pairs:
+                    note = it[3] if len(it) > 3 else ""
+                    bname = "other"
+                    for tok in note.split(";"):
+                        if tok.startswith("bin="):
+                            bname = tok[4:]
+                            break
+                    ctx_b.setdefault(bname, []).append(rk)
+                if ctx_b:
+                    m["by_ctx_bin"] = {
+                        k: {
+                            "n": len(v),
+                            "top1": pct(sum(x == 0 for x in v), len(v)),
+                            "top3": pct(sum(0 <= x < 3 for x in v), len(v)),
+                            "page1": pct(sum(0 <= x < PAGE_SIZE for x in v), len(v)),
+                        }
+                        for k, v in sorted(ctx_b.items())
+                    }
 
             if kind.startswith(("sent-", "long-")):
                 total_m = right_m = short = 0
@@ -416,6 +472,50 @@ def table(a: str | Path, b: str | Path) -> str:
             ),
         )
 
+    ref_cl = any_stack("ctx-long-span")
+    if ref_cl:
+        n = sa[ref_cl]["ctx-long-span"]["items"]
+        row(
+            f"Long-context span top-1 / top-3 / page-1 / CER ({n})",
+            lambda s: cell(
+                s,
+                "ctx-long-span",
+                lambda m: f"{m['top1']} / {m['top3']} / {m['page1']} % ({m['cer']} %)",
+            ),
+        )
+        for bk in sa[ref_cl]["ctx-long-span"].get("by_ctx_bin", {}):
+            nb = sa[ref_cl]["ctx-long-span"]["by_ctx_bin"][bk]["n"]
+            row(
+                f"… `ctx-long-span` [{bk} chars] top-1 / top-3 ({nb})",
+                lambda s, bk=bk: cell(
+                    s,
+                    "ctx-long-span",
+                    lambda m, bkk=bk: (
+                        f"{m['by_ctx_bin'][bkk]['top1']} / {m['by_ctx_bin'][bkk]['top3']} %"
+                        if bkk in m.get("by_ctx_bin", {})
+                        else "—"
+                    ),
+                ),
+            )
+
+    ref_mt = any_stack("ctx-multiturn")
+    if ref_mt:
+        mm0 = sa[ref_mt]["ctx-multiturn"].get("multiturn_metrics", {})
+        row(
+            f"Multi-turn sessions: turn / entity / forget ({mm0.get('turn_n', 0)}/{mm0.get('entity_n', 0)}/{mm0.get('forget_n', 0)})",
+            lambda s: cell(
+                s,
+                "ctx-multiturn",
+                lambda m: (
+                    f"{m['multiturn_metrics']['turn_top1']} / "
+                    f"{m['multiturn_metrics']['entity_top1']} / "
+                    f"{m['multiturn_metrics']['forget_clean']} %"
+                    if "multiturn_metrics" in m
+                    else f"{m['top1']} / {m['top3']} %"
+                ),
+            ),
+        )
+
     row(
         "Per key, ms p50 / p95 (run 2 in brackets)",
         lambda s: fmt_lat(s, "key_ms"),
@@ -459,6 +559,8 @@ BAR_PC_SETS = [
 ]
 BAR_PREDICT_SETS = ["predict-chat", "predict-news"]
 BAR_NEXT_SETS = ["next-chat", "next-news"]
+# Additional long-context & multi-turn sets gated against `ref` (never required in archived mozc.json).
+BAR_REF_EXTRA_SETS = ["ctx-long-span", "ctx-multiturn"]
 
 
 def _gate_sets(
@@ -623,8 +725,11 @@ def bar(
     # 2. Separate ref regression gate (2.0-pt slack; runs in addition to Mozc, never replaces it).
     if has_ref and base in (None, "ref"):
         ref_sets = BAR_PC_SETS if protocol == "pc" else BAR_PC_SETS + BAR_PREDICT_SETS
+        extra_ref = [
+            nm for nm in BAR_REF_EXTRA_SETS if nm in ours and nm in summary["ref"]
+        ]
         ok &= _gate_sets(
-            ours, cand, summary["ref"], "ref", ref_sets, BAR_POINTS, checks
+            ours, cand, summary["ref"], "ref", ref_sets + extra_ref, BAR_POINTS, checks
         )
         ok &= _gate_latency(ours, cand, summary["ref"], "ref", "key_ms", checks)
         if protocol in ("pc", "combined"):

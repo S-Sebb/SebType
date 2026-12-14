@@ -311,3 +311,34 @@ with tempfile.TemporaryDirectory() as d:
 print(
     "PASS average: unweighted safetensors checkpoint averaging preserves dtype and metadata"
 )
+
+# --long-context packing: turn joining with '。', 200-450 char chunks, loader context > 64 chars
+joined_zh = pack.join_turns_cjk(["今天天气不错", "我们去公园吧！", "好的没问题"])
+assert joined_zh == "今天天气不错。我们去公园吧！好的没问题", joined_zh
+long_chunks = pack.pack_long_chunks(["今天去超市买了苹果和香蕉"] * 30)
+assert long_chunks and all(
+    pack.LONG_CHUNK_MIN <= len(c) <= pack.LONG_CHUNK_MAX for c in long_chunks
+)
+long_text = long_chunks[0]
+loader_ctx_lens = []
+for sd in range(100):
+    t_lc, wb_lc, recs_lc = [], [], []
+    pack.segment(
+        random.Random(sd),
+        long_text,
+        t_lc,
+        wb_lc,
+        recs_lc,
+        alone=True,
+        long_context=True,
+    )
+    assert len(t_lc) == len(wb_lc)
+    for rec, rb in recs_lc:
+        assert len(rec) == len(rb) and rec[0] == pack.BOS
+        t_pos = rec.index(pack.T)
+        loader_ctx_lens.append(t_pos - 1)
+assert any(l > pack.CONTEXT for l in loader_ctx_lens), loader_ctx_lens[:20]
+assert max(loader_ctx_lens) <= pack.LONG_CONTEXT_MAX
+print(
+    f"PASS pack --long-context: max loader ctx={max(loader_ctx_lens)} chars (> {pack.CONTEXT})"
+)

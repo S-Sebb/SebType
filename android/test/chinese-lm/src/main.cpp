@@ -22,6 +22,7 @@
 // JSON object per typed item to OUT.dump with all features rank()/fix()/list() consume, plus plain scores and
 // base candidates up to dumpRerank; kept separate from dump=1 so select.sh's model-parity dump leaves core
 // untouched and untimed-overhead-free) count.
+#include <sebtype/core.h>
 #include <sebtype/hosts.h>
 #include <unistd.h>
 
@@ -70,7 +71,7 @@ struct Options {
     int enginePageSize = 5;         // base pageSize for benchmark parity with baselines
     int fuzzyMask = 0;              // fuzzy pinyin bitmask (sebtype::fuzzy::*, 0 = off)
     int nineKey = 0;                // 1: Keys::NineKey (T9 / 九宫格) mode
-    int session = 0;                // 1: stateful UserStore session mode (s=<id>;action=commit|commit_top1|verify|forget|learn:...)
+    int session = 0;                // 1: stateful sebtype::Core session mode (s=<id>;action=turn_commit|verify_turn|verify_entity|commit|commit_top1|verify|forget|learn:...)
     bool generateSet = false;       // true if generate=N was explicitly passed on the command line
 };
 
@@ -203,10 +204,25 @@ std::string toNineKeyDigits(std::string_view s) {
     return out;
 }
 
+std::string unescapeNewlines(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '\\' && i + 1 < s.size() && s[i + 1] == 'n') {
+            out.push_back('\n');
+            ++i;
+        } else {
+            out.push_back(s[i]);
+        }
+    }
+    return out;
+}
+
 struct SessionNote {
     std::string sessionId;
     std::string action = "verify";
     std::string learnCode;
+    bool send = true;
 };
 
 SessionNote parseSessionNote(std::string_view note) {
@@ -216,6 +232,7 @@ SessionNote parseSessionNote(std::string_view note) {
         const size_t sep = note.find(';', pos);
         const std::string_view tok = sep == std::string_view::npos ? note.substr(pos) : note.substr(pos, sep - pos);
         if (tok.starts_with("s=")) sn.sessionId = std::string(tok.substr(2));
+        else if (tok.starts_with("send=")) sn.send = (tok.substr(5) != "0");
         else if (tok.starts_with("action=")) {
             const std::string_view act = tok.substr(7);
             if (act.starts_with("learn:")) {
@@ -231,23 +248,24 @@ SessionNote parseSessionNote(std::string_view note) {
     return sn;
 }
 
-void commitTarget(sebtype::Engine &engine, const std::string &target) {
-    if (!engine.composing() || target.empty()) {
-        engine.clear();
+void commitTargetCore(sebtype::Core &coreSession, const std::string &target) {
+    sebtype::Engine *eng = coreSession.engine(sebtype::Lang::Chinese);
+    if (!eng || !eng->composing() || target.empty()) {
+        if (eng && eng->composing()) eng->clear();
         return;
     }
-    auto cands = engine.candidates(60);
+    auto cands = coreSession.candidates(60);
     for (size_t i = 0; i < cands.size(); ++i) {
         if (cands[i].text == target) {
-            engine.selectAt(static_cast<int>(i));
-            engine.takeCommit();
-            if (engine.composing()) engine.clear();
+            coreSession.selectCandidate(static_cast<int>(i));
+            (void)coreSession.takeCommit();
+            if (eng->composing()) eng->clear();
             return;
         }
     }
     std::string rem = target;
-    for (int step = 0; step < 16 && engine.composing() && !rem.empty(); ++step) {
-        cands = engine.candidates(60);
+    for (int step = 0; step < 32 && eng->composing() && !rem.empty(); ++step) {
+        cands = coreSession.candidates(60);
         int bestIdx = -1;
         size_t bestLen = 0;
         for (size_t i = 0; i < cands.size(); ++i) {
@@ -258,11 +276,11 @@ void commitTarget(sebtype::Engine &engine, const std::string &target) {
             }
         }
         if (bestIdx < 0) break;
-        engine.selectAt(bestIdx);
+        coreSession.selectCandidate(bestIdx);
         rem.erase(0, bestLen);
     }
-    engine.takeCommit();
-    if (engine.composing()) engine.clear();
+    (void)coreSession.takeCommit();
+    if (eng->composing()) eng->clear();
 }
 
 // Rime's candidates with the model's order over the first opt.rerank (and its own candidates among them).
@@ -396,6 +414,27 @@ int main(int argc, char **argv) {
     }
     if (opt.nineKey) engine->setKeys(sebtype::Keys::NineKey, false);
 
+    std::unique_ptr<sebtype::Core> coreSession;
+    sebtype::Engine *eng = engine.get();
+    if (opt.session) {
+        sebtype::Settings cs = s;
+        cs.languages = {sebtype::Lang::Chinese};
+        cs.learning = true;
+        coreSession = std::make_unique<sebtype::Core>(
+            [&](sebtype::Lang l) -> std::unique_ptr<sebtype::Engine> {
+                return l == sebtype::Lang::Chinese ? std::move(engine) : nullptr;
+            },
+            cs);
+        coreSession->setField(sebtype::Field::Text, true);
+        // Scope starts empty and activates on multi-turn actions (turn_commit/verify_turn/verify_entity)
+        // so legacy UserStore-only session sets (user-learn.tsv) stay 100% backward-compatible.
+        coreSession->setScope("", false);
+        if (opt.nineKey) coreSession->setKeys(sebtype::Keys::NineKey, false);
+        eng = coreSession->engine(sebtype::Lang::Chinese);
+        if (!eng || !eng->available())
+            return std::cerr << "failed to initialize Core Chinese session\n", 1;
+    }
+
     std::ifstream in(argv[3]);
     std::ofstream out(argv[4]), keysOut(std::string(argv[4]) + ".keys");
     std::ofstream prof;
@@ -412,23 +451,31 @@ int main(int argc, char **argv) {
     while (std::getline(in, line)) {
         const auto f = split(line, '\t');
         if (f.size() < 3) continue;
-        const std::string &context = f[0], &keys = f[1], &target = f[2];
+        const std::string context = unescapeNewlines(f[0]);
+        const std::string &keys = f[1], &target = f[2];
         const std::string note = f.size() > 3 ? f[3] : std::string();
         item++;
         SessionNote sn;
         if (opt.session) {
             sn = parseSessionNote(note);
+            const bool isMultiTurn =
+                sn.action == "turn_commit" || sn.action == "verify_turn" || sn.action == "verify_entity";
+            if (isMultiTurn && coreSession->activeScope().empty()) {
+                coreSession->setScope("test.app", true);
+            }
             if (!sn.sessionId.empty() && sn.sessionId != prevSession) {
-                engine->clear();
-                engine->forget();
+                coreSession->forget();
                 prevSession = sn.sessionId;
             }
             if (sn.action == "forget") {
-                engine->clear();
-                engine->forget();
+                coreSession->forget();
+                if (keys.empty()) {
+                    out << "-1\t" << keys << "\t" << target << "\t\t\n";
+                    continue;
+                }
             } else if (sn.action == "learn") {
-                engine->clear();
-                if (!sn.learnCode.empty()) engine->learn(sn.learnCode, target);
+                if (eng->composing()) eng->clear();
+                if (!sn.learnCode.empty()) eng->learn(sn.learnCode, target);
                 if (keys.empty()) {
                     out << "-1\t" << keys << "\t" << target << "\t\t\n";
                     continue;
@@ -436,7 +483,11 @@ int main(int argc, char **argv) {
             }
         }
         const std::string typedKeys = opt.nineKey && !keys.empty() ? toNineKeyDigits(keys) : keys;
-        engine->clear();
+        if (opt.session) {
+            if (eng->composing()) eng->clear();
+        } else {
+            eng->clear();
+        }
         std::vector<sebtype::Candidate> candObjs;
         std::vector<std::string> list;
         std::vector<std::string> tagList;
@@ -449,21 +500,26 @@ int main(int argc, char **argv) {
                     while ((static_cast<unsigned char>(before.back()) & 0xc0) == 0x80) before.pop_back();
                     before.pop_back();
                 }
-            engine->setContext(before, "", false);
+            if (opt.session) coreSession->setContext(before, "", false);
+            else eng->setContext(before, "", false);
             const auto t0 = clock::now();
-            if (typedKeys.empty()) engine->setContext(context, "", false);
+            if (typedKeys.empty()) {
+                if (opt.session) coreSession->setContext(context, "", false);
+                else eng->setContext(context, "", false);
+            }
             currentItem = item;
             for (size_t i = 0; i < typedKeys.size(); i++) {
                 const auto k0 = clock::now();
                 sebtype::Key k;
                 k.sym = static_cast<unsigned char>(typedKeys[i]);
                 dumpNow = opt.coreDump && (i + 1 == typedKeys.size());
-                engine->key(k);
+                if (opt.session) coreSession->key(k);
+                else eng->key(k);
                 dumpNow = false;
-                list = texts(engine->candidates(opt.pageSize));
+                list = texts(opt.session ? coreSession->candidates(opt.pageSize) : eng->candidates(opt.pageSize));
                 keysOut << std::chrono::duration<double, std::micro>(clock::now() - k0).count() << "\n";
             }
-            candObjs = engine->candidates(13);
+            candObjs = opt.session ? coreSession->candidates(13) : eng->candidates(13);
             list = texts(candObjs);
             for (const auto &c : candObjs) tagList.push_back(candTag(c));
             if (typedKeys.empty()) keysOut << std::chrono::duration<double, std::micro>(clock::now() - t0).count() << "\n";
@@ -481,7 +537,7 @@ int main(int argc, char **argv) {
         }
         if (typedKeys.empty() && !core) {
             const auto t0 = clock::now();
-            candObjs = engine->candidates(10);
+            candObjs = opt.session ? coreSession->candidates(10) : eng->candidates(10);
             list = texts(candObjs);
             for (const auto &c : candObjs) tagList.push_back(candTag(c));
             if (model)
@@ -491,13 +547,18 @@ int main(int argc, char **argv) {
                 }
             keysOut << std::chrono::duration<double, std::micro>(clock::now() - t0).count() << "\n";
         }
+        if (!core && opt.session && !typedKeys.empty()) {
+            coreSession->setContext(context, "", false);
+        }
         for (size_t i = 0; i < typedKeys.size() && !core; i++) {
             const auto t0 = clock::now();
             sebtype::Key k;
             k.sym = static_cast<unsigned char>(typedKeys[i]);
-            engine->key(k);
+            if (opt.session) coreSession->key(k);
+            else eng->key(k);
             const bool last = i + 1 == typedKeys.size();
-            candObjs = engine->candidates(last ? 10 : std::max(opt.pageSize, model ? opt.rerank : 0));
+            const int want = last ? 10 : std::max(opt.pageSize, model ? opt.rerank : 0);
+            candObjs = opt.session ? coreSession->candidates(want) : eng->candidates(want);
             list = texts(candObjs);
             std::map<std::string, std::string> baseTag;
             if (last) {
@@ -519,7 +580,7 @@ int main(int argc, char **argv) {
             for (const auto &g : scored.generated) dump << item << "\t-1\t" << g.logProb << "\t" << g.text << "\n";
             if (model && last && opt.dump && opt.fix) {
                 std::vector<std::string> fixes;
-                for (const auto &c : engine->corrections(typedKeys, opt.fix)) {
+                for (const auto &c : eng->corrections(typedKeys, opt.fix)) {
                     const auto cps = c.text;
                     bool hanOnly = !cps.empty();
                     for (size_t b = 0; b < cps.size();) {
@@ -549,14 +610,25 @@ int main(int argc, char **argv) {
         }
         out << rank << "\t" << keys << "\t" << target << "\t" << top << "\t" << topTags << "\n";
         if (opt.session) {
-            if (sn.action == "commit") {
-                commitTarget(*engine, target);
+            if (sn.action == "turn_commit") {
+                commitTargetCore(*coreSession, target);
+                if (sn.send) {
+                    sebtype::Key ret;
+                    ret.sym = 0xff0d;
+                    coreSession->key(ret);
+                    (void)coreSession->takeCommit();
+                    coreSession->setContext("", "", false);
+                }
+            } else if (sn.action == "commit") {
+                commitTargetCore(*coreSession, target);
             } else if (sn.action == "commit_top1") {
                 if (!list.empty()) {
-                    engine->selectAt(0);
-                    engine->takeCommit();
+                    coreSession->selectCandidate(0);
+                    (void)coreSession->takeCommit();
                 }
-                if (engine->composing()) engine->clear();
+                if (eng->composing()) eng->clear();
+            } else {
+                if (eng->composing()) eng->clear();
             }
         }
     }

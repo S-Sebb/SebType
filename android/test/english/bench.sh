@@ -42,7 +42,9 @@ for s in "${stacks[@]}"; do
   read -r name exe files <<< "$s"
   for set in $here/sets/*.tsv; do
     [[ $set == */wikinews-articles.tsv ]] && continue
-    jobs+=("$build/$exe $set $out/$name.$(basename "$set") $files")
+    extra=""
+    [[ $(basename "$set") == ctx-multiturn.tsv ]] && extra=" session=1"
+    jobs+=("$build/$exe $set $out/$name.$(basename "$set") $files$extra")
   done
 done
 printf '%s\n' "${jobs[@]}" | xargs -P "$BUILD_JOBS" -I{} sh -c '{} 2>>"$0/run.log"' "$out"

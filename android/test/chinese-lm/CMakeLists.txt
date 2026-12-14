@@ -13,7 +13,9 @@ set(CORE ${CMAKE_CURRENT_SOURCE_DIR}/../../../core)
 add_subdirectory(${CORE}/../engines/sebtype-lm sebtype-lm)
 add_executable(zhbench
   src/main.cpp
+  ${CORE}/src/core.cpp
   ${CORE}/src/pager.cpp
+  ${CORE}/src/recent_context.cpp
   ${CORE}/src/chinese.cpp
   ${CORE}/src/pinyin_dict.cpp
   ${CORE}/src/pinyin_lattice.cpp

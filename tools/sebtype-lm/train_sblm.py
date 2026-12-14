@@ -124,6 +124,128 @@ def labels_en(
     return x[:, :-1], y
 
 
+def discover_shards(data_dir: Path, default_shards: list[str]) -> list[str]:
+    """Return matching default shards in DATA_DIR, falling back to sorted train.*.bin files."""
+    shards = [
+        s
+        for s in default_shards
+        if (data_dir / (s if s.endswith(".bin") else f"{s}.bin")).exists()
+    ]
+    if shards:
+        return shards
+    return sorted(p.name for p in data_dir.glob("train.*.bin"))
+
+
+def parse_avg_fracs(spec: str | tuple[float, ...] | list[float]) -> tuple[float, ...]:
+    """Parse comma-separated checkpoint averaging fractions in (0, 1]."""
+    if isinstance(spec, str):
+        vals = tuple(float(tok.strip()) for tok in spec.split(",") if tok.strip())
+    else:
+        vals = tuple(float(v) for v in spec)
+    if not vals:
+        raise ValueError("avg_fracs must contain at least one fraction")
+    for v in vals:
+        if not (0.0 < v <= 1.0):
+            raise ValueError(f"avg_fracs values must be in (0, 1], got {v}")
+    return vals
+
+
+def compute_schedule(
+    max_steps: int,
+    *,
+    warmup: int = 300,
+    decay_start_frac: float = 0.80,
+    qat_start_frac: float = 0.85,
+    avg_fracs: tuple[float, ...] = (0.90, 0.95, 1.00),
+) -> dict[str, Any]:
+    """Compute explicit WSD + QAT + checkpoint-averaging step milestones for MAX_STEPS."""
+    if max_steps < 1:
+        raise ValueError(f"max_steps must be >= 1, got {max_steps}")
+    if not (0.0 <= decay_start_frac <= 1.0):
+        raise ValueError(f"decay_start_frac must be in [0, 1], got {decay_start_frac}")
+    if not (0.0 <= qat_start_frac <= 1.0):
+        raise ValueError(f"qat_start_frac must be in [0, 1], got {qat_start_frac}")
+
+    raw_decay = int(round(max_steps * decay_start_frac))
+    if max_steps > 1:
+        decay_start = min(max_steps - 1, max(0, raw_decay))
+        if warmup < max_steps:
+            decay_start = max(decay_start, min(warmup, max_steps - 1))
+    else:
+        decay_start = 0
+
+    if qat_start_frac < 1.0:
+        qat_step = max(
+            decay_start, min(max_steps, int(round(max_steps * qat_start_frac)))
+        )
+    else:
+        qat_step = max_steps + 1
+
+    avg_steps = sorted(
+        {max(1, min(max_steps, int(round(max_steps * f)))) for f in avg_fracs}
+    )
+    if len(avg_steps) < len(avg_fracs) and max_steps >= len(avg_fracs):
+        avg_steps = list(range(max_steps - len(avg_fracs) + 1, max_steps + 1))
+
+    return {
+        "total_steps": max_steps,
+        "warmup": warmup,
+        "decay_start": decay_start,
+        "qat_step": qat_step,
+        "avg_steps": avg_steps,
+    }
+
+
+def lr_multiplier(
+    step_now: int,
+    *,
+    warmup: int,
+    decay_started: bool,
+    decay_start: int,
+    total_steps: int,
+) -> float:
+    """WSD learning-rate multiplier: linear warmup -> constant plateau -> 1-sqrt(p) decay to 0.05x."""
+    if step_now < warmup:
+        return (step_now + 1) / max(1, warmup)
+    if not decay_started or step_now < decay_start:
+        return 1.0
+    p = (step_now - decay_start) / max(1, total_steps - decay_start)
+    return 0.05 + 0.95 * (1.0 - math.sqrt(min(1.0, p)))
+
+
+def load_init_weights(
+    model: SebTypeNextLM,
+    init_from: Path | str,
+    *,
+    no_mtp: bool,
+) -> tuple[list[str], list[str]]:
+    """Load FP32 weights from an inference checkpoint (e.g. avg3.pt) with strict key verification."""
+    blob = torch.load(init_from, map_location="cpu", weights_only=False)
+    if isinstance(blob, dict) and "state_dict" in blob:
+        sd = blob["state_dict"]
+    elif isinstance(blob, dict) and "model" in blob:
+        sd = blob["model"]
+    else:
+        sd = blob
+    res = model.load_state_dict(sd, strict=False)
+    if res.unexpected_keys:
+        raise RuntimeError(
+            f"--init-from {init_from}: unexpected keys: {res.unexpected_keys}"
+        )
+    if no_mtp:
+        if res.missing_keys:
+            raise RuntimeError(
+                f"--init-from {init_from} with --no-mtp: missing keys: {res.missing_keys}"
+            )
+    else:
+        bad_missing = [k for k in res.missing_keys if not k.startswith("mtp_")]
+        if bad_missing:
+            raise RuntimeError(
+                f"--init-from {init_from}: non-MTP missing keys: {bad_missing}"
+            )
+    return list(res.missing_keys), list(res.unexpected_keys)
+
+
 class ShardedCorpus:
     def __init__(
         self,
@@ -133,10 +255,14 @@ class ShardedCorpus:
         length: int,
         has_wb: bool,
         token_proportional: bool,
+        pin_memory: bool | None = None,
     ):
         self.length = length
         self.has_wb = has_wb
         self.token_proportional = token_proportional
+        self.pin_memory = (
+            torch.cuda.is_available() if pin_memory is None else pin_memory
+        )
         self.bins: list[np.memmap] = []
         self.wbs: list[np.memmap | None] = []
         self.starts: list[np.ndarray] = []
@@ -198,14 +324,79 @@ class ShardedCorpus:
                 assert wb is not None
                 b_out[mask] = wb[offs[:, None] + self.arange_b]
 
-        x_t = torch.from_numpy(x_out).pin_memory()
-        b_t = torch.from_numpy(b_out).pin_memory() if b_out is not None else None
+        x_t = torch.from_numpy(x_out)
+        b_t = torch.from_numpy(b_out) if b_out is not None else None
+        if self.pin_memory:
+            x_t = x_t.pin_memory()
+            if b_t is not None:
+                b_t = b_t.pin_memory()
         return x_t, b_t
+
+
+class MixedShardedCorpus:
+    """Mixes batches on-the-fly from a primary FT corpus and an existing replay corpus without duplicating shards."""
+
+    def __init__(
+        self,
+        primary: ShardedCorpus,
+        replay: ShardedCorpus,
+        replay_ratio: float = 0.5,
+    ):
+        if not (0.0 <= replay_ratio <= 1.0):
+            raise ValueError(f"replay_ratio must be in [0, 1], got {replay_ratio}")
+        if primary.length != replay.length or primary.has_wb != replay.has_wb:
+            raise ValueError(
+                "primary and replay corpora must have matching length and has_wb"
+            )
+        self.primary = primary
+        self.replay = replay
+        self.replay_ratio = float(replay_ratio)
+        self.length = primary.length
+        self.has_wb = primary.has_wb
+        self.pin_memory = primary.pin_memory
+        self.total_tokens = primary.total_tokens + replay.total_tokens
+
+    def sample_batch_cpu(
+        self, n: int, rng: np.random.Generator
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        if self.replay_ratio <= 0.0:
+            return self.primary.sample_batch_cpu(n, rng)
+        if self.replay_ratio >= 1.0:
+            return self.replay.sample_batch_cpu(n, rng)
+        if n == 1:
+            return (
+                self.replay.sample_batch_cpu(1, rng)
+                if rng.random() < self.replay_ratio
+                else self.primary.sample_batch_cpu(1, rng)
+            )
+        n_replay = int(round(n * self.replay_ratio))
+        n_replay = max(0, min(n, n_replay))
+        n_primary = n - n_replay
+        if n_replay == 0:
+            return self.primary.sample_batch_cpu(n, rng)
+        if n_primary == 0:
+            return self.replay.sample_batch_cpu(n, rng)
+
+        xp, bp = self.primary.sample_batch_cpu(n_primary, rng)
+        xr, br = self.replay.sample_batch_cpu(n_replay, rng)
+        x_cat = torch.cat([xp, xr], dim=0)
+        b_cat = (
+            torch.cat([bp, br], dim=0) if (bp is not None and br is not None) else None
+        )
+        if self.pin_memory:
+            x_cat = x_cat.pin_memory()
+            if b_cat is not None:
+                b_cat = b_cat.pin_memory()
+        return x_cat, b_cat
 
 
 class AsyncPrefetcher:
     def __init__(
-        self, corpus: ShardedCorpus, micro_batch: int, seed: int, maxsize: int = 8
+        self,
+        corpus: ShardedCorpus | MixedShardedCorpus,
+        micro_batch: int,
+        seed: int,
+        maxsize: int = 8,
     ):
         self.corpus = corpus
         self.micro_batch = micro_batch
@@ -284,19 +475,26 @@ def train_lang(
     ngram_wd: float = 0.01,
     ngram_lr_mult: float = 1.2,
     warmup: int = 300,
+    decay_start_frac: float = 0.80,
     micro_batch: int = 128,
     accum: int = 8,
     qat_start_frac: float = 0.85,
+    avg_fracs: tuple[float, ...] = (0.90, 0.95, 1.00),
     eval_every: int = 500,
     patience: int = 3,
     seed: int | None = None,
     resume: bool = False,
     keep_step_ckpts: bool = False,
+    init_from: Path | None = None,
+    no_mtp: bool = False,
+    replay_dir: Path | None = None,
+    replay_ratio: float = 0.5,
 ) -> Path:
     spec = LANG_SPECS[lang]
     has_wb: bool = spec["has_wb"]
     token_proportional: bool = spec["token_proportional"]
     run_seed = spec["seed"] if seed is None else seed
+    avg_fracs = parse_avg_fracs(avg_fracs)
 
     work_dir.mkdir(parents=True, exist_ok=True)
     tok_src = data_dir / "tokenizer.model"
@@ -322,47 +520,64 @@ def train_lang(
         bos_id=bos_id,
         rms_norm_eps=1e-5,
         rope_theta=10000.0,
-        use_mtp=True,
+        use_mtp=not no_mtp,
     )
     model = SebTypeNextLM(cfg).cuda()
     total_p, active_p, ngram_p = param_summary(model)
     print(
         f"[{lang}] {cfg.name}: vocab={cfg.vocab_size} bos={bos_id} infer_params={total_p / 1e6:.2f}M "
         f"active={active_p / 1e6:.2f}M ngram={ngram_p / 1e6:.2f}M has_wb={has_wb} "
-        f"wd={weight_decay} ng_wd={ngram_wd}",
+        f"use_mtp={cfg.use_mtp} wd={weight_decay} ng_wd={ngram_wd}",
         flush=True,
     )
 
-    shards = [
-        s
-        for s in spec["shards"]
-        if (data_dir / (s if s.endswith(".bin") else f"{s}.bin")).exists()
-    ]
+    shards = discover_shards(data_dir, spec["shards"])
     if not shards:
         raise FileNotFoundError(f"No training shards found in {data_dir}")
     print(f"[{lang}] Indexing {len(shards)} shards in {data_dir}...", flush=True)
-    train_corpus = ShardedCorpus(
+    primary_corpus = ShardedCorpus(
         data_dir, shards, bos_id, cfg.context, has_wb, token_proportional
     )
+    train_corpus: ShardedCorpus | MixedShardedCorpus = primary_corpus
+    if replay_dir is not None:
+        replay_shards = discover_shards(replay_dir, spec["shards"])
+        if not replay_shards:
+            raise FileNotFoundError(f"No replay shards found in {replay_dir}")
+        print(
+            f"[{lang}] Indexing {len(replay_shards)} replay shards in {replay_dir} "
+            f"(replay_ratio={replay_ratio:.2f})...",
+            flush=True,
+        )
+        replay_corpus = ShardedCorpus(
+            replay_dir, replay_shards, bos_id, cfg.context, has_wb, token_proportional
+        )
+        train_corpus = MixedShardedCorpus(primary_corpus, replay_corpus, replay_ratio)
     dev_corpus = ShardedCorpus(
         data_dir, ["dev.0"], bos_id, cfg.context, has_wb, token_proportional
     )
 
     tok_per_step = cfg.context * micro_batch * accum
     max_steps = max(1, int(tokens / tok_per_step))
-    max_decay_start = int(max_steps * 0.80)
+    sched = compute_schedule(
+        max_steps,
+        warmup=warmup,
+        decay_start_frac=decay_start_frac,
+        qat_start_frac=qat_start_frac,
+        avg_fracs=avg_fracs,
+    )
+    max_decay_start = sched["decay_start"]
 
-    decay_started = False
-    decay_start = max_decay_start
-    total_steps = max_steps
-    qat_step = int(max_steps * qat_start_frac)
-    avg3_steps = sorted({int(max_steps * 0.90), int(max_steps * 0.95), max_steps})
-    if len(avg3_steps) < 3 and max_steps >= 3:
-        avg3_steps = [max_steps - 2, max_steps - 1, max_steps]
+    # When patience == 0, run the explicit fixed-budget schedule directly (clean for short 0.5B-1.0B FT runs).
+    decay_started = patience == 0
+    decay_start = sched["decay_start"]
+    total_steps = sched["total_steps"]
+    qat_step = sched["qat_step"]
+    avg3_steps = list(sched["avg_steps"])
 
     print(
         f"[{lang}] avail_tokens={train_corpus.total_tokens / 1e9:.2f}B max_target={tokens / 1e9:.2f}B "
-        f"max_steps={max_steps} max_decay_start={max_decay_start} patience={patience}",
+        f"max_steps={max_steps} warmup={warmup} decay_start={decay_start} qat_step={qat_step} "
+        f"avg_steps={avg3_steps} patience={patience}",
         flush=True,
     )
 
@@ -423,14 +638,22 @@ def train_lang(
             f"best_plateau={best_plateau_loss:.4f}@{best_plateau_step}",
             flush=True,
         )
+    elif init_from is not None:
+        missing, unexpected = load_init_weights(model, init_from, no_mtp=no_mtp)
+        print(
+            f"[{lang}] Initialized weights from {init_from} "
+            f"(missing={len(missing)}, unexpected={len(unexpected)}, no_mtp={no_mtp})",
+            flush=True,
+        )
 
     def lr_mult(step_now: int) -> float:
-        if step_now < warmup:
-            return (step_now + 1) / max(1, warmup)
-        if not decay_started or step_now < decay_start:
-            return 1.0
-        p = (step_now - decay_start) / max(1, total_steps - decay_start)
-        return 0.05 + 0.95 * (1.0 - math.sqrt(min(1.0, p)))
+        return lr_multiplier(
+            step_now,
+            warmup=warmup,
+            decay_started=decay_started,
+            decay_start=decay_start,
+            total_steps=total_steps,
+        )
 
     b_tensor = torch.tensor([b_id], device="cuda") if has_wb else None
 
@@ -561,7 +784,11 @@ def train_lang(
     ]
 
     pre_qat_report = None
-    decay_trigger_reason = "budget_80pct"
+    decay_trigger_reason = (
+        f"fixed_schedule({decay_start_frac:.2f})"
+        if patience == 0
+        else f"budget_{int(round(decay_start_frac * 100))}pct"
+    )
     step = start_step
     try:
         while step <= total_steps:
@@ -857,12 +1084,65 @@ def main() -> None:
     ap.add_argument(
         "--tokens", type=float, default=10e9, help="Max token budget (default 10B)"
     )
+    ap.add_argument(
+        "--lr", type=float, default=3e-3, help="AdamW peak LR (default 3e-3)"
+    )
+    ap.add_argument(
+        "--muon-lr", type=float, default=0.02, help="Muon peak LR (default 0.02)"
+    )
+    ap.add_argument("--weight-decay", type=float, default=0.05)
+    ap.add_argument("--ngram-wd", type=float, default=0.01)
+    ap.add_argument("--ngram-lr-mult", type=float, default=1.2)
+    ap.add_argument(
+        "--warmup", type=int, default=300, help="Warmup steps (default 300)"
+    )
+    ap.add_argument(
+        "--decay-start-frac",
+        type=float,
+        default=0.80,
+        help="Fraction of max_steps when WSD decay starts (default 0.80)",
+    )
+    ap.add_argument(
+        "--qat-start-frac",
+        type=float,
+        default=0.85,
+        help="Fraction of total_steps when QAT starts (default 0.85; >=1.0 disables QAT)",
+    )
+    ap.add_argument(
+        "--avg-fracs",
+        type=str,
+        default="0.90,0.95,1.00",
+        help="Comma-separated fractions of total_steps to save & average into avg3.pt",
+    )
     ap.add_argument("--eval-every", type=int, default=500)
     ap.add_argument("--patience", type=int, default=3)
     ap.add_argument("--micro-batch", type=int, default=128)
     ap.add_argument("--accum", type=int, default=8)
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument(
+        "--init-from",
+        type=Path,
+        default=None,
+        help="Initialize FP32 model weights from an existing inference checkpoint (e.g. v0.5.0 avg3.pt)",
+    )
+    ap.add_argument(
+        "--no-mtp",
+        action="store_true",
+        help="Disable auxiliary MTP-2 head (recommended for short continual fine-tuning)",
+    )
+    ap.add_argument(
+        "--replay-dir",
+        type=Path,
+        default=None,
+        help="Directory holding existing replay train.*.bin(.wb) shards to mix into every batch",
+    )
+    ap.add_argument(
+        "--replay-ratio",
+        type=float,
+        default=0.5,
+        help="Fraction of each micro-batch drawn from --replay-dir (default 0.5)",
+    )
     ap.add_argument(
         "--keep-step-ckpts",
         action="store_true",
@@ -875,6 +1155,15 @@ def main() -> None:
         data_dir=args.data_dir,
         work_dir=args.work_dir,
         tokens=args.tokens,
+        lr=args.lr,
+        muon_lr=args.muon_lr,
+        weight_decay=args.weight_decay,
+        ngram_wd=args.ngram_wd,
+        ngram_lr_mult=args.ngram_lr_mult,
+        warmup=args.warmup,
+        decay_start_frac=args.decay_start_frac,
+        qat_start_frac=args.qat_start_frac,
+        avg_fracs=parse_avg_fracs(args.avg_fracs),
         eval_every=args.eval_every,
         patience=args.patience,
         micro_batch=args.micro_batch,
@@ -882,6 +1171,10 @@ def main() -> None:
         seed=args.seed,
         resume=args.resume,
         keep_step_ckpts=args.keep_step_ckpts,
+        init_from=args.init_from,
+        no_mtp=args.no_mtp,
+        replay_dir=args.replay_dir,
+        replay_ratio=args.replay_ratio,
     )
 
 

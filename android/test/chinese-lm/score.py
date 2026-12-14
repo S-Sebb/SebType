@@ -216,7 +216,12 @@ def summarise(out, sets=SETS):
             role = entry["role"] if entry else ""
             fuzzy_mask = entry["fuzzyMask"] if entry else 0
             nine_key = entry["nineKey"] if entry else 0
-            is_session = (entry["session"] == 1) if entry else (kind == "user-learn")
+            is_session = (
+                (entry["session"] == 1)
+                if entry
+                else (kind in ("user-learn", "ctx-multiturn"))
+            )
+            is_multiturn = role == "multiturn" or kind == "ctx-multiturn"
 
             items = [
                 l.split("\t")
@@ -232,7 +237,48 @@ def summarise(out, sets=SETS):
             ranks = [int(r[0]) for r in rows]
             n = len(ranks)
 
-            if is_session:
+            if is_multiturn:
+                turn_ranks, ent_ranks = [], []
+                fg_ok = fg_n = 0
+                for it, r in zip(items, rows):
+                    sn = parse_session_note(it[3] if len(it) > 3 else "")
+                    act = sn["action"]
+                    rank = int(r[0])
+                    if act == "verify_turn":
+                        turn_ranks.append(rank)
+                    elif act == "verify_entity":
+                        ent_ranks.append(rank)
+                    elif act == "forget":
+                        fg_n += 1
+                        fg_ok += int(rank != 0)
+                verify_ranks = turn_ranks + ent_ranks
+                vn = len(verify_ranks)
+                m = {
+                    "items": n,
+                    "verify_items": vn,
+                    "top1": pct(sum(r == 0 for r in verify_ranks), vn),
+                    "top3": pct(sum(0 <= r < 3 for r in verify_ranks), vn),
+                    "page1": pct(sum(0 <= r < 5 for r in verify_ranks), vn),
+                    "multiturn_metrics": {
+                        "turn_n": len(turn_ranks),
+                        "turn_top1": pct(
+                            sum(r == 0 for r in turn_ranks), len(turn_ranks)
+                        ),
+                        "turn_top3": pct(
+                            sum(0 <= r < 3 for r in turn_ranks), len(turn_ranks)
+                        ),
+                        "entity_n": len(ent_ranks),
+                        "entity_top1": pct(
+                            sum(r == 0 for r in ent_ranks), len(ent_ranks)
+                        ),
+                        "entity_top3": pct(
+                            sum(0 <= r < 3 for r in ent_ranks), len(ent_ranks)
+                        ),
+                        "forget_n": fg_n,
+                        "forget_clean": pct(fg_ok, fg_n),
+                    },
+                }
+            elif is_session:
                 # Session-aware scoring for user-learn: only count recall on items whose commit started non-#1
                 rec_ok = rec_n = pre_non1_n = ap_ok = ap_n = tl_ok = tl_n = (
                     tl_pre_non1
@@ -470,6 +516,28 @@ def summarise(out, sets=SETS):
                         if v
                     }
 
+                # Context-length bin breakdown for ctx-long
+                if role == "ctx_long" or kind == "ctx-long":
+                    ctx_b: dict[str, list[int]] = {}
+                    for it, r in zip(items, ranks):
+                        note = it[3] if len(it) > 3 else ""
+                        bname = "other"
+                        for tok in note.split(";"):
+                            if tok.startswith("bin="):
+                                bname = tok[4:]
+                                break
+                        ctx_b.setdefault(bname, []).append(r)
+                    if ctx_b:
+                        m["by_ctx_bin"] = {
+                            k: {
+                                "n": len(v),
+                                "top1": pct(sum(x == 0 for x in v), len(v)),
+                                "top3": pct(sum(0 <= x < 3 for x in v), len(v)),
+                                "page1": pct(sum(0 <= x < 5 for x in v), len(v)),
+                            }
+                            for k, v in sorted(ctx_b.items())
+                        }
+
             s[name] = m
             times = [l for l in (out / f"{f.name}.keys").read_text().splitlines()]
             rss = max(rss, int(times[-1].split()[1]))
@@ -704,6 +772,32 @@ def table(a, b):
                 f"{a[s]['user-learn']['session_metrics']['forget_clean']} %"
             ),
         )
+    if has("ctx-long"):
+        n = a[stacks[0]]["ctx-long"]["items"]
+        row(
+            f"**[T4]** Long-context top-1 / top-3 / page-1 (`ctx-long`, {n})",
+            lambda s: (
+                f"{a[s]['ctx-long']['top1']} / {a[s]['ctx-long']['top3']} / {a[s]['ctx-long']['page1']} %"
+            ),
+        )
+        for bk in a[stacks[0]]["ctx-long"].get("by_ctx_bin", {}):
+            nb = a[stacks[0]]["ctx-long"]["by_ctx_bin"][bk]["n"]
+            row(
+                f"… `ctx-long` [{bk} chars] top-1 / top-3 ({nb})",
+                lambda s, bk=bk: (
+                    f"{a[s]['ctx-long']['by_ctx_bin'][bk]['top1']} / {a[s]['ctx-long']['by_ctx_bin'][bk]['top3']} %"
+                ),
+            )
+    if has("ctx-multiturn"):
+        mm0 = a[stacks[0]]["ctx-multiturn"]["multiturn_metrics"]
+        row(
+            f"**[T4]** Multi-turn sessions: turn / entity / forget (`ctx-multiturn`, {mm0['turn_n']}/{mm0['entity_n']}/{mm0['forget_n']})",
+            lambda s: (
+                f"{a[s]['ctx-multiturn']['multiturn_metrics']['turn_top1']} / "
+                f"{a[s]['ctx-multiturn']['multiturn_metrics']['entity_top1']} / "
+                f"{a[s]['ctx-multiturn']['multiturn_metrics']['forget_clean']} %"
+            ),
+        )
 
     row(
         "Per key, ms p50 / p95 (run 2 in brackets)",
@@ -746,11 +840,16 @@ def _bar_one(path, summary, stack, base_stack, prefix=""):
 
     for entry in manifest:
         name = entry["name"]
-        if name not in ours or name not in base:
+        role = entry["role"]
+        if name not in ours:
+            print(f"FAIL {prefix}missing set {name!r} in summary")
+            return False
+        if name not in base:
+            if role in ("ctx_long", "multiturn"):
+                continue
             print(f"FAIL {prefix}missing set {name!r} in summary")
             return False
         tol = entry["bar_tol"]
-        role = entry["role"]
         if role == "next":
             checks.append(
                 (

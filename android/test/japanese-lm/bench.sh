@@ -184,6 +184,9 @@ run_job() {
       return 1
       ;;
   esac
+  if [[ $kind == ctx-multiturn* ]]; then
+    opts+=(session=1)
+  fi
   LD_PRELOAD="$build_dir/libfixed_clock.so" \
     "$build_dir/jabench" "$prof" "$set_path" "$out_dir/$stack.$name.tsv" "${opts[@]}" \
     2>> "$out_dir/run.log"

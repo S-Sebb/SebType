@@ -17,6 +17,7 @@
 //      (rank 0 = first, -1 = not in top N).
 // OUT.keys: tagged timings in microseconds ("key <us>", "convert <us>", "next <us>"),
 //           ending with "rss_kb <VmHWM>".
+#include <sebtype/core.h>
 #include <sebtype/hosts.h>
 #include <sebtype/settings.h>
 
@@ -52,6 +53,7 @@ struct Options {
     float ownPlainWeight = -1.0f;
     int plainCount = -1;
     int confidenceMargin = -1;
+    int session = 0;  // 1: stateful sebtype::Core session mode (s=<id>;action=turn_commit|verify_turn|verify_entity|forget)
 };
 
 std::vector<std::string> split(const std::string &s, char sep) {
@@ -153,6 +155,112 @@ std::vector<std::string> collectTouchCandidates(sebtype::Engine &engine, int top
     return list;
 }
 
+std::string unescapeNewlines(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '\\' && i + 1 < s.size() && s[i + 1] == 'n') {
+            out.push_back('\n');
+            ++i;
+        } else {
+            out.push_back(s[i]);
+        }
+    }
+    return out;
+}
+
+struct SessionNote {
+    std::string sessionId;
+    std::string action = "verify";
+    bool send = true;
+};
+
+SessionNote parseSessionNote(std::string_view note) {
+    SessionNote sn;
+    size_t pos = 0;
+    while (pos <= note.size()) {
+        const size_t sep = note.find(';', pos);
+        const std::string_view tok = sep == std::string_view::npos ? note.substr(pos) : note.substr(pos, sep - pos);
+        if (tok.starts_with("s=")) sn.sessionId = std::string(tok.substr(2));
+        else if (tok.starts_with("send=")) sn.send = (tok.substr(5) != "0");
+        else if (tok.starts_with("action=")) sn.action = std::string(tok.substr(7));
+        if (sep == std::string_view::npos) break;
+        pos = sep + 1;
+    }
+    return sn;
+}
+
+void commitTargetCoreJa(sebtype::Core &coreSession, const std::string &target, bool touch) {
+    sebtype::Engine *eng = coreSession.engine(sebtype::Lang::Japanese);
+    if (!eng || !eng->composing() || target.empty()) {
+        if (eng && eng->composing()) eng->clear();
+        return;
+    }
+    if (!touch) {
+        if (cleanCandidate(coreSession.preedit().text()) == target) {
+            sebtype::Key ret;
+            ret.sym = 0xff0d;
+            coreSession.key(ret);
+            (void)coreSession.takeCommit();
+            if (eng->composing()) eng->clear();
+            return;
+        }
+        // Return to page 0 if collectPcCandidates paginated, then scan pages for exact match.
+        for (int back = 0; back < 4 && coreSession.page().hasPrev; ++back) coreSession.changePage(false);
+        for (int pg = 0; pg < 4; ++pg) {
+            const sebtype::Page p = coreSession.page();
+            for (size_t i = 0; i < p.items.size(); ++i) {
+                if (cleanCandidate(p.items[i].text) == target) {
+                    coreSession.select(static_cast<int>(i));
+                    if (eng->composing()) {
+                        sebtype::Key ret;
+                        ret.sym = 0xff0d;
+                        coreSession.key(ret);
+                    }
+                    (void)coreSession.takeCommit();
+                    if (eng->composing()) eng->clear();
+                    return;
+                }
+            }
+            if (!p.hasNext) break;
+            coreSession.changePage(true);
+        }
+    }
+    // Touch mode (or PC fallback): select exact candidate or greedily select matching prefixes.
+    auto cands = coreSession.candidates(60);
+    for (size_t i = 0; i < cands.size(); ++i) {
+        if (cleanCandidate(cands[i].text) == target) {
+            coreSession.selectCandidate(static_cast<int>(i));
+            (void)coreSession.takeCommit();
+            if (eng->composing()) eng->clear();
+            return;
+        }
+    }
+    std::string rem = target;
+    for (int step = 0; step < 32 && eng->composing() && !rem.empty(); ++step) {
+        cands = coreSession.candidates(60);
+        int bestIdx = -1;
+        size_t bestLen = 0;
+        for (size_t i = 0; i < cands.size(); ++i) {
+            const std::string t = cleanCandidate(cands[i].text);
+            if (!t.empty() && t.size() > bestLen && rem.starts_with(t)) {
+                bestIdx = static_cast<int>(i);
+                bestLen = t.size();
+            }
+        }
+        if (bestIdx < 0) break;
+        coreSession.selectCandidate(bestIdx);
+        rem.erase(0, bestLen);
+    }
+    if (eng->composing()) {
+        sebtype::Key ret;
+        ret.sym = 0xff0d;
+        coreSession.key(ret);
+    }
+    (void)coreSession.takeCommit();
+    if (eng->composing()) eng->clear();
+}
+
 long peakRssKb() {
     std::ifstream st("/proc/self/status");
     std::string line;
@@ -193,6 +301,7 @@ int main(int argc, char **argv) {
         else if (kv[0] == "ownPlainWeight") opt.ownPlainWeight = std::stof(kv[1]);
         else if (kv[0] == "plainCount") opt.plainCount = std::stoi(kv[1]);
         else if (kv[0] == "confidenceMargin") opt.confidenceMargin = std::stoi(kv[1]);
+        else if (kv[0] == "session") opt.session = std::stoi(kv[1]);
         else {
             std::cerr << "unknown option: " << kv[0] << "\n";
             return 2;
@@ -260,8 +369,28 @@ int main(int argc, char **argv) {
         std::cerr << "jabench: " << opt.engine << " engine failed to open (profile=" << argv[1] << ")\n";
         return 1;
     }
-    // Disable history learning so evaluating earlier items never contaminates later items.
-    engine->applySettings(sebtype::Settings{}, /*learning=*/false);
+    std::unique_ptr<sebtype::Core> coreSession;
+    sebtype::Engine *eng = engine.get();
+    if (opt.session) {
+        sebtype::Settings cs;
+        cs.languages = {sebtype::Lang::Japanese};
+        cs.learning = true;
+        coreSession = std::make_unique<sebtype::Core>(
+            [&](sebtype::Lang l) -> std::unique_ptr<sebtype::Engine> {
+                return l == sebtype::Lang::Japanese ? std::move(engine) : nullptr;
+            },
+            cs);
+        coreSession->setField(sebtype::Field::Text, true);
+        coreSession->setScope("test.app", true);
+        eng = coreSession->engine(sebtype::Lang::Japanese);
+        if (!eng || !eng->available()) {
+            std::cerr << "jabench: failed to initialize Core Japanese session\n";
+            return 1;
+        }
+    } else {
+        // Disable history learning so evaluating earlier items never contaminates later items.
+        eng->applySettings(sebtype::Settings{}, /*learning=*/false);
+    }
     const double startupUs = std::chrono::duration<double, std::micro>(clock::now() - tStart).count();
 
     std::ifstream in(argv[2]);
@@ -278,16 +407,37 @@ int main(int argc, char **argv) {
     keysOut << "startup " << startupUs << "\n";
 
     std::string line;
+    std::string prevSession;
     int nextHistoryMismatches = 0;
     while (std::getline(in, line)) {
         const auto f = split(line, '\t');
         if (f.size() < 3) continue;
-        const std::string &context = f[0], &keys = f[1], &target = f[2];
+        const std::string context = unescapeNewlines(f[0]);
+        const std::string &keys = f[1], &target = f[2];
         const std::string note = f.size() > 3 ? f[3] : std::string{};
 
-        engine->clear();
-        (void)engine->takeCommit();
-        engine->setContext(context, "", false);
+        SessionNote sn;
+        if (opt.session) {
+            sn = parseSessionNote(note);
+            if (!sn.sessionId.empty() && sn.sessionId != prevSession) {
+                coreSession->forget();
+                prevSession = sn.sessionId;
+            }
+            if (sn.action == "forget") {
+                coreSession->forget();
+                if (keys.empty()) {
+                    out << "-1\t" << keys << "\t" << target << "\t\n";
+                    continue;
+                }
+            }
+            if (eng->composing()) eng->clear();
+            (void)coreSession->takeCommit();
+            coreSession->setContext(context, "", false);
+        } else {
+            eng->clear();
+            (void)eng->takeCommit();
+            eng->setContext(context, "", false);
+        }
 
         std::vector<std::string> list;
         if (keys.empty()) {
@@ -308,9 +458,10 @@ int main(int argc, char **argv) {
             for (char c : prevRomaji) {
                 sebtype::Key k;
                 k.sym = static_cast<unsigned char>(c);
-                engine->key(k);
+                if (opt.session) coreSession->key(k);
+                else eng->key(k);
             }
-            const auto prevCands = engine->candidates(20);
+            const auto prevCands = opt.session ? coreSession->candidates(20) : eng->candidates(20);
             int pick = -1;
             for (int idx = 0; idx < static_cast<int>(prevCands.size()); ++idx) {
                 if (cleanCandidate(prevCands[idx].text) == prevSurface) {
@@ -324,9 +475,15 @@ int main(int argc, char **argv) {
                 continue;
             }
             const auto t0 = clock::now();
-            engine->selectAt(pick);
-            const std::string committed = engine->takeCommit();
-            list = collectTouchCandidates(*engine, opt.top);
+            std::string committed;
+            if (opt.session) {
+                coreSession->selectCandidate(pick);
+                committed = coreSession->takeCommit();
+            } else {
+                eng->selectAt(pick);
+                committed = eng->takeCommit();
+            }
+            list = collectTouchCandidates(*eng, opt.top);
             const double us = std::chrono::duration<double, std::micro>(clock::now() - t0).count();
             if (committed != prevSurface) {
                 ++nextHistoryMismatches;
@@ -339,29 +496,36 @@ int main(int argc, char **argv) {
                 const auto t0 = clock::now();
                 sebtype::Key k;
                 k.sym = static_cast<unsigned char>(keys[i]);
-                engine->key(k);
+                if (opt.session) coreSession->key(k);
+                else eng->key(k);
                 if (touch) {
-                    (void)engine->candidates(opt.top);
+                    (void)(opt.session ? coreSession->candidates(opt.top) : eng->candidates(opt.top));
                 } else {
-                    (void)engine->page();
+                    (void)(opt.session ? coreSession->page() : eng->page());
                 }
                 const double us = std::chrono::duration<double, std::micro>(clock::now() - t0).count();
                 keysOut << "key " << us << "\n";
             }
             if (touch) {
-                list = collectTouchCandidates(*engine, opt.top);
+                list = collectTouchCandidates(*eng, opt.top);
             } else if (doConvert) {
                 const auto t0 = clock::now();
                 sebtype::Key sp;
                 sp.sym = 0x20;  // Space
-                engine->key(sp);
-                (void)engine->preedit();
-                (void)engine->page();
+                if (opt.session) {
+                    coreSession->key(sp);
+                    (void)coreSession->preedit();
+                    (void)coreSession->page();
+                } else {
+                    eng->key(sp);
+                    (void)eng->preedit();
+                    (void)eng->page();
+                }
                 const double us = std::chrono::duration<double, std::micro>(clock::now() - t0).count();
                 keysOut << "convert " << us << "\n";
-                list = collectPcCandidates(*engine, true, opt.top);
+                list = collectPcCandidates(*eng, true, opt.top);
             } else {
-                list = collectPcCandidates(*engine, false, opt.top);
+                list = collectPcCandidates(*eng, false, opt.top);
             }
         }
 
@@ -378,6 +542,21 @@ int main(int argc, char **argv) {
             top3 += list[i];
         }
         out << rank << "\t" << keys << "\t" << target << "\t" << top3 << "\n";
+        if (opt.session) {
+            if (sn.action == "turn_commit") {
+                commitTargetCoreJa(*coreSession, target, touch);
+                if (sn.send) {
+                    sebtype::Key ret;
+                    ret.sym = 0xff0d;
+                    coreSession->key(ret);
+                    (void)coreSession->takeCommit();
+                    coreSession->setContext("", "", false);
+                }
+            } else {
+                if (eng->composing()) eng->clear();
+                (void)coreSession->takeCommit();
+            }
+        }
     }
 
     if (nextHistoryMismatches > 0) {

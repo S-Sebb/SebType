@@ -13,7 +13,9 @@ option(SEBTYPE_HARNESS_JA_LM "Build SebType Japanese LM (withJapaneseModel + ja_
 
 set(JABENCH_SRCS
   src/main.cpp
+  ${CORE}/src/core.cpp
   ${CORE}/src/pager.cpp
+  ${CORE}/src/recent_context.cpp
   ${CORE}/src/ja_dict.cpp
   ${CORE}/src/ja_romaji.cpp
   ${CORE}/src/ja_store.cpp
