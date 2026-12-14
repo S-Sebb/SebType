@@ -202,20 +202,72 @@ def verify_replay_shards(
         )
     tok_p = data_dir / "tokenizer.model"
     tok_r = replay_dir / "tokenizer.model"
-    if tok_p.is_file() and tok_r.is_file():
-        hp = hashlib.sha256(tok_p.read_bytes()).hexdigest()
-        hr = hashlib.sha256(tok_r.read_bytes()).hexdigest()
-        if hp != hr:
-            raise ValueError(
-                f"Tokenizer mismatch between --data-dir ({tok_p}) and --replay-dir ({tok_r})"
-            )
+    if not tok_p.is_file():
+        raise FileNotFoundError(
+            f"Missing tokenizer.model in --data-dir ({tok_p}); required when --replay-dir is set"
+        )
+    if not tok_r.is_file():
+        raise FileNotFoundError(
+            f"Missing tokenizer.model in --replay-dir ({tok_r}); required when --replay-dir is set"
+        )
+    hp = hashlib.sha256(tok_p.read_bytes()).hexdigest()
+    hr = hashlib.sha256(tok_r.read_bytes()).hexdigest()
+    if hp != hr:
+        raise ValueError(
+            f"Tokenizer mismatch between --data-dir ({tok_p}) and --replay-dir ({tok_r})"
+        )
     for idx, arr in enumerate(replay_corpus.bins):
-        if len(arr) > 0:
+        n_tok = len(arr)
+        if n_tok == 0:
+            continue
+        # Bounded check avoids reading tens of GB from NAS on every launch/resume.
+        if n_tok <= 8_000_000:
             max_id = int(arr.max())
-            if max_id >= vocab_size:
-                raise ValueError(
-                    f"Replay shard {replay_shards[idx]} contains token id {max_id} >= vocab_size ({vocab_size})"
-                )
+        else:
+            max_id = max(int(arr[:4_000_000].max()), int(arr[-4_000_000:].max()))
+        if max_id >= vocab_size:
+            raise ValueError(
+                f"Replay shard {replay_shards[idx]} contains token id {max_id} >= vocab_size ({vocab_size})"
+            )
+
+
+def compute_adaptive_decay(
+    decay_start: int,
+    max_steps: int,
+    *,
+    effective_plateau: int,
+    is_early_plateau: bool,
+    qat_start_frac: float = 0.85,
+) -> dict[str, Any]:
+    """Compute adaptive WSD decay milestones clamped to remaining budget (never overshooting max_steps)."""
+    if decay_start >= max_steps:
+        decay_start = max(1, max_steps - 1)
+    remaining = max(1, max_steps - decay_start)
+    if is_early_plateau:
+        desired = max(1200, int(0.25 * max(effective_plateau, 2000)))
+        decay_steps = min(desired, remaining)
+    else:
+        decay_steps = remaining
+    total_steps = decay_start + decay_steps
+    qat_step = (
+        decay_start + int(0.25 * decay_steps)
+        if qat_start_frac < 1.0
+        else total_steps + 1
+    )
+    avg_steps = sorted(
+        {
+            min(total_steps, decay_start + max(1, decay_steps // 2)),
+            min(total_steps, decay_start + max(1, (3 * decay_steps) // 4)),
+            total_steps,
+        }
+    )
+    return {
+        "decay_start": decay_start,
+        "decay_steps": decay_steps,
+        "total_steps": total_steps,
+        "qat_step": qat_step,
+        "avg_steps": avg_steps,
+    }
 
 
 def check_single_process() -> None:
@@ -1034,17 +1086,11 @@ def train_lang(
                         no_improve_evals += 1
 
                     should_trigger_early = patience > 0 and no_improve_evals >= patience
-                    should_trigger_budget = step >= max_decay_start
-                    if should_trigger_early or should_trigger_budget:
+                    if should_trigger_early:
                         decay_started = True
-                        decay_trigger_reason = (
-                            f"plateau_saturated(best={best_plateau_loss:.4f}@{best_plateau_step},no_imp={no_improve_evals})"
-                            if should_trigger_early
-                            else f"budget_{int(round(decay_start_frac * 100))}pct"
-                        )
+                        decay_trigger_reason = f"plateau_saturated(best={best_plateau_loss:.4f}@{best_plateau_step},no_imp={no_improve_evals})"
                         if (
-                            should_trigger_early
-                            and best_plateau_path.is_file()
+                            best_plateau_path.is_file()
                             and ev["dev_loss"] > best_plateau_loss + 0.003
                         ):
                             ck = torch.load(
@@ -1061,29 +1107,20 @@ def train_lang(
                             )
                             print(restore_msg, flush=True)
                             log_f.write(restore_msg + "\n")
-                        decay_start = step
                         effective_plateau = (
-                            best_plateau_step
-                            if should_trigger_early and best_plateau_step > 0
-                            else step
+                            best_plateau_step if best_plateau_step > 0 else step
                         )
-                        decay_steps = max(
-                            1200, int(0.25 * max(effective_plateau, 2000))
+                        ad = compute_adaptive_decay(
+                            step,
+                            max_steps,
+                            effective_plateau=effective_plateau,
+                            is_early_plateau=True,
+                            qat_start_frac=qat_start_frac,
                         )
-                        decay_steps = min(
-                            decay_steps, max(1200, max_steps - decay_start)
-                        )
-                        if max_steps < 1200:
-                            decay_steps = max(3, max_steps - decay_start)
-                        total_steps = decay_start + decay_steps
-                        qat_step = decay_start + int(0.25 * decay_steps)
-                        avg3_steps = sorted(
-                            {
-                                decay_start + decay_steps // 2,
-                                decay_start + (3 * decay_steps) // 4,
-                                total_steps,
-                            }
-                        )
+                        decay_start = ad["decay_start"]
+                        total_steps = ad["total_steps"]
+                        qat_step = ad["qat_step"]
+                        avg3_steps = ad["avg_steps"]
                         trig_msg = (
                             f"[{lang}] TRIGGER WSD DECAY ({decay_trigger_reason}): "
                             f"decay_start={decay_start} qat_step={qat_step} total_steps={total_steps} "
@@ -1092,6 +1129,31 @@ def train_lang(
                         print(trig_msg, flush=True)
                         log_f.write(trig_msg + "\n")
                         log_f.flush()
+
+            # Trigger budget-based decay independently of eval_every cadence so short runs never miss
+            # decay or overshoot --tokens.
+            if not decay_started and step >= max_decay_start:
+                decay_started = True
+                decay_trigger_reason = f"budget_{int(round(decay_start_frac * 100))}pct"
+                ad = compute_adaptive_decay(
+                    step,
+                    max_steps,
+                    effective_plateau=step,
+                    is_early_plateau=False,
+                    qat_start_frac=qat_start_frac,
+                )
+                decay_start = ad["decay_start"]
+                total_steps = ad["total_steps"]
+                qat_step = ad["qat_step"]
+                avg3_steps = ad["avg_steps"]
+                trig_msg = (
+                    f"[{lang}] TRIGGER WSD DECAY ({decay_trigger_reason}): "
+                    f"decay_start={decay_start} qat_step={qat_step} total_steps={total_steps} "
+                    f"({total_steps * tok_per_step / 1e9:.2f}B tok) avg3_steps={avg3_steps}"
+                )
+                print(trig_msg, flush=True)
+                log_f.write(trig_msg + "\n")
+                log_f.flush()
 
             if (
                 decay_started

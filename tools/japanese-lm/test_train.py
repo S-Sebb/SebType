@@ -348,6 +348,19 @@ deep_frac = sum(150 <= p <= 380 for p in positions_from_bos) / max(
 assert deep_frac >= 0.35, (
     f"expected >= 35% of <T>..<S> at 150-380 tokens from <s>, got {deep_frac:.1%}"
 )
+with tempfile.TemporaryDirectory() as td:
+    r = Path(td)
+    (r / "data").mkdir()
+    (r / "data" / "tokenizer.model").write_bytes(b"ja-spm-v1")
+    out_l = pack.resolve_pack_output(r, "train.0", long_context=True)
+    assert out_l == r / "data-long"
+    assert (out_l / "tokenizer.model").read_bytes() == b"ja-spm-v1"
+    (out_l / "tokenizer.model").write_bytes(b"ja-spm-mismatch")
+    try:
+        pack.resolve_pack_output(r, "train.1", long_context=True)
+        raise AssertionError("expected ValueError on JA tokenizer mismatch")
+    except ValueError as e:
+        assert "Tokenizer mismatch" in str(e)
 print(
     f"PASS pack --long-context: {deep_frac:.1%} of <T>..<S> examples sit at 150-380 tokens from <s>"
 )

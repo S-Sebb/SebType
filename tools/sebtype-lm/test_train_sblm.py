@@ -153,36 +153,7 @@ def test_discover_and_verify_replay_shards() -> None:
         except ValueError as e:
             assert "overlap" in str(e)
 
-        # Replay token ID >= vocab_size must fail loudly
-        _write_synthetic_shard(
-            rdir,
-            "train.0",
-            1,
-            70,
-            99,
-            has_wb=False,
-            wb_fill=0,
-            n_segments=4,
-            seg_len=24,
-        )
-        r_bad = train_sblm.ShardedCorpus(
-            rdir,
-            ["train.0.bin"],
-            1,
-            16,
-            has_wb=False,
-            token_proportional=True,
-            pin_memory=False,
-        )
-        try:
-            train_sblm.verify_replay_shards(
-                pdir, found, rdir, ["train.0.bin"], r_bad, vocab_size=64
-            )
-            raise AssertionError("expected ValueError for out-of-range replay token")
-        except ValueError as e:
-            assert "vocab_size" in str(e)
-
-        # Tokenizer mismatch between primary and replay dirs must fail loudly
+        # Missing tokenizer.model in either dir must fail loudly when --replay-dir is set
         _write_synthetic_shard(
             rdir,
             "train.0",
@@ -203,7 +174,28 @@ def test_discover_and_verify_replay_shards() -> None:
             token_proportional=True,
             pin_memory=False,
         )
+        try:
+            train_sblm.verify_replay_shards(
+                pdir, found, rdir, ["train.0.bin"], r_ok, vocab_size=64
+            )
+            raise AssertionError(
+                "expected FileNotFoundError when data_dir tokenizer missing"
+            )
+        except FileNotFoundError as e:
+            assert "tokenizer.model" in str(e)
+
         (pdir / "tokenizer.model").write_bytes(b"tok-A")
+        try:
+            train_sblm.verify_replay_shards(
+                pdir, found, rdir, ["train.0.bin"], r_ok, vocab_size=64
+            )
+            raise AssertionError(
+                "expected FileNotFoundError when replay_dir tokenizer missing"
+            )
+        except FileNotFoundError as e:
+            assert "tokenizer.model" in str(e)
+
+        # Tokenizer mismatch between primary and replay dirs must fail loudly
         (rdir / "tokenizer.model").write_bytes(b"tok-B")
         try:
             train_sblm.verify_replay_shards(
@@ -213,11 +205,65 @@ def test_discover_and_verify_replay_shards() -> None:
         except ValueError as e:
             assert "tokenizer" in str(e)
 
-        # Matching tokenizer and valid token IDs pass
+        # Replay token ID >= vocab_size must fail loudly (with matching tokenizers)
         (rdir / "tokenizer.model").write_bytes(b"tok-A")
+        _write_synthetic_shard(
+            rdir,
+            "train.bad",
+            1,
+            70,
+            99,
+            has_wb=False,
+            wb_fill=0,
+            n_segments=4,
+            seg_len=24,
+        )
+        r_bad = train_sblm.ShardedCorpus(
+            rdir,
+            ["train.bad.bin"],
+            1,
+            16,
+            has_wb=False,
+            token_proportional=True,
+            pin_memory=False,
+        )
+        try:
+            train_sblm.verify_replay_shards(
+                pdir, found, rdir, ["train.bad.bin"], r_bad, vocab_size=64
+            )
+            raise AssertionError("expected ValueError for out-of-range replay token")
+        except ValueError as e:
+            assert "vocab_size" in str(e)
+
+        # Matching tokenizer and valid token IDs pass
         train_sblm.verify_replay_shards(
             pdir, found, rdir, ["train.0.bin"], r_ok, vocab_size=64
         )
+
+        # Bounded head/tail scan on >8M-token shard catches out-of-range tail without scanning whole file
+        class _FakeLargeCorpus:
+            def __init__(self, arr: np.ndarray):
+                self.bins = [arr]
+
+        large = np.ones(8_000_010, dtype=np.uint16)
+        train_sblm.verify_replay_shards(
+            pdir, found, rdir, ["train.0.bin"], _FakeLargeCorpus(large), vocab_size=64
+        )
+        large[-5] = 99
+        try:
+            train_sblm.verify_replay_shards(
+                pdir,
+                found,
+                rdir,
+                ["train.0.bin"],
+                _FakeLargeCorpus(large),
+                vocab_size=64,
+            )
+            raise AssertionError(
+                "expected ValueError for out-of-range tail token in large shard"
+            )
+        except ValueError as e:
+            assert "vocab_size" in str(e)
 
 
 def test_stochastic_rounding_and_prefetch_determinism() -> None:
@@ -302,6 +348,35 @@ def test_schedule_validation_and_single_process() -> None:
     assert len(s_col["avg_steps"]) == 3
     assert len(set(s_col["avg_steps"])) == 3
     assert 5 in s_col["avg_steps"] and 10 in s_col["avg_steps"], s_col["avg_steps"]
+
+    # Adaptive decay clamping on short runs (never overshoots max_steps or skips avg checkpoints)
+    ad_400 = train_sblm.compute_adaptive_decay(
+        320, 400, effective_plateau=320, is_early_plateau=False, qat_start_frac=0.85
+    )
+    assert ad_400["total_steps"] == 400, ad_400
+    assert ad_400["decay_steps"] == 80, ad_400
+    assert 320 < ad_400["qat_step"] < 400, ad_400
+    assert len(ad_400["avg_steps"]) == 3 and ad_400["avg_steps"][-1] == 400, ad_400
+    assert all(320 < s <= 400 for s in ad_400["avg_steps"]), ad_400
+
+    ad_1907 = train_sblm.compute_adaptive_decay(
+        1526, 1907, effective_plateau=1526, is_early_plateau=False, qat_start_frac=0.85
+    )
+    assert ad_1907["total_steps"] == 1907, ad_1907
+    assert ad_1907["decay_steps"] == 381, ad_1907
+    assert len(ad_1907["avg_steps"]) == 3 and ad_1907["avg_steps"][-1] == 1907
+
+    # Early plateau on long run preserves 25% decay (min 1200), while clamping if close to max_steps
+    ad_long = train_sblm.compute_adaptive_decay(
+        8000, 15000, effective_plateau=6000, is_early_plateau=True, qat_start_frac=0.85
+    )
+    assert ad_long["decay_steps"] == 1500 and ad_long["total_steps"] == 9500, ad_long
+    ad_near_end = train_sblm.compute_adaptive_decay(
+        1500, 1907, effective_plateau=1400, is_early_plateau=True, qat_start_frac=0.85
+    )
+    assert ad_near_end["total_steps"] == 1907 and ad_near_end["decay_steps"] == 407, (
+        ad_near_end
+    )
 
     # DDP / multi-process guard
     old_ws = os.environ.get("WORLD_SIZE")
@@ -518,13 +593,16 @@ def test_long_context_packing_helpers() -> None:
         len(en_pack.segments(long_text, context_chars=en_pack.LONG_CONTEXT_CHARS)) == 1
     )
 
-    # Output directory & overwrite safety in --long-context mode
+    # Output directory, overwrite safety & tokenizer.model copy/verification in --long-context mode
     with tempfile.TemporaryDirectory() as td:
         run_d = Path(td)
+        (run_d / "data").mkdir(parents=True)
+        (run_d / "data" / "tokenizer.model").write_bytes(b"spm-model-bytes")
         out_default = zh_pack.resolve_pack_output(run_d, "train.0", long_context=False)
         assert out_default == run_d / "data"
         out_long = zh_pack.resolve_pack_output(run_d, "train.0", long_context=True)
         assert out_long == run_d / "data-long"
+        assert (out_long / "tokenizer.model").read_bytes() == b"spm-model-bytes"
         (out_long / "train.0.bin").write_bytes(b"\x00\x00")
         try:
             zh_pack.resolve_pack_output(
@@ -539,11 +617,24 @@ def test_long_context_packing_helpers() -> None:
             )
             == out_long
         )
-        # Same guard in EN pack.py
+        # Mismatched existing tokenizer.model in out_dir must fail loudly
+        (out_long / "tokenizer.model").write_bytes(b"different-spm")
+        try:
+            zh_pack.resolve_pack_output(
+                run_d, "train.1", long_context=True, overwrite=False
+            )
+            raise AssertionError("expected ValueError on tokenizer mismatch in ZH")
+        except ValueError as e:
+            assert "Tokenizer mismatch" in str(e)
+
+        # Same copy/verify & overwrite guard in EN pack.py
         out_long_en = en_pack.resolve_pack_output(
             run_d, "train.0", long_context=True, out_dir=str(run_d / "en-long")
         )
         assert out_long_en == run_d / "en-long" / "train.0.bin"
+        assert (
+            run_d / "en-long" / "tokenizer.model"
+        ).read_bytes() == b"spm-model-bytes"
         out_long_en.write_bytes(b"\x00\x00")
         try:
             en_pack.resolve_pack_output(
@@ -566,6 +657,18 @@ def test_long_context_packing_helpers() -> None:
             )
             == out_long_en
         )
+        (run_d / "en-long" / "tokenizer.model").write_bytes(b"different-en-spm")
+        try:
+            en_pack.resolve_pack_output(
+                run_d,
+                "train.1",
+                long_context=True,
+                out_dir=str(run_d / "en-long"),
+                overwrite=False,
+            )
+            raise AssertionError("expected ValueError on tokenizer mismatch in EN")
+        except ValueError as e:
+            assert "Tokenizer mismatch" in str(e)
 
 
 if __name__ == "__main__":

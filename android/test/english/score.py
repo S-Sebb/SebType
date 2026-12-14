@@ -339,6 +339,15 @@ def bar(path, today_path):
                 -1,
             )
         )
+    if "ctx-multiturn" in ours and "multiturn_metrics" in ours["ctx-multiturn"]:
+        checks.append(
+            (
+                "ctx-multiturn setup integrity (0 turn_commit failures)",
+                ours["ctx-multiturn"]["multiturn_metrics"].get("setup_failures", 0),
+                0,
+                -1,
+            )
+        )
     ok = True
     for name, value, limit, sign in checks:
         passed = (value - limit) * sign >= 0

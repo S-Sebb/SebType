@@ -456,5 +456,21 @@ check(
     "bar: 6 capitals lost besides I fail",
     not passes(lambda c: c["capitals"].update(lowercased=56)),
 )
+check(
+    "bar: ctx-multiturn setup_failures == 0 passes",
+    passes(
+        lambda c: c.update(
+            {"ctx-multiturn": {"multiturn_metrics": {"setup_failures": 0}}}
+        )
+    ),
+)
+check(
+    "bar: ctx-multiturn setup_failures > 0 fails",
+    not passes(
+        lambda c: c.update(
+            {"ctx-multiturn": {"multiturn_metrics": {"setup_failures": 1}}}
+        )
+    ),
+)
 
 sys.exit(1 if failures else 0)

@@ -339,6 +339,19 @@ for sd in range(100):
         loader_ctx_lens.append(t_pos - 1)
 assert any(l > pack.CONTEXT for l in loader_ctx_lens), loader_ctx_lens[:20]
 assert max(loader_ctx_lens) <= pack.LONG_CONTEXT_MAX
+with tempfile.TemporaryDirectory() as td:
+    r = Path(td)
+    (r / "data").mkdir()
+    (r / "data" / "tokenizer.model").write_bytes(b"zh-spm-v1")
+    out_l = pack.resolve_pack_output(r, "train.0", long_context=True)
+    assert out_l == r / "data-long"
+    assert (out_l / "tokenizer.model").read_bytes() == b"zh-spm-v1"
+    (out_l / "tokenizer.model").write_bytes(b"zh-spm-mismatch")
+    try:
+        pack.resolve_pack_output(r, "train.1", long_context=True)
+        raise AssertionError("expected ValueError on ZH tokenizer mismatch")
+    except ValueError as e:
+        assert "Tokenizer mismatch" in str(e)
 print(
     f"PASS pack --long-context: max loader ctx={max(loader_ctx_lens)} chars (> {pack.CONTEXT})"
 )

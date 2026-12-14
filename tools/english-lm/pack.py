@@ -40,9 +40,11 @@ trials:
   pack.py RUN_DIR train NAME TEXTING SCALE
 """
 
+import hashlib
 import multiprocessing as mp
 import random
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -648,6 +650,21 @@ def resolve_pack_output(
             f"Refusing to overwrite existing {out_path} in --long-context mode "
             f"(pass --overwrite or a different --out-dir)"
         )
+    base_data = (run / "data").resolve()
+    if target_dir.resolve() != base_data:
+        src_tok = run / "data" / "tokenizer.model"
+        dst_tok = target_dir / "tokenizer.model"
+        if src_tok.is_file():
+            if dst_tok.exists():
+                if (
+                    hashlib.sha256(dst_tok.read_bytes()).hexdigest()
+                    != hashlib.sha256(src_tok.read_bytes()).hexdigest()
+                ):
+                    raise ValueError(
+                        f"Tokenizer mismatch between {src_tok} and existing {dst_tok}"
+                    )
+            else:
+                shutil.copy2(src_tok, dst_tok)
     return out_path
 
 

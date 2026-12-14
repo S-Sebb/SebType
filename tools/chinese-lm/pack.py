@@ -35,8 +35,10 @@ train.py doesn't train the model to predict the typed letters, only the span aft
 Word boundaries are jieba's; they teach the <B> logit (tokenizer.py) for the next words after a commit.
 """
 
+import hashlib
 import multiprocessing as mp
 import random
+import shutil
 import sys
 from pathlib import Path
 
@@ -502,6 +504,21 @@ def resolve_pack_output(
                     f"Refusing to overwrite existing {existing} in --long-context mode "
                     f"(pass --overwrite or a different --out-dir)"
                 )
+    base_data = (run / "data").resolve()
+    if target_dir.resolve() != base_data:
+        src_tok = run / "data" / "tokenizer.model"
+        dst_tok = target_dir / "tokenizer.model"
+        if src_tok.is_file():
+            if dst_tok.exists():
+                if (
+                    hashlib.sha256(dst_tok.read_bytes()).hexdigest()
+                    != hashlib.sha256(src_tok.read_bytes()).hexdigest()
+                ):
+                    raise ValueError(
+                        f"Tokenizer mismatch between {src_tok} and existing {dst_tok}"
+                    )
+            else:
+                shutil.copy2(src_tok, dst_tok)
     return target_dir
 
 
