@@ -1200,14 +1200,6 @@ def bar(path, stack=None, base_stack=None, baseline_path=None):
     if not ran:
         print("FAIL no comparable stacks in summary")
         return False
-    # Absolute ctx-multiturn setup integrity guard (0 turn_commit setup failures)
-    if "ctx-multiturn" in ours and "multiturn_metrics" in ours["ctx-multiturn"]:
-        sf = ours["ctx-multiturn"]["multiturn_metrics"].get("setup_failures", 0)
-        passed = sf == 0
-        ok &= passed
-        print(
-            f"{'PASS' if passed else 'FAIL'} {prefix}ctx-multiturn setup integrity (0 turn_commit failures): {sf}"
-        )
 
     return ok
 

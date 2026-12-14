@@ -460,11 +460,50 @@ def encode_lines_batch(part):
     return np.array(out, dtype=np.uint16)
 
 
+def _stream_prose_long_chunks(
+    path,
+    *,
+    is_train,
+    dev_hashes,
+    leaks_eval,
+    keep_prob=1.0,
+    rng=None,
+    block_lines=10000,
+):
+    """Stream a prose file in bounded blocks into long-context chunks with optional on-the-fly subsampling."""
+    chunks = []
+    block = []
+
+    def flush():
+        for ch in pack_long_chunks_en(block):
+            if keep_prob < 1.0 and rng is not None and rng.random() >= keep_prob:
+                continue
+            if is_train and leaks_eval(ch):
+                continue
+            chunks.append(ch)
+        block.clear()
+
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            s = line.rstrip("\n")
+            if not s:
+                continue
+            if is_train and (hash(s) in dev_hashes or leaks_eval(s)):
+                continue
+            block.append(s)
+            if len(block) >= block_lines:
+                flush()
+    if block:
+        flush()
+    return chunks
+
+
 def _long_context_parts(run, split, seed, text_share, scale):
     """Build contiguous multi-turn dialogue and multi-paragraph (<=1600 char) batches for --long-context FT.
 
     Strictly excludes *.dev.txt lines when split=='train', oasst1 prompts, excluded enwikinews titles,
     and scrubs every 5..8 word n-gram against ALL android/test/english/sets/*.tsv (including new ctx-* sets).
+    Streams prose files in bounded blocks and uses index-based batching to avoid OOM on large corpora.
     """
     import gzip
     import json
@@ -487,7 +526,7 @@ def _long_context_parts(run, split, seed, text_share, scale):
     # Collect held-out dev lines so train split NEVER includes any *.dev.txt document or turn
     dev_hashes = set()
     if split == "train" and corpus_dir.is_dir():
-        for df in corpus_dir.glob("*.dev.txt"):
+        for df in sorted(corpus_dir.glob("*.dev.txt")):
             with open(df, encoding="utf-8") as fh:
                 for line in fh:
                     s = line.rstrip("\n")
@@ -505,6 +544,17 @@ def _long_context_parts(run, split, seed, text_share, scale):
                 if not is_train or not leaks_eval(ch):
                     out_chunks.append(ch)
         return out_chunks
+
+    ft_mix = {
+        "soda": 2.0,
+        "topical-chat": 3.0,
+        "bst": 4.0,
+        "oasst2": 4.0,
+        "dolly": 3.0,
+        "wikinews": 3.0,
+        "simplewiki": 0.8,
+        "wikipedia": 0.25,
+    }
 
     by_source = {}
     if src.is_dir():
@@ -564,68 +614,78 @@ def _long_context_parts(run, split, seed, text_share, scale):
                 split_docs("soda", docs), split == "train"
             )
 
-    # Prose long-context chunks from corpus/*.txt (already excludes oasst1, 200 wikinews; also exclude dev_hashes
-    # so cross-source duplicates like simplewiki.txt vs wikipedia.dev.txt never leak into train!)
+    # Stream prose long-context chunks from corpus/*.txt in 10k-line blocks with on-the-fly subsampling
+    # when passes < 1.0 (avoids materializing all 14.4M wikipedia.txt chunks in RAM), while keeping
+    # oasst1/wikinews/dev_hashes/eval-ngram exclusions intact.
+    pre_subsampled = set()
     for name in ("wikinews", "simplewiki", "wikipedia"):
         p = corpus_dir / (f"{name}.txt" if split == "train" else f"{name}.dev.txt")
         if not p.is_file() or p.stat().st_size == 0:
             continue
-        paras = []
-        with open(p, encoding="utf-8") as fh:
-            for line in fh:
-                s = line.rstrip("\n")
-                if not s:
-                    continue
-                if split == "train" and (hash(s) in dev_hashes or leaks_eval(s)):
-                    continue
-                paras.append(s)
-        by_source[name] = [
-            ch
-            for ch in pack_long_chunks_en(paras)
-            if split != "train" or not leaks_eval(ch)
-        ]
+        target_passes = ft_mix.get(name, 1.0) * scale if split == "train" else 1.0
+        if target_passes <= 0:
+            continue
+        if split == "train" and target_passes < 1.0:
+            keep_prob = target_passes
+            pre_subsampled.add(name)
+            rng_sub = random.Random(f"prose-subsample:{name}:{split}:{seed}")
+        else:
+            keep_prob = 1.0
+            rng_sub = None
+        by_source[name] = _stream_prose_long_chunks(
+            p,
+            is_train=(split == "train"),
+            dev_hashes=dev_hashes,
+            leaks_eval=leaks_eval,
+            keep_prob=keep_prob,
+            rng=rng_sub,
+        )
 
-    ft_mix = {
-        "soda": 2.0,
-        "topical-chat": 3.0,
-        "bst": 4.0,
-        "oasst2": 4.0,
-        "dolly": 3.0,
-        "wikinews": 3.0,
-        "simplewiki": 0.8,
-        "wikipedia": 0.25,
-    }
     rng = random.Random(f"long:{split}:{seed}")
-    parts = []
+    work_items = []
     for name, lines in by_source.items():
         if not lines:
             continue
-        passes = ft_mix.get(name, 1.0) * scale if split == "train" else 1.0
+        raw_passes = ft_mix.get(name, 1.0) * scale if split == "train" else 1.0
+        passes = 1.0 if name in pre_subsampled else raw_passes
         share = text_share if split == "train" and name in CHAT else 0.0
         chat = name in CHAT | {"nus-sms"}
         print(
-            f"[long-context] {name}: {len(lines)} chunks, {passes:.2f} passes",
+            f"[long-context] {name}: {len(lines)} chunks, {raw_passes:.2f} passes"
+            + (" (pre-subsampled)" if name in pre_subsampled else ""),
             flush=True,
         )
         whole, frac = int(passes), passes - int(passes)
-        for p in range(whole + (frac > 0)):
-            part_lines = (
-                lines if p < whole else rng.sample(lines, round(len(lines) * frac))
-            )
-            part_lines = part_lines[:]
-            rng.shuffle(part_lines)
-            for i in range(0, len(part_lines), 4000):
-                parts.append(
+        for p_idx in range(whole + (frac > 0)):
+            if p_idx < whole:
+                idxs = list(range(len(lines)))
+                rng.shuffle(idxs)
+            else:
+                idxs = rng.sample(range(len(lines)), round(len(lines) * frac))
+            for i in range(0, len(idxs), 4000):
+                work_items.append(
                     (
-                        part_lines[i : i + 4000],
-                        f"{name}:{seed}.{p}:{i}",
+                        name,
+                        idxs[i : i + 4000],
+                        f"{name}:{seed}.{p_idx}:{i}",
                         share,
                         chat,
-                        LONG_CONTEXT_CHARS,
                     )
                 )
-    rng.shuffle(parts)
-    return parts
+    rng.shuffle(work_items)
+
+    def gen_parts():
+        for name, idxs, key, share, chat in work_items:
+            src_lines = by_source[name]
+            yield (
+                [src_lines[j] for j in idxs],
+                key,
+                share,
+                chat,
+                LONG_CONTEXT_CHARS,
+            )
+
+    return len(work_items), gen_parts()
 
 
 def resolve_pack_output(
@@ -701,16 +761,19 @@ def main(run, split, seed, *args):
     )
     total = 0
     if long_context:
-        parts = _long_context_parts(run, split, seed, text_share, scale)
+        n_parts, parts_iter = _long_context_parts(run, split, seed, text_share, scale)
+        ctx = mp.get_context("spawn")
         with (
-            mp.Pool(16, initializer=init, initargs=(run,)) as pool,
+            ctx.Pool(8, initializer=init, initargs=(run,)) as pool,
             open(out, "wb") as f,
         ):
-            for k, ids in enumerate(pool.imap(encode_lines_batch, parts)):
+            for k, ids in enumerate(
+                pool.imap(encode_lines_batch, parts_iter, chunksize=1)
+            ):
                 ids.tofile(f)
                 total += len(ids)
                 print(
-                    f"PROGRESS {k + 1}/{len(parts)} {total / 1e9:.2f}B tokens",
+                    f"PROGRESS {k + 1}/{n_parts} {total / 1e9:.2f}B tokens",
                     flush=True,
                 )
         print(f"{out.name}: {total:,} tokens")
