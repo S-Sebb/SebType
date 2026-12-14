@@ -19,6 +19,8 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
         color = Picnic.INK
         textAlign = Paint.Align.CENTER
     }
+    /** Scratch paint for shrinking an overlong candidate to fit its row without clipping (#821) */
+    private val fittedText = Paint(text)
     private val line = Paint().apply { color = Picnic.OUTLINE }
     private var candidates = emptyList<String>()
     private var from = 0
@@ -39,20 +41,20 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
 
     private fun rebuild() {
         if (width == 0) return
-        val col = 58 * density
-        val columns = maxOf(1, (width / col).toInt())
+        val (columns, col) = candidateGridColumns(width, density)
         val rowH = 40 * density
         val out = ArrayList<Item>()
         var c = 0
         var y = 0f
         // A long candidate takes as many columns as it needs.
         for (i in from until candidates.size) {
-            val span = minOf(columns, kotlin.math.ceil((text.measureText(candidates[i]) + 20 * density) / col).toInt())
+            val span = kotlin.math.ceil((text.measureText(candidates[i]) + 20 * density) / col).toInt().coerceIn(1, columns)
             if (c + span > columns) { c = 0; y += rowH }
-            out += Item(RectF(c * col, y, (c + span) * col, y + rowH), candidates[i], "android.widget.TextView", tag = i)
+            val right = if (c + span == columns) width.toFloat() else (c + span) * col
+            out += Item(RectF(c * col, y, right, y + rowH), candidates[i], "android.widget.TextView", tag = i)
             c += span
         }
-        setItems(out, y + rowH)
+        setItems(out, if (out.isEmpty()) 0f else y + rowH)
     }
 
     override fun onTap(item: Item) {
@@ -63,8 +65,28 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
     override fun drawItem(canvas: Canvas, item: Item) {
         val r = item.rect
         if (r.right < width - density) canvas.drawRect(r.right - density, r.centerY() - 12.5f * density, r.right, r.centerY() + 12.5f * density, line)
-        canvas.drawText(item.label, r.centerX(), r.centerY() + text.textSize * 0.35f, text)
+        val room = maxOf(1f, r.width() - 12 * density)
+        val measured = text.measureText(item.label)
+        val paint = if (measured > room) {
+            var size = fitCellTextSize(measured, room, text.textSize)
+            fittedText.textSize = size
+            val w = fittedText.measureText(item.label)
+            if (w > room && w > 0f) {
+                size = maxOf(1f, size * (room / w))
+                fittedText.textSize = size
+            }
+            fittedText
+        } else text
+        canvas.drawText(item.label, r.centerX(), r.centerY() + paint.textSize * 0.35f, paint)
     }
+}
+
+internal data class GridColumnMetrics(val columns: Int, val colWidth: Float)
+
+/** Full-width column count and exact column width for [CandidateGrid], leaving no right-hand dead margin (#821). */
+internal fun candidateGridColumns(width: Int, density: Float): GridColumnMetrics {
+    val columns = maxOf(1, (width / (58 * density)).toInt())
+    return GridColumnMetrics(columns, width.toFloat() / columns)
 }
 
 /** The bar and the keys sit on the picnic cloth. */

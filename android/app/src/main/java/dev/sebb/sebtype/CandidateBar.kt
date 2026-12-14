@@ -8,6 +8,8 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.os.Trace
 import dev.sebb.sebtype.Icons.Icon
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * The bar over the keys, as today's keyboard draws it. From the left: 日本語's あ|ア chip (#38), the action
@@ -194,7 +196,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         val clip = clip
         if (notice != null) {
             showExpand = false
-            out += Item(RectF(x, 0f, width.toFloat(), h), notice, Role.CANDIDATE, tag = Kind.NOTICE)
+            out += Item(RectF(0f, 0f, (width - start).coerceAtLeast(0f), h), notice, Role.CANDIDATE, tag = Kind.NOTICE)
         } else {
             // The copied text on a chip, up to a third of the bar, before any next words
             if (clip != null) {
@@ -204,40 +206,47 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                 x += w
                 start = x
             }
-            var cx = start
+            val available = (width - start).coerceAtLeast(0f)
             if (slots) {
                 // Left, middle, right: the candidates' indices in each
                 val order = if (corrected) listOf(2, 0, 1) else listOf(1, 0, 2)
-                val w = (width - start) / 3
+                val w = available / 3
                 order.forEachIndexed { slot, i ->
                     val c = candidates.getOrNull(i) ?: return@forEachIndexed
-                    val l = start + slot * w
+                    val l = slot * w
                     out += Item(RectF(l, 0f, l + w, h), if (corrected && i == 1) "\"$c\"" else c, Role.CANDIDATE, tag = i)
                 }
-                cx = width.toFloat()
-            } else candidates.forEachIndexed { i, c ->
-                val min = if (i == 0 && style == Style.WIDE_FIRST) wideWidth else cellWidth
-                val w = maxOf(min, text.measureText(c) + 16 * dp)
-                out += Item(RectF(cx, 0f, cx + w, h), c, Role.CANDIDATE, tag = i)
-                cx += w
+                extent = available
+                showExpand = false
+            } else {
+                val natural = candidates.mapIndexed { i, c ->
+                    val min = if (i == 0 && style == Style.WIDE_FIRST) wideWidth else cellWidth
+                    maxOf(min, text.measureText(c) + 2 * CELL_PAD_DP * dp)
+                }
+                val layout = layoutCandidatePages(natural, available, button, expanded)
+                showExpand = layout.showExpand
+                extent = layout.extent
+                val cells = if (expanded) layout.cells.filter { it.page == 0 } else layout.cells
+                for (cell in cells) {
+                    out += Item(RectF(cell.left, 0f, cell.right, h), candidates[cell.index], Role.CANDIDATE, tag = cell.index)
+                }
             }
-            extent = cx - start
-            showExpand = showExpandButton(slots, expanded, extent, width - start)
             if (showExpand)
                 out += Item(RectF(width - button, 0f, width.toFloat(), h),
                     texts[if (expanded) R.string.fewer_candidates else R.string.more_candidates],
                     Role.BUTTON, fixed = true, tag = Kind.EXPAND)
         }
         // Scrolling items are placed from 0; the view draws them after the controls. While expanded the bar
-        // stays at its start, so the expanded view goes on right after what it shows (#491).
-        setItems(out.map { if (it.fixed) it else Item(RectF(it.rect).apply { offset(-start, 0f) }, it.label, it.role, tag = it.tag) },
-            if (expanded) 0f else extent, keepScroll)
+        // stays at page 0, so the expanded view goes on right after what it shows (#491, #821).
+        setItems(out, if (expanded) 0f else extent, keepScroll)
     }
 
     /** How many candidates the bar shows whole: the expanded view goes on after them */
     fun shownCount() = wholeCandidates(items.filter { it.tag is Int }.map { it.rect.right }, viewport())
 
-    override fun viewport() = candidateViewport(width - start, showExpand, button)
+    override fun viewport() = candidateViewport((width - start).coerceAtLeast(0f), showExpand, button).coerceAtLeast(0f)
+
+    override fun pageWidth() = if (header == null && notice == null && style != Style.SLOTS && !expanded) viewport() else 0f
 
     override fun origin() = start
 
@@ -263,17 +272,39 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         val cy = r.centerY()
         when (val tag = item.tag) {
             is Int -> {
-                // English's slots shrink a long word to fit, or cut it, and the chip hugs it inside the slot (#454)
+                // English's slots shrink a long word to fit, or cut it, and the chip hugs it inside the slot (#454).
+                // Non-slot cells also shrink an overlong candidate to fit its cell cleanly without clipping (#821).
                 val slots = style == Style.SLOTS
-                val (label, size) = if (slots) fitSlot(item.label, r.width() - 2 * SLOT_PAD_DP * dp, text.textSize, MIN_SLOT_DP * dp) {
-                    text.measureText(it)
-                } else item.label to text.textSize
-                slotText.textSize = size
-                val w = slotText.measureText(label)
-                val half = if (slots) maxOf(24 * dp, w / 2 + (SLOT_PAD_DP - 5) * dp) else r.width() / 2 - 5 * dp
+                val label: String
+                var size: Float
+                var w: Float
+                if (slots) {
+                    val room = maxOf(1f, r.width() - 2 * SLOT_PAD_DP * dp)
+                    val fittedSlot = fitSlot(item.label, room, text.textSize, MIN_SLOT_DP * dp) { text.measureText(it) }
+                    label = fittedSlot.first
+                    size = fittedSlot.second
+                    slotText.textSize = size
+                    w = slotText.measureText(label)
+                } else {
+                    label = item.label
+                    val room = maxOf(1f, r.width() - 2 * CELL_PAD_DP * dp)
+                    val measured = text.measureText(label)
+                    size = fitCellTextSize(measured, room, text.textSize)
+                    slotText.textSize = size
+                    w = if (size == text.textSize) measured else slotText.measureText(label)
+                    if (w > room && w > 0f) {
+                        size = maxOf(1f, size * (room / w))
+                        slotText.textSize = size
+                        w = slotText.measureText(label)
+                    }
+                }
+                val half = if (slots) maxOf(24 * dp, w / 2 + (SLOT_PAD_DP - 5) * dp) else maxOf(0f, r.width() / 2 - 5 * dp)
                 if (tag == 0) PixelFrame.CHIP.draw(canvas, r.centerX() - half, r.top + 7 * dp, r.centerX() + half, r.bottom - 7 * dp, px)
-                // A thin line between candidates; English's slots have one before the middle and the right one.
-                val line = if (style == Style.SLOTS) r.left > 0.5f else tag != 0
+                // A thin line between candidates; English's slots have one before the middle and the right one,
+                // and paged modes omit a leading line on the first candidate of each page.
+                val page = pageWidth()
+                val atPageStart = page > 0f && abs(r.left - (r.left / page).roundToInt() * page) < 0.5f
+                val line = if (slots) r.left > 0.5f else tag != 0 && !atPageStart
                 if (line) fill.apply { color = Picnic.OUTLINE }.let { canvas.drawRect(r.left, cy - 12.5f * dp, r.left + dp, cy + 12.5f * dp, it) }
                 canvas.drawText(label, r.centerX() - w / 2, cy + size * 0.35f, slotText)
             }
@@ -367,6 +398,9 @@ private const val PIG_RADIUS_DP = 16f
 /** An English slot's room on each side of its word: the chip's 5 dp inset and its padding around the word */
 private const val SLOT_PAD_DP = 13f
 
+/** Horizontal padding on each side of a non-slot candidate's text inside its cell, in bar dp */
+private const val CELL_PAD_DP = 8f
+
 /** An English candidate shrinks to fit its slot down to this size, then is cut */
 private const val MIN_SLOT_DP = 11f
 
@@ -401,3 +435,96 @@ internal fun candidateViewport(available: Float, showExpand: Boolean, button: Fl
 
 /** How many candidates, their right edges [rights] from the viewport's start, fit [viewport] whole (#491). */
 internal fun wholeCandidates(rights: List<Float>, viewport: Float) = rights.count { it <= viewport }
+
+/** A candidate placed on a whole-candidate page, in scrolling content coordinates starting at 0 (#821). */
+internal data class CandidateCell(val index: Int, val left: Float, val right: Float, val page: Int)
+
+/** Whole-candidate paged layout for [CandidateBar]'s [CandidateBar.Style.CELLS] and [CandidateBar.Style.WIDE_FIRST] modes. */
+internal data class CandidateLayout(
+    val cells: List<CandidateCell>,
+    val pageCount: Int,
+    val firstPageCount: Int,
+    val pageWidth: Float,
+    val extent: Float,
+    val showExpand: Boolean,
+)
+
+/**
+ * Packs candidates with [naturalWidths] into whole-candidate horizontal pages so no candidate ever straddles
+ * the right edge or a page boundary (#821).
+ *
+ * - When all candidates fit on one page without expanding, [CandidateLayout.showExpand] is false and natural
+ *   left-aligned widths are preserved (a single candidate wider than [available] is capped to [available]).
+ * - When multiple pages are needed (or [expanded] is true), the viewport reserves [button] for the expand/collapse
+ *   chevron. Every page before the last distributes its remaining slack evenly across its candidates so it fills
+ *   `[page * pageWidth, (page + 1) * pageWidth]` cleanly; the final page keeps natural widths starting at
+ *   `page * pageWidth`.
+ */
+internal fun layoutCandidatePages(
+    naturalWidths: List<Float>,
+    available: Float,
+    button: Float,
+    expanded: Boolean,
+): CandidateLayout {
+    if (naturalWidths.isEmpty()) {
+        val showExpand = expanded
+        val viewport = candidateViewport(available, showExpand, button).coerceAtLeast(0f)
+        return CandidateLayout(emptyList(), 0, 0, viewport, 0f, showExpand)
+    }
+    val totalNatural = naturalWidths.fold(0f) { acc, w -> acc + w.coerceAtLeast(0f) }
+    val showExpand = if (expanded) true
+        else naturalWidths.size > 1 && showExpandButton(slots = false, expanded = false, extent = totalNatural, available = available)
+    val viewport = candidateViewport(available, showExpand, button).coerceAtLeast(0f)
+    if (viewport <= 0f) return CandidateLayout(emptyList(), 0, 0, 0f, 0f, showExpand)
+
+    val pages = ArrayList<MutableList<Pair<Int, Float>>>()
+    var current = ArrayList<Pair<Int, Float>>()
+    var used = 0f
+    for (i in naturalWidths.indices) {
+        val w = minOf(naturalWidths[i].coerceAtLeast(0f), viewport)
+        if (current.isNotEmpty() && used + w > viewport) {
+            pages += current
+            current = ArrayList()
+            used = 0f
+        }
+        current += i to w
+        used += w
+    }
+    if (current.isNotEmpty()) pages += current
+
+    val cells = ArrayList<CandidateCell>(naturalWidths.size)
+    var singlePageExtent = 0f
+    pages.forEachIndexed { pageIndex, page ->
+        val pageStart = pageIndex * viewport
+        val pageEnd = (pageIndex + 1) * viewport
+        val pageUsed = page.fold(0f) { acc, (_, w) -> acc + w }
+        val stretch = pageIndex < pages.lastIndex
+        val extra = if (stretch) (viewport - pageUsed).coerceAtLeast(0f) / page.size else 0f
+        var x = pageStart
+        page.forEachIndexed { j, (index, w) ->
+            val right = if (stretch && j == page.lastIndex) pageEnd else minOf(pageEnd, x + w + extra)
+            cells += CandidateCell(index, x, right, pageIndex)
+            x = right
+        }
+        if (pages.size == 1) singlePageExtent = x
+    }
+
+    val extent = if (pages.size > 1) pages.size * viewport else singlePageExtent
+    return CandidateLayout(
+        cells = cells,
+        pageCount = pages.size,
+        firstPageCount = pages.first().size,
+        pageWidth = viewport,
+        extent = extent,
+        showExpand = showExpand,
+    )
+}
+
+/**
+ * Text size for a candidate whose natural width at [baseSize] is [measuredWidth] inside [room] pixels:
+ * keeps [baseSize] when it already fits, otherwise scales down proportionally so text is never clipped (#821).
+ */
+internal fun fitCellTextSize(measuredWidth: Float, room: Float, baseSize: Float): Float {
+    if (measuredWidth <= 0f || measuredWidth <= room) return baseSize
+    return maxOf(1f, baseSize * maxOf(1f, room) / measuredWidth)
+}

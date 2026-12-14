@@ -16,6 +16,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.customview.widget.ExploreByTouchHelper
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /**
@@ -44,6 +46,8 @@ abstract class ItemsView(context: Context, private val vertical: Boolean) : View
     protected var scroll = 0f
         private set
     private val scroller = OverScroller(context)
+    /** Exact float scroll target for a page-snap animation, applied when [scroller] finishes (#821) */
+    private var snapTarget: Float? = null
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private val minFling = ViewConfiguration.get(context).scaledMinimumFlingVelocity
     private var velocity: VelocityTracker? = null
@@ -69,32 +73,74 @@ abstract class ItemsView(context: Context, private val vertical: Boolean) : View
     /** Scrolls to [pos] along the scroll axis */
     protected fun scrollTo(pos: Float) {
         scroller.forceFinished(true)
+        snapTarget = null
         scroll = pos.coerceIn(0f, maxScroll())
         invalidate()
         a11y.invalidateRoot()
+    }
+
+    /** Animates smoothly to [target], snapping to the exact float coordinate when the animation finishes. */
+    private fun smoothScrollTo(target: Float) {
+        val clamped = target.coerceIn(0f, maxScroll())
+        val start = scroll.roundToInt()
+        val end = clamped.roundToInt()
+        val delta = end - start
+        if (delta == 0) {
+            scrollTo(clamped)
+            return
+        }
+        snapTarget = clamped
+        val page = maxOf(1f, pageWidth())
+        val duration = (abs(delta) * 250f / page).roundToInt().coerceIn(120, 250)
+        if (vertical) scroller.startScroll(0, start, 0, delta, duration)
+        else scroller.startScroll(start, 0, delta, 0, duration)
+        postInvalidateOnAnimation()
     }
 
     /** New items; [keepScroll] keeps the scroll position, otherwise it goes back to the start. */
     protected fun setItems(items: List<Item>, extent: Float, keepScroll: Boolean = false) {
         this.items = items
         this.extent = extent
-        if (!keepScroll) {
+        val max = maxScroll()
+        if (!keepScroll || max <= 0f) {
             scroller.forceFinished(true)
+            snapTarget = null
             scroll = 0f
+        } else {
+            val page = pageWidth()
+            if (page > 0f && scroller.isFinished) {
+                scroll = snapPageTarget(scroll, 0f, Float.MAX_VALUE, page, max)
+            } else {
+                scroll = scroll.coerceIn(0f, max)
+                snapTarget = snapTarget?.let {
+                    if (page > 0f) snapPageTarget(it, 0f, Float.MAX_VALUE, page, max)
+                    else it.coerceIn(0f, max)
+                }
+            }
         }
-        scroll = scroll.coerceIn(0f, maxScroll())
         invalidate()
         a11y.invalidateRoot()
     }
 
     /** The part of the view the scrolling items show in, along the scroll axis */
     protected open fun viewport() = if (vertical) height.toFloat() else width.toFloat()
+    /** Page width along the scroll axis when scrolling snaps to whole pages; 0 for free scrolling (#821). */
+    protected open fun pageWidth() = 0f
     protected fun maxScroll() = (extent - viewport()).coerceAtLeast(0f)
 
     override fun onDraw(canvas: Canvas) {
         if (scroller.computeScrollOffset()) {
-            scroll = scroller.currX.toFloat().takeIf { !vertical } ?: scroller.currY.toFloat()
-            postInvalidateOnAnimation()
+            scroll = (if (vertical) scroller.currY else scroller.currX).toFloat()
+            if (scroller.isFinished) {
+                snapTarget?.let { scroll = it; snapTarget = null }
+                a11y.invalidateRoot()
+            } else {
+                postInvalidateOnAnimation()
+            }
+        } else if (snapTarget != null) {
+            scroll = snapTarget!!
+            snapTarget = null
+            a11y.invalidateRoot()
         }
         canvas.save()
         clipScrolling(canvas)
@@ -126,6 +172,7 @@ abstract class ItemsView(context: Context, private val vertical: Boolean) : View
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 scroller.forceFinished(true)
+                snapTarget = null
                 downX = e.x; downY = e.y; lastPos = pos
                 dragging = false
                 longPressed = false
@@ -151,7 +198,10 @@ abstract class ItemsView(context: Context, private val vertical: Boolean) : View
                     v.addMovement(e)
                     v.computeCurrentVelocity(1000)
                     val speed = -(if (vertical) v.yVelocity else v.xVelocity)
-                    if (abs(speed) > minFling) {
+                    val page = pageWidth()
+                    if (page > 0f && maxScroll() > 0f) {
+                        smoothScrollTo(snapPageTarget(scroll, speed, minFling.toFloat(), page, maxScroll()))
+                    } else if (abs(speed) > minFling) {
                         val max = maxScroll().roundToInt()
                         if (vertical) scroller.fling(0, scroll.roundToInt(), 0, speed.roundToInt(), 0, 0, 0, max)
                         else scroller.fling(scroll.roundToInt(), 0, speed.roundToInt(), 0, 0, max, 0, 0)
@@ -161,7 +211,15 @@ abstract class ItemsView(context: Context, private val vertical: Boolean) : View
                 } else if (!dragging && !longPressed) itemAt(e.x, e.y)?.let { onTap(it) }
                 velocity?.recycle(); velocity = null
             }
-            MotionEvent.ACTION_CANCEL -> { removeCallbacks(longPress); velocity?.recycle(); velocity = null }
+            MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(longPress)
+                val page = pageWidth()
+                if (dragging && page > 0f && maxScroll() > 0f) {
+                    smoothScrollTo(snapPageTarget(scroll, 0f, minFling.toFloat(), page, maxScroll()))
+                }
+                dragging = false
+                velocity?.recycle(); velocity = null
+            }
         }
         return true
     }
@@ -170,7 +228,9 @@ abstract class ItemsView(context: Context, private val vertical: Boolean) : View
 
     private fun visible(item: Item) = item.fixed || onScreen(item).let {
         val o = origin()
-        if (vertical) it.bottom > o && it.top < o + viewport() else it.right > o && it.left < o + viewport()
+        val eps = 0.5f
+        if (vertical) it.bottom > o + eps && it.top < o + viewport() - eps
+        else it.right > o + eps && it.left < o + viewport() - eps
     }
 
     private inner class Accessibility : ExploreByTouchHelper(this@ItemsView) {
@@ -210,8 +270,8 @@ abstract class ItemsView(context: Context, private val vertical: Boolean) : View
         override fun onPopulateNodeForHost(node: AccessibilityNodeInfoCompat) {
             if (maxScroll() <= 0f) return
             node.isScrollable = true
-            if (scroll > 0f) node.addAction(AccessibilityNodeInfoCompat.ACTION_SCROLL_BACKWARD)
-            if (scroll < maxScroll()) node.addAction(AccessibilityNodeInfoCompat.ACTION_SCROLL_FORWARD)
+            if (scroll > 1e-2f) node.addAction(AccessibilityNodeInfoCompat.ACTION_SCROLL_BACKWARD)
+            if (scroll < maxScroll() - 1e-2f) node.addAction(AccessibilityNodeInfoCompat.ACTION_SCROLL_FORWARD)
         }
 
         override fun performAccessibilityAction(host: View, action: Int, args: Bundle?): Boolean {
@@ -220,8 +280,15 @@ abstract class ItemsView(context: Context, private val vertical: Boolean) : View
                 AccessibilityNodeInfoCompat.ACTION_SCROLL_BACKWARD -> -viewport()
                 else -> return super.performAccessibilityAction(host, action, args)
             }
-            if (maxScroll() <= 0f) return false
-            scrollTo(scroll + by)
+            val max = maxScroll()
+            if (max <= 0f) return false
+            val page = pageWidth()
+            val next = if (page > 0f) {
+                val dir = if (by > 0f) 1 else -1
+                val maxPage = (max / page).roundToInt().coerceAtLeast(0)
+                ((scroll / page).roundToInt() + dir).coerceIn(0, maxPage) * page
+            } else scroll + by
+            scrollTo(next)
             host.sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SCROLLED)
             return true
         }
@@ -235,4 +302,28 @@ abstract class ItemsView(context: Context, private val vertical: Boolean) : View
             }
         }
     }
+}
+
+/**
+ * Target scroll position for a paged [ItemsView] when a drag ends at [scroll] with [velocity] (positive = forward):
+ * a fling faster than [minFling] advances or retreats one page in the fling direction; a slower release snaps to the
+ * nearest whole page, clamped to `[0, maxScroll]` (#821).
+ */
+internal fun snapPageTarget(
+    scroll: Float,
+    velocity: Float,
+    minFling: Float,
+    pageWidth: Float,
+    maxScroll: Float,
+): Float {
+    if (pageWidth <= 0f || maxScroll <= 0f) return scroll.coerceIn(0f, maxScroll.coerceAtLeast(0f))
+    val maxPage = (maxScroll / pageWidth).roundToInt().coerceAtLeast(0)
+    val clamped = scroll.coerceIn(0f, maxScroll)
+    val ratio = clamped / pageWidth
+    val targetPage = when {
+        velocity > minFling -> floor(ratio + 1e-4f).toInt() + 1
+        velocity < -minFling -> ceil(ratio - 1e-4f).toInt() - 1
+        else -> ratio.roundToInt()
+    }.coerceIn(0, maxPage)
+    return (targetPage * pageWidth).coerceIn(0f, maxScroll)
 }
