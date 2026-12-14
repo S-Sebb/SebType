@@ -79,8 +79,8 @@ class JaLattice {
   std::vector<JaCandidate> segmentCandidates(std::string_view segReading, std::string_view segRaw, uint16_t prevRid,
                                              uint16_t nextLid, const JaStore *store, bool useHistory,
                                              int maxCandidates = 40, bool katakanaMode = false,
-                                             uint32_t prevEntryId = UINT32_MAX,
-                                             std::string_view prevSurface = {}) const;
+                                             uint32_t prevEntryId = UINT32_MAX, std::string_view prevSurface = {},
+                                             bool capBoundary = false) const;
 
   // Full-sentence N-best paths (used by touch mixed conversion & Stage 2c/3 ja_lm rescoring).
   std::vector<JaCandidate> decodeNBest(std::string_view reading, const JaStore *store, bool useHistory,
@@ -133,7 +133,8 @@ class JaLattice {
 
   NextBonusMap buildNextBonusMap(const JaStore *store, bool useHistory, std::string_view prevSurface) const;
   int32_t startEdgeCost(uint16_t leftRid, uint32_t prevEntryId, const NextBonusMap *nextBonus, uint16_t lid,
-                        uint32_t entryId, std::string_view surface, bool includePrefixPenalty = true) const;
+                        uint32_t entryId, std::string_view surface, bool includePrefixPenalty = true,
+                        bool capBoundary = true) const;
 
   struct ViterbiPath {
     std::vector<LatticeNode> nodes;
@@ -141,11 +142,11 @@ class JaLattice {
   };
   ViterbiPath runViterbi(const std::vector<std::vector<LatticeNode>> &byStart, size_t M, uint16_t leftRid,
                          uint16_t rightLid, uint32_t prevEntryId = UINT32_MAX,
-                         const NextBonusMap *nextBonus = nullptr) const;
+                         const NextBonusMap *nextBonus = nullptr, bool capBoundary = true) const;
   std::vector<JaCandidate> runAStarNBest(const std::vector<std::vector<LatticeNode>> &byStart, size_t M,
                                          uint16_t leftRid, uint16_t rightLid, int kBest, std::string_view reading,
-                                         uint32_t prevEntryId = UINT32_MAX,
-                                         const NextBonusMap *nextBonus = nullptr) const;
+                                         uint32_t prevEntryId = UINT32_MAX, const NextBonusMap *nextBonus = nullptr,
+                                         bool capBoundary = true) const;
   std::vector<BunsetsuSegment> groupBunsetsu(const std::vector<LatticeNode> &path, const SpanSlice &sl,
                                              std::string_view fullReading, size_t baseCharOffset) const;
   int32_t exactKataCostCap() const;

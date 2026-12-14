@@ -2580,6 +2580,20 @@ TEST(JapaneseEngineTest, PrecedingContextActivatesPosBigramAndStoreTransitions) 
     EXPECT_EQ(eng->candidates(6)[0].text, "行く");
     eng->clear();
 
+    // PC mid-prediction: enter Prediction via Tab, then move context to "私は"; predCursor_ stays valid (0) so
+    // pressing Return commits the refreshed top candidate ("行く") instead of falling through to a no-op flush!
+    eng->clear();
+    eng->setContext("", "", false);
+    typeAscii(*eng, "iku");
+    eng->key({kTab});
+    ASSERT_EQ(eng->preedit().text(), "域");
+    eng->setContext("私は", "", false);
+    EXPECT_EQ(eng->preedit().text(), "行く");
+    eng->key({kReturn});
+    EXPECT_EQ(eng->takeCommit(), "行く");
+    EXPECT_FALSE(eng->composing());
+    eng->clear();
+
     // Touch mode: after committing 東京, touchList_ holds next-word suggestions (駅前 from BIGR); moving cursor
     // to empty or unrelated text MUST immediately clear those stale next-word suggestions!
     JapanesePaths touchJp = jp;
@@ -2618,8 +2632,10 @@ TEST(JapaneseEngineTest, PrecedingContextActivatesPosBigramAndStoreTransitions) 
   }
 
   // 5. Regression: ambiguous cost=0 trailing particles (e.g. の sentence-final vs 連体化) pick the continuation POS
-  //    (lowest cost + conn(rid, noun)) without shattering nouns, while preserving the particle's BIGR entryId, and
-  //    Kanji + okurigana (e.g. 好き) never slices off trailing okurigana き as a standalone word.
+  //    (lowest cost + conn(rid, noun)) without shattering nouns, while preserving the particle's BIGR entryId,
+  //    Touch Conversion refreshes touchList_ on setContext(), Kanji + okurigana (setContext("き") -> "好き") never
+  //    slices trailing okurigana き, and the +800 boundary POS cap applies only to prior-text boundaries (not
+  //    intra-conversion segment transitions).
   {
     MiniJaDictBuilder b3;
     // Sentence-final の (rid=3) has huge conn(3, noun=1)=12000, but owns the surface's BIGR entries (like ja.dict).
@@ -2633,8 +2649,9 @@ TEST(JapaneseEngineTest, PrecedingContextActivatesPosBigramAndStoreTransitions) 
     b3.addEntry("せんす", "センス", 1, 1, 2200);
     b3.addEntry("せん", "宣", 4, 4, 2400);
     b3.addEntry("す", "す", 1, 1, 2400);
-    // Bigram target attached to eNoFinal: の -> 中 beats 仲.
+    // 3-way homophone for なか with bigram attached to eNoFinal: の -> 中 beats 奈加 and 仲.
     b3.addEntry("なか", "仲", 1, 1, 2200);
+    b3.addEntry("なか", "奈加", 1, 1, 2600);
     const uint32_t eNaka = b3.addEntry("なか", "中", 1, 1, 3000);
     b3.addBigram(eNoFinal, eNaka, -2000);
     // Okurigana trap: き has a strong bigram to 鳥, but 好き must NOT slice き off Kanji 好.
@@ -2642,6 +2659,14 @@ TEST(JapaneseEngineTest, PrecedingContextActivatesPosBigramAndStoreTransitions) 
     b3.addEntry("ちょう", "超", 1, 1, 2200);
     const uint32_t eTori = b3.addEntry("ちょう", "鳥", 1, 1, 3000);
     b3.addBigram(eKi, eTori, -2200);
+    // Boundary-cap test entries for rid=3 (conn(3,1)=12000, conn(3,4)=400, BOS->1=640, BOS->4=640):
+    //   capped (prior-context): 田 = 2000 + min(12000, 640+800) = 3440 < 多 = 4000 + 400 = 4400 -> 田 wins.
+    //   uncapped (intra-conversion): 田 = 2000 + 12000 = 14000 > 多 = 4000 + 400 = 4400 -> 多 wins.
+    b3.setConn(0, 1, 640);
+    b3.setConn(0, 4, 640);
+    b3.addEntry("た", "田", 1, 1, 2000);
+    b3.addEntry("た", "多", 4, 4, 4000);
+    b3.addEntry("あ", "亜", 3, 3, 1800);
 
     const fs::path d3Path = tmp.path / "particle_disambig.dict";
     const auto d3Bytes = b3.build();
@@ -2670,10 +2695,95 @@ TEST(JapaneseEngineTest, PrecedingContextActivatesPosBigramAndStoreTransitions) 
     EXPECT_EQ(e3->preedit().text(), "中");
     e3->clear();
 
-    // 好き must NOT slice okurigana き off Kanji 好 -> 超 stays #1 (not 鳥).
+    // Sequence setContext("き") -> setContext("好き") without clear() must NOT keep stale "き" via suffix shortcut!
+    e3->setContext("き", "", false);
+    typeAscii(*e3, "chou");
+    e3->key({kSpace});
+    EXPECT_EQ(e3->preedit().text(), "鳥");
+    e3->key({kEscape});
+    e3->key({kEscape});
     e3->setContext("好き", "", false);
     typeAscii(*e3, "chou");
     e3->key({kSpace});
     EXPECT_EQ(e3->preedit().text(), "超");
+    e3->clear();
+
+    // Own commit of "き" followed by cursor landing on "好き" must also reject the Kanji+okurigana suffix!
+    typeAscii(*e3, "ki");
+    e3->key({kSpace});
+    e3->key({kReturn});
+    EXPECT_EQ(e3->takeCommit(), "き");
+    e3->setContext("好き", "", false);
+    typeAscii(*e3, "chou");
+    e3->key({kSpace});
+    EXPECT_EQ(e3->preedit().text(), "超");
+    e3->clear();
+
+    // Touch Conversion: setContext() refreshes touchList_ so displayed candidates() and selectAt() agree!
+    JapanesePaths touchJp3 = jp3;
+    touchJp3.userDir = (tmp.path / "eng_touch_conv").string();
+    touchJp3.touch = true;
+    auto t3 = makeJapanese(touchJp3);
+    ASSERT_TRUE(t3->available());
+    t3->applySettings(Settings{}, /*learning=*/false);
+
+    t3->setContext("", "", false);
+    typeAscii(*t3, "naka");
+    t3->key({kSpace});  // enter Touch Conversion: [0]=仲, [1]=奈加, [2]=中
+    auto beforeList = t3->candidates(6);
+    ASSERT_GE(beforeList.size(), 3u);
+    EXPECT_EQ(beforeList[0].text, "仲");
+    EXPECT_EQ(beforeList[1].text, "奈加");
+
+    t3->setContext("ユーモアの", "", false);  // refreshes touchList_: [0]=仲, [1]=中, [2]=奈加
+    auto afterList = t3->candidates(6);
+    ASSERT_GE(afterList.size(), 3u);
+    EXPECT_EQ(afterList[0].text, "仲");
+    EXPECT_EQ(afterList[1].text, "中");
+    t3->selectAt(1);
+    EXPECT_EQ(t3->takeCommit(), afterList[1].text);
+
+    // Also verify selectAt(0) agrees with afterList[0] after setContext() during Touch Conversion.
+    t3->clear();
+    t3->setContext("", "", false);
+    typeAscii(*t3, "naka");
+    t3->key({kSpace});
+    t3->setContext("ユーモアの", "", false);
+    auto afterList2 = t3->candidates(6);
+    ASSERT_FALSE(afterList2.empty());
+    t3->selectAt(0);
+    EXPECT_EQ(t3->takeCommit(), afterList2[0].text);
+
+    // Scoped +800 boundary POS cap: prior-context boundary (capBoundary=true) caps conn(3,1)=12000 so 田 wins,
+    // while intra-conversion transitions (capBoundary=false in segmentCandidates & resizeSegment) keep raw connCost
+    // so 多 wins cleanly.
+    JaDict d3;
+    ASSERT_TRUE(d3.openBuffer(d3Bytes));
+    JaLattice lat3;
+    lat3.init(&d3, /*touch=*/false);
+
+    const PrevContext prev3{3, UINT32_MAX, ""};
+    EXPECT_EQ(lat3.convert("た", nullptr, false, prev3).segments[0].surface, "田");
+    const auto cappedCands = lat3.segmentCandidates("た", "ta", 3, 0, nullptr, false, 10, false, UINT32_MAX, {},
+                                                    /*capBoundary=*/true);
+    ASSERT_FALSE(cappedCands.empty());
+    EXPECT_EQ(cappedCands[0].text, "田");
+
+    const auto uncappedCands = lat3.segmentCandidates("た", "ta", 3, 0, nullptr, false, 10, false, UINT32_MAX, {},
+                                                      /*capBoundary=*/false);
+    ASSERT_FALSE(uncappedCands.empty());
+    EXPECT_EQ(uncappedCands[0].text, "多");
+
+    std::vector<BunsetsuSegment> segs(1);
+    segs[0].startChar = 0;
+    segs[0].endChar = 2;
+    segs[0].reading = "あた";
+    segs[0].surface = "あた";
+    segs[0].lid = 3;
+    segs[0].rid = 3;
+    ASSERT_TRUE(lat3.resizeSegment(segs, 0, -1, "あた", nullptr, false));
+    ASSERT_EQ(segs.size(), 2u);
+    EXPECT_EQ(segs[0].surface, "亜");
+    EXPECT_EQ(segs[1].surface, "多");
   }
 }

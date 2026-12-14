@@ -192,6 +192,9 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     lastCommittedSurface_.clear();
     lastCommittedRid_ = 0;
     lastCommittedEntryId_ = UINT32_MAX;
+    lastCommittedFromOwnCommit_ = false;
+    lastSyncedBefore_.clear();
+    hasSyncedBefore_ = false;
     if (touch_) touchList_.clear();
   }
 
@@ -559,6 +562,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     std::string prevLastCommittedSurface;
     uint16_t prevLastCommittedRid = 0;
     uint32_t prevLastCommittedEntryId = UINT32_MAX;
+    bool prevLastCommittedFromOwnCommit = false;
     std::vector<JaStore::LearnUndoRecord> learnedRecords;
     std::vector<JaStore::TransitionUndoRecord> transitionRecords;
   };
@@ -604,6 +608,8 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     lastCommittedSurface_ = snap.prevLastCommittedSurface;
     lastCommittedRid_ = snap.prevLastCommittedRid;
     lastCommittedEntryId_ = snap.prevLastCommittedEntryId;
+    lastCommittedFromOwnCommit_ = snap.prevLastCommittedFromOwnCommit;
+    hasSyncedBefore_ = false;
 
     edit_.deleteBefore = snap.deleteBefore;
     edit_.deleteAfter = snap.deleteAfter;
@@ -655,6 +661,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     snap.prevLastCommittedSurface = lastCommittedSurface_;
     snap.prevLastCommittedRid = lastCommittedRid_;
     snap.prevLastCommittedEntryId = lastCommittedEntryId_;
+    snap.prevLastCommittedFromOwnCommit = lastCommittedFromOwnCommit_;
     return snap;
   }
 
@@ -675,11 +682,14 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     if (!text.empty()) undoSnapshot_ = std::move(snap);
     if (endsWithSentencePunct(text)) {
       lastCommittedSurface_.clear();
+      lastCommittedFromOwnCommit_ = false;
     } else {
       lastCommittedSurface_ = text;
+      lastCommittedFromOwnCommit_ = !text.empty();
     }
     lastCommittedRid_ = 0;
     lastCommittedEntryId_ = UINT32_MAX;
+    hasSyncedBefore_ = false;
   }
 
   void commitCandidate(const JaCandidate &cand) {
@@ -702,6 +712,8 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     lastCommittedSurface_ = cand.text;
     lastCommittedRid_ = cand.rid;
     lastCommittedEntryId_ = cand.entryId;
+    lastCommittedFromOwnCommit_ = !cand.text.empty();
+    hasSyncedBefore_ = false;
     resetComposition();
   }
 
@@ -729,6 +741,8 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     lastCommittedSurface_ = cand.text;
     lastCommittedRid_ = cand.rid;
     lastCommittedEntryId_ = cand.entryId;
+    lastCommittedFromOwnCommit_ = !cand.text.empty();
+    hasSyncedBefore_ = false;
     resetComposition();
     // Immediately populate zero-query next-word suggestions!
     touchList_ = lattice_.nextWords(lastCommittedSurface_, lastCommittedRid_, &store_, 20, lastCommittedEntryId_);
@@ -770,6 +784,8 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       lastCommittedSurface_ = segments_.back().surface;
       lastCommittedRid_ = segments_.back().rid;
       lastCommittedEntryId_ = segments_.back().entryId;
+      lastCommittedFromOwnCommit_ = !lastCommittedSurface_.empty();
+      hasSyncedBefore_ = false;
     }
     resetComposition();
   }
@@ -800,6 +816,8 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     lastCommittedSurface_ = seg0.surface;
     lastCommittedRid_ = seg0.rid;
     lastCommittedEntryId_ = seg0.entryId;
+    lastCommittedFromOwnCommit_ = !seg0.surface.empty();
+    hasSyncedBefore_ = false;
 
     const size_t dropChars = seg0.endChar - seg0.startChar;
     romaji_.dropPrefixAtoms(dropChars);
@@ -841,19 +859,39 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     lastNBestK_ = 0;
   }
 
+  static bool isKanjiCp(char32_t cp) {
+    return (cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0x3400 && cp <= 0x4DBF) ||
+           (cp >= 0xF900 && cp <= 0xFAFF) || cp == 0x3005;
+  }
+
+  static bool isStandaloneParticle(char32_t cp) {
+    return cp == U'は' || cp == U'が' || cp == U'を' || cp == U'に' || cp == U'で' || cp == U'と' ||
+           cp == U'へ' || cp == U'の' || cp == U'も' || cp == U'や' || cp == U'か';
+  }
+
   void refreshForContextChange() {
     clearLastNBest();
     if (state_ == State::Conversion && !segments_.empty()) {
       segments_[0].candidatesBuilt = false;
     }
     if (touch_) {
-      if (state_ == State::Precomposition || state_ == State::Composition) {
+      if (state_ == State::Conversion) {
+        refreshTouchConversionList();
+      } else if (state_ == State::Precomposition || state_ == State::Composition) {
         refreshTouchList();
       }
     } else if (state_ == State::Composition || state_ == State::Prediction) {
       const bool wasPrediction = (state_ == State::Prediction);
       refreshSuggestions();
-      if (wasPrediction && suggestions_.empty()) state_ = State::Composition;
+      if (wasPrediction) {
+        if (suggestions_.empty()) {
+          state_ = State::Composition;
+          predCursor_ = -1;
+        } else {
+          state_ = State::Prediction;
+          predCursor_ = 0;
+        }
+      }
     }
   }
 
@@ -869,19 +907,41 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       }
     };
 
+    const bool sameBefore = hasSyncedBefore_ && (before_ == lastSyncedBefore_);
+    lastSyncedBefore_ = before_;
+    hasSyncedBefore_ = true;
+
     if (before_.empty() || endsWithSentencePunct(before_)) {
       lastCommittedSurface_.clear();
       lastCommittedRid_ = 0;
       lastCommittedEntryId_ = UINT32_MAX;
+      lastCommittedFromOwnCommit_ = false;
       finish();
       return;
     }
-    if (!lastCommittedSurface_.empty() && before_.ends_with(lastCommittedSurface_)) {
+    if (sameBefore) {
       return;
+    }
+    if (lastCommittedFromOwnCommit_ && !lastCommittedSurface_.empty() && before_.ends_with(lastCommittedSurface_)) {
+      bool attachedToStem = false;
+      if (before_.size() > lastCommittedSurface_.size()) {
+        size_t prevStart = before_.size() - lastCommittedSurface_.size() - 1;
+        while (prevStart > 0 && (static_cast<unsigned char>(before_[prevStart]) & 0xC0u) == 0x80u) --prevStart;
+        size_t p = prevStart;
+        const char32_t prevCp = ja::nextCodepoint(before_, p);
+        size_t s = 0;
+        const char32_t firstSurfCp = ja::nextCodepoint(lastCommittedSurface_, s);
+        const bool singleCharHira = (s == lastCommittedSurface_.size()) && ja::isHiragana(firstSurfCp);
+        if (singleCharHira && (isKanjiCp(prevCp) || ja::isKatakana(prevCp)) && !isStandaloneParticle(firstSurfCp)) {
+          attachedToStem = true;
+        }
+      }
+      if (!attachedToStem) return;
     }
     lastCommittedSurface_.clear();
     lastCommittedRid_ = 0;
     lastCommittedEntryId_ = UINT32_MAX;
+    lastCommittedFromOwnCommit_ = false;
 
     // Extract up to 4 trailing non-punctuation/non-whitespace codepoints from before_ for O(1) lookup.
     size_t tailStart = before_.size() > 32 ? (before_.size() - 32) : 0;
@@ -923,14 +983,6 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       finish();
       return;
     }
-    auto isKanjiCp = [](char32_t cp) {
-      return (cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0x3400 && cp <= 0x4DBF) ||
-             (cp >= 0xF900 && cp <= 0xFAFF) || cp == 0x3005;
-    };
-    auto isStandaloneParticle = [](char32_t cp) {
-      return cp == U'は' || cp == U'が' || cp == U'を' || cp == U'に' || cp == U'で' || cp == U'と' ||
-             cp == U'へ' || cp == U'の' || cp == U'も' || cp == U'や' || cp == U'か';
-    };
     size_t hiraCount = 0;
     while (hiraCount < cps.size() && ja::isHiragana(cps[cps.size() - 1 - hiraCount])) ++hiraCount;
     const size_t maxLen = std::min<size_t>(hiraCount, 4);
@@ -1018,7 +1070,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     const std::string segRaw = romaji_.rawSlice(seg.startChar, seg.endChar);
     seg.raw = segRaw;
     seg.candidates = lattice_.segmentCandidates(seg.reading, segRaw, prevRid, nextLid, &store_, !noHistory_, 40,
-                                                alternate(), prev.entryId, prev.surface);
+                                                alternate(), prev.entryId, prev.surface, /*capBoundary=*/segIdx == 0);
     // Ensure seg.surface is at index 0 (or find its existing index)
     int found = -1;
     for (int i = 0; i < static_cast<int>(seg.candidates.size()); ++i) {
@@ -1876,9 +1928,12 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
   std::string commit_;
   Edit edit_;
   std::string before_;
+  std::string lastSyncedBefore_;
+  bool hasSyncedBefore_ = false;
   std::string lastCommittedSurface_;
   uint16_t lastCommittedRid_ = 0;
   uint32_t lastCommittedEntryId_ = UINT32_MAX;
+  bool lastCommittedFromOwnCommit_ = false;
   std::optional<UndoSnapshot> undoSnapshot_;
 };
 
