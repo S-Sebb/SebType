@@ -208,14 +208,24 @@ abstract class ItemsView(context: Context, private val vertical: Boolean) : View
                         postInvalidateOnAnimation()
                     }
                     a11y.invalidateRoot()
-                } else if (!dragging && !longPressed) itemAt(e.x, e.y)?.let { onTap(it) }
+                } else {
+                    if (!dragging && !longPressed) itemAt(e.x, e.y)?.let { onTap(it) }
+                    // If ACTION_DOWN interrupted an in-flight page-snap and the touch ended without dragging,
+                    // finish snapping to the nearest whole page so candidates are never left mid-clip (#821).
+                    val page = pageWidth()
+                    val max = maxScroll()
+                    if (scroller.isFinished && needsPageSnap(scroll, page, max)) {
+                        smoothScrollTo(snapPageTarget(scroll, 0f, minFling.toFloat(), page, max))
+                    }
+                }
                 velocity?.recycle(); velocity = null
             }
             MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(longPress)
                 val page = pageWidth()
-                if (dragging && page > 0f && maxScroll() > 0f) {
-                    smoothScrollTo(snapPageTarget(scroll, 0f, minFling.toFloat(), page, maxScroll()))
+                val max = maxScroll()
+                if (page > 0f && max > 0f && (dragging || needsPageSnap(scroll, page, max))) {
+                    smoothScrollTo(snapPageTarget(scroll, 0f, minFling.toFloat(), page, max))
                 }
                 dragging = false
                 velocity?.recycle(); velocity = null
@@ -326,4 +336,11 @@ internal fun snapPageTarget(
         else -> ratio.roundToInt()
     }.coerceIn(0, maxPage)
     return (targetPage * pageWidth).coerceIn(0f, maxScroll)
+}
+
+/** Whether [scroll] in a paged [ItemsView] sits off a whole-page boundary and needs snapping (#821). */
+internal fun needsPageSnap(scroll: Float, pageWidth: Float, maxScroll: Float): Boolean {
+    if (pageWidth <= 0f || maxScroll <= 0f) return false
+    val target = snapPageTarget(scroll, 0f, Float.MAX_VALUE, pageWidth, maxScroll)
+    return abs(scroll - target) > 1e-2f
 }

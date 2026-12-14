@@ -24,6 +24,8 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
     private val line = Paint().apply { color = Picnic.OUTLINE }
     private var candidates = emptyList<String>()
     private var from = 0
+    /** Precomputed text size per grid item (indexed by `tag - from`) so [drawItem] avoids measureText (#821) */
+    private var textSizes = FloatArray(0)
 
     /** [from]: the first one not in the bar */
     fun show(candidates: List<String>, from: Int) {
@@ -43,17 +45,31 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
         if (width == 0) return
         val (columns, col) = candidateGridColumns(width, density)
         val rowH = 40 * density
-        val out = ArrayList<Item>()
+        val count = (candidates.size - from).coerceAtLeast(0)
+        val out = ArrayList<Item>(count)
+        val sizes = FloatArray(count)
         var c = 0
         var y = 0f
         // A long candidate takes as many columns as it needs.
         for (i in from until candidates.size) {
-            val span = kotlin.math.ceil((text.measureText(candidates[i]) + 20 * density) / col).toInt().coerceIn(1, columns)
+            val label = candidates[i]
+            val measured = text.measureText(label)
+            val span = kotlin.math.ceil((measured + 20 * density) / col).toInt().coerceIn(1, columns)
             if (c + span > columns) { c = 0; y += rowH }
+            val left = c * col
             val right = if (c + span == columns) width.toFloat() else (c + span) * col
-            out += Item(RectF(c * col, y, right, y + rowH), candidates[i], "android.widget.TextView", tag = i)
+            val room = maxOf(1f, right - left - 12 * density)
+            var size = fitCellTextSize(measured, room, text.textSize)
+            if (size < text.textSize) {
+                fittedText.textSize = size
+                val w = fittedText.measureText(label)
+                if (w > room && w > 0f) size = maxOf(1f, size * (room / w))
+            }
+            sizes[i - from] = size
+            out += Item(RectF(left, y, right, y + rowH), label, "android.widget.TextView", tag = i)
             c += span
         }
+        textSizes = sizes
         setItems(out, if (out.isEmpty()) 0f else y + rowH)
     }
 
@@ -65,18 +81,9 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
     override fun drawItem(canvas: Canvas, item: Item) {
         val r = item.rect
         if (r.right < width - density) canvas.drawRect(r.right - density, r.centerY() - 12.5f * density, r.right, r.centerY() + 12.5f * density, line)
-        val room = maxOf(1f, r.width() - 12 * density)
-        val measured = text.measureText(item.label)
-        val paint = if (measured > room) {
-            var size = fitCellTextSize(measured, room, text.textSize)
-            fittedText.textSize = size
-            val w = fittedText.measureText(item.label)
-            if (w > room && w > 0f) {
-                size = maxOf(1f, size * (room / w))
-                fittedText.textSize = size
-            }
-            fittedText
-        } else text
+        val index = item.tag as? Int
+        val size = if (index != null) textSizes.getOrNull(index - from) ?: text.textSize else text.textSize
+        val paint = if (size < text.textSize) fittedText.apply { textSize = size } else text
         canvas.drawText(item.label, r.centerX(), r.centerY() + paint.textSize * 0.35f, paint)
     }
 }

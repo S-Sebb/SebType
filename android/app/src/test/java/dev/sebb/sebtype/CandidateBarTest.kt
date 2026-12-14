@@ -305,8 +305,140 @@ class CandidateBarTest {
         assertTrue(label.isNotEmpty())
         assertTrue(size in 11f..18f)
     }
+
+    /** #821: interrupting an in-flight page snap and releasing/cancelling without dragging still snaps to a whole page. */
+    @Test
+    fun interruptedSnapResumesOnNonDragReleaseOrCancel() {
+        val page = 357f
+        val maxScroll = 2 * page
+        val minFling = 150f
+
+        // Exact page boundaries do not need snapping
+        assertFalse(needsPageSnap(0f, page, maxScroll))
+        assertFalse(needsPageSnap(page, page, maxScroll))
+        assertFalse(needsPageSnap(maxScroll, page, maxScroll))
+        assertFalse(needsPageSnap(140f, 0f, maxScroll))
+        assertFalse(needsPageSnap(140f, page, 0f))
+
+        // Interrupted mid-snap between page 0 and page 1: non-drag release/cancel (velocity = 0) snaps cleanly
+        assertTrue(needsPageSnap(140f, page, maxScroll))
+        assertEquals(0f, snapPageTarget(140f, 0f, minFling, page, maxScroll), 1e-4f)
+
+        assertTrue(needsPageSnap(200f, page, maxScroll))
+        assertEquals(page, snapPageTarget(200f, 0f, minFling, page, maxScroll), 1e-4f)
+
+        // Interrupted mid-snap between page 1 and page 2
+        assertTrue(needsPageSnap(page + 220f, page, maxScroll))
+        assertEquals(2 * page, snapPageTarget(page + 220f, 0f, minFling, page, maxScroll), 1e-4f)
+    }
+
+    /** #821: candidate 0's pink chip hugs its natural/text width instead of stretching across a full-viewport cell. */
+    @Test
+    fun candidateZeroPinkChipHugsContentOnStretchedPage() {
+        val dp = 1.2f
+        val chipWidth = 78.5f * dp
+        val expandButton = 45f * dp
+        val available = 411f - chipWidth // 316.8 dp
+        val cjkChar = 18f * dp // 21.6 dp
+        val pad = 16f * dp // 19.2 dp
+
+        // Japanese short-first "明日" (2 chars, wideWidth=122) + long 12-char sentence moving to page 1
+        val candidates = listOf("明日", "明日は東京駅に行きますね")
+        val textWidths = candidates.map { it.length * cjkChar }
+        val natural = candidates.mapIndexed { i, _ ->
+            val min = if (i == 0) 122f else 58f
+            maxOf(min, textWidths[i] + pad)
+        }
+        val layout = layoutCandidatePages(natural, available = available, button = expandButton, expanded = false)
+        assertEquals(2, layout.pageCount)
+        assertEquals(1, layout.firstPageCount)
+        val cell0 = layout.cells[0]
+        assertEquals(available - expandButton, cell0.right - cell0.left, 1e-4f) // stretched to full 262.8 dp
+
+        val half = candidateChipHalfWidth(cell0.right - cell0.left, natural[0], textWidths[0], dp)
+        val fullChipWidth = 2 * half
+        assertEquals(110f, fullChipWidth, 1e-3f) // hugs 122 dp natural cell (122 - 10*dp), NOT bloated to 250.8 dp
+        assertTrue("chip must stay far narrower than stretched cell", fullChipWidth < (cell0.right - cell0.left) * 0.5f)
+
+        // Overlong single candidate capped to viewport still keeps chip 5*dp inset inside its cell
+        val longCellW = 357f
+        val longHalf = candidateChipHalfWidth(longCellW, 494.4f, 337.8f, dp)
+        assertEquals(longCellW / 2f - 5 * dp, longHalf, 1e-3f)
+    }
+
+    /** #821: English SLOTS redistributes spare sibling room on 360 dp so long words render without ellipsis. */
+    @Test
+    fun englishSlotsRedistributeSiblingRoomToAvoidEllipsis() {
+        val dp = 1.2f
+        val baseSize = 18f * dp // 21.6 dp
+        val minSize = 11f * dp // 13.2 dp
+        val slotPad = 26f * dp // 31.2 dp
+        val available = 360f - 45f * dp // 306 dp on narrow 360 dp phone
+        val measure = { s: String -> s.sumOf { (NUNITO_18[it] ?: 9.5f).toDouble() }.toFloat() * dp }
+
+        // "internationalization" alongside "the" and "in" on 360 dp: zero ellipsis!
+        val words = listOf("the", "internationalization", "in")
+        val measured = words.map(measure)
+        val fullNeeds = measured.map { it + slotPad }
+        val minNeeds = measured.map { it * (minSize / baseSize) + slotPad }
+        val bounds = layoutEnglishSlots(fullNeeds, minNeeds, available)
+
+        assertEquals(0f, bounds[0].first, 1e-4f)
+        assertEquals(bounds[0].second, bounds[1].first, 1e-4f)
+        assertEquals(bounds[1].second, bounds[2].first, 1e-4f)
+        assertEquals(available, bounds[2].second, 1e-4f)
+        assertTrue("middle slot should borrow sibling spare room", bounds[1].second - bounds[1].first > available / 3f + 50f)
+
+        words.forEachIndexed { s, word ->
+            val slotW = bounds[s].second - bounds[s].first
+            val room = maxOf(1f, slotW - slotPad)
+            val (fitted, size) = fitSlot(word, room, baseSize, minSize, measure)
+            assertFalse("'$word' should not be ellipsized on 360 dp (got '$fitted')", fitted.contains('…'))
+            assertEquals(word, fitted)
+            assertTrue("size $size should stay in [$minSize, $baseSize]", size in (minSize - 1e-3f)..(baseSize + 1e-3f))
+            assertTrue("rendered text must fit inside slot room", measure(fitted) * (size / baseSize) <= room + 1e-3f)
+        }
+
+        // Medium siblings ("quick", "internationalization", "brown"): Stage 2 keeps all 3 uncut on 360 dp!
+        val mediumWords = listOf("quick", "internationalization", "brown")
+        val medMeasured = mediumWords.map(measure)
+        val medBounds = layoutEnglishSlots(
+            medMeasured.map { it + slotPad },
+            medMeasured.map { it * (minSize / baseSize) + slotPad },
+            available,
+        )
+        mediumWords.forEachIndexed { s, word ->
+            val room = maxOf(1f, (medBounds[s].second - medBounds[s].first) - slotPad)
+            val (fitted, size) = fitSlot(word, room, baseSize, minSize, measure)
+            assertFalse("'$word' should fit uncut with medium siblings (got '$fitted')", fitted.contains('…'))
+            assertTrue(size >= minSize - 1e-3f)
+        }
+
+        // Normal short English words keep exact equal 1/3 slots
+        val shortWords = listOf("the", "and", "in")
+        val shortMeasured = shortWords.map(measure)
+        val shortBounds = layoutEnglishSlots(
+            shortMeasured.map { it + slotPad },
+            shortMeasured.map { it * (minSize / baseSize) + slotPad },
+            available,
+        )
+        for (s in 0..2) {
+            assertEquals(available / 3f, shortBounds[s].second - shortBounds[s].first, 1e-3f)
+        }
+
+        // Single long word in middle slot stays centered by borrowing equally from empty left/right slots
+        val loneMeasured = measure("internationalization")
+        val loneBounds = layoutEnglishSlots(
+            listOf(0f, loneMeasured + slotPad, 0f),
+            listOf(0f, loneMeasured * (minSize / baseSize) + slotPad, 0f),
+            available,
+        )
+        assertEquals(available / 2f, (loneBounds[1].first + loneBounds[1].second) / 2f, 1e-3f)
+        assertEquals(loneMeasured + slotPad, loneBounds[1].second - loneBounds[1].first, 1e-3f)
+    }
 }
 
 /** Nunito ExtraBold's advances at 18 dp, from the font file, for the letters the tests use */
-private val NUNITO_18 = mapOf('"' to 8.66f, 'a' to 10.03f, 'c' to 8.60f, 'd' to 10.98f, 'e' to 9.88f, 'h' to 10.71f, 'i' to 4.82f,
-    'n' to 10.71f, 'o' to 10.60f, 's' to 8.86f, 't' to 7.27f, 'u' to 10.62f, '…' to 14.04f)
+private val NUNITO_18 = mapOf('"' to 8.66f, 'a' to 10.03f, 'b' to 10.62f, 'c' to 8.60f, 'd' to 10.98f, 'e' to 9.88f,
+    'h' to 10.71f, 'i' to 4.82f, 'k' to 9.76f, 'l' to 5.04f, 'n' to 10.71f, 'o' to 10.60f, 'q' to 10.98f, 'r' to 7.42f,
+    's' to 8.86f, 't' to 7.27f, 'u' to 10.62f, 'w' to 15.10f, 'z' to 8.92f, '…' to 14.04f)
