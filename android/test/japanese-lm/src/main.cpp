@@ -578,9 +578,10 @@ int main(int argc, char **argv) {
                 const double us = std::chrono::duration<double, std::micro>(clock::now() - t0).count();
                 keysOut << "key " << us << "\n";
             }
+            const bool rowConvert = doConvert && note.find("tag=prefix") == std::string::npos;
             if (touch) {
                 list = collectTouchCandidates(*eng, opt.top);
-            } else if (doConvert) {
+            } else if (rowConvert) {
                 const auto t0 = clock::now();
                 sebtype::Key sp;
                 sp.sym = 0x20;  // Space

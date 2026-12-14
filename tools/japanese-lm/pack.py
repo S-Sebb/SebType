@@ -71,7 +71,7 @@ CUT = 0.2
 LOADER = 0.15
 LONG_LOADER = 0.25
 EMPTY = 0.5
-LONG_EMPTY = 0.10
+LONG_EMPTY = 0.15
 ALONE = 2  # default for segment(..., alone=True) unit tests
 CJK_TURN_PUNCT = frozenset("。！？!?….;；:：,，、")
 WORKERS = 12
@@ -270,8 +270,62 @@ def segment(
                         example(rec, rb, keys, words, 0)
                         records.append((rec, rb))
 
-    loader_prob = LONG_LOADER if long_context else LOADER
-    empty_prob = LONG_EMPTY if long_context else EMPTY
+    if long_context:
+        # 1. Clean text pass (<s> clean_text </s>) with full wb labels and ZERO <T>/<S>/<E> noise
+        #    so nextWords(), <B> boundary prediction, and plain() see exact runtime clean context.
+        for surf, _, _ in morphemes:
+            text_tokens(toks, wb, surf)
+        toks.append(EOS)
+        wb.append(2)
+        # 2. 100% clean loader-shaped span records:
+        #    <s> [0 or up to 256 chars of CLEAN prior text, ZERO prior <T>/<S>/<E>] <T> typed <S> target <E> </s>
+        at = 0
+        w = 0
+        while w < len(morphemes):
+            surf, rd, is_ja = morphemes[w]
+            if is_ja and rng.random() < len(surf) / EVERY:
+                r = rng.random()
+                n = (
+                    rng.randint(1, 2)
+                    if r < 0.5
+                    else rng.randint(3, 5)
+                    if r < 0.8
+                    else len(morphemes)
+                )
+                words, hira_parts, k = span_at(morphemes, w, n)
+                if words:
+                    cut = 0
+                    if rng.random() < CUT:
+                        cut = choose_cut(rng, words[-1], hira_parts[-1])
+                    hira = "".join(hira_parts)
+                    if cut:
+                        hira = hira[:-cut]
+                    if hira:
+                        span_text = "".join(words)
+                        keys = typed_for(rng, hira, len(words), span_text, cut)
+                        rec, rb = [BOS], [2]
+                        if rng.random() >= LONG_EMPTY and at > 0:
+                            ctx_len = (
+                                LONG_CONTEXT_MAX
+                                if rng.random() < 0.75
+                                else rng.randint(LONG_CONTEXT_MIN, LONG_CONTEXT_MAX)
+                            )
+                            text_tokens(
+                                rec, rb, text[max(0, at - ctx_len) : at], ends=False
+                            )
+                        example(rec, rb, keys, words, cut)
+                        rec.append(EOS)
+                        rb.append(2)
+                        records.append((rec, rb))
+                        at += len(span_text)
+                        w = k
+                        continue
+            at += len(surf)
+            w += 1
+        return
+
+    loader_prob = LOADER
+    empty_prob = EMPTY
     at = 0
     w = 0
     while w < len(morphemes):
@@ -300,13 +354,8 @@ def segment(
                     if rng.random() < loader_prob:
                         rec, rb = [BOS], [2]
                         if rng.random() >= empty_prob and at > 0:
-                            ctx_len = (
-                                rng.randint(LONG_CONTEXT_MIN, LONG_CONTEXT_MAX)
-                                if long_context
-                                else CONTEXT
-                            )
                             text_tokens(
-                                rec, rb, text[max(0, at - ctx_len) : at], ends=False
+                                rec, rb, text[max(0, at - CONTEXT) : at], ends=False
                             )
                         example(rec, rb, keys, words, cut)
                         records.append((rec, rb))

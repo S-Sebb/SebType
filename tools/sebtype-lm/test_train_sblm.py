@@ -671,6 +671,133 @@ def test_long_context_packing_helpers() -> None:
             assert "Tokenizer mismatch" in str(e)
 
 
+def test_span_loss_weight_and_en_correction_mask() -> None:
+    BOS, EOS, T, S, E = 1, 2, 3, 4, 5
+    # 1. CJK: clean text tokens [10, 11, 12], span tokens [20, 21, E]
+    x_cjk = torch.tensor([[BOS, 10, 11, T, 30, 31, S, 20, 21, E, 12, EOS]])
+    inp_c, y_c = train_sblm.labels_cjk(x_cjk, T, S, BOS)
+    valid_c = y_c != -100
+    in_span_c = train_sblm.between(inp_c, S, E) & valid_c
+    # Predictions of 20, 21, E sit at indices 6, 7, 8 of inp_c
+    assert in_span_c[0].nonzero(as_tuple=True)[0].tolist() == [6, 7, 8], in_span_c
+
+    ce_c = torch.zeros_like(inp_c, dtype=torch.float32)
+    ce_c[valid_c] = 1.0
+    ce_c[in_span_c] = 5.0
+    # Default weight=1.0 equals exact unweighted mean
+    unweighted = train_sblm.weighted_ce_loss(
+        ce_c, inp_c, y_c, has_wb=True, s_id=S, e_id=E, span_loss_weight=1.0
+    )
+    assert abs(unweighted.item() - (ce_c.sum() / valid_c.sum()).item()) < 1e-6
+    # Upweighting span tokens (3 tokens at loss=5.0, weight=3.0; 4 text tokens at loss=1.0, weight=1.0)
+    # Expected = (3*3*5 + 4*1*1) / (3*3 + 4*1) = 49 / 13
+    weighted = train_sblm.weighted_ce_loss(
+        ce_c, inp_c, y_c, has_wb=True, s_id=S, e_id=E, span_loss_weight=3.0
+    )
+    assert abs(weighted.item() - (49.0 / 13.0)) < 1e-6, weighted.item()
+    # Constant CE across all valid tokens must remain invariant to span_loss_weight (stable grad scale)
+    const_ce = torch.where(valid_c, torch.full_like(ce_c, 2.5), torch.zeros_like(ce_c))
+    assert (
+        abs(
+            train_sblm.weighted_ce_loss(
+                const_ce, inp_c, y_c, has_wb=True, s_id=S, e_id=E, span_loss_weight=4.0
+            ).item()
+            - 2.5
+        )
+        < 1e-6
+    )
+
+    # 2. EN: multi-piece target word after <S> ("▁fl" + "ower") and contraction ("▁don" + "'" + "t")
+    # Vocab layout: 10="▁the", 11="▁fl", 12="ower"(cont), 13="▁in", 14="▁don", 15="'"(cont), 16="t"(cont), 17="."
+    lut = torch.zeros(40, dtype=torch.bool)
+    lut[12] = True  # "ower"
+    lut[15] = True  # "'"
+    lut[16] = True  # "t"
+    x_en = torch.tensor(
+        [
+            [
+                BOS,
+                10,
+                T,
+                30,
+                31,
+                S,
+                11,
+                12,
+                13,
+                12,  # non-correction continuation after normal word "▁in" must NOT be weighted
+                T,
+                30,
+                S,
+                14,
+                15,
+                16,
+                17,
+                EOS,
+            ]
+        ]
+    )
+    inp_e, y_e = train_sblm.labels_en(x_en, T, S, BOS)
+    corr_mask = train_sblm.en_correction_mask(inp_e, y_e, S, lut)
+    # y_e tokens that belong to correction targets:
+    # idx 5 -> y=11 ("▁fl"), idx 6 -> y=12 ("ower"),
+    # idx 12 -> y=14 ("▁don"), idx 13 -> y=15 ("'"), idx 14 -> y=16 ("t")
+    assert corr_mask[0].nonzero(as_tuple=True)[0].tolist() == [5, 6, 12, 13, 14], (
+        corr_mask[0].nonzero(as_tuple=True)[0].tolist()
+    )
+    valid_e = y_e != -100
+    ce_e = torch.zeros_like(inp_e, dtype=torch.float32)
+    ce_e[valid_e] = 1.0
+    ce_e[corr_mask] = 4.0
+    n_corr = int(corr_mask.sum().item())
+    n_other = int((valid_e & ~corr_mask).sum().item())
+    w_en = train_sblm.weighted_ce_loss(
+        ce_e,
+        inp_e,
+        y_e,
+        has_wb=False,
+        s_id=S,
+        e_id=-1,
+        span_loss_weight=2.5,
+        en_cont_lut=lut,
+    )
+    expected_en = (n_corr * 2.5 * 4.0 + n_other * 1.0) / (n_corr * 2.5 + n_other)
+    assert abs(w_en.item() - expected_en) < 1e-6, (w_en.item(), expected_en)
+
+    # 3. Clean loader-shaped EN segment: <s> prefix <T> hint <S> ▁fl ower </s>
+    x_clean_loader = torch.tensor([[BOS, 10, 13, T, 30, S, 11, 12, EOS]])
+    inp_cl, y_cl = train_sblm.labels_en(x_clean_loader, T, S, BOS)
+    cm_cl = train_sblm.en_correction_mask(inp_cl, y_cl, S, lut)
+    assert cm_cl[0].nonzero(as_tuple=True)[0].tolist() == [5, 6]
+
+    # 4. Invalid span_loss_weight must be rejected
+    for bad_w in (0.0, -1.0, float("nan"), float("inf")):
+        try:
+            train_sblm.train_lang(
+                "en",
+                Path("/nonexistent"),
+                Path("/nonexistent"),
+                span_loss_weight=bad_w,
+            )
+            raise AssertionError(f"expected ValueError for span_loss_weight={bad_w}")
+        except ValueError as e:
+            assert "span-loss-weight" in str(e)
+
+
+def test_eval_replay_dir_cli_and_tokenizer_guard() -> None:
+    # Verify CLI exposes --span-loss-weight and --eval-replay-dir without breaking defaults
+    import subprocess
+
+    res = subprocess.run(
+        [sys.executable, str(ROOT / "tools/sebtype-lm/train_sblm.py"), "--help"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "--span-loss-weight" in res.stdout, res.stdout
+    assert "--eval-replay-dir" in res.stdout, res.stdout
+
+
 if __name__ == "__main__":
     test_init_from_and_no_mtp()
     print("PASS test_init_from_and_no_mtp")
@@ -686,3 +813,7 @@ if __name__ == "__main__":
     print("PASS test_schedule_validation_and_single_process")
     test_long_context_packing_helpers()
     print("PASS test_long_context_packing_helpers")
+    test_span_loss_weight_and_en_correction_mask()
+    print("PASS test_span_loss_weight_and_en_correction_mask")
+    test_eval_replay_dir_cli_and_tokenizer_guard()
+    print("PASS test_eval_replay_dir_cli_and_tokenizer_guard")

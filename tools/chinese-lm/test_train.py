@@ -333,10 +333,24 @@ for sd in range(100):
         long_context=True,
     )
     assert len(t_lc) == len(wb_lc)
+    # Clean text pass has ZERO <T>/<S>/<E> pollution
+    assert pack.T not in t_lc and pack.S not in t_lc and pack.E not in t_lc, (
+        "clean text pass in --long-context must contain zero <T>/<S>/<E> tags"
+    )
+    assert t_lc[0] == pack.BOS and t_lc[-1] == pack.EOS
     for rec, rb in recs_lc:
-        assert len(rec) == len(rb) and rec[0] == pack.BOS
+        assert len(rec) == len(rb) and rec[0] == pack.BOS and rec[-1] == pack.EOS
+        assert (
+            rec.count(pack.T) == 1 and rec.count(pack.S) == 1 and rec.count(pack.E) == 1
+        )
         t_pos = rec.index(pack.T)
+        # ZERO prior <T>/<S>/<E> tags in the prefix before <T>
+        prefix = rec[1:t_pos]
+        assert pack.T not in prefix and pack.S not in prefix and pack.E not in prefix
         loader_ctx_lens.append(t_pos - 1)
+assert any(l == 0 for l in loader_ctx_lens), (
+    "expected empty-field alone/LONG_EMPTY records"
+)
 assert any(l > pack.CONTEXT for l in loader_ctx_lens), loader_ctx_lens[:20]
 assert max(loader_ctx_lens) <= pack.LONG_CONTEXT_MAX
 with tempfile.TemporaryDirectory() as td:

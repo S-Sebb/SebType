@@ -40,7 +40,10 @@ def harness(dirs):
                 for seg in (ctx_unesc + target).split("\n"):
                     if len(seg) >= N:
                         items.append((f.stem, seg))
-            if f.stem.removeprefix("dev-").startswith("next-") and len(ctx_unesc) >= 4:
+            stem = f.stem.removeprefix("dev-")
+            if (stem.startswith("next-") or stem.startswith("ctx-next-")) and len(
+                ctx_unesc
+            ) >= 4:
                 tails.add(ctx_unesc[-4:] + target)
     return items, tails
 

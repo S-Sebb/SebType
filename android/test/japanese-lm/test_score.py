@@ -576,6 +576,46 @@ class ScoreTests(unittest.TestCase):
             )
             self.assertTrue(score.bar(s_path, "ja-core", "ref"))
 
+    def test_ctx_disambig_by_tag_and_table(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sets_dir = root / "sets"
+            set_rows = {
+                "ctx-disambig": [
+                    ("川を渡る\\nその", "hashi", "橋", "tag=homophone;pair=はし"),
+                    ("食事で使う\\nその", "hashi", "箸", "tag=homophone;pair=はし"),
+                    (
+                        "大阪出張で乗る\\nその",
+                        "shinn",
+                        "新幹線",
+                        "tag=prefix;pair=しん",
+                    ),
+                ],
+            }
+            out_rows = {
+                "ctx-disambig": [
+                    (0, "hashi", "橋", "橋|箸|端"),
+                    (1, "hashi", "箸", "橋|箸|端"),
+                    (0, "shinn", "新幹線", "新幹線|診察|申請"),
+                ],
+            }
+            s1 = _write_run(
+                root / "r1",
+                sets_dir,
+                "ja-touch",
+                set_rows,
+                out_rows,
+                {"ctx-disambig": ["key 100", "rss_kb 1024"]},
+            )
+            d1 = json.loads(s1.read_text(encoding="utf-8"))["ja-touch"]["ctx-disambig"]
+            self.assertEqual(d1["by_tag"]["homophone"]["n"], 2)
+            self.assertEqual(d1["by_tag"]["homophone"]["top1"], 50.0)
+            self.assertEqual(d1["by_tag"]["prefix"]["n"], 1)
+            self.assertEqual(d1["by_tag"]["prefix"]["top1"], 100.0)
+            md = score.table(s1, s1)
+            self.assertIn("Context disambiguation", md)
+            self.assertIn("`ctx-disambig` [homophone]", md)
+
 
 if __name__ == "__main__":
     unittest.main()

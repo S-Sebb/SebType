@@ -126,6 +126,88 @@ def labels_en(
     return x[:, :-1], y
 
 
+def build_en_continuation_lut(sp: spm.SentencePieceProcessor) -> torch.Tensor:
+    """Boolean lookup table [vocab_size] identifying EN subword continuation pieces.
+
+    Matches engines/sebtype-lm/sebtype_lm.cpp (!mEndsWord[t]): a token is a continuation
+    piece of the current word iff it is not a control/EOS piece, does not start with the
+    SentencePiece word-start marker '▁', and begins with an ASCII letter or apostrophe.
+    """
+    n = sp.get_piece_size()
+    eos_id = sp.eos_id()
+    lut = torch.zeros(n, dtype=torch.bool)
+    for t in range(n):
+        if sp.is_control(t) or t == eos_id:
+            continue
+        piece = sp.id_to_piece(t)
+        if not piece or piece.startswith("▁"):
+            continue
+        c0 = piece[0]
+        if ("a" <= c0 <= "z") or ("A" <= c0 <= "Z") or c0 == "'":
+            lut[t] = True
+    return lut
+
+
+def en_correction_mask(
+    inp: torch.Tensor,
+    y: torch.Tensor,
+    s_id: int,
+    en_cont_lut: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Boolean mask over ALL BPE tokens belonging to an EN correction target word after <S>.
+
+    In EN packing (both inline and clean loader-shaped segments), a correction target word
+    immediately follows <S>:
+      ... <T> hint <S> ▁first_piece [cont_piece_1 cont_piece_2 ...] (▁next_word | </s> | punct)
+    Because labels_en() leaves target words unmasked and EN has no explicit <E> delimiter,
+    the first piece is predicted at `inp == s_id`, and any subsequent continuation subwords
+    (e.g. 'ower' in '▁fl'+'ower', or "'"+'t' in "▁don"+"'"+"t") have `en_cont_lut[y] == True`.
+    We group contiguous continuation runs via cumsum/cummax so EVERY BPE piece of the target
+    word after <S> is marked True while stopping immediately at the next word start, punct, or </s>.
+    """
+    valid = y != -100
+    start = (inp == s_id) & valid
+    if en_cont_lut is None:
+        return start
+    cont = en_cont_lut[y.clamp(min=0)] & valid
+    group_id = ((~cont) | start).cumsum(dim=1)
+    start_gid = torch.where(start, group_id, torch.zeros_like(group_id))
+    active_gid = start_gid.cummax(dim=1).values
+    return (active_gid == group_id) & (active_gid > 0) & valid
+
+
+def weighted_ce_loss(
+    ce: torch.Tensor,
+    inp: torch.Tensor,
+    y: torch.Tensor,
+    *,
+    has_wb: bool,
+    s_id: int,
+    e_id: int,
+    span_loss_weight: float = 1.0,
+    en_cont_lut: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Compute mean token CE loss with optional upweighting on conditional <S>..target tokens.
+
+    Normalizes by total effective weight (weights.sum()) so gradient magnitude remains stable
+    across values of span_loss_weight; when span_loss_weight == 1.0, reduces identically to
+    unweighted mean CE over (y != -100).
+    """
+    valid = y != -100
+    if span_loss_weight == 1.0:
+        return ce.sum() / valid.sum().clamp(min=1)
+    if has_wb:
+        span_mask = between(inp, s_id, e_id) & valid
+    else:
+        span_mask = en_correction_mask(inp, y, s_id, en_cont_lut)
+    weights = torch.where(
+        span_mask,
+        torch.full_like(ce, float(span_loss_weight)),
+        valid.to(ce.dtype),
+    )
+    return (ce * weights).sum() / weights.sum().clamp(min=1.0)
+
+
 _NUMERIC_TRAIN_RE = re.compile(r"^train\.(\d+)\.bin$")
 
 
@@ -723,8 +805,14 @@ def train_lang(
     replay_ratio: float = 0.5,
     shards_glob: str | None = None,
     save_every: int = 0,
+    span_loss_weight: float = 1.0,
+    eval_replay_dir: Path | None = None,
 ) -> Path:
     check_single_process()
+    if not math.isfinite(span_loss_weight) or span_loss_weight <= 0.0:
+        raise ValueError(
+            f"--span-loss-weight must be finite and > 0, got {span_loss_weight}"
+        )
     spec = LANG_SPECS[lang]
     has_wb: bool = spec["has_wb"]
     token_proportional: bool = spec["token_proportional"]
@@ -806,6 +894,25 @@ def train_lang(
     dev_corpus = ShardedCorpus(
         data_dir, ["dev.0"], bos_id, cfg.context, has_wb, token_proportional
     )
+    replay_dev_corpus: ShardedCorpus | None = None
+    if eval_replay_dir is not None:
+        tok_er = eval_replay_dir / "tokenizer.model"
+        if tok_er.is_file():
+            if (
+                hashlib.sha256(tok_er.read_bytes()).hexdigest()
+                != hashlib.sha256(tok_src.read_bytes()).hexdigest()
+            ):
+                raise ValueError(
+                    f"Tokenizer mismatch between --data-dir ({tok_src}) and --eval-replay-dir ({tok_er})"
+                )
+        replay_dev_corpus = ShardedCorpus(
+            eval_replay_dir, ["dev.0"], bos_id, cfg.context, has_wb, token_proportional
+        )
+        print(
+            f"[{lang}] Loaded --eval-replay-dir dev.0 from {eval_replay_dir} "
+            f"({replay_dev_corpus.total_tokens / 1e6:.2f}M tokens)",
+            flush=True,
+        )
 
     tok_per_step = cfg.context * micro_batch * accum
     max_steps = max(1, int(tokens / tok_per_step))
@@ -909,6 +1016,7 @@ def train_lang(
         )
 
     b_tensor = torch.tensor([b_id], device="cuda") if has_wb else None
+    en_cont_lut = build_en_continuation_lut(sp).cuda() if not has_wb else None
 
     def compute_losses(
         inp: torch.Tensor, y: torch.Tensor, b: torch.Tensor | None, use_mtp: bool
@@ -943,15 +1051,18 @@ def train_lang(
     compiled_qat = None
 
     @torch.no_grad()
-    def evaluate(
-        body_q: str = "none", emb_q: str = "none", ngram_q: str | None = None
+    def _eval_one(
+        corpus_obj: ShardedCorpus,
+        body_q: str,
+        emb_q: str,
+        ngram_q: str | None,
     ) -> dict[str, float]:
         model.eval()
         set_quant_mode(model, body_q, emb_q, ngram_q)
         rng_dev = np.random.default_rng(0)
         total = n = aux_l = n_aux = bnd = nb = 0.0
         for _ in range(20):
-            x_cpu, b_cpu = dev_corpus.sample_batch_cpu(micro_batch, rng_dev)
+            x_cpu, b_cpu = corpus_obj.sample_batch_cpu(micro_batch, rng_dev)
             x = x_cpu.cuda(non_blocking=True)
             b = b_cpu.cuda(non_blocking=True) if b_cpu is not None else None
             if has_wb:
@@ -973,7 +1084,7 @@ def train_lang(
                 mask = y != -100
                 total += loss[mask].sum().item()
                 n += mask.sum().item()
-                after = (inp == s_id) & mask
+                after = en_correction_mask(inp, y, s_id, en_cont_lut)
                 aux_l += loss[after].sum().item()
                 n_aux += after.sum().item()
         model.train()
@@ -990,6 +1101,22 @@ def train_lang(
             "dev_ppl": math.exp(dl),
             "correction_loss": aux_l / max(1.0, n_aux),
         }
+
+    @torch.no_grad()
+    def evaluate(
+        body_q: str = "none", emb_q: str = "none", ngram_q: str | None = None
+    ) -> dict[str, float]:
+        out = _eval_one(dev_corpus, body_q, emb_q, ngram_q)
+        if replay_dev_corpus is not None:
+            rev = _eval_one(replay_dev_corpus, body_q, emb_q, ngram_q)
+            out["replay_dev_loss"] = rev["dev_loss"]
+            out["replay_dev_ppl"] = rev["dev_ppl"]
+            if has_wb:
+                out["replay_span_loss"] = rev["span_loss"]
+                out["replay_boundary_loss"] = rev["boundary_loss"]
+            else:
+                out["replay_correction_loss"] = rev["correction_loss"]
+        return out
 
     def save_infer_ckpt(path: Path) -> None:
         cfg_snap = asdict(cfg)
@@ -1059,11 +1186,21 @@ def train_lang(
                         f"dev_loss {ev['dev_loss']:.4f} ppl {ev['dev_ppl']:.2f} "
                         f"span_loss {ev['span_loss']:.4f} boundary_loss {ev['boundary_loss']:.4f}"
                     )
+                    if "replay_dev_loss" in ev:
+                        metric_str += (
+                            f" replay_dev_loss {ev['replay_dev_loss']:.4f} "
+                            f"replay_span_loss {ev['replay_span_loss']:.4f}"
+                        )
                 else:
                     metric_str = (
                         f"dev_loss {ev['dev_loss']:.4f} ppl {ev['dev_ppl']:.2f} "
                         f"correction_loss {ev['correction_loss']:.4f}"
                     )
+                    if "replay_dev_loss" in ev:
+                        metric_str += (
+                            f" replay_dev_loss {ev['replay_dev_loss']:.4f} "
+                            f"replay_correction_loss {ev['replay_correction_loss']:.4f}"
+                        )
                 msg = (
                     f"PROGRESS {step}/{total_steps} [{lang}] {metric_str} "
                     f"lr_mult {lr_mult(step):.3f} qat={int(qat_active)} "
@@ -1216,7 +1353,16 @@ def train_lang(
                     else labels_en(x, t_id, s_id, bos_id)
                 )
                 ce, bl, mtp_ce = loss_fn(inp, y, b, use_mtp=cfg.use_mtp)
-                total_loss = ce.sum() / (y != -100).sum().clamp(min=1)
+                total_loss = weighted_ce_loss(
+                    ce,
+                    inp,
+                    y,
+                    has_wb=has_wb,
+                    s_id=s_id,
+                    e_id=e_id,
+                    span_loss_weight=span_loss_weight,
+                    en_cont_lut=en_cont_lut,
+                )
                 if bl is not None:
                     assert b is not None
                     total_loss = total_loss + bl.sum() / (b < 2).sum().clamp(min=1)
@@ -1321,6 +1467,10 @@ def train_lang(
         if math.isfinite(best_plateau_loss)
         else None,
         "avg3_steps": avg3_steps,
+        "span_loss_weight": span_loss_weight,
+        "eval_replay_dir": str(eval_replay_dir)
+        if eval_replay_dir is not None
+        else None,
         "elapsed_s": round(time.time() - t0, 1),
         "pre_qat": pre_qat_report,
         "avg3_dev_evals": eval_matrix,
@@ -1442,6 +1592,18 @@ def main() -> None:
         help="Fraction of each micro-batch drawn from --replay-dir (default 0.5; --tokens counts total tokens including replay)",
     )
     ap.add_argument(
+        "--span-loss-weight",
+        type=float,
+        default=1.0,
+        help="Upweight CE loss on conditional <S>..target span/correction tokens (default 1.0 = unweighted)",
+    )
+    ap.add_argument(
+        "--eval-replay-dir",
+        type=Path,
+        default=None,
+        help="Optional directory holding replay dev.0.bin(.wb) for dual dev evaluation during continual FT",
+    )
+    ap.add_argument(
         "--keep-step-ckpts",
         action="store_true",
         help="Keep individual step-*.pt checkpoints alongside avg3.pt (for select.sh)",
@@ -1475,6 +1637,8 @@ def main() -> None:
         replay_ratio=args.replay_ratio,
         shards_glob=args.shards,
         save_every=args.save_every,
+        span_loss_weight=args.span_loss_weight,
+        eval_replay_dir=args.eval_replay_dir,
     )
 
 

@@ -522,4 +522,44 @@ check(
     ),
 )
 
+# --long-context clean loader alignment: clean prose segment (0 <T>/<S>) + loader correction segments
+# each having at most 1 <T> and 1 <S> with ZERO prior <T>/<S> in the prefix.
+long_en = " ".join(
+    [
+        "We spent Saturday afternoon tuning our sailboat rigging by the harbor while clouds drifted east."
+    ]
+    * 12
+)
+ids_long = pack.encode_line_long(random.Random(7), long_en, None, chat=True)
+segs_long = []
+cur_seg = []
+for tok in ids_long:
+    cur_seg.append(tok)
+    if tok == sp.eos_id():
+        segs_long.append(cur_seg)
+        cur_seg = []
+assert not cur_seg, "trailing tokens after EOS"
+clean_segs = [sg for sg in segs_long if T not in sg and S not in sg]
+corr_segs = [sg for sg in segs_long if T in sg]
+check(
+    "pack --long-context: emits clean prose segment + clean loader correction segments with zero prior <T>/<S>",
+    len(clean_segs) >= 1
+    and 1 <= len(corr_segs) <= pack.LONG_MAX_EXAMPLES
+    and all(
+        sg[0] == sp.bos_id()
+        and sg[-1] == sp.eos_id()
+        and sg.count(T) == 1
+        and sg.count(S) == 1
+        and sg.index(T) < sg.index(S)
+        and T not in sg[1 : sg.index(T)]
+        and S not in sg[1 : sg.index(T)]
+        for sg in corr_segs
+    ),
+    (len(clean_segs), len(corr_segs)),
+)
+check(
+    "bar: ctx-disambig excluded from gained apostrophes bar",
+    passes(lambda c: c.update({"ctx-disambig": {"gained apostrophes": 5}})),
+)
+
 sys.exit(1 if failures else 0)

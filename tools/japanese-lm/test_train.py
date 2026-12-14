@@ -332,9 +332,18 @@ for sd in range(60):
         long_context=True,
     )
     assert len(t_lc) == len(wb_lc)
+    # Clean text pass in --long-context must contain ZERO <T>/<S>/<E> tags
+    assert pack.T not in t_lc and pack.S not in t_lc and pack.E not in t_lc
+    assert t_lc[0] == pack.BOS and t_lc[-1] == pack.EOS
     all_toks = list(t_lc)
     for rec, rb in recs_lc:
-        assert len(rec) == len(rb)
+        assert len(rec) == len(rb) and rec[0] == pack.BOS and rec[-1] == pack.EOS
+        assert (
+            rec.count(pack.T) == 1 and rec.count(pack.S) == 1 and rec.count(pack.E) == 1
+        )
+        t_pos = rec.index(pack.T)
+        prefix = rec[1:t_pos]
+        assert pack.T not in prefix and pack.S not in prefix and pack.E not in prefix
         all_toks.extend(rec)
     last_bos = 0
     for idx, tok_id in enumerate(all_toks):

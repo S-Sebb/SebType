@@ -138,6 +138,24 @@ def main():
                         f"{entry['file']}:{idx + 1} invalid reading {keys!r} for {tgt!r}"
                     )
 
+        # Reading & initial-letter validity checks on ctx_disambig
+        if char_reads and role == "ctx_disambig":
+            for idx, r in enumerate(rows):
+                keys, tgt = r[1], r[2]
+                note = r[3] if len(r) > 3 else ""
+                if "tag=abbr" in note:
+                    if len(keys) != len(tgt) or any(
+                        not any(rd.startswith(ch_k) for rd in char_reads.get(ch_t, ()))
+                        for ch_t, ch_k in zip(tgt, keys)
+                    ):
+                        errors.append(
+                            f"{entry['file']}:{idx + 1} invalid abbr {keys!r} for {tgt!r}"
+                        )
+                elif not can_spell(tgt, keys, char_reads):
+                    errors.append(
+                        f"{entry['file']}:{idx + 1} invalid reading {keys!r} for {tgt!r}"
+                    )
+
         # Nine-key digit check
         if role == "ninekey":
             for idx, r in enumerate(rows):
