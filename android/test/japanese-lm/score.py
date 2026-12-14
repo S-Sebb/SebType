@@ -136,23 +136,56 @@ def summarise(out: str | Path, sets: str | Path = SETS) -> dict:
             if kind == "ctx-multiturn":
                 turn_pairs = []
                 ent_pairs = []
+                cold_rank: dict[str, int] = {}
+                ent_rank: dict[str, int] = {}
+                ent_cold_ranks: list[int] = []
+                ent_learned_ok = ent_cold_non1_n = 0
                 fg_ok = fg_n = 0
+                fg_changed_n = fg_reverted_ok = 0
+                setup_fail_sessions: set[str] = set()
                 for it, r, rk in zip(items, rows, all_ranks):
                     note = it[3] if len(it) > 3 else ""
                     act = "verify"
+                    sid = ""
+                    send = True
                     for tok in note.split(";"):
-                        if tok.startswith("action="):
+                        if tok.startswith("s="):
+                            sid = tok[2:]
+                        elif tok.startswith("send="):
+                            send = tok[5:] != "0"
+                        elif tok.startswith("action="):
                             act = tok[7:]
-                            break
-                    if act == "verify_turn":
+                    if rk == -2:
+                        setup_fail_sessions.add(
+                            sid or f"row_{len(setup_fail_sessions)}"
+                        )
+                        continue
+                    if act == "turn_commit" and not send:
+                        cold_rank[sid] = rk
+                    elif act == "verify_turn":
                         turn_pairs.append((it, r, rk))
                     elif act == "verify_entity":
                         ent_pairs.append((it, r, rk))
+                        ent_rank[sid] = rk
+                        if sid in cold_rank:
+                            cr = cold_rank[sid]
+                            ent_cold_ranks.append(cr)
+                            if cr != 0:
+                                ent_cold_non1_n += 1
+                                ent_learned_ok += int(rk == 0)
                     elif act == "forget":
                         fg_n += 1
-                        fg_ok += int(rk != 0)
+                        if sid in cold_rank:
+                            cr = cold_rank[sid]
+                            reverted = rk == cr
+                            fg_ok += int(reverted)
+                            if cr != 0 and ent_rank.get(sid) == 0:
+                                fg_changed_n += 1
+                                fg_reverted_ok += int(reverted)
+                        else:
+                            fg_ok += int(rk != 0)
                 scored_pairs = turn_pairs + ent_pairs
-                skipped = 0
+                skipped = len(setup_fail_sessions)
             else:
                 scored_pairs = [
                     (it, r, rk) for it, r, rk in zip(items, rows, all_ranks) if rk != -2
@@ -182,14 +215,22 @@ def summarise(out: str | Path, sets: str | Path = SETS) -> dict:
                 er = [rk for _, _, rk in ent_pairs]
                 m["verify_items"] = n
                 m["multiturn_metrics"] = {
+                    "setup_failures": len(setup_fail_sessions),
                     "turn_n": len(tr),
                     "turn_top1": pct(sum(x == 0 for x in tr), len(tr)),
                     "turn_top3": pct(sum(0 <= x < 3 for x in tr), len(tr)),
                     "entity_n": len(er),
                     "entity_top1": pct(sum(x == 0 for x in er), len(er)),
                     "entity_top3": pct(sum(0 <= x < 3 for x in er), len(er)),
+                    "entity_cold_top1": pct(
+                        sum(x == 0 for x in ent_cold_ranks), len(ent_cold_ranks)
+                    ),
+                    "entity_cold_non1_n": ent_cold_non1_n,
+                    "entity_learned_top1": pct(ent_learned_ok, ent_cold_non1_n),
                     "forget_n": fg_n,
                     "forget_clean": pct(fg_ok, fg_n),
+                    "forget_changed_on_learn_n": fg_changed_n,
+                    "forget_reverted_pct": pct(fg_reverted_ok, fg_changed_n),
                 }
             if skipped:
                 m["skipped"] = skipped
@@ -502,14 +543,20 @@ def table(a: str | Path, b: str | Path) -> str:
     if ref_mt:
         mm0 = sa[ref_mt]["ctx-multiturn"].get("multiturn_metrics", {})
         row(
-            f"Multi-turn sessions: turn / entity / forget ({mm0.get('turn_n', 0)}/{mm0.get('entity_n', 0)}/{mm0.get('forget_n', 0)})",
+            f"Multi-turn sessions: turn / entity (learned vs cold) / forget ({mm0.get('turn_n', 0)}/{mm0.get('entity_n', 0)}/{mm0.get('forget_n', 0)})",
             lambda s: cell(
                 s,
                 "ctx-multiturn",
                 lambda m: (
                     f"{m['multiturn_metrics']['turn_top1']} / "
-                    f"{m['multiturn_metrics']['entity_top1']} / "
+                    f"{m['multiturn_metrics']['entity_top1']} "
+                    f"(+{m['multiturn_metrics'].get('entity_learned_top1', 0.0)} on non-#1 vs cold {m['multiturn_metrics'].get('entity_cold_top1', 0.0)}) / "
                     f"{m['multiturn_metrics']['forget_clean']} %"
+                    + (
+                        f" [FAIL:{m['multiturn_metrics']['setup_failures']}]"
+                        if m["multiturn_metrics"].get("setup_failures", 0)
+                        else ""
+                    )
                     if "multiturn_metrics" in m
                     else f"{m['top1']} / {m['top3']} %"
                 ),
@@ -725,9 +772,8 @@ def bar(
     # 2. Separate ref regression gate (2.0-pt slack; runs in addition to Mozc, never replaces it).
     if has_ref and base in (None, "ref"):
         ref_sets = BAR_PC_SETS if protocol == "pc" else BAR_PC_SETS + BAR_PREDICT_SETS
-        extra_ref = [
-            nm for nm in BAR_REF_EXTRA_SETS if nm in ours and nm in summary["ref"]
-        ]
+        # Whenever ref supplies ctx-long-span or ctx-multiturn, require candidate to supply and pass it too.
+        extra_ref = [nm for nm in BAR_REF_EXTRA_SETS if nm in summary["ref"]]
         ok &= _gate_sets(
             ours, cand, summary["ref"], "ref", ref_sets + extra_ref, BAR_POINTS, checks
         )
@@ -736,6 +782,12 @@ def bar(
             ok &= _gate_latency(ours, cand, summary["ref"], "ref", "convert_ms", checks)
         if protocol in ("touch", "combined"):
             ok &= _gate_latency(ours, cand, summary["ref"], "ref", "next_ms", checks)
+
+    if "ctx-multiturn" in ours and "multiturn_metrics" in ours["ctx-multiturn"]:
+        sf = ours["ctx-multiturn"]["multiturn_metrics"].get("setup_failures", 0)
+        if sf > 0:
+            print(f"FAIL ctx-multiturn setup integrity (0 turn_commit failures): {sf}")
+            ok = False
 
     if not checks:
         print("FAIL bar: no comparable sets or latency metrics found")

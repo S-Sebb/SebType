@@ -190,55 +190,107 @@ SessionNote parseSessionNote(std::string_view note) {
     return sn;
 }
 
-void commitTargetCoreJa(sebtype::Core &coreSession, const std::string &target, bool touch) {
+std::string commitTargetCoreJa(sebtype::Core &coreSession, const std::string &target, bool touch) {
     sebtype::Engine *eng = coreSession.engine(sebtype::Lang::Japanese);
     if (!eng || !eng->composing() || target.empty()) {
         if (eng && eng->composing()) eng->clear();
-        return;
+        return {};
     }
+    std::string committed;
     if (!touch) {
-        if (cleanCandidate(coreSession.preedit().text()) == target) {
+        // PC conversion mode: step across bunsetsu segments, selecting the matching candidate for any
+        // non-matching focused segment (adjusting segment boundary with Shift+Left/Right if needed),
+        // and commit with Return only once preedit().text() == target verbatim.
+        for (int step = 0; step < 64 && eng->composing(); ++step) {
+            const sebtype::Preedit pre = coreSession.preedit();
+            if (cleanCandidate(pre.text()) == target) {
+                sebtype::Key ret;
+                ret.sym = 0xff0d;
+                coreSession.key(ret);
+                committed += coreSession.takeCommit();
+                if (eng->composing()) eng->clear();
+                return committed;
+            }
+            if (pre.segments.empty()) break;
+            size_t focusIdx = pre.segments.size();
+            std::string before;
+            for (size_t i = 0; i < pre.segments.size(); ++i) {
+                if (pre.segments[i].highlight) {
+                    focusIdx = i;
+                    break;
+                }
+                before += cleanCandidate(pre.segments[i].text);
+            }
+            if (focusIdx >= pre.segments.size() || !target.starts_with(before)) break;
+            const std::string tail = target.substr(before.size());
+            auto findBest = [&]() -> int {
+                auto cands = coreSession.candidates(200);
+                int bestIdx = -1;
+                size_t bestLen = 0;
+                for (size_t i = 0; i < cands.size(); ++i) {
+                    const std::string t = cleanCandidate(cands[i].text);
+                    if (!t.empty() && t.size() > bestLen && tail.starts_with(t)) {
+                        bestIdx = static_cast<int>(i);
+                        bestLen = t.size();
+                    }
+                }
+                return bestIdx;
+            };
+            int bestIdx = findBest();
+            if (bestIdx < 0) {
+                // Try shrinking or expanding focused segment boundary (Shift+Left / Shift+Right)
+                for (int dir = 0; dir < 2 && bestIdx < 0; ++dir) {
+                    const uint32_t arrow = dir == 0 ? 0xff51 : 0xff53;
+                    for (int k = 0; k < 4 && bestIdx < 0; ++k) {
+                        sebtype::Key rs;
+                        rs.sym = arrow;
+                        rs.mods = 1;  // Shift
+                        coreSession.key(rs);
+                        bestIdx = findBest();
+                    }
+                }
+            }
+            if (bestIdx < 0) break;
+            coreSession.selectCandidate(bestIdx);
+            const sebtype::Preedit after = coreSession.preedit();
+            if (cleanCandidate(after.text()) == target) {
+                sebtype::Key ret;
+                ret.sym = 0xff0d;
+                coreSession.key(ret);
+                committed += coreSession.takeCommit();
+                if (eng->composing()) eng->clear();
+                return committed;
+            }
+            if (focusIdx + 1 >= after.segments.size()) break;
+            sebtype::Key right;
+            right.sym = 0xff53;
+            coreSession.key(right);
+        }
+        if (eng->composing() && cleanCandidate(coreSession.preedit().text()) == target) {
             sebtype::Key ret;
             ret.sym = 0xff0d;
             coreSession.key(ret);
-            (void)coreSession.takeCommit();
-            if (eng->composing()) eng->clear();
-            return;
+            committed += coreSession.takeCommit();
         }
-        // Return to page 0 if collectPcCandidates paginated, then scan pages for exact match.
-        for (int back = 0; back < 4 && coreSession.page().hasPrev; ++back) coreSession.changePage(false);
-        for (int pg = 0; pg < 4; ++pg) {
-            const sebtype::Page p = coreSession.page();
-            for (size_t i = 0; i < p.items.size(); ++i) {
-                if (cleanCandidate(p.items[i].text) == target) {
-                    coreSession.select(static_cast<int>(i));
-                    if (eng->composing()) {
-                        sebtype::Key ret;
-                        ret.sym = 0xff0d;
-                        coreSession.key(ret);
-                    }
-                    (void)coreSession.takeCommit();
-                    if (eng->composing()) eng->clear();
-                    return;
-                }
-            }
-            if (!p.hasNext) break;
-            coreSession.changePage(true);
-        }
+        if (eng->composing()) eng->clear();
+        committed += coreSession.takeCommit();
+        return committed;
     }
-    // Touch mode (or PC fallback): select exact candidate or greedily select matching prefixes.
-    auto cands = coreSession.candidates(60);
+    // Touch mode: select exact candidate or greedily select matching prefixes (falling back to Space
+    // bunsetsu conversion if a multi-clause sentence prefix isn't in touchList_).
+    auto cands = coreSession.candidates(120);
     for (size_t i = 0; i < cands.size(); ++i) {
         if (cleanCandidate(cands[i].text) == target) {
             coreSession.selectCandidate(static_cast<int>(i));
-            (void)coreSession.takeCommit();
+            committed += coreSession.takeCommit();
             if (eng->composing()) eng->clear();
-            return;
+            return committed;
         }
     }
     std::string rem = target;
-    for (int step = 0; step < 32 && eng->composing() && !rem.empty(); ++step) {
-        cands = coreSession.candidates(60);
+    bool triedConvert = false;
+    for (int step = 0; step < 64 && eng->composing() && !rem.empty(); ++step) {
+        cands = coreSession.candidates(200);
         int bestIdx = -1;
         size_t bestLen = 0;
         for (size_t i = 0; i < cands.size(); ++i) {
@@ -248,17 +300,29 @@ void commitTargetCoreJa(sebtype::Core &coreSession, const std::string &target, b
                 bestLen = t.size();
             }
         }
+        if (bestIdx < 0 && !triedConvert) {
+            triedConvert = true;
+            sebtype::Key sp;
+            sp.sym = 0x20;
+            coreSession.key(sp);
+            continue;
+        }
         if (bestIdx < 0) break;
         coreSession.selectCandidate(bestIdx);
-        rem.erase(0, bestLen);
+        const std::string piece = coreSession.takeCommit();
+        committed += piece;
+        if (!piece.empty() && rem.starts_with(piece)) {
+            rem.erase(0, piece.size());
+        } else {
+            rem.erase(0, bestLen);
+        }
     }
     if (eng->composing()) {
-        sebtype::Key ret;
-        ret.sym = 0xff0d;
-        coreSession.key(ret);
+        // Do NOT silently commit an unverified preedit; clear so caller detects committed != target.
+        eng->clear();
     }
-    (void)coreSession.takeCommit();
-    if (eng->composing()) eng->clear();
+    committed += coreSession.takeCommit();
+    return committed;
 }
 
 long peakRssKb() {
@@ -408,6 +472,8 @@ int main(int argc, char **argv) {
 
     std::string line;
     std::string prevSession;
+    bool sessionFailed = false;
+    int setupFailures = 0;
     int nextHistoryMismatches = 0;
     while (std::getline(in, line)) {
         const auto f = split(line, '\t');
@@ -422,6 +488,12 @@ int main(int argc, char **argv) {
             if (!sn.sessionId.empty() && sn.sessionId != prevSession) {
                 coreSession->forget();
                 prevSession = sn.sessionId;
+                sessionFailed = false;
+            }
+            if (sessionFailed && (sn.action == "verify_turn" || sn.action == "verify_entity" ||
+                                  sn.action == "forget" || sn.action == "turn_commit")) {
+                out << "-2\t" << keys << "\t" << target << "\t\n";
+                continue;
             }
             if (sn.action == "forget") {
                 coreSession->forget();
@@ -541,11 +613,18 @@ int main(int argc, char **argv) {
             if (i) top3 += '|';
             top3 += list[i];
         }
-        out << rank << "\t" << keys << "\t" << target << "\t" << top3 << "\n";
+        int outRank = rank;
         if (opt.session) {
             if (sn.action == "turn_commit") {
-                commitTargetCoreJa(*coreSession, target, touch);
-                if (sn.send) {
+                const std::string committed = commitTargetCoreJa(*coreSession, target, touch);
+                if (committed != target) {
+                    std::cerr << "jabench: turn_commit mismatch in s=" << sn.sessionId
+                              << " wanted=\"" << target << "\" got=\"" << committed << "\"\n";
+                    sessionFailed = true;
+                    ++setupFailures;
+                    coreSession->forget();
+                    outRank = -2;
+                } else if (sn.send) {
                     sebtype::Key ret;
                     ret.sym = 0xff0d;
                     coreSession->key(ret);
@@ -557,6 +636,11 @@ int main(int argc, char **argv) {
                 (void)coreSession->takeCommit();
             }
         }
+        out << outRank << "\t" << keys << "\t" << target << "\t" << top3 << "\n";
+    }
+
+    if (setupFailures > 0) {
+        std::cerr << "jabench: ERROR: " << setupFailures << " turn_commit setup failure(s)\n";
     }
 
     if (nextHistoryMismatches > 0) {

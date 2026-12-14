@@ -100,9 +100,10 @@ def harness_ngrams():
             continue
         for line in f.read_text().splitlines():
             ctx, _, target = line.split("\t")[:3]
-            n = len(WORDS.findall(f"{ctx} {target}".lower()))
-            if n >= 5:
-                grams |= ngrams(f"{ctx} {target}", min(NGRAM, n))
+            full = f"{ctx.replace('\\n', '\n')} {target}"
+            n_full = len(WORDS.findall(full.lower()))
+            if n_full >= 5:
+                grams |= ngrams(full, min(NGRAM, n_full))
     return grams
 
 

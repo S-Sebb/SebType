@@ -91,8 +91,10 @@ HINT = 0.05
 TWO_WORDS = 0.05
 APOSTROPHE_TYPED = 0.15
 CONTEXT_CHARS = 300
-LONG_CONTEXT_CHARS = 1600
-LONG_CHUNK_MIN_CHARS = 600
+LONG_CONTEXT_CHARS = (
+    1200  # ~256-300 BPE tokens, aligned with sebtype_lm.cpp active runtime window
+)
+LONG_CHUNK_MIN_CHARS = 500
 EN_TURN_PUNCT = frozenset(".!?,;:")
 CHAT = {"soda", "bst", "topical-chat"}
 # Bare forms that are words too but in chat and text messages almost always a contraction missing its
@@ -560,7 +562,8 @@ def _long_context_parts(run, split, seed, text_share, scale):
                 split_docs("soda", docs), split == "train"
             )
 
-    # Prose long-context chunks from corpus/*.txt (already excludes oasst1, 200 wikinews, dev split)
+    # Prose long-context chunks from corpus/*.txt (already excludes oasst1, 200 wikinews; also exclude dev_hashes
+    # so cross-source duplicates like simplewiki.txt vs wikipedia.dev.txt never leak into train!)
     for name in ("wikinews", "simplewiki", "wikipedia"):
         p = corpus_dir / (f"{name}.txt" if split == "train" else f"{name}.dev.txt")
         if not p.is_file() or p.stat().st_size == 0:
@@ -569,8 +572,11 @@ def _long_context_parts(run, split, seed, text_share, scale):
         with open(p, encoding="utf-8") as fh:
             for line in fh:
                 s = line.rstrip("\n")
-                if s and (split != "train" or not leaks_eval(s)):
-                    paras.append(s)
+                if not s:
+                    continue
+                if split == "train" and (hash(s) in dev_hashes or leaks_eval(s)):
+                    continue
+                paras.append(s)
         by_source[name] = [
             ch
             for ch in pack_long_chunks_en(paras)
@@ -620,17 +626,62 @@ def _long_context_parts(run, split, seed, text_share, scale):
     return parts
 
 
+def resolve_pack_output(
+    run,
+    name,
+    *,
+    long_context,
+    out_dir=None,
+    overwrite=False,
+):
+    """Resolve output directory and guard against overwriting existing shards in --long-context mode."""
+    run = Path(run)
+    target_dir = (
+        Path(out_dir)
+        if out_dir is not None
+        else (run / "data-long" if long_context else run / "data")
+    )
+    target_dir.mkdir(parents=True, exist_ok=True)
+    out_path = target_dir / f"{name}.bin"
+    if long_context and not overwrite and out_path.exists():
+        raise FileExistsError(
+            f"Refusing to overwrite existing {out_path} in --long-context mode "
+            f"(pass --overwrite or a different --out-dir)"
+        )
+    return out_path
+
+
 def main(run, split, seed, *args):
     long_context = False
+    overwrite = False
+    out_dir_arg = None
     pos = []
-    for a in args:
+    i = 0
+    while i < len(args):
+        a = args[i]
         if a in ("--long-context", "--continual-ft"):
             long_context = True
+        elif a == "--overwrite":
+            overwrite = True
+        elif a == "--out-dir":
+            if i + 1 >= len(args):
+                raise ValueError("--out-dir requires a path")
+            out_dir_arg = Path(args[i + 1])
+            i += 1
+        elif a.startswith("--out-dir="):
+            out_dir_arg = Path(a.split("=", 1)[1])
         else:
             pos.append(a)
+        i += 1
     text_share = float(pos[0]) if len(pos) >= 1 else TEXTING
     scale = float(pos[1]) if len(pos) >= 2 else 1.0
-    out = Path(run) / f"data/{split}.{seed}.bin"
+    out = resolve_pack_output(
+        run,
+        f"{split}.{seed}",
+        long_context=long_context,
+        out_dir=out_dir_arg,
+        overwrite=overwrite,
+    )
     total = 0
     if long_context:
         parts = _long_context_parts(run, split, seed, text_share, scale)

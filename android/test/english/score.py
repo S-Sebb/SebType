@@ -186,16 +186,34 @@ def table(s1, s2, today=None):
                     else "–"
                 ),
             )
+        for kk in ref_cl.get("by_kind", {}):
+            nk = ref_cl["by_kind"][kk]["n"]
+            row(
+                f"… `ctx-long` [{kk}] committed ({nk})",
+                "ctx-long",
+                lambda x, y, kk=kk: (
+                    f"{x['by_kind'][kk]['fixed']} %"
+                    if kk in x.get("by_kind", {})
+                    else "–"
+                ),
+            )
     if any("ctx-multiturn" in a[k] for k in cols):
         ref_mt = next(a[k]["ctx-multiturn"] for k in cols if "ctx-multiturn" in a[k])
         mm0 = ref_mt.get("multiturn_metrics", {})
         row(
-            f"Multi-turn sessions: turn fixed / entity shield / forget (`ctx-multiturn`, {mm0.get('turn_n', 0)}/{mm0.get('entity_n', 0)}/{mm0.get('forget_n', 0)})",
+            f"Multi-turn sessions: turn fixed / entity shield (learned vs cold) / forget unshielded (`ctx-multiturn`, {mm0.get('turn_n', 0)}/{mm0.get('entity_n', 0)}/{mm0.get('forget_n', 0)})",
             "ctx-multiturn",
             lambda x, y: (
                 f"{x['multiturn_metrics']['turn_fixed']} / "
-                f"{x['multiturn_metrics']['entity_shield']} / "
-                f"{x['multiturn_metrics']['forget_n']} ({x['fixed']} %)"
+                f"{x['multiturn_metrics']['entity_shield']} "
+                f"(+{x['multiturn_metrics'].get('entity_learned_shield', 0.0)} on hijacked vs cold {x['multiturn_metrics'].get('entity_cold_kept', 0.0)}) / "
+                f"{x['multiturn_metrics']['forget_unshielded']} % "
+                f"(clean {x['multiturn_metrics'].get('forget_clean', 0.0)} %)"
+                + (
+                    f" [FAIL:{x['multiturn_metrics']['setup_failures']}]"
+                    if x["multiturn_metrics"].get("setup_failures", 0)
+                    else ""
+                )
                 if "multiturn_metrics" in x
                 else f"{x['fixed']} %"
             ),
@@ -378,43 +396,95 @@ def main(run_dir):
         elif set_name == "ctx-multiturn":
             notes = _load_notes(set_name)
             turn_rows, ent_rows, fg_rows = [], [], []
+            cold_committed = {}
+            ent_committed = {}
+            setup_fail_sessions = set()
+            verify_keys, verify_words = [], []
             for idx, (r, t) in enumerate(zip(rows, top3)):
                 nd = _parse_note(notes[idx] if idx < len(notes) else "")
                 act = nd.get("action", "")
-                if act == "verify_turn":
-                    turn_rows.append((r, t))
+                sid = nd.get("s", "")
+                if act == "turn_commit":
+                    expected = r[1] if r[1] else r[0]
+                    if r[2] != expected:
+                        setup_fail_sessions.add(sid or f"row_{idx}")
+                    # Exclude whole-sentence turn_commit timings from per-key / per-word latency.
+                    continue
+                if r[2] == "__SETUP_FAIL__":
+                    setup_fail_sessions.add(sid or f"row_{idx}")
+                    continue
+                row_ks = [int(x) for x in r[4].split(",") if x]
+                verify_keys.extend(row_ks)
+                verify_words.append(sum(row_ks))
+                if act == "probe_cold":
+                    cold_committed[sid] = r[2]
+                elif act == "verify_turn":
+                    turn_rows.append((sid, r, t))
                 elif act == "verify_entity":
-                    ent_rows.append((r, t))
+                    ent_rows.append((sid, r, t))
+                    ent_committed[sid] = r[2]
                 elif act == "forget":
-                    fg_rows.append((r, t))
+                    fg_rows.append((sid, r, t))
             vrows = turn_rows + ent_rows
             vn = len(vrows)
+            ent_cold_kept = ent_cold_n = ent_hijacked_n = ent_learned_ok = 0
+            for sid, r, _ in ent_rows:
+                if sid in cold_committed:
+                    ent_cold_n += 1
+                    if cold_committed[sid] == r[1]:
+                        ent_cold_kept += 1
+                    else:
+                        ent_hijacked_n += 1
+                        if r[2] == r[1]:
+                            ent_learned_ok += 1
+            fg_clean = fg_changed_n = fg_reverted_ok = 0
+            for sid, r, _ in fg_rows:
+                if sid in cold_committed:
+                    reverted = r[2] == cold_committed[sid]
+                    fg_clean += int(reverted)
+                    if cold_committed[sid] != r[1] and ent_committed.get(sid) == r[1]:
+                        fg_changed_n += 1
+                        fg_reverted_ok += int(reverted)
+                else:
+                    fg_clean += int(r[2] != r[1])
             s["verify_items"] = vn
-            s["fixed"] = pct(sum(r[2] == r[1] for r, _ in vrows), vn)
-            s["top1"] = pct(sum(t[:1] == [r[1]] for r, t in vrows), vn)
-            s["top3"] = pct(sum(r[1] in t for r, t in vrows), vn)
+            s["fixed"] = pct(sum(r[2] == r[1] for _, r, _ in vrows), vn)
+            s["top1"] = pct(sum(t[:1] == [r[1]] for _, r, t in vrows), vn)
+            s["top3"] = pct(sum(r[1] in t for _, r, t in vrows), vn)
             s["multiturn_metrics"] = {
+                "setup_failures": len(setup_fail_sessions),
                 "turn_n": len(turn_rows),
                 "turn_fixed": pct(
-                    sum(r[2] == r[1] for r, _ in turn_rows), len(turn_rows)
+                    sum(r[2] == r[1] for _, r, _ in turn_rows), len(turn_rows)
                 ),
                 "turn_top1": pct(
-                    sum(t[:1] == [r[1]] for r, t in turn_rows), len(turn_rows)
+                    sum(t[:1] == [r[1]] for _, r, t in turn_rows), len(turn_rows)
                 ),
-                "turn_top3": pct(sum(r[1] in t for r, t in turn_rows), len(turn_rows)),
+                "turn_top3": pct(
+                    sum(r[1] in t for _, r, t in turn_rows), len(turn_rows)
+                ),
                 "entity_n": len(ent_rows),
                 "entity_shield": pct(
-                    sum(r[2] == r[1] for r, _ in ent_rows), len(ent_rows)
+                    sum(r[2] == r[1] for _, r, _ in ent_rows), len(ent_rows)
                 ),
+                "entity_cold_kept": pct(ent_cold_kept, ent_cold_n),
+                "entity_cold_hijacked_n": ent_hijacked_n,
+                "entity_learned_shield": pct(ent_learned_ok, ent_hijacked_n),
                 "forget_n": len(fg_rows),
                 "forget_unshielded": pct(
-                    sum(r[2] != r[1] for r, _ in fg_rows), len(fg_rows)
+                    sum(r[2] != r[1] for _, r, _ in fg_rows), len(fg_rows)
                 ),
+                "forget_clean": pct(fg_clean, len(fg_rows)),
+                "forget_changed_on_learn_n": fg_changed_n,
+                "forget_reverted_pct": pct(fg_reverted_ok, fg_changed_n),
             }
-            s["key_ms_p50"], s["key_ms_p95"] = quantile(keys, 0.5), quantile(keys, 0.95)
+            s["key_ms_p50"], s["key_ms_p95"] = (
+                quantile(verify_keys, 0.5),
+                quantile(verify_keys, 0.95),
+            )
             s["word_ms_p50"], s["word_ms_p95"] = (
-                quantile(words, 0.5),
-                quantile(words, 0.95),
+                quantile(verify_words, 0.5),
+                quantile(verify_words, 0.95),
             )
         else:
             bare_ok = HOMOGRAPH_BARE if set_name == "text-typos" else set()

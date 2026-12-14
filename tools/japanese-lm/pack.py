@@ -62,9 +62,9 @@ MAX_SPAN = 25
 MAX_INPUT = 64  # ja_lm.h's MAX_INPUT
 CONTEXT = 64  # ja_lm.cpp's CONTEXT_CHARS
 LONG_CONTEXT_MIN = 64
-LONG_CONTEXT_MAX = 350
-LONG_CHUNK_MIN = 250
-LONG_CHUNK_MAX = 450
+LONG_CONTEXT_MAX = 256  # aligned with ja_lm.cpp active 256-token hysteresis window
+LONG_CHUNK_MIN = 240
+LONG_CHUNK_MAX = 360
 CUT = 0.2
 LOADER = 0.15
 LONG_LOADER = 0.25
@@ -490,21 +490,67 @@ def long_context_jobs(run: Path, split_name: str, seed: int, without: list[str])
                 yield part[i : i + 10000], seed * 1_000_003 + n, 0, True
 
 
+def resolve_pack_output(
+    run: Path,
+    name: str,
+    *,
+    long_context: bool,
+    out_dir: Path | None = None,
+    overwrite: bool = False,
+) -> Path:
+    """Resolve output directory and guard against overwriting existing shards in --long-context mode."""
+    target_dir = (
+        Path(out_dir)
+        if out_dir is not None
+        else (run / "data-long" if long_context else run / "data")
+    )
+    target_dir.mkdir(parents=True, exist_ok=True)
+    if long_context and not overwrite:
+        for ext in (".bin", ".wb"):
+            existing = target_dir / f"{name}{ext}"
+            if existing.exists():
+                raise FileExistsError(
+                    f"Refusing to overwrite existing {existing} in --long-context mode "
+                    f"(pass --overwrite or a different --out-dir)"
+                )
+    return target_dir
+
+
 def main(run, split_name, seed, *args):
     run, seed = Path(run), int(seed)
     long_context = False
+    overwrite = False
+    out_dir_arg: Path | None = None
     without = []
-    for a in args:
+    i = 0
+    while i < len(args):
+        a = args[i]
         if a in ("--long-context", "--continual-ft"):
             long_context = True
+        elif a == "--overwrite":
+            overwrite = True
+        elif a == "--out-dir":
+            if i + 1 >= len(args):
+                raise ValueError("--out-dir requires a path")
+            out_dir_arg = Path(args[i + 1])
+            i += 1
+        elif a.startswith("--out-dir="):
+            out_dir_arg = Path(a.split("=", 1)[1])
         else:
             without.append(a.lstrip("-"))
-    out = run / "data"
+        i += 1
     name = f"{split_name}.{seed}" + "".join(f"-without-{w}" for w in without)
+    out = resolve_pack_output(
+        run,
+        name,
+        long_context=long_context,
+        out_dir=out_dir_arg,
+        overwrite=overwrite,
+    )
     if long_context:
         jl = list(long_context_jobs(run, split_name, seed, without))
     else:
-        jl = list(jobs(out / "corpus", split_name, seed, without))
+        jl = list(jobs(run / "data/corpus", split_name, seed, without))
     random.Random(seed).shuffle(jl)
     with (
         open(out / f"{name}.bin", "wb") as ft,

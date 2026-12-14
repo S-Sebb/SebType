@@ -82,13 +82,13 @@
 	ekimaenohonnyaderainennnotechoutomannnenhitsuwokatta	駅前の本屋で来年の手帳と万年筆を買った	s=028;action=turn_commit
 	kamishitsuganamerakadeinkuganijiminikui	紙質が滑らかでインクが滲みにくい	s=028;action=turn_commit
 新しい	techou	手帳	s=028;action=verify_turn
-	yukibukaisandouwosusumutamefuyuyoutaiyanikaeta	雪深い山道を進むため冬用タイヤに替えた	s=029;action=turn_commit
+	yukibukaiyamamichiwosusumutamefuyunotaiyanikaeta	雪深い山道を進むため冬のタイヤに変えた	s=029;action=turn_commit
 	sakamichidemosuberazuanteishitehashireta	坂道でも滑らず安定して走れた	s=029;action=turn_commit
 安全な	unten	運転	s=029;action=verify_turn
 	tougeikyoushitsuderokurowomawashiteyunomiwoseikeishita	陶芸教室でろくろを回して湯呑みを成形した	s=030;action=turn_commit
 	kansousasetekarayuuyakuwokaketeyaku	乾燥させてから釉薬を掛けて焼く	s=030;action=turn_commit
 素朴な	touki	陶器	s=030;action=verify_turn
-	minatonoasaichidetoretatenoajitoikawoyasukukatta	港の朝市で採れたての鯵と烏賊を安く買った	s=031;action=turn_commit
+	minatonoasaichidetoretatenoajitoikawoyasukukatta	港の朝市で採れたてのアジとイカを安く買った	s=031;action=turn_commit
 	konnyahashioyakitosashiminishitetabeyou	今夜は塩焼きと刺身にして食べよう	s=031;action=turn_commit
 新鮮な	gyokai	魚介	s=031;action=verify_turn
 	furuihikichounosuminisofunomemoganokotteita	古い日記帳の隅に祖父のメモが残っていた	s=032;action=turn_commit
@@ -134,7 +134,7 @@
 	animewotsukurukateihafukuzatsude	アニメを作る過程は複雑で	s=045;action=turn_commit
 	suto-ri-tokyakuhonn	ストーリーと脚本	s=045;action=verify_turn;src=oasst2
 	kashouhyoukasareteiru	過小評価されている	s=046;action=turn_commit
-	kyoumibukaidesune	興味深いですね	s=046;action=turn_commit
+	totemokyoumibukaiohanashidesune	とても興味深いお話ですね	s=046;action=turn_commit
 推薦していただく	kotowonozomimasu	ことを望みます	s=046;action=verify_turn;src=oasst2
 	watashihamaounoyakude	私は魔王の役で	s=047;action=turn_commit
 	korekaraanatahataberarenaiyouni	これからあなたは食べられないように	s=047;action=turn_commit
@@ -149,7 +149,7 @@
 	nattouganebanebashiteirunoha	納豆がネバネバしているのは	s=050;action=turn_commit
 	gunnyatanpakushitsu	群やたんぱく質	s=050;action=verify_turn;src=oasst2
 	nihongodeoshaberishimashou	日本語でおしゃべりしましょう	s=051;action=turn_commit
-	wakarimashita	分かりました	s=051;action=turn_commit
+	shouchiitashimashitatasukarimasu	承知いたしました助かります	s=051;action=turn_commit
 膨大な数の潜在的	nayoutotoimiwomotsu	な用途と意味を持つ	s=051;action=verify_turn;src=oasst2
 	kafuka	カフカ	s=052;action=turn_commit;send=0
 	rogukibannnokenshounikafukawotameshiniireta	ログ基盤の検証にカフカを試しに入れた	s=052;action=turn_commit
@@ -184,9 +184,9 @@
 	depuroi	デプロイ	s=062;action=turn_commit;send=0
 	kenshougasundanodehonbanhedepuroishita	検証が済んだので本番へデプロイした	s=062;action=turn_commit
 安全に	depuroi	デプロイ	s=062;action=verify_entity
-	to-kunaiza	トークナイザ	s=063;action=turn_commit;send=0
-	atarashiigoihyoudeto-kunaizawotsukurinaoshita	新しい語彙表でトークナイザを作り直した	s=063;action=turn_commit
-高速な	to-kunaiza	トークナイザ	s=063;action=verify_entity
+	kuoriasu	クオリアス	s=063;action=turn_commit;send=0
+	atarashiigoihyoudekuoriasuwotsukurinaoshita	新しい語彙表でクオリアスを作り直した	s=063;action=turn_commit
+高速な	kuoriasu	クオリアス	s=063;action=verify_entity
 	rabenda-	ラベンダー	s=064;action=turn_commit;send=0
 	okanoshamennniawaimurasakinorabenda-gayureru	丘の斜面に淡い紫のラベンダーが揺れる	s=064;action=turn_commit
 香る	rabenda-	ラベンダー	s=064;action=verify_entity
@@ -208,9 +208,9 @@
 	katamarann	カタマラン	s=070;action=turn_commit;send=0
 	odayakanawannnaiwokatamarandeyukkuriwataru	穏やかな湾内をカタマランでゆっくり渡る	s=070;action=turn_commit
 白い	katamarann	カタマラン	s=070;action=verify_entity
-	torekkingu	トレッキング	s=071;action=turn_commit;send=0
-	kouyounotanimahesouchoukaratorekkingunideta	紅葉の谷間へ早朝からトレッキングに出た	s=071;action=turn_commit
-楽しい	torekkingu	トレッキング	s=071;action=verify_entity
+	oruteshia	オルテシア	s=071;action=turn_commit;send=0
+	kouyounotanimahesouchoukaraoruteshianideta	紅葉の谷間へ早朝からオルテシアに出た	s=071;action=turn_commit
+楽しい	oruteshia	オルテシア	s=071;action=verify_entity
 	kesutoreru	ケストレル	s=072;action=turn_commit;send=0
 	atarashiikensakukibanwokesutorerutonaduketa	新しい検索基盤をケストレルと名付けた	s=072;action=turn_commit
 明日は	kesutoreru	ケストレル	s=072;action=verify_entity
@@ -229,18 +229,18 @@
 	riviennnu	リヴィエンヌ	s=077;action=turn_commit;send=0
 	gengakushijuusounokyokuhariviennnunosakuda	弦楽四重奏の曲はリヴィエンヌの作だ	s=077;action=turn_commit
 聴いた	riviennnu	リヴィエンヌ	s=077;action=verify_entity
-	veridhiann	ヴェリディアン	s=078;action=turn_commit;send=0
-	soukonoshiwakekiwoveridhiangaosameta	倉庫の仕分け機をヴェリディアンが納めた	s=078;action=turn_commit
-新しい	veridhiann	ヴェリディアン	s=078;action=verify_entity
+	verunosu	ヴェルノス	s=078;action=turn_commit;send=0
+	soukonoshiwakekiwoverunosugaosameta	倉庫の仕分け機をヴェルノスが納めた	s=078;action=turn_commit
+新しい	verunosu	ヴェルノス	s=078;action=verify_entity
 	shinda-	シンダー	s=079;action=turn_commit;send=0
 	kirinobyougaenjinwoshinda-nikirikaeta	霧の描画エンジンをシンダーに切り替えた	s=079;action=turn_commit
 軽い	shinda-	シンダー	s=079;action=verify_entity
-	shiruvuretta	シルヴレッタ	s=080;action=turn_commit;send=0
-	hyouganojuusouru-tohashiruvurettawotooru	氷河の縦走ルートはシルヴレッタを通る	s=080;action=turn_commit
-地図で	shiruvuretta	シルヴレッタ	s=080;action=verify_entity
-	ra-kusupa-	ラークスパー	s=081;action=turn_commit;send=0
-	kappanninsatsunokouboura-kusupa-hechuumonshita	活版印刷の工房ラークスパーへ注文した	s=081;action=turn_commit
-届いた	ra-kusupa-	ラークスパー	s=081;action=verify_entity
+	zenovaru	ゼノヴァル	s=080;action=turn_commit;send=0
+	hyouganojuusouru-tohazenovaruwotooru	氷河の縦走ルートはゼノヴァルを通る	s=080;action=turn_commit
+地図で	zenovaru	ゼノヴァル	s=080;action=verify_entity
+	karuvera	カルヴェラ	s=081;action=turn_commit;send=0
+	kappanninsatsunokouboukaruverahechuumonshita	活版印刷の工房カルヴェラへ注文した	s=081;action=turn_commit
+届いた	karuvera	カルヴェラ	s=081;action=verify_entity
 	kue-sa-	クエーサー	s=082;action=turn_commit;send=0
 	hidoukikyu-nokibanwokue-sa-heutsushita	非同期キューの基盤をクエーサーへ移した	s=082;action=turn_commit
 監視は	kue-sa-	クエーサー	s=082;action=verify_entity
@@ -286,9 +286,9 @@
 	tamushinn	タムシン	s=096;action=turn_commit;send=0
 	kessaigamennnotenkenwotamushingatorimatometa	決済画面の点検をタムシンが取りまとめた	s=096;action=turn_commit
 確認は	tamushinn	タムシン	s=096;action=verify_entity
-	fenwikku	フェンウィック	s=097;action=turn_commit;send=0
-	shinchuunonejiwofenwikkudekaisoroeta	真鍮のネジをフェンウィックで買い揃えた	s=097;action=turn_commit
-店で	fenwikku	フェンウィック	s=097;action=verify_entity
+	ferunaku	フェルナク	s=097;action=turn_commit;send=0
+	shinchuunonejiwoferunakudekaisoroeta	真鍮のネジをフェルナクで買い揃えた	s=097;action=turn_commit
+店で	ferunaku	フェルナク	s=097;action=verify_entity
 	yoruviku	ヨルヴィク	s=098;action=turn_commit;send=0
 	furuimokkouatogayoruvikunochikakaradeta	古い木工跡がヨルヴィクの地下から出た	s=098;action=turn_commit
 展示は	yoruviku	ヨルヴィク	s=098;action=verify_entity
@@ -337,7 +337,7 @@
 	byougakibanshinda-noshouhidenryokuwohakatta	描画基盤シンダーの消費電力を測った	s=110;action=turn_commit
 	shinda-	シンダー	s=110;action=verify_entity
 	shinda-	シンダー	s=110;action=forget
-	ra-kusupa-	ラークスパー	s=111;action=turn_commit;send=0
-	insatsukouboura-kusupa-hemihonwotanonda	印刷工房ラークスパーへ見本を頼んだ	s=111;action=turn_commit
-	ra-kusupa-	ラークスパー	s=111;action=verify_entity
-	ra-kusupa-	ラークスパー	s=111;action=forget
+	karuvera	カルヴェラ	s=111;action=turn_commit;send=0
+	insatsukouboukaruverahemihonwotanonda	印刷工房カルヴェラへ見本を頼んだ	s=111;action=turn_commit
+	karuvera	カルヴェラ	s=111;action=verify_entity
+	karuvera	カルヴェラ	s=111;action=forget

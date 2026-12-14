@@ -81,6 +81,8 @@ int main(int argc, char **argv) {
     auto stack = harness::makeStack(std::vector<std::string>(argv + 3, argv + argc));
     const bool sessionMode = stack->sessionMode();
     std::string prevSession;
+    bool sessionFailed = false;
+    int setupFailures = 0;
 
     std::string line;
     while (std::getline(in, line)) {
@@ -98,6 +100,13 @@ int main(int argc, char **argv) {
             if (!sn.sessionId.empty() && sn.sessionId != prevSession) {
                 stack->forget();
                 prevSession = sn.sessionId;
+                sessionFailed = false;
+            }
+            if (sessionFailed && (sn.action == "verify_turn" || sn.action == "verify_entity" ||
+                                  sn.action == "forget" || sn.action == "turn_commit" ||
+                                  sn.action == "probe_cold")) {
+                out << item.typed << '\t' << item.target << "\t__SETUP_FAIL__\t\t0\t0\n";
+                continue;
             }
             if (sn.action == "forget") {
                 stack->forget();
@@ -112,6 +121,14 @@ int main(int argc, char **argv) {
                 const long us = std::chrono::duration_cast<std::chrono::microseconds>(
                                     std::chrono::steady_clock::now() - start)
                                     .count();
+                const std::string &expected = item.target.empty() ? item.typed : item.target;
+                if (result.committed != expected) {
+                    std::cerr << "english-harness: turn_commit mismatch in s=" << sn.sessionId
+                              << " wanted=\"" << expected << "\" got=\"" << result.committed << "\"\n";
+                    sessionFailed = true;
+                    ++setupFailures;
+                    stack->forget();
+                }
                 std::string top3;
                 for (size_t i = 0; i < result.strip.size() && i < 3; i++) top3 += (i ? "," : "") + result.strip[i];
                 out << item.typed << '\t' << item.target << '\t' << result.committed << '\t' << top3 << '\t' << us
@@ -140,13 +157,19 @@ int main(int argc, char **argv) {
             const auto top = result.strip.begin() + std::min<size_t>(3, result.strip.size());
             if (!shownAfter && n > 0 && std::find(result.strip.begin(), top, item.target) != top) shownAfter = n;
         }
-        if (sessionMode) stack->endVerify();
+        if (sessionMode) {
+            stack->endVerify();
+            if (sn.action == "probe_cold") stack->forget();
+        }
 
         std::string top3, times;
         for (size_t i = 0; i < result.strip.size() && i < 3; i++) top3 += (i ? "," : "") + result.strip[i];
         for (size_t i = 0; i < micros.size(); i++) times += (i ? "," : "") + std::to_string(micros[i]);
         out << item.typed << '\t' << item.target << '\t' << result.committed << '\t' << top3 << '\t' << times << '\t'
             << shownAfter << '\n';
+    }
+    if (setupFailures > 0) {
+        std::cerr << "english-harness: ERROR: " << setupFailures << " turn_commit setup failure(s)\n";
     }
     return 0;
 }

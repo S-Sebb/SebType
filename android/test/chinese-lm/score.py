@@ -175,10 +175,12 @@ def percentile(xs, p):
 
 
 def parse_session_note(note):
-    res = {"s": "", "action": "verify", "no_hijack": []}
+    res = {"s": "", "action": "verify", "send": True, "no_hijack": []}
     for tok in note.split(";"):
         if tok.startswith("s="):
             res["s"] = tok[2:]
+        elif tok.startswith("send="):
+            res["send"] = tok[5:] != "0"
         elif tok.startswith("action="):
             res["action"] = tok[7:]
         elif tok.startswith("no_hijack="):
@@ -239,18 +241,47 @@ def summarise(out, sets=SETS):
 
             if is_multiturn:
                 turn_ranks, ent_ranks = [], []
+                cold_rank = {}
+                ent_rank = {}
+                ent_cold_ranks = []
+                ent_learned_ok = ent_cold_non1_n = 0
                 fg_ok = fg_n = 0
+                fg_changed_n = fg_reverted_ok = 0
+                setup_fail_sessions = set()
                 for it, r in zip(items, rows):
                     sn = parse_session_note(it[3] if len(it) > 3 else "")
                     act = sn["action"]
+                    sid = sn["s"]
                     rank = int(r[0])
-                    if act == "verify_turn":
+                    if rank == -2:
+                        setup_fail_sessions.add(
+                            sid or f"row_{len(setup_fail_sessions)}"
+                        )
+                        continue
+                    if act == "turn_commit" and not sn["send"]:
+                        cold_rank[sid] = rank
+                    elif act == "verify_turn":
                         turn_ranks.append(rank)
                     elif act == "verify_entity":
                         ent_ranks.append(rank)
+                        ent_rank[sid] = rank
+                        if sid in cold_rank:
+                            cr = cold_rank[sid]
+                            ent_cold_ranks.append(cr)
+                            if cr != 0:
+                                ent_cold_non1_n += 1
+                                ent_learned_ok += int(rank == 0)
                     elif act == "forget":
                         fg_n += 1
-                        fg_ok += int(rank != 0)
+                        if sid in cold_rank:
+                            cr = cold_rank[sid]
+                            reverted = rank == cr
+                            fg_ok += int(reverted)
+                            if cr != 0 and ent_rank.get(sid) == 0:
+                                fg_changed_n += 1
+                                fg_reverted_ok += int(reverted)
+                        else:
+                            fg_ok += int(rank != 0)
                 verify_ranks = turn_ranks + ent_ranks
                 vn = len(verify_ranks)
                 m = {
@@ -260,6 +291,7 @@ def summarise(out, sets=SETS):
                     "top3": pct(sum(0 <= r < 3 for r in verify_ranks), vn),
                     "page1": pct(sum(0 <= r < 5 for r in verify_ranks), vn),
                     "multiturn_metrics": {
+                        "setup_failures": len(setup_fail_sessions),
                         "turn_n": len(turn_ranks),
                         "turn_top1": pct(
                             sum(r == 0 for r in turn_ranks), len(turn_ranks)
@@ -274,8 +306,15 @@ def summarise(out, sets=SETS):
                         "entity_top3": pct(
                             sum(0 <= r < 3 for r in ent_ranks), len(ent_ranks)
                         ),
+                        "entity_cold_top1": pct(
+                            sum(r == 0 for r in ent_cold_ranks), len(ent_cold_ranks)
+                        ),
+                        "entity_cold_non1_n": ent_cold_non1_n,
+                        "entity_learned_top1": pct(ent_learned_ok, ent_cold_non1_n),
                         "forget_n": fg_n,
                         "forget_clean": pct(fg_ok, fg_n),
+                        "forget_changed_on_learn_n": fg_changed_n,
+                        "forget_reverted_pct": pct(fg_reverted_ok, fg_changed_n),
                     },
                 }
             elif is_session:
@@ -791,11 +830,19 @@ def table(a, b):
     if has("ctx-multiturn"):
         mm0 = a[stacks[0]]["ctx-multiturn"]["multiturn_metrics"]
         row(
-            f"**[T4]** Multi-turn sessions: turn / entity / forget (`ctx-multiturn`, {mm0['turn_n']}/{mm0['entity_n']}/{mm0['forget_n']})",
+            f"**[T4]** Multi-turn sessions: turn / entity (learned vs cold) / forget (`ctx-multiturn`, {mm0['turn_n']}/{mm0['entity_n']}/{mm0['forget_n']})",
             lambda s: (
                 f"{a[s]['ctx-multiturn']['multiturn_metrics']['turn_top1']} / "
-                f"{a[s]['ctx-multiturn']['multiturn_metrics']['entity_top1']} / "
+                f"{a[s]['ctx-multiturn']['multiturn_metrics']['entity_top1']} "
+                f"(+{a[s]['ctx-multiturn']['multiturn_metrics'].get('entity_learned_top1', 0.0)} on non-#1 vs cold {a[s]['ctx-multiturn']['multiturn_metrics'].get('entity_cold_top1', 0.0)}) / "
                 f"{a[s]['ctx-multiturn']['multiturn_metrics']['forget_clean']} %"
+                + (
+                    f" [FAIL:{a[s]['ctx-multiturn']['multiturn_metrics']['setup_failures']}]"
+                    if a[s]["ctx-multiturn"]["multiturn_metrics"].get(
+                        "setup_failures", 0
+                    )
+                    else ""
+                )
             ),
         )
 
@@ -1115,6 +1162,15 @@ def _bar_one(path, summary, stack, base_stack, prefix=""):
             f"recall={sm['recall_top1']} antipoison={sm['antipoison_clean']} typo_learn={sm['typo_learn_top1']} forget={sm['forget_clean']}"
         )
 
+    # Absolute ctx-multiturn setup integrity guard (0 turn_commit setup failures)
+    if "ctx-multiturn" in ours and "multiturn_metrics" in ours["ctx-multiturn"]:
+        sf = ours["ctx-multiturn"]["multiturn_metrics"].get("setup_failures", 0)
+        passed = sf == 0
+        ok &= passed
+        print(
+            f"{'PASS' if passed else 'FAIL'} {prefix}ctx-multiturn setup integrity (0 turn_commit failures): {sf}"
+        )
+
     return ok
 
 
@@ -1144,6 +1200,15 @@ def bar(path, stack=None, base_stack=None, baseline_path=None):
     if not ran:
         print("FAIL no comparable stacks in summary")
         return False
+    # Absolute ctx-multiturn setup integrity guard (0 turn_commit setup failures)
+    if "ctx-multiturn" in ours and "multiturn_metrics" in ours["ctx-multiturn"]:
+        sf = ours["ctx-multiturn"]["multiturn_metrics"].get("setup_failures", 0)
+        passed = sf == 0
+        ok &= passed
+        print(
+            f"{'PASS' if passed else 'FAIL'} {prefix}ctx-multiturn setup integrity (0 turn_commit failures): {sf}"
+        )
+
     return ok
 
 

@@ -163,8 +163,13 @@ public:
                     mCore->flush();
                     committedTurn += mCore->takeCommit();
                 }
-                mCore->key({uint32_t(ch), 0, false});
-                committedTurn += mCore->takeCommit();
+                const bool handled = mCore->key({uint32_t(ch), 0, false});
+                const std::string c = mCore->takeCommit();
+                committedTurn += c;
+                // Unhandled non-word punctuation (e.g. '-') passes straight through to the host editor.
+                if (!handled && c.empty() && ch >= 0x20) {
+                    committedTurn.push_back(static_cast<char>(ch));
+                }
             }
         }
         if (eng && eng->composing()) {
@@ -180,7 +185,8 @@ public:
         }
         while (!committedTurn.empty() && (committedTurn.back() == ' ' || committedTurn.back() == '\n'))
             committedTurn.pop_back();
-        out.committed = committedTurn.empty() ? turn : committedTurn;
+        // Return actual committed text verbatim (never substitute requested text on empty/failed commit).
+        out.committed = committedTurn;
         return out;
     }
 

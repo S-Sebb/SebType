@@ -248,24 +248,25 @@ SessionNote parseSessionNote(std::string_view note) {
     return sn;
 }
 
-void commitTargetCore(sebtype::Core &coreSession, const std::string &target) {
+std::string commitTargetCore(sebtype::Core &coreSession, const std::string &target) {
     sebtype::Engine *eng = coreSession.engine(sebtype::Lang::Chinese);
     if (!eng || !eng->composing() || target.empty()) {
         if (eng && eng->composing()) eng->clear();
-        return;
+        return {};
     }
-    auto cands = coreSession.candidates(60);
+    std::string committed;
+    auto cands = coreSession.candidates(120);
     for (size_t i = 0; i < cands.size(); ++i) {
         if (cands[i].text == target) {
             coreSession.selectCandidate(static_cast<int>(i));
-            (void)coreSession.takeCommit();
+            committed += coreSession.takeCommit();
             if (eng->composing()) eng->clear();
-            return;
+            return committed;
         }
     }
     std::string rem = target;
     for (int step = 0; step < 32 && eng->composing() && !rem.empty(); ++step) {
-        cands = coreSession.candidates(60);
+        cands = coreSession.candidates(200);
         int bestIdx = -1;
         size_t bestLen = 0;
         for (size_t i = 0; i < cands.size(); ++i) {
@@ -277,10 +278,12 @@ void commitTargetCore(sebtype::Core &coreSession, const std::string &target) {
         }
         if (bestIdx < 0) break;
         coreSession.selectCandidate(bestIdx);
+        committed += coreSession.takeCommit();
         rem.erase(0, bestLen);
     }
-    (void)coreSession.takeCommit();
+    committed += coreSession.takeCommit();
     if (eng->composing()) eng->clear();
+    return committed;
 }
 
 // Rime's candidates with the model's order over the first opt.rerank (and its own candidates among them).
@@ -446,6 +449,8 @@ int main(int argc, char **argv) {
     }
     int item = -1;
     std::string prevSession;
+    bool sessionFailed = false;
+    int setupFailures = 0;
     std::string line;
     using clock = std::chrono::steady_clock;
     while (std::getline(in, line)) {
@@ -466,6 +471,12 @@ int main(int argc, char **argv) {
             if (!sn.sessionId.empty() && sn.sessionId != prevSession) {
                 coreSession->forget();
                 prevSession = sn.sessionId;
+                sessionFailed = false;
+            }
+            if (sessionFailed && (sn.action == "verify_turn" || sn.action == "verify_entity" ||
+                                  sn.action == "forget" || sn.action == "turn_commit")) {
+                out << "-2\t" << keys << "\t" << target << "\t\t\n";
+                continue;
             }
             if (sn.action == "forget") {
                 coreSession->forget();
@@ -608,11 +619,18 @@ int main(int argc, char **argv) {
             top += (i ? "|" : "") + list[i];
             topTags += (i ? "|" : "") + (i < tagList.size() ? tagList[i] : std::string("W"));
         }
-        out << rank << "\t" << keys << "\t" << target << "\t" << top << "\t" << topTags << "\n";
+        int outRank = rank;
         if (opt.session) {
             if (sn.action == "turn_commit") {
-                commitTargetCore(*coreSession, target);
-                if (sn.send) {
+                const std::string committed = commitTargetCore(*coreSession, target);
+                if (committed != target) {
+                    std::cerr << "zhbench: turn_commit mismatch in s=" << sn.sessionId
+                              << " wanted=\"" << target << "\" got=\"" << committed << "\"\n";
+                    sessionFailed = true;
+                    ++setupFailures;
+                    coreSession->forget();
+                    outRank = -2;
+                } else if (sn.send) {
                     sebtype::Key ret;
                     ret.sym = 0xff0d;
                     coreSession->key(ret);
@@ -620,7 +638,7 @@ int main(int argc, char **argv) {
                     coreSession->setContext("", "", false);
                 }
             } else if (sn.action == "commit") {
-                commitTargetCore(*coreSession, target);
+                (void)commitTargetCore(*coreSession, target);
             } else if (sn.action == "commit_top1") {
                 if (!list.empty()) {
                     coreSession->selectCandidate(0);
@@ -631,6 +649,10 @@ int main(int argc, char **argv) {
                 if (eng->composing()) eng->clear();
             }
         }
+        out << outRank << "\t" << keys << "\t" << target << "\t" << top << "\t" << topTags << "\n";
+    }
+    if (setupFailures > 0) {
+        std::cerr << "zhbench: ERROR: " << setupFailures << " turn_commit setup failure(s)\n";
     }
     keysOut << "rss_kb " << peakRssKb() << "\n";
     return 0;

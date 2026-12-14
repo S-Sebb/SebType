@@ -288,6 +288,27 @@ check(
     got,
 )
 
+# Anti-leakage: literal \n in harness TSVs must be unescaped before word tokenization (not fused into 'wordanwordb').
+with tempfile.TemporaryDirectory() as td:
+    sets_d = Path(td)
+    (sets_d / "ctx-sample.tsv").write_text(
+        "alpha beta gamma delta epsilon\\nzeta eta theta iota kappa\tlambda\tlambda\t\t\t\n",
+        encoding="utf-8",
+    )
+    old_harness = corpus.HARNESS
+    try:
+        corpus.HARNESS = sets_d
+        ngs = corpus.harness_ngrams()
+    finally:
+        corpus.HARNESS = old_harness
+check(
+    "corpus: harness_ngrams unescapes literal \\n cleanly",
+    "alpha beta gamma delta epsilon zeta eta theta" in ngs
+    and "delta epsilon zeta eta theta iota kappa lambda" in ngs
+    and not any("epsilonnzeta" in g for g in ngs),
+    sorted(ngs),
+)
+
 # dev.sh: a harness run that fails first still waits for the slower ones, then fails.
 with tempfile.TemporaryDirectory() as d:
     script = f"""set -euo pipefail
