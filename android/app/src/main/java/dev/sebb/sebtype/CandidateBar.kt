@@ -255,16 +255,19 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                 )
                 if (clipW > 0f) {
                     if (rawText != null) {
-                        val label = clipLabel(rawText, minOf(width / 3f, (clipW - 52 * dp).coerceAtLeast(1f)))
-                        fittedClipText = label
-                        val actualW = minOf(clipW, small.measureText(label) + 52 * dp)
-                        out += Item(RectF(x, 0f, x + actualW, h), texts[R.string.quick_clip], Role.BUTTON, fixed = true, tag = Kind.CLIP)
-                        x += actualW
+                        val label = clipLabel(rawText, minOf(width / 3f, (clipW - 52 * dp).coerceAtLeast(0f)))
+                        if (label.isNotEmpty()) {
+                            fittedClipText = label
+                            val actualW = minOf(clipW, small.measureText(label) + 52 * dp)
+                            out += Item(RectF(x, 0f, x + actualW, h), texts[R.string.quick_clip], Role.BUTTON, fixed = true, tag = Kind.CLIP)
+                            x += actualW
+                            start = x
+                        }
                     } else {
                         out += Item(RectF(x, 0f, x + clipW, h), texts[R.string.quick_clip_image], Role.BUTTON, fixed = true, tag = Kind.CLIP)
                         x += clipW
+                        start = x
                     }
-                    start = x
                 }
             }
             clipText = fittedClipText
@@ -473,14 +476,8 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
     }
 
     /** The copied text on one line, cut to [maxWidth] (at most a third of the bar) */
-    private fun clipLabel(text: String, maxWidth: Float = width / 3f): String {
-        val line = text.trim().replace(Regex("\\s+"), " ")
-        val limit = maxWidth.coerceAtLeast(0f)
-        if (small.measureText(line) <= limit) return line
-        val ell = small.measureText("…")
-        val n = small.breakText(line, true, (limit - ell).coerceAtLeast(0f), null)
-        return line.take(maxOf(1, n)) + "…"
-    }
+    private fun clipLabel(text: String, maxWidth: Float = width / 3f): String =
+        truncateClipLabel(text, maxWidth, { small.measureText(it) }, { s, max -> small.breakText(s, true, max, null) })
 
     /** Precomputes a candidate's non-ellipsized text size and width inside [room], guarding against hinting overrun. */
     private fun precomputeCandidate(label: String, baseW: Float, naturalW: Float, room: Float, scale: Float): DrawnCandidate {
@@ -616,6 +613,26 @@ internal fun fitClipChipWidth(
     val minNeeded = minOf(clipPref, minClipWidth.coerceAtLeast(0f))
     if (maxClip < minNeeded - 1e-3f) return 0f
     return minOf(clipPref, maxClip)
+}
+
+/**
+ * Truncates clipboard preview [text] to a single line within [maxWidth] using [measure] and [breakCount],
+ * guarding against surrogate-pair splitting and narrow budgets where even "…" does not fit (#828).
+ */
+internal fun truncateClipLabel(
+    text: String,
+    maxWidth: Float,
+    measure: (String) -> Float,
+    breakCount: (String, Float) -> Int,
+): String {
+    val line = text.trim().replace(Regex("\\s+"), " ")
+    val limit = maxWidth.coerceAtLeast(0f)
+    if (measure(line) <= limit) return line
+    val ell = measure("…")
+    if (ell > limit) return ""
+    var n = breakCount(line, (limit - ell).coerceAtLeast(0f)).coerceIn(0, line.length)
+    if (n > 0 && n < line.length && Character.isHighSurrogate(line[n - 1])) n--
+    return if (n <= 0) "…" else line.take(n) + "…"
 }
 
 /**

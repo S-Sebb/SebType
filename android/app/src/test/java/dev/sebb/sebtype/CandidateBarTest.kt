@@ -507,6 +507,64 @@ class CandidateBarTest {
         assertEquals(182.4f, fitClipChipWidth(360f, phoneControls, 182.4f, textClipMin, compactMin), 1e-3f)
     }
 
+    /** #828: clip label truncation never overflows on wide leading glyphs, never splits surrogate pairs, and returns "" if "…" cannot fit. */
+    @Test
+    fun truncateClipLabelHandlesNarrowBudgetWideGlyphAndEmojiSurrogates() {
+        val measure: (String) -> Float = { s ->
+            var w = 0f
+            var i = 0
+            while (i < s.length) {
+                val cp = s.codePointAt(i)
+                val step = Character.charCount(cp)
+                w += when {
+                    cp == '…'.code -> 14f
+                    cp == 'W'.code -> 20f
+                    step == 2 -> 20f // surrogate-pair emoji
+                    else -> 10f
+                }
+                i += step
+            }
+            w
+        }
+        val breakCount: (String, Float) -> Int = { s, max ->
+            var w = 0f
+            var count = 0
+            for (i in s.indices) {
+                val cw = when {
+                    s[i] == 'W' -> 20f
+                    Character.isHighSurrogate(s[i]) || Character.isLowSurrogate(s[i]) -> 10f
+                    else -> 10f
+                }
+                if (w + cw > max + 1e-4f) break
+                w += cw
+                count = i + 1
+            }
+            count
+        }
+
+        // Budget smaller than "…" (14f): returns "" so caller hides chip defensively
+        assertEquals("", truncateClipLabel("World", 10f, measure, breakCount))
+
+        // Narrow budget (25f): "…" is 14f, remaining 11f cannot fit wide "W" (20f) -> returns "…" instead of overflowing "W…"
+        assertEquals("…", truncateClipLabel("World", 25f, measure, breakCount))
+
+        // Leading surrogate-pair emoji ("😀hello"): breakCount lands at n=1 (high surrogate) -> backs off to "…", no unpaired surrogate!
+        val emojiOnly = truncateClipLabel("😀hello", 25f, measure, breakCount)
+        assertEquals("…", emojiOnly)
+        assertFalse(emojiOnly.any { Character.isSurrogate(it) })
+
+        // Mid-string surrogate-pair emoji ("a😀hello"): budget 35f -> 21f after "…" -> breakCount lands at n=2 ('a' + high surrogate) -> backs off to "a…"
+        val afterAscii = truncateClipLabel("a😀hello", 35f, measure, breakCount)
+        assertEquals("a…", afterAscii)
+        assertFalse(afterAscii.any { Character.isSurrogate(it) })
+
+        // Sufficient room keeps whole emoji intact ("a😀…")
+        assertEquals("a😀…", truncateClipLabel("a😀hello", 45f, measure, breakCount))
+
+        // Short text that already fits stays untouched
+        assertEquals("hi", truncateClipLabel("  hi  ", 40f, measure, breakCount))
+    }
+
     /** #821: multi-page Chinese candidates shrink gently before wrapping to show 4 candidates on Page 0 at >= 0.78x. */
     @Test
     fun wholeCandidatePagingShrinksBeforeWrappingWithZeroCutoff() {
