@@ -620,6 +620,18 @@ bool wholeInput(const std::string &text, size_t syllableCount) {
   return cps.size() == syllableCount && std::ranges::all_of(cps, han);
 }
 
+// Keep Rime's #1 candidate ahead of model-generated Han alternatives when Rime explicitly pinned it:
+// learned / My words (#482, #510), or full-span non-sentence CN-EN hybrids (T恤, A股, B超, U盘) and
+// curated Latin/acronym entries (WiFi, KTV) that zh_lm cannot score (#804). Numeric date/time triggers
+// (03:00 on sj, 2026-12-14 on rq/dt) have no ASCII letters and stay unpinned so abbr LM ranking wins.
+bool keepRimeFirst(const Candidate &c) {
+  if (c.learned) return true;
+  if (c.partial || c.sentence || c.text.empty()) return false;
+  return std::ranges::any_of(c.text, [](unsigned char ch) {
+    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+  });
+}
+
 // Delegates 简 ⇄ 繁 conversion to the underlying engine's built-in zh.dict tables.
 class Converter {
  public:
@@ -718,7 +730,7 @@ class Chinese final : public Engine {
       }
       if (hasReadyTop) {
         const auto firstRime = rime_->candidates(1);
-        if (!firstRime.empty() && firstRime[0].learned) return rime_->preeditFor(0);
+        if (!firstRime.empty() && keepRimeFirst(firstRime[0])) return rime_->preeditFor(0);
         if (topRime >= 0) return rime_->preeditFor(topRime);
         if (!topSimplified.empty()) return preeditForModelText(topSimplified);
       }
@@ -1143,11 +1155,12 @@ class Chinese final : public Engine {
       if (int(i) == misreadAfter - 1) addDeferred();
     }
     addDeferred();
-    // A word the user taught Rime or added under My words, which Rime puts first, stays first: the model can't
-    // see what the user picked before (#482), scores only Han text (sebword for qqzz) and Rime's corrections
-    // may outscore it (我们 over 我没 learned for wm, #510). An unlearned first is ranked like the others:
-    // keeping every first ahead cost most of the model's gain on abbreviations (#369).
-    if (model && !rime.empty() && rime[0].learned)
+    // A word the user taught Rime or added under My words, or a full-span CN-EN/curated Latin match that Rime
+    // put first, stays first: the model can't see what the user picked before (#482), scores only Han text
+    // (sebword for qqzz, T恤 for txu, A股 for agu, #804) and Rime's corrections may outscore it (我们 over 我没
+    // learned for wm, #510). An unlearned pure-Han first is ranked like the others: keeping every first ahead
+    // cost most of the model's gain on abbreviations (#369).
+    if (model && !rime.empty() && keepRimeFirst(rime[0]))
       if (const auto at = std::ranges::find(items, 0, &Item::rime); at != items.end()) std::rotate(items.begin(), at, at + 1);
     shown_ = std::move(items);
     shownRev_ = rev_;
