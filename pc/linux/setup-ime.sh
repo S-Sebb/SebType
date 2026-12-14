@@ -196,7 +196,8 @@ PY
 app_dir=$data/sebtype/configurator app_bin=$data/sebtype/configurator/sebtype-configurator
 app_desktop=$data/applications/sebtype-configurator.desktop
 app_icon=$data/icons/hicolor/192x192/apps/sebtype-configurator.png
-imfile=$config/environment.d/90-sebtype-im.conf
+imfile=$config/environment.d/zz-sebtype-im.conf
+legacy_imfile=$config/environment.d/90-sebtype-im.conf
 wechat_desktop=$data/applications/wechat.desktop
 wechat_autostart=$config/autostart/wechat.desktop
 sys_fcitx5_autostart=$sys_root/etc/xdg/autostart/org.fcitx.Fcitx5.desktop
@@ -274,22 +275,61 @@ if ((undo_all)); then
     wait_sebtype_down || true
   fi
 
-  # Remove XMODIFIERS environment.d file.
-  if [[ -f $imfile ]]; then
-    echo "change: remove $imfile"
-    rm -f "$imfile"
-    if [[ $(systemctl --user show-environment 2>/dev/null | sed -n 's/^XMODIFIERS=//p' || true) == @im=sebtype ]]; then
-      systemctl --user unset-environment XMODIFIERS 2>/dev/null || true
-    fi
-  fi
-
-  # Revert WeChat launcher / autostart and Fcitx5 autostart mask if SebType created or modified them.
   backups=$data/sebtype/backup
   oldest() {
     local b LC_ALL=C
     for b in "$backups"/*/"$1"; do [[ -f $b || -L $b ]] && { echo "$b"; return 0; }; done
     return 0
   }
+
+  # Remove or restore environment.d drop-ins (zz-sebtype-im.conf and any migrated 90-sebtype-im.conf)
+  # and unset XMODIFIERS / IBUS_USE_PORTAL from systemd's user environment if SebType set them.
+  had_sebtype_xmod=0
+  had_sebtype_portal=0
+  if [[ -f $imfile ]]; then
+    grep -qx 'XMODIFIERS=@im=sebtype' "$imfile" 2>/dev/null && had_sebtype_xmod=1
+    grep -qx 'IBUS_USE_PORTAL=1' "$imfile" 2>/dev/null && had_sebtype_portal=1
+  fi
+  if [[ -f $legacy_imfile ]]; then
+    grep -qx 'XMODIFIERS=@im=sebtype' "$legacy_imfile" 2>/dev/null && had_sebtype_xmod=1
+  fi
+  if [[ -f $imfile || -L $imfile ]]; then
+    if [[ ! -L $imfile ]] && grep -qx '# Managed by SebType' "$imfile" 2>/dev/null; then
+      echo "change: remove $imfile"
+      rm -f "$imfile"
+    elif b=$(oldest zz-sebtype-im.conf) && [[ -n $b ]]; then
+      echo "change: put back $imfile from $b"
+      if restore_backup "$b" "$imfile"; then
+        grep -qx 'XMODIFIERS=@im=sebtype' "$imfile" 2>/dev/null && had_sebtype_xmod=0
+        grep -qx 'IBUS_USE_PORTAL=1' "$imfile" 2>/dev/null && had_sebtype_portal=0
+      else
+        undos_failed+=(zz-sebtype-im.conf)
+      fi
+    else
+      echo "change: remove $imfile"
+      rm -f "$imfile"
+    fi
+  fi
+  if b=$(oldest 90-sebtype-im.conf) && [[ -n $b ]]; then
+    echo "change: put back $legacy_imfile from $b"
+    restore_backup "$b" "$legacy_imfile" || undos_failed+=(90-sebtype-im.conf)
+  elif [[ -f $legacy_imfile ]]; then
+    echo "change: remove $legacy_imfile"
+    rm -f "$legacy_imfile"
+  fi
+  undo_sys_env=$(systemctl --user show-environment 2>/dev/null || true)
+  unset_vars=()
+  if ((had_sebtype_xmod)) && [[ $(sed -n 's/^XMODIFIERS=//p' <<<"$undo_sys_env" | head -1) == @im=sebtype ]]; then
+    unset_vars+=(XMODIFIERS)
+  fi
+  if ((had_sebtype_portal)) && [[ $(sed -n 's/^IBUS_USE_PORTAL=//p' <<<"$undo_sys_env" | head -1) == 1 ]]; then
+    unset_vars+=(IBUS_USE_PORTAL)
+  fi
+  if ((${#unset_vars[@]})); then
+    systemctl --user unset-environment "${unset_vars[@]}" 2>/dev/null || true
+  fi
+
+  # Revert WeChat launcher / autostart and Fcitx5 autostart mask if SebType created or modified them.
   if [[ -f $wechat_desktop || -L $wechat_desktop ]]; then
     if [[ ! -L $wechat_desktop ]] && grep -qx 'X-SebType-Managed=true' "$wechat_desktop" 2>/dev/null; then
       echo "change: remove SebType-managed $wechat_desktop"
@@ -569,15 +609,31 @@ if command -v kreadconfig6 >/dev/null 2>&1 && command -v kwriteconfig6 >/dev/nul
   fi
 fi
 
-# 3. XWayland apps (Steam, WINE/Proton, Java, Xlib/SDL games) reach sebtype-im through XIM via XMODIFIERS.
-# Snapshot pre-upgrade XMODIFIERS before updating $imfile and systemd's user environment so the self-check
-# can warn when migrating from @im=fcitx (running XWayland apps & plasmashell keep the old env until relogin).
-cur_xmod=$(systemctl --user show-environment 2>/dev/null | sed -n 's/^XMODIFIERS=//p' || true)
-prev_imfile_xmod=$(sed -n 's/^[[:space:]]*XMODIFIERS=//p' "$imfile" 2>/dev/null | head -1 | tr -d "\"'" | awk '{print $1}' || true)
+# 3. XWayland apps reach sebtype-im through XIM (XMODIFIERS=@im=sebtype: Steam, WINE/Proton, Java, Xlib/SDL
+# games) and through org.freedesktop.portal.IBus (IBUS_USE_PORTAL=1: XWayland GTK3/Electron apps such as QQ
+# when gtk3-immodule-xim is absent on Fedora/Nobara, #817). Using zz-sebtype-im.conf sorts after
+# /usr/lib/environment.d/99-environment.conf (-> /etc/environment) per environment.d(5).
+# Snapshot pre-upgrade XMODIFIERS and IBUS_USE_PORTAL before updating $imfile and systemd's user environment
+# so the self-check can warn when migrating from @im=fcitx or from 0.5.1 (before IBUS_USE_PORTAL=1).
+cur_sys_env=$(systemctl --user show-environment 2>/dev/null || true)
+cur_xmod=$(sed -n 's/^XMODIFIERS=//p' <<<"$cur_sys_env" | head -1 || true)
+cur_portal=$(sed -n 's/^IBUS_USE_PORTAL=//p' <<<"$cur_sys_env" | head -1 || true)
+prev_imfile_xmod=
+for f in "$imfile" "$legacy_imfile"; do
+  if [[ -f $f ]]; then
+    v=$(sed -n 's/^[[:space:]]*XMODIFIERS=//p' "$f" 2>/dev/null | head -1 | tr -d "\"'" | awk '{print $1}' || true)
+    [[ -n $v ]] && { prev_imfile_xmod=$v; break; }
+  fi
+done
+has_plasma=0
 plasma_xmod=
+plasma_portal=
 while read -r uid pid; do
   if [[ $uid == "$EUID" && -n $pid && -r /proc/$pid/environ ]]; then
-    plasma_xmod=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^XMODIFIERS=//p' | head -1 || true)
+    has_plasma=1
+    plasma_env=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null || true)
+    plasma_xmod=$(sed -n 's/^XMODIFIERS=//p' <<<"$plasma_env" | head -1 || true)
+    plasma_portal=$(sed -n 's/^IBUS_USE_PORTAL=//p' <<<"$plasma_env" | head -1 || true)
     break
   fi
 done < <(ps -o euid=,pid= -C plasmashell 2>/dev/null || true)
@@ -588,12 +644,35 @@ for v in "$cur_xmod" "$prev_imfile_xmod" "${XMODIFIERS-}" "$plasma_xmod"; do
     break
   fi
 done
-if { [[ $cur_xmod != @im=sebtype ]] && ! grep -qx 'XMODIFIERS=@im=sebtype' "$imfile" 2>/dev/null; } ||
-  { [[ -f $imfile ]] && ! grep -qx 'XMODIFIERS=@im=sebtype' "$imfile" 2>/dev/null; }; then
-  if change "write XMODIFIERS=@im=sebtype to $imfile (applies at next login)"; then
+imfile_ok=0
+if [[ -f $imfile ]] && grep -qx 'XMODIFIERS=@im=sebtype' "$imfile" 2>/dev/null &&
+  grep -qx 'IBUS_USE_PORTAL=1' "$imfile" 2>/dev/null; then
+  imfile_ok=1
+fi
+if ((!imfile_ok)); then
+  if change "write XMODIFIERS=@im=sebtype and IBUS_USE_PORTAL=1 to $imfile (applies at next login)"; then
     mkdir -p "${imfile%/*}"
-    echo 'XMODIFIERS=@im=sebtype' > "$imfile"
-    systemctl --user set-environment XMODIFIERS=@im=sebtype 2>/dev/null || true
+    tmp=$(mktemp "${imfile%/*}/.zz-sebtype-im.conf.XXXXXX")
+    if [[ -f $imfile || -L $imfile ]] &&
+      ! { [[ ! -L $imfile ]] && grep -qx '# Managed by SebType' "$imfile" 2>/dev/null; }; then
+      save_link "$imfile" zz-sebtype-im.conf
+      printf 'XMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\n' > "$tmp"
+    else
+      printf '# Managed by SebType\nXMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\n' > "$tmp"
+    fi
+    chmod 644 "$tmp"
+    mv -fT "$tmp" "$imfile"
+    systemctl --user set-environment XMODIFIERS=@im=sebtype IBUS_USE_PORTAL=1 2>/dev/null || true
+  fi
+elif [[ -n $cur_sys_env && ( $cur_xmod != @im=sebtype || $cur_portal != 1 ) ]]; then
+  if change "update systemd user environment with XMODIFIERS=@im=sebtype and IBUS_USE_PORTAL=1"; then
+    systemctl --user set-environment XMODIFIERS=@im=sebtype IBUS_USE_PORTAL=1 2>/dev/null || true
+  fi
+fi
+if [[ -f $legacy_imfile || -L $legacy_imfile ]]; then
+  if change "remove legacy $legacy_imfile (replaced by $imfile; backup in $backup)"; then
+    save_link "$legacy_imfile" 90-sebtype-im.conf
+    rm -f "$legacy_imfile"
   fi
 fi
 
@@ -614,7 +693,7 @@ if ((${#env_files[@]})); then
 fi
 stale_xmod_files=()
 for f in "${env_files[@]}"; do
-  [[ $f != "$imfile" ]] && stale_xmod_files+=("$f")
+  [[ $f != "$imfile" && $f != "$legacy_imfile" ]] && stale_xmod_files+=("$f")
 done
 stale_xmod_found=0
 if ((${#stale_xmod_files[@]})); then
@@ -1007,18 +1086,42 @@ fi
 # Self-check of the live session.
 sebtype_under_kwin ||
   warn "SebType (sebtype-im) isn't running under KWin yet; log out and in again"
-live_xmod=$(systemctl --user show-environment 2>/dev/null | sed -n 's/^XMODIFIERS=//p' || true)
+live_sys_env=$(systemctl --user show-environment 2>/dev/null || true)
+live_xmod=$(sed -n 's/^XMODIFIERS=//p' <<<"$live_sys_env" | head -1 || true)
+live_portal=$(sed -n 's/^IBUS_USE_PORTAL=//p' <<<"$live_sys_env" | head -1 || true)
+missing_xmod=0
+missing_portal=0
+if [[ $live_xmod != @im=sebtype ]] || { ((has_plasma)) && [[ $plasma_xmod != @im=sebtype ]]; }; then
+  missing_xmod=1
+fi
+if [[ $live_portal != 1 ]] || { ((has_plasma)) && [[ $plasma_portal != 1 ]]; } ||
+  { [[ -n $cur_sys_env && $cur_portal != 1 ]]; } ||
+  { [[ -n ${IBUS_USE_PORTAL+x} && ${IBUS_USE_PORTAL-} != 1 ]]; }; then
+  missing_portal=1
+fi
 if [[ -n $fcitx_xmod ]]; then
   if ((stale_xmod_found)); then
-    warn "this session had XMODIFIERS=$fcitx_xmod; remove the stale line(s) above, then log out and in again (or relaunch XWayland apps such as QQ and WeChat with the new environment) so they connect to sebtype-im"
+    warn "this session had XMODIFIERS=$fcitx_xmod; remove the stale line(s) above, then log out and in again (or relaunch XWayland apps such as QQ and WeChat with the new environment) so they pick up XMODIFIERS=@im=sebtype and IBUS_USE_PORTAL=1"
   else
-    warn "this session had XMODIFIERS=$fcitx_xmod; log out and in again (or relaunch XWayland apps such as QQ and WeChat with the new environment) so they connect to sebtype-im"
+    warn "this session had XMODIFIERS=$fcitx_xmod; log out and in again (or relaunch XWayland apps such as QQ and WeChat with the new environment) so they pick up XMODIFIERS=@im=sebtype and IBUS_USE_PORTAL=1"
   fi
-elif [[ $live_xmod != @im=sebtype ]] || [[ -n $plasma_xmod && $plasma_xmod != @im=sebtype ]]; then
+elif ((missing_xmod && missing_portal)); then
+  if ((stale_xmod_found)); then
+    warn "XMODIFIERS=@im=sebtype and IBUS_USE_PORTAL=1 aren't in this session yet; remove the stale line(s) above, then log out and in again (or relaunch XWayland apps such as QQ)"
+  else
+    warn "XMODIFIERS=@im=sebtype and IBUS_USE_PORTAL=1 aren't in this session yet; log out and in again (or relaunch XWayland apps such as QQ)"
+  fi
+elif ((missing_xmod)); then
   if ((stale_xmod_found)); then
     warn "XMODIFIERS=@im=sebtype isn't in this session yet; remove the stale line(s) above, then log out and in again"
   else
     warn "XMODIFIERS=@im=sebtype isn't in this session yet; log out and in again"
+  fi
+elif ((missing_portal)); then
+  if ((stale_xmod_found)); then
+    warn "IBUS_USE_PORTAL=1 isn't in this session yet; remove the stale line(s) above, then log out and in again (or relaunch XWayland apps such as QQ) so they pick up IBUS_USE_PORTAL=1 and XMODIFIERS=@im=sebtype"
+  else
+    warn "IBUS_USE_PORTAL=1 isn't in this session yet; log out and in again (or relaunch XWayland apps such as QQ) so they pick up IBUS_USE_PORTAL=1 and XMODIFIERS=@im=sebtype"
   fi
 fi
 

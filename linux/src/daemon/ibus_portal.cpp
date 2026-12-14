@@ -33,11 +33,23 @@ ContentPolicy contentPolicyFromIbus(uint32_t purpose, uint32_t hints) {
   return ContentPolicy{/*bypassIme=*/false, Field::Text, /*learning=*/true};
 }
 
-bool isGenericClientName(std::string_view name) {
-  return name.empty() || name == "QIBusInputContext" || name == "gtk-im" || name == "gtk2-im" ||
-         name == "gtk3-im" || name == "gtk4-im" || name == "xim" || name == "ibus-x11" || name == "ibus" ||
-         name == "fake";
+std::string_view normalizeClientName(std::string_view name) {
+  for (std::string_view prefix :
+       {"gtk-im:", "gtk2-im:", "gtk3-im:", "gtk4-im:", "xim:", "ibus-x11:", "ibus:"}) {
+    if (name.starts_with(prefix)) {
+      name.remove_prefix(prefix.size());
+      break;
+    }
+  }
+  if (name.empty() || name == "(null)" || name == "QIBusInputContext" || name == "gtk-im" ||
+      name == "gtk2-im" || name == "gtk3-im" || name == "gtk4-im" || name == "xim" ||
+      name == "ibus-x11" || name == "ibus" || name == "fake") {
+    return {};
+  }
+  return name;
 }
+
+bool isGenericClientName(std::string_view name) { return normalizeClientName(name).empty(); }
 
 size_t utf8CodePointCount(std::string_view text) {
   size_t count = 0;
@@ -935,8 +947,8 @@ void IbusPortal::destroyContextsForSender(const std::string &sender) {
 
 std::pair<std::string, bool> IbusPortal::resolveAppIdentity(sd_bus_message *m, const std::string &clientName,
                                                             uint64_t id) {
-  if (!ibus::isGenericClientName(clientName)) {
-    return {clientName, true};
+  if (const std::string_view normalized = ibus::normalizeClientName(clientName); !normalized.empty()) {
+    return {std::string(normalized), true};
   }
   sd_bus_creds *creds = nullptr;
   if (sd_bus_query_sender_creds(m, SD_BUS_CREDS_PID | SD_BUS_CREDS_COMM, &creds) >= 0 && creds) {

@@ -46,13 +46,24 @@ TEST(IbusPortalTest, ContentTypePasswordAndIncognitoPolicies) {
 
 TEST(IbusPortalTest, GenericClientNameClassification) {
   EXPECT_TRUE(ibus::isGenericClientName(""));
+  EXPECT_TRUE(ibus::isGenericClientName("(null)"));
   EXPECT_TRUE(ibus::isGenericClientName("QIBusInputContext"));
   EXPECT_TRUE(ibus::isGenericClientName("gtk-im"));
   EXPECT_TRUE(ibus::isGenericClientName("gtk3-im"));
   EXPECT_TRUE(ibus::isGenericClientName("gtk4-im"));
+  EXPECT_TRUE(ibus::isGenericClientName("gtk3-im:"));
+  EXPECT_TRUE(ibus::isGenericClientName("gtk3-im:(null)"));
+  EXPECT_TRUE(ibus::isGenericClientName("gtk-im:fake"));
   EXPECT_FALSE(ibus::isGenericClientName("wechat"));
   EXPECT_FALSE(ibus::isGenericClientName("firefox"));
   EXPECT_FALSE(ibus::isGenericClientName("onlyoffice"));
+  EXPECT_FALSE(ibus::isGenericClientName("gtk3-im:qq"));
+  EXPECT_EQ(ibus::normalizeClientName("gtk3-im:qq"), "qq");
+  EXPECT_EQ(ibus::normalizeClientName("gtk-im:electron"), "electron");
+  EXPECT_EQ(ibus::normalizeClientName("gtk4-im:gedit"), "gedit");
+  EXPECT_EQ(ibus::normalizeClientName("gtk3-im:"), "");
+  EXPECT_EQ(ibus::normalizeClientName("gtk3-im:(null)"), "");
+  EXPECT_EQ(ibus::normalizeClientName("wechat"), "wechat");
 }
 
 TEST(IbusPortalTest, Utf8HelpersAndPreeditConversion) {

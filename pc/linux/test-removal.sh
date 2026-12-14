@@ -3,7 +3,7 @@
 # Removing SebType end to end (#582, #789), on yanglab16, in a fresh kde-emu session of its own (a real
 # Plasma and KWin; stopped at the end): this tree's RPM is installed and sebtype-setup run (switching KWin
 # to dev.sebb.SebType.desktop and starting sebtype-im), then sebtype-setup --undo-all and dnf remove sebtype
-# restore KWin's previous InputMethod, remove 90-sebtype-im.conf and Configurator, and stop sebtype-im;
+# restore KWin's previous InputMethod, remove zz-sebtype-im.conf and Configurator, and stop sebtype-im;
 # then installed and set up again, sebtype-im comes back under KWin.
 # One line per check in ~/t3-apps/SebType/scratch/<issue>/test-removal/results.txt, logs beside it.
 set -uo pipefail
@@ -44,14 +44,16 @@ check install-and-setup "sudo dnf install -y $rpm
 sebtype-setup </dev/null
 sebtype_up
 [[ $(im_get) == /usr/share/applications/dev.sebb.SebType.desktop ]] &&
-  grep -qx "XMODIFIERS=@im=sebtype" ~/.config/environment.d/90-sebtype-im.conf &&
+  grep -qx "XMODIFIERS=@im=sebtype" ~/.config/environment.d/zz-sebtype-im.conf &&
+  grep -qx "IBUS_USE_PORTAL=1" ~/.config/environment.d/zz-sebtype-im.conf &&
+  [[ ! -e ~/.config/environment.d/90-sebtype-im.conf ]] &&
   [[ -x ~/.local/share/sebtype/configurator/sebtype-configurator ]]'
 
 check undo-all 'prev=$(sed "s/^prev=//" ~/.prev-im)
 o=$(sebtype-setup --undo-all </dev/null) || { echo "$o"; exit 1; }; echo "$o"
 sebtype_down
 [[ $(im_get) == "$prev" ]] &&
-  [[ ! -e ~/.config/environment.d/90-sebtype-im.conf && ! -e ~/.local/share/sebtype/configurator ]]'
+  [[ ! -e ~/.config/environment.d/zz-sebtype-im.conf && ! -e ~/.config/environment.d/90-sebtype-im.conf && ! -e ~/.local/share/sebtype/configurator ]]'
 
 check dnf-remove 'sudo dnf remove -y sebtype
 ! rpm -q sebtype && [[ ! -e /usr/bin/sebtype-im && ! -e /usr/share/applications/dev.sebb.SebType.desktop ]]'

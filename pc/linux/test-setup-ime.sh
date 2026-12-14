@@ -91,7 +91,7 @@ fi
 
 # Fake fresh account with stubbed rpm, sudo, systemctl, flatpak, ps, kreadconfig6/kwriteconfig6, qdbus6, busctl.
 fake=$(mktemp -d "$out/setup-ime-fake.XXXX")
-trap '[[ -n ${deleted_proc-} ]] && kill "$deleted_proc" 2>/dev/null; stop_sandbox "$fake" >&2; rm -rf "$fake"' EXIT
+trap '[[ -n ${deleted_proc-} ]] && kill "$deleted_proc" 2>/dev/null; [[ -n ${plasma_proc-} ]] && kill "$plasma_proc" 2>/dev/null; stop_sandbox "$fake" >&2; rm -rf "$fake"' EXIT
 trap 'exit 143' TERM
 mkdir -p "$fake"/{bin,home/.config,home/.local/share/applications,home/.local/share/flatpak/overrides,xdg,sysroot}
 stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" > "$fake/bin/$1"; chmod +x "$fake/bin/$1"; }
@@ -179,10 +179,45 @@ case \"\$*\" in
   'dnf remove -y fcitx5-autostart') rm -f \"\$FAKE/fcitx5-autostart\" ;;
 esac"
 stub systemctl 'echo "systemctl $*" >> "$FAKE/systemctl.log"
-case "$*" in
-  *set-environment\ XMODIFIERS=*) echo "${*: -1}" > "$FAKE/session-env" ;;
-  *unset-environment\ XMODIFIERS*) rm -f "$FAKE/session-env" ;;
-  *show-environment*) cat "$FAKE/session-env" 2>/dev/null || true ;;
+case " $* " in
+  *" unset-environment "*)
+    python3 - "$FAKE/session-env" "$@" <<'\''PY'\''
+import os, sys
+path = sys.argv[1]
+args = sys.argv[2:]
+idx = args.index("unset-environment") + 1
+drop = set(args[idx:])
+if os.path.isfile(path):
+    lines = [l for l in open(path, encoding="utf-8") if l.split("=", 1)[0].strip() not in drop]
+    if lines:
+        open(path, "w", encoding="utf-8").writelines(lines)
+    else:
+        os.remove(path)
+PY
+    ;;
+  *" set-environment "*)
+    python3 - "$FAKE/session-env" "$@" <<'\''PY'\''
+import os, sys
+path = sys.argv[1]
+args = sys.argv[2:]
+idx = args.index("set-environment") + 1
+env = {}
+if os.path.isfile(path):
+    for l in open(path, encoding="utf-8"):
+        l = l.rstrip("\n")
+        if "=" in l:
+            k, v = l.split("=", 1)
+            env[k] = v
+for kv in args[idx:]:
+    if "=" in kv:
+        k, v = kv.split("=", 1)
+        env[k] = v
+with open(path, "w", encoding="utf-8") as f:
+    for k, v in env.items():
+        f.write(f"{k}={v}\n")
+PY
+    ;;
+  *" show-environment "*) cat "$FAKE/session-env" 2>/dev/null || true ;;
   *is-active*app-org.fcitx.Fcitx5@autostart.service*) [[ -e $FAKE/fcitx5-active ]]; exit $? ;;
   *stop*app-org.fcitx.Fcitx5@autostart.service*) rm -f "$FAKE/fcitx5-active" ;;
 esac
@@ -196,6 +231,7 @@ stub flatpak 'exit 1'
 stub ps 'uid=$(id -u)
 case "$*" in
   *-C\ fcitx5*) [[ -e $FAKE/fcitx5-running ]] && echo "$uid 777"; exit 0 ;;
+  *-C\ plasmashell*) [[ -s $FAKE/plasma-pid ]] && echo "$uid $(< "$FAKE/plasma-pid")"; exit 0 ;;
 esac
 [[ -e $FAKE/sebtype-down ]] && exit 0
 if [[ -e $FAKE/stray-sebtype ]]; then
@@ -238,7 +274,7 @@ can_run_configurator=0
 fresh_dry() {
   local o; o=$(fake_run --dry-run < /dev/null) || return 1; echo "$o"
   grep -q '^would: set KWin'\''s virtual keyboard to SebType' <<<"$o" &&
-    grep -q '^would: write XMODIFIERS=@im=sebtype' <<<"$o" &&
+    grep -q '^would: write XMODIFIERS=@im=sebtype and IBUS_USE_PORTAL=1 to .*/zz-sebtype-im.conf' <<<"$o" &&
     grep -q '^would: set QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 for WeChat' <<<"$o" &&
     grep -q 'QT_IM_MODULE=fcitx$' <<<"$(grep warning <<<"$o")" &&
     [[ ! -e $h/.config/kwinrc && ! -e $fake/kga.log && ! -e $h/.config/environment.d && -f $h/.local/share/flatpak/overrides/com.qq.QQ ]]
@@ -262,8 +298,10 @@ fresh_apply() {
   [[ $(PATH="$fake/bin:$PATH" XDG_CONFIG_HOME="$h/.config" kreadconfig6 --file kwinrc --group Wayland --key InputMethod) == \
     /usr/share/applications/dev.sebb.SebType.desktop ]] &&
     [[ -f $h/.local/share/sebtype/backup/kwin-im.txt ]] &&
-    grep -qx 'XMODIFIERS=@im=sebtype' "$h/.config/environment.d/90-sebtype-im.conf" &&
-    grep -qx 'systemctl --user set-environment XMODIFIERS=@im=sebtype' "$fake/systemctl.log" &&
+    grep -qx 'XMODIFIERS=@im=sebtype' "$h/.config/environment.d/zz-sebtype-im.conf" &&
+    grep -qx 'IBUS_USE_PORTAL=1' "$h/.config/environment.d/zz-sebtype-im.conf" &&
+    [[ ! -e $h/.config/environment.d/90-sebtype-im.conf ]] &&
+    grep -qx 'systemctl --user set-environment XMODIFIERS=@im=sebtype IBUS_USE_PORTAL=1' "$fake/systemctl.log" &&
     grep -q '^Exec=env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 /usr/bin/wechat' "$h/.local/share/applications/wechat.desktop" &&
     [[ ! -e $h/.local/share/flatpak/overrides/com.qq.QQ ]] &&
     ls "$h"/.local/share/sebtype/backup/*/com.qq.QQ "$h"/.local/share/sebtype/backup/*/wechat.desktop &&
@@ -304,7 +342,10 @@ upgrade_04x() {
   [[ $(PATH="$fake/bin:$PATH" XDG_CONFIG_HOME="$u/.config" kreadconfig6 --file kwinrc --group Wayland --key InputMethod) == \
     /usr/share/applications/dev.sebb.SebType.desktop ]] &&
     [[ $(cat "$u/.local/share/sebtype/backup/kwin-im.txt") == /usr/share/applications/org.fcitx.Fcitx5.desktop ]] &&
-    grep -qx 'XMODIFIERS=@im=sebtype' "$u/.config/environment.d/90-sebtype-im.conf" &&
+    grep -qx 'XMODIFIERS=@im=sebtype' "$u/.config/environment.d/zz-sebtype-im.conf" &&
+    grep -qx 'IBUS_USE_PORTAL=1' "$u/.config/environment.d/zz-sebtype-im.conf" &&
+    [[ ! -e $u/.config/environment.d/90-sebtype-im.conf ]] &&
+    ls "$u"/.local/share/sebtype/backup/*/90-sebtype-im.conf &&
     grep -qx 'Exec=env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 /usr/bin/wechat %U' "$u/.local/share/applications/wechat.desktop" &&
     ! grep -q 'QT_IM_MODULE=fcitx' "$u/.local/share/applications/wechat.desktop" &&
     grep -qx 'Exec=env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 QT_ACCESSIBILITY=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 /usr/bin/wechat %U' "$u/.config/autostart/wechat.desktop" &&
@@ -320,18 +361,22 @@ upgrade_04x() {
       grep -qx 'FontSize=16' "$u/.config/sebtype/sebtype.conf" &&
       grep -qx 'Vertical=1' "$u/.config/sebtype/sebtype.conf" || return 1
   fi
-  # Re-running after migration (with @im=sebtype in the session) is idempotent and emits no Fcitx relogin warning.
-  echo 'XMODIFIERS=@im=sebtype' > "$fake/session-env"
+  # Re-running after migration (with @im=sebtype and IBUS_USE_PORTAL=1 in the session) is idempotent and emits no relogin warning.
+  printf 'XMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\n' > "$fake/session-env"
   o=$(env -i PATH="$fake/bin:$PATH" HOME="$u" FAKE="$fake" XDG_CONFIG_HOME="$u/.config" XDG_CONFIG_DIRS="$fake/xdg" \
     XDG_DATA_HOME="$u/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh < /dev/null) || return 1
-  grep -q '^done: 0 change(s),' <<<"$o" && ! grep -q 'this session had XMODIFIERS=' <<<"$o" || return 1
-  # --undo-all reverts both launcher and autostart cleanly from their distinct backups without deleting autostart.
+  grep -q '^done: 0 change(s),' <<<"$o" && ! grep -q 'this session had XMODIFIERS=' <<<"$o" &&
+    ! grep -q 'IBUS_USE_PORTAL=1' <<<"$o" || return 1
+  # --undo-all reverts launcher, autostart, and migrated 90-sebtype-im.conf cleanly and removes zz-sebtype-im.conf.
   o=$(env -i PATH="$fake/bin:$PATH" HOME="$u" FAKE="$fake" XDG_CONFIG_HOME="$u/.config" XDG_CONFIG_DIRS="$fake/xdg" \
     XDG_DATA_HOME="$u/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh --undo-all < /dev/null) || return 1
   grep -qx 'Exec=env QT_IM_MODULE=fcitx /usr/bin/wechat %U' "$u/.local/share/applications/wechat.desktop" &&
     grep -qx 'Exec=env QT_IM_MODULE=fcitx QT_ACCESSIBILITY=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 /usr/bin/wechat %U' "$u/.config/autostart/wechat.desktop" &&
+    [[ ! -e $u/.config/environment.d/zz-sebtype-im.conf ]] &&
+    grep -qx 'XMODIFIERS=@im=fcitx' "$u/.config/environment.d/90-sebtype-im.conf" &&
+    ! grep -q '^IBUS_USE_PORTAL=' "$fake/session-env" 2>/dev/null &&
     [[ ! -d $u/.local/share/sebtype/backup ]] || return 1
-  echo 'XMODIFIERS=@im=sebtype' > "$fake/session-env"
+  printf 'XMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\n' > "$fake/session-env"
 }
 check upgrade-from-0.4.x upgrade_04x
 
@@ -375,20 +420,23 @@ check wechat-autostart-edge-cases wechat_autostart_edge_cases
 stale_env_and_fcitx_xmod_warnings() {
   local s=$fake/home-stale-env sr=$fake/sysroot-stale o
   mkdir -p "$s/.config/environment.d" "$s/.local/share" "$sr/etc/environment.d" "$sr/etc/profile.d"
-  printf 'XMODIFIERS=@im=sebtype\n' > "$s/.config/environment.d/90-sebtype-im.conf"
+  printf 'XMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\n' > "$s/.config/environment.d/zz-sebtype-im.conf"
+  printf 'XMODIFIERS=@im=fcitx\n' > "$s/.config/environment.d/90-sebtype-im.conf"
   printf '# XMODIFIERS=@im=fcitx\nLANG=en_US.UTF-8\nXMODIFIERS=@im=fcitx\nXMODIFIERS="@im=fcitx'\''\nXMODIFIERS="@im=fcitx custom"\n' > "$sr/etc/environment"
   printf '# commented out\n# XMODIFIERS=@im=fcitx5\nXMODIFIERS=@im=sebtype\n' > "$sr/etc/environment.d/50-ok.conf"
   printf 'export XMODIFIERS="@im=fcitx5"\nXMODIFIERS=@im=fcitx some-app\nXMODIFIERS=@im=fcitx; some-app\nXMODIFIERS=@im=fcitx; export XMODIFIERS\n' > "$sr/etc/profile.d/old-ime.sh"
-  echo 'XMODIFIERS=@im=sebtype' > "$fake/session-env"
-  # Even when 90-sebtype-im.conf and systemctl already have @im=sebtype, stale /etc/environment, /etc/profile.d,
-  # and a live process XMODIFIERS=@im=fcitx must all be warned about; comments, mismatched quotes, and
-  # command-prefix lines (XMODIFIERS=@im=fcitx some-app) must NOT warn.
+  printf 'XMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\n' > "$fake/session-env"
+  # Even when zz-sebtype-im.conf and systemctl already have @im=sebtype, stale /etc/environment, /etc/profile.d,
+  # and a live process XMODIFIERS=@im=fcitx must all be warned about; comments, mismatched quotes,
+  # command-prefix lines (XMODIFIERS=@im=fcitx some-app), and legacy 90-sebtype-im.conf must NOT warn.
   o=$(env -i PATH="$fake/bin:$PATH" HOME="$s" FAKE="$fake" XDG_CONFIG_HOME="$s/.config" XDG_CONFIG_DIRS="$fake/xdg" \
     XDG_DATA_HOME="$s/.local/share" SEBTYPE_SYS_ROOT="$sr" XMODIFIERS='@im=fcitx' timeout 60 ./setup-ime.sh --dry-run < /dev/null) || return 1
   echo "$o"
   grep -q "warning: stale Fcitx XMODIFIERS set, remove or update it to @im=sebtype: $sr/etc/environment:3:XMODIFIERS=@im=fcitx" <<<"$o" &&
     grep -q "warning: stale Fcitx XMODIFIERS set, remove or update it to @im=sebtype: $sr/etc/profile.d/old-ime.sh:1:export XMODIFIERS=\"@im=fcitx5\"" <<<"$o" &&
     grep -q "warning: stale Fcitx XMODIFIERS set, remove or update it to @im=sebtype: $sr/etc/profile.d/old-ime.sh:4:XMODIFIERS=@im=fcitx; export XMODIFIERS" <<<"$o" &&
+    ! grep -q '90-sebtype-im.conf.*stale Fcitx' <<<"$o" &&
+    ! grep -q 'stale Fcitx.*90-sebtype-im.conf' <<<"$o" &&
     ! grep -q '50-ok.conf' <<<"$o" &&
     ! grep -q 'etc/environment:1:' <<<"$o" &&
     ! grep -q 'etc/environment:4:' <<<"$o" &&
@@ -457,9 +505,87 @@ fcitx5_autostart_mask_and_stop() {
   o=$(env -i PATH="$fake/bin:$PATH" HOME="$f" FAKE="$fake" XDG_CONFIG_HOME="$f/.config" XDG_CONFIG_DIRS="$fake/xdg" \
     XDG_DATA_HOME="$f/.local/share" SEBTYPE_SYS_ROOT="$sr" timeout 60 ./setup-ime.sh --undo-all < /dev/null) || return 1
   grep -qx 'Name=My Mask' "$f/.config/autostart/org.fcitx.Fcitx5.desktop" &&
-    echo 'XMODIFIERS=@im=sebtype' > "$fake/session-env"
+    printf 'XMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\n' > "$fake/session-env"
 }
 check fcitx5-autostart-mask-and-stop fcitx5_autostart_mask_and_stop
+
+# Issue #817: 0.5.1 upgrade (90-sebtype-im.conf -> zz-sebtype-im.conf + IBUS_USE_PORTAL=1),
+# environment.d precedence over 99-environment.conf (/etc/environment), live Plasma session warning
+# when IBUS_USE_PORTAL=1 is missing, and clean --undo-all for pre-existing custom zz-sebtype-im.conf.
+ibus_portal_env_precedence_and_upgrade() {
+  local p=$fake/home-portal o gen=/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator
+  mkdir -p "$p/.config/environment.d" "$p/.local/share"
+  printf '[Wayland]\nInputMethod=/usr/share/applications/dev.sebb.SebType.desktop\n' > "$p/.config/kwinrc"
+  printf 'XMODIFIERS=@im=sebtype\n' > "$p/.config/environment.d/90-sebtype-im.conf"
+  printf 'XMODIFIERS=@im=sebtype\n' > "$fake/session-env"
+  # Simulate a running Plasma session from 0.5.1 that has XMODIFIERS=@im=sebtype but lacks IBUS_USE_PORTAL=1.
+  env -i XMODIFIERS=@im=sebtype python3 -c 'import time; time.sleep(600)' & plasma_proc=$!
+  echo "$plasma_proc" > "$fake/plasma-pid"
+  sleep 0.1
+
+  # 1. Dry-run reports migrating to zz-sebtype-im.conf and removing 90-sebtype-im.conf without modifying files.
+  o=$(env -i PATH="$fake/bin:$PATH" HOME="$p" FAKE="$fake" XDG_CONFIG_HOME="$p/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$p/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh --dry-run < /dev/null) || return 1
+  echo "$o"
+  grep -q '^would: write XMODIFIERS=@im=sebtype and IBUS_USE_PORTAL=1 to .*/zz-sebtype-im.conf' <<<"$o" &&
+    grep -q '^would: remove legacy .*/90-sebtype-im.conf' <<<"$o" &&
+    [[ -f $p/.config/environment.d/90-sebtype-im.conf && ! -e $p/.config/environment.d/zz-sebtype-im.conf ]] || return 1
+
+  # 2. Apply migrates 90-sebtype-im.conf -> zz-sebtype-im.conf, sets both env vars in systemctl, and warns
+  #    because the live Plasma session still lacks IBUS_USE_PORTAL=1.
+  o=$(env -i PATH="$fake/bin:$PATH" HOME="$p" FAKE="$fake" XDG_CONFIG_HOME="$p/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$p/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh < /dev/null) || return 1
+  echo "$o"
+  grep -qx 'XMODIFIERS=@im=sebtype' "$p/.config/environment.d/zz-sebtype-im.conf" &&
+    grep -qx 'IBUS_USE_PORTAL=1' "$p/.config/environment.d/zz-sebtype-im.conf" &&
+    [[ ! -e $p/.config/environment.d/90-sebtype-im.conf ]] &&
+    ls "$p"/.local/share/sebtype/backup/*/90-sebtype-im.conf &&
+    grep -qx 'XMODIFIERS=@im=sebtype' "$fake/session-env" &&
+    grep -qx 'IBUS_USE_PORTAL=1' "$fake/session-env" &&
+    grep -q 'warning: IBUS_USE_PORTAL=1 isn'\''t in this session yet; log out and in again .*QQ' <<<"$o" || return 1
+
+  # 3. Verify environment.d(5) precedence: zz-sebtype-im.conf overrides 99-environment.conf (Fedora's symlink to /etc/environment).
+  printf 'XMODIFIERS=@im=fcitx\n' > "$p/.config/environment.d/99-environment.conf"
+  if [[ -x $gen ]]; then
+    local gen_out
+    gen_out=$(XDG_CONFIG_HOME="$p/.config" "$gen") || return 1
+    grep -qx 'XMODIFIERS=@im=sebtype' <<<"$gen_out" &&
+      grep -qx 'IBUS_USE_PORTAL=1' <<<"$gen_out" || return 1
+  else
+    [[ $(LC_ALL=C printf '%s\n' 99-environment.conf zz-sebtype-im.conf | sort | tail -n 1) == zz-sebtype-im.conf ]] || return 1
+  fi
+  rm -f "$p/.config/environment.d/99-environment.conf"
+
+  # 4. Once Plasma has both XMODIFIERS=@im=sebtype and IBUS_USE_PORTAL=1, re-running is idempotent with no session warning.
+  kill "$plasma_proc" 2>/dev/null || true; wait "$plasma_proc" 2>/dev/null || true; plasma_proc=
+  env -i XMODIFIERS=@im=sebtype IBUS_USE_PORTAL=1 python3 -c 'import time; time.sleep(600)' & plasma_proc=$!
+  echo "$plasma_proc" > "$fake/plasma-pid"
+  sleep 0.1
+  o=$(env -i PATH="$fake/bin:$PATH" HOME="$p" FAKE="$fake" XDG_CONFIG_HOME="$p/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$p/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh < /dev/null) || return 1
+  grep -q '^done: 0 change(s),' <<<"$o" && ! grep -q 'IBUS_USE_PORTAL=1' <<<"$o" || return 1
+  kill "$plasma_proc" 2>/dev/null || true; wait "$plasma_proc" 2>/dev/null || true; plasma_proc=
+  rm -f "$fake/plasma-pid"
+
+  # 5. Pre-existing custom zz-sebtype-im.conf is backed up and restored on --undo-all, preserving user's IBUS_USE_PORTAL=1.
+  local c=$fake/home-custom-zz
+  mkdir -p "$c/.config/environment.d" "$c/.local/share"
+  printf 'CUSTOM_VAR=1\nIBUS_USE_PORTAL=1\n' > "$c/.config/environment.d/zz-sebtype-im.conf"
+  printf 'XMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\n' > "$fake/session-env"
+  env -i PATH="$fake/bin:$PATH" HOME="$c" FAKE="$fake" XDG_CONFIG_HOME="$c/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$c/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh < /dev/null >/dev/null || return 1
+  grep -qx 'XMODIFIERS=@im=sebtype' "$c/.config/environment.d/zz-sebtype-im.conf" &&
+    grep -qx 'IBUS_USE_PORTAL=1' "$c/.config/environment.d/zz-sebtype-im.conf" &&
+    ! grep -qx '# Managed by SebType' "$c/.config/environment.d/zz-sebtype-im.conf" || return 1
+  env -i PATH="$fake/bin:$PATH" HOME="$c" FAKE="$fake" XDG_CONFIG_HOME="$c/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$c/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh --undo-all < /dev/null >/dev/null || return 1
+  grep -qx 'CUSTOM_VAR=1' "$c/.config/environment.d/zz-sebtype-im.conf" &&
+    grep -qx 'IBUS_USE_PORTAL=1' "$c/.config/environment.d/zz-sebtype-im.conf" &&
+    ! grep -q '^XMODIFIERS=' "$fake/session-env" 2>/dev/null &&
+    grep -qx 'IBUS_USE_PORTAL=1' "$fake/session-env" &&
+    printf 'XMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\n' > "$fake/session-env"
+}
+check ibus-portal-env-precedence-and-upgrade ibus_portal_env_precedence_and_upgrade
 
 # WeChat launcher: missing IBUS_USE_PORTAL=1, missing QT_IM_MODULE=ibus, quoted or conflicting values (IBUS_USE_PORTAL=0) must all be fixed idempotently.
 wechat_partial_env() {
@@ -583,9 +709,12 @@ check undo-configurator undo_configurator
 
 undo_all() {
   local o
+  : > "$fake/systemctl.log"
   o=$(fake_run --undo-all < /dev/null) || return 1; echo "$o"
   [[ -z $(PATH="$fake/bin:$PATH" XDG_CONFIG_HOME="$h/.config" kreadconfig6 --file kwinrc --group Wayland --key InputMethod) ]] &&
-    [[ ! -e $h/.config/environment.d/90-sebtype-im.conf ]] &&
+    [[ ! -e $h/.config/environment.d/zz-sebtype-im.conf && ! -e $h/.config/environment.d/90-sebtype-im.conf ]] &&
+    grep -qx 'systemctl --user unset-environment XMODIFIERS IBUS_USE_PORTAL' "$fake/systemctl.log" &&
+    [[ ! -e $fake/session-env ]] &&
     [[ ! -e $h/.local/share/sebtype/configurator ]] &&
     grep -q '^Exec=/usr/bin/wechat %U' "$h/.local/share/applications/wechat.desktop" &&
     ! grep -q 'QT_IM_MODULE=ibus' "$h/.local/share/applications/wechat.desktop" &&
