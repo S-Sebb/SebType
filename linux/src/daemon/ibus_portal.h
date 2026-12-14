@@ -82,6 +82,7 @@ struct PreeditData {
 // Pure protocol translation helpers (unit-tested without D-Bus).
 Key keyFromIbus(uint32_t keyval, uint32_t state);
 ContentPolicy contentPolicyFromIbus(uint32_t purpose, uint32_t hints);
+std::string_view normalizeClientName(std::string_view name);
 bool isGenericClientName(std::string_view name);
 size_t utf8CodePointCount(std::string_view text);
 size_t utf8ByteOffsetForCodePoints(std::string_view text, size_t codePoints);

@@ -1330,14 +1330,15 @@ fn stale_fcitx_xmodifiers_line(line: &str) -> bool {
 }
 
 /// Scans `files` for global `*_IM_MODULE` lines and stale `XMODIFIERS=@im=fcitx` lines, excluding
-/// `skip_xmod` (SebType's own `90-sebtype-im.conf`) from the stale `XMODIFIERS` check to match `setup-ime.sh`.
-fn im_modules(files: &[PathBuf], skip_xmod: Option<&Path>) -> Vec<crate::setup::Need> {
+/// `skip_xmod` (SebType's own `zz-sebtype-im.conf` and legacy `90-sebtype-im.conf`) from the stale
+/// `XMODIFIERS` check to match `setup-ime.sh`.
+fn im_modules(files: &[PathBuf], skip_xmod: &[&Path]) -> Vec<crate::setup::Need> {
     let mut out = Vec::new();
     for file in files {
         let Ok(text) = fs::read_to_string(file) else {
             continue;
         };
-        let check_xmod = skip_xmod.is_none_or(|p| p != file.as_path());
+        let check_xmod = !skip_xmod.contains(&file.as_path());
         for (i, l) in text
             .lines()
             .enumerate()
@@ -1353,8 +1354,9 @@ fn im_modules(files: &[PathBuf], skip_xmod: Option<&Path>) -> Vec<crate::setup::
     out
 }
 
-/// The apps Plasma starts get plasmashell's environment, which only a login sets: XMODIFIERS for XWayland
-/// apps, and no global IM module. Without Plasma, this process's own.
+/// The apps Plasma starts get plasmashell's environment, which only a login sets: `XMODIFIERS` and
+/// `IBUS_USE_PORTAL=1` for XWayland apps (including GTK3/Electron apps such as QQ), and no global IM
+/// module. Without Plasma, this process's own.
 fn session_env() -> String {
     procs("plasmashell")
         .first()
@@ -1364,7 +1366,30 @@ fn session_env() -> String {
 }
 
 fn session_ready(environ: &str) -> bool {
-    environ.lines().any(|l| l == "XMODIFIERS=@im=sebtype") && !environ.lines().any(im_module_line)
+    environ.lines().any(|l| l == "XMODIFIERS=@im=sebtype")
+        && environ.lines().any(|l| l == "IBUS_USE_PORTAL=1")
+        && !environ.lines().any(im_module_line)
+}
+
+/// True when `zz-sebtype-im.conf` exists with both `XMODIFIERS=@im=sebtype` and `IBUS_USE_PORTAL=1`.
+/// Without it (e.g. after a manual `dnf upgrade` that skipped `sebtype-setup`), logging out and back in
+/// alone cannot populate the session environment, so `ready_checks` fails `Need::InputMethod` (whose
+/// button runs `sebtype-setup`) instead of looping on `Need::LogIn` (#817).
+fn im_env_conf_ready(path: &Path) -> bool {
+    fs::read_to_string(path).is_ok_and(|text| {
+        text.lines().any(|l| l.trim() == "XMODIFIERS=@im=sebtype")
+            && text.lines().any(|l| l.trim() == "IBUS_USE_PORTAL=1")
+    })
+}
+
+fn input_method_and_login_checks(
+    daemon_ready: bool,
+    im_conf_ready: bool,
+    environ: &str,
+) -> (bool, bool) {
+    let input_method_ok = daemon_ready && im_conf_ready;
+    let need_login = im_conf_ready && !session_ready(environ);
+    (input_method_ok, need_login)
 }
 
 /// This account's processes named `name`.
@@ -1432,10 +1457,14 @@ fn fcitx5_autostart_conflict(
 /// `XMODIFIERS`, and a session started with what setup-ime.sh set (#445, #789, #810).
 pub(crate) fn ready_checks() -> Vec<(crate::setup::Need, bool)> {
     use crate::setup::Need;
-    let mut checks = vec![(
-        Need::InputMethod,
-        sebtype_active() && kwin_input_method_ok() && sebtype_outside_kwin().is_empty(),
-    )];
+    let sebtype_im_conf = config().join("environment.d/zz-sebtype-im.conf");
+    let legacy_im_conf = config().join("environment.d/90-sebtype-im.conf");
+    let daemon_ready =
+        sebtype_active() && kwin_input_method_ok() && sebtype_outside_kwin().is_empty();
+    let im_conf_ready = im_env_conf_ready(&sebtype_im_conf);
+    let (input_method_ok, need_login) =
+        input_method_and_login_checks(daemon_ready, im_conf_ready, &session_env());
+    let mut checks = vec![(Need::InputMethod, input_method_ok)];
     if fcitx5_autostart_conflict(
         Path::new("/etc/profile.d/fcitx5.sh"),
         Path::new("/etc/xdg/autostart/org.fcitx.Fcitx5.desktop"),
@@ -1444,14 +1473,13 @@ pub(crate) fn ready_checks() -> Vec<(crate::setup::Need, bool)> {
     ) {
         checks.push((Need::ConflictAutostart, false));
     }
-    let sebtype_im_conf = config().join("environment.d/90-sebtype-im.conf");
     checks.extend(
-        im_modules(&env_files(), Some(&sebtype_im_conf))
+        im_modules(&env_files(), &[&sebtype_im_conf, &legacy_im_conf])
             .into_iter()
             .map(|n| (n, false)),
     );
-    // Only when it's needed: most sessions have what setup set from the start.
-    if !session_ready(&session_env()) {
+    // Only when setup's environment.d drop-in is in place and the live session hasn't picked it up yet.
+    if need_login {
         checks.push((Need::LogIn, false));
     }
     checks
@@ -1675,22 +1703,26 @@ mod tests {
         assert_eq!(conf::chinese(&updated).page_size, 8);
     }
 
-    /// #445: the ready check finds a global IM module as setup-ime.sh does, and its button turns off only
-    /// that line; a session counts as started for SebType with XMODIFIERS and no IM module.
+    /// #445, #817: the ready check finds a global IM module as setup-ime.sh does, and its button turns off
+    /// only that line; a session counts as started for SebType with XMODIFIERS=@im=sebtype, IBUS_USE_PORTAL=1,
+    /// and no global IM module.
     #[test]
     fn global_im_module_found_and_turned_off() {
         let d = std::env::temp_dir().join(format!("sebtype-im-module-{}", std::process::id()));
         fs::create_dir_all(&d).unwrap();
         let f = d.join(".profile");
-        let own_conf = d.join("90-sebtype-im.conf");
+        let own_conf = d.join("zz-sebtype-im.conf");
+        let legacy_conf = d.join("90-sebtype-im.conf");
         fs::write(
             &f,
             "# QT_IM_MODULE=fcitx\n# XMODIFIERS=@im=fcitx\nexport PATH=$PATH:~/bin\n  export QT_IM_MODULE=fcitx\nGTK_IM_MODULE=ibus\nMY_GTK_IM_MODULE_X=1\nXMODIFIERS=@im=sebtype\nXMODIFIERS=@im=fcitx\n  export XMODIFIERS=\"@im=fcitx5\" # old\nXMODIFIERS=@im=fcitx some-app\nXMODIFIERS=@im=fcitx; some-app\nXMODIFIERS=@im=fcitx; export XMODIFIERS\n",
         )
         .unwrap();
         fs::write(&own_conf, "XMODIFIERS=@im=fcitx\n").unwrap();
-        let files = [f.clone(), own_conf.clone()];
-        let found = im_modules(&files, Some(&own_conf));
+        fs::write(&legacy_conf, "XMODIFIERS=@im=fcitx\n").unwrap();
+        let files = [f.clone(), own_conf.clone(), legacy_conf.clone()];
+        let skip = [own_conf.as_path(), legacy_conf.as_path()];
+        let found = im_modules(&files, &skip);
         let crate::setup::Need::ImModule { line, text, .. } = &found[0] else {
             panic!()
         };
@@ -1711,7 +1743,7 @@ mod tests {
             crate::setup::Need::ImModule { line: 12, text, .. } if text == "XMODIFIERS=@im=fcitx; export XMODIFIERS"
         ));
         turn_off_line(&f, *line, text).unwrap();
-        assert_eq!(im_modules(&files, Some(&own_conf)).len(), 4);
+        assert_eq!(im_modules(&files, &skip).len(), 4);
         assert!(fs::read_to_string(&f).unwrap().contains(
             "\n# Turned off by SebType Setup (#445):   export QT_IM_MODULE=fcitx\nGTK_IM_MODULE=ibus\n"
         ));
@@ -1725,12 +1757,49 @@ mod tests {
         assert!(!stale_fcitx_xmodifiers_line("export XMODIFIERS=@im=fcitx; export OTHER=1"));
         let _ = fs::remove_dir_all(&d);
 
-        assert!(session_ready("HOME=/home/a\nXMODIFIERS=@im=sebtype\n"));
-        assert!(!session_ready("HOME=/home/a\nXMODIFIERS=@im=fcitx\n"));
+        assert!(session_ready(
+            "HOME=/home/a\nXMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\n"
+        ));
+        assert!(!session_ready("HOME=/home/a\nXMODIFIERS=@im=sebtype\n"));
+        assert!(!session_ready(
+            "HOME=/home/a\nXMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=0\n"
+        ));
+        assert!(!session_ready("HOME=/home/a\nIBUS_USE_PORTAL=1\n"));
+        assert!(!session_ready(
+            "HOME=/home/a\nXMODIFIERS=@im=fcitx\nIBUS_USE_PORTAL=1\n"
+        ));
         assert!(!session_ready("HOME=/home/a\n"));
         assert!(!session_ready(
-            "XMODIFIERS=@im=sebtype\nGTK_IM_MODULE=ibus\n"
+            "XMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\nGTK_IM_MODULE=ibus\n"
         ));
+
+        // #817: manual RPM upgraders without zz-sebtype-im.conf must get Need::InputMethod (runs
+        // sebtype-setup) instead of an unfixable Need::LogIn loop.
+        let ed = std::env::temp_dir().join(format!("sebtype-im-env-conf-{}", std::process::id()));
+        fs::create_dir_all(&ed).unwrap();
+        let zz = ed.join("zz-sebtype-im.conf");
+        assert!(!im_env_conf_ready(&zz));
+        assert_eq!(
+            input_method_and_login_checks(true, im_env_conf_ready(&zz), "XMODIFIERS=@im=sebtype\n"),
+            (false, false)
+        );
+        fs::write(&zz, "XMODIFIERS=@im=sebtype\n").unwrap();
+        assert!(!im_env_conf_ready(&zz));
+        fs::write(&zz, "# Managed by SebType\nXMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\n").unwrap();
+        assert!(im_env_conf_ready(&zz));
+        assert_eq!(
+            input_method_and_login_checks(true, im_env_conf_ready(&zz), "XMODIFIERS=@im=sebtype\n"),
+            (true, true)
+        );
+        assert_eq!(
+            input_method_and_login_checks(
+                true,
+                im_env_conf_ready(&zz),
+                "XMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\n"
+            ),
+            (true, false)
+        );
+        let _ = fs::remove_dir_all(&ed);
 
         let cd = std::env::temp_dir().join(format!("sebtype-fcitx-conflict-{}", std::process::id()));
         fs::create_dir_all(&cd).unwrap();

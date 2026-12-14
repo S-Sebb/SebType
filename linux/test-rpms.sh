@@ -6,7 +6,7 @@
 # - ABI-stable core OS sonames only (stable_sonames)
 # - Headless /usr/bin/sebtype-im D-Bus smoke test (Control1 + IBus portal + mock StatusNotifierWatcher)
 # - Fresh install and 0.4.x upgrade migration (classicui.conf -> sebtype.conf [Candidates], 90-sebtype-im.conf
-#   -> @im=sebtype, wechat.desktop -> QT_IM_MODULE=ibus IBUS_USE_PORTAL=1, old Fcitx5 shims cleaned)
+#   -> zz-sebtype-im.conf with @im=sebtype + IBUS_USE_PORTAL=1, wechat.desktop -> QT_IM_MODULE=ibus IBUS_USE_PORTAL=1, old Fcitx5 shims cleaned)
 # - Legacy Rime & Mozc learned words, My words, settings, hot-swap, ReloadConfig, Forget, and fallback migration
 # - Clean removal and next Fedora release upgrade (dnf --releasever distro-sync)
 #
@@ -399,7 +399,9 @@ user_setup() {
     grep -qx 'Picnic=1' "$conf" &&
     grep -qx 'FontSize=16' "$conf" &&
     grep -qx 'Vertical=1' "$conf" &&
-    grep -qx 'XMODIFIERS=@im=sebtype' "$home/.config/environment.d/90-sebtype-im.conf" &&
+    grep -qx 'XMODIFIERS=@im=sebtype' "$home/.config/environment.d/zz-sebtype-im.conf" &&
+    grep -qx 'IBUS_USE_PORTAL=1' "$home/.config/environment.d/zz-sebtype-im.conf" &&
+    [[ ! -e "$home/.config/environment.d/90-sebtype-im.conf" ]] &&
     grep -q 'QT_IM_MODULE=ibus IBUS_USE_PORTAL=1' "$home/.local/share/applications/wechat.desktop" &&
     ! grep -q 'QT_IM_MODULE=fcitx' "$home/.local/share/applications/wechat.desktop" &&
     grep -qx 'Exec=env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 QT_ACCESSIBILITY=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 /usr/bin/wechat %U' "$home/.config/autostart/wechat.desktop" &&
@@ -420,10 +422,13 @@ user_setup() {
   printf '[Desktop Entry]\nName=WeChat\nExec=env QT_IM_MODULE=fcitx QT_ACCESSIBILITY=1 /usr/bin/wechat %%U\n' > "$undo_home/.config/autostart/wechat.desktop"
   chown -R 1000:1000 "$undo_home"
   chroot --userspec=1000:1000 / env HOME="$undo_home" USER=tester SEBTYPE_SYS_ROOT="$undo_sr" /usr/bin/sebtype-setup </dev/null >/dev/null &&
+    grep -qx 'XMODIFIERS=@im=sebtype' "$undo_home/.config/environment.d/zz-sebtype-im.conf" &&
+    grep -qx 'IBUS_USE_PORTAL=1' "$undo_home/.config/environment.d/zz-sebtype-im.conf" &&
     grep -qx 'Exec=env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 /usr/bin/wechat %U' "$undo_home/.local/share/applications/wechat.desktop" &&
     grep -qx 'Exec=env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 QT_ACCESSIBILITY=1 /usr/bin/wechat %U' "$undo_home/.config/autostart/wechat.desktop" &&
     grep -qx 'Hidden=true' "$undo_home/.config/autostart/org.fcitx.Fcitx5.desktop" &&
     chroot --userspec=1000:1000 / env HOME="$undo_home" USER=tester SEBTYPE_SYS_ROOT="$undo_sr" /usr/bin/sebtype-setup --undo-all </dev/null >/dev/null &&
+    [[ ! -e "$undo_home/.config/environment.d/zz-sebtype-im.conf" && ! -e "$undo_home/.config/environment.d/90-sebtype-im.conf" ]] &&
     grep -qx 'Exec=env QT_IM_MODULE=fcitx /usr/bin/wechat %U' "$undo_home/.local/share/applications/wechat.desktop" &&
     grep -qx 'Exec=env QT_IM_MODULE=fcitx QT_ACCESSIBILITY=1 /usr/bin/wechat %U' "$undo_home/.config/autostart/wechat.desktop" &&
     [[ ! -e "$undo_home/.config/autostart/org.fcitx.Fcitx5.desktop" ]]
