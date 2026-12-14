@@ -402,6 +402,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
 
   void setContext(const std::string &before, const std::string & /*after*/, bool selection) override {
     before_ = (field_ == Field::Password || selection) ? std::string{} : before;
+    syncPrevContextFromBefore();
   }
 
   void moveCursor(int chars) override {
@@ -465,9 +466,12 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     const std::string read = romaji_.reading(true);
     if (read.empty() || k <= 0) return {};
     const bool kata = isKatakanaMode();
+    const ja::PrevContext prev = prevCtx();
     const bool useCache = (read == lastNBestReading_ && noHistory_ == lastNBestNoHistory_ &&
-                           kata == lastNBestKatakana_ && !lastNBest_.empty() && k <= lastNBestK_);
-    auto nbest = useCache ? lastNBest_ : lattice_.convertNBest(read, &store_, !noHistory_, k, kata);
+                           kata == lastNBestKatakana_ && prev.rid == lastNBestPrevRid_ &&
+                           prev.entryId == lastNBestPrevEntryId_ && prev.surface == lastNBestPrevSurface_ &&
+                           !lastNBest_.empty() && k <= lastNBestK_);
+    auto nbest = useCache ? lastNBest_ : lattice_.convertNBest(read, &store_, !noHistory_, k, kata, prev);
     std::vector<RankedConversion> out;
     out.reserve(std::min<size_t>(nbest.size(), static_cast<size_t>(k)));
     for (size_t i = 0; i < nbest.size() && static_cast<int>(i) < k; ++i) {
@@ -581,6 +585,9 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     lastNBestReading_.clear();
     lastNBestNoHistory_ = false;
     lastNBestKatakana_ = false;
+    lastNBestPrevRid_ = 0;
+    lastNBestPrevEntryId_ = UINT32_MAX;
+    lastNBestPrevSurface_.clear();
     lastNBest_.clear();
     lastNBestK_ = 0;
     f9Cycle_ = 0;
@@ -661,13 +668,18 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       store_.learn(reading, text, true, &lr);
       snap.learnedRecords.push_back(std::move(lr));
     }
-    if (!noHistory_ && !lastCommittedSurface_.empty() && learning_) {
+    if (!noHistory_ && !lastCommittedSurface_.empty() && learning_ &&
+        !endsWithSentencePunct(lastCommittedSurface_) && !endsWithSentencePunct(text)) {
       JaStore::TransitionUndoRecord tr;
       store_.learnTransition(lastCommittedSurface_, text, true, &tr);
       snap.transitionRecords.push_back(std::move(tr));
     }
     if (!text.empty()) undoSnapshot_ = std::move(snap);
-    lastCommittedSurface_ = text;
+    if (endsWithSentencePunct(text)) {
+      lastCommittedSurface_.clear();
+    } else {
+      lastCommittedSurface_ = text;
+    }
     lastCommittedRid_ = 0;
     lastCommittedEntryId_ = UINT32_MAX;
   }
@@ -803,16 +815,143 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     windowVisible_ = false;
   }
 
+  static bool isSentenceEndCp(char32_t cp) {
+    return cp == 0x3002 || cp == 0xFF01 || cp == 0xFF1F || cp == '!' || cp == '?' || cp == '.' || cp == ',' ||
+           cp == '\n' || cp == '\r';
+  }
+
+  static bool endsWithSentencePunct(std::string_view s) {
+    if (s.empty()) return true;
+    char32_t last = 0;
+    for (size_t pos = 0; pos < s.size();) last = ja::nextCodepoint(s, pos);
+    return isSentenceEndCp(last);
+  }
+
+  ja::PrevContext prevCtx() const {
+    if (field_ == Field::Password) return {};
+    if (lastCommittedSurface_.empty() && lastCommittedRid_ == 0 && lastCommittedEntryId_ == UINT32_MAX) return {};
+    if (!lastCommittedSurface_.empty() && endsWithSentencePunct(lastCommittedSurface_)) return {};
+    return {lastCommittedRid_, lastCommittedEntryId_, lastCommittedSurface_};
+  }
+
+  void clearLastNBest() {
+    lastNBestReading_.clear();
+    lastNBestPrevRid_ = 0;
+    lastNBestPrevEntryId_ = UINT32_MAX;
+    lastNBestPrevSurface_.clear();
+    lastNBest_.clear();
+    lastNBestK_ = 0;
+  }
+
+  void syncPrevContextFromBefore() {
+    if (before_.empty() || endsWithSentencePunct(before_)) {
+      lastCommittedSurface_.clear();
+      lastCommittedRid_ = 0;
+      lastCommittedEntryId_ = UINT32_MAX;
+      clearLastNBest();
+      return;
+    }
+    if (!lastCommittedSurface_.empty() && before_.ends_with(lastCommittedSurface_)) {
+      return;
+    }
+    lastCommittedSurface_.clear();
+    lastCommittedRid_ = 0;
+    lastCommittedEntryId_ = UINT32_MAX;
+    clearLastNBest();
+
+    // Extract up to 4 trailing non-punctuation/non-whitespace codepoints from before_ for O(1) lookup.
+    size_t tailStart = before_.size() > 32 ? (before_.size() - 32) : 0;
+    while (tailStart < before_.size() && (static_cast<unsigned char>(before_[tailStart]) & 0xC0u) == 0x80u) {
+      ++tailStart;
+    }
+    const std::string_view tail = std::string_view(before_).substr(tailStart);
+    std::vector<size_t> charOffs;
+    std::vector<char32_t> cps;
+    for (size_t pos = 0; pos < tail.size();) {
+      charOffs.push_back(pos);
+      cps.push_back(ja::nextCodepoint(tail, pos));
+    }
+    charOffs.push_back(tail.size());
+    if (cps.empty()) return;
+
+    auto isSep = [](char32_t cp) {
+      return isSentenceEndCp(cp) || cp == ' ' || cp == '\t' || cp == 0x3000 || cp == 0x3001;
+    };
+
+    // 1. Check JaStore transitions for longest trailing 1..4 char suffix (works for both Kanji and Kana).
+    size_t tokenCount = 0;
+    while (tokenCount < 4 && tokenCount < cps.size() && !isSep(cps[cps.size() - 1 - tokenCount])) ++tokenCount;
+    for (size_t len = tokenCount; len >= 1; --len) {
+      const size_t startIdx = cps.size() - len;
+      const std::string_view cand = tail.substr(charOffs[startIdx]);
+      if (!store_.lookupNext(cand, 1).empty()) {
+        lastCommittedSurface_.assign(cand);
+        break;
+      }
+    }
+
+    // 2. Resolve trailing 1..4 kana word/particle via ja.dict TRIE for POS rid + BIGR entryId.
+    if (!dict_.valid()) return;
+    size_t kanaCount = 0;
+    while (kanaCount < 4 && kanaCount < cps.size()) {
+      const char32_t cp = cps[cps.size() - 1 - kanaCount];
+      if (!ja::isHiragana(cp) && !ja::isKatakana(cp) && cp != 0x30FC) break;
+      ++kanaCount;
+    }
+    for (size_t len = kanaCount; len >= 1; --len) {
+      const size_t startIdx = cps.size() - len;
+      const std::string_view suf = tail.substr(charOffs[startIdx]);
+      const std::string hira = ja::katakanaToHiragana(suf);
+      std::vector<uint8_t> ids;
+      if (!ja::encodeReading(hira, ids) || ids.empty()) continue;
+      uint32_t cur = 0;
+      bool ok = true;
+      for (uint8_t kid : ids) {
+        if (cur & ja::kTrieLeafBit) {
+          ok = false;
+          break;
+        }
+        uint32_t nxt = 0;
+        if (!dict_.trieStep(cur, kid, nxt)) {
+          ok = false;
+          break;
+        }
+        cur = nxt;
+      }
+      if (!ok) continue;
+      uint32_t scratch = 0;
+      const auto posts = dict_.postingsFor(cur, scratch);
+      uint32_t bestEid = UINT32_MAX;
+      int32_t bestCost = 1000000000;
+      for (uint32_t eid : posts) {
+        if (dict_.entrySurface(eid, hira) != suf) continue;
+        const ja::JaEntry &e = dict_.entry(eid);
+        if (e.cost < bestCost) {
+          bestCost = e.cost;
+          bestEid = eid;
+        }
+      }
+      if (bestEid != UINT32_MAX) {
+        const ja::JaEntry &e = dict_.entry(bestEid);
+        lastCommittedRid_ = e.rid;
+        lastCommittedEntryId_ = bestEid;
+        if (lastCommittedSurface_.empty()) lastCommittedSurface_.assign(suf);
+        break;
+      }
+    }
+  }
+
   void ensureSegmentCandidates(size_t segIdx) {
     if (segIdx >= segments_.size()) return;
     auto &seg = segments_[segIdx];
     if (seg.candidatesBuilt) return;
-    const uint16_t prevRid = segIdx > 0 ? segments_[segIdx - 1].rid : 0;
+    const ja::PrevContext prev = segIdx == 0 ? prevCtx() : ja::PrevContext{};
+    const uint16_t prevRid = segIdx > 0 ? segments_[segIdx - 1].rid : prev.rid;
     const uint16_t nextLid = segIdx + 1 < segments_.size() ? segments_[segIdx + 1].lid : 0;
     const std::string segRaw = romaji_.rawSlice(seg.startChar, seg.endChar);
     seg.raw = segRaw;
-    seg.candidates =
-        lattice_.segmentCandidates(seg.reading, segRaw, prevRid, nextLid, &store_, !noHistory_, 40, alternate());
+    seg.candidates = lattice_.segmentCandidates(seg.reading, segRaw, prevRid, nextLid, &store_, !noHistory_, 40,
+                                                alternate(), prev.entryId, prev.surface);
     // Ensure seg.surface is at index 0 (or find its existing index)
     int found = -1;
     for (int i = 0; i < static_cast<int>(seg.candidates.size()); ++i) {
@@ -885,12 +1024,16 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     if (read.empty()) return;
     noHistory_ = withoutHistory;
     const bool kata = alternate();
-    constexpr int kCachedNBest = 5;
-    auto nbest = lattice_.convertNBest(read, &store_, !withoutHistory, kCachedNBest, kata);
+    const ja::PrevContext prev = prevCtx();
+    constexpr int kCachedNBest = 6;
+    auto nbest = lattice_.convertNBest(read, &store_, !withoutHistory, kCachedNBest, kata, prev);
     if (nbest.empty() || nbest[0].segments.empty()) return;
     lastNBestReading_ = read;
     lastNBestNoHistory_ = withoutHistory;
     lastNBestKatakana_ = kata;
+    lastNBestPrevRid_ = prev.rid;
+    lastNBestPrevEntryId_ = prev.entryId;
+    lastNBestPrevSurface_.assign(prev.surface);
     lastNBestK_ = kCachedNBest;
     lastNBest_ = std::move(nbest);
     segments_ = lastNBest_[0].segments;
@@ -912,7 +1055,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     predCursor_ = -1;
     const std::string read = romaji_.reading(true);
     if (read.empty()) return;
-    suggestions_ = lattice_.predict(read, romaji_.rawAscii(), &store_, true, 18, alternate());
+    suggestions_ = lattice_.predict(read, romaji_.rawAscii(), &store_, true, 18, alternate(), prevCtx());
   }
 
   void refreshTouchList() {
@@ -923,7 +1066,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
                        : std::vector<JaCandidate>{};
       return;
     }
-    touchList_ = lattice_.predict(read, romaji_.rawAscii(), &store_, true, 30, alternate());
+    touchList_ = lattice_.predict(read, romaji_.rawAscii(), &store_, true, 30, alternate(), prevCtx());
   }
 
   void refreshAfterModeChange() {
@@ -1651,6 +1794,9 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
   std::string lastNBestReading_;
   bool lastNBestNoHistory_ = false;
   bool lastNBestKatakana_ = false;
+  uint16_t lastNBestPrevRid_ = 0;
+  uint32_t lastNBestPrevEntryId_ = UINT32_MAX;
+  std::string lastNBestPrevSurface_;
   int lastNBestK_ = 0;
   std::vector<ConversionResult> lastNBest_;
   int f9Cycle_ = 0;

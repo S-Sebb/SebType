@@ -1030,10 +1030,34 @@ class English : public Engine {
     const en::FreqCallback histFreq = [&](std::string_view w, uint8_t f) {
       return history_.contextFreq(context, w, f, now);
     };
+    const bool hasHistCtx = history_.hasContext(context);
+    std::unordered_map<std::string, float> sessionBoosts;
+    if (field_ == Field::Text && learning_ && recent_ && !recentScope_.empty()) {
+      sessionBoosts = recent_->sessionWeights(recentScope_, Lang::English);
+    }
+    en::ContextBoostCallback dictCtxBoost;
+    if (hasHistCtx || !sessionBoosts.empty()) {
+      dictCtxBoost = [&](std::string_view w) -> float {
+        float boost = 0.0f;
+        if (hasHistCtx) {
+          const uint8_t cf = history_.contextFreq(context, w, 0, now);
+          if (cf > 0) boost = std::max(boost, std::min(1.0f, static_cast<float>(cf) / 250.0f));
+        }
+        if (!sessionBoosts.empty()) {
+          std::string lw;
+          lw.reserve(w.size());
+          for (unsigned char c : w) lw.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c));
+          if (const auto it = sessionBoosts.find(lw); it != sessionBoosts.end()) {
+            boost = std::max(boost, 0.85f * it->second);
+          }
+        }
+        return boost;
+      };
+    }
     std::vector<std::string> userWords;  // the user's words for the letters in either case, before the merge
     const auto suggest = [&](const std::vector<char32_t> &input) {
       std::vector<DecoderWord> out;
-      for (const DecoderWord &w : en::suggestEnDict(main_, prox_, input, xs_, ys_, kMaxResults))
+      for (const DecoderWord &w : en::suggestEnDict(main_, prox_, input, xs_, ys_, kMaxResults, dictCtxBoost))
         addResult(out, w, kMaxResults);
       if (!history_.trie().empty()) {
         for (const DecoderWord &w : en::suggestMemoryTrie(history_.trie(), prox_, input, xs_, ys_, histFreq, kMaxResults)) {

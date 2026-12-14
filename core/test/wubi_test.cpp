@@ -352,6 +352,7 @@ class FakePinyinEngine final : public Engine {
     table_["beijing"] = {"北京", "背景"};
     table_["zuo"] = {"做", "作", "坐"};
     table_["zhao"] = {"找", "照", "招"};
+    table_["gushi"] = {"股市", "故事"};
     table_["wage"] = {"瓦格"};
     table_["wager"] = {"瓦个人"};
     table_["tayi"] = {"他一"};
@@ -393,11 +394,25 @@ class FakePinyinEngine final : public Engine {
   void setLatin(bool) override {}
   bool alternate() override { return false; }
   void setAlternate(bool) override {}
+  void setContext(const std::string &before, const std::string & /*after*/, bool /*selection*/) override {
+    lastContext_ = before;
+  }
+  void selectAt(int index) override {
+    const auto cands = candidates(index + 1);
+    if (index >= 0 && index < static_cast<int>(cands.size())) {
+      lastSelected_ = cands[static_cast<size_t>(index)].text;
+    }
+    raw_.clear();
+  }
   std::vector<Candidate> candidates(int max) override {
     std::vector<Candidate> out;
     auto it = table_.find(raw_);
     if (it == table_.end()) return out;
-    for (const auto &s : it->second) {
+    std::vector<std::string> items = it->second;
+    if (raw_ == "gushi" && lastContext_.ends_with("讲") && items.size() >= 2) {
+      std::swap(items[0], items[1]);
+    }
+    for (const auto &s : items) {
       if (static_cast<int>(out.size()) >= max) break;
       out.push_back({s, {}, false, false});
     }
@@ -406,6 +421,8 @@ class FakePinyinEngine final : public Engine {
 
  private:
   std::string raw_;
+  std::string lastContext_;
+  std::string lastSelected_;
   std::map<std::string, std::vector<std::string>> table_;
   std::map<std::string, std::string> preedits_;
 };
@@ -1497,6 +1514,98 @@ TEST_F(WubiTest, ContextPrivacyHygienePunctuationRecentContextAndSessionCache) {
   const auto c1 = e->candidates(4);
   ASSERT_GE(c1.size(), 2u);
   EXPECT_EQ(c1[0].text, "一");
+}
+
+TEST_F(WubiTest, PinyinFallbackContextForwardingAndThreeCharLmTieBreak) {
+  MiniWubiDictBuilder b;
+  b.add("g", "一", 60000);
+  b.add("g", "王", 50000);
+  b.add("gg", "五", 55000);
+  b.add("gg", "王", 45000);
+  b.add("qwe", "甲三", 50000);
+  b.add("qwe", "乙三", 40000);
+  b.add("qwer", "甲四", 50000);
+  b.add("qwer", "乙四", 40000);
+  const std::string p = writeTempFile(tmpDir, "ctx_py_3char.dict", b.build());
+
+  float secondBoost = 0.0f;
+  WubiPaths wp{p, 0, 0, (tmpDir / "user-py3").string(), std::make_unique<FakePinyinEngine>(), {}};
+  wp.lmScore = [&](const std::string & /*ctx*/, const std::vector<std::string> &cands) {
+    std::vector<float> scores(cands.size(), -4.0f);
+    if (cands.size() >= 2) scores[1] = -4.0f + secondBoost;
+    return scores;
+  };
+  auto e = makeWubi(std::move(wp));
+  ASSERT_TRUE(e->available());
+
+  // 1. Pinyin fallback receives effective context (live contextBefore_ + RecentContext fallback) and keeps selectAt in sync.
+  typeStr(*e, "zgushi");
+  ASSERT_GE(e->candidates(4).size(), 2u);
+  EXPECT_EQ(e->candidates(4)[0].text, "股市");
+  e->clear();
+
+  e->setContext("讲", "", false);
+  typeStr(*e, "zgushi");
+  ASSERT_GE(e->candidates(4).size(), 2u);
+  EXPECT_EQ(e->candidates(4)[0].text, "故事");
+  e->selectAt(0);
+  EXPECT_EQ(e->takeCommit(), "故事");
+
+  // RecentContext fallback supplies cross-Enter "讲" to Pinyin fallback when live contextBefore_ is empty.
+  e->setContext("", "", false);
+  auto now = std::chrono::steady_clock::time_point{std::chrono::seconds(7000)};
+  RecentContext rc([&] { return now; });
+  rc.recordTurn("app.wubi", "讲");
+  e->setRecentContext(&rc, "app.wubi");
+  typeStr(*e, "zgushi");
+  ASSERT_GE(e->candidates(4).size(), 2u);
+  EXPECT_EQ(e->candidates(4)[0].text, "故事");
+  e->clear();
+
+  // Password field suppresses context forwarding to Pinyin fallback.
+  e->setField(Field::Password);
+  e->setField(Field::Text);
+  e->setRecentContext(&rc, "");
+  typeStr(*e, "zgushi");
+  ASSERT_GE(e->candidates(4).size(), 2u);
+  EXPECT_EQ(e->candidates(4)[0].text, "股市");
+  e->clear();
+
+  // 2. 3-char ambiguous exact code ("qwe"): untouched without context or with mild LM lead (< 3.5*ln(2)=2.43),
+  //    gently tie-broken with strong LM lead (+4.0) + non-empty context; 1-char ("g") and 2-char ("gg") NEVER reorder!
+  secondBoost = 4.0f;
+  e->setContext("", "", false);
+  typeStr(*e, "qwe");
+  ASSERT_GE(e->candidates(4).size(), 2u);
+  EXPECT_EQ(e->candidates(4)[0].text, "甲三");  // no context -> no LM reorder
+  e->clear();
+
+  e->setContext("关于", "", false);
+  secondBoost = 1.0f;  // mild lead < 3.5*ln(2) -> keeps fixed dict order
+  typeStr(*e, "qwe");
+  ASSERT_GE(e->candidates(4).size(), 2u);
+  EXPECT_EQ(e->candidates(4)[0].text, "甲三");
+  e->clear();
+
+  e->setContext("关于", "", false);
+  secondBoost = 4.0f;  // strong LM lead with context -> promotes 乙三
+  typeStr(*e, "qwe");
+  ASSERT_GE(e->candidates(4).size(), 2u);
+  EXPECT_EQ(e->candidates(4)[0].text, "乙三");
+  e->clear();
+
+  // 1-char ('g') and 2-char ('gg') fixed 简码 MUST stay strictly untouched even with +4.0 LM boost & context.
+  e->setContext("关于", "", false);
+  typeStr(*e, "g");
+  ASSERT_GE(e->candidates(4).size(), 2u);
+  EXPECT_EQ(e->candidates(4)[0].text, "一");
+  e->clear();
+
+  e->setContext("关于", "", false);
+  typeStr(*e, "gg");
+  ASSERT_GE(e->candidates(4).size(), 2u);
+  EXPECT_EQ(e->candidates(4)[0].text, "五");
+  e->clear();
 }
 
 }  // namespace

@@ -8,6 +8,7 @@
 #include <sebtype/hosts.h>
 #ifdef SEBTYPE_ENGLISH
 #include <sebtype_lm.h>
+#include "../src/en_decoder.h"
 #endif
 
 #include <algorithm>
@@ -2597,6 +2598,105 @@ TEST_F(EnglishTest, Utf8SafeContextSlicePasswordForgetHygieneAndSessionCacheShie
                                    << testing::PrintToString(list());
   en->clear();
 }
+
+TEST_F(EnglishTest, EnDecoderContextBoostPromotesCompletionsAndTyposSafely) {
+  // 1. Direct en::suggestEnDict check with ContextBoostCallback on en_US.dict:
+  en::EnDict dict;
+  ASSERT_TRUE(dict.openFile(EN_DICT));
+  en::ProximityMap prox;
+  const std::vector<char32_t> sc = {U's', U'c'};
+  const std::vector<int> xs(2, -1), ys(2, -1);
+
+  const auto baseline = en::suggestEnDict(dict, prox, sc, xs, ys, 18);
+  ASSERT_GE(baseline.size(), 10u);
+  // Pick a real completion ranked outside the top 6 without context boost (e.g. rank 8..14).
+  std::string targetWord;
+  int baseIdx = -1;
+  for (size_t i = 7; i < baseline.size(); ++i) {
+    if (baseline[i].kind == en::CandidateKind::Word && baseline[i].word.size() >= 5) {
+      targetWord = baseline[i].word;
+      baseIdx = static_cast<int>(i);
+      break;
+    }
+  }
+  ASSERT_GE(baseIdx, 7);
+
+  const auto boosted = en::suggestEnDict(dict, prox, sc, xs, ys, 18, [&](std::string_view w) -> float {
+    return w == targetWord ? 1.0f : 0.0f;
+  });
+  int boostedIdx = -1;
+  for (size_t i = 0; i < boosted.size(); ++i) {
+    if (boosted[i].word == targetWord) {
+      boostedIdx = static_cast<int>(i);
+      break;
+    }
+  }
+  ASSERT_GE(boostedIdx, 0);
+  EXPECT_LT(boostedIdx, 6) << "Expected contextBoost to promote '" << targetWord << "' from rank " << baseIdx
+                           << " into top 6, got rank " << boostedIdx;
+
+  // 2. Exact-word preservation: typing valid word "form" with max contextBoost on "from" still keeps "form" at #0
+  //    while lifting "from"'s score.
+  const std::vector<char32_t> form = {U'f', U'o', U'r', U'm'};
+  const std::vector<int> fxs(4, -1), fys(4, -1);
+  const auto formBase = en::suggestEnDict(dict, prox, form, fxs, fys, 10);
+  const auto formBoost = en::suggestEnDict(dict, prox, form, fxs, fys, 10, [&](std::string_view w) -> float {
+    return w == "from" ? 1.0f : 0.0f;
+  });
+  ASSERT_FALSE(formBoost.empty());
+  EXPECT_EQ(formBoost[0].word, "form");
+  EXPECT_GT(formBoost[0].score, en::kScoreScale);
+  auto findScore = [](const std::vector<en::DecoderWord> &v, std::string_view w) {
+    for (const auto &d : v)
+      if (d.word == w) return d.score;
+    return -1;
+  };
+  const int fromBaseScore = findScore(formBase, "from");
+  const int fromBoostScore = findScore(formBoost, "from");
+  ASSERT_GT(fromBaseScore, 0);
+  EXPECT_GT(fromBoostScore, fromBaseScore);
+
+  // 3. Autocorrect safety: a distant non-word ("xzqwt") stays strictly below autocorrect threshold (0.15)
+  //    even if every candidate receives max contextBoost = 1.0.
+  const std::vector<char32_t> junk = {U'x', U'z', U'q', U'w', U't'};
+  const std::vector<int> jxs(5, -1), jys(5, -1);
+  const auto junkRes = en::suggestEnDict(dict, prox, junk, jxs, jys, 6, [](std::string_view) { return 1.0f; });
+  for (const auto &c : junkRes) {
+    EXPECT_LT(en::normalizedScore(std::u32string_view(junk.data(), junk.size()), c.word, c.score), 0.15f)
+        << "Candidate " << c.word << " exceeded autocorrect threshold on distant non-word";
+  }
+
+  // 4. End-to-end English engine: SessionCache recency AND EnHistoryStore::contextFreq promote a
+  //    lower-frequency main-dict completion into top candidates.
+  type("a");
+  en->key({0xff08, 0, false});
+  ASSERT_TRUE(ready(0));
+
+  auto now = std::chrono::steady_clock::time_point{std::chrono::seconds(9000)};
+  RecentContext rc([&] { return now; });
+  rc.recordCommit("app.enctx", targetWord, "", Lang::English);
+  en->setRecentContext(&rc, "app.enctx");
+  en->setContext("The ", "", false);
+  const int beforeEn = readyCount();
+  type("sc");
+  ASSERT_TRUE(ready(beforeEn));
+  EXPECT_TRUE(lists(targetWord)) << "Expected SessionCache-boosted main-dict completion '" << targetWord
+                                 << "' in strip: " << testing::PrintToString(list());
+  en->clear();
+  en->setRecentContext(nullptr, "");
+
+  // Learn contextual pair "quantum <targetWord>" into EnHistoryStore and verify contextFreq boosts it after "quantum ".
+  en->setContext("quantum ", "", false);
+  type(targetWord + " ");
+  (void)en->takeCommit();
+  en->setContext("quantum ", "", false);
+  const int beforeHist = readyCount();
+  type("sc");
+  ASSERT_TRUE(ready(beforeHist));
+  EXPECT_TRUE(lists(targetWord)) << "Expected EnHistoryStore::contextFreq-boosted completion '" << targetWord
+                                 << "' in strip: " << testing::PrintToString(list());
+  en->clear();
+}
 #endif
 
 #ifdef SEBTYPE_CHINESE_MODEL
@@ -3922,6 +4022,36 @@ TEST_F(ChineseTest, WrongLengthIdiomDoesNotBeatExactThreeSyllablePhrase) {
   ASSERT_FALSE(l.empty());
   EXPECT_EQ(std::ranges::find(l, "走来走去"), l.end()) << testing::PrintToString(l);
   EXPECT_TRUE(l[0] == "走来这" || l[0] == "走来着") << testing::PrintToString(l);
+}
+
+TEST_F(ChineseTest, DeviceTieredScoreCountWidensToSixOnPcOnly) {
+  auto runDump = [&](bool nextWords, int threads, int overrideScoreCount) {
+    ChineseRankDump dump;
+    bool got = false;
+    ChineseModelPaths p{ZH_MODEL, threads};
+    p.synchronous = true;
+    p.nextWords = nextWords;
+    p.fieldText = nextWords;
+    p.scoreCount = overrideScoreCount;
+    p.onDump = [&](const ChineseRankDump &d) {
+      dump = d;
+      got = true;
+    };
+    auto fake = std::make_unique<FakeRime>();
+    fake->words["shi"] = {"是", "事", "时", "市", "世", "史", "使"};
+    auto eng = withChineseModel(std::move(fake), p, nullptr);
+    for (char c : std::string("shi")) eng->key({static_cast<uint32_t>(c), 0, false});
+    EXPECT_TRUE(got);
+    return dump.scoreCount;
+  };
+
+  // PC (!nextWords && threads >= 4) with scoreCount == 0 widens default from 4 -> 6.
+  EXPECT_EQ(runDump(/*nextWords=*/false, /*threads=*/4, /*override=*/0), 6);
+  // Phone (nextWords=true) and low-thread (threads < 4) stay strictly at 4.
+  EXPECT_EQ(runDump(/*nextWords=*/true, /*threads=*/4, /*override=*/0), 4);
+  EXPECT_EQ(runDump(/*nextWords=*/false, /*threads=*/2, /*override=*/0), 4);
+  // Explicit caller override is respected.
+  EXPECT_EQ(runDump(/*nextWords=*/false, /*threads=*/4, /*override=*/3), 3);
 }
 
 #ifdef SEBTYPE_PINYIN

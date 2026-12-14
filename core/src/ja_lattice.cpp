@@ -606,8 +606,48 @@ static int32_t lookupBigramSpan(std::span<const BigrTarget> bigrs, uint32_t next
   return 0;
 }
 
+JaLattice::NextBonusMap JaLattice::buildNextBonusMap(const JaStore *store, bool useHistory,
+                                                     std::string_view prevSurface) const {
+  NextBonusMap out;
+  if (!useHistory || !store || prevSurface.empty()) return out;
+  const auto nexts = store->lookupNext(prevSurface, 32);
+  out.reserve(nexts.size());
+  for (const auto &n : nexts) {
+    if (n.surface.empty()) continue;
+    const int32_t bonus = 900 + std::min<int32_t>(std::max<int32_t>(n.commits, 1), 8) * 150;
+    auto &cur = out[n.surface];
+    if (bonus > cur) cur = bonus;
+  }
+  return out;
+}
+
+int32_t JaLattice::startEdgeCost(uint16_t leftRid, uint32_t prevEntryId, const NextBonusMap *nextBonus, uint16_t lid,
+                                 uint32_t entryId, std::string_view surface) const {
+  int32_t cost = 0;
+  if (dict_) {
+    if (leftRid != 0) {
+      const int32_t ctxConn = dict_->connCost(leftRid, lid);
+      const int32_t bosConn = dict_->connCost(0, lid) + dict_->prefixPenalty(lid);
+      // Gracefully back off to BOS + mild boundary penalty if the POS pair is forbidden (e.g. fresh clause).
+      cost = (ctxConn < kConnInvalidCost) ? ctxConn : (bosConn + 1500);
+    } else {
+      cost = dict_->connCost(0, lid) + dict_->prefixPenalty(lid);
+    }
+    if (prevEntryId != UINT32_MAX && entryId != UINT32_MAX) {
+      cost += dict_->bigramDelta(prevEntryId, entryId);
+    }
+  }
+  if (nextBonus && !nextBonus->empty() && !surface.empty()) {
+    if (const auto it = nextBonus->find(surface); it != nextBonus->end()) {
+      cost -= it->second;
+    }
+  }
+  return cost;
+}
+
 JaLattice::ViterbiPath JaLattice::runViterbi(const std::vector<std::vector<LatticeNode>> &byStart, size_t M,
-                                             uint16_t leftRid, uint16_t rightLid) const {
+                                             uint16_t leftRid, uint16_t rightLid, uint32_t prevEntryId,
+                                             const NextBonusMap *nextBonus) const {
   ViterbiPath res;
   if (M == 0) {
     res.totalCost = 0;
@@ -643,9 +683,7 @@ JaLattice::ViterbiPath JaLattice::runViterbi(const std::vector<std::vector<Latti
       int32_t bestPrevIdx = -1;
 
       if (pos == 0) {
-        const int32_t conn = dict_ ? dict_->connCost(leftRid, node.lid) : 0;
-        const int32_t pref = (dict_ && leftRid == 0) ? dict_->prefixPenalty(node.lid) : 0;
-        best = node.wordCost + conn + pref;
+        best = node.wordCost + startEdgeCost(leftRid, prevEntryId, nextBonus, node.lid, node.entryId, node.surface);
       } else {
         const auto &inc = statesByEnd[pos];
         const bool isStandaloneProlong = (node.surface == "\xE3\x83\xBC");
@@ -706,7 +744,8 @@ JaLattice::ViterbiPath JaLattice::runViterbi(const std::vector<std::vector<Latti
 
 std::vector<JaCandidate> JaLattice::runAStarNBest(const std::vector<std::vector<LatticeNode>> &byStart, size_t M,
                                                   uint16_t leftRid, uint16_t rightLid, int kBest,
-                                                  std::string_view reading) const {
+                                                  std::string_view reading, uint32_t prevEntryId,
+                                                  const NextBonusMap *nextBonus) const {
   std::vector<JaCandidate> results;
   if (M == 0 || kBest <= 0) return results;
 
@@ -759,9 +798,7 @@ std::vector<JaCandidate> JaLattice::runAStarNBest(const std::vector<std::vector<
   for (size_t ni = 0; ni < byStart[0].size(); ++ni) {
     if (hCost[0][ni] >= kInfCost) continue;
     const LatticeNode &node = byStart[0][ni];
-    const int32_t conn = dict_ ? dict_->connCost(leftRid, node.lid) : 0;
-    const int32_t pref = (dict_ && leftRid == 0) ? dict_->prefixPenalty(node.lid) : 0;
-    const int32_t g = conn + pref + node.wordCost;
+    const int32_t g = startEdgeCost(leftRid, prevEntryId, nextBonus, node.lid, node.entryId, node.surface) + node.wordCost;
     pq.push(AStarItem{g + hCost[0][ni], g, 0, static_cast<uint16_t>(ni), -1});
   }
 
@@ -827,7 +864,7 @@ std::vector<JaCandidate> JaLattice::runAStarNBest(const std::vector<std::vector<
   }
   if (results.empty()) {
     // Guaranteed exact Viterbi 1-best fallback if A* pop budget exhausts on very long inputs.
-    ViterbiPath best = runViterbi(byStart, M, leftRid, rightLid);
+    ViterbiPath best = runViterbi(byStart, M, leftRid, rightLid, prevEntryId, nextBonus);
     if (!best.nodes.empty()) {
       JaCandidate cand;
       for (const LatticeNode &n : best.nodes) cand.text += n.surface;
@@ -895,13 +932,15 @@ std::vector<BunsetsuSegment> JaLattice::groupBunsetsu(const std::vector<LatticeN
   return segs;
 }
 
-ConversionResult JaLattice::convert(std::string_view reading, const JaStore *store, bool useHistory) const {
+ConversionResult JaLattice::convert(std::string_view reading, const JaStore *store, bool useHistory,
+                                    PrevContext prev) const {
   ConversionResult out;
   const SpanSlice sl = sliceReading(reading);
   if (sl.M == 0) return out;
 
+  const NextBonusMap nextBonus = buildNextBonusMap(store, useHistory, prev.surface);
   auto byStart = buildLattice(reading, sl, store, useHistory, /*allowTypo=*/touch_);
-  ViterbiPath best = runViterbi(byStart, sl.M, 0, 0);
+  ViterbiPath best = runViterbi(byStart, sl.M, prev.rid, 0, prev.entryId, &nextBonus);
 
   // Pass 2 typo recovery on PC when Pass 1 used an OOV/fallback node, fragmented into short scraps, or looks suspect.
   const bool hasFallback = std::any_of(best.nodes.begin(), best.nodes.end(),
@@ -910,7 +949,7 @@ ConversionResult JaLattice::convert(std::string_view reading, const JaStore *sto
   if (!touch_ && sl.M >= 2 && sl.M <= 18 &&
       (hasFallback || fragmented || best.totalCost > static_cast<int32_t>(sl.M) * 1750 + 1500)) {
     auto typoLattice = buildLattice(reading, sl, store, useHistory, /*allowTypo=*/true);
-    ViterbiPath alt = runViterbi(typoLattice, sl.M, 0, 0);
+    ViterbiPath alt = runViterbi(typoLattice, sl.M, prev.rid, 0, prev.entryId, &nextBonus);
     // Require a meaningful margin before overriding a clean non-fallback dictionary path
     // (protects valid inputs like はなじでてるよ -> 鼻血出てるよ from typo rewrites like 話出てるよ).
     const int32_t margin = hasFallback ? 0 : 2200;
@@ -929,13 +968,14 @@ ConversionResult JaLattice::convert(std::string_view reading, const JaStore *sto
 }
 
 std::vector<ConversionResult> JaLattice::convertNBest(std::string_view reading, const JaStore *store, bool useHistory,
-                                                      int kBest, bool katakanaMode) const {
+                                                      int kBest, bool katakanaMode, PrevContext prev) const {
   std::vector<ConversionResult> results;
   if (kBest <= 0) return results;
   const SpanSlice sl = sliceReading(reading);
   if (sl.M == 0) return results;
 
   const size_t M = sl.M;
+  const NextBonusMap nextBonus = buildNextBonusMap(store, useHistory, prev.surface);
   auto computeBackward = [&](const std::vector<std::vector<LatticeNode>> &lat) {
     std::vector<std::vector<int32_t>> hc(M);
     for (size_t pos = 0; pos < M; ++pos) hc[pos].assign(lat[pos].size(), kInfCost);
@@ -981,9 +1021,9 @@ std::vector<ConversionResult> JaLattice::convertNBest(std::string_view reading, 
     for (size_t ni = 0; ni < lat[0].size(); ++ni) {
       if (hc[0][ni] >= kInfCost) continue;
       const LatticeNode &node = lat[0][ni];
-      const int32_t conn = dict_ ? dict_->connCost(0, node.lid) : 0;
-      const int32_t pref = dict_ ? dict_->prefixPenalty(node.lid) : 0;
-      const int32_t total = conn + pref + node.wordCost + hc[0][ni];
+      const int32_t startCost =
+          startEdgeCost(prev.rid, prev.entryId, &nextBonus, node.lid, node.entryId, node.surface);
+      const int32_t total = startCost + node.wordCost + hc[0][ni];
       if (total < bestCost) {
         bestCost = total;
         curNi = static_cast<int32_t>(ni);
@@ -1059,9 +1099,8 @@ std::vector<ConversionResult> JaLattice::convertNBest(std::string_view reading, 
   for (size_t ni = 0; ni < byStart[0].size(); ++ni) {
     if (hCost[0][ni] >= kInfCost) continue;
     const LatticeNode &node = byStart[0][ni];
-    const int32_t conn = dict_ ? dict_->connCost(0, node.lid) : 0;
-    const int32_t pref = dict_ ? dict_->prefixPenalty(node.lid) : 0;
-    const int32_t g = conn + pref + node.wordCost;
+    const int32_t g =
+        startEdgeCost(prev.rid, prev.entryId, &nextBonus, node.lid, node.entryId, node.surface) + node.wordCost;
     pq.push(AStarItem{g + hCost[0][ni], g, 0, static_cast<uint16_t>(ni), -1});
   }
 
@@ -1343,7 +1382,8 @@ bool JaLattice::resizeSegment(std::vector<BunsetsuSegment> &segments, size_t foc
 
 std::vector<JaCandidate> JaLattice::segmentCandidates(std::string_view segReading, std::string_view segRaw,
                                                       uint16_t prevRid, uint16_t nextLid, const JaStore *store,
-                                                      bool useHistory, int maxCandidates, bool katakanaMode) const {
+                                                      bool useHistory, int maxCandidates, bool katakanaMode,
+                                                      uint32_t prevEntryId, std::string_view prevSurface) const {
   std::vector<JaCandidate> out;
   if (segReading.empty()) return out;
   std::unordered_set<std::string> seen;
@@ -1382,10 +1422,12 @@ std::vector<JaCandidate> JaLattice::segmentCandidates(std::string_view segReadin
     }
   }
 
-  // 2. Lattice A* N-best conditioned on (prevRid, nextLid)
+  // 2. Lattice A* N-best conditioned on (prevRid, nextLid) and preceding bigram/transition context
   const SpanSlice sl = sliceReading(segReading);
+  const NextBonusMap nextBonus = buildNextBonusMap(store, useHistory, prevSurface);
   const auto lat = buildLattice(segReading, sl, store, useHistory, touch_);
-  auto nbest = runAStarNBest(lat, sl.M, prevRid, nextLid, std::min(maxCandidates, 24), segReading);
+  auto nbest = runAStarNBest(lat, sl.M, prevRid, nextLid, std::min(maxCandidates, 24), segReading, prevEntryId,
+                             &nextBonus);
   if (kataActive) {
     // Prioritize exact full-width katakana, then any other katakana lattice candidates, before non-katakana forms.
     bool emittedExact = false;
@@ -1497,22 +1539,25 @@ std::vector<JaCandidate> JaLattice::segmentCandidates(std::string_view segReadin
 }
 
 std::vector<JaCandidate> JaLattice::decodeNBest(std::string_view reading, const JaStore *store, bool useHistory,
-                                                int maxCandidates, uint16_t leftRid, uint16_t rightLid) const {
+                                                int maxCandidates, uint16_t leftRid, uint16_t rightLid,
+                                                uint32_t prevEntryId, std::string_view prevSurface) const {
   const SpanSlice sl = sliceReading(reading);
   if (sl.M == 0) return {};
+  const NextBonusMap nextBonus = buildNextBonusMap(store, useHistory, prevSurface);
   auto lat = buildLattice(reading, sl, store, useHistory, /*allowTypo=*/false);
-  auto res = runAStarNBest(lat, sl.M, leftRid, rightLid, maxCandidates, reading);
+  auto res = runAStarNBest(lat, sl.M, leftRid, rightLid, maxCandidates, reading, prevEntryId, &nextBonus);
   if (sl.M >= 2 && sl.M <= 18 &&
       (res.empty() || res[0].cost > static_cast<int32_t>(sl.M) * 1750 + 1500)) {
     auto typoLat = buildLattice(reading, sl, store, useHistory, true);
-    auto alt = runAStarNBest(typoLat, sl.M, leftRid, rightLid, maxCandidates, reading);
+    auto alt = runAStarNBest(typoLat, sl.M, leftRid, rightLid, maxCandidates, reading, prevEntryId, &nextBonus);
     if (!alt.empty() && (res.empty() || alt[0].cost < res[0].cost)) return alt;
   }
   return res;
 }
 
 std::vector<JaCandidate> JaLattice::predict(std::string_view reading, std::string_view rawAscii, const JaStore *store,
-                                            bool useHistory, int maxCandidates, bool katakanaMode) const {
+                                            bool useHistory, int maxCandidates, bool katakanaMode,
+                                            PrevContext prev) const {
   std::vector<JaCandidate> out;
   if (reading.empty() || maxCandidates <= 0) return out;
   std::unordered_set<std::string> seen;
@@ -1558,12 +1603,13 @@ std::vector<JaCandidate> JaLattice::predict(std::string_view reading, std::strin
   // 2. Collect exact conversions and TRIE prefix completions into a unified cost-ranked pool
   // so common prefix completions (e.g. にほ -> 日本語) naturally outrank rare exact homophones (2歩).
   const SpanSlice sl = sliceReading(reading);
+  const NextBonusMap nextBonus = buildNextBonusMap(store, useHistory, prev.surface);
   std::vector<JaCandidate> pool;
   std::vector<JaCandidate> kataPool;
   bool hasExactKataInPool = false;
   const int exactCount = touch_ ? std::min(maxCandidates, 6) : std::min(maxCandidates, 4);
   if (sl.M > 0) {
-    auto nbest = decodeNBest(reading, store, useHistory, exactCount, 0, 0);
+    auto nbest = decodeNBest(reading, store, useHistory, exactCount, prev.rid, 0, prev.entryId, prev.surface);
     for (auto &c : nbest) {
       if (kataActive && (c.text == exactKata || isKatakanaText(c.text))) {
         if (c.text == exactKata) {
@@ -1591,9 +1637,9 @@ std::vector<JaCandidate> JaLattice::predict(std::string_view reading, std::strin
         if (store && store->isSuppressed(reading, surf)) continue;
         if (surf != exactKata && !isKatakanaText(surf)) continue;
         JaCandidate c;
+        c.cost = e.cost + startEdgeCost(prev.rid, prev.entryId, &nextBonus, e.lid, eid, surf) + dict_->connCost(e.rid, 0);
         c.text = std::move(surf);
         c.reading = std::string(reading);
-        c.cost = e.cost + dict_->connCost(0, e.lid) + dict_->connCost(e.rid, 0);
         if (c.text == exactKata) {
           hasExactKataInPool = true;
           if (c.cost > costCap) c.cost = costCap;
@@ -1658,10 +1704,11 @@ std::vector<JaCandidate> JaLattice::predict(std::string_view reading, std::strin
               ++takenOther;
             }
             JaCandidate c;
+            // Calibrate onto the same start+word+EOS scale as exact N-best, balancing exact words vs completions.
+            c.cost = e.cost + startEdgeCost(prev.rid, prev.entryId, &nextBonus, e.lid, eid, surf) +
+                     dict_->connCost(e.rid, 0) + bn.depth * 240 + 950;
             c.text = std::move(surf);
             c.reading = bn.readUtf8;
-            // Calibrate onto the same BOS+word+EOS scale as exact N-best, balancing exact words vs completions.
-            c.cost = e.cost + dict_->connCost(0, e.lid) + dict_->connCost(e.rid, 0) + bn.depth * 240 + 950;
             c.entryId = eid;
             c.lid = e.lid;
             c.rid = e.rid;

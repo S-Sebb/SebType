@@ -76,7 +76,7 @@ namespace {
 // as rank 4. The beam is 3 wide since #557's retrain: at 2 it dropped 大指挥家 for dazhihuijia (#574), its 大指
 // behind 大致 and 大智 after two letters' syllables, and 3 scored no dev set lower by more than a point, at
 // about 15 % more time per key.
-constexpr int kScored = 4, kBeam = 3;
+constexpr int kScored = 4, kScoredPc = 6, kBeam = 3;
 constexpr float kRankWeight = 0.75f, kOwnRank = 4;
 // With no Chinese text before the cursor the model knows no more than Rime's dictionary, which it otherwise
 // overrules for words typed alone (按住 → 安卓, #482): when Rime's first is a real full-span dictionary word
@@ -839,6 +839,7 @@ class Chinese final : public Engine {
     rime_->setField(field);
     field_ = field;
     if (field == Field::Password) context_.clear();
+    syncBaseContext();
     changed();
   }
   void setKeys(Keys keys, bool landscape) override {
@@ -858,9 +859,9 @@ class Chinese final : public Engine {
     return true;
   }
   void setContext(const std::string &before, const std::string &after, bool selection) override {
-    rime_->setContext(before, after, selection);
     context_ = field_ == Field::Password ? std::string{} : before;
     trimContext();
+    syncBaseContext(after, selection);
     changed();
   }
   void setRecentContext(const RecentContext *recent, const std::string &scope) override {
@@ -873,6 +874,7 @@ class Chinese final : public Engine {
       result_.clear();
       resultRev_ = ~uint64_t{0};
     }
+    syncBaseContext();
     changed();
   }
   void moveCursor(int chars) override {
@@ -890,6 +892,7 @@ class Chinese final : public Engine {
   void forget() override {
     rime_->forget();
     context_.clear();
+    syncBaseContext();
     changed();
   }
   std::string forgetError() const override { return rime_->forgetError(); }
@@ -959,6 +962,25 @@ class Chinese final : public Engine {
     if (field_ != Field::Text || !recent_ || recentScope_.empty()) return context_;
     const std::string rec = recent_->recentText(recentScope_, kContextBytes);
     return RecentContext::composeContext(rec, context_, kContextBytes);
+  }
+
+  // Forward trailing simplified effective context to the base PinyinEngine so zh.dict preceding-word bigrams
+  // activate before zh_lm runs (falling back cleanly to RecentContext when live context_ is empty, #815).
+  void syncBaseContext(const std::string &after = {}, bool selection = false) {
+    std::string eff;
+    if (field_ != Field::Password) {
+      if (!context_.empty()) eff = context_;
+      else if (field_ == Field::Text && recent_ && !recentScope_.empty()) {
+        eff = recent_->recentText(recentScope_, 64);
+      }
+    }
+    const std::string tail = RecentContext::utf8Tail(eff, 64);
+    const std::string simp = tail.empty() ? std::string{} : rime_->toSimplified(tail);
+    if (!baseContextSynced_ || simp != lastBaseContext_ || !after.empty() || selection) {
+      lastBaseContext_ = simp;
+      baseContextSynced_ = true;
+      rime_->setContext(simp, after, selection);
+    }
   }
 
   static std::string activePreeditText(const Preedit &p) {
@@ -1338,6 +1360,7 @@ class Chinese final : public Engine {
   // Something changed: the list shown is Rime's again until the model's for the new revision comes.
   void changed() {
     collect();
+    syncBaseContext();
     rev_++;
     modelShown_ = false;
     highlight_ = 0;
@@ -1354,7 +1377,8 @@ class Chinese final : public Engine {
       if (!lockedPrefix.empty()) job.context += lockedPrefix;
       job.input = currentActiveInput(p);
       const size_t n = syllables(activePre);
-      const int scored = paths_.scoreCount > 0 ? paths_.scoreCount : kScored;
+      const int defaultScored = (!paths_.nextWords && paths_.threads >= 4) ? kScoredPc : kScored;
+      const int scored = paths_.scoreCount > 0 ? paths_.scoreCount : defaultScored;
       const bool alphaInput =
           std::ranges::all_of(job.input, [](char c) { return (c >= 'a' && c <= 'z') || c == '\''; });
       const bool nineKeyInput =
@@ -2298,6 +2322,8 @@ class Chinese final : public Engine {
   const RecentContext *recent_ = nullptr;
   std::string recentScope_;
   std::string context_;  // the field's text before the composition
+  std::string lastBaseContext_;
+  bool baseContextSynced_ = false;
   std::string commit_;
 
   // The engine thread's: the revision, and the list last made for it (the one the frontend shows).

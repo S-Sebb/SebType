@@ -2379,3 +2379,143 @@ TEST(JapaneseEngineTest, FullDictKatakanaModeExactItaBeatsSameReadingVariant) {
   }
 }
 #endif
+
+TEST(JapaneseEngineTest, PrecedingContextActivatesPosBigramAndStoreTransitions) {
+  MiniJaDictBuilder b;
+  const uint32_t eTokyo = b.addEntry("とうきょう", "東京", 5, 5, 2200);
+  b.addEntry("わたし", "私", 1, 1, 2000);
+  b.addEntry("は", "は", 2, 2, 1500);
+  // Homophones for えきまえ: 役前 has lower static cost than 駅前, but 東京 -> 駅前 has a strong bigram.
+  const uint32_t eYakumae = b.addEntry("えきまえ", "役前", 1, 1, 2600);
+  const uint32_t eEkimae = b.addEntry("えきまえ", "駅前", 1, 1, 3400);
+  const uint32_t eEkimai = b.addEntry("えきまえ", "液前", 1, 1, 3500);
+  (void)eYakumae;
+  (void)eEkimai;
+  b.addBigram(eTokyo, eEkimae, -2200);
+  // Homophones for いく: at BOS, noun 域 (lid=1, cost 2500 + conn(0,1)=640 = 3140) beats verb 行く (lid=4, cost 3000 +
+  // conn(0,4)=704 = 3704). After particle は (rid=2), setConn(2,4)=128 vs setConn(2,1)=1600 favors verb 行く!
+  b.setConn(2, 1, 1600);
+  b.setConn(2, 4, 128);
+  b.addEntry("いく", "域", 1, 1, 2500);
+  b.addEntry("いく", "行く", 4, 4, 3000);
+
+  const auto bytes = b.build();
+  JaDict dict;
+  ASSERT_TRUE(dict.openBuffer(bytes));
+  JaLattice lattice;
+  lattice.init(&dict, /*touch=*/false);
+
+  TempDir tmp("ja_prev_ctx");
+  JaStore store;
+  store.init((tmp.path / "store").string(), "", &dict);
+
+  // 1. Direct JaLattice::convert / convertNBest / predict with BOS vs PrevContext:
+  {
+    const auto bosConv = lattice.convert("えきまえ", &store, true);
+    ASSERT_FALSE(bosConv.segments.empty());
+    EXPECT_EQ(bosConv.segments[0].surface, "役前");
+
+    const PrevContext tokyoCtx{5, eTokyo, "東京"};
+    const auto ctxConv = lattice.convert("えきまえ", &store, true, tokyoCtx);
+    ASSERT_FALSE(ctxConv.segments.empty());
+    EXPECT_EQ(ctxConv.segments[0].surface, "駅前");
+
+    const auto ctxNBest = lattice.convertNBest("えきまえ", &store, true, 4, false, tokyoCtx);
+    ASSERT_FALSE(ctxNBest.empty());
+    EXPECT_EQ(ctxNBest[0].segments[0].surface, "駅前");
+
+    const auto ctxPred = lattice.predict("えきまえ", "ekimae", &store, true, 8, false, tokyoCtx);
+    ASSERT_FALSE(ctxPred.empty());
+    EXPECT_EQ(ctxPred[0].text, "駅前");
+
+    // POS connection cost: BOS favors noun 域, whereas particle rid=2 favors verb 行く.
+    EXPECT_EQ(lattice.convert("いく", &store, true).segments[0].surface, "域");
+    const PrevContext haCtx{2, UINT32_MAX, "は"};
+    EXPECT_EQ(lattice.convert("いく", &store, true, haCtx).segments[0].surface, "行く");
+    const auto haPred = lattice.predict("いく", "iku", &store, true, 8, false, haCtx);
+    ASSERT_FALSE(haPred.empty());
+    EXPECT_EQ(haPred[0].text, "行く");
+
+    // JaStore next-word transition bonus promotes learned follower 液前 over static winner 役前.
+    store.learnTransition("独自", "液前", true);
+    store.learnTransition("独自", "液前", true);
+    const PrevContext storeCtx{1, UINT32_MAX, "独自"};
+    EXPECT_EQ(lattice.convert("えきまえ", &store, true, storeCtx).segments[0].surface, "液前");
+    const auto storePred = lattice.predict("えきまえ", "ekimae", &store, true, 8, false, storeCtx);
+    ASSERT_FALSE(storePred.empty());
+    EXPECT_EQ(storePred[0].text, "液前");
+  }
+
+  // 2. End-to-end JapaneseEngine: commit 東京 -> bigram activates; punctuation/clear/Password/unrelated reset to BOS;
+  //    external setContext("私は") resolves trailing kana は via ja.dict trie and activates POS transition!
+  const fs::path dictPath = tmp.path / "ctx.dict";
+  {
+    std::ofstream out(dictPath, std::ios::binary);
+    out.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  }
+  JapanesePaths jp;
+  jp.dictFile = dictPath.string();
+  jp.userDir = (tmp.path / "eng_user").string();
+  jp.touch = false;
+  auto eng = makeJapanese(jp);
+  ASSERT_TRUE(eng->available());
+  eng->applySettings(Settings{}, /*learning=*/false);
+
+  // Without prior context: ekimae -> 役前
+  typeAscii(*eng, "ekimae");
+  ASSERT_FALSE(eng->candidates(6).empty());
+  EXPECT_EQ(eng->candidates(6)[0].text, "役前");
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().text(), "役前");
+  eng->clear();
+
+  // Commit 東京 -> lastCommitted* holds rid=5, entryId=eTokyo -> ekimae promotes 駅前 in predict & convert!
+  typeAscii(*eng, "toukyou");
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().text(), "東京");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "東京");
+
+  typeAscii(*eng, "ekimae");
+  ASSERT_FALSE(eng->candidates(6).empty());
+  EXPECT_EQ(eng->candidates(6)[0].text, "駅前");
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().text(), "駅前");
+  eng->key({kEscape});
+
+  // Sentence-ending punctuation, empty context, unrelated context, clear(), and Field::Password reset cleanly to BOS.
+  for (const char *resetCtx : {"東京。", "東京！", "東京？", "東京!", "東京?", "東京.", "東京,", "東京\n", "", "別の文"}) {
+    // Re-seed 東京 first so each case proves reset happens!
+    eng->clear();
+    typeAscii(*eng, "toukyou");
+    eng->key({kSpace});
+    eng->key({kReturn});
+    (void)eng->takeCommit();
+
+    eng->setContext(resetCtx, "", false);
+    typeAscii(*eng, "ekimae");
+    eng->key({kSpace});
+    EXPECT_EQ(eng->preedit().text(), "役前") << "resetCtx=" << resetCtx;
+    eng->key({kEscape});
+  }
+
+  // clear() resets to BOS.
+  typeAscii(*eng, "toukyou");
+  eng->key({kSpace});
+  eng->key({kReturn});
+  (void)eng->takeCommit();
+  eng->clear();
+  typeAscii(*eng, "ekimae");
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().text(), "役前");
+  eng->key({kEscape});
+
+  // External setContext("私は") resolves trailing particle は from ja.dict trie -> promotes verb 行く over noun 域!
+  eng->clear();
+  eng->setContext("私は", "", false);
+  typeAscii(*eng, "iku");
+  ASSERT_FALSE(eng->candidates(6).empty());
+  EXPECT_EQ(eng->candidates(6)[0].text, "行く");
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().text(), "行く");
+}

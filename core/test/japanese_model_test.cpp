@@ -1152,3 +1152,78 @@ TEST(JapaneseModelTest, DeepContextBackspaceRecentContextForgetAndSessionCache) 
     EXPECT_FALSE(stillHasKiku) << "Stale SessionCache candidate survived scope revocation";
   }
 }
+
+// 13. PR 2B: Device-tiered scoreCount widens from 4 -> 6 on PC (!touch && !nextWords && threads >= 4),
+//     while keeping phone/touch and low-thread (<4) strictly at 4.
+TEST(JapaneseModelTest, DeviceTieredScoreCountWidensToSixOnPcOnly) {
+  TempDir td("pr2b-ja-scorecount");
+  MiniJaDict b;
+  // 6-kana reading (no kLen<=5 bump) + 4-kana reading (short single segment) each with 7 close-cost homophones.
+  b.addEntry("かんこうちく", "観光地区", 1, 1, 2600);
+  b.addEntry("かんこうちく", "感光地区", 1, 1, 2650);
+  b.addEntry("かんこうちく", "刊行地区", 1, 1, 2700);
+  b.addEntry("かんこうちく", "慣行地区", 1, 1, 2750);
+  b.addEntry("かんこうちく", "緩行地区", 1, 1, 2800);
+  b.addEntry("かんこうちく", "貫行地区", 1, 1, 2850);
+  b.addEntry("かんこうちく", "敢行地区", 1, 1, 2900);
+  b.addEntry("かんこう", "観光", 1, 1, 2600);
+  b.addEntry("かんこう", "刊行", 1, 1, 2650);
+  b.addEntry("かんこう", "慣行", 1, 1, 2700);
+  b.addEntry("かんこう", "敢行", 1, 1, 2750);
+  b.addEntry("かんこう", "感光", 1, 1, 2800);
+  b.addEntry("かんこう", "緩行", 1, 1, 2850);
+  b.addEntry("かんこう", "貫行", 1, 1, 2900);
+  const auto bytes = b.build();
+  const fs::path dictPath = td.path / "six.dict";
+  {
+    std::ofstream out(dictPath, std::ios::binary);
+    out.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  }
+
+  auto runDump = [&](std::string_view romaji, bool touch, bool nextWords, int threads, int overrideScoreCount) {
+    JapanesePaths jp{dictPath.string(), 0, 0,
+                     (td.path / ("u_" + std::string(romaji) + "_" + std::to_string(touch) + "_" +
+                                 std::to_string(threads) + "_" + std::to_string(overrideScoreCount)))
+                         .string(),
+                     "", touch};
+    JapaneseRankDump dump;
+    bool got = false;
+    JapaneseModelPaths mp;
+    mp.model = JA_MODEL;
+    mp.threads = threads;
+    mp.synchronous = true;
+    mp.nextWords = nextWords;
+    mp.fieldText = touch;
+    mp.scoreCount = overrideScoreCount;
+    mp.onDump = [&](const JapaneseRankDump &d) {
+      dump = d;
+      got = true;
+    };
+    auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+    EXPECT_TRUE(eng->available());
+    eng->applySettings(Settings{}, /*learning=*/false);
+    typeAscii(*eng, romaji);
+    if (!touch) eng->key({kSpace, 0, false});
+    EXPECT_TRUE(got);
+    return dump;
+  };
+  auto countScored = [](const JapaneseRankDump &d) {
+    int n = 0;
+    for (const auto &c : d.base)
+      if (c.scored) ++n;
+    return n;
+  };
+
+  // On 6-kana reading (outside kLen<=5 boost): PC (!touch && !nextWords && threads >= 4) fetches 6 candidates,
+  // low-thread PC (threads < 4) fetches 4, touch/phone scores 4, explicit override is respected.
+  EXPECT_EQ(runDump("kannkouchiku", /*touch=*/false, /*nextWords=*/false, /*threads=*/4, /*override=*/0).base.size(),
+            6u);
+  EXPECT_EQ(runDump("kannkouchiku", /*touch=*/false, /*nextWords=*/false, /*threads=*/2, /*override=*/0).base.size(),
+            4u);
+  EXPECT_EQ(countScored(runDump("kannkouchiku", /*touch=*/true, /*nextWords=*/true, /*threads=*/4, /*override=*/0)), 4);
+  EXPECT_EQ(runDump("kannkouchiku", /*touch=*/false, /*nextWords=*/false, /*threads=*/4, /*override=*/3).base.size(),
+            3u);
+  // On short single-segment reading (4 kana): PC (threads >= 4) scores all 6 candidates, low-thread stays at 5.
+  EXPECT_EQ(countScored(runDump("kannkou", /*touch=*/false, /*nextWords=*/false, /*threads=*/4, /*override=*/0)), 6);
+  EXPECT_EQ(countScored(runDump("kannkou", /*touch=*/false, /*nextWords=*/false, /*threads=*/2, /*override=*/0)), 5);
+}

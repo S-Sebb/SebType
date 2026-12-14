@@ -249,6 +249,11 @@ class PinyinDict {
   float wordUnigram(uint32_t wordId) const {
     return wordId < wordCount_ ? static_cast<float>(words_[wordId].unigramQ8) / 256.0f : -20.0f;
   }
+  // Exact surface lookup for a 1..4 Han codepoint word via CHAR readings + SYLB trie. Returns UINT32_MAX if absent.
+  uint32_t findWordId(std::span<const char32_t> cps) const;
+  // Resolves the longest matching trailing 1..4 Han-character word in simplifiedContext that has outgoing bigrams
+  // (stopping at whitespace/punctuation/non-Han). Returns UINT32_MAX if none matches.
+  uint32_t resolveTrailingWordId(std::string_view simplifiedContext) const;
 
   // --- TRIE + POST ---
   uint32_t trieNodeCount() const { return trieNodeCount_; }
@@ -266,6 +271,7 @@ class PinyinDict {
   std::span<const uint32_t> abbrLookup(uint32_t abbrKey) const;
 
   // --- BIGR ---
+  bool hasBigrams(uint32_t prevWordId) const;
   std::optional<float> bigramLogProb(uint32_t prevWordId, uint32_t nextWordId) const;
 
   // --- CONV (OpenCC s2t & t2s) ---

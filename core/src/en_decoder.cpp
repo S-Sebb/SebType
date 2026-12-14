@@ -22,6 +22,7 @@ constexpr float kTouchDeadzoneSq = 0.0625f;  // 0.25-key flat center tolerance
 constexpr float kNeighborRadius = 1.20f;     // adjacent-key search radius (in key widths)
 constexpr float kSlipCost = 0.15f;           // adjacent-key proximity slip penalty
 constexpr float kPriorWeight = 1.25f;        // negative log-prior weight on (255 - freq) / 255
+constexpr float kContextBoostWeight = 0.38f; // bounded NLL prior reduction for strong contextual/session matches (#815)
 constexpr float kOmitCost = 0.50f;           // omitted letter (0.5x repeat letter; 0.2x '/'/'-' separator)
 constexpr float kInsertCost = 0.75f;         // extra tap (0.75x repeat of previous key)
 constexpr float kTransposeCost = 0.60f;      // adjacent letter transposition
@@ -258,8 +259,10 @@ void pruneLayer(std::vector<BeamState> &layer, size_t maxKeep) {
   layer = std::move(next);
 }
 
-int scoreCandidate(const BeamState &st, int inputSize, uint8_t effFreq, bool isCompletion) {
-  const float nll = st.spatialCost + st.prevWordLangCost + kPriorWeight * wordRarity(effFreq);
+int scoreCandidate(const BeamState &st, int inputSize, uint8_t effFreq, bool isCompletion, float ctxBoost = 0.0f) {
+  const float boost = std::clamp(ctxBoost, 0.0f, 1.0f);
+  const float priorCost = std::max(0.0f, kPriorWeight * wordRarity(effFreq) - kContextBoostWeight * boost);
+  const float nll = st.spatialCost + st.prevWordLangCost + priorCost;
   const float norm = 1.0f + kLengthNormSlope * static_cast<float>(inputSize);
   const float r = nll / norm;
   float score = std::exp(-kScoreBeta * r * r);
@@ -299,7 +302,8 @@ void pushResult(std::vector<DecoderWord> &out, const DecoderWord &cand, size_t c
 // (e.g. "i" -> "in", "is", "it"; "t" -> "to", "the", "that") are always found before deeper branches.
 template <typename Trie>
 void collectExactCompletions(const Trie &trie, const BeamState &seed, int inputSize, const FreqCallback &freqCb,
-                             int visitBudget, std::vector<DecoderWord> &results, size_t maxResults) {
+                             const ContextBoostCallback &contextBoost, int visitBudget,
+                             std::vector<DecoderWord> &results, size_t maxResults) {
   struct BfsItem {
     uint32_t arrayOffset;
     uint8_t len;
@@ -310,10 +314,11 @@ void collectExactCompletions(const Trie &trie, const BeamState &seed, int inputS
   auto emit = [&](const char32_t *buf, uint8_t len, int extraChars, uint8_t rawFreq) {
     const std::string wordStr = utf8Encode(buf, len);
     const uint8_t effFreq = freqCb ? freqCb(wordStr, rawFreq) : rawFreq;
+    const float boost = contextBoost ? contextBoost(wordStr) : 0.0f;
     BeamState tmp = seed;
     tmp.spatialCost = seed.spatialCost + kCompleteCost + 0.01f * static_cast<float>(extraChars - 1);
     tmp.exactFlags = 0;
-    const int score = scoreCandidate(tmp, inputSize, effFreq, true);
+    const int score = scoreCandidate(tmp, inputSize, effFreq, true, boost);
     pushResult(results, {wordStr, score, CandidateKind::Word, extraChars == 1}, maxResults);
   };
 
@@ -375,7 +380,8 @@ void collectExactCompletions(const Trie &trie, const BeamState &seed, int inputS
 template <typename Trie>
 std::vector<DecoderWord> runSuggest(const Trie &trie, const ProximityMap &prox, const std::vector<char32_t> &typed,
                                     const std::vector<int> &xs, const std::vector<int> &ys,
-                                    const FreqCallback &freqCb, int maxResults) {
+                                    const FreqCallback &freqCb, const ContextBoostCallback &contextBoost,
+                                    int maxResults) {
   const int N = static_cast<int>(typed.size());
   if (N <= 0 || N >= kMaxWordLength || trie.rootChildrenOffset() == kNoOffset || maxResults <= 0) return {};
 
@@ -591,9 +597,10 @@ std::vector<DecoderWord> runSuggest(const Trie &trie, const ProximityMap &prox, 
     if (!st.isTerminal() || st.isOffensive()) continue;
     const std::string wordStr = utf8Encode(st.word, st.wordLen);
     const uint8_t effFreq = evalFreq(wordStr, st.freq);
+    const float boost = (contextBoost && st.wordCount == 1) ? contextBoost(wordStr) : 0.0f;
 
     if (!st.isNotAWord()) {
-      const int score = scoreCandidate(st, N, effFreq, false);
+      const int score = scoreCandidate(st, N, effFreq, false, boost);
       pushResult(results, {wordStr, score, CandidateKind::Word, true}, static_cast<size_t>(maxResults));
     }
 
@@ -626,7 +633,7 @@ std::vector<DecoderWord> runSuggest(const Trie &trie, const ProximityMap &prox, 
     if (st.wordCount != 1 || (st.isAtNodeEnd() && st.childrenOffset == kNoOffset)) continue;
     if (st.isExactBase() && st.edits == 0 && st.proxCount == 0) {
       const int budget = (N <= 1) ? kMaxExactCompletionVisitsLen1 : kMaxExactCompletionVisits;
-      collectExactCompletions(trie, st, N, freqCb, budget, results, static_cast<size_t>(maxResults));
+      collectExactCompletions(trie, st, N, freqCb, contextBoost, budget, results, static_cast<size_t>(maxResults));
     } else {
       fuzzySeeds.push_back(&st);
     }
@@ -662,7 +669,8 @@ std::vector<DecoderWord> runSuggest(const Trie &trie, const ProximityMap &prox, 
         if (next.isTerminal() && !next.isNotAWord() && !next.isOffensive()) {
           const std::string wordStr = utf8Encode(next.word, next.wordLen);
           const uint8_t effFreq = evalFreq(wordStr, next.freq);
-          const int score = scoreCandidate(next, N, effFreq, true);
+          const float boost = contextBoost ? contextBoost(wordStr) : 0.0f;
+          const int score = scoreCandidate(next, N, effFreq, true, boost);
           pushResult(results, {wordStr, score, CandidateKind::Word, cur.extraDepth == 0},
                      static_cast<size_t>(maxResults));
         }
@@ -921,7 +929,7 @@ std::vector<ProximityMap::TapInfo> ProximityMap::buildTaps(const std::vector<cha
     const float fy = static_cast<float>(py);
     for (int b = 0; b < 26; ++b) {
       const int idx = letterIdx_[b];
-      if (idx < 0) continue;
+      if (idx < 0 || static_cast<size_t>(idx) >= keys_.size()) continue;
       const KeyGeom &g = keys_[static_cast<size_t>(idx)];
       const float nx = (fx - g.cx) * invW;
       const float ny = (fy - g.cy) * invH;
@@ -1046,14 +1054,15 @@ size_t t9StepCount(std::string_view s) {
 
 std::vector<DecoderWord> suggestEnDict(const EnDict &dict, const ProximityMap &prox,
                                        const std::vector<char32_t> &typed, const std::vector<int> &xs,
-                                       const std::vector<int> &ys, int maxResults) {
-  return runSuggest(dict, prox, typed, xs, ys, nullptr, maxResults);
+                                       const std::vector<int> &ys, int maxResults,
+                                       const ContextBoostCallback &contextBoost) {
+  return runSuggest(dict, prox, typed, xs, ys, nullptr, contextBoost, maxResults);
 }
 
 std::vector<DecoderWord> suggestMemoryTrie(const MemoryTrie &trie, const ProximityMap &prox,
                                            const std::vector<char32_t> &typed, const std::vector<int> &xs,
                                            const std::vector<int> &ys, const FreqCallback &freqCb, int maxResults) {
-  return runSuggest(trie, prox, typed, xs, ys, freqCb, maxResults);
+  return runSuggest(trie, prox, typed, xs, ys, freqCb, nullptr, maxResults);
 }
 
 std::vector<T9Candidate> t9SuggestEnDict(const EnDict &dict, const std::vector<T9Step> &steps,

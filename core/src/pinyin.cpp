@@ -1,5 +1,6 @@
 // SebType core: 中文 Pinyin Engine implementation (makePinyin). Pure C++20 STL, zero external deps. Apache-2.0, SebType.
 #include <sebtype/hosts.h>
+#include <sebtype/recent_context.h>
 
 #include "pinyin_dict.h"
 #include "pinyin_lattice.h"
@@ -193,6 +194,7 @@ class PinyinEngine final : public Engine {
         commit_ += rawInput_;
         clear();
       }
+      contextBefore_.clear();
       return false;
     }
 
@@ -321,6 +323,7 @@ class PinyinEngine final : public Engine {
           out.append(activeInputView());
         }
         commit_ += out;
+        appendContext(out);
         lastCommittedDigit_ = false;
         lastDigitSep_ = 0;
         clear();
@@ -416,6 +419,7 @@ class PinyinEngine final : public Engine {
     if (digitOf(k.sym) >= 0) {
       lastCommittedDigit_ = true;
       lastDigitSep_ = 0;
+      contextBefore_.clear();
       return false;
     }
     if (k.sym >= 0x21 && k.sym <= 0x7e) {
@@ -423,7 +427,14 @@ class PinyinEngine final : public Engine {
       if (handlePunctuation(ch)) return true;
       lastCommittedDigit_ = false;
       lastDigitSep_ = 0;
+      contextBefore_.clear();
       return false;
+    }
+    if (k.sym == ks::BackSpace) {
+      RecentContext::popLastUtf8Char(contextBefore_);
+    } else if (k.sym == ks::Return || k.sym == ks::KP_Enter || k.sym == ks::space ||
+               k.sym == ks::Left || k.sym == ks::Right || k.sym == ks::Up || k.sym == ks::Down) {
+      contextBefore_.clear();
     }
     lastCommittedDigit_ = false;
     lastDigitSep_ = 0;
@@ -517,6 +528,7 @@ class PinyinEngine final : public Engine {
       if (!cands_.empty()) out += cands_[0].text;
       else out.append(active);
     }
+    appendContext(out);
     if (traditional_) out = dict_.toTraditional(out);
     commit_ += out;
     clear();
@@ -524,6 +536,7 @@ class PinyinEngine final : public Engine {
 
   void flushInput() override {
     commit_ += rawInput_;
+    contextBefore_.clear();
     clear();
   }
 
@@ -614,6 +627,7 @@ class PinyinEngine final : public Engine {
     }
 
     commit_ += traditional_ ? dict_.toTraditional(fullSimp) : fullSimp;
+    appendContext(fullSimp);
     lastCommittedDigit_ = false;
     lastDigitSep_ = 0;
     clear();
@@ -641,6 +655,7 @@ class PinyinEngine final : public Engine {
       commit_ += rawInput_;
       clear();
     }
+    if (on) contextBefore_.clear();
     latin_ = on;
     lastCommittedDigit_ = false;
     lastDigitSep_ = 0;
@@ -679,7 +694,19 @@ class PinyinEngine final : public Engine {
 
   void setField(Field field) override {
     plain_ = (field == Field::Password || field == Field::Plain);
-    if (plain_) clear();
+    if (plain_) {
+      contextBefore_.clear();
+      clear();
+    }
+  }
+
+  void setContext(const std::string &before, const std::string & /*after*/, bool /*selection*/) override {
+    std::string next =
+        (plain_ || !dict_.valid()) ? std::string{} : dict_.toSimplified(RecentContext::utf8Tail(before, 64));
+    if (next != contextBefore_) {
+      contextBefore_ = std::move(next);
+      invalidate();
+    }
   }
 
   void setKeys(Keys keys, bool /*landscape*/) override {
@@ -744,12 +771,14 @@ class PinyinEngine final : public Engine {
 
   void forget() override {
     store_.forget();
+    contextBefore_.clear();
     invalidate();
   }
   std::string forgetError() const override { return store_.forgetError(); }
 
   void reload() override {
     clear();
+    contextBefore_.clear();
     store_.reload();
   }
   void deploy() override { reload(); }
@@ -800,11 +829,26 @@ class PinyinEngine final : public Engine {
     candsBuiltFor_ = 0;
   }
 
+  void appendContext(std::string_view simp) {
+    if (plain_ || simp.empty()) return;
+    contextBefore_.append(simp);
+    if (contextBefore_.size() > 64) contextBefore_ = RecentContext::utf8Tail(contextBefore_, 64);
+  }
+
+  uint32_t resolvePrevWordId() const {
+    if (plain_ || !dict_.valid()) return UINT32_MAX;
+    if (locked_.empty()) return dict_.resolveTrailingWordId(contextBefore_);
+    std::string ctx = contextBefore_;
+    for (const auto &sp : locked_) ctx += sp.simplifiedText;
+    return dict_.resolveTrailingWordId(ctx);
+  }
+
   void ensureCandidates(int want) {
     if (!composing() || want <= 0) return;
     if (candsBuiltFor_ >= want) return;
     const int target = std::max(want, std::max(pageSize_ * 2, 16));
     const std::string_view active = activeInputView();
+    const uint32_t prevWordId = resolvePrevWordId();
     if (isNineKeySession()) {
       const size_t base = activeStart();
       std::vector<pinyin::LockedSyllable> relLocked;
@@ -816,7 +860,7 @@ class PinyinEngine final : public Engine {
                                ls.isPrefix});
         }
       }
-      auto res = lattice_.decodeNineKey(active, relLocked, &store_, target, emoji_);
+      auto res = lattice_.decodeNineKey(active, relLocked, &store_, target, emoji_, prevWordId);
       cands_ = std::move(res.candidates);
       sidebar_ = std::move(res.sidebar);
       for (auto &e : sidebar_) {
@@ -828,7 +872,7 @@ class PinyinEngine final : public Engine {
       return;
     }
     sidebar_.clear();
-    cands_ = lattice_.decode(active, &store_, target, emoji_);
+    cands_ = lattice_.decode(active, &store_, target, emoji_, prevWordId);
 
     // Inject date/time triggers when no prefix is locked
     if (locked_.empty()) {
@@ -859,9 +903,15 @@ class PinyinEngine final : public Engine {
   void selectCharacter(bool first) {
     ensureCandidates(highlighted_ + 1);
     if (highlighted_ < 0 || highlighted_ >= static_cast<int>(cands_.size())) return;
-    std::string prefix;
-    for (const auto &sp : locked_) prefix += sp.simplifiedText;
-    if (traditional_ && !prefix.empty()) prefix = dict_.toTraditional(prefix);
+    std::string prefixSimp;
+    for (const auto &sp : locked_) prefixSimp += sp.simplifiedText;
+    const auto simpCps = pinyin::utf8Codepoints(cands_[highlighted_].text);
+    if (!simpCps.empty()) {
+      std::string simpCh;
+      pinyin::appendUtf8(first ? simpCps.front() : simpCps.back(), simpCh);
+      appendContext(prefixSimp + simpCh);
+    }
+    std::string prefix = traditional_ && !prefixSimp.empty() ? dict_.toTraditional(prefixSimp) : prefixSimp;
     const std::string text = traditional_ ? dict_.toTraditional(cands_[highlighted_].text) : cands_[highlighted_].text;
     const auto cps = pinyin::utf8Codepoints(text);
     if (cps.empty()) return;
@@ -937,32 +987,39 @@ class PinyinEngine final : public Engine {
     lastCommittedDigit_ = false;
     lastDigitSep_ = 0;
 
+    const auto emitPunct = [&](std::string_view p) {
+      commit_.append(p);
+      appendContext(p);
+      return true;
+    };
     switch (ch) {
-      case ',': commit_ += "，"; return true;
-      case '.': commit_ += "。"; return true;
-      case ';': commit_ += "；"; return true;
-      case ':': commit_ += "："; return true;
-      case '?': commit_ += "？"; return true;
-      case '!': commit_ += "！"; return true;
-      case '(': commit_ += "（"; return true;
-      case ')': commit_ += "）"; return true;
-      case '<': commit_ += "《"; return true;
-      case '>': commit_ += "》"; return true;
-      case '[': commit_ += "【"; return true;
-      case ']': commit_ += "】"; return true;
-      case '\\': commit_ += "、"; return true;
-      case '^': commit_ += "……"; return true;
-      case '_': commit_ += "——"; return true;
-      case '$': commit_ += "￥"; return true;
-      case '~': commit_ += "～"; return true;
-      case '"':
-        commit_ += doubleQuoteOpen_ ? "”" : "“";
+      case ',': return emitPunct("，");
+      case '.': return emitPunct("。");
+      case ';': return emitPunct("；");
+      case ':': return emitPunct("：");
+      case '?': return emitPunct("？");
+      case '!': return emitPunct("！");
+      case '(': return emitPunct("（");
+      case ')': return emitPunct("）");
+      case '<': return emitPunct("《");
+      case '>': return emitPunct("》");
+      case '[': return emitPunct("【");
+      case ']': return emitPunct("】");
+      case '\\': return emitPunct("、");
+      case '^': return emitPunct("……");
+      case '_': return emitPunct("——");
+      case '$': return emitPunct("￥");
+      case '~': return emitPunct("～");
+      case '"': {
+        const std::string_view q = doubleQuoteOpen_ ? "”" : "“";
         doubleQuoteOpen_ = !doubleQuoteOpen_;
-        return true;
-      case '\'':
-        commit_ += singleQuoteOpen_ ? "’" : "‘";
+        return emitPunct(q);
+      }
+      case '\'': {
+        const std::string_view q = singleQuoteOpen_ ? "’" : "‘";
         singleQuoteOpen_ = !singleQuoteOpen_;
-        return true;
+        return emitPunct(q);
+      }
       default: return false;
     }
   }
@@ -990,6 +1047,7 @@ class PinyinEngine final : public Engine {
   std::vector<pinyin::LockedSyllable> lockedSyls_;
   size_t cursorPos_ = 0;
   int highlighted_ = 0;
+  std::string contextBefore_;
   std::string commit_;
 
   std::vector<pinyin::DecodedCandidate> cands_;

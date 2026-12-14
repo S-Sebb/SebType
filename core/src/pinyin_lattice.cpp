@@ -23,6 +23,11 @@ constexpr float kNineKeyAbbr4Penalty = 6.5f;
 constexpr float kWordPenalty = 1.5f;
 constexpr float kBackoffPenalty = 1.8f;
 constexpr float kSingleCharBackoffPenalty = 2.0f;
+// Calibrated boundary weight for cross-word preceding-context bigrams at pos=start0 (#815).
+// Applied only when bigramLogProb > unigram (positive PMI) and capped so short words cannot shatter
+// strong multi-syllable words while contextually fitting homophones rise into top candidates.
+constexpr float kContextBigramWeight = 0.65f;
+constexpr float kContextBigramMaxBonus = 4.0f;
 constexpr float kPassthroughPenalty = 25.0f;
 constexpr float kCnEnHybridCost = 13.0f;
 constexpr float kCnEnAsciiCost = 18.0f;
@@ -586,7 +591,7 @@ std::vector<std::vector<PinyinLattice::SylArc>> PinyinLattice::parseSyllables(st
 
 std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice(
     std::string_view input, const std::vector<std::vector<SylArc>> &sylDag, const UserStore *store, bool allowSlips,
-    uint8_t maxWordEdits, bool correctionsOnly) const {
+    uint8_t maxWordEdits, bool correctionsOnly, uint32_t prevWordId) const {
   const size_t n = input.size();
   std::vector<std::vector<WordArc>> lattice(n + 1);
   if (!dict_ || !dict_->valid() || n == 0) return lattice;
@@ -740,6 +745,24 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
           addArc(startPos,
                  {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, bgWid, dict_->wordText(wid), nextPre, nextCode,
                   uni, nextCost + rpen, 0.0f, nextDepth, nextEdits, nextDepth > 1, false, nextExact, false});
+        }
+        // Admit up to 4 additional context-bigram-matched postings beyond `cap` at pos=start0 so contextually
+        // predicted lower-unigram homophones can enter the lattice before zh_lm runs (#815).
+        if (startPos == start0 && prevWordId != UINT32_MAX && !correctionsOnly && posts.size() > cap) {
+          const size_t scanEnd = std::min<size_t>(posts.size(), cap + 32);
+          size_t addedBg = 0;
+          for (size_t i = cap; i < scanEnd && addedBg < 4; ++i) {
+            const uint32_t wid = postingWordId(posts[i]);
+            const float rpen = postingReadingPenalty(posts[i]);
+            const uint32_t bgWid = (nextDepth == 1 && rpen > 0.5f) ? UINT32_MAX : wid;
+            if (bgWid == UINT32_MAX) continue;
+            const float uni = dict_->wordUnigram(wid);
+            if (contextBigramBonus(prevWordId, bgWid, uni) <= 0.0f) continue;
+            addArc(startPos,
+                   {static_cast<uint16_t>(startPos), sa.end, sa.nextPos, bgWid, dict_->wordText(wid), nextPre, nextCode,
+                    uni, nextCost + rpen, 0.0f, nextDepth, nextEdits, nextDepth > 1, false, nextExact, false});
+            ++addedBg;
+          }
         }
 
         // Continue walking deeper if internal node
@@ -1071,9 +1094,19 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
   return lattice;
 }
 
+float PinyinLattice::contextBigramBonus(uint32_t prevWordId, uint32_t wordId, float unigram) const {
+  if (!dict_ || prevWordId == UINT32_MAX || wordId == UINT32_MAX) return 0.0f;
+  if (auto bg = dict_->bigramLogProb(prevWordId, wordId)) {
+    const float gain = *bg - unigram;
+    if (gain > 0.0f) return std::min(kContextBigramMaxBonus, kContextBigramWeight * gain);
+  }
+  return 0.0f;
+}
+
 std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view input,
                                                              const std::vector<std::vector<WordArc>> &arcs, int kBest,
-                                                             int maxEdits, bool requireEdit) const {
+                                                             int maxEdits, bool requireEdit,
+                                                             uint32_t prevWordId) const {
   const size_t n = input.size();
   const size_t start0 = skipQuotes(input, 0);
 
@@ -1089,7 +1122,7 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
 
   // Forward Viterbi: at each pos, keep top kBeamWidth states
   std::vector<std::vector<State>> dp(n + 1);
-  dp[start0].push_back({0.0f, UINT32_MAX, -1, -1, -1, 0, 0});
+  dp[start0].push_back({0.0f, prevWordId, -1, -1, -1, 0, 0});
 
   auto arcTransitionScore = [&](const State &st, const WordArc &arc) -> float {
     float lm = arc.unigram;
@@ -1105,6 +1138,8 @@ std::vector<DecodedCandidate> PinyinLattice::runViterbiNBest(std::string_view in
         lm = arc.unigram - kBackoffPenalty;
         backedOff = true;
       }
+    } else if (st.prevWordId != UINT32_MAX && arc.wordId != UINT32_MAX) {
+      lm += contextBigramBonus(st.prevWordId, arc.wordId, arc.unigram);
     }
     if (backedOff && st.prevSylCount == 1 && arc.sylCount == 1) lm -= kSingleCharBackoffPenalty;
     return lm - kWordPenalty - arc.extraCost + arc.userBonus;
@@ -1326,7 +1361,7 @@ bool PinyinLattice::isSuspect(const DecodedCandidate &top, std::string_view /*in
 }
 
 std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput, const UserStore *store,
-                                                    int maxCandidates, bool includeEmoji) const {
+                                                    int maxCandidates, bool includeEmoji, uint32_t prevWordId) const {
   std::vector<DecodedCandidate> out;
   if (!dict_ || !dict_->valid() || activeInput.empty() || maxCandidates <= 0) return out;
 
@@ -1336,16 +1371,16 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
 
   // --- Pass 1: Exact + Fuzzy + PartialLast + Abbr + UserStore + 个-split ---
   const auto dag1 = parseSyllables(activeInput, false);
-  const auto lattice1 = buildWordLattice(activeInput, dag1, store, false);
-  auto full = runViterbiNBest(activeInput, lattice1, kMaxFullBest, 0, false);
+  const auto lattice1 = buildWordLattice(activeInput, dag1, store, false, 2, false, prevWordId);
+  auto full = runViterbiNBest(activeInput, lattice1, kMaxFullBest, 0, false, prevWordId);
 
   // --- Pass 2: Slip lattice if Pass 1 looks suspect() ---
   std::vector<std::vector<SylArc>> dag2;
   std::vector<std::vector<WordArc>> lattice2;
   if (full.empty() || isSuspect(full[0], activeInput)) {
     dag2 = parseSyllables(activeInput, true);
-    lattice2 = buildWordLattice(activeInput, dag2, store, true, 1);
-    auto corr = runViterbiNBest(activeInput, lattice2, 4, 2, true);
+    lattice2 = buildWordLattice(activeInput, dag2, store, true, 1, false, prevWordId);
+    auto corr = runViterbiNBest(activeInput, lattice2, 4, 2, true, prevWordId);
     if (!corr.empty()) {
       // Merge Pass 2 candidates ahead of fragmented Pass 1 candidates if higher scoring (never overriding exactFull)
       const bool p1Exact = !full.empty() && full[0].exactFull && !full[0].sentence && !full[0].hasPassthrough;
@@ -1410,10 +1445,13 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
   float bestExactSingleWordScore = -std::numeric_limits<float>::infinity();
   float bestLatinSingleWordScore = -std::numeric_limits<float>::infinity();
   const WordArc *bestExactSingleWordArc = nullptr;
+  auto startArcEff = [&](const WordArc &a) -> float {
+    return a.unigram + contextBigramBonus(prevWordId, a.wordId, a.unigram) - a.extraCost + a.userBonus;
+  };
   for (const auto &a : lattice1[start0]) {
     if (a.nextPos == n && !a.hasPassthrough) {
       fullArcs.push_back(&a);
-      const float arcScore = a.unigram - kWordPenalty - a.extraCost + a.userBonus;
+      const float arcScore = startArcEff(a) - kWordPenalty;
       bestSingleWordScore = std::max(bestSingleWordScore, arcScore);
       if (a.isLatin) {
         hasLatinSingleWord = true;
@@ -1433,13 +1471,12 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       if (a.nextPos == n && !a.hasPassthrough && a.edits > 0) {
         fullArcs.push_back(&a);
         hasSlipSingleWord = true;
-        bestSingleWordScore = std::max(bestSingleWordScore, a.unigram - kWordPenalty - a.extraCost + a.userBonus);
+        bestSingleWordScore = std::max(bestSingleWordScore, startArcEff(a) - kWordPenalty);
       }
     }
   }
-  std::stable_sort(fullArcs.begin(), fullArcs.end(), [](const WordArc *a, const WordArc *b) {
-    return (a->unigram - a->extraCost + a->userBonus) > (b->unigram - b->extraCost + b->userBonus);
-  });
+  std::stable_sort(fullArcs.begin(), fullArcs.end(),
+                   [&](const WordArc *a, const WordArc *b) { return startArcEff(*a) > startArcEff(*b); });
 
   // Helper to enumerate all full-span trie postings lazily when needed for deep paging or single-syllable heads.
   auto collectDeepFull = [&]() {
@@ -1465,7 +1502,10 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
           const auto posts = dict_->postingsFor(f.trieTarget);
           for (uint32_t packed : posts) {
             const uint32_t wid = postingWordId(packed);
-            const float eff = dict_->wordUnigram(wid) - postingReadingPenalty(packed) - f.cost;
+            const float uni = dict_->wordUnigram(wid);
+            const float rpen = postingReadingPenalty(packed);
+            const uint32_t bgWid = (f.depth == 1 && rpen > 0.5f) ? UINT32_MAX : wid;
+            const float eff = uni + contextBigramBonus(prevWordId, bgWid, uni) - rpen - f.cost;
             deepFull.push_back({dict_->wordText(wid), {}, f.preedit, f.code, n, eff, false, false, f.exactFull,
                                 f.edits > 0, false});
           }
@@ -1527,7 +1567,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     size_t exactEmitted = 0;
     for (const WordArc *a : fullArcs) {
       if (!a->exactFull) continue;
-      const float eff = a->unigram - a->extraCost + a->userBonus;
+      const float eff = startArcEff(*a);
       if (exactEmitted >= 4 || eff < kCommonSingleCharFloor) break;
       const size_t before = out.size();
       pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, eff, a->learned, false, a->exactFull, a->edits > 0,
@@ -1536,7 +1576,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     }
     // Follow with all remaining full-span arcs in natural score order (and any Pass 2 slip candidates).
     for (const WordArc *a : fullArcs) {
-      pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
+      pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, startArcEff(*a), a->learned,
                   false, a->exactFull, a->edits > 0, false});
     }
     for (const auto &c : full) {
@@ -1578,7 +1618,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
               if (a1.wordId != UINT32_MAX && a2.wordId != UINT32_MAX) {
                 if (auto bg = dict_->bigramLogProb(a1.wordId, a2.wordId)) lm2 = *bg;
               }
-              const float sc = (a1.unigram - kWordPenalty - a1.extraCost + a1.userBonus) +
+              const float sc = (startArcEff(a1) - kWordPenalty) +
                                (lm2 - kWordPenalty - a2.extraCost + a2.userBonus);
               auto it = bestByWord2.find(a2.text);
               if (it == bestByWord2.end() || sc > it->second.score) {
@@ -1600,7 +1640,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
               if (a1.wordId != UINT32_MAX && a2.wordId != UINT32_MAX) {
                 if (auto bg = dict_->bigramLogProb(a1.wordId, a2.wordId)) lm2 = *bg;
               }
-              const float sc = (a1.unigram - kWordPenalty - a1.extraCost + a1.userBonus) +
+              const float sc = (startArcEff(a1) - kWordPenalty) +
                                (lm2 - kWordPenalty - a2.extraCost + a2.userBonus);
               auto it = bestByWord1.find(a1.text);
               if (it == bestByWord1.end() || sc > it->second.score) {
@@ -1823,7 +1863,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
                   if (a.exactFull) exactLat[p].push_back(a);
                 }
               }
-              auto exactFull = runViterbiNBest(activeInput, exactLat, kMaxFullBest, 0, false);
+              auto exactFull = runViterbiNBest(activeInput, exactLat, kMaxFullBest, 0, false, prevWordId);
               pickExactFrom(exactFull);
             }
             for (auto &fb : exFallback) {
@@ -1853,7 +1893,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       if (!hasExactSingleWord || fuzzyMask_ != 0) {
         for (const WordArc *a : fullArcs) {
           if (out.size() >= kHeadFullMultiWords) break;
-          pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
+          pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, startArcEff(*a), a->learned,
                       false, a->exactFull, a->edits > 0, false});
         }
       }
@@ -1866,7 +1906,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       if (bestExactSingleWordArc && fuzzyMask_ == 0 && !full.empty() && full[0].sentence &&
           full[0].score < bestExactSingleWordScore + kWordOverSyntheticMargin) {
         const WordArc *a = bestExactSingleWordArc;
-        pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
+        pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, startArcEff(*a), a->learned,
                     false, a->exactFull, a->edits > 0, false});
       }
       bool emittedSynthetic = false;
@@ -1887,13 +1927,13 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       for (const WordArc *a : fullArcs) {
         if (out.size() >= kHeadFullMultiWords) break;
         if (hasExactSingleWord && !a->exactFull) continue;
-        pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
+        pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, startArcEff(*a), a->learned,
                     false, a->exactFull, a->edits > 0, false});
       }
       if (!hasExactSingleWord || fuzzyMask_ != 0) {
         for (const WordArc *a : fullArcs) {
           if (out.size() >= kHeadFullMultiWords) break;
-          pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
+          pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, startArcEff(*a), a->learned,
                       false, a->exactFull, a->edits > 0, false});
         }
       }
@@ -1908,7 +1948,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
           for (const WordArc *a : fullArcs) {
             if (!a->exactFull) continue;
             DecodedCandidate exactCand{a->text, {}, a->preedit, a->canonicalCode, n,
-                                       a->unigram - a->extraCost + a->userBonus, a->learned, false, true,
+                                       startArcEff(*a), a->learned, false, true,
                                        a->edits > 0, false};
             const auto existing = std::ranges::find(out, exactCand.text, &DecodedCandidate::text);
             const size_t insertAt = std::min<size_t>(2, out.size());
@@ -3204,7 +3244,8 @@ std::vector<NineKeySidebarEntry> PinyinLattice::computeNineKeySidebar(
 
 NineKeyDecodeResult PinyinLattice::decodeNineKey(std::string_view activeInput,
                                                  const std::vector<LockedSyllable> &lockedSyls,
-                                                 const UserStore *store, int maxCandidates, bool includeEmoji) const {
+                                                 const UserStore *store, int maxCandidates, bool includeEmoji,
+                                                 uint32_t prevWordId) const {
   NineKeyDecodeResult res;
   if (!dict_ || !dict_->valid() || activeInput.empty() || maxCandidates <= 0) return res;
 
@@ -3227,7 +3268,7 @@ NineKeyDecodeResult PinyinLattice::decodeNineKey(std::string_view activeInput,
 
   const auto dag = parseNineKeySyllables(activeInput, lockedSyls);
   const auto lattice = buildNineKeyWordLattice(activeInput, dag, lockedSyls, store, unlockedStart);
-  auto full = runViterbiNBest(activeInput, lattice, kMaxNineKeyFullBest, 0, false);
+  auto full = runViterbiNBest(activeInput, lattice, kMaxNineKeyFullBest, 0, false, prevWordId);
 
   auto &out = res.candidates;
   std::unordered_set<std::string> seen;
