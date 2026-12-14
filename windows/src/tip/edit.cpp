@@ -82,20 +82,59 @@ bool readBefore(TfEditCookie ec, ITfRange *range, LONG units, std::wstring &text
 
 }  // namespace
 
-std::string TextService::textBefore(ITfContext *context) {
+bool TextService::readSurroundingBefore(TfEditCookie ec, ITfRange *selectionRange, LONG maxUnits, std::wstring &out) {
+  out.clear();
+  if (!selectionRange || maxUnits <= 0) return false;
+  ITfRange *range = nullptr;
+  if (FAILED(selectionRange->Clone(&range)) || !range) return false;
+  LONG moved = 0;
+  bool ok = false;
+  if (SUCCEEDED(range->Collapse(ec, TF_ANCHOR_START)) &&
+      SUCCEEDED(range->ShiftStart(ec, -maxUnits, &moved, nullptr)) && moved <= 0) {
+    if (moved == 0) {
+      ok = true;
+    } else {
+      std::wstring buf(static_cast<size_t>(-moved), L'\0');
+      ULONG got = 0;
+      if (SUCCEEDED(range->GetText(ec, 0, buf.data(), static_cast<ULONG>(buf.size()), &got))) {
+        buf.resize(std::min<size_t>(got, buf.size()));
+        // Strip TS_CHAR_EMBEDDED (U+FFFC) object placeholders (inline images/embedded objects).
+        std::erase(buf, static_cast<wchar_t>(0xFFFC));
+        // Shifting back by a fixed UTF-16 offset can split a surrogate pair; drop a leading orphan low surrogate.
+        if (!buf.empty() && IS_LOW_SURROGATE(buf.front())) buf.erase(buf.begin());
+        out = std::move(buf);
+        ok = true;
+      }
+    }
+  }
+  range->Release();
+  return ok;
+}
+
+bool TextService::textBefore(ITfContext *context, LONG maxUnits, std::string &out, bool requireEmptySelection) {
+  out.clear();
+  if (!context || maxUnits <= 0) return false;
   std::wstring text;
-  if (committed_.empty()) return {};
-  editSession(
+  bool ok = false;
+  const HRESULT hr = editSession(
       context, clientId_,
       [&](TfEditCookie ec) {
-        if (ITfRange *range = caret(ec, context)) {
-          if (!readBefore(ec, range, static_cast<LONG>(committed_.size()), text)) text.clear();
-          range->Release();
+        TF_SELECTION sel{};
+        ULONG n = 0;
+        if (FAILED(context->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &n)) || !n || !sel.range) return S_OK;
+        bool allowed = true;
+        if (requireEmptySelection) {
+          BOOL empty = FALSE;
+          allowed = SUCCEEDED(sel.range->IsEmpty(ec, &empty)) && empty;
         }
+        if (allowed) ok = readSurroundingBefore(ec, sel.range, maxUnits, text);
+        sel.range->Release();
         return S_OK;
       },
-      true, TF_ES_READ);
-  return utf8(text);
+      /*sync=*/true, TF_ES_READ);
+  if (FAILED(hr) || !ok) return false;
+  out = utf8(text);
+  return true;
 }
 
 void TextService::endComposition(TfEditCookie ec, ITfContext *context, ITfComposition *composition,

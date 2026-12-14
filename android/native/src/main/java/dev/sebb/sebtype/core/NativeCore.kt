@@ -123,6 +123,7 @@ object NativeCore {
 
     @JvmStatic external fun selectLanguage(lang: Int)
     @JvmStatic external fun setField(field: Int, learning: Boolean)
+    @JvmStatic external fun setScope(scope: String, named: Boolean)
     @JvmStatic external fun setKeys(keys: Int, landscape: Boolean)
 
     /** A key as an X11 keysym (a character's: [charSym]); [NativeState.taken] says whether the engine took it. */

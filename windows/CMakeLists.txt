@@ -59,6 +59,10 @@ if(NOT SEBTYPE_TIP_ONLY)
   target_include_directories(rime-migrate-test PRIVATE src ../core/src)
   target_link_libraries(rime-migrate-test PRIVATE sebtype-pinyin)
 
+  add_executable(server-context-test test/server_context_test.cpp)
+  target_include_directories(server-context-test PRIVATE src ../core/include)
+  target_link_libraries(server-context-test PRIVATE sebtype-logic)
+
   add_executable(sebtype-server WIN32 src/server.cpp)
   target_link_libraries(sebtype-server PRIVATE
     sebtype-pinyin sebtype-wubi sebtype-chinese sebtype_zh_lm

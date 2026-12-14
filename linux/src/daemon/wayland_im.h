@@ -194,6 +194,7 @@ class WaylandImSession final : public FrontendSink {
   uint32_t serial() const { return serial_; }
   const wayland::ContentPolicy &contentPolicy() const { return policy_; }
   bool repeatActive() const { return repeatingKey_.has_value(); }
+  uint64_t contextPushCount() const { return contextPushCount_; }
 
   void setRepeatInfo(int32_t rate, int32_t delay);
 
@@ -220,6 +221,9 @@ class WaylandImSession final : public FrontendSink {
   void cancelRepeat();
   void clearClientPreedit();
   void applyContentPolicy();
+  void applyScope();
+  void forwardSurroundingContext();
+  void invalidatePushedContext();
 
   SebTypeApp *app_ = nullptr;
   WaylandContextSink *sink_ = nullptr;
@@ -236,6 +240,11 @@ class WaylandImSession final : public FrontendSink {
   std::string surroundingText_;
   uint32_t surroundingCursor_ = 0;
   uint32_t surroundingAnchor_ = 0;
+  bool hasSurrounding_ = false;
+  bool hasPushedContext_ = false;
+  Lang lastContextLang_ = Lang::English;
+  SurroundingContext lastContext_{};
+  uint64_t contextPushCount_ = 0;
 
   std::unordered_set<uint32_t> forwardedKeys_;
   std::unordered_set<uint32_t> swallowedKeys_;

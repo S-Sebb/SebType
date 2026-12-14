@@ -381,6 +381,8 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         editor = fieldEditor
         kind = FieldKind.of(info)
         editor.start(info, kind)
+        val (scope, namedScope) = activeScope(info)
+        NativeCore.post { setScope(scope, namedScope) }
         keys.forget()
         waiting.cancel()
         layoutRefreshQueued = false
@@ -458,6 +460,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         resetMultiTap()
         NativeCore.drain() // the results still to come land in this field
         if (composing) NativeCore.post { clear().recorded() }
+        NativeCore.post { setScope("", false) }
         editor.finishComposing()
         state = null
         if (views) strip.preedit = ""
@@ -578,6 +581,26 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     }
 
     /**
+     * Refreshes 中文 / 日本語 context after direct field mutations (non-composing Backspace, emoji,
+     * long-press punctuation, clipboard paste, cursor/delete swipes) whose [Editor.expect] causes
+     * [onUpdateSelection] to treat them as internal rather than external edits.
+     */
+    private fun syncCjkContext() {
+        if (!toEngine) return
+        when (lang) {
+            CHINESE -> chineseContext()
+            JAPANESE -> japaneseContext()
+        }
+    }
+
+    /** RAM-only per-app context scope for [NativeCore.setScope]; cleared on password, incognito, search, or unnamed fields. */
+    private fun activeScope(info: EditorInfo? = currentInputEditorInfo): Pair<String, Boolean> {
+        if (searching != null) return "" to false
+        val learningAllowed = kind.learns && !incognito
+        return resolveAppScope(info?.packageName, field(), incognito, learningAllowed)
+    }
+
+    /**
      * Settings' English options and the personal dictionary's English words (Android's user dictionary,
      * read on the engine thread): core/ makes its dictionary of them again only when they changed.
      */
@@ -602,6 +625,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         val lang = lang
         val field = field()
         val learning = kind.learns && !incognito
+        val (scope, namedScope) = activeScope()
         // English reads the words around the cursor for its corrections and next words, and reopens the word
         // the cursor is at. Its edits are checked against the field first (#280).
         editor.checked = lang == ENGLISH
@@ -616,6 +640,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             clear()
             selectLanguage(lang)
             setField(field, learning)
+            setScope(scope, namedScope)
             // Nothing typed in the new field: the next letter's capital reads no word left from the last one
             engineText.enter(before.orEmpty())
             before?.let { setContext(it, around.after, !around.reopen) }
@@ -704,7 +729,9 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                     post({
                         if (engineComposing) key(NativeCore.charSym('1'.code), 0).recorded()
                         else key(NativeCore.charSym(idleCp), 0).recorded()
-                    }) { show(it, then = if (!it.taken) { { editor.commit(text) } } else null) }
+                    }) {
+                        if (show(it, then = if (!it.taken) { { editor.commit(text) } } else null) && !it.taken) syncCjkContext()
+                    }
                 } else {
                     type(text)
                 }
@@ -717,7 +744,9 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                     post({
                         if (engineComposing) clear().recorded()
                         else key(NativeCore.charSym(idleCp), 0).recorded()
-                    }) { show(it, then = if (!it.taken) { { editor.commit(text) } } else null) }
+                    }) {
+                        if (show(it, then = if (!it.taken) { { editor.commit(text) } } else null) && !it.taken) syncCjkContext()
+                    }
                 } else {
                     type(text)
                 }
@@ -728,11 +757,20 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                 resetMultiTap()
                 refresh()
             }
-            Code.SPACE -> { resetMultiTap(); whileComposing(NativeCore.charSym(' '.code)) { editor.commit(" ") } }
-            Code.ENTER -> { resetMultiTap(); whileComposing(NativeCore.XK_Return) { editor.enter() } }
+            Code.SPACE -> { resetMultiTap(); whileComposing(NativeCore.charSym(' '.code)) { editor.commit(" "); syncCjkContext() } }
+            Code.ENTER -> {
+                resetMultiTap()
+                whileComposing(NativeCore.XK_Return) {
+                    editor.enter()
+                    if (kind.enter == FieldKind.Enter.NEWLINE) syncCjkContext()
+                }
+            }
             Code.DELETE -> {
                 resetMultiTap()
-                whileComposing(NativeCore.XK_BackSpace) { editor.deleteBefore() }
+                whileComposing(NativeCore.XK_BackSpace) {
+                    editor.deleteBefore()
+                    syncCjkContext()
+                }
             }
             Code.SYMBOLS -> { resetMultiTap(); setPage(if (page != Page.SYMBOLS) Page.SYMBOLS else Page.LETTERS) }
             Code.SYMBOLS2 -> { resetMultiTap(); setPage(Page.SYMBOLS2) }
@@ -757,7 +795,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         val cp = text.firstOrNull()?.code ?: return
         chineseContextIfMissed()
         post({ key(NativeCore.charSym(cp), 0).recorded() }) {
-            show(it, then = if (!it.taken) { { editor.commit(text) } } else null)
+            if (show(it, then = if (!it.taken) { { editor.commit(text) } } else null) && !it.taken) syncCjkContext()
         }
     }
 
@@ -787,6 +825,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             post({ if (engineComposing) flush().recorded() else null }) { st ->
                 if (st != null) show(st)
                 editor.commit(text)
+                syncCjkContext()
             }
             return
         }
@@ -798,12 +837,13 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             post({ if (engineComposing) flush().recorded() else null }) { st ->
                 if (st != null) show(st)
                 editor.commit(text)
+                syncCjkContext()
             }
             return
         }
         if (Character.charCount(cp) == text.length && cp < 0x80) {
             post({ key(NativeCore.charSym(cp), 0).recorded() }) {
-                show(it, then = if (!it.taken) { { editor.commit(text) } } else null)
+                if (show(it, then = if (!it.taken) { { editor.commit(text) } } else null) && !it.taken) syncCjkContext()
             }
             return
         }
@@ -812,6 +852,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         post({ if (engineComposing) flush().recorded() else null }) { st ->
             if (st != null) show(st)
             editor.commit(text)
+            syncCjkContext()
         }
     }
 
@@ -1052,6 +1093,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             if (states == null || english) editor.moveBy(by)
             // As any cursor move, into a word reopens it (#280)
             if (english && toEngine) englishContext()
+            else if (states == null) syncCjkContext()
         }
     }
 
@@ -1070,6 +1112,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             if (done) autoShift()
             // English reads the text the words went from (#280)
             if (done && english && toEngine) englishContext()
+            else if (done) syncCjkContext()
         }
     }
 
@@ -1642,9 +1685,13 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     // From a search's results it goes into the field, and the search stays, as today's.
     override fun onEmoji(text: String, face: Boolean) = intoField(endsSearch = false) {
         // An ASCII face gets a space either side, as today's
-        if (!face) return@intoField fieldEditor.commit(text)
-        val before = fieldEditor.textBefore(1)
-        fieldEditor.commit((if (before.isEmpty() || before.last().isWhitespace()) "" else " ") + text + " ")
+        if (!face) {
+            fieldEditor.commit(text)
+        } else {
+            val before = fieldEditor.textBefore(1)
+            fieldEditor.commit((if (before.isEmpty() || before.last().isWhitespace()) "" else " ") + text + " ")
+        }
+        if (searching == null) syncCjkContext()
     }
 
     override fun onLetters() = open(Panel.NONE)
@@ -1654,8 +1701,10 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     override fun onClip() {
         val quick = clipboard.quickClip ?: return
         intoField {
-            if (quick.text != null) fieldEditor.commit(quick.text)
-            else quick.uri?.let { pasteImage(it, quick.mimeTypes) }
+            if (quick.text != null) {
+                fieldEditor.commit(quick.text)
+                if (searching == null) syncCjkContext()
+            } else quick.uri?.let { pasteImage(it, quick.mimeTypes) }
         }
         clipboard.dropQuick()
     }
@@ -1663,8 +1712,10 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     private fun onPasteClip(clip: Clipboard.Clip) {
         intoField {
             val file = clipboard.imageFile(clip)
-            if (clip.text != null) fieldEditor.commit(clip.text)
-            else if (file != null) pasteImage(ClipProvider.share(this, file, clip.mimeTypes.firstOrNull() ?: "image/png"), clip.mimeTypes)
+            if (clip.text != null) {
+                fieldEditor.commit(clip.text)
+                if (searching == null) syncCjkContext()
+            } else if (file != null) pasteImage(ClipProvider.share(this, file, clip.mimeTypes.firstOrNull() ?: "image/png"), clip.mimeTypes)
         }
         clipboard.pasted(clip)
         clipboard.dropQuick()
@@ -1783,9 +1834,28 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         prefs.edit().putBoolean("incognito", on).apply()
         val field = field()
         val learning = kind.learns && !on
-        NativeCore.post { setField(field, learning) }
+        val (scope, namedScope) = activeScope()
+        NativeCore.post {
+            setField(field, learning)
+            setScope(scope, namedScope)
+        }
         refresh()
     }
+}
+
+/**
+ * Resolves the trusted RAM-only app scope for [NativeCore.setScope]. Only non-blank package names in normal
+ * text fields with learning enabled (non-password, non-incognito) receive a named scope.
+ */
+internal fun resolveAppScope(
+    packageName: String?,
+    field: Int,
+    incognito: Boolean,
+    learningAllowed: Boolean,
+): Pair<String, Boolean> {
+    val pkg = packageName?.takeIf { it.isNotBlank() }
+    val named = pkg != null && field == NativeCore.FIELD_TEXT && !incognito && learningAllowed
+    return if (named) pkg to true else "" to false
 }
 
 /** An update gets 中文 ready before the keyboard next shows (#40). */

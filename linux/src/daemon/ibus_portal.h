@@ -87,6 +87,10 @@ bool isGenericClientName(std::string_view name);
 size_t utf8CodePointCount(std::string_view text);
 size_t utf8ByteOffsetForCodePoints(std::string_view text, size_t codePoints);
 uint32_t utf8CodePointsInPrefix(std::string_view text, size_t byteOffset);
+SurroundingContext extractSurroundingContext(std::string_view text, uint32_t cursorCodePoints,
+                                             uint32_t anchorCodePoints,
+                                             size_t maxBeforeBytes = kMaxSurroundingBeforeBytes,
+                                             size_t maxAfterBytes = kMaxSurroundingAfterBytes);
 PreeditData buildPreeditData(const Preedit &preedit);
 
 }  // namespace ibus
@@ -110,11 +114,13 @@ class IbusContext final : public FrontendSink {
   const std::string &sender() const { return sender_; }
   const std::string &appId() const { return appId_; }
   bool namedApp() const { return namedApp_; }
+  uint64_t contextPushCount() const { return contextPushCount_; }
 
   void onFocusIn();
   void onFocusOut();
   void onReset();
   void onContentType(uint32_t purpose, uint32_t hints);
+  void onSurroundingText(std::string text, uint32_t cursorPos, uint32_t anchorPos);
 
   // FrontendSink
   bool wantsPreeditInPanel(Lang lang, bool pinyinRowSetting) const override;
@@ -131,6 +137,9 @@ class IbusContext final : public FrontendSink {
   void hideLookupTable();
   void hideAuxiliaryText();
   void maybeRequestSurroundingText();
+  bool hasTrustedScope() const;
+  void forwardSurroundingContext();
+  void invalidatePushedContext();
   sd_bus_message *newContextSignal(const char *member) const;
   void emitSimpleSignal(const char *member) const;
   int checkOwner(sd_bus_message *m, sd_bus_error *retError) const;
@@ -178,6 +187,10 @@ class IbusContext final : public FrontendSink {
   uint32_t surroundingAnchor_ = 0;
   bool hasSurrounding_ = false;
   bool surroundingRequested_ = false;
+  bool hasPushedContext_ = false;
+  Lang lastContextLang_ = Lang::English;
+  SurroundingContext lastContext_{};
+  uint64_t contextPushCount_ = 0;
 
   int32_t cursorX_ = 0, cursorY_ = 0, cursorW_ = 0, cursorH_ = 0;
   bool hasCursor_ = false;

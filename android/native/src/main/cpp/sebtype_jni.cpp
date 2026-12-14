@@ -313,6 +313,12 @@ void setField(JNIEnv *, jclass, jint field, jboolean learning) {
   core->setField(static_cast<Field>(field), learning);
 }
 
+void setScope(JNIEnv *env, jclass, jstring scope, jboolean named) {
+  const std::string s = str(env, scope);
+  std::lock_guard g(lock);
+  if (core) core->setScope(s, named);
+}
+
 void setKeys(JNIEnv *, jclass, jint keys, jboolean landscape) {
   std::lock_guard g(lock);
   core->setKeys(static_cast<Keys>(keys), landscape);
@@ -521,6 +527,7 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *javaVm, void *) {
       {"settings", "()Ljava/lang/String;", reinterpret_cast<void *>(settings)},
       {"selectLanguage", "(I)V", reinterpret_cast<void *>(selectLanguage)},
       {"setField", "(IZ)V", reinterpret_cast<void *>(setField)},
+      {"setScope", "(Ljava/lang/String;Z)V", reinterpret_cast<void *>(setScope)},
       {"setKeys", "(IZ)V", reinterpret_cast<void *>(setKeys)},
       {"key", ii.c_str(), reinterpret_cast<void *>(key)},
       {"keyAt", iiii.c_str(), reinterpret_cast<void *>(keyAt)},

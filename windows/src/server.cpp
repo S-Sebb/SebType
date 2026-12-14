@@ -30,6 +30,7 @@
 #include "gate.h"
 #include "pipe.h"
 #include "rime_migrate.h"
+#include "server_context.h"
 #include "zh_lm.h"
 
 #include <sddl.h>
@@ -487,6 +488,7 @@ void CALLBACK onForegroundWindow(HWINEVENTHOOK, DWORD, HWND hwnd, LONG, LONG, DW
     // end temporary Shift-English so returning to the previous app starts fresh (#778).
     core->endLatin(Lang::Chinese);
     core->endLatin(Lang::Japanese);
+    core->setScope("", false);
     focusedClient = fgPid;
   }
 }
@@ -535,18 +537,21 @@ Reply handle(const Request &q, HANDLE pipe) {
         if (focusedClient != 0 && pid != focusedClient) core->endLatin(q.lang);
         focusedClient = pid;
       }
-      if (!q.before.empty()) core->setContext(q.before);
+      applyClientScope(*core, pid);
+      applyRequestContext(*core, q);
       taken = core->key(q.key);
       break;
     case Op::Select: core->select(q.index); break;
     case Op::Page: core->changePage(q.next); break;
     case Op::FocusOut:  // another app's typing since stays its own: a late FocusOut neither commits nor drops it
       if (!reset) {
+        clearClientScopeOnFocusOut(*core, pid, focusedClient, /*isActiveComposer=*/false);
         Reply r = idle(q.lang);
         r.pending = true;  // its text service keeps what it showed (leftInField)
         return r;
       }
       core->focusOut();
+      clearClientScopeOnFocusOut(*core, pid, focusedClient, /*isActiveComposer=*/true);
       break;
     case Op::FocusIn:  // another app's typing, in another language, goes: its FocusOut keeps what it showed (#688)
       reloadSettings(/*force=*/false);
@@ -559,12 +564,15 @@ Reply handle(const Request &q, HANDLE pipe) {
         if (focusedClient != 0 && pid != focusedClient) core->endLatin(q.lang);
         focusedClient = pid;
       }
+      applyClientScope(*core, pid);
+      applyRequestContext(*core, q);
       core->takeNotice(true);
       break;
     case Op::Language:  // also from another keyboard, which the core never saw: the language starts fresh (#489)
       reloadSettings(/*force=*/false);
       core->cancelShift();
       if (pid != 0) focusedClient = pid;
+      applyClientScope(*core, pid);
       if (core->language() != q.lang) {
         // The switch commits what was typed into the app that typed it, not another app's: that one's is dropped,
         // and its FocusOut keeps what it showed (#688).
@@ -583,6 +591,7 @@ Reply handle(const Request &q, HANDLE pipe) {
     case Op::Latin:
       // As Weasel's and Mozc's buttons did; what was being typed goes in as letters.
       if (pid != 0) focusedClient = pid;
+      applyClientScope(*core, pid);
       if (Engine *e = core->engine(core->language())) {
         e->setLatin(!e->latin());
         commit = e->takeCommit();
@@ -666,8 +675,10 @@ SECURITY_ATTRIBUTES *pipeSecurity() {
 // One app's connection: its requests in turn, until it closes it (pipe.h's Guarded keeps it for its next keys).
 void serve(HANDLE pipe) {
   uint32_t quitBy = 0;
+  uint32_t lastPid = 0;
   bool quit = false;
   serveConnection(pipe, [&](const Request &q, std::string &out) {
+    if (const uint32_t p = clientPid(q, pipe); p != 0) lastPid = p;
     Reply r = handle(q, pipe);
     r.keeps = q.op != Op::Quit;
     out = encode(r);
@@ -678,7 +689,13 @@ void serve(HANDLE pipe) {
     quitBy = q.client;
     return !quit;
   });
-  if (!quit) return;
+  if (!quit) {
+    if (lastPid != 0) {
+      std::lock_guard<std::mutex> hold(lock);
+      clearClientScopeOnFocusOut(*core, lastPid, focusedClient, /*isActiveComposer=*/false);
+    }
+    return;
+  }
   std::lock_guard<std::mutex> hold(lock);
   note(quitBy ? "quit, asked by app " + std::to_string(quitBy) : "quit, asked by /quit");
   core->forEachEngine([](Engine &e) { e.save(); });

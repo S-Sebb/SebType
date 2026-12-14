@@ -11,9 +11,28 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace sebtype::daemon {
+
+inline constexpr size_t kMaxSurroundingBeforeBytes = 1000;
+inline constexpr size_t kMaxSurroundingAfterBytes = 64;
+
+struct SurroundingContext {
+  std::string before;
+  std::string after;
+  bool selection = false;
+
+  bool operator==(const SurroundingContext &) const = default;
+};
+
+// Extracts UTF-8-safe (before, after, selection) from surrounding text using UTF-8 byte offsets.
+// `before` is the UTF-8-safe tail up to min(cursorBytes, anchorBytes) capped at maxBeforeBytes;
+// `after` is the UTF-8-safe head from max(cursorBytes, anchorBytes) capped at maxAfterBytes.
+SurroundingContext extractSurroundingContext(std::string_view text, uint32_t cursorBytes, uint32_t anchorBytes,
+                                             size_t maxBeforeBytes = kMaxSurroundingBeforeBytes,
+                                             size_t maxAfterBytes = kMaxSurroundingAfterBytes);
 
 namespace ui {
 class PopupController;

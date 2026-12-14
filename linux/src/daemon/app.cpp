@@ -60,7 +60,32 @@ fs::path legacyMozcProfile() {
   return fs::is_directory(old, ec) ? old : (xdgConfigHome() / "mozc");
 }
 
+bool isUtf8Continuation(char c) { return (static_cast<unsigned char>(c) & 0xc0u) == 0x80u; }
+
+std::string utf8Head(std::string_view s, size_t maxBytes) {
+  if (s.size() <= maxBytes) return std::string(s);
+  size_t n = maxBytes;
+  while (n > 0 && isUtf8Continuation(s[n])) --n;
+  return std::string(s.substr(0, n));
+}
+
 }  // namespace
+
+SurroundingContext extractSurroundingContext(std::string_view text, uint32_t cursorBytes, uint32_t anchorBytes,
+                                             size_t maxBeforeBytes, size_t maxAfterBytes) {
+  const size_t cursor = std::min<size_t>(cursorBytes, text.size());
+  const size_t anchor = std::min<size_t>(anchorBytes, text.size());
+  size_t start = std::min(cursor, anchor);
+  size_t end = std::max(cursor, anchor);
+  while (start > 0 && start < text.size() && isUtf8Continuation(text[start])) --start;
+  while (end < text.size() && isUtf8Continuation(text[end])) ++end;
+
+  SurroundingContext out;
+  out.before = RecentContext::utf8Tail(text.substr(0, start), maxBeforeBytes);
+  out.after = utf8Head(text.substr(end), maxAfterBytes);
+  out.selection = (cursor != anchor);
+  return out;
+}
 
 SebTypeApp::SebTypeApp(sd_event *event, AppOptions options)
     : event_(event), options_(std::move(options)) {

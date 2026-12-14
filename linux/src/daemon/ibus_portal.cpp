@@ -80,6 +80,13 @@ uint32_t utf8CodePointsInPrefix(std::string_view text, size_t byteOffset) {
   return static_cast<uint32_t>(utf8CodePointCount(text.substr(0, clamped)));
 }
 
+SurroundingContext extractSurroundingContext(std::string_view text, uint32_t cursorCodePoints,
+                                             uint32_t anchorCodePoints, size_t maxBeforeBytes, size_t maxAfterBytes) {
+  const uint32_t cursorBytes = static_cast<uint32_t>(utf8ByteOffsetForCodePoints(text, cursorCodePoints));
+  const uint32_t anchorBytes = static_cast<uint32_t>(utf8ByteOffsetForCodePoints(text, anchorCodePoints));
+  return sebtype::daemon::extractSurroundingContext(text, cursorBytes, anchorBytes, maxBeforeBytes, maxAfterBytes);
+}
+
 PreeditData buildPreeditData(const Preedit &preedit) {
   PreeditData out;
   uint32_t cpPos = 0;
@@ -364,17 +371,48 @@ bool IbusContext::wantsPreeditInPanel(Lang lang, bool pinyinRowSetting) const {
   return false;
 }
 
+bool IbusContext::hasTrustedScope() const {
+  return namedApp_ && !appId_.empty() && !ibus::isGenericClientName(appId_);
+}
+
+void IbusContext::invalidatePushedContext() {
+  hasPushedContext_ = false;
+  lastContext_ = {};
+}
+
+void IbusContext::forwardSurroundingContext() {
+  if (!portal_ || portal_->focusedContext() != this || !hasSurrounding_) return;
+  if (policy_.bypassIme || policy_.field == Field::Password) return;
+  auto *app = portal_->app();
+  if (!app || app->core().field() == Field::Password) return;
+  const Lang lang = app->core().language();
+  if (Engine *e = app->core().running(lang); e && e->composing()) return;
+
+  const SurroundingContext next =
+      ibus::extractSurroundingContext(surroundingText_, surroundingCursor_, surroundingAnchor_);
+  if (hasPushedContext_ && lang == lastContextLang_ && next == lastContext_) return;
+  hasPushedContext_ = true;
+  lastContextLang_ = lang;
+  lastContext_ = next;
+  ++contextPushCount_;
+  app->core().setContext(next.before, next.after, next.selection);
+}
+
 void IbusContext::onFocusIn() {
   auto *app = portal_->app();
   app->setActiveFrontend(this);
   app->focusApp(appId_);
+  app->core().setScope(appId_, hasTrustedScope());
   app->core().setField(policy_.field, policy_.learning);
+  invalidatePushedContext();
   app->updateStatus();
   maybeRequestSurroundingText();
+  forwardSurroundingContext();
 }
 
 void IbusContext::onFocusOut() {
   surroundingRequested_ = false;
+  invalidatePushedContext();
   auto *app = portal_->app();
   const bool inPanel = wantsPreeditInPanel(app->core().language(), app->core().settings().pinyinRow);
   if (!inPanel && clientCommitPreedit_) {
@@ -383,6 +421,7 @@ void IbusContext::onFocusOut() {
     app->core().focusOut();
   }
   app->update(this);
+  app->core().setScope("", false);
   hideClientPreedit();
   hideLookupTable();
   hideAuxiliaryText();
@@ -392,6 +431,7 @@ void IbusContext::onFocusOut() {
 
 void IbusContext::onReset() {
   if (portal_->focusedContext() != this) return;
+  invalidatePushedContext();
   auto *app = portal_->app();
   const bool inPanel = wantsPreeditInPanel(app->core().language(), app->core().settings().pinyinRow);
   if (!inPanel && clientCommitPreedit_) {
@@ -410,7 +450,14 @@ void IbusContext::onContentType(uint32_t purpose, uint32_t hints) {
   purpose_ = purpose;
   hints_ = hints;
   policy_ = ibus::contentPolicyFromIbus(purpose, hints);
-  if (policy_.bypassIme) surroundingRequested_ = false;
+  if (policy_.bypassIme || policy_.field == Field::Password) {
+    surroundingRequested_ = false;
+    surroundingText_.clear();
+    surroundingCursor_ = 0;
+    surroundingAnchor_ = 0;
+    hasSurrounding_ = false;
+    invalidatePushedContext();
+  }
   if (portal_->focusedContext() == this) {
     auto *app = portal_->app();
     app->core().setField(policy_.field, policy_.learning);
@@ -422,7 +469,26 @@ void IbusContext::onContentType(uint32_t purpose, uint32_t hints) {
       if (auto *popup = app->popupController()) popup->hide(/*immediate=*/true);
     } else {
       maybeRequestSurroundingText();
+      forwardSurroundingContext();
     }
+  }
+}
+
+void IbusContext::onSurroundingText(std::string text, uint32_t cursorPos, uint32_t anchorPos) {
+  if (policy_.bypassIme || policy_.field == Field::Password) {
+    surroundingText_.clear();
+    surroundingCursor_ = 0;
+    surroundingAnchor_ = 0;
+    hasSurrounding_ = false;
+    invalidatePushedContext();
+    return;
+  }
+  surroundingText_ = std::move(text);
+  surroundingCursor_ = cursorPos;
+  surroundingAnchor_ = anchorPos;
+  hasSurrounding_ = true;
+  if (portal_ && portal_->focusedContext() == this) {
+    forwardSurroundingContext();
   }
 }
 
@@ -650,14 +716,21 @@ int IbusContext::onProcessKeyEvent(sd_bus_message *m, void *userdata, sd_bus_err
   }
 
   const Key k = ibus::keyFromIbus(keyval, state);
+  const Lang langBefore = app->core().language();
   if (k.sym == kKeyBackSpace && (k.mods & mod::Ctrl) && !k.release && self->hasSurrounding_ &&
       (self->capabilities_ & ibus::kCapSurroundingText)) {
     const size_t byteOff = ibus::utf8ByteOffsetForCodePoints(self->surroundingText_, self->surroundingCursor_);
+    self->invalidatePushedContext();
     app->core().setContext(self->surroundingText_.substr(0, byteOff), {},
                            self->surroundingAnchor_ != self->surroundingCursor_);
   }
+  if (!k.release && !isModifier(k.sym)) self->invalidatePushedContext();
 
   const int taken = app->processKey(k, self) ? 1 : 0;
+  if (app->core().language() != langBefore) {
+    self->invalidatePushedContext();
+    self->forwardSurroundingContext();
+  }
   return sd_bus_reply_method_return(m, "b", taken);
 }
 
@@ -743,10 +816,7 @@ int IbusContext::onSetSurroundingText(sd_bus_message *m, void *userdata, sd_bus_
   int r = sd_bus_message_read(m, "uu", &cursorPos, &anchorPos);
   if (r < 0) return r;
   if (parsed) {
-    self->surroundingText_ = std::move(text);
-    self->surroundingCursor_ = cursorPos;
-    self->surroundingAnchor_ = anchorPos;
-    self->hasSurrounding_ = true;
+    self->onSurroundingText(std::move(text), cursorPos, anchorPos);
   }
   return sd_bus_reply_method_return(m, "");
 }
@@ -866,6 +936,7 @@ void IbusPortal::stop() {
   }
   pendingDestroy_.clear();
   if (focused_) {
+    app_->core().setScope("", false);
     app_->clearActiveFrontend(focused_);
     focused_ = nullptr;
   }
@@ -926,6 +997,7 @@ void IbusPortal::destroyContextNow(uint64_t id) {
   IbusContext *ctx = it->second.get();
   if (focused_ == ctx) {
     app_->core().clear();
+    app_->core().setScope("", false);
     focused_ = nullptr;
     app_->clearActiveFrontend(ctx);
   }

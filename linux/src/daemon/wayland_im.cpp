@@ -485,10 +485,14 @@ void WaylandImSession::setActiveAppId(const std::string &appId) {
     // toggle or wiping composition, while keeping the previous app's remembered language intact.
     pendingUnsettledShiftTapSym_ = 0;
     app_->rebindApp(activeAppId_);
+    applyScope();
   } else {
     // Preserve an in-flight Shift press started in this session during a late initial settle,
     // while still restoring the newly focused app's remembered language.
     app_->focusApp(activeAppId_, /*preserveShift=*/lateInitialSettle);
+    applyScope();
+    invalidatePushedContext();
+    forwardSurroundingContext();
     if (lateInitialSettle && norm != "wayland-unknown") {
       // If the user completed a standalone Shift tap while activeAppId_ was still stale on an
       // English app, replay that Shift tap once the real non-English destination app settles.
@@ -523,6 +527,8 @@ void WaylandImSession::onActivate(bool appIdSynced) {
   surroundingText_.clear();
   surroundingCursor_ = 0;
   surroundingAnchor_ = 0;
+  hasSurrounding_ = false;
+  invalidatePushedContext();
   forwardedKeys_.clear();
   swallowedKeys_.clear();
   clientPreeditVisible_ = false;
@@ -537,6 +543,7 @@ void WaylandImSession::onActivate(bool appIdSynced) {
   if (app_) {
     app_->setActiveFrontend(this);
     app_->focusApp(activeAppId_);
+    applyScope();
     app_->core().setField(policy_.field, policy_.learning);
     app_->updateStatus();
   }
@@ -559,6 +566,7 @@ void WaylandImSession::onDeactivate() {
     } else {
       app_->core().clear();
     }
+    app_->core().setScope("", false);
     app_->clearActiveFrontend(this);
   }
 
@@ -568,6 +576,8 @@ void WaylandImSession::onDeactivate() {
   surroundingText_.clear();
   surroundingCursor_ = 0;
   surroundingAnchor_ = 0;
+  hasSurrounding_ = false;
+  invalidatePushedContext();
   clientPreeditVisible_ = false;
   lastClientPreedit_ = {};
   appIdSettledInSession_ = false;
@@ -608,13 +618,23 @@ void WaylandImSession::onReset() {
     }
   }
   clearClientPreedit();
+  invalidatePushedContext();
   if (sink_) sink_->onPopupHide(/*immediate=*/true);
 }
 
 void WaylandImSession::onSurroundingText(std::string_view text, uint32_t cursorBytes, uint32_t anchorBytes) {
+  if (policy_.bypassIme || policy_.field == Field::Password) {
+    surroundingText_.clear();
+    surroundingCursor_ = 0;
+    surroundingAnchor_ = 0;
+    hasSurrounding_ = false;
+    invalidatePushedContext();
+    return;
+  }
   surroundingText_.assign(text);
   surroundingCursor_ = cursorBytes;
   surroundingAnchor_ = anchorBytes;
+  hasSurrounding_ = true;
 }
 
 void WaylandImSession::onContentType(uint32_t hint, uint32_t purpose) {
@@ -625,12 +645,48 @@ void WaylandImSession::onContentType(uint32_t hint, uint32_t purpose) {
 void WaylandImSession::onCommitState(uint32_t serial) {
   serial_ = serial;
   applyContentPolicy();
+  forwardSurroundingContext();
+}
+
+void WaylandImSession::applyScope() {
+  if (!app_) return;
+  const bool named = !activeAppId_.empty() && activeAppId_ != "wayland-unknown";
+  app_->core().setScope(activeAppId_, named);
+}
+
+void WaylandImSession::invalidatePushedContext() {
+  hasPushedContext_ = false;
+  lastContext_ = {};
+}
+
+void WaylandImSession::forwardSurroundingContext() {
+  if (!active_ || !app_ || !hasSurrounding_) return;
+  if (policy_.bypassIme || policy_.field == Field::Password) return;
+  if (app_->core().field() == Field::Password) return;
+  const Lang lang = app_->core().language();
+  if (Engine *e = app_->core().running(lang); e && e->composing()) return;
+
+  const SurroundingContext next =
+      extractSurroundingContext(surroundingText_, surroundingCursor_, surroundingAnchor_);
+  if (hasPushedContext_ && lang == lastContextLang_ && next == lastContext_) return;
+  hasPushedContext_ = true;
+  lastContextLang_ = lang;
+  lastContext_ = next;
+  ++contextPushCount_;
+  app_->core().setContext(next.before, next.after, next.selection);
 }
 
 void WaylandImSession::applyContentPolicy() {
   const wayland::ContentPolicy next = wayland::contentPolicyFromTextInput(contentHint_, contentPurpose_);
   const bool changed = (next != policy_);
   policy_ = next;
+  if (policy_.bypassIme || policy_.field == Field::Password) {
+    surroundingText_.clear();
+    surroundingCursor_ = 0;
+    surroundingAnchor_ = 0;
+    hasSurrounding_ = false;
+    invalidatePushedContext();
+  }
   if (!active_ || !app_) return;
   app_->core().setField(policy_.field, policy_.learning);
   if (policy_.bypassIme && changed) {
@@ -720,15 +776,21 @@ void WaylandImSession::onKey(uint32_t time, uint32_t keycode, uint32_t sym, uint
     }
     if (sym == XKB_KEY_BackSpace && (mods & mod::Ctrl) && !surroundingText_.empty()) {
       const size_t clamped = std::min<size_t>(surroundingCursor_, surroundingText_.size());
+      invalidatePushedContext();
       app_->core().setContext(surroundingText_.substr(0, clamped), {}, surroundingAnchor_ != surroundingCursor_);
     }
 
     const auto before = modeSnapshot();
     const bool capsBefore = app_->core().capsLock();
+    if (!isModifier(sym)) invalidatePushedContext();
     Key k{sym, mods, /*release=*/false};
     k.repeat = repeated;
     const bool taken = app_->processKey(k, this);
     const auto after = modeSnapshot();
+    if (std::get<0>(after) != std::get<0>(before)) {
+      invalidatePushedContext();
+      forwardSurroundingContext();
+    }
     if (std::get<0>(after) != std::get<0>(before) || std::get<1>(after) != std::get<1>(before) ||
         std::get<2>(after) != std::get<2>(before) || std::get<3>(after) ||
         (sym == XKB_KEY_Caps_Lock && app_->core().capsLock() != capsBefore)) {

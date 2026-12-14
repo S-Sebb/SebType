@@ -99,5 +99,66 @@ TEST(IbusPortalTest, Utf8HelpersAndPreeditConversion) {
   EXPECT_EQ(empty.cursorPos, 0u);
 }
 
+TEST(IbusPortalTest, ExtractSurroundingContextCodePointOffsets) {
+  // "a你好😀b": code points 0:'a', 1:'你', 2:'好', 3:'😀', 4:'b'
+  const std::string mixed = "a你好😀b";
+  const auto idle = ibus::extractSurroundingContext(mixed, 4, 4);
+  EXPECT_EQ(idle.before, "a你好😀");
+  EXPECT_EQ(idle.after, "b");
+  EXPECT_FALSE(idle.selection);
+
+  // Backward selection from cp 4 to cp 1 ("你好😀" selected).
+  const auto sel = ibus::extractSurroundingContext(mixed, 1, 4);
+  EXPECT_EQ(sel.before, "a");
+  EXPECT_EQ(sel.after, "b");
+  EXPECT_TRUE(sel.selection);
+}
+
+TEST(IbusPortalTest, TrustedScopeAndHybridSurroundingText) {
+  AppOptions opts;
+  opts.headless = true;
+  opts.allowLegacyMigration = false;
+  SebTypeApp app(nullptr, opts);
+  IbusPortal portal(&app, nullptr, nullptr);
+
+  // Trusted named IBus client gets a scope; generic/unnamed clients do not.
+  IbusContext wechat(&portal, 1, "/org/freedesktop/IBus/InputContext_1", ":1.10", "wechat", /*namedApp=*/true);
+  IbusContext genericCtx(&portal, 2, "/org/freedesktop/IBus/InputContext_2", ":1.11", "gtk3-im", /*namedApp=*/true);
+  IbusContext unnamedCtx(&portal, 3, "/org/freedesktop/IBus/InputContext_3", ":1.12", "ibus-ic-3", /*namedApp=*/false);
+
+  // Cached surrounding text received before FocusIn is forwarded when FocusIn runs.
+  wechat.onSurroundingText("你好世界", 2, 2);
+  EXPECT_EQ(wechat.contextPushCount(), 0u);  // not focused yet
+  portal.focusContext(&wechat);
+  EXPECT_EQ(app.core().activeScope(), "wechat");
+  EXPECT_EQ(wechat.contextPushCount(), 1u);
+
+  // Duplicate surrounding text while idle is deduplicated.
+  wechat.onSurroundingText("你好世界", 2, 2);
+  EXPECT_EQ(wechat.contextPushCount(), 1u);
+
+  // Changed surrounding text forwards once.
+  wechat.onSurroundingText("你好世界！", 5, 5);
+  EXPECT_EQ(wechat.contextPushCount(), 2u);
+
+  // Password content type blocks surrounding text forwarding and clears scope.
+  wechat.onContentType(ibus::kPurposePassword, 0);
+  EXPECT_EQ(app.core().field(), Field::Password);
+  EXPECT_TRUE(app.core().activeScope().empty());
+  wechat.onSurroundingText("my-password", 11, 11);
+  EXPECT_EQ(wechat.contextPushCount(), 2u);
+
+  // Focus out clears scope.
+  portal.unfocusContext(&wechat);
+  EXPECT_TRUE(app.core().activeScope().empty());
+
+  // Generic client name and unnamed fallback never receive a trusted scope.
+  portal.focusContext(&genericCtx);
+  EXPECT_TRUE(app.core().activeScope().empty());
+  portal.focusContext(&unnamedCtx);
+  EXPECT_TRUE(app.core().activeScope().empty());
+  portal.unfocusContext(&unnamedCtx);
+}
+
 }  // namespace
 }  // namespace sebtype::daemon

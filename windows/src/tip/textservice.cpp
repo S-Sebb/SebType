@@ -555,7 +555,8 @@ STDMETHODIMP TextService::OnSetFocus(BOOL foreground) {
     if (returning && context_ && !composition_ && reply_.commit.empty()) {
       Request q{Op::FocusIn};
       q.lang = lang_;
-      q.learning = field(context_) != Field::Private;
+      const Field f = field(context_, &q.before, &q.hasBefore);
+      q.learning = f == Field::Text;
       q.key.mods = (GetKeyState(VK_CAPITAL) & 1) ? mod::Lock : 0;
       send(q);
       if (button_) button_->update();
@@ -604,7 +605,8 @@ void TextService::focus(ITfDocumentMgr *focused) {
     foreground_ = true;
     Request q{Op::FocusIn};
     q.lang = lang_;
-    q.learning = field(context_) != Field::Private;
+    const Field f = field(context_, &q.before, &q.hasBefore);
+    q.learning = f == Field::Text;
     q.key.mods = (GetKeyState(VK_CAPITAL) & 1) ? mod::Lock : 0;
     send(q);
     watchReadiness();
@@ -616,41 +618,61 @@ void TextService::focus(ITfDocumentMgr *focused) {
 // windows and for password fields, Firefox's for private windows, beside the field's own scopes. Asked at
 // focus, so the core knows before the first key; when the app can't answer then, asked again at each key.
 // The app's text store gives it as an attribute, which TSF has as an app property, not a TSF property.
-TextService::Field TextService::field(ITfContext *context) {
-  if (field_ != Field::Unknown) return field_;
+TextService::Field TextService::field(ITfContext *context, std::string *beforeOut, bool *hasBeforeOut) {
+  if (beforeOut) beforeOut->clear();
+  if (hasBeforeOut) *hasBeforeOut = false;
+  if (field_ != Field::Unknown) {
+    if (field_ != Field::Password && beforeOut && hasBeforeOut) {
+      *hasBeforeOut = textBefore(context, kMaxSurroundingUnits, *beforeOut);
+    }
+    return field_;
+  }
   Field found = Field::Text;
   ITfReadOnlyProperty *prop = nullptr;
-  if (FAILED(context->GetAppProperty(kPropInputScope, &prop)) || !prop) return field_ = found;
+  const bool hasProp = SUCCEEDED(context->GetAppProperty(kPropInputScope, &prop)) && prop != nullptr;
+  if (!hasProp && !(beforeOut && hasBeforeOut)) return field_ = found;
+  std::wstring beforeW;
+  bool readBeforeOk = false;
   const HRESULT read = editSession(
       context, clientId_,
       [&](TfEditCookie ec) {
         TF_SELECTION sel{};
         ULONG n = 0;
-        if (FAILED(context->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &n)) || !n) return S_OK;
-        VARIANT v;
-        VariantInit(&v);
-        if (SUCCEEDED(prop->GetValue(ec, sel.range, &v)) && v.vt == VT_UNKNOWN && v.punkVal) {
-          ITfInputScope *scope = nullptr;
-          if (SUCCEEDED(v.punkVal->QueryInterface(kIidInputScope, reinterpret_cast<void **>(&scope)))) {
-            InputScope *scopes = nullptr;
-            UINT count = 0;
-            if (SUCCEEDED(scope->GetInputScopes(&scopes, &count))) {
-              for (UINT i = 0; i < count; ++i) {
-                if (scopes[i] == IS_PASSWORD) found = Field::Password;
-                else if (scopes[i] == IS_PRIVATE && found == Field::Text) found = Field::Private;
+        if (FAILED(context->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &n)) || !n || !sel.range) return S_OK;
+        if (prop) {
+          VARIANT v;
+          VariantInit(&v);
+          if (SUCCEEDED(prop->GetValue(ec, sel.range, &v)) && v.vt == VT_UNKNOWN && v.punkVal) {
+            ITfInputScope *scope = nullptr;
+            if (SUCCEEDED(v.punkVal->QueryInterface(kIidInputScope, reinterpret_cast<void **>(&scope)))) {
+              InputScope *scopes = nullptr;
+              UINT count = 0;
+              if (SUCCEEDED(scope->GetInputScopes(&scopes, &count))) {
+                for (UINT i = 0; i < count; ++i) {
+                  if (scopes[i] == IS_PASSWORD) found = Field::Password;
+                  else if (scopes[i] == IS_PRIVATE && found == Field::Text) found = Field::Private;
+                }
+                CoTaskMemFree(scopes);
               }
-              CoTaskMemFree(scopes);
+              scope->Release();
             }
-            scope->Release();
           }
+          VariantClear(&v);
         }
-        VariantClear(&v);
+        // Never read surrounding text in password fields (#815).
+        if (found != Field::Password && beforeOut && hasBeforeOut) {
+          readBeforeOk = readSurroundingBefore(ec, sel.range, kMaxSurroundingUnits, beforeW);
+        }
         sel.range->Release();
         return S_OK;
       },
-      true);
-  prop->Release();
-  if (SUCCEEDED(read)) field_ = found;
+      /*sync=*/true, TF_ES_READ);
+  if (prop) prop->Release();
+  if (SUCCEEDED(read) || !hasProp) field_ = found;
+  if (SUCCEEDED(read) && readBeforeOk && found != Field::Password && beforeOut && hasBeforeOut) {
+    *beforeOut = utf8(beforeW);
+    *hasBeforeOut = true;
+  }
   return found;
 }
 
@@ -1184,8 +1206,16 @@ bool TextService::keyEvent(ITfContext *context, WPARAM wParam, LPARAM lParam, bo
   if (!key(wParam, lParam, release, q.key)) return true;
   // Typing ends the popup after a switch at once (#449); a notice in this key's reply shows after it.
   if (typesText(q.key) && window_ && window_->noticing()) window_->hide();
-  if (q.key.sym == 0xff08 && (q.key.mods & mod::Ctrl) && !release && lang_ == Lang::Japanese)
-    q.before = textBefore(context);
+  if (q.key.sym == 0xff08 && (q.key.mods & mod::Ctrl) && !release && lang_ == Lang::Japanese) {
+    if (!committed_.empty() &&
+        textBefore(context, std::max<LONG>(kMaxSurroundingUnits, static_cast<LONG>(committed_.size())), q.before,
+                   /*requireEmptySelection=*/true)) {
+      q.hasBefore = true;
+    }
+  } else if (!composition_ && !release && !isModifier(q.key.sym) &&
+             !(q.key.mods & (mod::Ctrl | mod::Alt | mod::Super))) {
+    q.hasBefore = textBefore(context, kMaxSurroundingUnits, q.before);
+  }
   // Behind a settling edit, every key waits its turn, whether or not the server answers again: its reply would
   // replace what the edit commits. Key-ups and modifiers are the app's.
   if (settling_) {
