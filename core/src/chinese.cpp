@@ -45,6 +45,7 @@
 // shows (#694, #711): first when the model is about as sure of it as of the list's first, else on the first
 // page when nearly as sure.
 #include <sebtype/hosts.h>
+#include <sebtype/recent_context.h>
 
 #include <algorithm>
 #include <array>
@@ -130,7 +131,8 @@ constexpr size_t kNextWords = 5;
 // The edits (Readings::edits) a candidate may be from the letters typed: two typos, the most a test item has
 // (#563). A left-out syllable of two letters or more costs 3, or 2 where a letter typed as spelled parts its own.
 constexpr int kTypos = 2;
-constexpr size_t kContextBytes = 1000;  // the field's text before the cursor kept; the model reads 64 characters
+constexpr size_t kContextBytes = 1200;  // the field's text before the cursor kept (fits 320 Han chars + ASCII)
+constexpr float kSessionBoost = 2.0f;   // recency boost for same-app SessionCache hits (#815)
 constexpr int kTeachCandidates = 60;    // Rime's candidates searched for each piece of a model's candidate
 // Phrase-level correction (#478, unified into rank() in #779): Rime's best correction enters rank()'s unified
 // scoring pool (with the same misread guard, fuzzy/edit penalties, and plain() rerank as every other candidate).
@@ -144,8 +146,15 @@ constexpr float kSentenceCloneCondMargin = 1.0f, kSentenceClonePlainMargin = 1.2
                 kSentenceClonePlainPerChar = -5.5f, kSentenceCloneSecondaryCondMargin = 4.0f,
                 kSentenceCloneSecondaryPlainPerChar = -6.0f, kWordTopCloneScoreMargin = 1.5f;
 namespace ks {
-constexpr uint32_t space = 0x20, BackSpace = 0xff08, Up = 0xff52, Down = 0xff54, Page_Up = 0xff55, Page_Down = 0xff56,
-                   KP_0 = 0xffb0;
+constexpr uint32_t space = 0x20, BackSpace = 0xff08, Return = 0xff0d, Up = 0xff52, Down = 0xff54, Page_Up = 0xff55,
+                   Page_Down = 0xff56, KP_Enter = 0xff8d, KP_0 = 0xffb0;
+}
+
+void popLastUtf8Char(std::string &s) {
+  if (s.empty()) return;
+  size_t n = s.size() - 1;
+  while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xc0u) == 0x80u) --n;
+  s.erase(n);
 }
 
 bool han(char32_t c) { return (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) || (c >= 0x20000 && c <= 0x3134f); }
@@ -697,7 +706,10 @@ class Chinese final : public Engine {
     }
     const bool composing = rime_->composing(), taken = rime_->key(k);
     if (!k.release && !taken && !composing && !paths_.fieldText && !isModifier(k.sym)) {
-      if (k.sym >= 0x20 && k.sym < 0x7f && !(k.mods & (mod::Ctrl | mod::Alt | mod::Super))) remember(std::string(1, char(k.sym)));
+      const bool noMod = !(k.mods & (mod::Ctrl | mod::Alt | mod::Super));
+      if (noMod && k.sym == ks::BackSpace) popLastUtf8Char(context_);
+      else if (noMod && (k.sym == ks::Return || k.sym == ks::KP_Enter)) context_.clear();
+      else if (noMod && k.sym >= 0x20 && k.sym < 0x7f) remember(std::string(1, char(k.sym)));
       else context_.clear();
     }
     if (!k.release) changed();
@@ -858,6 +870,11 @@ class Chinese final : public Engine {
     trimContext();
     changed();
   }
+  void setRecentContext(const RecentContext *recent, const std::string &scope) override {
+    rime_->setRecentContext(recent, scope);
+    recent_ = recent;
+    recentScope_ = scope;
+  }
   void moveCursor(int chars) override {
     rime_->moveCursor(chars);
     changed();
@@ -870,7 +887,11 @@ class Chinese final : public Engine {
     learning_ = learning;
     changed();
   }
-  void forget() override { rime_->forget(); }
+  void forget() override {
+    rime_->forget();
+    context_.clear();
+    changed();
+  }
   std::string forgetError() const override { return rime_->forgetError(); }
   void reload() override { rime_->reload(); }
   void deploy() override {
@@ -897,6 +918,7 @@ class Chinese final : public Engine {
     return std::max(left, std::chrono::milliseconds(1));
   }
   std::string input() override { return rime_->input(); }
+  std::string activeInput() override { return rime_->activeInput(); }
   uint16_t fuzzyPinyin() const override { return rime_->fuzzyPinyin(); }
 
  private:
@@ -929,7 +951,55 @@ class Chinese final : public Engine {
     bool dump = false;                   // harness dump=1 (#572)
     int scoreCount = 0;
     std::vector<ChineseRankDump::RimeCandidate> dumpRime;
+    std::unordered_map<std::string, float> sessionWeights;         // simplified text -> recency weight [0, 1]
+    std::vector<std::pair<std::string, float>> sessionInject;      // matching SessionCache entries not in rime
   };
+
+  std::string effectiveLmContext() const {
+    if (field_ != Field::Text || !recent_ || recentScope_.empty()) return context_;
+    if (context_.size() >= kContextBytes) return context_;
+    const std::string rec = recent_->recentText(recentScope_, kContextBytes);
+    if (rec.empty()) return context_;
+    if (context_.empty()) return rec + "\n";
+    if (context_.starts_with(rec)) return context_;
+    std::string combined;
+    combined.reserve(rec.size() + 1 + context_.size());
+    combined.append(rec);
+    combined.push_back('\n');
+    combined.append(context_);
+    if (combined.size() > kContextBytes) {
+      size_t cut = combined.size() - kContextBytes;
+      while (cut < combined.size() && (static_cast<unsigned char>(combined[cut]) & 0xc0u) == 0x80u) ++cut;
+      combined.erase(0, cut);
+    }
+    return combined;
+  }
+
+  static std::string activePreeditText(const Preedit &p) {
+    if (!p.segments.empty() && p.segments.back().highlight) return p.segments.back().text;
+    return p.text();
+  }
+
+  static std::string lockedPrefixText(const Preedit &p) {
+    std::string out;
+    if (!p.segments.empty() && p.segments.back().highlight) {
+      for (size_t i = 0; i + 1 < p.segments.size(); ++i) out += p.segments[i].text;
+    }
+    return out;
+  }
+
+  std::string currentActiveInput(const Preedit &p) const {
+    const std::string locked = lockedPrefixText(p);
+    std::string inp = rime_->activeInput();
+    if (!locked.empty() && inp == rime_->input()) {
+      std::string extracted;
+      for (char c : activePreeditText(p)) {
+        if ((c >= 'a' && c <= 'z') || (c >= '2' && c <= '9') || c == '\'') extracted.push_back(c);
+      }
+      if (!extracted.empty()) return extracted;
+    }
+    return inp;
+  }
 
   // Aligns the active preedit syllable spacing to a model-generated candidate when its characters
   // exactly spell the typed ASCII letters via charReadings() (#759).
@@ -1104,7 +1174,7 @@ class Chinese final : public Engine {
       }
     int after = -1;
     if (!misread.empty()) {
-      const size_t n = syllables(rime_->preedit().text());
+      const size_t n = syllables(activePreeditText(rime_->preedit()));
       // Only count head full-input candidates before prefixes so Tier-3 deferred sentences/homophones
       // never push misread-demoted typo fixes past page 1.
       for (int i = 0; i < int(rime.size()) && i < misreadAfter; i++) {
@@ -1166,8 +1236,9 @@ class Chinese final : public Engine {
     shownRev_ = rev_;
     shownLockGen_ = lockGen_;
     shownComposing_ = rime_->composing();
-    shownInput_ = rime_->input();
-    shownPreedit_ = rime_->preedit().text();
+    const Preedit shownPre = rime_->preedit();
+    shownInput_ = currentActiveInput(shownPre);
+    shownPreedit_ = shownPre.text();
     modelShown_ = model.has_value();
   }
 
@@ -1195,8 +1266,10 @@ class Chinese final : public Engine {
       // Made for what was committed since or before a syllable lock change: a tap on it does nothing.
       if ((shownComposing_ && !rime_->composing()) || shownLockGen_ != lockGen_) return;
       // In 9-key mode, reject any tap against a list built for older digits or a different syllable lock/preedit.
+      const Preedit curPre = rime_->preedit();
+      const std::string curInput = currentActiveInput(curPre);
       if (keys_ == Keys::NineKey &&
-          (shownInput_ != rime_->input() || shownPreedit_ != rime_->preedit().text())) {
+          (shownInput_ != curInput || shownPreedit_ != curPre.text())) {
         return;
       }
       const auto rime = rime_->candidates(kTeachCandidates);
@@ -1204,7 +1277,7 @@ class Chinese final : public Engine {
       item.rime = at == rime.end() ? -1 : int(at - rime.begin());
       // Its syllables are the input's it was made for: kept while that is still the input (the phone's field
       // reports its text after each key, which moves the revision on).
-      if (shownInput_ != rime_->input()) item.code.clear();
+      if (shownInput_ != curInput) item.code.clear();
     }
     // How a pick found the list: "model" (its order) or "rime" (Rime's alone, the model's not come yet or
     // not asked), and whether it picked Rime's candidate or the model's own; "next word" with nothing typed.
@@ -1229,6 +1302,7 @@ class Chinese final : public Engine {
   // Rime commits nothing and learns nothing.
   void teach(const Item &item) {
     const std::string &want = item.candidate.text;
+    const std::string lockedPrefix = lockedPrefixText(rime_->preedit());
     std::string left = want;
     bool taught = false;
     if (learning_ && !item.code.empty()) {
@@ -1251,8 +1325,9 @@ class Chinese final : public Engine {
     // Rime's own commit (the pieces, converted by Rime) gives way to the text shown.
     rime_->takeCommit();
     if (!taught) rime_->clear();
-    commit_ += want;
-    remember(want);
+    const std::string fullCommit = lockedPrefix + want;
+    commit_ += fullCommit;
+    remember(fullCommit);
   }
 
   void remember(const std::string &committed) {
@@ -1285,23 +1360,27 @@ class Chinese final : public Engine {
     const bool text = field_ == Field::Text && !rime_->latin();
     if (rime_->composing()) {
       const Preedit p = rime_->preedit();
-      // Only while nothing is chosen: the first segment is the one being converted, and holds the input.
-      const bool whole = !p.segments.empty() && p.segments[0].highlight;
-      job.input = rime_->input();
-      const size_t n = syllables(p.text());
+      // Score active unpicked segment even after a partial pick: prepend locked prefix to effective context (#815).
+      const bool hasActive = !p.segments.empty() && p.segments.back().highlight;
+      const std::string lockedPrefix = lockedPrefixText(p);
+      const std::string activePre = activePreeditText(p);
+      job.context = effectiveLmContext();
+      if (!lockedPrefix.empty()) job.context += lockedPrefix;
+      job.input = currentActiveInput(p);
+      const size_t n = syllables(activePre);
       const int scored = paths_.scoreCount > 0 ? paths_.scoreCount : kScored;
       const bool alphaInput =
           std::ranges::all_of(job.input, [](char c) { return (c >= 'a' && c <= 'z') || c == '\''; });
       const bool nineKeyInput =
           keys_ == Keys::NineKey && !alphaInput &&
           std::ranges::all_of(job.input, [](char c) { return (c >= '2' && c <= '9') || c == '\''; });
-      if (!text || !whole || job.input.empty() || job.input.size() > zh_lm::MAX_LETTERS ||
+      if (!text || !hasActive || job.input.empty() || job.input.size() > zh_lm::MAX_LETTERS ||
           (!alphaInput && !nineKeyInput)) {
         want(std::nullopt);
         if (wantDump) {
           ChineseRankDump d;
           d.ranked = false;
-          d.alone = std::ranges::none_of(codePoints(context_), han);
+          d.alone = std::ranges::none_of(codePoints(job.context), han);
           d.syllables = static_cast<int>(n);
           for (char c : job.input)
             if (c != '\'') d.letters++;
@@ -1321,7 +1400,7 @@ class Chinese final : public Engine {
       }
       job.nineKey = nineKeyInput;
       job.fuzzyMask = rime_->fuzzyPinyin();
-      job.syllables = syllableList(p.text());
+      job.syllables = syllableList(activePre);
       const auto rime = rime_->candidates(scored);
       const auto isNineKeyWhole = [](const Candidate &c) {
         if (c.partial) return false;
@@ -1360,6 +1439,35 @@ class Chinese final : public Engine {
       if (!job.nineKey && rime_->corrects()) {
         job.pageSize = rime_->pageSize();
         std::tie(job.fix, job.fixSentence) = correction(job.input);
+      }
+      if (learning_ && recent_ && !recentScope_.empty()) {
+        auto toSimp = [&](const std::string &s) { return job.traditional ? rime_->toSimplified(s) : s; };
+        for (const auto &t : job.rime) {
+          const std::string simp = toSimp(t);
+          const float w = std::max(recent_->recencyWeight(recentScope_, t),
+                                   simp != t ? recent_->recencyWeight(recentScope_, simp) : 0.0f);
+          if (w > 0.0f) job.sessionWeights[simp] = std::max(job.sessionWeights[simp], w);
+        }
+        if (!job.nineKey) {
+          std::string rawLetters;
+          for (char c : job.input)
+            if (c != '\'') rawLetters.push_back(c);
+          if (!rawLetters.empty()) {
+            const auto matches = recent_->matchingEntries(recentScope_, rawLetters, 6);
+            for (const auto &m : matches) {
+              const std::string simp = toSimp(m.text);
+              if (!wholeInput(simp, n)) continue;
+              job.sessionWeights[simp] = std::max(job.sessionWeights[simp], m.weight);
+              const bool alreadyInRime = std::ranges::any_of(
+                  job.rime, [&](const std::string &rt) { return toSimp(rt) == simp; });
+              const bool alreadyInjected = std::ranges::any_of(
+                  job.sessionInject, [&](const auto &si) { return si.first == simp; });
+              if (!alreadyInRime && !alreadyInjected && job.sessionInject.size() < 3) {
+                job.sessionInject.emplace_back(simp, m.weight);
+              }
+            }
+          }
+        }
       }
       if (wantDump) {
         job.dump = true;
@@ -1411,6 +1519,8 @@ class Chinese final : public Engine {
         if (!paths_.model.empty()) {
           model = std::make_unique<zh_lm::Model>(paths_.model, paths_.threads, paths_.polling,
                                                  paths_.modelOffset, paths_.modelLength);
+          if (paths_.nextWords) model->setContextBudget(128, 224);
+          else model->setContextBudget(192, 320);
         }
       } catch (const std::exception &e) {
         std::fprintf(stderr, "sebtype: %s\n", e.what());
@@ -1578,6 +1688,22 @@ class Chinese final : public Engine {
       }
     }
 
+    auto sessionWeightOf = [&](const std::string &simp) -> float {
+      const auto it = job.sessionWeights.find(simp);
+      return it == job.sessionWeights.end() ? 0.0f : it->second;
+    };
+
+    // Fold matching same-app SessionCache phrases not already in Rime into model.score() (#815).
+    std::vector<std::tuple<int, std::string, float, Readings::MatchResult>> sessionInjected;
+    for (const auto &[simp, w] : job.sessionInject) {
+      if (std::ranges::find(texts, simp) != texts.end()) continue;
+      const Readings::MatchResult m = readings.match(simp, rawLetters, job.fuzzyMask, allFullSyls);
+      if (m.edits > 0) continue;
+      const int idx = static_cast<int>(texts.size());
+      texts.push_back(simp);
+      sessionInjected.emplace_back(idx, simp, w, m);
+    }
+
     std::vector<float> rawScore = texts.empty() ? std::vector<float>{} : model.score(context, modelLetters, texts);
     if (revNow_ != job.rev) return {};
     const bool alone = std::ranges::none_of(codePoints(context), han);
@@ -1615,6 +1741,7 @@ class Chinese final : public Engine {
       const float c = rawScore[i];
       float sc = c - rankWeight * std::log1p(static_cast<float>(effRank)) - mismatchPenalty(m);
       if (job.hasWholeWord && !realWord) sc -= kSyntheticSentencePenalty;
+      if (const float sw = sessionWeightOf(texts[i]); sw > 0.0f) sc += kSessionBoost * sw;
       items.push_back({{job.rime[i], {}}, job.rimeIndex[i], texts[i]});
       cond.push_back(c);
       score.push_back(sc);
@@ -1636,13 +1763,27 @@ class Chinese final : public Engine {
       it.misread = misread;
       items.push_back(std::move(it));
       cond.push_back(c);
-      score.push_back(c - fixPenalty - mismatchPenalty(fixMatch));
+      float fixSc = c - fixPenalty - mismatchPenalty(fixMatch);
+      if (const float sw = sessionWeightOf(fixSimp); sw > 0.0f) fixSc += kSessionBoost * sw;
+      score.push_back(fixSc);
       isRealWord.push_back(false);
       isFixItem.push_back(true);
       itemMatch.push_back(fixMatch);
     } else if (fixDupRimeIdx >= 0 && dump && dump->fix && static_cast<size_t>(fixDupRimeIdx) < rawScore.size()) {
       dump->fix->cond = rawScore[fixDupRimeIdx];
       dump->fix->scored = true;
+    }
+
+    for (const auto &[tIdx, simp, sw, m] : sessionInjected) {
+      if (static_cast<size_t>(tIdx) >= rawScore.size()) continue;
+      const float c = rawScore[static_cast<size_t>(tIdx)];
+      Item it = own(simp, job.traditional, s2t);
+      items.push_back(std::move(it));
+      cond.push_back(c);
+      score.push_back(c + kSessionBoost * sw - mismatchPenalty(m));
+      isRealWord.push_back(false);
+      isFixItem.push_back(false);
+      itemMatch.push_back(m);
     }
 
     const int beam = paths_.beam > 0 ? paths_.beam : (paths_.beam < 0 ? 0 : kBeam);
@@ -1666,6 +1807,7 @@ class Chinese final : public Engine {
       cond.push_back(g.logProb);
       float sc = g.logProb - genOwnPenalty - mismatchPenalty(m);
       if (job.hasWholeWord && allFullSyls && m.edits == 0 && m.cutShort == 0) sc -= kSyntheticSentencePenalty;
+      if (const float sw = sessionWeightOf(g.text); sw > 0.0f) sc += kSessionBoost * sw;
       score.push_back(sc);
       isRealWord.push_back(false);
       isFixItem.push_back(false);
@@ -2167,6 +2309,8 @@ class Chinese final : public Engine {
   Field field_ = Field::Text;
   Keys keys_ = Keys::Letters;
   bool learning_ = true;
+  const RecentContext *recent_ = nullptr;
+  std::string recentScope_;
   std::string context_;  // the field's text before the composition
   std::string commit_;
 

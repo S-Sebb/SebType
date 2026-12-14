@@ -16,7 +16,7 @@ option(SEBTYPE_CHINESE_MODEL "Build SebType's Chinese model around PinyinEngine 
 option(SEBTYPE_JAPANESE_MODEL "Build SebType's Japanese model around KanaKanjiEngine (engines/sebtype-lm)" OFF)
 
 # Switching, menus and paging: no engine needed, so the unit tests link only this.
-add_library(sebtype-logic STATIC src/core.cpp src/pager.cpp)
+add_library(sebtype-logic STATIC src/core.cpp src/pager.cpp src/recent_context.cpp)
 target_include_directories(sebtype-logic PUBLIC include)
 
 # SebType's own 中文 Pinyin engine (#564): pure C++20 STL over mmapped zh.dict, zero external dependencies.

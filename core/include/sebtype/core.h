@@ -4,6 +4,7 @@
 
 #include <sebtype/engine.h>
 #include <sebtype/not_ready.h>
+#include <sebtype/recent_context.h>
 #include <sebtype/settings.h>
 #include <sebtype/types.h>
 
@@ -53,6 +54,14 @@ class Core {
   void rebindApp(const std::string &app);
   // An app that is gone (Linux: an input context with no program name) is forgotten.
   void forgetApp(const std::string &app);
+  // Sets the active RAM-only context scope (e.g. Android packageName, Linux appId, Windows client PID).
+  // When NAMED is false (e.g. "wayland-unknown" or unnamed XIM), cross-turn history is neither read nor written.
+  void setScope(const std::string &scope, bool named = true);
+  std::string activeScope() const;
+  const RecentContext &recentContext() const { return recent_; }
+  // Wipes all in-memory RecentContext/SessionCache buffers and forgets learned history on engines.
+  void forget();
+  void forget(Lang lang);
   // Ends a language's Shift tap English (#489), so a switch into it types the language at once (あ/ア stays).
   // Every switch of the core does it for the language left; Windows also when it switches into SebType from
   // another keyboard, which the core never sees.
@@ -156,11 +165,22 @@ class Core {
   std::string icon(Lang lang, Engine *e);
   void switchTo(Lang lang);
   bool isOther(Lang lang) const;  // on, and not the home language
+  bool canRecordRecent() const;
+  std::string effectiveScope() const;
+  void syncRecentContext();
+  std::string captureCommitReading(Engine *e) const;
+  void observeCommit(const std::string &committed, const std::string &reading);
+  void flushPendingTurn();
+  void popPendingTurnChar();
 
   EngineFactory factory_;
   Settings settings_;
   Clock clock_;
+  // Declared before engines_ so all engines (and worker threads) destroy before recent_.
+  RecentContext recent_;
   std::map<Lang, std::unique_ptr<Engine>> engines_;
+  std::string scope_;
+  std::string pendingTurn_;
   Lang lang_ = Lang::English;
   Lang ui_ = Lang::English;
   Lang lastOther_ = Lang::English;  // the focused app's

@@ -294,7 +294,7 @@ class PinyinEngine final : public Engine {
         for (const auto &sp : locked_) out += sp.simplifiedText;
         if (traditional_ && !out.empty()) out = dict_.toTraditional(out);
         if (isNineKeySession()) {
-          const std::string_view active = activeInput();
+          const std::string_view active = activeInputView();
           std::string shown(active);
           if (!active.empty()) {
             ensureCandidates(1);
@@ -318,7 +318,7 @@ class PinyinEngine final : public Engine {
             out += clean;
           }
         } else {
-          out.append(activeInput());
+          out.append(activeInputView());
         }
         commit_ += out;
         lastCommittedDigit_ = false;
@@ -444,7 +444,7 @@ class PinyinEngine final : public Engine {
     if (traditional_ && !lockedText.empty()) lockedText = dict_.toTraditional(lockedText);
     if (!lockedText.empty()) p.segments.push_back({lockedText, true, false});
 
-    const std::string_view active = activeInput();
+    const std::string_view active = activeInputView();
     std::string shown(active);
     if (!active.empty()) {
       const int want = index >= 0 ? (index + 1) : 1;
@@ -503,6 +503,7 @@ class PinyinEngine final : public Engine {
   }
 
   std::string input() override { return rawInput_; }
+  std::string activeInput() override { return std::string(activeInputView()); }
 
   bool composing() override { return !rawInput_.empty(); }
 
@@ -510,7 +511,7 @@ class PinyinEngine final : public Engine {
     if (!composing()) return;
     std::string out;
     for (const auto &sp : locked_) out += sp.simplifiedText;
-    const std::string_view active = activeInput();
+    const std::string_view active = activeInputView();
     if (!active.empty()) {
       ensureCandidates(1);
       if (!cands_.empty()) out += cands_[0].text;
@@ -788,7 +789,7 @@ class PinyinEngine final : public Engine {
     invalidate();
   }
 
-  std::string_view activeInput() const {
+  std::string_view activeInputView() const {
     const size_t st = activeStart();
     return st <= rawInput_.size() ? std::string_view(rawInput_).substr(st) : std::string_view{};
   }
@@ -803,7 +804,7 @@ class PinyinEngine final : public Engine {
     if (!composing() || want <= 0) return;
     if (candsBuiltFor_ >= want) return;
     const int target = std::max(want, std::max(pageSize_ * 2, 16));
-    const std::string_view active = activeInput();
+    const std::string_view active = activeInputView();
     if (isNineKeySession()) {
       const size_t base = activeStart();
       std::vector<pinyin::LockedSyllable> relLocked;
@@ -849,7 +850,7 @@ class PinyinEngine final : public Engine {
     Candidate pub;
     pub.text = traditional_ ? dict_.toTraditional(c.text) : c.text;
     pub.comment = c.comment;
-    pub.partial = c.rawEnd < activeInput().size();
+    pub.partial = c.rawEnd < activeInputView().size();
     pub.sentence = c.sentence;
     if (isFirst) pub.learned = c.learned;
     return pub;

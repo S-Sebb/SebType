@@ -1,6 +1,7 @@
 // SebType core: unit tests for SebType's own 中文 Wubi 86 engine (wb86.dict, WubiStore, WubiEngine). Apache-2.0, SebType.
 #include <sebtype/core.h>
 #include <sebtype/hosts.h>
+#include <sebtype/recent_context.h>
 
 #include "wubi_dict.h"
 #include "wubi_store.h"
@@ -1373,6 +1374,92 @@ TEST_F(WubiTest, CapsLockSyncsWithModLockAndNeverInverts) {
   EXPECT_FALSE(e->key({kCaps_Lock, mod::Ctrl, false}));
   EXPECT_FALSE(e->key({kCaps_Lock, mod::Alt, false}));
   EXPECT_FALSE(e->latin());
+}
+
+TEST_F(WubiTest, ContextPrivacyHygienePunctuationRecentContextAndSessionCache) {
+  MiniWubiDictBuilder b;
+  b.add("g", "一", 60000);
+  b.add("g", "王", 50000);
+  b.add("qwer", "甲词", 50000);
+  b.add("qwer", "乙词", 40000);
+  const std::string p = writeTempFile(tmpDir, "ctx_hygiene.dict", b.build());
+
+  std::string lastLmCtx;
+  int lmCalls = 0;
+  WubiPaths wp{p, 0, 0, (tmpDir / "user-ctx").string(), nullptr, {}};
+  wp.lmScore = [&](const std::string &ctx, const std::vector<std::string> &cands) {
+    lastLmCtx = ctx;
+    ++lmCalls;
+    return std::vector<float>(cands.size(), -2.0f);
+  };
+  auto e = makeWubi(std::move(wp));
+  ASSERT_TRUE(e->available());
+
+  // 1. Normal commit + full-width punctuation appends to contextBefore_ (verified via lmScore!).
+  typeStr(*e, "qwer");
+  e->key({' ', 0, false});
+  EXPECT_EQ(e->takeCommit(), "甲词");
+  EXPECT_TRUE(e->key({',', 0, false}));
+  EXPECT_EQ(e->takeCommit(), "，");
+  lmCalls = 0;
+  typeStr(*e, "qwer");
+  (void)e->candidates(4);
+  EXPECT_GT(lmCalls, 0);
+  EXPECT_EQ(lastLmCtx, "甲词，");
+
+  // 2. clear() wipes contextBefore_.
+  e->clear();
+  lmCalls = 0;
+  lastLmCtx.clear();
+  typeStr(*e, "qwer");
+  (void)e->candidates(4);
+  EXPECT_EQ(lmCalls, 0);  // no live context and no RecentContext -> lmScore skipped
+
+  // 3. setField(Field::Password) wipes contextBefore_ and refuses setContext().
+  e->setContext("北京", "", false);
+  e->setField(Field::Password);
+  e->setContext("secret", "", false);
+  e->setField(Field::Text);
+  lmCalls = 0;
+  typeStr(*e, "qwer");
+  (void)e->candidates(4);
+  EXPECT_EQ(lmCalls, 0);
+
+  // 4. forget() wipes contextBefore_.
+  e->clear();
+  e->setContext("北京", "", false);
+  e->forget();
+  lmCalls = 0;
+  typeStr(*e, "qwer");
+  (void)e->candidates(4);
+  EXPECT_EQ(lmCalls, 0);
+
+  // 5. RecentContext fallback supplies cross-Enter context to lmScore when contextBefore_ is empty,
+  //    and SessionCache tie-breaks 4-char exact candidates without perturbing 1..3 char fixed 简码.
+  e->clear();
+  auto now = std::chrono::steady_clock::time_point{std::chrono::seconds(6000)};
+  RecentContext rc([&] { return now; });
+  rc.recordTurn("app.wubi", "热爱祖国");
+  rc.recordCommit("app.wubi", "乙词", "qwer");
+  rc.recordCommit("app.wubi", "王", "g");
+  e->setRecentContext(&rc, "app.wubi");
+
+  // 4-char code: RecentContext passed to lmScore AND SessionCache boosts "乙词" to #1!
+  lmCalls = 0;
+  lastLmCtx.clear();
+  typeStr(*e, "qwer");
+  const auto c4 = e->candidates(4);
+  ASSERT_GE(c4.size(), 2u);
+  EXPECT_GT(lmCalls, 0);
+  EXPECT_NE(lastLmCtx.find("热爱祖国"), std::string::npos);
+  EXPECT_EQ(c4[0].text, "乙词");
+  e->clear();
+
+  // 1-char fixed 简码 'g' MUST NEVER be perturbed by SessionCache ("一" stays #1 even though "王" is in SessionCache).
+  typeStr(*e, "g");
+  const auto c1 = e->candidates(4);
+  ASSERT_GE(c1.size(), 2u);
+  EXPECT_EQ(c1[0].text, "一");
 }
 
 }  // namespace
