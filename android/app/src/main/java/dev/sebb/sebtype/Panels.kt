@@ -29,7 +29,15 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
 
     /** [from]: the first one not in the bar */
     fun show(candidates: List<String>, from: Int) {
+        if (this.candidates == candidates && this.from == from && (items.isNotEmpty() || from >= candidates.size)) return
         this.candidates = candidates
+        this.from = from
+        rebuild()
+    }
+
+    /** Realigns [from] when the candidate bar resizes while expanded (#821). */
+    fun setFrom(from: Int) {
+        if (this.from == from) return
         this.from = from
         rebuild()
     }
@@ -60,7 +68,7 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
             val left = c * col
             val right = if (c + span == columns) width.toFloat() else (c + span) * col
             val room = maxOf(1f, right - left - pad)
-            var size = fitCellTextSize(measured, room, text.textSize)
+            var size = fitQuantizedTextSize(measured, room, text.textSize)
             if (size < text.textSize) {
                 fittedText.textSize = size
                 val w = fittedText.measureText(label)

@@ -270,6 +270,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         handle = DragHandle(this, texts, ::onDrag) { saveFloating() }
         actionRow = ActionRow(this, texts, this)
         bar = CandidateBar(this, texts, this)
+        bar.onShownCountChanged = { from -> if (expanded && ::grid.isInitialized) grid.setFrom(from) }
         autofill = AutofillStrip(this)
         keyboard = KeyboardView(this, popups, this)
         nineKeySidebar = NineKeySidebar(this) { index, text, syllableMode -> onSidebarSelect(index, text, syllableMode) }.apply { visibility = View.GONE }

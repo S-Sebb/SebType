@@ -143,8 +143,14 @@ class CandidateBarTest {
                 assertEquals("page $p should fill flush to right edge", pageEnd, pageCells.last().right, 1e-4f)
             }
         }
-        // Page 0 scale is around ~0.924x (crisp, well above 0.78x floor)
-        assertTrue(byPage.getValue(0).first().scale in 0.90f..0.95f)
+        // Page 0 and Page 1 both snap cleanly to the discrete 0.88x step (zero micro-zoom jitter on swipe!)
+        assertEquals(0.88f, byPage.getValue(0).first().scale, 1e-4f)
+        assertEquals(0.88f, byPage.getValue(1).first().scale, 1e-4f)
+        // Every multi-candidate page uses one of the 3 discrete steps (1.0, 0.88, 0.78)
+        for (p in 0 until layout.pageCount) {
+            val s = byPage.getValue(p).first().scale
+            assertTrue("unexpected non-discrete page scale $s", PAGE_SCALE_STEPS.any { kotlin.math.abs(it - s) < 1e-4f })
+        }
         // Page 2 (single candidate "玩") keeps full 1.0x natural width
         assertEquals(1f, byPage.getValue(2).single().scale, 1e-4f)
         assertEquals(58f, byPage.getValue(2).single().right - byPage.getValue(2).single().left, 1e-3f)
@@ -391,18 +397,77 @@ class CandidateBarTest {
         }
 
         // CandidateGrid gentle shrink-before-spanning on 411 dp (7 cols of 58.714 dp, textSize = 18 dp, pad = 12 dp)
+        // with discrete 1.0 / 0.88 / 0.78 steps (and continuous fallback only for ultra-long full-row phrases)
         val grid411 = candidateGridColumns(411, density = 1f)
         assertEquals(7, grid411.columns)
-        // 3-char phrase (54 dp) shrinks gently to ~0.865x to stay in 1 col instead of jumping to 2 cols
+        // 3-char phrase (54 dp) stays in 1 col at discrete 0.78x (14.04 dp) instead of jumping to 2 cols
         assertEquals(1, candidateGridSpan(3 * 18f, grid411.colWidth, grid411.columns, pad = 12f))
-        assertTrue(fitCellTextSize(3 * 18f, grid411.colWidth - 12f, 18f) >= 18f * MIN_PAGE_SCALE)
-        // 4-char phrase (72 dp) would drop below 0.78x in 1 col, so it cleanly spans 2 cols
+        assertEquals(18f * 0.78f, fitQuantizedTextSize(3 * 18f, grid411.colWidth - 12f, 18f), 1e-4f)
+        // 4-char phrase (72 dp) steps cleanly to 2 cols at full 1.0x
         assertEquals(2, candidateGridSpan(4 * 18f, grid411.colWidth, grid411.columns, pad = 12f))
-        // 6-char & 7-char phrases (108 & 126 dp) shrink gently (~0.976x, ~0.837x) to stay in 2 cols instead of jumping to 3
+        assertEquals(18f, fitQuantizedTextSize(4 * 18f, 2 * grid411.colWidth - 12f, 18f), 1e-4f)
+        // 6-char (108 dp) and 7-char (126 dp) stay in 2 cols at discrete 0.88x and 0.78x instead of jumping to 3
         assertEquals(2, candidateGridSpan(6 * 18f, grid411.colWidth, grid411.columns, pad = 12f))
+        assertEquals(18f * 0.88f, fitQuantizedTextSize(6 * 18f, 2 * grid411.colWidth - 12f, 18f), 1e-4f)
         assertEquals(2, candidateGridSpan(7 * 18f, grid411.colWidth, grid411.columns, pad = 12f))
-        // 8-char phrase (144 dp) steps up to 3 cols
+        assertEquals(18f * 0.78f, fitQuantizedTextSize(7 * 18f, 2 * grid411.colWidth - 12f, 18f), 1e-4f)
+        // 8-char phrase (144 dp) steps up to 3 cols at full 1.0x
         assertEquals(3, candidateGridSpan(8 * 18f, grid411.colWidth, grid411.columns, pad = 12f))
+        // Ultra-long 35-char full-row phrase falls back to continuous shrink below 0.78x with zero clipping
+        val ultraLongGrid = fitQuantizedTextSize(35 * 18f, 411f - 12f, 18f)
+        assertTrue(ultraLongGrid < 18f * MIN_PAGE_SCALE)
+        assertTrue((35 * 18f) * (ultraLongGrid / 18f) <= 411f - 12f + 1e-3f)
+    }
+
+    /** #821: fitSlot float-epsilon rounding regression (102 px word in 70.800003 px room must not trigger ellipsis). */
+    @Test
+    fun fitSlotDoesNotEllipsizeOnFloatRoundingEpsilon() {
+        val (label, size) = fitSlot("abcdefghij", 70.800003f, 18f, 11f) { 102f }
+        assertEquals("abcdefghij", label)
+        assertFalse(label.contains('…'))
+        assertEquals(18f * 70.800003f / 102f, size, 1e-4f)
+    }
+
+    /** #821: narrow 144 dp floating Japanese keyboard compacts fixed controls so candidates never disappear. */
+    @Test
+    fun narrow144DpFloatingJapaneseKeepsCandidatesVisible() {
+        val dp = 1.2f
+        val barWidth = 144f
+        val chipPref = 78.5f * dp // 94.2 dp
+        val buttonPref = 45f * dp // 54.0 dp
+        val compactMin = 46f
+        val cjkChar = 18f * dp
+        val cellPad = 16f * dp
+        val compactPad = 12f * dp
+
+        // Typing Japanese on 144 dp (chip + expand button): without compaction 94.2 + 54.0 = 148.2 > 144 -> 0 candidates!
+        val typingControls = fitBarControls(barWidth, chipPref = chipPref, menuPref = 0f, expandPref = buttonPref, minStrip = compactMin)
+        val typingAvailable = barWidth - typingControls.chipWidth
+        assertTrue(typingControls.chipWidth > 0f && typingControls.expandWidth > 0f)
+        assertEquals(compactMin, typingAvailable - typingControls.expandWidth, 1e-3f)
+
+        val candidates = listOf("明日", "あした", "あす", "今日")
+        val layout = layoutCandidatePages(
+            textWidths = candidates.map { it.length * cjkChar },
+            minWidths = listOf(122f, 58f, 58f, 58f),
+            available = typingAvailable,
+            button = typingControls.expandWidth,
+            expanded = false,
+            compactMin = compactMin,
+            cellPad = cellPad,
+            compactPad = compactPad,
+        )
+        assertTrue("candidates must stay visible on 144 dp floating Japanese bar", layout.cells.isNotEmpty())
+        assertTrue(layout.firstPageCount >= 1)
+        assertEquals(compactMin, layout.pageWidth, 1e-3f)
+        for (cell in layout.cells) {
+            assertTrue(cell.left >= cell.page * layout.pageWidth - 1e-4f)
+            assertTrue(cell.right <= (cell.page + 1) * layout.pageWidth + 1e-4f)
+        }
+
+        // Idle Japanese on 144 dp (chip + menu + expand): still preserves compactMin candidate strip
+        val idleControls = fitBarControls(barWidth, chipPref = chipPref, menuPref = buttonPref, expandPref = buttonPref, minStrip = compactMin)
+        assertEquals(compactMin, barWidth - idleControls.chipWidth - idleControls.menuWidth - idleControls.expandWidth, 1e-3f)
     }
 
     /** #821: SLOTS narrow room guard prevents negative/zero room from breaking fitSlot. */
