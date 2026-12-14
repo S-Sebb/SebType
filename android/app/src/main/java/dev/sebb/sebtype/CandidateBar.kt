@@ -118,6 +118,8 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
     private var newList = false
     /** Precomputed text metrics per candidate index so [drawItem] never calls measureText on scroll frames (#821) */
     private var drawn = emptyArray<DrawnCandidate?>()
+    /** Precomputed quick-clipboard text label fitted inside its chip width so [drawItem] never calls breakText (#828) */
+    private var clipText: String? = null
 
     private class DrawnCandidate(
         val label: String,
@@ -197,29 +199,32 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
             showExpand = false
             slotsPaged = false
             drawn = emptyArray()
+            clipText = null
             start = width.toFloat()
             setItems(out, 0f)
             return
         }
+        val slots = style == Style.SLOTS
+        val visibleCount = if (slots) minOf(candidates.size, MAX_ENGLISH_SLOTS) else candidates.size
+        val minStrip = if (notice == null && visibleCount > 0) compactCellWidth else 0f
         val controls = fitBarControls(
             barWidth = width.toFloat(),
             chipPref = if (chip != null) chipWidth else 0f,
-            menuPref = if (!typing || style == Style.SLOTS) button else 0f,
-            expandPref = if (notice == null) button else 0f,
-            minStrip = if (notice == null) compactCellWidth else 0f,
+            menuPref = if (!typing || slots) button else 0f,
+            expandPref = if (notice == null && (visibleCount > 1 || expanded)) button else 0f,
+            minStrip = minStrip,
         )
         expandWidth = controls.expandWidth
         chip?.let {
             out += Item(RectF(x, 0f, x + controls.chipWidth, h), it, Role.BUTTON, fixed = true, tag = Kind.CHIP)
             x += controls.chipWidth
         }
-        if (!typing || style == Style.SLOTS) {
+        if (!typing || slots) {
             out += Item(RectF(x, 0f, x + controls.menuWidth, h), texts[if (barOpen) R.string.close_menu else R.string.open_menu],
                 Role.BUTTON, fixed = true, tag = Kind.MENU)
             x += controls.menuWidth
         }
         start = x
-        val slots = style == Style.SLOTS
         var extent = 0f
         val notice = notice
         val clip = clip
@@ -227,27 +232,53 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
             showExpand = false
             slotsPaged = false
             drawn = emptyArray()
+            clipText = null
             out += Item(RectF(0f, 0f, (width - start).coerceAtLeast(0f), h), notice, Role.CANDIDATE, tag = Kind.NOTICE)
         } else {
-            // The copied text on a chip, up to a third of the bar, before any next words
+            // The copied text or image on a chip, before any next words; clamped or hidden on narrow floating
+            // bars so fixed controls never overlap and candidates keep at least compactCellWidth (#828).
+            var fittedClipText: String? = null
             if (clip != null) {
-                val w = (clip.text?.let { small.measureText(clipLabel(it)) } ?: (24 * dp)) + 52 * dp
-                out += Item(RectF(x, 0f, x + w, h), texts[if (clip.text != null) R.string.quick_clip else R.string.quick_clip_image],
-                    Role.BUTTON, fixed = true, tag = Kind.CLIP)
-                x += w
-                start = x
+                val rawText = clip.text
+                val prefW = if (rawText != null) {
+                    small.measureText(clipLabel(rawText, width / 3f)) + 52 * dp
+                } else {
+                    76 * dp
+                }
+                val minClipW = if (rawText != null) minOf(prefW, 52 * dp + 1.5f * small.textSize) else 68 * dp
+                val clipW = fitClipChipWidth(
+                    barWidth = width.toFloat(),
+                    controls = controls,
+                    clipPref = prefW,
+                    minClipWidth = minClipW,
+                    minStrip = minStrip,
+                )
+                if (clipW > 0f) {
+                    if (rawText != null) {
+                        val label = clipLabel(rawText, minOf(width / 3f, (clipW - 52 * dp).coerceAtLeast(1f)))
+                        fittedClipText = label
+                        val actualW = minOf(clipW, small.measureText(label) + 52 * dp)
+                        out += Item(RectF(x, 0f, x + actualW, h), texts[R.string.quick_clip], Role.BUTTON, fixed = true, tag = Kind.CLIP)
+                        x += actualW
+                    } else {
+                        out += Item(RectF(x, 0f, x + clipW, h), texts[R.string.quick_clip_image], Role.BUTTON, fixed = true, tag = Kind.CLIP)
+                        x += clipW
+                    }
+                    start = x
+                }
             }
+            clipText = fittedClipText
             val available = (width - start).coerceAtLeast(0f)
-            val precomputed = arrayOfNulls<DrawnCandidate>(candidates.size)
+            val precomputed = arrayOfNulls<DrawnCandidate>(visibleCount)
             val cellPad = 2 * CELL_PAD_DP * dp
             val compactPad = 2 * COMPACT_CELL_PAD_DP * dp
             if (slots) {
                 val slotPad = 2 * SLOT_PAD_DP * dp
                 val compactSlotPad = 2 * COMPACT_SLOT_PAD_DP * dp
-                val labels = List(candidates.size) { i ->
+                val labels = List(visibleCount) { i ->
                     if (corrected && i == 1) "\"${candidates[i]}\"" else candidates[i]
                 }
-                val measured = List(candidates.size) { text.measureText(labels[it]) }
+                val measured = List(visibleCount) { text.measureText(labels[it]) }
                 val layout = layoutEnglishCandidates(
                     textWidths = measured,
                     corrected = corrected,
@@ -404,8 +435,8 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                 fill.color = Picnic.CREAM
                 canvas.drawRoundRect(r.left + 6 * dp, cy - half, r.right - 6 * dp, cy + half, half, half, fill)
                 Icons.draw(canvas, Icon.CLIPBOARD, r.left + 22 * dp, cy, 16 * dp, Picnic.INK)
-                val text = clip?.text
-                if (text != null) canvas.drawText(clipLabel(text), r.left + 36 * dp, cy + small.textSize * 0.35f, small)
+                val label = clipText
+                if (label != null) canvas.drawText(label, r.left + 36 * dp, cy + small.textSize * 0.35f, small)
                 else Icons.draw(canvas, Icon.IMAGE, r.left + 48 * dp, cy, 18 * dp, Picnic.INK)
             }
             // Today's search: a cream pill with the magnifier and "Search" (emoji), or the magnifier alone
@@ -441,11 +472,14 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         }
     }
 
-    /** The copied text on one line, cut to a third of the bar */
-    private fun clipLabel(text: String): String {
+    /** The copied text on one line, cut to [maxWidth] (at most a third of the bar) */
+    private fun clipLabel(text: String, maxWidth: Float = width / 3f): String {
         val line = text.trim().replace(Regex("\\s+"), " ")
-        val n = small.breakText(line, true, width / 3f, null)
-        return if (n < line.length) line.take(maxOf(1, n - 1)) + "…" else line
+        val limit = maxWidth.coerceAtLeast(0f)
+        if (small.measureText(line) <= limit) return line
+        val ell = small.measureText("…")
+        val n = small.breakText(line, true, (limit - ell).coerceAtLeast(0f), null)
+        return line.take(maxOf(1, n)) + "…"
     }
 
     /** Precomputes a candidate's non-ellipsized text size and width inside [room], guarding against hinting overrun. */
@@ -504,9 +538,8 @@ internal val PAGE_SCALE_STEPS = floatArrayOf(1f, 0.88f, 0.78f)
 /** Readability floor when gently shrinking a page, English slot bar, or grid cell before wrapping (#821, #828) */
 internal const val MIN_PAGE_SCALE = 0.78f
 
-/** Whether the expand/collapse button is shown at the right end of the bar (#429). */
-internal fun showExpandButton(slots: Boolean, expanded: Boolean, extent: Float, available: Float) =
-    !slots && (expanded || (extent > 0f && extent > available))
+/** Maximum number of English candidates shown in [CandidateBar.Style.SLOTS] across Tier 1, Tier 2, and expanded grid (#828) */
+internal const val MAX_ENGLISH_SLOTS = 3
 
 /** The scrolling candidates' viewport width: full room after controls, minus the expand button when shown. */
 internal fun candidateViewport(available: Float, showExpand: Boolean, button: Float) =
@@ -565,6 +598,24 @@ internal fun fitBarControls(
     }
     val scale = maxControls / totalPref
     return BarControlWidths(chipPref * scale, menuPref * scale, expandPref * scale)
+}
+
+/**
+ * Effective width for the quick clipboard chip (0f to hide it when there isn't enough room) so fixed controls
+ * ([controls]) and the clipboard chip never overlap and candidates retain at least [minStrip] width (#828).
+ */
+internal fun fitClipChipWidth(
+    barWidth: Float,
+    controls: BarControlWidths,
+    clipPref: Float,
+    minClipWidth: Float,
+    minStrip: Float,
+): Float {
+    if (clipPref <= 0f) return 0f
+    val maxClip = (barWidth - controls.chipWidth - controls.menuWidth - controls.expandWidth - minStrip).coerceAtLeast(0f)
+    val minNeeded = minOf(clipPref, minClipWidth.coerceAtLeast(0f))
+    if (maxClip < minNeeded - 1e-3f) return 0f
+    return minOf(clipPref, maxClip)
 }
 
 /**
@@ -806,12 +857,12 @@ internal data class EnglishCandidateLayout(
 )
 
 /**
- * Places English candidates with zero mid-word truncation (#828):
- * 1. When not [expanded], tries fitting up to 3 candidates in classic slot order using [layoutEnglishSlots]:
+ * Places English candidates (strictly capped to the top [MAX_ENGLISH_SLOTS] = 3) with zero mid-word truncation (#828):
+ * 1. When not [expanded], tries fitting the top candidates in classic slot order using [layoutEnglishSlots]:
  *    first at `1.0x` with [slotPad], then at `1.0x` with [compactSlotPad], then discrete steps in [PAGE_SCALE_STEPS]
  *    (`0.88x`, `0.78x`) with [compactSlotPad], keeping every present slot at least [compactMin] wide.
  * 2. Whenever 3-across would overflow or drop below [minScale] (or while [expanded]), falls back seamlessly to
- *    [layoutCandidatePages] in priority order `[0, 1, 2, ...]`.
+ *    [layoutCandidatePages] in priority order `[0, 1, 2]`.
  */
 internal fun layoutEnglishCandidates(
     textWidths: List<Float>,
@@ -827,7 +878,8 @@ internal fun layoutEnglishCandidates(
     compactPad: Float,
     minScale: Float = MIN_PAGE_SCALE,
 ): EnglishCandidateLayout {
-    if (textWidths.isEmpty()) {
+    val topWidths = if (textWidths.size > MAX_ENGLISH_SLOTS) textWidths.subList(0, MAX_ENGLISH_SLOTS) else textWidths
+    if (topWidths.isEmpty()) {
         val showExpand = expanded
         val viewport = candidateViewport(available, showExpand, button).coerceAtLeast(0f)
         return EnglishCandidateLayout(
@@ -842,7 +894,7 @@ internal fun layoutEnglishCandidates(
 
     if (!expanded && available > 0f) {
         val order = if (corrected) intArrayOf(2, 0, 1) else intArrayOf(1, 0, 2)
-        val slotWidths = FloatArray(3) { s -> textWidths.getOrNull(order[s])?.coerceAtLeast(0f) ?: -1f }
+        val slotWidths = FloatArray(3) { s -> topWidths.getOrNull(order[s])?.coerceAtLeast(0f) ?: -1f }
 
         fun trySlots(scale: Float, pad: Float, compact: Boolean): EnglishCandidateLayout? {
             val needs = List(3) { s ->
@@ -878,8 +930,8 @@ internal fun layoutEnglishCandidates(
     }
 
     val paged = layoutCandidatePages(
-        textWidths = textWidths,
-        minWidths = List(textWidths.size) { cellMin },
+        textWidths = topWidths,
+        minWidths = List(topWidths.size) { cellMin },
         available = available,
         button = button,
         expanded = expanded,

@@ -1316,7 +1316,10 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         val autofilling = autofill.showing && candidates.isEmpty() && shown == Panel.NONE
         autofill.visibility = if (autofilling) View.VISIBLE else View.GONE
         bar.visibility = if (autofilling) View.INVISIBLE else View.VISIBLE
-        if (expanded) grid.show(candidates, bar.shownCount(), quoted = if (corrected) 1 else -1)
+        if (expanded) {
+            val gridCandidates = if (style == CandidateBar.Style.SLOTS) candidates.take(MAX_ENGLISH_SLOTS) else candidates
+            grid.show(gridCandidates, bar.shownCount(), quoted = if (style == CandidateBar.Style.SLOTS && corrected) 1 else -1)
+        }
         when (shown) {
             Panel.ACTIONS, Panel.EDIT -> actions.show(traditional, on, Action.pinned(this), shown == Panel.EDIT)
             Panel.CLIPBOARD -> clips.show()

@@ -12,30 +12,62 @@ class CandidateBarTest {
     /** #429: when all candidates fit in the bar, the expand arrow is hidden and candidates get the full width. */
     @Test
     fun expandHiddenWhenCandidatesFit() {
-        for (extent in listOf(0f, 120f, available)) {
-            val show = showExpandButton(slots = false, expanded = false, extent = extent, available = available)
-            assertFalse("extent=$extent should not show expand", show)
-            assertEquals(available, candidateViewport(available, show, button), 1e-4f)
+        val barDp = 1.2f
+        for (count in listOf(0, 1, 3)) {
+            val layout = layoutCandidatePages(
+                textWidths = List(count) { 21.6f },
+                minWidths = List(count) { 58f },
+                available = available,
+                button = button,
+                expanded = false,
+                compactMin = 46f,
+                cellPad = 16f * barDp,
+                compactPad = 12f * barDp,
+            )
+            assertFalse("count=$count should not show expand", layout.showExpand)
+            assertEquals(available, candidateViewport(available, layout.showExpand, button), 1e-4f)
         }
         // No candidates on a bar whose controls exceed its width still does not show expand
-        assertFalse(showExpandButton(slots = false, expanded = false, extent = 0f, available = -10f))
+        val emptyNeg = layoutCandidatePages(emptyList(), emptyList(), available = -10f, button = button, expanded = false,
+            compactMin = 46f, cellPad = 16f * barDp, compactPad = 12f * barDp)
+        assertFalse(emptyNeg.showExpand)
     }
 
     /** #429: when candidates overflow the bar, the expand arrow shows and the viewport reserves room for it. */
     @Test
     fun expandShownWhenCandidatesOverflow() {
-        val show = showExpandButton(slots = false, expanded = false, extent = available + 1f, available = available)
-        assertTrue(show)
-        assertEquals(available - button, candidateViewport(available, show, button), 1e-4f)
+        val barDp = 1.2f
+        val layout = layoutCandidatePages(
+            textWidths = List(10) { 64.8f },
+            minWidths = List(10) { 58f },
+            available = available,
+            button = button,
+            expanded = false,
+            compactMin = 46f,
+            cellPad = 16f * barDp,
+            compactPad = 12f * barDp,
+        )
+        assertTrue(layout.showExpand)
+        assertEquals(available - button, candidateViewport(available, layout.showExpand, button), 1e-4f)
     }
 
     /** #429: while expanded, the collapse arrow stays shown even if all candidates fit, so the user can close it. */
     @Test
     fun collapseStaysShownWhileExpandedEvenWhenCandidatesFit() {
-        for (extent in listOf(0f, 120f, available)) {
-            val show = showExpandButton(slots = false, expanded = true, extent = extent, available = available)
-            assertTrue("extent=$extent while expanded should show collapse", show)
-            assertEquals(available - button, candidateViewport(available, show, button), 1e-4f)
+        val barDp = 1.2f
+        for (count in listOf(0, 1, 3)) {
+            val layout = layoutCandidatePages(
+                textWidths = List(count) { 21.6f },
+                minWidths = List(count) { 58f },
+                available = available,
+                button = button,
+                expanded = true,
+                compactMin = 46f,
+                cellPad = 16f * barDp,
+                compactPad = 12f * barDp,
+            )
+            assertTrue("count=$count while expanded should show collapse", layout.showExpand)
+            assertEquals(available - button, candidateViewport(available, layout.showExpand, button), 1e-4f)
         }
     }
 
@@ -47,10 +79,24 @@ class CandidateBarTest {
         assertEquals(1, wholeCandidates(listOf(viewport, viewport + 58f), viewport))
     }
 
+    /** #828: English SLOTS hides expand while fitting in 3-slot Tier 1 and shows expand when paged or expanded. */
     @Test
-    fun slotsNeverShowExpand() {
-        assertFalse(showExpandButton(slots = true, expanded = false, extent = available + 100f, available = available))
-        assertFalse(showExpandButton(slots = true, expanded = true, extent = available, available = available))
+    fun englishSlotsExpandOnlyWhenPagedOrExpanded() {
+        val dp = 1.2f
+        val avail = 411f - 45f * dp
+        val shortWidths = listOf("the", "and", "for").map { measureEnglish(it, dp) }
+        val shortLayout = layoutEnglishCandidates(shortWidths, false, avail, 45f * dp, false, 26f * dp, 12f * dp, 58f, 46f, 16f * dp, 12f * dp)
+        assertFalse(shortLayout.paged)
+        assertFalse(shortLayout.showExpand)
+
+        val shortExpanded = layoutEnglishCandidates(shortWidths, false, avail, 45f * dp, true, 26f * dp, 12f * dp, 58f, 46f, 16f * dp, 12f * dp)
+        assertTrue(shortExpanded.paged)
+        assertTrue(shortExpanded.showExpand)
+
+        val longWidths = listOf("acknowledgement", "unfortunately", "recommendation").map { measureEnglish(it, dp) }
+        val longLayout = layoutEnglishCandidates(longWidths, false, avail, 45f * dp, false, 26f * dp, 12f * dp, 58f, 46f, 16f * dp, 12f * dp)
+        assertTrue(longLayout.paged)
+        assertTrue(longLayout.showExpand)
     }
 
     /** #828: everyday short/medium English triples stay in classic 3-slot mode on 360 dp and 411 dp with zero ellipsis. */
@@ -335,6 +381,130 @@ class CandidateBarTest {
         assertFalse(wideLayout.showExpand)
         assertEquals(listOf(1, 0, 2), wideLayout.cells.map { it.index })
         assertTrue(wideLayout.cells.all { it.scale == 1f })
+    }
+
+    /** #828: English Style.SLOTS consistently caps both Tier 1 and Tier 2 to the top 3 candidates even when engine returns up to 18. */
+    @Test
+    fun englishMoreThanThreeCandidatesStayCappedToTopThree() {
+        val dp = 1.2f
+        val menuButton = 45f * dp
+        val slotPad = 26f * dp
+        val compactSlotPad = 12f * dp
+        val cellPad = 16f * dp
+        val compactPad = 12f * dp
+
+        // 6 short words (like 3 top words + emoji + tail): Tier 1 keeps strictly indices [1, 0, 2]
+        val manyShort = listOf("the", "and", "for", "that", "with", "this")
+        val shortWidths = manyShort.map { measureEnglish(it, dp) }
+        for (bar in listOf(360f, 411f)) {
+            val avail = bar - menuButton
+            val layout = layoutEnglishCandidates(shortWidths, false, avail, menuButton, false, slotPad, compactSlotPad, 58f, 46f, cellPad, compactPad)
+            assertFalse("6 short words at $bar dp must stay in Tier 1 3-slot mode", layout.paged)
+            assertEquals(MAX_ENGLISH_SLOTS, layout.cells.size)
+            assertEquals(listOf(1, 0, 2), layout.cells.map { it.index })
+            assertTrue(layout.cells.all { it.scale == 1f })
+        }
+
+        // 18 long words (engine kMaxResults = 18): Tier 2 paging and expanded mode both expose ONLY top 3 [0, 1, 2]
+        val manyLong = listOf(
+            "acknowledgement", "unfortunately", "recommendation",
+            "internationalization", "implementation", "infrastructure",
+            "authentication", "authentications", "configuration",
+            "representation", "characterization", "responsibility",
+            "communication", "understanding", "accomplishment",
+            "administration", "transformation", "recommendation",
+        )
+        val longWidths = manyLong.map { measureEnglish(it, dp) }
+        for (bar in listOf(360f, 411f)) {
+            val avail = bar - menuButton
+            val layout = layoutEnglishCandidates(longWidths, false, avail, menuButton, false, slotPad, compactSlotPad, 58f, 46f, cellPad, compactPad)
+            assertTrue("18 long words at $bar dp must use Tier 2 paging", layout.paged)
+            assertTrue(layout.showExpand)
+            assertEquals("Tier 2 must stay capped to top 3", MAX_ENGLISH_SLOTS, layout.cells.size)
+            assertEquals(listOf(0, 1, 2), layout.cells.map { it.index })
+            for (cell in layout.cells) {
+                assertTrue(cell.scale >= MIN_PAGE_SCALE - 1e-4f)
+                val pad = if (cell.compact) compactPad else cellPad
+                assertTrue(longWidths[cell.index] * cell.scale <= (cell.right - cell.left) - pad + 1e-2f)
+            }
+
+            val expanded = layoutEnglishCandidates(longWidths, false, avail, menuButton, true, slotPad, compactSlotPad, 58f, 46f, cellPad, compactPad)
+            assertEquals(MAX_ENGLISH_SLOTS, expanded.cells.size)
+            assertEquals(listOf(0, 1, 2), expanded.cells.map { it.index })
+            val shown = wholeCandidates(expanded.cells.map { it.right }, expanded.pageWidth)
+            assertTrue("expanded grid remainder must stay within top 3", shown in 1 until MAX_ENGLISH_SLOTS)
+        }
+    }
+
+    /** #828: narrow 144 dp floating keyboard with text or image clipboard chip preserves >=46 dp viewport and never overlaps controls. */
+    @Test
+    fun narrow144DpFloatingWithClipboardChipPreservesViewportAndNeverOverlaps() {
+        val dp = 1.2f
+        val barWidth = 144f
+        val buttonPref = 45f * dp // 54 dp
+        val compactMin = 46f
+        val imageClipPref = 76f * dp // 91.2 dp
+        val imageClipMin = 68f * dp // 81.6 dp
+        val textClipPref = 48f + 52f * dp // 110.4 dp (width/3 + 52*dp)
+        val textClipMin = 52f * dp + 1.5f * 14f * dp // 87.6 dp
+
+        // 1. 144 dp with multiple candidates (expand chevron reserved) + image OR text clipboard chip:
+        //    clip hides cleanly so menu + expand never overlap and candidate strip keeps full 46 dp viewport!
+        val multiControls = fitBarControls(barWidth, chipPref = 0f, menuPref = buttonPref, expandPref = buttonPref, minStrip = compactMin)
+        val imgClipMulti = fitClipChipWidth(barWidth, multiControls, imageClipPref, imageClipMin, compactMin)
+        val txtClipMulti = fitClipChipWidth(barWidth, multiControls, textClipPref, textClipMin, compactMin)
+        assertEquals("image clip must hide on 144 dp when candidates need expand chevron", 0f, imgClipMulti, 1e-4f)
+        assertEquals("text clip must hide on 144 dp when candidates need expand chevron", 0f, txtClipMulti, 1e-4f)
+        assertTrue(multiControls.menuWidth + imgClipMulti + multiControls.expandWidth <= barWidth - compactMin + 1e-3f)
+        val multiAvail = barWidth - multiControls.menuWidth - imgClipMulti
+        val multiLayout = layoutEnglishCandidates(
+            textWidths = listOf("the", "to", "and").map { measureEnglish(it, dp) },
+            corrected = false,
+            available = multiAvail,
+            button = multiControls.expandWidth,
+            expanded = false,
+            slotPad = 26f * dp,
+            compactSlotPad = 12f * dp,
+            cellMin = 58f,
+            compactMin = compactMin,
+            cellPad = 16f * dp,
+            compactPad = 12f * dp,
+        )
+        assertTrue(multiLayout.cells.isNotEmpty())
+        assertEquals(compactMin, multiLayout.pageWidth, 1e-3f)
+        assertTrue("menu + clip must stay strictly left of expand button", multiControls.menuWidth + imgClipMulti <= barWidth - multiControls.expandWidth - compactMin + 1e-3f)
+
+        // 2. 144 dp with 1 candidate (no expand chevron reserved) + image OR text clipboard chip:
+        //    menu stays full 54 dp, clip hides cleanly, single candidate gets full 90 dp (>= 46 dp)!
+        val singleControls = fitBarControls(barWidth, chipPref = 0f, menuPref = buttonPref, expandPref = 0f, minStrip = compactMin)
+        assertEquals(buttonPref, singleControls.menuWidth, 1e-4f)
+        assertEquals(0f, fitClipChipWidth(barWidth, singleControls, imageClipPref, imageClipMin, compactMin), 1e-4f)
+        assertEquals(0f, fitClipChipWidth(barWidth, singleControls, textClipPref, textClipMin, compactMin), 1e-4f)
+
+        // 3. 144 dp with 0 candidates (idle bar, no expand chevron, minStrip = 0):
+        //    clip chip fits right beside the full 54 dp menu without overflowing 144 dp!
+        val emptyControls = fitBarControls(barWidth, chipPref = 0f, menuPref = buttonPref, expandPref = 0f, minStrip = 0f)
+        val emptyImgW = fitClipChipWidth(barWidth, emptyControls, imageClipPref, imageClipMin, minStrip = 0f)
+        val emptyTxtW = fitClipChipWidth(barWidth, emptyControls, textClipPref, textClipMin, minStrip = 0f)
+        assertEquals(90f, emptyImgW, 1e-3f)
+        assertEquals(90f, emptyTxtW, 1e-3f)
+        assertTrue(emptyControls.menuWidth + emptyImgW <= barWidth + 1e-3f)
+        assertTrue(emptyControls.menuWidth + emptyTxtW <= barWidth + 1e-3f)
+
+        // 4. Intermediate 260 dp floating bar with candidates + text/image clip:
+        //    text clip compacts to fit (leaving >= 46 dp strip + 54 dp menu + 54 dp expand); image clip fits full 91.2 dp!
+        val midWidth = 260f
+        val midControls = fitBarControls(midWidth, chipPref = 0f, menuPref = buttonPref, expandPref = buttonPref, minStrip = compactMin)
+        val midImgW = fitClipChipWidth(midWidth, midControls, imageClipPref, imageClipMin, compactMin)
+        val midTxtW = fitClipChipWidth(midWidth, midControls, 140f, textClipMin, compactMin)
+        assertEquals(imageClipPref, midImgW, 1e-3f)
+        assertEquals(260f - 54f - 54f - 46f, midTxtW, 1e-3f) // compacted from 140 dp -> 106 dp
+        assertTrue(midControls.menuWidth + midTxtW + midControls.expandWidth <= midWidth - compactMin + 1e-3f)
+
+        // 5. Standard 360 dp phone bar: both text and image clips keep their full preferred widths
+        val phoneControls = fitBarControls(360f, chipPref = 0f, menuPref = buttonPref, expandPref = buttonPref, minStrip = compactMin)
+        assertEquals(imageClipPref, fitClipChipWidth(360f, phoneControls, imageClipPref, imageClipMin, compactMin), 1e-3f)
+        assertEquals(182.4f, fitClipChipWidth(360f, phoneControls, 182.4f, textClipMin, compactMin), 1e-3f)
     }
 
     /** #821: multi-page Chinese candidates shrink gently before wrapping to show 4 candidates on Page 0 at >= 0.78x. */
