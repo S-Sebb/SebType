@@ -30,6 +30,7 @@ checkout=0; [[ -f $here/../../linux/build.sh ]] && checkout=1
 
 config=${XDG_CONFIG_HOME:-$HOME/.config}
 data=${XDG_DATA_HOME:-$HOME/.local/share}
+sys_root=${SEBTYPE_SYS_ROOT:-}; sys_root=${sys_root%/}
 backup=$data/sebtype/backup/$(date +%Y%m%d-%H%M%S)
 kwin_im_backup=$data/sebtype/backup/kwin-im.txt
 changes=0
@@ -42,7 +43,7 @@ change() {
   echo "change: $1"
 }
 warn() { echo "warning: $1"; todo=$((todo + 1)); }
-save() { mkdir -p "$backup"; cp -p "$1" "$backup/"; }
+save() { mkdir -p "$backup"; cp -pT "$1" "$backup/${2:-${1##*/}}"; }
 
 # KWin / sebtype-im live-session helpers. KWin starts sebtype-im as the Wayland input method (step 2).
 sebtype_desktop=/usr/share/applications/dev.sebb.SebType.desktop
@@ -178,6 +179,7 @@ app_desktop=$data/applications/sebtype-configurator.desktop
 app_icon=$data/icons/hicolor/192x192/apps/sebtype-configurator.png
 imfile=$config/environment.d/90-sebtype-im.conf
 wechat_desktop=$data/applications/wechat.desktop
+wechat_autostart=$config/autostart/wechat.desktop
 
 # --undo-configurator: removes the app, launcher, icon, sync & update timers, and legacy Picnic theme dir.
 if ((undo_configurator)); then
@@ -275,6 +277,10 @@ if ((undo_all)); then
       echo "change: put back $wechat_desktop from $b"
       cp -pT "$b" "$wechat_desktop"
     fi
+  fi
+  if [[ -f $wechat_autostart ]] && b=$(oldest autostart-wechat.desktop) && [[ -n $b ]]; then
+    echo "change: put back $wechat_autostart from $b"
+    cp -pT "$b" "$wechat_autostart"
   fi
 
   # Restore legacy 0.4.x Fcitx5 groups & hotkey backups (groups.tsv, profile, config, conf/*.conf, mozc/config1.db)
@@ -534,7 +540,24 @@ if command -v kreadconfig6 >/dev/null 2>&1 && command -v kwriteconfig6 >/dev/nul
 fi
 
 # 3. XWayland apps (Steam, WINE/Proton, Java, Xlib/SDL games) reach sebtype-im through XIM via XMODIFIERS.
+# Snapshot pre-upgrade XMODIFIERS before updating $imfile and systemd's user environment so the self-check
+# can warn when migrating from @im=fcitx (running XWayland apps & plasmashell keep the old env until relogin).
 cur_xmod=$(systemctl --user show-environment 2>/dev/null | sed -n 's/^XMODIFIERS=//p' || true)
+prev_imfile_xmod=$(sed -n 's/^[[:space:]]*XMODIFIERS=//p' "$imfile" 2>/dev/null | head -1 | tr -d "\"'" | awk '{print $1}' || true)
+plasma_xmod=
+while read -r uid pid; do
+  if [[ $uid == "$EUID" && -n $pid && -r /proc/$pid/environ ]]; then
+    plasma_xmod=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^XMODIFIERS=//p' | head -1 || true)
+    break
+  fi
+done < <(ps -o euid=,pid= -C plasmashell 2>/dev/null || true)
+fcitx_xmod=
+for v in "$cur_xmod" "$prev_imfile_xmod" "${XMODIFIERS-}" "$plasma_xmod"; do
+  if [[ $v == @im=fcitx || $v == @im=fcitx5 ]]; then
+    fcitx_xmod=$v
+    break
+  fi
+done
 if { [[ $cur_xmod != @im=sebtype ]] && ! grep -qx 'XMODIFIERS=@im=sebtype' "$imfile" 2>/dev/null; } ||
   { [[ -f $imfile ]] && ! grep -qx 'XMODIFIERS=@im=sebtype' "$imfile" 2>/dev/null; }; then
   if change "write XMODIFIERS=@im=sebtype to $imfile (applies at next login)"; then
@@ -544,14 +567,31 @@ if { [[ $cur_xmod != @im=sebtype ]] && ! grep -qx 'XMODIFIERS=@im=sebtype' "$imf
   fi
 fi
 
-# 4. A global GTK_IM_MODULE/QT_IM_MODULE/... overrides Wayland text-input and breaks native Wayland typing.
-# Report it with its location; don't edit files outside this account's SebType config.
-while IFS= read -r hit; do
-  warn "global IM module set, remove it unless an app needs it: $hit"
-done < <(grep -HnsE '^[[:space:]]*(export[[:space:]]+)?[A-Z0-9]+_IM_MODULE=' \
-  /etc/environment /etc/environment.d/*.conf /usr/lib/environment.d/*.conf "$config"/environment.d/*.conf \
-  "$config"/plasma-workspace/env/*.sh /etc/profile /etc/profile.d/*.sh \
-  ~/.profile ~/.bash_profile ~/.bashrc ~/.zshenv ~/.zprofile || true)
+# 4. A global GTK_IM_MODULE/QT_IM_MODULE/... overrides Wayland text-input and breaks native Wayland typing,
+# and a stale XMODIFIERS=@im=fcitx (e.g. in /etc/environment) keeps XWayland apps from reaching sebtype-im.
+# Report them with their location; don't edit files outside this account's SebType config.
+env_files=()
+for f in "$sys_root"/etc/environment "$sys_root"/etc/environment.d/*.conf "$sys_root"/usr/lib/environment.d/*.conf \
+  "$config"/environment.d/*.conf "$config"/plasma-workspace/env/*.sh \
+  "$sys_root"/etc/profile "$sys_root"/etc/profile.d/*.sh \
+  "$HOME"/.profile "$HOME"/.bash_profile "$HOME"/.bashrc "$HOME"/.zshenv "$HOME"/.zprofile; do
+  [[ -f $f ]] && env_files+=("$f")
+done
+if ((${#env_files[@]})); then
+  while IFS= read -r hit; do
+    warn "global IM module set, remove it unless an app needs it: $hit"
+  done < <(grep -HnsE '^[[:space:]]*(export[[:space:]]+)?[A-Z0-9]+_IM_MODULE=' "${env_files[@]}" || true)
+fi
+stale_xmod_files=()
+for f in "${env_files[@]}"; do
+  [[ $f != "$imfile" ]] && stale_xmod_files+=("$f")
+done
+if ((${#stale_xmod_files[@]})); then
+  while IFS= read -r hit; do
+    warn "stale Fcitx XMODIFIERS set, remove or update it to @im=sebtype: $hit"
+  done < <(grep -HnsE '^[[:space:]]*(export[[:space:]]+)?XMODIFIERS=['\''"]?@im=fcitx5?['\''"]?([[:space:]]|;|$|#)' \
+    "${stale_xmod_files[@]}" || true)
+fi
 while IFS= read -r var; do
   warn "global IM module in the session environment: $var"
 done < <(systemctl --user show-environment 2>/dev/null | grep -E '^[A-Z0-9]+_IM_MODULE=' || true)
@@ -564,57 +604,74 @@ for id in com.qq.QQ com.tencent.WeChat; do
   if change "remove unused Flatpak override $f (backup in $backup)"; then save "$f"; rm "$f"; fi
 done
 
-# 6. WeChat launcher: WeChat bundles its own Qt on X11 and talks to sebtype-im's IBus Portal bridge when
-# QT_IM_MODULE=ibus and IBUS_USE_PORTAL=1 are set. Upgrades 0.4.x QT_IM_MODULE=fcitx entries and ensures
-# both QT_IM_MODULE=ibus and IBUS_USE_PORTAL=1 are present independently.
-wechat_src=$wechat_desktop; [[ -f $wechat_src ]] || wechat_src=/usr/share/applications/wechat.desktop
-if [[ -f $wechat_src ]] && {
-  grep '^Exec=' "$wechat_src" | grep -qvE '(^|[[:space:]])QT_IM_MODULE=ibus([[:space:]]|$)' ||
-  grep '^Exec=' "$wechat_src" | grep -qvE '(^|[[:space:]])IBUS_USE_PORTAL=1([[:space:]]|$)'
-}; then
-  if change "set QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 for WeChat in $wechat_desktop"; then
-    tmp=$(mktemp)
-    python3 - "$wechat_src" "$tmp" <<'PY'
+# 6. WeChat launcher (and autostart entry, if present): WeChat bundles its own Qt on X11 and talks to
+# sebtype-im's IBus Portal bridge when QT_IM_MODULE=ibus and IBUS_USE_PORTAL=1 are set. Upgrades 0.4.x
+# QT_IM_MODULE=fcitx entries and ensures both QT_IM_MODULE=ibus and IBUS_USE_PORTAL=1 are present
+# independently, preserving any extra environment variables (such as QT_ACCESSIBILITY=1).
+fix_wechat_desktop() {
+  local src=$1 dst=$2 backup_name=$3 tmp
+  [[ -f $src ]] || return 0
+  if ! grep '^Exec=' "$src" | grep -qvE '(^|[[:space:]])QT_IM_MODULE=ibus([[:space:]]|$)' &&
+    ! grep '^Exec=' "$src" | grep -qvE '(^|[[:space:]])IBUS_USE_PORTAL=1([[:space:]]|$)'; then
+    return 0
+  fi
+  if change "set QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 for WeChat in $dst"; then
+    mkdir -p "${dst%/*}"
+    tmp=$(mktemp "${dst%/*}/.wechat.desktop.XXXXXX")
+    if ! python3 - "$src" "$tmp" <<'PY'
 import re, sys
 
 src, dst = sys.argv[1:3]
 out = []
 for line in open(src, encoding="utf-8"):
     if line.startswith("Exec="):
-        body = line[5:].rstrip("\n")
-        body = re.sub(r"\bQT_IM_MODULE=fcitx5?\b", "QT_IM_MODULE=ibus", body)
-        tokens = body.split()
-        has_qt = "QT_IM_MODULE=ibus" in tokens
-        has_portal = "IBUS_USE_PORTAL=1" in tokens
+        body = line[5:].rstrip("\r\n")
+        body = re.sub(r"(^|[ \t])QT_IM_MODULE=fcitx5?(?=[ \t]|$)", r"\1QT_IM_MODULE=ibus", body)
+        has_qt = bool(re.search(r"(^|[ \t])QT_IM_MODULE=ibus(?=[ \t]|$)", body))
+        has_portal = bool(re.search(r"(^|[ \t])IBUS_USE_PORTAL=1(?=[ \t]|$)", body))
         if has_qt and not has_portal:
-            tokens.insert(tokens.index("QT_IM_MODULE=ibus") + 1, "IBUS_USE_PORTAL=1")
-            if tokens and tokens[0] != "env" and "=" in tokens[0]:
-                tokens.insert(0, "env")
-            body = " ".join(tokens)
+            body = re.sub(
+                r"(^|[ \t])(QT_IM_MODULE=ibus)(?=[ \t]|$)",
+                r"\1\2 IBUS_USE_PORTAL=1",
+                body,
+                count=1,
+            )
         elif has_portal and not has_qt:
-            tokens.insert(tokens.index("IBUS_USE_PORTAL=1"), "QT_IM_MODULE=ibus")
-            if tokens and tokens[0] != "env" and "=" in tokens[0]:
-                tokens.insert(0, "env")
-            body = " ".join(tokens)
+            body = re.sub(
+                r"(^|[ \t])(IBUS_USE_PORTAL=1)(?=[ \t]|$)",
+                r"\1QT_IM_MODULE=ibus \2",
+                body,
+                count=1,
+            )
         elif not has_qt and not has_portal:
-            if body.startswith("env "):
-                body = f"env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 {body[4:]}"
+            if re.match(r"^env[ \t]+", body):
+                body = re.sub(r"^env[ \t]+", "env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 ", body, count=1)
             else:
                 body = f"env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 {body}"
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", body):
+            body = f"env {body}"
         out.append(f"Exec={body}\n")
     else:
         out.append(line)
 open(dst, "w", encoding="utf-8").writelines(out)
 PY
-    if [[ $wechat_src == "$wechat_desktop" ]]; then
-      save "$wechat_desktop"
+    then
+      rm -f "$tmp"
+      return 1
+    fi
+    if [[ $src == "$dst" ]]; then
+      save "$dst" "$backup_name"
     else
       sed -i '0,/^\[Desktop Entry\]/s//&\nX-SebType-Managed=true/' "$tmp"
     fi
-    mkdir -p "${wechat_desktop%/*}"
-    mv "$tmp" "$wechat_desktop"
-    chmod 644 "$wechat_desktop"
+    mv "$tmp" "$dst"
+    chmod 644 "$dst"
   fi
+}
+wechat_src=$wechat_desktop; [[ -f $wechat_src ]] || wechat_src=/usr/share/applications/wechat.desktop
+fix_wechat_desktop "$wechat_src" "$wechat_desktop" wechat.desktop
+if [[ -f $wechat_autostart ]]; then
+  fix_wechat_desktop "$wechat_autostart" "$wechat_autostart" autostart-wechat.desktop
 fi
 
 # 7. Plasma binds Alt+` (and Meta+`) to "Walk Through Windows of Current Application", so SebType would
@@ -741,8 +798,12 @@ fi
 # Self-check of the live session.
 sebtype_under_kwin ||
   warn "SebType (sebtype-im) isn't running under KWin yet; log out and in again"
-[[ $(systemctl --user show-environment 2>/dev/null | sed -n 's/^XMODIFIERS=//p' || true) == @im=sebtype ]] ||
+live_xmod=$(systemctl --user show-environment 2>/dev/null | sed -n 's/^XMODIFIERS=//p' || true)
+if [[ -n $fcitx_xmod ]]; then
+  warn "this session had XMODIFIERS=$fcitx_xmod; log out and in again (or relaunch XWayland apps such as QQ and WeChat with the new environment) so they connect to sebtype-im"
+elif [[ $live_xmod != @im=sebtype ]] || [[ -n $plasma_xmod && $plasma_xmod != @im=sebtype ]]; then
   warn "XMODIFIERS=@im=sebtype isn't in this session yet; log out and in again"
+fi
 
 if ((dry)); then echo "dry run: $changes change(s) to make, $todo warning(s)"
 else echo "done: $changes change(s), $todo warning(s)"; fi

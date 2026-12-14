@@ -1273,13 +1273,52 @@ fn im_module_line(line: &str) -> bool {
     })
 }
 
+/// Stale `XMODIFIERS=@im=fcitx` (or `fcitx5`, optionally exported/quoted), which keeps XWayland apps
+/// from reaching `sebtype-im`'s XIM server (`@im=sebtype`).
+fn stale_fcitx_xmodifiers_line(line: &str) -> bool {
+    let l = line.trim_start();
+    let l = l
+        .strip_prefix("export")
+        .filter(|r| r.starts_with(char::is_whitespace))
+        .map_or(l, str::trim_start);
+    let Some(rest) = l.strip_prefix("XMODIFIERS=") else {
+        return false;
+    };
+    let (quote, rest) = match rest.as_bytes().first() {
+        Some(b'"') => (Some('"'), &rest[1..]),
+        Some(b'\'') => (Some('\''), &rest[1..]),
+        _ => (None, rest),
+    };
+    let Some(after) = rest
+        .strip_prefix("@im=fcitx5")
+        .or_else(|| rest.strip_prefix("@im=fcitx"))
+    else {
+        return false;
+    };
+    let after = match quote {
+        Some(q) => match after.strip_prefix(q) {
+            Some(a) => a,
+            None => return false,
+        },
+        None => after,
+    };
+    after.is_empty()
+        || after.starts_with(char::is_whitespace)
+        || after.starts_with(';')
+        || after.starts_with('#')
+}
+
 fn im_modules(files: &[PathBuf]) -> Vec<crate::setup::Need> {
     let mut out = Vec::new();
     for file in files {
         let Ok(text) = fs::read_to_string(file) else {
             continue;
         };
-        for (i, l) in text.lines().enumerate().filter(|(_, l)| im_module_line(l)) {
+        for (i, l) in text
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| im_module_line(l) || stale_fcitx_xmodifiers_line(l))
+        {
             out.push(crate::setup::Need::ImModule {
                 file: file.clone(),
                 line: i + 1,
@@ -1616,7 +1655,7 @@ mod tests {
         let f = d.join(".profile");
         fs::write(
             &f,
-            "# QT_IM_MODULE=fcitx\nexport PATH=$PATH:~/bin\n  export QT_IM_MODULE=fcitx\nGTK_IM_MODULE=ibus\nMY_GTK_IM_MODULE_X=1\n",
+            "# QT_IM_MODULE=fcitx\n# XMODIFIERS=@im=fcitx\nexport PATH=$PATH:~/bin\n  export QT_IM_MODULE=fcitx\nGTK_IM_MODULE=ibus\nMY_GTK_IM_MODULE_X=1\nXMODIFIERS=@im=sebtype\nXMODIFIERS=@im=fcitx\n  export XMODIFIERS=\"@im=fcitx5\" # old\n",
         )
         .unwrap();
         let found = im_modules(std::slice::from_ref(&f));
@@ -1625,15 +1664,25 @@ mod tests {
         };
         assert_eq!(
             (found.len(), *line, text.as_str()),
-            (2, 3, "export QT_IM_MODULE=fcitx")
+            (4, 4, "export QT_IM_MODULE=fcitx")
         );
+        assert!(matches!(
+            &found[2],
+            crate::setup::Need::ImModule { line: 8, text, .. } if text == "XMODIFIERS=@im=fcitx"
+        ));
+        assert!(matches!(
+            &found[3],
+            crate::setup::Need::ImModule { line: 9, text, .. } if text == "export XMODIFIERS=\"@im=fcitx5\" # old"
+        ));
         turn_off_line(&f, *line, text).unwrap();
-        assert_eq!(im_modules(std::slice::from_ref(&f)).len(), 1);
+        assert_eq!(im_modules(std::slice::from_ref(&f)).len(), 3);
         assert!(fs::read_to_string(&f).unwrap().contains(
             "\n# Turned off by SebType Setup (#445):   export QT_IM_MODULE=fcitx\nGTK_IM_MODULE=ibus\n"
         ));
         // A line that moved since the check isn't touched.
         assert!(turn_off_line(&f, 1, "GTK_IM_MODULE=ibus").is_err());
+        assert!(!stale_fcitx_xmodifiers_line("XMODIFIERS=@im=fcitx-custom"));
+        assert!(!stale_fcitx_xmodifiers_line("XMODIFIERS='@im=fcitx\""));
         let _ = fs::remove_dir_all(&d);
 
         assert!(session_ready("HOME=/home/a\nXMODIFIERS=@im=sebtype\n"));

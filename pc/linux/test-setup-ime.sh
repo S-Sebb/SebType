@@ -76,10 +76,10 @@ check rpm-has-tray-icons rpm_icons
 
 live_dry() {
   local before after
-  before=$(find ~/.config/kwinrc ~/.config/kdeglobals ~/.config/environment.d ~/.local/share/applications ~/.local/share/flatpak/overrides \
+  before=$(find ~/.config/kwinrc ~/.config/kdeglobals ~/.config/environment.d ~/.config/autostart ~/.local/share/applications ~/.local/share/flatpak/overrides \
     ~/.local/share/icons/SebType ~/.local/share/sebtype -type f -exec md5sum {} + 2>/dev/null | sort)
   timeout 60 ./setup-ime.sh --dry-run >/dev/null || return 1
-  after=$(find ~/.config/kwinrc ~/.config/kdeglobals ~/.config/environment.d ~/.local/share/applications ~/.local/share/flatpak/overrides \
+  after=$(find ~/.config/kwinrc ~/.config/kdeglobals ~/.config/environment.d ~/.config/autostart ~/.local/share/applications ~/.local/share/flatpak/overrides \
     ~/.local/share/icons/SebType ~/.local/share/sebtype -type f -exec md5sum {} + 2>/dev/null | sort)
   [[ $before == "$after" ]]
 }
@@ -93,7 +93,7 @@ fi
 fake=$(mktemp -d "$out/setup-ime-fake.XXXX")
 trap '[[ -n ${deleted_proc-} ]] && kill "$deleted_proc" 2>/dev/null; stop_sandbox "$fake" >&2; rm -rf "$fake"' EXIT
 trap 'exit 143' TERM
-mkdir -p "$fake"/{bin,home/.config,home/.local/share/applications,home/.local/share/flatpak/overrides,xdg}
+mkdir -p "$fake"/{bin,home/.config,home/.local/share/applications,home/.local/share/flatpak/overrides,xdg,sysroot}
 stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" > "$fake/bin/$1"; chmod +x "$fake/bin/$1"; }
 
 # Use real kreadconfig6/kwriteconfig6 when present, else lightweight Python INI equivalents so this test
@@ -217,7 +217,7 @@ fake_run() {
   mkdir -p "$h/scratch/SebType/cache/sebtype"
   touch "$h/scratch/SebType/cache/sebtype/${sebtype_rpm##*/}"
   env -i PATH="$fake/bin:$PATH" HOME="$h" FAKE="$fake" XDG_CONFIG_HOME="$h/.config" XDG_CONFIG_DIRS="$fake/xdg" \
-    XDG_DATA_HOME="$h/.local/share" timeout 60 ./setup-ime.sh "$@"
+    XDG_DATA_HOME="$h/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh "$@"
 }
 
 # If the Configurator binary was built inside Fedora 44 and cannot run directly on this Ubuntu host's glibc,
@@ -271,16 +271,17 @@ idempotent_rerun() {
 }
 check idempotent-rerun idempotent_rerun
 
-# Upgrade from 0.4.x: KWin had Fcitx5, 90-sebtype-im.conf had @im=fcitx, wechat had QT_IM_MODULE=fcitx,
-# notificationitem.conf & sebtype-picnic & profile Name=sebtype existed.
+# Upgrade from 0.4.x: KWin had Fcitx5, 90-sebtype-im.conf had @im=fcitx, wechat launcher & autostart had
+# QT_IM_MODULE=fcitx, notificationitem.conf & sebtype-picnic & profile Name=sebtype existed.
 upgrade_04x() {
   local u=$fake/home-04x o
-  mkdir -p "$u/.config/fcitx5/conf" "$u/.config/environment.d" \
+  mkdir -p "$u/.config/fcitx5/conf" "$u/.config/environment.d" "$u/.config/autostart" \
     "$u/.local/share/fcitx5/addon" "$u/.local/share/fcitx5/themes/sebtype-picnic" \
     "$u/.local/share/applications"
   printf '[Wayland]\nInputMethod=/usr/share/applications/org.fcitx.Fcitx5.desktop\n' > "$u/.config/kwinrc"
   printf 'XMODIFIERS=@im=fcitx\n' > "$u/.config/environment.d/90-sebtype-im.conf"
   printf '[Desktop Entry]\nName=WeChat\nExec=env QT_IM_MODULE=fcitx /usr/bin/wechat %%U\n' > "$u/.local/share/applications/wechat.desktop"
+  printf '[Desktop Entry]\nName=WeChat\nExec=env QT_IM_MODULE=fcitx QT_ACCESSIBILITY=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 /usr/bin/wechat %%U\n' > "$u/.config/autostart/wechat.desktop"
   printf 'Vertical Candidate List=True\nFont="Noto Sans 16"\nTheme=sebtype-picnic\n' > "$u/.config/fcitx5/conf/classicui.conf"
   printf '[Addon]\nName=SebType Tray\nLibrary=sebtype\n' > "$u/.local/share/fcitx5/addon/notificationitem.conf"
   printf '[Metadata]\nName=SebType Picnic\n' > "$u/.local/share/fcitx5/themes/sebtype-picnic/theme.conf"
@@ -288,14 +289,18 @@ upgrade_04x() {
   echo 'XMODIFIERS=@im=fcitx' > "$fake/session-env"
   o=$(HOME="$u" XDG_CONFIG_HOME="$u/.config" XDG_DATA_HOME="$u/.local/share" \
     env -i PATH="$fake/bin:$PATH" HOME="$u" FAKE="$fake" XDG_CONFIG_HOME="$u/.config" XDG_CONFIG_DIRS="$fake/xdg" \
-    XDG_DATA_HOME="$u/.local/share" timeout 60 ./setup-ime.sh < /dev/null) || return 1
+    XDG_DATA_HOME="$u/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh < /dev/null) || return 1
   echo "$o"
   [[ $(PATH="$fake/bin:$PATH" XDG_CONFIG_HOME="$u/.config" kreadconfig6 --file kwinrc --group Wayland --key InputMethod) == \
     /usr/share/applications/dev.sebb.SebType.desktop ]] &&
     [[ $(cat "$u/.local/share/sebtype/backup/kwin-im.txt") == /usr/share/applications/org.fcitx.Fcitx5.desktop ]] &&
     grep -qx 'XMODIFIERS=@im=sebtype' "$u/.config/environment.d/90-sebtype-im.conf" &&
-    grep -q 'QT_IM_MODULE=ibus IBUS_USE_PORTAL=1' "$u/.local/share/applications/wechat.desktop" &&
+    grep -qx 'Exec=env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 /usr/bin/wechat %U' "$u/.local/share/applications/wechat.desktop" &&
     ! grep -q 'QT_IM_MODULE=fcitx' "$u/.local/share/applications/wechat.desktop" &&
+    grep -qx 'Exec=env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 QT_ACCESSIBILITY=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 /usr/bin/wechat %U' "$u/.config/autostart/wechat.desktop" &&
+    ! grep -q 'QT_IM_MODULE=fcitx' "$u/.config/autostart/wechat.desktop" &&
+    ls "$u"/.local/share/sebtype/backup/*/wechat.desktop "$u"/.local/share/sebtype/backup/*/autostart-wechat.desktop &&
+    grep -q 'warning: this session had XMODIFIERS=@im=fcitx; log out and in again .*QQ and WeChat' <<<"$o" &&
     [[ ! -e $u/.local/share/fcitx5/addon/notificationitem.conf ]] &&
     [[ ! -e $u/.local/share/fcitx5/themes/sebtype-picnic ]] &&
     ! grep -qx 'Name=sebtype' "$u/.config/fcitx5/profile" &&
@@ -305,9 +310,62 @@ upgrade_04x() {
       grep -qx 'FontSize=16' "$u/.config/sebtype/sebtype.conf" &&
       grep -qx 'Vertical=1' "$u/.config/sebtype/sebtype.conf" || return 1
   fi
+  # Re-running after migration (with @im=sebtype in the session) is idempotent and emits no Fcitx relogin warning.
+  echo 'XMODIFIERS=@im=sebtype' > "$fake/session-env"
+  o=$(env -i PATH="$fake/bin:$PATH" HOME="$u" FAKE="$fake" XDG_CONFIG_HOME="$u/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$u/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh < /dev/null) || return 1
+  grep -q '^done: 0 change(s),' <<<"$o" && ! grep -q 'this session had XMODIFIERS=' <<<"$o" || return 1
+  # --undo-all reverts both launcher and autostart cleanly from their distinct backups without deleting autostart.
+  o=$(env -i PATH="$fake/bin:$PATH" HOME="$u" FAKE="$fake" XDG_CONFIG_HOME="$u/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$u/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh --undo-all < /dev/null) || return 1
+  grep -qx 'Exec=env QT_IM_MODULE=fcitx /usr/bin/wechat %U' "$u/.local/share/applications/wechat.desktop" &&
+    grep -qx 'Exec=env QT_IM_MODULE=fcitx QT_ACCESSIBILITY=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 /usr/bin/wechat %U' "$u/.config/autostart/wechat.desktop" &&
+    [[ ! -d $u/.local/share/sebtype/backup ]] || return 1
   echo 'XMODIFIERS=@im=sebtype' > "$fake/session-env"
 }
 check upgrade-from-0.4.x upgrade_04x
+
+# WeChat autostart: never created when absent, untouched on --undo-all if SebType did not modify it.
+wechat_autostart_edge_cases() {
+  local w=$fake/home-autostart o
+  mkdir -p "$w/.local/share/applications" "$w/.config/autostart"
+  # 1. No autostart file -> setup-ime.sh must not create one.
+  printf '[Desktop Entry]\nName=WeChat\nExec=/usr/bin/wechat %%U\n' > "$w/.local/share/applications/wechat.desktop"
+  o=$(env -i PATH="$fake/bin:$PATH" HOME="$w" FAKE="$fake" XDG_CONFIG_HOME="$w/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$w/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh < /dev/null) || return 1
+  [[ ! -e $w/.config/autostart/wechat.desktop ]] || return 1
+  # 2. Pre-existing autostart already configured for IBus portal -> not modified, and --undo-all leaves it intact.
+  printf '[Desktop Entry]\nName=WeChat\nExec=env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 QT_ACCESSIBILITY=1 /usr/bin/wechat %%U\n' > "$w/.config/autostart/wechat.desktop"
+  o=$(env -i PATH="$fake/bin:$PATH" HOME="$w" FAKE="$fake" XDG_CONFIG_HOME="$w/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$w/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh < /dev/null) || return 1
+  ! grep -q 'autostart/wechat.desktop' <<<"$o" || return 1
+  o=$(env -i PATH="$fake/bin:$PATH" HOME="$w" FAKE="$fake" XDG_CONFIG_HOME="$w/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$w/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh --undo-all < /dev/null) || return 1
+  grep -qx 'Exec=env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 QT_ACCESSIBILITY=1 /usr/bin/wechat %U' "$w/.config/autostart/wechat.desktop"
+}
+check wechat-autostart-edge-cases wechat_autostart_edge_cases
+
+# Stale /etc/environment (and system env files) XMODIFIERS=@im=fcitx detection + live-env relogin warning (#810).
+stale_env_and_fcitx_xmod_warnings() {
+  local s=$fake/home-stale-env sr=$fake/sysroot-stale o
+  mkdir -p "$s/.config/environment.d" "$s/.local/share" "$sr/etc/environment.d" "$sr/etc/profile.d"
+  printf 'XMODIFIERS=@im=sebtype\n' > "$s/.config/environment.d/90-sebtype-im.conf"
+  printf '# XMODIFIERS=@im=fcitx\nLANG=en_US.UTF-8\nXMODIFIERS=@im=fcitx\n' > "$sr/etc/environment"
+  printf '# commented out\n# XMODIFIERS=@im=fcitx5\nXMODIFIERS=@im=sebtype\n' > "$sr/etc/environment.d/50-ok.conf"
+  printf 'export XMODIFIERS="@im=fcitx5"\n' > "$sr/etc/profile.d/old-ime.sh"
+  echo 'XMODIFIERS=@im=sebtype' > "$fake/session-env"
+  # Even when 90-sebtype-im.conf and systemctl already have @im=sebtype, stale /etc/environment, /etc/profile.d,
+  # and a live process XMODIFIERS=@im=fcitx must all be warned about (and comments must NOT warn).
+  o=$(env -i PATH="$fake/bin:$PATH" HOME="$s" FAKE="$fake" XDG_CONFIG_HOME="$s/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$s/.local/share" SEBTYPE_SYS_ROOT="$sr" XMODIFIERS='@im=fcitx' timeout 60 ./setup-ime.sh --dry-run < /dev/null) || return 1
+  echo "$o"
+  grep -q "warning: stale Fcitx XMODIFIERS set, remove or update it to @im=sebtype: $sr/etc/environment:3:XMODIFIERS=@im=fcitx" <<<"$o" &&
+    grep -q "warning: stale Fcitx XMODIFIERS set, remove or update it to @im=sebtype: $sr/etc/profile.d/old-ime.sh:1:export XMODIFIERS=\"@im=fcitx5\"" <<<"$o" &&
+    ! grep -q '50-ok.conf' <<<"$o" &&
+    ! grep -q 'etc/environment:1:' <<<"$o" &&
+    grep -q 'warning: this session had XMODIFIERS=@im=fcitx; log out and in again .*QQ and WeChat' <<<"$o"
+}
+check stale-env-and-fcitx-xmod-warnings stale_env_and_fcitx_xmod_warnings
 
 # WeChat launcher: missing IBUS_USE_PORTAL=1 when QT_IM_MODULE=ibus is present (and vice versa) must both be fixed idempotently.
 wechat_partial_env() {
