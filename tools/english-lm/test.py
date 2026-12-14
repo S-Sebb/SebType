@@ -272,20 +272,18 @@ with tempfile.TemporaryDirectory() as d:
     pack.HINT = 0.05
 check("pack: half a pass keeps half the lines", 850 < n < 1150, n)
 
-# Streaming prose long-context helper: excludes dev_hashes and eval leaks in train, subsamples on-the-fly, keeps dev intact.
+# Streaming prose long-context helper: matches non-streaming chunking across boundaries, excludes dev/eval in train, subsamples on-the-fly, keeps dev intact.
 with tempfile.TemporaryDirectory() as d:
     p = Path(d) / "prose.txt"
     dev_line = "This exact held out dev sentence must never leak into train. " * 10
     leak_line = "The quick brown fox jumps over the lazy dog every morning. " * 10
+    # Short ~160-char lines so multiple paragraphs must carry over across >10k lines without boundary drops.
     ok_lines = [
-        f"Paragraph {i}: streaming long context chunking avoids materializing every Wikipedia paragraph at once. "
-        * 6
-        for i in range(200)
+        f"Paragraph {i}: streaming long context chunking avoids materializing every Wikipedia paragraph at once while preserving adjacent paragraph joins cleanly."
+        for i in range(10050)
     ]
-    p.write_text(
-        "\n".join([dev_line, leak_line] + ok_lines) + "\n",
-        encoding="utf-8",
-    )
+    all_lines = [dev_line, leak_line] + ok_lines
+    p.write_text("\n".join(all_lines) + "\n", encoding="utf-8")
     leaks = lambda s: "quick brown fox jumps over" in s.lower()
     train_all = pack._stream_prose_long_chunks(
         p,
@@ -293,8 +291,8 @@ with tempfile.TemporaryDirectory() as d:
         dev_hashes={hash(dev_line)},
         leaks_eval=leaks,
         keep_prob=1.0,
-        block_lines=25,
     )
+    train_ref = [c for c in pack.pack_long_chunks_en(ok_lines) if not leaks(c)]
     train_sub = pack._stream_prose_long_chunks(
         p,
         is_train=True,
@@ -302,7 +300,6 @@ with tempfile.TemporaryDirectory() as d:
         leaks_eval=leaks,
         keep_prob=0.25,
         rng=random.Random(0),
-        block_lines=25,
     )
     dev_all = pack._stream_prose_long_chunks(
         p,
@@ -310,16 +307,18 @@ with tempfile.TemporaryDirectory() as d:
         dev_hashes={hash(dev_line)},
         leaks_eval=leaks,
         keep_prob=1.0,
-        block_lines=25,
     )
+    dev_ref = pack.pack_long_chunks_en(all_lines)
 check(
-    "pack: streaming long-context prose excludes dev/eval in train and subsamples",
-    len(train_all) > 50
+    "pack: streaming long-context prose matches non-streaming across 10k-line boundaries, excludes dev/eval in train, and subsamples",
+    train_all == train_ref
+    and dev_all == dev_ref
+    and len(train_all) > 500
     and all("held out dev" not in c and not leaks(c) for c in train_all)
-    and 0 < len(train_sub) < len(train_all) * 0.5
+    and 0.15 * len(train_all) < len(train_sub) < 0.35 * len(train_all)
     and any("held out dev" in c for c in dev_all)
     and any(leaks(c) for c in dev_all),
-    (len(train_all), len(train_sub), len(dev_all)),
+    (len(train_all), len(train_ref), len(train_sub), len(dev_all), len(dev_ref)),
 )
 
 # Corpus: Markdown and list markers off; dialogue and double spaces kept.

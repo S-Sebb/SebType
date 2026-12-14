@@ -281,13 +281,12 @@ def join_turns_en(turns):
     return "".join(out)
 
 
-def pack_long_chunks_en(
+def iter_long_chunks_en(
     turns,
     min_chars=LONG_CHUNK_MIN_CHARS,
     max_chars=LONG_CONTEXT_CHARS,
 ):
-    """Group consecutive English turns/paragraphs into contiguous 600-1600 char chunks (~150-400 BPE tokens)."""
-    chunks = []
+    """Stream consecutive English turns/paragraphs into contiguous long-context chunks (~150-400 BPE tokens)."""
     cur = []
     cur_len = 0
     for raw in turns:
@@ -298,7 +297,7 @@ def pack_long_chunks_en(
         if cur and cur_len + sep_len + len(t) > max_chars:
             joined = join_turns_en(cur)
             if len(joined) >= min_chars:
-                chunks.append(joined)
+                yield joined
             cur = [t]
             cur_len = len(t)
         else:
@@ -307,8 +306,16 @@ def pack_long_chunks_en(
     if cur:
         joined = join_turns_en(cur)
         if len(joined) >= min_chars:
-            chunks.append(joined)
-    return chunks
+            yield joined
+
+
+def pack_long_chunks_en(
+    turns,
+    min_chars=LONG_CHUNK_MIN_CHARS,
+    max_chars=LONG_CONTEXT_CHARS,
+):
+    """Group consecutive English turns/paragraphs into contiguous 600-1600 char chunks (~150-400 BPE tokens)."""
+    return list(iter_long_chunks_en(turns, min_chars=min_chars, max_chars=max_chars))
 
 
 def segments(line, context_chars=CONTEXT_CHARS):
@@ -468,33 +475,26 @@ def _stream_prose_long_chunks(
     leaks_eval,
     keep_prob=1.0,
     rng=None,
-    block_lines=10000,
 ):
-    """Stream a prose file in bounded blocks into long-context chunks with optional on-the-fly subsampling."""
+    """Stream a prose file into long-context chunks without block-boundary drops, with optional on-the-fly subsampling."""
+
+    def iter_lines():
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                s = line.rstrip("\n")
+                if not s:
+                    continue
+                if is_train and (hash(s) in dev_hashes or leaks_eval(s)):
+                    continue
+                yield s
+
     chunks = []
-    block = []
-
-    def flush():
-        for ch in pack_long_chunks_en(block):
-            if keep_prob < 1.0 and rng is not None and rng.random() >= keep_prob:
-                continue
-            if is_train and leaks_eval(ch):
-                continue
-            chunks.append(ch)
-        block.clear()
-
-    with open(path, encoding="utf-8") as fh:
-        for line in fh:
-            s = line.rstrip("\n")
-            if not s:
-                continue
-            if is_train and (hash(s) in dev_hashes or leaks_eval(s)):
-                continue
-            block.append(s)
-            if len(block) >= block_lines:
-                flush()
-    if block:
-        flush()
+    for ch in iter_long_chunks_en(iter_lines()):
+        if keep_prob < 1.0 and rng is not None and rng.random() >= keep_prob:
+            continue
+        if is_train and leaks_eval(ch):
+            continue
+        chunks.append(ch)
     return chunks
 
 
@@ -614,9 +614,9 @@ def _long_context_parts(run, split, seed, text_share, scale):
                 split_docs("soda", docs), split == "train"
             )
 
-    # Stream prose long-context chunks from corpus/*.txt in 10k-line blocks with on-the-fly subsampling
-    # when passes < 1.0 (avoids materializing all 14.4M wikipedia.txt chunks in RAM), while keeping
-    # oasst1/wikinews/dev_hashes/eval-ngram exclusions intact.
+    # Stream prose long-context chunks from corpus/*.txt with O(1) carry-over chunking and on-the-fly
+    # subsampling when passes < 1.0 (avoids materializing all 14.4M wikipedia.txt chunks in RAM), while keeping
+    # oasst1/wikinews/dev_hashes/eval-ngram exclusions intact and matching non-streaming chunk boundaries.
     pre_subsampled = set()
     for name in ("wikinews", "simplewiki", "wikipedia"):
         p = corpus_dir / (f"{name}.txt" if split == "train" else f"{name}.dev.txt")

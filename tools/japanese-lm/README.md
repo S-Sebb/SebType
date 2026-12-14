@@ -17,7 +17,7 @@ SebType's `SebType-Next` Japanese language model (`engines/sebtype-lm/japanese.s
 ## Results (`SebType-Next` 0.5.0 on `ja-r1` corpus)
 
 - **Training (6.68B tokens, 12,750 steps, `avg3` of 11,625 / 12,187 / 12,750):** `Q4_0_target` `ctx=512` `dev_loss 2.2130` (`PPL 9.14`, `-0.2131 nats` vs 0.4.4 `ja-r1` `2.4261`), `span_loss 0.1661` (`-26.2%` vs `0.2252`).
-- **Exported model (`engines/sebtype-lm/japanese.sblm`):** 49,499,648 bytes (47.21 MiB), SHA-256 `9c1100adde108176642dd619178e19ffb13981fa0d941793096da4a2523e5fc2`, 84.71M total / 51.10M active parameters, 5,500 vocab pieces (CC BY-SA 4.0; see `NOTICE` and `SOURCES.md`).
+- **Exported model (`engines/sebtype-lm/japanese.sblm`):** 49,499,648 bytes (47.21 MiB), SHA-256 `115cdbfdfe5f38037f8db67d40a883c5995f07aead83359fe9969cf3d00c286e` (`ja-r1` 6.68B + 1.0B continual FT 50/50 long-context + replay from the same `ja-r1` sources, zero new external sources added, #815), 84.71M total / 51.10M active parameters, 5,500 vocab pieces (CC BY-SA 4.0; see `NOTICE` and `SOURCES.md`).
 - **`.sblm` parity (`tools/sebtype-lm/parity_test.py` & `sblm-parity`):** exact SentencePiece tokenizer parity, `0.00e+00` tree/batch vs sequential diff, and `< 0.02 nats` median diff vs PyTorch `Q4_0` + `Q8_0`.
 - **Qualitative probes (`ja_lm_test --score` / `--probe`):**
   - Greetings & hiragana-stay: `ありがとうございます` (-0.06) vs `有難うございます` (-4.43); `おはようございます` (-0.02) vs `お早うございます` (-4.54); `よろしくお願いします` (-3.44) vs `宜しくお願いします` (-6.42); `こと` (-0.58) vs `事` (-0.95); `ください` (-0.13) vs `下さい` (-2.14).
