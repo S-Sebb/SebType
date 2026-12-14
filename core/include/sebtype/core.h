@@ -55,7 +55,9 @@ class Core {
   // An app that is gone (Linux: an input context with no program name) is forgotten.
   void forgetApp(const std::string &app);
   // Sets the active RAM-only context scope (e.g. Android packageName, Linux appId, Windows client PID).
-  // When NAMED is false (e.g. "wayland-unknown" or unnamed XIM), cross-turn history is neither read nor written.
+  // Strictly opt-in: focusApp() and rebindApp() clear the active scope, so callers must call setScope()
+  // after focusApp()/rebindApp() once a trusted app ID is known (production platform wiring lands in PR 3).
+  // When NAMED is false, or SCOPE is empty / "wayland-unknown", cross-turn history is neither read nor written.
   void setScope(const std::string &scope, bool named = true);
   std::string activeScope() const;
   const RecentContext &recentContext() const { return recent_; }
@@ -170,6 +172,7 @@ class Core {
   std::string effectiveScope() const;
   void syncRecentContext();
   std::string captureCommitReading(Engine *e) const;
+  void collectEdit(Engine *e);
   void observeCommit(const std::string &committed, const std::string &reading, bool recordSession = true);
   void flushPendingTurn();
 
@@ -181,6 +184,7 @@ class Core {
   std::map<Lang, std::unique_ptr<Engine>> engines_;
   std::string scope_;
   std::string pendingTurn_;
+  Edit edit_;
   Lang lang_ = Lang::English;
   Lang ui_ = Lang::English;
   Lang lastOther_ = Lang::English;  // the focused app's

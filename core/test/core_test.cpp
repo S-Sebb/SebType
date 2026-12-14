@@ -880,6 +880,8 @@ TEST(RecentContextTest, CorePrivacyGuardrailsAndTurnRecording) {
     bool forgot = false;
     bool commitOnEnter = false;
     bool keepComposingOnSelect = false;
+    bool lockedPrefixPreedit = false;
+    Edit nextEdit{};
     bool key(const Key &k) override {
       if (commitOnEnter && (k.sym == 0xff0d || k.sym == 0xff8d) && !typed.empty()) {
         commit += typed;
@@ -890,10 +892,26 @@ TEST(RecentContextTest, CorePrivacyGuardrailsAndTurnRecording) {
       if (k.sym == ' ' && !commit.empty()) return true;      // Space committed the candidate
       return FakeEngine::key(k);
     }
+    Preedit preedit() override {
+      if (lockedPrefixPreedit && !typed.empty()) {
+        return {{{{"猫狗", true, false}, {"ji ya", true, true}}}, 0};
+      }
+      return FakeEngine::preedit();
+    }
+    Edit takeEdit() override { return std::exchange(nextEdit, {}); }
+    bool undo() override {
+      nextEdit = {2, 0, 0, false, 0, 0};
+      return true;
+    }
     void selectAt(int i) override {
       if (keepComposingOnSelect && !typed.empty()) {
         commit += "今日は";
         return;  // stays composing() == true (partial segment commit)
+      }
+      if (lockedPrefixPreedit && !typed.empty()) {
+        commit += "猫狗鸡鸭";
+        typed.clear();
+        return;
       }
       FakeEngine::selectAt(i);
     }
@@ -1028,9 +1046,62 @@ TEST(RecentContextTest, CorePrivacyGuardrailsAndTurnRecording) {
   EXPECT_TRUE(zhSpy->seenScope.empty());
   EXPECT_TRUE(core.recentContext().empty());
 
-  // 7. Core::forget() wipes all buffers and calls Engine::forget().
+  // 7. Edit reconciliation: deleteBefore / recompose / undo trim pendingTurn_ before replacement commits.
   s.learning = true;
   core.setSettings(s);
+  core.clearRecentContext();
+  core.setScope("com.chat.app", true);
+  zhSpy->commit = "hello ";
+  core.key({' ', 0, false});
+  core.takeCommit();
+  // Double-space period / punctuation join: deleteBefore=1 + commit ". " -> "hello. " (not "hello . ").
+  zhSpy->nextEdit = {1, 0, 0, false, 0, 0};
+  zhSpy->commit = ". ";
+  core.key({'.', 0, false});
+  EXPECT_EQ(core.takeEdit().deleteBefore, 1);
+  EXPECT_EQ(core.takeCommit(), ". ");
+  // Reopen word (recompose=true, composeBefore=7) then re-commit "hi!": replaces "hello. " cleanly.
+  zhSpy->nextEdit = {0, 0, 0, true, 7, 0};
+  core.key({0xff08, 0, false});
+  EXPECT_TRUE(core.takeEdit().recompose);
+  zhSpy->commit = "hi! ";
+  core.key({' ', 0, false});
+  core.takeCommit();
+  // Japanese-style undo: deleteBefore=2 trims 2 UTF-8 chars ("東京") cleanly.
+  zhSpy->commit = "東京";
+  core.key({' ', 0, false});
+  core.takeCommit();
+  EXPECT_TRUE(core.undo());
+  EXPECT_EQ(core.takeEdit().deleteBefore, 2);
+  core.key({0xff0d, 0, false});
+  EXPECT_EQ(core.recentContext().recentText("com.chat.app"), "hi!");
+
+  // 8. Chinese partial-pick locked-prefix commit does NOT pair remaining segment reading ("ji ya")
+  //    with full committed text ("猫狗鸡鸭") in SessionCache.
+  core.clearRecentContext();
+  zhSpy->lockedPrefixPreedit = true;
+  zhSpy->typed = "maogoujiya";
+  core.selectCandidate(0);
+  EXPECT_EQ(core.takeCommit(), "猫狗鸡鸭");
+  EXPECT_GT(core.recentContext().recencyWeight("com.chat.app", "猫狗鸡鸭", Lang::Chinese), 0.0f);
+  EXPECT_TRUE(core.recentContext().matchingEntries("com.chat.app", "jiya", 8, Lang::Chinese).empty());
+  zhSpy->lockedPrefixPreedit = false;
+
+  // 9. forgetApp(app) also wipes active scope_ when app == app_ even if scope_ != app_.
+  core.focusApp("win.app");
+  core.setScope("pid:4242", true);
+  zhSpy->commit = "私密";
+  core.key({' ', 0, false});
+  core.takeCommit();
+  core.key({0xff0d, 0, false});
+  EXPECT_EQ(core.recentContext().recentText("pid:4242"), "私密");
+  core.forgetApp("win.app");
+  EXPECT_TRUE(core.activeScope().empty());
+  EXPECT_TRUE(core.recentContext().recentText("pid:4242").empty());
+
+  // 10. Core::forget() wipes all buffers and calls Engine::forget().
+  core.clearRecentContext();
+  core.setScope("com.chat.app", true);
   EXPECT_EQ(zhSpy->seenScope, "com.chat.app");
   zhSpy->commit = "量子计算";
   core.key({' ', 0, false});
@@ -2473,8 +2544,18 @@ TEST_F(EnglishTest, Utf8SafeContextSlicePasswordForgetHygieneAndSessionCacheShie
   en->settle();
   ASSERT_TRUE(ready(beforePref));
   EXPECT_TRUE(lists("Kestrelix")) << testing::PrintToString(list());
+
+  // Mid-composition scope revocation WITHOUT clearing first MUST immediately drop cached "Kestrelix"
+  // from strip_/shown_ and recompute under the revoked scope so selectAt() cannot commit it.
+  const int beforeRevoke = readyCount();
+  en->setRecentContext(&rc, "");
+  EXPECT_FALSE(lists("Kestrelix")) << "Stale SessionCache candidate stayed in strip after mid-composition revoke";
+  ASSERT_TRUE(ready(beforeRevoke));
+  EXPECT_FALSE(lists("Kestrelix")) << testing::PrintToString(list());
   en->clear();
 
+  // Restore scope for Chinese-tag isolation check.
+  en->setRecentContext(&rc, "app.notes");
   // Chinese-tagged entry ("Zorblix") MUST NOT appear as an English 1-commit SessionCache completion.
   en->setContext("Try ", "", false);
   type("zorbl");
@@ -2483,6 +2564,26 @@ TEST_F(EnglishTest, Utf8SafeContextSlicePasswordForgetHygieneAndSessionCacheShie
   ASSERT_TRUE(ready(beforeZhTag));
   EXPECT_FALSE(lists("Zorblix")) << testing::PrintToString(list());
   en->clear();
+
+  // App boundary clearing via Core::focusApp(): switching from app A to app B clears English live context_
+  // so Backspace in app B cannot reopen app A's last committed word.
+  {
+    Settings coreSettings;
+    coreSettings.languages = {Lang::English};
+    Core enCore(
+        [&](Lang l) -> std::unique_ptr<Engine> {
+          if (l != Lang::English) return nullptr;
+          return makeEnglish({EN_DICT, 0, 0, "", ""}, nullptr);
+        },
+        coreSettings);
+    enCore.focusApp("app.a");
+    for (char c : std::string("hello ")) enCore.key({static_cast<uint32_t>(c), 0, false});
+    EXPECT_EQ(enCore.takeCommit(), "hello ");
+    enCore.focusApp("app.b");
+    // Backspace in app B MUST NOT reopen "hello" from app A!
+    EXPECT_FALSE(enCore.key({0xff08, 0, false}));
+    EXPECT_TRUE(enCore.preedit().text().empty());
+  }
 
   // Verify Kestrelix was NOT promoted to a validated persistent entry after 1 commit (switching to another scope
   // does NOT surface "Kestrelix" as a prefix completion from en_history.tsv!).

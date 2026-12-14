@@ -1417,7 +1417,18 @@ TEST_F(WubiTest, ContextPrivacyHygienePunctuationRecentContextAndSessionCache) {
   EXPECT_GT(lmCalls, 0);
   EXPECT_EQ(lastLmCtx, "甲词，ab");
 
-  // 2. clear() wipes contextBefore_.
+  // 2. Idle Alt+BackSpace (word-delete) clears contextBefore_, and clear() wipes contextBefore_.
+  e->clear();
+  e->setContext("北京上海", "", false);
+  EXPECT_FALSE(e->key({kBackSpace, mod::Alt, false}));
+  lmCalls = 0;
+  lastLmCtx.clear();
+  typeStr(*e, "qwer");
+  (void)e->candidates(4);
+  EXPECT_EQ(lmCalls, 0);  // Alt+BackSpace cleared contextBefore_
+
+  e->clear();
+  e->setContext("北京", "", false);
   e->clear();
   lmCalls = 0;
   lastLmCtx.clear();

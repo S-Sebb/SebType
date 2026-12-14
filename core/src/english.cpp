@@ -632,9 +632,43 @@ class English : public Engine {
   }
   void setRecentContext(const RecentContext *recent, const std::string &scope) override {
     if (recent_ == recent && recentScope_ == scope) return;
+    const bool switchedApp = !recentScope_.empty() && !scope.empty() && recentScope_ != scope;
     recent_ = recent;
     recentScope_ = scope;
-    changed();
+    // Drop cached strip/shown suggestions and any in-flight LM ranking from the previous scope so
+    // stale SessionCache candidates can never stay visible or be committed via selectAt().
+    strip_.clear();
+    shown_.clear();
+    shownCorrection_ = false;
+    shownComposing_ = false;
+    correction_ = false;
+    modelStrip_ = false;
+    {
+      std::lock_guard g(mutex_);
+      rankPending_ = false;
+      rankWanted_.reset();
+      rankedGen_ = ~uint64_t{0};
+      next_.clear();
+      nextWanted_.reset();
+      nextGen_ = ~uint64_t{0};
+    }
+    if (t9Composing()) {
+      t9DecodeNow();
+      t9DispatchLm();
+    } else if (!typed_.empty()) {
+      changed();
+      decodeTyped();
+    } else {
+      if (switchedApp) {
+        context_.clear();
+        after_.clear();
+        selection_ = false;
+        lastCorrection_.reset();
+        phantomSpace_ = false;
+        afterPick_ = false;
+      }
+      changed();
+    }
   }
   // A word the cursor touches is reopened.
   void setContext(const std::string &before, const std::string &after, bool selection) override {

@@ -288,21 +288,40 @@ std::string Core::captureCommitReading(Engine *e) const {
   if (!canRecordRecent() || !e || !e->composing()) return {};
   if (lang_ == Lang::Chinese) {
     const Preedit p = e->preedit();
-    if (!p.segments.empty() && p.segments.back().highlight) {
-      const std::string &active = p.segments.back().text;
-      bool allPinyinLike = !active.empty();
-      for (unsigned char c : active) {
-        if (!((c >= 'a' && c <= 'z') || c == ' ' || c == '\'')) {
-          allPinyinLike = false;
-          break;
-        }
+    // Skip reading when a locked prefix segment exists (partial pick: segments.size() > 1) so the remaining
+    // segment's syllables are never paired with the full committed phrase.
+    if (p.segments.size() != 1 || !p.segments[0].highlight) return {};
+    const std::string &active = p.segments[0].text;
+    bool allPinyinLike = !active.empty();
+    for (unsigned char c : active) {
+      if (!((c >= 'a' && c <= 'z') || c == ' ' || c == '\'')) {
+        allPinyinLike = false;
+        break;
       }
-      if (allPinyinLike) return active;
     }
-    return e->activeInput();
+    return allPinyinLike ? active : e->activeInput();
   }
   if (lang_ == Lang::Japanese) return e->input();
   return {};
+}
+
+void Core::collectEdit(Engine *e) {
+  if (!e) return;
+  const Edit ed = e->takeEdit();
+  if (ed.deleteBefore > 0) {
+    for (int i = 0; i < ed.deleteBefore && !pendingTurn_.empty(); ++i) {
+      RecentContext::popLastUtf8Char(pendingTurn_);
+    }
+  }
+  if (ed.recompose && ed.composeBefore > 0) {
+    for (int i = 0; i < ed.composeBefore && !pendingTurn_.empty(); ++i) {
+      RecentContext::popLastUtf8Char(pendingTurn_);
+    }
+  }
+  if (ed.deleteBefore != 0 || ed.deleteAfter != 0 || ed.cursor != 0 || ed.recompose ||
+      ed.composeBefore != 0 || ed.composeAfter != 0) {
+    edit_ = ed;
+  }
 }
 
 void Core::flushPendingTurn() {
@@ -445,9 +464,11 @@ void Core::focusApp(const std::string &app, bool preserveShift) {
   if (std::ranges::find(settings_.languages, next.lang) == settings_.languages.end()) next.lang = home;
   ownOther_ = next.lastOther && isOther(*next.lastOther);
   lastOther_ = ownOther_ ? *next.lastOther : recentOther_;
-  // Switching apps always clears any leftover composition and temporary Shift-English (#778),
+  // Switching apps always clears any leftover composition, live field context, and temporary Shift-English (#778),
   // even when both apps use the same language.
   if (auto *e = running(lang_)) e->clear();
+  forEachEngine([](Engine &e) { e.setContext({}, {}, false); });
+  edit_ = {};
   endLatin(lang_);  // as a switch ends it (#489): the engine is every app's
   if (next.lang != lang_) {
     lang_ = next.lang;
@@ -488,7 +509,9 @@ void Core::rebindApp(const std::string &app) {
 void Core::forgetApp(const std::string &app) {
   apps_.erase(app);
   recent_.clearScope(app);
-  if (app == scope_) {
+  const bool matchesFocused = !app.empty() && app == app_;
+  if (matchesFocused && !scope_.empty()) recent_.clearScope(scope_);
+  if (app == scope_ || matchesFocused) {
     scope_.clear();
     pendingTurn_.clear();
     syncRecentContext();
@@ -529,6 +552,7 @@ void Core::flush() {
   if (auto *e = running(lang_)) {
     const std::string preReading = captureCommitReading(e);
     e->flush();
+    collectEdit(e);
     const std::string committed = e->takeCommit();
     commit_ += committed;
     observeCommit(committed, preReading, !e->composing());
@@ -538,6 +562,7 @@ void Core::flush() {
 void Core::flushInput() {
   if (auto *e = running(lang_)) {
     e->flushInput();
+    collectEdit(e);
     const std::string committed = e->takeCommit();
     commit_ += committed;
     observeCommit(committed, {}, /*recordSession=*/false);
@@ -563,6 +588,7 @@ void Core::selectCandidate(int index) {
   if (auto *e = current()) {
     const std::string preReading = captureCommitReading(e);
     e->selectAt(index);
+    collectEdit(e);
     const std::string committed = e->takeCommit();
     commit_ += committed;
     observeCommit(committed, preReading, !e->composing());
@@ -584,8 +610,8 @@ void Core::setField(Field field, bool learning) {
 }
 
 Edit Core::takeEdit() {
-  auto *e = running(lang_);
-  return e ? e->takeEdit() : Edit{};
+  if (auto *e = running(lang_)) collectEdit(e);
+  return std::exchange(edit_, {});
 }
 
 void Core::moveCursor(int chars) {
@@ -615,12 +641,16 @@ void Core::setLayout(const Layout &layout) {
 
 void Core::setContext(const std::string &before, const std::string &after, bool selection) {
   if (before.empty() && !selection && !pendingTurn_.empty()) flushPendingTurn();
-  if (auto *e = current()) e->setContext(before, after, selection);
+  if (auto *e = current()) {
+    e->setContext(before, after, selection);
+    collectEdit(e);
+  }
 }
 
 bool Core::undo() {
   auto *e = current();
   if (!e || !e->undo()) return false;
+  collectEdit(e);
   commit_ += e->takeCommit();
   return true;
 }
@@ -754,6 +784,7 @@ bool Core::key(const Key &k) {
   const bool wasComposing = e->composing();
   const std::string preReading = captureCommitReading(e);
   const bool taken = e->key(k);
+  collectEdit(e);
   const std::string committed = e->takeCommit();
   commit_ += committed;
   observeCommit(committed, preReading, !e->composing());
@@ -822,6 +853,7 @@ void Core::select(int indexOnPage) {
   if (auto *e = current()) {
     const std::string preReading = captureCommitReading(e);
     e->select(indexOnPage);
+    collectEdit(e);
     const std::string committed = e->takeCommit();
     commit_ += committed;
     observeCommit(committed, preReading, !e->composing());

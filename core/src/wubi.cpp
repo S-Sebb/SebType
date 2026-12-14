@@ -221,7 +221,14 @@ class WubiEngine final : public Engine {
     const bool hasCtrl = (k.mods & mod::Ctrl) != 0;
     const bool hasAltOrSuper = (k.mods & (mod::Alt | mod::Super)) != 0;
     const bool hasShift = (k.mods & mod::Shift) != 0;
-    if (hasAltOrSuper) return false;
+    if (hasAltOrSuper) {
+      if (!composing() && (k.mods & mod::Alt) && k.sym == ks::BackSpace) {
+        contextBefore_.clear();
+        lastCommittedDigit_ = false;
+        lastDigitSep_ = 0;
+      }
+      return false;
+    }
 
     // Ctrl+Delete: tombstone highlighted learned candidate while composing
     if (hasCtrl && k.sym == ks::Delete && composing()) {
@@ -249,10 +256,16 @@ class WubiEngine final : public Engine {
       }
       return true;
     }
-    // Ctrl+BackSpace: clear entire composition
-    if (hasCtrl && k.sym == ks::BackSpace && composing()) {
-      clearComposition();
-      return true;
+    // Ctrl+BackSpace: clear entire composition (or clear live context when idle)
+    if (hasCtrl && k.sym == ks::BackSpace) {
+      if (composing()) {
+        clearComposition();
+        return true;
+      }
+      contextBefore_.clear();
+      lastCommittedDigit_ = false;
+      lastDigitSep_ = 0;
+      return false;
     }
     if (hasCtrl) return false;
 
