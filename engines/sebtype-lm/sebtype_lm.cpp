@@ -13,6 +13,7 @@ namespace sebtype_lm {
 namespace {
 
 constexpr int CELLS = 768;
+constexpr size_t MAX_HINT_LETTERS = 64;
 constexpr int NEXT_WORD_PIECES = 5;
 constexpr int NEXT_WORD_MAX_PIECES = 4;
 constexpr size_t NEXT_WORDS_SHOWN = 3;
@@ -506,10 +507,14 @@ std::vector<float> Model::score(const std::string &context, const std::string &t
     };
 
     std::vector<int> prefix = contextTokens(textShouted ? lower(folded) : context);
+    const size_t maxCtx = static_cast<size_t>(mModel.header().max_ctx);
     prefix.push_back(mTypo);
     const size_t hintStart = prefix.size();
     const std::string letters = hintLetters(typedText);
-    for (char c : letters) prefix.push_back(mLetter[ALPHABET.find(c)]);
+    const size_t maxHint = std::min<size_t>(MAX_HINT_LETTERS, maxCtx > hintStart + 2 ? maxCtx - hintStart - 2 : 0);
+    for (size_t li = 0; li < std::min(letters.size(), maxHint); ++li) {
+        prefix.push_back(mLetter[ALPHABET.find(letters[li])]);
+    }
     prefix.push_back(mSep);
     const std::vector<float> rootLogits = advance(prefix);
     const float *logits = rootLogits.data();
@@ -561,6 +566,11 @@ std::vector<float> Model::score(const std::string &context, const std::string &t
             terms[i].push_back({static_cast<int>(followers[i].size()) - 1, -1});
         else if (!followers[i].empty())
             followers[i].pop_back();
+        if (from[i] + followers[i].size() > maxCtx) {
+            followers[i].clear();
+            terms[i].clear();
+            out[i] = -INFINITY;
+        }
     }
 
     auto inText = [&](const std::string &w) {
@@ -569,9 +579,18 @@ std::vector<float> Model::score(const std::string &context, const std::string &t
         for (int t : tokenize(shown(fold(w), true), false))
             terms.back().push_back({static_cast<int>(f.size()) - 1, t}), f.push_back(t);
         terms.back().push_back({static_cast<int>(f.size()) - 1, -1});
-        followers.push_back(std::move(f));
-        from.push_back(hintStart - 2);
-        out.push_back(0.0f);
+        const size_t startAt = hintStart - 2;
+        if (startAt + f.size() > maxCtx) {
+            f.clear();
+            terms.back().clear();
+            followers.push_back(std::move(f));
+            from.push_back(startAt);
+            out.push_back(-INFINITY);
+        } else {
+            followers.push_back(std::move(f));
+            from.push_back(startAt);
+            out.push_back(0.0f);
+        }
         return out.size() - 1;
     };
 
@@ -641,6 +660,7 @@ std::vector<float> Model::score(const std::string &context, const std::string &t
     for (const auto &[capped, raised] : shares) {
         const auto logSum = [](const std::vector<float> &v) {
             const float top = *std::max_element(v.begin(), v.end());
+            if (!std::isfinite(top)) return -INFINITY;
             float sum = 0.0f;
             for (float x : v) sum += std::exp(x - top);
             return top + std::log(sum);
@@ -649,10 +669,13 @@ std::vector<float> Model::score(const std::string &context, const std::string &t
         for (const auto &group : {capped, raised})
             for (const auto &[i, text] : group) hints.push_back(hinted[i]), texts.push_back(out[text]);
         const float both = logSum(hints), all = logSum(texts);
+        if (!std::isfinite(both) || !std::isfinite(all)) continue;
         for (const auto &[c, text] : capped) out[c] = std::min(out[c], both + out[text] - all);
         std::vector<float> rh, rt;
         for (const auto &[t, text] : raised) rh.push_back(hinted[t]), rt.push_back(out[text]);
-        const float lift = std::max(0.0f, both + logSum(rt) - all - logSum(rh));
+        const float rhl = logSum(rh), rtl = logSum(rt);
+        if (!std::isfinite(rhl) || !std::isfinite(rtl)) continue;
+        const float lift = std::max(0.0f, both + rtl - all - rhl);
         for (const auto &[t, text] : raised) out[t] = hinted[t] + lift;
     }
     out.resize(words.size());
@@ -671,6 +694,7 @@ std::vector<float> Model::scoreInContext(const std::string &context, const std::
     const float *logits = rootLogits.data();
     const Row start = row(logits);
 
+    const size_t maxCtx = static_cast<size_t>(mModel.header().max_ctx);
     std::vector<std::vector<int>> pieces(words.size());
     for (size_t i = 0; i < words.size(); ++i) {
         for (size_t pos = 0; pos <= words[i].size();) {
@@ -681,7 +705,8 @@ std::vector<float> Model::scoreInContext(const std::string &context, const std::
             pieces[i].insert(pieces[i].end(), part.begin(), part.end());
             pos = space + 1;
         }
-        if (pieces[i].empty()) {
+        if (pieces[i].empty() || prefix.size() + pieces[i].size() > maxCtx) {
+            pieces[i].clear();
             out[i] = -INFINITY;
         } else {
             out[i] = logSoftmax(logits, pieces[i][0], start);

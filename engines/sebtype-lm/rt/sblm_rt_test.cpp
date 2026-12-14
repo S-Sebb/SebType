@@ -1027,6 +1027,19 @@ void testDeepContextWindowNormalizationAndArena() {
         CHECK(scAdv.size() == 2 && std::isfinite(scAdv[0]), "en adversarial 900-char short-word context succeeds");
         // prompt includes context + <T> + 5 letters + <S>, so context alone was <= 416 tokens (prompt <= 423)
         CHECK(psAdv.prompt.size() <= 512 - 96 + 7, "en token-count safety guard keeps context <= max_ctx - 96");
+
+        // Oversized typed hint (>64 letters) and oversized candidate exceeding max_ctx in score() & scoreInContext()
+        {
+            const std::string hugeTyped(120, 'a');
+            const std::string hugeCand(250, 'q');  // 250 single-letter tokens -> pushes depth past max_ctx=512 in both score() & scoreInContext()
+            const auto scHuge = en.score(adv, hugeTyped, {hugeCand, "hello", "world"}, false);
+            CHECK(scHuge.size() == 3 && std::isinf(scHuge[0]) && scHuge[0] < 0.0f &&
+                      std::isfinite(scHuge[1]) && std::isfinite(scHuge[2]),
+                  "en score() caps huge hint & skips oversized candidate while scoring siblings");
+            const auto icHuge = en.scoreInContext(adv, {hugeCand, "hello"});
+            CHECK(icHuge.size() == 2 && std::isinf(icHuge[0]) && icHuge[0] < 0.0f && std::isfinite(icHuge[1]),
+                  "en scoreInContext() skips oversized candidate while scoring siblings");
+        }
     }
 
     std::remove(cjkFile.c_str());
