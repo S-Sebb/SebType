@@ -43,11 +43,12 @@ change() {
   echo "change: $1"
 }
 warn() { echo "warning: $1"; todo=$((todo + 1)); }
-save() { mkdir -p "$backup"; cp -pPT "$1" "$backup/${2:-${1##*/}}"; }
+save() { mkdir -p "$backup"; cp -pT "$1" "$backup/${2:-${1##*/}}"; }
+save_link() { mkdir -p "$backup"; cp -pPT "$1" "$backup/${2:-${1##*/}}"; }
 restore_backup() {
   local src=$1 dst=$2 dir
-  mkdir -p "${dst%/*}"
-  dir=$(mktemp -d "${dst%/*}/.sebtype-restore.XXXXXX")
+  mkdir -p "${dst%/*}" || return 1
+  dir=$(mktemp -d "${dst%/*}/.sebtype-restore.XXXXXX") || return 1
   if cp -pPT "$src" "$dir/item" && mv -fT "$dir/item" "$dst"; then
     rmdir "$dir" 2>/dev/null || rm -rf "$dir"
   else
@@ -641,30 +642,175 @@ done
 # and preserves any extra environment variables (such as QT_ACCESSIBILITY=1) and file permissions.
 rewrite_wechat_desktop() {
   python3 - "$1" "$2" <<'PY'
-import re, sys
+import os, re, sys
 
 src, dst = sys.argv[1:3]
 orig = open(src, encoding="utf-8").read()
 
-def var_re(var):
-    return re.compile(
-        rf'(?P<pre>^|[ \t])'
-        rf'(?:"{var}=(?:[^"\\]|\\.)*"|\'{var}=[^\']*\'|{var}=(?:"(?:[^"\\]|\\.)*"|\'[^\']*\'|[^ \t"\']*))'
-        rf'(?=[ \t]|$)'
-    )
+ASSIGN_UNQUOTED = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+ASSIGN_DQUOTED = re.compile(r'^"([A-Za-z_][A-Za-z0-9_]*)=(?:[^"\\\s]|\\.)*"$')
+ASSIGN_SQUOTED = re.compile(r"^'([A-Za-z_][A-Za-z0-9_]*)=[^'\s]*'$")
+SHELL_QT_RE = re.compile(
+    r"""(?P<pre>^|[ \t;&|('"])QT_IM_MODULE=(?:\\?"fcitx5?\\?"|'fcitx5?'|fcitx5?)(?=[ \t;&|)'"]|$)"""
+)
+SHELL_PORTAL_RE = re.compile(
+    r"""(?P<pre>^|[ \t;&|('"])IBUS_USE_PORTAL=(?:\\?"0\\?"|'0'|0)(?=[ \t;&|)'"]|$)"""
+)
+ENV_ARG_SHORT = {"u", "C", "a"}
+ENV_ARG_LONG = {"--unset", "--chdir", "--argv0"}
+SHELL_NAMES = {"sh", "bash", "dash", "zsh", "ksh", "ash"}
 
-QT_RE = var_re("QT_IM_MODULE")
-PORTAL_RE = var_re("IBUS_USE_PORTAL")
+def tokenize(s):
+    tokens = []
+    i, n = 0, len(s)
+    while i < n:
+        while i < n and s[i] in " \t":
+            i += 1
+        if i >= n:
+            break
+        start = i
+        quote = None
+        while i < n:
+            c = s[i]
+            if quote is None:
+                if c in " \t":
+                    break
+                if c in ('"', "'"):
+                    quote = c
+                    i += 1
+                elif c == "\\" and i + 1 < n:
+                    i += 2
+                else:
+                    i += 1
+            elif quote == '"':
+                if c == "\\" and i + 1 < n:
+                    i += 2
+                elif c == '"':
+                    quote = None
+                    i += 1
+                else:
+                    i += 1
+            else:
+                if c == "'":
+                    quote = None
+                i += 1
+        tokens.append((start, i, s[start:i]))
+    return tokens
 
-def replace_var(body, pattern, want):
-    seen = False
-    def repl(m):
-        nonlocal seen
-        if not seen:
-            seen = True
-            return f"{m.group('pre')}{want}"
-        return ""
-    return pattern.sub(repl, body), seen
+def unquote_simple(tok):
+    if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'"):
+        return tok[1:-1]
+    return tok
+
+def parse_assignment(tok):
+    for pat in (ASSIGN_UNQUOTED, ASSIGN_DQUOTED, ASSIGN_SQUOTED):
+        m = pat.match(tok)
+        if m:
+            return m.group(1)
+    return None
+
+def parse_env_prefix(tokens):
+    if not tokens:
+        return False, 0
+    cmd = unquote_simple(tokens[0][2])
+    if cmd not in ("env", "/usr/bin/env", "/bin/env"):
+        return False, 0
+    i = 1
+    while i < len(tokens):
+        t = tokens[i][2]
+        if t == "--":
+            i += 1
+            break
+        if t in ("-S", "--split-string") or t.startswith(("-S", "--split-string=")):
+            return False, 0
+        if not t.startswith("-"):
+            break
+        if t in ENV_ARG_LONG:
+            i = min(i + 2, len(tokens))
+        elif t.startswith("--") or t == "-":
+            i += 1
+        else:
+            # Short option cluster (e.g. -u, -i, -iu, -uVAR, -CDIR).
+            opts = t[1:]
+            needs_arg = False
+            for idx_c, ch in enumerate(opts):
+                if ch == "S":
+                    return False, 0
+                if ch in ENV_ARG_SHORT:
+                    needs_arg = idx_c == len(opts) - 1
+                    break
+            i = min(i + (2 if needs_arg else 1), len(tokens))
+    return True, i
+
+def rewrite_shell_cmd(cmd_str, cmd_tokens):
+    if not cmd_tokens:
+        return cmd_str
+    base = cmd_tokens[0][0]
+    prog = os.path.basename(unquote_simple(cmd_tokens[0][2]))
+    if prog not in SHELL_NAMES:
+        return cmd_str
+    j = 1
+    while j < len(cmd_tokens):
+        t = cmd_tokens[j][2]
+        if t == "--" or not t.startswith("-"):
+            break
+        if not t.startswith("--") and t.endswith("c") and j + 1 < len(cmd_tokens):
+            s0, s1, raw = cmd_tokens[j + 1]
+            updated = SHELL_QT_RE.sub(r"\g<pre>QT_IM_MODULE=ibus", raw)
+            updated = SHELL_PORTAL_RE.sub(r"\g<pre>IBUS_USE_PORTAL=1", updated)
+            if updated != raw:
+                return cmd_str[: s0 - base] + updated + cmd_str[s1 - base :]
+            break
+        j += 1
+    return cmd_str
+
+def rewrite_exec(body):
+    tokens = tokenize(body)
+    if not tokens:
+        return body
+    has_env, flag_end = parse_env_prefix(tokens)
+    i = flag_end
+    orig_assigns = []
+    while i < len(tokens):
+        key = parse_assignment(tokens[i][2])
+        if key is None:
+            break
+        orig_assigns.append((key, tokens[i][2]))
+        i += 1
+    cmd_tokens = tokens[i:]
+    cmd_orig = body[cmd_tokens[0][0] :] if cmd_tokens else ""
+    cmd_new = rewrite_shell_cmd(cmd_orig, cmd_tokens)
+
+    new_assigns = []
+    seen_qt = False
+    seen_portal = False
+    for key, raw in orig_assigns:
+        if key == "QT_IM_MODULE":
+            if not seen_qt:
+                seen_qt = True
+                new_assigns.append("QT_IM_MODULE=ibus")
+        elif key == "IBUS_USE_PORTAL":
+            if not seen_portal:
+                seen_portal = True
+                new_assigns.append("IBUS_USE_PORTAL=1")
+        else:
+            new_assigns.append(raw)
+
+    if seen_qt and not seen_portal:
+        new_assigns.insert(new_assigns.index("QT_IM_MODULE=ibus") + 1, "IBUS_USE_PORTAL=1")
+    elif seen_portal and not seen_qt:
+        new_assigns.insert(new_assigns.index("IBUS_USE_PORTAL=1"), "QT_IM_MODULE=ibus")
+    elif not seen_qt and not seen_portal:
+        new_assigns = ["QT_IM_MODULE=ibus", "IBUS_USE_PORTAL=1"] + new_assigns
+
+    if has_env and new_assigns == [r for _, r in orig_assigns] and cmd_new == cmd_orig:
+        return body
+
+    prefix = body[: tokens[flag_end - 1][1]] if has_env else "env"
+    parts = [prefix] + new_assigns
+    if cmd_new:
+        parts.append(cmd_new)
+    return " ".join(parts)
 
 out = []
 for line in orig.splitlines(keepends=True):
@@ -672,34 +818,7 @@ for line in orig.splitlines(keepends=True):
         eol = "\n" if line.endswith("\n") else ""
         body = line[5:].rstrip("\r\n")
         if body.strip():
-            body, has_qt = replace_var(body, QT_RE, "QT_IM_MODULE=ibus")
-            body, has_portal = replace_var(body, PORTAL_RE, "IBUS_USE_PORTAL=1")
-            if has_qt and not has_portal:
-                body = re.sub(
-                    r"(^|[ \t])(QT_IM_MODULE=ibus)(?=[ \t]|$)",
-                    r"\1\2 IBUS_USE_PORTAL=1",
-                    body,
-                    count=1,
-                )
-            elif has_portal and not has_qt:
-                body = re.sub(
-                    r"(^|[ \t])(IBUS_USE_PORTAL=1)(?=[ \t]|$)",
-                    r"\1QT_IM_MODULE=ibus \2",
-                    body,
-                    count=1,
-                )
-            elif not has_qt and not has_portal:
-                if re.match(r"^(?:(?:/usr)?/bin/)?env[ \t]+", body):
-                    body = re.sub(
-                        r"^((?:(?:/usr)?/bin/)?env[ \t]+)",
-                        r"\1QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 ",
-                        body,
-                        count=1,
-                    )
-                else:
-                    body = f"env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 {body}"
-            if re.match(r'^["\']?[A-Za-z_][A-Za-z0-9_]*=', body):
-                body = f"env {body}"
+            body = rewrite_exec(body)
         out.append(f"Exec={body}{eol}")
     else:
         out.append(line)
@@ -724,7 +843,7 @@ fix_wechat_desktop() {
       return 1
     fi
     if [[ $src == "$dst" ]]; then
-      save "$dst" "$backup_name"
+      save_link "$dst" "$backup_name"
       chmod --reference="$dst" "$tmp"
     else
       sed -i '0,/^\[Desktop Entry\]/s//&\nX-SebType-Managed=true/' "$tmp"
@@ -781,7 +900,7 @@ if [[ -f $sys_fcitx5_autostart ]] && ! grep -qx 'Hidden=true' "$fcitx5_autostart
     tmp=$(mktemp "${fcitx5_autostart%/*}/.org.fcitx.Fcitx5.desktop.XXXXXX")
     if [[ -f $fcitx5_autostart || -L $fcitx5_autostart ]] &&
       ! { [[ ! -L $fcitx5_autostart ]] && grep -qx 'X-SebType-Managed=true' "$fcitx5_autostart" 2>/dev/null; }; then
-      save "$fcitx5_autostart" autostart-fcitx5.desktop
+      save_link "$fcitx5_autostart" autostart-fcitx5.desktop
       printf '[Desktop Entry]\nType=Application\nName=Fcitx 5\nHidden=true\n' > "$tmp"
     else
       printf '[Desktop Entry]\nType=Application\nName=Fcitx 5\nHidden=true\nX-SebType-Managed=true\n' > "$tmp"

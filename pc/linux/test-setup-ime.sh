@@ -488,6 +488,22 @@ wechat_partial_env() {
   o=$(env -i PATH="$fake/bin:$PATH" HOME="$w" FAKE="$fake" XDG_CONFIG_HOME="$w/.config" XDG_CONFIG_DIRS="$fake/xdg" \
     XDG_DATA_HOME="$w/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh < /dev/null) || return 1
   ! grep -q 'WeChat' <<<"$o" || return 1
+  # Case 4: env flags (-u GTK_IM_MODULE) stay BEFORE the inserted KEY=VAL assignments (GNU env syntax)
+  printf '[Desktop Entry]\nName=WeChat\nExec=env -u GTK_IM_MODULE /usr/bin/wechat %%U\n' > "$w/.local/share/applications/wechat.desktop"
+  o=$(env -i PATH="$fake/bin:$PATH" HOME="$w" FAKE="$fake" XDG_CONFIG_HOME="$w/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$w/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh < /dev/null) || return 1
+  grep -qx 'Exec=env -u GTK_IM_MODULE QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 /usr/bin/wechat %U' "$w/.local/share/applications/wechat.desktop" || return 1
+  o=$(env -i PATH="$fake/bin:$PATH" HOME="$w" FAKE="$fake" XDG_CONFIG_HOME="$w/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$w/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh < /dev/null) || return 1
+  ! grep -q 'WeChat' <<<"$o" || return 1
+  # Case 5: sh -c "..." wrapper rewrites inline QT_IM_MODULE=fcitx without dropping /usr/bin/wechat
+  printf '[Desktop Entry]\nName=WeChat\nExec=sh -c "QT_IM_MODULE=fcitx /usr/bin/wechat %%U"\n' > "$w/.local/share/applications/wechat.desktop"
+  o=$(env -i PATH="$fake/bin:$PATH" HOME="$w" FAKE="$fake" XDG_CONFIG_HOME="$w/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$w/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh < /dev/null) || return 1
+  grep -qx 'Exec=env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 sh -c "QT_IM_MODULE=ibus /usr/bin/wechat %U"' "$w/.local/share/applications/wechat.desktop" || return 1
+  o=$(env -i PATH="$fake/bin:$PATH" HOME="$w" FAKE="$fake" XDG_CONFIG_HOME="$w/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$w/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh < /dev/null) || return 1
+  ! grep -q 'WeChat' <<<"$o" || return 1
 }
 check wechat-partial-env wechat_partial_env
 
