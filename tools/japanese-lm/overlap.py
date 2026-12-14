@@ -85,15 +85,16 @@ def harness(dirs: list[Path]):
                 if len(parts) < 3:
                     continue
                 ctx, _, target = parts[:3]
-                full = ctx + target
-                if len(full) >= N:
-                    items.append((f.stem, full))
+                ctx_unesc = ctx.replace("\\n", "\n")
+                for seg in (ctx_unesc + target).split("\n"):
+                    if len(seg) >= N:
+                        items.append((f.stem, seg))
                 if is_clause_set:
                     nk = common.norm_dedup_key(target)
                     if len(nk) >= 6 and nk not in FORMULAIC_EXACT:
                         norm_items.append((f.stem, nk))
-                if stem.startswith("next-") and len(ctx) >= 4:
-                    tails.add(ctx[-4:] + target)
+                if stem.startswith("next-") and len(ctx_unesc) >= 4:
+                    tails.add(ctx_unesc[-4:] + target)
     return items, norm_items, tails, tsv_count
 
 

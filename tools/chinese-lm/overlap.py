@@ -32,10 +32,16 @@ def harness(dirs):
             if len(parts) < 3:
                 continue
             ctx, _, target = parts[:3]
-            if len(ctx + target) >= 6:
-                items.append((f.stem, ctx + target))
-            if f.stem.removeprefix("dev-").startswith("next-") and len(ctx) >= 4:
-                tails.add(ctx[-4:] + target)
+            ctx_unesc = ctx.replace("\\n", "\n")
+            full = ctx_unesc.replace("\n", "") + target
+            if len(full) >= 6:
+                items.append((f.stem, full))
+            if "\n" in ctx_unesc:
+                for seg in (ctx_unesc + target).split("\n"):
+                    if len(seg) >= N:
+                        items.append((f.stem, seg))
+            if f.stem.removeprefix("dev-").startswith("next-") and len(ctx_unesc) >= 4:
+                tails.add(ctx_unesc[-4:] + target)
     return items, tails
 
 

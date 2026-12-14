@@ -20,8 +20,10 @@ standalone loader-shaped segments (<s> [context] <T>typed<S>span<E>), and each c
 SHARE source appears typed alone ALONE times in an empty field.
 """
 
+import hashlib
 import multiprocessing as mp
 import random
+import shutil
 import sys
 from pathlib import Path
 
@@ -45,7 +47,8 @@ PASSES = {
     "wikivoyage": 5.0,
     "oasst2": 6.0,
 }
-# Standalone empty-field clause examples per source (adds fresh <T> draws without repeating raw text).
+# Standalone empty-field clause examples per source (reduced to 0 in --long-context mode so
+# >= 35-45% of <T>..<S> examples sit at 150-380 tokens from <s>, fixing JA's >150-tok recall cliff).
 ALONE_PER_SOURCE = {
     "tatoeba": 3,
     "wikinews": 3,
@@ -60,10 +63,17 @@ EVERY = 30
 MAX_SPAN = 25
 MAX_INPUT = 64  # ja_lm.h's MAX_INPUT
 CONTEXT = 64  # ja_lm.cpp's CONTEXT_CHARS
+LONG_CONTEXT_MIN = 64
+LONG_CONTEXT_MAX = 256  # aligned with ja_lm.cpp active 256-token hysteresis window
+LONG_CHUNK_MIN = 240
+LONG_CHUNK_MAX = 360
 CUT = 0.2
 LOADER = 0.15
+LONG_LOADER = 0.25
 EMPTY = 0.5
+LONG_EMPTY = 0.10
 ALONE = 2  # default for segment(..., alone=True) unit tests
+CJK_TURN_PUNCT = frozenset("。！？!?….;；:：,，、")
 WORKERS = 12
 
 sp = piece = sudachi_tok = None
@@ -190,6 +200,49 @@ def span_at(morphemes, w: int, max_n: int):
     return words, hira_parts, k
 
 
+def join_turns_ja(turns: list[str]) -> str:
+    """Join consecutive Japanese turns/paragraphs matching PR 1 runtime (cjk_context.h: insert '。' if unpunctuated)."""
+    out: list[str] = []
+    for raw in turns:
+        t = raw.strip()
+        if not t:
+            continue
+        if out and out[-1][-1] not in CJK_TURN_PUNCT:
+            out.append("。")
+        out.append(t)
+    return "".join(out)
+
+
+def pack_long_chunks(
+    turns: list[str],
+    min_chars: int = LONG_CHUNK_MIN,
+    max_chars: int = LONG_CHUNK_MAX,
+) -> list[str]:
+    """Group consecutive Japanese turns/paragraphs into contiguous 250-450 char chunks joined by '。'."""
+    chunks: list[str] = []
+    cur: list[str] = []
+    cur_len = 0
+    for raw in turns:
+        t = raw.strip()
+        if not t:
+            continue
+        sep = 1 if (cur and cur[-1][-1] not in CJK_TURN_PUNCT) else 0
+        if cur and cur_len + sep + len(t) > max_chars:
+            joined = join_turns_ja(cur)
+            if len(joined) >= min_chars:
+                chunks.append(joined)
+            cur = [t]
+            cur_len = len(t)
+        else:
+            cur.append(t)
+            cur_len += sep + len(t)
+    if cur:
+        joined = join_turns_ja(cur)
+        if len(joined) >= min_chars:
+            chunks.append(joined)
+    return chunks
+
+
 def segment(
     rng,
     text: str,
@@ -197,11 +250,13 @@ def segment(
     wb: list[int],
     records: list,
     alone: int | bool = 0,
+    *,
+    long_context: bool = False,
 ):
     morphemes = tokenize_line(text)
     toks.append(BOS)
     wb.append(2)
-    n_alone = ALONE if alone is True else int(alone)
+    n_alone = 0 if long_context else (ALONE if alone is True else int(alone))
     if n_alone > 0:
         for w, (surf, rd, is_ja) in enumerate(morphemes):
             if is_ja and (w == 0 or not morphemes[w - 1][2]):
@@ -215,6 +270,8 @@ def segment(
                         example(rec, rb, keys, words, 0)
                         records.append((rec, rb))
 
+    loader_prob = LONG_LOADER if long_context else LOADER
+    empty_prob = LONG_EMPTY if long_context else EMPTY
     at = 0
     w = 0
     while w < len(morphemes):
@@ -240,11 +297,16 @@ def segment(
                     span_text = "".join(words)
                     keys = typed_for(rng, hira, len(words), span_text, cut)
                     example(toks, wb, keys, words, cut)
-                    if rng.random() < LOADER:
+                    if rng.random() < loader_prob:
                         rec, rb = [BOS], [2]
-                        if rng.random() >= EMPTY and at > 0:
+                        if rng.random() >= empty_prob and at > 0:
+                            ctx_len = (
+                                rng.randint(LONG_CONTEXT_MIN, LONG_CONTEXT_MAX)
+                                if long_context
+                                else CONTEXT
+                            )
                             text_tokens(
-                                rec, rb, text[max(0, at - CONTEXT) : at], ends=False
+                                rec, rb, text[max(0, at - ctx_len) : at], ends=False
                             )
                         example(rec, rb, keys, words, cut)
                         records.append((rec, rb))
@@ -259,11 +321,23 @@ def segment(
 
 
 def work(job):
-    lines, seed, n_alone = job
+    if len(job) == 4:
+        lines, seed, n_alone, long_context = job
+    else:
+        lines, seed, n_alone = job
+        long_context = False
     rng = random.Random(seed)
     toks, wb, records = [], [], []
     for line in lines:
-        segment(rng, line.rstrip("\n"), toks, wb, records, n_alone)
+        segment(
+            rng,
+            line.rstrip("\n"),
+            toks,
+            wb,
+            records,
+            n_alone,
+            long_context=long_context,
+        )
     for rec, rb in records:
         toks.extend(rec)
         wb.extend(rb)
@@ -320,12 +394,180 @@ def jobs(corpus: Path, split_name: str, seed: int, without: list[str]):
                 yield part[i : i + 20000], seed * 1_000_003 + n, n_alone
 
 
-def main(run, split_name, seed, *without):
+def long_context_jobs(run: Path, split_name: str, seed: int, without: list[str]):
+    """Build multi-turn oasst2/aya and multi-paragraph 250-450 char chunks for --long-context FT."""
+    import corpus as corpus_mod
+
+    rng = random.Random(seed)
+    src = run / "data/src"
+    corpus_dir = run / "data/corpus"
+    corpus_mod.init(run)
+
+    by_source: dict[str, list[str]] = {}
+    if src.is_dir():
+        # 1. Contiguous multi-turn oasst2 & aya dialogues (exact train/dev split, zero test leakage)
+        for name, loader in (("oasst2", common.load_oasst2), ("aya", common.load_aya)):
+            if name in without:
+                continue
+            chunks: list[str] = []
+            for sp_name, ps in loader(src):
+                if sp_name != split_name:
+                    continue
+                cleaned = [
+                    c
+                    for p in ps
+                    if (c := common.clean_line(p))
+                    and len(c) >= 4
+                    and (split_name != "train" or not corpus_mod.leaks(c))
+                ]
+                for ch in pack_long_chunks(cleaned):
+                    if split_name != "train" or not corpus_mod.leaks(ch):
+                        chunks.append(ch)
+            by_source[name] = chunks
+
+        # 2. Multi-paragraph jawikinews articles
+        wn_path = src / "jawikinews-20261101.xml.bz2"
+        if "wikinews" not in without and wn_path.is_file():
+            news = common.load_jawikinews(wn_path)
+            wn_chunks: list[str] = []
+            for _, _, ps in news[split_name]:
+                cleaned = [
+                    c
+                    for p in ps
+                    if (c := common.clean_line(p))
+                    and len(c) >= 10
+                    and (split_name != "train" or not corpus_mod.leaks(c))
+                ]
+                for ch in pack_long_chunks(cleaned):
+                    if split_name != "train" or not corpus_mod.leaks(ch):
+                        wn_chunks.append(ch)
+            by_source["wikinews"] = wn_chunks
+
+    # 3. Multi-paragraph chunks from corpus/*.txt (wikipedia, aozora, wikivoyage, wikibooks, wikisource)
+    for name in ("wikipedia", "aozora", "wikivoyage", "wikibooks", "wikisource"):
+        if name in without:
+            continue
+        p = corpus_dir / (f"{name}.txt" if split_name == "train" else f"{name}.dev.txt")
+        if not p.is_file() or p.stat().st_size == 0:
+            continue
+        paras = []
+        with open(p, encoding="utf-8") as fh:
+            for line in fh:
+                s = line.rstrip("\n")
+                if s and (split_name != "train" or not corpus_mod.leaks(s)):
+                    paras.append(s)
+        by_source[name] = [
+            ch
+            for ch in pack_long_chunks(paras)
+            if split_name != "train" or not corpus_mod.leaks(ch)
+        ]
+
+    ft_passes = {
+        "oasst2": 8.0,
+        "aya": 8.0,
+        "wikinews": 6.0,
+        "wikivoyage": 4.0,
+        "wikibooks": 4.0,
+        "aozora": 0.4,
+        "wikisource": 0.6,
+        "wikipedia": 0.25,
+    }
+    n = 0
+    for name, lines in by_source.items():
+        if not lines:
+            continue
+        p = 1.0 if split_name == "dev" else ft_passes.get(name, 1.0)
+        print(
+            f"[long-context] {name}: {len(lines)} chunks ({sum(len(l) for l in lines) / 1e6:.2f}M chars), {p:.2f} passes",
+            flush=True,
+        )
+        for k in range(int(p) + (p % 1 > 0)):
+            part = (
+                lines if k < int(p) else rng.sample(lines, round(len(lines) * (p % 1)))
+            )
+            part = part[:]
+            rng.shuffle(part)
+            for i in range(0, len(part), 10000):
+                n += 1
+                yield part[i : i + 10000], seed * 1_000_003 + n, 0, True
+
+
+def resolve_pack_output(
+    run: Path,
+    name: str,
+    *,
+    long_context: bool,
+    out_dir: Path | None = None,
+    overwrite: bool = False,
+) -> Path:
+    """Resolve output directory and guard against overwriting existing shards in --long-context mode."""
+    target_dir = (
+        Path(out_dir)
+        if out_dir is not None
+        else (run / "data-long" if long_context else run / "data")
+    )
+    target_dir.mkdir(parents=True, exist_ok=True)
+    if long_context and not overwrite:
+        for ext in (".bin", ".wb"):
+            existing = target_dir / f"{name}{ext}"
+            if existing.exists():
+                raise FileExistsError(
+                    f"Refusing to overwrite existing {existing} in --long-context mode "
+                    f"(pass --overwrite or a different --out-dir)"
+                )
+    base_data = (run / "data").resolve()
+    if target_dir.resolve() != base_data:
+        src_tok = run / "data" / "tokenizer.model"
+        dst_tok = target_dir / "tokenizer.model"
+        if src_tok.is_file():
+            if dst_tok.exists():
+                if (
+                    hashlib.sha256(dst_tok.read_bytes()).hexdigest()
+                    != hashlib.sha256(src_tok.read_bytes()).hexdigest()
+                ):
+                    raise ValueError(
+                        f"Tokenizer mismatch between {src_tok} and existing {dst_tok}"
+                    )
+            else:
+                shutil.copy2(src_tok, dst_tok)
+    return target_dir
+
+
+def main(run, split_name, seed, *args):
     run, seed = Path(run), int(seed)
-    without = [w.lstrip("-") for w in without]
-    out = run / "data"
+    long_context = False
+    overwrite = False
+    out_dir_arg: Path | None = None
+    without = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("--long-context", "--continual-ft"):
+            long_context = True
+        elif a == "--overwrite":
+            overwrite = True
+        elif a == "--out-dir":
+            if i + 1 >= len(args):
+                raise ValueError("--out-dir requires a path")
+            out_dir_arg = Path(args[i + 1])
+            i += 1
+        elif a.startswith("--out-dir="):
+            out_dir_arg = Path(a.split("=", 1)[1])
+        else:
+            without.append(a.lstrip("-"))
+        i += 1
     name = f"{split_name}.{seed}" + "".join(f"-without-{w}" for w in without)
-    jl = list(jobs(out / "corpus", split_name, seed, without))
+    out = resolve_pack_output(
+        run,
+        name,
+        long_context=long_context,
+        out_dir=out_dir_arg,
+        overwrite=overwrite,
+    )
+    if long_context:
+        jl = list(long_context_jobs(run, split_name, seed, without))
+    else:
+        jl = list(jobs(run / "data/corpus", split_name, seed, without))
     random.Random(seed).shuffle(jl)
     with (
         open(out / f"{name}.bin", "wb") as ft,

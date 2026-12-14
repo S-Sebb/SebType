@@ -26,11 +26,12 @@ def harness():
             continue
         for line in f.read_text().splitlines():
             ctx, typed, target = line.split("\t")[:3]
-            w = WORDS.findall(f"{ctx} {target}".lower())
-            if len(w) >= 5:
-                items.append((f.stem, tuple(w)))
-            if f.stem.startswith("next-") and len(w) >= 4:
-                tails.add(" ".join(w[-4:]))
+            ctx_unesc = ctx.replace("\\n", "\n")
+            full_w = WORDS.findall(f"{ctx_unesc} {target}".lower())
+            if len(full_w) >= 5:
+                items.append((f.stem, tuple(full_w)))
+            if f.stem.startswith("next-") and len(full_w) >= 4:
+                tails.add(" ".join(full_w[-4:]))
     return items, tails
 
 

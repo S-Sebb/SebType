@@ -54,7 +54,14 @@ def items(run):
                 if len(parts) < 3:
                     continue
                 ctx, _, target = parts[:3]
-                out.append(ctx + target)
+                ctx_unesc = ctx.replace("\\n", "\n")
+                full = ctx_unesc.replace("\n", "") + target
+                if full:
+                    out.append(full)
+                if "\n" in ctx_unesc:
+                    for seg in (ctx_unesc + target).split("\n"):
+                        if len(seg) >= N:
+                            out.append(seg)
     return out
 
 

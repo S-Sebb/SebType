@@ -128,6 +128,8 @@ def main():
             "exact_protect",
             "three_syl",
             "fuzzy_on_exact",
+            "ctx_long",
+            "multiturn",
         ):
             for idx, r in enumerate(rows):
                 keys, tgt = r[1], r[2]

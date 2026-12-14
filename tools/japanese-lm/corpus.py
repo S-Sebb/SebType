@@ -34,7 +34,14 @@ SETS = Path(__file__).resolve().parents[2] / "android/test/japanese-lm/sets"
 N = 10
 WORKERS = 12
 SKIP_TSV_SUFFIXES = ("-credits.tsv", "wikinews-articles.tsv", "mozc-words.tsv")
-CLAUSE_SET_PREFIXES = ("sent-", "long-", "romaji-variants", "typo")
+CLAUSE_SET_PREFIXES = (
+    "sent-",
+    "long-",
+    "romaji-variants",
+    "typo",
+    "ctx-long-span",
+    "ctx-multiturn",
+)
 # Single-word everyday polite formulas (~9-10 hiragana chars) whose shifted 10-grams (e.g.
 # "りがとうございます。" or "、おはようございます") appear inside held-out items' context windows;
 # exempting these 6 formulaic greeting 9-grams from raw 10-gram substring scrubbing prevents wiping
@@ -84,9 +91,10 @@ def harness_items(run: Path) -> tuple[list[str], set[str]]:
                 if len(parts) < 3:
                     continue
                 ctx, _, target = parts[:3]
-                full = ctx + target
-                if len(full) >= N:
-                    texts.append(full)
+                ctx_unesc = ctx.replace("\\n", "\n")
+                for seg in (ctx_unesc + target).split("\n"):
+                    if len(seg) >= N:
+                        texts.append(seg)
                 if is_clause_set:
                     nk = common.norm_dedup_key(target)
                     if len(nk) >= 6 and nk not in FORMULAIC_EXACT:

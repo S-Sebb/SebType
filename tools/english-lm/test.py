@@ -288,6 +288,27 @@ check(
     got,
 )
 
+# Anti-leakage: literal \n in harness TSVs must be unescaped before word tokenization (not fused into 'wordanwordb').
+with tempfile.TemporaryDirectory() as td:
+    sets_d = Path(td)
+    (sets_d / "ctx-sample.tsv").write_text(
+        "alpha beta gamma delta epsilon\\nzeta eta theta iota kappa\tlambda\tlambda\t\t\t\n",
+        encoding="utf-8",
+    )
+    old_harness = corpus.HARNESS
+    try:
+        corpus.HARNESS = sets_d
+        ngs = corpus.harness_ngrams()
+    finally:
+        corpus.HARNESS = old_harness
+check(
+    "corpus: harness_ngrams unescapes literal \\n cleanly",
+    "alpha beta gamma delta epsilon zeta eta theta" in ngs
+    and "delta epsilon zeta eta theta iota kappa lambda" in ngs
+    and not any("epsilonnzeta" in g for g in ngs),
+    sorted(ngs),
+)
+
 # dev.sh: a harness run that fails first still waits for the slower ones, then fails.
 with tempfile.TemporaryDirectory() as d:
     script = f"""set -euo pipefail
@@ -434,6 +455,22 @@ check(
 check(
     "bar: 6 capitals lost besides I fail",
     not passes(lambda c: c["capitals"].update(lowercased=56)),
+)
+check(
+    "bar: ctx-multiturn setup_failures == 0 passes",
+    passes(
+        lambda c: c.update(
+            {"ctx-multiturn": {"multiturn_metrics": {"setup_failures": 0}}}
+        )
+    ),
+)
+check(
+    "bar: ctx-multiturn setup_failures > 0 fails",
+    not passes(
+        lambda c: c.update(
+            {"ctx-multiturn": {"multiturn_metrics": {"setup_failures": 1}}}
+        )
+    ),
 )
 
 sys.exit(1 if failures else 0)

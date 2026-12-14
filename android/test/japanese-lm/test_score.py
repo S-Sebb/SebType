@@ -511,6 +511,71 @@ class ScoreTests(unittest.TestCase):
             s_path.write_text(json.dumps({"ja-pc": ja_pc}), encoding="utf-8")
             self.assertFalse(score.bar(s_path, "ja-pc", "mozc-pc", baseline=baseline))
 
+    def test_bar_requires_extra_ref_sets_and_multiturn_cold_baseline(self):
+        """If ref supplies ctx-long-span or ctx-multiturn, cand must supply them too; cold forget_clean works."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sets_dir = root / "sets"
+            set_rows = {
+                "ctx-multiturn": [
+                    ("", "kue-sa-", "クエーサー", "s=001;action=turn_commit;send=0"),
+                    (
+                        "",
+                        "kibannwokue-sa-he",
+                        "基盤をクエーサーへ",
+                        "s=001;action=turn_commit",
+                    ),
+                    ("監視は", "kue-sa-", "クエーサー", "s=001;action=verify_entity"),
+                    ("", "kue-sa-", "クエーサー", "s=001;action=forget"),
+                ]
+            }
+            out_rows = {
+                "ctx-multiturn": [
+                    (2, "kue-sa-", "クエーサー", "食え|食えさ|クエーサー"),
+                    (
+                        0,
+                        "kibannwokue-sa-he",
+                        "基盤をクエーサーへ",
+                        "基盤をクエーサーへ",
+                    ),
+                    (0, "kue-sa-", "クエーサー", "クエーサー"),
+                    (2, "kue-sa-", "クエーサー", "食え|食えさ|クエーサー"),
+                ]
+            }
+            s1 = _write_run(
+                root / "r1",
+                sets_dir,
+                "ja-pc",
+                set_rows,
+                out_rows,
+                {"ctx-multiturn": ["key 100", "convert 200", "rss_kb 1024"]},
+            )
+            mm = json.loads(s1.read_text(encoding="utf-8"))["ja-pc"]["ctx-multiturn"][
+                "multiturn_metrics"
+            ]
+            self.assertEqual(mm["setup_failures"], 0)
+            self.assertEqual(mm["entity_cold_top1"], 0.0)
+            self.assertEqual(mm["entity_cold_non1_n"], 1)
+            self.assertEqual(mm["entity_learned_top1"], 100.0)
+            self.assertEqual(mm["forget_clean"], 100.0)
+            self.assertEqual(mm["forget_changed_on_learn_n"], 1)
+            self.assertEqual(mm["forget_reverted_pct"], 100.0)
+
+            # Bar gate: if ref has ctx-long-span and ja-core omits it, bar MUST fail
+            s_path = root / "summary.json"
+            ref = _full_stack(top1=80.0, include_predict=False, convert_ms=[0.4, 1.0])
+            ref["ctx-long-span"] = {"items": 360, "top1": 75.0, "top3": 85.0}
+            cand = _full_stack(top1=80.0, include_predict=False, convert_ms=[0.4, 1.0])
+            s_path.write_text(
+                json.dumps({"ref": ref, "ja-core": cand}), encoding="utf-8"
+            )
+            self.assertFalse(score.bar(s_path, "ja-core", "ref"))
+            cand["ctx-long-span"] = {"items": 360, "top1": 74.0, "top3": 84.0}
+            s_path.write_text(
+                json.dumps({"ref": ref, "ja-core": cand}), encoding="utf-8"
+            )
+            self.assertTrue(score.bar(s_path, "ja-core", "ref"))
+
 
 if __name__ == "__main__":
     unittest.main()

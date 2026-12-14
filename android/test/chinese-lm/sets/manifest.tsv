@@ -26,3 +26,5 @@ next-chat	next-chat.tsv	4	next	0	1	0	0	2.0
 next-news	next-news.tsv	4	next	0	1	0	0	2.0
 ninekey-chat	ninekey-chat.tsv	4	ninekey	0	1	1	0	1.5
 user-learn	user-learn.tsv	4	session	0	1	0	1	2.0
+ctx-long	ctx-long.tsv	4	ctx_long	0	1	0	0	2.0
+ctx-multiturn	ctx-multiturn.tsv	4	multiturn	0	1	0	1	2.0
