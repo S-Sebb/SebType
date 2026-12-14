@@ -793,6 +793,327 @@ TEST(SettingsTest, ChineseSchemeRoundTripAndDefaultUnchanged) {
   EXPECT_EQ(Settings::parse("[Chinese]\nScheme=unknown\n").chineseScheme, ChineseScheme::Pinyin);
 }
 
+TEST(RecentContextTest, ScopeIsolationUnnamedRejectionLruAndTtlDecay) {
+  auto now = std::chrono::steady_clock::time_point{std::chrono::seconds(1000)};
+  RecentContext rc([&] { return now; });
+
+  // Empty scope NEVER stores or retrieves anything.
+  rc.recordTurn("", "secret turn");
+  rc.recordCommit("", "SecretWord", "secretword");
+  EXPECT_TRUE(rc.recentText("").empty());
+  EXPECT_EQ(rc.recencyWeight("", "SecretWord"), 0.0f);
+  EXPECT_TRUE(rc.matchingEntries("", "sec").empty());
+  EXPECT_TRUE(rc.empty());
+
+  // Per-app scope isolation.
+  rc.recordTurn("app.chat", "今天去北京");
+  now += std::chrono::seconds(10);
+  rc.recordTurn("app.chat", "明天开会");
+  rc.recordTurn("app.mail", "Project alpha report");
+  EXPECT_EQ(rc.recentText("app.chat"), "今天去北京\n明天开会");
+  EXPECT_EQ(rc.recentText("app.mail"), "Project alpha report");
+  EXPECT_TRUE(rc.recentText("app.other").empty());
+
+  // Turn hard TTL = 5 minutes (300s).
+  now += std::chrono::seconds(289);  // first turn age = 299s (< 300s), second = 289s
+  EXPECT_EQ(rc.recentText("app.chat"), "今天去北京\n明天开会");
+  now += std::chrono::seconds(1);  // first turn age = 300s (expired), second = 290s (valid)
+  EXPECT_EQ(rc.recentText("app.chat"), "明天开会");
+  now += std::chrono::seconds(10);  // second turn age = 300s (expired)
+  EXPECT_TRUE(rc.recentText("app.chat").empty());
+
+  // SessionCache exponential decay (half-life = 180s) & hard TTL = 10 minutes (600s).
+  rc.recordCommit("app.chat", "猫狗就要", "mao gou ji ya", Lang::Chinese);
+  rc.recordCommit("app.chat", "SebType", "sebtype", Lang::English);
+  EXPECT_NEAR(rc.recencyWeight("app.chat", "猫狗就要", Lang::Chinese), 1.0f, 1e-4f);
+  EXPECT_EQ(rc.recencyWeight("app.chat", "猫狗就要", Lang::English), 0.0f);
+  EXPECT_EQ(rc.recencyWeight("app.mail", "猫狗就要", Lang::Chinese), 0.0f);
+
+  // Matching by full reading, initials, and case-insensitive prefix (with Lang filter isolation).
+  const auto byFull = rc.matchingEntries("app.chat", "maogou", 8, Lang::Chinese);
+  ASSERT_EQ(byFull.size(), 1u);
+  EXPECT_EQ(byFull[0].text, "猫狗就要");
+  const auto byInit = rc.matchingEntries("app.chat", "mgjy", 8, Lang::Chinese);
+  ASSERT_EQ(byInit.size(), 1u);
+  EXPECT_EQ(byInit[0].text, "猫狗就要");
+  EXPECT_TRUE(rc.matchingEntries("app.chat", "mgjy", 8, Lang::English).empty());
+  const auto byEn = rc.matchingEntries("app.chat", "seb", 8, Lang::English);
+  ASSERT_EQ(byEn.size(), 1u);
+  EXPECT_EQ(byEn[0].text, "SebType");
+  EXPECT_TRUE(rc.matchingEntries("app.chat", "seb", 8, Lang::Chinese).empty());
+
+  now += std::chrono::seconds(180);
+  EXPECT_NEAR(rc.recencyWeight("app.chat", "猫狗就要"), 0.5f, 1e-3f);
+  now += std::chrono::seconds(180);
+  EXPECT_NEAR(rc.recencyWeight("app.chat", "猫狗就要"), 0.25f, 1e-3f);
+  now += std::chrono::seconds(239);  // age = 599s (< 600s)
+  EXPECT_GT(rc.recencyWeight("app.chat", "猫狗就要"), 0.0f);
+  now += std::chrono::seconds(1);  // age = 600s (expired)
+  EXPECT_EQ(rc.recencyWeight("app.chat", "猫狗就要"), 0.0f);
+  EXPECT_TRUE(rc.matchingEntries("app.chat", "mgjy").empty());
+
+  // LRU scope cap = 8 scopes.
+  rc.clearAll();
+  for (int i = 0; i < 10; ++i) {
+    rc.recordTurn("app." + std::to_string(i), "turn" + std::to_string(i));
+  }
+  EXPECT_EQ(rc.scopeCount(), RecentContext::kMaxScopes);
+  EXPECT_TRUE(rc.recentText("app.0").empty());
+  EXPECT_TRUE(rc.recentText("app.1").empty());
+  EXPECT_EQ(rc.recentText("app.9"), "turn9");
+
+  // clearScope & clearAll wipe immediately.
+  rc.clearScope("app.9");
+  EXPECT_TRUE(rc.recentText("app.9").empty());
+  EXPECT_EQ(rc.recentText("app.8"), "turn8");
+  rc.clearAll();
+  EXPECT_TRUE(rc.empty());
+  EXPECT_TRUE(rc.recentText("app.8").empty());
+}
+
+TEST(RecentContextTest, CorePrivacyGuardrailsAndTurnRecording) {
+  struct SpyEngine : FakeEngine {
+    const RecentContext *seenRecent = nullptr;
+    std::string seenScope;
+    std::string scopeAtSetField;
+    std::string scopeAtApplySettings;
+    bool forgot = false;
+    bool commitOnEnter = false;
+    bool keepComposingOnSelect = false;
+    bool lockedPrefixPreedit = false;
+    Edit nextEdit{};
+    bool key(const Key &k) override {
+      if (commitOnEnter && (k.sym == 0xff0d || k.sym == 0xff8d) && !typed.empty()) {
+        commit += typed;
+        typed.clear();
+        return false;  // English-style unconsumed Enter after committing composing word
+      }
+      if (k.sym == 0xff08 || k.sym == 0xff0d) return false;  // idle Backspace / Return pass through to app
+      if (k.sym == ' ' && !commit.empty()) return true;      // Space committed the candidate
+      return FakeEngine::key(k);
+    }
+    Preedit preedit() override {
+      if (lockedPrefixPreedit && !typed.empty()) {
+        return {{{{"猫狗", true, false}, {"ji ya", true, true}}}, 0};
+      }
+      return FakeEngine::preedit();
+    }
+    Edit takeEdit() override { return std::exchange(nextEdit, {}); }
+    bool undo() override {
+      nextEdit = {2, 0, 0, false, 0, 0};
+      return true;
+    }
+    void selectAt(int i) override {
+      if (keepComposingOnSelect && !typed.empty()) {
+        commit += "今日は";
+        return;  // stays composing() == true (partial segment commit)
+      }
+      if (lockedPrefixPreedit && !typed.empty()) {
+        commit += "猫狗鸡鸭";
+        typed.clear();
+        return;
+      }
+      FakeEngine::selectAt(i);
+    }
+    std::string input() override { return typed; }
+    void setRecentContext(const RecentContext *recent, const std::string &scope) override {
+      seenRecent = recent;
+      seenScope = scope;
+    }
+    void setField(Field f) override {
+      scopeAtSetField = seenScope;
+      FakeEngine::setField(f);
+    }
+    void applySettings(const Settings &s, bool learn) override {
+      scopeAtApplySettings = seenScope;
+      FakeEngine::applySettings(s, learn);
+    }
+    void forget() override { forgot = true; }
+  };
+
+  auto now = std::chrono::steady_clock::time_point{std::chrono::seconds(2000)};
+  SpyEngine *zhSpy = nullptr;
+  Settings s;
+  s.languages = {Lang::Chinese, Lang::English};
+  Core core(
+      [&](Lang l) -> std::unique_ptr<Engine> {
+        if (l != Lang::Chinese) return nullptr;
+        auto e = std::make_unique<SpyEngine>();
+        zhSpy = e.get();
+        return e;
+      },
+      s, [&] { return now; });
+
+  // 1. focusApp() / rebindApp() do NOT auto-enable scope_, and setScope() rejects "" and "wayland-unknown".
+  core.focusApp("wayland-unknown");
+  ASSERT_NE(core.engine(Lang::Chinese), nullptr);
+  ASSERT_NE(zhSpy, nullptr);
+  EXPECT_TRUE(core.activeScope().empty());
+  EXPECT_TRUE(zhSpy->seenScope.empty());
+  core.focusApp("com.chat.app");
+  EXPECT_TRUE(core.activeScope().empty());
+  core.rebindApp("com.chat.app2");
+  EXPECT_TRUE(core.activeScope().empty());
+  core.setScope("wayland-unknown", true);
+  EXPECT_TRUE(core.activeScope().empty());
+
+  // Named scope forwards to engines and records commits + Enter turns.
+  core.setScope("com.chat.app", true);
+  EXPECT_EQ(zhSpy->seenScope, "com.chat.app");
+  EXPECT_EQ(zhSpy->seenRecent, &core.recentContext());
+
+  // Simulate committing "你好" then pressing idle Backspace + "们" + idle Return.
+  zhSpy->commit = "你好";
+  core.key({' ', 0, false});
+  EXPECT_EQ(core.takeCommit(), "你好");
+  EXPECT_GT(core.recentContext().recencyWeight("com.chat.app", "你好", Lang::Chinese), 0.0f);
+  core.key({0xff08, 0, false});
+  zhSpy->commit = "们";
+  core.key({' ', 0, false});
+  EXPECT_EQ(core.takeCommit(), "们");
+  core.key({0xff0d, 0, false});  // idle Return finishes turn
+  EXPECT_EQ(core.recentContext().recentText("com.chat.app"), "你们");
+
+  // 2. focusApp() flushes finished turn for previous scope and clears scope_.
+  zhSpy->commit = "再见";
+  core.key({' ', 0, false});
+  core.takeCommit();
+  core.focusApp("com.other.app");
+  EXPECT_TRUE(core.activeScope().empty());
+  EXPECT_TRUE(zhSpy->seenScope.empty());
+  EXPECT_EQ(core.recentContext().recentText("com.chat.app"), "你们\n再见");
+
+  // 3. Scope revocation happens BEFORE setField() / applySettings() so engines never schedule under stale scope.
+  core.setScope("com.chat.app", true);
+  zhSpy->scopeAtSetField = "stale";
+  zhSpy->scopeAtApplySettings = "stale";
+  core.setField(Field::Password, false);
+  EXPECT_TRUE(zhSpy->scopeAtSetField.empty());
+  EXPECT_TRUE(zhSpy->scopeAtApplySettings.empty());
+  EXPECT_TRUE(zhSpy->seenScope.empty());
+  zhSpy->commit = "hunter2";
+  core.key({' ', 0, false});
+  core.takeCommit();
+  core.key({0xff0d, 0, false});
+  EXPECT_EQ(core.recentContext().recentText("com.chat.app"), "你们\n再见");
+  EXPECT_EQ(core.recentContext().recencyWeight("com.chat.app", "hunter2"), 0.0f);
+
+  // Field::Plain and fieldLearning=false also revoke scope BEFORE setField()/applySettings().
+  core.setField(Field::Text, true);
+  EXPECT_EQ(zhSpy->seenScope, "com.chat.app");
+  zhSpy->scopeAtSetField = "stale";
+  core.setField(Field::Plain, true);
+  EXPECT_TRUE(zhSpy->scopeAtSetField.empty());
+  core.setField(Field::Text, true);
+  zhSpy->scopeAtApplySettings = "stale";
+  core.setField(Field::Text, false);
+  EXPECT_TRUE(zhSpy->scopeAtApplySettings.empty());
+  core.setField(Field::Text, true);
+
+  // 4. Unconsumed Enter while composing (English-style) flushes each line into separate turns.
+  core.clearRecentContext();
+  zhSpy->commitOnEnter = true;
+  for (char c : std::string("hello")) core.key({static_cast<uint32_t>(c), 0, false});
+  core.key({0xff0d, 0, false});
+  EXPECT_EQ(core.takeCommit(), "hello");
+  for (char c : std::string("world")) core.key({static_cast<uint32_t>(c), 0, false});
+  core.key({0xff0d, 0, false});
+  EXPECT_EQ(core.takeCommit(), "world");
+  EXPECT_EQ(core.recentContext().recentText("com.chat.app"), "hello\nworld");
+  zhSpy->commitOnEnter = false;
+
+  // 5. Partial commit (engine remains composing) records turn text but does NOT pollute SessionCache
+  //    with a mismatched full-reading -> partial-surface entry, and flushInput() skips SessionCache.
+  core.clearRecentContext();
+  zhSpy->keepComposingOnSelect = true;
+  zhSpy->typed = "kyouhaiitenki";
+  core.selectCandidate(0);
+  EXPECT_EQ(core.takeCommit(), "今日は");
+  EXPECT_TRUE(zhSpy->composing());
+  EXPECT_EQ(core.recentContext().recencyWeight("com.chat.app", "今日は"), 0.0f);
+  EXPECT_TRUE(core.recentContext().matchingEntries("com.chat.app", "kyouha").empty());
+  zhSpy->keepComposingOnSelect = false;
+  core.flushInput();  // clears remaining composing text without polluting SessionCache
+  core.takeCommit();
+  core.key({0xff0d, 0, false});
+  EXPECT_EQ(core.recentContext().recentText("com.chat.app"), "今日は");
+
+  // 6. Settings::learning = false revokes scope BEFORE applySettings() and immediately wipes ALL buffers.
+  zhSpy->scopeAtApplySettings = "stale";
+  s.learning = false;
+  core.setSettings(s);
+  EXPECT_TRUE(zhSpy->scopeAtApplySettings.empty());
+  EXPECT_TRUE(zhSpy->seenScope.empty());
+  EXPECT_TRUE(core.recentContext().empty());
+
+  // 7. Edit reconciliation: deleteBefore / recompose / undo trim pendingTurn_ before replacement commits.
+  s.learning = true;
+  core.setSettings(s);
+  core.clearRecentContext();
+  core.setScope("com.chat.app", true);
+  zhSpy->commit = "hello ";
+  core.key({' ', 0, false});
+  core.takeCommit();
+  // Double-space period / punctuation join: deleteBefore=1 + commit ". " -> "hello. " (not "hello . ").
+  zhSpy->nextEdit = {1, 0, 0, false, 0, 0};
+  zhSpy->commit = ". ";
+  core.key({'.', 0, false});
+  EXPECT_EQ(core.takeEdit().deleteBefore, 1);
+  EXPECT_EQ(core.takeCommit(), ". ");
+  // Reopen word (recompose=true, composeBefore=7) then re-commit "hi!": replaces "hello. " cleanly.
+  zhSpy->nextEdit = {0, 0, 0, true, 7, 0};
+  core.key({0xff08, 0, false});
+  EXPECT_TRUE(core.takeEdit().recompose);
+  zhSpy->commit = "hi! ";
+  core.key({' ', 0, false});
+  core.takeCommit();
+  // Japanese-style undo: deleteBefore=2 trims 2 UTF-8 chars ("東京") cleanly.
+  zhSpy->commit = "東京";
+  core.key({' ', 0, false});
+  core.takeCommit();
+  EXPECT_TRUE(core.undo());
+  EXPECT_EQ(core.takeEdit().deleteBefore, 2);
+  core.key({0xff0d, 0, false});
+  EXPECT_EQ(core.recentContext().recentText("com.chat.app"), "hi!");
+
+  // 8. Chinese partial-pick locked-prefix commit does NOT pair remaining segment reading ("ji ya")
+  //    with full committed text ("猫狗鸡鸭") in SessionCache.
+  core.clearRecentContext();
+  zhSpy->lockedPrefixPreedit = true;
+  zhSpy->typed = "maogoujiya";
+  core.selectCandidate(0);
+  EXPECT_EQ(core.takeCommit(), "猫狗鸡鸭");
+  EXPECT_GT(core.recentContext().recencyWeight("com.chat.app", "猫狗鸡鸭", Lang::Chinese), 0.0f);
+  EXPECT_TRUE(core.recentContext().matchingEntries("com.chat.app", "jiya", 8, Lang::Chinese).empty());
+  zhSpy->lockedPrefixPreedit = false;
+
+  // 9. forgetApp(app) also wipes active scope_ when app == app_ even if scope_ != app_.
+  core.focusApp("win.app");
+  core.setScope("pid:4242", true);
+  zhSpy->commit = "私密";
+  core.key({' ', 0, false});
+  core.takeCommit();
+  core.key({0xff0d, 0, false});
+  EXPECT_EQ(core.recentContext().recentText("pid:4242"), "私密");
+  core.forgetApp("win.app");
+  EXPECT_TRUE(core.activeScope().empty());
+  EXPECT_TRUE(core.recentContext().recentText("pid:4242").empty());
+
+  // 10. Core::forget() wipes all buffers and calls Engine::forget().
+  core.clearRecentContext();
+  core.setScope("com.chat.app", true);
+  EXPECT_EQ(zhSpy->seenScope, "com.chat.app");
+  zhSpy->commit = "量子计算";
+  core.key({' ', 0, false});
+  core.takeCommit();
+  core.key({0xff0d, 0, false});
+  EXPECT_EQ(core.recentContext().recentText("com.chat.app"), "量子计算");
+
+  core.forget();
+  EXPECT_TRUE(zhSpy->forgot);
+  EXPECT_TRUE(core.recentContext().empty());
+}
+
 #ifdef SEBTYPE_ENGLISH
 // The English engine on the rebuilt dictionary and the committed model, typing at the keys' centres.
 struct EnglishTest : testing::Test {
@@ -2155,6 +2476,127 @@ TEST_F(EnglishTest, EnglishT9PersonalWordsLearnedWordsAndOovFallback) {
   EXPECT_FALSE(lists(fallback)) << testing::PrintToString(list());
   en->clear();
 }
+
+TEST_F(EnglishTest, Utf8SafeContextSlicePasswordForgetHygieneAndSessionCacheShield) {
+  // 1. UTF-8 safe setContext slicing past kContextChars (1000 bytes) on 3-byte & 4-byte UTF-8 text.
+  std::string longUtf8;
+  for (int i = 0; i < 400; ++i) longUtf8 += "😀中";  // 7 bytes * 400 = 2800 bytes
+  longUtf8 += "hello";
+  en->setContext(longUtf8, "", false);
+  // Cursor touches "hello" cleanly without corrupting UTF-8 boundaries.
+  EXPECT_EQ(en->preedit().text(), "hello");
+  en->clear();
+
+  // 2. Privacy hygiene: Field::Password ignores keystrokes (never leaks password into context_)
+  //    and forget() clears context_ even with empty userDir.
+  {
+    EnglishPaths p{EN_DICT, 0, 0, EN_MODEL, /*userDir=*/""};
+    auto isolated = makeEnglish(p, nullptr);
+    isolated->setContext("before ", "", false);
+    isolated->setField(Field::Password);
+    for (char ch : std::string("secret ")) {
+      EXPECT_FALSE(isolated->key({static_cast<uint32_t>(ch), 0, false}));
+    }
+    // Switching back to Text must NOT have "secret " in context_ (Backspace cannot reopen "secret").
+    isolated->setField(Field::Text);
+    EXPECT_FALSE(isolated->key({0xff08, 0, false}));
+    EXPECT_FALSE(isolated->composing());
+    EXPECT_TRUE(isolated->preedit().text().empty());
+
+    isolated->setContext("private text ", "", false);
+    isolated->forget();
+    // After forget() with empty userDir, context is wiped (Backspace cannot reopen "text").
+    EXPECT_FALSE(isolated->key({0xff08, 0, false}));
+    EXPECT_FALSE(isolated->composing());
+  }
+
+  // 3. Cross-Enter RecentContext never leaks into empty-field nextWords(), and 1-commit SessionCache
+  // shields novel English entities from autocorrect (ignoring non-English commits) without polluting history.
+  auto now = std::chrono::steady_clock::time_point{std::chrono::seconds(5000)};
+  RecentContext rc([&] { return now; });
+  rc.recordTurn("app.notes", "Let us benchmark the new renderer tomorrow");
+  rc.recordCommit("app.notes", "Kestrelix", "kestrelix", Lang::English);
+  rc.recordCommit("app.notes", "Zorblix", "zorblix", Lang::Chinese);  // Chinese raw commit: MUST NOT shield English!
+  en->setRecentContext(&rc, "app.notes");
+
+  // Empty live context: nextWords() stays strictly on live "" (never conditioned on RecentContext's "tomorrow").
+  const int beforeEmpty = readyCount();
+  en->setContext("", "", false);
+  ASSERT_TRUE(ready(beforeEmpty));
+  const auto emptyNext = list();
+  // Live "" predicts sentence-start words (e.g. "I", "The"), NOT words conditioned on "tomorrow".
+  EXPECT_FALSE(emptyNext.empty());
+
+  // 1-commit SessionCache autocorrect shield: typing "kestrelix" + Space MUST NOT autocorrect to "kestrels"!
+  en->setContext("Using ", "", false);
+  type("kestrelix");
+  const int beforeRank = readyCount();
+  en->settle();
+  ASSERT_TRUE(ready(beforeRank));
+  en->key({' ', 0, false});
+  const std::string committed = en->takeCommit();
+  EXPECT_TRUE(committed == "kestrelix " || committed == "Kestrelix ") << "Unexpected autocorrect: " << committed;
+
+  // Prefix completion from 1-commit SessionCache: typing "kestr" surfaces "Kestrelix"!
+  en->setContext("Try ", "", false);
+  type("kestr");
+  const int beforePref = readyCount();
+  en->settle();
+  ASSERT_TRUE(ready(beforePref));
+  EXPECT_TRUE(lists("Kestrelix")) << testing::PrintToString(list());
+
+  // Mid-composition scope revocation WITHOUT clearing first MUST immediately drop cached "Kestrelix"
+  // from strip_/shown_ and recompute under the revoked scope so selectAt() cannot commit it.
+  const int beforeRevoke = readyCount();
+  en->setRecentContext(&rc, "");
+  EXPECT_FALSE(lists("Kestrelix")) << "Stale SessionCache candidate stayed in strip after mid-composition revoke";
+  ASSERT_TRUE(ready(beforeRevoke));
+  EXPECT_FALSE(lists("Kestrelix")) << testing::PrintToString(list());
+  en->clear();
+
+  // Restore scope for Chinese-tag isolation check.
+  en->setRecentContext(&rc, "app.notes");
+  // Chinese-tagged entry ("Zorblix") MUST NOT appear as an English 1-commit SessionCache completion.
+  en->setContext("Try ", "", false);
+  type("zorbl");
+  const int beforeZhTag = readyCount();
+  en->settle();
+  ASSERT_TRUE(ready(beforeZhTag));
+  EXPECT_FALSE(lists("Zorblix")) << testing::PrintToString(list());
+  en->clear();
+
+  // App boundary clearing via Core::focusApp(): switching from app A to app B clears English live context_
+  // so Backspace in app B cannot reopen app A's last committed word.
+  {
+    Settings coreSettings;
+    coreSettings.languages = {Lang::English};
+    Core enCore(
+        [&](Lang l) -> std::unique_ptr<Engine> {
+          if (l != Lang::English) return nullptr;
+          return makeEnglish({EN_DICT, 0, 0, "", ""}, nullptr);
+        },
+        coreSettings);
+    enCore.focusApp("app.a");
+    for (char c : std::string("hello ")) enCore.key({static_cast<uint32_t>(c), 0, false});
+    EXPECT_EQ(enCore.takeCommit(), "hello ");
+    enCore.focusApp("app.b");
+    // Backspace in app B MUST NOT reopen "hello" from app A!
+    EXPECT_FALSE(enCore.key({0xff08, 0, false}));
+    EXPECT_TRUE(enCore.preedit().text().empty());
+  }
+
+  // Verify Kestrelix was NOT promoted to a validated persistent entry after 1 commit (switching to another scope
+  // does NOT surface "Kestrelix" as a prefix completion from en_history.tsv!).
+  en->setRecentContext(&rc, "app.other");
+  en->setContext("Try ", "", false);
+  type("kestr");
+  const int beforeOther = readyCount();
+  en->settle();
+  ASSERT_TRUE(ready(beforeOther));
+  EXPECT_FALSE(lists("Kestrelix")) << "1-commit session word leaked across apps or into validated history: "
+                                   << testing::PrintToString(list());
+  en->clear();
+}
 #endif
 
 #ifdef SEBTYPE_CHINESE_MODEL
@@ -2938,8 +3380,8 @@ TEST_F(ChineseTest, TheWaitEndsAtTheCap) {
   EXPECT_EQ(zh->takeCommit(), "握挨泥");
 }
 
-// The PCs never pass the field's text: a key the app takes with nothing composing ends the context, which
-// otherwise would pick for text no longer there (#495: after 后来 deleted, xkaoshi gave 消失, not 小时).
+// The PCs never pass the field's text: idle Backspace pops 1 UTF-8 codepoint (preserving earlier context, #815),
+// while navigation keys the app takes (e.g. Left arrow) end the context (#495).
 TEST_F(ChineseTest, OnThePCsAKeyTheAppTakesEndsTheContext) {
   start({}, [](FakeRime &r) { r.words["guo"] = {"过", "国", "锅"}; }, true);
   zh->setContext("中华人民共和", "", false);  // Linux passes it at Ctrl+Backspace
@@ -2951,9 +3393,73 @@ TEST_F(ChineseTest, OnThePCsAKeyTheAppTakesEndsTheContext) {
   typeAndWait("guo");
   ASSERT_EQ(list().at(0), "国");
   for (int i = 0; i < 3; i++) zh->key({0xff08, 0, false});
-  zh->key({0xff08, 0, false});  // the app's: it deletes 和, and with it what came before is unknown
+  // Single idle Backspace pops only 1 Han char ("和"), preserving "中华人民共" -> still predicts "国"!
+  zh->key({0xff08, 0, false});
+  typeAndWait("guo");
+  EXPECT_EQ(list().at(0), "国");
+  for (int i = 0; i < 3; i++) zh->key({0xff08, 0, false});
+  // Cursor navigation key (Left arrow) invalidates cursor context -> reverts to Rime's default "过".
+  zh->key({0xff51, 0, false});
   typeAndWait("guo");
   EXPECT_EQ(list().at(0), "过");
+}
+
+TEST_F(ChineseTest, CrossEnterRecentContextForgetAndSessionCache) {
+  auto now = std::chrono::steady_clock::time_point{std::chrono::seconds(3000)};
+  RecentContext rc([&] { return now; });
+
+  // 1. Cross-Enter RecentContext clears `alone` penalty for active typing, while keeping empty-field nextWords
+  //    strictly conditioned on live context_ only!
+  start({}, [](FakeRime &r) { r.words["guo"] = {"过", "国", "锅"}; });
+  zh->setRecentContext(&rc, "app.chat");
+  zh->setContext("", "", false);
+  // Without RecentContext, empty live context -> alone=true -> Rime's default "过" wins.
+  typeAndWait("guo");
+  ASSERT_EQ(list().at(0), "过");
+  zh->clear();
+
+  // Record a finished turn into RecentContext and keep live context_ empty (post-Enter state).
+  rc.recordTurn("app.chat", "中华人民共和");
+  const int beforeEmpty = readyCount();
+  zh->setContext("", "", false);
+  // Empty-field nextWords must NOT use RecentContext ("中华人民共和" -> would predict "国" first).
+  ASSERT_TRUE(ready(beforeEmpty));
+  const auto emptyNext = list();
+  if (!emptyNext.empty()) {
+    EXPECT_NE(emptyNext[0], "国") << "RecentContext leaked into empty-field nextWords: "
+                                  << testing::PrintToString(emptyNext);
+  }
+  // Active typing ("guo") DOES use RecentContext -> "国" wins!
+  typeAndWait("guo");
+  EXPECT_EQ(list().at(0), "国");
+  zh->clear();
+
+  // 2. forget() clears live context_ immediately.
+  zh->setRecentContext(&rc, "");
+  zh->setContext("中华人民共和", "", false);
+  typeAndWait("guo");
+  ASSERT_EQ(list().at(0), "国");
+  zh->clear();
+  zh->forget();
+  typeAndWait("guo");
+  EXPECT_EQ(list().at(0), "过");
+  zh->clear();
+
+  // 3. SessionCache boosts & injects recently committed Chinese phrase matching typed syllables/initials.
+  rc.clearAll();
+  rc.recordCommit("app.chat", "星际漫游", "xing ji man you", Lang::Chinese);
+  start({}, [](FakeRime &r) {
+    r.words["xing"] = {"星"};
+    r.words["ji"] = {"际"};
+    r.words["man"] = {"漫"};
+    r.words["you"] = {"游"};
+    r.words["xingjimanyou"] = {"兴及慢优", "行记满有"};
+    r.spelled["xingjimanyou"] = "xing ji man you";
+  });
+  zh->setRecentContext(&rc, "app.chat");
+  typeAndWait("xingjimanyou");
+  const auto boosted = list();
+  EXPECT_NE(std::ranges::find(boosted, "星际漫游"), boosted.end()) << testing::PrintToString(boosted);
 }
 
 TEST_F(ChineseTest, PunctuationCommitsTheModelsFirst) {
@@ -4173,6 +4679,54 @@ TEST(ChinesePinyinModelTest, CnEnHybridsStayFirstAndNoPassthroughMashups) {
   const auto sj = query("哇，那天放", "sj");
   ASSERT_FALSE(sj.empty());
   EXPECT_EQ(sj[0].find(':'), std::string::npos) << "time trigger hijacked sj abbr: " << testing::PrintToString(sj);
+}
+
+TEST(ChinesePinyinModelTest, PartialPickKeepsZhLmActiveWithLockedPrefixContext) {
+  PinyinPaths pp{ZH_DICT, 0, 0, "", false};
+  auto base = makePinyin(pp);
+  ASSERT_TRUE(base->available());
+  Settings s;
+  s.pageSize = 6;
+  base->applySettings(s, true);
+
+  ChineseRankDump lastDump;
+  bool dumpSeen = false;
+  ChineseModelPaths zhPaths{ZH_MODEL, 2};
+  zhPaths.synchronous = true;
+  zhPaths.nextWords = false;
+  zhPaths.fieldText = false;
+  zhPaths.polling = false;
+  zhPaths.onDump = [&](const ChineseRankDump &d) {
+    lastDump = d;
+    dumpSeen = true;
+  };
+  auto eng = withChineseModel(std::move(base), zhPaths, nullptr);
+
+  // Type "zhonghuarenmingongheguo" or a shorter phrase "zhongguoshoudu" where we partially pick "中国" first,
+  // leaving "shoudu" active: zh_lm MUST stay active (ranked=true, alone=false) using locked prefix "中国"!
+  for (char c : std::string("zhongguoshoudu")) eng->key({static_cast<uint32_t>(c), 0, false});
+  const auto fullCands = eng->candidates(12);
+  int partialIdx = -1;
+  for (size_t i = 0; i < fullCands.size(); ++i) {
+    if (fullCands[i].text == "中国") {
+      partialIdx = static_cast<int>(i);
+      break;
+    }
+  }
+  ASSERT_GE(partialIdx, 0) << "Expected partial candidate 中国 in " << testing::PrintToString(fullCands.size());
+  dumpSeen = false;
+  eng->selectAt(partialIdx);
+  ASSERT_TRUE(eng->composing());
+  ASSERT_TRUE(dumpSeen);
+  EXPECT_TRUE(lastDump.ranked) << "zh_lm must remain active after partial pick!";
+  EXPECT_FALSE(lastDump.alone) << "Locked prefix 中国 must supply Han context so alone=false!";
+  EXPECT_EQ(lastDump.syllables, 2);
+  const auto remCands = eng->candidates(6);
+  ASSERT_FALSE(remCands.empty());
+  EXPECT_EQ(remCands[0].text, "首都");
+  eng->selectAt(0);
+  EXPECT_EQ(eng->takeCommit(), "中国首都");
+  EXPECT_FALSE(eng->composing());
 }
 #endif
 #endif

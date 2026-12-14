@@ -1,6 +1,7 @@
 // SebType core: unit tests for SebType's own 中文 Wubi 86 engine (wb86.dict, WubiStore, WubiEngine). Apache-2.0, SebType.
 #include <sebtype/core.h>
 #include <sebtype/hosts.h>
+#include <sebtype/recent_context.h>
 
 #include "wubi_dict.h"
 #include "wubi_store.h"
@@ -1373,6 +1374,129 @@ TEST_F(WubiTest, CapsLockSyncsWithModLockAndNeverInverts) {
   EXPECT_FALSE(e->key({kCaps_Lock, mod::Ctrl, false}));
   EXPECT_FALSE(e->key({kCaps_Lock, mod::Alt, false}));
   EXPECT_FALSE(e->latin());
+}
+
+TEST_F(WubiTest, ContextPrivacyHygienePunctuationRecentContextAndSessionCache) {
+  MiniWubiDictBuilder b;
+  b.add("g", "一", 60000);
+  b.add("g", "王", 50000);
+  b.add("qwer", "甲词", 50000);
+  b.add("qwer", "乙词", 40000);
+  const std::string p = writeTempFile(tmpDir, "ctx_hygiene.dict", b.build());
+
+  std::string lastLmCtx;
+  int lmCalls = 0;
+  bool favorSecondSlightly = false;
+  WubiPaths wp{p, 0, 0, (tmpDir / "user-ctx").string(), nullptr, {}};
+  wp.lmScore = [&](const std::string &ctx, const std::vector<std::string> &cands) {
+    lastLmCtx = ctx;
+    ++lmCalls;
+    std::vector<float> scores(cands.size(), -2.0f);
+    if (favorSecondSlightly && cands.size() >= 2) {
+      // Candidate 1 leads by +1.2 nats (< 2.5*ln(2) = 1.733 prior alone, so SessionCache +0.8 breaks the close tie).
+      scores[0] = -2.5f;
+      scores[1] = -1.3f;
+    }
+    return scores;
+  };
+  auto e = makeWubi(std::move(wp));
+  ASSERT_TRUE(e->available());
+
+  // 1. Normal commit + full-width punctuation + Caps-Lock commit preserve and append to contextBefore_.
+  typeStr(*e, "qwer");
+  e->key({' ', 0, false});
+  EXPECT_EQ(e->takeCommit(), "甲词");
+  EXPECT_TRUE(e->key({',', 0, false}));
+  EXPECT_EQ(e->takeCommit(), "，");
+  typeStr(*e, "ab");
+  EXPECT_FALSE(e->key({'A', mod::Lock, false}));  // Caps-Lock commit preserves earlier contextBefore_
+  EXPECT_EQ(e->takeCommit(), "ab");
+  lmCalls = 0;
+  typeStr(*e, "qwer");
+  (void)e->candidates(4);
+  EXPECT_GT(lmCalls, 0);
+  EXPECT_EQ(lastLmCtx, "甲词，ab");
+
+  // 2. Idle Alt+BackSpace (word-delete) clears contextBefore_, and clear() wipes contextBefore_.
+  e->clear();
+  e->setContext("北京上海", "", false);
+  EXPECT_FALSE(e->key({kBackSpace, mod::Alt, false}));
+  lmCalls = 0;
+  lastLmCtx.clear();
+  typeStr(*e, "qwer");
+  (void)e->candidates(4);
+  EXPECT_EQ(lmCalls, 0);  // Alt+BackSpace cleared contextBefore_
+
+  e->clear();
+  e->setContext("北京", "", false);
+  e->clear();
+  lmCalls = 0;
+  lastLmCtx.clear();
+  typeStr(*e, "qwer");
+  (void)e->candidates(4);
+  EXPECT_EQ(lmCalls, 0);  // no live context and no RecentContext -> lmScore skipped
+
+  // 3. setField(Field::Password) wipes contextBefore_ and refuses setContext().
+  e->setContext("北京", "", false);
+  e->setField(Field::Password);
+  e->setContext("secret", "", false);
+  e->setField(Field::Text);
+  lmCalls = 0;
+  typeStr(*e, "qwer");
+  (void)e->candidates(4);
+  EXPECT_EQ(lmCalls, 0);
+
+  // 4. forget() wipes contextBefore_.
+  e->clear();
+  e->setContext("北京", "", false);
+  e->forget();
+  lmCalls = 0;
+  typeStr(*e, "qwer");
+  (void)e->candidates(4);
+  EXPECT_EQ(lmCalls, 0);
+
+  // 5. RecentContext fallback supplies cross-Enter context to lmScore when contextBefore_ is empty,
+  //    and SessionCache acts as a gentle tie-breaker with LM without flipping fixed defaults alone.
+  e->clear();
+  auto now = std::chrono::steady_clock::time_point{std::chrono::seconds(6000)};
+  RecentContext rc([&] { return now; });
+  rc.recordTurn("app.wubi", "热爱祖国");
+  rc.recordCommit("app.wubi", "乙词", "qwer", Lang::Chinese);
+  rc.recordCommit("app.wubi", "王", "g", Lang::Chinese);
+  e->setRecentContext(&rc, "app.wubi");
+
+  // With flat LM scores, gentle SessionCache boost (+0.8) does NOT flip fixed 4-key default ("甲词" stays #1).
+  lmCalls = 0;
+  lastLmCtx.clear();
+  favorSecondSlightly = false;
+  typeStr(*e, "qwer");
+  const auto cFlat = e->candidates(4);
+  ASSERT_GE(cFlat.size(), 2u);
+  EXPECT_GT(lmCalls, 0);
+  EXPECT_NE(lastLmCtx.find("热爱祖国"), std::string::npos);
+  EXPECT_EQ(cFlat[0].text, "甲词");
+  e->clear();
+
+  // When LM leans toward "乙词" (close tie), SessionCache gently breaks the tie in favor of "乙词".
+  favorSecondSlightly = true;
+  typeStr(*e, "qwer");
+  const auto cTie = e->candidates(4);
+  ASSERT_GE(cTie.size(), 2u);
+  EXPECT_EQ(cTie[0].text, "乙词");
+  e->clear();
+
+  // Without any LM scorer, a single SessionCache commit NEVER flips fixed 4-key Space defaults.
+  auto noLm = makeWubi({p, 0, 0, (tmpDir / "user-nolm").string(), nullptr, {}});
+  noLm->setRecentContext(&rc, "app.wubi");
+  typeStr(*noLm, "qwer");
+  ASSERT_GE(noLm->candidates(4).size(), 2u);
+  EXPECT_EQ(noLm->candidates(4)[0].text, "甲词");
+
+  // 1-char fixed 简码 'g' MUST NEVER be perturbed by SessionCache ("一" stays #1 even though "王" is in SessionCache).
+  typeStr(*e, "g");
+  const auto c1 = e->candidates(4);
+  ASSERT_GE(c1.size(), 2u);
+  EXPECT_EQ(c1[0].text, "一");
 }
 
 }  // namespace

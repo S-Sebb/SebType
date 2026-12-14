@@ -11,6 +11,7 @@
 // ranking is pending waits for it, up to kRankWait, but only when the rankings timed so far say it will
 // come within that; otherwise the decoder's rule decides at once.
 #include <sebtype/hosts.h>
+#include <sebtype/recent_context.h>
 
 #include <algorithm>
 #include <atomic>
@@ -388,6 +389,7 @@ class English : public Engine {
 
   bool key(const Key &k) override {
     if (k.release) return false;
+    if (field_ == Field::Password) return false;
     const char32_t c = keyChar(k.sym);
     // Only the key right after a correction may undo it, and only the one after a reverted word or the
     // punctuation after it adds the space the revert took (its phantom space).
@@ -572,6 +574,7 @@ class English : public Engine {
 
   // A tap picks from the list last shown, never from a ranking that came after it (#310).
   void selectAt(int index) override {
+    if (field_ == Field::Password) return;
     const auto l = shown_;
     if (index < 0 || size_t(index) >= l.size()) return;
     // The list of a word committed since, kept until the next words come (#450): it can't replace that word.
@@ -606,6 +609,12 @@ class English : public Engine {
   void setField(Field field) override {
     field_ = field;
     resetWord();
+    if (field == Field::Password) {
+      context_.clear();
+      after_.clear();
+      selection_ = false;
+    }
+    changed();
   }
   void setKeys(Keys keys, bool /*landscape*/) override { keysMode_ = keys; }
   void applySettings(const Settings &s, bool learning) override {
@@ -621,12 +630,58 @@ class English : public Engine {
     layout_ = layout;
     prox_.setLayout(layout);
   }
+  void setRecentContext(const RecentContext *recent, const std::string &scope) override {
+    if (recent_ == recent && recentScope_ == scope) return;
+    const bool switchedApp = !recentScope_.empty() && !scope.empty() && recentScope_ != scope;
+    recent_ = recent;
+    recentScope_ = scope;
+    // Drop cached strip/shown suggestions and any in-flight LM ranking from the previous scope so
+    // stale SessionCache candidates can never stay visible or be committed via selectAt().
+    strip_.clear();
+    shown_.clear();
+    shownCorrection_ = false;
+    shownComposing_ = false;
+    correction_ = false;
+    modelStrip_ = false;
+    {
+      std::lock_guard g(mutex_);
+      rankPending_ = false;
+      rankWanted_.reset();
+      rankedGen_ = ~uint64_t{0};
+      next_.clear();
+      nextWanted_.reset();
+      nextGen_ = ~uint64_t{0};
+    }
+    if (t9Composing()) {
+      t9DecodeNow();
+      t9DispatchLm();
+    } else if (!typed_.empty()) {
+      changed();
+      decodeTyped();
+    } else {
+      if (switchedApp) {
+        context_.clear();
+        after_.clear();
+        selection_ = false;
+        lastCorrection_.reset();
+        phantomSpace_ = false;
+        afterPick_ = false;
+      }
+      changed();
+    }
+  }
   // A word the cursor touches is reopened.
   void setContext(const std::string &before, const std::string &after, bool selection) override {
     resetWord();
-    context_ = before.size() > kContextChars ? before.substr(before.size() - kContextChars) : before;
-    after_ = after;
-    selection_ = selection;
+    if (field_ == Field::Password) {
+      context_.clear();
+      after_.clear();
+      selection_ = false;
+    } else {
+      context_ = RecentContext::utf8Tail(before, kContextChars);
+      after_ = after;
+      selection_ = selection;
+    }
     changed();
     if (!selection_ && reopen(0)) decodeTyped();
   }
@@ -635,9 +690,12 @@ class English : public Engine {
     if (!paths_.userDir.empty()) history_.save();
   }
   void forget() override {
-    if (paths_.userDir.empty()) return;
-    history_.forget();
+    if (!paths_.userDir.empty()) history_.forget();
+    context_.clear();
+    after_.clear();
+    selection_ = false;
     resetWord();
+    changed();
   }
 
  private:
@@ -916,6 +974,12 @@ class English : public Engine {
     showT9(mainList, tailList);
   }
 
+  std::string effectiveLmContext() const {
+    if (field_ != Field::Text || !recent_ || recentScope_.empty()) return context_;
+    const std::string rec = recent_->recentText(recentScope_, kContextChars);
+    return RecentContext::composeContext(rec, context_, kContextChars);
+  }
+
   void t9DispatchLm() {
     if (!model_ready_ || t9Steps_.empty() || t9Steps_.size() >= size_t(kMaxWordLength)) return;
     constexpr size_t kMaxLmExact = 12;
@@ -926,8 +990,13 @@ class English : public Engine {
 
     Rank rank{};
     rank.t9 = true;
-    rank.context = context_;
+    rank.context = effectiveLmContext();
     rank.t9FirstUpper = t9Steps_[0].upper;
+    // Sentence-start capitalization MUST reflect live on-screen context_ only, never cross-turn RecentContext.
+    const auto liveEnd = context_.find_last_not_of(" \n\t");
+    rank.t9CapStart = t9Steps_[0].upper || liveEnd == std::string::npos || context_[liveEnd] == '\n' ||
+                      context_[liveEnd] == '!' || context_[liveEnd] == '?' ||
+                      (context_[liveEnd] == '.' && !isNonSentencePeriod(context_, liveEnd));
     for (size_t i = 0; i < pool.size(); i++) {
       if (i < limit) rank.t9Candidates.push_back(pool[i]);
       else rank.t9Tail.push_back(pool[i].word);
@@ -1000,13 +1069,37 @@ class English : public Engine {
       }
     if (!results.empty() && results.front().kind == CandidateKind::Shortcut) add(results.front().word);
 
+    const std::string typedLowerText = lowerCaseWord(typed);
+    // 1-commit same-app SessionCache entity supply & autocorrect shield (#815):
+    // Words committed 1-2 times in this app session are injected on prefix match and shielded from autocorrect
+    // without polluting persistent en_history.tsv.
+    std::vector<std::string> sessionWords;
+    bool sessionExact = false;
+    if (field_ == Field::Text && learning_ && recent_ && !recentScope_.empty() && !typedLowerText.empty()) {
+      for (const auto &m : recent_->matchingEntries(recentScope_, typedLowerText, 6, Lang::English)) {
+        const std::string w = asciiApostrophes(m.text);
+        const auto wcps = codePoints(w);
+        if (wcps.size() < 2 || wcps.size() >= size_t(kMaxWordLength)) continue;
+        if (!std::all_of(wcps.begin(), wcps.end(), [](char32_t c) { return isLetter(c) || c == '\''; })) continue;
+        if (main_.offensive(w) || main_.offensive(lowerCaseWord(w))) continue;
+        const std::string wl = lowerCaseWord(w);
+        if (!wl.starts_with(typedLowerText)) continue;
+        if (wl == typedLowerText) sessionExact = true;
+        if (std::find(sessionWords.begin(), sessionWords.end(), w) == sessionWords.end()) sessionWords.push_back(w);
+      }
+    }
+
     // Non-LM autocorrect rule (used before the model loads or if a ranking times out).
     std::string committed = typed;
     std::vector<std::string> strip;
-    bool typedFound = false;
+    bool typedFound = sessionExact;
     for (const DecoderWord &w : results) {
       if (w.word == typed) typedFound = true;
       else if (std::find(strip.begin(), strip.end(), w.word) == strip.end()) strip.push_back(w.word);
+    }
+    for (const std::string &sw : sessionWords) {
+      if (lowerCaseWord(sw) != typedLowerText && std::find(strip.begin(), strip.end(), sw) == strip.end())
+        strip.push_back(sw);
     }
     if (!results.empty() && !strip.empty()) {
       const DecoderWord &first = results.front();
@@ -1020,7 +1113,6 @@ class English : public Engine {
     show(strip, committed);
     if (!model_ready_ || letters.empty() || letters.size() >= size_t(kMaxWordLength)) return;
 
-    const std::string typedLowerText = lowerCaseWord(typed);
     const std::vector<DecoderWord> lowered = typed != typedLowerText ? suggest(typedLower) : std::vector<DecoderWord>{};
     const std::vector<DecoderWord> &ranked = typed != typedLowerText ? lowered : results;
 
@@ -1029,12 +1121,22 @@ class English : public Engine {
     std::string learned;
     if (!main_.has(typed)) {
       if (userHas(typed)) learned = typed;
-      else if (!main_.has(typedLowerText))
+      else if (!main_.has(typedLowerText)) {
         for (const std::string &w : userWords)
           if (lowerCaseWord(w) == typedLowerText && !allCaps(w) && userHas(w)) {
             learned = withCase(w, letters);
             break;
           }
+        if (learned.empty() && sessionExact) {
+          for (const std::string &w : sessionWords) {
+            if (lowerCaseWord(w) == typedLowerText) {
+              learned = (w == typed || allCaps(w)) ? typed : withCase(w, letters);
+              break;
+            }
+          }
+          if (learned.empty()) learned = typed;
+        }
+      }
     }
 
     const bool stray = std::any_of(letters.begin() + 1, letters.end(), [](char32_t c) { return c != lowerCase(c); });
@@ -1047,7 +1149,7 @@ class English : public Engine {
     const auto &scoreAgainst = typed != typedLowerText ? typedLower : letters;
     const std::u32string_view scoreAgainstView(scoreAgainst.data(), scoreAgainst.size());
 
-    Rank rank{context_, word, {}, false, !learned.empty(), 0};
+    Rank rank{effectiveLmContext(), word, {}, false, !learned.empty(), 0};
     for (const DecoderWord &w : ranked) {
       const bool same = w.word == word || withCase(w.word, cased) == word;
       rank.typedIsWord |= same;
@@ -1058,6 +1160,22 @@ class English : public Engine {
       rank.candidates.push_back({same ? word : w.word,
                                  en::normalizedScore(scoreAgainstView, w.word, w.score),
                                  !same && small.starts_with(typedLowerText) && !main_.has(w.word) && userHas(w.word)});
+    }
+    // Inject up to 2 recent SessionCache prefix completions near the front (within sebtype_lm's SCORED_CANDIDATES)
+    // so they are scored and surfaced in the strip without displacing the top autocorrect candidate.
+    size_t injected = 0;
+    size_t insertPos = std::min<size_t>(rank.candidates.size(), 1);
+    for (const std::string &sw : sessionWords) {
+      if (injected >= 2) break;
+      const std::string swLower = lowerCaseWord(sw);
+      if (swLower == typedLowerText) continue;
+      const bool dup = std::any_of(rank.candidates.begin(), rank.candidates.end(),
+                                   [&](const sebtype_lm::Candidate &c) { return lowerCaseWord(c.word) == swLower; });
+      if (dup) continue;
+      rank.candidates.insert(rank.candidates.begin() + static_cast<ptrdiff_t>(insertPos),
+                             {sw, 1.0f, !main_.has(sw)});
+      ++insertPos;
+      ++injected;
     }
     std::lock_guard g(mutex_);
     rank.gen = gen_;
@@ -1227,8 +1345,10 @@ class English : public Engine {
   bool reopen(int deleted) {
     if (field_ != Field::Text || !main_.valid() || t9Active()) return false;
     auto isPart = [](char32_t c) { return isLetter(c) || asciiApostrophe(c) == '\''; };
-    const auto before =
-        codePoints(context_.substr(context_.size() - std::min(context_.size(), size_t(4 * kMaxWordLength))));
+    size_t reopenStart = context_.size() - std::min(context_.size(), size_t(4 * kMaxWordLength));
+    while (reopenStart < context_.size() && (static_cast<unsigned char>(context_[reopenStart]) & 0xc0u) == 0x80u)
+      ++reopenStart;
+    const auto before = codePoints(context_.substr(reopenStart));
     auto start = before.end();
     while (start != before.begin() && isPart(start[-1])) --start;
     std::vector<char32_t> word(start, before.end());
@@ -1293,12 +1413,7 @@ class English : public Engine {
     rankWanted_.reset();
   }
 
-  void dropLastChar() {
-    if (context_.empty()) return;
-    size_t n = context_.size() - 1;
-    while (n > 0 && (context_[n] & 0xc0) == 0x80) n--;
-    context_.erase(n);
-  }
+  void dropLastChar() { RecentContext::popLastUtf8Char(context_); }
 
   void changed() {
     std::lock_guard g(mutex_);
@@ -1363,10 +1478,7 @@ class English : public Engine {
           if (r.t9) {
             std::vector<std::string> lmWords;
             lmWords.reserve(r.t9Candidates.size());
-            const auto end = r.context.find_last_not_of(" \n\t");
-            const bool capStart = r.t9FirstUpper || end == std::string::npos || r.context[end] == '\n' ||
-                                  r.context[end] == '!' || r.context[end] == '?' ||
-                                  (r.context[end] == '.' && !isNonSentencePeriod(r.context, end));
+            const bool capStart = r.t9CapStart;
             for (const auto &c : r.t9Candidates) {
               std::string w = c.word;
               if (capStart && !w.empty()) {
@@ -1441,6 +1553,8 @@ class English : public Engine {
   Keys keysMode_ = Keys::Letters;
   bool learning_ = true;
   bool autocorrect_ = true, doubleSpacePeriod_ = false;
+  const RecentContext *recent_ = nullptr;
+  std::string recentScope_;
   std::chrono::steady_clock::time_point lastSpace_;
 
   std::vector<char32_t> typed_;
@@ -1479,6 +1593,7 @@ class English : public Engine {
     uint64_t gen = 0;
     bool t9 = false;
     bool t9FirstUpper = false;
+    bool t9CapStart = false;
     std::vector<T9Candidate> t9Candidates;
     std::vector<std::string> t9Tail;
   };

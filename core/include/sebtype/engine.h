@@ -12,6 +12,8 @@
 
 namespace sebtype {
 
+class RecentContext;
+
 // The longest a list waits for one listComing() says is coming (#694, #711): past it, it shows what it has.
 inline constexpr std::chrono::milliseconds kListWait{300};
 
@@ -33,6 +35,8 @@ class Engine {
   virtual bool composing() = 0;
   // The keys typed as the engine keeps them (Rime's input: "nihao"), for a model around it.
   virtual std::string input() { return {}; }
+  // The active unpicked input letters/digits (for partial-pick LM scoring); defaults to input().
+  virtual std::string activeInput() { return input(); }
   // What focus moving away types in (#277): the preedit as it shows.
   virtual std::string unfinished() { return preedit().text(); }
   // Commits what is being typed (leaving the language), or drops it.
@@ -95,6 +99,9 @@ class Engine {
   // the start of what follows it, and whether text is selected.
   virtual void setLayout(const Layout & /*layout*/) {}
   virtual void setContext(const std::string & /*before*/, const std::string & /*after*/ = {}, bool /*selection*/ = false) {}
+  // Shared RAM-only per-app recent turn history and session cache (#815).
+  // SCOPE is empty when cross-turn context must not be read (unnamed app, password/private field, or learning off).
+  virtual void setRecentContext(const RecentContext * /*recent*/, const std::string & /*scope*/) {}
   virtual void moveCursor(int /*chars*/) {}
   virtual bool undo() { return false; }
   virtual Edit takeEdit() { return {}; }

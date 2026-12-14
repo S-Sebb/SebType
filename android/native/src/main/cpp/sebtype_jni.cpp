@@ -487,7 +487,7 @@ void save(JNIEnv *, jclass, jint l) {
 
 void forget(JNIEnv *, jclass, jint l) {
   std::lock_guard g(lock);
-  if (Engine *e = core->engine(lang(l))) e->forget();
+  core->forget(lang(l));
 }
 
 jstring forgetError(JNIEnv *env, jclass, jint l) {

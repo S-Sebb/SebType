@@ -1,5 +1,6 @@
 // SebType core: 中文 Wubi 86 Engine implementation (makeWubi). Pure C++20 STL, zero external deps. Apache-2.0, SebType.
 #include <sebtype/hosts.h>
+#include <sebtype/recent_context.h>
 
 #include "wubi_dict.h"
 #include "wubi_store.h"
@@ -40,8 +41,9 @@ constexpr uint32_t Delete = 0xffff;
 
 constexpr size_t kMaxRawInput = 64;
 constexpr float kLmRankWeight = 2.5f;
+constexpr float kSessionBoost = 0.8f;
 constexpr size_t kLmMaxScored = 6;
-constexpr size_t kMaxContextBytes = 256;
+constexpr size_t kMaxContextBytes = 1024;
 
 int digitOf(uint32_t sym) {
   if (sym >= '0' && sym <= '9') return static_cast<int>(sym - '0');
@@ -210,7 +212,8 @@ class WubiEngine final : public Engine {
     if (k.mods & mod::Lock) {
       if (composing()) {
         commit_ += rawInput_;
-        clear();
+        appendContext(rawInput_);
+        clearComposition();
       }
       return false;
     }
@@ -218,7 +221,14 @@ class WubiEngine final : public Engine {
     const bool hasCtrl = (k.mods & mod::Ctrl) != 0;
     const bool hasAltOrSuper = (k.mods & (mod::Alt | mod::Super)) != 0;
     const bool hasShift = (k.mods & mod::Shift) != 0;
-    if (hasAltOrSuper) return false;
+    if (hasAltOrSuper) {
+      if (!composing() && (k.mods & mod::Alt) && k.sym == ks::BackSpace) {
+        contextBefore_.clear();
+        lastCommittedDigit_ = false;
+        lastDigitSep_ = 0;
+      }
+      return false;
+    }
 
     // Ctrl+Delete: tombstone highlighted learned candidate while composing
     if (hasCtrl && k.sym == ks::Delete && composing()) {
@@ -246,10 +256,16 @@ class WubiEngine final : public Engine {
       }
       return true;
     }
-    // Ctrl+BackSpace: clear entire composition
-    if (hasCtrl && k.sym == ks::BackSpace && composing()) {
-      clear();
-      return true;
+    // Ctrl+BackSpace: clear entire composition (or clear live context when idle)
+    if (hasCtrl && k.sym == ks::BackSpace) {
+      if (composing()) {
+        clearComposition();
+        return true;
+      }
+      contextBefore_.clear();
+      lastCommittedDigit_ = false;
+      lastDigitSep_ = 0;
+      return false;
     }
     if (hasCtrl) return false;
 
@@ -292,10 +308,10 @@ class WubiEngine final : public Engine {
             if (pickIdx >= 0) {
               selectAt(pickIdx);
             } else if (!pinyinFallback_) {
-              clear();
+              clearComposition();
             }
           } else if (!pinyinFallback_) {
-            clear();
+            clearComposition();
           }
         }
       }
@@ -341,7 +357,7 @@ class WubiEngine final : public Engine {
           selectAt(highlighted_);
         } else {
           // Standard Wubi 空码清屏: Space on an empty/invalid code clears composition cleanly.
-          clear();
+          clearComposition();
         }
         return true;
       }
@@ -360,11 +376,11 @@ class WubiEngine final : public Engine {
         appendContext(rawInput_);
         lastCommittedDigit_ = false;
         lastDigitSep_ = 0;
-        clear();
+        clearComposition();
         return true;
       }
       if (k.sym == ks::Escape) {
-        clear();
+        clearComposition();
         return true;
       }
       if (k.sym == ks::BackSpace) {
@@ -418,13 +434,13 @@ class WubiEngine final : public Engine {
       if (isCommittingPunct(k.sym)) {
         ensureCandidates(highlighted_ + 1);
         if (!cands_.empty()) selectAt(std::clamp(highlighted_, 0, static_cast<int>(cands_.size()) - 1));
-        else clear();
+        else clearComposition();
         return handlePunctuation(static_cast<char>(k.sym));
       }
       if (k.sym >= 'A' && k.sym <= 'Z') {
         ensureCandidates(highlighted_ + 1);
         if (!cands_.empty()) selectAt(std::clamp(highlighted_, 0, static_cast<int>(cands_.size()) - 1));
-        else clear();
+        else clearComposition();
         lastCommittedDigit_ = false;
         lastDigitSep_ = 0;
         return false;
@@ -432,14 +448,36 @@ class WubiEngine final : public Engine {
       return false;
     }
 
-    // Not composing: track digits and handle full-width Chinese punctuation
+    // Not composing: track idle BackSpace/Enter/ASCII and handle full-width Chinese punctuation
+    if (!hasShift && k.sym == ks::BackSpace) {
+      RecentContext::popLastUtf8Char(contextBefore_);
+      lastCommittedDigit_ = false;
+      lastDigitSep_ = 0;
+      return false;
+    }
+    if (k.sym == ks::Return || k.sym == ks::KP_Enter) {
+      contextBefore_.clear();
+      lastCommittedDigit_ = false;
+      lastDigitSep_ = 0;
+      return false;
+    }
     if (digitOf(k.sym) >= 0) {
+      const char ch = static_cast<char>('0' + digitOf(k.sym));
+      appendContext(std::string_view(&ch, 1));
       lastCommittedDigit_ = true;
+      lastDigitSep_ = 0;
+      return false;
+    }
+    if (k.sym == ks::space) {
+      appendContext(" ");
+      lastCommittedDigit_ = false;
       lastDigitSep_ = 0;
       return false;
     }
     if (k.sym >= 0x21 && k.sym <= 0x7e) {
       if (handlePunctuation(static_cast<char>(k.sym))) return true;
+      const char ch = static_cast<char>(k.sym);
+      appendContext(std::string_view(&ch, 1));
       lastCommittedDigit_ = false;
       lastDigitSep_ = 0;
       return false;
@@ -506,20 +544,17 @@ class WubiEngine final : public Engine {
       commit_ += rawInput_;
       appendContext(rawInput_);
     }
-    clear();
+    clearComposition();
   }
 
   void flushInput() override {
     commit_ += rawInput_;
-    clear();
+    clearComposition();
   }
 
   void clear() override {
-    rawInput_.clear();
-    cursorPos_ = 0;
-    highlighted_ = 0;
-    forcePinyinMode_ = false;
-    invalidate();
+    clearComposition();
+    contextBefore_.clear();
   }
 
   int pageSize() override { return pageSize_; }
@@ -594,7 +629,7 @@ class WubiEngine final : public Engine {
     appendContext(cand.text);
     lastCommittedDigit_ = false;
     lastDigitSep_ = 0;
-    clear();
+    clearComposition();
   }
 
   void highlightAt(int index) override {
@@ -617,7 +652,7 @@ class WubiEngine final : public Engine {
   void setLatin(bool on) override {
     if (on && composing()) {
       commit_ += rawInput_;
-      clear();
+      clearComposition();
     }
     latin_ = on;
     lastCommittedDigit_ = false;
@@ -654,14 +689,24 @@ class WubiEngine final : public Engine {
   }
 
   void setField(Field field) override {
+    field_ = field;
     plain_ = (field == Field::Password || field == Field::Plain);
-    if (plain_) clear();
+    if (field == Field::Password) clear();
+    else if (plain_) clearComposition();
     if (pinyinFallback_) pinyinFallback_->setField(field);
   }
 
   void setContext(const std::string &before, const std::string & /*after*/, bool /*selection*/) override {
-    contextBefore_ = toSimplified(before);
+    contextBefore_ = field_ == Field::Password ? std::string{} : toSimplified(before);
     trimContext();
+    invalidate();
+  }
+
+  void setRecentContext(const RecentContext *recent, const std::string &scope) override {
+    if (recent_ == recent && recentScope_ == scope) return;
+    recent_ = recent;
+    recentScope_ = scope;
+    if (pinyinFallback_) pinyinFallback_->setRecentContext(recent, scope);
     invalidate();
   }
 
@@ -687,6 +732,7 @@ class WubiEngine final : public Engine {
   }
 
   void forget() override {
+    contextBefore_.clear();
     store_.forget();
     if (pinyinFallback_) pinyinFallback_->forget();
     invalidate();
@@ -709,6 +755,14 @@ class WubiEngine final : public Engine {
   bool available() override { return dict_.valid(); }
 
  private:
+  void clearComposition() {
+    rawInput_.clear();
+    cursorPos_ = 0;
+    highlighted_ = 0;
+    forcePinyinMode_ = false;
+    invalidate();
+  }
+
   void invalidate() {
     cands_.clear();
     pinyinPreedit_.clear();
@@ -720,17 +774,18 @@ class WubiEngine final : public Engine {
     return std::ranges::any_of(exact, [&](const wubi::LookupMatch &m) { return m.text == text; });
   }
 
-  void trimContext() {
-    if (contextBefore_.size() <= kMaxContextBytes) return;
-    size_t cut = contextBefore_.size() - kMaxContextBytes;
-    // Advance past UTF-8 continuation bytes so we never slice inside a codepoint.
-    while (cut < contextBefore_.size() && (static_cast<unsigned char>(contextBefore_[cut]) & 0xC0) == 0x80) ++cut;
-    contextBefore_.erase(0, cut);
-  }
+  void trimContext() { contextBefore_ = RecentContext::utf8Tail(contextBefore_, kMaxContextBytes); }
 
   void appendContext(std::string_view text) {
+    if (text.empty() || field_ == Field::Password) return;
     contextBefore_.append(text);
     trimContext();
+  }
+
+  std::string effectiveLmContext() const {
+    if (field_ != Field::Text || !recent_ || recentScope_.empty()) return contextBefore_;
+    const std::string rec = toSimplified(recent_->recentText(recentScope_, kMaxContextBytes));
+    return RecentContext::composeContext(rec, contextBefore_, kMaxContextBytes);
   }
 
   bool hasExactWubiMatch(std::string_view code) const {
@@ -792,14 +847,30 @@ class WubiEngine final : public Engine {
   }
 
   void applyLmTieBreak(std::vector<WubiCandidate> &exactDict) const {
-    // Only tie-break 4-character ambiguous codes; never perturb 1..3 char fixed 简码 muscle memory.
-    if (!lmScore_ || contextBefore_.empty() || rawInput_.size() != 4 || exactDict.size() < 2) return;
+    // Only tie-break 4-character ambiguous codes when an LM scorer and context are available;
+    // never perturb 1..3 char fixed 简码 muscle memory or fixed 4-key defaults without an LM.
+    if (!lmScore_ || rawInput_.size() != 4 || exactDict.size() < 2) return;
+    const std::string effCtx = effectiveLmContext();
+    if (effCtx.empty()) return;
     const size_t n = std::min(exactDict.size(), kLmMaxScored);
     std::vector<std::string> texts;
     texts.reserve(n);
     for (size_t i = 0; i < n; ++i) texts.push_back(exactDict[i].text);
-    const std::vector<float> scores = lmScore_(contextBefore_, texts);
+    const std::vector<float> scores = lmScore_(effCtx, texts);
     if (scores.size() != n) return;
+
+    std::vector<float> sessionWeights(n, 0.0f);
+    if (field_ == Field::Text && learning_ && recent_ && !recentScope_.empty()) {
+      for (size_t i = 0; i < n; ++i) {
+        const std::string &simp = exactDict[i].text;
+        float w = recent_->recencyWeight(recentScope_, simp, Lang::Chinese);
+        if (traditional_) {
+          const std::string trad = toTraditional(simp);
+          if (trad != simp) w = std::max(w, recent_->recencyWeight(recentScope_, trad, Lang::Chinese));
+        }
+        sessionWeights[i] = w;
+      }
+    }
 
     struct Item {
       size_t origIdx;
@@ -810,7 +881,8 @@ class WubiEngine final : public Engine {
     for (size_t i = 0; i < n; ++i) {
       const float lp = std::isfinite(scores[i]) ? scores[i] : -1e6f;
       const float prior = -kLmRankWeight * std::log(1.0f + static_cast<float>(i));
-      ranked.push_back({i, lp + prior});
+      const float rec = kSessionBoost * sessionWeights[i];
+      ranked.push_back({i, lp + prior + rec});
     }
     std::stable_sort(ranked.begin(), ranked.end(),
                      [](const Item &a, const Item &b) { return a.combined > b.combined; });
@@ -971,7 +1043,7 @@ class WubiEngine final : public Engine {
     wubi::appendUtf8(first ? cps.front() : cps.back(), ch);
     commit_ += ch;
     appendContext(toSimplified(ch));
-    clear();
+    clearComposition();
   }
 
   bool handlePunctuation(char ch) {
@@ -980,16 +1052,20 @@ class WubiEngine final : public Engine {
       lastDigitSep_ = 0;
       return false;
     }
+    auto emit = [&](std::string_view s) {
+      commit_.append(s);
+      appendContext(s);
+    };
     if (ch == ',' || ch == '.' || ch == ':') {
       if (lastCommittedDigit_) {
-        commit_.push_back(ch);
+        emit(std::string_view(&ch, 1));
         lastCommittedDigit_ = false;
         lastDigitSep_ = ch;
         return true;
       }
       if (lastDigitSep_ == ch) {
         lastDigitSep_ = 0;
-        commit_ += (ch == ',' ? "，" : ch == '.' ? "。" : "：");
+        emit(ch == ',' ? "，" : ch == '.' ? "。" : "：");
         return true;
       }
     }
@@ -997,29 +1073,29 @@ class WubiEngine final : public Engine {
     lastDigitSep_ = 0;
 
     switch (ch) {
-      case ',': commit_ += "，"; return true;
-      case '.': commit_ += "。"; return true;
-      case ';': commit_ += "；"; return true;
-      case ':': commit_ += "："; return true;
-      case '?': commit_ += "？"; return true;
-      case '!': commit_ += "！"; return true;
-      case '(': commit_ += "（"; return true;
-      case ')': commit_ += "）"; return true;
-      case '<': commit_ += "《"; return true;
-      case '>': commit_ += "》"; return true;
-      case '[': commit_ += "【"; return true;
-      case ']': commit_ += "】"; return true;
-      case '\\': commit_ += "、"; return true;
-      case '^': commit_ += "……"; return true;
-      case '_': commit_ += "——"; return true;
-      case '$': commit_ += "￥"; return true;
-      case '~': commit_ += "～"; return true;
+      case ',': emit("，"); return true;
+      case '.': emit("。"); return true;
+      case ';': emit("；"); return true;
+      case ':': emit("："); return true;
+      case '?': emit("？"); return true;
+      case '!': emit("！"); return true;
+      case '(': emit("（"); return true;
+      case ')': emit("）"); return true;
+      case '<': emit("《"); return true;
+      case '>': emit("》"); return true;
+      case '[': emit("【"); return true;
+      case ']': emit("】"); return true;
+      case '\\': emit("、"); return true;
+      case '^': emit("……"); return true;
+      case '_': emit("——"); return true;
+      case '$': emit("￥"); return true;
+      case '~': emit("～"); return true;
       case '"':
-        commit_ += doubleQuoteOpen_ ? "”" : "“";
+        emit(doubleQuoteOpen_ ? "”" : "“");
         doubleQuoteOpen_ = !doubleQuoteOpen_;
         return true;
       case '\'':
-        commit_ += singleQuoteOpen_ ? "’" : "‘";
+        emit(singleQuoteOpen_ ? "’" : "‘");
         singleQuoteOpen_ = !singleQuoteOpen_;
         return true;
       default: return false;
@@ -1031,12 +1107,15 @@ class WubiEngine final : public Engine {
   std::unique_ptr<Engine> pinyinFallback_;
   std::function<std::vector<float>(const std::string &, const std::vector<std::string> &)> lmScore_;
 
+  Field field_ = Field::Text;
   bool plain_ = false;
   bool latin_ = false;
   bool traditional_ = false;
   bool fullWidthPunct_ = true;
   bool learning_ = true;
   int pageSize_ = 6;
+  const RecentContext *recent_ = nullptr;
+  std::string recentScope_;
 
   bool doubleQuoteOpen_ = false;
   bool singleQuoteOpen_ = false;

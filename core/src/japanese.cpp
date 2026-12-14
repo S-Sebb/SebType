@@ -382,7 +382,13 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     if (prevAlt != alternate()) refreshAfterModeChange();
   }
 
-  void setField(Field field) override { field_ = field; }
+  void setField(Field field) override {
+    field_ = field;
+    if (field == Field::Password) {
+      before_.clear();
+      clear();
+    }
+  }
   void setKeys(Keys keys, bool /*landscape*/) override {
     keys_ = keys;
     if (touch_) {
@@ -395,7 +401,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
   }
 
   void setContext(const std::string &before, const std::string & /*after*/, bool selection) override {
-    before_ = selection ? std::string{} : before;
+    before_ = (field_ == Field::Password || selection) ? std::string{} : before;
   }
 
   void moveCursor(int chars) override {
@@ -415,6 +421,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
 
   void forget() override {
     clear();
+    before_.clear();
     store_.forget();
   }
   std::string forgetError() const override { return store_.forgetError(); }

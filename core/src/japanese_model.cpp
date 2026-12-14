@@ -2,6 +2,7 @@
 // KanaKanjiEngine (core/src/japanese.cpp, #565). Mirrors core/src/chinese.cpp's async worker, hold,
 // learned-word precedence, and stale-tap protection. Apache-2.0, SebType.
 #include <sebtype/hosts.h>
+#include <sebtype/recent_context.h>
 
 #include "ja_dict.h"
 #include "ja_internal.h"
@@ -45,14 +46,16 @@ constexpr float kDefaultPlainWeight = 0.0f;
 constexpr float kDefaultOwnPlainWeight = 0.0f;
 constexpr int kDefaultPlainCount = 0;
 constexpr size_t kNextWords = 5;
-constexpr size_t kContextBytes = 1000;  // keep recent UTF-8 context
-constexpr size_t kLmContextChars = 18;  // local context window primed on setContext() for 100% KV-cache hit
-constexpr size_t kLmContextMaxChars = 48;  // allow appending commits without shifting KV-cache anchor
-constexpr size_t kMaxScoreKana = 60;    // stays strictly inside ja_lm::kMaxInput (64)
+constexpr size_t kContextBytes = 1200;     // keep recent UTF-8 context (fits 320 CJK chars + ASCII)
+constexpr size_t kLmContextChars = 192;    // local context window primed on setContext() for KV-cache hit (#815)
+constexpr size_t kLmContextMaxChars = 320; // allow appending commits using ja_lm's hysteresis window (#815)
+constexpr float kSessionBoost = 2.0f;      // recency boost for same-app SessionCache hits (#815)
+constexpr size_t kMaxScoreKana = 60;       // stays strictly inside ja_lm::kMaxInput (64)
 constexpr int kReLookupCandidates = 40;
 
 namespace ks {
 constexpr uint32_t space = 0x0020;
+constexpr uint32_t BackSpace = 0xff08;
 constexpr uint32_t Return = 0xff0d;
 constexpr uint32_t KP_Space = 0xff80;
 constexpr uint32_t KP_Enter = 0xff8d;
@@ -197,7 +200,14 @@ class JapaneseModel final : public Engine {
     const bool taken = base_->key(k);
 
     if (!k.release && !taken && !wasComposing && !paths_.fieldText && !isModifierKey(k.sym)) {
-      if (k.sym >= 0x20 && k.sym < 0x7f && !(k.mods & (mod::Ctrl | mod::Alt | mod::Super))) {
+      const bool noMod = !(k.mods & (mod::Ctrl | mod::Alt | mod::Super));
+      if (noMod && k.sym == ks::BackSpace) {
+        RecentContext::popLastUtf8Char(context_);
+        RecentContext::popLastUtf8Char(lmContext_);
+      } else if (noMod && (k.sym == ks::Return || k.sym == ks::KP_Enter)) {
+        context_.clear();
+        lmContext_.clear();
+      } else if (noMod && k.sym >= 0x20 && k.sym < 0x7f) {
         remember(std::string(1, static_cast<char>(k.sym)));
       } else {
         context_.clear();
@@ -440,6 +450,20 @@ class JapaneseModel final : public Engine {
     changed(/*enteredConversion=*/false, bridge_ ? bridge_->isTouch() : paths_.fieldText, /*fromSetContext=*/true);
   }
 
+  void setRecentContext(const RecentContext *recent, const std::string &scope) override {
+    base_->setRecentContext(recent, scope);
+    if (recent_ == recent && recentScope_ == scope) return;
+    recent_ = recent;
+    recentScope_ = scope;
+    {
+      std::lock_guard g(mutex_);
+      result_ = {};
+      resultRev_ = ~uint64_t{0};
+    }
+    invalidateShown();
+    changed(/*enteredConversion=*/false, bridge_ ? bridge_->isTouch() : paths_.fieldText);
+  }
+
   void moveCursor(int chars) override {
     base_->moveCursor(chars);
     changed(/*enteredConversion=*/false, bridge_ ? bridge_->isTouch() : paths_.fieldText);
@@ -462,6 +486,14 @@ class JapaneseModel final : public Engine {
 
   void forget() override {
     base_->forget();
+    context_.clear();
+    lmContext_.clear();
+    {
+      std::lock_guard g(mutex_);
+      result_ = {};
+      resultRev_ = ~uint64_t{0};
+    }
+    invalidateShown();
     changed(/*enteredConversion=*/false, bridge_ ? bridge_->isTouch() : paths_.fieldText);
   }
   std::string forgetError() const override { return base_->forgetError(); }
@@ -529,7 +561,17 @@ class JapaneseModel final : public Engine {
     std::vector<int32_t> baseCosts;
     std::vector<bool> baseLearned;
     std::vector<bool> baseMyWord;
+    std::unordered_map<std::string, float> sessionWeights;
+    std::vector<std::pair<std::string, float>> sessionInject;
   };
+
+  std::string effectiveLmContext() const {
+    if (field_ != Field::Text || !recent_ || recentScope_.empty()) return lmContext_;
+    if (ja::utf8CharCount(lmContext_) >= kLmContextMaxChars) return lmContext_;
+    const std::string rec = recent_->recentText(recentScope_, kContextBytes);
+    if (rec.empty()) return lmContext_;
+    return tailUtf8Chars(RecentContext::composeContext(rec, lmContext_, kContextBytes), kLmContextMaxChars);
+  }
 
   struct ConversionOutcome {
     int winIndex = -1;  // >=0: use conversions[winIndex]; <0: use generatedSurface
@@ -823,11 +865,12 @@ class JapaneseModel final : public Engine {
 
     // 1. PC Conversion mode: prime KV cache on setContext(), and run full-sentence LM reranking on Space/Henkan.
     if (bridge_ && !isTouch) {
-      if (fromSetContext && !base_->composing() && !lmContext_.empty()) {
+      const std::string effCtx = effectiveLmContext();
+      if (fromSetContext && !base_->composing() && !effCtx.empty()) {
         Job job;
         job.kind = Job::Kind::Prime;
         job.rev = rev_;
-        job.context = lmContext_;
+        job.context = effCtx;
         want(std::move(job));
         return;
       }
@@ -867,25 +910,42 @@ class JapaneseModel final : public Engine {
         want(std::nullopt);
         return;
       }
+      std::unordered_map<std::string, float> sessionWeights;
+      std::vector<std::pair<std::string, float>> sessionInject;
+      if (learning_ && recent_ && !recentScope_.empty()) {
+        for (const auto &c : convs) {
+          const float w = recent_->recencyWeight(recentScope_, c.text, Lang::Japanese);
+          if (w > 0.0f) sessionWeights[c.text] = w;
+        }
+        for (const auto &m : recent_->matchingEntries(recentScope_, reading, 4, Lang::Japanese)) {
+          if (m.reading != reading || !allJapaneseText(m.text)) continue;
+          if (katakanaMode && m.text != exactKata && !ja::isKatakanaText(m.text)) continue;
+          sessionWeights[m.text] = std::max(sessionWeights[m.text], m.weight);
+          const bool inConvs = std::ranges::any_of(convs, [&](const ja::RankedConversion &c) { return c.text == m.text; });
+          const bool inInj = std::ranges::any_of(sessionInject, [&](const auto &p) { return p.first == m.text; });
+          if (!inConvs && !inInj && sessionInject.size() < 2) sessionInject.emplace_back(m.text, m.weight);
+        }
+      }
       // Prune non-competitive lattice rivals far behind rank 0 so ja_lm never wastes tokens on dead paths.
       const int32_t winMargin = paths_.confidenceMargin > 0 ? paths_.confidenceMargin : kDefaultScoreCostWindowPc;
       std::vector<ja::RankedConversion> competitive;
       competitive.reserve(convs.size());
       competitive.push_back(std::move(convs[0]));
       for (size_t i = 1; i < convs.size(); ++i) {
-        if (convs[i].totalCost - competitive[0].totalCost <= winMargin) {
+        if (convs[i].totalCost - competitive[0].totalCost <= winMargin ||
+            sessionWeights.find(convs[i].text) != sessionWeights.end()) {
           competitive.push_back(std::move(convs[i]));
         }
       }
-      // If no rival is competitive and beam generation is off, skip LM (0.1 ms — 1 candidate cannot reorder!).
-      if (beamWidth(/*touch=*/false) == 0 && competitive.size() < 2) {
+      // If no rival is competitive and beam generation/session injection is off, skip LM (0.1 ms).
+      if (beamWidth(/*touch=*/false) == 0 && competitive.size() < 2 && sessionInject.empty()) {
         want(std::nullopt);
         return;
       }
       Job job;
       job.kind = Job::Kind::Conversion;
       job.rev = rev_;
-      job.context = lmContext_;
+      job.context = effCtx;
       job.typed = reading;
       job.reading = reading;
       job.kanaLen = kLen;
@@ -893,6 +953,8 @@ class JapaneseModel final : public Engine {
       job.katakanaMode = katakanaMode;
       job.dump = wantDump;
       job.conversions = std::move(competitive);
+      job.sessionWeights = std::move(sessionWeights);
+      job.sessionInject = std::move(sessionInject);
       want(std::move(job));
       return;
     }
@@ -939,7 +1001,7 @@ class JapaneseModel final : public Engine {
       Job job;
       job.kind = Job::Kind::List;
       job.rev = rev_;
-      job.context = lmContext_;
+      job.context = effectiveLmContext();
       job.typed = typed;
       job.reading = reading;
       job.kanaLen = kLen;
@@ -976,6 +1038,19 @@ class JapaneseModel final : public Engine {
           }
         }
       }
+      if (learning_ && recent_ && !recentScope_.empty()) {
+        for (const auto &t : job.baseTexts) {
+          const float w = recent_->recencyWeight(recentScope_, t, Lang::Japanese);
+          if (w > 0.0f) job.sessionWeights[t] = w;
+        }
+        for (const auto &m : recent_->matchingEntries(recentScope_, reading, 4, Lang::Japanese)) {
+          if (!eligibleText(m.text)) continue;
+          job.sessionWeights[m.text] = std::max(job.sessionWeights[m.text], m.weight);
+          const bool inBase = std::ranges::find(job.baseTexts, m.text) != job.baseTexts.end();
+          const bool inInj = std::ranges::any_of(job.sessionInject, [&](const auto &p) { return p.first == m.text; });
+          if (!inBase && !inInj && job.sessionInject.size() < 3) job.sessionInject.emplace_back(m.text, m.weight);
+        }
+      }
       // Prune non-competitive rivals on Touch for long inputs (>=6 kana) so clean typing stays blazing fast!
       const int32_t touchWinMargin = paths_.confidenceMargin > 0 ? paths_.confidenceMargin : kDefaultScoreCostWindowTouch;
       if (bridge_ && kLen >= 6 && job.baseCosts.size() >= 2) {
@@ -989,7 +1064,8 @@ class JapaneseModel final : public Engine {
         cl.push_back(job.baseLearned[0]);
         cm.push_back(job.baseMyWord[0]);
         for (size_t i = 1; i < job.baseTexts.size(); ++i) {
-          if (job.baseCosts[i] - job.baseCosts[0] <= touchWinMargin) {
+          if (job.baseCosts[i] - job.baseCosts[0] <= touchWinMargin ||
+              job.sessionWeights.find(job.baseTexts[i]) != job.sessionWeights.end()) {
             ct.push_back(job.baseTexts[i]);
             ci.push_back(job.baseIndices[i]);
             cc.push_back(job.baseCosts[i]);
@@ -1002,12 +1078,12 @@ class JapaneseModel final : public Engine {
         job.baseCosts = std::move(cc);
         job.baseLearned = std::move(cl);
         job.baseMyWord = std::move(cm);
-        if (job.baseTexts.size() < 2) {
+        if (job.baseTexts.size() < 2 && job.sessionInject.empty()) {
           want(std::nullopt);
           return;
         }
         // Attach bunsetsu segmentations on long Touch sentences (>=10 kana) for fast localized diff-span scoring.
-        if (kLen >= 10 && !pendingNonN) {
+        if (kLen >= 10 && !pendingNonN && job.sessionInject.empty()) {
           job.conversions = bridge_->nBestConversions(static_cast<int>(job.baseTexts.size()));
         }
       }
@@ -1015,7 +1091,8 @@ class JapaneseModel final : public Engine {
       return;
     }
 
-    // 3. Empty composition: zero-query next-word prediction when enabled, or prime KV cache on setContext().
+    // 3. Empty composition: zero-query next-word prediction strictly on live on-screen lmContext_ (NEVER RecentContext!),
+    // or prime KV cache on setContext().
     if (paths_.nextWords && (!lmContext_.empty() && lmContext_.back() != '\n')) {
       Job job;
       job.kind = Job::Kind::NextWords;
@@ -1029,13 +1106,16 @@ class JapaneseModel final : public Engine {
       want(std::move(job));
       return;
     }
-    if (fromSetContext && !lmContext_.empty()) {
-      Job job;
-      job.kind = Job::Kind::Prime;
-      job.rev = rev_;
-      job.context = lmContext_;
-      want(std::move(job));
-      return;
+    if (fromSetContext) {
+      const std::string effCtx = effectiveLmContext();
+      if (!effCtx.empty()) {
+        Job job;
+        job.kind = Job::Kind::Prime;
+        job.rev = rev_;
+        job.context = effCtx;
+        want(std::move(job));
+        return;
+      }
     }
 
     want(std::nullopt);
@@ -1069,6 +1149,8 @@ class JapaneseModel final : public Engine {
         if (!paths_.model.empty()) {
           model = std::make_unique<ja_lm::Model>(paths_.model, paths_.threads, paths_.polling,
                                                  paths_.modelOffset, paths_.modelLength);
+          if (paths_.nextWords) model->setContextBudget(128, 256);
+          else model->setContextBudget(192, 320);
         }
       } catch (const std::exception &e) {
         std::fprintf(stderr, "sebtype: %s\n", e.what());
@@ -1234,14 +1316,8 @@ class JapaneseModel final : public Engine {
         }
         const size_t diffKana = kanaCount(diffRead);
         if (!diffRead.empty() && diffKana <= 9) {
-          // Keep primed context prefix when prefSurf is short for 100% KV-cache hit; on long sentences
-          // where prefSurf alone is > 6 chars, use immediate 6-char tail of prefSurf.
-          const size_t prefChars = ja::utf8CharCount(prefSurf);
-          if (prefChars <= 6) {
-            scoreCtx = job.context + prefSurf;
-          } else {
-            scoreCtx = tailUtf8Chars(prefSurf, 6);
-          }
+          // Preserve full preceding context + prefSurf; ja_lm's hysteresis window clamps safely (#815).
+          scoreCtx = job.context + prefSurf;
           scoreTyped = std::move(diffRead);
           const size_t maxCands = (diffKana > 6 && job.kanaLen >= 10) ? 2 : 3;
           for (size_t i = 0; i < job.conversions.size() && activeIdx.size() < maxCands; ++i) {
@@ -1295,8 +1371,7 @@ class JapaneseModel final : public Engine {
           }
           const size_t subKana = kanaCount(subRead);
           if (!subRead.empty() && sub0 != sub1 && subKana <= 8) {
-            const size_t prefChars = ja::utf8CharCount(prefSurf);
-            scoreCtx = (prefChars <= 6) ? (job.context + prefSurf) : tailUtf8Chars(prefSurf, 6);
+            scoreCtx = job.context + prefSurf;
             scoreTyped = std::move(subRead);
             activeIdx = {0, static_cast<int>(rivalIdx)};
             scoreCands = {std::move(sub0), std::move(sub1)};
@@ -1371,10 +1446,25 @@ class JapaneseModel final : public Engine {
         job.conversions[0].totalCost > static_cast<int32_t>(job.kanaLen) * 2450 + 2000;
     const bool needGen = !usedDiffSpan && useCond && beam > 0 && looksTypoOrOov && job.kanaLen <= 20;
 
+    std::vector<std::pair<size_t, std::pair<std::string, float>>> sessionConvScored;
+    if (!usedDiffSpan) {
+      for (const auto &[text, w] : job.sessionInject) {
+        if (std::ranges::find(scoreCands, text) != scoreCands.end()) continue;
+        const size_t sIdx = scoreCands.size();
+        scoreCands.push_back(text);
+        sessionConvScored.push_back({sIdx, {text, w}});
+      }
+    }
+
     std::vector<float> rawScores = useCond
                                        ? (needGen ? model.score(scoreCtx, scoreTyped, scoreCands)
                                                   : model.scoreFast(scoreCtx, scoreTyped, scoreCands))
                                        : model.plain(scoreCtx, scoreCands);
+
+    auto sessionWeightOf = [&](const std::string &text) -> float {
+      const auto it = job.sessionWeights.find(text);
+      return it == job.sessionWeights.end() ? 0.0f : it->second;
+    };
 
     struct Scored {
       int convIdx = -1;  // >=0: job.conversions[convIdx], -1: generated
@@ -1383,13 +1473,19 @@ class JapaneseModel final : public Engine {
       float score = -INFINITY;
     };
     std::vector<Scored> pool;
-    pool.reserve(activeIdx.size() + 4);
+    pool.reserve(activeIdx.size() + sessionConvScored.size() + 4);
     for (size_t k = 0; k < activeIdx.size(); ++k) {
       const int idx = activeIdx[k];
       const float lp = (k < rawScores.size() && std::isfinite(rawScores[k])) ? rawScores[k] : -1e6f;
       const float costDiff = static_cast<float>(std::max<int32_t>(0, job.conversions[static_cast<size_t>(idx)].totalCost - baseCost0));
       const float prior = effRW * std::log1p(static_cast<float>(idx)) + costDiff / effCostScale;
-      pool.push_back({idx, job.conversions[static_cast<size_t>(idx)].text, lp, lp - prior});
+      const std::string &cText = job.conversions[static_cast<size_t>(idx)].text;
+      const float boost = kSessionBoost * sessionWeightOf(cText);
+      pool.push_back({idx, cText, lp, lp - prior + boost});
+    }
+    for (const auto &[sIdx, sw] : sessionConvScored) {
+      const float lp = (sIdx < rawScores.size() && std::isfinite(rawScores[sIdx])) ? rawScores[sIdx] : -1e6f;
+      pool.push_back({-1, sw.first, lp, lp + kSessionBoost * sw.second});
     }
 
     std::vector<ja_lm::Text> generated;
@@ -1535,8 +1631,7 @@ class JapaneseModel final : public Engine {
         }
         const size_t diffKana = kanaCount(diffRead);
         if (!diffRead.empty() && diffKana <= kMaxScoreKana) {
-          const size_t prefChars = ja::utf8CharCount(prefSurf);
-          scoreCtx = (prefChars <= 8) ? (job.context + prefSurf) : tailUtf8Chars(prefSurf, 8);
+          scoreCtx = job.context + prefSurf;
           scoreTyped = std::move(diffRead);
           const size_t maxCands = diffKana > 6 ? 2 : 3;
           for (size_t i = 0; i < job.baseTexts.size() && activeBaseIdx.size() < maxCands; ++i) {
@@ -1589,6 +1684,16 @@ class JapaneseModel final : public Engine {
     const bool runGen = !usedDiffSpan && useCond && beam > 0 && (allowPrefix || job.baseCosts.empty()) &&
                         (!job.pendingNonN || job.kanaLen <= 5);
 
+    std::vector<std::pair<size_t, std::pair<std::string, float>>> sessionListScored;
+    if (!usedDiffSpan) {
+      for (const auto &[text, w] : job.sessionInject) {
+        if (std::ranges::find(scoreCands, text) != scoreCands.end()) continue;
+        const size_t sIdx = scoreCands.size();
+        scoreCands.push_back(text);
+        sessionListScored.push_back({sIdx, {text, w}});
+      }
+    }
+
     std::vector<float> rawScores;
     if (!scoreCands.empty()) {
       rawScores = useCond
@@ -1597,13 +1702,18 @@ class JapaneseModel final : public Engine {
                       : model.plain(scoreCtx, scoreCands);
     }
 
+    auto sessionWeightOf = [&](const std::string &text) -> float {
+      const auto it = job.sessionWeights.find(text);
+      return it == job.sessionWeights.end() ? 0.0f : it->second;
+    };
+
     struct Scored {
       Item item;
       float raw = -INFINITY;
       float score = -INFINITY;
     };
     std::vector<Scored> pool;
-    pool.reserve(activeBaseIdx.size() + 6);
+    pool.reserve(activeBaseIdx.size() + sessionListScored.size() + 6);
     const int32_t baseCost0 = !job.baseCosts.empty() ? job.baseCosts[0] : 0;
     for (size_t k = 0; k < activeBaseIdx.size(); ++k) {
       const size_t i = activeBaseIdx[k];
@@ -1618,7 +1728,17 @@ class JapaneseModel final : public Engine {
                                  ? static_cast<float>(job.baseCosts[i] - baseCost0)
                                  : 0.0f;
       const float prior = effRW * std::log1p(static_cast<float>(i)) + costDiff / effCostScale;
-      pool.push_back({std::move(it), lp, lp - prior});
+      const float boost = kSessionBoost * sessionWeightOf(it.candidate.text);
+      pool.push_back({std::move(it), lp, lp - prior + boost});
+    }
+    for (const auto &[sIdx, sw] : sessionListScored) {
+      const float lp = (sIdx < rawScores.size() && std::isfinite(rawScores[sIdx])) ? rawScores[sIdx] : -1e6f;
+      Item it;
+      it.candidate.text = sw.first;
+      it.baseIdx = -1;
+      it.reading = job.reading;
+      it.learnable = false;
+      pool.push_back({std::move(it), lp, lp + kSessionBoost * sw.second});
     }
 
     std::vector<ja_lm::Text> generated;
@@ -1719,6 +1839,8 @@ class JapaneseModel final : public Engine {
   Field field_ = Field::Text;
   Keys keys_ = Keys::Kana;
   bool learning_ = true;
+  const RecentContext *recent_ = nullptr;
+  std::string recentScope_;
   std::string context_;
   std::string lmContext_;
   std::string commit_;

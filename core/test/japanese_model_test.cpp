@@ -1,5 +1,6 @@
 // SebType core: unit tests for withJapaneseModel (core/src/japanese_model.cpp, #565). Apache-2.0, SebType.
 #include <sebtype/hosts.h>
+#include <sebtype/recent_context.h>
 
 #include "ja_dict.h"
 #include "ja_internal.h"
@@ -1019,3 +1020,135 @@ TEST(JapaneseModelTest, FullDictKatakanaModeItaRanksExactAheadOfSameReadingVaria
   }
 }
 #endif
+
+// 12. PR 2A: PC idle Backspace pops 1 UTF-8 char, >18-char context & >6/8-char prefSurf preserved,
+//     cross-Enter RecentContext never leaks into empty-field nextWords, forget() clears context, SessionCache boosts.
+TEST(JapaneseModelTest, DeepContextBackspaceRecentContextForgetAndSessionCache) {
+  TempDir td("pr2a-ja");
+  const std::string dictPath = writeFixtureDict(td.path);
+
+  // A. Deep context > 18 chars preserved in JapaneseRankDump::context AND prefSurf > 6 chars keeps job.context.
+  {
+    JapanesePaths jp{dictPath, 0, 0, (td.path / "u_deep").string(), "", /*touch=*/true};
+    JapaneseRankDump lastDump;
+    bool gotDump = false;
+    JapaneseModelPaths mp;
+    mp.model = JA_MODEL;
+    mp.threads = 2;
+    mp.synchronous = true;
+    mp.nextWords = true;
+    mp.fieldText = true;
+    mp.onDump = [&](const JapaneseRankDump &d) {
+      lastDump = d;
+      gotDump = true;
+    };
+    auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+    ASSERT_TRUE(eng->available());
+    eng->applySettings(Settings{}, /*learning=*/true);
+
+    // 41-char context (well past the old 18-char cap!)
+    const std::string ctx41 = "今日はとても良い天気なので友達と一緒に大きな公園へ散歩に行きました。病院でもらった薬が";
+    eng->setContext(ctx41, "", false);
+    typeAscii(*eng, "kiku");
+    ASSERT_TRUE(gotDump);
+    EXPECT_TRUE(lastDump.ranked);
+    EXPECT_GT(ja::utf8CharCount(lastDump.context), 18u) << "Context truncated at 18 chars: " << lastDump.context;
+    EXPECT_NE(lastDump.context.find("今日はとても良い天気"), std::string::npos);
+    EXPECT_EQ(eng->candidates(5).at(0).text, "効く");
+
+    // forget() immediately clears live context_ & lmContext_.
+    eng->clear();
+    eng->forget();
+    gotDump = false;
+    typeAscii(*eng, "kiku");
+    ASSERT_TRUE(gotDump);
+    EXPECT_TRUE(lastDump.context.empty()) << "Context survived forget(): " << lastDump.context;
+  }
+
+  // B. PC idle Backspace pops 1 UTF-8 char instead of wiping context; idle Return clears live line while
+  //    RecentContext preserves cross-turn context without leaking into empty-field nextWords.
+  {
+    JapanesePaths jp{dictPath, 0, 0, (td.path / "u_pc_bs").string(), "", /*touch=*/false};
+    JapaneseRankDump lastDump;
+    bool gotDump = false;
+    JapaneseModelPaths mp;
+    mp.model = JA_MODEL;
+    mp.threads = 2;
+    mp.synchronous = true;
+    mp.nextWords = false;
+    mp.fieldText = false;
+    mp.onDump = [&](const JapaneseRankDump &d) {
+      lastDump = d;
+      gotDump = true;
+    };
+    auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+    ASSERT_TRUE(eng->available());
+    eng->applySettings(Settings{}, /*learning=*/true);
+
+    // Simulate PC committed context "薬があ" then 1 idle Backspace -> pops only "あ", keeping "薬が"!
+    eng->setContext("薬があ", "", false);
+    EXPECT_FALSE(eng->key({kBackSpace, 0, false}));
+    typeAscii(*eng, "kiku");
+    eng->key({kSpace, 0, false});
+    ASSERT_TRUE(gotDump);
+    EXPECT_EQ(lastDump.context, "薬が");
+    EXPECT_EQ(eng->preedit().text(), "効く");
+
+    // Idle Return clears live line, while RecentContext keeps same-app turn context for active conversion.
+    eng->clear();
+    auto now = std::chrono::steady_clock::time_point{std::chrono::seconds(4000)};
+    RecentContext rc([&] { return now; });
+    rc.recordTurn("app.ja", "病院でもらった薬が");
+    eng->setRecentContext(&rc, "app.ja");
+    EXPECT_FALSE(eng->key({kReturn, 0, false}));
+    gotDump = false;
+    typeAscii(*eng, "kiku");
+    eng->key({kSpace, 0, false});
+    ASSERT_TRUE(gotDump);
+    EXPECT_NE(lastDump.context.find("病院でもらった薬が"), std::string::npos);
+    EXPECT_EQ(eng->preedit().text(), "効く");
+  }
+
+  // C. Touch mode: cross-Enter RecentContext boosts active typing & SessionCache injects/boosts recent surface,
+  //    while empty-field nextWords stays strictly suppressed when live context_ is empty.
+  {
+    JapanesePaths jp{dictPath, 0, 0, (td.path / "u_touch_rc").string(), "", /*touch=*/true};
+    JapaneseModelPaths mp;
+    mp.model = JA_MODEL;
+    mp.threads = 2;
+    mp.synchronous = true;
+    mp.nextWords = true;
+    mp.fieldText = true;
+    auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+    ASSERT_TRUE(eng->available());
+    eng->applySettings(Settings{}, /*learning=*/true);
+
+    auto now = std::chrono::steady_clock::time_point{std::chrono::seconds(4000)};
+    RecentContext rc([&] { return now; });
+    rc.recordTurn("app.ja", "病院でもらった薬が");
+    rc.recordCommit("app.ja", "稀玖", "きく", Lang::Japanese);
+    eng->setRecentContext(&rc, "app.ja");
+
+    // Empty live context: zero-query nextWords must NOT fire from RecentContext.
+    eng->setContext("", "", false);
+    EXPECT_TRUE(eng->candidates(5).empty());
+
+    // Active typing with SessionCache entry "稀玖" (not in mini.dict or LM beam) injects "稀玖" into Touch candidates!
+    typeAscii(*eng, "kiku");
+    const auto cands = eng->candidates(10);
+    bool foundKiku = false;
+    for (const auto &c : cands) {
+      if (c.text == "稀玖") foundKiku = true;
+    }
+    EXPECT_TRUE(foundKiku) << "Expected SessionCache-injected 稀玖 in candidates";
+
+    // Revoking scope immediately invalidates cached list so "稀玖" disappears.
+    eng->setRecentContext(&rc, "");
+    const auto afterRevoke = eng->candidates(10);
+    bool stillHasKiku = false;
+    for (const auto &c : afterRevoke) {
+      if (c.text == "稀玖") stillHasKiku = true;
+    }
+    EXPECT_FALSE(stillHasKiku) << "Stale SessionCache candidate survived scope revocation";
+  }
+}
