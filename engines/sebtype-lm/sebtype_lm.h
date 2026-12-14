@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -114,6 +115,11 @@ private:
 // The keyboard's strip and autocorrection from the decoder's candidates and the model's scores.
 constexpr size_t kScoredCandidates = 6;
 constexpr size_t kScoredCandidatesWithContext = 8;
+inline size_t scoredLimit(std::string_view context) {
+    return context.find_first_not_of(" \t\r\n") != std::string_view::npos
+               ? kScoredCandidatesWithContext
+               : kScoredCandidates;
+}
 struct Candidate {
     std::string word;
     float decoderScore;    // the decoder's normalised score for the typed letters
@@ -138,8 +144,7 @@ inline Ranked rank(Model &model, const std::string &context, const std::string &
                    const std::vector<Candidate> &candidates, bool typedIsWord, bool typedIsLearned = false) {
     std::vector<float> asTyped;
     float typedEnd = 0;
-    const bool hasContext = context.find_first_not_of(" \t\r\n") != std::string::npos;
-    const size_t limit = hasContext ? kScoredCandidatesWithContext : kScoredCandidates;
+    const size_t limit = scoredLimit(context);
     const auto logProbs = model.score(context, typed, rankedWords(typed, candidates, limit), typedIsWord, &asTyped,
                                       typedIsLearned, &typedEnd);
     return decide(typed, candidates, typedIsWord, logProbs, typedIsLearned, asTyped, typedEnd, limit);

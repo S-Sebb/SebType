@@ -72,7 +72,8 @@ public:
             typedIsWord |= (w.word == item.typed);
             candidates.push_back({w.word, sebtype::en::normalizedScore(typedView, w.word, w.score)});
         }
-        const auto words = sebtype_lm::rankedWords(item.typed, candidates);
+        const size_t limit = sebtype_lm::scoredLimit(item.context);
+        const auto words = sebtype_lm::rankedWords(item.typed, candidates, limit);
         std::vector<float> asTyped;
         sebtype_lm::PieceScores pieces;
         float typedEnd = 0;
@@ -95,7 +96,8 @@ public:
             }
             mDump << '\n';
         }
-        const auto ranked = sebtype_lm::decide(item.typed, candidates, typedIsWord, logProbs, false, asTyped, typedEnd);
+        const auto ranked =
+            sebtype_lm::decide(item.typed, candidates, typedIsWord, logProbs, false, asTyped, typedEnd, limit);
         return {ranked.strip, ranked.committed};
     }
 

@@ -4231,6 +4231,44 @@ TEST_F(ChineseTest, MixedListExtraTailPreservesPrefixOrderAndDeepReachability) {
   // B. Context strongly favoring 示例 (idx=9 past prefixes): wins top-3 and jumps ahead of prefixes!
   const auto strong = runMixed("写技术文档的时候最好附上几个可运行的");
   EXPECT_EQ(strong.at(0), "示例") << testing::PrintToString(strong);
+
+  // C. Two intervening emoji before prefixes (raw whole-word indices [0, 2, 3, 5, 10]): extra-tail at idx=10
+  //    receives a strictly monotonic effRank (> 5, <= 10) rather than undercutting idx=5.
+  {
+    auto fake = std::make_unique<MixedFakeRime>();
+    fake->spelled["shili"] = "shi li";
+    fake->mixed = {
+        {"实力", "", false, false, false},  // 0
+        {"💪", "", false, false, false},    // 1: emoji #1
+        {"势力", "", false, false, false},  // 2
+        {"失利", "", false, false, false},  // 3
+        {"🔥", "", false, false, false},    // 4: emoji #2
+        {"视力", "", false, false, false},  // 5: Tier-1 whole word after 2 emoji
+        {"是", "", false, false, true},     // 6: prefix
+        {"时", "", false, false, true},     // 7: prefix
+        {"使", "", false, false, true},     // 8: prefix
+        {"世", "", false, false, true},     // 9: prefix
+        {"石砾", "", false, false, false},  // 10: Tier-3 extra-tail
+    };
+    ChineseModelPaths p{ZH_MODEL, 2};
+    p.synchronous = true;
+    p.nextWords = true;
+    p.fieldText = true;
+    p.beam = -1;
+    auto eng = withChineseModel(std::move(fake), p, nullptr);
+    eng->setContext("我觉得这个", "", false);
+    for (char c : std::string("shili")) eng->key({static_cast<uint32_t>(c), 0, false});
+    std::vector<std::string> out;
+    for (const auto &c : eng->candidates(20)) out.push_back(c.text);
+    const int pShili5 = posOf(out, "视力");
+    const int pPrefix = posOf(out, "是");
+    const int pTail10 = posOf(out, "石砾");
+    ASSERT_GE(pShili5, 0);
+    ASSERT_GE(pPrefix, 0);
+    ASSERT_GE(pTail10, 0);
+    EXPECT_LT(pShili5, pPrefix) << testing::PrintToString(out);
+    EXPECT_LT(pPrefix, pTail10) << testing::PrintToString(out);
+  }
 }
 
 #ifdef SEBTYPE_PINYIN

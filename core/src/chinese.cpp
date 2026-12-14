@@ -1764,16 +1764,19 @@ class Chinese final : public Engine {
     std::vector<Readings::MatchResult> itemMatch;
 
     const int baseOffset = job.rimeIndex.empty() ? 0 : job.rimeIndex[0];
+    int prevEff = -1;
     for (size_t i = 0; i < rimeCount; i++) {
       const bool realWord = i < job.rimeSentence.size() && !job.rimeSentence[i];
       const bool extraTail = i < job.rimeExtra.size() && job.rimeExtra[i];
       // Tier-3 homophones pulled past Tier-2 prefixes have raw rimeIndex inflated by intervening prefixes;
-      // score them by their whole-span ordinal (preserving any leading prefix offset when rime[0] is partial)
-      // capped at job.rimeIndex[i] so extra-tail pulls never pay a prefix-inflated penalty nor outrank prior slots.
-      const int effRank = pureSynth
-                              ? static_cast<int>(i)
-                              : (extraTail ? std::min(job.rimeIndex[i], static_cast<int>(i) + baseOffset)
-                                           : job.rimeIndex[i]);
+      // keep effRank strictly monotonic across scored whole-span candidates and capped at job.rimeIndex[i]
+      // so extra-tail pulls neither pay a prefix-inflated penalty nor receive a lower penalty than prior slots.
+      const int effRank =
+          pureSynth
+              ? static_cast<int>(i)
+              : (extraTail ? std::min(job.rimeIndex[i], std::max(prevEff + 1, static_cast<int>(i) + baseOffset))
+                           : job.rimeIndex[i]);
+      prevEff = effRank;
       const Readings::MatchResult m = readings.match(texts[i], rawLetters, job.fuzzyMask, allFullSyls);
       const float c = rawScore[i];
       float sc = c - rankWeight * std::log1p(static_cast<float>(effRank)) - mismatchPenalty(m);
