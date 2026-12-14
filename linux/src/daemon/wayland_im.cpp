@@ -31,6 +31,11 @@ static_assert(kContentHintSensitiveData == ZWP_TEXT_INPUT_V1_CONTENT_HINT_SENSIT
 static_assert(kContentPurposePassword == ZWP_TEXT_INPUT_V1_CONTENT_PURPOSE_PASSWORD);
 static_assert(kPreeditStyleHighlight == ZWP_TEXT_INPUT_V1_PREEDIT_STYLE_HIGHLIGHT);
 static_assert(kPreeditStyleUnderline == ZWP_TEXT_INPUT_V1_PREEDIT_STYLE_UNDERLINE);
+static_assert(kKeyStateReleased == WL_KEYBOARD_KEY_STATE_RELEASED);
+static_assert(kKeyStatePressed == WL_KEYBOARD_KEY_STATE_PRESSED);
+#ifdef WL_KEYBOARD_KEY_STATE_REPEATED_SINCE_VERSION
+static_assert(kKeyStateRepeated == WL_KEYBOARD_KEY_STATE_REPEATED);
+#endif
 
 ContentPolicy contentPolicyFromTextInput(uint32_t hint, uint32_t purpose) {
   if (purpose == kContentPurposePassword || purpose == kContentPurposePin || (hint & kContentHintHiddenText)) {
@@ -340,6 +345,9 @@ void WaylandImSession::setActiveAppId(const std::string &appId) {
 void WaylandImSession::setRepeatInfo(int32_t rate, int32_t delay) {
   repeatRate_ = std::max<int32_t>(0, rate);
   repeatDelay_ = std::max<int32_t>(0, delay);
+  if (repeatRate_ == 0) {
+    cancelRepeat();
+  }
 }
 
 void WaylandImSession::onActivate() {
@@ -354,6 +362,7 @@ void WaylandImSession::onActivate() {
   surroundingAnchor_ = 0;
   forwardedKeys_.clear();
   swallowedKeys_.clear();
+  compositorRepeat_ = false;
   clientPreeditVisible_ = false;
   lastClientPreedit_ = {};
   cancelRepeat();
@@ -387,6 +396,7 @@ void WaylandImSession::onDeactivate() {
   }
 
   active_ = false;
+  compositorRepeat_ = false;
   forwardedKeys_.clear();
   swallowedKeys_.clear();
   surroundingText_.clear();
@@ -463,12 +473,20 @@ void WaylandImSession::onKey(uint32_t time, uint32_t keycode, uint32_t sym, uint
   if (!active_ || !app_ || !sink_) return;
 
   const bool pressed = (state == wayland::kKeyStatePressed);
+  const bool repeated = (state == wayland::kKeyStateRepeated);
   const bool released = (state == wayland::kKeyStateReleased);
-  if (!pressed && !released) return;
+  if (!pressed && !repeated && !released) return;
+
+  if (repeated) {
+    // Compositor-driven key repeat (wl_keyboard v10+): disable local timer repeat for this session.
+    compositorRepeat_ = true;
+    cancelRepeat();
+  }
 
   if (policy_.bypassIme) {
     cancelRepeat();
-    if (pressed) {
+    if (pressed || repeated) {
+      swallowedKeys_.erase(keycode);
       forwardedKeys_.insert(keycode);
     } else {
       forwardedKeys_.erase(keycode);
@@ -478,8 +496,10 @@ void WaylandImSession::onKey(uint32_t time, uint32_t keycode, uint32_t sym, uint
     return;
   }
 
-  if (pressed) {
-    cancelRepeat();
+  if (pressed || repeated) {
+    if (pressed) {
+      cancelRepeat();
+    }
     if (sym == XKB_KEY_BackSpace && (mods & mod::Ctrl) && !surroundingText_.empty()) {
       const size_t clamped = std::min<size_t>(surroundingCursor_, surroundingText_.size());
       app_->core().setContext(surroundingText_.substr(0, clamped), {}, surroundingAnchor_ != surroundingCursor_);
@@ -488,16 +508,26 @@ void WaylandImSession::onKey(uint32_t time, uint32_t keycode, uint32_t sym, uint
     const Key k{sym, mods, /*release=*/false};
     const bool taken = app_->processKey(k, this);
     if (taken) {
-      swallowedKeys_.insert(keycode);
-      if (repeatRate_ > 0 && keyRepeats) {
-        repeatingKey_ = keycode;
-        repeatSym_ = sym;
-        repeatMods_ = mods;
-        sink_->armRepeatTimer(static_cast<uint32_t>(std::max<int32_t>(1, repeatDelay_)));
+      if (pressed) {
+        forwardedKeys_.erase(keycode);
+        swallowedKeys_.insert(keycode);
+        if (repeatRate_ > 0 && !compositorRepeat_ && keyRepeats) {
+          repeatingKey_ = keycode;
+          repeatSym_ = sym;
+          repeatMods_ = mods;
+          repeatTime_ = time;
+          repeatPendingDelayMs_ = static_cast<uint32_t>(std::max<int32_t>(1, repeatDelay_));
+          sink_->armRepeatTimer(repeatPendingDelayMs_);
+        }
       }
+      // On REPEATED when taken, preserve existing forwardedKeys_/swallowedKeys_ membership so:
+      // - a key swallowed on press stays in swallowedKeys_ (release swallowed),
+      // - a key previously forwarded stays in forwardedKeys_ (release still forwarded),
+      // - a key pressed before focus entered stays in neither (release still forwarded).
     } else {
+      swallowedKeys_.erase(keycode);
       forwardedKeys_.insert(keycode);
-      sink_->sendForwardKey(serial_, time, keycode, wayland::kKeyStatePressed);
+      sink_->sendForwardKey(serial_, time, keycode, state);
     }
     return;
   }
@@ -510,12 +540,12 @@ void WaylandImSession::onKey(uint32_t time, uint32_t keycode, uint32_t sym, uint
   const Key k{sym, mods, /*release=*/true};
   (void)app_->processKey(k, this);
 
-  // Critical invariant: if press was forwarded to the client, ALWAYS forward the matching release
-  // even when Core::key(release) returned true (e.g. bare Shift tap!), so Shift never gets stuck.
+  // Critical invariant: if press (or any repeat) was forwarded to the client, ALWAYS forward the matching
+  // release even when Core::key(release) returned true (e.g. bare Shift tap!), so keys never get stuck.
   if (forwardedKeys_.erase(keycode) > 0) {
     sink_->sendForwardKey(serial_, time, keycode, wayland::kKeyStateReleased);
   } else if (swallowedKeys_.erase(keycode) > 0) {
-    // Swallowed on press -> swallow matching release.
+    // Swallowed on press (and never forwarded on repeat) -> swallow matching release.
   } else {
     // Key pressed before focus entered this context -> forward release to avoid stuck keys.
     sink_->sendForwardKey(serial_, time, keycode, wayland::kKeyStateReleased);
@@ -523,23 +553,47 @@ void WaylandImSession::onKey(uint32_t time, uint32_t keycode, uint32_t sym, uint
 }
 
 void WaylandImSession::onRepeatTimerTick() {
-  if (!active_ || policy_.bypassIme || !repeatingKey_.has_value() || !app_ || !sink_) {
+  if (!active_ || policy_.bypassIme || !repeatingKey_.has_value() || !app_ || !sink_ || repeatRate_ <= 0) {
     cancelRepeat();
     return;
   }
-  const Key k{repeatSym_, repeatMods_, /*release=*/false};
+
+  const uint32_t keycode = *repeatingKey_;
+  const uint32_t sym = repeatSym_;
+  const uint32_t mods = repeatMods_;
+
+  if (sym == XKB_KEY_BackSpace && (mods & mod::Ctrl) && !surroundingText_.empty()) {
+    const size_t clamped = std::min<size_t>(surroundingCursor_, surroundingText_.size());
+    app_->core().setContext(surroundingText_.substr(0, clamped), {}, surroundingAnchor_ != surroundingCursor_);
+  }
+
+  const Key k{sym, mods, /*release=*/false};
   const bool taken = app_->processKey(k, this);
-  if (!taken || !active_ || policy_.bypassIme || !repeatingKey_.has_value() || repeatRate_ <= 0) {
+  if (!active_ || policy_.bypassIme || !repeatingKey_.has_value() || *repeatingKey_ != keycode || repeatRate_ <= 0) {
     cancelRepeat();
     return;
   }
+
+  repeatTime_ += repeatPendingDelayMs_;
+  if (!taken) {
+    // On < v10 clients where sebtype-im drives key repeat for initially swallowed keys,
+    // preedit may empty while the key is still held (e.g. holding BackSpace). Emit a
+    // balanced press+release pulse on each tick so the client repeats seamlessly without
+    // starting a rival client-side repeat timer or leaving the key stuck on focus loss.
+    sink_->sendForwardKey(serial_, repeatTime_, keycode, wayland::kKeyStatePressed);
+    sink_->sendForwardKey(serial_, repeatTime_, keycode, wayland::kKeyStateReleased);
+  }
+
   const uint32_t intervalMs = static_cast<uint32_t>(std::max<int32_t>(1, 1000 / repeatRate_));
+  repeatPendingDelayMs_ = intervalMs;
   sink_->armRepeatTimer(intervalMs);
 }
 
 void WaylandImSession::cancelRepeat() {
   if (repeatingKey_.has_value()) {
     repeatingKey_.reset();
+    repeatTime_ = 0;
+    repeatPendingDelayMs_ = 0;
     if (sink_) sink_->disarmRepeatTimer();
   }
 }

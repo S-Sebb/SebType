@@ -49,6 +49,7 @@ inline constexpr uint32_t kPreeditStyleUnderline = 5u;
 // wl_keyboard key state values.
 inline constexpr uint32_t kKeyStateReleased = 0u;
 inline constexpr uint32_t kKeyStatePressed = 1u;
+inline constexpr uint32_t kKeyStateRepeated = 2u;  // wl_keyboard v10+ compositor-driven repeat
 
 struct ContentPolicy {
   bool bypassIme = false;
@@ -229,9 +230,12 @@ class WaylandImSession final : public FrontendSink {
 
   int32_t repeatRate_ = 25;
   int32_t repeatDelay_ = 600;
+  bool compositorRepeat_ = false;
   std::optional<uint32_t> repeatingKey_;
   uint32_t repeatSym_ = 0;
   uint32_t repeatMods_ = 0;
+  uint32_t repeatTime_ = 0;
+  uint32_t repeatPendingDelayMs_ = 0;
 
   bool clientPreeditVisible_ = false;
   wayland::PreeditPayload lastClientPreedit_{};
