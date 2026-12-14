@@ -41,7 +41,7 @@ class MiniDictBuilder {
         "duo",  "e",     "en",    "eng",  "er",   "fa",   "fan",  "fang", "fei",  "fen",  "feng", "fu",   "ga",
         "gan",  "gang",  "gao",   "ge",   "gei",  "gen",  "geng", "gong", "gou",  "gu",   "gua",  "guan", "guang","guo",  "ha",
         "hai",  "han",   "hang",  "hao",  "he",   "hen",  "heng", "hong", "hou",  "hu",   "hua",  "huan", "huang","hui",
-        "ji",   "jia",   "jian",  "jiang","jiao", "jie",  "jin",  "jing", "jiu",  "ju",   "jue",  "ka",   "kan",
+        "ji",   "jia",   "jian",  "jiang","jiao", "jie",  "jin",  "jing", "jiu",  "ju",   "jue",  "ka",   "kai",  "kan",
         "kang", "ke",    "ken",   "keng", "kong", "ku",   "kuai", "kuan", "kuang","la",   "lai",  "lan",  "lang",
         "lao",  "le",    "lei",   "li",   "lian", "liang","lin",  "ling", "liu",  "long", "lu",   "luan", "lv",
         "lve",  "m",     "ma",    "mai",  "man",  "mang", "mao",  "me",   "mei",  "men",  "meng", "mi",   "mian", "min",
@@ -2275,13 +2275,14 @@ TEST(PinyinLatticeTest, RealDictLearnedPrefixAndSingleCharSurfacing) {
   ASSERT_EQ(sd.size(), sd2.size());
   for (size_t i = 0; i < sd.size(); ++i) EXPECT_EQ(sd[i].text, sd2[i].text);
 
-  // #804: CN-EN hybrids (txu -> T恤, agu -> A股, ...) rank #1 with no raw ASCII passthrough mashups,
-  // while common pure-Han words/abbrs/partials stay #1.
+  // #804: Curated CN-EN hybrids (txu -> T恤, agu -> A股, ...) rank #1 with no raw ASCII passthrough mashups,
+  // while auto-imported CC-CEDICT entries (-4.0), common pure-Han collisions, and partial-pinyin sentences
+  // (nia -> 你啊, hai'a -> 还啊) stay intact.
   {
     auto txu = lattice.decode("txu", nullptr, 15, false);
     ASSERT_GE(txu.size(), 3u);
     EXPECT_EQ(txu[0].text, "T恤");
-    EXPECT_EQ(txu[1].text, "T裇");
+    EXPECT_TRUE(std::ranges::any_of(txu, [](const DecodedCandidate &c) { return c.text == "T裇"; }));
     for (const auto &c : txu) {
       EXPECT_FALSE(c.hasPassthrough) << "unexpected passthrough on txu: " << c.text;
       EXPECT_FALSE(c.text.ends_with('u')) << "unexpected ASCII mashup on txu: " << c.text;
@@ -2291,6 +2292,7 @@ TEST(PinyinLatticeTest, RealDictLearnedPrefixAndSingleCharSurfacing) {
              {"bchao", "B超"},
              {"kge", "K歌"},
              {"ptu", "P图"},
+             {"cpan", "C盘"},
              {"upan", "U盘"},
              {"vxin", "V信"},
              {"xguang", "X光"},
@@ -2307,12 +2309,30 @@ TEST(PinyinLatticeTest, RealDictLearnedPrefixAndSingleCharSurfacing) {
         EXPECT_FALSE(c.hasPassthrough) << "unexpected passthrough on " << in << ": " << c.text;
       }
     }
+    // Auto-imported CC-CEDICT entries (-4.0) must not hijack pure-Han inputs.
+    for (const auto &[in, bad] : std::vector<std::pair<std::string_view, std::string_view>>{
+             {"kren", "K人"},
+             {"pmin", "P民"},
+             {"gdian", "G点"},
+             {"kfen", "K粉"},
+             {"kshu", "K书"},
+             {"ndang", "N挡"},
+             {"mjin", "M巾"},
+             {"kzai", "K仔"},
+         }) {
+      auto list = lattice.decode(in, nullptr, 10, false);
+      ASSERT_FALSE(list.empty()) << in;
+      EXPECT_NE(list[0].text, bad) << "CC-CEDICT entry hijacked #1 on " << in;
+    }
+    // Ordinary pure-Han partial-pinyin inputs keep competitive 2-arc sentences in the top 4.
+    EXPECT_GE(rankOf("nia", "你啊", 4), 0);
+    EXPECT_GE(rankOf("hai'a", "还啊", 4), 0);
   }
 }
 
 TEST(PinyinLatticeTest, CnEnHybridPromotionAndNoPassthroughMashups) {
   MiniDictBuilder b;
-  // Single characters & words for txu, agu, bchao, kge, ptu, upan, vxin, xguang, and collisions
+  // Single characters & words for txu, agu, bchao, kge, ptu, cpan, upan, vxin, xguang, CC-CEDICT guards, and partials
   b.addChar("同", {"tong"}, -5.0f);
   b.addChar("学", {"xue"}, -5.0f);
   b.addChar("体", {"ti"}, -5.5f);
@@ -2325,6 +2345,7 @@ TEST(PinyinLatticeTest, CnEnHybridPromotionAndNoPassthroughMashups) {
   b.addChar("天", {"tian"}, -5.0f);
   b.addChar("下", {"xia"}, -5.0f);
   b.addChar("阿", {"a"}, -8.0f);
+  b.addChar("啊", {"a"}, -5.5f);
   b.addChar("古", {"gu"}, -8.5f);
   b.addChar("保", {"bao"}, -6.0f);
   b.addChar("持", {"chi"}, -6.5f);
@@ -2334,6 +2355,7 @@ TEST(PinyinLatticeTest, CnEnHybridPromotionAndNoPassthroughMashups) {
   b.addChar("尔", {"er"}, -8.0f);
   b.addChar("平", {"ping"}, -6.0f);
   b.addChar("台", {"tai"}, -6.5f);
+  b.addChar("民", {"min"}, -6.5f);
   b.addChar("普", {"pu"}, -7.0f);
   b.addChar("安", {"an"}, -6.0f);
   b.addChar("全", {"quan"}, -6.0f);
@@ -2354,6 +2376,18 @@ TEST(PinyinLatticeTest, CnEnHybridPromotionAndNoPassthroughMashups) {
   b.addChar("度", {"du"}, -6.5f);
   b.addChar("知", {"zhi"}, -6.0f);
   b.addChar("道", {"dao"}, -6.0f);
+  b.addChar("科", {"ke"}, -6.5f);
+  b.addChar("恩", {"en"}, -7.5f);
+  b.addChar("给", {"gei"}, -6.0f);
+  b.addChar("开", {"kai"}, -6.0f);
+  b.addChar("发", {"fa"}, -6.2f);
+  b.addChar("嗯", {"en"}, -9.0f);
+  b.addChar("你", {"ni"}, -4.5f);
+  b.addChar("年", {"nian"}, -5.0f);
+  b.addChar("念", {"nian"}, -7.5f);
+  b.addChar("还", {"hai"}, -5.0f);
+  b.addChar("海", {"hai"}, -6.0f);
+  b.addChar("岸", {"an"}, -7.5f);
 
   // Words (also populate ABBR index automatically)
   b.addWord("同学", {"tong", "xue"}, -9.3f);
@@ -2375,6 +2409,11 @@ TEST(PinyinLatticeTest, CnEnHybridPromotionAndNoPassthroughMashups) {
   b.addWord("安全", {"an", "quan"}, -9.6f);
   b.addWord("制度", {"zhi", "du"}, -6.7f);
   b.addWord("知道", {"zhi", "dao"}, -6.8f);
+  b.addWord("科恩", {"ke", "en"}, -13.0f);
+  b.addWord("平民", {"ping", "min"}, -10.5f);
+  b.addWord("开发", {"kai", "fa"}, -8.5f);
+  b.addWord("海岸", {"hai", "an"}, -9.0f);
+  b.addWord("海安", {"hai", "an"}, -11.0f);
 
   // LATN kind=1 entries matching data/chinese/build.py scores (-2.0 curated, -4.0 CC-CEDICT)
   b.addLatin("txu", "T恤", -2.0f, 1);
@@ -2383,6 +2422,7 @@ TEST(PinyinLatticeTest, CnEnHybridPromotionAndNoPassthroughMashups) {
   b.addLatin("bchao", "B超", -2.0f, 1);
   b.addLatin("kge", "K歌", -2.0f, 1);
   b.addLatin("ptu", "P图", -2.0f, 1);
+  b.addLatin("cpan", "C盘", -2.0f, 1);
   b.addLatin("upan", "U盘", -2.0f, 1);
   b.addLatin("vxin", "V信", -2.0f, 1);
   b.addLatin("xguang", "X光", -2.0f, 1);
@@ -2391,20 +2431,23 @@ TEST(PinyinLatticeTest, CnEnHybridPromotionAndNoPassthroughMashups) {
   b.addLatin("bug", "bug", -2.0f, 1);
   b.addLatin("cp", "CP", -2.0f, 1);
   b.addLatin("aq", "阿Q", -4.0f, 1);
+  b.addLatin("kren", "K人", -4.0f, 1);
+  b.addLatin("pmin", "P民", -4.0f, 1);
+  b.addLatin("gdian", "G点", -4.0f, 1);
+  b.addLatin("kfen", "K粉", -4.0f, 1);
 
   PinyinDict dict;
   ASSERT_TRUE(dict.openBuffer(b.build()));
   PinyinLattice lattice;
   lattice.init(&dict, true);
 
-  // 1. txu: T恤 at #1, T裇 at #2, zero passthrough mashups (同学u, 体系u, ...), prefixes intact.
+  // 1. txu: T恤 at #1, zero passthrough mashups (同学u, 体系u, ...), prefixes intact, CC-CEDICT T裇 still reachable.
   {
     const auto txu = lattice.decode("txu", nullptr, 15, false);
     ASSERT_GE(txu.size(), 4u);
     EXPECT_EQ(txu[0].text, "T恤");
     EXPECT_EQ(txu[0].rawEnd, 3u);
-    EXPECT_EQ(txu[1].text, "T裇");
-    EXPECT_EQ(txu[1].rawEnd, 3u);
+    EXPECT_TRUE(std::ranges::any_of(txu, [](const DecodedCandidate &c) { return c.text == "T裇" && c.rawEnd == 3u; }));
     for (const auto &c : txu) {
       EXPECT_FALSE(c.hasPassthrough) << "unexpected passthrough candidate: " << c.text;
       EXPECT_FALSE(c.text.ends_with('u')) << "unexpected ASCII mashup: " << c.text;
@@ -2413,12 +2456,13 @@ TEST(PinyinLatticeTest, CnEnHybridPromotionAndNoPassthroughMashups) {
     EXPECT_TRUE(std::ranges::any_of(txu, [](const DecodedCandidate &c) { return c.text == "体系" && c.rawEnd == 2u; }));
   }
 
-  // 2. Other curated CN-EN hybrids rank #1 with no passthrough mashups.
+  // 2. Other curated CN-EN hybrids rank #1 with no passthrough mashups (and bchao suppresses fragmented 保持奥).
   for (const auto &[in, want] : std::vector<std::pair<std::string_view, std::string_view>>{
            {"agu", "A股"},
            {"bchao", "B超"},
            {"kge", "K歌"},
            {"ptu", "P图"},
+           {"cpan", "C盘"},
            {"upan", "U盘"},
            {"vxin", "V信"},
            {"xguang", "X光"},
@@ -2431,8 +2475,14 @@ TEST(PinyinLatticeTest, CnEnHybridPromotionAndNoPassthroughMashups) {
       EXPECT_FALSE(c.hasPassthrough) << "unexpected passthrough on " << in << ": " << c.text;
     }
   }
+  {
+    const auto bchao = lattice.decode("bchao", nullptr, 6, false);
+    ASSERT_GE(bchao.size(), 2u);
+    EXPECT_EQ(bchao[0].text, "B超");
+    EXPECT_EQ(bchao[1].text, "保持");
+  }
 
-  // 3. Common pure-Han collisions stay #1 ahead of LATN kind=1 entries.
+  // 3. Common pure-Han collisions & auto-imported CC-CEDICT (-4.0) entries must not hijack pure-Han #1.
   {
     const auto bili = lattice.decode("bilibili", nullptr, 10, false);
     ASSERT_GE(bili.size(), 2u);
@@ -2443,9 +2493,26 @@ TEST(PinyinLatticeTest, CnEnHybridPromotionAndNoPassthroughMashups) {
     EXPECT_EQ(lattice.decode("bug", nullptr, 10, false).at(0).text, "不过");
     EXPECT_EQ(lattice.decode("cp", nullptr, 10, false).at(0).text, "产品");
     EXPECT_EQ(lattice.decode("aq", nullptr, 10, false).at(0).text, "安全");
+    EXPECT_NE(lattice.decode("kren", nullptr, 10, false).at(0).text, "K人");
+    EXPECT_NE(lattice.decode("pmin", nullptr, 10, false).at(0).text, "P民");
+    EXPECT_NE(lattice.decode("gdian", nullptr, 10, false).at(0).text, "G点");
+    EXPECT_NE(lattice.decode("kfen", nullptr, 10, false).at(0).text, "K粉");
   }
 
-  // 4. Trailing unparseable ASCII with no CN-EN match (zdu): no 制度u/知道u mashups; clean prefixes surface instead.
+  // 4. Ordinary pure-Han partial-pinyin inputs (no LATN match) keep competitive 2-arc sentences in the top 4.
+  {
+    const auto nia = lattice.decode("nia", nullptr, 6, false);
+    const auto niAIt = std::ranges::find_if(nia, [](const DecodedCandidate &c) { return c.text == "你啊"; });
+    ASSERT_NE(niAIt, nia.end());
+    EXPECT_LT(niAIt - nia.begin(), 4);
+
+    const auto haia = lattice.decode("hai'a", nullptr, 6, false);
+    const auto haiAIt = std::ranges::find_if(haia, [](const DecodedCandidate &c) { return c.text == "还啊"; });
+    ASSERT_NE(haiAIt, haia.end());
+    EXPECT_LT(haiAIt - haia.begin(), 4);
+  }
+
+  // 5. Trailing unparseable ASCII with no CN-EN match (zdu): no 制度u/知道u mashups; clean prefixes surface instead.
   {
     const auto zdu = lattice.decode("zdu", nullptr, 10, false);
     ASSERT_FALSE(zdu.empty());
@@ -2458,7 +2525,7 @@ TEST(PinyinLatticeTest, CnEnHybridPromotionAndNoPassthroughMashups) {
     EXPECT_TRUE(std::ranges::any_of(zdu, [](const DecodedCandidate &c) { return c.text == "知道" && c.rawEnd == 2u; }));
   }
 
-  // 5. Purely unparseable input (vvv) still falls back to raw ASCII (#563) without crashing or returning empty.
+  // 6. Purely unparseable input (vvv) still falls back to raw ASCII (#563) without crashing or returning empty.
   {
     const auto vvv = lattice.decode("vvv", nullptr, 5, false);
     ASSERT_EQ(vvv.size(), 1u);

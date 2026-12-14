@@ -26,6 +26,7 @@ constexpr float kSingleCharBackoffPenalty = 2.0f;
 constexpr float kPassthroughPenalty = 25.0f;
 constexpr float kCnEnHybridCost = 13.0f;
 constexpr float kCnEnAsciiCost = 18.0f;
+constexpr float kCuratedLatnMinScore = -2.5f;  // CURATED_CN_EN (-2.0) vs auto-imported CC-CEDICT (-4.0)
 constexpr float kLearnedBonus = 9.0f;
 constexpr float kMyWordBonus = 11.0f;
 constexpr float kUserWordBonus = 2.5f;
@@ -978,11 +979,15 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
       if (lm.kind == 2) {  // Pinned Han shortcut
         addArc(start0, {static_cast<uint16_t>(start0), static_cast<uint16_t>(n), static_cast<uint16_t>(n), UINT32_MAX,
                         std::string(lm.text), compact, compact, lm.score, 0.0f, 6.0f, 1, 0, true, false, true, false});
-      } else if (lm.kind == 1) {  // CN-EN hybrid (T恤, A股, B超, U盘) & curated ASCII (WiFi, KTV) (#804)
+      } else if (lm.kind == 1 && lm.score >= kCuratedLatnMinScore) {
+        // Curated CN-EN hybrid (T恤, A股, B超, U盘) & curated ASCII (WiFi, KTV) (#804); leave lower-scored
+        // auto-imported CC-CEDICT entries (-4.0) on the trailing auxiliary path so they never hijack Han words.
         const bool hasHan = std::ranges::any_of(utf8Codepoints(lm.text), isHan);
         const float latnCost = hasHan ? kCnEnHybridCost : kCnEnAsciiCost;
-        addArc(start0, {static_cast<uint16_t>(start0), static_cast<uint16_t>(n), static_cast<uint16_t>(n), UINT32_MAX,
-                        std::string(lm.text), compact, {}, lm.score, latnCost, 0.0f, 1, 0, true, false, false, false});
+        WordArc arc{static_cast<uint16_t>(start0), static_cast<uint16_t>(n), static_cast<uint16_t>(n), UINT32_MAX,
+                    std::string(lm.text), compact, {}, lm.score, latnCost, 0.0f, 1, 0, true, false, false, false};
+        arc.isLatin = true;
+        addArc(start0, std::move(arc));
       }
     }
   }
@@ -1400,14 +1405,20 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
   std::vector<const WordArc *> fullArcs;
   bool hasExactSingleWord = false;
   bool hasSlipSingleWord = false;
+  bool hasLatinSingleWord = false;
   float bestSingleWordScore = -std::numeric_limits<float>::infinity();
   float bestExactSingleWordScore = -std::numeric_limits<float>::infinity();
+  float bestLatinSingleWordScore = -std::numeric_limits<float>::infinity();
   const WordArc *bestExactSingleWordArc = nullptr;
   for (const auto &a : lattice1[start0]) {
     if (a.nextPos == n && !a.hasPassthrough) {
       fullArcs.push_back(&a);
       const float arcScore = a.unigram - kWordPenalty - a.extraCost + a.userBonus;
       bestSingleWordScore = std::max(bestSingleWordScore, arcScore);
+      if (a.isLatin) {
+        hasLatinSingleWord = true;
+        bestLatinSingleWordScore = std::max(bestLatinSingleWordScore, arcScore);
+      }
       if (a.exactFull) {
         hasExactSingleWord = true;
         if (!bestExactSingleWordArc || arcScore > bestExactSingleWordScore) {
@@ -1866,8 +1877,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
           if (hasFullSingleWord) {
             const bool matchesMode = hasExactSingleWord ? c.exactFull : c.hasSlip;
             if (!matchesMode || c.score < bestSingleWordScore - kSyntheticVsWordMargin) continue;
-          } else if (!fullArcs.empty() && (fuzzyMask_ == 0 || !c.exactFull) &&
-                     c.score < bestSingleWordScore - kSyntheticVsWordMargin) {
+          } else if (hasLatinSingleWord && c.score < bestLatinSingleWordScore - kSyntheticVsWordMargin) {
             continue;
           }
           emittedSynthetic = true;
