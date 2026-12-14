@@ -612,9 +612,40 @@ class ScoreTests(unittest.TestCase):
             self.assertEqual(d1["by_tag"]["homophone"]["top1"], 50.0)
             self.assertEqual(d1["by_tag"]["prefix"]["n"], 1)
             self.assertEqual(d1["by_tag"]["prefix"]["top1"], 100.0)
+            self.assertEqual(d1["key_ms"], [0.1, 0.1])
             md = score.table(s1, s1)
             self.assertIn("Context disambiguation", md)
             self.assertIn("`ctx-disambig` [homophone]", md)
+
+            # New ctx-disambig / next-ctx-multiturn latencies stay per-set and do not
+            # perturb archived top-level key_ms / next_ms populations.
+            set_rows_mix = {
+                "sent-chat": [("昨日", "hashi", "橋", "")],
+                "ctx-disambig": set_rows["ctx-disambig"],
+                "next-ctx-multiturn": [("昨日\\n駅", "", "出発", "ni|に")],
+            }
+            out_rows_mix = {
+                "sent-chat": [(0, "hashi", "橋", "橋")],
+                "ctx-disambig": out_rows["ctx-disambig"],
+                "next-ctx-multiturn": [(0, "", "出発", "出発")],
+            }
+            s2 = _write_run(
+                root / "r2",
+                sets_dir,
+                "ja-touch",
+                set_rows_mix,
+                out_rows_mix,
+                {
+                    "sent-chat": ["key 100", "rss_kb 1024"],
+                    "ctx-disambig": ["key 9000", "rss_kb 1024"],
+                    "next-ctx-multiturn": ["next 8000", "rss_kb 1024"],
+                },
+            )
+            st2 = json.loads(s2.read_text(encoding="utf-8"))["ja-touch"]
+            self.assertEqual(st2["key_ms"], [0.1, 0.1])
+            self.assertIsNone(st2["next_ms"])
+            self.assertEqual(st2["ctx-disambig"]["key_ms"], [9.0, 9.0])
+            self.assertEqual(st2["next-ctx-multiturn"]["next_ms"], [8.0, 8.0])
 
 
 if __name__ == "__main__":

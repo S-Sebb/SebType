@@ -576,6 +576,40 @@ def _stream_prose_long_chunks(
     return chunks
 
 
+def _stream_standalone_lines(
+    path,
+    *,
+    is_train,
+    dev_hashes,
+    leaks_eval,
+    keep_prob=1.0,
+    rng=None,
+    chunk_size=10000,
+):
+    """Stream standalone lines (e.g. nus-sms, tatoeba) with dev/eval scrubbing and bounded-memory batching."""
+    kept = []
+    with open(path, encoding="utf-8") as fh:
+        eof = False
+        while not eof:
+            batch = []
+            for _ in range(chunk_size):
+                line = fh.readline()
+                if not line:
+                    eof = True
+                    break
+                s = line.rstrip("\n")
+                if not s:
+                    continue
+                if is_train and (hash(s) in dev_hashes or leaks_eval(s)):
+                    continue
+                if keep_prob < 1.0 and rng is not None and rng.random() >= keep_prob:
+                    continue
+                batch.append(s)
+            if batch:
+                kept.extend(batch)
+    return kept
+
+
 def _long_context_parts(run, split, seed, text_share, scale):
     """Build contiguous multi-turn dialogue and multi-paragraph (<=1600 char) batches for --long-context FT.
 
@@ -694,27 +728,36 @@ def _long_context_parts(run, split, seed, text_share, scale):
                 split_docs("soda", docs), split == "train"
             )
 
-    # Include casual texting (nus-sms) and everyday short sentences (tatoeba) as standalone lines
-    # so casual texting sets (text-typos, next-texts) never regress during --long-context FT.
+    # Stream casual texting (nus-sms) and everyday short sentences (tatoeba) as standalone lines
+    # with bounded-block reading and optional pre-subsampling so casual texting sets (text-typos,
+    # next-texts) never regress during --long-context FT.
+    pre_subsampled = set()
     for name in ("nus-sms", "tatoeba"):
         p = corpus_dir / (f"{name}.txt" if split == "train" else f"{name}.dev.txt")
         if not p.is_file() or p.stat().st_size == 0:
             continue
-        kept_lines = []
-        with open(p, encoding="utf-8") as fh:
-            for line in fh:
-                s = line.rstrip("\n")
-                if not s:
-                    continue
-                if split == "train" and (hash(s) in dev_hashes or leaks_eval(s)):
-                    continue
-                kept_lines.append(s)
-        by_source[name] = kept_lines
+        target_passes = ft_mix.get(name, 1.0) * scale if split == "train" else 1.0
+        if target_passes <= 0:
+            continue
+        if split == "train" and target_passes < 1.0:
+            keep_prob = target_passes
+            pre_subsampled.add(name)
+            rng_sub = random.Random(f"standalone-subsample:{name}:{split}:{seed}")
+        else:
+            keep_prob = 1.0
+            rng_sub = None
+        by_source[name] = _stream_standalone_lines(
+            p,
+            is_train=(split == "train"),
+            dev_hashes=dev_hashes,
+            leaks_eval=leaks_eval,
+            keep_prob=keep_prob,
+            rng=rng_sub,
+        )
 
     # Stream prose long-context chunks from corpus/*.txt with O(1) carry-over chunking and on-the-fly
     # subsampling when passes < 1.0 (avoids materializing all 14.4M wikipedia.txt chunks in RAM), while keeping
     # oasst1/wikinews/dev_hashes/eval-ngram exclusions intact and matching non-streaming chunk boundaries.
-    pre_subsampled = set()
     for name in ("wikinews", "simplewiki", "wikipedia"):
         p = corpus_dir / (f"{name}.txt" if split == "train" else f"{name}.dev.txt")
         if not p.is_file() or p.stat().st_size == 0:

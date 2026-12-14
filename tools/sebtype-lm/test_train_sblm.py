@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import sys
 import tempfile
 from pathlib import Path
@@ -765,12 +766,75 @@ def test_span_loss_weight_and_en_correction_mask() -> None:
     assert abs(w_en.item() - expected_en) < 1e-6, (w_en.item(), expected_en)
 
     # 3. Clean loader-shaped EN segment: <s> prefix <T> hint <S> ▁fl ower </s>
+    # Plus isolated 2-word EN record with multi-piece 2nd word: <s> prefix <T> hint <S> ▁new ▁yo rk </s>
+    # vs inline shard with prose/punct after word 1:
+    #   <s> prefix <T> hint <S> ▁new ▁yo rk ▁city . </s>  (marks ONLY ▁new)
+    #   <s> prefix <T> hint <S> ▁fl ower . </s>           (marks ONLY ▁fl, ower — NOT '.')
+    # Extra vocab IDs: 18="▁new", 19="▁yo", 20="rk"(cont), 21="▁city"
+    lut[20] = True  # "rk"
+    word_start_lut = torch.zeros(40, dtype=torch.bool)
+    for wid in (10, 11, 13, 14, 18, 19, 21):
+        word_start_lut[wid] = True
+
     x_clean_loader = torch.tensor([[BOS, 10, 13, T, 30, S, 11, 12, EOS]])
     inp_cl, y_cl = train_sblm.labels_en(x_clean_loader, T, S, BOS)
-    cm_cl = train_sblm.en_correction_mask(inp_cl, y_cl, S, lut)
+    cm_cl = train_sblm.en_correction_mask(
+        inp_cl, y_cl, S, lut, eos_id=EOS, en_word_start_lut=word_start_lut
+    )
     assert cm_cl[0].nonzero(as_tuple=True)[0].tolist() == [5, 6]
 
-    # 4. Invalid span_loss_weight must be rejected
+    # Isolated 2-word record with multi-piece 2nd word ("▁new" + "▁yo" + "rk" before </s>)
+    x_two_word = torch.tensor([[BOS, 10, T, 30, S, 18, 19, 20, EOS]])
+    inp_2w, y_2w = train_sblm.labels_en(x_two_word, T, S, BOS)
+    cm_2w = train_sblm.en_correction_mask(
+        inp_2w, y_2w, S, lut, eos_id=EOS, en_word_start_lut=word_start_lut
+    )
+    # idx 4 -> y=18 ("▁new"), idx 5 -> y=19 ("▁yo"), idx 6 -> y=20 ("rk")
+    assert cm_2w[0].nonzero(as_tuple=True)[0].tolist() == [4, 5, 6], (
+        cm_2w[0].nonzero(as_tuple=True)[0].tolist()
+    )
+
+    # Inline shard: second word followed by more prose -> only 1st word weighted
+    x_inline_prose = torch.tensor([[BOS, 10, T, 30, S, 18, 19, 20, 21, 17, EOS]])
+    inp_ip, y_ip = train_sblm.labels_en(x_inline_prose, T, S, BOS)
+    cm_ip = train_sblm.en_correction_mask(
+        inp_ip, y_ip, S, lut, eos_id=EOS, en_word_start_lut=word_start_lut
+    )
+    assert cm_ip[0].nonzero(as_tuple=True)[0].tolist() == [4], (
+        cm_ip[0].nonzero(as_tuple=True)[0].tolist()
+    )
+
+    # Inline shard: 1st word followed directly by '.' then </s> -> '.' must NOT be weighted
+    x_inline_punct = torch.tensor([[BOS, 10, T, 30, S, 11, 12, 17, EOS]])
+    inp_pt, y_pt = train_sblm.labels_en(x_inline_punct, T, S, BOS)
+    cm_pt = train_sblm.en_correction_mask(
+        inp_pt, y_pt, S, lut, eos_id=EOS, en_word_start_lut=word_start_lut
+    )
+    assert cm_pt[0].nonzero(as_tuple=True)[0].tolist() == [4, 5], (
+        cm_pt[0].nonzero(as_tuple=True)[0].tolist()
+    )
+
+    # 4. Fractional span_loss_weight < 1.0 normalizes by exact weights.sum() (not clamped to 1.0),
+    #    and all-masked batch (weights.sum() == 0) returns 0.0 without NaN.
+    x_one_span = torch.tensor([[BOS, T, 20, S, 11, E, EOS]])
+    inp_1s, y_1s = train_sblm.labels_cjk(x_one_span, T, S, BOS)
+    # Keep only the single span token valid (mask out E and EOS) so total weight == 0.25 < 1.0
+    y_only_span = torch.full_like(y_1s, -100)
+    y_only_span[0, 3] = 11  # inp=S, y=11 (inside between(S, E))
+    ce_1s = torch.zeros_like(inp_1s, dtype=torch.float32)
+    ce_1s[0, 3] = 6.0
+    w_frac = train_sblm.weighted_ce_loss(
+        ce_1s, inp_1s, y_only_span, has_wb=True, s_id=S, e_id=E, span_loss_weight=0.25
+    )
+    assert abs(w_frac.item() - 6.0) < 1e-6, w_frac.item()
+
+    y_all_masked = torch.full_like(y_1s, -100)
+    w_zero = train_sblm.weighted_ce_loss(
+        ce_1s, inp_1s, y_all_masked, has_wb=True, s_id=S, e_id=E, span_loss_weight=2.0
+    )
+    assert w_zero.item() == 0.0 and math.isfinite(w_zero.item()), w_zero.item()
+
+    # 5. Invalid span_loss_weight must be rejected
     for bad_w in (0.0, -1.0, float("nan"), float("inf")):
         try:
             train_sblm.train_lang(
@@ -796,6 +860,33 @@ def test_eval_replay_dir_cli_and_tokenizer_guard() -> None:
     )
     assert "--span-loss-weight" in res.stdout, res.stdout
     assert "--eval-replay-dir" in res.stdout, res.stdout
+
+    # verify_eval_replay_dir requires tokenizer.model in BOTH dirs and exact SHA-256 match
+    with tempfile.TemporaryDirectory() as td:
+        pdir = Path(td) / "primary"
+        edir = Path(td) / "eval_replay"
+        pdir.mkdir()
+        edir.mkdir()
+        (pdir / "tokenizer.model").write_bytes(b"tok-v1")
+        try:
+            train_sblm.verify_eval_replay_dir(pdir, edir)
+            raise AssertionError(
+                "expected FileNotFoundError when eval_replay tokenizer missing"
+            )
+        except FileNotFoundError as e:
+            assert "--eval-replay-dir" in str(e)
+
+        (edir / "tokenizer.model").write_bytes(b"tok-v2")
+        try:
+            train_sblm.verify_eval_replay_dir(pdir, edir)
+            raise AssertionError(
+                "expected ValueError on eval_replay tokenizer mismatch"
+            )
+        except ValueError as e:
+            assert "Tokenizer mismatch" in str(e)
+
+        (edir / "tokenizer.model").write_bytes(b"tok-v1")
+        train_sblm.verify_eval_replay_dir(pdir, edir)
 
 
 if __name__ == "__main__":

@@ -599,12 +599,20 @@ def summarise(out, sets=SETS):
                             for k, v in sorted(tag_b.items())
                         }
 
-            s[name] = m
             times = [l for l in (out / f"{f.name}.keys").read_text().splitlines()]
             rss = max(rss, int(times[-1].split()[1]))
-            (nxt_t if (role == "next" or kind.startswith("next-")) else keys_t).extend(
-                float(t) for t in times[:-1]
-            )
+            set_times = [float(t) for t in times[:-1]]
+            is_next = role == "next" or kind.startswith("next-")
+            if kind in ("ctx-disambig", "ctx-next-multiturn"):
+                # Keep per-set latency inside the new set's summary dict without perturbing
+                # archived top-level key_ms/next_ms populations.
+                m["next_ms" if is_next else "key_ms"] = [
+                    percentile(set_times, 0.5),
+                    percentile(set_times, 0.95),
+                ]
+            else:
+                (nxt_t if is_next else keys_t).extend(set_times)
+            s[name] = m
         s["key_ms"] = [percentile(keys_t, 0.5), percentile(keys_t, 0.95)]
         s["next_ms"] = [percentile(nxt_t, 0.5), percentile(nxt_t, 0.95)]
         s["rss_mb"] = round(rss / 1024)

@@ -148,32 +148,76 @@ def build_en_continuation_lut(sp: spm.SentencePieceProcessor) -> torch.Tensor:
     return lut
 
 
+def build_en_word_start_lut(sp: spm.SentencePieceProcessor) -> torch.Tensor:
+    """Boolean LUT over vocab IDs that start an EN word ('▁' followed by an ASCII letter)."""
+    n = sp.get_piece_size()
+    lut = torch.zeros(n, dtype=torch.bool)
+    eos_id = sp.eos_id()
+    for t in range(n):
+        if sp.is_control(t) or t == eos_id:
+            continue
+        piece = sp.id_to_piece(t)
+        if len(piece) >= 2 and piece[0] == "▁":
+            c1 = piece[1]
+            if ("a" <= c1 <= "z") or ("A" <= c1 <= "Z"):
+                lut[t] = True
+    return lut
+
+
 def en_correction_mask(
     inp: torch.Tensor,
     y: torch.Tensor,
     s_id: int,
     en_cont_lut: torch.Tensor | None = None,
+    *,
+    eos_id: int | None = None,
+    en_word_start_lut: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Boolean mask over ALL BPE tokens belonging to an EN correction target word after <S>.
+    """Boolean mask over ALL BPE tokens belonging to an EN correction target after <S>.
 
-    In EN packing (both inline and clean loader-shaped segments), a correction target word
-    immediately follows <S>:
-      ... <T> hint <S> ▁first_piece [cont_piece_1 cont_piece_2 ...] (▁next_word | </s> | punct)
-    Because labels_en() leaves target words unmasked and EN has no explicit <E> delimiter,
-    the first piece is predicted at `inp == s_id`, and any subsequent continuation subwords
-    (e.g. 'ower' in '▁fl'+'ower', or "'"+'t' in "▁don"+"'"+"t") have `en_cont_lut[y] == True`.
-    We group contiguous continuation runs via cumsum/cummax so EVERY BPE piece of the target
-    word after <S> is marked True while stopping immediately at the next word start, punct, or </s>.
+    Handles both EN packing formats:
+    1. Isolated long-context loader records:
+         <s> clean_ctx <T> hint <S> target_word1 [target_word2] </s>
+       Marks all BPE pieces of word 1 after <S>, AND when `eos_id` is provided, also marks
+       all BPE pieces of an optional second target word (e.g. `<S> ▁new ▁yo rk </s>`) iff
+       that second word runs directly up to `</s>`.
+    2. Inline legacy replay shards:
+         <s> ... <T> hint <S> target_word1 prose_word2 prose_word3 ... </s>
+       Because inline records lack an explicit delimiter after the target and are followed
+       by running prose (not `</s>`), only the first word's BPE pieces are marked.
     """
     valid = y != -100
     start = (inp == s_id) & valid
     if en_cont_lut is None:
-        return start
-    cont = en_cont_lut[y.clamp(min=0)] & valid
-    group_id = ((~cont) | start).cumsum(dim=1)
-    start_gid = torch.where(start, group_id, torch.zeros_like(group_id))
-    active_gid = start_gid.cummax(dim=1).values
-    return (active_gid == group_id) & (active_gid > 0) & valid
+        first_word = start
+        cont = torch.zeros_like(valid)
+    else:
+        cont = en_cont_lut[y.clamp(min=0)] & valid
+        group_id = ((~cont) | start).cumsum(dim=1)
+        start_gid = torch.where(start, group_id, torch.zeros_like(group_id))
+        active_gid = start_gid.cummax(dim=1).values
+        first_word = (active_gid == group_id) & (active_gid > 0) & valid
+
+    if eos_id is None:
+        return first_word
+
+    prev_first = F.pad(first_word[:, :-1], (1, 0), value=False)
+    second_start = (~first_word) & prev_first & valid & (y != eos_id)
+    if en_word_start_lut is not None:
+        second_start = second_start & en_word_start_lut[y.clamp(min=0)]
+
+    gid2 = ((~cont) | second_start).cumsum(dim=1)
+    s2_gid = torch.where(second_start, gid2, torch.zeros_like(gid2))
+    act2_gid = s2_gid.cummax(dim=1).values
+    second_cand = (act2_gid == gid2) & (act2_gid > 0) & valid
+
+    next_is_eos = F.pad(y[:, 1:] == eos_id, (0, 1), value=False)
+    ends_before_eos = second_cand & next_is_eos
+    sentinel = torch.full_like(gid2, y.size(1) + 1)
+    eos_gid2 = torch.where(ends_before_eos, gid2, sentinel)
+    next_eos_gid2 = eos_gid2.flip(1).cummin(dim=1).values.flip(1)
+    second_word = second_cand & (next_eos_gid2 == gid2)
+    return first_word | second_word
 
 
 def weighted_ce_loss(
@@ -186,12 +230,14 @@ def weighted_ce_loss(
     e_id: int,
     span_loss_weight: float = 1.0,
     en_cont_lut: torch.Tensor | None = None,
+    eos_id: int | None = None,
+    en_word_start_lut: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Compute mean token CE loss with optional upweighting on conditional <S>..target tokens.
 
     Normalizes by total effective weight (weights.sum()) so gradient magnitude remains stable
-    across values of span_loss_weight; when span_loss_weight == 1.0, reduces identically to
-    unweighted mean CE over (y != -100).
+    across values of span_loss_weight (including fractional weights < 1.0); when
+    span_loss_weight == 1.0, reduces identically to unweighted mean CE over (y != -100).
     """
     valid = y != -100
     if span_loss_weight == 1.0:
@@ -199,16 +245,42 @@ def weighted_ce_loss(
     if has_wb:
         span_mask = between(inp, s_id, e_id) & valid
     else:
-        span_mask = en_correction_mask(inp, y, s_id, en_cont_lut)
+        span_mask = en_correction_mask(
+            inp,
+            y,
+            s_id,
+            en_cont_lut,
+            eos_id=eos_id,
+            en_word_start_lut=en_word_start_lut,
+        )
     weights = torch.where(
         span_mask,
         torch.full_like(ce, float(span_loss_weight)),
         valid.to(ce.dtype),
     )
-    return (ce * weights).sum() / weights.sum().clamp(min=1.0)
+    denom = weights.sum()
+    denom = torch.where(denom > 0, denom, torch.ones_like(denom))
+    return (ce * weights).sum() / denom
 
 
 _NUMERIC_TRAIN_RE = re.compile(r"^train\.(\d+)\.bin$")
+
+
+def verify_eval_replay_dir(data_dir: Path, eval_replay_dir: Path) -> None:
+    """Require tokenizer.model in both --data-dir and --eval-replay-dir and verify SHA-256 match."""
+    tok_src = data_dir / "tokenizer.model"
+    tok_er = eval_replay_dir / "tokenizer.model"
+    if not tok_src.is_file():
+        raise FileNotFoundError(f"Missing tokenizer in --data-dir: {tok_src}")
+    if not tok_er.is_file():
+        raise FileNotFoundError(f"Missing tokenizer in --eval-replay-dir: {tok_er}")
+    if (
+        hashlib.sha256(tok_er.read_bytes()).hexdigest()
+        != hashlib.sha256(tok_src.read_bytes()).hexdigest()
+    ):
+        raise ValueError(
+            f"Tokenizer mismatch between --data-dir ({tok_src}) and --eval-replay-dir ({tok_er})"
+        )
 
 
 def _shard_sort_key(name: str) -> tuple[int, int, str]:
@@ -896,15 +968,7 @@ def train_lang(
     )
     replay_dev_corpus: ShardedCorpus | None = None
     if eval_replay_dir is not None:
-        tok_er = eval_replay_dir / "tokenizer.model"
-        if tok_er.is_file():
-            if (
-                hashlib.sha256(tok_er.read_bytes()).hexdigest()
-                != hashlib.sha256(tok_src.read_bytes()).hexdigest()
-            ):
-                raise ValueError(
-                    f"Tokenizer mismatch between --data-dir ({tok_src}) and --eval-replay-dir ({tok_er})"
-                )
+        verify_eval_replay_dir(data_dir, eval_replay_dir)
         replay_dev_corpus = ShardedCorpus(
             eval_replay_dir, ["dev.0"], bos_id, cfg.context, has_wb, token_proportional
         )
@@ -1017,6 +1081,7 @@ def train_lang(
 
     b_tensor = torch.tensor([b_id], device="cuda") if has_wb else None
     en_cont_lut = build_en_continuation_lut(sp).cuda() if not has_wb else None
+    en_word_start_lut = build_en_word_start_lut(sp).cuda() if not has_wb else None
 
     def compute_losses(
         inp: torch.Tensor, y: torch.Tensor, b: torch.Tensor | None, use_mtp: bool
@@ -1060,7 +1125,7 @@ def train_lang(
         model.eval()
         set_quant_mode(model, body_q, emb_q, ngram_q)
         rng_dev = np.random.default_rng(0)
-        total = n = aux_l = n_aux = bnd = nb = 0.0
+        total = n = aux_l = n_aux = word_l = n_word = bnd = nb = 0.0
         for _ in range(20):
             x_cpu, b_cpu = corpus_obj.sample_batch_cpu(micro_batch, rng_dev)
             x = x_cpu.cuda(non_blocking=True)
@@ -1084,9 +1149,21 @@ def train_lang(
                 mask = y != -100
                 total += loss[mask].sum().item()
                 n += mask.sum().item()
-                after = en_correction_mask(inp, y, s_id, en_cont_lut)
-                aux_l += loss[after].sum().item()
-                n_aux += after.sum().item()
+                # Keep correction_loss backward-compatible (first piece after <S>);
+                # report full target-word(s) loss separately as correction_word_loss.
+                first_piece = (inp == s_id) & mask
+                aux_l += loss[first_piece].sum().item()
+                n_aux += first_piece.sum().item()
+                whole_word = en_correction_mask(
+                    inp,
+                    y,
+                    s_id,
+                    en_cont_lut,
+                    eos_id=eos_id,
+                    en_word_start_lut=en_word_start_lut,
+                )
+                word_l += loss[whole_word].sum().item()
+                n_word += whole_word.sum().item()
         model.train()
         dl = total / max(1.0, n)
         if has_wb:
@@ -1100,6 +1177,7 @@ def train_lang(
             "dev_loss": dl,
             "dev_ppl": math.exp(dl),
             "correction_loss": aux_l / max(1.0, n_aux),
+            "correction_word_loss": word_l / max(1.0, n_word),
         }
 
     @torch.no_grad()
@@ -1116,6 +1194,7 @@ def train_lang(
                 out["replay_boundary_loss"] = rev["boundary_loss"]
             else:
                 out["replay_correction_loss"] = rev["correction_loss"]
+                out["replay_correction_word_loss"] = rev["correction_word_loss"]
         return out
 
     def save_infer_ckpt(path: Path) -> None:
@@ -1194,7 +1273,8 @@ def train_lang(
                 else:
                     metric_str = (
                         f"dev_loss {ev['dev_loss']:.4f} ppl {ev['dev_ppl']:.2f} "
-                        f"correction_loss {ev['correction_loss']:.4f}"
+                        f"correction_loss {ev['correction_loss']:.4f} "
+                        f"correction_word_loss {ev['correction_word_loss']:.4f}"
                     )
                     if "replay_dev_loss" in ev:
                         metric_str += (
@@ -1362,6 +1442,8 @@ def train_lang(
                     e_id=e_id,
                     span_loss_weight=span_loss_weight,
                     en_cont_lut=en_cont_lut,
+                    eos_id=eos_id,
+                    en_word_start_lut=en_word_start_lut,
                 )
                 if bl is not None:
                     assert b is not None

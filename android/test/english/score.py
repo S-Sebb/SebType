@@ -347,7 +347,7 @@ def bar(path, today_path):
             sum(
                 v["gained apostrophes"]
                 for n, v in ours.items()
-                if n not in ("homographs", "ctx-long", "ctx-multiturn", "ctx-disambig")
+                if n not in ("homographs", "ctx-long", "ctx-multiturn")
                 and "gained apostrophes" in v
             ),
             2,

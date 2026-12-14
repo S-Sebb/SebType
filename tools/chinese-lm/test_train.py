@@ -8,6 +8,7 @@ python tools/chinese-lm/test_train.py
 
 import random
 
+import numpy as np
 import pack
 import torch
 from train import between, labels
@@ -338,6 +339,8 @@ for sd in range(100):
         "clean text pass in --long-context must contain zero <T>/<S>/<E> tags"
     )
     assert t_lc[0] == pack.BOS and t_lc[-1] == pack.EOS
+    # Loader records capped to <= LONG_MAX_EXAMPLES (+ <= 2 alone empty-field records)
+    assert len(recs_lc) <= pack.LONG_MAX_EXAMPLES + 2, len(recs_lc)
     for rec, rb in recs_lc:
         assert len(rec) == len(rb) and rec[0] == pack.BOS and rec[-1] == pack.EOS
         assert (
@@ -353,6 +356,20 @@ assert any(l == 0 for l in loader_ctx_lens), (
 )
 assert any(l > pack.CONTEXT for l in loader_ctx_lens), loader_ctx_lens[:20]
 assert max(loader_ctx_lens) <= pack.LONG_CONTEXT_MAX
+# Also verify alone=False caps strictly at LONG_MAX_EXAMPLES and token mix counter sums to total
+t_na, wb_na, recs_na = [], [], []
+pack.segment(
+    random.Random(0), long_text, t_na, wb_na, recs_na, alone=False, long_context=True
+)
+assert len(recs_na) <= pack.LONG_MAX_EXAMPLES, len(recs_na)
+buf_na = np.array(t_na + [tok for r, _ in recs_na for tok in r], dtype=np.int64)
+c_tok, p_tok, s_tok = pack.count_long_context_tokens(buf_na, pack.BOS, pack.T, pack.EOS)
+assert c_tok == len(t_na) and c_tok + p_tok + s_tok == len(buf_na), (
+    c_tok,
+    p_tok,
+    s_tok,
+    len(buf_na),
+)
 with tempfile.TemporaryDirectory() as td:
     r = Path(td)
     (r / "data").mkdir()

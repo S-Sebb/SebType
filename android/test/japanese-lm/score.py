@@ -299,14 +299,24 @@ def summarise(out: str | Path, sets: str | Path = SETS) -> dict:
                     k: pct(sum(v), len(v)) for k, v in sorted(kinds.items())
                 }
 
-            s[name] = m
             kf = out / f"{f.name}.keys"
             if kf.is_file():
                 k_us, c_us, n_us, r_kb = parse_keys_file(kf)
-                keys.extend(k_us)
-                converts.extend(c_us)
-                nxts.extend(n_us)
                 rss = max(rss, r_kb)
+                if kind in ("ctx-disambig", "next-ctx-multiturn"):
+                    # Keep per-set latency inside the new set's summary dict without perturbing
+                    # archived top-level key_ms/convert_ms/next_ms populations.
+                    if k_us:
+                        m["key_ms"] = latency_pair(k_us)
+                    if c_us:
+                        m["convert_ms"] = latency_pair(c_us)
+                    if n_us:
+                        m["next_ms"] = latency_pair(n_us)
+                else:
+                    keys.extend(k_us)
+                    converts.extend(c_us)
+                    nxts.extend(n_us)
+            s[name] = m
 
         s["key_ms"] = latency_pair(keys)
         s["convert_ms"] = latency_pair(converts)

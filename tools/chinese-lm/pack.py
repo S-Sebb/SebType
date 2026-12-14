@@ -82,7 +82,7 @@ LONG_CHUNK_MIN = 200
 LONG_CHUNK_MAX = 320
 CUT = 0.2
 LOADER = 0.15
-LONG_LOADER = 0.25
+LONG_MAX_EXAMPLES = 2
 # A share of the loader-shaped examples come with an empty field, the span alone (#557): the slips set's phrases
 # are typed so, and without LCCC only the SHARE sources' clauses (ALONE) ever came so.
 EMPTY = 0.5
@@ -288,8 +288,10 @@ def segment(rng, text, toks, wb, records, alone=False, *, long_context=False):
             text_tokens(toks, wb, word)
         toks.append(EOS)
         wb.append(2)
-        # 2. 100% clean loader-shaped span records:
+        # 2. 100% clean loader-shaped span records (capped at LONG_MAX_EXAMPLES per chunk so
+        #    prefix text repetition stays <= ~1x clean text):
         #    <s> [0 or up to 256 chars of CLEAN prior text, ZERO prior <T>/<S>/<E>] <T> typed <S> target <E> </s>
+        candidates = []
         at, w = 0, 0
         while w < len(words):
             word = words[w]
@@ -307,26 +309,28 @@ def segment(rng, text, toks, wb, records, alone=False, *, long_context=False):
                 if k > w and len(words[k - 1]) > 1 and rng.random() < CUT:
                     cut = rng.randint(1, len(words[k - 1]) - 1)
                 if span:
-                    keys = typed_for(rng, reading[at : at + len(span) - cut])
-                    rec, rb = [BOS], [2]
-                    if rng.random() >= LONG_EMPTY and at > 0:
-                        ctx_len = (
-                            LONG_CONTEXT_MAX
-                            if rng.random() < 0.75
-                            else rng.randint(LONG_CONTEXT_MIN, LONG_CONTEXT_MAX)
-                        )
-                        text_tokens(
-                            rec, rb, text[max(0, at - ctx_len) : at], ends=False
-                        )
-                    example(rec, rb, keys, words[w:k], cut)
-                    rec.append(EOS)
-                    rb.append(2)
-                    records.append((rec, rb))
+                    candidates.append((at, w, k, span, cut))
                     at += len(span)
                     w = k
                     continue
             at += len(word)
             w += 1
+        if len(candidates) > LONG_MAX_EXAMPLES:
+            candidates = rng.sample(candidates, LONG_MAX_EXAMPLES)
+        for c_at, c_w, c_k, c_span, c_cut in candidates:
+            keys = typed_for(rng, reading[c_at : c_at + len(c_span) - c_cut])
+            rec, rb = [BOS], [2]
+            if rng.random() >= LONG_EMPTY and c_at > 0:
+                ctx_len = (
+                    LONG_CONTEXT_MAX
+                    if rng.random() < 0.75
+                    else rng.randint(LONG_CONTEXT_MIN, LONG_CONTEXT_MAX)
+                )
+                text_tokens(rec, rb, text[max(0, c_at - ctx_len) : c_at], ends=False)
+            example(rec, rb, keys, words[c_w:c_k], c_cut)
+            rec.append(EOS)
+            rb.append(2)
+            records.append((rec, rb))
         return
     loader_prob = LOADER
     empty_prob = EMPTY
@@ -606,6 +610,28 @@ def resolve_pack_output(
     return target_dir
 
 
+def count_long_context_tokens(
+    arr: np.ndarray, bos_id: int, t_id: int, eos_id: int
+) -> tuple[int, int, int]:
+    """Return (clean_text_tokens, loader_prefix_tokens, loader_span_tokens) for a --long-context buffer."""
+    total = len(arr)
+    if total == 0:
+        return 0, 0, 0
+    bos_pos = np.flatnonzero(arr == bos_id)
+    eos_pos = np.flatnonzero(arr == eos_id)
+    t_pos = np.flatnonzero(arr == t_id)
+    if len(t_pos) == 0 or len(bos_pos) == 0 or len(bos_pos) != len(eos_pos):
+        return total, 0, 0
+    rec_idx = np.searchsorted(bos_pos, t_pos, side="right") - 1
+    valid = (rec_idx >= 0) & (t_pos < eos_pos[rec_idx])
+    rec_idx = rec_idx[valid]
+    t_pos = t_pos[valid]
+    prefix_toks = int(np.sum(t_pos - bos_pos[rec_idx] - 1))
+    span_toks = int(np.sum(eos_pos[rec_idx] - t_pos + 2))
+    clean_toks = max(0, total - prefix_toks - span_toks)
+    return clean_toks, prefix_toks, span_toks
+
+
 def main(run, split, seed, *args):
     run, seed = Path(run), int(seed)
     long_context = False
@@ -642,20 +668,39 @@ def main(run, split, seed, *args):
     else:
         jl = list(jobs(run / "data/corpus", split, seed, without))
     random.Random(seed).shuffle(jl)  # the sources mixed through the file
+    sp_ids = None
+    if long_context:
+        sp_main = spm.SentencePieceProcessor(
+            model_file=str(run / "data/tokenizer.model")
+        )
+        sp_ids = (sp_main.bos_id(), sp_main.piece_to_id("<T>"), sp_main.eos_id())
     with (
         open(out / f"{name}.bin", "wb") as ft,
         open(out / f"{name}.wb", "wb") as fw,
         mp.Pool(WORKERS, init, (run,)) as pool,
     ):
         total = 0
+        clean_toks = prefix_toks = span_toks = 0
         for k, (t, w) in enumerate(pool.imap(work, jl, chunksize=1)):
             assert len(t) == len(w)
             ft.write(t.tobytes())
             fw.write(w.tobytes())
             total += len(t)
+            if sp_ids is not None:
+                c_n, p_n, s_n = count_long_context_tokens(t, *sp_ids)
+                clean_toks += c_n
+                prefix_toks += p_n
+                span_toks += s_n
             if k % 50 == 0:
                 print(f"PROGRESS {k}/{len(jl)} tokens {total / 1e9:.3f}B", flush=True)
     print(f"{name}: {total / 1e9:.3f}B tokens", flush=True)
+    if sp_ids is not None and total > 0:
+        print(
+            f"[long-context] token mix: clean_text={clean_toks / 1e6:.2f}M ({100 * clean_toks / total:.1f}%), "
+            f"loader_prefix={prefix_toks / 1e6:.2f}M ({100 * prefix_toks / total:.1f}%), "
+            f"loader_span={span_toks / 1e6:.2f}M ({100 * span_toks / total:.1f}%)",
+            flush=True,
+        )
 
 
 if __name__ == "__main__":

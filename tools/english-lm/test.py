@@ -558,8 +558,69 @@ check(
     (len(clean_segs), len(corr_segs)),
 )
 check(
-    "bar: ctx-disambig excluded from gained apostrophes bar",
-    passes(lambda c: c.update({"ctx-disambig": {"gained apostrophes": 5}})),
+    "bar: ctx-disambig included in gained apostrophes bar",
+    not passes(lambda c: c.update({"ctx-disambig": {"gained apostrophes": 3}})),
 )
+
+# Verify EN ctx-disambig.tsv pair isolation: identical touch coords within every ambig_typo pair,
+# and matching real_word_keep control for every real_word item with identical typed word + coords.
+en_ctx_disambig = HERE.parents[1] / "android/test/english/sets/ctx-disambig.tsv"
+if en_ctx_disambig.is_file():
+    en_rows = [
+        l.split("\t") for l in en_ctx_disambig.read_text(encoding="utf-8").splitlines()
+    ]
+    ambig_by_pair: dict[str, list[list[str]]] = {}
+    rw_swaps: dict[tuple[str, str, str, str], int] = {}
+    rw_keeps: dict[tuple[str, str, str, str], int] = {}
+    for r in en_rows:
+        note_parts = dict(p.split("=", 1) for p in r[5].split(";") if "=" in p)
+        k = note_parts.get("kind", "")
+        pair = note_parts.get("pair", "")
+        if k == "ambig_typo":
+            ambig_by_pair.setdefault(pair, []).append(r)
+        elif k == "real_word":
+            key = (pair, r[1], r[3], r[4])
+            rw_swaps[key] = rw_swaps.get(key, 0) + 1
+        elif k == "real_word_keep":
+            key = (pair, r[1], r[3], r[4])
+            rw_keeps[key] = rw_keeps.get(key, 0) + 1
+    check(
+        "ctx-disambig.tsv: ambig_typo pairs share identical (typed, xs, ys)",
+        bool(ambig_by_pair)
+        and all(
+            len(v) == 2
+            and v[0][1] == v[1][1]
+            and v[0][3] == v[1][3]
+            and v[0][4] == v[1][4]
+            and v[0][2] != v[1][2]
+            for v in ambig_by_pair.values()
+        ),
+        len(ambig_by_pair),
+    )
+    check(
+        "ctx-disambig.tsv: every real_word item has a matching real_word_keep control with identical typed+coords",
+        bool(rw_swaps) and rw_swaps == rw_keeps,
+        (len(rw_swaps), len(rw_keeps)),
+    )
+
+# Verify _stream_standalone_lines streams across empty-kept blocks and filters dev/eval leaks cleanly
+with tempfile.TemporaryDirectory() as td:
+    sp_file = Path(td) / "sms.txt"
+    sp_file.write_text(
+        "dev line\nleak phrase here\n\nkeep line one\nkeep line two\n",
+        encoding="utf-8",
+    )
+    streamed = pack._stream_standalone_lines(
+        sp_file,
+        is_train=True,
+        dev_hashes={hash("dev line")},
+        leaks_eval=lambda s: "leak" in s,
+        chunk_size=2,
+    )
+    check(
+        "pack._stream_standalone_lines: streams across empty blocks and filters dev/eval leaks",
+        streamed == ["keep line one", "keep line two"],
+        streamed,
+    )
 
 sys.exit(1 if failures else 0)
