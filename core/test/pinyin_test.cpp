@@ -3527,3 +3527,124 @@ TEST(PinyinEngineTest, MultiSegmentCommitLearnsMultiCharSpansSkipsSingleChar) {
   EXPECT_EQ(dcj[0].text, "的场景");
   EXPECT_FALSE(dcj[0].learned);
 }
+
+TEST(PinyinEngineTest, PrecedingContextActivatesWordBigramsBeforeLm) {
+  TempDir tmp("prev-bigram");
+  MiniDictBuilder db;
+  const uint32_t wJiang = db.addWord("讲", {"jiang"}, -6.0f);
+  const uint32_t wLishi = db.addWord("历史", {"li", "shi"}, -6.5f);
+  const uint32_t wNoBg = db.addWord("人民", {"ren", "min"}, -6.0f);
+  (void)wNoBg;
+  const uint32_t wMin = db.addWord("民", {"min"}, -7.0f);
+  const uint32_t wGushi = db.addWord("股市", {"gu", "shi"}, -5.5f);   // higher static unigram
+  const uint32_t wStory = db.addWord("故事", {"gu", "shi"}, -8.5f);   // lower static unigram
+  const uint32_t wShiCommon = db.addWord("事", {"shi"}, -4.5f);
+  const uint32_t wShiHistory = db.addWord("史", {"shi"}, -8.0f);
+  db.addWord("看", {"kan"}, -5.0f);
+  // Preceding-word bigrams: 讲 -> 故事, 历史 -> 史, 民 -> 事 (to verify 人民 without bigrams isn't split to 民)
+  db.addBigram(wJiang, wStory, -1.2f);
+  db.addBigram(wLishi, wShiHistory, -1.0f);
+  db.addBigram(wMin, wShiCommon, -1.0f);
+  db.addT2SChar("講", "讲");
+
+  const auto bytes = db.build();
+  PinyinDict dict;
+  ASSERT_TRUE(dict.openBuffer(bytes));
+
+  // resolveTrailingWordId matches longest trailing 1..4 Han word with bigrams, stops at non-Han,
+  // and does not split a known 2-char word without bigrams ("人民") into its trailing single char ("民").
+  EXPECT_EQ(dict.resolveTrailingWordId("讲"), wJiang);
+  EXPECT_EQ(dict.resolveTrailingWordId("看历史"), wLishi);
+  EXPECT_EQ(dict.resolveTrailingWordId("讲，"), UINT32_MAX);
+  EXPECT_EQ(dict.resolveTrailingWordId("讲 "), UINT32_MAX);
+  EXPECT_EQ(dict.resolveTrailingWordId("讲abc"), UINT32_MAX);
+  EXPECT_EQ(dict.resolveTrailingWordId("人民"), UINT32_MAX);
+
+  const std::string dictPath = writeDictFile(tmp.path, bytes);
+  auto engine = makePinyin({dictPath, 0, 0, tmp.str(), false});
+  ASSERT_TRUE(engine->available());
+  Settings s;
+  engine->applySettings(s, false);
+
+  // 1. Without context: static unigram order keeps 股市 #1 for "gushi" and 事 #1 for "shi".
+  typeStr(*engine, "gushi");
+  ASSERT_GE(engine->candidates(4).size(), 2u);
+  EXPECT_EQ(engine->candidates(4)[0].text, "股市");
+  engine->clear();
+
+  typeStr(*engine, "shi");
+  ASSERT_GE(engine->candidates(4).size(), 2u);
+  EXPECT_EQ(engine->candidates(4)[0].text, "事");
+  engine->clear();
+
+  // 2. With preceding context "讲": zh.dict bigram promotes 故事 to #1 before zh_lm runs.
+  engine->setContext("讲", "", false);
+  typeStr(*engine, "gushi");
+  ASSERT_GE(engine->candidates(4).size(), 2u);
+  EXPECT_EQ(engine->candidates(4)[0].text, "故事");
+  engine->clear();
+
+  // 3. Traditional context ("講") normalizes to simplified ("讲") and activates the bigram.
+  engine->setContext("講", "", false);
+  typeStr(*engine, "gushi");
+  ASSERT_GE(engine->candidates(4).size(), 2u);
+  EXPECT_EQ(engine->candidates(4)[0].text, "故事");
+  engine->clear();
+
+  // 4. Multi-char trailing word ("看历史" -> 历史) activates 历史 -> 史 for single-syllable "shi".
+  engine->setContext("看历史", "", false);
+  typeStr(*engine, "shi");
+  ASSERT_GE(engine->candidates(4).size(), 2u);
+  EXPECT_EQ(engine->candidates(4)[0].text, "史");
+  engine->clear();
+
+  // 5. Punctuation/whitespace/non-Han breaks preceding-word context cleanly -> isolated unigram order.
+  for (const char *broken : {"讲，", "讲 ", "讲123", ""}) {
+    engine->setContext(broken, "", false);
+    typeStr(*engine, "gushi");
+    ASSERT_FALSE(engine->candidates(4).empty());
+    EXPECT_EQ(engine->candidates(4)[0].text, "股市") << "broken context=" << broken;
+    engine->clear();
+  }
+
+  // 6. Own commit updates preceding context automatically (committing 讲 promotes 故事 on next word).
+  typeStr(*engine, "jiang");
+  engine->selectAt(0);
+  EXPECT_EQ(engine->takeCommit(), "讲");
+  typeStr(*engine, "gushi");
+  ASSERT_FALSE(engine->candidates(4).empty());
+  EXPECT_EQ(engine->candidates(4)[0].text, "故事");
+  engine->clear();
+
+  // 7. Partial pick locked prefix supplies preceding word to active remainder ("jianggushi" -> lock 讲).
+  engine->setContext("", "", false);
+  typeStr(*engine, "jianggushi");
+  int idxJiang = -1;
+  const auto partial = engine->candidates(12);
+  for (int i = 0; i < static_cast<int>(partial.size()); ++i) {
+    if (partial[i].text == "讲") {
+      idxJiang = i;
+      break;
+    }
+  }
+  ASSERT_GE(idxJiang, 0);
+  engine->selectAt(idxJiang);
+  ASSERT_TRUE(engine->composing());
+  ASSERT_FALSE(engine->candidates(4).empty());
+  EXPECT_EQ(engine->candidates(4)[0].text, "故事");
+  engine->clear();
+
+  // 8. Field::Password and forget() clear preceding context.
+  engine->setContext("讲", "", false);
+  engine->setField(Field::Password);
+  engine->setField(Field::Text);
+  typeStr(*engine, "gushi");
+  EXPECT_EQ(engine->candidates(4)[0].text, "股市");
+  engine->clear();
+
+  engine->setContext("讲", "", false);
+  engine->forget();
+  typeStr(*engine, "gushi");
+  EXPECT_EQ(engine->candidates(4)[0].text, "股市");
+  engine->clear();
+}

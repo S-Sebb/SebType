@@ -539,6 +539,19 @@ void EnHistoryStore::removeWord(const std::string &word) {
   dirty_ = true;
 }
 
+bool EnHistoryStore::hasContext(const NgramContext &ctx) const {
+  if (ngrams_.empty()) return false;
+  if (ctx.bos) return ngrams_.find(kBosKey) != ngrams_.end();
+  if (ctx.count >= 1 && !ctx.prev[0].empty()) {
+    const std::string p0 = lowerAsciiAndLatin(ctx.prev[0]);
+    if (ngrams_.find(p0) != ngrams_.end()) return true;
+    if (ctx.count >= 2 && !ctx.prev[1].empty()) {
+      if (ngrams_.find(trigramKey(lowerAsciiAndLatin(ctx.prev[1]), p0)) != ngrams_.end()) return true;
+    }
+  }
+  return false;
+}
+
 uint8_t EnHistoryStore::contextFreq(const NgramContext &ctx, std::string_view word, uint8_t baseFreq,
                                     int64_t nowSec) const {
   const std::string w(word);

@@ -31,6 +31,7 @@ namespace {
 
 // Default ranking parameters (tuned strictly on dev/ sets).
 constexpr int kDefaultScoredPc = 4;
+constexpr int kDefaultScoredPcWide = 6;
 constexpr int kDefaultScoredTouch = 4;
 constexpr int kDefaultBeamPc = 0;
 constexpr int kDefaultBeamTouch = 2;
@@ -213,6 +214,7 @@ class JapaneseModel final : public Engine {
         context_.clear();
         lmContext_.clear();
       }
+      base_->setContext(context_, {}, false);
     }
 
     if (!k.release) {
@@ -602,6 +604,7 @@ class JapaneseModel final : public Engine {
   int plainCount() const { return paths_.plainCount >= 0 ? paths_.plainCount : kDefaultPlainCount; }
   int scoreCount(bool touch) const {
     if (paths_.scoreCount > 0) return paths_.scoreCount;
+    if (!touch && !paths_.nextWords) return kDefaultScoredPcWide;
     return touch ? kDefaultScoredTouch : kDefaultScoredPc;
   }
   int beamWidth(bool touch) const {
@@ -1425,7 +1428,8 @@ class JapaneseModel final : public Engine {
         }
       }
       const bool shortSingleSeg = job.kanaLen <= 5 && job.conversions[0].segments.size() == 1;
-      const size_t maxCands = shortSingleSeg ? std::min<size_t>(job.conversions.size(), 5)
+      const size_t pcCap = static_cast<size_t>(std::max(5, scoreCount(/*touch=*/false)));
+      const size_t maxCands = shortSingleSeg ? std::min<size_t>(job.conversions.size(), pcCap)
                                              : (job.kanaLen > 8 ? 2 : std::min<size_t>(job.conversions.size(), 3));
       for (size_t i = 0; i < job.conversions.size() && i < maxCands; ++i) {
         activeIdx.push_back(static_cast<int>(i));

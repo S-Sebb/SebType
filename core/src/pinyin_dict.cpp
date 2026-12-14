@@ -604,6 +604,89 @@ std::string PinyinDict::wordText(uint32_t wordId) const {
   return out;
 }
 
+uint32_t PinyinDict::findWordId(std::span<const char32_t> cps) const {
+  if (!valid_ || cps.empty() || cps.size() > 4 || charCount_ == 0 || wordCount_ == 0 || trieNodeCount_ == 0) {
+    return UINT32_MAX;
+  }
+  const size_t len = cps.size();
+  std::array<uint16_t, 4> charIds{};
+  std::array<std::span<const uint16_t>, 4> readings{};
+  for (size_t i = 0; i < len; ++i) {
+    const uint32_t key = static_cast<uint32_t>(cps[i]);
+    const uint32_t *it = std::lower_bound(charCps_, charCps_ + charCount_, key);
+    if (it == charCps_ + charCount_ || *it != key) return UINT32_MAX;
+    const size_t idx = static_cast<size_t>(it - charCps_);
+    if (idx > 0xFFFFu) return UINT32_MAX;
+    const uint32_t from = charReadOffs_[idx];
+    const uint32_t to = charReadOffs_[idx + 1];
+    if (from >= to || to > charReadCount_) return UINT32_MAX;
+    charIds[i] = static_cast<uint16_t>(idx);
+    readings[i] = {charReadSyls_ + from, to - from};
+  }
+
+  int steps = 0;
+  constexpr int kMaxDfsSteps = 64;
+  auto dfs = [&](auto &self, uint32_t nodeIdx, size_t depth) -> uint32_t {
+    if (steps >= kMaxDfsSteps) return UINT32_MAX;
+    for (uint16_t sid : readings[depth]) {
+      if (++steps > kMaxDfsSteps) return UINT32_MAX;
+      uint32_t target = 0;
+      if (!trieStep(nodeIdx, sid, target)) continue;
+      if (depth + 1 == len) {
+        for (uint32_t packed : postingsFor(target)) {
+          const uint32_t wid = postingWordId(packed);
+          if (wid >= wordCount_) continue;
+          const WordMeta &m = words_[wid];
+          if (m.charLen != len || static_cast<size_t>(m.charOffset) + len > wordTotalChars_) continue;
+          bool match = true;
+          for (size_t k = 0; k < len; ++k) {
+            if (wordChars_[m.charOffset + k] != charIds[k]) {
+              match = false;
+              break;
+            }
+          }
+          if (match) return wid;
+        }
+      } else if (!(target & kTrieLeafBit)) {
+        const uint32_t wid = self(self, target, depth + 1);
+        if (wid != UINT32_MAX) return wid;
+      }
+    }
+    return UINT32_MAX;
+  };
+  return dfs(dfs, 0, 0);
+}
+
+uint32_t PinyinDict::resolveTrailingWordId(std::string_view simplifiedContext) const {
+  if (!valid_ || simplifiedContext.empty() || bigrCount_ == 0) return UINT32_MAX;
+  // Slice up to the last 32 bytes cleanly at a UTF-8 lead byte (4 Han chars <= 16 bytes).
+  size_t start = simplifiedContext.size() > 32 ? (simplifiedContext.size() - 32) : 0;
+  while (start < simplifiedContext.size() && (static_cast<unsigned char>(simplifiedContext[start]) & 0xC0u) == 0x80u) {
+    ++start;
+  }
+  const auto cps = utf8Codepoints(simplifiedContext.substr(start));
+  if (cps.empty()) return UINT32_MAX;
+
+  std::array<char32_t, 4> trailing{};
+  size_t count = 0;
+  for (size_t i = cps.size(); i-- > 0 && count < 4;) {
+    if (!isHan(cps[i])) break;
+    trailing[count++] = cps[i];
+  }
+  if (count == 0) return UINT32_MAX;
+  std::reverse(trailing.begin(), trailing.begin() + static_cast<ptrdiff_t>(count));
+
+  for (size_t len = count; len >= 1; --len) {
+    const uint32_t wid = findWordId(std::span<const char32_t>(trailing.data() + (count - len), len));
+    if (wid != UINT32_MAX) {
+      if (hasBigrams(wid)) return wid;
+      // Don't split a known 2-char word without bigrams into its final single character.
+      if (len == 2) break;
+    }
+  }
+  return UINT32_MAX;
+}
+
 bool PinyinDict::trieStep(uint32_t nodeIdx, uint16_t sylId, uint32_t &outTarget) const {
   if (!valid_ || nodeIdx >= trieNodeCount_) return false;
   const TrieNode &node = trieNodes_[nodeIdx];
@@ -647,6 +730,13 @@ std::span<const uint32_t> PinyinDict::abbrLookup(uint32_t abbrKey) const {
   const AbbrEntry &e = abbrEntries_[lo];
   if (static_cast<size_t>(e.refStart) + e.refCount > abbrWordCount_) return {};
   return {abbrWords_ + e.refStart, e.refCount};
+}
+
+bool PinyinDict::hasBigrams(uint32_t prevWordId) const {
+  if (!valid_ || bigrCount_ == 0 || prevWordId >= bigrWordCount_) return false;
+  const uint32_t from = bigrOffsets_[prevWordId];
+  const uint32_t to = bigrOffsets_[prevWordId + 1];
+  return from < to && to <= bigrCount_;
 }
 
 std::optional<float> PinyinDict::bigramLogProb(uint32_t prevWordId, uint32_t nextWordId) const {

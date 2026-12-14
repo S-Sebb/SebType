@@ -69,15 +69,17 @@ class PinyinLattice {
 
   // Full synchronous decode for active raw input (after any locked partial picks).
   // Returns full-span candidates followed by split-aligned prefix candidates, plus English/CN-EN and optional emoji.
+  // When prevWordId != UINT32_MAX, seeds pos=0 with zh.dict preceding-word bigrams.
   std::vector<DecodedCandidate> decode(std::string_view activeInput, const UserStore *store, int maxCandidates,
-                                       bool includeEmoji) const;
+                                       bool includeEmoji, uint32_t prevWordId = UINT32_MAX) const;
 
   // Typo/slip corrections (Pass 2 forced, requiring >= 1 edit) for Engine::corrections() (#478).
   std::vector<DecodedCandidate> decodeCorrections(std::string_view activeInput, int maxCandidates) const;
 
   // 9-key (T9 / 九宫格) lattice decode + ranked syllable-prefix sidebar for the unlocked digit span (#739).
   NineKeyDecodeResult decodeNineKey(std::string_view activeInput, const std::vector<LockedSyllable> &lockedSyls,
-                                    const UserStore *store, int maxCandidates, bool includeEmoji) const;
+                                    const UserStore *store, int maxCandidates, bool includeEmoji,
+                                    uint32_t prevWordId = UINT32_MAX) const;
 
  private:
   struct FuzzyTarget {
@@ -148,7 +150,8 @@ class PinyinLattice {
   std::vector<std::vector<WordArc>> buildWordLattice(std::string_view input,
                                                      const std::vector<std::vector<SylArc>> &sylDag,
                                                      const UserStore *store, bool allowSlips,
-                                                     uint8_t maxWordEdits = 2, bool correctionsOnly = false) const;
+                                                     uint8_t maxWordEdits = 2, bool correctionsOnly = false,
+                                                     uint32_t prevWordId = UINT32_MAX) const;
   std::vector<std::vector<SylArc>> parseNineKeySyllables(std::string_view input,
                                                          const std::vector<LockedSyllable> &lockedSyls) const;
   std::vector<std::vector<WordArc>> buildNineKeyWordLattice(std::string_view input,
@@ -163,7 +166,9 @@ class PinyinLattice {
                                                          std::string_view topLeadingToken) const;
   std::vector<DecodedCandidate> runViterbiNBest(std::string_view input,
                                                 const std::vector<std::vector<WordArc>> &arcs, int kBest,
-                                                int maxEdits, bool requireEdit) const;
+                                                int maxEdits, bool requireEdit,
+                                                uint32_t prevWordId = UINT32_MAX) const;
+  float contextBigramBonus(uint32_t prevWordId, uint32_t wordId, float unigram) const;
   static bool isSuspect(const DecodedCandidate &top, std::string_view input);
   bool isCommonExactSingleSyllable(const std::vector<std::vector<SylArc>> &dag, size_t start0, size_t n) const;
 

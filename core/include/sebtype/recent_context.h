@@ -76,6 +76,13 @@ class RecentContext {
                                             size_t maxResults = 8,
                                             std::optional<Lang> langFilter = std::nullopt) const;
 
+  // Snapshots all non-expired session entries in SCOPE (optionally filtered by LANG_FILTER) as a
+  // lowercased-ASCII text -> max decayed recency weight map in a single lock acquisition.
+  std::unordered_map<std::string, float> sessionWeights(const std::string &scope, TimePoint now,
+                                                        std::optional<Lang> langFilter = std::nullopt) const;
+  std::unordered_map<std::string, float> sessionWeights(const std::string &scope,
+                                                        std::optional<Lang> langFilter = std::nullopt) const;
+
   // Immediately wipes all turns and session entries for SCOPE.
   void clearScope(const std::string &scope);
 

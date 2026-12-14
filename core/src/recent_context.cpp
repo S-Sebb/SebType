@@ -292,6 +292,30 @@ std::vector<RecentContext::SessionMatch> RecentContext::matchingEntries(const st
   return matchingEntries(scope, prefixOrReading, clock_(), maxResults, langFilter);
 }
 
+std::unordered_map<std::string, float> RecentContext::sessionWeights(const std::string &scope, TimePoint now,
+                                                                     std::optional<Lang> langFilter) const {
+  std::unordered_map<std::string, float> out;
+  if (scope.empty()) return out;
+  std::lock_guard g(mutex_);
+  const auto it = scopes_.find(scope);
+  if (it == scopes_.end() || it->second.entries.empty()) return out;
+  out.reserve(it->second.entries.size());
+  for (const auto &e : it->second.entries) {
+    if (langFilter && e.lang != *langFilter) continue;
+    const float w = computeDecay(e.lastTime, now);
+    if (w <= 0.0f) continue;
+    std::string key = asciiLower(e.text);
+    auto &cur = out[std::move(key)];
+    if (w > cur) cur = w;
+  }
+  return out;
+}
+
+std::unordered_map<std::string, float> RecentContext::sessionWeights(const std::string &scope,
+                                                                     std::optional<Lang> langFilter) const {
+  return sessionWeights(scope, clock_(), langFilter);
+}
+
 void RecentContext::clearScope(const std::string &scope) {
   if (scope.empty()) return;
   std::lock_guard g(mutex_);

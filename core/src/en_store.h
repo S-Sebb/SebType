@@ -52,6 +52,9 @@ class EnHistoryStore {
   bool has(std::string_view word) const { return trie_.has(word); }
   const MemoryTrie &trie() const { return trie_; }
 
+  // Returns true when ngrams_ contains at least one recorded transition for ctx.
+  bool hasContext(const NgramContext &ctx) const;
+
   // Returns context-adjusted frequency (0..255) for a candidate word in this history store.
   uint8_t contextFreq(const NgramContext &ctx, std::string_view word, uint8_t baseFreq, int64_t nowSec) const;
 

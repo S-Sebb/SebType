@@ -49,6 +49,7 @@ struct T9Candidate {
 // Precomputed keyboard layout geometry for fast touch-to-key distance and proximity lookup.
 class ProximityMap {
  public:
+  ProximityMap() { std::fill(std::begin(letterIdx_), std::end(letterIdx_), -1); }
   void setLayout(const Layout &layout);
   std::pair<int, int> keyCenter(char32_t code) const;
 
@@ -93,10 +94,16 @@ size_t t9StepCount(std::string_view s);
 // Optional frequency callback: given (word, trieFreq), returns context-adjusted frequency (0..255).
 using FreqCallback = std::function<uint8_t(std::string_view, uint8_t)>;
 
+// Optional lightweight context-boost callback: given a candidate word, returns a bounded boost in [0, 1]
+// applied strictly to prior rarity so contextual completions and typo candidates rise into the top-6 LM pool
+// without reducing spatial edit cost, destabilizing autocorrect thresholds, or breaking exact-word preservation.
+using ContextBoostCallback = std::function<float(std::string_view)>;
+
 // Runs spatial touch-proximity autocorrect, completion, multi-word split, and shortcut search over EnDict or MemoryTrie.
 std::vector<DecoderWord> suggestEnDict(const EnDict &dict, const ProximityMap &prox,
                                        const std::vector<char32_t> &typed, const std::vector<int> &xs,
-                                       const std::vector<int> &ys, int maxResults = kMaxResults);
+                                       const std::vector<int> &ys, int maxResults = kMaxResults,
+                                       const ContextBoostCallback &contextBoost = nullptr);
 
 std::vector<DecoderWord> suggestMemoryTrie(const MemoryTrie &trie, const ProximityMap &prox,
                                            const std::vector<char32_t> &typed, const std::vector<int> &xs,
