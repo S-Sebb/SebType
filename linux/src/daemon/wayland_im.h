@@ -188,12 +188,15 @@ class WaylandImSession final : public FrontendSink {
   WaylandImSession(SebTypeApp *app, WaylandContextSink *sink, Clock clock = std::chrono::steady_clock::now);
 
   void setActiveAppId(const std::string &appId);
+  // Explicitly revokes trusted RecentContext scoping when no active window is confirmed (window closed / observer torn down).
+  void clearActiveAppScope();
   const std::string &activeAppId() const { return activeAppId_; }
 
   bool isActive() const { return active_; }
   uint32_t serial() const { return serial_; }
   const wayland::ContentPolicy &contentPolicy() const { return policy_; }
   bool repeatActive() const { return repeatingKey_.has_value(); }
+  uint64_t contextPushCount() const { return contextPushCount_; }
 
   void setRepeatInfo(int32_t rate, int32_t delay);
 
@@ -220,6 +223,9 @@ class WaylandImSession final : public FrontendSink {
   void cancelRepeat();
   void clearClientPreedit();
   void applyContentPolicy();
+  void applyScope();
+  void forwardSurroundingContext(bool allowStart = false);
+  void invalidatePushedContext();
 
   SebTypeApp *app_ = nullptr;
   WaylandContextSink *sink_ = nullptr;
@@ -236,6 +242,11 @@ class WaylandImSession final : public FrontendSink {
   std::string surroundingText_;
   uint32_t surroundingCursor_ = 0;
   uint32_t surroundingAnchor_ = 0;
+  bool hasSurrounding_ = false;
+  bool hasPushedContext_ = false;
+  Lang lastContextLang_ = Lang::English;
+  SurroundingContext lastContext_{};
+  uint64_t contextPushCount_ = 0;
 
   std::unordered_set<uint32_t> forwardedKeys_;
   std::unordered_set<uint32_t> swallowedKeys_;
@@ -320,6 +331,7 @@ class WaylandIm final : public WaylandContextSink {
   void maybeCreatePopup();
   void registerPlasmaWindow(org_kde_plasma_window *win, bool fromObserver);
   void removePlasmaWindow(TrackedWindow *tw);
+  void syncSessionActiveApp();
   void updateOutputWidth(TrackedOutput *out);
   uint32_t currentXkbMods() const;
 

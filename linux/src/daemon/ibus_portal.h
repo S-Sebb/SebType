@@ -5,6 +5,7 @@
 #include "app.h"
 
 #include <sebtype/types.h>
+#include <sys/types.h>
 #include <systemd/sd-bus.h>
 #include <systemd/sd-event.h>
 
@@ -84,9 +85,15 @@ Key keyFromIbus(uint32_t keyval, uint32_t state);
 ContentPolicy contentPolicyFromIbus(uint32_t purpose, uint32_t hints);
 std::string_view normalizeClientName(std::string_view name);
 bool isGenericClientName(std::string_view name);
+// Builds a kernel-authenticated RecentContext scope ID strictly from the D-Bus sender PID (empty if pid <= 0).
+std::string scopeFromAuthenticatedPid(pid_t pid);
 size_t utf8CodePointCount(std::string_view text);
 size_t utf8ByteOffsetForCodePoints(std::string_view text, size_t codePoints);
 uint32_t utf8CodePointsInPrefix(std::string_view text, size_t byteOffset);
+SurroundingContext extractSurroundingContext(std::string_view text, uint32_t cursorCodePoints,
+                                             uint32_t anchorCodePoints,
+                                             size_t maxBeforeBytes = kMaxSurroundingBeforeBytes,
+                                             size_t maxAfterBytes = kMaxSurroundingAfterBytes);
 PreeditData buildPreeditData(const Preedit &preedit);
 
 }  // namespace ibus
@@ -96,7 +103,7 @@ class IbusPortal;
 class IbusContext final : public FrontendSink {
  public:
   IbusContext(IbusPortal *portal, uint64_t id, std::string objectPath, std::string sender, std::string appId,
-              bool namedApp);
+              bool namedApp, std::string authScope = {});
   ~IbusContext() override;
 
   IbusContext(const IbusContext &) = delete;
@@ -109,12 +116,15 @@ class IbusContext final : public FrontendSink {
   const std::string &objectPath() const { return objectPath_; }
   const std::string &sender() const { return sender_; }
   const std::string &appId() const { return appId_; }
+  const std::string &authScope() const { return authScope_; }
   bool namedApp() const { return namedApp_; }
+  uint64_t contextPushCount() const { return contextPushCount_; }
 
   void onFocusIn();
   void onFocusOut();
   void onReset();
   void onContentType(uint32_t purpose, uint32_t hints);
+  void onSurroundingText(std::string text, uint32_t cursorPos, uint32_t anchorPos);
 
   // FrontendSink
   bool wantsPreeditInPanel(Lang lang, bool pinyinRowSetting) const override;
@@ -131,6 +141,9 @@ class IbusContext final : public FrontendSink {
   void hideLookupTable();
   void hideAuxiliaryText();
   void maybeRequestSurroundingText();
+  bool hasTrustedScope() const;
+  void forwardSurroundingContext(bool allowStart = false);
+  void invalidatePushedContext();
   sd_bus_message *newContextSignal(const char *member) const;
   void emitSimpleSignal(const char *member) const;
   int checkOwner(sd_bus_message *m, sd_bus_error *retError) const;
@@ -166,6 +179,7 @@ class IbusContext final : public FrontendSink {
   std::string sender_;
   std::string appId_;
   bool namedApp_ = false;
+  std::string authScope_;
 
   uint32_t capabilities_ = ibus::kCapPreeditText | ibus::kCapFocus;
   uint32_t purpose_ = 0;
@@ -178,6 +192,10 @@ class IbusContext final : public FrontendSink {
   uint32_t surroundingAnchor_ = 0;
   bool hasSurrounding_ = false;
   bool surroundingRequested_ = false;
+  bool hasPushedContext_ = false;
+  Lang lastContextLang_ = Lang::English;
+  SurroundingContext lastContext_{};
+  uint64_t contextPushCount_ = 0;
 
   int32_t cursorX_ = 0, cursorY_ = 0, cursorW_ = 0, cursorH_ = 0;
   bool hasCursor_ = false;
@@ -219,6 +237,7 @@ class IbusPortal {
   void destroyContextNow(uint64_t id);
   void destroyContextsForSender(const std::string &sender);
   std::pair<std::string, bool> resolveAppIdentity(sd_bus_message *m, const std::string &clientName, uint64_t id);
+  std::string resolveAuthenticatedScope(sd_bus_message *m);
 
   static const sd_bus_vtable kPortalVtable[];
   static int onCreateInputContext(sd_bus_message *m, void *userdata, sd_bus_error *retError);

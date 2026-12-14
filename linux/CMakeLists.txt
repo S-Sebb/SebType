@@ -123,6 +123,8 @@ if(SEBTYPE_TESTS)
 
   add_executable(ibus-portal-test test/ibus_portal_test.cpp)
   target_compile_options(ibus-portal-test PRIVATE -Wall -Wextra)
+  target_compile_definitions(ibus-portal-test PRIVATE
+    SEBTYPE_ZH_DICT="${CMAKE_SOURCE_DIR}/../data/chinese/zh.dict")
   target_link_libraries(ibus-portal-test PRIVATE sebtype-daemon-lib GTest::gtest_main)
   add_test(NAME ibus-portal-test COMMAND ibus-portal-test)
 

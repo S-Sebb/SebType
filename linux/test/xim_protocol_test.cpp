@@ -799,16 +799,20 @@ TEST(XimProtocolTest, ResetIcAndPerAppLanguageMemoryAndMalformedPackets) {
   // Switch focus to GameApp -> starts in home language (English). Switch back to ChatApp -> restores Chinese.
   proto.handlePacket(cid, makeSimpleIcPacket(order, xim::kOpSetIcFocus, 1, 2));
   EXPECT_EQ(app.activeAppId(), "GameApp");
+  EXPECT_EQ(app.core().activeScope(), "GameApp");
   EXPECT_EQ(app.core().language(), Lang::English);
 
   proto.handlePacket(cid, makeSimpleIcPacket(order, xim::kOpSetIcFocus, 1, 1));
   EXPECT_EQ(app.activeAppId(), "ChatApp");
+  EXPECT_EQ(app.core().activeScope(), "ChatApp");
   EXPECT_EQ(app.core().language(), Lang::Chinese);
 
-  // Unnamed window: repeated XNSpotLocation updates must NOT trigger repeated resolveClientApp walks.
+  // Unnamed window: repeated XNSpotLocation updates must NOT trigger repeated resolveClientApp walks,
+  // and unnamed XIM ICs must never receive a trusted RecentContext scope.
   proto.handlePacket(cid, makeCreateIc(order, 1, 0x9999, 0x9999, true, 10, 10));  // ic 3 = unnamed
   const int callsAfterCreate = sink.resolveClientAppCalls;
   proto.handlePacket(cid, makeSimpleIcPacket(order, xim::kOpSetIcFocus, 1, 3));
+  EXPECT_TRUE(app.core().activeScope().empty());
   const int callsAfterFirstFocus = sink.resolveClientAppCalls;
   EXPECT_EQ(callsAfterFirstFocus, callsAfterCreate + 1);
   // Repeated spot moves should perform zero additional parent-window walks.
@@ -816,6 +820,12 @@ TEST(XimProtocolTest, ResetIcAndPerAppLanguageMemoryAndMalformedPackets) {
     proto.handlePacket(cid, makeSetSpot(order, 1, 3, static_cast<int16_t>(20 + i * 5), 40));
   }
   EXPECT_EQ(sink.resolveClientAppCalls, callsAfterFirstFocus);
+
+  // Unfocus clears trusted scope.
+  proto.handlePacket(cid, makeSimpleIcPacket(order, xim::kOpSetIcFocus, 1, 1));
+  EXPECT_EQ(app.core().activeScope(), "ChatApp");
+  proto.handlePacket(cid, makeSimpleIcPacket(order, xim::kOpUnsetIcFocus, 1, 1));
+  EXPECT_TRUE(app.core().activeScope().empty());
 
   // Malformed / truncated packets must never crash or read out of bounds.
   const std::vector<std::vector<uint8_t>> garbage = {

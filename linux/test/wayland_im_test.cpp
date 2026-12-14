@@ -1494,5 +1494,174 @@ TEST(WaylandImTest, DisplaySourceSyncWhileReadPreparedCompletesAndTimesOutWithou
   sd_event_unref(event);
 }
 
+TEST(WaylandImTest, ExtractSurroundingContextUtf8SlicingAndSelection) {
+  // Multi-byte Chinese + emoji: "你"(3) "好"(3) "😀"(4) "世"(3) "界"(3) = 16 bytes
+  const std::string text = "你好😀世界";
+
+  // Idle caret after "😀" (byte 10).
+  const auto idle = extractSurroundingContext(text, 10, 10);
+  EXPECT_EQ(idle.before, "你好😀");
+  EXPECT_EQ(idle.after, "世界");
+  EXPECT_FALSE(idle.selection);
+
+  // Forward selection over "😀" (cursor 10, anchor 6) -> before up to min(6), after from max(10).
+  const auto fwd = extractSurroundingContext(text, 10, 6);
+  EXPECT_EQ(fwd.before, "你好");
+  EXPECT_EQ(fwd.after, "世界");
+  EXPECT_TRUE(fwd.selection);
+
+  // Backward selection over "好😀" (cursor 3, anchor 10).
+  const auto back = extractSurroundingContext(text, 3, 10);
+  EXPECT_EQ(back.before, "你");
+  EXPECT_EQ(back.after, "世界");
+  EXPECT_TRUE(back.selection);
+
+  // UTF-8-safe tail cap (~1000 bytes) and head cap (~64 bytes): never split a 3-byte char.
+  std::string longBefore;
+  for (int i = 0; i < 400; ++i) longBefore += "汉";  // 1200 bytes
+  std::string longAfter;
+  for (int i = 0; i < 30; ++i) longAfter += "字";  // 90 bytes
+  const std::string combined = longBefore + longAfter;
+  const auto capped = extractSurroundingContext(combined, static_cast<uint32_t>(longBefore.size()),
+                                                static_cast<uint32_t>(longBefore.size()));
+  EXPECT_LE(capped.before.size(), kMaxSurroundingBeforeBytes);
+  EXPECT_EQ(capped.before.size() % 3u, 0u);  // intact 3-byte UTF-8 chars
+  EXPECT_EQ(capped.before.size(), 999u);
+  EXPECT_LE(capped.after.size(), kMaxSurroundingAfterBytes);
+  EXPECT_EQ(capped.after.size() % 3u, 0u);  // intact 3-byte UTF-8 chars
+  EXPECT_EQ(capped.after.size(), 63u);
+  EXPECT_FALSE(capped.selection);
+
+  // Mid-codepoint cursor/anchor byte offsets snap safely to codepoint boundaries.
+  const auto snapped = extractSurroundingContext("你好世界", 4, 4);  // byte 4 is inside "好" (bytes 3..5)
+  EXPECT_EQ(snapped.before, "你");
+  EXPECT_EQ(snapped.after, "世界");
+  EXPECT_FALSE(snapped.selection);
+}
+
+TEST(WaylandImTest, TrustedScopeRejectsWaylandUnknownAndClearsOnDeactivate) {
+  ScopedTempDir tmp;
+  SebTypeApp app(nullptr, testAppOpts(tmp.path()));
+  MockWaylandSink sink;
+  auto now = std::chrono::steady_clock::now();
+  WaylandImSession session(&app, &sink, [&now] { return now; });
+
+  // Default "wayland-unknown" must never acquire a RAM scope.
+  session.onActivate(/*appIdSynced=*/false);
+  session.onCommitState(1);
+  EXPECT_TRUE(app.core().activeScope().empty());
+
+  // Late initial settle to a trusted app sets the scope.
+  session.setActiveAppId("org.mozilla.firefox.desktop");
+  EXPECT_EQ(app.core().activeScope(), "org.mozilla.firefox");
+
+  // Deactivate clears scope.
+  session.onDeactivate();
+  EXPECT_TRUE(app.core().activeScope().empty());
+
+  // Re-activating on a known app with appIdSynced=true restores its scope immediately.
+  session.onActivate(/*appIdSynced=*/true);
+  session.onCommitState(2);
+  EXPECT_EQ(app.core().activeScope(), "org.mozilla.firefox");
+
+  // Unsynchronized activation (appIdSynced=false) with stale previous appId MUST keep scope
+  // cleared until the window observer confirms the active window (even when it confirms the same app!).
+  session.onDeactivate();
+  EXPECT_TRUE(app.core().activeScope().empty());
+  session.onActivate(/*appIdSynced=*/false);
+  session.onCommitState(3);
+  EXPECT_EQ(session.activeAppId(), "org.mozilla.firefox");
+  EXPECT_TRUE(app.core().activeScope().empty());
+  // Observer confirms the same app -> settles session and enables its trusted scope.
+  session.setActiveAppId("org.mozilla.firefox.desktop");
+  EXPECT_EQ(app.core().activeScope(), "org.mozilla.firefox");
+
+  // Unsynchronized activation followed by settlement to a different app switches scope to the new app.
+  session.onDeactivate();
+  session.onActivate(/*appIdSynced=*/false);
+  session.onCommitState(4);
+  EXPECT_TRUE(app.core().activeScope().empty());
+  session.setActiveAppId("org.kde.kate.desktop");
+  EXPECT_EQ(app.core().activeScope(), "org.kde.kate");
+
+  // Active window disappears / observer tears down: trusted scope is explicitly revoked even while
+  // activeAppId_ retains the last app as fallback, and requires fresh confirmation to re-enable.
+  session.clearActiveAppScope();
+  EXPECT_EQ(session.activeAppId(), "org.kde.kate");
+  EXPECT_TRUE(app.core().activeScope().empty());
+  session.setActiveAppId("org.kde.kate.desktop");
+  EXPECT_EQ(app.core().activeScope(), "org.kde.kate");
+
+  // RebindApp path (late settle after user override) also sets trusted scope.
+  session.onDeactivate();
+  session.setActiveAppId("wayland-unknown");
+  session.onActivate(/*appIdSynced=*/false);
+  session.onCommitState(5);
+  EXPECT_TRUE(app.core().activeScope().empty());
+  constexpr uint32_t kKeySpace = 57;
+  session.onKey(10, kKeySpace, XKB_KEY_space, mod::Super, wayland::kKeyStatePressed, true);
+  session.onKey(20, kKeySpace, XKB_KEY_space, mod::Super, wayland::kKeyStateReleased, true);
+  ASSERT_EQ(app.core().language(), Lang::Chinese);
+  session.setActiveAppId("com.t3tools.T3Code");
+  EXPECT_EQ(app.core().activeScope(), "com.t3tools.T3Code");
+}
+
+TEST(WaylandImTest, HybridSurroundingTextDedupComposingAndPasswordGating) {
+  ScopedTempDir tmp;
+  SebTypeApp app(nullptr, testAppOpts(tmp.path()));
+  MockWaylandSink sink;
+  WaylandImSession session(&app, &sink);
+
+  session.setActiveAppId("org.kde.kate");
+  session.onActivate(/*appIdSynced=*/true);
+  session.onCommitState(1);
+  app.selectLanguage(Lang::Chinese);
+
+  // Stopped engine must NOT be cold-started by surrounding_text on commit_state.
+  app.core().stop(Lang::Chinese);
+  ASSERT_EQ(app.core().running(Lang::Chinese), nullptr);
+  session.onSurroundingText("未启动时的上下文", 24, 24);
+  session.onCommitState(2);
+  EXPECT_EQ(app.core().running(Lang::Chinese), nullptr);
+  EXPECT_EQ(session.contextPushCount(), 0u);
+
+  // Once the engine is running, surrounding_text + commit_state forwards context once.
+  ASSERT_NE(app.core().engine(Lang::Chinese), nullptr);
+  session.onSurroundingText("今天天气不错", 18, 18);
+  session.onCommitState(3);
+  EXPECT_EQ(session.contextPushCount(), 1u);
+
+  // Redundant identical surrounding_text + commit_state must be deduplicated.
+  session.onSurroundingText("今天天气不错", 18, 18);
+  session.onCommitState(4);
+  EXPECT_EQ(session.contextPushCount(), 1u);
+
+  // Changed text forwards once more.
+  session.onSurroundingText("今天天气真好", 18, 18);
+  session.onCommitState(5);
+  EXPECT_EQ(session.contextPushCount(), 2u);
+
+  // While composing, surrounding_text updates must NOT push setContext.
+  constexpr uint32_t kKeyN = 49;
+  session.onKey(100, kKeyN, XKB_KEY_n, 0, wayland::kKeyStatePressed, true);
+  session.onKey(110, kKeyN, XKB_KEY_n, 0, wayland::kKeyStateReleased, true);
+  ASSERT_TRUE(app.core().running(Lang::Chinese) && app.core().running(Lang::Chinese)->composing());
+  session.onSurroundingText("今天天气真好n", 19, 19);
+  session.onCommitState(6);
+  EXPECT_EQ(session.contextPushCount(), 2u);
+
+  // Password field: even when surrounding_text arrives BEFORE content_type in the same commit_state batch,
+  // password text must NEVER be forwarded to Core::setContext().
+  session.onDeactivate();
+  session.onActivate(/*appIdSynced=*/true);
+  const uint64_t pushesBeforePwd = session.contextPushCount();
+  session.onSurroundingText("super-secret-password", 21, 21);
+  session.onContentType(0, wayland::kContentPurposePassword);
+  session.onCommitState(7);
+  EXPECT_EQ(session.contextPushCount(), pushesBeforePwd);
+  EXPECT_EQ(app.core().field(), Field::Password);
+  EXPECT_TRUE(app.core().activeScope().empty());
+}
+
 }  // namespace
 }  // namespace sebtype::daemon

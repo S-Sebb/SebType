@@ -1071,6 +1071,7 @@ void XimProtocol::handleSetIcValues(ClientState &client, xim::WireReader &reader
   const bool isFocused = (focusedClientId_ == client.clientId && focusedImId_ == imid && focusedIcId_ == icid);
   if (isFocused && windowChanged && app_) {
     app_->focusApp(ic->program);
+    app_->core().setScope(ic->program, ic->namedApp && !ic->program.empty());
   }
 
   if (sink_) {
@@ -1213,6 +1214,7 @@ void XimProtocol::focusIc(uint32_t clientId, uint16_t imid, uint16_t icid) {
   if (app_) {
     app_->setActiveFrontend(this);
     app_->focusApp(ic->program);
+    app_->core().setScope(ic->program, ic->namedApp && !ic->program.empty());
     app_->core().setField(Field::Text, /*learning=*/true);
     app_->updateStatus();
   }
@@ -1227,6 +1229,7 @@ void XimProtocol::unfocusCurrent(bool allowCommit) {
     } else {
       app_->core().clear();
     }
+    app_->core().setScope("", false);
     app_->clearActiveFrontend(this);
   }
   if (sink_) sink_->onPopupHide();

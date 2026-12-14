@@ -3,6 +3,9 @@
 
 #include <gtest/gtest.h>
 
+#include <filesystem>
+#include <unistd.h>
+
 namespace sebtype::daemon {
 namespace {
 
@@ -97,6 +100,99 @@ TEST(IbusPortalTest, Utf8HelpersAndPreeditConversion) {
   EXPECT_FALSE(empty.visible);
   EXPECT_TRUE(empty.text.empty());
   EXPECT_EQ(empty.cursorPos, 0u);
+}
+
+TEST(IbusPortalTest, ExtractSurroundingContextCodePointOffsets) {
+  // "a你好😀b": code points 0:'a', 1:'你', 2:'好', 3:'😀', 4:'b'
+  const std::string mixed = "a你好😀b";
+  const auto idle = ibus::extractSurroundingContext(mixed, 4, 4);
+  EXPECT_EQ(idle.before, "a你好😀");
+  EXPECT_EQ(idle.after, "b");
+  EXPECT_FALSE(idle.selection);
+
+  // Backward selection from cp 4 to cp 1 ("你好😀" selected).
+  const auto sel = ibus::extractSurroundingContext(mixed, 1, 4);
+  EXPECT_EQ(sel.before, "a");
+  EXPECT_EQ(sel.after, "b");
+  EXPECT_TRUE(sel.selection);
+}
+
+TEST(IbusPortalTest, TrustedScopeAndHybridSurroundingText) {
+  namespace fs = std::filesystem;
+  const fs::path tmp = fs::temp_directory_path() / ("sebtype-ibus-test-" + std::to_string(::getpid()));
+  std::error_code ec;
+  fs::remove_all(tmp, ec);
+  fs::create_directories(tmp / "data", ec);
+  fs::create_symlink(SEBTYPE_ZH_DICT, tmp / "data" / "zh.dict", ec);
+
+  EXPECT_EQ(ibus::scopeFromAuthenticatedPid(4242), "ibus-pid:4242");
+  EXPECT_TRUE(ibus::scopeFromAuthenticatedPid(0).empty());
+  EXPECT_TRUE(ibus::scopeFromAuthenticatedPid(-1).empty());
+
+  AppOptions opts;
+  opts.headless = true;
+  opts.configDir = (tmp / "cfg").string();
+  opts.dataDir = (tmp / "data").string();
+  opts.allowLegacyMigration = false;
+  SebTypeApp app(nullptr, opts);
+  IbusPortal portal(&app, nullptr, nullptr);
+
+  // Trusted RecentContext scope comes strictly from the authenticated sender PID, never untrusted clientName.
+  IbusContext wechat(&portal, 1, "/org/freedesktop/IBus/InputContext_1", ":1.10", "wechat", /*namedApp=*/true,
+                     ibus::scopeFromAuthenticatedPid(1001));
+  IbusContext spoofedWechat(&portal, 2, "/org/freedesktop/IBus/InputContext_2", ":1.11", "wechat", /*namedApp=*/true,
+                            ibus::scopeFromAuthenticatedPid(2002));
+  IbusContext unauthenticatedCtx(&portal, 3, "/org/freedesktop/IBus/InputContext_3", ":1.12", "wechat",
+                                 /*namedApp=*/true, /*authScope=*/"");
+
+  // Surrounding text must NOT cold-start a stopped engine.
+  portal.focusContext(&wechat);
+  app.selectLanguage(Lang::Chinese);
+  app.core().stop(Lang::Chinese);
+  ASSERT_EQ(app.core().running(Lang::Chinese), nullptr);
+  EXPECT_EQ(app.core().activeScope(), "ibus-pid:1001");
+  wechat.onSurroundingText("未启动时的上下文", 8, 8);
+  EXPECT_EQ(app.core().running(Lang::Chinese), nullptr);
+  EXPECT_EQ(wechat.contextPushCount(), 0u);
+
+  // Once the engine is running, cached surrounding text is forwarded when FocusIn runs.
+  ASSERT_NE(app.core().engine(Lang::Chinese), nullptr);
+  portal.unfocusContext(&wechat);
+  wechat.onSurroundingText("你好世界", 2, 2);
+  EXPECT_EQ(wechat.contextPushCount(), 0u);  // not focused yet
+  portal.focusContext(&wechat);
+  EXPECT_EQ(app.core().activeScope(), "ibus-pid:1001");
+  EXPECT_EQ(wechat.contextPushCount(), 1u);
+
+  // Duplicate surrounding text while idle is deduplicated.
+  wechat.onSurroundingText("你好世界", 2, 2);
+  EXPECT_EQ(wechat.contextPushCount(), 1u);
+
+  // Changed surrounding text forwards once.
+  wechat.onSurroundingText("你好世界！", 5, 5);
+  EXPECT_EQ(wechat.contextPushCount(), 2u);
+
+  // Password content type blocks surrounding text forwarding and clears scope.
+  wechat.onContentType(ibus::kPurposePassword, 0);
+  EXPECT_EQ(app.core().field(), Field::Password);
+  EXPECT_TRUE(app.core().activeScope().empty());
+  wechat.onSurroundingText("my-password", 11, 11);
+  EXPECT_EQ(wechat.contextPushCount(), 2u);
+
+  // Focus out clears scope.
+  portal.unfocusContext(&wechat);
+  EXPECT_TRUE(app.core().activeScope().empty());
+
+  // Another process claiming clientName="wechat" gets its own PID scope, never PID 1001's.
+  portal.focusContext(&spoofedWechat);
+  EXPECT_EQ(app.core().activeScope(), "ibus-pid:2002");
+
+  // Unauthenticated client (PID lookup failed) receives no scope even with a valid clientName.
+  portal.focusContext(&unauthenticatedCtx);
+  EXPECT_TRUE(app.core().activeScope().empty());
+  portal.unfocusContext(&unauthenticatedCtx);
+
+  fs::remove_all(tmp, ec);
 }
 
 }  // namespace

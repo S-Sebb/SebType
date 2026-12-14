@@ -159,13 +159,24 @@ void replySuffix() {
   CHECK(!decode(before374.substr(0, before374.size() - 1), o));  // cut short within the suffix
 
   Request q = key();
-  q.before = "今日の記者", q.thread = 42;
+  q.before = "今日の記者", q.thread = 42, q.hasBefore = true;
   const std::string asked = encode(q);
   Request d;
-  CHECK(decode(asked, d) && d.before == q.before && d.key.sym == q.key.sym && d.thread == 42);
-  const std::string before674q = asked.substr(0, asked.size() - 4);
-  CHECK(decode(before674q, d) && d.before == q.before && d.thread == 0);
-  CHECK(decode(before674q.substr(0, before674q.size() - 4 - q.before.size()), d) && d.before.empty());
+  CHECK(decode(asked, d) && d.before == q.before && d.key.sym == q.key.sym && d.thread == 42 && d.hasBefore);
+  const std::string before815q = asked.substr(0, asked.size() - 1);
+  Request d815;
+  CHECK(decode(before815q, d815) && d815.before == q.before && d815.thread == 42 && !d815.hasBefore);
+  const std::string before674q = before815q.substr(0, before815q.size() - 4);
+  CHECK(decode(before674q, d) && d.before == q.before && d.thread == 0 && !d.hasBefore);
+  CHECK(decode(before674q.substr(0, before674q.size() - 4 - q.before.size()), d) && d.before.empty() && !d.hasBefore);
+
+  // Empty before with hasBefore=true must round-trip distinctly from hasBefore=false.
+  Request emptyField{Op::FocusIn};
+  emptyField.before.clear();
+  emptyField.hasBefore = true;
+  Request decodedEmpty;
+  CHECK(decode(encode(emptyField), decodedEmpty) && decodedEmpty.op == Op::FocusIn && decodedEmpty.before.empty() &&
+        decodedEmpty.hasBefore);
 }
 
 // A Refresh reads the typing only for the app that typed last (#495): another app's would take its commit. Nor

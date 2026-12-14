@@ -48,10 +48,13 @@ struct Request {
   Lang lang = Lang::English;
   bool learning = true;  // false in a private field (a browser's private window): nothing typed is learned
   uint32_t client = 0;   // the app (its process id), from pipe.h's Guarded; 0 from a text service before #275
-  std::string before;    // Ctrl+Backspace in 日本語: the app's text just before the caret, if it can say (#376)
+  std::string before;    // Surrounding text before caret (TSF ITfRange::GetText) or Ctrl+Backspace undo (#376, #815)
   // From #674: the app's thread that asks (Guarded), so a Refresh reads the typing only for the text service that
   // typed it: an app's windows on other threads have text services of their own. 0 from an older one.
   uint32_t thread = 0;
+  // From #815: true when `before` was freshly read from the app's TSF text store (distinguishing an empty
+  // field `before == ""` from a locked/unavailable app or an older text service).
+  bool hasBefore = false;
 };
 
 // Which app's typing the server's one core holds: the last to send a key or a pick, and its thread. A Reset
@@ -60,6 +63,7 @@ struct Request {
 // of the same app (#674), nor an app whose FocusOut came after another app began typing (#688).
 struct Composer {
   uint32_t client = 0, thread = 0;
+  bool active() const { return client != 0 || thread != 0; }
   bool mine(const Request &q) const { return q.client == client && q.thread == thread; }
   // A key-up from another app or thread than the one typing, late from the app typed in before: it neither takes
   // the typing over nor reaches the core, where it would drop what the one typing has typed.
@@ -211,7 +215,7 @@ inline std::string encode(const Request &r) {
   w.u32(static_cast<uint32_t>(r.op));
   w.u32(r.key.sym), w.u32(r.key.mods), w.b(r.key.release);
   w.i32(r.index), w.b(r.next), w.u32(static_cast<uint32_t>(r.lang)), w.b(r.learning), w.u32(r.client);
-  w.s(r.before), w.u32(r.thread);
+  w.s(r.before), w.u32(r.thread), w.b(r.hasBefore);
   return w.out;
 }
 
@@ -226,6 +230,7 @@ inline bool decode(const std::string &in, Request &r) {
   r.client = rd.atEnd() ? 0 : rd.u32();
   r.before = rd.atEnd() ? std::string{} : rd.s();
   r.thread = rd.atEnd() ? 0 : rd.u32();
+  r.hasBefore = !rd.atEnd() && rd.b();
   return rd.ok();
 }
 

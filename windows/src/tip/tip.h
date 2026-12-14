@@ -123,12 +123,17 @@ class TextService final : public ITfTextInputProcessorEx,
   void setLanguage(REFGUID profile);
   void followLayout();
   // The focused field's input scope, asked once per focus: a password field, where keys go to the app as they
-  // are (as Mozc did), or a private one, where nothing typed is learned (#270).
+  // are (as Mozc did), or a private one, where nothing typed is learned (#270). When beforeOut/hasBeforeOut are
+  // provided for a non-password field, reads up to kMaxSurroundingUnits UTF-16 code units before the selection in
+  // the same synchronous TF_ES_READ edit session (#815).
+  static constexpr LONG kMaxSurroundingUnits = 256;
   enum class Field { Unknown, Text, Private, Password };
-  Field field(ITfContext *context);
-  // The app's text just before the caret, as long as the last commit, empty when it has none, a selection, or
-  // can't say: 日本語's undo deletes its commit there (#376).
-  std::string textBefore(ITfContext *context);
+  Field field(ITfContext *context, std::string *beforeOut = nullptr, bool *hasBeforeOut = nullptr);
+  // Reads up to maxUnits UTF-16 code units before selectionRange (stripping U+FFFC TS_CHAR_EMBEDDED).
+  static bool readSurroundingBefore(TfEditCookie ec, ITfRange *selectionRange, LONG maxUnits, std::wstring &out);
+  // Reads up to maxUnits UTF-16 code units before the selection via a fail-soft synchronous TF_ES_READ edit
+  // session; returns false if the app cannot grant the lock or (when requireEmptySelection is true) text is selected.
+  bool textBefore(ITfContext *context, LONG maxUnits, std::string &out, bool requireEmptySelection = false);
   bool composeOver(TfEditCookie ec, ITfContext *context, const std::wstring &commit);
   // The end of the last commit that the reply's undo deletes: chars characters, empty when it is shorter.
   std::wstring undone(int chars) const;

@@ -123,6 +123,7 @@ object NativeCore {
 
     @JvmStatic external fun selectLanguage(lang: Int)
     @JvmStatic external fun setField(field: Int, learning: Boolean)
+    @JvmStatic external fun setScope(scope: String, named: Boolean)
     @JvmStatic external fun setKeys(keys: Int, landscape: Boolean)
 
     /** A key as an X11 keysym (a character's: [charSym]); [NativeState.taken] says whether the engine took it. */
@@ -206,6 +207,7 @@ object NativeCore {
     const val XK_Return = 0xff0d
     const val XK_Left = 0xff51
     const val XK_Right = 0xff53
+    const val XK_Delete = 0xffff
 }
 
 /** What is typed after a call (sebtype_jni.cpp's state()). Positions are in UTF-16 units, as Android's. */
