@@ -16,8 +16,10 @@ import kotlin.math.roundToInt
  * bar's button (SebType's pig in a cream circle, pink while the action bar is open; hidden while 中文 or 日本語
  * is typed), then the candidates; incognito shows no badge here (#698). 中文 and 日本語 put them in cells at
  * least 58 dp wide (日本語's first 122 dp) with lines between them, scrolling sideways, the first on a pink chip
- * (#28), and the chevron at the right end opens all of them. English has three equal slots, the first candidate in the middle on
- * the chip; a word typed that a space would correct shows on the right, in quotes. While 中文 sets itself up, or after its setup
+ * (#28), and the chevron at the right end opens all of them. English uses three balanced slots when all words fit
+ * legibly without truncation (first candidate in the middle on the chip; a typed word space would correct on the
+ * right, in quotes) and falls back to whole-candidate paging otherwise so English candidates never ellipsize (#828).
+ * While 中文 sets itself up, or after its setup
  * failed, a notice takes the candidates' place; with nothing typed, the text or image just copied is offered
  * (#53 B8). Over a panel (All Actions, emoji, …) it shows ← and the panel's title instead, and All Actions'
  * button, or the emoji and clipboard panels' search (#281). Every size below is in the bar's dp, [BAR_SCALE]
@@ -105,6 +107,8 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
     private var start = 0f
     /** Whether the expand/collapse button is shown at the right end of the bar (#429) */
     private var showExpand = false
+    /** True while [Style.SLOTS] has fallen back to whole-candidate paging because 3 slots cannot fit legibly (#828) */
+    private var slotsPaged = false
     /** Effective width of the expand/collapse button (compacted on narrow floating keyboards, #821) */
     private var expandWidth = button
     /** Notifies the host when the number of whole candidates shown in the bar changes while expanded (#821) */
@@ -191,6 +195,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
             }
             titleRoom = end - button - 6 * dp - 8 * dp
             showExpand = false
+            slotsPaged = false
             drawn = emptyArray()
             start = width.toFloat()
             setItems(out, 0f)
@@ -200,7 +205,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
             barWidth = width.toFloat(),
             chipPref = if (chip != null) chipWidth else 0f,
             menuPref = if (!typing || style == Style.SLOTS) button else 0f,
-            expandPref = if (style != Style.SLOTS && notice == null) button else 0f,
+            expandPref = if (notice == null) button else 0f,
             minStrip = if (notice == null) compactCellWidth else 0f,
         )
         expandWidth = controls.expandWidth
@@ -220,6 +225,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         val clip = clip
         if (notice != null) {
             showExpand = false
+            slotsPaged = false
             drawn = emptyArray()
             out += Item(RectF(0f, 0f, (width - start).coerceAtLeast(0f), h), notice, Role.CANDIDATE, tag = Kind.NOTICE)
         } else {
@@ -233,42 +239,45 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
             }
             val available = (width - start).coerceAtLeast(0f)
             val precomputed = arrayOfNulls<DrawnCandidate>(candidates.size)
+            val cellPad = 2 * CELL_PAD_DP * dp
+            val compactPad = 2 * COMPACT_CELL_PAD_DP * dp
             if (slots) {
-                // Left, middle, right: the candidates' indices in each
-                val order = if (corrected) listOf(2, 0, 1) else listOf(1, 0, 2)
                 val slotPad = 2 * SLOT_PAD_DP * dp
-                val minScale = MIN_SLOT_DP / 18f
-                val labels = order.map { i ->
-                    candidates.getOrNull(i)?.let { if (corrected && i == 1) "\"$it\"" else it }
+                val compactSlotPad = 2 * COMPACT_SLOT_PAD_DP * dp
+                val labels = List(candidates.size) { i ->
+                    if (corrected && i == 1) "\"${candidates[i]}\"" else candidates[i]
                 }
-                val measured = labels.map { it?.let { text.measureText(it) } ?: 0f }
-                val fullNeeds = labels.mapIndexed { s, label -> if (label != null) measured[s] + slotPad else 0f }
-                val minNeeds = labels.mapIndexed { s, label -> if (label != null) measured[s] * minScale + slotPad else 0f }
-                val bounds = layoutEnglishSlots(fullNeeds, minNeeds, available)
-                order.forEachIndexed { slot, i ->
-                    val label = labels[slot] ?: return@forEachIndexed
-                    val (l, rEdge) = bounds[slot]
-                    val slotW = rEdge - l
-                    val room = maxOf(1f, slotW - slotPad)
-                    var (fittedLabel, fittedSize) = if (measured[slot] <= room) label to text.textSize
-                        else fitSlot(label, room, text.textSize, MIN_SLOT_DP * dp) { text.measureText(it) }
-                    var fittedWidth = if (fittedLabel == label && fittedSize == text.textSize) measured[slot] else {
-                        slotText.textSize = fittedSize
-                        slotText.measureText(fittedLabel)
-                    }
-                    if (fittedLabel == label && fittedWidth > room && fittedWidth > 0f && fittedSize > MIN_SLOT_DP * dp) {
-                        fittedSize = maxOf(MIN_SLOT_DP * dp, fittedSize * (room / fittedWidth))
-                        slotText.textSize = fittedSize
-                        fittedWidth = slotText.measureText(fittedLabel)
-                    }
-                    precomputed[i] = DrawnCandidate(fittedLabel, fittedSize, fittedWidth, fullNeeds[slot])
-                    out += Item(RectF(l, 0f, rEdge, h), label, Role.CANDIDATE, tag = i)
+                val measured = List(candidates.size) { text.measureText(labels[it]) }
+                val layout = layoutEnglishCandidates(
+                    textWidths = measured,
+                    corrected = corrected,
+                    available = available,
+                    button = expandWidth,
+                    expanded = expanded,
+                    slotPad = slotPad,
+                    compactSlotPad = compactSlotPad,
+                    cellMin = cellWidth,
+                    compactMin = compactCellWidth,
+                    cellPad = cellPad,
+                    compactPad = compactPad,
+                )
+                slotsPaged = layout.paged
+                showExpand = layout.showExpand
+                extent = layout.extent
+                val cells = if (expanded && layout.paged) layout.cells.filter { it.page == 0 } else layout.cells
+                for (cell in cells) {
+                    val label = labels[cell.index]
+                    val cellW = cell.right - cell.left
+                    val pad = if (layout.paged) (if (cell.compact) compactPad else cellPad)
+                        else (if (cell.compact) compactSlotPad else slotPad)
+                    val room = maxOf(1f, cellW - pad)
+                    val baseW = measured[cell.index]
+                    val naturalW = if (layout.paged) maxOf(cellWidth, baseW + cellPad) else baseW + slotPad
+                    precomputed[cell.index] = precomputeCandidate(label, baseW, naturalW, room, cell.scale)
+                    out += Item(RectF(cell.left, 0f, cell.right, h), label, Role.CANDIDATE, tag = cell.index)
                 }
-                extent = available
-                showExpand = false
             } else {
-                val cellPad = 2 * CELL_PAD_DP * dp
-                val compactPad = 2 * COMPACT_CELL_PAD_DP * dp
+                slotsPaged = false
                 val measured = List(candidates.size) { text.measureText(candidates[it]) }
                 val minWidths = List(candidates.size) { i ->
                     if (i == 0 && style == Style.WIDE_FIRST) wideWidth else cellWidth
@@ -293,19 +302,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                     val room = maxOf(1f, cellW - pad)
                     val baseW = measured[cell.index]
                     val naturalW = maxOf(minWidths[cell.index], baseW + cellPad)
-                    var size = maxOf(1f, text.textSize * cell.scale)
-                    var fittedW = baseW
-                    if (size < text.textSize || baseW > room) {
-                        if (baseW > 0f && size >= text.textSize) size = fitCellTextSize(baseW, room, text.textSize)
-                        slotText.textSize = size
-                        fittedW = slotText.measureText(c)
-                        if (fittedW > room && fittedW > 0f) {
-                            size = maxOf(1f, size * (room / fittedW))
-                            slotText.textSize = size
-                            fittedW = slotText.measureText(c)
-                        }
-                    }
-                    precomputed[cell.index] = DrawnCandidate(c, size, fittedW, naturalW)
+                    precomputed[cell.index] = precomputeCandidate(c, baseW, naturalW, room, cell.scale)
                     out += Item(RectF(cell.left, 0f, cell.right, h), c, Role.CANDIDATE, tag = cell.index)
                 }
             }
@@ -334,7 +331,8 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
 
     override fun viewport() = candidateViewport((width - start).coerceAtLeast(0f), showExpand, expandWidth).coerceAtLeast(0f)
 
-    override fun pageWidth() = if (header == null && notice == null && style != Style.SLOTS && !expanded) viewport() else 0f
+    override fun pageWidth() =
+        if (header == null && notice == null && (style != Style.SLOTS || slotsPaged) && !expanded) viewport() else 0f
 
     override fun origin() = start
 
@@ -362,11 +360,13 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
             is Int -> {
                 // Draw using metrics precomputed in rebuild() so scroll/draw frames never call measureText (#821).
                 val d = drawn.getOrNull(tag) ?: return
-                val slots = style == Style.SLOTS
+                val slots = style == Style.SLOTS && !slotsPaged
                 slotText.textSize = d.textSize
                 val w = d.textWidth
-                val half = if (slots) minOf(maxOf(0f, r.width() / 2 - 5 * dp), maxOf(24 * dp, w / 2 + (SLOT_PAD_DP - 5) * dp))
-                    else candidateChipHalfWidth(r.width(), d.naturalWidth, w, dp)
+                val half = if (slots) {
+                    val slotInset = minOf(5 * dp, maxOf(2 * dp, r.width() / 2 - (w / 2 + 3 * dp)))
+                    minOf(maxOf(0f, r.width() / 2 - slotInset), maxOf(24 * dp, w / 2 + (SLOT_PAD_DP - 5) * dp))
+                } else candidateChipHalfWidth(r.width(), d.naturalWidth, w, dp)
                 if (tag == 0) PixelFrame.CHIP.draw(canvas, r.centerX() - half, r.top + 7 * dp, r.centerX() + half, r.bottom - 7 * dp, px)
                 // A thin line between candidates; English's slots have one before the middle and the right one,
                 // and paged modes omit a leading line on the first candidate of each page.
@@ -448,6 +448,23 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         return if (n < line.length) line.take(maxOf(1, n - 1)) + "…" else line
     }
 
+    /** Precomputes a candidate's non-ellipsized text size and width inside [room], guarding against hinting overrun. */
+    private fun precomputeCandidate(label: String, baseW: Float, naturalW: Float, room: Float, scale: Float): DrawnCandidate {
+        var size = maxOf(1f, text.textSize * scale)
+        var fittedW = baseW
+        if (size < text.textSize || baseW > room) {
+            if (baseW > 0f && size >= text.textSize) size = fitCellTextSize(baseW, room, text.textSize)
+            slotText.textSize = size
+            fittedW = slotText.measureText(label)
+            if (fittedW > room && fittedW > 0f) {
+                size = maxOf(1f, size * (room / fittedW))
+                slotText.textSize = size
+                fittedW = slotText.measureText(label)
+            }
+        }
+        return DrawnCandidate(label, size, fittedW, naturalW)
+    }
+
     /** [fitted] at the title's size, or smaller so [s] fits [room]; its text size */
     private fun fit(s: String, room: Float): Float {
         fitted.textSize = title.textSize
@@ -475,38 +492,17 @@ private const val CELL_PAD_DP = 8f
 /** Tighter horizontal padding on each side when compacting a page to fit more candidates, in bar dp */
 private const val COMPACT_CELL_PAD_DP = 6f
 
+/** Tighter horizontal padding on each side of an English slot (matches [COMPACT_CELL_PAD_DP] so Tier 1/2 have no gap, #828) */
+private const val COMPACT_SLOT_PAD_DP = COMPACT_CELL_PAD_DP
+
 /** Minimum cell width (in screen dp) when compressing excess min-width slack to fit more candidates */
 private const val COMPACT_CELL_MIN_DP = 46f
 
 /** Discrete readability scale steps tried before wrapping a candidate to the next page or grid column (#821) */
 internal val PAGE_SCALE_STEPS = floatArrayOf(1f, 0.88f, 0.78f)
 
-/** Readability floor when gently shrinking a page or grid cell before wrapping to the next page/column (#821) */
+/** Readability floor when gently shrinking a page, English slot bar, or grid cell before wrapping (#821, #828) */
 internal const val MIN_PAGE_SCALE = 0.78f
-
-/** An English candidate shrinks to fit its slot down to this size, then is cut */
-private const val MIN_SLOT_DP = 11f
-
-/**
- * [label] fitted to [room]: its text size, at most [size] and at least [min], and the label itself, cut in the
- * middle with … if it still doesn't fit, so words that differ at either end stay apart. [measure] is the width
- * of a string at [size].
- */
-internal fun fitSlot(label: String, room: Float, size: Float, min: Float, measure: (String) -> Float): Pair<String, Float> {
-    val w = measure(label)
-    if (w <= room + 1e-3f) return label to size
-    val fit = maxOf(min, size * room / w)
-    val scale = fit / size
-    if (w * scale <= room + 1e-3f) return label to fit
-    var keep = label.length - 1
-    while (keep > 1) {
-        val head = (keep + 1) / 2
-        val cut = label.take(head) + "…" + label.takeLast(keep - head)
-        if (measure(cut) * scale <= room + 1e-3f) return cut to fit
-        keep--
-    }
-    return label.take(1) + "…" to fit
-}
 
 /** Whether the expand/collapse button is shown at the right end of the bar (#429). */
 internal fun showExpandButton(slots: Boolean, expanded: Boolean, extent: Float, available: Float) =
@@ -791,4 +787,113 @@ internal fun layoutEnglishSlots(
         x = right
         pair
     }
+}
+
+/**
+ * Two-tier layout for English candidates (`Style.SLOTS`) that eliminates mid-word ellipsis (`…`) completely (#828):
+ * - Tier 1 (`paged = false`): classic balanced 3-slot bar (`[1, 0, 2]`, or `[2, 0, 1]` when [corrected]) whenever every
+ *   present candidate fits whole at or above [MIN_PAGE_SCALE].
+ * - Tier 2 (`paged = true`): whole-candidate horizontal paging in priority order `[0, 1, 2, ...]`, with continuous
+ *   full-bar shrink for any lone ultra-long word wider than the bar.
+ */
+internal data class EnglishCandidateLayout(
+    val paged: Boolean,
+    val cells: List<CandidateCell>,
+    val pageCount: Int,
+    val pageWidth: Float,
+    val extent: Float,
+    val showExpand: Boolean,
+)
+
+/**
+ * Places English candidates with zero mid-word truncation (#828):
+ * 1. When not [expanded], tries fitting up to 3 candidates in classic slot order using [layoutEnglishSlots]:
+ *    first at `1.0x` with [slotPad], then at `1.0x` with [compactSlotPad], then discrete steps in [PAGE_SCALE_STEPS]
+ *    (`0.88x`, `0.78x`) with [compactSlotPad], keeping every present slot at least [compactMin] wide.
+ * 2. Whenever 3-across would overflow or drop below [minScale] (or while [expanded]), falls back seamlessly to
+ *    [layoutCandidatePages] in priority order `[0, 1, 2, ...]`.
+ */
+internal fun layoutEnglishCandidates(
+    textWidths: List<Float>,
+    corrected: Boolean,
+    available: Float,
+    button: Float,
+    expanded: Boolean,
+    slotPad: Float,
+    compactSlotPad: Float,
+    cellMin: Float,
+    compactMin: Float,
+    cellPad: Float,
+    compactPad: Float,
+    minScale: Float = MIN_PAGE_SCALE,
+): EnglishCandidateLayout {
+    if (textWidths.isEmpty()) {
+        val showExpand = expanded
+        val viewport = candidateViewport(available, showExpand, button).coerceAtLeast(0f)
+        return EnglishCandidateLayout(
+            paged = expanded,
+            cells = emptyList(),
+            pageCount = 0,
+            pageWidth = viewport,
+            extent = if (expanded) 0f else available.coerceAtLeast(0f),
+            showExpand = showExpand,
+        )
+    }
+
+    if (!expanded && available > 0f) {
+        val order = if (corrected) intArrayOf(2, 0, 1) else intArrayOf(1, 0, 2)
+        val slotWidths = FloatArray(3) { s -> textWidths.getOrNull(order[s])?.coerceAtLeast(0f) ?: -1f }
+
+        fun trySlots(scale: Float, pad: Float, compact: Boolean): EnglishCandidateLayout? {
+            val needs = List(3) { s ->
+                val w = slotWidths[s]
+                if (w < 0f) 0f else maxOf(compactMin, w * scale + pad)
+            }
+            if (needs.sum() > available + 1e-3f) return null
+            val bounds = layoutEnglishSlots(needs, needs, available)
+            val cells = ArrayList<CandidateCell>(3)
+            for (s in 0..2) {
+                val w = slotWidths[s]
+                if (w < 0f) continue
+                val (l, r) = bounds[s]
+                if (r - l < needs[s] - 1e-2f) return null
+                cells += CandidateCell(order[s], l, r, page = 0, scale = scale, compact = compact)
+            }
+            return EnglishCandidateLayout(
+                paged = false,
+                cells = cells,
+                pageCount = 1,
+                pageWidth = available,
+                extent = available,
+                showExpand = false,
+            )
+        }
+
+        trySlots(1f, slotPad, compact = false)?.let { return it }
+        trySlots(1f, compactSlotPad, compact = true)?.let { return it }
+        for (step in PAGE_SCALE_STEPS) {
+            if (step >= 1f || step < minScale - 1e-4f) continue
+            trySlots(step, compactSlotPad, compact = true)?.let { return it }
+        }
+    }
+
+    val paged = layoutCandidatePages(
+        textWidths = textWidths,
+        minWidths = List(textWidths.size) { cellMin },
+        available = available,
+        button = button,
+        expanded = expanded,
+        compactMin = compactMin,
+        cellPad = cellPad,
+        compactPad = compactPad,
+        minScale = minScale,
+    )
+    return EnglishCandidateLayout(
+        paged = true,
+        cells = paged.cells,
+        pageCount = paged.pageCount,
+        pageWidth = paged.pageWidth,
+        extent = paged.extent,
+        showExpand = paged.showExpand,
+    )
 }

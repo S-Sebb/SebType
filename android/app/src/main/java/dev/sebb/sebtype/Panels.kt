@@ -24,14 +24,17 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
     private val line = Paint().apply { color = Picnic.OUTLINE }
     private var candidates = emptyList<String>()
     private var from = 0
+    private var quoted = -1
     /** Precomputed text size per grid item (indexed by `tag - from`) so [drawItem] avoids measureText (#821) */
     private var textSizes = FloatArray(0)
 
-    /** [from]: the first one not in the bar */
-    fun show(candidates: List<String>, from: Int) {
-        if (this.candidates == candidates && this.from == from && (items.isNotEmpty() || from >= candidates.size)) return
+    /** [from]: the first one not in the bar; [quoted]: index drawn in quotes (English literal word when corrected) */
+    fun show(candidates: List<String>, from: Int, quoted: Int = -1) {
+        if (this.candidates == candidates && this.from == from && this.quoted == quoted &&
+            (items.isNotEmpty() || from >= candidates.size)) return
         this.candidates = candidates
         this.from = from
+        this.quoted = quoted
         rebuild()
     }
 
@@ -61,7 +64,7 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
         val pad = 12 * density
         // A long candidate takes as many columns as it needs, gently shrinking up to MIN_PAGE_SCALE before spanning extra columns.
         for (i in from until candidates.size) {
-            val label = candidates[i]
+            val label = if (i == quoted) "\"${candidates[i]}\"" else candidates[i]
             val measured = text.measureText(label)
             val span = candidateGridSpan(measured, col, columns, pad)
             if (c + span > columns) { c = 0; y += rowH }

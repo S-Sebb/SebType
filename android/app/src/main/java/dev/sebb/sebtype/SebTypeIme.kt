@@ -1303,7 +1303,8 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             lang == JAPANESE -> CandidateBar.Style.WIDE_FIRST
             else -> CandidateBar.Style.CELLS
         }
-        bar.show(candidates, composing, style, lang == ENGLISH && composing && st?.selected == 0, barOpen, chip, notice,
+        val corrected = lang == ENGLISH && composing && st?.selected == 0
+        bar.show(candidates, composing, style, corrected, barOpen, chip, notice,
             header, expanded, clip)
         val on = if (incognito) setOf(Action.INCOGNITO) else emptySet()
         val traditional = if (lang == CHINESE) Engines.setting("Chinese", "Traditional") == true else null
@@ -1315,7 +1316,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         val autofilling = autofill.showing && candidates.isEmpty() && shown == Panel.NONE
         autofill.visibility = if (autofilling) View.VISIBLE else View.GONE
         bar.visibility = if (autofilling) View.INVISIBLE else View.VISIBLE
-        if (expanded) grid.show(candidates, bar.shownCount())
+        if (expanded) grid.show(candidates, bar.shownCount(), quoted = if (corrected) 1 else -1)
         when (shown) {
             Panel.ACTIONS, Panel.EDIT -> actions.show(traditional, on, Action.pinned(this), shown == Panel.EDIT)
             Panel.CLIPBOARD -> clips.show()
