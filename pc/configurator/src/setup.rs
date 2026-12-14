@@ -234,8 +234,8 @@ pub enum Need {
     /// Linux: KDE's session started with XMODIFIERS and without a global IM module, which only a login
     /// gives the apps it starts (X11 apps reach SebType through XMODIFIERS). The button logs out.
     LogIn,
-    /// Linux: a global `*_IM_MODULE` line, which SebType leaves to the person (pc/linux/README.md). The
-    /// button opens the file.
+    /// Linux: a global `*_IM_MODULE` or stale `XMODIFIERS=@im=fcitx` line, which SebType leaves to the
+    /// person (pc/linux/README.md). The button turns it off in user files or opens system files.
     ImModule {
         file: std::path::PathBuf,
         line: usize,
