@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "cjk_context.h"
 #include "sblm_model.h"
 
 namespace ja_lm {
@@ -44,6 +45,11 @@ public:
     ~Model() = default;
     Model(const Model &) = delete;
     Model &operator=(const Model &) = delete;
+
+    // Configures the anchored hysteresis context window in UTF-8 characters (defaults: 128..256).
+    void setContextBudget(size_t minChars, size_t maxChars);
+    // Returns the normalized, windowed context string read by the model for CONTEXT.
+    std::string window(const std::string &context) const;
 
     // Reads CONTEXT ahead so subsequent score()/generate()/plain() calls only decode what follows.
     void prime(const std::string &context);
@@ -84,9 +90,10 @@ public:
 
 private:
     std::vector<int> tokenize(const std::string &text) const;
-    std::vector<int> contextTokens(const std::string &context) const;
+    size_t maxContextTokens() const;
+    std::vector<int> contextTokens(const std::string &context);
     std::vector<int> typedTokens(const std::string &typed) const;
-    std::vector<int> examplePrefix(const std::string &context, const std::string &typed) const;
+    std::vector<int> examplePrefix(const std::string &context, const std::string &typed);
     std::vector<float> advance(const std::vector<int> &prefix);
     void clearBranches();
     void resetState();
@@ -105,6 +112,7 @@ private:
     std::vector<int> mCached;
     std::vector<int32_t> mCachedCells;
     std::vector<int32_t> mBranchCells;
+    sblm_cjk::ContextWindow mCtxWindow;
 
     struct Node {
         int32_t cell;

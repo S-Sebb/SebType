@@ -12,9 +12,8 @@
 namespace sebtype_lm {
 namespace {
 
-constexpr size_t CONTEXT_CHARS = 300;
-constexpr size_t CONTEXT_STEP = 150;
-constexpr int CELLS = 512;
+constexpr int CELLS = 768;
+constexpr size_t MAX_HINT_LETTERS = 64;
 constexpr int NEXT_WORD_PIECES = 5;
 constexpr int NEXT_WORD_MAX_PIECES = 4;
 constexpr size_t NEXT_WORDS_SHOWN = 3;
@@ -28,8 +27,33 @@ const std::string SPACE = "\xe2\x96\x81";
 const std::set<std::string> CONTRACTION_ENDS = {"t", "s", "d", "m", "ll", "re", "ve"};
 
 bool sentenceStart(const std::string &context) {
-    const auto end = context.find_last_not_of(" \n");
-    return end == std::string::npos || std::string(".!?\n").find(context[end]) != std::string::npos;
+    const auto end = context.find_last_not_of(" \t");
+    return end == std::string::npos || std::string(".!?\r\n").find(context[end]) != std::string::npos;
+}
+
+std::string normalizeEnContext(const std::string &context) {
+    std::string out;
+    out.reserve(context.size() + 8);
+    size_t i = 0;
+    while (i < context.size()) {
+        if (context[i] == '\n' || context[i] == '\r') {
+            while (i < context.size() && (context[i] == '\n' || context[i] == '\r' || context[i] == ' ')) {
+                ++i;
+            }
+            while (!out.empty() && out.back() == ' ') out.pop_back();
+            if (!out.empty()) {
+                const bool hasPunct = std::string(".!?,;:").find(out.back()) != std::string::npos;
+                if (!hasPunct) out.push_back('.');
+                if (i < context.size()) out.push_back(' ');
+            }
+        } else {
+            out.push_back(context[i++]);
+        }
+    }
+    const auto last = out.find_last_not_of(' ');
+    if (last == std::string::npos) return {};
+    out.erase(last + 1);
+    return out;
 }
 
 std::string lower(std::string s) {
@@ -179,30 +203,61 @@ Model::Model(const std::string &path, int threads, bool polling, int64_t offset,
     mSession = std::make_unique<sblm::Session>(mModel, threads, polling, CELLS);
 }
 
+void Model::setContextBudget(size_t minChars, size_t maxChars) {
+    constexpr size_t kMaxBudgetChars = 4096;
+    mMaxContextChars = std::min(maxChars, kMaxBudgetChars);
+    mMinContextChars = mMaxContextChars == 0 ? 0 : std::clamp<size_t>(minChars, 1, mMaxContextChars);
+}
+
 std::vector<int> Model::tokenize(const std::string &text, bool bos) const {
     return mModel.tokenizer().encode(text, bos);
 }
 
 std::string Model::window(const std::string &context) const {
-    const auto newline = context.rfind('\n');
-    std::string line = context.substr(newline == std::string::npos ? 0 : newline + 1);
-    line.erase(line.find_last_not_of(' ') + 1);
-    if (line.size() <= CONTEXT_CHARS) return line;
-    const size_t earliest = line.size() - CONTEXT_CHARS, latest = line.size() - (CONTEXT_CHARS - CONTEXT_STEP);
-    if (!mWindow.empty()) {
+    if (mMaxContextChars == 0) return {};
+    std::string line = normalizeEnContext(context);
+    if (line.size() <= mMaxContextChars) return line;
+    const size_t earliest = line.size() - mMaxContextChars;
+    const size_t latest = line.size() - mMinContextChars;
+    if (mMinContextChars < mMaxContextChars && !mWindow.empty()) {
         for (auto at = line.rfind(mWindow, latest); at != std::string::npos && at >= earliest;
              at = (at == 0 ? std::string::npos : line.rfind(mWindow, at - 1))) {
             if (at > 0 && line[at - 1] == ' ') return line.substr(at);
         }
     }
-    auto space = line.rfind(' ', latest - 1);
+    auto space = latest > 0 ? line.rfind(' ', latest - 1) : std::string::npos;
     if (space == std::string::npos || space + 1 < earliest) space = line.find(' ', latest);
     return space == std::string::npos ? "" : line.substr(space + 1);
 }
 
 std::vector<int> Model::contextTokens(const std::string &context) {
     mWindow = window(fold(context));
-    return tokenize(mWindow, true);
+    std::vector<int> toks = tokenize(mWindow, true);
+    const size_t maxCtx = static_cast<size_t>(mModel.header().max_ctx);
+    const size_t maxToks = maxCtx > 96 ? (maxCtx - 96) : std::max<size_t>(1, maxCtx / 2);
+    if (toks.size() > maxToks) {
+        const size_t targetToks = std::max<size_t>(1, (maxToks * 3) / 4);
+        while (toks.size() > maxToks || (toks.size() > targetToks && mWindow.size() > mMinContextChars)) {
+            const auto sp = mWindow.find(' ');
+            if (sp == std::string::npos || sp + 1 >= mWindow.size()) break;
+            const size_t goal = (mWindow.size() > mMinContextChars) ? targetToks : maxToks;
+            const size_t excess = toks.size() > goal ? (toks.size() - goal) : 1;
+            const size_t jump = std::min(mWindow.size() - 1, std::max<size_t>(sp + 1, excess));
+            auto cut = mWindow.find(' ', jump);
+            if (cut == std::string::npos || cut + 1 >= mWindow.size()) cut = sp;
+            mWindow.erase(0, cut + 1);
+            toks = tokenize(mWindow, true);
+        }
+        if (toks.size() > maxToks) {
+            if (maxToks <= 1) {
+                toks.resize(maxToks);
+            } else {
+                const size_t keepTail = maxToks - 1;
+                toks.erase(toks.begin() + 1, toks.end() - static_cast<std::ptrdiff_t>(keepTail));
+            }
+        }
+    }
+    return toks;
 }
 
 void Model::dropBranches() {
@@ -452,10 +507,14 @@ std::vector<float> Model::score(const std::string &context, const std::string &t
     };
 
     std::vector<int> prefix = contextTokens(textShouted ? lower(folded) : context);
+    const size_t maxCtx = static_cast<size_t>(mModel.header().max_ctx);
     prefix.push_back(mTypo);
     const size_t hintStart = prefix.size();
     const std::string letters = hintLetters(typedText);
-    for (char c : letters) prefix.push_back(mLetter[ALPHABET.find(c)]);
+    const size_t maxHint = std::min<size_t>(MAX_HINT_LETTERS, maxCtx > hintStart + 2 ? maxCtx - hintStart - 2 : 0);
+    for (size_t li = 0; li < std::min(letters.size(), maxHint); ++li) {
+        prefix.push_back(mLetter[ALPHABET.find(letters[li])]);
+    }
     prefix.push_back(mSep);
     const std::vector<float> rootLogits = advance(prefix);
     const float *logits = rootLogits.data();
@@ -507,6 +566,11 @@ std::vector<float> Model::score(const std::string &context, const std::string &t
             terms[i].push_back({static_cast<int>(followers[i].size()) - 1, -1});
         else if (!followers[i].empty())
             followers[i].pop_back();
+        if (from[i] + followers[i].size() > maxCtx) {
+            followers[i].clear();
+            terms[i].clear();
+            out[i] = -INFINITY;
+        }
     }
 
     auto inText = [&](const std::string &w) {
@@ -515,9 +579,18 @@ std::vector<float> Model::score(const std::string &context, const std::string &t
         for (int t : tokenize(shown(fold(w), true), false))
             terms.back().push_back({static_cast<int>(f.size()) - 1, t}), f.push_back(t);
         terms.back().push_back({static_cast<int>(f.size()) - 1, -1});
-        followers.push_back(std::move(f));
-        from.push_back(hintStart - 2);
-        out.push_back(0.0f);
+        const size_t startAt = hintStart - 2;
+        if (startAt + f.size() > maxCtx) {
+            f.clear();
+            terms.back().clear();
+            followers.push_back(std::move(f));
+            from.push_back(startAt);
+            out.push_back(-INFINITY);
+        } else {
+            followers.push_back(std::move(f));
+            from.push_back(startAt);
+            out.push_back(0.0f);
+        }
         return out.size() - 1;
     };
 
@@ -587,6 +660,7 @@ std::vector<float> Model::score(const std::string &context, const std::string &t
     for (const auto &[capped, raised] : shares) {
         const auto logSum = [](const std::vector<float> &v) {
             const float top = *std::max_element(v.begin(), v.end());
+            if (!std::isfinite(top)) return -INFINITY;
             float sum = 0.0f;
             for (float x : v) sum += std::exp(x - top);
             return top + std::log(sum);
@@ -595,10 +669,13 @@ std::vector<float> Model::score(const std::string &context, const std::string &t
         for (const auto &group : {capped, raised})
             for (const auto &[i, text] : group) hints.push_back(hinted[i]), texts.push_back(out[text]);
         const float both = logSum(hints), all = logSum(texts);
+        if (!std::isfinite(both) || !std::isfinite(all)) continue;
         for (const auto &[c, text] : capped) out[c] = std::min(out[c], both + out[text] - all);
         std::vector<float> rh, rt;
         for (const auto &[t, text] : raised) rh.push_back(hinted[t]), rt.push_back(out[text]);
-        const float lift = std::max(0.0f, both + logSum(rt) - all - logSum(rh));
+        const float rhl = logSum(rh), rtl = logSum(rt);
+        if (!std::isfinite(rhl) || !std::isfinite(rtl)) continue;
+        const float lift = std::max(0.0f, both + rtl - all - rhl);
         for (const auto &[t, text] : raised) out[t] = hinted[t] + lift;
     }
     out.resize(words.size());
@@ -617,6 +694,7 @@ std::vector<float> Model::scoreInContext(const std::string &context, const std::
     const float *logits = rootLogits.data();
     const Row start = row(logits);
 
+    const size_t maxCtx = static_cast<size_t>(mModel.header().max_ctx);
     std::vector<std::vector<int>> pieces(words.size());
     for (size_t i = 0; i < words.size(); ++i) {
         for (size_t pos = 0; pos <= words[i].size();) {
@@ -627,7 +705,8 @@ std::vector<float> Model::scoreInContext(const std::string &context, const std::
             pieces[i].insert(pieces[i].end(), part.begin(), part.end());
             pos = space + 1;
         }
-        if (pieces[i].empty()) {
+        if (pieces[i].empty() || prefix.size() + pieces[i].size() > maxCtx) {
+            pieces[i].clear();
             out[i] = -INFINITY;
         } else {
             out[i] = logSoftmax(logits, pieces[i][0], start);

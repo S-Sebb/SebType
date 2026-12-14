@@ -192,22 +192,66 @@ void f32ToFp16RowNeon(const float *src, uint16_t *dst, int n) {
     for (; i < n; ++i) dst[i] = f32ToFp16Scalar(src[i]);
 }
 
-void canonConvAddNeon(float *xm, const float *x1, const float *x2, const float *x3,
+constexpr float kCanonFp16Threshold = 32768.0f;
+
+float f32ToScaledFp16RowNeon(const float *src, uint16_t *dst, int n) {
+    float32x4_t vmax = vdupq_n_f32(0.0f);
+    int i = 0;
+    for (; i + 3 < n; i += 4) {
+        vmax = vmaxq_f32(vmax, vabsq_f32(vld1q_f32(src + i)));
+    }
+    float maxAbs = vmaxvq_f32(vmax);
+    for (; i < n; ++i) {
+        const float a = std::fabs(src[i]);
+        if (a > maxAbs) maxAbs = a;
+    }
+    if (!std::isfinite(maxAbs) || maxAbs <= kCanonFp16Threshold) {
+        f32ToFp16RowNeon(src, dst, n);
+        return 1.0f;
+    }
+    int exp = 0;
+    std::frexp(maxAbs / kCanonFp16Threshold, &exp);
+    const float scale = std::ldexp(1.0f, exp);  // exact power of two -> zero mantissa rounding on scale/unscale
+    const float invScale = std::ldexp(1.0f, -exp);
+    const float32x4_t vInv = vdupq_n_f32(invScale);
+    i = 0;
+    for (; i + 3 < n; i += 4) {
+        const float16x4_t h = vcvt_f16_f32(vmulq_f32(vld1q_f32(src + i), vInv));
+        vst1_u16(dst + i, vreinterpret_u16_f16(h));
+    }
+    for (; i < n; ++i) dst[i] = f32ToFp16Scalar(src[i] * invScale);
+    return scale;
+}
+
+void canonConvAddNeon(float *xm, const uint16_t *x1, float s1, const uint16_t *x2, float s2,
+                      const uint16_t *x3, float s3,
                       const float *w0, const float *w1, const float *w2, const float *w3, int n) {
+    const float32x4_t vs1 = vdupq_n_f32(s1);
+    const float32x4_t vs2 = vdupq_n_f32(s2);
+    const float32x4_t vs3 = vdupq_n_f32(s3);
     int d = 0;
     for (; d + 3 < n; d += 4) {
         const float32x4_t vx = vld1q_f32(xm + d);
         float32x4_t vy = vmulq_f32(vld1q_f32(w3 + d), vx);
-        if (x1) vy = vfmaq_f32(vy, vld1q_f32(w2 + d), vld1q_f32(x1 + d));
-        if (x2) vy = vfmaq_f32(vy, vld1q_f32(w1 + d), vld1q_f32(x2 + d));
-        if (x3) vy = vfmaq_f32(vy, vld1q_f32(w0 + d), vld1q_f32(x3 + d));
+        if (x1) {
+            const float32x4_t v1 = vmulq_f32(vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16(x1 + d))), vs1);
+            vy = vfmaq_f32(vy, vld1q_f32(w2 + d), v1);
+        }
+        if (x2) {
+            const float32x4_t v2 = vmulq_f32(vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16(x2 + d))), vs2);
+            vy = vfmaq_f32(vy, vld1q_f32(w1 + d), v2);
+        }
+        if (x3) {
+            const float32x4_t v3 = vmulq_f32(vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16(x3 + d))), vs3);
+            vy = vfmaq_f32(vy, vld1q_f32(w0 + d), v3);
+        }
         vst1q_f32(xm + d, vaddq_f32(vx, vy));
     }
     for (; d < n; ++d) {
         float y = w3[d] * xm[d];
-        if (x1) y += w2[d] * x1[d];
-        if (x2) y += w1[d] * x2[d];
-        if (x3) y += w0[d] * x3[d];
+        if (x1) y += w2[d] * (fp16ToF32Arm(x1[d]) * s1);
+        if (x2) y += w1[d] * (fp16ToF32Arm(x2[d]) * s2);
+        if (x3) y += w0[d] * (fp16ToF32Arm(x3[d]) * s3);
         xm[d] += y;
     }
 }
@@ -226,6 +270,7 @@ const KernelOps &neonKernels() {
         dotF32F16Neon,
         axpyF32F16Neon,
         f32ToFp16RowNeon,
+        f32ToScaledFp16RowNeon,
         canonConvAddNeon,
     };
     return kOps;

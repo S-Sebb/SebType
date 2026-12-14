@@ -31,7 +31,7 @@ stamp_inputs() {
       "$repo/core/src/chinese.cpp" "$repo/core/include/sebtype/hosts.h" \
       "$repo/core/src/pinyin.cpp" "$repo/core/src/pinyin_dict.cpp" "$repo/core/src/pinyin_lattice.cpp" "$repo/core/src/pinyin_store.cpp" \
       "$repo/data/chinese/zh.dict" \
-      "$repo/engines/sebtype-lm/zh_lm.h" "$repo/engines/sebtype-lm/zh_lm.cpp"; do
+      "$repo/engines/sebtype-lm/cjk_context.h" "$repo/engines/sebtype-lm/zh_lm.h" "$repo/engines/sebtype-lm/zh_lm.cpp"; do
       [[ -f $f ]] && sha256sum "$f"
     done
     for d in "$run/dev" "$repo/android/test/chinese-lm/src" "$repo/engines/sebtype-lm/rt"; do

@@ -41,7 +41,7 @@ SEBTYPE_SOURCES=(VERSION core linux pc/icons pc/linux/setup-ime.sh pc/configurat
   windows/data/sebtype-logo.png
   data/chinese/zh.dict data/chinese/LICENSE data/wubi/wb86.dict data/wubi/LICENSE
   data/japanese/ja.dict data/japanese/LICENSE data/japanese/SOURCE.txt
-  engines/sebtype-lm/CMakeLists.txt engines/sebtype-lm/rt engines/sebtype-lm/sebtype_lm.cpp
+  engines/sebtype-lm/CMakeLists.txt engines/sebtype-lm/cjk_context.h engines/sebtype-lm/rt engines/sebtype-lm/sebtype_lm.cpp
   engines/sebtype-lm/sebtype_lm.h engines/sebtype-lm/zh_lm.cpp engines/sebtype-lm/zh_lm.h engines/sebtype-lm/chinese.sblm
   engines/sebtype-lm/ja_lm.cpp engines/sebtype-lm/ja_lm.h engines/sebtype-lm/japanese.sblm)
 # The files in SEBTYPE_SOURCES' folders that no build reads, left out of the packed sources and so of the keys:

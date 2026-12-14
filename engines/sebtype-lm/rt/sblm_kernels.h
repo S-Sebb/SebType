@@ -38,9 +38,12 @@ struct KernelOps {
     float (*dotF32F16)(const float *a, const uint16_t *b, int n);
     void (*axpyF32F16)(float *out, const uint16_t *v, float scale, int n);
 
-    // Vectorized FP32 -> FP16 conversion (KV cache) and FP32 Canon Conv1d(k=4) residual update.
+    // Vectorized FP32 -> FP16 (KV cache), power-of-2 scaled FP32 -> FP16 (Canon cache: scale=1 when
+    // maxAbs<=32768 else smallest power of two >= maxAbs/32768), and scaled-FP16 Canon Conv1d(k=4).
     void (*f32ToFp16)(const float *src, uint16_t *dst, int n);
-    void (*canonConvAdd)(float *xm, const float *x1, const float *x2, const float *x3,
+    float (*f32ToScaledFp16)(const float *src, uint16_t *dst, int n);
+    void (*canonConvAdd)(float *xm, const uint16_t *x1, float s1, const uint16_t *x2, float s2,
+                         const uint16_t *x3, float s3,
                          const float *w0, const float *w1, const float *w2, const float *w3, int n);
 };
 

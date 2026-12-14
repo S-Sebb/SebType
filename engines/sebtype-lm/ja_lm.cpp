@@ -10,47 +10,11 @@
 namespace ja_lm {
 namespace {
 
-constexpr size_t CONTEXT_CHARS = 64;
-constexpr int CELLS = 512;
+constexpr int CELLS = 768;
 constexpr size_t TREE_MAX = 240;
 constexpr int NEXT_FIRST = 8;
 constexpr int NEXT_BEAM = 6;
 constexpr int NEXT_MAX = 6;
-
-char32_t nextCodepoint(const std::string &s, size_t &pos) {
-    if (pos >= s.size()) return 0;
-    const unsigned char c = static_cast<unsigned char>(s[pos]);
-    if (c < 0x80) {
-        pos += 1;
-        return c;
-    }
-    if ((c >> 5) == 0x6 && pos + 1 < s.size()) {
-        const unsigned char c1 = static_cast<unsigned char>(s[pos + 1]);
-        if ((c1 & 0xc0) == 0x80) {
-            pos += 2;
-            return ((c & 0x1f) << 6) | (c1 & 0x3f);
-        }
-    }
-    if ((c >> 4) == 0xe && pos + 2 < s.size()) {
-        const unsigned char c1 = static_cast<unsigned char>(s[pos + 1]);
-        const unsigned char c2 = static_cast<unsigned char>(s[pos + 2]);
-        if ((c1 & 0xc0) == 0x80 && (c2 & 0xc0) == 0x80) {
-            pos += 3;
-            return ((c & 0x0f) << 12) | ((c1 & 0x3f) << 6) | (c2 & 0x3f);
-        }
-    }
-    if ((c >> 3) == 0x1e && pos + 3 < s.size()) {
-        const unsigned char c1 = static_cast<unsigned char>(s[pos + 1]);
-        const unsigned char c2 = static_cast<unsigned char>(s[pos + 2]);
-        const unsigned char c3 = static_cast<unsigned char>(s[pos + 3]);
-        if ((c1 & 0xc0) == 0x80 && (c2 & 0xc0) == 0x80 && (c3 & 0xc0) == 0x80) {
-            pos += 4;
-            return ((c & 0x07) << 18) | ((c1 & 0x3f) << 12) | ((c2 & 0x3f) << 6) | (c3 & 0x3f);
-        }
-    }
-    pos += 1;
-    return 0;
-}
 
 bool isJapanese(char32_t c) {
     return (c >= 0x3400 && c <= 0x4dbf) ||
@@ -63,7 +27,7 @@ bool isJapanese(char32_t c) {
 
 bool isSingleJapanesePiece(const std::string &s) {
     size_t pos = 0;
-    const char32_t cp = nextCodepoint(s, pos);
+    const char32_t cp = sblm_cjk::nextCodepoint(s, pos);
     return pos == s.size() && cp != 0 && isJapanese(cp);
 }
 
@@ -72,15 +36,6 @@ bool isTypedChar(char32_t c) {
            c == 0x30fc ||
            (c >= 'a' && c <= 'z') ||
            c == '\'' || c == '-';
-}
-
-std::string lastChars(const std::string &s, size_t n) {
-    size_t i = s.size(), count = 0;
-    while (i > 0 && count < n) {
-        --i;
-        if ((static_cast<unsigned char>(s[i]) & 0xc0) != 0x80) count++;
-    }
-    return s.substr(i);
 }
 
 struct Timer {
@@ -127,18 +82,32 @@ Model::Model(const std::string &path, int threads, bool polling, int64_t offset,
     }
     if (mJa.empty()) throw std::runtime_error("sblm-ja-lm: no Japanese pieces in vocabulary");
     mSession = std::make_unique<sblm::Session>(mModel, threads, polling, CELLS);
+    const size_t maxText = maxContextTokens() > 1 ? maxContextTokens() - 1 : 0;
+    mCtxWindow.setBudget(128, 256, maxText);
+}
+
+size_t Model::maxContextTokens() const {
+    const size_t maxCtx = static_cast<size_t>(mModel.header().max_ctx);
+    return maxCtx > kMaxInput + 48 ? std::min<size_t>(384, maxCtx - kMaxInput - 48)
+                                   : (maxCtx > 16 ? maxCtx / 2 : 1);
+}
+
+void Model::setContextBudget(size_t minChars, size_t maxChars) {
+    const size_t maxText = maxContextTokens() > 1 ? maxContextTokens() - 1 : 0;
+    mCtxWindow.setBudget(minChars, maxChars, maxText);
+}
+
+std::string Model::window(const std::string &context) const {
+    return mCtxWindow.window(context);
 }
 
 std::vector<int> Model::tokenize(const std::string &text) const {
     return mModel.tokenizer().encodeChar(text, false);
 }
 
-std::vector<int> Model::contextTokens(const std::string &context) const {
-    const auto nl = context.rfind('\n');
-    std::vector<int> out{mBos};
-    const auto text = tokenize(lastChars(nl == std::string::npos ? context : context.substr(nl + 1), CONTEXT_CHARS));
-    out.insert(out.end(), text.end() - static_cast<std::ptrdiff_t>(std::min(text.size(), CONTEXT_CHARS)), text.end());
-    return out;
+std::vector<int> Model::contextTokens(const std::string &context) {
+    return mCtxWindow.tokenizeClamped(context, mBos, maxContextTokens(),
+                                      [this](const std::string &s) { return tokenize(s); });
 }
 
 std::vector<int> Model::typedTokens(const std::string &typed) const {
@@ -146,7 +115,7 @@ std::vector<int> Model::typedTokens(const std::string &typed) const {
     filtered.reserve(typed.size());
     for (size_t pos = 0; pos < typed.size();) {
         const size_t start = pos;
-        const char32_t cp = nextCodepoint(typed, pos);
+        const char32_t cp = sblm_cjk::nextCodepoint(typed, pos);
         if (cp >= 'A' && cp <= 'Z') {
             filtered.push_back(static_cast<char>(cp - 'A' + 'a'));
         } else if (isTypedChar(cp)) {
@@ -158,7 +127,7 @@ std::vector<int> Model::typedTokens(const std::string &typed) const {
     return toks;
 }
 
-std::vector<int> Model::examplePrefix(const std::string &context, const std::string &typed) const {
+std::vector<int> Model::examplePrefix(const std::string &context, const std::string &typed) {
     std::vector<int> prefix = contextTokens(context);
     prefix.push_back(mT);
     const auto typ = typedTokens(typed);
@@ -181,6 +150,7 @@ void Model::resetState() {
     mBranchCells.clear();
     mExample.clear();
     mNodes.clear();
+    mCtxWindow.clear();
 }
 
 std::vector<float> Model::advance(const std::vector<int> &prefix) {
@@ -219,11 +189,13 @@ std::vector<float> Model::advance(const std::vector<int> &prefix) {
 
 void Model::decodeExample(const std::vector<int> &prefix, const std::vector<std::vector<int>> &followers) {
     std::optional<Timer> timer{{profile.us[Profile::BranchCache]}};
+    const size_t maxCtx = static_cast<size_t>(mModel.header().max_ctx);
+    const size_t maxFollowerLen = (maxCtx > prefix.size()) ? (maxCtx - prefix.size()) : 0;
     std::map<std::vector<int>, size_t> at;
     std::vector<std::vector<int>> paths;
     std::vector<int> parentIdx;
     for (const auto &f : followers) {
-        if (f.empty()) continue;
+        if (f.empty() || f.size() > maxFollowerLen) continue;
         size_t added = 0;
         for (size_t n = 1; n <= f.size(); ++n) added += !at.count({f.begin(), f.begin() + static_cast<std::ptrdiff_t>(n)});
         if (paths.size() + added > TREE_MAX) continue;
@@ -330,10 +302,13 @@ std::vector<float> Model::score(const std::string &context, const std::string &t
     std::optional<Timer> timer{{profile.us[Profile::Prefix]}};
     const auto prefix = examplePrefix(context, typed);
     std::vector<std::vector<int>> pieces, followers;
+    const size_t maxCtx = static_cast<size_t>(mModel.header().max_ctx);
+    const size_t maxCandLen = (maxCtx > prefix.size()) ? (maxCtx - prefix.size()) : 0;
     for (const auto &text : texts) {
-        pieces.push_back(tokenize(text));
-        followers.push_back(pieces.back());
-        pieces.back().push_back(mE);
+        auto p = tokenize(text);
+        if (p.size() + 1 <= maxCandLen) followers.push_back(p);
+        p.push_back(mE);
+        pieces.push_back(std::move(p));
     }
     for (const auto &g : mGuesses)
         if (std::find(followers.begin(), followers.end(), g) == followers.end()) followers.push_back(g);
@@ -354,12 +329,18 @@ std::vector<float> Model::scoreFast(const std::string &context, const std::strin
         pieces.back().push_back(mE);
     }
     timer.emplace(profile.us[Profile::BranchCache]);
+    const size_t maxCtx = static_cast<size_t>(mModel.header().max_ctx);
+    const size_t maxCandLen = (maxCtx > prefix.size()) ? (maxCtx - prefix.size()) : 0;
     std::map<std::vector<int>, size_t> at;
     std::vector<std::vector<int>> paths;
     std::vector<int> parentIdx;
     std::vector<bool> omitted(pieces.size(), false);
     for (size_t ci = 0; ci < pieces.size(); ++ci) {
         const auto &p = pieces[ci];
+        if (p.size() > maxCandLen) {
+            omitted[ci] = true;
+            continue;
+        }
         if (p.size() <= 1) continue;
         const size_t flen = p.size() - 1;
         size_t added = 0;
@@ -559,7 +540,9 @@ std::vector<Text> Model::generate(const std::string &context, const std::string 
         tempCells.clear();
     };
 
-    for (int step = 0; step <= maxChars && !beams.empty(); ++step) {
+    const size_t maxCtx = static_cast<size_t>(mModel.header().max_ctx);
+    const int effMaxChars = std::min(maxChars, maxCtx > prefix.size() ? static_cast<int>(maxCtx - prefix.size()) : 0);
+    for (int step = 0; step <= effMaxChars && !beams.empty(); ++step) {
         if (stale && stale()) {
             releaseTemp();
             mGuesses.clear();
@@ -578,7 +561,7 @@ std::vector<Text> Model::generate(const std::string &context, const std::string 
             if (!beams[i].tokens.empty()) {
                 done.push_back({beams[i].tokens, beams[i].logProb + l[mE] - norm + logEnd(l)});
             }
-            if (step == maxChars) continue;
+            if (step == effMaxChars) continue;
             std::vector<int> top = mJa;
             const size_t k = std::min<size_t>(static_cast<size_t>(width), top.size());
             std::partial_sort(top.begin(), top.begin() + static_cast<std::ptrdiff_t>(k), top.end(),

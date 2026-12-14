@@ -50,7 +50,7 @@ constexpr float kAutocorrectThreshold = 0.15f;
 // Double-space period timeout.
 constexpr std::chrono::milliseconds kDoubleSpace{1100};
 constexpr size_t kNextWords = 5;        // the model's next words asked for; blocked ones leave the list
-constexpr size_t kContextChars = 1000;  // the text before the cursor kept; the model reads 300 of it
+constexpr size_t kContextChars = 1000;  // the text before the cursor kept; the model reads 450..900 of it
 // How long a space waits for the model's ranking of the word before the decoder's rule decides (#310).
 constexpr std::chrono::milliseconds kRankWait{400};
 // How long the list shown waits for the model's after a key, so it changes once (#450): the phone's rankings
