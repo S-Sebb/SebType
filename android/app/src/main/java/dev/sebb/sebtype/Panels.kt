@@ -50,15 +50,16 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
         val sizes = FloatArray(count)
         var c = 0
         var y = 0f
-        // A long candidate takes as many columns as it needs.
+        val pad = 12 * density
+        // A long candidate takes as many columns as it needs, gently shrinking up to MIN_PAGE_SCALE before spanning extra columns.
         for (i in from until candidates.size) {
             val label = candidates[i]
             val measured = text.measureText(label)
-            val span = kotlin.math.ceil((measured + 20 * density) / col).toInt().coerceIn(1, columns)
+            val span = candidateGridSpan(measured, col, columns, pad)
             if (c + span > columns) { c = 0; y += rowH }
             val left = c * col
             val right = if (c + span == columns) width.toFloat() else (c + span) * col
-            val room = maxOf(1f, right - left - 12 * density)
+            val room = maxOf(1f, right - left - pad)
             var size = fitCellTextSize(measured, room, text.textSize)
             if (size < text.textSize) {
                 fittedText.textSize = size
@@ -94,6 +95,22 @@ internal data class GridColumnMetrics(val columns: Int, val colWidth: Float)
 internal fun candidateGridColumns(width: Int, density: Float): GridColumnMetrics {
     val columns = maxOf(1, (width / (58 * density)).toInt())
     return GridColumnMetrics(columns, width.toFloat() / columns)
+}
+
+/**
+ * Column span for a candidate of width [measuredWidth] inside a [CandidateGrid] with [columns] of width [colWidth]:
+ * picks the smallest span `k in 1..columns` where the candidate fits inside `k * colWidth - pad` at scale >= [minScale]
+ * so near-fits shrink gently into `k` columns instead of jumping to `k + 1` columns (#821).
+ */
+internal fun candidateGridSpan(
+    measuredWidth: Float,
+    colWidth: Float,
+    columns: Int,
+    pad: Float,
+    minScale: Float = MIN_PAGE_SCALE,
+): Int {
+    if (columns <= 1 || colWidth <= 0f) return 1
+    return kotlin.math.ceil((measuredWidth.coerceAtLeast(0f) * minScale + pad) / colWidth).toInt().coerceIn(1, columns)
 }
 
 /** The bar and the keys sit on the picnic cloth. */

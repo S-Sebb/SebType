@@ -82,36 +82,53 @@ class CandidateBarTest {
         assertEquals("the" to 18f, fitSlot("the", 80f, 18f, 11f) { it.length * 9f })
     }
 
-    /** #821: multi-page Chinese candidates pack into whole-candidate pages with zero right-edge straddling. */
+    /** #821: multi-page Chinese candidates shrink gently before wrapping to show 4 candidates on Page 0 at >= 0.78x. */
     @Test
-    fun wholeCandidatePagingNeverStraddlesPageBoundaries() {
+    fun wholeCandidatePagingShrinksBeforeWrappingWithZeroCutoff() {
         // 411 dp phone, BAR_SCALE = 1.2 -> bar dp = 1.2, expand button = 54 dp, viewport = 357 dp
         val phoneWidth = 411f
         val barDp = 1.2f
         val expandButton = 45f * barDp
-        val cjkChar = 18f * barDp
-        val pad = 16f * barDp
+        val cjkChar = 18f * barDp // 21.6 dp
+        val cellPad = 16f * barDp // 19.2 dp
+        val compactPad = 12f * barDp // 14.4 dp
+        val compactMin = 46f
         val candidates = listOf("我明天", "我明天去", "我明天要", "我明天不", "我明天去北京玩", "我", "明天", "去", "北京", "玩")
-        val natural = candidates.map { maxOf(58f, it.length * cjkChar + pad) }
+        val textWidths = candidates.map { it.length * cjkChar }
+        val minWidths = List(candidates.size) { 58f }
 
-        val layout = layoutCandidatePages(natural, available = phoneWidth, button = expandButton, expanded = false)
+        val layout = layoutCandidatePages(
+            textWidths = textWidths,
+            minWidths = minWidths,
+            available = phoneWidth,
+            button = expandButton,
+            expanded = false,
+            compactMin = compactMin,
+            cellPad = cellPad,
+            compactPad = compactPad,
+        )
         assertTrue(layout.showExpand)
         assertEquals(phoneWidth - expandButton, layout.pageWidth, 1e-4f)
         assertEquals(3, layout.pageCount)
-        assertEquals(3, layout.firstPageCount)
+        assertEquals(4, layout.firstPageCount) // "我明天", "我明天去", "我明天要", "我明天不" all fit on Page 0!
         assertEquals(candidates.size, layout.cells.size)
         assertEquals(layout.pageCount * layout.pageWidth, layout.extent, 1e-3f)
 
-        // Every cell stays strictly inside its own page [p * pageWidth, (p + 1) * pageWidth]
+        // Every cell stays strictly inside its own page [p * pageWidth, (p + 1) * pageWidth] and fits its text cleanly
         for (cell in layout.cells) {
             val pageStart = cell.page * layout.pageWidth
             val pageEnd = (cell.page + 1) * layout.pageWidth
             assertTrue("cell ${cell.index} left ${cell.left} < pageStart $pageStart", cell.left >= pageStart - 1e-4f)
             assertTrue("cell ${cell.index} right ${cell.right} > pageEnd $pageEnd", cell.right <= pageEnd + 1e-4f)
-            assertTrue("cell ${cell.index} width must be positive", cell.right > cell.left)
+            assertTrue("cell ${cell.index} scale ${cell.scale} below readability floor", cell.scale >= MIN_PAGE_SCALE - 1e-4f)
+            val pad = if (cell.compact) compactPad else cellPad
+            assertTrue(
+                "cell ${cell.index} text must fit inside cell width without clipping",
+                textWidths[cell.index] * cell.scale <= (cell.right - cell.left) - pad + 1e-2f,
+            )
         }
 
-        // Every non-final page fills its viewport flush with contiguous cells; final page keeps natural widths.
+        // Uniform scale per page; non-final pages fill flush; final page keeps natural widths
         val byPage = layout.cells.groupBy { it.page }
         for (p in 0 until layout.pageCount) {
             val pageCells = byPage.getValue(p)
@@ -120,112 +137,189 @@ class CandidateBarTest {
             assertEquals(pageStart, pageCells.first().left, 1e-4f)
             for (j in 1 until pageCells.size) {
                 assertEquals(pageCells[j - 1].right, pageCells[j].left, 1e-4f)
+                assertEquals("page $p must keep uniform text scale", pageCells[0].scale, pageCells[j].scale, 1e-5f)
             }
             if (p < layout.pageCount - 1) {
                 assertEquals("page $p should fill flush to right edge", pageEnd, pageCells.last().right, 1e-4f)
-            } else {
-                // Final page keeps natural widths
-                pageCells.forEach { cell ->
-                    assertEquals(natural[cell.index], cell.right - cell.left, 1e-3f)
-                }
             }
         }
+        // Page 0 scale is around ~0.924x (crisp, well above 0.78x floor)
+        assertTrue(byPage.getValue(0).first().scale in 0.90f..0.95f)
+        // Page 2 (single candidate "玩") keeps full 1.0x natural width
+        assertEquals(1f, byPage.getValue(2).single().scale, 1e-4f)
+        assertEquals(58f, byPage.getValue(2).single().right - byPage.getValue(2).single().left, 1e-3f)
 
-        // wholeCandidates matches page 0 exactly so expanded CandidateGrid starts with zero cutoff and zero duplication
+        // wholeCandidates matches page 0 exactly so expanded CandidateGrid starts right after them with zero duplication
         val shown = wholeCandidates(layout.cells.map { it.right }, layout.pageWidth)
         assertEquals(layout.firstPageCount, shown)
-        assertEquals("我明天不", candidates[shown])
+        assertEquals("我明天去北京玩", candidates[shown])
     }
 
-    /** #821: Japanese WIDE_FIRST with あ|ア chip packs cleanly into whole pages without slicing candidates. */
+    /** #821: Japanese WIDE_FIRST compresses excess wideWidth slack first so 4 candidates fit on Page 0 cleanly. */
     @Test
-    fun japaneseWideFirstPagingWithChip() {
+    fun japaneseWideFirstCompressesSlackBeforeWrapping() {
         val barDp = 1.2f
         val chipWidth = 78.5f * barDp
         val expandButton = 45f * barDp
-        val available = 411f - chipWidth
+        val available = 411f - chipWidth // 316.8 dp
         val cjkChar = 18f * barDp
-        val pad = 16f * barDp
+        val cellPad = 16f * barDp
+        val compactPad = 12f * barDp
         val candidates = listOf("明日", "あした", "あす", "明後日", "あさって", "今日", "きょう")
-        val natural = candidates.mapIndexed { i, s ->
-            val min = if (i == 0) 122f else 58f
-            maxOf(min, s.length * cjkChar + pad)
-        }
+        val textWidths = candidates.map { it.length * cjkChar }
+        val minWidths = List(candidates.size) { i -> if (i == 0) 122f else 58f }
 
-        val layout = layoutCandidatePages(natural, available = available, button = expandButton, expanded = false)
+        val layout = layoutCandidatePages(
+            textWidths = textWidths,
+            minWidths = minWidths,
+            available = available,
+            button = expandButton,
+            expanded = false,
+            compactMin = 46f,
+            cellPad = cellPad,
+            compactPad = compactPad,
+        )
         assertTrue(layout.showExpand)
         assertEquals(available - expandButton, layout.pageWidth, 1e-4f)
-        assertEquals(2, layout.firstPageCount) // "明日" (122) + "あした" (84) = 206 <= 262.8; +"あす" (62.4) > 262.8
+        assertEquals(2, layout.pageCount)
+        assertEquals(4, layout.firstPageCount) // "明日", "あした", "あす", "明後日" fit cleanly at ~0.95x!
         assertEquals(layout.firstPageCount, wholeCandidates(layout.cells.map { it.right }, layout.pageWidth))
         for (cell in layout.cells) {
             assertTrue(cell.left >= cell.page * layout.pageWidth - 1e-4f)
             assertTrue(cell.right <= (cell.page + 1) * layout.pageWidth + 1e-4f)
+            assertTrue(cell.scale >= MIN_PAGE_SCALE - 1e-4f)
         }
     }
 
-    /** #821: when all candidates fit on a single page, keep natural left-aligned widths without stretching. */
+    /** #821: single-char Chinese candidates compress min-width slack (58->51 dp) at full 1.0x text size to fit 7 per page. */
+    @Test
+    fun singleCharCandidatesCompressMinWidthAtFullFontSize() {
+        val barDp = 1.2f
+        val cjkChar = 18f * barDp
+        val candidates = "我握卧窝沃蜗喔斡幄挝涡倭".map { it.toString() }
+        val layout = layoutCandidatePages(
+            textWidths = List(candidates.size) { cjkChar },
+            minWidths = List(candidates.size) { 58f },
+            available = 411f,
+            button = 45f * barDp,
+            expanded = false,
+            compactMin = 46f,
+            cellPad = 16f * barDp,
+            compactPad = 12f * barDp,
+        )
+        assertTrue(layout.showExpand)
+        assertEquals(7, layout.firstPageCount)
+        val page0 = layout.cells.filter { it.page == 0 }
+        page0.forEach { cell ->
+            assertEquals("compressing min-width should keep 1.0x font size", 1f, cell.scale, 1e-4f)
+            assertEquals(357f / 7f, cell.right - cell.left, 1e-2f)
+        }
+    }
+
+    /** #821: when all candidates fit on a single page at natural widths, keep natural left-aligned widths without stretching. */
     @Test
     fun singlePageKeepsNaturalWidthsWithoutStretching() {
-        val natural = listOf(58f, 62.4f, 84f)
-        val layout = layoutCandidatePages(natural, available = 411f, button = 54f, expanded = false)
+        val barDp = 1.2f
+        val cellPad = 16f * barDp
+        val textWidths = listOf(21.6f, 43.2f, 64.8f) // natural: 58, 62.4, 84
+        val minWidths = listOf(58f, 58f, 58f)
+        val layout = layoutCandidatePages(
+            textWidths = textWidths,
+            minWidths = minWidths,
+            available = 411f,
+            button = 54f,
+            expanded = false,
+            compactMin = 46f,
+            cellPad = cellPad,
+            compactPad = 12f * barDp,
+        )
         assertFalse(layout.showExpand)
         assertEquals(1, layout.pageCount)
         assertEquals(3, layout.firstPageCount)
         assertEquals(411f, layout.pageWidth, 1e-4f)
-        assertEquals(natural.sum(), layout.extent, 1e-4f)
+        assertEquals(58f + 62.4f + 84f, layout.extent, 1e-3f)
         assertEquals(0f, layout.cells[0].left, 1e-4f)
         assertEquals(58f, layout.cells[0].right, 1e-4f)
         assertEquals(58f, layout.cells[1].left, 1e-4f)
         assertEquals(120.4f, layout.cells[1].right, 1e-4f)
         assertEquals(120.4f, layout.cells[2].left, 1e-4f)
         assertEquals(204.4f, layout.cells[2].right, 1e-4f)
+        assertTrue(layout.cells.all { it.scale == 1f && !it.compact })
     }
 
     /** #821: an ultra-long candidate never overflows its page viewport, alone or inside a list. */
     @Test
     fun ultraLongCandidateIsCappedToViewport() {
-        // Single long full-sentence candidate: no expand button, capped to full available width
-        val alone = layoutCandidatePages(listOf(520f), available = 411f, button = 54f, expanded = false)
+        val barDp = 1.2f
+        val cellPad = 16f * barDp
+        val compactPad = 12f * barDp
+        val cjkChar = 18f * barDp
+
+        // Single long 22-char sentence: no expand button, capped to full 411 dp, shrinks smoothly to fit
+        val alone = layoutCandidatePages(
+            textWidths = listOf(22 * cjkChar),
+            minWidths = listOf(58f),
+            available = 411f,
+            button = 54f,
+            expanded = false,
+            compactMin = 46f,
+            cellPad = cellPad,
+            compactPad = compactPad,
+        )
         assertFalse(alone.showExpand)
         assertEquals(1, alone.pageCount)
         assertEquals(1, alone.firstPageCount)
         assertEquals(0f, alone.cells[0].left, 1e-4f)
         assertEquals(411f, alone.cells[0].right, 1e-4f)
+        assertTrue((22 * cjkChar) * alone.cells[0].scale <= 411f - compactPad + 1e-2f)
 
-        // Long candidate followed by shorter ones: expand button shown, page 0 capped to viewport, page 1 starts cleanly
-        val mixed = layoutCandidatePages(listOf(520f, 84f, 62.4f), available = 411f, button = 54f, expanded = false)
+        // 25-char sentence wider than viewport even at 0.78x followed by shorter words: gets own page 0, shrinks below 0.78x
+        val mixed = layoutCandidatePages(
+            textWidths = listOf(25 * cjkChar, 3 * cjkChar, 2 * cjkChar),
+            minWidths = listOf(58f, 58f, 58f),
+            available = 411f,
+            button = 54f,
+            expanded = false,
+            compactMin = 46f,
+            cellPad = cellPad,
+            compactPad = compactPad,
+        )
         assertTrue(mixed.showExpand)
         val vp = 411f - 54f
         assertEquals(2, mixed.pageCount)
         assertEquals(1, mixed.firstPageCount)
         assertEquals(0f, mixed.cells[0].left, 1e-4f)
         assertEquals(vp, mixed.cells[0].right, 1e-4f)
+        assertTrue(mixed.cells[0].scale < MIN_PAGE_SCALE)
+        assertTrue((25 * cjkChar) * mixed.cells[0].scale <= vp - compactPad + 1e-2f)
         assertEquals(vp, mixed.cells[1].left, 1e-4f)
-        assertEquals(vp + 84f, mixed.cells[1].right, 1e-4f)
-        assertEquals(vp + 84f + 62.4f, mixed.cells[2].right, 1e-4f)
         assertEquals(1, wholeCandidates(mixed.cells.map { it.right }, vp))
     }
 
     /** #821: expanded mode keeps collapse arrow and page 0 matches shownCount cleanly even for sparse or empty lists. */
     @Test
     fun expandedModePageZeroAndEmptySafety() {
-        val emptyExpanded = layoutCandidatePages(emptyList(), available = 411f, button = 54f, expanded = true)
+        val barDp = 1.2f
+        val cellPad = 16f * barDp
+        val compactPad = 12f * barDp
+
+        val emptyExpanded = layoutCandidatePages(emptyList(), emptyList(), 411f, 54f, true, 46f, cellPad, compactPad)
         assertTrue(emptyExpanded.showExpand)
         assertEquals(0, emptyExpanded.pageCount)
         assertEquals(0, emptyExpanded.firstPageCount)
         assertTrue(emptyExpanded.cells.isEmpty())
 
-        val degenerate = layoutCandidatePages(listOf(100f, 100f), available = 30f, button = 54f, expanded = false)
+        val degenerate = layoutCandidatePages(listOf(80f, 80f), listOf(58f, 58f), 30f, 54f, false, 46f, cellPad, compactPad)
         assertTrue(degenerate.cells.isEmpty())
         assertEquals(0f, degenerate.pageWidth, 1e-4f)
 
         // Few candidates while expanded: kept natural (no stretching), collapse chevron shown
-        val sparseExpanded = layoutCandidatePages(listOf(84f, 62.4f), available = 411f, button = 54f, expanded = true)
+        val sparseExpanded = layoutCandidatePages(listOf(64.8f, 43.2f), listOf(58f, 58f), 411f, 54f, true, 46f, cellPad, compactPad)
         assertTrue(sparseExpanded.showExpand)
         assertEquals(1, sparseExpanded.pageCount)
         assertEquals(2, sparseExpanded.firstPageCount)
-        assertEquals(84f, sparseExpanded.cells[0].right, 1e-4f)
-        assertEquals(146.4f, sparseExpanded.cells[1].right, 1e-4f)
+        assertEquals(84f, sparseExpanded.cells[0].right, 1e-3f)
+        assertEquals(146.4f, sparseExpanded.cells[1].right, 1e-3f)
     }
 
     /** #821: horizontal page snapping honors drag threshold, fling direction, and page bounds. */
@@ -263,7 +357,7 @@ class CandidateBarTest {
         assertEquals(0f, snapPageTarget(10f, 600f, minFling, page, 0f), 1e-4f)
     }
 
-    /** #821: shrink-to-fit keeps normal candidates at full size and fits long CJK/English candidates with zero clipping. */
+    /** #821: shrink-to-fit keeps normal candidates at full size, fits long phrases cleanly, and shrinks gently before spanning in CandidateGrid. */
     @Test
     fun shrinkToFitPreventsClippingInBarAndGrid() {
         val barBase = 18f * 1.2f // 21.6 dp
@@ -295,6 +389,20 @@ class CandidateBarTest {
             val gridFitted = fitCellTextSize(longGridText, gridRoom, gridBase)
             assertTrue("grid text at width $w must fit in $gridRoom", longGridText * (gridFitted / gridBase) <= gridRoom + 1e-3f)
         }
+
+        // CandidateGrid gentle shrink-before-spanning on 411 dp (7 cols of 58.714 dp, textSize = 18 dp, pad = 12 dp)
+        val grid411 = candidateGridColumns(411, density = 1f)
+        assertEquals(7, grid411.columns)
+        // 3-char phrase (54 dp) shrinks gently to ~0.865x to stay in 1 col instead of jumping to 2 cols
+        assertEquals(1, candidateGridSpan(3 * 18f, grid411.colWidth, grid411.columns, pad = 12f))
+        assertTrue(fitCellTextSize(3 * 18f, grid411.colWidth - 12f, 18f) >= 18f * MIN_PAGE_SCALE)
+        // 4-char phrase (72 dp) would drop below 0.78x in 1 col, so it cleanly spans 2 cols
+        assertEquals(2, candidateGridSpan(4 * 18f, grid411.colWidth, grid411.columns, pad = 12f))
+        // 6-char & 7-char phrases (108 & 126 dp) shrink gently (~0.976x, ~0.837x) to stay in 2 cols instead of jumping to 3
+        assertEquals(2, candidateGridSpan(6 * 18f, grid411.colWidth, grid411.columns, pad = 12f))
+        assertEquals(2, candidateGridSpan(7 * 18f, grid411.colWidth, grid411.columns, pad = 12f))
+        // 8-char phrase (144 dp) steps up to 3 cols
+        assertEquals(3, candidateGridSpan(8 * 18f, grid411.colWidth, grid411.columns, pad = 12f))
     }
 
     /** #821: SLOTS narrow room guard prevents negative/zero room from breaking fitSlot. */
@@ -340,30 +448,52 @@ class CandidateBarTest {
         val expandButton = 45f * dp
         val available = 411f - chipWidth // 316.8 dp
         val cjkChar = 18f * dp // 21.6 dp
-        val pad = 16f * dp // 19.2 dp
+        val cellPad = 16f * dp // 19.2 dp
+        val compactPad = 12f * dp // 14.4 dp
 
-        // Japanese short-first "明日" (2 chars, wideWidth=122) + long 12-char sentence moving to page 1
-        val candidates = listOf("明日", "明日は東京駅に行きますね")
-        val textWidths = candidates.map { it.length * cjkChar }
-        val natural = candidates.mapIndexed { i, _ ->
-            val min = if (i == 0) 122f else 58f
-            maxOf(min, textWidths[i] + pad)
-        }
-        val layout = layoutCandidatePages(natural, available = available, button = expandButton, expanded = false)
-        assertEquals(2, layout.pageCount)
-        assertEquals(1, layout.firstPageCount)
-        val cell0 = layout.cells[0]
+        // Japanese short-first "明日" (2 chars, wideWidth=122) + 12-char sentence fits BOTH on 1 page at ~0.95x!
+        val fitBoth = layoutCandidatePages(
+            textWidths = listOf(2 * cjkChar, 12 * cjkChar),
+            minWidths = listOf(122f, 58f),
+            available = available,
+            button = expandButton,
+            expanded = false,
+            compactMin = 46f,
+            cellPad = cellPad,
+            compactPad = compactPad,
+        )
+        assertFalse(fitBoth.showExpand)
+        assertEquals(1, fitBoth.pageCount)
+        assertEquals(2, fitBoth.firstPageCount)
+        assertTrue(fitBoth.cells[0].scale >= MIN_PAGE_SCALE)
+
+        // Japanese short-first "明日" + 16-char sentence (too long to share page 0 even at 0.78x -> wraps to page 1):
+        // Page 0 stretches "明日" across 262.8 dp, yet pink chip still hugs natural 122 dp (110 dp chip), NOT 250.8 dp!
+        val wrapLong = layoutCandidatePages(
+            textWidths = listOf(2 * cjkChar, 16 * cjkChar),
+            minWidths = listOf(122f, 58f),
+            available = available,
+            button = expandButton,
+            expanded = false,
+            compactMin = 46f,
+            cellPad = cellPad,
+            compactPad = compactPad,
+        )
+        assertTrue(wrapLong.showExpand)
+        assertEquals(2, wrapLong.pageCount)
+        assertEquals(1, wrapLong.firstPageCount)
+        val cell0 = wrapLong.cells[0]
         assertEquals(available - expandButton, cell0.right - cell0.left, 1e-4f) // stretched to full 262.8 dp
 
-        val half = candidateChipHalfWidth(cell0.right - cell0.left, natural[0], textWidths[0], dp)
+        val half = candidateChipHalfWidth(cell0.right - cell0.left, 122f, 2 * cjkChar, dp)
         val fullChipWidth = 2 * half
         assertEquals(110f, fullChipWidth, 1e-3f) // hugs 122 dp natural cell (122 - 10*dp), NOT bloated to 250.8 dp
         assertTrue("chip must stay far narrower than stretched cell", fullChipWidth < (cell0.right - cell0.left) * 0.5f)
 
-        // Overlong single candidate capped to viewport still keeps chip 5*dp inset inside its cell
-        val longCellW = 357f
-        val longHalf = candidateChipHalfWidth(longCellW, 494.4f, 337.8f, dp)
-        assertEquals(longCellW / 2f - 5 * dp, longHalf, 1e-3f)
+        // Compressed candidate 0 still keeps comfortable pink padding around text and stays inside its cell
+        val compactHalf = candidateChipHalfWidth(55.44f, 122f, 41.04f, dp)
+        assertTrue(2 * compactHalf >= 41.04f + 6 * dp - 1e-2f)
+        assertTrue(2 * compactHalf <= 55.44f - 4 * dp + 1e-2f)
     }
 
     /** #821: English SLOTS redistributes spare sibling room on 360 dp so long words render without ellipsis. */
