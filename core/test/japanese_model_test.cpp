@@ -1180,10 +1180,12 @@ TEST(JapaneseModelTest, DeviceTieredScoreCountWidensToSixOnPcOnly) {
     out.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
   }
 
-  auto runDump = [&](std::string_view romaji, bool touch, bool nextWords, int threads, int overrideScoreCount) {
+  auto runDump = [&](std::string_view romaji, bool touch, bool nextWords, int threads, int overrideScoreCount,
+                     const std::string &ctx = {}) {
     JapanesePaths jp{dictPath.string(), 0, 0,
                      (td.path / ("u_" + std::string(romaji) + "_" + std::to_string(touch) + "_" +
-                                 std::to_string(threads) + "_" + std::to_string(overrideScoreCount)))
+                                 std::to_string(nextWords) + "_" + std::to_string(threads) + "_" +
+                                 std::to_string(overrideScoreCount) + "_" + std::to_string(ctx.size())))
                          .string(),
                      "", touch};
     JapaneseRankDump dump;
@@ -1202,6 +1204,7 @@ TEST(JapaneseModelTest, DeviceTieredScoreCountWidensToSixOnPcOnly) {
     auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
     EXPECT_TRUE(eng->available());
     eng->applySettings(Settings{}, /*learning=*/false);
+    if (!ctx.empty()) eng->setContext(ctx, "", false);
     typeAscii(*eng, romaji);
     if (!touch) eng->key({kSpace, 0, false});
     EXPECT_TRUE(got);
@@ -1226,4 +1229,118 @@ TEST(JapaneseModelTest, DeviceTieredScoreCountWidensToSixOnPcOnly) {
   // On short single-segment reading (4 kana): PC scores all 6 candidates at both 4 and 2 threads.
   EXPECT_EQ(countScored(runDump("kannkou", /*touch=*/false, /*nextWords=*/false, /*threads=*/4, /*override=*/0)), 6);
   EXPECT_EQ(countScored(runDump("kannkou", /*touch=*/false, /*nextWords=*/false, /*threads=*/2, /*override=*/0)), 6);
+  // PC conversion with nextWords=true on 6-kana reading: 4 alone, widened to 5 when Japanese context is present.
+  EXPECT_EQ(runDump("kannkouchiku", /*touch=*/false, /*nextWords=*/true, /*threads=*/2, /*override=*/0).base.size(),
+            4u);
+  EXPECT_EQ(countScored(runDump("kannkouchiku", /*touch=*/false, /*nextWords=*/true, /*threads=*/2, /*override=*/0,
+                                "新しい本を出版する")),
+            5);
+}
+
+// 14. #826: Rival homophone 1,200 static lattice cost behind #1 is passed to ja_lm when Japanese context
+//     is present (promoting 箸 after ramen context), while remaining pruned when context is empty.
+TEST(JapaneseModelTest, ContextWidensRivalCostWindowForHomophonesWhileAloneStaysPruned) {
+  TempDir td("pr826-ja-costwindow");
+  MiniJaDict b;
+  // 1,200 static cost gap (> kDefaultScoreCostWindowPc=750, <= kDefaultCtxScoreCostWindowShortPc=2000).
+  b.addEntry("はし", "橋", 1, 1, 2500);
+  b.addEntry("はし", "箸", 1, 1, 3700);
+  // 6-kana Touch case with 1,200 static cost gap (> 750, <= kDefaultCtxScoreCostWindowShortTouch=1600).
+  b.addEntry("かんこうちく", "観光地区", 1, 1, 2500);
+  b.addEntry("かんこうちく", "刊行地区", 1, 1, 3700);
+  const auto bytes = b.build();
+  const fs::path dictPath = td.path / "homophone.dict";
+  {
+    std::ofstream out(dictPath, std::ios::binary);
+    out.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  }
+
+  // PC mode: empty context prunes the 1,200-gap rival and skips ja_lm completely.
+  {
+    JapanesePaths jp{dictPath.string(), 0, 0, (td.path / "u_pc_alone").string(), "", /*touch=*/false};
+    bool gotDump = false;
+    JapaneseModelPaths mp;
+    mp.model = JA_MODEL;
+    mp.threads = 2;
+    mp.synchronous = true;
+    mp.nextWords = false;
+    mp.fieldText = false;
+    mp.onDump = [&](const JapaneseRankDump &) { gotDump = true; };
+    auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+    ASSERT_TRUE(eng->available());
+    eng->applySettings(Settings{}, /*learning=*/false);
+    typeAscii(*eng, "hashi");
+    eng->key({kSpace, 0, false});
+    EXPECT_FALSE(gotDump) << "Expected 1,200-cost rival to remain pruned when no Japanese context is present";
+    EXPECT_EQ(eng->preedit().text(), "橋");
+  }
+
+  // PC mode: Japanese context widens rival cost window so 箸 is scored by ja_lm and promoted to #1.
+  {
+    JapanesePaths jp{dictPath.string(), 0, 0, (td.path / "u_pc_ctx").string(), "", /*touch=*/false};
+    JapaneseRankDump dump;
+    bool gotDump = false;
+    JapaneseModelPaths mp;
+    mp.model = JA_MODEL;
+    mp.threads = 2;
+    mp.synchronous = true;
+    mp.nextWords = false;
+    mp.fieldText = false;
+    mp.onDump = [&](const JapaneseRankDump &d) {
+      dump = d;
+      gotDump = true;
+    };
+    auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+    ASSERT_TRUE(eng->available());
+    eng->applySettings(Settings{}, /*learning=*/false);
+    eng->setContext("ラーメンを食べるときに使う", "", false);
+    typeAscii(*eng, "hashi");
+    eng->key({kSpace, 0, false});
+    ASSERT_TRUE(gotDump);
+    bool hashiScored = false;
+    for (const auto &c : dump.base) {
+      if (c.text == "箸" && c.scored) hashiScored = true;
+    }
+    EXPECT_TRUE(hashiScored) << "Expected 1,200-cost rival 箸 to be scored by ja_lm when JA context is present";
+    EXPECT_EQ(eng->preedit().text(), "箸");
+  }
+
+  // Touch mode (kLen == 6): empty context prunes 1,200-gap rival; JA context passes both to ja_lm.
+  {
+    JapanesePaths jp{dictPath.string(), 0, 0, (td.path / "u_touch_ctx").string(), "", /*touch=*/true};
+    JapaneseRankDump dump;
+    bool gotDump = false;
+    JapaneseModelPaths mp;
+    mp.model = JA_MODEL;
+    mp.threads = 2;
+    mp.synchronous = true;
+    mp.nextWords = true;
+    mp.fieldText = true;
+    mp.onDump = [&](const JapaneseRankDump &d) {
+      dump = d;
+      gotDump = true;
+    };
+    auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+    ASSERT_TRUE(eng->available());
+    eng->applySettings(Settings{}, /*learning=*/false);
+
+    // Type up to the 5th kana first, then reset gotDump before the 6th kana so we test kLen == 6 specifically.
+    typeAscii(*eng, "kannkouchik");
+    gotDump = false;
+    typeAscii(*eng, "u");
+    EXPECT_FALSE(gotDump) << "Expected 1,200-cost 6-kana Touch rival to be pruned with empty context";
+
+    eng->clear();
+    eng->setContext("新しい本を出版する", "", false);
+    typeAscii(*eng, "kannkouchik");
+    gotDump = false;
+    typeAscii(*eng, "u");
+    ASSERT_TRUE(gotDump);
+    EXPECT_EQ(dump.reading, "かんこうちく");
+    bool rivalScored = false;
+    for (const auto &c : dump.base) {
+      if (c.text == "刊行地区" && c.scored) rivalScored = true;
+    }
+    EXPECT_TRUE(rivalScored) << "Expected 1,200-cost 6-kana Touch rival to be scored when JA context is present";
+  }
 }

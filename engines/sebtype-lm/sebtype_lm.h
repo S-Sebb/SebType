@@ -112,6 +112,8 @@ private:
 };
 
 // The keyboard's strip and autocorrection from the decoder's candidates and the model's scores.
+constexpr size_t kScoredCandidates = 6;
+constexpr size_t kScoredCandidatesWithContext = 8;
 struct Candidate {
     std::string word;
     float decoderScore;    // the decoder's normalised score for the typed letters
@@ -122,21 +124,25 @@ struct Ranked {
     std::string committed;           // what a space commits: the correction, or the typed word
 };
 // The words rank() asks the model about: the decoder's first candidates and the typed word, last.
-std::vector<std::string> rankedWords(const std::string &typed, const std::vector<Candidate> &candidates);
+std::vector<std::string> rankedWords(const std::string &typed, const std::vector<Candidate> &candidates,
+                                     size_t maxCandidates = kScoredCandidates);
 // CANDIDATES: the decoder's, best first, the typed word among them if the dictionary has it (TYPED_IS_WORD).
 // LOG_PROBS and AS_TYPED: Model::score for rankedWords(). TYPED_IS_LEARNED: the typed word is one the user's
 // learned or personal words have and the dictionary doesn't, which a space keeps as typed. TYPED_END: Model::
 // score's.
 Ranked decide(const std::string &typed, const std::vector<Candidate> &candidates, bool typedIsWord,
               const std::vector<float> &logProbs, bool typedIsLearned = false,
-              const std::vector<float> &asTyped = {}, float typedEnd = 0);
+              const std::vector<float> &asTyped = {}, float typedEnd = 0,
+              size_t maxCandidates = kScoredCandidates);
 inline Ranked rank(Model &model, const std::string &context, const std::string &typed,
                    const std::vector<Candidate> &candidates, bool typedIsWord, bool typedIsLearned = false) {
     std::vector<float> asTyped;
     float typedEnd = 0;
-    const auto logProbs = model.score(context, typed, rankedWords(typed, candidates), typedIsWord, &asTyped,
+    const bool hasContext = context.find_first_not_of(" \t\r\n") != std::string::npos;
+    const size_t limit = hasContext ? kScoredCandidatesWithContext : kScoredCandidates;
+    const auto logProbs = model.score(context, typed, rankedWords(typed, candidates, limit), typedIsWord, &asTyped,
                                       typedIsLearned, &typedEnd);
-    return decide(typed, candidates, typedIsWord, logProbs, typedIsLearned, asTyped, typedEnd);
+    return decide(typed, candidates, typedIsWord, logProbs, typedIsLearned, asTyped, typedEnd, limit);
 }
 
 }  // namespace sebtype_lm
