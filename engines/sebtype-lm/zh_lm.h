@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "cjk_context.h"
 #include "sblm_model.h"
 
 namespace zh_lm {
@@ -77,6 +78,7 @@ public:
 
 private:
     std::vector<int> tokenize(const std::string &text) const;
+    size_t maxContextTokens() const;
     std::vector<int> contextTokens(const std::string &context);
     std::vector<float> advance(const std::vector<int> &prefix);
     // Ensures the trunk holds CTX followed by [mT, typed letters...], decoding each new letter one token at a
@@ -105,9 +107,7 @@ private:
     std::vector<int> mCached;
     std::vector<int32_t> mCachedCells;
     std::vector<int32_t> mBranchCells;
-    size_t mMinContextChars = 128;
-    size_t mMaxContextChars = 256;
-    std::string mWindow;
+    sblm_cjk::ContextWindow mCtxWindow;
 
     // A text decoded after the example mExample, by its tokens after <S> ({} is <S> itself).
     struct Node {

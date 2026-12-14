@@ -509,50 +509,73 @@ void f32ToFp16RowAvx2(const float *src, uint16_t *dst, int n) {
     for (; i < n; ++i) dst[i] = f32ToFp16Scalar(src[i]);
 }
 
-inline __m256 bf16x8ToF32Avx2(const uint16_t *p) {
-    const __m128i h = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p));
-    const __m256i u32 = _mm256_slli_epi32(_mm256_cvtepu16_epi32(h), 16);
-    return _mm256_castsi256_ps(u32);
-}
+constexpr float kCanonFp16Threshold = 32768.0f;
 
-void f32ToBf16RowAvx2(const float *src, uint16_t *dst, int n) {
-    const __m256i c7fff = _mm256_set1_epi32(0x00007FFF);
-    const __m256i c1 = _mm256_set1_epi32(1);
-    const __m256i cAbsMask = _mm256_set1_epi32(0x7FFFFFFF);
-    const __m256i cInf = _mm256_set1_epi32(0x7F800000);
-    const __m256i cQnan = _mm256_set1_epi32(0x0040);
+float f32ToScaledFp16RowAvx2(const float *src, uint16_t *dst, int n) {
+    const __m256 signMask = _mm256_set1_ps(-0.0f);
+    __m256 vmax = _mm256_setzero_ps();
     int i = 0;
     for (; i + 7 < n; i += 8) {
-        const __m256i bits = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src + i));
-        const __m256i isNan = _mm256_cmpgt_epi32(_mm256_and_si256(bits, cAbsMask), cInf);
-        const __m256i lsb = _mm256_and_si256(_mm256_srli_epi32(bits, 16), c1);
-        const __m256i bias = _mm256_add_epi32(c7fff, lsb);
-        const __m256i rounded = _mm256_srli_epi32(_mm256_add_epi32(bits, bias), 16);
-        const __m256i nanVal = _mm256_or_si256(_mm256_srli_epi32(bits, 16), cQnan);
-        const __m256i res32 = _mm256_blendv_epi8(rounded, nanVal, isNan);
-        const __m256i packed = _mm256_packus_epi32(res32, res32);
-        const __m256i perm = _mm256_permute4x64_epi64(packed, _MM_SHUFFLE(3, 1, 2, 0));
-        _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + i), _mm256_castsi256_si128(perm));
+        const __m256 a = _mm256_andnot_ps(signMask, _mm256_loadu_ps(src + i));
+        vmax = _mm256_max_ps(vmax, a);
     }
-    for (; i < n; ++i) dst[i] = f32ToBf16Scalar(src[i]);
+    const __m128 hi = _mm256_extractf128_ps(vmax, 1);
+    __m128 m4 = _mm_max_ps(_mm256_castps256_ps128(vmax), hi);
+    m4 = _mm_max_ps(m4, _mm_movehl_ps(m4, m4));
+    m4 = _mm_max_ss(m4, _mm_shuffle_ps(m4, m4, 1));
+    float maxAbs = _mm_cvtss_f32(m4);
+    for (; i < n; ++i) {
+        const float a = std::fabs(src[i]);
+        if (a > maxAbs) maxAbs = a;
+    }
+    if (!std::isfinite(maxAbs) || maxAbs <= kCanonFp16Threshold) {
+        f32ToFp16RowAvx2(src, dst, n);
+        return 1.0f;
+    }
+    int exp = 0;
+    std::frexp(maxAbs / kCanonFp16Threshold, &exp);
+    const float scale = std::ldexp(1.0f, exp);  // exact power of two -> zero mantissa rounding on scale/unscale
+    const float invScale = std::ldexp(1.0f, -exp);
+    const __m256 vInv = _mm256_set1_ps(invScale);
+    i = 0;
+    for (; i + 7 < n; i += 8) {
+        const __m256 scaled = _mm256_mul_ps(_mm256_loadu_ps(src + i), vInv);
+        const __m128i h = _mm256_cvtps_ph(scaled, _MM_FROUND_TO_NEAREST_INT);
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + i), h);
+    }
+    for (; i < n; ++i) dst[i] = f32ToFp16Scalar(src[i] * invScale);
+    return scale;
 }
 
-void canonConvAddAvx2(float *xm, const uint16_t *x1, const uint16_t *x2, const uint16_t *x3,
+void canonConvAddAvx2(float *xm, const uint16_t *x1, float s1, const uint16_t *x2, float s2,
+                      const uint16_t *x3, float s3,
                       const float *w0, const float *w1, const float *w2, const float *w3, int n) {
+    const __m256 vs1 = _mm256_set1_ps(s1);
+    const __m256 vs2 = _mm256_set1_ps(s2);
+    const __m256 vs3 = _mm256_set1_ps(s3);
     int d = 0;
     for (; d + 7 < n; d += 8) {
         const __m256 vx = _mm256_loadu_ps(xm + d);
         __m256 vy = _mm256_mul_ps(_mm256_loadu_ps(w3 + d), vx);
-        if (x1) vy = _mm256_fmadd_ps(_mm256_loadu_ps(w2 + d), bf16x8ToF32Avx2(x1 + d), vy);
-        if (x2) vy = _mm256_fmadd_ps(_mm256_loadu_ps(w1 + d), bf16x8ToF32Avx2(x2 + d), vy);
-        if (x3) vy = _mm256_fmadd_ps(_mm256_loadu_ps(w0 + d), bf16x8ToF32Avx2(x3 + d), vy);
+        if (x1) {
+            const __m256 v1 = _mm256_mul_ps(_mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i *>(x1 + d))), vs1);
+            vy = _mm256_fmadd_ps(_mm256_loadu_ps(w2 + d), v1, vy);
+        }
+        if (x2) {
+            const __m256 v2 = _mm256_mul_ps(_mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i *>(x2 + d))), vs2);
+            vy = _mm256_fmadd_ps(_mm256_loadu_ps(w1 + d), v2, vy);
+        }
+        if (x3) {
+            const __m256 v3 = _mm256_mul_ps(_mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i *>(x3 + d))), vs3);
+            vy = _mm256_fmadd_ps(_mm256_loadu_ps(w0 + d), v3, vy);
+        }
         _mm256_storeu_ps(xm + d, _mm256_add_ps(vx, vy));
     }
     for (; d < n; ++d) {
         float y = w3[d] * xm[d];
-        if (x1) y += w2[d] * bf16ToF32Scalar(x1[d]);
-        if (x2) y += w1[d] * bf16ToF32Scalar(x2[d]);
-        if (x3) y += w0[d] * bf16ToF32Scalar(x3[d]);
+        if (x1) y += w2[d] * (fp16ToF32Hw(x1[d]) * s1);
+        if (x2) y += w1[d] * (fp16ToF32Hw(x2[d]) * s2);
+        if (x3) y += w0[d] * (fp16ToF32Hw(x3[d]) * s3);
         xm[d] += y;
     }
 }
@@ -571,7 +594,7 @@ const KernelOps &avx2Kernels() {
         dotF32F16Avx2,
         axpyF32F16Avx2,
         f32ToFp16RowAvx2,
-        f32ToBf16RowAvx2,
+        f32ToScaledFp16RowAvx2,
         canonConvAddAvx2,
     };
     return kOps;

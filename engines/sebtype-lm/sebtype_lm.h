@@ -62,9 +62,9 @@ public:
     // Configures the anchored hysteresis context window in characters (defaults: 450..900).
     void setContextBudget(size_t minChars, size_t maxChars);
 
-    // The part of CONTEXT read by the model: internal newlines collapsed to spaces, keeping the last
-    // [minChars..maxChars] characters from a word's start, anchored at the previous window's start while
-    // that stays within budget (#359, #815).
+    // The part of CONTEXT read by the model: line breaks normalized to sentence boundaries (". " / "." when
+    // not already punctuated, else " "), keeping the last [minChars..maxChars] characters from a word's start,
+    // anchored at the previous window's start while that stays within budget (#359, #815).
     std::string window(const std::string &context) const;
 
     const sblm::Model &rawModel() const { return mModel; }

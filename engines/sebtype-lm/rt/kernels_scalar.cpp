@@ -153,19 +153,36 @@ void f32ToFp16RowScalar(const float *src, uint16_t *dst, int n) {
     }
 }
 
-void f32ToBf16RowScalar(const float *src, uint16_t *dst, int n) {
+constexpr float kCanonFp16Threshold = 32768.0f;
+
+float f32ToScaledFp16RowScalar(const float *src, uint16_t *dst, int n) {
+    float maxAbs = 0.0f;
     for (int i = 0; i < n; ++i) {
-        dst[i] = f32ToBf16Scalar(src[i]);
+        const float a = std::fabs(src[i]);
+        if (a > maxAbs) maxAbs = a;
     }
+    if (!std::isfinite(maxAbs) || maxAbs <= kCanonFp16Threshold) {
+        f32ToFp16RowScalar(src, dst, n);
+        return 1.0f;
+    }
+    int exp = 0;
+    std::frexp(maxAbs / kCanonFp16Threshold, &exp);
+    const float scale = std::ldexp(1.0f, exp);  // exact power of two -> zero mantissa rounding on scale/unscale
+    const float invScale = std::ldexp(1.0f, -exp);
+    for (int i = 0; i < n; ++i) {
+        dst[i] = f32ToFp16Scalar(src[i] * invScale);
+    }
+    return scale;
 }
 
-void canonConvAddScalar(float *xm, const uint16_t *x1, const uint16_t *x2, const uint16_t *x3,
+void canonConvAddScalar(float *xm, const uint16_t *x1, float s1, const uint16_t *x2, float s2,
+                        const uint16_t *x3, float s3,
                         const float *w0, const float *w1, const float *w2, const float *w3, int n) {
     for (int d = 0; d < n; ++d) {
         float y = w3[d] * xm[d];
-        if (x1) y += w2[d] * bf16ToF32Scalar(x1[d]);
-        if (x2) y += w1[d] * bf16ToF32Scalar(x2[d]);
-        if (x3) y += w0[d] * bf16ToF32Scalar(x3[d]);
+        if (x1) y += w2[d] * (fp16ToF32Scalar(x1[d]) * s1);
+        if (x2) y += w1[d] * (fp16ToF32Scalar(x2[d]) * s2);
+        if (x3) y += w0[d] * (fp16ToF32Scalar(x3[d]) * s3);
         xm[d] += y;
     }
 }
@@ -184,7 +201,7 @@ const KernelOps &scalarKernels() {
         dotF32F16Scalar,
         axpyF32F16Scalar,
         f32ToFp16RowScalar,
-        f32ToBf16RowScalar,
+        f32ToScaledFp16RowScalar,
         canonConvAddScalar,
     };
     return kOps;

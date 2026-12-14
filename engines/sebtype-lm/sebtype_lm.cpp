@@ -32,15 +32,18 @@ bool sentenceStart(const std::string &context) {
 
 std::string normalizeEnContext(const std::string &context) {
     std::string out;
-    out.reserve(context.size());
+    out.reserve(context.size() + 8);
     size_t i = 0;
     while (i < context.size()) {
         if (context[i] == '\n' || context[i] == '\r') {
             while (i < context.size() && (context[i] == '\n' || context[i] == '\r' || context[i] == ' ')) {
                 ++i;
             }
-            if (!out.empty() && out.back() != ' ' && i < context.size()) {
-                out.push_back(' ');
+            while (!out.empty() && out.back() == ' ') out.pop_back();
+            if (!out.empty()) {
+                const bool hasPunct = std::string(".!?,;:").find(out.back()) != std::string::npos;
+                if (!hasPunct) out.push_back('.');
+                if (i < context.size()) out.push_back(' ');
             }
         } else {
             out.push_back(context[i++]);
@@ -221,7 +224,7 @@ std::string Model::window(const std::string &context) const {
             if (at > 0 && line[at - 1] == ' ') return line.substr(at);
         }
     }
-    auto space = (latest > 0 && mMinContextChars < mMaxContextChars) ? line.rfind(' ', latest - 1) : std::string::npos;
+    auto space = latest > 0 ? line.rfind(' ', latest - 1) : std::string::npos;
     if (space == std::string::npos || space + 1 < earliest) space = line.find(' ', latest);
     return space == std::string::npos ? "" : line.substr(space + 1);
 }

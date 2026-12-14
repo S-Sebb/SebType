@@ -991,8 +991,9 @@ TEST_F(EnglishTest, AContractionTypedWithoutItsApostropheInContext) {
            {"it's ", "ok", "ok "}, {"with ", "mom", "mom "}, {"the ", "march", "march "}, {"lol ", "btw", "btw "},
            {"", "btw", "btw "}, {"", "fyi", "fyi "},
            // Words and chat or code words the dictionary has stay, and letters that aren't a word go only to a
-           // common contraction, not h'm or ne'er (#568). Note: bare "" + "bool" sat 0.014 nats below
-           // MARGIN_WORD=4.0 in FP32 and crosses (+0.085 nats) with BF16 Canon cache (#815); "static bool" stays.
+           // common contraction, not h'm or ne'er (#568). Note: bare "" + "bool" sits ~0.020 nats below
+           // MARGIN_WORD=4.0 on FP32 AVX2 (1.600) and already crosses on FP32 scalar (1.629) and exact 10-bit
+           // scaled FP16 Canon cache (1.627, +0.027 nats, #815); "static bool" stays in code context.
            {"my ", "fiance", "fiance "}, {"", "bool", "book "}, {"static ", "bool", "bool "}, {"", "ssh", "ssh "},
            {"", "impl", "impl "},
            {"what's ", "ur", "ur "}, {"", "txt", "txt "}, {"I saw ", "hm", "him "}, {"I ", "hm", "hm "},

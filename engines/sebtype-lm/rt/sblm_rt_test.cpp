@@ -319,74 +319,72 @@ void testFp16Roundtrip() {
     std::printf("[PASS] testFp16Roundtrip\n");
 }
 
-void testBf16RoundtripAndKernels() {
-    // 1. IEEE-754 RNE round-to-nearest-even edge cases + full FP32 dynamic range (> 65504)
-    auto u32ToF = [](uint32_t u) { return std::bit_cast<float>(u); };
-    CHECK(sblm::f32ToBf16Scalar(0.0f) == 0x0000u, "bf16 +0");
-    CHECK(sblm::f32ToBf16Scalar(-0.0f) == 0x8000u, "bf16 -0");
-    CHECK(sblm::f32ToBf16Scalar(u32ToF(0x3F808000u)) == 0x3F80u, "bf16 RNE tie to even (lsb=0)");
-    CHECK(sblm::f32ToBf16Scalar(u32ToF(0x3F808001u)) == 0x3F81u, "bf16 RNE above midpoint");
-    CHECK(sblm::f32ToBf16Scalar(u32ToF(0x3F818000u)) == 0x3F82u, "bf16 RNE tie to even (lsb=1)");
-    CHECK(sblm::f32ToBf16Scalar(u32ToF(0xBF808000u)) == 0xBF80u, "bf16 neg RNE tie to even (lsb=0)");
-    CHECK(sblm::f32ToBf16Scalar(u32ToF(0xBF818000u)) == 0xBF82u, "bf16 neg RNE tie to even (lsb=1)");
-    CHECK(sblm::f32ToBf16Scalar(u32ToF(0x7F7F8000u)) == 0x7F80u, "bf16 max finite overflow to +Inf");
-    CHECK(sblm::f32ToBf16Scalar(INFINITY) == 0x7F80u, "bf16 +Inf");
-    CHECK(sblm::f32ToBf16Scalar(-INFINITY) == 0xFF80u, "bf16 -Inf");
-    const uint16_t qnan = sblm::f32ToBf16Scalar(u32ToF(0x7F800001u));  // sNaN
-    CHECK(std::isnan(sblm::bf16ToF32Scalar(qnan)), "bf16 preserves NaN");
-
-    // Verify large activations well beyond FP16 max (65504) survive roundtrip without overflow
-    const float largeVals[] = {1e5f, -2.5e6f, 1e12f, -3e30f, 1e-20f, -1e-30f};
-    for (float v : largeVals) {
-        const float r = sblm::bf16ToF32Scalar(sblm::f32ToBf16Scalar(v));
-        CHECK(std::isfinite(r) && std::fabs(r - v) <= std::fabs(v) * 1e-2f, "bf16 large-range roundtrip");
-    }
-
-    // 2. Verify SIMD f32ToBf16 matches scalar bit-for-bit (including non-multiple-of-8 tail)
-    const int N = 37;
-    std::vector<float> src(static_cast<size_t>(N));
-    std::mt19937 rng(2026);
-    std::normal_distribution<float> dist(0.0f, 1e5f);
-    for (int i = 0; i < N; ++i) src[static_cast<size_t>(i)] = dist(rng);
-    src[0] = u32ToF(0x3F808000u);
-    src[1] = u32ToF(0x3F818000u);
-    src[2] = INFINITY;
-    src[3] = -INFINITY;
-    src[4] = u32ToF(0x7F800001u);
-    src[5] = -0.0f;
-    std::vector<uint16_t> bSc(static_cast<size_t>(N)), bHw(static_cast<size_t>(N));
+void testScaledFp16AndCanonKernels() {
     const auto &sc = sblm::scalarKernels();
     const auto &hw = sblm::detectKernels();
-    sc.f32ToBf16(src.data(), bSc.data(), N);
-    hw.f32ToBf16(src.data(), bHw.data(), N);
+
+    // 1. Normal range (maxAbs <= 32768): scale must be exactly 1.0f with full 10-bit FP16 precision.
+    const int N = 37;  // non-multiple-of-8 to exercise scalar tails
+    std::vector<float> normalSrc(static_cast<size_t>(N));
+    std::mt19937 rng(2026);
+    std::uniform_real_distribution<float> ndist(-1000.0f, 1000.0f);
+    for (int i = 0; i < N; ++i) normalSrc[static_cast<size_t>(i)] = ndist(rng);
+    normalSrc[0] = 0.0f;
+    normalSrc[1] = -0.0f;
+    normalSrc[2] = 32768.0f;
+    std::vector<uint16_t> hSc(static_cast<size_t>(N)), hHw(static_cast<size_t>(N));
+    const float sSc = sc.f32ToScaledFp16(normalSrc.data(), hSc.data(), N);
+    const float sHw = hw.f32ToScaledFp16(normalSrc.data(), hHw.data(), N);
+    CHECK(sSc == 1.0f && sHw == 1.0f, "scaled FP16 uses scale=1.0 when maxAbs <= 32768");
     for (int i = 0; i < N; ++i) {
-        CHECK(bSc[static_cast<size_t>(i)] == bHw[static_cast<size_t>(i)], "f32ToBf16 scalar vs SIMD bit mismatch");
+        CHECK(hSc[static_cast<size_t>(i)] == hHw[static_cast<size_t>(i)], "f32ToScaledFp16 normal scalar vs SIMD");
+        const float r = sblm::fp16ToF32Scalar(hHw[static_cast<size_t>(i)]) * sHw;
+        const float tol = std::max(1e-4f, std::fabs(normalSrc[static_cast<size_t>(i)]) * 1e-3f);
+        CHECK(std::fabs(r - normalSrc[static_cast<size_t>(i)]) <= tol, "scaled FP16 normal 10-bit accuracy");
     }
 
-    // 3. Verify SIMD canonConvAdd on BF16 inputs matches scalar (including >65504 activations and tail)
+    // 2. Large-range activations (> 32768, up to 1e30): power-of-two scale prevents FP16 overflow across FP32 range.
+    std::vector<float> bigSrc(static_cast<size_t>(N));
+    std::uniform_real_distribution<float> bdist(-1e6f, 1e6f);
+    for (int i = 0; i < N; ++i) bigSrc[static_cast<size_t>(i)] = bdist(rng);
+    bigSrc[0] = 2.5e12f;
+    bigSrc[1] = -1.25e12f;
+    const float bsSc = sc.f32ToScaledFp16(bigSrc.data(), hSc.data(), N);
+    const float bsHw = hw.f32ToScaledFp16(bigSrc.data(), hHw.data(), N);
+    int pow2Exp = 0;
+    const float pow2Mant = std::frexp(bsHw, &pow2Exp);
+    CHECK(bsSc > 1.0f && bsSc == bsHw && pow2Mant == 0.5f, "scaled FP16 uses exact power-of-two scale for >32768");
+    for (int i = 0; i < N; ++i) {
+        CHECK(hSc[static_cast<size_t>(i)] == hHw[static_cast<size_t>(i)], "f32ToScaledFp16 scaled scalar vs SIMD");
+        const float r = sblm::fp16ToF32Scalar(hHw[static_cast<size_t>(i)]) * bsHw;
+        CHECK(std::isfinite(r), "scaled FP16 large activation stays finite");
+    }
+    CHECK(std::fabs(sblm::fp16ToF32Scalar(hHw[0]) * bsHw - bigSrc[0]) <= std::fabs(bigSrc[0]) * 2e-3f,
+          "scaled FP16 preserves peak large value");
+
+    // 3. SIMD canonConvAdd on mixed unscaled & scaled FP16 inputs matches scalar (including tail).
     std::vector<float> xmSc(static_cast<size_t>(N)), xmHw(static_cast<size_t>(N));
     std::vector<float> w0(static_cast<size_t>(N)), w1(static_cast<size_t>(N)), w2(static_cast<size_t>(N)), w3(static_cast<size_t>(N));
     std::vector<uint16_t> c1(static_cast<size_t>(N)), c2(static_cast<size_t>(N)), c3(static_cast<size_t>(N));
-    std::uniform_real_distribution<float> udist(-1e5f, 1e5f);
     for (int i = 0; i < N; ++i) {
-        xmSc[static_cast<size_t>(i)] = xmHw[static_cast<size_t>(i)] = udist(rng);
-        w0[static_cast<size_t>(i)] = udist(rng) * 1e-6f;
-        w1[static_cast<size_t>(i)] = udist(rng) * 1e-6f;
-        w2[static_cast<size_t>(i)] = udist(rng) * 1e-6f;
-        w3[static_cast<size_t>(i)] = udist(rng) * 1e-6f;
-        c1[static_cast<size_t>(i)] = sblm::f32ToBf16Scalar(udist(rng));
-        c2[static_cast<size_t>(i)] = sblm::f32ToBf16Scalar(udist(rng));
-        c3[static_cast<size_t>(i)] = sblm::f32ToBf16Scalar(udist(rng));
+        xmSc[static_cast<size_t>(i)] = xmHw[static_cast<size_t>(i)] = ndist(rng);
+        w0[static_cast<size_t>(i)] = ndist(rng) * 1e-4f;
+        w1[static_cast<size_t>(i)] = ndist(rng) * 1e-4f;
+        w2[static_cast<size_t>(i)] = ndist(rng) * 1e-4f;
+        w3[static_cast<size_t>(i)] = ndist(rng) * 1e-4f;
     }
-    sc.canonConvAdd(xmSc.data(), c1.data(), c2.data(), c3.data(), w0.data(), w1.data(), w2.data(), w3.data(), N);
-    hw.canonConvAdd(xmHw.data(), c1.data(), c2.data(), c3.data(), w0.data(), w1.data(), w2.data(), w3.data(), N);
+    const float s1 = hw.f32ToScaledFp16(normalSrc.data(), c1.data(), N);
+    const float s2 = hw.f32ToScaledFp16(bigSrc.data(), c2.data(), N);
+    const float s3 = hw.f32ToScaledFp16(normalSrc.data(), c3.data(), N);
+    sc.canonConvAdd(xmSc.data(), c1.data(), s1, c2.data(), s2, c3.data(), s3, w0.data(), w1.data(), w2.data(), w3.data(), N);
+    hw.canonConvAdd(xmHw.data(), c1.data(), s1, c2.data(), s2, c3.data(), s3, w0.data(), w1.data(), w2.data(), w3.data(), N);
     for (int i = 0; i < N; ++i) {
-        const float tol = std::max(1e-4f, std::fabs(xmSc[static_cast<size_t>(i)]) * 1e-5f);
+        const float tol = std::max(1e-3f, std::fabs(xmSc[static_cast<size_t>(i)]) * 1e-5f);
         CHECK(std::isfinite(xmHw[static_cast<size_t>(i)]) &&
                   std::fabs(xmSc[static_cast<size_t>(i)] - xmHw[static_cast<size_t>(i)]) <= tol,
-              "canonConvAdd scalar vs SIMD mismatch");
+              "canonConvAdd scaled FP16 scalar vs SIMD mismatch");
     }
-    std::printf("[PASS] testBf16RoundtripAndKernels\n");
+    std::printf("[PASS] testScaledFp16AndCanonKernels\n");
 }
 
 void testThreadPool() {
@@ -868,7 +866,35 @@ void testDeepContextWindowNormalizationAndArena() {
         const auto scAfter = zh.score(ctx256, longTyped, bigTexts);
         CHECK(std::fabs(scBefore[0] - scAfter[0]) < 1e-4f, "zh plain aside preserves score on 256-char ctx");
 
-        // setContextBudget validation/clamping
+        // Oversized candidate exceeding max_ctx - prefix.size() (while <= TREE_MAX=240) returns -inf
+        // without throwing and leaves valid siblings intact!
+        {
+            std::string oversized;
+            for (int c = 0; c < 205; ++c) oversized += pool[c % 8];  // 257+66+205 = 528 > 512, <= 240 TREE_MAX
+            const std::string maxTyped(64, 'a');
+            const auto scAlone = zh.score(ctx256, maxTyped, {"我们"});
+            const auto scMixed = zh.score(ctx256, maxTyped, {oversized, "我们"});
+            CHECK(scMixed.size() == 2 && std::isinf(scMixed[0]) && scMixed[0] < 0.0f &&
+                      std::isfinite(scMixed[1]) && std::fabs(scMixed[1] - scAlone[0]) < 1e-4f,
+                  "zh oversized candidate returns -inf while sibling scores cleanly");
+        }
+
+        // setContextBudget validation/clamping against model's actual token cap (383 on 512-ctx)
+        std::string ctx450;
+        for (int i = 0; i < 450; ++i) ctx450 += pool[i % 8];
+        zh.setContextBudget(100, 9999);
+        CHECK(utf8Len(zh.window(ctx450)) <= 383, "zh setContextBudget clamps maxChars to model token cap");
+
+        // Whole-UTF-8-character trimming on multi-byte fallback emojis (4 byte tokens each, 110*4 = 440 > 383)
+        {
+            zh.setContextBudget(128, 256);
+            std::string emojis;
+            for (int i = 0; i < 110; ++i) emojis += "\xF0\x9F\x98\x80";  // 😀 (4 bytes -> 4 byte tokens)
+            zh.prime(emojis);
+            // Must fit within 384 total tokens (1 BOS + 95 whole emojis * 4 = 381 <= 384) without splitting a char!
+            CHECK(zh.session().usedCells() == 1 + 95 * 4, "zh byte-fallback emoji trimmed on whole UTF-8 char boundary");
+        }
+
         zh.setContextBudget(32, 64);
         CHECK(utf8Len(zh.window(ctx256)) == 32, "zh setContextBudget(32, 64) trims to 32");
         zh.setContextBudget(80, 40);  // min > max clamped safely to 40..40
@@ -915,6 +941,34 @@ void testDeepContextWindowNormalizationAndArena() {
         CHECK(!gen.empty(), "ja generate succeeds on 256-char ctx");
         const auto pl = ja.plain(ctx256, {"東京", "あい"});
         CHECK(pl.size() == 2 && std::isfinite(pl[0]), "ja plain succeeds on 256-char ctx");
+
+        // Oversized candidate in both score() and scoreFast() returns -inf without throwing while sibling scores cleanly
+        {
+            std::string oversized;
+            for (int c = 0; c < 205; ++c) oversized += jpool[c % 8];
+            const std::string maxTyped(64, 'a');
+            const auto scAlone = ja.score(ctx256, maxTyped, {"東京"});
+            const auto scMixed = ja.score(ctx256, maxTyped, {oversized, "東京"});
+            const auto sfMixed = ja.scoreFast(ctx256, maxTyped, {oversized, "東京"});
+            CHECK(scMixed.size() == 2 && std::isinf(scMixed[0]) && scMixed[0] < 0.0f &&
+                      std::isfinite(scMixed[1]) && std::fabs(scMixed[1] - scAlone[0]) < 1e-4f,
+                  "ja score() oversized candidate returns -inf while sibling scores cleanly");
+            CHECK(sfMixed.size() == 2 && std::isinf(sfMixed[0]) && sfMixed[0] < 0.0f &&
+                      std::isfinite(sfMixed[1]) && std::fabs(sfMixed[1] - scAlone[0]) < 1e-4f,
+                  "ja scoreFast() oversized candidate returns -inf while sibling scores cleanly");
+        }
+
+        // Whole-UTF-8-character trimming on byte-fallback emojis + setContextBudget upper clamp
+        {
+            std::string emojis;
+            for (int i = 0; i < 110; ++i) emojis += "\xF0\x9F\x98\x80";
+            ja.prime(emojis);
+            CHECK(ja.session().usedCells() == 1 + 95 * 4, "ja byte-fallback emoji trimmed on whole UTF-8 char boundary");
+            ja.setContextBudget(100, 9999);
+            std::string ctx450;
+            for (int i = 0; i < 450; ++i) ctx450 += jpool[i % 8];
+            CHECK(utf8Len(ja.window(ctx450)) <= 383, "ja setContextBudget clamps maxChars to model token cap");
+        }
     }
 
     // 3. EN: multi-line normalization, trailing-\n auto-cap preservation, 450..900 budget, token-count safety guard
@@ -922,12 +976,22 @@ void testDeepContextWindowNormalizationAndArena() {
         sebtype_lm::Model en(enFile, 2, false);
         CHECK(en.session().maxCells() == 768, "sebtype_lm arena must be 768 cells");
 
-        // Multi-line normalization
-        CHECK(en.window("hello\nworld") == "hello world", "en internal newline -> space");
-        CHECK(en.window("hello\r\n\r\nworld") == "hello world", "en CRLF run -> single space");
-        CHECK(en.window("hello \n world") == "hello world", "en avoids double spaces");
-        CHECK(en.window("hello\n") == "hello", "en strips trailing newline");
-        CHECK(en.window("\nhello") == "hello", "en strips leading newline");
+        // Multi-line normalization (joins turns with ". " / "." unless already punctuated)
+        CHECK(en.window("hello\nworld") == "hello. world", "en internal newline -> '. '");
+        CHECK(en.window("hello\r\n\r\nworld") == "hello. world", "en CRLF run -> single '. '");
+        CHECK(en.window("hello \n world") == "hello. world", "en trims space before period, avoids double spaces");
+        CHECK(en.window("hello.\nworld") == "hello. world", "en no double period after '.'");
+        CHECK(en.window("hello?\nworld") == "hello? world", "en no period after '?'");
+        CHECK(en.window("Hi,\nworld") == "Hi, world", "en no period after ','");
+        CHECK(en.window("hello\n") == "hello.", "en trailing newline ends unpunctuated turn with '.'");
+        CHECK(en.window("hello.\n") == "hello.", "en trailing newline after '.' avoids '..'");
+        CHECK(en.window("\nhello") == "hello", "en strips leading newline without leading '.'");
+
+        // Fixed-budget word-boundary snap (minChars == maxChars)
+        en.setContextBudget(5, 5);
+        CHECK(en.window("x hello") == "hello", "en setContextBudget(5, 5) snaps to word boundary");
+        CHECK(en.window("x helloo") == "", "en setContextBudget(5, 5) skips word longer than budget");
+        en.setContextBudget(450, 900);
 
         // CRITICAL: trailing \n still triggers sentence-start capitalization in score()!
         sebtype_lm::PieceScores psNewline{}, psMidline{};
@@ -974,7 +1038,7 @@ void testDeepContextWindowNormalizationAndArena() {
 
 int main() {
     testFp16Roundtrip();
-    testBf16RoundtripAndKernels();
+    testScaledFp16AndCanonKernels();
     testThreadPool();
     testSimdVsScalarKernels();
     testTreeKvCacheAndCanonAndNgramParity();

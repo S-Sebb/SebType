@@ -16,108 +16,12 @@ constexpr int NEXT_FIRST = 8;
 constexpr int NEXT_BEAM = 6;
 constexpr int NEXT_MAX = 4;
 
-char32_t nextCodepoint(const std::string &s, size_t &pos) {
-    if (pos >= s.size()) return 0;
-    const unsigned char c = static_cast<unsigned char>(s[pos]);
-    if (c < 0x80) {
-        pos += 1;
-        return c;
-    }
-    if ((c >> 5) == 0x6 && pos + 1 < s.size()) {
-        const unsigned char c1 = static_cast<unsigned char>(s[pos + 1]);
-        if ((c1 & 0xc0) == 0x80) {
-            pos += 2;
-            return ((c & 0x1f) << 6) | (c1 & 0x3f);
-        }
-    }
-    if ((c >> 4) == 0xe && pos + 2 < s.size()) {
-        const unsigned char c1 = static_cast<unsigned char>(s[pos + 1]);
-        const unsigned char c2 = static_cast<unsigned char>(s[pos + 2]);
-        if ((c1 & 0xc0) == 0x80 && (c2 & 0xc0) == 0x80) {
-            pos += 3;
-            return ((c & 0x0f) << 12) | ((c1 & 0x3f) << 6) | (c2 & 0x3f);
-        }
-    }
-    if ((c >> 3) == 0x1e && pos + 3 < s.size()) {
-        const unsigned char c1 = static_cast<unsigned char>(s[pos + 1]);
-        const unsigned char c2 = static_cast<unsigned char>(s[pos + 2]);
-        const unsigned char c3 = static_cast<unsigned char>(s[pos + 3]);
-        if ((c1 & 0xc0) == 0x80 && (c2 & 0xc0) == 0x80 && (c3 & 0xc0) == 0x80) {
-            pos += 4;
-            return ((c & 0x07) << 18) | ((c1 & 0x3f) << 12) | ((c2 & 0x3f) << 6) | (c3 & 0x3f);
-        }
-    }
-    pos += 1;
-    return 0;
-}
-
 char32_t codepoint(const std::string &s) {
     size_t pos = 0;
-    return nextCodepoint(s, pos);
+    return sblm_cjk::nextCodepoint(s, pos);
 }
 
 bool han(char32_t c) { return (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff); }
-
-bool isTurnPunct(char32_t cp) {
-    switch (cp) {
-        case 0x3002:  // 。
-        case 0xFF01:  // ！
-        case 0xFF1F:  // ？
-        case '!':
-        case '?':
-        case 0x2026:  // …
-        case '.':
-        case ';':
-        case 0xFF1B:  // ；
-        case ':':
-        case 0xFF1A:  // ：
-        case ',':
-        case 0xFF0C:  // ，
-        case 0x3001:  // 、
-            return true;
-        default:
-            return false;
-    }
-}
-
-std::string normalizeContext(const std::string &context) {
-    size_t start = 0;
-    size_t end = context.size();
-    while (end > 0 && (context[end - 1] == '\n' || context[end - 1] == '\r')) --end;
-    while (start < end && (context[start] == '\n' || context[start] == '\r')) ++start;
-
-    std::string out;
-    out.reserve(end - start);
-    char32_t lastNonWs = 0;
-    size_t i = start;
-    while (i < end) {
-        if (context[i] == '\n' || context[i] == '\r') {
-            while (i < end) {
-                while (i < end && (context[i] == '\n' || context[i] == '\r')) ++i;
-                size_t ws = i;
-                while (ws < end && (context[ws] == ' ' || context[ws] == '\t')) ++ws;
-                if (ws < end && (context[ws] == '\n' || context[ws] == '\r')) {
-                    i = ws;
-                    continue;
-                }
-                break;
-            }
-            if (lastNonWs != 0 && !isTurnPunct(lastNonWs)) {
-                while (!out.empty() && (out.back() == ' ' || out.back() == '\t')) out.pop_back();
-                out.append("\xe3\x80\x82");  // "。"
-                lastNonWs = 0x3002;
-            }
-            continue;
-        }
-        const size_t cpStart = i;
-        const char32_t cp = nextCodepoint(context, i);
-        out.append(context, cpStart, i - cpStart);
-        if (cp != ' ' && cp != '\t' && cp != 0x3000) {
-            lastNonWs = cp;
-        }
-    }
-    return out;
-}
 
 struct Timer {
     Timer(double &slot) : slot(slot) {}
@@ -160,41 +64,23 @@ Model::Model(const std::string &path, int threads, bool polling, int64_t offset,
         }
     }
     mSession = std::make_unique<sblm::Session>(mModel, threads, polling, CELLS);
+    const size_t maxText = maxContextTokens() > 1 ? maxContextTokens() - 1 : 0;
+    mCtxWindow.setBudget(128, 256, maxText);
+}
+
+size_t Model::maxContextTokens() const {
+    const size_t maxCtx = static_cast<size_t>(mModel.header().max_ctx);
+    return maxCtx > MAX_LETTERS + 48 ? std::min<size_t>(384, maxCtx - MAX_LETTERS - 48)
+                                     : (maxCtx > 16 ? maxCtx / 2 : 1);
 }
 
 void Model::setContextBudget(size_t minChars, size_t maxChars) {
-    constexpr size_t kMaxBudgetChars = 1024;
-    mMaxContextChars = std::min(maxChars, kMaxBudgetChars);
-    mMinContextChars = mMaxContextChars == 0 ? 0 : std::clamp<size_t>(minChars, 1, mMaxContextChars);
+    const size_t maxText = maxContextTokens() > 1 ? maxContextTokens() - 1 : 0;
+    mCtxWindow.setBudget(minChars, maxChars, maxText);
 }
 
 std::string Model::window(const std::string &context) const {
-    if (mMaxContextChars == 0) return {};
-    const std::string norm = normalizeContext(context);
-    if (norm.empty()) return {};
-
-    std::vector<size_t> offsets;
-    offsets.reserve(norm.size() + 1);
-    for (size_t i = 0; i < norm.size(); ++i) {
-        if ((static_cast<unsigned char>(norm[i]) & 0xc0) != 0x80) {
-            offsets.push_back(i);
-        }
-    }
-    const size_t nChars = offsets.size();
-    offsets.push_back(norm.size());
-    if (nChars <= mMaxContextChars) return norm;
-
-    const size_t earliestByte = offsets[nChars - mMaxContextChars];
-    const size_t latestByte = offsets[nChars - mMinContextChars];
-    if (mMinContextChars < mMaxContextChars && !mWindow.empty()) {
-        for (auto at = norm.rfind(mWindow, latestByte); at != std::string::npos && at >= earliestByte;
-             at = (at == 0 ? std::string::npos : norm.rfind(mWindow, at - 1))) {
-            if ((static_cast<unsigned char>(norm[at]) & 0xc0) != 0x80) {
-                return norm.substr(at);
-            }
-        }
-    }
-    return norm.substr(latestByte);
+    return mCtxWindow.window(context);
 }
 
 std::vector<int> Model::tokenize(const std::string &text) const {
@@ -202,19 +88,8 @@ std::vector<int> Model::tokenize(const std::string &text) const {
 }
 
 std::vector<int> Model::contextTokens(const std::string &context) {
-    mWindow = window(context);
-    std::vector<int> out{mBos};
-    const auto text = tokenize(mWindow);
-    const size_t maxCtx = static_cast<size_t>(mModel.header().max_ctx);
-    const size_t budget = maxCtx > MAX_LETTERS + 48 ? std::min<size_t>(384, maxCtx - MAX_LETTERS - 48)
-                                                    : (maxCtx > 16 ? maxCtx / 2 : 1);
-    const size_t maxTextToks = budget > 1 ? budget - 1 : 0;
-    if (text.size() > maxTextToks) {
-        out.insert(out.end(), text.end() - static_cast<std::ptrdiff_t>(maxTextToks), text.end());
-    } else {
-        out.insert(out.end(), text.begin(), text.end());
-    }
-    return out;
+    return mCtxWindow.tokenizeClamped(context, mBos, maxContextTokens(),
+                                      [this](const std::string &s) { return tokenize(s); });
 }
 
 void Model::clearBranches() {
@@ -231,7 +106,7 @@ void Model::resetState() {
     mBranchCells.clear();
     mExample.clear();
     mNodes.clear();
-    mWindow.clear();
+    mCtxWindow.clear();
 }
 
 std::vector<float> Model::advance(const std::vector<int> &prefix) {
@@ -316,12 +191,14 @@ void Model::ensureLetters(const std::vector<int> &ctx, const std::string &typed)
 void Model::decodeExample(const std::vector<int> &prefix, const std::vector<std::vector<int>> &followers,
                           bool allowAside) {
     std::optional<Timer> timer{{profile.us[Profile::BranchCache]}};
-    // Build deduplicated candidate trie
+    // Build deduplicated candidate trie (skip paths that would exceed max_ctx or TREE_MAX)
+    const size_t maxCtx = static_cast<size_t>(mModel.header().max_ctx);
+    const size_t maxFollowerLen = (maxCtx > prefix.size()) ? (maxCtx - prefix.size()) : 0;
     std::map<std::vector<int>, size_t> at;
     std::vector<std::vector<int>> paths;
     std::vector<int> parentIdx;
     for (const auto &f : followers) {
-        if (f.empty()) continue;
+        if (f.empty() || f.size() > maxFollowerLen) continue;
         size_t added = 0;
         for (size_t n = 1; n <= f.size(); ++n) added += !at.count({f.begin(), f.begin() + static_cast<std::ptrdiff_t>(n)});
         if (paths.size() + added > TREE_MAX) continue;
@@ -428,10 +305,13 @@ std::vector<float> Model::score(const std::string &context, const std::string &t
     prefix.push_back(mS);
     ensureLetters(ctx, typed);
     std::vector<std::vector<int>> pieces, followers;
+    const size_t maxCtx = static_cast<size_t>(mModel.header().max_ctx);
+    const size_t maxCandLen = (maxCtx > prefix.size()) ? (maxCtx - prefix.size()) : 0;
     for (const auto &text : texts) {
-        pieces.push_back(tokenize(text));
-        followers.push_back(pieces.back());
-        pieces.back().push_back(mE);
+        auto p = tokenize(text);
+        if (p.size() + 1 <= maxCandLen) followers.push_back(p);
+        p.push_back(mE);
+        pieces.push_back(std::move(p));
     }
     const bool samePrefix = !mGuessesPrefix.empty() && prefix == mGuessesPrefix;
     const bool extendsPrev = mGuessesPrefix.size() >= 2 && prefix.size() > mGuessesPrefix.size() &&
@@ -520,7 +400,9 @@ std::vector<Text> Model::generate(const std::string &context, const std::string 
         tempCells.clear();
     };
 
-    for (int step = 0; step <= maxChars && !beams.empty(); ++step) {
+    const size_t maxCtx = static_cast<size_t>(mModel.header().max_ctx);
+    const int effMaxChars = std::min(maxChars, maxCtx > prefix.size() ? static_cast<int>(maxCtx - prefix.size()) : 0);
+    for (int step = 0; step <= effMaxChars && !beams.empty(); ++step) {
         if (stale && stale()) {
             releaseTemp();
             mGuesses.clear();
@@ -540,7 +422,7 @@ std::vector<Text> Model::generate(const std::string &context, const std::string 
             if (!beams[i].tokens.empty()) {
                 done.push_back({beams[i].tokens, beams[i].logProb + l[mE] - norm + logEnd(l)});
             }
-            if (step == maxChars) continue;
+            if (step == effMaxChars) continue;
             std::vector<int> top = mHan;
             const size_t k = std::min<size_t>(static_cast<size_t>(width), top.size());
             std::partial_sort(top.begin(), top.begin() + static_cast<std::ptrdiff_t>(k), top.end(),

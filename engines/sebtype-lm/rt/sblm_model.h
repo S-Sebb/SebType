@@ -153,10 +153,12 @@ private:
     // KV cache: [n_layers][maxCells][kv_dim] stored in IEEE-754 FP16
     std::vector<uint16_t> mKCache;
     std::vector<uint16_t> mVCache;
-    // Canon conv pre-conv input cache: [n_layers][maxCells][d_model] stored in BF16
-    // (preserves full FP32 ±3.4e38 exponent range without FP16 overflow, matches BF16 training,
-    // and halves Canon cache RAM vs FP32).
+    // Canon conv pre-conv input cache: [n_layers][maxCells][d_model] stored in scaled IEEE-754 FP16
+    // with one power-of-two FP32 scale per (layer, cell) in mCanonScale ([n_layers][maxCells]).
+    // When maxAbs <= 32768, scale == 1.0f (exact 10-bit FP16); otherwise scale = 2^k prevents FP16
+    // overflow across the full FP32 ±3.4e38 range with zero mantissa rounding on scale/unscale.
     std::vector<uint16_t> mCanonCache;
+    std::vector<float> mCanonScale;
 
     // Reusable per-batch scratch buffers (grow lazily up to max batch size, zero per-call churn)
     std::vector<float> mX;
