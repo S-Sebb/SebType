@@ -41,6 +41,7 @@ CLAUSE_SET_PREFIXES = (
     "typo",
     "ctx-long-span",
     "ctx-multiturn",
+    "ctx-disambig",
 )
 # Single-word everyday polite formulas (~9-10 hiragana chars) whose shifted 10-grams (e.g.
 # "りがとうございます。" or "、おはようございます") appear inside held-out items' context windows;

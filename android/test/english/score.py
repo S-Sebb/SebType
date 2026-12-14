@@ -218,6 +218,30 @@ def table(s1, s2, today=None):
                 else f"{x['fixed']} %"
             ),
         )
+    if any("ctx-disambig" in a[k] for k in cols):
+        row(
+            f"Context disambiguation right word committed (`ctx-disambig`, {n('ctx-disambig')})",
+            "ctx-disambig",
+            lambda x, y: f"{x['fixed']} % (top1 {x['top1']} / top3 {x['top3']} %)",
+        )
+        ref_cd = next(a[k]["ctx-disambig"] for k in cols if "ctx-disambig" in a[k])
+        for kk in ref_cd.get("by_kind", {}):
+            nk = ref_cd["by_kind"][kk]["n"]
+            row(
+                f"… `ctx-disambig` [{kk}] committed ({nk})",
+                "ctx-disambig",
+                lambda x, y, kk=kk: (
+                    f"{x['by_kind'][kk]['fixed']} % (top1 {x['by_kind'][kk]['top1']} / top3 {x['by_kind'][kk]['top3']} %)"
+                    if kk in x.get("by_kind", {})
+                    else "–"
+                ),
+            )
+    if any("next-ctx-multiturn" in a[k] for k in cols):
+        row(
+            f"Multi-turn next word in top 3, nothing typed (`next-ctx-multiturn`, {n('next-ctx-multiturn')})",
+            "next-ctx-multiturn",
+            lambda x, y: f"{x['top3']} %",
+        )
     lat = lambda p50, p95: lambda x, y: f"{x[p50]} / {x[p95]} ({y[p50]} / {y[p95]})"
     for s, name in (("clean", "clean words"), ("phone-typos", "phone typos")):
         row(
@@ -533,12 +557,15 @@ def main(run_dir):
                     sum(t[:1] == [r[1]] for r, t in zip(rows, top3)), len(rows)
                 )
                 s["top3"] = pct(sum(r[1] in t for r, t in zip(rows, top3)), len(rows))
-                if set_name == "ctx-long":
+                if set_name in ("ctx-long", "ctx-disambig"):
                     notes = _load_notes(set_name)
                     bins, kinds = {}, {}
                     for idx, (r, t) in enumerate(zip(rows, top3)):
                         nd = _parse_note(notes[idx] if idx < len(notes) else "")
-                        bins.setdefault(nd.get("bin", "other"), []).append((r, t))
+                        if "bin" in nd:
+                            bins.setdefault(nd["bin"], []).append((r, t))
+                        elif set_name == "ctx-long":
+                            bins.setdefault("other", []).append((r, t))
                         kinds.setdefault(nd.get("kind", "other"), []).append((r, t))
                     if bins:
                         s["by_ctx_bin"] = {

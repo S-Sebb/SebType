@@ -256,6 +256,27 @@ def summarise(out: str | Path, sets: str | Path = SETS) -> dict:
                         for k, v in sorted(ctx_b.items())
                     }
 
+            if kind == "ctx-disambig":
+                tag_b: dict[str, list[int]] = {}
+                for it, _, rk in scored_pairs:
+                    note = it[3] if len(it) > 3 else ""
+                    tname = "other"
+                    for tok in note.split(";"):
+                        if tok.startswith("tag="):
+                            tname = tok[4:]
+                            break
+                    tag_b.setdefault(tname, []).append(rk)
+                if tag_b:
+                    m["by_tag"] = {
+                        k: {
+                            "n": len(v),
+                            "top1": pct(sum(x == 0 for x in v), len(v)),
+                            "top3": pct(sum(0 <= x < 3 for x in v), len(v)),
+                            "page1": pct(sum(0 <= x < PAGE_SIZE for x in v), len(v)),
+                        }
+                        for k, v in sorted(tag_b.items())
+                    }
+
             if kind.startswith(("sent-", "long-")):
                 total_m = right_m = short = 0
                 for it, r, _ in scored_pairs:
@@ -278,14 +299,24 @@ def summarise(out: str | Path, sets: str | Path = SETS) -> dict:
                     k: pct(sum(v), len(v)) for k, v in sorted(kinds.items())
                 }
 
-            s[name] = m
             kf = out / f"{f.name}.keys"
             if kf.is_file():
                 k_us, c_us, n_us, r_kb = parse_keys_file(kf)
-                keys.extend(k_us)
-                converts.extend(c_us)
-                nxts.extend(n_us)
                 rss = max(rss, r_kb)
+                if kind in ("ctx-disambig", "next-ctx-multiturn"):
+                    # Keep per-set latency inside the new set's summary dict without perturbing
+                    # archived top-level key_ms/convert_ms/next_ms populations.
+                    if k_us:
+                        m["key_ms"] = latency_pair(k_us)
+                    if c_us:
+                        m["convert_ms"] = latency_pair(c_us)
+                    if n_us:
+                        m["next_ms"] = latency_pair(n_us)
+                else:
+                    keys.extend(k_us)
+                    converts.extend(c_us)
+                    nxts.extend(n_us)
+            s[name] = m
 
         s["key_ms"] = latency_pair(keys)
         s["convert_ms"] = latency_pair(converts)
@@ -563,6 +594,47 @@ def table(a: str | Path, b: str | Path) -> str:
             ),
         )
 
+    ref_cd = any_stack("ctx-disambig")
+    if ref_cd:
+        n = sa[ref_cd]["ctx-disambig"]["items"]
+        row(
+            f"Context disambiguation top-1 / top-3 / page-1 / CER ({n})",
+            lambda s: cell(
+                s,
+                "ctx-disambig",
+                lambda m: f"{m['top1']} / {m['top3']} / {m['page1']} % ({m['cer']} %)",
+            ),
+        )
+        for tk in sa[ref_cd]["ctx-disambig"].get("by_tag", {}):
+            nt = sa[ref_cd]["ctx-disambig"]["by_tag"][tk]["n"]
+            row(
+                f"… `ctx-disambig` [{tk}] top-1 / top-3 ({nt})",
+                lambda s, tk=tk: cell(
+                    s,
+                    "ctx-disambig",
+                    lambda m, tkk=tk: (
+                        f"{m['by_tag'][tkk]['top1']} / {m['by_tag'][tkk]['top3']} %"
+                        if tkk in m.get("by_tag", {})
+                        else "—"
+                    ),
+                ),
+            )
+
+    ref_ncm = any_stack("next-ctx-multiturn")
+    if ref_ncm:
+        n = sa[ref_ncm]["next-ctx-multiturn"]["items"]
+        row(
+            f"Multi-turn next word top-1 / top-3 / page-1† (zero-query, {n})",
+            lambda s: cell(
+                s,
+                "next-ctx-multiturn",
+                lambda m: (
+                    f"{m['top1']} / {m['top3']} / {m['page1']} %"
+                    + (f" ({m['skipped']} skipped)" if m.get("skipped") else "")
+                ),
+            ),
+        )
+
     row(
         "Per key, ms p50 / p95 (run 2 in brackets)",
         lambda s: fmt_lat(s, "key_ms"),
@@ -607,7 +679,7 @@ BAR_PC_SETS = [
 BAR_PREDICT_SETS = ["predict-chat", "predict-news"]
 BAR_NEXT_SETS = ["next-chat", "next-news"]
 # Additional long-context & multi-turn sets gated against `ref` (never required in archived mozc.json).
-BAR_REF_EXTRA_SETS = ["ctx-long-span", "ctx-multiturn"]
+BAR_REF_EXTRA_SETS = ["ctx-long-span", "ctx-multiturn", "ctx-disambig"]
 
 
 def _gate_sets(

@@ -16,8 +16,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common
 import corpus
+import numpy as np
 import overlap
 import pack
+import sudachipy
 import torch
 from train import between, labels
 
@@ -137,8 +139,6 @@ class Pieces:
     def encode(self, ch):
         return [ord(ch)]
 
-
-import sudachipy
 
 pack.sp, pack.piece = Pieces(), {}
 pack.sudachi_tok = sudachipy.Dictionary().tokenizer()
@@ -332,10 +332,24 @@ for sd in range(60):
         long_context=True,
     )
     assert len(t_lc) == len(wb_lc)
+    # Clean text pass in --long-context must contain ZERO <T>/<S>/<E> tags
+    assert pack.T not in t_lc and pack.S not in t_lc and pack.E not in t_lc
+    assert t_lc[0] == pack.BOS and t_lc[-1] == pack.EOS
+    assert len(recs_lc) <= pack.LONG_MAX_EXAMPLES, len(recs_lc)
     all_toks = list(t_lc)
     for rec, rb in recs_lc:
-        assert len(rec) == len(rb)
+        assert len(rec) == len(rb) and rec[0] == pack.BOS and rec[-1] == pack.EOS
+        assert (
+            rec.count(pack.T) == 1 and rec.count(pack.S) == 1 and rec.count(pack.E) == 1
+        )
+        t_pos = rec.index(pack.T)
+        prefix = rec[1:t_pos]
+        assert pack.T not in prefix and pack.S not in prefix and pack.E not in prefix
         all_toks.extend(rec)
+    c_tok, p_tok, s_tok = pack.count_long_context_tokens(
+        np.array(all_toks, dtype=np.int64), pack.BOS, pack.T, pack.EOS
+    )
+    assert c_tok == len(t_lc) and c_tok + p_tok + s_tok == len(all_toks)
     last_bos = 0
     for idx, tok_id in enumerate(all_toks):
         if tok_id == pack.BOS:
@@ -348,6 +362,31 @@ deep_frac = sum(150 <= p <= 380 for p in positions_from_bos) / max(
 assert deep_frac >= 0.35, (
     f"expected >= 35% of <T>..<S> at 150-380 tokens from <s>, got {deep_frac:.1%}"
 )
+
+# Validate committed JA ctx-disambig.tsv: every tag=prefix is a strict prefix of target's reading,
+# and every tag=homophone matches its target's reading.
+ja_ctx_disambig = (
+    Path(__file__).resolve().parents[2]
+    / "android/test/japanese-lm/sets/ctx-disambig.tsv"
+)
+if ja_ctx_disambig.is_file():
+    for idx_l, row_l in enumerate(
+        ja_ctx_disambig.read_text(encoding="utf-8").splitlines(), 1
+    ):
+        _, roma_l, tgt_l, note_l = row_l.split("\t")
+        hira_l = common.romaji_to_hira(roma_l)
+        rd_l = "".join(
+            common.morpheme_hira(m)
+            for m in pack.sudachi_tok.tokenize(tgt_l, sudachipy.SplitMode.B)
+        )
+        if "tag=prefix" in note_l:
+            assert rd_l.startswith(hira_l) and len(rd_l) > len(hira_l), (
+                f"ctx-disambig.tsv L{idx_l}: {roma_l} ({hira_l}) is not a strict prefix of {tgt_l} ({rd_l})"
+            )
+        elif "tag=homophone" in note_l:
+            assert rd_l == hira_l, (
+                f"ctx-disambig.tsv L{idx_l}: {roma_l} ({hira_l}) != {tgt_l} ({rd_l})"
+            )
 with tempfile.TemporaryDirectory() as td:
     r = Path(td)
     (r / "data").mkdir()

@@ -97,6 +97,7 @@ LONG_CONTEXT_CHARS = (
     1200  # ~256-300 BPE tokens, aligned with sebtype_lm.cpp active runtime window
 )
 LONG_CHUNK_MIN_CHARS = 500
+LONG_MAX_EXAMPLES = 4  # max clean loader-shaped correction segments per long chunk
 EN_TURN_PUNCT = frozenset(".!?,;:")
 CHAT = {"soda", "bst", "topical-chat"}
 # Bare forms that are words too but in chat and text messages almost always a contraction missing its
@@ -456,14 +457,91 @@ def encode(part):
     return np.array(out, dtype=np.uint16)
 
 
+def encode_line_long(
+    rng, line, texting, chat=False, *, context_chars=LONG_CONTEXT_CHARS
+):
+    """Encode LINE for --long-context continual FT matching sebtype_lm.cpp's exact runtime format:
+
+    1. Clean prose/dialogue segment: <s> clean_text </s> (ZERO <T>/<S> tags) so nextWords() and
+       scoreInContext() train on clean runtime contexts.
+    2. Clean loader-shaped correction segments:
+       <s> [up to context_chars of CLEAN prior text, ZERO prior <T>/<S> tags] <T> hint <S> target </s>
+       matching sebtype_lm.cpp's single-hint query format byte-for-byte.
+    """
+    out = []
+    segs = segments(line, context_chars=context_chars)
+    starts = [True] + [
+        bool(re.search(SENTENCE_END + r"[\"')\]]*$", s))
+        and not (re.search(ATTRIBUTION, s) and segs[i + 1].lstrip()[:1].islower())
+        for i, s in enumerate(segs[:-1])
+    ]
+    for si, seg in enumerate(segs):
+        # (a) Clean prose/dialogue segment (ZERO <T>/<S> tags)
+        clean_seg = texting.text(seg, si == 0, si == len(segs) - 1) if texting else seg
+        out.append(sp.bos_id())
+        if clean_seg:
+            out += tokens(clean_seg, True)
+        out.append(sp.eos_id())
+
+        # (b) Clean loader-shaped correction segments (ZERO prior <T>/<S> tags in prefix)
+        exs = examples(rng, seg)
+        if len(exs) > LONG_MAX_EXAMPLES:
+            exs = sorted(rng.sample(exs, LONG_MAX_EXAMPLES))
+        for start, end, second in exs:
+            opening_only = re.match(r"\s*" + OPENING + "*$", seg[:start])
+            at_start = bool(
+                re.search(
+                    r"(?:" + SENTENCE_END + r"[\"')\]]*\s+|^\s*)" + OPENING + "*$",
+                    seg[:start],
+                )
+            ) and (starts[si] or not opening_only)
+            at_start &= (si == 0 and bool(opening_only)) or chat or seg[start].isupper()
+            at_start &= not (
+                re.search(ATTRIBUTION, seg[:start]) and seg[start].islower()
+            )
+            quoted = bool(re.search(OPENING + "$", seg[:start]))
+            at_start |= quoted and seg[start].isupper()
+
+            prefix = seg[:start]
+            prefix = prefix.removesuffix(" ")
+            if prefix and texting:
+                prefix = texting.text(prefix, si == 0, False)
+
+            words = (
+                [seg[start:end]]
+                if second is None
+                else [seg[start : second - 1], seg[second:end]]
+            )
+            typed, written = [], []
+            for i, w in enumerate(words):
+                short = texting.short_form(w) if texting and second is None else None
+                written.append(short or standard(w, at_start and i == 0, chat))
+                typed.append(
+                    typed_for(
+                        rng,
+                        short or written[-1],
+                        prefix=second is None,
+                        bare=bool(texting and texting.drop_apostrophes),
+                    )
+                )
+            sep = "" if rng.random() < 0.7 else rng.choice(ABOVE_SPACE)
+            out.append(sp.bos_id())
+            if prefix:
+                out += tokens(prefix, True)
+            out += [T] + [letter[c] for c in sep.join(typed) if c in letter] + [S]
+            out += sp.encode(" ".join(written))
+            out.append(sp.eos_id())
+    return out
+
+
 def encode_lines_batch(part):
-    """Encode an in-memory batch of pre-grouped long-context lines with LONG_CONTEXT_CHARS."""
+    """Encode an in-memory batch of pre-grouped long-context lines in clean loader-aligned format."""
     lines, seed, text_share, chat, context_chars = part
     rng = random.Random(seed)
     out = []
     for line in lines:
         texting = Texting(rng) if rng.random() < text_share else None
-        out += encode_line(rng, line, texting, chat, context_chars=context_chars)
+        out += encode_line_long(rng, line, texting, chat, context_chars=context_chars)
     return np.array(out, dtype=np.uint16)
 
 
@@ -496,6 +574,40 @@ def _stream_prose_long_chunks(
             continue
         chunks.append(ch)
     return chunks
+
+
+def _stream_standalone_lines(
+    path,
+    *,
+    is_train,
+    dev_hashes,
+    leaks_eval,
+    keep_prob=1.0,
+    rng=None,
+    chunk_size=10000,
+):
+    """Stream standalone lines (e.g. nus-sms, tatoeba) with dev/eval scrubbing and bounded-memory batching."""
+    kept = []
+    with open(path, encoding="utf-8") as fh:
+        eof = False
+        while not eof:
+            batch = []
+            for _ in range(chunk_size):
+                line = fh.readline()
+                if not line:
+                    eof = True
+                    break
+                s = line.rstrip("\n")
+                if not s:
+                    continue
+                if is_train and (hash(s) in dev_hashes or leaks_eval(s)):
+                    continue
+                if keep_prob < 1.0 and rng is not None and rng.random() >= keep_prob:
+                    continue
+                batch.append(s)
+            if batch:
+                kept.extend(batch)
+    return kept
 
 
 def _long_context_parts(run, split, seed, text_share, scale):
@@ -551,6 +663,8 @@ def _long_context_parts(run, split, seed, text_share, scale):
         "bst": 4.0,
         "oasst2": 4.0,
         "dolly": 3.0,
+        "nus-sms": 4.0,
+        "tatoeba": 2.0,
         "wikinews": 3.0,
         "simplewiki": 0.8,
         "wikipedia": 0.25,
@@ -614,10 +728,36 @@ def _long_context_parts(run, split, seed, text_share, scale):
                 split_docs("soda", docs), split == "train"
             )
 
+    # Stream casual texting (nus-sms) and everyday short sentences (tatoeba) as standalone lines
+    # with bounded-block reading and optional pre-subsampling so casual texting sets (text-typos,
+    # next-texts) never regress during --long-context FT.
+    pre_subsampled = set()
+    for name in ("nus-sms", "tatoeba"):
+        p = corpus_dir / (f"{name}.txt" if split == "train" else f"{name}.dev.txt")
+        if not p.is_file() or p.stat().st_size == 0:
+            continue
+        target_passes = ft_mix.get(name, 1.0) * scale if split == "train" else 1.0
+        if target_passes <= 0:
+            continue
+        if split == "train" and target_passes < 1.0:
+            keep_prob = target_passes
+            pre_subsampled.add(name)
+            rng_sub = random.Random(f"standalone-subsample:{name}:{split}:{seed}")
+        else:
+            keep_prob = 1.0
+            rng_sub = None
+        by_source[name] = _stream_standalone_lines(
+            p,
+            is_train=(split == "train"),
+            dev_hashes=dev_hashes,
+            leaks_eval=leaks_eval,
+            keep_prob=keep_prob,
+            rng=rng_sub,
+        )
+
     # Stream prose long-context chunks from corpus/*.txt with O(1) carry-over chunking and on-the-fly
     # subsampling when passes < 1.0 (avoids materializing all 14.4M wikipedia.txt chunks in RAM), while keeping
     # oasst1/wikinews/dev_hashes/eval-ngram exclusions intact and matching non-streaming chunk boundaries.
-    pre_subsampled = set()
     for name in ("wikinews", "simplewiki", "wikipedia"):
         p = corpus_dir / (f"{name}.txt" if split == "train" else f"{name}.dev.txt")
         if not p.is_file() or p.stat().st_size == 0:

@@ -577,12 +577,42 @@ def summarise(out, sets=SETS):
                             for k, v in sorted(ctx_b.items())
                         }
 
-            s[name] = m
+                # Per-tag breakdown for ctx-disambig (homophone vs abbr)
+                if role == "ctx_disambig" or kind == "ctx-disambig":
+                    tag_b: dict[str, list[int]] = {}
+                    for it, r in zip(items, ranks):
+                        note = it[3] if len(it) > 3 else ""
+                        tname = "other"
+                        for tok in note.split(";"):
+                            if tok.startswith("tag="):
+                                tname = tok[4:]
+                                break
+                        tag_b.setdefault(tname, []).append(r)
+                    if tag_b:
+                        m["by_tag"] = {
+                            k: {
+                                "n": len(v),
+                                "top1": pct(sum(x == 0 for x in v), len(v)),
+                                "top3": pct(sum(0 <= x < 3 for x in v), len(v)),
+                                "page1": pct(sum(0 <= x < 5 for x in v), len(v)),
+                            }
+                            for k, v in sorted(tag_b.items())
+                        }
+
             times = [l for l in (out / f"{f.name}.keys").read_text().splitlines()]
             rss = max(rss, int(times[-1].split()[1]))
-            (nxt_t if (role == "next" or kind.startswith("next-")) else keys_t).extend(
-                float(t) for t in times[:-1]
-            )
+            set_times = [float(t) for t in times[:-1]]
+            is_next = role == "next" or kind.startswith("next-")
+            if kind in ("ctx-disambig", "ctx-next-multiturn"):
+                # Keep per-set latency inside the new set's summary dict without perturbing
+                # archived top-level key_ms/next_ms populations.
+                m["next_ms" if is_next else "key_ms"] = [
+                    percentile(set_times, 0.5),
+                    percentile(set_times, 0.95),
+                ]
+            else:
+                (nxt_t if is_next else keys_t).extend(set_times)
+            s[name] = m
         s["key_ms"] = [percentile(keys_t, 0.5), percentile(keys_t, 0.95)]
         s["next_ms"] = [percentile(nxt_t, 0.5), percentile(nxt_t, 0.95)]
         s["rss_mb"] = round(rss / 1024)
@@ -846,6 +876,29 @@ def table(a, b):
             ),
         )
 
+    if has("ctx-disambig"):
+        n = a[stacks[0]]["ctx-disambig"]["items"]
+        row(
+            f"**[T4]** Context disambiguation top-1 / top-3 / page-1 (`ctx-disambig`, {n})",
+            lambda s: (
+                f"{a[s]['ctx-disambig']['top1']} / {a[s]['ctx-disambig']['top3']} / {a[s]['ctx-disambig']['page1']} %"
+            ),
+        )
+        for tk in a[stacks[0]]["ctx-disambig"].get("by_tag", {}):
+            nt = a[stacks[0]]["ctx-disambig"]["by_tag"][tk]["n"]
+            row(
+                f"… `ctx-disambig` [{tk}] top-1 / top-3 ({nt})",
+                lambda s, tk=tk: (
+                    f"{a[s]['ctx-disambig']['by_tag'][tk]['top1']} / {a[s]['ctx-disambig']['by_tag'][tk]['top3']} %"
+                ),
+            )
+    if has("ctx-next-multiturn"):
+        n = a[stacks[0]]["ctx-next-multiturn"]["items"]
+        row(
+            f"**[T4]** Multi-turn next word top-3 (`ctx-next-multiturn`, {n})",
+            lambda s: f"{a[s]['ctx-next-multiturn']['top3']} %",
+        )
+
     row(
         "Per key, ms p50 / p95 (run 2 in brackets)",
         lambda s: (
@@ -892,7 +945,10 @@ def _bar_one(path, summary, stack, base_stack, prefix=""):
             print(f"FAIL {prefix}missing set {name!r} in summary")
             return False
         if name not in base:
-            if role in ("ctx_long", "multiturn"):
+            if (
+                role in ("ctx_long", "multiturn", "ctx_disambig")
+                or name == "ctx-next-multiturn"
+            ):
                 continue
             print(f"FAIL {prefix}missing set {name!r} in summary")
             return False
