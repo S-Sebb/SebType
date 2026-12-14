@@ -429,7 +429,11 @@ bool Core::key(const Key &k) {
 
   constexpr uint32_t kCancelShiftMods = mod::Ctrl | mod::Alt | mod::Super | mod::NoTap;
   if (k.release) {
-    if (auto it = std::ranges::find(swallow_, k.sym); it != swallow_.end()) {
+    auto it = std::ranges::find(swallow_, k.sym);
+    if (it == swallow_.end() && (k.sym == ks::F || k.sym == ks::f)) {
+      it = std::ranges::find(swallow_, k.sym == ks::F ? ks::f : ks::F);
+    }
+    if (it != swallow_.end()) {
       swallow_.erase(it);
       return true;
     }
@@ -461,22 +465,25 @@ bool Core::key(const Key &k) {
   }
 
   auto take = [&] {
-    swallow_.push_back(k.sym);
+    if (std::ranges::find(swallow_, k.sym) == swallow_.end()) swallow_.push_back(k.sym);
     return true;
   };
   const uint32_t chord = k.mods & (mod::Shift | mod::Ctrl | mod::Alt | mod::Super);
   if (!k.release) {
     if (k.sym == ks::space && (k.mods & mod::Super)) {
+      if (k.repeat) return true;
       toggleLanguage();
       return take();
     }
     // 简/繁 at any time, also in Chinese's English mode (#36).
     if (lang_ == Lang::Chinese && e && (k.sym == ks::F || k.sym == ks::f) && chord == (mod::Ctrl | mod::Shift)) {
+      if (k.repeat) return true;
       setAlternate(!e->alternate());
       return take();
     }
     // あ ⇄ ア before typing; English letters stay English (Decisions #2, menu hotkeys).
     if (lang_ == Lang::Japanese && e && k.sym == ks::grave && chord == mod::Alt && !e->latin() && !e->composing()) {
+      if (k.repeat) return true;
       setAlternate(!e->alternate());
       return take();
     }

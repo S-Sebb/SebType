@@ -570,5 +570,362 @@ TEST(WaylandImTest, DisplaySourceRepeatedPrepareAcrossNonWaylandWakeupsDoesNotDe
   sd_event_unref(event);
 }
 
+TEST(WaylandImTest, RepeatedStateForwardsOutsideComposition) {
+  ScopedTempDir tmp;
+  SebTypeApp app(nullptr, testAppOpts(tmp.path()));
+  MockWaylandSink sink;
+  WaylandImSession session(&app, &sink);
+
+  // Simulate KWin wl_keyboard v10 compositor-side repeat (rate=0, delay=250).
+  session.setRepeatInfo(/*rate=*/0, /*delay=*/250);
+  session.onActivate();
+  session.onCommitState(12);
+
+  constexpr uint32_t kKeyBs = 14;
+  session.onKey(100, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStatePressed, true);
+  session.onKey(350, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStateRepeated, true);
+  session.onKey(383, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStateRepeated, true);
+  session.onKey(420, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStateReleased, true);
+
+  EXPECT_FALSE(sink.repeatArmed);
+  EXPECT_EQ(sink.repeatArmCount, 0);
+  ASSERT_EQ(sink.forwardedKeys.size(), 4u);
+  EXPECT_EQ(sink.forwardedKeys[0], (ForwardedKeyEvent{12, 100, kKeyBs, wayland::kKeyStatePressed}));
+  EXPECT_EQ(sink.forwardedKeys[1], (ForwardedKeyEvent{12, 350, kKeyBs, wayland::kKeyStateRepeated}));
+  EXPECT_EQ(sink.forwardedKeys[2], (ForwardedKeyEvent{12, 383, kKeyBs, wayland::kKeyStateRepeated}));
+  EXPECT_EQ(sink.forwardedKeys[3], (ForwardedKeyEvent{12, 420, kKeyBs, wayland::kKeyStateReleased}));
+
+  // Also verify empty-preedit BackSpace repeat in Chinese mode forwards directly.
+  sink.forwardedKeys.clear();
+  app.selectLanguage(Lang::Chinese);
+  EXPECT_TRUE(app.core().preedit().empty());
+  session.onKey(500, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStatePressed, true);
+  session.onKey(750, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStateRepeated, true);
+  session.onKey(800, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStateReleased, true);
+
+  ASSERT_EQ(sink.forwardedKeys.size(), 3u);
+  EXPECT_EQ(sink.forwardedKeys[0], (ForwardedKeyEvent{12, 500, kKeyBs, wayland::kKeyStatePressed}));
+  EXPECT_EQ(sink.forwardedKeys[1], (ForwardedKeyEvent{12, 750, kKeyBs, wayland::kKeyStateRepeated}));
+  EXPECT_EQ(sink.forwardedKeys[2], (ForwardedKeyEvent{12, 800, kKeyBs, wayland::kKeyStateReleased}));
+}
+
+TEST(WaylandImTest, RepeatedStateRespectsRepeatRateAndInSessionTransitions) {
+  ScopedTempDir tmp;
+  SebTypeApp app(nullptr, testAppOpts(tmp.path()));
+  MockWaylandSink sink;
+  WaylandImSession session(&app, &sink);
+
+  // Part 1: v10 client (repeatRate_ == 0) -> compositor-driven REPEATED feeds IME directly,
+  // local repeat timer stays disarmed, and swallowed release is swallowed.
+  session.setRepeatInfo(/*rate=*/0, /*delay=*/250);
+  session.onActivate();
+  session.onCommitState(4);
+  app.selectLanguage(Lang::Japanese);
+
+  constexpr uint32_t kKeyA = 30;
+  constexpr uint32_t kKeyBs = 14;
+  session.onKey(100, kKeyA, XKB_KEY_a, 0, wayland::kKeyStatePressed, true);
+  EXPECT_FALSE(sink.repeatArmed);
+  EXPECT_FALSE(session.repeatActive());
+  const std::string preeditAfterPress = app.core().preedit().text();
+  EXPECT_FALSE(preeditAfterPress.empty());
+
+  session.onKey(350, kKeyA, XKB_KEY_a, 0, wayland::kKeyStateRepeated, true);
+  const std::string preeditAfterRep1 = app.core().preedit().text();
+  EXPECT_GT(preeditAfterRep1.size(), preeditAfterPress.size());
+
+  session.onKey(383, kKeyA, XKB_KEY_a, 0, wayland::kKeyStateRepeated, true);
+  const std::string preeditAfterRep2 = app.core().preedit().text();
+  EXPECT_GT(preeditAfterRep2.size(), preeditAfterRep1.size());
+
+  session.onKey(420, kKeyA, XKB_KEY_a, 0, wayland::kKeyStateReleased, true);
+  EXPECT_TRUE(sink.forwardedKeys.empty());
+
+  // Part 2: repeat_info(0) -> repeat_info(25) within the SAME activation restores local timer repeat.
+  session.setRepeatInfo(/*rate=*/25, /*delay=*/400);
+  session.onKey(500, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStatePressed, true);
+  EXPECT_TRUE(sink.repeatArmed);
+  EXPECT_TRUE(session.repeatActive());
+  const std::string preeditAfterBs1 = app.core().preedit().text();
+  EXPECT_LT(preeditAfterBs1.size(), preeditAfterRep2.size());
+
+  // On KWin 6.7+ with a < v10 client (repeatRate_ > 0), compositor REPEATED events arriving
+  // on the v10 grab MUST be ignored: no double-fire, timer stays armed, nothing forwarded.
+  session.onKey(750, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStateRepeated, true);
+  EXPECT_EQ(app.core().preedit().text(), preeditAfterBs1);
+  EXPECT_TRUE(sink.repeatArmed);
+  EXPECT_TRUE(session.repeatActive());
+  EXPECT_TRUE(sink.forwardedKeys.empty());
+
+  // Local sd-event timer continues deleting the remaining 2 preedit chars, then emits balanced
+  // press+release pulses once preedit empties.
+  session.onRepeatTimerTick();
+  EXPECT_FALSE(app.core().preedit().empty());
+  EXPECT_TRUE(sink.forwardedKeys.empty());
+  session.onRepeatTimerTick();
+  EXPECT_TRUE(app.core().preedit().empty());
+  EXPECT_TRUE(sink.forwardedKeys.empty());
+
+  // Even after preedit empties, stray compositor REPEATED while repeatRate_ > 0 is still ignored.
+  session.onKey(820, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStateRepeated, true);
+  EXPECT_TRUE(sink.forwardedKeys.empty());
+  EXPECT_TRUE(session.repeatActive());
+
+  // Next local timer tick emits a balanced press+release pulse for the < v10 client.
+  session.onRepeatTimerTick();
+  ASSERT_EQ(sink.forwardedKeys.size(), 2u);
+  EXPECT_EQ(sink.forwardedKeys[0].state, wayland::kKeyStatePressed);
+  EXPECT_EQ(sink.forwardedKeys[1].state, wayland::kKeyStateReleased);
+
+  session.onKey(900, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStateReleased, true);
+  EXPECT_FALSE(sink.repeatArmed);
+  EXPECT_FALSE(session.repeatActive());
+  EXPECT_EQ(sink.forwardedKeys.size(), 2u);
+}
+
+TEST(WaylandImTest, RepeatedStateForwardsInBypassImeFields) {
+  ScopedTempDir tmp;
+  SebTypeApp app(nullptr, testAppOpts(tmp.path()));
+  MockWaylandSink sink;
+  WaylandImSession session(&app, &sink);
+
+  session.setRepeatInfo(/*rate=*/0, /*delay=*/250);
+  session.onActivate();
+  app.selectLanguage(Lang::Japanese);
+  session.onContentType(0, wayland::kContentPurposePassword);
+  session.onCommitState(20);
+  ASSERT_TRUE(session.contentPolicy().bypassIme);
+
+  constexpr uint32_t kKeyBs = 14;
+  session.onKey(100, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStatePressed, true);
+  session.onKey(350, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStateRepeated, true);
+  session.onKey(383, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStateRepeated, true);
+  session.onKey(420, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStateReleased, true);
+
+  ASSERT_EQ(sink.forwardedKeys.size(), 4u);
+  EXPECT_EQ(sink.forwardedKeys[0], (ForwardedKeyEvent{20, 100, kKeyBs, wayland::kKeyStatePressed}));
+  EXPECT_EQ(sink.forwardedKeys[1], (ForwardedKeyEvent{20, 350, kKeyBs, wayland::kKeyStateRepeated}));
+  EXPECT_EQ(sink.forwardedKeys[2], (ForwardedKeyEvent{20, 383, kKeyBs, wayland::kKeyStateRepeated}));
+  EXPECT_EQ(sink.forwardedKeys[3], (ForwardedKeyEvent{20, 420, kKeyBs, wayland::kKeyStateReleased}));
+  EXPECT_TRUE(app.core().preedit().empty());
+  EXPECT_FALSE(sink.repeatArmed);
+
+  // PIN fields also bypass IME and forward REPEATED letters verbatim.
+  sink.forwardedKeys.clear();
+  session.onContentType(0, wayland::kContentPurposePin);
+  session.onCommitState(21);
+  ASSERT_TRUE(session.contentPolicy().bypassIme);
+
+  constexpr uint32_t kKeyA = 30;
+  session.onKey(500, kKeyA, XKB_KEY_a, 0, wayland::kKeyStatePressed, true);
+  session.onKey(750, kKeyA, XKB_KEY_a, 0, wayland::kKeyStateRepeated, true);
+  session.onKey(800, kKeyA, XKB_KEY_a, 0, wayland::kKeyStateReleased, true);
+
+  ASSERT_EQ(sink.forwardedKeys.size(), 3u);
+  EXPECT_EQ(sink.forwardedKeys[0], (ForwardedKeyEvent{21, 500, kKeyA, wayland::kKeyStatePressed}));
+  EXPECT_EQ(sink.forwardedKeys[1], (ForwardedKeyEvent{21, 750, kKeyA, wayland::kKeyStateRepeated}));
+  EXPECT_EQ(sink.forwardedKeys[2], (ForwardedKeyEvent{21, 800, kKeyA, wayland::kKeyStateReleased}));
+  EXPECT_TRUE(app.core().preedit().empty());
+}
+
+TEST(WaylandImTest, RepeatedStateSwallowedToForwardedTransitionBalancesRelease) {
+  ScopedTempDir tmp;
+  SebTypeApp app(nullptr, testAppOpts(tmp.path()));
+  MockWaylandSink sink;
+  WaylandImSession session(&app, &sink);
+
+  session.setRepeatInfo(/*rate=*/0, /*delay=*/250);
+  session.onActivate();
+  session.onCommitState(15);
+  app.selectLanguage(Lang::Chinese);
+
+  // Compose "ni" (2 characters in preedit).
+  constexpr uint32_t kKeyN = 49;
+  constexpr uint32_t kKeyI = 23;
+  constexpr uint32_t kKeyBs = 14;
+  session.onKey(10, kKeyN, XKB_KEY_n, 0, wayland::kKeyStatePressed, true);
+  session.onKey(20, kKeyN, XKB_KEY_n, 0, wayland::kKeyStateReleased, true);
+  session.onKey(30, kKeyI, XKB_KEY_i, 0, wayland::kKeyStatePressed, true);
+  session.onKey(40, kKeyI, XKB_KEY_i, 0, wayland::kKeyStateReleased, true);
+  ASSERT_FALSE(app.core().preedit().empty());
+  EXPECT_TRUE(sink.forwardedKeys.empty());
+
+  // Press BackSpace: swallows 'i', preedit still has 'n'.
+  session.onKey(100, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStatePressed, true);
+  EXPECT_FALSE(app.core().preedit().empty());
+  EXPECT_TRUE(sink.forwardedKeys.empty());
+
+  // 1st REPEATED: swallows 'n', preedit is now empty.
+  session.onKey(350, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStateRepeated, true);
+  EXPECT_TRUE(app.core().preedit().empty());
+  EXPECT_TRUE(sink.forwardedKeys.empty());
+
+  // 2nd & 3rd REPEATED: preedit is empty -> transitions from swallowed to forwarded.
+  // First hand-off emits PRESSED (satisfying wl_keyboard v10 ordering and KWin 6.6.x),
+  // and subsequent ticks emit REPEATED.
+  session.onKey(383, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStateRepeated, true);
+  session.onKey(416, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStateRepeated, true);
+  ASSERT_EQ(sink.forwardedKeys.size(), 2u);
+  EXPECT_EQ(sink.forwardedKeys[0], (ForwardedKeyEvent{15, 383, kKeyBs, wayland::kKeyStatePressed}));
+  EXPECT_EQ(sink.forwardedKeys[1], (ForwardedKeyEvent{15, 416, kKeyBs, wayland::kKeyStateRepeated}));
+
+  // Release MUST be forwarded because REPEATED transitioned the key to forwardedKeys_.
+  session.onKey(450, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStateReleased, true);
+  ASSERT_EQ(sink.forwardedKeys.size(), 3u);
+  EXPECT_EQ(sink.forwardedKeys[2], (ForwardedKeyEvent{15, 450, kKeyBs, wayland::kKeyStateReleased}));
+
+  // Subsequent swallowed BackSpace press+release must stay cleanly swallowed (no stale state).
+  sink.forwardedKeys.clear();
+  session.onKey(500, kKeyN, XKB_KEY_n, 0, wayland::kKeyStatePressed, true);
+  session.onKey(510, kKeyN, XKB_KEY_n, 0, wayland::kKeyStateReleased, true);
+  session.onKey(520, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStatePressed, true);
+  session.onKey(530, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStateReleased, true);
+  EXPECT_TRUE(app.core().preedit().empty());
+  EXPECT_TRUE(sink.forwardedKeys.empty());
+
+  // Edge case: key pressed BEFORE focus entered (not in swallowedKeys_), then REPEATED is
+  // not swallowed -> forwards REPEATED directly (not PRESSED) and balances on RELEASED.
+  session.onKey(560, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStateRepeated, true);
+  session.onKey(580, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStateReleased, true);
+  ASSERT_EQ(sink.forwardedKeys.size(), 2u);
+  EXPECT_EQ(sink.forwardedKeys[0], (ForwardedKeyEvent{15, 560, kKeyBs, wayland::kKeyStateRepeated}));
+  EXPECT_EQ(sink.forwardedKeys[1], (ForwardedKeyEvent{15, 580, kKeyBs, wayland::kKeyStateReleased}));
+
+  // Edge case: key pressed BEFORE focus entered, then REPEATED is swallowed, then RELEASED.
+  // Release must still be forwarded so the client is never left with a stuck key.
+  sink.forwardedKeys.clear();
+  session.onKey(600, kKeyN, XKB_KEY_n, 0, wayland::kKeyStateRepeated, true);
+  EXPECT_FALSE(app.core().preedit().empty());
+  EXPECT_TRUE(sink.forwardedKeys.empty());
+  session.onKey(620, kKeyN, XKB_KEY_n, 0, wayland::kKeyStateReleased, true);
+  ASSERT_EQ(sink.forwardedKeys.size(), 1u);
+  EXPECT_EQ(sink.forwardedKeys[0], (ForwardedKeyEvent{15, 620, kKeyN, wayland::kKeyStateReleased}));
+}
+
+TEST(WaylandImTest, RepeatTimerTickContinuesForwardingAfterPreeditEmpties) {
+  ScopedTempDir tmp;
+  SebTypeApp app(nullptr, testAppOpts(tmp.path()));
+  MockWaylandSink sink;
+  WaylandImSession session(&app, &sink);
+
+  // < v10 client: sebtype-im drives key repeat via sd-event timer.
+  session.setRepeatInfo(/*rate=*/20, /*delay=*/500);
+  session.onActivate();
+  session.onCommitState(8);
+  app.selectLanguage(Lang::Chinese);
+
+  constexpr uint32_t kKeyN = 49;
+  constexpr uint32_t kKeyI = 23;
+  constexpr uint32_t kKeyBs = 14;
+  session.onKey(10, kKeyN, XKB_KEY_n, 0, wayland::kKeyStatePressed, true);
+  session.onKey(20, kKeyN, XKB_KEY_n, 0, wayland::kKeyStateReleased, true);
+  session.onKey(30, kKeyI, XKB_KEY_i, 0, wayland::kKeyStatePressed, true);
+  session.onKey(40, kKeyI, XKB_KEY_i, 0, wayland::kKeyStateReleased, true);
+  ASSERT_FALSE(app.core().preedit().empty());
+
+  // Hold BackSpace: press deletes 'i' (preedit "n") and arms initial 500 ms timer.
+  session.onKey(100, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStatePressed, true);
+  EXPECT_TRUE(session.repeatActive());
+  EXPECT_TRUE(sink.repeatArmed);
+  EXPECT_EQ(sink.lastRepeatDelayMs, 500u);
+  EXPECT_TRUE(sink.forwardedKeys.empty());
+
+  // 1st timer tick (t=600): deletes 'n' (preedit now empty), stays swallowed, rearms at 50 ms.
+  session.onRepeatTimerTick();
+  EXPECT_TRUE(app.core().preedit().empty());
+  EXPECT_TRUE(session.repeatActive());
+  EXPECT_TRUE(sink.repeatArmed);
+  EXPECT_EQ(sink.lastRepeatDelayMs, 50u);
+  EXPECT_TRUE(sink.forwardedKeys.empty());
+
+  // 2nd timer tick (t=650): preedit empty -> forwards balanced press+release pulse and keeps repeating.
+  session.onRepeatTimerTick();
+  EXPECT_TRUE(session.repeatActive());
+  EXPECT_TRUE(sink.repeatArmed);
+  EXPECT_EQ(sink.lastRepeatDelayMs, 50u);
+  ASSERT_EQ(sink.forwardedKeys.size(), 2u);
+  EXPECT_EQ(sink.forwardedKeys[0], (ForwardedKeyEvent{8, 650, kKeyBs, wayland::kKeyStatePressed}));
+  EXPECT_EQ(sink.forwardedKeys[1], (ForwardedKeyEvent{8, 650, kKeyBs, wayland::kKeyStateReleased}));
+
+  // 3rd timer tick (t=700): continues forwarding balanced press+release pulse.
+  session.onRepeatTimerTick();
+  EXPECT_TRUE(session.repeatActive());
+  ASSERT_EQ(sink.forwardedKeys.size(), 4u);
+  EXPECT_EQ(sink.forwardedKeys[2], (ForwardedKeyEvent{8, 700, kKeyBs, wayland::kKeyStatePressed}));
+  EXPECT_EQ(sink.forwardedKeys[3], (ForwardedKeyEvent{8, 700, kKeyBs, wayland::kKeyStateReleased}));
+
+  // Physical release stops repeat timer and is cleanly swallowed (no stray extra release).
+  session.onKey(720, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStateReleased, true);
+  EXPECT_FALSE(session.repeatActive());
+  EXPECT_FALSE(sink.repeatArmed);
+  EXPECT_EQ(sink.forwardedKeys.size(), 4u);
+
+  // setRepeatInfo(0, ...) while a local timer is armed must cancel it immediately.
+  session.onKey(800, kKeyN, XKB_KEY_n, 0, wayland::kKeyStatePressed, true);
+  EXPECT_TRUE(session.repeatActive());
+  EXPECT_TRUE(sink.repeatArmed);
+  session.setRepeatInfo(/*rate=*/0, /*delay=*/250);
+  EXPECT_FALSE(session.repeatActive());
+  EXPECT_FALSE(sink.repeatArmed);
+  session.onKey(820, kKeyN, XKB_KEY_n, 0, wayland::kKeyStateReleased, true);
+}
+
+TEST(WaylandImTest, HeldToggleShortcutTogglesOnceAndReleasesCleanly) {
+  ScopedTempDir tmp;
+  SebTypeApp app(nullptr, testAppOpts(tmp.path()));
+  MockWaylandSink sink;
+  WaylandImSession session(&app, &sink);
+
+  session.setRepeatInfo(/*rate=*/0, /*delay=*/250);
+  session.onActivate();
+  session.onCommitState(30);
+  app.selectLanguage(Lang::Chinese);
+
+  // Hold Ctrl+Shift+F under compositor-driven REPEATED: toggles alternate() ONCE, swallows all
+  // repeats and release, and does not leak duplicate Core::swallow_ entries.
+  constexpr uint32_t kKeyF = 33;
+  const bool altInitial = app.core().alternate();
+  session.onKey(100, kKeyF, XKB_KEY_F, mod::Ctrl | mod::Shift, wayland::kKeyStatePressed, true);
+  EXPECT_NE(app.core().alternate(), altInitial);
+  session.onKey(350, kKeyF, XKB_KEY_F, mod::Ctrl | mod::Shift, wayland::kKeyStateRepeated, true);
+  session.onKey(383, kKeyF, XKB_KEY_F, mod::Ctrl | mod::Shift, wayland::kKeyStateRepeated, true);
+  session.onKey(416, kKeyF, XKB_KEY_F, mod::Ctrl | mod::Shift, wayland::kKeyStateRepeated, true);
+  EXPECT_NE(app.core().alternate(), altInitial);  // still toggled only once
+  session.onKey(450, kKeyF, XKB_KEY_F, mod::Ctrl | mod::Shift, wayland::kKeyStateReleased, true);
+  EXPECT_TRUE(sink.forwardedKeys.empty());
+
+  // Also test holding Ctrl+Shift+F under < v10 local repeat timer (repeatRate_ > 0).
+  session.setRepeatInfo(/*rate=*/20, /*delay=*/400);
+  const bool altBeforeTimer = app.core().alternate();
+  session.onKey(500, kKeyF, XKB_KEY_F, mod::Ctrl | mod::Shift, wayland::kKeyStatePressed, true);
+  EXPECT_NE(app.core().alternate(), altBeforeTimer);
+  session.onRepeatTimerTick();
+  session.onRepeatTimerTick();
+  session.onRepeatTimerTick();
+  EXPECT_NE(app.core().alternate(), altBeforeTimer);  // still toggled only once
+  session.onKey(700, kKeyF, XKB_KEY_F, mod::Ctrl | mod::Shift, wayland::kKeyStateReleased, true);
+  EXPECT_FALSE(session.repeatActive());
+  EXPECT_TRUE(sink.forwardedKeys.empty());
+
+  // Verify no duplicate swallow_ entries leaked: a normal plain 'F' release is not swallowed by Core.
+  const Key plainFRelease{XKB_KEY_F, 0, /*release=*/true};
+  EXPECT_FALSE(app.core().key(plainFRelease));
+
+  // Verify holding Super+Space under compositor-driven REPEATED toggles language only once.
+  session.setRepeatInfo(/*rate=*/0, /*delay=*/250);
+  constexpr uint32_t kKeySpace = 57;
+  const Lang langBefore = app.core().language();
+  session.onKey(800, kKeySpace, XKB_KEY_space, mod::Super, wayland::kKeyStatePressed, true);
+  const Lang langAfterPress = app.core().language();
+  EXPECT_NE(langAfterPress, langBefore);
+  session.onKey(1050, kKeySpace, XKB_KEY_space, mod::Super, wayland::kKeyStateRepeated, true);
+  session.onKey(1083, kKeySpace, XKB_KEY_space, mod::Super, wayland::kKeyStateRepeated, true);
+  EXPECT_EQ(app.core().language(), langAfterPress);
+  session.onKey(1120, kKeySpace, XKB_KEY_space, mod::Super, wayland::kKeyStateReleased, true);
+  EXPECT_TRUE(sink.forwardedKeys.empty());
+  const Key plainSpaceRelease{XKB_KEY_space, 0, /*release=*/true};
+  EXPECT_FALSE(app.core().key(plainSpaceRelease));
+}
+
 }  // namespace
 }  // namespace sebtype::daemon
