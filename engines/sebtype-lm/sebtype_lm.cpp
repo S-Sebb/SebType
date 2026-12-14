@@ -12,9 +12,7 @@
 namespace sebtype_lm {
 namespace {
 
-constexpr size_t CONTEXT_CHARS = 300;
-constexpr size_t CONTEXT_STEP = 150;
-constexpr int CELLS = 512;
+constexpr int CELLS = 768;
 constexpr int NEXT_WORD_PIECES = 5;
 constexpr int NEXT_WORD_MAX_PIECES = 4;
 constexpr size_t NEXT_WORDS_SHOWN = 3;
@@ -28,8 +26,30 @@ const std::string SPACE = "\xe2\x96\x81";
 const std::set<std::string> CONTRACTION_ENDS = {"t", "s", "d", "m", "ll", "re", "ve"};
 
 bool sentenceStart(const std::string &context) {
-    const auto end = context.find_last_not_of(" \n");
-    return end == std::string::npos || std::string(".!?\n").find(context[end]) != std::string::npos;
+    const auto end = context.find_last_not_of(" \t");
+    return end == std::string::npos || std::string(".!?\r\n").find(context[end]) != std::string::npos;
+}
+
+std::string normalizeEnContext(const std::string &context) {
+    std::string out;
+    out.reserve(context.size());
+    size_t i = 0;
+    while (i < context.size()) {
+        if (context[i] == '\n' || context[i] == '\r') {
+            while (i < context.size() && (context[i] == '\n' || context[i] == '\r' || context[i] == ' ')) {
+                ++i;
+            }
+            if (!out.empty() && out.back() != ' ' && i < context.size()) {
+                out.push_back(' ');
+            }
+        } else {
+            out.push_back(context[i++]);
+        }
+    }
+    const auto last = out.find_last_not_of(' ');
+    if (last == std::string::npos) return {};
+    out.erase(last + 1);
+    return out;
 }
 
 std::string lower(std::string s) {
@@ -179,30 +199,61 @@ Model::Model(const std::string &path, int threads, bool polling, int64_t offset,
     mSession = std::make_unique<sblm::Session>(mModel, threads, polling, CELLS);
 }
 
+void Model::setContextBudget(size_t minChars, size_t maxChars) {
+    constexpr size_t kMaxBudgetChars = 4096;
+    mMaxContextChars = std::min(maxChars, kMaxBudgetChars);
+    mMinContextChars = mMaxContextChars == 0 ? 0 : std::clamp<size_t>(minChars, 1, mMaxContextChars);
+}
+
 std::vector<int> Model::tokenize(const std::string &text, bool bos) const {
     return mModel.tokenizer().encode(text, bos);
 }
 
 std::string Model::window(const std::string &context) const {
-    const auto newline = context.rfind('\n');
-    std::string line = context.substr(newline == std::string::npos ? 0 : newline + 1);
-    line.erase(line.find_last_not_of(' ') + 1);
-    if (line.size() <= CONTEXT_CHARS) return line;
-    const size_t earliest = line.size() - CONTEXT_CHARS, latest = line.size() - (CONTEXT_CHARS - CONTEXT_STEP);
-    if (!mWindow.empty()) {
+    if (mMaxContextChars == 0) return {};
+    std::string line = normalizeEnContext(context);
+    if (line.size() <= mMaxContextChars) return line;
+    const size_t earliest = line.size() - mMaxContextChars;
+    const size_t latest = line.size() - mMinContextChars;
+    if (mMinContextChars < mMaxContextChars && !mWindow.empty()) {
         for (auto at = line.rfind(mWindow, latest); at != std::string::npos && at >= earliest;
              at = (at == 0 ? std::string::npos : line.rfind(mWindow, at - 1))) {
             if (at > 0 && line[at - 1] == ' ') return line.substr(at);
         }
     }
-    auto space = line.rfind(' ', latest - 1);
+    auto space = (latest > 0 && mMinContextChars < mMaxContextChars) ? line.rfind(' ', latest - 1) : std::string::npos;
     if (space == std::string::npos || space + 1 < earliest) space = line.find(' ', latest);
     return space == std::string::npos ? "" : line.substr(space + 1);
 }
 
 std::vector<int> Model::contextTokens(const std::string &context) {
     mWindow = window(fold(context));
-    return tokenize(mWindow, true);
+    std::vector<int> toks = tokenize(mWindow, true);
+    const size_t maxCtx = static_cast<size_t>(mModel.header().max_ctx);
+    const size_t maxToks = maxCtx > 96 ? (maxCtx - 96) : std::max<size_t>(1, maxCtx / 2);
+    if (toks.size() > maxToks) {
+        const size_t targetToks = std::max<size_t>(1, (maxToks * 3) / 4);
+        while (toks.size() > maxToks || (toks.size() > targetToks && mWindow.size() > mMinContextChars)) {
+            const auto sp = mWindow.find(' ');
+            if (sp == std::string::npos || sp + 1 >= mWindow.size()) break;
+            const size_t goal = (mWindow.size() > mMinContextChars) ? targetToks : maxToks;
+            const size_t excess = toks.size() > goal ? (toks.size() - goal) : 1;
+            const size_t jump = std::min(mWindow.size() - 1, std::max<size_t>(sp + 1, excess));
+            auto cut = mWindow.find(' ', jump);
+            if (cut == std::string::npos || cut + 1 >= mWindow.size()) cut = sp;
+            mWindow.erase(0, cut + 1);
+            toks = tokenize(mWindow, true);
+        }
+        if (toks.size() > maxToks) {
+            if (maxToks <= 1) {
+                toks.resize(maxToks);
+            } else {
+                const size_t keepTail = maxToks - 1;
+                toks.erase(toks.begin() + 1, toks.end() - static_cast<std::ptrdiff_t>(keepTail));
+            }
+        }
+    }
+    return toks;
 }
 
 void Model::dropBranches() {

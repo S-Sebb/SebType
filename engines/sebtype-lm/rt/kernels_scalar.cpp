@@ -153,13 +153,19 @@ void f32ToFp16RowScalar(const float *src, uint16_t *dst, int n) {
     }
 }
 
-void canonConvAddScalar(float *xm, const float *x1, const float *x2, const float *x3,
+void f32ToBf16RowScalar(const float *src, uint16_t *dst, int n) {
+    for (int i = 0; i < n; ++i) {
+        dst[i] = f32ToBf16Scalar(src[i]);
+    }
+}
+
+void canonConvAddScalar(float *xm, const uint16_t *x1, const uint16_t *x2, const uint16_t *x3,
                         const float *w0, const float *w1, const float *w2, const float *w3, int n) {
     for (int d = 0; d < n; ++d) {
         float y = w3[d] * xm[d];
-        if (x1) y += w2[d] * x1[d];
-        if (x2) y += w1[d] * x2[d];
-        if (x3) y += w0[d] * x3[d];
+        if (x1) y += w2[d] * bf16ToF32Scalar(x1[d]);
+        if (x2) y += w1[d] * bf16ToF32Scalar(x2[d]);
+        if (x3) y += w0[d] * bf16ToF32Scalar(x3[d]);
         xm[d] += y;
     }
 }
@@ -178,6 +184,7 @@ const KernelOps &scalarKernels() {
         dotF32F16Scalar,
         axpyF32F16Scalar,
         f32ToFp16RowScalar,
+        f32ToBf16RowScalar,
         canonConvAddScalar,
     };
     return kOps;

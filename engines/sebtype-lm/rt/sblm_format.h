@@ -188,4 +188,20 @@ static inline uint16_t f32ToFp16Scalar(float f) {
     return static_cast<uint16_t>(out);
 }
 
+// Portable IEEE-754 bfloat16 <-> binary32 conversion (round-to-nearest-even, preserves full FP32 exponent range).
+// Internal linkage (static inline) so per-ISA TUs never leak weak/COMDAT symbols into scalar paths.
+static inline float bf16ToF32Scalar(uint16_t h) {
+    const uint32_t bits = static_cast<uint32_t>(h) << 16;
+    return std::bit_cast<float>(bits);
+}
+
+static inline uint16_t f32ToBf16Scalar(float f) {
+    const uint32_t bits = std::bit_cast<uint32_t>(f);
+    if ((bits & 0x7FFFFFFFu) > 0x7F800000u) {
+        return static_cast<uint16_t>((bits >> 16) | 0x0040u);  // Preserve NaN as quiet NaN
+    }
+    const uint32_t roundingBias = 0x00007FFFu + ((bits >> 16) & 1u);
+    return static_cast<uint16_t>((bits + roundingBias) >> 16);
+}
+
 }  // namespace sblm

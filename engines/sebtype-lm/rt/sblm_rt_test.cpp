@@ -45,7 +45,7 @@ void padTo(std::vector<uint8_t> &buf, size_t target) {
 
 // Build a valid synthetic in-memory .sblm v1 model (char-level or BPE) for self-contained tests.
 std::vector<uint8_t> makeSyntheticSblm(bool isBpe, bool useConv, bool useNgram, bool useQkNorm,
-                                       uint32_t seed = 1337) {
+                                       uint32_t seed = 1337, uint32_t maxCtx = 128) {
     std::mt19937 rng(seed);
     std::normal_distribution<float> dist(0.0f, 0.08f);
 
@@ -56,7 +56,6 @@ std::vector<uint8_t> makeSyntheticSblm(bool isBpe, bool useConv, bool useNgram, 
     const uint32_t nKv = 2;
     const uint32_t headDim = D / nHeads;
     const uint32_t kvDim = nKv * headDim;
-    const uint32_t maxCtx = 128;
     const uint32_t ngBuckets = useNgram ? 256 : 0;
     const uint32_t ngDim = useNgram ? 32 : 0;
     const uint32_t convK = useConv ? 4 : 0;
@@ -98,10 +97,17 @@ std::vector<uint8_t> makeSyntheticSblm(bool isBpe, bool useConv, bool useNgram, 
         vocab.push_back({"\xE2\x96\x81" "th", sblm::PieceType::Normal, -0.5f});
         vocab.push_back({"\xE2\x96\x81" "d", sblm::PieceType::Normal, -0.6f});
         vocab.push_back({"\xE2\x96\x81" "do", sblm::PieceType::Normal, -0.5f});
+        vocab.push_back({"W", sblm::PieceType::Normal, -2.0f});
+        vocab.push_back({"\xE2\x96\x81W", sblm::PieceType::Normal, -0.6f});
+        vocab.push_back({"\xE2\x96\x81Wo", sblm::PieceType::Normal, -0.5f});
+        vocab.push_back({"\xE2\x96\x81Wor", sblm::PieceType::Normal, -0.4f});
+        vocab.push_back({"\xE2\x96\x81Worl", sblm::PieceType::Normal, -0.3f});
+        vocab.push_back({"\xE2\x96\x81World", sblm::PieceType::Normal, -0.1f});
         vocab.push_back({"ll", sblm::PieceType::Normal, -0.4f});
     } else {
-        // Add Chinese + Japanese characters
-        const char *cjk[] = {"你", "好", "我", "们", "今", "天", "中", "国", "は", "が", "の", "を", "東", "京", "あ", "い"};
+        // Add Chinese + Japanese characters and punctuation
+        const char *cjk[] = {"你", "好", "我", "们", "今", "天", "中", "国", "は", "が", "の", "を", "東", "京", "あ", "い",
+                             "。", "！", "？", "，", "、", "…", "!", "?", "."};
         for (const char *s : cjk) vocab.push_back({s, sblm::PieceType::Normal, 0.0f});
     }
     // Byte fallback <0x00>..<0xFF>
@@ -311,6 +317,76 @@ void testFp16Roundtrip() {
         CHECK(sc == hwOut[i], "f32ToFp16Scalar subnormal rounding differs from hardware SIMD");
     }
     std::printf("[PASS] testFp16Roundtrip\n");
+}
+
+void testBf16RoundtripAndKernels() {
+    // 1. IEEE-754 RNE round-to-nearest-even edge cases + full FP32 dynamic range (> 65504)
+    auto u32ToF = [](uint32_t u) { return std::bit_cast<float>(u); };
+    CHECK(sblm::f32ToBf16Scalar(0.0f) == 0x0000u, "bf16 +0");
+    CHECK(sblm::f32ToBf16Scalar(-0.0f) == 0x8000u, "bf16 -0");
+    CHECK(sblm::f32ToBf16Scalar(u32ToF(0x3F808000u)) == 0x3F80u, "bf16 RNE tie to even (lsb=0)");
+    CHECK(sblm::f32ToBf16Scalar(u32ToF(0x3F808001u)) == 0x3F81u, "bf16 RNE above midpoint");
+    CHECK(sblm::f32ToBf16Scalar(u32ToF(0x3F818000u)) == 0x3F82u, "bf16 RNE tie to even (lsb=1)");
+    CHECK(sblm::f32ToBf16Scalar(u32ToF(0xBF808000u)) == 0xBF80u, "bf16 neg RNE tie to even (lsb=0)");
+    CHECK(sblm::f32ToBf16Scalar(u32ToF(0xBF818000u)) == 0xBF82u, "bf16 neg RNE tie to even (lsb=1)");
+    CHECK(sblm::f32ToBf16Scalar(u32ToF(0x7F7F8000u)) == 0x7F80u, "bf16 max finite overflow to +Inf");
+    CHECK(sblm::f32ToBf16Scalar(INFINITY) == 0x7F80u, "bf16 +Inf");
+    CHECK(sblm::f32ToBf16Scalar(-INFINITY) == 0xFF80u, "bf16 -Inf");
+    const uint16_t qnan = sblm::f32ToBf16Scalar(u32ToF(0x7F800001u));  // sNaN
+    CHECK(std::isnan(sblm::bf16ToF32Scalar(qnan)), "bf16 preserves NaN");
+
+    // Verify large activations well beyond FP16 max (65504) survive roundtrip without overflow
+    const float largeVals[] = {1e5f, -2.5e6f, 1e12f, -3e30f, 1e-20f, -1e-30f};
+    for (float v : largeVals) {
+        const float r = sblm::bf16ToF32Scalar(sblm::f32ToBf16Scalar(v));
+        CHECK(std::isfinite(r) && std::fabs(r - v) <= std::fabs(v) * 1e-2f, "bf16 large-range roundtrip");
+    }
+
+    // 2. Verify SIMD f32ToBf16 matches scalar bit-for-bit (including non-multiple-of-8 tail)
+    const int N = 37;
+    std::vector<float> src(static_cast<size_t>(N));
+    std::mt19937 rng(2026);
+    std::normal_distribution<float> dist(0.0f, 1e5f);
+    for (int i = 0; i < N; ++i) src[static_cast<size_t>(i)] = dist(rng);
+    src[0] = u32ToF(0x3F808000u);
+    src[1] = u32ToF(0x3F818000u);
+    src[2] = INFINITY;
+    src[3] = -INFINITY;
+    src[4] = u32ToF(0x7F800001u);
+    src[5] = -0.0f;
+    std::vector<uint16_t> bSc(static_cast<size_t>(N)), bHw(static_cast<size_t>(N));
+    const auto &sc = sblm::scalarKernels();
+    const auto &hw = sblm::detectKernels();
+    sc.f32ToBf16(src.data(), bSc.data(), N);
+    hw.f32ToBf16(src.data(), bHw.data(), N);
+    for (int i = 0; i < N; ++i) {
+        CHECK(bSc[static_cast<size_t>(i)] == bHw[static_cast<size_t>(i)], "f32ToBf16 scalar vs SIMD bit mismatch");
+    }
+
+    // 3. Verify SIMD canonConvAdd on BF16 inputs matches scalar (including >65504 activations and tail)
+    std::vector<float> xmSc(static_cast<size_t>(N)), xmHw(static_cast<size_t>(N));
+    std::vector<float> w0(static_cast<size_t>(N)), w1(static_cast<size_t>(N)), w2(static_cast<size_t>(N)), w3(static_cast<size_t>(N));
+    std::vector<uint16_t> c1(static_cast<size_t>(N)), c2(static_cast<size_t>(N)), c3(static_cast<size_t>(N));
+    std::uniform_real_distribution<float> udist(-1e5f, 1e5f);
+    for (int i = 0; i < N; ++i) {
+        xmSc[static_cast<size_t>(i)] = xmHw[static_cast<size_t>(i)] = udist(rng);
+        w0[static_cast<size_t>(i)] = udist(rng) * 1e-6f;
+        w1[static_cast<size_t>(i)] = udist(rng) * 1e-6f;
+        w2[static_cast<size_t>(i)] = udist(rng) * 1e-6f;
+        w3[static_cast<size_t>(i)] = udist(rng) * 1e-6f;
+        c1[static_cast<size_t>(i)] = sblm::f32ToBf16Scalar(udist(rng));
+        c2[static_cast<size_t>(i)] = sblm::f32ToBf16Scalar(udist(rng));
+        c3[static_cast<size_t>(i)] = sblm::f32ToBf16Scalar(udist(rng));
+    }
+    sc.canonConvAdd(xmSc.data(), c1.data(), c2.data(), c3.data(), w0.data(), w1.data(), w2.data(), w3.data(), N);
+    hw.canonConvAdd(xmHw.data(), c1.data(), c2.data(), c3.data(), w0.data(), w1.data(), w2.data(), w3.data(), N);
+    for (int i = 0; i < N; ++i) {
+        const float tol = std::max(1e-4f, std::fabs(xmSc[static_cast<size_t>(i)]) * 1e-5f);
+        CHECK(std::isfinite(xmHw[static_cast<size_t>(i)]) &&
+                  std::fabs(xmSc[static_cast<size_t>(i)] - xmHw[static_cast<size_t>(i)]) <= tol,
+              "canonConvAdd scalar vs SIMD mismatch");
+    }
+    std::printf("[PASS] testBf16RoundtripAndKernels\n");
 }
 
 void testThreadPool() {
@@ -701,15 +777,210 @@ void testMmapOffsetAndWrappers() {
     std::printf("[PASS] testMmapOffsetAndWrappers\n");
 }
 
+size_t utf8Len(const std::string &s) {
+    size_t n = 0;
+    for (unsigned char c : s) {
+        if ((c & 0xc0u) != 0x80u) ++n;
+    }
+    return n;
+}
+
+void testDeepContextWindowNormalizationAndArena() {
+    auto cjkBytes = makeSyntheticSblm(/*isBpe=*/false, /*useConv=*/true, /*useNgram=*/true, /*useQkNorm=*/true,
+                                      /*seed=*/303, /*maxCtx=*/512);
+    auto enBytes = makeSyntheticSblm(/*isBpe=*/true, /*useConv=*/true, /*useNgram=*/true, /*useQkNorm=*/true,
+                                     /*seed=*/404, /*maxCtx=*/512);
+    const auto tmpDir = std::filesystem::temp_directory_path();
+    const std::string cjkFile = (tmpDir / "sblm_test_deep_cjk.sblm").string();
+    const std::string enFile = (tmpDir / "sblm_test_deep_en.sblm").string();
+    {
+        std::ofstream f(cjkFile, std::ios::binary);
+        f.write(reinterpret_cast<const char *>(cjkBytes.data()), static_cast<std::streamsize>(cjkBytes.size()));
+    }
+    {
+        std::ofstream f(enFile, std::ios::binary);
+        f.write(reinterpret_cast<const char *>(enBytes.data()), static_cast<std::streamsize>(enBytes.size()));
+    }
+
+    // 1. ZH: multi-line normalization, hysteresis KV-cache reuse, setContextBudget, and 768-cell arena stress
+    {
+        zh_lm::Model zh(cjkFile, 2, false);
+        CHECK(zh.session().maxCells() == 768, "zh_lm arena must be 768 cells");
+
+        // Multi-line normalization
+        CHECK(zh.window("你好\n我们") == "你好。我们", "zh internal newline -> 。");
+        CHECK(zh.window("你好\r\n\r\n我们") == "你好。我们", "zh CRLF run -> single 。");
+        CHECK(zh.window("你好\n   \n我们") == "你好。我们", "zh blank line -> single 。");
+        CHECK(zh.window("你好。\n我们") == "你好。我们", "zh no double 。。");
+        CHECK(zh.window("你好！\n我们") == "你好！我们", "zh no 。 after ！");
+        CHECK(zh.window("你好？\n我们") == "你好？我们", "zh no 。 after ？");
+        CHECK(zh.window("你好，\n我们") == "你好，我们", "zh no 。 after ，");
+        CHECK(zh.window("你好…\n我们") == "你好…我们", "zh no 。 after …");
+        CHECK(zh.window("你好!\n我们") == "你好!我们", "zh no 。 after !");
+        CHECK(zh.window("你好\n\r\n") == "你好", "zh strip trailing newlines");
+        CHECK(zh.window("\n\n你好\n") == "你好", "zh strip leading & trailing newlines");
+
+        // Hysteresis window KV-cache reuse past 64 chars and trimming past 256 chars
+        const char *pool[] = {"你", "好", "我", "们", "今", "天", "中", "国"};
+        std::string ctx;
+        for (int i = 0; i < 80; ++i) ctx += pool[i % 8];
+        zh.prime(ctx);
+        for (int step = 0; step < 5; ++step) {
+            ctx += pool[(80 + step) % 8];
+            zh.profile = {};
+            zh.prime(ctx);
+            CHECK(zh.profile.tokens == 1, "zh incremental KV reuse past 64 chars (1 new token)");
+        }
+        // Grow past 256 chars -> trims cleanly back to minChars = 128
+        while (utf8Len(ctx) < 256) ctx += pool[utf8Len(ctx) % 8];
+        zh.prime(ctx);
+        CHECK(utf8Len(zh.window(ctx)) == 256, "zh 256 chars fits within default maxChars");
+        ctx += "你";  // 257 chars -> trim to 128
+        zh.prime(ctx);
+        CHECK(utf8Len(zh.window(ctx)) == 128, "zh trims back to 128 chars past maxChars");
+        // Subsequent commits extend incrementally from 128 without cold prefill
+        for (int step = 0; step < 5; ++step) {
+            ctx += pool[step % 8];
+            zh.profile = {};
+            zh.prime(ctx);
+            CHECK(zh.profile.tokens == 1, "zh incremental KV reuse after hysteresis trim");
+            CHECK(utf8Len(zh.window(ctx)) == static_cast<size_t>(129 + step), "zh window grows incrementally");
+        }
+
+        // 768-cell arena stress: 256-char context + 32-letter typed + 6x40-char (240-node) candidate tree + generate + plain
+        std::string ctx256;
+        for (int i = 0; i < 256; ++i) ctx256 += pool[i % 8];
+        std::vector<std::string> bigTexts;
+        for (int t = 0; t < 6; ++t) {
+            std::string s;
+            for (int c = 0; c < 40; ++c) s += pool[(t * 3 + c) % 8];
+            bigTexts.push_back(s);
+        }
+        zh.prime(ctx256);
+        const std::string longTyped = "womenjintianzhongguonihaowomenji";  // 32 letters
+        const auto scBefore = zh.score(ctx256, longTyped, bigTexts);
+        CHECK(scBefore.size() == 6 && std::isfinite(scBefore[0]) && std::isfinite(scBefore[5]),
+              "zh 768-cell arena handles 256 ctx + 32 letters + 240 tree nodes");
+        const auto gen = zh.generate(ctx256, longTyped, 4, 8);
+        CHECK(!gen.empty(), "zh generate succeeds on 256-char ctx");
+        const auto pl = zh.plain(ctx256, {"我们", "今天"});
+        CHECK(pl.size() == 2 && std::isfinite(pl[0]), "zh plain aside succeeds on 256-char ctx");
+        const auto scAfter = zh.score(ctx256, longTyped, bigTexts);
+        CHECK(std::fabs(scBefore[0] - scAfter[0]) < 1e-4f, "zh plain aside preserves score on 256-char ctx");
+
+        // setContextBudget validation/clamping
+        zh.setContextBudget(32, 64);
+        CHECK(utf8Len(zh.window(ctx256)) == 32, "zh setContextBudget(32, 64) trims to 32");
+        zh.setContextBudget(80, 40);  // min > max clamped safely to 40..40
+        CHECK(utf8Len(zh.window(ctx256)) == 40, "zh setContextBudget clamps min <= max");
+        zh.setContextBudget(0, 0);
+        CHECK(zh.window(ctx256).empty(), "zh setContextBudget(0, 0) yields empty window");
+    }
+
+    // 2. JA: multi-line normalization, hysteresis KV-cache reuse, and 768-cell arena stress
+    {
+        ja_lm::Model ja(cjkFile, 2, false);
+        CHECK(ja.session().maxCells() == 768, "ja_lm arena must be 768 cells");
+        CHECK(ja.window("東京\nあい") == "東京。あい", "ja internal newline -> 。");
+        CHECK(ja.window("東京。\nあい") == "東京。あい", "ja no double 。。");
+        CHECK(ja.window("東京！\r\nあい\n") == "東京！あい", "ja no 。 after ！ and strip trailing newline");
+
+        const char *jpool[] = {"東", "京", "あ", "い", "は", "が", "の", "を"};
+        std::string ctx;
+        for (int i = 0; i < 256; ++i) ctx += jpool[i % 8];
+        ja.prime(ctx);
+        CHECK(utf8Len(ja.window(ctx)) == 256, "ja 256 chars fits within default maxChars");
+        ctx += "東";  // 257 -> trims to 128
+        ja.prime(ctx);
+        CHECK(utf8Len(ja.window(ctx)) == 128, "ja trims back to 128 chars past maxChars");
+        ctx += "京";
+        ja.profile = {};
+        ja.prime(ctx);
+        CHECK(ja.profile.tokens == 1, "ja incremental KV reuse after trim");
+        CHECK(utf8Len(ja.window(ctx)) == 129, "ja window grows incrementally");
+
+        // 768-cell arena stress: 256-char ctx + 240-node tree + generate + plain
+        std::string ctx256;
+        for (int i = 0; i < 256; ++i) ctx256 += jpool[i % 8];
+        std::vector<std::string> bigTexts;
+        for (int t = 0; t < 6; ++t) {
+            std::string s;
+            for (int c = 0; c < 40; ++c) s += jpool[(t * 3 + c) % 8];
+            bigTexts.push_back(s);
+        }
+        const auto sc = ja.score(ctx256, "あいあいあいあい", bigTexts);
+        CHECK(sc.size() == 6 && std::isfinite(sc[0]) && std::isfinite(sc[5]),
+              "ja 768-cell arena handles 256 ctx + 240 tree nodes");
+        const auto gen = ja.generate(ctx256, "あいあいあいあい", 4, 8);
+        CHECK(!gen.empty(), "ja generate succeeds on 256-char ctx");
+        const auto pl = ja.plain(ctx256, {"東京", "あい"});
+        CHECK(pl.size() == 2 && std::isfinite(pl[0]), "ja plain succeeds on 256-char ctx");
+    }
+
+    // 3. EN: multi-line normalization, trailing-\n auto-cap preservation, 450..900 budget, token-count safety guard
+    {
+        sebtype_lm::Model en(enFile, 2, false);
+        CHECK(en.session().maxCells() == 768, "sebtype_lm arena must be 768 cells");
+
+        // Multi-line normalization
+        CHECK(en.window("hello\nworld") == "hello world", "en internal newline -> space");
+        CHECK(en.window("hello\r\n\r\nworld") == "hello world", "en CRLF run -> single space");
+        CHECK(en.window("hello \n world") == "hello world", "en avoids double spaces");
+        CHECK(en.window("hello\n") == "hello", "en strips trailing newline");
+        CHECK(en.window("\nhello") == "hello", "en strips leading newline");
+
+        // CRITICAL: trailing \n still triggers sentence-start capitalization in score()!
+        sebtype_lm::PieceScores psNewline{}, psMidline{};
+        (void)en.score("hello\n", "world", {"world"}, false, nullptr, false, nullptr, &psNewline);
+        (void)en.score("hello\nworld ", "the", {"the"}, false, nullptr, false, nullptr, &psMidline);
+        const int capWorldTok = en.rawModel().tokenizer().findPiece("\xE2\x96\x81World");
+        const int lowTheTok = en.rawModel().tokenizer().findPiece("\xE2\x96\x81the");
+        CHECK(!psNewline.pieces.empty() && !psNewline.pieces[0].empty() && psNewline.pieces[0][0] == capWorldTok,
+              "en score() auto-capitalizes after trailing newline");
+        CHECK(!psMidline.pieces.empty() && !psMidline.pieces[0].empty() && psMidline.pieces[0][0] == lowTheTok,
+              "en score() keeps lowercase mid-line after internal newline");
+
+        // Default 450..900 hysteresis window
+        std::string prose;
+        while (prose.size() < 1200) prose += "hello world the ";
+        const std::string w0 = en.window(prose);
+        CHECK(w0.size() >= 450 && w0.size() <= 900, "en default window in [450..900]");
+        (void)en.nextWords(prose, 3);
+        const std::string w1 = en.window(prose + "hello world");
+        CHECK(w1 == w0 + " hello world", "en hysteresis extends incrementally");
+
+        // setContextBudget()
+        en.setContextBudget(150, 300);
+        const std::string wSmall = en.window(prose);
+        CHECK(wSmall.size() >= 150 && wSmall.size() <= 300, "en setContextBudget(150, 300) respected");
+
+        // Adversarial short-word token-count safety guard (<= max_ctx - 96 = 416 tokens)
+        en.setContextBudget(450, 900);
+        std::string adv;
+        for (int i = 0; i < 450; ++i) adv += "a ";  // 900 chars -> ~451 tokens (> 416)
+        sebtype_lm::PieceScores psAdv{};
+        const auto scAdv = en.score(adv, "hello", {"hello", "world"}, false, nullptr, false, nullptr, &psAdv);
+        CHECK(scAdv.size() == 2 && std::isfinite(scAdv[0]), "en adversarial 900-char short-word context succeeds");
+        // prompt includes context + <T> + 5 letters + <S>, so context alone was <= 416 tokens (prompt <= 423)
+        CHECK(psAdv.prompt.size() <= 512 - 96 + 7, "en token-count safety guard keeps context <= max_ctx - 96");
+    }
+
+    std::remove(cjkFile.c_str());
+    std::remove(enFile.c_str());
+    std::printf("[PASS] testDeepContextWindowNormalizationAndArena\n");
+}
+
 }  // namespace
 
 int main() {
     testFp16Roundtrip();
+    testBf16RoundtripAndKernels();
     testThreadPool();
     testSimdVsScalarKernels();
     testTreeKvCacheAndCanonAndNgramParity();
     testLoaderValidationHardening();
     testMmapOffsetAndWrappers();
+    testDeepContextWindowNormalizationAndArena();
     if (gFailures > 0) {
         std::fprintf(stderr, "FAILED: %d check(s) failed\n", gFailures);
         return 1;

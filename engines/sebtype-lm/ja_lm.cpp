@@ -10,8 +10,7 @@
 namespace ja_lm {
 namespace {
 
-constexpr size_t CONTEXT_CHARS = 64;
-constexpr int CELLS = 512;
+constexpr int CELLS = 768;
 constexpr size_t TREE_MAX = 240;
 constexpr int NEXT_FIRST = 8;
 constexpr int NEXT_BEAM = 6;
@@ -74,13 +73,65 @@ bool isTypedChar(char32_t c) {
            c == '\'' || c == '-';
 }
 
-std::string lastChars(const std::string &s, size_t n) {
-    size_t i = s.size(), count = 0;
-    while (i > 0 && count < n) {
-        --i;
-        if ((static_cast<unsigned char>(s[i]) & 0xc0) != 0x80) count++;
+bool isTurnPunct(char32_t cp) {
+    switch (cp) {
+        case 0x3002:  // 。
+        case 0xFF01:  // ！
+        case 0xFF1F:  // ？
+        case '!':
+        case '?':
+        case 0x2026:  // …
+        case '.':
+        case ';':
+        case 0xFF1B:  // ；
+        case ':':
+        case 0xFF1A:  // ：
+        case ',':
+        case 0xFF0C:  // ，
+        case 0x3001:  // 、
+            return true;
+        default:
+            return false;
     }
-    return s.substr(i);
+}
+
+std::string normalizeContext(const std::string &context) {
+    size_t start = 0;
+    size_t end = context.size();
+    while (end > 0 && (context[end - 1] == '\n' || context[end - 1] == '\r')) --end;
+    while (start < end && (context[start] == '\n' || context[start] == '\r')) ++start;
+
+    std::string out;
+    out.reserve(end - start);
+    char32_t lastNonWs = 0;
+    size_t i = start;
+    while (i < end) {
+        if (context[i] == '\n' || context[i] == '\r') {
+            while (i < end) {
+                while (i < end && (context[i] == '\n' || context[i] == '\r')) ++i;
+                size_t ws = i;
+                while (ws < end && (context[ws] == ' ' || context[ws] == '\t')) ++ws;
+                if (ws < end && (context[ws] == '\n' || context[ws] == '\r')) {
+                    i = ws;
+                    continue;
+                }
+                break;
+            }
+            if (lastNonWs != 0 && !isTurnPunct(lastNonWs)) {
+                while (!out.empty() && (out.back() == ' ' || out.back() == '\t')) out.pop_back();
+                out.append("\xe3\x80\x82");  // "。"
+                lastNonWs = 0x3002;
+            }
+            continue;
+        }
+        const size_t cpStart = i;
+        const char32_t cp = nextCodepoint(context, i);
+        out.append(context, cpStart, i - cpStart);
+        if (cp != ' ' && cp != '\t' && cp != 0x3000) {
+            lastNonWs = cp;
+        }
+    }
+    return out;
 }
 
 struct Timer {
@@ -129,15 +180,58 @@ Model::Model(const std::string &path, int threads, bool polling, int64_t offset,
     mSession = std::make_unique<sblm::Session>(mModel, threads, polling, CELLS);
 }
 
+void Model::setContextBudget(size_t minChars, size_t maxChars) {
+    constexpr size_t kMaxBudgetChars = 1024;
+    mMaxContextChars = std::min(maxChars, kMaxBudgetChars);
+    mMinContextChars = mMaxContextChars == 0 ? 0 : std::clamp<size_t>(minChars, 1, mMaxContextChars);
+}
+
+std::string Model::window(const std::string &context) const {
+    if (mMaxContextChars == 0) return {};
+    const std::string norm = normalizeContext(context);
+    if (norm.empty()) return {};
+
+    std::vector<size_t> offsets;
+    offsets.reserve(norm.size() + 1);
+    for (size_t i = 0; i < norm.size(); ++i) {
+        if ((static_cast<unsigned char>(norm[i]) & 0xc0) != 0x80) {
+            offsets.push_back(i);
+        }
+    }
+    const size_t nChars = offsets.size();
+    offsets.push_back(norm.size());
+    if (nChars <= mMaxContextChars) return norm;
+
+    const size_t earliestByte = offsets[nChars - mMaxContextChars];
+    const size_t latestByte = offsets[nChars - mMinContextChars];
+    if (mMinContextChars < mMaxContextChars && !mWindow.empty()) {
+        for (auto at = norm.rfind(mWindow, latestByte); at != std::string::npos && at >= earliestByte;
+             at = (at == 0 ? std::string::npos : norm.rfind(mWindow, at - 1))) {
+            if ((static_cast<unsigned char>(norm[at]) & 0xc0) != 0x80) {
+                return norm.substr(at);
+            }
+        }
+    }
+    return norm.substr(latestByte);
+}
+
 std::vector<int> Model::tokenize(const std::string &text) const {
     return mModel.tokenizer().encodeChar(text, false);
 }
 
-std::vector<int> Model::contextTokens(const std::string &context) const {
-    const auto nl = context.rfind('\n');
+std::vector<int> Model::contextTokens(const std::string &context) {
+    mWindow = window(context);
     std::vector<int> out{mBos};
-    const auto text = tokenize(lastChars(nl == std::string::npos ? context : context.substr(nl + 1), CONTEXT_CHARS));
-    out.insert(out.end(), text.end() - static_cast<std::ptrdiff_t>(std::min(text.size(), CONTEXT_CHARS)), text.end());
+    const auto text = tokenize(mWindow);
+    const size_t maxCtx = static_cast<size_t>(mModel.header().max_ctx);
+    const size_t budget = maxCtx > kMaxInput + 48 ? std::min<size_t>(384, maxCtx - kMaxInput - 48)
+                                                  : (maxCtx > 16 ? maxCtx / 2 : 1);
+    const size_t maxTextToks = budget > 1 ? budget - 1 : 0;
+    if (text.size() > maxTextToks) {
+        out.insert(out.end(), text.end() - static_cast<std::ptrdiff_t>(maxTextToks), text.end());
+    } else {
+        out.insert(out.end(), text.begin(), text.end());
+    }
     return out;
 }
 
@@ -158,7 +252,7 @@ std::vector<int> Model::typedTokens(const std::string &typed) const {
     return toks;
 }
 
-std::vector<int> Model::examplePrefix(const std::string &context, const std::string &typed) const {
+std::vector<int> Model::examplePrefix(const std::string &context, const std::string &typed) {
     std::vector<int> prefix = contextTokens(context);
     prefix.push_back(mT);
     const auto typ = typedTokens(typed);
@@ -181,6 +275,7 @@ void Model::resetState() {
     mBranchCells.clear();
     mExample.clear();
     mNodes.clear();
+    mWindow.clear();
 }
 
 std::vector<float> Model::advance(const std::vector<int> &prefix) {

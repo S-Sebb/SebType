@@ -153,9 +153,10 @@ private:
     // KV cache: [n_layers][maxCells][kv_dim] stored in IEEE-754 FP16
     std::vector<uint16_t> mKCache;
     std::vector<uint16_t> mVCache;
-    // Canon conv pre-conv input cache: [n_layers][maxCells][d_model] stored in FP32
-    // (residual stream activations on BF16-trained models can exceed FP16's 65504 range).
-    std::vector<float> mCanonCache;
+    // Canon conv pre-conv input cache: [n_layers][maxCells][d_model] stored in BF16
+    // (preserves full FP32 ±3.4e38 exponent range without FP16 overflow, matches BF16 training,
+    // and halves Canon cache RAM vs FP32).
+    std::vector<uint16_t> mCanonCache;
 
     // Reusable per-batch scratch buffers (grow lazily up to max batch size, zero per-call churn)
     std::vector<float> mX;

@@ -43,6 +43,11 @@ public:
     Model(const Model &) = delete;
     Model &operator=(const Model &) = delete;
 
+    // Configures the anchored hysteresis context window in UTF-8 characters (defaults: 128..256).
+    void setContextBudget(size_t minChars, size_t maxChars);
+    // Returns the normalized, windowed context string read by the model for CONTEXT.
+    std::string window(const std::string &context) const;
+
     // Reads CONTEXT ahead, as the keyboard would when the text before the cursor changes, so the calls below
     // decode only what follows it.
     void prime(const std::string &context);
@@ -72,8 +77,7 @@ public:
 
 private:
     std::vector<int> tokenize(const std::string &text) const;
-    std::vector<int> contextTokens(const std::string &context) const;
-    std::vector<int> examplePrefix(const std::string &context, const std::string &typed) const;
+    std::vector<int> contextTokens(const std::string &context);
     std::vector<float> advance(const std::vector<int> &prefix);
     // Ensures the trunk holds CTX followed by [mT, typed letters...], decoding each new letter one token at a
     // time so the KV cache is identical regardless of typing speed / skipped intermediate keystrokes (#769).
@@ -101,6 +105,9 @@ private:
     std::vector<int> mCached;
     std::vector<int32_t> mCachedCells;
     std::vector<int32_t> mBranchCells;
+    size_t mMinContextChars = 128;
+    size_t mMaxContextChars = 256;
+    std::string mWindow;
 
     // A text decoded after the example mExample, by its tokens after <S> ({} is <S> itself).
     struct Node {

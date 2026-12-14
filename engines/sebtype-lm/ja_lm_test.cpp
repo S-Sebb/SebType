@@ -294,5 +294,70 @@ int main(int argc, char **argv) {
         failed += !nwfOk;
     }
 
+    // 9. Multi-line normalization: joins turns with "。" without doubling punctuation and strips trailing newlines.
+    {
+        const bool normOk =
+            model.window("今日はいい天気\n散歩しよう") == "今日はいい天気。散歩しよう" &&
+            model.window("今日はいい天気。\n散歩しよう") == "今日はいい天気。散歩しよう" &&
+            model.window("今日はいい天気！\r\n\r\n散歩しよう\n") == "今日はいい天気！散歩しよう" &&
+            model.window("今日はいい天気\n") == "今日はいい天気";
+        printf("%s: multi-line normalization joins turns with 。 without doubling punctuation\n",
+               normOk ? "PASS" : "FAIL");
+        failed += !normOk;
+    }
+
+    // 10. Hysteresis context windowing reuses KV cache incrementally past 64 chars and trims cleanly past 256 chars.
+    {
+        auto utf8Chars = [](const std::string &s) {
+            size_t n = 0;
+            for (unsigned char c : s)
+                if ((c & 0xc0u) != 0x80u) ++n;
+            return n;
+        };
+        std::string longCtx;
+        for (size_t i = 0; i < 80; ++i) longCtx += cps[i % cps.size()];
+        model.prime(longCtx);
+        bool hystOk = true;
+        for (size_t step = 0; step < 5; ++step) {
+            longCtx += cps[(80 + step) % cps.size()];
+            model.profile = {};
+            model.prime(longCtx);
+            if (model.profile.tokens > 2) {
+                fprintf(stderr, "expected incremental decode past 64 chars (<=2 tokens), got %d\n",
+                        model.profile.tokens);
+                hystOk = false;
+            }
+        }
+        while (utf8Chars(longCtx) < 256) longCtx += cps[utf8Chars(longCtx) % cps.size()];
+        model.prime(longCtx);
+        longCtx += cps[0];  // 257 chars -> trim back to 128
+        model.prime(longCtx);
+        if (utf8Chars(model.window(longCtx)) != 128) hystOk = false;
+        longCtx += cps[1];
+        model.profile = {};
+        model.prime(longCtx);
+        if (model.profile.tokens > 2 || utf8Chars(model.window(longCtx)) != 129) hystOk = false;
+        printf("%s: hysteresis context window reuses KV cache incrementally past 64 & 256 chars\n",
+               hystOk ? "PASS" : "FAIL");
+        failed += !hystOk;
+    }
+
+    // 11. 768-cell arena handles 256-char context + full 240-node candidate tree + generate() + plain().
+    {
+        std::string ctx256;
+        for (size_t i = 0; i < 256; ++i) ctx256 += cps[i % cps.size()];
+        std::vector<std::string> sixTexts(texts.begin(), texts.begin() + 6);  // 240 tree nodes
+        model.prime(ctx256);
+        const auto sc = model.score(ctx256, typed, sixTexts);
+        const auto gen256 = model.generate(ctx256, typed, 4, 8);
+        const auto pl256 = model.plain(ctx256, short_);
+        bool deepOk = model.session().maxCells() == 768 && sc.size() == 6 && std::isfinite(sc[0]) &&
+                      std::isfinite(sc[5]) && !gen256.empty() && pl256.size() == short_.size() &&
+                      std::isfinite(pl256[0]);
+        printf("%s: 768-cell arena handles 256-char ctx + 240-node tree + generate() + plain()\n",
+               deepOk ? "PASS" : "FAIL");
+        failed += !deepOk;
+    }
+
     return failed ? 1 : 0;
 }

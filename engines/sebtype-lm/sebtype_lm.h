@@ -59,8 +59,12 @@ public:
     // word-ending probability. Used for 9-key / T9 disambiguation where all candidates match the same keys.
     std::vector<float> scoreInContext(const std::string &context, const std::vector<std::string> &words);
 
-    // The part of CONTEXT both read: its last line, the last 150 to 300 characters of it from a word's start,
-    // starting where the last call's window started while that leaves 150 to 300 characters (#359).
+    // Configures the anchored hysteresis context window in characters (defaults: 450..900).
+    void setContextBudget(size_t minChars, size_t maxChars);
+
+    // The part of CONTEXT read by the model: internal newlines collapsed to spaces, keeping the last
+    // [minChars..maxChars] characters from a word's start, anchored at the previous window's start while
+    // that stays within budget (#359, #815).
     std::string window(const std::string &context) const;
 
     const sblm::Model &rawModel() const { return mModel; }
@@ -102,6 +106,8 @@ private:
     std::vector<int32_t> mBranchCells;   // temporary KV cells allocated by branch()
     std::vector<float> mBranchLogits;
     std::vector<int> mBranchLogitSlot;   // node index -> logit row index (-1 if not read)
+    size_t mMinContextChars = 450;
+    size_t mMaxContextChars = 900;
     std::string mWindow;                 // the last window read
 };
 
