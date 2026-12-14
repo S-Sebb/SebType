@@ -94,6 +94,7 @@ seed_profile() {
   mkdir -p "$user_rime" "$user_mozc" \
     "$home/.config/fcitx5/conf" \
     "$home/.config/environment.d" \
+    "$home/.config/autostart" \
     "$home/.local/share/fcitx5/addon" \
     "$home/.local/share/fcitx5/themes/sebtype-picnic" \
     "$home/.local/share/applications" &&
@@ -132,6 +133,7 @@ PY
     printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=sebtype\n\n[Groups/0/Items/0]\nName=sebtype\nLayout=\n\n[GroupOrder]\n0=Default\n' > '$home/.config/fcitx5/profile'
     printf 'XMODIFIERS=@im=fcitx\n' > '$home/.config/environment.d/90-sebtype-im.conf'
     printf '[Desktop Entry]\nName=WeChat\nExec=env QT_IM_MODULE=fcitx /usr/bin/wechat %%U\n' > '$home/.local/share/applications/wechat.desktop'
+    printf '[Desktop Entry]\nName=WeChat\nExec=env QT_IM_MODULE=fcitx QT_ACCESSIBILITY=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 /usr/bin/wechat %%U\n' > '$home/.config/autostart/wechat.desktop'
   "
 }
 seed_profile > /log/seed-profile.log 2>&1 || { echo "preflight: profile seed failed (see test-rpms/seed-profile.log)"; exit 1; }
@@ -373,10 +375,22 @@ configurator() {
 }
 check configurator-runs configurator
 
-# 11. User setup + 0.4.x upgrade cutover (classicui.conf -> sebtype.conf, @im=sebtype, WeChat IBus portal, shim cleanup).
+# 11. User setup + 0.4.x upgrade cutover (classicui.conf -> sebtype.conf, @im=sebtype, WeChat launcher & autostart IBus portal, stale /etc/environment warning, Fcitx5 autostart mask, shim cleanup).
 user_setup() {
-  local conf=$home/.config/sebtype/sebtype.conf
-  as_tester /usr/bin/sebtype-setup </dev/null &&
+  local conf=$home/.config/sebtype/sebtype.conf out etc_env_bak=/tmp/etc-environment.bak created_fcitx5_autostart=0
+  if [[ -f /etc/environment ]]; then cp -p /etc/environment "$etc_env_bak"; fi
+  printf '\n# XMODIFIERS=@im=fcitx\nXMODIFIERS=@im=fcitx\n' >> /etc/environment
+  if [[ ! -f /etc/xdg/autostart/org.fcitx.Fcitx5.desktop ]]; then
+    mkdir -p /etc/xdg/autostart
+    printf '[Desktop Entry]\nType=Application\nName=Fcitx 5\nExec=/usr/bin/fcitx5\n' > /etc/xdg/autostart/org.fcitx.Fcitx5.desktop
+    created_fcitx5_autostart=1
+  fi
+  out=$(as_tester /usr/bin/sebtype-setup </dev/null)
+  local rc=$?
+  if [[ -f $etc_env_bak ]]; then mv -f "$etc_env_bak" /etc/environment; else rm -f /etc/environment; fi
+  if ((created_fcitx5_autostart)); then rm -f /etc/xdg/autostart/org.fcitx.Fcitx5.desktop; fi
+  echo "$out"
+  ((rc == 0)) &&
     [[ -x "$home/.local/share/sebtype/configurator/sebtype-configurator" ]] &&
     grep -qx 'Exec=/usr/libexec/sebtype/sebtype-configurator' "$home/.local/share/applications/sebtype-configurator.desktop" &&
     grep -qx 'ExecStart="/usr/libexec/sebtype/sebtype-configurator" --check-updates' "$home/.config/systemd/user/sebtype-update.service" &&
@@ -388,9 +402,34 @@ user_setup() {
     grep -qx 'XMODIFIERS=@im=sebtype' "$home/.config/environment.d/90-sebtype-im.conf" &&
     grep -q 'QT_IM_MODULE=ibus IBUS_USE_PORTAL=1' "$home/.local/share/applications/wechat.desktop" &&
     ! grep -q 'QT_IM_MODULE=fcitx' "$home/.local/share/applications/wechat.desktop" &&
+    grep -qx 'Exec=env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 QT_ACCESSIBILITY=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 /usr/bin/wechat %U' "$home/.config/autostart/wechat.desktop" &&
+    ! grep -q 'QT_IM_MODULE=fcitx' "$home/.config/autostart/wechat.desktop" &&
+    grep -qx 'Hidden=true' "$home/.config/autostart/org.fcitx.Fcitx5.desktop" &&
+    grep -q 'warning: stale Fcitx XMODIFIERS set, remove or update it to @im=sebtype: /etc/environment:' <<<"$out" &&
+    ! grep -q 'warning: stale Fcitx XMODIFIERS.*# XMODIFIERS' <<<"$out" &&
+    grep -q 'warning: this session had XMODIFIERS=@im=fcitx; remove the stale line(s) above, then log out and in again .*QQ and WeChat' <<<"$out" &&
     [[ ! -e "$home/.local/share/fcitx5/addon/notificationitem.conf" ]] &&
     [[ ! -e "$home/.local/share/fcitx5/themes/sebtype-picnic" ]] &&
-    ! grep -qx 'Name=sebtype' "$home/.config/fcitx5/profile"
+    ! grep -qx 'Name=sebtype' "$home/.config/fcitx5/profile" || return 1
+  # Verify --undo-all reverts WeChat launcher & autostart and removes SebType's Fcitx5 autostart mask cleanly.
+  local undo_home=/tmp/sebtype-undo-wechat undo_sr=/tmp/sebtype-undo-sr
+  rm -rf "$undo_home" "$undo_sr"
+  mkdir -p "$undo_home/.config/autostart" "$undo_home/.local/share/applications" "$undo_sr/etc/xdg/autostart"
+  printf '[Desktop Entry]\nType=Application\nName=Fcitx 5\nExec=/usr/bin/fcitx5\n' > "$undo_sr/etc/xdg/autostart/org.fcitx.Fcitx5.desktop"
+  printf '[Desktop Entry]\nName=WeChat\nExec=env QT_IM_MODULE=fcitx /usr/bin/wechat %%U\n' > "$undo_home/.local/share/applications/wechat.desktop"
+  printf '[Desktop Entry]\nName=WeChat\nExec=env QT_IM_MODULE=fcitx QT_ACCESSIBILITY=1 /usr/bin/wechat %%U\n' > "$undo_home/.config/autostart/wechat.desktop"
+  chown -R 1000:1000 "$undo_home"
+  chroot --userspec=1000:1000 / env HOME="$undo_home" USER=tester SEBTYPE_SYS_ROOT="$undo_sr" /usr/bin/sebtype-setup </dev/null >/dev/null &&
+    grep -qx 'Exec=env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 /usr/bin/wechat %U' "$undo_home/.local/share/applications/wechat.desktop" &&
+    grep -qx 'Exec=env QT_IM_MODULE=ibus IBUS_USE_PORTAL=1 QT_ACCESSIBILITY=1 /usr/bin/wechat %U' "$undo_home/.config/autostart/wechat.desktop" &&
+    grep -qx 'Hidden=true' "$undo_home/.config/autostart/org.fcitx.Fcitx5.desktop" &&
+    chroot --userspec=1000:1000 / env HOME="$undo_home" USER=tester SEBTYPE_SYS_ROOT="$undo_sr" /usr/bin/sebtype-setup --undo-all </dev/null >/dev/null &&
+    grep -qx 'Exec=env QT_IM_MODULE=fcitx /usr/bin/wechat %U' "$undo_home/.local/share/applications/wechat.desktop" &&
+    grep -qx 'Exec=env QT_IM_MODULE=fcitx QT_ACCESSIBILITY=1 /usr/bin/wechat %U' "$undo_home/.config/autostart/wechat.desktop" &&
+    [[ ! -e "$undo_home/.config/autostart/org.fcitx.Fcitx5.desktop" ]]
+  rc=$?
+  rm -rf "$undo_home" "$undo_sr"
+  return "$rc"
 }
 check user-setup user_setup
 

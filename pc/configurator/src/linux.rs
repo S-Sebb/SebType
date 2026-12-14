@@ -1221,7 +1221,7 @@ fn kwin_input_method_ok() -> bool {
 
 // --- The setup wizard's ready check (#445) ---
 
-/// The files pc/linux/setup-ime.sh looks in for a global `*_IM_MODULE`.
+/// The files pc/linux/setup-ime.sh looks in for global `*_IM_MODULE` and stale `XMODIFIERS=@im=fcitx`.
 fn env_files() -> Vec<PathBuf> {
     let home = home();
     let mut files = vec![
@@ -1258,6 +1258,7 @@ fn env_files() -> Vec<PathBuf> {
 }
 
 /// `GTK_IM_MODULE=…` or `export QT_IM_MODULE=…`: a global IM module, which overrides Wayland text-input.
+/// Used alongside `stale_fcitx_xmodifiers_line` in `im_modules()`.
 fn im_module_line(line: &str) -> bool {
     let l = line.trim_start();
     let l = l
@@ -1273,13 +1274,75 @@ fn im_module_line(line: &str) -> bool {
     })
 }
 
-fn im_modules(files: &[PathBuf]) -> Vec<crate::setup::Need> {
+/// Standalone `XMODIFIERS=@im=fcitx` (or `fcitx5`, optionally exported/quoted, with optional trailing `;`
+/// / `; export XMODIFIERS` or `# comment`), which keeps XWayland apps from reaching `sebtype-im`'s XIM
+/// server (`@im=sebtype`). Rejects command-prefix lines like `XMODIFIERS=@im=fcitx some-app` so the Turn
+/// off action never comments out an unrelated command.
+fn stale_fcitx_xmodifiers_line(line: &str) -> bool {
+    let l = line.trim_start();
+    let l = l
+        .strip_prefix("export")
+        .filter(|r| r.starts_with(char::is_whitespace))
+        .map_or(l, str::trim_start);
+    let Some(rest) = l.strip_prefix("XMODIFIERS=") else {
+        return false;
+    };
+    let (quote, rest) = match rest.as_bytes().first() {
+        Some(b'"') => (Some('"'), &rest[1..]),
+        Some(b'\'') => (Some('\''), &rest[1..]),
+        _ => (None, rest),
+    };
+    let Some(after) = rest
+        .strip_prefix("@im=fcitx5")
+        .or_else(|| rest.strip_prefix("@im=fcitx"))
+    else {
+        return false;
+    };
+    let after = match quote {
+        Some(q) => match after.strip_prefix(q) {
+            Some(a) => a,
+            None => return false,
+        },
+        None => after,
+    };
+    let mut tail = after.trim_start();
+    if let Some(after_semi) = tail.strip_prefix(';') {
+        tail = after_semi.trim_start();
+        if let Some(after_export) = tail
+            .strip_prefix("export")
+            .filter(|r| r.starts_with(char::is_whitespace))
+        {
+            if let Some(after_var) = after_export.trim_start().strip_prefix("XMODIFIERS") {
+                if after_var.is_empty()
+                    || after_var.starts_with(char::is_whitespace)
+                    || after_var.starts_with(';')
+                    || after_var.starts_with('#')
+                {
+                    tail = after_var.trim_start();
+                    if let Some(s) = tail.strip_prefix(';') {
+                        tail = s.trim_start();
+                    }
+                }
+            }
+        }
+    }
+    tail.is_empty() || tail.starts_with('#')
+}
+
+/// Scans `files` for global `*_IM_MODULE` lines and stale `XMODIFIERS=@im=fcitx` lines, excluding
+/// `skip_xmod` (SebType's own `90-sebtype-im.conf`) from the stale `XMODIFIERS` check to match `setup-ime.sh`.
+fn im_modules(files: &[PathBuf], skip_xmod: Option<&Path>) -> Vec<crate::setup::Need> {
     let mut out = Vec::new();
     for file in files {
         let Ok(text) = fs::read_to_string(file) else {
             continue;
         };
-        for (i, l) in text.lines().enumerate().filter(|(_, l)| im_module_line(l)) {
+        let check_xmod = skip_xmod.is_none_or(|p| p != file.as_path());
+        for (i, l) in text
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| im_module_line(l) || (check_xmod && stale_fcitx_xmodifiers_line(l)))
+        {
             out.push(crate::setup::Need::ImModule {
                 file: file.clone(),
                 line: i + 1,
@@ -1365,8 +1428,8 @@ fn fcitx5_autostart_conflict(
 }
 
 /// What the wizard's last page shows: `sebtype-im` running under KWin where every app reaches it, any
-/// leftover `fcitx5-autostart` / running `fcitx5` conflict, any global IM module, and a session started
-/// with what setup-ime.sh set (#445, #789).
+/// leftover `fcitx5-autostart` / running `fcitx5` conflict, any global IM module or stale Fcitx
+/// `XMODIFIERS`, and a session started with what setup-ime.sh set (#445, #789, #810).
 pub(crate) fn ready_checks() -> Vec<(crate::setup::Need, bool)> {
     use crate::setup::Need;
     let mut checks = vec![(
@@ -1381,7 +1444,12 @@ pub(crate) fn ready_checks() -> Vec<(crate::setup::Need, bool)> {
     ) {
         checks.push((Need::ConflictAutostart, false));
     }
-    checks.extend(im_modules(&env_files()).into_iter().map(|n| (n, false)));
+    let sebtype_im_conf = config().join("environment.d/90-sebtype-im.conf");
+    checks.extend(
+        im_modules(&env_files(), Some(&sebtype_im_conf))
+            .into_iter()
+            .map(|n| (n, false)),
+    );
     // Only when it's needed: most sessions have what setup set from the start.
     if !session_ready(&session_env()) {
         checks.push((Need::LogIn, false));
@@ -1614,26 +1682,47 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sebtype-im-module-{}", std::process::id()));
         fs::create_dir_all(&d).unwrap();
         let f = d.join(".profile");
+        let own_conf = d.join("90-sebtype-im.conf");
         fs::write(
             &f,
-            "# QT_IM_MODULE=fcitx\nexport PATH=$PATH:~/bin\n  export QT_IM_MODULE=fcitx\nGTK_IM_MODULE=ibus\nMY_GTK_IM_MODULE_X=1\n",
+            "# QT_IM_MODULE=fcitx\n# XMODIFIERS=@im=fcitx\nexport PATH=$PATH:~/bin\n  export QT_IM_MODULE=fcitx\nGTK_IM_MODULE=ibus\nMY_GTK_IM_MODULE_X=1\nXMODIFIERS=@im=sebtype\nXMODIFIERS=@im=fcitx\n  export XMODIFIERS=\"@im=fcitx5\" # old\nXMODIFIERS=@im=fcitx some-app\nXMODIFIERS=@im=fcitx; some-app\nXMODIFIERS=@im=fcitx; export XMODIFIERS\n",
         )
         .unwrap();
-        let found = im_modules(std::slice::from_ref(&f));
+        fs::write(&own_conf, "XMODIFIERS=@im=fcitx\n").unwrap();
+        let files = [f.clone(), own_conf.clone()];
+        let found = im_modules(&files, Some(&own_conf));
         let crate::setup::Need::ImModule { line, text, .. } = &found[0] else {
             panic!()
         };
         assert_eq!(
             (found.len(), *line, text.as_str()),
-            (2, 3, "export QT_IM_MODULE=fcitx")
+            (5, 4, "export QT_IM_MODULE=fcitx")
         );
+        assert!(matches!(
+            &found[2],
+            crate::setup::Need::ImModule { line: 8, text, .. } if text == "XMODIFIERS=@im=fcitx"
+        ));
+        assert!(matches!(
+            &found[3],
+            crate::setup::Need::ImModule { line: 9, text, .. } if text == "export XMODIFIERS=\"@im=fcitx5\" # old"
+        ));
+        assert!(matches!(
+            &found[4],
+            crate::setup::Need::ImModule { line: 12, text, .. } if text == "XMODIFIERS=@im=fcitx; export XMODIFIERS"
+        ));
         turn_off_line(&f, *line, text).unwrap();
-        assert_eq!(im_modules(std::slice::from_ref(&f)).len(), 1);
+        assert_eq!(im_modules(&files, Some(&own_conf)).len(), 4);
         assert!(fs::read_to_string(&f).unwrap().contains(
             "\n# Turned off by SebType Setup (#445):   export QT_IM_MODULE=fcitx\nGTK_IM_MODULE=ibus\n"
         ));
         // A line that moved since the check isn't touched.
         assert!(turn_off_line(&f, 1, "GTK_IM_MODULE=ibus").is_err());
+        assert!(!stale_fcitx_xmodifiers_line("XMODIFIERS=@im=fcitx-custom"));
+        assert!(!stale_fcitx_xmodifiers_line("XMODIFIERS='@im=fcitx\""));
+        assert!(!stale_fcitx_xmodifiers_line("XMODIFIERS=\"@im=fcitx custom\""));
+        assert!(!stale_fcitx_xmodifiers_line("XMODIFIERS=@im=fcitx some-app"));
+        assert!(!stale_fcitx_xmodifiers_line("XMODIFIERS=@im=fcitx; some-app"));
+        assert!(!stale_fcitx_xmodifiers_line("export XMODIFIERS=@im=fcitx; export OTHER=1"));
         let _ = fs::remove_dir_all(&d);
 
         assert!(session_ready("HOME=/home/a\nXMODIFIERS=@im=sebtype\n"));
