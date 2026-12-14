@@ -17,7 +17,6 @@ constexpr size_t MAX_HINT_LETTERS = 64;
 constexpr int NEXT_WORD_PIECES = 5;
 constexpr int NEXT_WORD_MAX_PIECES = 4;
 constexpr size_t NEXT_WORDS_SHOWN = 3;
-constexpr size_t SCORED_CANDIDATES = 6;
 constexpr float DECODER_WEIGHT = 1.5f;
 constexpr float MIN_DECODER_SCORE = 1e-3f;
 constexpr float MAX_DECODER_SCORE = 10.0f;
@@ -746,10 +745,11 @@ std::vector<float> Model::scoreInContext(const std::string &context, const std::
     return out;
 }
 
-std::vector<std::string> rankedWords(const std::string &typed, const std::vector<Candidate> &candidates) {
+std::vector<std::string> rankedWords(const std::string &typed, const std::vector<Candidate> &candidates,
+                                     size_t maxCandidates) {
     std::vector<std::string> words;
     for (const Candidate &c : candidates)
-        if (c.word != typed && words.size() < SCORED_CANDIDATES &&
+        if (c.word != typed && words.size() < maxCandidates &&
             std::find(words.begin(), words.end(), c.word) == words.end())
             words.push_back(c.word);
     words.push_back(typed);
@@ -758,8 +758,8 @@ std::vector<std::string> rankedWords(const std::string &typed, const std::vector
 
 Ranked decide(const std::string &typed, const std::vector<Candidate> &candidates, bool typedIsWord,
               const std::vector<float> &logProbs, bool typedIsLearned, const std::vector<float> &asTyped,
-              float typedEnd) {
-    const auto words = rankedWords(typed, candidates);
+              float typedEnd, size_t maxCandidates) {
+    const auto words = rankedWords(typed, candidates, maxCandidates);
     auto decoder = [&](const std::string &word) {
         float d = 0.0f;
         for (const Candidate &c : candidates)

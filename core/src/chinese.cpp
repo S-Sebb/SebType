@@ -77,6 +77,9 @@ namespace {
 // behind 大致 and 大智 after two letters' syllables, and 3 scored no dev set lower by more than a point, at
 // about 15 % more time per key.
 constexpr int kScored = 4, kScoredPc = 6, kBeam = 3;
+// Context-conditioned short homophone candidate pools (n <= 3 syllables when Han context is present, #826):
+// widens the pool passed to zh_lm so rank #5-#8 homophones (including Tier-3 dictionary words) can be promoted.
+constexpr int kScoredCtxShort = 6, kScoredCtxTwo = 8, kScoredPcCtxShort = 8;
 constexpr float kRankWeight = 0.75f, kOwnRank = 4;
 // With no Chinese text before the cursor the model knows no more than Rime's dictionary, which it otherwise
 // overrules for words typed alone (按住 → 安卓, #482): when Rime's first is a real full-span dictionary word
@@ -943,6 +946,7 @@ class Chinese final : public Engine {
     std::vector<int> rimeIndex;     // their indexes in Rime's list
     std::vector<bool> rimeSentence; // whether each job.rime[i] is a synthetic composed sentence
     bool traditional;
+    std::vector<bool> rimeExtra;    // whether pulled from Tier 3 past prefixes (only keep ahead of prefixes if top-3)
     std::string fix;                     // Rime's best correction of the input, weighed in the list (#478, #694, #711)
     bool fixSentence = false;            // whether job.fix is a synthetic composed sentence (vs a real dictionary word)
     int pageSize = 0;
@@ -1375,13 +1379,18 @@ class Chinese final : public Engine {
       if (!lockedPrefix.empty()) job.context += lockedPrefix;
       job.input = currentActiveInput(p);
       const size_t n = syllables(activePre);
-      const int defaultScored = !paths_.nextWords ? kScoredPc : kScored;
-      const int scored = paths_.scoreCount > 0 ? paths_.scoreCount : defaultScored;
       const bool alphaInput =
           std::ranges::all_of(job.input, [](char c) { return (c >= 'a' && c <= 'z') || c == '\''; });
       const bool nineKeyInput =
           keys_ == Keys::NineKey && !alphaInput &&
           std::ranges::all_of(job.input, [](char c) { return (c >= '2' && c <= '9') || c == '\''; });
+      const bool hasHanCtx = std::ranges::any_of(codePoints(job.context), han);
+      int defaultScored = !paths_.nextWords ? kScoredPc : kScored;
+      if (hasHanCtx && alphaInput && !nineKeyInput && n >= 1 && n <= 3) {
+        if (!paths_.nextWords) defaultScored = kScoredPcCtxShort;
+        else defaultScored = (n == 2) ? kScoredCtxTwo : kScoredCtxShort;
+      }
+      const int scored = paths_.scoreCount > 0 ? paths_.scoreCount : defaultScored;
       if (!text || !hasActive || job.input.empty() || job.input.size() > zh_lm::MAX_LETTERS ||
           (!alphaInput && !nineKeyInput)) {
         want(std::nullopt);
@@ -1418,24 +1427,35 @@ class Chinese final : public Engine {
       const auto isWhole = [&](const Candidate &c) {
         return job.nineKey ? isNineKeyWhole(c) : (!c.partial && wholeInput(c.text, n));
       };
+      // On 3-syllable pure composed sentences (no full-span dictionary word at slot 0), Tier 3 distinct-word
+      // 1+2 candidates sit right after page-1 prefixes: pull up to `scored` whole-span candidates so LM reranking
+      // sees both 2+1 and 1+2 alternatives (e.g. 大虾仁 alongside 大吓人, #779).
+      // Similarly, on 2-3 syllable contextual homophones, scan past emoji slots and Tier-2 prefixes so rank #5-#8
+      // real dictionary homophones (e.g. 食油, 启事, 工时) reach zh_lm; any whole-span word appearing after a
+      // partial prefix (in either the initial or extended scan) is marked rimeExtra so it only stays ahead of
+      // page-1 prefixes if it wins top-3 (#826).
+      const bool pullPureSent = !job.nineKey && !rime.empty() && (n == 3 && rime[0].sentence);
+      const bool pullCtxHomophone = !job.nineKey && !rime.empty() && (hasHanCtx && n >= 2 && n <= 3 && !rime[0].sentence);
+      bool sawPartial = false;
       for (size_t i = 0; i < rime.size(); i++) {
+        if (rime[i].partial) sawPartial = true;
         if (isWhole(rime[i])) {
           job.rime.push_back(rime[i].text);
           job.rimeIndex.push_back(int(i));
           job.rimeSentence.push_back(rime[i].sentence);
+          job.rimeExtra.push_back(pullCtxHomophone && sawPartial);
         }
       }
-      // On 3-syllable pure composed sentences (no full-span dictionary word at slot 0), Tier 3 distinct-word
-      // 1+2 candidates sit right after page-1 prefixes: pull up to `scored` whole-span candidates so LM reranking
-      // sees both 2+1 and 1+2 alternatives (e.g. 大虾仁 alongside 大吓人, #779).
-      if (!job.nineKey && n == 3 && !rime.empty() && rime[0].sentence &&
-          static_cast<int>(job.rime.size()) < scored) {
-        const auto more = rime_->candidates(std::max(scored, 14));
+      if ((pullPureSent || pullCtxHomophone) && static_cast<int>(job.rime.size()) < scored) {
+        const int fetchMore = pullCtxHomophone ? std::max(scored + 14, 24) : std::max(scored, 14);
+        const auto more = rime_->candidates(fetchMore);
         for (size_t i = rime.size(); i < more.size() && static_cast<int>(job.rime.size()) < scored; i++) {
-          if (isWhole(more[i])) {
+          if (more[i].partial) sawPartial = true;
+          if (isWhole(more[i]) && (!pullCtxHomophone || !more[i].sentence)) {
             job.rime.push_back(more[i].text);
             job.rimeIndex.push_back(int(i));
             job.rimeSentence.push_back(more[i].sentence);
+            job.rimeExtra.push_back(pullCtxHomophone && sawPartial);
           }
         }
       }
@@ -1740,11 +1760,23 @@ class Chinese final : public Engine {
     std::vector<float> score;
     std::vector<bool> isRealWord;
     std::vector<bool> isFixItem;
+    std::vector<bool> isExtraTail;
     std::vector<Readings::MatchResult> itemMatch;
 
+    const int baseOffset = job.rimeIndex.empty() ? 0 : job.rimeIndex[0];
+    int prevEff = -1;
     for (size_t i = 0; i < rimeCount; i++) {
       const bool realWord = i < job.rimeSentence.size() && !job.rimeSentence[i];
-      const int effRank = pureSynth ? static_cast<int>(i) : job.rimeIndex[i];
+      const bool extraTail = i < job.rimeExtra.size() && job.rimeExtra[i];
+      // Tier-3 homophones pulled past Tier-2 prefixes have raw rimeIndex inflated by intervening prefixes;
+      // keep effRank strictly monotonic across scored whole-span candidates and capped at job.rimeIndex[i]
+      // so extra-tail pulls neither pay a prefix-inflated penalty nor receive a lower penalty than prior slots.
+      const int effRank =
+          pureSynth
+              ? static_cast<int>(i)
+              : (extraTail ? std::min(job.rimeIndex[i], std::max(prevEff + 1, static_cast<int>(i) + baseOffset))
+                           : job.rimeIndex[i]);
+      prevEff = effRank;
       const Readings::MatchResult m = readings.match(texts[i], rawLetters, job.fuzzyMask, allFullSyls);
       const float c = rawScore[i];
       float sc = c - rankWeight * std::log1p(static_cast<float>(effRank)) - mismatchPenalty(m);
@@ -1755,6 +1787,7 @@ class Chinese final : public Engine {
       score.push_back(sc);
       isRealWord.push_back(realWord);
       isFixItem.push_back(false);
+      isExtraTail.push_back(extraTail);
       itemMatch.push_back(m);
     }
 
@@ -1776,6 +1809,7 @@ class Chinese final : public Engine {
       score.push_back(fixSc);
       isRealWord.push_back(false);
       isFixItem.push_back(true);
+      isExtraTail.push_back(false);
       itemMatch.push_back(fixMatch);
     } else if (fixDupRimeIdx >= 0 && dump && dump->fix && static_cast<size_t>(fixDupRimeIdx) < rawScore.size()) {
       dump->fix->cond = rawScore[fixDupRimeIdx];
@@ -1791,6 +1825,7 @@ class Chinese final : public Engine {
       score.push_back(c + kSessionBoost * sw - mismatchPenalty(m));
       isRealWord.push_back(false);
       isFixItem.push_back(false);
+      isExtraTail.push_back(false);
       itemMatch.push_back(m);
     }
 
@@ -1819,6 +1854,7 @@ class Chinese final : public Engine {
       score.push_back(sc);
       isRealWord.push_back(false);
       isFixItem.push_back(false);
+      isExtraTail.push_back(false);
       itemMatch.push_back(m);
     }
 
@@ -2220,7 +2256,11 @@ class Chinese final : public Engine {
     // - Keep genuine same-length typo/slip corrections (e.g. xihua -> 喜欢, doushao -> 多少, zouwei -> 作为)
     //   marked misread so list() demotes them below exact candidates rather than deleting them (#779).
     std::vector<Item> out;
-    for (size_t i : order) {
+    for (size_t pos = 0; pos < order.size(); ++pos) {
+      const size_t i = order[pos];
+      // Losing Tier-3 extra-tail pulls (pulled past prefixes) are omitted from model output so list() re-emits
+      // them at their natural Rime Tier-3 position behind page-1 prefixes (reachable on page 2/3) without clutter.
+      if (isExtraTail[i] && pos >= kPlain) continue;
       if (guardMisread && cleanCount > 0 && items[i].misread) {
         const bool wrongLength = codePoints(items[i].simplified).size() != spellSyls.size();
         const bool disabledFuzzy = itemMatch[i].disabledFuzzy > 0;

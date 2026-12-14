@@ -2697,6 +2697,52 @@ TEST_F(EnglishTest, EnDecoderContextBoostPromotesCompletionsAndTyposSafely) {
                                  << "' in strip: " << testing::PrintToString(list());
   en->clear();
 }
+
+TEST_F(EnglishTest, ContextWidensScoredPoolWithoutFalseValidWordAutocorrect) {
+  // 1. sebtype_lm::rankedWords default stays 6 while context-widened limit reaches 8 (#826).
+  std::vector<sebtype_lm::Candidate> many;
+  for (int i = 0; i < 12; ++i) many.push_back({"cand" + std::to_string(i), 1.0f / float(i + 1)});
+  EXPECT_EQ(sebtype_lm::rankedWords("typed", many).size(), sebtype_lm::kScoredCandidates + 1);
+  EXPECT_EQ(sebtype_lm::rankedWords("typed", many, sebtype_lm::kScoredCandidatesWithContext).size(),
+            sebtype_lm::kScoredCandidatesWithContext + 1);
+
+  // 2. Direct sebtype_lm::rank() check: a rank #7/#8 candidate is NOT scored when context is empty,
+  //    but IS scored and promoted when preceding context strongly favors it.
+  {
+    sebtype_lm::Model model(EN_MODEL);
+    const std::vector<sebtype_lm::Candidate> pool = {
+        {"coder", 0.50f},  {"cover", 0.45f}, {"coded", 0.40f}, {"coven", 0.35f},
+        {"codes", 0.30f},  {"cofer", 0.25f}, {"coffee", 0.20f}, {"coffer", 0.15f},
+    };
+    const auto alone = sebtype_lm::rank(model, "", "cofee", pool, /*typedIsWord=*/false);
+    EXPECT_EQ(std::find(alone.strip.begin(), alone.strip.end(), "coffee"), alone.strip.end())
+        << "Expected rank #7 candidate to stay outside 6-slot no-context pool";
+
+    const auto withCtx = sebtype_lm::rank(model, "I drank a hot cup of ", "cofee", pool, /*typedIsWord=*/false);
+    ASSERT_FALSE(withCtx.strip.empty());
+    EXPECT_EQ(withCtx.strip[0], "coffee") << testing::PrintToString(withCtx.strip);
+    EXPECT_EQ(withCtx.committed, "coffee");
+  }
+
+  // 3. End-to-end English engine: valid typed words commit cleanly on Space without false autocorrection.
+  type("a");
+  en->key({0xff08, 0, false});
+  ASSERT_TRUE(ready(0));
+
+  for (const auto &[ctx, word] : std::vector<std::pair<std::string, std::string>>{
+           {"I am going ", "to"},
+           {"The bright ", "LED"},
+           {"Everything in the store is on ", "sail"},
+           {"She picked a red ", "flour"},
+       }) {
+    en->setContext(ctx, "", false);
+    const int before = readyCount();
+    type(word);
+    ASSERT_TRUE(ready(before));
+    type(" ");
+    EXPECT_EQ(en->takeCommit(), word + " ") << "Unexpected autocorrect for valid word '" << word << "'";
+  }
+}
 #endif
 
 #ifdef SEBTYPE_CHINESE_MODEL
@@ -4081,6 +4127,148 @@ TEST_F(ChineseTest, SyncBaseContextRestoresAfterPlainFieldTransition) {
   // Returning to Field::Text without a new setContext() MUST re-sync "讲" into the base engine!
   eng->setField(Field::Text);
   EXPECT_EQ(raw->baseCtx, "讲");
+}
+
+TEST_F(ChineseTest, ContextWidensShortHomophonePoolAndPromotesRankFiveSix) {
+  auto runCase = [&](const std::string &ctx) {
+    ChineseRankDump dump;
+    bool got = false;
+    ChineseModelPaths p{ZH_MODEL, 2};
+    p.synchronous = true;
+    p.nextWords = true;
+    p.fieldText = true;
+    p.beam = -1;  // disable beam generation so promotion strictly proves candidate-pool inclusion (#826)
+    p.onDump = [&](const ChineseRankDump &d) {
+      dump = d;
+      got = true;
+    };
+    auto fake = std::make_unique<FakeRime>();
+    fake->words["shili"] = {"实力", "势力", "失利", "视力", "示例", "实例"};
+    fake->spelled["shili"] = "shi li";
+    auto eng = withChineseModel(std::move(fake), p, nullptr);
+    if (!ctx.empty()) eng->setContext(ctx, "", false);
+    for (char c : std::string("shili")) eng->key({static_cast<uint32_t>(c), 0, false});
+    EXPECT_TRUE(got);
+    std::vector<std::string> cands;
+    for (const auto &c : eng->candidates(6)) cands.push_back(c.text);
+    return std::pair{dump, cands};
+  };
+
+  // Empty context: phone stays at scoreCount=4, rank #5 (示例) is NOT scored and stays unpromoted.
+  const auto [aloneDump, aloneCands] = runCase("");
+  EXPECT_EQ(aloneDump.scoreCount, 4);
+  ASSERT_GE(aloneDump.rime.size(), 6u);
+  EXPECT_FALSE(aloneDump.rime[4].scored);
+  ASSERT_FALSE(aloneCands.empty());
+  EXPECT_EQ(aloneCands[0], "实力");
+
+  // Han context: short 2-syllable pool widens to 8, rank #5 (示例) IS scored and promoted to #1.
+  const auto [ctxDump, ctxCands] = runCase("写技术文档的时候最好附上几个可运行的");
+  EXPECT_EQ(ctxDump.scoreCount, 8);
+  ASSERT_GE(ctxDump.rime.size(), 6u);
+  EXPECT_TRUE(ctxDump.rime[4].scored);
+  ASSERT_FALSE(ctxCands.empty());
+  EXPECT_EQ(ctxCands[0], "示例") << testing::PrintToString(ctxCands);
+}
+
+TEST_F(ChineseTest, MixedListExtraTailPreservesPrefixOrderAndDeepReachability) {
+  // Mixed candidate list: Tier-1 full words + emoji + Tier-2 prefixes + Tier-3 trailing full words
+  // (one inside the initial 8-slot scan at idx=7, one in the extended scan at idx=9).
+  struct MixedFakeRime final : FakeRime {
+    std::vector<Candidate> mixed;
+    std::vector<Candidate> candidates(int max) override {
+      if (in != "shili") return FakeRime::candidates(max);
+      std::vector<Candidate> out;
+      for (size_t i = 0; i < mixed.size() && int(out.size()) < max; ++i) out.push_back(mixed[i]);
+      return out;
+    }
+  };
+  auto runMixed = [&](const std::string &ctx) {
+    auto fake = std::make_unique<MixedFakeRime>();
+    fake->spelled["shili"] = "shi li";
+    fake->mixed = {
+        {"实力", "", false, false, false},  // 0: Tier-1 full word
+        {"💪", "", false, false, false},    // 1: emoji (non-whole)
+        {"势力", "", false, false, false},  // 2: Tier-1 full word
+        {"失利", "", false, false, false},  // 3: Tier-1 full word
+        {"视力", "", false, false, false},  // 4: Tier-1 full word
+        {"是", "", false, false, true},     // 5: Tier-2 prefix (partial=true)
+        {"时", "", false, false, true},     // 6: Tier-2 prefix (partial=true)
+        {"实例", "", false, false, false},  // 7: Tier-3 full word INSIDE initial 8 slots
+        {"使", "", false, false, true},     // 8: Tier-2 prefix (partial=true)
+        {"示例", "", false, false, false},  // 9: Tier-3 full word in second scan (> 8)
+    };
+    ChineseModelPaths p{ZH_MODEL, 2};
+    p.synchronous = true;
+    p.nextWords = true;
+    p.fieldText = true;
+    p.beam = -1;
+    auto eng = withChineseModel(std::move(fake), p, nullptr);
+    eng->setContext(ctx, "", false);
+    for (char c : std::string("shili")) eng->key({static_cast<uint32_t>(c), 0, false});
+    std::vector<std::string> out;
+    for (const auto &c : eng->candidates(20)) out.push_back(c.text);
+    return out;
+  };
+  auto posOf = [](const std::vector<std::string> &v, std::string_view t) -> int {
+    const auto it = std::ranges::find(v, t);
+    return it == v.end() ? -1 : static_cast<int>(it - v.begin());
+  };
+
+  // A. Context favoring 实力: losing Tier-3 words (both idx=7 实例 and idx=9 示例) stay behind prefixes
+  //    是/时 rather than cluttering page 1, AND remain reachable on page 2/3 via list().
+  const auto neutral = runMixed("这支球队的综合竞技");
+  EXPECT_EQ(neutral.at(0), "实力") << testing::PrintToString(neutral);
+  const int pShi = posOf(neutral, "是");
+  const int pShiliInst = posOf(neutral, "实例");
+  const int pShiliEx = posOf(neutral, "示例");
+  ASSERT_GE(pShi, 0);
+  ASSERT_GE(pShiliInst, 0) << "Expected losing idx=7 Tier-3 word to stay reachable on page 2/3";
+  ASSERT_GE(pShiliEx, 0) << "Expected losing idx=9 Tier-3 word to stay reachable on page 2/3";
+  EXPECT_LT(pShi, pShiliInst) << testing::PrintToString(neutral);
+  EXPECT_LT(pShi, pShiliEx) << testing::PrintToString(neutral);
+
+  // B. Context strongly favoring 示例 (idx=9 past prefixes): wins top-3 and jumps ahead of prefixes!
+  const auto strong = runMixed("写技术文档的时候最好附上几个可运行的");
+  EXPECT_EQ(strong.at(0), "示例") << testing::PrintToString(strong);
+
+  // C. Two intervening emoji before prefixes (raw whole-word indices [0, 2, 3, 5, 10]): extra-tail at idx=10
+  //    receives a strictly monotonic effRank (> 5, <= 10) rather than undercutting idx=5.
+  {
+    auto fake = std::make_unique<MixedFakeRime>();
+    fake->spelled["shili"] = "shi li";
+    fake->mixed = {
+        {"实力", "", false, false, false},  // 0
+        {"💪", "", false, false, false},    // 1: emoji #1
+        {"势力", "", false, false, false},  // 2
+        {"失利", "", false, false, false},  // 3
+        {"🔥", "", false, false, false},    // 4: emoji #2
+        {"视力", "", false, false, false},  // 5: Tier-1 whole word after 2 emoji
+        {"是", "", false, false, true},     // 6: prefix
+        {"时", "", false, false, true},     // 7: prefix
+        {"使", "", false, false, true},     // 8: prefix
+        {"世", "", false, false, true},     // 9: prefix
+        {"石砾", "", false, false, false},  // 10: Tier-3 extra-tail
+    };
+    ChineseModelPaths p{ZH_MODEL, 2};
+    p.synchronous = true;
+    p.nextWords = true;
+    p.fieldText = true;
+    p.beam = -1;
+    auto eng = withChineseModel(std::move(fake), p, nullptr);
+    eng->setContext("我觉得这个", "", false);
+    for (char c : std::string("shili")) eng->key({static_cast<uint32_t>(c), 0, false});
+    std::vector<std::string> out;
+    for (const auto &c : eng->candidates(20)) out.push_back(c.text);
+    const int pShili5 = posOf(out, "视力");
+    const int pPrefix = posOf(out, "是");
+    const int pTail10 = posOf(out, "石砾");
+    ASSERT_GE(pShili5, 0);
+    ASSERT_GE(pPrefix, 0);
+    ASSERT_GE(pTail10, 0);
+    EXPECT_LT(pShili5, pPrefix) << testing::PrintToString(out);
+    EXPECT_LT(pPrefix, pTail10) << testing::PrintToString(out);
+  }
 }
 
 #ifdef SEBTYPE_PINYIN

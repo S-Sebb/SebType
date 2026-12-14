@@ -39,8 +39,12 @@ constexpr float kDefaultRankWeight = 0.35f;
 constexpr float kDefaultAloneRankWeight = 0.9f;
 constexpr float kDefaultCostScale = 1100.0f;       // lattice cost units per nat when context present
 constexpr float kDefaultAloneCostScale = 600.0f;   // stronger lattice prior when no Japanese context
-constexpr int32_t kDefaultScoreCostWindowPc = 750;    // PC conversion rival cost window (matches Touch)
-constexpr int32_t kDefaultScoreCostWindowTouch = 750; // Touch live-list rival cost window
+constexpr int32_t kDefaultScoreCostWindowPc = 750;             // PC conversion rival cost window (no Japanese context)
+constexpr int32_t kDefaultScoreCostWindowTouch = 750;          // Touch live-list rival cost window (no Japanese context)
+constexpr int32_t kDefaultCtxScoreCostWindowShortPc = 2000;    // PC rival cost window on kLen <= 6 with JA context (#826)
+constexpr int32_t kDefaultCtxScoreCostWindowLongPc = 1200;     // PC rival cost window on kLen > 6 with JA context (#826)
+constexpr int32_t kDefaultCtxScoreCostWindowShortTouch = 1600; // Touch rival cost window on kLen == 6 with JA context (#826)
+constexpr int32_t kDefaultCtxScoreCostWindowLongTouch = 1200;  // Touch rival cost window on kLen > 6 with JA context (#826)
 constexpr float kDefaultOwnPenalty = 1.8f;
 constexpr float kDefaultAloneOwnPenalty = 3.2f;
 constexpr float kDefaultPlainWeight = 0.0f;
@@ -889,8 +893,9 @@ class JapaneseModel final : public Engine {
       }
       const bool katakanaMode = base_->alternate() && ja::hasKanaText(reading);
       const std::string exactKata = katakanaMode ? ja::hiraganaToKatakana(reading) : std::string{};
+      const bool hasJaCtx = hasJapaneseText(effCtx);
       int k = scoreCount(/*touch=*/false);
-      if (paths_.scoreCount <= 0 && kLen <= 5) k = std::max(k, 5);
+      if (paths_.scoreCount <= 0 && (kLen <= 5 || (hasJaCtx && kLen <= 6))) k = std::max(k, 5);
       auto convs = bridge_->nBestConversions(k);
       if (katakanaMode) {
         std::erase_if(convs, [&](const ja::RankedConversion &c) {
@@ -930,7 +935,11 @@ class JapaneseModel final : public Engine {
         }
       }
       // Prune non-competitive lattice rivals far behind rank 0 so ja_lm never wastes tokens on dead paths.
-      const int32_t winMargin = paths_.confidenceMargin > 0 ? paths_.confidenceMargin : kDefaultScoreCostWindowPc;
+      // When Japanese context is present, widen the rival window so contextual homophones survive to ja_lm (#826).
+      const int32_t defaultPcMargin =
+          !hasJaCtx ? kDefaultScoreCostWindowPc
+                    : (kLen <= 6 ? kDefaultCtxScoreCostWindowShortPc : kDefaultCtxScoreCostWindowLongPc);
+      const int32_t winMargin = paths_.confidenceMargin > 0 ? paths_.confidenceMargin : defaultPcMargin;
       std::vector<ja::RankedConversion> competitive;
       competitive.reserve(convs.size());
       competitive.push_back(std::move(convs[0]));
@@ -1055,7 +1064,12 @@ class JapaneseModel final : public Engine {
         }
       }
       // Prune non-competitive rivals on Touch for long inputs (>=6 kana) so clean typing stays blazing fast!
-      const int32_t touchWinMargin = paths_.confidenceMargin > 0 ? paths_.confidenceMargin : kDefaultScoreCostWindowTouch;
+      // When Japanese context is present, widen the rival window so contextual homophones survive to ja_lm (#826).
+      const bool hasTouchJaCtx = hasJapaneseText(job.context);
+      const int32_t defaultTouchMargin =
+          !hasTouchJaCtx ? kDefaultScoreCostWindowTouch
+                         : (kLen <= 6 ? kDefaultCtxScoreCostWindowShortTouch : kDefaultCtxScoreCostWindowLongTouch);
+      const int32_t touchWinMargin = paths_.confidenceMargin > 0 ? paths_.confidenceMargin : defaultTouchMargin;
       if (bridge_ && kLen >= 6 && job.baseCosts.size() >= 2) {
         std::vector<std::string> ct;
         std::vector<int> ci;
@@ -1322,7 +1336,7 @@ class JapaneseModel final : public Engine {
           // Preserve full preceding context + prefSurf; ja_lm's hysteresis window clamps safely (#815).
           scoreCtx = job.context + prefSurf;
           scoreTyped = std::move(diffRead);
-          const size_t maxCands = (diffKana > 6 && job.kanaLen >= 10) ? 2 : 3;
+          const size_t maxCands = (diffKana > 6 && job.kanaLen >= 10) ? 2 : (!alone && diffKana <= 5 ? 4 : 3);
           for (size_t i = 0; i < job.conversions.size() && activeIdx.size() < maxCands; ++i) {
             const auto &cs = job.conversions[i].segments;
             if (cs.size() < prefSegs + suffSegs) continue;
@@ -1427,7 +1441,8 @@ class JapaneseModel final : public Engine {
           return out;
         }
       }
-      const bool shortSingleSeg = job.kanaLen <= 5 && job.conversions[0].segments.size() == 1;
+      const bool shortSingleSeg =
+          job.conversions[0].segments.size() == 1 && (job.kanaLen <= 5 || (!alone && job.kanaLen <= 6));
       const size_t pcCap = static_cast<size_t>(std::max(5, scoreCount(/*touch=*/false)));
       const size_t maxCands = shortSingleSeg ? std::min<size_t>(job.conversions.size(), pcCap)
                                              : (job.kanaLen > 8 ? 2 : std::min<size_t>(job.conversions.size(), 3));
