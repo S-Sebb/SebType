@@ -1371,6 +1371,27 @@ fn session_ready(environ: &str) -> bool {
         && !environ.lines().any(im_module_line)
 }
 
+/// True when `zz-sebtype-im.conf` exists with both `XMODIFIERS=@im=sebtype` and `IBUS_USE_PORTAL=1`.
+/// Without it (e.g. after a manual `dnf upgrade` that skipped `sebtype-setup`), logging out and back in
+/// alone cannot populate the session environment, so `ready_checks` fails `Need::InputMethod` (whose
+/// button runs `sebtype-setup`) instead of looping on `Need::LogIn` (#817).
+fn im_env_conf_ready(path: &Path) -> bool {
+    fs::read_to_string(path).is_ok_and(|text| {
+        text.lines().any(|l| l.trim() == "XMODIFIERS=@im=sebtype")
+            && text.lines().any(|l| l.trim() == "IBUS_USE_PORTAL=1")
+    })
+}
+
+fn input_method_and_login_checks(
+    daemon_ready: bool,
+    im_conf_ready: bool,
+    environ: &str,
+) -> (bool, bool) {
+    let input_method_ok = daemon_ready && im_conf_ready;
+    let need_login = im_conf_ready && !session_ready(environ);
+    (input_method_ok, need_login)
+}
+
 /// This account's processes named `name`.
 fn procs(name: &str) -> Vec<u32> {
     use std::os::unix::fs::MetadataExt;
@@ -1436,10 +1457,14 @@ fn fcitx5_autostart_conflict(
 /// `XMODIFIERS`, and a session started with what setup-ime.sh set (#445, #789, #810).
 pub(crate) fn ready_checks() -> Vec<(crate::setup::Need, bool)> {
     use crate::setup::Need;
-    let mut checks = vec![(
-        Need::InputMethod,
-        sebtype_active() && kwin_input_method_ok() && sebtype_outside_kwin().is_empty(),
-    )];
+    let sebtype_im_conf = config().join("environment.d/zz-sebtype-im.conf");
+    let legacy_im_conf = config().join("environment.d/90-sebtype-im.conf");
+    let daemon_ready =
+        sebtype_active() && kwin_input_method_ok() && sebtype_outside_kwin().is_empty();
+    let im_conf_ready = im_env_conf_ready(&sebtype_im_conf);
+    let (input_method_ok, need_login) =
+        input_method_and_login_checks(daemon_ready, im_conf_ready, &session_env());
+    let mut checks = vec![(Need::InputMethod, input_method_ok)];
     if fcitx5_autostart_conflict(
         Path::new("/etc/profile.d/fcitx5.sh"),
         Path::new("/etc/xdg/autostart/org.fcitx.Fcitx5.desktop"),
@@ -1448,15 +1473,13 @@ pub(crate) fn ready_checks() -> Vec<(crate::setup::Need, bool)> {
     ) {
         checks.push((Need::ConflictAutostart, false));
     }
-    let sebtype_im_conf = config().join("environment.d/zz-sebtype-im.conf");
-    let legacy_im_conf = config().join("environment.d/90-sebtype-im.conf");
     checks.extend(
         im_modules(&env_files(), &[&sebtype_im_conf, &legacy_im_conf])
             .into_iter()
             .map(|n| (n, false)),
     );
-    // Only when it's needed: most sessions have what setup set from the start.
-    if !session_ready(&session_env()) {
+    // Only when setup's environment.d drop-in is in place and the live session hasn't picked it up yet.
+    if need_login {
         checks.push((Need::LogIn, false));
     }
     checks
@@ -1749,6 +1772,34 @@ mod tests {
         assert!(!session_ready(
             "XMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\nGTK_IM_MODULE=ibus\n"
         ));
+
+        // #817: manual RPM upgraders without zz-sebtype-im.conf must get Need::InputMethod (runs
+        // sebtype-setup) instead of an unfixable Need::LogIn loop.
+        let ed = std::env::temp_dir().join(format!("sebtype-im-env-conf-{}", std::process::id()));
+        fs::create_dir_all(&ed).unwrap();
+        let zz = ed.join("zz-sebtype-im.conf");
+        assert!(!im_env_conf_ready(&zz));
+        assert_eq!(
+            input_method_and_login_checks(true, im_env_conf_ready(&zz), "XMODIFIERS=@im=sebtype\n"),
+            (false, false)
+        );
+        fs::write(&zz, "XMODIFIERS=@im=sebtype\n").unwrap();
+        assert!(!im_env_conf_ready(&zz));
+        fs::write(&zz, "# Managed by SebType\nXMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\n").unwrap();
+        assert!(im_env_conf_ready(&zz));
+        assert_eq!(
+            input_method_and_login_checks(true, im_env_conf_ready(&zz), "XMODIFIERS=@im=sebtype\n"),
+            (true, true)
+        );
+        assert_eq!(
+            input_method_and_login_checks(
+                true,
+                im_env_conf_ready(&zz),
+                "XMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\n"
+            ),
+            (true, false)
+        );
+        let _ = fs::remove_dir_all(&ed);
 
         let cd = std::env::temp_dir().join(format!("sebtype-fcitx-conflict-{}", std::process::id()));
         fs::create_dir_all(&cd).unwrap();

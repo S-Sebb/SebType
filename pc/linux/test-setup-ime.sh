@@ -531,15 +531,15 @@ ibus_portal_env_precedence_and_upgrade() {
     grep -q '^would: remove legacy .*/90-sebtype-im.conf' <<<"$o" &&
     [[ -f $p/.config/environment.d/90-sebtype-im.conf && ! -e $p/.config/environment.d/zz-sebtype-im.conf ]] || return 1
 
-  # 2. Apply migrates 90-sebtype-im.conf -> zz-sebtype-im.conf, sets both env vars in systemctl, and warns
-  #    because the live Plasma session still lacks IBUS_USE_PORTAL=1.
+  # 2. Apply migrates 90-sebtype-im.conf -> zz-sebtype-im.conf (without backing up SebType's own 0.5.1
+  #    XMODIFIERS=@im=sebtype drop-in), sets both env vars in systemctl, and warns because Plasma lacks IBUS_USE_PORTAL=1.
   o=$(env -i PATH="$fake/bin:$PATH" HOME="$p" FAKE="$fake" XDG_CONFIG_HOME="$p/.config" XDG_CONFIG_DIRS="$fake/xdg" \
     XDG_DATA_HOME="$p/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh < /dev/null) || return 1
   echo "$o"
   grep -qx 'XMODIFIERS=@im=sebtype' "$p/.config/environment.d/zz-sebtype-im.conf" &&
     grep -qx 'IBUS_USE_PORTAL=1' "$p/.config/environment.d/zz-sebtype-im.conf" &&
     [[ ! -e $p/.config/environment.d/90-sebtype-im.conf ]] &&
-    ls "$p"/.local/share/sebtype/backup/*/90-sebtype-im.conf &&
+    ! compgen -G "$p/.local/share/sebtype/backup/*/90-sebtype-im.conf" >/dev/null &&
     grep -qx 'XMODIFIERS=@im=sebtype' "$fake/session-env" &&
     grep -qx 'IBUS_USE_PORTAL=1' "$fake/session-env" &&
     grep -q 'warning: IBUS_USE_PORTAL=1 isn'\''t in this session yet; log out and in again .*QQ' <<<"$o" || return 1
@@ -567,7 +567,12 @@ ibus_portal_env_precedence_and_upgrade() {
   kill "$plasma_proc" 2>/dev/null || true; wait "$plasma_proc" 2>/dev/null || true; plasma_proc=
   rm -f "$fake/plasma-pid"
 
-  # 5. Pre-existing custom zz-sebtype-im.conf is backed up and restored on --undo-all, preserving user's IBUS_USE_PORTAL=1.
+  # 4b. --undo-all on a 0.5.1 upgrader removes zz-sebtype-im.conf without restoring SebType's own 0.5.1 90-sebtype-im.conf.
+  env -i PATH="$fake/bin:$PATH" HOME="$p" FAKE="$fake" XDG_CONFIG_HOME="$p/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$p/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh --undo-all < /dev/null >/dev/null || return 1
+  [[ ! -e $p/.config/environment.d/zz-sebtype-im.conf && ! -e $p/.config/environment.d/90-sebtype-im.conf && ! -e $fake/session-env ]] || return 1
+
+  # 5. Pre-existing custom zz-sebtype-im.conf modified by setup is backed up and restored on --undo-all, preserving user's IBUS_USE_PORTAL=1.
   local c=$fake/home-custom-zz
   mkdir -p "$c/.config/environment.d" "$c/.local/share"
   printf 'CUSTOM_VAR=1\nIBUS_USE_PORTAL=1\n' > "$c/.config/environment.d/zz-sebtype-im.conf"
@@ -582,8 +587,23 @@ ibus_portal_env_precedence_and_upgrade() {
   grep -qx 'CUSTOM_VAR=1' "$c/.config/environment.d/zz-sebtype-im.conf" &&
     grep -qx 'IBUS_USE_PORTAL=1' "$c/.config/environment.d/zz-sebtype-im.conf" &&
     ! grep -q '^XMODIFIERS=' "$fake/session-env" 2>/dev/null &&
-    grep -qx 'IBUS_USE_PORTAL=1' "$fake/session-env" &&
-    printf 'XMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\n' > "$fake/session-env"
+    grep -qx 'IBUS_USE_PORTAL=1' "$fake/session-env" || return 1
+
+  # 6. Pre-existing unmarked custom zz-sebtype-im.conf that already has both vars is left untouched by setup and --undo-all.
+  local k=$fake/home-custom-zz-untouched
+  mkdir -p "$k/.config/environment.d" "$k/.local/share"
+  printf 'CUSTOM_VAR=1\nXMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\n' > "$k/.config/environment.d/zz-sebtype-im.conf"
+  printf 'XMODIFIERS=@im=sebtype\nIBUS_USE_PORTAL=1\n' > "$fake/session-env"
+  o=$(env -i PATH="$fake/bin:$PATH" HOME="$k" FAKE="$fake" XDG_CONFIG_HOME="$k/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$k/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh < /dev/null) || return 1
+  ! grep -q 'zz-sebtype-im.conf' <<<"$o" || return 1
+  env -i PATH="$fake/bin:$PATH" HOME="$k" FAKE="$fake" XDG_CONFIG_HOME="$k/.config" XDG_CONFIG_DIRS="$fake/xdg" \
+    XDG_DATA_HOME="$k/.local/share" SEBTYPE_SYS_ROOT="$fake/sysroot" timeout 60 ./setup-ime.sh --undo-all < /dev/null >/dev/null || return 1
+  grep -qx 'CUSTOM_VAR=1' "$k/.config/environment.d/zz-sebtype-im.conf" &&
+    grep -qx 'XMODIFIERS=@im=sebtype' "$k/.config/environment.d/zz-sebtype-im.conf" &&
+    grep -qx 'IBUS_USE_PORTAL=1' "$k/.config/environment.d/zz-sebtype-im.conf" &&
+    grep -qx 'XMODIFIERS=@im=sebtype' "$fake/session-env" &&
+    grep -qx 'IBUS_USE_PORTAL=1' "$fake/session-env"
 }
 check ibus-portal-env-precedence-and-upgrade ibus_portal_env_precedence_and_upgrade
 
