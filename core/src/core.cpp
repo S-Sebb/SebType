@@ -238,11 +238,17 @@ void Core::switchTo(Lang lang) {
   warned_ = false;  // the new language says its own state
 }
 
-void Core::focusApp(const std::string &app) {
-  shiftDown_ = 0;
-  capsDown_ = false;
+void Core::focusApp(const std::string &app, bool preserveShift) {
+  if (!preserveShift) {
+    shiftDown_ = 0;
+    capsDown_ = false;
+  }
   swallow_.clear();
-  if (app == app_) return;
+  if (app == app_) {
+    focusedEntry_ = {lang_, ownOther_ ? std::optional(lastOther_) : std::nullopt};
+    hasFocusedEntry_ = true;
+    return;
+  }
   if (!app_.empty()) apps_[app_] = {lang_, ownOther_ ? std::optional(lastOther_) : std::nullopt};
   app_ = app;
   const Lang home = settings_.languages.front();
@@ -256,14 +262,45 @@ void Core::focusApp(const std::string &app) {
   // even when both apps use the same language.
   if (auto *e = running(lang_)) e->clear();
   endLatin(lang_);  // as a switch ends it (#489): the engine is every app's
-  if (next.lang == lang_) return;
-  lang_ = next.lang;
-  warned_ = false;
+  if (next.lang != lang_) {
+    lang_ = next.lang;
+    warned_ = false;
+  }
+  focusedEntry_ = {lang_, ownOther_ ? std::optional(lastOther_) : std::nullopt};
+  hasFocusedEntry_ = true;
+}
+
+void Core::rebindApp(const std::string &app) {
+  if (app == app_) return;
+  if (!app_.empty()) {
+    apps_[app_] = hasFocusedEntry_
+                      ? focusedEntry_
+                      : AppLanguages{lang_, ownOther_ ? std::optional(lastOther_) : std::nullopt};
+  }
+  app_ = app;
+  const Lang home = settings_.languages.front();
+  if (lang_ == home) {
+    if (auto it = apps_.find(app); it != apps_.end() && it->second.lastOther && isOther(*it->second.lastOther)) {
+      ownOther_ = true;
+      lastOther_ = *it->second.lastOther;
+    } else {
+      ownOther_ = false;
+      lastOther_ = recentOther_;
+    }
+  } else if (isOther(lang_)) {
+    ownOther_ = true;
+    lastOther_ = lang_;
+  }
+  focusedEntry_ = {lang_, ownOther_ ? std::optional(lastOther_) : std::nullopt};
+  hasFocusedEntry_ = true;
 }
 
 void Core::forgetApp(const std::string &app) {
   apps_.erase(app);
-  if (app == app_) app_.clear();
+  if (app == app_) {
+    app_.clear();
+    hasFocusedEntry_ = false;
+  }
 }
 
 void Core::endLatin(Lang lang) {

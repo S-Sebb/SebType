@@ -16,10 +16,13 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <poll.h>
 #include <sys/mman.h>
+#include <tuple>
 #include <unistd.h>
 
 namespace sebtype::daemon {
@@ -229,6 +232,10 @@ bool WaylandDisplaySource::attach(sd_event *event, wl_display *display, Disconne
 }
 
 void WaylandDisplaySource::detach() {
+  if (syncCb_) {
+    wl_callback_destroy(syncCb_);
+    syncCb_ = nullptr;
+  }
   if (readPrepared_ && display_) {
     wl_display_cancel_read(display_);
     readPrepared_ = false;
@@ -239,6 +246,123 @@ void WaylandDisplaySource::detach() {
   }
   display_ = nullptr;
   onDisconnect_ = {};
+}
+
+bool WaylandDisplaySource::sync(int timeoutMs) {
+  if (!display_ || syncing_) return false;
+  struct SyncGuard {
+    bool &flag;
+    ~SyncGuard() { flag = false; }
+  };
+  syncing_ = true;
+  SyncGuard guard{syncing_};
+
+  if (readPrepared_) {
+    wl_display_cancel_read(display_);
+    readPrepared_ = false;
+  }
+
+  auto disconnect = [&]() -> bool {
+    auto cb = onDisconnect_;
+    detach();
+    if (cb) cb();
+    return false;
+  };
+
+  if (wl_display_dispatch_pending(display_) < 0) {
+    return disconnect();
+  }
+  if (!display_) return false;
+
+  struct SyncState {
+    bool done = false;
+  } state;
+  static const wl_callback_listener kSyncListener = {
+      [](void *data, wl_callback *, uint32_t) {
+        static_cast<SyncState *>(data)->done = true;
+      },
+  };
+
+  syncCb_ = wl_display_sync(display_);
+  if (!syncCb_) {
+    return disconnect();
+  }
+  wl_callback_add_listener(syncCb_, &kSyncListener, &state);
+
+  const int fd = wl_display_get_fd(display_);
+  if (fd < 0) {
+    return disconnect();
+  }
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(0, timeoutMs));
+  while (!state.done && display_) {
+    while (wl_display_prepare_read(display_) != 0) {
+      if (wl_display_dispatch_pending(display_) < 0) {
+        return disconnect();
+      }
+      if (!display_) return false;
+      if (state.done) break;
+    }
+    if (state.done || !display_) break;
+
+    bool needOut = false;
+    while (wl_display_flush(display_) < 0) {
+      if (errno == EAGAIN) {
+        needOut = true;
+        break;
+      }
+      if (errno == EINTR) continue;
+      wl_display_cancel_read(display_);
+      return disconnect();
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    const bool expired = (now >= deadline);
+    const int remainMs = expired
+                             ? 0
+                             : std::max(1, static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                                deadline - now)
+                                                                .count()));
+    struct pollfd pfd{};
+    pfd.fd = fd;
+    pfd.events = static_cast<short>(POLLIN | (needOut ? POLLOUT : 0));
+    const int pr = ::poll(&pfd, 1, remainMs);
+    if (pr < 0) {
+      wl_display_cancel_read(display_);
+      if (errno == EINTR) continue;
+      return disconnect();
+    }
+    if (pr == 0) {
+      wl_display_cancel_read(display_);
+      break;
+    }
+    if (pfd.revents & (POLLERR | POLLNVAL)) {
+      wl_display_cancel_read(display_);
+      return disconnect();
+    }
+    if (pfd.revents & POLLIN) {
+      if (wl_display_read_events(display_) < 0) {
+        return disconnect();
+      }
+      if (wl_display_dispatch_pending(display_) < 0) {
+        return disconnect();
+      }
+      if (!display_) return false;
+      if (expired && !state.done) break;
+    } else if (pfd.revents & POLLHUP) {
+      wl_display_cancel_read(display_);
+      return disconnect();
+    } else {
+      wl_display_cancel_read(display_);
+      if (expired) break;
+    }
+  }
+
+  if (syncCb_) {
+    wl_callback_destroy(syncCb_);
+    syncCb_ = nullptr;
+  }
+  return state.done;
 }
 
 int WaylandDisplaySource::onPrepare(sd_event_source *src, void *userdata) {
@@ -331,14 +455,53 @@ int WaylandDisplaySource::onIo(sd_event_source *, int, uint32_t revents, void *u
 
 // --- WaylandImSession ---
 
-WaylandImSession::WaylandImSession(SebTypeApp *app, WaylandContextSink *sink) : app_(app), sink_(sink) {}
+namespace {
+
+constexpr auto kShiftTapWindow = std::chrono::milliseconds(500);
+constexpr uint32_t kCancelShiftMods = mod::Ctrl | mod::Alt | mod::Super | mod::NoTap;
+
+bool isShiftSym(uint32_t sym) { return sym == XKB_KEY_Shift_L || sym == XKB_KEY_Shift_R; }
+
+}  // namespace
+
+WaylandImSession::WaylandImSession(SebTypeApp *app, WaylandContextSink *sink, Clock clock)
+    : app_(app), sink_(sink), clock_(clock ? std::move(clock) : Clock(std::chrono::steady_clock::now)) {}
 
 void WaylandImSession::setActiveAppId(const std::string &appId) {
   const std::string norm = wayland::normalizeAppId(appId);
   if (norm == activeAppId_) return;
   activeAppId_ = norm;
-  if (active_ && app_) {
-    app_->focusApp(activeAppId_);
+  if (!active_ || !app_) return;
+
+  const bool withinGrace = (clock_() - activatedAt_) <= kLateAppIdGrace;
+  const bool lateInitialSettle = !appIdSettledInSession_ && withinGrace;
+  if (norm != "wayland-unknown") {
+    appIdSettledInSession_ = true;
+  }
+
+  if (lateInitialSettle && sessionUserOverride_) {
+    // Late observerDisplay_ focus settle after the user already switched language/mode or began
+    // composing in this session: bind the session to the resolved app without reverting the user's
+    // toggle or wiping composition, while keeping the previous app's remembered language intact.
+    pendingUnsettledShiftTapSym_ = 0;
+    app_->rebindApp(activeAppId_);
+  } else {
+    // Preserve an in-flight Shift press started in this session during a late initial settle,
+    // while still restoring the newly focused app's remembered language.
+    app_->focusApp(activeAppId_, /*preserveShift=*/lateInitialSettle);
+    if (lateInitialSettle && norm != "wayland-unknown") {
+      // If the user completed a standalone Shift tap while activeAppId_ was still stale on an
+      // English app, replay that Shift tap once the real non-English destination app settles.
+      const uint32_t replayShiftSym = std::exchange(pendingUnsettledShiftTapSym_, 0);
+      if (replayShiftSym != 0 && unsettledShiftSym_ == 0 &&
+          app_->core().language() != Lang::English && !app_->core().capsLock()) {
+        (void)app_->processKey(Key{replayShiftSym, 0, /*release=*/false}, this);
+        (void)app_->processKey(Key{replayShiftSym, mod::Shift, /*release=*/true}, this);
+        sessionUserOverride_ = true;
+      }
+    } else if (!lateInitialSettle) {
+      pendingUnsettledShiftTapSym_ = 0;
+    }
   }
 }
 
@@ -350,7 +513,7 @@ void WaylandImSession::setRepeatInfo(int32_t rate, int32_t delay) {
   }
 }
 
-void WaylandImSession::onActivate() {
+void WaylandImSession::onActivate(bool appIdSynced) {
   if (active_) onDeactivate();
   active_ = true;
   serial_ = 0;
@@ -364,6 +527,11 @@ void WaylandImSession::onActivate() {
   swallowedKeys_.clear();
   clientPreeditVisible_ = false;
   lastClientPreedit_ = {};
+  activatedAt_ = clock_();
+  appIdSettledInSession_ = appIdSynced && !activeAppId_.empty() && activeAppId_ != "wayland-unknown";
+  sessionUserOverride_ = false;
+  unsettledShiftSym_ = 0;
+  pendingUnsettledShiftTapSym_ = 0;
   cancelRepeat();
 
   if (app_) {
@@ -402,11 +570,30 @@ void WaylandImSession::onDeactivate() {
   surroundingAnchor_ = 0;
   clientPreeditVisible_ = false;
   lastClientPreedit_ = {};
+  appIdSettledInSession_ = false;
+  sessionUserOverride_ = false;
+  unsettledShiftSym_ = 0;
+  pendingUnsettledShiftTapSym_ = 0;
 }
 
 void WaylandImSession::onReset() {
   if (!active_) return;
   cancelRepeat();
+  bool hasComposition = clientPreeditVisible_ || !lastClientPreedit_.text.empty();
+  if (app_) {
+    if (Engine *e = app_->core().running(app_->core().language())) {
+      hasComposition = hasComposition || e->composing() || !e->preedit().empty() || !e->page().empty() ||
+                       !e->aux().empty() || !e->unfinished().empty();
+    }
+  }
+  if (!hasComposition) {
+    // Text-input-v3 clients (notably Electron/Chromium) frequently emit reset during focus
+    // settling or caret/DOM updates with no active composition. Do not cancel an in-flight
+    // Shift tap or prematurely hide a fresh language/mode switch notice pill.
+    return;
+  }
+  unsettledShiftSym_ = 0;
+  pendingUnsettledShiftTapSym_ = 0;
   if (app_) {
     const bool inPanel = wantsPreeditInPanel(app_->core().language(), app_->core().settings().pinyinRow);
     if (inPanel) {
@@ -448,6 +635,8 @@ void WaylandImSession::applyContentPolicy() {
   app_->core().setField(policy_.field, policy_.learning);
   if (policy_.bypassIme && changed) {
     cancelRepeat();
+    unsettledShiftSym_ = 0;
+    pendingUnsettledShiftTapSym_ = 0;
     app_->core().clear();
     clearClientPreedit();
     if (sink_) sink_->onPopupHide(/*immediate=*/true);
@@ -500,18 +689,52 @@ void WaylandImSession::onKey(uint32_t time, uint32_t keycode, uint32_t sym, uint
     return;
   }
 
+  auto modeSnapshot = [this]() {
+    const Lang lang = app_->core().language();
+    // Core::key() starts the active language's engine immediately, so querying core().latin()
+    // and core().alternate() before and after compares the same initialized engine instance
+    // (avoiding false transitions when e.g. Traditional Chinese or Caps Lock is active on start).
+    const bool latin = app_->core().latin();
+    const bool alt = app_->core().alternate();
+    Engine *e = app_->core().running(lang);
+    return std::tuple{lang, latin, alt, e && e->composing()};
+  };
+
   if (pressed || repeated) {
     if (pressed) {
       cancelRepeat();
+    }
+    if (isShiftSym(sym)) {
+      if (mods & kCancelShiftMods) {
+        unsettledShiftSym_ = 0;
+      } else if (unsettledShiftSym_ == sym) {
+        // Auto-repeat of held Shift: preserve unsettledShiftAt_.
+      } else if (unsettledShiftSym_ != 0) {
+        unsettledShiftSym_ = 0;  // both Shift keys pressed together
+      } else {
+        unsettledShiftSym_ = sym;
+        unsettledShiftAt_ = clock_();
+      }
+    } else {
+      unsettledShiftSym_ = 0;
     }
     if (sym == XKB_KEY_BackSpace && (mods & mod::Ctrl) && !surroundingText_.empty()) {
       const size_t clamped = std::min<size_t>(surroundingCursor_, surroundingText_.size());
       app_->core().setContext(surroundingText_.substr(0, clamped), {}, surroundingAnchor_ != surroundingCursor_);
     }
 
+    const auto before = modeSnapshot();
+    const bool capsBefore = app_->core().capsLock();
     Key k{sym, mods, /*release=*/false};
     k.repeat = repeated;
     const bool taken = app_->processKey(k, this);
+    const auto after = modeSnapshot();
+    if (std::get<0>(after) != std::get<0>(before) || std::get<1>(after) != std::get<1>(before) ||
+        std::get<2>(after) != std::get<2>(before) || std::get<3>(after) ||
+        (sym == XKB_KEY_Caps_Lock && app_->core().capsLock() != capsBefore)) {
+      sessionUserOverride_ = true;
+      pendingUnsettledShiftTapSym_ = 0;
+    }
     if (taken) {
       if (pressed) {
         forwardedKeys_.erase(keycode);
@@ -546,8 +769,25 @@ void WaylandImSession::onKey(uint32_t time, uint32_t keycode, uint32_t sym, uint
     cancelRepeat();
   }
 
+  const auto before = modeSnapshot();
   const Key k{sym, mods, /*release=*/true};
   (void)app_->processKey(k, this);
+  const auto after = modeSnapshot();
+  if (std::get<0>(after) != std::get<0>(before) || std::get<1>(after) != std::get<1>(before) ||
+      std::get<2>(after) != std::get<2>(before)) {
+    sessionUserOverride_ = true;
+    pendingUnsettledShiftTapSym_ = 0;
+  }
+  if (isShiftSym(sym)) {
+    const uint32_t armed = std::exchange(unsettledShiftSym_, 0);
+    const auto now = clock_();
+    if (armed == sym && !appIdSettledInSession_ && !sessionUserOverride_ &&
+        (now - activatedAt_) <= kLateAppIdGrace && app_->core().language() == Lang::English &&
+        !(mods & kCancelShiftMods) && !(mods & mod::Lock) && !app_->core().capsLock() &&
+        (now - unsettledShiftAt_) <= kShiftTapWindow) {
+      pendingUnsettledShiftTapSym_ = pendingUnsettledShiftTapSym_ ? 0u : sym;
+    }
+  }
 
   // Critical invariant: if press (or any repeat) was forwarded to the client, ALWAYS forward the matching
   // release even when Core::key(release) returned true (e.g. bare Shift tap!), so keys never get stuck.
@@ -932,6 +1172,11 @@ void WaylandIm::stopObserverDisplay() {
   }
 }
 
+bool WaylandIm::syncObserverDisplay() {
+  if (!observerDisplay_ || !observerLoop_.attached()) return false;
+  return observerLoop_.sync(/*timeoutMs=*/15);
+}
+
 void WaylandIm::maybeCreatePopup() {
   if (popup_ || !display_ || !compositor_ || !shm_ || !inputPanel_) return;
   popup_ = std::make_unique<ui::WaylandPopup>(display_, compositor_, shm_, inputPanel_, viewporter_,
@@ -1119,7 +1364,19 @@ void WaylandIm::onImActivate(void *data, zwp_input_method_v1 *, zwp_input_method
     wl_keyboard_add_listener(self->grab_, &kKbListener, self);
   }
 
-  self->session_.onActivate();
+  // Flush modifiers_map and grab_keyboard to the compositor before waiting on observerDisplay_
+  // so an immediate Shift/Win+Space press cannot escape the keyboard grab during the sync wait.
+  if (self->display_) {
+    while (wl_display_flush(self->display_) < 0) {
+      if (errno == EINTR) continue;
+      break;  // EAGAIN or disconnect is handled asynchronously by primaryLoop_
+    }
+  }
+
+  // Reconcile pending active-window updates from the secondary observer connection before
+  // activating the session so onActivate() focuses the newly clicked app rather than a stale one.
+  const bool appIdSynced = self->syncObserverDisplay() && self->focusTracker_.hasActiveWindow();
+  self->session_.onActivate(appIdSynced);
 }
 
 void WaylandIm::onImDeactivate(void *data, zwp_input_method_v1 *, zwp_input_method_context_v1 *ctx) {

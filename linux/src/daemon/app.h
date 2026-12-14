@@ -78,7 +78,8 @@ class SebTypeApp {
   std::string locateAsset(const std::string &relativeName) const;
 
   const std::string &activeAppId() const { return activeAppId_; }
-  void focusApp(const std::string &app);
+  void focusApp(const std::string &app, bool preserveShift = false);
+  void rebindApp(const std::string &app);
   void forgetApp(const std::string &app);
 
   void setActiveFrontend(FrontendSink *sink);

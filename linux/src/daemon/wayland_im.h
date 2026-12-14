@@ -9,6 +9,7 @@
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -95,6 +96,7 @@ class WindowFocusTracker {
   bool setState(uint64_t id, uint32_t flags, uint32_t activeFlag);
 
   const std::string &activeAppId() const { return activeAppId_; }
+  bool hasActiveWindow() const { return activeId_ != 0; }
   size_t size() const { return windows_.size(); }
 
  private:
@@ -132,6 +134,10 @@ class WaylandDisplaySource {
 
   bool attach(sd_event *event, wl_display *display, DisconnectCallback onDisconnect);
   void detach();
+  // Synchronizes pending events on this display with a bounded wait (default 15 ms),
+  // safely cancelling any active prepared read first so libwayland never deadlocks.
+  // Returns true if wl_display_sync completed before the timeout.
+  bool sync(int timeoutMs = 15);
   bool attached() const { return ioSource_ != nullptr; }
   bool readPrepared() const { return readPrepared_; }
 
@@ -141,8 +147,10 @@ class WaylandDisplaySource {
 
   wl_display *display_ = nullptr;
   sd_event_source *ioSource_ = nullptr;
+  wl_callback *syncCb_ = nullptr;
   DisconnectCallback onDisconnect_;
   bool readPrepared_ = false;
+  bool syncing_ = false;
 };
 
 // Abstract output sink for zwp_input_method_context_v1 requests and repeat timer control.
@@ -174,7 +182,10 @@ class WaylandContextSink {
 // Decoupled from wl_display so unit tests can exhaustively verify every invariant.
 class WaylandImSession final : public FrontendSink {
  public:
-  WaylandImSession(SebTypeApp *app, WaylandContextSink *sink);
+  using Clock = std::function<std::chrono::steady_clock::time_point()>;
+  static constexpr auto kLateAppIdGrace = std::chrono::milliseconds(300);
+
+  WaylandImSession(SebTypeApp *app, WaylandContextSink *sink, Clock clock = std::chrono::steady_clock::now);
 
   void setActiveAppId(const std::string &appId);
   const std::string &activeAppId() const { return activeAppId_; }
@@ -187,7 +198,7 @@ class WaylandImSession final : public FrontendSink {
   void setRepeatInfo(int32_t rate, int32_t delay);
 
   // Protocol lifecycle events from zwp_input_method_v1 / zwp_input_method_context_v1.
-  void onActivate();
+  void onActivate(bool appIdSynced = false);
   void onDeactivate();
   void onReset();
   void onSurroundingText(std::string_view text, uint32_t cursorBytes, uint32_t anchorBytes);
@@ -212,6 +223,7 @@ class WaylandImSession final : public FrontendSink {
 
   SebTypeApp *app_ = nullptr;
   WaylandContextSink *sink_ = nullptr;
+  Clock clock_;
 
   bool active_ = false;
   uint32_t serial_ = 0;
@@ -238,6 +250,12 @@ class WaylandImSession final : public FrontendSink {
 
   bool clientPreeditVisible_ = false;
   wayland::PreeditPayload lastClientPreedit_{};
+  std::chrono::steady_clock::time_point activatedAt_{};
+  bool appIdSettledInSession_ = false;
+  bool sessionUserOverride_ = false;
+  uint32_t unsettledShiftSym_ = 0;
+  std::chrono::steady_clock::time_point unsettledShiftAt_{};
+  uint32_t pendingUnsettledShiftTapSym_ = 0;
 };
 
 // Live Wayland Input Method frontend connecting to KWin via WAYLAND_SOCKET / WAYLAND_DISPLAY.
@@ -296,6 +314,7 @@ class WaylandIm final : public WaylandContextSink {
   void handlePrimaryDisconnect();
   void startObserverDisplay();
   void stopObserverDisplay();
+  bool syncObserverDisplay();
   void cleanupContext(bool allowCommit);
   void cleanupXkb();
   void maybeCreatePopup();

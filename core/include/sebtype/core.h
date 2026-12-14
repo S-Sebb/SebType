@@ -44,7 +44,13 @@ class Core {
   // left in, with no popup, and an app focused for the first time starts in the home language. Its Win+Space
   // returns to the other language it last used, or, until it has used one, to the one last used in any app.
   // What is being typed belongs to the app focus left: a change of language drops it. The phone never calls it.
-  void focusApp(const std::string &app);
+  // When preserveShift is true (Wayland late initial app-ID settle), an in-flight Shift press started after
+  // activation is preserved while restoring the newly resolved app's language.
+  void focusApp(const std::string &app, bool preserveShift = false);
+  // Rebinds the currently focused session to a late-resolved app ID without clobbering the user's current
+  // language, Shift-English mode, in-flight Shift press, or composition, while preserving the previous app's
+  // pre-session language.
+  void rebindApp(const std::string &app);
   // An app that is gone (Linux: an input context with no program name) is forgotten.
   void forgetApp(const std::string &app);
   // Ends a language's Shift tap English (#489), so a switch into it types the language at once (あ/ア stays).
@@ -166,6 +172,8 @@ class Core {
   };
   std::map<std::string, AppLanguages> apps_;  // the apps focus left
   std::string app_;                           // the focused one
+  AppLanguages focusedEntry_{Lang::English, std::nullopt};  // app_'s state when focusApp() entered it
+  bool hasFocusedEntry_ = false;
   bool capsLock_ = false;
   bool capsDown_ = false;   // Caps Lock key is held down, to ignore auto-repeat presses until release
   uint32_t shiftDown_ = 0;  // the Shift key pressed alone, until another key comes
