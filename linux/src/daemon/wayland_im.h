@@ -132,6 +132,10 @@ class WaylandDisplaySource {
 
   bool attach(sd_event *event, wl_display *display, DisconnectCallback onDisconnect);
   void detach();
+  // Synchronizes pending events on this display with a bounded wait (default 15 ms),
+  // safely cancelling any active prepared read first so libwayland never deadlocks.
+  // Returns true if wl_display_sync completed before the timeout.
+  bool sync(int timeoutMs = 15);
   bool attached() const { return ioSource_ != nullptr; }
   bool readPrepared() const { return readPrepared_; }
 
@@ -141,8 +145,10 @@ class WaylandDisplaySource {
 
   wl_display *display_ = nullptr;
   sd_event_source *ioSource_ = nullptr;
+  wl_callback *syncCb_ = nullptr;
   DisconnectCallback onDisconnect_;
   bool readPrepared_ = false;
+  bool syncing_ = false;
 };
 
 // Abstract output sink for zwp_input_method_context_v1 requests and repeat timer control.
@@ -238,6 +244,8 @@ class WaylandImSession final : public FrontendSink {
 
   bool clientPreeditVisible_ = false;
   wayland::PreeditPayload lastClientPreedit_{};
+  bool appIdSettledInSession_ = false;
+  bool sessionUserOverride_ = false;
 };
 
 // Live Wayland Input Method frontend connecting to KWin via WAYLAND_SOCKET / WAYLAND_DISPLAY.
@@ -296,6 +304,7 @@ class WaylandIm final : public WaylandContextSink {
   void handlePrimaryDisconnect();
   void startObserverDisplay();
   void stopObserverDisplay();
+  void syncObserverDisplay();
   void cleanupContext(bool allowCommit);
   void cleanupXkb();
   void maybeCreatePopup();

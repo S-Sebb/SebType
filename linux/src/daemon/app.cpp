@@ -347,9 +347,15 @@ void SebTypeApp::modelReady(Lang lang) {
   }
 }
 
-void SebTypeApp::focusApp(const std::string &app) {
+void SebTypeApp::focusApp(const std::string &app, bool preserveShift) {
   activeAppId_ = app;
-  core_->focusApp(app);
+  core_->focusApp(app, preserveShift);
+  updateStatus();
+}
+
+void SebTypeApp::rebindApp(const std::string &app) {
+  activeAppId_ = app;
+  core_->rebindApp(app);
   updateStatus();
 }
 
@@ -411,7 +417,7 @@ int SebTypeApp::onWaitTimeout(sd_event_source *, uint64_t, void *userdata) {
 void SebTypeApp::update(FrontendSink *sink, bool showCurrent) {
   FrontendSink *target = sink ? sink : activeFrontend_;
   if (showCurrent) core_->announce();
-  std::string notice = core_->takeNotice(/*compact=*/false);
+  std::string notice = core_->takeNotice(/*compact=*/true);
   const int deleteBefore = core_->takeEdit().deleteBefore;
   std::string commit = core_->takeCommit();
   const bool immediate = deleteBefore != 0 || !commit.empty() || !notice.empty();

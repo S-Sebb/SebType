@@ -8,7 +8,9 @@
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include <filesystem>
+#include <poll.h>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace sebtype::daemon {
@@ -925,6 +927,366 @@ TEST(WaylandImTest, HeldToggleShortcutTogglesOnceAndReleasesCleanly) {
   EXPECT_TRUE(sink.forwardedKeys.empty());
   const Key plainSpaceRelease{XKB_KEY_space, 0, /*release=*/true};
   EXPECT_FALSE(app.core().key(plainSpaceRelease));
+}
+
+TEST(WaylandImTest, CompactNoticePillOnShiftTapCapsLockAndLanguageSwitch) {
+  ScopedTempDir tmp;
+  SebTypeApp app(nullptr, testAppOpts(tmp.path()));
+  MockWaylandSink sink;
+  WaylandImSession session(&app, &sink);
+
+  session.onActivate();
+  session.onCommitState(1);
+
+  constexpr uint32_t kKeySpace = 57;
+  constexpr uint32_t kKeyLeftShift = 42;
+  constexpr uint32_t kKeyCapsLock = 58;
+
+  // Win+Space: English -> Chinese emits compact "中文".
+  sink.popupUpdates.clear();
+  session.onKey(100, kKeySpace, XKB_KEY_space, mod::Super, wayland::kKeyStatePressed, true);
+  session.onKey(110, kKeySpace, XKB_KEY_space, mod::Super, wayland::kKeyStateReleased, true);
+  ASSERT_EQ(app.core().language(), Lang::Chinese);
+  ASSERT_FALSE(sink.popupUpdates.empty());
+  EXPECT_EQ(sink.popupUpdates.front().notice, "中文");
+
+  // Bare Shift tap in Chinese emits compact "abc" (NOT "中文 (Latin Mode)").
+  sink.popupUpdates.clear();
+  session.onKey(200, kKeyLeftShift, XKB_KEY_Shift_L, 0, wayland::kKeyStatePressed, false);
+  session.onKey(240, kKeyLeftShift, XKB_KEY_Shift_L, mod::Shift, wayland::kKeyStateReleased, false);
+  ASSERT_TRUE(app.core().latin());
+  auto lastNonEmptyNotice = [&]() -> std::string {
+    for (auto it = sink.popupUpdates.rbegin(); it != sink.popupUpdates.rend(); ++it) {
+      if (!it->notice.empty()) return it->notice;
+    }
+    return {};
+  };
+  EXPECT_EQ(lastNonEmptyNotice(), "abc");
+
+  // Bare Shift tap back to Chinese emits "中文".
+  sink.popupUpdates.clear();
+  session.onKey(300, kKeyLeftShift, XKB_KEY_Shift_L, 0, wayland::kKeyStatePressed, false);
+  session.onKey(340, kKeyLeftShift, XKB_KEY_Shift_L, mod::Shift, wayland::kKeyStateReleased, false);
+  ASSERT_FALSE(app.core().latin());
+  EXPECT_EQ(lastNonEmptyNotice(), "中文");
+
+  // Caps Lock on in Chinese emits compact "ABC", off returns "中文".
+  sink.popupUpdates.clear();
+  session.onKey(400, kKeyCapsLock, XKB_KEY_Caps_Lock, 0, wayland::kKeyStatePressed, false);
+  session.onKey(420, kKeyCapsLock, XKB_KEY_Caps_Lock, mod::Lock, wayland::kKeyStateReleased, false);
+  EXPECT_EQ(lastNonEmptyNotice(), "ABC");
+
+  sink.popupUpdates.clear();
+  session.onKey(500, kKeyCapsLock, XKB_KEY_Caps_Lock, mod::Lock, wayland::kKeyStatePressed, false);
+  session.onKey(520, kKeyCapsLock, XKB_KEY_Caps_Lock, 0, wayland::kKeyStateReleased, false);
+  EXPECT_EQ(lastNonEmptyNotice(), "中文");
+
+  // Win+Space: Chinese -> English emits compact "en".
+  sink.popupUpdates.clear();
+  session.onKey(600, kKeySpace, XKB_KEY_space, mod::Super, wayland::kKeyStatePressed, true);
+  session.onKey(610, kKeySpace, XKB_KEY_space, mod::Super, wayland::kKeyStateReleased, true);
+  ASSERT_EQ(app.core().language(), Lang::English);
+  EXPECT_EQ(lastNonEmptyNotice(), "en");
+}
+
+TEST(WaylandImTest, LateActiveAppIdDuringInFlightShiftTapPreservesSwitch) {
+  ScopedTempDir tmp;
+  SebTypeApp app(nullptr, testAppOpts(tmp.path()));
+  MockWaylandSink sink;
+  WaylandImSession session(&app, &sink);
+
+  constexpr uint32_t kKeyLeftShift = 42;
+
+  // Prime both "qq" and "com.t3tools.T3Code" in Chinese.
+  session.setActiveAppId("com.t3tools.T3Code");
+  session.onActivate();
+  app.selectLanguage(Lang::Chinese);
+  session.onDeactivate();
+
+  session.setActiveAppId("qq");
+  session.onActivate();
+  app.selectLanguage(Lang::Chinese);
+  session.onDeactivate();
+
+  // Case A: Click into T3 Code while observerDisplay_ still reports stale "qq".
+  // User presses Shift_L, late setActiveAppId("com.t3tools.T3Code") arrives mid-press, then Shift_L releases.
+  session.onActivate();
+  session.onCommitState(1);
+  ASSERT_EQ(app.core().language(), Lang::Chinese);
+  ASSERT_FALSE(app.core().latin());
+
+  sink.popupUpdates.clear();
+  session.onKey(100, kKeyLeftShift, XKB_KEY_Shift_L, 0, wayland::kKeyStatePressed, false);
+  session.setActiveAppId("com.t3tools.T3Code");
+  session.onKey(140, kKeyLeftShift, XKB_KEY_Shift_L, mod::Shift, wayland::kKeyStateReleased, false);
+
+  EXPECT_EQ(session.activeAppId(), "com.t3tools.T3Code");
+  EXPECT_EQ(app.core().language(), Lang::Chinese);
+  EXPECT_TRUE(app.core().latin());
+  ASSERT_FALSE(sink.popupUpdates.empty());
+  EXPECT_EQ(sink.popupUpdates.back().notice, "abc");
+  session.onDeactivate();
+
+  // Case B: Switching from English app ("org.kde.konsole") into Chinese app ("com.t3tools.T3Code"):
+  // Shift_L pressed before late setActiveAppId still resolves T3 Code's Chinese and completes the Shift tap.
+  session.setActiveAppId("org.kde.konsole");
+  session.onActivate();
+  ASSERT_EQ(app.core().language(), Lang::English);
+  session.onDeactivate();
+
+  session.onActivate();
+  session.onCommitState(2);
+  ASSERT_EQ(app.core().language(), Lang::English);
+
+  session.onKey(200, kKeyLeftShift, XKB_KEY_Shift_L, 0, wayland::kKeyStatePressed, false);
+  session.setActiveAppId("com.t3tools.T3Code");
+  EXPECT_EQ(app.core().language(), Lang::Chinese);
+  session.onKey(240, kKeyLeftShift, XKB_KEY_Shift_L, mod::Shift, wayland::kKeyStateReleased, false);
+
+  EXPECT_EQ(session.activeAppId(), "com.t3tools.T3Code");
+  EXPECT_EQ(app.core().language(), Lang::Chinese);
+  EXPECT_TRUE(app.core().latin());
+}
+
+TEST(WaylandImTest, LateActiveAppIdAfterShiftTapOrWinSpacePreservesToggleAndPerAppMemory) {
+  ScopedTempDir tmp;
+  SebTypeApp app(nullptr, testAppOpts(tmp.path()));
+  MockWaylandSink sink;
+  WaylandImSession session(&app, &sink);
+
+  constexpr uint32_t kKeyLeftShift = 42;
+  constexpr uint32_t kKeySpace = 57;
+
+  // Prime "com.t3tools.T3Code" in Chinese, "org.kde.konsole" in English, and "qq" in Chinese.
+  session.setActiveAppId("com.t3tools.T3Code");
+  session.onActivate();
+  app.selectLanguage(Lang::Chinese);
+  session.onDeactivate();
+
+  session.setActiveAppId("org.kde.konsole");
+  session.onActivate();
+  ASSERT_EQ(app.core().language(), Lang::English);
+  session.onDeactivate();
+
+  session.setActiveAppId("qq");
+  session.onActivate();
+  app.selectLanguage(Lang::Chinese);
+  session.onDeactivate();
+
+  // 1. Late setActiveAppId AFTER a completed Shift tap must NOT undo Shift-English ("abc").
+  session.onActivate();
+  session.onCommitState(10);
+  session.onKey(100, kKeyLeftShift, XKB_KEY_Shift_L, 0, wayland::kKeyStatePressed, false);
+  session.onKey(140, kKeyLeftShift, XKB_KEY_Shift_L, mod::Shift, wayland::kKeyStateReleased, false);
+  ASSERT_TRUE(app.core().latin());
+
+  const int hidesBefore = sink.popupHideCount;
+  session.setActiveAppId("com.t3tools.T3Code");
+  EXPECT_EQ(session.activeAppId(), "com.t3tools.T3Code");
+  EXPECT_EQ(app.core().language(), Lang::Chinese);
+  EXPECT_TRUE(app.core().latin());
+  EXPECT_EQ(sink.popupHideCount, hidesBefore);
+  session.onDeactivate();
+
+  // 2. Late setActiveAppId AFTER Win+Space must NOT snap language back, and must keep previous app's language.
+  session.setActiveAppId("qq");
+  session.onActivate();
+  ASSERT_EQ(app.core().language(), Lang::Chinese);
+  session.onDeactivate();
+
+  // Click into T3 Code (remembered as Chinese) while activeAppId_ is still stale "qq" (Chinese).
+  session.onActivate();
+  session.onCommitState(11);
+  session.onKey(200, kKeySpace, XKB_KEY_space, mod::Super, wayland::kKeyStatePressed, true);
+  session.onKey(210, kKeySpace, XKB_KEY_space, mod::Super, wayland::kKeyStateReleased, true);
+  ASSERT_EQ(app.core().language(), Lang::English);
+
+  // Late settle to T3 Code must keep English instead of reverting to T3 Code's old Chinese.
+  session.setActiveAppId("com.t3tools.T3Code");
+  EXPECT_EQ(app.core().language(), Lang::English);
+  session.onDeactivate();
+
+  // Returning to "qq" must still restore Chinese (not corrupted by the Win+Space meant for T3 Code).
+  session.setActiveAppId("qq");
+  session.onActivate();
+  EXPECT_EQ(app.core().language(), Lang::Chinese);
+  session.onDeactivate();
+
+  // Returning to T3 Code must remember English (the language toggled into it).
+  session.setActiveAppId("com.t3tools.T3Code");
+  session.onActivate();
+  EXPECT_EQ(app.core().language(), Lang::English);
+  session.onDeactivate();
+
+  // 3. Normal late setActiveAppId with NO user override still restores the target app's remembered language.
+  session.setActiveAppId("qq");
+  session.onActivate();
+  ASSERT_EQ(app.core().language(), Lang::Chinese);
+  session.onDeactivate();
+
+  session.onActivate();  // stale "qq" (Chinese)
+  ASSERT_EQ(app.core().language(), Lang::Chinese);
+  session.setActiveAppId("org.kde.konsole");  // no user key -> restores Konsole's English
+  EXPECT_EQ(app.core().language(), Lang::English);
+  session.onDeactivate();
+
+  // 4. Intermediate "wayland-unknown" before real app_id still protects Shift-English.
+  session.setActiveAppId("qq");
+  session.onActivate();
+  ASSERT_EQ(app.core().language(), Lang::Chinese);
+  session.onDeactivate();
+
+  session.onActivate();
+  session.onKey(300, kKeyLeftShift, XKB_KEY_Shift_L, 0, wayland::kKeyStatePressed, false);
+  session.onKey(340, kKeyLeftShift, XKB_KEY_Shift_L, mod::Shift, wayland::kKeyStateReleased, false);
+  ASSERT_TRUE(app.core().latin());
+  session.setActiveAppId("");  // normalizes to "wayland-unknown"
+  session.setActiveAppId("com.t3tools.T3Code");
+  EXPECT_EQ(session.activeAppId(), "com.t3tools.T3Code");
+  EXPECT_TRUE(app.core().latin());
+}
+
+TEST(WaylandImTest, EmptyPreeditResetPreservesInFlightShiftAndSwitchNoticePill) {
+  ScopedTempDir tmp;
+  SebTypeApp app(nullptr, testAppOpts(tmp.path()));
+  MockWaylandSink sink;
+  WaylandImSession session(&app, &sink);
+
+  session.onActivate();
+  session.onCommitState(5);
+  app.selectLanguage(Lang::Chinese);
+
+  constexpr uint32_t kKeyLeftShift = 42;
+  constexpr uint32_t kKeyN = 49;
+  constexpr uint32_t kKeyI = 23;
+
+  // Empty-preedit onReset() between Shift_L press and release must NOT cancel the Shift tap or hide popup.
+  const int hidesBefore = sink.popupHideCount;
+  sink.popupUpdates.clear();
+  session.onKey(100, kKeyLeftShift, XKB_KEY_Shift_L, 0, wayland::kKeyStatePressed, false);
+  session.onReset();
+  EXPECT_EQ(sink.popupHideCount, hidesBefore);
+
+  session.onKey(140, kKeyLeftShift, XKB_KEY_Shift_L, mod::Shift, wayland::kKeyStateReleased, false);
+  EXPECT_TRUE(app.core().latin());
+  ASSERT_FALSE(sink.popupUpdates.empty());
+  EXPECT_EQ(sink.popupUpdates.back().notice, "abc");
+
+  // Another empty-preedit onReset() right after the notice pill is shown must NOT hide the pill.
+  session.onReset();
+  EXPECT_EQ(sink.popupHideCount, hidesBefore);
+
+  // Toggle back to Chinese, compose "ni", then onReset() with active preedit MUST commit and hide popup.
+  session.onKey(200, kKeyLeftShift, XKB_KEY_Shift_L, 0, wayland::kKeyStatePressed, false);
+  session.onKey(240, kKeyLeftShift, XKB_KEY_Shift_L, mod::Shift, wayland::kKeyStateReleased, false);
+  ASSERT_FALSE(app.core().latin());
+
+  session.onKey(300, kKeyN, XKB_KEY_n, 0, wayland::kKeyStatePressed, true);
+  session.onKey(310, kKeyN, XKB_KEY_n, 0, wayland::kKeyStateReleased, true);
+  session.onKey(320, kKeyI, XKB_KEY_i, 0, wayland::kKeyStatePressed, true);
+  session.onKey(330, kKeyI, XKB_KEY_i, 0, wayland::kKeyStateReleased, true);
+  ASSERT_FALSE(app.core().preedit().empty());
+
+  sink.commits.clear();
+  session.onReset();
+  EXPECT_TRUE(app.core().preedit().empty());
+  ASSERT_EQ(sink.commits.size(), 1u);
+  EXPECT_EQ(sink.commits[0].second, "ni");
+  EXPECT_GT(sink.popupHideCount, hidesBefore);
+
+  // Inline preedit in Japanese: active preedit onReset() clears both engine and client preedit and hides popup.
+  app.selectLanguage(Lang::Japanese);
+  constexpr uint32_t kKeyA = 30;
+  session.onKey(400, kKeyA, XKB_KEY_a, 0, wayland::kKeyStatePressed, true);
+  session.onKey(410, kKeyA, XKB_KEY_a, 0, wayland::kKeyStateReleased, true);
+  ASSERT_FALSE(app.core().preedit().empty());
+  const int hidesBeforeJaReset = sink.popupHideCount;
+  const size_t preeditsBeforeJaReset = sink.preedits.size();
+  session.onReset();
+  EXPECT_TRUE(app.core().preedit().empty());
+  EXPECT_GT(sink.preedits.size(), preeditsBeforeJaReset);
+  EXPECT_EQ(sink.preedits.back().text, "");
+  EXPECT_GT(sink.popupHideCount, hidesBeforeJaReset);
+}
+
+TEST(WaylandImTest, DisplaySourceSyncWhileReadPreparedCompletesAndTimesOutWithoutDeadlock) {
+  int fds[2] = {-1, -1};
+  ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, fds), 0);
+
+  wl_display *display = wl_display_connect_to_fd(fds[0]);
+  ASSERT_NE(display, nullptr);
+
+  sd_event *event = nullptr;
+  ASSERT_GE(sd_event_new(&event), 0);
+
+  WaylandDisplaySource source;
+  bool disconnected = false;
+  ASSERT_TRUE(source.attach(event, display, [&] {
+    disconnected = true;
+    sd_event_exit(event, 0);
+  }));
+
+  // Minimal mock compositor thread: answers the first wl_display::sync request with wl_callback::done
+  // + wl_display::delete_id, then stays silent for the second sync to exercise bounded timeout.
+  std::thread peer([peerFd = fds[1]]() {
+    uint32_t req[3] = {0, 0, 0};
+    size_t got = 0;
+    while (got < sizeof(req)) {
+      struct pollfd pfd{peerFd, POLLIN, 0};
+      if (::poll(&pfd, 1, 1000) <= 0) return;
+      const ssize_t r = ::read(peerFd, reinterpret_cast<char *>(req) + got, sizeof(req) - got);
+      if (r <= 0) return;
+      got += static_cast<size_t>(r);
+    }
+    // wl_display(1)::sync(opcode=0, size=12, new_id=req[2]).
+    const uint32_t cbId = req[2];
+    const uint32_t reply[6] = {
+        cbId, (12u << 16) | 0u, 1u,    // wl_callback::done(serial=1)
+        1u,   (12u << 16) | 1u, cbId,  // wl_display::delete_id(cbId)
+    };
+    const ssize_t w = ::write(peerFd, reply, sizeof(reply));
+    (void)w;
+  });
+
+  struct SyncTestState {
+    sd_event *event = nullptr;
+    WaylandDisplaySource *source = nullptr;
+    bool wasPreparedBeforeSync = false;
+    bool firstSyncOk = false;
+    bool secondSyncOk = true;
+  } st{event, &source, false, false, true};
+
+  sd_event_source *timer = nullptr;
+  uint64_t now = 0;
+  sd_event_now(event, CLOCK_MONOTONIC, &now);
+  sd_event_add_time(
+      event, &timer, CLOCK_MONOTONIC, now + 5000, 1000,
+      [](sd_event_source *, uint64_t, void *userdata) -> int {
+        auto *s = static_cast<SyncTestState *>(userdata);
+        // onPrepare ran before this timer fired, so readPrepared_ is true (matching primaryLoop_::onIo).
+        s->wasPreparedBeforeSync = s->source->readPrepared();
+        s->firstSyncOk = s->source->sync(/*timeoutMs=*/500);
+        // Peer does not answer a second sync -> must time out cleanly without hanging or disconnecting.
+        s->secondSyncOk = s->source->sync(/*timeoutMs=*/15);
+        sd_event_exit(s->event, 0);
+        return 0;
+      },
+      &st);
+
+  EXPECT_EQ(sd_event_loop(event), 0);
+  peer.join();
+
+  EXPECT_TRUE(st.wasPreparedBeforeSync);
+  EXPECT_TRUE(st.firstSyncOk);
+  EXPECT_FALSE(st.secondSyncOk);
+  EXPECT_FALSE(disconnected);
+  EXPECT_TRUE(source.attached());
+
+  source.detach();
+  if (timer) sd_event_source_unref(timer);
+  ::close(fds[1]);
+  wl_display_disconnect(display);
+  sd_event_unref(event);
 }
 
 }  // namespace

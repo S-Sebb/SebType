@@ -208,6 +208,43 @@ TEST_F(CoreTest, EachAppKeepsItsLanguageAndANewOneStartsHome) {
   EXPECT_EQ(core.language(), Lang::English);  // gone, so new again
 }
 
+// #808: Wayland late initial app-ID settle can preserve an in-flight Shift press or rebind to the resolved
+// app without reverting a just-completed toggle or corrupting the previous app's remembered language.
+TEST_F(CoreTest, FocusAppPreserveShiftAndRebindApp) {
+  core.focusApp("t3code");
+  core.selectLanguage(Lang::Chinese);
+  core.takeNotice(true);
+
+  core.focusApp("qq");
+  core.selectLanguage(Lang::Chinese);
+  core.takeNotice(true);
+
+  // Re-enter stale "qq", start a Shift press, then settle to "t3code" with preserveShift=true.
+  core.focusApp("qq");
+  press(Shift_L);
+  core.focusApp("t3code", /*preserveShift=*/true);
+  now += 50ms;
+  release(Shift_L, mod::Shift);
+  EXPECT_EQ(core.language(), Lang::Chinese);
+  EXPECT_TRUE(core.latin());
+  EXPECT_EQ(core.takeNotice(true), "abc");
+
+  // Re-enter stale "qq" (Chinese), toggle to English via Win+Space, then rebindApp("t3code").
+  core.focusApp("qq");
+  ASSERT_EQ(core.language(), Lang::Chinese);
+  core.focusApp("qq");
+  winSpace();
+  ASSERT_EQ(core.language(), Lang::English);
+  core.rebindApp("t3code");
+  EXPECT_EQ(core.language(), Lang::English);
+
+  // Leaving back to "qq" preserves "qq"'s Chinese; returning to "t3code" remembers English.
+  core.focusApp("qq");
+  EXPECT_EQ(core.language(), Lang::Chinese);
+  core.focusApp("t3code");
+  EXPECT_EQ(core.language(), Lang::English);
+}
+
 // The keys that end the popup on Linux and Windows (#449): a typed key, not the switch's own keys or a modifier.
 TEST(TypesText, TypedKeysButNotModifiersShortcutsOrReleases) {
   EXPECT_TRUE(typesText({'a'}));
