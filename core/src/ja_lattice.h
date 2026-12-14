@@ -133,7 +133,7 @@ class JaLattice {
 
   NextBonusMap buildNextBonusMap(const JaStore *store, bool useHistory, std::string_view prevSurface) const;
   int32_t startEdgeCost(uint16_t leftRid, uint32_t prevEntryId, const NextBonusMap *nextBonus, uint16_t lid,
-                        uint32_t entryId, std::string_view surface) const;
+                        uint32_t entryId, std::string_view surface, bool includePrefixPenalty = true) const;
 
   struct ViterbiPath {
     std::vector<LatticeNode> nodes;

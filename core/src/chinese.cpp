@@ -966,6 +966,8 @@ class Chinese final : public Engine {
 
   // Forward trailing simplified effective context to the base PinyinEngine so zh.dict preceding-word bigrams
   // activate before zh_lm runs (falling back cleanly to RecentContext when live context_ is empty, #815).
+  // Always forward without a wrapper-side cache: PinyinEngine::setContext() already no-ops on unchanged text,
+  // and forwarding unconditionally ensures Text -> Plain -> Text transitions always re-sync PinyinEngine.
   void syncBaseContext(const std::string &after = {}, bool selection = false) {
     std::string eff;
     if (field_ != Field::Password) {
@@ -976,11 +978,7 @@ class Chinese final : public Engine {
     }
     const std::string tail = RecentContext::utf8Tail(eff, 64);
     const std::string simp = tail.empty() ? std::string{} : rime_->toSimplified(tail);
-    if (!baseContextSynced_ || simp != lastBaseContext_ || !after.empty() || selection) {
-      lastBaseContext_ = simp;
-      baseContextSynced_ = true;
-      rime_->setContext(simp, after, selection);
-    }
+    rime_->setContext(simp, after, selection);
   }
 
   static std::string activePreeditText(const Preedit &p) {
@@ -1377,7 +1375,7 @@ class Chinese final : public Engine {
       if (!lockedPrefix.empty()) job.context += lockedPrefix;
       job.input = currentActiveInput(p);
       const size_t n = syllables(activePre);
-      const int defaultScored = (!paths_.nextWords && paths_.threads >= 4) ? kScoredPc : kScored;
+      const int defaultScored = !paths_.nextWords ? kScoredPc : kScored;
       const int scored = paths_.scoreCount > 0 ? paths_.scoreCount : defaultScored;
       const bool alphaInput =
           std::ranges::all_of(job.input, [](char c) { return (c >= 'a' && c <= 'z') || c == '\''; });
@@ -2322,8 +2320,6 @@ class Chinese final : public Engine {
   const RecentContext *recent_ = nullptr;
   std::string recentScope_;
   std::string context_;  // the field's text before the composition
-  std::string lastBaseContext_;
-  bool baseContextSynced_ = false;
   std::string commit_;
 
   // The engine thread's: the revision, and the list last made for it (the one the frontend shows).

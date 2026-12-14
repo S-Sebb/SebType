@@ -251,9 +251,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       const int idx = pageStart + indexOnPage;
       if (idx >= 0 && idx < static_cast<int>(seg.candidates.size())) {
         seg.selectedIndex = idx;
-        seg.surface = seg.candidates[static_cast<size_t>(idx)].text;
-        seg.lid = seg.candidates[static_cast<size_t>(idx)].lid;
-        seg.rid = seg.candidates[static_cast<size_t>(idx)].rid;
+        applySelectedCandidateToSegment(focusedSeg_);
       }
       return;
     }
@@ -843,12 +841,39 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     lastNBestK_ = 0;
   }
 
+  void refreshForContextChange() {
+    clearLastNBest();
+    if (state_ == State::Conversion && !segments_.empty()) {
+      segments_[0].candidatesBuilt = false;
+    }
+    if (touch_) {
+      if (state_ == State::Precomposition || state_ == State::Composition) {
+        refreshTouchList();
+      }
+    } else if (state_ == State::Composition || state_ == State::Prediction) {
+      const bool wasPrediction = (state_ == State::Prediction);
+      refreshSuggestions();
+      if (wasPrediction && suggestions_.empty()) state_ = State::Composition;
+    }
+  }
+
   void syncPrevContextFromBefore() {
+    const std::string oldSurface = lastCommittedSurface_;
+    const uint16_t oldRid = lastCommittedRid_;
+    const uint32_t oldEntryId = lastCommittedEntryId_;
+
+    auto finish = [&]() {
+      if (lastCommittedSurface_ != oldSurface || lastCommittedRid_ != oldRid ||
+          lastCommittedEntryId_ != oldEntryId) {
+        refreshForContextChange();
+      }
+    };
+
     if (before_.empty() || endsWithSentencePunct(before_)) {
       lastCommittedSurface_.clear();
       lastCommittedRid_ = 0;
       lastCommittedEntryId_ = UINT32_MAX;
-      clearLastNBest();
+      finish();
       return;
     }
     if (!lastCommittedSurface_.empty() && before_.ends_with(lastCommittedSurface_)) {
@@ -857,7 +882,6 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     lastCommittedSurface_.clear();
     lastCommittedRid_ = 0;
     lastCommittedEntryId_ = UINT32_MAX;
-    clearLastNBest();
 
     // Extract up to 4 trailing non-punctuation/non-whitespace codepoints from before_ for O(1) lookup.
     size_t tailStart = before_.size() > 32 ? (before_.size() - 32) : 0;
@@ -872,7 +896,10 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       cps.push_back(ja::nextCodepoint(tail, pos));
     }
     charOffs.push_back(tail.size());
-    if (cps.empty()) return;
+    if (cps.empty()) {
+      finish();
+      return;
+    }
 
     auto isSep = [](char32_t cp) {
       return isSentenceEndCp(cp) || cp == ' ' || cp == '\t' || cp == 0x3000 || cp == 0x3001;
@@ -890,20 +917,41 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       }
     }
 
-    // 2. Resolve trailing 1..4 kana word/particle via ja.dict TRIE for POS rid + BIGR entryId.
-    if (!dict_.valid()) return;
-    size_t kanaCount = 0;
-    while (kanaCount < 4 && kanaCount < cps.size()) {
-      const char32_t cp = cps[cps.size() - 1 - kanaCount];
-      if (!ja::isHiragana(cp) && !ja::isKatakana(cp) && cp != 0x30FC) break;
-      ++kanaCount;
+    // 2. Resolve trailing 1..4 hiragana particle/word via ja.dict TRIE for POS rid + BIGR entryId.
+    // Avoid slicing Katakana loanwords (e.g. スカイツリー -> リー) or Kanji okurigana (e.g. 好き -> き).
+    if (!dict_.valid()) {
+      finish();
+      return;
     }
-    for (size_t len = kanaCount; len >= 1; --len) {
+    auto isKanjiCp = [](char32_t cp) {
+      return (cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0x3400 && cp <= 0x4DBF) ||
+             (cp >= 0xF900 && cp <= 0xFAFF) || cp == 0x3005;
+    };
+    auto isStandaloneParticle = [](char32_t cp) {
+      return cp == U'は' || cp == U'が' || cp == U'を' || cp == U'に' || cp == U'で' || cp == U'と' ||
+             cp == U'へ' || cp == U'の' || cp == U'も' || cp == U'や' || cp == U'か';
+    };
+    size_t hiraCount = 0;
+    while (hiraCount < cps.size() && ja::isHiragana(cps[cps.size() - 1 - hiraCount])) ++hiraCount;
+    const size_t maxLen = std::min<size_t>(hiraCount, 4);
+    for (size_t len = maxLen; len >= 1; --len) {
       const size_t startIdx = cps.size() - len;
+      const bool hasBefore = startIdx > 0;
+      const char32_t beforeCp = hasBefore ? cps[startIdx - 1] : 0;
+      // When taking a proper suffix of a longer hiragana run, or a 1-char hiragana attached to Kanji,
+      // only accept standalone postpositional particles so verb/adj okurigana (e.g. 好き -> き) or
+      // adverb tails (e.g. まったく -> く) are never misread as independent words.
+      if (len == 1) {
+        if (hasBefore && (isKanjiCp(beforeCp) || ja::isHiragana(beforeCp)) && !isStandaloneParticle(cps.back())) {
+          continue;
+        }
+      } else if (len < hiraCount) {
+        // Don't arbitrarily chop 2..4 chars off the middle of a longer hiragana span.
+        continue;
+      }
       const std::string_view suf = tail.substr(charOffs[startIdx]);
-      const std::string hira = ja::katakanaToHiragana(suf);
       std::vector<uint8_t> ids;
-      if (!ja::encodeReading(hira, ids) || ids.empty()) continue;
+      if (!ja::encodeReading(suf, ids) || ids.empty()) continue;
       uint32_t cur = 0;
       bool ok = true;
       for (uint8_t kid : ids) {
@@ -921,24 +969,43 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       if (!ok) continue;
       uint32_t scratch = 0;
       const auto posts = dict_.postingsFor(cur, scratch);
-      uint32_t bestEid = UINT32_MAX;
-      int32_t bestCost = 1000000000;
+      const uint16_t nounLid = dict_.lookupUserPos(ja::kPosNoun).lid;
+      uint32_t bestRidEid = UINT32_MAX;
+      int32_t bestRidScore = 1000000000;
+      int32_t bestEntryCost = 1000000000;
+      uint32_t bestBigrEid = UINT32_MAX;
+      int32_t bestBigrCost = 1000000000;
       for (uint32_t eid : posts) {
-        if (dict_.entrySurface(eid, hira) != suf) continue;
+        if (dict_.entrySurface(eid, suf) != suf) continue;
         const ja::JaEntry &e = dict_.entry(eid);
-        if (e.cost < bestCost) {
-          bestCost = e.cost;
-          bestEid = eid;
+        if (e.cost < bestEntryCost) bestEntryCost = e.cost;
+        // Ambiguous kana particles (e.g. の/や/て/で/が) share cost=0 across sentence-final and
+        // mid-sentence POS IDs; rank by e.cost + conn(rid, noun) so continuation POS wins.
+        const int32_t ridScore = e.cost + dict_.connCost(e.rid, nounLid);
+        if (ridScore < bestRidScore) {
+          bestRidScore = ridScore;
+          bestRidEid = eid;
+        }
+        if (!dict_.bigramsForEntry(eid).empty() && e.cost < bestBigrCost) {
+          bestBigrCost = e.cost;
+          bestBigrEid = eid;
         }
       }
-      if (bestEid != UINT32_MAX) {
-        const ja::JaEntry &e = dict_.entry(bestEid);
+      if (bestRidEid != UINT32_MAX && bestEntryCost <= 2500) {
+        const ja::JaEntry &e = dict_.entry(bestRidEid);
         lastCommittedRid_ = e.rid;
-        lastCommittedEntryId_ = bestEid;
+        // ja.dict attaches a surface's bigrams to its first low-cost posting, even when a sibling
+        // same-cost entry has the continuation-friendly rid.
+        if (bestBigrEid != UINT32_MAX && bestBigrCost <= bestEntryCost + 500) {
+          lastCommittedEntryId_ = bestBigrEid;
+        } else {
+          lastCommittedEntryId_ = bestRidEid;
+        }
         if (lastCommittedSurface_.empty()) lastCommittedSurface_.assign(suf);
         break;
       }
     }
+    finish();
   }
 
   void ensureSegmentCandidates(size_t segIdx) {

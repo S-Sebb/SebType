@@ -1214,16 +1214,16 @@ TEST(JapaneseModelTest, DeviceTieredScoreCountWidensToSixOnPcOnly) {
     return n;
   };
 
-  // On 6-kana reading (outside kLen<=5 boost): PC (!touch && !nextWords && threads >= 4) fetches 6 candidates,
-  // low-thread PC (threads < 4) fetches 4, touch/phone scores 4, explicit override is respected.
+  // On 6-kana reading (outside kLen<=5 boost): PC (!touch && !nextWords) fetches 6 candidates regardless of
+  // thread cap (Linux/Windows use 2 threads), touch/phone stays strictly at 4, explicit override is respected.
   EXPECT_EQ(runDump("kannkouchiku", /*touch=*/false, /*nextWords=*/false, /*threads=*/4, /*override=*/0).base.size(),
             6u);
   EXPECT_EQ(runDump("kannkouchiku", /*touch=*/false, /*nextWords=*/false, /*threads=*/2, /*override=*/0).base.size(),
-            4u);
+            6u);
   EXPECT_EQ(countScored(runDump("kannkouchiku", /*touch=*/true, /*nextWords=*/true, /*threads=*/4, /*override=*/0)), 4);
   EXPECT_EQ(runDump("kannkouchiku", /*touch=*/false, /*nextWords=*/false, /*threads=*/4, /*override=*/3).base.size(),
             3u);
-  // On short single-segment reading (4 kana): PC (threads >= 4) scores all 6 candidates, low-thread stays at 5.
+  // On short single-segment reading (4 kana): PC scores all 6 candidates at both 4 and 2 threads.
   EXPECT_EQ(countScored(runDump("kannkou", /*touch=*/false, /*nextWords=*/false, /*threads=*/4, /*override=*/0)), 6);
-  EXPECT_EQ(countScored(runDump("kannkou", /*touch=*/false, /*nextWords=*/false, /*threads=*/2, /*override=*/0)), 5);
+  EXPECT_EQ(countScored(runDump("kannkou", /*touch=*/false, /*nextWords=*/false, /*threads=*/2, /*override=*/0)), 6);
 }

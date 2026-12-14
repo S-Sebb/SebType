@@ -604,7 +604,7 @@ class JapaneseModel final : public Engine {
   int plainCount() const { return paths_.plainCount >= 0 ? paths_.plainCount : kDefaultPlainCount; }
   int scoreCount(bool touch) const {
     if (paths_.scoreCount > 0) return paths_.scoreCount;
-    if (!touch && !paths_.nextWords && paths_.threads >= 4) return kDefaultScoredPcWide;
+    if (!touch && !paths_.nextWords) return kDefaultScoredPcWide;
     return touch ? kDefaultScoredTouch : kDefaultScoredPc;
   }
   int beamWidth(bool touch) const {

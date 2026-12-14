@@ -4045,13 +4045,42 @@ TEST_F(ChineseTest, DeviceTieredScoreCountWidensToSixOnPcOnly) {
     return dump.scoreCount;
   };
 
-  // PC (!nextWords && threads >= 4) with scoreCount == 0 widens default from 4 -> 6.
+  // PC (!nextWords) widens default from 4 -> 6 regardless of thread cap (Linux/Windows cap threads at 2).
   EXPECT_EQ(runDump(/*nextWords=*/false, /*threads=*/4, /*override=*/0), 6);
-  // Phone (nextWords=true) and low-thread (threads < 4) stay strictly at 4.
+  EXPECT_EQ(runDump(/*nextWords=*/false, /*threads=*/2, /*override=*/0), 6);
+  // Phone (nextWords=true) stays strictly at 4.
   EXPECT_EQ(runDump(/*nextWords=*/true, /*threads=*/4, /*override=*/0), 4);
-  EXPECT_EQ(runDump(/*nextWords=*/false, /*threads=*/2, /*override=*/0), 4);
   // Explicit caller override is respected.
   EXPECT_EQ(runDump(/*nextWords=*/false, /*threads=*/4, /*override=*/3), 3);
+}
+
+TEST_F(ChineseTest, SyncBaseContextRestoresAfterPlainFieldTransition) {
+  // Regression: without a stale wrapper-side context cache, transitioning Text -> Plain -> Text with the same
+  // context_ still re-forwards context to the base engine after Plain cleared the base engine's own copy.
+  struct RecordingRime final : FakeRime {
+    std::string baseCtx;
+    bool plain = false;
+    void setField(Field f) override {
+      plain = (f == Field::Password || f == Field::Plain);
+      if (plain) baseCtx.clear();
+    }
+    void setContext(const std::string &before, const std::string &, bool) override {
+      if (!plain) baseCtx = before;
+    }
+  };
+  auto rec = std::make_unique<RecordingRime>();
+  RecordingRime *raw = rec.get();
+  ChineseModelPaths p{ZH_MODEL, 2};
+  p.synchronous = true;
+  auto eng = withChineseModel(std::move(rec), p, nullptr);
+
+  eng->setContext("讲", "", false);
+  EXPECT_EQ(raw->baseCtx, "讲");
+  eng->setField(Field::Plain);
+  EXPECT_TRUE(raw->baseCtx.empty());
+  // Returning to Field::Text without a new setContext() MUST re-sync "讲" into the base engine!
+  eng->setField(Field::Text);
+  EXPECT_EQ(raw->baseCtx, "讲");
 }
 
 #ifdef SEBTYPE_PINYIN

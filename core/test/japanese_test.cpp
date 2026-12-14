@@ -2518,4 +2518,162 @@ TEST(JapaneseEngineTest, PrecedingContextActivatesPosBigramAndStoreTransitions) 
   EXPECT_EQ(eng->candidates(6)[0].text, "行く");
   eng->key({kSpace});
   EXPECT_EQ(eng->preedit().text(), "行く");
+  eng->clear();
+
+  // 3. Regression: numbered shortcut select(indexOnPage) MUST update seg.entryId (not leave the rejected #0
+  //    candidate's entryId), so the next conversion uses the selected homophone's ja.dict bigrams.
+  {
+    MiniJaDictBuilder b2;
+    const uint32_t eAlpha = b2.addEntry("かい", "貝", 1, 1, 2000);   // #0 (lower cost)
+    const uint32_t eBeta = b2.addEntry("かい", "会", 1, 1, 2400);    // #1 (alternate homophone)
+    const uint32_t eDefault = b2.addEntry("ちょう", "超", 1, 1, 2200);
+    const uint32_t eAlphaNext = b2.addEntry("ちょう", "鳥", 1, 1, 3200);
+    const uint32_t eBetaNext = b2.addEntry("ちょう", "長", 1, 1, 3200);
+    (void)eDefault;
+    b2.addBigram(eAlpha, eAlphaNext, -2200);  // 貝 -> 鳥
+    b2.addBigram(eBeta, eBetaNext, -2200);    // 会 -> 長
+
+    const fs::path d2Path = tmp.path / "shortcut_eid.dict";
+    const auto d2Bytes = b2.build();
+    {
+      std::ofstream out(d2Path, std::ios::binary);
+      out.write(reinterpret_cast<const char *>(d2Bytes.data()), static_cast<std::streamsize>(d2Bytes.size()));
+    }
+    JapanesePaths jp2;
+    jp2.dictFile = d2Path.string();
+    jp2.userDir = (tmp.path / "eng_shortcut").string();
+    jp2.touch = false;
+    auto e2 = makeJapanese(jp2);
+    ASSERT_TRUE(e2->available());
+    e2->applySettings(Settings{}, /*learning=*/false);
+
+    // Convert "kai" -> #0 is 貝, #1 is 会. Pick #1 via numbered shortcut select(1), then commit with Return.
+    typeAscii(*e2, "kai");
+    e2->key({kSpace});
+    e2->key({kSpace});  // open candidate window
+    ASSERT_EQ(e2->preedit().text(), "会");
+    // Reset selection to #0 then pick #1 via Engine::select(1) (numbered shortcut path).
+    e2->select(0);
+    EXPECT_EQ(e2->preedit().text(), "貝");
+    e2->select(1);
+    EXPECT_EQ(e2->preedit().text(), "会");
+    e2->key({kReturn});
+    EXPECT_EQ(e2->takeCommit(), "会");
+
+    // Next conversion "chou" MUST activate 会 -> 長 (NOT stale 貝 -> 鳥)!
+    typeAscii(*e2, "chou");
+    e2->key({kSpace});
+    EXPECT_EQ(e2->preedit().text(), "長");
+  }
+
+  // 4. Regression: setContext() refreshes live PC suggestions & touch next-word / composing candidates immediately
+  //    when surrounding context changes (e.g. cursor moved away from 東京 or onto 私は).
+  {
+    // PC mid-composition: typing "iku" at BOS shows 域 #1; moving cursor to "私は" refreshes suggestions to 行く #1.
+    eng->clear();
+    eng->setContext("", "", false);
+    typeAscii(*eng, "iku");
+    ASSERT_FALSE(eng->candidates(6).empty());
+    EXPECT_EQ(eng->candidates(6)[0].text, "域");
+    eng->setContext("私は", "", false);
+    ASSERT_FALSE(eng->candidates(6).empty());
+    EXPECT_EQ(eng->candidates(6)[0].text, "行く");
+    eng->clear();
+
+    // Touch mode: after committing 東京, touchList_ holds next-word suggestions (駅前 from BIGR); moving cursor
+    // to empty or unrelated text MUST immediately clear those stale next-word suggestions!
+    JapanesePaths touchJp = jp;
+    touchJp.userDir = (tmp.path / "eng_touch_ctx").string();
+    touchJp.touch = true;
+    auto tEng = makeJapanese(touchJp);
+    ASSERT_TRUE(tEng->available());
+    tEng->applySettings(Settings{}, /*learning=*/false);
+
+    typeAscii(*tEng, "toukyou");
+    const auto tkCands = tEng->candidates(6);
+    int tkIdx = -1;
+    for (int i = 0; i < static_cast<int>(tkCands.size()); ++i) {
+      if (tkCands[static_cast<size_t>(i)].text == "東京") {
+        tkIdx = i;
+        break;
+      }
+    }
+    ASSERT_GE(tkIdx, 0);
+    tEng->selectAt(tkIdx);
+    EXPECT_EQ(tEng->takeCommit(), "東京");
+    ASSERT_FALSE(tEng->candidates(6).empty()) << "Expected BIGR next-word after committing 東京";
+    EXPECT_EQ(tEng->candidates(6)[0].text, "駅前");
+
+    // Cursor moves to unrelated text -> stale next-word list from 東京 must vanish immediately!
+    tEng->setContext("別の文", "", false);
+    EXPECT_TRUE(tEng->candidates(6).empty());
+
+    // Touch mid-composition: typing "iku" with BOS shows 域 #1; setContext("私は") refreshes immediately to 行く #1.
+    typeAscii(*tEng, "iku");
+    ASSERT_FALSE(tEng->candidates(6).empty());
+    EXPECT_EQ(tEng->candidates(6)[0].text, "域");
+    tEng->setContext("私は", "", false);
+    ASSERT_FALSE(tEng->candidates(6).empty());
+    EXPECT_EQ(tEng->candidates(6)[0].text, "行く");
+  }
+
+  // 5. Regression: ambiguous cost=0 trailing particles (e.g. の sentence-final vs 連体化) pick the continuation POS
+  //    (lowest cost + conn(rid, noun)) without shattering nouns, while preserving the particle's BIGR entryId, and
+  //    Kanji + okurigana (e.g. 好き) never slices off trailing okurigana き as a standalone word.
+  {
+    MiniJaDictBuilder b3;
+    // Sentence-final の (rid=3) has huge conn(3, noun=1)=12000, but owns the surface's BIGR entries (like ja.dict).
+    const uint32_t eNoFinal = b3.addEntry("の", "の", 3, 3, 0);
+    // Modifier の (rid=5) has low conn(5, noun=1)=400.
+    b3.addEntry("の", "の", 5, 5, 0);
+    b3.setConn(3, 1, 12000);
+    b3.setConn(5, 1, 400);
+    b3.setConn(3, 4, 400);
+    // Single-noun target vs 2-piece fragment whose first piece has lid=4 (would beat noun if rid=3 were picked).
+    b3.addEntry("せんす", "センス", 1, 1, 2200);
+    b3.addEntry("せん", "宣", 4, 4, 2400);
+    b3.addEntry("す", "す", 1, 1, 2400);
+    // Bigram target attached to eNoFinal: の -> 中 beats 仲.
+    b3.addEntry("なか", "仲", 1, 1, 2200);
+    const uint32_t eNaka = b3.addEntry("なか", "中", 1, 1, 3000);
+    b3.addBigram(eNoFinal, eNaka, -2000);
+    // Okurigana trap: き has a strong bigram to 鳥, but 好き must NOT slice き off Kanji 好.
+    const uint32_t eKi = b3.addEntry("き", "き", 1, 1, 0);
+    b3.addEntry("ちょう", "超", 1, 1, 2200);
+    const uint32_t eTori = b3.addEntry("ちょう", "鳥", 1, 1, 3000);
+    b3.addBigram(eKi, eTori, -2200);
+
+    const fs::path d3Path = tmp.path / "particle_disambig.dict";
+    const auto d3Bytes = b3.build();
+    {
+      std::ofstream out(d3Path, std::ios::binary);
+      out.write(reinterpret_cast<const char *>(d3Bytes.data()), static_cast<std::streamsize>(d3Bytes.size()));
+    }
+    JapanesePaths jp3;
+    jp3.dictFile = d3Path.string();
+    jp3.userDir = (tmp.path / "eng_particle").string();
+    jp3.touch = false;
+    auto e3 = makeJapanese(jp3);
+    ASSERT_TRUE(e3->available());
+    e3->applySettings(Settings{}, /*learning=*/false);
+
+    e3->setContext("ユーモアの", "", false);
+    typeAscii(*e3, "sensu");
+    e3->key({kSpace});
+    EXPECT_EQ(e3->preedit().text(), "センス");
+    e3->clear();
+
+    // Bigram from eNoFinal still activates after ユーモアの.
+    e3->setContext("ユーモアの", "", false);
+    typeAscii(*e3, "naka");
+    e3->key({kSpace});
+    EXPECT_EQ(e3->preedit().text(), "中");
+    e3->clear();
+
+    // 好き must NOT slice okurigana き off Kanji 好 -> 超 stays #1 (not 鳥).
+    e3->setContext("好き", "", false);
+    typeAscii(*e3, "chou");
+    e3->key({kSpace});
+    EXPECT_EQ(e3->preedit().text(), "超");
+  }
 }

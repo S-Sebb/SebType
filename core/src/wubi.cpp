@@ -41,7 +41,6 @@ constexpr uint32_t Delete = 0xffff;
 
 constexpr size_t kMaxRawInput = 64;
 constexpr float kLmRankWeight = 2.5f;
-constexpr float kLmRankWeight3 = 3.5f;
 constexpr float kSessionBoost = 0.8f;
 constexpr size_t kLmMaxScored = 6;
 constexpr size_t kMaxContextBytes = 1024;
@@ -863,9 +862,9 @@ class WubiEngine final : public Engine {
   }
 
   void applyLmTieBreak(std::vector<WubiCandidate> &exactDict) const {
-    // Only tie-break 3- and 4-character ambiguous exact codes when an LM scorer and non-empty context are available;
-    // never perturb 1-char or 2-char fixed 简码 muscle memory or fixed defaults without an LM.
-    if (!lmScore_ || (rawInput_.size() != 3 && rawInput_.size() != 4) || exactDict.size() < 2) return;
+    // Only tie-break 4-character ambiguous exact codes when an LM scorer and non-empty context are available;
+    // never perturb 1..3 char fixed 简码 muscle memory (#740) or fixed 4-key defaults without an LM.
+    if (!lmScore_ || rawInput_.size() != 4 || exactDict.size() < 2) return;
     const std::string effCtx = effectiveLmContext();
     if (effCtx.empty()) return;
     const size_t n = std::min(exactDict.size(), kLmMaxScored);
@@ -888,7 +887,6 @@ class WubiEngine final : public Engine {
       }
     }
 
-    const float rankWeight = (rawInput_.size() == 3) ? kLmRankWeight3 : kLmRankWeight;
     struct Item {
       size_t origIdx;
       float combined;
@@ -897,7 +895,7 @@ class WubiEngine final : public Engine {
     ranked.reserve(n);
     for (size_t i = 0; i < n; ++i) {
       const float lp = std::isfinite(scores[i]) ? scores[i] : -1e6f;
-      const float prior = -rankWeight * std::log(1.0f + static_cast<float>(i));
+      const float prior = -kLmRankWeight * std::log(1.0f + static_cast<float>(i));
       const float rec = kSessionBoost * sessionWeights[i];
       ranked.push_back({i, lp + prior + rec});
     }

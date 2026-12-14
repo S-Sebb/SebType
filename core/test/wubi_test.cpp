@@ -1516,7 +1516,7 @@ TEST_F(WubiTest, ContextPrivacyHygienePunctuationRecentContextAndSessionCache) {
   EXPECT_EQ(c1[0].text, "一");
 }
 
-TEST_F(WubiTest, PinyinFallbackContextForwardingAndThreeCharLmTieBreak) {
+TEST_F(WubiTest, PinyinFallbackContextForwardingAndFixedShortCodes) {
   MiniWubiDictBuilder b;
   b.add("g", "一", 60000);
   b.add("g", "王", 50000);
@@ -1571,40 +1571,22 @@ TEST_F(WubiTest, PinyinFallbackContextForwardingAndThreeCharLmTieBreak) {
   EXPECT_EQ(e->candidates(4)[0].text, "股市");
   e->clear();
 
-  // 2. 3-char ambiguous exact code ("qwe"): untouched without context or with mild LM lead (< 3.5*ln(2)=2.43),
-  //    gently tie-broken with strong LM lead (+4.0) + non-empty context; 1-char ("g") and 2-char ("gg") NEVER reorder!
+  // 2. 1-char ('g'), 2-char ('gg'), and 3-char ('qwe') fixed 简码 MUST stay strictly untouched even with +4.0 LM boost
+  //    and non-empty context (#740), while 4-char ambiguous codes ('qwer') still tie-break via LM!
   secondBoost = 4.0f;
-  e->setContext("", "", false);
-  typeStr(*e, "qwe");
-  ASSERT_GE(e->candidates(4).size(), 2u);
-  EXPECT_EQ(e->candidates(4)[0].text, "甲三");  // no context -> no LM reorder
-  e->clear();
+  for (const auto &[code, first] : std::vector<std::pair<const char *, const char *>>{
+           {"g", "一"}, {"gg", "五"}, {"qwe", "甲三"}}) {
+    e->setContext("关于", "", false);
+    typeStr(*e, code);
+    ASSERT_GE(e->candidates(4).size(), 2u);
+    EXPECT_EQ(e->candidates(4)[0].text, first) << "fixed short code=" << code;
+    e->clear();
+  }
 
   e->setContext("关于", "", false);
-  secondBoost = 1.0f;  // mild lead < 3.5*ln(2) -> keeps fixed dict order
-  typeStr(*e, "qwe");
+  typeStr(*e, "qwer");
   ASSERT_GE(e->candidates(4).size(), 2u);
-  EXPECT_EQ(e->candidates(4)[0].text, "甲三");
-  e->clear();
-
-  e->setContext("关于", "", false);
-  secondBoost = 4.0f;  // strong LM lead with context -> promotes 乙三
-  typeStr(*e, "qwe");
-  ASSERT_GE(e->candidates(4).size(), 2u);
-  EXPECT_EQ(e->candidates(4)[0].text, "乙三");
-  e->clear();
-
-  // 1-char ('g') and 2-char ('gg') fixed 简码 MUST stay strictly untouched even with +4.0 LM boost & context.
-  e->setContext("关于", "", false);
-  typeStr(*e, "g");
-  ASSERT_GE(e->candidates(4).size(), 2u);
-  EXPECT_EQ(e->candidates(4)[0].text, "一");
-  e->clear();
-
-  e->setContext("关于", "", false);
-  typeStr(*e, "gg");
-  ASSERT_GE(e->candidates(4).size(), 2u);
-  EXPECT_EQ(e->candidates(4)[0].text, "五");
+  EXPECT_EQ(e->candidates(4)[0].text, "乙四");
   e->clear();
 }
 

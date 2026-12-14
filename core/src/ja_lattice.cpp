@@ -622,16 +622,20 @@ JaLattice::NextBonusMap JaLattice::buildNextBonusMap(const JaStore *store, bool 
 }
 
 int32_t JaLattice::startEdgeCost(uint16_t leftRid, uint32_t prevEntryId, const NextBonusMap *nextBonus, uint16_t lid,
-                                 uint32_t entryId, std::string_view surface) const {
+                                 uint32_t entryId, std::string_view surface, bool includePrefixPenalty) const {
   int32_t cost = 0;
   if (dict_) {
+    const int32_t bosConn = dict_->connCost(0, lid) + (includePrefixPenalty ? dict_->prefixPenalty(lid) : 0);
     if (leftRid != 0) {
       const int32_t ctxConn = dict_->connCost(leftRid, lid);
-      const int32_t bosConn = dict_->connCost(0, lid) + dict_->prefixPenalty(lid);
-      // Gracefully back off to BOS + mild boundary penalty if the POS pair is forbidden (e.g. fresh clause).
-      cost = (ctxConn < kConnInvalidCost) ? ctxConn : (bosConn + 1500);
+      // Give grammatically compatible continuations (ctxConn < bosConn) full benefit while capping
+      // cross-boundary POS penalties above BOS so an ambiguous trailing POS (or a fresh clause)
+      // cannot shatter loanwords, proper nouns, or standalone words into nonsense fragments.
+      constexpr int32_t kCrossBoundaryMaxPenalty = 800;
+      cost = (ctxConn < kConnInvalidCost) ? std::min(ctxConn, bosConn + kCrossBoundaryMaxPenalty)
+                                          : (bosConn + kCrossBoundaryMaxPenalty);
     } else {
-      cost = dict_->connCost(0, lid) + dict_->prefixPenalty(lid);
+      cost = bosConn;
     }
     if (prevEntryId != UINT32_MAX && entryId != UINT32_MAX) {
       cost += dict_->bigramDelta(prevEntryId, entryId);
@@ -1637,7 +1641,9 @@ std::vector<JaCandidate> JaLattice::predict(std::string_view reading, std::strin
         if (store && store->isSuppressed(reading, surf)) continue;
         if (surf != exactKata && !isKatakanaText(surf)) continue;
         JaCandidate c;
-        c.cost = e.cost + startEdgeCost(prev.rid, prev.entryId, &nextBonus, e.lid, eid, surf) + dict_->connCost(e.rid, 0);
+        c.cost = e.cost +
+                 startEdgeCost(prev.rid, prev.entryId, &nextBonus, e.lid, eid, surf, /*includePrefixPenalty=*/false) +
+                 dict_->connCost(e.rid, 0);
         c.text = std::move(surf);
         c.reading = std::string(reading);
         if (c.text == exactKata) {
@@ -1705,7 +1711,9 @@ std::vector<JaCandidate> JaLattice::predict(std::string_view reading, std::strin
             }
             JaCandidate c;
             // Calibrate onto the same start+word+EOS scale as exact N-best, balancing exact words vs completions.
-            c.cost = e.cost + startEdgeCost(prev.rid, prev.entryId, &nextBonus, e.lid, eid, surf) +
+            c.cost = e.cost +
+                     startEdgeCost(prev.rid, prev.entryId, &nextBonus, e.lid, eid, surf,
+                                   /*includePrefixPenalty=*/false) +
                      dict_->connCost(e.rid, 0) + bn.depth * 240 + 950;
             c.text = std::move(surf);
             c.reading = bn.readUtf8;
