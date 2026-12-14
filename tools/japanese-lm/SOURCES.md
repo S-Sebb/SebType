@@ -62,7 +62,7 @@ Realized raw-character mix across all 9 sources: **84.00 %** Wikipedia, **9.75 %
   - `train.4.bin` / `train.4.wb`: `425df6c9e556a9bb543a5429246005810f2adb3fba4f5388b4b2f458d2d98d3b` / `7ac1a51f3596f1bd92566fcf7cb3f9ccc9fd655de2a9eaecf2c4bae5de3250c6`
   - `train.5.bin` / `train.5.wb`: `8755f7d074f04a21be0f57bcc4425fc3acb3e34c9d0f516f856ed2f49ad91674` / `0ab11047fb527b79e07045380f65a1724b25ae8d69390dd49cf58e3e7d24a9d6`
 - **PyTorch checkpoint (`ckpt/ja-r1/model.safetensors`):** SHA-256 `7215e3547909f6f5a8447855ef910944dd75909924f2f844bbd9cafe2e80dd78`.
-- **Exported `.sblm` (`engines/sebtype-lm/japanese.sblm`, `SebType-Next` 0.5.0):** 49,499,648 bytes (`Q4_0_4x8` body + `Q4_0` N-gram + `Q8_0` tied embeddings), SHA-256 `9c1100adde108176642dd619178e19ffb13981fa0d941793096da4a2523e5fc2`.
+- **Exported `.sblm` (`engines/sebtype-lm/japanese.sblm`, `SebType-Next` 0.5.0 + #815 continual FT):** 49,499,648 bytes (`Q4_0_4x8` body + `Q4_0` N-gram + `Q8_0` tied embeddings), SHA-256 `115cdbfdfe5f38037f8db67d40a883c5995f07aead83359fe9969cf3d00c286e` (`ja-r1` 6.68B + 1.0B continual FT 50/50 long-context + replay from the same `ja-r1` sources; zero new external sources added).
 
 ## Model licence
 

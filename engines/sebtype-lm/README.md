@@ -26,8 +26,8 @@ Muon + WSD + final-15% `Q4_0`/`Q8_0` QAT + `avg3` checkpoint averaging, and expo
   50,107,328 bytes (47.79 MiB), sha256 `90307ad81a1383aab3bcd51d8f84f0345ef6b2b775b67bb7e84838e435da6194`.
   Licensed under CC BY-SA 4.0; training sources credited in [NOTICE](../../NOTICE) and listed in
   [tools/chinese-lm/SOURCES.md](../../tools/chinese-lm/SOURCES.md).
-- `japanese.sblm`: `16L / d=512 / ffn=1536 / H=8 / KV=2`, `vocab=5,500` (char, `ja-r1` corpus, 6.68B tokens),
-  49,499,648 bytes (47.21 MiB), sha256 `9c1100adde108176642dd619178e19ffb13981fa0d941793096da4a2523e5fc2`.
+- `japanese.sblm`: `16L / d=512 / ffn=1536 / H=8 / KV=2`, `vocab=5,500` (char, `ja-r1` 6.68B + 1.0B continual FT 50/50 long-context + replay, #815),
+  49,499,648 bytes (47.21 MiB), sha256 `115cdbfdfe5f38037f8db67d40a883c5995f07aead83359fe9969cf3d00c286e`.
   Licensed under CC BY-SA 4.0; training sources credited in [NOTICE](../../NOTICE) and listed in
   [tools/japanese-lm/SOURCES.md](../../tools/japanese-lm/SOURCES.md).
 
