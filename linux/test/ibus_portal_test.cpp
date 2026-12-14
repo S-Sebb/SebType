@@ -125,6 +125,10 @@ TEST(IbusPortalTest, TrustedScopeAndHybridSurroundingText) {
   fs::create_directories(tmp / "data", ec);
   fs::create_symlink(SEBTYPE_ZH_DICT, tmp / "data" / "zh.dict", ec);
 
+  EXPECT_EQ(ibus::scopeFromAuthenticatedPid(4242), "ibus-pid:4242");
+  EXPECT_TRUE(ibus::scopeFromAuthenticatedPid(0).empty());
+  EXPECT_TRUE(ibus::scopeFromAuthenticatedPid(-1).empty());
+
   AppOptions opts;
   opts.headless = true;
   opts.configDir = (tmp / "cfg").string();
@@ -133,17 +137,20 @@ TEST(IbusPortalTest, TrustedScopeAndHybridSurroundingText) {
   SebTypeApp app(nullptr, opts);
   IbusPortal portal(&app, nullptr, nullptr);
 
-  // Trusted named IBus client gets a scope; generic/unnamed clients do not.
-  IbusContext wechat(&portal, 1, "/org/freedesktop/IBus/InputContext_1", ":1.10", "wechat", /*namedApp=*/true);
-  IbusContext genericCtx(&portal, 2, "/org/freedesktop/IBus/InputContext_2", ":1.11", "gtk3-im", /*namedApp=*/true);
-  IbusContext unnamedCtx(&portal, 3, "/org/freedesktop/IBus/InputContext_3", ":1.12", "ibus-ic-3", /*namedApp=*/false);
+  // Trusted RecentContext scope comes strictly from the authenticated sender PID, never untrusted clientName.
+  IbusContext wechat(&portal, 1, "/org/freedesktop/IBus/InputContext_1", ":1.10", "wechat", /*namedApp=*/true,
+                     ibus::scopeFromAuthenticatedPid(1001));
+  IbusContext spoofedWechat(&portal, 2, "/org/freedesktop/IBus/InputContext_2", ":1.11", "wechat", /*namedApp=*/true,
+                            ibus::scopeFromAuthenticatedPid(2002));
+  IbusContext unauthenticatedCtx(&portal, 3, "/org/freedesktop/IBus/InputContext_3", ":1.12", "wechat",
+                                 /*namedApp=*/true, /*authScope=*/"");
 
   // Surrounding text must NOT cold-start a stopped engine.
   portal.focusContext(&wechat);
   app.selectLanguage(Lang::Chinese);
   app.core().stop(Lang::Chinese);
   ASSERT_EQ(app.core().running(Lang::Chinese), nullptr);
-  EXPECT_EQ(app.core().activeScope(), "wechat");
+  EXPECT_EQ(app.core().activeScope(), "ibus-pid:1001");
   wechat.onSurroundingText("未启动时的上下文", 8, 8);
   EXPECT_EQ(app.core().running(Lang::Chinese), nullptr);
   EXPECT_EQ(wechat.contextPushCount(), 0u);
@@ -154,7 +161,7 @@ TEST(IbusPortalTest, TrustedScopeAndHybridSurroundingText) {
   wechat.onSurroundingText("你好世界", 2, 2);
   EXPECT_EQ(wechat.contextPushCount(), 0u);  // not focused yet
   portal.focusContext(&wechat);
-  EXPECT_EQ(app.core().activeScope(), "wechat");
+  EXPECT_EQ(app.core().activeScope(), "ibus-pid:1001");
   EXPECT_EQ(wechat.contextPushCount(), 1u);
 
   // Duplicate surrounding text while idle is deduplicated.
@@ -176,12 +183,14 @@ TEST(IbusPortalTest, TrustedScopeAndHybridSurroundingText) {
   portal.unfocusContext(&wechat);
   EXPECT_TRUE(app.core().activeScope().empty());
 
-  // Generic client name and unnamed fallback never receive a trusted scope.
-  portal.focusContext(&genericCtx);
+  // Another process claiming clientName="wechat" gets its own PID scope, never PID 1001's.
+  portal.focusContext(&spoofedWechat);
+  EXPECT_EQ(app.core().activeScope(), "ibus-pid:2002");
+
+  // Unauthenticated client (PID lookup failed) receives no scope even with a valid clientName.
+  portal.focusContext(&unauthenticatedCtx);
   EXPECT_TRUE(app.core().activeScope().empty());
-  portal.focusContext(&unnamedCtx);
-  EXPECT_TRUE(app.core().activeScope().empty());
-  portal.unfocusContext(&unnamedCtx);
+  portal.unfocusContext(&unauthenticatedCtx);
 
   fs::remove_all(tmp, ec);
 }

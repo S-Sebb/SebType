@@ -515,6 +515,13 @@ void WaylandImSession::setActiveAppId(const std::string &appId) {
   }
 }
 
+void WaylandImSession::clearActiveAppScope() {
+  appIdSettledInSession_ = false;
+  if (active_ && app_) {
+    app_->core().setScope("", false);
+  }
+}
+
 void WaylandImSession::setRepeatInfo(int32_t rate, int32_t delay) {
   repeatRate_ = std::max<int32_t>(0, rate);
   repeatDelay_ = std::max<int32_t>(0, delay);
@@ -1235,7 +1242,7 @@ void WaylandIm::stopObserverDisplay() {
   }
   std::erase_if(windows_, [](const auto &w) { return !w || w->fromObserver; });
   focusTracker_.removeObserverWindows();
-  session_.setActiveAppId(focusTracker_.activeAppId());
+  syncSessionActiveApp();
 
   if (observerPwm_) {
     org_kde_plasma_window_management_destroy(observerPwm_);
@@ -1631,6 +1638,14 @@ void WaylandIm::registerPlasmaWindow(org_kde_plasma_window *win, bool fromObserv
   org_kde_plasma_window_add_listener(win, &kWinListener, raw);
 }
 
+void WaylandIm::syncSessionActiveApp() {
+  if (focusTracker_.hasActiveWindow()) {
+    session_.setActiveAppId(focusTracker_.activeAppId());
+  } else {
+    session_.clearActiveAppScope();
+  }
+}
+
 void WaylandIm::removePlasmaWindow(TrackedWindow *tw) {
   auto it = std::ranges::find_if(windows_, [tw](const auto &p) { return p.get() == tw; });
   if (it != windows_.end()) {
@@ -1638,32 +1653,26 @@ void WaylandIm::removePlasmaWindow(TrackedWindow *tw) {
     if ((*it)->proxy) org_kde_plasma_window_destroy((*it)->proxy);
     windows_.erase(it);
     focusTracker_.removeWindow(id);
-    if (focusTracker_.hasActiveWindow()) session_.setActiveAppId(focusTracker_.activeAppId());
+    syncSessionActiveApp();
   }
 }
 
 void WaylandIm::onWinAppIdChanged(void *data, org_kde_plasma_window *, const char *appId) {
   auto *tw = static_cast<TrackedWindow *>(data);
   tw->owner->focusTracker_.setAppId(tw->id, appId ? appId : "");
-  if (tw->owner->focusTracker_.hasActiveWindow()) {
-    tw->owner->session_.setActiveAppId(tw->owner->focusTracker_.activeAppId());
-  }
+  tw->owner->syncSessionActiveApp();
 }
 
 void WaylandIm::onWinResourceNameChanged(void *data, org_kde_plasma_window *, const char *resourceName) {
   auto *tw = static_cast<TrackedWindow *>(data);
   tw->owner->focusTracker_.setResourceName(tw->id, resourceName ? resourceName : "");
-  if (tw->owner->focusTracker_.hasActiveWindow()) {
-    tw->owner->session_.setActiveAppId(tw->owner->focusTracker_.activeAppId());
-  }
+  tw->owner->syncSessionActiveApp();
 }
 
 void WaylandIm::onWinStateChanged(void *data, org_kde_plasma_window *, uint32_t flags) {
   auto *tw = static_cast<TrackedWindow *>(data);
   tw->owner->focusTracker_.setState(tw->id, flags, ORG_KDE_PLASMA_WINDOW_MANAGEMENT_STATE_ACTIVE);
-  if (tw->owner->focusTracker_.hasActiveWindow()) {
-    tw->owner->session_.setActiveAppId(tw->owner->focusTracker_.activeAppId());
-  }
+  tw->owner->syncSessionActiveApp();
 }
 
 void WaylandIm::onWinUnmapped(void *data, org_kde_plasma_window *) {

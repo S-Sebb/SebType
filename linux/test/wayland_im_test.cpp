@@ -1584,6 +1584,14 @@ TEST(WaylandImTest, TrustedScopeRejectsWaylandUnknownAndClearsOnDeactivate) {
   session.setActiveAppId("org.kde.kate.desktop");
   EXPECT_EQ(app.core().activeScope(), "org.kde.kate");
 
+  // Active window disappears / observer tears down: trusted scope is explicitly revoked even while
+  // activeAppId_ retains the last app as fallback, and requires fresh confirmation to re-enable.
+  session.clearActiveAppScope();
+  EXPECT_EQ(session.activeAppId(), "org.kde.kate");
+  EXPECT_TRUE(app.core().activeScope().empty());
+  session.setActiveAppId("org.kde.kate.desktop");
+  EXPECT_EQ(app.core().activeScope(), "org.kde.kate");
+
   // RebindApp path (late settle after user override) also sets trusted scope.
   session.onDeactivate();
   session.setActiveAppId("wayland-unknown");

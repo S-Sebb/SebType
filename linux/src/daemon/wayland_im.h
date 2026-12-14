@@ -188,6 +188,8 @@ class WaylandImSession final : public FrontendSink {
   WaylandImSession(SebTypeApp *app, WaylandContextSink *sink, Clock clock = std::chrono::steady_clock::now);
 
   void setActiveAppId(const std::string &appId);
+  // Explicitly revokes trusted RecentContext scoping when no active window is confirmed (window closed / observer torn down).
+  void clearActiveAppScope();
   const std::string &activeAppId() const { return activeAppId_; }
 
   bool isActive() const { return active_; }
@@ -329,6 +331,7 @@ class WaylandIm final : public WaylandContextSink {
   void maybeCreatePopup();
   void registerPlasmaWindow(org_kde_plasma_window *win, bool fromObserver);
   void removePlasmaWindow(TrackedWindow *tw);
+  void syncSessionActiveApp();
   void updateOutputWidth(TrackedOutput *out);
   uint32_t currentXkbMods() const;
 

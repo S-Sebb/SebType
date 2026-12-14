@@ -344,6 +344,57 @@ void testInterleavedFocusInDelayedFocusOutAndFirstKeyTakeover() {
   CHECK(shouldClearOnTakeOver(core, composer, cDirectKey));
 }
 
+void testClearLiveContextOnIdleAppSwitchAndComposingKeySkip() {
+  MockEngine *zh = nullptr;
+  Settings s;
+  s.languages = {Lang::Chinese, Lang::English};
+  Core core(
+      [&](Lang l) -> std::unique_ptr<Engine> {
+        if (l == Lang::Chinese) {
+          auto e = std::make_unique<MockEngine>();
+          zh = e.get();
+          return e;
+        }
+        return nullptr;
+      },
+      s);
+  core.engine(Lang::Chinese);
+
+  uint32_t contextOwnerPid = 0;
+
+  // App A (PID 100) focuses in with hasBefore=true and types NOTHING (no active composer).
+  applyClientScope(core, 100);
+  Request aFocus{Op::FocusIn};
+  aFocus.lang = Lang::Chinese, aFocus.before = "App A private draft", aFocus.hasBefore = true;
+  clearStaleContextOnSwitch(core, 100, contextOwnerPid, /*willSetContext=*/true);
+  CHECK(applyRequestContext(core, aFocus));
+  CHECK(zh->liveContext_ == "App A private draft");
+  CHECK(contextOwnerPid == 100);
+
+  // App B (PID 200) focuses in with hasBefore=false (e.g. locked TSF store / terminal):
+  // App A's live context MUST be cleared even though App A never started a composition!
+  applyClientScope(core, 200);
+  Request bFocus{Op::FocusIn};
+  bFocus.lang = Lang::Chinese, bFocus.hasBefore = false;
+  clearStaleContextOnSwitch(core, 200, contextOwnerPid, /*willSetContext=*/false);
+  CHECK(!applyRequestContext(core, bFocus));
+  CHECK(zh->liveContext_.empty());
+  CHECK(contextOwnerPid == 200);
+
+  // While App B is composing, Op::Key with hasBefore=true MUST NOT overwrite live context mid-composition.
+  Request bStart{Op::Key};
+  bStart.lang = Lang::Chinese, bStart.before = "App B live", bStart.hasBefore = true, bStart.key = {'n', 0, false};
+  CHECK(applyRequestContext(core, bStart));
+  CHECK(core.key(bStart.key) && zh->composing());
+  CHECK(zh->liveContext_ == "App B live");
+
+  Request bMidComp{Op::Key};
+  bMidComp.lang = Lang::Chinese, bMidComp.before = "stale mid-comp", bMidComp.hasBefore = true,
+  bMidComp.key = {'n', 0, false};
+  CHECK(!applyRequestContext(core, bMidComp));
+  CHECK(zh->liveContext_ == "App B live");
+}
+
 }  // namespace
 
 int main() {
@@ -352,6 +403,7 @@ int main() {
   testHybridSetContextAndPasswordGating();
   testFocusInDoesNotColdStartStoppedEngine();
   testInterleavedFocusInDelayedFocusOutAndFirstKeyTakeover();
+  testClearLiveContextOnIdleAppSwitchAndComposingKeySkip();
   std::printf(failures ? "server context test: %d failed\n" : "server context test: all passed\n", failures);
   return failures ? 1 : 0;
 }

@@ -269,6 +269,7 @@ CoreGate *gate = nullptr;  // the requests' turns at core, under lock
 Composer composer;              // under lock
 uint32_t focusedClient = 0;     // under lock: PID of last focused app, so same-app focus keeps Shift-English (#778)
 uint32_t focusedScopePid = 0;   // under lock: kernel-authenticated peer PID owning core's active RecentContext scope (#815)
+uint32_t contextOwnerPid = 0;   // under lock: authenticated PID that last populated live engine field context (#815)
 ChineseScheme activeChineseScheme = ChineseScheme::Pinyin;        // under lock
 std::optional<ChineseScheme> deferredChineseScheme;               // under lock
 FileStamp lastConfStamp;                                          // under lock
@@ -503,6 +504,7 @@ void CALLBACK onForegroundWindow(HWINEVENTHOOK, DWORD, HWND hwnd, LONG, LONG, DW
     core->setScope("", false);
     focusedScopePid = 0;
   }
+  clearStaleContextOnSwitch(*core, fgPid, contextOwnerPid, /*willSetContext=*/false);
 }
 
 Reply handle(const Request &q, HANDLE pipe) {
@@ -543,7 +545,7 @@ Reply handle(const Request &q, HANDLE pipe) {
   std::string extraForgetError;
   std::string deployError;
   switch (q.op) {
-    case Op::Key:  // in the app's language: the apps share one core, and another app's focus may have moved it
+    case Op::Key: {  // in the app's language: the apps share one core, and another app's focus may have moved it
       follow(q.lang);
       followField(q.learning);
       if (pid != 0) {
@@ -552,9 +554,14 @@ Reply handle(const Request &q, HANDLE pipe) {
       }
       applyClientScope(*core, authPid);
       focusedScopePid = authPid;
+      const bool willSet = core->field() != Field::Password &&
+                           !(core->running(core->language()) && core->running(core->language())->composing()) &&
+                           (q.hasBefore || !q.before.empty());
+      clearStaleContextOnSwitch(*core, authPid, contextOwnerPid, willSet);
       applyRequestContext(*core, q);
       taken = core->key(q.key);
       break;
+    }
     case Op::Select: core->select(q.index); break;
     case Op::Page: core->changePage(q.next); break;
     case Op::FocusOut:  // another app's typing since stays its own: a late FocusOut neither commits nor drops it
@@ -567,7 +574,7 @@ Reply handle(const Request &q, HANDLE pipe) {
       core->focusOut();
       if (clearClientScopeOnFocusOut(*core, authPid, focusedScopePid, /*isActiveComposer=*/true)) focusedScopePid = 0;
       break;
-    case Op::FocusIn:  // another app's typing goes under its own scope before switching scope/context (#688, #815)
+    case Op::FocusIn: {  // another app's typing goes under its own scope before switching scope/context (#688, #815)
       resolveOtherComposer(*core, composer, q);
       reloadSettings(/*force=*/false);
       followField(q.learning);
@@ -581,9 +588,14 @@ Reply handle(const Request &q, HANDLE pipe) {
       }
       applyClientScope(*core, authPid);
       focusedScopePid = authPid;
+      Engine *runningEng = core->running(core->language());
+      const bool willSet = core->field() != Field::Password && q.hasBefore && runningEng != nullptr &&
+                           !runningEng->composing();
+      clearStaleContextOnSwitch(*core, authPid, contextOwnerPid, willSet);
       applyRequestContext(*core, q);
       core->takeNotice(true);
       break;
+    }
     case Op::Language:  // also from another keyboard, which the core never saw: the language starts fresh (#489)
       resolveOtherComposer(*core, composer, q);
       reloadSettings(/*force=*/false);

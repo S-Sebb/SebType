@@ -51,6 +51,11 @@ std::string_view normalizeClientName(std::string_view name) {
 
 bool isGenericClientName(std::string_view name) { return normalizeClientName(name).empty(); }
 
+std::string scopeFromAuthenticatedPid(pid_t pid) {
+  if (pid <= 0) return {};
+  return "ibus-pid:" + std::to_string(pid);
+}
+
 size_t utf8CodePointCount(std::string_view text) {
   size_t count = 0;
   for (unsigned char c : text) {
@@ -322,13 +327,14 @@ const sd_bus_vtable IbusContext::kServiceVtable[] = {
 };
 
 IbusContext::IbusContext(IbusPortal *portal, uint64_t id, std::string objectPath, std::string sender, std::string appId,
-                         bool namedApp)
+                         bool namedApp, std::string authScope)
     : portal_(portal),
       id_(id),
       objectPath_(std::move(objectPath)),
       sender_(std::move(sender)),
       appId_(std::move(appId)),
-      namedApp_(namedApp) {}
+      namedApp_(namedApp),
+      authScope_(std::move(authScope)) {}
 
 IbusContext::~IbusContext() { unexport(); }
 
@@ -372,7 +378,7 @@ bool IbusContext::wantsPreeditInPanel(Lang lang, bool pinyinRowSetting) const {
 }
 
 bool IbusContext::hasTrustedScope() const {
-  return namedApp_ && !appId_.empty() && !ibus::isGenericClientName(appId_);
+  return !authScope_.empty();
 }
 
 void IbusContext::invalidatePushedContext() {
@@ -408,7 +414,7 @@ void IbusContext::onFocusIn() {
   auto *app = portal_->app();
   app->setActiveFrontend(this);
   app->focusApp(appId_);
-  app->core().setScope(appId_, hasTrustedScope());
+  app->core().setScope(authScope_, hasTrustedScope());
   app->core().setField(policy_.field, policy_.learning);
   invalidatePushedContext();
   app->updateStatus();
@@ -1050,6 +1056,16 @@ std::pair<std::string, bool> IbusPortal::resolveAppIdentity(sd_bus_message *m, c
   return {"ibus-ic-" + std::to_string(id), false};
 }
 
+std::string IbusPortal::resolveAuthenticatedScope(sd_bus_message *m) {
+  if (!m) return {};
+  sd_bus_creds *creds = nullptr;
+  if (sd_bus_query_sender_creds(m, SD_BUS_CREDS_PID, &creds) < 0 || !creds) return {};
+  pid_t pid = 0;
+  const bool ok = (sd_bus_creds_get_pid(creds, &pid) >= 0 && pid > 0);
+  sd_bus_creds_unref(creds);
+  return ok ? ibus::scopeFromAuthenticatedPid(pid) : std::string{};
+}
+
 int IbusPortal::onCreateInputContext(sd_bus_message *m, void *userdata, sd_bus_error *retError) {
   auto *self = static_cast<IbusPortal *>(userdata);
   const char *clientName = nullptr;
@@ -1061,8 +1077,9 @@ int IbusPortal::onCreateInputContext(sd_bus_message *m, void *userdata, sd_bus_e
   const char *senderCStr = sd_bus_message_get_sender(m);
   const std::string sender = senderCStr ? senderCStr : "";
   auto [appId, namedApp] = self->resolveAppIdentity(m, clientName ? clientName : "", id);
+  std::string authScope = self->resolveAuthenticatedScope(m);
 
-  auto ctx = std::make_unique<IbusContext>(self, id, path, sender, std::move(appId), namedApp);
+  auto ctx = std::make_unique<IbusContext>(self, id, path, sender, std::move(appId), namedApp, std::move(authScope));
   if (!ctx->exportOnBus(self->bus_)) {
     return sd_bus_error_set(retError, SD_BUS_ERROR_FAILED, "Failed to export IBus InputContext");
   }

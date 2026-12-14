@@ -44,19 +44,45 @@ inline bool shouldClearOnTakeOver(Core &core, const Composer &composer, const Re
   return e != nullptr && e->composing();
 }
 
-// Applies hybrid surrounding text from a FocusIn or Key request (never in password fields).
+// Clears stale live field context on a running, non-composing engine whenever a different client
+// takes focus or sends a key (even if the previous client never started a composition).
+// Must be called AFTER resolveOtherComposer() and applyClientScope() so no pendingTurn_ leaks across scopes.
+inline void clearStaleContextOnSwitch(Core &core, uint32_t incomingClient, uint32_t &contextOwnerClient,
+                                      bool willSetContext) {
+  const bool switched = (contextOwnerClient != 0 && incomingClient != contextOwnerClient);
+  if (switched && !willSetContext) {
+    if (Engine *e = core.running(core.language()); e != nullptr && !e->composing()) {
+      core.setContext("", "", false);
+    }
+  }
+  if (switched || willSetContext) {
+    contextOwnerClient = incomingClient;
+  }
+}
+
+// Applies hybrid surrounding text from a FocusIn or Key request (never in password fields, and never
+// mid-composition on Op::Key).
 // On FocusIn, only applies when `q.hasBefore` is true AND the language's engine is already running
 // (never cold-starting a stopped engine on FocusIn under the server lock).
 // On Key, applies when `q.hasBefore` is true OR (for older TIPs doing Ctrl+BackSpace) when `!q.before.empty()`.
-inline void applyRequestContext(Core &core, const Request &q) {
-  if (core.field() == Field::Password) return;
+inline bool applyRequestContext(Core &core, const Request &q) {
+  if (core.field() == Field::Password) return false;
   if (q.op == Op::FocusIn) {
-    if (q.hasBefore && core.running(core.language()) != nullptr) {
+    Engine *e = core.running(core.language());
+    if (q.hasBefore && e != nullptr && !e->composing()) {
       core.setContext(q.before, "", false);
+      return true;
     }
-  } else if (q.op == Op::Key) {
-    if (q.hasBefore || !q.before.empty()) core.setContext(q.before, "", false);
+    return false;
   }
+  if (q.op == Op::Key) {
+    if (Engine *e = core.running(core.language()); e != nullptr && e->composing()) return false;
+    if (q.hasBefore || !q.before.empty()) {
+      core.setContext(q.before, "", false);
+      return true;
+    }
+  }
+  return false;
 }
 
 // Clears the active scope when the focused client loses focus or disconnects (without clobbering
