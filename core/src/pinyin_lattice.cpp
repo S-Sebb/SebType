@@ -24,6 +24,9 @@ constexpr float kWordPenalty = 1.5f;
 constexpr float kBackoffPenalty = 1.8f;
 constexpr float kSingleCharBackoffPenalty = 2.0f;
 constexpr float kPassthroughPenalty = 25.0f;
+constexpr float kCnEnHybridCost = 13.0f;
+constexpr float kCnEnAsciiCost = 18.0f;
+constexpr float kCuratedLatnMinScore = -2.5f;  // CURATED_CN_EN (-2.0) vs auto-imported CC-CEDICT (-4.0)
 constexpr float kLearnedBonus = 9.0f;
 constexpr float kMyWordBonus = 11.0f;
 constexpr float kUserWordBonus = 2.5f;
@@ -976,6 +979,15 @@ std::vector<std::vector<PinyinLattice::WordArc>> PinyinLattice::buildWordLattice
       if (lm.kind == 2) {  // Pinned Han shortcut
         addArc(start0, {static_cast<uint16_t>(start0), static_cast<uint16_t>(n), static_cast<uint16_t>(n), UINT32_MAX,
                         std::string(lm.text), compact, compact, lm.score, 0.0f, 6.0f, 1, 0, true, false, true, false});
+      } else if (lm.kind == 1 && lm.score >= kCuratedLatnMinScore) {
+        // Curated CN-EN hybrid (T恤, A股, B超, U盘) & curated ASCII (WiFi, KTV) (#804); leave lower-scored
+        // auto-imported CC-CEDICT entries (-4.0) on the trailing auxiliary path so they never hijack Han words.
+        const bool hasHan = std::ranges::any_of(utf8Codepoints(lm.text), isHan);
+        const float latnCost = hasHan ? kCnEnHybridCost : kCnEnAsciiCost;
+        WordArc arc{static_cast<uint16_t>(start0), static_cast<uint16_t>(n), static_cast<uint16_t>(n), UINT32_MAX,
+                    std::string(lm.text), compact, {}, lm.score, latnCost, 0.0f, 1, 0, true, false, false, false};
+        arc.isLatin = true;
+        addArc(start0, std::move(arc));
       }
     }
   }
@@ -1357,6 +1369,10 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       full = std::move(merged);
     }
   }
+  // Never emit raw-ASCII-passthrough mashups (e.g. 同学u, 体系u, 平台u, v新, 香港u昂) as candidates (#804);
+  // passthrough arcs only serve Pass 2 slip triggering above, and purely unparseable inputs (e.g. "vvv") get
+  // a single raw fallback at the end of decode() when no real candidate exists.
+  std::erase_if(full, [](const DecodedCandidate &c) { return c.hasPassthrough; });
   const bool pass2Won = !lattice2.empty() && !full.empty() && full[0].hasSlip;
 
   std::unordered_set<std::string> seen;
@@ -1389,14 +1405,20 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
   std::vector<const WordArc *> fullArcs;
   bool hasExactSingleWord = false;
   bool hasSlipSingleWord = false;
+  bool hasLatinSingleWord = false;
   float bestSingleWordScore = -std::numeric_limits<float>::infinity();
   float bestExactSingleWordScore = -std::numeric_limits<float>::infinity();
+  float bestLatinSingleWordScore = -std::numeric_limits<float>::infinity();
   const WordArc *bestExactSingleWordArc = nullptr;
   for (const auto &a : lattice1[start0]) {
     if (a.nextPos == n && !a.hasPassthrough) {
       fullArcs.push_back(&a);
       const float arcScore = a.unigram - kWordPenalty - a.extraCost + a.userBonus;
       bestSingleWordScore = std::max(bestSingleWordScore, arcScore);
+      if (a.isLatin) {
+        hasLatinSingleWord = true;
+        bestLatinSingleWordScore = std::max(bestLatinSingleWordScore, arcScore);
+      }
       if (a.exactFull) {
         hasExactSingleWord = true;
         if (!bestExactSingleWordArc || arcScore > bestExactSingleWordScore) {
@@ -1855,6 +1877,8 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
           if (hasFullSingleWord) {
             const bool matchesMode = hasExactSingleWord ? c.exactFull : c.hasSlip;
             if (!matchesMode || c.score < bestSingleWordScore - kSyntheticVsWordMargin) continue;
+          } else if (hasLatinSingleWord && c.score < bestLatinSingleWordScore - kSyntheticVsWordMargin) {
+            continue;
           }
           emittedSynthetic = true;
         }
@@ -1913,26 +1937,28 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
   // Always populate aligned/unaligned even on single syllables so Tier 4 preserves split prefixes in deep paging.
   std::vector<const WordArc *> aligned, unaligned;
   std::string topFirstCanon;
-  if (!out.empty()) {
+  {
     std::unordered_set<size_t> topEnds;
     std::vector<std::pair<size_t, size_t>> preEndPairs;
-    size_t curPos = start0;
-    const std::string &topPre = out[0].preedit;
-    for (size_t i = 0; i < topPre.size();) {
-      while (i < topPre.size() && (topPre[i] == ' ' || topPre[i] == '\'')) ++i;
-      size_t s = i;
-      while (i < topPre.size() && topPre[i] != ' ' && topPre[i] != '\'') ++i;
-      if (i > s) {
-        curPos += (i - s);
-        const size_t rawEnd = curPos;
-        if (rawEnd < n) topEnds.insert(rawEnd);
-        curPos = skipQuotes(activeInput, curPos);
-        if (curPos < n) topEnds.insert(curPos);
-        preEndPairs.emplace_back(rawEnd, curPos);
+    if (!out.empty()) {
+      size_t curPos = start0;
+      const std::string &topPre = out[0].preedit;
+      for (size_t i = 0; i < topPre.size();) {
+        while (i < topPre.size() && (topPre[i] == ' ' || topPre[i] == '\'')) ++i;
+        size_t s = i;
+        while (i < topPre.size() && topPre[i] != ' ' && topPre[i] != '\'') ++i;
+        if (i > s) {
+          curPos += (i - s);
+          const size_t rawEnd = curPos;
+          if (rawEnd < n) topEnds.insert(rawEnd);
+          curPos = skipQuotes(activeInput, curPos);
+          if (curPos < n) topEnds.insert(curPos);
+          preEndPairs.emplace_back(rawEnd, curPos);
+        }
       }
     }
     std::unordered_map<size_t, std::string> endToCanonPrefix;
-    if (pass2Won && out[0].hasSlip && !out[0].canonicalCode.empty()) {
+    if (!out.empty() && pass2Won && out[0].hasSlip && !out[0].canonicalCode.empty()) {
       std::vector<std::string_view> codeToks;
       const std::string_view code = out[0].canonicalCode;
       for (size_t i = 0; i < code.size();) {
@@ -1958,9 +1984,10 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       return it == endToCanonPrefix.end() ? nullptr : &it->second;
     };
     std::unordered_set<uint16_t> pass1AlignedEnds;
+    const bool alignAllPrefixes = out.empty();
     for (const auto &a : lattice1[start0]) {
       if (a.nextPos >= n || a.hasPassthrough) continue;
-      if (topEnds.count(a.end) || topEnds.count(a.nextPos)) {
+      if (alignAllPrefixes || topEnds.count(a.end) || topEnds.count(a.nextPos)) {
         if (const std::string *expected = expectedCanonFor(a); expected && a.canonicalCode != *expected) {
           unaligned.push_back(&a);
           continue;
@@ -1971,7 +1998,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
         unaligned.push_back(&a);
       }
     }
-    if (pass2Won && !lattice2.empty() && out[0].hasSlip && !endToCanonPrefix.empty()) {
+    if (!out.empty() && pass2Won && !lattice2.empty() && out[0].hasSlip && !endToCanonPrefix.empty()) {
       for (const auto &a : lattice2[start0]) {
         if (a.nextPos >= n || a.hasPassthrough || a.edits == 0) continue;
         if (!topEnds.count(a.end) && !topEnds.count(a.nextPos)) continue;
@@ -2189,6 +2216,11 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     }
   }
 
+  // Guaranteed non-empty fallback (#563) when input has no valid Han, prefix, or Latin/CN-EN candidates (e.g. "vvv").
+  if (out.empty() && !compact.empty()) {
+    pushUnique({compact, {}, compact, {}, n, -100.0f, false, true, false, false, true});
+  }
+
   // --- Emoji candidates (when emoji=true, place primary emoji right after top Han candidate and any secondary
   // emojis after the top 4 slots so homophones stay inside top-3 and zh_lm's kScored=4 window) ---
   // Insert unconditionally before truncating so candidate indices are prefix-consistent for any maxCandidates.
@@ -2271,8 +2303,8 @@ std::vector<DecodedCandidate> PinyinLattice::decodeCorrections(std::string_view 
   // decode in O(N) while clean exact inputs (e.g. daguo -> 大国, toutai -> 投胎) never emit bogus corrections.
   const auto lattice2 = buildWordLattice(activeInput, dag2, nullptr, true, 2, true);
   auto best = runViterbiNBest(activeInput, lattice2, maxCandidates, -1, false);
-  if (best.empty() || !best[0].hasSlip) return {};
-  std::erase_if(best, [](const DecodedCandidate &c) { return !c.hasSlip; });
+  if (best.empty() || !best[0].hasSlip || best[0].hasPassthrough) return {};
+  std::erase_if(best, [](const DecodedCandidate &c) { return !c.hasSlip || c.hasPassthrough; });
   return best;
 }
 

@@ -128,6 +128,7 @@ class PinyinLattice {
     int32_t userCommits = 0;       // 9-key: UserStore commit count for cross-reading ranking
     int64_t userLastTime = 0;      // 9-key: UserStore recency timestamp for cross-reading ranking
     int32_t userWeight = 0;        // 9-key: UserStore My word weight for cross-reading ranking
+    bool isLatin = false;          // curated LATN kind=1 full-span arc (#804)
   };
 
   struct NineKeyPartialPrefix {

@@ -4054,5 +4054,87 @@ TEST(ChinesePinyinModelTest, TraditionalUsesBuiltInDictTables) {
   for (const auto &c : eng->candidates(10)) next.push_back(c.text);
   EXPECT_NE(std::ranges::find(next, "好"), next.end()) << testing::PrintToString(next);
 }
+
+TEST(ChinesePinyinModelTest, CnEnHybridsStayFirstAndNoPassthroughMashups) {
+  PinyinPaths pp{ZH_DICT, 0, 0, "", true};
+  auto base = makePinyin(pp);
+  ASSERT_TRUE(base->available());
+  Settings s;
+  s.pageSize = 6;
+  base->applySettings(s, false);
+  ChineseModelPaths zhPaths{ZH_MODEL, 1};
+  zhPaths.synchronous = true;
+  auto eng = withChineseModel(std::move(base), zhPaths, nullptr);
+
+  auto query = [&](const std::string &ctx, const std::string &in, int max = 15) {
+    eng->clear();
+    eng->setContext(ctx, "", false);
+    for (char c : in) eng->key({static_cast<uint32_t>(c), 0, false});
+    std::vector<std::string> out;
+    for (const auto &c : eng->candidates(max)) out.push_back(c.text);
+    return out;
+  };
+
+  // #804: txu ranks T恤 at #1 (with preedit "txu") even with Chinese LM enabled, with no 同学u/体系u passthroughs.
+  auto hasLowerAscii = [](const std::string &cand) {
+    return std::ranges::any_of(cand, [](unsigned char ch) { return ch >= 'a' && ch <= 'z'; });
+  };
+  const auto txu = query("", "txu");
+  ASSERT_FALSE(txu.empty());
+  EXPECT_EQ(txu[0], "T恤") << testing::PrintToString(txu);
+  EXPECT_EQ(eng->preedit().text(), "txu");
+  for (const auto &cand : txu) {
+    EXPECT_FALSE(hasLowerAscii(cand)) << "unexpected ASCII passthrough mashup on txu: " << cand;
+  }
+  eng->key({' ', 0, false});
+  EXPECT_EQ(eng->takeCommit(), "T恤");
+
+  // Other curated CN-EN hybrids stay #1 even with Chinese LM enabled, with no raw-ASCII passthrough mashups.
+  for (const auto &[in, want] : std::vector<std::pair<std::string, std::string>>{
+           {"agu", "A股"},
+           {"bchao", "B超"},
+           {"kge", "K歌"},
+           {"ptu", "P图"},
+           {"cpan", "C盘"},
+           {"upan", "U盘"},
+           {"vxin", "V信"},
+           {"xguang", "X光"},
+       }) {
+    const auto list = query("", in);
+    ASSERT_FALSE(list.empty()) << in;
+    EXPECT_EQ(list[0], want) << "input=" << in << " list=" << testing::PrintToString(list);
+    for (const auto &cand : list) {
+      EXPECT_FALSE(hasLowerAscii(cand)) << "unexpected ASCII passthrough mashup on " << in << ": " << cand;
+    }
+  }
+
+  // Auto-imported CC-CEDICT entries (-4.0) must not hijack everyday pure-Han words.
+  EXPECT_NE(query("", "kren").at(0), "K人");
+  EXPECT_EQ(query("", "pmin").at(0), "平民");
+  EXPECT_NE(query("", "gdian").at(0), "G点");
+  EXPECT_NE(query("", "kfen").at(0), "K粉");
+
+  // Ordinary pure-Han partial-pinyin inputs keep competitive 2-arc sentences in the top 4.
+  {
+    const auto nia = query("", "nia", 6);
+    const auto it = std::ranges::find(nia, "你啊");
+    ASSERT_NE(it, nia.end()) << testing::PrintToString(nia);
+    EXPECT_LT(it - nia.begin(), 4) << testing::PrintToString(nia);
+
+    const auto haia = query("", "hai'a", 6);
+    const auto hit = std::ranges::find(haia, "还啊");
+    ASSERT_NE(hit, haia.end()) << testing::PrintToString(haia);
+    EXPECT_LT(hit - haia.begin(), 4) << testing::PrintToString(haia);
+  }
+
+  // Common pure-Han collisions stay pure-Han #1, and numeric date/time triggers on abbreviations (sj) do not pin.
+  EXPECT_EQ(query("", "bilibili").at(0), "哔哩哔哩");
+  EXPECT_EQ(query("", "ai").at(0), "爱");
+  EXPECT_EQ(query("", "bug").at(0), "不过");
+  EXPECT_EQ(query("", "aq").at(0), "安全");
+  const auto sj = query("哇，那天放", "sj");
+  ASSERT_FALSE(sj.empty());
+  EXPECT_EQ(sj[0].find(':'), std::string::npos) << "time trigger hijacked sj abbr: " << testing::PrintToString(sj);
+}
 #endif
 #endif
