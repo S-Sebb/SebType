@@ -546,12 +546,15 @@ std::string SebTypeApp::forget(const std::string &id) {
 
 std::string SebTypeApp::forget(Lang lang) {
   Engine *e = core_->engine(lang);
-  if (!e) return {};
+  if (!e) {
+    core_->clearRecentContext();
+    return {};
+  }
   if (lang == Lang::Japanese) {
     e->save();
     e->deploy();
   }
-  e->forget();
+  core_->forget(lang);
   std::string err = e->forgetError();
   if (lang == Lang::Chinese && activeScheme_ == ChineseScheme::Pinyin) {
     const fs::path zhDir = zhUserDir();

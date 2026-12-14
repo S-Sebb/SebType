@@ -150,13 +150,6 @@ constexpr uint32_t space = 0x20, BackSpace = 0xff08, Return = 0xff0d, Up = 0xff5
                    Page_Down = 0xff56, KP_Enter = 0xff8d, KP_0 = 0xffb0;
 }
 
-void popLastUtf8Char(std::string &s) {
-  if (s.empty()) return;
-  size_t n = s.size() - 1;
-  while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xc0u) == 0x80u) --n;
-  s.erase(n);
-}
-
 bool han(char32_t c) { return (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) || (c >= 0x20000 && c <= 0x3134f); }
 
 std::vector<char32_t> codePoints(const std::string &s) {
@@ -707,7 +700,7 @@ class Chinese final : public Engine {
     const bool composing = rime_->composing(), taken = rime_->key(k);
     if (!k.release && !taken && !composing && !paths_.fieldText && !isModifier(k.sym)) {
       const bool noMod = !(k.mods & (mod::Ctrl | mod::Alt | mod::Super));
-      if (noMod && k.sym == ks::BackSpace) popLastUtf8Char(context_);
+      if (noMod && k.sym == ks::BackSpace) RecentContext::popLastUtf8Char(context_);
       else if (noMod && (k.sym == ks::Return || k.sym == ks::KP_Enter)) context_.clear();
       else if (noMod && k.sym >= 0x20 && k.sym < 0x7f) remember(std::string(1, char(k.sym)));
       else context_.clear();
@@ -872,8 +865,15 @@ class Chinese final : public Engine {
   }
   void setRecentContext(const RecentContext *recent, const std::string &scope) override {
     rime_->setRecentContext(recent, scope);
+    if (recent_ == recent && recentScope_ == scope) return;
     recent_ = recent;
     recentScope_ = scope;
+    {
+      std::lock_guard g(mutex_);
+      result_.clear();
+      resultRev_ = ~uint64_t{0};
+    }
+    changed();
   }
   void moveCursor(int chars) override {
     rime_->moveCursor(chars);
@@ -957,22 +957,8 @@ class Chinese final : public Engine {
 
   std::string effectiveLmContext() const {
     if (field_ != Field::Text || !recent_ || recentScope_.empty()) return context_;
-    if (context_.size() >= kContextBytes) return context_;
     const std::string rec = recent_->recentText(recentScope_, kContextBytes);
-    if (rec.empty()) return context_;
-    if (context_.empty()) return rec + "\n";
-    if (context_.starts_with(rec)) return context_;
-    std::string combined;
-    combined.reserve(rec.size() + 1 + context_.size());
-    combined.append(rec);
-    combined.push_back('\n');
-    combined.append(context_);
-    if (combined.size() > kContextBytes) {
-      size_t cut = combined.size() - kContextBytes;
-      while (cut < combined.size() && (static_cast<unsigned char>(combined[cut]) & 0xc0u) == 0x80u) ++cut;
-      combined.erase(0, cut);
-    }
-    return combined;
+    return RecentContext::composeContext(rec, context_, kContextBytes);
   }
 
   static std::string activePreeditText(const Preedit &p) {
@@ -1444,8 +1430,8 @@ class Chinese final : public Engine {
         auto toSimp = [&](const std::string &s) { return job.traditional ? rime_->toSimplified(s) : s; };
         for (const auto &t : job.rime) {
           const std::string simp = toSimp(t);
-          const float w = std::max(recent_->recencyWeight(recentScope_, t),
-                                   simp != t ? recent_->recencyWeight(recentScope_, simp) : 0.0f);
+          const float w = std::max(recent_->recencyWeight(recentScope_, t, Lang::Chinese),
+                                   simp != t ? recent_->recencyWeight(recentScope_, simp, Lang::Chinese) : 0.0f);
           if (w > 0.0f) job.sessionWeights[simp] = std::max(job.sessionWeights[simp], w);
         }
         if (!job.nineKey) {
@@ -1453,7 +1439,7 @@ class Chinese final : public Engine {
           for (char c : job.input)
             if (c != '\'') rawLetters.push_back(c);
           if (!rawLetters.empty()) {
-            const auto matches = recent_->matchingEntries(recentScope_, rawLetters, 6);
+            const auto matches = recent_->matchingEntries(recentScope_, rawLetters, 6, Lang::Chinese);
             for (const auto &m : matches) {
               const std::string simp = toSimp(m.text);
               if (!wholeInput(simp, n)) continue;

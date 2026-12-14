@@ -60,6 +60,7 @@ class Core {
   std::string activeScope() const;
   const RecentContext &recentContext() const { return recent_; }
   // Wipes all in-memory RecentContext/SessionCache buffers and forgets learned history on engines.
+  void clearRecentContext();
   void forget();
   void forget(Lang lang);
   // Ends a language's Shift tap English (#489), so a switch into it types the language at once (あ/ア stays).
@@ -169,9 +170,8 @@ class Core {
   std::string effectiveScope() const;
   void syncRecentContext();
   std::string captureCommitReading(Engine *e) const;
-  void observeCommit(const std::string &committed, const std::string &reading);
+  void observeCommit(const std::string &committed, const std::string &reading, bool recordSession = true);
   void flushPendingTurn();
-  void popPendingTurnChar();
 
   EngineFactory factory_;
   Settings settings_;

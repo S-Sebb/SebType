@@ -113,13 +113,6 @@ std::string tailUtf8Chars(const std::string &s, size_t maxChars) {
   return s.substr(i);
 }
 
-void popLastUtf8Char(std::string &s) {
-  if (s.empty()) return;
-  size_t n = s.size() - 1;
-  while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xc0u) == 0x80u) --n;
-  s.erase(n);
-}
-
 bool hasKanjiText(std::string_view s) {
   for (size_t pos = 0; pos < s.size();) {
     const char32_t c = ja::nextCodepoint(s, pos);
@@ -209,8 +202,8 @@ class JapaneseModel final : public Engine {
     if (!k.release && !taken && !wasComposing && !paths_.fieldText && !isModifierKey(k.sym)) {
       const bool noMod = !(k.mods & (mod::Ctrl | mod::Alt | mod::Super));
       if (noMod && k.sym == ks::BackSpace) {
-        popLastUtf8Char(context_);
-        popLastUtf8Char(lmContext_);
+        RecentContext::popLastUtf8Char(context_);
+        RecentContext::popLastUtf8Char(lmContext_);
       } else if (noMod && (k.sym == ks::Return || k.sym == ks::KP_Enter)) {
         context_.clear();
         lmContext_.clear();
@@ -459,8 +452,16 @@ class JapaneseModel final : public Engine {
 
   void setRecentContext(const RecentContext *recent, const std::string &scope) override {
     base_->setRecentContext(recent, scope);
+    if (recent_ == recent && recentScope_ == scope) return;
     recent_ = recent;
     recentScope_ = scope;
+    {
+      std::lock_guard g(mutex_);
+      result_ = {};
+      resultRev_ = ~uint64_t{0};
+    }
+    invalidateShown();
+    changed(/*enteredConversion=*/false, bridge_ ? bridge_->isTouch() : paths_.fieldText);
   }
 
   void moveCursor(int chars) override {
@@ -569,9 +570,7 @@ class JapaneseModel final : public Engine {
     if (ja::utf8CharCount(lmContext_) >= kLmContextMaxChars) return lmContext_;
     const std::string rec = recent_->recentText(recentScope_, kContextBytes);
     if (rec.empty()) return lmContext_;
-    if (lmContext_.empty()) return rec + "\n";
-    if (lmContext_.starts_with(rec)) return lmContext_;
-    return tailUtf8Chars(rec + "\n" + lmContext_, kLmContextMaxChars);
+    return tailUtf8Chars(RecentContext::composeContext(rec, lmContext_, kContextBytes), kLmContextMaxChars);
   }
 
   struct ConversionOutcome {
@@ -915,10 +914,10 @@ class JapaneseModel final : public Engine {
       std::vector<std::pair<std::string, float>> sessionInject;
       if (learning_ && recent_ && !recentScope_.empty()) {
         for (const auto &c : convs) {
-          const float w = recent_->recencyWeight(recentScope_, c.text);
+          const float w = recent_->recencyWeight(recentScope_, c.text, Lang::Japanese);
           if (w > 0.0f) sessionWeights[c.text] = w;
         }
-        for (const auto &m : recent_->matchingEntries(recentScope_, reading, 4)) {
+        for (const auto &m : recent_->matchingEntries(recentScope_, reading, 4, Lang::Japanese)) {
           if (m.reading != reading || !allJapaneseText(m.text)) continue;
           if (katakanaMode && m.text != exactKata && !ja::isKatakanaText(m.text)) continue;
           sessionWeights[m.text] = std::max(sessionWeights[m.text], m.weight);
@@ -1041,10 +1040,10 @@ class JapaneseModel final : public Engine {
       }
       if (learning_ && recent_ && !recentScope_.empty()) {
         for (const auto &t : job.baseTexts) {
-          const float w = recent_->recencyWeight(recentScope_, t);
+          const float w = recent_->recencyWeight(recentScope_, t, Lang::Japanese);
           if (w > 0.0f) job.sessionWeights[t] = w;
         }
-        for (const auto &m : recent_->matchingEntries(recentScope_, reading, 4)) {
+        for (const auto &m : recent_->matchingEntries(recentScope_, reading, 4, Lang::Japanese)) {
           if (!eligibleText(m.text)) continue;
           job.sessionWeights[m.text] = std::max(job.sessionWeights[m.text], m.weight);
           const bool inBase = std::ranges::find(job.baseTexts, m.text) != job.baseTexts.end();

@@ -1126,20 +1126,29 @@ TEST(JapaneseModelTest, DeepContextBackspaceRecentContextForgetAndSessionCache) 
     auto now = std::chrono::steady_clock::time_point{std::chrono::seconds(4000)};
     RecentContext rc([&] { return now; });
     rc.recordTurn("app.ja", "病院でもらった薬が");
-    rc.recordCommit("app.ja", "菊", "きく");
+    rc.recordCommit("app.ja", "稀玖", "きく", Lang::Japanese);
     eng->setRecentContext(&rc, "app.ja");
 
     // Empty live context: zero-query nextWords must NOT fire from RecentContext.
     eng->setContext("", "", false);
     EXPECT_TRUE(eng->candidates(5).empty());
 
-    // Active typing with SessionCache entry "菊" (not in mini.dict) injects "菊" into Touch candidates!
+    // Active typing with SessionCache entry "稀玖" (not in mini.dict or LM beam) injects "稀玖" into Touch candidates!
     typeAscii(*eng, "kiku");
     const auto cands = eng->candidates(10);
     bool foundKiku = false;
     for (const auto &c : cands) {
-      if (c.text == "菊") foundKiku = true;
+      if (c.text == "稀玖") foundKiku = true;
     }
-    EXPECT_TRUE(foundKiku) << "Expected SessionCache-injected 菊 in candidates";
+    EXPECT_TRUE(foundKiku) << "Expected SessionCache-injected 稀玖 in candidates";
+
+    // Revoking scope immediately invalidates cached list so "稀玖" disappears.
+    eng->setRecentContext(&rc, "");
+    const auto afterRevoke = eng->candidates(10);
+    bool stillHasKiku = false;
+    for (const auto &c : afterRevoke) {
+      if (c.text == "稀玖") stillHasKiku = true;
+    }
+    EXPECT_FALSE(stillHasKiku) << "Stale SessionCache candidate survived scope revocation";
   }
 }

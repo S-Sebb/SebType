@@ -261,27 +261,31 @@ void Core::syncRecentContext() {
 }
 
 void Core::setScope(const std::string &scope, bool named) {
-  const std::string nextScope = named ? scope : std::string{};
+  const bool valid = named && !scope.empty() && scope != "wayland-unknown";
+  const std::string nextScope = valid ? scope : std::string{};
   if (nextScope == scope_) return;
   flushPendingTurn();
   scope_ = nextScope;
   syncRecentContext();
 }
 
-void Core::forget() {
+void Core::clearRecentContext() {
   recent_.clearAll();
   pendingTurn_.clear();
+}
+
+void Core::forget() {
+  clearRecentContext();
   forEachEngine([](Engine &e) { e.forget(); });
 }
 
 void Core::forget(Lang lang) {
-  recent_.clearAll();
-  pendingTurn_.clear();
+  clearRecentContext();
   if (auto *e = engine(lang)) e->forget();
 }
 
 std::string Core::captureCommitReading(Engine *e) const {
-  if (!e || !e->composing()) return {};
+  if (!canRecordRecent() || !e || !e->composing()) return {};
   if (lang_ == Lang::Chinese) {
     const Preedit p = e->preedit();
     if (!p.segments.empty() && p.segments.back().highlight) {
@@ -307,37 +311,32 @@ void Core::flushPendingTurn() {
   pendingTurn_.clear();
 }
 
-void Core::popPendingTurnChar() {
-  if (pendingTurn_.empty()) return;
-  size_t n = pendingTurn_.size() - 1;
-  while (n > 0 && (static_cast<unsigned char>(pendingTurn_[n]) & 0xc0u) == 0x80u) --n;
-  pendingTurn_.erase(n);
-}
-
-void Core::observeCommit(const std::string &committed, const std::string &reading) {
+void Core::observeCommit(const std::string &committed, const std::string &reading, bool recordSession) {
   if (committed.empty() || !canRecordRecent()) return;
   const auto now = clock_();
-  if (lang_ == Lang::English) {
-    size_t i = 0;
-    while (i < committed.size()) {
-      while (i < committed.size() && !isEnglishWordChar(static_cast<unsigned char>(committed[i]))) ++i;
-      const size_t start = i;
-      while (i < committed.size() && isEnglishWordChar(static_cast<unsigned char>(committed[i]))) ++i;
-      std::string_view word(committed.data() + start, i - start);
-      while (!word.empty() && word.front() == '\'') word.remove_prefix(1);
-      while (!word.empty() && word.back() == '\'') word.remove_suffix(1);
-      if (word.size() >= 2 && hasSessionWordChar(word)) {
-        recent_.recordCommit(scope_, word, asciiLower(word), now);
+  if (recordSession) {
+    if (lang_ == Lang::English) {
+      size_t i = 0;
+      while (i < committed.size()) {
+        while (i < committed.size() && !isEnglishWordChar(static_cast<unsigned char>(committed[i]))) ++i;
+        const size_t start = i;
+        while (i < committed.size() && isEnglishWordChar(static_cast<unsigned char>(committed[i]))) ++i;
+        std::string_view word(committed.data() + start, i - start);
+        while (!word.empty() && word.front() == '\'') word.remove_prefix(1);
+        while (!word.empty() && word.back() == '\'') word.remove_suffix(1);
+        if (word.size() >= 2 && hasSessionWordChar(word)) {
+          recent_.recordCommit(scope_, word, asciiLower(word), now, Lang::English);
+        }
       }
-    }
-  } else {
-    std::string_view tok = committed;
-    while (!tok.empty() && (tok.front() == ' ' || tok.front() == '\t' || tok.front() == '\r' || tok.front() == '\n'))
-      tok.remove_prefix(1);
-    while (!tok.empty() && (tok.back() == ' ' || tok.back() == '\t' || tok.back() == '\r' || tok.back() == '\n'))
-      tok.remove_suffix(1);
-    if (!tok.empty() && hasSessionWordChar(tok)) {
-      recent_.recordCommit(scope_, tok, reading, now);
+    } else {
+      std::string_view tok = committed;
+      while (!tok.empty() && (tok.front() == ' ' || tok.front() == '\t' || tok.front() == '\r' || tok.front() == '\n'))
+        tok.remove_prefix(1);
+      while (!tok.empty() && (tok.back() == ' ' || tok.back() == '\t' || tok.back() == '\r' || tok.back() == '\n'))
+        tok.remove_suffix(1);
+      if (!tok.empty() && hasSessionWordChar(tok)) {
+        recent_.recordCommit(scope_, tok, reading, now, lang_);
+      }
     }
   }
 
@@ -350,9 +349,7 @@ void Core::observeCommit(const std::string &committed, const std::string &readin
       while (i < committed.size() && committed[i] != '\n' && committed[i] != '\r') ++i;
       pendingTurn_.append(committed, start, i - start);
       if (pendingTurn_.size() > RecentContext::kMaxTurnBytesPerScope) {
-        size_t cut = pendingTurn_.size() - RecentContext::kMaxTurnBytesPerScope;
-        while (cut < pendingTurn_.size() && (static_cast<unsigned char>(pendingTurn_[cut]) & 0xc0u) == 0x80u) ++cut;
-        pendingTurn_.erase(0, cut);
+        pendingTurn_ = RecentContext::utf8Tail(pendingTurn_, RecentContext::kMaxTurnBytesPerScope);
       }
     }
   }
@@ -361,13 +358,12 @@ void Core::observeCommit(const std::string &committed, const std::string &readin
 void Core::setSettings(Settings settings) {
   settings_ = std::move(settings);
   if (!settings_.learning) {
-    recent_.clearAll();
-    pendingTurn_.clear();
+    clearRecentContext();
   }
   const std::string eff = effectiveScope();
   forEachEngine([&](Engine &e) {
-    e.applySettings(settings_, settings_.learning && fieldLearning_);
     e.setRecentContext(&recent_, eff);
+    e.applySettings(settings_, settings_.learning && fieldLearning_);
   });
   if (settings_.languages.empty()) settings_.languages.push_back(Lang::English);
   const auto &on = settings_.languages;
@@ -414,7 +410,7 @@ void Core::switchTo(Lang lang) {
   if (settings_.commitOnSwitch) {
     const std::string unf = unfinished();
     commit_ += unf;
-    observeCommit(unf, {});
+    observeCommit(unf, {}, /*recordSession=*/false);
   }
   if (auto *e = running(lang_)) e->clear();
   endLatin(lang_);
@@ -438,7 +434,9 @@ void Core::focusApp(const std::string &app, bool preserveShift) {
   if (!app_.empty()) apps_[app_] = {lang_, ownOther_ ? std::optional(lastOther_) : std::nullopt};
   flushPendingTurn();
   app_ = app;
-  scope_ = app;
+  // Scope is strictly opt-in via setScope(id, named) so untrusted/sentinel IDs (e.g. "wayland-unknown")
+  // never silently share a RecentContext bucket across unrelated apps.
+  scope_.clear();
   syncRecentContext();
   const Lang home = settings_.languages.front();
   AppLanguages next{home, std::nullopt};
@@ -466,8 +464,9 @@ void Core::rebindApp(const std::string &app) {
                       ? focusedEntry_
                       : AppLanguages{lang_, ownOther_ ? std::optional(lastOther_) : std::nullopt};
   }
+  flushPendingTurn();
   app_ = app;
-  scope_ = app;
+  scope_.clear();
   syncRecentContext();
   const Lang home = settings_.languages.front();
   if (lang_ == home) {
@@ -532,7 +531,7 @@ void Core::flush() {
     e->flush();
     const std::string committed = e->takeCommit();
     commit_ += committed;
-    observeCommit(committed, preReading);
+    observeCommit(committed, preReading, !e->composing());
   }
 }
 
@@ -541,7 +540,7 @@ void Core::flushInput() {
     e->flushInput();
     const std::string committed = e->takeCommit();
     commit_ += committed;
-    observeCommit(committed, {});
+    observeCommit(committed, {}, /*recordSession=*/false);
   }
 }
 
@@ -566,7 +565,7 @@ void Core::selectCandidate(int index) {
     e->selectAt(index);
     const std::string committed = e->takeCommit();
     commit_ += committed;
-    observeCommit(committed, preReading);
+    observeCommit(committed, preReading, !e->composing());
   }
 }
 
@@ -576,9 +575,11 @@ void Core::setField(Field field, bool learning) {
   if (!canRecordRecent()) pendingTurn_.clear();
   const std::string eff = effectiveScope();
   forEachEngine([&](Engine &e) {
+    // Push updated/revoked scope BEFORE setField()/applySettings() so engine transitions never schedule
+    // LM work under a stale scope.
+    e.setRecentContext(&recent_, eff);
     e.setField(field);
     e.applySettings(settings_, settings_.learning && learning);
-    e.setRecentContext(&recent_, eff);
   });
 }
 
@@ -660,7 +661,7 @@ bool Core::key(const Key &k) {
     const bool taken = e->key(k);
     const std::string committed = e->takeCommit();
     commit_ += committed;
-    observeCommit(committed, {});
+    observeCommit(committed, {}, /*recordSession=*/false);
     if (lang_ == Lang::Chinese && readiness() == Readiness::Ready && (capsLock_ != wasCaps || e->latin() != wasLatin))
       notice_ = true;
     return taken;
@@ -693,7 +694,7 @@ bool Core::key(const Key &k) {
         e->setLatin(!e->latin());
         const std::string committed = e->takeCommit();
         commit_ += committed;
-        observeCommit(committed, {});
+        observeCommit(committed, {}, /*recordSession=*/false);
         notice_ = lang_ == Lang::Chinese;
         return true;
       }
@@ -755,24 +756,25 @@ bool Core::key(const Key &k) {
   const bool taken = e->key(k);
   const std::string committed = e->takeCommit();
   commit_ += committed;
-  observeCommit(committed, preReading);
-  if (!k.release && !taken && !wasComposing && !isModifier(k.sym)) {
+  observeCommit(committed, preReading, !e->composing());
+  if (!k.release && !taken && !isModifier(k.sym)) {
     const bool plain = !(k.mods & (mod::Ctrl | mod::Alt | mod::Super));
     if (plain && (k.sym == ks::Return || k.sym == ks::KP_Enter)) {
+      // Flush turn on unconsumed Enter even if the key just committed a composing word (e.g. English Enter).
       flushPendingTurn();
-    } else if (plain && k.sym == ks::BackSpace) {
-      popPendingTurnChar();
-    } else if (plain && k.sym >= 0x20 && k.sym < 0x7f) {
-      if (canRecordRecent()) {
-        pendingTurn_.push_back(static_cast<char>(k.sym));
-        if (pendingTurn_.size() > RecentContext::kMaxTurnBytesPerScope) {
-          size_t cut = pendingTurn_.size() - RecentContext::kMaxTurnBytesPerScope;
-          while (cut < pendingTurn_.size() && (static_cast<unsigned char>(pendingTurn_[cut]) & 0xc0u) == 0x80u) ++cut;
-          pendingTurn_.erase(0, cut);
+    } else if (!wasComposing) {
+      if (plain && k.sym == ks::BackSpace) {
+        RecentContext::popLastUtf8Char(pendingTurn_);
+      } else if (plain && k.sym >= 0x20 && k.sym < 0x7f) {
+        if (canRecordRecent()) {
+          pendingTurn_.push_back(static_cast<char>(k.sym));
+          if (pendingTurn_.size() > RecentContext::kMaxTurnBytesPerScope) {
+            pendingTurn_ = RecentContext::utf8Tail(pendingTurn_, RecentContext::kMaxTurnBytesPerScope);
+          }
         }
+      } else {
+        pendingTurn_.clear();
       }
-    } else {
-      pendingTurn_.clear();
     }
   }
   if (e->latin() != wasLatin && lang_ == Lang::Chinese) notice_ = true;  // Rime's Caps Lock switch
@@ -822,7 +824,7 @@ void Core::select(int indexOnPage) {
     e->select(indexOnPage);
     const std::string committed = e->takeCommit();
     commit_ += committed;
-    observeCommit(committed, preReading);
+    observeCommit(committed, preReading, !e->composing());
   }
 }
 
@@ -833,7 +835,7 @@ void Core::changePage(bool next) {
 void Core::focusOut() {
   const std::string unf = unfinished();
   commit_ += unf;
-  observeCommit(unf, {});
+  observeCommit(unf, {}, /*recordSession=*/false);
   flushPendingTurn();
   clear();
 }
@@ -866,7 +868,7 @@ void Core::setAlternate(bool on) {
     e->setAlternate(on);
     const std::string committed = e->takeCommit();
     commit_ += committed;
-    observeCommit(committed, {});
+    observeCommit(committed, {}, /*recordSession=*/false);
   }
 }
 

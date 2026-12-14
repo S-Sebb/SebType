@@ -389,6 +389,7 @@ class English : public Engine {
 
   bool key(const Key &k) override {
     if (k.release) return false;
+    if (field_ == Field::Password) return false;
     const char32_t c = keyChar(k.sym);
     // Only the key right after a correction may undo it, and only the one after a reverted word or the
     // punctuation after it adds the space the revert took (its phantom space).
@@ -573,6 +574,7 @@ class English : public Engine {
 
   // A tap picks from the list last shown, never from a ranking that came after it (#310).
   void selectAt(int index) override {
+    if (field_ == Field::Password) return;
     const auto l = shown_;
     if (index < 0 || size_t(index) >= l.size()) return;
     // The list of a word committed since, kept until the next words come (#450): it can't replace that word.
@@ -629,8 +631,10 @@ class English : public Engine {
     prox_.setLayout(layout);
   }
   void setRecentContext(const RecentContext *recent, const std::string &scope) override {
+    if (recent_ == recent && recentScope_ == scope) return;
     recent_ = recent;
     recentScope_ = scope;
+    changed();
   }
   // A word the cursor touches is reopened.
   void setContext(const std::string &before, const std::string &after, bool selection) override {
@@ -640,13 +644,7 @@ class English : public Engine {
       after_.clear();
       selection_ = false;
     } else {
-      if (before.size() > kContextChars) {
-        size_t cut = before.size() - kContextChars;
-        while (cut < before.size() && (static_cast<unsigned char>(before[cut]) & 0xc0u) == 0x80u) ++cut;
-        context_ = before.substr(cut);
-      } else {
-        context_ = before;
-      }
+      context_ = RecentContext::utf8Tail(before, kContextChars);
       after_ = after;
       selection_ = selection;
     }
@@ -944,22 +942,8 @@ class English : public Engine {
 
   std::string effectiveLmContext() const {
     if (field_ != Field::Text || !recent_ || recentScope_.empty()) return context_;
-    if (context_.size() >= kContextChars) return context_;
     const std::string rec = recent_->recentText(recentScope_, kContextChars);
-    if (rec.empty()) return context_;
-    if (context_.empty()) return rec + "\n";
-    if (context_.starts_with(rec)) return context_;
-    std::string combined;
-    combined.reserve(rec.size() + 1 + context_.size());
-    combined.append(rec);
-    combined.push_back('\n');
-    combined.append(context_);
-    if (combined.size() > kContextChars) {
-      size_t cut = combined.size() - kContextChars;
-      while (cut < combined.size() && (static_cast<unsigned char>(combined[cut]) & 0xc0u) == 0x80u) ++cut;
-      combined.erase(0, cut);
-    }
-    return combined;
+    return RecentContext::composeContext(rec, context_, kContextChars);
   }
 
   void t9DispatchLm() {
@@ -1058,7 +1042,7 @@ class English : public Engine {
     std::vector<std::string> sessionWords;
     bool sessionExact = false;
     if (field_ == Field::Text && learning_ && recent_ && !recentScope_.empty() && !typedLowerText.empty()) {
-      for (const auto &m : recent_->matchingEntries(recentScope_, typedLowerText, 6)) {
+      for (const auto &m : recent_->matchingEntries(recentScope_, typedLowerText, 6, Lang::English)) {
         const std::string w = asciiApostrophes(m.text);
         const auto wcps = codePoints(w);
         if (wcps.size() < 2 || wcps.size() >= size_t(kMaxWordLength)) continue;
@@ -1395,12 +1379,7 @@ class English : public Engine {
     rankWanted_.reset();
   }
 
-  void dropLastChar() {
-    if (context_.empty()) return;
-    size_t n = context_.size() - 1;
-    while (n > 0 && (context_[n] & 0xc0) == 0x80) n--;
-    context_.erase(n);
-  }
+  void dropLastChar() { RecentContext::popLastUtf8Char(context_); }
 
   void changed() {
     std::lock_guard g(mutex_);

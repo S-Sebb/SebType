@@ -626,12 +626,13 @@ Reply handle(const Request &q, HANDLE pipe) {
     case Op::Forget:  // at once, under the lock: no key reaches the engine meanwhile;
                       // never on the idle queue, the Configurator waits for it
       if (q.lang == Lang::Japanese && !core->running(Lang::Japanese)) {
+        core->clearRecentContext();
         auto ja = makeJapanese({"", 0, 0, u8(japaneseUserDir()), u8(legacyMozcDir()), false});
         ja->forget();
         extraForgetError = ja->forgetError();
         ja.reset();
-      } else if (Engine *e = core->engine(q.lang)) {
-        e->forget();
+      } else {
+        core->forget(q.lang);
         if (q.lang == Lang::Chinese) extraForgetError = forgetOtherChineseScheme();
       }
       break;

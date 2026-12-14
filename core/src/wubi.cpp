@@ -41,16 +41,9 @@ constexpr uint32_t Delete = 0xffff;
 
 constexpr size_t kMaxRawInput = 64;
 constexpr float kLmRankWeight = 2.5f;
-constexpr float kSessionBoost = 3.0f;
+constexpr float kSessionBoost = 0.8f;
 constexpr size_t kLmMaxScored = 6;
 constexpr size_t kMaxContextBytes = 1024;
-
-void popLastUtf8Char(std::string &s) {
-  if (s.empty()) return;
-  size_t n = s.size() - 1;
-  while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xc0u) == 0x80u) --n;
-  s.erase(n);
-}
 
 int digitOf(uint32_t sym) {
   if (sym >= '0' && sym <= '9') return static_cast<int>(sym - '0');
@@ -219,7 +212,8 @@ class WubiEngine final : public Engine {
     if (k.mods & mod::Lock) {
       if (composing()) {
         commit_ += rawInput_;
-        clear();
+        appendContext(rawInput_);
+        clearComposition();
       }
       return false;
     }
@@ -443,7 +437,7 @@ class WubiEngine final : public Engine {
 
     // Not composing: track idle BackSpace/Enter/ASCII and handle full-width Chinese punctuation
     if (!hasShift && k.sym == ks::BackSpace) {
-      popLastUtf8Char(contextBefore_);
+      RecentContext::popLastUtf8Char(contextBefore_);
       lastCommittedDigit_ = false;
       lastDigitSep_ = 0;
       return false;
@@ -696,9 +690,11 @@ class WubiEngine final : public Engine {
   }
 
   void setRecentContext(const RecentContext *recent, const std::string &scope) override {
+    if (recent_ == recent && recentScope_ == scope) return;
     recent_ = recent;
     recentScope_ = scope;
     if (pinyinFallback_) pinyinFallback_->setRecentContext(recent, scope);
+    invalidate();
   }
 
   void moveCursor(int chars) override {
@@ -765,13 +761,7 @@ class WubiEngine final : public Engine {
     return std::ranges::any_of(exact, [&](const wubi::LookupMatch &m) { return m.text == text; });
   }
 
-  void trimContext() {
-    if (contextBefore_.size() <= kMaxContextBytes) return;
-    size_t cut = contextBefore_.size() - kMaxContextBytes;
-    // Advance past UTF-8 continuation bytes so we never slice inside a codepoint.
-    while (cut < contextBefore_.size() && (static_cast<unsigned char>(contextBefore_[cut]) & 0xC0) == 0x80) ++cut;
-    contextBefore_.erase(0, cut);
-  }
+  void trimContext() { contextBefore_ = RecentContext::utf8Tail(contextBefore_, kMaxContextBytes); }
 
   void appendContext(std::string_view text) {
     if (text.empty() || field_ == Field::Password) return;
@@ -781,22 +771,8 @@ class WubiEngine final : public Engine {
 
   std::string effectiveLmContext() const {
     if (field_ != Field::Text || !recent_ || recentScope_.empty()) return contextBefore_;
-    if (contextBefore_.size() >= kMaxContextBytes) return contextBefore_;
     const std::string rec = toSimplified(recent_->recentText(recentScope_, kMaxContextBytes));
-    if (rec.empty()) return contextBefore_;
-    if (contextBefore_.empty()) return rec + "\n";
-    if (contextBefore_.starts_with(rec)) return contextBefore_;
-    std::string combined;
-    combined.reserve(rec.size() + 1 + contextBefore_.size());
-    combined.append(rec);
-    combined.push_back('\n');
-    combined.append(contextBefore_);
-    if (combined.size() > kMaxContextBytes) {
-      size_t cut = combined.size() - kMaxContextBytes;
-      while (cut < combined.size() && (static_cast<unsigned char>(combined[cut]) & 0xC0) == 0x80) ++cut;
-      combined.erase(0, cut);
-    }
-    return combined;
+    return RecentContext::composeContext(rec, contextBefore_, kMaxContextBytes);
   }
 
   bool hasExactWubiMatch(std::string_view code) const {
@@ -858,34 +834,30 @@ class WubiEngine final : public Engine {
   }
 
   void applyLmTieBreak(std::vector<WubiCandidate> &exactDict) const {
-    // Only tie-break 4-character ambiguous codes; never perturb 1..3 char fixed 简码 muscle memory.
-    if (rawInput_.size() != 4 || exactDict.size() < 2) return;
+    // Only tie-break 4-character ambiguous codes when an LM scorer and context are available;
+    // never perturb 1..3 char fixed 简码 muscle memory or fixed 4-key defaults without an LM.
+    if (!lmScore_ || rawInput_.size() != 4 || exactDict.size() < 2) return;
+    const std::string effCtx = effectiveLmContext();
+    if (effCtx.empty()) return;
     const size_t n = std::min(exactDict.size(), kLmMaxScored);
+    std::vector<std::string> texts;
+    texts.reserve(n);
+    for (size_t i = 0; i < n; ++i) texts.push_back(exactDict[i].text);
+    const std::vector<float> scores = lmScore_(effCtx, texts);
+    if (scores.size() != n) return;
+
     std::vector<float> sessionWeights(n, 0.0f);
-    bool hasSession = false;
     if (field_ == Field::Text && learning_ && recent_ && !recentScope_.empty()) {
       for (size_t i = 0; i < n; ++i) {
         const std::string &simp = exactDict[i].text;
-        float w = recent_->recencyWeight(recentScope_, simp);
+        float w = recent_->recencyWeight(recentScope_, simp, Lang::Chinese);
         if (traditional_) {
           const std::string trad = toTraditional(simp);
-          if (trad != simp) w = std::max(w, recent_->recencyWeight(recentScope_, trad));
+          if (trad != simp) w = std::max(w, recent_->recencyWeight(recentScope_, trad, Lang::Chinese));
         }
         sessionWeights[i] = w;
-        if (w > 0.0f) hasSession = true;
       }
     }
-
-    const std::string effCtx = effectiveLmContext();
-    std::vector<float> scores;
-    if (lmScore_ && !effCtx.empty()) {
-      std::vector<std::string> texts;
-      texts.reserve(n);
-      for (size_t i = 0; i < n; ++i) texts.push_back(exactDict[i].text);
-      scores = lmScore_(effCtx, texts);
-    }
-    const bool useLm = scores.size() == n;
-    if (!useLm && !hasSession) return;
 
     struct Item {
       size_t origIdx;
@@ -894,7 +866,7 @@ class WubiEngine final : public Engine {
     std::vector<Item> ranked;
     ranked.reserve(n);
     for (size_t i = 0; i < n; ++i) {
-      const float lp = useLm ? (std::isfinite(scores[i]) ? scores[i] : -1e6f) : 0.0f;
+      const float lp = std::isfinite(scores[i]) ? scores[i] : -1e6f;
       const float prior = -kLmRankWeight * std::log(1.0f + static_cast<float>(i));
       const float rec = kSessionBoost * sessionWeights[i];
       ranked.push_back({i, lp + prior + rec});

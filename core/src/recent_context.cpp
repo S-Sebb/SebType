@@ -96,6 +96,32 @@ std::string RecentContext::utf8Tail(std::string_view s, size_t maxBytes) {
   return std::string(s.substr(cut));
 }
 
+void RecentContext::popLastUtf8Char(std::string &s) {
+  if (s.empty()) return;
+  size_t n = s.size() - 1;
+  while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xc0u) == 0x80u) --n;
+  s.erase(n);
+}
+
+std::string RecentContext::composeContext(std::string_view recent, std::string_view live, size_t maxBytes) {
+  if (maxBytes == 0) return {};
+  if (recent.empty() || live.size() >= maxBytes) return utf8Tail(live, maxBytes);
+  if (live.empty()) {
+    std::string out;
+    out.reserve(recent.size() + 1);
+    out.append(recent);
+    out.push_back('\n');
+    return utf8Tail(out, maxBytes);
+  }
+  if (live.find(recent) != std::string_view::npos) return utf8Tail(live, maxBytes);
+  std::string combined;
+  combined.reserve(recent.size() + 1 + live.size());
+  combined.append(recent);
+  combined.push_back('\n');
+  combined.append(live);
+  return utf8Tail(combined, maxBytes);
+}
+
 RecentContext::ScopeData &RecentContext::touchScopeLocked(const std::string &scope) {
   auto it = scopes_.find(scope);
   if (it != scopes_.end()) {
@@ -176,7 +202,7 @@ std::string RecentContext::recentText(const std::string &scope, size_t maxBytes)
 }
 
 void RecentContext::recordCommit(const std::string &scope, std::string_view text, std::string_view reading,
-                                 TimePoint now) {
+                                 TimePoint now, Lang lang) {
   if (scope.empty()) return;
   const std::string_view trimmed = trimTurn(text);
   if (trimmed.empty()) return;
@@ -187,7 +213,7 @@ void RecentContext::recordCommit(const std::string &scope, std::string_view text
                 [now](const SessionEntry &e) { return isExpired(e.lastTime, now, kSessionTtl); });
 
   for (auto &e : data.entries) {
-    if (e.text == trimmed) {
+    if (e.text == trimmed && e.lang == lang) {
       if (!reading.empty()) e.reading = std::string(reading);
       ++e.count;
       e.lastTime = now;
@@ -201,32 +227,38 @@ void RecentContext::recordCommit(const std::string &scope, std::string_view text
                                    });
     if (oldest != data.entries.end()) data.entries.erase(oldest);
   }
-  data.entries.push_back({std::string(trimmed), std::string(reading), 1, now});
+  data.entries.push_back({std::string(trimmed), std::string(reading), lang, 1, now});
 }
 
-void RecentContext::recordCommit(const std::string &scope, std::string_view text, std::string_view reading) {
-  recordCommit(scope, text, reading, clock_());
+void RecentContext::recordCommit(const std::string &scope, std::string_view text, std::string_view reading,
+                                 Lang lang) {
+  recordCommit(scope, text, reading, clock_(), lang);
 }
 
-float RecentContext::recencyWeight(const std::string &scope, std::string_view text, TimePoint now) const {
+float RecentContext::recencyWeight(const std::string &scope, std::string_view text, TimePoint now,
+                                   std::optional<Lang> langFilter) const {
   if (scope.empty() || text.empty()) return 0.0f;
   std::lock_guard g(mutex_);
   const auto it = scopes_.find(scope);
   if (it == scopes_.end()) return 0.0f;
+  float best = 0.0f;
   for (const auto &e : it->second.entries) {
-    if (e.text == text) return computeDecay(e.lastTime, now);
+    if (e.text != text) continue;
+    if (langFilter && e.lang != *langFilter) continue;
+    best = std::max(best, computeDecay(e.lastTime, now));
   }
-  return 0.0f;
+  return best;
 }
 
-float RecentContext::recencyWeight(const std::string &scope, std::string_view text) const {
-  return recencyWeight(scope, text, clock_());
+float RecentContext::recencyWeight(const std::string &scope, std::string_view text,
+                                   std::optional<Lang> langFilter) const {
+  return recencyWeight(scope, text, clock_(), langFilter);
 }
 
 std::vector<RecentContext::SessionMatch> RecentContext::matchingEntries(const std::string &scope,
                                                                         std::string_view prefixOrReading,
-                                                                        TimePoint now,
-                                                                        size_t maxResults) const {
+                                                                        TimePoint now, size_t maxResults,
+                                                                        std::optional<Lang> langFilter) const {
   std::vector<SessionMatch> out;
   if (scope.empty() || prefixOrReading.empty() || maxResults == 0) return out;
 
@@ -238,10 +270,11 @@ std::vector<RecentContext::SessionMatch> RecentContext::matchingEntries(const st
   if (it == scopes_.end()) return out;
 
   for (const auto &e : it->second.entries) {
+    if (langFilter && e.lang != *langFilter) continue;
     const float w = computeDecay(e.lastTime, now);
     if (w <= 0.0f) continue;
     if (entryMatchesQuery(e.text, e.reading, prefixOrReading, queryLower, queryCompact)) {
-      out.push_back({e.text, e.reading, e.count, w});
+      out.push_back({e.text, e.reading, e.lang, e.count, w});
     }
   }
   std::stable_sort(out.begin(), out.end(), [](const SessionMatch &a, const SessionMatch &b) {
@@ -254,8 +287,9 @@ std::vector<RecentContext::SessionMatch> RecentContext::matchingEntries(const st
 
 std::vector<RecentContext::SessionMatch> RecentContext::matchingEntries(const std::string &scope,
                                                                         std::string_view prefixOrReading,
-                                                                        size_t maxResults) const {
-  return matchingEntries(scope, prefixOrReading, clock_(), maxResults);
+                                                                        size_t maxResults,
+                                                                        std::optional<Lang> langFilter) const {
+  return matchingEntries(scope, prefixOrReading, clock_(), maxResults, langFilter);
 }
 
 void RecentContext::clearScope(const std::string &scope) {
