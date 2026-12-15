@@ -59,6 +59,8 @@ constexpr uint32_t KP_Page_Up = 0xff9a;
 constexpr uint32_t KP_Page_Down = 0xff9b;
 constexpr uint32_t KP_End = 0xff9c;
 constexpr uint32_t KP_Delete = 0xff9f;
+constexpr uint32_t KP_0 = 0xffb0;
+constexpr uint32_t KP_9 = 0xffb9;
 constexpr uint32_t F2 = 0xffbf;
 constexpr uint32_t F6 = 0xffc3;
 constexpr uint32_t F7 = 0xffc4;
@@ -74,6 +76,12 @@ bool isCtrlChar(const Key &k, char lower) {
 }
 
 bool isPrintableAscii(uint32_t sym) { return sym > 0x20 && sym <= 0x7E; }
+
+int digitOf(uint32_t sym) {
+  if (sym >= '0' && sym <= '9') return static_cast<int>(sym - '0');
+  if (sym >= ks::KP_0 && sym <= ks::KP_9) return static_cast<int>(sym - ks::KP_0);
+  return -1;
+}
 
 class JapaneseEngine final : public Engine, public ja::ModelBridge {
  public:
@@ -200,6 +208,10 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
 
   int pageSize() override { return pageSize_; }
 
+  std::string label(int indexOnPage) override {
+    return std::to_string((indexOnPage + 1) % 10) + ". ";
+  }
+
   Page page() override {
     Page p;
     if (touch_) return p;
@@ -212,15 +224,11 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       list = &segments_[focusedSeg_].candidates;
       selected = segments_[focusedSeg_].selectedIndex;
       showNumbers = true;
-    } else if (state_ == State::Prediction && !suggestions_.empty()) {
+    } else if ((state_ == State::Prediction || state_ == State::Composition) && !suggestions_.empty()) {
       list = &suggestions_;
-      selected = std::max(predCursor_, 0);
-      showNumbers = true;
-    } else if (state_ == State::Composition && !suggestions_.empty()) {
-      // Inline suggestion list (no numeric shortcut labels, matching Mozc)
-      list = &suggestions_;
-      selected = -1;
-      showNumbers = false;
+      selected = std::clamp(predCursor_, 0, static_cast<int>(suggestions_.size()) - 1);
+      showNumbers = (state_ == State::Prediction) ||
+                    (romaji_.mode() != InputMode::HalfAlnum && romaji_.mode() != InputMode::FullAlnum);
     }
 
     if (!list || list->empty()) return p;
@@ -239,7 +247,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       if (!c.description.empty()) item.comment = "[" + c.description + "]";
       item.learned = c.learned || c.myWord;
       p.items.push_back(std::move(item));
-      if (showNumbers) p.labels.push_back(std::to_string((i - pageStart) + 1) + ". ");
+      if (showNumbers) p.labels.push_back(label(i - pageStart));
     }
     return p;
   }
@@ -255,6 +263,10 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       if (idx >= 0 && idx < static_cast<int>(seg.candidates.size())) {
         seg.selectedIndex = idx;
         applySelectedCandidateToSegment(focusedSeg_);
+        if (segments_.size() == 1) {
+          const int8_t coff = seg.candidates[static_cast<size_t>(idx)].cursorOffset;
+          commitConversion(coff);
+        }
       }
       return;
     }
@@ -282,7 +294,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       const int nextPage = next ? (curPage < maxPage ? curPage + 1 : 0) : (curPage > 0 ? curPage - 1 : maxPage);
       seg.selectedIndex = std::min(nextPage * ps, n - 1);
       applySelectedCandidateToSegment(focusedSeg_);
-    } else if (state_ == State::Prediction && !suggestions_.empty()) {
+    } else if ((state_ == State::Prediction || state_ == State::Composition) && !suggestions_.empty()) {
       const int n = static_cast<int>(suggestions_.size());
       const int cur = std::max(predCursor_, 0);
       const int curPage = cur / ps;
@@ -319,6 +331,8 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     if (state_ == State::Conversion && windowVisible_ && focusedSeg_ < segments_.size())
       return segments_[focusedSeg_].selectedIndex;
     if (state_ == State::Prediction) return predCursor_;
+    if (state_ == State::Composition && !suggestions_.empty())
+      return std::clamp(predCursor_, 0, static_cast<int>(suggestions_.size()) - 1);
     return -1;
   }
 
@@ -618,7 +632,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     for (auto &seg : segments_) seg.candidatesBuilt = false;
     focusedSeg_ = snap.focusedSeg;
     state_ = snap.prevState;
-    windowVisible_ = false;
+    windowVisible_ = (!touch_ && state_ == State::Conversion);
     const bool modeChanged = (snap.katakanaMode != isKatakanaMode());
     if (state_ == State::Conversion && modeChanged) {
       lastNBestReading_.clear();
@@ -828,7 +842,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     }
     focusedSeg_ = focusedSeg_ > 0 ? focusedSeg_ - 1 : 0;
     if (focusedSeg_ >= segments_.size()) focusedSeg_ = 0;
-    windowVisible_ = false;
+    windowVisible_ = !touch_;
   }
 
   static bool isSentenceEndCp(char32_t cp) {
@@ -1161,7 +1175,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       seg.raw = romaji_.rawSlice(seg.startChar, seg.endChar);
     }
     focusedSeg_ = 0;
-    windowVisible_ = false;
+    windowVisible_ = !touch_;
     forcedModeTransform_ = false;
     firstSegBoost_.clear();
     f9Cycle_ = 0;
@@ -1175,6 +1189,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     const std::string read = romaji_.reading(true);
     if (read.empty()) return;
     suggestions_ = lattice_.predict(read, romaji_.rawAscii(), &store_, true, 18, alternate(), prevCtx());
+    if (!suggestions_.empty()) predCursor_ = 0;
   }
 
   void refreshTouchList() {
@@ -1288,7 +1303,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     const std::string fullRead = romaji_.reading(true);
     if (lattice_.resizeSegment(segments_, focusedSeg_, delta, fullRead, &store_, !noHistory_, alternate())) {
       for (auto &seg : segments_) seg.raw = romaji_.rawSlice(seg.startChar, seg.endChar);
-      windowVisible_ = false;
+      windowVisible_ = !touch_;
       forcedModeTransform_ = true;
       firstSegBoost_.clear();
       f9Cycle_ = f10Cycle_ = 0;
@@ -1410,6 +1425,22 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
         else setAlternate(!alternate());
         return true;
       }
+      if (!ctrl && !shift) {
+        if (const int d = digitOf(k.sym); d >= 0) {
+          undoSnapshot_.reset();
+          if (romaji_.mode() == InputMode::FullAlnum) {
+            appendUtf8(static_cast<char32_t>(0xFF10 + d), commit_);
+          } else {
+            commit_.push_back(static_cast<char>('0' + d));
+          }
+          lastCommittedSurface_.clear();
+          lastCommittedRid_ = 0;
+          lastCommittedEntryId_ = UINT32_MAX;
+          lastCommittedFromOwnCommit_ = false;
+          hasSyncedBefore_ = false;
+          return true;
+        }
+      }
       if (!ctrl && isPrintableAscii(k.sym)) {
         undoSnapshot_.reset();
         romaji_.insertChar(k.sym, shift);
@@ -1464,11 +1495,45 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
         enterConversion(/*withoutHistory=*/false);
         return true;
       }
-      if (k.sym == ks::Tab || k.sym == ks::KP_Tab || (!ctrl && (k.sym == ks::Down || k.sym == ks::KP_Down))) {
+      if (k.sym == ks::Page_Down || k.sym == ks::KP_Page_Down) {
+        changePage(true);
+        return true;
+      }
+      if (k.sym == ks::Page_Up || k.sym == ks::KP_Page_Up) {
+        changePage(false);
+        return true;
+      }
+      if (k.sym == ks::Tab || k.sym == ks::KP_Tab || k.sym == ks::ISO_Left_Tab) {
         if (suggestions_.empty()) refreshSuggestions();
         if (!suggestions_.empty()) {
+          const int n = static_cast<int>(suggestions_.size());
+          const int cur = std::clamp(predCursor_, 0, n - 1);
           state_ = State::Prediction;
-          predCursor_ = 0;
+          predCursor_ = (k.sym == ks::ISO_Left_Tab || shift) ? (cur - 1 + n) % n : cur;
+          return true;
+        }
+        enterConversion(false);
+        return true;
+      }
+      if (!ctrl && (k.sym == ks::Down || k.sym == ks::KP_Down)) {
+        if (suggestions_.empty()) refreshSuggestions();
+        if (!suggestions_.empty()) {
+          const int n = static_cast<int>(suggestions_.size());
+          const int cur = std::clamp(predCursor_, 0, n - 1);
+          state_ = State::Prediction;
+          predCursor_ = (cur + 1) % n;
+          return true;
+        }
+        enterConversion(false);
+        return true;
+      }
+      if (!ctrl && (k.sym == ks::Up || k.sym == ks::KP_Up)) {
+        if (suggestions_.empty()) refreshSuggestions();
+        if (!suggestions_.empty()) {
+          const int n = static_cast<int>(suggestions_.size());
+          const int cur = std::clamp(predCursor_, 0, n - 1);
+          state_ = State::Prediction;
+          predCursor_ = (cur - 1 + n) % n;
           return true;
         }
         enterConversion(false);
@@ -1476,7 +1541,8 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       }
       if (k.sym == ks::Return || k.sym == ks::KP_Enter || isCtrlChar(k, 'm')) {
         if (shift && !suggestions_.empty()) {
-          commitCandidate(suggestions_[0]);
+          const int cur = std::clamp(predCursor_, 0, static_cast<int>(suggestions_.size()) - 1);
+          commitCandidate(suggestions_[static_cast<size_t>(cur)]);
           return true;
         }
         flush();
@@ -1517,6 +1583,20 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
           (ctrl && (k.sym == ks::Down || k.sym == ks::KP_Down))) {
         romaji_.moveCursorEnd();
         return true;
+      }
+      if (!ctrl && !shift) {
+        if (const int d = digitOf(k.sym); d >= 0) {
+          if (romaji_.mode() != InputMode::HalfAlnum && romaji_.mode() != InputMode::FullAlnum) {
+            if (!suggestions_.empty()) {
+              const int slot = d == 0 ? 9 : (d - 1);
+              if (slot < pageSize_) select(slot);
+            }
+            return true;
+          }
+          romaji_.insertChar(static_cast<char32_t>('0' + d), false);
+          refreshSuggestions();
+          return true;
+        }
       }
       if (!ctrl && isPrintableAscii(k.sym)) {
         romaji_.insertChar(k.sym, shift);
@@ -1566,7 +1646,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       }
       if (k.sym == ks::Escape || k.sym == ks::BackSpace || isCtrlChar(k, 'z') || isCtrlChar(k, 'h')) {
         state_ = State::Composition;
-        predCursor_ = -1;
+        predCursor_ = suggestions_.empty() ? -1 : 0;
         return true;
       }
       if (k.sym == ks::Down || k.sym == ks::KP_Down || k.sym == ks::space || k.sym == ks::KP_Space ||
@@ -1590,10 +1670,10 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
         changePage(false);
         return true;
       }
-      if (!ctrl && k.sym >= '1' && k.sym <= '9') {
-        const int idx = static_cast<int>(k.sym - '1');
-        if (idx < pageSize_) {
-          select(idx);
+      if (!ctrl && !shift && !suggestions_.empty()) {
+        if (const int d = digitOf(k.sym); d >= 0) {
+          const int slot = d == 0 ? 9 : (d - 1);
+          if (slot < pageSize_) select(slot);
           return true;
         }
       }
@@ -1673,26 +1753,26 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       if (k.sym == ks::Home || k.sym == ks::KP_Home || isCtrlChar(k, 'a') ||
           (ctrl && (k.sym == ks::Left || k.sym == ks::KP_Left))) {
         focusedSeg_ = 0;
-        windowVisible_ = false;
+        windowVisible_ = true;
         f9Cycle_ = f10Cycle_ = 0;
         return true;
       }
       if (k.sym == ks::End || k.sym == ks::KP_End || isCtrlChar(k, 'f') ||
           (ctrl && (k.sym == ks::Right || k.sym == ks::KP_Right))) {
         if (!segments_.empty()) focusedSeg_ = segments_.size() - 1;
-        windowVisible_ = false;
+        windowVisible_ = true;
         f9Cycle_ = f10Cycle_ = 0;
         return true;
       }
       if (k.sym == ks::Left || k.sym == ks::KP_Left || isCtrlChar(k, 's')) {
         if (focusedSeg_ > 0) --focusedSeg_;
-        windowVisible_ = false;
+        windowVisible_ = true;
         f9Cycle_ = f10Cycle_ = 0;
         return true;
       }
       if (k.sym == ks::Right || k.sym == ks::KP_Right || isCtrlChar(k, 'd')) {
         if (focusedSeg_ + 1 < segments_.size()) ++focusedSeg_;
-        windowVisible_ = false;
+        windowVisible_ = true;
         f9Cycle_ = f10Cycle_ = 0;
         return true;
       }
@@ -1733,14 +1813,31 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
         return true;
       }
       // Number shortcuts when candidate window is visible
-      if (windowVisible_ && !ctrl && k.sym >= '1' && k.sym <= '9') {
-        const int idx = static_cast<int>(k.sym - '1');
-        if (idx < pageSize_) {
-          select(idx);
+      if (windowVisible_ && !ctrl && !shift) {
+        if (const int d = digitOf(k.sym); d >= 0) {
+          const int slot = d == 0 ? 9 : (d - 1);
+          if (slot < pageSize_) select(slot);
           return true;
         }
       }
-      // Typing any new printable ASCII commits current conversion and begins new composition!
+      // Typing any new printable ASCII (or keypad digit when window is hidden) commits current conversion
+      // and either commits the digit directly (Precomposition parity) or begins a new composition.
+      if (!ctrl && !shift) {
+        if (const int d = digitOf(k.sym); d >= 0) {
+          commitConversion();
+          if (romaji_.mode() == InputMode::FullAlnum) {
+            appendUtf8(static_cast<char32_t>(0xFF10 + d), commit_);
+          } else {
+            commit_.push_back(static_cast<char>('0' + d));
+          }
+          lastCommittedSurface_.clear();
+          lastCommittedRid_ = 0;
+          lastCommittedEntryId_ = UINT32_MAX;
+          lastCommittedFromOwnCommit_ = false;
+          hasSyncedBefore_ = false;
+          return true;
+        }
+      }
       if (!ctrl && isPrintableAscii(k.sym)) {
         commitConversion();
         romaji_.insertChar(k.sym, shift);
