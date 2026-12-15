@@ -3049,4 +3049,93 @@ TEST(JapaneseEngineTest, PcChineseAlignedNumberingDigitsPagingArrowsAndConversio
   EXPECT_TRUE(eng->page().labels.empty());
   eng->key({kReturn});
   EXPECT_EQ(eng->takeCommit(), "abc123");
+  eng->key({kEisuToggle});  // back to Hiragana
+
+  // 9. Shift-capitalized Latin runs preserve digits (Windows11, Abc1, MP3) and hide numeric labels.
+  eng->key({'W', mod::Shift});
+  typeAscii(*eng, "indows");
+  EXPECT_EQ(eng->preedit().text(), "Windows");
+  EXPECT_TRUE(eng->page().labels.empty());
+  eng->key({'1'});
+  EXPECT_TRUE(eng->composing());
+  EXPECT_EQ(eng->preedit().text(), "Windows1");
+  eng->key({'1'});
+  EXPECT_EQ(eng->preedit().text(), "Windows11");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "Windows11");
+
+  eng->key({'A', mod::Shift});
+  typeAscii(*eng, "bc1");
+  EXPECT_TRUE(eng->composing());
+  EXPECT_EQ(eng->preedit().text(), "Abc1");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "Abc1");
+
+  eng->key({'M', mod::Shift});
+  eng->key({'P', mod::Shift});
+  eng->key({'3'});
+  EXPECT_TRUE(eng->composing());
+  EXPECT_EQ(eng->preedit().text(), "MP3");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "MP3");
+
+  // 10. PC bracket-pair ("「」") commit via Composition digit and single-segment Conversion digit keeps
+  //     cursorOffset=0 so Ctrl+Backspace undo deletes the entire 2-char pair (deleteBefore=2, deleteAfter=0).
+  {
+    typeAscii(*eng, "kakko");
+    const Page cp = eng->page();
+    int brIdx = -1;
+    for (int i = 0; i < static_cast<int>(cp.items.size()); ++i) {
+      if (cp.items[static_cast<size_t>(i)].text == "「」") {
+        brIdx = i;
+        break;
+      }
+    }
+    ASSERT_GE(brIdx, 0);
+    EXPECT_TRUE(eng->key({static_cast<uint32_t>('1' + brIdx)}));
+    EXPECT_EQ(eng->takeCommit(), "「」");
+    EXPECT_EQ(eng->takeEdit().cursor, 0);
+    eng->setContext("「」", "", false);
+    ASSERT_TRUE(eng->key({kBackSpace, mod::Ctrl}));
+    const Edit ed1 = eng->takeEdit();
+    EXPECT_EQ(ed1.deleteBefore, 2);
+    EXPECT_EQ(ed1.deleteAfter, 0);
+    eng->clear();
+
+    // Same via single-segment Conversion numbered selection (flipping pages if symbol sits on page 2):
+    typeAscii(*eng, "kakko");
+    eng->key({kSpace});
+    brIdx = -1;
+    for (int pgTry = 0; pgTry < 3 && brIdx < 0; ++pgTry) {
+      const Page cvp = eng->page();
+      for (int i = 0; i < static_cast<int>(cvp.items.size()); ++i) {
+        if (cvp.items[static_cast<size_t>(i)].text == "「」") {
+          brIdx = i;
+          break;
+        }
+      }
+      if (brIdx < 0 && cvp.hasNext) eng->changePage(true);
+    }
+    ASSERT_GE(brIdx, 0);
+    EXPECT_TRUE(eng->key({static_cast<uint32_t>('1' + brIdx)}));
+    EXPECT_FALSE(eng->composing());
+    EXPECT_EQ(eng->takeCommit(), "「」");
+    EXPECT_EQ(eng->takeEdit().cursor, 0);
+    eng->setContext("「」", "", false);
+    ASSERT_TRUE(eng->key({kBackSpace, mod::Ctrl}));
+    const Edit ed2 = eng->takeEdit();
+    EXPECT_EQ(ed2.deleteBefore, 2);
+    EXPECT_EQ(ed2.deleteAfter, 0);
+    eng->clear();
+  }
+
+  // 11. Conversion hidden-window digit fallback (e.g. after F10) resets undoSnapshot_ so undo() cannot corrupt text.
+  typeAscii(*eng, "kann");
+  eng->key({kF10});
+  EXPECT_EQ(eng->preedit().text(), "kann");
+  EXPECT_TRUE(eng->page().empty());
+  EXPECT_TRUE(eng->key({'2'}));
+  EXPECT_FALSE(eng->composing());
+  EXPECT_EQ(eng->takeCommit(), "kann2");
+  EXPECT_FALSE(eng->undo());
 }

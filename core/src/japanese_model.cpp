@@ -347,16 +347,15 @@ class JapaneseModel final : public Engine {
   }
 
   void select(int indexOnPage) override {
-    syncApplied();
     if (bridge_ && !bridge_->isTouch()) {
-      if (bridge_->inConversion() && conversionPending()) {
-        catchUp("SebType ja select");
-        syncApplied();
-      }
+      // Mouse click targets the list already displayed: invalidate any pending/unapplied conversion result
+      // before selecting so the list never reorders underneath the user's cursor.
+      changed(/*enteredConversion=*/false, false);
       base_->select(indexOnPage);
       changed(/*enteredConversion=*/false, false);
       return;
     }
+    syncApplied();
     const int size = std::max(base_->pageSize(), 1);
     const int start = std::max(highlighted(), 0) / size * size;
     pick(start + indexOnPage);
@@ -365,7 +364,13 @@ class JapaneseModel final : public Engine {
   void changePage(bool next) override {
     syncApplied();
     if (bridge_ && !bridge_->isTouch()) {
+      if (bridge_->inConversion() && conversionPending()) {
+        catchUp("SebType ja convert");
+        syncApplied();
+      }
       base_->changePage(next);
+      // Invalidate any late conversion result past kListWait so it cannot snap selectedIndex back to page 1.
+      changed(/*enteredConversion=*/false, false);
       return;
     }
     Engine::changePage(next);

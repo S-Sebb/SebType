@@ -228,7 +228,8 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       list = &suggestions_;
       selected = std::clamp(predCursor_, 0, static_cast<int>(suggestions_.size()) - 1);
       showNumbers = (state_ == State::Prediction) ||
-                    (romaji_.mode() != InputMode::HalfAlnum && romaji_.mode() != InputMode::FullAlnum);
+                    (romaji_.mode() != InputMode::HalfAlnum && romaji_.mode() != InputMode::FullAlnum &&
+                     !romaji_.inLatinRun());
     }
 
     if (!list || list->empty()) return p;
@@ -264,7 +265,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
         seg.selectedIndex = idx;
         applySelectedCandidateToSegment(focusedSeg_);
         if (segments_.size() == 1) {
-          const int8_t coff = seg.candidates[static_cast<size_t>(idx)].cursorOffset;
+          const int8_t coff = touch_ ? seg.candidates[static_cast<size_t>(idx)].cursorOffset : 0;
           commitConversion(coff);
         }
       }
@@ -707,7 +708,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
   }
 
   void commitCandidate(const JaCandidate &cand) {
-    UndoSnapshot snap = makeUndoSnapshot(cand.text, state_, cand.cursorOffset);
+    UndoSnapshot snap = makeUndoSnapshot(cand.text, state_, touch_ ? cand.cursorOffset : 0);
     commit_ += cand.text;
     if (!noHistory_ && learning_) {
       const std::string r = !cand.reading.empty() ? cand.reading : romaji_.reading(true);
@@ -763,15 +764,16 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
   }
 
   void commitConversion(int8_t cursorOffset = 0) {
+    const int8_t effCursorOffset = touch_ ? cursorOffset : 0;
     std::string fullText;
     std::string fullReading;
     for (const auto &seg : segments_) {
       fullText += seg.surface;
       fullReading += seg.reading;
     }
-    UndoSnapshot snap = makeUndoSnapshot(fullText, State::Conversion, cursorOffset);
+    UndoSnapshot snap = makeUndoSnapshot(fullText, State::Conversion, effCursorOffset);
     commit_ += fullText;
-    if (cursorOffset != 0) edit_.cursor = cursorOffset;
+    if (effCursorOffset != 0) edit_.cursor = effCursorOffset;
     if (!noHistory_ && learning_) {
       std::string prevSurf = lastCommittedSurface_;
       for (const auto &seg : segments_) {
@@ -1545,6 +1547,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
           commitCandidate(suggestions_[static_cast<size_t>(cur)]);
           return true;
         }
+        // Deliberately commits raw kana in Composition even though candidate #1 is highlighted (hybrid Japanese UX).
         flush();
         return true;
       }
@@ -1586,7 +1589,8 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       }
       if (!ctrl && !shift) {
         if (const int d = digitOf(k.sym); d >= 0) {
-          if (romaji_.mode() != InputMode::HalfAlnum && romaji_.mode() != InputMode::FullAlnum) {
+          if (romaji_.mode() != InputMode::HalfAlnum && romaji_.mode() != InputMode::FullAlnum &&
+              !romaji_.inLatinRun()) {
             if (!suggestions_.empty()) {
               const int slot = d == 0 ? 9 : (d - 1);
               if (slot < pageSize_) select(slot);
@@ -1825,6 +1829,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
       if (!ctrl && !shift) {
         if (const int d = digitOf(k.sym); d >= 0) {
           commitConversion();
+          undoSnapshot_.reset();
           if (romaji_.mode() == InputMode::FullAlnum) {
             appendUtf8(static_cast<char32_t>(0xFF10 + d), commit_);
           } else {
