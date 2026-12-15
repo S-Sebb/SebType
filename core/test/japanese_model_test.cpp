@@ -1344,3 +1344,155 @@ TEST(JapaneseModelTest, ContextWidensRivalCostWindowForHomophonesWhileAloneStays
     EXPECT_TRUE(rivalScored) << "Expected 1,200-cost 6-kana Touch rival to be scored when JA context is present";
   }
 }
+
+// 15. #831: PC JapaneseModel wrapper supports numbered Composition, digit selection, paging, Precomposition
+//     digit pass-through, and async Conversion catch-up on both ASCII and keypad digits.
+TEST(JapaneseModelTest, PcHybridDigitSelectionPagingAndAsyncConversionCatchUp) {
+  constexpr uint32_t kPageDown = 0xff56;
+  constexpr uint32_t kKp1 = 0xffb1;
+
+  TempDir td("pc-831-model");
+  MiniJaDict b;
+  const char *kanWords[8] = {"感", "観", "間", "館", "官", "管", "巻", "缶"};
+  for (int i = 0; i < 8; ++i) {
+    b.addEntry("かん", kanWords[i], 1, 1, static_cast<int16_t>(2200 + i * 50));
+    std::string sfx;
+    appendUtf8(static_cast<char32_t>(0x3042 + i), sfx);
+    b.addEntry("かん" + sfx, std::string("感") + std::to_string(i), 1, 1, static_cast<int16_t>(2600 + i * 40));
+  }
+  b.addEntry("はし", "橋", 1, 1, 2500);
+  b.addEntry("はし", "箸", 1, 1, 3100);
+  const auto bytes = b.build();
+  const fs::path dictPath = td.path / "hybrid.dict";
+  {
+    std::ofstream out(dictPath, std::ios::binary);
+    out.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  }
+
+  // A. Synchronous PC wrapper: Precomposition digits, Composition numbering/paging/digit commit.
+  {
+    JapanesePaths jp{dictPath.string(), 0, 0, (td.path / "u_sync").string(), "", /*touch=*/false};
+    JapaneseModelPaths mp;
+    mp.model = JA_MODEL;
+    mp.threads = 2;
+    mp.synchronous = true;
+    mp.nextWords = false;
+    mp.fieldText = false;
+    auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+    ASSERT_TRUE(eng->available());
+    eng->applySettings(Settings{}, /*learning=*/false);
+
+    // Precomposition digits pass through cleanly.
+    typeAscii(*eng, "2026");
+    EXPECT_FALSE(eng->composing());
+    EXPECT_EQ(eng->takeCommit(), "2026");
+
+    // Composition shows numbered candidates and supports Page_Down + digit commit.
+    typeAscii(*eng, "kann");
+    const auto allKan = eng->candidates(20);
+    ASSERT_GE(allKan.size(), 8u);
+    const Page p1 = eng->page();
+    ASSERT_EQ(p1.items.size(), 6u);
+    ASSERT_EQ(p1.labels.size(), 6u);
+    EXPECT_EQ(p1.labels[0], "1. ");
+    EXPECT_EQ(p1.cursor, 0);
+    eng->key({kPageDown, 0, false});
+    const Page p2 = eng->page();
+    ASSERT_GE(p2.items.size(), 2u);
+    EXPECT_EQ(p2.items[0].text, allKan[6].text);
+    eng->key({'1', 0, false});
+    EXPECT_FALSE(eng->composing());
+    EXPECT_EQ(eng->takeCommit(), allKan[6].text);
+  }
+
+  // B. Async PC wrapper: pressing '1' or KP_1 right after Space catches up on the in-flight LM rerank
+  //    and commits the LM-selected homophone ("箸") instead of static #1 ("橋").
+  for (uint32_t pickKey : {static_cast<uint32_t>('1'), kKp1}) {
+    JapanesePaths jp{dictPath.string(), 0, 0, (td.path / ("u_async_" + std::to_string(pickKey))).string(), "",
+                     /*touch=*/false};
+    JapaneseModelPaths mp;
+    mp.model = JA_MODEL;
+    mp.threads = 1;
+    mp.rankDelay = std::chrono::milliseconds(40);
+    mp.synchronous = false;
+    mp.nextWords = false;
+    mp.fieldText = false;
+    auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+    ASSERT_TRUE(eng->available());
+    eng->applySettings(Settings{}, /*learning=*/false);
+
+    eng->setContext("ラーメンを食べるときに使う", "", false);
+    typeAscii(*eng, "hashi");
+    eng->key({kSpace, 0, false});
+    // Immediately press '1' / KP_1 before the 40 ms rankDelay completes: must catch up and commit "箸".
+    eng->key({pickKey, 0, false});
+    EXPECT_FALSE(eng->composing()) << "pickKey=" << pickKey;
+    EXPECT_EQ(eng->takeCommit(), "箸") << "pickKey=" << pickKey;
+  }
+
+  // C. Mouse select() in PC Conversion MUST commit the visible clicked candidate without reordering underneath
+  //    the click (both while async LM is still running and if LM finished before the UI called page() again).
+  for (bool waitForWorker : {false, true}) {
+    JapanesePaths jp{dictPath.string(), 0, 0, (td.path / (waitForWorker ? "u_click_late" : "u_click_inflight")).string(),
+                     "", /*touch=*/false};
+    JapaneseModelPaths mp;
+    mp.model = JA_MODEL;
+    mp.threads = 1;
+    mp.rankDelay = std::chrono::milliseconds(100);
+    mp.synchronous = false;
+    mp.nextWords = false;
+    mp.fieldText = false;
+    auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+    ASSERT_TRUE(eng->available());
+    eng->applySettings(Settings{}, /*learning=*/false);
+
+    eng->setContext("ラーメンを食べるときに使う", "", false);
+    typeAscii(*eng, "hashi");
+    eng->key({kSpace, 0, false});
+    // UI reads the visible page before LM completes: slot 0 is "橋".
+    const Page visible = eng->page();
+    ASSERT_FALSE(visible.empty());
+    EXPECT_EQ(visible.items[0].text, "橋");
+    if (waitForWorker) {
+      // Worker finishes in background before UI repaints; user clicks slot 0 expecting "橋".
+      std::this_thread::sleep_for(std::chrono::milliseconds(180));
+    }
+    eng->select(0);
+    EXPECT_FALSE(eng->composing()) << "waitForWorker=" << waitForWorker;
+    EXPECT_EQ(eng->takeCommit(), "橋") << "waitForWorker=" << waitForWorker;
+  }
+
+  // D. Mouse changePage() in PC Conversion waits up to kListWait when async LM is fast and invalidates
+  //    late results past kListWait so a slow LM completion never snaps selectedIndex back to page 1.
+  {
+    JapanesePaths jp{dictPath.string(), 0, 0, (td.path / "u_page_slow").string(), "", /*touch=*/false};
+    JapaneseModelPaths mp;
+    mp.model = JA_MODEL;
+    mp.threads = 1;
+    mp.rankDelay = std::chrono::milliseconds(380);  // > kListWait (300 ms)
+    mp.synchronous = false;
+    mp.nextWords = false;
+    mp.fieldText = false;
+    auto eng = withJapaneseModel(makeJapanese(jp), mp, nullptr);
+    ASSERT_TRUE(eng->available());
+    eng->applySettings(Settings{}, /*learning=*/false);
+
+    typeAscii(*eng, "kann");
+    eng->key({kSpace, 0, false});
+    const Page p1 = eng->page();
+    ASSERT_EQ(p1.items.size(), 6u);
+    ASSERT_TRUE(p1.hasNext);
+
+    eng->changePage(true);
+    const Page p2 = eng->page();
+    ASSERT_FALSE(p2.empty());
+    EXPECT_TRUE(p2.hasPrev);
+    EXPECT_NE(p2.items[0].text, p1.items[0].text);
+
+    // Wait past the slow worker's rankDelay and verify page() does NOT snap back to page 1.
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    const Page p2After = eng->page();
+    EXPECT_TRUE(p2After.hasPrev);
+    EXPECT_EQ(p2After.items[0].text, p2.items[0].text);
+  }
+}

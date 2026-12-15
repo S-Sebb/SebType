@@ -62,17 +62,30 @@ namespace ks {
 constexpr uint32_t space = 0x0020;
 constexpr uint32_t BackSpace = 0xff08;
 constexpr uint32_t Return = 0xff0d;
+constexpr uint32_t ISO_Left_Tab = 0xfe20;
 constexpr uint32_t KP_Space = 0xff80;
+constexpr uint32_t KP_Tab = 0xff89;
 constexpr uint32_t KP_Enter = 0xff8d;
+constexpr uint32_t KP_Home = 0xff95;
+constexpr uint32_t KP_Left = 0xff96;
+constexpr uint32_t KP_Up = 0xff97;
+constexpr uint32_t KP_Right = 0xff98;
+constexpr uint32_t KP_Down = 0xff99;
+constexpr uint32_t KP_Page_Up = 0xff9a;
+constexpr uint32_t KP_Page_Down = 0xff9b;
+constexpr uint32_t KP_End = 0xff9c;
 constexpr uint32_t Henkan = 0xff23;
+constexpr uint32_t Home = 0xff50;
 constexpr uint32_t Left = 0xff51;
 constexpr uint32_t Up = 0xff52;
 constexpr uint32_t Right = 0xff53;
 constexpr uint32_t Down = 0xff54;
 constexpr uint32_t Page_Up = 0xff55;
 constexpr uint32_t Page_Down = 0xff56;
+constexpr uint32_t End = 0xff57;
 constexpr uint32_t Tab = 0xff09;
 constexpr uint32_t KP_0 = 0xffb0;
+constexpr uint32_t KP_9 = 0xffb9;
 }  // namespace ks
 
 bool isJapaneseChar(char32_t c) {
@@ -186,9 +199,12 @@ class JapaneseModel final : public Engine {
     if (!k.release && wasConversion && conversionPending()) {
       const bool actsOnConversion =
           k.sym == ks::Return || k.sym == ks::KP_Enter || k.sym == ks::space || k.sym == ks::KP_Space ||
-          k.sym == ks::Henkan || k.sym == ks::Left || k.sym == ks::Right || k.sym == ks::Up || k.sym == ks::Down ||
-          k.sym == ks::Tab || k.sym == ks::Page_Up || k.sym == ks::Page_Down ||
-          (plain && k.sym > 0x20 && k.sym <= 0x7e);
+          k.sym == ks::Henkan || k.sym == ks::Home || k.sym == ks::End || k.sym == ks::KP_Home ||
+          k.sym == ks::KP_End || k.sym == ks::Left || k.sym == ks::Right || k.sym == ks::Up || k.sym == ks::Down ||
+          k.sym == ks::KP_Left || k.sym == ks::KP_Right || k.sym == ks::KP_Up || k.sym == ks::KP_Down ||
+          k.sym == ks::Tab || k.sym == ks::KP_Tab || k.sym == ks::ISO_Left_Tab || k.sym == ks::Page_Up ||
+          k.sym == ks::Page_Down || k.sym == ks::KP_Page_Up || k.sym == ks::KP_Page_Down ||
+          (plain && ((k.sym > 0x20 && k.sym <= 0x7e) || (k.sym >= ks::KP_0 && k.sym <= ks::KP_9)));
       if (actsOnConversion) {
         catchUp("SebType ja convert");
         syncApplied();
@@ -331,12 +347,15 @@ class JapaneseModel final : public Engine {
   }
 
   void select(int indexOnPage) override {
-    syncApplied();
     if (bridge_ && !bridge_->isTouch()) {
+      // Mouse click targets the list already displayed: invalidate any pending/unapplied conversion result
+      // before selecting so the list never reorders underneath the user's cursor.
+      changed(/*enteredConversion=*/false, false);
       base_->select(indexOnPage);
       changed(/*enteredConversion=*/false, false);
       return;
     }
+    syncApplied();
     const int size = std::max(base_->pageSize(), 1);
     const int start = std::max(highlighted(), 0) / size * size;
     pick(start + indexOnPage);
@@ -345,7 +364,13 @@ class JapaneseModel final : public Engine {
   void changePage(bool next) override {
     syncApplied();
     if (bridge_ && !bridge_->isTouch()) {
+      if (bridge_->inConversion() && conversionPending()) {
+        catchUp("SebType ja convert");
+        syncApplied();
+      }
       base_->changePage(next);
+      // Invalidate any late conversion result past kListWait so it cannot snap selectedIndex back to page 1.
+      changed(/*enteredConversion=*/false, false);
       return;
     }
     Engine::changePage(next);

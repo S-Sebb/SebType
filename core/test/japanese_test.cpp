@@ -1185,13 +1185,21 @@ TEST(JapaneseEngineTest, PcSegmentNavigationResizeF2PredictionAndCtrlDelete) {
   eng->key({kEscape});
   eng->key({kEscape});
 
-  // 2. Second Space opens candidate window; learn secondary pick ("渡し"), then verify F2 ignores history
+  // 2. First Space opens numbered candidate window at #1; second Space advances to #2 ("渡し"); F2 ignores history
   typeAscii(*eng, "watashi");
   eng->key({kSpace});
   EXPECT_EQ(eng->preedit().text(), "私");
-  EXPECT_TRUE(eng->page().empty());  // first Space converts inline (Mozc parity)
-  eng->key({kSpace});                // second Space opens candidate window & advances to #2
+  {
+    const Page p1 = eng->page();
+    ASSERT_FALSE(p1.empty());
+    EXPECT_EQ(p1.cursor, 0);
+    ASSERT_FALSE(p1.labels.empty());
+    EXPECT_EQ(p1.labels[0], "1. ");
+    EXPECT_EQ(p1.items[0].text, "私");
+  }
+  eng->key({kSpace});  // second Space advances to #2
   EXPECT_FALSE(eng->page().empty());
+  EXPECT_EQ(eng->page().cursor, 1);
   EXPECT_EQ(eng->preedit().text(), "渡し");
   eng->key({kReturn});
   EXPECT_EQ(eng->takeCommit(), "渡し");
@@ -2000,21 +2008,31 @@ TEST(JapaneseEngineTest, KatakanaModePcRankingConversionAndMidCompositionToggle)
 
   eng->key({kSpace});
   EXPECT_EQ(eng->preedit().text(), "ニホンゴ");
-  EXPECT_TRUE(eng->page().empty());
-  // Toggling mode while candidate window is closed keeps it closed.
-  eng->setAlternate(false);
-  EXPECT_EQ(eng->preedit().text(), "日本語");
-  EXPECT_TRUE(eng->page().empty());
-  eng->setAlternate(true);
-  EXPECT_EQ(eng->preedit().text(), "ニホンゴ");
-  EXPECT_TRUE(eng->page().empty());
-
-  // Second Space opens candidate list and advances to alternative #2 ("日本語"), keeping "ニホンゴ" at #1.
-  eng->key({kSpace});
   auto pg = eng->page();
   ASSERT_GE(pg.items.size(), 2u);
   EXPECT_EQ(pg.items[0].text, "ニホンゴ");
+  EXPECT_EQ(pg.cursor, 0);
+  // Toggling mode in Conversion preserves window visibility and updates page immediately.
+  eng->setAlternate(false);
+  EXPECT_EQ(eng->preedit().text(), "日本語");
+  pg = eng->page();
+  ASSERT_GE(pg.items.size(), 2u);
+  EXPECT_EQ(pg.items[0].text, "日本語");
+  EXPECT_EQ(pg.cursor, 0);
+  eng->setAlternate(true);
+  EXPECT_EQ(eng->preedit().text(), "ニホンゴ");
+  pg = eng->page();
+  ASSERT_GE(pg.items.size(), 2u);
+  EXPECT_EQ(pg.items[0].text, "ニホンゴ");
+  EXPECT_EQ(pg.cursor, 0);
+
+  // Second Space advances to alternative #2 ("日本語"), keeping "ニホンゴ" at #1.
+  eng->key({kSpace});
+  pg = eng->page();
+  ASSERT_GE(pg.items.size(), 2u);
+  EXPECT_EQ(pg.items[0].text, "ニホンゴ");
   EXPECT_EQ(pg.items[1].text, "日本語");
+  EXPECT_EQ(pg.cursor, 1);
   EXPECT_EQ(eng->preedit().text(), "日本語");
 
   // Mid-conversion toggle while candidate window is open preserves window visibility and updates page/aux immediately.
@@ -2227,17 +2245,22 @@ TEST(JapaneseEngineTest, PcAuxDisplaysRawRomajiAcrossStatesAndTouchStaysEmpty) {
   eng->key({kEscape});
   EXPECT_EQ(eng->aux(), "nihongo");
 
-  // Conversion: first Space keeps candidate window hidden (both page and aux empty).
+  // Conversion: first Space opens numbered candidate window immediately (1/N); calling aux() before page() works.
   eng->key({kSpace});
-  EXPECT_TRUE(eng->page().empty());
-  EXPECT_TRUE(eng->aux().empty());
+  const std::string auxAfterFirstSpace = eng->aux();
+  const Page pgFirst = eng->page();
+  ASSERT_GE(pgFirst.items.size(), 2u);
+  EXPECT_EQ(pgFirst.cursor, 0);
+  const size_t totalConv = eng->candidates(100).size();
+  EXPECT_EQ(auxAfterFirstSpace, "nihongo  1/" + std::to_string(totalConv));
+  EXPECT_EQ(eng->aux(), auxAfterFirstSpace);
 
-  // Second Space opens candidate window; calling aux() before page() (Linux order) must work consistently.
+  // Second Space advances to candidate #2 (2/N).
   eng->key({kSpace});
   const std::string auxBeforePage = eng->aux();
   const Page pg = eng->page();
   ASSERT_GE(pg.items.size(), 2u);
-  const size_t totalConv = eng->candidates(100).size();
+  EXPECT_EQ(pg.cursor, 1);
   EXPECT_EQ(auxBeforePage, "nihongo  2/" + std::to_string(totalConv));
   EXPECT_EQ(eng->aux(), auxBeforePage);
 
@@ -2263,30 +2286,30 @@ TEST(JapaneseEngineTest, PcAuxDisplaysRawRomajiAcrossStatesAndTouchStaysEmpty) {
   // Multi-segment Conversion: focused segment switches, resize, mode transform, and partial commit.
   typeAscii(*eng, "watashihagakuseidesu");
   EXPECT_EQ(eng->aux(), "watashihagakuseidesu");
-  eng->key({kSpace});  // 1st Space: hidden
+  eng->key({kSpace});  // 1st Space: seg 0 ("わたしは" / "watashiha") visible immediately at 1/N
   ASSERT_EQ(eng->preedit().segments.size(), 2u);
-  EXPECT_TRUE(eng->aux().empty());
-  EXPECT_TRUE(eng->page().empty());
+  EXPECT_EQ(eng->aux().rfind("watashiha  1/", 0), 0u) << "got: " << eng->aux();
+  EXPECT_FALSE(eng->page().empty());
 
-  eng->key({kSpace});  // 2nd Space: seg 0 ("わたしは" / "watashiha") visible
+  eng->key({kSpace});  // 2nd Space: seg 0 advances to 2/N
   const std::string seg0Aux = eng->aux();
   EXPECT_EQ(seg0Aux.rfind("watashiha  2/", 0), 0u) << "got: " << seg0Aux;
   EXPECT_FALSE(eng->page().empty());
 
-  // Move focus right to seg 1 ("がくせいです" / "gakuseidesu"): hides window.
+  // Move focus right to seg 1 ("がくせいです" / "gakuseidesu"): keeps window visible for seg 1 at 1/N.
   eng->key({kRight});
-  EXPECT_TRUE(eng->aux().empty());
-  EXPECT_TRUE(eng->page().empty());
+  EXPECT_EQ(eng->aux().rfind("gakuseidesu  1/", 0), 0u) << "got: " << eng->aux();
+  EXPECT_FALSE(eng->page().empty());
 
-  // Open window on seg 1 (calling aux() before page()): shows seg 1 raw romaji.
+  // Space on seg 1 advances to 2/N.
   eng->key({kSpace});
   const std::string seg1Aux = eng->aux();
   EXPECT_EQ(seg1Aux.rfind("gakuseidesu  2/", 0), 0u) << "got: " << seg1Aux;
   EXPECT_FALSE(eng->page().empty());
 
-  // Resize seg 1 shorter (Shift+Left): hides window; Space reopens with resized segment's raw slice.
+  // Resize seg 1 shorter (Shift+Left): keeps window visible with resized segment's raw slice at 1/N; Space advances to 2/N.
   eng->key({kLeft, mod::Shift});
-  EXPECT_TRUE(eng->aux().empty());
+  EXPECT_EQ(eng->aux().rfind("gakuseide  1/", 0), 0u) << "got: " << eng->aux();
   eng->key({kSpace});
   const std::string resizedAux = eng->aux();
   EXPECT_EQ(resizedAux.rfind("gakuseide  2/", 0), 0u) << "got: " << resizedAux;
@@ -2298,11 +2321,11 @@ TEST(JapaneseEngineTest, PcAuxDisplaysRawRomajiAcrossStatesAndTouchStaysEmpty) {
   const std::string f7Aux = eng->aux();
   EXPECT_EQ(f7Aux.rfind("gakuseide  2/", 0), 0u) << "got: " << f7Aux;
 
-  // Move back to seg 0 and commit first segment only (Ctrl+Down): hides window, remaining seg keeps its raw slice
-  // and its prior selectedIndex (1 -> Space advances to index 2, i.e. "3/N").
+  // Move back to seg 0 and commit first segment only (Ctrl+Down): keeps window visible on remaining seg
+  // with its prior selectedIndex (1 -> "2/N"), and Space advances to index 2 ("3/N").
   eng->key({kHome});
   eng->key({kDown, mod::Ctrl});
-  EXPECT_TRUE(eng->aux().empty());
+  EXPECT_EQ(eng->aux(), "gakuseide  2/" + std::to_string(eng->candidates(100).size()));
   eng->key({kSpace});
   const std::string afterPartialAux = eng->aux();
   EXPECT_EQ(afterPartialAux, "gakuseide  3/" + std::to_string(eng->candidates(100).size()));
@@ -2547,17 +2570,18 @@ TEST(JapaneseEngineTest, PrecedingContextActivatesPosBigramAndStoreTransitions) 
     ASSERT_TRUE(e2->available());
     e2->applySettings(Settings{}, /*learning=*/false);
 
-    // Convert "kai" -> #0 is 貝, #1 is 会. Pick #1 via numbered shortcut select(1), then commit with Return.
+    // Convert "kai" -> #0 is 貝, #1 is 会. Verify selectAt() updates without committing, then pick #1 via
+    // numbered shortcut select(1) (which applies and commits immediately on single-segment Conversion).
     typeAscii(*e2, "kai");
     e2->key({kSpace});
-    e2->key({kSpace});  // open candidate window
-    ASSERT_EQ(e2->preedit().text(), "会");
-    // Reset selection to #0 then pick #1 via Engine::select(1) (numbered shortcut path).
-    e2->select(0);
+    ASSERT_EQ(e2->preedit().text(), "貝");
+    e2->selectAt(1);
+    EXPECT_TRUE(e2->composing());
+    EXPECT_EQ(e2->preedit().text(), "会");
+    e2->selectAt(0);
     EXPECT_EQ(e2->preedit().text(), "貝");
     e2->select(1);
-    EXPECT_EQ(e2->preedit().text(), "会");
-    e2->key({kReturn});
+    EXPECT_FALSE(e2->composing());
     EXPECT_EQ(e2->takeCommit(), "会");
 
     // Next conversion "chou" MUST activate 会 -> 長 (NOT stale 貝 -> 鳥)!
@@ -2786,4 +2810,332 @@ TEST(JapaneseEngineTest, PrecedingContextActivatesPosBigramAndStoreTransitions) 
     EXPECT_EQ(segs[0].surface, "亜");
     EXPECT_EQ(segs[1].surface, "多");
   }
+}
+
+TEST(JapaneseEngineTest, PcChineseAlignedNumberingDigitsPagingArrowsAndConversionPopup) {
+  constexpr uint32_t kKp0 = 0xffb0;
+  constexpr uint32_t kKp1 = 0xffb1;
+  constexpr uint32_t kKp2 = 0xffb2;
+  constexpr uint32_t kKp6 = 0xffb6;
+  constexpr uint32_t kKpPageUp = 0xff9a;
+  constexpr uint32_t kKpPageDown = 0xff9b;
+  constexpr uint32_t kEisuToggle = 0xff30;
+
+  // Build a fixture with 12 exact homophones plus prefix completions under "かん" (so predict() yields >= 12 items),
+  // plus multi-segment words and prolonged-sound words.
+  MiniJaDictBuilder b;
+  const char *kanWords[12] = {"感", "観", "間", "館", "官", "管", "巻", "缶", "漢", "幹", "刊", "環"};
+  for (int i = 0; i < 12; ++i) {
+    b.addEntry("かん", kanWords[i], 1, 1, static_cast<int16_t>(2200 + i * 50));
+    std::string sfx;
+    appendUtf8(static_cast<char32_t>(0x3042 + i), sfx);
+    b.addEntry("かん" + sfx, std::string("感") + std::to_string(i), 1, 1, static_cast<int16_t>(2600 + i * 40));
+  }
+  b.addEntry("らーめん", "ラーメン", 1, 1, 2200);
+  b.addEntry("こーひー", "コーヒー", 1, 1, 2200);
+  b.addEntry("わたし", "私", 1, 1, 2400);
+  b.addEntry("わたし", "渡し", 1, 1, 2800);
+  b.addEntry("は", "は", 2, 2, 1200);
+  b.addEntry("がくせい", "学生", 1, 1, 2400);
+  b.addEntry("がくせい", "学制", 1, 1, 2800);
+  b.addEntry("です", "です", 3, 3, 1500);
+  b.addEntry("かっこ", "括弧", 1, 1, 3000);
+  b.addSymbol("かっこ", "「」", "鉤括弧", 0, -1);
+
+  TempDir tmp("pc_zh_align");
+  const fs::path dictPath = tmp.path / "ja.dict";
+  {
+    const auto bytes = b.build();
+    std::ofstream f(dictPath, std::ios::binary);
+    f.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  }
+  JapanesePaths paths{dictPath.string(), 0, 0, (tmp.path / "user").string(), "", /*touch=*/false};
+  auto eng = makeJapanese(paths);
+  ASSERT_TRUE(eng->available());
+  eng->applySettings(Settings{}, /*learning=*/false);
+
+  // 1. Precomposition digit pass-through: typing "2026" and keypad digits commits directly without entering Composition.
+  typeAscii(*eng, "2026");
+  EXPECT_FALSE(eng->composing());
+  EXPECT_EQ(eng->takeCommit(), "2026");
+  eng->key({kKp2});
+  eng->key({kKp0});
+  eng->key({kKp2});
+  eng->key({kKp6});
+  EXPECT_FALSE(eng->composing());
+  EXPECT_EQ(eng->takeCommit(), "2026");
+
+  // 2. Composition shows numbered labels 1..6 and cursor=0 immediately while preedit stays hiragana.
+  typeAscii(*eng, "kann");
+  EXPECT_TRUE(eng->composing());
+  EXPECT_EQ(eng->preedit().text(), "かん");
+  EXPECT_EQ(eng->highlighted(), 0);
+  const auto allKan = eng->candidates(100);
+  ASSERT_GE(allKan.size(), 12u);
+  {
+    const Page p = eng->page();
+    ASSERT_EQ(p.items.size(), 6u);
+    ASSERT_EQ(p.labels.size(), 6u);
+    EXPECT_EQ(p.cursor, 0);
+    EXPECT_FALSE(p.hasPrev);
+    EXPECT_TRUE(p.hasNext);
+    EXPECT_EQ(p.labels[0], "1. ");
+    EXPECT_EQ(p.labels[5], "6. ");
+    EXPECT_EQ(p.items[0].text, allKan[0].text);
+    EXPECT_EQ(p.items[1].text, allKan[1].text);
+    EXPECT_EQ(p.items[5].text, allKan[5].text);
+  }
+
+  // Out-of-range digit ('8' when pageSize==6) is swallowed cleanly without modifying romaji preedit.
+  EXPECT_TRUE(eng->key({'8'}));
+  EXPECT_TRUE(eng->composing());
+  EXPECT_EQ(eng->preedit().text(), "かん");
+  EXPECT_TRUE(eng->takeCommit().empty());
+
+  // Pressing '2' commits candidate #2 immediately.
+  EXPECT_TRUE(eng->key({'2'}));
+  EXPECT_FALSE(eng->composing());
+  EXPECT_EQ(eng->takeCommit(), allKan[1].text);
+
+  // Keypad digit KP_1 in Composition commits candidate #1.
+  typeAscii(*eng, "kann");
+  EXPECT_TRUE(eng->key({kKp1}));
+  EXPECT_FALSE(eng->composing());
+  EXPECT_EQ(eng->takeCommit(), allKan[0].text);
+
+  // 3. pageSize == 10 labels 10th slot as "0. " and pressing '0' / KP_0 commits candidate #10.
+  {
+    Settings s10;
+    s10.pageSize = 10;
+    eng->applySettings(s10, /*learning=*/false);
+    typeAscii(*eng, "kann");
+    const Page p10 = eng->page();
+    ASSERT_EQ(p10.items.size(), 10u);
+    ASSERT_EQ(p10.labels.size(), 10u);
+    EXPECT_EQ(p10.labels[8], "9. ");
+    EXPECT_EQ(p10.labels[9], "0. ");
+    EXPECT_EQ(p10.items[9].text, allKan[9].text);
+    EXPECT_TRUE(eng->key({'0'}));
+    EXPECT_FALSE(eng->composing());
+    EXPECT_EQ(eng->takeCommit(), allKan[9].text);
+
+    typeAscii(*eng, "kann");
+    EXPECT_TRUE(eng->key({kKp0}));
+    EXPECT_FALSE(eng->composing());
+    EXPECT_EQ(eng->takeCommit(), allKan[9].text);
+
+    Settings s6;
+    s6.pageSize = 6;
+    eng->applySettings(s6, /*learning=*/false);
+  }
+
+  // 4. Page_Down / Page_Up / changePage() work directly in Composition and shift what 1-6 selects.
+  typeAscii(*eng, "kann");
+  eng->key({kPageDown});
+  EXPECT_EQ(eng->preedit().text(), "かん");  // preedit stays hiragana while paging in Composition
+  {
+    const Page p2 = eng->page();
+    ASSERT_EQ(p2.items.size(), 6u);
+    EXPECT_TRUE(p2.hasPrev);
+    EXPECT_EQ(p2.cursor, 0);
+    EXPECT_EQ(p2.items[0].text, allKan[6].text);
+    EXPECT_EQ(p2.labels[0], "1. ");
+  }
+  // Pressing '1' on page 2 commits item 6.
+  EXPECT_TRUE(eng->key({'1'}));
+  EXPECT_FALSE(eng->composing());
+  EXPECT_EQ(eng->takeCommit(), allKan[6].text);
+
+  // Also test KP_Page_Down / KP_Page_Up and changePage(), plus reset to page 0 on typing/backspacing.
+  typeAscii(*eng, "kann");
+  eng->key({kKpPageDown});
+  EXPECT_EQ(eng->page().items[0].text, allKan[6].text);
+  eng->key({kKpPageUp});
+  EXPECT_EQ(eng->page().items[0].text, allKan[0].text);
+  eng->changePage(true);
+  EXPECT_EQ(eng->page().items[0].text, allKan[6].text);
+  // Typing a key resets page cursor back to 0.
+  typeAscii(*eng, "a");
+  EXPECT_FALSE(eng->page().hasPrev);
+  EXPECT_EQ(eng->page().cursor, 0);
+  eng->clear();
+
+  // 5. '-' is NEVER hijacked in Composition: ra-men -> ラーメン, ko-hi- -> コーヒー.
+  typeAscii(*eng, "ra-men");
+  EXPECT_EQ(eng->preedit().text(), "らーめn");
+  ASSERT_FALSE(eng->page().empty());
+  EXPECT_EQ(eng->page().items[0].text, "ラーメン");
+  EXPECT_TRUE(eng->key({'1'}));
+  EXPECT_EQ(eng->takeCommit(), "ラーメン");
+
+  typeAscii(*eng, "ko-hi-");
+  EXPECT_EQ(eng->preedit().text(), "こーひー");
+  EXPECT_TRUE(eng->key({'1'}));
+  EXPECT_EQ(eng->takeCommit(), "コーヒー");
+
+  // 6. Down from Composition advances highlight from 0 -> 1 (not stuck on 0); Up wraps cleanly; Tab stays on 0.
+  typeAscii(*eng, "kann");
+  eng->key({kDown});
+  EXPECT_EQ(eng->page().cursor, 1);
+  EXPECT_EQ(eng->preedit().text(), "観");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "観");
+
+  typeAscii(*eng, "kann");
+  const size_t totalKan = eng->candidates(100).size();
+  ASSERT_GE(totalKan, 12u);
+  eng->key({kUp});
+  EXPECT_EQ(eng->highlighted(), static_cast<int>(totalKan - 1));
+  eng->key({kEscape});  // back to Composition -> cursor resets to 0
+  EXPECT_EQ(eng->page().cursor, 0);
+  EXPECT_EQ(eng->preedit().text(), "かん");
+  eng->key({kTab});  // Tab enters Prediction at current index 0 ("感")
+  EXPECT_EQ(eng->page().cursor, 0);
+  EXPECT_EQ(eng->preedit().text(), "感");
+  // Out-of-range digit in Prediction is swallowed cleanly without committing or inserting.
+  EXPECT_TRUE(eng->key({'9'}));
+  EXPECT_TRUE(eng->composing());
+  EXPECT_EQ(eng->preedit().text(), "感");
+  EXPECT_TRUE(eng->takeCommit().empty());
+  eng->key({'2'});
+  EXPECT_FALSE(eng->composing());
+  EXPECT_EQ(eng->takeCommit(), "観");
+
+  // 7. Conversion: 1st Space shows numbered page at 0, 2nd Space advances to 1, single-segment digit commits immediately
+  //    (with cursorOffset preserved for bracket symbols), multi-segment digit applies without committing whole sentence.
+  typeAscii(*eng, "kann");
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().text(), "感");
+  ASSERT_FALSE(eng->page().empty());
+  EXPECT_EQ(eng->page().cursor, 0);
+  EXPECT_EQ(eng->page().labels[0], "1. ");
+  eng->key({kSpace});
+  EXPECT_EQ(eng->preedit().text(), "観");
+  EXPECT_EQ(eng->page().cursor, 1);
+  // Out-of-range digit '9' in Conversion is swallowed cleanly.
+  EXPECT_TRUE(eng->key({'9'}));
+  EXPECT_TRUE(eng->composing());
+  EXPECT_EQ(eng->preedit().text(), "観");
+  // Pressing '3' commits "間" immediately on single-segment Conversion.
+  EXPECT_TRUE(eng->key({'3'}));
+  EXPECT_FALSE(eng->composing());
+  EXPECT_EQ(eng->takeCommit(), "間");
+
+  // Multi-segment Conversion: Left/Right/Home/End keep numbered page visible, and digit edits focused segment only.
+  typeAscii(*eng, "watashihagakuseidesu");
+  eng->key({kSpace});
+  ASSERT_EQ(eng->preedit().segments.size(), 2u);
+  EXPECT_FALSE(eng->page().empty());
+  EXPECT_EQ(eng->page().cursor, 0);
+  eng->key({kRight});
+  EXPECT_TRUE(eng->preedit().segments[1].highlight);
+  const Page seg1Page = eng->page();
+  ASSERT_GE(seg1Page.items.size(), 2u);
+  EXPECT_EQ(seg1Page.cursor, 0);
+  EXPECT_EQ(seg1Page.labels[0], "1. ");
+  // Select candidate #2 for segment 1 via digit '2': applies to seg 1 without prematurely committing the sentence!
+  const std::string seg1Alt = seg1Page.items[1].text;
+  EXPECT_TRUE(eng->key({'2'}));
+  EXPECT_TRUE(eng->composing());
+  EXPECT_EQ(eng->preedit().segments[1].text, seg1Alt);
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "私は" + seg1Alt);
+
+  // 8. HalfAlnum mode lets digits pass into composition literally without numeric shortcut labels.
+  eng->key({kEisuToggle});  // switch to HalfAlnum
+  typeAscii(*eng, "abc123");
+  EXPECT_TRUE(eng->composing());
+  EXPECT_EQ(eng->preedit().text(), "abc123");
+  EXPECT_TRUE(eng->page().labels.empty());
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "abc123");
+  eng->key({kEisuToggle});  // back to Hiragana
+
+  // 9. Shift-capitalized Latin runs preserve digits (Windows11, Abc1, MP3) and hide numeric labels.
+  eng->key({'W', mod::Shift});
+  typeAscii(*eng, "indows");
+  EXPECT_EQ(eng->preedit().text(), "Windows");
+  EXPECT_TRUE(eng->page().labels.empty());
+  eng->key({'1'});
+  EXPECT_TRUE(eng->composing());
+  EXPECT_EQ(eng->preedit().text(), "Windows1");
+  eng->key({'1'});
+  EXPECT_EQ(eng->preedit().text(), "Windows11");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "Windows11");
+
+  eng->key({'A', mod::Shift});
+  typeAscii(*eng, "bc1");
+  EXPECT_TRUE(eng->composing());
+  EXPECT_EQ(eng->preedit().text(), "Abc1");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "Abc1");
+
+  eng->key({'M', mod::Shift});
+  eng->key({'P', mod::Shift});
+  eng->key({'3'});
+  EXPECT_TRUE(eng->composing());
+  EXPECT_EQ(eng->preedit().text(), "MP3");
+  eng->key({kReturn});
+  EXPECT_EQ(eng->takeCommit(), "MP3");
+
+  // 10. PC bracket-pair ("「」") commit via Composition digit and single-segment Conversion digit keeps
+  //     cursorOffset=0 so Ctrl+Backspace undo deletes the entire 2-char pair (deleteBefore=2, deleteAfter=0).
+  {
+    typeAscii(*eng, "kakko");
+    const Page cp = eng->page();
+    int brIdx = -1;
+    for (int i = 0; i < static_cast<int>(cp.items.size()); ++i) {
+      if (cp.items[static_cast<size_t>(i)].text == "「」") {
+        brIdx = i;
+        break;
+      }
+    }
+    ASSERT_GE(brIdx, 0);
+    EXPECT_TRUE(eng->key({static_cast<uint32_t>('1' + brIdx)}));
+    EXPECT_EQ(eng->takeCommit(), "「」");
+    EXPECT_EQ(eng->takeEdit().cursor, 0);
+    eng->setContext("「」", "", false);
+    ASSERT_TRUE(eng->key({kBackSpace, mod::Ctrl}));
+    const Edit ed1 = eng->takeEdit();
+    EXPECT_EQ(ed1.deleteBefore, 2);
+    EXPECT_EQ(ed1.deleteAfter, 0);
+    eng->clear();
+
+    // Same via single-segment Conversion numbered selection (flipping pages if symbol sits on page 2):
+    typeAscii(*eng, "kakko");
+    eng->key({kSpace});
+    brIdx = -1;
+    for (int pgTry = 0; pgTry < 3 && brIdx < 0; ++pgTry) {
+      const Page cvp = eng->page();
+      for (int i = 0; i < static_cast<int>(cvp.items.size()); ++i) {
+        if (cvp.items[static_cast<size_t>(i)].text == "「」") {
+          brIdx = i;
+          break;
+        }
+      }
+      if (brIdx < 0 && cvp.hasNext) eng->changePage(true);
+    }
+    ASSERT_GE(brIdx, 0);
+    EXPECT_TRUE(eng->key({static_cast<uint32_t>('1' + brIdx)}));
+    EXPECT_FALSE(eng->composing());
+    EXPECT_EQ(eng->takeCommit(), "「」");
+    EXPECT_EQ(eng->takeEdit().cursor, 0);
+    eng->setContext("「」", "", false);
+    ASSERT_TRUE(eng->key({kBackSpace, mod::Ctrl}));
+    const Edit ed2 = eng->takeEdit();
+    EXPECT_EQ(ed2.deleteBefore, 2);
+    EXPECT_EQ(ed2.deleteAfter, 0);
+    eng->clear();
+  }
+
+  // 11. Conversion hidden-window digit fallback (e.g. after F10) resets undoSnapshot_ so undo() cannot corrupt text.
+  typeAscii(*eng, "kann");
+  eng->key({kF10});
+  EXPECT_EQ(eng->preedit().text(), "kann");
+  EXPECT_TRUE(eng->page().empty());
+  EXPECT_TRUE(eng->key({'2'}));
+  EXPECT_FALSE(eng->composing());
+  EXPECT_EQ(eng->takeCommit(), "kann2");
+  EXPECT_FALSE(eng->undo());
 }
