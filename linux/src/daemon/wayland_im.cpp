@@ -568,17 +568,9 @@ void WaylandImSession::onDeactivate() {
   if (sink_) sink_->onPopupHide(/*immediate=*/true);
 
   if (app_) {
-    const bool inPanel = wantsPreeditInPanel(app_->core().language(), app_->core().settings().pinyinRow);
-    if (inPanel) {
-      app_->core().focusOut();
-      const std::string commit = app_->core().takeCommit();
-      if (!commit.empty() && sink_) {
-        clearClientPreedit();
-        sink_->sendCommitString(serial_, commit);
-      }
-    } else {
-      app_->core().clear();
-    }
+    // Wayland always uses inline preedit (with commit_text carried in preedit_string), so clear
+    // engine state without emitting an extra commit_string on focus loss.
+    app_->core().clear();
     app_->core().setScope("", false);
     app_->clearActiveFrontend(this);
   }
@@ -618,17 +610,7 @@ void WaylandImSession::onReset() {
   unsettledShiftSym_ = 0;
   pendingUnsettledShiftTapSym_ = 0;
   if (app_) {
-    const bool inPanel = wantsPreeditInPanel(app_->core().language(), app_->core().settings().pinyinRow);
-    if (inPanel) {
-      app_->core().focusOut();
-      const std::string commit = app_->core().takeCommit();
-      if (!commit.empty() && sink_) {
-        clearClientPreedit();
-        sink_->sendCommitString(serial_, commit);
-      }
-    } else {
-      app_->core().clear();
-    }
+    app_->core().clear();
   }
   clearClientPreedit();
   invalidatePushedContext();
@@ -943,8 +925,11 @@ void WaylandImSession::clearClientPreedit() {
   }
 }
 
-bool WaylandImSession::wantsPreeditInPanel(Lang lang, bool pinyinRowSetting) const {
-  return lang == Lang::Chinese && pinyinRowSetting;
+bool WaylandImSession::wantsPreeditInPanel(Lang, bool) const {
+  // Always use inline preedit on Wayland: zwp_text_input_v3 clients (GTK3/Firefox,
+  // Chromium/Electron) need an active inline preedit to flush updated cursor rectangles
+  // to the compositor on the popup's first appearance (#834).
+  return false;
 }
 
 void WaylandImSession::applyUpdate(const PanelUpdate &u) {

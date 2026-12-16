@@ -344,10 +344,11 @@ TEST(WaylandImTest, PreeditRoutingAndSurroundingDeleteUtf8Conversion) {
   session.onActivate();
   session.onCommitState(42);
 
-  // Chinese with PinyinRow=true -> preeditInPanel=true, no client preedit emitted.
-  EXPECT_TRUE(session.wantsPreeditInPanel(Lang::Chinese, true));
+  // Wayland always uses inline preedit so zwp_text_input_v3 clients flush updated cursor rects (#834).
+  EXPECT_FALSE(session.wantsPreeditInPanel(Lang::Chinese, true));
   EXPECT_FALSE(session.wantsPreeditInPanel(Lang::Chinese, false));
   EXPECT_FALSE(session.wantsPreeditInPanel(Lang::Japanese, true));
+  EXPECT_FALSE(session.wantsPreeditInPanel(Lang::English, true));
 
   // Verify inline preedit_string emits styling, cursor, and commit_text.
   PanelUpdate inlineUpd;
@@ -432,31 +433,127 @@ TEST(WaylandImTest, PreeditEmitsWhenCursorOrStylingChangesWithIdenticalText) {
   EXPECT_EQ(sink.preedits[2].styles[2], (wayland::PreeditStyleSpan{6, 3, wayland::kPreeditStyleHighlight}));
 }
 
-TEST(WaylandImTest, DeactivateCommitsPendingPanelPreedit) {
+TEST(WaylandImTest, ChineseInlinePreeditLifecycleWithPinyinRowEnabled) {
   ScopedTempDir tmp;
   SebTypeApp app(nullptr, testAppOpts(tmp.path()));
   MockWaylandSink sink;
   WaylandImSession session(&app, &sink);
 
+  ASSERT_TRUE(app.core().settings().pinyinRow);
+  EXPECT_FALSE(session.wantsPreeditInPanel(Lang::Chinese, true));
+
   session.onActivate();
   session.onCommitState(9);
   app.selectLanguage(Lang::Chinese);
 
-  // Type "ni" in Chinese with PinyinRow=true (preeditInPanel=true).
   constexpr uint32_t kKeyN = 49;
   constexpr uint32_t kKeyI = 23;
-  session.onKey(10, kKeyN, XKB_KEY_n, 0, wayland::kKeyStatePressed, true);
-  session.onKey(20, kKeyN, XKB_KEY_n, 0, wayland::kKeyStateReleased, true);
-  session.onKey(30, kKeyI, XKB_KEY_i, 0, wayland::kKeyStatePressed, true);
-  session.onKey(40, kKeyI, XKB_KEY_i, 0, wayland::kKeyStateReleased, true);
-  EXPECT_FALSE(app.core().preedit().empty());
+  constexpr uint32_t kKeyH = 35;
+  constexpr uint32_t kKeyA = 30;
+  constexpr uint32_t kKeyO = 24;
+  constexpr uint32_t kKeySpace = 57;
+  constexpr uint32_t kKeyBs = 14;
+  constexpr uint32_t kKeyEsc = 1;
+  constexpr uint32_t kKeyLeftShift = 42;
+
+  auto tap = [&](uint32_t t, uint32_t keycode, uint32_t sym) {
+    session.onKey(t, keycode, sym, 0, wayland::kKeyStatePressed, true);
+    session.onKey(t + 10, keycode, sym, 0, wayland::kKeyStateReleased, true);
+  };
+
+  // 1. Very first Chinese keystroke emits inline preedit_string and sets preeditInPanel=false (#834).
+  sink.preedits.clear();
+  sink.popupUpdates.clear();
+  sink.commits.clear();
+  tap(10, kKeyN, XKB_KEY_n);
+  ASSERT_EQ(sink.preedits.size(), 1u);
+  EXPECT_EQ(sink.preedits.back().serial, 9u);
+  EXPECT_EQ(sink.preedits.back().text, "n");
+  EXPECT_EQ(sink.preedits.back().commitText, "n");
+  EXPECT_EQ(sink.preedits.back().cursor, 0);
+  ASSERT_FALSE(sink.preedits.back().styles.empty());
+  EXPECT_EQ(sink.preedits.back().styles[0].style, wayland::kPreeditStyleUnderline);
+  ASSERT_FALSE(sink.popupUpdates.empty());
+  EXPECT_FALSE(sink.popupUpdates.back().preeditInPanel);
+
+  // Multi-syllable segmentation ("ni hao") preserves spaces in preedit text and strips them in commitText.
+  tap(30, kKeyI, XKB_KEY_i);
+  tap(50, kKeyH, XKB_KEY_h);
+  tap(70, kKeyA, XKB_KEY_a);
+  tap(90, kKeyO, XKB_KEY_o);
+  EXPECT_EQ(sink.preedits.back().text, "ni hao");
+  EXPECT_EQ(sink.preedits.back().commitText, "nihao");
+  EXPECT_FALSE(sink.popupUpdates.back().preeditInPanel);
+
+  // 2. Commit via Space clears inline preedit first, then commits candidate text.
+  const size_t preeditsBeforeCommit = sink.preedits.size();
+  tap(110, kKeySpace, XKB_KEY_space);
+  EXPECT_TRUE(app.core().preedit().empty());
+  EXPECT_GT(sink.preedits.size(), preeditsBeforeCommit);
+  EXPECT_EQ(sink.preedits.back().text, "");
+  ASSERT_EQ(sink.commits.size(), 1u);
+  EXPECT_EQ(sink.commits.back().first, 9u);
+  EXPECT_FALSE(sink.commits.back().second.empty());
+
+  // 3. Backspace-to-empty clears inline preedit without committing.
+  sink.commits.clear();
+  tap(130, kKeyN, XKB_KEY_n);
+  ASSERT_EQ(sink.preedits.back().text, "n");
+  tap(150, kKeyBs, XKB_KEY_BackSpace);
+  EXPECT_TRUE(app.core().preedit().empty());
+  EXPECT_EQ(sink.preedits.back().text, "");
   EXPECT_TRUE(sink.commits.empty());
 
-  // Deactivating must commit the unfinished pinyin instead of discarding it.
-  session.onDeactivate();
+  // 4. Escape cancel clears inline preedit without committing.
+  tap(170, kKeyN, XKB_KEY_n);
+  tap(190, kKeyI, XKB_KEY_i);
+  ASSERT_EQ(sink.preedits.back().text, "ni");
+  tap(210, kKeyEsc, XKB_KEY_Escape);
+  EXPECT_TRUE(app.core().preedit().empty());
+  EXPECT_EQ(sink.preedits.back().text, "");
+  EXPECT_TRUE(sink.commits.empty());
+
+  // 5. Bare Shift tap while composing clears inline preedit, commits raw pinyin, and switches to Latin ("abc").
+  tap(230, kKeyN, XKB_KEY_n);
+  tap(250, kKeyI, XKB_KEY_i);
+  ASSERT_EQ(sink.preedits.back().text, "ni");
+  session.onKey(270, kKeyLeftShift, XKB_KEY_Shift_L, 0, wayland::kKeyStatePressed, false);
+  session.onKey(290, kKeyLeftShift, XKB_KEY_Shift_L, mod::Shift, wayland::kKeyStateReleased, false);
+  EXPECT_TRUE(app.core().latin());
+  EXPECT_TRUE(app.core().preedit().empty());
+  EXPECT_EQ(sink.preedits.back().text, "");
   ASSERT_EQ(sink.commits.size(), 1u);
-  EXPECT_EQ(sink.commits[0].first, 9u);
-  EXPECT_EQ(sink.commits[0].second, "ni");
+  EXPECT_EQ(sink.commits.back().second, "ni");
+  EXPECT_EQ(sink.popupUpdates.back().notice, "abc");
+
+  // Toggle back to Chinese.
+  session.onKey(310, kKeyLeftShift, XKB_KEY_Shift_L, 0, wayland::kKeyStatePressed, false);
+  session.onKey(330, kKeyLeftShift, XKB_KEY_Shift_L, mod::Shift, wayland::kKeyStateReleased, false);
+  ASSERT_FALSE(app.core().latin());
+
+  // 6. onReset() clears both engine and client preedit cleanly without emitting an unexpected commit.
+  sink.commits.clear();
+  tap(350, kKeyN, XKB_KEY_n);
+  tap(370, kKeyI, XKB_KEY_i);
+  ASSERT_EQ(sink.preedits.back().text, "ni");
+  const int hidesBeforeReset = sink.popupHideCount;
+  session.onReset();
+  EXPECT_TRUE(app.core().preedit().empty());
+  EXPECT_EQ(sink.preedits.back().text, "");
+  EXPECT_TRUE(sink.commits.empty());
+  EXPECT_GT(sink.popupHideCount, hidesBeforeReset);
+
+  // 7. onDeactivate() clears engine state and hides popup without emitting an extra commit_string
+  // (the client already has commitText="ni" from preedit_string).
+  tap(390, kKeyN, XKB_KEY_n);
+  tap(410, kKeyI, XKB_KEY_i);
+  ASSERT_EQ(sink.preedits.back().text, "ni");
+  ASSERT_EQ(sink.preedits.back().commitText, "ni");
+  const int hidesBeforeDeactivate = sink.popupHideCount;
+  session.onDeactivate();
+  EXPECT_TRUE(app.core().preedit().empty());
+  EXPECT_TRUE(sink.commits.empty());
+  EXPECT_GT(sink.popupHideCount, hidesBeforeDeactivate);
 }
 
 TEST(WaylandImTest, WindowFocusTrackerPrioritizesNewlyActivatedWindowAndRemovesObserverWindows) {
@@ -1186,7 +1283,8 @@ TEST(WaylandImTest, EmptyPreeditResetPreservesInFlightShiftAndSwitchNoticePill) 
   session.onReset();
   EXPECT_EQ(sink.popupHideCount, hidesBefore);
 
-  // Toggle back to Chinese, compose "ni", then onReset() with active preedit MUST commit and hide popup.
+  // Toggle back to Chinese, compose "ni" inline, then onReset() with active preedit MUST clear
+  // engine + client preedit and hide popup without emitting an unexpected commit.
   session.onKey(200, kKeyLeftShift, XKB_KEY_Shift_L, 0, wayland::kKeyStatePressed, false);
   session.onKey(240, kKeyLeftShift, XKB_KEY_Shift_L, mod::Shift, wayland::kKeyStateReleased, false);
   ASSERT_FALSE(app.core().latin());
@@ -1198,10 +1296,12 @@ TEST(WaylandImTest, EmptyPreeditResetPreservesInFlightShiftAndSwitchNoticePill) 
   ASSERT_FALSE(app.core().preedit().empty());
 
   sink.commits.clear();
+  const size_t preeditsBeforeZhReset = sink.preedits.size();
   session.onReset();
   EXPECT_TRUE(app.core().preedit().empty());
-  ASSERT_EQ(sink.commits.size(), 1u);
-  EXPECT_EQ(sink.commits[0].second, "ni");
+  EXPECT_TRUE(sink.commits.empty());
+  EXPECT_GT(sink.preedits.size(), preeditsBeforeZhReset);
+  EXPECT_EQ(sink.preedits.back().text, "");
   EXPECT_GT(sink.popupHideCount, hidesBefore);
 
   // Inline preedit in Japanese: active preedit onReset() clears both engine and client preedit and hides popup.
