@@ -220,6 +220,35 @@ def en_correction_mask(
     return first_word | second_word
 
 
+def mask_primary_isolated_eos(
+    inp: torch.Tensor,
+    y: torch.Tensor,
+    *,
+    s_id: int,
+    eos_id: int,
+    en_cont_lut: torch.Tensor | None,
+    en_word_start_lut: torch.Tensor | None,
+    n_primary: int,
+) -> torch.Tensor:
+    """Mask synthetic </s> immediately following <S>..target in the first n_primary rows only."""
+    if n_primary <= 0:
+        return y
+    corr_all = en_correction_mask(
+        inp[:n_primary],
+        y[:n_primary],
+        s_id,
+        en_cont_lut,
+        eos_id=eos_id,
+        en_word_start_lut=en_word_start_lut,
+    )
+    eos_after_corr = F.pad(corr_all[:, :-1], (1, 0), value=False) & (
+        y[:n_primary] == eos_id
+    )
+    y_out = y.clone()
+    y_out[:n_primary] = y_out[:n_primary].masked_fill(eos_after_corr, -100)
+    return y_out
+
+
 def weighted_ce_loss(
     ce: torch.Tensor,
     inp: torch.Tensor,
@@ -232,6 +261,7 @@ def weighted_ce_loss(
     en_cont_lut: torch.Tensor | None = None,
     eos_id: int | None = None,
     en_word_start_lut: torch.Tensor | None = None,
+    n_primary: int | None = None,
 ) -> torch.Tensor:
     """Compute mean token CE loss with optional upweighting on conditional <S>..target tokens.
 
@@ -244,6 +274,27 @@ def weighted_ce_loss(
         return ce.sum() / valid.sum().clamp(min=1)
     if has_wb:
         span_mask = between(inp, s_id, e_id) & valid
+    elif n_primary is not None and 0 <= n_primary < inp.size(0):
+        # Only primary long-context rows have isolated 2-word targets directly before </s>;
+        # inline replay rows must never upweight a following prose word that happens to precede </s>.
+        span_mask = torch.zeros_like(valid)
+        if n_primary > 0:
+            span_mask[:n_primary] = en_correction_mask(
+                inp[:n_primary],
+                y[:n_primary],
+                s_id,
+                en_cont_lut,
+                eos_id=eos_id,
+                en_word_start_lut=en_word_start_lut,
+            )
+        span_mask[n_primary:] = en_correction_mask(
+            inp[n_primary:],
+            y[n_primary:],
+            s_id,
+            en_cont_lut,
+            eos_id=None,
+            en_word_start_lut=en_word_start_lut,
+        )
     else:
         span_mask = en_correction_mask(
             inp,
@@ -729,13 +780,16 @@ class MixedShardedCorpus:
         self.length = primary.length
         self.has_wb = primary.has_wb
         self.total_tokens = primary.total_tokens + replay.total_tokens
+        self.last_n_primary = 0
 
     def sample_batch_cpu(
         self, n: int, rng: np.random.Generator
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         if self.replay_ratio <= 0.0:
+            n_primary = n
             x_cat, b_cat = self.primary.sample_batch_cpu(n, rng)
         elif self.replay_ratio >= 1.0:
+            n_primary = 0
             x_cat, b_cat = self.replay.sample_batch_cpu(n, rng)
         else:
             # Stochastic rounding preserves exact expected replay_ratio even for small micro-batches.
@@ -758,6 +812,7 @@ class MixedShardedCorpus:
                     if (bp is not None and br is not None)
                     else None
                 )
+        self.last_n_primary = n_primary
         if self.pin_memory:
             x_cat = x_cat.pin_memory()
             if b_cat is not None:
@@ -793,7 +848,13 @@ class AsyncPrefetcher:
                     np.random.SeedSequence([self.seed, self.batch_idx])
                 )
                 self.batch_idx += 1
-                batch = self.corpus.sample_batch_cpu(self.micro_batch, rng)
+                x_t, b_t = self.corpus.sample_batch_cpu(self.micro_batch, rng)
+                n_primary = (
+                    self.corpus.last_n_primary
+                    if isinstance(self.corpus, MixedShardedCorpus)
+                    else int(x_t.size(0))
+                )
+                batch = (x_t, b_t, n_primary)
                 while not self.stop_event.is_set():
                     try:
                         self.q.put(batch, timeout=0.5)
@@ -803,16 +864,16 @@ class AsyncPrefetcher:
         except BaseException as e:
             self.exc = e
 
-    def next_cpu(self) -> tuple[torch.Tensor, torch.Tensor | None]:
+    def next_cpu(self) -> tuple[torch.Tensor, torch.Tensor | None, int]:
         if self.exc is not None:
             raise self.exc
         return self.q.get()
 
-    def next_cuda(self) -> tuple[torch.Tensor, torch.Tensor | None]:
-        x_t, b_t = self.next_cpu()
+    def next_cuda(self) -> tuple[torch.Tensor, torch.Tensor | None, int]:
+        x_t, b_t, n_primary = self.next_cpu()
         x_c = x_t.cuda(non_blocking=True)
         b_c = b_t.cuda(non_blocking=True) if b_t is not None else None
-        return x_c, b_c
+        return x_c, b_c, n_primary
 
     def close(self) -> None:
         self.stop_event.set()
@@ -879,6 +940,7 @@ def train_lang(
     save_every: int = 0,
     span_loss_weight: float = 1.0,
     eval_replay_dir: Path | None = None,
+    mask_isolated_eos: bool = False,
 ) -> Path:
     check_single_process()
     if not math.isfinite(span_loss_weight) or span_loss_weight <= 0.0:
@@ -1233,6 +1295,20 @@ def train_lang(
         set_quant_mode(model, "q4_0", "q8_0", "q4_0")
         compiled_qat = torch.compile(compute_losses)
 
+    use_mask_eos = False
+    if mask_isolated_eos:
+        if has_wb:
+            print(
+                f"[{lang}] WARNING: --mask-isolated-eos is only used for English (non-word-boundary); ignoring.",
+                flush=True,
+            )
+        else:
+            use_mask_eos = True
+            print(
+                f"[{lang}] Enabled --mask-isolated-eos (masking synthetic </s> after <S>..target in primary corpus rows only)",
+                flush=True,
+            )
+
     prefetch = AsyncPrefetcher(
         train_corpus,
         micro_batch,
@@ -1426,12 +1502,22 @@ def train_lang(
                 loss_fn = compiled_bf16
 
             for _ in range(accum):
-                x, b = prefetch.next_cuda()
+                x, b, n_primary = prefetch.next_cuda()
                 inp, y = (
                     labels_cjk(x, t_id, s_id, bos_id)
                     if has_wb
                     else labels_en(x, t_id, s_id, bos_id)
                 )
+                if use_mask_eos:
+                    y = mask_primary_isolated_eos(
+                        inp,
+                        y,
+                        s_id=s_id,
+                        eos_id=eos_id,
+                        en_cont_lut=en_cont_lut,
+                        en_word_start_lut=en_word_start_lut,
+                        n_primary=n_primary,
+                    )
                 ce, bl, mtp_ce = loss_fn(inp, y, b, use_mtp=cfg.use_mtp)
                 total_loss = weighted_ce_loss(
                     ce,
@@ -1444,6 +1530,7 @@ def train_lang(
                     en_cont_lut=en_cont_lut,
                     eos_id=eos_id,
                     en_word_start_lut=en_word_start_lut,
+                    n_primary=n_primary if replay_dir is not None else None,
                 )
                 if bl is not None:
                     assert b is not None
@@ -1686,6 +1773,11 @@ def main() -> None:
         help="Optional directory holding replay dev.0.bin(.wb) for dual dev evaluation during continual FT",
     )
     ap.add_argument(
+        "--mask-isolated-eos",
+        action="store_true",
+        help="EN only: mask synthetic </s> immediately following isolated <S>..target records from CE loss",
+    )
+    ap.add_argument(
         "--keep-step-ckpts",
         action="store_true",
         help="Keep individual step-*.pt checkpoints alongside avg3.pt (for select.sh)",
@@ -1721,6 +1813,7 @@ def main() -> None:
         save_every=args.save_every,
         span_loss_weight=args.span_loss_weight,
         eval_replay_dir=args.eval_replay_dir,
+        mask_isolated_eos=args.mask_isolated_eos,
     )
 
 

@@ -860,6 +860,7 @@ def test_eval_replay_dir_cli_and_tokenizer_guard() -> None:
     )
     assert "--span-loss-weight" in res.stdout, res.stdout
     assert "--eval-replay-dir" in res.stdout, res.stdout
+    assert "--mask-isolated-eos" in res.stdout, res.stdout
 
     # verify_eval_replay_dir requires tokenizer.model in BOTH dirs and exact SHA-256 match
     with tempfile.TemporaryDirectory() as td:
@@ -889,6 +890,197 @@ def test_eval_replay_dir_cli_and_tokenizer_guard() -> None:
         train_sblm.verify_eval_replay_dir(pdir, edir)
 
 
+def test_primary_isolated_eos_and_prefetch_n_primary() -> None:
+    BOS, EOS, T, S = 1, 2, 3, 4
+    # Synthetic vocab: 26="▁a", 27="▁lo", 28="t"(cont), 29="▁prose", 30="."
+    cont_lut = torch.zeros(40, dtype=torch.bool)
+    cont_lut[28] = True
+    ws_lut = torch.zeros(40, dtype=torch.bool)
+    for wid in (26, 27, 29):
+        ws_lut[wid] = True
+
+    # Row containing an isolated 2-word record (<T> a l o t <S> ▁a ▁lo t </s>)
+    # followed by normal prose + </s> (which must NOT be masked).
+    row = [
+        BOS,
+        29,
+        T,
+        14,
+        11,
+        9,
+        5,
+        S,
+        26,
+        27,
+        28,
+        EOS,  # y idx 10 is isolated EOS after <S>..target
+        BOS,
+        29,
+        30,
+        EOS,  # y idx 14 is normal prose EOS
+    ]
+    x_two = torch.tensor([row, row], dtype=torch.long)
+    inp, y = train_sblm.labels_en(x_two, T, S, BOS)
+
+    # n_primary=1 -> row 0 masks isolated EOS (idx 10), keeps prose EOS (idx 14); row 1 (replay) untouched!
+    y_masked = train_sblm.mask_primary_isolated_eos(
+        inp,
+        y,
+        s_id=S,
+        eos_id=EOS,
+        en_cont_lut=cont_lut,
+        en_word_start_lut=ws_lut,
+        n_primary=1,
+    )
+    assert y[0, 10].item() == EOS and y_masked[0, 10].item() == -100
+    assert y_masked[0, 14].item() == EOS
+    assert y_masked[1, 10].item() == EOS
+    assert y_masked[1, 14].item() == EOS
+
+    # n_primary=0 -> complete no-op
+    y_noop = train_sblm.mask_primary_isolated_eos(
+        inp,
+        y,
+        s_id=S,
+        eos_id=EOS,
+        en_cont_lut=cont_lut,
+        en_word_start_lut=ws_lut,
+        n_primary=0,
+    )
+    assert torch.equal(y_noop, y)
+
+    # MixedShardedCorpus.last_n_primary + AsyncPrefetcher 3-tuple (x, b, n_primary)
+    with tempfile.TemporaryDirectory() as td:
+        pdir, rdir = Path(td) / "p", Path(td) / "r"
+        pdir.mkdir()
+        rdir.mkdir()
+        _write_synthetic_shard(pdir, "train.0", BOS, 10, 20, has_wb=False, wb_fill=0)
+        _write_synthetic_shard(rdir, "train.0", BOS, 40, 50, has_wb=False, wb_fill=0)
+        prim = train_sblm.ShardedCorpus(
+            pdir,
+            ["train.0.bin"],
+            BOS,
+            16,
+            has_wb=False,
+            token_proportional=True,
+            pin_memory=False,
+        )
+        repl = train_sblm.ShardedCorpus(
+            rdir,
+            ["train.0.bin"],
+            BOS,
+            16,
+            has_wb=False,
+            token_proportional=True,
+            pin_memory=False,
+        )
+
+        # Single ShardedCorpus -> n_primary == micro_batch
+        pf_single = train_sblm.AsyncPrefetcher(prim, 4, seed=7)
+        xs, bs, np_s = pf_single.next_cpu()
+        pf_single.close()
+        assert xs.shape == (4, 17) and bs is None and np_s == 4
+
+        # MixedShardedCorpus with replay_ratio=0.0, 0.5, 1.0
+        for ratio, check_fn in [
+            (0.0, lambda n: n == 4),
+            (0.5, lambda n: 0 <= n <= 4),
+            (1.0, lambda n: n == 0),
+        ]:
+            mixed = train_sblm.MixedShardedCorpus(
+                prim, repl, replay_ratio=ratio, pin_memory=False
+            )
+            pf_m = train_sblm.AsyncPrefetcher(mixed, 4, seed=11)
+            xm, bm, np_m = pf_m.next_cpu()
+            pf_m.close()
+            assert bm is None and check_fn(np_m), (ratio, np_m)
+            if np_m > 0:
+                assert (xm[:np_m, 1] < 20).all()
+            if np_m < 4:
+                assert (xm[np_m:, 1] >= 40).all()
+
+
+def test_weighted_ce_loss_primary_only_eos_guard() -> None:
+    BOS, EOS, T, S = 1, 2, 3, 4
+    # Synthetic vocab: 20="▁thin"(ws), 21="▁air"(ws), 22="▁in"(ws), 23="▁a"(ws), 24="▁lot"(ws)
+    cont_lut = torch.zeros(30, dtype=torch.bool)
+    ws_lut = torch.zeros(30, dtype=torch.bool)
+    for wid in (20, 21, 22, 23, 24):
+        ws_lut[wid] = True
+
+    # Identical 2-word-before-EOS shape: <s> ▁in <T> t h <S> ▁thin ▁air </s>
+    # Row 0 (primary long-context): isolated 2-word target -> BOTH ▁thin (y idx 5) and ▁air (y idx 6) upweighted!
+    # Row 1 (inline replay): prose "▁air" happens to precede </s> -> ONLY ▁thin (y idx 5) upweighted, NOT ▁air!
+    row = [BOS, 22, T, 5, 6, S, 20, 21, EOS]
+    x = torch.tensor([row, row], dtype=torch.long)
+    inp, y = train_sblm.labels_en(x, T, S, BOS)
+    valid = y != -100
+
+    # Put CE=5.0 on every ▁air position (idx 6) and CE=1.0 on all other valid tokens
+    ce = torch.zeros_like(inp, dtype=torch.float32)
+    ce[valid] = 1.0
+    ce[0, 6] = 5.0
+    ce[1, 6] = 5.0
+
+    # n_primary=1, w=2.0:
+    # row 0 upweights idx 5 (CE=1) and idx 6 (CE=5)
+    # row 1 upweights idx 5 (CE=1) ONLY; idx 6 (CE=5) stays weight 1.0
+    # valid indices per row: 0 (▁in), 5 (▁thin), 6 (▁air), 7 (EOS) -> 4 valid tokens per row
+    w = 2.0
+    loss_mixed = train_sblm.weighted_ce_loss(
+        ce,
+        inp,
+        y,
+        has_wb=False,
+        s_id=S,
+        e_id=-1,
+        span_loss_weight=w,
+        en_cont_lut=cont_lut,
+        eos_id=EOS,
+        en_word_start_lut=ws_lut,
+        n_primary=1,
+    )
+    # Row 0: (1*1 + 2*1 + 2*5 + 1*1) = 14, denom = 6
+    # Row 1: (1*1 + 2*1 + 1*5 + 1*1) = 9,  denom = 5
+    expected_mixed = (14.0 + 9.0) / (6.0 + 5.0)
+    assert abs(loss_mixed.item() - expected_mixed) < 1e-6, (
+        loss_mixed.item(),
+        expected_mixed,
+    )
+
+    # n_primary=0: NEITHER row upweights ▁air (idx 6)
+    loss_all_replay = train_sblm.weighted_ce_loss(
+        ce,
+        inp,
+        y,
+        has_wb=False,
+        s_id=S,
+        e_id=-1,
+        span_loss_weight=w,
+        en_cont_lut=cont_lut,
+        eos_id=EOS,
+        en_word_start_lut=ws_lut,
+        n_primary=0,
+    )
+    assert abs(loss_all_replay.item() - (9.0 + 9.0) / (5.0 + 5.0)) < 1e-6
+
+    # n_primary=2 (all primary): BOTH rows upweight ▁air (idx 6)
+    loss_all_primary = train_sblm.weighted_ce_loss(
+        ce,
+        inp,
+        y,
+        has_wb=False,
+        s_id=S,
+        e_id=-1,
+        span_loss_weight=w,
+        en_cont_lut=cont_lut,
+        eos_id=EOS,
+        en_word_start_lut=ws_lut,
+        n_primary=2,
+    )
+    assert abs(loss_all_primary.item() - (14.0 + 14.0) / (6.0 + 6.0)) < 1e-6
+
+
 if __name__ == "__main__":
     test_init_from_and_no_mtp()
     print("PASS test_init_from_and_no_mtp")
@@ -908,3 +1100,7 @@ if __name__ == "__main__":
     print("PASS test_span_loss_weight_and_en_correction_mask")
     test_eval_replay_dir_cli_and_tokenizer_guard()
     print("PASS test_eval_replay_dir_cli_and_tokenizer_guard")
+    test_primary_isolated_eos_and_prefetch_n_primary()
+    print("PASS test_primary_isolated_eos_and_prefetch_n_primary")
+    test_weighted_ce_loss_primary_only_eos_guard()
+    print("PASS test_weighted_ce_loss_primary_only_eos_guard")
