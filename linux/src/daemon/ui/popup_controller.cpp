@@ -133,6 +133,9 @@ void PopupController::showUpdate(PopupBackend backend, const PanelUpdate &update
                       : (backend == PopupBackend::X11 && x11Popup_)       ? x11Popup_->scale()
                                                                           : 1.0f;
 
+  const bool wasShowingNotice = showingNotice_;
+  const bool wasShowingCandidates = hasLastCandidates_;
+
   RenderedBuffer buf;
   if (hasCandidates) {
     disarmNoticeTimer();
@@ -198,6 +201,12 @@ void PopupController::showUpdate(PopupBackend backend, const PanelUpdate &update
   if (backend == PopupBackend::Wayland) {
     if (x11Popup_ && x11Popup_->isMapped()) x11Popup_->hide();
     if (waylandPopup_ && waylandPopup_->isReady()) {
+      // Switching directly between a language notice pill and a candidate list tears down the
+      // previous overlay InputPanelV1Window so KWin computes a fresh layout & placement (#834).
+      if (waylandPopup_->isMapped() &&
+          ((hasCandidates && wasShowingNotice) || (!hasCandidates && wasShowingCandidates))) {
+        waylandPopup_->hide();
+      }
       waylandPopup_->present(buf);
     }
   } else {

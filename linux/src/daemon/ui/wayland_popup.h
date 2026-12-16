@@ -34,12 +34,15 @@ class WaylandPopup {
   WaylandPopup(const WaylandPopup &) = delete;
   WaylandPopup &operator=(const WaylandPopup &) = delete;
 
-  bool isReady() const { return surface_ != nullptr && panelSurface_ != nullptr; }
+  bool isReady() const {
+    return display_ != nullptr && compositor_ != nullptr && shm_ != nullptr && inputPanel_ != nullptr;
+  }
   bool isMapped() const { return mapped_; }
   float scale() const { return scale_; }
   float maxLogicalWidth() const;
 
   void setOutputLogicalWidth(wl_output *output, float logicalWidth);
+  void setOutputScale(wl_output *output, int32_t integerScale);
   void removeOutput(wl_output *output);
 
   void setClickCallback(ClickCallback cb) { onClick_ = std::move(cb); }
@@ -47,7 +50,9 @@ class WaylandPopup {
   void setScaleCallback(ScaleCallback cb) { onScaleChanged_ = std::move(cb); }
 
   bool present(const RenderedBuffer &buffer);
-  // Unmaps the surface (attach nullptr + commit) while keeping surface & fractional scale alive (KDE Bug #527079).
+  // Destroys panelSurface_ + wl_surface on hide so KWin tears down InputPanelV1Window cleanly
+  // (avoiding wasUnmapped()/stale geometry across hides & focus changes, #834), while preserving
+  // the cached fractional scale so reopened popups render crisply on frame 1.
   void hide();
 
  private:
@@ -62,6 +67,8 @@ class WaylandPopup {
     bool busy = false;
   };
 
+  bool ensureSurface();
+  void destroySurface(bool flush);
   bool ensureSlot(BufferSlot &slot, int width, int height);
   void destroySlot(BufferSlot &slot);
   void bindPointer();
@@ -111,6 +118,7 @@ class WaylandPopup {
   int nextSlot_ = 0;
   bool mapped_ = false;
   bool hasFractionalScale_ = false;
+  bool receivedScaleForSurface_ = false;
   float scale_ = 1.0f;
 
   bool pointerOnSurface_ = false;
@@ -121,6 +129,7 @@ class WaylandPopup {
   bool gotAxis120ThisFrame_ = false;
 
   std::unordered_map<wl_output *, float> outputWidths_;
+  std::unordered_map<wl_output *, int32_t> outputScales_;
   std::vector<wl_output *> enteredOutputs_;
 
   ClickCallback onClick_;

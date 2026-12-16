@@ -28,8 +28,14 @@ void WaylandPopup::setOutputLogicalWidth(wl_output *output, float logicalWidth) 
   outputWidths_[output] = logicalWidth;
 }
 
+void WaylandPopup::setOutputScale(wl_output *output, int32_t integerScale) {
+  if (!output || integerScale <= 0) return;
+  outputScales_[output] = integerScale;
+}
+
 void WaylandPopup::removeOutput(wl_output *output) {
   outputWidths_.erase(output);
+  outputScales_.erase(output);
   std::erase(enteredOutputs_, output);
 }
 
@@ -64,10 +70,34 @@ WaylandPopup::WaylandPopup(wl_display *display, wl_compositor *compositor, wl_sh
   buffers_[0].owner = this;
   buffers_[1].owner = this;
 
-  if (!display_ || !compositor_ || !shm_ || !inputPanel_) return;
+  if (!isReady()) return;
+
+  // Defer wl_surface / zwp_input_panel_surface_v1 creation until present() and destroy them on
+  // hide() (matching Fcitx5) so KWin never retains an unmapped InputPanelV1Window across focus
+  // changes or startup before a context exists (#834).
+  if (seat_) {
+    static const wl_seat_listener kSeatListener = {
+        &WaylandPopup::onSeatCapabilities,
+        &WaylandPopup::onSeatName,
+    };
+    wl_seat_add_listener(seat_, &kSeatListener, this);
+  }
+}
+
+WaylandPopup::~WaylandPopup() {
+  destroySurface(/*flush=*/true);
+  destroyPointer();
+  destroySlot(buffers_[0]);
+  destroySlot(buffers_[1]);
+}
+
+bool WaylandPopup::ensureSurface() {
+  if (surface_ && panelSurface_) return true;
+  destroySurface(/*flush=*/false);
+  if (!isReady()) return false;
 
   surface_ = wl_compositor_create_surface(compositor_);
-  if (!surface_) return;
+  if (!surface_) return false;
 
   static const wl_surface_listener kSurfaceListener = {
       &WaylandPopup::onSurfaceEnter,
@@ -78,9 +108,12 @@ WaylandPopup::WaylandPopup(wl_display *display, wl_compositor *compositor, wl_sh
   wl_surface_add_listener(surface_, &kSurfaceListener, this);
 
   panelSurface_ = zwp_input_panel_v1_get_input_panel_surface(inputPanel_, surface_);
-  if (panelSurface_) {
-    zwp_input_panel_surface_v1_set_overlay_panel(panelSurface_);
+  if (!panelSurface_) {
+    destroySurface(/*flush=*/false);
+    return false;
   }
+  // Set overlay role before attaching the first buffer so KWin enters Mode::Overlay before mapping.
+  zwp_input_panel_surface_v1_set_overlay_panel(panelSurface_);
 
   if (viewporter_) {
     viewport_ = wp_viewporter_get_viewport(viewporter_, surface_);
@@ -95,21 +128,13 @@ WaylandPopup::WaylandPopup(wl_display *display, wl_compositor *compositor, wl_sh
       wp_fractional_scale_v1_add_listener(fractionalScale_, &kFsListener, this);
     }
   }
-
-  if (seat_) {
-    static const wl_seat_listener kSeatListener = {
-        &WaylandPopup::onSeatCapabilities,
-        &WaylandPopup::onSeatName,
-    };
-    wl_seat_add_listener(seat_, &kSeatListener, this);
-  }
+  receivedScaleForSurface_ = false;
+  return true;
 }
 
-WaylandPopup::~WaylandPopup() {
-  hide();
-  destroyPointer();
-  destroySlot(buffers_[0]);
-  destroySlot(buffers_[1]);
+void WaylandPopup::destroySurface(bool flush) {
+  const bool hadSurface =
+      (surface_ != nullptr || panelSurface_ != nullptr || viewport_ != nullptr || fractionalScale_ != nullptr);
   if (fractionalScale_) {
     wp_fractional_scale_v1_destroy(fractionalScale_);
     fractionalScale_ = nullptr;
@@ -125,6 +150,16 @@ WaylandPopup::~WaylandPopup() {
   if (surface_) {
     wl_surface_destroy(surface_);
     surface_ = nullptr;
+  }
+  enteredOutputs_.clear();
+  mapped_ = false;
+  receivedScaleForSurface_ = false;
+  pointerOnSurface_ = false;
+  axisAccum_ = 0.0;
+  axis120Accum_ = 0;
+  gotAxis120ThisFrame_ = false;
+  if (flush && hadSurface && display_ && wl_display_get_error(display_) == 0) {
+    wl_display_flush(display_);
   }
 }
 
@@ -194,6 +229,7 @@ void WaylandPopup::destroySlot(BufferSlot &slot) {
 
 bool WaylandPopup::present(const RenderedBuffer &buffer) {
   if (!isReady() || buffer.empty()) return false;
+  if (!ensureSurface()) return false;
 
   int idx = nextSlot_;
   if (buffers_[idx].busy && !buffers_[1 - idx].busy) {
@@ -217,12 +253,12 @@ bool WaylandPopup::present(const RenderedBuffer &buffer) {
   slot.busy = true;
   nextSlot_ = 1 - idx;
 
-  wl_surface_attach(surface_, slot.buffer, 0, 0);
   if (viewport_) {
     wp_viewport_set_destination(viewport_, buffer.logicalWidth, buffer.logicalHeight);
   } else {
     wl_surface_set_buffer_scale(surface_, std::max(1, static_cast<int>(std::lround(buffer.scale))));
   }
+  wl_surface_attach(surface_, slot.buffer, 0, 0);
   wl_surface_damage_buffer(surface_, 0, 0, buffer.physWidth, buffer.physHeight);
   wl_surface_commit(surface_);
   wl_display_flush(display_);
@@ -231,14 +267,8 @@ bool WaylandPopup::present(const RenderedBuffer &buffer) {
 }
 
 void WaylandPopup::hide() {
-  if (!mapped_ || !surface_ || !display_) return;
-  wl_surface_attach(surface_, nullptr, 0, 0);
-  wl_surface_commit(surface_);
-  wl_display_flush(display_);
-  mapped_ = false;
-  pointerOnSurface_ = false;
-  axisAccum_ = 0.0;
-  axis120Accum_ = 0;
+  if (!mapped_ && !surface_ && !panelSurface_) return;
+  destroySurface(/*flush=*/true);
 }
 
 void WaylandPopup::bindPointer() {
@@ -285,6 +315,23 @@ void WaylandPopup::onSurfaceEnter(void *data, wl_surface *, wl_output *out) {
   if (out && std::ranges::find(self->enteredOutputs_, out) == self->enteredOutputs_.end()) {
     self->enteredOutputs_.push_back(out);
   }
+  // On KWin 6.8.x without commit 37adfab1, a fresh wl_surface on a 1.0x output defaults to
+  // preferredBufferScale=1.0 and emits no preferred_scale(120) event. Drop a cached HiDPI scale
+  // back to 1.0x when every entered output reports integer scale 1 and no explicit scale arrived.
+  if (!self->receivedScaleForSurface_ && self->scale_ > 1.0f + 1e-3f && !self->enteredOutputs_.empty()) {
+    bool allUnitScale = true;
+    for (wl_output *entered : self->enteredOutputs_) {
+      auto it = self->outputScales_.find(entered);
+      if (it == self->outputScales_.end() || it->second != 1) {
+        allUnitScale = false;
+        break;
+      }
+    }
+    if (allUnitScale) {
+      self->scale_ = 1.0f;
+      if (self->mapped_ && self->onScaleChanged_) self->onScaleChanged_(self->scale_);
+    }
+  }
 }
 
 void WaylandPopup::onSurfaceLeave(void *data, wl_surface *, wl_output *out) {
@@ -294,7 +341,8 @@ void WaylandPopup::onSurfaceLeave(void *data, wl_surface *, wl_output *out) {
 
 void WaylandPopup::onSurfacePreferredScale(void *data, wl_surface *, int32_t factor) {
   auto *self = static_cast<WaylandPopup *>(data);
-  if (self->hasFractionalScale_ || factor <= 0) return;
+  if (self->hasFractionalScale_ || self->fractionalScale_ != nullptr || factor <= 0) return;
+  self->receivedScaleForSurface_ = true;
   const float next = std::clamp(static_cast<float>(factor), 1.0f, 4.0f);
   if (std::abs(next - self->scale_) > 1e-3f) {
     self->scale_ = next;
@@ -308,6 +356,7 @@ void WaylandPopup::onFractionalScale(void *data, wp_fractional_scale_v1 *, uint3
   auto *self = static_cast<WaylandPopup *>(data);
   if (scale120 == 0) return;
   self->hasFractionalScale_ = true;
+  self->receivedScaleForSurface_ = true;
   const float next = std::clamp(static_cast<float>(scale120) / 120.0f, 0.5f, 4.0f);
   if (std::abs(next - self->scale_) > 1e-3f) {
     self->scale_ = next;
@@ -328,7 +377,7 @@ void WaylandPopup::onSeatName(void *, wl_seat *, const char *) {}
 
 void WaylandPopup::onPointerEnter(void *data, wl_pointer *, uint32_t, wl_surface *surf, wl_fixed_t sx, wl_fixed_t sy) {
   auto *self = static_cast<WaylandPopup *>(data);
-  self->pointerOnSurface_ = (surf == self->surface_);
+  self->pointerOnSurface_ = (self->surface_ != nullptr && surf == self->surface_);
   if (self->pointerOnSurface_) {
     self->pointerX_ = static_cast<float>(wl_fixed_to_double(sx));
     self->pointerY_ = static_cast<float>(wl_fixed_to_double(sy));

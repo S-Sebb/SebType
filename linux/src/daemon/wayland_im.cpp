@@ -1382,6 +1382,7 @@ void WaylandIm::onOutputDescription(void *, wl_output *, const char *) {}
 
 void WaylandIm::updateOutputWidth(TrackedOutput *out) {
   if (!out || !popup_) return;
+  popup_->setOutputScale(out->proxy, out->scale);
   const float logicalW = wayland::outputLogicalWidth(out->modeWidth, out->modeHeight, out->transform, out->scale);
   if (logicalW > 0.0f) {
     popup_->setOutputLogicalWidth(out->proxy, logicalW);
