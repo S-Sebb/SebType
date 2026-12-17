@@ -18,7 +18,7 @@ RoPE `theta=10000.0`, RMSNorm `eps=1e-5`, Canon causal depthwise `Conv1d(k=4)`, 
 Muon + WSD + final-15% `Q4_0`/`Q8_0` QAT + `avg3` checkpoint averaging, and exported with
 `tools/sebtype-lm/export_sblm.py`.
 
-- `english.sblm`: `16L / d=640 / ffn=1792 / H=10 / KV=2`, `vocab=16,384` (BPE, `en-r7`: 10.00B tokens from scratch, 85% `r5e` + 15% `data-long-r7`, `--span-loss-weight 1.25` with primary-only 2-word EOS guard, primary-only `--mask-isolated-eos`, `avg3` at `0.96/0.98/1.0`, seed `82620`, #826),
+- `english.sblm`: `16L / d=640 / ffn=1792 / H=10 / KV=2`, `vocab=16,384` (BPE, `en-r7`: 10.00B tokens from scratch, 85% `r5e` + 15% `data-long-r7`, `--span-loss-weight 1.25` + primary-only `--mask-isolated-eos`, `avg3` at `0.96/0.98/1.0`, seed `82620`, #826; note `en-r7` trained before `train_sblm.py` preserved unmasked `</s>` for 2-word span detection, so only the first target word was upweighted),
   70,665,920 bytes (67.39 MiB), sha256 `dec13c6181be2b53f61433185ed84eab6c6ea08763ba83520ea1d5037c3499d2`.
   Licensed under CC BY-SA 4.0; training sources credited in [NOTICE](../../NOTICE) and listed in
   [tools/english-lm/SOURCES.md](../../tools/english-lm/SOURCES.md).

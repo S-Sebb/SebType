@@ -1081,6 +1081,56 @@ def test_weighted_ce_loss_primary_only_eos_guard() -> None:
     assert abs(loss_all_primary.item() - (14.0 + 14.0) / (6.0 + 6.0)) < 1e-6
 
 
+def test_weighted_ce_loss_with_mask_isolated_eos_combined() -> None:
+    BOS, EOS, T, S = 1, 2, 3, 4
+    cont_lut = torch.zeros(30, dtype=torch.bool)
+    ws_lut = torch.zeros(30, dtype=torch.bool)
+    for wid in (20, 21, 22):
+        ws_lut[wid] = True
+
+    row = [BOS, 22, T, 5, 6, S, 20, 21, EOS]
+    x = torch.tensor([row, row], dtype=torch.long)
+    inp, y_raw = train_sblm.labels_en(x, T, S, BOS)
+    y_masked = train_sblm.mask_primary_isolated_eos(
+        inp,
+        y_raw,
+        s_id=S,
+        eos_id=EOS,
+        en_cont_lut=cont_lut,
+        en_word_start_lut=ws_lut,
+        n_primary=1,
+    )
+    assert y_masked[0, 7].item() == -100
+    assert y_masked[1, 7].item() == EOS
+
+    ce = torch.zeros_like(inp, dtype=torch.float32)
+    ce[y_masked != -100] = 1.0
+    ce[0, 6] = 5.0
+    ce[1, 6] = 5.0
+    ce[0, 7] = 999.0  # masked primary EOS must never contribute to loss or denom
+
+    # Passing span_y=y_raw keeps BOTH ▁thin (idx 5) and ▁air (idx 6) upweighted on row 0 (primary),
+    # keeps row 0 EOS (idx 7) masked out, and keeps row 1 (replay) ▁air at weight 1.0.
+    # Row 0: (1*1 + 2*1 + 2*5) = 13, denom = 5
+    # Row 1: (1*1 + 2*1 + 1*5 + 1*1) = 9, denom = 5
+    loss_combined = train_sblm.weighted_ce_loss(
+        ce,
+        inp,
+        y_masked,
+        has_wb=False,
+        s_id=S,
+        e_id=-1,
+        span_loss_weight=2.0,
+        en_cont_lut=cont_lut,
+        eos_id=EOS,
+        en_word_start_lut=ws_lut,
+        n_primary=1,
+        span_y=y_raw,
+    )
+    expected = (13.0 + 9.0) / (5.0 + 5.0)
+    assert abs(loss_combined.item() - expected) < 1e-6, (loss_combined.item(), expected)
+
+
 if __name__ == "__main__":
     test_init_from_and_no_mtp()
     print("PASS test_init_from_and_no_mtp")
@@ -1104,3 +1154,5 @@ if __name__ == "__main__":
     print("PASS test_primary_isolated_eos_and_prefetch_n_primary")
     test_weighted_ce_loss_primary_only_eos_guard()
     print("PASS test_weighted_ce_loss_primary_only_eos_guard")
+    test_weighted_ce_loss_with_mask_isolated_eos_combined()
+    print("PASS test_weighted_ce_loss_with_mask_isolated_eos_combined")

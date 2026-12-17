@@ -262,16 +262,20 @@ def weighted_ce_loss(
     eos_id: int | None = None,
     en_word_start_lut: torch.Tensor | None = None,
     n_primary: int | None = None,
+    span_y: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Compute mean token CE loss with optional upweighting on conditional <S>..target tokens.
 
     Normalizes by total effective weight (weights.sum()) so gradient magnitude remains stable
     across values of span_loss_weight (including fractional weights < 1.0); when
     span_loss_weight == 1.0, reduces identically to unweighted mean CE over (y != -100).
+    Pass `span_y` (the unmasked labels) when `y` has synthetic EOS masked to -100 so
+    2-word target detection still sees the terminating EOS while keeping masked tokens at weight 0.
     """
     valid = y != -100
     if span_loss_weight == 1.0:
         return ce.sum() / valid.sum().clamp(min=1)
+    sy = y if span_y is None else span_y
     if has_wb:
         span_mask = between(inp, s_id, e_id) & valid
     elif n_primary is not None and 0 <= n_primary < inp.size(0):
@@ -281,7 +285,7 @@ def weighted_ce_loss(
         if n_primary > 0:
             span_mask[:n_primary] = en_correction_mask(
                 inp[:n_primary],
-                y[:n_primary],
+                sy[:n_primary],
                 s_id,
                 en_cont_lut,
                 eos_id=eos_id,
@@ -289,20 +293,24 @@ def weighted_ce_loss(
             )
         span_mask[n_primary:] = en_correction_mask(
             inp[n_primary:],
-            y[n_primary:],
+            sy[n_primary:],
             s_id,
             en_cont_lut,
             eos_id=None,
             en_word_start_lut=en_word_start_lut,
         )
+        span_mask = span_mask & valid
     else:
-        span_mask = en_correction_mask(
-            inp,
-            y,
-            s_id,
-            en_cont_lut,
-            eos_id=eos_id,
-            en_word_start_lut=en_word_start_lut,
+        span_mask = (
+            en_correction_mask(
+                inp,
+                sy,
+                s_id,
+                en_cont_lut,
+                eos_id=eos_id,
+                en_word_start_lut=en_word_start_lut,
+            )
+            & valid
         )
     weights = torch.where(
         span_mask,
@@ -1508,6 +1516,7 @@ def train_lang(
                     if has_wb
                     else labels_en(x, t_id, s_id, bos_id)
                 )
+                y_raw = y
                 if use_mask_eos:
                     y = mask_primary_isolated_eos(
                         inp,
@@ -1531,6 +1540,7 @@ def train_lang(
                     eos_id=eos_id,
                     en_word_start_lut=en_word_start_lut,
                     n_primary=n_primary if replay_dir is not None else None,
+                    span_y=y_raw if use_mask_eos else None,
                 )
                 if bl is not None:
                     assert b is not None

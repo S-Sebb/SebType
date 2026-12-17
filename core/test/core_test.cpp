@@ -1313,9 +1313,8 @@ TEST_F(EnglishTest, AContractionTypedWithoutItsApostropheInContext) {
            {"it's ", "ok", "ok "}, {"with ", "mom", "mom "}, {"the ", "march", "march "}, {"lol ", "btw", "btw "},
            {"", "btw", "btw "}, {"", "fyi", "fyi "},
            // Words and chat or code words the dictionary has stay, and letters that aren't a word go only to a
-           // common contraction, not h'm or ne'er (#568). "bool" is OOV in en_US.dict (typedIsWord=false,
-           // governed by MARGIN_NON_WORD=10.0, intentionally omitted by data/en-dict/make_dict.py as a 1-key
-           // neighbor of "book", not MARGIN_WORD=4.0).
+           // common contraction, not h'm or ne'er (#568). "bool" is not in en_US.dict (typedIsWord=false,
+           // governed by MARGIN_NON_WORD=10.0, not MARGIN_WORD=4.0).
            // Known regression on en-r7 (#826): "static bool" commits "book " (was "bool ").
            {"my ", "fiance", "fiance "}, {"static ", "bool", "book "}, {"", "ssh", "ssh "}, {"", "impl", "impl "},
            {"what's ", "ur", "ur "}, {"", "txt", "txt "}, {"I saw ", "hm", "him "}, {"I ", "hm", "hm "},
