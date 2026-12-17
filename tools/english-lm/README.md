@@ -6,11 +6,37 @@ and run through `engines/sebtype-lm/` on `sebtype-rt`. The English
 harness (`android/test/english/run.sh` with `SEBTYPE_MODEL`) measures it against the plan's quality bar, and
 [docs/perf/2026-11-15-english.md](../../docs/perf/2026-11-15-english.md) has the results.
 
-The committed model is `SebType-Next` 0.5.0 (#790): Option 1A (`16L / d=640 / ffn=1792 / H=10 / KV=2`, QK-Norm,
+The committed model is `SebType-Next` `en-r7` (#826): Option 1A (`16L / d=640 / ffn=1792 / H=10 / KV=2`, QK-Norm,
 Canon `Conv1d(k=4)`, `1M×32` multi-order N-gram hash memory, `context=512`, `rms_norm_eps=1e-5`, `vocab=16,384`
-BPE, 114.95M total / 81.33M active params) trained on the `r5e` corpus (10.00B tokens, Muon + WSD + final-15%
-`Q4_0`/`Q8_0` QAT + `avg3`), exported to `.sblm` (70,665,920 bytes, sha256
-`bea59693a0167a2c6c08d53db7ddd284d5ebc01c465260e0700a8382bb518b40`). Its data
+BPE, 114.95M total / 81.33M active params) trained from scratch for 10.00B tokens (19,073 steps, seed `82620`;
+85% `r5e` + 15% `data-long-r7` from the same `r5e` sources, `--span-loss-weight 1.25`, primary-only
+`--mask-isolated-eos`, zero new external sources added — note `en-r7` itself ran before `train_sblm.py`
+passed unmasked `span_y` into `weighted_ce_loss`, so masking synthetic `</s>` left only the first target
+word upweighted during training (fixed in `train_sblm.py` for future runs); Muon + WSD + final-15%
+`Q4_0`/`Q8_0` QAT + `avg3` at `0.96/0.98/1.0`, `r5e/dev.0.bin` `Q4_0_target` `2.4332` [`ppl 11.39`] vs v0.5.0
+`2.4489` [`−0.0157` nats], `r5e` `correction_loss` `0.2942` vs `0.3065` [`−0.0123` nats], comparable `r5e` QAT
+drift `+0.0127` [`2.4332 - 2.4205`] vs `+0.0156`, and `data-long/dev.0.bin` QAT drift `+0.0074`
+[`1.7813 - 1.7739`]), exported to `.sblm` (70,665,920 bytes / 67.39 MiB,
+sha256 `dec13c6181be2b53f61433185ed84eab6c6ea08763ba83520ea1d5037c3499d2`). On the full 15-set English harness at
+unchanged `MARGIN_NON_WORD = 10.0`, `en-r7` passes **25/25 `today.json` bars** and beats v0.5.0 row-for-row
+(`+511/−508 = +3` net on `score.py`-verified rows; `+514/−511 = +3` raw across all TSV rows including
+`ctx-multiturn` `probe_cold`/`forget`): `next-texts 32.5 → 33.3%` (`+128/−106 = +22`), `next-chat 44.5 → 45.0%`
+(`+121/−106 = +15`), `text-typos fixed 78.3 → 79.2%` (`+30/−21 = +9`), `contractions 97.9 → 98.9%`
+(`+3/−0 = +3`), `ctx-disambig 49.3 → 50.4%` (`+5/−2 = +3`), `clean changed 0.3 → 0.2%` (`+1/−0` commits: row 355
+`js → is` fixed to `js → js`; `704` top-3 list diffs and `36` `shown after` diffs), `ctx-multiturn turn_fixed
+76.7 → 78.3%` (`+3/−2 = +1` verified; `+6/−5 = +1` raw), `homographs 93.5 → 96.8%` (`100.0%` kept / `91.7%`
+restored; `+2/−1 = +1`, gaining `its → it's` and `well → we'll`, losing `wed → we'd`), `phone-typos fixed
+86.7 → 86.6%` (`+23/−24 = −1`), `apostrophes 80.8 → 80.2%` (`+3/−5 = −2`), `ctx-long 94.2 → 93.6%`
+(`+1/−3 = −2`), `next-ctx-multiturn 43.0 → 41.0%` (`+7/−9 = −2`), `capitals 86.2 → 85.5%` (`+6/−9 = −3`),
+`next-news 47.0 → 46.3%` (`+66/−79 = −13`), and `misspellings fixed 57.9 → 56.0%` (`+112/−141 = −29`).
+`gained apostrophes, homographs aside` passes at `2 (bar 2)` (`misspellings:950 poeoples → people's`,
+pre-existing in v0.5.0, and new `phone-typos:402 wer → we're`); in addition, `text-typos.tsv` has 3
+`HOMOGRAPH_BARE`-excluded rows (`jts → it's` pre-existing in v0.5.0, plus new `iys → it's` and
+`iyts → it's`). `bool` is not in `en_US.dict` (`typedIsWord=false`, governed by
+`MARGIN_NON_WORD=10.0`). Every set stays within `2.0 pp` of v0.5.0 (`misspellings` is `−1.9 pp`,
+`~3.3%` relative). Shipped with explicit approval recording 4 `core_test.cpp`
+assertions transparently (`Full of pious cant → can't`, `static bool → book`, `Why wer → we're`,
+`anabolic steriods → steriods`). Its data
 differs from r4's in texting style: apostrophes are left out only in the letters typed, not in the text the
 model learns to predict (#561), and text is written txt; and a word's short form is never one of its typos, as
 the bank had txt for text (#556). A new model ships if it misses none of the harness's bar rows and gets more
