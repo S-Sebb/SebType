@@ -52,8 +52,9 @@ constexpr float kDefaultOwnPlainWeight = 0.0f;
 constexpr int kDefaultPlainCount = 0;
 constexpr size_t kNextWords = 5;
 constexpr size_t kContextBytes = 1200;     // keep recent UTF-8 context (fits 320 CJK chars + ASCII)
-constexpr size_t kLmContextChars = 192;    // local context window primed on setContext() for KV-cache hit (#815)
-constexpr size_t kLmContextMaxChars = 320; // allow appending commits using ja_lm's hysteresis window (#815)
+constexpr size_t kLmContextChars = 320;     // local context window primed on setContext() for KV-cache hit (#815, #826)
+constexpr size_t kLmContextKeepChars = 192; // hysteresis lower bound kept on overflow in remember() (#815, #826)
+constexpr size_t kLmContextMaxChars = 320;  // allow appending commits using ja_lm's hysteresis window (#815)
 constexpr float kSessionBoost = 2.0f;      // recency boost for same-app SessionCache hits (#815)
 constexpr size_t kMaxScoreKana = 60;       // stays strictly inside ja_lm::kMaxInput (64)
 constexpr int kReLookupCandidates = 40;
@@ -472,7 +473,7 @@ class JapaneseModel final : public Engine {
   void setContext(const std::string &before, const std::string &after, bool selection) override {
     const std::string prevContext = context_;
     base_->setContext(before, after, selection);
-    context_ = (field_ == Field::Password || selection) ? std::string{} : before;
+    context_ = (field_ == Field::Password) ? std::string{} : before;
     trimContext();
     lmContext_ = tailUtf8Chars(context_, kLmContextChars);
     if (field_ == Field::Password || context_ != prevContext) {
@@ -706,7 +707,7 @@ class JapaneseModel final : public Engine {
     trimContext();
     lmContext_ += committed;
     if (ja::utf8CharCount(lmContext_) > kLmContextMaxChars) {
-      lmContext_ = tailUtf8Chars(lmContext_, kLmContextChars);
+      lmContext_ = tailUtf8Chars(lmContext_, kLmContextKeepChars);
     }
   }
 
@@ -1133,13 +1134,14 @@ class JapaneseModel final : public Engine {
       return;
     }
 
-    // 3. Empty composition: zero-query next-word prediction strictly on live on-screen lmContext_ (NEVER RecentContext!),
+    // 3. Empty composition: zero-query next-word prediction when live on-screen lmContext_ is non-empty
+    // (preserving the empty-field privacy contract: never trigger from RecentContext alone),
     // or prime KV cache on setContext().
     if (paths_.nextWords && (!lmContext_.empty() && lmContext_.back() != '\n')) {
       Job job;
       job.kind = Job::Kind::NextWords;
       job.rev = rev_;
-      job.context = lmContext_;
+      job.context = effectiveLmContext();
       job.touch = isTouch;
       const auto baseList = base_->candidates(12);
       for (const auto &c : baseList) {

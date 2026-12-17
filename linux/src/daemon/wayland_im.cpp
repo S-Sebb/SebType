@@ -796,6 +796,11 @@ void WaylandImSession::onKey(uint32_t time, uint32_t keycode, uint32_t sym, uint
     if (std::get<0>(after) != std::get<0>(before)) {
       invalidatePushedContext();
       forwardSurroundingContext();
+    } else if (!isModifier(sym) && sym != XKB_KEY_Caps_Lock && !taken) {
+      surroundingText_.clear();
+      surroundingCursor_ = 0;
+      surroundingAnchor_ = 0;
+      hasSurrounding_ = false;
     }
     if (std::get<0>(after) != std::get<0>(before) || std::get<1>(after) != std::get<1>(before) ||
         std::get<2>(after) != std::get<2>(before) || std::get<3>(after) ||
@@ -894,6 +899,13 @@ void WaylandImSession::onRepeatTimerTick() {
 
   repeatTime_ += repeatPendingDelayMs_;
   if (!taken) {
+    if (!isModifier(sym) && sym != XKB_KEY_Caps_Lock) {
+      surroundingText_.clear();
+      surroundingCursor_ = 0;
+      surroundingAnchor_ = 0;
+      hasSurrounding_ = false;
+      invalidatePushedContext();
+    }
     // On < v10 clients where sebtype-im drives key repeat for initially swallowed keys,
     // preedit may empty while the key is still held (e.g. holding BackSpace). Emit a
     // balanced press+release pulse on each tick so the client repeats seamlessly without
@@ -952,6 +964,11 @@ void WaylandImSession::applyUpdate(const PanelUpdate &u) {
   if (!u.commit.empty()) {
     if (clientPreeditVisible_) clearClientPreedit();
     sink_->sendCommitString(serial_, u.commit);
+    surroundingText_.clear();
+    surroundingCursor_ = 0;
+    surroundingAnchor_ = 0;
+    hasSurrounding_ = false;
+    invalidatePushedContext();
   }
 
   if (u.preeditInPanel) {

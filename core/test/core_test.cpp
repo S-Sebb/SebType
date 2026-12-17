@@ -2521,12 +2521,38 @@ TEST_F(EnglishTest, Utf8SafeContextSlicePasswordForgetHygieneAndSessionCacheShie
   en->setRecentContext(&rc, "app.notes");
 
   // Empty live context: nextWords() stays strictly on live "" (never conditioned on RecentContext's "tomorrow").
+  en->setRecentContext(nullptr, "");
+  const int beforeEmptyNoRc = readyCount();
+  en->setContext("", "", false);
+  ASSERT_TRUE(ready(beforeEmptyNoRc));
+  const auto emptyNextNoRc = list();
+
+  const int beforeLiveNoRc = readyCount();
+  en->setContext("We can run the ", "", false);
+  ASSERT_TRUE(ready(beforeLiveNoRc));
+  const auto liveNextNoRc = list();
+
+  const int beforeComposed = readyCount();
+  en->setContext("Let us benchmark the new renderer tomorrow\nWe can run the ", "", false);
+  ASSERT_TRUE(ready(beforeComposed));
+  const auto liveNextComposed = list();
+
+  en->setRecentContext(&rc, "app.notes");
   const int beforeEmpty = readyCount();
   en->setContext("", "", false);
   ASSERT_TRUE(ready(beforeEmpty));
   const auto emptyNext = list();
   // Live "" predicts sentence-start words (e.g. "I", "The"), NOT words conditioned on "tomorrow".
   EXPECT_FALSE(emptyNext.empty());
+  EXPECT_EQ(emptyNext, emptyNextNoRc) << "RecentContext leaked into empty-field EN nextWords";
+
+  // Non-empty live context: nextWords() receives RecentContext + live text.
+  const int beforeLiveRc = readyCount();
+  en->setContext("We can run the ", "", false);
+  ASSERT_TRUE(ready(beforeLiveRc));
+  const auto liveNextRc = list();
+  EXPECT_EQ(liveNextRc, liveNextComposed) << "Non-empty EN nextWords did not use effectiveLmContext()";
+  EXPECT_NE(liveNextRc, liveNextNoRc) << "Expected Turn 1 RecentContext to change EN nextWords";
 
   // 1-commit SessionCache autocorrect shield: typing "kestrelix" + Space MUST NOT autocorrect to "kestrels"!
   en->setContext("Using ", "", false);
@@ -3566,11 +3592,19 @@ TEST_F(ChineseTest, CrossEnterRecentContextForgetAndSessionCache) {
 
   // Record a finished turn into RecentContext and keep live context_ empty (post-Enter state).
   rc.recordTurn("app.chat", "中华人民共和");
+  zh->setRecentContext(nullptr, "");
+  const int beforeEmptyNoRc = readyCount();
+  zh->setContext("", "", false);
+  ASSERT_TRUE(ready(beforeEmptyNoRc));
+  const auto emptyNextNoRc = list();
+
+  zh->setRecentContext(&rc, "app.chat");
   const int beforeEmpty = readyCount();
   zh->setContext("", "", false);
   // Empty-field nextWords must NOT use RecentContext ("中华人民共和" -> would predict "国" first).
   ASSERT_TRUE(ready(beforeEmpty));
   const auto emptyNext = list();
+  EXPECT_EQ(emptyNext, emptyNextNoRc) << "RecentContext leaked into empty-field ZH nextWords";
   if (!emptyNext.empty()) {
     EXPECT_NE(emptyNext[0], "国") << "RecentContext leaked into empty-field nextWords: "
                                   << testing::PrintToString(emptyNext);
@@ -3579,6 +3613,32 @@ TEST_F(ChineseTest, CrossEnterRecentContextForgetAndSessionCache) {
   typeAndWait("guo");
   EXPECT_EQ(list().at(0), "国");
   zh->clear();
+
+  // Non-empty live context: nextWords() DOES receive RecentContext + live text.
+  {
+    RecentContext rcNext([&] { return now; });
+    const std::string turn1 = "明天去北京出差";
+    const std::string live = "我想买一张";
+    rcNext.recordTurn("app.chat", turn1);
+    zh->setRecentContext(nullptr, "");
+    const int beforeNoRc = readyCount();
+    zh->setContext(live, "", false);
+    ASSERT_TRUE(ready(beforeNoRc));
+    const auto nextNoRc = list();
+
+    const int beforeComp = readyCount();
+    zh->setContext(turn1 + "\n" + live, "", false);
+    ASSERT_TRUE(ready(beforeComp));
+    const auto nextComp = list();
+
+    zh->setRecentContext(&rcNext, "app.chat");
+    const int beforeWithRc = readyCount();
+    zh->setContext(live, "", false);
+    ASSERT_TRUE(ready(beforeWithRc));
+    const auto nextWithRc = list();
+    EXPECT_EQ(nextWithRc, nextComp) << "Non-empty ZH nextWords did not use effectiveLmContext()";
+    EXPECT_NE(nextWithRc, nextNoRc) << "Expected Turn 1 RecentContext to change ZH nextWords";
+  }
 
   // 2. forget() clears live context_ immediately.
   zh->setRecentContext(&rc, "");

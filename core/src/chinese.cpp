@@ -1515,6 +1515,8 @@ class Chinese final : public Engine {
       shownPreedit_.clear();
       heldUntil_.reset();
       return want(std::nullopt);
+    } else if (!context_.empty()) {
+      job.context = effectiveLmContext();
     }
     want(std::move(job));
   }

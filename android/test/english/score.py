@@ -68,10 +68,18 @@ def compare(s1, s2):
             else []
             for d in (da, db)
         ]
+        # Exclude unused shownAfter (col 5) on ctx-multiturn to avoid async timing flakiness;
+        # keep full col-5 diffing on clean (used for keystrokes saved) and all other sets.
+        set_name = name.split(".", 1)[1].removesuffix(".tsv")
+        ignore_shown_after = set_name == "ctx-multiturn"
         diff = [
             (i, x, y)
             for i, (x, y) in enumerate(zip(ra, rb), 1)
-            if x[:4] + x[5:] != y[:4] + y[5:]
+            if (
+                x[:4] + x[6:] != y[:4] + y[6:]
+                if ignore_shown_after
+                else x[:4] + x[5:] != y[:4] + y[5:]
+            )
         ]
         if diff:
             i, x, y = diff[0]

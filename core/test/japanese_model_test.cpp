@@ -1133,6 +1133,37 @@ TEST(JapaneseModelTest, DeepContextBackspaceRecentContextForgetAndSessionCache) 
     eng->setContext("", "", false);
     EXPECT_TRUE(eng->candidates(5).empty());
 
+    // Non-empty live context: zero-query nextWords DOES receive RecentContext + live text.
+    {
+      auto texts = [&] {
+        std::vector<std::string> out;
+        for (const auto &c : eng->candidates(5)) out.push_back(c.text);
+        return out;
+      };
+      const std::string turn1 = "明日は東京に出張します";
+      const std::string live = "今日は";
+      RecentContext rcNext([&] { return now; });
+      rcNext.recordTurn("app.ja", turn1);
+      eng->setRecentContext(nullptr, "");
+      eng->setContext(live, "", false);
+      const auto nextNoRc = texts();
+      eng->setContext(turn1 + "\n" + live, "", false);
+      const auto nextComp = texts();
+      eng->setRecentContext(&rcNext, "app.ja");
+      eng->setContext(live, "", false);
+      const auto nextWithRc = texts();
+      EXPECT_EQ(nextWithRc, nextComp) << "Non-empty JA nextWords did not use effectiveLmContext()";
+      EXPECT_NE(nextWithRc, nextNoRc) << "Expected Turn 1 RecentContext to change JA nextWords";
+
+      // setContext() with selection == true preserves `before` instead of clearing it.
+      eng->setRecentContext(nullptr, "");
+      eng->setContext("今日はいい", "", true);
+      const auto selNext = texts();
+      EXPECT_FALSE(selNext.empty()) << "setContext(..., selection=true) should preserve `before`";
+      eng->setRecentContext(&rc, "app.ja");
+      eng->setContext("", "", false);
+    }
+
     // Active typing with SessionCache entry "稀玖" (not in mini.dict or LM beam) injects "稀玖" into Touch candidates!
     typeAscii(*eng, "kiku");
     const auto cands = eng->candidates(10);
