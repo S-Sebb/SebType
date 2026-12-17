@@ -109,9 +109,10 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     if (k.mods & mod::Super) return false;
 
     const std::string before = std::exchange(before_, {});
+    const bool hadSelection = std::exchange(selection_, false);
 
     if (touch_) return handleTouchKey(k);
-    return handlePcKey(k, before);
+    return handlePcKey(k, hadSelection ? std::string{} : before);
   }
 
   std::string takeCommit() override { return std::exchange(commit_, {}); }
@@ -417,7 +418,8 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
   }
 
   void setContext(const std::string &before, const std::string & /*after*/, bool selection) override {
-    before_ = (field_ == Field::Password || selection) ? std::string{} : before;
+    before_ = (field_ == Field::Password) ? std::string{} : before;
+    selection_ = (field_ != Field::Password) && selection;
     syncPrevContextFromBefore();
   }
 
@@ -2030,6 +2032,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
   std::string commit_;
   Edit edit_;
   std::string before_;
+  bool selection_ = false;
   std::string lastSyncedBefore_;
   bool hasSyncedBefore_ = false;
   std::string lastCommittedSurface_;

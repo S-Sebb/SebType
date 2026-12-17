@@ -815,8 +815,12 @@ void testDeepContextWindowNormalizationAndArena() {
         CHECK(zh.window("你好，\n我们") == "你好，我们", "zh no 。 after ，");
         CHECK(zh.window("你好…\n我们") == "你好…我们", "zh no 。 after …");
         CHECK(zh.window("你好!\n我们") == "你好!我们", "zh no 。 after !");
-        CHECK(zh.window("你好\n\r\n") == "你好", "zh strip trailing newlines");
-        CHECK(zh.window("\n\n你好\n") == "你好", "zh strip leading & trailing newlines");
+        CHECK(zh.window("你好\n\r\n") == "你好。", "zh trailing newlines -> 。");
+        CHECK(zh.window("\n\n你好\n") == "你好。", "zh strip leading & trailing newline -> 。");
+        CHECK(zh.window("你好   \n") == "你好。", "zh trim trailing ws before trailing newline -> 。");
+        CHECK(zh.window("你好。\n") == "你好。", "zh no double 。 on trailing newline");
+        CHECK(zh.window("你好！\r\n") == "你好！", "zh no 。 after ！ on trailing newline");
+        CHECK(zh.window("\n\r\n").empty(), "zh newline-only -> empty");
 
         // Hysteresis window KV-cache reuse past 64 chars and trimming past 256 chars
         const char *pool[] = {"你", "好", "我", "们", "今", "天", "中", "国"};
@@ -909,7 +913,8 @@ void testDeepContextWindowNormalizationAndArena() {
         CHECK(ja.session().maxCells() == 768, "ja_lm arena must be 768 cells");
         CHECK(ja.window("東京\nあい") == "東京。あい", "ja internal newline -> 。");
         CHECK(ja.window("東京。\nあい") == "東京。あい", "ja no double 。。");
-        CHECK(ja.window("東京！\r\nあい\n") == "東京！あい", "ja no 。 after ！ and strip trailing newline");
+        CHECK(ja.window("東京！\r\nあい\n") == "東京！あい。", "ja no 。 after ！ and trailing newline -> 。");
+        CHECK(ja.window("東京！\n") == "東京！", "ja no 。 after ！ on trailing newline");
 
         const char *jpool[] = {"東", "京", "あ", "い", "は", "が", "の", "を"};
         std::string ctx;

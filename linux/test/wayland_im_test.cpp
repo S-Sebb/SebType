@@ -1763,5 +1763,50 @@ TEST(WaylandImTest, HybridSurroundingTextDedupComposingAndPasswordGating) {
   EXPECT_TRUE(app.core().activeScope().empty());
 }
 
+TEST(WaylandImTest, CommitAndIdleKeyClearStaleSurroundingSnapshot) {
+  ScopedTempDir tmp;
+  SebTypeApp app(nullptr, testAppOpts(tmp.path()));
+  MockWaylandSink sink;
+  WaylandImSession session(&app, &sink);
+
+  session.setActiveAppId("org.kde.kate");
+  session.onActivate(/*appIdSynced=*/true);
+  session.onCommitState(1);
+  app.selectLanguage(Lang::Chinese);
+  ASSERT_NE(app.core().engine(Lang::Chinese), nullptr);
+
+  // Client reports initial surrounding text while idle.
+  session.onSurroundingText("你好", 6, 6);
+  session.onCommitState(2);
+  EXPECT_EQ(session.contextPushCount(), 1u);
+
+  // Simulate committing text (e.g. a Chinese word) when the client does not immediately
+  // send an updated surrounding_text event.
+  PanelUpdate commitUpd;
+  commitUpd.commit = "世界";
+  session.applyUpdate(commitUpd);
+
+  // Typing the next key must NOT re-push the stale pre-commit "你好" snapshot.
+  constexpr uint32_t kKeyN = 49;
+  session.onKey(100, kKeyN, XKB_KEY_n, 0, wayland::kKeyStatePressed, true);
+  session.onKey(110, kKeyN, XKB_KEY_n, 0, wayland::kKeyStateReleased, true);
+  EXPECT_EQ(session.contextPushCount(), 1u);
+
+  // Cancel composition, then test that an idle non-modifier key (BackSpace) also clears
+  // the surrounding snapshot so a subsequent typing key does not re-push stale text.
+  constexpr uint32_t kKeyEsc = 1;
+  constexpr uint32_t kKeyBs = 14;
+  session.onKey(120, kKeyEsc, XKB_KEY_Escape, 0, wayland::kKeyStatePressed, true);
+  session.onKey(130, kKeyEsc, XKB_KEY_Escape, 0, wayland::kKeyStateReleased, true);
+  session.onSurroundingText("你好世界", 12, 12);
+  session.onCommitState(3);
+  EXPECT_EQ(session.contextPushCount(), 2u);
+  session.onKey(140, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStatePressed, true);
+  session.onKey(150, kKeyBs, XKB_KEY_BackSpace, 0, wayland::kKeyStateReleased, true);
+  session.onKey(160, kKeyN, XKB_KEY_n, 0, wayland::kKeyStatePressed, true);
+  session.onKey(170, kKeyN, XKB_KEY_n, 0, wayland::kKeyStateReleased, true);
+  EXPECT_EQ(session.contextPushCount(), 2u);
+}
+
 }  // namespace
 }  // namespace sebtype::daemon

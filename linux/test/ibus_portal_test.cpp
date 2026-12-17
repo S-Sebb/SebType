@@ -179,9 +179,20 @@ TEST(IbusPortalTest, TrustedScopeAndHybridSurroundingText) {
   wechat.onSurroundingText("my-password", 11, 11);
   EXPECT_EQ(wechat.contextPushCount(), 2u);
 
-  // Focus out clears scope.
+  // Focus out clears scope and stale surrounding text snapshot.
   portal.unfocusContext(&wechat);
   EXPECT_TRUE(app.core().activeScope().empty());
+
+  // Refocusing without a new surrounding_text event must NOT forward stale pre-blur text.
+  wechat.onContentType(0, 0);
+  portal.focusContext(&wechat);
+  wechat.onSurroundingText("聚焦前文本", 5, 5);
+  const uint64_t pushesBeforeBlur = wechat.contextPushCount();
+  EXPECT_EQ(pushesBeforeBlur, 3u);
+  portal.unfocusContext(&wechat);
+  portal.focusContext(&wechat);
+  EXPECT_EQ(wechat.contextPushCount(), pushesBeforeBlur);
+  portal.unfocusContext(&wechat);
 
   // Another process claiming clientName="wechat" gets its own PID scope, never PID 1001's.
   portal.focusContext(&spoofedWechat);

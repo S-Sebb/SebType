@@ -1445,7 +1445,7 @@ class English : public Engine {
     next_.clear();
     if (field_ != Field::Text || !typed_.empty() || !t9Steps_.empty() || !(context_.empty() || context_.back() == ' '))
       return;
-    nextWanted_ = {context_, gen_};
+    nextWanted_ = {context_.empty() ? context_ : effectiveLmContext(), gen_};
     nextAsked_ = gen_;
     if (model_ready_) wake_.notify_all();
   }

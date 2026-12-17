@@ -71,10 +71,11 @@ inline std::string normalizeContext(const std::string &context) {
     size_t start = 0;
     size_t end = context.size();
     while (end > 0 && (context[end - 1] == '\n' || context[end - 1] == '\r')) --end;
+    const bool hadTrailingNewline = (end < context.size());
     while (start < end && (context[start] == '\n' || context[start] == '\r')) ++start;
 
     std::string out;
-    out.reserve(end - start);
+    out.reserve(end - start + (hadTrailingNewline ? 3 : 0));
     char32_t lastNonWs = 0;
     size_t i = start;
     while (i < end) {
@@ -102,6 +103,10 @@ inline std::string normalizeContext(const std::string &context) {
         if (cp != ' ' && cp != '\t' && cp != 0x3000) {
             lastNonWs = cp;
         }
+    }
+    if (hadTrailingNewline && lastNonWs != 0 && !isTurnPunct(lastNonWs)) {
+        while (!out.empty() && (out.back() == ' ' || out.back() == '\t')) out.pop_back();
+        out.append("\xe3\x80\x82");  // "。"
     }
     return out;
 }

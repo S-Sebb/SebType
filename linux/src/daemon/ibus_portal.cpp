@@ -424,6 +424,10 @@ void IbusContext::onFocusIn() {
 
 void IbusContext::onFocusOut() {
   surroundingRequested_ = false;
+  surroundingText_.clear();
+  surroundingCursor_ = 0;
+  surroundingAnchor_ = 0;
+  hasSurrounding_ = false;
   invalidatePushedContext();
   auto *app = portal_->app();
   const bool inPanel = wantsPreeditInPanel(app->core().language(), app->core().settings().pinyinRow);
@@ -550,10 +554,20 @@ void IbusContext::applyUpdate(const PanelUpdate &u) {
 
   if (u.deleteBefore > 0) {
     emitDeleteSurroundingText(-u.deleteBefore, static_cast<uint32_t>(u.deleteBefore));
+    surroundingText_.clear();
+    surroundingCursor_ = 0;
+    surroundingAnchor_ = 0;
+    hasSurrounding_ = false;
+    invalidatePushedContext();
   }
   if (!u.commit.empty()) {
     if (preeditVisible_) hideClientPreedit();
     emitCommitText(u.commit);
+    surroundingText_.clear();
+    surroundingCursor_ = 0;
+    surroundingAnchor_ = 0;
+    hasSurrounding_ = false;
+    invalidatePushedContext();
   }
 
   if ((capabilities_ & ibus::kCapPreeditText) && !u.preeditInPanel) {
@@ -738,12 +752,19 @@ int IbusContext::onProcessKeyEvent(sd_bus_message *m, void *userdata, sd_bus_err
   } else if (!k.release && typesText(k) && self->hasSurrounding_ && !self->hasPushedContext_) {
     self->forwardSurroundingContext(/*allowStart=*/true);
   }
+  Engine *activeBefore = app->core().running(langBefore);
+  const bool wasComposing = activeBefore && activeBefore->composing();
   if (!k.release && !isModifier(k.sym)) self->invalidatePushedContext();
 
   const int taken = app->processKey(k, self) ? 1 : 0;
   if (app->core().language() != langBefore) {
     self->invalidatePushedContext();
     self->forwardSurroundingContext();
+  } else if (!k.release && !isModifier(k.sym) && (!taken || !wasComposing)) {
+    self->surroundingText_.clear();
+    self->surroundingCursor_ = 0;
+    self->surroundingAnchor_ = 0;
+    self->hasSurrounding_ = false;
   }
   return sd_bus_reply_method_return(m, "b", taken);
 }
