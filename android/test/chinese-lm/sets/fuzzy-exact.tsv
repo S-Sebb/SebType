@@ -6,8 +6,8 @@
 	zesinisengri	这是你生日	fuzzy_top1
 	sanban	上班	fuzzy_top1
 	zishi	姿势	exact_top3
-	gongshi	公式	exact_top3
-	suanxiang	蒜香	exact_top3
+	gongshi	公式	exact_top2
+	suanxiang	蒜香	exact_top2
 	doushao	都少	exact_top2
 	changan	长安	exact_top2
 	zouwei	走位	exact_top3

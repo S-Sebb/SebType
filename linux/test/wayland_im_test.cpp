@@ -1808,5 +1808,45 @@ TEST(WaylandImTest, CommitAndIdleKeyClearStaleSurroundingSnapshot) {
   EXPECT_EQ(session.contextPushCount(), 2u);
 }
 
+TEST(WaylandImTest, CancelCompositionPreservesSurroundingForLanguageSwitch) {
+  ScopedTempDir tmp;
+  SebTypeApp app(nullptr, testAppOpts(tmp.path()));
+  MockWaylandSink sink;
+  WaylandImSession session(&app, &sink);
+
+  session.setActiveAppId("org.kde.kate");
+  session.onActivate(/*appIdSynced=*/true);
+  session.onCommitState(1);
+  ASSERT_NE(app.core().engine(Lang::Chinese), nullptr);
+  ASSERT_NE(app.core().engine(Lang::Japanese), nullptr);
+  Settings s = app.core().settings();
+  s.languages = {Lang::Japanese, Lang::Chinese};
+  app.core().setSettings(s);
+  app.selectLanguage(Lang::Chinese);
+
+  session.onSurroundingText("未変更の文脈", 18, 18);
+  session.onCommitState(2);
+  EXPECT_EQ(session.contextPushCount(), 1u);
+
+  // Start Chinese composition (consumed, does not modify the client field), then cancel with Escape.
+  constexpr uint32_t kKeyN = 49;
+  constexpr uint32_t kKeyEsc = 1;
+  constexpr uint32_t kKeySpace = 57;
+  session.onKey(100, kKeyN, XKB_KEY_n, 0, wayland::kKeyStatePressed, true);
+  session.onKey(110, kKeyN, XKB_KEY_n, 0, wayland::kKeyStateReleased, true);
+  ASSERT_TRUE(app.core().running(Lang::Chinese)->composing());
+  session.onKey(120, kKeyEsc, XKB_KEY_Escape, 0, wayland::kKeyStatePressed, true);
+  session.onKey(130, kKeyEsc, XKB_KEY_Escape, 0, wayland::kKeyStateReleased, true);
+  ASSERT_FALSE(app.core().running(Lang::Chinese)->composing());
+  EXPECT_TRUE(sink.commits.empty());
+
+  // Switch to Japanese via Super+Space without any new surrounding_text event:
+  // the preserved snapshot must be forwarded to the newly selected engine.
+  session.onKey(140, kKeySpace, XKB_KEY_space, mod::Super, wayland::kKeyStatePressed, true);
+  session.onKey(150, kKeySpace, XKB_KEY_space, mod::Super, wayland::kKeyStateReleased, true);
+  EXPECT_EQ(app.core().language(), Lang::Japanese);
+  EXPECT_EQ(session.contextPushCount(), 2u);
+}
+
 }  // namespace
 }  // namespace sebtype::daemon

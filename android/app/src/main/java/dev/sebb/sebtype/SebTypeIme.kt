@@ -532,7 +532,11 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
      * than by what 中文 committed. Only a running Rime is told: asking a stopped one would start it (#351),
      * and it reads the text when the field is entered next.
      */
-    private fun chineseContext(allowFlushTurn: Boolean = true, clearPendingTurn: Boolean = false) {
+    private fun chineseContext(
+        allowFlushTurn: Boolean = true,
+        clearPendingTurn: Boolean = false,
+        clearMissed: Boolean = false,
+    ) {
         val around = aroundForEngine()
         post({
             if (!running(CHINESE)) return@post null
@@ -544,7 +548,10 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             setContext(around.before, around.after, false)
             state()
         }) {
-            if (it != null) show(it, applyText = false)
+            if (it != null) {
+                if (clearMissed && this.lang == CHINESE) chineseNeedsContext = false
+                show(it, applyText = false)
+            }
         }
     }
 
@@ -555,11 +562,22 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     /**
      * 中文 is ready now in a field entered before it was: Rime gets the field's text as it is now, ahead of
      * anything else sent to it (the strip's refresh, the next key), so the model ranks and predicts from it.
+     * Non-starting: [chineseNeedsContext] stays true if 中文 is not running yet (e.g. idle-stopped).
      */
     private fun chineseContextIfMissed() {
         if (!chineseNeedsContext || lang != CHINESE || !toEngine) return
+        chineseContext(clearMissed = true)
+    }
+
+    /**
+     * Delivers missed context unconditionally right before a key that is about to wake/use 中文
+     * (matching [japaneseNeedsContext] in [type]), so an idle-stopped engine receives context ahead of the key.
+     */
+    private fun chineseContextBeforeKey() {
+        if (!chineseNeedsContext || lang != CHINESE || !toEngine) return
         chineseNeedsContext = false
-        chineseContext()
+        val around = aroundForEngine()
+        NativeCore.post { setContext(around.before, around.after, false) }
     }
 
     /**
@@ -645,6 +663,8 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         val before = if (lang == ENGLISH && toEngine) around.before else null
         // 中文's and 日本語's models read it too, from a running engine only: asking a stopped one would start it here (#351).
         val chineseBefore = if (lang == CHINESE && toEngine) around.before else null
+        // Unlike 日本語, toEngine is false while Engines.chinese != READY; keep this true on non-pad fields so
+        // Engines.onChange delivers context once setup finishes, and clear it only once running(CHINESE) gets it.
         chineseNeedsContext = lang == CHINESE && kind.pad == null
         val japaneseBefore = if (lang == JAPANESE && toEngine) around.before else null
         japaneseNeedsContext = lang == JAPANESE && toEngine
@@ -741,7 +761,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             Code.T9_SEP -> {
                 resetMultiTap()
                 if (chineseNineKey && toEngine && text.isNotEmpty()) {
-                    chineseContextIfMissed()
+                    chineseContextBeforeKey()
                     val idleCp = text.codePointAt(0)
                     post({
                         if (engineComposing) key(NativeCore.charSym('1'.code), 0).recorded()
@@ -756,7 +776,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             Code.T9_CLEAR -> {
                 resetMultiTap()
                 if (chineseNineKey && toEngine && text.isNotEmpty()) {
-                    chineseContextIfMissed()
+                    chineseContextBeforeKey()
                     val idleCp = text.codePointAt(0)
                     post({
                         if (engineComposing) clear().recorded()
@@ -826,7 +846,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
     private fun chineseNineKeyDigit(text: String) {
         val cp = text.firstOrNull()?.code ?: return
-        chineseContextIfMissed()
+        chineseContextBeforeKey()
         post({ key(NativeCore.charSym(cp), 0).recorded() }) {
             if (show(it, then = if (!it.taken) { { editor.commit(text) } } else null) && !it.taken) syncCjkContext()
         }
@@ -845,8 +865,8 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
     private fun type(text: String, alternate: Boolean = false) {
         if (!toEngine) return commit(text)
-        // READY can reach this key before Engines.onChange does.
-        chineseContextIfMissed()
+        // READY can reach this key before Engines.onChange does, or 中文 may be idle-stopped.
+        chineseContextBeforeKey()
         if (lang == JAPANESE && japaneseNeedsContext) {
             japaneseNeedsContext = false
             val around = aroundForEngine()
@@ -1026,7 +1046,10 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
                 // interpreted as a T9 predictive key press (#739).
                 if (englishNineKey && page == Page.LETTERS && cp in '2'.code..'9'.code) {
                     return post({ flush().recorded() }, key) {
-                        if (show(it, then = { editor.commit(text) }) && lang == ENGLISH && toEngine) englishContext()
+                        if (show(it, then = { editor.commit(text) }) && lang == ENGLISH && toEngine) {
+                            key.done()
+                            englishContext()
+                        }
                     }
                 }
                 if (!Character.isLetter(cp)) return send({ NativeCore.charSym(cp) }, text) { editor.commit(text) }

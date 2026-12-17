@@ -790,15 +790,13 @@ void WaylandImSession::onKey(uint32_t time, uint32_t keycode, uint32_t sym, uint
     if (typesText(k) && hasSurrounding_ && !hasPushedContext_) {
       forwardSurroundingContext(/*allowStart=*/true);
     }
-    Engine *activeBefore = app_->core().running(std::get<0>(before));
-    const bool wasComposing = activeBefore && activeBefore->composing();
     if (!isModifier(sym)) invalidatePushedContext();
     const bool taken = app_->processKey(k, this);
     const auto after = modeSnapshot();
     if (std::get<0>(after) != std::get<0>(before)) {
       invalidatePushedContext();
       forwardSurroundingContext();
-    } else if (!isModifier(sym) && sym != XKB_KEY_Caps_Lock && (!taken || !wasComposing)) {
+    } else if (!isModifier(sym) && sym != XKB_KEY_Caps_Lock && !taken) {
       surroundingText_.clear();
       surroundingCursor_ = 0;
       surroundingAnchor_ = 0;

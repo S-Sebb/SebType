@@ -1135,26 +1135,20 @@ def _bar_one(path, summary, stack, base_stack, prefix=""):
                 f"{'PASS' if passed else 'FAIL'} {prefix}reported[{target_set}] {context + ' | ' if context else ''}{row[1]} → {text} first: {row[3]}"
             )
 
-    # Absolute exact-protect guard (0 hijacks beating target in top-3; slot 2-3 clones & slot 4-5 leaks reported for visibility)
+    # Absolute exact-protect guard (0 hijacks in top-3; slots 4-5 page-1 leaks reported for visibility)
     ep_items, ep_rows = _load_set_rows("exact-protect")
     if ep_items is not None:
         hijacks_top3 = []
-        slot23_clones = []
         hijacks_slot45 = []
         for it, r in zip(ep_items, ep_rows):
             note = it[3] if len(it) > 3 else ""
             if note.startswith("no_hijack="):
-                rank = int(r[0])
                 cands = r[3].split("|") if len(r) > 3 and r[3] else []
                 top3 = cands[:3]
                 slot45 = cands[3:5]
                 for bad in note.split("=", 1)[1].split(","):
                     if bad in top3:
-                        bad_idx = top3.index(bad)
-                        if r[0] != "0" and (rank < 0 or bad_idx < rank):
-                            hijacks_top3.append(f"{it[1]}→{bad} (got {r[3]})")
-                        elif r[0] == "0":
-                            slot23_clones.append(f"{it[1]}→{bad}")
+                        hijacks_top3.append(f"{it[1]}→{bad} (got {r[3]})")
                     elif bad in slot45:
                         hijacks_slot45.append(f"{it[1]}→{bad}")
         ep = ours["exact-protect"]
@@ -1169,7 +1163,7 @@ def _bar_one(path, summary, stack, base_stack, prefix=""):
         detail = (
             ", ".join(hijacks_top3[:5])
             if hijacks_top3
-            else f"top1={ep['top1']} top3={ep['top3']} page1={ep['page1']} slot23_clones={len(slot23_clones)} slot4_5_leaks={len(hijacks_slot45)}"
+            else f"top1={ep['top1']} top3={ep['top3']} page1={ep['page1']} slot4_5_leaks={len(hijacks_slot45)}"
         )
         print(
             f"{'PASS' if passed else 'FAIL'} {prefix}exact-protect guard (0 top-3 hijacks, top1>={fl['top1']}, top3>={fl['top3']}, page1>={fl['page1']}): {detail}"
@@ -1214,7 +1208,7 @@ def _bar_one(path, summary, stack, base_stack, prefix=""):
     if "user-learn" in ours:
         sm = ours["user-learn"]["session_metrics"]
         passed = (
-            sm["recall_pre_non1_n"] >= min(28, sm["recall_n"])
+            sm["recall_pre_non1_n"] >= min(32, sm["recall_n"])
             and sm["recall_top1"] >= 90.0
             and sm["typo_learn_pre_non1_n"] >= min(2, sm["typo_learn_n"])
             and sm["typo_learn_top1"] >= 95.0

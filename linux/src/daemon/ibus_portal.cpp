@@ -125,6 +125,7 @@ PreeditData buildPreeditData(const Preedit &preedit) {
 namespace {
 
 constexpr uint32_t kKeyBackSpace = 0xff08;
+constexpr uint32_t kKeyCapsLock = 0xffe5;
 
 int appendEmptyDict(sd_bus_message *m) {
   int r = sd_bus_message_open_container(m, 'a', "{sv}");
@@ -752,15 +753,13 @@ int IbusContext::onProcessKeyEvent(sd_bus_message *m, void *userdata, sd_bus_err
   } else if (!k.release && typesText(k) && self->hasSurrounding_ && !self->hasPushedContext_) {
     self->forwardSurroundingContext(/*allowStart=*/true);
   }
-  Engine *activeBefore = app->core().running(langBefore);
-  const bool wasComposing = activeBefore && activeBefore->composing();
   if (!k.release && !isModifier(k.sym)) self->invalidatePushedContext();
 
   const int taken = app->processKey(k, self) ? 1 : 0;
   if (app->core().language() != langBefore) {
     self->invalidatePushedContext();
     self->forwardSurroundingContext();
-  } else if (!k.release && !isModifier(k.sym) && (!taken || !wasComposing)) {
+  } else if (!k.release && !isModifier(k.sym) && k.sym != kKeyCapsLock && !taken) {
     self->surroundingText_.clear();
     self->surroundingCursor_ = 0;
     self->surroundingAnchor_ = 0;

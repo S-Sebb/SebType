@@ -52,8 +52,9 @@ constexpr float kDefaultOwnPlainWeight = 0.0f;
 constexpr int kDefaultPlainCount = 0;
 constexpr size_t kNextWords = 5;
 constexpr size_t kContextBytes = 1200;     // keep recent UTF-8 context (fits 320 CJK chars + ASCII)
-constexpr size_t kLmContextChars = 320;    // local context window primed on setContext() for KV-cache hit (#815, #826)
-constexpr size_t kLmContextMaxChars = 320; // allow appending commits using ja_lm's hysteresis window (#815)
+constexpr size_t kLmContextChars = 320;     // local context window primed on setContext() for KV-cache hit (#815, #826)
+constexpr size_t kLmContextKeepChars = 192; // hysteresis lower bound kept on overflow in remember() (#815, #826)
+constexpr size_t kLmContextMaxChars = 320;  // allow appending commits using ja_lm's hysteresis window (#815)
 constexpr float kSessionBoost = 2.0f;      // recency boost for same-app SessionCache hits (#815)
 constexpr size_t kMaxScoreKana = 60;       // stays strictly inside ja_lm::kMaxInput (64)
 constexpr int kReLookupCandidates = 40;
@@ -706,7 +707,7 @@ class JapaneseModel final : public Engine {
     trimContext();
     lmContext_ += committed;
     if (ja::utf8CharCount(lmContext_) > kLmContextMaxChars) {
-      lmContext_ = tailUtf8Chars(lmContext_, kLmContextChars);
+      lmContext_ = tailUtf8Chars(lmContext_, kLmContextKeepChars);
     }
   }
 
