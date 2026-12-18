@@ -1165,6 +1165,21 @@ TEST(PinyinEngineTest, ModesTraditionalEmojiPunctuationAndDateTime) {
   EXPECT_TRUE(engine->key({'.', 0, false}));
   EXPECT_EQ(engine->takeCommit(), "。");
 
+  // External literal commit (e.g. Android '1' -> '$' -> '。') updates context and clears digit-separator state,
+  // while syncing context still ending in a digit preserves it.
+  EXPECT_FALSE(engine->key({'1', 0, false}));
+  engine->setContext("1", "", false);
+  EXPECT_TRUE(engine->key({'.', 0, false}));
+  EXPECT_EQ(engine->takeCommit(), ".");
+  EXPECT_FALSE(engine->key({'1', 0, false}));
+  engine->setContext("1$", "", false);
+  EXPECT_TRUE(engine->key({'.', 0, false}));
+  EXPECT_EQ(engine->takeCommit(), "。");
+  EXPECT_FALSE(engine->key({'1', 0, false}));
+  engine->setContext("1.", "", false);
+  EXPECT_TRUE(engine->key({'.', 0, false}));
+  EXPECT_EQ(engine->takeCommit(), "。");
+
   // All 7 date/time triggers matching android/test/chinese-lm/score.py
   const std::vector<std::pair<const char *, const char *>> clockChecks = {
       {"rq", R"(\d{4}-\d\d-\d\d)"},
