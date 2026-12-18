@@ -22,8 +22,8 @@ Muon + WSD + final-15% `Q4_0`/`Q8_0` QAT + `avg3` checkpoint averaging, and expo
   70,665,920 bytes (67.39 MiB), sha256 `dec13c6181be2b53f61433185ed84eab6c6ea08763ba83520ea1d5037c3499d2`.
   Licensed under CC BY-SA 4.0; training sources credited in [NOTICE](../../NOTICE) and listed in
   [tools/english-lm/SOURCES.md](../../tools/english-lm/SOURCES.md).
-- `chinese.sblm`: `16L / d=512 / ffn=1536 / H=8 / KV=2`, `vocab=6,587` (char, `r13b` corpus, 3.51B tokens),
-  50,107,328 bytes (47.79 MiB), sha256 `90307ad81a1383aab3bcd51d8f84f0345ef6b2b775b67bb7e84838e435da6194`.
+- `chinese.sblm`: `16L / d=512 / ffn=1536 / H=8 / KV=2`, `vocab=6,587` (char, `zh-soup30`: `0.30 × v0.5.0 + 0.40 × zh-ft3a + 0.30 × zh-ft3b` WiSE-FT linear soup from `v0.5.0` [3.51B `r13b`], where `zh-ft3a` is 150M tok / 286 steps and `zh-ft3b` is 250M tok / 476 steps continual FT on `50% r14d + 50% r13b`, `--span-loss-weight 1.25`, `--no-mtp`, `decay=0.40`, `qat=0.40`, `avg3 [0.80,0.90,1.0]`, seeds `82631`/`82632`, zero new external data sources, #826),
+  50,107,328 bytes (47.79 MiB), sha256 `8e22c7ff0edc4fdc1a8c7e1717352f8332d5b8a602d5501a9dbe808b2096c0f3`.
   Licensed under CC BY-SA 4.0; training sources credited in [NOTICE](../../NOTICE) and listed in
   [tools/chinese-lm/SOURCES.md](../../tools/chinese-lm/SOURCES.md).
 - `japanese.sblm`: `16L / d=512 / ffn=1536 / H=8 / KV=2`, `vocab=5,500` (char, `ja-r1` 6.68B + 1.0B continual FT 50/50 long-context + replay, #815),

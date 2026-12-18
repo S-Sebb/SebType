@@ -126,9 +126,11 @@ constexpr float kRealWordGenPlainPerChar = -5.6f;
 // The first kPlain by that score are then re-ordered with part of their log probability as plain text after
 // the context (zh_lm plain()) added, so that a text that fits the letters only by a wrong first character
 // (剪个深 for jiangeshen) loses there (#502): 0.78 of it for Rime's candidates and 0.83 for the model's own,
-// which no dictionary vouches for (calibrated on the 23 dev sets for SebType-Next in #790, keeping #572's 0.05
-// own-vs-Rime gap; +0.71 pts mean dev top-1 over the 0.4.4 r13 weights).
-constexpr size_t kPlain = 3;
+// which no dictionary vouches for (weights calibrated on the 23 dev sets for SebType-Next in #790, keeping
+// #572's 0.05 own-vs-Rime gap; kPlain = 5 calibrated on the 24 typed r13/dev sets in #826: +0.49 mean dev
+// top-1, +0.42 dev top-3, -0.28 clone_clutter, 0 dev regressions, keeping kPlainWeight/kOwnPlainWeight unchanged).
+constexpr size_t kPlain = 5;
+constexpr size_t kExtraTailMaxRank = 3;
 constexpr float kPlainWeight = 0.78f, kOwnPlainWeight = 0.83f;
 constexpr size_t kNextWords = 5;
 // The edits (Readings::edits) a candidate may be from the letters typed: two typos, the most a test item has
@@ -2262,7 +2264,7 @@ class Chinese final : public Engine {
       const size_t i = order[pos];
       // Losing Tier-3 extra-tail pulls (pulled past prefixes) are omitted from model output so list() re-emits
       // them at their natural Rime Tier-3 position behind page-1 prefixes (reachable on page 2/3) without clutter.
-      if (isExtraTail[i] && pos >= kPlain) continue;
+      if (isExtraTail[i] && pos >= kExtraTailMaxRank) continue;
       if (guardMisread && cleanCount > 0 && items[i].misread) {
         const bool wrongLength = codePoints(items[i].simplified).size() != spellSyls.size();
         const bool disabledFuzzy = itemMatch[i].disabledFuzzy > 0;
