@@ -1923,9 +1923,13 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
         pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, startArcEff(*a), a->learned,
                     false, a->exactFull, a->edits > 0, false});
       }
+      const bool hasExactMultiSylWord =
+          hasExactSingleWord && bestExactSingleWordArc &&
+          bestExactSingleWordArc->preedit.find(' ') != std::string::npos;
       bool emittedSynthetic = false;
       for (const auto &c : full) {
         if (out.size() >= kHeadFullMultiWords) break;
+        if (hasExactMultiSylWord && fuzzyMask_ == 0 && !c.exactFull && !c.hasSlip && !c.canonicalCode.empty()) continue;
         if (c.sentence) {
           if (emittedSynthetic) continue;
           if (hasFullSingleWord) {
@@ -2124,13 +2128,13 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     for (const WordArc *a : fullArcs) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
       if (hasExactMultiSylParse && !a->exactFull && hasAbbrevToken(a->canonicalCode)) continue;
-      if (hasExactMultiSylParse && fuzzyMask_ == 0 && !a->exactFull && a->edits == 0) continue;
+      if (hasExactMultiSylParse && fuzzyMask_ == 0 && !a->exactFull && a->edits == 0 && !a->isLatin) continue;
       pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
                   false, a->exactFull, a->edits > 0, false});
     }
     for (const auto &c : ensureDeepFull()) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
-      if (hasExactMultiSylParse && fuzzyMask_ == 0 && !c.exactFull && !c.hasSlip) continue;
+      if (hasExactMultiSylParse && fuzzyMask_ == 0 && !c.exactFull && !c.hasSlip && !c.canonicalCode.empty()) continue;
       pushUnique(c);
     }
 
@@ -2289,6 +2293,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     for (const auto &c : full) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
       if (hasExactMultiSylParse && !c.exactFull && hasAbbrevToken(c.canonicalCode)) continue;
+      if (hasExactMultiSylParse && fuzzyMask_ == 0 && !c.exactFull && !c.hasSlip && !c.canonicalCode.empty()) continue;
       if (hasExactMultiSylParse && !out[0].sentence && c.sentence && c.hasSingleCharBackoff &&
           c.score < out[0].score - 6.0f) {
         continue;

@@ -2141,6 +2141,9 @@ TEST(PinyinLatticeTest, RealDictLearnedPrefixAndSingleCharSurfacing) {
     for (auto it = c.begin(); it != singleIt; ++it) {
       EXPECT_EQ(it->rawEnd, 6u) << "shorter prefix cut ahead of full 2-char word: " << it->text;
     }
+    for (auto it = singleIt; it != c.end(); ++it) {
+      EXPECT_TRUE(it->rawEnd < 6u || it->sentence) << "full 2-char word appeared after prefix: " << it->text;
+    }
   }
 
   // Exact multi-syllable input (ceshi -> "ce shi") must not dump mid-syllable abbreviation splits
@@ -2176,6 +2179,20 @@ TEST(PinyinLatticeTest, RealDictLearnedPrefixAndSingleCharSurfacing) {
     EXPECT_TRUE(std::ranges::any_of(de, [](const DecodedCandidate &x) { return x.text == "第二"; }));
     auto wm = lattice.decode("wm", nullptr, 16, false);
     EXPECT_TRUE(std::ranges::any_of(wm, [](const DecodedCandidate &x) { return x.text == "我们"; }));
+
+    // Exact multi-syllable "dae" ("da e") with fuzzy off must not leak partial-last matches
+    // (达尔/大二/大恩/大耳/达恩) into Tier 1 or Tier 4, and all full-span words stay before prefixes.
+    auto dae = lattice.decode("dae", nullptr, 64, false);
+    ASSERT_FALSE(dae.empty());
+    EXPECT_EQ(dae[0].text, "大额");
+    bool seenDaePrefix = false;
+    for (const auto &item : dae) {
+      for (const char *partial : {"达尔", "大二", "大恩", "大耳", "达恩"}) {
+        EXPECT_NE(item.text, partial) << "partial-last match leaked into exact 'dae': " << item.text;
+      }
+      if (item.rawEnd < 3u) seenDaePrefix = true;
+      else if (seenDaePrefix) EXPECT_TRUE(item.sentence) << "full word after prefix in 'dae': " << item.text;
+    }
   }
 
   // jintian, shiji, yishi: single chars appear after all full 2-char exact dictionary words
