@@ -523,6 +523,7 @@ void Core::forgetApp(const std::string &app) {
 }
 
 void Core::endLatin(Lang lang) {
+  if (lang == Lang::Chinese) latinBeforeCaps_ = false;
   if (auto *e = running(lang); e && e->latin()) e->setLatin(false);
 }
 
@@ -535,9 +536,16 @@ void Core::setCapsLock(bool on) {
   const bool wasCaps = capsLock_;
   capsLock_ = on;
   capsDown_ = false;
-  // If OS Caps Lock turned off while unfocused, exit Chinese Caps-Lock English mode too (#778);
-  // preserve ordinary Shift-English when Caps Lock was already off.
-  if (wasCaps && !on) endLatin(Lang::Chinese);
+  if (!wasCaps && on) {
+    auto *zh = running(Lang::Chinese);
+    latinBeforeCaps_ = (lang_ == Lang::Chinese && zh && zh->latin());
+  } else if (wasCaps && !on) {
+    // If OS Caps Lock turned off while unfocused, restore whatever Chinese mode (中文 or Shift-English abc)
+    // was active before Caps Lock turned on.
+    const bool restore = latinBeforeCaps_;
+    latinBeforeCaps_ = false;
+    if (auto *zh = running(Lang::Chinese); zh && zh->latin() != restore) zh->setLatin(restore);
+  }
 }
 
 void Core::selectLanguage(Lang lang) { switchTo(lang); }
@@ -686,10 +694,19 @@ bool Core::key(const Key &k) {
     if (k.mods & (mod::Ctrl | mod::Alt | mod::Super)) return false;
     const bool wasCaps = capsLock_;
     capsLock_ = !(k.mods & mod::Lock);  // the state before this press -> state after
+    if (!wasCaps && capsLock_) {
+      auto *zh = running(Lang::Chinese);
+      latinBeforeCaps_ = (lang_ == Lang::Chinese && zh && zh->latin());
+    }
+    bool restoreLatin = false;
+    if (wasCaps && !capsLock_) {
+      restoreLatin = latinBeforeCaps_;
+      latinBeforeCaps_ = false;
+    }
     if (!e) return false;
     const bool wasLatin = e->latin();
-    if (lang_ == Lang::Chinese) e->setLatin(capsLock_);
     const bool taken = e->key(k);
+    if (lang_ == Lang::Chinese) e->setLatin(capsLock_ ? true : restoreLatin);
     const std::string committed = e->takeCommit();
     commit_ += committed;
     observeCommit(committed, {}, /*recordSession=*/false);
@@ -702,9 +719,16 @@ bool Core::key(const Key &k) {
   if (!k.release) {
     const bool wasCaps = capsLock_;
     capsLock_ = (k.mods & mod::Lock) != 0;
-    // If OS Caps Lock was turned off externally (without delivering Caps_Lock), leave Chinese
-    // Caps-Lock English mode so lowercase letters resume Chinese instead of getting stuck (#778).
-    if (wasCaps && !capsLock_ && lang_ == Lang::Chinese && e) e->setLatin(false);
+    if (!wasCaps && capsLock_) {
+      auto *zh = running(Lang::Chinese);
+      latinBeforeCaps_ = (lang_ == Lang::Chinese && zh && zh->latin());
+    } else if (wasCaps && !capsLock_) {
+      // If OS Caps Lock was turned off externally (without delivering Caps_Lock), restore the Chinese
+      // mode (中文 or Shift-English abc) that was active before Caps Lock turned on.
+      const bool restore = latinBeforeCaps_;
+      latinBeforeCaps_ = false;
+      if (lang_ == Lang::Chinese && e) e->setLatin(restore);
+    }
   }
 
   constexpr uint32_t kCancelShiftMods = mod::Ctrl | mod::Alt | mod::Super | mod::NoTap;

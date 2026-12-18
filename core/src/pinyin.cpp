@@ -184,7 +184,17 @@ class PinyinEngine final : public Engine {
   bool key(const Key &k) override {
     if (k.release) return false;
     if (k.sym == ks::Caps_Lock) {
-      if (!(k.mods & (mod::Ctrl | mod::Alt | mod::Super))) setLatin(!(k.mods & mod::Lock));
+      if (!(k.mods & (mod::Ctrl | mod::Alt | mod::Super))) {
+        const bool nextCaps = !(k.mods & mod::Lock);
+        if (!capsLock_ && nextCaps) latinBeforeCaps_ = latin_;
+        bool restore = false;
+        if (capsLock_ && !nextCaps) {
+          restore = latinBeforeCaps_;
+          latinBeforeCaps_ = false;
+        }
+        capsLock_ = nextCaps;
+        setLatin(nextCaps ? true : restore);
+      }
       return false;
     }
     if (plain_ || !dict_.valid()) return false;
@@ -1035,6 +1045,8 @@ class PinyinEngine final : public Engine {
 
   bool plain_ = false;
   bool latin_ = false;
+  bool capsLock_ = false;
+  bool latinBeforeCaps_ = false;
   bool traditional_ = false;
   bool fullWidthPunct_ = true;
   bool emoji_ = true;

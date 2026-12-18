@@ -1104,7 +1104,13 @@ TEST(PinyinEngineTest, ModesTraditionalEmojiPunctuationAndDateTime) {
   EXPECT_TRUE(engine->latin());
   EXPECT_EQ(engine->takeCommit(), "nihao");
   EXPECT_FALSE(engine->key({'a', 0, false}));  // Latin passes keys straight through
-  // Deterministic Caps Lock sync (#778): turning Caps Lock ON (mods=0) keeps Latin on; turning OFF (mod::Lock) exits Latin.
+  // Deterministic Caps Lock sync: turning Caps Lock ON while in Shift-English (abc) keeps Latin on,
+  // and turning OFF restores Shift-English (abc). Turning Caps Lock ON/OFF from Chinese returns to Chinese.
+  engine->key({kCaps_Lock, 0, false});
+  EXPECT_TRUE(engine->latin());
+  engine->key({kCaps_Lock, mod::Lock, false});
+  EXPECT_TRUE(engine->latin());
+  engine->setLatin(false);
   engine->key({kCaps_Lock, 0, false});
   EXPECT_TRUE(engine->latin());
   engine->key({kCaps_Lock, mod::Lock, false});
@@ -2050,7 +2056,7 @@ TEST(PinyinLatticeTest, LearnedPrefixNoPoisonSyntheticCapAndSingleCharSurfacing)
   auto shiji = lattice.decode("shiji", nullptr, 25, false);
   auto shiPos = std::ranges::find_if(shiji, [](const DecodedCandidate &c) { return c.text == "是"; });
   ASSERT_NE(shiPos, shiji.end());
-  EXPECT_LE(shiPos - shiji.begin(), 7);
+  EXPECT_EQ(shiPos - shiji.begin(), 12);  // all 12 real 2-char words come before 1-char prefixes
   // Deep paging still preserves all 12 two-char homophones
   int shijiFound = 0;
   for (const char *w : shijiWords) {
@@ -2132,7 +2138,12 @@ TEST(PinyinLatticeTest, RealDictLearnedPrefixAndSingleCharSurfacing) {
     }
     auto singleIt = std::ranges::find_if(c, [](const DecodedCandidate &x) { return x.rawEnd < 6u; });
     ASSERT_NE(singleIt, c.end());
-    EXPECT_LE(singleIt - c.begin(), 7);
+    for (auto it = c.begin(); it != singleIt; ++it) {
+      EXPECT_EQ(it->rawEnd, 6u) << "shorter prefix cut ahead of full 2-char word: " << it->text;
+    }
+    for (auto it = singleIt; it != c.end(); ++it) {
+      EXPECT_TRUE(it->rawEnd < 6u || it->sentence) << "full 2-char word appeared after prefix: " << it->text;
+    }
   }
 
   // Exact multi-syllable input (ceshi -> "ce shi") must not dump mid-syllable abbreviation splits
@@ -2142,33 +2153,67 @@ TEST(PinyinLatticeTest, RealDictLearnedPrefixAndSingleCharSurfacing) {
     auto ceshi = lattice.decode("ceshi", nullptr, 128, false);
     ASSERT_FALSE(ceshi.empty());
     EXPECT_EQ(ceshi[0].text, "测试");
+    auto cpCount = [](std::string_view s) {
+      size_t count = 0;
+      for (unsigned char ch : s) {
+        if ((ch & 0xC0u) != 0x80u) ++count;
+      }
+      return count;
+    };
+    size_t prevLen = cpCount(ceshi[0].text);
     for (const auto &item : ceshi) {
       EXPECT_NE(item.text, "从而");
       EXPECT_NE(item.text, "差额");
       EXPECT_NE(item.text, "尺蛾属");
       EXPECT_NE(item.text, "从而使");
+      EXPECT_NE(item.text, "测是");
+      EXPECT_NE(item.text, "敇");
+      EXPECT_NE(item.text, "䇲");
+      EXPECT_NE(item.text, "㥽");
+      EXPECT_NE(item.text, "側");
+      const size_t len = cpCount(item.text);
+      EXPECT_LE(len, prevLen) << "non-decreasing length at " << item.text;
+      prevLen = len;
     }
     auto de = lattice.decode("de", nullptr, 32, false);
     EXPECT_TRUE(std::ranges::any_of(de, [](const DecodedCandidate &x) { return x.text == "第二"; }));
     auto wm = lattice.decode("wm", nullptr, 16, false);
     EXPECT_TRUE(std::ranges::any_of(wm, [](const DecodedCandidate &x) { return x.text == "我们"; }));
+
+    // Exact multi-syllable "dae" ("da e") with fuzzy off must not leak partial-last matches
+    // (达尔/大二/大恩/大耳/达恩) into Tier 1 or Tier 4, and all full-span words stay before prefixes.
+    auto dae = lattice.decode("dae", nullptr, 64, false);
+    ASSERT_FALSE(dae.empty());
+    EXPECT_EQ(dae[0].text, "大额");
+    bool seenDaePrefix = false;
+    for (const auto &item : dae) {
+      for (const char *partial : {"达尔", "大二", "大恩", "大耳", "达恩"}) {
+        EXPECT_NE(item.text, partial) << "partial-last match leaked into exact 'dae': " << item.text;
+      }
+      if (item.rawEnd < 3u) seenDaePrefix = true;
+      else if (seenDaePrefix) EXPECT_TRUE(item.sentence) << "full word after prefix in 'dae': " << item.text;
+    }
   }
 
-  // jintian, shiji, yishi: single chars surfaced early
+  // jintian, shiji, yishi: single chars appear after all full 2-char exact dictionary words
   auto jintian = lattice.decode("jintian", nullptr, 12, false);
   auto jinIt = std::ranges::find_if(jintian, [](const DecodedCandidate &c) { return c.text == "今"; });
   ASSERT_NE(jinIt, jintian.end());
   EXPECT_LE(jinIt - jintian.begin(), 4);
 
-  auto shiji = lattice.decode("shiji", nullptr, 20, false);
+  auto shiji = lattice.decode("shiji", nullptr, 128, false);
   auto shiIt = std::ranges::find_if(shiji, [](const DecodedCandidate &c) { return c.text == "是"; });
   ASSERT_NE(shiIt, shiji.end());
-  EXPECT_LE(shiIt - shiji.begin(), 7);
+  for (auto it = shiji.begin(); it != shiIt; ++it) {
+    EXPECT_EQ(it->rawEnd, 5u) << "shorter prefix cut ahead of full 2-char word: " << it->text;
+  }
 
-  auto yishi = lattice.decode("yishi", nullptr, 20, false);
+  auto yishi = lattice.decode("yishi", nullptr, 128, false);
   auto yiIt = std::ranges::find_if(yishi, [](const DecodedCandidate &c) { return c.text == "以" || c.text == "一"; });
   ASSERT_NE(yiIt, yishi.end());
-  EXPECT_LE(yiIt - yishi.begin(), 7);
+  for (auto it = yishi.begin(); it != yiIt; ++it) {
+    EXPECT_EQ(it->rawEnd, 5u) << "shorter prefix cut ahead of full 2-char word: " << it->text;
+  }
 
   // de & ang: common single chars ahead of abbr/partial-last words
   auto de = lattice.decode("de", nullptr, 15, false);
@@ -2283,11 +2328,11 @@ TEST(PinyinLatticeTest, RealDictLearnedPrefixAndSingleCharSurfacing) {
   }
 
   // Remaining steps of OOV picking: "jianwei" -> "健" (+ rank-13+ char "坚"), then "wei" -> "委".
-  auto jianwei = lattice.decode("jianwei", nullptr, 40, false);
+  auto jianwei = lattice.decode("jianwei", nullptr, 64, false);
   auto jianIt = std::ranges::find_if(jianwei, [](const DecodedCandidate &c) { return c.text == "健"; });
   auto jian13It = std::ranges::find_if(jianwei, [](const DecodedCandidate &c) { return c.text == "坚"; });
   ASSERT_NE(jianIt, jianwei.end());
-  EXPECT_LE(jianIt - jianwei.begin(), 15);
+  EXPECT_LE(jianIt - jianwei.begin(), 30);  // after all full 2-char exact words for "jianwei"
   EXPECT_EQ(jianIt->rawEnd, 4u);
   ASSERT_NE(jian13It, jianwei.end());
   EXPECT_EQ(jian13It->rawEnd, 4u);

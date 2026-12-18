@@ -450,7 +450,7 @@ TEST_F(CoreTest, ChineseCapsLockIsDeterministicAndIgnoresRepeat) {
   EXPECT_EQ(core.icon(), "zh");
   EXPECT_EQ(core.takeNotice(true), "中文");
 
-  // Shift-English (abc) -> Caps Lock ON (ABC) -> Caps Lock OFF -> Chinese (not stuck in abc).
+  // Shift-English (abc) -> Caps Lock ON (ABC) -> Caps Lock OFF -> restores Shift-English (abc).
   shiftTap();
   EXPECT_EQ(core.icon(), "zh-a");
   EXPECT_EQ(core.takeNotice(true), "abc");
@@ -458,8 +458,22 @@ TEST_F(CoreTest, ChineseCapsLockIsDeterministicAndIgnoresRepeat) {
   EXPECT_EQ(core.icon(), "zh-caps");
   EXPECT_EQ(core.takeNotice(true), "ABC");
   tap(0xffe5, mod::Lock);
+  EXPECT_TRUE(core.latin());
+  EXPECT_EQ(core.icon(), "zh-a");
+  EXPECT_EQ(core.takeNotice(true), "abc");
+  // External OS Caps Lock off and focus-in sync also restore Shift-English (abc).
+  tap(0xffe5, 0);
+  ASSERT_TRUE(core.capsLock());
+  EXPECT_FALSE(tap('a', 0));
+  EXPECT_FALSE(core.capsLock());
+  EXPECT_TRUE(core.latin());
+  tap(0xffe5, 0);
+  core.setCapsLock(false);
+  EXPECT_FALSE(core.capsLock());
+  EXPECT_TRUE(core.latin());
+  // Return to Chinese via Shift tap.
+  shiftTap();
   EXPECT_FALSE(core.latin());
-  EXPECT_EQ(core.icon(), "zh");
   EXPECT_EQ(core.takeNotice(true), "中文");
 
   // Caps Lock turned ON in English, then switching to Chinese and turning it OFF must NOT invert to abc.

@@ -989,7 +989,12 @@ void WaylandImSession::applyUpdate(const PanelUpdate &u) {
   }
 
   if (!u.holdPanel) {
-    sink_->onPopupUpdate(u);
+    PanelUpdate popupUpdate = u;
+    // Keep sending inline preedit above (#834), while still honoring the popup's pinyin row
+    // setting when rendering the Wayland candidate window.
+    popupUpdate.preeditInPanel =
+        (app_ && app_->core().language() == Lang::Chinese && app_->core().settings().pinyinRow);
+    sink_->onPopupUpdate(popupUpdate);
   }
 }
 

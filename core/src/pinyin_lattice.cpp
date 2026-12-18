@@ -1923,9 +1923,13 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
         pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, startArcEff(*a), a->learned,
                     false, a->exactFull, a->edits > 0, false});
       }
+      const bool hasExactMultiSylWord =
+          hasExactSingleWord && bestExactSingleWordArc &&
+          bestExactSingleWordArc->preedit.find(' ') != std::string::npos;
       bool emittedSynthetic = false;
       for (const auto &c : full) {
         if (out.size() >= kHeadFullMultiWords) break;
+        if (hasExactMultiSylWord && fuzzyMask_ == 0 && !c.exactFull && !c.hasSlip && !c.canonicalCode.empty()) continue;
         if (c.sentence) {
           if (emittedSynthetic) continue;
           if (hasFullSingleWord) {
@@ -2044,6 +2048,10 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     for (const auto &a : lattice1[start0]) {
       if (a.nextPos >= n || a.hasPassthrough) continue;
       if (hasExactMultiSylParse && !a.exactFull && hasAbbrevToken(a.canonicalCode)) continue;
+      if (hasExactMultiSylParse && a.sylCount == 1 && !a.learned &&
+          (a.unigram - a.extraCost + a.userBonus) < kCommonSingleCharFloor) {
+        continue;
+      }
       if (alignAllPrefixes || topEnds.count(a.end) || topEnds.count(a.nextPos)) {
         if (const std::string *expected = expectedCanonFor(a); expected && a.canonicalCode != *expected) {
           unaligned.push_back(&a);
@@ -2073,8 +2081,12 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     std::stable_sort(unaligned.begin(), unaligned.end(), byLenScore);
 
     // Tier 2: bring top aligned prefix & single-character candidates forward ahead of deepFull/deepAbbr tail
-    // (on common single syllables, keep split prefixes in Tier 4 behind everyday single-character readings).
-    if (!isCommonSingleSyl && static_cast<int>(out.size()) < maxCandidates && !aligned.empty()) {
+    // (on common single syllables, keep split prefixes in Tier 4 behind everyday single-character readings;
+    // on exact multi-syllable real words, let Tier 3 emit all remaining full-span dictionary words first so
+    // shorter prefixes never split a group of same-length words).
+    const bool hasExactMultiSylWord = hasExactMultiSylParse && !out[0].sentence;
+    if (!isCommonSingleSyl && !hasExactMultiSylWord && static_cast<int>(out.size()) < maxCandidates &&
+        !aligned.empty()) {
       const bool hasMultiPrefix = std::ranges::any_of(aligned, [](const WordArc *a) { return a->sylCount > 1; });
       const size_t multiCap = hasMultiPrefix ? 4u : 0u;
       size_t multiAdded = 0, totalAdded = 0;
@@ -2094,29 +2106,35 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
 
   // Tier 3: Remaining full-span single-word arcs, deferred 3-syl 1+2 diversity candidates, deep trie
   // homophones, and deep abbreviation matches so deep paging never drops any dictionary word or abbreviation.
+  const bool hasExactMultiSylParseT3 =
+      !out.empty() && out[0].exactFull && out[0].rawEnd == n && out[0].preedit.find(' ') != std::string::npos;
+  const bool deferSentAfterPrefixes = hasExactMultiSylParseT3 && !out[0].sentence;
   if (static_cast<int>(out.size()) < maxCandidates) {
-    for (auto &c : deferredOneTwo) {
-      if (static_cast<int>(out.size()) >= maxCandidates) break;
-      pushUnique(std::move(c));
+    if (!deferSentAfterPrefixes) {
+      for (auto &c : deferredOneTwo) {
+        if (static_cast<int>(out.size()) >= maxCandidates) break;
+        pushUnique(std::move(c));
+      }
+      constexpr size_t kMaxDeferredSent = 4;
+      size_t deferredSentEmitted = 0;
+      for (auto &c : deferredSent) {
+        if (deferredSentEmitted >= kMaxDeferredSent || static_cast<int>(out.size()) >= maxCandidates) break;
+        const size_t before = out.size();
+        pushUnique(std::move(c));
+        if (out.size() > before) ++deferredSentEmitted;
+      }
     }
-    constexpr size_t kMaxDeferredSent = 4;
-    size_t deferredSentEmitted = 0;
-    for (auto &c : deferredSent) {
-      if (deferredSentEmitted >= kMaxDeferredSent || static_cast<int>(out.size()) >= maxCandidates) break;
-      const size_t before = out.size();
-      pushUnique(std::move(c));
-      if (out.size() > before) ++deferredSentEmitted;
-    }
-    const bool hasExactMultiSylParse =
-        !out.empty() && out[0].exactFull && out[0].rawEnd == n && out[0].preedit.find(' ') != std::string::npos;
+    const bool hasExactMultiSylParse = hasExactMultiSylParseT3;
     for (const WordArc *a : fullArcs) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
       if (hasExactMultiSylParse && !a->exactFull && hasAbbrevToken(a->canonicalCode)) continue;
+      if (hasExactMultiSylParse && fuzzyMask_ == 0 && !a->exactFull && a->edits == 0 && !a->isLatin) continue;
       pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
                   false, a->exactFull, a->edits > 0, false});
     }
     for (const auto &c : ensureDeepFull()) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
+      if (hasExactMultiSylParse && fuzzyMask_ == 0 && !c.exactFull && !c.hasSlip && !c.canonicalCode.empty()) continue;
       pushUnique(c);
     }
 
@@ -2257,16 +2275,36 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       pushUnique({a->text, {}, a->preedit, a->canonicalCode, a->nextPos, a->unigram - a->extraCost + a->userBonus,
                   a->learned, false, a->exactFull, false, false});
     }
-    const bool hasExactMultiSylParse =
-        !out.empty() && out[0].exactFull && out[0].rawEnd == n && out[0].preedit.find(' ') != std::string::npos;
+    const bool hasExactMultiSylParse = hasExactMultiSylParseT3;
+    if (deferSentAfterPrefixes) {
+      for (auto &c : deferredOneTwo) {
+        if (static_cast<int>(out.size()) >= maxCandidates) break;
+        pushUnique(std::move(c));
+      }
+      constexpr size_t kMaxDeferredSent = 4;
+      size_t deferredSentEmitted = 0;
+      for (auto &c : deferredSent) {
+        if (deferredSentEmitted >= kMaxDeferredSent || static_cast<int>(out.size()) >= maxCandidates) break;
+        const size_t before = out.size();
+        pushUnique(std::move(c));
+        if (out.size() > before) ++deferredSentEmitted;
+      }
+    }
     for (const auto &c : full) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
       if (hasExactMultiSylParse && !c.exactFull && hasAbbrevToken(c.canonicalCode)) continue;
+      if (hasExactMultiSylParse && fuzzyMask_ == 0 && !c.exactFull && !c.hasSlip && !c.canonicalCode.empty()) continue;
+      if (hasExactMultiSylParse && !out[0].sentence && c.sentence && c.hasSingleCharBackoff &&
+          c.score < out[0].score - 6.0f) {
+        continue;
+      }
       pushUnique(c);
     }
-    for (; deepFirstIdx < deepFirstSyl.size(); ++deepFirstIdx) {
-      if (static_cast<int>(out.size()) >= maxCandidates) break;
-      pushUnique(std::move(deepFirstSyl[deepFirstIdx]));
+    if (!hasExactMultiSylParse) {
+      for (; deepFirstIdx < deepFirstSyl.size(); ++deepFirstIdx) {
+        if (static_cast<int>(out.size()) >= maxCandidates) break;
+        pushUnique(std::move(deepFirstSyl[deepFirstIdx]));
+      }
     }
   }
 
