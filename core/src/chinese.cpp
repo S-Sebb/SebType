@@ -127,8 +127,8 @@ constexpr float kRealWordGenPlainPerChar = -5.6f;
 // the context (zh_lm plain()) added, so that a text that fits the letters only by a wrong first character
 // (剪个深 for jiangeshen) loses there (#502): 0.78 of it for Rime's candidates and 0.83 for the model's own,
 // which no dictionary vouches for (weights calibrated on the 23 dev sets for SebType-Next in #790, keeping
-// #572's 0.05 own-vs-Rime gap; kPlain = 5 calibrated on the 24 typed r13/dev sets in #826: +0.49 mean dev
-// top-1, +0.42 dev top-3, -0.28 clone_clutter, 0 dev regressions, keeping kPlainWeight/kOwnPlainWeight unchanged).
+// #572's 0.05 own-vs-Rime gap; kPlain = 5 calibrated on r14d-avg2 across the 24 typed r13/dev sets in #826:
+// +0.49 mean dev top-1, +0.42 dev top-3, -0.28 clone_clutter, 0 dev regressions, keeping kPlainWeight/kOwnPlainWeight unchanged).
 constexpr size_t kPlain = 5;
 constexpr size_t kExtraTailMaxRank = 3;
 constexpr float kPlainWeight = 0.78f, kOwnPlainWeight = 0.83f;
@@ -2342,7 +2342,7 @@ class Chinese final : public Engine {
       if (r.scored) addNeed(r.simplified);
     for (const auto &g : dump.generated) addNeed(g.simplified);
     if (dump.fix && dump.fix->scored) addNeed(dump.fix->simplified);
-    // Score missing plain() texts in chunks of at most 3 (matching kPlain) so TREE_MAX is never exceeded.
+    // Score missing plain() texts in chunks of at most 3 so TREE_MAX is never exceeded.
     for (size_t off = 0; off < needPlain.size(); off += 3) {
       const size_t end = std::min(needPlain.size(), off + 3);
       std::vector<std::string> chunk(needPlain.begin() + off, needPlain.begin() + end);

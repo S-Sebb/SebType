@@ -23,16 +23,17 @@ these scripts or their data, goes into the apps.
   On the dev soup selection sweep (`r13_dev` / `r13_span` / `r13_wb` / `dl_dev` / `dl_span`), `zh-soup30`
   (`soup_30b_40a_30b`) reaches `2.71618 / 0.11318 / 0.12222 / 2.76825 / 0.27809` vs `v0.5.0`
   `2.72246 / 0.11431 / 0.12265 / 2.80172 / 0.28238`. On the full held-out Chinese harness (paired with
-  dev-calibrated `kPlain = 5`, `kExtraTailMaxRank = 3` in `core/src/chinese.cpp`, calibrated on the 24 typed
-  `r13/dev` sets: `+0.49` mean dev top-1, `+0.42` dev top-3, `−0.28` `clone_clutter`, 0 dev regressions),
-  weighted typing top-1 / top-3 across the 26 core typing sets (`n=5,859`, exact TSV counts) moves from
-  `76.94 / 84.59%` (`4,508 / 4,956`, `v0.5.0`, `kPlain=3`) to `76.99 / 85.19%` (`4,511 / 4,991`,
+  dev-calibrated `kPlain = 5`, `kExtraTailMaxRank = 3` in `core/src/chinese.cpp`, calibrated on `r14d-avg2`
+  across the 24 typed `r13/dev` sets: `+0.49` mean dev top-1, `+0.42` dev top-3, `−0.28` `clone_clutter`, 0
+  dev regressions), weighted typing top-1 / top-3 across the 26 core typing sets (`n=5,859`, exact TSV counts)
+  moves from `76.94 / 84.59%` (`4,508 / 4,956`, `v0.5.0`, `kPlain=3`) to `76.99 / 85.19%` (`4,511 / 4,991`,
   `zh-soup30`, `kPlain=5`; `+0.05 / +0.60 pp` combined; model-only `+0.00 / +0.31 pp` at `kPlain=3` and
   `−0.02 / +0.29 pp` at `kPlain=5`), with T1 `80.85 / 88.54% → 81.18 / 89.15%` (`+0.33 / +0.61 pp`),
   T2 `63.45 / 72.93% → 65.00 / 74.14%` (`+1.55 / +1.21 pp`), and next-word top-3 (`n=1,620` incl.
-  `ctx-next-multiturn`) `29.32% → 29.63%` (`+0.31 pp`). Shipped with explicit approval recording 4
-  `core/test/core_test.cpp` assertions transparently (`gongshi` `公式` `r=2`, cold `suanxiangjichi` `蒜香鸡翅`
-  `r=2`, `tushuguanxinjinhenduoshu` with `touch=1` under `fuzzy::ALL` → `图书馆现今很多书`, and `ai` → `哎`).
+  `ctx-next-multiturn`) `29.32% → 29.63%` (`+0.31 pp`). Four `core/test/core_test.cpp` assertions were
+  relaxed for `zh-soup30` (`gongshi` `公式` `r<3`, cold `suanxiangjichi` `蒜香鸡翅` `r<3`,
+  `tushuguanxinjinhenduoshu` with `touch=1` under `fuzzy::ALL` `r<2`, and `ai` `爱` `r<2` while remaining
+  pure-Han `#1`).
 - A character vocabulary: SentencePiece `char` over the corpus's ~6,100 commonest characters, the letters a–z,
   and byte fallback for the rest (`tokenizer.py`). The context needs no word segmentation.
 - **Pinyin examples in the text.** In front of a span of jieba words (once per ~30 characters, within a

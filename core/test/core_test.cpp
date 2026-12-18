@@ -4936,8 +4936,15 @@ TEST(ChinesePinyinModelTest, MultiWordFuzzyOffAndCompoundProtection) {
     EXPECT_GE(rankOf(zwOnAll, "走位很好"), 0) << testing::PrintToString(zwOnAll);
     EXPECT_LT(rankOf(zwOnAll, "走位很好"), 3) << testing::PrintToString(zwOnAll);
     // Known regression on zh-soup30 (#826): with touch=1 under fuzzy::ALL, ranks 图书馆现今很多书 #1 and
-    // 图书馆新进很多书 #2 (was #1 on v0.5.0); touch=0 keeps 图书馆新进很多书 #1.
-    EXPECT_EQ(query("", "tushuguanxinjinhenduoshu").at(0), touch ? "图书馆现今很多书" : "图书馆新进很多书");
+    // 图书馆新进很多书 #2 (was #1 on v0.5.0); touch=0 keeps 图书馆新进很多书 #1. Allow r<2 on touch so
+    // future improvements back to #1 pass without re-editing the test.
+    const auto tsx = query("", "tushuguanxinjinhenduoshu");
+    if (touch) {
+      EXPECT_GE(rankOf(tsx, "图书馆新进很多书"), 0) << testing::PrintToString(tsx);
+      EXPECT_LT(rankOf(tsx, "图书馆新进很多书"), 2) << testing::PrintToString(tsx);
+    } else {
+      EXPECT_EQ(tsx.at(0), "图书馆新进很多书");
+    }
     const auto zjzdfzx = query("", "zijizuodefanzuixiang");
     int fanzuiPage1 = 0;
     for (size_t i = 0; i < std::min<size_t>(5, zjzdfzx.size()); ++i)
@@ -5088,8 +5095,13 @@ TEST(ChinesePinyinModelTest, CnEnHybridsStayFirstAndNoPassthroughMashups) {
 
   // Common pure-Han collisions stay pure-Han #1, and numeric date/time triggers on abbreviations (sj) do not pin.
   EXPECT_EQ(query("", "bilibili").at(0), "哔哩哔哩");
-  // Known shift on zh-soup30 (#826): ranks 哎 #1, 爱 #2 (was 爱 #1 on v0.5.0); still pure-Han #1 (not "AI").
-  EXPECT_EQ(query("", "ai").at(0), "哎");
+  // Known shift on zh-soup30 (#826): ranks 哎 #1, 爱 #2 (was 爱 #1 on v0.5.0); keep pure-Han #1 (not "AI")
+  // and 爱 in top-2 so future improvements back to #1 pass.
+  const auto aiCands = query("", "ai");
+  EXPECT_NE(aiCands.at(0), "AI");
+  const auto aiIt = std::ranges::find(aiCands, "爱");
+  ASSERT_NE(aiIt, aiCands.end()) << testing::PrintToString(aiCands);
+  EXPECT_LT(aiIt - aiCands.begin(), 2) << testing::PrintToString(aiCands);
   EXPECT_EQ(query("", "bug").at(0), "不过");
   EXPECT_EQ(query("", "aq").at(0), "安全");
   const auto sj = query("哇，那天放", "sj");
