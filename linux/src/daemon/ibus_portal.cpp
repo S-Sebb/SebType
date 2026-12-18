@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <unistd.h>
 
 namespace sebtype::daemon {
 
@@ -1093,7 +1094,11 @@ int IbusPortal::onCreateInputContext(sd_bus_message *m, void *userdata, sd_bus_e
   if (r < 0) return r;
 
   const uint64_t id = self->nextId_++;
-  const std::string path = "/org/freedesktop/IBus/InputContext_" + std::to_string(id);
+  // Include PID so restarting the daemon never reuses an InputContext object path;
+  // Qt 5.15's QIBusPlatformInputContext reconnects without Qt::UniqueConnection and
+  // would bind CommitText twice if the path matched (double-typing in WeChat).
+  const std::string path =
+      "/org/freedesktop/IBus/InputContext_" + std::to_string(::getpid()) + "_" + std::to_string(id);
   const char *senderCStr = sd_bus_message_get_sender(m);
   const std::string sender = senderCStr ? senderCStr : "";
   auto [appId, namedApp] = self->resolveAppIdentity(m, clientName ? clientName : "", id);

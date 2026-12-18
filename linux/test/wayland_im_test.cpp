@@ -461,7 +461,8 @@ TEST(WaylandImTest, ChineseInlinePreeditLifecycleWithPinyinRowEnabled) {
     session.onKey(t + 10, keycode, sym, 0, wayland::kKeyStateReleased, true);
   };
 
-  // 1. Very first Chinese keystroke emits inline preedit_string and sets preeditInPanel=false (#834).
+  // 1. Very first Chinese keystroke emits inline preedit_string (#834) while still showing the
+  // pinyin row inside the Wayland popup when settings.pinyinRow is enabled.
   sink.preedits.clear();
   sink.popupUpdates.clear();
   sink.commits.clear();
@@ -474,7 +475,7 @@ TEST(WaylandImTest, ChineseInlinePreeditLifecycleWithPinyinRowEnabled) {
   ASSERT_FALSE(sink.preedits.back().styles.empty());
   EXPECT_EQ(sink.preedits.back().styles[0].style, wayland::kPreeditStyleUnderline);
   ASSERT_FALSE(sink.popupUpdates.empty());
-  EXPECT_FALSE(sink.popupUpdates.back().preeditInPanel);
+  EXPECT_TRUE(sink.popupUpdates.back().preeditInPanel);
 
   // Multi-syllable segmentation ("ni hao") preserves spaces in preedit text and strips them in commitText.
   tap(30, kKeyI, XKB_KEY_i);
@@ -483,7 +484,7 @@ TEST(WaylandImTest, ChineseInlinePreeditLifecycleWithPinyinRowEnabled) {
   tap(90, kKeyO, XKB_KEY_o);
   EXPECT_EQ(sink.preedits.back().text, "ni hao");
   EXPECT_EQ(sink.preedits.back().commitText, "nihao");
-  EXPECT_FALSE(sink.popupUpdates.back().preeditInPanel);
+  EXPECT_TRUE(sink.popupUpdates.back().preeditInPanel);
 
   // 2. Commit via Space clears inline preedit first, then commits candidate text.
   const size_t preeditsBeforeCommit = sink.preedits.size();

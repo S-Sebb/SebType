@@ -200,6 +200,7 @@ class Core {
   bool hasFocusedEntry_ = false;
   bool capsLock_ = false;
   bool capsDown_ = false;   // Caps Lock key is held down, to ignore auto-repeat presses until release
+  bool latinBeforeCaps_ = false;  // Chinese Shift-English (abc) state saved when Caps Lock turned on
   uint32_t shiftDown_ = 0;  // the Shift key pressed alone, until another key comes
   std::chrono::steady_clock::time_point shiftAt_;
   std::chrono::steady_clock::time_point lastKey_;  // or the start, before any

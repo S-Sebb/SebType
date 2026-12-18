@@ -1387,6 +1387,14 @@ TEST_F(WubiTest, CapsLockSyncsWithModLockAndNeverInverts) {
   EXPECT_FALSE(e->key({',', mod::Lock, false}));
   EXPECT_TRUE(e->takeCommit().empty());
 
+  // Shift-English (abc) -> Caps Lock ON -> Caps Lock OFF restores Shift-English (abc).
+  e->setLatin(true);
+  EXPECT_FALSE(e->key({kCaps_Lock, 0, false}));
+  EXPECT_TRUE(e->latin());
+  EXPECT_FALSE(e->key({kCaps_Lock, mod::Lock, false}));
+  EXPECT_TRUE(e->latin());
+  e->setLatin(false);
+
   // Ctrl/Alt + Caps Lock chords do not toggle Latin.
   EXPECT_FALSE(e->key({kCaps_Lock, mod::Ctrl, false}));
   EXPECT_FALSE(e->key({kCaps_Lock, mod::Alt, false}));
