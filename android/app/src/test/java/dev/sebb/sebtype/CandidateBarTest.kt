@@ -872,7 +872,7 @@ class CandidateBarTest {
             val metrics = candidateGridColumns(w, density = 1f)
             assertTrue(metrics.columns >= 1)
             assertEquals(w.toFloat(), metrics.columns * metrics.colWidth, 1e-4f)
-            val gridRoom = w - 12f
+            val gridRoom = w - 16f
             val gridBase = 18f
             val longGridText = 30 * gridBase // 540 > w
             val gridFitted = fitCellTextSize(longGridText, gridRoom, gridBase)
