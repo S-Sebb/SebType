@@ -61,6 +61,20 @@ constexpr size_t kMaxNineKeyArcsPerPos = 64;
 constexpr size_t kMaxNineKeyArcsPerEnd = 8;
 constexpr size_t kMaxNineKeySidebar = 32;
 
+bool hasAbbrevToken(std::string_view code) {
+  for (size_t i = 0; i < code.size();) {
+    while (i < code.size() && code[i] == ' ') ++i;
+    const size_t s = i;
+    while (i < code.size() && code[i] != ' ') ++i;
+    const std::string_view tok = code.substr(s, i - s);
+    if (tok.empty()) continue;
+    if (tok.size() == 1 && tok[0] != 'a' && tok[0] != 'e' && tok[0] != 'o' && tok[0] != 'm' && tok[0] != 'n')
+      return true;
+    if (tok == "zh" || tok == "ch" || tok == "sh") return true;
+  }
+  return false;
+}
+
 std::string_view initialTextOf(uint8_t iid) {
   static constexpr const char *kInitText[27] = {
       "",  "a", "b", "c", "ch", "d", "e", "f", "g", "h", "j", "k", "l", "m",
@@ -2025,8 +2039,11 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     };
     std::unordered_set<uint16_t> pass1AlignedEnds;
     const bool alignAllPrefixes = out.empty();
+    const bool hasExactMultiSylParse =
+        !out.empty() && out[0].exactFull && out[0].rawEnd == n && out[0].preedit.find(' ') != std::string::npos;
     for (const auto &a : lattice1[start0]) {
       if (a.nextPos >= n || a.hasPassthrough) continue;
+      if (hasExactMultiSylParse && !a.exactFull && hasAbbrevToken(a.canonicalCode)) continue;
       if (alignAllPrefixes || topEnds.count(a.end) || topEnds.count(a.nextPos)) {
         if (const std::string *expected = expectedCanonFor(a); expected && a.canonicalCode != *expected) {
           unaligned.push_back(&a);
@@ -2090,8 +2107,11 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       pushUnique(std::move(c));
       if (out.size() > before) ++deferredSentEmitted;
     }
+    const bool hasExactMultiSylParse =
+        !out.empty() && out[0].exactFull && out[0].rawEnd == n && out[0].preedit.find(' ') != std::string::npos;
     for (const WordArc *a : fullArcs) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
+      if (hasExactMultiSylParse && !a->exactFull && hasAbbrevToken(a->canonicalCode)) continue;
       pushUnique({a->text, {}, a->preedit, a->canonicalCode, n, a->unigram - a->extraCost + a->userBonus, a->learned,
                   false, a->exactFull, a->edits > 0, false});
     }
@@ -2101,7 +2121,7 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
     }
 
     // Also enumerate all remaining full-span abbreviation matches (2..4 initials) so abbreviation paging never truncates at 6.
-    if (static_cast<int>(out.size()) < maxCandidates) {
+    if (!hasExactMultiSylParse && static_cast<int>(out.size()) < maxCandidates) {
       struct AbbrWalk {
         size_t pos;
         uint8_t len;
@@ -2237,8 +2257,11 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       pushUnique({a->text, {}, a->preedit, a->canonicalCode, a->nextPos, a->unigram - a->extraCost + a->userBonus,
                   a->learned, false, a->exactFull, false, false});
     }
+    const bool hasExactMultiSylParse =
+        !out.empty() && out[0].exactFull && out[0].rawEnd == n && out[0].preedit.find(' ') != std::string::npos;
     for (const auto &c : full) {
       if (static_cast<int>(out.size()) >= maxCandidates) break;
+      if (hasExactMultiSylParse && !c.exactFull && hasAbbrevToken(c.canonicalCode)) continue;
       pushUnique(c);
     }
     for (; deepFirstIdx < deepFirstSyl.size(); ++deepFirstIdx) {

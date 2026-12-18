@@ -61,8 +61,9 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
         val sizes = FloatArray(count)
         var c = 0
         var y = 0f
-        val pad = 12 * density
-        // A long candidate takes as many columns as it needs, gently shrinking up to MIN_PAGE_SCALE before spanning extra columns.
+        val pad = 16 * density
+        // A long candidate spans as many columns as needed at full 1.0x size; only a phrase wider than the
+        // entire row shrinks to fit without clipping.
         for (i in from until candidates.size) {
             val label = if (i == quoted) "\"${candidates[i]}\"" else candidates[i]
             val measured = text.measureText(label)
@@ -104,21 +105,21 @@ internal data class GridColumnMetrics(val columns: Int, val colWidth: Float)
 
 /** Full-width column count and exact column width for [CandidateGrid], leaving no right-hand dead margin (#821). */
 internal fun candidateGridColumns(width: Int, density: Float): GridColumnMetrics {
-    val columns = maxOf(1, (width / (58 * density)).toInt())
+    val columns = maxOf(1, (width / (64 * density)).toInt())
     return GridColumnMetrics(columns, width.toFloat() / columns)
 }
 
 /**
  * Column span for a candidate of width [measuredWidth] inside a [CandidateGrid] with [columns] of width [colWidth]:
  * picks the smallest span `k in 1..columns` where the candidate fits inside `k * colWidth - pad` at scale >= [minScale]
- * so near-fits shrink gently into `k` columns instead of jumping to `k + 1` columns (#821).
+ * (default `1.0f` so multi-character candidates span extra columns at full font size instead of shrinking).
  */
 internal fun candidateGridSpan(
     measuredWidth: Float,
     colWidth: Float,
     columns: Int,
     pad: Float,
-    minScale: Float = MIN_PAGE_SCALE,
+    minScale: Float = 1f,
 ): Int {
     if (columns <= 1 || colWidth <= 0f) return 1
     return kotlin.math.ceil((measuredWidth.coerceAtLeast(0f) * minScale + pad) / colWidth).toInt().coerceIn(1, columns)

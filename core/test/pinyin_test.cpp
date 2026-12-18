@@ -2135,6 +2135,25 @@ TEST(PinyinLatticeTest, RealDictLearnedPrefixAndSingleCharSurfacing) {
     EXPECT_LE(singleIt - c.begin(), 7);
   }
 
+  // Exact multi-syllable input (ceshi -> "ce shi") must not dump mid-syllable abbreviation splits
+  // ("c e" -> 从而/差额, "c e sh" -> 尺蛾属, "c e shi" -> 从而使) into the expanded candidate list,
+  // while single-syllable "de" still surfaces "第二" and pure abbreviations like "wm" stay intact.
+  {
+    auto ceshi = lattice.decode("ceshi", nullptr, 128, false);
+    ASSERT_FALSE(ceshi.empty());
+    EXPECT_EQ(ceshi[0].text, "测试");
+    for (const auto &item : ceshi) {
+      EXPECT_NE(item.text, "从而");
+      EXPECT_NE(item.text, "差额");
+      EXPECT_NE(item.text, "尺蛾属");
+      EXPECT_NE(item.text, "从而使");
+    }
+    auto de = lattice.decode("de", nullptr, 32, false);
+    EXPECT_TRUE(std::ranges::any_of(de, [](const DecodedCandidate &x) { return x.text == "第二"; }));
+    auto wm = lattice.decode("wm", nullptr, 16, false);
+    EXPECT_TRUE(std::ranges::any_of(wm, [](const DecodedCandidate &x) { return x.text == "我们"; }));
+  }
+
   // jintian, shiji, yishi: single chars surfaced early
   auto jintian = lattice.decode("jintian", nullptr, 12, false);
   auto jinIt = std::ranges::find_if(jintian, [](const DecodedCandidate &c) { return c.text == "今"; });

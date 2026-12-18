@@ -315,6 +315,18 @@ class KeyTextTest {
             assertEquals("$name hint", "？", period.hint)
             assertEquals("$name first alternate", "？", period.more.first().text)
             assertEquals("$name dot after ！", listOf("？", "！", "."), period.more.take(3).map { it.text })
+            assertEquals("$name even 2x4 grid", 8, period.more.size)
+            val cols = 4
+            val column = if (name == "letters_9key") 9 else 8
+            var right = minOf((cols - 1) - (cols - 1) / 2, 9 - column)
+            val left = minOf(cols - 1 - right, column)
+            right = cols - 1 - left
+            val order = (0 until cols * 2).map { if (it % 2 == 1) (it + 1) / 2 else -it / 2 }.filter { it in -left..right }
+            val topRow = (4 until 8).sortedBy { order[it % cols] }.map { period.more[it].text }
+            val bottomRow = (0 until 4).sortedBy { order[it % cols] }.map { period.more[it].text }
+            assertEquals("$name top row L-to-R", listOf("：", "；", "…", "—"), topRow)
+            val expectedBottom = if (name == "letters_9key") listOf("，", ".", "！", "？") else listOf("～", ".", "？", "！")
+            assertEquals("$name bottom row L-to-R", expectedBottom, bottomRow)
         }
     }
 

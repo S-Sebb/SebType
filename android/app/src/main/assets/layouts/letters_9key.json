@@ -36,7 +36,7 @@
       {"code": "t9", "text": "9", "label": "9", "sub": "wxyz", "width": 2.2666667, "more": ["w", "x", "y", "z", "9"],
        "zh": {"sub": "WXYZ", "more": ["9", "w", "x", "y", "z"]}},
       {"code": "t9_mode", "label": "T9", "width": 1.6,
-       "zh": {"code": "text", "text": ".", "label": "。", "pink": true, "hint": "？", "more": ["？", "！", ".", "，", "：", "；", "…", "—"],
+       "zh": {"code": "text", "text": ".", "label": "。", "pink": true, "hint": "？", "more": ["？", "！", ".", "，", "—", "…", "；", "："],
               "half": {"label": ".", "hint": "?", "more": ["?", "!", ",", ":", ";", "...", "-"]}}}
     ],
     [
