@@ -12,8 +12,28 @@ these scripts or their data, goes into the apps.
 - `SebType-Next` Option 1A architecture (`16L / d=512 / ffn=1536 / H=8 / KV=2`, QK-Norm, Canon Conv1d(k=4),
   `1M×32` multi-order N-gram hash memory, `context=512`, `rms_norm_eps=1e-5`, `vocab=6,587`), exported via
   `tools/sebtype-lm/export_sblm.py` to `.sblm` (`Q4_0_4x8` body + `Q4_0` N-gram + `Q8_0` tied embeddings,
-  50,107,328 bytes, sha256 `90307ad81a1383aab3bcd51d8f84f0345ef6b2b775b67bb7e84838e435da6194`) and run by
-  `sebtype-rt` (`engines/sebtype-lm/rt/`).
+  50,107,328 bytes / 47.79 MiB, sha256 `8e22c7ff0edc4fdc1a8c7e1717352f8332d5b8a602d5501a9dbe808b2096c0f3`)
+  and run by `sebtype-rt` (`engines/sebtype-lm/rt/`).
+- **Shipped weights (`zh-soup30`, #826):** dev-selected WiSE-FT linear soup
+  `0.30 × v0.5.0 + 0.40 × zh-ft3a + 0.30 × zh-ft3b` (no new external data sources, CC BY-SA 4.0).
+  `v0.5.0` is trained from scratch on `r13b` (3.51B tokens, `avg3`). `zh-ft3a` (150M tokens / 286 steps,
+  `lr=5e-5`, `muon-lr=3.5e-4`, seed `82631`) and `zh-ft3b` (250M tokens / 476 steps, `lr=4e-5`,
+  `muon-lr=2.5e-4`, seed `82632`) are continual fine-tunes from `v0.5.0` on `50% r14d + 50% r13b` with
+  `--span-loss-weight 1.25`, `--no-mtp`, `decay=0.40`, `qat=0.40`, and `avg3 [0.80,0.90,1.0]`.
+  On the dev soup selection sweep (`r13_dev` / `r13_span` / `r13_wb` / `dl_dev` / `dl_span`), `zh-soup30`
+  (`soup_30b_40a_30b`) reaches `2.71618 / 0.11318 / 0.12222 / 2.76825 / 0.27809` vs `v0.5.0`
+  `2.72246 / 0.11431 / 0.12265 / 2.80172 / 0.28238`. On the full held-out Chinese harness (paired with
+  dev-calibrated `kPlain = 5`, `kExtraTailMaxRank = 3` in `core/src/chinese.cpp`, calibrated on `r14d-avg2`
+  across the 24 typed `r13/dev` sets: `+0.49` mean dev top-1, `+0.42` dev top-3, `−0.28` `clone_clutter`, 0
+  dev regressions), weighted typing top-1 / top-3 across the 26 core typing sets (`n=5,859`, exact TSV counts)
+  moves from `76.94 / 84.59%` (`4,508 / 4,956`, `v0.5.0`, `kPlain=3`) to `76.99 / 85.19%` (`4,511 / 4,991`,
+  `zh-soup30`, `kPlain=5`; `+0.05 / +0.60 pp` combined; model-only `+0.00 / +0.31 pp` at `kPlain=3` and
+  `−0.02 / +0.29 pp` at `kPlain=5`), with T1 `80.85 / 88.54% → 81.18 / 89.15%` (`+0.33 / +0.61 pp`),
+  T2 `63.45 / 72.93% → 65.00 / 74.14%` (`+1.55 / +1.21 pp`), and next-word top-3 (`n=1,620` incl.
+  `ctx-next-multiturn`) `29.32% → 29.63%` (`+0.31 pp`). Four `core/test/core_test.cpp` assertions were
+  relaxed for `zh-soup30` (`gongshi` `公式` `r<3`, cold `suanxiangjichi` `蒜香鸡翅` `r<3`,
+  `tushuguanxinjinhenduoshu` with `touch=1` under `fuzzy::ALL` `r<2`, and `ai` `爱` `r<2` while remaining
+  pure-Han `#1`).
 - A character vocabulary: SentencePiece `char` over the corpus's ~6,100 commonest characters, the letters a–z,
   and byte fallback for the rest (`tokenizer.py`). The context needs no word segmentation.
 - **Pinyin examples in the text.** In front of a span of jieba words (once per ~30 characters, within a
@@ -36,7 +56,8 @@ these scripts or their data, goes into the apps.
 
 In the loader (`engines/sebtype-lm/zh_lm.cpp`, which the harness and core/ share), the model scores Rime's first candidates as
 `context <T>letters<S>candidate<E>` and re-ranks them with Rime's order (`rerank`, `rankWeight`); it can add
-its own candidates by beam search (`generate`), and with nothing typed it proposes next words. The first 3 are
+its own candidates by beam search (`generate`), and with nothing typed it proposes next words. The first 5
+(`kPlain = 5`, with Tier-3 extra-tail pulls capped at `kExtraTailMaxRank = 3`) are
 then re-ordered with part of their probability as plain text after the context added (`plain()`; `plain`,
 `ownPlain`, `plainTop`): given the letters, the model must spell them out once it has picked a first character,
 so the example's score alone can't tell a text whose first character fits but whose rest doesn't (剪个深 for
