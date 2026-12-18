@@ -698,7 +698,13 @@ class WubiEngine final : public Engine {
     if (pinyinFallback_) pinyinFallback_->setField(field);
   }
 
+  void resetDigitSeparator() override {
+    lastCommittedDigit_ = false;
+    lastDigitSep_ = 0;
+  }
+
   void setContext(const std::string &before, const std::string & /*after*/, bool /*selection*/) override {
+    if (before.empty() || before.back() < '0' || before.back() > '9') resetDigitSeparator();
     contextBefore_ = field_ == Field::Password ? std::string{} : toSimplified(before);
     trimContext();
     invalidate();

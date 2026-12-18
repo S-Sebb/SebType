@@ -863,7 +863,9 @@ class Chinese final : public Engine {
     list(std::max(rime_->pageSize(), 1) * 2, false);
     return true;
   }
+  void resetDigitSeparator() override { rime_->resetDigitSeparator(); }
   void setContext(const std::string &before, const std::string &after, bool selection) override {
+    if (before.empty() || before.back() < '0' || before.back() > '9') rime_->resetDigitSeparator();
     context_ = field_ == Field::Password ? std::string{} : before;
     trimContext();
     syncBaseContext(after, selection);

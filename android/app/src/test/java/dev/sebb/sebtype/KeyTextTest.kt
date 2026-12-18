@@ -8,6 +8,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -115,7 +116,8 @@ class KeyTextTest {
 
     // --- #329: the owner's constraints: keys' places, touch areas and the keyboard's size as main's; keycaps grow ---
 
-    private fun layout(name: String) = Layout.parse(name, File("src/main/assets/layouts/$name.json").readText(), "en")
+    private fun layout(name: String, lang: String = "en", fullWidth: Boolean = true) =
+        Layout.parse(name, File("src/main/assets/layouts/$name.json").readText(), lang, fullWidth)
 
     /** Main's cells before #329 (KeyboardView.layoutCells), kept here to compare against */
     private fun mainCells(rows: List<Layout.Row>, width: Float, rowHeight: Float, split: Boolean): List<Box> {
@@ -287,5 +289,43 @@ class KeyTextTest {
         assertEquals(Roll.TYPE, roll(Code.GLOBE, list = false)) // a globe still held short taps as before
         assertEquals(Roll.TYPE, roll(Code.TEXT, list = false))
         assertEquals(Roll.KEEP, roll(Code.SHIFT, list = false))
+    }
+
+    @Test
+    fun cjkCurrencyKeysExposeDollarWithoutDuplicateYen() {
+        for (lang in listOf("zh", "ja")) {
+            val currency = layout("symbols", lang).rows.flatMap { it.keys }.single { it.currency }
+            assertEquals("$lang symbols hint", "$", currency.hint)
+            assertEquals("$lang symbols first alternate", "$", currency.more.first().text)
+            assertFalse("$lang symbols currency alternates omit duplicate ¥", currency.more.any { it.text == "¥" })
+
+            val symbols2 = layout("symbols2", lang).rows.flatMap { it.keys }
+            assertTrue("$lang symbols2 has $", symbols2.any { it.text == "$" && it.label == "$" })
+            assertFalse("$lang symbols2 omits duplicate ¥", symbols2.any { it.text == "¥" || it.label == "¥" })
+        }
+        val enSymbols2 = layout("symbols2", "en").rows.flatMap { it.keys }
+        assertTrue("en symbols2 keeps ¥", enSymbols2.any { it.text == "¥" && it.label == "¥" })
+        assertFalse("en symbols2 omits $", enSymbols2.any { it.text == "$" || it.label == "$" })
+    }
+
+    @Test
+    fun chinesePeriodKeyOffersAsciiDotWhileKeepingQuestionFirst() {
+        for (name in listOf("letters", "symbols", "symbols2", "letters_9key")) {
+            val period = layout(name, "zh", fullWidth = true).rows.flatMap { it.keys }.single { it.label == "。" }
+            assertEquals("$name hint", "？", period.hint)
+            assertEquals("$name first alternate", "？", period.more.first().text)
+            assertEquals("$name dot after ！", listOf("？", "！", "."), period.more.take(3).map { it.text })
+        }
+    }
+
+    @Test
+    fun chineseLiteralCommitBypassesFullWidthMappingForDollarAndDigitsDot() {
+        assertTrue(commitsLiterallyInChinese("$", alternate = true, SebTypeIme.Page.SYMBOLS))
+        assertTrue(commitsLiterallyInChinese(".", alternate = true, SebTypeIme.Page.LETTERS))
+        assertTrue(commitsLiterallyInChinese("$", alternate = false, SebTypeIme.Page.SYMBOLS2))
+        assertTrue(commitsLiterallyInChinese(".", alternate = false, SebTypeIme.Page.DIGITS))
+        assertFalse(commitsLiterallyInChinese(".", alternate = false, SebTypeIme.Page.LETTERS))
+        assertFalse(commitsLiterallyInChinese(".", alternate = false, SebTypeIme.Page.SYMBOLS2))
+        assertFalse(commitsLiterallyInChinese("$", alternate = false, SebTypeIme.Page.SYMBOLS))
     }
 }

@@ -61,7 +61,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         const val MOD_SHIFT = 1
     }
 
-    private enum class Page(val file: String) { LETTERS("letters"), SYMBOLS("symbols"), SYMBOLS2("symbols2"), DIGITS("digits") }
+    internal enum class Page(val file: String) { LETTERS("letters"), SYMBOLS("symbols"), SYMBOLS2("symbols2"), DIGITS("digits") }
 
     /** What takes the keys' place */
     private enum class Panel { NONE, ACTIONS, EDIT, EMOJI, CLIPBOARD, MODES }
@@ -872,10 +872,20 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             val around = aroundForEngine()
             NativeCore.post { setContext(around.before, around.after, false) }
         }
-        // A long-press popup alternate (or Chinese sidebar punctuation) commits literally after flushing
-        // any active composition so '-' never pages candidates and '_' stays literal (#739).
-        if (lang == CHINESE && alternate) {
-            post({ if (engineComposing) flush().recorded() else null }) { st ->
+        // Long-press popup alternates, Chinese sidebar punctuation, the dedicated '$' on =\<, and '.' on the
+        // digits pad commit literally after flushing any active composition so '-' never pages candidates,
+        // '_' stays literal (#739), and '$' / '.' are not mapped to '￥' / '。'.
+        if (lang == CHINESE && commitsLiterallyInChinese(text, alternate, page)) {
+            val around = if (text.isNotEmpty() && text.last() !in '0'..'9') aroundForEngine() else null
+            post({
+                val st = if (engineComposing) flush().recorded() else null
+                // Clear stale numeric-separator state synchronously on the engine thread before a rapid
+                // follow-up '.' can run (e.g. '1' -> '$' -> '。' must produce '1$。', not '1$.').
+                if (around != null && st == null && running(CHINESE)) {
+                    setContext(around.before + text, around.after, false)
+                }
+                st
+            }) { st ->
                 if (st != null) show(st)
                 editor.commit(text)
                 syncCjkContext()
@@ -1925,6 +1935,15 @@ internal fun resolveAppScope(
     val named = pkg != null && field == NativeCore.FIELD_TEXT && !incognito && learningAllowed
     return if (named) pkg to true else "" to false
 }
+
+/**
+ * Whether [text] typed in 中文 commits literally after flushing any active composition instead of passing
+ * through the engine's full-width punctuation mapping: long-press popup picks / sidebar punctuation
+ * ([alternate]), the dedicated `$` key on `=\<` (otherwise mapped to `￥`), and `.` on the digits pad
+ * (otherwise mapped to `。` when not following a digit).
+ */
+internal fun commitsLiterallyInChinese(text: String, alternate: Boolean, page: SebTypeIme.Page) =
+    alternate || (page == SebTypeIme.Page.SYMBOLS2 && text == "$") || (page == SebTypeIme.Page.DIGITS && text == ".")
 
 /** An update gets 中文 ready before the keyboard next shows (#40). */
 class UpdateReceiver : BroadcastReceiver() {

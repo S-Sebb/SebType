@@ -700,6 +700,11 @@ class PinyinEngine final : public Engine {
     }
   }
 
+  void resetDigitSeparator() override {
+    lastCommittedDigit_ = false;
+    lastDigitSep_ = 0;
+  }
+
   void setContext(const std::string &before, const std::string & /*after*/, bool /*selection*/) override {
     std::string next =
         (plain_ || !dict_.valid()) ? std::string{} : dict_.toSimplified(RecentContext::utf8Tail(before, 64));

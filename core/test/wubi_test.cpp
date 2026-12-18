@@ -1463,6 +1463,21 @@ TEST_F(WubiTest, ContextPrivacyHygienePunctuationRecentContextAndSessionCache) {
   (void)e->candidates(4);
   EXPECT_EQ(lmCalls, 0);
 
+  // 3b. Digit-separator state survives digit-ending setContext() and clears after literal non-digit commits.
+  e->clear();
+  EXPECT_FALSE(e->key({'1', 0, false}));
+  e->setContext("1", "", false);
+  EXPECT_TRUE(e->key({'.', 0, false}));
+  EXPECT_EQ(e->takeCommit(), ".");
+  EXPECT_FALSE(e->key({'1', 0, false}));
+  e->setContext("1$", "", false);
+  EXPECT_TRUE(e->key({'.', 0, false}));
+  EXPECT_EQ(e->takeCommit(), "。");
+  EXPECT_FALSE(e->key({'1', 0, false}));
+  e->setContext("1.", "", false);
+  EXPECT_TRUE(e->key({'.', 0, false}));
+  EXPECT_EQ(e->takeCommit(), "。");
+
   // 4. forget() wipes contextBefore_.
   e->clear();
   e->setContext("北京", "", false);
