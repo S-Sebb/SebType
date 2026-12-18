@@ -315,6 +315,7 @@ class KeyTextTest {
             assertEquals("$name hint", "？", period.hint)
             assertEquals("$name first alternate", "？", period.more.first().text)
             assertEquals("$name dot after ！", listOf("？", "！", "."), period.more.take(3).map { it.text })
+            assertEquals("$name even 2x4 grid", 8, period.more.size)
         }
     }
 

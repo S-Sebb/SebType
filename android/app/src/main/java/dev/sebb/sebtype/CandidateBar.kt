@@ -316,15 +316,18 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                 val minWidths = List(candidates.size) { i ->
                     if (i == 0 && style == Style.WIDE_FIRST) wideWidth else cellWidth
                 }
+                // Pack whole candidates at full 1.0x size and comfortable >= cellWidth spacing instead of greedily
+                // shrinking to 0.78x to cram extra items onto a page; only a lone candidate wider than viewport shrinks.
                 val layout = layoutCandidatePages(
                     textWidths = measured,
                     minWidths = minWidths,
                     available = available,
                     button = expandWidth,
                     expanded = expanded,
-                    compactMin = compactCellWidth,
+                    compactMin = cellWidth,
                     cellPad = cellPad,
-                    compactPad = compactPad,
+                    compactPad = cellPad,
+                    minScale = 1f,
                 )
                 showExpand = layout.showExpand
                 extent = layout.extent

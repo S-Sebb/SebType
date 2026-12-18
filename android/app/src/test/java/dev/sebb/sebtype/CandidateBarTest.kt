@@ -879,27 +879,24 @@ class CandidateBarTest {
             assertTrue("grid text at width $w must fit in $gridRoom", longGridText * (gridFitted / gridBase) <= gridRoom + 1e-3f)
         }
 
-        // CandidateGrid gentle shrink-before-spanning on 411 dp (7 cols of 58.714 dp, textSize = 18 dp, pad = 12 dp)
-        // with discrete 1.0 / 0.88 / 0.78 steps (and continuous fallback only for ultra-long full-row phrases)
+        // CandidateGrid full-size spanning on 411 dp (6 cols of 68.5 dp, textSize = 18 dp, pad = 16 dp):
+        // multi-character candidates span extra columns at full 1.0x instead of shrinking into 1 column,
+        // falling back to continuous shrink only when wider than the full row.
         val grid411 = candidateGridColumns(411, density = 1f)
-        assertEquals(7, grid411.columns)
-        // 3-char phrase (54 dp) stays in 1 col at discrete 0.78x (14.04 dp) instead of jumping to 2 cols
-        assertEquals(1, candidateGridSpan(3 * 18f, grid411.colWidth, grid411.columns, pad = 12f))
-        assertEquals(18f * 0.78f, fitQuantizedTextSize(3 * 18f, grid411.colWidth - 12f, 18f), 1e-4f)
-        // 4-char phrase (72 dp) steps cleanly to 2 cols at full 1.0x
-        assertEquals(2, candidateGridSpan(4 * 18f, grid411.colWidth, grid411.columns, pad = 12f))
-        assertEquals(18f, fitQuantizedTextSize(4 * 18f, 2 * grid411.colWidth - 12f, 18f), 1e-4f)
-        // 6-char (108 dp) and 7-char (126 dp) stay in 2 cols at discrete 0.88x and 0.78x instead of jumping to 3
-        assertEquals(2, candidateGridSpan(6 * 18f, grid411.colWidth, grid411.columns, pad = 12f))
-        assertEquals(18f * 0.88f, fitQuantizedTextSize(6 * 18f, 2 * grid411.colWidth - 12f, 18f), 1e-4f)
-        assertEquals(2, candidateGridSpan(7 * 18f, grid411.colWidth, grid411.columns, pad = 12f))
-        assertEquals(18f * 0.78f, fitQuantizedTextSize(7 * 18f, 2 * grid411.colWidth - 12f, 18f), 1e-4f)
-        // 8-char phrase (144 dp) steps up to 3 cols at full 1.0x
-        assertEquals(3, candidateGridSpan(8 * 18f, grid411.colWidth, grid411.columns, pad = 12f))
+        assertEquals(6, grid411.columns)
+        // 3-char phrase (54 dp + 16 pad = 70 > 68.5) spans 2 cols at full 1.0x instead of crushing into 1 col
+        assertEquals(2, candidateGridSpan(3 * 18f, grid411.colWidth, grid411.columns, pad = 16f))
+        assertEquals(18f, fitQuantizedTextSize(3 * 18f, 2 * grid411.colWidth - 16f, 18f), 1e-4f)
+        // 4-char and 6-char phrases (72 dp, 108 dp + 16 pad <= 137) fit in 2 cols at full 1.0x
+        assertEquals(2, candidateGridSpan(4 * 18f, grid411.colWidth, grid411.columns, pad = 16f))
+        assertEquals(2, candidateGridSpan(6 * 18f, grid411.colWidth, grid411.columns, pad = 16f))
+        // 7-char and 8-char phrases (126 dp, 144 dp + 16 pad > 137) span 3 cols at full 1.0x
+        assertEquals(3, candidateGridSpan(7 * 18f, grid411.colWidth, grid411.columns, pad = 16f))
+        assertEquals(3, candidateGridSpan(8 * 18f, grid411.colWidth, grid411.columns, pad = 16f))
         // Ultra-long 35-char full-row phrase falls back to continuous shrink below 0.78x with zero clipping
-        val ultraLongGrid = fitQuantizedTextSize(35 * 18f, 411f - 12f, 18f)
+        val ultraLongGrid = fitQuantizedTextSize(35 * 18f, 411f - 16f, 18f)
         assertTrue(ultraLongGrid < 18f * MIN_PAGE_SCALE)
-        assertTrue((35 * 18f) * (ultraLongGrid / 18f) <= 411f - 12f + 1e-3f)
+        assertTrue((35 * 18f) * (ultraLongGrid / 18f) <= 411f - 16f + 1e-3f)
     }
 
     /** #821, #828: English layout safely handles degenerate/zero available room without crashing or negative widths. */

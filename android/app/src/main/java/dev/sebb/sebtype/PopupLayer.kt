@@ -28,6 +28,7 @@ class PopupLayer(context: Context) : View(context) {
         typeface = Picnic.fonts(context).second
     }
     private val mark = Paint()
+    private val bounds = Rect()
     private val selected = PixelFrame(Picnic.BERRY, Picnic.BERRY_HIGH, Picnic.BERRY_LOW, shadow = false)
 
     private data class Preview(val rect: RectF, val label: String, val labelY: Float, val compact: Boolean)
@@ -144,12 +145,35 @@ class PopupLayer(context: Context) : View(context) {
                 val inset = 3 * px + 8 * resources.displayMetrics.density   // as the settings' dashed lines, clear of the frame
                 canvas.drawRect(frame.left + inset, y, frame.right - px - inset, y + px, mark)
             }
+            if (!list && cells.size > 1) {
+                // Subtle grid dividers between alternate cells so symbols and punctuation read as distinct keys.
+                val maxRight = cells.maxOf { it.first.right }
+                val maxBottom = cells.maxOf { it.first.bottom }
+                mark.color = Picnic.LINE
+                for ((r, _) in cells) {
+                    if (r.right < maxRight - 1f) canvas.drawRect(r.right - px / 2f, r.top, r.right + px / 2f, r.bottom, mark)
+                    if (r.bottom < maxBottom - 1f) canvas.drawRect(r.left, r.bottom - px / 2f, r.right, r.bottom + px / 2f, mark)
+                }
+            }
             cells.forEachIndexed { i, (r, label) ->
                 if (i == chosen) selected.draw(canvas, r.left, r.top, r.right, r.bottom, px)
-                text.textSize = r.height() * 0.45f
+                val isDot = !list && label == "."
+                text.textSize = r.height() * if (isDot) 0.58f else 0.45f
                 text.color = if (i == chosen) Picnic.WHITE else Picnic.INK
                 val y = r.centerY() + text.textSize * 0.35f
-                if (!list) return@forEachIndexed canvas.drawText(label, r.centerX(), y, text)
+                if (!list) {
+                    // Optically center visible ink horizontally so full-width CJK punctuation (？ ！ ： ；)
+                    // with asymmetric font sidebearings sits centered in its cell.
+                    text.getTextBounds(label, 0, label.length, bounds)
+                    if (bounds.width() > 0) {
+                        text.textAlign = Paint.Align.LEFT
+                        canvas.drawText(label, r.centerX() - bounds.exactCenterX(), y, text)
+                        text.textAlign = Paint.Align.CENTER
+                    } else {
+                        canvas.drawText(label, r.centerX(), y, text)
+                    }
+                    return@forEachIndexed
+                }
                 // A list's row: a pixel square marks the current one, the labels start after its column
                 if (i == marked) {
                     mark.color = if (i == chosen) Picnic.WHITE else Picnic.BERRY
