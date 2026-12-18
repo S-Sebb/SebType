@@ -4342,6 +4342,46 @@ TEST_F(ChineseTest, MixedListExtraTailPreservesPrefixOrderAndDeepReachability) {
 //    return the exact same deterministic candidate order at every prefix.
 // 3. Dominated synthetic sentence clones on shoudongfugaianzhuang (手动复盖安装, 手动扶盖安装) are deferred
 //    below prefixes (手动) so page 1 stays clean without hiding genuine close alternatives (大指挥家).
+// With fieldText=true (Android), Chinese::changed() syncs the pre-digit context into PinyinEngine after a
+// passthrough digit; it must not clear digit-separator state for '1' -> '.', while external non-digit
+// setContext() updates (e.g. '1' -> '$' -> '。') must clear it.
+TEST(ChinesePinyinModelTest, FieldTextDigitSeparatorSurvivesChangedAndClearsOnExternalNonDigit) {
+  PinyinPaths pp{ZH_DICT, 0, 0, "", true};
+  auto base = makePinyin(pp);
+  ASSERT_TRUE(base->available());
+  Settings s;
+  s.fullWidthPunctuation = true;
+  base->applySettings(s, true);
+  ChineseModelPaths zhPaths{ZH_MODEL, 1};
+  zhPaths.synchronous = true;
+  zhPaths.fieldText = true;
+  auto eng = withChineseModel(std::move(base), zhPaths, nullptr);
+  eng->setField(Field::Text);
+
+  // '你' + '1' + '.' must keep ASCII '.' even before the editor sends setContext("你1").
+  eng->setContext("你", "", false);
+  EXPECT_FALSE(eng->key({'1', 0, false}));
+  EXPECT_TRUE(eng->key({'.', 0, false}));
+  EXPECT_EQ(eng->takeCommit(), ".");
+
+  // External context still ending in a digit preserves digit-separator state.
+  EXPECT_FALSE(eng->key({'1', 0, false}));
+  eng->setContext("你1", "", false);
+  EXPECT_TRUE(eng->key({'.', 0, false}));
+  EXPECT_EQ(eng->takeCommit(), ".");
+
+  // External literal non-digit commit (e.g. '$' or literal '.') clears digit-separator state.
+  EXPECT_FALSE(eng->key({'1', 0, false}));
+  eng->setContext("你1$", "", false);
+  EXPECT_TRUE(eng->key({'.', 0, false}));
+  EXPECT_EQ(eng->takeCommit(), "。");
+
+  EXPECT_FALSE(eng->key({'1', 0, false}));
+  eng->setContext("你1.", "", false);
+  EXPECT_TRUE(eng->key({'.', 0, false}));
+  EXPECT_EQ(eng->takeCommit(), "。");
+}
+
 TEST(ChinesePinyinModelTest, ZoulaizheTypoRecoveryAndAbbreviations) {
   PinyinPaths pp{ZH_DICT, 0, 0, "", true};
   auto base = makePinyin(pp);

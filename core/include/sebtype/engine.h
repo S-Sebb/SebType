@@ -98,6 +98,9 @@ class Engine {
   // this engine's commits and the keys it was given (focus, a cursor move, the app's own edit): before it,
   // the start of what follows it, and whether text is selected.
   virtual void setLayout(const Layout & /*layout*/) {}
+  // Clears numeric-separator carry state (e.g. '1' + '.' -> '.') on external non-digit context updates
+  // without colliding with Chinese's internal syncBaseContext() during changed().
+  virtual void resetDigitSeparator() {}
   virtual void setContext(const std::string & /*before*/, const std::string & /*after*/ = {}, bool /*selection*/ = false) {}
   // Shared RAM-only per-app recent turn history and session cache (#815).
   // SCOPE is empty when cross-turn context must not be read (unnamed app, password/private field, or learning off).

@@ -642,6 +642,7 @@ void Core::setLayout(const Layout &layout) {
 void Core::setContext(const std::string &before, const std::string &after, bool selection) {
   if (before.empty() && !selection && !pendingTurn_.empty()) flushPendingTurn();
   if (auto *e = current()) {
+    if (before.empty() || before.back() < '0' || before.back() > '9') e->resetDigitSeparator();
     e->setContext(before, after, selection);
     collectEdit(e);
   }
