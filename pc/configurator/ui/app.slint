@@ -174,8 +174,9 @@ export component AppWindow inherits Window {
     }
 
     // Wayland never says the window came back from the task bar: forget it was minimized, so the next
-    // click minimizes it again (un-minimizing does nothing there).
-    Timer { interval: 500ms; running: Chrome.frameless && root.minimized; triggered => { root.minimized = false; } }
+    // click minimizes it again (un-minimizing does nothing there). Off on Windows, where setting
+    // minimized = false calls ShowWindow(SW_RESTORE) and would immediately pop the window back up.
+    Timer { interval: 500ms; running: Chrome.forget-minimized && root.minimized; triggered => { root.minimized = false; } }
 
     pure function message(m: Msg, arg: string) -> string {
         if m == Msg.applied { return @tr("Applied"); }

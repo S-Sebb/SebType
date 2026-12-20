@@ -291,10 +291,15 @@ export component Field inherits PixelFrame {
     }
 }
 
-// Wayland gets SebType's own title bar (#439): the window has no frame, its cream bars move it (a double
-// click maximizes) and WindowControls take the frame's buttons' place. Set before the window shows.
+// Wayland and Windows get SebType's own title bar (#439, #847): the window has no frame, its cream
+// bars move it (a double click maximizes) and WindowControls take the frame's buttons' place. Set
+// before the window shows.
 export global Chrome {
     in-out property <bool> frameless;
+    // Wayland never tells the app when a minimized window returns from the task bar, so a timer
+    // clears Window.minimized there. Windows reports restore natively (clearing minimized there
+    // would immediately un-minimize the window).
+    in-out property <bool> forget-minimized;
     in-out property <bool> maximized;   // two-way bound to the window's
     // WindowFrame's sizes: SebChat's, a 6 px pixel and a 9 px drop; the System style's shadow blur.
     out property <length> frame-pixel: 6px;

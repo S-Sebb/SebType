@@ -389,11 +389,11 @@ pub fn run(start: Start, lang: &str) -> Result<(), slint::PlatformError> {
     }
     #[cfg(target_os = "linux")]
     let _launcher = WizardLauncher::write(&platform::data()).ok();
-    slint::BackendSelector::new().select()?;
+    crate::select_backend()?;
     #[cfg(target_os = "linux")]
     slint::set_xdg_app_id(WizardLauncher::APP_ID)?;
     let win = SetupWindow::new()?;
-    win.global::<Chrome>().set_frameless(crate::own_title_bar());
+    crate::apply_chrome(&win.global::<Chrome>());
     let _ = slint::select_bundled_translation(lang);
 
     let sync_ui = |win: &SetupWindow, st: &WizardState| {
