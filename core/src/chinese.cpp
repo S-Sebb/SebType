@@ -147,7 +147,7 @@ constexpr float kFixFloor = 4.0f;
 // fragments, never real full-span dictionary words) are deferred below prefixes when their plain-text fluency is
 // poor and they trail #1 (#769, #779). Tail candidates outside kPlain are plain-scored before deciding so fluent
 // alternatives (e.g. 可能还是要相处几次, 尼采玩笑, 我的眼镜不见了, 大指挥家, 大虾仁) stay on page 1.
-constexpr float kSentenceCloneCondMargin = 1.0f, kSentenceClonePlainMargin = 1.2f, kSentenceCloneLmMargin = 2.5f,
+constexpr float kSentenceCloneCondMargin = 2.0f, kSentenceClonePlainMargin = 1.2f, kSentenceCloneLmMargin = 2.5f,
                 kSentenceClonePlainPerChar = -5.5f, kSentenceCloneSecondaryCondMargin = 4.0f,
                 kSentenceCloneSecondaryPlainPerChar = -6.0f, kWordTopCloneScoreMargin = 1.5f;
 namespace ks {
@@ -1165,13 +1165,21 @@ class Chinese final : public Engine {
       if (!pageEnd.empty() && int(items.size()) >= pageEndAt) addPageEnd();
       if (!afterPage.empty() && int(items.size()) >= pageSize) addAfterPage();
     };
-    // The model's misreadings (but those Rime lists too: fuzzy pinyin on) come after the last of Rime's first
-    // two pages that spells the whole input; disabled-fuzzy demotions under fuzzy OFF go right after page 1;
-    // heavily dominated runner-up sentences come after Rime's prefixes (#769).
+    // The model's misreadings (but those Rime lists too: fuzzy pinyin on) stay within the full-span tier
+    // (after the last of Rime's first two pages that spells the whole input, never spliced after shorter
+    // prefixes, #848); disabled-fuzzy demotions under fuzzy OFF go right after page 1 (kept reachable on
+    // Touch/phone after page 1, and dropped on PC if shorter prefixes start before page 1 is full so PC
+    // neither leaks disabled-fuzzy onto page 1 nor breaks descending length order); heavily dominated
+    // runner-up sentences (deferred) are omitted once shorter prefixes begin so they never splice longer
+    // sentences behind shorter prefixes (#769, #848).
+    const bool pcMode = !paths_.nextWords;
+    const bool hasKeptRime = model && std::ranges::any_of(*model, [](const Item &it) {
+      return it.rime >= 0 && !it.deferred && !it.misread && !it.afterPage1;
+    });
     if (model)
       for (auto &it : *model) {
         if (it.rime >= 0 && size_t(it.rime) < rime.size()) it.candidate.learned = rime[it.rime].learned;
-        if (it.deferred && !(it.rime == 0 && !rime.empty() && rime[0].learned)) {
+        if (it.deferred && !(it.rime == 0 && !rime.empty() && (rime[0].learned || !hasKeptRime))) {
           if (it.rime >= 0) deferredRime.push_back(it.rime);
           deferred.push_back(std::move(it));
         } else if (it.pageEnd) {
@@ -1186,34 +1194,51 @@ class Chinese final : public Engine {
           pushItem(std::move(it));
         }
       }
+    const size_t nSyls = syllables(activePreeditText(rime_->preedit()));
     int after = -1;
     if (!misread.empty()) {
-      const size_t n = syllables(activePreeditText(rime_->preedit()));
-      // Only count head full-input candidates before prefixes so Tier-3 deferred sentences/homophones
-      // never push misread-demoted typo fixes past page 1.
+      // Only count head full-input candidates before prefixes so misread-demoted typo fixes stay inside the
+      // full-span tier and never splice behind shorter prefixes.
       for (int i = 0; i < int(rime.size()) && i < misreadAfter; i++) {
-        if (!rime[i].partial && wholeInput(rime[i].text, n)) after = i;
+        if (!rime[i].partial && wholeInput(rime[i].text, nSyls)) after = i;
         else if (after >= 0) break;
       }
-      if (after >= 0 && !rime.empty()) after = std::max(after, std::min<int>(int(rime.size()) - 1, 2));
     }
     const int misreadMinItems = std::min<int>(3, int(rime.size()));
     const auto addMisread = [&] {
       for (auto &m : misread) pushItem(std::move(m));
       misread.clear();
     };
-    const auto addDeferred = [&] {
+    const auto finishFullSpanTier = [&](bool dropDeferred, bool endOfList) {
       addPageEnd();
       addMisread();
-      addAfterPage();
-      for (auto &d : deferred) items.push_back(std::move(d));
-      deferred.clear();
+      // On PC, only emit disabled-fuzzy afterPage1 items if page 1 is already full of full-span candidates;
+      // otherwise drop them so we neither leak disabled-fuzzy onto page 1 nor break descending length order.
+      // On Touch/phone, keep afterPage alive until pushItem reaches pageSize (or endOfList) so it stays
+      // reachable right after page 1 without leaking onto page 1.
+      if (int(items.size()) >= pageSize) {
+        addAfterPage();
+      } else if (pcMode) {
+        afterPage.clear();
+      } else if (endOfList) {
+        addAfterPage();
+      }
+      if (dropDeferred) {
+        deferred.clear();
+      } else {
+        for (auto &d : deferred) items.push_back(std::move(d));
+        deferred.clear();
+      }
     };
     if (after < 0) addMisread();
+    bool enteredPrefixes = false;
     for (size_t i = 0; i < rime.size(); i++) {
+      if (rime[i].partial && !enteredPrefixes) {
+        enteredPrefixes = true;
+        finishFullSpanTier(/*dropDeferred=*/true, /*endOfList=*/false);
+      }
       if (std::ranges::find(deferredRime, int(i)) != deferredRime.end()) {
         if (!misread.empty() && int(i) >= after && int(items.size()) >= misreadMinItems) addMisread();
-        if (int(i) == misreadAfter - 1) addDeferred();
         continue;
       }
       if (std::ranges::none_of(items, [&](const Item &it) { return it.rime == int(i); }) &&
@@ -1236,9 +1261,8 @@ class Chinese final : public Engine {
         }
       }
       if (!misread.empty() && int(i) >= after && int(items.size()) >= misreadMinItems) addMisread();
-      if (int(i) == misreadAfter - 1) addDeferred();
     }
-    addDeferred();
+    finishFullSpanTier(/*dropDeferred=*/enteredPrefixes, /*endOfList=*/true);
     // A word the user taught Rime or added under My words, or a full-span CN-EN/curated Latin match that Rime
     // put first, stays first: the model can't see what the user picked before (#482), scores only Han text
     // (sebword for qqzz, T恤 for txu, A股 for agu, #804) and Rime's corrections may outscore it (我们 over 我没
