@@ -377,6 +377,41 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
     }
   }
 
+  void selectExpanded(int index) override {
+    if (touch_ || index < 0) return;
+    if (state_ == State::Conversion && focusedSeg_ < segments_.size()) {
+      ensureSegmentCandidates(focusedSeg_);
+      auto &seg = segments_[focusedSeg_];
+      if (static_cast<size_t>(index) >= seg.candidates.size()) return;
+      seg.selectedIndex = index;
+      applySelectedCandidateToSegment(focusedSeg_);
+      if (segments_.size() == 1) {
+        commitConversion(0);
+      }
+      return;
+    }
+    if ((state_ == State::Prediction || state_ == State::Composition) &&
+        static_cast<size_t>(index) < suggestions_.size()) {
+      commitCandidate(suggestions_[static_cast<size_t>(index)]);
+    }
+  }
+
+  void highlightAt(int index) override {
+    if (touch_ || index < 0) return;
+    if (state_ == State::Conversion && focusedSeg_ < segments_.size()) {
+      ensureSegmentCandidates(focusedSeg_);
+      auto &seg = segments_[focusedSeg_];
+      if (static_cast<size_t>(index) < seg.candidates.size()) {
+        windowVisible_ = true;
+        seg.selectedIndex = index;
+        applySelectedCandidateToSegment(focusedSeg_);
+      }
+    } else if ((state_ == State::Prediction || state_ == State::Composition) &&
+               static_cast<size_t>(index) < suggestions_.size()) {
+      predCursor_ = index;
+    }
+  }
+
   bool latin() override { return direct_; }
   void setLatin(bool on) override {
     if (direct_ == on) return;

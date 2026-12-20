@@ -133,12 +133,16 @@ void replySuffix() {
   Reply now;
   now.commit = "x", now.busy = true, now.forgets = true, now.langBusy = true, now.forgetError = "segment.db: denied";
   now.deleteBefore = 2, now.settings = true, now.updating = true, now.refreshed = true, now.keeps = true, now.pending = true;
-  now.listComing = true;
+  now.listComing = true, now.hasMore = true, now.highlighted = 14, now.pageSize = 6;
   const std::string full = encode(now);
   Reply r;
   CHECK(decode(full, r) && r.commit == "x" && r.busy && r.forgets && r.langBusy && r.forgetError == now.forgetError &&
-        r.deleteBefore == 2 && r.settings && r.updating && r.refreshed && r.keeps && r.pending && r.listComing);
-  const std::string before694 = full.substr(0, full.size() - 1);
+        r.deleteBefore == 2 && r.settings && r.updating && r.refreshed && r.keeps && r.pending && r.listComing &&
+        r.hasMore && r.highlighted == 14 && r.pageSize == 6);
+  const std::string before849 = full.substr(0, full.size() - 9);
+  Reply e;
+  CHECK(decode(before849, e) && e.listComing && !e.hasMore && e.highlighted == -1 && e.pageSize == 0);
+  const std::string before694 = before849.substr(0, before849.size() - 1);
   Reply l;
   CHECK(decode(before694, l) && l.pending && !l.listComing);
   const std::string before674 = before694.substr(0, before694.size() - 2);

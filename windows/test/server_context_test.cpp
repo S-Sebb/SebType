@@ -395,6 +395,44 @@ void testClearLiveContextOnIdleAppSwitchAndComposingKeySkip() {
   CHECK(zh->liveContext_ == "App B live");
 }
 
+void testExpandedProtocolAndComposer() {
+  // Encode/decode round-trip for expanded candidate window Request & Reply (#849).
+  Request q{Op::Candidates};
+  q.lang = Lang::Chinese;
+  q.index = 24;
+  q.count = 80;
+  q.client = 42;
+  q.thread = 7;
+  Request qDec;
+  CHECK(decode(encode(q), qDec));
+  CHECK(qDec.op == Op::Candidates && qDec.index == 24 && qDec.count == 80 && qDec.client == 42 && qDec.thread == 7);
+
+  Reply r;
+  r.refreshed = true;
+  r.hasMore = true;
+  r.highlighted = 14;
+  r.pageSize = 6;
+  r.page.items = {{"是", ""}, {"时", ""}};
+  Reply rDec;
+  CHECK(decode(encode(r), rDec));
+  CHECK(rDec.refreshed && rDec.hasMore && rDec.highlighted == 14 && rDec.pageSize == 6 && rDec.page.items.size() == 2);
+
+  // Composer enforces ownership for Op::Candidates / Op::SelectAt / Op::HighlightAt.
+  Composer c;
+  Request k{Op::Key};
+  k.client = 100, k.thread = 10;
+  c.resets(k);
+  Request sameCand{Op::Candidates};
+  sameCand.client = 100, sameCand.thread = 10;
+  Request otherCand{Op::Candidates};
+  otherCand.client = 200, otherCand.thread = 20;
+  CHECK(c.resets(sameCand));
+  CHECK(!c.resets(otherCand));
+  Request otherSelect{Op::SelectAt};
+  otherSelect.client = 200, otherSelect.thread = 20;
+  CHECK(c.takesOver(otherSelect));
+}
+
 }  // namespace
 
 int main() {
@@ -404,6 +442,7 @@ int main() {
   testFocusInDoesNotColdStartStoppedEngine();
   testInterleavedFocusInDelayedFocusOutAndFirstKeyTakeover();
   testClearLiveContextOnIdleAppSwitchAndComposingKeySkip();
+  testExpandedProtocolAndComposer();
   std::printf(failures ? "server context test: %d failed\n" : "server context test: all passed\n", failures);
   return failures ? 1 : 0;
 }

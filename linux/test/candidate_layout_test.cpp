@@ -102,7 +102,12 @@ TEST(CandidateLayoutTest, HorizontalVerticalWrappingKeepWidthAndHitTest) {
   EXPECT_FALSE(h.nextBox.empty());
   EXPECT_GT(h.cells[0].all.l, h.pigBox.r);
 
-  // Hit-testing arrows and candidate cells.
+  // Hit-testing arrows, expand toggle, and candidate cells.
+  EXPECT_FALSE(h.expandBox.empty());
+  EXPECT_FLOAT_EQ(h.expandBox.r, h.width - 12.0f);
+  EXPECT_LT(h.nextBox.r, h.expandBox.l);
+  EXPECT_EQ(h.hit((h.expandBox.l + h.expandBox.r) / 2.0f, (h.expandBox.t + h.expandBox.b) / 2.0f),
+            CandidateLayout::kExpand);
   EXPECT_EQ(h.hit((h.prevBox.l + h.prevBox.r) / 2.0f, (h.prevBox.t + h.prevBox.b) / 2.0f), CandidateLayout::kPrev);
   EXPECT_EQ(h.hit((h.nextBox.l + h.nextBox.r) / 2.0f, (h.nextBox.t + h.nextBox.b) / 2.0f), CandidateLayout::kNext);
   for (size_t i = 0; i < h.cells.size(); ++i) {
@@ -146,13 +151,131 @@ TEST(CandidateLayoutTest, HorizontalVerticalWrappingKeepWidthAndHitTest) {
   EXPECT_FLOAT_EQ(v.cells[0].commentBox.l, v.cells[1].commentBox.l);
   EXPECT_FALSE(v.pigBox.empty());
 
-  // Language pill (empty cells) MUST omit pig.
+  // Language pill (empty cells) MUST omit pig and expand toggle.
   CandidateLayout pill;
   pill.picnic = true;
   pill.preedit = {"中文"};
   pill.run(fixedMeasure);
   EXPECT_TRUE(pill.pigBox.empty());
+  EXPECT_TRUE(pill.expandBox.empty());
   EXPECT_EQ(pill.height, pill.cardHeight + 2.0f);
+}
+
+TEST(CandidateLayoutTest, ExpandedMultiRowLayoutGeometryHitTestAndPicnicPig) {
+  const std::vector<std::string> sampleWords = {
+      "是",   "时",   "事",   "十",   "市",   "世",   "使",   "实",   "式",   "视",   "示",   "室",
+      "试",   "师",   "势",   "适",   "士",   "石",   "食",   "识",   "始",   "史",   "失",   "诗",
+      "施",   "湿",   "狮",   "饰",   "释",   "誓",   "逝",   "嗜",   "氏",   "驶",   "侍",   "仕",
+  };
+
+  for (bool picnic : {true, false}) {
+    CandidateLayout col;
+    col.vertical = false;
+    col.picnic = picnic;
+    col.preedit = {"shi"};
+    col.hasNext = true;
+    for (int i = 0; i < 6; ++i) {
+      col.cells.push_back({std::to_string(i + 1) + ".", sampleWords[i], "", {}, {}, {}, {}});
+    }
+    col.run(fixedMeasure);
+    ASSERT_FALSE(col.expandBox.empty());
+    EXPECT_TRUE(col.dividerBox.empty());
+
+    CandidateLayout exp;
+    exp.vertical = false;
+    exp.picnic = picnic;
+    exp.expanded = true;
+    exp.maxRows = kExpandedRows;
+    exp.cursor = 0;
+    exp.preedit = {"shi"};
+    exp.keepWidth = col.width;
+    for (const auto &w : sampleWords) {
+      exp.cells.push_back({"", w, "", {}, {}, {}, {}});
+    }
+    exp.run(fixedMeasure);
+
+    // Exact same width as collapsed, taller height, 5 packed rows, expand chevron anchored identically.
+    EXPECT_FLOAT_EQ(exp.width, col.width);
+    EXPECT_GT(exp.height, col.height);
+    EXPECT_EQ(exp.rows.size(), static_cast<size_t>(kExpandedRows));
+    EXPECT_EQ(exp.visibleCount, exp.cells.size());
+    EXPECT_LT(exp.visibleCount, sampleWords.size());
+    EXPECT_TRUE(exp.hasNext);
+    EXPECT_FALSE(exp.hasPrev);
+    EXPECT_FALSE(exp.dividerBox.empty());
+    EXPECT_FLOAT_EQ(exp.expandBox.l, col.expandBox.l);
+    EXPECT_FLOAT_EQ(exp.expandBox.t, col.expandBox.t);
+    EXPECT_FLOAT_EQ(exp.expandBox.l - exp.nextBox.r, exp.nextBox.l - exp.prevBox.r);
+
+    // Active row (row 0) has 1..N labels; non-active rows have none.
+    EXPECT_EQ(exp.activeRow, 0);
+    for (int i = exp.rows[0].start; i < exp.rows[0].end; ++i) {
+      EXPECT_EQ(exp.cells[static_cast<size_t>(i)].label, std::to_string((i - exp.rows[0].start) + 1) + ".");
+    }
+    for (int i = exp.rows[1].start; i < static_cast<int>(exp.cells.size()); ++i) {
+      EXPECT_TRUE(exp.cells[static_cast<size_t>(i)].label.empty());
+    }
+
+    // Moving active row updates labels cleanly without shifting any candidate coordinates.
+    const Box row0Cell0 = exp.cells[0].all;
+    const Box row1Text0 = exp.cells[static_cast<size_t>(exp.rows[1].start)].textBox;
+    exp.updateActiveRow(exp.rows[1].start, fixedMeasure);
+    EXPECT_EQ(exp.activeRow, 1);
+    EXPECT_TRUE(exp.cells[0].label.empty());
+    EXPECT_EQ(exp.cells[static_cast<size_t>(exp.rows[1].start)].label, "1.");
+    EXPECT_FLOAT_EQ(exp.cells[0].all.l, row0Cell0.l);
+    EXPECT_FLOAT_EQ(exp.cells[0].all.r, row0Cell0.r);
+    EXPECT_FLOAT_EQ(exp.cells[static_cast<size_t>(exp.rows[1].start)].textBox.l, row1Text0.l);
+
+    // Hit-testing expand toggle, next arrow, and cells across rows.
+    EXPECT_EQ(exp.hit((exp.expandBox.l + exp.expandBox.r) * 0.5f, (exp.expandBox.t + exp.expandBox.b) * 0.5f),
+              CandidateLayout::kExpand);
+    EXPECT_EQ(exp.hit((exp.nextBox.l + exp.nextBox.r) * 0.5f, (exp.nextBox.t + exp.nextBox.b) * 0.5f),
+              CandidateLayout::kNext);
+    EXPECT_EQ(exp.hit((exp.prevBox.l + exp.prevBox.r) * 0.5f, (exp.prevBox.t + exp.prevBox.b) * 0.5f),
+              CandidateLayout::kNone);
+    for (size_t r = 0; r < exp.rows.size(); ++r) {
+      const int idx = exp.rows[r].start;
+      const Box &b = exp.cells[static_cast<size_t>(idx)].all;
+      EXPECT_EQ(exp.hit((b.l + b.r) * 0.5f, (b.t + b.b) * 0.5f), idx);
+    }
+
+    // Picnic pig keeps compact fixed height and never overlaps divider or candidates.
+    if (picnic) {
+      EXPECT_FALSE(exp.pigBox.empty());
+      EXPECT_FLOAT_EQ(exp.pigBox.height(), col.pigBox.height());
+      EXPECT_LT(exp.pigBox.r, exp.cells[0].all.l);
+      EXPECT_LT(exp.pigBox.r, exp.dividerBox.l);
+    } else {
+      EXPECT_TRUE(exp.pigBox.empty());
+    }
+
+    // Oversized candidate in expanded mode keeps width strictly locked to collapsed width and sets
+    // ellipsizeText / ellipsizeComment independently.
+    CandidateLayout oversized;
+    oversized.vertical = false;
+    oversized.picnic = picnic;
+    oversized.expanded = true;
+    oversized.maxRows = kExpandedRows;
+    oversized.cursor = 0;
+    oversized.preedit = {"shi"};
+    oversized.keepWidth = col.width;
+    oversized.cells = {
+        {"", "是", "", {}, {}, {}, {}, false, false},
+        {"", "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十", "", {}, {}, {}, {}, false, false},
+        {"", "时", "这是一个非常非常非常非常非常非常非常非常长的注释说明", {}, {}, {}, {}, false, false},
+    };
+    oversized.run(fixedMeasure);
+    EXPECT_FLOAT_EQ(oversized.width, col.width);
+    ASSERT_EQ(oversized.cells.size(), 3u);
+    EXPECT_TRUE(oversized.cells[1].ellipsizeText);
+    EXPECT_FALSE(oversized.cells[1].ellipsizeComment);
+    EXPECT_LE(oversized.cells[1].all.r, oversized.width - 12.0f + 0.01f);
+    EXPECT_LE(oversized.cells[1].textBox.r, oversized.width - 12.0f + 0.01f);
+    EXPECT_FALSE(oversized.cells[2].ellipsizeText);
+    EXPECT_TRUE(oversized.cells[2].ellipsizeComment);
+    EXPECT_LE(oversized.cells[2].commentBox.r, oversized.width - 12.0f + 0.01f);
+  }
 }
 
 TEST(CandidateLayoutTest, PageWordKeyAndPalettes) {
@@ -353,6 +476,94 @@ TEST(CandidateLayoutTest, HeadlessCairoRenderAndOptionalPreviewExport) {
     cairo_destroy(cr);
     EXPECT_EQ(cairo_surface_write_to_png(comp, (outDir / "pills-1x.png").string().c_str()), CAIRO_STATUS_SUCCESS);
     cairo_surface_destroy(comp);
+  }
+
+  // Optional visual previews for #849 (collapsed vs expanded in Picnic & System themes).
+  if (const char *preview849 = std::getenv("SEBTYPE_PREVIEW_849_DIR"); preview849 && *preview849) {
+    const fs::path outDir(preview849);
+    fs::create_directories(outDir, ec);
+
+    const std::vector<std::string> shiCands = {
+        "是",   "时",   "事",   "十",   "市",   "世",   "使",   "实",   "式",   "视",   "示",   "室",
+        "试",   "师",   "势",   "适",   "士",   "石",   "食",   "识",   "始",   "史",   "失",   "诗",
+        "施",   "湿",   "狮",   "饰",   "释",   "誓",   "逝",   "嗜",   "氏",   "驶",   "侍",   "仕",
+        "柿",   "拭",   "誓言", "时间", "世界", "事情",
+    };
+
+    auto makeCollapsed = [&](const std::string &preedit, const std::vector<std::string> &items) {
+      RenderState st;
+      st.lang = Lang::Chinese;
+      st.uiLang = Lang::Chinese;
+      st.preeditInPanel = true;
+      st.preedit.segments = {{preedit, false, true}};
+      for (size_t i = 0; i < 6 && i < items.size(); ++i) {
+        st.page.items.push_back({items[i], "", false, false, false});
+        st.page.labels.push_back(std::to_string(i + 1) + " ");
+      }
+      st.page.cursor = 0;
+      st.page.hasPrev = false;
+      st.page.hasNext = items.size() > 6;
+      return st;
+    };
+
+    auto makeExpanded = [&](const std::string &preedit, const std::vector<std::string> &items, float keepW,
+                            int cursorIdx) {
+      RenderState st;
+      st.lang = Lang::Chinese;
+      st.uiLang = Lang::Chinese;
+      st.preeditInPanel = true;
+      st.preedit.segments = {{preedit, false, true}};
+      for (const auto &w : items) {
+        st.page.items.push_back({w, "", false, false, false});
+      }
+      st.page.cursor = cursorIdx;
+      st.page.hasPrev = false;
+      st.page.hasNext = false;
+      st.expanded = true;
+      st.maxRows = kExpandedRows;
+      st.keepWidth = keepW;
+      return st;
+    };
+
+    // Picnic collapsed & expanded (2x HiDPI for crisp inspection)
+    cfg.picnic = true;
+    cfg.vertical = false;
+    cfg.fontSize = 14;
+    renderer.setConfig(cfg);
+    const RenderedBuffer picCol = renderer.renderCandidates(makeCollapsed("shi", shiCands), 2.0f);
+    const float picW = renderer.lastLayout().width;
+    const RenderedBuffer picExp = renderer.renderCandidates(makeExpanded("shi", shiCands, picW, 7), 2.0f);
+    EXPECT_FLOAT_EQ(renderer.lastLayout().width, picW);
+    EXPECT_TRUE(picCol.savePng((outDir / "picnic-collapsed.png").string()));
+    EXPECT_TRUE(picExp.savePng((outDir / "picnic-expanded.png").string()));
+
+    // System (Breeze Light) collapsed & expanded
+    cfg.picnic = false;
+    renderer.setConfig(cfg);
+    renderer.setKdeColors(breezeLightColors());
+    const RenderedBuffer sysCol = renderer.renderCandidates(makeCollapsed("shi", shiCands), 2.0f);
+    const float sysW = renderer.lastLayout().width;
+    const RenderedBuffer sysExp = renderer.renderCandidates(makeExpanded("shi", shiCands, sysW, 7), 2.0f);
+    EXPECT_FLOAT_EQ(renderer.lastLayout().width, sysW);
+    EXPECT_TRUE(sysCol.savePng((outDir / "system-collapsed.png").string()));
+    EXPECT_TRUE(sysExp.savePng((outDir / "system-expanded.png").string()));
+
+    // System (Breeze Dark) expanded
+    renderer.setKdeColors(breezeDarkColors());
+    const RenderedBuffer sysDarkExp = renderer.renderCandidates(makeExpanded("shi", shiCands, sysW, 7), 2.0f);
+    EXPECT_FLOAT_EQ(renderer.lastLayout().width, sysW);
+    EXPECT_TRUE(sysDarkExp.savePng((outDir / "system-dark-expanded.png").string()));
+
+    // Picnic short last page (hasPrev=true, hasNext=false, 10 remaining items across 2 rows)
+    cfg.picnic = true;
+    renderer.setConfig(cfg);
+    const std::vector<std::string> lastPageCands = {"柿", "拭", "誓言", "时间", "世界", "事情", "使用", "实现", "实际", "市场"};
+    RenderState shortLast = makeExpanded("shi", lastPageCands, picW, 2);
+    shortLast.page.hasPrev = true;
+    shortLast.page.hasNext = false;
+    const RenderedBuffer picShortLast = renderer.renderCandidates(shortLast, 2.0f);
+    EXPECT_FLOAT_EQ(renderer.lastLayout().width, picW);
+    EXPECT_TRUE(picShortLast.savePng((outDir / "picnic-short-last-page.png").string()));
   }
 }
 

@@ -38,6 +38,9 @@ enum class Op : uint8_t {
   Settings,  // the core reads sebtype.conf again: the Configurator changed learning (#374)
   Refresh,   // the candidates again, while reply.updating: reply.refreshed when this app is still the one typing
              // (#495); sent only to a server that said updating, so one before it never sees the op
+  Candidates,   // index (offset), count (maxCount): candidate window for the PC expanded box (#849)
+  SelectAt,     // index (global candidate index): pick a candidate from the expanded box (#849)
+  HighlightAt,  // index (global candidate index): sync highlight when collapsing the expanded box (#849)
 };
 
 struct Request {
@@ -55,6 +58,8 @@ struct Request {
   // From #815: true when `before` was freshly read from the app's TSF text store (distinguishing an empty
   // field `before == ""` from a locked/unavailable app or an older text service).
   bool hasBefore = false;
+  // From #849: max candidates requested by Op::Candidates (0 = default).
+  int32_t count = 0;
 };
 
 // Which app's typing the server's one core holds: the last to send a key or a pick, and its thread. A Reset
@@ -71,7 +76,9 @@ struct Composer {
   // Whether q is a key or a pick from another app or thread than the one typing: what that one typed is dropped
   // first, not carried on in q's field (#688); its own text service keeps what it showed (leftInField).
   bool takesOver(const Request &q) const {
-    return (q.op == Op::Key || q.op == Op::Select || q.op == Op::Page || q.op == Op::Latin) && !mine(q);
+    return (q.op == Op::Key || q.op == Op::Select || q.op == Op::Page || q.op == Op::Latin ||
+            q.op == Op::SelectAt || q.op == Op::HighlightAt) &&
+           !mine(q);
   }
   // What was typed was dropped for another app (its focus turned the core to its language): no one's is typing,
   // and the FocusOut of the app that typed it leaves in its field what it showed (leftInField).
@@ -79,9 +86,11 @@ struct Composer {
   // Whether q is a Reset that may drop what is being typed, or a Refresh or FocusOut that may read or commit it;
   // a key or a pick makes q's app and thread the ones typing.
   bool resets(const Request &q) {
-    if (q.op == Op::Key || q.op == Op::Select || q.op == Op::Page || q.op == Op::Latin) client = q.client, thread = q.thread;
+    if (q.op == Op::Key || q.op == Op::Select || q.op == Op::Page || q.op == Op::Latin ||
+        q.op == Op::SelectAt || q.op == Op::HighlightAt)
+      client = q.client, thread = q.thread;
     if (q.op == Op::Reset) return q.client == client;
-    return (q.op == Op::Refresh || q.op == Op::FocusOut) && mine(q);
+    return (q.op == Op::Refresh || q.op == Op::Candidates || q.op == Op::FocusOut) && mine(q);
   }
 };
 
@@ -120,6 +129,10 @@ struct Reply {
   // From #694: the key's list is still to come (Engine::listComing): the window keeps what it shows until it
   // does, so a key changes it once. A server before it never says so, and the window shows each reply.
   bool listComing = false;
+  // From #849: PC expanded candidate box metadata (backward-compatible trailing fields).
+  bool hasMore = false;       // Op::Candidates: more candidates exist past offset + page.items.size()
+  int32_t highlighted = -1;   // Global highlighted candidate index
+  int32_t pageSize = 0;       // Single-row page size
 };
 
 // What a text service types into the field its focus or composition leaves (#277): what it has yet to commit (an
@@ -216,6 +229,7 @@ inline std::string encode(const Request &r) {
   w.u32(r.key.sym), w.u32(r.key.mods), w.b(r.key.release);
   w.i32(r.index), w.b(r.next), w.u32(static_cast<uint32_t>(r.lang)), w.b(r.learning), w.u32(r.client);
   w.s(r.before), w.u32(r.thread), w.b(r.hasBefore);
+  if (r.count != 0) w.i32(r.count);
   return w.out;
 }
 
@@ -231,6 +245,7 @@ inline bool decode(const std::string &in, Request &r) {
   r.before = rd.atEnd() ? std::string{} : rd.s();
   r.thread = rd.atEnd() ? 0 : rd.u32();
   r.hasBefore = !rd.atEnd() && rd.b();
+  r.count = rd.atEnd() ? 0 : rd.i32();
   return rd.ok();
 }
 
@@ -252,6 +267,7 @@ inline std::string encode(const Reply &r) {
   }
   w.s(r.notice), w.b(r.busy), w.b(r.forgets), w.b(r.langBusy), w.s(r.forgetError), w.i32(r.deleteBefore), w.b(r.settings);
   w.b(r.updating), w.b(r.refreshed), w.b(r.keeps), w.b(r.pending), w.b(r.listComing);
+  w.b(r.hasMore), w.i32(r.highlighted), w.i32(r.pageSize);
   return w.out;
 }
 
@@ -281,6 +297,9 @@ inline bool decode(const std::string &in, Reply &r) {
   r.keeps = !rd.atEnd() && rd.b();
   r.pending = !rd.atEnd() && rd.b();
   r.listComing = !rd.atEnd() && rd.b();
+  r.hasMore = !rd.atEnd() && rd.b();
+  r.highlighted = rd.atEnd() ? -1 : rd.i32();
+  r.pageSize = rd.atEnd() ? 0 : rd.i32();
   return rd.ok();
 }
 

@@ -25,6 +25,7 @@
 //                                                 6 something learned couldn't be deleted (server.log says what),
 //                                                 7 the server running is too old to forget
 #include <sebtype/core.h>
+#include <sebtype/expanded_grid.h>
 #include <sebtype/hosts.h>
 
 #include "gate.h"
@@ -401,6 +402,8 @@ Reply state(bool taken, std::string commit = {}) {
   r.preedit = core->preedit();
   r.page = core->page();
   r.aux = core->aux();
+  r.highlighted = core->highlighted();
+  r.pageSize = core->pageSize();
   r.lang = core->language();
   r.icon = core->icon();
   r.menu = core->menu();
@@ -564,6 +567,28 @@ Reply handle(const Request &q, HANDLE pipe) {
     }
     case Op::Select: core->select(q.index); break;
     case Op::Page: core->changePage(q.next); break;
+    case Op::SelectAt: core->selectExpandedCandidate(q.index); break;
+    case Op::HighlightAt: core->highlightCandidate(q.index); break;
+    case Op::Candidates: {
+      if (!reset) return {};
+      Reply r;
+      if (Engine *e = core->running(core->language())) {
+        r.updating = e->updating();
+        r.listComing = e->listComing();
+      }
+      r.preedit = core->preedit();
+      r.aux = core->aux();
+      r.lang = core->language();
+      r.icon = core->icon();
+      r.highlighted = core->highlighted();
+      r.pageSize = core->pageSize();
+      const int maxCount = q.count > 0 ? std::min<int>(q.count, 512) : kExpandedFetchCount;
+      r.page.items = core->candidateWindow(q.index, maxCount, r.hasMore);
+      r.page.hasPrev = q.index > 0;
+      r.page.hasNext = r.hasMore;
+      r.refreshed = true;
+      return r;
+    }
     case Op::FocusOut:  // another app's typing since stays its own: a late FocusOut neither commits nor drops it
       if (!reset) {
         if (clearClientScopeOnFocusOut(*core, authPid, focusedScopePid, /*isActiveComposer=*/false)) focusedScopePid = 0;

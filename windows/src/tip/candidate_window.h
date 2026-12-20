@@ -6,6 +6,8 @@
 #include "candidate_layout.h"
 #include "tip.h"
 
+#include <sebtype/expanded_grid.h>
+
 #include <d2d1.h>
 #include <dwrite.h>
 
@@ -26,12 +28,21 @@ class CandidateWindow {
   // Shows the reply's page (and its pinyin row when preeditRow) below the caret, or hides when there is
   // nothing to show.
   void show(const Reply &reply, bool preeditRow, const RECT &caret);
+  // Shows a multi-row expanded page fetched via Op::Candidates (#849).
+  void showExpanded(const Reply &reply, bool preeditRow, const RECT &caret);
   // The popup after a switch, for a moment; in Picnic, in the colour of the tray key pc/icons' icon (#476).
   void notice(const std::string &text, const std::string &icon, const RECT &caret);
   bool noticing() const { return noticing_; }
+  bool isExpanded() const { return expanded_.active(); }
+  bool hasExpandedKey() const { return expanded_.active() || expanded_.hasSwallowed(); }
+  int expandedPageStart() const { return expanded_.pageStart(); }
+  int expandedFetchCount() const { return expanded_.fetchCount(); }
+  void collapse(bool clearSwallow = false);
+  ExpandedKeyResult handleExpandedKey(const Key &key);
   void hide();
 
  private:
+  void hideWindow(bool clearSwallow);
   // The style: Weasel's layout in Windows' own colours or SebType's Picnic, at the monitor's scale.
   struct Style {
     bool vertical = true, picnic = false;
@@ -48,6 +59,8 @@ class CandidateWindow {
   void draw();
   void place(const RECT &caret);
   void page(bool next);
+  void enterExpanded();
+  ExpandedGridMetrics expandedMetrics() const;
   IDWriteTextLayout *textLayout(const std::wstring &text, float maxWidth = 1e5f, bool ellipsis = false);
   Box measure(const std::wstring &text, float x, float y);
   ID2D1Bitmap *pig();
@@ -66,6 +79,11 @@ class CandidateWindow {
   int wheel_ = 0;  // the wheel's turn not yet a page
   bool noticing_ = false;  // a notice shows, until its timer
   uint32_t pillBorder_ = 0;  // the notice's border in Picnic, else 0: the style's
+  ExpandedGridState expanded_;
+  std::vector<Candidate> expandedItems_;
+  bool expandedHasMore_ = false;
+  int lastHighlighted_ = -1;
+  int lastPageSize_ = 6;
   // Direct2D and DirectWrite, made once per window.
   ID2D1Factory *d2d_ = nullptr;
   IDWriteFactory *dwrite_ = nullptr;

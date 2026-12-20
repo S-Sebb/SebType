@@ -25,10 +25,16 @@ struct CandidateLayout {
   struct Cell {
     std::wstring label, text, comment;
     Box all, labelBox, textBox, commentBox;
+    bool ellipsizeText = false, ellipsizeComment = false;
+  };
+  struct Row {
+    int start = 0, end = 0;  // inclusive start, exclusive end within cells
   };
 
   // What to lay out.
-  bool vertical = true, picnic = false;
+  bool vertical = true, picnic = false, expanded = false;
+  int maxRows = 0;   // When expanded && !vertical && maxRows > 0, packs at most maxRows rows
+  int cursor = -1;   // Highlighted cell index (used in expanded mode to label the active row 1..9)
   float scale = 1;
   std::vector<std::wstring> preedit;  // the pinyin row's segments
   std::wstring aux;
@@ -42,14 +48,21 @@ struct CandidateLayout {
   // Where it went.
   float width = 0, height = 0;
   std::vector<Box> preeditBoxes;
-  Box auxBox, pigBox, prevBox, nextBox;  // the arrows are empty when hidden
+  Box auxBox, pigBox, prevBox, nextBox, expandBox, dividerBox;  // empty when hidden
+  std::vector<Row> rows;
+  int activeRow = -1;
+  size_t visibleCount = 0;
 
   void run(const Measure &measure);
+  // Updates active-row 1..9 labels in-place without changing cell coordinates or row breaks.
+  void updateActiveRow(int newCursor, const Measure &measure);
 
-  // What a click at x, y hits: a candidate's index on the page, kPrev or kNext (only while that page
-  // exists), or kNone.
-  static constexpr int kNone = -1, kPrev = -2, kNext = -3;
+  // What a click at x, y hits: a candidate's index on the page, kPrev, kNext, kExpand, or kNone.
+  static constexpr int kNone = -1, kPrev = -2, kNext = -3, kExpand = -4;
   int hit(float x, float y) const;
+
+ private:
+  float digitLabelW_ = 0;
 };
 
 // What stays the same over a word's pages, so they keep its width. Rime's pinyin row (pinyin) only moves its

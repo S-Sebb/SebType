@@ -1210,6 +1210,27 @@ bool TextService::keyEvent(ITfContext *context, WPARAM wParam, LPARAM lParam, bo
   if (!key(wParam, lParam, release, q.key)) return true;
   // Typing ends the popup after a switch at once (#449); a notice in this key's reply shows after it.
   if (typesText(q.key) && window_ && window_->noticing()) window_->hide();
+  if (window_ && window_->hasExpandedKey()) {
+    if (settling_ || listWaiting_ || !drawQueue_.keys.empty()) {
+      if (!release && !isModifier(q.key.sym)) window_->collapse(/*clearSwallow=*/true);
+    } else {
+      const auto res = window_->handleExpandedKey(q.key);
+      if (res.kind != ExpandedKeyResult::Kind::PassThrough) {
+        if (res.kind == ExpandedKeyResult::Kind::FetchPage) {
+          fetchExpanded(window_->expandedPageStart(), window_->expandedFetchCount());
+        } else if (res.kind == ExpandedKeyResult::Kind::SelectGlobal) {
+          window_->collapse();
+          selectAt(res.globalIndex);
+        } else if (res.kind == ExpandedKeyResult::Kind::Collapse) {
+          window_->collapse();
+          collapseExpanded(res.globalIndex);
+        }
+        *eaten = TRUE;
+        if (test) tested_ = {wParam, release, true, true};
+        return true;
+      }
+    }
+  }
   if (q.key.sym == 0xff08 && (q.key.mods & mod::Ctrl) && !release && lang_ == Lang::Japanese) {
     if (!committed_.empty() &&
         textBefore(context, std::max<LONG>(kMaxSurroundingUnits, static_cast<LONG>(committed_.size())), q.before,
@@ -1312,10 +1333,39 @@ void TextService::select(int indexOnPage) {
   if (send(q)) apply(context_);
 }
 
+void TextService::selectAt(int globalIndex) {
+  if (listWaiting_) return;
+  Request q{Op::SelectAt};
+  q.index = globalIndex;
+  if (send(q)) apply(context_);
+}
+
 void TextService::page(bool next) {
   if (listWaiting_) return;
   Request q{Op::Page};
   q.next = next;
+  if (send(q)) apply(context_);
+}
+
+void TextService::fetchExpanded(int offset, int count) {
+  if (listWaiting_ || !window_) return;
+  Request q{Op::Candidates};
+  q.lang = lang_;
+  q.index = offset;
+  q.count = count > 0 ? count : kExpandedFetchCount;
+  Reply r;
+  if (server.call(q, r) && r.refreshed) {
+    window_->showExpanded(r, !inlinePreedit(), caret_);
+  } else {
+    window_->collapse();
+  }
+}
+
+void TextService::collapseExpanded(int globalCursor) {
+  if (listWaiting_) return;
+  Request q{globalCursor >= 0 ? Op::HighlightAt : Op::State};
+  q.lang = lang_;
+  q.index = globalCursor;
   if (send(q)) apply(context_);
 }
 

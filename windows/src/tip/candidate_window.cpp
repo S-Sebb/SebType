@@ -281,15 +281,20 @@ void CandidateWindow::draw() {
       text(l.preedit[i], l.preeditBoxes[i], hi ? style_.colors.hiliteText : style_.colors.text);
     }
     if (!l.aux.empty()) text(l.aux, l.auxBox, style_.colors.text, /*constrain=*/true);
+    if (!l.dividerBox.empty()) {
+      brush->SetColor(D2D1::ColorF(style_.colors.text, style_.picnic ? 0.20f : 0.16f));
+      target_->FillRectangle(D2D1::RectF(l.dividerBox.l, l.dividerBox.t, l.dividerBox.r, l.dividerBox.b), brush);
+    }
     for (size_t i = 0; i < l.cells.size(); ++i) {
       const auto &c = l.cells[i];
       const bool hi = static_cast<int>(i) == cursor_;
       if (hi) fill(c.all, pad, kRoundCorner * s, style_.colors.candHiliteBack);
       // Labels take the candidate's colour, comments their own unless highlighted (Weasel's fallbacks).
       const UINT32 fg = hi ? style_.colors.candHiliteText : style_.colors.candText;
-      text(c.label, c.labelBox, fg);
-      text(c.text, c.textBox, fg);
-      if (!c.comment.empty()) text(c.comment, c.commentBox, hi ? fg : style_.colors.comment);
+      if (!c.label.empty()) text(c.label, c.labelBox, fg);
+      text(c.text, c.textBox, fg, c.ellipsizeText);
+      if (!c.comment.empty() && !c.commentBox.empty())
+        text(c.comment, c.commentBox, hi ? fg : style_.colors.comment, c.ellipsizeComment);
     }
     // ‹ and ›: chevrons in the text's colour, faint where there is no page.
     auto chevron = [&](const Box &b, bool right, bool there) {
@@ -303,6 +308,15 @@ void CandidateWindow::draw() {
     };
     chevron(l.prevBox, false, l.hasPrev);
     chevron(l.nextBox, true, l.hasNext);
+    if (!l.expandBox.empty()) {
+      const Box &b = l.expandBox;
+      const float half = std::round((b.b - b.t) * kChevronHeight / 2), cx = (b.l + b.r) / 2,
+                  cy = (b.t + b.b) / 2, dy = half / 2 * (l.expanded ? -1.0f : 1.0f);
+      color(style_.colors.text);
+      const float stroke = std::max(1.5f, style_.fontPx * kChevronStroke);
+      target_->DrawLine(D2D1::Point2F(cx - half, cy - dy), D2D1::Point2F(cx, cy + dy), brush, stroke, round_);
+      target_->DrawLine(D2D1::Point2F(cx, cy + dy), D2D1::Point2F(cx + half, cy - dy), brush, stroke, round_);
+    }
     if (!l.pigBox.empty() && pig())
       target_->DrawBitmap(pig_, D2D1::RectF(l.pigBox.l, l.pigBox.t, l.pigBox.r, l.pigBox.b), 1,
                           D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
@@ -332,9 +346,57 @@ void CandidateWindow::place(const RECT &caret) {
   SetWindowPos(hwnd_, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
 }
 
+void CandidateWindow::collapse(bool clearSwallow) {
+  expanded_.collapse(/*keepSwallow=*/!clearSwallow);
+  expandedItems_.clear();
+  expandedHasMore_ = false;
+}
+
+ExpandedGridMetrics CandidateWindow::expandedMetrics() const {
+  ExpandedGridMetrics m;
+  m.visibleCount = static_cast<int>(layout_.cells.size());
+  m.rows.reserve(layout_.rows.size());
+  for (const auto &r : layout_.rows) m.rows.push_back({r.start, r.end});
+  m.cellCenterX.reserve(layout_.cells.size());
+  for (const auto &c : layout_.cells) m.cellCenterX.push_back((c.all.l + c.all.r) * 0.5f);
+  return m;
+}
+
+void CandidateWindow::enterExpanded() {
+  if (style_.vertical || layout_.cells.empty()) return;
+  const int ps = std::max(lastPageSize_, 1);
+  const int h = lastHighlighted_ >= 0 ? lastHighlighted_ : std::max(cursor_, 0);
+  const int collapsedStart = (h / ps) * ps;
+  expanded_.enter(collapsedStart, h, layout_.width);
+  service_.fetchExpanded(expanded_.pageStart(), expanded_.fetchCount());
+}
+
 void CandidateWindow::show(const Reply &reply, bool preeditRow, const RECT &caret) {
   pillBorder_ = 0;
+  if (reply.pageSize > 0) lastPageSize_ = reply.pageSize;
+  lastHighlighted_ = reply.highlighted;
+
+  std::vector<std::wstring> segments;
+  int highlight = -1;
+  for (const Segment &seg : reply.preedit.segments) {
+    if (seg.highlight) highlight = static_cast<int>(segments.size());
+    segments.push_back(utf16(seg.text));
+  }
+  std::wstring w = pageWord(segments, highlight, reply.lang == Lang::Chinese);  // Rime's, in the row or inline
+
+  if (expanded_.active()) {
+    if (!style_.vertical && !reply.page.empty() && w == word_) {
+      caret_ = caret;
+      service_.fetchExpanded(expanded_.pageStart(), expanded_.fetchCount());
+      return;
+    }
+    collapse();
+  }
+
   CandidateLayout &l = layout_;
+  l.expanded = false;
+  l.maxRows = 0;
+  l.cursor = -1;
   l.preedit.clear();
   preeditHighlight_ = -1;
   if (preeditRow) {
@@ -359,7 +421,7 @@ void CandidateWindow::show(const Reply &reply, bool preeditRow, const RECT &care
   }
   l.hasPrev = reply.page.hasPrev, l.hasNext = reply.page.hasNext;
   cursor_ = reply.page.cursor;
-  if (l.cells.empty() && l.preedit.empty() && l.aux.empty()) return hide();
+  if (l.cells.empty() && l.preedit.empty() && l.aux.empty()) return hideWindow(/*clearSwallow=*/false);
   ScreenPixels screen;
   if (!create()) return;
   KillTimer(hwnd_, kNoticeTimer);
@@ -369,13 +431,6 @@ void CandidateWindow::show(const Reply &reply, bool preeditRow, const RECT &care
   const UINT dpi = dpiAt(caret);
   const bool rescaled = shown && dpi != style_.dpi;
   if (!styleLoaded_ || !shown || rescaled) loadStyle(dpi);
-  std::vector<std::wstring> segments;
-  int highlight = -1;
-  for (const Segment &seg : reply.preedit.segments) {
-    if (seg.highlight) highlight = static_cast<int>(segments.size());
-    segments.push_back(utf16(seg.text));
-  }
-  std::wstring w = pageWord(segments, highlight, reply.lang == Lang::Chinese);  // Rime's, in the row or inline
   l.keepWidth = shown && !rescaled && w == word_ ? l.width : 0;
   word_ = std::move(w);
   caret_ = caret;
@@ -385,13 +440,105 @@ void CandidateWindow::show(const Reply &reply, bool preeditRow, const RECT &care
   ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
 }
 
+void CandidateWindow::showExpanded(const Reply &reply, bool preeditRow, const RECT &caret) {
+  if (!expanded_.active()) return;
+  if (reply.pageSize > 0) lastPageSize_ = reply.pageSize;
+  lastHighlighted_ = reply.highlighted;
+  if (reply.page.items.empty()) {
+    if (expanded_.pageStart() > 0) {
+      expanded_.enter(0, 0, expanded_.lockedWidth());
+      service_.fetchExpanded(0, expanded_.fetchCount());
+      return;
+    }
+    collapse();
+    return;
+  }
+
+  expandedItems_ = reply.page.items;
+  expandedHasMore_ = reply.hasMore;
+  expanded_.setFetchResult(static_cast<int>(expandedItems_.size()), expandedHasMore_);
+
+  pillBorder_ = 0;
+  CandidateLayout &l = layout_;
+  l.expanded = true;
+  l.maxRows = kExpandedRows;
+  l.cursor = expanded_.cursor();
+  l.preedit.clear();
+  preeditHighlight_ = -1;
+  if (preeditRow) {
+    for (const Segment &seg : reply.preedit.segments) {
+      if (seg.highlight) preeditHighlight_ = static_cast<int>(l.preedit.size());
+      l.preedit.push_back(utf16(seg.text));
+    }
+  }
+  l.aux = utf16(reply.aux);
+
+  ScreenPixels screen;
+  if (!create()) return;
+  KillTimer(hwnd_, kNoticeTimer);
+  noticing_ = false;
+  const UINT dpi = dpiAt(caret);
+  if (!styleLoaded_ || dpi != style_.dpi) {
+    const float oldScale = style_.scale > 0 ? style_.scale : 1.0f;
+    loadStyle(dpi);
+    if (style_.vertical) {
+      collapse();
+      return;
+    }
+    if (oldScale > 0 && style_.scale != oldScale) {
+      expanded_.setLockedWidth(expanded_.lockedWidth() * style_.scale / oldScale);
+    }
+  }
+  caret_ = caret;
+  for (int iter = 0; iter < 8; ++iter) {
+    l.cells.clear();
+    l.cells.reserve(expandedItems_.size());
+    for (const auto &item : expandedItems_) {
+      CandidateLayout::Cell c;
+      c.text = utf16(item.text);
+      c.comment = utf16(item.comment);
+      l.cells.push_back(std::move(c));
+    }
+    l.hasPrev = expanded_.hasPrev();
+    l.hasNext = expandedHasMore_;
+    l.keepWidth = expanded_.lockedWidth();
+    layout(caret);
+    const int trim = expanded_.alignBackwardTrim(static_cast<int>(l.cells.size()));
+    if (trim <= 0 || trim >= static_cast<int>(expandedItems_.size())) break;
+    expandedItems_.erase(expandedItems_.begin(), expandedItems_.begin() + trim);
+  }
+  cursor_ = expanded_.applyMetrics(expandedMetrics());
+  l.updateActiveRow(cursor_, [this](const std::wstring &text, float x, float y) { return measure(text, x, y); });
+  place(caret);
+  draw();
+  ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+}
+
+ExpandedKeyResult CandidateWindow::handleExpandedKey(const Key &key) {
+  if (!expanded_.active() && !expanded_.hasSwallowed()) return {ExpandedKeyResult::Kind::PassThrough, -1};
+  const auto res = expanded_.handleKey(key, expandedMetrics(), std::max(lastPageSize_, 1));
+  if (res.kind == ExpandedKeyResult::Kind::Redraw) {
+    cursor_ = expanded_.cursor();
+    ScreenPixels screen;
+    layout_.updateActiveRow(cursor_, [this](const std::wstring &text, float x, float y) { return measure(text, x, y); });
+    draw();
+  } else if (res.kind == ExpandedKeyResult::Kind::PassThrough && !key.release && !isModifier(key.sym)) {
+    collapse();
+  }
+  return res;
+}
+
 void CandidateWindow::notice(const std::string &text, const std::string &icon, const RECT &caret) {
+  collapse();
   ScreenPixels screen;
   if (text.empty() || !create()) return;
   loadStyle(dpiAt(caret));
   // Picnic's cream and ink, in a border of the tray key's base colour.
   pillBorder_ = style_.picnic ? keycap::base(icon) : 0;
   CandidateLayout &l = layout_;
+  l.expanded = false;
+  l.maxRows = 0;
+  l.cursor = -1;
   l.preedit = {utf16(text)};
   preeditHighlight_ = -1;
   l.aux.clear();
@@ -408,7 +555,8 @@ void CandidateWindow::notice(const std::string &text, const std::string &icon, c
   noticing_ = true;
 }
 
-void CandidateWindow::hide() {
+void CandidateWindow::hideWindow(bool clearSwallow) {
+  collapse(clearSwallow);
   if (!hwnd_) return;
   KillTimer(hwnd_, kNoticeTimer);
   noticing_ = false;
@@ -417,12 +565,38 @@ void CandidateWindow::hide() {
   wheel_ = 0;
 }
 
+void CandidateWindow::hide() { hideWindow(/*clearSwallow=*/true); }
+
 // The monitor's scale changed, or the window went to one with another (#327): what a fresh show at that DPI
 // would draw. Hidden, the next show measures again anyway.
 void CandidateWindow::rescale(UINT dpi) {
   if (dpi == style_.dpi) return;  // as when show() rescaled first and its place() moved the window here
+  const float oldScale = style_.scale > 0 ? style_.scale : 1.0f;
   loadStyle(dpi);
   if (!IsWindowVisible(hwnd_)) return;
+  if (expanded_.active()) {
+    if (style_.vertical) {
+      collapse();
+      return;
+    }
+    expanded_.setLockedWidth(expanded_.lockedWidth() * style_.scale / oldScale);
+    layout_.cells.clear();
+    for (const auto &item : expandedItems_) {
+      CandidateLayout::Cell c;
+      c.text = utf16(item.text);
+      c.comment = utf16(item.comment);
+      layout_.cells.push_back(std::move(c));
+    }
+    layout_.hasPrev = expanded_.hasPrev();
+    layout_.hasNext = expandedHasMore_;
+    layout_.keepWidth = expanded_.lockedWidth();
+    layout(caret_);
+    cursor_ = expanded_.applyMetrics(expandedMetrics());
+    layout_.updateActiveRow(cursor_, [this](const std::wstring &text, float x, float y) { return measure(text, x, y); });
+    place(caret_);
+    draw();
+    return;
+  }
   layout_.keepWidth = 0;
   layout(caret_);
   place(caret_);
@@ -430,6 +604,13 @@ void CandidateWindow::rescale(UINT dpi) {
 }
 
 void CandidateWindow::page(bool next) {
+  if (expanded_.active()) {
+    const int visible = static_cast<int>(layout_.cells.size());
+    const bool moved =
+        next ? expanded_.pageNext(visible) : expanded_.pagePrev(visible, std::max(lastPageSize_, 1));
+    if (moved) service_.fetchExpanded(expanded_.pageStart(), expanded_.fetchCount());
+    return;
+  }
   if (next ? layout_.hasNext : layout_.hasPrev) service_.page(next);
 }
 
@@ -451,8 +632,27 @@ LRESULT CALLBACK CandidateWindow::proc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
     case WM_LBUTTONUP:
       if (self) {
         const int at = self->layout_.hit(static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)));
-        if (at >= 0) self->service_.select(at);
-        else if (at != CandidateLayout::kNone) self->page(at == CandidateLayout::kNext);
+        if (at == CandidateLayout::kExpand) {
+          if (!self->expanded_.active()) {
+            self->enterExpanded();
+          } else {
+            const int globalCur = self->expanded_.globalCursor();
+            self->collapse();
+            self->service_.collapseExpanded(globalCur);
+          }
+        } else if (self->expanded_.active()) {
+          if (at >= 0) {
+            const int globalIdx = self->expanded_.pageStart() + at;
+            self->collapse();
+            self->service_.selectAt(globalIdx);
+          } else if (at == CandidateLayout::kPrev || at == CandidateLayout::kNext) {
+            self->page(at == CandidateLayout::kNext);
+          }
+        } else if (at >= 0) {
+          self->service_.select(at);
+        } else if (at == CandidateLayout::kPrev || at == CandidateLayout::kNext) {
+          self->page(at == CandidateLayout::kNext);
+        }
       }
       return 0;
     // Windows sends the wheel to the window under the mouse (its default "scroll inactive windows"). A notch

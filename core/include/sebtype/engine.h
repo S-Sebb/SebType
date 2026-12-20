@@ -52,6 +52,9 @@ class Engine {
   virtual bool candidateAt(int /*index*/, Candidate & /*out*/) { return false; }
   virtual int highlighted() { return -1; }  // in the whole list
   virtual void selectAt(int /*index*/) {}
+  // PC expanded-grid selection (#849): defaults to selectAt(); PC Japanese overrides to invalidate pending
+  // conversion updates and commit single-segment conversion without affecting touch-mode selectAt().
+  virtual void selectExpanded(int index) { selectAt(index); }
   virtual void highlightAt(int /*index*/) {}
   virtual std::string label(int indexOnPage) { return std::to_string((indexOnPage + 1) % 10) + " "; }
   virtual Page page();

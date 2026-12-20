@@ -17,6 +17,7 @@ constexpr float kMargin = 12.0f;
 constexpr float kSpacing = 10.0f;
 constexpr float kVertCandidateSpacing = 5.0f;
 constexpr float kHorizCandidateSpacing = 12.0f;
+constexpr float kExpandedRowSpacing = 8.0f;
 constexpr float kHiliteSpacing = 4.0f;
 constexpr float kMinWidth = 160.0f;
 // Picnic pig PNG aspect (windows/data/sebtype-logo.png: 158x160) and gap to text rows.
@@ -25,9 +26,11 @@ constexpr float kPigHeight = 160.0f;
 constexpr float kPigGap = 9.0f;
 constexpr float kPicnicBorder = 3.0f;
 constexpr float kPicnicShadow = 2.0f;
-// Page chevrons.
+// Page chevrons and expand/collapse toggle chevron.
 constexpr float kArrowWidth = 0.8f;
 constexpr float kArrowGap = 4.0f;
+constexpr float kExpandWidth = 0.95f;
+constexpr float kExpandGap = 4.0f;
 
 std::string_view trim(std::string_view s) {
   while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
@@ -120,41 +123,79 @@ void CandidateLayout::run(const Measure &measure) {
   const float margin = std::round(kMargin * s);
   const float spacing = std::round(kSpacing * s);
   const float candSpacing = std::round((vertical ? kVertCandidateSpacing : kHorizCandidateSpacing) * s);
+  const float expandedRowGap = std::round(kExpandedRowSpacing * s);
   const float space = std::round(kHiliteSpacing * s);
   const float minWidth = std::round(kMinWidth * s);
   const float shadow = picnic ? std::round(kPicnicShadow * s) : 0.0f;
   const float border = picnic ? std::round(kPicnicBorder * s) : 1.0f;
-  const bool arrows = hasPrev || hasNext;
+  const bool expandedGrid = expanded && !vertical;
+  const bool initialHasNext = hasNext;
+  const bool showExpand = !vertical && !cells.empty() && (expanded || hasPrev || initialHasNext);
+  const bool initialArrows = hasPrev || initialHasNext;
 
   const Box line = measure("\xe2\x80\xb9\xe2\x80\xba", 0.0f, 0.0f);  // "‹›"
   const float lineH = std::max(1.0f, line.b - line.t);
   const float arrowW = std::round(lineH * kArrowWidth);
-  const float arrowsW = arrows ? 2.0f * arrowW + std::round(kArrowGap * s) : 0.0f;
+  const float arrowGap = std::round(kArrowGap * s);
+  const float arrowsW = 2.0f * arrowW + arrowGap;
+  const float expandW = std::round(lineH * kExpandWidth);
+  const float expandGap = std::round(kExpandGap * s);
+
+  const Box digitBox = expandedGrid ? measure("8.", 0.0f, 0.0f) : Box{};
+  digitLabelW_ = expandedGrid ? digitBox.width() : 0.0f;
+  const float digitSlot = expandedGrid ? (digitLabelW_ + space) : 0.0f;
 
   float shift = 0.0f;
   float pigW = 0.0f;
   float pigH = 0.0f;
+  bool effectiveHasNext = initialHasNext;
 
   for (int pass = 0; pass < 2; ++pass) {
-    for (Cell &c : cells) {
-      float x = 0.0f;
-      c.labelBox = c.label.empty() ? Box{} : measure(c.label, x, 0.0f);
-      if (!c.label.empty()) x = c.labelBox.r + space;
-      c.textBox = measure(c.text, x, 0.0f);
-      c.commentBox = {};
-      if (!c.comment.empty() && !vertical) {
-        c.commentBox = measure(c.comment, c.textBox.r + space, 0.0f);
+    if (expandedGrid) {
+      for (Cell &c : cells) {
+        c.labelBox = {};
+        c.ellipsizeText = false;
+        c.ellipsizeComment = false;
+        c.textBox = measure(c.text, 0.0f, 0.0f);
+        c.commentBox = {};
+        if (!c.comment.empty()) {
+          c.commentBox = measure(c.comment, c.textBox.r + space, 0.0f);
+        }
+        c.all = {0.0f, 0.0f, c.commentBox.empty() ? c.textBox.r : c.commentBox.r,
+                 std::max({digitBox.b, c.textBox.b, c.commentBox.b})};
       }
-      c.all = {0.0f, 0.0f, c.commentBox.empty() ? c.textBox.r : c.commentBox.r,
-               std::max({c.labelBox.b, c.textBox.b, c.commentBox.b})};
+    } else {
+      for (Cell &c : cells) {
+        float x = 0.0f;
+        c.ellipsizeText = false;
+        c.ellipsizeComment = false;
+        c.labelBox = c.label.empty() ? Box{} : measure(c.label, x, 0.0f);
+        if (!c.label.empty()) x = c.labelBox.r + space;
+        c.textBox = measure(c.text, x, 0.0f);
+        c.commentBox = {};
+        if (!c.comment.empty() && !vertical) {
+          c.commentBox = measure(c.comment, c.textBox.r + space, 0.0f);
+        }
+        c.all = {0.0f, 0.0f, c.commentBox.empty() ? c.textBox.r : c.commentBox.r,
+                 std::max({c.labelBox.b, c.textBox.b, c.commentBox.b})};
+      }
     }
+
+    const bool headerControls = initialArrows || showExpand;
+    const float headerControlsW =
+        (initialArrows ? arrowsW : 0.0f) + (initialArrows && showExpand ? expandGap : 0.0f) +
+        (showExpand ? expandW : 0.0f);
 
     float y = margin;
     float right = 0.0f;
     auto row = [&](float r) { right = std::max(right, r); };
 
     preeditBoxes.clear();
-    prevBox = nextBox = pigBox = {};
+    prevBox = nextBox = expandBox = dividerBox = pigBox = {};
+    rows.clear();
+    activeRow = -1;
+    visibleCount = 0;
+
     float topH = 0.0f;
     if (!preedit.empty()) {
       float x = margin;
@@ -164,21 +205,22 @@ void CandidateLayout::run(const Measure &measure) {
         x = b.r;
         topH = std::max(topH, b.b - b.t);
       }
-      row(x + (arrows ? spacing + arrowsW : 0.0f));
+      row(x + (headerControls ? spacing + headerControlsW : 0.0f));
     }
     auxBox = {};
     if (!aux.empty()) {
       const float auxY = preedit.empty() ? y : y + topH + spacing;
       auxBox = measure(aux, margin, auxY);
       if (preedit.empty()) topH = auxBox.b - auxBox.t;
-      row(auxBox.r + (arrows && preedit.empty() ? spacing + arrowsW : 0.0f));
+      row(auxBox.r + (headerControls && preedit.empty() ? spacing + headerControlsW : 0.0f));
     }
     const float arrowTop = y;
+    const bool hasHeader = !preedit.empty() || !aux.empty() || (headerControls && !cells.empty());
     if (!preedit.empty() || !aux.empty()) {
       y = (aux.empty() ? y + topH : auxBox.b) + spacing;
-    } else if (arrows && !cells.empty()) {
+    } else if (headerControls && !cells.empty()) {
       topH = lineH;
-      row(margin + arrowsW);
+      row(margin + headerControlsW);
       y += topH + spacing;
     }
 
@@ -196,86 +238,187 @@ void CandidateLayout::run(const Measure &measure) {
       break;
     }
 
+    float dividerY = 0.0f;
+    if (expandedGrid && hasHeader) {
+      dividerY = std::round(y - spacing * 0.5f + 2.0f * s);
+      y += std::round(4.0f * s);
+    }
+
     const float top = y;
-    float inner = 0.0f;
-    float widest = 0.0f;
-    for (size_t i = 0; i < cells.size(); ++i) {
-      const float w = cells[i].all.r;
-      widest = std::max(widest, w);
-      inner = vertical ? 0.0f : inner + (i ? candSpacing : 0.0f) + w;
-    }
-    float commentLeft = 0.0f;
-    float commentRight = 0.0f;
-    if (vertical) {
-      commentLeft = margin + widest + space;
-      commentRight = margin + widest;
-      for (Cell &c : cells) {
-        if (!c.comment.empty()) {
-          commentRight = std::max(commentRight, commentLeft + measure(c.comment, 0.0f, 0.0f).r);
+    if (expandedGrid) {
+      if (keepWidth > 0.0f) {
+        width = std::min(std::max(keepWidth - shift, minWidth), maxWidth - shift);
+      } else {
+        float inner = 0.0f;
+        for (size_t i = 0; i < cells.size(); ++i) {
+          inner += (i ? candSpacing : 0.0f) + digitSlot + cells[i].all.r;
         }
+        width = std::min(std::max({margin + inner + margin, right + margin, minWidth}), maxWidth - shift);
       }
-      inner = commentRight - margin;
-    }
+      const float maxCellW = std::max(1.0f, width - 2.0f * margin);
 
-    const float fit = margin + (vertical ? inner : widest) + margin;
-    const float w = keepWidth > 0.0f ? std::max(keepWidth - shift, fit) : margin + inner + margin;
-    width = std::max(std::min(std::max({w, right + margin, minWidth}), maxWidth - shift), fit);
-
-    if (vertical) {
-      for (size_t i = 0; i < cells.size(); ++i) {
-        Cell &c = cells[i];
-        if (i) y += candSpacing;
-        if (!c.labelBox.empty()) c.labelBox.move(margin, y);
-        c.textBox.move(margin, y);
-        c.all = {margin, y, width - margin, y + c.all.b};
-        if (!c.comment.empty()) {
-          c.commentBox = measure(c.comment, commentLeft, c.textBox.t);
-        }
-        y = c.all.b;
-      }
-    } else {
       float x = margin;
       float h = 0.0f;
       size_t rowStart = 0;
+      size_t count = 0;
       auto endRow = [&](size_t end) {
         for (size_t j = rowStart; j < end; ++j) cells[j].all.b = cells[j].all.t + h;
+        rows.push_back({static_cast<int>(rowStart), static_cast<int>(end)});
         y += h;
       };
       for (size_t i = 0; i < cells.size(); ++i) {
         Cell &c = cells[i];
-        const float cw = c.all.r;
+        const float rawTextW = c.textBox.width();
+        const float rawTextH = c.textBox.height();
+        const float rawCommentW = c.commentBox.empty() ? 0.0f : c.commentBox.width();
+        const float rawCommentH = c.commentBox.empty() ? 0.0f : c.commentBox.height();
+        size_t col = i - rowStart;
+        float slot = (col < 9) ? digitSlot : 0.0f;
+        float cw = slot + c.all.r;
         const float ch = c.all.b;
-        if (i && x + candSpacing + cw > width - margin) {
+        if (i > rowStart && x + candSpacing + cw > width - margin) {
           endRow(i);
-          y += candSpacing;
+          if (maxRows > 0 && static_cast<int>(rows.size()) >= maxRows) {
+            count = i;
+            break;
+          }
+          y += expandedRowGap;
           x = margin;
           h = 0.0f;
           rowStart = i;
-        } else if (i) {
+          col = 0;
+          slot = digitSlot;
+          cw = slot + c.all.r;
+        } else if (i > rowStart) {
           x += candSpacing;
         }
-        if (!c.labelBox.empty()) c.labelBox.move(x, y);
-        c.textBox.move(x, y);
-        if (!c.commentBox.empty()) c.commentBox.move(x, y);
+        if (cw > maxCellW) {
+          cw = maxCellW;
+          const float avail = std::max(0.0f, cw - slot);
+          if (!c.commentBox.empty() && rawTextW + space < avail) {
+            c.textBox.move(x + slot, y);
+            const float commLeft = c.textBox.r + space;
+            c.commentBox = {commLeft, y, std::min(commLeft + rawCommentW, x + cw), y + rawCommentH};
+            if (rawCommentW > c.commentBox.width()) c.ellipsizeComment = true;
+          } else {
+            c.textBox = {x + slot, y, x + slot + std::min(rawTextW, avail), y + rawTextH};
+            c.commentBox = {};
+            if (rawTextW > avail) c.ellipsizeText = true;
+          }
+        } else {
+          c.textBox.move(x + slot, y);
+          if (!c.commentBox.empty()) c.commentBox.move(x + slot, y);
+        }
         c.all = {x, y, x + cw, y};
         x += cw;
         h = std::max(h, ch);
+        count = i + 1;
       }
-      endRow(cells.size());
+      if (count > rowStart && (maxRows <= 0 || static_cast<int>(rows.size()) < maxRows)) {
+        endRow(count);
+      }
+      visibleCount = count;
+    } else {
+      float inner = 0.0f;
+      float widest = 0.0f;
+      for (size_t i = 0; i < cells.size(); ++i) {
+        const float w = cells[i].all.r;
+        widest = std::max(widest, w);
+        inner = vertical ? 0.0f : inner + (i ? candSpacing : 0.0f) + w;
+      }
+      float commentLeft = 0.0f;
+      float commentRight = 0.0f;
+      if (vertical) {
+        commentLeft = margin + widest + space;
+        commentRight = margin + widest;
+        for (Cell &c : cells) {
+          if (!c.comment.empty()) {
+            commentRight = std::max(commentRight, commentLeft + measure(c.comment, 0.0f, 0.0f).r);
+          }
+        }
+        inner = commentRight - margin;
+      }
+
+      const float fit = margin + (vertical ? inner : widest) + margin;
+      const float w = keepWidth > 0.0f ? std::max(keepWidth - shift, fit) : margin + inner + margin;
+      width = std::max(std::min(std::max({w, right + margin, minWidth}), maxWidth - shift), fit);
+
+      if (vertical) {
+        for (size_t i = 0; i < cells.size(); ++i) {
+          Cell &c = cells[i];
+          if (i) y += candSpacing;
+          if (!c.labelBox.empty()) c.labelBox.move(margin, y);
+          c.textBox.move(margin, y);
+          c.all = {margin, y, width - margin, y + c.all.b};
+          if (!c.comment.empty()) {
+            c.commentBox = measure(c.comment, commentLeft, c.textBox.t);
+          }
+          y = c.all.b;
+        }
+      } else {
+        float x = margin;
+        float h = 0.0f;
+        size_t rowStart = 0;
+        auto endRow = [&](size_t end) {
+          for (size_t j = rowStart; j < end; ++j) cells[j].all.b = cells[j].all.t + h;
+          rows.push_back({static_cast<int>(rowStart), static_cast<int>(end)});
+          y += h;
+        };
+        for (size_t i = 0; i < cells.size(); ++i) {
+          Cell &c = cells[i];
+          const float cw = c.all.r;
+          const float ch = c.all.b;
+          if (i && x + candSpacing + cw > width - margin) {
+            endRow(i);
+            y += candSpacing;
+            x = margin;
+            h = 0.0f;
+            rowStart = i;
+          } else if (i) {
+            x += candSpacing;
+          }
+          if (!c.labelBox.empty()) c.labelBox.move(x, y);
+          c.textBox.move(x, y);
+          if (!c.commentBox.empty()) c.commentBox.move(x, y);
+          c.all = {x, y, x + cw, y};
+          x += cw;
+          h = std::max(h, ch);
+        }
+        endRow(cells.size());
+      }
+      visibleCount = cells.size();
+    }
+
+    if (expandedGrid && dividerY > 0.0f) {
+      dividerBox = {margin, dividerY, width - margin, dividerY + 1.0f};
     }
 
     cardHeight = y + margin;
     height = cardHeight + shadow;
 
-    if (arrows) {
+    effectiveHasNext = expandedGrid ? ((visibleCount < cells.size()) || initialHasNext) : initialHasNext;
+    const bool effectiveArrows = hasPrev || effectiveHasNext;
+    const bool effectiveControls = effectiveArrows || showExpand;
+    const float effectiveControlsW =
+        (effectiveArrows ? arrowsW : 0.0f) + (effectiveArrows && showExpand ? expandGap : 0.0f) +
+        (showExpand ? expandW : 0.0f);
+
+    if (effectiveControls) {
       const float t = arrowTop + std::round((topH - lineH) / 2.0f);
-      nextBox = {width - margin - arrowW, t, width - margin, t + lineH};
-      prevBox = nextBox;
-      prevBox.move(-(arrowsW - arrowW), 0.0f);
+      float rx = width - margin;
+      if (showExpand) {
+        expandBox = {rx - expandW, t, rx, t + lineH};
+        rx = expandBox.l - (effectiveArrows ? expandGap : 0.0f);
+      }
+      if (effectiveArrows) {
+        nextBox = {rx - arrowW, t, rx, t + lineH};
+        prevBox = nextBox;
+        prevBox.move(-(arrowsW - arrowW), 0.0f);
+      }
     }
 
     if (!aux.empty()) {
-      const float maxAuxR = width - margin - (arrows && preedit.empty() ? spacing + arrowsW : 0.0f);
+      const float maxAuxR = width - margin - (effectiveControls && preedit.empty() ? spacing + effectiveControlsW : 0.0f);
       auxBox.r = std::min(auxBox.r, std::max(auxBox.l, maxAuxR));
     }
 
@@ -294,13 +437,15 @@ void CandidateLayout::run(const Measure &measure) {
       continue;
     }
 
-    float pigTop = (preedit.empty() && aux.empty() && !arrows) ? top : margin;
+    float pigTop = (preedit.empty() && aux.empty() && !effectiveControls) ? top : margin;
     pigTop = std::min(pigTop, cardHeight - border - pigH);
     pigTop = std::max(border, pigTop);
     pigBox = {margin, pigTop, margin + pigW, pigTop + pigH};
     for (Box &b : preeditBoxes) b.move(shift, 0.0f);
     if (!auxBox.empty()) auxBox.move(shift, 0.0f);
-    for (Cell &c : cells) {
+    if (!dividerBox.empty()) dividerBox.move(shift, 0.0f);
+    for (size_t i = 0; i < visibleCount; ++i) {
+      Cell &c = cells[i];
       c.all.move(shift, 0.0f);
       if (!c.labelBox.empty()) c.labelBox.move(shift, 0.0f);
       c.textBox.move(shift, 0.0f);
@@ -309,11 +454,61 @@ void CandidateLayout::run(const Measure &measure) {
     width += shift;
     if (!prevBox.empty()) prevBox.move(shift, 0.0f);
     if (!nextBox.empty()) nextBox.move(shift, 0.0f);
+    if (!expandBox.empty()) expandBox.move(shift, 0.0f);
     break;
+  }
+
+  if (expandedGrid) {
+    hasNext = effectiveHasNext;
+    cells.resize(visibleCount);
+    updateActiveRow(cursor, measure);
   }
 }
 
+void CandidateLayout::updateActiveRow(int newCursor, const Measure &measure) {
+  cursor = newCursor;
+  activeRow = -1;
+  if (!expanded || vertical || cells.empty() || rows.empty()) return;
+
+  const int clamped = (cursor >= 0 && static_cast<size_t>(cursor) < cells.size()) ? cursor : 0;
+  for (size_t r = 0; r < rows.size(); ++r) {
+    if (clamped >= rows[r].start && clamped < rows[r].end) {
+      activeRow = static_cast<int>(r);
+      break;
+    }
+  }
+
+  for (Cell &c : cells) {
+    c.label.clear();
+    c.labelBox = {};
+  }
+
+  if (activeRow >= 0) {
+    const auto &row = rows[static_cast<size_t>(activeRow)];
+    for (int i = row.start; i < row.end && (i - row.start) < 9; ++i) {
+      Cell &c = cells[static_cast<size_t>(i)];
+      c.label = std::to_string((i - row.start) + 1) + ".";
+      const Box lb = measure(c.label, 0.0f, 0.0f);
+      const float lx = c.all.l + std::max(0.0f, digitLabelW_ - lb.width());
+      const float ly = c.all.t + std::round((c.all.height() - lb.height()) / 2.0f);
+      c.labelBox = {lx, ly, lx + lb.width(), ly + lb.height()};
+    }
+  }
+}
+
+ExpandedGridMetrics CandidateLayout::expandedMetrics() const {
+  ExpandedGridMetrics m;
+  m.visibleCount = static_cast<int>(cells.size());
+  m.rows = rows;
+  m.cellCenterX.reserve(cells.size());
+  for (const Cell &c : cells) {
+    m.cellCenterX.push_back((c.all.l + c.all.r) * 0.5f);
+  }
+  return m;
+}
+
 int CandidateLayout::hit(float x, float y) const {
+  if (!expandBox.empty() && expandBox.contains(x, y)) return kExpand;
   if (hasPrev && prevBox.contains(x, y)) return kPrev;
   if (hasNext && nextBox.contains(x, y)) return kNext;
   for (size_t i = 0; i < cells.size(); ++i) {

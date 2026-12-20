@@ -388,12 +388,28 @@ class JapaneseModel final : public Engine {
     pick(index);
   }
 
-  void highlightAt(int index) override {
-    syncApplied();
+  void selectExpanded(int index) override {
     if (bridge_ && !bridge_->isTouch()) {
-      base_->highlightAt(index);
+      // Match PC select(): invalidate any pending/unapplied conversion result before selecting
+      // so the expanded list never reorders underneath the user's pick.
+      changed(/*enteredConversion=*/false, false);
+      base_->selectExpanded(index);
+      changed(/*enteredConversion=*/false, false);
       return;
     }
+    selectAt(index);
+  }
+
+  void highlightAt(int index) override {
+    if (bridge_ && !bridge_->isTouch()) {
+      // Match PC select()/selectExpanded(): invalidate any pending conversion result so a late
+      // rerank cannot snap the highlight back to 0 after collapsing expanded mode.
+      changed(/*enteredConversion=*/false, false);
+      base_->highlightAt(index);
+      changed(/*enteredConversion=*/false, false);
+      return;
+    }
+    syncApplied();
     if (modelShown_ && base_->composing()) {
       if (Candidate c; candidateAt(index, c)) highlight_ = index;
       return;

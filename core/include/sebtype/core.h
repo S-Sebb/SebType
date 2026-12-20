@@ -94,13 +94,17 @@ class Core {
   // Commits the keys typed as they are, the letters before pinyin or kana (the phone's 🌐, #492).
   void flushInput();
 
-  // Touch keyboards (the phone): the candidates as one list, not paged (the bar scrolls up to max), the
-  // highlighted one in it, and a tap on one.
+  // Touch keyboards (the phone) and the PC expanded candidate box (#849): the candidates as one list,
+  // a slice starting at offset, the highlighted one in it, and selecting/highlighting by global index.
   std::vector<Candidate> candidates(int max);
+  std::vector<Candidate> candidateWindow(int offset, int maxCount, bool &hasMore);
+  int pageSize();
   int highlighted();
   // Engine::settle on the current engine.
   bool settle();
   void selectCandidate(int index);
+  void selectExpandedCandidate(int index);
+  void highlightCandidate(int index);
   // The text field: its kind, and whether what is typed in it may be learned (private fields, incognito).
   void setField(Field field, bool learning);
   Field field() const { return field_; }

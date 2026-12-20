@@ -107,10 +107,123 @@ void PopupController::reloadConfig() {
   if (app_) {
     renderer_.setConfig(CandidateConfig::parse(readTextFile(app_->settingsPath())));
   }
+  if (renderer_.config().vertical) {
+    collapse();
+  }
   renderer_.loadKdeColorsFromDisk();
   if (x11Popup_ && x11Popup_->connected()) {
     x11Popup_->refreshScale();
   }
+}
+
+void PopupController::collapse(bool clearSwallow) {
+  expanded_.collapse(/*keepSwallow=*/!clearSwallow);
+  expandedItems_.clear();
+  expandedHasMore_ = false;
+}
+
+void PopupController::presentBuffer(const RenderedBuffer &buf) {
+  if (buf.empty()) {
+    hide(/*immediate=*/true);
+    return;
+  }
+  if (activeBackend_ == PopupBackend::Wayland) {
+    if (x11Popup_ && x11Popup_->isMapped()) x11Popup_->hide();
+    if (waylandPopup_ && waylandPopup_->isReady()) {
+      waylandPopup_->present(buf);
+    }
+  } else {
+    if (waylandPopup_ && waylandPopup_->isMapped()) waylandPopup_->hide();
+    if (x11Popup_ && x11Popup_->connected()) {
+      x11Popup_->present(buf, lastCaret_);
+    }
+  }
+}
+
+void PopupController::enterExpanded() {
+  if (!app_ || !hasLastCandidates_ || renderer_.config().vertical) return;
+  const int ps = std::max(app_->core().pageSize(), 1);
+  const int h = std::max(app_->core().highlighted(), 0);
+  const int collapsedStart = (h / ps) * ps;
+  const float lockedW = renderer_.lastLayout().width > 0.0f ? renderer_.lastLayout().width : keepWidth_;
+  expanded_.enter(collapsedStart, h, lockedW);
+  refreshExpanded(/*preserveWindow=*/false);
+}
+
+void PopupController::refreshExpanded(bool preserveWindow) {
+  if (!expanded_.active() || !app_) return;
+  if (!preserveWindow) {
+    expandedHasMore_ = false;
+    expandedItems_ = app_->core().candidateWindow(expanded_.pageStart(), expanded_.fetchCount(), expandedHasMore_);
+    if (expandedItems_.empty() && expanded_.pageStart() > 0) {
+      expanded_.enter(0, 0, expanded_.lockedWidth());
+      expandedItems_ = app_->core().candidateWindow(0, expanded_.fetchCount(), expandedHasMore_);
+    }
+    if (expandedItems_.empty()) {
+      collapse();
+      app_->update();
+      return;
+    }
+    expanded_.setFetchResult(static_cast<int>(expandedItems_.size()), expandedHasMore_);
+  }
+
+  const float scale = (activeBackend_ == PopupBackend::Wayland && waylandPopup_) ? waylandPopup_->scale()
+                      : (activeBackend_ == PopupBackend::X11 && x11Popup_)       ? x11Popup_->scale()
+                                                                                 : 1.0f;
+
+  RenderedBuffer buf;
+  for (int iter = 0; iter < 8; ++iter) {
+    RenderState st = lastRenderState_;
+    st.expanded = true;
+    st.maxRows = kExpandedRows;
+    st.keepWidth = expanded_.lockedWidth();
+    st.maxWidth = (activeBackend_ == PopupBackend::Wayland && waylandPopup_) ? waylandPopup_->maxLogicalWidth()
+                  : (activeBackend_ == PopupBackend::X11 && x11Popup_)       ? x11Popup_->monitorLogicalWidth(lastCaret_)
+                                                                             : st.maxWidth;
+    st.page.items = expandedItems_;
+    st.page.labels.clear();
+    st.page.cursor = expanded_.cursor();
+    st.page.hasPrev = expanded_.hasPrev();
+    st.page.hasNext = expandedHasMore_;
+    st.resolveCursor = [this](const ExpandedGridMetrics &m) {
+      return expanded_.needsBackwardAlign(m.visibleCount) ? 0 : expanded_.applyMetrics(m);
+    };
+
+    buf = renderer_.renderCandidates(st, scale);
+    const int trim = expanded_.alignBackwardTrim(static_cast<int>(renderer_.lastLayout().cells.size()));
+    if (trim <= 0 || trim >= static_cast<int>(expandedItems_.size())) break;
+    expandedItems_.erase(expandedItems_.begin(), expandedItems_.begin() + trim);
+  }
+  presentBuffer(buf);
+}
+
+bool PopupController::handleKey(const Key &key) {
+  if (!app_ || (!expanded_.active() && !expanded_.hasSwallowed())) return false;
+  const auto res = expanded_.handleKey(key, renderer_.lastLayout().expandedMetrics(), app_->core().pageSize());
+  switch (res.kind) {
+    case ExpandedKeyResult::Kind::PassThrough:
+      if (!key.release && !isModifier(key.sym)) collapse();
+      return false;
+    case ExpandedKeyResult::Kind::Swallow:
+      return true;
+    case ExpandedKeyResult::Kind::Redraw:
+      refreshExpanded(/*preserveWindow=*/true);
+      return true;
+    case ExpandedKeyResult::Kind::FetchPage:
+      refreshExpanded(/*preserveWindow=*/false);
+      return true;
+    case ExpandedKeyResult::Kind::SelectGlobal:
+      collapse();
+      app_->core().selectExpandedCandidate(res.globalIndex);
+      app_->update();
+      return true;
+    case ExpandedKeyResult::Kind::Collapse:
+      if (res.globalIndex >= 0) app_->core().highlightCandidate(res.globalIndex);
+      collapse();
+      app_->update();
+      return true;
+  }
+  return false;
 }
 
 void PopupController::showUpdate(PopupBackend backend, const PanelUpdate &update, Lang lang, Lang uiLang,
@@ -120,8 +233,9 @@ void PopupController::showUpdate(PopupBackend backend, const PanelUpdate &update
   const bool hasNotice = !update.notice.empty();
 
   if (!hasCandidates && !hasNotice) {
+    collapse();
     if (!showingNotice_) {
-      hide(/*immediate=*/true);
+      hidePopup(/*clearSwallow=*/false);
     }
     return;
   }
@@ -145,6 +259,27 @@ void PopupController::showUpdate(PopupBackend backend, const PanelUpdate &update
       segs.push_back(seg.text);
     }
     const std::string word = pageWord(segs, hi, lang == Lang::Chinese);
+
+    if (expanded_.active()) {
+      if (update.page.empty() || renderer_.config().vertical || word != pageWord_) {
+        collapse();
+      } else {
+        lastRenderState_.preedit = update.preedit;
+        lastRenderState_.preeditInPanel = update.preeditInPanel;
+        lastRenderState_.aux = update.aux;
+        lastRenderState_.lang = lang;
+        lastRenderState_.uiLang = uiLang;
+        lastRenderState_.traditional = traditional;
+        lastRenderState_.maxWidth = (backend == PopupBackend::Wayland && waylandPopup_)
+                                        ? waylandPopup_->maxLogicalWidth()
+                                        : (backend == PopupBackend::X11 && x11Popup_)
+                                              ? x11Popup_->monitorLogicalWidth(caret)
+                                              : 1200.0f;
+        refreshExpanded(/*preserveWindow=*/false);
+        return;
+      }
+    }
+
     const bool alreadyVisible = (backend == PopupBackend::Wayland && waylandPopup_ && waylandPopup_->isMapped()) ||
                                 (backend == PopupBackend::X11 && x11Popup_ && x11Popup_->isMapped());
     const float keepW = (alreadyVisible && hasLastCandidates_ && word == pageWord_) ? keepWidth_ : 0.0f;
@@ -168,6 +303,7 @@ void PopupController::showUpdate(PopupBackend backend, const PanelUpdate &update
     hasLastCandidates_ = true;
     lastRenderState_ = std::move(st);
   } else {
+    collapse();
     // Language indicator pill.
     if (backend == PopupBackend::X11 && !caret.valid) {
       // Suppress floating language switch pills when X11 client provided no caret coordinates (#446/#717).
@@ -190,22 +326,7 @@ void PopupController::showUpdate(PopupBackend backend, const PanelUpdate &update
     armNoticeTimer();
   }
 
-  if (buf.empty()) {
-    hide(/*immediate=*/true);
-    return;
-  }
-
-  if (backend == PopupBackend::Wayland) {
-    if (x11Popup_ && x11Popup_->isMapped()) x11Popup_->hide();
-    if (waylandPopup_ && waylandPopup_->isReady()) {
-      waylandPopup_->present(buf);
-    }
-  } else {
-    if (waylandPopup_ && waylandPopup_->isMapped()) waylandPopup_->hide();
-    if (x11Popup_ && x11Popup_->connected()) {
-      x11Popup_->present(buf, caret);
-    }
-  }
+  presentBuffer(buf);
 }
 
 void PopupController::repositionX11(const CaretRect &caret) {
@@ -215,8 +336,9 @@ void PopupController::repositionX11(const CaretRect &caret) {
   }
 }
 
-void PopupController::hide(bool) {
+void PopupController::hidePopup(bool clearSwallow) {
   disarmNoticeTimer();
+  collapse(clearSwallow);
   showingNotice_ = false;
   hasLastCandidates_ = false;
   pageWord_.clear();
@@ -225,15 +347,43 @@ void PopupController::hide(bool) {
   if (x11Popup_) x11Popup_->hide();
 }
 
+void PopupController::hide(bool) { hidePopup(/*clearSwallow=*/true); }
+
 void PopupController::hideNotice() {
   if (showingNotice_) {
-    hide(/*immediate=*/true);
+    hidePopup(/*clearSwallow=*/false);
   }
 }
 
 void PopupController::handleClick(float logicalX, float logicalY) {
   if (!app_ || showingNotice_) return;
   const int at = renderer_.lastLayout().hit(logicalX, logicalY);
+  if (at == CandidateLayout::kExpand) {
+    if (!expanded_.active()) {
+      enterExpanded();
+    } else {
+      const int globalCur = expanded_.globalCursor();
+      collapse();
+      if (globalCur >= 0) app_->core().highlightCandidate(globalCur);
+      app_->update();
+    }
+    return;
+  }
+  if (expanded_.active()) {
+    if (at >= 0) {
+      const int globalIdx = expanded_.pageStart() + at;
+      collapse();
+      app_->core().selectExpandedCandidate(globalIdx);
+      app_->update();
+    } else if (at == CandidateLayout::kPrev || at == CandidateLayout::kNext) {
+      const int visible = static_cast<int>(renderer_.lastLayout().cells.size());
+      const bool moved = (at == CandidateLayout::kNext)
+                             ? expanded_.pageNext(visible)
+                             : expanded_.pagePrev(visible, app_->core().pageSize());
+      if (moved) refreshExpanded(/*preserveWindow=*/false);
+    }
+    return;
+  }
   if (at >= 0) {
     app_->core().select(at);
     app_->update();
@@ -245,6 +395,13 @@ void PopupController::handleClick(float logicalX, float logicalY) {
 
 void PopupController::handleScroll(bool nextPage) {
   if (!app_ || showingNotice_) return;
+  if (expanded_.active()) {
+    const int visible = static_cast<int>(renderer_.lastLayout().cells.size());
+    const bool moved = nextPage ? expanded_.pageNext(visible)
+                                : expanded_.pagePrev(visible, app_->core().pageSize());
+    if (moved) refreshExpanded(/*preserveWindow=*/false);
+    return;
+  }
   const auto &l = renderer_.lastLayout();
   if (nextPage ? l.hasNext : l.hasPrev) {
     app_->core().changePage(nextPage);
@@ -254,6 +411,10 @@ void PopupController::handleScroll(bool nextPage) {
 
 void PopupController::handleScaleChanged(float newScale) {
   if (activeBackend_ != PopupBackend::Wayland || !waylandPopup_ || !waylandPopup_->isMapped()) return;
+  if (expanded_.active()) {
+    refreshExpanded(/*preserveWindow=*/true);
+    return;
+  }
   RenderedBuffer buf;
   if (hasLastCandidates_) {
     RenderState st = lastRenderState_;

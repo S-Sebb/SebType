@@ -1,5 +1,6 @@
 // SebType standalone Linux daemon host adapter over sebtype::Core. Apache-2.0, SebType.
 #include "app.h"
+#include "ui/popup_controller.h"
 
 #include <sebtype/hosts.h>
 #include <zh_lm.h>
@@ -373,6 +374,7 @@ void SebTypeApp::modelReady(Lang lang) {
 }
 
 void SebTypeApp::focusApp(const std::string &app, bool preserveShift) {
+  if (popupController_) popupController_->collapse(/*clearSwallow=*/true);
   activeAppId_ = app;
   core_->focusApp(app, preserveShift);
   updateStatus();
@@ -403,6 +405,7 @@ void SebTypeApp::clearActiveFrontend(FrontendSink *sink) {
 bool SebTypeApp::processKey(const Key &key, FrontendSink *sink) {
   FrontendSink *target = sink ? sink : activeFrontend_;
   if (target && typesText(key)) target->hideNotice();
+  if (popupController_ && popupController_->handleKey(key)) return true;
   const bool taken = core_->key(key);
   update(target);
   return taken;
@@ -536,6 +539,7 @@ Lang SebTypeApp::langFromId(const std::string &id) {
 }
 
 void SebTypeApp::selectLanguage(Lang lang) {
+  if (popupController_) popupController_->collapse(/*clearSwallow=*/true);
   core_->selectLanguage(lang);
   update(activeFrontend_);
 }
@@ -545,6 +549,7 @@ void SebTypeApp::selectLanguage(const std::string &id) {
 }
 
 void SebTypeApp::toggleLanguage() {
+  if (popupController_) popupController_->collapse(/*clearSwallow=*/true);
   core_->toggleLanguage();
   update(activeFrontend_);
 }

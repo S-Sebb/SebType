@@ -38,6 +38,11 @@ struct RenderState {
   bool traditional = false;
   float keepWidth = 0.0f;
   float maxWidth = 10000.0f;
+  bool expanded = false;
+  int maxRows = kExpandedRows;
+  // Optional callback invoked after expanded layout computes rows & cell centers to resolve pending
+  // cursor placement (e.g. Last / TopRowNearestX / BottomRowNearestX) before drawing pixels.
+  std::function<int(const ExpandedGridMetrics &)> resolveCursor;
 };
 
 struct PillState {

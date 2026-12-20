@@ -47,9 +47,18 @@ class PopupController {
   void hide(bool immediate = true);
   void hideNotice();
 
- private:
+  bool isExpanded() const { return expanded_.active(); }
+  void collapse(bool clearSwallow = false);
+  // Handles navigation/selection/collapse keys while expanded; returns true when consumed.
+  bool handleKey(const Key &key);
   void handleClick(float logicalX, float logicalY);
   void handleScroll(bool nextPage);
+
+ private:
+  void hidePopup(bool clearSwallow);
+  void enterExpanded();
+  void refreshExpanded(bool preserveWindow = false);
+  void presentBuffer(const RenderedBuffer &buf);
   void handleScaleChanged(float newScale);
   void armNoticeTimer();
   void disarmNoticeTimer();
@@ -71,8 +80,11 @@ class PopupController {
   PopupBackend activeBackend_ = PopupBackend::Wayland;
   std::string pageWord_;
   float keepWidth_ = 0.0f;
+  ExpandedGridState expanded_;
+  std::vector<Candidate> expandedItems_;
+  bool expandedHasMore_ = false;
 
-  // Cached last render payload so fractional scale changes can re-render immediately.
+  // Cached last render payload so fractional scale changes and expanded mode can re-render immediately.
   bool hasLastCandidates_ = false;
   RenderState lastRenderState_{};
   PillState lastPillState_{};
