@@ -157,6 +157,9 @@ HRESULT registerServer() {
                         IID_ITfInputProcessorProfileMgr, reinterpret_cast<void **>(&profiles));
   if (FAILED(hr)) return hr;
   for (const Profile &p : kProfiles) {
+    // hklSubstitute=nullptr lets Windows attach the language's default layout (US QWERTY for 0x0409);
+    // dwPreferredLayout must be 0 per msctf.h; bEnabledByDefault=TRUE is required so Windows does not
+    // disable the profile whenever the user's language list changes (#65).
     hr = profiles->RegisterProfile(*p.clsid, p.lang, *p.guid, p.name, static_cast<ULONG>(wcslen(p.name)),
                                    p.icon ? path : L"", p.icon ? static_cast<ULONG>(wcslen(path)) : 0,
                                    p.icon ? static_cast<UINT>(-p.icon) : 0, nullptr, 0, TRUE, 0);

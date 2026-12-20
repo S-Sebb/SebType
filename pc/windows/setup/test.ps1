@@ -1218,7 +1218,8 @@ namespace SebTypeSetupTest {
         $iconFile = $reg.GetValue('IconFile')
         $iconIndex = $reg.GetValue('IconIndex')
         if ($name -ne 'English') { throw "the English input method reads '$name'" }
-        if ($iconFile -ne "$App\sebtype.dll" -or $iconIndex -ne -112) { throw "the English profile icon is '$iconFile' ($iconIndex), want '$App\sebtype.dll' (-112)" }
+        # HKLM CTF\TIP is shared across 64/32-bit views and Inno registers x86\sebtype.dll second; both carry IDI_EN.
+        if ($iconFile -notin "$App\sebtype.dll", "$App\x86\sebtype.dll" -or $iconIndex -ne -112) { throw "the English profile icon is '$iconFile' ($iconIndex), want '$App\sebtype.dll' or '$App\x86\sebtype.dll' (-112)" }
         'named English; zero-overhead passthrough profile with en taskbar icon (#846)'
       }
     }

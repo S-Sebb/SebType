@@ -437,6 +437,8 @@ namespace SebType {
     static readonly Guid CLSID_TF_InputProcessorProfiles = new Guid("33c53a50-f456-4884-b049-85fd643ecfed");
     static readonly Guid GUID_TFCAT_TIP_KEYBOARD = new Guid("34745c63-b2f0-4784-8b67-5e12c8701a31");
     static readonly Guid GUID_LBI_INPUTMODE = new Guid("2C77A81E-41CC-4178-A3A7-5F8A987568E6");
+    static readonly Guid SebTypeEnClsid = new Guid("5F3A9C1E-2B74-4D8A-9E61-7C4B8A1D3E05");
+    static readonly Guid SebTypeEnProfile = new Guid("9C6E4D12-7A3B-4E8F-B251-3D8C6F9E1A42");
 
     static uint threadId;
 
@@ -583,7 +585,7 @@ namespace SebType {
           if (m.message == 0x100 && m.hwnd == store.Hwnd) {
             if ((int)m.wParam == 0x25) Left();
             if ((int)m.wParam == AwayOn) threadMgr.SetFocus(OtherMgr());
-            if ((int)m.wParam == LeaveOn) try { ActivateLayoutNow(0x409, "00000409"); } catch { }
+            if ((int)m.wParam == LeaveOn) try { ActivateEnglishNow(); } catch { }
             if ((int)m.wParam == StallOn)
               for (var until = Environment.TickCount + 1500; Environment.TickCount < until; Thread.Sleep(10)) {
                 MSG timer;
@@ -805,6 +807,21 @@ namespace SebType {
       var mgr = (ITfInputProcessorProfileMgr)Activator.CreateInstance(System.Type.GetTypeFromCLSID(CLSID_TF_InputProcessorProfiles));
       Guid none = Guid.Empty, noProfile = Guid.Empty;
       mgr.ActivateProfile(2 /* TF_PROFILETYPE_KEYBOARDLAYOUT */, langid, ref none, ref noProfile, LoadKeyboardLayout(klid, 0), 0x10000000 | 0x4);
+    }
+    // Activates SebType's English passthrough profile when enabled, falling back to the plain US layout (#846).
+    static void ActivateEnglishNow() {
+      try {
+        var profiles = (ITfInputProcessorProfiles)Activator.CreateInstance(System.Type.GetTypeFromCLSID(CLSID_TF_InputProcessorProfiles));
+        var clsid = SebTypeEnClsid;
+        var profile = SebTypeEnProfile;
+        int on;
+        profiles.IsEnabledLanguageProfile(ref clsid, 0x409, ref profile, out on);
+        if (on != 0) {
+          ((ITfInputProcessorProfileMgr)profiles).ActivateProfile(1 /* TF_PROFILETYPE_INPUTPROCESSOR */, 0x409, ref clsid, ref profile, IntPtr.Zero, 0x10000000 | 0x4);
+          return;
+        }
+      } catch { }
+      ActivateLayoutNow(0x409, "00000409");
     }
     // "<langid hex> <clsid>" of the active keyboard input method, e.g. "0411 {10A67BC8-...}".
     public static string Active() {

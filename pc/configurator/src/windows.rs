@@ -221,19 +221,23 @@ fn with_text_service(
         }
         let tag = TAGS.iter().find(|(i, _)| *i == id).unwrap().1;
         match out.iter_mut().find(|(t, _)| t == tag) {
-            Some((_, tips)) if tips.split(',').any(|t| t.eq_ignore_ascii_case(tip)) => {}
             Some((_, tips)) => {
-                // For English, replace the default US layout with SebType's English profile so
-                // Win+Space does not cycle through two US English entries (#846).
-                let rest: Vec<&str> = tips
-                    .split(',')
-                    .filter(|t| !t.is_empty() && !(id == "en" && t.eq_ignore_ascii_case(US_TIP)))
-                    .collect();
-                *tips = if rest.is_empty() {
-                    tip.to_string()
-                } else {
-                    format!("{tip},{}", rest.join(","))
-                };
+                let has_tip = tips.split(',').any(|t| t.eq_ignore_ascii_case(tip));
+                // For English, also strip the default US layout even when EN_TIP is already present
+                // so Win+Space never cycles through two US English entries (#846).
+                let has_us = id == "en" && tips.split(',').any(|t| t.eq_ignore_ascii_case(US_TIP));
+                if !has_tip || has_us {
+                    let mut kept: Vec<&str> = tips
+                        .split(',')
+                        .filter(|t| {
+                            !t.is_empty() && !(id == "en" && t.eq_ignore_ascii_case(US_TIP))
+                        })
+                        .collect();
+                    if !has_tip {
+                        kept.insert(0, tip);
+                    }
+                    *tips = kept.join(",");
+                }
             }
             None => out.push((tag.to_string(), tip.to_string())),
         }
@@ -926,6 +930,33 @@ mod tests {
             with_text_service(
                 &list(&[
                     ("en-US", "0409:00000409,0409:00010409"),
+                    ("zh-Hans-CN", ZH_TIP),
+                    ("ja", JA_TIP),
+                ]),
+                &all,
+            ),
+            Some(list(&[
+                ("en-US", &format!("{EN_TIP},0409:00010409")),
+                ("zh-Hans-CN", ZH_TIP),
+                ("ja", JA_TIP),
+            ]))
+        );
+        // If Windows re-adds 0409:00000409 alongside EN_TIP, normalize it away while keeping Dvorak.
+        assert_eq!(
+            with_text_service(
+                &list(&[
+                    ("en-US", &format!("{EN_TIP},{US_TIP}")),
+                    ("zh-Hans-CN", ZH_TIP),
+                    ("ja", JA_TIP),
+                ]),
+                &all,
+            ),
+            Some(ready.clone())
+        );
+        assert_eq!(
+            with_text_service(
+                &list(&[
+                    ("en-US", &format!("{US_TIP},{EN_TIP},0409:00010409")),
                     ("zh-Hans-CN", ZH_TIP),
                     ("ja", JA_TIP),
                 ]),

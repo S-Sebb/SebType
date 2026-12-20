@@ -330,6 +330,11 @@ for ($i = 0; $i -lt 120 -and (Format-Languages (Get-Languages)) -ne (Format-Lang
 if ($i -eq 120) { throw "Windows didn't take the input methods $(Format-Languages $list)" }
 
 if ('en' -in $removed) {
+  $curDefault = Get-WinDefaultInputMethodOverride
+  if ($curDefault -and $curDefault.InputMethodTip -eq $EnTip) {
+    if ($state.DefaultInputMethod) { Set-WinDefaultInputMethodOverride -InputTip $state.DefaultInputMethod }
+    else { Remove-ItemProperty 'HKCU:\Control Panel\International\User Profile' InputMethodOverride -ErrorAction SilentlyContinue }
+  }
   Remove-Item "HKCU:\Software\Microsoft\CTF\TIP\$EnClsid\LanguageProfile\0x00000409" -Recurse -ErrorAction SilentlyContinue
   Write-Output 'user: English removed'
 }
@@ -373,6 +378,15 @@ if ('ja' -in $removed) {
 }
 
 if (-not $Undo) {
+  # If the account had an explicit default input method override pointing at the removed US layout,
+  # migrate it to SebType's English profile so new windows use SebType's English icon too (#846).
+  if ('en' -in $want) {
+    $curDefault = Get-WinDefaultInputMethodOverride
+    if ($curDefault -and $curDefault.InputMethodTip -eq $UsTip) {
+      Set-WinDefaultInputMethodOverride -InputTip $EnTip
+      Write-Output "user: default input method override updated to $EnTip"
+    }
+  }
   # Win+Space is the only language switch: no Alt+Shift / Ctrl+Shift switch keys (3 = none). Each app
   # window keeps its own input method, and a new one starts with the first in the list, the home language
   # (#665): a game started while another app types 中文 gets English keys.
@@ -445,7 +459,14 @@ if (-not $Undo) {
 }
 
 # Undo: the rest of how the account was before SebType.
-if ($state.DefaultInputMethod) { Set-WinDefaultInputMethodOverride -InputTip $state.DefaultInputMethod }
+if ($state.DefaultInputMethod) {
+  Set-WinDefaultInputMethodOverride -InputTip $state.DefaultInputMethod
+} else {
+  $curDefault = Get-WinDefaultInputMethodOverride
+  if ($curDefault -and $curDefault.InputMethodTip -in $EnTip, $ZhTip, $JaTip) {
+    Remove-ItemProperty 'HKCU:\Control Panel\International\User Profile' InputMethodOverride -ErrorAction SilentlyContinue
+  }
+}
 foreach ($f in $state.RegBackups) { Import-Key $f }
 # Windows makes text service settings for the account as engines come and go (SebType's, and Microsoft's
 # Japanese IME when Mozc goes): only the ones from before stay.
