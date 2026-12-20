@@ -4914,10 +4914,10 @@ TEST(ChinesePinyinModelTest, MultiWordFuzzyOffAndCompoundProtection) {
     EXPECT_NE(cf[0], "我们一起去洗饭") << testing::PrintToString(cf);
 
     const auto jttq = query("", "jintiantianqizenhao");
-    // Disabled-fuzzy demotions under fuzzy OFF are placed right after page 1 (pageSize=6 -> index 6..9),
-    // keeping page 1 clean of forbidden disabled-fuzzy candidates without burying them past Tier 3.
-    EXPECT_GE(rankOf(jttq, "今天天气真好"), 6) << testing::PrintToString(jttq);
-    EXPECT_LT(rankOf(jttq, "今天天气真好"), 10) << testing::PrintToString(jttq);
+    // Disabled-fuzzy demotions under fuzzy OFF stay off page 1 and never splice longer 6-char candidates
+    // behind shorter 4-char/2-char prefixes (#848).
+    const int jttqFuzzyRank = rankOf(jttq, "今天天气真好");
+    EXPECT_TRUE(jttqFuzzyRank < 0 || jttqFuzzyRank >= s.pageSize) << testing::PrintToString(jttq);
 
     // Longer-sentence fuzzy-OFF protection (no length-dependent exactCoherent cliff or cut-short 1-edit hijack),
     // real full-span dictionary word protection (yangzhiganlu -> 杨枝甘露 #1 over LM-generated 杨志干路),
@@ -5209,6 +5209,51 @@ TEST(ChinesePinyinModelTest, PartialPickKeepsZhLmActiveWithLockedPrefixContext) 
   eng->selectAt(0);
   EXPECT_EQ(eng->takeCommit(), "中国首都");
   EXPECT_FALSE(eng->composing());
+}
+
+// #848: PC Chinese LM-merged candidate lists (with deferred, misread, afterPage1, pageEnd) must preserve
+// monotonic descending character length across pages (3-char -> 2-char -> 1-char) for both sentences and words.
+TEST(ChinesePinyinModelTest, PcCandidateLengthOrderingMonotonicAcrossPages) {
+  PinyinPaths pp{ZH_DICT, 0, 0, "", /*touch=*/false};
+  auto base = makePinyin(pp);
+  ASSERT_TRUE(base->available());
+  Settings s;
+  s.pageSize = 6;
+  s.fuzzyPinyin = 0;
+  s.emoji = false;
+  base->applySettings(s, false);
+
+  ChineseModelPaths zhPaths{ZH_MODEL, 2};
+  zhPaths.synchronous = true;
+  zhPaths.nextWords = false;
+  zhPaths.fieldText = false;
+  zhPaths.polling = false;
+  auto eng = withChineseModel(std::move(base), zhPaths, nullptr);
+  eng->applySettings(s, false);
+
+  auto cpCount = [](std::string_view str) {
+    size_t count = 0;
+    for (unsigned char ch : str) {
+      if ((ch & 0xC0u) != 0x80u) ++count;
+    }
+    return count;
+  };
+
+  for (const char *in : {"ceshi", "nihaoma", "daxiaren", "weijianwei", "cunkuanji", "ranqifei", "zhongguoren",
+                         "shoudongfugaianzhuang", "ranqifeizhangjia", "diaozhenyanzhong", "doushao", "zouwei",
+                         "jintiantianqizenhao"}) {
+    eng->clear();
+    for (char c : std::string_view(in)) eng->key({static_cast<uint32_t>(c), 0, false});
+    const auto cands = eng->candidates(30);
+    ASSERT_FALSE(cands.empty()) << in;
+    size_t prevLen = cpCount(cands[0].text);
+    for (size_t i = 1; i < cands.size(); ++i) {
+      const size_t len = cpCount(cands[i].text);
+      EXPECT_LE(len, prevLen) << "in=" << in << " length increased at index " << i << ": " << cands[i - 1].text
+                              << " (" << prevLen << ") -> " << cands[i].text << " (" << len << ")";
+      prevLen = len;
+    }
+  }
 }
 #endif
 #endif

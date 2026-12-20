@@ -32,6 +32,7 @@ struct JaCandidate {
   bool learned = false;
   bool myWord = false;
   bool fromHistory = false;
+  bool singleWord = false;
 };
 
 struct BunsetsuSegment {

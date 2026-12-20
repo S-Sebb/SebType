@@ -3723,3 +3723,107 @@ TEST(PinyinEngineTest, PrecedingContextActivatesWordBigramsBeforeLm) {
   EXPECT_EQ(engine->candidates(4)[0].text, "股市");
   engine->clear();
 }
+
+// #848: Multi-syllable candidates must order monotonically longest-first (3-char -> 2-char -> 1-char)
+// across pages for both composed sentences (out[0].sentence == true) and exact real words.
+TEST(PinyinLatticeTest, MonotonicDescendingLengthOrderAcrossPages) {
+  auto cpCount = [](std::string_view s) {
+    size_t count = 0;
+    for (unsigned char ch : s) {
+      if ((ch & 0xC0u) != 0x80u) ++count;
+    }
+    return count;
+  };
+  auto expectDescending = [&](const std::vector<DecodedCandidate> &list, std::string_view label) {
+    ASSERT_FALSE(list.empty()) << label;
+    size_t prevLen = cpCount(list[0].text);
+    for (size_t i = 1; i < list.size(); ++i) {
+      const size_t len = cpCount(list[i].text);
+      EXPECT_LE(len, prevLen) << label << " length increased at index " << i << ": " << list[i - 1].text << " ("
+                              << prevLen << ") -> " << list[i].text << " (" << len << ")";
+      prevLen = len;
+    }
+  };
+
+  // 1. Synthetic fixture: 3-syllable pure sentence with >4 two-char aligned prefixes (would fail old multiCap=4),
+  //    unaligned 2-char split prefix, and 1+2 diversity candidates; plus 3-syllable exact real word with competing
+  //    synthetic combos.
+  MiniDictBuilder b;
+  b.addChar("大", {"da"}, -5.0f);
+  b.addChar("打", {"da"}, -5.5f);
+  b.addChar("达", {"da"}, -6.0f);
+  b.addChar("答", {"da"}, -6.5f);
+  b.addChar("搭", {"da"}, -7.0f);
+  b.addChar("下", {"xia"}, -5.2f);
+  b.addChar("侠", {"xia"}, -6.5f);
+  b.addChar("夏", {"xia"}, -6.8f);
+  b.addChar("虾", {"xia"}, -7.5f);
+  b.addChar("瞎", {"xia"}, -8.0f);
+  b.addChar("吓", {"xia"}, -8.2f);
+  b.addChar("西", {"xi"}, -6.0f);
+  b.addChar("人", {"ren"}, -4.8f);
+  b.addChar("仁", {"ren"}, -7.2f);
+  b.addChar("任", {"ren"}, -7.5f);
+  b.addWord("打下", {"da", "xia"}, -9.0f);
+  b.addWord("大侠", {"da", "xia"}, -9.5f);
+  b.addWord("大夏", {"da", "xia"}, -9.8f);
+  b.addWord("大虾", {"da", "xia"}, -10.0f);
+  b.addWord("打瞎", {"da", "xia"}, -10.5f);
+  b.addWord("大西", {"da", "xi"}, -9.2f);  // unaligned 2-char split for "da xia ren"
+  b.addWord("吓人", {"xia", "ren"}, -10.2f);
+  b.addWord("虾仁", {"xia", "ren"}, -11.0f);
+
+  b.addChar("中", {"zhong"}, -5.0f);
+  b.addChar("种", {"zhong"}, -6.0f);
+  b.addChar("重", {"zhong"}, -6.2f);
+  b.addChar("国", {"guo"}, -5.2f);
+  b.addChar("古", {"gu"}, -6.5f);
+  b.addWord("中国", {"zhong", "guo"}, -7.5f);
+  b.addWord("钟国", {"zhong", "guo"}, -10.0f);
+  b.addWord("中古", {"zhong", "gu"}, -9.0f);  // unaligned 2-char split for "zhong guo ren"
+  b.addWord("中国人", {"zhong", "guo", "ren"}, -9.0f);
+
+  PinyinDict dict;
+  ASSERT_TRUE(dict.openBuffer(b.build()));
+  PinyinLattice lattice;
+  lattice.init(&dict, /*touch=*/false);
+
+  const auto dxr = lattice.decode("daxiaren", nullptr, 40, false);
+  ASSERT_TRUE(dxr[0].sentence);
+  expectDescending(dxr, "synthetic daxiaren");
+  // All 5 aligned 2-char prefixes (including 5th "打瞎") must precede all 1-char prefixes ("大").
+  const auto daXia5 = std::ranges::find(dxr, "打瞎", &DecodedCandidate::text);
+  const auto da1 = std::ranges::find(dxr, "大", &DecodedCandidate::text);
+  ASSERT_NE(daXia5, dxr.end());
+  ASSERT_NE(da1, dxr.end());
+  EXPECT_LT(daXia5, da1);
+  // 1+2 diversity candidate "大虾仁" (3-char) stays in the 3-char tier before 2-char prefixes.
+  const auto daXiaRen = std::ranges::find(dxr, "大虾仁", &DecodedCandidate::text);
+  const auto daXia2 = std::ranges::find(dxr, "打下", &DecodedCandidate::text);
+  ASSERT_NE(daXiaRen, dxr.end());
+  ASSERT_NE(daXia2, dxr.end());
+  EXPECT_LT(daXiaRen, daXia2);
+
+  const auto zgr = lattice.decode("zhongguoren", nullptr, 40, false);
+  ASSERT_FALSE(zgr[0].sentence);
+  EXPECT_EQ(zgr[0].text, "中国人");
+  expectDescending(zgr, "synthetic zhongguoren");
+
+  // 2. Real zh.dict (when available): verify monotonic descending length across 48 candidates on PC.
+  const char *dictEnv = std::getenv("SEBTYPE_TEST_ZH_DICT");
+#ifdef SEBTYPE_ZH_DICT
+  const std::string realDict = (dictEnv && *dictEnv) ? std::string(dictEnv) : std::string(SEBTYPE_ZH_DICT);
+#else
+  const std::string realDict = (dictEnv && *dictEnv) ? std::string(dictEnv) : std::string{};
+#endif
+  if (!realDict.empty() && fs::exists(realDict)) {
+    PinyinDict rd;
+    ASSERT_TRUE(rd.openFile(realDict));
+    PinyinLattice rl;
+    rl.init(&rd, /*touch=*/false);
+    for (const char *in : {"nihaoma", "daxiaren", "weijianwei", "cunkuanji", "ranqifei", "zhongguoren",
+                           "shoudongfugaianzhuang", "ranqifeizhangjia", "ceshi", "shenji"}) {
+      expectDescending(rl.decode(in, nullptr, 48, false), in);
+    }
+  }
+}
