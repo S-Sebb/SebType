@@ -397,7 +397,7 @@ class JapaneseEngine final : public Engine, public ja::ModelBridge {
   }
 
   void highlightAt(int index) override {
-    if (index < 0) return;
+    if (touch_ || index < 0) return;
     if (state_ == State::Conversion && focusedSeg_ < segments_.size()) {
       ensureSegmentCandidates(focusedSeg_);
       auto &seg = segments_[focusedSeg_];

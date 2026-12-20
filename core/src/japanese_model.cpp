@@ -401,11 +401,15 @@ class JapaneseModel final : public Engine {
   }
 
   void highlightAt(int index) override {
-    syncApplied();
     if (bridge_ && !bridge_->isTouch()) {
+      // Match PC select()/selectExpanded(): invalidate any pending conversion result so a late
+      // rerank cannot snap the highlight back to 0 after collapsing expanded mode.
+      changed(/*enteredConversion=*/false, false);
       base_->highlightAt(index);
+      changed(/*enteredConversion=*/false, false);
       return;
     }
+    syncApplied();
     if (modelShown_ && base_->composing()) {
       if (Candidate c; candidateAt(index, c)) highlight_ = index;
       return;

@@ -923,6 +923,44 @@ TEST(ExpandedGridTest, BackwardPagingFromMidOffsetBoundsBeforePreviousPageStart)
   EXPECT_EQ(st.globalCursor(), 2);
 }
 
+TEST(ExpandedGridTest, BackwardPagingAlignsEndWhenCapacitySmallerThanOffset) {
+  // Expanding at offset 12 (no history) and pressing Left when the backward page can only fit 10 items:
+  // alignBackwardTrim() advances pageStart to 2 so the displayed page [2..11] ends cleanly at 11,
+  // and Last lands on global index 11 without skipping 10 or 11.
+  ExpandedGridState st;
+  st.enter(/*collapsedPageStart=*/12, /*collapsedHighlighted=*/12, /*collapsedWidth=*/360.0f);
+  ExpandedGridMetrics pageAt12;
+  pageAt12.visibleCount = 12;
+  pageAt12.rows = {{0, 6}, {6, 12}};
+  pageAt12.cellCenterX = {30, 90, 150, 210, 270, 330, 30, 90, 150, 210, 270, 330};
+  st.setFetchResult(30, true);
+  EXPECT_EQ(st.applyMetrics(pageAt12), 0);
+
+  auto r = st.handleKey({0xff51, 0, false}, pageAt12, 6);
+  EXPECT_EQ(r.kind, ExpandedKeyResult::Kind::FetchPage);
+  EXPECT_EQ(st.pageStart(), 0);
+  EXPECT_EQ(st.fetchCount(), 12);
+
+  // Fetch returned 12 items [0..11], but layout only fits 10 items.
+  st.setFetchResult(12, true);
+  EXPECT_TRUE(st.needsBackwardAlign(10));
+  const int trim = st.alignBackwardTrim(10);
+  EXPECT_EQ(trim, 2);
+  EXPECT_EQ(st.pageStart(), 2);
+
+  // Re-layout on the remaining 10 items [2..11]: all 10 fit, aligned at 12.
+  ExpandedGridMetrics aligned;
+  aligned.visibleCount = 10;
+  aligned.rows = {{0, 5}, {5, 10}};
+  aligned.cellCenterX = {30, 90, 150, 210, 270, 30, 90, 150, 210, 270};
+  EXPECT_FALSE(st.needsBackwardAlign(10));
+  EXPECT_EQ(st.alignBackwardTrim(10), 0);
+  EXPECT_EQ(st.applyMetrics(aligned), 9);
+  EXPECT_EQ(st.globalCursor(), 11);
+  EXPECT_TRUE(st.hasPrev());
+  EXPECT_TRUE(st.hasNext(10));
+}
+
 TEST_F(CoreTest, AFieldThatMustNotLearnTurnsLearningOffInEveryEngine) {
   core.selectLanguage(Lang::Chinese);
   core.key({'a'});

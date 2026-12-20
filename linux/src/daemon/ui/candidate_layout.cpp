@@ -154,7 +154,8 @@ void CandidateLayout::run(const Measure &measure) {
     if (expandedGrid) {
       for (Cell &c : cells) {
         c.labelBox = {};
-        c.ellipsize = false;
+        c.ellipsizeText = false;
+        c.ellipsizeComment = false;
         c.textBox = measure(c.text, 0.0f, 0.0f);
         c.commentBox = {};
         if (!c.comment.empty()) {
@@ -166,7 +167,8 @@ void CandidateLayout::run(const Measure &measure) {
     } else {
       for (Cell &c : cells) {
         float x = 0.0f;
-        c.ellipsize = false;
+        c.ellipsizeText = false;
+        c.ellipsizeComment = false;
         c.labelBox = c.label.empty() ? Box{} : measure(c.label, x, 0.0f);
         if (!c.label.empty()) x = c.labelBox.r + space;
         c.textBox = measure(c.text, x, 0.0f);
@@ -297,11 +299,11 @@ void CandidateLayout::run(const Measure &measure) {
             c.textBox.move(x + slot, y);
             const float commLeft = c.textBox.r + space;
             c.commentBox = {commLeft, y, std::min(commLeft + rawCommentW, x + cw), y + rawCommentH};
-            if (rawCommentW > c.commentBox.width()) c.ellipsize = true;
+            if (rawCommentW > c.commentBox.width()) c.ellipsizeComment = true;
           } else {
             c.textBox = {x + slot, y, x + slot + std::min(rawTextW, avail), y + rawTextH};
             c.commentBox = {};
-            if (rawTextW > avail || !c.comment.empty()) c.ellipsize = true;
+            if (rawTextW > avail) c.ellipsizeText = true;
           }
         } else {
           c.textBox.move(x + slot, y);

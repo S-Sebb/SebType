@@ -292,9 +292,9 @@ void CandidateWindow::draw() {
       // Labels take the candidate's colour, comments their own unless highlighted (Weasel's fallbacks).
       const UINT32 fg = hi ? style_.colors.candHiliteText : style_.colors.candText;
       if (!c.label.empty()) text(c.label, c.labelBox, fg);
-      text(c.text, c.textBox, fg, c.ellipsize);
+      text(c.text, c.textBox, fg, c.ellipsizeText);
       if (!c.comment.empty() && !c.commentBox.empty())
-        text(c.comment, c.commentBox, hi ? fg : style_.colors.comment, c.ellipsize);
+        text(c.comment, c.commentBox, hi ? fg : style_.colors.comment, c.ellipsizeComment);
     }
     // ‹ and ›: chevrons in the text's colour, faint where there is no page.
     auto chevron = [&](const Box &b, bool right, bool there) {
@@ -472,17 +472,6 @@ void CandidateWindow::showExpanded(const Reply &reply, bool preeditRow, const RE
     }
   }
   l.aux = utf16(reply.aux);
-  l.cells.clear();
-  l.cells.reserve(expandedItems_.size());
-  for (const auto &item : expandedItems_) {
-    CandidateLayout::Cell c;
-    c.text = utf16(item.text);
-    c.comment = utf16(item.comment);
-    l.cells.push_back(std::move(c));
-  }
-  l.hasPrev = expanded_.hasPrev();
-  l.hasNext = expandedHasMore_;
-  l.keepWidth = expanded_.lockedWidth();
 
   ScreenPixels screen;
   if (!create()) return;
@@ -498,11 +487,26 @@ void CandidateWindow::showExpanded(const Reply &reply, bool preeditRow, const RE
     }
     if (oldScale > 0 && style_.scale != oldScale) {
       expanded_.setLockedWidth(expanded_.lockedWidth() * style_.scale / oldScale);
-      l.keepWidth = expanded_.lockedWidth();
     }
   }
   caret_ = caret;
-  layout(caret);
+  for (int iter = 0; iter < 8; ++iter) {
+    l.cells.clear();
+    l.cells.reserve(expandedItems_.size());
+    for (const auto &item : expandedItems_) {
+      CandidateLayout::Cell c;
+      c.text = utf16(item.text);
+      c.comment = utf16(item.comment);
+      l.cells.push_back(std::move(c));
+    }
+    l.hasPrev = expanded_.hasPrev();
+    l.hasNext = expandedHasMore_;
+    l.keepWidth = expanded_.lockedWidth();
+    layout(caret);
+    const int trim = expanded_.alignBackwardTrim(static_cast<int>(l.cells.size()));
+    if (trim <= 0 || trim >= static_cast<int>(expandedItems_.size())) break;
+    expandedItems_.erase(expandedItems_.begin(), expandedItems_.begin() + trim);
+  }
   cursor_ = expanded_.applyMetrics(expandedMetrics());
   l.updateActiveRow(cursor_, [this](const std::wstring &text, float x, float y) { return measure(text, x, y); });
   place(caret);

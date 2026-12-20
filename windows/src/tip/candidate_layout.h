@@ -25,7 +25,7 @@ struct CandidateLayout {
   struct Cell {
     std::wstring label, text, comment;
     Box all, labelBox, textBox, commentBox;
-    bool ellipsize = false;
+    bool ellipsizeText = false, ellipsizeComment = false;
   };
   struct Row {
     int start = 0, end = 0;  // inclusive start, exclusive end within cells

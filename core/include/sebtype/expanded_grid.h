@@ -67,6 +67,7 @@ class ExpandedGridState {
     active_ = true;
     pageStart_ = std::max(0, collapsedPageStart);
     pageLimit_ = 0;
+    alignEnd_ = 0;
     cursor_ = std::max(0, collapsedHighlighted - pageStart_);
     lockedWidth_ = std::max(0.0f, collapsedWidth);
     pageHistory_.clear();
@@ -81,6 +82,7 @@ class ExpandedGridState {
     active_ = false;
     pageStart_ = 0;
     pageLimit_ = 0;
+    alignEnd_ = 0;
     cursor_ = 0;
     lockedWidth_ = 0.0f;
     pageHistory_.clear();
@@ -129,11 +131,42 @@ class ExpandedGridState {
     return cursor_;
   }
 
+  // True when a backward page without history did not fit all candidates up to alignEnd_ - 1,
+  // so the caller should trim from the front and re-layout before calling applyMetrics().
+  bool needsBackwardAlign(int visibleCount) const {
+    return alignEnd_ > 0 && visibleCount > 0 && pageStart_ + visibleCount < alignEnd_ && fetchedCount_ > 1;
+  }
+
+  // Advances pageStart_ within the already-fetched backward slice so the displayed page ends cleanly
+  // at alignEnd_ - 1 (no skipped candidates between the backward page and the previous page).
+  // Returns the number of leading items to trim from the fetched vector (> 0 means re-layout; 0 means aligned).
+  int alignBackwardTrim(int visibleCount) {
+    if (alignEnd_ <= 0 || visibleCount <= 0) {
+      alignEnd_ = 0;
+      return 0;
+    }
+    const int gap = alignEnd_ - (pageStart_ + visibleCount);
+    if (gap <= 0) {
+      alignEnd_ = 0;
+      return 0;
+    }
+    const int trim = std::min(gap, std::max(0, fetchedCount_ - 1));
+    if (trim <= 0) {
+      alignEnd_ = 0;
+      return 0;
+    }
+    pageStart_ += trim;
+    pageLimit_ = std::max(0, alignEnd_ - pageStart_);
+    fetchedCount_ = std::max(0, fetchedCount_ - trim);
+    return trim;
+  }
+
   bool pageNext(int visibleCount) {
     if (!active_ || visibleCount <= 0 || !hasNext(visibleCount)) return false;
     pageHistory_.push_back(pageStart_);
     pageStart_ += visibleCount;
     pageLimit_ = 0;
+    alignEnd_ = 0;
     cursor_ = 0;
     placement_ = ExpandedPlacement::First;
     return true;
@@ -150,6 +183,7 @@ class ExpandedGridState {
       pageStart_ = std::max(0, pageStart_ - step);
     }
     pageLimit_ = std::max(0, prevStart - pageStart_);
+    alignEnd_ = prevStart;
     cursor_ = 0;
     placement_ = ExpandedPlacement::First;
     return true;
@@ -325,6 +359,7 @@ class ExpandedGridState {
   bool active_ = false;
   int pageStart_ = 0;
   int pageLimit_ = 0;
+  int alignEnd_ = 0;
   int cursor_ = 0;
   float lockedWidth_ = 0.0f;
   std::vector<int> pageHistory_;

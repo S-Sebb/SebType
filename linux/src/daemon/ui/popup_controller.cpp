@@ -171,21 +171,29 @@ void PopupController::refreshExpanded(bool preserveWindow) {
                       : (activeBackend_ == PopupBackend::X11 && x11Popup_)       ? x11Popup_->scale()
                                                                                  : 1.0f;
 
-  RenderState st = lastRenderState_;
-  st.expanded = true;
-  st.maxRows = kExpandedRows;
-  st.keepWidth = expanded_.lockedWidth();
-  st.maxWidth = (activeBackend_ == PopupBackend::Wayland && waylandPopup_) ? waylandPopup_->maxLogicalWidth()
-                : (activeBackend_ == PopupBackend::X11 && x11Popup_)       ? x11Popup_->monitorLogicalWidth(lastCaret_)
-                                                                           : st.maxWidth;
-  st.page.items = expandedItems_;
-  st.page.labels.clear();
-  st.page.cursor = expanded_.cursor();
-  st.page.hasPrev = expanded_.hasPrev();
-  st.page.hasNext = expandedHasMore_;
-  st.resolveCursor = [this](const ExpandedGridMetrics &m) { return expanded_.applyMetrics(m); };
+  RenderedBuffer buf;
+  for (int iter = 0; iter < 8; ++iter) {
+    RenderState st = lastRenderState_;
+    st.expanded = true;
+    st.maxRows = kExpandedRows;
+    st.keepWidth = expanded_.lockedWidth();
+    st.maxWidth = (activeBackend_ == PopupBackend::Wayland && waylandPopup_) ? waylandPopup_->maxLogicalWidth()
+                  : (activeBackend_ == PopupBackend::X11 && x11Popup_)       ? x11Popup_->monitorLogicalWidth(lastCaret_)
+                                                                             : st.maxWidth;
+    st.page.items = expandedItems_;
+    st.page.labels.clear();
+    st.page.cursor = expanded_.cursor();
+    st.page.hasPrev = expanded_.hasPrev();
+    st.page.hasNext = expandedHasMore_;
+    st.resolveCursor = [this](const ExpandedGridMetrics &m) {
+      return expanded_.needsBackwardAlign(m.visibleCount) ? 0 : expanded_.applyMetrics(m);
+    };
 
-  const RenderedBuffer buf = renderer_.renderCandidates(st, scale);
+    buf = renderer_.renderCandidates(st, scale);
+    const int trim = expanded_.alignBackwardTrim(static_cast<int>(renderer_.lastLayout().cells.size()));
+    if (trim <= 0 || trim >= static_cast<int>(expandedItems_.size())) break;
+    expandedItems_.erase(expandedItems_.begin(), expandedItems_.begin() + trim);
+  }
   presentBuffer(buf);
 }
 

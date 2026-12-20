@@ -226,7 +226,8 @@ int main() {
       CHECK(exp.pigBox.empty());
     }
 
-    // Oversized candidate in expanded mode stays strictly locked to collapsed width and marks ellipsize.
+    // Oversized candidate in expanded mode stays strictly locked to collapsed width and sets
+    // ellipsizeText / ellipsizeComment independently.
     CandidateLayout oversized;
     oversized.vertical = false;
     oversized.picnic = picnic;
@@ -239,13 +240,15 @@ int main() {
     oversized.cells = {
         {L"", L"是", L""},
         {L"", L"一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十", L""},
-        {L"", L"时", L""},
+        {L"", L"时", L"这是一个非常非常非常非常非常非常非常非常长的注释说明"},
     };
     oversized.run(measure);
     CHECK(oversized.width == col.width);
-    CHECK(oversized.cells.size() == 3u && oversized.cells[1].ellipsize);
+    CHECK(oversized.cells.size() == 3u && oversized.cells[1].ellipsizeText && !oversized.cells[1].ellipsizeComment);
     CHECK(oversized.cells[1].all.r <= oversized.width - 12);
     CHECK(oversized.cells[1].textBox.r <= oversized.width - 12);
+    CHECK(!oversized.cells[2].ellipsizeText && oversized.cells[2].ellipsizeComment);
+    CHECK(oversized.cells[2].commentBox.r <= oversized.width - 12);
   }
 
   // No other page: no arrows.

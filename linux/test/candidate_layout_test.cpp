@@ -250,7 +250,8 @@ TEST(CandidateLayoutTest, ExpandedMultiRowLayoutGeometryHitTestAndPicnicPig) {
       EXPECT_TRUE(exp.pigBox.empty());
     }
 
-    // Oversized candidate in expanded mode keeps width strictly locked to collapsed width and sets ellipsize.
+    // Oversized candidate in expanded mode keeps width strictly locked to collapsed width and sets
+    // ellipsizeText / ellipsizeComment independently.
     CandidateLayout oversized;
     oversized.vertical = false;
     oversized.picnic = picnic;
@@ -260,16 +261,20 @@ TEST(CandidateLayoutTest, ExpandedMultiRowLayoutGeometryHitTestAndPicnicPig) {
     oversized.preedit = {"shi"};
     oversized.keepWidth = col.width;
     oversized.cells = {
-        {"", "是", "", {}, {}, {}, {}, false},
-        {"", "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十", "", {}, {}, {}, {}, false},
-        {"", "时", "", {}, {}, {}, {}, false},
+        {"", "是", "", {}, {}, {}, {}, false, false},
+        {"", "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十", "", {}, {}, {}, {}, false, false},
+        {"", "时", "这是一个非常非常非常非常非常非常非常非常长的注释说明", {}, {}, {}, {}, false, false},
     };
     oversized.run(fixedMeasure);
     EXPECT_FLOAT_EQ(oversized.width, col.width);
     ASSERT_EQ(oversized.cells.size(), 3u);
-    EXPECT_TRUE(oversized.cells[1].ellipsize);
+    EXPECT_TRUE(oversized.cells[1].ellipsizeText);
+    EXPECT_FALSE(oversized.cells[1].ellipsizeComment);
     EXPECT_LE(oversized.cells[1].all.r, oversized.width - 12.0f + 0.01f);
     EXPECT_LE(oversized.cells[1].textBox.r, oversized.width - 12.0f + 0.01f);
+    EXPECT_FALSE(oversized.cells[2].ellipsizeText);
+    EXPECT_TRUE(oversized.cells[2].ellipsizeComment);
+    EXPECT_LE(oversized.cells[2].commentBox.r, oversized.width - 12.0f + 0.01f);
   }
 }
 

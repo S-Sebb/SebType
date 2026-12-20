@@ -52,7 +52,8 @@ struct CandidateLayout {
     Box labelBox;
     Box textBox;
     Box commentBox;
-    bool ellipsize = false;
+    bool ellipsizeText = false;
+    bool ellipsizeComment = false;
   };
 
   // Inputs.
