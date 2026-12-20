@@ -13,5 +13,6 @@
 #define IDI_ZH_OFF 109
 #define IDI_HIRA_WAIT 110
 #define IDI_HIRA_OFF 111
+#define IDI_EN 112
 // SebType's pig at the start of the Picnic candidate window (#94, #162).
 #define IDR_PIG 201

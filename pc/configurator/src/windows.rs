@@ -21,11 +21,14 @@ pub fn ui_font(lang: &str) -> &'static str {
     }
 }
 const NO_WINDOW: u32 = 0x0800_0000; // CREATE_NO_WINDOW: no console flashes up for helper programs
-/// SebType's text service: its 中文 and 日本語 profiles (windows/src/tip/tip.h).
+/// SebType's text services: English passthrough, 中文, and 日本語 profiles (windows/src/tip/tip.h).
+const EN_TIP: &str =
+    "0409:{5F3A9C1E-2B74-4D8A-9E61-7C4B8A1D3E05}{9C6E4D12-7A3B-4E8F-B251-3D8C6F9E1A42}";
 const ZH_TIP: &str =
     "0804:{D4E5C593-4F73-475F-936C-0E29A6FE7A02}{8AA7DDAC-A4B8-4437-9C0B-8698879EC987}";
 const JA_TIP: &str =
     "0411:{D4E5C593-4F73-475F-936C-0E29A6FE7A02}{B148FB02-C235-45D6-996C-672C783ECD48}";
+const US_TIP: &str = "0409:00000409";
 /// SebType's languages as Windows language tags.
 const TAGS: [(&str, &str); 3] = [("en", "en-US"), ("zh", "zh-Hans-CN"), ("ja", "ja")];
 
@@ -171,6 +174,7 @@ pub fn set_langs(langs: &[(String, bool)]) -> io::Result<()> {
             .find(|(t, _)| t == tag)
             .map(|(_, tips)| tips.clone());
         let tips = tips.unwrap_or_else(|| match id.as_str() {
+            "en" => EN_TIP.into(),
             "zh" => ZH_TIP.into(),
             "ja" => JA_TIP.into(),
             _ => String::new(),
@@ -204,22 +208,33 @@ fn chosen() -> Vec<String> {
     }
 }
 
-/// The list with SebType's text service on each chosen 中文 and 日本語, the language added where it's gone;
-/// None when nothing is missing.
+/// The list with SebType's text service on each chosen English, 中文, and 日本語, the language added
+/// where it's gone; None when nothing is missing.
 fn with_text_service(
     list: &[(String, String)],
     chosen: &[String],
 ) -> Option<Vec<(String, String)>> {
     let mut out = list.to_vec();
-    for (id, tip) in [("zh", ZH_TIP), ("ja", JA_TIP)] {
+    for (id, tip) in [("en", EN_TIP), ("zh", ZH_TIP), ("ja", JA_TIP)] {
         if !chosen.iter().any(|c| c == id) {
             continue;
         }
         let tag = TAGS.iter().find(|(i, _)| *i == id).unwrap().1;
         match out.iter_mut().find(|(t, _)| t == tag) {
             Some((_, tips)) if tips.split(',').any(|t| t.eq_ignore_ascii_case(tip)) => {}
-            Some((_, tips)) if tips.is_empty() => *tips = tip.to_string(),
-            Some((_, tips)) => *tips = format!("{tip},{tips}"),
+            Some((_, tips)) => {
+                // For English, replace the default US layout with SebType's English profile so
+                // Win+Space does not cycle through two US English entries (#846).
+                let rest: Vec<&str> = tips
+                    .split(',')
+                    .filter(|t| !t.is_empty() && !(id == "en" && t.eq_ignore_ascii_case(US_TIP)))
+                    .collect();
+                *tips = if rest.is_empty() {
+                    tip.to_string()
+                } else {
+                    format!("{tip},{}", rest.join(","))
+                };
+            }
             None => out.push((tag.to_string(), tip.to_string())),
         }
     }
@@ -888,23 +903,42 @@ mod tests {
                 .map(|(t, tips)| (t.to_string(), tips.to_string()))
                 .collect()
         };
-        let both = ["zh".to_string(), "ja".to_string()];
+        let all = ["en".to_string(), "zh".to_string(), "ja".to_string()];
         let ready = list(&[
-            ("en-US", "0409:00000409"),
+            ("en-US", EN_TIP),
             ("zh-Hans-CN", ZH_TIP),
             ("ja", JA_TIP),
         ]);
-        assert_eq!(with_text_service(&ready, &both), None);
+        assert_eq!(with_text_service(&ready, &all), None);
         assert_eq!(
-            with_text_service(&list(&[("en-US", ""), ("zh-Hans-CN", ms_pinyin)]), &both),
+            with_text_service(
+                &list(&[("en-US", US_TIP), ("zh-Hans-CN", ms_pinyin)]),
+                &all,
+            ),
             Some(list(&[
-                ("en-US", ""),
+                ("en-US", EN_TIP),
                 ("zh-Hans-CN", &format!("{ZH_TIP},{ms_pinyin}")),
                 ("ja", JA_TIP)
             ]))
         );
-        // 中文 kept with Microsoft Pinyin only, as the person had it, when Setup didn't set it up.
-        let own = list(&[("zh-Hans-CN", ms_pinyin), ("ja", JA_TIP)]);
+        // Custom non-US English layouts (e.g. Dvorak) stay beside SebType's English profile.
+        assert_eq!(
+            with_text_service(
+                &list(&[
+                    ("en-US", "0409:00000409,0409:00010409"),
+                    ("zh-Hans-CN", ZH_TIP),
+                    ("ja", JA_TIP),
+                ]),
+                &all,
+            ),
+            Some(list(&[
+                ("en-US", &format!("{EN_TIP},0409:00010409")),
+                ("zh-Hans-CN", ZH_TIP),
+                ("ja", JA_TIP),
+            ]))
+        );
+        // English and 中文 kept as the person had them when Setup didn't set them up.
+        let own = list(&[("en-US", US_TIP), ("zh-Hans-CN", ms_pinyin), ("ja", JA_TIP)]);
         assert_eq!(with_text_service(&own, &["ja".to_string()]), None);
     }
 
