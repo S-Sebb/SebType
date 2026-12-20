@@ -12,6 +12,7 @@ from pathlib import Path
 
 SIZES = (16, 20, 24, 28, 32, 36, 40, 48, 56, 64)  # SM_CXSMICON at each scaling step
 STATES = (
+    "en",
     "zh",
     "zh-a",
     "zh-caps",

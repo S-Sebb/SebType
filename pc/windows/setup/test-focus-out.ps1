@@ -74,6 +74,7 @@ function Keys {
 function TypeText($s) { $chars = @($s.ToCharArray() | ForEach-Object { if ($_ -eq ' ') { 'space' } else { "$_" } }); Keys @chars }
 function Away { $tsf::Away($true); $tsf::Settle(800); $tsf::Away($false); $tsf::Settle(800) }
 $clsid = [Guid]'{D4E5C593-4F73-475F-936C-0E29A6FE7A02}'
+$enClsid = [Guid]'{5F3A9C1E-2B74-4D8A-9E61-7C4B8A1D3E05}'
 function Lang($lang, [switch]$Keep) {  # -Keep: the switch is under test, so the field keeps what it holds
   if ($lang -eq 'zh') { $tsf::Activate(0x804, $clsid, [Guid]'{8AA7DDAC-A4B8-4437-9C0B-8698879EC987}') }
   else { $tsf::Activate(0x411, $clsid, [Guid]'{B148FB02-C235-45D6-996C-672C783ECD48}') }
@@ -82,7 +83,7 @@ function Lang($lang, [switch]$Keep) {  # -Keep: the switch is under test, so the
 # The first input method in the person's language list that isn't SebType, made active for this process
 # only (the list stays as it is), or $null when there is none.
 function OtherKeyboard {
-  $tip = @((Get-WinUserLanguageList) | ForEach-Object { $_.InputMethodTips } | Where-Object { $_ -notmatch $clsid })[0]
+  $tip = @((Get-WinUserLanguageList) | ForEach-Object { $_.InputMethodTips } | Where-Object { $_ -notmatch $clsid -and $_ -notmatch $enClsid })[0]
   if (-not $tip) { return $null }
   $lang = [Convert]::ToUInt16($tip.Substring(0, 4), 16)
   if ($tip -match '^\w{4}:\{(.+)\}\{(.+)\}$') { $tsf::Activate($lang, [Guid]$Matches[1], [Guid]$Matches[2]) }

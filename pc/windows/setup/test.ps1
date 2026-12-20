@@ -120,10 +120,13 @@ function Wait-Until([int]$seconds, [scriptblock]$cond) {
 $user = 'sebtype-test'
 $AppKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{5C1E7A52-3D8B-4F7E-9E0B-7B3B5A1C7354}_is1'
 $App = "$env:ProgramFiles\SebType"
-# SebType's text service (windows/src/tip/tip.h), and the Weasel and Mozc SebType installed before #190.
+# SebType's text services (windows/src/tip/tip.h), and the Weasel and Mozc SebType installed before #190.
 $Clsid = '{D4E5C593-4F73-475F-936C-0E29A6FE7A02}'
+$EnClsid = '{5F3A9C1E-2B74-4D8A-9E61-7C4B8A1D3E05}'
+$EnProfile = '{9C6E4D12-7A3B-4E8F-B251-3D8C6F9E1A42}'
 $ZhProfile = '{8AA7DDAC-A4B8-4437-9C0B-8698879EC987}'
 $JaProfile = '{B148FB02-C235-45D6-996C-672C783ECD48}'
+$EnTip = "0409:$EnClsid$EnProfile"
 $ZhTip = "0804:$Clsid$ZhProfile"
 $JaTip = "0411:$Clsid$JaProfile"
 # Weixin IME (微信输入法, WeType), the 中文 reference of -Only compare (#674): installed on the test PC beforehand
@@ -477,7 +480,7 @@ if ($Typing) {
           if ($held -le 500 -or $try -eq 3) { throw "$lang`: the Shift tap didn't turn English on ('$quick'), Windows got Shift held $held ms" }
           "$held ms"
         }
-        if ($via -eq 'en') { $tsf::ActivateLayout(0x409, '00000409'); $tsf::Settle(500) } else { Field $via }
+        if ($via -eq 'en') { $tsf::Activate(0x409, [Guid]$EnClsid, [Guid]$EnProfile); $tsf::Settle(500) } else { Field $via }
         Field $lang
         $t = First $lang
         if ($t -ne $want[$lang]) { throw "$lang after $via and back gave '$t' (want $($want[$lang])), the Shift tap '$quick'" }
@@ -1066,7 +1069,7 @@ namespace SebTypeSetupTest {
     $l = Languages
     $shown = Configurator-Langs $p
     $win::Shot($p.MainWindowHandle, "$out\73-configurator-langs-$what.png")
-    if ($l -notlike "en-US[[]0409:00000409[]]*" -or $l -notlike "* ja[[]$JaTip[]]*" -or $l -like "*$ZhTip*") { throw "input methods $l after English and 日本語 only" }
+    if ($l -notlike "en-US[[]$EnTip[]]*" -or $l -notlike "* ja[[]$JaTip[]]*" -or $l -like "*$ZhTip*") { throw "input methods $l after English and 日本語 only" }
     $zh = if ($l -like '*zh-Hans-CN*') { 'on' } else { 'off' }
     # In Win+Space order, as Windows lists them.
     $sorted = [string[]]($shown -split ' '); [Array]::Sort($sorted, [StringComparer]::Ordinal)
@@ -1192,6 +1195,8 @@ namespace SebTypeSetupTest {
       }
       $dll = (Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\CLSID\$Clsid\InprocServer32" -ErrorAction SilentlyContinue).'(default)'
       if ($dll -ne "$App\sebtype.dll") { throw "the text service is registered as '$dll'" }
+      $enDll = (Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\CLSID\$EnClsid\InprocServer32" -ErrorAction SilentlyContinue).'(default)'
+      if ($enDll -ne "$App\sebtype.dll") { throw "the English text service is registered as '$enDll'" }
       $menu = Start-Menu
       if ($menu -notmatch '^SebType[^,]*\.lnk$') { throw "the Start menu has '$menu', want only SebType's settings shortcut" }
       "$(Split-Path -Leaf $setup) in $App; SebType's text service registered, no Weasel or Mozc; Start menu: $menu"
@@ -1206,27 +1211,43 @@ namespace SebTypeSetupTest {
       if ($t -ne 'Hotkey=3 Language Hotkey=3 Layout Hotkey=3' -or -not (Get-WinLanguageBarOption).IsLegacySwitchingMode) { throw "switch keys $t, per-window $((Get-WinLanguageBarOption).IsLegacySwitchingMode)" }
       'Alt+Shift and Ctrl+Shift off, an input method per app window (#665)'
     }
+    if ('en' -in $langs) {
+      Check "$round-english" {
+        $reg = Get-Item "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$EnClsid\LanguageProfile\0x00000409\$EnProfile"
+        $name = $reg.GetValue('Description')
+        $iconFile = $reg.GetValue('IconFile')
+        $iconIndex = $reg.GetValue('IconIndex')
+        if ($name -ne 'English') { throw "the English input method reads '$name'" }
+        # HKLM CTF\TIP is shared across 64/32-bit views and Inno registers x86\sebtype.dll second; both carry IDI_EN.
+        if ($iconFile -notin "$App\sebtype.dll", "$App\x86\sebtype.dll" -or $iconIndex -ne -112) { throw "the English profile icon is '$iconFile' ($iconIndex), want '$App\sebtype.dll' or '$App\x86\sebtype.dll' (-112)" }
+        'named English; zero-overhead passthrough profile with en taskbar icon (#846)'
+      }
+    }
     if ('zh' -in $langs) {
       Check "$round-chinese" {
-        $name = (Get-Item "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$Clsid\LanguageProfile\0x00000804\$ZhProfile").GetValue('Description')
+        $reg = Get-Item "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$Clsid\LanguageProfile\0x00000804\$ZhProfile"
+        $name = $reg.GetValue('Description')
         $conf = Get-Content "$env:APPDATA\SebType\sebtype.conf" -Encoding utf8 -ErrorAction SilentlyContinue
         $pages = @($conf) -match '^PageSize='
         if ($name -ne '中文') { throw "the Chinese input method reads '$name'" }
+        if ($null -ne $reg.GetValue('IconFile') -or $null -ne $reg.GetValue('IconIndex')) { throw "the Chinese profile still sets IconFile='$($reg.GetValue('IconFile'))' IconIndex='$($reg.GetValue('IconIndex'))' (#845)" }
         if (-not (Test-Path "$env:APPDATA\SebType\chinese") -or -not (Test-Path "$App\zh.dict") -or -not (Test-Path "$App\wb86.dict")) { throw 'SebType Chinese user folder or dictionaries (zh.dict, wb86.dict) missing' }
         if ($pageSize -eq 6) {
           if ($pages.Count -gt 0 -and $pages[0] -ne 'PageSize=6') { throw "sebtype.conf's page size: '$($pages -join ' | ')', want default 6 (#163)" }
         } elseif ($pages.Count -ne 1 -or $pages[0] -ne "PageSize=$pageSize") {
           throw "sebtype.conf's page size: '$($pages -join ' | ')', want $pageSize (#163)"
         }
-        "named 中文; native zh.dict + wb86.dict installed, %APPDATA%\SebType\chinese ready, $pageSize candidates per page"
+        "named 中文 (no duplicate profile icon); native zh.dict + wb86.dict installed, %APPDATA%\SebType\chinese ready, $pageSize candidates per page"
       }
     }
     if ('ja' -in $langs) {
       Check "$round-japanese" {
-        $name = (Get-Item "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$Clsid\LanguageProfile\0x00000411\$JaProfile").GetValue('Description')
+        $reg = Get-Item "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$Clsid\LanguageProfile\0x00000411\$JaProfile"
+        $name = $reg.GetValue('Description')
         if ($name -ne '日本語') { throw "the Japanese input method reads '$name'" }
+        if ($null -ne $reg.GetValue('IconFile') -or $null -ne $reg.GetValue('IconIndex')) { throw "the Japanese profile still sets IconFile='$($reg.GetValue('IconFile'))' IconIndex='$($reg.GetValue('IconIndex'))' (#845)" }
         if (-not (Test-Path "$env:APPDATA\SebType\japanese") -or -not (Test-Path "$App\ja.dict") -or -not (Test-Path "$App\japanese.sblm")) { throw 'SebType Japanese user folder or assets (ja.dict, japanese.sblm) missing' }
-        'named 日本語; native ja.dict + japanese.sblm installed, %APPDATA%\SebType\japanese ready'
+        'named 日本語 (no duplicate profile icon); native ja.dict + japanese.sblm installed, %APPDATA%\SebType\japanese ready'
       }
     }
   }
@@ -1428,7 +1449,7 @@ namespace SebTypeSetupTest {
       $legacyLearned | ForEach-Object { New-Item -Force $_ | Out-Null }
       [IO.File]::WriteAllText("$env:USERPROFILE\AppData\LocalLow\Mozc\mozc_learned.txt", "# SebType mozc_learned 1`nもふてすと`tモフ試験語`t1760000000`n", [Text.UTF8Encoding]::new($false))
       Check 'upgrade-install' { Silent upgrade-install @(); 'silent, over the SebType with Weasel and Mozc' }
-      Check-Installed upgrade en, zh, ja "en-US[0409:00000409] zh-Hans-CN[$ZhTip] ja[$JaTip]"
+      Check-Installed upgrade en, zh, ja "en-US[$EnTip] zh-Hans-CN[$ZhTip] ja[$JaTip]"
       Check 'upgrade-keeps-learned-words' {
         $gone = @($legacyLearned | Where-Object { -not (Test-Path $_) })
         if ($gone) { throw "gone: $($gone -join ', ')" }
@@ -1896,12 +1917,12 @@ Set-Content '$out\cred-delete.txt' "`$ok `$e"
       'welcome, languages, installing, then the wizard: common settings, sync (skipped), ready'
     }
     Save-MachineLog round1-install; Stop-Setup
-    Check-Installed round1 en, zh, ja "en-US[0409:00000409] zh-Hans-CN[$ZhTip] ja[$JaTip]"
+    Check-Installed round1 en, zh, ja "en-US[$EnTip] zh-Hans-CN[$ZhTip] ja[$JaTip]"
     Typing all
     # What it learned stays through an upgrade: a mark in each learned-words folder.
     $learned | ForEach-Object { New-Item -Force $_ | Out-Null }
     Check 'round1-upgrade' { Silent round1-upgrade @(); 'silent, same languages' }
-    Check-Installed round1-upgraded en, zh, ja "en-US[0409:00000409] zh-Hans-CN[$ZhTip] ja[$JaTip]"
+    Check-Installed round1-upgraded en, zh, ja "en-US[$EnTip] zh-Hans-CN[$ZhTip] ja[$JaTip]"
     Check 'round1-upgrade-keeps-learned-words' {
       $gone = @($learned | Where-Object { -not (Test-Path $_) })
       if ($gone) { throw "gone: $($gone -join ', ')" }
@@ -1944,7 +1965,7 @@ Set-Content '$out\cred-delete.txt' "`$ok `$e"
     New-Item -ItemType Directory -Force (Split-Path $sebConf) | Out-Null
     [IO.File]::WriteAllLines($sebConf, @('[Candidates]', 'PageSize=8'))
     Check 'round2-upgrade-drops-japanese' { Silent round2-upgrade @('/TASKS="en,zh"'); 'silent, English and 中文' }
-    Check-Installed round2-upgraded en, zh "en-US[0409:00000409] zh-Hans-CN[$ZhTip]" 8
+    Check-Installed round2-upgraded en, zh "en-US[$EnTip] zh-Hans-CN[$ZhTip]" 8
     Check 'round2-japanese-words-deleted' { if (Test-Path $learned[1]) { throw "kept: $($learned[1])" }; 'Japanese left out: its learned words gone' }
     Check 'round2-uninstall' {
       Start-Process "$App\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$out\uninstall-round2.log`""
@@ -2024,7 +2045,7 @@ Mark 'test user removed'
 Get-Content -Encoding utf8 "$out\driver-results.txt" -ErrorAction SilentlyContinue | Where-Object { $_ } | ForEach-Object { Add-Content -Encoding utf8 $results $_; Write-Host $_ }
 
 Check 'machine-as-before' {
-  $left = @($App, $AppKey, $WeaselKey, 'HKLM:\SOFTWARE\SebType', "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$Clsid", "Registry::HKEY_CLASSES_ROOT\CLSID\$Clsid", "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$WeaselClsid", "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$MozcClsid", 'HKLM:\SOFTWARE\WOW6432Node\Rime' | Where-Object { Test-Path $_ })
+  $left = @($App, $AppKey, $WeaselKey, 'HKLM:\SOFTWARE\SebType', "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$Clsid", "Registry::HKEY_CLASSES_ROOT\CLSID\$Clsid", "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$EnClsid", "Registry::HKEY_CLASSES_ROOT\CLSID\$EnClsid", "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$WeaselClsid", "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$MozcClsid", 'HKLM:\SOFTWARE\WOW6432Node\Rime' | Where-Object { Test-Path $_ })
   if (Mozc-Installed) { $left += 'Mozc' }
   if ($left) { throw "left: $($left -join ', ')" }
   'SebType, its text service, and any Weasel or Mozc gone'

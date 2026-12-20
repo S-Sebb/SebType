@@ -35,10 +35,13 @@ Set-StrictMode -Version Latest
 $want = @(if (-not $Undo) { $Languages -split '[, ]+' | Where-Object { $_ } })
 if ($want | Where-Object { $_ -notin 'en', 'zh', 'ja' }) { throw "-Languages takes en, zh and ja, not '$Languages'" }
 
-# SebType's text service and its 中文 and 日本語 profiles (windows/src/tip/tip.h).
+# SebType's text services: English passthrough, 中文, and 日本語 profiles (windows/src/tip/tip.h).
 $Clsid = '{D4E5C593-4F73-475F-936C-0E29A6FE7A02}'
+$EnClsid = '{5F3A9C1E-2B74-4D8A-9E61-7C4B8A1D3E05}'
+$EnProfile = '{9C6E4D12-7A3B-4E8F-B251-3D8C6F9E1A42}'
 $ZhProfile = '{8AA7DDAC-A4B8-4437-9C0B-8698879EC987}'
 $JaProfile = '{B148FB02-C235-45D6-996C-672C783ECD48}'
+$EnTip = "0409:$EnClsid$EnProfile"
 $ZhTip = "0804:$Clsid$ZhProfile"
 $JaTip = "0411:$Clsid$JaProfile"
 # What SebType installed before #190: Weasel's TSF ids (WeaselTSF/Globals.cpp) for Simplified Chinese, and
@@ -196,7 +199,7 @@ if (Test-Path $StateFile) {
     Chosen = @()  # the languages SebType set up last time
     # Without SebType's own input methods: Windows adds a newly registered text service to every
     # logged-on user's list, so the machine step has put them there already.
-    Languages = @(Get-Languages | ForEach-Object { $_.Tips = @($_.Tips | Where-Object { $_ -notin $ZhTip, $JaTip, $WeaselTip, $MozcTip }); $_ } | Where-Object { $_.Tips })
+    Languages = @(Get-Languages | ForEach-Object { $_.Tips = @($_.Tips | Where-Object { $_ -notin $EnTip, $ZhTip, $JaTip, $WeaselTip, $MozcTip }); $_ } | Where-Object { $_.Tips })
     DefaultInputMethod = if ($default) { $default.InputMethodTip } else { $null }
     LegacySwitchingMode = (Get-WinLanguageBarOption).IsLegacySwitchingMode
     Toggle = [pscustomobject]@{}
@@ -205,7 +208,7 @@ if (Test-Path $StateFile) {
         (Export-Key 'HKCU\Software\Microsoft\CTF\TIP' "$backup\tip.reg")) | Where-Object { $_ })
     # The text services the account had settings for, without SebType's (see Languages).
     # A new account may have none yet (seen in #271's test user).
-    TipKeys = @(Get-ChildItem 'HKCU:\Software\Microsoft\CTF\TIP' -ErrorAction SilentlyContinue | ForEach-Object PSChildName | Where-Object { $_ -notin $Clsid, $WeaselClsid, $MozcClsid })
+    TipKeys = @(Get-ChildItem 'HKCU:\Software\Microsoft\CTF\TIP' -ErrorAction SilentlyContinue | ForEach-Object PSChildName | Where-Object { $_ -notin $Clsid, $EnClsid, $WeaselClsid, $MozcClsid })
   }
   foreach ($name in $ToggleNames) { $state.Toggle | Add-Member $name (Get-RegValue $ToggleKey $name) }
 }
@@ -299,7 +302,7 @@ $now = Get-Languages
 $sebtype = @($want | ForEach-Object { $Tags[$_] })
 $en = $now | Where-Object Tag -EQ 'en-US'
 $entry = @{
-  en = [pscustomobject]@{ Tag = 'en-US'; Tips = @($UsTip) + @(if ($en) { $en.Tips | Where-Object { $_ -ne $UsTip } }) }
+  en = [pscustomobject]@{ Tag = 'en-US'; Tips = @($EnTip) + @(if ($en) { $en.Tips | Where-Object { $_ -notin $EnTip, $UsTip } }) }
   zh = [pscustomobject]@{ Tag = 'zh-Hans-CN'; Tips = @($ZhTip) }
   ja = [pscustomobject]@{ Tag = 'ja'; Tips = @($JaTip) }
 }
@@ -312,8 +315,10 @@ if ((Format-Languages $now) -ne (Format-Languages $list)) {
 }
 # Windows adds a new text service's profile for this user disabled, and a disabled one gets no keys and
 # no tray icon (seen with Mozc on Server 2022).
-foreach ($p in @(if ('zh' -in $want) { "0x00000804\$ZhProfile" }) + @(if ('ja' -in $want) { "0x00000411\$JaProfile" })) {
-  $profileKey = "HKCU:\Software\Microsoft\CTF\TIP\$Clsid\LanguageProfile\$p"
+foreach ($p in @(if ('en' -in $want) { "$EnClsid\LanguageProfile\0x00000409\$EnProfile" }) +
+               @(if ('zh' -in $want) { "$Clsid\LanguageProfile\0x00000804\$ZhProfile" }) +
+               @(if ('ja' -in $want) { "$Clsid\LanguageProfile\0x00000411\$JaProfile" })) {
+  $profileKey = "HKCU:\Software\Microsoft\CTF\TIP\$p"
   New-Item -Force $profileKey | Out-Null
   Set-ItemProperty $profileKey Enable 1 -Type DWord
 }
@@ -324,6 +329,15 @@ Remove-Item "HKCU:\Software\Microsoft\CTF\TIP\$WeaselClsid", "HKCU:\Software\Mic
 for ($i = 0; $i -lt 120 -and (Format-Languages (Get-Languages)) -ne (Format-Languages $list); $i++) { Start-Sleep -Milliseconds 500 }
 if ($i -eq 120) { throw "Windows didn't take the input methods $(Format-Languages $list)" }
 
+if ('en' -in $removed) {
+  $curDefault = Get-WinDefaultInputMethodOverride
+  if ($curDefault -and $curDefault.InputMethodTip -eq $EnTip) {
+    if ($state.DefaultInputMethod) { Set-WinDefaultInputMethodOverride -InputTip $state.DefaultInputMethod }
+    else { Remove-ItemProperty 'HKCU:\Control Panel\International\User Profile' InputMethodOverride -ErrorAction SilentlyContinue }
+  }
+  Remove-Item "HKCU:\Software\Microsoft\CTF\TIP\$EnClsid\LanguageProfile\0x00000409" -Recurse -ErrorAction SilentlyContinue
+  Write-Output 'user: English removed'
+}
 # Chinese gone: its learned words with it; if upgrading from pre-#564 SebType, preserve/remove the live
 # Rime folder through Remove-Words before restoring any pre-SebType RimeBackup (so unsynced legacy words
 # are never lost when sync fails, and re-adding Chinese does not resurrect deleted words).
@@ -364,6 +378,15 @@ if ('ja' -in $removed) {
 }
 
 if (-not $Undo) {
+  # If the account had an explicit default input method override pointing at the removed US layout,
+  # migrate it to SebType's English profile so new windows use SebType's English icon too (#846).
+  if ('en' -in $want) {
+    $curDefault = Get-WinDefaultInputMethodOverride
+    if ($curDefault -and $curDefault.InputMethodTip -eq $UsTip) {
+      Set-WinDefaultInputMethodOverride -InputTip $EnTip
+      Write-Output "user: default input method override updated to $EnTip"
+    }
+  }
   # Win+Space is the only language switch: no Alt+Shift / Ctrl+Shift switch keys (3 = none). Each app
   # window keeps its own input method, and a new one starts with the first in the list, the home language
   # (#665): a game started while another app types 中文 gets English keys.
@@ -436,7 +459,14 @@ if (-not $Undo) {
 }
 
 # Undo: the rest of how the account was before SebType.
-if ($state.DefaultInputMethod) { Set-WinDefaultInputMethodOverride -InputTip $state.DefaultInputMethod }
+if ($state.DefaultInputMethod) {
+  Set-WinDefaultInputMethodOverride -InputTip $state.DefaultInputMethod
+} else {
+  $curDefault = Get-WinDefaultInputMethodOverride
+  if ($curDefault -and $curDefault.InputMethodTip -in $EnTip, $ZhTip, $JaTip) {
+    Remove-ItemProperty 'HKCU:\Control Panel\International\User Profile' InputMethodOverride -ErrorAction SilentlyContinue
+  }
+}
 foreach ($f in $state.RegBackups) { Import-Key $f }
 # Windows makes text service settings for the account as engines come and go (SebType's, and Microsoft's
 # Japanese IME when Mozc goes): only the ones from before stay.
