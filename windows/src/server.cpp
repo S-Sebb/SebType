@@ -567,7 +567,7 @@ Reply handle(const Request &q, HANDLE pipe) {
     }
     case Op::Select: core->select(q.index); break;
     case Op::Page: core->changePage(q.next); break;
-    case Op::SelectAt: core->selectCandidate(q.index); break;
+    case Op::SelectAt: core->selectExpandedCandidate(q.index); break;
     case Op::HighlightAt: core->highlightCandidate(q.index); break;
     case Op::Candidates: {
       if (!reset) return {};

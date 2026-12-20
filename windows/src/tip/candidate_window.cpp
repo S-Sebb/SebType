@@ -292,8 +292,9 @@ void CandidateWindow::draw() {
       // Labels take the candidate's colour, comments their own unless highlighted (Weasel's fallbacks).
       const UINT32 fg = hi ? style_.colors.candHiliteText : style_.colors.candText;
       if (!c.label.empty()) text(c.label, c.labelBox, fg);
-      text(c.text, c.textBox, fg);
-      if (!c.comment.empty()) text(c.comment, c.commentBox, hi ? fg : style_.colors.comment);
+      text(c.text, c.textBox, fg, c.ellipsize);
+      if (!c.comment.empty() && !c.commentBox.empty())
+        text(c.comment, c.commentBox, hi ? fg : style_.colors.comment, c.ellipsize);
     }
     // ‹ and ›: chevrons in the text's colour, faint where there is no page.
     auto chevron = [&](const Box &b, bool right, bool there) {
@@ -345,8 +346,8 @@ void CandidateWindow::place(const RECT &caret) {
   SetWindowPos(hwnd_, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
 }
 
-void CandidateWindow::collapse() {
-  expanded_.collapse();
+void CandidateWindow::collapse(bool clearSwallow) {
+  expanded_.collapse(/*keepSwallow=*/!clearSwallow);
   expandedItems_.clear();
   expandedHasMore_ = false;
 }
@@ -367,7 +368,7 @@ void CandidateWindow::enterExpanded() {
   const int h = lastHighlighted_ >= 0 ? lastHighlighted_ : std::max(cursor_, 0);
   const int collapsedStart = (h / ps) * ps;
   expanded_.enter(collapsedStart, h, layout_.width);
-  service_.fetchExpanded(expanded_.pageStart());
+  service_.fetchExpanded(expanded_.pageStart(), expanded_.fetchCount());
 }
 
 void CandidateWindow::show(const Reply &reply, bool preeditRow, const RECT &caret) {
@@ -386,7 +387,7 @@ void CandidateWindow::show(const Reply &reply, bool preeditRow, const RECT &care
   if (expanded_.active()) {
     if (!style_.vertical && !reply.page.empty() && w == word_) {
       caret_ = caret;
-      service_.fetchExpanded(expanded_.pageStart());
+      service_.fetchExpanded(expanded_.pageStart(), expanded_.fetchCount());
       return;
     }
     collapse();
@@ -420,7 +421,7 @@ void CandidateWindow::show(const Reply &reply, bool preeditRow, const RECT &care
   }
   l.hasPrev = reply.page.hasPrev, l.hasNext = reply.page.hasNext;
   cursor_ = reply.page.cursor;
-  if (l.cells.empty() && l.preedit.empty() && l.aux.empty()) return hide();
+  if (l.cells.empty() && l.preedit.empty() && l.aux.empty()) return hideWindow(/*clearSwallow=*/false);
   ScreenPixels screen;
   if (!create()) return;
   KillTimer(hwnd_, kNoticeTimer);
@@ -446,7 +447,7 @@ void CandidateWindow::showExpanded(const Reply &reply, bool preeditRow, const RE
   if (reply.page.items.empty()) {
     if (expanded_.pageStart() > 0) {
       expanded_.enter(0, 0, expanded_.lockedWidth());
-      service_.fetchExpanded(0);
+      service_.fetchExpanded(0, expanded_.fetchCount());
       return;
     }
     collapse();
@@ -550,8 +551,8 @@ void CandidateWindow::notice(const std::string &text, const std::string &icon, c
   noticing_ = true;
 }
 
-void CandidateWindow::hide() {
-  collapse();
+void CandidateWindow::hideWindow(bool clearSwallow) {
+  collapse(clearSwallow);
   if (!hwnd_) return;
   KillTimer(hwnd_, kNoticeTimer);
   noticing_ = false;
@@ -559,6 +560,8 @@ void CandidateWindow::hide() {
   word_.clear();
   wheel_ = 0;
 }
+
+void CandidateWindow::hide() { hideWindow(/*clearSwallow=*/true); }
 
 // The monitor's scale changed, or the window went to one with another (#327): what a fresh show at that DPI
 // would draw. Hidden, the next show measures again anyway.
@@ -601,7 +604,7 @@ void CandidateWindow::page(bool next) {
     const int visible = static_cast<int>(layout_.cells.size());
     const bool moved =
         next ? expanded_.pageNext(visible) : expanded_.pagePrev(visible, std::max(lastPageSize_, 1));
-    if (moved) service_.fetchExpanded(expanded_.pageStart());
+    if (moved) service_.fetchExpanded(expanded_.pageStart(), expanded_.fetchCount());
     return;
   }
   if (next ? layout_.hasNext : layout_.hasPrev) service_.page(next);

@@ -52,6 +52,7 @@ class ExpandedGridState {
   bool active() const { return active_; }
   bool hasSwallowed() const { return !swallow_.empty(); }
   int pageStart() const { return pageStart_; }
+  int fetchCount() const { return pageLimit_ > 0 ? std::min(pageLimit_, kExpandedFetchCount) : kExpandedFetchCount; }
   int cursor() const { return cursor_; }
   int globalCursor() const { return pageStart_ + cursor_; }
   float lockedWidth() const { return lockedWidth_; }
@@ -65,6 +66,7 @@ class ExpandedGridState {
   void enter(int collapsedPageStart, int collapsedHighlighted, float collapsedWidth) {
     active_ = true;
     pageStart_ = std::max(0, collapsedPageStart);
+    pageLimit_ = 0;
     cursor_ = std::max(0, collapsedHighlighted - pageStart_);
     lockedWidth_ = std::max(0.0f, collapsedWidth);
     pageHistory_.clear();
@@ -78,6 +80,7 @@ class ExpandedGridState {
   void collapse(bool keepSwallow = true) {
     active_ = false;
     pageStart_ = 0;
+    pageLimit_ = 0;
     cursor_ = 0;
     lockedWidth_ = 0.0f;
     pageHistory_.clear();
@@ -87,6 +90,8 @@ class ExpandedGridState {
     targetX_ = 0.0f;
     if (!keepSwallow) swallow_.clear();
   }
+
+  void clearSwallowed() { swallow_.clear(); }
 
   void setLockedWidth(float width) { lockedWidth_ = std::max(0.0f, width); }
 
@@ -128,6 +133,7 @@ class ExpandedGridState {
     if (!active_ || visibleCount <= 0 || !hasNext(visibleCount)) return false;
     pageHistory_.push_back(pageStart_);
     pageStart_ += visibleCount;
+    pageLimit_ = 0;
     cursor_ = 0;
     placement_ = ExpandedPlacement::First;
     return true;
@@ -135,6 +141,7 @@ class ExpandedGridState {
 
   bool pagePrev(int visibleCount, int fallbackStep) {
     if (!active_ || !hasPrev()) return false;
+    const int prevStart = pageStart_;
     if (!pageHistory_.empty()) {
       pageStart_ = pageHistory_.back();
       pageHistory_.pop_back();
@@ -142,6 +149,7 @@ class ExpandedGridState {
       const int step = std::max({visibleCount, fallbackStep, 1});
       pageStart_ = std::max(0, pageStart_ - step);
     }
+    pageLimit_ = std::max(0, prevStart - pageStart_);
     cursor_ = 0;
     placement_ = ExpandedPlacement::First;
     return true;
@@ -316,6 +324,7 @@ class ExpandedGridState {
 
   bool active_ = false;
   int pageStart_ = 0;
+  int pageLimit_ = 0;
   int cursor_ = 0;
   float lockedWidth_ = 0.0f;
   std::vector<int> pageHistory_;

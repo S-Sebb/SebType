@@ -94,7 +94,7 @@ class TextService final : public ITfTextInputProcessorEx,
   void select(int indexOnPage);
   void selectAt(int globalIndex);
   void page(bool next);
-  void fetchExpanded(int offset);
+  void fetchExpanded(int offset, int count = 0);
   void collapseExpanded(int globalCursor);
   void menu(int index);
   void toggleLatin();

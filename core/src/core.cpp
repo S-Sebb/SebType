@@ -624,13 +624,18 @@ void Core::selectCandidate(int index) {
   if (auto *e = current()) {
     const std::string preReading = captureCommitReading(e);
     e->selectAt(index);
-    // In PC Japanese single-segment Conversion, selectAt() updates the segment's selectedIndex without
-    // committing; forwarding select(index % pageSize) matches clicking a candidate on the single-row page
-    // (commits single-segment conversion, keeps multi-segment open, and is a no-op in touch mode).
-    if (lang_ == Lang::Japanese && e->composing() && index >= 0) {
-      const int ps = std::max(e->pageSize(), 1);
-      e->select(index % ps);
-    }
+    collectEdit(e);
+    const std::string committed = e->takeCommit();
+    commit_ += committed;
+    observeCommit(committed, preReading, !e->composing());
+  }
+}
+
+void Core::selectExpandedCandidate(int index) {
+  if (index < 0) return;
+  if (auto *e = current()) {
+    const std::string preReading = captureCommitReading(e);
+    e->selectExpanded(index);
     collectEdit(e);
     const std::string committed = e->takeCommit();
     commit_ += committed;

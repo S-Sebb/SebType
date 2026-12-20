@@ -423,8 +423,10 @@ RenderedBuffer CandidateRenderer::renderLayout(const CandidateLayout &l, const P
     if (hi) fillPill(c.all, candPadX, kCandPadY, palette.candHiliteBack);
     const uint32_t fg = hi ? palette.candHiliteText : palette.candText;
     if (!c.label.empty()) drawText(c.label, c.labelBox, fg);
-    drawText(c.text, c.textBox, fg);
-    if (!c.comment.empty()) drawText(c.comment, c.commentBox, hi ? fg : palette.comment);
+    drawText(c.text, c.textBox, fg, c.ellipsize);
+    if (!c.comment.empty() && !c.commentBox.empty()) {
+      drawText(c.comment, c.commentBox, hi ? fg : palette.comment, c.ellipsize);
+    }
   }
 
   // Page chevrons ‹ › and expand/collapse toggle chevron ⌄ / ⌃.

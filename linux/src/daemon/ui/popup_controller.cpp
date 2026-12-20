@@ -116,8 +116,8 @@ void PopupController::reloadConfig() {
   }
 }
 
-void PopupController::collapse() {
-  expanded_.collapse();
+void PopupController::collapse(bool clearSwallow) {
+  expanded_.collapse(/*keepSwallow=*/!clearSwallow);
   expandedItems_.clear();
   expandedHasMore_ = false;
 }
@@ -154,10 +154,10 @@ void PopupController::refreshExpanded(bool preserveWindow) {
   if (!expanded_.active() || !app_) return;
   if (!preserveWindow) {
     expandedHasMore_ = false;
-    expandedItems_ = app_->core().candidateWindow(expanded_.pageStart(), kExpandedFetchCount, expandedHasMore_);
+    expandedItems_ = app_->core().candidateWindow(expanded_.pageStart(), expanded_.fetchCount(), expandedHasMore_);
     if (expandedItems_.empty() && expanded_.pageStart() > 0) {
       expanded_.enter(0, 0, expanded_.lockedWidth());
-      expandedItems_ = app_->core().candidateWindow(0, kExpandedFetchCount, expandedHasMore_);
+      expandedItems_ = app_->core().candidateWindow(0, expanded_.fetchCount(), expandedHasMore_);
     }
     if (expandedItems_.empty()) {
       collapse();
@@ -206,7 +206,7 @@ bool PopupController::handleKey(const Key &key) {
       return true;
     case ExpandedKeyResult::Kind::SelectGlobal:
       collapse();
-      app_->core().selectCandidate(res.globalIndex);
+      app_->core().selectExpandedCandidate(res.globalIndex);
       app_->update();
       return true;
     case ExpandedKeyResult::Kind::Collapse:
@@ -227,7 +227,7 @@ void PopupController::showUpdate(PopupBackend backend, const PanelUpdate &update
   if (!hasCandidates && !hasNotice) {
     collapse();
     if (!showingNotice_) {
-      hide(/*immediate=*/true);
+      hidePopup(/*clearSwallow=*/false);
     }
     return;
   }
@@ -328,9 +328,9 @@ void PopupController::repositionX11(const CaretRect &caret) {
   }
 }
 
-void PopupController::hide(bool) {
+void PopupController::hidePopup(bool clearSwallow) {
   disarmNoticeTimer();
-  collapse();
+  collapse(clearSwallow);
   showingNotice_ = false;
   hasLastCandidates_ = false;
   pageWord_.clear();
@@ -339,9 +339,11 @@ void PopupController::hide(bool) {
   if (x11Popup_) x11Popup_->hide();
 }
 
+void PopupController::hide(bool) { hidePopup(/*clearSwallow=*/true); }
+
 void PopupController::hideNotice() {
   if (showingNotice_) {
-    hide(/*immediate=*/true);
+    hidePopup(/*clearSwallow=*/false);
   }
 }
 
@@ -363,7 +365,7 @@ void PopupController::handleClick(float logicalX, float logicalY) {
     if (at >= 0) {
       const int globalIdx = expanded_.pageStart() + at;
       collapse();
-      app_->core().selectCandidate(globalIdx);
+      app_->core().selectExpandedCandidate(globalIdx);
       app_->update();
     } else if (at == CandidateLayout::kPrev || at == CandidateLayout::kNext) {
       const int visible = static_cast<int>(renderer_.lastLayout().cells.size());

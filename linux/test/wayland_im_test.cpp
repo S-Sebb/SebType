@@ -1965,6 +1965,40 @@ TEST(WaylandImTest, PopupControllerExpandedModeNavigationPagingAndAutoCollapse) 
     app.focusApp("org.kde.konsole");
     EXPECT_FALSE(popup.isExpanded());
   }
+
+  // 8. PC Japanese: highlightCandidate() preserves highlight on collapse, out-of-range selectExpandedCandidate()
+  // is a safe no-op, and valid selectExpandedCandidate() commits single-segment conversion.
+  Settings s = app.core().settings();
+  s.languages = {Lang::Japanese, Lang::Chinese, Lang::English};
+  app.core().setSettings(s);
+  app.selectLanguage(Lang::Japanese);
+  ASSERT_NE(app.core().engine(Lang::Japanese), nullptr);
+  for (uint32_t sym : {uint32_t{'k'}, uint32_t{'a'}, uint32_t{'n'}, uint32_t{'j'}, uint32_t{'i'}}) {
+    app.processKey({sym, 0, false}, &sink);
+    app.processKey({sym, 0, true}, &sink);
+  }
+  // Enter conversion and open candidate window with two Space taps.
+  app.processKey({XKB_KEY_space, 0, false}, &sink);
+  app.processKey({XKB_KEY_space, 0, true}, &sink);
+  app.processKey({XKB_KEY_space, 0, false}, &sink);
+  app.processKey({XKB_KEY_space, 0, true}, &sink);
+  bool jaHasMore = false;
+  const auto jaCands = app.core().candidateWindow(0, 20, jaHasMore);
+  ASSERT_GE(jaCands.size(), 3u);
+  app.core().highlightCandidate(2);
+  EXPECT_EQ(app.core().highlighted(), 2);
+  // Out-of-range index must not commit or mutate composition.
+  const size_t commitsBefore = sink.commits.size();
+  app.core().selectExpandedCandidate(9999);
+  app.update(&sink);
+  EXPECT_EQ(sink.commits.size(), commitsBefore);
+  EXPECT_TRUE(app.core().running(Lang::Japanese)->composing());
+  // Valid expanded index commits single-segment Japanese conversion cleanly.
+  app.core().selectExpandedCandidate(2);
+  app.update(&sink);
+  EXPECT_EQ(sink.commits.size(), commitsBefore + 1u);
+  EXPECT_EQ(sink.commits.back(), jaCands[2].text);
+  EXPECT_FALSE(app.core().running(Lang::Japanese)->composing());
 }
 
 }  // namespace

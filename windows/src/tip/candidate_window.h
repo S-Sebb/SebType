@@ -36,11 +36,13 @@ class CandidateWindow {
   bool isExpanded() const { return expanded_.active(); }
   bool hasExpandedKey() const { return expanded_.active() || expanded_.hasSwallowed(); }
   int expandedPageStart() const { return expanded_.pageStart(); }
-  void collapse();
+  int expandedFetchCount() const { return expanded_.fetchCount(); }
+  void collapse(bool clearSwallow = false);
   ExpandedKeyResult handleExpandedKey(const Key &key);
   void hide();
 
  private:
+  void hideWindow(bool clearSwallow);
   // The style: Weasel's layout in Windows' own colours or SebType's Picnic, at the monitor's scale.
   struct Style {
     bool vertical = true, picnic = false;

@@ -205,6 +205,7 @@ TEST(CandidateLayoutTest, ExpandedMultiRowLayoutGeometryHitTestAndPicnicPig) {
     EXPECT_FALSE(exp.dividerBox.empty());
     EXPECT_FLOAT_EQ(exp.expandBox.l, col.expandBox.l);
     EXPECT_FLOAT_EQ(exp.expandBox.t, col.expandBox.t);
+    EXPECT_FLOAT_EQ(exp.expandBox.l - exp.nextBox.r, exp.nextBox.l - exp.prevBox.r);
 
     // Active row (row 0) has 1..N labels; non-active rows have none.
     EXPECT_EQ(exp.activeRow, 0);
@@ -248,6 +249,27 @@ TEST(CandidateLayoutTest, ExpandedMultiRowLayoutGeometryHitTestAndPicnicPig) {
     } else {
       EXPECT_TRUE(exp.pigBox.empty());
     }
+
+    // Oversized candidate in expanded mode keeps width strictly locked to collapsed width and sets ellipsize.
+    CandidateLayout oversized;
+    oversized.vertical = false;
+    oversized.picnic = picnic;
+    oversized.expanded = true;
+    oversized.maxRows = kExpandedRows;
+    oversized.cursor = 0;
+    oversized.preedit = {"shi"};
+    oversized.keepWidth = col.width;
+    oversized.cells = {
+        {"", "是", "", {}, {}, {}, {}, false},
+        {"", "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十", "", {}, {}, {}, {}, false},
+        {"", "时", "", {}, {}, {}, {}, false},
+    };
+    oversized.run(fixedMeasure);
+    EXPECT_FLOAT_EQ(oversized.width, col.width);
+    ASSERT_EQ(oversized.cells.size(), 3u);
+    EXPECT_TRUE(oversized.cells[1].ellipsize);
+    EXPECT_LE(oversized.cells[1].all.r, oversized.width - 12.0f + 0.01f);
+    EXPECT_LE(oversized.cells[1].textBox.r, oversized.width - 12.0f + 0.01f);
   }
 }
 
@@ -520,6 +542,23 @@ TEST(CandidateLayoutTest, HeadlessCairoRenderAndOptionalPreviewExport) {
     EXPECT_FLOAT_EQ(renderer.lastLayout().width, sysW);
     EXPECT_TRUE(sysCol.savePng((outDir / "system-collapsed.png").string()));
     EXPECT_TRUE(sysExp.savePng((outDir / "system-expanded.png").string()));
+
+    // System (Breeze Dark) expanded
+    renderer.setKdeColors(breezeDarkColors());
+    const RenderedBuffer sysDarkExp = renderer.renderCandidates(makeExpanded("shi", shiCands, sysW, 7), 2.0f);
+    EXPECT_FLOAT_EQ(renderer.lastLayout().width, sysW);
+    EXPECT_TRUE(sysDarkExp.savePng((outDir / "system-dark-expanded.png").string()));
+
+    // Picnic short last page (hasPrev=true, hasNext=false, 10 remaining items across 2 rows)
+    cfg.picnic = true;
+    renderer.setConfig(cfg);
+    const std::vector<std::string> lastPageCands = {"柿", "拭", "誓言", "时间", "世界", "事情", "使用", "实现", "实际", "市场"};
+    RenderState shortLast = makeExpanded("shi", lastPageCands, picW, 2);
+    shortLast.page.hasPrev = true;
+    shortLast.page.hasNext = false;
+    const RenderedBuffer picShortLast = renderer.renderCandidates(shortLast, 2.0f);
+    EXPECT_FLOAT_EQ(renderer.lastLayout().width, picW);
+    EXPECT_TRUE(picShortLast.savePng((outDir / "picnic-short-last-page.png").string()));
   }
 }
 

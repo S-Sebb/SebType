@@ -48,13 +48,14 @@ class PopupController {
   void hideNotice();
 
   bool isExpanded() const { return expanded_.active(); }
-  void collapse();
+  void collapse(bool clearSwallow = false);
   // Handles navigation/selection/collapse keys while expanded; returns true when consumed.
   bool handleKey(const Key &key);
   void handleClick(float logicalX, float logicalY);
   void handleScroll(bool nextPage);
 
  private:
+  void hidePopup(bool clearSwallow);
   void enterExpanded();
   void refreshExpanded(bool preserveWindow = false);
   void presentBuffer(const RenderedBuffer &buf);

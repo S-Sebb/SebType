@@ -374,7 +374,7 @@ void SebTypeApp::modelReady(Lang lang) {
 }
 
 void SebTypeApp::focusApp(const std::string &app, bool preserveShift) {
-  if (popupController_) popupController_->collapse();
+  if (popupController_) popupController_->collapse(/*clearSwallow=*/true);
   activeAppId_ = app;
   core_->focusApp(app, preserveShift);
   updateStatus();
@@ -539,7 +539,7 @@ Lang SebTypeApp::langFromId(const std::string &id) {
 }
 
 void SebTypeApp::selectLanguage(Lang lang) {
-  if (popupController_) popupController_->collapse();
+  if (popupController_) popupController_->collapse(/*clearSwallow=*/true);
   core_->selectLanguage(lang);
   update(activeFrontend_);
 }
@@ -549,7 +549,7 @@ void SebTypeApp::selectLanguage(const std::string &id) {
 }
 
 void SebTypeApp::toggleLanguage() {
-  if (popupController_) popupController_->collapse();
+  if (popupController_) popupController_->collapse(/*clearSwallow=*/true);
   core_->toggleLanguage();
   update(activeFrontend_);
 }

@@ -388,6 +388,18 @@ class JapaneseModel final : public Engine {
     pick(index);
   }
 
+  void selectExpanded(int index) override {
+    if (bridge_ && !bridge_->isTouch()) {
+      // Match PC select(): invalidate any pending/unapplied conversion result before selecting
+      // so the expanded list never reorders underneath the user's pick.
+      changed(/*enteredConversion=*/false, false);
+      base_->selectExpanded(index);
+      changed(/*enteredConversion=*/false, false);
+      return;
+    }
+    selectAt(index);
+  }
+
   void highlightAt(int index) override {
     syncApplied();
     if (bridge_ && !bridge_->isTouch()) {

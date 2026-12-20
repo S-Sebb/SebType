@@ -200,6 +200,7 @@ int main() {
     CHECK(exp.hasNext);
     CHECK(!exp.dividerBox.empty());
     CHECK(exp.expandBox.l == col.expandBox.l && exp.expandBox.t == col.expandBox.t);
+    CHECK(exp.expandBox.l - exp.nextBox.r == exp.nextBox.l - exp.prevBox.r);
     CHECK(exp.hit(exp.expandBox.l + 1, exp.expandBox.t + 1) == CandidateLayout::kExpand);
     CHECK(exp.hit(exp.nextBox.l + 1, exp.nextBox.t + 1) == CandidateLayout::kNext);
     CHECK(exp.activeRow == 0);
@@ -224,6 +225,27 @@ int main() {
     } else {
       CHECK(exp.pigBox.empty());
     }
+
+    // Oversized candidate in expanded mode stays strictly locked to collapsed width and marks ellipsize.
+    CandidateLayout oversized;
+    oversized.vertical = false;
+    oversized.picnic = picnic;
+    oversized.expanded = true;
+    oversized.maxRows = 5;
+    oversized.cursor = 0;
+    oversized.preedit = {L"shi"};
+    oversized.keepWidth = col.width;
+    oversized.maxWidth = 1000;
+    oversized.cells = {
+        {L"", L"是", L""},
+        {L"", L"一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十", L""},
+        {L"", L"时", L""},
+    };
+    oversized.run(measure);
+    CHECK(oversized.width == col.width);
+    CHECK(oversized.cells.size() == 3u && oversized.cells[1].ellipsize);
+    CHECK(oversized.cells[1].all.r <= oversized.width - 12);
+    CHECK(oversized.cells[1].textBox.r <= oversized.width - 12);
   }
 
   // No other page: no arrows.

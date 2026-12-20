@@ -30,7 +30,7 @@ constexpr float kPicnicShadow = 2.0f;
 constexpr float kArrowWidth = 0.8f;
 constexpr float kArrowGap = 4.0f;
 constexpr float kExpandWidth = 0.95f;
-constexpr float kExpandGap = 6.0f;
+constexpr float kExpandGap = 4.0f;
 
 std::string_view trim(std::string_view s) {
   while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
@@ -154,6 +154,7 @@ void CandidateLayout::run(const Measure &measure) {
     if (expandedGrid) {
       for (Cell &c : cells) {
         c.labelBox = {};
+        c.ellipsize = false;
         c.textBox = measure(c.text, 0.0f, 0.0f);
         c.commentBox = {};
         if (!c.comment.empty()) {
@@ -165,6 +166,7 @@ void CandidateLayout::run(const Measure &measure) {
     } else {
       for (Cell &c : cells) {
         float x = 0.0f;
+        c.ellipsize = false;
         c.labelBox = c.label.empty() ? Box{} : measure(c.label, x, 0.0f);
         if (!c.label.empty()) x = c.labelBox.r + space;
         c.textBox = measure(c.text, x, 0.0f);
@@ -242,18 +244,16 @@ void CandidateLayout::run(const Measure &measure) {
 
     const float top = y;
     if (expandedGrid) {
-      float naturalW = minWidth;
       if (keepWidth > 0.0f) {
-        naturalW = keepWidth - shift;
+        width = std::min(std::max(keepWidth - shift, minWidth), maxWidth - shift);
       } else {
         float inner = 0.0f;
         for (size_t i = 0; i < cells.size(); ++i) {
           inner += (i ? candSpacing : 0.0f) + digitSlot + cells[i].all.r;
         }
-        naturalW = margin + inner + margin;
+        width = std::min(std::max({margin + inner + margin, right + margin, minWidth}), maxWidth - shift);
       }
-      const float firstFit = margin + digitSlot + cells[0].all.r + margin;
-      width = std::max(std::min(std::max({naturalW, right + margin, minWidth}), maxWidth - shift), firstFit);
+      const float maxCellW = std::max(1.0f, width - 2.0f * margin);
 
       float x = margin;
       float h = 0.0f;
@@ -266,6 +266,10 @@ void CandidateLayout::run(const Measure &measure) {
       };
       for (size_t i = 0; i < cells.size(); ++i) {
         Cell &c = cells[i];
+        const float rawTextW = c.textBox.width();
+        const float rawTextH = c.textBox.height();
+        const float rawCommentW = c.commentBox.empty() ? 0.0f : c.commentBox.width();
+        const float rawCommentH = c.commentBox.empty() ? 0.0f : c.commentBox.height();
         size_t col = i - rowStart;
         float slot = (col < 9) ? digitSlot : 0.0f;
         float cw = slot + c.all.r;
@@ -286,11 +290,23 @@ void CandidateLayout::run(const Measure &measure) {
         } else if (i > rowStart) {
           x += candSpacing;
         }
-        if (col == 0 && margin + cw + margin > width) {
-          width = margin + cw + margin;
+        if (cw > maxCellW) {
+          cw = maxCellW;
+          const float avail = std::max(0.0f, cw - slot);
+          if (!c.commentBox.empty() && rawTextW + space < avail) {
+            c.textBox.move(x + slot, y);
+            const float commLeft = c.textBox.r + space;
+            c.commentBox = {commLeft, y, std::min(commLeft + rawCommentW, x + cw), y + rawCommentH};
+            if (rawCommentW > c.commentBox.width()) c.ellipsize = true;
+          } else {
+            c.textBox = {x + slot, y, x + slot + std::min(rawTextW, avail), y + rawTextH};
+            c.commentBox = {};
+            if (rawTextW > avail || !c.comment.empty()) c.ellipsize = true;
+          }
+        } else {
+          c.textBox.move(x + slot, y);
+          if (!c.commentBox.empty()) c.commentBox.move(x + slot, y);
         }
-        c.textBox.move(x + slot, y);
-        if (!c.commentBox.empty()) c.commentBox.move(x + slot, y);
         c.all = {x, y, x + cw, y};
         x += cw;
         h = std::max(h, ch);

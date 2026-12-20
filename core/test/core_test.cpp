@@ -871,6 +871,58 @@ TEST(ExpandedGridTest, NavigationActiveRowDigitsVariablePagingAndEscCollapse) {
   EXPECT_EQ(st.handleKey({'a', 0, false}, p0, 6).kind, ExpandedKeyResult::Kind::PassThrough);
 }
 
+TEST(ExpandedGridTest, BackwardPagingFromMidOffsetBoundsBeforePreviousPageStart) {
+  // Expanding from collapsed page 2 (pageStart=6) and pressing Left or Up must bound the backward
+  // fetch to [0..6) so Last / BottomRowNearestX lands at index 5 (or row 0 < 6), never jumping forward past 6.
+  ExpandedGridState st;
+  st.enter(/*collapsedPageStart=*/6, /*collapsedHighlighted=*/6, /*collapsedWidth=*/360.0f);
+  EXPECT_EQ(st.pageStart(), 6);
+  EXPECT_EQ(st.fetchCount(), kExpandedFetchCount);
+  EXPECT_TRUE(st.hasPrev());
+
+  ExpandedGridMetrics pageAt6;
+  pageAt6.visibleCount = 12;
+  pageAt6.rows = {{0, 6}, {6, 12}};
+  pageAt6.cellCenterX = {30, 90, 150, 210, 270, 330, 30, 90, 150, 210, 270, 330};
+  st.setFetchResult(30, true);
+  EXPECT_EQ(st.applyMetrics(pageAt6), 0);
+
+  // Left from index 0 (global 6) -> fetches [0..6) with fetchCount() == 6 and lands at index 5.
+  auto r = st.handleKey({0xff51, 0, false}, pageAt6, 6);
+  EXPECT_EQ(r.kind, ExpandedKeyResult::Kind::FetchPage);
+  EXPECT_EQ(st.pageStart(), 0);
+  EXPECT_EQ(st.fetchCount(), 6);
+
+  ExpandedGridMetrics boundedPrev;
+  boundedPrev.visibleCount = 6;
+  boundedPrev.rows = {{0, 6}};
+  boundedPrev.cellCenterX = {30, 90, 150, 210, 270, 330};
+  st.setFetchResult(6, true);
+  EXPECT_EQ(st.applyMetrics(boundedPrev), 5);
+  EXPECT_EQ(st.globalCursor(), 5);
+  EXPECT_TRUE(st.hasNext(boundedPrev.visibleCount));
+
+  // Right from index 5 advances cleanly back to pageStart=6 with full fetchCount.
+  r = st.handleKey({0xff53, 0, false}, boundedPrev, 6);
+  EXPECT_EQ(r.kind, ExpandedKeyResult::Kind::FetchPage);
+  EXPECT_EQ(st.pageStart(), 6);
+  EXPECT_EQ(st.fetchCount(), kExpandedFetchCount);
+  st.setFetchResult(30, true);
+  EXPECT_EQ(st.applyMetrics(pageAt6), 0);
+
+  // Move to row 0 col 2 (cx=150, global 8), press Up -> fetches [0..6) and lands at index 2 (cx=150 < 6).
+  st.handleKey({0xff53, 0, false}, pageAt6, 6);
+  st.handleKey({0xff53, 0, false}, pageAt6, 6);
+  EXPECT_EQ(st.cursor(), 2);
+  r = st.handleKey({0xff52, 0, false}, pageAt6, 6);
+  EXPECT_EQ(r.kind, ExpandedKeyResult::Kind::FetchPage);
+  EXPECT_EQ(st.pageStart(), 0);
+  EXPECT_EQ(st.fetchCount(), 6);
+  st.setFetchResult(6, true);
+  EXPECT_EQ(st.applyMetrics(boundedPrev), 2);
+  EXPECT_EQ(st.globalCursor(), 2);
+}
+
 TEST_F(CoreTest, AFieldThatMustNotLearnTurnsLearningOffInEveryEngine) {
   core.selectLanguage(Lang::Chinese);
   core.key({'a'});
