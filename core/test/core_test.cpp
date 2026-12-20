@@ -1,6 +1,7 @@
 // The core's riskiest paths with stand-in engines: language switching, the Shift tap, 简/繁, あ ⇄ ア,
 // paging 6 to a page, and the phone's 🌐, list and fields.
 #include <sebtype/core.h>
+#include <sebtype/expanded_grid.h>
 
 #include <gtest/gtest.h>
 
@@ -752,6 +753,122 @@ TEST_F(CoreTest, TheBarListsCandidatesUnpagedAndATapCommitsOne) {
   core.selectCandidate(13);
   EXPECT_EQ(core.takeCommit(), "ni13");
   EXPECT_TRUE(core.candidates(100).empty());
+}
+
+TEST_F(CoreTest, CandidateWindowAndHighlightCandidate) {
+  core.selectLanguage(Lang::Chinese);
+  type("shi");
+  EXPECT_EQ(core.pageSize(), 6);
+
+  bool hasMore = false;
+  const auto w0 = core.candidateWindow(0, 12, hasMore);
+  ASSERT_EQ(w0.size(), 12u);
+  EXPECT_TRUE(hasMore);
+  EXPECT_EQ(w0.front().text, "shi0");
+  EXPECT_EQ(w0.back().text, "shi11");
+
+  const auto w1 = core.candidateWindow(12, 12, hasMore);
+  ASSERT_EQ(w1.size(), 8u);
+  EXPECT_FALSE(hasMore);
+  EXPECT_EQ(w1.front().text, "shi12");
+  EXPECT_EQ(w1.back().text, "shi19");
+
+  core.highlightCandidate(14);
+  EXPECT_EQ(core.highlighted(), 14);
+  const Page p = core.page();
+  EXPECT_EQ(p.cursor, 2);
+  EXPECT_EQ(p.items[2].text, "shi14");
+}
+
+TEST(ExpandedGridTest, NavigationActiveRowDigitsVariablePagingAndEscCollapse) {
+  ExpandedGridState st;
+  st.enter(/*collapsedPageStart=*/0, /*collapsedHighlighted=*/1, /*collapsedWidth=*/360.0f);
+  EXPECT_TRUE(st.active());
+  EXPECT_EQ(st.pageStart(), 0);
+  EXPECT_EQ(st.cursor(), 1);
+  EXPECT_FLOAT_EQ(st.lockedWidth(), 360.0f);
+
+  // Page 0: 3 rows with variable column counts (row 0: 4 items, row 1: 3 items, row 2: 5 items = 12 visible),
+  // fetched 30 total with more after.
+  ExpandedGridMetrics p0;
+  p0.visibleCount = 12;
+  p0.rows = {{0, 4}, {4, 7}, {7, 12}};
+  p0.cellCenterX = {
+      40, 120, 200, 280,        // row 0 (0..3)
+      50, 160, 270,             // row 1 (4..6)
+      30, 90, 150, 210, 270,    // row 2 (7..11)
+  };
+  st.setFetchResult(30, true);
+  EXPECT_FALSE(st.hasPrev());
+  EXPECT_TRUE(st.hasNext(p0.visibleCount));
+  EXPECT_EQ(st.applyMetrics(p0), 1);
+
+  // Down from row 0 col 1 (cx=120) -> row 1 nearest is index 5 (cx=160, dist 40 vs idx 4 dist 70).
+  auto r = st.handleKey({0xff54, 0, false}, p0, 6);
+  EXPECT_EQ(r.kind, ExpandedKeyResult::Kind::Redraw);
+  EXPECT_EQ(st.cursor(), 5);
+  // Matching key-up is swallowed cleanly.
+  EXPECT_EQ(st.handleKey({0xff54, 0, true}, p0, 6).kind, ExpandedKeyResult::Kind::Swallow);
+
+  // Digit '3' picks the 3rd item on active row 1 (row1.start=4 -> index 6).
+  r = st.handleKey({'3', 0, false}, p0, 6);
+  EXPECT_EQ(r.kind, ExpandedKeyResult::Kind::SelectGlobal);
+  EXPECT_EQ(r.globalIndex, 6);
+
+  // Digit '4' on row 1 (only 3 items) is swallowed without selecting.
+  r = st.handleKey({'4', 0, false}, p0, 6);
+  EXPECT_EQ(r.kind, ExpandedKeyResult::Kind::Swallow);
+
+  // Down to row 2 (cx=160 -> index 9 at cx=150), then Down past bottom row triggers FetchPage to pageStart=12.
+  EXPECT_EQ(st.handleKey({0xff54, 0, false}, p0, 6).kind, ExpandedKeyResult::Kind::Redraw);
+  EXPECT_EQ(st.cursor(), 9);
+  r = st.handleKey({0xff54, 0, false}, p0, 6);
+  EXPECT_EQ(r.kind, ExpandedKeyResult::Kind::FetchPage);
+  EXPECT_EQ(st.pageStart(), 12);
+  EXPECT_TRUE(st.hasPrev());
+
+  // Page 1 has 10 visible items (2 rows of 5). TopRowNearestX lands near cx=150 -> index 2 (cx=150).
+  ExpandedGridMetrics p1;
+  p1.visibleCount = 10;
+  p1.rows = {{0, 5}, {5, 10}};
+  p1.cellCenterX = {30, 90, 150, 210, 270, 30, 90, 150, 210, 270};
+  st.setFetchResult(10, false);
+  EXPECT_FALSE(st.hasNext(p1.visibleCount));
+  EXPECT_EQ(st.applyMetrics(p1), 2);
+  EXPECT_EQ(st.globalCursor(), 14);
+
+  // Space / Enter commits globalCursor 14.
+  r = st.handleKey({' ', 0, false}, p1, 6);
+  EXPECT_EQ(r.kind, ExpandedKeyResult::Kind::SelectGlobal);
+  EXPECT_EQ(r.globalIndex, 14);
+  r = st.handleKey({0xff0d, 0, false}, p1, 6);
+  EXPECT_EQ(r.kind, ExpandedKeyResult::Kind::SelectGlobal);
+  EXPECT_EQ(r.globalIndex, 14);
+
+  // PageUp / '-' restores exact previous pageStart=0 from pageHistory.
+  r = st.handleKey({'-', 0, false}, p1, 6);
+  EXPECT_EQ(r.kind, ExpandedKeyResult::Kind::FetchPage);
+  EXPECT_EQ(st.pageStart(), 0);
+  EXPECT_EQ(st.applyMetrics(p0), 0);
+
+  // Right wraps across row 0 -> row 1.
+  st.handleKey({0xff53, 0, false}, p0, 6);
+  st.handleKey({0xff53, 0, false}, p0, 6);
+  st.handleKey({0xff53, 0, false}, p0, 6);
+  EXPECT_EQ(st.cursor(), 3);
+  st.handleKey({0xff53, 0, false}, p0, 6);
+  EXPECT_EQ(st.cursor(), 4);
+  // Left wraps back row 1 -> row 0.
+  st.handleKey({0xff51, 0, false}, p0, 6);
+  EXPECT_EQ(st.cursor(), 3);
+
+  // Esc collapses and reports globalCursor for highlight sync.
+  r = st.handleKey({0xff1b, 0, false}, p0, 6);
+  EXPECT_EQ(r.kind, ExpandedKeyResult::Kind::Collapse);
+  EXPECT_EQ(r.globalIndex, 3);
+
+  // Regular letter key passes through so caller collapses and forwards to Core.
+  EXPECT_EQ(st.handleKey({'a', 0, false}, p0, 6).kind, ExpandedKeyResult::Kind::PassThrough);
 }
 
 TEST_F(CoreTest, AFieldThatMustNotLearnTurnsLearningOffInEveryEngine) {

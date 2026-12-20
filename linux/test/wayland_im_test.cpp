@@ -1,6 +1,7 @@
 // Unit tests for SebType's Apache-2.0 Wayland IM protocol helpers and session state machine.
 // Apache-2.0, SebType.
 #include "wayland_im.h"
+#include "ui/popup_controller.h"
 
 #include <gtest/gtest.h>
 #include <sys/socket.h>
@@ -1847,6 +1848,123 @@ TEST(WaylandImTest, CancelCompositionPreservesSurroundingForLanguageSwitch) {
   session.onKey(150, kKeySpace, XKB_KEY_space, mod::Super, wayland::kKeyStateReleased, true);
   EXPECT_EQ(app.core().language(), Lang::Japanese);
   EXPECT_EQ(session.contextPushCount(), 2u);
+}
+
+TEST(WaylandImTest, PopupControllerExpandedModeNavigationPagingAndAutoCollapse) {
+  ScopedTempDir tmp;
+  SebTypeApp app(nullptr, testAppOpts(tmp.path()));
+  ui::PopupController popup(&app, nullptr, nullptr);
+  app.setPopupController(&popup);
+
+  // Wire a minimal FrontendSink that forwards PanelUpdate straight into PopupController.
+  struct PopupForwardSink final : public FrontendSink {
+    SebTypeApp *app = nullptr;
+    ui::PopupController *popup = nullptr;
+    std::vector<std::string> commits;
+    void applyUpdate(const PanelUpdate &u) override {
+      if (!u.commit.empty()) commits.push_back(u.commit);
+      if (u.holdPanel) return;
+      popup->showUpdate(ui::PopupBackend::Wayland, u, app->core().language(), app->uiLanguage(),
+                        app->core().alternate(), app->core().icon());
+    }
+  };
+  PopupForwardSink sink;
+  sink.app = &app;
+  sink.popup = &popup;
+  app.setActiveFrontend(&sink);
+  app.selectLanguage(Lang::Chinese);
+
+  // Type "shi" to produce many Chinese candidates (> 30).
+  for (uint32_t sym : {uint32_t{'s'}, uint32_t{'h'}, uint32_t{'i'}}) {
+    EXPECT_TRUE(app.processKey({sym, 0, false}, &sink));
+    app.processKey({sym, 0, true}, &sink);
+  }
+  ASSERT_FALSE(popup.isExpanded());
+  const auto collapsedLayout = popup.renderer().lastLayout();
+  ASSERT_FALSE(collapsedLayout.expandBox.empty());
+  ASSERT_TRUE(collapsedLayout.hasNext);
+  const float collapsedWidth = collapsedLayout.width;
+
+  // 1. Click ⌄ to expand -> exact same width, multi-row grid, active row 0 labeled 1..N.
+  popup.handleClick((collapsedLayout.expandBox.l + collapsedLayout.expandBox.r) * 0.5f,
+                    (collapsedLayout.expandBox.t + collapsedLayout.expandBox.b) * 0.5f);
+  ASSERT_TRUE(popup.isExpanded());
+  const auto exp0 = popup.renderer().lastLayout();
+  EXPECT_FLOAT_EQ(exp0.width, collapsedWidth);
+  EXPECT_GT(exp0.height, collapsedLayout.height);
+  EXPECT_GE(exp0.rows.size(), 2u);
+  EXPECT_EQ(exp0.activeRow, 0);
+  EXPECT_EQ(exp0.cells[0].label, "1.");
+  EXPECT_TRUE(exp0.cells[static_cast<size_t>(exp0.rows[1].start)].label.empty());
+
+  // 2. Press Down -> active row moves to row 1 without changing width or cell positions.
+  EXPECT_TRUE(app.processKey({XKB_KEY_Down, 0, false}, &sink));
+  EXPECT_TRUE(app.processKey({XKB_KEY_Down, 0, true}, &sink));
+  ASSERT_TRUE(popup.isExpanded());
+  const auto expAfterDown = popup.renderer().lastLayout();
+  EXPECT_EQ(expAfterDown.activeRow, 1);
+  EXPECT_EQ(expAfterDown.cells[static_cast<size_t>(expAfterDown.rows[1].start)].label, "1.");
+  EXPECT_TRUE(expAfterDown.cells[0].label.empty());
+
+  // 3. Page forward via PageDown (or mouse wheel) and back via PageUp.
+  if (expAfterDown.hasNext) {
+    const std::string firstPage0 = expAfterDown.cells[0].text;
+    EXPECT_TRUE(app.processKey({XKB_KEY_Page_Down, 0, false}, &sink));
+    EXPECT_TRUE(app.processKey({XKB_KEY_Page_Down, 0, true}, &sink));
+    ASSERT_TRUE(popup.isExpanded());
+    const auto expPage1 = popup.renderer().lastLayout();
+    EXPECT_TRUE(expPage1.hasPrev);
+    EXPECT_NE(expPage1.cells[0].text, firstPage0);
+
+    // Page back with scroll wheel up -> returns to exact page 0.
+    popup.handleScroll(/*nextPage=*/false);
+    ASSERT_TRUE(popup.isExpanded());
+    EXPECT_FALSE(popup.renderer().lastLayout().hasPrev);
+    EXPECT_EQ(popup.renderer().lastLayout().cells[0].text, firstPage0);
+  }
+
+  // 4. Press Down to row 1, then press '2' -> commits 2nd candidate on row 1 and auto-collapses!
+  EXPECT_TRUE(app.processKey({XKB_KEY_Down, 0, false}, &sink));
+  EXPECT_TRUE(app.processKey({XKB_KEY_Down, 0, true}, &sink));
+  const auto expBeforeDigit = popup.renderer().lastLayout();
+  ASSERT_GE(expBeforeDigit.rows[1].end - expBeforeDigit.rows[1].start, 2);
+  const std::string expectedPick = expBeforeDigit.cells[static_cast<size_t>(expBeforeDigit.rows[1].start + 1)].text;
+  EXPECT_TRUE(app.processKey({'2', 0, false}, &sink));
+  EXPECT_TRUE(app.processKey({'2', 0, true}, &sink));
+  EXPECT_FALSE(popup.isExpanded());
+  ASSERT_EQ(sink.commits.size(), 1u);
+  EXPECT_EQ(sink.commits.back(), expectedPick);
+
+  // 5. Re-type "shi", expand, press Esc -> collapses without cancelling composition!
+  for (uint32_t sym : {uint32_t{'s'}, uint32_t{'h'}, uint32_t{'i'}}) {
+    app.processKey({sym, 0, false}, &sink);
+    app.processKey({sym, 0, true}, &sink);
+  }
+  const auto col2 = popup.renderer().lastLayout();
+  popup.handleClick((col2.expandBox.l + col2.expandBox.r) * 0.5f, (col2.expandBox.t + col2.expandBox.b) * 0.5f);
+  ASSERT_TRUE(popup.isExpanded());
+  EXPECT_TRUE(app.processKey({XKB_KEY_Escape, 0, false}, &sink));
+  EXPECT_TRUE(app.processKey({XKB_KEY_Escape, 0, true}, &sink));
+  EXPECT_FALSE(popup.isExpanded());
+  EXPECT_TRUE(app.core().running(Lang::Chinese)->composing());
+
+  // 6. Expand again, then type a letter ('j') -> auto-collapses and appends 'j' to preedit!
+  const auto col3 = popup.renderer().lastLayout();
+  popup.handleClick((col3.expandBox.l + col3.expandBox.r) * 0.5f, (col3.expandBox.t + col3.expandBox.b) * 0.5f);
+  ASSERT_TRUE(popup.isExpanded());
+  EXPECT_TRUE(app.processKey({'j', 0, false}, &sink));
+  app.processKey({'j', 0, true}, &sink);
+  EXPECT_FALSE(popup.isExpanded());
+  EXPECT_NE(app.core().preedit().text().find('j'), std::string::npos);
+
+  // 7. Expand again, then focusApp() -> auto-collapses cleanly.
+  const auto col4 = popup.renderer().lastLayout();
+  if (!col4.expandBox.empty()) {
+    popup.handleClick((col4.expandBox.l + col4.expandBox.r) * 0.5f, (col4.expandBox.t + col4.expandBox.b) * 0.5f);
+    ASSERT_TRUE(popup.isExpanded());
+    app.focusApp("org.kde.konsole");
+    EXPECT_FALSE(popup.isExpanded());
+  }
 }
 
 }  // namespace

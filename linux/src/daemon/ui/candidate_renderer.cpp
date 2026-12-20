@@ -180,6 +180,9 @@ RenderedBuffer CandidateRenderer::renderCandidates(const RenderState &state, flo
   CandidateLayout layout;
   layout.vertical = config_.vertical;
   layout.picnic = config_.picnic;
+  layout.expanded = state.expanded && !config_.vertical;
+  layout.maxRows = layout.expanded ? (state.maxRows > 0 ? state.maxRows : kExpandedRows) : 0;
+  layout.cursor = state.page.cursor;
   layout.scale = 1.0f;  // Layout in logical pixels; Cairo handles exact fractional HiDPI scale.
   layout.keepWidth = state.keepWidth;
   layout.maxWidth = state.maxWidth;
@@ -197,7 +200,7 @@ RenderedBuffer CandidateRenderer::renderCandidates(const RenderState &state, flo
 
   for (size_t i = 0; i < state.page.items.size(); ++i) {
     CandidateLayout::Cell cell;
-    if (i < state.page.labels.size()) {
+    if (!layout.expanded && i < state.page.labels.size()) {
       cell.label = formatLabel(state.page.labels[i]);
     }
     cell.text = state.page.items[i].text;
@@ -231,6 +234,18 @@ RenderedBuffer CandidateRenderer::renderCandidates(const RenderState &state, flo
 
   layout.run(measure);
 
+  int resolvedCursor = state.page.cursor;
+  if (layout.expanded) {
+    if (state.resolveCursor) {
+      resolvedCursor = state.resolveCursor(layout.expandedMetrics());
+      layout.updateActiveRow(resolvedCursor, measure);
+    } else if (!layout.cells.empty()) {
+      resolvedCursor = std::clamp(resolvedCursor < 0 ? 0 : resolvedCursor, 0, static_cast<int>(layout.cells.size()) - 1);
+    } else {
+      resolvedCursor = -1;
+    }
+  }
+
   g_object_unref(measureLayout);
   cairo_destroy(scratchCr);
   cairo_surface_destroy(scratchSurf);
@@ -238,7 +253,7 @@ RenderedBuffer CandidateRenderer::renderCandidates(const RenderState &state, flo
 
   lastLayout_ = layout;
   const Palette palette = config_.picnic ? picnicPalette() : kdeSystemPalette(kdeColors_);
-  return renderLayout(layout, palette, /*borderOverride=*/0, preeditHighlight, state.page.cursor, state.lang,
+  return renderLayout(layout, palette, /*borderOverride=*/0, preeditHighlight, resolvedCursor, state.lang,
                       state.uiLang, state.traditional, scale);
 }
 
@@ -389,6 +404,17 @@ RenderedBuffer CandidateRenderer::renderLayout(const CandidateLayout &l, const P
     drawText(l.aux, l.auxBox, palette.text, /*ellipsize=*/true);
   }
 
+  // Subtle horizontal divider between header row and expanded candidate grid.
+  if (!l.dividerBox.empty()) {
+    const uint32_t divColor =
+        l.picnic ? mixColor(palette.border, palette.back, 0.20f) : mixColor(palette.text, palette.back, 0.16f);
+    cairo_save(cr);
+    setRgb(cr, divColor);
+    cairo_rectangle(cr, l.dividerBox.l, l.dividerBox.t, l.dividerBox.width(), l.dividerBox.height());
+    cairo_fill(cr);
+    cairo_restore(cr);
+  }
+
   // Candidates.
   const float candPadX = l.vertical ? kCandPadXVert : kCandPadXHoriz;
   for (size_t i = 0; i < l.cells.size(); ++i) {
@@ -401,7 +427,7 @@ RenderedBuffer CandidateRenderer::renderLayout(const CandidateLayout &l, const P
     if (!c.comment.empty()) drawText(c.comment, c.commentBox, hi ? fg : palette.comment);
   }
 
-  // Page chevrons ‹ ›.
+  // Page chevrons ‹ › and expand/collapse toggle chevron ⌄ / ⌃.
   const double fontPx = static_cast<double>(std::clamp(config_.fontSize, 8, 72)) * (96.0 / 72.0);
   const double chevronStroke = std::max(1.5, fontPx * kChevronStrokeFactor);
   auto drawChevron = [&](const Box &b, bool right, bool active) {
@@ -423,6 +449,24 @@ RenderedBuffer CandidateRenderer::renderLayout(const CandidateLayout &l, const P
   };
   drawChevron(l.prevBox, /*right=*/false, l.hasPrev);
   drawChevron(l.nextBox, /*right=*/true, l.hasNext);
+
+  if (!l.expandBox.empty()) {
+    const Box &b = l.expandBox;
+    const double half = std::round(b.height() * kChevronHeight / 2.0);
+    const double cx = (b.l + b.r) / 2.0;
+    const double cy = (b.t + b.b) / 2.0;
+    const double dy = (half / 2.0) * (l.expanded ? -1.0 : 1.0);
+    cairo_save(cr);
+    setRgb(cr, palette.text);
+    cairo_set_line_width(cr, chevronStroke);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    cairo_move_to(cr, cx - half, cy - dy);
+    cairo_line_to(cr, cx, cy + dy);
+    cairo_line_to(cr, cx + half, cy - dy);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+  }
 
   // Picnic pig image (scaled smoothly into pigBox).
   if (!l.pigBox.empty() && pigSurface_) {

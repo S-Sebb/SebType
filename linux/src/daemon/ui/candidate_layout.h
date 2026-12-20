@@ -3,6 +3,8 @@
 // Apache-2.0, SebType.
 #pragma once
 
+#include <sebtype/expanded_grid.h>
+
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -55,6 +57,9 @@ struct CandidateLayout {
   // Inputs.
   bool vertical = false;
   bool picnic = true;
+  bool expanded = false;
+  int maxRows = 0;  // When expanded && !vertical && maxRows > 0, packs at most maxRows rows
+  int cursor = -1;  // Highlighted cell index (used in expanded mode to label the active row 1..9)
   float scale = 1.0f;
   std::vector<std::string> preedit;  // Pinyin row segments (or single notice line for pills)
   std::string aux;
@@ -72,16 +77,28 @@ struct CandidateLayout {
   float height = 0.0f;      // Full surface height (cardHeight + shadow)
   std::vector<Box> preeditBoxes;
   Box auxBox;
-  Box pigBox;   // Empty when hidden (pills, System theme, or oversize)
-  Box prevBox;  // Empty when no arrows
-  Box nextBox;  // Empty when no arrows
+  Box pigBox;      // Empty when hidden (pills, System theme, or oversize)
+  Box prevBox;     // Empty when no page arrows
+  Box nextBox;     // Empty when no page arrows
+  Box expandBox;   // Empty when hidden (vertical mode, pills, or single-page collapsed box)
+  Box dividerBox;  // Subtle horizontal separator between header and expanded grid (empty when collapsed)
+  std::vector<ExpandedRow> rows;
+  int activeRow = -1;
+  size_t visibleCount = 0;
 
   void run(const Measure &measure);
+  // Updates active-row 1..9 labels in-place without changing cell coordinates or row breaks.
+  void updateActiveRow(int newCursor, const Measure &measure);
+  ExpandedGridMetrics expandedMetrics() const;
 
   static constexpr int kNone = -1;
   static constexpr int kPrev = -2;
   static constexpr int kNext = -3;
+  static constexpr int kExpand = -4;
   int hit(float x, float y) const;
+
+ private:
+  float digitLabelW_ = 0.0f;
 };
 
 // Key that remains constant across pages of the same word so keepWidth stays stable.

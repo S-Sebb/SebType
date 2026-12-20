@@ -43,20 +43,24 @@ bool sameRow(const CandidateLayout &l, size_t a, size_t b) { return l.cells[a].a
 }  // namespace
 
 int main() {
-  // Across: the first page on one row, the arrows at the top right, in the pinyin row.
+  // Across: the first page on one row, controls (< > ⌄) at the top right in the pinyin row.
   const auto first = page(false, {L"你好", L"拟好", L"你", L"尼", L"泥", L"逆"});
   CHECK(sameRow(first, 0, 5));
-  CHECK(first.nextBox.r == first.width - 12);
+  CHECK(!first.expandBox.empty());
+  CHECK(first.expandBox.r == first.width - 12);
+  CHECK(first.expandBox.t == first.preeditBoxes[0].t && first.expandBox.b == first.preeditBoxes[0].b);
+  CHECK(first.nextBox.r < first.expandBox.l);
   CHECK(first.nextBox.t == first.preeditBoxes[0].t && first.nextBox.b == first.preeditBoxes[0].b);
   CHECK(first.prevBox.r < first.nextBox.l);
   CHECK(first.preeditBoxes[0].r < first.prevBox.l);
   CHECK(first.cells.back().all.r <= first.width - 12);
 
-  // A later page with long candidates keeps the width and wraps: taller, not wider, the arrows in place.
+  // A later page with long candidates keeps the width and wraps: taller, not wider, the controls in place.
   const auto later = page(false, {L"中华人民共和国国务院", L"中华人民共和国", L"中华人民", L"中华", L"中"}, first.width);
   CHECK(later.width == first.width);
   CHECK(later.height > first.height);
   CHECK(!sameRow(later, 0, 4));
+  CHECK(later.expandBox.l == first.expandBox.l && later.expandBox.t == first.expandBox.t);
   CHECK(later.nextBox.l == first.nextBox.l && later.nextBox.t == first.nextBox.t);
   for (const auto &c : later.cells) CHECK(c.all.r <= later.width - 12);
   // A short later page keeps the width too.
@@ -76,13 +80,14 @@ int main() {
     CHECK(!sameRow(l, 0, 8));
   }
 
-  // Down: arrows in the same spot; the first page's width kept, widened only for a longer candidate.
+  // Down: arrows in the same spot (no expand chevron in vertical mode); the first page's width kept.
   const auto down = page(true, {L"你好", L"拟好", L"你"});
+  CHECK(down.expandBox.empty());
   CHECK(down.nextBox.r == down.width - 12 && down.nextBox.t == down.preeditBoxes[0].t);
   CHECK(page(true, {L"你"}, down.width).width == down.width);
   CHECK(page(true, {L"中华人民共和国国务院中华人民共和国"}, down.width).width > down.width);
 
-  // The pig (Picnic) sits left; the arrows stay at the right edge.
+  // The pig (Picnic) sits left; the controls stay at the right edge.
   {
     CandidateLayout l;
     l.vertical = false, l.picnic = true;
@@ -91,7 +96,7 @@ int main() {
     l.hasNext = true;
     l.run(measure);
     CHECK(!l.pigBox.empty() && l.pigBox.r < l.cells[0].all.l && l.pigBox.r < l.preeditBoxes[0].l);
-    CHECK(l.nextBox.r == l.width - 12);
+    CHECK(l.expandBox.r == l.width - 12 && l.nextBox.r < l.expandBox.l);
   }
 
   // Inline preedit with aux in the top row (PC Japanese romaji aux): aux sits beside the page arrows without
@@ -154,13 +159,72 @@ int main() {
     CHECK(narrowNoArrows.auxBox.r > narrowNoArrows.auxBox.l);
   }
 
-  // Clicks: a candidate, an arrow, and the faint arrow of a page that doesn't exist.
+  // Clicks: a candidate, expand chevron, an arrow, and the faint arrow of a page that doesn't exist.
   CHECK(first.hit(first.cells[2].all.l + 1, first.cells[2].all.t + 1) == 2);
+  CHECK(first.hit(first.expandBox.l + 1, first.expandBox.t + 1) == CandidateLayout::kExpand);
   CHECK(first.hit(first.nextBox.l + 1, first.nextBox.t + 1) == CandidateLayout::kNext);
   CHECK(first.hit(first.prevBox.l + 1, first.prevBox.t + 1) == CandidateLayout::kNone);
   CHECK(later.hit(later.prevBox.l + 1, later.prevBox.t + 1) == CandidateLayout::kPrev);
   CHECK(later.hit(later.cells[4].all.l + 1, later.cells[4].all.b - 1) == 4);
   CHECK(first.hit(1, 1) == CandidateLayout::kNone);
+
+  // Expanded multi-row layout (#849): exact same width as collapsed, capped at 5 rows, active-row 1..N labels
+  // without reflow on updateActiveRow, expand button stays at exact pixel coordinates, Picnic pig stays compact.
+  for (bool picnic : {false, true}) {
+    CandidateLayout col;
+    col.vertical = false;
+    col.picnic = picnic;
+    col.preedit = {L"shi"};
+    col.cells = {{L"1.", L"是", L""}, {L"2.", L"时", L""}, {L"3.", L"事", L""},
+                 {L"4.", L"十", L""}, {L"5.", L"市", L""}, {L"6.", L"世", L""}};
+    col.hasNext = true;
+    col.maxWidth = 1000;
+    col.run(measure);
+
+    CandidateLayout exp;
+    exp.vertical = false;
+    exp.picnic = picnic;
+    exp.expanded = true;
+    exp.maxRows = 5;
+    exp.cursor = 0;
+    exp.preedit = {L"shi"};
+    exp.keepWidth = col.width;
+    exp.maxWidth = 1000;
+    for (int i = 0; i < 40; ++i) exp.cells.push_back({L"", L"测试", L""});
+    exp.run(measure);
+
+    CHECK(exp.width == col.width);
+    CHECK(exp.height > col.height);
+    CHECK(exp.rows.size() == 5u);
+    CHECK(exp.visibleCount == exp.cells.size() && exp.visibleCount < 40u);
+    CHECK(exp.hasNext);
+    CHECK(!exp.dividerBox.empty());
+    CHECK(exp.expandBox.l == col.expandBox.l && exp.expandBox.t == col.expandBox.t);
+    CHECK(exp.hit(exp.expandBox.l + 1, exp.expandBox.t + 1) == CandidateLayout::kExpand);
+    CHECK(exp.hit(exp.nextBox.l + 1, exp.nextBox.t + 1) == CandidateLayout::kNext);
+    CHECK(exp.activeRow == 0);
+    for (int i = exp.rows[0].start; i < exp.rows[0].end; ++i) CHECK(!exp.cells[i].label.empty());
+    for (int i = exp.rows[1].start; i < static_cast<int>(exp.cells.size()); ++i) CHECK(exp.cells[i].label.empty());
+
+    // Moving active row via updateActiveRow moves labels to row 1 without shifting any cell coordinates.
+    const auto row0BoxBefore = exp.cells[0].all;
+    const auto row1TextBefore = exp.cells[exp.rows[1].start].textBox;
+    exp.updateActiveRow(exp.rows[1].start, measure);
+    CHECK(exp.activeRow == 1);
+    CHECK(exp.cells[0].label.empty());
+    CHECK(exp.cells[exp.rows[1].start].label == L"1.");
+    CHECK(exp.cells[0].all.l == row0BoxBefore.l && exp.cells[0].all.r == row0BoxBefore.r);
+    CHECK(exp.cells[exp.rows[1].start].textBox.l == row1TextBefore.l);
+    CHECK(exp.hit(exp.cells[exp.rows[2].start].all.l + 1, exp.cells[exp.rows[2].start].all.t + 1) == exp.rows[2].start);
+
+    if (picnic) {
+      CHECK(!exp.pigBox.empty());
+      CHECK(exp.pigBox.b - exp.pigBox.t == col.pigBox.b - col.pigBox.t);
+      CHECK(exp.pigBox.r < exp.cells[0].all.l && exp.pigBox.r < exp.dividerBox.l);
+    } else {
+      CHECK(exp.pigBox.empty());
+    }
+  }
 
   // No other page: no arrows.
   {

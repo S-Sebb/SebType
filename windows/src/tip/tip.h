@@ -92,7 +92,10 @@ class TextService final : public ITfTextInputProcessorEx,
 
   // The candidate window's clicks and wheel, and the tray menu's picks.
   void select(int indexOnPage);
+  void selectAt(int globalIndex);
   void page(bool next);
+  void fetchExpanded(int offset);
+  void collapseExpanded(int globalCursor);
   void menu(int index);
   void toggleLatin();
   // Called by the thread-local WH_MOUSE hook while Shift is armed to cancel Shift-tap on Shift+Click/Scroll (#778).

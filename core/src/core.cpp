@@ -582,6 +582,34 @@ std::vector<Candidate> Core::candidates(int max) {
   return e ? e->candidates(max) : std::vector<Candidate>{};
 }
 
+std::vector<Candidate> Core::candidateWindow(int offset, int maxCount, bool &hasMore) {
+  hasMore = false;
+  if (offset < 0 || maxCount <= 0) return {};
+  auto *e = current();
+  if (!e) return {};
+  auto all = e->candidates(offset + maxCount + 1);
+  if (static_cast<int>(all.size()) <= offset) return {};
+  hasMore = static_cast<int>(all.size()) > offset + maxCount;
+  const size_t end = std::min(all.size(), static_cast<size_t>(offset + maxCount));
+  std::vector<Candidate> out;
+  out.reserve(end - static_cast<size_t>(offset));
+  for (size_t i = static_cast<size_t>(offset); i < end; ++i) {
+    Candidate c = std::move(all[i]);
+    // Match JapaneseEngine::page() bracketed description style in PC expanded view.
+    if (lang_ == Lang::Japanese && !c.comment.empty() && c.comment.front() != '[') {
+      c.comment = "[" + c.comment + "]";
+    }
+    out.push_back(std::move(c));
+  }
+  return out;
+}
+
+int Core::pageSize() {
+  auto *e = current();
+  const int ps = e ? e->pageSize() : settings_.pageSize;
+  return ps > 0 ? ps : settings_.pageSize;
+}
+
 bool Core::settle() {
   auto *e = current();
   return e && e->settle();
@@ -596,11 +624,23 @@ void Core::selectCandidate(int index) {
   if (auto *e = current()) {
     const std::string preReading = captureCommitReading(e);
     e->selectAt(index);
+    // In PC Japanese single-segment Conversion, selectAt() updates the segment's selectedIndex without
+    // committing; forwarding select(index % pageSize) matches clicking a candidate on the single-row page
+    // (commits single-segment conversion, keeps multi-segment open, and is a no-op in touch mode).
+    if (lang_ == Lang::Japanese && e->composing() && index >= 0) {
+      const int ps = std::max(e->pageSize(), 1);
+      e->select(index % ps);
+    }
     collectEdit(e);
     const std::string committed = e->takeCommit();
     commit_ += committed;
     observeCommit(committed, preReading, !e->composing());
   }
+}
+
+void Core::highlightCandidate(int index) {
+  if (index < 0) return;
+  if (auto *e = current()) e->highlightAt(index);
 }
 
 void Core::setField(Field field, bool learning) {
