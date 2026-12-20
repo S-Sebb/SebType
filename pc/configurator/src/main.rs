@@ -19,6 +19,8 @@ mod linux;
 #[cfg(target_os = "linux")]
 use linux as platform;
 #[cfg(windows)]
+mod win_chrome;
+#[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 use windows as platform;
@@ -104,11 +106,47 @@ fn lang_row(id: &str, on: bool) -> Lang {
     Lang { id: id.into(), on }
 }
 
-/// The window's language: the system's when it is 中文 or 日本語, else English (#118). Slint picks the
-/// same one by itself; choosing it here keeps the font in step with it.
-/// Wayland gets SebType's own title bar (#439); X11 and Windows keep the system's frame, which shows the pig.
-fn own_title_bar() -> bool {
-    cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some()
+/// Custom title bar settings (#439, #847): Wayland and Windows get SebType's own title bar;
+/// Linux X11 keeps the system's frame, which shows the pig.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ChromeConfig {
+    pub frameless: bool,
+    pub forget_minimized: bool,
+}
+
+fn chrome_config_for(is_linux: bool, is_windows: bool, has_wayland: bool) -> ChromeConfig {
+    let wayland = is_linux && has_wayland;
+    ChromeConfig {
+        frameless: wayland || is_windows,
+        // Only Wayland lacks un-minimize notifications; on Windows, resetting `minimized = false`
+        // calls `ShowWindow(SW_RESTORE)` and would pop the window back up 500 ms after minimize.
+        forget_minimized: wayland,
+    }
+}
+
+pub(crate) fn chrome_config() -> ChromeConfig {
+    chrome_config_for(
+        cfg!(target_os = "linux"),
+        cfg!(windows),
+        std::env::var_os("WAYLAND_DISPLAY").is_some(),
+    )
+}
+
+pub(crate) fn apply_chrome(chrome: &Chrome) {
+    let cfg = chrome_config();
+    chrome.set_frameless(cfg.frameless);
+    chrome.set_forget_minimized(cfg.forget_minimized);
+}
+
+pub(crate) fn select_backend() -> Result<(), slint::PlatformError> {
+    #[cfg(windows)]
+    {
+        win_chrome::select_backend()
+    }
+    #[cfg(not(windows))]
+    {
+        slint::BackendSelector::new().select()
+    }
 }
 
 fn language() -> &'static str {
@@ -1044,10 +1082,10 @@ fn main() -> Result<(), slint::PlatformError> {
         return setup::run(setup::Start::AfterInstall, lang);
     }
     // Wayland matches the window to its launcher (and icon) by this id: sebtype-configurator.desktop.
-    slint::BackendSelector::new().select()?;
+    select_backend()?;
     slint::set_xdg_app_id("sebtype-configurator")?;
     let app = AppWindow::new()?;
-    app.global::<Chrome>().set_frameless(own_title_bar());
+    apply_chrome(&app.global::<Chrome>());
     let lang = language();
     let _ = slint::select_bundled_translation(lang);
     let ui = Rc::new(Ui {
@@ -1797,5 +1835,130 @@ mod tests {
         };
         assert!(super::save_check_if_current_with(gen, Some(&stale), load.clone(), save).is_none());
         assert_eq!(load().latest, "0.4.1");
+    }
+
+    #[test]
+    fn chrome_config_for_platforms() {
+        assert_eq!(
+            super::chrome_config_for(true, false, true),
+            super::ChromeConfig {
+                frameless: true,
+                forget_minimized: true,
+            }
+        );
+        assert_eq!(
+            super::chrome_config_for(true, false, false),
+            super::ChromeConfig {
+                frameless: false,
+                forget_minimized: false,
+            }
+        );
+        assert_eq!(
+            super::chrome_config_for(false, true, false),
+            super::ChromeConfig {
+                frameless: true,
+                forget_minimized: false,
+            }
+        );
+        // Even if WAYLAND_DISPLAY leaks into a Windows environment, Windows never runs the
+        // Wayland minimize-reset timer.
+        assert_eq!(
+            super::chrome_config_for(false, true, true),
+            super::ChromeConfig {
+                frameless: true,
+                forget_minimized: false,
+            }
+        );
+        assert_eq!(
+            super::chrome_config_for(false, false, false),
+            super::ChromeConfig {
+                frameless: false,
+                forget_minimized: false,
+            }
+        );
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn frameless_window_controls_and_minimize_timer() {
+        use crate::{AppWindow, Chrome, SetupWindow};
+        use i_slint_backend_testing::ElementHandle;
+        use slint::platform::PointerEventButton;
+        use slint::ComponentHandle;
+        use std::time::Duration;
+
+        i_slint_backend_testing::init_no_event_loop();
+
+        // AppWindow: Windows config (frameless = true, forget_minimized = false) stays minimized
+        // after 600 ms; Wayland config (forget_minimized = true) resets after 500 ms.
+        let app = AppWindow::new().unwrap();
+        let chrome = app.global::<Chrome>();
+        chrome.set_frameless(true);
+        chrome.set_forget_minimized(false);
+        app.show().unwrap();
+
+        let min_btn = ElementHandle::find_by_accessible_label(&app, "Minimize")
+            .next()
+            .expect("Minimize button visible when frameless");
+        min_btn.mock_single_click(PointerEventButton::Left);
+        assert!(app.window().is_minimized());
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(600));
+        assert!(
+            app.window().is_minimized(),
+            "Windows frameless window must stay minimized instead of popping back up"
+        );
+
+        app.window().set_minimized(false);
+        chrome.set_forget_minimized(true);
+        min_btn.mock_single_click(PointerEventButton::Left);
+        assert!(app.window().is_minimized());
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(600));
+        assert!(
+            !app.window().is_minimized(),
+            "Wayland frameless window must clear minimized after 500 ms"
+        );
+
+        let max_btn = ElementHandle::find_by_accessible_label(&app, "Maximize")
+            .next()
+            .expect("Maximize button visible when frameless");
+        max_btn.mock_single_click(PointerEventButton::Left);
+        assert!(chrome.get_maximized());
+        let restore_btn = ElementHandle::find_by_accessible_label(&app, "Restore")
+            .next()
+            .expect("Restore button shown while maximized");
+        restore_btn.mock_single_click(PointerEventButton::Left);
+        assert!(!chrome.get_maximized());
+
+        // SetupWindow: same Windows vs Wayland minimize-timer behavior.
+        let setup = SetupWindow::new().unwrap();
+        let chrome = setup.global::<Chrome>();
+        chrome.set_frameless(true);
+        chrome.set_forget_minimized(false);
+        setup.show().unwrap();
+
+        let setup_min = ElementHandle::find_by_accessible_label(&setup, "Minimize")
+            .next()
+            .expect("SetupWindow Minimize button visible when frameless");
+        setup_min.mock_single_click(PointerEventButton::Left);
+        assert!(setup.window().is_minimized());
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(600));
+        assert!(
+            setup.window().is_minimized(),
+            "Windows SetupWindow must stay minimized"
+        );
+
+        setup.window().set_minimized(false);
+        chrome.set_forget_minimized(true);
+        setup_min.mock_single_click(PointerEventButton::Left);
+        assert!(setup.window().is_minimized());
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(600));
+        assert!(
+            !setup.window().is_minimized(),
+            "Wayland SetupWindow must clear minimized after 500 ms"
+        );
     }
 }

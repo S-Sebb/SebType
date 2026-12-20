@@ -34,7 +34,8 @@ zbus = { version = "5", default-features = false, features = ["async-io", "block
 [target.'cfg(windows)'.dependencies]
 # Windows also has Slint's software renderer, for where there is no OpenGL 2: a Remote Desktop session, a VM
 # without a GPU (#471). Linux has Mesa's, and the RPM's LTO build runs out of memory with both.
-slint = { version = "1.18", default-features = false, features = ["renderer-software"] }
+# `unstable-winit-030` exposes the window attributes hook for custom frameless chrome (#847) without adding crates.
+slint = { version = "1.18", default-features = false, features = ["renderer-software", "unstable-winit-030"] }
 
 [build-dependencies]
 slint-build = "1.18"

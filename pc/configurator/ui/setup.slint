@@ -647,6 +647,6 @@ export component SetupWindow inherits Window {
     changed step => { if step == 4 { SetupState.recheck(); } }
     Timer { interval: 2s; running: SetupState.step == 4 && SetupState.fixing < 0; triggered => { SetupState.recheck(); } }
 
-    // As AppWindow's: Wayland never says the window came back from the task bar.
-    Timer { interval: 500ms; running: Chrome.frameless && root.minimized; triggered => { root.minimized = false; } }
+    // As AppWindow's: Wayland never says the window came back from the task bar (off on Windows).
+    Timer { interval: 500ms; running: Chrome.forget-minimized && root.minimized; triggered => { root.minimized = false; } }
 }
