@@ -851,7 +851,6 @@ std::vector<JaCandidate> JaLattice::runAStarNBest(const std::vector<std::vector<
         cand.rid = chain.back()->rid;
         cand.learned = anyLearned && chain.size() == 1;
         cand.myWord = anyMyWord && chain.size() == 1;
-        cand.singleWord = (chain.size() == 1);
         results.push_back(std::move(cand));
       }
       continue;
@@ -888,7 +887,6 @@ std::vector<JaCandidate> JaLattice::runAStarNBest(const std::vector<std::vector<
       cand.rid = best.nodes.back().rid;
       cand.learned = best.nodes.size() == 1 && best.nodes[0].learned;
       cand.myWord = best.nodes.size() == 1 && best.nodes[0].myWord;
-      cand.singleWord = (best.nodes.size() == 1);
       results.push_back(std::move(cand));
     }
   }
@@ -1469,23 +1467,6 @@ std::vector<JaCandidate> JaLattice::segmentCandidates(std::string_view segReadin
     for (auto &c : nbest) {
       if (!c.text.empty()) pushUnique(std::move(c));
     }
-  } else if (!touch_ && nbest.size() > 1) {
-    // On PC Conversion, keep 1-best conversion at #0, then emit single-word non-kana dictionary words
-    // before multi-piece splits and pure-kana echoes (which Step 3 emits deterministically right after),
-    // preserving cost/context ordering within each tier (#848).
-    const std::string hiraEcho = RomajiBuffer::toHiragana(segReading);
-    const std::string kataEcho = RomajiBuffer::toFullKatakana(segReading);
-    auto isKanaEcho = [&](std::string_view t) { return t == hiraEcho || t == kataEcho; };
-    pushUnique(std::move(nbest[0]));
-    for (size_t i = 1; i < nbest.size(); ++i) {
-      if (nbest[i].singleWord && !isKanaEcho(nbest[i].text)) pushUnique(std::move(nbest[i]));
-    }
-    for (size_t i = 1; i < nbest.size(); ++i) {
-      if (!nbest[i].text.empty() && !isKanaEcho(nbest[i].text)) pushUnique(std::move(nbest[i]));
-    }
-    for (size_t i = 1; i < nbest.size(); ++i) {
-      if (!nbest[i].text.empty()) pushUnique(std::move(nbest[i]));
-    }
   } else {
     for (auto &c : nbest) pushUnique(std::move(c));
   }
@@ -1810,7 +1791,10 @@ std::vector<JaCandidate> JaLattice::predict(std::string_view reading, std::strin
     for (auto &c : nonKataUser) pushUnique(std::move(c));
   }
 
-  // 4. Collect up to 3 exact-reading symbols/brackets/emoji.
+  std::sort(pool.begin(), pool.end(), [](const JaCandidate &a, const JaCandidate &b) { return a.cost < b.cost; });
+
+  // 4. Collect up to 3 exact-reading symbols/brackets/emoji and insert them right after the top 4
+  // pool candidates so common readings (e.g. かっこ -> 「」, まる -> ○, ほし -> ☆) are never crowded out.
   std::vector<JaCandidate> symCands;
   if (dict_ && dict_->valid()) {
     const auto syms = dict_->lookupSymbols(reading);
@@ -1827,111 +1811,16 @@ std::vector<JaCandidate> JaLattice::predict(std::string_view reading, std::strin
     }
   }
 
-  if (!touch_ && !kataActive) {
-    // On PC Composition/Prediction, preserve exact-reading conversions that beat completions at the head
-    // (so exact 1-best words like 私, 東京, 日本, 日本語, 今日, 学生 stay #0), then group the top-cost
-    // remaining pool + symbols in strictly descending character length (e.g. 4-char -> 3-char -> 2-char -> 1-char),
-    // ordered by cost within each length tier, with pure-kana/ASCII fallbacks at the tail (#848).
-    const std::string hiraEcho(reading);
-    const std::string kataEcho = hiraganaToKatakana(reading);
-    auto isKanaEcho = [&](std::string_view t) { return t == hiraEcho || t == kataEcho; };
-
-    std::vector<JaCandidate> exactPool;
-    std::vector<JaCandidate> compPool;
-    for (auto &c : pool) {
-      if (c.reading.size() > reading.size()) compPool.push_back(std::move(c));
-      else exactPool.push_back(std::move(c));
+  size_t poolEmitted = 0;
+  for (auto &c : pool) {
+    if (poolEmitted == 4 && !symCands.empty()) {
+      for (auto &sc : symCands) pushUnique(std::move(sc));
+      symCands.clear();
     }
-    auto byCost = [](const JaCandidate &a, const JaCandidate &b) { return a.cost < b.cost; };
-    std::stable_sort(exactPool.begin(), exactPool.end(), byCost);
-    std::stable_sort(compPool.begin(), compPool.end(), byCost);
-
-    const int32_t bestCompCost = compPool.empty() ? kInfCost : compPool[0].cost;
-    const int32_t bestExactCost = exactPool.empty() ? kInfCost : exactPool[0].cost;
-    const int32_t bestAnchorCost = std::min(bestCompCost, bestExactCost);
-
-    size_t exactStart = 0;
-    if (!exactPool.empty() && exactPool[0].cost <= bestCompCost) {
-      pushUnique(std::move(exactPool[0]));
-      exactStart = 1;
-      for (; exactStart < exactPool.size() && exactPool[exactStart].cost <= bestCompCost; ++exactStart) {
-        if (isKanaEcho(exactPool[exactStart].text)) continue;
-        pushUnique(std::move(exactPool[exactStart]));
-      }
-    }
-
-    struct RankedCand {
-      JaCandidate cand;
-      size_t cpLen = 0;
-      bool isSym = false;
-    };
-    std::vector<JaCandidate> remRaw;
-    remRaw.reserve(compPool.size() + exactPool.size());
-    constexpr int32_t kMaxPcCompCostGap = 5500;
-    for (auto &c : compPool) {
-      if (bestAnchorCost < kInfCost && c.cost > bestAnchorCost + kMaxPcCompCostGap) continue;
-      remRaw.push_back(std::move(c));
-    }
-    for (size_t i = exactStart; i < exactPool.size(); ++i) {
-      if (exactPool[i].text.empty() || isKanaEcho(exactPool[i].text)) continue;
-      remRaw.push_back(std::move(exactPool[i]));
-    }
-    std::stable_sort(remRaw.begin(), remRaw.end(), byCost);
-
-    // Budget top-cost candidates before length grouping so weak tail completions cannot crowd out common words
-    // or symbols, while deduplicating against already-emitted head items.
-    const size_t remSlots = static_cast<size_t>(std::max(0, maxCandidates - static_cast<int>(out.size())));
-    std::vector<JaCandidate> uniqueSyms;
-    std::unordered_set<std::string> symSeen = seen;
-    for (auto &sc : symCands) {
-      if (!sc.text.empty() && symSeen.insert(sc.text).second) uniqueSyms.push_back(std::move(sc));
-    }
-    const size_t symReserve = std::min(uniqueSyms.size(), remSlots);
-    const size_t wordCap = remSlots > symReserve ? (remSlots - symReserve) : 0;
-
-    std::vector<RankedCand> remRanked;
-    remRanked.reserve(remSlots);
-    std::unordered_set<std::string> remSeen = seen;
-    for (auto &c : remRaw) {
-      if (remRanked.size() >= wordCap) break;
-      if (c.text.empty() || !remSeen.insert(c.text).second) continue;
-      const size_t len = utf8CharCount(c.text);
-      remRanked.push_back({std::move(c), len, false});
-    }
-    for (auto &sc : uniqueSyms) {
-      if (remRanked.size() >= remSlots) break;
-      if (sc.text.empty() || !remSeen.insert(sc.text).second) continue;
-      const size_t len = utf8CharCount(sc.text);
-      remRanked.push_back({std::move(sc), len, true});
-    }
-    // If symbols overlapped with words, backfill any leftover slots from remRaw.
-    for (auto &c : remRaw) {
-      if (remRanked.size() >= remSlots) break;
-      if (c.text.empty() || !remSeen.insert(c.text).second) continue;
-      const size_t len = utf8CharCount(c.text);
-      remRanked.push_back({std::move(c), len, false});
-    }
-
-    std::stable_sort(remRanked.begin(), remRanked.end(), [](const RankedCand &a, const RankedCand &b) {
-      if (a.cpLen != b.cpLen) return a.cpLen > b.cpLen;
-      if (a.isSym != b.isSym) return !a.isSym;
-      return a.cand.cost < b.cand.cost;
-    });
-    for (auto &rc : remRanked) pushUnique(std::move(rc.cand));
-  } else {
-    std::sort(pool.begin(), pool.end(), [](const JaCandidate &a, const JaCandidate &b) { return a.cost < b.cost; });
-
-    size_t poolEmitted = 0;
-    for (auto &c : pool) {
-      if (poolEmitted == 4 && !symCands.empty()) {
-        for (auto &sc : symCands) pushUnique(std::move(sc));
-        symCands.clear();
-      }
-      pushUnique(std::move(c));
-      ++poolEmitted;
-    }
-    for (auto &sc : symCands) pushUnique(std::move(sc));
+    pushUnique(std::move(c));
+    ++poolEmitted;
   }
+  for (auto &sc : symCands) pushUnique(std::move(sc));
 
   // 5. Fallback hiragana / katakana / raw ASCII
   {

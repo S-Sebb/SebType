@@ -4914,10 +4914,10 @@ TEST(ChinesePinyinModelTest, MultiWordFuzzyOffAndCompoundProtection) {
     EXPECT_NE(cf[0], "我们一起去洗饭") << testing::PrintToString(cf);
 
     const auto jttq = query("", "jintiantianqizenhao");
-    // Disabled-fuzzy demotions under fuzzy OFF stay off page 1 and never splice longer 6-char candidates
-    // behind shorter 4-char/2-char prefixes (#848).
-    const int jttqFuzzyRank = rankOf(jttq, "今天天气真好");
-    EXPECT_TRUE(jttqFuzzyRank < 0 || jttqFuzzyRank >= s.pageSize) << testing::PrintToString(jttq);
+    // Disabled-fuzzy demotions under fuzzy OFF are placed right after page 1 (pageSize=6 -> index 6..9),
+    // keeping page 1 clean of forbidden disabled-fuzzy candidates without burying them past Tier 3.
+    EXPECT_GE(rankOf(jttq, "今天天气真好"), 6) << testing::PrintToString(jttq);
+    EXPECT_LT(rankOf(jttq, "今天天气真好"), 10) << testing::PrintToString(jttq);
 
     // Longer-sentence fuzzy-OFF protection (no length-dependent exactCoherent cliff or cut-short 1-edit hijack),
     // real full-span dictionary word protection (yangzhiganlu -> 杨枝甘露 #1 over LM-generated 杨志干路),
@@ -5253,7 +5253,20 @@ TEST(ChinesePinyinModelTest, PcCandidateLengthOrderingMonotonicAcrossPages) {
                               << " (" << prevLen << ") -> " << cands[i].text << " (" << len << ")";
       prevLen = len;
     }
+    if (std::string_view(in) == "jintiantianqizenhao") {
+      // Disabled-fuzzy demotion stays off page 1 on PC and never splices behind shorter prefixes.
+      for (size_t i = 0; i < std::min<size_t>(cands.size(), s.pageSize); ++i) {
+        EXPECT_NE(cands[i].text, "今天天气真好");
+      }
+    }
   }
+
+  // Full-span competing syllable splits (e.g. xianshi -> 2-char 显示 vs 3-char 西安市) remain score-ordered.
+  eng->clear();
+  for (char c : std::string_view("xianshi")) eng->key({static_cast<uint32_t>(c), 0, false});
+  const auto xianshi = eng->candidates(12);
+  ASSERT_FALSE(xianshi.empty());
+  EXPECT_EQ(xianshi[0].text, "显示");
 }
 #endif
 #endif

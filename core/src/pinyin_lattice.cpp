@@ -46,7 +46,6 @@ constexpr int kMaxMultiPostings = 8;
 constexpr int kMaxFullBest = 24;
 constexpr int kMaxNineKeyFullBest = 10;
 constexpr size_t kHeadFullMultiWords = 6;
-constexpr size_t kHeadAlignedPrefixes = 8;
 constexpr float kCommonSingleCharFloor = -15.0f;
 constexpr float kSyntheticVsWordMargin = 2.8f;
 constexpr float kWordOverSyntheticMargin = 1.0f;
