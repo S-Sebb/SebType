@@ -10,18 +10,18 @@ namespace sebtype::keycap {
 // The base skirt colour of the tray key pc/icons/<size>/<icon>.png: its language's, grey while not ready;
 // else the Picnic cocoa outline.
 constexpr uint32_t base(std::string_view icon) {
-  if (icon == "en") return 0x8769d4;
-  if (icon == "zh") return 0xdc6482;
-  if (icon == "zh-a") return 0xdc6482;
-  if (icon == "zh-caps") return 0xdc6482;
-  if (icon == "hira") return 0xea8f1e;
-  if (icon == "kata") return 0xea8f1e;
-  if (icon == "ja-a") return 0xea8f1e;
-  if (icon == "ja-caps") return 0xea8f1e;
-  if (icon == "zh-wait") return 0xa49a94;
-  if (icon == "zh-off") return 0xa49a94;
-  if (icon == "hira-wait") return 0xa49a94;
-  if (icon == "hira-off") return 0xa49a94;
+  if (icon == "en") return 0x8464d2;
+  if (icon == "zh") return 0xda5f7e;
+  if (icon == "zh-a") return 0xda5f7e;
+  if (icon == "zh-caps") return 0xda5f7e;
+  if (icon == "hira") return 0xe98b1a;
+  if (icon == "kata") return 0xe98b1a;
+  if (icon == "ja-a") return 0xe98b1a;
+  if (icon == "ja-caps") return 0xe98b1a;
+  if (icon == "zh-wait") return 0xa09690;
+  if (icon == "zh-off") return 0xa09690;
+  if (icon == "hira-wait") return 0xa09690;
+  if (icon == "hira-off") return 0xa09690;
   return 0x5b331c;
 }
 

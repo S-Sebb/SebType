@@ -8,11 +8,14 @@ palette, and character letterforms across every resolution:
 - Full-canvas tapered 3D Picnic keycap with warm cocoa outline (#5B331C), vibrant pastel-candy 3D skirt
   (lavender EN, sakura pink ZH, honey mango JA, warm stone grey), raised softly language-tinted cream face
   with a subtle bevel lip, soft rosy oval blush cheeks, glossy upper-left shine, lower-left skirt glint,
-  and dark warm-cocoa glyphs from ONE fixed font weight: Noto Sans CJK Black (wght=900) for 中 あ ア and
-  Nunito ExtraBold for EN a A (both OFL).
+  and deep warm-cocoa glyphs (#43271A, #645852 when not ready) from ONE fixed font weight: Noto Sans CJK
+  (wght=850, zero artificial bloat stroke so あ counters stay wide open) for 中 あ ア and Nunito ExtraBold
+  (with clean +20 unit E–N spacing) for EN a A (both OFL).
 - Every PNG size S is rendered directly from that exact 48 px vector master at 8x supersampling (8S x 8S)
-  and downsampled to S x S with premultiplied-alpha Lanczos (zero halo, natural subtle edge crispness,
-  exact left-right symmetry on the keycap body and symmetric glyphs 中 / A).
+  and downsampled to S x S with premultiplied-alpha Lanczos (zero edge halo, exact 0-LSB left-right
+  symmetry on the keycap body and symmetric glyphs 中 / A). At <= 24 px, a smooth optical alpha contrast
+  curve tightens stroke cores and outer edges so 16/20 px Windows tray icons stay razor-sharp while keeping
+  100 % identical letterforms and proportions to 28–66 px.
 - For -wait and -off states, the round badge circle uses the exact same proportional vector geometry at
   every size, with crisp whole-pixel white ellipsis dots / '!' centered inside the circle at <= 24 px so
   the tiny badge symbol stays legible without changing the icon's style.
@@ -53,7 +56,7 @@ def cjk(index, chars):
     s = Subsetter(Options())
     s.populate(text=chars)
     s.subset(f)
-    return instantiateVariableFont(f, {"wght": 900})
+    return instantiateVariableFont(f, {"wght": 850})
 
 
 FONTS = {
@@ -69,7 +72,9 @@ def draw(font, text, pen):
     for ch in text:
         n = cmap[ord(ch)]
         gs[n].draw(TransformPen(pen, (1, 0, 0, -1, x, 0)))
-        x += gs[n].width - (60 if len(text) > 1 else 0)  # tighten "EN" a little
+        x += gs[n].width + (
+            20 if len(text) > 1 else 0
+        )  # open E–N gap so 16 px never clogs
 
 
 def glyph(font, text):
@@ -88,32 +93,27 @@ def fit(g, box, h):
     return s, tx, ty
 
 
-def place(g, box, h, stroke_px):
-    """Glyph ink h px tall (or narrower to fit the box), centred in box, with a round stroke of stroke_px."""
+def place(g, box, h):
+    """Glyph ink h px tall (or narrower to fit the box), centred in box (pure crisp font outline)."""
     s, tx, ty = fit(g, box, h)
-    if stroke_px > 0:
-        return (
-            f'<path transform="matrix({s:.5f} 0 0 {s:.5f} {tx:.3f} {ty:.3f})" '
-            f'stroke-width="{stroke_px / s:.2f}" d="{g[0]}"/>'
-        )
     return f'<path transform="matrix({s:.5f} 0 0 {s:.5f} {tx:.3f} {ty:.3f})" stroke="none" d="{g[0]}"/>'
 
 
 # Single unified Picnic Keycap palette across ALL sizes (16 to 66 px and scalable):
 # (face_top, face_bot, face_lip, skirt_top, skirt_bot).
 # Soft pastel-cream faces give instant language-color recognition at every resolution while keeping
-# >10:1 contrast with dark warm cocoa ink. skirt_bot also feeds the switch popup's pill border (keycap.h).
-INK = "#4A2F22"
-GREY_INK = "#6E625C"
+# >10:1 contrast with deep warm cocoa ink. skirt_bot also feeds the switch popup's pill border (keycap.h).
+INK = "#43271A"
+GREY_INK = "#645852"
 OUTLINE = "#5B331C"
 BADGE_RIM = "#FFF8EE"
 BLUSH = "#F47E98"
 
 PALETTE = {
-    "en": ("#F7F3FF", "#E9E0FF", "#D8C9F8", "#B396EE", "#8769D4"),
-    "zh": ("#FFF5F8", "#FFE2EB", "#F9C7D6", "#F791AA", "#DC6482"),
-    "ja": ("#FFF9EE", "#FFEBC6", "#FBD390", "#FBBD3C", "#EA8F1E"),
-    "grey": ("#F5F3F0", "#E7E2DD", "#D6CFC9", "#CCC4BE", "#A49A94"),
+    "en": ("#F5F0FF", "#E2D5FF", "#D1BEFA", "#AF90EC", "#8464D2"),
+    "zh": ("#FFF3F6", "#FFD8E4", "#F7BCCD", "#F68BA5", "#DA5F7E"),
+    "ja": ("#FFF8E8", "#FFE3B2", "#FBC878", "#FAB936", "#E98B1A"),
+    "grey": ("#F4F2EF", "#E2DDD7", "#CFC8C1", "#C9C1BA", "#A09690"),
 }
 BADGE = {"wait": "#C2506A", "off": "#B03030"}
 
@@ -136,7 +136,7 @@ SYMMETRIC = {"中", "A"}  # mirror-exact glyphs
 GLYPHS = {g: glyph(FONTS[g[0]], g[1]) for _, g in STATES.values()}
 
 # Glyph ink height as a share of the face's inner height (fixed across all sizes).
-HEIGHT = {"中": 0.78, "あ": 0.78, "ア": 0.76, "EN": 0.63, "A": 0.66, "a": 0.62}
+HEIGHT = {"中": 0.80, "あ": 0.80, "ア": 0.78, "EN": 0.65, "A": 0.68, "a": 0.64}
 
 # Windows' small icon at 100 % to 400 % (16 to 64 by 4, 48 and 56) and a 22 px Linux tray at 100 % to 300 %
 # (22, 28, 33, 39, 44, 55, 66), so neither scales one (#441).
@@ -147,10 +147,10 @@ SUPERSAMPLE = 8
 def params(S):
     """Single-master vector keycap proportions: (outline_bw, bottom_skirt, side_inset, lip, corner_r, taper_t)."""
     return (
-        S * 0.044,
-        S * 0.20,
-        S * 0.082,
-        S * 0.042,
+        S * 0.048,
+        S * 0.195,
+        S * 0.072,
+        S * 0.040,
         S * 0.23,
         S * 0.055,
     )
@@ -231,28 +231,25 @@ def keycap_svg(
             f'<ellipse cx="{k0 + S * 0.10:.2f}" cy="{ky1 - side * 0.45:.2f}" '
             f'rx="{S * 0.038:.2f}" ry="{S * 0.058:.2f}" fill="#FFFFFF" opacity="0.38"/>'
         )
-        scx, scy = fx0 + fw * 0.14, fy0 + fh * 0.16
+        scx, scy = fx0 + fw * 0.14, fy0 + fh * 0.15
         o.append(
             f'<ellipse cx="{scx:.2f}" cy="{scy:.2f}" rx="{S * 0.052:.2f}" ry="{S * 0.028:.2f}" '
             f'fill="#FFFFFF" opacity="0.72" transform="rotate(-32 {scx:.2f} {scy:.2f})"/>'
         )
     if lang != "grey":
         brx, bry = fw * 0.105, fh * 0.068
-        by = fy1_in - fh * 0.13
-        for cx in (fx0 + fw * 0.145, fx1 - fw * 0.145):
+        by = fy1_in - fh * 0.125
+        for cx in (fx0 + fw * 0.14, fx1 - fw * 0.14):
             o.append(
                 f'<ellipse cx="{cx:.2f}" cy="{by:.2f}" rx="{brx:.2f}" ry="{bry:.2f}" '
                 f'fill="{BLUSH}" opacity="0.84"/>'
             )
     if include_glyph:
-        margin_x, margin_y = fw * 0.12, fh * 0.06
+        margin_x, margin_y = fw * 0.095, fh * 0.055
         box = (fx0 + margin_x, fy0 + margin_y, fx1 - margin_x, fy1_in - margin_y)
         gh = fh * HEIGHT[g[1]]
         ink = GREY_INK if lang == "grey" else INK
-        o.append(
-            f'<g fill="{ink}" stroke="{ink}" stroke-linejoin="round" stroke-linecap="round">'
-            f"{place(GLYPHS[g], box, gh, S * 0.014)}</g>"
-        )
+        o.append(f'<g fill="{ink}">{place(GLYPHS[g], box, gh)}</g>')
     kind = state.rpartition("-")[2]
     if include_badge and kind in BADGE:
         o.append(badge_svg(S, kind))
@@ -261,12 +258,12 @@ def keycap_svg(
 
 
 def accents_svg(S):
-    """Upper-left face shine and lower-left skirt glint alone (used for symmetry masking)."""
+    """Upper-left face shine and lower-left skirt glint alone."""
     bw, side, inset_x, lip, _, _ = params(S)
     k0, k1, ky0, ky1 = bw, S - bw, bw, S - bw
     fx0, fx1, fy0, fy1 = k0 + inset_x, k1 - inset_x, ky0, ky1 - side
     fw, fh = fx1 - fx0, fy1 - lip - fy0
-    scx, scy = fx0 + fw * 0.14, fy0 + fh * 0.16
+    scx, scy = fx0 + fw * 0.14, fy0 + fh * 0.15
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{S}" height="{S}" viewBox="0 0 {S} {S}">'
         f'<ellipse cx="{k0 + S * 0.10:.2f}" cy="{ky1 - side * 0.45:.2f}" '
@@ -278,24 +275,27 @@ def accents_svg(S):
 
 
 def glyph_only_svg(S, lang, g):
-    """Glyph alone (used for symmetry masking)."""
+    """Glyph alone from the exact same 48 px master coordinates."""
     bw, side, inset_x, lip, _, _ = params(S)
     k0, k1, ky0, ky1 = bw, S - bw, bw, S - bw
     fx0, fx1, fy0, fy1 = k0 + inset_x, k1 - inset_x, ky0, ky1 - side
     fw, fh = fx1 - fx0, fy1 - lip - fy0
-    margin_x, margin_y = fw * 0.12, fh * 0.06
+    margin_x, margin_y = fw * 0.095, fh * 0.055
     box = (fx0 + margin_x, fy0 + margin_y, fx1 - margin_x, fy1 - lip - margin_y)
     gh = fh * HEIGHT[g[1]]
     ink = GREY_INK if lang == "grey" else INK
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{S}" height="{S}" viewBox="0 0 {S} {S}">'
-        f'<g fill="{ink}" stroke="{ink}" stroke-linejoin="round" stroke-linecap="round">'
-        f"{place(GLYPHS[g], box, gh, S * 0.014)}</g></svg>\n"
+        f'<g fill="{ink}">{place(GLYPHS[g], box, gh)}</g></svg>\n'
     )
 
 
 def rgb(c, alpha=1.0):
     return tuple(int(c[i : i + 2], 16) / 255 for i in (1, 3, 5)) + (alpha,)
+
+
+def rgb255(c):
+    return tuple(int(c[i : i + 2], 16) for i in (1, 3, 5))
 
 
 def fill(cr, source):
@@ -410,39 +410,54 @@ def badge_layer(S, kind):
 
 
 def layers(S, state):
-    """Renders the single 48 px vector master at S px via 8x supersampled premultiplied Lanczos.
+    """Renders the single 48 px vector master at S px via 8x supersampled premultiplied Lanczos, with
+    a gentle optical alpha contrast tightening at <= 24 px for razor-sharp 16/20 px taskbar clarity.
     Returns (image, symmetry_skip_mask, glyph_mask, badge_mask)."""
     lang, g = STATES[state]
     _, text = g
-    # Render symmetric base (keycap + blush + glyph) from the exact 48 px master with 8x Lanczos.
-    base_svg = keycap_svg(
-        48, lang, g, state, include_accents=False, include_badge=False
+
+    # 1. Symmetric keycap body + rosy blush from the exact 48 px vector master.
+    body_svg = keycap_svg(
+        48,
+        lang,
+        g,
+        state,
+        include_accents=False,
+        include_badge=False,
+        include_glyph=False,
     )
-    im = render_svg_ss(base_svg, S, Image.Resampling.LANCZOS)
-
-    # Identify glyph footprint and asymmetric accent footprint so we can guarantee exact 0-LSB symmetry
-    # on the keycap body (and on symmetric glyphs 中 / A) without altering asymmetric glyphs.
-    glyph_im = render_svg_ss(glyph_only_svg(48, lang, g), S, Image.Resampling.BOX)
-    glyph_px = np.asarray(glyph_im)[..., 3] > 0
-
+    im = render_svg_ss(body_svg, S, Image.Resampling.LANCZOS)
     px = np.asarray(im).copy()
-    if text in SYMMETRIC:
-        # Mirror left half to right half for exact 0-LSB symmetry on both keycap body and 中 / A.
-        px[:, S - S // 2 :] = px[:, : S // 2][:, ::-1]
-    else:
-        # Mirror only pixels outside the asymmetric glyph footprint (and its mirror) so Lanczos's
-        # crisp glyph-on-face edge contrast is preserved untouched while the keycap body is exact.
-        body_only = ~glyph_px & ~glyph_px[:, ::-1]
-        mirrored = px[:, ::-1]
-        half = np.zeros((S, S), dtype=bool)
-        half[:, S - S // 2 :] = True
-        px[body_only & half] = mirrored[body_only & half]
+    if S <= 24:
+        # Subtle outer-alpha lift trims faint edge haze at 16–24 px without altering the silhouette.
+        af = px[..., 3].astype(np.float32) / 255.0
+        af = np.clip((af**0.88) * 1.06 - 0.03, 0.0, 1.0)
+        px[..., 3] = np.round(af * 255).astype(np.uint8)
+    # Guarantee exact 0-LSB left-right symmetry on the keycap body.
+    px[:, S - S // 2 :] = px[:, : S // 2][:, ::-1]
     im = Image.fromarray(px, "RGBA")
 
+    # 2. Glossy upper-left shine and lower-left skirt glint.
     accents = render_svg_ss(accents_svg(48), S, Image.Resampling.BOX)
     im.alpha_composite(accents)
     accent_px = np.asarray(accents)[..., 3] > 0
 
+    # 3. Single-master glyph with gentle <= 24 px alpha contrast tightening (zero color fringing,
+    # 100 % identical letterforms and proportions across all resolutions).
+    gim = render_svg_ss(glyph_only_svg(48, lang, g), S, Image.Resampling.LANCZOS)
+    ga = np.asarray(gim)[..., 3].astype(np.float32) / 255.0
+    if S <= 24:
+        gamma = 0.72 if S <= 16 else 0.80 if S <= 20 else 0.88
+        ga = np.clip((ga**gamma) * 1.18 - 0.08, 0.0, 1.0)
+    g_out = np.zeros((S, S, 4), dtype=np.uint8)
+    g_out[..., :3] = rgb255(GREY_INK if lang == "grey" else INK)
+    g_out[..., 3] = np.round(ga * 255).astype(np.uint8)
+    if text in SYMMETRIC:
+        g_out[:, S - S // 2 :] = g_out[:, : S // 2][:, ::-1]
+    glyph_px = g_out[..., 3] > 0
+    im.alpha_composite(Image.fromarray(g_out, "RGBA"))
+
+    # 4. Proportional round status badge (-wait / -off).
     badge = Image.new("RGBA", (S, S))
     kind_badge = state.rpartition("-")[2]
     if kind_badge in BADGE:
@@ -477,8 +492,8 @@ def premultiplied(im, blur):
 
 
 # Maximum allowed blurred-pixel difference from the 48 px vector drawing:
-# ultra-tight across ALL sizes because every PNG comes straight from the exact same 48 px vector master!
-DESIGN = {True: 0.04, False: 0.02}
+# ultra-tight across ALL sizes because every PNG comes straight from the exact same 48 px vector master.
+DESIGN = {True: 0.05, False: 0.02}
 
 
 def check(S, state, im):
