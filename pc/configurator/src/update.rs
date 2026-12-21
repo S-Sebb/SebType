@@ -505,9 +505,13 @@ fn source() -> (String, String) {
     (API.into(), DOWNLOADS.into())
 }
 
-/// curl, which Linux and Windows (10 and later, System32) both have: no curlrc, https only, redirects
-/// too, except to the tests' server on this PC.
-fn curl(url: &str) -> Command {
+const MAX_REDIRECTS: usize = 10;
+const MAX_RELEASE_JSON_BYTES: usize = 16 * 1024 * 1024;
+
+/// curl, which Linux and Windows (10 and later, System32) both have: no curlrc, https only
+/// (except to the tests' server on this PC), and redirects disabled so each hop re-resolves OS
+/// system proxy and bypass rules against its exact destination URL (#862).
+fn curl_hop(url: &str, decision: &crate::proxy::ProxyDecision) -> (Command, Option<String>) {
     let mut c = Command::new("curl");
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // no console window
@@ -518,7 +522,11 @@ fn curl(url: &str) -> Command {
     };
     c.args([
         "-q",
-        "-fsSL",
+        "-sS",
+        "-i",
+        "--suppress-connect-headers",
+        "--max-redirs",
+        "0",
         "--proto",
         proto,
         "--proto-redir",
@@ -526,28 +534,303 @@ fn curl(url: &str) -> Command {
         "-A",
         "SebType-Configurator",
     ]);
-    crate::proxy::apply_to_curl(&mut c, url);
-    c
+    let injected_proxy = match decision {
+        crate::proxy::ProxyDecision::UseSystem(resolved) => {
+            crate::proxy::apply_resolved_to_curl(&mut c, url, resolved);
+            resolved.proxy_url.clone()
+        }
+        _ => None,
+    };
+    (c, injected_proxy)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct HttpHead {
+    status: u16,
+    location: Option<String>,
+}
+
+fn parse_http_status(line: &str) -> Option<u16> {
+    let mut parts = line.split_whitespace();
+    let proto = parts.next()?;
+    if !proto.starts_with("HTTP/") {
+        return None;
+    }
+    let code = parts.next()?;
+    (code.len() == 3 && code.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| code.parse::<u16>().ok())
+        .flatten()
+}
+
+fn read_line_bounded<R: io::BufRead>(
+    reader: &mut R,
+    out: &mut Vec<u8>,
+    max_bytes: usize,
+) -> io::Result<usize> {
+    let mut total = 0usize;
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(total);
+        }
+        let newline = buf.iter().position(|&b| b == b'\n');
+        let take = newline.map_or(buf.len(), |p| p + 1);
+        if total + take > max_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "HTTP response headers too large",
+            ));
+        }
+        out.extend_from_slice(&buf[..take]);
+        reader.consume(take);
+        total += take;
+        if newline.is_some() {
+            return Ok(total);
+        }
+    }
+}
+
+/// Reads HTTP response header block(s) from an included-header response stream, skipping any
+/// `1xx` interim responses and leaving `reader` at the first byte of the body.
+fn read_http_head<R: io::BufRead>(reader: &mut R) -> io::Result<HttpHead> {
+    const MAX_HEADER_BYTES: usize = 64 * 1024;
+    let mut total_read = 0usize;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let n = read_line_bounded(reader, &mut line, MAX_HEADER_BYTES.saturating_sub(total_read))?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "empty HTTP response",
+            ));
+        }
+        total_read += n;
+        let status_line = String::from_utf8_lossy(&line);
+        let status_line = status_line.trim_end_matches(['\r', '\n']);
+        let status = parse_http_status(status_line).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unexpected HTTP status line: {status_line}"),
+            )
+        })?;
+        let mut location = None;
+        loop {
+            line.clear();
+            let n =
+                read_line_bounded(reader, &mut line, MAX_HEADER_BYTES.saturating_sub(total_read))?;
+            if n == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated HTTP headers",
+                ));
+            }
+            total_read += n;
+            let hdr = String::from_utf8_lossy(&line);
+            let hdr = hdr.trim_end_matches(['\r', '\n']);
+            if hdr.is_empty() {
+                break;
+            }
+            if let Some((name, val)) = hdr.split_once(':') {
+                if name.trim().eq_ignore_ascii_case("location") {
+                    location = Some(val.trim().to_string());
+                }
+            }
+        }
+        if (100..200).contains(&status) {
+            continue;
+        }
+        return Ok(HttpHead { status, location });
+    }
+}
+
+/// Resolves an HTTP `Location` header against `base_url`, enforcing the protocol invariant
+/// (`https://` in production; `http://` only for local tests).
+fn resolve_redirect_url(
+    base_url: &str,
+    location: &str,
+    require_https: bool,
+) -> Result<String, String> {
+    let loc = location.trim();
+    if loc.is_empty() || loc.chars().any(char::is_control) {
+        return Err("invalid redirect Location header".into());
+    }
+    let loc = loc.split('#').next().unwrap_or("");
+    let (base_scheme, base_rest) = base_url
+        .split_once("://")
+        .ok_or_else(|| "invalid base URL".to_string())?;
+    let auth_end = base_rest.find(['/', '?', '#']).unwrap_or(base_rest.len());
+    let origin = format!("{}://{}", base_scheme.to_ascii_lowercase(), &base_rest[..auth_end]);
+
+    let candidate = if let Some((scheme, rest)) = loc.split_once("://") {
+        format!("{}://{rest}", scheme.to_ascii_lowercase())
+    } else if loc.starts_with("//") {
+        format!("{}:{loc}", base_scheme.to_ascii_lowercase())
+    } else if loc.starts_with('/') {
+        format!("{origin}{loc}")
+    } else {
+        let path_part = &base_rest[auth_end..];
+        let path_only = path_part.split(['?', '#']).next().unwrap_or("/");
+        let dir = match path_only.rfind('/') {
+            Some(pos) => &path_only[..=pos],
+            None => "/",
+        };
+        format!("{origin}{dir}{loc}")
+    };
+
+    let expected_prefix = if require_https { "https://" } else { "http://" };
+    if !candidate.starts_with(expected_prefix)
+        || crate::proxy::parse_url_target(&candidate).is_none()
+    {
+        return Err(format!("disallowed redirect target: {candidate}"));
+    }
+    Ok(candidate)
+}
+
+enum HopBodyError {
+    Custom(String),
+    Io(io::Error),
+}
+
+/// Executes an HTTP GET across up to `MAX_REDIRECTS` hops, evaluating proxy/bypass settings fresh
+/// for each hop's exact URL and streaming the final `2xx` body through `on_body` with zero extra
+/// buffering.
+fn fetch_with_redirects<F, W>(
+    initial_url: &str,
+    max_time_secs: u32,
+    extra_headers: &[&str],
+    resolve_proxy: F,
+    mut on_body: W,
+) -> Result<(), String>
+where
+    F: Fn(&str) -> crate::proxy::ProxyDecision,
+    W: FnMut(&mut io::BufReader<std::process::ChildStdout>) -> Result<(), HopBodyError>,
+{
+    let require_https = initial_url.starts_with("https://");
+    let mut current_url = initial_url.to_string();
+    let max_time = max_time_secs.to_string();
+
+    for hop in 0..=MAX_REDIRECTS {
+        let decision = resolve_proxy(&current_url);
+        let (mut cmd, injected_proxy) = curl_hop(&current_url, &decision);
+        cmd.args(["--max-time", &max_time]);
+        for h in extra_headers {
+            cmd.args(["-H", h]);
+        }
+        let mut child = cmd
+            .arg(&current_url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("curl: {e}"))?;
+        let stdout = child.stdout.take().unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+        let stderr_thread = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr.read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).trim().to_string()
+        });
+
+        let mut reader = io::BufReader::with_capacity(64 * 1024, stdout);
+        let head = match read_http_head(&mut reader) {
+            Ok(h) => h,
+            Err(head_err) => {
+                drop(reader);
+                if head_err.kind() != io::ErrorKind::UnexpectedEof {
+                    let _ = child.kill();
+                }
+                let status = child.wait().map_err(|e| format!("curl: {e}"))?;
+                let stderr_text = stderr_thread.join().unwrap_or_default();
+                if !status.success() && !stderr_text.is_empty() {
+                    return Err(crate::proxy::sanitize_error_with_proxy(
+                        &stderr_text,
+                        injected_proxy.as_deref(),
+                    ));
+                }
+                return Err(head_err.to_string());
+            }
+        };
+
+        if matches!(head.status, 301 | 302 | 303 | 307 | 308) {
+            drop(reader);
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stderr_thread.join();
+            let Some(loc) = head.location.as_deref() else {
+                return Err(format!("HTTP {} without Location header", head.status));
+            };
+            if hop == MAX_REDIRECTS {
+                return Err("too many redirects".into());
+            }
+            current_url = resolve_redirect_url(&current_url, loc, require_https)?;
+            continue;
+        }
+
+        if !(200..300).contains(&head.status) {
+            drop(reader);
+            let _ = child.kill();
+            let _ = child.wait();
+            let stderr_text = stderr_thread.join().unwrap_or_default();
+            return Err(if !stderr_text.is_empty() {
+                crate::proxy::sanitize_error_with_proxy(&stderr_text, injected_proxy.as_deref())
+            } else {
+                format!("HTTP {}", head.status)
+            });
+        }
+
+        let body_res = on_body(&mut reader);
+        drop(reader);
+        if body_res.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait().map_err(|e| format!("curl: {e}"));
+        let stderr_text = stderr_thread.join().unwrap_or_default();
+
+        match body_res {
+            Err(HopBodyError::Custom(msg)) => return Err(msg),
+            Err(HopBodyError::Io(e)) => return Err(e.to_string()),
+            Ok(()) => {}
+        }
+        let status = status?;
+        if !status.success() {
+            return Err(if stderr_text.is_empty() {
+                format!("the download exited with {status}")
+            } else {
+                crate::proxy::sanitize_error_with_proxy(&stderr_text, injected_proxy.as_deref())
+            });
+        }
+        return Ok(());
+    }
+    Err("too many redirects".into())
 }
 
 fn latest_release() -> Result<Vec<u8>, String> {
     let (api, _) = source();
-    let out = curl(&api)
-        .args([
-            "--max-time",
-            "30",
-            "-H",
-            "Accept: application/vnd.github+json",
-            &api,
-        ])
-        .output()
-        .map_err(|e| format!("curl: {e}"))?;
-    if !out.status.success() {
-        return Err(crate::proxy::sanitize_error(
-            String::from_utf8_lossy(&out.stderr).trim(),
-        ));
-    }
-    Ok(out.stdout)
+    let mut body = Vec::new();
+    fetch_with_redirects(
+        &api,
+        30,
+        &["Accept: application/vnd.github+json"],
+        crate::proxy::resolve_for_url,
+        |reader| {
+            let mut buf = [0u8; 16 * 1024];
+            loop {
+                let n = reader.read(&mut buf).map_err(HopBodyError::Io)?;
+                if n == 0 {
+                    break;
+                }
+                if body.len().saturating_add(n) > MAX_RELEASE_JSON_BYTES {
+                    return Err(HopBodyError::Custom(
+                        "GitHub's answer was unexpectedly large".into(),
+                    ));
+                }
+                body.extend_from_slice(&buf[..n]);
+            }
+            Ok(())
+        },
+    )?;
+    Ok(body)
 }
 
 fn parse_release(
@@ -636,80 +919,46 @@ pub fn download_with_progress(
         }
         let sha = sha256(a)?;
         let (part, path) = (dir.join(format!("{}.part", a.name)), dir.join(&a.name));
-        let mut child = curl(url)
-            .args(["--max-time", "1800"])
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("curl: {e}"))?;
-        let mut stdout = child.stdout.take().unwrap();
-        let mut stderr = child.stderr.take().unwrap();
-        let stderr_thread = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = stderr.read_to_end(&mut buf);
-            String::from_utf8_lossy(&buf).trim().to_string()
-        });
-
-        let mut asset_bytes: u64 = 0;
-        let mut oversized = false;
-        let write_res: io::Result<()> = (|| {
-            let file = fs::File::create(&part)?;
-            let mut writer = BufWriter::with_capacity(64 * 1024, file);
-            let mut buf = [0u8; 64 * 1024];
-            let mut last_report = Instant::now();
-            let mut last_pct: Option<u64> = None;
-            loop {
-                let n = stdout.read(&mut buf)?;
-                if n == 0 {
-                    break;
+        let download_res = fetch_with_redirects(
+            url,
+            1800,
+            &[],
+            crate::proxy::resolve_for_url,
+            |reader| {
+                let file = fs::File::create(&part).map_err(HopBodyError::Io)?;
+                let mut writer = BufWriter::with_capacity(64 * 1024, file);
+                let mut buf = [0u8; 64 * 1024];
+                let mut asset_bytes: u64 = 0;
+                let mut last_report = Instant::now();
+                let mut last_pct: Option<u64> = None;
+                loop {
+                    let n = reader.read(&mut buf).map_err(HopBodyError::Io)?;
+                    if n == 0 {
+                        break;
+                    }
+                    asset_bytes = asset_bytes.saturating_add(n as u64);
+                    if asset_bytes > a.size {
+                        return Err(HopBodyError::Custom(format!(
+                            "{}: {asset_bytes} bytes, not {}",
+                            a.name, a.size
+                        )));
+                    }
+                    writer.write_all(&buf[..n]).map_err(HopBodyError::Io)?;
+                    let cur = done_assets.saturating_add(asset_bytes);
+                    let pct = (total > 0).then(|| cur.saturating_mul(100) / total);
+                    if pct != last_pct || last_report.elapsed() >= Duration::from_millis(80) {
+                        on_progress(cur, total);
+                        last_pct = pct;
+                        last_report = Instant::now();
+                    }
                 }
-                asset_bytes = asset_bytes.saturating_add(n as u64);
-                if asset_bytes > a.size {
-                    oversized = true;
-                    break;
-                }
-                writer.write_all(&buf[..n])?;
-                let cur = done_assets.saturating_add(asset_bytes);
-                let pct = (total > 0).then(|| cur.saturating_mul(100) / total);
-                if pct != last_pct || last_report.elapsed() >= Duration::from_millis(80) {
-                    on_progress(cur, total);
-                    last_pct = pct;
-                    last_report = Instant::now();
-                }
-            }
-            writer.flush()
-        })();
-        drop(stdout);
-        if oversized || write_res.is_err() {
-            let _ = child.kill();
-        }
-        let status = child.wait().map_err(|e| format!("curl: {e}"));
-        let stderr_text = stderr_thread.join().unwrap_or_default();
-
-        if oversized {
+                writer.flush().map_err(HopBodyError::Io)?;
+                Ok(())
+            },
+        );
+        if let Err(e) = download_res {
             let _ = fs::remove_file(&part);
-            return Err(format!("{}: {asset_bytes} bytes, not {}", a.name, a.size));
-        }
-        if let Err(e) = write_res {
-            let _ = fs::remove_file(&part);
-            return Err(e.to_string());
-        }
-        let status = match status {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = fs::remove_file(&part);
-                return Err(e);
-            }
-        };
-        if !status.success() {
-            let _ = fs::remove_file(&part);
-            return Err(if stderr_text.is_empty() {
-                format!("the download exited with {status}")
-            } else {
-                crate::proxy::sanitize_error(&stderr_text)
-            });
+            return Err(e);
         }
         let size = fs::metadata(&part).map_or(0, |m| m.len());
         let got = sha256_file(&part).map_err(|e| {
@@ -1592,5 +1841,156 @@ mod tests {
         assert_eq!(elevated, 0);
         assert!(e.to_string().contains("timed out"), "{e}");
         assert!(e.to_string().contains("stuck in pre-uac"), "{e}");
+    }
+
+    #[test]
+    fn http_head_skips_interim_responses_and_resolves_redirects() {
+        let mut cursor = io::Cursor::new(
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 302 Found\r\nLocation: /assets/setup.exe\r\n\r\nbody",
+        );
+        let head = read_http_head(&mut cursor).unwrap();
+        assert_eq!(head.status, 302);
+        assert_eq!(head.location.as_deref(), Some("/assets/setup.exe"));
+        let mut rem = Vec::new();
+        cursor.read_to_end(&mut rem).unwrap();
+        assert_eq!(rem, b"body");
+
+        assert_eq!(
+            resolve_redirect_url(
+                "https://github.com/S-Sebb/SebType/releases/download/v0.6.4/a.exe",
+                "https://release-assets.githubusercontent.com/blob?sig=1",
+                true
+            )
+            .unwrap(),
+            "https://release-assets.githubusercontent.com/blob?sig=1"
+        );
+        assert_eq!(
+            resolve_redirect_url("https://github.com/a/b", "/c/d?x=1#frag", true).unwrap(),
+            "https://github.com/c/d?x=1"
+        );
+        assert_eq!(
+            resolve_redirect_url("https://github.com/a/b", "//objects.githubusercontent.com/x", true)
+                .unwrap(),
+            "https://objects.githubusercontent.com/x"
+        );
+        assert_eq!(
+            resolve_redirect_url("https://github.com/a/b", "c.bin", true).unwrap(),
+            "https://github.com/a/c.bin"
+        );
+        // HTTPS-only invariant rejects downgrades to http:// or other schemes.
+        assert!(resolve_redirect_url(
+            "https://github.com/a/b",
+            "http://objects.githubusercontent.com/x",
+            true
+        )
+        .is_err());
+        assert!(resolve_redirect_url("https://github.com/a/b", "file:///etc/passwd", true).is_err());
+    }
+
+    /// Verifies per-hop proxy re-evaluation across redirects:
+    /// 1) Hop 1 bypassed (`Direct`) redirects to Hop 2 routed through a proxy (`UseSystem`).
+    /// 2) Hop 1 routed through a proxy (`UseSystem`) redirects to Hop 2 bypassed (`Direct`).
+    #[test]
+    fn redirects_reevaluate_proxy_and_bypass_per_hop() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        // Origin server: /redirect-to-proxied -> 302 to http://sebtype-hop2.invalid/payload;
+        // /direct-payload -> 200 "from-direct".
+        let origin = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin_port = origin.local_addr().unwrap().port();
+        let origin_hits = Arc::new(AtomicUsize::new(0));
+        let origin_hits_bg = origin_hits.clone();
+        std::thread::spawn(move || {
+            for stream in origin.incoming().take(2) {
+                let mut s = stream.unwrap();
+                let mut req = [0u8; 2048];
+                let n = s.read(&mut req).unwrap_or(0);
+                let text = String::from_utf8_lossy(&req[..n]);
+                origin_hits_bg.fetch_add(1, Ordering::SeqCst);
+                if text.starts_with("GET /redirect-to-proxied ") {
+                    let _ = s.write_all(
+                        b"HTTP/1.1 302 Found\r\nLocation: http://sebtype-hop2.invalid/payload\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                } else if text.starts_with("GET /direct-payload ") {
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nfrom-direct",
+                    );
+                }
+            }
+        });
+
+        // Proxy server: handles hop 2 for sebtype-hop2.invalid AND hop 1 redirect for
+        // sebtype-hop1.invalid -> 302 to origin /direct-payload.
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_port = proxy.local_addr().unwrap().port();
+        let proxy_hits = Arc::new(AtomicUsize::new(0));
+        let proxy_hits_bg = proxy_hits.clone();
+        std::thread::spawn(move || {
+            for stream in proxy.incoming().take(2) {
+                let mut s = stream.unwrap();
+                let mut req = [0u8; 2048];
+                let n = s.read(&mut req).unwrap_or(0);
+                let text = String::from_utf8_lossy(&req[..n]);
+                proxy_hits_bg.fetch_add(1, Ordering::SeqCst);
+                if text.starts_with("GET http://sebtype-hop2.invalid/payload ") {
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nfrom-proxy",
+                    );
+                } else if text.starts_with("GET http://sebtype-hop1.invalid/start ") {
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{origin_port}/direct-payload\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let resolver = |url: &str| {
+            let target = crate::proxy::parse_url_target(url).unwrap();
+            if target.host == "127.0.0.1" {
+                crate::proxy::ProxyDecision::Direct
+            } else {
+                crate::proxy::ProxyDecision::UseSystem(crate::proxy::ResolvedProxy {
+                    proxy_url: Some(format!("http://127.0.0.1:{proxy_port}")),
+                    no_proxy: None,
+                })
+            }
+        };
+
+        // Case 1: Hop 1 Direct (127.0.0.1) -> Hop 2 Proxied (sebtype-hop2.invalid).
+        let mut body1 = Vec::new();
+        fetch_with_redirects(
+            &format!("http://127.0.0.1:{origin_port}/redirect-to-proxied"),
+            5,
+            &[],
+            resolver,
+            |reader| {
+                reader.read_to_end(&mut body1).map_err(HopBodyError::Io)?;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(body1, b"from-proxy");
+
+        // Case 2: Hop 1 Proxied (sebtype-hop1.invalid) -> Hop 2 Direct (127.0.0.1).
+        let mut body2 = Vec::new();
+        fetch_with_redirects(
+            "http://sebtype-hop1.invalid/start",
+            5,
+            &[],
+            resolver,
+            |reader| {
+                reader.read_to_end(&mut body2).map_err(HopBodyError::Io)?;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(body2, b"from-direct");
+
+        assert_eq!(origin_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(proxy_hits.load(Ordering::SeqCst), 2);
     }
 }

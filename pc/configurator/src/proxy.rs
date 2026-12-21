@@ -2,13 +2,13 @@
 //!
 //! `curl` only honors proxy environment variables (`HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`,
 //! `http_proxy`, `ALL_PROXY`, `all_proxy`, `NO_PROXY`, `no_proxy`) and ignores OS proxy settings.
-//! This module resolves the OS system proxy when no explicit proxy environment variable is set for
-//! the target URL's scheme:
+//! This module resolves the OS system proxy per hop when no explicit proxy environment variable is
+//! set for the target URL's scheme:
 //! - **Windows:** WinHTTP (`WinHttpGetIEProxyConfigForCurrentUser`, `WinHttpGetProxyForUrl` for
 //!   PAC / WPAD, and `WinHttpGetDefaultProxyConfiguration` fallback) via direct FFI (`winhttp.dll`).
-//! - **Linux:** KDE (`kioslaverc`), GNOME (`gsettings org.gnome.system.proxy`), and D-Bus
-//!   (`org.freedesktop.portal.ProxyResolver` / `org.pacrunner`, checked with `NameHasOwner` first
-//!   so headless sessions never trigger D-Bus activation).
+//! - **Linux:** KDE (`kioslaverc`), GNOME (`gsettings org.gnome.system.proxy` with bounded
+//!   timeout), and D-Bus (`org.freedesktop.portal.ProxyResolver` / `org.pacrunner`, checked with
+//!   `NameHasOwner` first so headless sessions never trigger D-Bus activation).
 //!
 //! Explicit proxy environment variables always take precedence, and loopback URLs (`127.0.0.1`,
 //! `localhost`, `::1`) are never auto-routed through an OS system proxy so local tests continue to
@@ -27,13 +27,13 @@ pub struct UrlTarget {
     pub port: u16,
 }
 
-/// Proxy settings to inject into a child `curl` process.
+/// Proxy settings to inject into a single-hop child `curl` process.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ResolvedProxy {
     /// Proxy URL for curl (e.g. `http://127.0.0.1:7890`, `socks5h://127.0.0.1:7891`).
     pub proxy_url: Option<String>,
-    /// Comma-separated `NO_PROXY` list passed alongside `proxy_url` so redirects also respect
-    /// bypass rules.
+    /// Optional `NO_PROXY` override. When `None`, `apply_resolved_to_curl` clears `NO_PROXY` for
+    /// this hop because bypass rules were already evaluated exactly in Rust for this hop's URL.
     pub no_proxy: Option<String>,
 }
 
@@ -53,7 +53,8 @@ pub enum ProxyDecision {
 #[cfg(any(target_os = "linux", test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DesktopProxyConfig {
-    None,
+    /// Provider explicitly disabled proxying (`mode='none'` in GNOME, `ProxyType=0` in KDE).
+    Disabled,
     Manual {
         proxy_url: Option<String>,
         bypass_rules: Vec<String>,
@@ -71,12 +72,13 @@ pub enum DesktopProxyConfig {
     },
 }
 
-/// Resolves OS system proxy settings for `url` and applies them to `cmd`'s child environment when
-/// no explicit proxy environment variable is set for `url`'s scheme.
-pub fn apply_to_curl(cmd: &mut Command, url: &str) {
-    if let ProxyDecision::UseSystem(resolved) = resolve_for_url(url) {
-        apply_resolved_to_curl(cmd, url, &resolved);
-    }
+/// Active Linux desktop environment inferred from environment variables.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActiveDesktop {
+    Kde,
+    Gnome,
+    Unknown,
 }
 
 /// Applies a resolved system proxy to `cmd` via child process environment variables so proxy
@@ -96,31 +98,65 @@ pub fn apply_resolved_to_curl(cmd: &mut Command, url: &str, resolved: &ResolvedP
     } else {
         return;
     }
-    if let Some(no_proxy) = resolved.no_proxy.as_deref() {
-        if !no_proxy.is_empty() {
-            #[cfg(not(windows))]
-            cmd.env("no_proxy", no_proxy);
-            cmd.env("NO_PROXY", no_proxy);
-        }
-    }
+    // Clear inherited NO_PROXY when `resolved.no_proxy` is `None`: our per-hop resolver already
+    // evaluated exact bypass rules (including `NO_PROXY`, `*.domain`, CIDRs, scheme prefixes, and
+    // PAC) for this exact hop's URL, so curl should not re-apply a lossy approximation.
+    let no_proxy = resolved.no_proxy.as_deref().unwrap_or("");
+    #[cfg(not(windows))]
+    cmd.env("no_proxy", no_proxy);
+    cmd.env("NO_PROXY", no_proxy);
 }
 
-/// Redacts embedded URL credentials (`scheme://user:pass@host` -> `scheme://***@host`) from error
-/// messages so proxy passwords are never shown in UI errors or logs.
+/// Redacts embedded credentials from error messages, plus any literal credentials from an injected
+/// proxy URL, so proxy passwords are never shown in UI errors or logs.
+pub fn sanitize_error_with_proxy(msg: &str, injected_proxy: Option<&str>) -> String {
+    let mut cleaned = msg.to_string();
+    if let Some(proxy_url) = injected_proxy {
+        if let Some((_, rest)) = proxy_url.split_once("://") {
+            let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            let auth = &rest[..auth_end];
+            if let Some((userinfo, _)) = auth.rsplit_once('@') {
+                if !userinfo.is_empty() {
+                    cleaned = cleaned.replace(userinfo, "***");
+                    let decoded = percent_decode(userinfo);
+                    if decoded != userinfo && !decoded.is_empty() {
+                        cleaned = cleaned.replace(&decoded, "***");
+                    }
+                    if let Some((_, pass)) = userinfo.split_once(':') {
+                        if !pass.is_empty() {
+                            cleaned = cleaned.replace(pass, "***");
+                            let decoded_pass = percent_decode(pass);
+                            if decoded_pass != pass && !decoded_pass.is_empty() {
+                                cleaned = cleaned.replace(&decoded_pass, "***");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    sanitize_error(&cleaned)
+}
+
+/// Redacts embedded credentials (`scheme://user:pass@host` -> `scheme://***@host` and schemeless
+/// `user:pass@host` -> `***@host`) from error messages while leaving plain emails untouched.
 pub fn sanitize_error(msg: &str) -> String {
+    let with_scheme_redacted = redact_scheme_credentials(msg);
+    redact_schemeless_credentials(&with_scheme_redacted)
+}
+
+fn redact_scheme_credentials(msg: &str) -> String {
     let mut out = String::with_capacity(msg.len());
     let mut rest = msg;
     while let Some(sep) = rest.find("://") {
         let after_sep = sep + 3;
         out.push_str(&rest[..after_sep]);
         let tail = &rest[after_sep..];
-        // Authority ends at the first path/query/fragment delimiter, quote, or whitespace.
+        // Stop only at path/query/fragment delimiters, quotes, angle brackets, or whitespace so
+        // passwords containing `,`, `)`, `;`, `:`, or `@` are still fully redacted.
         let auth_end = tail
             .find(|c: char| {
-                matches!(
-                    c,
-                    '/' | '?' | '#' | '\'' | '"' | '`' | '<' | '>' | ')' | ','
-                ) || c.is_whitespace()
+                matches!(c, '/' | '?' | '#' | '\'' | '"' | '`' | '<' | '>') || c.is_whitespace()
             })
             .unwrap_or(tail.len());
         let auth = &tail[..auth_end];
@@ -134,6 +170,67 @@ pub fn sanitize_error(msg: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+fn redact_schemeless_credentials(msg: &str) -> String {
+    let mut out = String::with_capacity(msg.len());
+    let mut start = 0usize;
+    let is_delim = |c: char| {
+        c.is_whitespace() || matches!(c, '\'' | '"' | '`' | '<' | '>' | '/' | '?' | '#')
+    };
+    for (idx, ch) in msg.char_indices() {
+        if is_delim(ch) {
+            push_redacted_token(&msg[start..idx], &mut out);
+            out.push(ch);
+            start = idx + ch.len_utf8();
+        }
+    }
+    push_redacted_token(&msg[start..], &mut out);
+    out
+}
+
+fn push_redacted_token(token: &str, out: &mut String) {
+    // Only treat a schemeless token as `user:pass@host` when there is a `:` before the last `@`
+    // and non-empty host after `@`, so plain email addresses (`admin@example.com`) stay intact.
+    if !token.contains("://") {
+        if let Some(at) = token.rfind('@') {
+            let userinfo = &token[..at];
+            let host = &token[at + 1..];
+            if !host.is_empty() && userinfo.contains(':') && userinfo != "***" {
+                out.push_str("***");
+                out.push_str(&token[at..]);
+                return;
+            }
+        }
+    }
+    out.push_str(token);
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// Parses `http://` or `https://` target URLs into lowercase scheme, host (without IPv6 brackets),
@@ -219,20 +316,14 @@ where
     if is_loopback_host(&target.host) {
         return ProxyDecision::Direct;
     }
-    let env_no_proxy = env_no_proxy_value(&get_env);
-    if let Some(ref np) = env_no_proxy {
-        let rules = split_bypass_list(np);
+    if let Some(np) = env_no_proxy_value(&get_env) {
+        let rules = split_bypass_list(&np);
         if matches_bypass_list(&target, &rules) {
             return ProxyDecision::Direct;
         }
     }
     match detect_os(&target, url, &get_env) {
-        Some(mut resolved) if resolved.proxy_url.is_some() => {
-            if let Some(ref np) = env_no_proxy {
-                resolved.no_proxy = merge_no_proxy(Some(np.as_str()), resolved.no_proxy.as_deref());
-            }
-            ProxyDecision::UseSystem(resolved)
-        }
+        Some(resolved) if resolved.proxy_url.is_some() => ProxyDecision::UseSystem(resolved),
         _ => ProxyDecision::Direct,
     }
 }
@@ -297,7 +388,6 @@ fn matches_bypass_rule(target: &UrlTarget, raw_rule: &str) -> bool {
         if !scheme.eq_ignore_ascii_case(&target.scheme) {
             return false;
         }
-        // Strip any trailing path if someone wrote `http://example.com/`.
         rest.split('/').next().unwrap_or("")
     } else {
         rule
@@ -423,67 +513,6 @@ fn glob_match(pattern: &str, text: &str) -> bool {
         pi += 1;
     }
     pi == p.len()
-}
-
-/// Converts OS bypass rules to a curl-compatible comma-separated `NO_PROXY` string so HTTP
-/// redirects to other hosts also respect bypass rules.
-pub fn to_curl_no_proxy(rules: &[String]) -> Option<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut push_unique = |item: String| {
-        if !item.is_empty() && !out.iter().any(|existing| existing.eq_ignore_ascii_case(&item)) {
-            out.push(item);
-        }
-    };
-    for raw in rules {
-        let r = raw.trim();
-        if r.is_empty() || r.eq_ignore_ascii_case("<-loopback>") {
-            continue;
-        }
-        if r == "*" {
-            return Some("*".to_string());
-        }
-        if r.eq_ignore_ascii_case("<local>") {
-            push_unique("localhost".to_string());
-            push_unique("127.0.0.1".to_string());
-            push_unique("::1".to_string());
-            continue;
-        }
-        // Strip optional scheme prefix.
-        let r = r
-            .split_once("://")
-            .map_or(r, |(_, rest)| rest.split('/').next().unwrap_or(""));
-        // curl's NO_PROXY does not support CIDR blocks.
-        if r.contains('/') {
-            continue;
-        }
-        if let Some(suffix) = r.strip_prefix("*.") {
-            if !suffix.is_empty() && !suffix.contains('*') {
-                push_unique(format!(".{suffix}"));
-            }
-            continue;
-        }
-        // Skip arbitrary globs like `127.*` that curl does not expand.
-        if r.contains('*') {
-            continue;
-        }
-        push_unique(r.to_string());
-    }
-    (!out.is_empty()).then(|| out.join(","))
-}
-
-fn merge_no_proxy(a: Option<&str>, b: Option<&str>) -> Option<String> {
-    let mut out: Vec<String> = Vec::new();
-    for src in [a, b].into_iter().flatten() {
-        for item in src.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            if item == "*" {
-                return Some("*".to_string());
-            }
-            if !out.iter().any(|e| e.eq_ignore_ascii_case(item)) {
-                out.push(item.to_string());
-            }
-        }
-    }
-    (!out.is_empty()).then(|| out.join(","))
 }
 
 /// Normalizes a raw proxy endpoint into a curl-compatible URL (`http://`, `https://`,
@@ -768,17 +797,20 @@ pub fn resolve_windows_manual(
     let proxy_url = parse_windows_proxy_server(proxy_server, &target.scheme)?;
     Some(ResolvedProxy {
         proxy_url: Some(proxy_url),
-        no_proxy: to_curl_no_proxy(&bypass_rules),
+        no_proxy: None,
     })
 }
 
-/// Parses `gsettings list-recursively org.gnome.system.proxy` output into a `DesktopProxyConfig`.
+/// Parses `gsettings list-recursively org.gnome.system.proxy` output into an optional
+/// `DesktopProxyConfig` (`None` if no `mode` key was found; `Some(Disabled)` for `mode='none'`).
+///
+/// Matches GNOME / `glib-networking`: for HTTPS targets, always resolves `https` -> `http` ->
+/// `socks` regardless of the legacy `use-same-proxy` key.
 #[cfg(any(target_os = "linux", test))]
-pub fn parse_gsettings_output(stdout: &str, target_scheme: &str) -> DesktopProxyConfig {
-    let mut mode = String::new();
+pub fn parse_gsettings_output(stdout: &str, target_scheme: &str) -> Option<DesktopProxyConfig> {
+    let mut mode: Option<String> = None;
     let mut autoconfig_url = String::new();
     let mut ignore_hosts: Vec<String> = Vec::new();
-    let mut use_same_proxy = false;
 
     let mut http_host = String::new();
     let mut http_port: u16 = 0;
@@ -803,16 +835,13 @@ pub fn parse_gsettings_output(stdout: &str, target_scheme: &str) -> DesktopProxy
         let val = val.trim();
         match (schema, key) {
             ("org.gnome.system.proxy", "mode") => {
-                mode = parse_gvariant_string(val).unwrap_or_default();
+                mode = parse_gvariant_string(val);
             }
             ("org.gnome.system.proxy", "autoconfig-url") => {
                 autoconfig_url = parse_gvariant_string(val).unwrap_or_default();
             }
             ("org.gnome.system.proxy", "ignore-hosts") => {
                 ignore_hosts = parse_gvariant_string_array(val);
-            }
-            ("org.gnome.system.proxy", "use-same-proxy") => {
-                use_same_proxy = val == "true";
             }
             ("org.gnome.system.proxy.http", "host") => {
                 http_host = parse_gvariant_string(val).unwrap_or_default();
@@ -845,7 +874,9 @@ pub fn parse_gsettings_output(stdout: &str, target_scheme: &str) -> DesktopProxy
         }
     }
 
+    let mode = mode?;
     match mode.as_str() {
+        "none" => Some(DesktopProxyConfig::Disabled),
         "manual" => {
             let build_http = || -> Option<String> {
                 let hp = format_host_and_port(&http_host, http_port)?;
@@ -875,29 +906,23 @@ pub fn parse_gsettings_output(stdout: &str, target_scheme: &str) -> DesktopProxy
             };
 
             let proxy_url = match target_scheme {
-                "https" => {
-                    if use_same_proxy {
-                        build_http().or_else(build_https).or_else(build_socks)
-                    } else {
-                        build_https().or_else(build_socks)
-                    }
-                }
+                "https" => build_https().or_else(build_http).or_else(build_socks),
                 "http" => build_http().or_else(build_socks),
                 _ => build_socks(),
             };
-            DesktopProxyConfig::Manual {
+            Some(DesktopProxyConfig::Manual {
                 proxy_url,
                 bypass_rules: ignore_hosts,
                 reversed_bypass: false,
-            }
+            })
         }
         "auto" => {
             let trimmed = autoconfig_url.trim();
-            DesktopProxyConfig::Auto {
+            Some(DesktopProxyConfig::Auto {
                 pac_url: (!trimmed.is_empty()).then(|| trimmed.to_string()),
-            }
+            })
         }
-        _ => DesktopProxyConfig::None,
+        _ => None,
     }
 }
 
@@ -964,9 +989,11 @@ fn parse_gvariant_string_array(input: &str) -> Vec<String> {
     out
 }
 
-/// Parses KDE's `kioslaverc` `[Proxy Settings]` section into a `DesktopProxyConfig`.
+/// Parses KDE's `kioslaverc` `[Proxy Settings]` section into an optional `DesktopProxyConfig`
+/// (`None` if `[Proxy Settings]` is absent; `Some(Disabled)` for `ProxyType=0`).
 #[cfg(any(target_os = "linux", test))]
-pub fn parse_kioslaverc(content: &str, target_scheme: &str) -> DesktopProxyConfig {
+pub fn parse_kioslaverc(content: &str, target_scheme: &str) -> Option<DesktopProxyConfig> {
+    let mut saw_proxy_section = false;
     let mut in_proxy_section = false;
     let mut proxy_type: i32 = 0;
     let mut http_raw = String::new();
@@ -986,6 +1013,9 @@ pub fn parse_kioslaverc(content: &str, target_scheme: &str) -> DesktopProxyConfi
             // KDE may append `[$i]` for immutable system-wide config groups.
             in_proxy_section = section == "Proxy Settings"
                 || section.starts_with("Proxy Settings][");
+            if in_proxy_section {
+                saw_proxy_section = true;
+            }
             continue;
         }
         if !in_proxy_section {
@@ -1010,7 +1040,12 @@ pub fn parse_kioslaverc(content: &str, target_scheme: &str) -> DesktopProxyConfi
         }
     }
 
+    if !saw_proxy_section {
+        return None;
+    }
+
     match proxy_type {
+        0 => Some(DesktopProxyConfig::Disabled),
         1 => {
             let http = parse_kde_proxy_value(&http_raw, "http");
             let https = parse_kde_proxy_value(&https_raw, "http");
@@ -1020,32 +1055,32 @@ pub fn parse_kioslaverc(content: &str, target_scheme: &str) -> DesktopProxyConfi
                 "http" => http.or(socks),
                 _ => socks,
             };
-            DesktopProxyConfig::Manual {
+            Some(DesktopProxyConfig::Manual {
                 proxy_url,
                 bypass_rules: split_bypass_list(&no_proxy_raw),
                 reversed_bypass: reversed,
-            }
+            })
         }
         2 => {
             let trimmed = pac_script.trim();
-            DesktopProxyConfig::Auto {
+            Some(DesktopProxyConfig::Auto {
                 pac_url: (!trimmed.is_empty()).then(|| trimmed.to_string()),
-            }
+            })
         }
-        3 => DesktopProxyConfig::Auto { pac_url: None },
+        3 => Some(DesktopProxyConfig::Auto { pac_url: None }),
         4 => {
             let non_empty = |s: String| {
                 let t = s.trim();
                 (!t.is_empty()).then(|| t.to_string())
             };
-            DesktopProxyConfig::EnvVars {
+            Some(DesktopProxyConfig::EnvVars {
                 http_var: non_empty(http_raw),
                 https_var: non_empty(https_raw),
                 socks_var: non_empty(socks_raw),
                 no_proxy_var: non_empty(no_proxy_raw),
-            }
+            })
         }
-        _ => DesktopProxyConfig::None,
+        _ => None,
     }
 }
 
@@ -1095,8 +1130,36 @@ pub fn parse_portal_proxy_uris(uris: &[String]) -> Option<Option<String>> {
     None
 }
 
+/// Infers the active Linux desktop environment from `KDE_FULL_SESSION` / `XDG_CURRENT_DESKTOP`.
+#[cfg(any(target_os = "linux", test))]
+pub fn detect_active_desktop(get_env: &dyn Fn(&str) -> Option<String>) -> ActiveDesktop {
+    if get_env("KDE_FULL_SESSION").is_some_and(|v| !v.is_empty()) {
+        return ActiveDesktop::Kde;
+    }
+    if let Some(desk) = get_env("XDG_CURRENT_DESKTOP") {
+        let lower = desk.to_ascii_lowercase();
+        if lower.contains("kde") || lower.contains("plasma") {
+            return ActiveDesktop::Kde;
+        }
+        if [
+            "gnome", "cinnamon", "mate", "unity", "budgie", "pantheon", "ubuntu",
+        ]
+        .iter()
+        .any(|d| lower.contains(d))
+        {
+            return ActiveDesktop::Gnome;
+        }
+    }
+    ActiveDesktop::Unknown
+}
+
 /// Evaluates a parsed `DesktopProxyConfig` against `target` and `get_env` (for KDE `ProxyType=4`),
 /// calling `resolve_auto` when the desktop is in PAC/WPAD auto mode.
+///
+/// Returns:
+/// - `Some(Some(proxy))`: authoritative proxy for this target
+/// - `Some(None)`: authoritative direct connection (disabled or bypassed)
+/// - `None`: config yielded no decision (e.g. auto/env mode had no answer)
 #[cfg(any(target_os = "linux", test))]
 pub fn eval_desktop_config<F>(
     cfg: &DesktopProxyConfig,
@@ -1108,7 +1171,7 @@ where
     F: FnOnce() -> Option<Option<String>>,
 {
     match cfg {
-        DesktopProxyConfig::None => None,
+        DesktopProxyConfig::Disabled => Some(None),
         DesktopProxyConfig::Manual {
             proxy_url,
             bypass_rules,
@@ -1122,15 +1185,9 @@ where
             let Some(url) = proxy_url.clone() else {
                 return Some(None);
             };
-            // Never pass an inverted KDE exception list as curl's NO_PROXY.
-            let no_proxy = if *reversed_bypass {
-                None
-            } else {
-                to_curl_no_proxy(bypass_rules)
-            };
             Some(Some(ResolvedProxy {
                 proxy_url: Some(url),
-                no_proxy,
+                no_proxy: None,
             }))
         }
         DesktopProxyConfig::Auto { .. } => match resolve_auto() {
@@ -1172,9 +1229,145 @@ where
             match proxy_url {
                 Some(url) => Some(Some(ResolvedProxy {
                     proxy_url: Some(url),
-                    no_proxy: to_curl_no_proxy(&no_proxy_rules),
+                    no_proxy: None,
                 })),
                 None => None,
+            }
+        }
+    }
+}
+
+/// Lazy Linux proxy resolution with authoritative active-desktop `Disabled` handling:
+/// - When `ActiveDesktop::Kde` or `ActiveDesktop::Gnome` is active, only its provider is queried
+///   first; `Some(Disabled)` returns Direct immediately without spawning/reading the other desktop
+///   or querying the portal. The other desktop is checked only if the active provider is
+///   unavailable (`None`).
+/// - When `ActiveDesktop::Unknown` (e.g., headless systemd timer without `XDG_CURRENT_DESKTOP`),
+///   GNOME is checked first and `Disabled` falls through to KDE because `gsettings` defaults to
+///   `mode='none'` even on KDE machines.
+#[cfg(any(target_os = "linux", test))]
+pub fn detect_linux_with<K, G, A, P>(
+    target: &UrlTarget,
+    get_env: &dyn Fn(&str) -> Option<String>,
+    mut read_kde: K,
+    mut read_gnome: G,
+    mut query_auto: A,
+    mut query_portal: P,
+) -> Option<ResolvedProxy>
+where
+    K: FnMut() -> Option<DesktopProxyConfig>,
+    G: FnMut() -> Option<DesktopProxyConfig>,
+    A: FnMut() -> Option<Option<String>>,
+    P: FnMut() -> Option<Option<String>>,
+{
+    let active = detect_active_desktop(get_env);
+    let mut portal_queried = false;
+
+    let mut try_cfg = |cfg: DesktopProxyConfig, disabled_is_authoritative: bool| -> Option<Option<ResolvedProxy>> {
+        if matches!(cfg, DesktopProxyConfig::Disabled) && !disabled_is_authoritative {
+            return None;
+        }
+        eval_desktop_config(&cfg, target, get_env, || {
+            portal_queried = true;
+            query_auto()
+        })
+    };
+
+    match active {
+        ActiveDesktop::Kde => {
+            if let Some(cfg) = read_kde() {
+                if let Some(res) = try_cfg(cfg, true) {
+                    return res;
+                }
+            } else if let Some(cfg) = read_gnome() {
+                if let Some(res) = try_cfg(cfg, false) {
+                    return res;
+                }
+            }
+        }
+        ActiveDesktop::Gnome => {
+            if let Some(cfg) = read_gnome() {
+                if let Some(res) = try_cfg(cfg, true) {
+                    return res;
+                }
+            } else if let Some(cfg) = read_kde() {
+                if let Some(res) = try_cfg(cfg, false) {
+                    return res;
+                }
+            }
+        }
+        ActiveDesktop::Unknown => {
+            if let Some(cfg) = read_gnome() {
+                if let Some(res) = try_cfg(cfg, false) {
+                    return res;
+                }
+            }
+            if let Some(cfg) = read_kde() {
+                if let Some(res) = try_cfg(cfg, false) {
+                    return res;
+                }
+            }
+        }
+    }
+
+    if !portal_queried {
+        if let Some(Some(url)) = query_portal() {
+            return Some(ResolvedProxy {
+                proxy_url: Some(url),
+                no_proxy: None,
+            });
+        }
+    }
+    None
+}
+
+/// Runs `cmd` with a bounded wall-clock timeout and stdout cap, killing and reaping the child if
+/// it exceeds `timeout`.
+#[cfg(target_os = "linux")]
+fn run_command_with_timeout(mut cmd: Command, timeout: std::time::Duration) -> Option<String> {
+    use std::{
+        io::Read,
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+    const MAX_STDOUT: usize = 256 * 1024;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while let Ok(n) = stdout.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            if out.len() < MAX_STDOUT {
+                let take = n.min(MAX_STDOUT - out.len());
+                out.extend_from_slice(&chunk[..take]);
+            }
+        }
+        out
+    });
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let bytes = reader.join().ok()?;
+                return status
+                    .success()
+                    .then(|| String::from_utf8_lossy(&bytes).into_owned());
+            }
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
             }
         }
     }
@@ -1218,70 +1411,33 @@ mod linux_proxy {
         full_url: &str,
         get_env: &dyn Fn(&str) -> Option<String>,
     ) -> Option<ResolvedProxy> {
-        let prefer_kde = is_kde_desktop(get_env);
-        let configs = if prefer_kde {
-            [read_kde(&target.scheme, get_env), read_gnome(&target.scheme)]
-        } else {
-            [read_gnome(&target.scheme), read_kde(&target.scheme, get_env)]
-        };
-
-        let mut portal_queried = false;
-        for cfg in &configs {
-            if let Some(res) = eval_desktop_config(cfg, target, get_env, || {
-                portal_queried = true;
-                query_auto_proxy(full_url, &target.host)
-            }) {
-                return res;
-            }
-        }
-
-        // Last resort when neither desktop config file is active: ask the portal if it is already
-        // running on the session bus.
-        if !portal_queried {
-            if let Some(Some(url)) = query_portal_proxy_resolver(full_url) {
-                return Some(ResolvedProxy {
-                    proxy_url: Some(url),
-                    no_proxy: None,
-                });
-            }
-        }
-        None
+        detect_linux_with(
+            target,
+            get_env,
+            || read_kde(&target.scheme, get_env),
+            || read_gnome(&target.scheme),
+            || query_auto_proxy(full_url, &target.host),
+            || query_portal_proxy_resolver(full_url),
+        )
     }
 
-    fn is_kde_desktop(get_env: &dyn Fn(&str) -> Option<String>) -> bool {
-        if get_env("KDE_FULL_SESSION").is_some_and(|v| !v.is_empty()) {
-            return true;
-        }
-        get_env("XDG_CURRENT_DESKTOP")
-            .map(|v| v.to_ascii_lowercase())
-            .is_some_and(|d| d.contains("kde") || d.contains("plasma"))
-    }
-
-    fn read_kde(scheme: &str, get_env: &dyn Fn(&str) -> Option<String>) -> DesktopProxyConfig {
+    fn read_kde(
+        scheme: &str,
+        get_env: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<DesktopProxyConfig> {
         let config_dir = get_env("XDG_CONFIG_HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .or_else(|| get_env("HOME").map(|h| PathBuf::from(h).join(".config")));
-        let Some(path) = config_dir.map(|d| d.join("kioslaverc")) else {
-            return DesktopProxyConfig::None;
-        };
-        let Ok(content) = fs::read_to_string(path) else {
-            return DesktopProxyConfig::None;
-        };
+            .or_else(|| get_env("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+        let content = fs::read_to_string(config_dir.join("kioslaverc")).ok()?;
         parse_kioslaverc(&content, scheme)
     }
 
-    fn read_gnome(scheme: &str) -> DesktopProxyConfig {
-        let Ok(out) = Command::new("gsettings")
-            .args(["list-recursively", "org.gnome.system.proxy"])
-            .output()
-        else {
-            return DesktopProxyConfig::None;
-        };
-        if !out.status.success() {
-            return DesktopProxyConfig::None;
-        }
-        parse_gsettings_output(&String::from_utf8_lossy(&out.stdout), scheme)
+    fn read_gnome(scheme: &str) -> Option<DesktopProxyConfig> {
+        let mut cmd = Command::new("gsettings");
+        cmd.args(["list-recursively", "org.gnome.system.proxy"]);
+        let stdout = run_command_with_timeout(cmd, Duration::from_secs(2))?;
+        parse_gsettings_output(&stdout, scheme)
     }
 
     fn has_owner(conn: &Connection, name: &str) -> bool {
@@ -1641,6 +1797,7 @@ mod windows_proxy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
     use std::collections::HashMap;
 
     fn env_from(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
@@ -1787,29 +1944,36 @@ mod tests {
         );
         assert_eq!(parse_pac_result("DIRECT; PROXY 127.0.0.1:7890"), Some(None));
 
-        // Bypass matching with Windows ProxyOverride.
-        let gh = parse_url_target("https://api.github.com/repos/S-Sebb/SebType/releases/latest")
+        // Bypass matching with Windows ProxyOverride: `*.github.com` bypasses subdomains but NOT
+        // apex `github.com`.
+        let api_gh = parse_url_target("https://api.github.com/repos/S-Sebb/SebType/releases/latest")
             .unwrap();
+        let apex_gh = parse_url_target("https://github.com/S-Sebb/SebType/releases").unwrap();
         let res = resolve_windows_manual(
-            &gh,
+            &api_gh,
             "127.0.0.1:7890",
             Some("localhost;127.*;10.*;*.corp.local;<local>"),
         )
         .unwrap();
         assert_eq!(res.proxy_url.as_deref(), Some("http://127.0.0.1:7890"));
+        assert_eq!(res.no_proxy, None);
         assert_eq!(
-            res.no_proxy.as_deref(),
-            Some("localhost,.corp.local,127.0.0.1,::1")
+            resolve_windows_manual(&api_gh, "127.0.0.1:7890", Some("*.github.com;<local>")),
+            None
         );
         assert_eq!(
-            resolve_windows_manual(&gh, "127.0.0.1:7890", Some("*.github.com;<local>")),
-            None
+            resolve_windows_manual(&apex_gh, "127.0.0.1:7890", Some("*.github.com;<local>")),
+            Some(ResolvedProxy {
+                proxy_url: Some("http://127.0.0.1:7890".into()),
+                no_proxy: None,
+            })
         );
     }
 
     #[test]
     fn bypass_matching_covers_wildcards_cidrs_ports_and_local() {
         let gh = parse_url_target("https://api.github.com/releases").unwrap();
+        let apex_gh = parse_url_target("https://github.com/releases").unwrap();
         let intranet = parse_url_target("https://intranet/releases").unwrap();
         let lan = parse_url_target("http://192.168.1.42:8080/x").unwrap();
         let local6 = parse_url_target("http://[::1]:8080/x").unwrap();
@@ -1818,6 +1982,10 @@ mod tests {
         assert!(matches_bypass_list(&gh, &split_bypass_list("github.com")));
         assert!(matches_bypass_list(&gh, &split_bypass_list(".github.com")));
         assert!(matches_bypass_list(&gh, &split_bypass_list("*.github.com")));
+        assert!(!matches_bypass_list(
+            &apex_gh,
+            &split_bypass_list("*.github.com")
+        ));
         assert!(matches_bypass_list(
             &gh,
             &split_bypass_list("api.github.com:443")
@@ -1855,7 +2023,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_gnome_gsettings_manual_auth_socks_and_auto() {
+    fn parses_gnome_gsettings_manual_https_fallback_auth_socks_and_auto() {
         let manual = "\
 org.gnome.system.proxy autoconfig-url ''
 org.gnome.system.proxy ignore-hosts ['localhost', '127.0.0.0/8', '::1', '*.corp.local']
@@ -1873,7 +2041,7 @@ org.gnome.system.proxy.socks port 7892
 ";
         assert_eq!(
             parse_gsettings_output(manual, "https"),
-            DesktopProxyConfig::Manual {
+            Some(DesktopProxyConfig::Manual {
                 proxy_url: Some("http://127.0.0.1:7891".into()),
                 bypass_rules: vec![
                     "localhost".into(),
@@ -1882,11 +2050,11 @@ org.gnome.system.proxy.socks port 7892
                     "*.corp.local".into(),
                 ],
                 reversed_bypass: false,
-            }
+            })
         );
         assert_eq!(
             parse_gsettings_output(manual, "http"),
-            DesktopProxyConfig::Manual {
+            Some(DesktopProxyConfig::Manual {
                 proxy_url: Some("http://alice:p%40ss%27word@127.0.0.1:7890".into()),
                 bypass_rules: vec![
                     "localhost".into(),
@@ -1895,11 +2063,48 @@ org.gnome.system.proxy.socks port 7892
                     "*.corp.local".into(),
                 ],
                 reversed_bypass: false,
-            }
+            })
         );
 
-        // `use-same-proxy true` applies HTTP proxy (with auth) to HTTPS; falls back to SOCKS when
-        // HTTP/HTTPS are unset.
+        // Matches GNOME / glib-networking: `use-same-proxy=false` with only HTTP configured still
+        // falls back to HTTP for HTTPS targets.
+        let http_only_false = "\
+org.gnome.system.proxy mode 'manual'
+org.gnome.system.proxy use-same-proxy false
+org.gnome.system.proxy.http host '127.0.0.1'
+org.gnome.system.proxy.http port 7890
+org.gnome.system.proxy.https host ''
+org.gnome.system.proxy.https port 0
+";
+        assert_eq!(
+            parse_gsettings_output(http_only_false, "https"),
+            Some(DesktopProxyConfig::Manual {
+                proxy_url: Some("http://127.0.0.1:7890".into()),
+                bypass_rules: vec![],
+                reversed_bypass: false,
+            })
+        );
+
+        // Matches GNOME / glib-networking: `use-same-proxy=true` (GNOME's schema default) still
+        // prefers an explicit HTTPS host when set.
+        let explicit_https_with_same_true = "\
+org.gnome.system.proxy mode 'manual'
+org.gnome.system.proxy use-same-proxy true
+org.gnome.system.proxy.http host '127.0.0.1'
+org.gnome.system.proxy.http port 7890
+org.gnome.system.proxy.https host '127.0.0.1'
+org.gnome.system.proxy.https port 8443
+";
+        assert_eq!(
+            parse_gsettings_output(explicit_https_with_same_true, "https"),
+            Some(DesktopProxyConfig::Manual {
+                proxy_url: Some("http://127.0.0.1:8443".into()),
+                bypass_rules: vec![],
+                reversed_bypass: false,
+            })
+        );
+
+        // Falls back to SOCKS when HTTP/HTTPS are unset.
         let socks_only = "\
 org.gnome.system.proxy ignore-hosts @as []
 org.gnome.system.proxy mode 'manual'
@@ -1913,11 +2118,11 @@ org.gnome.system.proxy.socks port 1080
 ";
         assert_eq!(
             parse_gsettings_output(socks_only, "https"),
-            DesktopProxyConfig::Manual {
+            Some(DesktopProxyConfig::Manual {
                 proxy_url: Some("socks5h://[::1]:1080".into()),
                 bypass_rules: vec![],
                 reversed_bypass: false,
-            }
+            })
         );
 
         let auto = "\
@@ -1926,10 +2131,16 @@ org.gnome.system.proxy autoconfig-url 'http://127.0.0.1:7890/pac'
 ";
         assert_eq!(
             parse_gsettings_output(auto, "https"),
-            DesktopProxyConfig::Auto {
+            Some(DesktopProxyConfig::Auto {
                 pac_url: Some("http://127.0.0.1:7890/pac".into()),
-            }
+            })
         );
+
+        assert_eq!(
+            parse_gsettings_output("org.gnome.system.proxy mode 'none'\n", "https"),
+            Some(DesktopProxyConfig::Disabled)
+        );
+        assert_eq!(parse_gsettings_output("", "https"), None);
     }
 
     #[test]
@@ -1948,7 +2159,7 @@ ReversedException=false
 ";
         assert_eq!(
             parse_kioslaverc(kde_manual, "https"),
-            DesktopProxyConfig::Manual {
+            Some(DesktopProxyConfig::Manual {
                 proxy_url: Some("http://127.0.0.1:7890".into()),
                 bypass_rules: vec![
                     "localhost".into(),
@@ -1956,8 +2167,13 @@ ReversedException=false
                     ".internal.corp".into(),
                 ],
                 reversed_bypass: false,
-            }
+            })
         );
+        assert_eq!(
+            parse_kioslaverc("[Proxy Settings]\nProxyType=0\n", "https"),
+            Some(DesktopProxyConfig::Disabled)
+        );
+        assert_eq!(parse_kioslaverc("[Other]\nKey=Value\n", "https"), None);
 
         // SOCKS fallback when httpsProxy is unset/port 0.
         let kde_socks = "\
@@ -1968,12 +2184,10 @@ socksProxy=socks://127.0.0.1 1080
 NoProxyFor=github.com
 ReversedException=true
 ";
-        let cfg = parse_kioslaverc(kde_socks, "https");
+        let cfg = parse_kioslaverc(kde_socks, "https").unwrap();
         let gh = parse_url_target("https://api.github.com/releases").unwrap();
         let other = parse_url_target("https://example.com/releases").unwrap();
         let empty_env = env_from(&[]);
-        // With ReversedException=true, ONLY github.com uses the proxy, and NoProxyFor is NOT
-        // forwarded as curl's NO_PROXY.
         assert_eq!(
             eval_desktop_config(&cfg, &gh, &empty_env, || None),
             Some(Some(ResolvedProxy {
@@ -1993,7 +2207,7 @@ ProxyType=4
 httpsProxy=CORP_HTTPS_PROXY
 NoProxyFor=CORP_NO_PROXY
 ";
-        let cfg_env = parse_kioslaverc(kde_env, "https");
+        let cfg_env = parse_kioslaverc(kde_env, "https").unwrap();
         let custom_env = env_from(&[("CORP_HTTPS_PROXY", "http://127.0.0.1:8888")]);
         assert_eq!(
             eval_desktop_config(&cfg_env, &gh, &custom_env, || None),
@@ -2012,10 +2226,125 @@ Proxy Config Script=http://127.0.0.1:7890/pac
 ";
         assert_eq!(
             parse_kioslaverc(kde_pac, "https"),
-            DesktopProxyConfig::Auto {
+            Some(DesktopProxyConfig::Auto {
                 pac_url: Some("http://127.0.0.1:7890/pac".into()),
-            }
+            })
         );
+    }
+
+    #[test]
+    fn linux_discovery_is_lazy_and_respects_authoritative_disabled() {
+        let gh = parse_url_target("https://api.github.com/releases").unwrap();
+        let manual = |url: &str| DesktopProxyConfig::Manual {
+            proxy_url: Some(url.into()),
+            bypass_rules: vec![],
+            reversed_bypass: false,
+        };
+
+        // 1. KDE active + ProxyType=0 -> authoritative Direct; GNOME & portal are NOT queried.
+        let gnome_calls = Cell::new(0);
+        let portal_calls = Cell::new(0);
+        let res = detect_linux_with(
+            &gh,
+            &env_from(&[("XDG_CURRENT_DESKTOP", "KDE")]),
+            || Some(DesktopProxyConfig::Disabled),
+            || {
+                gnome_calls.set(gnome_calls.get() + 1);
+                Some(manual("http://stale-gnome:7890"))
+            },
+            || None,
+            || {
+                portal_calls.set(portal_calls.get() + 1);
+                Some(Some("http://stale-portal:7890".into()))
+            },
+        );
+        assert_eq!(res, None);
+        assert_eq!(gnome_calls.get(), 0);
+        assert_eq!(portal_calls.get(), 0);
+
+        // 2. GNOME active + mode='none' -> authoritative Direct; KDE & portal are NOT queried.
+        let kde_calls = Cell::new(0);
+        let portal_calls = Cell::new(0);
+        let res = detect_linux_with(
+            &gh,
+            &env_from(&[("XDG_CURRENT_DESKTOP", "GNOME")]),
+            || {
+                kde_calls.set(kde_calls.get() + 1);
+                Some(manual("http://stale-kde:7890"))
+            },
+            || Some(DesktopProxyConfig::Disabled),
+            || None,
+            || {
+                portal_calls.set(portal_calls.get() + 1);
+                Some(Some("http://stale-portal:7890".into()))
+            },
+        );
+        assert_eq!(res, None);
+        assert_eq!(kde_calls.get(), 0);
+        assert_eq!(portal_calls.get(), 0);
+
+        // 3. KDE active + ProxyType=1 -> lazy, never spawns gsettings.
+        let gnome_calls = Cell::new(0);
+        let res = detect_linux_with(
+            &gh,
+            &env_from(&[("KDE_FULL_SESSION", "true")]),
+            || Some(manual("http://127.0.0.1:7890")),
+            || {
+                gnome_calls.set(gnome_calls.get() + 1);
+                None
+            },
+            || None,
+            || None,
+        );
+        assert_eq!(
+            res,
+            Some(ResolvedProxy {
+                proxy_url: Some("http://127.0.0.1:7890".into()),
+                no_proxy: None,
+            })
+        );
+        assert_eq!(gnome_calls.get(), 0);
+
+        // 4. KDE active + kioslaverc missing (`None`) -> falls back to GNOME.
+        let res = detect_linux_with(
+            &gh,
+            &env_from(&[("XDG_CURRENT_DESKTOP", "KDE")]),
+            || None,
+            || Some(manual("http://127.0.0.1:7891")),
+            || None,
+            || None,
+        );
+        assert_eq!(
+            res.and_then(|r| r.proxy_url).as_deref(),
+            Some("http://127.0.0.1:7891")
+        );
+
+        // 5. Unknown desktop (headless systemd timer) + GNOME default `mode='none'` -> falls
+        //    through to KDE and finds KDE's configured proxy.
+        let res = detect_linux_with(
+            &gh,
+            &env_from(&[]),
+            || Some(manual("http://127.0.0.1:7892")),
+            || Some(DesktopProxyConfig::Disabled),
+            || None,
+            || None,
+        );
+        assert_eq!(
+            res.and_then(|r| r.proxy_url).as_deref(),
+            Some("http://127.0.0.1:7892")
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn command_timeout_kills_and_reaps_stalled_subprocess() {
+        use std::time::{Duration, Instant};
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30"]);
+        let t0 = Instant::now();
+        let out = run_command_with_timeout(cmd, Duration::from_millis(150));
+        assert_eq!(out, None);
+        assert!(t0.elapsed() < Duration::from_secs(2));
     }
 
     #[test]
@@ -2023,7 +2352,7 @@ Proxy Config Script=http://127.0.0.1:7890/pac
         let os_proxy = |_: &UrlTarget, _: &str, _: &dyn Fn(&str) -> Option<String>| {
             Some(ResolvedProxy {
                 proxy_url: Some("http://127.0.0.1:7890".into()),
-                no_proxy: Some("localhost".into()),
+                no_proxy: None,
             })
         };
         let gh = "https://api.github.com/repos/S-Sebb/SebType/releases/latest";
@@ -2045,10 +2374,11 @@ Proxy Config Script=http://127.0.0.1:7890/pac
             ),
             ProxyDecision::UseSystem(ResolvedProxy {
                 proxy_url: Some("http://127.0.0.1:7890".into()),
-                no_proxy: Some("localhost".into()),
+                no_proxy: None,
             })
         );
-        // NO_PROXY bypasses OS proxy, and non-matching NO_PROXY is merged into curl NO_PROXY.
+        // NO_PROXY bypasses OS proxy for matching targets, and non-matching NO_PROXY still uses
+        // the OS proxy for this hop.
         assert_eq!(
             resolve_for_url_with(gh, env_from(&[("NO_PROXY", "github.com")]), os_proxy),
             ProxyDecision::Direct
@@ -2057,7 +2387,7 @@ Proxy Config Script=http://127.0.0.1:7890/pac
             resolve_for_url_with(gh, env_from(&[("NO_PROXY", "internal.corp")]), os_proxy),
             ProxyDecision::UseSystem(ResolvedProxy {
                 proxy_url: Some("http://127.0.0.1:7890".into()),
-                no_proxy: Some("internal.corp,localhost".into()),
+                no_proxy: None,
             })
         );
         // Loopback test URLs skip OS proxy auto-detection, while still honoring explicit HTTP_PROXY.
@@ -2080,30 +2410,53 @@ Proxy Config Script=http://127.0.0.1:7890/pac
     fn sanitizes_credentials_from_error_messages() {
         assert_eq!(
             sanitize_error(
-                "curl: (5) Unsupported proxy syntax in 'http://alice:secret123@bad host:9': Malformed"
+                "client: (5) Unsupported proxy syntax in 'http://alice:secret123@bad host:9': Malformed"
             ),
-            "curl: (5) Unsupported proxy syntax in 'http://***@bad host:9': Malformed"
+            "client: (5) Unsupported proxy syntax in 'http://***@bad host:9': Malformed"
         );
         assert_eq!(
             sanitize_error("connect socks5h://user:p@ss:123@127.0.0.1:1080/ failed"),
             "connect socks5h://***@127.0.0.1:1080/ failed"
         );
+        // Passwords containing commas or parentheses are still redacted.
         assert_eq!(
-            sanitize_error("curl: (7) Failed to connect to api.github.com port 443"),
-            "curl: (7) Failed to connect to api.github.com port 443"
+            sanitize_error("proxy error: http://alice:pa,ss@localhost:bad"),
+            "proxy error: http://***@localhost:bad"
+        );
+        assert_eq!(
+            sanitize_error("proxy error: http://alice:p)a,s@s@localhost:bad"),
+            "proxy error: http://***@localhost:bad"
+        );
+        // Schemeless user:pass@host tokens are redacted without touching plain email addresses.
+        assert_eq!(
+            sanitize_error("Could not resolve proxy: alice:secret@localhost:bad"),
+            "Could not resolve proxy: ***@localhost:bad"
+        );
+        assert_eq!(
+            sanitize_error("bad proxy 'alice:pa,ss@localhost:bad'"),
+            "bad proxy '***@localhost:bad'"
         );
         assert_eq!(
             sanitize_error("contact admin@example.com for help"),
             "contact admin@example.com for help"
         );
+        assert_eq!(
+            sanitize_error("error: admin@example.com failed"),
+            "error: admin@example.com failed"
+        );
+        // Literal injected proxy credentials (including percent-decoded password) are redacted even
+        // if echoed without host context.
+        let s = sanitize_error_with_proxy(
+            "auth rejected for p@ss,word!",
+            Some("http://alice:p%40ss%2Cword%21@127.0.0.1:7890"),
+        );
+        assert!(!s.contains("p@ss,word!"), "{s}");
+        assert!(!s.contains("alice"), "{s}");
     }
 
     #[test]
     fn portal_proxy_uris_parse_direct_and_proxies() {
-        assert_eq!(
-            parse_portal_proxy_uris(&["direct://".into()]),
-            Some(None)
-        );
+        assert_eq!(parse_portal_proxy_uris(&["direct://".into()]), Some(None));
         assert_eq!(
             parse_portal_proxy_uris(&["socks5://127.0.0.1:7891".into(), "direct://".into()]),
             Some(Some("socks5h://127.0.0.1:7891".into()))
@@ -2112,11 +2465,10 @@ Proxy Config Script=http://127.0.0.1:7890/pac
     }
 
     /// End-to-end check with real `curl` and a local HTTP forward proxy: verifies that injected
-    /// system proxy settings actually route `curl` traffic through the proxy, that `no_proxy`
-    /// bypasses a dead proxy to reach a local server directly, and that credential errors are
-    /// redacted.
+    /// system proxy settings route traffic through the proxy, that `no_proxy` bypasses a dead
+    /// proxy to reach a local server directly, and that credential errors are redacted.
     #[test]
-    fn curl_routes_through_injected_http_proxy_and_respects_no_proxy() {
+    fn http_client_routes_through_injected_proxy_and_respects_no_proxy() {
         use std::io::{Read, Write};
         use std::sync::{
             atomic::{AtomicUsize, Ordering},
@@ -2164,10 +2516,10 @@ Proxy Config Script=http://127.0.0.1:7890/pac
             target,
         ]);
         apply_resolved_to_curl(&mut cmd, target, &resolved);
-        let out = cmd.output().expect("curl must be installed");
+        let out = cmd.output().expect("spawn failed");
         assert!(
             out.status.success(),
-            "curl via local proxy failed: {}",
+            "local proxy request failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         assert_eq!(out.stdout, br#"{"tag_name":"v99.0.0"}"#);
@@ -2203,15 +2555,15 @@ Proxy Config Script=http://127.0.0.1:7890/pac
             &direct_url,
         ]);
         apply_resolved_to_curl(&mut bypass_cmd, &direct_url, &bypassed);
-        let bypass_out = bypass_cmd.output().expect("curl must be installed");
+        let bypass_out = bypass_cmd.output().expect("spawn failed");
         assert!(
             bypass_out.status.success(),
-            "curl with no_proxy failed: {}",
+            "bypassed request failed: {}",
             String::from_utf8_lossy(&bypass_out.stderr)
         );
         assert_eq!(bypass_out.stdout, b"direct");
 
-        // Verify credential redaction on a real curl proxy syntax error.
+        // Verify credential redaction on a real proxy syntax error.
         let mut bad = Command::new("curl");
         bad.args([
             "-q",
@@ -2224,14 +2576,17 @@ Proxy Config Script=http://127.0.0.1:7890/pac
             "2",
             "https://api.github.com/",
         ]);
-        bad.env("HTTPS_PROXY", "http://alice:supersecret@bad host:9");
+        bad.env("HTTPS_PROXY", "http://alice:super,secret@bad host:9");
         #[cfg(not(windows))]
-        bad.env("https_proxy", "http://alice:supersecret@bad host:9");
-        let bad_out = bad.output().expect("curl must be installed");
+        bad.env("https_proxy", "http://alice:super,secret@bad host:9");
+        let bad_out = bad.output().expect("spawn failed");
         assert!(!bad_out.status.success());
-        let sanitized = sanitize_error(String::from_utf8_lossy(&bad_out.stderr).trim());
+        let sanitized = sanitize_error_with_proxy(
+            String::from_utf8_lossy(&bad_out.stderr).trim(),
+            Some("http://alice:super,secret@bad host:9"),
+        );
         assert!(
-            !sanitized.contains("supersecret") && !sanitized.contains("alice"),
+            !sanitized.contains("super,secret") && !sanitized.contains("alice"),
             "credentials leaked: {sanitized}"
         );
     }
