@@ -526,6 +526,7 @@ fn curl(url: &str) -> Command {
         "-A",
         "SebType-Configurator",
     ]);
+    crate::proxy::apply_to_curl(&mut c, url);
     c
 }
 
@@ -542,7 +543,9 @@ fn latest_release() -> Result<Vec<u8>, String> {
         .output()
         .map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        return Err(crate::proxy::sanitize_error(
+            String::from_utf8_lossy(&out.stderr).trim(),
+        ));
     }
     Ok(out.stdout)
 }
@@ -705,7 +708,7 @@ pub fn download_with_progress(
             return Err(if stderr_text.is_empty() {
                 format!("the download exited with {status}")
             } else {
-                stderr_text
+                crate::proxy::sanitize_error(&stderr_text)
             });
         }
         let size = fs::metadata(&part).map_or(0, |m| m.len());
