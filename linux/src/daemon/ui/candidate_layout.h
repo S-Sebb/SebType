@@ -60,8 +60,9 @@ struct CandidateLayout {
   bool vertical = false;
   bool picnic = true;
   bool expanded = false;
-  int maxRows = 0;  // When expanded && !vertical && maxRows > 0, packs at most maxRows rows
-  int cursor = -1;  // Highlighted cell index (used in expanded mode to label the active row 1..9)
+  int maxRows = 0;     // When expanded && !vertical && maxRows > 0, packs at most maxRows rows
+  int forcedCols = 0;  // When > 0 in expanded mode, preserves column count across backward page history (#864)
+  int cursor = -1;     // Highlighted cell index (used in expanded mode to label the active row 1..9)
   float scale = 1.0f;
   std::vector<std::string> preedit;  // Pinyin row segments (or single notice line for pills)
   std::string aux;
@@ -85,12 +86,16 @@ struct CandidateLayout {
   Box expandBox;   // Empty when hidden (vertical mode, pills, or single-page collapsed box)
   Box dividerBox;  // Subtle horizontal separator between header and expanded grid (empty when collapsed)
   std::vector<ExpandedRow> rows;
+  int gridCols = 0;
   int activeRow = -1;
   size_t visibleCount = 0;
 
   void run(const Measure &measure);
   // Updates active-row 1..9 labels in-place without changing cell coordinates or row breaks.
   void updateActiveRow(int newCursor, const Measure &measure);
+  // Bounding box for the highlight pill of cell `index`: hugs content tightly in expanded mode (#864)
+  // while keeping `cells[index].all` as the full grid cell for column alignment and hit-testing.
+  Box highlightBox(size_t index) const;
   ExpandedGridMetrics expandedMetrics() const;
 
   static constexpr int kNone = -1;
@@ -100,7 +105,15 @@ struct CandidateLayout {
   int hit(float x, float y) const;
 
  private:
+  struct ExpandedCellRaw {
+    float textW = 0.0f;
+    float textH = 0.0f;
+    float commentW = 0.0f;
+    float commentH = 0.0f;
+  };
   float digitLabelW_ = 0.0f;
+  float expandedSpace_ = 0.0f;
+  std::vector<ExpandedCellRaw> expandedRaw_;
 };
 
 // Key that remains constant across pages of the same word so keepWidth stays stable.

@@ -182,6 +182,7 @@ RenderedBuffer CandidateRenderer::renderCandidates(const RenderState &state, flo
   layout.picnic = config_.picnic;
   layout.expanded = state.expanded && !config_.vertical;
   layout.maxRows = layout.expanded ? (state.maxRows > 0 ? state.maxRows : kExpandedRows) : 0;
+  layout.forcedCols = layout.expanded ? state.forcedCols : 0;
   layout.cursor = state.page.cursor;
   layout.scale = 1.0f;  // Layout in logical pixels; Cairo handles exact fractional HiDPI scale.
   layout.keepWidth = state.keepWidth;
@@ -376,17 +377,77 @@ RenderedBuffer CandidateRenderer::renderLayout(const CandidateLayout &l, const P
     cairo_fill(cr);
   };
 
+  auto trimForEllipsis = [&](const std::string &text, float maxW) -> std::string {
+    pango_layout_set_width(pangoLayout, -1);
+    pango_layout_set_ellipsize(pangoLayout, PANGO_ELLIPSIZE_NONE);
+    auto measureW = [&](const std::string &s) -> float {
+      pango_layout_set_text(pangoLayout, s.c_str(), static_cast<int>(s.size()));
+      PangoRectangle logical{};
+      pango_layout_get_extents(pangoLayout, nullptr, &logical);
+      return static_cast<float>(logical.width) / static_cast<float>(PANGO_SCALE);
+    };
+    if (measureW(text) <= maxW + 0.5f) return text;
+    static const std::string kEllipsis = "\xe2\x80\xa6";  // "…"
+    if (measureW(kEllipsis) > maxW + 0.5f) return "";
+    pango_layout_set_text(pangoLayout, text.c_str(), static_cast<int>(text.size()));
+    gint nAttrs = 0;
+    const PangoLogAttr *attrs = pango_layout_get_log_attrs_readonly(pangoLayout, &nAttrs);
+    std::vector<size_t> bounds;
+    bounds.push_back(0);
+    size_t charIdx = 0;
+    for (size_t i = 0; i < text.size();) {
+      const unsigned char c = static_cast<unsigned char>(text[i]);
+      size_t step = 1;
+      if ((c & 0xe0u) == 0xc0u) step = 2;
+      else if ((c & 0xf0u) == 0xe0u) step = 3;
+      else if ((c & 0xf8u) == 0xf0u) step = 4;
+      i = std::min(text.size(), i + step);
+      ++charIdx;
+      if (i == text.size() || !attrs || static_cast<gint>(charIdx) >= nAttrs || attrs[charIdx].is_cursor_position) {
+        bounds.push_back(i);
+      }
+    }
+    size_t lo = 0, hi = bounds.size() - 1;
+    while (lo < hi) {
+      const size_t mid = (lo + hi + 1) / 2;
+      if (measureW(text.substr(0, bounds[mid]) + kEllipsis) <= maxW + 0.5f) lo = mid;
+      else hi = mid - 1;
+    }
+    std::string prefix = text.substr(0, bounds[lo]);
+    // Avoid a dangling space or hyphen directly before "…" (#864).
+    while (!prefix.empty()) {
+      const unsigned char back = static_cast<unsigned char>(prefix.back());
+      if (back == ' ' || back == '\t' || back == '-') {
+        prefix.pop_back();
+      } else if (prefix.size() >= 3 && static_cast<unsigned char>(prefix[prefix.size() - 3]) == 0xe2 &&
+                 static_cast<unsigned char>(prefix[prefix.size() - 2]) == 0x80 &&
+                 (static_cast<unsigned char>(prefix[prefix.size() - 1]) == 0x90 ||
+                  static_cast<unsigned char>(prefix[prefix.size() - 1]) == 0x93 ||
+                  static_cast<unsigned char>(prefix[prefix.size() - 1]) == 0x94)) {
+        prefix.resize(prefix.size() - 3);
+      } else {
+        break;
+      }
+    }
+    return prefix + kEllipsis;
+  };
+
   auto drawText = [&](const std::string &text, const Box &b, uint32_t color, bool ellipsize = false) {
     if (text.empty()) return;
+    std::string rendered;
+    const std::string *src = &text;
     if (ellipsize) {
       if (b.empty()) return;
+      rendered = trimForEllipsis(text, b.width());
+      if (rendered.empty()) return;
+      src = &rendered;
       pango_layout_set_width(pangoLayout, static_cast<int>(std::round(b.width() * PANGO_SCALE)));
       pango_layout_set_ellipsize(pangoLayout, PANGO_ELLIPSIZE_END);
     } else {
       pango_layout_set_width(pangoLayout, -1);
       pango_layout_set_ellipsize(pangoLayout, PANGO_ELLIPSIZE_NONE);
     }
-    pango_layout_set_text(pangoLayout, text.c_str(), static_cast<int>(text.size()));
+    pango_layout_set_text(pangoLayout, src->c_str(), static_cast<int>(src->size()));
     cairo_move_to(cr, b.l, b.t);
     setRgb(cr, color);
     pango_cairo_show_layout(cr, pangoLayout);
@@ -420,9 +481,10 @@ RenderedBuffer CandidateRenderer::renderLayout(const CandidateLayout &l, const P
   for (size_t i = 0; i < l.cells.size(); ++i) {
     const auto &c = l.cells[i];
     const bool hi = static_cast<int>(i) == cursor;
-    if (hi) fillPill(c.all, candPadX, kCandPadY, palette.candHiliteBack);
+    if (hi) fillPill(l.highlightBox(i), candPadX, kCandPadY, palette.candHiliteBack);
     const uint32_t fg = hi ? palette.candHiliteText : palette.candText;
-    if (!c.label.empty()) drawText(c.label, c.labelBox, fg);
+    const uint32_t labelFg = (l.expanded && !hi) ? palette.comment : fg;
+    if (!c.label.empty()) drawText(c.label, c.labelBox, labelFg);
     drawText(c.text, c.textBox, fg, c.ellipsizeText);
     if (!c.comment.empty() && !c.commentBox.empty()) {
       drawText(c.comment, c.commentBox, hi ? fg : palette.comment, c.ellipsizeComment);

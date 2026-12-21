@@ -207,25 +207,80 @@ TEST(CandidateLayoutTest, ExpandedMultiRowLayoutGeometryHitTestAndPicnicPig) {
     EXPECT_FLOAT_EQ(exp.expandBox.t, col.expandBox.t);
     EXPECT_FLOAT_EQ(exp.expandBox.l - exp.nextBox.r, exp.nextBox.l - exp.prevBox.r);
 
-    // Active row (row 0) has 1..N labels; non-active rows have none.
+    // Active row (row 0) has 1..N labels flush at each column left edge; inactive rows have no phantom indent.
     EXPECT_EQ(exp.activeRow, 0);
     for (int i = exp.rows[0].start; i < exp.rows[0].end; ++i) {
-      EXPECT_EQ(exp.cells[static_cast<size_t>(i)].label, std::to_string((i - exp.rows[0].start) + 1) + ".");
+      const auto &cell = exp.cells[static_cast<size_t>(i)];
+      EXPECT_EQ(cell.label, std::to_string((i - exp.rows[0].start) + 1) + ".");
+      EXPECT_FLOAT_EQ(cell.labelBox.l, cell.all.l);
+      EXPECT_GT(cell.textBox.l, cell.labelBox.r);
     }
     for (int i = exp.rows[1].start; i < static_cast<int>(exp.cells.size()); ++i) {
-      EXPECT_TRUE(exp.cells[static_cast<size_t>(i)].label.empty());
+      const auto &cell = exp.cells[static_cast<size_t>(i)];
+      EXPECT_TRUE(cell.label.empty());
+      EXPECT_FLOAT_EQ(cell.textBox.l, cell.all.l);
+    }
+    // Columns align vertically across all rows.
+    const int row0Cols = exp.rows[0].end - exp.rows[0].start;
+    for (size_t r = 1; r < exp.rows.size(); ++r) {
+      ASSERT_EQ(exp.rows[r].end - exp.rows[r].start, row0Cols);
+      for (int c = 0; c < row0Cols; ++c) {
+        EXPECT_FLOAT_EQ(exp.cells[static_cast<size_t>(exp.rows[r].start + c)].all.l,
+                        exp.cells[static_cast<size_t>(exp.rows[0].start + c)].all.l);
+        EXPECT_FLOAT_EQ(exp.cells[static_cast<size_t>(exp.rows[r].start + c)].all.r,
+                        exp.cells[static_cast<size_t>(exp.rows[0].start + c)].all.r);
+      }
     }
 
-    // Moving active row updates labels cleanly without shifting any candidate coordinates.
+    // Moving active row updates labels cleanly without shifting any cell bounds or row breaks, and removes
+    // the digit slot from row 0 so inactive rows never keep a phantom indent.
     const Box row0Cell0 = exp.cells[0].all;
-    const Box row1Text0 = exp.cells[static_cast<size_t>(exp.rows[1].start)].textBox;
+    const Box row1Cell0 = exp.cells[static_cast<size_t>(exp.rows[1].start)].all;
     exp.updateActiveRow(exp.rows[1].start, fixedMeasure);
     EXPECT_EQ(exp.activeRow, 1);
     EXPECT_TRUE(exp.cells[0].label.empty());
+    EXPECT_FLOAT_EQ(exp.cells[0].textBox.l, exp.cells[0].all.l);
     EXPECT_EQ(exp.cells[static_cast<size_t>(exp.rows[1].start)].label, "1.");
+    EXPECT_FLOAT_EQ(exp.cells[static_cast<size_t>(exp.rows[1].start)].labelBox.l, row1Cell0.l);
+    EXPECT_GT(exp.cells[static_cast<size_t>(exp.rows[1].start)].textBox.l,
+              exp.cells[static_cast<size_t>(exp.rows[1].start)].labelBox.r);
     EXPECT_FLOAT_EQ(exp.cells[0].all.l, row0Cell0.l);
     EXPECT_FLOAT_EQ(exp.cells[0].all.r, row0Cell0.r);
-    EXPECT_FLOAT_EQ(exp.cells[static_cast<size_t>(exp.rows[1].start)].textBox.l, row1Text0.l);
+    EXPECT_FLOAT_EQ(exp.cells[static_cast<size_t>(exp.rows[1].start)].all.l, row1Cell0.l);
+    EXPECT_FLOAT_EQ(exp.cells[static_cast<size_t>(exp.rows[1].start)].all.r, row1Cell0.r);
+
+    // Right-edge breathing room: rightmost grid cell stays comfortably inside right card margin (12 + 4 px inset).
+    EXPECT_LE(exp.cells[static_cast<size_t>(exp.rows[0].end - 1)].all.r, exp.width - 16.0f + 0.01f);
+
+    // Highlight pill hugs content tightly (no trailing empty column slack) while c.all keeps full grid width.
+    const Box hiBox0 = exp.highlightBox(0);
+    EXPECT_FLOAT_EQ(hiBox0.l, exp.cells[0].all.l);
+    EXPECT_FLOAT_EQ(hiBox0.r, exp.cells[0].textBox.r);
+    EXPECT_LE(hiBox0.r, exp.cells[0].all.r);
+
+    // Mixed 2-char + 1-char + multi-column phrase aligns onto shared columns across rows.
+    CandidateLayout mixed;
+    mixed.vertical = false;
+    mixed.picnic = picnic;
+    mixed.expanded = true;
+    mixed.maxRows = kExpandedRows;
+    mixed.cursor = 0;
+    mixed.preedit = {"ce shi"};
+    mixed.keepWidth = col.width + 120.0f;
+    mixed.cells = {
+        {"", "测试", "", {}, {}, {}, {}}, {"", "测时", "", {}, {}, {}, {}}, {"", "策试", "", {}, {}, {}, {}},
+        {"", "册谥", "", {}, {}, {}, {}}, {"", "测", "", {}, {}, {}, {}},   {"", "策", "", {}, {}, {}, {}},
+        {"", "侧", "", {}, {}, {}, {}},   {"", "册", "", {}, {}, {}, {}},   {"", "厕", "", {}, {}, {}, {}},
+        {"", "笧", "", {}, {}, {}, {}},   {"", "恻", "", {}, {}, {}, {}},   {"", "测试项目说明", "", {}, {}, {}, {}},
+    };
+    mixed.run(fixedMeasure);
+    ASSERT_GE(mixed.rows.size(), 2u);
+    EXPECT_FLOAT_EQ(mixed.cells[static_cast<size_t>(mixed.rows[1].start)].all.l, mixed.cells[0].all.l);
+    EXPECT_FLOAT_EQ(mixed.cells[static_cast<size_t>(mixed.rows[1].start)].textBox.l, mixed.cells[0].all.l);
+    EXPECT_GT(mixed.cells.back().all.width(), mixed.cells[0].all.width() + 1.0f);
+    // Short item on active row gets a tighter highlightBox than its full grid column width.
+    mixed.updateActiveRow(4, fixedMeasure);
+    EXPECT_LT(mixed.highlightBox(4).width(), mixed.cells[4].all.width());
 
     // Hit-testing expand toggle, next arrow, and cells across rows.
     EXPECT_EQ(exp.hit((exp.expandBox.l + exp.expandBox.r) * 0.5f, (exp.expandBox.t + exp.expandBox.b) * 0.5f),

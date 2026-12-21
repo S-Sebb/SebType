@@ -1,7 +1,7 @@
 // The candidate window's layout (windows/src/tip/candidate_layout.h) with made-up text sizes: page arrows,
 // a word's width kept over its pages, wrapping, and what a click hits (#276); and its colours, which follow
 // Windows or are Picnic's, readable in each (#279). Builds anywhere:
-//   c++ -std=c++20 -I windows/src/tip windows/test/candidate_layout_test.cpp windows/src/tip/candidate_layout.cpp
+//   c++ -std=c++20 -I windows/src/tip -I core/include windows/test/candidate_layout_test.cpp windows/src/tip/candidate_layout.cpp
 // Apache-2.0, SebType.
 #include "candidate_layout.h"
 
@@ -203,20 +203,71 @@ int main() {
     CHECK(exp.expandBox.l - exp.nextBox.r == exp.nextBox.l - exp.prevBox.r);
     CHECK(exp.hit(exp.expandBox.l + 1, exp.expandBox.t + 1) == CandidateLayout::kExpand);
     CHECK(exp.hit(exp.nextBox.l + 1, exp.nextBox.t + 1) == CandidateLayout::kNext);
+    // Active row (row 0) has 1..N labels flush at each column left edge; inactive rows have no phantom indent.
     CHECK(exp.activeRow == 0);
-    for (int i = exp.rows[0].start; i < exp.rows[0].end; ++i) CHECK(!exp.cells[i].label.empty());
-    for (int i = exp.rows[1].start; i < static_cast<int>(exp.cells.size()); ++i) CHECK(exp.cells[i].label.empty());
+    for (int i = exp.rows[0].start; i < exp.rows[0].end; ++i) {
+      CHECK(!exp.cells[i].label.empty());
+      CHECK(exp.cells[i].labelBox.l == exp.cells[i].all.l);
+      CHECK(exp.cells[i].textBox.l > exp.cells[i].labelBox.r);
+    }
+    for (int i = exp.rows[1].start; i < static_cast<int>(exp.cells.size()); ++i) {
+      CHECK(exp.cells[i].label.empty());
+      CHECK(exp.cells[i].textBox.l == exp.cells[i].all.l);
+    }
+    // Columns align vertically across rows.
+    const int row0Count = exp.rows[0].end - exp.rows[0].start;
+    for (size_t r = 1; r < exp.rows.size(); ++r) {
+      CHECK(exp.rows[r].end - exp.rows[r].start == row0Count);
+      for (int c = 0; c < row0Count; ++c) {
+        CHECK(exp.cells[exp.rows[r].start + c].all.l == exp.cells[exp.rows[0].start + c].all.l);
+        CHECK(exp.cells[exp.rows[r].start + c].all.r == exp.cells[exp.rows[0].start + c].all.r);
+      }
+    }
 
-    // Moving active row via updateActiveRow moves labels to row 1 without shifting any cell coordinates.
+    // Moving active row via updateActiveRow moves labels to row 1 without shifting any cell bounds or row breaks,
+    // and removes the digit slot from row 0 so row 0 has zero phantom indent.
     const auto row0BoxBefore = exp.cells[0].all;
-    const auto row1TextBefore = exp.cells[exp.rows[1].start].textBox;
+    const auto row1BoxBefore = exp.cells[exp.rows[1].start].all;
     exp.updateActiveRow(exp.rows[1].start, measure);
     CHECK(exp.activeRow == 1);
     CHECK(exp.cells[0].label.empty());
+    CHECK(exp.cells[0].textBox.l == exp.cells[0].all.l);
     CHECK(exp.cells[exp.rows[1].start].label == L"1.");
+    CHECK(exp.cells[exp.rows[1].start].labelBox.l == exp.cells[exp.rows[1].start].all.l);
+    CHECK(exp.cells[exp.rows[1].start].textBox.l > exp.cells[exp.rows[1].start].labelBox.r);
     CHECK(exp.cells[0].all.l == row0BoxBefore.l && exp.cells[0].all.r == row0BoxBefore.r);
-    CHECK(exp.cells[exp.rows[1].start].textBox.l == row1TextBefore.l);
+    CHECK(exp.cells[exp.rows[1].start].all.l == row1BoxBefore.l && exp.cells[exp.rows[1].start].all.r == row1BoxBefore.r);
     CHECK(exp.hit(exp.cells[exp.rows[2].start].all.l + 1, exp.cells[exp.rows[2].start].all.t + 1) == exp.rows[2].start);
+    // Right-edge breathing room: rightmost grid cell stays comfortably inside right card margin (12 + 4 px inset).
+    CHECK(exp.cells[exp.rows[0].end - 1].all.r <= exp.width - 16 + 0.01f);
+    // Highlight pill hugs content tightly while cell `all` keeps full grid column width.
+    const auto hiRow1 = exp.highlightBox(exp.rows[1].start);
+    CHECK(hiRow1.l == exp.cells[exp.rows[1].start].all.l && hiRow1.r == exp.cells[exp.rows[1].start].textBox.r);
+    CHECK(hiRow1.r <= exp.cells[exp.rows[1].start].all.r);
+
+    // Mixed 2-char + 1-char + multi-column phrase aligns onto shared columns across rows without inflating column width.
+    CandidateLayout mixed;
+    mixed.vertical = false;
+    mixed.picnic = picnic;
+    mixed.expanded = true;
+    mixed.maxRows = 5;
+    mixed.cursor = 0;
+    mixed.preedit = {L"ce shi"};
+    mixed.keepWidth = col.width + 120;
+    mixed.maxWidth = 1000;
+    mixed.cells = {
+        {L"", L"测试", L""}, {L"", L"测时", L""}, {L"", L"策试", L""}, {L"", L"册谥", L""}, {L"", L"测", L""}, {L"", L"策", L""},
+        {L"", L"侧", L""},   {L"", L"册", L""},   {L"", L"厕", L""},   {L"", L"笧", L""},   {L"", L"恻", L""}, {L"", L"测试项目说明", L""},
+    };
+    mixed.run(measure);
+    CHECK(mixed.rows.size() >= 2u);
+    CHECK(mixed.cells[mixed.rows[1].start].all.l == mixed.cells[0].all.l);
+    CHECK(mixed.cells[mixed.rows[1].start].textBox.l == mixed.cells[0].all.l);
+    // Long 6-char phrase spans > 1 base column without shrinking row 0/1 density.
+    const float baseColW = mixed.cells[0].all.r - mixed.cells[0].all.l;
+    CHECK(mixed.cells.back().all.r - mixed.cells.back().all.l > baseColW + 1.0f);
+    mixed.updateActiveRow(4, measure);
+    CHECK((mixed.highlightBox(4).r - mixed.highlightBox(4).l) < (mixed.cells[4].all.r - mixed.cells[4].all.l));
 
     if (picnic) {
       CHECK(!exp.pigBox.empty());

@@ -13,6 +13,7 @@
 namespace sebtype {
 
 inline constexpr int kExpandedRows = 5;
+inline constexpr int kExpandedMaxCols = 9;
 inline constexpr int kExpandedFetchCount = 80;
 
 struct ExpandedRow {
@@ -20,8 +21,153 @@ struct ExpandedRow {
   int end = 0;    // exclusive local cell index on the current expanded page
 };
 
+struct ExpandedGridCell {
+  int row = 0;         // 0-based row index
+  int col = 0;         // 0-based starting column in [0, cols)
+  int span = 1;        // columns spanned in [1, cols - col]
+  float left = 0.0f;   // cell left edge within [0, contentWidth]
+  float right = 0.0f;  // cell right edge within [0, contentWidth]
+};
+
+struct ExpandedGridLayout {
+  int cols = 1;
+  std::vector<float> colLeft;
+  std::vector<float> colRight;
+  std::vector<ExpandedRow> rows;
+  std::vector<ExpandedGridCell> cells;
+};
+
+// Packs candidates with natural content widths `itemWidths` (text + optional comment, excluding digit label)
+// into a uniform base-column grid with multi-column spanning within `[0, contentWidth]`.
+// - `digitSlot`: horizontal width reserved in each cell's span budget so any row can show `1.`..`9.` when active
+//   without reflowing columns or shifting cell rectangles (#864).
+// - `emWidth`: width of one full-width CJK character, establishing a crisp typographic base-column floor.
+// - `colGap`: horizontal gap between adjacent columns (integer logical/scaled pixels).
+// - `maxRows`: maximum rows per expanded page (<= 0 means unlimited).
+// - `forcedCols`: if > 0, locks the column count (clamped to `[1, kExpandedMaxCols]`) so backward paging
+//   through history reproduces the exact original page columns and boundary (#864).
+inline ExpandedGridLayout packExpandedGrid(const std::vector<float> &itemWidths, float contentWidth, float digitSlot,
+                                           float emWidth, float colGap, int maxRows, int forcedCols = 0) {
+  ExpandedGridLayout empty;
+  const float cw = std::max(1.0f, contentWidth);
+  const float gap = std::max(0.0f, std::round(colGap));
+  const float slot = std::max(0.0f, digitSlot);
+  const float em = std::max(1.0f, emWidth);
+  empty.cols = 1;
+  empty.colLeft = {0.0f};
+  empty.colRight = {cw};
+  if (itemWidths.empty()) return empty;
+
+  // Use 1-char dense base columns only when >= 80% of the top candidates are single-character (e.g. Chinese `shi`);
+  // otherwise keep at least 2 CJK characters + digitSlot per column so 2-char words never spill into awkward 2-col spans.
+  const size_t sampleN = std::min<size_t>(itemWidths.size(), 12);
+  size_t singleCharCount = 0;
+  for (size_t i = 0; i < sampleN; ++i) {
+    if (itemWidths[i] <= em * 1.15f) ++singleCharCount;
+  }
+  const bool mostlySingleChar = (singleCharCount * 5 >= sampleN * 4);
+  const float minColW = slot + (mostlySingleChar ? em : 2.0f * em);
+  const int maxCols = std::clamp(static_cast<int>(std::floor((cw + gap) / (minColW + gap) + 1e-4f)), 1, kExpandedMaxCols);
+  const int maxFitCols = std::clamp(static_cast<int>(std::floor((cw + gap) / (1.0f + gap))), 1, kExpandedMaxCols);
+  const int minTryCols = forcedCols > 0 ? std::clamp(forcedCols, 1, maxFitCols) : 1;
+  const int maxTryCols = forcedCols > 0 ? minTryCols : maxCols;
+
+  auto makeColumns = [&](int cols, std::vector<float> &cLeft, std::vector<float> &cRight) {
+    cLeft.resize(static_cast<size_t>(cols));
+    cRight.resize(static_cast<size_t>(cols));
+    const float totalGap = static_cast<float>(cols - 1) * gap;
+    const float avail = std::max(1.0f, cw - totalGap);
+    const float baseW = std::floor(avail / static_cast<float>(cols));
+    const int rem = std::max(0, static_cast<int>(std::floor(avail - baseW * static_cast<float>(cols))));
+    float x = 0.0f;
+    for (int k = 0; k < cols; ++k) {
+      cLeft[static_cast<size_t>(k)] = x;
+      const float w =
+          (k == cols - 1) ? std::max(1.0f, cw - x) : (baseW + (k < rem ? 1.0f : 0.0f));
+      cRight[static_cast<size_t>(k)] = x + w;
+      x += w + gap;
+    }
+  };
+
+  auto simulate = [&](int cols) {
+    ExpandedGridLayout out;
+    out.cols = cols;
+    makeColumns(cols, out.colLeft, out.colRight);
+    int curRow = 0;
+    int curCol = 0;
+    int rowStart = 0;
+    int multiSpan = 0;
+
+    auto spanAt = [&](int startCol, float needW) {
+      const int maxS = cols - startCol;
+      for (int s = 1; s <= maxS; ++s) {
+        const float cellW =
+            out.colRight[static_cast<size_t>(startCol + s - 1)] - out.colLeft[static_cast<size_t>(startCol)];
+        if (needW <= cellW + 0.01f) return s;
+      }
+      return maxS + 1;
+    };
+
+    for (size_t i = 0; i < itemWidths.size(); ++i) {
+      const float needW = slot + std::max(0.0f, itemWidths[i]);
+      int span = spanAt(curCol, needW);
+      if (curCol > 0 && curCol + span > cols) {
+        out.rows.push_back({rowStart, static_cast<int>(i)});
+        ++curRow;
+        if (maxRows > 0 && curRow >= maxRows) {
+          return std::pair{std::move(out), multiSpan};
+        }
+        curCol = 0;
+        rowStart = static_cast<int>(i);
+        span = spanAt(0, needW);
+      }
+      if (span > cols - curCol) span = cols - curCol;
+      if (span > 1) ++multiSpan;
+
+      ExpandedGridCell cell;
+      cell.row = curRow;
+      cell.col = curCol;
+      cell.span = span;
+      cell.left = out.colLeft[static_cast<size_t>(curCol)];
+      cell.right = out.colRight[static_cast<size_t>(curCol + span - 1)];
+      out.cells.push_back(cell);
+      curCol += span;
+    }
+    if (static_cast<int>(out.cells.size()) > rowStart) {
+      out.rows.push_back({rowStart, static_cast<int>(out.cells.size())});
+    }
+    return std::pair{std::move(out), multiSpan};
+  };
+
+  ExpandedGridLayout best;
+  int bestMultiSpan = std::numeric_limits<int>::max();
+  bool hasBest = false;
+  for (int c = minTryCols; c <= maxTryCols; ++c) {
+    auto [cand, multiSpan] = simulate(c);
+    bool better = !hasBest;
+    if (!better) {
+      if (cand.cells.size() != best.cells.size()) {
+        better = cand.cells.size() > best.cells.size();
+      } else if (cand.rows.size() != best.rows.size()) {
+        better = cand.rows.size() < best.rows.size();
+      } else if (multiSpan != bestMultiSpan) {
+        better = multiSpan < bestMultiSpan;
+      } else {
+        better = cand.cols > best.cols;
+      }
+    }
+    if (better) {
+      best = std::move(cand);
+      bestMultiSpan = multiSpan;
+      hasBest = true;
+    }
+  }
+  return best;
+}
+
 struct ExpandedGridMetrics {
   int visibleCount = 0;
+  int gridCols = 0;  // column count used on the current expanded page (saved in pageHistory_ on PageDown)
   std::vector<ExpandedRow> rows;
   std::vector<float> cellCenterX;  // horizontal center for each visible cell [0..visibleCount)
 };
@@ -56,6 +202,7 @@ class ExpandedGridState {
   int cursor() const { return cursor_; }
   int globalCursor() const { return pageStart_ + cursor_; }
   float lockedWidth() const { return lockedWidth_; }
+  int forcedCols() const { return forcedCols_; }
   ExpandedPlacement placement() const { return placement_; }
 
   bool hasPrev() const { return pageStart_ > 0; }
@@ -70,6 +217,7 @@ class ExpandedGridState {
     alignEnd_ = 0;
     cursor_ = std::max(0, collapsedHighlighted - pageStart_);
     lockedWidth_ = std::max(0.0f, collapsedWidth);
+    forcedCols_ = 0;
     pageHistory_.clear();
     fetchedCount_ = 0;
     hasMoreAfterFetch_ = false;
@@ -85,6 +233,7 @@ class ExpandedGridState {
     alignEnd_ = 0;
     cursor_ = 0;
     lockedWidth_ = 0.0f;
+    forcedCols_ = 0;
     pageHistory_.clear();
     fetchedCount_ = 0;
     hasMoreAfterFetch_ = false;
@@ -161,12 +310,13 @@ class ExpandedGridState {
     return trim;
   }
 
-  bool pageNext(int visibleCount) {
+  bool pageNext(int visibleCount, int currentCols = 0) {
     if (!active_ || visibleCount <= 0 || !hasNext(visibleCount)) return false;
-    pageHistory_.push_back(pageStart_);
+    pageHistory_.push_back({pageStart_, currentCols});
     pageStart_ += visibleCount;
     pageLimit_ = 0;
     alignEnd_ = 0;
+    forcedCols_ = 0;
     cursor_ = 0;
     placement_ = ExpandedPlacement::First;
     return true;
@@ -176,11 +326,14 @@ class ExpandedGridState {
     if (!active_ || !hasPrev()) return false;
     const int prevStart = pageStart_;
     if (!pageHistory_.empty()) {
-      pageStart_ = pageHistory_.back();
+      const PageHistoryEntry entry = pageHistory_.back();
       pageHistory_.pop_back();
+      pageStart_ = entry.pageStart;
+      forcedCols_ = entry.cols;
     } else {
       const int step = std::max({visibleCount, fallbackStep, 1});
       pageStart_ = std::max(0, pageStart_ - step);
+      forcedCols_ = 0;
     }
     pageLimit_ = std::max(0, prevStart - pageStart_);
     alignEnd_ = prevStart;
@@ -265,7 +418,7 @@ class ExpandedGridState {
         ++cursor_;
         return {ExpandedKeyResult::Kind::Redraw, -1};
       }
-      if (pageNext(m.visibleCount)) {
+      if (pageNext(m.visibleCount, m.gridCols)) {
         placement_ = ExpandedPlacement::First;
         return {ExpandedKeyResult::Kind::FetchPage, -1};
       }
@@ -302,7 +455,7 @@ class ExpandedGridState {
         cursor_ = nearestInRow(m, r + 1, cx, col);
         return {ExpandedKeyResult::Kind::Redraw, -1};
       }
-      if (pageNext(m.visibleCount)) {
+      if (pageNext(m.visibleCount, m.gridCols)) {
         placement_ = ExpandedPlacement::TopRowNearestX;
         targetX_ = cx;
         return {ExpandedKeyResult::Kind::FetchPage, -1};
@@ -318,7 +471,7 @@ class ExpandedGridState {
     }
     if (!hasShift && (k.sym == 0xff56 || k.sym == 0xff9b || k.sym == '=')) {
       consume();
-      if (pageNext(m.visibleCount)) return {ExpandedKeyResult::Kind::FetchPage, -1};
+      if (pageNext(m.visibleCount, m.gridCols)) return {ExpandedKeyResult::Kind::FetchPage, -1};
       return {ExpandedKeyResult::Kind::Swallow, -1};
     }
 
@@ -356,13 +509,19 @@ class ExpandedGridState {
     return best;
   }
 
+  struct PageHistoryEntry {
+    int pageStart = 0;
+    int cols = 0;
+  };
+
   bool active_ = false;
   int pageStart_ = 0;
   int pageLimit_ = 0;
   int alignEnd_ = 0;
   int cursor_ = 0;
   float lockedWidth_ = 0.0f;
-  std::vector<int> pageHistory_;
+  int forcedCols_ = 0;
+  std::vector<PageHistoryEntry> pageHistory_;
   int fetchedCount_ = 0;
   bool hasMoreAfterFetch_ = false;
   ExpandedPlacement placement_ = ExpandedPlacement::Keep;
