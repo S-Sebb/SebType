@@ -2993,6 +2993,203 @@ TEST_F(EnglishTest, ContextWidensScoredPoolWithoutFalseValidWordAutocorrect) {
     EXPECT_EQ(en->takeCommit(), word + " ") << "Unexpected autocorrect for valid word '" << word << "'";
   }
 }
+
+// #858: Mixed-case / camelCase words (e.g. SebType, iPhone, macOS, GitHub, YouTube) must keep their
+// internal capitals when learned (even at sentence start), persist across reloads, never autocorrect
+// to flattened title-case ("Sebtype") or lookalikes, and surface as exact mixed-case suggestions.
+TEST_F(EnglishTest, MixedCaseWordsAreLearnedSuggestedAndPreserved) {
+  const auto loadModel = [&] {
+    const int before = readyCount();
+    type("a");
+    en->key({0xff08, 0, false});
+    ASSERT_TRUE(ready(before));
+  };
+  const auto typeRanked = [&](const std::string &typed, const std::string &ctx = "") {
+    en->setContext(ctx);
+    for (char c : typed) en->key({static_cast<uint32_t>(c), 0, false});
+    const int ranked = readyCount();
+    en->settle();
+    ASSERT_TRUE(ready(ranked));
+  };
+
+  // 1. Both without and with the LM, typing mixed-case words at sentence start or mid-sentence must NOT
+  //    autocorrect them to flattened title-case ("Sebtype", "Iphone", "Macos") or lookalikes ("Subtype").
+  for (const std::string model : {"", EN_MODEL}) {
+    en.reset();
+    SetUp();
+    start(model);
+    if (!model.empty()) loadModel();
+    for (const std::string w : {"SebType", "iPhone", "macOS", "GitHub", "YouTube"}) {
+      for (const std::string ctx : {"", "I use "}) {
+        if (!model.empty()) {
+          typeRanked(w, ctx);
+        } else {
+          en->setContext(ctx);
+          type(w);
+        }
+        type(" ");
+        EXPECT_EQ(en->takeCommit(), w + " ") << "model=" << !model.empty() << " ctx='" << ctx << "' word=" << w;
+      }
+    }
+  }
+
+  // 2. Learning SebType at sentence start (both via explicit pick and via 3x Space commit) preserves exact
+  //    mixed-case across save()/load(), and typing sebtype / Sebtype / SebType / sebt / Sebt suggests and
+  //    commits SebType (never Sebtype), while SEBTYPE stays all-caps and normal words behave normally.
+  for (const bool learnByPick : {true, false}) {
+    en.reset();
+    SetUp();
+    start(EN_MODEL);
+    loadModel();
+
+    if (learnByPick) {
+      typeRanked("SebType", "");
+      ASSERT_GE(indexOf("SebType"), 0) << testing::PrintToString(list());
+      en->selectAt(indexOf("SebType"));
+      EXPECT_EQ(en->takeCommit(), "SebType ");
+    } else {
+      for (int i = 0; i < 3; ++i) {
+        typeRanked("SebType", i == 0 ? "" : "Done. ");
+        type(" ");
+        EXPECT_EQ(en->takeCommit(), "SebType ");
+      }
+    }
+
+    // Persist to en_history.tsv and reload into a fresh engine instance.
+    en->save();
+    start(EN_MODEL);
+    loadModel();
+
+    // Typing sebtype / Sebtype / SebType all suggest & commit SebType (never Sebtype).
+    for (const auto &[ctx, typed] : std::vector<std::pair<std::string, std::string>>{
+             {"using ", "sebtype"},
+             {"", "Sebtype"},
+             {"using ", "Sebtype"},
+             {"", "SebType"},
+             {"using ", "SebType"},
+         }) {
+      typeRanked(typed, ctx);
+      const auto shown = list();
+      EXPECT_TRUE(lists("SebType")) << "learnByPick=" << learnByPick << " typed=" << typed << " "
+                                    << testing::PrintToString(shown);
+      if (typed != "Sebtype") {
+        EXPECT_FALSE(lists("Sebtype")) << "Unexpected 'Sebtype' for typed=" << typed << " "
+                                       << testing::PrintToString(shown);
+      }
+      type(" ");
+      EXPECT_EQ(en->takeCommit(), "SebType ") << "learnByPick=" << learnByPick << " typed=" << typed;
+    }
+
+    // Prefix typing ("sebt", "Sebt") surfaces "SebType" (never "Sebtype").
+    for (const auto &[ctx, prefix] : std::vector<std::pair<std::string, std::string>>{
+             {"using ", "sebt"},
+             {"", "Sebt"},
+         }) {
+      typeRanked(prefix, ctx);
+      const auto shown = list();
+      EXPECT_TRUE(lists("SebType")) << "learnByPick=" << learnByPick << " prefix=" << prefix << " "
+                                    << testing::PrintToString(shown);
+      EXPECT_FALSE(lists("Sebtype")) << "Unexpected 'Sebtype' for prefix=" << prefix << " "
+                                     << testing::PrintToString(shown);
+      en->selectAt(indexOf("SebType"));
+      EXPECT_EQ(en->takeCommit(), "SebType ");
+    }
+
+    // All-caps typing stays all-caps; typo of remembered mixed-case word suggests SebType; normal words unchanged.
+    typeRanked("SEBTYPE", "USING ");
+    type(" ");
+    EXPECT_EQ(en->takeCommit(), "SEBTYPE ");
+
+    typeRanked("sebtpe", "using ");
+    EXPECT_TRUE(lists("SebType")) << testing::PrintToString(list());
+    en->clear();
+
+    typeRanked("Hello", "");
+    type(" ");
+    EXPECT_EQ(en->takeCommit(), "Hello ");
+    typeRanked("HELLO", "");
+    type(" ");
+    EXPECT_EQ(en->takeCommit(), "HELLO ");
+    typeRanked("teh", "in ");
+    type(" ");
+    EXPECT_EQ(en->takeCommit(), "the ");
+    typeRanked("dont", "I ");
+    type(" ");
+    EXPECT_EQ(en->takeCommit(), "don't ");
+    typeRanked("i", "and ");
+    type(" ");
+    EXPECT_EQ(en->takeCommit(), "I ");
+  }
+
+  // 3. Stale plain-case history ("sebtype" from an older build) must NOT autocorrect "SebType" to "Sebtype",
+  //    and committing "SebType" heals en_history.tsv so future lookups suggest and commit "SebType".
+  {
+    en.reset();
+    SetUp();
+    start(EN_MODEL);
+    loadModel();
+    // Seed stale lowercase "sebtype" as a validated history entry.
+    typeRanked("sebtype", "using ");
+    en->selectAt(indexOf("sebtype"));
+    EXPECT_EQ(en->takeCommit(), "sebtype ");
+
+    // Typing "SebType" must NOT suggest or autocorrect to "Sebtype".
+    typeRanked("SebType", "");
+    EXPECT_FALSE(lists("Sebtype")) << testing::PrintToString(list());
+    EXPECT_EQ(en->highlighted(), -1);
+    type(" ");
+    EXPECT_EQ(en->takeCommit(), "SebType ");
+
+    // After reload, healed history remembers "SebType" and suggests/commits it for sebtype / Sebtype / sebt.
+    en->save();
+    start(EN_MODEL);
+    loadModel();
+    typeRanked("Sebtype", "");
+    EXPECT_TRUE(lists("SebType")) << testing::PrintToString(list());
+    type(" ");
+    EXPECT_EQ(en->takeCommit(), "SebType ");
+
+    typeRanked("sebt", "using ");
+    EXPECT_TRUE(lists("SebType")) << testing::PrintToString(list());
+    EXPECT_FALSE(lists("Sebtype")) << testing::PrintToString(list());
+    en->clear();
+  }
+
+  // 4. Personal dictionary ("My words") mixed-case single words and multi-word phrases override stale
+  //    lowercase history and surface cleanly on prefix, lowercase, and title-case input.
+  {
+    en.reset();
+    SetUp();
+    start(EN_MODEL);
+    loadModel();
+    // Seed stale lowercase "sebtype" in history first.
+    typeRanked("sebtype", "using ");
+    en->selectAt(indexOf("sebtype"));
+    EXPECT_EQ(en->takeCommit(), "sebtype ");
+
+    Settings s;
+    s.englishWords = {{"SebType", 250, ""}, {"SebType Pro", 250, "stp"}};
+    en->applySettings(s, true);
+
+    typeRanked("sebtype", "using ");
+    EXPECT_TRUE(lists("SebType")) << testing::PrintToString(list());
+    type(" ");
+    EXPECT_EQ(en->takeCommit(), "SebType ");
+
+    typeRanked("Sebtype", "");
+    EXPECT_TRUE(lists("SebType")) << testing::PrintToString(list());
+    type(" ");
+    EXPECT_EQ(en->takeCommit(), "SebType ");
+
+    typeRanked("sebt", "using ");
+    EXPECT_TRUE(lists("SebType")) << testing::PrintToString(list());
+    en->clear();
+
+    typeRanked("Stp", "");
+    EXPECT_TRUE(lists("SebType Pro")) << testing::PrintToString(list());
+    en->clear();
+  }
+}
 #endif
 
 #ifdef SEBTYPE_CHINESE_MODEL

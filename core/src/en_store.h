@@ -46,7 +46,8 @@ class EnHistoryStore {
   bool save();
   void forget();
 
-  void learn(const NgramContext &ctx, const std::string &word, bool knownOrPicked, int64_t nowSec);
+  void learn(const NgramContext &ctx, const std::string &word, bool knownOrPicked, int64_t nowSec,
+             bool supersedePlainCase = false);
   void removeWord(const std::string &word);
 
   bool has(std::string_view word) const { return trie_.has(word); }
