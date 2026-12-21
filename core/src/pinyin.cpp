@@ -861,7 +861,9 @@ class PinyinEngine final : public Engine {
   void ensureCandidates(int want) {
     if (!composing() || want <= 0) return;
     if (candsBuiltFor_ >= want) return;
-    const int target = std::max(want, std::max(pageSize_ * 2, 16));
+    // Floor at 36 so Chinese::changed() (preedit + scored + contextual homophone fetch) and Android's
+    // initial 32+1 candidate window share a single lattice decode per keystroke instead of decoding 2-3x.
+    const int target = std::max(want, std::max(pageSize_ * 2, 36));
     const std::string_view active = activeInputView();
     const uint32_t prevWordId = resolvePrevWordId();
     if (isNineKeySession()) {
@@ -883,11 +885,12 @@ class PinyinEngine final : public Engine {
         e.rawEnd += base;
         e.nextPos += base;
       }
-      candsBuiltFor_ = target;
+      candsBuiltFor_ = static_cast<int>(cands_.size()) < target ? std::numeric_limits<int>::max() : target;
       return;
     }
     sidebar_.clear();
     cands_ = lattice_.decode(active, &store_, target, emoji_, prevWordId);
+    const bool exhausted = static_cast<int>(cands_.size()) < target;
 
     // Inject date/time triggers when no prefix is locked
     if (locked_.empty()) {
@@ -902,7 +905,7 @@ class PinyinEngine final : public Engine {
         }
       }
     }
-    candsBuiltFor_ = target;
+    candsBuiltFor_ = exhausted ? std::numeric_limits<int>::max() : target;
   }
 
   Candidate toPublicCandidate(const pinyin::DecodedCandidate &c, bool isFirst) const {

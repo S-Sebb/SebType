@@ -4,6 +4,10 @@
 
 #include <algorithm>
 
+#ifdef __ANDROID__
+#include <sys/resource.h>
+#endif
+
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
 static inline void cpuRelax() { _mm_pause(); }
@@ -79,12 +83,16 @@ void ThreadPool::parallelFor(int total, int minGrain, const std::function<void(i
     mRemaining.store(numWorkers, std::memory_order_release);
 
     if (inBatch) {
-        // beginBatch() already woke all workers under mMutex; dispatch lock-free.
-        mGeneration.fetch_add(1, std::memory_order_release);
+        // beginBatch() already woke all workers under mMutex; dispatch lock-free unless a worker slept after spin limit.
+        mGeneration.fetch_add(1, std::memory_order_seq_cst);
+        if (mSleeping.load(std::memory_order_seq_cst) > 0) {
+            std::lock_guard<std::mutex> lock(mMutex);
+            mWakeCv.notify_all();
+        }
     } else {
         {
             std::lock_guard<std::mutex> lock(mMutex);
-            mGeneration.fetch_add(1, std::memory_order_release);
+            mGeneration.fetch_add(1, std::memory_order_seq_cst);
         }
         mWakeCv.notify_all();
     }
@@ -93,42 +101,63 @@ void ThreadPool::parallelFor(int total, int minGrain, const std::function<void(i
     const int end0 = total / parts;
     fn(0, end0);
 
-    // Wait for all workers to complete this generation.
+    // Wait for all workers to complete this generation (bounded spin before futex wait to avoid big.LITTLE spin stalls).
+    constexpr int kMaxWaitSpins = 2000;
     if (inBatch || mPolling) {
+        int spins = 0;
         while (mRemaining.load(std::memory_order_acquire) > 0) {
+            if (++spins >= kMaxWaitSpins) {
+                std::unique_lock<std::mutex> lock(mMutex);
+                mCallerWaiting.store(true, std::memory_order_seq_cst);
+                mDoneCv.wait(lock, [&] { return mRemaining.load(std::memory_order_seq_cst) == 0; });
+                mCallerWaiting.store(false, std::memory_order_relaxed);
+                break;
+            }
             cpuRelax();
         }
     } else {
         if (mRemaining.load(std::memory_order_acquire) > 0) {
             std::unique_lock<std::mutex> lock(mMutex);
-            mDoneCv.wait(lock, [&] { return mRemaining.load(std::memory_order_acquire) == 0; });
+            mCallerWaiting.store(true, std::memory_order_seq_cst);
+            mDoneCv.wait(lock, [&] { return mRemaining.load(std::memory_order_seq_cst) == 0; });
+            mCallerWaiting.store(false, std::memory_order_relaxed);
         }
     }
 }
 
 void ThreadPool::workerLoop(int workerIdx) {
+#ifdef __ANDROID__
+    setpriority(PRIO_PROCESS, 0, 5);
+#endif
     uint64_t seenGen = 0;
     while (true) {
         uint64_t gen = mGeneration.load(std::memory_order_acquire);
         if (gen == seenGen) {
+            constexpr int kMaxWorkerSpins = 4000;
             int spins = 0;
+            bool sleptInBatch = false;
             while (gen == seenGen && !mStop.load(std::memory_order_acquire)) {
-                if (mBatchActive.load(std::memory_order_acquire)) {
-                    cpuRelax();
-                } else if (mPolling && spins < 4000) {
+                const bool canSpin = (mBatchActive.load(std::memory_order_acquire) && !sleptInBatch) || mPolling;
+                if (canSpin && spins < kMaxWorkerSpins) {
                     ++spins;
                     cpuRelax();
                 } else {
                     std::unique_lock<std::mutex> lock(mMutex);
+                    mSleeping.fetch_add(1, std::memory_order_seq_cst);
+                    if (spins >= kMaxWorkerSpins && mBatchActive.load(std::memory_order_acquire)) {
+                        sleptInBatch = true;
+                    }
                     mWakeCv.wait(lock, [&] {
-                        gen = mGeneration.load(std::memory_order_acquire);
+                        gen = mGeneration.load(std::memory_order_seq_cst);
                         return mStop.load(std::memory_order_acquire) ||
-                               mBatchActive.load(std::memory_order_acquire) ||
+                               (!sleptInBatch && mBatchActive.load(std::memory_order_acquire)) ||
                                gen != seenGen;
                     });
+                    mSleeping.fetch_sub(1, std::memory_order_relaxed);
                     if (mStop.load(std::memory_order_acquire)) return;
                     if (gen != seenGen) break;
-                    // Woke because mBatchActive became true: loop back to spin for next generation.
+                    // Woke because mBatchActive became true: reset spin budget and wait for next generation.
+                    spins = 0;
                     continue;
                 }
                 gen = mGeneration.load(std::memory_order_acquire);
@@ -144,8 +173,9 @@ void ThreadPool::workerLoop(int workerIdx) {
             const int end = (total * (workerIdx + 1)) / parts;
             (*mFn)(begin, end);
         }
-        if (mRemaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-            if (!mBatchActive.load(std::memory_order_acquire) && !mPolling) {
+        if (mRemaining.fetch_sub(1, std::memory_order_seq_cst) == 1) {
+            if (mCallerWaiting.load(std::memory_order_seq_cst) ||
+                (!mBatchActive.load(std::memory_order_acquire) && !mPolling)) {
                 std::lock_guard<std::mutex> lock(mMutex);
                 mDoneCv.notify_one();
             }

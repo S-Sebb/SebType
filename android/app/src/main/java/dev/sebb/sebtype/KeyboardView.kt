@@ -2,18 +2,31 @@ package dev.sebb.sebtype
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
-import android.os.Bundle
-import android.os.SystemClock
+import android.graphics.Region
+import android.graphics.RenderNode
 import android.media.AudioManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Message
+import android.os.Process
+import android.os.SystemClock
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.View
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.customview.widget.ExploreByTouchHelper
@@ -23,11 +36,6 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.min
 import kotlin.math.roundToInt
-
-private operator fun RectF.component1() = left
-private operator fun RectF.component2() = top
-private operator fun RectF.component3() = right
-private operator fun RectF.component4() = bottom
 
 /**
  * The keys: one View drawn on a Canvas. It lays out a [Layout] page (with the number row over it when
@@ -76,7 +84,7 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
             field = value
             layoutCells()
             invalidate()
-            a11y.invalidateRoot()
+            invalidateA11y()
         }
     /** A buzz on each key press (the system's own touch feedback setting also applies) */
     var haptics = true
@@ -95,7 +103,13 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         private set
     /** The space bar's label: the language's name */
     var spaceLabel = ""
-        set(value) { field = value; invalidate() }
+        set(value) {
+            if (field == value) return
+            field = value
+            updateSpaceLabelSizes()
+            invalidateKeyCache()
+            invalidate()
+        }
     /** $, or ¥ in 中文 and 日本語 */
     private var currency = "$"
     /**
@@ -109,40 +123,76 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         set(value) {
             if (field == value) return
             field = value
-            a11y.invalidateRoot() // the globe's long-press label
+            invalidateA11y() // the globe's long-press label
         }
     var enter = FieldKind.Enter.NEWLINE
-        set(value) { field = value; invalidate(); a11y.invalidateRoot() }
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidateKeyCache()
+            invalidate()
+            invalidateA11y()
+        }
     /** Whether 9-key multi-tap literal (ABC) mode is active instead of predictive T9 (#739). */
     var t9MultiTap = false
         set(value) {
             if (field == value) return
             field = value
+            invalidateKeyCache()
             invalidate()
-            a11y.invalidateRoot()
+            invalidateA11y()
         }
     /** Whether a non-text field forces ABC mode so the T9/ABC toggle is locked (#739). */
     var t9ModeLocked = false
         set(value) {
             if (field == value) return
             field = value
+            invalidateKeyCache()
             invalidate()
-            a11y.invalidateRoot()
+            invalidateA11y()
         }
     /** Whether the current engine has an active composition (switches Chinese 9-key 1 分词 & 重输 labels, #739). */
     var composing = false
         set(value) {
             if (field == value) return
             field = value
+            invalidateKeyCache()
             invalidate()
-            a11y.invalidateRoot()
+            invalidateA11y()
         }
     private val modeAccent = Paint().apply { color = Picnic.BERRY }
     /** Reports the pixel rectangle of a 9-key page's left sidebar slot (empty when not on a 9-key page). */
     var onSidebarBounds: ((Rect) -> Unit)? = null
 
-    private class Cell(val key: Layout.Key, val box: Box) {
+    private class Cell(
+        val key: Layout.Key,
+        val box: Box,
+        val faceLeft: Float,
+        val faceTop: Float,
+        val faceRight: Float,
+        val faceBottom: Float,
+        val iconSize: Float,
+        val lines: Array<String>?,
+        val shownLower: String,
+        val shownUpper: String,
+        val labelSizeLower: Float,
+        val labelSizeUpper: Float,
+        val subShownLower: String?,
+        val subShownUpper: String?,
+        val subDigitSize: Float,
+        val subSizeLower: Float,
+        val subSizeUpper: Float,
+        val t9ModeSizeT9: Float,
+        val t9ModeSizeAbc: Float,
+        val t9SwapSizeT9: Float,
+        val t9SwapSizeAbc: Float,
+        var spaceTextSize: Float,
+    ) {
         val rect = RectF(box.left, box.top, box.right, box.bottom)
+        val clipLeft = faceLeft.roundToInt()
+        val clipTop = faceTop.roundToInt()
+        val clipRight = faceRight.roundToInt()
+        val clipBottom = faceBottom.roundToInt()
     }
     private var cells = emptyList<Cell>()
     private var keys = emptyList<Layout.Key>()
@@ -153,6 +203,14 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
     private var keyPx = px
     /** The letters' text sizes in px by label, one for the whole keyboard: [letterSizes] */
     private var letters = emptyMap<String, Float>()
+
+    /** Cached static unpressed keyboard layer: RenderNode (API 29+ hw-accel) or Bitmap fallback. */
+    private var keyCacheNode: Any? = null
+    private var keyCacheBitmap: Bitmap? = null
+    private var keyCacheCanvas: Canvas? = null
+    private var keyCacheW = 0
+    private var keyCacheH = 0
+    private var keyCacheDirty = true
 
     private val fonts = Picnic.fonts(context)
     private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = fonts.first }
@@ -165,6 +223,12 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
     }
 
     private val a11y = Accessibility()
+    private val a11yManager = context.getSystemService(AccessibilityManager::class.java)
+    private var a11yInvalidatePending = false
+    private val a11yInvalidate = Runnable {
+        a11yInvalidatePending = false
+        a11y.invalidateRoot()
+    }
 
     private companion object {
         /** A key's vibration, as short as a tap */
@@ -173,11 +237,57 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         const val ROW = 59.3f
         /** Space swipe: key widths per character the cursor moves */
         const val CURSOR_STEP = 0.4f
+        /** Coalesce non-TalkBack accessibility subtree invalidations to avoid per-key Binder IPCs. */
+        const val A11Y_THROTTLE_MS = 100L
+        const val MSG_VIBRATE = 1
+        const val MSG_SOUND = 2
     }
 
     init {
         ViewCompat.setAccessibilityDelegate(this, a11y)
         id = R.id.keyboard
+    }
+
+    private fun invalidateA11y() {
+        val mgr = a11yManager
+        if (mgr == null || !mgr.isEnabled) return
+        if (a11yInvalidatePending) return
+        a11yInvalidatePending = true
+        postDelayed(a11yInvalidate, if (mgr.isTouchExplorationEnabled) 0L else A11Y_THROTTLE_MS)
+    }
+
+    private fun invalidateKeyCache() {
+        keyCacheDirty = true
+    }
+
+    private fun clearKeyCache() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            (keyCacheNode as? RenderNode)?.discardDisplayList()
+            keyCacheNode = null
+        }
+        keyCacheBitmap?.recycle()
+        keyCacheBitmap = null
+        keyCacheCanvas = null
+        keyCacheW = 0
+        keyCacheH = 0
+        keyCacheDirty = true
+    }
+
+    fun release() {
+        clearKeyCache()
+        removeCallbacks(a11yInvalidate)
+        a11yInvalidatePending = false
+        quitFeedbackThread()
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        release()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration?) {
+        super.onConfigurationChanged(newConfig)
+        invalidateKeyCache()
     }
 
     fun setPage(page: Layout, numberRow: Layout?, currency: String, fillRows: Float) {
@@ -188,9 +298,10 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         this.currency = currency
         this.fillRows = fillRows
         cancelTouches()
+        invalidateKeyCache()
         if (tallRows != before) requestLayout() else layoutCells()
         invalidate()
-        a11y.invalidateRoot()
+        invalidateA11y()
     }
 
     /**
@@ -205,8 +316,9 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         userShift = null
         if (this.shift == shift) return
         this.shift = shift
+        invalidateKeyCache()
         invalidate()
-        a11y.invalidateRoot()
+        invalidateA11y()
     }
 
     private val shownRows get() = numberRow?.rows.orEmpty() + page?.rows.orEmpty()
@@ -227,18 +339,139 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = layoutCells()
 
+    private fun fitTextSize(paint: Paint, text: String, baseSize: Float, room: Float): Float {
+        paint.textSize = baseSize
+        val w = paint.measureText(text)
+        return if (w > room && w > 0f) baseSize * room / w else baseSize
+    }
+
+    private fun updateSpaceLabelSizes() {
+        val base = 14.3f * density * textScale
+        for (i in 0 until cells.size) {
+            val cell = cells[i]
+            if (cell.key.code == Code.SPACE && cell.key.label.isBlank()) {
+                val room = cell.faceRight - cell.faceLeft - 12 * density
+                cell.spaceTextSize = fitTextSize(label, spaceLabel, base, room)
+            }
+        }
+    }
+
     private fun layoutCells() {
         val unit = (width - 2 * sidePadding) / 10f
         val nineKey = page?.nineKey == true
         val effectiveSplit = split && !nineKey
         val half = SPLIT_HALF * (width - 2 * sidePadding) / 5f
-        val out = keyCells(shownRows, width.toFloat(), pageRowHeight, density, effectiveSplit)
-            .map { (key, b) -> Cell(key, b) }
-        cells = out
-        keys = out.map { it.key }
-        boxes = out.map { it.box }
+        val rawCells = keyCells(shownRows, width.toFloat(), pageRowHeight, density, effectiveSplit)
         textScale = keyTextScale(heightScale, (if (effectiveSplit) half else unit) / density)
         keyPx = maxOf(1, (px * textScale).roundToInt()).toFloat()
+        // Sized once for the keyboard, as today's app does from its most common key (KeyboardView.setKeyboard):
+        // the widest letter, either case, fits the most common letter key's keycap.
+        val letterCells = rawCells.filter { isLetter(it.first) }
+        letters = if (letterCells.isEmpty()) emptyMap() else {
+            val common = letterCells.groupingBy { (it.second.right - it.second.left).roundToInt() }.eachCount().maxBy { it.value }.key
+            val size = LETTER_DP * density * textScale
+            // The letters' ink, measured large for a width finer than the bounds' whole pixels
+            label.textSize = 1000f
+            val ink = Rect()
+            letterSizes(letterCells.map { it.first.label }, size, keycapRoom(common.toFloat(), density, textScale, keyPx)) {
+                label.getTextBounds(it, 0, it.length, ink)
+                ink.width() / 1000f * size
+            }
+        }
+        // Hints 10% larger only beside letters at their full size: next to letters fitted to narrow keys they crowd them
+        hint.textSize = (if (letters.values.any { it < LETTER_DP * density * textScale }) 12.5f else HINT_DP) * density
+
+        val out = ArrayList<Cell>(rawCells.size)
+        val outKeys = ArrayList<Layout.Key>(rawCells.size)
+        val outBoxes = ArrayList<Box>(rawCells.size)
+        for ((key, box) in rawCells) {
+            val f = keyFace(box, density, textScale)
+            val l = f.left
+            val t = f.top
+            val rr = f.right
+            val b = f.bottom
+            val iconSize = min(ICON_DP * density, (b - t) * 0.5f).let {
+                if (textScale < 1f) minOf(it, ICON_DP * density * textScale, rr - l - 5 * keyPx)
+                else min(it, maxOf(rr - l - 5 * keyPx, min(24 * density, (b - t) * 0.5f)))
+            }
+            val lines = if (key.label.contains('\n')) key.label.split('\n').toTypedArray() else null
+            val spaceTextSize = if (key.code == Code.SPACE && key.label.isBlank()) {
+                fitTextSize(label, spaceLabel, 14.3f * density * textScale, rr - l - 12 * density)
+            } else 0f
+
+            val faceH = b - t - 2 * keyPx
+            val t9Room = (rr - l - 6 * keyPx).coerceAtLeast(1f)
+            var t9ModeSizeT9 = 0f
+            var t9ModeSizeAbc = 0f
+            var t9SwapSizeT9 = 0f
+            var t9SwapSizeAbc = 0f
+            if (key.code == Code.T9_MODE) {
+                val activeBase = minOf(14.5f * density * textScale, faceH * 0.34f)
+                val swapBase = minOf(9.5f * density * textScale, faceH * 0.21f)
+                t9ModeSizeT9 = fitTextSize(label, "T9", activeBase, t9Room)
+                t9ModeSizeAbc = fitTextSize(label, "ABC", activeBase, t9Room)
+                t9SwapSizeT9 = fitTextSize(subDigit, "⇄ T9", swapBase, t9Room)
+                t9SwapSizeAbc = fitTextSize(subDigit, "⇄ ABC", swapBase, t9Room)
+            }
+
+            var subShownLower: String? = null
+            var subShownUpper: String? = null
+            var subDigitSize = 0f
+            var subSizeLower = 0f
+            var subSizeUpper = 0f
+            if (key.sub != null) {
+                subDigitSize = minOf(12f * density * textScale, faceH * 0.28f)
+                val subBase = minOf(20f * density * textScale, faceH * 0.42f)
+                if (key.code == Code.T9_SEP) {
+                    subShownLower = "@ ."
+                    subShownUpper = key.sub
+                } else if (key.code == Code.T9) {
+                    subShownLower = key.sub
+                    subShownUpper = key.sub.uppercase()
+                } else {
+                    subShownLower = key.sub
+                    subShownUpper = key.sub
+                }
+                subSizeLower = fitTextSize(label, subShownLower, subBase, t9Room)
+                subSizeUpper = if (subShownUpper == subShownLower) subSizeLower else fitTextSize(label, subShownUpper, subBase, t9Room)
+            }
+
+            val shownLower = when {
+                key.currency -> currency
+                key.code == Code.T9_CLEAR -> key.label
+                else -> key.label
+            }
+            val shownUpper = when {
+                key.currency -> currency
+                key.code == Code.T9_CLEAR -> "重输"
+                key.code == Code.TEXT -> key.label.uppercase()
+                else -> key.label
+            }
+            val letterSz = letters[key.label]
+            val cellH = box.bottom - box.top
+            val labelSizeLower = letterSz ?: labelSize(cellH, l, rr, shownLower)
+            val labelSizeUpper = letterSz ?: if (shownUpper == shownLower) labelSizeLower else labelSize(cellH, l, rr, shownUpper)
+
+            out += Cell(
+                key = key, box = box,
+                faceLeft = l, faceTop = t, faceRight = rr, faceBottom = b,
+                iconSize = iconSize, lines = lines,
+                shownLower = shownLower, shownUpper = shownUpper,
+                labelSizeLower = labelSizeLower, labelSizeUpper = labelSizeUpper,
+                subShownLower = subShownLower, subShownUpper = subShownUpper,
+                subDigitSize = subDigitSize, subSizeLower = subSizeLower, subSizeUpper = subSizeUpper,
+                t9ModeSizeT9 = t9ModeSizeT9, t9ModeSizeAbc = t9ModeSizeAbc,
+                t9SwapSizeT9 = t9SwapSizeT9, t9SwapSizeAbc = t9SwapSizeAbc,
+                spaceTextSize = spaceTextSize,
+            )
+            outKeys += key
+            outBoxes += box
+        }
+        cells = out
+        keys = outKeys
+        boxes = outBoxes
+        invalidateKeyCache()
+
         if (nineKey && page!!.sidebarWidth > 0f && page!!.sidebarRows > 0 && width > 0) {
             val numberH = rowsHeight(numberRow?.rows.orEmpty()) * pageRowHeight
             val sTop = topPadding + numberH
@@ -250,24 +483,8 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         } else {
             onSidebarBounds?.invoke(Rect())
         }
-        // Sized once for the keyboard, as today's app does from its most common key (KeyboardView.setKeyboard):
-        // the widest letter, either case, fits the most common letter key's keycap.
-        val letterCells = out.filter { isLetter(it.key) }
-        letters = if (letterCells.isEmpty()) emptyMap() else {
-            val common = letterCells.groupingBy { it.rect.width().roundToInt() }.eachCount().maxBy { it.value }.key
-            val size = LETTER_DP * density * textScale
-            // The letters' ink, measured large for a width finer than the bounds' whole pixels
-            label.textSize = 1000f
-            val ink = Rect()
-            letterSizes(letterCells.map { it.key.label }, size, keycapRoom(common.toFloat(), density, textScale, keyPx)) {
-                label.getTextBounds(it, 0, it.length, ink)
-                ink.width() / 1000f * size
-            }
-        }
-        // Hints 10% larger only beside letters at their full size: next to letters fitted to narrow keys they crowd them
-        hint.textSize = (if (letters.values.any { it < LETTER_DP * density * textScale }) 12.5f else HINT_DP) * density
-        val letters = out.filter { it.key.code == Code.TEXT && it.key.text.length == 1 && it.key.text[0] in 'a'..'z' }
-        if (letters.isNotEmpty()) listener.onLayout(width, height, letters.flatMap {
+        val letterLayout = out.filter { it.key.code == Code.TEXT && it.key.text.length == 1 && it.key.text[0] in 'a'..'z' }
+        if (letterLayout.isNotEmpty()) listener.onLayout(width, height, letterLayout.flatMap {
             val r = it.rect
             listOf(it.key.text[0].code, r.left.roundToInt(), r.top.roundToInt(), r.width().roundToInt(), r.height().roundToInt())
         }.toIntArray())
@@ -317,120 +534,194 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         else -> PixelFrame.CREAM
     }
 
-    override fun onDraw(canvas: Canvas) {
-        for (cell in cells) {
-            val r = cell.rect
-            val key = cell.key
-            val pressed = pointers.values.any { it.cell === cell }
-            val (l, t, rr, b) = face(r)
-            val frame = frame(key)
-            frame.draw(canvas, l, t, rr, b, keyPx, pressed)
-            // The frame's shadow takes its last pixel right and below: the face's middle is up and left of it.
-            val cx = (l + rr - keyPx) / 2 + if (pressed) keyPx / 2 else 0f
-            val cy = (t + b - keyPx) / 2 + if (pressed) keyPx / 2 else 0f
-            val ink = if (frame === PixelFrame.BERRY) Picnic.WHITE else Picnic.INK
-            val icon = icon(key)
-            when {
-                // On keys smaller than any docked keyboard's, an icon stays within the face's frame too.
-                // 10% larger than today's where it fits the face's frame, never smaller than today's on a docked keyboard
-                icon != null -> Icons.draw(canvas, icon, cx, cy, min(ICON_DP * density, (b - t) * 0.5f).let {
-                    if (textScale < 1f) minOf(it, ICON_DP * density * textScale, rr - l - 5 * keyPx)
-                    else min(it, maxOf(rr - l - 5 * keyPx, min(24 * density, (b - t) * 0.5f)))
-                }, ink)
-                key.code == Code.SPACE && key.label.isBlank() -> {
-                    label.textSize = 14.3f * density * textScale
-                    // Split's halves of the space bar are narrow: the label shrinks to fit, as today's does
-                    val room = rr - l - 12 * density
-                    val w = label.measureText(spaceLabel)
-                    if (w > room) label.textSize *= room / w
-                    label.color = Picnic.FADED
-                    canvas.drawText(spaceLabel, cx, cy + label.textSize * 0.35f, label)
-                }
-                key.label.contains('\n') -> {
-                    // The numbers page's key: its digits small, in two lines
-                    label.textSize = 12.1f * density * textScale
-                    label.color = ink
-                    val lines = key.label.split('\n')
-                    lines.forEachIndexed { i, line ->
-                        canvas.drawText(line, cx, cy + label.textSize * (0.35f + 1.1f * (i - (lines.size - 1) / 2f)), label)
-                    }
-                }
-                key.code == Code.T9_MODE -> {
-                    // 9-key T9/ABC toggle on a pink function key (keeps berry reserved for Enter below it, #739).
-                    val faceH = b - t - 2 * keyPx
-                    val room = (rr - l - 6 * keyPx).coerceAtLeast(1f)
-                    val active = if (t9MultiTap) "ABC" else "T9"
-                    label.textSize = minOf(14.5f * density * textScale, faceH * 0.34f)
-                    val w = label.measureText(active)
-                    if (w > room) label.textSize *= room / w
-                    label.color = when {
-                        t9ModeLocked -> Picnic.MUTED
-                        t9MultiTap -> Picnic.BERRY
-                        else -> Picnic.INK
-                    }
-                    if (t9ModeLocked) {
-                        canvas.drawText(active, cx, cy + label.textSize * 0.35f, label)
-                    } else {
-                        val pressShift = if (pressed) keyPx / 2 else 0f
-                        val topY = t + keyPx + faceH * 0.36f + pressShift
-                        canvas.drawText(active, cx, topY + label.textSize * 0.35f, label)
-                        val swap = if (t9MultiTap) "⇄ T9" else "⇄ ABC"
-                        subDigit.textSize = minOf(9.5f * density * textScale, faceH * 0.21f)
-                        val sw = subDigit.measureText(swap)
-                        if (sw > room) subDigit.textSize *= room / sw
-                        val botY = t + keyPx + faceH * 0.72f + pressShift
-                        canvas.drawText(swap, cx, botY + subDigit.textSize * 0.35f, subDigit)
-                        if (t9MultiTap) {
-                            val barInset = 6 * density
-                            val barY = b - 3.5f * keyPx + pressShift
-                            canvas.drawRect(l + barInset, barY, rr - keyPx - barInset, barY + keyPx, modeAccent)
-                        }
-                    }
-                }
-                key.sub != null -> {
-                    // 9-key (T9) key: small muted digit on top, crisp letter group / symbols below (#739).
-                    val sub = subLabel(key)!!
-                    val faceH = b - t - 2 * keyPx
-                    val room = (rr - l - 6 * keyPx).coerceAtLeast(1f)
-                    subDigit.textSize = minOf(12f * density * textScale, faceH * 0.28f)
-                    val topY = t + keyPx + faceH * 0.27f + (if (pressed) keyPx / 2 else 0f)
-                    canvas.drawText(key.label, cx, topY + subDigit.textSize * 0.35f, subDigit)
+    private fun isPressed(cell: Cell): Boolean {
+        for (p in pointers.values) if (p.cell === cell) return true
+        return false
+    }
 
-                    label.textSize = minOf(20f * density * textScale, faceH * 0.42f)
-                    val w = label.measureText(sub)
-                    if (w > room) label.textSize *= room / w
-                    label.color = ink
-                    val botY = t + keyPx + faceH * 0.68f + (if (pressed) keyPx / 2 else 0f)
-                    canvas.drawText(sub, cx, botY + label.textSize * 0.35f, label)
+    private fun drawAllUnpressed(canvas: Canvas) {
+        val list = cells
+        for (i in 0 until list.size) drawCell(canvas, list[i], pressed = false)
+    }
+
+    private inline fun drawCachedAndPressed(canvas: Canvas, drawCache: () -> Unit) {
+        if (pointers.isEmpty()) {
+            drawCache()
+            return
+        }
+        canvas.save()
+        for (p in pointers.values) {
+            val c = p.cell
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                canvas.clipOutRect(c.clipLeft, c.clipTop, c.clipRight, c.clipBottom)
+            } else {
+                @Suppress("DEPRECATION")
+                canvas.clipRect(c.clipLeft.toFloat(), c.clipTop.toFloat(), c.clipRight.toFloat(), c.clipBottom.toFloat(), Region.Op.DIFFERENCE)
+            }
+        }
+        drawCache()
+        canvas.restore()
+        var firstDrawn: Cell? = null
+        for (p in pointers.values) {
+            val c = p.cell
+            if (c === firstDrawn) continue
+            if (firstDrawn == null) firstDrawn = c
+            drawCell(canvas, c, pressed = true)
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0 || cells.isEmpty()) return
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && canvas.isHardwareAccelerated) {
+            val node = (keyCacheNode as? RenderNode) ?: RenderNode("KeyboardKeys").also {
+                it.setUseCompositingLayer(true, null)
+                keyCacheNode = it
+            }
+            if (keyCacheDirty || keyCacheW != w || keyCacheH != h || !node.hasDisplayList()) {
+                node.setPosition(0, 0, w, h)
+                val rc = node.beginRecording(w, h)
+                try {
+                    drawAllUnpressed(rc)
+                } finally {
+                    node.endRecording()
                 }
-                else -> {
-                    val s = shown(key)
-                    label.textSize = letters[key.label] ?: labelSize(cell, s)
-                    label.color = ink
-                    canvas.drawText(s, cx, cy + label.textSize * 0.35f, label)
+                keyCacheW = w
+                keyCacheH = h
+                keyCacheDirty = false
+            }
+            drawCachedAndPressed(canvas) { canvas.drawRenderNode(node) }
+            return
+        }
+
+        var bmp = keyCacheBitmap
+        if (bmp == null || bmp.isRecycled || bmp.width != w || bmp.height != h) {
+            bmp?.recycle()
+            bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            keyCacheBitmap = bmp
+            keyCacheCanvas = bmp?.let { Canvas(it) }
+            keyCacheW = w
+            keyCacheH = h
+            keyCacheDirty = true
+        }
+        val cacheCanvas = keyCacheCanvas
+        if (bmp == null || cacheCanvas == null) {
+            val list = cells
+            for (i in 0 until list.size) {
+                val cell = list[i]
+                drawCell(canvas, cell, isPressed(cell))
+            }
+            return
+        }
+        if (keyCacheDirty) {
+            bmp.eraseColor(0)
+            drawAllUnpressed(cacheCanvas)
+            keyCacheDirty = false
+        }
+        drawCachedAndPressed(canvas) { canvas.drawBitmap(bmp, 0f, 0f, null) }
+    }
+
+    private fun drawCell(canvas: Canvas, cell: Cell, pressed: Boolean) {
+        val key = cell.key
+        val l = cell.faceLeft
+        val t = cell.faceTop
+        val rr = cell.faceRight
+        val b = cell.faceBottom
+        val frame = frame(key)
+        frame.draw(canvas, l, t, rr, b, keyPx, pressed)
+        // The frame's shadow takes its last pixel right and below: the face's middle is up and left of it.
+        val pressShift = if (pressed) keyPx / 2 else 0f
+        val cx = (l + rr - keyPx) / 2 + pressShift
+        val cy = (t + b - keyPx) / 2 + pressShift
+        val ink = if (frame === PixelFrame.BERRY) Picnic.WHITE else Picnic.INK
+        val icon = icon(key)
+        when {
+            // On keys smaller than any docked keyboard's, an icon stays within the face's frame too.
+            // 10% larger than today's where it fits the face's frame, never smaller than today's on a docked keyboard
+            icon != null -> Icons.draw(canvas, icon, cx, cy, cell.iconSize, ink)
+            key.code == Code.SPACE && key.label.isBlank() -> {
+                label.textSize = cell.spaceTextSize
+                label.color = Picnic.FADED
+                canvas.drawText(spaceLabel, cx, cy + label.textSize * 0.35f, label)
+            }
+            cell.lines != null -> {
+                // The numbers page's key: its digits small, in two lines
+                label.textSize = 12.1f * density * textScale
+                label.color = ink
+                val lines = cell.lines
+                val halfSpan = (lines.size - 1) / 2f
+                for (i in 0 until lines.size) {
+                    canvas.drawText(lines[i], cx, cy + label.textSize * (0.35f + 1.1f * (i - halfSpan)), label)
                 }
             }
-            // Hints need a key face of today's size: on smaller ones they crowd the letter, and they go.
-            if (hints && textScale == 1f) key.hint?.let { canvas.drawText(it, rr - 3 * px, t + 2 * px + hint.textSize * 0.9f, hint) }
+            key.code == Code.T9_MODE -> {
+                // 9-key T9/ABC toggle on a pink function key (keeps berry reserved for Enter below it, #739).
+                val faceH = b - t - 2 * keyPx
+                val active = if (t9MultiTap) "ABC" else "T9"
+                label.textSize = if (t9MultiTap) cell.t9ModeSizeAbc else cell.t9ModeSizeT9
+                label.color = when {
+                    t9ModeLocked -> Picnic.MUTED
+                    t9MultiTap -> Picnic.BERRY
+                    else -> Picnic.INK
+                }
+                if (t9ModeLocked) {
+                    canvas.drawText(active, cx, cy + label.textSize * 0.35f, label)
+                } else {
+                    val topY = t + keyPx + faceH * 0.36f + pressShift
+                    canvas.drawText(active, cx, topY + label.textSize * 0.35f, label)
+                    val swap = if (t9MultiTap) "⇄ T9" else "⇄ ABC"
+                    subDigit.textSize = if (t9MultiTap) cell.t9SwapSizeT9 else cell.t9SwapSizeAbc
+                    val botY = t + keyPx + faceH * 0.72f + pressShift
+                    canvas.drawText(swap, cx, botY + subDigit.textSize * 0.35f, subDigit)
+                    if (t9MultiTap) {
+                        val barInset = 6 * density
+                        val barY = b - 3.5f * keyPx + pressShift
+                        canvas.drawRect(l + barInset, barY, rr - keyPx - barInset, barY + keyPx, modeAccent)
+                    }
+                }
+            }
+            key.sub != null -> {
+                // 9-key (T9) key: small muted digit on top, crisp letter group / symbols below (#739).
+                val useAlt = if (key.code == Code.T9_SEP) composing else shift != Shift.OFF
+                val sub = (if (useAlt) cell.subShownUpper else cell.subShownLower)!!
+                val faceH = b - t - 2 * keyPx
+                subDigit.textSize = cell.subDigitSize
+                val topY = t + keyPx + faceH * 0.27f + pressShift
+                canvas.drawText(key.label, cx, topY + subDigit.textSize * 0.35f, subDigit)
+
+                label.textSize = if (useAlt) cell.subSizeUpper else cell.subSizeLower
+                label.color = ink
+                val botY = t + keyPx + faceH * 0.68f + pressShift
+                canvas.drawText(sub, cx, botY + label.textSize * 0.35f, label)
+            }
+            else -> {
+                val useAlt = if (key.code == Code.T9_CLEAR) composing else shift != Shift.OFF
+                val s = if (useAlt) cell.shownUpper else cell.shownLower
+                label.textSize = if (useAlt) cell.labelSizeUpper else cell.labelSizeLower
+                label.color = ink
+                canvas.drawText(s, cx, cy + label.textSize * 0.35f, label)
+            }
         }
+        // Hints need a key face of today's size: on smaller ones they crowd the letter, and they go.
+        if (hints && textScale == 1f) key.hint?.let { canvas.drawText(it, rr - 3 * px, t + 2 * px + hint.textSize * 0.9f, hint) }
     }
 
     private fun isLetter(key: Layout.Key) = key.label.length == 1 && key.label[0].isLetter()
 
     /** Any other label's text size: today's, shrunk to fit a key narrower than it */
-    private fun labelSize(cell: Cell, s: String): Float {
-        label.textSize = when {
+    private fun labelSize(cellHeight: Float, faceLeft: Float, faceRight: Float, s: String): Float {
+        val base = when {
             s.length > 1 -> 14.3f
-            cell.rect.height() < rowHeight -> 22f
+            cellHeight < rowHeight -> 22f
             // The small punctuation is drawn larger, as today's keyboard does
             s in ",.、。，" -> 49.5f
             else -> LETTER_DP
         } * density * textScale
         // On keys smaller than any docked keyboard's, within the frame's outline and shadow
-        val (l, _, rr, _) = face(cell.rect)
-        val room = rr - l - (if (textScale < 1f) 4 else 2) * keyPx
-        val w = label.measureText(s)
-        return if (w > room) label.textSize * room / w else label.textSize
+        val room = faceRight - faceLeft - (if (textScale < 1f) 4 else 2) * keyPx
+        return fitTextSize(label, s, base, room)
     }
 
     // --- Touch ---
@@ -458,15 +749,87 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
     var longPressMs = 300L
     var previews = true
     var hints = true
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidateKeyCache()
+            invalidate()
+        }
     /** The vibration's strength, 1–100 % */
     var strength = 50
-    private val vibrator = context.getSystemService(android.os.Vibrator::class.java)
+        set(value) {
+            if (field == value) return
+            field = value
+            updateVibrationEffects()
+        }
+    private val vibrator = context.getSystemService(Vibrator::class.java)
+    private val hasAmplitudeControl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && vibrator?.hasAmplitudeControl() == true
+    @Volatile private var strongEffect: VibrationEffect? = null
+    @Volatile private var lightEffect: VibrationEffect? = null
+    init {
+        updateVibrationEffects()
+    }
+    private val touchVibrationAttributes: VibrationAttributes? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            VibrationAttributes.Builder().setUsage(VibrationAttributes.USAGE_TOUCH).build()
+        } else null
+    private var feedbackThread: HandlerThread? = null
+    private var feedbackHandler: Handler? = null
+
+    private fun updateVibrationEffects() {
+        if (!hasAmplitudeControl || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val strongAmp = (255 * strength / 100).coerceIn(1, 255)
+        val lightAmp = (255 * strength / 100 / 2).coerceIn(1, 255)
+        strongEffect = VibrationEffect.createOneShot(VIBRATE_MS, strongAmp)
+        lightEffect = VibrationEffect.createOneShot(VIBRATE_MS, lightAmp)
+    }
+
+    private fun ensureFeedbackHandler(): Handler {
+        val existing = feedbackHandler
+        if (existing != null && feedbackThread?.isAlive == true) return existing
+        val thread = HandlerThread("SebTypeFeedback", Process.THREAD_PRIORITY_MORE_FAVORABLE).apply { start() }
+        feedbackThread = thread
+        val handler = Handler(thread.looper) { msg ->
+            when (msg.what) {
+                MSG_VIBRATE -> {
+                    val effect = if (msg.arg1 != 0) lightEffect else strongEffect
+                    if (effect != null && vibrator != null) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && touchVibrationAttributes != null) {
+                            vibrator.vibrate(effect, touchVibrationAttributes)
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            @Suppress("DEPRECATION")
+                            vibrator.vibrate(effect)
+                        }
+                    }
+                    true
+                }
+                MSG_SOUND -> {
+                    audio?.playSoundEffect(msg.arg1, -1f)
+                    true
+                }
+                else -> false
+            }
+        }
+        feedbackHandler = handler
+        return handler
+    }
+
+    private fun quitFeedbackThread() {
+        feedbackHandler?.removeCallbacksAndMessages(null)
+        feedbackHandler = null
+        feedbackThread?.quitSafely()
+        feedbackThread = null
+    }
 
     /** A short tap of the motor at [strength]; a swipe's steps get a lighter one. */
     private fun vibrate(light: Boolean) {
-        val amplitude = (255 * strength / 100 / (if (light) 2 else 1)).coerceIn(1, 255)
-        if (vibrator?.hasAmplitudeControl() == true) vibrator.vibrate(android.os.VibrationEffect.createOneShot(VIBRATE_MS, amplitude))
-        else performHapticFeedback(if (light) HapticFeedbackConstants.CLOCK_TICK else HapticFeedbackConstants.KEYBOARD_TAP)
+        if (hasAmplitudeControl) {
+            val h = ensureFeedbackHandler()
+            h.removeMessages(MSG_VIBRATE)
+            h.sendMessage(Message.obtain(h, MSG_VIBRATE, if (light) 1 else 0, 0))
+        } else {
+            performHapticFeedback(if (light) HapticFeedbackConstants.CLOCK_TICK else HapticFeedbackConstants.KEYBOARD_TAP)
+        }
     }
     private val repeatStartMs = 400L
     private val repeatMs = 50L
@@ -513,8 +876,9 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
                     if (row != p.chosen) { p.chosen = row; showList(rows, row) }
                 }
                 p.panel?.let { panel ->
-                    val x = e.getX(i) + layerOffset()[0]
-                    val y = e.getY(i) + layerOffset()[1]
+                    val off = layerOffset()
+                    val x = e.getX(i) + off[0]
+                    val y = e.getY(i) + off[1]
                     val nearest = panel.indices.minByOrNull {
                         val r = panel[it].first
                         abs(r.centerX() - x) + abs(r.centerY() - y) * 0.5f
@@ -660,12 +1024,17 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
     /** A key's buzz and click; [Code.GAP]: a swipe's step, a buzz only */
     private fun feedback(code: Code) {
         if (haptics) vibrate(code == Code.GAP)
-        if (sounds && code != Code.GAP) audio.playSoundEffect(when (code) {
-            Code.DELETE -> AudioManager.FX_KEYPRESS_DELETE
-            Code.ENTER -> AudioManager.FX_KEYPRESS_RETURN
-            Code.SPACE -> AudioManager.FX_KEYPRESS_SPACEBAR
-            else -> AudioManager.FX_KEYPRESS_STANDARD
-        }, -1f)
+        if (sounds && code != Code.GAP && audio != null) {
+            val fx = when (code) {
+                Code.DELETE -> AudioManager.FX_KEYPRESS_DELETE
+                Code.ENTER -> AudioManager.FX_KEYPRESS_RETURN
+                Code.SPACE -> AudioManager.FX_KEYPRESS_SPACEBAR
+                else -> AudioManager.FX_KEYPRESS_STANDARD
+            }
+            val h = ensureFeedbackHandler()
+            h.removeMessages(MSG_SOUND)
+            h.sendMessage(Message.obtain(h, MSG_SOUND, fx, 0))
+        }
     }
 
     fun cancelTouches() {
@@ -714,9 +1083,10 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         val left = min(cols - 1 - right, column)
         right = cols - 1 - left
         val order = (0 until cols * 2).map { if (it % 2 == 1) (it + 1) / 2 else -it / 2 }.filter { it in -left..right }
-        val x0 = r.centerX() - unit / 2 + layerOffset()[0]
+        val off = layerOffset()
+        val x0 = r.centerX() - unit / 2 + off[0]
         val gap = if (page?.nineKey == true && r.top < rowHeight * 0.5f) 6 * density else 17 * density
-        var bottom = r.top + layerOffset()[1] - gap
+        var bottom = r.top + off[1] - gap
         val top = bottom - rows * cellH
         if (top < 2 * px) bottom += 2 * px - top
         return key.more.mapIndexed { i, more ->
@@ -794,17 +1164,29 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
 
     /** The key, a row taller upwards, its label in the part above the key */
     private fun showPreview(cell: Cell) {
-        val f = face(cell.rect).apply { offset(layerOffset()[0], layerOffset()[1]) }
+        val off = layerOffset()
+        val dx = off[0]
+        val dy = off[1]
+        val fLeft = cell.faceLeft + dx
+        val fTop = cell.faceTop + dy
+        val fRight = cell.faceRight + dx
+        val fBottom = cell.faceBottom + dy
         val previewLabel = subLabel(cell.key) ?: shown(cell.key)
-        popups.showPreview(RectF(f.left, f.top - rowHeight, f.right, f.bottom), previewLabel, f.top - rowHeight / 2,
+        popups.showPreview(RectF(fLeft, fTop - rowHeight, fRight, fBottom), previewLabel, fTop - rowHeight / 2,
             compact = cell.key.sub != null)
     }
 
+    private val myLoc = IntArray(2)
+    private val layerLoc = IntArray(2)
+    private val layerOff = FloatArray(2)
+
     /** This view's top left in the popup layer's coordinates: it moves in one-handed and floating mode */
     private fun layerOffset(): FloatArray {
-        val mine = IntArray(2).also { getLocationInWindow(it) }
-        val layer = IntArray(2).also { popups.getLocationInWindow(it) }
-        return floatArrayOf((mine[0] - layer[0]).toFloat(), (mine[1] - layer[1]).toFloat())
+        getLocationInWindow(myLoc)
+        popups.getLocationInWindow(layerLoc)
+        layerOff[0] = (myLoc[0] - layerLoc[0]).toFloat()
+        layerOff[1] = (myLoc[1] - layerLoc[1]).toFloat()
+        return layerOff
     }
 
     // --- Accessibility: each key is a virtual view labelled with what it types or does ---

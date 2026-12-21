@@ -1118,6 +1118,77 @@ class CandidateBarTest {
         assertEquals(available360 / 2f, (loneCell.left + loneCell.right) / 2f, 1e-3f)
         assertEquals(loneMeasured + slotPad, loneCell.right - loneCell.left, 1e-3f)
     }
+
+    @Test fun incrementalPagerMatchesFullLayoutAndMinimizesMeasurements() {
+        val widths = List(128) { i ->
+            when {
+                i == 0 -> 140f
+                i % 17 == 0 -> 420f // ultra-long candidate wider than viewport
+                i % 5 == 0 -> 120f
+                else -> 44f + (i % 4) * 18f
+            }
+        }
+        val minWidths = List(128) { i -> if (i == 0) 122f else 58f }
+        val available = 360f
+        val button = 54f
+        val cellPad = 19.2f
+
+        val full = layoutCandidatePages(
+            textWidths = widths,
+            minWidths = minWidths,
+            available = available,
+            button = button,
+            expanded = false,
+            compactMin = 58f,
+            cellPad = cellPad,
+            compactPad = cellPad,
+            minScale = 1f,
+        )
+
+        var measureCalls = 0
+        val pager = IncrementalCandidatePager(
+            count = 32,
+            hasMore = true,
+            measureText = { i -> measureCalls++; widths[i] },
+            minWidthAt = { i -> minWidths[i] },
+            available = available,
+            button = button,
+            expanded = false,
+            compactMin = 58f,
+            cellPad = cellPad,
+            compactPad = cellPad,
+            minScale = 1f,
+        )
+        assertEquals(full.showExpand, pager.showExpand)
+        assertEquals(full.pageWidth, pager.pageWidth, 1e-4f)
+
+        // Initial collapsed typing only packs 2 pages, measuring a small fraction of 128 candidates.
+        val packed = ArrayList<CandidateCell>()
+        packed += pager.packUpTo(2)
+        assertTrue("expected <= 20 measureText calls for initial 2 pages, got $measureCalls", measureCalls <= 20)
+        assertTrue("extent must allow scrolling to next page while more remain", pager.extent >= 3 * pager.pageWidth - 1e-3f)
+
+        // Simulate native lazily delivering the remaining candidates (32 -> 128) before hitting the 32 boundary.
+        pager.extend(128, newHasMore = false)
+        var target = 3
+        while (!pager.done) {
+            packed += pager.packUpTo(target)
+            target += 2
+        }
+        assertEquals(full.pageCount, pager.packedPages)
+        assertEquals(full.extent, pager.extent, 1e-3f)
+        assertEquals(full.cells.size, packed.size)
+        for (i in full.cells.indices) {
+            val expected = full.cells[i]
+            val actual = packed[i]
+            assertEquals("index mismatch at $i", expected.index, actual.index)
+            assertEquals("page mismatch at $i", expected.page, actual.page)
+            assertEquals("left mismatch at $i", expected.left, actual.left, 1e-3f)
+            assertEquals("right mismatch at $i", expected.right, actual.right, 1e-3f)
+            assertEquals("scale mismatch at $i", expected.scale, actual.scale, 1e-4f)
+            assertEquals("compact mismatch at $i", expected.compact, actual.compact)
+        }
+    }
 }
 
 private fun measureEnglish(word: String, dp: Float): Float =

@@ -107,6 +107,7 @@ class UserStore {
   std::unordered_map<std::string, std::vector<std::pair<std::string, LearnedEntry>>> syncedByCode_;
   ForgottenState forgotten_;
   int walWrites_ = 0;
+  bool dirCreated_ = false;
 
   // Static user lists (untouched by forget)
   struct CustomEntry {

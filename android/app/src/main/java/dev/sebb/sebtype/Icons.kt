@@ -1,6 +1,7 @@
 package dev.sebb.sebtype
 
 import android.graphics.Canvas
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -15,7 +16,98 @@ object Icons {
         strokeJoin = Paint.Join.MITER
         strokeCap = Paint.Cap.SQUARE
     }
-    private val path = Path()
+
+    // Immutable cached Path/RectF/DashPathEffect instances per icon so Skia's GPU path cache hits across frames
+    // and draw() performs zero heap allocations.
+    private val shiftPath by lazy {
+        Path().apply {
+            moveTo(12f, 4f); lineTo(20f, 12f); lineTo(15.5f, 12f); lineTo(15.5f, 19f)
+            lineTo(8.5f, 19f); lineTo(8.5f, 12f); lineTo(4f, 12f); close()
+        }
+    }
+    private val shiftOnPath by lazy {
+        Path().apply {
+            moveTo(12f, 4f); lineTo(19.5f, 11f); lineTo(15.5f, 11f); lineTo(15.5f, 15.5f)
+            lineTo(8.5f, 15.5f); lineTo(8.5f, 11f); lineTo(4.5f, 11f); close()
+        }
+    }
+    private val deletePath by lazy {
+        Path().apply {
+            moveTo(8f, 5f); lineTo(21f, 5f); lineTo(21f, 19f); lineTo(8f, 19f); lineTo(2.5f, 12f); close()
+        }
+    }
+    private val enterPath by lazy {
+        Path().apply {
+            moveTo(19.5f, 8.5f); lineTo(19.5f, 13.5f); lineTo(4.5f, 13.5f)
+            moveTo(8.5f, 9.5f); lineTo(4.5f, 13.5f); lineTo(8.5f, 17.5f)
+        }
+    }
+    private val imageHillPath by lazy {
+        Path().apply {
+            moveTo(3.5f, 16.5f); lineTo(9f, 11f); lineTo(14f, 16f); lineTo(16f, 14f); lineTo(20.5f, 18f)
+        }
+    }
+    private val sendPath by lazy {
+        Path().apply {
+            moveTo(3.5f, 4f); lineTo(21f, 12f); lineTo(3.5f, 20f); lineTo(6.5f, 12f); close()
+        }
+    }
+    private val nextPath by lazy {
+        Path().apply {
+            moveTo(13f, 6f); lineTo(19f, 12f); lineTo(13f, 18f)
+        }
+    }
+    private val donePath by lazy {
+        Path().apply {
+            moveTo(4f, 12.5f); lineTo(9.5f, 18f); lineTo(20f, 6.5f)
+        }
+    }
+    private val expandPath by lazy {
+        Path().apply {
+            moveTo(5f, 9f); lineTo(12f, 16f); lineTo(19f, 9f)
+        }
+    }
+    private val incognitoHatPath by lazy {
+        Path().apply {
+            moveTo(6f, 10f); lineTo(8f, 3.5f); lineTo(16f, 3.5f); lineTo(18f, 10f); close()
+        }
+    }
+    private val emojiSmilePath by lazy {
+        Path().apply {
+            moveTo(8f, 14f); quadTo(12f, 18f, 16f, 14f)
+        }
+    }
+    private val undoPath by lazy {
+        Path().apply {
+            moveTo(9f, 5f); lineTo(5f, 9f); lineTo(9f, 13f)
+            moveTo(5f, 9f); lineTo(14f, 9f); quadTo(19f, 9f, 19f, 14f); lineTo(19f, 19f)
+        }
+    }
+    private val copyPath by lazy {
+        Path().apply {
+            moveTo(5f, 17f); lineTo(5f, 4f); lineTo(16f, 4f)
+        }
+    }
+    private val pinPath by lazy {
+        Path().apply {
+            moveTo(9f, 3.5f); lineTo(15f, 3.5f); lineTo(14f, 10f); lineTo(17.5f, 14f)
+            lineTo(6.5f, 14f); lineTo(10f, 10f); close()
+        }
+    }
+    private val recentHandPath by lazy {
+        Path().apply {
+            moveTo(12f, 6.5f); lineTo(12f, 12f); lineTo(16f, 14.5f)
+        }
+    }
+    private val swapArrowsPath by lazy {
+        Path().apply {
+            moveTo(15f, 5f); lineTo(19f, 9f); lineTo(15f, 13f)
+            moveTo(9f, 11f); lineTo(5f, 15f); lineTo(9f, 19f)
+        }
+    }
+    private val globeOval by lazy { RectF(8f, 3f, 16f, 21f) }
+    private val imageFrame by lazy { RectF(3.5f, 5f, 20.5f, 19f) }
+    private val selectAllDash by lazy { DashPathEffect(floatArrayOf(2f, 2f), 0f) }
 
     /** Draws [icon] centred at ([x], [y]), [size] pixels across. */
     fun draw(canvas: Canvas, icon: Icon, x: Float, y: Float, size: Float, color: Int) {
@@ -26,43 +118,29 @@ object Icons {
         paint.color = color
         paint.strokeWidth = 1.6f
         paint.style = Paint.Style.STROKE
-        path.reset()
         when (icon) {
-            Icon.SHIFT -> {
-                path.moveTo(12f, 4f); path.lineTo(20f, 12f); path.lineTo(15.5f, 12f); path.lineTo(15.5f, 19f)
-                path.lineTo(8.5f, 19f); path.lineTo(8.5f, 12f); path.lineTo(4f, 12f); path.close()
-                canvas.drawPath(path, paint)
-            }
+            Icon.SHIFT -> canvas.drawPath(shiftPath, paint)
             // On for one capital: a shorter arrow over a bar. Locked: the arrow filled.
             Icon.SHIFT_ON, Icon.SHIFT_LOCKED -> {
-                path.moveTo(12f, 4f); path.lineTo(19.5f, 11f); path.lineTo(15.5f, 11f); path.lineTo(15.5f, 15.5f)
-                path.lineTo(8.5f, 15.5f); path.lineTo(8.5f, 11f); path.lineTo(4.5f, 11f); path.close()
                 if (icon == Icon.SHIFT_LOCKED) paint.style = Paint.Style.FILL_AND_STROKE
-                canvas.drawPath(path, paint)
+                canvas.drawPath(shiftOnPath, paint)
                 canvas.drawLine(8.5f, 19f, 15.5f, 19f, paint)
             }
             Icon.DELETE -> {
-                path.moveTo(8f, 5f); path.lineTo(21f, 5f); path.lineTo(21f, 19f); path.lineTo(8f, 19f); path.lineTo(2.5f, 12f); path.close()
-                canvas.drawPath(path, paint)
+                canvas.drawPath(deletePath, paint)
                 canvas.drawLine(11.5f, 9f, 17.5f, 15f, paint)
                 canvas.drawLine(17.5f, 9f, 11.5f, 15f, paint)
             }
-            Icon.ENTER -> {
-                path.moveTo(19.5f, 8.5f); path.lineTo(19.5f, 13.5f); path.lineTo(4.5f, 13.5f)
-                canvas.drawPath(path, paint)
-                path.reset(); path.moveTo(8.5f, 9.5f); path.lineTo(4.5f, 13.5f); path.lineTo(8.5f, 17.5f)
-                canvas.drawPath(path, paint)
-            }
+            Icon.ENTER -> canvas.drawPath(enterPath, paint)
             Icon.GLOBE -> {
                 canvas.drawCircle(12f, 12f, 9f, paint)
-                canvas.drawOval(RectF(8f, 3f, 16f, 21f), paint)
+                canvas.drawOval(globeOval, paint)
                 canvas.drawLine(3f, 12f, 21f, 12f, paint)
             }
             // A picture: a frame with a hill and the sun
             Icon.IMAGE -> {
-                canvas.drawRoundRect(RectF(3.5f, 5f, 20.5f, 19f), 2f, 2f, paint)
-                path.moveTo(3.5f, 16.5f); path.lineTo(9f, 11f); path.lineTo(14f, 16f); path.lineTo(16f, 14f); path.lineTo(20.5f, 18f)
-                canvas.drawPath(path, paint)
+                canvas.drawRoundRect(imageFrame, 2f, 2f, paint)
+                canvas.drawPath(imageHillPath, paint)
                 canvas.drawCircle(15.5f, 9.5f, 1.6f, paint)
             }
             Icon.SEARCH -> {
@@ -70,30 +148,23 @@ object Icons {
                 canvas.drawLine(14.5f, 14.5f, 20f, 20f, paint)
             }
             Icon.SEND -> {
-                path.moveTo(3.5f, 4f); path.lineTo(21f, 12f); path.lineTo(3.5f, 20f); path.lineTo(6.5f, 12f); path.close()
-                canvas.drawPath(path, paint)
+                canvas.drawPath(sendPath, paint)
                 canvas.drawLine(6.5f, 12f, 13f, 12f, paint)
             }
             Icon.NEXT, Icon.PREVIOUS -> {
                 if (icon == Icon.PREVIOUS) canvas.scale(-1f, 1f, 12f, 12f)
                 canvas.drawLine(4f, 12f, 19f, 12f, paint)
-                path.moveTo(13f, 6f); path.lineTo(19f, 12f); path.lineTo(13f, 18f)
-                canvas.drawPath(path, paint)
+                canvas.drawPath(nextPath, paint)
             }
-            Icon.DONE -> {
-                path.moveTo(4f, 12.5f); path.lineTo(9.5f, 18f); path.lineTo(20f, 6.5f)
-                canvas.drawPath(path, paint)
-            }
+            Icon.DONE -> canvas.drawPath(donePath, paint)
             Icon.EXPAND, Icon.COLLAPSE -> {
                 if (icon == Icon.COLLAPSE) canvas.scale(1f, -1f, 12f, 12f)
-                path.moveTo(5f, 9f); path.lineTo(12f, 16f); path.lineTo(19f, 9f)
-                canvas.drawPath(path, paint)
+                canvas.drawPath(expandPath, paint)
             }
             Icon.INCOGNITO -> {
                 // A hat over a pair of round glasses
                 paint.style = Paint.Style.FILL
-                path.moveTo(6f, 10f); path.lineTo(8f, 3.5f); path.lineTo(16f, 3.5f); path.lineTo(18f, 10f); path.close()
-                canvas.drawPath(path, paint)
+                canvas.drawPath(incognitoHatPath, paint)
                 canvas.drawRect(2f, 10f, 22f, 12f, paint)
                 paint.style = Paint.Style.STROKE
                 canvas.drawCircle(7.5f, 17f, 3.2f, paint)
@@ -102,44 +173,47 @@ object Icons {
             }
             Icon.MORE -> {
                 paint.style = Paint.Style.FILL
-                for (x in listOf(6f, 12f, 18f)) canvas.drawCircle(x, 12f, 1.6f, paint)
+                canvas.drawCircle(6f, 12f, 1.6f, paint)
+                canvas.drawCircle(12f, 12f, 1.6f, paint)
+                canvas.drawCircle(18f, 12f, 1.6f, paint)
             }
             Icon.EMOJI -> {
                 canvas.drawCircle(12f, 12f, 9f, paint)
-                path.moveTo(8f, 14f); path.quadTo(12f, 18f, 16f, 14f)
-                canvas.drawPath(path, paint)
+                canvas.drawPath(emojiSmilePath, paint)
                 paint.style = Paint.Style.FILL
                 canvas.drawCircle(9f, 9.5f, 1.2f, paint)
                 canvas.drawCircle(15f, 9.5f, 1.2f, paint)
             }
             Icon.UNDO, Icon.REDO -> {
                 if (icon == Icon.REDO) canvas.scale(-1f, 1f, 12f, 12f)
-                path.moveTo(9f, 5f); path.lineTo(5f, 9f); path.lineTo(9f, 13f)
-                canvas.drawPath(path, paint)
-                path.reset(); path.moveTo(5f, 9f); path.lineTo(14f, 9f); path.quadTo(19f, 9f, 19f, 14f); path.lineTo(19f, 19f)
-                canvas.drawPath(path, paint)
+                canvas.drawPath(undoPath, paint)
             }
             Icon.CLIPBOARD, Icon.PASTE -> {
                 canvas.drawRect(5f, 5f, 19f, 21f, paint)
                 canvas.drawRect(9f, 3f, 15f, 7f, paint)
-                if (icon == Icon.CLIPBOARD) for (y in listOf(11f, 14f, 17f)) canvas.drawLine(8.5f, y, 15.5f, y, paint)
+                if (icon == Icon.CLIPBOARD) {
+                    canvas.drawLine(8.5f, 11f, 15.5f, 11f, paint)
+                    canvas.drawLine(8.5f, 14f, 15.5f, 14f, paint)
+                    canvas.drawLine(8.5f, 17f, 15.5f, 17f, paint)
+                }
             }
             Icon.MODES -> {
                 canvas.drawRect(2.5f, 6f, 21.5f, 18f, paint)
-                for (x in listOf(6f, 9.5f, 13f)) canvas.drawLine(x, 10f, x + 0.5f, 10f, paint)
+                canvas.drawLine(6f, 10f, 6.5f, 10f, paint)
+                canvas.drawLine(9.5f, 10f, 10f, 10f, paint)
+                canvas.drawLine(13f, 10f, 13.5f, 10f, paint)
                 canvas.drawLine(7f, 14.5f, 17f, 14.5f, paint)
                 canvas.drawCircle(18f, 10f, 1.6f, paint)
             }
             Icon.SELECT_ALL -> {
-                paint.pathEffect = android.graphics.DashPathEffect(floatArrayOf(2f, 2f), 0f)
+                paint.pathEffect = selectAllDash
                 canvas.drawRect(4f, 4f, 20f, 20f, paint)
                 paint.pathEffect = null
                 canvas.drawRect(8f, 8f, 16f, 16f, paint)
             }
             Icon.COPY -> {
                 canvas.drawRect(8f, 8f, 20f, 21f, paint)
-                path.moveTo(5f, 17f); path.lineTo(5f, 4f); path.lineTo(16f, 4f)
-                canvas.drawPath(path, paint)
+                canvas.drawPath(copyPath, paint)
             }
             Icon.CUT -> {
                 canvas.drawCircle(7f, 17f, 3f, paint)
@@ -148,9 +222,7 @@ object Icons {
                 canvas.drawLine(15f, 15f, 7f, 3f, paint)
             }
             Icon.PIN -> {
-                path.moveTo(9f, 3.5f); path.lineTo(15f, 3.5f); path.lineTo(14f, 10f); path.lineTo(17.5f, 14f)
-                path.lineTo(6.5f, 14f); path.lineTo(10f, 10f); path.close()
-                canvas.drawPath(path, paint)
+                canvas.drawPath(pinPath, paint)
                 canvas.drawLine(12f, 14f, 12f, 21f, paint)
             }
             Icon.CLOSE -> {
@@ -159,8 +231,7 @@ object Icons {
             }
             Icon.RECENT -> {
                 canvas.drawCircle(12f, 12f, 9f, paint)
-                path.moveTo(12f, 6.5f); path.lineTo(12f, 12f); path.lineTo(16f, 14.5f)
-                canvas.drawPath(path, paint)
+                canvas.drawPath(recentHandPath, paint)
             }
             // The modes: the keys' outline in the frame of the keyboard's space
             Icon.STANDARD, Icon.ONE_HANDED, Icon.SPLIT, Icon.FLOATING -> {
@@ -175,17 +246,17 @@ object Icons {
             }
             Icon.SWAP -> {
                 canvas.drawLine(4f, 9f, 19f, 9f, paint)
-                path.moveTo(15f, 5f); path.lineTo(19f, 9f); path.lineTo(15f, 13f)
-                canvas.drawPath(path, paint)
                 canvas.drawLine(5f, 15f, 20f, 15f, paint)
-                path.reset(); path.moveTo(9f, 11f); path.lineTo(5f, 15f); path.lineTo(9f, 19f)
-                canvas.drawPath(path, paint)
+                canvas.drawPath(swapArrowsPath, paint)
             }
             Icon.PLUS, Icon.MINUS -> {
                 canvas.drawLine(5f, 12f, 19f, 12f, paint)
                 if (icon == Icon.PLUS) canvas.drawLine(12f, 5f, 12f, 19f, paint)
             }
-            Icon.DRAG -> for (y in listOf(9f, 15f)) canvas.drawLine(5f, y, 19f, y, paint)
+            Icon.DRAG -> {
+                canvas.drawLine(5f, 9f, 19f, 9f, paint)
+                canvas.drawLine(5f, 15f, 19f, 15f, paint)
+            }
             // A cog: a ring with eight square teeth
             Icon.SETTINGS -> {
                 canvas.drawCircle(12f, 12f, 3f, paint)

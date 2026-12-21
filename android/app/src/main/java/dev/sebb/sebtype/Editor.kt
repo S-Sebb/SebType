@@ -195,6 +195,9 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
     private var blind = false
     /** The field says where its text starts in getSurroundingText (Android 12+): [check] reads that */
     private var surrounds = false
+    /** Reused UI-thread break iterators so Backspace and Delete-swipe avoid per-key ICU allocations. */
+    private val charBreaks by lazy { BreakIterator.getCharacterInstance() }
+    private val wordBreaks by lazy { BreakIterator.getWordInstance() }
 
     /**
      * What an engine's [write] last committed, with the cursor right after it (or after our composing text right
@@ -213,10 +216,22 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
     /**
      * Reads the field's text around the cursor: where the field says its cursor is, read with the text, becomes
      * ours. A word may be reopened only where the field says so (#280): one is placed by the cursor. A field
-     * that gives nothing is [blind].
+     * that gives nothing is [blind]. When [needPosition] is false (CJK context), avoids pulling the entire
+     * document via `getExtractedText()` if `getSurroundingText()` is unavailable.
      */
-    fun around(): Around {
+    fun around(needPosition: Boolean = true): Around {
         blind = false
+        if (!needPosition) {
+            val s = surroundingText(AROUND_BEFORE, 0)
+            if (s != null) return Around(s.before, "", false)
+            val before = ic?.getTextBeforeCursor(AROUND_BEFORE, 0)?.toString()
+            if (before == null) {
+                blind = true
+                model = null
+                return Around("", "", false)
+            }
+            return Around(before, "", false)
+        }
         val s = read(AROUND_BEFORE, 64)
         if (s != null) return Around(s.before, s.after, s.start == s.end)
         val ic = ic
@@ -444,9 +459,8 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
         }
         val before = ic.getTextBeforeCursor(32, 0)
         if (raw || before.isNullOrEmpty()) return key(KeyEvent.KEYCODE_DEL)
-        val breaks = BreakIterator.getCharacterInstance()
-        breaks.setText(before.toString())
-        val last = breaks.preceding(before.length).coerceAtLeast(0)
+        charBreaks.setText(before.toString())
+        val last = charBreaks.preceding(before.length).coerceAtLeast(0)
         val n = before.length - last
         ic.deleteSurroundingText(n, 0)
         model { delete(n, 0) }
@@ -477,6 +491,12 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
 
     /** The field's text before the cursor (up to [max] characters): English's context. */
     fun textBefore(max: Int = 1000): String = ic?.getTextBeforeCursor(max, 0)?.toString().orEmpty()
+
+    /** The field's text before the cursor, or null if the InputConnection cannot supply it. */
+    fun textBeforeOrNull(max: Int = 1000): String? = ic?.getTextBeforeCursor(max, 0)?.toString()
+
+    /** Whether [knownBefore] and [capsMode] can be answered from the local [model] with zero IPC. */
+    fun hasKnownModel(): Boolean = model?.let { checked && it.start == it.end } == true
 
     /** The start of the field's text after the cursor: the rest of a word English reopens. */
     fun textAfter(max: Int = 64): String = ic?.getTextAfterCursor(max, 0)?.toString().orEmpty()
@@ -601,9 +621,8 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
         if (whole) return 0
         val i = text.indexOfFirst { it.isWhitespace() }
         if (i < 0) return text.length
-        val breaks = BreakIterator.getCharacterInstance()
-        breaks.setText(text)
-        return breaks.following(i)
+        charBreaks.setText(text)
+        return charBreaks.following(i)
     }
 
     /**
@@ -612,12 +631,11 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
      * (or a punctuation mark) at a time rather than a sentence.
      */
     private fun wordsStart(text: String, words: Int): Int {
-        val breaks = BreakIterator.getWordInstance()
-        breaks.setText(text)
+        wordBreaks.setText(text)
         var i = text.length
         repeat(words) {
             while (i > 0 && text[i - 1].isWhitespace()) i--
-            if (i > 0) i = breaks.preceding(i).coerceAtLeast(0)
+            if (i > 0) i = wordBreaks.preceding(i).coerceAtLeast(0)
         }
         return i
     }
@@ -638,15 +656,16 @@ class Editor(private val ime: InputMethodService?, private val target: InputConn
      * the field's text before the cursor (or its own caps mode if the field is unreadable), using the same
      * abbreviation-aware rule as typed-letter casing (#728).
      */
-    fun capsMode(): Boolean {
+    fun capsMode(prefetchedBefore: String? = null, prefetchedLimit: Int = CAPS_CONTEXT): Boolean {
         val flags = capsFlags
         if (flags == 0) return false
         if (flags and InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS != 0) return true
         val m = model?.takeIf { checked && it.start == it.end }
         if (m != null) return shouldCapitalise(m.text, flags, m.start, m.atStart)
-        val before = ic?.getTextBeforeCursor(CAPS_CONTEXT, 0)?.toString()
+        val limit = if (prefetchedBefore != null) prefetchedLimit else CAPS_CONTEXT
+        val before = prefetchedBefore ?: ic?.getTextBeforeCursor(CAPS_CONTEXT, 0)?.toString()
         if (before != null) {
-            val atStart = before.length < CAPS_CONTEXT
+            val atStart = before.length < limit
             if (!atStart && isOnlyCapsPrefix(before)) return (ic?.getCursorCapsMode(flags) ?: 0) != 0
             return shouldCapitalise(before, flags, before.length, atStart)
         }

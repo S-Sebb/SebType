@@ -787,6 +787,7 @@ void JaStore::reload() {
   bigrams_.clear();
   bigramsDirty_ = false;
   walWrites_ = 0;
+  dirCreated_ = false;
 
   if (userDir_.empty()) {
     if (keepPendingBigrams) {
@@ -953,13 +954,23 @@ void JaStore::appendWal(const JaLearnedEntry &e) {
   if (userDir_.empty()) return;
   std::error_code ec;
   const fs::path udir = pathFromUtf8(userDir_);
-  fs::create_directories(udir, ec);
-  std::ofstream f(udir / "ja_learned.wal", std::ios::binary | std::ios::app);
-  if (!f) return;
+  const fs::path walPath = udir / "ja_learned.wal";
+  if (!dirCreated_) {
+    fs::create_directories(udir, ec);
+    if (!ec) dirCreated_ = true;
+  }
+  std::ofstream f(walPath, std::ios::binary | std::ios::app);
+  if (!f) {
+    fs::create_directories(udir, ec);
+    f.open(walPath, std::ios::binary | std::ios::app);
+    if (!f) return;
+    dirCreated_ = true;
+  }
   f << sanitizeField(e.reading) << '\t' << sanitizeField(e.surface) << '\t' << e.commits << '\t' << e.lastTime << '\t'
     << (e.deleted ? '1' : '0') << '\n';
+  // Defer full TSV compaction + fsync() to explicit save() (keyboard hide / idle / shutdown) so typing
+  // commits never stall on flash fsync().
   ++walWrites_;
-  if (walWrites_ >= kCompactThreshold) save();
 }
 
 void JaStore::save() {
@@ -1143,6 +1154,7 @@ void JaStore::forget() {
   bigrams_.clear();
   bigramsDirty_ = false;
   walWrites_ = 0;
+  dirCreated_ = false;
 
   if (!userDir_.empty()) {
     std::error_code ec;

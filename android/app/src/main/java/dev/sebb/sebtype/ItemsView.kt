@@ -11,6 +11,7 @@ import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import android.widget.OverScroller
 import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
@@ -60,23 +61,50 @@ abstract class ItemsView(context: Context, private val vertical: Boolean) : View
         itemAt(downX, downY)?.let { longPressed = onLongPress(it) }
     }
     private val a11y = Accessibility()
+    private val a11yManager = context.getSystemService(AccessibilityManager::class.java)
+    private var a11yInvalidatePending = false
+    private val a11yInvalidate = Runnable {
+        a11yInvalidatePending = false
+        a11y.invalidateRoot()
+    }
+
+    private companion object {
+        const val A11Y_THROTTLE_MS = 100L
+    }
 
     init {
         ViewCompat.setAccessibilityDelegate(this, a11y)
+    }
+
+    protected fun invalidateA11y() {
+        val mgr = a11yManager
+        if (mgr == null || !mgr.isEnabled) return
+        if (a11yInvalidatePending) return
+        a11yInvalidatePending = true
+        postDelayed(a11yInvalidate, if (mgr.isTouchExplorationEnabled) 0L else A11Y_THROTTLE_MS)
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        removeCallbacks(a11yInvalidate)
+        a11yInvalidatePending = false
     }
 
     protected abstract fun onTap(item: Item)
     protected abstract fun drawItem(canvas: Canvas, item: Item)
     /** A long press on [item]; true if it did something, and the touch then doesn't tap */
     protected open fun onLongPress(item: Item) = false
+    /** Called when [scroll] changes so subclasses can lazily materialize additional pages. */
+    protected open fun onScrollChanged(scroll: Float) {}
 
     /** Scrolls to [pos] along the scroll axis */
     protected fun scrollTo(pos: Float) {
         scroller.forceFinished(true)
         snapTarget = null
         scroll = pos.coerceIn(0f, maxScroll())
+        onScrollChanged(scroll)
         invalidate()
-        a11y.invalidateRoot()
+        invalidateA11y()
     }
 
     /** Animates smoothly to [target], snapping to the exact float coordinate when the animation finishes. */
@@ -119,7 +147,13 @@ abstract class ItemsView(context: Context, private val vertical: Boolean) : View
             }
         }
         invalidate()
-        a11y.invalidateRoot()
+        invalidateA11y()
+    }
+
+    /** Updates [items] and [extent] without interrupting an active scroll or snap animation. */
+    protected fun updateItemsInPlace(items: List<Item>, extent: Float) {
+        this.items = items
+        this.extent = extent
     }
 
     /** The part of the view the scrolling items show in, along the scroll axis */
@@ -133,21 +167,41 @@ abstract class ItemsView(context: Context, private val vertical: Boolean) : View
             scroll = (if (vertical) scroller.currY else scroller.currX).toFloat()
             if (scroller.isFinished) {
                 snapTarget?.let { scroll = it; snapTarget = null }
-                a11y.invalidateRoot()
+                onScrollChanged(scroll)
+                invalidateA11y()
             } else {
+                onScrollChanged(scroll)
                 postInvalidateOnAnimation()
             }
         } else if (snapTarget != null) {
             scroll = snapTarget!!
             snapTarget = null
-            a11y.invalidateRoot()
+            onScrollChanged(scroll)
+            invalidateA11y()
         }
+        val list = items
+        val n = list.size
+        val viewStart = scroll
+        val viewEnd = scroll + viewport()
         canvas.save()
         clipScrolling(canvas)
         if (vertical) canvas.translate(0f, origin() - scroll) else canvas.translate(origin() - scroll, 0f)
-        items.filter { !it.fixed }.forEach { drawItem(canvas, it) }
+        for (i in 0 until n) {
+            val item = list[i]
+            if (item.fixed) continue
+            val r = item.rect
+            if (vertical) {
+                if (r.bottom <= viewStart || r.top >= viewEnd) continue
+            } else {
+                if (r.right <= viewStart || r.left >= viewEnd) continue
+            }
+            drawItem(canvas, item)
+        }
         canvas.restore()
-        items.filter { it.fixed }.forEach { drawItem(canvas, it) }
+        for (i in 0 until n) {
+            val item = list[i]
+            if (item.fixed) drawItem(canvas, item)
+        }
     }
 
     /** Where the scrolling items start in the view, along the scroll axis */
@@ -187,6 +241,7 @@ abstract class ItemsView(context: Context, private val vertical: Boolean) : View
                 }
                 if (dragging) {
                     scroll = (scroll + lastPos - pos).coerceIn(0f, maxScroll())
+                    onScrollChanged(scroll)
                     invalidate()
                 }
                 lastPos = pos
@@ -207,7 +262,7 @@ abstract class ItemsView(context: Context, private val vertical: Boolean) : View
                         else scroller.fling(scroll.roundToInt(), 0, speed.roundToInt(), 0, 0, max, 0, 0)
                         postInvalidateOnAnimation()
                     }
-                    a11y.invalidateRoot()
+                    invalidateA11y()
                 } else {
                     if (!dragging && !longPressed) itemAt(e.x, e.y)?.let { onTap(it) }
                     // If ACTION_DOWN interrupted an in-flight page-snap and the touch ended without dragging,

@@ -22,7 +22,8 @@ using namespace sebtype;
 
 namespace {
 
-constexpr int kMaxCandidates = 128;  // what the bar scrolls through
+constexpr int kInitialCandidates = 32;  // initial window while bar is collapsed (more fetched on scroll/expand)
+constexpr int kMaxCandidates = 128;     // full candidate pool for scrolling & expanded CandidateGrid
 
 std::mutex lock;
 std::unique_ptr<Core> core;
@@ -62,6 +63,9 @@ void stderrToLog() {
 
 JavaVM *vm;
 jclass nativeCore;
+jclass stringClass;
+jclass nativeStateClass;
+jmethodID nativeStateInit;
 jmethodID englishReady, chineseReady, japaneseReady;
 
 // The models' rankings and next words come from their worker threads: the keyboard is told through
@@ -129,7 +133,7 @@ jstring jstr(JNIEnv *env, const std::string &s) {
 }
 
 jobjectArray jstrings(JNIEnv *env, const std::vector<std::string> &list) {
-  jobjectArray out = env->NewObjectArray(static_cast<jsize>(list.size()), env->FindClass("java/lang/String"), nullptr);
+  jobjectArray out = env->NewObjectArray(static_cast<jsize>(list.size()), stringClass, nullptr);
   for (size_t i = 0; i < list.size(); ++i) {
     jstring s = jstr(env, list[i]);
     env->SetObjectArrayElement(out, static_cast<jsize>(i), s);
@@ -166,32 +170,42 @@ jobject state(JNIEnv *env, bool taken) {
   const Edit edit = core->takeEdit();
   const Preedit p = core->preedit();
   std::vector<std::string> segments;
+  segments.reserve(p.segments.size());
   std::vector<jboolean> highlights;
+  highlights.reserve(p.segments.size());
   for (const auto &s : p.segments) {
     segments.push_back(s.text);
     highlights.push_back(s.highlight);
   }
   const int cursor = p.cursor < 0 ? -1 : static_cast<int>(utf16(p.text().substr(0, p.cursor)).size());
-  std::vector<std::string> texts, comments;
-  for (const auto &c : core->candidates(kMaxCandidates)) {
-    texts.push_back(c.text);
-    comments.push_back(c.comment);
-  }
+  const auto allCands = core->candidates(kInitialCandidates + 1);
+  const bool hasMore = static_cast<int>(allCands.size()) > kInitialCandidates;
+  const size_t candCount = std::min<size_t>(allCands.size(), static_cast<size_t>(kInitialCandidates));
+  std::vector<std::string> texts;
+  texts.reserve(candCount);
+  for (size_t i = 0; i < candCount; ++i) texts.push_back(allCands[i].text);
   const std::vector<std::string> prefixes = core->syllablePrefixes();
   // Of the list just made: a hold that ended since still asks again (#711)
   Engine *engine = core->running(core->language());
   const int listHeld = engine ? static_cast<int>(engine->listHeld().count()) : 0;
+
+  jstring jcommit = jstr(env, commit);
+  jobjectArray jsegments = jstrings(env, segments);
   jbooleanArray highlighted = env->NewBooleanArray(static_cast<jsize>(highlights.size()));
   env->SetBooleanArrayRegion(highlighted, 0, static_cast<jsize>(highlights.size()), highlights.data());
+  jobjectArray jtexts = jstrings(env, texts);
+  jobjectArray jprefixes = jstrings(env, prefixes);
 
-  jclass cls = env->FindClass("dev/sebb/sebtype/core/NativeState");
-  jmethodID init = env->GetMethodID(
-      cls, "<init>",
-      "(ZLjava/lang/String;IIIZII[Ljava/lang/String;[ZI[Ljava/lang/String;[Ljava/lang/String;II[Ljava/lang/String;)V");
-  return env->NewObject(cls, init, taken, jstr(env, commit), edit.deleteBefore, edit.deleteAfter, edit.cursor,
-                        jboolean(edit.recompose), edit.composeBefore, edit.composeAfter, jstrings(env, segments),
-                        highlighted, cursor, jstrings(env, texts), jstrings(env, comments), core->highlighted(),
-                        listHeld, jstrings(env, prefixes));
+  jobject obj = env->NewObject(nativeStateClass, nativeStateInit, taken, jcommit, edit.deleteBefore, edit.deleteAfter,
+                               edit.cursor, jboolean(edit.recompose), edit.composeBefore, edit.composeAfter, jsegments,
+                               highlighted, cursor, jtexts, core->highlighted(), listHeld, jprefixes,
+                               jboolean(hasMore));
+  env->DeleteLocalRef(jcommit);
+  env->DeleteLocalRef(jsegments);
+  env->DeleteLocalRef(highlighted);
+  env->DeleteLocalRef(jtexts);
+  env->DeleteLocalRef(jprefixes);
+  return obj;
 }
 
 void configure(JNIEnv *env, jclass, jstring chineseUser, jstring japaneseUser, jstring legacyMozcDir, jstring conf) {
@@ -383,7 +397,8 @@ jobject selectCandidate(JNIEnv *env, jclass, jint index, jstring expected) {
   std::lock_guard g(lock);
   if (expected) {
     if (!core->running(core->language())) return nullptr;
-    const std::vector<Candidate> list = core->candidates(kMaxCandidates);
+    const int fetch = std::min(kMaxCandidates, std::max(index + 1, kInitialCandidates));
+    const std::vector<Candidate> list = core->candidates(fetch);
     if (index < 0 || static_cast<size_t>(index) >= list.size() || utf16(list[index].text) != jstr16(env, expected))
       return nullptr;
   }
@@ -451,6 +466,18 @@ jobject japaneseState(JNIEnv *env, jclass) {
   std::lock_guard g(lock);
   if (core->language() != Lang::Japanese || !core->running(Lang::Japanese)) return nullptr;
   return state(env, true);
+}
+
+// Lazily fetches the full 128-candidate window on demand (scrolling near end or expanding CandidateGrid).
+jobjectArray moreCandidates(JNIEnv *env, jclass, jint l) {
+  std::lock_guard g(lock);
+  const Lang target = lang(l);
+  if (core->language() != target || !core->running(target)) return nullptr;
+  const auto all = core->candidates(kMaxCandidates);
+  std::vector<std::string> texts;
+  texts.reserve(all.size());
+  for (const auto &c : all) texts.push_back(c.text);
+  return jstrings(env, texts);
 }
 
 void setAlternate(JNIEnv *, jclass, jboolean on) {
@@ -545,6 +572,7 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *javaVm, void *) {
       {"state", st.c_str(), reinterpret_cast<void *>(current)},
       {"chineseState", st.c_str(), reinterpret_cast<void *>(chineseState)},
       {"japaneseState", st.c_str(), reinterpret_cast<void *>(japaneseState)},
+      {"moreCandidates", "(I)[Ljava/lang/String;", reinterpret_cast<void *>(moreCandidates)},
       {"settle", st.c_str(), reinterpret_cast<void *>(settle)},
       {"setAlternate", "(Z)V", reinterpret_cast<void *>(setAlternate)},
       {"start", "(I)Z", reinterpret_cast<void *>(start)},
@@ -559,6 +587,16 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *javaVm, void *) {
   jclass cls = env->FindClass("dev/sebb/sebtype/core/NativeCore");
   if (!cls || env->RegisterNatives(cls, methods, sizeof(methods) / sizeof(methods[0])) != JNI_OK) return JNI_ERR;
   nativeCore = static_cast<jclass>(env->NewGlobalRef(cls));
+  jclass strCls = env->FindClass("java/lang/String");
+  if (!strCls) return JNI_ERR;
+  stringClass = static_cast<jclass>(env->NewGlobalRef(strCls));
+  jclass stateCls = env->FindClass("dev/sebb/sebtype/core/NativeState");
+  if (!stateCls) return JNI_ERR;
+  nativeStateClass = static_cast<jclass>(env->NewGlobalRef(stateCls));
+  nativeStateInit = env->GetMethodID(
+      stateCls, "<init>",
+      "(ZLjava/lang/String;IIIZII[Ljava/lang/String;[ZI[Ljava/lang/String;II[Ljava/lang/String;Z)V");
+  if (!nativeStateInit) return JNI_ERR;
   englishReady = env->GetStaticMethodID(cls, "englishReady", "()V");
   chineseReady = env->GetStaticMethodID(cls, "chineseReady", "()V");
   japaneseReady = env->GetStaticMethodID(cls, "japaneseReady", "()V");

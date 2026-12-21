@@ -65,6 +65,10 @@
 #include <unordered_map>
 #include <utility>
 
+#ifdef __ANDROID__
+#include <sys/resource.h>
+#endif
+
 #include "trace.h"
 #include "zh_lm.h"
 
@@ -1567,6 +1571,9 @@ class Chinese final : public Engine {
   }
 
   void work() {
+#ifdef __ANDROID__
+    setpriority(PRIO_PROCESS, 0, 5);
+#endif
     std::unique_ptr<zh_lm::Model> model;
     const Converter s2t([this](std::string_view s) { return rime_->toTraditional(s); }),
         t2s([this](std::string_view s) { return rime_->toSimplified(s); });

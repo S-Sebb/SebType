@@ -159,6 +159,8 @@ object NativeCore {
     @JvmStatic external fun chineseState(): NativeState?
     /** [state] while 日本語 is the language and its engine runs, else null: it never starts a stopped engine. */
     @JvmStatic external fun japaneseState(): NativeState?
+    /** Full candidate list (up to 128) for [lang] when still active and running, else null. */
+    @JvmStatic external fun moreCandidates(lang: Int): Array<String>?
     /** 简 ⇄ 繁, あ ⇄ ア */
     @JvmStatic external fun setAlternate(on: Boolean)
 
@@ -175,29 +177,31 @@ object NativeCore {
     /** Error message from the last [forget] call on a running engine, or empty if it succeeded. */
     @JvmStatic external fun forgetError(lang: Int): String
 
+    private fun postAsync(action: Runnable) {
+        main.sendMessage(Message.obtain(main, action).apply { isAsynchronous = true })
+    }
+
+    private val dispatchEnglishReady = Runnable { onEnglishReady?.run() }
+    private val dispatchChineseReady = Runnable { onChineseReady?.run() }
+    private val dispatchJapaneseReady = Runnable { onJapaneseReady?.run() }
+
     /** Called on the main thread when English's model has ranked the word typed or found the next words. */
     @Volatile @JvmStatic var onEnglishReady: Runnable? = null
 
     /** From English's worker thread (sebtype_jni.cpp) */
-    @JvmStatic fun englishReady() {
-        main.post { onEnglishReady?.run() }
-    }
+    @JvmStatic fun englishReady() = postAsync(dispatchEnglishReady)
 
     /** Called on the main thread when 中文's model has ranked what is typed or found the next words. */
     @Volatile @JvmStatic var onChineseReady: Runnable? = null
 
     /** From 中文's model's worker thread (sebtype_jni.cpp) */
-    @JvmStatic fun chineseReady() {
-        main.post { onChineseReady?.run() }
-    }
+    @JvmStatic fun chineseReady() = postAsync(dispatchChineseReady)
 
     /** Called on the main thread when 日本語's model has ranked what is typed or found the next words. */
     @Volatile @JvmStatic var onJapaneseReady: Runnable? = null
 
     /** From 日本語's model's worker thread (sebtype_jni.cpp) */
-    @JvmStatic fun japaneseReady() {
-        main.post { onJapaneseReady?.run() }
-    }
+    @JvmStatic fun japaneseReady() = postAsync(dispatchJapaneseReady)
 
     /** X11's keysym for a character: Latin-1 as it is, the rest as Unicode keysyms. */
     @JvmStatic fun charSym(codePoint: Int) = if(codePoint < 0x100) codePoint else 0x1000000 + codePoint
@@ -230,13 +234,14 @@ class NativeState(
     /** In the preedit; -1 for none */
     @JvmField val cursor: Int,
     @JvmField val candidates: Array<String>,
-    @JvmField val comments: Array<String>,
     /** The highlighted candidate, -1 for none */
     @JvmField val selected: Int,
     /** For how many ms more the candidates stay as they were, waiting for 中文's model's list for this key (#711) */
     @JvmField val listHeldMs: Int = 0,
     /** Valid 9-key Chinese Pinyin syllable prefixes for the current unlocked digit span (#739). */
     @JvmField val syllablePrefixes: Array<String> = emptyArray(),
+    /** Whether more candidates exist beyond [candidates] (fetched lazily on scroll or grid expand). */
+    @JvmField val hasMoreCandidates: Boolean = false,
 ) {
     /** When to ask again for the list ([listHeldMs]), from when the state was read, not shown (#711) */
     val heldUntil = if (listHeldMs > 0) android.os.SystemClock.uptimeMillis() + listHeldMs else 0L

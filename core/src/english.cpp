@@ -29,6 +29,10 @@
 #include <unordered_set>
 #include <utility>
 
+#ifdef __ANDROID__
+#include <sys/resource.h>
+#endif
+
 #include "en_decoder.h"
 #include "en_dict.h"
 #include "en_store.h"
@@ -1469,6 +1473,9 @@ class English : public Engine {
   }
 
   void work() {
+#ifdef __ANDROID__
+    setpriority(PRIO_PROCESS, 0, 5);
+#endif
     std::unique_lock l(mutex_);
     for (;;) {
       wake_.wait(l, [&] { return stop_ || (loadAsked_ && !loadTried_) || ((rankWanted_ || nextWanted_) && model_ready_); });

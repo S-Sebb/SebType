@@ -398,6 +398,7 @@ void UserStore::reload() {
   myWords_.clear();
   userWords_.clear();
   walWrites_ = 0;
+  dirCreated_ = false;
 
   if (userDir_.empty()) {
     rebuildIndex();
@@ -647,13 +648,24 @@ void UserStore::appendWal(const LearnedEntry &e) {
   if (userDir_.empty()) return;
   ProfileLock lock(userDir_);
   const fs::path dir = u8path(userDir_);
+  const fs::path walPath = dir / "zh_learned.wal";
   std::error_code ec;
-  fs::create_directories(dir, ec);
-  std::ofstream out(dir / "zh_learned.wal", std::ios::binary | std::ios::app);
-  if (!out) return;
+  if (!dirCreated_) {
+    fs::create_directories(dir, ec);
+    if (!ec) dirCreated_ = true;
+  }
+  std::ofstream out(walPath, std::ios::binary | std::ios::app);
+  if (!out) {
+    fs::create_directories(dir, ec);
+    out.open(walPath, std::ios::binary | std::ios::app);
+    if (!out) return;
+    dirCreated_ = true;
+  }
   out << e.code << '\t' << e.text << '\t' << e.commits << '\t' << e.lastTime << '\t' << (e.deleted ? '1' : '0') << '\n';
   out.flush();
-  if (++walWrites_ >= kCompactThreshold) saveLocked();
+  // Defer full TSV compaction + fsync() to explicit save() (keyboard hide / idle / shutdown) so typing
+  // commits never stall on flash fsync(). Reload replays any uncompacted WAL on startup.
+  ++walWrites_;
 }
 
 void UserStore::save() {
