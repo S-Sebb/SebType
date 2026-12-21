@@ -107,35 +107,72 @@ pub fn apply_resolved_to_curl(cmd: &mut Command, url: &str, resolved: &ResolvedP
     cmd.env("NO_PROXY", no_proxy);
 }
 
-/// Redacts embedded credentials from error messages, plus any literal credentials from an injected
-/// proxy URL, so proxy passwords are never shown in UI errors or logs.
+const PROXY_ENV_VARS: [&str; 6] = [
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+];
+
+/// Redacts embedded credentials from error messages, plus any literal (and percent-decoded)
+/// credentials from an injected system proxy or active proxy environment variables, so proxy
+/// passwords are never shown in UI errors or logs.
 pub fn sanitize_error_with_proxy(msg: &str, injected_proxy: Option<&str>) -> String {
+    sanitize_error_with_env_and_proxy(msg, injected_proxy, |k| std::env::var(k).ok())
+}
+
+fn sanitize_error_with_env_and_proxy(
+    msg: &str,
+    injected_proxy: Option<&str>,
+    get_env: impl Fn(&str) -> Option<String>,
+) -> String {
     let mut cleaned = msg.to_string();
-    if let Some(proxy_url) = injected_proxy {
-        if let Some((_, rest)) = proxy_url.split_once("://") {
-            let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-            let auth = &rest[..auth_end];
-            if let Some((userinfo, _)) = auth.rsplit_once('@') {
-                if !userinfo.is_empty() {
-                    cleaned = cleaned.replace(userinfo, "***");
-                    let decoded = percent_decode(userinfo);
-                    if decoded != userinfo && !decoded.is_empty() {
-                        cleaned = cleaned.replace(&decoded, "***");
-                    }
-                    if let Some((_, pass)) = userinfo.split_once(':') {
-                        if !pass.is_empty() {
-                            cleaned = cleaned.replace(pass, "***");
-                            let decoded_pass = percent_decode(pass);
-                            if decoded_pass != pass && !decoded_pass.is_empty() {
-                                cleaned = cleaned.replace(&decoded_pass, "***");
-                            }
-                        }
-                    }
+    let mut proxies: Vec<String> = Vec::new();
+    if let Some(p) = injected_proxy {
+        proxies.push(p.to_string());
+    }
+    for key in PROXY_ENV_VARS {
+        if let Some(val) = get_env(key) {
+            if !val.trim().is_empty() {
+                proxies.push(val);
+            }
+        }
+    }
+    for proxy_url in &proxies {
+        cleaned = redact_literal_proxy_credentials(&cleaned, proxy_url);
+    }
+    sanitize_error(&cleaned)
+}
+
+fn redact_literal_proxy_credentials(msg: &str, proxy_url: &str) -> String {
+    let rest = proxy_url
+        .split_once("://")
+        .map_or(proxy_url.trim(), |(_, r)| r);
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let auth = &rest[..auth_end];
+    let Some((userinfo, _)) = auth.rsplit_once('@') else {
+        return msg.to_string();
+    };
+    let mut cleaned = msg.to_string();
+    if !userinfo.is_empty() {
+        cleaned = cleaned.replace(userinfo, "***");
+        let decoded = percent_decode(userinfo);
+        if decoded != userinfo && !decoded.is_empty() {
+            cleaned = cleaned.replace(&decoded, "***");
+        }
+        if let Some((_, pass)) = userinfo.split_once(':') {
+            if !pass.is_empty() {
+                cleaned = cleaned.replace(pass, "***");
+                let decoded_pass = percent_decode(pass);
+                if decoded_pass != pass && !decoded_pass.is_empty() {
+                    cleaned = cleaned.replace(&decoded_pass, "***");
                 }
             }
         }
     }
-    sanitize_error(&cleaned)
+    cleaned
 }
 
 /// Redacts embedded credentials (`scheme://user:pass@host` -> `scheme://***@host` and schemeless
@@ -2452,6 +2489,18 @@ Proxy Config Script=http://127.0.0.1:7890/pac
         );
         assert!(!s.contains("p@ss,word!"), "{s}");
         assert!(!s.contains("alice"), "{s}");
+
+        // Explicit proxy env var credentials containing quotes (e.g. `'`) are also redacted even
+        // when no system proxy was injected.
+        let env_redacted = sanitize_error_with_env_and_proxy(
+            "client: (5) Unsupported proxy syntax in 'http://user:pa'ss@localhost:bad': Malformed",
+            None,
+            env_from(&[("HTTPS_PROXY", "http://user:pa'ss@localhost:bad")]),
+        );
+        assert!(
+            !env_redacted.contains("pa'ss") && !env_redacted.contains("user:"),
+            "env proxy credentials leaked: {env_redacted}"
+        );
     }
 
     #[test]
