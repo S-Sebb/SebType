@@ -1,6 +1,7 @@
 // SebType on Windows: the text service's DLL, its COM class and registration as Windows' 中文 and 日本語
 // input methods (Decisions #2, #92: short names, no "SebType"). English (kClsidEn) lives in its own
 // lightweight sebtype-en.dll (#855). Apache-2.0, SebType.
+#include "reg_util.h"
 #include "resource.h"
 #include "tip.h"
 
@@ -18,16 +19,25 @@ namespace {
 class Factory final : public IClassFactory {
  public:
   STDMETHODIMP QueryInterface(REFIID riid, void **out) override {
+    if (!out) return E_INVALIDARG;
     if (riid == IID_IUnknown || riid == IID_IClassFactory) {
       *out = this;
+      AddRef();
       return S_OK;
     }
     *out = nullptr;
     return E_NOINTERFACE;
   }
-  STDMETHODIMP_(ULONG) AddRef() override { return 2; }  // static
-  STDMETHODIMP_(ULONG) Release() override { return 1; }
+  STDMETHODIMP_(ULONG) AddRef() override {
+    ++dllRefs;
+    return static_cast<ULONG>(++refs_);
+  }
+  STDMETHODIMP_(ULONG) Release() override {
+    --dllRefs;
+    return static_cast<ULONG>(--refs_);
+  }
   STDMETHODIMP CreateInstance(IUnknown *outer, REFIID riid, void **out) override {
+    if (!out) return E_INVALIDARG;
     *out = nullptr;
     if (outer) return CLASS_E_NOAGGREGATION;
     auto *service = new (std::nothrow) TextService();
@@ -40,6 +50,9 @@ class Factory final : public IClassFactory {
     lock ? ++dllRefs : --dllRefs;
     return S_OK;
   }
+
+ private:
+  std::atomic<long> refs_{0};
 };
 
 Factory factory;
@@ -66,40 +79,6 @@ const Profile kProfiles[] = {
     {kLangJa, &kProfileJa, L"日本語"},
 };
 
-std::wstring clsidKey(REFCLSID clsid) {
-  wchar_t str[39];
-  StringFromGUID2(clsid, str, 39);
-  return std::wstring(L"CLSID\\") + str;
-}
-
-HRESULT registerClsid(REFCLSID clsid, const wchar_t *path) {
-  HKEY key = nullptr;
-  if (RegCreateKeyExW(HKEY_CLASSES_ROOT, (clsidKey(clsid) + L"\\InprocServer32").c_str(), 0, nullptr, 0, KEY_WRITE,
-                      nullptr, &key, nullptr) != ERROR_SUCCESS)
-    return E_FAIL;
-  RegSetValueExW(key, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE *>(path),
-                 static_cast<DWORD>((wcslen(path) + 1) * sizeof(wchar_t)));
-  static const wchar_t kApartment[] = L"Apartment";
-  RegSetValueExW(key, L"ThreadingModel", 0, REG_SZ, reinterpret_cast<const BYTE *>(kApartment), sizeof(kApartment));
-  RegCloseKey(key);
-  return S_OK;
-}
-
-// Removes any IconFile/IconIndex left by an older SebType install (<=0.6.2) or empty registration (#845).
-void clearProfileIcon(REFCLSID clsid, LANGID lang, REFGUID profile) {
-  wchar_t clsidStr[39], profileStr[39], langHex[16];
-  if (!StringFromGUID2(clsid, clsidStr, 39) || !StringFromGUID2(profile, profileStr, 39)) return;
-  swprintf_s(langHex, L"0x%08X", static_cast<unsigned>(lang));
-  const std::wstring subkey = std::wstring(L"SOFTWARE\\Microsoft\\CTF\\TIP\\") + clsidStr +
-                              L"\\LanguageProfile\\" + langHex + L"\\" + profileStr;
-  HKEY key = nullptr;
-  if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.c_str(), 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &key) == ERROR_SUCCESS) {
-    RegDeleteValueW(key, L"IconFile");
-    RegDeleteValueW(key, L"IconIndex");
-    RegCloseKey(key);
-  }
-}
-
 HRESULT registerServer() {
   wchar_t path[MAX_PATH];
   const DWORD len = GetModuleFileNameW(dllInstance, path, MAX_PATH);
@@ -122,13 +101,7 @@ HRESULT registerServer() {
   profiles->Release();
   if (FAILED(hr)) return hr;
 
-  ITfCategoryMgr *categories = nullptr;
-  hr = CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER, IID_ITfCategoryMgr,
-                        reinterpret_cast<void **>(&categories));
-  if (FAILED(hr)) return hr;
-  for (const GUID *c : kCategories) categories->RegisterCategory(kClsid, *c, kClsid);
-  categories->Release();
-  return S_OK;
+  return registerCategories(kClsid, kCategories, std::size(kCategories));
 }
 
 HRESULT unregisterServer() {
@@ -138,12 +111,7 @@ HRESULT unregisterServer() {
     for (const Profile &p : kProfiles) profiles->UnregisterProfile(kClsid, p.lang, *p.guid, 0);
     profiles->Release();
   }
-  ITfCategoryMgr *categories = nullptr;
-  if (SUCCEEDED(CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER, IID_ITfCategoryMgr,
-                                 reinterpret_cast<void **>(&categories)))) {
-    for (const GUID *c : kCategories) categories->UnregisterCategory(kClsid, *c, kClsid);
-    categories->Release();
-  }
+  unregisterCategories(kClsid, kCategories, std::size(kCategories));
   // The two above leave their emptied keys; this removes the text service's whole key, as Mozc and Weasel do.
   ITfInputProcessorProfiles *tip = nullptr;
   if (SUCCEEDED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
@@ -151,7 +119,8 @@ HRESULT unregisterServer() {
     tip->Unregister(kClsid);
     tip->Release();
   }
-  RegDeleteTreeW(HKEY_CLASSES_ROOT, clsidKey(kClsid).c_str());
+  const std::wstring key = clsidKey(kClsid);
+  if (!key.empty()) RegDeleteTreeW(HKEY_CLASSES_ROOT, key.c_str());
   return S_OK;
 }
 
@@ -172,7 +141,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
 
 STDAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void **out) {
   if (clsid == kClsid) return factory.QueryInterface(riid, out);
-  *out = nullptr;
+  if (out) *out = nullptr;
   return CLASS_E_CLASSNOTAVAILABLE;
 }
 

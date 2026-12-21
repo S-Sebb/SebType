@@ -1195,8 +1195,12 @@ namespace SebTypeSetupTest {
       }
       $dll = (Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\CLSID\$Clsid\InprocServer32" -ErrorAction SilentlyContinue).'(default)'
       if ($dll -ne "$App\sebtype.dll") { throw "the text service is registered as '$dll'" }
+      $dll32 = (Get-ItemProperty "HKLM:\SOFTWARE\Classes\WOW6432Node\CLSID\$Clsid\InprocServer32" -ErrorAction SilentlyContinue).'(default)'
+      if ($dll32 -ne "$App\x86\sebtype.dll") { throw "the 32-bit text service is registered as '$dll32'" }
       $enDll = (Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\CLSID\$EnClsid\InprocServer32" -ErrorAction SilentlyContinue).'(default)'
       if ($enDll -ne "$App\sebtype-en.dll") { throw "the English text service is registered as '$enDll'" }
+      $enDll32 = (Get-ItemProperty "HKLM:\SOFTWARE\Classes\WOW6432Node\CLSID\$EnClsid\InprocServer32" -ErrorAction SilentlyContinue).'(default)'
+      if ($enDll32 -ne "$App\x86\sebtype-en.dll") { throw "the 32-bit English text service is registered as '$enDll32'" }
       $menu = Start-Menu
       if ($menu -notmatch '^SebType[^,]*\.lnk$') { throw "the Start menu has '$menu', want only SebType's settings shortcut" }
       "$(Split-Path -Leaf $setup) in $App; SebType's text service registered, no Weasel or Mozc; Start menu: $menu"

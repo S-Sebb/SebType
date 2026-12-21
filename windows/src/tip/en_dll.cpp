@@ -3,6 +3,7 @@
 // have an older sebtype.dll mapped, and publishing a lightweight GUID_LBI_INPUTMODE button lets Windows 11
 // render the 1:1 DPI-matched English tray icon beside ENG without 32->16 downscale blur. Apache-2.0, SebType.
 #include "guids.h"
+#include "reg_util.h"
 #include "resource.h"
 
 #include <ctfutb.h>
@@ -11,8 +12,8 @@
 
 #include <atomic>
 #include <cwchar>
+#include <iterator>
 #include <new>
-#include <string>
 
 namespace sebtype::win {
 namespace {
@@ -150,14 +151,16 @@ class EnglishService final : public ITfTextInputProcessorEx {
     if (threadMgr_ || button_) Deactivate();
     threadMgr_ = threadMgr;
     threadMgr_->AddRef();
-    button_ = new (std::nothrow) EnglishLangBarButton();
-    if (!button_) {
-      Deactivate();
-      return E_OUTOFMEMORY;
-    }
     ITfLangBarItemMgr *items = nullptr;
-    if (SUCCEEDED(threadMgr_->QueryInterface(IID_ITfLangBarItemMgr, reinterpret_cast<void **>(&items)))) {
-      items->AddItem(button_);
+    if (SUCCEEDED(threadMgr_->QueryInterface(IID_ITfLangBarItemMgr, reinterpret_cast<void **>(&items))) && items) {
+      auto *btn = new (std::nothrow) EnglishLangBarButton();
+      if (btn) {
+        if (SUCCEEDED(items->AddItem(btn))) {
+          button_ = btn;
+        } else {
+          btn->Release();
+        }
+      }
       items->Release();
     }
     return S_OK;
@@ -166,7 +169,7 @@ class EnglishService final : public ITfTextInputProcessorEx {
     if (button_) {
       if (threadMgr_) {
         ITfLangBarItemMgr *items = nullptr;
-        if (SUCCEEDED(threadMgr_->QueryInterface(IID_ITfLangBarItemMgr, reinterpret_cast<void **>(&items)))) {
+        if (SUCCEEDED(threadMgr_->QueryInterface(IID_ITfLangBarItemMgr, reinterpret_cast<void **>(&items))) && items) {
           items->RemoveItem(button_);
           items->Release();
         }
@@ -193,13 +196,20 @@ class EnglishFactory final : public IClassFactory {
     if (!out) return E_INVALIDARG;
     if (riid == IID_IUnknown || riid == IID_IClassFactory) {
       *out = this;
+      AddRef();
       return S_OK;
     }
     *out = nullptr;
     return E_NOINTERFACE;
   }
-  STDMETHODIMP_(ULONG) AddRef() override { return 2; }  // static
-  STDMETHODIMP_(ULONG) Release() override { return 1; }
+  STDMETHODIMP_(ULONG) AddRef() override {
+    ++enDllRefs;
+    return static_cast<ULONG>(++refs_);
+  }
+  STDMETHODIMP_(ULONG) Release() override {
+    --enDllRefs;
+    return static_cast<ULONG>(--refs_);
+  }
   STDMETHODIMP CreateInstance(IUnknown *outer, REFIID riid, void **out) override {
     if (!out) return E_INVALIDARG;
     *out = nullptr;
@@ -214,6 +224,9 @@ class EnglishFactory final : public IClassFactory {
     lock ? ++enDllRefs : --enDllRefs;
     return S_OK;
   }
+
+ private:
+  std::atomic<long> refs_{0};
 };
 
 EnglishFactory englishFactory;
@@ -224,41 +237,6 @@ const GUID *const kEnglishCategories[] = {
     &GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
     &GUID_TFCAT_TIPCAP_COMLESS,
 };
-
-std::wstring clsidKey(REFCLSID clsid) {
-  wchar_t str[39];
-  StringFromGUID2(clsid, str, 39);
-  return std::wstring(L"CLSID\\") + str;
-}
-
-HRESULT registerClsid(REFCLSID clsid, const wchar_t *path) {
-  HKEY key = nullptr;
-  if (RegCreateKeyExW(HKEY_CLASSES_ROOT, (clsidKey(clsid) + L"\\InprocServer32").c_str(), 0, nullptr, 0, KEY_WRITE,
-                      nullptr, &key, nullptr) != ERROR_SUCCESS)
-    return E_FAIL;
-  RegSetValueExW(key, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE *>(path),
-                 static_cast<DWORD>((wcslen(path) + 1) * sizeof(wchar_t)));
-  static const wchar_t kApartment[] = L"Apartment";
-  RegSetValueExW(key, L"ThreadingModel", 0, REG_SZ, reinterpret_cast<const BYTE *>(kApartment), sizeof(kApartment));
-  RegCloseKey(key);
-  return S_OK;
-}
-
-// Removes any IconFile/IconIndex left by v0.6.3 so Windows 11 renders our crisp 1:1 GUID_LBI_INPUTMODE icon
-// instead of downscaling a static 32x32 profile icon to 16x16 (#855).
-void clearProfileIcon(REFCLSID clsid, LANGID lang, REFGUID profile) {
-  wchar_t clsidStr[39], profileStr[39], langHex[16];
-  if (!StringFromGUID2(clsid, clsidStr, 39) || !StringFromGUID2(profile, profileStr, 39)) return;
-  swprintf_s(langHex, L"0x%08X", static_cast<unsigned>(lang));
-  const std::wstring subkey = std::wstring(L"SOFTWARE\\Microsoft\\CTF\\TIP\\") + clsidStr +
-                              L"\\LanguageProfile\\" + langHex + L"\\" + profileStr;
-  HKEY key = nullptr;
-  if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.c_str(), 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &key) == ERROR_SUCCESS) {
-    RegDeleteValueW(key, L"IconFile");
-    RegDeleteValueW(key, L"IconIndex");
-    RegCloseKey(key);
-  }
-}
 
 HRESULT registerServer() {
   wchar_t path[MAX_PATH];
@@ -279,13 +257,7 @@ HRESULT registerServer() {
   if (FAILED(hr)) return hr;
   clearProfileIcon(kClsidEn, kLangEn, kProfileEn);
 
-  ITfCategoryMgr *categories = nullptr;
-  hr = CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER, IID_ITfCategoryMgr,
-                        reinterpret_cast<void **>(&categories));
-  if (FAILED(hr)) return hr;
-  for (const GUID *c : kEnglishCategories) categories->RegisterCategory(kClsidEn, *c, kClsidEn);
-  categories->Release();
-  return S_OK;
+  return registerCategories(kClsidEn, kEnglishCategories, std::size(kEnglishCategories));
 }
 
 HRESULT unregisterServer() {
@@ -295,19 +267,15 @@ HRESULT unregisterServer() {
     profiles->UnregisterProfile(kClsidEn, kLangEn, kProfileEn, 0);
     profiles->Release();
   }
-  ITfCategoryMgr *categories = nullptr;
-  if (SUCCEEDED(CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER, IID_ITfCategoryMgr,
-                                 reinterpret_cast<void **>(&categories)))) {
-    for (const GUID *c : kEnglishCategories) categories->UnregisterCategory(kClsidEn, *c, kClsidEn);
-    categories->Release();
-  }
+  unregisterCategories(kClsidEn, kEnglishCategories, std::size(kEnglishCategories));
   ITfInputProcessorProfiles *tip = nullptr;
   if (SUCCEEDED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
                                  IID_ITfInputProcessorProfiles, reinterpret_cast<void **>(&tip)))) {
     tip->Unregister(kClsidEn);
     tip->Release();
   }
-  RegDeleteTreeW(HKEY_CLASSES_ROOT, clsidKey(kClsidEn).c_str());
+  const std::wstring key = clsidKey(kClsidEn);
+  if (!key.empty()) RegDeleteTreeW(HKEY_CLASSES_ROOT, key.c_str());
   return S_OK;
 }
 

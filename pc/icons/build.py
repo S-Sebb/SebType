@@ -439,15 +439,16 @@ PIXEL_GLYPHS = {
         2,
         2,
         (
-            "....#......",
-            ".########..",
-            "....#......",
-            "...######..",
-            ".##..#...##",
-            "#...#.....#",
-            "#..#.##...#",
-            "#..##.#..##",
-            ".##....##..",
+            "....#.......",
+            ".########...",
+            "....#.......",
+            "....#.......",
+            "..########..",
+            ".#..#..#..#.",
+            "#...#.#....#",
+            "#...##.....#",
+            "#..#.#....#.",
+            ".##....###..",
         ),
     ),
     (16, "ア"): (
@@ -456,11 +457,11 @@ PIXEL_GLYPHS = {
         (
             "##########",
             "##########",
-            "........##",
-            ".......##.",
+            "....##..##",
+            "....##.##.",
             "....##....",
             "....##....",
-            "....##....",
+            "...##.....",
             "...##.....",
             "..##......",
             ".##.......",
@@ -553,9 +554,9 @@ PIXEL_GLYPHS = {
         (
             "############",
             "############",
-            "..........##",
-            ".........##.",
-            "........##..",
+            ".....##...##",
+            ".....##..##.",
+            ".....##.##..",
             ".....##.....",
             ".....##.....",
             ".....##.....",
@@ -572,14 +573,14 @@ PIXEL_GLYPHS = {
         (
             "..######..",
             ".########.",
-            "##......##",
             "........##",
-            ".#########",
-            "##......##",
+            "........##",
+            "..########",
+            ".##.....##",
             "##......##",
             "##......##",
             "##.....###",
-            ".########.",
+            ".#########",
             "..#####.##",
         ),
     ),
@@ -603,7 +604,7 @@ PIXEL_GLYPHS = {
 }
 
 # Crisp whole-pixel corner status badges for 16 px and 20 px: (top_row, left_col, rows).
-# 'W' = white rim / symbol, 'B' = badge colour, '.' = transparent (keeps tile/glyph underneath).
+# 'W' = white rim / symbol, 'B' = badge colour, '_' = erase to transparent, '.' = keep tile/glyph underneath.
 PIXEL_BADGES = {
     (16, "wait"): (
         9,
@@ -614,8 +615,8 @@ PIXEL_BADGES = {
             "WBBBBBBBW",
             "WBWBWBWBW",
             "WBBBBBBBW",
-            ".WBBBBBW.",
-            "..WWWWW..",
+            ".WBBBBBW_",
+            "..WWWWW__",
         ),
     ),
     (16, "off"): (
@@ -701,8 +702,12 @@ def pixel_exact_layers(S, state):
     for y, x in cutouts:
         px[y, x] = (0, 0, 0, 0)
 
-    # Pixel-exact pure white glyph.
+    # Pixel-exact pure white glyph (nudged 1 px up-left on badged 16 px states so it stays legible beside the badge).
+    kind = state.rpartition("-")[2]
     top_y, left_x, rows = PIXEL_GLYPHS[(S, text)]
+    if S == 16 and kind in BADGE:
+        top_y -= 1
+        left_x -= 1
     glyph_cov = np.zeros((S, S), dtype=int)
     for dy, r in enumerate(rows):
         for dx, ch in enumerate(r):
@@ -712,7 +717,6 @@ def pixel_exact_layers(S, state):
 
     # Crisp corner status badge for -wait / -off.
     badge_px = np.zeros((S, S), dtype=bool)
-    kind = state.rpartition("-")[2]
     if kind in BADGE:
         by, bx, brows = PIXEL_BADGES[(S, kind)]
         b_rgba = (*rgb255(BADGE[kind]), 255)
@@ -724,8 +728,14 @@ def pixel_exact_layers(S, state):
                 elif ch == "B":
                     px[by + dy, bx + dx] = b_rgba
                     badge_px[by + dy, bx + dx] = True
+                elif ch == "_":
+                    px[by + dy, bx + dx] = (0, 0, 0, 0)
+                    badge_px[by + dy, bx + dx] = True
 
-    skip = badge_px | ((glyph_cov > 0) & (text not in SYMMETRIC))
+    # Leave out nudged badged glyphs from the tile-center symmetry mask.
+    skip = badge_px | (
+        (glyph_cov > 0) & ((text not in SYMMETRIC) or (S == 16 and kind in BADGE))
+    )
     return Image.fromarray(px, "RGBA"), skip, glyph_cov, badge_px
 
 
@@ -916,11 +926,14 @@ def check(S, state, im):
         allowed = 1 if (S in PIXEL_EXACT_SIZES and text not in SYMMETRIC) else 0
         if abs(lm - rm) > allowed:
             problems.append(f"glyph margins {lm} left, {rm} right")
-    if (
-        text in SYMMETRIC
-        and (glyph_cov != np.roll(glyph_cov[:, ::-1], x0 + x1 - S, axis=1)).any()
-    ):
-        problems.append("glyph not its mirror image")
+    if text in SYMMETRIC:
+        if badge_px.any() and S == 16:
+            gcols = np.nonzero(glyph_cov.any(axis=0))[0]
+            crop = glyph_cov[:, gcols[0] : gcols[-1] + 1]
+            if (crop != crop[:, ::-1]).any():
+                problems.append("glyph not its mirror image")
+        elif (glyph_cov != np.roll(glyph_cov[:, ::-1], x0 + x1 - S, axis=1)).any():
+            problems.append("glyph not its mirror image")
 
     diff = (
         np.abs(
