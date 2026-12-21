@@ -397,8 +397,7 @@ jobject selectCandidate(JNIEnv *env, jclass, jint index, jstring expected) {
   std::lock_guard g(lock);
   if (expected) {
     if (!core->running(core->language())) return nullptr;
-    const int fetch = std::min(kMaxCandidates, std::max(index + 1, kInitialCandidates));
-    const std::vector<Candidate> list = core->candidates(fetch);
+    const std::vector<Candidate> list = core->candidates(kMaxCandidates);
     if (index < 0 || static_cast<size_t>(index) >= list.size() || utf16(list[index].text) != jstr16(env, expected))
       return nullptr;
   }

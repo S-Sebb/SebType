@@ -124,8 +124,8 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
     private var pager: IncrementalCandidatePager? = null
     /** Backing list of items for O(1) lazy page appends while scrolling. */
     private var barItems: ArrayList<Item>? = null
-    /** Whether we already requested the remaining candidates from native for the current list. */
-    private var requestedMore = false
+    /** Tracks per-generation lazy expansion requests so superseded/failed fetches retry cleanly. */
+    private val expansion = LazyExpansionTracker()
     /** Precomputed quick-clipboard text label fitted inside its chip width so [drawItem] never calls breakText (#828) */
     private var clipText: String? = null
 
@@ -148,35 +148,53 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = rebuild(false)
 
+    /** Clears a pending lazy-expansion request for [gen] so a failed or superseded fetch can retry. */
+    fun resetMoreRequest(gen: Int) {
+        expansion.resetRequest(gen)
+    }
+
     /**
      * [typing]: a word or composition is being typed; otherwise the candidates are next words.
      * [corrected]: English's first candidate is what a space commits instead of the word typed, the second.
      * [hasMore]: whether native holds additional candidates beyond [candidates] to fetch lazily on scroll/expand.
+     * [listGen]: monotonically increasing generation of the backing native state so superseded requests re-fire.
      */
     fun show(candidates: List<String>, typing: Boolean, style: Style, corrected: Boolean, barOpen: Boolean, chip: String?,
-             notice: String?, header: Header?, expanded: Boolean, clip: Clipboard.Quick?, hasMore: Boolean = false) {
+             notice: String?, header: Header?, expanded: Boolean, clip: Clipboard.Quick?,
+             hasMore: Boolean = false, listGen: Int = 0) {
         val same = candidates == this.candidates
         val sameMeta = typing == this.typing && style == this.style && corrected == this.corrected && barOpen == this.barOpen &&
             chip == this.chip && notice == this.notice && header == this.header &&
             expanded == this.expanded && clip == this.clip
-        if (same && sameMeta && hasMore == this.hasMore) return
+        val genChanged = expansion.onList(listGen)
+        if (same && sameMeta && hasMore == this.hasMore) {
+            if (genChanged) maybeRequestMore()
+            return
+        }
 
-        // Fast continuation path: native delivered the remaining candidates (e.g. 32 -> 128) for the same list
-        // while the user was scrolling. Extend the incremental pager in-place without re-measuring or jumping scroll.
-        val activePager = pager
-        if (!same && sameMeta && activePager != null && !expanded && header == null && notice == null &&
+        // Prefix extension path: native delivered the remaining candidates (e.g. 32 -> 128) for the same list.
+        val isPrefixExtension = !same && sameMeta && !expanded && header == null && notice == null &&
             style != Style.SLOTS && candidates.size > this.candidates.size &&
-            activePager.packedCount < this.candidates.size &&
-            isPrefixMatch(this.candidates, candidates)) {
+            this.candidates.isNotEmpty() && isPrefixMatch(this.candidates, candidates)
+        if (isPrefixExtension) {
+            val activePager = pager
+            if (activePager != null && activePager.packedCount < this.candidates.size) {
+                // Fast in-place continuation: already-packed pages did not touch the 32-candidate boundary.
+                this.candidates = candidates
+                this.hasMore = hasMore
+                val extendedDrawn = arrayOfNulls<DrawnCandidate>(candidates.size)
+                System.arraycopy(drawn, 0, extendedDrawn, 0, minOf(drawn.size, extendedDrawn.size))
+                drawn = extendedDrawn
+                activePager.extend(candidates.size, hasMore)
+                packForScroll(scroll)
+                invalidate()
+                return
+            }
+            // User already packed up to the 32-candidate boundary before the 128-candidate extension arrived:
+            // repack the provisional final page cleanly while preserving the current scroll position.
             this.candidates = candidates
             this.hasMore = hasMore
-            if (!hasMore) requestedMore = true
-            val extendedDrawn = arrayOfNulls<DrawnCandidate>(candidates.size)
-            System.arraycopy(drawn, 0, extendedDrawn, 0, minOf(drawn.size, extendedDrawn.size))
-            drawn = extendedDrawn
-            activePager.extend(candidates.size, hasMore)
-            packForScroll(scroll)
-            invalidate()
+            rebuild(keepScroll = true)
             return
         }
 
@@ -191,10 +209,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         this.header = header
         this.expanded = expanded
         this.clip = clip
-        if (!same) {
-            newList = true
-            requestedMore = false
-        }
+        if (!same) newList = true
         rebuild(keepScroll = same)
     }
 
@@ -389,13 +404,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                 out += Item(RectF(width - expandWidth, 0f, width.toFloat(), h),
                     texts[if (expanded) R.string.fewer_candidates else R.string.more_candidates],
                     Role.BUTTON, fixed = true, tag = Kind.EXPAND)
-            if (!expanded && hasMore && !requestedMore) {
-                val inc = pager
-                if (inc != null && inc.packedCount >= candidates.size - 8) {
-                    requestedMore = true
-                    listener.onMoreCandidates()
-                }
-            }
+            maybeRequestMore()
         }
         // Scrolling items are placed from 0; the view draws them after the controls. While expanded the bar
         // stays at page 0, so the expanded view goes on right after what it shows (#491, #821).
@@ -434,6 +443,13 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         }
     }
 
+    private fun maybeRequestMore() {
+        val inc = pager ?: return
+        if (expansion.shouldRequest(expanded, hasMore, inc.packedCount, candidates.size)) {
+            listener.onMoreCandidates()
+        }
+    }
+
     private fun packForScroll(currentScroll: Float) {
         val inc = pager ?: return
         val out = barItems ?: return
@@ -452,10 +468,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
             // Even if no new page was packed right now, extent may have updated after extend().
             updateItemsInPlace(out, inc.extent)
         }
-        if (hasMore && !requestedMore && inc.packedCount >= candidates.size - 8) {
-            requestedMore = true
-            listener.onMoreCandidates()
-        }
+        maybeRequestMore()
     }
 
     override fun onScrollChanged(scroll: Float) {
@@ -907,8 +920,10 @@ internal class IncrementalCandidatePager(
     val extent: Float
         get() = when {
             packedPages == 0 -> 0f
-            nextStart < count || hasMore -> (packedPages + 1) * pageWidth
-            packedPages == 1 -> singlePageExtent
+            // Never advertise an unpopulated trailing page while waiting for native expansion:
+            // only reserve the next page slot when unpacked candidates are already loaded locally.
+            nextStart < count -> (packedPages + 1) * pageWidth
+            packedPages == 1 && !hasMore -> singlePageExtent
             else -> packedPages * pageWidth
         }
 
@@ -1041,6 +1056,36 @@ internal class IncrementalCandidatePager(
             packedPages++
         }
         return out
+    }
+}
+
+/**
+ * Tracks per-generation lazy candidate expansion requests so an LM refresh that keeps the same initial
+ * 32-candidate prefix (or a failed/null expansion response) cleanly re-triggers loading instead of stalling.
+ */
+internal class LazyExpansionTracker(private val triggerMargin: Int = 8) {
+    var listGen: Int = -1
+        private set
+    private var requestedGen: Int = -1
+
+    /** Updates the active native-state generation; returns true if it changed. */
+    fun onList(gen: Int): Boolean {
+        if (gen == listGen) return false
+        listGen = gen
+        return true
+    }
+
+    /** Clears an in-flight request marker for [gen] after a null/superseded response so scrolling can retry. */
+    fun resetRequest(gen: Int) {
+        if (requestedGen == gen) requestedGen = -1
+    }
+
+    /** Returns true at most once per [listGen] when [packedCount] reaches within [triggerMargin] of [loadedCount]. */
+    fun shouldRequest(expanded: Boolean, hasMore: Boolean, packedCount: Int, loadedCount: Int): Boolean {
+        if (expanded || !hasMore || requestedGen == listGen) return false
+        if (packedCount < loadedCount - triggerMargin) return false
+        requestedGen = listGen
+        return true
     }
 }
 

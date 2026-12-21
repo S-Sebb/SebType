@@ -6,6 +6,8 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -28,6 +30,8 @@ object Emoji {
     @Volatile private var groups: List<Group>? = null
     @Volatile private var byName: Map<String, String>? = null
     private val warming = AtomicBoolean(false)
+    /** Called on the main thread once [warmUp] finishes loading [byName] on cold start. */
+    @Volatile var onLoaded: (() -> Unit)? = null
 
     /** Read once per process, the first time the picker opens (or English suggests one) */
     fun groups(context: Context): List<Group> = groups ?: synchronized(this) {
@@ -44,6 +48,9 @@ object Emoji {
                 val loaded = groups(app)
                 if (byName == null) {
                     byName = loaded.flatMap { it.items }.asReversed().associate { it.name(0).lowercase() to it.text }
+                }
+                if (byName != null) {
+                    onLoaded?.let { cb -> Handler(Looper.getMainLooper()).post(cb) }
                 }
             } finally {
                 if (byName == null) warming.set(false)

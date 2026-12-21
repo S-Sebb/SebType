@@ -968,9 +968,12 @@ void JaStore::appendWal(const JaLearnedEntry &e) {
   }
   f << sanitizeField(e.reading) << '\t' << sanitizeField(e.surface) << '\t' << e.commits << '\t' << e.lastTime << '\t'
     << (e.deleted ? '1' : '0') << '\n';
-  // Defer full TSV compaction + fsync() to explicit save() (keyboard hide / idle / shutdown) so typing
-  // commits never stall on flash fsync().
   ++walWrites_;
+#ifndef __ANDROID__
+  if (walWrites_ >= kCompactThreshold) save();
+#endif
+  // On Android, defer full TSV compaction + fsync() to explicit save() (keyboard hide / idle / sync)
+  // so typing commits never stall on flash fsync().
 }
 
 void JaStore::save() {

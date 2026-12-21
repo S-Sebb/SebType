@@ -75,6 +75,7 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
             if (field == value) return
             field = value
             rowHeight = ROW * density * value
+            invalidateKeyCache()
             requestLayout()
         }
     /** Split mode: the keys in two halves, at the sides, with a gap between them */
@@ -206,11 +207,14 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
 
     /** Cached static unpressed keyboard layer: RenderNode (API 29+ hw-accel) or Bitmap fallback. */
     private var keyCacheNode: Any? = null
+    private var keyNodeW = 0
+    private var keyNodeH = 0
+    private var keyNodeDirty = true
     private var keyCacheBitmap: Bitmap? = null
     private var keyCacheCanvas: Canvas? = null
-    private var keyCacheW = 0
-    private var keyCacheH = 0
-    private var keyCacheDirty = true
+    private var keyBitmapDirty = true
+    /** Reusable deduplicated list of currently pressed cells for zero-allocation [onDraw]. */
+    private val pressedCells = ArrayList<Cell>(4)
 
     private val fonts = Picnic.fonts(context)
     private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = fonts.first }
@@ -257,7 +261,8 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
     }
 
     private fun invalidateKeyCache() {
-        keyCacheDirty = true
+        keyNodeDirty = true
+        keyBitmapDirty = true
     }
 
     private fun clearKeyCache() {
@@ -265,12 +270,13 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
             (keyCacheNode as? RenderNode)?.discardDisplayList()
             keyCacheNode = null
         }
+        keyNodeW = 0
+        keyNodeH = 0
+        keyNodeDirty = true
         keyCacheBitmap?.recycle()
         keyCacheBitmap = null
         keyCacheCanvas = null
-        keyCacheW = 0
-        keyCacheH = 0
-        keyCacheDirty = true
+        keyBitmapDirty = true
     }
 
     fun release() {
@@ -549,9 +555,21 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
             drawCache()
             return
         }
-        canvas.save()
+        pressedCells.clear()
         for (p in pointers.values) {
             val c = p.cell
+            var seen = false
+            for (i in 0 until pressedCells.size) {
+                if (pressedCells[i] === c) {
+                    seen = true
+                    break
+                }
+            }
+            if (!seen) pressedCells.add(c)
+        }
+        canvas.save()
+        for (i in 0 until pressedCells.size) {
+            val c = pressedCells[i]
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 canvas.clipOutRect(c.clipLeft, c.clipTop, c.clipRight, c.clipBottom)
             } else {
@@ -561,12 +579,8 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         }
         drawCache()
         canvas.restore()
-        var firstDrawn: Cell? = null
-        for (p in pointers.values) {
-            val c = p.cell
-            if (c === firstDrawn) continue
-            if (firstDrawn == null) firstDrawn = c
-            drawCell(canvas, c, pressed = true)
+        for (i in 0 until pressedCells.size) {
+            drawCell(canvas, pressedCells[i], pressed = true)
         }
     }
 
@@ -580,7 +594,7 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
                 it.setUseCompositingLayer(true, null)
                 keyCacheNode = it
             }
-            if (keyCacheDirty || keyCacheW != w || keyCacheH != h || !node.hasDisplayList()) {
+            if (keyNodeDirty || keyNodeW != w || keyNodeH != h || !node.hasDisplayList()) {
                 node.setPosition(0, 0, w, h)
                 val rc = node.beginRecording(w, h)
                 try {
@@ -588,9 +602,9 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
                 } finally {
                     node.endRecording()
                 }
-                keyCacheW = w
-                keyCacheH = h
-                keyCacheDirty = false
+                keyNodeW = w
+                keyNodeH = h
+                keyNodeDirty = false
             }
             drawCachedAndPressed(canvas) { canvas.drawRenderNode(node) }
             return
@@ -602,9 +616,7 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
             bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             keyCacheBitmap = bmp
             keyCacheCanvas = bmp?.let { Canvas(it) }
-            keyCacheW = w
-            keyCacheH = h
-            keyCacheDirty = true
+            keyBitmapDirty = true
         }
         val cacheCanvas = keyCacheCanvas
         if (bmp == null || cacheCanvas == null) {
@@ -615,10 +627,10 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
             }
             return
         }
-        if (keyCacheDirty) {
+        if (keyBitmapDirty) {
             bmp.eraseColor(0)
             drawAllUnpressed(cacheCanvas)
-            keyCacheDirty = false
+            keyBitmapDirty = false
         }
         drawCachedAndPressed(canvas) { canvas.drawBitmap(bmp, 0f, 0f, null) }
     }
@@ -787,7 +799,7 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
     private fun ensureFeedbackHandler(): Handler {
         val existing = feedbackHandler
         if (existing != null && feedbackThread?.isAlive == true) return existing
-        val thread = HandlerThread("SebTypeFeedback", Process.THREAD_PRIORITY_MORE_FAVORABLE).apply { start() }
+        val thread = HandlerThread("SebTypeFeedback", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
         feedbackThread = thread
         val handler = Handler(thread.looper) { msg ->
             when (msg.what) {

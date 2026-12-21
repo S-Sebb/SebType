@@ -116,10 +116,12 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     private var shown = Panel.NONE
     private var expanded = false
     private var state: NativeState? = null
-    /** Full 128-candidate list fetched lazily on scroll or grid expand for [extraCandidatesFor]. */
-    private var extraCandidatesFor: NativeState? = null
+    /** Monotonic generation of [state] so superseded lazy-expansion requests re-fire cleanly. */
+    private var stateGen = 0
+    /** Full 128-candidate list fetched lazily on scroll or grid expand for [extraCandidatesGen]. */
+    private var extraCandidatesGen = -1
     private var extraCandidates: List<String>? = null
-    private var loadingMoreFor: NativeState? = null
+    private var loadingMoreGen = -1
     /** Pending debounced CJK context sync after non-composing Backspace repeat. */
     private var pendingDeleteCjkSync = false
     private val deferredCjkSync = Runnable {
@@ -259,12 +261,19 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         // A fresh install starts in English (#35).
         lang = onLanguage(prefs.getInt("language", ENGLISH), Engines.languages())
         texts.language = lang
+        Emoji.onLoaded = {
+            if (views && inputShown && lang == ENGLISH && composing && Prefs[Prefs.EMOJI_SUGGESTIONS]) {
+                emojiFor = null
+                refresh()
+            }
+        }
         clipboard.onChange = { if (views) refresh() }
         clipboard.start()
     }
 
     override fun onDestroy() {
         cancelDeleteCjkSync()
+        Emoji.onLoaded = null
         if (views) keyboard.release()
         Engines.onChange = null
         Engines.onJapanesePrepared = null
@@ -406,9 +415,10 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         layoutRefreshQueued = false
         resetMultiTap()
         state = null
-        extraCandidatesFor = null
+        stateGen++
+        extraCandidatesGen = -1
         extraCandidates = null
-        loadingMoreFor = null
+        loadingMoreGen = -1
     }
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
@@ -486,9 +496,10 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         NativeCore.post { setScope("", false) }
         editor.finishComposing()
         state = null
-        extraCandidatesFor = null
+        stateGen++
+        extraCandidatesGen = -1
         extraCandidates = null
-        loadingMoreFor = null
+        loadingMoreGen = -1
         if (views) strip.preedit = ""
     }
 
@@ -652,6 +663,16 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
     private fun scheduleDeleteCjkSync() {
         if (!views || !toEngine || (lang != CHINESE && lang != JAPANESE)) return
+        // Clear pre-delete next-word predictions immediately so a tap within the debounce window cannot
+        // commit a stale prediction for deleted text.
+        if (!composing && state?.candidates?.isNotEmpty() == true) {
+            state = null
+            stateGen++
+            extraCandidatesGen = -1
+            extraCandidates = null
+            loadingMoreGen = -1
+            refresh()
+        }
         pendingDeleteCjkSync = true
         bar.removeCallbacks(deferredCjkSync)
         bar.postDelayed(deferredCjkSync, DELETE_CJK_SYNC_DEBOUNCE_MS)
@@ -1163,9 +1184,10 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     private fun switchTo(next: Int) {
         if (next == lang) return
         cancelDeleteCjkSync()
-        extraCandidatesFor = null
+        stateGen++
+        extraCandidatesGen = -1
         extraCandidates = null
-        loadingMoreFor = null
+        loadingMoreGen = -1
         resetMultiTap()
         NativeCore.drain() // what the keys before typed shows in this language
         // English's word stays as it shows, and a word reopened was the field's text already (#280). 中文's and
@@ -1270,11 +1292,10 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             if (st.commit.isNotEmpty() && lang == CHINESE) Sync.onChineseCommit(this)
         }
         state = st
-        if (extraCandidatesFor !== st) {
-            extraCandidatesFor = null
-            extraCandidates = null
-            loadingMoreFor = null
-        }
+        stateGen++
+        extraCandidatesGen = -1
+        extraCandidates = null
+        loadingMoreGen = -1
         bar.removeCallbacks(listWaitOver)
         if (st.listHeldMs > 0 && inputShown) bar.postDelayed(listWaitOver, maxOf(0, st.heldUntil - android.os.SystemClock.uptimeMillis()))
         if (expanded && st.candidates.isEmpty()) expanded = false
@@ -1373,8 +1394,8 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         }
         // English's word may name an emoji: it takes the bar's third place. It goes with the list it was named
         // with, which core/ keeps showing after a key until the list for its letters comes (#450).
-        val rawCandidates = if (st != null && extraCandidatesFor === st && extraCandidates != null) extraCandidates!! else st?.candidates?.asList().orEmpty()
-        val hasMore = st != null && st.hasMoreCandidates && extraCandidatesFor !== st
+        val rawCandidates = if (st != null && extraCandidatesGen == stateGen && extraCandidates != null) extraCandidates!! else st?.candidates?.asList().orEmpty()
+        val hasMore = st != null && st.hasMoreCandidates && extraCandidatesGen != stateGen
         val words = st?.candidates?.asList()
         if (words != emojiFor) {
             emojiFor = words
@@ -1415,7 +1436,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         }
         val corrected = lang == ENGLISH && composing && st?.selected == 0
         bar.show(candidates, composing, style, corrected, barOpen, chip, notice,
-            header, expanded, clip, hasMore = hasMore)
+            header, expanded, clip, hasMore = hasMore, listGen = stateGen)
         val on = if (incognito) setOf(Action.INCOGNITO) else emptySet()
         val traditional = if (lang == CHINESE) Engines.setting("Chinese", "Traditional") == true else null
         // The action bar: open, over the bar; never over a panel's title
@@ -1691,6 +1712,10 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     // --- The bar, the action bar and the panels ---
 
     override fun onCandidate(index: Int, text: String) {
+        if (pendingDeleteCjkSync && !composing) {
+            flushDeleteCjkSync()
+            return
+        }
         val emoji = emojiAt
         val tappedEmoji = emoji >= 0 && index == emoji && text == emojiShown
         val nativeIndex = if (emoji >= 0 && index > emoji) index - 1 else index
@@ -1972,15 +1997,19 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
     private fun requestMoreCandidates() {
         val st = state ?: return
-        if (!st.hasMoreCandidates || extraCandidatesFor === st || loadingMoreFor === st) return
-        loadingMoreFor = st
+        val gen = stateGen
+        if (!st.hasMoreCandidates || extraCandidatesGen == gen || loadingMoreGen == gen) return
+        loadingMoreGen = gen
         val curLang = lang
         val session = inputSession
         post({ moreCandidates(curLang) }) { full ->
-            if (full != null && inputShown && session == inputSession && views && lang == curLang && state === st) {
-                extraCandidatesFor = st
+            if (loadingMoreGen == gen) loadingMoreGen = -1
+            if (full != null && inputShown && session == inputSession && views && lang == curLang && stateGen == gen) {
+                extraCandidatesGen = gen
                 extraCandidates = full.asList()
                 refresh()
+            } else if (full == null && inputShown && session == inputSession && views && lang == curLang && stateGen == gen) {
+                bar.resetMoreRequest(gen)
             }
         }
     }

@@ -101,8 +101,9 @@ void ThreadPool::parallelFor(int total, int minGrain, const std::function<void(i
     const int end0 = total / parts;
     fn(0, end0);
 
-    // Wait for all workers to complete this generation (bounded spin before futex wait to avoid big.LITTLE spin stalls).
-    constexpr int kMaxWaitSpins = 2000;
+    // Wait for all workers to complete this generation (bounded spin before futex wait to avoid big.LITTLE spin stalls,
+    // while keeping enough spin budget for normal partition imbalance across layers so barrier latency stays lock-free).
+    constexpr int kMaxWaitSpins = 64000;
     if (inBatch || mPolling) {
         int spins = 0;
         while (mRemaining.load(std::memory_order_acquire) > 0) {
@@ -133,7 +134,7 @@ void ThreadPool::workerLoop(int workerIdx) {
     while (true) {
         uint64_t gen = mGeneration.load(std::memory_order_acquire);
         if (gen == seenGen) {
-            constexpr int kMaxWorkerSpins = 4000;
+            constexpr int kMaxWorkerSpins = 64000;
             int spins = 0;
             bool sleptInBatch = false;
             while (gen == seenGen && !mStop.load(std::memory_order_acquire)) {

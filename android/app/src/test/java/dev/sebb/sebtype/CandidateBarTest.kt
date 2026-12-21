@@ -1166,7 +1166,7 @@ class CandidateBarTest {
         val packed = ArrayList<CandidateCell>()
         packed += pager.packUpTo(2)
         assertTrue("expected <= 20 measureText calls for initial 2 pages, got $measureCalls", measureCalls <= 20)
-        assertTrue("extent must allow scrolling to next page while more remain", pager.extent >= 3 * pager.pageWidth - 1e-3f)
+        assertTrue("extent must allow scrolling to next page while unpacked candidates remain", pager.extent >= 3 * pager.pageWidth - 1e-3f)
 
         // Simulate native lazily delivering the remaining candidates (32 -> 128) before hitting the 32 boundary.
         pager.extend(128, newHasMore = false)
@@ -1188,6 +1188,94 @@ class CandidateBarTest {
             assertEquals("scale mismatch at $i", expected.scale, actual.scale, 1e-4f)
             assertEquals("compact mismatch at $i", expected.compact, actual.compact)
         }
+    }
+
+    @Test fun incrementalPagerAt32BoundaryHasNoEmptyPageAndPreservesScrollOnExtension() {
+        val widths = List(128) { i -> 54f + (i % 5) * 14f }
+        val minWidths = List(128) { 58f }
+        val available = 360f
+        val button = 54f
+        val cellPad = 19.2f
+
+        // User scrolls all the way to the 32-candidate boundary before the 128-candidate extension arrives.
+        val pager = IncrementalCandidatePager(
+            count = 32,
+            hasMore = true,
+            measureText = { i -> widths[i] },
+            minWidthAt = { i -> minWidths[i] },
+            available = available,
+            button = button,
+            expanded = false,
+            compactMin = 58f,
+            cellPad = cellPad,
+            compactPad = cellPad,
+            minScale = 1f,
+        )
+        while (!pager.done) pager.packUpTo(pager.packedPages + 2)
+        assertEquals(32, pager.packedCount)
+
+        // While waiting at the 32-candidate boundary, extent must NOT advertise an unpopulated trailing page.
+        val boundaryPages = pager.packedPages
+        assertEquals(boundaryPages * pager.pageWidth, pager.extent, 1e-3f)
+        val boundaryScroll = (boundaryPages - 1) * pager.pageWidth
+
+        // Once the 128-candidate prefix extension arrives, repacking with keepScroll=true keeps the user on
+        // the boundary page (never snaps back to 0) and repacks the provisional final page cleanly to match full layout.
+        val repacked = IncrementalCandidatePager(
+            count = 128,
+            hasMore = false,
+            measureText = { i -> widths[i] },
+            minWidthAt = { i -> minWidths[i] },
+            available = available,
+            button = button,
+            expanded = false,
+            compactMin = 58f,
+            cellPad = cellPad,
+            compactPad = cellPad,
+            minScale = 1f,
+        )
+        val targetPages = ((boundaryScroll / repacked.pageWidth).toInt() + 2).coerceAtLeast(2)
+        val cells = ArrayList<CandidateCell>()
+        cells += repacked.packUpTo(targetPages)
+        val maxScroll = (repacked.extent - repacked.pageWidth).coerceAtLeast(0f)
+        val keptScroll = snapPageTarget(boundaryScroll, 0f, Float.MAX_VALUE, repacked.pageWidth, maxScroll)
+        assertEquals("scroll must stay on the boundary page after late extension", boundaryScroll, keptScroll, 1e-3f)
+
+        while (!repacked.done) cells += repacked.packUpTo(repacked.packedPages + 2)
+        val full = layoutCandidatePages(widths, minWidths, available, button, false, 58f, cellPad, cellPad, 1f)
+        assertEquals(full.cells, cells)
+    }
+
+    @Test fun lazyExpansionTrackerRetriesAfterSupersededAndFailedRequests() {
+        val tracker = LazyExpansionTracker(triggerMargin = 8)
+        assertTrue(tracker.onList(1))
+        assertFalse(tracker.onList(1))
+
+        // Before approaching the 32-candidate boundary, no request fires.
+        assertFalse(tracker.shouldRequest(expanded = false, hasMore = true, packedCount = 12, loadedCount = 32))
+
+        // Near the boundary (packedCount >= 24), fires once for generation 1.
+        assertTrue(tracker.shouldRequest(expanded = false, hasMore = true, packedCount = 24, loadedCount = 32))
+        assertFalse(tracker.shouldRequest(expanded = false, hasMore = true, packedCount = 28, loadedCount = 32))
+
+        // LM refresh delivers generation 2 with the same first 32 candidates while already at the boundary:
+        // replacement request MUST fire instead of stalling.
+        assertTrue(tracker.onList(2))
+        assertTrue(tracker.shouldRequest(expanded = false, hasMore = true, packedCount = 28, loadedCount = 32))
+        assertFalse(tracker.shouldRequest(expanded = false, hasMore = true, packedCount = 30, loadedCount = 32))
+
+        // Stale failure for generation 1 must not reset generation 2's in-flight request.
+        tracker.resetRequest(1)
+        assertFalse(tracker.shouldRequest(expanded = false, hasMore = true, packedCount = 30, loadedCount = 32))
+
+        // Failed/null response for generation 2 resets it so the next scroll retries cleanly.
+        tracker.resetRequest(2)
+        assertTrue(tracker.shouldRequest(expanded = false, hasMore = true, packedCount = 32, loadedCount = 32))
+
+        // Never fires when expanded or when hasMore is false.
+        tracker.resetRequest(2)
+        assertFalse(tracker.shouldRequest(expanded = true, hasMore = true, packedCount = 32, loadedCount = 32))
+        assertFalse(tracker.shouldRequest(expanded = false, hasMore = false, packedCount = 32, loadedCount = 32))
     }
 }
 
