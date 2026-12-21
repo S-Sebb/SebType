@@ -9,6 +9,7 @@ mod migrate;
 mod mozc;
 mod patch;
 mod proto;
+mod proxy;
 mod rime;
 mod setup;
 mod sync;
