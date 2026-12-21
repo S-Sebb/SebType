@@ -961,6 +961,64 @@ TEST(ExpandedGridTest, BackwardPagingAlignsEndWhenCapacitySmallerThanOffset) {
   EXPECT_TRUE(st.hasNext(10));
 }
 
+TEST(ExpandedGridTest, PackUniformColumnsSpanningAndExtremeLengths) {
+  // 1. Mixed Chinese 2-char (38px) + 1-char (19px) with digitSlot=19, em=19, colGap=10 on contentW=402:
+  //    packs 6 uniform columns where both 2-char and 1-char items take span=1 and align vertically across rows.
+  std::vector<float> zhMixed = {
+      38, 38, 38, 38, 38, 38,  // row 0: 6 two-char phrases
+      38, 38, 19, 19, 19, 19,  // row 1: 2 two-char + 4 one-char
+      19, 19, 19, 19, 76,      // row 2: 4 one-char + 1 four-char phrase (spans 2 cols)
+  };
+  const auto zhGrid = packExpandedGrid(zhMixed, /*contentWidth=*/402.0f, /*digitSlot=*/19.0f, /*emWidth=*/19.0f,
+                                       /*colGap=*/10.0f, /*maxRows=*/5);
+  EXPECT_EQ(zhGrid.cols, 6);
+  EXPECT_FLOAT_EQ(zhGrid.colLeft.front(), 0.0f);
+  EXPECT_FLOAT_EQ(zhGrid.colRight.back(), 402.0f);
+  for (int k = 0; k + 1 < zhGrid.cols; ++k) {
+    EXPECT_FLOAT_EQ(zhGrid.colLeft[static_cast<size_t>(k + 1)] - zhGrid.colRight[static_cast<size_t>(k)], 10.0f);
+  }
+  ASSERT_EQ(zhGrid.rows.size(), 3u);
+  for (int col = 0; col < 6; ++col) {
+    EXPECT_FLOAT_EQ(zhGrid.cells[static_cast<size_t>(col)].left, zhGrid.cells[static_cast<size_t>(6 + col)].left);
+    EXPECT_FLOAT_EQ(zhGrid.cells[static_cast<size_t>(col)].right, zhGrid.cells[static_cast<size_t>(6 + col)].right);
+  }
+  EXPECT_EQ(zhGrid.cells[16].col, 4);
+  EXPECT_EQ(zhGrid.cells[16].span, 2);
+  EXPECT_FLOAT_EQ(zhGrid.cells[16].right, 402.0f);
+
+  // 2. Dense single-char Chinese (`shi`, 36 × 19px on 288px): picks 6 dense columns -> 30 visible in 5 rows.
+  std::vector<float> zhSingle(36, 19.0f);
+  const auto singleGrid = packExpandedGrid(zhSingle, 288.0f, 19.0f, 19.0f, 10.0f, 5);
+  EXPECT_EQ(singleGrid.cols, 6);
+  EXPECT_EQ(singleGrid.rows.size(), 5u);
+  EXPECT_EQ(singleGrid.cells.size(), 30u);
+
+  // 3. Extreme length item never inflates base column width; short items stay in 1 col while extreme spans full row.
+  std::vector<float> enExtreme = {
+      30, 35, 55, 50, 48, 32,   // normal short/medium English words
+      170,                      // "internationalization" (multi-col span)
+      26,                       // "the" (snaps to remaining column beside it!)
+      480,                      // super-long word wider than contentW (spans full row)
+      40, 42, 44, 46,
+  };
+  const auto enGrid = packExpandedGrid(enExtreme, 360.0f, 19.0f, 19.0f, 10.0f, 5);
+  EXPECT_GE(enGrid.cols, 4);
+  EXPECT_LE(enGrid.cols, kExpandedMaxCols);
+  EXPECT_EQ(enGrid.cells[0].span, 1);
+  EXPECT_GT(enGrid.cells[6].span, 1);
+  EXPECT_LT(enGrid.cells[6].span, enGrid.cols);
+  EXPECT_EQ(enGrid.cells[8].col, 0);
+  EXPECT_EQ(enGrid.cells[8].span, enGrid.cols);
+  EXPECT_FLOAT_EQ(enGrid.cells[8].left, 0.0f);
+  EXPECT_FLOAT_EQ(enGrid.cells[8].right, 360.0f);
+
+  // 4. Wide monitor caps columns at kExpandedMaxCols (9) so every active-row item has a 1..9 digit shortcut.
+  std::vector<float> many(60, 19.0f);
+  const auto wideGrid = packExpandedGrid(many, 1200.0f, 19.0f, 19.0f, 10.0f, 5);
+  EXPECT_EQ(wideGrid.cols, kExpandedMaxCols);
+  EXPECT_EQ(wideGrid.cells.size(), 45u);
+}
+
 TEST_F(CoreTest, AFieldThatMustNotLearnTurnsLearningOffInEveryEngine) {
   core.selectLanguage(Lang::Chinese);
   core.key({'a'});

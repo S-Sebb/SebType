@@ -100,7 +100,15 @@ struct CandidateLayout {
   int hit(float x, float y) const;
 
  private:
+  struct ExpandedCellRaw {
+    float textW = 0.0f;
+    float textH = 0.0f;
+    float commentW = 0.0f;
+    float commentH = 0.0f;
+  };
   float digitLabelW_ = 0.0f;
+  float expandedSpace_ = 0.0f;
+  std::vector<ExpandedCellRaw> expandedRaw_;
 };
 
 // Key that remains constant across pages of the same word so keepWidth stays stable.

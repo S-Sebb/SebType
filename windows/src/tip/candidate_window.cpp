@@ -291,7 +291,8 @@ void CandidateWindow::draw() {
       if (hi) fill(c.all, pad, kRoundCorner * s, style_.colors.candHiliteBack);
       // Labels take the candidate's colour, comments their own unless highlighted (Weasel's fallbacks).
       const UINT32 fg = hi ? style_.colors.candHiliteText : style_.colors.candText;
-      if (!c.label.empty()) text(c.label, c.labelBox, fg);
+      const UINT32 labelFg = (l.expanded && !hi) ? style_.colors.comment : fg;
+      if (!c.label.empty()) text(c.label, c.labelBox, labelFg);
       text(c.text, c.textBox, fg, c.ellipsizeText);
       if (!c.comment.empty() && !c.commentBox.empty())
         text(c.comment, c.commentBox, hi ? fg : style_.colors.comment, c.ellipsizeComment);

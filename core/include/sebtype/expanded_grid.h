@@ -13,12 +13,152 @@
 namespace sebtype {
 
 inline constexpr int kExpandedRows = 5;
+inline constexpr int kExpandedMaxCols = 9;
 inline constexpr int kExpandedFetchCount = 80;
 
 struct ExpandedRow {
   int start = 0;  // inclusive local cell index on the current expanded page
   int end = 0;    // exclusive local cell index on the current expanded page
 };
+
+struct ExpandedGridCell {
+  int row = 0;         // 0-based row index
+  int col = 0;         // 0-based starting column in [0, cols)
+  int span = 1;        // columns spanned in [1, cols - col]
+  float left = 0.0f;   // cell left edge within [0, contentWidth]
+  float right = 0.0f;  // cell right edge within [0, contentWidth]
+};
+
+struct ExpandedGridLayout {
+  int cols = 1;
+  std::vector<float> colLeft;
+  std::vector<float> colRight;
+  std::vector<ExpandedRow> rows;
+  std::vector<ExpandedGridCell> cells;
+};
+
+// Packs candidates with natural content widths `itemWidths` (text + optional comment, excluding digit label)
+// into a uniform base-column grid with multi-column spanning within `[0, contentWidth]`.
+// - `digitSlot`: horizontal width reserved in each cell's span budget so any row can show `1.`..`9.` when active
+//   without reflowing columns or shifting cell rectangles (#864).
+// - `emWidth`: width of one full-width CJK character, establishing a crisp typographic base-column floor.
+// - `colGap`: horizontal gap between adjacent columns (integer logical/scaled pixels).
+// - `maxRows`: maximum rows per expanded page (<= 0 means unlimited).
+inline ExpandedGridLayout packExpandedGrid(const std::vector<float> &itemWidths, float contentWidth, float digitSlot,
+                                           float emWidth, float colGap, int maxRows) {
+  ExpandedGridLayout empty;
+  const float cw = std::max(1.0f, contentWidth);
+  const float gap = std::max(0.0f, std::round(colGap));
+  const float slot = std::max(0.0f, digitSlot);
+  const float em = std::max(1.0f, emWidth);
+  empty.cols = 1;
+  empty.colLeft = {0.0f};
+  empty.colRight = {cw};
+  if (itemWidths.empty()) return empty;
+
+  // Use 1-char dense base columns only when >= 80% of the top candidates are single-character (e.g. Chinese `shi`);
+  // otherwise keep at least 2 CJK characters + digitSlot per column so 2-char words never spill into awkward 2-col spans.
+  const size_t sampleN = std::min<size_t>(itemWidths.size(), 12);
+  size_t singleCharCount = 0;
+  for (size_t i = 0; i < sampleN; ++i) {
+    if (itemWidths[i] <= em * 1.15f) ++singleCharCount;
+  }
+  const bool mostlySingleChar = (singleCharCount * 5 >= sampleN * 4);
+  const float minColW = slot + (mostlySingleChar ? em : 2.0f * em);
+  const int maxCols = std::clamp(static_cast<int>(std::floor((cw + gap) / (minColW + gap) + 1e-4f)), 1, kExpandedMaxCols);
+
+  auto makeColumns = [&](int cols, std::vector<float> &cLeft, std::vector<float> &cRight) {
+    cLeft.resize(static_cast<size_t>(cols));
+    cRight.resize(static_cast<size_t>(cols));
+    const float totalGap = static_cast<float>(cols - 1) * gap;
+    const float avail = std::max(1.0f, cw - totalGap);
+    const float baseW = std::floor(avail / static_cast<float>(cols));
+    const int rem = std::max(0, static_cast<int>(std::floor(avail - baseW * static_cast<float>(cols))));
+    float x = 0.0f;
+    for (int k = 0; k < cols; ++k) {
+      cLeft[static_cast<size_t>(k)] = x;
+      const float w =
+          (k == cols - 1) ? std::max(1.0f, cw - x) : (baseW + (k < rem ? 1.0f : 0.0f));
+      cRight[static_cast<size_t>(k)] = x + w;
+      x += w + gap;
+    }
+  };
+
+  auto simulate = [&](int cols) {
+    ExpandedGridLayout out;
+    out.cols = cols;
+    makeColumns(cols, out.colLeft, out.colRight);
+    int curRow = 0;
+    int curCol = 0;
+    int rowStart = 0;
+    int multiSpan = 0;
+
+    auto spanAt = [&](int startCol, float needW) {
+      const int maxS = cols - startCol;
+      for (int s = 1; s <= maxS; ++s) {
+        const float cellW =
+            out.colRight[static_cast<size_t>(startCol + s - 1)] - out.colLeft[static_cast<size_t>(startCol)];
+        if (needW <= cellW + 0.01f) return s;
+      }
+      return maxS + 1;
+    };
+
+    for (size_t i = 0; i < itemWidths.size(); ++i) {
+      const float needW = slot + std::max(0.0f, itemWidths[i]);
+      int span = spanAt(curCol, needW);
+      if (curCol > 0 && curCol + span > cols) {
+        out.rows.push_back({rowStart, static_cast<int>(i)});
+        ++curRow;
+        if (maxRows > 0 && curRow >= maxRows) {
+          return std::pair{std::move(out), multiSpan};
+        }
+        curCol = 0;
+        rowStart = static_cast<int>(i);
+        span = spanAt(0, needW);
+      }
+      if (span > cols - curCol) span = cols - curCol;
+      if (span > 1) ++multiSpan;
+
+      ExpandedGridCell cell;
+      cell.row = curRow;
+      cell.col = curCol;
+      cell.span = span;
+      cell.left = out.colLeft[static_cast<size_t>(curCol)];
+      cell.right = out.colRight[static_cast<size_t>(curCol + span - 1)];
+      out.cells.push_back(cell);
+      curCol += span;
+    }
+    if (static_cast<int>(out.cells.size()) > rowStart) {
+      out.rows.push_back({rowStart, static_cast<int>(out.cells.size())});
+    }
+    return std::pair{std::move(out), multiSpan};
+  };
+
+  ExpandedGridLayout best;
+  int bestMultiSpan = std::numeric_limits<int>::max();
+  bool hasBest = false;
+  for (int c = 1; c <= maxCols; ++c) {
+    auto [cand, multiSpan] = simulate(c);
+    bool better = !hasBest;
+    if (!better) {
+      if (cand.cells.size() != best.cells.size()) {
+        better = cand.cells.size() > best.cells.size();
+      } else if (cand.rows.size() != best.rows.size()) {
+        better = cand.rows.size() < best.rows.size();
+      } else if (multiSpan != bestMultiSpan) {
+        better = multiSpan < bestMultiSpan;
+      } else {
+        better = cand.cols > best.cols;
+      }
+    }
+    if (better) {
+      best = std::move(cand);
+      bestMultiSpan = multiSpan;
+      hasBest = true;
+    }
+  }
+  return best;
+}
 
 struct ExpandedGridMetrics {
   int visibleCount = 0;

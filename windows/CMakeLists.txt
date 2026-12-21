@@ -47,7 +47,7 @@ endif()
 # user data migration (windows/build.ps1 runs all three).
 if(NOT SEBTYPE_TIP_ONLY)
   add_executable(candidate-layout-test test/candidate_layout_test.cpp src/tip/candidate_layout.cpp)
-  target_include_directories(candidate-layout-test PRIVATE src/tip)
+  target_include_directories(candidate-layout-test PRIVATE src/tip ../core/include)
   add_executable(pipe-test test/pipe_test.cpp)
   target_include_directories(pipe-test PRIVATE src ../core/include)
 endif()

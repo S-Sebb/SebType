@@ -62,7 +62,12 @@ struct CandidateLayout {
   int hit(float x, float y) const;
 
  private:
+  struct ExpandedCellRaw {
+    float textW = 0, textH = 0, commentW = 0, commentH = 0;
+  };
   float digitLabelW_ = 0;
+  float expandedSpace_ = 0;
+  std::vector<ExpandedCellRaw> expandedRaw_;
 };
 
 // What stays the same over a word's pages, so they keep its width. Rime's pinyin row (pinyin) only moves its

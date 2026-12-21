@@ -899,6 +899,66 @@ class CandidateBarTest {
         assertTrue((35 * 18f) * (ultraLongGrid / 18f) <= 411f - 16f + 1e-3f)
     }
 
+    /** #864: CandidateGrid aligns columns across mixed zh/ja/en lengths and enforces readability floor + ellipsis on extreme lengths. */
+    @Test
+    fun candidateGridAlignmentSpanningAndReadabilityFloor() {
+        fun linearMeasure(s: String, size: Float): Float {
+            var w = 0f
+            for (ch in s) {
+                w += if (ch.code > 0x2E80) size else size * 0.55f
+            }
+            return w
+        }
+
+        // Mixed Chinese 2-char and 1-char candidates on 411 dp (6 cols of 68.5 dp): every 1-char and 2-char item fits in 1 col,
+        // and columns align identically across rows.
+        val zhLabels = listOf("测试", "测时", "策试", "册谥", "测", "策", "侧", "册", "厕", "笧", "恻", "测试项目")
+        val zhCells = layoutCandidateGrid(zhLabels, width = 411, density = 1f, rowHeight = 40f, pad = 16f, baseTextSize = 18f, measureAt = ::linearMeasure)
+        assertEquals(zhLabels.size, zhCells.size)
+        for (i in 0 until 6) {
+            assertEquals(0, zhCells[i].row)
+            assertEquals(1, zhCells[i].span)
+            assertEquals(i, zhCells[i].col)
+        }
+        // Row 1 items col 0..4 align exactly with row 0 cols 0..4.
+        for (c in 0 until 5) {
+            assertEquals(zhCells[c].left, zhCells[6 + c].left, 1e-4f)
+            assertEquals(zhCells[c].right, zhCells[6 + c].right, 1e-4f)
+        }
+        // 4-char phrase ("测试项目") spans 2 columns cleanly on row 2 without squeezing into 1 column.
+        val phrase = zhCells.last()
+        assertEquals(2, phrase.span)
+        assertEquals(2, phrase.row)
+        assertEquals(0, phrase.col)
+        assertEquals(18f, phrase.textSize, 1e-4f)
+        assertFalse(phrase.ellipsized)
+
+        // Extreme-length Japanese sentence on narrow 144 dp floating keyboard: shrinks to MIN_GRID_TEXT_SIZE_DP (10 dp),
+        // then ellipsizes with "…" so it stays readable and fits strictly within width - pad while preserving full label.
+        val extremeJa = "これは非常に長い日本語の変換候補テキストで狭いフローティングキーボードでも読める必要があります"
+        val narrowCells = layoutCandidateGrid(listOf("今日", extremeJa), width = 144, density = 1f, rowHeight = 40f, pad = 16f, baseTextSize = 18f, measureAt = ::linearMeasure)
+        assertEquals(2, narrowCells.size)
+        val longCell = narrowCells[1]
+        assertEquals(2, longCell.span) // full row (2 cols on 144 dp)
+        assertEquals(MIN_GRID_TEXT_SIZE_DP, longCell.textSize, 1e-4f)
+        assertTrue(longCell.ellipsized)
+        assertEquals(extremeJa, longCell.label) // untouched for TalkBack & commit
+        assertTrue(longCell.drawnLabel.endsWith("…"))
+        assertTrue(linearMeasure(longCell.drawnLabel, longCell.textSize) <= 144f - 16f + 1e-3f)
+
+        // English mixed short + very long word on 360 dp (5 cols of 72 dp): short words fit in 1 col,
+        // long words span multiple columns, and super-long words never drop below MIN_GRID_TEXT_SIZE_DP.
+        val enLabels = listOf("the", "test", "testing", "internationalization", "supercalifragilisticexpialidocioussupercalifragilisticexpialidocious")
+        val enCells = layoutCandidateGrid(enLabels, width = 360, density = 1f, rowHeight = 40f, pad = 16f, baseTextSize = 18f, measureAt = ::linearMeasure)
+        assertEquals(1, enCells[0].span)
+        assertEquals(1, enCells[1].span)
+        assertTrue(enCells[3].span >= 3)
+        assertEquals(5, enCells[4].span)
+        assertTrue(enCells[4].textSize >= MIN_GRID_TEXT_SIZE_DP - 1e-4f)
+        assertTrue(enCells[4].ellipsized)
+        assertTrue(linearMeasure(enCells[4].drawnLabel, enCells[4].textSize) <= 360f - 16f + 1e-3f)
+    }
+
     /** #821, #828: English layout safely handles degenerate/zero available room without crashing or negative widths. */
     @Test
     fun englishLayoutSafeWithMinimalOrEmptyInput() {
