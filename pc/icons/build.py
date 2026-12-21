@@ -10,8 +10,9 @@ for EN a A, android/app/src/main/res/font; both OFL).
 
 Each tray size (16 to 66 px, SIZES) is drawn directly at its own pixel size, never scaled from another:
 - 16 px and 20 px are 100 % hard-edge whole-pixel Picnic keycaps (zero anti-alias blur): tapered 1 px
-  warm cocoa outline, vibrant 3D colored skirt and side walls, spacious cream face with cute rosy blush
-  cheeks, hand-crafted pixel-exact dark cocoa glyphs, and crisp pixel-exact status badges for -wait/-off.
+  warm cocoa outline, vibrant 3D colored skirt and side walls, softly language-tinted pastel-cream face
+  (with rosy blush cheeks and biscuit lip at 20 px; blush omitted at 16 px), hand-crafted pixel-exact
+  dark cocoa glyphs, and crisp rounded pixel-exact status badges for -wait/-off.
 - 22 px and 24 px are full-bleed grid-fitted Picnic keycaps (no outer sticker border or drop shadow, so
   the keycap and glyph stay spacious and sharp on 100 % Linux and 150 % Windows taskbars) with warm cocoa
   outer/face outlines, tapered 3D skirt, biscuit lip, soft rosy blush cheeks, and crisp glyphs (hand-tuned
@@ -111,20 +112,28 @@ def place(g, box, h, stroke_px):
 # and vibrant pastel Picnic 3D keycap skirt (top, bottom). The skirt's bottom colour also feeds the
 # switch popup's pill border (core/include/sebtype/keycap.h).
 INK = "#4A2F22"
-GREY_INK = "#7D706A"
+GREY_INK = "#6E625C"
 OUTLINE = "#5B331C"
 STICKER = "#FFF8E8"
 LIP = "#F2DCC4"
 BLUSH = "#F2899E"
 FACE_TOP = "#FFFCF5"
 FACE_BOT = "#FFF1E2"
-FACE_FLAT = "#FFF9F0"
+
+# At 16/20 px, softly tint the cream face toward each language's hue so EN / ZH / JA / grey read
+# instantly at a glance (including zh-a vs ja-a) while keeping >10:1 contrast with dark cocoa ink.
+FACE_SMALL = {
+    "en": "#EDE6FF",
+    "zh": "#FFE7EE",
+    "ja": "#FFEFCC",
+    "grey": "#ECE8E4",
+}
 
 BASE = {
-    "en": ("#C5AFF2", "#9378D6"),
-    "zh": ("#F8A0B4", "#DF6B88"),
-    "ja": ("#FAC34E", "#EC9322"),
-    "grey": ("#D8D1CC", "#A99F99"),  # a language that isn't ready (#275)
+    "en": ("#B397EC", "#8C6FD4"),
+    "zh": ("#F694AB", "#DF6B88"),
+    "ja": ("#FABD3E", "#EC9322"),
+    "grey": ("#CFC7C1", "#A99F99"),  # a language that isn't ready (#275)
 }
 BADGE = {"wait": "#C2506A", "off": "#B03030"}
 
@@ -505,8 +514,8 @@ def warp(ds, ts, v):
 
 
 # 100 % hard-edge whole-pixel tapered Picnic keycap silhouettes for 16 px and 20 px:
-# '.' = transparent, 'O' = warm cocoa outline, 'C' = cream face, 'L' = biscuit lip,
-# 'S' = skirt top/side, 'B' = skirt bottom, 'K' = rosy blush cheek (cream on grey states).
+# '.' = transparent, 'O' = warm cocoa outline, 'C' = pastel-cream face, 'L' = biscuit lip,
+# 'S' = skirt top/side, 'B' = skirt bottom, 'K' = rosy blush cheek (20 px only; omitted at 16 px).
 PIXEL_TEMPLATES = {
     16: (
         "..OOOOOOOOOOOO..",
@@ -519,7 +528,7 @@ PIXEL_TEMPLATES = {
         "OSCCCCCCCCCCCCSO",
         "OSCCCCCCCCCCCCSO",
         "OSCCCCCCCCCCCCSO",
-        "OSKCCCCCCCCCCKSO",
+        "OSCCCCCCCCCCCCSO",
         "OSSSSSSSSSSSSSSO",
         "OBBBBBBBBBBBBBBO",
         "OBBBBBBBBBBBBBBO",
@@ -550,20 +559,20 @@ PIXEL_TEMPLATES = {
     ),
 }
 
-# Hand-crafted 100 % hard-edge pixel-exact cocoa glyphs for 16 px (inside 12x10 cream face)
-# and 20 px (inside 14x12 cream face): (top_row, left_col, rows).
+# Hand-crafted 100 % hard-edge pixel-exact cocoa glyphs for 16 px (inside 12x10 face)
+# and 20 px (inside 14x12 face): (top_row, left_col, rows).
 PIXEL_GLYPHS = {
     (16, "EN"): (
         2,
-        3,
+        4,
         (
-            "####.#...#",
-            "#....##..#",
-            "#....##..#",
-            "###..#.#.#",
-            "#....#..##",
-            "#....#..##",
-            "####.#...#",
+            "###.#..#",
+            "#...##.#",
+            "#...##.#",
+            "##..####",
+            "#...#.##",
+            "#...#.##",
+            "###.#..#",
         ),
     ),
     (16, "中"): (
@@ -585,14 +594,14 @@ PIXEL_GLYPHS = {
         2,
         3,
         (
-            "...#......",
-            ".#######..",
-            "...#......",
-            "...#......",
-            "..######..",
-            ".#.#..#.#.",
-            "#..#.#...#",
-            "#..##....#",
+            "...##.....",
+            ".########.",
+            ".########.",
+            "...##.....",
+            "..#######.",
+            ".##.#.#.##",
+            "##..##..##",
+            "##.##...##",
             ".##...###.",
         ),
     ),
@@ -675,16 +684,16 @@ PIXEL_GLYPHS = {
         4,
         (
             "....##......",
-            ".#########..",
-            ".#########..",
+            ".##########.",
+            ".##########.",
             "....##......",
-            "..#######...",
-            ".#..##..##..",
-            "#..##.#..##.",
-            "#..###....##",
-            "#..##.....##",
-            ".#..##...##.",
-            "..##...###..",
+            "..########..",
+            ".##.##.###..",
+            "##..##.#.##.",
+            "##.###....##",
+            "##.##.....##",
+            ".####....##.",
+            "..###..###..",
         ),
     ),
     (20, "ア"): (
@@ -738,20 +747,20 @@ PIXEL_GLYPHS = {
     ),
 }
 
-# Crisp hand-tuned pixel bitmaps for tiny あ at 22 px and 24 px so its loops stay wide open and crisp.
+# Crisp hand-tuned pixel bitmaps for tiny あ at 22 px and 24 px so its loops stay bold and wide open.
 CRISP_BITMAPS = {
     (22, "あ"): (
         "....##......",
-        ".#########..",
-        ".#########..",
+        ".##########.",
+        ".##########.",
         "....##......",
-        "..#######...",
-        ".#..##..##..",
-        "#..##.#..##.",
-        "#..###....##",
-        "#..##.....##",
-        ".#..##...##.",
-        "..##...###..",
+        "..########..",
+        ".##.##.###..",
+        "##..##.#.##.",
+        "##.###....##",
+        "##.##.....##",
+        ".####....##.",
+        "..###..###..",
     ),
     (24, "あ"): (
         ".....##.......",
@@ -786,18 +795,17 @@ PIXEL_BADGES = {
         ),
     ),
     (16, "off"): (
-        7,
+        8,
         9,
         (
-            ".RRRRR.",
+            "..RRR..",
+            ".RBBBR.",
+            "RBBWBBR",
+            "RBBWBBR",
             "RBBBBBR",
             "RBBWBBR",
-            "RBBWBBR",
-            "RBBWBBR",
-            "RBBBBBR",
-            "RBBWBBR",
-            "RBBBBBR",
-            ".RRRRR_",
+            ".RBBBR_",
+            "..RRR__",
         ),
     ),
     (20, "wait"): (
@@ -816,7 +824,7 @@ PIXEL_BADGES = {
         ),
     ),
     (20, "off"): (
-        10,
+        11,
         10,
         (
             "..RRRRRR..",
@@ -825,7 +833,6 @@ PIXEL_BADGES = {
             "RBBBWWBBBR",
             "RBBBWWBBBR",
             "RBBBBBBBBR",
-            "RBBBWWBBBR",
             "RBBBWWBBBR",
             ".RBBBBBBR_",
             "..RRRRRR__",
@@ -838,14 +845,15 @@ def pixel_exact_layers(S, state):
     """100 % hard-edge whole-pixel Picnic Keycap for 16 px and 20 px."""
     lang, (_, text) = STATES[state]
     btop, bbot = BASE[lang]
+    face_c = FACE_SMALL[lang]
     cmap = {
         ".": (0, 0, 0, 0),
         "O": (*rgb255(OUTLINE), 255),
-        "C": (*rgb255(FACE_FLAT), 255),
+        "C": (*rgb255(face_c), 255),
         "L": (*rgb255(LIP), 255),
         "S": (*rgb255(btop), 255),
         "B": (*rgb255(bbot), 255),
-        "K": (*rgb255(BLUSH if lang != "grey" else FACE_FLAT), 255),
+        "K": (*rgb255(BLUSH if lang != "grey" else face_c), 255),
     }
     px = np.zeros((S, S, 4), dtype=np.uint8)
     for y, row in enumerate(PIXEL_TEMPLATES[S]):
@@ -855,7 +863,7 @@ def pixel_exact_layers(S, state):
     kind = state.rpartition("-")[2]
     top_y, left_x, rows = PIXEL_GLYPHS[(S, text)]
     if kind in BADGE:
-        top_y = max(1, top_y - 1)
+        # Keep top_y >= 2 so there is always a 1 px clear face row below the top outline; nudge left only.
         left_x = max(2 if S == 16 else 3, left_x - 1)
     ink_rgba = (*rgb255(GREY_INK if lang == "grey" else INK), 255)
     glyph_cov = np.zeros((S, S), dtype=int)
@@ -1051,19 +1059,31 @@ def layers(S, state):
         bcr = cairo.Context(bsurf)
         br = max(S * 0.25, 4.5)
         brim = max(1, round(S / 24)) if S < 48 else round(S * 0.042)
-        c = S - br - 0.2
-        bcr.arc(c, c, br, 0, 2 * pi)
-        fill(bcr, rgb(STICKER))
-        bcr.arc(c, c, br - brim, 0, 2 * pi)
-        fill(bcr, rgb(BADGE[kind_badge]))
         inner = br - brim
         if kind_badge == "wait":
-            dot = max(1, round(inner * 0.34))
-            pitch = max(dot + 1, round(inner * 0.50))
+            if S <= 24:
+                # Keep generous solid pink fill around all three dots at 22/24 px and align circle
+                # center to the dots' pixel center so left/right pink margins match symmetrically.
+                dot = 1
+                pitch = 2
+                c = round(S - br - 0.5) + 0.5
+            else:
+                dot = max(1, round(inner * 0.32))
+                pitch = max(dot + 1, round(inner * 0.48))
+                c = S - br - 0.2
+            bcr.arc(c, c, br, 0, 2 * pi)
+            fill(bcr, rgb(STICKER))
+            bcr.arc(c, c, inner, 0, 2 * pi)
+            fill(bcr, rgb(BADGE[kind_badge]))
             x = y = round(c - dot / 2)
             for dx in (-pitch, 0, pitch):
                 bcr.rectangle(x + dx, y, dot, dot)
         else:
+            c = S - br - 0.2
+            bcr.arc(c, c, br, 0, 2 * pi)
+            fill(bcr, rgb(STICKER))
+            bcr.arc(c, c, inner, 0, 2 * pi)
+            fill(bcr, rgb(BADGE[kind_badge]))
             w, h = max(1, round(inner * 0.36)), inner * 1.40
             x, top_y = round(c - w / 2), round(c - h / 2)
             bar = round(h * 0.62)
@@ -1132,9 +1152,9 @@ def premultiplied(im, blur):
 
 
 # Maximum allowed blurred-pixel difference from the 48 px vector drawing:
-# 9 % at 28+ px; 16 % at <= 24 px where outer sticker border & drop shadow are intentionally omitted
-# so small taskbar icons stay crisp and spacious.
-DESIGN = {True: 0.16, False: 0.09}
+# 9 % at 28+ px; 17 % at <= 24 px where outer sticker border, drop shadow, and 16/20 px pastel face tints
+# are intentionally tuned for small-tray clarity.
+DESIGN = {True: 0.17, False: 0.09}
 
 
 def check(S, state, im):
@@ -1251,6 +1271,12 @@ if __name__ == "__main__":
         for S in SIZES
         for p in check(S, state, Image.open(HERE / str(S) / f"{state}.png"))
     ]
+    for state, (lang, g) in STATES.items():
+        svg_path = HERE / "scalable" / f"{state}.svg"
+        if not svg_path.exists() or svg_path.read_text() != sticker_svg(
+            48, lang, g, state
+        ):
+            bad.append(f"scalable/{state}.svg: not what build.py draws: run it")
     if KEYCAP_H.read_text() != keycap_header():
         bad.append(f"{KEYCAP_H.name}: not written from these colours")
     print(

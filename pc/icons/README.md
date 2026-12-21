@@ -19,8 +19,10 @@ a biscuit lip (`#F2DCC4`), rosy blush cheeks (`#F2899E`), glossy highlight, and 
 Each size in `build.py`'s `SIZES` (16 to 66 px: Windows' small icon at 100–400 % and a 22 px Linux tray at
 100–300 %) is drawn directly at its own pixel size, never scaled from another (#275, #441):
 - **16 px and 20 px** are 100 % hard-edge whole-pixel Picnic keycaps (zero anti-alias blur): tapered 1 px warm
-  cocoa outline, vibrant 3D colored skirt and side walls, spacious cream face with cute rosy blush cheeks,
-  hand-crafted pixel-exact dark cocoa glyphs, and crisp pixel-exact corner status badges for `-wait` / `-off`.
+  cocoa outline, vibrant 3D colored skirt and side walls, softly language-tinted pastel-cream face for instant
+  color recognition on small taskbars (with rosy 2×1 blush cheeks and biscuit lip at 20 px; blush omitted at
+  16 px to avoid crowding), hand-crafted pixel-exact dark cocoa glyphs, and crisp rounded corner status badges
+  for `-wait` / `-off`.
 - **22 px and 24 px** are full-bleed grid-fitted Picnic keycaps (omitting the outer sticker border and drop
   shadow so the face and glyphs stay spacious and crisp on 100 % Linux and 150 % Windows taskbars), with warm
   cocoa outer/face outlines, tapered 3D skirt, biscuit lip, soft rosy cheek ovals, and crisp glyphs (including
@@ -30,16 +32,18 @@ Each size in `build.py`'s `SIZES` (16 to 66 px: Windows' small icon at 100–400
   two slanted `//` dashes a side from 32 px), and grid-fitted font outlines (stems, bars and extremes moved onto
   whole pixels, `中` and `A` mirror-exact, every glyph centred in the face to the pixel).
 
-The build fails on a drawing that:
-- isn't what `build.py` draws;
-- isn't left-right symmetric (leaving out shine, glint, blush, badge, and asymmetric or nudged badged glyphs);
-- has any semi-transparent or anti-aliased pixels at 16 px or 20 px;
-- at 22+ px, has a blended pixel where the key's straight edges meet (the face's side, its top, the base's
-  bottom), i.e. an edge off the pixel grid;
-- has its glyph off-centre by a pixel, or `中` or `A` not its own mirror image;
-- strays from the scalable 48 px drawing at its size: both blurred by a pixel, their pixels more than 9 % apart
-  on average at 28+ px (16 % up to 24 px, where the outer sticker border and shadow are intentionally omitted
-  for small-tray sharpness).
+The build (`--check`) fails if:
+- any `<size>/<state>.png`, `scalable/<state>.svg`, or `core/include/sebtype/keycap.h` doesn't match what
+  `build.py` draws;
+- a PNG isn't left-right symmetric (leaving out shine, glint, blush, badge, asymmetric glyphs, and nudged
+  badged glyphs at 16/20 px);
+- a 16 px or 20 px PNG has any semi-transparent or anti-aliased pixels on the keycap or glyph;
+- a 22+ px PNG has a blended pixel where the key's straight edges meet (the face's side outline meeting the
+  cream face, the top center, or the bottom center when unbadged), i.e. an edge off the pixel grid;
+- an unbadged glyph has unequal left/right margins inside the face, or `中` or `A` isn't its own mirror image;
+- a PNG strays from the scalable 48 px drawing at its size: both blurred by a pixel, their premultiplied pixels
+  more than 9 % apart on average at 28+ px (17 % up to 24 px, where the outer sticker border, shadow, and
+  16/20 px pastel face tints are tuned for small-tray clarity).
 
 `scalable` is a 48 px vector drawing for any other size. States: `en`, `zh`, `zh-a`, `zh-caps`, `hira`, `kata`,
 `ja-a`, `ja-caps`, and while 中文 or 日本語 isn't ready (#275) the key in grey with a badge: `zh-wait` and

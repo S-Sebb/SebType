@@ -10,7 +10,7 @@ namespace sebtype::keycap {
 // The base skirt colour of the tray key pc/icons/<size>/<icon>.png: its language's, grey while not ready;
 // else the Picnic cocoa outline.
 constexpr uint32_t base(std::string_view icon) {
-  if (icon == "en") return 0x9378d6;
+  if (icon == "en") return 0x8c6fd4;
   if (icon == "zh") return 0xdf6b88;
   if (icon == "zh-a") return 0xdf6b88;
   if (icon == "zh-caps") return 0xdf6b88;
