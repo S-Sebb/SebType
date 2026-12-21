@@ -143,6 +143,10 @@ bool inCapitals(const std::vector<char32_t> &cps) {
          std::any_of(cps.begin(), cps.end(), [](char32_t c) { return c != lowerCase(c); });
 }
 
+bool isCamelCase(const std::vector<char32_t> &cps) {
+  return en::hasCamelTransition(std::u32string_view(cps.data(), cps.size()));
+}
+
 std::string withCase(const std::string &word, const std::vector<char32_t> &typed) {
   if (typed.empty() || typed[0] == lowerCase(typed[0])) return word;
   const bool allCaps = inCapitals(typed);
@@ -1058,21 +1062,39 @@ class English : public Engine {
         return boost;
       };
     }
-    std::vector<std::string> userWords;  // the user's words for the letters in either case, before the merge
+    std::vector<DecoderWord> personalHits, historyHits;
+    const auto recordHit = [](std::vector<DecoderWord> &dst, const DecoderWord &w) {
+      for (auto &e : dst) {
+        if (e.word == w.word) {
+          if (w.score > e.score) e = w;
+          return;
+        }
+      }
+      dst.push_back(w);
+    };
     const auto suggest = [&](const std::vector<char32_t> &input) {
       std::vector<DecoderWord> out;
       for (const DecoderWord &w : en::suggestEnDict(main_, prox_, input, xs_, ys_, kMaxResults, dictCtxBoost))
         addResult(out, w, kMaxResults);
-      if (!history_.trie().empty()) {
-        for (const DecoderWord &w : en::suggestMemoryTrie(history_.trie(), prox_, input, xs_, ys_, histFreq, kMaxResults)) {
-          addResult(out, w, kMaxResults);
-          if (std::find(userWords.begin(), userWords.end(), w.word) == userWords.end()) userWords.push_back(w.word);
-        }
-      }
+      std::unordered_map<std::string, std::string> personalMixedByLower;
       if (!personal_.empty()) {
         for (const DecoderWord &w : en::suggestMemoryTrie(personal_.trie(), prox_, input, xs_, ys_, nullptr, kMaxResults)) {
           addResult(out, w, kMaxResults);
-          if (std::find(userWords.begin(), userWords.end(), w.word) == userWords.end()) userWords.push_back(w.word);
+          recordHit(personalHits, w);
+          if (isCamelCase(codePoints(w.word))) personalMixedByLower.emplace(lowerCaseWord(w.word), w.word);
+        }
+      }
+      if (!history_.trie().empty()) {
+        for (DecoderWord w : en::suggestMemoryTrie(history_.trie(), prox_, input, xs_, ys_, histFreq, kMaxResults)) {
+          // If Personal Dictionary ("My words") defines an explicit mixed-case spelling (e.g. SebType),
+          // never let an older plain-case history entry (sebtype) compete with or override it (#858).
+          if (!main_.has(w.word) && !isCamelCase(codePoints(w.word))) {
+            if (const auto it = personalMixedByLower.find(lowerCaseWord(w.word)); it != personalMixedByLower.end()) {
+              w.word = it->second;
+            }
+          }
+          addResult(out, w, kMaxResults);
+          recordHit(historyHits, w);
         }
       }
       return out;
@@ -1098,6 +1120,8 @@ class English : public Engine {
     if (!results.empty() && results.front().kind == CandidateKind::Shortcut) add(results.front().word);
 
     const std::string typedLowerText = lowerCaseWord(typed);
+    const bool typedCamel = isCamelCase(letters);
+    const bool mainHasLower = main_.has(typedLowerText);
     // 1-commit same-app SessionCache entity supply & autocorrect shield (#815):
     // Words committed 1-2 times in this app session are injected on prefix match and shielded from autocorrect
     // without polluting persistent en_history.tsv.
@@ -1122,8 +1146,31 @@ class English : public Engine {
     std::vector<std::string> strip;
     bool typedFound = sessionExact;
     for (const DecoderWord &w : results) {
-      if (w.word == typed) typedFound = true;
-      else if (std::find(strip.begin(), strip.end(), w.word) == strip.end()) strip.push_back(w.word);
+      if (w.word == typed) {
+        typedFound = true;
+      } else {
+        // Never suggest a plain-case duplicate (e.g. stale history "sebtype" -> "Sebtype") against an
+        // intentionally typed camelCase word like "SebType" (#858).
+        if (typedCamel && !mainHasLower && lowerCaseWord(w.word) == typedLowerText &&
+            !isCamelCase(codePoints(w.word)))
+          continue;
+        if (std::find(strip.begin(), strip.end(), w.word) == strip.end()) strip.push_back(w.word);
+      }
+    }
+    if (typedLowerText.size() >= 2) {
+      size_t addedUser = 0;
+      for (const auto *hits : {&personalHits, &historyHits}) {
+        for (const DecoderWord &w : *hits) {
+          if (addedUser >= 2) break;
+          if (!isCamelCase(codePoints(w.word))) continue;
+          const std::string wl = lowerCaseWord(w.word);
+          if (wl == typedLowerText || !wl.starts_with(typedLowerText) || main_.has(w.word)) continue;
+          if (std::find(strip.begin(), strip.end(), w.word) == strip.end()) {
+            strip.insert(strip.begin() + static_cast<ptrdiff_t>(std::min<size_t>(strip.size(), 1 + addedUser)), w.word);
+            ++addedUser;
+          }
+        }
+      }
     }
     for (const std::string &sw : sessionWords) {
       if (lowerCaseWord(sw) != typedLowerText && std::find(strip.begin(), strip.end(), sw) == strip.end())
@@ -1132,7 +1179,12 @@ class English : public Engine {
     if (!results.empty() && !strip.empty()) {
       const DecoderWord &first = results.front();
       const bool whitelisted = first.kind == CandidateKind::Whitelist;
-      const bool allowed = whitelisted || (letters.size() > 1 && !typedFound);
+      // Intentional camelCase on a non-dictionary word (e.g. SebType, ChatGPT) must not be autocorrected
+      // to a plain-case or lookalike word (Sebtype, Subtype), while held-Shift typos (TEh, BEcuase, DOnt)
+      // and canonical mixed-case dictionary words (MacOS -> macOS, GitHbu -> GitHub) still correct (#858).
+      const bool firstIsMainCamel = main_.has(first.word) && isCamelCase(codePoints(first.word));
+      const bool preserveMixed = typedCamel && !mainHasLower && !firstIsMainCamel;
+      const bool allowed = whitelisted || (letters.size() > 1 && !typedFound && !preserveMixed);
       const bool strong = whitelisted || (first.appropriateForAutocorrect &&
                                           en::normalizedScore(std::u32string_view(letters.data(), letters.size()),
                                                               first.word, first.score) >= kAutocorrectThreshold);
@@ -1146,48 +1198,148 @@ class English : public Engine {
 
     const auto userHas = [&](const std::string &w) { return history_.has(w) || personal_.has(w); };
     const auto allCaps = [](const std::string &w) { return inCapitals(codePoints(w)); };
+    auto pickUserCase = [&](const std::vector<DecoderWord> &pool, auto &&hasFn) -> std::string {
+      std::string mixedMatch, plainMatch;
+      for (const DecoderWord &dw : pool) {
+        const std::string &w = dw.word;
+        if (lowerCaseWord(w) != typedLowerText || allCaps(w) || !hasFn(w)) continue;
+        if (isCamelCase(codePoints(w))) {
+          if (mixedMatch.empty()) mixedMatch = w;
+        } else if (plainMatch.empty()) {
+          plainMatch = w;
+        }
+      }
+      if (!mixedMatch.empty()) return withCase(mixedMatch, letters);
+      if (!plainMatch.empty()) return typedCamel ? typed : withCase(plainMatch, letters);
+      return {};
+    };
     std::string learned;
     if (!main_.has(typed)) {
-      if (userHas(typed)) learned = typed;
-      else if (!main_.has(typedLowerText)) {
-        for (const std::string &w : userWords)
-          if (lowerCaseWord(w) == typedLowerText && !allCaps(w) && userHas(w)) {
-            learned = withCase(w, letters);
-            break;
-          }
-        if (learned.empty() && sessionExact) {
-          for (const std::string &w : sessionWords) {
-            if (lowerCaseWord(w) == typedLowerText) {
-              learned = (w == typed || allCaps(w)) ? typed : withCase(w, letters);
+      if (personal_.has(typed)) {
+        learned = typed;
+      } else if (!mainHasLower) {
+        learned = pickUserCase(personalHits, [&](const std::string &w) { return personal_.has(w); });
+      }
+      if (learned.empty() && history_.has(typed)) {
+        if (!typedCamel && !mainHasLower) {
+          for (const DecoderWord &dw : historyHits) {
+            if (lowerCaseWord(dw.word) == typedLowerText && isCamelCase(codePoints(dw.word)) &&
+                history_.has(dw.word)) {
+              learned = withCase(dw.word, letters);
               break;
             }
           }
-          if (learned.empty()) learned = typed;
+        }
+        if (learned.empty()) learned = typed;
+      }
+      if (learned.empty() && !mainHasLower) {
+        learned = pickUserCase(historyHits, [&](const std::string &w) { return history_.has(w); });
+        if (learned.empty() && sessionExact) {
+          std::string mixedSession, plainSession;
+          for (const std::string &w : sessionWords) {
+            if (lowerCaseWord(w) != typedLowerText) continue;
+            if (w == typed) {
+              learned = typed;
+              break;
+            }
+            if (allCaps(w)) continue;
+            if (isCamelCase(codePoints(w))) {
+              if (mixedSession.empty()) mixedSession = w;
+            } else if (plainSession.empty()) {
+              plainSession = w;
+            }
+          }
+          if (learned.empty()) {
+            if (!mixedSession.empty()) learned = withCase(mixedSession, letters);
+            else if (!plainSession.empty()) learned = typedCamel ? typed : withCase(plainSession, letters);
+            else learned = typed;
+          }
         }
       }
     }
 
-    const bool stray = std::any_of(letters.begin() + 1, letters.end(), [](char32_t c) { return c != lowerCase(c); });
-    const bool readSmall = learned.empty() && !main_.has(typed) && stray && !allCaps(typed) && main_.has(typedLowerText);
-    const std::vector<char32_t> &cased = readSmall ? typedLower : letters;
-    const std::string word = learned.empty() ? utf8(cased) : learned;
-    const auto has = [&](const std::string &w) {
-      return std::any_of(ranked.begin(), ranked.end(), [&](const DecoderWord &r) { return r.word == w; });
-    };
     const auto &scoreAgainst = typed != typedLowerText ? typedLower : letters;
     const std::u32string_view scoreAgainstView(scoreAgainst.data(), scoreAgainst.size());
 
-    Rank rank{effectiveLmContext(), word, {}, false, !learned.empty(), 0};
+    // Detect canonical mixed-case main-dictionary words (e.g. macOS for MacOS, GitHub for GItHub/GitHbu,
+    // iPhone for IPhone, eBay for EBay) so stray-Shift or sentence-start variants still normalize to them (#858).
+    const bool stray = std::any_of(letters.begin() + 1, letters.end(), [](char32_t c) { return c != lowerCase(c); });
+    std::string mainCamelExact;
+    bool hasMainCamelCand = false;
+    if (stray && learned.empty() && !main_.has(typed) && !mainHasLower && !allCaps(typed)) {
+      for (size_t i = 0; i < ranked.size(); ++i) {
+        const DecoderWord &r = ranked[i];
+        if (!isCamelCase(codePoints(r.word)) || !main_.has(r.word)) continue;
+        if (lowerCaseWord(r.word) == typedLowerText) {
+          if (mainCamelExact.empty()) mainCamelExact = r.word;
+          hasMainCamelCand = true;
+          break;
+        }
+        if (i == 0 && en::normalizedScore(scoreAgainstView, r.word, r.score) >= kAutocorrectThreshold) {
+          hasMainCamelCand = true;
+        }
+      }
+    }
+
+    const bool readSmall = learned.empty() && !main_.has(typed) && stray && !allCaps(typed) && mainHasLower;
+    const bool readMainCamel = learned.empty() && stray && !mainCamelExact.empty();
+    const std::vector<char32_t> &cased = readSmall ? typedLower : letters;
+    const std::string word = !learned.empty() ? learned : readMainCamel ? mainCamelExact : utf8(cased);
+    const bool wordCamel = isCamelCase(codePoints(word));
+    const auto has = [&](const std::string &w) {
+      return std::any_of(ranked.begin(), ranked.end(), [&](const DecoderWord &r) { return r.word == w; });
+    };
+
+    // Preserve intentionally typed camelCase words whose lowercase form is not in the main dictionary
+    // (e.g. SebType, ChatGPT), unless a canonical mixed-case main-dictionary word matches (#858).
+    const bool preserveTyped = !learned.empty() || (typedCamel && !mainHasLower && !hasMainCamelCand);
+    Rank rank{effectiveLmContext(), word, {}, false, preserveTyped, 0};
     for (const DecoderWord &w : ranked) {
       const bool same = w.word == word || withCase(w.word, cased) == word;
       rank.typedIsWord |= same;
       if (std::find(shortcuts_.begin(), shortcuts_.end(), w.word) != shortcuts_.end()) continue;
       const std::string small = lowerCaseWord(w.word);
+      if (!same && small == typedLowerText && !main_.has(w.word) && !isCamelCase(codePoints(w.word)) &&
+          (typedCamel || wordCamel))
+        continue;
       if (!same && small != w.word && !allCaps(w.word) && small.find('\'') != std::string::npos && has(small))
         continue;
       rank.candidates.push_back({same ? word : w.word,
                                  en::normalizedScore(scoreAgainstView, w.word, w.score),
                                  !same && small.starts_with(typedLowerText) && !main_.has(w.word) && userHas(w.word)});
+    }
+    // Ensure up to 2 learned/personal mixed-case exact-prefix completions (e.g. "sebt" -> "SebType") stay
+    // inside sebtype_lm's scored pool even when >6 dictionary neighbors outscore their prefix prior (#858).
+    if (typedLowerText.size() >= 2) {
+      size_t userPromoted = 0;
+      size_t userInsertPos = std::min<size_t>(rank.candidates.size(), 1);
+      auto ensurePrefixCandidate = [&](const DecoderWord &dw) {
+        if (userPromoted >= 2) return;
+        if (!isCamelCase(codePoints(dw.word))) return;
+        const std::string wl = lowerCaseWord(dw.word);
+        if (wl == typedLowerText || !wl.starts_with(typedLowerText) || main_.has(dw.word) || !userHas(dw.word)) return;
+        if (std::find(shortcuts_.begin(), shortcuts_.end(), dw.word) != shortcuts_.end()) return;
+        for (size_t i = 0; i < rank.candidates.size(); ++i) {
+          if (lowerCaseWord(rank.candidates[i].word) != wl) continue;
+          if (rank.candidates[i].word != dw.word) return;  // another spelling already placed
+          if (i > userInsertPos) {
+            sebtype_lm::Candidate cand = std::move(rank.candidates[i]);
+            rank.candidates.erase(rank.candidates.begin() + static_cast<ptrdiff_t>(i));
+            rank.candidates.insert(rank.candidates.begin() + static_cast<ptrdiff_t>(userInsertPos), std::move(cand));
+            ++userInsertPos;
+          } else {
+            userInsertPos = std::max(userInsertPos, i + 1);
+          }
+          ++userPromoted;
+          return;
+        }
+        rank.candidates.insert(rank.candidates.begin() + static_cast<ptrdiff_t>(userInsertPos),
+                               {dw.word, en::normalizedScore(scoreAgainstView, dw.word, dw.score), true});
+        ++userInsertPos;
+        ++userPromoted;
+      };
+      for (const DecoderWord &dw : personalHits) ensurePrefixCandidate(dw);
+      for (const DecoderWord &dw : historyHits) ensurePrefixCandidate(dw);
     }
     // Inject up to 2 recent SessionCache prefix completions near the front (within sebtype_lm's SCORED_CANDIDATES)
     // so they are scored and surfaced in the strip without displacing the top autocorrect candidate.
@@ -1216,8 +1368,14 @@ class English : public Engine {
     const std::string typed = utf8(typed_), letters = asciiApostrophes(typed);
     const char before = context_.empty() ? ' ' : context_.back();
     if (!autocorrect_ || resumed_ || before == '.' || before == '/' || before == ':' ||
-        std::isdigit(static_cast<unsigned char>(before)))
+        std::isdigit(static_cast<unsigned char>(before))) {
+      // When autocorrect is suppressed (e.g. autocorrect off or reopened word), still offer a mixed-case
+      // recase of the same letters (e.g. sebtype -> SebType) in the tappable strip (#858).
+      if (committed != letters && lowerCaseWord(committed) == lowerCaseWord(letters) &&
+          isCamelCase(codePoints(committed)) && std::find(strip.begin(), strip.end(), committed) == strip.end())
+        strip.insert(strip.begin(), committed);
       committed = letters;
+    }
     const auto &ps = personal_.spellings();
     const auto spelt = [&](const std::string &w) {
       if (w == letters) return typed;
@@ -1343,13 +1501,22 @@ class English : public Engine {
     if (std::none_of(wordCps.begin(), wordCps.end(), [](char32_t c) { return isLetter(c); })) return {};
     if (main_.offensive(word) || main_.offensive(lowerCaseWord(word))) return {};
     std::string learned = word;
+    const std::string lowerWord = lowerCaseWord(word);
     const auto end = context_.find_last_not_of(" \t");
     const bool sentenceStart = end == std::string::npos || context_[end] == '\n' || context_[end] == '!' ||
                                context_[end] == '?' || (context_[end] == '.' && !isNonSentencePeriod(context_, end));
+    const bool allUpper = inCapitals(wordCps);
+    const bool camel = isCamelCase(wordCps);
+    const bool internalMixed =
+        en::hasInternalUpperLatin(std::u32string_view(wordCps.data(), wordCps.size())) && !allUpper;
+    const bool keepMixed = camel || (internalMixed && (picked || !main_.has(lowerWord)));
     const bool known = main_.has(word) || history_.has(word) || personal_.has(word);
-    if (sentenceStart && (main_.has(lowerCaseWord(word)) || !known)) learned = lowerCaseWord(word);
+    // Sentence-start auto-capitalization only uppercases the first letter: never flatten intentional
+    // camelCase / mixed-case words (SebType, iPhone, macOS, LaTeX, QXpress) or unknown all-caps acronyms (#858).
+    if (sentenceStart && !keepMixed && (main_.has(lowerWord) || (!known && !allUpper))) learned = lowerWord;
     const auto context = ngramContext(asciiApostrophes(context_));
-    history_.learn(context, learned, known || picked, static_cast<int64_t>(std::time(nullptr)));
+    history_.learn(context, learned, known || picked, static_cast<int64_t>(std::time(nullptr)),
+                   keepMixed && !main_.has(lowerWord));
     return learned;
   }
 
