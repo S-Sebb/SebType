@@ -11,8 +11,6 @@ namespace sebtype::win {
 namespace {
 
 constexpr DWORD kCookie = 1;  // one sink at a time
-// The taskbar's input indicator shows the button with this id; Windows' headers don't name it.
-constexpr GUID kLbiInputMode = {0x2c77a81e, 0x41cc, 0x4178, {0xa3, 0xa7, 0x5f, 0x8a, 0x98, 0x75, 0x68, 0xe6}};
 
 int iconId(std::string_view name) {
   if (name == "zh-a") return IDI_ZH_A;

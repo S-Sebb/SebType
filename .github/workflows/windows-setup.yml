@@ -175,8 +175,42 @@ jobs:
       - name: Dictionaries and Licences
         run: |
           $app = "$env:ProgramFiles\SebType"
-          foreach ($f in 'zh.dict', 'wb86.dict', 'ja.dict', 'chinese.sblm', 'japanese.sblm') {
+          foreach ($f in 'sebtype.dll', 'sebtype-en.dll', 'x86\sebtype.dll', 'x86\sebtype-en.dll',
+              'zh.dict', 'wb86.dict', 'ja.dict', 'chinese.sblm', 'japanese.sblm') {
             if (-not (Test-Path "$app\$f")) { throw "missing installed file: $f" }
+          }
+          $clsid = '{D4E5C593-4F73-475F-936C-0E29A6FE7A02}'
+          $enClsid = '{5F3A9C1E-2B74-4D8A-9E61-7C4B8A1D3E05}'
+          $dll = (Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\CLSID\$clsid\InprocServer32").'(default)'
+          if ($dll -ne "$app\sebtype.dll") { throw "kClsid registered as '$dll'" }
+          $dll32 = (Get-ItemProperty "HKLM:\SOFTWARE\Classes\WOW6432Node\CLSID\$clsid\InprocServer32").'(default)'
+          if ($dll32 -ne "$app\x86\sebtype.dll") { throw "32-bit kClsid registered as '$dll32'" }
+          $enDll = (Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\CLSID\$enClsid\InprocServer32").'(default)'
+          if ($enDll -ne "$app\sebtype-en.dll") { throw "kClsidEn registered as '$enDll'" }
+          $enDll32 = (Get-ItemProperty "HKLM:\SOFTWARE\Classes\WOW6432Node\CLSID\$enClsid\InprocServer32").'(default)'
+          if ($enDll32 -ne "$app\x86\sebtype-en.dll") { throw "32-bit kClsidEn registered as '$enDll32'" }
+          $enProfileKey = "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$enClsid\LanguageProfile\0x00000409\{9C6E4D12-7A3B-4E8F-B251-3D8C6F9E1A42}"
+          foreach ($p in
+              $enProfileKey,
+              "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$clsid\LanguageProfile\0x00000804\{8AA7DDAC-A4B8-4437-9C0B-8698879EC987}",
+              "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$clsid\LanguageProfile\0x00000411\{B148FB02-C235-45D6-996C-672C783ECD48}") {
+            $reg = Get-Item $p
+            if ($null -ne $reg.GetValue('IconFile') -or $null -ne $reg.GetValue('IconIndex')) {
+              throw "profile $p still sets IconFile/IconIndex"
+            }
+          }
+          # Verify clearProfileIcon strips stale v0.6.3 IconFile/IconIndex on in-place upgrade from both 64-bit and 32-bit registration (#855).
+          foreach ($pair in
+              @("$env:SystemRoot\System32\regsvr32.exe", "$app\sebtype-en.dll"),
+              @("$env:SystemRoot\SysWOW64\regsvr32.exe", "$app\x86\sebtype-en.dll")) {
+            Set-ItemProperty $enProfileKey -Name IconFile -Value "$app\sebtype.dll" -Type String
+            Set-ItemProperty $enProfileKey -Name IconIndex -Value ([int]-112) -Type DWord
+            $r = Start-Process -Wait -PassThru $pair[0] -ArgumentList @('/s', "`"$($pair[1])`"")
+            if ($r.ExitCode) { throw "$($pair[0]) $($pair[1]) failed ($($r.ExitCode))" }
+            $reg = Get-Item $enProfileKey
+            if ($null -ne $reg.GetValue('IconFile') -or $null -ne $reg.GetValue('IconIndex')) {
+              throw "$($pair[1]) did not clear seeded IconFile/IconIndex"
+            }
           }
           foreach ($forbidden in 'rime.dll', 'rime-data.zip', 'licenses\rime', 'licenses\Rime-data-GPL-3.0.txt',
               'sebtype-mozc.dll', 'mozc-keymap.tsv', 'licenses\mozc',

@@ -1188,15 +1188,19 @@ namespace SebTypeSetupTest {
       if ($missing) { throw "missing: $($missing -join ', ')" }
       if ($entry.DisplayName -ne 'SebType' -or $entry.DisplayIcon -notlike '*sebtype.ico') { throw "Apps lists '$($entry.DisplayName)' with icon $($entry.DisplayIcon)" }
       if ((Test-Path $WeaselKey) -or (Mozc-Installed)) { throw "Weasel ($(Test-Path $WeaselKey)) or Mozc ($(Mozc-Installed)) is installed" }
-      $missing = @("$App\sebtype-server.exe", "$App\sebtype.dll", "$App\x86\sebtype.dll", "$App\zh.dict", "$App\wb86.dict", "$App\ja.dict", "$App\chinese.sblm", "$App\japanese.sblm" | Where-Object { -not (Test-Path $_) })
+      $missing = @("$App\sebtype-server.exe", "$App\sebtype.dll", "$App\sebtype-en.dll", "$App\x86\sebtype.dll", "$App\x86\sebtype-en.dll", "$App\zh.dict", "$App\wb86.dict", "$App\ja.dict", "$App\chinese.sblm", "$App\japanese.sblm" | Where-Object { -not (Test-Path $_) })
       if ($missing) { throw "missing: $($missing -join ', ')" }
       foreach ($obsolete in 'rime.dll', 'sebtype-mozc.dll') {
         if (Test-Path "$App\$obsolete") { throw "legacy $obsolete is still installed" }
       }
       $dll = (Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\CLSID\$Clsid\InprocServer32" -ErrorAction SilentlyContinue).'(default)'
       if ($dll -ne "$App\sebtype.dll") { throw "the text service is registered as '$dll'" }
+      $dll32 = (Get-ItemProperty "HKLM:\SOFTWARE\Classes\WOW6432Node\CLSID\$Clsid\InprocServer32" -ErrorAction SilentlyContinue).'(default)'
+      if ($dll32 -ne "$App\x86\sebtype.dll") { throw "the 32-bit text service is registered as '$dll32'" }
       $enDll = (Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\CLSID\$EnClsid\InprocServer32" -ErrorAction SilentlyContinue).'(default)'
-      if ($enDll -ne "$App\sebtype.dll") { throw "the English text service is registered as '$enDll'" }
+      if ($enDll -ne "$App\sebtype-en.dll") { throw "the English text service is registered as '$enDll'" }
+      $enDll32 = (Get-ItemProperty "HKLM:\SOFTWARE\Classes\WOW6432Node\CLSID\$EnClsid\InprocServer32" -ErrorAction SilentlyContinue).'(default)'
+      if ($enDll32 -ne "$App\x86\sebtype-en.dll") { throw "the 32-bit English text service is registered as '$enDll32'" }
       $menu = Start-Menu
       if ($menu -notmatch '^SebType[^,]*\.lnk$') { throw "the Start menu has '$menu', want only SebType's settings shortcut" }
       "$(Split-Path -Leaf $setup) in $App; SebType's text service registered, no Weasel or Mozc; Start menu: $menu"
@@ -1215,12 +1219,9 @@ namespace SebTypeSetupTest {
       Check "$round-english" {
         $reg = Get-Item "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$EnClsid\LanguageProfile\0x00000409\$EnProfile"
         $name = $reg.GetValue('Description')
-        $iconFile = $reg.GetValue('IconFile')
-        $iconIndex = $reg.GetValue('IconIndex')
         if ($name -ne 'English') { throw "the English input method reads '$name'" }
-        # HKLM CTF\TIP is shared across 64/32-bit views and Inno registers x86\sebtype.dll second; both carry IDI_EN.
-        if ($iconFile -notin "$App\sebtype.dll", "$App\x86\sebtype.dll" -or $iconIndex -ne -112) { throw "the English profile icon is '$iconFile' ($iconIndex), want '$App\sebtype.dll' or '$App\x86\sebtype.dll' (-112)" }
-        'named English; zero-overhead passthrough profile with en taskbar icon (#846)'
+        if ($null -ne $reg.GetValue('IconFile') -or $null -ne $reg.GetValue('IconIndex')) { throw "the English profile still sets IconFile='$($reg.GetValue('IconFile'))' IconIndex='$($reg.GetValue('IconIndex'))' (#855)" }
+        'named English (no static profile icon); standalone sebtype-en.dll with GUID_LBI_INPUTMODE icon (#846, #855)'
       }
     }
     if ('zh' -in $langs) {

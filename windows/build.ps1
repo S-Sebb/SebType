@@ -2,7 +2,8 @@
 #   windows/build.ps1 [-Out <dir>] [-Work <dir>]
 # Needs Visual Studio 2022 with C++ and Python
 # (GitHub's windows-2022 runner has them; .github/workflows/windows-setup.yml runs this). Writes
-# sebtype-server.exe and sebtype.dll (64-bit), x86\sebtype.dll (for 32-bit apps), 中文's model chinese.sblm,
+# sebtype-server.exe, sebtype.dll, and sebtype-en.dll (64-bit), x86\sebtype.dll and x86\sebtype-en.dll
+# (for 32-bit apps), 中文's model chinese.sblm,
 # 日本語's model japanese.sblm, SebType's zero-GPL dictionaries zh.dict, wb86.dict, and ja.dict, and
 # licenses\, the licences of what the server links in and bundles, to -Out.
 param(
@@ -37,10 +38,10 @@ Invoke-Checked 'server context test' { & "$Work\x64\Release\server-context-test.
 Invoke-Checked 'configure x86' { cmake -S $src -B "$Work\x86" -A Win32 @common -DSEBTYPE_TIP_ONLY=ON }
 Invoke-Checked 'build x86' { cmake --build "$Work\x86" --config Release --parallel }
 
-Copy-Item "$Work\x64\Release\sebtype-server.exe", "$Work\x64\Release\sebtype.dll", `
+Copy-Item "$Work\x64\Release\sebtype-server.exe", "$Work\x64\Release\sebtype.dll", "$Work\x64\Release\sebtype-en.dll", `
   "$src\..\engines\sebtype-lm\chinese.sblm", "$src\..\engines\sebtype-lm\japanese.sblm", `
   "$src\..\data\chinese\zh.dict", "$src\..\data\wubi\wb86.dict", "$src\..\data\japanese\ja.dict" $Out -Force
-Copy-Item "$Work\x86\Release\sebtype.dll" "$Out\x86" -Force
+Copy-Item "$Work\x86\Release\sebtype.dll", "$Work\x86\Release\sebtype-en.dll" "$Out\x86" -Force
 
 # The licences of what the server bundles (#544, #564, #565, #738): SebType's zero-GPL Chinese Pinyin,
 # Wubi 86 & Japanese dictionary notices (sebtype-rt is SebType's own Apache-2.0 runtime).

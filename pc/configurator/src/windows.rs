@@ -21,7 +21,7 @@ pub fn ui_font(lang: &str) -> &'static str {
     }
 }
 const NO_WINDOW: u32 = 0x0800_0000; // CREATE_NO_WINDOW: no console flashes up for helper programs
-/// SebType's text services: English passthrough, 中文, and 日本語 profiles (windows/src/tip/tip.h).
+/// SebType's text services: English passthrough, 中文, and 日本語 profiles (windows/src/tip/guids.h).
 const EN_TIP: &str =
     "0409:{5F3A9C1E-2B74-4D8A-9E61-7C4B8A1D3E05}{9C6E4D12-7A3B-4E8F-B251-3D8C6F9E1A42}";
 const ZH_TIP: &str =

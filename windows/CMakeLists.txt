@@ -21,7 +21,7 @@ if(MSVC)
   list(APPEND CMAKE_VS_GLOBALS UseMultiToolTask=true EnforceProcessCountAcrossBuilds=true)
 endif()
 
-# The text service.
+# The text services: sebtype.dll (中文 / 日本語) and sebtype-en.dll (standalone English passthrough, #855).
 set(ICONS ${SEBTYPE_ICONS})
 set(PIG ${CMAKE_CURRENT_SOURCE_DIR}/data/sebtype-logo.png)
 configure_file(src/tip/sebtype.rc.in ${CMAKE_CURRENT_BINARY_DIR}/sebtype.rc @ONLY)
@@ -32,6 +32,15 @@ target_include_directories(sebtype PRIVATE src/tip ../core/include)
 target_link_libraries(sebtype PRIVATE d2d1 dwrite windowscodecs shcore shlwapi advapi32 ole32 oleaut32 uuid)
 if(NOT MSVC)
   target_link_options(sebtype PRIVATE -static)
+endif()
+
+configure_file(src/tip/sebtype-en.rc.in ${CMAKE_CURRENT_BINARY_DIR}/sebtype-en.rc @ONLY)
+add_library(sebtype-en SHARED src/tip/en_dll.cpp src/tip/sebtype-en.def ${CMAKE_CURRENT_BINARY_DIR}/sebtype-en.rc)
+set_target_properties(sebtype-en PROPERTIES PREFIX "")
+target_include_directories(sebtype-en PRIVATE src/tip)
+target_link_libraries(sebtype-en PRIVATE user32 advapi32 ole32 oleaut32 uuid)
+if(NOT MSVC)
+  target_link_options(sebtype-en PRIVATE -static)
 endif()
 
 # The candidate window's layout (tested without a screen), pipe calls to a hanging server, and legacy Rime
