@@ -264,13 +264,31 @@ void CandidateWindow::draw() {
       if (measureW(kEllipsis) > maxW + 0.5f) return L"";
       std::vector<size_t> bounds;
       bounds.push_back(0);
-      for (size_t i = 0; i < t.size();) {
-        size_t step = 1;
-        if (i + 1 < t.size() && t[i] >= 0xd800 && t[i] <= 0xdbff && t[i + 1] >= 0xdc00 && t[i + 1] <= 0xdfff) {
-          step = 2;
+      if (IDWriteTextLayout *full = textLayout(t)) {
+        UINT32 count = 0;
+        full->GetClusterMetrics(nullptr, 0, &count);
+        if (count > 0) {
+          std::vector<DWRITE_CLUSTER_METRICS> clusters(count);
+          if (SUCCEEDED(full->GetClusterMetrics(clusters.data(), count, &count))) {
+            size_t pos = 0;
+            for (UINT32 idx = 0; idx < count && pos < t.size(); ++idx) {
+              pos = std::min(t.size(), pos + static_cast<size_t>(clusters[idx].length));
+              if (pos > bounds.back()) bounds.push_back(pos);
+            }
+          }
         }
-        i += step;
-        bounds.push_back(i);
+        full->Release();
+      }
+      if (bounds.back() < t.size()) {
+        bounds.resize(1);
+        for (size_t i = 0; i < t.size();) {
+          size_t step = 1;
+          if (i + 1 < t.size() && t[i] >= 0xd800 && t[i] <= 0xdbff && t[i + 1] >= 0xdc00 && t[i + 1] <= 0xdfff) {
+            step = 2;
+          }
+          i += step;
+          bounds.push_back(i);
+        }
       }
       size_t lo = 0, hi = bounds.size() - 1;
       while (lo < hi) {

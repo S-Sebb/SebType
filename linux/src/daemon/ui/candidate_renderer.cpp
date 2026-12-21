@@ -389,8 +389,12 @@ RenderedBuffer CandidateRenderer::renderLayout(const CandidateLayout &l, const P
     if (measureW(text) <= maxW + 0.5f) return text;
     static const std::string kEllipsis = "\xe2\x80\xa6";  // "…"
     if (measureW(kEllipsis) > maxW + 0.5f) return "";
+    pango_layout_set_text(pangoLayout, text.c_str(), static_cast<int>(text.size()));
+    gint nAttrs = 0;
+    const PangoLogAttr *attrs = pango_layout_get_log_attrs_readonly(pangoLayout, &nAttrs);
     std::vector<size_t> bounds;
     bounds.push_back(0);
+    size_t charIdx = 0;
     for (size_t i = 0; i < text.size();) {
       const unsigned char c = static_cast<unsigned char>(text[i]);
       size_t step = 1;
@@ -398,7 +402,10 @@ RenderedBuffer CandidateRenderer::renderLayout(const CandidateLayout &l, const P
       else if ((c & 0xf0u) == 0xe0u) step = 3;
       else if ((c & 0xf8u) == 0xf0u) step = 4;
       i = std::min(text.size(), i + step);
-      bounds.push_back(i);
+      ++charIdx;
+      if (i == text.size() || !attrs || static_cast<gint>(charIdx) >= nAttrs || attrs[charIdx].is_cursor_position) {
+        bounds.push_back(i);
+      }
     }
     size_t lo = 0, hi = bounds.size() - 1;
     while (lo < hi) {
