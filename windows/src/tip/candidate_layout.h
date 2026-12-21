@@ -33,8 +33,9 @@ struct CandidateLayout {
 
   // What to lay out.
   bool vertical = true, picnic = false, expanded = false;
-  int maxRows = 0;   // When expanded && !vertical && maxRows > 0, packs at most maxRows rows
-  int cursor = -1;   // Highlighted cell index (used in expanded mode to label the active row 1..9)
+  int maxRows = 0;     // When expanded && !vertical && maxRows > 0, packs at most maxRows rows
+  int forcedCols = 0;  // When > 0 in expanded mode, preserves column count across backward page history (#864)
+  int cursor = -1;     // Highlighted cell index (used in expanded mode to label the active row 1..9)
   float scale = 1;
   std::vector<std::wstring> preedit;  // the pinyin row's segments
   std::wstring aux;
@@ -50,12 +51,16 @@ struct CandidateLayout {
   std::vector<Box> preeditBoxes;
   Box auxBox, pigBox, prevBox, nextBox, expandBox, dividerBox;  // empty when hidden
   std::vector<Row> rows;
+  int gridCols = 0;
   int activeRow = -1;
   size_t visibleCount = 0;
 
   void run(const Measure &measure);
   // Updates active-row 1..9 labels in-place without changing cell coordinates or row breaks.
   void updateActiveRow(int newCursor, const Measure &measure);
+  // Bounding box for the highlight pill of cell `index`: hugs content tightly in expanded mode (#864)
+  // while keeping `cells[index].all` as the full grid cell for column alignment and hit-testing.
+  Box highlightBox(size_t index) const;
 
   // What a click at x, y hits: a candidate's index on the page, kPrev, kNext, kExpand, or kNone.
   static constexpr int kNone = -1, kPrev = -2, kNext = -3, kExpand = -4;

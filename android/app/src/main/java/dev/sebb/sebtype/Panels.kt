@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import java.text.BreakIterator
 
 /**
  * The candidates after those the bar shows (up to 128 in all), in place of the keys, scrolling down; a tap
@@ -29,6 +30,8 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
     private var textSizes = FloatArray(0)
     /** Precomputed drawn label per grid item (ellipsized only when overflowing at the readability floor, #864) */
     private var drawnLabels = emptyArray<String>()
+    /** Whether each grid item has a right neighbor on the same row and should draw a divider (#864) */
+    private var showRightDividers = BooleanArray(0)
     private val fontMetrics = Paint.FontMetrics()
 
     /** [from]: the first one not in the bar; [quoted]: index drawn in quotes (English literal word when corrected) */
@@ -95,17 +98,20 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
         val out = ArrayList<Item>(laidOut.size)
         val sizes = FloatArray(laidOut.size)
         val drawn = Array(laidOut.size) { "" }
+        val dividers = BooleanArray(laidOut.size)
         var maxBottom = 0f
         for (idx in laidOut.indices) {
             val cell = laidOut[idx]
             sizes[idx] = cell.textSize
             drawn[idx] = cell.drawnLabel
+            dividers[idx] = cell.showRightDivider
             maxBottom = maxOf(maxBottom, cell.bottom)
             // Keep full untruncated label on Item for TalkBack and accessibility; drawItem uses drawnLabels.
             out += Item(RectF(cell.left, cell.top, cell.right, cell.bottom), cell.label, "android.widget.TextView", tag = start + idx)
         }
         textSizes = sizes
         drawnLabels = drawn
+        showRightDividers = dividers
         setItems(out, maxBottom, keepScroll = keepScroll)
     }
 
@@ -116,9 +122,11 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
 
     override fun drawItem(canvas: Canvas, item: Item) {
         val r = item.rect
-        if (r.right < width - density) canvas.drawRect(r.right - density, r.centerY() - 12.5f * density, r.right, r.centerY() + 12.5f * density, line)
         val index = item.tag as? Int
         val local = if (index != null) index - from else -1
+        if (showRightDividers.getOrNull(local) == true) {
+            canvas.drawRect(r.right - density, r.centerY() - 12.5f * density, r.right, r.centerY() + 12.5f * density, line)
+        }
         val size = textSizes.getOrNull(local) ?: text.textSize
         val label = drawnLabels.getOrNull(local) ?: item.label
         val paint = if (size < text.textSize) fittedText.apply { textSize = size } else text
@@ -145,6 +153,7 @@ internal data class CandidateGridCell(
     val bottom: Float,
     val textSize: Float,
     val ellipsized: Boolean,
+    val showRightDivider: Boolean,
 )
 
 /** Full-width column count and exact column width for [CandidateGrid], leaving no right-hand dead margin (#821). */
@@ -169,25 +178,88 @@ internal fun candidateGridSpan(
     return kotlin.math.ceil(((measuredWidth.coerceAtLeast(0f) * minScale + pad) / colWidth) - 1e-4f).toInt().coerceIn(1, columns)
 }
 
+private fun isRegionalIndicator(cp: Int) = cp in 0x1F1E6..0x1F1FF
+private fun isSkinToneModifier(cp: Int) = cp in 0x1F3FB..0x1F3FF
+private fun isCombiningOrExtend(cp: Int): Boolean {
+    if (cp == 0xFE0E || cp == 0xFE0F || cp == 0x20E3 || isSkinToneModifier(cp)) return true
+    return when (Character.getType(cp)) {
+        Character.NON_SPACING_MARK.toInt(),
+        Character.ENCLOSING_MARK.toInt(),
+        Character.COMBINING_SPACING_MARK.toInt() -> true
+        else -> false
+    }
+}
+
 /**
- * Ellipsizes [text] with a trailing `…` so [measure] fits within [room] pixels without cutting inside a UTF-16
- * surrogate pair (#864).
+ * Extended grapheme cluster boundary indices in `[0, text.length]` using [BreakIterator.getCharacterInstance]
+ * plus ZWJ / regional-indicator flag / variation-selector / skin-tone merging so JVM and Android never split
+ * combining marks, flags, or ZWJ emoji sequences (#864).
+ */
+internal fun graphemeBoundaries(text: String): IntArray {
+    if (text.isEmpty()) return intArrayOf(0)
+    val bi = BreakIterator.getCharacterInstance()
+    bi.setText(text)
+    val raw = ArrayList<Int>(text.length + 1)
+    var pos = bi.first()
+    while (pos != BreakIterator.DONE) {
+        raw.add(pos)
+        pos = bi.next()
+    }
+    if (raw.isEmpty() || raw.last() != text.length) raw.add(text.length)
+
+    val merged = ArrayList<Int>(raw.size)
+    merged.add(0)
+    for (k in 1 until raw.size) {
+        val boundary = raw[k]
+        if (boundary >= text.length) {
+            merged.add(text.length)
+            break
+        }
+        val prevCp = text.codePointBefore(boundary)
+        val nextCp = text.codePointAt(boundary)
+        var join = prevCp == 0x200D || nextCp == 0x200D || isCombiningOrExtend(nextCp)
+        if (!join && isRegionalIndicator(prevCp) && isRegionalIndicator(nextCp)) {
+            var riCount = 0
+            var idx = boundary
+            while (idx > 0 && isRegionalIndicator(text.codePointBefore(idx))) {
+                riCount += 1
+                idx -= Character.charCount(text.codePointBefore(idx))
+            }
+            if (riCount % 2 == 1) join = true
+        }
+        if (!join) merged.add(boundary)
+    }
+    if (merged.last() != text.length) merged.add(text.length)
+    return merged.toIntArray()
+}
+
+/**
+ * Ellipsizes [text] with a trailing `…` at extended grapheme cluster boundaries so [measure] fits within [room]
+ * pixels. Returns `""` if even `"…"` exceeds [room], and trims dangling trailing space/hyphen before `…` (#864).
  */
 internal fun ellipsizeTextToWidth(text: String, room: Float, measure: (String) -> Float): String {
     if (text.isEmpty() || room <= 0f) return ""
     if (measure(text) <= room + 1e-3f) return text
     val ellipsis = "…"
-    if (measure(ellipsis) > room + 1e-3f) return ellipsis
+    if (measure(ellipsis) > room + 1e-3f) return ""
+    val bounds = graphemeBoundaries(text)
     var lo = 0
-    var hi = text.length
+    var hi = bounds.lastIndex
     while (lo < hi) {
         val mid = (lo + hi + 1) ushr 1
-        val end = if (mid < text.length && Character.isHighSurrogate(text[mid - 1]) && Character.isLowSurrogate(text[mid])) mid - 1 else mid
-        val candidate = text.substring(0, end) + ellipsis
+        val candidate = text.substring(0, bounds[mid]) + ellipsis
         if (measure(candidate) <= room + 1e-3f) lo = mid else hi = mid - 1
     }
-    val finalEnd = if (lo in 1 until text.length && Character.isHighSurrogate(text[lo - 1]) && Character.isLowSurrogate(text[lo])) lo - 1 else lo
-    return text.substring(0, finalEnd) + ellipsis
+    var end = bounds[lo]
+    while (end > 0) {
+        val ch = text[end - 1]
+        if (ch == ' ' || ch == '\t' || ch == '-' || ch == '\u2010' || ch == '\u2013' || ch == '\u2014') {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    return text.substring(0, end) + ellipsis
 }
 
 /**
@@ -238,8 +310,14 @@ internal fun layoutCandidateGrid(
                 ellipsized = true
             }
         }
-        out += CandidateGridCell(label, drawn, row, c, span, left, y, right, y + rowHeight, size, ellipsized)
+        out += CandidateGridCell(label, drawn, row, c, span, left, y, right, y + rowHeight, size, ellipsized, showRightDivider = false)
         c += span
+    }
+    // Draw a vertical divider only between two cells on the same row, never trailing after the last cell (#864).
+    for (i in 0 until out.size - 1) {
+        if (out[i].row == out[i + 1].row) {
+            out[i] = out[i].copy(showRightDivider = true)
+        }
     }
     return out
 }

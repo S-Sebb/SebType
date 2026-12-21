@@ -249,6 +249,15 @@ TEST(CandidateLayoutTest, ExpandedMultiRowLayoutGeometryHitTestAndPicnicPig) {
     EXPECT_FLOAT_EQ(exp.cells[static_cast<size_t>(exp.rows[1].start)].all.l, row1Cell0.l);
     EXPECT_FLOAT_EQ(exp.cells[static_cast<size_t>(exp.rows[1].start)].all.r, row1Cell0.r);
 
+    // Right-edge breathing room: rightmost grid cell stays comfortably inside right card margin (12 + 4 px inset).
+    EXPECT_LE(exp.cells[static_cast<size_t>(exp.rows[0].end - 1)].all.r, exp.width - 16.0f + 0.01f);
+
+    // Highlight pill hugs content tightly (no trailing empty column slack) while c.all keeps full grid width.
+    const Box hiBox0 = exp.highlightBox(0);
+    EXPECT_FLOAT_EQ(hiBox0.l, exp.cells[0].all.l);
+    EXPECT_FLOAT_EQ(hiBox0.r, exp.cells[0].textBox.r);
+    EXPECT_LE(hiBox0.r, exp.cells[0].all.r);
+
     // Mixed 2-char + 1-char + multi-column phrase aligns onto shared columns across rows.
     CandidateLayout mixed;
     mixed.vertical = false;
@@ -269,6 +278,9 @@ TEST(CandidateLayoutTest, ExpandedMultiRowLayoutGeometryHitTestAndPicnicPig) {
     EXPECT_FLOAT_EQ(mixed.cells[static_cast<size_t>(mixed.rows[1].start)].all.l, mixed.cells[0].all.l);
     EXPECT_FLOAT_EQ(mixed.cells[static_cast<size_t>(mixed.rows[1].start)].textBox.l, mixed.cells[0].all.l);
     EXPECT_GT(mixed.cells.back().all.width(), mixed.cells[0].all.width() + 1.0f);
+    // Short item on active row gets a tighter highlightBox than its full grid column width.
+    mixed.updateActiveRow(4, fixedMeasure);
+    EXPECT_LT(mixed.highlightBox(4).width(), mixed.cells[4].all.width());
 
     // Hit-testing expand toggle, next arrow, and cells across rows.
     EXPECT_EQ(exp.hit((exp.expandBox.l + exp.expandBox.r) * 0.5f, (exp.expandBox.t + exp.expandBox.b) * 0.5f),
@@ -607,234 +619,6 @@ TEST(CandidateLayoutTest, HeadlessCairoRenderAndOptionalPreviewExport) {
     const RenderedBuffer picShortLast = renderer.renderCandidates(shortLast, 2.0f);
     EXPECT_FLOAT_EQ(renderer.lastLayout().width, picW);
     EXPECT_TRUE(picShortLast.savePng((outDir / "picnic-short-last-page.png").string()));
-  }
-
-  // Optional visual previews for #864 (cross-language aligned expanded grids + active-row switching).
-  if (const char *preview864 = std::getenv("SEBTYPE_PREVIEW_864_DIR"); preview864 && *preview864) {
-    const fs::path outDir(preview864);
-    fs::create_directories(outDir, ec);
-
-    struct Panel {
-      std::string title;
-      RenderedBuffer buf;
-    };
-    auto saveSheet = [&](const fs::path &path, const std::vector<Panel> &panels, int colsPerRow) {
-      constexpr int kPad = 24;
-      constexpr int kGapX = 28;
-      constexpr int kGapY = 28;
-      constexpr int kLabelH = 28;
-      const int numRows = (static_cast<int>(panels.size()) + colsPerRow - 1) / colsPerRow;
-      std::vector<int> rowH(static_cast<size_t>(numRows), 0);
-      std::vector<int> colW(static_cast<size_t>(colsPerRow), 0);
-      for (size_t i = 0; i < panels.size(); ++i) {
-        const int r = static_cast<int>(i) / colsPerRow;
-        const int c = static_cast<int>(i) % colsPerRow;
-        rowH[static_cast<size_t>(r)] = std::max(rowH[static_cast<size_t>(r)], panels[i].buf.physHeight + kLabelH);
-        colW[static_cast<size_t>(c)] = std::max(colW[static_cast<size_t>(c)], panels[i].buf.physWidth);
-      }
-      int totalW = 2 * kPad + (colsPerRow - 1) * kGapX;
-      for (int w : colW) totalW += w;
-      int totalH = 2 * kPad + (numRows - 1) * kGapY;
-      for (int h : rowH) totalH += h;
-
-      cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, totalW, totalH);
-      cairo_t *cr = cairo_create(surf);
-      cairo_set_source_rgb(cr, 0.94, 0.93, 0.91);
-      cairo_paint(cr);
-
-      int y = kPad;
-      for (int r = 0; r < numRows; ++r) {
-        int x = kPad;
-        for (int c = 0; c < colsPerRow; ++c) {
-          const size_t idx = static_cast<size_t>(r * colsPerRow + c);
-          if (idx >= panels.size()) break;
-          const auto &p = panels[idx];
-          cairo_set_source_rgb(cr, 0.22, 0.18, 0.16);
-          cairo_select_font_face(cr, "Noto Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
-          cairo_set_font_size(cr, 18.0);
-          cairo_move_to(cr, x, y + 18);
-          cairo_show_text(cr, p.title.c_str());
-
-          auto copy = p.buf.argb32;
-          cairo_surface_t *src = cairo_image_surface_create_for_data(
-              copy.data(), CAIRO_FORMAT_ARGB32, p.buf.physWidth, p.buf.physHeight, p.buf.stride);
-          cairo_set_source_surface(cr, src, x, y + kLabelH);
-          cairo_paint(cr);
-          cairo_surface_destroy(src);
-          x += colW[static_cast<size_t>(c)] + kGapX;
-        }
-        y += rowH[static_cast<size_t>(r)] + kGapY;
-      }
-      cairo_destroy(cr);
-      EXPECT_EQ(cairo_surface_write_to_png(surf, path.string().c_str()), CAIRO_STATUS_SUCCESS);
-      cairo_surface_destroy(surf);
-    };
-
-    auto makeCollapsedState = [&](Lang lang, const std::string &preedit, const std::vector<Candidate> &items) {
-      RenderState st;
-      st.lang = lang;
-      st.uiLang = lang;
-      st.preeditInPanel = true;
-      st.preedit.segments = {{preedit, false, true}};
-      for (size_t i = 0; i < 6 && i < items.size(); ++i) {
-        st.page.items.push_back(items[i]);
-        st.page.labels.push_back(std::to_string(i + 1) + " ");
-      }
-      st.page.cursor = 0;
-      st.page.hasPrev = false;
-      st.page.hasNext = items.size() > 6;
-      return st;
-    };
-
-    auto makeExpandedState = [&](Lang lang, const std::string &preedit, const std::vector<Candidate> &items,
-                                 float keepW, int cursorIdx) {
-      RenderState st;
-      st.lang = lang;
-      st.uiLang = lang;
-      st.preeditInPanel = true;
-      st.preedit.segments = {{preedit, false, true}};
-      st.page.items = items;
-      st.page.cursor = cursorIdx;
-      st.page.hasPrev = false;
-      st.page.hasNext = false;
-      st.expanded = true;
-      st.maxRows = kExpandedRows;
-      st.keepWidth = keepW;
-      return st;
-    };
-
-    // 1. expanded_zh_mixed.png: Chinese `ce shi` mixed 2-char phrases + 1-char candidates, active row 0 vs active row 1.
-    const std::vector<Candidate> zhCands = {
-        {"测试", "", false, false, false},   {"测时", "", false, false, false},   {"策试", "", false, false, false},
-        {"册谥", "", false, false, false},   {"测设", "", false, false, false},   {"测示", "", false, false, false},
-        {"侧视", "", false, false, false},   {"测", "", false, false, false},     {"策", "", false, false, false},
-        {"侧", "", false, false, false},     {"册", "", false, false, false},     {"厕", "", false, false, false},
-        {"笧", "", false, false, false},     {"恻", "", false, false, false},     {"测试环境", "", false, false, false},
-        {"测验", "", false, false, false},   {"策划", "", false, false, false},   {"侧面", "", false, false, false},
-        {"册子", "", false, false, false},   {"厕所", "", false, false, false},   {"恻隐", "", false, false, false},
-        {"测算", "", false, false, false},   {"测绘", "", false, false, false},   {"测量", "", false, false, false},
-        {"策略", "", false, false, false},   {"侧重", "", false, false, false},   {"测试人员", "", false, false, false},
-        {"测控", "", false, false, false},   {"测序", "", false, false, false},   {"测温", "", false, false, false},
-    };
-    cfg.vertical = false;
-    cfg.fontSize = 14;
-    cfg.picnic = true;
-    renderer.setConfig(cfg);
-    renderer.renderCandidates(makeCollapsedState(Lang::Chinese, "ce shi", zhCands), 2.0f);
-    const float zhPicW = renderer.lastLayout().width;
-    const RenderedBuffer zhPicR0 = renderer.renderCandidates(makeExpandedState(Lang::Chinese, "ce shi", zhCands, zhPicW, 0), 2.0f);
-    const int zhRow1Start = renderer.lastLayout().rows.size() > 1 ? renderer.lastLayout().rows[1].start : 0;
-    const RenderedBuffer zhPicR1 =
-        renderer.renderCandidates(makeExpandedState(Lang::Chinese, "ce shi", zhCands, zhPicW, zhRow1Start + 1), 2.0f);
-
-    cfg.picnic = false;
-    renderer.setConfig(cfg);
-    renderer.setKdeColors(breezeLightColors());
-    renderer.renderCandidates(makeCollapsedState(Lang::Chinese, "ce shi", zhCands), 2.0f);
-    const float zhSysW = renderer.lastLayout().width;
-    const RenderedBuffer zhSysR0 = renderer.renderCandidates(makeExpandedState(Lang::Chinese, "ce shi", zhCands, zhSysW, 0), 2.0f);
-    renderer.setKdeColors(breezeDarkColors());
-    const RenderedBuffer zhDarkR1 =
-        renderer.renderCandidates(makeExpandedState(Lang::Chinese, "ce shi", zhCands, zhSysW, zhRow1Start + 1), 2.0f);
-
-    saveSheet(outDir / "expanded_zh_mixed.png",
-              {{"Picnic — Active Row 0 (col 0 highlighted)", zhPicR0},
-               {"Picnic — Active Row 1 (col 1 highlighted)", zhPicR1},
-               {"System Light — Active Row 0", zhSysR0},
-               {"System Dark — Active Row 1", zhDarkR1}},
-              2);
-
-    // 2. expanded_ja_and_comments.png: Japanese mixed short kana/kanji + long conversion + annotations/comments.
-    const std::vector<Candidate> jaCands = {
-        {"今日は", "", false, false, false},
-        {"こんにちは", "", false, false, false},
-        {"今日歯", "", false, false, false},
-        {"きょうは", "", false, false, false},
-        {"教派", "", false, false, false},
-        {"今日", "きょう", false, false, false},
-        {"今日はいい天気ですね", "", false, false, false},
-        {"今", "", false, false, false},
-        {"テスト", "[カタカナ]", false, false, false},
-        {"おはようございます", "", false, false, false},
-        {"東京", "とうきょう", false, false, false},
-        {"京都", "", false, false, false},
-        {"日本語入力", "IME", false, false, false},
-        {"変換", "", false, false, false},
-        {"候補", "", false, false, false},
-        {"文字", "", false, false, false},
-        {"非常に長い日本語の変換候補テキストの省略表示テスト確認用サンプル文字列（さらに長い文章で省略を確認）", "", false, false, false},
-        {"注釈", "非常に長いコメントの省略テスト確認用テキスト説明文サンプル（全幅を超えて省略）", false, false, false},
-    };
-    cfg.picnic = true;
-    renderer.setConfig(cfg);
-    renderer.renderCandidates(makeCollapsedState(Lang::Japanese, "きょうは", jaCands), 2.0f);
-    const float jaPicW = renderer.lastLayout().width;
-    const RenderedBuffer jaPicR0 = renderer.renderCandidates(makeExpandedState(Lang::Japanese, "きょうは", jaCands, jaPicW, 0), 2.0f);
-    const int jaRow2Start = renderer.lastLayout().rows.size() > 2 ? renderer.lastLayout().rows[2].start : 0;
-    const RenderedBuffer jaPicR2 =
-        renderer.renderCandidates(makeExpandedState(Lang::Japanese, "きょうは", jaCands, jaPicW, jaRow2Start), 2.0f);
-
-    cfg.picnic = false;
-    renderer.setConfig(cfg);
-    renderer.setKdeColors(breezeLightColors());
-    renderer.renderCandidates(makeCollapsedState(Lang::Japanese, "きょうは", jaCands), 2.0f);
-    const float jaSysW = renderer.lastLayout().width;
-    const RenderedBuffer jaSysR0 = renderer.renderCandidates(makeExpandedState(Lang::Japanese, "きょうは", jaCands, jaSysW, 0), 2.0f);
-    renderer.setKdeColors(breezeDarkColors());
-    const RenderedBuffer jaDarkR2 =
-        renderer.renderCandidates(makeExpandedState(Lang::Japanese, "きょうは", jaCands, jaSysW, jaRow2Start), 2.0f);
-
-    saveSheet(outDir / "expanded_ja_and_comments.png",
-              {{"Picnic — Japanese Active Row 0", jaPicR0},
-               {"Picnic — Japanese Active Row 2 (Comments & Long)", jaPicR2},
-               {"System Light — Japanese Active Row 0", jaSysR0},
-               {"System Dark — Japanese Active Row 2", jaDarkR2}},
-              2);
-
-    // 3. expanded_en_extreme.png: English mixed short words + multi-column long words + full-row ellipsis.
-    const std::vector<Candidate> enCands = {
-        {"test", "", false, false, false},
-        {"testing", "", false, false, false},
-        {"tests", "", false, false, false},
-        {"tested", "", false, false, false},
-        {"tester", "", false, false, false},
-        {"the", "", false, false, false},
-        {"internationalization", "", false, false, false},
-        {"an", "", false, false, false},
-        {"extraordinary", "", false, false, false},
-        {"word", "", false, false, false},
-        {"supercalifragilisticexpialidocious", "", false, false, false},
-        {"pneumonoultramicroscopicsilicovolcanoconiosis-extraordinary-overflow", "", false, false, false},
-        {"short", "", false, false, false},
-        {"grid", "", false, false, false},
-        {"clean", "", false, false, false},
-        {"aligned", "", false, false, false},
-    };
-    cfg.picnic = true;
-    renderer.setConfig(cfg);
-    renderer.renderCandidates(makeCollapsedState(Lang::English, "test", enCands), 2.0f);
-    const float enPicW = renderer.lastLayout().width;
-    const RenderedBuffer enPicR0 = renderer.renderCandidates(makeExpandedState(Lang::English, "test", enCands, enPicW, 0), 2.0f);
-    const int enRow2Start = renderer.lastLayout().rows.size() > 2 ? renderer.lastLayout().rows[2].start : 0;
-    const RenderedBuffer enPicR2 =
-        renderer.renderCandidates(makeExpandedState(Lang::English, "test", enCands, enPicW, enRow2Start), 2.0f);
-
-    cfg.picnic = false;
-    renderer.setConfig(cfg);
-    renderer.setKdeColors(breezeLightColors());
-    renderer.renderCandidates(makeCollapsedState(Lang::English, "test", enCands), 2.0f);
-    const float enSysW = renderer.lastLayout().width;
-    const RenderedBuffer enSysR0 = renderer.renderCandidates(makeExpandedState(Lang::English, "test", enCands, enSysW, 0), 2.0f);
-    renderer.setKdeColors(breezeDarkColors());
-    const RenderedBuffer enDarkR2 =
-        renderer.renderCandidates(makeExpandedState(Lang::English, "test", enCands, enSysW, enRow2Start), 2.0f);
-
-    saveSheet(outDir / "expanded_en_extreme.png",
-              {{"Picnic — English Active Row 0", enPicR0},
-               {"Picnic — English Active Row 2 (Long Spanning)", enPicR2},
-               {"System Light — English Active Row 0", enSysR0},
-               {"System Dark — English Active Row 2", enDarkR2}},
-              2);
   }
 }
 

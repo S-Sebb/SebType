@@ -40,6 +40,7 @@ struct RenderState {
   float maxWidth = 10000.0f;
   bool expanded = false;
   int maxRows = kExpandedRows;
+  int forcedCols = 0;
   // Optional callback invoked after expanded layout computes rows & cell centers to resolve pending
   // cursor placement (e.g. Last / TopRowNearestX / BottomRowNearestX) before drawing pixels.
   std::function<int(const ExpandedGridMetrics &)> resolveCursor;

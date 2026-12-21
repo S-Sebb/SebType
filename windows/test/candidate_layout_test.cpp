@@ -238,6 +238,12 @@ int main() {
     CHECK(exp.cells[0].all.l == row0BoxBefore.l && exp.cells[0].all.r == row0BoxBefore.r);
     CHECK(exp.cells[exp.rows[1].start].all.l == row1BoxBefore.l && exp.cells[exp.rows[1].start].all.r == row1BoxBefore.r);
     CHECK(exp.hit(exp.cells[exp.rows[2].start].all.l + 1, exp.cells[exp.rows[2].start].all.t + 1) == exp.rows[2].start);
+    // Right-edge breathing room: rightmost grid cell stays comfortably inside right card margin (12 + 4 px inset).
+    CHECK(exp.cells[exp.rows[0].end - 1].all.r <= exp.width - 16 + 0.01f);
+    // Highlight pill hugs content tightly while cell `all` keeps full grid column width.
+    const auto hiRow1 = exp.highlightBox(exp.rows[1].start);
+    CHECK(hiRow1.l == exp.cells[exp.rows[1].start].all.l && hiRow1.r == exp.cells[exp.rows[1].start].textBox.r);
+    CHECK(hiRow1.r <= exp.cells[exp.rows[1].start].all.r);
 
     // Mixed 2-char + 1-char + multi-column phrase aligns onto shared columns across rows without inflating column width.
     CandidateLayout mixed;
@@ -260,6 +266,8 @@ int main() {
     // Long 6-char phrase spans > 1 base column without shrinking row 0/1 density.
     const float baseColW = mixed.cells[0].all.r - mixed.cells[0].all.l;
     CHECK(mixed.cells.back().all.r - mixed.cells.back().all.l > baseColW + 1.0f);
+    mixed.updateActiveRow(4, measure);
+    CHECK((mixed.highlightBox(4).r - mixed.highlightBox(4).l) < (mixed.cells[4].all.r - mixed.cells[4].all.l));
 
     if (picnic) {
       CHECK(!exp.pigBox.empty());

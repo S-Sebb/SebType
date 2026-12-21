@@ -19,6 +19,7 @@ constexpr float kVertCandidateSpacing = 5.0f;
 constexpr float kHorizCandidateSpacing = 12.0f;
 constexpr float kExpandedColSpacing = 10.0f;
 constexpr float kExpandedRowSpacing = 8.0f;
+constexpr float kExpandedRightInset = 4.0f;  // Aligns rightmost active-row text comfortably inside right margin/chevron (#864)
 constexpr float kHiliteSpacing = 4.0f;
 constexpr float kMinWidth = 160.0f;
 // Picnic pig PNG aspect (windows/data/sebtype-logo.png: 158x160) and gap to text rows.
@@ -126,6 +127,7 @@ void CandidateLayout::run(const Measure &measure) {
   const float candSpacing = std::round((vertical ? kVertCandidateSpacing : kHorizCandidateSpacing) * s);
   const float expandedColGap = std::round(kExpandedColSpacing * s);
   const float expandedRowGap = std::round(kExpandedRowSpacing * s);
+  const float expandedRightInset = std::round(kExpandedRightInset * s);
   const float space = std::round(kHiliteSpacing * s);
   const float minWidth = std::round(kMinWidth * s);
   const float shadow = picnic ? std::round(kPicnicShadow * s) : 0.0f;
@@ -218,6 +220,7 @@ void CandidateLayout::run(const Measure &measure) {
     preeditBoxes.clear();
     prevBox = nextBox = expandBox = dividerBox = pigBox = {};
     rows.clear();
+    gridCols = 0;
     activeRow = -1;
     visibleCount = 0;
 
@@ -281,9 +284,10 @@ void CandidateLayout::run(const Measure &measure) {
         }
         width = std::min(std::max({margin + inner + margin, right + margin, minWidth}), maxWidth - shift);
       }
-      const float contentW = std::max(1.0f, width - 2.0f * margin);
+      const float contentW = std::max(1.0f, width - 2.0f * margin - expandedRightInset);
       const ExpandedGridLayout grid =
-          packExpandedGrid(expandedItemWidths, contentW, digitSlot, emWidth, expandedColGap, maxRows);
+          packExpandedGrid(expandedItemWidths, contentW, digitSlot, emWidth, expandedColGap, maxRows, forcedCols);
+      gridCols = grid.cols;
       rows = grid.rows;
       visibleCount = grid.cells.size();
 
@@ -507,9 +511,26 @@ void CandidateLayout::updateActiveRow(int newCursor, const Measure &measure) {
   }
 }
 
+Box CandidateLayout::highlightBox(size_t index) const {
+  if (index >= cells.size()) return {};
+  const Cell &c = cells[index];
+  if (!expanded || vertical) return c.all;
+  float right = c.all.r;
+  if (!c.commentBox.empty()) {
+    right = c.commentBox.r;
+  } else if (!c.textBox.empty()) {
+    right = c.textBox.r;
+  } else if (!c.labelBox.empty()) {
+    right = c.labelBox.r;
+  }
+  right = std::clamp(right, c.all.l, c.all.r);
+  return {c.all.l, c.all.t, right, c.all.b};
+}
+
 ExpandedGridMetrics CandidateLayout::expandedMetrics() const {
   ExpandedGridMetrics m;
   m.visibleCount = static_cast<int>(cells.size());
+  m.gridCols = gridCols;
   m.rows = rows;
   m.cellCenterX.reserve(cells.size());
   for (const Cell &c : cells) {

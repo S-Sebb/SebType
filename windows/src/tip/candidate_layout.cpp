@@ -13,7 +13,7 @@ namespace {
 
 // weasel.yaml's layout, in pixels at 100 %.
 constexpr float kMargin = 12, kSpacing = 10, kCandidateSpacing = 5, kHiliteSpacing = 4, kMinWidth = 160;
-constexpr float kExpandedColSpacing = 10, kExpandedRowSpacing = 8;
+constexpr float kExpandedColSpacing = 10, kExpandedRowSpacing = 8, kExpandedRightInset = 4;
 // The pig: its picture's size, and the gap between it and the candidates (as SebType's Weasel drew it, #162).
 constexpr float kPigWidth = 158, kPigHeight = 160, kPigGap = 9;
 // The page arrows and expand/collapse toggle chevron (#276, #849).
@@ -44,6 +44,7 @@ void CandidateLayout::run(const Measure &measure) {
               candSpacing = std::round(kCandidateSpacing * s),
               expandedColGap = std::round(kExpandedColSpacing * s),
               expandedRowGap = std::round(kExpandedRowSpacing * s),
+              expandedRightInset = std::round(kExpandedRightInset * s),
               space = std::round(kHiliteSpacing * s), minWidth = std::round(kMinWidth * s);
   const bool expandedGrid = expanded && !vertical;
   const bool initialHasNext = hasNext;
@@ -125,6 +126,7 @@ void CandidateLayout::run(const Measure &measure) {
     preeditBoxes.clear();
     prevBox = nextBox = expandBox = dividerBox = pigBox = {};  // a popup (no cells) ends early and must not keep the last page's (#348)
     rows.clear();
+    gridCols = 0;
     activeRow = -1;
     visibleCount = 0;
 
@@ -178,9 +180,11 @@ void CandidateLayout::run(const Measure &measure) {
           inner += (i ? expandedColGap : 0) + digitSlot + expandedItemWidths[i];
         width = std::min(std::max({margin + inner + margin, right + margin, minWidth}), maxWidth - shift);
       }
-      const float contentW = std::max(1.0f, width - 2 * margin);
+      const float contentW = std::max(1.0f, width - 2 * margin - expandedRightInset);
       const sebtype::ExpandedGridLayout grid =
-          sebtype::packExpandedGrid(expandedItemWidths, contentW, digitSlot, emWidth, expandedColGap, maxRows);
+          sebtype::packExpandedGrid(expandedItemWidths, contentW, digitSlot, emWidth, expandedColGap, maxRows,
+                                    forcedCols);
+      gridCols = grid.cols;
       rows.reserve(grid.rows.size());
       for (const auto &r : grid.rows) rows.push_back({r.start, r.end});
       visibleCount = grid.cells.size();
@@ -380,6 +384,22 @@ void CandidateLayout::updateActiveRow(int newCursor, const Measure &measure) {
       }
     }
   }
+}
+
+Box CandidateLayout::highlightBox(size_t index) const {
+  if (index >= cells.size()) return {};
+  const Cell &c = cells[index];
+  if (!expanded || vertical) return c.all;
+  float right = c.all.r;
+  if (!c.commentBox.empty()) {
+    right = c.commentBox.r;
+  } else if (!c.textBox.empty()) {
+    right = c.textBox.r;
+  } else if (!c.labelBox.empty()) {
+    right = c.labelBox.r;
+  }
+  right = std::clamp(right, c.all.l, c.all.r);
+  return {c.all.l, c.all.t, right, c.all.b};
 }
 
 int CandidateLayout::hit(float x, float y) const {

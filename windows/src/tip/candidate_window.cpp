@@ -250,10 +250,58 @@ void CandidateWindow::draw() {
           D2D1::RoundedRect(D2D1::RectF(b.l - inflate, b.t - inflate, b.r + inflate, b.b + inflate), radius, radius),
           brush);
     };
+    auto trimForEllipsis = [&](const std::wstring &t, float maxW) -> std::wstring {
+      auto measureW = [&](const std::wstring &s) -> float {
+        DWRITE_TEXT_METRICS m{};
+        if (IDWriteTextLayout *tl = textLayout(s)) {
+          tl->GetMetrics(&m);
+          tl->Release();
+        }
+        return m.widthIncludingTrailingWhitespace;
+      };
+      if (measureW(t) <= maxW + 0.5f) return t;
+      static const std::wstring kEllipsis = L"\u2026";
+      if (measureW(kEllipsis) > maxW + 0.5f) return L"";
+      std::vector<size_t> bounds;
+      bounds.push_back(0);
+      for (size_t i = 0; i < t.size();) {
+        size_t step = 1;
+        if (i + 1 < t.size() && t[i] >= 0xd800 && t[i] <= 0xdbff && t[i + 1] >= 0xdc00 && t[i + 1] <= 0xdfff) {
+          step = 2;
+        }
+        i += step;
+        bounds.push_back(i);
+      }
+      size_t lo = 0, hi = bounds.size() - 1;
+      while (lo < hi) {
+        const size_t mid = (lo + hi + 1) / 2;
+        if (measureW(t.substr(0, bounds[mid]) + kEllipsis) <= maxW + 0.5f) lo = mid;
+        else hi = mid - 1;
+      }
+      std::wstring prefix = t.substr(0, bounds[lo]);
+      while (!prefix.empty()) {
+        const wchar_t back = prefix.back();
+        if (back == L' ' || back == L'\t' || back == L'-' || back == L'\u2010' || back == L'\u2013' ||
+            back == L'\u2014') {
+          prefix.pop_back();
+        } else {
+          break;
+        }
+      }
+      return prefix + kEllipsis;
+    };
+
     auto text = [&](const std::wstring &t, const Box &b, UINT32 c, bool constrain = false) {
       if (constrain && b.empty()) return;
+      std::wstring trimmed;
+      const std::wstring *src = &t;
+      if (constrain) {
+        trimmed = trimForEllipsis(t, std::max(0.0f, b.r - b.l));
+        if (trimmed.empty()) return;
+        src = &trimmed;
+      }
       IDWriteTextLayout *layout =
-          constrain ? textLayout(t, std::max(0.0f, b.r - b.l), /*ellipsis=*/true) : textLayout(t);
+          constrain ? textLayout(*src, std::max(0.0f, b.r - b.l), /*ellipsis=*/true) : textLayout(*src);
       if (!layout) return;
       color(c);
       // Emoji in their own colours (Segoe UI Emoji's colour layers); the brush still colours the rest.
@@ -288,7 +336,7 @@ void CandidateWindow::draw() {
     for (size_t i = 0; i < l.cells.size(); ++i) {
       const auto &c = l.cells[i];
       const bool hi = static_cast<int>(i) == cursor_;
-      if (hi) fill(c.all, pad, kRoundCorner * s, style_.colors.candHiliteBack);
+      if (hi) fill(l.highlightBox(i), pad, kRoundCorner * s, style_.colors.candHiliteBack);
       // Labels take the candidate's colour, comments their own unless highlighted (Weasel's fallbacks).
       const UINT32 fg = hi ? style_.colors.candHiliteText : style_.colors.candText;
       const UINT32 labelFg = (l.expanded && !hi) ? style_.colors.comment : fg;
@@ -356,6 +404,7 @@ void CandidateWindow::collapse(bool clearSwallow) {
 ExpandedGridMetrics CandidateWindow::expandedMetrics() const {
   ExpandedGridMetrics m;
   m.visibleCount = static_cast<int>(layout_.cells.size());
+  m.gridCols = layout_.gridCols;
   m.rows.reserve(layout_.rows.size());
   for (const auto &r : layout_.rows) m.rows.push_back({r.start, r.end});
   m.cellCenterX.reserve(layout_.cells.size());
@@ -397,6 +446,7 @@ void CandidateWindow::show(const Reply &reply, bool preeditRow, const RECT &care
   CandidateLayout &l = layout_;
   l.expanded = false;
   l.maxRows = 0;
+  l.forcedCols = 0;
   l.cursor = -1;
   l.preedit.clear();
   preeditHighlight_ = -1;
@@ -463,6 +513,7 @@ void CandidateWindow::showExpanded(const Reply &reply, bool preeditRow, const RE
   CandidateLayout &l = layout_;
   l.expanded = true;
   l.maxRows = kExpandedRows;
+  l.forcedCols = expanded_.forcedCols();
   l.cursor = expanded_.cursor();
   l.preedit.clear();
   preeditHighlight_ = -1;
@@ -539,6 +590,7 @@ void CandidateWindow::notice(const std::string &text, const std::string &icon, c
   CandidateLayout &l = layout_;
   l.expanded = false;
   l.maxRows = 0;
+  l.forcedCols = 0;
   l.cursor = -1;
   l.preedit = {utf16(text)};
   preeditHighlight_ = -1;
@@ -590,6 +642,7 @@ void CandidateWindow::rescale(UINT dpi) {
     }
     layout_.hasPrev = expanded_.hasPrev();
     layout_.hasNext = expandedHasMore_;
+    layout_.forcedCols = expanded_.forcedCols();
     layout_.keepWidth = expanded_.lockedWidth();
     layout(caret_);
     cursor_ = expanded_.applyMetrics(expandedMetrics());
@@ -608,7 +661,7 @@ void CandidateWindow::page(bool next) {
   if (expanded_.active()) {
     const int visible = static_cast<int>(layout_.cells.size());
     const bool moved =
-        next ? expanded_.pageNext(visible) : expanded_.pagePrev(visible, std::max(lastPageSize_, 1));
+        next ? expanded_.pageNext(visible, layout_.gridCols) : expanded_.pagePrev(visible, std::max(lastPageSize_, 1));
     if (moved) service_.fetchExpanded(expanded_.pageStart(), expanded_.fetchCount());
     return;
   }

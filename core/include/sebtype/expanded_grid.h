@@ -44,8 +44,10 @@ struct ExpandedGridLayout {
 // - `emWidth`: width of one full-width CJK character, establishing a crisp typographic base-column floor.
 // - `colGap`: horizontal gap between adjacent columns (integer logical/scaled pixels).
 // - `maxRows`: maximum rows per expanded page (<= 0 means unlimited).
+// - `forcedCols`: if > 0, locks the column count (clamped to `[1, kExpandedMaxCols]`) so backward paging
+//   through history reproduces the exact original page columns and boundary (#864).
 inline ExpandedGridLayout packExpandedGrid(const std::vector<float> &itemWidths, float contentWidth, float digitSlot,
-                                           float emWidth, float colGap, int maxRows) {
+                                           float emWidth, float colGap, int maxRows, int forcedCols = 0) {
   ExpandedGridLayout empty;
   const float cw = std::max(1.0f, contentWidth);
   const float gap = std::max(0.0f, std::round(colGap));
@@ -66,6 +68,9 @@ inline ExpandedGridLayout packExpandedGrid(const std::vector<float> &itemWidths,
   const bool mostlySingleChar = (singleCharCount * 5 >= sampleN * 4);
   const float minColW = slot + (mostlySingleChar ? em : 2.0f * em);
   const int maxCols = std::clamp(static_cast<int>(std::floor((cw + gap) / (minColW + gap) + 1e-4f)), 1, kExpandedMaxCols);
+  const int maxFitCols = std::clamp(static_cast<int>(std::floor((cw + gap) / (1.0f + gap))), 1, kExpandedMaxCols);
+  const int minTryCols = forcedCols > 0 ? std::clamp(forcedCols, 1, maxFitCols) : 1;
+  const int maxTryCols = forcedCols > 0 ? minTryCols : maxCols;
 
   auto makeColumns = [&](int cols, std::vector<float> &cLeft, std::vector<float> &cRight) {
     cLeft.resize(static_cast<size_t>(cols));
@@ -137,7 +142,7 @@ inline ExpandedGridLayout packExpandedGrid(const std::vector<float> &itemWidths,
   ExpandedGridLayout best;
   int bestMultiSpan = std::numeric_limits<int>::max();
   bool hasBest = false;
-  for (int c = 1; c <= maxCols; ++c) {
+  for (int c = minTryCols; c <= maxTryCols; ++c) {
     auto [cand, multiSpan] = simulate(c);
     bool better = !hasBest;
     if (!better) {
@@ -162,6 +167,7 @@ inline ExpandedGridLayout packExpandedGrid(const std::vector<float> &itemWidths,
 
 struct ExpandedGridMetrics {
   int visibleCount = 0;
+  int gridCols = 0;  // column count used on the current expanded page (saved in pageHistory_ on PageDown)
   std::vector<ExpandedRow> rows;
   std::vector<float> cellCenterX;  // horizontal center for each visible cell [0..visibleCount)
 };
@@ -196,6 +202,7 @@ class ExpandedGridState {
   int cursor() const { return cursor_; }
   int globalCursor() const { return pageStart_ + cursor_; }
   float lockedWidth() const { return lockedWidth_; }
+  int forcedCols() const { return forcedCols_; }
   ExpandedPlacement placement() const { return placement_; }
 
   bool hasPrev() const { return pageStart_ > 0; }
@@ -210,6 +217,7 @@ class ExpandedGridState {
     alignEnd_ = 0;
     cursor_ = std::max(0, collapsedHighlighted - pageStart_);
     lockedWidth_ = std::max(0.0f, collapsedWidth);
+    forcedCols_ = 0;
     pageHistory_.clear();
     fetchedCount_ = 0;
     hasMoreAfterFetch_ = false;
@@ -225,6 +233,7 @@ class ExpandedGridState {
     alignEnd_ = 0;
     cursor_ = 0;
     lockedWidth_ = 0.0f;
+    forcedCols_ = 0;
     pageHistory_.clear();
     fetchedCount_ = 0;
     hasMoreAfterFetch_ = false;
@@ -301,12 +310,13 @@ class ExpandedGridState {
     return trim;
   }
 
-  bool pageNext(int visibleCount) {
+  bool pageNext(int visibleCount, int currentCols = 0) {
     if (!active_ || visibleCount <= 0 || !hasNext(visibleCount)) return false;
-    pageHistory_.push_back(pageStart_);
+    pageHistory_.push_back({pageStart_, currentCols});
     pageStart_ += visibleCount;
     pageLimit_ = 0;
     alignEnd_ = 0;
+    forcedCols_ = 0;
     cursor_ = 0;
     placement_ = ExpandedPlacement::First;
     return true;
@@ -316,11 +326,14 @@ class ExpandedGridState {
     if (!active_ || !hasPrev()) return false;
     const int prevStart = pageStart_;
     if (!pageHistory_.empty()) {
-      pageStart_ = pageHistory_.back();
+      const PageHistoryEntry entry = pageHistory_.back();
       pageHistory_.pop_back();
+      pageStart_ = entry.pageStart;
+      forcedCols_ = entry.cols;
     } else {
       const int step = std::max({visibleCount, fallbackStep, 1});
       pageStart_ = std::max(0, pageStart_ - step);
+      forcedCols_ = 0;
     }
     pageLimit_ = std::max(0, prevStart - pageStart_);
     alignEnd_ = prevStart;
@@ -405,7 +418,7 @@ class ExpandedGridState {
         ++cursor_;
         return {ExpandedKeyResult::Kind::Redraw, -1};
       }
-      if (pageNext(m.visibleCount)) {
+      if (pageNext(m.visibleCount, m.gridCols)) {
         placement_ = ExpandedPlacement::First;
         return {ExpandedKeyResult::Kind::FetchPage, -1};
       }
@@ -442,7 +455,7 @@ class ExpandedGridState {
         cursor_ = nearestInRow(m, r + 1, cx, col);
         return {ExpandedKeyResult::Kind::Redraw, -1};
       }
-      if (pageNext(m.visibleCount)) {
+      if (pageNext(m.visibleCount, m.gridCols)) {
         placement_ = ExpandedPlacement::TopRowNearestX;
         targetX_ = cx;
         return {ExpandedKeyResult::Kind::FetchPage, -1};
@@ -458,7 +471,7 @@ class ExpandedGridState {
     }
     if (!hasShift && (k.sym == 0xff56 || k.sym == 0xff9b || k.sym == '=')) {
       consume();
-      if (pageNext(m.visibleCount)) return {ExpandedKeyResult::Kind::FetchPage, -1};
+      if (pageNext(m.visibleCount, m.gridCols)) return {ExpandedKeyResult::Kind::FetchPage, -1};
       return {ExpandedKeyResult::Kind::Swallow, -1};
     }
 
@@ -496,13 +509,19 @@ class ExpandedGridState {
     return best;
   }
 
+  struct PageHistoryEntry {
+    int pageStart = 0;
+    int cols = 0;
+  };
+
   bool active_ = false;
   int pageStart_ = 0;
   int pageLimit_ = 0;
   int alignEnd_ = 0;
   int cursor_ = 0;
   float lockedWidth_ = 0.0f;
-  std::vector<int> pageHistory_;
+  int forcedCols_ = 0;
+  std::vector<PageHistoryEntry> pageHistory_;
   int fetchedCount_ = 0;
   bool hasMoreAfterFetch_ = false;
   ExpandedPlacement placement_ = ExpandedPlacement::Keep;

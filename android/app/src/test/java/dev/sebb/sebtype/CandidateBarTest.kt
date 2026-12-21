@@ -920,24 +920,30 @@ class CandidateBarTest {
             assertEquals(1, zhCells[i].span)
             assertEquals(i, zhCells[i].col)
         }
-        // Row 1 items col 0..4 align exactly with row 0 cols 0..4.
+        // Row 1 items col 0..4 align exactly with row 0 cols 0..4; partial row 1 omits trailing divider after its last cell.
         for (c in 0 until 5) {
             assertEquals(zhCells[c].left, zhCells[6 + c].left, 1e-4f)
             assertEquals(zhCells[c].right, zhCells[6 + c].right, 1e-4f)
+            assertEquals(c < 4, zhCells[6 + c].showRightDivider)
         }
-        // 4-char phrase ("测试项目") spans 2 columns cleanly on row 2 without squeezing into 1 column.
+        for (c in 0 until 6) {
+            assertEquals(c < 5, zhCells[c].showRightDivider)
+        }
+        // 4-char phrase ("测试项目") spans 2 columns cleanly on row 2 without squeezing into 1 column, and has no trailing divider.
         val phrase = zhCells.last()
         assertEquals(2, phrase.span)
         assertEquals(2, phrase.row)
         assertEquals(0, phrase.col)
         assertEquals(18f, phrase.textSize, 1e-4f)
         assertFalse(phrase.ellipsized)
+        assertFalse(phrase.showRightDivider)
 
         // Extreme-length Japanese sentence on narrow 144 dp floating keyboard: shrinks to MIN_GRID_TEXT_SIZE_DP (10 dp),
         // then ellipsizes with "…" so it stays readable and fits strictly within width - pad while preserving full label.
         val extremeJa = "これは非常に長い日本語の変換候補テキストで狭いフローティングキーボードでも読める必要があります"
         val narrowCells = layoutCandidateGrid(listOf("今日", extremeJa), width = 144, density = 1f, rowHeight = 40f, pad = 16f, baseTextSize = 18f, measureAt = ::linearMeasure)
         assertEquals(2, narrowCells.size)
+        assertFalse(narrowCells[0].showRightDivider) // single cell before wrapped full-row cell has no trailing divider
         val longCell = narrowCells[1]
         assertEquals(2, longCell.span) // full row (2 cols on 144 dp)
         assertEquals(MIN_GRID_TEXT_SIZE_DP, longCell.textSize, 1e-4f)
@@ -957,6 +963,22 @@ class CandidateBarTest {
         assertTrue(enCells[4].textSize >= MIN_GRID_TEXT_SIZE_DP - 1e-4f)
         assertTrue(enCells[4].ellipsized)
         assertTrue(linearMeasure(enCells[4].drawnLabel, enCells[4].textSize) <= 360f - 16f + 1e-3f)
+
+        // Grapheme-safe ellipsis (#864): never splits combining marks, regional-indicator flags, or ZWJ emoji,
+        // trims dangling hyphen/space before "…", and returns "" if even "…" exceeds available room.
+        val fixedClusterMeasure: (String) -> Float = { s ->
+            val b = graphemeBoundaries(s)
+            (b.size - 1) * 10f
+        }
+        assertEquals("", ellipsizeTextToWidth("hello", room = 5f, measure = fixedClusterMeasure))
+        assertEquals("café…", ellipsizeTextToWidth("cafe\u0301-world", room = 50f, measure = fixedClusterMeasure).replace("e\u0301", "é"))
+        assertEquals("cafe\u0301…", ellipsizeTextToWidth("cafe\u0301-world", room = 60f, measure = fixedClusterMeasure))
+        val flag = "\uD83C\uDDEF\uD83C\uDDF5" // 🇯🇵
+        val flagUs = "\uD83C\uDDFA\uD83C\uDDF8" // 🇺🇸
+        val zwjFamily = "\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67\u200D\uD83D\uDC66" // 👨‍👩‍👧‍👦
+        assertEquals("${flag}…", ellipsizeTextToWidth("${flag}${flagUs}${zwjFamily}ok", room = 20f, measure = fixedClusterMeasure))
+        assertEquals("${flag}${flagUs}…", ellipsizeTextToWidth("${flag}${flagUs}${zwjFamily}ok", room = 30f, measure = fixedClusterMeasure))
+        assertEquals("${flag}${flagUs}${zwjFamily}…", ellipsizeTextToWidth("${flag}${flagUs}${zwjFamily}ok", room = 40f, measure = fixedClusterMeasure))
     }
 
     /** #821, #828: English layout safely handles degenerate/zero available room without crashing or negative widths. */

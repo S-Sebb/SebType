@@ -176,6 +176,7 @@ void PopupController::refreshExpanded(bool preserveWindow) {
     RenderState st = lastRenderState_;
     st.expanded = true;
     st.maxRows = kExpandedRows;
+    st.forcedCols = expanded_.forcedCols();
     st.keepWidth = expanded_.lockedWidth();
     st.maxWidth = (activeBackend_ == PopupBackend::Wayland && waylandPopup_) ? waylandPopup_->maxLogicalWidth()
                   : (activeBackend_ == PopupBackend::X11 && x11Popup_)       ? x11Popup_->monitorLogicalWidth(lastCaret_)
@@ -376,9 +377,10 @@ void PopupController::handleClick(float logicalX, float logicalY) {
       app_->core().selectExpandedCandidate(globalIdx);
       app_->update();
     } else if (at == CandidateLayout::kPrev || at == CandidateLayout::kNext) {
-      const int visible = static_cast<int>(renderer_.lastLayout().cells.size());
+      const auto &l = renderer_.lastLayout();
+      const int visible = static_cast<int>(l.cells.size());
       const bool moved = (at == CandidateLayout::kNext)
-                             ? expanded_.pageNext(visible)
+                             ? expanded_.pageNext(visible, l.gridCols)
                              : expanded_.pagePrev(visible, app_->core().pageSize());
       if (moved) refreshExpanded(/*preserveWindow=*/false);
     }
@@ -396,8 +398,9 @@ void PopupController::handleClick(float logicalX, float logicalY) {
 void PopupController::handleScroll(bool nextPage) {
   if (!app_ || showingNotice_) return;
   if (expanded_.active()) {
-    const int visible = static_cast<int>(renderer_.lastLayout().cells.size());
-    const bool moved = nextPage ? expanded_.pageNext(visible)
+    const auto &l = renderer_.lastLayout();
+    const int visible = static_cast<int>(l.cells.size());
+    const bool moved = nextPage ? expanded_.pageNext(visible, l.gridCols)
                                 : expanded_.pagePrev(visible, app_->core().pageSize());
     if (moved) refreshExpanded(/*preserveWindow=*/false);
     return;

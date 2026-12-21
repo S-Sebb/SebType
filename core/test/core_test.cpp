@@ -1019,6 +1019,68 @@ TEST(ExpandedGridTest, PackUniformColumnsSpanningAndExtremeLengths) {
   EXPECT_EQ(wideGrid.cells.size(), 45u);
 }
 
+TEST(ExpandedGridTest, PageDownPageUpPreservesOriginalColumnDensityAndPageBoundary) {
+  // Exact regression repro (#864): 136 px contentW, 25 px digitSlot, 21 px em, 10 px gap,
+  // two 84 px candidates followed by ten 21 px candidates (12 total).
+  // Page 1 sees 10/12 (83%) single-char -> dense 2 cols -> 8 visible items [0..7].
+  // PageDown -> PageUp fetches only pageLimit_=8 items [0..7] (6/8 = 75% single-char).
+  // Saving gridCols=2 in pageHistory_ and passing forcedCols=2 reproduces the exact 2-col 8-item page!
+  const std::vector<float> allWidths = {84, 84, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21};
+
+  auto toMetrics = [](const ExpandedGridLayout &g) {
+    ExpandedGridMetrics m;
+    m.visibleCount = static_cast<int>(g.cells.size());
+    m.gridCols = g.cols;
+    m.rows = g.rows;
+    for (const auto &c : g.cells) m.cellCenterX.push_back((c.left + c.right) * 0.5f);
+    return m;
+  };
+
+  ExpandedGridState st;
+  st.enter(/*collapsedPageStart=*/0, /*collapsedHighlighted=*/0, /*collapsedWidth=*/160.0f);
+  st.setFetchResult(static_cast<int>(allWidths.size()), false);
+
+  const auto p0 = packExpandedGrid(allWidths, 136.0f, 25.0f, 21.0f, 10.0f, 5, st.forcedCols());
+  ASSERT_EQ(p0.cols, 2);
+  ASSERT_EQ(p0.cells.size(), 8u);
+  const auto m0 = toMetrics(p0);
+  EXPECT_EQ(st.applyMetrics(m0), 0);
+
+  // Page Down to page 2 (offset 8, items 8..11).
+  auto res = st.handleKey({'=', 0, false}, m0, 6);
+  ASSERT_EQ(res.kind, ExpandedKeyResult::Kind::FetchPage);
+  EXPECT_EQ(st.pageStart(), 8);
+  EXPECT_EQ(st.forcedCols(), 0);
+  std::vector<float> p1Slice(allWidths.begin() + 8, allWidths.end());
+  st.setFetchResult(static_cast<int>(p1Slice.size()), false);
+  const auto p1 = packExpandedGrid(p1Slice, 136.0f, 25.0f, 21.0f, 10.0f, 5, st.forcedCols());
+  const auto m1 = toMetrics(p1);
+  EXPECT_EQ(st.applyMetrics(m1), 0);
+
+  // Page Up back to page 1: fetch is bounded to pageLimit_=8 items, but forcedCols()==2 preserves exact 8-item page.
+  res = st.handleKey({'-', 0, false}, m1, 6);
+  ASSERT_EQ(res.kind, ExpandedKeyResult::Kind::FetchPage);
+  EXPECT_EQ(st.pageStart(), 0);
+  EXPECT_EQ(st.fetchCount(), 8);
+  EXPECT_EQ(st.forcedCols(), 2);
+
+  std::vector<float> backSlice(allWidths.begin(), allWidths.begin() + st.fetchCount());
+  st.setFetchResult(static_cast<int>(backSlice.size()), true);
+  const auto p0Back = packExpandedGrid(backSlice, 136.0f, 25.0f, 21.0f, 10.0f, 5, st.forcedCols());
+  EXPECT_EQ(p0Back.cols, 2);
+  EXPECT_EQ(p0Back.cells.size(), 8u);
+  EXPECT_FALSE(st.needsBackwardAlign(static_cast<int>(p0Back.cells.size())));
+  EXPECT_EQ(st.alignBackwardTrim(static_cast<int>(p0Back.cells.size())), 0);
+  EXPECT_EQ(st.pageStart(), 0);
+
+  // Redraw after Down on the restored page keeps forcedCols()==2 so the grid never collapses to 1 col.
+  const auto m0Back = toMetrics(p0Back);
+  EXPECT_EQ(st.applyMetrics(m0Back), 0);
+  res = st.handleKey({0xff54, 0, false}, m0Back, 6);
+  EXPECT_EQ(res.kind, ExpandedKeyResult::Kind::Redraw);
+  EXPECT_EQ(st.forcedCols(), 2);
+}
+
 TEST_F(CoreTest, AFieldThatMustNotLearnTurnsLearningOffInEveryEngine) {
   core.selectLanguage(Lang::Chinese);
   core.key({'a'});
