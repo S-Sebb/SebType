@@ -1277,6 +1277,21 @@ class CandidateBarTest {
         assertFalse(tracker.shouldRequest(expanded = true, hasMore = true, packedCount = 32, loadedCount = 32))
         assertFalse(tracker.shouldRequest(expanded = false, hasMore = false, packedCount = 32, loadedCount = 32))
     }
+
+    @Test fun retainExpandedCandidatesPreventsShrinkOnMatchingLmRefresh() {
+        val full128 = List(128) { "词$it" }
+        val prefix32 = Array(32) { "词$it" }
+
+        // Matching preedit + matching 32-candidate prefix + hasMore: retain all 128 while refreshing full list.
+        assertTrue(shouldRetainExpandedCandidates(full128, prefix32, "ni hao", "ni hao", nextHasMore = true))
+
+        // Different preedit (new keystroke), changed prefix (LM re-ranked top 32), or no more candidates: do not retain.
+        assertFalse(shouldRetainExpandedCandidates(full128, prefix32, "ni hao", "ni haom", nextHasMore = true))
+        val reranked32 = prefix32.copyOf().apply { this[0] = "你好" }
+        assertFalse(shouldRetainExpandedCandidates(full128, reranked32, "ni hao", "ni hao", nextHasMore = true))
+        assertFalse(shouldRetainExpandedCandidates(full128, prefix32, "ni hao", "ni hao", nextHasMore = false))
+        assertFalse(shouldRetainExpandedCandidates(full128.take(32), prefix32, "ni hao", "ni hao", nextHasMore = true))
+    }
 }
 
 private fun measureEnglish(word: String, dp: Float): Float =

@@ -1291,15 +1291,32 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             }
             if (st.commit.isNotEmpty() && lang == CHINESE) Sync.onChineseCommit(this)
         }
+        val prevState = state
+        val prevExtra = if (extraCandidatesGen == stateGen) extraCandidates else null
+        val retainExpanded = prevState != null && prevExtra != null &&
+            shouldRetainExpandedCandidates(
+                prevExpanded = prevExtra,
+                nextPrefix = st.candidates,
+                prevPreedit = prevState.preedit,
+                nextPreedit = st.preedit,
+                nextHasMore = st.hasMoreCandidates,
+            )
         state = st
         stateGen++
-        extraCandidatesGen = -1
-        extraCandidates = null
-        loadingMoreGen = -1
+        if (retainExpanded) {
+            extraCandidatesGen = stateGen
+            extraCandidates = prevExtra
+            loadingMoreGen = -1
+        } else {
+            extraCandidatesGen = -1
+            extraCandidates = null
+            loadingMoreGen = -1
+        }
         bar.removeCallbacks(listWaitOver)
         if (st.listHeldMs > 0 && inputShown) bar.postDelayed(listWaitOver, maxOf(0, st.heldUntil - android.os.SystemClock.uptimeMillis()))
         if (expanded && st.candidates.isEmpty()) expanded = false
         refresh()
+        if (retainExpanded) requestMoreCandidates(force = true)
         return true
     }
 
@@ -1995,10 +2012,10 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
     override fun onMoreCandidates() = requestMoreCandidates()
 
-    private fun requestMoreCandidates() {
+    private fun requestMoreCandidates(force: Boolean = false) {
         val st = state ?: return
         val gen = stateGen
-        if (!st.hasMoreCandidates || extraCandidatesGen == gen || loadingMoreGen == gen) return
+        if (!st.hasMoreCandidates || (!force && extraCandidatesGen == gen) || loadingMoreGen == gen) return
         loadingMoreGen = gen
         val curLang = lang
         val session = inputSession
@@ -2037,6 +2054,26 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         }
         refresh()
     }
+}
+
+/**
+ * Whether an async state update (e.g. LM refresh returning only the initial 32-candidate window) should keep
+ * displaying [prevExpanded] (up to 128 candidates) until the replacement full list arrives, avoiding a
+ * 128 -> 32 shrink and scroll reset when the preedit and leading prefix are unchanged (#856).
+ */
+internal fun shouldRetainExpandedCandidates(
+    prevExpanded: List<String>,
+    nextPrefix: Array<String>,
+    prevPreedit: String,
+    nextPreedit: String,
+    nextHasMore: Boolean,
+): Boolean {
+    if (!nextHasMore || prevPreedit != nextPreedit) return false
+    if (nextPrefix.isEmpty() || prevExpanded.size <= nextPrefix.size) return false
+    for (i in nextPrefix.indices) {
+        if (prevExpanded[i] != nextPrefix[i]) return false
+    }
+    return true
 }
 
 /**
