@@ -22,7 +22,7 @@
 #define Repo SourcePath + "\..\..\.."
 
 #define Service In + "\sebtype-service"
-#if !FileExists(Service + "\sebtype-server.exe") || !FileExists(Service + "\x86\sebtype.dll") || !FileExists(Service + "\zh.dict") || !FileExists(Service + "\wb86.dict") || !FileExists(Service + "\ja.dict") || !FileExists(Service + "\chinese.sblm") || !FileExists(Service + "\japanese.sblm")
+#if !FileExists(Service + "\sebtype-server.exe") || !FileExists(Service + "\sebtype.dll") || !FileExists(Service + "\sebtype-en.dll") || !FileExists(Service + "\x86\sebtype.dll") || !FileExists(Service + "\x86\sebtype-en.dll") || !FileExists(Service + "\zh.dict") || !FileExists(Service + "\wb86.dict") || !FileExists(Service + "\ja.dict") || !FileExists(Service + "\chinese.sblm") || !FileExists(Service + "\japanese.sblm")
   #error SebType's text service, dictionaries or models (windows/build.ps1) are missing from /DIn
 #endif
 
@@ -168,6 +168,8 @@ Source: "start-setup.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Service}\sebtype-server.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Service}\sebtype.dll"; DestDir: "{app}"; Flags: ignoreversion regserver
 Source: "{#Service}\x86\sebtype.dll"; DestDir: "{app}\x86"; Flags: ignoreversion regserver 32bit
+Source: "{#Service}\sebtype-en.dll"; DestDir: "{app}"; Flags: ignoreversion regserver
+Source: "{#Service}\x86\sebtype-en.dll"; DestDir: "{app}\x86"; Flags: ignoreversion regserver 32bit
 ; 中文's and 日本語's models (#495, #565, #790) and zero-GPL binary dictionaries (#564, #565, #738).
 Source: "{#Service}\chinese.sblm"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Service}\japanese.sblm"; DestDir: "{app}"; Flags: ignoreversion
@@ -245,6 +247,8 @@ Type: filesandordirs; Name: "{app}\updates"
 Type: files; Name: "{app}\setup.log"
 Type: files; Name: "{app}\sebtype.dll.*.old"
 Type: files; Name: "{app}\x86\sebtype.dll.*.old"
+Type: files; Name: "{app}\sebtype-en.dll.*.old"
+Type: files; Name: "{app}\x86\sebtype-en.dll.*.old"
 Type: files; Name: "{app}\sebtype-server.exe.*.old"
 Type: files; Name: "{app}\zh.dict.*.old"
 Type: files; Name: "{app}\wb86.dict.*.old"
@@ -520,6 +524,8 @@ begin
   StopServers(True);
   MoveAside(ExpandConstant('{app}\sebtype.dll'));
   MoveAside(ExpandConstant('{app}\x86\sebtype.dll'));
+  MoveAside(ExpandConstant('{app}\sebtype-en.dll'));
+  MoveAside(ExpandConstant('{app}\x86\sebtype-en.dll'));
   MoveAside(ExpandConstant('{app}\sebtype-server.exe'));
   MoveAside(ExpandConstant('{app}\zh.dict'));
   MoveAside(ExpandConstant('{app}\wb86.dict'));
@@ -673,6 +679,8 @@ begin
   StopServers(False);
   MoveOutLoaded(ExpandConstant('{app}\sebtype.dll'), '');
   MoveOutLoaded(ExpandConstant('{app}\x86\sebtype.dll'), 'x86-');
+  MoveOutLoaded(ExpandConstant('{app}\sebtype-en.dll'), '');
+  MoveOutLoaded(ExpandConstant('{app}\x86\sebtype-en.dll'), 'x86-');
 end;
 
 procedure DeinitializeUninstall;
