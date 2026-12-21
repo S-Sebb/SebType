@@ -7,7 +7,7 @@ import org.junit.Test
 class EngineTextTest {
     private fun st(preedit: String, commit: String = "", deleteBefore: Int = 0, recompose: Boolean = false, composeBefore: Int = 0) =
         NativeState(true, commit, deleteBefore, 0, 0, recompose, composeBefore, 0, arrayOf(preedit), BooleanArray(1), -1,
-            emptyArray(), emptyArray(), -1)
+            emptyArray(), -1)
 
     @Test fun pickedSuggestionIsBeforeTheNextWord() {
         // "Hel" typed at the start of a sentence, then the suggestion "Hello" tapped: the next letter follows

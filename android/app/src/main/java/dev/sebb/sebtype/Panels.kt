@@ -32,17 +32,25 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
     fun show(candidates: List<String>, from: Int, quoted: Int = -1) {
         if (this.candidates == candidates && this.from == from && this.quoted == quoted &&
             (items.isNotEmpty() || from >= candidates.size)) return
+        val keepScroll = this.from == from && this.quoted == quoted &&
+            this.candidates.isNotEmpty() && candidates.size > this.candidates.size &&
+            isPrefixMatch(this.candidates, candidates)
         this.candidates = candidates
         this.from = from
         this.quoted = quoted
-        rebuild()
+        rebuild(keepScroll)
+    }
+
+    private fun isPrefixMatch(prefix: List<String>, full: List<String>): Boolean {
+        for (i in 0 until prefix.size) if (prefix[i] != full[i]) return false
+        return true
     }
 
     /** Realigns [from] when the candidate bar resizes while expanded (#821). */
     fun setFrom(from: Int) {
         if (this.from == from) return
         this.from = from
-        rebuild()
+        rebuild(keepScroll = false)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -50,9 +58,9 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
         super.onDraw(canvas)
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = rebuild()
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = rebuild(keepScroll = false)
 
-    private fun rebuild() {
+    private fun rebuild(keepScroll: Boolean = false) {
         if (width == 0) return
         val (columns, col) = candidateGridColumns(width, density)
         val rowH = 40 * density
@@ -83,7 +91,7 @@ class CandidateGrid(context: Context, private val onPick: (Int, String) -> Unit)
             c += span
         }
         textSizes = sizes
-        setItems(out, if (out.isEmpty()) 0f else y + rowH)
+        setItems(out, if (out.isEmpty()) 0f else y + rowH, keepScroll = keepScroll)
     }
 
     override fun onTap(item: Item) {

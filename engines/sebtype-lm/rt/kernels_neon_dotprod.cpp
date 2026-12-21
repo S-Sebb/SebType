@@ -13,7 +13,7 @@ namespace sblm {
 namespace {
 
 inline float fp16ToF32Arm(uint16_t h) {
-    return fp16ToF32Scalar(h);
+    return vgetq_lane_f32(vcvt_f32_f16(vreinterpret_f16_u16(vdup_n_u16(h))), 0);
 }
 
 inline int32_t sdot32(int8x16_t wLo, int8x16_t wHi, int8x16_t xLo, int8x16_t xHi) {
@@ -51,13 +51,15 @@ void gemmQ4_0_4x8Dotprod(const BlockQ4_0_4x8 *w, const ActQ8 *x, float *y, int g
                     xHi[k] = vld1q_s8(xm[k][b].qs + 16);
                     xd[k] = xm[k][b].d;
                 }
+                float wd[4];
+                vst1q_f32(wd, vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16(blk.d))));
                 for (int r = 0; r < 4; ++r) {
                     const uint8x16_t packed = vld1q_u8(blk.qs[r]);
                     const int8x16_t wLo = vsubq_s8(vreinterpretq_s8_u8(vandq_u8(packed, mask0f)), v8);
                     const int8x16_t wHi = vsubq_s8(vreinterpretq_s8_u8(vshrq_n_u8(packed, 4)), v8);
-                    const float wd = fp16ToF32Arm(blk.d[r]);
+                    const float wdr = wd[r];
                     for (int k = 0; k < 4; ++k) {
-                        acc[r][k] += static_cast<float>(sdot32(wLo, wHi, xLo[k], xHi[k])) * (wd * xd[k]);
+                        acc[r][k] += static_cast<float>(sdot32(wLo, wHi, xLo[k], xHi[k])) * (wdr * xd[k]);
                     }
                 }
             }
@@ -79,11 +81,13 @@ void gemmQ4_0_4x8Dotprod(const BlockQ4_0_4x8 *w, const ActQ8 *x, float *y, int g
                 const int8x16_t xLo = vld1q_s8(xm[b].qs);
                 const int8x16_t xHi = vld1q_s8(xm[b].qs + 16);
                 const float xd = xm[b].d;
+                float wd[4];
+                vst1q_f32(wd, vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16(blk.d))));
                 for (int r = 0; r < 4; ++r) {
                     const uint8x16_t packed = vld1q_u8(blk.qs[r]);
                     const int8x16_t wLo = vsubq_s8(vreinterpretq_s8_u8(vandq_u8(packed, mask0f)), v8);
                     const int8x16_t wHi = vsubq_s8(vreinterpretq_s8_u8(vshrq_n_u8(packed, 4)), v8);
-                    acc[r] += static_cast<float>(sdot32(wLo, wHi, xLo, xHi)) * (fp16ToF32Arm(blk.d[r]) * xd);
+                    acc[r] += static_cast<float>(sdot32(wLo, wHi, xLo, xHi)) * (wd[r] * xd);
                 }
             }
             float *ym = y + static_cast<size_t>(m) * totalRows + rBase;

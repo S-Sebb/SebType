@@ -26,6 +26,10 @@
 #include <utility>
 #include <vector>
 
+#ifdef __ANDROID__
+#include <sys/resource.h>
+#endif
+
 namespace sebtype {
 namespace {
 
@@ -1202,6 +1206,9 @@ class JapaneseModel final : public Engine {
   }
 
   void work() {
+#ifdef __ANDROID__
+    setpriority(PRIO_PROCESS, 0, 5);
+#endif
     std::unique_ptr<ja_lm::Model> model;
     {
       TraceSection section("SebType ja load");

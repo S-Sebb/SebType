@@ -5475,5 +5475,37 @@ TEST(ChinesePinyinModelTest, PcCandidateLengthOrderingMonotonicAcrossPages) {
   ASSERT_FALSE(xianshi.empty());
   EXPECT_EQ(xianshi[0].text, "显示");
 }
+
+// #856: Android lazy candidate expansion fetches 33 initially and 128 on demand/tap.
+// Verify candidates(33)'s 32-candidate prefix matches candidates(128) element-for-element even when
+// model misread/afterPage1 candidates are present.
+TEST(ChinesePinyinModelTest, TouchCandidateWindowPrefixConsistentBetween33And128) {
+  PinyinPaths pp{ZH_DICT, 0, 0, "", /*touch=*/true};
+  auto base = makePinyin(pp);
+  ASSERT_TRUE(base->available());
+  Settings s;
+  s.pageSize = 6;
+  s.fuzzyPinyin = 0;
+  base->applySettings(s, false);
+
+  ChineseModelPaths zhPaths{ZH_MODEL, 2};
+  zhPaths.synchronous = true;
+  zhPaths.nextWords = true;
+  zhPaths.fieldText = true;
+  auto eng = withChineseModel(std::move(base), zhPaths, nullptr);
+  eng->applySettings(s, false);
+
+  for (const char *in : {"nihao", "women", "zouwei", "doushao", "xihua", "suanxiang", "ceshi", "jintiantianqizenhao"}) {
+    eng->clear();
+    for (char c : std::string_view(in)) eng->key({static_cast<uint32_t>(c), 0, false});
+    const auto small = eng->candidates(33);
+    const auto full = eng->candidates(128);
+    const size_t prefix = std::min<size_t>({small.size(), full.size(), 32u});
+    ASSERT_GT(prefix, 0u) << in;
+    for (size_t i = 0; i < prefix; ++i) {
+      EXPECT_EQ(small[i].text, full[i].text) << "in=" << in << " diverged at index " << i;
+    }
+  }
+}
 #endif
 #endif

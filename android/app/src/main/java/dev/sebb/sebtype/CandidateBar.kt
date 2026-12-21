@@ -36,6 +36,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         fun onClip()
         fun onHeaderButton()
         fun onSearch()
+        fun onMoreCandidates() {}
     }
 
     /**
@@ -93,6 +94,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
     private val kana = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 17 * dp; textAlign = Paint.Align.CENTER }
 
     private var candidates = emptyList<String>()
+    private var hasMore = false
     private var chip: String? = null
     private var notice: String? = null
     private var header: Header? = null
@@ -118,6 +120,12 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
     private var newList = false
     /** Precomputed text metrics per candidate index so [drawItem] never calls measureText on scroll frames (#821) */
     private var drawn = emptyArray<DrawnCandidate?>()
+    /** Lazy incremental page packer for collapsed CJK/9-key candidate strips so we only measure visible pages + 1 ahead. */
+    private var pager: IncrementalCandidatePager? = null
+    /** Backing list of items for O(1) lazy page appends while scrolling. */
+    private var barItems: ArrayList<Item>? = null
+    /** Tracks per-generation lazy expansion requests so superseded/failed fetches retry cleanly. */
+    private val expansion = LazyExpansionTracker()
     /** Precomputed quick-clipboard text label fitted inside its chip width so [drawItem] never calls breakText (#828) */
     private var clipText: String? = null
 
@@ -140,21 +148,62 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = rebuild(false)
 
+    /** Clears a pending lazy-expansion request for [gen] so a failed or superseded fetch can retry. */
+    fun resetMoreRequest(gen: Int) {
+        expansion.resetRequest(gen)
+    }
+
     /**
      * [typing]: a word or composition is being typed; otherwise the candidates are next words.
      * [corrected]: English's first candidate is what a space commits instead of the word typed, the second.
+     * [hasMore]: whether native holds additional candidates beyond [candidates] to fetch lazily on scroll/expand.
+     * [listGen]: monotonically increasing generation of the backing native state so superseded requests re-fire.
      */
     fun show(candidates: List<String>, typing: Boolean, style: Style, corrected: Boolean, barOpen: Boolean, chip: String?,
-             notice: String?, header: Header?, expanded: Boolean, clip: Clipboard.Quick?) {
+             notice: String?, header: Header?, expanded: Boolean, clip: Clipboard.Quick?,
+             hasMore: Boolean = false, listGen: Int = 0) {
         val same = candidates == this.candidates
-        if (same && typing == this.typing && style == this.style && corrected == this.corrected && barOpen == this.barOpen &&
+        val sameMeta = typing == this.typing && style == this.style && corrected == this.corrected && barOpen == this.barOpen &&
             chip == this.chip && notice == this.notice && header == this.header &&
-            expanded == this.expanded && clip == this.clip) return
+            expanded == this.expanded && clip == this.clip
+        val genChanged = expansion.onList(listGen)
+        if (same && sameMeta && hasMore == this.hasMore) {
+            if (genChanged) maybeRequestMore()
+            return
+        }
+
+        // Prefix extension path: native delivered the remaining candidates (e.g. 32 -> 128) for the same list.
+        val isPrefixExtension = !same && sameMeta && !expanded && header == null && notice == null &&
+            style != Style.SLOTS && candidates.size > this.candidates.size &&
+            this.candidates.isNotEmpty() && isPrefixMatch(this.candidates, candidates)
+        if (isPrefixExtension) {
+            val activePager = pager
+            if (activePager != null && activePager.packedCount < this.candidates.size) {
+                // Fast in-place continuation: already-packed pages did not touch the 32-candidate boundary.
+                this.candidates = candidates
+                this.hasMore = hasMore
+                val extendedDrawn = arrayOfNulls<DrawnCandidate>(candidates.size)
+                System.arraycopy(drawn, 0, extendedDrawn, 0, minOf(drawn.size, extendedDrawn.size))
+                drawn = extendedDrawn
+                activePager.extend(candidates.size, hasMore)
+                packForScroll(scroll)
+                invalidate()
+                return
+            }
+            // User already packed up to the 32-candidate boundary before the 128-candidate extension arrived:
+            // repack the provisional final page cleanly while preserving the current scroll position.
+            this.candidates = candidates
+            this.hasMore = hasMore
+            rebuild(keepScroll = true)
+            return
+        }
+
         this.typing = typing
         this.style = style
         this.corrected = corrected
         this.barOpen = barOpen
         this.candidates = candidates
+        this.hasMore = hasMore
         this.chip = chip
         this.notice = notice
         this.header = header
@@ -162,6 +211,11 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         this.clip = clip
         if (!same) newList = true
         rebuild(keepScroll = same)
+    }
+
+    private fun isPrefixMatch(prefix: List<String>, full: List<String>): Boolean {
+        for (i in 0 until prefix.size) if (prefix[i] != full[i]) return false
+        return true
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -180,6 +234,8 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         if (width == 0) return
         val h = height.toFloat()
         val out = ArrayList<Item>()
+        pager = null
+        barItems = null
         var x = 0f
         val header = header
         if (header != null) {
@@ -312,15 +368,13 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                 }
             } else {
                 slotsPaged = false
-                val measured = List(candidates.size) { text.measureText(candidates[it]) }
-                val minWidths = List(candidates.size) { i ->
-                    if (i == 0 && style == Style.WIDE_FIRST) wideWidth else cellWidth
-                }
-                // Pack whole candidates at full 1.0x size and comfortable >= cellWidth spacing instead of greedily
-                // shrinking to 0.78x to cram extra items onto a page; only a lone candidate wider than viewport shrinks.
-                val layout = layoutCandidatePages(
-                    textWidths = measured,
-                    minWidths = minWidths,
+                // Lazily measure and pack only the pages needed for the current scroll position (+ 1 page ahead),
+                // or page 0 only while expanded, instead of measuring all 128 CJK candidates on every keystroke.
+                val inc = IncrementalCandidatePager(
+                    count = candidates.size,
+                    hasMore = hasMore,
+                    measureText = { i -> text.measureText(candidates[i]) },
+                    minWidthAt = { i -> if (i == 0 && style == Style.WIDE_FIRST) wideWidth else cellWidth },
                     available = available,
                     button = expandWidth,
                     expanded = expanded,
@@ -329,18 +383,20 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                     compactPad = cellPad,
                     minScale = 1f,
                 )
-                showExpand = layout.showExpand
-                extent = layout.extent
-                val cells = if (expanded) layout.cells.filter { it.page == 0 } else layout.cells
-                for (cell in cells) {
-                    val c = candidates[cell.index]
-                    val cellW = cell.right - cell.left
-                    val pad = if (cell.compact) compactPad else cellPad
-                    val room = maxOf(1f, cellW - pad)
-                    val baseW = measured[cell.index]
-                    val naturalW = maxOf(minWidths[cell.index], baseW + cellPad)
-                    precomputed[cell.index] = precomputeCandidate(c, baseW, naturalW, room, cell.scale)
-                    out += Item(RectF(cell.left, 0f, cell.right, h), c, Role.CANDIDATE, tag = cell.index)
+                showExpand = inc.showExpand
+                val targetPages = if (expanded) {
+                    1
+                } else if (keepScroll && scroll > 0f && inc.pageWidth > 0f) {
+                    ((scroll / inc.pageWidth).toInt() + 2).coerceAtLeast(2)
+                } else {
+                    2
+                }
+                val initialCells = inc.packUpTo(targetPages)
+                extent = inc.extent
+                appendPackedCells(inc, initialCells, precomputed, out, h, cellPad, compactPad)
+                if (!expanded) {
+                    pager = inc
+                    barItems = out
                 }
             }
             drawn = precomputed
@@ -348,6 +404,7 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                 out += Item(RectF(width - expandWidth, 0f, width.toFloat(), h),
                     texts[if (expanded) R.string.fewer_candidates else R.string.more_candidates],
                     Role.BUTTON, fixed = true, tag = Kind.EXPAND)
+            maybeRequestMore()
         }
         // Scrolling items are placed from 0; the view draws them after the controls. While expanded the bar
         // stays at page 0, so the expanded view goes on right after what it shows (#491, #821).
@@ -361,6 +418,61 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
         } else {
             lastExpandedShown = -1
         }
+    }
+
+    private fun appendPackedCells(
+        inc: IncrementalCandidatePager,
+        cells: List<CandidateCell>,
+        precomputed: Array<DrawnCandidate?>,
+        out: ArrayList<Item>,
+        h: Float,
+        cellPad: Float,
+        compactPad: Float,
+    ) {
+        for (i in 0 until cells.size) {
+            val cell = cells[i]
+            val c = candidates[cell.index]
+            val cellW = cell.right - cell.left
+            val pad = if (cell.compact) compactPad else cellPad
+            val room = maxOf(1f, cellW - pad)
+            val baseW = inc.measuredWidth(cell.index)
+            val minW = if (cell.index == 0 && style == Style.WIDE_FIRST) wideWidth else cellWidth
+            val naturalW = maxOf(minW, baseW + cellPad)
+            precomputed[cell.index] = precomputeCandidate(c, baseW, naturalW, room, cell.scale)
+            out += Item(RectF(cell.left, 0f, cell.right, h), c, Role.CANDIDATE, tag = cell.index)
+        }
+    }
+
+    private fun maybeRequestMore() {
+        val inc = pager ?: return
+        if (expansion.shouldRequest(expanded, hasMore, inc.packedCount, candidates.size)) {
+            listener.onMoreCandidates()
+        }
+    }
+
+    private fun packForScroll(currentScroll: Float) {
+        val inc = pager ?: return
+        val out = barItems ?: return
+        val vp = inc.pageWidth
+        if (vp <= 0f) return
+        val neededPages = ((currentScroll / vp).toInt() + 2).coerceAtLeast(2)
+        if (inc.packedPages < neededPages && !inc.done) {
+            val newlyPacked = inc.packUpTo(neededPages)
+            if (newlyPacked.isNotEmpty()) {
+                val cellPad = 2 * CELL_PAD_DP * dp
+                val compactPad = 2 * COMPACT_CELL_PAD_DP * dp
+                appendPackedCells(inc, newlyPacked, drawn, out, height.toFloat(), cellPad, compactPad)
+            }
+            updateItemsInPlace(out, inc.extent)
+        } else {
+            // Even if no new page was packed right now, extent may have updated after extend().
+            updateItemsInPlace(out, inc.extent)
+        }
+        maybeRequestMore()
+    }
+
+    override fun onScrollChanged(scroll: Float) {
+        if (!expanded && pager != null) packForScroll(scroll)
     }
 
     /** How many candidates the bar shows whole: the expanded view goes on after them */
@@ -470,10 +582,10 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
                 canvas.drawRoundRect(l, cy - half, l + w, cy + half, half, half, fill)
                 canvas.restore()
                 kana.textSize = minOf(17 * dp, w * 0.38f)
-                for ((i, k) in listOf("あ", "ア").withIndex()) {
-                    kana.color = if (hiragana == (i == 0)) Picnic.WHITE else Picnic.FADED
-                    canvas.drawText(k, l + w / 4 * (1 + 2 * i), cy + kana.textSize * 0.35f, kana)
-                }
+                kana.color = if (hiragana) Picnic.WHITE else Picnic.FADED
+                canvas.drawText("あ", l + w * 0.25f, cy + kana.textSize * 0.35f, kana)
+                kana.color = if (!hiragana) Picnic.WHITE else Picnic.FADED
+                canvas.drawText("ア", l + w * 0.75f, cy + kana.textSize * 0.35f, kana)
             }
         }
     }
@@ -773,6 +885,208 @@ internal fun layoutCandidatePages(
         extent = extent,
         showExpand = showExpand,
     )
+}
+
+/**
+ * Lazy, incremental equivalent of [layoutCandidatePages]: measures candidate text widths on demand and packs
+ * whole-candidate pages only up to the requested page window so collapsed typing only measures visible pages + 1
+ * ahead instead of all 128 candidates. Produces bit-identical [CandidateCell] bounds, scales, and compact flags.
+ */
+internal class IncrementalCandidatePager(
+    private var count: Int,
+    private var hasMore: Boolean,
+    private val measureText: (Int) -> Float,
+    private val minWidthAt: (Int) -> Float,
+    available: Float,
+    button: Float,
+    expanded: Boolean,
+    private val compactMin: Float,
+    private val cellPad: Float,
+    private val compactPad: Float,
+    private val minScale: Float = MIN_PAGE_SCALE,
+) {
+    private var measured = FloatArray(count) { Float.NaN }
+    private var natural = FloatArray(count) { Float.NaN }
+    private var nextStart = 0
+    private var singlePageExtent = 0f
+
+    val showExpand: Boolean
+    val pageWidth: Float
+    var packedPages: Int = 0
+        private set
+    val packedCount: Int get() = nextStart
+    val done: Boolean get() = nextStart >= count
+
+    val extent: Float
+        get() = when {
+            packedPages == 0 -> 0f
+            // Never advertise an unpopulated trailing page while waiting for native expansion:
+            // only reserve the next page slot when unpacked candidates are already loaded locally.
+            nextStart < count -> (packedPages + 1) * pageWidth
+            packedPages == 1 && !hasMore -> singlePageExtent
+            else -> packedPages * pageWidth
+        }
+
+    init {
+        showExpand = when {
+            expanded -> true
+            hasMore -> true
+            count <= 1 -> false
+            available <= 0f -> true
+            else -> !allFitSinglePage(available)
+        }
+        pageWidth = candidateViewport(available, showExpand, button).coerceAtLeast(0f)
+    }
+
+    fun measuredWidth(index: Int): Float {
+        val cached = measured[index]
+        if (!cached.isNaN()) return cached
+        val w = measureText(index).coerceAtLeast(0f)
+        measured[index] = w
+        natural[index] = maxOf(minWidthAt(index).coerceAtLeast(0f), w + cellPad)
+        return w
+    }
+
+    private fun naturalWidth(index: Int): Float {
+        measuredWidth(index)
+        return natural[index]
+    }
+
+    private fun allFitSinglePage(vp: Float): Boolean {
+        // Early-exit as soon as the lowest possible scale exceeds vp so large lists only measure ~6-8 candidates.
+        var minPossible = 0f
+        for (i in 0 until count) {
+            val w = measuredWidth(i)
+            minPossible += maxOf(compactMin, w * minScale + compactPad)
+            if (minPossible > vp) return false
+        }
+        return fitSlice(0, count, vp) != null
+    }
+
+    private fun fitSlice(startIdx: Int, endExclusive: Int, vp: Float): PageFit? {
+        val sliceCount = endExclusive - startIdx
+        var natSum = 0f
+        for (i in startIdx until endExclusive) natSum += naturalWidth(i)
+        if (natSum <= vp) {
+            return PageFit(1f, FloatArray(sliceCount) { natural[startIdx + it] }, compact = false)
+        }
+        val comp = FloatArray(sliceCount) { j ->
+            maxOf(compactMin, measuredWidth(startIdx + j) + compactPad)
+        }
+        var compSum = 0f
+        for (w in comp) compSum += w
+        if (compSum <= vp) {
+            val excess = natSum - compSum
+            val t = if (excess > 0f) ((vp - compSum) / excess).coerceIn(0f, 1f) else 0f
+            val widths = FloatArray(sliceCount) { j -> comp[j] + t * (natural[startIdx + j] - comp[j]) }
+            return PageFit(1f, widths, compact = true)
+        }
+        for (step in PAGE_SCALE_STEPS) {
+            if (step >= 1f || step < minScale - 1e-4f) continue
+            var sum = 0f
+            for (i in startIdx until endExclusive) {
+                sum += maxOf(compactMin, measuredWidth(i) * step + compactPad)
+            }
+            if (sum <= vp) {
+                val widths = FloatArray(sliceCount) { j ->
+                    maxOf(compactMin, measuredWidth(startIdx + j) * step + compactPad)
+                }
+                return PageFit(step, widths, compact = true)
+            }
+        }
+        return null
+    }
+
+    fun extend(newCount: Int, newHasMore: Boolean) {
+        if (newCount > measured.size) {
+            val oldSize = measured.size
+            measured = measured.copyOf(newCount)
+            natural = natural.copyOf(newCount)
+            for (i in oldSize until newCount) {
+                measured[i] = Float.NaN
+                natural[i] = Float.NaN
+            }
+        }
+        count = newCount
+        hasMore = newHasMore
+    }
+
+    fun packUpTo(targetPages: Int): List<CandidateCell> {
+        if (pageWidth <= 0f || nextStart >= count || packedPages >= targetPages) return emptyList()
+        val out = ArrayList<CandidateCell>()
+        while (packedPages < targetPages && nextStart < count) {
+            val start = nextStart
+            var end = start + 1
+            while (end < count && fitSlice(start, end + 1, pageWidth) != null) {
+                end++
+            }
+            val pageIndex = packedPages
+            val pageStart = pageIndex * pageWidth
+            val pageEnd = (pageIndex + 1) * pageWidth
+            val isLast = end == count && !hasMore
+            val sliceCount = end - start
+            val fit = fitSlice(start, end, pageWidth)
+            val scale: Float
+            val compact: Boolean
+            val widths: FloatArray
+            if (fit == null) {
+                val tw = measuredWidth(start)
+                val room = maxOf(1f, pageWidth - compactPad)
+                scale = if (tw > 0f) minOf(1f, room / tw) else 1f
+                compact = true
+                widths = floatArrayOf(pageWidth)
+            } else {
+                scale = fit.scale
+                compact = fit.compact
+                widths = fit.widths
+            }
+            var used = 0f
+            for (w in widths) used += w
+            val stretch = !isLast || compact
+            val extra = if (stretch) (pageWidth - used).coerceAtLeast(0f) / sliceCount else 0f
+            var x = pageStart
+            for (j in 0 until sliceCount) {
+                val index = start + j
+                val right = if (stretch && j == sliceCount - 1) pageEnd else minOf(pageEnd, x + widths[j] + extra)
+                out += CandidateCell(index, x, right, pageIndex, scale, compact)
+                x = right
+            }
+            if (pageIndex == 0 && isLast) singlePageExtent = x
+            nextStart = end
+            packedPages++
+        }
+        return out
+    }
+}
+
+/**
+ * Tracks per-generation lazy candidate expansion requests so an LM refresh that keeps the same initial
+ * 32-candidate prefix (or a failed/null expansion response) cleanly re-triggers loading instead of stalling.
+ */
+internal class LazyExpansionTracker(private val triggerMargin: Int = 8) {
+    var listGen: Int = -1
+        private set
+    private var requestedGen: Int = -1
+
+    /** Updates the active native-state generation; returns true if it changed. */
+    fun onList(gen: Int): Boolean {
+        if (gen == listGen) return false
+        listGen = gen
+        return true
+    }
+
+    /** Clears an in-flight request marker for [gen] after a null/superseded response so scrolling can retry. */
+    fun resetRequest(gen: Int) {
+        if (requestedGen == gen) requestedGen = -1
+    }
+
+    /** Returns true at most once per [listGen] when [packedCount] reaches within [triggerMargin] of [loadedCount]. */
+    fun shouldRequest(expanded: Boolean, hasMore: Boolean, packedCount: Int, loadedCount: Int): Boolean {
+        if (expanded || !hasMore || requestedGen == listGen) return false
+        if (packedCount < loadedCount - triggerMargin) return false
+        requestedGen = listGen
+        return true
+    }
 }
 
 /**

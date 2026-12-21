@@ -56,6 +56,7 @@ private:
     std::atomic<uint64_t> mGeneration{0};
     std::atomic<int> mRemaining{0};
     std::atomic<int> mSleeping{0};
+    std::atomic<bool> mCallerWaiting{false};
     std::atomic<bool> mBatchActive{false};
     std::atomic<bool> mStop{false};
 

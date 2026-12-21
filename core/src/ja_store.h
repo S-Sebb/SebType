@@ -162,6 +162,7 @@ class JaStore {
   std::unordered_map<std::string, std::vector<JaUserWord>> userWordsByReading_;
   JaForgottenState forgotten_;
   int walWrites_ = 0;
+  bool dirCreated_ = false;
 
   // User transitions (prevSurface -> nextSurface -> {commits, lastTime})
   struct BigramVal {

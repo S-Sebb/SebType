@@ -89,11 +89,15 @@ class ProfileLock {
     if (userDir.empty()) return;
     std::error_code ec;
     const fs::path dir = u8path(userDir);
-    fs::create_directories(dir, ec);
     const fs::path lockPath = dir / "zh_learned.lock";
 #ifdef _WIN32
     handle_ = CreateFileW(lockPath.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle_ == INVALID_HANDLE_VALUE) {
+      fs::create_directories(dir, ec);
+      handle_ = CreateFileW(lockPath.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    }
     if (handle_ != INVALID_HANDLE_VALUE) {
       OVERLAPPED ov{};
       if (LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov)) {
@@ -102,6 +106,10 @@ class ProfileLock {
     }
 #else
     fd_ = ::open(lockPath.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (fd_ < 0) {
+      fs::create_directories(dir, ec);
+      fd_ = ::open(lockPath.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    }
     if (fd_ >= 0 && ::flock(fd_, LOCK_EX) == 0) {
       locked_ = true;
     }
@@ -647,13 +655,22 @@ void UserStore::appendWal(const LearnedEntry &e) {
   if (userDir_.empty()) return;
   ProfileLock lock(userDir_);
   const fs::path dir = u8path(userDir_);
-  std::error_code ec;
-  fs::create_directories(dir, ec);
-  std::ofstream out(dir / "zh_learned.wal", std::ios::binary | std::ios::app);
-  if (!out) return;
+  const fs::path walPath = dir / "zh_learned.wal";
+  std::ofstream out(walPath, std::ios::binary | std::ios::app);
+  if (!out) {
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    out.open(walPath, std::ios::binary | std::ios::app);
+    if (!out) return;
+  }
   out << e.code << '\t' << e.text << '\t' << e.commits << '\t' << e.lastTime << '\t' << (e.deleted ? '1' : '0') << '\n';
   out.flush();
-  if (++walWrites_ >= kCompactThreshold) saveLocked();
+  ++walWrites_;
+#ifndef __ANDROID__
+  if (walWrites_ >= kCompactThreshold) saveLocked();
+#endif
+  // On Android, defer full TSV compaction + fsync() to explicit save() (keyboard hide / idle / sync)
+  // so typing commits never stall on flash fsync(). Reload replays any uncompacted WAL on startup.
 }
 
 void UserStore::save() {

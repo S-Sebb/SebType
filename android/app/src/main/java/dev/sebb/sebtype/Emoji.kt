@@ -6,6 +6,9 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The emoji picker's list (#53 B1): Unicode's emoji in Unicode's order and groups, with their CLDR names and
@@ -26,9 +29,41 @@ object Emoji {
 
     @Volatile private var groups: List<Group>? = null
     @Volatile private var byName: Map<String, String>? = null
+    private val warming = AtomicBoolean(false)
+    /** Called on the main thread once [warmUp] finishes loading [byName] on cold start. */
+    @Volatile var onLoaded: (() -> Unit)? = null
 
     /** Read once per process, the first time the picker opens (or English suggests one) */
-    fun groups(context: Context): List<Group> = groups ?: load(context).also { groups = it }
+    fun groups(context: Context): List<Group> = groups ?: synchronized(this) {
+        groups ?: load(context).also { groups = it }
+    }
+
+    /** Loads the emoji name table once in the background without blocking the UI thread. */
+    fun warmUp(context: Context) {
+        if (byName != null) return
+        if (!warming.compareAndSet(false, true)) return
+        val app = context.applicationContext
+        Thread({
+            try {
+                val loaded = groups(app)
+                if (byName == null) {
+                    byName = loaded.flatMap { it.items }.asReversed().associate { it.name(0).lowercase() to it.text }
+                }
+                if (byName != null) {
+                    onLoaded?.let { cb -> Handler(Looper.getMainLooper()).post(cb) }
+                }
+            } finally {
+                if (byName == null) warming.set(false)
+            }
+        }, "SebTypeEmoji").start()
+    }
+
+    /** Non-blocking lookup for [word]: returns null on cold start while [warmUp] is still loading. */
+    fun forWordIfLoaded(word: String): String? {
+        val names = byName ?: return null
+        val w = word.lowercase()
+        return names[w] ?: names["$w face"]
+    }
 
     /** The emoji an English [word] names: its CLDR name is the word, or the word and "face" ("cat" 🐈, "pig" 🐖) */
     fun forWord(context: Context, word: String): String? {

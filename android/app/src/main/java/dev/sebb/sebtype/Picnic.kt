@@ -95,34 +95,36 @@ class PixelFrame(
 ) {
     private val paint = Paint()
 
+    private fun rect(canvas: Canvas, x0: Float, y0: Float, x1: Float, y1: Float, color: Int) {
+        paint.color = color
+        canvas.drawRect(x0, y0, x1, y1, paint)
+    }
+
     fun draw(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, w: Float, pressed: Boolean = false) {
         // Whole pixels, so the frame stays crisp.
         val l = left.roundToInt().toFloat()
         val t = top.roundToInt().toFloat()
         val r = right.roundToInt() - w
         val b = bottom.roundToInt() - w
-        fun rect(x0: Float, y0: Float, x1: Float, y1: Float, color: Int) {
-            paint.color = color
-            canvas.drawRect(x0, y0, x1, y1, paint)
-        }
         if (shadow && !pressed) {
-            rect(r, t + 3 * w, r + w, b + w, Picnic.SHADOW)
-            rect(l + 3 * w, b, r, b + w, Picnic.SHADOW)
+            rect(canvas, r, t + 3 * w, r + w, b + w, Picnic.SHADOW)
+            rect(canvas, l + 3 * w, b, r, b + w, Picnic.SHADOW)
         }
-        rect(l + w, t + w, r - w, b - w, fill)
-        val (topLeft, bottomRight) = if (pressed) dark to light else light to dark
-        bottomRight?.let {
-            rect(l + w, b - 2 * w, r - w, b - w, it)
-            rect(r - 2 * w, t + w, r - w, b - w, it)
+        rect(canvas, l + w, t + w, r - w, b - w, fill)
+        val topLeft = if (pressed) dark else light
+        val bottomRight = if (pressed) light else dark
+        if (bottomRight != null) {
+            rect(canvas, l + w, b - 2 * w, r - w, b - w, bottomRight)
+            rect(canvas, r - 2 * w, t + w, r - w, b - w, bottomRight)
         }
-        topLeft?.let {
-            rect(l + w, t + w, r - w, t + 2 * w, it)
-            rect(l + w, t + w, l + 2 * w, b - w, it)
+        if (topLeft != null) {
+            rect(canvas, l + w, t + w, r - w, t + 2 * w, topLeft)
+            rect(canvas, l + w, t + w, l + 2 * w, b - w, topLeft)
         }
-        rect(l + w, t, r - w, t + w, outline)
-        rect(l + w, b - w, r - w, b, outline)
-        rect(l, t + w, l + w, b - w, outline)
-        rect(r - w, t + w, r, b - w, outline)
+        rect(canvas, l + w, t, r - w, t + w, outline)
+        rect(canvas, l + w, b - w, r - w, b, outline)
+        rect(canvas, l, t + w, l + w, b - w, outline)
+        rect(canvas, r - w, t + w, r, b - w, outline)
     }
 
     companion object {

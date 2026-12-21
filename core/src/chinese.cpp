@@ -65,6 +65,10 @@
 #include <unordered_map>
 #include <utility>
 
+#ifdef __ANDROID__
+#include <sys/resource.h>
+#endif
+
 #include "trace.h"
 #include "zh_lm.h"
 
@@ -1173,6 +1177,13 @@ class Chinese final : public Engine {
     // runner-up sentences (deferred) are omitted once shorter prefixes begin so they never splice longer
     // sentences behind shorter prefixes (#769, #848).
     const bool pcMode = !paths_.nextWords;
+    // Cap the Rime presence check for misread/afterPage1 demotions to a fixed head window (at most 32) so
+    // list(33) and list(128) always produce identical candidate ordering in the 32-candidate prefix.
+    const auto rimePresenceEnd =
+        rime.begin() + static_cast<ptrdiff_t>(std::min<size_t>(rime.size(), std::max<size_t>(misreadAfter, 32)));
+    const auto inRimeHead = [&](const std::string &text) {
+      return std::ranges::find(rime.begin(), rimePresenceEnd, text, &Candidate::text) != rimePresenceEnd;
+    };
     const bool hasKeptRime = model && std::ranges::any_of(*model, [](const Item &it) {
       return it.rime >= 0 && !it.deferred && !it.misread && !it.afterPage1;
     });
@@ -1185,10 +1196,10 @@ class Chinese final : public Engine {
         } else if (it.pageEnd) {
           if (int(items.size()) >= pageEndAt) items.push_back(std::move(it));
           else pageEnd.push_back(std::move(it));
-        } else if (it.afterPage1 && std::ranges::find(rime, it.candidate.text, &Candidate::text) == rime.end()) {
+        } else if (it.afterPage1 && !inRimeHead(it.candidate.text)) {
           if (int(items.size()) >= pageSize) items.push_back(std::move(it));
           else afterPage.push_back(std::move(it));
-        } else if (it.misread && std::ranges::find(rime, it.candidate.text, &Candidate::text) == rime.end()) {
+        } else if (it.misread && !inRimeHead(it.candidate.text)) {
           misread.push_back(std::move(it));
         } else {
           pushItem(std::move(it));
@@ -1567,6 +1578,9 @@ class Chinese final : public Engine {
   }
 
   void work() {
+#ifdef __ANDROID__
+    setpriority(PRIO_PROCESS, 0, 5);
+#endif
     std::unique_ptr<zh_lm::Model> model;
     const Converter s2t([this](std::string_view s) { return rime_->toTraditional(s); }),
         t2s([this](std::string_view s) { return rime_->toSimplified(s); });

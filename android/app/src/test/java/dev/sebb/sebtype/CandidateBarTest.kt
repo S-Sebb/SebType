@@ -1118,6 +1118,180 @@ class CandidateBarTest {
         assertEquals(available360 / 2f, (loneCell.left + loneCell.right) / 2f, 1e-3f)
         assertEquals(loneMeasured + slotPad, loneCell.right - loneCell.left, 1e-3f)
     }
+
+    @Test fun incrementalPagerMatchesFullLayoutAndMinimizesMeasurements() {
+        val widths = List(128) { i ->
+            when {
+                i == 0 -> 140f
+                i % 17 == 0 -> 420f // ultra-long candidate wider than viewport
+                i % 5 == 0 -> 120f
+                else -> 44f + (i % 4) * 18f
+            }
+        }
+        val minWidths = List(128) { i -> if (i == 0) 122f else 58f }
+        val available = 360f
+        val button = 54f
+        val cellPad = 19.2f
+
+        val full = layoutCandidatePages(
+            textWidths = widths,
+            minWidths = minWidths,
+            available = available,
+            button = button,
+            expanded = false,
+            compactMin = 58f,
+            cellPad = cellPad,
+            compactPad = cellPad,
+            minScale = 1f,
+        )
+
+        var measureCalls = 0
+        val pager = IncrementalCandidatePager(
+            count = 32,
+            hasMore = true,
+            measureText = { i -> measureCalls++; widths[i] },
+            minWidthAt = { i -> minWidths[i] },
+            available = available,
+            button = button,
+            expanded = false,
+            compactMin = 58f,
+            cellPad = cellPad,
+            compactPad = cellPad,
+            minScale = 1f,
+        )
+        assertEquals(full.showExpand, pager.showExpand)
+        assertEquals(full.pageWidth, pager.pageWidth, 1e-4f)
+
+        // Initial collapsed typing only packs 2 pages, measuring a small fraction of 128 candidates.
+        val packed = ArrayList<CandidateCell>()
+        packed += pager.packUpTo(2)
+        assertTrue("expected <= 20 measureText calls for initial 2 pages, got $measureCalls", measureCalls <= 20)
+        assertTrue("extent must allow scrolling to next page while unpacked candidates remain", pager.extent >= 3 * pager.pageWidth - 1e-3f)
+
+        // Simulate native lazily delivering the remaining candidates (32 -> 128) before hitting the 32 boundary.
+        pager.extend(128, newHasMore = false)
+        var target = 3
+        while (!pager.done) {
+            packed += pager.packUpTo(target)
+            target += 2
+        }
+        assertEquals(full.pageCount, pager.packedPages)
+        assertEquals(full.extent, pager.extent, 1e-3f)
+        assertEquals(full.cells.size, packed.size)
+        for (i in full.cells.indices) {
+            val expected = full.cells[i]
+            val actual = packed[i]
+            assertEquals("index mismatch at $i", expected.index, actual.index)
+            assertEquals("page mismatch at $i", expected.page, actual.page)
+            assertEquals("left mismatch at $i", expected.left, actual.left, 1e-3f)
+            assertEquals("right mismatch at $i", expected.right, actual.right, 1e-3f)
+            assertEquals("scale mismatch at $i", expected.scale, actual.scale, 1e-4f)
+            assertEquals("compact mismatch at $i", expected.compact, actual.compact)
+        }
+    }
+
+    @Test fun incrementalPagerAt32BoundaryHasNoEmptyPageAndPreservesScrollOnExtension() {
+        val widths = List(128) { i -> 54f + (i % 5) * 14f }
+        val minWidths = List(128) { 58f }
+        val available = 360f
+        val button = 54f
+        val cellPad = 19.2f
+
+        // User scrolls all the way to the 32-candidate boundary before the 128-candidate extension arrives.
+        val pager = IncrementalCandidatePager(
+            count = 32,
+            hasMore = true,
+            measureText = { i -> widths[i] },
+            minWidthAt = { i -> minWidths[i] },
+            available = available,
+            button = button,
+            expanded = false,
+            compactMin = 58f,
+            cellPad = cellPad,
+            compactPad = cellPad,
+            minScale = 1f,
+        )
+        while (!pager.done) pager.packUpTo(pager.packedPages + 2)
+        assertEquals(32, pager.packedCount)
+
+        // While waiting at the 32-candidate boundary, extent must NOT advertise an unpopulated trailing page.
+        val boundaryPages = pager.packedPages
+        assertEquals(boundaryPages * pager.pageWidth, pager.extent, 1e-3f)
+        val boundaryScroll = (boundaryPages - 1) * pager.pageWidth
+
+        // Once the 128-candidate prefix extension arrives, repacking with keepScroll=true keeps the user on
+        // the boundary page (never snaps back to 0) and repacks the provisional final page cleanly to match full layout.
+        val repacked = IncrementalCandidatePager(
+            count = 128,
+            hasMore = false,
+            measureText = { i -> widths[i] },
+            minWidthAt = { i -> minWidths[i] },
+            available = available,
+            button = button,
+            expanded = false,
+            compactMin = 58f,
+            cellPad = cellPad,
+            compactPad = cellPad,
+            minScale = 1f,
+        )
+        val targetPages = ((boundaryScroll / repacked.pageWidth).toInt() + 2).coerceAtLeast(2)
+        val cells = ArrayList<CandidateCell>()
+        cells += repacked.packUpTo(targetPages)
+        val maxScroll = (repacked.extent - repacked.pageWidth).coerceAtLeast(0f)
+        val keptScroll = snapPageTarget(boundaryScroll, 0f, Float.MAX_VALUE, repacked.pageWidth, maxScroll)
+        assertEquals("scroll must stay on the boundary page after late extension", boundaryScroll, keptScroll, 1e-3f)
+
+        while (!repacked.done) cells += repacked.packUpTo(repacked.packedPages + 2)
+        val full = layoutCandidatePages(widths, minWidths, available, button, false, 58f, cellPad, cellPad, 1f)
+        assertEquals(full.cells, cells)
+    }
+
+    @Test fun lazyExpansionTrackerRetriesAfterSupersededAndFailedRequests() {
+        val tracker = LazyExpansionTracker(triggerMargin = 8)
+        assertTrue(tracker.onList(1))
+        assertFalse(tracker.onList(1))
+
+        // Before approaching the 32-candidate boundary, no request fires.
+        assertFalse(tracker.shouldRequest(expanded = false, hasMore = true, packedCount = 12, loadedCount = 32))
+
+        // Near the boundary (packedCount >= 24), fires once for generation 1.
+        assertTrue(tracker.shouldRequest(expanded = false, hasMore = true, packedCount = 24, loadedCount = 32))
+        assertFalse(tracker.shouldRequest(expanded = false, hasMore = true, packedCount = 28, loadedCount = 32))
+
+        // LM refresh delivers generation 2 with the same first 32 candidates while already at the boundary:
+        // replacement request MUST fire instead of stalling.
+        assertTrue(tracker.onList(2))
+        assertTrue(tracker.shouldRequest(expanded = false, hasMore = true, packedCount = 28, loadedCount = 32))
+        assertFalse(tracker.shouldRequest(expanded = false, hasMore = true, packedCount = 30, loadedCount = 32))
+
+        // Stale failure for generation 1 must not reset generation 2's in-flight request.
+        tracker.resetRequest(1)
+        assertFalse(tracker.shouldRequest(expanded = false, hasMore = true, packedCount = 30, loadedCount = 32))
+
+        // Failed/null response for generation 2 resets it so the next scroll retries cleanly.
+        tracker.resetRequest(2)
+        assertTrue(tracker.shouldRequest(expanded = false, hasMore = true, packedCount = 32, loadedCount = 32))
+
+        // Never fires when expanded or when hasMore is false.
+        tracker.resetRequest(2)
+        assertFalse(tracker.shouldRequest(expanded = true, hasMore = true, packedCount = 32, loadedCount = 32))
+        assertFalse(tracker.shouldRequest(expanded = false, hasMore = false, packedCount = 32, loadedCount = 32))
+    }
+
+    @Test fun retainExpandedCandidatesPreventsShrinkOnMatchingLmRefresh() {
+        val full128 = List(128) { "词$it" }
+        val prefix32 = Array(32) { "词$it" }
+
+        // Matching preedit + matching 32-candidate prefix + hasMore: retain all 128 while refreshing full list.
+        assertTrue(shouldRetainExpandedCandidates(full128, prefix32, "ni hao", "ni hao", nextHasMore = true))
+
+        // Different preedit (new keystroke), changed prefix (LM re-ranked top 32), or no more candidates: do not retain.
+        assertFalse(shouldRetainExpandedCandidates(full128, prefix32, "ni hao", "ni haom", nextHasMore = true))
+        val reranked32 = prefix32.copyOf().apply { this[0] = "你好" }
+        assertFalse(shouldRetainExpandedCandidates(full128, reranked32, "ni hao", "ni hao", nextHasMore = true))
+        assertFalse(shouldRetainExpandedCandidates(full128, prefix32, "ni hao", "ni hao", nextHasMore = false))
+        assertFalse(shouldRetainExpandedCandidates(full128.take(32), prefix32, "ni hao", "ni hao", nextHasMore = true))
+    }
 }
 
 private fun measureEnglish(word: String, dp: Float): Float =

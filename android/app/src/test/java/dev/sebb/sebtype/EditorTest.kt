@@ -194,7 +194,7 @@ class EditorTest {
         /** The engine's state: [word] typed, after its edit to the field */
         private fun state(word: String, commit: String = "", delete: Int = 0, recompose: Boolean = false, before: Int = 0,
                           after: Int = 0, taken: Boolean = true) = NativeState(taken, commit, delete, 0, 0, recompose, before, after,
-            if (word.isEmpty()) arrayOf() else arrayOf(word), BooleanArray(if (word.isEmpty()) 0 else 1), -1, arrayOf(), arrayOf(), -1)
+            if (word.isEmpty()) arrayOf() else arrayOf(word), BooleanArray(if (word.isEmpty()) 0 else 1), -1, arrayOf(), -1)
 
         /** SebTypeIme.post: [st] shown unless a read since made it stale, with [then] the key's own edit */
         private fun post(key: Keys.Key?, st: NativeState, then: (() -> Unit)? = null) {
@@ -912,7 +912,7 @@ class EditorTest {
         }
 
         fun mozc(preedit: String = "", commit: String = "", delete: Int = 0) = NativeState(true, commit, delete, 0, 0, false, 0, 0,
-            if (preedit.isEmpty()) arrayOf() else arrayOf(preedit), BooleanArray(if (preedit.isEmpty()) 0 else 1), -1, arrayOf(), arrayOf(), -1)
+            if (preedit.isEmpty()) arrayOf() else arrayOf(preedit), BooleanArray(if (preedit.isEmpty()) 0 else 1), -1, arrayOf(), -1)
 
         fun write(st: NativeState) = editor.write(st, st.preedit).also { hear() }
 
