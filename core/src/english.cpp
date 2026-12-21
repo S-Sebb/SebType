@@ -1501,15 +1501,18 @@ class English : public Engine {
     const auto end = context_.find_last_not_of(" \t");
     const bool sentenceStart = end == std::string::npos || context_[end] == '\n' || context_[end] == '!' ||
                                context_[end] == '?' || (context_[end] == '.' && !isNonSentencePeriod(context_, end));
-    const bool mixed = isCamelCase(wordCps);
     const bool allUpper = inCapitals(wordCps);
+    const bool camel = isCamelCase(wordCps);
+    const bool internalMixed =
+        en::hasInternalUpperLatin(std::u32string_view(wordCps.data(), wordCps.size())) && !allUpper;
+    const bool keepMixed = camel || (internalMixed && (picked || !main_.has(lowerWord)));
     const bool known = main_.has(word) || history_.has(word) || personal_.has(word);
     // Sentence-start auto-capitalization only uppercases the first letter: never flatten intentional
-    // camelCase / mixed-case words (SebType, iPhone, macOS, LaTeX) or unknown all-caps acronyms (CUDA) (#858).
-    if (sentenceStart && !mixed && (main_.has(lowerWord) || (!known && !allUpper))) learned = lowerWord;
+    // camelCase / mixed-case words (SebType, iPhone, macOS, LaTeX, QXpress) or unknown all-caps acronyms (#858).
+    if (sentenceStart && !keepMixed && (main_.has(lowerWord) || (!known && !allUpper))) learned = lowerWord;
     const auto context = ngramContext(asciiApostrophes(context_));
     history_.learn(context, learned, known || picked, static_cast<int64_t>(std::time(nullptr)),
-                   mixed && !main_.has(lowerWord));
+                   keepMixed && !main_.has(lowerWord));
     return learned;
   }
 

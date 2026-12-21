@@ -3144,6 +3144,16 @@ TEST_F(EnglishTest, MixedCaseWordsAreLearnedSuggestedAndPreserved) {
     typeRanked("i", "and ");
     type(" ");
     EXPECT_EQ(en->takeCommit(), "I ");
+
+    // Explicitly picking an unknown word with leading consecutive capitals (e.g. QXpress) at sentence start
+    // preserves its exact casing instead of flattening to "qxpress".
+    typeRanked("QXpress", "");
+    ASSERT_GE(indexOf("QXpress"), 0) << testing::PrintToString(list());
+    en->selectAt(indexOf("QXpress"));
+    EXPECT_EQ(en->takeCommit(), "QXpress ");
+    typeRanked("qxpress", "using ");
+    type(" ");
+    EXPECT_EQ(en->takeCommit(), "QXpress ");
   }
 
   // 3. Stale plain-case history ("sebtype" from an older build) must NOT autocorrect "SebType" to "Sebtype",
