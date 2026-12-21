@@ -33,11 +33,6 @@ std::string lowerAsciiAndLatin(std::string_view s) {
   return out;
 }
 
-bool hasInternalUpperLatin(std::string_view s) {
-  const auto cps = utf8Decode(s);
-  return cps.size() > 1 && std::any_of(cps.begin() + 1, cps.end(), [](char32_t c) { return c != toLowerLatin(c); });
-}
-
 std::vector<char32_t> asciiApostrophes(std::vector<char32_t> cps) {
   for (char32_t &c : cps)
     if (c == U'’') c = '\'';
@@ -508,32 +503,43 @@ void EnHistoryStore::learn(const NgramContext &ctx, const std::string &word, boo
   if (cps.empty() || cps.size() >= static_cast<size_t>(kMaxWordLength)) return;
 
   if (supersedePlainCase) {
+    // Plain-case forms (no internal capitals) can only be the all-lowercase or title-case spelling:
+    // look both up in O(1) instead of scanning the entire history table.
     const std::string targetLower = lowerAsciiAndLatin(word);
     std::vector<std::string> stale;
-    for (const auto &[existing, _] : words_) {
-      if (existing != word && lowerAsciiAndLatin(existing) == targetLower && !hasInternalUpperLatin(existing)) {
-        stale.push_back(existing);
+    auto checkStale = [&](const std::string &cand) {
+      if (!cand.empty() && cand != word && words_.find(cand) != words_.end() &&
+          std::find(stale.begin(), stale.end(), cand) == stale.end()) {
+        stale.push_back(cand);
       }
+    };
+    checkStale(targetLower);
+    auto titleCps = utf8Decode(targetLower);
+    if (!titleCps.empty()) {
+      titleCps[0] = toUpperLatin(titleCps[0]);
+      checkStale(utf8Encode(titleCps.data(), titleCps.size()));
     }
     if (!stale.empty()) {
       auto &merged = words_[word];
       for (const std::string &oldKey : stale) {
         const auto it = words_.find(oldKey);
         if (it != words_.end()) {
-          merged.count += it->second.count;
-          merged.lastTime = std::max(merged.lastTime, it->second.lastTime);
-          if (it->second.valid) merged.valid = true;
+          const WordEntry oldWord = it->second;
           words_.erase(it);
+          merged.count += oldWord.count;
+          merged.lastTime = std::max(merged.lastTime, oldWord.lastTime);
+          if (oldWord.valid) merged.valid = true;
         }
         const auto oldCps = utf8Decode(oldKey);
         trie_.removeWord(std::u32string_view(oldCps.data(), oldCps.size()));
         for (auto &[ctxKey, targets] : ngrams_) {
           const auto tit = targets.find(oldKey);
           if (tit == targets.end()) continue;
-          auto &dst = targets[word];
-          dst.count += tit->second.count;
-          dst.lastTime = std::max(dst.lastTime, tit->second.lastTime);
+          const NgramEntry oldNgram = tit->second;
           targets.erase(tit);
+          auto &dst = targets[word];
+          dst.count += oldNgram.count;
+          dst.lastTime = std::max(dst.lastTime, oldNgram.lastTime);
         }
       }
     }

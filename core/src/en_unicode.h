@@ -252,6 +252,29 @@ inline char32_t toUpperLatin(char32_t c) {
   return (c >= 'a' && c <= 'z') || (c >= 0xE0 && c <= 0xFE && c != 0xF7) ? c - 32 : c;
 }
 
+inline bool isUpperLatin(char32_t c) { return c != toLowerLatin(c); }
+inline bool isLowerLatin(char32_t c) { return c != toUpperLatin(c); }
+
+// Whether CPS has a capital letter after its first character (e.g. SebType, iPhone, macOS, NASA).
+inline bool hasInternalUpperLatin(std::u32string_view cps) {
+  return cps.size() > 1 && std::any_of(cps.begin() + 1, cps.end(), isUpperLatin);
+}
+
+// Whether CPS has a lowercase letter followed by an uppercase letter (intentional camelCase /
+// PascalCase / mixed-case break like SebType, iPhone, macOS, GitHub — excluding TitleCase "Hello",
+// ALLCAPS "NASA", and held-Shift typos like "TEh", "BEcuase", "IPhone", "EBay").
+inline bool hasCamelTransition(std::u32string_view cps) {
+  bool sawLower = false;
+  for (char32_t c : cps) {
+    if (isLowerLatin(c)) {
+      sawLower = true;
+    } else if (sawLower && isUpperLatin(c)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Fold ASCII and Latin-1 accented letters to base lowercase a-z (0 if not a Latin letter).
 inline char baseAsciiLetter(char32_t c) {
   c = toLowerLatin(c);

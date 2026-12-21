@@ -3013,23 +3013,48 @@ TEST_F(EnglishTest, MixedCaseWordsAreLearnedSuggestedAndPreserved) {
   };
 
   // 1. Both without and with the LM, typing mixed-case words at sentence start or mid-sentence must NOT
-  //    autocorrect them to flattened title-case ("Sebtype", "Iphone", "Macos") or lookalikes ("Subtype").
+  //    autocorrect them to flattened title-case ("Sebtype", "Iphone", "Macos") or lookalikes ("Subtype"),
+  //    while held-Shift typos and canonical mixed-case dictionary words still autocorrect cleanly.
   for (const std::string model : {"", EN_MODEL}) {
     en.reset();
     SetUp();
     start(model);
     if (!model.empty()) loadModel();
+    const auto commitWord = [&](const std::string &ctx, const std::string &typed) {
+      if (!model.empty()) {
+        typeRanked(typed, ctx);
+      } else {
+        en->setContext(ctx);
+        type(typed);
+      }
+      type(" ");
+      return en->takeCommit();
+    };
     for (const std::string w : {"SebType", "iPhone", "macOS", "GitHub", "YouTube"}) {
       for (const std::string ctx : {"", "I use "}) {
-        if (!model.empty()) {
-          typeRanked(w, ctx);
-        } else {
-          en->setContext(ctx);
-          type(w);
-        }
-        type(" ");
-        EXPECT_EQ(en->takeCommit(), w + " ") << "model=" << !model.empty() << " ctx='" << ctx << "' word=" << w;
+        EXPECT_EQ(commitWord(ctx, w), w + " ") << "model=" << !model.empty() << " ctx='" << ctx << "' word=" << w;
       }
+    }
+    // Held-Shift typos must still autocorrect.
+    for (const auto &[ctx, typed, expected] : std::vector<std::array<std::string, 3>>{
+             {"", "TEh", "The "},
+             {"", "WIht", "With "},
+             {"", "BEcuase", "Because "},
+             {"", "THnaks", "Thanks "},
+             {"I ", "DOnt", "Don't "},
+             {"", "GItHub", "GitHub "},
+         }) {
+      EXPECT_EQ(commitWord(ctx, typed), expected) << "model=" << !model.empty() << " typed=" << typed;
+    }
+    EXPECT_NE(commitWord("", "THsi"), "THsi ") << "model=" << !model.empty();
+    // Canonical mixed-case dictionary words (e.g. sentence-start IPhone/MacOS/EBay or typo GitHbu) still correct.
+    for (const auto &[ctx, typed, expected] : std::vector<std::array<std::string, 3>>{
+             {"", "IPhone", "iPhone "},
+             {"", "MacOS", "macOS "},
+             {"", "EBay", "eBay "},
+             {"", "GitHbu", "GitHub "},
+         }) {
+      EXPECT_EQ(commitWord(ctx, typed), expected) << "model=" << !model.empty() << " typed=" << typed;
     }
   }
 
@@ -3168,7 +3193,7 @@ TEST_F(EnglishTest, MixedCaseWordsAreLearnedSuggestedAndPreserved) {
     EXPECT_EQ(en->takeCommit(), "sebtype ");
 
     Settings s;
-    s.englishWords = {{"SebType", 250, ""}, {"SebType Pro", 250, "stp"}};
+    s.englishWords = {{"SebType", 250, ""}, {"SebType Pro", 250, ""}};
     en->applySettings(s, true);
 
     typeRanked("sebtype", "using ");
@@ -3181,13 +3206,61 @@ TEST_F(EnglishTest, MixedCaseWordsAreLearnedSuggestedAndPreserved) {
     type(" ");
     EXPECT_EQ(en->takeCommit(), "SebType ");
 
+    // Prefix completion surfaces both single word "SebType" and multi-word personal phrase "SebType Pro".
     typeRanked("sebt", "using ");
     EXPECT_TRUE(lists("SebType")) << testing::PrintToString(list());
-    en->clear();
-
-    typeRanked("Stp", "");
     EXPECT_TRUE(lists("SebType Pro")) << testing::PrintToString(list());
+    en->selectAt(indexOf("SebType Pro"));
+    EXPECT_EQ(en->takeCommit(), "SebType Pro ");
+
+    // Personal shortcut with mixed-case multi-word phrase also preserves casing at sentence start.
+    s.englishWords.push_back({"SebType Studio", 250, "sts"});
+    en->applySettings(s, true);
+    typeRanked("Sts", "");
+    EXPECT_TRUE(lists("SebType Studio")) << testing::PrintToString(list());
     en->clear();
+  }
+
+  // 5. EnHistoryStore::learn(..., supersedePlainCase=true) migrates n-grams safely across unordered_map
+  //    rehash thresholds (45+ targets in the same context) and persists healed mixed-case words cleanly.
+  {
+    const std::string dir = std::string(EN_USER_DIR) + "/rehash_migrate";
+    std::filesystem::remove_all(dir);
+    en::EnHistoryStore store;
+    ASSERT_TRUE(store.open(dir));
+    en::NgramContext ctx;
+    ctx.prev[0] = "using";
+    ctx.count = 1;
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    for (int i = 0; i < 48; ++i) {
+      store.learn(ctx, "target" + std::to_string(i), true, now);
+    }
+    for (int i = 0; i < 3; ++i) store.learn(ctx, "sebtype", true, now);
+    for (int i = 0; i < 2; ++i) store.learn(ctx, "Sebtype", true, now);
+    ASSERT_TRUE(store.has("sebtype"));
+    ASSERT_TRUE(store.has("Sebtype"));
+
+    // Heal both plain-case forms into "SebType" in a context map with 50 targets.
+    store.learn(ctx, "SebType", true, now + 10, /*supersedePlainCase=*/true);
+    EXPECT_FALSE(store.has("sebtype"));
+    EXPECT_FALSE(store.has("Sebtype"));
+    EXPECT_TRUE(store.has("SebType"));
+    const auto preds = store.predict(ctx, 5, now + 10);
+    ASSERT_FALSE(preds.empty());
+    EXPECT_EQ(preds.front().word, "SebType");
+    EXPECT_GT(store.contextFreq(ctx, "SebType", 0, now + 10), store.contextFreq(ctx, "target0", 0, now + 10));
+    ASSERT_TRUE(store.save());
+
+    // Reload from disk and confirm healed mixed-case entry and migrated n-grams survive round-trip.
+    en::EnHistoryStore reloaded;
+    ASSERT_TRUE(reloaded.open(dir));
+    EXPECT_FALSE(reloaded.has("sebtype"));
+    EXPECT_FALSE(reloaded.has("Sebtype"));
+    EXPECT_TRUE(reloaded.has("SebType"));
+    const auto reloadedPreds = reloaded.predict(ctx, 5, now + 10);
+    ASSERT_FALSE(reloadedPreds.empty());
+    EXPECT_EQ(reloadedPreds.front().word, "SebType");
+    std::filesystem::remove_all(dir);
   }
 }
 #endif
