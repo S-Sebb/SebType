@@ -1,0 +1,47 @@
+# Pure-Rust Japanese Kana-Kanji engine & LM wrapper (`crates/sebtype-japanese`, #870 Phase 3B-3):
+# runs unit, synthetic, and real-dict/real-model parity tests with warnings denied on Linux and Windows.
+name: Rust Japanese
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &paths
+      - Cargo.toml
+      - Cargo.lock
+      - crates/sebtype-core/**
+      - crates/sebtype-lm/**
+      - crates/sebtype-japanese/**
+      - data/japanese/ja.dict
+      - engines/sebtype-lm/japanese.sblm
+      - .github/workflows/rust-japanese.yml
+  push:
+    branches: [main]
+    paths: *paths
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          shared-key: rust-japanese-${{ matrix.os }}
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - name: Test sebtype-japanese (ci-test)
+        run: cargo test --profile ci-test --locked -p sebtype-japanese
+      - name: Check sebtype-japanese (release)
+        run: cargo check --release --locked -p sebtype-japanese
