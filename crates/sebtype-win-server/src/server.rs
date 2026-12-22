@@ -1,0 +1,1539 @@
+// SebType on Windows: the one server per user and session (`sebtype-server.exe`).
+// Pure-Rust port of windows/src/server.cpp linking sebtype-core, sebtype-pinyin, sebtype-wubi,
+// sebtype-japanese, and sebtype-lm directly. Apache-2.0, SebType.
+
+#![cfg(windows)]
+
+use std::ffi::c_void;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use sebtype_core::{
+    chinese_scheme_id, modifier, ChineseScheme, Chore, Core, Engine, Field, Lang, Settings,
+    EXPANDED_FETCH_COUNT,
+};
+use sebtype_japanese::{make_japanese, with_japanese_model, JapaneseModelPaths, JapanesePaths};
+use sebtype_lm::ZhLm;
+use sebtype_pinyin::{make_pinyin, with_chinese_model, ChineseModelPaths, PinyinPaths};
+use sebtype_wubi::{make_wubi, WubiPaths};
+
+use crate::gate::CoreGate;
+use crate::pipe::{self, PipeHandle};
+use crate::protocol::{encode_reply, Composer, Op, Reply, Request};
+use crate::rime_migrate;
+use crate::server_context::{
+    apply_client_scope, apply_request_context, clear_client_scope_on_focus_out,
+    clear_stale_context_on_switch, follow_language, handle_latin_request, handle_menu_request,
+    handle_state_request, is_shell_host_exe, is_taskbar_window_class, resolve_other_composer,
+    should_clear_on_take_over,
+};
+use crate::win32::*;
+
+const SERVER_MUTEX_NAME: &str = r"Local\SebType.Server";
+const WINDOW_CLASS_NAME: &str = "SebTypeServerHiddenWindow";
+
+static SERVER_GATE: OnceLock<Arc<CoreGate<ServerState>>> = OnceLock::new();
+
+fn exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_default()
+}
+
+fn path_to_utf8(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+fn settings_path() -> PathBuf {
+    known_folder(&FOLDERID_ROAMING_APP_DATA)
+        .join("SebType")
+        .join("sebtype.conf")
+}
+
+fn chinese_user_dir() -> PathBuf {
+    known_folder(&FOLDERID_ROAMING_APP_DATA)
+        .join("SebType")
+        .join("chinese")
+}
+
+fn japanese_user_dir() -> PathBuf {
+    known_folder(&FOLDERID_ROAMING_APP_DATA)
+        .join("SebType")
+        .join("japanese")
+}
+
+fn legacy_rime_dir() -> PathBuf {
+    known_folder(&FOLDERID_ROAMING_APP_DATA).join("Rime")
+}
+
+fn has_mozc_user_data(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    const MARKERS: [&str; 7] = [
+        "mozc_learned.txt",
+        "mozc_learned.forgotten",
+        "mozc_learned",
+        "mozc_learned.own",
+        "user_dictionary.db",
+        "config1.db",
+        "history.db",
+    ];
+    MARKERS.iter().any(|name| dir.join(name).exists())
+}
+
+fn legacy_mozc_dir() -> PathBuf {
+    let low = known_folder(&FOLDERID_LOCAL_APP_DATA_LOW).join("Mozc");
+    if has_mozc_user_data(&low) {
+        return low;
+    }
+    let local = known_folder(&FOLDERID_LOCAL_APP_DATA).join("Mozc");
+    if has_mozc_user_data(&local) {
+        return local;
+    }
+    low
+}
+
+/// `%TEMP%\rime.sebtype`: `server.log` (path kept for compatibility with test scripts and bug reports).
+fn log_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join("rime.sebtype");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+/// Appends one timestamped line to `server.log`.
+fn note(line: &str) {
+    static LOG_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut t = SystemTime::default();
+    let pid = unsafe {
+        GetLocalTime(&mut t);
+        GetCurrentProcessId()
+    };
+    let stamp = format!(
+        "{:02}-{:02} {:02}:{:02}:{:02}.{:03} {} ",
+        t.month, t.day, t.hour, t.minute, t.second, t.milliseconds, pid
+    );
+    if let Ok(mut f) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_dir().join("server.log"))
+    {
+        let _ = writeln!(f, "{stamp}{line}");
+    }
+}
+
+/// Which program started this one, for `server.log`.
+fn parent_process_desc() -> String {
+    let self_pid = unsafe { GetCurrentProcessId() };
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+        return "? 0".to_owned();
+    }
+    let mut e = ProcessEntry32W {
+        dw_size: std::mem::size_of::<ProcessEntry32W>() as DWORD,
+        cnt_usage: 0,
+        th32_process_id: 0,
+        th32_default_heap_id: 0,
+        th32_module_id: 0,
+        cnt_threads: 0,
+        th32_parent_process_id: 0,
+        pc_pri_class_base: 0,
+        dw_flags: 0,
+        sz_exe_file: [0u16; 260],
+    };
+    let mut ppid: DWORD = 0;
+    let mut ok = unsafe { Process32FirstW(snap, &mut e) != 0 };
+    while ok && ppid == 0 {
+        if e.th32_process_id == self_pid {
+            ppid = e.th32_parent_process_id;
+        } else {
+            ok = unsafe { Process32NextW(snap, &mut e) != 0 };
+        }
+    }
+    let mut name = "?".to_owned();
+    if ppid != 0 {
+        e.dw_size = std::mem::size_of::<ProcessEntry32W>() as DWORD;
+        let mut ok2 = unsafe { Process32FirstW(snap, &mut e) != 0 };
+        while ok2 {
+            if e.th32_process_id == ppid {
+                name = from_wide_nul(&e.sz_exe_file);
+                break;
+            }
+            ok2 = unsafe { Process32NextW(snap, &mut e) != 0 };
+        }
+    }
+    unsafe { CloseHandle(snap) };
+    format!("{name} {ppid}")
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct FileStamp {
+    exists: bool,
+    mtime: u64,
+    size: u64,
+}
+
+fn conf_stamp() -> FileStamp {
+    match fs::metadata(settings_path()) {
+        Ok(m) => FileStamp {
+            exists: true,
+            mtime: m.last_write_time(),
+            size: m.file_size(),
+        },
+        Err(_) => FileStamp::default(),
+    }
+}
+
+fn has_migrated_japanese() -> bool {
+    let ja_dir = japanese_user_dir();
+    ja_dir.join(".mozc-migrated").exists()
+        || ja_dir.join("ja_migrated.stamp").exists()
+        || !has_mozc_user_data(&legacy_mozc_dir())
+}
+
+fn read_settings() -> Settings {
+    let raw = fs::read_to_string(settings_path()).unwrap_or_default();
+    let mut out = Settings::parse(&raw);
+    if out.traditional.is_none() {
+        out.traditional = Some(false);
+    }
+    if out.full_width_punctuation.is_none() {
+        out.full_width_punctuation = Some(true);
+    }
+    if out.emoji.is_none() {
+        out.emoji = Some(true);
+    }
+    if has_migrated_japanese() && out.half_width_space.is_none() {
+        out.half_width_space = Some(false);
+    }
+    out
+}
+
+fn chinese_model_path() -> String {
+    static MODEL: OnceLock<String> = OnceLock::new();
+    MODEL
+        .get_or_init(|| {
+            let p = exe_dir().join("chinese.sblm");
+            if p.exists() {
+                path_to_utf8(&p)
+            } else {
+                String::new()
+            }
+        })
+        .clone()
+}
+
+fn japanese_model_path() -> String {
+    static MODEL: OnceLock<String> = OnceLock::new();
+    MODEL
+        .get_or_init(|| {
+            let p = exe_dir().join("japanese.sblm");
+            if p.exists() {
+                path_to_utf8(&p)
+            } else {
+                String::new()
+            }
+        })
+        .clone()
+}
+
+fn ensure_japanese_migrated() {
+    let ja_dir = japanese_user_dir();
+    let mozc_dir = legacy_mozc_dir();
+    if !has_mozc_user_data(&mozc_dir)
+        || ja_dir.join("ja_migrated.stamp").exists()
+        || ja_dir.join(".mozc-migrated").exists()
+    {
+        return;
+    }
+    let _ = make_japanese(&JapanesePaths {
+        dict_file: String::new(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: path_to_utf8(&ja_dir),
+        legacy_mozc_dir: path_to_utf8(&mozc_dir),
+        touch: false,
+    });
+    if ja_dir.join("ja_migrated.stamp").exists() {
+        note(&format!(
+            "日本語: migrated legacy Mozc data from {}",
+            path_to_utf8(&mozc_dir)
+        ));
+    } else {
+        note("日本語: legacy Mozc migration incomplete (stamp not written; will retry)");
+    }
+}
+
+fn ensure_rime_migrated() -> bool {
+    let conf = settings_path();
+    let r = rime_migrate::migrate_from_rime(
+        &legacy_rime_dir(),
+        &chinese_user_dir(),
+        Some(&conf),
+        0,
+    );
+    if !r.ran {
+        return true;
+    }
+    if !r.ok {
+        note("中文: legacy Rime migration failed (stamp not written; will retry)");
+        return false;
+    }
+    if r.learned_count > 0
+        || r.tombstone_count > 0
+        || r.my_words_count > 0
+        || r.synced_devices_count > 0
+        || r.migrated_page_size > 0
+    {
+        let page_suffix = if r.migrated_page_size > 0 {
+            format!(", page_size={}", r.migrated_page_size)
+        } else {
+            String::new()
+        };
+        note(&format!(
+            "中文: migrated {} learned words, {} tombstones, {} My words, {} synced device(s){} from Rime",
+            r.learned_count, r.tombstone_count, r.my_words_count, r.synced_devices_count, page_suffix
+        ));
+    }
+    true
+}
+
+/// Async-loaded `sebtype_lm::ZhLm` wrapper for Wubi 86 ambiguous-code tie-breaking (#738).
+struct WubiLmState {
+    mu: Mutex<Option<ZhLm>>,
+    cancelled: AtomicBool,
+}
+
+struct WubiLm {
+    st: Arc<WubiLmState>,
+}
+
+impl WubiLm {
+    fn new(path: String, threads: usize) -> Self {
+        let st = Arc::new(WubiLmState {
+            mu: Mutex::new(None),
+            cancelled: AtomicBool::new(false),
+        });
+        let bg = Arc::clone(&st);
+        thread::spawn(move || match ZhLm::open(&path, threads, false, 0, 0) {
+            Ok(m) => {
+                if bg.cancelled.load(Ordering::Acquire) {
+                    return;
+                }
+                let mut guard = bg.mu.lock().unwrap_or_else(|e| e.into_inner());
+                if !bg.cancelled.load(Ordering::Acquire) {
+                    *guard = Some(m);
+                }
+            }
+            Err(e) => note(&format!("中文: Wubi zh_lm load failed: {e}")),
+        });
+        Self { st }
+    }
+
+    fn score(&self, context: &str, texts: &[String]) -> Vec<f32> {
+        let Ok(mut guard) = self.st.mu.try_lock() else {
+            return Vec::new();
+        };
+        let Some(ref mut model) = *guard else {
+            return Vec::new();
+        };
+        model.plain(context, texts).unwrap_or_default()
+    }
+}
+
+impl Drop for WubiLm {
+    fn drop(&mut self) {
+        self.st.cancelled.store(true, Ordering::Release);
+        let mut guard = self.st.mu.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+    }
+}
+
+/// Shared mutable metadata accessed both by `ServerState` and `Core::when_idle` chores (always
+/// locked inside `ServerState`'s mutex, so lock order is strictly `ServerState` -> `SharedConfig`).
+#[derive(Clone)]
+struct SharedConfig {
+    inner: Arc<Mutex<SharedConfigInner>>,
+}
+
+struct SharedConfigInner {
+    active_chinese_scheme: ChineseScheme,
+    deferred_chinese_scheme: Option<ChineseScheme>,
+    last_conf_stamp: FileStamp,
+}
+
+impl SharedConfig {
+    fn new(scheme: ChineseScheme, stamp: FileStamp) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(SharedConfigInner {
+                active_chinese_scheme: scheme,
+                deferred_chinese_scheme: None,
+                last_conf_stamp: stamp,
+            })),
+        }
+    }
+
+    fn active_scheme(&self) -> ChineseScheme {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_chinese_scheme
+    }
+}
+
+fn lm_threads() -> usize {
+    let cpus = thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    if cpus >= 4 { 2 } else { 1 }
+}
+
+fn make_engine(lang: Lang, shared: &SharedConfig) -> Option<Box<dyn Engine>> {
+    if lang == Lang::Chinese {
+        ensure_rime_migrated();
+        let zh_dir = path_to_utf8(&chinese_user_dir());
+        let zh_dict = path_to_utf8(&exe_dir().join("zh.dict"));
+        let wb_dict = path_to_utf8(&exe_dir().join("wb86.dict"));
+        let scheme = shared.active_scheme();
+        let model = chinese_model_path();
+        let threads = lm_threads();
+
+        if scheme == ChineseScheme::Wubi86 {
+            let py = make_pinyin(&PinyinPaths {
+                dict_file: zh_dict,
+                dict_offset: 0,
+                dict_length: 0,
+                user_dir: zh_dir.clone(),
+                touch: false,
+            });
+            let mut py_opt = Some(py);
+            if !py_opt.as_mut().is_some_and(|e| e.available()) {
+                py_opt = None;
+            }
+            let lm_score = if !model.is_empty() {
+                let lm = WubiLm::new(model.clone(), threads);
+                Some(Box::new(move |ctx: &str, texts: &[String]| lm.score(ctx, texts))
+                    as sebtype_wubi::LmScorer)
+            } else {
+                None
+            };
+            note(if model.is_empty() {
+                "中文: Wubi 86 alone (no chinese.sblm)"
+            } else {
+                "中文: Wubi 86 with Pinyin fallback and zh_lm"
+            });
+            return Some(make_wubi(WubiPaths {
+                dict_file: wb_dict,
+                dict_offset: 0,
+                dict_length: 0,
+                user_dir: zh_dir,
+                pinyin_fallback: py_opt,
+                lm_score,
+            }));
+        }
+
+        let pinyin = make_pinyin(&PinyinPaths {
+            dict_file: zh_dict,
+            dict_offset: 0,
+            dict_length: 0,
+            user_dir: zh_dir,
+            touch: false,
+        });
+        note(if model.is_empty() {
+            "中文: Pinyin alone (no chinese.sblm)"
+        } else {
+            "中文: with its model"
+        });
+        if model.is_empty() {
+            return Some(pinyin);
+        }
+        let paths = ChineseModelPaths {
+            model,
+            threads,
+            polling: false,
+            next_words: false,
+            field_text: false,
+            ..ChineseModelPaths::default()
+        };
+        return Some(with_chinese_model(pinyin, paths, None));
+    }
+
+    if lang == Lang::Japanese {
+        let ja_dir = path_to_utf8(&japanese_user_dir());
+        let ja_dict = path_to_utf8(&exe_dir().join("ja.dict"));
+        let legacy_mozc = path_to_utf8(&legacy_mozc_dir());
+        let model = japanese_model_path();
+        let threads = lm_threads() as i32;
+        let ja = make_japanese(&JapanesePaths {
+            dict_file: ja_dict,
+            dict_offset: 0,
+            dict_length: 0,
+            user_dir: ja_dir,
+            legacy_mozc_dir: legacy_mozc,
+            touch: false,
+        });
+        note(if model.is_empty() {
+            "日本語: KanaKanjiEngine alone (no japanese.sblm)"
+        } else {
+            "日本語: with its model"
+        });
+        if model.is_empty() {
+            return Some(ja as Box<dyn Engine>);
+        }
+        let mp = JapaneseModelPaths {
+            model,
+            threads,
+            next_words: false,
+            field_text: false,
+            polling: false,
+            ..JapaneseModelPaths::default()
+        };
+        return Some(with_japanese_model(ja, mp, None) as Box<dyn Engine>);
+    }
+
+    None
+}
+
+fn apply_pending_scheme_swap_core(core: &mut Core, shared: &SharedConfig) {
+    let want = core.settings().chinese_scheme;
+    {
+        let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if want == inner.active_chinese_scheme {
+            inner.deferred_chinese_scheme = None;
+            return;
+        }
+    }
+    let zh_composing = core.running(Lang::Chinese).is_some_and(|e| e.composing());
+    if zh_composing {
+        let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.deferred_chinese_scheme != Some(want) {
+            inner.deferred_chinese_scheme = Some(want);
+            note(&format!(
+                "中文: scheme switch to {} deferred until composition ends",
+                chinese_scheme_id(want)
+            ));
+        }
+        return;
+    }
+    if let Some(zh) = core.running(Lang::Chinese) {
+        zh.save();
+        core.stop(Lang::Chinese);
+    }
+    {
+        let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.active_chinese_scheme = want;
+        inner.deferred_chinese_scheme = None;
+    }
+    note(&format!(
+        "中文: scheme switched to {}",
+        chinese_scheme_id(want)
+    ));
+}
+
+fn reload_settings_core(core: &mut Core, shared: &SharedConfig, force: bool) {
+    let stamp = conf_stamp();
+    let changed = {
+        let inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+        force || stamp != inner.last_conf_stamp
+    };
+    if changed {
+        let next = read_settings();
+        {
+            let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.last_conf_stamp = stamp;
+        }
+        core.set_settings(next);
+    }
+    apply_pending_scheme_swap_core(core, shared);
+}
+
+fn deploy_core(core: &mut Core, shared: &SharedConfig) -> bool {
+    let migrated = ensure_rime_migrated();
+    if core.running(Lang::Japanese).is_none() {
+        ensure_japanese_migrated();
+    }
+    reload_settings_core(core, shared, true);
+    let active_scheme = shared.active_scheme();
+    let zh_composing = core.running(Lang::Chinese).is_some_and(|e| e.composing());
+    if zh_composing && core.settings().chinese_scheme != active_scheme {
+        if let Some(ja) = core.running(Lang::Japanese) {
+            ja.save();
+            ja.deploy();
+        }
+        return migrated;
+    }
+    let _ = core.engine(Lang::Chinese);
+    if let Some(ja) = core.running(Lang::Japanese) {
+        ja.save();
+    }
+    core.for_each_engine(|e| e.deploy());
+    migrated
+}
+
+fn reload_japanese(core: &mut Core) {
+    if let Some(ja) = core.running(Lang::Japanese) {
+        ja.save();
+        ja.reload();
+    }
+}
+
+struct ServerState {
+    core: Core,
+    composer: Composer,
+    focused_client: u32,
+    focused_scope_pid: u32,
+    context_owner_pid: u32,
+    shared: SharedConfig,
+}
+
+impl ServerState {
+    fn state(&mut self, taken: bool, mut commit: String) -> Reply {
+        let mut r = Reply::default();
+        r.taken = taken;
+        commit.push_str(&self.core.take_commit());
+        r.commit = commit;
+        r.delete_before = self.core.take_edit().delete_before;
+        // Read updating/list_coming BEFORE preedit/page so a list arriving mid-read still triggers refresh.
+        let lang = self.core.language();
+        if let Some(e) = self.core.running(lang) {
+            r.updating = e.updating();
+            r.list_coming = e.list_coming();
+        }
+        r.preedit = self.core.preedit();
+        r.page = self.core.page();
+        r.aux = self.core.aux();
+        r.highlighted = self.core.highlighted();
+        r.page_size = self.core.page_size();
+        r.lang = self.core.language();
+        r.icon = self.core.icon();
+        r.menu = self.core.menu();
+        r.notice = self.core.take_notice(true);
+        r.busy = self.core.chores_wait();
+        self.core.for_each_engine(|e| {
+            r.busy = r.busy || e.busy();
+        });
+        r
+    }
+
+    fn idle(&mut self, lang: Lang) -> Reply {
+        Reply {
+            lang,
+            icon: self.core.icon_for(lang),
+            ..Reply::default()
+        }
+    }
+
+    fn follow_field(&mut self, learning: bool) {
+        if self.core.field_learning() == learning {
+            return;
+        }
+        self.core.set_field(Field::Text, learning);
+        note(if learning {
+            "field: learns"
+        } else {
+            "field: private, learns nothing"
+        });
+    }
+
+    fn follow(&mut self, lang: Lang) -> bool {
+        follow_language(&mut self.core, lang)
+    }
+
+    fn reload_settings(&mut self, force: bool) {
+        reload_settings_core(&mut self.core, &self.shared, force);
+    }
+
+    fn apply_pending_scheme_swap(&mut self) {
+        apply_pending_scheme_swap_core(&mut self.core, &self.shared);
+    }
+
+    fn deploy(&mut self) -> bool {
+        deploy_core(&mut self.core, &self.shared)
+    }
+
+    fn forget_other_chinese_scheme(&self) -> String {
+        if self.shared.active_scheme() == ChineseScheme::Wubi86 {
+            return String::new();
+        }
+        let mut wb = make_wubi(WubiPaths {
+            user_dir: path_to_utf8(&chinese_user_dir()),
+            ..WubiPaths::default()
+        });
+        wb.forget();
+        wb.forget_error()
+    }
+}
+
+fn client_pid(q: &Request, pipe: PipeHandle) -> u32 {
+    if q.client != 0 {
+        q.client
+    } else {
+        pipe::authenticated_pipe_pid(pipe)
+    }
+}
+
+fn is_taskbar_window(hwnd: HWND) -> bool {
+    let mut cls = [0u16; 64];
+    let n = unsafe { GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32) };
+    if n > 0 {
+        let name = String::from_utf16_lossy(&cls[..n as usize]);
+        if is_taskbar_window_class(&name) {
+            return true;
+        }
+    }
+    let mut pid: DWORD = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    if pid == 0 {
+        return false;
+    }
+    let proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if proc.is_null() {
+        return false;
+    }
+    let mut path_buf = [0u16; 260];
+    let mut len: DWORD = path_buf.len() as DWORD;
+    let mut shell_host = false;
+    if unsafe { QueryFullProcessImageNameW(proc, 0, path_buf.as_mut_ptr(), &mut len) } != 0
+        && len > 0
+    {
+        let full = String::from_utf16_lossy(&path_buf[..len as usize]);
+        let base = full.rsplit('\\').next().unwrap_or(&full);
+        shell_host = is_shell_host_exe(base);
+    }
+    unsafe { CloseHandle(proc) };
+    shell_host
+}
+
+unsafe extern "system" fn on_foreground_window(
+    _hook: HWINEVENTHOOK,
+    _event: DWORD,
+    hwnd: HWND,
+    _id_object: LONG,
+    _id_child: LONG,
+    _event_thread: DWORD,
+    _event_time: DWORD,
+) {
+    if hwnd.is_null() || is_taskbar_window(hwnd) {
+        return;
+    }
+    let mut fg_pid: DWORD = 0;
+    GetWindowThreadProcessId(hwnd, &mut fg_pid);
+    if fg_pid == 0 {
+        return;
+    }
+    let Some(gate) = SERVER_GATE.get() else {
+        return;
+    };
+    let mut st = gate.lock();
+    if st.focused_client != 0 && fg_pid != st.focused_client {
+        st.core.end_latin(Lang::Chinese);
+        st.core.end_latin(Lang::Japanese);
+        st.focused_client = fg_pid;
+    }
+    if st.focused_scope_pid != 0 && fg_pid != st.focused_scope_pid {
+        st.core.set_scope("", false);
+        st.focused_scope_pid = 0;
+    }
+    let mut owner = st.context_owner_pid;
+    clear_stale_context_on_switch(&mut st.core, fg_pid, &mut owner, false);
+    st.context_owner_pid = owner;
+}
+
+unsafe extern "system" fn hidden_wnd_proc(
+    hwnd: HWND,
+    msg: UINT,
+    w_param: WPARAM,
+    l_param: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_QUERYENDSESSION => 1,
+        WM_ENDSESSION => {
+            if w_param != 0 {
+                if let Some(gate) = SERVER_GATE.get() {
+                    let mut st = gate.lock();
+                    note("endsession: saving engines");
+                    st.core.for_each_engine(|e| e.save());
+                    TerminateProcess(GetCurrentProcess(), 0);
+                }
+            }
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, w_param, l_param),
+    }
+}
+
+struct SlowLogGuard {
+    op: u32,
+    lang: u32,
+    asked: Instant,
+    started: Instant,
+}
+
+impl Drop for SlowLogGuard {
+    fn drop(&mut self) {
+        let total = self.asked.elapsed();
+        if total > Duration::from_millis(1000) {
+            let waited = self.started.saturating_duration_since(self.asked);
+            let took = self.started.elapsed();
+            note(&format!(
+                "op {} lang {}: waited {} ms, took {} ms",
+                self.op,
+                self.lang,
+                waited.as_millis(),
+                took.as_millis()
+            ));
+        }
+    }
+}
+
+fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply {
+    let asked = Instant::now();
+    let Some(mut st) = gate.enter(q) else {
+        return Reply {
+            pending: true,
+            ..Reply::default()
+        };
+    };
+    let started = Instant::now();
+    if pipe::client_gone(pipe) {
+        note(&format!(
+            "op {}: dropped, the app stopped waiting after {} ms",
+            q.op as u32,
+            started.saturating_duration_since(asked).as_millis()
+        ));
+        return Reply::default();
+    }
+    let _slow = SlowLogGuard {
+        op: q.op as u32,
+        lang: crate::protocol::lang_to_u32(q.lang),
+        asked,
+        started,
+    };
+
+    if st.composer.ignores(q) {
+        return st.idle(q.lang);
+    }
+    if should_clear_on_take_over(&mut st.core, &st.composer, q) {
+        st.core.clear();
+    }
+    let reset = st.composer.resets(q);
+    let pid = client_pid(q, pipe);
+    let auth_pid = pipe::authenticated_pipe_pid(pipe);
+    let mut taken = false;
+    let mut commit = String::new();
+    let mut extra_forget_error = String::new();
+    let mut deploy_error = String::new();
+
+    match q.op {
+        Op::Key => {
+            st.follow(q.lang);
+            st.follow_field(q.learning);
+            if pid != 0 {
+                if st.focused_client != 0 && pid != st.focused_client {
+                    st.core.end_latin(q.lang);
+                }
+                st.focused_client = pid;
+            }
+            apply_client_scope(&mut st.core, auth_pid);
+            st.focused_scope_pid = auth_pid;
+            let lang = st.core.language();
+            let composing = st.core.running(lang).is_some_and(|e| e.composing());
+            let will_set = st.core.field() != Field::Password
+                && !composing
+                && (q.has_before || !q.before.is_empty());
+            let mut owner = st.context_owner_pid;
+            clear_stale_context_on_switch(&mut st.core, auth_pid, &mut owner, will_set);
+            st.context_owner_pid = owner;
+            apply_request_context(&mut st.core, q);
+            taken = st.core.key(&q.key);
+        }
+        Op::Select => st.core.select(q.index),
+        Op::Page => st.core.change_page(q.next),
+        Op::SelectAt => st.core.select_expanded_candidate(q.index),
+        Op::HighlightAt => st.core.highlight_candidate(q.index),
+        Op::Candidates => {
+            if !reset {
+                return Reply::default();
+            }
+            let mut r = Reply::default();
+            let lang = st.core.language();
+            if let Some(e) = st.core.running(lang) {
+                r.updating = e.updating();
+                r.list_coming = e.list_coming();
+            }
+            r.preedit = st.core.preedit();
+            r.aux = st.core.aux();
+            r.lang = st.core.language();
+            r.icon = st.core.icon();
+            r.highlighted = st.core.highlighted();
+            r.page_size = st.core.page_size();
+            let max_count = if q.count > 0 {
+                q.count.min(512)
+            } else {
+                EXPANDED_FETCH_COUNT
+            };
+            let (items, has_more) = st.core.candidate_window(q.index, max_count);
+            r.page.items = items;
+            r.has_more = has_more;
+            r.page.has_prev = q.index > 0;
+            r.page.has_next = r.has_more;
+            r.refreshed = true;
+            return r;
+        }
+        Op::FocusOut => {
+            if !reset {
+                if clear_client_scope_on_focus_out(
+                    &mut st.core,
+                    auth_pid,
+                    st.focused_scope_pid,
+                    false,
+                ) {
+                    st.focused_scope_pid = 0;
+                }
+                let mut r = st.idle(q.lang);
+                r.pending = true;
+                return r;
+            }
+            st.core.focus_out();
+            if clear_client_scope_on_focus_out(
+                &mut st.core,
+                auth_pid,
+                st.focused_scope_pid,
+                true,
+            ) {
+                st.focused_scope_pid = 0;
+            }
+        }
+        Op::FocusIn => {
+            {
+                let ServerState { core, composer, .. } = &mut *st;
+                resolve_other_composer(core, composer, q);
+            }
+            st.reload_settings(false);
+            st.follow_field(q.learning);
+            st.core.cancel_shift();
+            if st.follow(q.lang) {
+                st.composer.drop_owner();
+            }
+            st.core.set_caps_lock((q.key.mods & modifier::LOCK) != 0);
+            if pid != 0 {
+                if st.focused_client != 0 && pid != st.focused_client {
+                    st.core.end_latin(q.lang);
+                }
+                st.focused_client = pid;
+            }
+            apply_client_scope(&mut st.core, auth_pid);
+            st.focused_scope_pid = auth_pid;
+            let lang = st.core.language();
+            let will_set = st.core.field() != Field::Password
+                && q.has_before
+                && st.core.running(lang).is_some_and(|e| !e.composing());
+            let mut owner = st.context_owner_pid;
+            clear_stale_context_on_switch(&mut st.core, auth_pid, &mut owner, will_set);
+            st.context_owner_pid = owner;
+            apply_request_context(&mut st.core, q);
+            st.core.take_notice(true);
+        }
+        Op::Language => {
+            {
+                let ServerState { core, composer, .. } = &mut *st;
+                resolve_other_composer(core, composer, q);
+            }
+            st.reload_settings(false);
+            st.core.cancel_shift();
+            if pid != 0 {
+                st.focused_client = pid;
+            }
+            apply_client_scope(&mut st.core, auth_pid);
+            st.focused_scope_pid = auth_pid;
+            if st.core.language() != q.lang {
+                if !st.composer.mine(q) {
+                    st.core.clear();
+                    st.composer.drop_owner();
+                }
+                st.core.select_language(q.lang);
+            }
+            st.core.set_caps_lock((q.key.mods & modifier::LOCK) != 0);
+            st.core.end_latin(q.lang);
+            st.core.take_notice(true);
+        }
+        Op::Menu => {
+            if pid != 0 {
+                st.focused_client = pid;
+            }
+            apply_client_scope(&mut st.core, auth_pid);
+            st.focused_scope_pid = auth_pid;
+            let ServerState { core, composer, .. } = &mut *st;
+            handle_menu_request(core, composer, q);
+        }
+        Op::Latin => {
+            if pid != 0 {
+                st.focused_client = pid;
+            }
+            apply_client_scope(&mut st.core, auth_pid);
+            st.focused_scope_pid = auth_pid;
+            let ServerState { core, composer, .. } = &mut *st;
+            commit = handle_latin_request(core, composer, q);
+        }
+        Op::State => {
+            let ServerState { core, composer, .. } = &mut *st;
+            handle_state_request(core, composer, q);
+        }
+        Op::Ready => return st.idle(q.lang),
+        Op::Reset => {
+            if reset {
+                st.core.clear();
+            } else {
+                note("reset: kept, another app has typed since");
+            }
+        }
+        Op::Refresh => {
+            if !reset {
+                return Reply::default();
+            }
+            let mut r = st.state(false, String::new());
+            r.refreshed = true;
+            return r;
+        }
+        Op::Deploy => {
+            if !st.deploy() {
+                deploy_error = "legacy Rime migration failed".to_owned();
+            }
+        }
+        Op::Mozc => reload_japanese(&mut st.core),
+        Op::DeployWhenIdle => {
+            let cfg = st.shared.clone();
+            st.core.when_idle(Chore::Deploy, move |core| {
+                deploy_core(core, &cfg);
+            });
+        }
+        Op::MozcWhenIdle => {
+            st.core.when_idle(Chore::ReloadJapanese, |core| {
+                reload_japanese(core);
+            });
+        }
+        Op::Sync => {
+            st.core.when_idle(Chore::Save, |core| {
+                let _ = core.engine(Lang::Chinese);
+                core.for_each_engine(|e| e.save());
+                if core.running(Lang::Japanese).is_none() {
+                    let ja_dir = japanese_user_dir();
+                    if ja_dir.join("ja_learned.wal").exists() {
+                        let mut ja = make_japanese(&JapanesePaths {
+                            dict_file: String::new(),
+                            dict_offset: 0,
+                            dict_length: 0,
+                            user_dir: path_to_utf8(&ja_dir),
+                            legacy_mozc_dir: path_to_utf8(&legacy_mozc_dir()),
+                            touch: false,
+                        });
+                        ja.save();
+                    }
+                }
+            });
+        }
+        Op::Quit => {}
+        Op::Forget => {
+            if q.lang == Lang::Japanese && st.core.running(Lang::Japanese).is_none() {
+                st.core.clear_recent_context();
+                let mut ja = make_japanese(&JapanesePaths {
+                    dict_file: String::new(),
+                    dict_offset: 0,
+                    dict_length: 0,
+                    user_dir: path_to_utf8(&japanese_user_dir()),
+                    legacy_mozc_dir: path_to_utf8(&legacy_mozc_dir()),
+                    touch: false,
+                });
+                ja.forget();
+                extra_forget_error = ja.forget_error();
+            } else {
+                st.core.forget_lang(q.lang);
+                if q.lang == Lang::Chinese {
+                    extra_forget_error = st.forget_other_chinese_scheme();
+                }
+            }
+        }
+        Op::Settings => st.reload_settings(true),
+    }
+
+    let mut r = st.state(taken, commit);
+    st.apply_pending_scheme_swap();
+    r.settings = q.op == Op::Settings;
+    r.forgets = q.op == Op::Forget;
+    if let Some(e) = st.core.running(q.lang) {
+        r.lang_busy = e.busy();
+        r.forget_error = e.forget_error();
+    }
+    if r.forget_error.is_empty() && !extra_forget_error.is_empty() {
+        r.forget_error = extra_forget_error;
+    }
+    if !deploy_error.is_empty() {
+        r.forget_error = deploy_error;
+    }
+    r
+}
+
+fn serve(gate: Arc<CoreGate<ServerState>>, pipe: PipeHandle) {
+    let mut quit_by = 0u32;
+    let auth_pid = pipe::authenticated_pipe_pid(pipe);
+    let mut quit = false;
+    pipe::serve_connection(pipe, |q, out| {
+        let mut r = handle(&gate, q, pipe);
+        r.keeps = q.op != Op::Quit;
+        *out = encode_reply(&r);
+        let warm = if matches!(q.op, Op::Language | Op::FocusIn) {
+            q.lang
+        } else {
+            Lang::English
+        };
+        gate.later(false, warm);
+        quit = q.op == Op::Quit;
+        quit_by = q.client;
+        !quit
+    });
+    if !quit {
+        if auth_pid != 0 {
+            let mut st = gate.lock();
+            if clear_client_scope_on_focus_out(&mut st.core, auth_pid, st.focused_scope_pid, false)
+            {
+                st.focused_scope_pid = 0;
+            }
+        }
+        return;
+    }
+    let mut st = gate.lock();
+    if quit_by != 0 {
+        note(&format!("quit, asked by app {quit_by}"));
+    } else {
+        note("quit, asked by /quit");
+    }
+    st.core.for_each_engine(|e| e.save());
+    // Not ExitProcess: DLL detach and static destructors after worker threads are gone can hang
+    // and keep mapped dictionaries locked so Setup cannot replace them (#190).
+    unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+}
+
+fn spawn_message_window_and_event_hook() {
+    thread::spawn(|| unsafe {
+        let hinst = GetModuleHandleW(ptr::null());
+        let cls_w = to_wide_str(WINDOW_CLASS_NAME);
+        let title_w = to_wide_str("SebType Server");
+        let wc = WndClassW {
+            style: 0,
+            lpfn_wnd_proc: Some(hidden_wnd_proc),
+            cb_cls_extra: 0,
+            cb_wnd_extra: 0,
+            h_instance: hinst,
+            h_icon: ptr::null_mut(),
+            h_cursor: ptr::null_mut(),
+            hbr_background: ptr::null_mut(),
+            lpsz_menu_name: ptr::null(),
+            lpsz_class_name: cls_w.as_ptr(),
+        };
+        RegisterClassW(&wc);
+        // Top-level invisible window (NOT HWND_MESSAGE) so Windows delivers WM_QUERYENDSESSION /
+        // WM_ENDSESSION cleanly on logoff/shutdown.
+        let _hwnd = CreateWindowExW(
+            0,
+            cls_w.as_ptr(),
+            title_w.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            hinst,
+            ptr::null_mut(),
+        );
+        let _hook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            ptr::null_mut(),
+            on_foreground_window,
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        let mut msg = Msg::default();
+        while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    });
+}
+
+fn run_server() -> i32 {
+    let mut token: HANDLE = ptr::null_mut();
+    let mut elevated = TokenElevation::default();
+    let mut session: DWORD = 0;
+    let mut n: DWORD = 0;
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) != 0 {
+            GetTokenInformation(
+                token,
+                TOKEN_ELEVATION,
+                &mut elevated as *mut _ as *mut c_void,
+                std::mem::size_of::<TokenElevation>() as DWORD,
+                &mut n,
+            );
+            GetTokenInformation(
+                token,
+                TOKEN_SESSION_ID,
+                &mut session as *mut _ as *mut c_void,
+                std::mem::size_of::<DWORD>() as DWORD,
+                &mut n,
+            );
+            CloseHandle(token);
+        }
+    }
+    let origin = format!(
+        "{}session {}, by {}",
+        if elevated.token_is_elevated != 0 {
+            "elevated, "
+        } else {
+            ""
+        },
+        session,
+        parent_process_desc()
+    );
+
+    let mutex_w = to_wide_str(SERVER_MUTEX_NAME);
+    let single = unsafe { CreateMutexW(ptr::null(), 1, mutex_w.as_ptr()) };
+    let mutex_err = unsafe { GetLastError() };
+    if single.is_null() || mutex_err == ERROR_ALREADY_EXISTS {
+        if !single.is_null() {
+            unsafe { CloseHandle(single) };
+        }
+        note(&format!(
+            "second server ({origin}): left, the mutex {}",
+            if !single.is_null() {
+                "is taken".to_owned()
+            } else {
+                format!("failed, error {mutex_err}")
+            }
+        ));
+        return 0;
+    }
+
+    let cmdline = unsafe { from_wide_ptr(GetCommandLineW()) };
+    note(&format!("server started ({origin}): {cmdline}"));
+    ensure_rime_migrated();
+
+    let initial = read_settings();
+    let stamp = conf_stamp();
+    let shared = SharedConfig::new(initial.chinese_scheme, stamp);
+    let factory_shared = shared.clone();
+    let mut core = Core::with_default_clock(
+        Box::new(move |lang| make_engine(lang, &factory_shared)),
+        initial,
+    );
+    let ui_primary = unsafe { GetUserDefaultUILanguage() } & 0x03ff;
+    core.set_ui_language(match ui_primary {
+        LANG_CHINESE => Lang::Chinese,
+        LANG_JAPANESE => Lang::Japanese,
+        _ => Lang::English,
+    });
+
+    let state = Arc::new(Mutex::new(ServerState {
+        core,
+        composer: Composer::default(),
+        focused_client: 0,
+        focused_scope_pid: 0,
+        context_owner_pid: 0,
+        shared,
+    }));
+    let gate = Arc::new(CoreGate::new(state, |st, suggest, warm| {
+        if suggest {
+            let lang = st.core.language();
+            if let Some(e) = st.core.running(lang) {
+                e.update();
+            }
+        }
+        if warm != Lang::English {
+            if let Some(e) = st.core.running(warm) {
+                e.warm();
+            }
+        }
+    }));
+    let _ = SERVER_GATE.set(Arc::clone(&gate));
+
+    // Background maintenance thread: periodic settings reload & idle chores (#373, #738).
+    let maint_gate = Arc::clone(&gate);
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_millis(1000));
+        let mut st = maint_gate.lock();
+        st.reload_settings(false);
+        st.core.run_chores();
+    });
+
+    // Hidden top-level window (WM_QUERYENDSESSION/WM_ENDSESSION) + foreground app hook (#778, #872).
+    spawn_message_window_and_event_hook();
+
+    let name_w = pipe::pipe_name();
+    let next_instance = || {
+        let p = pipe::create_pipe_instance(&name_w, true);
+        if !p.is_valid() {
+            note(&format!("no pipe, error {}", unsafe { GetLastError() }));
+        }
+        p
+    };
+
+    let mut pipe = next_instance();
+    while pipe.is_valid() {
+        let connected = unsafe {
+            ConnectNamedPipe(pipe.0, ptr::null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED
+        };
+        let next = next_instance();
+        if connected {
+            let conn_gate = Arc::clone(&gate);
+            thread::spawn(move || serve(conn_gate, pipe));
+        } else {
+            unsafe { CloseHandle(pipe.0) };
+        }
+        pipe = next;
+    }
+    unsafe { CloseHandle(single) };
+    1
+}
+
+fn parse_cmdline_args() -> Vec<String> {
+    let mut argc = 0i32;
+    let argv = unsafe { CommandLineToArgvW(GetCommandLineW(), &mut argc) };
+    if argv.is_null() || argc <= 0 {
+        return Vec::new();
+    }
+    let mut args = Vec::with_capacity(argc as usize);
+    for i in 0..(argc as usize) {
+        let p = unsafe { *argv.add(i) };
+        args.push(unsafe { from_wide_ptr(p) });
+    }
+    unsafe { LocalFree(argv as *mut c_void) };
+    args
+}
+
+pub fn main_entry() -> i32 {
+    let args = parse_cmdline_args();
+    let arg = args.get(1).map(|s| s.as_str()).unwrap_or("");
+    let queue = args
+        .get(2)
+        .is_some_and(|s| s.eq_ignore_ascii_case("/queue"));
+
+    let mut q = Request::default();
+    if arg.eq_ignore_ascii_case("/deploy") {
+        q.op = Op::Deploy;
+    } else if arg.eq_ignore_ascii_case("/sync") {
+        q.op = Op::Sync;
+    } else if arg.eq_ignore_ascii_case("/quit") {
+        q.op = Op::Quit;
+    } else if arg.eq_ignore_ascii_case("/mozc") {
+        q.op = Op::Mozc;
+    } else if arg.eq_ignore_ascii_case("/deploy-when-idle") {
+        q.op = Op::DeployWhenIdle;
+    } else if arg.eq_ignore_ascii_case("/mozc-when-idle") {
+        q.op = Op::MozcWhenIdle;
+    } else if arg.eq_ignore_ascii_case("/forget:zh") {
+        q.op = Op::Forget;
+        q.lang = Lang::Chinese;
+    } else if arg.eq_ignore_ascii_case("/forget:ja") {
+        q.op = Op::Forget;
+        q.lang = Lang::Japanese;
+    } else if arg.eq_ignore_ascii_case("/settings") {
+        q.op = Op::Settings;
+    } else {
+        return run_server();
+    }
+
+    if matches!(q.op, Op::Quit | Op::Mozc) {
+        let _ = pipe::call(&q, 5000, 5000);
+        return 0;
+    }
+
+    let failed = |code: i32, what: &str, err: u32| -> i32 {
+        note(&format!("{arg}: {what} (error {err}), exit {code}"));
+        code
+    };
+
+    if pipe::call(&Request::new(Op::State), 5000, 5000).is_err() {
+        let mutex_w = to_wide_str(SERVER_MUTEX_NAME);
+        let single = unsafe { CreateMutexW(ptr::null(), 1, mutex_w.as_ptr()) };
+        if single.is_null() {
+            return failed(2, "no mutex", unsafe { GetLastError() });
+        }
+        let mut mine = unsafe { GetLastError() } != ERROR_ALREADY_EXISTS;
+        let wait_start = Instant::now();
+        while !mine {
+            if pipe::call(&Request::new(Op::State), 0, 5000).is_ok() {
+                break;
+            }
+            let waited = unsafe { WaitForSingleObject(single, 200) };
+            mine = waited == WAIT_OBJECT_0 || waited == WAIT_ABANDONED;
+            if !mine && wait_start.elapsed() > Duration::from_secs(300) {
+                let err = unsafe { GetLastError() };
+                unsafe { CloseHandle(single) };
+                return failed(3, "the server didn't answer", err);
+            }
+        }
+        if mine {
+            if matches!(q.op, Op::Settings | Op::MozcWhenIdle) {
+                unsafe {
+                    ReleaseMutex(single);
+                    CloseHandle(single);
+                }
+                return 0;
+            }
+            let work_start = Instant::now();
+            if q.op == Op::Forget && q.lang == Lang::Japanese {
+                let mut ja = make_japanese(&JapanesePaths {
+                    user_dir: path_to_utf8(&japanese_user_dir()),
+                    legacy_mozc_dir: path_to_utf8(&legacy_mozc_dir()),
+                    ..JapanesePaths::default()
+                });
+                ja.forget();
+                let err_str = ja.forget_error();
+                drop(ja);
+                note(&format!(
+                    "{arg} in this process: {} s",
+                    work_start.elapsed().as_secs()
+                ));
+                unsafe {
+                    ReleaseMutex(single);
+                    CloseHandle(single);
+                }
+                return if err_str.is_empty() {
+                    0
+                } else {
+                    failed(6, &err_str, 0)
+                };
+            }
+
+            if !ensure_rime_migrated() {
+                unsafe {
+                    ReleaseMutex(single);
+                    CloseHandle(single);
+                }
+                return failed(6, "legacy Rime migration failed", 0);
+            }
+            let zh_dir_path = chinese_user_dir();
+            let zh_dir = path_to_utf8(&zh_dir_path);
+            let mut err_str = String::new();
+            if q.op == Op::Forget {
+                let mut py = make_pinyin(&PinyinPaths {
+                    user_dir: zh_dir.clone(),
+                    ..PinyinPaths::default()
+                });
+                py.forget();
+                err_str = py.forget_error();
+                let mut wb = make_wubi(WubiPaths {
+                    user_dir: zh_dir,
+                    ..WubiPaths::default()
+                });
+                wb.forget();
+                if err_str.is_empty() {
+                    err_str = wb.forget_error();
+                }
+            } else if q.op == Op::Sync {
+                if zh_dir_path.join("zh_learned.wal").exists() {
+                    make_pinyin(&PinyinPaths {
+                        user_dir: zh_dir.clone(),
+                        ..PinyinPaths::default()
+                    })
+                    .save();
+                }
+                if zh_dir_path.join("wb86_learned.wal").exists() {
+                    make_wubi(WubiPaths {
+                        user_dir: zh_dir,
+                        ..WubiPaths::default()
+                    })
+                    .save();
+                }
+                let ja_dir_path = japanese_user_dir();
+                if ja_dir_path.join("ja_learned.wal").exists() {
+                    make_japanese(&JapanesePaths {
+                        user_dir: path_to_utf8(&ja_dir_path),
+                        legacy_mozc_dir: path_to_utf8(&legacy_mozc_dir()),
+                        ..JapanesePaths::default()
+                    })
+                    .save();
+                }
+            } else if q.op == Op::Deploy {
+                ensure_japanese_migrated();
+            }
+            note(&format!(
+                "{arg} in this process: {} s",
+                work_start.elapsed().as_secs()
+            ));
+            unsafe {
+                ReleaseMutex(single);
+                CloseHandle(single);
+            }
+            return if err_str.is_empty() {
+                0
+            } else {
+                failed(6, &err_str, 0)
+            };
+        }
+        unsafe { CloseHandle(single) };
+    }
+
+    let mut r = match pipe::call(&q, 5000, 60000) {
+        Ok(reply) => reply,
+        Err(err) => return failed(4, "the server didn't take the request", err),
+    };
+    if q.op == Op::Forget && !r.forgets {
+        return failed(
+            7,
+            "the server can't forget (one before #375 still runs)",
+            0,
+        );
+    }
+    if q.op == Op::Settings {
+        return if r.settings {
+            0
+        } else {
+            failed(
+                7,
+                "the server can't read sebtype.conf again (one before #374 still runs)",
+                0,
+            )
+        };
+    }
+    if q.op == Op::MozcWhenIdle || queue {
+        return 0;
+    }
+    let deploy_error = if q.op == Op::Deploy {
+        r.forget_error.clone()
+    } else {
+        String::new()
+    };
+    let busy_start = Instant::now();
+    while if q.op == Op::Forget { r.lang_busy } else { r.busy } {
+        if busy_start.elapsed() > Duration::from_secs(300) {
+            return failed(5, "still busy after 5 minutes", 0);
+        }
+        thread::sleep(Duration::from_millis(200));
+        let mut poll = Request::new(Op::State);
+        poll.lang = q.lang;
+        r = match pipe::call(&poll, 5000, 5000) {
+            Ok(reply) => reply,
+            Err(err) => return failed(3, "the server didn't answer", err),
+        };
+    }
+    if !deploy_error.is_empty() {
+        return failed(6, &deploy_error, 0);
+    }
+    if q.op == Op::Forget && !r.forget_error.is_empty() {
+        return failed(6, &r.forget_error, 0);
+    }
+    0
+}

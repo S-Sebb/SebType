@@ -31,6 +31,8 @@ on:
       - crates/sebtype-lm/src/**
       - crates/sebtype-pinyin/Cargo.toml
       - crates/sebtype-pinyin/src/**
+      - crates/sebtype-win-server/Cargo.toml
+      - crates/sebtype-win-server/src/**
       - crates/sebtype-wubi/Cargo.toml
       - crates/sebtype-wubi/src/**
       - sync-server/Cargo.toml

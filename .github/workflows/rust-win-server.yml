@@ -1,0 +1,49 @@
+# Pure-Rust Windows input method server (`crates/sebtype-win-server`, #870 Phase 4A):
+# runs protocol, CoreGate, server_context, and legacy Rime migration tests on both Linux and
+# Windows, plus live Windows named-pipe round-trip tests on Windows, with warnings denied.
+name: Rust Windows Server
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &paths
+      - Cargo.toml
+      - Cargo.lock
+      - crates/sebtype-core/**
+      - crates/sebtype-lm/**
+      - crates/sebtype-pinyin/**
+      - crates/sebtype-wubi/**
+      - crates/sebtype-japanese/**
+      - crates/sebtype-win-server/**
+      - .github/workflows/rust-win-server.yml
+  push:
+    branches: [main]
+    paths: *paths
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          shared-key: rust-win-server-${{ matrix.os }}
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - name: Test sebtype-win-server (ci-test)
+        run: cargo test --profile ci-test --locked -p sebtype-win-server
+      - name: Check sebtype-win-server (release)
+        run: cargo check --release --locked -p sebtype-win-server

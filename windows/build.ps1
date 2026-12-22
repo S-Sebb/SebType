@@ -1,6 +1,7 @@
-﻿# Builds SebType's Windows text service and server (windows/, over core/):
+﻿# Builds SebType's Windows text services (windows/ via CMake) and pure-Rust server
+# (crates/sebtype-win-server via Cargo, #870 Phase 4A):
 #   windows/build.ps1 [-Out <dir>] [-Work <dir>]
-# Needs Visual Studio 2022 with C++ and Python
+# Needs Visual Studio 2022 with C++, Rust/Cargo, and Python
 # (GitHub's windows-2022 runner has them; .github/workflows/windows-setup.yml runs this). Writes
 # sebtype-server.exe, sebtype.dll, and sebtype-en.dll (64-bit), x86\sebtype.dll and x86\sebtype-en.dll
 # (for 32-bit apps), 中文's model chinese.sblm,
@@ -22,6 +23,8 @@ New-Item -ItemType Directory -Force $Out, "$Out\x86", $Work | Out-Null
 $Out = (Resolve-Path $Out).Path
 $Work = (Resolve-Path $Work).Path
 $src = $PSScriptRoot
+$repo = (Resolve-Path "$src\..").Path
+$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
 
 Invoke-Checked 'make icons' { python -I "$src\make_icons.py" "$src\..\pc\icons" "$Work\icons" }
 
@@ -32,20 +35,33 @@ Invoke-Checked 'configure x64' {
 Invoke-Checked 'build x64' { cmake --build "$Work\x64" --config Release --parallel }
 Invoke-Checked 'candidate layout test' { & "$Work\x64\Release\candidate-layout-test.exe" }
 Invoke-Checked 'tray util test' { & "$Work\x64\Release\tray-util-test.exe" }
-Invoke-Checked 'pipe test' { & "$Work\x64\Release\pipe-test.exe" }
-Invoke-Checked 'rime migrate test' { & "$Work\x64\Release\rime-migrate-test.exe" }
-Invoke-Checked 'server context test' { & "$Work\x64\Release\server-context-test.exe" }
+
+# Pure-Rust sebtype-server.exe tests (including live named-pipe round-trip tests) and release build.
+Invoke-Checked 'sebtype-win-server tests' {
+  $prevRustflags = $env:RUSTFLAGS
+  $env:RUSTFLAGS = '-D warnings'
+  try {
+    cargo test --manifest-path "$repo\Cargo.toml" --profile ci-test --locked -p sebtype-win-server
+  } finally {
+    if ($null -eq $prevRustflags) { Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue }
+    else { $env:RUSTFLAGS = $prevRustflags }
+  }
+}
+Invoke-Checked 'build sebtype-server' {
+  cargo build --manifest-path "$repo\Cargo.toml" --release --locked -p sebtype-win-server
+}
+
 # 32-bit apps load a 32-bit text service; it reaches the 64-bit server over its pipe.
 Invoke-Checked 'configure x86' { cmake -S $src -B "$Work\x86" -A Win32 @common -DSEBTYPE_TIP_ONLY=ON }
 Invoke-Checked 'build x86' { cmake --build "$Work\x86" --config Release --parallel }
 
-Copy-Item "$Work\x64\Release\sebtype-server.exe", "$Work\x64\Release\sebtype.dll", "$Work\x64\Release\sebtype-en.dll", `
+Copy-Item "$targetDir\release\sebtype-server.exe", "$Work\x64\Release\sebtype.dll", "$Work\x64\Release\sebtype-en.dll", `
   "$src\..\engines\sebtype-lm\chinese.sblm", "$src\..\engines\sebtype-lm\japanese.sblm", `
   "$src\..\data\chinese\zh.dict", "$src\..\data\wubi\wb86.dict", "$src\..\data\japanese\ja.dict" $Out -Force
 Copy-Item "$Work\x86\Release\sebtype.dll", "$Work\x86\Release\sebtype-en.dll" "$Out\x86" -Force
 
 # The licences of what the server bundles (#544, #564, #565, #738): SebType's zero-GPL Chinese Pinyin,
-# Wubi 86 & Japanese dictionary notices (sebtype-rt is SebType's own Apache-2.0 runtime).
+# Wubi 86 & Japanese dictionary notices (sebtype-lm is SebType's own Apache-2.0 Rust runtime).
 $licences = New-Item -ItemType Directory -Force "$Out\licenses"
 Copy-Item "$src\..\data\chinese\LICENSE" "$licences\zh-dict-LICENSE.txt" -Force
 Copy-Item "$src\..\data\chinese\SOURCE.txt" "$licences\zh-dict-SOURCE.txt" -Force
