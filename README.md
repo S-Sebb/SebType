@@ -8,12 +8,21 @@
 </p>
 
 <p align="center">
+  <a href="#promo-video"><strong>Promo Video</strong></a> &nbsp;·&nbsp;
   <a href="#features"><strong>Features</strong></a> &nbsp;·&nbsp;
   <a href="#install"><strong>Install</strong></a> &nbsp;·&nbsp;
   <a href="#shortcuts"><strong>Shortcuts</strong></a> &nbsp;·&nbsp;
   <a href="#sync--privacy"><strong>Sync &amp; Privacy</strong></a> &nbsp;·&nbsp;
   <a href="#for-developers"><strong>For Developers</strong></a> &nbsp;·&nbsp;
   <a href="#credits-and-licences"><strong>Licences</strong></a>
+</p>
+
+<a id="promo-video"></a>
+<p align="center">
+  <a href="docs/readme/promo-en.mp4">
+    <img src="docs/readme/promo-poster.png" width="780" alt="Watch the SebType promotional video: one magical keyboard for 中文, 日本語 and English — completely local or synced through your own server" />
+  </a><br />
+  <sub><strong>Watch the 56-second promo video</strong> (<a href="docs/readme/promo-en.mp4">720p MP4</a>) — three languages, on-device neural models, and 100% local or self-hosted private sync.</sub>
 </p>
 
 <p align="center">
