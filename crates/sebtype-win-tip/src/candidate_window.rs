@@ -26,6 +26,38 @@ use crate::textservice::TextService;
 use crate::win32::*;
 
 pub const K_WINDOW_CLASS: &str = "SebType.Candidates";
+/// Null-terminated UTF-16 encoding of [`K_WINDOW_CLASS`] for allocation-free use in `DllMain`.
+pub const K_WINDOW_CLASS_W: &[u16] = &[
+    b'S' as u16,
+    b'e' as u16,
+    b'b' as u16,
+    b'T' as u16,
+    b'y' as u16,
+    b'p' as u16,
+    b'e' as u16,
+    b'.' as u16,
+    b'C' as u16,
+    b'a' as u16,
+    b'n' as u16,
+    b'd' as u16,
+    b'i' as u16,
+    b'd' as u16,
+    b'a' as u16,
+    b't' as u16,
+    b'e' as u16,
+    b's' as u16,
+    0,
+];
+const _: () = {
+    let bytes = K_WINDOW_CLASS.as_bytes();
+    assert!(K_WINDOW_CLASS_W.len() == bytes.len() + 1);
+    assert!(K_WINDOW_CLASS_W[bytes.len()] == 0);
+    let mut i = 0;
+    while i < bytes.len() {
+        assert!(K_WINDOW_CLASS_W[i] == bytes[i] as u16);
+        i += 1;
+    }
+};
 const K_FONT: &str = "Microsoft YaHei";
 const K_NOTICE_TIMER: usize = 1;
 const K_NOTICE_MS: UINT = 1200;
@@ -265,25 +297,24 @@ impl Default for Inner {
 }
 
 impl Inner {
-    fn create(&mut self, owner_ptr: *const CandidateWindow) -> bool {
+    fn ensure_window(&mut self, owner_ptr: *const CandidateWindow) -> bool {
         if !self.hwnd.is_null() {
             return true;
         }
         unsafe {
-            let cls_w = to_wide_str(K_WINDOW_CLASS);
             let wc = WndClassExW {
                 cb_size: std::mem::size_of::<WndClassExW>() as UINT,
                 lpfn_wnd_proc: Some(CandidateWindow::wnd_proc),
                 h_instance: dll_instance(),
                 h_cursor: LoadCursorW(ptr::null_mut(), IDC_ARROW),
-                lpsz_class_name: cls_w.as_ptr(),
+                lpsz_class_name: K_WINDOW_CLASS_W.as_ptr(),
                 ..WndClassExW::default()
             };
             RegisterClassExW(&wc);
             let empty_w = [0u16; 1];
             self.hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-                cls_w.as_ptr(),
+                K_WINDOW_CLASS_W.as_ptr(),
                 empty_w.as_ptr(),
                 WS_POPUP,
                 0,
@@ -299,56 +330,98 @@ impl Inner {
                 return false;
             }
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, owner_ptr as isize);
-
-            let mut d2d_raw: *mut c_void = ptr::null_mut();
-            let mut dw_raw: *mut c_void = ptr::null_mut();
-            if failed(D2D1CreateFactory(
-                D2D1_FACTORY_TYPE_SINGLE_THREADED,
-                &IID_ID2D1_FACTORY,
-                ptr::null(),
-                &mut d2d_raw,
-            )) || failed(DWriteCreateFactory(
-                DWRITE_FACTORY_TYPE_SHARED,
-                &IID_IDWRITE_FACTORY,
-                &mut dw_raw,
-            )) {
-                com_release(d2d_raw as *mut IUnknown);
-                com_release(dw_raw as *mut IUnknown);
-                return false;
-            }
-            self.d2d = d2d_raw as *mut ID2D1Factory;
-            self.dwrite = dw_raw as *mut IDWriteFactory;
-
-            let props = D2D1RenderTargetProperties {
-                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-                pixel_format: D2D1PixelFormat {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alpha_mode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                },
-                dpi_x: 96.0,
-                dpi_y: 96.0,
-                usage: 0,
-                min_level: 0,
-            };
-            let round_props = D2D1StrokeStyleProperties {
-                start_cap: D2D1_CAP_STYLE_ROUND,
-                end_cap: D2D1_CAP_STYLE_ROUND,
-                dash_cap: D2D1_CAP_STYLE_ROUND,
-                line_join: 0,
-                miter_limit: 10.0,
-                dash_style: 0,
-                dash_offset: 0.0,
-            };
-            succeeded(ID2D1Factory::create_stroke_style(
-                self.d2d,
-                &round_props,
-                &mut self.round,
-            )) && succeeded(ID2D1Factory::create_dc_render_target(
-                self.d2d,
-                &props,
-                &mut self.target,
-            ))
+            true
         }
+    }
+
+    fn ensure_graphics(&mut self) -> bool {
+        unsafe {
+            if self.d2d.is_null() {
+                let mut d2d_raw: *mut c_void = ptr::null_mut();
+                if failed(D2D1CreateFactory(
+                    D2D1_FACTORY_TYPE_SINGLE_THREADED,
+                    &IID_ID2D1_FACTORY,
+                    ptr::null(),
+                    &mut d2d_raw,
+                )) || d2d_raw.is_null()
+                {
+                    com_release(d2d_raw as *mut IUnknown);
+                    return false;
+                }
+                self.d2d = d2d_raw as *mut ID2D1Factory;
+            }
+            if self.dwrite.is_null() {
+                let mut dw_raw: *mut c_void = ptr::null_mut();
+                if failed(DWriteCreateFactory(
+                    DWRITE_FACTORY_TYPE_SHARED,
+                    &IID_IDWRITE_FACTORY,
+                    &mut dw_raw,
+                )) || dw_raw.is_null()
+                {
+                    com_release(dw_raw as *mut IUnknown);
+                    return false;
+                }
+                self.dwrite = dw_raw as *mut IDWriteFactory;
+            }
+            if self.round.is_null() {
+                let round_props = D2D1StrokeStyleProperties {
+                    start_cap: D2D1_CAP_STYLE_ROUND,
+                    end_cap: D2D1_CAP_STYLE_ROUND,
+                    dash_cap: D2D1_CAP_STYLE_ROUND,
+                    line_join: 0,
+                    miter_limit: 10.0,
+                    dash_style: 0,
+                    dash_offset: 0.0,
+                };
+                if failed(ID2D1Factory::create_stroke_style(
+                    self.d2d,
+                    &round_props,
+                    &mut self.round,
+                )) || self.round.is_null()
+                {
+                    com_release(self.round);
+                    self.round = ptr::null_mut();
+                    return false;
+                }
+            }
+            if self.target.is_null() {
+                let props = D2D1RenderTargetProperties {
+                    r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                    pixel_format: D2D1PixelFormat {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alpha_mode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpi_x: 96.0,
+                    dpi_y: 96.0,
+                    usage: 0,
+                    min_level: 0,
+                };
+                if failed(ID2D1Factory::create_dc_render_target(
+                    self.d2d,
+                    &props,
+                    &mut self.target,
+                )) || self.target.is_null()
+                {
+                    com_release(self.target);
+                    self.target = ptr::null_mut();
+                    return false;
+                }
+            }
+            true
+        }
+    }
+
+    fn discard_device_resources(&mut self) {
+        unsafe {
+            com_release(self.pig);
+            self.pig = ptr::null_mut();
+            com_release(self.target);
+            self.target = ptr::null_mut();
+        }
+    }
+
+    fn create(&mut self, owner_ptr: *const CandidateWindow) -> bool {
+        self.ensure_window(owner_ptr) && self.ensure_graphics()
     }
 
     fn load_style(&mut self, dpi: UINT) {
@@ -643,7 +716,7 @@ impl Inner {
     }
 
     fn draw(&mut self) {
-        if self.hwnd.is_null() || self.target.is_null() {
+        if self.hwnd.is_null() || !self.ensure_graphics() {
             return;
         }
         let w = self.layout.width.ceil() as i32;
@@ -959,8 +1032,7 @@ impl Inner {
                 }
 
                 if ID2D1DCRenderTarget::end_draw(self.target) == D2DERR_RECREATE_TARGET {
-                    com_release(self.pig);
-                    self.pig = ptr::null_mut();
+                    self.discard_device_resources();
                 }
             }
 
@@ -1188,8 +1260,6 @@ impl CandidateWindow {
                     g.caret = *caret;
                     g.run_layout(caret);
                     show_args = Some(g.place_args(caret));
-                    // Draw after placing? Place uses SetWindowPos which doesn't affect our
-                    // DIB size; we can place first (with borrow dropped) or draw right after!
                 }
             }
         }

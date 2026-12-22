@@ -13,7 +13,7 @@ mod exports {
     use sebtype_win_tip::win32::{BOOL, DWORD, HINSTANCE, HRESULT};
 
     #[no_mangle]
-    pub unsafe extern "system" fn DllMain(
+    unsafe extern "system" fn DllMain(
         instance: HINSTANCE,
         reason: DWORD,
         _reserved: *mut c_void,

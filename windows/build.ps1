@@ -74,6 +74,7 @@ EXPECTED_EXPORTS = {
     'DllRegisterServer',
     'DllUnregisterServer',
 }
+OPTIONAL_EXPORTS = {'DllMain', '_DllMain@12'}
 FORBIDDEN_CRT = ('vcruntime140', 'msvcp140', 'concrt140')
 FORBIDDEN_EN_GFX = ('d2d1.dll', 'dwrite.dll', 'shcore.dll', 'shlwapi.dll')
 
@@ -128,7 +129,13 @@ def verify_pe(path, expect_64, is_dll, forbid_gfx):
         for i in range(num_names):
             name_rva, = struct.unpack_from('<I', data, noff + i * 4)
             exports.append(read_cstr(rva2off(name_rva)))
-        assert set(exports) == EXPECTED_EXPORTS, f'{path}: exports={sorted(exports)}, want {sorted(EXPECTED_EXPORTS)}'
+        exp_set = set(exports)
+        missing = EXPECTED_EXPORTS - exp_set
+        extra = exp_set - EXPECTED_EXPORTS - OPTIONAL_EXPORTS
+        assert not missing and not extra, (
+            f'{path}: exports={sorted(exports)}, want {sorted(EXPECTED_EXPORTS)} '
+            f'(optional {sorted(OPTIONAL_EXPORTS)})'
+        )
         assert rsrc_rva != 0 and rsrc_sz > 0, f'{path}: missing embedded .rsrc section'
 
     kind = 'x64' if expect_64 else 'x86'

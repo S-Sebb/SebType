@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
 
-use crate::candidate_window::K_WINDOW_CLASS;
+use crate::candidate_window::K_WINDOW_CLASS_W;
 use crate::com::*;
 use crate::guids::*;
 use crate::reg_util::*;
@@ -241,8 +241,7 @@ pub unsafe fn dll_main(instance: HINSTANCE, reason: DWORD) -> BOOL {
         DLL_INSTANCE.store(instance, Ordering::Relaxed);
         DisableThreadLibraryCalls(instance);
     } else if reason == DLL_PROCESS_DETACH {
-        let cls_w = to_wide_str(K_WINDOW_CLASS);
-        UnregisterClassW(cls_w.as_ptr(), instance);
+        UnregisterClassW(K_WINDOW_CLASS_W.as_ptr(), instance);
     }
     1
 }

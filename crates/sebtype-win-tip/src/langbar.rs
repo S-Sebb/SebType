@@ -5,13 +5,14 @@
 
 use std::cell::Cell;
 use std::ffi::c_void;
+use std::ops::Deref;
 use std::ptr;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use sebtype_core::Lang;
 
 use crate::com::*;
-use crate::dll::dll_instance;
+use crate::dll::{dll_instance, DLL_REFS};
 use crate::guids::*;
 use crate::resource::*;
 use crate::textservice::TextService;
@@ -47,12 +48,28 @@ fn icon_id(name: &str, lang: Lang) -> u16 {
     }
 }
 
+struct ServiceRef(*const TextService);
+
+impl Deref for ServiceRef {
+    type Target = TextService;
+
+    fn deref(&self) -> &Self::Target {
+        unsafe { &*self.0 }
+    }
+}
+
+impl Drop for ServiceRef {
+    fn drop(&mut self) {
+        unsafe { (*self.0).release() };
+    }
+}
+
 #[repr(C)]
 pub struct LangBarButton {
     vtbl_button: *const ITfLangBarItemButtonVtbl,
     vtbl_source: *const ITfSourceVtbl,
     refs: AtomicI32,
-    service: *const TextService,
+    service: Cell<*const TextService>,
     sink: Cell<*mut ITfLangBarItemSink>,
 }
 
@@ -61,13 +78,18 @@ const _: () =
 
 impl LangBarButton {
     pub fn new_com(service: *const TextService) -> *mut Self {
+        DLL_REFS.fetch_add(1, Ordering::SeqCst);
         Box::into_raw(Box::new(Self {
             vtbl_button: &LANGBAR_BTN_VTBL,
             vtbl_source: &LANGBAR_SRC_VTBL,
             refs: AtomicI32::new(1),
-            service,
+            service: Cell::new(service),
             sink: Cell::new(ptr::null_mut()),
         }))
+    }
+
+    pub fn detach(&self) {
+        self.service.set(ptr::null());
     }
 
     unsafe fn from_button<'a>(this: *mut c_void) -> &'a Self {
@@ -89,16 +111,23 @@ impl LangBarButton {
             let boxed = Box::from_raw(self as *const Self as *mut Self);
             com_release(boxed.sink.replace(ptr::null_mut()));
             drop(boxed);
+            DLL_REFS.fetch_sub(1, Ordering::SeqCst);
         }
         n as ULONG
     }
 
-    unsafe fn service(&self) -> &TextService {
-        &*self.service
+    /// Acquires a temporary COM ref to the owning `TextService`, if still attached.
+    unsafe fn acquire_service(&self) -> Option<ServiceRef> {
+        let svc = self.service.get();
+        if svc.is_null() {
+            None
+        } else {
+            (*svc).add_ref();
+            Some(ServiceRef(svc))
+        }
     }
 
-    unsafe fn effective_lang(&self) -> Lang {
-        let svc = self.service();
+    unsafe fn effective_lang(svc: &TextService) -> Lang {
         let r_lang = svc.reply_lang();
         if r_lang == Lang::English {
             svc.lang()
@@ -107,28 +136,42 @@ impl LangBarButton {
         }
     }
 
-    unsafe fn handle_command(&self, id: UINT) {
+    unsafe fn state_snapshot(&self) -> (Lang, String) {
+        if let Some(svc) = self.acquire_service() {
+            (Self::effective_lang(&svc), svc.reply_icon())
+        } else {
+            (Lang::Chinese, String::new())
+        }
+    }
+
+    unsafe fn handle_command(id: UINT, svc: Option<&TextService>) {
         if id == MENU_ID_OPEN_CONFIGURATOR {
             launch_configurator(dll_instance());
         } else if id >= MENU_ID_SWITCH_BASE {
-            self.service().menu((id - MENU_ID_SWITCH_BASE) as i32);
+            if let Some(svc) = svc {
+                svc.menu((id - MENU_ID_SWITCH_BASE) as i32);
+            }
         }
     }
 
     unsafe fn popup(&self, pt: Point) {
-        let svc = self.service();
         self.add_ref();
-        svc.add_ref();
-        if svc.is_activated() {
-            svc.refresh_menu();
-            let menu_items = svc.reply_menu();
-            let entries = build_lang_bar_menu(&menu_items, can_launch_configurator());
-            let id = show_tray_popup_menu(dll_instance(), pt, &entries, MENU_ID_OPEN_CONFIGURATOR);
-            if id != 0 && (id == MENU_ID_OPEN_CONFIGURATOR || svc.is_activated()) {
-                self.handle_command(id);
+        if let Some(svc) = self.acquire_service() {
+            if svc.is_activated() {
+                svc.refresh_menu();
+                let menu_items = svc.reply_menu();
+                let entries = build_lang_bar_menu(&menu_items, can_launch_configurator());
+                let id = show_tray_popup_menu(
+                    dll_instance(),
+                    pt,
+                    &entries,
+                    MENU_ID_OPEN_CONFIGURATOR,
+                );
+                if id != 0 && (id == MENU_ID_OPEN_CONFIGURATOR || svc.is_activated()) {
+                    Self::handle_command(id, Some(&svc));
+                }
             }
         }
-        svc.release();
         self.release();
     }
 
@@ -178,8 +221,7 @@ unsafe extern "system" fn lb_get_info(
         return E_INVALIDARG;
     }
     let btn = LangBarButton::from_button(this);
-    let lang = btn.effective_lang();
-    let icon = btn.service().reply_icon();
+    let (lang, icon) = btn.state_snapshot();
     (*info).clsid_service = K_CLSID;
     (*info).guid_item = K_LBI_INPUT_MODE;
     (*info).dw_style =
@@ -203,8 +245,7 @@ unsafe extern "system" fn lb_get_tooltip(this: *mut c_void, out: *mut BSTR) -> H
         return E_INVALIDARG;
     }
     let btn = LangBarButton::from_button(this);
-    let lang = btn.effective_lang();
-    let icon = btn.service().reply_icon();
+    let (lang, icon) = btn.state_snapshot();
     let w = to_wide_str(mode_label(lang, &icon));
     *out = SysAllocString(w.as_ptr());
     if (*out).is_null() {
@@ -221,13 +262,12 @@ unsafe extern "system" fn lb_on_click(
 ) -> HRESULT {
     let btn = LangBarButton::from_button(this);
     if click == TF_LBI_CLK_LEFT {
-        let svc = btn.service();
         btn.add_ref();
-        svc.add_ref();
-        if svc.is_activated() {
-            svc.toggle_latin();
+        if let Some(svc) = btn.acquire_service() {
+            if svc.is_activated() {
+                svc.toggle_latin();
+            }
         }
-        svc.release();
         btn.release();
     }
     if click == TF_LBI_CLK_RIGHT {
@@ -240,22 +280,34 @@ unsafe extern "system" fn lb_init_menu(this: *mut c_void, menu: *mut ITfMenu) ->
         return E_INVALIDARG;
     }
     let btn = LangBarButton::from_button(this);
-    let svc = btn.service();
-    svc.refresh_menu();
-    let menu_items = svc.reply_menu();
+    btn.add_ref();
+    let menu_items = if let Some(svc) = btn.acquire_service() {
+        if svc.is_activated() {
+            svc.refresh_menu();
+            svc.reply_menu()
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
     let entries = build_lang_bar_menu(&menu_items, can_launch_configurator());
     populate_tf_menu(menu, &entries);
+    btn.release();
     S_OK
 }
 unsafe extern "system" fn lb_on_menu_select(this: *mut c_void, id: UINT) -> HRESULT {
     let btn = LangBarButton::from_button(this);
-    let svc = btn.service();
     btn.add_ref();
-    svc.add_ref();
-    if id == MENU_ID_OPEN_CONFIGURATOR || svc.is_activated() {
-        btn.handle_command(id);
+    let svc = btn.acquire_service();
+    if id == MENU_ID_OPEN_CONFIGURATOR {
+        LangBarButton::handle_command(id, svc.as_deref());
+    } else if let Some(ref svc) = svc {
+        if svc.is_activated() {
+            LangBarButton::handle_command(id, Some(svc));
+        }
     }
-    svc.release();
+    drop(svc);
     btn.release();
     S_OK
 }
@@ -264,8 +316,7 @@ unsafe extern "system" fn lb_get_icon(this: *mut c_void, out: *mut HICON) -> HRE
         return E_INVALIDARG;
     }
     let btn = LangBarButton::from_button(this);
-    let lang = btn.effective_lang();
-    let icon = btn.service().reply_icon();
+    let (lang, icon) = btn.state_snapshot();
     let old = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     let tray_cls = to_wide_str("Shell_TrayWnd");
     let taskbar = FindWindowW(tray_cls.as_ptr(), ptr::null());

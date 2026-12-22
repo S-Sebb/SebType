@@ -82,9 +82,27 @@ pub const DLL_PROCESS_DETACH: DWORD = 0;
 
 pub const CLSCTX_INPROC_SERVER: DWORD = 1;
 
-pub const HKEY_CLASSES_ROOT: HKEY = 0x8000_0000_usize as HKEY;
-pub const HKEY_CURRENT_USER: HKEY = 0x8000_0001_usize as HKEY;
-pub const HKEY_LOCAL_MACHINE: HKEY = 0x8000_0002_usize as HKEY;
+const HKEY_CLASSES_ROOT_BITS: isize = 0x8000_0000_u32 as i32 as isize;
+const HKEY_CURRENT_USER_BITS: isize = 0x8000_0001_u32 as i32 as isize;
+const HKEY_LOCAL_MACHINE_BITS: isize = 0x8000_0002_u32 as i32 as isize;
+
+pub const HKEY_CLASSES_ROOT: HKEY = HKEY_CLASSES_ROOT_BITS as HKEY;
+pub const HKEY_CURRENT_USER: HKEY = HKEY_CURRENT_USER_BITS as HKEY;
+pub const HKEY_LOCAL_MACHINE: HKEY = HKEY_LOCAL_MACHINE_BITS as HKEY;
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(HKEY_CLASSES_ROOT_BITS as usize == 0xFFFF_FFFF_8000_0000);
+    assert!(HKEY_CURRENT_USER_BITS as usize == 0xFFFF_FFFF_8000_0001);
+    assert!(HKEY_LOCAL_MACHINE_BITS as usize == 0xFFFF_FFFF_8000_0002);
+};
+
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    assert!(HKEY_CLASSES_ROOT_BITS as usize == 0x8000_0000);
+    assert!(HKEY_CURRENT_USER_BITS as usize == 0x8000_0001);
+    assert!(HKEY_LOCAL_MACHINE_BITS as usize == 0x8000_0002);
+};
 pub const ERROR_SUCCESS: i32 = 0;
 pub const ERROR_TIMEOUT: DWORD = 1460;
 pub const KEY_SET_VALUE: DWORD = 0x0002;
@@ -862,4 +880,25 @@ pub fn is_high_surrogate(c: u16) -> bool {
 #[inline]
 pub fn is_low_surrogate(c: u16) -> bool {
     (0xDC00..=0xDFFF).contains(&c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn predefined_hkeys_sign_extend_on_64bit() {
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(HKEY_CLASSES_ROOT as usize, 0xFFFF_FFFF_8000_0000);
+            assert_eq!(HKEY_CURRENT_USER as usize, 0xFFFF_FFFF_8000_0001);
+            assert_eq!(HKEY_LOCAL_MACHINE as usize, 0xFFFF_FFFF_8000_0002);
+        }
+        #[cfg(target_pointer_width = "32")]
+        {
+            assert_eq!(HKEY_CLASSES_ROOT as usize, 0x8000_0000);
+            assert_eq!(HKEY_CURRENT_USER as usize, 0x8000_0001);
+            assert_eq!(HKEY_LOCAL_MACHINE as usize, 0x8000_0002);
+        }
+    }
 }

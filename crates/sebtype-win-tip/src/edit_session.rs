@@ -7,6 +7,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use crate::com::{ITfContext, ITfEditSessionVtbl, IUnknownVtbl};
+use crate::dll::DLL_REFS;
 use crate::guids::{Guid, IID_ITF_EDIT_SESSION, IID_IUNKNOWN};
 use crate::win32::*;
 
@@ -58,6 +59,7 @@ unsafe extern "system" fn es_release(this: *mut c_void) -> ULONG {
     let n = prev - 1;
     if n == 0 {
         drop(Box::from_raw(this as *mut EditSession<'static>));
+        DLL_REFS.fetch_sub(1, Ordering::SeqCst);
     }
     n as ULONG
 }
@@ -85,6 +87,7 @@ where
     // SAFETY: TF_ES_SYNC guarantees DoEditSession either executes before RequestEditSession
     // returns or never executes at all (the closure is taken/dropped before we return).
     let erased: EditFn<'static> = std::mem::transmute(boxed);
+    DLL_REFS.fetch_add(1, Ordering::SeqCst);
     let session = Box::into_raw(Box::new(EditSession {
         vtbl: &EDIT_SESSION_VTBL,
         refs: AtomicI32::new(1),
@@ -120,6 +123,7 @@ pub unsafe fn edit_session<F>(
 where
     F: FnOnce(DWORD) -> HRESULT + 'static,
 {
+    DLL_REFS.fetch_add(1, Ordering::SeqCst);
     let session = Box::into_raw(Box::new(EditSession {
         vtbl: &EDIT_SESSION_VTBL,
         refs: AtomicI32::new(1),

@@ -395,6 +395,16 @@ impl Guarded {
         self.down.load(Ordering::Relaxed)
     }
 
+    /// Closes all idle kept pipe connections immediately. Call when the last TSF text service in
+    /// the host process deactivates or unloads so idle pipe handles and server worker threads are
+    /// not leaked across process/DLL lifetime.
+    pub fn close_idle(&self) {
+        let handles = std::mem::take(&mut *self.idle.lock().unwrap_or_else(|e| e.into_inner()));
+        for h in handles {
+            unsafe { CloseHandle(h.0) };
+        }
+    }
+
     pub fn call(&self, mut request: Request) -> Result<Reply, u32> {
         request.client = self.client;
         request.thread = unsafe { GetCurrentThreadId() };
@@ -478,9 +488,6 @@ impl Guarded {
 
 impl Drop for Guarded {
     fn drop(&mut self) {
-        let handles = std::mem::take(&mut *self.idle.lock().unwrap_or_else(|e| e.into_inner()));
-        for h in handles {
-            unsafe { CloseHandle(h.0) };
-        }
+        self.close_idle();
     }
 }

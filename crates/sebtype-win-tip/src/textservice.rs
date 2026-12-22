@@ -170,6 +170,7 @@ impl AttributeInfo {
             },
             ..TfDisplayAttribute::default()
         };
+        DLL_REFS.fetch_add(1, Ordering::SeqCst);
         Box::into_raw(Box::new(Self {
             vtbl: &ATTR_INFO_VTBL,
             refs: AtomicI32::new(1),
@@ -215,6 +216,7 @@ unsafe extern "system" fn ai_release(this: *mut c_void) -> ULONG {
     let n = s.refs.fetch_sub(1, Ordering::SeqCst) - 1;
     if n == 0 {
         drop(Box::from_raw(this as *mut AttributeInfo));
+        DLL_REFS.fetch_sub(1, Ordering::SeqCst);
     }
     n as ULONG
 }
@@ -278,6 +280,7 @@ static ATTR_ENUM_VTBL: IEnumTfDisplayAttributeInfoVtbl = IEnumTfDisplayAttribute
 
 impl AttributeEnum {
     fn new_com(next: i32) -> *mut c_void {
+        DLL_REFS.fetch_add(1, Ordering::SeqCst);
         Box::into_raw(Box::new(Self {
             vtbl: &ATTR_ENUM_VTBL,
             refs: AtomicI32::new(1),
@@ -313,6 +316,7 @@ unsafe extern "system" fn ae_release(this: *mut c_void) -> ULONG {
     let n = s.refs.fetch_sub(1, Ordering::SeqCst) - 1;
     if n == 0 {
         drop(Box::from_raw(this as *mut AttributeEnum));
+        DLL_REFS.fetch_sub(1, Ordering::SeqCst);
     }
     n as ULONG
 }
@@ -368,9 +372,17 @@ unsafe extern "system" fn ae_skip(this: *mut c_void, count: ULONG) -> HRESULT {
 
 // --- Process-wide server pipe client & thread-local timer/hook state ---
 
+static SERVER: OnceLock<Guarded> = OnceLock::new();
+static ACTIVE_SERVICES: AtomicI32 = AtomicI32::new(0);
+
 fn server() -> &'static Guarded {
-    static SERVER: OnceLock<Guarded> = OnceLock::new();
     SERVER.get_or_init(|| Guarded::new(3000, 1000, 100, unsafe { GetCurrentProcessId() }))
+}
+
+fn close_idle_server_pipes() {
+    if let Some(s) = SERVER.get() {
+        s.close_idle();
+    }
 }
 
 thread_local! {
@@ -637,6 +649,20 @@ impl TextService {
         let n = prev - 1;
         if n == 0 {
             self.disarm_shift_hook();
+            let btn = self.button.replace(ptr::null_mut());
+            if !btn.is_null() {
+                (*btn).detach();
+                (*btn).release();
+            }
+            let tm = self.thread_mgr.replace(ptr::null_mut());
+            if !tm.is_null() {
+                com_release(tm);
+                if ACTIVE_SERVICES.fetch_sub(1, Ordering::SeqCst) == 1 {
+                    close_idle_server_pipes();
+                }
+            } else if ACTIVE_SERVICES.load(Ordering::SeqCst) == 0 {
+                close_idle_server_pipes();
+            }
             let win = self.window.replace(ptr::null_mut());
             if !win.is_null() {
                 drop(Box::from_raw(win));
@@ -856,8 +882,12 @@ impl TextService {
         if thread_mgr.is_null() {
             return E_INVALIDARG;
         }
+        if !self.thread_mgr.get().is_null() {
+            self.deactivate();
+        }
         self.thread_mgr.set(thread_mgr);
         IUnknown::add_ref(thread_mgr as *mut c_void);
+        ACTIVE_SERVICES.fetch_add(1, Ordering::SeqCst);
         self.client_id.set(client_id);
         self.leaving.set(false);
         self.foreground.set(true);
@@ -1056,6 +1086,7 @@ impl TextService {
         }
 
         let tm = self.thread_mgr.get();
+        let was_active = !tm.is_null();
         let btn = self.button.replace(ptr::null_mut());
         if !btn.is_null() {
             if !tm.is_null() {
@@ -1071,6 +1102,7 @@ impl TextService {
                     com_release(items);
                 }
             }
+            (*btn).detach();
             (*btn).release();
         }
 
@@ -1122,6 +1154,9 @@ impl TextService {
             com_release(tm);
         }
         self.client_id.set(TF_CLIENTID_NULL);
+        if was_active && ACTIVE_SERVICES.fetch_sub(1, Ordering::SeqCst) == 1 {
+            close_idle_server_pipes();
+        }
         S_OK
     }
 
@@ -1953,6 +1988,14 @@ impl TextService {
                 svc: *const TextService,
                 ctx: *mut ITfContext,
             }
+            impl SessionGuard {
+                fn svc(&self) -> *const TextService {
+                    self.svc
+                }
+                fn ctx(&self) -> *mut ITfContext {
+                    self.ctx
+                }
+            }
             impl Drop for SessionGuard {
                 fn drop(&mut self) {
                     unsafe {
@@ -1973,8 +2016,11 @@ impl TextService {
                 sync,
                 TF_ES_READWRITE,
                 move |ec| {
-                    let svc = &*guard.svc;
-                    let ctx = guard.ctx;
+                    // Move the entire SessionGuard into the closure (avoiding Rust 2021
+                    // disjoint field capture) so both COM refs live until the session ends.
+                    let guard = guard;
+                    let svc = &*guard.svc();
+                    let ctx = guard.ctx();
                     if generation != svc.draw_gen.get() {
                         return S_OK;
                     }
