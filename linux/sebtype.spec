@@ -54,8 +54,6 @@ BuildRequires:  cargo
 BuildRequires:  rust
 BuildRequires:  fontconfig-devel
 
-# setup's user part
-Requires:       python3
 # The tray icons' folders; its file trigger updates hicolor's icon cache.
 Requires:       hicolor-icon-theme
 
