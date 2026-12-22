@@ -2334,11 +2334,12 @@ std::vector<DecodedCandidate> PinyinLattice::decode(std::string_view activeInput
       pushUnique({a->text, {}, a->preedit, a->canonicalCode, a->nextPos, a->unigram - a->extraCost + a->userBonus,
                   a->learned, false, a->exactFull, false, false});
     }
-    if (!hasExactMultiSylParse) {
-      for (; deepFirstIdx < deepFirstSyl.size(); ++deepFirstIdx) {
-        if (static_cast<int>(out.size()) >= maxCandidates) break;
-        pushUnique(std::move(deepFirstSyl[deepFirstIdx]));
-      }
+    for (; deepFirstIdx < deepFirstSyl.size(); ++deepFirstIdx) {
+      if (static_cast<int>(out.size()) >= maxCandidates) break;
+      // On exact multi-syllable parses, keep all common first-syllable characters (>= deepFirstFloor)
+      // reachable in deep paging while still excluding ultra-rare/ext-A tail characters (< deepFirstFloor, #843, #877).
+      if (hasExactMultiSylParse && deepFirstSyl[deepFirstIdx].score < deepFirstFloor) break;
+      pushUnique(std::move(deepFirstSyl[deepFirstIdx]));
     }
     // Single-syllable inputs keep any remaining non-sentence full-span candidates in deep paging as before.
     if (isCommonSingleSyl) {

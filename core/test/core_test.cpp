@@ -5895,7 +5895,8 @@ TEST(ChinesePinyinModelTest, TouchCandidateWindowPrefixConsistentBetween33And128
   auto eng = withChineseModel(std::move(base), zhPaths, nullptr);
   eng->applySettings(s, false);
 
-  for (const char *in : {"nihao", "women", "zouwei", "doushao", "xihua", "suanxiang", "ceshi", "jintiantianqizenhao"}) {
+  for (const char *in :
+       {"nihao", "women", "zouwei", "doushao", "xihua", "suanxiang", "ceshi", "jintiantianqizenhao", "jiwuchuzhu"}) {
     eng->clear();
     for (char c : std::string_view(in)) eng->key({static_cast<uint32_t>(c), 0, false});
     const auto small = eng->candidates(33);
@@ -5905,6 +5906,150 @@ TEST(ChinesePinyinModelTest, TouchCandidateWindowPrefixConsistentBetween33And128
     for (size_t i = 0; i < prefix; ++i) {
       EXPECT_EQ(small[i].text, full[i].text) << "in=" << in << " diverged at index " << i;
     }
+  }
+}
+
+// #877: Deferred full-span sentences in Chinese::list() must not truncate PC page() paging or clear
+// Android/expanded-grid hasMore, and jiwuchuzhu must surface 吉 plus all common first-syllable candidates.
+TEST(ChinesePinyinModelTest, DeferredCandidatesDoNotTruncatePagingOrJiwuchuzhu) {
+  auto cpCount = [](std::string_view str) {
+    size_t count = 0;
+    for (unsigned char ch : str) {
+      if ((ch & 0xC0u) != 0x80u) ++count;
+    }
+    return count;
+  };
+  auto typeStr = [](Engine &e, std::string_view s) {
+    for (char c : s) e.key({static_cast<uint32_t>(c), 0, false});
+  };
+
+  // 1. PC mode: page-by-page walk via page() + changePage(true) reaches every candidate without cutting off at page 2.
+  {
+    PinyinPaths pp{ZH_DICT, 0, 0, "", /*touch=*/false};
+    auto base = makePinyin(pp);
+    ASSERT_TRUE(base->available());
+    Settings s;
+    s.pageSize = 6;
+    s.fuzzyPinyin = 0;
+    s.emoji = false;
+    base->applySettings(s, false);
+
+    ChineseModelPaths zhPaths{ZH_MODEL, 2};
+    zhPaths.synchronous = true;
+    zhPaths.nextWords = false;
+    zhPaths.fieldText = false;
+    zhPaths.polling = false;
+    auto eng = withChineseModel(std::move(base), zhPaths, nullptr);
+    eng->applySettings(s, false);
+
+    auto walkPages = [&]() {
+      std::vector<Candidate> all;
+      for (int pg = 0; pg < 40; ++pg) {
+        const Page p = eng->page();
+        EXPECT_FALSE(p.items.empty()) << "empty page " << pg;
+        if (p.hasNext) EXPECT_EQ(static_cast<int>(p.items.size()), s.pageSize) << "short non-final page " << pg;
+        all.insert(all.end(), p.items.begin(), p.items.end());
+        if (!p.hasNext) break;
+        eng->changePage(true);
+      }
+      return all;
+    };
+
+    // jiwuchuzhu (fuzzy=0): previously stopped at page 2 (8 items, zero single-char candidates, zero 吉).
+    typeStr(*eng, "jiwuchuzhu");
+    EXPECT_EQ(eng->preedit().text(), "ji wu chu zhu");
+    const auto paged = walkPages();
+    ASSERT_GT(paged.size(), 100u);
+    size_t prevLen = cpCount(paged[0].text);
+    for (size_t i = 1; i < paged.size(); ++i) {
+      const size_t len = cpCount(paged[i].text);
+      EXPECT_LE(len, prevLen) << "jiwuchuzhu length increased at " << i << ": " << paged[i - 1].text << " -> "
+                              << paged[i].text;
+      prevLen = len;
+    }
+    for (const char *expected : {"机务处主", "机务处", "机务", "及", "吉", "鸡", "挤", "寄", "绩"}) {
+      EXPECT_TRUE(std::ranges::any_of(paged, [&](const Candidate &c) { return c.text == expected; }))
+          << "missing candidate in PC page walk for jiwuchuzhu: " << expected;
+    }
+
+    // Expanded grid window (32 + 1 lookahead) must report hasMore (> 32) and stay prefix-consistent with 128.
+    eng->clear();
+    typeStr(*eng, "jiwuchuzhu");
+    const auto pc33 = eng->candidates(33);
+    const auto pc128 = eng->candidates(128);
+    EXPECT_GT(pc33.size(), 32u);
+    EXPECT_EQ(paged.size(), pc128.size());
+    for (size_t i = 0; i < 32u; ++i) EXPECT_EQ(pc33[i].text, pc128[i].text) << "PC 33 vs 128 diverged at " << i;
+
+    // Selecting partial candidate "吉" locks it and continues composing "wuchuzhu".
+    const auto jiIt = std::ranges::find(pc128, "吉", &Candidate::text);
+    ASSERT_NE(jiIt, pc128.end());
+    eng->selectAt(static_cast<int>(jiIt - pc128.begin()));
+    EXPECT_TRUE(eng->composing());
+    EXPECT_EQ(eng->activeInput(), "wuchuzhu");
+
+    // Other multi-syllable queries with deferred sentences also walk all pages without premature truncation.
+    for (const char *in : {"shoudongfugaianzhuang", "ranqifeizhangjia", "nihaoma", "daxiaren", "jintiantianqizenhao"}) {
+      eng->clear();
+      typeStr(*eng, in);
+      const auto w = walkPages();
+      eng->clear();
+      typeStr(*eng, in);
+      const auto c128 = eng->candidates(128);
+      EXPECT_EQ(w.size(), c128.size()) << "PC page walk truncated for " << in;
+    }
+
+    // Fuzzy Z_ZH ON: jiwuchuzhu surfaces 吉屋出租 at #0 and still walks all pages including 吉.
+    s.fuzzyPinyin = fuzzy::Z_ZH;
+    eng->applySettings(s, false);
+    eng->clear();
+    typeStr(*eng, "jiwuchuzhu");
+    const auto fuzzyPaged = walkPages();
+    ASSERT_GT(fuzzyPaged.size(), 100u);
+    EXPECT_EQ(fuzzyPaged[0].text, "吉屋出租");
+    EXPECT_TRUE(std::ranges::any_of(fuzzyPaged, [](const Candidate &c) { return c.text == "吉"; }));
+  }
+
+  // 2. Android/Touch mode: candidates(33) must exceed 32 (hasMore == true) so 32 -> 128 lazy expansion triggers,
+  //    and candidates(128) must include 吉 plus deeper common first-syllable candidates.
+  {
+    PinyinPaths pp{ZH_DICT, 0, 0, "", /*touch=*/true};
+    auto base = makePinyin(pp);
+    ASSERT_TRUE(base->available());
+    Settings s;
+    s.pageSize = 6;
+    s.fuzzyPinyin = 0;
+    s.emoji = false;
+    base->applySettings(s, false);
+
+    ChineseModelPaths zhPaths{ZH_MODEL, 2};
+    zhPaths.synchronous = true;
+    zhPaths.nextWords = true;
+    zhPaths.fieldText = true;
+    auto eng = withChineseModel(std::move(base), zhPaths, nullptr);
+    eng->applySettings(s, false);
+
+    typeStr(*eng, "jiwuchuzhu");
+    const auto t33 = eng->candidates(33);
+    const auto t128 = eng->candidates(128);
+    EXPECT_GT(t33.size(), 32u);
+    ASSERT_GT(t128.size(), 100u);
+    for (size_t i = 0; i < 32u; ++i) EXPECT_EQ(t33[i].text, t128[i].text) << "Touch 33 vs 128 diverged at " << i;
+    for (const char *expected : {"机务处", "机务", "吉", "挤", "寄", "绩"}) {
+      EXPECT_TRUE(std::ranges::any_of(t128, [&](const Candidate &c) { return c.text == expected; }))
+          << "missing candidate in Touch 128 for jiwuchuzhu: " << expected;
+    }
+
+    s.fuzzyPinyin = fuzzy::Z_ZH;
+    eng->applySettings(s, false);
+    eng->clear();
+    typeStr(*eng, "jiwuchuzhu");
+    const auto tf33 = eng->candidates(33);
+    const auto tf128 = eng->candidates(128);
+    ASSERT_GT(tf33.size(), 32u);
+    ASSERT_GT(tf128.size(), 100u);
+    EXPECT_EQ(tf33[0].text, "吉屋出租");
+    EXPECT_TRUE(std::ranges::any_of(tf128, [](const Candidate &c) { return c.text == "吉"; }));
   }
 }
 #endif
