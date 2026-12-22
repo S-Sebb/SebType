@@ -12,7 +12,7 @@ SebType's `SebType-Next` Japanese language model (`engines/sebtype-lm/japanese.s
   - 20 % of cuttable spans end mid-morpheme (`CUT`) so `<B>` learns genuine morpheme endings at `<E>`.
   - Standalone loader-shaped examples (`LOADER=0.15`, `EMPTY=0.5`) and per-source empty-field clause examples (`ALONE_PER_SOURCE=1..3`) match runtime `ja_lm::Model::score()` prefix shapes.
 - **Word boundaries (`<B>`):** Never appears in input text; trained via binary cross-entropy on SudachiPy `SplitMode.B` morpheme ends for `nextWords()` and candidate end scoring.
-- **Train-split lexicon counts (`corpus.py --counts`):** Published only after `overlap.py --audit-sources` passes; emits reading/surface unigrams (`U\treading\tsurface\tcount`) and surface bigrams (`B\tw1\tw2\tcount`) matching `data/japanese/build.py`'s `load_corpus_counts()` for Stage 3's `ja.dict` frequency blending.
+- **Train-split lexicon counts (`corpus.py --counts`):** Published only after `overlap.py --audit-sources` passes; emits reading/surface unigrams (`U\treading\tsurface\tcount`) and surface bigrams (`B\tw1\tw2\tcount`) matching `sebtype-data japanese`'s `load_corpus_counts()` for Stage 3's `ja.dict` frequency blending.
 
 ## Results (`SebType-Next` 0.5.0 on `ja-r1` corpus)
 
@@ -35,7 +35,7 @@ tools/japanese-lm/fetch.sh ~/scratch/SebType/ja-lm
 # 2. Build deduped dev sets, clean overlap-audited corpus, corpus-counts.tsv, tokenizer, and 6 shards
 tools/japanese-lm/prepare.sh ~/scratch/SebType/ja-lm
 
-# 3. Unit tests (includes make_sets.py parity and data/japanese/build.py corpus-counts round-trip)
+# 3. Unit tests (includes make_sets.py parity and sebtype-data japanese corpus-counts round-trip)
 ~/scratch/SebType/cache/japanese-lm-venv/bin/python tools/japanese-lm/test_train.py
 
 # 4. Train on lab GPU (via tmux track.sh gpu)

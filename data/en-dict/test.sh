@@ -35,7 +35,10 @@ fetch() { # url sha256 name [decode command] -> cached path
 }
 
 # Preflight
-for c in python3 hunspell curl; do command -v $c >/dev/null || { echo "preflight: $c missing"; exit 1; }; done
+if ! command -v cargo >/dev/null 2>&1 && [[ -x $HOME/.cargo/bin/cargo ]]; then
+  export PATH="$HOME/.cargo/bin:$PATH"
+fi
+for c in cargo hunspell curl; do command -v $c >/dev/null || { echo "preflight: $c missing"; exit 1; }; done
 [[ -f $dict ]] || { echo "preflight: $dict missing"; exit 1; }
 mkdir -p "$cache"
 # AOSP LatinIME's own English dictionary (Apache-2.0), at the commit build.sh's word list comes from
@@ -45,22 +48,27 @@ aosp=$(fetch 'https://android.googlesource.com/platform/packages/inputmethods/La
 chat=$(fetch "$CHAT_URL" "$CHAT_SHA256" oasst1-prompts.jsonl.gz) || { echo "preflight: can't download $CHAT_URL"; exit 1; }
 typos=$(fetch "$TYPOS_URL" "$TYPOS_SHA256" misspellings-1199637275.txt) || { echo "preflight: can't download misspellings"; exit 1; }
 
-check codec-roundtrip python3 -I -B -c "
-import sys; sys.path.insert(0, 'data/en-dict'); import v202
-d = open('$aosp', 'rb').read(); a, w = v202.decode(d)
-assert v202.encode(a, w) == d, 'AOSP main_en.dict does not re-encode to the same bytes'"
+check codec-roundtrip cargo run --release --locked -q -p sebtype-data -- v202 roundtrip "$aosp"
 
 rebuilt=$out/test-en-dict-rebuilt.dict
 check reproducible bash -c "data/en-dict/build.sh '$rebuilt' && cmp '$rebuilt' '$dict'"
 
 # The study's numbers: the base dictionary 26.3 % top-1 after 2 letters (AOSP's scores the same); SebType's 32.2 %, accepting 0.4 % of misspellings.
-python3 -I -B data/en-dict/bench.py "$chat" "$typos" "$aosp" "$dict" > "$out/test-en-dict-bench.txt" 2>&1
-check benchmark python3 -I -B -c "
-rows = [l.split() for l in open('$out/test-en-dict-bench.txt')][1:]
-new = dict(zip(['cover', 'p2top1', 'p2top3', 'p3top1', 'p3top3', 'typos_ok'], map(float, rows[1][2:])))
-print(open('$out/test-en-dict-bench.txt').read())
-assert new['p2top1'] >= 31.5, new
-assert new['typos_ok'] <= 0.6, new"
+# Keep cargo/tool stderr out of test-en-dict-bench.txt so awk parses the exact table rows cleanly.
+if cargo run --release --locked -q -p sebtype-data -- en-bench "$chat" "$typos" "$aosp" "$dict" \
+    > "$out/test-en-dict-bench.txt" 2> "$out/test-en-dict-bench.err"; then
+  check benchmark awk '
+    NR == 3 {
+      p2top1 = $4 + 0
+      typos_ok = $8 + 0
+      ok = (p2top1 >= 31.5 && typos_ok <= 0.6)
+    }
+    { print }
+    END { exit !ok }
+  ' "$out/test-en-dict-bench.txt"
+else
+  result FAIL benchmark "see $out/test-en-dict-bench.err"
+fi
 sed 's/^/  /' "$out/test-en-dict-bench.txt" >> "$results"
 
 apk_check() {

@@ -20,7 +20,7 @@ domain-balanced mixture probabilities:
     U<TAB>word<TAB>raw_count<TAB>mix_prob
     B<TAB>w1<TAB>w2<TAB>raw_count<TAB>mix_prob
 
-Keeping raw_count and mix_prob separate lets data/chinese/build.py apply count cutoffs, PMI checks,
+Keeping raw_count and mix_prob separate lets `sebtype-data chinese` apply count cutoffs, PMI checks,
 and absolute discounting on true raw counts while ranking vocabulary by domain-balanced probability.
 """
 
@@ -32,8 +32,10 @@ import hashlib
 import json
 import math
 import multiprocessing as mp
+import os
 import pickle
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -429,26 +431,51 @@ def hash_wiki_parquets(wiki_parquet_dir: Path) -> tuple[str, list[dict]]:
     return manifest_h.hexdigest(), file_entries
 
 
+def _run_sebtype_data(*args: str) -> str:
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        home_cargo = Path.home() / ".cargo/bin/cargo"
+        if home_cargo.is_file():
+            cargo = str(home_cargo)
+    if cargo is not None:
+        return subprocess.check_output(
+            [
+                cargo,
+                "run",
+                "--release",
+                "--locked",
+                "-q",
+                "-p",
+                "sebtype-data",
+                "--",
+                *args,
+            ],
+            cwd=REPO,
+            text=True,
+        )
+    target_dir = Path(os.environ.get("CARGO_TARGET_DIR", str(REPO / "target")))
+    prebuilt = target_dir / "release/sebtype-data"
+    if prebuilt.is_file():
+        return subprocess.check_output([str(prebuilt), *args], cwd=REPO, text=True)
+    raise RuntimeError(
+        "cargo missing from PATH (install Rust or add $HOME/.cargo/bin to PATH)"
+    )
+
+
 def load_wiki_train_titles(
     wiki_parquet_dir: Path, cache_dir: Path, static_zhu_words: frozenset[str]
 ) -> set[str]:
     """Extract clean simplified 2-8 Han titles from train-split Wikipedia 20231101.zh parquets."""
     import pyarrow.parquet as pq
 
-    sys.path.insert(0, str(HERE))
-    import build as bmod
-
     sys.path.insert(0, str(REPO / "tools/chinese-lm"))
     from common import split as corpus_split
 
-    ts_ch, ts_ph = bmod.load_opencc_table(
-        cache_dir / bmod.SOURCES["opencc_ts_chars"]["filename"]
+    t2s = json.loads(
+        _run_sebtype_data("chinese", "dump-opencc-t2s", "--cache", str(cache_dir))
     )
-    ts_ph_ch, ts_ph_m = bmod.load_opencc_table(
-        cache_dir / bmod.SOURCES["opencc_ts_phrases"]["filename"]
-    )
-    ts_ch.update(ts_ph_ch)
-    ts_ph.update(ts_ph_m)
+    ts_ch = {int(k): v for k, v in t2s["chars"].items()}
+    ts_ph = t2s["phrases"]
     ts_trans = str.maketrans(ts_ch)
     max_ph_len = max((len(k) for k in ts_ph), default=0)
 
@@ -484,29 +511,16 @@ def load_wiki_train_titles(
 def load_static_lexicon(
     cache_dir: Path,
 ) -> tuple[Path, dict[str, int], set[str], dict[str, int], set[str]]:
-    """Load pinned jieba, CC-CEDICT, THUOCL, and reading_overrides.tsv via build.py."""
-    sys.path.insert(0, str(HERE))
-    import build as bmod
-
-    jieba_path = cache_dir / bmod.SOURCES["jieba"]["filename"]
-    cedict_path = cache_dir / bmod.SOURCES["cedict"]["filename"]
-    thuocl_paths = [
-        cache_dir / bmod.SOURCES[f"thuocl_{n}"]["filename"] for n in bmod.THUOCL_FILES
-    ]
-    for p in [jieba_path, cedict_path, *thuocl_paths]:
-        if not p.is_file():
-            raise FileNotFoundError(f"Missing pinned dictionary cache file: {p}")
-
-    jieba_freq = bmod.load_jieba(jieba_path)
-    cedict_words, _ = bmod.load_cedict(cedict_path)
-    thuocl_freq = bmod.load_thuocl(thuocl_paths)
-    _char_ov, phrase_ov = bmod.load_overrides(HERE / "reading_overrides.tsv")
+    """Load pinned jieba, CC-CEDICT, THUOCL, and reading_overrides.tsv via sebtype-data."""
+    lex = json.loads(
+        _run_sebtype_data("chinese", "dump-static-lexicon", "--cache", str(cache_dir))
+    )
     return (
-        jieba_path,
-        jieba_freq,
-        set(cedict_words.keys()),
-        thuocl_freq,
-        set(phrase_ov.keys()),
+        Path(lex["jieba_path"]),
+        lex["jieba_freq"],
+        set(lex["cedict_words"]),
+        lex["thuocl_freq"],
+        set(lex["phrase_overrides"]),
     )
 
 

@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/sebtype-capi",
     "crates/sebtype-core",
+    "crates/sebtype-data",
     "crates/sebtype-english",
     "crates/sebtype-japanese",
     "crates/sebtype-jni",

@@ -4078,6 +4078,21 @@ name = "sebtype-core"
 version = "0.1.0"
 
 [[package]]
+name = "sebtype-data"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "regex",
+ "sebtype-english",
+ "sebtype-japanese",
+ "sebtype-pinyin",
+ "sebtype-wubi",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "sebtype-dll"
 version = "0.1.0"
 dependencies = [

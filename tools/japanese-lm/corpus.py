@@ -15,7 +15,7 @@ Japanese Wikiquote):
   item (excluding mozc-words.tsv and single-word formulaic greetings so everyday Japanese greetings
   and 6-9 char vocabulary words are never wiped out), or matching any >= 6-char normalized held-out
   clause target in sent-*/long-*/romaji-variants/typo.
-- Emits counts in data/japanese/build.py's exact format:
+- Emits counts in sebtype-data japanese's exact format:
     U<TAB>reading_hira<TAB>surface<TAB>count
     B<TAB>prev_surface<TAB>next_surface<TAB>count
 """
@@ -287,7 +287,7 @@ def export_counts(
 ):
     """Count (reading, surface) unigrams and surface bigrams strictly over train manifest files.
 
-    Output format matches data/japanese/build.py load_corpus_counts():
+    Output format matches sebtype-data japanese load_corpus_counts():
       U<TAB>reading_hira<TAB>surface<TAB>count
       B<TAB>prev_surface<TAB>next_surface<TAB>count
     """

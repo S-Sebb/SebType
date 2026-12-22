@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Regenerates SebType's English dictionary from pinned sources (#47): a base word list, wordfreq's frequencies
-# and the frequent modern words SCOWL accepts (make_dict.py says how).
+# and the frequent modern words SCOWL accepts (crates/sebtype-data/src/en_dict.rs says how).
 #
 #   data/en-dict/build.sh [OUTPUT_DICT]   AOSP's en_US words (#244), by default into data/en-dict/en_US.dict
 #
-# Also writes the word list as text, out/en_US_wordlist.combined.gz, to read or diff. Needs python3 and hunspell.
+# Also writes the word list as text, out/en_US_wordlist.combined.gz, to read or diff. Needs cargo and hunspell.
 # Bumping a source: change its URL and sha256 here, rebuild, and run data/en-dict/test.sh for the
 # before/after benchmark.
 set -euo pipefail
@@ -25,6 +25,10 @@ out=${1:-data/en-dict/en_US.dict}
 source linux/versions.sh
 cache=$CACHE
 mkdir -p "$cache" out "$(dirname "$out")"
+if ! command -v cargo >/dev/null 2>&1 && [[ -x $HOME/.cargo/bin/cargo ]]; then
+  export PATH="$HOME/.cargo/bin:$PATH"
+fi
+command -v cargo >/dev/null 2>&1 || { echo "build: cargo missing from PATH (install Rust or add \$HOME/.cargo/bin to PATH)" >&2; exit 1; }
 command -v hunspell >/dev/null || { echo "build: hunspell missing" >&2; exit 1; }
 
 fetch() { # url sha256 [name] [decode command] -> prints cached path
@@ -43,5 +47,5 @@ base=$(fetch "$AOSP_LIST_URL" "$AOSP_LIST_SHA256" aosp-127336e9f29d-en_US_wordli
 combined=out/en_US_wordlist.combined.gz
 wordfreq=$(fetch "$WORDFREQ_URL" "$WORDFREQ_SHA256")
 unzip -q "$(fetch "$SCOWL_URL" "$SCOWL_SHA256")" -d "$stage"
-python3 -I -B data/en-dict/make_dict.py "$base" "$wordfreq" "$stage" "$out" "$combined"
+cargo run --release --locked -q -p sebtype-data -- en-dict "$base" "$wordfreq" "$stage" "$out" "$combined"
 echo "$out"
