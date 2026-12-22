@@ -1,5 +1,5 @@
 # SebType's Windows installer (#73): SebType-setup-<version>.exe, built with Inno Setup from
-# pc/windows/setup/sebtype.iss. It packs SebType's text service and server (windows/, over core/, #190)
+# pc/windows/setup/sebtype.iss. It packs SebType's text service and server (windows/ and crates/, #190, #870)
 # with SebType's own zero-GPL Chinese dictionaries (data/chinese/zh.dict, data/wubi/wb86.dict, #564, #738),
 # Japanese dictionary (data/japanese/ja.dict, #565), models (engines/sebtype-lm/{chinese,japanese}.sblm),
 # the Configurator (configurator.yml) and the installer's pictures (pc/windows/setup/pictures.py). The setup
@@ -14,10 +14,10 @@ on:
     paths: &paths
       - VERSION
       - windows/**
-      - core/**
       - crates/**
       - pc/windows/**
-      - engines/sebtype-lm/**
+      - engines/sebtype-lm/chinese.sblm
+      - engines/sebtype-lm/japanese.sblm
       - pc/icons/**
       - pc/configurator/**
       - data/chinese/**

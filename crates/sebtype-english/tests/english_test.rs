@@ -47,7 +47,7 @@ fn en_model_path() -> String {
 }
 
 fn en_legacy_history_path() -> PathBuf {
-    repo_root().join("core/test/data/UserHistoryDictionary.en_US.dict")
+    repo_root().join("crates/sebtype-english/tests/data/UserHistoryDictionary.en_US.dict")
 }
 
 /// Serializes real-LM tests so 4-core CI runners never starve timing-sensitive LM hold/wait assertions.
