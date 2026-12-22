@@ -12,6 +12,11 @@ mod proto;
 mod proxy;
 mod rime;
 mod setup;
+mod setup_common;
+#[cfg(target_os = "linux")]
+mod setup_linux;
+#[cfg(windows)]
+mod setup_windows;
 mod sync;
 mod sync_client;
 mod update;
@@ -947,6 +952,19 @@ fn main() -> Result<(), slint::PlatformError> {
     if std::env::args().any(|a| a == "--sources") {
         println!("{}", option_env!("SEBTYPE_SOURCES").unwrap_or("dev"));
         return Ok(());
+    }
+    // Linux & Windows account setup, migration, backup, and undo subcommands (#870 Phase 2).
+    // Handled before migrate_* so --dry-run, --undo-*, -User -Save, and -Machine never mutate
+    // settings as a side effect.
+    #[cfg(target_os = "linux")]
+    if let Some(i) = std::env::args().position(|a| a == "--setup-linux") {
+        let args: Vec<String> = std::env::args().skip(i + 1).collect();
+        std::process::exit(setup_linux::run_cli(&args));
+    }
+    #[cfg(windows)]
+    if let Some(i) = std::env::args().position(|a| a == "--setup-windows") {
+        let args: Vec<String> = std::env::args().skip(i + 1).collect();
+        std::process::exit(setup_windows::run_cli(&args));
     }
     // Disk-only one-time Rime / Mozc -> native store migration called from sebtype-im startup
     // (linux/src/daemon/app.cpp): touches no D-Bus so it can never deadlock the starting daemon.

@@ -1253,77 +1253,7 @@ fn env_files() -> Vec<PathBuf> {
     files
 }
 
-/// `GTK_IM_MODULE=…` or `export QT_IM_MODULE=…`: a global IM module, which overrides Wayland text-input.
-/// Used alongside `stale_fcitx_xmodifiers_line` in `im_modules()`.
-fn im_module_line(line: &str) -> bool {
-    let l = line.trim_start();
-    let l = l
-        .strip_prefix("export")
-        .filter(|r| r.starts_with(char::is_whitespace))
-        .map_or(l, str::trim_start);
-    l.split_once('=').is_some_and(|(name, _)| {
-        name.strip_suffix("_IM_MODULE").is_some_and(|p| {
-            !p.is_empty()
-                && p.chars()
-                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-        })
-    })
-}
-
-/// Standalone `XMODIFIERS=@im=fcitx` (or `fcitx5`, optionally exported/quoted, with optional trailing `;`
-/// / `; export XMODIFIERS` or `# comment`), which keeps XWayland apps from reaching `sebtype-im`'s XIM
-/// server (`@im=sebtype`). Rejects command-prefix lines like `XMODIFIERS=@im=fcitx some-app` so the Turn
-/// off action never comments out an unrelated command.
-fn stale_fcitx_xmodifiers_line(line: &str) -> bool {
-    let l = line.trim_start();
-    let l = l
-        .strip_prefix("export")
-        .filter(|r| r.starts_with(char::is_whitespace))
-        .map_or(l, str::trim_start);
-    let Some(rest) = l.strip_prefix("XMODIFIERS=") else {
-        return false;
-    };
-    let (quote, rest) = match rest.as_bytes().first() {
-        Some(b'"') => (Some('"'), &rest[1..]),
-        Some(b'\'') => (Some('\''), &rest[1..]),
-        _ => (None, rest),
-    };
-    let Some(after) = rest
-        .strip_prefix("@im=fcitx5")
-        .or_else(|| rest.strip_prefix("@im=fcitx"))
-    else {
-        return false;
-    };
-    let after = match quote {
-        Some(q) => match after.strip_prefix(q) {
-            Some(a) => a,
-            None => return false,
-        },
-        None => after,
-    };
-    let mut tail = after.trim_start();
-    if let Some(after_semi) = tail.strip_prefix(';') {
-        tail = after_semi.trim_start();
-        if let Some(after_export) = tail
-            .strip_prefix("export")
-            .filter(|r| r.starts_with(char::is_whitespace))
-        {
-            if let Some(after_var) = after_export.trim_start().strip_prefix("XMODIFIERS") {
-                if after_var.is_empty()
-                    || after_var.starts_with(char::is_whitespace)
-                    || after_var.starts_with(';')
-                    || after_var.starts_with('#')
-                {
-                    tail = after_var.trim_start();
-                    if let Some(s) = tail.strip_prefix(';') {
-                        tail = s.trim_start();
-                    }
-                }
-            }
-        }
-    }
-    tail.is_empty() || tail.starts_with('#')
-}
+use crate::setup_common::{im_module_line, stale_fcitx_xmodifiers_line};
 
 /// Scans `files` for global `*_IM_MODULE` lines and stale `XMODIFIERS=@im=fcitx` lines, excluding
 /// `skip_xmod` (SebType's own `zz-sebtype-im.conf` and legacy `90-sebtype-im.conf`) from the stale
