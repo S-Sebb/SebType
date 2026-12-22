@@ -1,0 +1,1668 @@
+// SebType on Windows: the candidate window, drawn via Direct2D + DirectWrite + WIC (for the
+// Picnic pig PNG), per-monitor DPI aware (#275, #327), supporting collapsed horizontal/vertical,
+// expanded multi-row grid (#849, #864), mouse click/wheel paging (#276), and switch notice pills
+// (#476). Port of windows/src/tip/candidate_window.{h,cpp}. Apache-2.0, SebType.
+
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::ptr;
+
+use sebtype_core::{
+    is_modifier, keycap, Candidate, ExpandedGridMetrics, ExpandedGridState, ExpandedKeyKind,
+    ExpandedKeyResult, ExpandedRow, Key, Lang, EXPANDED_ROWS,
+};
+use sebtype_win_server::protocol::Reply;
+
+use crate::candidate_layout::{
+    page_word, picnic_palette, system_palette, CandidateLayout, LayoutBox, LayoutCell, Palette,
+    SystemColors, HIT_EXPAND, HIT_NEXT, HIT_PREV,
+};
+use crate::com::d2d::*;
+use crate::com::{com_release, IUnknown};
+use crate::dll::dll_instance;
+use crate::guids::*;
+use crate::resource::IDR_PIG;
+use crate::textservice::TextService;
+use crate::win32::*;
+
+pub const K_WINDOW_CLASS: &str = "SebType.Candidates";
+/// Null-terminated UTF-16 encoding of [`K_WINDOW_CLASS`] for allocation-free use in `DllMain`.
+pub const K_WINDOW_CLASS_W: &[u16] = &[
+    b'S' as u16,
+    b'e' as u16,
+    b'b' as u16,
+    b'T' as u16,
+    b'y' as u16,
+    b'p' as u16,
+    b'e' as u16,
+    b'.' as u16,
+    b'C' as u16,
+    b'a' as u16,
+    b'n' as u16,
+    b'd' as u16,
+    b'i' as u16,
+    b'd' as u16,
+    b'a' as u16,
+    b't' as u16,
+    b'e' as u16,
+    b's' as u16,
+    0,
+];
+const _: () = {
+    let bytes = K_WINDOW_CLASS.as_bytes();
+    assert!(K_WINDOW_CLASS_W.len() == bytes.len() + 1);
+    assert!(K_WINDOW_CLASS_W[bytes.len()] == 0);
+    let mut i = 0;
+    while i < bytes.len() {
+        assert!(K_WINDOW_CLASS_W[i] == bytes[i] as u16);
+        i += 1;
+    }
+};
+const K_FONT: &str = "Microsoft YaHei";
+const K_NOTICE_TIMER: usize = 1;
+const K_NOTICE_MS: UINT = 1200;
+
+const K_HILITE_PADDING: f32 = 2.0;
+const K_ROUND_CORNER: f32 = 4.0;
+const K_CORNER_RADIUS: f32 = 4.0;
+const K_BORDER: f32 = 3.0;
+const K_CHEVRON_HEIGHT: f32 = 0.5;
+const K_CHEVRON_STROKE: f32 = 0.12;
+
+#[inline]
+const fn rgb_from_bgr(bgr: COLORREF) -> u32 {
+    ((bgr & 0xff) << 16) | (bgr & 0xff00) | ((bgr >> 16) & 0xff)
+}
+
+fn system_colors() -> SystemColors {
+    let mut c = SystemColors::default();
+    unsafe {
+        let mut hc = HighContrastW {
+            cb_size: std::mem::size_of::<HighContrastW>() as UINT,
+            ..HighContrastW::default()
+        };
+        c.high_contrast = SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            hc.cb_size,
+            &mut hc as *mut HighContrastW as *mut c_void,
+            0,
+        ) != 0
+            && (hc.dw_flags & HCF_HIGHCONTRASTON) != 0;
+        c.window = rgb_from_bgr(GetSysColor(COLOR_WINDOW));
+        c.window_text = rgb_from_bgr(GetSysColor(COLOR_WINDOWTEXT));
+        c.highlight = rgb_from_bgr(GetSysColor(COLOR_HIGHLIGHT));
+        c.highlight_text = rgb_from_bgr(GetSysColor(COLOR_HIGHLIGHTTEXT));
+        c.gray_text = rgb_from_bgr(GetSysColor(COLOR_GRAYTEXT));
+
+        let mut light: DWORD = 1;
+        let mut size: DWORD = std::mem::size_of::<DWORD>() as DWORD;
+        let sub_pers = to_wide_str("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+        let val_light = to_wide_str("AppsUseLightTheme");
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            sub_pers.as_ptr(),
+            val_light.as_ptr(),
+            RRF_RT_REG_DWORD,
+            ptr::null_mut(),
+            &mut light as *mut DWORD as *mut c_void,
+            &mut size,
+        );
+        c.dark = light == 0;
+
+        let mut shades = [0u8; 32];
+        size = shades.len() as DWORD;
+        let sub_acc = to_wide_str("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent");
+        let val_acc = to_wide_str("AccentPalette");
+        let read = RegGetValueW(
+            HKEY_CURRENT_USER,
+            sub_acc.as_ptr(),
+            val_acc.as_ptr(),
+            RRF_RT_REG_BINARY,
+            ptr::null_mut(),
+            shades.as_mut_ptr() as *mut c_void,
+            &mut size,
+        ) == ERROR_SUCCESS
+            && size as usize == shades.len();
+        let shade = |i: usize| -> u32 {
+            ((shades[i * 4] as u32) << 16)
+                | ((shades[i * 4 + 1] as u32) << 8)
+                | (shades[i * 4 + 2] as u32)
+        };
+        c.accent_light2 = if read { shade(1) } else { 0x4cc2ff };
+        c.accent_dark1 = if read { shade(4) } else { 0x0067c0 };
+    }
+    c
+}
+
+#[derive(Clone, Copy)]
+struct Settings {
+    vertical: bool,
+    picnic: bool,
+    font_size: i32,
+}
+
+fn settings_file() -> Vec<u16> {
+    let mut app_data = [0u16; MAX_PATH];
+    let var = to_wide_str("APPDATA");
+    let len = unsafe { GetEnvironmentVariableW(var.as_ptr(), app_data.as_mut_ptr(), MAX_PATH as DWORD) }
+        as usize;
+    let base = String::from_utf16_lossy(&app_data[..len.min(MAX_PATH)]);
+    to_wide_str(&format!("{base}\\SebType\\sebtype.conf"))
+}
+
+fn read_settings() -> Settings {
+    let file = settings_file();
+    let sec = to_wide_str("Candidates");
+    let k_vert = to_wide_str("Vertical");
+    let k_picnic = to_wide_str("Picnic");
+    let k_font = to_wide_str("FontSize");
+    unsafe {
+        Settings {
+            vertical: GetPrivateProfileIntW(sec.as_ptr(), k_vert.as_ptr(), 1, file.as_ptr()) != 0,
+            picnic: GetPrivateProfileIntW(sec.as_ptr(), k_picnic.as_ptr(), 0, file.as_ptr()) != 0,
+            font_size: (GetPrivateProfileIntW(sec.as_ptr(), k_font.as_ptr(), 14, file.as_ptr()) as i32)
+                .clamp(8, 72),
+        }
+    }
+}
+
+/// `sebtype.conf` `[Candidates] PinyinRow` (#447).
+pub fn pinyin_row_setting() -> bool {
+    let file = settings_file();
+    let sec = to_wide_str("Candidates");
+    let key = to_wide_str("PinyinRow");
+    unsafe { GetPrivateProfileIntW(sec.as_ptr(), key.as_ptr(), 1, file.as_ptr()) != 0 }
+}
+
+struct ScreenPixels {
+    old: DPI_AWARENESS_CONTEXT,
+}
+
+impl ScreenPixels {
+    fn enter() -> Self {
+        let old = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        Self { old }
+    }
+}
+
+impl Drop for ScreenPixels {
+    fn drop(&mut self) {
+        if !self.old.is_null() {
+            unsafe {
+                SetThreadDpiAwarenessContext(self.old);
+            }
+        }
+    }
+}
+
+fn dpi_at(caret: &Rect) -> UINT {
+    let mut dpi_x: UINT = 96;
+    let mut dpi_y: UINT = 96;
+    unsafe {
+        let mon = MonitorFromRect(caret, MONITOR_DEFAULTTONEAREST);
+        GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
+    }
+    dpi_x
+}
+
+fn work_area(caret: &Rect) -> Rect {
+    let mut mi = MonitorInfo {
+        cb_size: std::mem::size_of::<MonitorInfo>() as DWORD,
+        ..MonitorInfo::default()
+    };
+    unsafe {
+        let mon = MonitorFromRect(caret, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(mon, &mut mi);
+    }
+    mi.rc_work
+}
+
+#[derive(Clone, Copy)]
+struct Style {
+    vertical: bool,
+    picnic: bool,
+    dpi: UINT,
+    scale: f32,
+    font_px: f32,
+    colors: Palette,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            vertical: true,
+            picnic: false,
+            dpi: 0,
+            scale: 1.0,
+            font_px: 0.0,
+            colors: Palette::default(),
+        }
+    }
+}
+
+struct Inner {
+    hwnd: HWND,
+    style: Style,
+    style_loaded: bool,
+    layout: CandidateLayout,
+    preedit_highlight: i32,
+    cursor: i32,
+    caret: Rect,
+    word: String,
+    wheel: i32,
+    noticing: bool,
+    pill_border: u32,
+    expanded: ExpandedGridState,
+    expanded_items: Vec<Candidate>,
+    expanded_has_more: bool,
+    last_highlighted: i32,
+    last_page_size: i32,
+    d2d: *mut ID2D1Factory,
+    dwrite: *mut IDWriteFactory,
+    format: *mut IDWriteTextFormat,
+    target: *mut ID2D1DCRenderTarget,
+    round: *mut ID2D1StrokeStyle,
+    pig: *mut ID2D1Bitmap,
+    format_px: f32,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        Self {
+            hwnd: ptr::null_mut(),
+            style: Style::default(),
+            style_loaded: false,
+            layout: CandidateLayout::default(),
+            preedit_highlight: -1,
+            cursor: -1,
+            caret: Rect::default(),
+            word: String::new(),
+            wheel: 0,
+            noticing: false,
+            pill_border: 0,
+            expanded: ExpandedGridState::new(),
+            expanded_items: Vec::new(),
+            expanded_has_more: false,
+            last_highlighted: -1,
+            last_page_size: 6,
+            d2d: ptr::null_mut(),
+            dwrite: ptr::null_mut(),
+            format: ptr::null_mut(),
+            target: ptr::null_mut(),
+            round: ptr::null_mut(),
+            pig: ptr::null_mut(),
+            format_px: 0.0,
+        }
+    }
+}
+
+impl Inner {
+    fn ensure_window(&mut self, owner_ptr: *const CandidateWindow) -> bool {
+        if !self.hwnd.is_null() {
+            return true;
+        }
+        unsafe {
+            let wc = WndClassExW {
+                cb_size: std::mem::size_of::<WndClassExW>() as UINT,
+                lpfn_wnd_proc: Some(CandidateWindow::wnd_proc),
+                h_instance: dll_instance(),
+                h_cursor: LoadCursorW(ptr::null_mut(), IDC_ARROW),
+                lpsz_class_name: K_WINDOW_CLASS_W.as_ptr(),
+                ..WndClassExW::default()
+            };
+            RegisterClassExW(&wc);
+            let empty_w = [0u16; 1];
+            self.hwnd = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                K_WINDOW_CLASS_W.as_ptr(),
+                empty_w.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                dll_instance(),
+                ptr::null_mut(),
+            );
+            if self.hwnd.is_null() {
+                return false;
+            }
+            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, owner_ptr as isize);
+            true
+        }
+    }
+
+    fn ensure_graphics(&mut self) -> bool {
+        unsafe {
+            if self.d2d.is_null() {
+                let mut d2d_raw: *mut c_void = ptr::null_mut();
+                if failed(D2D1CreateFactory(
+                    D2D1_FACTORY_TYPE_SINGLE_THREADED,
+                    &IID_ID2D1_FACTORY,
+                    ptr::null(),
+                    &mut d2d_raw,
+                )) || d2d_raw.is_null()
+                {
+                    com_release(d2d_raw as *mut IUnknown);
+                    return false;
+                }
+                self.d2d = d2d_raw as *mut ID2D1Factory;
+            }
+            if self.dwrite.is_null() {
+                let mut dw_raw: *mut c_void = ptr::null_mut();
+                if failed(DWriteCreateFactory(
+                    DWRITE_FACTORY_TYPE_SHARED,
+                    &IID_IDWRITE_FACTORY,
+                    &mut dw_raw,
+                )) || dw_raw.is_null()
+                {
+                    com_release(dw_raw as *mut IUnknown);
+                    return false;
+                }
+                self.dwrite = dw_raw as *mut IDWriteFactory;
+            }
+            if self.round.is_null() {
+                let round_props = D2D1StrokeStyleProperties {
+                    start_cap: D2D1_CAP_STYLE_ROUND,
+                    end_cap: D2D1_CAP_STYLE_ROUND,
+                    dash_cap: D2D1_CAP_STYLE_ROUND,
+                    line_join: 0,
+                    miter_limit: 10.0,
+                    dash_style: 0,
+                    dash_offset: 0.0,
+                };
+                if failed(ID2D1Factory::create_stroke_style(
+                    self.d2d,
+                    &round_props,
+                    &mut self.round,
+                )) || self.round.is_null()
+                {
+                    com_release(self.round);
+                    self.round = ptr::null_mut();
+                    return false;
+                }
+            }
+            if self.target.is_null() {
+                let props = D2D1RenderTargetProperties {
+                    r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                    pixel_format: D2D1PixelFormat {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alpha_mode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpi_x: 96.0,
+                    dpi_y: 96.0,
+                    usage: 0,
+                    min_level: 0,
+                };
+                if failed(ID2D1Factory::create_dc_render_target(
+                    self.d2d,
+                    &props,
+                    &mut self.target,
+                )) || self.target.is_null()
+                {
+                    com_release(self.target);
+                    self.target = ptr::null_mut();
+                    return false;
+                }
+            }
+            true
+        }
+    }
+
+    fn discard_device_resources(&mut self) {
+        unsafe {
+            com_release(self.pig);
+            self.pig = ptr::null_mut();
+            com_release(self.target);
+            self.target = ptr::null_mut();
+        }
+    }
+
+    fn create(&mut self, owner_ptr: *const CandidateWindow) -> bool {
+        self.ensure_window(owner_ptr) && self.ensure_graphics()
+    }
+
+    fn load_style(&mut self, dpi: UINT) {
+        let s = read_settings();
+        self.style.vertical = s.vertical;
+        self.style.picnic = s.picnic;
+        self.style.dpi = dpi;
+        self.style.scale = dpi as f32 / 96.0;
+        self.style.font_px = s.font_size as f32 * 96.0 / 72.0 * self.style.scale;
+        self.style.colors = if s.picnic {
+            picnic_palette()
+        } else {
+            system_palette(&system_colors())
+        };
+        if !self.format.is_null() && self.format_px != self.style.font_px {
+            unsafe { com_release(self.format) };
+            self.format = ptr::null_mut();
+        }
+        if self.format.is_null() && !self.dwrite.is_null() {
+            let font_w = to_wide_str(K_FONT);
+            let locale_w = [0u16; 1];
+            if succeeded(unsafe {
+                IDWriteFactory::create_text_format(
+                    self.dwrite,
+                    font_w.as_ptr(),
+                    ptr::null_mut(),
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    self.style.font_px,
+                    locale_w.as_ptr(),
+                    &mut self.format,
+                )
+            }) && !self.format.is_null()
+            {
+                unsafe {
+                    IDWriteTextFormat::set_word_wrapping(self.format, DWRITE_WORD_WRAPPING_NO_WRAP);
+                }
+                self.format_px = self.style.font_px;
+            }
+        }
+        self.style_loaded = true;
+    }
+
+    unsafe fn text_layout_w(
+        dwrite: *mut IDWriteFactory,
+        format: *mut IDWriteTextFormat,
+        text_w: &[u16],
+        max_width: f32,
+        ellipsis: bool,
+    ) -> *mut IDWriteTextLayout {
+        if dwrite.is_null() || format.is_null() {
+            return ptr::null_mut();
+        }
+        let mut layout: *mut IDWriteTextLayout = ptr::null_mut();
+        if succeeded(IDWriteFactory::create_text_layout(
+            dwrite,
+            text_w.as_ptr(),
+            text_w.len() as u32,
+            format,
+            max_width,
+            1e5,
+            &mut layout,
+        )) && !layout.is_null()
+            && ellipsis
+        {
+            IDWriteTextLayout::set_word_wrapping(layout, DWRITE_WORD_WRAPPING_NO_WRAP);
+            let mut sign: *mut c_void = ptr::null_mut();
+            if succeeded(IDWriteFactory::create_ellipsis_trimming_sign(
+                dwrite, format, &mut sign,
+            )) && !sign.is_null()
+            {
+                let trimming = DWriteTrimming {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    delimiter: 0,
+                    delimiter_count: 0,
+                };
+                IDWriteTextLayout::set_trimming(layout, &trimming, sign);
+                com_release(sign as *mut IUnknown);
+            }
+        }
+        layout
+    }
+
+    unsafe fn measure_raw(
+        dwrite: *mut IDWriteFactory,
+        format: *mut IDWriteTextFormat,
+        text: &str,
+        x: f32,
+        y: f32,
+    ) -> LayoutBox {
+        let mut m = DWriteTextMetrics::default();
+        let w = to_wide_units(text);
+        let tl = Self::text_layout_w(dwrite, format, &w, 1e5, false);
+        if !tl.is_null() {
+            IDWriteTextLayout::get_metrics(tl, &mut m);
+            com_release(tl);
+        }
+        LayoutBox::new(
+            x,
+            y,
+            x + m.width_including_trailing_whitespace.ceil(),
+            y + m.height.ceil(),
+        )
+    }
+
+    fn run_layout(&mut self, caret: &Rect) {
+        let work = work_area(caret);
+        let dwrite = self.dwrite;
+        let format = self.format;
+        self.layout.vertical = self.style.vertical;
+        self.layout.picnic = self.style.picnic;
+        self.layout.scale = self.style.scale;
+        self.layout.max_width = (work.right - work.left) as f32;
+        self.layout
+            .run(|text, x, y| unsafe { Self::measure_raw(dwrite, format, text, x, y) });
+    }
+
+    fn update_active_row(&mut self, cursor: i32) {
+        let dwrite = self.dwrite;
+        let format = self.format;
+        self.layout
+            .update_active_row(cursor, |text, x, y| unsafe { Self::measure_raw(dwrite, format, text, x, y) });
+    }
+
+    fn pig(&mut self) -> *mut ID2D1Bitmap {
+        if !self.pig.is_null() {
+            return self.pig;
+        }
+        unsafe {
+            let res = FindResourceW(dll_instance(), make_int_resource(IDR_PIG), RT_RCDATA);
+            if res.is_null() {
+                return ptr::null_mut();
+            }
+            let data = LoadResource(dll_instance(), res);
+            if data.is_null() {
+                return ptr::null_mut();
+            }
+            let ptr_data = LockResource(data) as *const u8;
+            let size = SizeofResource(dll_instance(), res);
+            if ptr_data.is_null() || size == 0 {
+                return ptr::null_mut();
+            }
+            let stream = SHCreateMemStream(ptr_data, size);
+            let mut wic_raw: *mut c_void = ptr::null_mut();
+            let mut decoder: *mut IWICBitmapDecoder = ptr::null_mut();
+            let mut frame: *mut c_void = ptr::null_mut();
+            let mut converter: *mut IWICFormatConverter = ptr::null_mut();
+            if !stream.is_null()
+                && succeeded(CoCreateInstance(
+                    &CLSID_WIC_IMAGING_FACTORY,
+                    ptr::null_mut(),
+                    CLSCTX_INPROC_SERVER,
+                    &IID_IWIC_IMAGING_FACTORY,
+                    &mut wic_raw,
+                ))
+                && !wic_raw.is_null()
+            {
+                let wic = wic_raw as *mut IWICImagingFactory;
+                if succeeded(IWICImagingFactory::create_decoder_from_stream(
+                    wic,
+                    stream,
+                    WIC_DECODE_METADATA_CACHE_ON_LOAD,
+                    &mut decoder,
+                )) && !decoder.is_null()
+                    && succeeded(IWICBitmapDecoder::get_frame(decoder, 0, &mut frame))
+                    && !frame.is_null()
+                    && succeeded(IWICImagingFactory::create_format_converter(
+                        wic,
+                        &mut converter,
+                    ))
+                    && !converter.is_null()
+                    && succeeded(IWICFormatConverter::initialize(
+                        converter,
+                        frame,
+                        &GUID_WIC_PIXEL_FORMAT_32BPP_PBGRA,
+                        WIC_BITMAP_DITHER_TYPE_NONE,
+                        ptr::null_mut(),
+                        0.0,
+                        WIC_BITMAP_PALETTE_TYPE_CUSTOM,
+                    ))
+                {
+                    ID2D1DCRenderTarget::create_bitmap_from_wic_bitmap(
+                        self.target,
+                        converter as *mut c_void,
+                        &mut self.pig,
+                    );
+                }
+            }
+            com_release(converter);
+            com_release(frame as *mut IUnknown);
+            com_release(decoder);
+            com_release(wic_raw as *mut IUnknown);
+            com_release(stream as *mut IUnknown);
+        }
+        self.pig
+    }
+
+    fn trim_for_ellipsis(&self, text: &str, max_w: f32) -> Vec<u16> {
+        let dwrite = self.dwrite;
+        let format = self.format;
+        let measure_w = |w: &[u16]| -> f32 {
+            let mut m = DWriteTextMetrics::default();
+            unsafe {
+                let tl = Self::text_layout_w(dwrite, format, w, 1e5, false);
+                if !tl.is_null() {
+                    IDWriteTextLayout::get_metrics(tl, &mut m);
+                    com_release(tl);
+                }
+            }
+            m.width_including_trailing_whitespace
+        };
+
+        let t = to_wide_units(text);
+        if measure_w(&t) <= max_w + 0.5 {
+            return t;
+        }
+        let ellipsis = [0x2026u16];
+        if measure_w(&ellipsis) > max_w + 0.5 {
+            return Vec::new();
+        }
+        let mut bounds = vec![0usize];
+        unsafe {
+            let full = Self::text_layout_w(dwrite, format, &t, 1e5, false);
+            if !full.is_null() {
+                let mut count: u32 = 0;
+                IDWriteTextLayout::get_cluster_metrics(full, ptr::null_mut(), 0, &mut count);
+                if count > 0 {
+                    let mut clusters = vec![DWriteClusterMetrics::default(); count as usize];
+                    if succeeded(IDWriteTextLayout::get_cluster_metrics(
+                        full,
+                        clusters.as_mut_ptr(),
+                        count,
+                        &mut count,
+                    )) {
+                        let mut pos = 0usize;
+                        for c in clusters.iter().take(count as usize) {
+                            if pos >= t.len() {
+                                break;
+                            }
+                            pos = (pos + c.length as usize).min(t.len());
+                            if pos > *bounds.last().unwrap() {
+                                bounds.push(pos);
+                            }
+                        }
+                    }
+                }
+                com_release(full);
+            }
+        }
+        if *bounds.last().unwrap() < t.len() {
+            bounds.truncate(1);
+            let mut i = 0usize;
+            while i < t.len() {
+                let step = if i + 1 < t.len()
+                    && is_high_surrogate(t[i])
+                    && is_low_surrogate(t[i + 1])
+                {
+                    2
+                } else {
+                    1
+                };
+                i += step;
+                bounds.push(i);
+            }
+        }
+
+        let mut lo = 0usize;
+        let mut hi = bounds.len() - 1;
+        let mut cand = Vec::with_capacity(t.len() + 1);
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2;
+            cand.clear();
+            cand.extend_from_slice(&t[..bounds[mid]]);
+            cand.push(0x2026);
+            if measure_w(&cand) <= max_w + 0.5 {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        let mut prefix = t[..bounds[lo]].to_vec();
+        while let Some(&back) = prefix.last() {
+            if matches!(back, 0x0020 | 0x0009 | 0x002D | 0x2010 | 0x2013 | 0x2014) {
+                prefix.pop();
+            } else {
+                break;
+            }
+        }
+        prefix.push(0x2026);
+        prefix
+    }
+
+    fn draw(&mut self) {
+        if self.hwnd.is_null() || !self.ensure_graphics() {
+            return;
+        }
+        let w = self.layout.width.ceil() as i32;
+        let h = self.layout.height.ceil() as i32;
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        // Lazily load pig bitmap before borrowing self.layout.
+        let pig_bmp = if !self.layout.pig_box.is_empty() {
+            self.pig()
+        } else {
+            ptr::null_mut()
+        };
+
+        unsafe {
+            let bi = BitmapInfo {
+                bmi_header: BitmapInfoHeader {
+                    bi_size: std::mem::size_of::<BitmapInfoHeader>() as DWORD,
+                    bi_width: w,
+                    bi_height: -h,
+                    bi_planes: 1,
+                    bi_bit_count: 32,
+                    bi_compression: BI_RGB,
+                    ..BitmapInfoHeader::default()
+                },
+                bmi_colors: [0],
+            };
+            let mut bits: *mut c_void = ptr::null_mut();
+            let screen = GetDC(ptr::null_mut());
+            let dc = CreateCompatibleDC(screen);
+            let bitmap = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+            let old = SelectObject(dc, bitmap);
+            let all = Rect {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            };
+
+            if !bitmap.is_null() && succeeded(ID2D1DCRenderTarget::bind_dc(self.target, dc, &all)) {
+                let s = self.style.scale;
+                let border = (K_BORDER * s).round();
+                let pad = (K_HILITE_PADDING * s).round();
+                let mut brush: *mut ID2D1SolidColorBrush = ptr::null_mut();
+                ID2D1DCRenderTarget::begin_draw(self.target);
+                let clear = D2D1ColorF::from_rgb(0, 0.0);
+                ID2D1DCRenderTarget::clear(self.target, &clear);
+                let back_c = D2D1ColorF::from_rgb(self.style.colors.back, 1.0);
+                ID2D1DCRenderTarget::create_solid_color_brush(self.target, &back_c, &mut brush);
+
+                if !brush.is_null() {
+                    let target = self.target;
+                    let round_stroke = self.round;
+                    let set_color = |rgb: u32| {
+                        let c = D2D1ColorF::from_rgb(rgb, 1.0);
+                        ID2D1SolidColorBrush::set_color(brush, &c);
+                    };
+                    let fill_pill = |b: &LayoutBox, inflate: f32, radius: f32, rgb: u32| {
+                        set_color(rgb);
+                        let rr = D2D1RoundedRect {
+                            rect: D2D1RectF {
+                                left: b.l - inflate,
+                                top: b.t - inflate,
+                                right: b.r + inflate,
+                                bottom: b.b + inflate,
+                            },
+                            radius_x: radius,
+                            radius_y: radius,
+                        };
+                        ID2D1DCRenderTarget::fill_rounded_rectangle(target, &rr, brush);
+                    };
+                    let draw_text = |t: &str, b: &LayoutBox, rgb: u32, constrain: bool| {
+                        if constrain && b.is_empty() {
+                            return;
+                        }
+                        let w_units = if constrain {
+                            let trimmed = self.trim_for_ellipsis(t, (b.r - b.l).max(0.0));
+                            if trimmed.is_empty() {
+                                return;
+                            }
+                            trimmed
+                        } else {
+                            to_wide_units(t)
+                        };
+                        let tl = if constrain {
+                            Self::text_layout_w(
+                                self.dwrite,
+                                self.format,
+                                &w_units,
+                                (b.r - b.l).max(0.0),
+                                true,
+                            )
+                        } else {
+                            Self::text_layout_w(self.dwrite, self.format, &w_units, 1e5, false)
+                        };
+                        if tl.is_null() {
+                            return;
+                        }
+                        set_color(rgb);
+                        let opts = if constrain {
+                            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP
+                        } else {
+                            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT
+                        };
+                        ID2D1DCRenderTarget::draw_text_layout(
+                            target,
+                            D2D1Point2F { x: b.l, y: b.t },
+                            tl,
+                            brush,
+                            opts,
+                        );
+                        com_release(tl);
+                    };
+
+                    // Card and border
+                    let card = D2D1RoundedRect {
+                        rect: D2D1RectF {
+                            left: border / 2.0,
+                            top: border / 2.0,
+                            right: self.layout.width - border / 2.0,
+                            bottom: self.layout.height - border / 2.0,
+                        },
+                        radius_x: K_CORNER_RADIUS * s,
+                        radius_y: K_CORNER_RADIUS * s,
+                    };
+                    set_color(self.style.colors.back);
+                    ID2D1DCRenderTarget::fill_rounded_rectangle(target, &card, brush);
+                    set_color(if self.pill_border != 0 {
+                        self.pill_border
+                    } else {
+                        self.style.colors.border
+                    });
+                    ID2D1DCRenderTarget::draw_rounded_rectangle(
+                        target,
+                        &card,
+                        brush,
+                        border,
+                        ptr::null_mut(),
+                    );
+
+                    // Preedit row
+                    for (i, seg) in self.layout.preedit.iter().enumerate() {
+                        let hi = i as i32 == self.preedit_highlight;
+                        if hi {
+                            fill_pill(
+                                &self.layout.preedit_boxes[i],
+                                pad,
+                                K_ROUND_CORNER * s,
+                                self.style.colors.hilite_back,
+                            );
+                        }
+                        draw_text(
+                            seg,
+                            &self.layout.preedit_boxes[i],
+                            if hi {
+                                self.style.colors.hilite_text
+                            } else {
+                                self.style.colors.text
+                            },
+                            false,
+                        );
+                    }
+                    if !self.layout.aux.is_empty() {
+                        draw_text(
+                            &self.layout.aux,
+                            &self.layout.aux_box,
+                            self.style.colors.text,
+                            true,
+                        );
+                    }
+                    if !self.layout.divider_box.is_empty() {
+                        let div_c = D2D1ColorF::from_rgb(
+                            self.style.colors.text,
+                            if self.style.picnic { 0.20 } else { 0.16 },
+                        );
+                        ID2D1SolidColorBrush::set_color(brush, &div_c);
+                        let dr = D2D1RectF {
+                            left: self.layout.divider_box.l,
+                            top: self.layout.divider_box.t,
+                            right: self.layout.divider_box.r,
+                            bottom: self.layout.divider_box.b,
+                        };
+                        ID2D1DCRenderTarget::fill_rectangle(target, &dr, brush);
+                    }
+
+                    // Candidates
+                    for (i, c) in self.layout.cells.iter().enumerate() {
+                        let hi = i as i32 == self.cursor;
+                        if hi {
+                            let hb = self.layout.highlight_box(i);
+                            fill_pill(
+                                &hb,
+                                pad,
+                                K_ROUND_CORNER * s,
+                                self.style.colors.cand_hilite_back,
+                            );
+                        }
+                        let fg = if hi {
+                            self.style.colors.cand_hilite_text
+                        } else {
+                            self.style.colors.cand_text
+                        };
+                        let label_fg = if self.layout.expanded && !hi {
+                            self.style.colors.comment
+                        } else {
+                            fg
+                        };
+                        if !c.label.is_empty() {
+                            draw_text(&c.label, &c.label_box, label_fg, false);
+                        }
+                        draw_text(&c.text, &c.text_box, fg, c.ellipsize_text);
+                        if !c.comment.is_empty() && !c.comment_box.is_empty() {
+                            draw_text(
+                                &c.comment,
+                                &c.comment_box,
+                                if hi { fg } else { self.style.colors.comment },
+                                c.ellipsize_comment,
+                            );
+                        }
+                    }
+
+                    // Page arrows
+                    let draw_chevron = |b: &LayoutBox, right: bool, there: bool| {
+                        if b.is_empty() {
+                            return;
+                        }
+                        let half = ((b.b - b.t) * K_CHEVRON_HEIGHT / 2.0).round();
+                        let cx = (b.l + b.r) / 2.0;
+                        let cy = (b.t + b.b) / 2.0;
+                        let dx = (half / 2.0) * if right { 1.0 } else { -1.0 };
+                        set_color(if there {
+                            self.style.colors.text
+                        } else {
+                            self.style.colors.faint
+                        });
+                        let stroke = (self.style.font_px * K_CHEVRON_STROKE).max(1.5);
+                        ID2D1DCRenderTarget::draw_line(
+                            target,
+                            D2D1Point2F {
+                                x: cx - dx,
+                                y: cy - half,
+                            },
+                            D2D1Point2F { x: cx + dx, y: cy },
+                            brush,
+                            stroke,
+                            round_stroke,
+                        );
+                        ID2D1DCRenderTarget::draw_line(
+                            target,
+                            D2D1Point2F { x: cx + dx, y: cy },
+                            D2D1Point2F {
+                                x: cx - dx,
+                                y: cy + half,
+                            },
+                            brush,
+                            stroke,
+                            round_stroke,
+                        );
+                    };
+                    draw_chevron(&self.layout.prev_box, false, self.layout.has_prev);
+                    draw_chevron(&self.layout.next_box, true, self.layout.has_next);
+
+                    // Expand / collapse chevron
+                    if !self.layout.expand_box.is_empty() {
+                        let b = &self.layout.expand_box;
+                        let half = ((b.b - b.t) * K_CHEVRON_HEIGHT / 2.0).round();
+                        let cx = (b.l + b.r) / 2.0;
+                        let cy = (b.t + b.b) / 2.0;
+                        let dy = (half / 2.0) * if self.layout.expanded { -1.0 } else { 1.0 };
+                        set_color(self.style.colors.text);
+                        let stroke = (self.style.font_px * K_CHEVRON_STROKE).max(1.5);
+                        ID2D1DCRenderTarget::draw_line(
+                            target,
+                            D2D1Point2F {
+                                x: cx - half,
+                                y: cy - dy,
+                            },
+                            D2D1Point2F { x: cx, y: cy + dy },
+                            brush,
+                            stroke,
+                            round_stroke,
+                        );
+                        ID2D1DCRenderTarget::draw_line(
+                            target,
+                            D2D1Point2F { x: cx, y: cy + dy },
+                            D2D1Point2F {
+                                x: cx + half,
+                                y: cy - dy,
+                            },
+                            brush,
+                            stroke,
+                            round_stroke,
+                        );
+                    }
+
+                    // Picnic pig
+                    if !self.layout.pig_box.is_empty() && !pig_bmp.is_null() {
+                        let dest = D2D1RectF {
+                            left: self.layout.pig_box.l,
+                            top: self.layout.pig_box.t,
+                            right: self.layout.pig_box.r,
+                            bottom: self.layout.pig_box.b,
+                        };
+                        ID2D1DCRenderTarget::draw_bitmap(
+                            target,
+                            pig_bmp,
+                            &dest,
+                            1.0,
+                            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                        );
+                    }
+                    com_release(brush);
+                }
+
+                if ID2D1DCRenderTarget::end_draw(self.target) == D2DERR_RECREATE_TARGET {
+                    self.discard_device_resources();
+                }
+            }
+
+            let mut r = Rect::default();
+            GetWindowRect(self.hwnd, &mut r);
+            let src = Point { x: 0, y: 0 };
+            let pos = Point {
+                x: r.left,
+                y: r.top,
+            };
+            let size = Size { cx: w, cy: h };
+            let blend = BlendFunction {
+                blend_op: AC_SRC_OVER,
+                blend_flags: 0,
+                source_constant_alpha: 255,
+                alpha_format: AC_SRC_ALPHA,
+            };
+            UpdateLayeredWindow(
+                self.hwnd,
+                screen,
+                &pos,
+                &size,
+                dc,
+                &src,
+                0,
+                &blend,
+                ULW_ALPHA,
+            );
+            SelectObject(dc, old);
+            if !bitmap.is_null() {
+                DeleteObject(bitmap);
+            }
+            DeleteDC(dc);
+            ReleaseDC(ptr::null_mut(), screen);
+        }
+    }
+
+    fn place_args(&self, caret: &Rect) -> (HWND, i32, i32, i32, i32) {
+        let work = work_area(caret);
+        let w = self.layout.width.ceil() as i32;
+        let h = self.layout.height.ceil() as i32;
+        let x = caret.left.clamp(work.left, work.left.max(work.right - w));
+        let mut y = caret.bottom;
+        if y + h > work.bottom {
+            y = caret.top - h;
+        }
+        y = y.clamp(work.top, work.top.max(work.bottom - h));
+        (self.hwnd, x, y, w, h)
+    }
+
+    fn expanded_metrics(&self) -> ExpandedGridMetrics {
+        ExpandedGridMetrics {
+            visible_count: self.layout.cells.len() as i32,
+            grid_cols: self.layout.grid_cols,
+            rows: self
+                .layout
+                .rows
+                .iter()
+                .map(|r| ExpandedRow {
+                    start: r.start,
+                    end: r.end,
+                })
+                .collect(),
+            cell_center_x: self
+                .layout
+                .cells
+                .iter()
+                .map(|c| (c.all.l + c.all.r) * 0.5)
+                .collect(),
+        }
+    }
+
+    fn collapse_inner(&mut self, clear_swallow: bool) {
+        self.expanded.collapse(!clear_swallow);
+        self.expanded_items.clear();
+        self.expanded_has_more = false;
+    }
+}
+
+pub struct CandidateWindow {
+    service: *const TextService,
+    inner: RefCell<Inner>,
+}
+
+impl CandidateWindow {
+    pub fn new(service: *const TextService) -> Box<Self> {
+        Box::new(Self {
+            service,
+            inner: RefCell::new(Inner::default()),
+        })
+    }
+
+    unsafe fn service(&self) -> &TextService {
+        &*self.service
+    }
+
+    pub fn noticing(&self) -> bool {
+        self.inner.borrow().noticing
+    }
+
+    pub fn has_expanded_key(&self) -> bool {
+        let g = self.inner.borrow();
+        g.expanded.active() || g.expanded.has_swallowed()
+    }
+
+    pub fn expanded_page_start(&self) -> i32 {
+        self.inner.borrow().expanded.page_start()
+    }
+
+    pub fn expanded_fetch_count(&self) -> i32 {
+        self.inner.borrow().expanded.fetch_count()
+    }
+
+    pub fn collapse(&self, clear_swallow: bool) {
+        self.inner.borrow_mut().collapse_inner(clear_swallow);
+    }
+
+    pub fn hide(&self) {
+        self.hide_window(true);
+    }
+
+    fn hide_window(&self, clear_swallow: bool) {
+        let hwnd = {
+            let mut g = self.inner.borrow_mut();
+            g.collapse_inner(clear_swallow);
+            g.noticing = false;
+            g.word.clear();
+            g.wheel = 0;
+            g.hwnd
+        };
+        if !hwnd.is_null() {
+            unsafe {
+                KillTimer(hwnd, K_NOTICE_TIMER);
+                ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
+
+    pub fn show(&self, reply: &Reply, preedit_row: bool, caret: &Rect) {
+        let self_ptr = self as *const Self;
+        let mut fetch_expanded: Option<(i32, i32)> = None;
+        let mut hide_empty = false;
+        let mut show_args: Option<(HWND, i32, i32, i32, i32)> = None;
+
+        {
+            let _screen = ScreenPixels::enter();
+            let mut g = self.inner.borrow_mut();
+            g.pill_border = 0;
+            if reply.page_size > 0 {
+                g.last_page_size = reply.page_size;
+            }
+            g.last_highlighted = reply.highlighted;
+
+            let mut segments = Vec::with_capacity(reply.preedit.segments.len());
+            let mut highlight = -1i32;
+            for seg in &reply.preedit.segments {
+                if seg.highlight {
+                    highlight = segments.len() as i32;
+                }
+                segments.push(seg.text.clone());
+            }
+            let w = page_word(&segments, highlight, reply.lang == Lang::Chinese);
+
+            if g.expanded.active() {
+                if !g.style.vertical && !reply.page.is_empty() && w == g.word {
+                    g.caret = *caret;
+                    fetch_expanded = Some((g.expanded.page_start(), g.expanded.fetch_count()));
+                } else {
+                    g.collapse_inner(false);
+                }
+            }
+
+            if fetch_expanded.is_none() {
+                g.layout.expanded = false;
+                g.layout.max_rows = 0;
+                g.layout.forced_cols = 0;
+                g.layout.cursor = -1;
+                g.layout.preedit.clear();
+                g.preedit_highlight = -1;
+                if preedit_row {
+                    for seg in &reply.preedit.segments {
+                        if seg.highlight {
+                            g.preedit_highlight = g.layout.preedit.len() as i32;
+                        }
+                        g.layout.preedit.push(seg.text.clone());
+                    }
+                }
+                g.layout.aux = reply.aux.clone();
+                g.layout.cells.clear();
+                for (i, item) in reply.page.items.iter().enumerate() {
+                    let mut label = String::new();
+                    if let Some(raw_lbl) = reply.page.labels.get(i) {
+                        label = raw_lbl.trim_end_matches(' ').to_owned();
+                        if !label.is_empty() && !label.ends_with('.') {
+                            label.push('.');
+                        }
+                    }
+                    g.layout
+                        .cells
+                        .push(LayoutCell::new(label, &item.text, &item.comment));
+                }
+                g.layout.has_prev = reply.page.has_prev;
+                g.layout.has_next = reply.page.has_next;
+                g.cursor = reply.page.cursor;
+                if g.layout.cells.is_empty()
+                    && g.layout.preedit.is_empty()
+                    && g.layout.aux.is_empty()
+                {
+                    hide_empty = true;
+                } else if g.create(self_ptr) {
+                    unsafe { KillTimer(g.hwnd, K_NOTICE_TIMER) };
+                    g.noticing = false;
+                    let shown = unsafe { IsWindowVisible(g.hwnd) != 0 };
+                    let dpi = dpi_at(caret);
+                    let rescaled = shown && dpi != g.style.dpi;
+                    if !g.style_loaded || !shown || rescaled {
+                        g.load_style(dpi);
+                    }
+                    g.layout.keep_width = if shown && !rescaled && w == g.word {
+                        g.layout.width
+                    } else {
+                        0.0
+                    };
+                    g.word = w;
+                    g.caret = *caret;
+                    g.run_layout(caret);
+                    show_args = Some(g.place_args(caret));
+                }
+            }
+        }
+
+        if let Some((off, cnt)) = fetch_expanded {
+            unsafe { self.service().fetch_expanded(off, cnt) };
+            return;
+        }
+        if hide_empty {
+            self.hide_window(false);
+            return;
+        }
+        if let Some((hwnd, x, y, w, h)) = show_args {
+            let _screen = ScreenPixels::enter();
+            unsafe {
+                SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
+            }
+            self.inner.borrow_mut().draw();
+            unsafe {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+
+    pub fn show_expanded(&self, reply: &Reply, preedit_row: bool, caret: &Rect) {
+        let self_ptr = self as *const Self;
+        let mut refetch_zero: Option<i32> = None;
+        let mut show_args: Option<(HWND, i32, i32, i32, i32)> = None;
+
+        {
+            let _screen = ScreenPixels::enter();
+            let mut g = self.inner.borrow_mut();
+            if !g.expanded.active() {
+                return;
+            }
+            if reply.page_size > 0 {
+                g.last_page_size = reply.page_size;
+            }
+            g.last_highlighted = reply.highlighted;
+            if reply.page.items.is_empty() {
+                if g.expanded.page_start() > 0 {
+                    let locked = g.expanded.locked_width();
+                    g.expanded.enter(0, 0, locked);
+                    refetch_zero = Some(g.expanded.fetch_count());
+                } else {
+                    g.collapse_inner(false);
+                }
+            } else {
+                g.expanded_items = reply.page.items.clone();
+                g.expanded_has_more = reply.has_more;
+                let fetched_len = g.expanded_items.len() as i32;
+                let has_more = g.expanded_has_more;
+                g.expanded.set_fetch_result(fetched_len, has_more);
+
+                g.pill_border = 0;
+                g.layout.expanded = true;
+                g.layout.max_rows = EXPANDED_ROWS;
+                g.layout.forced_cols = g.expanded.forced_cols();
+                g.layout.cursor = g.expanded.cursor();
+                g.layout.preedit.clear();
+                g.preedit_highlight = -1;
+                if preedit_row {
+                    for seg in &reply.preedit.segments {
+                        if seg.highlight {
+                            g.preedit_highlight = g.layout.preedit.len() as i32;
+                        }
+                        g.layout.preedit.push(seg.text.clone());
+                    }
+                }
+                g.layout.aux = reply.aux.clone();
+
+                if g.create(self_ptr) {
+                    unsafe { KillTimer(g.hwnd, K_NOTICE_TIMER) };
+                    g.noticing = false;
+                    let dpi = dpi_at(caret);
+                    let mut aborted = false;
+                    if !g.style_loaded || dpi != g.style.dpi {
+                        let old_scale = if g.style.scale > 0.0 {
+                            g.style.scale
+                        } else {
+                            1.0
+                        };
+                        g.load_style(dpi);
+                        if g.style.vertical {
+                            g.collapse_inner(false);
+                            aborted = true;
+                        } else if old_scale > 0.0 && g.style.scale != old_scale {
+                            let new_w = g.expanded.locked_width() * g.style.scale / old_scale;
+                            g.expanded.set_locked_width(new_w);
+                        }
+                    }
+                    if !aborted {
+                        g.caret = *caret;
+                        for _ in 0..8 {
+                            g.layout.cells = g
+                                .expanded_items
+                                .iter()
+                                .map(|item| LayoutCell::new("", &item.text, &item.comment))
+                                .collect();
+                            g.layout.has_prev = g.expanded.has_prev();
+                            g.layout.has_next = g.expanded_has_more;
+                            g.layout.keep_width = g.expanded.locked_width();
+                            g.run_layout(caret);
+                            let vis = g.layout.cells.len() as i32;
+                            let trim = g.expanded.align_backward_trim(vis);
+                            if trim <= 0 || trim >= g.expanded_items.len() as i32 {
+                                break;
+                            }
+                            g.expanded_items.drain(0..trim as usize);
+                        }
+                        let metrics = g.expanded_metrics();
+                        let cur = g.expanded.apply_metrics(&metrics);
+                        g.cursor = cur;
+                        g.update_active_row(cur);
+                        show_args = Some(g.place_args(caret));
+                    }
+                }
+            }
+        }
+
+        if let Some(cnt) = refetch_zero {
+            unsafe { self.service().fetch_expanded(0, cnt) };
+            return;
+        }
+        if let Some((hwnd, x, y, w, h)) = show_args {
+            let _screen = ScreenPixels::enter();
+            unsafe {
+                SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
+            }
+            self.inner.borrow_mut().draw();
+            unsafe {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+
+    pub fn handle_expanded_key(&self, key: &Key) -> ExpandedKeyResult {
+        let mut g = self.inner.borrow_mut();
+        if !g.expanded.active() && !g.expanded.has_swallowed() {
+            return ExpandedKeyResult::default();
+        }
+        let metrics = g.expanded_metrics();
+        let fallback = g.last_page_size.max(1);
+        let res = g.expanded.handle_key(key, &metrics, fallback);
+        if res.kind == ExpandedKeyKind::Redraw {
+            let cur = g.expanded.cursor();
+            g.cursor = cur;
+            let _screen = ScreenPixels::enter();
+            g.update_active_row(cur);
+            g.draw();
+        } else if res.kind == ExpandedKeyKind::PassThrough && !key.release && !is_modifier(key.sym) {
+            g.collapse_inner(false);
+        }
+        res
+    }
+
+    pub fn notice(&self, text: &str, icon: &str, caret: &Rect) {
+        let self_ptr = self as *const Self;
+        let show_args = {
+            let _screen = ScreenPixels::enter();
+            let mut g = self.inner.borrow_mut();
+            g.collapse_inner(false);
+            if text.is_empty() || !g.create(self_ptr) {
+                return;
+            }
+            g.load_style(dpi_at(caret));
+            g.pill_border = if g.style.picnic {
+                keycap::base(icon)
+            } else {
+                0
+            };
+            g.layout.expanded = false;
+            g.layout.max_rows = 0;
+            g.layout.forced_cols = 0;
+            g.layout.cursor = -1;
+            g.layout.preedit = vec![text.to_owned()];
+            g.preedit_highlight = -1;
+            g.layout.aux.clear();
+            g.layout.cells.clear();
+            g.layout.has_prev = false;
+            g.layout.has_next = false;
+            g.layout.keep_width = 0.0;
+            g.word.clear();
+            g.caret = *caret;
+            g.run_layout(caret);
+            g.noticing = true;
+            g.place_args(caret)
+        };
+        let (hwnd, x, y, w, h) = show_args;
+        let _screen = ScreenPixels::enter();
+        unsafe {
+            SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
+        }
+        self.inner.borrow_mut().draw();
+        unsafe {
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            SetTimer(hwnd, K_NOTICE_TIMER, K_NOTICE_MS, None);
+        }
+    }
+
+    fn rescale(&self, dpi: UINT) {
+        let show_args = {
+            let mut g = self.inner.borrow_mut();
+            if dpi == g.style.dpi {
+                return;
+            }
+            let old_scale = if g.style.scale > 0.0 {
+                g.style.scale
+            } else {
+                1.0
+            };
+            g.load_style(dpi);
+            if g.hwnd.is_null() || unsafe { IsWindowVisible(g.hwnd) == 0 } {
+                return;
+            }
+            let caret = g.caret;
+            if g.expanded.active() {
+                if g.style.vertical {
+                    g.collapse_inner(false);
+                    return;
+                }
+                let new_w = g.expanded.locked_width() * g.style.scale / old_scale;
+                g.expanded.set_locked_width(new_w);
+                g.layout.cells = g
+                    .expanded_items
+                    .iter()
+                    .map(|item| LayoutCell::new("", &item.text, &item.comment))
+                    .collect();
+                g.layout.has_prev = g.expanded.has_prev();
+                g.layout.has_next = g.expanded_has_more;
+                g.layout.forced_cols = g.expanded.forced_cols();
+                g.layout.keep_width = g.expanded.locked_width();
+                g.run_layout(&caret);
+                let metrics = g.expanded_metrics();
+                let cur = g.expanded.apply_metrics(&metrics);
+                g.cursor = cur;
+                g.update_active_row(cur);
+            } else {
+                g.layout.keep_width = 0.0;
+                g.run_layout(&caret);
+            }
+            g.place_args(&caret)
+        };
+        let (hwnd, x, y, w, h) = show_args;
+        unsafe {
+            SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
+        }
+        self.inner.borrow_mut().draw();
+    }
+
+    fn page(&self, next: bool) {
+        let action = {
+            let mut g = self.inner.borrow_mut();
+            if g.expanded.active() {
+                let visible = g.layout.cells.len() as i32;
+                let cols = g.layout.grid_cols;
+                let fallback = g.last_page_size.max(1);
+                let moved = if next {
+                    g.expanded.page_next(visible, cols)
+                } else {
+                    g.expanded.page_prev(visible, fallback)
+                };
+                if moved {
+                    Some((true, g.expanded.page_start(), g.expanded.fetch_count()))
+                } else {
+                    None
+                }
+            } else if (next && g.layout.has_next) || (!next && g.layout.has_prev) {
+                Some((false, 0, 0))
+            } else {
+                None
+            }
+        };
+        if let Some((is_expanded, start, count)) = action {
+            unsafe {
+                if is_expanded {
+                    self.service().fetch_expanded(start, count);
+                } else {
+                    self.service().page(next);
+                }
+            }
+        }
+    }
+
+    fn enter_expanded(&self) {
+        let fetch = {
+            let mut g = self.inner.borrow_mut();
+            if g.style.vertical || g.layout.cells.is_empty() {
+                return;
+            }
+            let ps = g.last_page_size.max(1);
+            let h = if g.last_highlighted >= 0 {
+                g.last_highlighted
+            } else {
+                g.cursor.max(0)
+            };
+            let collapsed_start = (h / ps) * ps;
+            let width = g.layout.width;
+            g.expanded.enter(collapsed_start, h, width);
+            (g.expanded.page_start(), g.expanded.fetch_count())
+        };
+        unsafe { self.service().fetch_expanded(fetch.0, fetch.1) };
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: UINT,
+        w_param: WPARAM,
+        l_param: LPARAM,
+    ) -> LRESULT {
+        let self_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const CandidateWindow;
+        match msg {
+            WM_MOUSEACTIVATE => return MA_NOACTIVATE,
+            WM_DPICHANGED => {
+                if !self_ptr.is_null() {
+                    let _screen = ScreenPixels::enter();
+                    (*self_ptr).rescale((w_param & 0xffff) as UINT);
+                }
+                return 0;
+            }
+            WM_TIMER => {
+                if !self_ptr.is_null() && w_param == K_NOTICE_TIMER {
+                    (*self_ptr).hide();
+                }
+                return 0;
+            }
+            WM_LBUTTONUP => {
+                if !self_ptr.is_null() {
+                    let this = &*self_ptr;
+                    let x = (l_param as u16 as i16) as f32;
+                    let y = ((l_param >> 16) as u16 as i16) as f32;
+                    let (at, active, global_cur, page_start) = {
+                        let g = this.inner.borrow();
+                        (
+                            g.layout.hit(x, y),
+                            g.expanded.active(),
+                            g.expanded.global_cursor(),
+                            g.expanded.page_start(),
+                        )
+                    };
+                    if at == HIT_EXPAND {
+                        if !active {
+                            this.enter_expanded();
+                        } else {
+                            this.collapse(false);
+                            this.service().collapse_expanded(global_cur);
+                        }
+                    } else if active {
+                        if at >= 0 {
+                            this.collapse(false);
+                            this.service().select_at(page_start + at);
+                        } else if at == HIT_PREV || at == HIT_NEXT {
+                            this.page(at == HIT_NEXT);
+                        }
+                    } else if at >= 0 {
+                        this.service().select(at);
+                    } else if at == HIT_PREV || at == HIT_NEXT {
+                        this.page(at == HIT_NEXT);
+                    }
+                }
+                return 0;
+            }
+            WM_MOUSEWHEEL => {
+                if !self_ptr.is_null() {
+                    let this = &*self_ptr;
+                    let delta = ((w_param >> 16) as u16 as i16) as i32;
+                    let mut steps = Vec::new();
+                    {
+                        let mut g = this.inner.borrow_mut();
+                        g.wheel += delta;
+                        while g.wheel >= WHEEL_DELTA || g.wheel <= -WHEEL_DELTA {
+                            let next = g.wheel < 0;
+                            g.wheel += if next { WHEEL_DELTA } else { -WHEEL_DELTA };
+                            steps.push(next);
+                        }
+                    }
+                    for next in steps {
+                        this.page(next);
+                    }
+                }
+                return 0;
+            }
+            _ => {}
+        }
+        DefWindowProcW(hwnd, msg, w_param, l_param)
+    }
+}
+
+impl Drop for CandidateWindow {
+    fn drop(&mut self) {
+        let g = self.inner.get_mut();
+        unsafe {
+            if !g.hwnd.is_null() {
+                SetWindowLongPtrW(g.hwnd, GWLP_USERDATA, 0);
+                DestroyWindow(g.hwnd);
+                g.hwnd = ptr::null_mut();
+            }
+            com_release(g.pig);
+            com_release(g.target);
+            com_release(g.round);
+            com_release(g.format);
+            com_release(g.dwrite);
+            com_release(g.d2d);
+        }
+    }
+}

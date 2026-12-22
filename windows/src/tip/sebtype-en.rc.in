@@ -1,5 +1,0 @@
-// SebType on Windows: the English text service's resources (CMake fills in the path). Apache-2.0, SebType.
-#include "resource.h"
-
-// The English tray icon windows/make_icons.py made from pc/icons.
-IDI_EN ICON "@ICONS@/en.ico"

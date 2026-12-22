@@ -73,12 +73,12 @@ jobs:
       # ja.dict (copied fresh from git after cache restore so the cache entry stays tiny, #727).
       - id: inputs
         run: |
-          "hash=${{ hashFiles('windows/**', 'core/include/**', 'Cargo.toml', 'Cargo.lock', 'crates/sebtype-core/**', 'crates/sebtype-lm/**', 'crates/sebtype-pinyin/**', 'crates/sebtype-wubi/**', 'crates/sebtype-japanese/**', 'crates/sebtype-win-server/**', 'pc/icons/**', 'data/chinese/LICENSE', 'data/chinese/SOURCE.txt', 'data/wubi/LICENSE', 'data/wubi/SOURCE.txt', 'data/japanese/LICENSE', 'data/japanese/SOURCE.txt') }}" >> $env:GITHUB_OUTPUT
+          "hash=${{ hashFiles('windows/**', 'Cargo.toml', 'Cargo.lock', 'crates/sebtype-core/**', 'crates/sebtype-lm/**', 'crates/sebtype-pinyin/**', 'crates/sebtype-wubi/**', 'crates/sebtype-japanese/**', 'crates/sebtype-win-server/**', 'crates/sebtype-win-tip/**', 'pc/icons/**', 'data/chinese/LICENSE', 'data/chinese/SOURCE.txt', 'data/wubi/LICENSE', 'data/wubi/SOURCE.txt', 'data/japanese/LICENSE', 'data/japanese/SOURCE.txt') }}" >> $env:GITHUB_OUTPUT
       - uses: actions/cache/restore@v4
         id: built
         with:
           path: out/service
-          key: service-build-v6-${{ steps.toolchain.outputs.msvc }}-${{ steps.toolchain.outputs.rustc }}-${{ steps.inputs.outputs.hash }}
+          key: service-build-v7-${{ steps.toolchain.outputs.msvc }}-${{ steps.toolchain.outputs.rustc }}-${{ steps.inputs.outputs.hash }}
       - uses: Swatinem/rust-cache@v2
         if: steps.built.outputs.cache-hit != 'true'
         with:
@@ -95,7 +95,7 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         with:
           path: out/service
-          key: service-build-v6-${{ steps.toolchain.outputs.msvc }}-${{ steps.toolchain.outputs.rustc }}-${{ steps.inputs.outputs.hash }}
+          key: service-build-v7-${{ steps.toolchain.outputs.msvc }}-${{ steps.toolchain.outputs.rustc }}-${{ steps.inputs.outputs.hash }}
       - name: Stage model and dictionaries
         run: Copy-Item engines/sebtype-lm/chinese.sblm, engines/sebtype-lm/japanese.sblm, data/chinese/zh.dict, data/wubi/wb86.dict, data/japanese/ja.dict out/service/ -Force
       - uses: actions/upload-artifact@v4

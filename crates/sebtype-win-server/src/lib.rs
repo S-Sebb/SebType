@@ -10,7 +10,7 @@ pub mod server_context;
 
 #[cfg(windows)]
 pub mod pipe;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "server"))]
 pub mod server;
 #[cfg(windows)]
 pub(crate) mod win32;

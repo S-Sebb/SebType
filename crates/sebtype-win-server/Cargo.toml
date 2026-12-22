@@ -12,15 +12,25 @@ path = "src/lib.rs"
 [[bin]]
 name = "sebtype-server"
 path = "src/main.rs"
+required-features = ["server"]
+
+[features]
+default = ["server"]
+server = [
+    "dep:sebtype-japanese",
+    "dep:sebtype-lm",
+    "dep:sebtype-pinyin",
+    "dep:sebtype-wubi",
+]
 
 [dependencies]
 sebtype-core = { path = "../sebtype-core" }
 
 [target.'cfg(windows)'.dependencies]
-sebtype-japanese = { path = "../sebtype-japanese" }
-sebtype-lm = { path = "../sebtype-lm" }
-sebtype-pinyin = { path = "../sebtype-pinyin" }
-sebtype-wubi = { path = "../sebtype-wubi" }
+sebtype-japanese = { path = "../sebtype-japanese", optional = true }
+sebtype-lm = { path = "../sebtype-lm", optional = true }
+sebtype-pinyin = { path = "../sebtype-pinyin", optional = true }
+sebtype-wubi = { path = "../sebtype-wubi", optional = true }
 
 [dev-dependencies]
 sebtype-pinyin = { path = "../sebtype-pinyin" }
