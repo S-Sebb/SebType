@@ -1,22 +1,17 @@
-//! Sync with the user's own server (#12, #180), as the phone does (#14): 中文's learned words through
-//! Rime's sync folder, its My words (#272) and the Japanese dictionary, by sync-server/sebtype_sync.py's own pull and push.
-//! The server and username are kept in SebType's folder (sync.json, with the last sync's outcome); the
-//! password only in the system's keyring (Secret Service, Credential Manager), handed to the client on
-//! its stdin. The schedule (platform::schedule) runs `sebtype-configurator --sync` every half hour, and
-//! on Linux the network trigger runs `--network-changed` (network_changed).
+//! Sync with the user's own server (#12, #180, #870), as the phone does (#14): 中文's learned words
+//! through Rime's sync folder, its My words (#272) and the Japanese dictionary, using the native Rust
+//! sync client ([`crate::sync_client`]). The server and username are kept in SebType's folder
+//! (`sync.json`, with the last sync's outcome); the password only in the system's keyring (Secret
+//! Service, Credential Manager). The schedule (`platform::schedule`) runs `sebtype-configurator --sync`
+//! every half hour, and on Linux the network trigger runs `--network-changed` (`network_changed`).
 
-use crate::{mozc, platform, rime};
+use crate::{mozc, platform, rime, sync_client};
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
-    io::Write,
     path::{Path, PathBuf},
-    process::Stdio,
 };
 
-/// The client, in the binary so the Configurator and its client are always the same version; written
-/// into SebType's folder to run.
-const CLIENT: &str = include_str!("../../../sync-server/sebtype_sync.py");
 const KEYRING_SERVICE: &str = "SebType sync";
 /// Credential Manager names the entry `<user>.<service>`: setup.ps1 deletes it at uninstall.
 const KEYRING_USER: &str = "login";
@@ -127,17 +122,52 @@ pub fn normalize_server(text: &str) -> Option<String> {
         format!("https://{t}")
     };
     let url = url.trim_end_matches('/').to_string();
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) || url.contains(['?', '#']) {
+        return None;
+    }
     let (scheme, rest) = url.split_once("://")?;
     let authority = rest.split('/').next()?;
-    let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next()?,
-        None => authority.split(':').next()?,
+    // Reject embedded credentials/userinfo (`http://127.0.0.1:80@evil.com` must never look loopback).
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let host = if let Some(after_open) = authority.strip_prefix('[') {
+        let (v6, tail) = after_open.split_once(']')?;
+        if v6.is_empty() || v6.contains(['[', ']']) {
+            return None;
+        }
+        if !tail.is_empty() {
+            let port_str = tail.strip_prefix(':')?;
+            let port: u16 = port_str.parse().ok()?;
+            if port == 0 {
+                return None;
+            }
+        }
+        v6
+    } else {
+        if authority.contains(['[', ']']) {
+            return None;
+        }
+        match authority.split_once(':') {
+            Some((h, port_str)) => {
+                if h.is_empty() || port_str.contains(':') {
+                    return None;
+                }
+                let port: u16 = port_str.parse().ok()?;
+                if port == 0 {
+                    return None;
+                }
+                h
+            }
+            None => authority,
+        }
     };
     let ok = !host.is_empty()
-        && !url.chars().any(char::is_whitespace)
         && match scheme {
             "https" => true,
-            "http" => ["localhost", "127.0.0.1", "::1"].contains(&host),
+            "http" => {
+                host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+            }
             _ => false,
         };
     ok.then_some(url)
@@ -184,20 +214,13 @@ pub enum Check {
     Tls,
 }
 
-/// Checks a login with the client's `check`: one list of the files, the lightest request that needs the
-/// login, to that address only (the client follows no redirect).
+/// Checks a login with one `GET /v1/files` (the lightest request that needs the login), to that
+/// address only (no redirects followed).
 pub fn check(server: &str, user: &str, password: &str) -> Check {
-    checked(run_client(server, user, password, &["check".as_ref()]))
-}
-
-fn checked(client: Result<String, Option<i32>>) -> Check {
-    match client {
-        Ok(_) => Check::Connected,
-        Err(Some(3)) => Check::LoginFailed,
-        Err(Some(4)) => Check::NotSebType,
-        Err(Some(5)) => Check::Tls,
-        Err(_) => Check::Unreachable,
-    }
+    let Some(server) = normalize_server(server) else {
+        return Check::Unreachable;
+    };
+    sync_client::check(&sync_client::Client::new(&server, user, password).with_max_time(15))
 }
 
 /// [check] with the saved login; None without one.
@@ -212,54 +235,16 @@ pub fn check_saved() -> Option<Check> {
     })
 }
 
-/// Runs sebtype_sync.py with the login: its output, or how it failed.
-fn client(s: &Sync, args: &[&std::ffi::OsStr]) -> Result<String, Failed> {
+fn client_for(s: &Sync) -> Result<sync_client::Client, Failed> {
+    let server = normalize_server(&s.server).ok_or(Failed::Offline)?;
     let password = get_password().map_err(|_| Failed::Login)?;
-    run_client(&s.server, &s.user, &password, args).map_err(|code| match code {
-        Some(3) => Failed::Login,
+    Ok(sync_client::Client::new(&server, &s.user, &password))
+}
+
+fn map_client_err(err: sync_client::ClientError) -> Failed {
+    match err {
+        sync_client::ClientError::Login => Failed::Login,
         _ => Failed::Offline,
-    })
-}
-
-/// sebtype_sync.py's output, or its exit code (None when it didn't run).
-fn run_client(
-    server: &str,
-    user: &str,
-    password: &str,
-    args: &[&std::ffi::OsStr],
-) -> Result<String, Option<i32>> {
-    let script = dir().join("sebtype_sync.py");
-    if fs::read_to_string(&script).ok().as_deref() != Some(CLIENT) {
-        fs::create_dir_all(dir()).map_err(|_| None)?;
-        fs::write(&script, CLIENT).map_err(|_| None)?;
-    }
-    run_script(&script, server, user, password, args)
-}
-
-fn run_script(
-    script: &Path,
-    server: &str,
-    user: &str,
-    password: &str,
-    args: &[&std::ffi::OsStr],
-) -> Result<String, Option<i32>> {
-    let mut child = platform::python()
-        .args(["-I", "-X", "utf8"])
-        .arg(script)
-        .args(args)
-        .args(["--server", server, "--user", user, "--password-stdin"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| None)?;
-    let mut stdin = child.stdin.take().unwrap();
-    let _ = writeln!(stdin, "{password}");
-    drop(stdin);
-    let out = child.wait_with_output().map_err(|_| None)?;
-    match out.status.code() {
-        Some(0) => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
-        code => Err(code),
     }
 }
 
@@ -365,13 +350,7 @@ fn sync_with(s: &Sync) -> Result<(), Failed> {
     let ja_merge_pending = bridge_mozc.join(".pull-merge-pending");
     let legacy_rime = platform::rime_dir();
     let legacy_mozc = platform::mozc_dir();
-    let args = [
-        "--rime-dir".as_ref(),
-        bridge.as_os_str(),
-        "--mozc-db".as_ref(),
-        bridge_mozc_db.as_os_str(),
-    ];
-    let pull = [&["pull".as_ref()], &args[..]].concat();
+    let sync_client = client_for(s)?;
     let bridge_phrases = bridge.join(rime::PHRASES);
     let zh_flag = dir().join("rime-deploy-pending");
     let ja_flag = dir().join("ja-reload-pending");
@@ -379,7 +358,7 @@ fn sync_with(s: &Sync) -> Result<(), Failed> {
         let own_id = rime::prepare_sync_bridge(&bridge, &zh_dir, &legacy_rime)
             .map_err(|_| Failed::Offline)?;
         fs::create_dir_all(&bridge_mozc).map_err(|_| Failed::Offline)?;
-        // Seed mozc_learned.own so sebtype_sync.py never pulls back this device's own older records.
+        // Seed mozc_learned.own so pull never pulls back this device's own older records.
         let bridge_own = bridge_mozc.join(mozc::MOZC_LEARNED_OWN);
         if !bridge_own.exists() {
             for candidate in [
@@ -407,12 +386,13 @@ fn sync_with(s: &Sync) -> Result<(), Failed> {
         }
         let zh_before = fs::read(&bridge_phrases).ok();
         let ja_db_before = fs::read(&bridge_mozc_db).ok();
-        // Record pre-pull ja_my_words.tsv before sebtype_sync.py can update bridge_mozc_db and its
+        // Record pre-pull ja_my_words.tsv before pull can update bridge_mozc_db and its
         // baseline, so a crash or write error before save_store_words completes is recovered on retry.
         let ja_pre_pull =
             read_optional_bytes(&ja_dir.join(mozc::JA_MY_WORDS)).map_err(|_| Failed::Offline)?;
         crate::write_file(&ja_merge_pending, ja_pre_pull).map_err(|_| Failed::Offline)?;
-        let pulled = client(s, &pull);
+        let pulled = sync_client::pull_rime_dir(&sync_client, &bridge, Some(&bridge_mozc_db))
+            .map_err(map_client_err);
         if fs::read(&bridge_phrases).ok() != zh_before {
             let merged_words = rime::words(&bridge);
             rime::save_store_words(&zh_dir, &merged_words).map_err(|_| Failed::Offline)?;
@@ -495,8 +475,8 @@ fn sync_with(s: &Sync) -> Result<(), Failed> {
         Ok::<_, Failed>(())
     })
     .map_err(|_| Failed::Offline)??;
-    let push = [&["push".as_ref()], &args[..]].concat();
-    client(s, &push)?;
+    sync_client::push_rime_dir(&sync_client, &bridge, Some(&bridge_mozc_db))
+        .map_err(map_client_err)?;
     let bridge_own = bridge_mozc.join(mozc::MOZC_LEARNED_OWN);
     if bridge_own.is_file() {
         if let Ok(bytes) = fs::read(&bridge_own) {
@@ -570,7 +550,10 @@ pub fn run(before_removal: bool) -> Result<Sync, Sync> {
 pub fn delete_on_server() -> bool {
     let Ok(_lock) = lock() else { return false };
     let s = load();
-    if s.user.is_empty() || client(&s, &["delete".as_ref()]).is_err() {
+    let Ok(client) = client_for(&s) else {
+        return false;
+    };
+    if s.user.is_empty() || client.delete_all().is_err() {
         return false;
     }
     drop(_lock);
@@ -584,6 +567,7 @@ pub fn delete_on_server() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{io::Write, process::Stdio};
 
     #[test]
     fn server_addresses_are_https_except_to_this_pc() {
@@ -601,7 +585,26 @@ mod tests {
             Some("http://127.0.0.1:8740")
         );
         assert_eq!(n("http://[::1]:8740").as_deref(), Some("http://[::1]:8740"));
-        for bad in ["http://sync.example.com", "ftp://x", "", "https://", "a b"] {
+        assert_eq!(
+            n("http://LOCALHOST:8740").as_deref(),
+            Some("http://LOCALHOST:8740")
+        );
+        for bad in [
+            "http://sync.example.com",
+            "http://127.0.0.1:80@evil.com",
+            "http://localhost@evil.com",
+            "http://[::1]@evil.com",
+            "https://user:pass@sync.example.com",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:99999",
+            "http://127.0.0.1:80:80",
+            "http://127.0.0.1?@evil.com",
+            "http://127.0.0.1#frag",
+            "ftp://x",
+            "",
+            "https://",
+            "a b",
+        ] {
             assert_eq!(n(bad), None, "{bad:?}");
         }
     }
@@ -771,7 +774,7 @@ mod tests {
     #[test]
     fn a_due_sync_that_fails_is_an_error() {
         let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("target/test-tmp/sync-{}", std::process::id()));
+            .join(format!("../../target/test-tmp/sync-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         for var in [
             "LOCALAPPDATA",
@@ -817,66 +820,30 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
-    /// The connection check (#452) with the client against a real sebtype_sync.py server on a free local
-    /// port and a made-up login: the client is the repo's own, so no profile folder is written. Linux only:
-    /// on Windows the client runs with the Python Setup installs.
+    /// The connection check (#452) with the native Rust client against a real `sebtype-sync` server
+    /// on a free local port and a made-up login (runs on both Linux and Windows with zero Python).
     #[test]
-    #[cfg(target_os = "linux")]
     fn a_check_tells_a_wrong_password_from_an_unreachable_server() {
         let d = temp("check");
-        let script =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sync-server/sebtype_sync.py");
-        let data = d.to_str().unwrap();
-        let mut add = std::process::Command::new("python3")
-            .args(["-I"])
-            .arg(&script)
-            .args(["adduser", "--data", data, "--password-stdin", "alice"])
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
-        writeln!(add.stdin.take().unwrap(), "made-up-pass").unwrap();
-        assert!(add.wait().unwrap().success());
-        let free = || {
-            std::net::TcpListener::bind("127.0.0.1:0")
-                .unwrap()
-                .local_addr()
-                .unwrap()
-                .port()
-        };
-        let port = free();
-        let mut server = std::process::Command::new("python3")
-            .args(["-I"])
-            .arg(&script)
-            .args(["serve", "--data", data, "--port", &port.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-            assert!(
-                std::time::Instant::now() < end,
-                "the sync server didn't start"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        let check = |port: u16, password: &str| {
-            let server = format!("http://127.0.0.1:{port}");
-            checked(run_script(
-                &script,
-                &server,
-                "alice",
-                password,
-                &["check".as_ref()],
-            ))
+        sebtype_sync::add_user(&d, "alice", "made-up-pass").unwrap();
+        let mut opts = sebtype_sync::ServerOptions::new(d.clone());
+        opts.port = 0;
+        opts.auth_fail_delay = std::time::Duration::ZERO;
+        opts.quiet = true;
+        let server = sebtype_sync::ServerHandle::start(opts).unwrap();
+        let port = server.port();
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let run_check = |port: u16, password: &str| {
+            check(&format!("http://127.0.0.1:{port}"), "alice", password)
         };
         let results = (
-            check(port, "made-up-pass"),
-            check(port, "wrong-pass"),
-            check(free(), "made-up-pass"),
+            run_check(port, "made-up-pass"),
+            run_check(port, "wrong-pass"),
+            run_check(closed_port, "made-up-pass"),
         );
-        server.kill().unwrap();
-        let _ = server.wait();
+        server.shutdown();
         assert_eq!(
             results,
             (Check::Connected, Check::LoginFailed, Check::Unreachable)
@@ -886,7 +853,7 @@ mod tests {
 
     fn temp(name: &str) -> std::path::PathBuf {
         let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("target/test-tmp/{name}-{}", std::process::id()));
+            .join(format!("../../target/test-tmp/{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d

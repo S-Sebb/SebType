@@ -27,6 +27,11 @@ mkdir -p "$out/rpm" && cp -f "$rpm" "$out/rpm/$SEBTYPE_RPM"
 installer=$out/SebType-setup.sh
 ../../linux/build-installer.sh "$out/rpm" "$installer" > "$out/installer-build.log" 2>&1 ||
   { echo "preflight: linux/build-installer.sh failed (see $out/installer-build.log)"; exit 1; }
+sync_server=$PWD/../../target/release/sebtype-sync
+if [[ ! -x $sync_server || -n $(find ../../sync-server -type f -newer "$sync_server" -print -quit) ]]; then
+  ../../tools/build.sh 15 "sebtype-sync for test-upgrade" cargo build --release -p sebtype-sync > /dev/null 2> "$out/sync-build.log" ||
+    { echo "preflight: sebtype-sync build failed (see $out/sync-build.log)"; exit 1; }
+fi
 session=$(kde-emu start) || { echo "preflight: kde-emu start failed"; exit 1; }
 trap 'kde-emu "$session" stop >/dev/null 2>&1' EXIT
 trap 'exit 143' TERM
@@ -39,7 +44,7 @@ $3" > "$out/$1.log" 2>&1; then echo "PASS $1" | tee -a "$results"
   else failed=$1; echo "FAIL $1: see $out/$1.log" | tee -a "$results"; fi
 }
 helpers="set -euo pipefail
-out=$out installer=$installer wizard=$PWD/setup-wizard.py server=$PWD/../../sync-server/sebtype_sync.py"'
+out=$out installer=$installer wizard=$PWD/setup-wizard.py server=$sync_server"'
 app=~/.local/share/sebtype/configurator/sebtype-configurator
 url=http://127.0.0.1:8765 user=sebtype-upgrade-test
 texts() { python3 "$wizard" texts; }
@@ -75,8 +80,8 @@ k=~/.local/share/keyrings; mkdir -p "$k"; echo -n login > "$k/default"
 printf "[keyring]\ndisplay-name=login\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n" > "$k/login.keyring"
 pgrep -x ksecretd | xargs -r kill; gnome-keyring-daemon --replace --components=secrets -d
 rm -rf "$out/sync-server"; head -c 18 /dev/urandom | base64 > "$out/password"
-python3 -I "$server" adduser --data "$out/sync-server" --password-stdin "$user" < "$out/password"
-setsid python3 -I "$server" serve --data "$out/sync-server" --port 8765 > "$out/sync-server.log" 2>&1 < /dev/null &
+"$server" adduser --data "$out/sync-server" --password-stdin "$user" < "$out/password"
+setsid "$server" serve --data "$out/sync-server" --port 8765 > "$out/sync-server.log" 2>&1 < /dev/null &
 for _ in $(seq 30); do (: < /dev/tcp/127.0.0.1/8765) 2>/dev/null && exit 0; sleep 1; done; echo "no sync server"; exit 1'
 check new-account-shows-wizard 900 'start fresh
 shows "Hi! Let'"'"'s set up SebType" 60

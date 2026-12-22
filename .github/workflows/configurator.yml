@@ -1,6 +1,7 @@
 # SebType Configurator for Windows (#72): pc/configurator built on a Windows runner with the phone's icon
 # (art/make-icon.py) at every size, after its unit tests. The exe is the run's artifact "sebtype-configurator",
 # with crates-LICENSE.txt, the licences of the crates built into it (#548); the installer (#73) ships both.
+# Also builds the native Rust sync server binary (sebtype-sync.exe) for self-hosting and Windows sync tests (#870).
 name: Configurator
 
 on:
@@ -21,24 +22,23 @@ jobs:
     defaults:
       run:
         shell: pwsh
-        working-directory: pc/configurator
     env:
       SEBTYPE_ICO: ${{ github.workspace }}\out\sebtype-configurator.ico
     steps:
       - uses: actions/checkout@v4
-      # Compute input hash before Rust cache/build creates pc/configurator/target/.
+      # Compute input hash before Rust cache/build creates target/.
       - id: inputs
         run: |
-          "hash=${{ hashFiles('VERSION', 'pc/configurator/**', '!pc/configurator/target/**', 'sync-server/sebtype_sync.py', 'pc/windows/setup/start-setup.ps1', 'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png', 'android/app/src/main/res/font/sebtype_nunito_extrabold.ttf', 'art/make-icon.py', 'art/icon.png', '.github/workflows/configurator.yml') }}" >> $env:GITHUB_OUTPUT
+          "hash=${{ hashFiles('VERSION', 'Cargo.toml', 'Cargo.lock', 'pc/configurator/**', '!pc/configurator/target/**', 'sync-server/**', 'pc/windows/setup/start-setup.ps1', 'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png', 'android/app/src/main/res/font/sebtype_nunito_extrabold.ttf', 'art/make-icon.py', 'art/icon.png', '.github/workflows/configurator.yml') }}" >> $env:GITHUB_OUTPUT
       - uses: actions/cache/restore@v4
         id: built
         with:
           path: out/configurator
-          key: configurator-build-v1-${{ steps.inputs.outputs.hash }}
+          key: configurator-build-v2-${{ steps.inputs.outputs.hash }}
       - uses: Swatinem/rust-cache@v2
         if: steps.built.outputs.cache-hit != 'true'
         with:
-          workspaces: pc/configurator
+          workspaces: .
           shared-key: configurator-windows
           save-if: ${{ github.event_name != 'pull_request' }}
       - uses: actions/cache@v4
@@ -51,37 +51,44 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true' && steps.ico.outputs.cache-hit != 'true'
         run: |
           python -m pip install --quiet pillow numpy
-          python ../../art/make-icon.py --windows ../../out
-          Move-Item -Force ../../out/sebtype.ico $env:SEBTYPE_ICO
+          python art/make-icon.py --windows out
+          Move-Item -Force out/sebtype.ico $env:SEBTYPE_ICO
       - name: Unit tests
         if: steps.built.outputs.cache-hit != 'true'
-        run: cargo test --profile ci-test --locked --features ui-test
+        run: |
+          cargo test --profile ci-test --locked -p sebtype-sync
+          if ($LASTEXITCODE) { throw "sebtype-sync tests failed ($LASTEXITCODE)" }
+          cargo test --profile ci-test --locked -p sebtype-configurator --features ui-test
+          if ($LASTEXITCODE) { throw "sebtype-configurator tests failed ($LASTEXITCODE)" }
       # The tests' build (#422), which takes a release served on 127.0.0.1: fast non-LTO ci-test profile (#727).
       - name: Build update-test
         if: steps.built.outputs.cache-hit != 'true'
         run: |
-          cargo build --profile ci-test --locked --features update-test
-          New-Item -ItemType Directory -Force ../../out/configurator | Out-Null
-          Copy-Item target/ci-test/sebtype-configurator.exe ../../out/configurator/sebtype-configurator-update-test.exe -Force
+          cargo build --profile ci-test --locked -p sebtype-configurator --features update-test
+          if ($LASTEXITCODE) { throw "update-test build failed ($LASTEXITCODE)" }
+          New-Item -ItemType Directory -Force out/configurator | Out-Null
+          Copy-Item target/ci-test/sebtype-configurator.exe out/configurator/sebtype-configurator-update-test.exe -Force
       - name: Build release
         if: steps.built.outputs.cache-hit != 'true'
         run: |
-          cargo build --release --locked
-          New-Item -ItemType Directory -Force ../../out/configurator | Out-Null
-          Copy-Item target/release/sebtype-configurator.exe ../../out/configurator/sebtype-configurator.exe -Force
+          cargo build --release --locked -p sebtype-configurator -p sebtype-sync
+          if ($LASTEXITCODE) { throw "release build failed ($LASTEXITCODE)" }
+          New-Item -ItemType Directory -Force out/configurator | Out-Null
+          Copy-Item target/release/sebtype-configurator.exe out/configurator/sebtype-configurator.exe -Force
+          Copy-Item target/release/sebtype-sync.exe out/configurator/sebtype-sync.exe -Force
       # cargo-about, pinned (linux/versions.sh pins its Linux binary), writes the crates' licences offline from
       # Cargo's cache (about.toml): every crate the exe links has its licence's text there, the proc-macros' crates only
       # run in the build.
       - id: licence-inputs
         if: steps.built.outputs.cache-hit != 'true'
         run: |
-          "hash=${{ hashFiles('pc/configurator/Cargo.toml', 'pc/configurator/Cargo.lock', 'pc/configurator/about.toml', 'pc/configurator/about.hbs') }}" >> $env:GITHUB_OUTPUT
+          "hash=${{ hashFiles('Cargo.toml', 'Cargo.lock', 'pc/configurator/Cargo.toml', 'pc/configurator/about.toml', 'pc/configurator/about.hbs') }}" >> $env:GITHUB_OUTPUT
       - uses: actions/cache/restore@v4
         id: licences
         if: steps.built.outputs.cache-hit != 'true'
         with:
           path: out/configurator/crates-LICENSE.txt
-          key: configurator-licences-v1-${{ steps.licence-inputs.outputs.hash }}
+          key: configurator-licences-v2-${{ steps.licence-inputs.outputs.hash }}
       - uses: actions/cache@v4
         id: cargo-about
         if: steps.built.outputs.cache-hit != 'true' && steps.licences.outputs.cache-hit != 'true'
@@ -101,12 +108,12 @@ jobs:
           # cargo-about reads every platform's crates (cargo metadata), not only those the build needed.
           cargo fetch --locked
           if ($LASTEXITCODE) { throw "cargo fetch failed ($LASTEXITCODE)" }
-          New-Item -ItemType Directory -Force ../../out/configurator | Out-Null
-          $out = '../../out/configurator/crates-LICENSE.txt'
-          & ~/cargo-about/cargo-about.exe generate --frozen --fail --target x86_64-pc-windows-msvc -o $out about.hbs
+          New-Item -ItemType Directory -Force out/configurator | Out-Null
+          $out = 'out/configurator/crates-LICENSE.txt'
+          & ~/cargo-about/cargo-about.exe generate --frozen --fail --target x86_64-pc-windows-msvc --manifest-path pc/configurator/Cargo.toml -c pc/configurator/about.toml -o $out pc/configurator/about.hbs
           if ($LASTEXITCODE) { throw "cargo-about failed ($LASTEXITCODE)" }
           $listed = Get-Content $out
-          $crates = cargo tree --locked --offline -e normal,no-proc-macro --target x86_64-pc-windows-msvc --prefix none -f '{p}'
+          $crates = cargo tree --locked --offline --manifest-path pc/configurator/Cargo.toml -e normal,no-proc-macro --target x86_64-pc-windows-msvc --prefix none -f '{p}'
           if ($LASTEXITCODE) { throw "cargo tree failed ($LASTEXITCODE)" }
           $crates = $crates | ForEach-Object { $_ -replace '^(\S+) v(\S+).*', '  $1 $2' } | Sort-Object -Unique |
             Where-Object { $_ -notlike '  sebtype-configurator *' }
@@ -117,12 +124,12 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true' && steps.licences.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         with:
           path: out/configurator/crates-LICENSE.txt
-          key: configurator-licences-v1-${{ steps.licence-inputs.outputs.hash }}
+          key: configurator-licences-v2-${{ steps.licence-inputs.outputs.hash }}
       - uses: actions/cache/save@v4
         if: steps.built.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         with:
           path: out/configurator
-          key: configurator-build-v1-${{ steps.inputs.outputs.hash }}
+          key: configurator-build-v2-${{ steps.inputs.outputs.hash }}
       - uses: actions/upload-artifact@v4
         with:
           name: sebtype-configurator
@@ -135,5 +142,11 @@ jobs:
         with:
           name: sebtype-configurator-update-test
           path: out/configurator/sebtype-configurator-update-test.exe
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sebtype-sync
+          path: out/configurator/sebtype-sync.exe
           if-no-files-found: error
           retention-days: 1

@@ -35,7 +35,7 @@ SebType's own class), kept so an update from that app keeps SebType chosen. Git 
 under its licence, the FUTO Source First License 1.1.
 
 The Windows setup installs this notice with the licences of the dictionaries and tools it ships (zh.dict,
-wb86.dict, ja.dict, Python and the Configurator's crates) in licenses\ in SebType's folder.
+wb86.dict, ja.dict and the Configurator's crates) in licenses\ in SebType's folder.
 
 The credits for SebType's dictionaries and language models follow.
 

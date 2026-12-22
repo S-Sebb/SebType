@@ -33,24 +33,24 @@ nobody's own input settings change, then removes the user and its profile:
    all languages and learned words, then this one over it: Weasel and Mozc gone with their Start menu
    entries, SebType's text service in their place, the learned words kept; then typing and a silent
    uninstall.
--Only sync: only sync with your own server (#180): a silent install; sebtype_sync.py serving on this PC's
-   localhost, run by a copy of the Python Setup packs, with a throwaway login; the login saved as the
+-Only sync: only sync with your own server (#180): a silent install; sebtype-sync.exe serving on this PC's
+   localhost with a throwaway login; the login saved as the
    Configurator's Save does (sebtype-configurator --save-login: Credential Manager, the task); made-up
-   words of this PC's (Rime, Mozc) and of another device (test-sync.py); the "SebType sync" task run
+   words of this PC's (Chinese, Japanese) and of another device; the "SebType sync" task run
    once, then again from a network-connect event (#377); then a silent uninstall, which must sync first,
    wait for the schedule lock a Configurator holds (#401), go on after 30 s if it stays held, and remove
    the task, the login and sync's files.
-   The folder also holds sebtype_sync.py (sync-server/) and test-sync.py.
+   The folder also holds sebtype-sync.exe (from CI artifact sebtype-sync).
 -Only sync-page: only the setup wizard's sync page (#435, #465, #468, #471): an install in English as a person
    does it, Inno closing after the copy and the installed Configurator's wizard showing the rest, driven
-   through UI Automation; once its sync page shows, sebtype_sync.py (in the folder) serving on localhost with
-   Setup's Python and a throwaway login; the page given a wrong password (Wrong username or password and Save
+   through UI Automation; once its sync page shows, sebtype-sync.exe (in the folder) serving on localhost with
+   a throwaway login; the page given a wrong password (Wrong username or password and Save
    anyway & continue in the page, cleared by a field change), a closed port (Can't reach the server), then the
    right one (the tick, the ready page, sync on in sync.json; the save, which needs Credential Manager, is INFO
    where the driver's elevated token lacks it), with pictures (73-4-common-en, 73-5-*, 73-6-*); a silent uninstall.
 -Only setup-upgrade: only Setup over SebType (#703): an install in English as a person does it (Welcome, Your
    languages, the setup wizard's Common settings, Account sync skipped, its last page and Finish); Common settings changed and a throwaway login saved and synced
-   with sebtype_sync.py on localhost; Setup again: no page but its progress, and the setup wizard it starts ending
+   with sebtype-sync.exe on localhost; Setup again: no page but its progress, and the setup wizard it starts ending
    by itself without a window; the settings, sync.json and the login (a sync) kept; a silent uninstall.
 -Only common-page: only the setup wizard's Common settings page (#444, #471): an install in 中文 as a person
    does it, with English and 日本語 ticked only; the page showing a new account's settings (简体, Picnic, Vertical, 6; 73-4-common-zh), then 繁體,
@@ -73,7 +73,7 @@ nobody's own input settings change, then removes the user and its profile:
 -Only forget: forgetting learned words while the server runs (#375): a silent install, test-forget.ps1 (in the
    folder too) as the test user, not elevated, a silent uninstall.
 -Only learned: Mozc's learned conversions sync (#409): a silent install, test-learned-sync.ps1 (in the folder
-   too, with sebtype_sync.py) as the test user, not elevated, a silent uninstall.
+   too, with sebtype-sync.exe) as the test user, not elevated, a silent uninstall.
 -Only update: the daily update check (#422): a silent install, its task, test-update.ps1 (in the folder too) as
    the test user, not elevated, the update's admin side (the installed start-setup.ps1) refusing a changed
    setup and upgrading from its checked copy in Program Files, a silent uninstall and the task and copies gone.
@@ -1598,19 +1598,17 @@ namespace SebTypeSetupTest {
           'Welcome and Your languages, then the setup wizard''s Common settings, Account sync (Skip) and last page; its record done'
         }
         Check 'setup-upgrade-settings-and-login-saved' {
-          # The server runs from a copy of Setup's Python: the uninstall removes {app}\python.
-          Copy-Item -Recurse "$App\python" "$out\python"
           $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $listener.Start()
           $script:url = "http://127.0.0.1:$($listener.LocalEndpoint.Port)"; $port = $listener.LocalEndpoint.Port; $listener.Stop()
-          $null = $syncPassword | & "$out\python\python.exe" -I "$root\sebtype_sync.py" adduser --data "$out\sync-server" --password-stdin $syncUser
-          $script:server = Start-Process "$out\python\python.exe" -PassThru -NoNewWindow -RedirectStandardError "$out\sync-server.log" `
-            -ArgumentList '-I', "`"$root\sebtype_sync.py`"", 'serve', '--data', "`"$out\sync-server`"", '--port', $port
+          $null = $syncPassword | & "$root\sebtype-sync.exe" adduser --data "$out\sync-server" --password-stdin $syncUser
+          $script:server = Start-Process "$root\sebtype-sync.exe" -PassThru -NoNewWindow -RedirectStandardError "$out\sync-server.log" `
+            -ArgumentList 'serve', '--data', "`"$out\sync-server`"", '--port', $port
           if (-not (Wait-Until 30 { try { (New-Object Net.Sockets.TcpClient '127.0.0.1', $port).Close(); $true } catch { $false } })) { throw "no server on $url" }
           # A GUI program: & returns before it ends; Start-Process -Wait waits for it.
           $p = Start-Process -PassThru -Wait "$App\sebtype-configurator.exe" '--common-settings', 'set', 'picnic=0', 'page-size=8'
           if ($p.ExitCode) { throw "--common-settings set exited with $($p.ExitCode)" }
           Login-Syncs save
-          'Common settings changed (System style, 8), a throwaway login saved and synced with a local sebtype_sync.py'
+          'Common settings changed (System style, 8), a throwaway login saved and synced with a local sebtype-sync.exe'
         }
         Check 'setup-upgrade-shows-no-pages' {
           $p = Start-Process $setup -PassThru "/LANG=en", "/LOG=`"$out\setup-setup-upgrade.log`""
@@ -1659,7 +1657,7 @@ namespace SebTypeSetupTest {
       } finally {
         Stop-Wizard
         if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
-        Remove-Item -Recurse -Force "$out\python", "$out\sync-server" -ErrorAction SilentlyContinue
+        Remove-Item -Recurse -Force "$out\sync-server" -ErrorAction SilentlyContinue
       }
       return
     }
@@ -1672,15 +1670,13 @@ namespace SebTypeSetupTest {
           Install-Then-Wizard en sync-page
           $null = Wizard-Shot '4-common-en'
           Ui-Click 'Next'; $null = Ui-Find 'Account sync'
-          # The server runs from a copy of Setup's Python, there by now: the uninstall removes {app}\python.
-          Copy-Item -Recurse "$App\python" "$out\python"
           $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $listener.Start()
           $script:port = $listener.LocalEndpoint.Port; $listener.Stop()
-          $null = $syncPassword | & "$out\python\python.exe" -I "$root\sebtype_sync.py" adduser --data "$out\sync-server" --password-stdin $syncUser
-          $script:server = Start-Process "$out\python\python.exe" -PassThru -NoNewWindow -RedirectStandardError "$out\sync-server.log" `
-            -ArgumentList '-I', "`"$root\sebtype_sync.py`"", 'serve', '--data', "`"$out\sync-server`"", '--port', $port
+          $null = $syncPassword | & "$root\sebtype-sync.exe" adduser --data "$out\sync-server" --password-stdin $syncUser
+          $script:server = Start-Process "$root\sebtype-sync.exe" -PassThru -NoNewWindow -RedirectStandardError "$out\sync-server.log" `
+            -ArgumentList 'serve', '--data', "`"$out\sync-server`"", '--port', $port
           if (-not (Wait-Until 30 { try { (New-Object Net.Sockets.TcpClient '127.0.0.1', $port).Close(); $true } catch { $false } })) { throw "no server on port $port" }
-          'after the install, with sebtype_sync.py on localhost and a throwaway login'
+          'after the install, with sebtype-sync.exe on localhost and a throwaway login'
         }
         $url = "http://127.0.0.1:$port"
         function Fill-Login($u, $p) { Ui-Fill 'Server address' $url; Ui-Fill 'Username' $u; Ui-Fill 'Password' $p }
@@ -1729,31 +1725,68 @@ namespace SebTypeSetupTest {
       } finally {
         Stop-Wizard
         if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
-        Remove-Item -Recurse -Force "$out\python", "$out\sync-server" -ErrorAction SilentlyContinue
+        Remove-Item -Recurse -Force "$out\sync-server" -ErrorAction SilentlyContinue
       }
       return
     }
     if ($Only -eq 'sync') {
       Check 'sync-install' { Silent sync-install @(); 'silent, all languages' }
-      # The server runs from a copy of Setup's Python: the uninstaller removes {app}\python, which it holds.
-      Copy-Item -Recurse "$App\python" "$out\python"
-      $python = "$out\python\python.exe"
-      function Run-Exe($exe, [string[]]$arguments, [string]$stdin) {  # its output; throws on a failure
-        $psi = New-Object Diagnostics.ProcessStartInfo $exe, (($arguments | ForEach-Object { "`"$_`"" }) -join ' ')
-        $psi.UseShellExecute = $false
-        $psi.RedirectStandardInput = $psi.RedirectStandardOutput = $psi.RedirectStandardError = $true
-        $psi.StandardOutputEncoding = $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
-        $p = [Diagnostics.Process]::Start($psi)
-        $p.StandardInput.WriteLine($stdin); $p.StandardInput.Close()
-        $o = $p.StandardOutput.ReadToEnd(); $e = $p.StandardError.ReadToEnd()
-        if (-not $p.WaitForExit(300000)) { Stop-Process -Id $p.Id -Force; throw "$(Split-Path -Leaf $exe) $($arguments[0..1] -join ' ') ran over 5 minutes" }
-        if ($p.ExitCode) { throw "$(Split-Path -Leaf $exe) $($arguments[0..1] -join ' '): exit $($p.ExitCode) $e$o".Trim() }
-        $o.Trim()
-      }
-      function Py([string[]]$arguments, [string]$stdin) { Run-Exe $python (@('-I', '-X', 'utf8') + $arguments) $stdin }
-      function Helper { Py (@("$root\test-sync.py") + $args) $syncPassword }
+      $syncExe = "$root\sebtype-sync.exe"
       $syncUser = 'sebtype-sync-test'
       $syncPassword = -join ((48..57 + 65..90 + 97..122) | Get-Random -Count 24 | ForEach-Object { [char]$_ })
+      $syncAuth = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("${syncUser}:$syncPassword"))
+      $utf8NoBom = [Text.UTF8Encoding]::new($false)
+      $phoneDev = 'sebtype-test-phone'
+      $pcRime, $phoneRime, $phoneMozc = '莫福姬', '普噜莫', 'プルモ試験語'
+      function Sync-Http([string]$method, [string]$targetUrl, [string]$body = $null) {
+        $web = [Net.WebClient]::new()
+        $web.Headers['Authorization'] = $syncAuth
+        if ($method -eq 'PUT') { $null = $web.UploadData($targetUrl, 'PUT', $utf8NoBom.GetBytes($body)); return '' }
+        [Text.Encoding]::UTF8.GetString($web.DownloadData($targetUrl))
+      }
+      function Helper {
+        $cmd = $args[0]; $a = @($args | Select-Object -Skip 1)
+        switch ($cmd) {
+          'seed-zh' {
+            $d = $a[0]; New-Item -ItemType Directory -Force $d | Out-Null
+            $inst = Join-Path $d 'installation.yaml'
+            if (-not (Test-Path $inst)) { [IO.File]::WriteAllText($inst, "installation_id: `"sebtype-test-pc`"`n", $utf8NoBom) }
+            $dev = ([regex]::Match([IO.File]::ReadAllText($inst, $utf8NoBom), '(?m)^\s*installation_id\s*:\s*"?([^"#\r\n]*?)"?\s*$')).Groups[1].Value
+            [IO.File]::WriteAllText((Join-Path $d 'zh_learned.tsv'), "# SebType zh_learned 1`nmo fu ji`t$pcRime`t3`t1700000003`t0`n", $utf8NoBom)
+            $dev
+          }
+          'add-ja' {
+            $d, $r, $w = $a[0], $a[1], $a[2]; New-Item -ItemType Directory -Force $d | Out-Null
+            $p = Join-Path $d 'ja_my_words.tsv'
+            $existing = if (Test-Path $p) { [IO.File]::ReadAllText($p, $utf8NoBom) } else { '' }
+            [IO.File]::WriteAllText($p, "$existing$r`t$w`t1`n", $utf8NoBom)
+          }
+          'put-phone' {
+            $u = $a[0]
+            $snap = "# Rime user dictionary`n#@/db_name`trime_ice`n#@/db_type`tuserdb`n#@/rime_version`t1.16.1`n#@/tick`t3`n#@/user_id`t$phoneDev`npu lu mo `t$phoneRime`tc=2 d=1 t=3`n"
+            $null = Sync-Http PUT "$u/v1/files/$phoneDev/rime_ice.userdb.txt" $snap
+            $null = Sync-Http PUT "$u/v1/files/$phoneDev/mozc_dictionary.txt" "ぷるもて`t$phoneMozc`t名詞`n"
+          }
+          'server-has' {
+            $u, $dev, $name = $a[0], $a[2], $a[3]; $words = @($a | Select-Object -Skip 4)
+            $text = Sync-Http GET "$u/v1/files/$dev/$name"
+            $missing = @($words | Where-Object { -not $text.Contains($_) })
+            if ($missing) { throw "$dev/$name on the server lacks $($missing -join ', ')" }
+            "$dev/$name has $($words -join ', ')"
+          }
+          'server-files' {
+            @((Sync-Http GET "$($a[0])/v1/files" | ConvertFrom-Json).files).Count
+          }
+          'pc-has-native' {
+            $snap = Join-Path $a[0] "sync\$phoneDev\rime_ice.userdb.txt"
+            if (-not ([IO.File]::ReadAllText($snap, $utf8NoBom)).Contains($phoneRime)) { throw "Chinese sync snapshot lacks $phoneRime" }
+            $jaWords = Join-Path $a[1] 'ja_my_words.tsv'
+            if (-not ([IO.File]::ReadAllText($jaWords, $utf8NoBom)).Contains($phoneMozc)) { throw "Japanese My words lacks $phoneMozc" }
+            "Chinese store synced $phoneRime, Japanese store has $phoneMozc"
+          }
+          default { throw "unknown helper command $cmd" }
+        }
+      }
       $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $listener.Start()
       $port = $listener.LocalEndpoint.Port; $listener.Stop()
       $url = "http://127.0.0.1:$port"
@@ -1763,11 +1796,12 @@ namespace SebTypeSetupTest {
       $server = $loginLeft = $null
       try {
         Check 'sync-server' {
-          $null = Py @("$root\sebtype_sync.py", 'adduser', '--data', "$out\sync-server", '--password-stdin', $syncUser) $syncPassword
-          $script:server = Start-Process $python -PassThru -NoNewWindow -RedirectStandardError "$out\sync-server.log" `
-            -ArgumentList '-I', "`"$root\sebtype_sync.py`"", 'serve', '--data', "`"$out\sync-server`"", '--port', $port
+          $syncPassword | & $syncExe adduser --data "$out\sync-server" --password-stdin $syncUser
+          if ($LASTEXITCODE) { throw "sebtype-sync adduser exited with $LASTEXITCODE" }
+          $script:server = Start-Process $syncExe -PassThru -NoNewWindow -RedirectStandardError "$out\sync-server.log" `
+            -ArgumentList 'serve', '--data', "`"$out\sync-server`"", '--port', $port
           if (-not (Wait-Until 30 { try { (New-Object Net.Sockets.TcpClient '127.0.0.1', $port).Close(); $true } catch { $false } })) { throw "no server on $url" }
-          "sebtype_sync.py on $url with Setup's Python, a throwaway login"
+          "sebtype-sync.exe on $url, a throwaway login"
         }
         Check 'sync-login-in-credential-manager' {
           # The login is made and Credential Manager listed in the one plain task: the elevated driver sees none.
@@ -1887,7 +1921,7 @@ Set-Content '$out\cred-delete.txt' "`$ok `$e"
         }
       } finally {
         if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
-        Remove-Item -Recurse -Force "$out\python", "$out\sync-server" -ErrorAction SilentlyContinue
+        Remove-Item -Recurse -Force "$out\sync-server" -ErrorAction SilentlyContinue
       }
       return
     }

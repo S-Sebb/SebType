@@ -26,12 +26,6 @@
   #error SebType's text service, dictionaries or models (windows/build.ps1) are missing from /DIn
 #endif
 
-; Python's embeddable package, for the Configurator's sync (#180): python.ps1 puts it in In\python.
-#define PythonDir In + "\python"
-#if !FileExists(PythonDir + "\python.exe")
-  #error No Python's embeddable package in In\python: run python.ps1 -Dir <In>\python first
-#endif
-
 [Setup]
 AppId={{5C1E7A52-3D8B-4F7E-9E0B-7B3B5A1C7354}
 AppName=SebType
@@ -177,16 +171,13 @@ Source: "{#Service}\zh.dict"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Service}\wb86.dict"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Service}\ja.dict"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#In}\sebtype-configurator\sebtype-configurator.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PythonDir}\*"; Excludes: "\licenses"; DestDir: "{app}\python"; Flags: ignoreversion recursesubdirs
 Source: "{#Pictures}\sebtype.ico"; DestDir: "{app}"; Flags: ignoreversion
 ; The licences of what SebType ships (#544, #564, #565, #738), one folder per part so that no library's text
 ; replaces another's: SebType's own, server\ (what sebtype-server.exe links and bundles, including zh.dict,
-; wb86.dict, and ja.dict), python\ (python.ps1's) and configurator\ (the crates in sebtype-configurator.exe,
-; configurator.yml's, #548).
+; wb86.dict, and ja.dict), and configurator\ (the crates in sebtype-configurator.exe, configurator.yml's, #548).
 Source: "{#Repo}\LICENSE-SebType"; DestDir: "{app}\licenses"; DestName: "SebType-LICENSE.txt"; Flags: ignoreversion
 Source: "{#Repo}\NOTICE"; DestDir: "{app}\licenses"; DestName: "SebType-NOTICE.txt"; Flags: ignoreversion
 Source: "{#Service}\licenses\*"; DestDir: "{app}\licenses\server"; Flags: ignoreversion
-Source: "{#PythonDir}\licenses\*"; DestDir: "{app}\licenses\python"; Flags: ignoreversion
 Source: "{#In}\sebtype-configurator\crates-LICENSE.txt"; DestDir: "{app}\licenses\configurator"; Flags: ignoreversion
 ; The uninstaller's look: it runs from {app}, without Setup's own files.
 Source: "{#Pictures}\cloth.png"; DestDir: "{app}\look"; Flags: ignoreversion
@@ -225,7 +216,7 @@ Filename: "{app}\sebtype-configurator.exe"; Parameters: "--common-settings set{c
 [InstallDelete]
 ; the licences as the last version had them: this one installs its own (#544)
 Type: filesandordirs; Name: "{app}\licenses"
-; Python as the last version had it, with the native modules this one leaves out (#544)
+; Bundled Python from SebType before #870 (sync is now native Rust inside sebtype-configurator.exe)
 Type: filesandordirs; Name: "{app}\python"
 ; librime and Rime data from SebType before #564 (moved aside in PrepareToInstall if still loaded)
 Type: files; Name: "{app}\rime.dll*"
@@ -630,7 +621,7 @@ begin
   end;
 end;
 
-// What else runs from {app}, for every user: the Configurator, its sync's Python, a scheduled --sync or
+// What else runs from {app}, for every user: the Configurator, a scheduled --sync or
 // --check-updates. A running exe can't be deleted, and the Configurator works in {app} ([Run]), which keeps
 // the folder from going (#642). The uninstaller has no Restart Manager step to close them, so this stops
 // them; the servers stop first, with /quit, so that they save the learned words. Not the uninstaller's

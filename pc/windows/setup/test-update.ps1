@@ -4,7 +4,7 @@ The daily update check (#422), on a Windows PC with SebType installed, in the lo
 
     powershell -ExecutionPolicy Bypass -File test-update.ps1 [-Out <folder>]
 
-A release served on this PC with Setup's Python stands in for GitHub, through the Configurator's test build
+A release served on this PC by a local PowerShell TcpListener stands in for GitHub, through the Configurator's test build
 (sebtype-configurator-update-test.exe next to this script, CI's artifact of that name), the one that takes
 SEBTYPE_UPDATE_URL: nothing is downloaded or installed. Checked: the Configurator's --check-updates finds the newer release, keeps
 it in update.json and shows its toast under SebType Configurator's AppUserModelID; a second check doesn't show
@@ -43,9 +43,48 @@ $port = $listener.LocalEndpoint.Port; $listener.Stop()
 $url = "http://127.0.0.1:$port"
 $assets = 'SebType-setup-99.0.0.exe', 'sebtype-99.0.0-1.fc44.x86_64.rpm' | ForEach-Object { @{ name = $_; size = 1; browser_download_url = "$url/$_" } }
 [IO.File]::WriteAllText("$site\latest.json", (@{ tag_name = 'v99.0.0'; assets = $assets } | ConvertTo-Json -Depth 4))
-# Setup's Python serves it from a copy: the uninstall removes {app}\python, which it would hold.
-Copy-Item -Recurse "$app\python" "$Out\python"
-$server = Start-Process "$Out\python\python.exe" -PassThru -WindowStyle Hidden -ArgumentList '-I', '-m', 'http.server', $port, '--bind', '127.0.0.1', '--directory', "`"$site`""
+# Lightweight local HTTP file server via TcpListener (works non-elevated without URLACL, zero Python, #870).
+$httpScript = @'
+param([Parameter(Mandatory)][int]$Port, [Parameter(Mandatory)][string]$Site)
+$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $Port)
+$l.Start()
+$siteRoot = [IO.Path]::GetFullPath($Site)
+try {
+  while ($true) {
+    $client = $l.AcceptTcpClient()
+    try {
+      $stream = $client.GetStream()
+      $stream.ReadTimeout = 5000
+      $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::ASCII, $false, 4096, $true)
+      $reqLine = $reader.ReadLine()
+      if ($null -eq $reqLine) { continue }
+      while ($true) {
+        $hdr = $reader.ReadLine()
+        if ([string]::IsNullOrEmpty($hdr)) { break }
+      }
+      $parts = $reqLine -split ' '
+      $reqPath = if ($parts.Length -ge 2) { ($parts[1] -split '\?')[0].TrimStart('/') } else { '' }
+      $rel = $reqPath.Replace('/', '\')
+      $full = [IO.Path]::GetFullPath((Join-Path $siteRoot $rel))
+      if ($full.StartsWith($siteRoot + '\', [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $full -PathType Leaf)) {
+        $b = [IO.File]::ReadAllBytes($full)
+        $head = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: $($b.Length)`r`nConnection: close`r`n`r`n")
+        $stream.Write($head, 0, $head.Length)
+        $stream.Write($b, 0, $b.Length)
+      } else {
+        $head = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 404 Not Found`r`nContent-Length: 0`r`nConnection: close`r`n`r`n")
+        $stream.Write($head, 0, $head.Length)
+      }
+      $stream.Flush()
+    } catch {
+    } finally {
+      $client.Close()
+    }
+  }
+} finally { $l.Stop() }
+'@
+[IO.File]::WriteAllText("$Out\http-server.ps1", $httpScript, [Text.UTF8Encoding]::new($false))
+$server = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$Out\http-server.ps1`"", '-Port', $port, '-Site', "`"$site`""
 $env:SEBTYPE_UPDATE_URL = "$url/latest.json"
 try {
   $deadline = (Get-Date).AddSeconds(30)

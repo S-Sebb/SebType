@@ -226,7 +226,6 @@ SebType's own code is licensed under the **[Apache License 2.0](LICENSE-SebType)
 | **`android/app/src/main/assets/emoji/emoji.txt`** (Unicode emoji list &amp; CLDR annotations + SebType ASCII faces) | Unicode License v3 |
 | **Fonts &amp; tray glyph outlines** (Nunito, Pixelify Sans, Jersey 10, Noto Sans CJK) | SIL Open Font License 1.1 ([OFL-Nunito](art/fonts/OFL-Nunito.txt), [OFL-PixelifySans](art/fonts/OFL-PixelifySans.txt)) |
 | **SebType Configurator Rust crates** (Slint, winit, and transitive dependencies) | MIT, Apache-2.0, BSD, BSL-1.0, ISC, Zlib, Unicode-3.0, Slint Royalty-free 2.0 (installed in `licenses\configurator\` on Windows and `/usr/share/licenses/sebtype/configurator-crates-LICENSE` on Linux) |
-| **Embedded Python for Windows sync** | Python Software Foundation &amp; bundled module licences (`licenses\python\` on Windows) |
 
 > *Historical note:* Until 2026-11 (#262), the Android app was based on FUTO Keyboard; the app SebType ships now contains none of its code or data (see [NOTICE](NOTICE)). The Windows candidate box takes its classic layout proportions from [Weasel](https://github.com/rime/weasel) as settings, not its code.
 

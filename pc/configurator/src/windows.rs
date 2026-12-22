@@ -48,7 +48,7 @@ pub fn zh_dir() -> PathBuf {
 pub fn ja_dir() -> PathBuf {
     appdata("APPDATA").join("SebType\\japanese")
 }
-/// Sync bridge folder used with `sebtype_sync.py --rime-dir` so sync stays wire-compatible with
+/// Sync bridge folder used by the sync client so sync stays wire-compatible with
 /// Linux and Android without double-counting this PC's own snapshot in `zh_dir()/sync/`.
 pub fn sync_bridge_dir() -> PathBuf {
     sebtype_dir().join("sync-bridge")
@@ -455,19 +455,9 @@ pub fn forget_mozc() -> io::Result<usize> {
 
 // --- Sync (#180) ---
 
-/// SebType's own folder, next to Setup's setup.json: sync's server, username and last outcome, and its
-/// client.
+/// SebType's own folder, next to Setup's setup.json: sync's server, username and last outcome.
 pub fn sebtype_dir() -> PathBuf {
     appdata("LOCALAPPDATA").join("SebType")
-}
-
-/// The Python the installer puts next to the Configurator (Python's embeddable package, sebtype.iss):
-/// Windows has none of its own.
-pub fn python() -> Command {
-    let exe = env::current_exe().unwrap_or_default();
-    let mut c = Command::new(exe.with_file_name("python").join("python.exe"));
-    c.creation_flags(NO_WINDOW);
-    c
 }
 
 /// Flushes SebType's Chinese learned WAL (`zh_learned.wal` / `wb86_learned.wal`) in the server

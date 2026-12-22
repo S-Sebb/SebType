@@ -137,7 +137,7 @@ if [[ -f $cfg_lic_cache/.ready && -s $cfg_lic_cache/configurator-crates-LICENSE 
 else
   CARGO_HOME=%{cache_root}/cargo cargo fetch --locked --manifest-path pc/configurator/Cargo.toml
   CARGO_HOME=%{cache_root}/cargo cargo-about/cargo-about generate --frozen --fail --target x86_64-unknown-linux-gnu \
-    --manifest-path pc/configurator/Cargo.toml -o configurator-crates-LICENSE pc/configurator/about.hbs
+    --manifest-path pc/configurator/Cargo.toml -c pc/configurator/about.toml -o configurator-crates-LICENSE pc/configurator/about.hbs
   # Every crate the Configurator links has its licence's text there (#548): the proc-macros' crates only run in
   # the build.
   tree=$(CARGO_HOME=%{cache_root}/cargo cargo tree --locked --offline --manifest-path pc/configurator/Cargo.toml \

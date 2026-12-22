@@ -5,7 +5,7 @@ on Linux. One command:
 
     powershell -ExecutionPolicy Bypass -File test-learned-sync.ps1 [-Out <folder>]
 
-sebtype_sync.py (in this folder) serves on this PC with Setup's Python and a throwaway login, which the
+sebtype-sync.exe (in this folder) serves on this PC with a throwaway login, which the
 Configurator's --save-login keeps. Keys go to TSF's keystroke manager in TsfHost.cs's field, as test-forget.ps1's.
 This PC picks a conversion, a made-up phone on the server picks others, and the Configurator's --sync takes each
 to the other. Checked: each device gets the other's; the same reading picked on both comes first as the later
@@ -65,16 +65,16 @@ function ReadOwn { (Read "$ja\ja_learned.tsv") + (Read "$ja\ja_learned.wal") }
 function OwnEntries { @((ReadOwn) -split "`n" | Where-Object { $_.Trim() -and -not $_.Trim().StartsWith('#') }) }
 
 # The server and its throwaway login.
-$python = "$app\python\python.exe"
+$syncServer = "$root\sebtype-sync.exe"
 $password = -join ((48..57 + 65..90 + 97..122) | Get-Random -Count 24 | ForEach-Object { [char]$_ })
 $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $listener.Start()
 $port = $listener.LocalEndpoint.Port; $listener.Stop()
 $url = "http://127.0.0.1:$port"
 $user = 'sebtype-learned-test'
 $auth = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("${user}:$password"))
-$password | & $python -I "$root\sebtype_sync.py" adduser --data "$Out\server" --password-stdin $user | Out-Null
-$server = Start-Process $python -PassThru -WindowStyle Hidden -RedirectStandardError "$Out\server.log" `
-  -ArgumentList '-I', "`"$root\sebtype_sync.py`"", 'serve', '--data', "`"$Out\server`"", '--port', $port
+$password | & $syncServer adduser --data "$Out\server" --password-stdin $user | Out-Null
+$server = Start-Process $syncServer -PassThru -WindowStyle Hidden -RedirectStandardError "$Out\server.log" `
+  -ArgumentList 'serve', '--data', "`"$Out\server`"", '--port', $port
 function Http($method, $path, $body) {  # this PC's own server: nothing to cap (tools/check-downloads.py)
   $web = [Net.WebClient]::new()
   $web.Headers['Authorization'] = $auth

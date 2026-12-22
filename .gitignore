@@ -7,4 +7,5 @@ local.properties
 .cxx
 # SebType
 out/
+/target/
 __pycache__/

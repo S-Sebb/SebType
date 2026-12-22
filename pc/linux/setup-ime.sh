@@ -1032,7 +1032,7 @@ if rpm -q --quiet fcitx5-autostart 2>/dev/null; then
 fi
 
 # 9. SebType Configurator (#72): settings app, one-time migration (--migrate), and daily update check (#422).
-src_app=$here/../configurator built=$src_app/target/release/sebtype-configurator
+src_app=$here/../configurator built=$here/../../target/release/sebtype-configurator
 icon=$here/../../android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
 ((checkout)) || built=$here/sebtype-configurator icon=$here/sebtype-configurator.png
 sys_app_bin=/usr/libexec/sebtype/sebtype-configurator
@@ -1049,7 +1049,7 @@ Icon=sebtype-configurator
 Categories=Settings;
 Keywords=SebType;IME;input method;Pinyin;Wubi;Japanese;输入法;
 StartupWMClass=sebtype-configurator"
-stale=; ((checkout)) && [[ -x $built ]] && stale=$(find "$src_app" -path "$src_app/target" -prune -o -type f -newer "$built" -print -quit)
+stale=; ((checkout)) && [[ -x $built ]] && stale=$(find "$src_app" "$here/../../Cargo.toml" "$here/../../Cargo.lock" -path "$src_app/target" -prune -o -type f -newer "$built" -print -quit)
 if [[ ! -x $built || -n $stale ]] || ! cmp -s "$built" "$app_bin" || [[ $(cat "$app_desktop" 2>/dev/null) != "$want_desktop" ]] ||
   ! cmp -s "$icon" "$app_icon"; then
   if change "install SebType Configurator in $app_dir with its app-menu entry (undo: $0 --undo-configurator)"; then
