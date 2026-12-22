@@ -217,7 +217,10 @@ pub enum Check {
 /// Checks a login with one `GET /v1/files` (the lightest request that needs the login), to that
 /// address only (no redirects followed).
 pub fn check(server: &str, user: &str, password: &str) -> Check {
-    sync_client::check(&sync_client::Client::new(server, user, password).with_max_time(15))
+    let Some(server) = normalize_server(server) else {
+        return Check::Unreachable;
+    };
+    sync_client::check(&sync_client::Client::new(&server, user, password).with_max_time(15))
 }
 
 /// [check] with the saved login; None without one.
@@ -233,8 +236,9 @@ pub fn check_saved() -> Option<Check> {
 }
 
 fn client_for(s: &Sync) -> Result<sync_client::Client, Failed> {
+    let server = normalize_server(&s.server).ok_or(Failed::Offline)?;
     let password = get_password().map_err(|_| Failed::Login)?;
-    Ok(sync_client::Client::new(&s.server, &s.user, &password))
+    Ok(sync_client::Client::new(&server, &s.user, &password))
 }
 
 fn map_client_err(err: sync_client::ClientError) -> Failed {

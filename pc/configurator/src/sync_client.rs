@@ -375,7 +375,17 @@ impl HttpTransport for CurlTransport {
         path: &str,
         body: Option<&[u8]>,
     ) -> Result<HttpResponse, TransportError> {
-        let url = format!("{}{path}", self.base);
+        #[cfg(test)]
+        let skip_base_validation = self.proxy_override.is_some();
+        #[cfg(not(test))]
+        let skip_base_validation = false;
+        let base = if skip_base_validation {
+            self.base.clone()
+        } else {
+            crate::sync::normalize_server(&self.base)
+                .ok_or_else(|| TransportError::Network("invalid sync server URL".into()))?
+        };
+        let url = format!("{base}{path}");
         let proto = if url.starts_with("https://") {
             "=https"
         } else if url.starts_with("http://") {
@@ -2315,5 +2325,18 @@ mod tests {
         ));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn curl_transport_rejects_unvalidated_saved_server_urls() {
+        for bad in [
+            "http://127.0.0.1:80@evil.com",
+            "http://example.com",
+            "https://user:pass@sync.example.com",
+            "http://127.0.0.1:0",
+        ] {
+            let client = Client::new(bad, "alice", "secret-pass");
+            assert_eq!(check(&client), Check::Unreachable, "{bad}");
+        }
     }
 }

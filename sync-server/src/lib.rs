@@ -794,6 +794,16 @@ fn serve_http_stream<S: Read + Write>(stream: &mut S, state: &ServerState) -> io
                 if name.eq_ignore_ascii_case("authorization") {
                     authorization = Some(value.to_string());
                 } else if name.eq_ignore_ascii_case("content-length") {
+                    if has_content_length {
+                        let _ = write_reply(
+                            reader.get_mut(),
+                            400,
+                            b"duplicate content-length\n",
+                            "text/plain; charset=utf-8",
+                            true,
+                        );
+                        return Ok(());
+                    }
                     has_content_length = true;
                     content_length = Some(value.to_string());
                 } else if name.eq_ignore_ascii_case("transfer-encoding") {
@@ -1527,5 +1537,28 @@ mod tests {
             sanitize_log_field("/v1/files\r\nFAKE 200\x1b[31m"),
             r"/v1/files\r\nFAKE 200\u{1b}[31m"
         );
+    }
+
+    #[test]
+    fn duplicate_content_length_is_rejected_with_400() {
+        let data = temp_dir("dup-cl");
+        let server = start_test_server(&data);
+        let auth = base64_encode(b"alice:made-up-pass");
+        let req = format!(
+            "PUT /v1/files/dev-a/rime_ice.userdb.txt HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic {auth}\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab"
+        );
+        let mut stream = TcpStream::connect(server.addr()).unwrap();
+        stream.write_all(req.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).unwrap();
+        let resp_str = String::from_utf8_lossy(&resp);
+        assert!(
+            resp_str.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+            "unexpected response: {resp_str:?}"
+        );
+        assert!(resp_str.contains("Connection: close\r\n"));
+        server.shutdown();
+        let _ = fs::remove_dir_all(&data);
     }
 }

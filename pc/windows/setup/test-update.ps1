@@ -44,46 +44,47 @@ $url = "http://127.0.0.1:$port"
 $assets = 'SebType-setup-99.0.0.exe', 'sebtype-99.0.0-1.fc44.x86_64.rpm' | ForEach-Object { @{ name = $_; size = 1; browser_download_url = "$url/$_" } }
 [IO.File]::WriteAllText("$site\latest.json", (@{ tag_name = 'v99.0.0'; assets = $assets } | ConvertTo-Json -Depth 4))
 # Lightweight local HTTP file server via TcpListener (works non-elevated without URLACL, zero Python, #870).
-$httpScript = @"
-`$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port)
-`$l.Start()
-`$siteRoot = [IO.Path]::GetFullPath('$site')
+$httpScript = @'
+param([Parameter(Mandatory)][int]$Port, [Parameter(Mandatory)][string]$Site)
+$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $Port)
+$l.Start()
+$siteRoot = [IO.Path]::GetFullPath($Site)
 try {
-  while (`$true) {
-    `$client = `$l.AcceptTcpClient()
+  while ($true) {
+    $client = $l.AcceptTcpClient()
     try {
-      `$stream = `$client.GetStream()
-      `$stream.ReadTimeout = 5000
-      `$reader = [IO.StreamReader]::new(`$stream, [Text.Encoding]::ASCII, `$false, 4096, `$true)
-      `$reqLine = `$reader.ReadLine()
-      if (`$null -eq `$reqLine) { continue }
-      while (`$true) {
-        `$hdr = `$reader.ReadLine()
-        if ([string]::IsNullOrEmpty(`$hdr)) { break }
+      $stream = $client.GetStream()
+      $stream.ReadTimeout = 5000
+      $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::ASCII, $false, 4096, $true)
+      $reqLine = $reader.ReadLine()
+      if ($null -eq $reqLine) { continue }
+      while ($true) {
+        $hdr = $reader.ReadLine()
+        if ([string]::IsNullOrEmpty($hdr)) { break }
       }
-      `$parts = `$reqLine -split ' '
-      `$reqPath = if (`$parts.Length -ge 2) { (`$parts[1] -split '\?')[0].TrimStart('/') } else { '' }
-      `$rel = `$reqPath.Replace('/', '\')
-      `$full = [IO.Path]::GetFullPath((Join-Path `$siteRoot `$rel))
-      if (`$full.StartsWith(`$siteRoot + '\', [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath `$full -PathType Leaf)) {
-        `$b = [IO.File]::ReadAllBytes(`$full)
-        `$head = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: `$(`$b.Length)`r`nConnection: close`r`n`r`n")
-        `$stream.Write(`$head, 0, `$head.Length)
-        `$stream.Write(`$b, 0, `$b.Length)
+      $parts = $reqLine -split ' '
+      $reqPath = if ($parts.Length -ge 2) { ($parts[1] -split '\?')[0].TrimStart('/') } else { '' }
+      $rel = $reqPath.Replace('/', '\')
+      $full = [IO.Path]::GetFullPath((Join-Path $siteRoot $rel))
+      if ($full.StartsWith($siteRoot + '\', [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $full -PathType Leaf)) {
+        $b = [IO.File]::ReadAllBytes($full)
+        $head = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: $($b.Length)`r`nConnection: close`r`n`r`n")
+        $stream.Write($head, 0, $head.Length)
+        $stream.Write($b, 0, $b.Length)
       } else {
-        `$head = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 404 Not Found`r`nContent-Length: 0`r`nConnection: close`r`n`r`n")
-        `$stream.Write(`$head, 0, `$head.Length)
+        $head = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 404 Not Found`r`nContent-Length: 0`r`nConnection: close`r`n`r`n")
+        $stream.Write($head, 0, $head.Length)
       }
-      `$stream.Flush()
+      $stream.Flush()
     } catch {
     } finally {
-      `$client.Close()
+      $client.Close()
     }
   }
-} finally { `$l.Stop() }
-"@
+} finally { $l.Stop() }
+'@
 [IO.File]::WriteAllText("$Out\http-server.ps1", $httpScript, [Text.UTF8Encoding]::new($false))
-$server = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$Out\http-server.ps1`""
+$server = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$Out\http-server.ps1`"", '-Port', $port, '-Site', "`"$site`""
 $env:SEBTYPE_UPDATE_URL = "$url/latest.json"
 try {
   $deadline = (Get-Date).AddSeconds(30)
