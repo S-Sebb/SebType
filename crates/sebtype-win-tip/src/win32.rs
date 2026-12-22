@@ -126,9 +126,12 @@ pub const DETACHED_PROCESS: DWORD = 0x0000_0008;
 pub const WAIT_OBJECT_0: DWORD = 0;
 
 // --- DPI / Window / Menu / Message / Input constants ---
+pub const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE: DPI_AWARENESS_CONTEXT =
+    (-3isize) as DPI_AWARENESS_CONTEXT;
 pub const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: DPI_AWARENESS_CONTEXT =
     (-4isize) as DPI_AWARENESS_CONTEXT;
 pub const MDT_EFFECTIVE_DPI: i32 = 0;
+pub const MONITOR_DEFAULTTOPRIMARY: DWORD = 1;
 pub const MONITOR_DEFAULTTONEAREST: DWORD = 2;
 
 pub const SM_CXSMICON: i32 = 49;
@@ -234,6 +237,7 @@ pub const LANG_CHINESE: u16 = 0x04;
 pub const LANG_JAPANESE: u16 = 0x11;
 
 // System colors & High Contrast
+pub const SPI_GETWORKAREA: UINT = 0x0030;
 pub const SPI_GETHIGHCONTRAST: UINT = 0x0042;
 pub const HCF_HIGHCONTRASTON: DWORD = 0x0000_0001;
 pub const COLOR_WINDOW: i32 = 5;
@@ -666,7 +670,9 @@ extern "system" {
     pub fn MapWindowPoints(hWndFrom: HWND, hWndTo: HWND, lpPoints: *mut Point, cPoints: UINT)
         -> i32;
     pub fn LogicalToPhysicalPointForPerMonitorDPI(hWnd: HWND, lpPoint: *mut Point) -> BOOL;
+    pub fn MonitorFromPoint(pt: Point, dwFlags: DWORD) -> HMONITOR;
     pub fn MonitorFromRect(lprc: *const Rect, dwFlags: DWORD) -> HMONITOR;
+    pub fn MonitorFromWindow(hwnd: HWND, dwFlags: DWORD) -> HMONITOR;
     pub fn GetMonitorInfoW(hMonitor: HMONITOR, lpmi: *mut MonitorInfo) -> BOOL;
     pub fn SystemParametersInfoW(
         uiAction: UINT,

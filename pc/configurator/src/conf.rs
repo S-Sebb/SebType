@@ -111,9 +111,14 @@ pub fn has_candidates_picnic(text: &str) -> bool {
 }
 
 /// Reads candidate-window visual settings from `[Candidates]` in `sebtype.conf`.
-/// `default_vertical` and `default_picnic` capture platform defaults (Linux: horizontal + Picnic;
-/// Windows: vertical + system until chosen).
-pub fn candidates(text: &str, default_vertical: bool, default_picnic: bool) -> Candidates {
+/// `default_vertical`, `default_picnic`, and `default_font_size` capture platform defaults
+/// (Linux: horizontal + Picnic + 14 pt; Windows: vertical + system + 12 pt until chosen).
+pub fn candidates_with_default_font(
+    text: &str,
+    default_vertical: bool,
+    default_picnic: bool,
+    default_font_size: i32,
+) -> Candidates {
     let get = |key| value(text, "Candidates", key);
     let bool_val = |v: &str| v == "1" || v.eq_ignore_ascii_case("true");
     Candidates {
@@ -121,10 +126,16 @@ pub fn candidates(text: &str, default_vertical: bool, default_picnic: bool) -> C
         font_size: get("FontSize")
             .and_then(|v| v.parse::<i32>().ok())
             .map(|n| n.clamp(8, 72))
-            .unwrap_or(14),
+            .unwrap_or(default_font_size.clamp(8, 72)),
         picnic: get("Picnic").map_or(default_picnic, bool_val),
         pinyin_row: get("PinyinRow").map_or(true, bool_val),
     }
+}
+
+/// Reads candidate-window visual settings from `[Candidates]` in `sebtype.conf` with the 14 pt
+/// default font size (Linux).
+pub fn candidates(text: &str, default_vertical: bool, default_picnic: bool) -> Candidates {
+    candidates_with_default_font(text, default_vertical, default_picnic, 14)
 }
 
 /// Writes the candidate-window visual keys (`Vertical`, `FontSize`, `Picnic`, `PinyinRow`) into
@@ -379,6 +390,21 @@ mod tests {
                 picnic: true,
                 pinyin_row: true,
             }
+        );
+        let win_def = candidates_with_default_font(base, true, false, 12);
+        assert_eq!(
+            win_def,
+            Candidates {
+                vertical: true,
+                font_size: 12,
+                picnic: false,
+                pinyin_row: true,
+            }
+        );
+        let existing_win = "[Candidates]\nVertical=0\nFontSize=14\nPicnic=1\n";
+        assert_eq!(
+            candidates_with_default_font(existing_win, true, false, 12).font_size,
+            14
         );
         let custom = Candidates {
             vertical: true,
