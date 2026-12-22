@@ -36,6 +36,8 @@ SEBTYPE_CACHE=$CACHE/sebtype
 # (zh.dict, wb86.dict) with chinese.sblm (#495, #790); 日本語 uses SebType's own zero-GPL
 # KanaKanjiEngine (#565) dictionary (ja.dict) with japanese.sblm, both run by sebtype-rt (engines/sebtype-lm/rt).
 SEBTYPE_SOURCES=(VERSION Cargo.toml Cargo.lock core linux pc/icons pc/linux/setup-ime.sh pc/configurator
+  crates/sebtype-core/Cargo.toml crates/sebtype-core/src
+  crates/sebtype-wubi/Cargo.toml crates/sebtype-wubi/src
   sync-server/Cargo.toml sync-server/src android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
   android/app/src/main/res/font/sebtype_nunito_extrabold.ttf
   windows/data/sebtype-logo.png

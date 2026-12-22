@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/sebtype-core",
+    "crates/sebtype-wubi",
     "pc/configurator",
     "sync-server",
 ]

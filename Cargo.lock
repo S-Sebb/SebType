@@ -4063,6 +4063,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sebtype-core"
+version = "0.1.0"
+
+[[package]]
 name = "sebtype-sync"
 version = "0.1.0"
 dependencies = [
@@ -4073,6 +4077,13 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "sebtype-wubi"
+version = "0.1.0"
+dependencies = [
+ "sebtype-core",
 ]
 
 [[package]]
