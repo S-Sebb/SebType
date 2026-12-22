@@ -101,11 +101,23 @@ if [ -n "$run" ]; then
   # The Configurator's test build, which takes test-update.ps1's release on 127.0.0.1 (#422)
   [ "${ONLY:-}" = update ] && { gh run download -R S-Sebb/SebType "$run" -n sebtype-configurator-update-test -D "$out/in" >/dev/null 2>&1 ||
     missing=${missing:-"downloading sebtype-configurator-update-test from run $run failed"}; }
+  # The Rust sync server binary, used by sync, sync-page, setup-upgrade and learned checks (#870).
+  case "${ONLY:-}" in
+    sync|sync-page|setup-upgrade|learned)
+      gh run download -R S-Sebb/SebType "$run" -n sebtype-sync -D "$out/in" >/dev/null 2>&1 ||
+        missing=${missing:-"downloading sebtype-sync from run $run failed"} ;;
+  esac
 else
   exe=$(ls -t "$repo"/build/SebType-setup-*.exe 2>/dev/null | head -1)
 fi
 update_test=
 [ "${ONLY:-}" = update ] && { update_test=$(ls "$out"/in/sebtype-configurator-update-test.exe 2>/dev/null) || missing=${missing:-'no sebtype-configurator-update-test.exe: CI builds it'}; }
+sync_server=
+case "${ONLY:-}" in
+  sync|sync-page|setup-upgrade|learned)
+    sync_server=$(ls "$out"/in/sebtype-sync.exe "$repo"/build/sebtype-sync.exe 2>/dev/null | head -1)
+    [ -n "$sync_server" ] || missing=${missing:-'no sebtype-sync.exe: CI builds it'} ;;
+esac
 [ -n "$exe" ] || missing=${missing:-"no SebType-setup-*.exe: no successful Windows setup run for $head yet, none in build/"}
 old=
 if [ "${ONLY:-}" = upgrade ]; then
@@ -288,8 +300,8 @@ echo 'New-Item -ItemType Directory C:\sebtype-setup-test, C:\sebtype-setup-test\
 if [ -n "$old" ] && ! again scp "${so[@]}" -q "$old" TCSBackEnd:C:/sebtype-setup-test/old/; then
   echo "FAIL prepare: copying the old setup to TCSBackEnd failed"; cleanup; exit 1
 fi
-if ! again scp "${so[@]}" -q "$here/test.ps1" "$here/test-not-ready.ps1" "$here/test-forget.ps1" "$here/test-learned-sync.ps1" "$here/test-private.ps1" "$here/test-update.ps1" "$here/test-update-user.ps1" ${update_test:+"$update_test"} "$here/TsfHost.cs" "$exe" "$out/run.ps1" \
-  "$repo/sync-server/sebtype_sync.py" "$here/test-sync.py" TCSBackEnd:C:/sebtype-setup-test/; then
+if ! again scp "${so[@]}" -q "$here/test.ps1" "$here/test-not-ready.ps1" "$here/test-forget.ps1" "$here/test-learned-sync.ps1" "$here/test-private.ps1" "$here/test-update.ps1" "$here/test-update-user.ps1" ${update_test:+"$update_test"} ${sync_server:+"$sync_server"} "$here/TsfHost.cs" "$exe" "$out/run.ps1" \
+  TCSBackEnd:C:/sebtype-setup-test/; then
   echo "FAIL prepare: copying the inputs to TCSBackEnd failed"; cleanup; exit 1
 fi
 mark 'inputs uploaded'

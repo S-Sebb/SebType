@@ -3030,11 +3030,25 @@ def start_sync_server():
         cwd=d,
     )
     SYNC["data"] = os.path.join(d, "data")
-    server = os.path.join(HERE, "..", "..", "sync-server", "sebtype_sync.py")
+    repo_root = os.path.abspath(os.path.join(HERE, "..", ".."))
+    server = os.path.join(repo_root, "target", "release", "sebtype-sync")
+    if not os.path.isfile(server):
+        subprocess.run(
+            [
+                os.path.join(repo_root, "tools", "build.sh"),
+                "15",
+                "sebtype-sync for android settings test",
+                "cargo",
+                "build",
+                "--release",
+                "-p",
+                "sebtype-sync",
+            ],
+            check=True,
+            timeout=900,
+        )
     subprocess.run(
         [
-            sys.executable,
-            "-I",
             server,
             "adduser",
             "--data",
@@ -3053,8 +3067,6 @@ def start_sync_server():
     SYNC["log"] = open(os.path.join(d, "server.log"), "w")  # noqa: SIM115 (open while the server runs)
     SYNC["server"] = subprocess.Popen(
         [
-            sys.executable,
-            "-I",
             server,
             "serve",
             "--data",

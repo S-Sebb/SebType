@@ -13,27 +13,47 @@ import java.net.Socket
 import java.net.URL
 
 /**
- * The connection check (#452) against the real sync-server/sebtype_sync.py on a free local port, with a made-up
- * login. It speaks plain HTTP there, so the test's [SyncServer] opens http:// for the https:// address.
+ * The connection check (#452) against the real Rust `sebtype-sync` server (`sync-server/`) on a
+ * free local port, with a made-up login. It speaks plain HTTP there, so the test's [SyncServer]
+ * opens http:// for the https:// address.
  */
 class SyncCheckTest {
     companion object {
         @get:ClassRule @JvmStatic val tmp = TemporaryFolder()
         private lateinit var server: Process
         private var port = 0
-        private val script = File("../../sync-server/sebtype_sync.py").absoluteFile
+        private val repoRoot = File("../..").canonicalFile
 
         private fun freePort() = ServerSocket(0).use { it.localPort }
 
+        private fun syncServerBinary(): File {
+            val exe = if (System.getProperty("os.name").lowercase().contains("win")) "sebtype-sync.exe" else "sebtype-sync"
+            val candidates = listOf(
+                File(repoRoot, "target/release/$exe"),
+                File(repoRoot, "target/debug/$exe"),
+            )
+            candidates.firstOrNull { it.canExecute() }?.let { return it }
+            val build = ProcessBuilder("cargo", "build", "--quiet", "-p", "sebtype-sync")
+                .directory(repoRoot)
+                .redirectErrorStream(true)
+                .start()
+            val output = build.inputStream.bufferedReader().readText()
+            check(build.waitFor() == 0) { "cargo build -p sebtype-sync failed:\n$output" }
+            return File(repoRoot, "target/debug/$exe").also {
+                check(it.canExecute()) { "sebtype-sync binary missing at ${it.path}" }
+            }
+        }
+
         @BeforeClass @JvmStatic
         fun start() {
+            val bin = syncServerBinary()
             val data = tmp.newFolder("server").path
-            val add = ProcessBuilder("python3", "-I", script.path, "adduser", "--data", data, "--password-stdin", "alice")
+            val add = ProcessBuilder(bin.path, "adduser", "--data", data, "--password-stdin", "alice")
                 .redirectErrorStream(true).start()
             add.outputStream.bufferedWriter().use { it.write("made-up-pass\n") }
             assertEquals(0, add.waitFor())
             port = freePort()
-            server = ProcessBuilder("python3", "-I", script.path, "serve", "--data", data, "--port", "$port")
+            server = ProcessBuilder(bin.path, "serve", "--data", data, "--port", "$port")
                 .redirectErrorStream(true).redirectOutput(File(tmp.root, "server.log")).start()
             val end = System.currentTimeMillis() + 15_000
             while(runCatching { Socket("127.0.0.1", port).close() }.isFailure) {

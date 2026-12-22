@@ -1032,7 +1032,7 @@ if rpm -q --quiet fcitx5-autostart 2>/dev/null; then
 fi
 
 # 9. SebType Configurator (#72): settings app, one-time migration (--migrate), and daily update check (#422).
-src_app=$here/../configurator built=$src_app/target/release/sebtype-configurator
+src_app=$here/../configurator built=$here/../../target/release/sebtype-configurator
 icon=$here/../../android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
 ((checkout)) || built=$here/sebtype-configurator icon=$here/sebtype-configurator.png
 sys_app_bin=/usr/libexec/sebtype/sebtype-configurator

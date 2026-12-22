@@ -17,7 +17,7 @@ service and its server (`windows/build.ps1`, with `zh.dict`, `wb86.dict`, `ja.di
 `japanese.sblm`), and the Configurator
 (`configurator.yml`). The licences of what it installs go in `licenses\` in SebType's folder (#544), a folder per
 part: SebType's own, `server\` (which `windows/build.ps1` collects from what it bundles with
-`sebtype-server.exe`: `zh.dict`, `wb86.dict`, `ja.dict`), `python\` (`python.ps1`'s), and `configurator\` (`crates-LICENSE.txt`, #548).
+`sebtype-server.exe`: `zh.dict`, `wb86.dict`, `ja.dict`), and `configurator\` (`crates-LICENSE.txt`, #548).
 
 Setup speaks English, 中文 and 日本語: it follows Windows' display language, English otherwise, and its
 first dialog lets the person pick. Its pages are the welcome, the languages (English, 中文 and 日本語, each
@@ -73,10 +73,8 @@ the language list, the default input method, the switch keys, the per-window set
 and text service settings, and copies of the Rime and Mozc folders if there were any. Uninstall restores
 those and deletes what SebType learned on this PC (Decisions #2): Setup's message says so.
 
-**Sync (#180)** is the Configurator's (Sync & backup, [sync-server/README.md](../../sync-server/README.md)).
-Setup packs Python's embeddable package into `{app}\python` for it, since Windows has no Python: the
-setup CI fetches it with `python.ps1`, which checks its SHA-256, keeps only the native modules sync needs
-(sockets, ssl with OpenSSL, hashlib, unicodedata) and caches it; CI runs sync's tests on the installed one. Just before a language's learned words are deleted
+**Sync (#180)** is built natively into the Configurator in Rust (Sync & backup,
+[sync-server/README.md](../../sync-server/README.md); no bundled Python runtime needed, #870). Just before a language's learned words are deleted
 (uninstall or a language left out), `setup.ps1` runs `sebtype-configurator.exe --sync-before-removal`:
 if sync was ever on since the last delete on the server, the account's words go to the server first.
 It never deletes anything on the server. If that sync fails (offline, a wrong password), the

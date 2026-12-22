@@ -35,8 +35,8 @@ SEBTYPE_CACHE=$CACHE/sebtype
 # phone's pig and font; 中文 uses SebType's own zero-GPL Pinyin (#564) and Wubi 86 (#738) dictionaries
 # (zh.dict, wb86.dict) with chinese.sblm (#495, #790); 日本語 uses SebType's own zero-GPL
 # KanaKanjiEngine (#565) dictionary (ja.dict) with japanese.sblm, both run by sebtype-rt (engines/sebtype-lm/rt).
-SEBTYPE_SOURCES=(VERSION core linux pc/icons pc/linux/setup-ime.sh pc/configurator
-  sync-server/sebtype_sync.py android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
+SEBTYPE_SOURCES=(VERSION Cargo.toml Cargo.lock core linux pc/icons pc/linux/setup-ime.sh pc/configurator
+  sync-server/Cargo.toml sync-server/src android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
   android/app/src/main/res/font/sebtype_nunito_extrabold.ttf
   windows/data/sebtype-logo.png
   data/chinese/zh.dict data/chinese/LICENSE data/wubi/wb86.dict data/wubi/LICENSE
@@ -96,8 +96,8 @@ sebtype_key() { sources_key "${SEBTYPE_SOURCES[@]}" "${SEBTYPE_NOT_BUILT[@]/#/:(
 configurator_sources() {
   local p skip=()
   for p in "${SEBTYPE_NOT_BUILT[@]}"; do skip+=(-path "$p" -o); done
-  (cd "$1" && find VERSION pc/configurator sync-server/sebtype_sync.py android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png \
-    android/app/src/main/res/font/sebtype_nunito_extrabold.ttf \( "${skip[@]}" -path pc/configurator/target \) -prune -o -type f -print0 |
+  (cd "$1" && find VERSION Cargo.toml Cargo.lock pc/configurator android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png \
+    android/app/src/main/res/font/sebtype_nunito_extrabold.ttf \( "${skip[@]}" -path pc/configurator/target -o -path target \) -prune -o -type f -print0 |
     LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | head -c 16)
 }
 # Per-component cache keys for linux/build.sh, linux/sebtype.spec and .github/workflows/linux-rpm.yml (#727).
@@ -138,7 +138,7 @@ sebtype_configurator_license_hash() {
   {
     printf '%s\n' "configurator-license-v1" "$(sebtype_builder_hash)" "${CARGO_ABOUT[*]}"
     _sebtype_spec_recipe "$root" configurator-license
-    (cd "$root" && sha256sum pc/configurator/Cargo.toml pc/configurator/Cargo.lock pc/configurator/about.toml pc/configurator/about.hbs)
+    (cd "$root" && sha256sum Cargo.toml Cargo.lock pc/configurator/Cargo.toml pc/configurator/about.toml pc/configurator/about.hbs)
   } | sha256sum | head -c 16
 }
 sebtype_configurator_deps_hash() {
@@ -147,7 +147,7 @@ sebtype_configurator_deps_hash() {
   {
     printf '%s\n' "configurator-deps-v1" "$(sebtype_builder_hash)"
     _sebtype_spec_recipe "$root" configurator
-    (cd "$root" && sha256sum pc/configurator/Cargo.toml pc/configurator/Cargo.lock)
+    (cd "$root" && sha256sum Cargo.toml Cargo.lock pc/configurator/Cargo.toml)
   } | sha256sum | head -c 16
 }
 # sebtype_rpm <key>: the cached RPM built from sources with that key (#326): two trees on different code

@@ -53,7 +53,7 @@ trap 'rm -rf "$stage"' EXIT
 if ((!cfg_lic_cached)); then
   fetch_pinned "${CARGO_ABOUT[@]}" "$stage/sources"
 fi
-tar -C "$root" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --exclude=pc/configurator/target \
+tar -C "$root" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --exclude=target --exclude=pc/configurator/target \
   "${SEBTYPE_NOT_BUILT[@]/#/--exclude=}" -c "${SEBTYPE_SOURCES[@]}" |
   gzip -n > "$stage/sources/sebtype.tar.gz"
 echo "phase sources-prep: $((SECONDS - t_prep)) s (cached: ${cached_list[*]:-none}; build: ${built_list[*]:-none})" >&2

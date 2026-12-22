@@ -25,8 +25,9 @@ on:
       - art/make-icon.py
       - art/fonts/**
       - art/icon.png
-      - sync-server/sebtype_sync.py
-      - sync-server/test_sebtype_sync.py
+      - Cargo.toml
+      - Cargo.lock
+      - sync-server/**
       - android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
       - android/app/src/main/res/font/sebtype_nunito_extrabold.ttf
       - .github/workflows/windows-setup.yml
@@ -128,15 +129,6 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: in
-      # Python's embeddable package for the Configurator's sync (#180), pinned in python.ps1.
-      - uses: actions/cache@v4
-        id: python-embed
-        with:
-          path: in/python
-          key: python-embed-${{ hashFiles('pc/windows/setup/python.ps1') }}
-      - name: Python
-        if: steps.python-embed.outputs.cache-hit != 'true'
-        run: pc/windows/setup/python.ps1 -Dir in/python
       - uses: actions/cache@v4
         id: inno
         with:
@@ -212,7 +204,7 @@ jobs:
               throw "$($pair[1]) did not clear seeded IconFile/IconIndex"
             }
           }
-          foreach ($forbidden in 'rime.dll', 'rime-data.zip', 'licenses\rime', 'licenses\Rime-data-GPL-3.0.txt',
+          foreach ($forbidden in 'python', 'licenses\python', 'rime.dll', 'rime-data.zip', 'licenses\rime', 'licenses\Rime-data-GPL-3.0.txt',
               'sebtype-mozc.dll', 'mozc-keymap.tsv', 'licenses\mozc',
               'licenses\server\protobuf-LICENSE.txt', 'licenses\server\abseil-LICENSE.txt', 'licenses\server\utf8-range-LICENSE.txt') {
             if (Test-Path "$app\$forbidden") { throw "obsolete file still installed: $forbidden" }
@@ -223,7 +215,6 @@ jobs:
             'server\zh-dict-LICENSE.txt', 'server\zh-dict-SOURCE.txt',
             'server\wb86-dict-LICENSE.txt', 'server\wb86-dict-SOURCE.txt',
             'server\ja-dict-LICENSE.txt', 'server\ja-dict-SOURCE.txt',
-            'python\Python-LICENSE.txt', 'python\Python-incorporated-software.txt', 'python\HACL-LICENSE.txt',
             'configurator\crates-LICENSE.txt' |
             Where-Object { -not (Test-Path "$l\$_") }
           if ($missing) { throw "missing: $missing" }
@@ -238,18 +229,11 @@ jobs:
           if (-not (Select-String -Quiet 'CC BY-SA 4.0' "$l\server\ja-dict-LICENSE.txt") -or -not (Select-String -Quiet 'zero GPL' "$l\server\ja-dict-LICENSE.txt")) {
             throw "server\ja-dict-LICENSE.txt missing CC BY-SA 4.0 / zero GPL notice"
           }
-          if (-not (Select-String -Quiet 'Permission is hereby granted' "$l\python\HACL-LICENSE.txt")) { throw "python\HACL-LICENSE.txt has no MIT notice" }
           # The Configurator's crates (#548; configurator.yml checks that each has its text): Slint's Royalty-free
           # licence, whose text only Slint's crates carry.
           if (-not (Select-String -Quiet 'Slint Royalty-free Desktop, Mobile, and Web Applications License' "$l\configurator\crates-LICENSE.txt")) {
             throw "configurator\crates-LICENSE.txt has no Slint licence"
           }
-      # The installed Python, with only the native modules python.ps1 keeps, runs sync's tests (#544).
-      - name: Sync on the installed Python
-        run: |
-          Get-ChildItem "$env:ProgramFiles\SebType\python" | ForEach-Object Name
-          & "$env:ProgramFiles\SebType\python\python.exe" -I sync-server/test_sebtype_sync.py
-          if ($LASTEXITCODE) { throw "sync's tests failed ($LASTEXITCODE)" }
       # A silent Setup and uninstall whose account steps fail exit instead of waiting on an error box nobody
       # can click (#311): /VERYSILENT alone, as pc/windows/README.md documents it. A file where the account's
       # %LOCALAPPDATA%\SebType folder goes makes setup.ps1 -User fail.

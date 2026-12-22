@@ -13,6 +13,7 @@ mod proxy;
 mod rime;
 mod setup;
 mod sync;
+mod sync_client;
 mod update;
 
 #[cfg(target_os = "linux")]

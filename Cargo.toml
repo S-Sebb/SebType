@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+    "pc/configurator",
+    "sync-server",
+]
+
+# ThinLTO keeps binaries small while linking in parallel with far less peak RAM than fat LTO (#727).
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true
+panic = "abort"
+
+# Fast non-LTO profile for CI unit tests and the update-test binary (#727).
+[profile.ci-test]
+inherits = "dev"
+opt-level = 1
+debug = 0
+incremental = false

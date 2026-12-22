@@ -51,7 +51,7 @@ pub fn zh_dir() -> PathBuf {
 pub fn ja_dir() -> PathBuf {
     data().join("sebtype/japanese")
 }
-/// Sync bridge folder used with `sebtype_sync.py --rime-dir` so sync stays wire-compatible with
+/// Sync bridge folder used by the sync client so sync stays wire-compatible with
 /// Windows and Android without double-counting this PC's own snapshot in `zh_dir()/sync/`.
 pub fn sync_bridge_dir() -> PathBuf {
     sebtype_dir().join("sync-bridge")
@@ -454,13 +454,9 @@ pub fn forget_mozc() -> io::Result<usize> {
 
 // --- Sync (#180) ---
 
-/// SebType's own folder: sync's server, username and last outcome, and its client.
+/// SebType's own folder: sync's server, username and last outcome.
 pub fn sebtype_dir() -> PathBuf {
     data().join("sebtype")
-}
-
-pub fn python() -> Command {
-    Command::new("python3")
 }
 
 /// Chinese and Japanese store reloads for a sync's pull: `sebtype-im` does them once typing is idle,

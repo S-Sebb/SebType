@@ -62,10 +62,11 @@ English words sync as before: a device takes in only the words another device's 
 last took that file, so a word you delete stays deleted on that device, even while another device still
 has it, and to remove one everywhere, delete it on each phone.
 
-`sebtype_sync.py` is that server, and a small client for the PCs. It stores only these files
-(`*.userdb.txt`, `mozc_dictionary.txt`, `userdictionary.json`, `mozc_learned.txt`), one folder per device under each user,
-and the phone's crash reports (below). Passwords are stored as scrypt hashes in
-`users.json`. Python 3.9 or newer, standard library only.
+`sebtype-sync` (built from `sync-server/` with `cargo build --release -p sebtype-sync`) is that
+server. It stores only these files (`*.userdb.txt`, `mozc_dictionary.txt`, `userdictionary.json`,
+`mozc_learned.txt`), one folder per device under each user, and the phone's crash reports (below).
+Passwords are stored as scrypt hashes in `users.json`. Single static Rust binary, zero runtime
+dependencies.
 
 The phone syncs in the background while the keyboard is hidden: when it hides (at most once a minute)
 and every half hour while SebType runs. Offline, Rime keeps learning as usual, and the next sync that
@@ -95,7 +96,7 @@ sync after it is turned on again.
 
    ```sh
    sudo useradd --system --create-home --home-dir /var/lib/sebtype-sync sebtype-sync
-   sudo -u sebtype-sync python3 /opt/sebtype-sync/sebtype_sync.py adduser --data /var/lib/sebtype-sync alice
+   sudo -u sebtype-sync /opt/sebtype-sync/sebtype-sync adduser --data /var/lib/sebtype-sync alice
    ```
 
    `deluser` removes a sync user and all their files; `adduser` on an existing one changes its password.
@@ -110,7 +111,7 @@ sync after it is turned on again.
 
    [Service]
    User=sebtype-sync
-   ExecStart=/usr/bin/python3 /opt/sebtype-sync/sebtype_sync.py serve --data /var/lib/sebtype-sync
+   ExecStart=/opt/sebtype-sync/sebtype-sync serve --data /var/lib/sebtype-sync
    Restart=on-failure
 
    [Install]
@@ -193,12 +194,13 @@ sync's outcome.
 
 While sync is on, `sebtype-configurator --sync` runs every half hour, as on the phone: a systemd user
 timer (`sebtype-sync.timer`, also two minutes after login) on Linux, a Task Scheduler task
-("SebType sync", while you're logged on) on Windows. Each run is the three steps below with this
-`sebtype_sync.py`, built into the Configurator: `pull`, saving SebType's native Chinese and Japanese
-stores (`dev.sebb.SebType.Control1.Save` on Linux, `sebtype-server.exe /sync` on Windows), `push`, with the password on
-the client's stdin (`--password-stdin`) and the backward-compatible Japanese sync-bridge dictionary and
-learned snapshots included. When Japanese words came in or went, or another device's learned conversions
-came in, SebType's Japanese engine reloads, once typing is idle, to read them. On Windows the Configurator runs it with the Python that Setup installs next to it.
+("SebType sync", while you're logged on) on Windows. Each run executes natively inside the Configurator
+(`pc/configurator/src/sync_client.rs`), honoring OS system proxies and explicit proxy environment
+variables: `pull`, saving SebType's native Chinese and Japanese stores (`dev.sebb.SebType.Control1.Save`
+on Linux, `sebtype-server.exe /sync` on Windows), and `push` with the backward-compatible Japanese
+sync-bridge dictionary and learned snapshots included. When Japanese words came in or went, or another
+device's learned conversions came in, SebType's Japanese engine reloads, once typing is idle, to read
+them. No bundled Python runtime is required on Windows or Linux.
 
 "Delete learned words and dictionaries on the server" runs the client's `delete` and turns sync off; the
 words on the PC stay. Uninstalling SebType, or leaving a language out in Setup, never deletes anything on
@@ -206,86 +208,51 @@ the server: if sync was ever on, Setup syncs first (Decisions #2), then removes 
 
 ## By hand on a Linux PC
 
-This is what the Configurator does; without it, the client runs like this.
+The Configurator runs sync directly with `sebtype-configurator --sync` (using the saved server and
+keyring login). Under the hood, SebType's Chinese user dir is `~/.local/share/sebtype/chinese` (with
+its `installation.yaml` device ID and `sync/` folder; `sync_dir` in `installation.yaml` can redirect
+that folder), and the Configurator bridges Chinese learned words, Chinese My words, Japanese My words,
+and Japanese learned conversions through `~/.local/share/sebtype/sync-bridge` against the server's
+`/v1/files` API.
 
-SebType's Chinese user dir is `~/.local/share/sebtype/chinese`. Its sync folder is `sync/` inside it unless
-`installation.yaml` there names another one with `sync_dir`. To keep it elsewhere, for example in a
-folder another tool backs up, add to `installation.yaml`:
-
-```yaml
-sync_dir: "/home/alice/sebtype-sync"
-```
-
-and restart `sebtype-im`. The PC's own folder is `sync_dir/<installation_id>`, with the `installation_id`
-from the same file.
-
-One sync on the PC has three steps: download the other devices' snapshots, let `sebtype-im` merge them and
-write the PC's own, upload that. Put the password in a file only you can read
-(`install -m 600 /dev/null ~/.config/sebtype-sync-password`, then write it in), or give it on stdin with
-`--password-stdin` instead of `--password-file`, and run:
+`sebtype-im` flushes its Chinese and Japanese stores on:
 
 ```sh
-R=~/.local/share/sebtype/chinese
-python3 sebtype_sync.py pull --server https://sync.example.com --user alice \
-    --password-file ~/.config/sebtype-sync-password --rime-dir "$R"
-# sebtype-im flushes its Chinese and Japanese stores and sync snapshot on this call
 busctl --user call dev.sebb.SebType /dev/sebb/SebType dev.sebb.SebType.Control1 Save
-python3 sebtype_sync.py push --server https://sync.example.com --user alice \
-    --password-file ~/.config/sebtype-sync-password --rime-dir "$R"
 ```
 
-`sebtype-im` also saves when it quits (at logout). To sync regularly, run the three steps
-from a systemd user timer or cron. `pull` and `push` send only files that changed, and only the PC's
-own snapshot goes up. `delete` (with the same login options, no Rime dir) deletes
-every device's files on the server. The client exits with 3 when the server refuses the login.
+`sebtype-im` also saves when it quits (at logout). To run a sync manually at any time:
 
-On Windows the user dir is `%APPDATA%\Rime`; the same `pull` and `push` work with
-`--rime-dir "%APPDATA%\Rime"`.
+```sh
+sebtype-configurator --sync
+```
+
+On Windows, the Configurator runs the same native sync via `sebtype-configurator.exe --sync`,
+flushing the local server with `sebtype-server.exe /sync`.
 
 ## Japanese on a PC (Mozc)
 
-With `--mozc-db`, `push` also uploads the PC's Mozc user dictionary (its enabled dictionaries' words),
-and `pull` takes in the other devices' changes: their new words go into the dictionary "SebType", which
-the Configurator shows as My words, and the words they deleted go from every enabled dictionary. Words
-an older version put in a dictionary of their own, "SebType sync", show in My words too, and move into
-"SebType" when you next add or delete a word there. The PC keeps its own file, with the times, as
-`mozc_dictionary.txt` in its folder in Rime's sync folder. The PC still needs Rime, for its device id.
+The Configurator's sync uploads the PC's Japanese dictionary words as `mozc_dictionary.txt` (in Mozc's
+export format for cross-device compatibility) and takes in other devices' changes: new words go into
+SebType's Japanese **My words**, and deleted words are removed. The PC keeps its own file, with timestamps,
+as `mozc_dictionary.txt` in its device folder inside `sync-bridge`.
 
 ## Chinese My words on a PC
 
-`push` and `pull` always sync the Configurator's 中文 My words, the lines after `# SebType: My words` in
-`custom_phrase.txt` in the Rime dir: `pull` puts the other devices' words there (after rime-ice's own
-phrases) and removes the ones they deleted, and the Configurator deploys Rime after. The PC keeps its own
-file, with the times, as `zh_my_words.userdb.txt` in its folder in Rime's sync folder. A
-`custom_phrase.txt` without that line (My words never saved) has nothing to tell, so it never reads as all
-words deleted. English words stay on the phones: a PC has no English
-personal dictionary to put them in.
+Sync always includes 中文 **My words** (`zh_my_words.userdb.txt`, in the same timestamped TSV format),
+taking in other devices' additions and deletions and redeploying SebType's Chinese engine afterward.
+English words stay on the phones: a PC has no English personal dictionary to put them in.
 
-On Linux the dictionary is `~/.config/mozc/user_dictionary.db` (`~/.mozc/user_dictionary.db` if an older
-Mozc made that folder; Mozc uses it then). Add the option to both
-commands above:
-
-```sh
-python3 sebtype_sync.py pull ... --rime-dir "$R" --mozc-db ~/.config/mozc/user_dictionary.db
-python3 sebtype_sync.py push ... --rime-dir "$R" --mozc-db ~/.config/mozc/user_dictionary.db
-```
-
-If Mozc's dictionary tool is open, `pull` stops without changing anything and says so. Before it changes the dictionary it keeps the old one as `user_dictionary.db.sebtype-backup`.
 SebType's Japanese engine reloads its user dictionary when notified: the Configurator's sync
 triggers a reload, and by hand `busctl --user call dev.sebb.SebType /dev/sebb/SebType
 dev.sebb.SebType.Control1 ReloadJapanese b false` (Linux) or `sebtype-server.exe /mozc` (Windows) does.
 
-On Windows, Google 日本語入力 is the same engine with the same dictionary file,
-`%USERPROFILE%\AppData\LocalLow\Google\Google Japanese Input\user_dictionary.db`. Close its
-dictionary tool before `pull`, which can't check that on Windows. Neither is tested on Windows yet.
-Microsoft IME keeps no file this can sync.
-
 ## Tests
 
-`python3 -I sync-server/test_sebtype_sync.py`: the server on a local port with a made-up user, two
-made-up devices syncing through it, made-up Mozc dictionaries (adding, deleting and adding again,
-conflicts, and a client from before #273), a crash report, and the command line with the password on
-stdin. The phone's side of the same rules is in `android/build.sh unit-tests`. The Configurator's sync is checked by `SEBTYPE_CHECKS=private-sync
+`cargo test --workspace`: runs both `sebtype-sync`'s server tests and `sebtype-configurator`'s native
+sync client tests (a local server with a made-up user, two made-up devices syncing through it, made-up
+Mozc dictionaries with adding/deleting/conflicts/old clients, Chinese My words, learned conversions,
+crash reports, TLS, and proxy routing). The phone's side of the same rules is in `android/build.sh unit-tests`. The Configurator's sync is checked by `SEBTYPE_CHECKS=private-sync
 pc/configurator/test.sh`: this server on the PC with a throwaway login, a private keyring, and a private
 `sebtype-im` daemon in a sandbox, made-up words both ways, and delete. The phone side is
 checked on the emulator by `SEBTYPE_CHECKS=first-install,sync android/test/emulator.sh`

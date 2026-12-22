@@ -452,8 +452,7 @@ impl std::io::Write for Sha256 {
     }
 }
 
-#[cfg(test)]
-fn sha256_bytes(data: &[u8]) -> String {
+pub(crate) fn sha256_bytes(data: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(data);
     h.finalize_hex()

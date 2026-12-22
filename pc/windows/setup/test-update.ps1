@@ -43,9 +43,30 @@ $port = $listener.LocalEndpoint.Port; $listener.Stop()
 $url = "http://127.0.0.1:$port"
 $assets = 'SebType-setup-99.0.0.exe', 'sebtype-99.0.0-1.fc44.x86_64.rpm' | ForEach-Object { @{ name = $_; size = 1; browser_download_url = "$url/$_" } }
 [IO.File]::WriteAllText("$site\latest.json", (@{ tag_name = 'v99.0.0'; assets = $assets } | ConvertTo-Json -Depth 4))
-# Setup's Python serves it from a copy: the uninstall removes {app}\python, which it would hold.
-Copy-Item -Recurse "$app\python" "$Out\python"
-$server = Start-Process "$Out\python\python.exe" -PassThru -WindowStyle Hidden -ArgumentList '-I', '-m', 'http.server', $port, '--bind', '127.0.0.1', '--directory', "`"$site`""
+# Lightweight local HTTP file server via .NET HttpListener (zero Python dependency, #870).
+$httpScript = @"
+`$l = [Net.HttpListener]::new()
+`$l.Prefixes.Add('$url/')
+`$l.Start()
+try {
+  while (`$l.IsListening) {
+    `$ctx = `$l.GetContext()
+    `$rel = `$ctx.Request.Url.AbsolutePath.TrimStart('/').Replace('/', '\')
+    `$f = Join-Path '$site' `$rel
+    if (Test-Path -LiteralPath `$f -PathType Leaf) {
+      `$b = [IO.File]::ReadAllBytes(`$f)
+      `$ctx.Response.StatusCode = 200
+      `$ctx.Response.ContentLength64 = `$b.Length
+      `$ctx.Response.OutputStream.Write(`$b, 0, `$b.Length)
+    } else {
+      `$ctx.Response.StatusCode = 404
+    }
+    `$ctx.Response.OutputStream.Close()
+  }
+} finally { `$l.Stop() }
+"@
+[IO.File]::WriteAllText("$Out\http-server.ps1", $httpScript, [Text.UTF8Encoding]::new($false))
+$server = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$Out\http-server.ps1`""
 $env:SEBTYPE_UPDATE_URL = "$url/latest.json"
 try {
   $deadline = (Get-Date).AddSeconds(30)

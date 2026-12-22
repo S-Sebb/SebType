@@ -20,7 +20,7 @@ param([string]$Part, [string]$Dir, [string]$Scenario, [string]$Server, [string]$
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSCommandPath
 $out = "$root\out"
-$python = "$root\python\python.exe"
+$syncExe = "$root\sebtype-sync.exe"
 $syncUser = 'sebtype-sync-test'
 $pcWord, $jaWord = '莫福姬', 'モフ試験語'
 
@@ -34,7 +34,6 @@ if ($Part -eq 'user') {
     $o = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Dir\setup.ps1" @a 2>&1 | Out-String
     "exit=$LASTEXITCODE"; $o
   }
-  function Py { & $python -I -X utf8 "$root\test-sync.py" @args; if ($LASTEXITCODE) { throw "test-sync.py $($args[0]) failed" } }
   if ($Scenario -ne 'restore') {
     Remove-Item "$env:APPDATA\Rime", $mozc, $state, "$env:APPDATA\SebType" -Recurse -Force -ErrorAction SilentlyContinue
     Setup '-User', '-Save'
@@ -42,7 +41,7 @@ if ($Part -eq 'user') {
     $j | ConvertTo-Json -Depth 5 | Set-Content "$state\setup.json" -Encoding utf8
     New-Item -ItemType Directory -Force $zh, $ja | Out-Null
     Set-Content "$zh\installation.yaml" 'installation_id: "sebtype-unsynced-test-pc"'
-    $null = Py seed-zh $zh
+    [IO.File]::WriteAllText("$zh\zh_learned.tsv", "# SebType zh_learned 1`nmo fu ji`t$pcWord`t3`t1700000003`t0`n", [Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText("$ja\ja_learned.tsv", "# SebType ja_learned 1`nもふてすと`t$jaWord`t1`t1760000000`t0`n", [Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText("$ja\ja_my_words.tsv", "もふてすと`t$jaWord`t1`n", [Text.UTF8Encoding]::new($false))
     if ($Server) {
@@ -70,7 +69,7 @@ function Result($name, $status, $why = '') {
 }
 # Preflight
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
-$missing = @("$python", "$root\sebtype_sync.py", "$root\test-sync.py", "$root\fix\setup.ps1", "$root\fix\sebtype-configurator.exe", "$root\fix\sebtype-server.exe" | Where-Object { -not (Test-Path $_) })
+$missing = @("$syncExe", "$root\fix\setup.ps1", "$root\fix\sebtype-configurator.exe", "$root\fix\sebtype-server.exe" | Where-Object { -not (Test-Path $_) })
 $why = if (-not $admin) { 'not elevated' } elseif ($missing) { "missing $($missing -join ', ')" }
   elseif (Get-ScheduledTask -TaskName 'SebType sync' -ErrorAction SilentlyContinue) { "this PC has a SebType sync task: SebType is installed" }
 if ($why) { Write-Host "preflight: $why"; exit 1 }
@@ -93,9 +92,7 @@ $free = { $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $l.
 $offline = "http://127.0.0.1:$(& $free)"  # nothing listens there
 $port = & $free
 $syncServer = $null  # not $server: that is -Server, a string
-# Every variant's Configurator runs the sync client with the Python next to it, as installed.
 $variants = @('main', 'fix' | Where-Object { Test-Path "$root\$_\setup.ps1" })
-foreach ($v in $variants) { if (-not (Test-Path "$root\$v\python")) { Copy-Item "$root\python" "$root\$v\python" -Recurse } }
 # -Languages ja wants ja.dict and japanese.sblm next to setup.ps1; made-up ones do, as nothing loads them.
 Set-Content "$root\fix\ja.dict" ''
 Set-Content "$root\fix\japanese.sblm" ''
@@ -152,9 +149,9 @@ try {
     Expect (As-User fix never) @{ sync = 'none'; exit = 0; 'zh-words' = $false; 'ja-words' = $false; 'kept-zh' = $false; 'kept-ja' = $false }
   }
   Check 'synced-uninstall-deletes-words' {
-    $null = $syncPassword | & $python -I "$root\sebtype_sync.py" adduser --data "$out\sync-server" --password-stdin $syncUser
-    $script:syncServer = Start-Process $python -PassThru -NoNewWindow -RedirectStandardError "$out\unsynced-server.log" `
-      -ArgumentList '-I', "`"$root\sebtype_sync.py`"", 'serve', '--data', "`"$out\sync-server`"", '--port', $port
+    $null = $syncPassword | & $syncExe adduser --data "$out\sync-server" --password-stdin $syncUser
+    $script:syncServer = Start-Process $syncExe -PassThru -NoNewWindow -RedirectStandardError "$out\unsynced-server.log" `
+      -ArgumentList 'serve', '--data', "`"$out\sync-server`"", '--port', $port
     Start-Sleep 2
     $r = As-User fix synced "http://127.0.0.1:$port"
     $sent = @(Get-ChildItem "$out\sync-server" -Recurse -File | Where-Object Name -in 'rime_ice.userdb.txt', 'mozc_dictionary.txt', 'mozc_learned.txt').Count
@@ -172,6 +169,5 @@ try {
   $left = Remove-Profiles
   if ($left) { Result 'cleanup' INFO "restart Windows, then delete the profiles still loaded: $($left -join ', ')" }
   Remove-Item "$out\sync-server", "$root\fix\ja.dict", "$root\fix\japanese.sblm" -Recurse -Force -ErrorAction SilentlyContinue
-  Remove-Item "$root\main\python", "$root\fix\python" -Recurse -Force -ErrorAction SilentlyContinue
 }
 exit [int](Select-String -Path $results -Pattern '^FAIL' -Quiet)

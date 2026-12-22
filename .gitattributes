@@ -1,2 +1,4 @@
 # Patches apply byte for byte: no CRLF conversion on a Windows checkout (#133).
 *.patch -text
+# Upstream AOSP LatinIME (Apache-2.0): vendored third-party library (#870).
+engines/latinime/** linguist-vendored

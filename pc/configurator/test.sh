@@ -63,7 +63,10 @@ export DOC_PORTAL_CHECKED=1
 own_env=$(sebtype_env "$own")  # word-split where it is used: sebtype-im and its data
 export own_env
 
-bin=$PWD/target/release/sebtype-configurator tests=$PWD/target/release/sebtype-configurator-test
+root=$(cd ../.. && pwd)
+bin=$root/target/release/sebtype-configurator tests=$root/target/release/sebtype-configurator-test
+sync_server=$root/target/release/sebtype-sync
+export sync_server
 check unit-tests 900 "$tests"
 check every-string-translated 300 "$tests" every_string_is_translated
 # The release build finds every library it links here (on yanglab16 it is built in the pinned Fedora).
@@ -182,16 +185,16 @@ print("\n".join(f"{a} looks the same as {b}" for a, b in same) or "all-differ")'
 SH
   chmod +x "$d/shots.sh"
   private_dbus "$sb" -u WAYLAND_DISPLAY -u DISPLAY HOME="$d" XDG_CONFIG_HOME="$d/config" XDG_DATA_HOME="$d/data" -- bash -c '
-    d=$1 port=$2 server=$3/../../sync-server/sebtype_sync.py
+    d=$1 port=$2 server=$3
     SEBTYPE_TEST_SYNC_PASSWORD=$(head -c 18 /dev/urandom | base64)
-    printf "%s\n" "$SEBTYPE_TEST_SYNC_PASSWORD" | python3 -I "$server" adduser --data "$d/server" --password-stdin sebtype-test || exit 1
-    python3 -I "$server" serve --data "$d/server" --port "$port" > "$d/server.log" 2>&1 & s=$!
+    printf "%s\n" "$SEBTYPE_TEST_SYNC_PASSWORD" | "$server" adduser --data "$d/server" --password-stdin sebtype-test || exit 1
+    "$server" serve --data "$d/server" --port "$port" > "$d/server.log" 2>&1 & s=$!
     head -c 18 /dev/urandom | base64 | gnome-keyring-daemon --unlock --components=secrets --daemonize > /dev/null
     export SEBTYPE_TEST_SYNC_SERVER=http://127.0.0.1:$port SEBTYPE_TEST_SYNC_USER=sebtype-test SEBTYPE_TEST_SYNC_PASSWORD
     "$5" --ignored --exact sync::tests::private_login > /dev/null || exit 1
     kwin_wayland --virtual --no-lockscreen --socket "wlc$$" --width 1000 --height 700 --exit-with-session \
       "$d/shots.sh $4 $5 $6 $d $s"
-    kill $s 2>/dev/null; wait $s 2>/dev/null; true' _ "$d" "$port" "$PWD" "$bin" "$tests" "$shots" > "$out/configurator-test-sync-check-kwin.log" 2>&1
+    kill $s 2>/dev/null; wait $s 2>/dev/null; true' _ "$d" "$port" "$sync_server" "$bin" "$tests" "$shots" > "$out/configurator-test-sync-check-kwin.log" 2>&1
   cat "$d/status"; grep -qx all-differ "$d/status"
 }
 export -f sync_check_shots; export tests
@@ -270,19 +273,19 @@ private_sync() {
   port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
   private_dbus "$sb" -i PATH="$PATH" $own_env HOME="$d" XDG_CONFIG_HOME="$d/config" XDG_DATA_HOME="$d/data" \
     -- bash -c '
-      d=$1 here=$2 port=$3 server=$2/../../sync-server/sebtype_sync.py
+      d=$1 tests=$2 port=$3 out=$4 server=$5
       SEBTYPE_TEST_SYNC_PASSWORD=$(head -c 18 /dev/urandom | base64)
-      printf "%s\n" "$SEBTYPE_TEST_SYNC_PASSWORD" | python3 -I "$server" adduser --data "$d/server" --password-stdin sebtype-test || exit 1
-      python3 -I "$server" serve --data "$d/server" --port "$port" > "$d/server.log" 2>&1 & s=$!
+      printf "%s\n" "$SEBTYPE_TEST_SYNC_PASSWORD" | "$server" adduser --data "$d/server" --password-stdin sebtype-test || exit 1
+      "$server" serve --data "$d/server" --port "$port" > "$d/server.log" 2>&1 & s=$!
       head -c 18 /dev/urandom | base64 | gnome-keyring-daemon --unlock --components=secrets --daemonize > /dev/null
       "$SEBTYPE_IM" --headless > "$d/sebtype-im.log" 2>&1 & f=$!
       for _ in $(seq 50); do busctl --user status dev.sebb.SebType >/dev/null 2>&1 && break; sleep 0.2; done
       export SEBTYPE_TEST_SYNC_SERVER=http://127.0.0.1:$port SEBTYPE_TEST_SYNC_USER=sebtype-test SEBTYPE_TEST_SYNC_PASSWORD
-      "$here/target/release/sebtype-configurator-test" --ignored --exact sync::tests::private_server_syncs_both_ways_and_delete_clears_it
+      "$tests" --ignored --exact sync::tests::private_server_syncs_both_ways_and_delete_clears_it
       rc=$?; kill $f $s; wait $f $s
-      cp "$d/sebtype-im.log" "$4/configurator-test-private-sync-sebtype-im.log"
-      ls -lR --time-style=+%T "$XDG_DATA_HOME/sebtype/chinese" > "$4/configurator-test-private-sync-zh.txt" 2>&1
-      exit $rc' _ "$d" "$PWD" "$port" "$out"
+      cp "$d/sebtype-im.log" "$out/configurator-test-private-sync-sebtype-im.log"
+      ls -lR --time-style=+%T "$XDG_DATA_HOME/sebtype/chinese" > "$out/configurator-test-private-sync-zh.txt" 2>&1
+      exit $rc' _ "$d" "$tests" "$port" "$out" "$sync_server"
 }
 export -f private_sync sandbox
 check private-sync 300 private_sync
@@ -314,14 +317,14 @@ private_learned_sync() {
   port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
   private_dbus "$sb" -i PATH="$PATH" $own_env HOME="$d" XDG_CONFIG_HOME="$d/config" XDG_DATA_HOME="$d/data" \
     -- bash -c '
-      d=$1 here=$2 port=$3 out=$4 server=$2/../../sync-server/sebtype_sync.py
+      d=$1 here=$2 port=$3 out=$4 server=$5 tests=$6 bin=$7
       SEBTYPE_TEST_SYNC_PASSWORD=$(head -c 18 /dev/urandom | base64)
-      printf "%s\n" "$SEBTYPE_TEST_SYNC_PASSWORD" | python3 -I "$server" adduser --data "$d/server" --password-stdin sebtype-test || exit 1
-      python3 -I "$server" serve --data "$d/server" --port "$port" > "$d/server.log" 2>&1 & s=$!
+      printf "%s\n" "$SEBTYPE_TEST_SYNC_PASSWORD" | "$server" adduser --data "$d/server" --password-stdin sebtype-test || exit 1
+      "$server" serve --data "$d/server" --port "$port" > "$d/server.log" 2>&1 & s=$!
       head -c 18 /dev/urandom | base64 | gnome-keyring-daemon --unlock --components=secrets --daemonize > /dev/null
       export SEBTYPE_TEST_SYNC_SERVER=http://127.0.0.1:$port SEBTYPE_TEST_SYNC_USER=sebtype-test SEBTYPE_TEST_SYNC_PASSWORD
-      python3 "$here/../linux/test-learned-sync.py" "$out" "$here/target/release/sebtype-configurator-test" "$here/target/release/sebtype-configurator"
-      rc=$?; kill $s; wait $s; exit $rc' _ "$d" "$PWD" "$port" "$out"
+      python3 "$here/../linux/test-learned-sync.py" "$out" "$tests" "$bin"
+      rc=$?; kill $s; wait $s; exit $rc' _ "$d" "$PWD" "$port" "$out" "$sync_server" "$tests" "$bin"
 }
 export -f private_learned_sync
 check private-learned-sync 600 private_learned_sync
