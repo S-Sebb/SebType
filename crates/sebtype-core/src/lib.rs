@@ -9,6 +9,7 @@ pub mod not_ready;
 pub mod pager;
 pub mod recent_context;
 pub mod settings;
+pub mod trace;
 pub mod types;
 
 pub use crate::core::{

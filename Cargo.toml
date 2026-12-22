@@ -5,6 +5,7 @@ members = [
     "crates/sebtype-core",
     "crates/sebtype-english",
     "crates/sebtype-japanese",
+    "crates/sebtype-jni",
     "crates/sebtype-lm",
     "crates/sebtype-pinyin",
     "crates/sebtype-win-server",
@@ -20,8 +21,16 @@ lto = "thin"
 strip = true
 panic = "abort"
 
-# Keep hot inference kernels at -O3 so SIMD and inner loops match or beat C++ -O3 (#870).
+# Keep hot inference kernels and core/engine loops at -O3 so SIMD and decoding match or beat C++ -O3 (#870).
 [profile.release.package.sebtype-lm]
+opt-level = 3
+[profile.release.package.sebtype-core]
+opt-level = 3
+[profile.release.package.sebtype-english]
+opt-level = 3
+[profile.release.package.sebtype-pinyin]
+opt-level = 3
+[profile.release.package.sebtype-japanese]
 opt-level = 3
 
 # Fast non-LTO profile for CI unit tests and the update-test binary (#727).

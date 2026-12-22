@@ -1,0 +1,17 @@
+[package]
+name = "sebtype-jni"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+description = "SebType Android JNI bridge (libsebtype.so) over pure-Rust core and engines (#870)"
+
+[lib]
+name = "sebtype"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sebtype-core = { path = "../sebtype-core" }
+sebtype-english = { path = "../sebtype-english" }
+sebtype-japanese = { path = "../sebtype-japanese" }
+sebtype-pinyin = { path = "../sebtype-pinyin" }

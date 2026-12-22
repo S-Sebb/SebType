@@ -34,7 +34,7 @@ if [[ ! -x $sdkmanager ]]; then
     mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest" && rm cmdline-tools.zip
 fi
 # What android/build.sh uses; Gradle would fetch a missing one itself, but outside the build lock.
-packages=('platforms;android-35' 'build-tools;35.0.0' 'cmake;3.22.1' 'ndk;28.2.13676358')
+packages=('platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358')
 missing=()
 for p in "${packages[@]}"; do [[ -f $ANDROID_HOME/${p//;//}/source.properties ]] || missing+=("$p"); done
 if ((${#missing[@]})); then
@@ -42,4 +42,31 @@ if ((${#missing[@]})); then
   export JAVA_HOME=$JDK21 SDKMANAGER_OPTS="-Duser.home=$ANDROID_USER_HOME"
   { yes || :; } | "$sdkmanager" --licenses >/dev/null  # yes ends on SIGPIPE
   "$sdkmanager" --install "${missing[@]}" >/dev/null
+fi
+
+# Pinned Rust 1.100.1 toolchain with Android stdlib targets (aarch64-linux-android, x86_64-linux-android)
+# for building crates/sebtype-jni -> libsebtype.so reproducibly (#870).
+rust_ver=1.100.1
+rust_dir=$CACHE/rust-android-$rust_ver
+if [[ ! -x $rust_dir/bin/cargo || ! -d $rust_dir/lib/rustlib/aarch64-linux-android || ! -d $rust_dir/lib/rustlib/x86_64-linux-android ]]; then
+  rust_tmp=$(mktemp -d "$CACHE/rust-android-$rust_ver.XXXXXX")
+  trap 'rm -rf "$rust_tmp"' EXIT
+  for spec in \
+    "https://static.rust-lang.org/dist/2026-11-27/rustc-$rust_ver-x86_64-unknown-linux-gnu.tar.xz e8e8f0a79da23a7526aea34f2da59e96ea8f51e4ef5e5a3831f71f41e63a495e rustc-$rust_ver.tar.xz" \
+    "https://static.rust-lang.org/dist/2026-11-27/cargo-$rust_ver-x86_64-unknown-linux-gnu.tar.xz f0a81f7ea2e3238e85fadb3b9f5bc03111ed368697a04dd350567f6ed836d638 cargo-$rust_ver.tar.xz" \
+    "https://static.rust-lang.org/dist/2026-11-27/rust-std-$rust_ver-x86_64-unknown-linux-gnu.tar.xz 27c6ff8ce7d6a968dc98c74e0c214a92a1e7b61d7c2b027189040bc649a4bdc1 rust-std-host-$rust_ver.tar.xz" \
+    "https://static.rust-lang.org/dist/2026-11-27/rust-std-$rust_ver-aarch64-linux-android.tar.xz d9daf1a486f35c2fa586ec6404c523bdbb45fc5de4bb491a7e5f8c0f6b798e64 rust-std-arm64-$rust_ver.tar.xz" \
+    "https://static.rust-lang.org/dist/2026-11-27/rust-std-$rust_ver-x86_64-linux-android.tar.xz 2d102317b894f02d8624bec3905b17d7b6025e689b1cd8f697fa1eaedd7e84b5 rust-std-x64-$rust_ver.tar.xz"; do
+    read -r url sha archive <<<"$spec"
+    fetch "$url" "$sha" "$archive"
+    unpack="$rust_tmp/unpack"
+    rm -rf "$unpack" && mkdir -p "$unpack"
+    tar -xJf "$archive" -C "$unpack"
+    "$unpack"/*/install.sh --prefix="$rust_tmp/root" --disable-ldconfig >/dev/null
+    rm -rf "$unpack" "$archive"
+  done
+  rm -rf "$rust_dir"
+  mv -T "$rust_tmp/root" "$rust_dir"
+  rm -rf "$rust_tmp"
+  trap - EXIT
 fi

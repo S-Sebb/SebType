@@ -12,8 +12,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sebtype_core::{
-    keysym, modifier, Candidate, Edit, Engine, Field, Key, KeyRect, Keys, Lang, Layout,
-    PersonalWord, Preedit, RecentContext, Segment, Settings,
+    keysym, modifier, trace::TraceSection, Candidate, Edit, Engine, Field, Key, KeyRect, Keys,
+    Lang, Layout, PersonalWord, Preedit, RecentContext, Segment, Settings,
 };
 use sebtype_lm::{EnglishLm, Ranked, Word as LmWord};
 
@@ -807,6 +807,7 @@ fn worker_loop(paths: EnglishPaths, ready: Option<ReadyCallback>, shared: Arc<Sh
         if st.load_asked && !st.load_tried {
             st.load_tried = true;
             drop(st);
+            let _trace = TraceSection::new(c"SebType load");
             let threads = if paths.threads > 0 {
                 paths.threads
             } else if thread::available_parallelism().map_or(1, |n| n.get()) > 1 {
@@ -840,6 +841,7 @@ fn worker_loop(paths: EnglishPaths, ready: Option<ReadyCallback>, shared: Arc<Sh
             drop(st);
 
             let ranked_res: Result<Ranked, String> = {
+                let _trace = TraceSection::new(c"SebType rank");
                 let mut guard = shared.model_mutex.lock().unwrap_or_else(|e| e.into_inner());
                 match guard.as_mut() {
                     None => Err("sebtype: model not loaded".to_owned()),
@@ -937,6 +939,7 @@ fn worker_loop(paths: EnglishPaths, ready: Option<ReadyCallback>, shared: Arc<Sh
             drop(st);
 
             let words_res: Result<Vec<LmWord>, String> = {
+                let _trace = TraceSection::new(c"SebType next");
                 let mut guard = shared.model_mutex.lock().unwrap_or_else(|e| e.into_inner());
                 match guard.as_mut() {
                     None => Err("sebtype: model not loaded".to_owned()),
@@ -2204,21 +2207,35 @@ impl EnglishEngine {
     }
 
     fn take_ranking_for_space(&mut self) {
+        let _trace = TraceSection::new(c"SebType space");
+        let outcome;
         let ranked = {
             let mut st = self.shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
-            if st.rank_pending && st.ranked_gen != st.gen && st.expected_in(st.rank_time) <= RANK_WAIT {
-                let (guard, _) = self
+            if !st.rank_pending {
+                outcome = if self.model_strip { c"ready" } else { c"none" };
+            } else if st.ranked_gen == st.gen {
+                outcome = c"ready";
+            } else if st.expected_in(st.rank_time) > RANK_WAIT {
+                outcome = c"skipped";
+            } else {
+                let (guard, res) = self
                     .shared
                     .ranked
                     .wait_timeout_while(st, RANK_WAIT, |s| s.rank_pending && s.ranked_gen != s.gen)
                     .unwrap_or_else(|e| e.into_inner());
                 st = guard;
+                outcome = if !res.timed_out() || st.ranked_gen == st.gen {
+                    c"waited"
+                } else {
+                    c"late"
+                };
             }
             st.posted()
         };
         if let Some(r) = ranked {
             self.show_ranking(&r);
         }
+        let _mark = TraceSection::new(outcome);
     }
 
     fn show_ranking(&mut self, ranked: &Ranked) {

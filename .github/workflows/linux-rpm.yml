@@ -29,6 +29,8 @@ on:
       - crates/sebtype-english/src/**
       - crates/sebtype-japanese/Cargo.toml
       - crates/sebtype-japanese/src/**
+      - crates/sebtype-jni/Cargo.toml
+      - crates/sebtype-jni/src/**
       - crates/sebtype-lm/Cargo.toml
       - crates/sebtype-lm/src/**
       - crates/sebtype-pinyin/Cargo.toml
