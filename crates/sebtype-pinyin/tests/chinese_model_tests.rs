@@ -1,0 +1,1237 @@
+// Port of all 13 ChinesePinyinModelTest tests from core/test/core_test.cpp
+// running on real data/chinese/zh.dict + real engines/sebtype-lm/chinese.sblm.
+// Apache-2.0, SebType.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use sebtype_core::{fuzzy, keysym, Engine, Field, Key, Keys, Settings};
+use sebtype_pinyin::{
+    make_pinyin, with_chinese_model, ChineseModelPaths, ChineseRankDump, PinyinPaths,
+};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let id = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "sebtype_zh_model_{}_{}_{}",
+            tag,
+            std::process::id(),
+            id
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Self { path: dir }
+    }
+    fn str(&self) -> String {
+        self.path.to_string_lossy().into_owned()
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn repo_file(rel: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(rel)
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn zh_dict() -> String {
+    if let Ok(p) = std::env::var("SEBTYPE_TEST_ZH_DICT") {
+        if !p.is_empty() {
+            return p;
+        }
+    }
+    repo_file("data/chinese/zh.dict")
+}
+
+fn zh_model() -> String {
+    if let Ok(p) = std::env::var("SEBTYPE_TEST_ZH_MODEL") {
+        if !p.is_empty() {
+            return p;
+        }
+    }
+    repo_file("engines/sebtype-lm/chinese.sblm")
+}
+
+fn type_str(eng: &mut dyn Engine, s: &str) {
+    for b in s.bytes() {
+        let _ = eng.key(&Key::press(b as u32, 0));
+    }
+}
+
+fn cp_count(s: &str) -> usize {
+    s.chars().count()
+}
+
+fn rank_of(list: &[String], w: &str) -> Option<usize> {
+    list.iter().position(|x| x == w)
+}
+
+fn not_in_top_3(list: &[String], w: &str) -> bool {
+    rank_of(list, w).map_or(true, |r| r >= 3)
+}
+
+fn not_on_page_1(list: &[String], w: &str, page_size: usize) -> bool {
+    rank_of(list, w).map_or(true, |r| r >= page_size)
+}
+
+fn query_eng(eng: &mut dyn Engine, ctx: &str, input: &str, max: i32) -> Vec<String> {
+    eng.clear();
+    eng.set_context(ctx, "", false);
+    type_str(eng, input);
+    eng.candidates(max).into_iter().map(|c| c.text).collect()
+}
+
+#[test]
+fn field_text_digit_separator_survives_changed_and_clears_on_external_non_digit() {
+    let mut base = make_pinyin(&PinyinPaths {
+        dict_file: zh_dict(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: String::new(),
+        touch: true,
+    });
+    assert!(base.available());
+    let mut s = Settings::default();
+    s.full_width_punctuation = Some(true);
+    base.apply_settings(&s, true);
+
+    let mut zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        ..Default::default()
+    };
+    zh_paths.threads = 1;
+    zh_paths.synchronous = true;
+    zh_paths.field_text = true;
+    let mut eng = with_chinese_model(base, zh_paths, None);
+    eng.set_field(Field::Text);
+
+    eng.set_context("你", "", false);
+    assert!(!eng.key(&Key::press(b'1' as u32, 0)));
+    assert!(eng.key(&Key::press(b'.' as u32, 0)));
+    assert_eq!(eng.take_commit(), ".");
+
+    assert!(!eng.key(&Key::press(b'1' as u32, 0)));
+    eng.set_context("你1", "", false);
+    assert!(eng.key(&Key::press(b'.' as u32, 0)));
+    assert_eq!(eng.take_commit(), ".");
+
+    assert!(!eng.key(&Key::press(b'1' as u32, 0)));
+    eng.set_context("你1$", "", false);
+    assert!(eng.key(&Key::press(b'.' as u32, 0)));
+    assert_eq!(eng.take_commit(), "。");
+
+    assert!(!eng.key(&Key::press(b'1' as u32, 0)));
+    eng.set_context("你1.", "", false);
+    assert!(eng.key(&Key::press(b'.' as u32, 0)));
+    assert_eq!(eng.take_commit(), "。");
+}
+
+#[test]
+fn zoulaizhe_typo_recovery_and_abbreviations() {
+    let mut base = make_pinyin(&PinyinPaths {
+        dict_file: zh_dict(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: String::new(),
+        touch: true,
+    });
+    assert!(base.available());
+    let mut s = Settings::default();
+    s.page_size = 6;
+    base.apply_settings(&s, true);
+
+    let mut zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        ..Default::default()
+    };
+    zh_paths.threads = 1;
+    zh_paths.synchronous = true;
+    let mut eng = with_chinese_model(base, zh_paths, None);
+
+    let zlz = query_eng(&mut *eng, "", "zoulaizhe", 10);
+    assert!(zlz.len() >= 2);
+    assert!(!zlz.iter().any(|x| x == "走来走去"), "{zlz:?}");
+    assert!(zlz[0] == "走来这" || zlz[0] == "走来着", "{zlz:?}");
+    assert!(zlz.iter().any(|x| x == "走来着"), "{zlz:?}");
+
+    let wbxq = query_eng(&mut *eng, "", "wobuxingqu", 10);
+    assert_eq!(wbxq[0], "我不想去", "{wbxq:?}");
+
+    let ykyh = query_eng(&mut *eng, "", "youkuaiyoouhao", 10);
+    assert_eq!(ykyh[0], "又快又好", "{ykyh:?}");
+
+    let zm = query_eng(&mut *eng, "", "zm", 10);
+    assert!(zm.iter().any(|x| x == "怎么"), "{zm:?}");
+    let zdl = query_eng(&mut *eng, "", "zdl", 10);
+    assert!(zdl.iter().any(|x| x == "知道了"), "{zdl:?}");
+    let ranh = query_eng(&mut *eng, "", "ranh", 10);
+    assert_eq!(ranh[0], "然后", "{ranh:?}");
+}
+
+#[test]
+fn repeated_typing_after_cancel_is_deterministic() {
+    let texts = |e: &mut dyn Engine| -> Vec<String> {
+        e.candidates(10).into_iter().map(|c| c.text).collect()
+    };
+
+    for pc in [true, false] {
+        for use_escape in [true, false] {
+            let mut base = make_pinyin(&PinyinPaths {
+                dict_file: zh_dict(),
+                dict_offset: 0,
+                dict_length: 0,
+                user_dir: String::new(),
+                touch: !pc,
+            });
+            assert!(base.available());
+            let mut s = Settings::default();
+            s.page_size = 6;
+            base.apply_settings(&s, true);
+
+            let mut zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        ..Default::default()
+    };
+            zh_paths.threads = 1;
+            zh_paths.synchronous = true;
+            zh_paths.next_words = !pc;
+            zh_paths.field_text = !pc;
+            zh_paths.polling = !pc;
+            let mut eng = with_chinese_model(base, zh_paths, None);
+
+            for word in ["zoulaizhe", "womendouqu", "dazhihuijia"] {
+                let mut baseline: Vec<Vec<String>> = vec![Vec::new(); word.len()];
+                for rep in 0..3 {
+                    for (i, b) in word.bytes().enumerate() {
+                        eng.key(&Key::press(b as u32, 0));
+                        let cur = texts(&mut *eng);
+                        if rep == 0 {
+                            baseline[i] = cur;
+                        } else {
+                            assert_eq!(
+                                cur,
+                                baseline[i],
+                                "pc={pc} esc={use_escape} word={word} prefix={} rep={rep}",
+                                &word[..=i]
+                            );
+                        }
+                    }
+                    if use_escape {
+                        eng.key(&Key::press(keysym::ESCAPE, 0));
+                    } else {
+                        for _ in 0..word.len() {
+                            eng.key(&Key::press(keysym::BACK_SPACE, 0));
+                        }
+                    }
+                    assert!(!eng.composing());
+                }
+            }
+        }
+    }
+
+    // Async multi-thread (threads=4) with realistic keystroke cadence triggering mid-beam stale aborts.
+    {
+        let mut base = make_pinyin(&PinyinPaths {
+            dict_file: zh_dict(),
+            dict_offset: 0,
+            dict_length: 0,
+            user_dir: String::new(),
+            touch: false,
+        });
+        assert!(base.available());
+        let mut s = Settings::default();
+        s.page_size = 6;
+        base.apply_settings(&s, true);
+
+        let mut zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        ..Default::default()
+    };
+        zh_paths.threads = 4;
+        zh_paths.next_words = false;
+        zh_paths.field_text = false;
+        zh_paths.polling = false;
+        let readies = Arc::new(Mutex::new(0usize));
+        let r_clone = readies.clone();
+        let mut eng = with_chinese_model(
+            base,
+            zh_paths,
+            Some(Box::new(move || {
+                *r_clone.lock().unwrap() += 1;
+            })),
+        );
+        let wait_idle = |e: &mut dyn Engine| {
+            for _ in 0..1000 {
+                if !e.updating() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        eng.key(&Key::press(b'a' as u32, 0));
+        wait_idle(&mut *eng);
+        eng.key(&Key::press(keysym::ESCAPE, 0));
+        wait_idle(&mut *eng);
+
+        for word in ["zoulaizhe", "erbaiershiergerenle"] {
+            let mut baseline = Vec::new();
+            for rep in 0..4 {
+                let wait_each = rep == 0 || rep == 3;
+                let delay_ms = if rep == 2 { 10 } else { 0 };
+                for b in word.bytes() {
+                    eng.key(&Key::press(b as u32, 0));
+                    if wait_each {
+                        wait_idle(&mut *eng);
+                    } else if delay_ms > 0 {
+                        std::thread::sleep(Duration::from_millis(delay_ms));
+                    }
+                }
+                wait_idle(&mut *eng);
+                let cur = texts(&mut *eng);
+                if rep == 0 {
+                    baseline = cur;
+                } else {
+                    assert_eq!(cur, baseline, "async word={word} rep={rep}");
+                }
+                if rep % 2 == 0 {
+                    eng.key(&Key::press(keysym::ESCAPE, 0));
+                } else {
+                    for _ in 0..word.len() {
+                        eng.key(&Key::press(keysym::BACK_SPACE, 0));
+                    }
+                }
+                wait_idle(&mut *eng);
+            }
+        }
+    }
+}
+
+#[test]
+fn dominated_sentence_clones_deferred_below_prefixes() {
+    let mut base = make_pinyin(&PinyinPaths {
+        dict_file: zh_dict(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: String::new(),
+        touch: false,
+    });
+    assert!(base.available());
+    let mut s = Settings::default();
+    s.page_size = 6;
+    base.apply_settings(&s, true);
+
+    let mut zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        ..Default::default()
+    };
+    zh_paths.threads = 1;
+    zh_paths.synchronous = true;
+    zh_paths.next_words = false;
+    zh_paths.field_text = false;
+    let mut eng = with_chinese_model(base, zh_paths, None);
+
+    let query = |e: &mut dyn Engine, input: &str, max: i32| -> Vec<String> {
+        e.clear();
+        type_str(e, input);
+        e.candidates(max).into_iter().map(|c| c.text).collect()
+    };
+
+    let sd6 = query(&mut *eng, "shoudongfugaianzhuang", 6);
+    let sd = query(&mut *eng, "shoudongfugaianzhuang", 24);
+    assert!(sd6.len() >= 6);
+    assert!(sd.len() >= sd6.len());
+    for i in 0..sd6.len() {
+        assert_eq!(sd6[i], sd[i], "paging shifted index {i}");
+    }
+    assert_eq!(sd[0], "手动覆盖安装", "{sd:?}");
+    assert_eq!(sd[1], "手动", "{sd:?}");
+    for i in 0..6 {
+        assert_ne!(sd[i], "手动复盖安装", "{sd:?}");
+        assert_ne!(sd[i], "手动扶盖安装", "{sd:?}");
+    }
+
+    let rq6 = query(&mut *eng, "ranqifeizhangjia", 6);
+    let rq = query(&mut *eng, "ranqifeizhangjia", 24);
+    assert!(rq6.len() >= 6);
+    for i in 0..rq6.len() {
+        assert_eq!(rq6[i], rq[i]);
+    }
+    assert_eq!(rq[0], "燃气费涨价", "{rq:?}");
+    assert_eq!(rq[1], "燃气费", "{rq:?}");
+    assert_eq!(rq[2], "燃气", "{rq:?}");
+    for i in 0..6 {
+        assert_ne!(rq[i], "燃气飞长假", "{rq:?}");
+        assert_ne!(rq[i], "燃气肺胀钾", "{rq:?}");
+    }
+
+    let dz = query(&mut *eng, "dazhihuijia", 14);
+    assert!(dz.iter().take(3).any(|x| x == "大指挥家"), "{dz:?}");
+
+    let yj = query(&mut *eng, "wodeyanjingbujianle", 14);
+    assert!(yj.iter().take(3).any(|x| x == "我的眼镜不见了"), "{yj:?}");
+
+    let xc = query(&mut *eng, "kenenghaishiyaoxiangchujici", 14);
+    assert!(xc.iter().take(5).any(|x| x == "可能还是要相处几次"), "{xc:?}");
+
+    eng.set_context(
+        "张雪峰去世消息证实后，互联网上曾受过他指导服务的很多毕业学生表示哀悼，也有意见不合的网友开“",
+        "",
+        false,
+    );
+    let nc = query(&mut *eng, "nicaiwanxiao", 14);
+    assert!(nc.iter().take(5).any(|x| x == "尼采玩笑"), "{nc:?}");
+}
+
+#[test]
+fn transposed_pinyin_huangmen_surfaces_word_and_first_syllable() {
+    for touch in [false, true] {
+        let tmp = TempDir::new(if touch { "773-t" } else { "773-p" });
+        let mut base = make_pinyin(&PinyinPaths {
+            dict_file: zh_dict(),
+            dict_offset: 0,
+            dict_length: 0,
+            user_dir: tmp.str(),
+            touch,
+        });
+        assert!(base.available());
+        let mut s = Settings::default();
+        s.page_size = 6;
+        base.apply_settings(&s, true);
+
+        let mut zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        ..Default::default()
+    };
+        zh_paths.threads = 1;
+        zh_paths.synchronous = true;
+        let mut eng = with_chinese_model(base, zh_paths, None);
+        eng.apply_settings(&s, true);
+
+        for (typed, want_pre) in [
+            ("huangmen", "huang men"),
+            ("huagnmen", "huagn men"),
+            ("haungmen", "haung men"),
+        ] {
+            let alone = query_eng(&mut *eng, "", typed, 12);
+            assert_eq!(eng.preedit().text(), want_pre, "touch={touch} in={typed}");
+            assert!(alone.len() >= 6);
+            assert!(
+                alone.iter().take(6).any(|x| x == "黄焖"),
+                "touch={touch} in={typed} {alone:?}"
+            );
+            let huang_pos = alone
+                .iter()
+                .take(6)
+                .position(|x| x == "黄")
+                .unwrap_or_else(|| panic!("touch={touch} in={typed} missing 黄 in top6: {alone:?}"));
+            for scrap in ["话", "花", "画", "哈"] {
+                if let Some(sp) = rank_of(&alone, scrap) {
+                    assert!(huang_pos < sp, "touch={touch} in={typed} scrap={scrap}");
+                }
+            }
+
+            let with_ctx = query_eng(&mut *eng, "我吃", typed, 12);
+            assert_eq!(eng.preedit().text(), want_pre);
+            assert_eq!(with_ctx[0], "黄焖", "touch={touch} in={typed} {with_ctx:?}");
+        }
+
+        assert_eq!(query_eng(&mut *eng, "", "zuhiou", 12)[0], "最后");
+        assert_eq!(query_eng(&mut *eng, "", "wanershiuji", 12)[0], "玩儿手机");
+        assert_eq!(query_eng(&mut *eng, "", "kauishi", 12)[0], "开始");
+
+        eng.clear();
+        eng.set_context("", "", false);
+        type_str(&mut *eng, "huagnmen");
+        let list = eng.candidates(6);
+        let hm_idx = list.iter().position(|c| c.text == "黄焖").unwrap() as i32;
+        eng.select_at(hm_idx);
+        assert_eq!(eng.take_commit(), "黄焖");
+        assert_eq!(query_eng(&mut *eng, "", "huangmen", 12)[0], "黄焖");
+        assert_eq!(query_eng(&mut *eng, "", "haungmen", 12)[0], "黄焖");
+    }
+}
+
+#[test]
+fn unified_scoring_fuzzy_guard_one_two_and_clone_hygiene() {
+    for touch in [false, true] {
+        let mut base = make_pinyin(&PinyinPaths {
+            dict_file: zh_dict(),
+            dict_offset: 0,
+            dict_length: 0,
+            user_dir: String::new(),
+            touch,
+        });
+        assert!(base.available());
+        let mut s = Settings::default();
+        s.page_size = 6;
+        s.fuzzy_pinyin = 0;
+        base.apply_settings(&s, false);
+
+        let mut zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        ..Default::default()
+    };
+        zh_paths.threads = 1;
+        zh_paths.synchronous = true;
+        let mut eng = with_chinese_model(base, zh_paths, None);
+        eng.apply_settings(&s, false);
+
+        // 1. Fuzzy OFF
+        let zw_off = query_eng(&mut *eng, "", "zouwei", 12);
+        assert!(rank_of(&zw_off, "走位").unwrap() < 3, "{zw_off:?}");
+        assert!(rank_of(&zw_off, "周围").is_none(), "{zw_off:?}");
+        assert!(rank_of(&zw_off, "作为").unwrap() >= 3, "{zw_off:?}");
+
+        let ds = query_eng(&mut *eng, "", "doushao", 12);
+        assert_eq!(ds[0], "都少", "{ds:?}");
+        assert!(rank_of(&ds, "多少").unwrap() >= 3, "{ds:?}");
+
+        let sx = query_eng(&mut *eng, "", "suanxiang", 12);
+        assert_eq!(sx[0], "蒜香", "{sx:?}");
+        assert!(rank_of(&sx, "双向").is_none(), "{sx:?}");
+        assert_eq!(query_eng(&mut *eng, "", "saunxiang", 12)[0], "蒜香");
+
+        let ca = query_eng(&mut *eng, "", "changan", 12);
+        assert_eq!(ca[0], "长安", "{ca:?}");
+        assert!(rank_of(&ca, "长按").unwrap() < 6, "{ca:?}");
+        assert!(rank_of(&ca, "长安南").is_none(), "{ca:?}");
+
+        let zs_off = query_eng(&mut *eng, "", "zishi", 12);
+        assert_eq!(zs_off[0], "姿势");
+        assert!(rank_of(&zs_off, "只是").is_none());
+        assert!(rank_of(&zs_off, "知识").is_none());
+
+        let gs_off = query_eng(&mut *eng, "", "gongshi", 12);
+        assert!(rank_of(&gs_off, "公式").unwrap() < 2);
+        assert!(rank_of(&gs_off, "公司").is_none());
+
+        assert_eq!(query_eng(&mut *eng, "", "zidao", 12)[0], "自导");
+        assert!(rank_of(&query_eng(&mut *eng, "", "zidao", 12), "知道").is_none());
+        assert_eq!(query_eng(&mut *eng, "", "zuyi", 12)[0], "足以");
+        assert!(rank_of(&query_eng(&mut *eng, "", "zuyi", 12), "注意").is_none());
+        assert!(rank_of(&query_eng(&mut *eng, "", "yijin", 12), "已经").is_none());
+        assert!(rank_of(&query_eng(&mut *eng, "", "sijian", 12), "时间").is_none());
+        assert_eq!(query_eng(&mut *eng, "", "sanban", 12)[0], "三班");
+        assert!(rank_of(&query_eng(&mut *eng, "", "sanban", 12), "上班").is_none());
+
+        let xh = query_eng(&mut *eng, "", "xihua", 12);
+        assert!(rank_of(&xh, "喜欢").unwrap() >= 3, "{xh:?}");
+        assert!(not_in_top_3(&query_eng(&mut *eng, "", "wozidaole", 12), "我知道了"));
+
+        // 2. 3-syllable 1+2 diversity & clone deferral
+        assert_eq!(query_eng(&mut *eng, "", "xiaoxiaren", 12)[0], "小虾仁");
+        assert_eq!(query_eng(&mut *eng, "我想吃", "daxiaren", 12)[0], "大虾仁");
+        let dxr_alone = query_eng(&mut *eng, "", "daxiaren", 12);
+        assert!(rank_of(&dxr_alone, "大虾仁").unwrap() < 6, "{dxr_alone:?}");
+
+        let ckj = query_eng(&mut *eng, "", "cunkuanji", 12);
+        assert_eq!(ckj[0], "存款机", "{ckj:?}");
+        let ck_prefix = rank_of(&ckj, "存款").unwrap();
+        assert!(ck_prefix < 4, "{ckj:?}");
+        if let Some(bad) = rank_of(&ckj, "存款记") {
+            assert!(ck_prefix < bad);
+        }
+
+        let rqf = query_eng(&mut *eng, "", "ranqifei", 12);
+        assert_eq!(rqf[0], "燃气费", "{rqf:?}");
+        assert_eq!(rqf[1], "燃气", "{rqf:?}");
+
+        // 3. Fuzzy ON
+        s.fuzzy_pinyin = fuzzy::ALL;
+        eng.apply_settings(&s, false);
+        assert_eq!(query_eng(&mut *eng, "", "zidao", 12)[0], "知道");
+        assert_eq!(query_eng(&mut *eng, "", "zuyi", 12)[0], "注意");
+        assert_eq!(query_eng(&mut *eng, "", "sijian", 12)[0], "时间");
+        assert_eq!(query_eng(&mut *eng, "", "yijin", 12)[0], "已经");
+        assert_eq!(query_eng(&mut *eng, "", "sanban", 12)[0], "上班");
+        assert_eq!(query_eng(&mut *eng, "", "wozidaole", 12)[0], "我知道了");
+
+        assert!(rank_of(&query_eng(&mut *eng, "", "zishi", 12), "姿势").unwrap() < 3);
+        assert!(rank_of(&query_eng(&mut *eng, "", "gongshi", 12), "公式").unwrap() < 3);
+        assert!(rank_of(&query_eng(&mut *eng, "", "sishi", 12), "四十").unwrap() < 2);
+        let zw_on = query_eng(&mut *eng, "", "zouwei", 12);
+        assert_eq!(zw_on[0], "周围", "{zw_on:?}");
+        assert!(rank_of(&zw_on, "走位").unwrap() < 3, "{zw_on:?}");
+    }
+}
+
+#[test]
+fn multi_word_fuzzy_off_and_compound_protection() {
+    for touch in [false, true] {
+        let tmp = TempDir::new(if touch { "mw-t" } else { "mw-p" });
+        let mut base = make_pinyin(&PinyinPaths {
+            dict_file: zh_dict(),
+            dict_offset: 0,
+            dict_length: 0,
+            user_dir: tmp.str(),
+            touch,
+        });
+        assert!(base.available());
+        let mut s = Settings::default();
+        s.page_size = 6;
+        s.fuzzy_pinyin = 0;
+        base.apply_settings(&s, true);
+
+        let mut zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        ..Default::default()
+    };
+        zh_paths.threads = 1;
+        zh_paths.synchronous = true;
+        let mut eng = with_chinese_model(base, zh_paths, None);
+        eng.apply_settings(&s, true);
+
+        let sxpg = query_eng(&mut *eng, "", "suanxiangpaigu", 12);
+        assert_eq!(sxpg[0], "蒜香排骨", "{sxpg:?}");
+        assert!(not_in_top_3(&sxpg, "双向排骨"));
+        assert!(not_in_top_3(&sxpg, "双向排股"));
+
+        let zwhh = query_eng(&mut *eng, "", "zouweihenhao", 12);
+        assert_eq!(zwhh[0], "走位很好", "{zwhh:?}");
+        assert!(not_in_top_3(&zwhh, "周围很好"));
+        assert!(not_in_top_3(&zwhh, "作为很好"));
+
+        let msx = query_eng(&mut *eng, "", "maisuanxiang", 12);
+        assert!(rank_of(&msx, "买蒜香").unwrap() < 2, "{msx:?}");
+        assert!(not_in_top_3(&msx, "买双险"));
+
+        let cayx = query_eng(&mut *eng, "", "changanyixia", 12);
+        assert!(not_in_top_3(&cayx, "长安以西"));
+
+        let sxjc = query_eng(&mut *eng, "", "suanxiangjichi", 12);
+        assert!(rank_of(&sxjc, "蒜香鸡翅").unwrap() < 3, "{sxjc:?}");
+        assert_eq!(query_eng(&mut *eng, "我想吃", "suanxiangjichi", 12)[0], "蒜香鸡翅");
+        assert!(not_in_top_3(&sxjc, "双向继持"));
+        assert!(not_in_top_3(&sxjc, "双向继次"));
+        assert!(not_in_top_3(&sxjc, "双向继齿"));
+
+        let rqfzl = query_eng(&mut *eng, "", "ranqifeizhangjiale", 12);
+        assert_eq!(rqfzl[0], "燃气费涨价了", "{rqfzl:?}");
+        assert!(not_in_top_3(&rqfzl, "让起飞涨价了"));
+        assert!(not_in_top_3(&rqfzl, "让其非张家乐"));
+
+        let dzyz = query_eng(&mut *eng, "", "diaozhenyanzhong", 12);
+        assert!(not_in_top_3(&dzyz, "调整严重"));
+        assert!(rank_of(&dzyz, "掉帧严重").is_some());
+
+        let wzdl_off = query_eng(&mut *eng, "", "wozidaole", 12);
+        assert!(not_in_top_3(&wzdl_off, "我知道了"));
+
+        let cf = query_eng(&mut *eng, "", "womenyiqiqucifan", 12);
+        assert_eq!(cf[0], "我们一起去吃饭", "{cf:?}");
+
+        let jttq = query_eng(&mut *eng, "", "jintiantianqizenhao", 12);
+        let r_jttq = rank_of(&jttq, "今天天气真好").unwrap();
+        assert!((6..10).contains(&r_jttq), "rank={r_jttq} {jttq:?}");
+
+        assert_eq!(query_eng(&mut *eng, "", "tagangcaizouweihenfengsao", 12)[0], "他刚才走位很风骚");
+        assert_eq!(query_eng(&mut *eng, "", "pinduoduokanjia", 12)[0], "拼多多砍价");
+        assert_eq!(query_eng(&mut *eng, "", "yangzhiganlu", 12)[0], "杨枝甘露");
+        assert_eq!(query_eng(&mut *eng, "我想买一杯", "yangzhiganlu", 12)[0], "杨枝甘露");
+        assert!(rank_of(&query_eng(&mut *eng, "", "bingzhenyangzhiganlu", 12), "冰镇杨枝甘露").unwrap() < 2);
+        assert_eq!(query_eng(&mut *eng, "", "shiqinghuayi", 12)[0], "诗情画意");
+        assert_eq!(
+            query_eng(
+                &mut *eng,
+                "最后还有夕阳下我们一群人在游乐园被发现带走的一个比较",
+                "shiqinghuayi",
+                12
+            )[0],
+            "诗情画意"
+        );
+        assert_eq!(query_eng(&mut *eng, "这里风景很美很", "shiqinghuayi", 12)[0], "诗情画意");
+        assert!(not_on_page_1(&sxpg, "双向排骨", 6));
+        assert!(not_on_page_1(&zwhh, "周围很好", 6));
+        assert!(not_on_page_1(&rqfzl, "让起飞涨价了", 6));
+
+        let zhon_part = query_eng(&mut *eng, "", "woxiangzhon", 12);
+        assert!(zhon_part.iter().any(|t| t.starts_with("我想中")), "{zhon_part:?}");
+
+        let sxdxr_cold = query_eng(&mut *eng, "", "suanxiangdaxiaren", 12);
+        assert!(not_in_top_3(&sxdxr_cold, "双向打下人"));
+        assert!(rank_of(&sxdxr_cold, "蒜香大虾仁").is_some());
+        assert_eq!(query_eng(&mut *eng, "我想吃", "suanxiangdaxiaren", 12)[0], "蒜香大虾仁");
+
+        eng.clear();
+        eng.set_context("我想吃", "", false);
+        type_str(&mut *eng, "daxiaren");
+        let dxr_idx = eng.candidates(6).iter().position(|c| c.text == "大虾仁").unwrap() as i32;
+        eng.select_at(dxr_idx);
+        assert_eq!(eng.take_commit(), "大虾仁");
+
+        let sxdxr = query_eng(&mut *eng, "", "suanxiangdaxiaren", 12);
+        assert_eq!(sxdxr[0], "蒜香大虾仁", "{sxdxr:?}");
+        assert!(not_in_top_3(&sxdxr, "双向打下人"));
+
+        // Fuzzy ON
+        s.fuzzy_pinyin = fuzzy::Z_ZH;
+        eng.apply_settings(&s, false);
+        assert_eq!(query_eng(&mut *eng, "", "wozidaole", 12)[0], "我知道了");
+
+        s.fuzzy_pinyin = fuzzy::ALL;
+        eng.apply_settings(&s, false);
+        assert_eq!(query_eng(&mut *eng, "", "suanxiangpaigu", 12)[0], "蒜香排骨");
+        assert!(not_in_top_3(&query_eng(&mut *eng, "", "suanxiangjichi", 12), "双向继持"));
+        assert_eq!(query_eng(&mut *eng, "我想吃", "suanxiangjichi", 12)[0], "蒜香鸡翅");
+        assert_eq!(query_eng(&mut *eng, "", "sanban", 12)[0], "上班");
+        assert_eq!(query_eng(&mut *eng, "", "wozidaole", 12)[0], "我知道了");
+        assert!(rank_of(&query_eng(&mut *eng, "", "zouweihenhao", 12), "走位很好").unwrap() < 3);
+
+        let tsx = query_eng(&mut *eng, "", "tushuguanxinjinhenduoshu", 12);
+        if touch {
+            assert!(rank_of(&tsx, "图书馆新进很多书").unwrap() < 2, "{tsx:?}");
+        } else {
+            assert_eq!(tsx[0], "图书馆新进很多书", "{tsx:?}");
+        }
+
+        let zjz = query_eng(&mut *eng, "", "zijizuodefanzuixiang", 12);
+        assert!(zjz.iter().take(5).filter(|x| x.starts_with("自己做的犯罪")).count() < 5);
+        assert!(rank_of(&zjz, "自己").unwrap() < 7, "{zjz:?}");
+
+        // 9-key LM rescoring
+        s.fuzzy_pinyin = 0;
+        eng.apply_settings(&s, false);
+        eng.set_keys(Keys::NineKey, false);
+        assert_eq!(query_eng(&mut *eng, "", "7426526", 12)[0], "烧烤");
+        assert_eq!(query_eng(&mut *eng, "", "624224", 12)[0], "买菜");
+        assert_eq!(query_eng(&mut *eng, "", "72674334", 12)[0], "燃气费");
+        assert_eq!(query_eng(&mut *eng, "", "924624", 12)[0], "外卖");
+        assert_eq!(query_eng(&mut *eng, "", "64326", 12)[0], "米饭");
+        assert_eq!(query_eng(&mut *eng, "", "9422652", 12)[0], "医保卡");
+        assert_eq!(query_eng(&mut *eng, "我们今天去北京", "58968", 12)[0], "旅游");
+        eng.set_keys(Keys::Letters, false);
+
+        // Multi-segment commit learns 2+ char spans
+        eng.apply_settings(&s, true);
+        eng.clear();
+        eng.set_context("", "", false);
+        type_str(&mut *eng, "shiqinghuayidechangjing");
+        let sq_idx = eng.candidates(30).iter().position(|c| c.text == "诗情画意").unwrap() as i32;
+        eng.select_at(sq_idx);
+        assert!(eng.composing());
+        while eng.composing() {
+            assert!(!eng.candidates(6).is_empty());
+            eng.select_at(0);
+        }
+        assert!(eng.take_commit().starts_with("诗情画意"));
+        eng.set_context("", "", false);
+        type_str(&mut *eng, "shiqinghuayi");
+        let rec = eng.candidates(4);
+        assert_eq!(rec[0].text, "诗情画意");
+        assert!(rec[0].learned);
+    }
+}
+
+#[test]
+fn traditional_uses_built_in_dict_tables() {
+    let mut base = make_pinyin(&PinyinPaths {
+        dict_file: zh_dict(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: String::new(),
+        touch: false,
+    });
+    assert!(base.available());
+    base.apply_settings(&Settings::default(), false);
+    let mut zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        ..Default::default()
+    };
+    zh_paths.threads = 1;
+    zh_paths.synchronous = true;
+    let mut eng = with_chinese_model(base, zh_paths, None);
+    eng.set_alternate(true);
+
+    type_str(&mut *eng, "toufa");
+    let l: Vec<String> = eng.candidates(10).into_iter().map(|c| c.text).collect();
+    assert!(l.iter().any(|x| x == "頭髮"), "{l:?}");
+    assert!(!l.iter().any(|x| x == "頭發"), "{l:?}");
+
+    eng.clear();
+    eng.set_context("今天天氣很", "", false);
+    let next: Vec<String> = eng.candidates(10).into_iter().map(|c| c.text).collect();
+    assert!(next.iter().any(|x| x == "好"), "{next:?}");
+}
+
+#[test]
+fn cn_en_hybrids_stay_first_and_no_passthrough_mashups() {
+    let mut base = make_pinyin(&PinyinPaths {
+        dict_file: zh_dict(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: String::new(),
+        touch: true,
+    });
+    assert!(base.available());
+    base.apply_settings(&Settings::default(), false);
+    let mut zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        ..Default::default()
+    };
+    zh_paths.threads = 1;
+    zh_paths.synchronous = true;
+    let mut eng = with_chinese_model(base, zh_paths, None);
+
+    let has_lower_ascii = |s: &str| s.bytes().any(|b| b.is_ascii_lowercase());
+
+    let txu = query_eng(&mut *eng, "", "txu", 15);
+    assert_eq!(txu[0], "T恤", "{txu:?}");
+    assert_eq!(eng.preedit().text(), "txu");
+    assert!(txu.iter().all(|c| !has_lower_ascii(c)));
+    eng.key(&Key::press(b' ' as u32, 0));
+    assert_eq!(eng.take_commit(), "T恤");
+
+    for (input, want) in [
+        ("agu", "A股"),
+        ("bchao", "B超"),
+        ("kge", "K歌"),
+        ("ptu", "P图"),
+        ("cpan", "C盘"),
+        ("upan", "U盘"),
+        ("vxin", "V信"),
+        ("xguang", "X光"),
+    ] {
+        let list = query_eng(&mut *eng, "", input, 15);
+        assert_eq!(list[0], want, "input={input} {list:?}");
+        assert!(list.iter().all(|c| !has_lower_ascii(c)));
+    }
+
+    assert_ne!(query_eng(&mut *eng, "", "kren", 15)[0], "K人");
+    assert_eq!(query_eng(&mut *eng, "", "pmin", 15)[0], "平民");
+    assert_ne!(query_eng(&mut *eng, "", "gdian", 15)[0], "G点");
+    assert_ne!(query_eng(&mut *eng, "", "kfen", 15)[0], "K粉");
+
+    assert!(rank_of(&query_eng(&mut *eng, "", "nia", 6), "你啊").unwrap() < 4);
+    assert!(rank_of(&query_eng(&mut *eng, "", "hai'a", 6), "还啊").unwrap() < 4);
+
+    assert_eq!(query_eng(&mut *eng, "", "bilibili", 15)[0], "哔哩哔哩");
+    let ai = query_eng(&mut *eng, "", "ai", 15);
+    assert_ne!(ai[0], "AI");
+    assert!(rank_of(&ai, "爱").unwrap() < 2);
+    assert_eq!(query_eng(&mut *eng, "", "bug", 15)[0], "不过");
+    assert_eq!(query_eng(&mut *eng, "", "aq", 15)[0], "安全");
+    let sj = query_eng(&mut *eng, "哇，那天放", "sj", 15);
+    assert!(!sj[0].contains(':'), "{sj:?}");
+}
+
+#[test]
+fn partial_pick_keeps_zh_lm_active_with_locked_prefix_context() {
+    let mut base = make_pinyin(&PinyinPaths {
+        dict_file: zh_dict(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: String::new(),
+        touch: false,
+    });
+    assert!(base.available());
+    base.apply_settings(&Settings::default(), true);
+
+    let last_dump: Arc<Mutex<Option<ChineseRankDump>>> = Arc::new(Mutex::new(None));
+    let dump_sink = last_dump.clone();
+    let mut zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        ..Default::default()
+    };
+    zh_paths.threads = 2;
+    zh_paths.synchronous = true;
+    zh_paths.next_words = false;
+    zh_paths.field_text = false;
+    zh_paths.polling = false;
+    zh_paths.on_dump = Some(Arc::new(move |d| {
+        *dump_sink.lock().unwrap() = Some(d.clone());
+    }));
+    let mut eng = with_chinese_model(base, zh_paths, None);
+
+    type_str(&mut *eng, "zhongguoshoudu");
+    let full = eng.candidates(12);
+    let partial_idx = full.iter().position(|c| c.text == "中国").unwrap() as i32;
+    *last_dump.lock().unwrap() = None;
+    eng.select_at(partial_idx);
+    assert!(eng.composing());
+
+    let d = last_dump.lock().unwrap().clone().expect("dump not captured");
+    assert!(d.ranked, "zh_lm must remain active after partial pick!");
+    assert!(!d.alone, "locked prefix 中国 must supply Han context");
+    assert_eq!(d.syllables, 2);
+
+    let rem = eng.candidates(6);
+    assert_eq!(rem[0].text, "首都");
+    eng.select_at(0);
+    assert_eq!(eng.take_commit(), "中国首都");
+    assert!(!eng.composing());
+}
+
+#[test]
+fn pc_candidate_length_ordering_monotonic_across_pages() {
+    let mut base = make_pinyin(&PinyinPaths {
+        dict_file: zh_dict(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: String::new(),
+        touch: false,
+    });
+    assert!(base.available());
+    let mut s = Settings::default();
+    s.page_size = 6;
+    s.fuzzy_pinyin = 0;
+    s.emoji = Some(false);
+    base.apply_settings(&s, false);
+
+    let mut zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        ..Default::default()
+    };
+    zh_paths.threads = 2;
+    zh_paths.synchronous = true;
+    zh_paths.next_words = false;
+    zh_paths.field_text = false;
+    zh_paths.polling = false;
+    let mut eng = with_chinese_model(base, zh_paths, None);
+    eng.apply_settings(&s, false);
+
+    for input in [
+        "ceshi",
+        "nihaoma",
+        "daxiaren",
+        "weijianwei",
+        "cunkuanji",
+        "ranqifei",
+        "zhongguoren",
+        "shoudongfugaianzhuang",
+        "ranqifeizhangjia",
+        "diaozhenyanzhong",
+        "doushao",
+        "zouwei",
+        "jintiantianqizenhao",
+    ] {
+        eng.clear();
+        type_str(&mut *eng, input);
+        let cands = eng.candidates(30);
+        assert!(!cands.is_empty(), "{input}");
+        let mut prev = cp_count(&cands[0].text);
+        for (i, c) in cands.iter().enumerate().skip(1) {
+            let len = cp_count(&c.text);
+            assert!(
+                len <= prev,
+                "in={input} length increased at {i}: {} ({prev}) -> {} ({len})",
+                cands[i - 1].text,
+                c.text
+            );
+            prev = len;
+        }
+        if input == "jintiantianqizenhao" {
+            for c in cands.iter().take(6) {
+                assert_ne!(c.text, "今天天气真好");
+            }
+        }
+    }
+
+    eng.clear();
+    type_str(&mut *eng, "xianshi");
+    assert_eq!(eng.candidates(12)[0].text, "显示");
+}
+
+#[test]
+fn touch_candidate_window_prefix_consistent_between_33_and_128() {
+    let mut base = make_pinyin(&PinyinPaths {
+        dict_file: zh_dict(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: String::new(),
+        touch: true,
+    });
+    assert!(base.available());
+    let mut s = Settings::default();
+    s.page_size = 6;
+    s.fuzzy_pinyin = 0;
+    base.apply_settings(&s, false);
+
+    let mut zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        ..Default::default()
+    };
+    zh_paths.threads = 2;
+    zh_paths.synchronous = true;
+    zh_paths.next_words = true;
+    zh_paths.field_text = true;
+    let mut eng = with_chinese_model(base, zh_paths, None);
+    eng.apply_settings(&s, false);
+
+    let mut checked_32 = 0usize;
+    for input in [
+        "nihao",
+        "women",
+        "zouwei",
+        "doushao",
+        "xihua",
+        "suanxiang",
+        "ceshi",
+        "jintiantianqizenhao",
+        "jiwuchuzhu",
+    ] {
+        eng.clear();
+        type_str(&mut *eng, input);
+        let small = eng.candidates(33);
+        let full = eng.candidates(128);
+        assert!(!full.is_empty(), "{input}");
+        if full.len() >= 32 {
+            assert!(
+                small.len() >= 32,
+                "in={input} truncated small={} when full={}",
+                small.len(),
+                full.len()
+            );
+            checked_32 += 1;
+        } else {
+            assert_eq!(
+                small.len(),
+                full.len(),
+                "in={input} truncated small={} vs full={}",
+                small.len(),
+                full.len()
+            );
+        }
+        let prefix = full.len().min(32);
+        for i in 0..prefix {
+            assert_eq!(
+                small[i].text, full[i].text,
+                "in={input} diverged at index {i}"
+            );
+        }
+    }
+    assert!(checked_32 > 0, "expected at least one query with >= 32 candidates");
+}
+
+#[test]
+fn deferred_candidates_do_not_truncate_paging_or_jiwuchuzhu_877() {
+    // 1. PC mode
+    {
+        let mut base = make_pinyin(&PinyinPaths {
+            dict_file: zh_dict(),
+            dict_offset: 0,
+            dict_length: 0,
+            user_dir: String::new(),
+            touch: false,
+        });
+        assert!(base.available());
+        let mut s = Settings::default();
+        s.page_size = 6;
+        s.fuzzy_pinyin = 0;
+        s.emoji = Some(false);
+        base.apply_settings(&s, false);
+
+        let mut zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        ..Default::default()
+    };
+        zh_paths.threads = 2;
+        zh_paths.synchronous = true;
+        zh_paths.next_words = false;
+        zh_paths.field_text = false;
+        zh_paths.polling = false;
+        let mut eng = with_chinese_model(base, zh_paths, None);
+        eng.apply_settings(&s, false);
+
+        let walk_pages = |e: &mut dyn Engine| {
+            let mut all = Vec::new();
+            for pg in 0..40 {
+                let p = e.page();
+                assert!(!p.items.is_empty(), "empty page {pg}");
+                if p.has_next {
+                    assert_eq!(p.items.len() as i32, s.page_size, "short non-final page {pg}");
+                }
+                all.extend(p.items);
+                if !p.has_next {
+                    break;
+                }
+                e.change_page(true);
+            }
+            all
+        };
+
+        type_str(&mut *eng, "jiwuchuzhu");
+        assert_eq!(eng.preedit().text(), "ji wu chu zhu");
+        let paged = walk_pages(&mut *eng);
+        assert!(paged.len() > 100);
+        let mut prev_len = cp_count(&paged[0].text);
+        for (i, c) in paged.iter().enumerate().skip(1) {
+            let len = cp_count(&c.text);
+            assert!(len <= prev_len, "jiwuchuzhu length increased at {i}");
+            prev_len = len;
+        }
+        for expected in ["机务处主", "机务处", "机务", "及", "吉", "鸡", "挤", "寄", "绩"] {
+            assert!(
+                paged.iter().any(|c| c.text == expected),
+                "missing candidate in PC page walk: {expected}"
+            );
+        }
+
+        eng.clear();
+        type_str(&mut *eng, "jiwuchuzhu");
+        let pc33 = eng.candidates(33);
+        let pc128 = eng.candidates(128);
+        assert!(pc33.len() > 32);
+        assert_eq!(paged.len(), pc128.len());
+        for i in 0..32 {
+            assert_eq!(pc33[i].text, pc128[i].text, "PC 33 vs 128 diverged at {i}");
+        }
+
+        let ji_idx = pc128.iter().position(|c| c.text == "吉").unwrap() as i32;
+        eng.select_at(ji_idx);
+        assert!(eng.composing());
+        assert_eq!(eng.active_input(), "wuchuzhu");
+
+        for input in [
+            "shoudongfugaianzhuang",
+            "ranqifeizhangjia",
+            "nihaoma",
+            "daxiaren",
+            "jintiantianqizenhao",
+        ] {
+            eng.clear();
+            type_str(&mut *eng, input);
+            let w = walk_pages(&mut *eng);
+            eng.clear();
+            type_str(&mut *eng, input);
+            let c128 = eng.candidates(128);
+            assert_eq!(w.len(), c128.len(), "PC page walk truncated for {input}");
+        }
+
+        s.fuzzy_pinyin = fuzzy::Z_ZH;
+        eng.apply_settings(&s, false);
+        eng.clear();
+        type_str(&mut *eng, "jiwuchuzhu");
+        let fuzzy_paged = walk_pages(&mut *eng);
+        assert!(fuzzy_paged.len() > 100);
+        assert_eq!(fuzzy_paged[0].text, "吉屋出租");
+        assert!(fuzzy_paged.iter().any(|c| c.text == "吉"));
+
+        // trim() on Chinese engine keeps it fully functional
+        eng.trim();
+        eng.clear();
+        type_str(&mut *eng, "jiwuchuzhu");
+        assert_eq!(eng.candidates(6)[0].text, "吉屋出租");
+    }
+
+    // 2. Android / Touch mode
+    {
+        let mut base = make_pinyin(&PinyinPaths {
+            dict_file: zh_dict(),
+            dict_offset: 0,
+            dict_length: 0,
+            user_dir: String::new(),
+            touch: true,
+        });
+        assert!(base.available());
+        let mut s = Settings::default();
+        s.page_size = 6;
+        s.fuzzy_pinyin = 0;
+        s.emoji = Some(false);
+        base.apply_settings(&s, false);
+
+        let mut zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        ..Default::default()
+    };
+        zh_paths.threads = 2;
+        zh_paths.synchronous = true;
+        zh_paths.next_words = true;
+        zh_paths.field_text = true;
+        let mut eng = with_chinese_model(base, zh_paths, None);
+        eng.apply_settings(&s, false);
+
+        type_str(&mut *eng, "jiwuchuzhu");
+        let t33 = eng.candidates(33);
+        let t128 = eng.candidates(128);
+        assert!(t33.len() > 32);
+        assert!(t128.len() > 100);
+        for i in 0..32 {
+            assert_eq!(t33[i].text, t128[i].text, "Touch 33 vs 128 diverged at {i}");
+        }
+        for expected in ["机务处", "机务", "吉", "挤", "寄", "绩"] {
+            assert!(
+                t128.iter().any(|c| c.text == expected),
+                "missing candidate in Touch 128: {expected}"
+            );
+        }
+
+        s.fuzzy_pinyin = fuzzy::Z_ZH;
+        eng.apply_settings(&s, false);
+        eng.clear();
+        type_str(&mut *eng, "jiwuchuzhu");
+        let tf33 = eng.candidates(33);
+        let tf128 = eng.candidates(128);
+        assert!(tf33.len() > 32);
+        assert!(tf128.len() > 100);
+        assert_eq!(tf33[0].text, "吉屋出租");
+        assert!(tf128.iter().any(|c| c.text == "吉"));
+    }
+}
+
+#[test]
+fn real_model_keystroke_latency_spot_check() {
+    let mut base = make_pinyin(&PinyinPaths {
+        dict_file: zh_dict(),
+        dict_offset: 0,
+        dict_length: 0,
+        user_dir: String::new(),
+        touch: false,
+    });
+    assert!(base.available());
+    base.apply_settings(&Settings::default(), false);
+
+    let mut zh_paths = ChineseModelPaths {
+        model: zh_model(),
+        ..Default::default()
+    };
+    zh_paths.threads = 2;
+    zh_paths.synchronous = true;
+    zh_paths.next_words = false;
+    zh_paths.field_text = false;
+    let mut eng = with_chinese_model(base, zh_paths, None);
+
+    // Warmup
+    let _ = query_eng(&mut *eng, "", "nihao", 6);
+
+    let queries = [
+        "nihao",
+        "jintiantianqihenhao",
+        "shoudongfugaianzhuang",
+        "ranqifeizhangjiale",
+        "jiwuchuzhu",
+    ];
+    let mut total_keys = 0usize;
+    let t0 = Instant::now();
+    for q in queries {
+        eng.clear();
+        for b in q.bytes() {
+            eng.key(&Key::press(b as u32, 0));
+            let _ = eng.candidates(6);
+            total_keys += 1;
+        }
+    }
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let per_key_ms = elapsed_ms / total_keys as f64;
+    eprintln!(
+        "[sebtype-pinyin] real-model sync LM spot-check: {total_keys} keystrokes in {elapsed_ms:.1} ms ({per_key_ms:.2} ms/key)"
+    );
+    assert!(total_keys > 0);
+}
