@@ -779,8 +779,10 @@ void TextService::dropUndo() {
   server.call(Request{Op::Reset}, dropped);
 }
 
-bool TextService::send(const Request &request) {
-  if (server.call(request, reply_)) {
+bool TextService::send(const Request &request) { return send(request, reply_); }
+
+bool TextService::send(const Request &request, Reply &out) {
+  if (server.call(request, out)) {
     warned_ = false;
     return true;
   }
@@ -819,7 +821,7 @@ bool TextService::send(const Request &request) {
   bool up = false;
   for (int i = 0; i < 60 && !up; ++i) {
     const bool ended = WaitForSingleObject(pi.hProcess, 50) == WAIT_OBJECT_0;
-    up = server.call(request, reply_);
+    up = server.call(request, out);
     if (ended || (!up && GetLastError() == ERROR_TIMEOUT)) break;
   }
   CloseHandle(pi.hProcess);
@@ -1392,22 +1394,14 @@ void TextService::refreshMenu() {
   followLayout();
   Request q{Op::State};
   q.lang = lang_;
-  if (reply_.commit.empty() && !composition_) {
-    if (send(q)) {
-      if (!context_) {
-        reply_.commit.clear();
-        reply_.notice.clear();
-      }
-      if (button_) button_->update();
-    }
-  } else {
-    Reply r;
-    if (server.call(q, r)) {
-      reply_.lang = r.lang;
-      reply_.icon = r.icon;
-      reply_.menu = std::move(r.menu);
-      if (button_) button_->update();
-    }
+  // Always receive into a temporary Reply and copy only tray metadata (lang/icon/menu) so an idle
+  // menu refresh can never inherit another app's preedit, page, or commit (#872).
+  Reply r;
+  if (send(q, r)) {
+    reply_.lang = r.lang;
+    reply_.icon = r.icon;
+    reply_.menu = std::move(r.menu);
+    if (button_) button_->update();
   }
 }
 

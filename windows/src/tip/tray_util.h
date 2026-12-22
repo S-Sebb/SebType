@@ -42,12 +42,13 @@ enum class TrayMenuAction : uint8_t {
 struct TrayMenuEntry {
   unsigned id = 0;  // 0 for separator; non-zero for selectable commands
   TrayMenuAction action = TrayMenuAction::Separator;
-  int serverIndex = -1;  // index into Reply::menu for ServerSwitch
   std::wstring label;
   bool checked = false;
 };
 
-// Portable UTF-8 -> wstring conversion (UTF-16 on Windows, UTF-32 on Linux).
+// Portable UTF-8 -> wstring conversion (UTF-16 on Windows, UTF-32 on Linux). Kept here instead of
+// reusing pipe.h's utf16() so tray_util.h stays Win32-free for Linux unit tests and en_dll.cpp
+// does not pull in named-pipe headers.
 inline std::wstring utf8ToWide(std::string_view s) {
   std::wstring out;
   out.reserve(s.size());
@@ -110,36 +111,44 @@ inline std::wstring modeLabel(Lang lang, std::string_view icon) {
   return lang == Lang::Japanese ? L"日本語" : L"中文";
 }
 
-// Builds the Chinese / Japanese tray menu from the server's MenuItem list, followed by a separator
-// (only when switch items exist) and "Open SebType Configurator" so right-click is always useful.
-inline std::vector<TrayMenuEntry> buildLangBarMenu(const std::vector<MenuItem> &serverMenu) {
+// Builds the Chinese / Japanese tray menu from the server's MenuItem list. When `includeConfigurator` is
+// true (normal non-elevated, non-AppContainer host), appends a separator (only when switch items exist)
+// and "Open SebType Configurator" so right-click is always useful.
+inline std::vector<TrayMenuEntry> buildLangBarMenu(const std::vector<MenuItem> &serverMenu,
+                                                   bool includeConfigurator = true) {
   std::vector<TrayMenuEntry> entries;
   bool hasSwitch = false;
   for (size_t i = 0; i < serverMenu.size(); ++i) {
     if (serverMenu[i].kind != MenuItem::Switch) continue;
     entries.push_back({kMenuIdSwitchBase + static_cast<unsigned>(i), TrayMenuAction::ServerSwitch,
-                       static_cast<int>(i), utf8ToWide(serverMenu[i].label), serverMenu[i].checked});
+                       utf8ToWide(serverMenu[i].label), serverMenu[i].checked});
     hasSwitch = true;
   }
-  if (hasSwitch) entries.push_back({0, TrayMenuAction::Separator, -1, {}, false});
-  entries.push_back({kMenuIdOpenConfigurator, TrayMenuAction::OpenConfigurator, -1, L"Open SebType Configurator",
-                     false});
+  if (includeConfigurator) {
+    if (hasSwitch) entries.push_back({0, TrayMenuAction::Separator, {}, false});
+    entries.push_back({kMenuIdOpenConfigurator, TrayMenuAction::OpenConfigurator, L"Open SebType Configurator",
+                       false});
+  }
   return entries;
 }
 
-// Builds the English tray menu: switch entries for enabled SebType profiles + Open SebType Configurator.
-inline std::vector<TrayMenuEntry> buildEnglishTrayMenu(bool hasChinese, bool hasJapanese) {
+// Builds the English tray menu: switch entries for enabled SebType profiles plus Open SebType Configurator
+// when allowed for this host process.
+inline std::vector<TrayMenuEntry> buildEnglishTrayMenu(bool hasChinese, bool hasJapanese,
+                                                       bool includeConfigurator = true) {
   std::vector<TrayMenuEntry> entries;
   if (hasChinese) {
-    entries.push_back({kMenuIdSwitchChinese, TrayMenuAction::SwitchToChinese, -1, L"Switch to 中文 (Chinese)", false});
+    entries.push_back({kMenuIdSwitchChinese, TrayMenuAction::SwitchToChinese, L"Switch to 中文 (Chinese)", false});
   }
   if (hasJapanese) {
     entries.push_back(
-        {kMenuIdSwitchJapanese, TrayMenuAction::SwitchToJapanese, -1, L"Switch to 日本語 (Japanese)", false});
+        {kMenuIdSwitchJapanese, TrayMenuAction::SwitchToJapanese, L"Switch to 日本語 (Japanese)", false});
   }
-  if (hasChinese || hasJapanese) entries.push_back({0, TrayMenuAction::Separator, -1, {}, false});
-  entries.push_back({kMenuIdOpenConfigurator, TrayMenuAction::OpenConfigurator, -1, L"Open SebType Configurator",
-                     false});
+  if (includeConfigurator) {
+    if (hasChinese || hasJapanese) entries.push_back({0, TrayMenuAction::Separator, {}, false});
+    entries.push_back({kMenuIdOpenConfigurator, TrayMenuAction::OpenConfigurator, L"Open SebType Configurator",
+                       false});
+  }
   return entries;
 }
 
@@ -166,6 +175,8 @@ inline std::wstring parentDirOf(std::wstring_view path) {
 
 // Resolves `exeName` (e.g. "sebtype-configurator.exe") from a DLL module path in either the install root
 // (<app>\sebtype.dll, <app>\sebtype-en.dll) or its 32-bit subdirectory (<app>\x86\sebtype*.dll).
+// Parent directory lookup is strictly restricted to an immediate "x86" (case-insensitive) directory so a
+// custom install path never escapes to an unrelated executable in its parent folder (#872).
 template <class ExistsFn>
 inline std::wstring resolveInstallExePath(std::wstring_view modulePath, std::wstring_view exeName, ExistsFn exists) {
   if (modulePath.empty() || exeName.empty()) return {};
@@ -177,19 +188,45 @@ inline std::wstring resolveInstallExePath(std::wstring_view modulePath, std::wst
   if (dir.empty()) return {};
   const std::wstring here = dir + sep + std::wstring(exeName);
   if (exists(here)) return here;
-  const std::wstring parent = parentDirOf(dir);
-  if (!parent.empty()) {
-    const std::wstring up = parent + sep + std::wstring(exeName);
-    if (exists(up)) return up;
-    const size_t leafPos = dir.find_last_of(L"\\/");
-    const std::wstring_view leaf =
-        leafPos == std::wstring::npos ? std::wstring_view(dir) : std::wstring_view(dir).substr(leafPos + 1);
-    if (equalsIgnoreCaseAscii(leaf, L"x86")) return up;
+  const size_t leafPos = dir.find_last_of(L"\\/");
+  const std::wstring_view leaf =
+      leafPos == std::wstring::npos ? std::wstring_view(dir) : std::wstring_view(dir).substr(leafPos + 1);
+  if (equalsIgnoreCaseAscii(leaf, L"x86")) {
+    const std::wstring parent = parentDirOf(dir);
+    if (!parent.empty()) return parent + sep + std::wstring(exeName);
   }
   return here;
 }
 
 #ifdef _WIN32
+
+// Launching sebtype-configurator.exe from a UAC-elevated host would run the Configurator elevated (wrong
+// user profile/settings/updates), and from an AppContainer would fail or run sandboxed (#872).
+inline bool canLaunchConfigurator() {
+  static const bool allowed = [] {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+    TOKEN_ELEVATION_TYPE elevType = TokenElevationTypeDefault;
+    DWORD n = 0;
+    bool elevated = false;
+    if (GetTokenInformation(token, TokenElevationType, &elevType, sizeof(elevType), &n)) {
+      elevated = (elevType == TokenElevationTypeFull);
+    } else {
+      TOKEN_ELEVATION elev{};
+      if (GetTokenInformation(token, TokenElevation, &elev, sizeof(elev), &n)) {
+        elevated = (elev.TokenIsElevated != 0);
+      }
+    }
+    DWORD isAppContainer = 0;
+    n = 0;
+    const bool appContainer =
+        GetTokenInformation(token, TokenIsAppContainer, &isAppContainer, sizeof(isAppContainer), &n) &&
+        isAppContainer != 0;
+    CloseHandle(token);
+    return !elevated && !appContainer;
+  }();
+  return allowed;
+}
 
 inline std::wstring moduleFilePath(HINSTANCE instance) {
   std::wstring buf(MAX_PATH, L'\0');
@@ -215,6 +252,7 @@ inline std::wstring configuratorPath(HINSTANCE instance) {
 }
 
 inline bool launchConfigurator(HINSTANCE instance) {
+  if (!canLaunchConfigurator()) return false;
   const std::wstring exe = configuratorPath(instance);
   if (exe.empty() || !winFileExists(exe)) return false;
   const std::wstring dir = parentDirOf(exe);
@@ -232,7 +270,10 @@ inline bool launchConfigurator(HINSTANCE instance) {
 
 // Displays a Win32 taskbar popup menu following Microsoft KB135788:
 // SetForegroundWindow(owner) before TrackPopupMenuEx and PostMessageW(owner, WM_NULL, 0, 0) after.
-inline UINT showTrayPopupMenu(HINSTANCE instance, POINT pt, const std::vector<TrayMenuEntry> &entries) {
+// Restores the previous foreground window on cancel or in-app commands (everything except `noRestoreFocusId`,
+// e.g. launching an external Configurator window) so keyboard focus returns cleanly to the editor.
+inline UINT showTrayPopupMenu(HINSTANCE instance, POINT pt, const std::vector<TrayMenuEntry> &entries,
+                              UINT noRestoreFocusId = 0) {
   if (entries.empty()) return 0;
   HMENU menu = CreatePopupMenu();
   if (!menu) return 0;
@@ -251,12 +292,16 @@ inline UINT showTrayPopupMenu(HINSTANCE instance, POINT pt, const std::vector<Tr
     DestroyMenu(menu);
     return 0;
   }
+  const HWND prevFg = GetForegroundWindow();
   SetForegroundWindow(owner);
   const UINT id = static_cast<UINT>(TrackPopupMenuEx(
       menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, owner, nullptr));
   PostMessageW(owner, WM_NULL, 0, 0);
   DestroyWindow(owner);
   DestroyMenu(menu);
+  if (prevFg && prevFg != owner && IsWindow(prevFg) && (id == 0 || id != noRestoreFocusId)) {
+    SetForegroundWindow(prevFg);
+  }
   return id;
 }
 

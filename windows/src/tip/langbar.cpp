@@ -80,7 +80,13 @@ STDMETHODIMP LangBarButton::GetTooltipString(BSTR *out) {
 STDMETHODIMP LangBarButton::GetText(BSTR *out) { return GetTooltipString(out); }
 
 STDMETHODIMP LangBarButton::OnClick(TfLBIClick click, POINT pt, const RECT *) {
-  if (click == TF_LBI_CLK_LEFT) service_.toggleLatin();
+  if (click == TF_LBI_CLK_LEFT) {
+    AddRef();
+    service_.AddRef();
+    if (service_.isActivated()) service_.toggleLatin();
+    service_.Release();
+    Release();
+  }
   if (click == TF_LBI_CLK_RIGHT) popup(pt);
   return S_OK;
 }
@@ -95,24 +101,35 @@ void LangBarButton::handleCommand(UINT id) {
 
 // A right-click on Windows' input indicator comes here, and the text service shows the menu itself (as
 // Mozc's did): the same items as InitMenu, the language bar's way, following Win32 KB135788 (#872).
+// Holds COM references across the modal TrackPopupMenuEx loop in case TSF deactivates the service mid-popup.
 void LangBarButton::popup(POINT pt) {
-  service_.refreshMenu();
-  const auto entries = buildLangBarMenu(service_.reply().menu);
-  const UINT id = showTrayPopupMenu(dllInstance, pt, entries);
-  if (id) handleCommand(id);
+  AddRef();
+  service_.AddRef();
+  if (service_.isActivated()) {
+    service_.refreshMenu();
+    const auto entries = buildLangBarMenu(service_.reply().menu, canLaunchConfigurator());
+    const UINT id = showTrayPopupMenu(dllInstance, pt, entries, kMenuIdOpenConfigurator);
+    if (id && (id == kMenuIdOpenConfigurator || service_.isActivated())) handleCommand(id);
+  }
+  service_.Release();
+  Release();
 }
 
 // The core's menu without its language list, which Windows shows itself: the language's switch plus
-// Open SebType Configurator.
+// Open SebType Configurator (when allowed for the host process).
 STDMETHODIMP LangBarButton::InitMenu(ITfMenu *menu) {
   if (!menu) return E_INVALIDARG;
   service_.refreshMenu();
-  populateTfMenu(menu, buildLangBarMenu(service_.reply().menu));
+  populateTfMenu(menu, buildLangBarMenu(service_.reply().menu, canLaunchConfigurator()));
   return S_OK;
 }
 
 STDMETHODIMP LangBarButton::OnMenuSelect(UINT id) {
-  handleCommand(id);
+  AddRef();
+  service_.AddRef();
+  if (id == kMenuIdOpenConfigurator || service_.isActivated()) handleCommand(id);
+  service_.Release();
+  Release();
   return S_OK;
 }
 

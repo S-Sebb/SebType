@@ -64,7 +64,15 @@ void testResolveInstallExePath() {
   CHECK(resolveInstallExePath(L"C:\\Program Files\\SebType\\x86\\sebtype-en.dll", L"sebtype-configurator.exe",
                               exists) == L"C:\\Program Files\\SebType\\sebtype-configurator.exe");
 
-  // Fallback when file does not exist yet: x86 (case-insensitive) still resolves to parent dir.
+  // Regression: never escape an arbitrary non-x86 custom directory into an unrelated parent executable!
+  const std::set<std::wstring> unrelatedParent = {
+      L"C:\\Users\\alice\\sebtype-configurator.exe",
+  };
+  CHECK(resolveInstallExePath(L"C:\\Users\\alice\\custom\\sebtype.dll", L"sebtype-configurator.exe",
+                              [&](const std::wstring &p) { return unrelatedParent.count(p) > 0; }) ==
+        L"C:\\Users\\alice\\custom\\sebtype-configurator.exe");
+
+  // Fallback when file does not exist yet: x86 (case-insensitive) resolves to parent dir; others stay in dir.
   auto noneExist = [](const std::wstring &) { return false; };
   CHECK(resolveInstallExePath(L"C:\\Program Files\\SebType\\X86\\sebtype-en.dll", L"sebtype-configurator.exe",
                               noneExist) == L"C:\\Program Files\\SebType\\sebtype-configurator.exe");
@@ -98,10 +106,9 @@ void testBuildLangBarMenu() {
       {MenuItem::Switch, "简 → 繁\tCtrl+Shift+F", "", false, Lang::Chinese},
       {},
   };
-  const auto entries = buildLangBarMenu(coreMenu);
+  const auto entries = buildLangBarMenu(coreMenu, /*includeConfigurator=*/true);
   CHECK(entries.size() == 3);
   CHECK(entries[0].action == TrayMenuAction::ServerSwitch);
-  CHECK(entries[0].serverIndex == 4);
   CHECK(entries[0].id == kMenuIdSwitchBase + 4);
   CHECK(entries[0].label == L"简 → 繁\tCtrl+Shift+F");
   CHECK(!entries[0].checked);
@@ -111,53 +118,71 @@ void testBuildLangBarMenu() {
   CHECK(entries[2].id == kMenuIdOpenConfigurator);
   CHECK(entries[2].label == L"Open SebType Configurator");
 
+  // Elevated / AppContainer host omits Configurator entry and separator cleanly.
+  const auto elevatedEntries = buildLangBarMenu(coreMenu, /*includeConfigurator=*/false);
+  CHECK(elevatedEntries.size() == 1);
+  CHECK(elevatedEntries[0].action == TrayMenuAction::ServerSwitch);
+  CHECK(elevatedEntries[0].id == kMenuIdSwitchBase + 4);
+
   // Japanese switch with checked=true preserved.
   std::vector<MenuItem> jaMenu = {
       {MenuItem::Switch, "ア → あ\tAlt+`", "", true, Lang::Japanese},
   };
-  const auto jaEntries = buildLangBarMenu(jaMenu);
+  const auto jaEntries = buildLangBarMenu(jaMenu, /*includeConfigurator=*/true);
   CHECK(jaEntries.size() == 3);
-  CHECK(jaEntries[0].serverIndex == 0 && jaEntries[0].checked && jaEntries[0].label == L"ア → あ\tAlt+`");
+  CHECK(jaEntries[0].id == kMenuIdSwitchBase && jaEntries[0].checked && jaEntries[0].label == L"ア → あ\tAlt+`");
   CHECK(jaEntries[1].action == TrayMenuAction::Separator);
   CHECK(jaEntries[2].action == TrayMenuAction::OpenConfigurator);
 
   // Empty server menu (server not running / before first RPC):
-  // MUST still offer Open SebType Configurator with NO leading separator.
-  const auto emptyEntries = buildLangBarMenu({});
+  // Standard host still offers Open SebType Configurator with NO leading separator.
+  const auto emptyEntries = buildLangBarMenu({}, /*includeConfigurator=*/true);
   CHECK(emptyEntries.size() == 1);
   CHECK(emptyEntries[0].action == TrayMenuAction::OpenConfigurator);
   CHECK(emptyEntries[0].id == kMenuIdOpenConfigurator);
   CHECK(emptyEntries[0].label == L"Open SebType Configurator");
+
+  // Elevated / AppContainer host with empty server menu produces empty list (no dangling separator).
+  CHECK(buildLangBarMenu({}, /*includeConfigurator=*/false).empty());
 }
 
 void testBuildEnglishTrayMenu() {
   // Both ZH and JA enabled.
-  const auto both = buildEnglishTrayMenu(true, true);
+  const auto both = buildEnglishTrayMenu(true, true, /*includeConfigurator=*/true);
   CHECK(both.size() == 4);
   CHECK(both[0].action == TrayMenuAction::SwitchToChinese && both[0].id == kMenuIdSwitchChinese);
   CHECK(both[1].action == TrayMenuAction::SwitchToJapanese && both[1].id == kMenuIdSwitchJapanese);
   CHECK(both[2].action == TrayMenuAction::Separator && both[2].id == 0);
   CHECK(both[3].action == TrayMenuAction::OpenConfigurator && both[3].id == kMenuIdOpenConfigurator);
 
+  // Elevated / AppContainer host omits Configurator and separator while keeping language switches.
+  const auto bothElevated = buildEnglishTrayMenu(true, true, /*includeConfigurator=*/false);
+  CHECK(bothElevated.size() == 2);
+  CHECK(bothElevated[0].action == TrayMenuAction::SwitchToChinese);
+  CHECK(bothElevated[1].action == TrayMenuAction::SwitchToJapanese);
+
   // Only ZH enabled.
-  const auto zhOnly = buildEnglishTrayMenu(true, false);
+  const auto zhOnly = buildEnglishTrayMenu(true, false, /*includeConfigurator=*/true);
   CHECK(zhOnly.size() == 3);
   CHECK(zhOnly[0].action == TrayMenuAction::SwitchToChinese);
   CHECK(zhOnly[1].action == TrayMenuAction::Separator);
   CHECK(zhOnly[2].action == TrayMenuAction::OpenConfigurator);
 
   // Only JA enabled.
-  const auto jaOnly = buildEnglishTrayMenu(false, true);
+  const auto jaOnly = buildEnglishTrayMenu(false, true, /*includeConfigurator=*/true);
   CHECK(jaOnly.size() == 3);
   CHECK(jaOnly[0].action == TrayMenuAction::SwitchToJapanese);
   CHECK(jaOnly[1].action == TrayMenuAction::Separator);
   CHECK(jaOnly[2].action == TrayMenuAction::OpenConfigurator);
 
   // Neither ZH nor JA enabled: Configurator entry only, NO leading separator.
-  const auto none = buildEnglishTrayMenu(false, false);
+  const auto none = buildEnglishTrayMenu(false, false, /*includeConfigurator=*/true);
   CHECK(none.size() == 1);
   CHECK(none[0].action == TrayMenuAction::OpenConfigurator);
   CHECK(none[0].id == kMenuIdOpenConfigurator);
+
+  // Neither ZH nor JA enabled and elevated/AppContainer: empty list.
+  CHECK(buildEnglishTrayMenu(false, false, /*includeConfigurator=*/false).empty());
 }
 
 }  // namespace

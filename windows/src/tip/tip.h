@@ -93,6 +93,7 @@ class TextService final : public ITfTextInputProcessorEx,
   // Called by the thread-local WH_MOUSE hook while Shift is armed to cancel Shift-tap on Shift+Click/Scroll (#778).
   void cancelPendingShift() { shiftInterrupted_ = true; }
   Lang lang() const { return lang_; }
+  bool isActivated() const { return threadMgr_ != nullptr; }
   const Reply &reply() const { return reply_; }
 
   // For the edit sessions (edit.cpp).
@@ -113,6 +114,7 @@ class TextService final : public ITfTextInputProcessorEx,
   void disarmShiftHook();
   // Asks the server (starting it when none answers) and applies the reply in an edit session.
   bool send(const Request &request);
+  bool send(const Request &request, Reply &out);
   // replay: the held keys go to the app after the edit (#330).
   void apply(ITfContext *context);
   bool keyEvent(ITfContext *context, WPARAM wParam, LPARAM lParam, bool release, bool test, BOOL *eaten);

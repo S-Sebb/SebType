@@ -45,13 +45,13 @@ enum class Op : uint8_t {
 
 struct Request {
   Op op = Op::State;
-  Key key;
+  Key key{};
   int32_t index = 0;
   bool next = false;
   Lang lang = Lang::English;
   bool learning = true;  // false in a private field (a browser's private window): nothing typed is learned
   uint32_t client = 0;   // the app (its process id), from pipe.h's Guarded; 0 from a text service before #275
-  std::string before;    // Surrounding text before caret (TSF ITfRange::GetText) or Ctrl+Backspace undo (#376, #815)
+  std::string before{};  // Surrounding text before caret (TSF ITfRange::GetText) or Ctrl+Backspace undo (#376, #815)
   // From #674: the app's thread that asks (Guarded), so a Refresh reads the typing only for the text service that
   // typed it: an app's windows on other threads have text services of their own. 0 from an older one.
   uint32_t thread = 0;

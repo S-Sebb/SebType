@@ -48,16 +48,33 @@ void queryEnabledSebTypeProfiles(bool &hasZh, bool &hasJa) {
   mgr->Release();
 }
 
-void activateSebTypeProfile(LANGID langid, REFGUID profile) {
-  ITfInputProcessorProfileMgr *mgr = nullptr;
+// Switches the active thread's input language and activates the target SebType profile. Uses
+// ITfInputProcessorProfiles::ChangeCurrentLanguage + ActivateLanguageProfile first so cross-language
+// switches from English (0x0409) to Chinese (0x0804) / Japanese (0x0411) take effect immediately
+// (unlike TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, which defers across input languages), with a
+// TF_IPPMF_FORPROCESS fallback if needed (#872).
+bool activateSebTypeProfile(LANGID langid, REFGUID profile) {
+  ITfInputProcessorProfiles *profiles = nullptr;
   if (FAILED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
-                              IID_ITfInputProcessorProfileMgr, reinterpret_cast<void **>(&mgr))) ||
-      !mgr) {
-    return;
+                              IID_ITfInputProcessorProfiles, reinterpret_cast<void **>(&profiles))) ||
+      !profiles) {
+    return false;
   }
-  mgr->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, langid, kClsid, profile, nullptr,
-                       TF_IPPMF_FORPROCESS | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE);
-  mgr->Release();
+  HRESULT hr = profiles->ChangeCurrentLanguage(langid);
+  if (SUCCEEDED(hr)) {
+    hr = profiles->ActivateLanguageProfile(kClsid, langid, profile);
+  }
+  if (FAILED(hr)) {
+    ITfInputProcessorProfileMgr *mgr = nullptr;
+    if (SUCCEEDED(profiles->QueryInterface(IID_ITfInputProcessorProfileMgr, reinterpret_cast<void **>(&mgr))) &&
+        mgr) {
+      hr = mgr->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, langid, kClsid, profile, nullptr,
+                                TF_IPPMF_FORPROCESS);
+      mgr->Release();
+    }
+  }
+  profiles->Release();
+  return SUCCEEDED(hr);
 }
 
 // Lightweight GUID_LBI_INPUTMODE button for English: supplies a 1:1 taskbar-DPI HICON from IDI_EN with no
@@ -116,8 +133,10 @@ class EnglishLangBarButton final : public ITfLangBarItemButton, public ITfSource
   // ITfLangBarItemButton
   STDMETHODIMP OnClick(TfLBIClick click, POINT pt, const RECT *) override {
     if (click == TF_LBI_CLK_LEFT || click == TF_LBI_CLK_RIGHT) {
-      const UINT id = showTrayPopupMenu(enDllInstance, pt, menuEntries());
+      AddRef();
+      const UINT id = showTrayPopupMenu(enDllInstance, pt, menuEntries(), kMenuIdOpenConfigurator);
       if (id) handleCommand(id);
+      Release();
     }
     return S_OK;
   }
@@ -165,7 +184,7 @@ class EnglishLangBarButton final : public ITfLangBarItemButton, public ITfSource
   static std::vector<TrayMenuEntry> menuEntries() {
     bool hasZh = false, hasJa = false;
     queryEnabledSebTypeProfiles(hasZh, hasJa);
-    return buildEnglishTrayMenu(hasZh, hasJa);
+    return buildEnglishTrayMenu(hasZh, hasJa, canLaunchConfigurator());
   }
   static void handleCommand(UINT id) {
     if (id == kMenuIdSwitchChinese) {
