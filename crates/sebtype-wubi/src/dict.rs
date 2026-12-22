@@ -869,13 +869,14 @@ impl WubiDict {
         while pos < s.len() {
             let mut matched = false;
             if phrase_count > 0 && max_phrase_bytes > 0 {
-                let limit = s.len().min(pos + max_phrase_bytes as usize);
+                let limit = s.len().min(pos.saturating_add(max_phrase_bytes as usize));
                 let mut ends = Vec::new();
-                for (rel, ch) in s[pos..limit].char_indices() {
+                for (rel, ch) in s[pos..].char_indices() {
                     let end = pos + rel + ch.len_utf8();
-                    if end <= limit {
-                        ends.push(end);
+                    if end > limit {
+                        break;
                     }
+                    ends.push(end);
                 }
                 for &end in ends.iter().rev() {
                     if let Some(rep) = find_phrase(&s[pos..end]) {

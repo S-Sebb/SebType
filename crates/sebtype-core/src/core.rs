@@ -32,7 +32,7 @@ pub const fn lang_name(lang: Lang) -> &'static str {
 
 /// The system's language, as the Configurator picks it (#118): the first locale set in `LANGUAGE`,
 /// `LC_ALL`, `LC_MESSAGES`, or `LANG`, when it is 中文 or 日本語; English for any other.
-pub fn system_language_with<'a, F>(mut getenv: F) -> Lang
+pub fn system_language_with<F>(mut getenv: F) -> Lang
 where
     F: FnMut(&str) -> Option<String>,
 {
@@ -147,7 +147,8 @@ struct AppLanguages {
     last_other: Option<Lang>,
 }
 
-pub type EngineFactory = Box<dyn FnMut(Lang) -> Option<Box<dyn Engine>>>;
+pub type EngineFactory = Box<dyn FnMut(Lang) -> Option<Box<dyn Engine>> + Send>;
+pub type ChoreWork = Box<dyn FnOnce(&mut Core) + Send>;
 
 pub struct Core {
     factory: EngineFactory,
@@ -173,7 +174,7 @@ pub struct Core {
     shift_down: u32,
     shift_at: TimePoint,
     last_key: TimePoint,
-    chores: BTreeMap<Chore, Box<dyn FnOnce()>>,
+    chores: BTreeMap<Chore, ChoreWork>,
     swallow: Vec<u32>,
     commit: String,
     notice: bool,
@@ -981,7 +982,7 @@ impl Core {
         }
     }
 
-    pub fn when_idle(&mut self, chore: Chore, work: impl FnOnce() + 'static) {
+    pub fn when_idle(&mut self, chore: Chore, work: impl FnOnce(&mut Core) + Send + 'static) {
         self.chores.insert(chore, Box::new(work));
     }
 
@@ -998,7 +999,7 @@ impl Core {
             return true;
         }
         if let Some((_, work)) = self.chores.pop_first() {
-            work();
+            work(self);
         }
         !self.chores.is_empty()
     }

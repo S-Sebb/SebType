@@ -11,7 +11,7 @@ use crate::types::{Candidate, Edit, Field, Key, Keys, Layout, Page, Preedit};
 /// The longest a list waits for one `list_coming()` says is coming (#694, #711): past it, it shows what it has.
 pub const LIST_WAIT: Duration = Duration::from_millis(300);
 
-pub trait Engine {
+pub trait Engine: Send {
     /// A key the core passes on (never Shift, Ctrl or Alt alone: the core handles those). True when taken.
     fn key(&mut self, key: &Key) -> bool;
 

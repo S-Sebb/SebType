@@ -11,7 +11,10 @@ pub mod recent_context;
 pub mod settings;
 pub mod types;
 
-pub use crate::core::{lang_id, lang_name, system_language, system_language_with, Chore, Core, EngineFactory};
+pub use crate::core::{
+    lang_id, lang_name, system_language, system_language_with, Chore, ChoreWork, Core,
+    EngineFactory,
+};
 pub use crate::engine::{Engine, LIST_WAIT};
 pub use crate::expanded_grid::{
     pack_expanded_grid, ExpandedGridCell, ExpandedGridLayout, ExpandedGridMetrics, ExpandedGridState,

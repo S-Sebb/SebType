@@ -1,8 +1,6 @@
 // SebType core unit tests: ported 1:1 from core/test/core_test.cpp (sebtype-logic suite). Apache-2.0, SebType.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -47,18 +45,18 @@ impl FakeState {
 }
 
 struct FakeEngine {
-    state: Rc<RefCell<FakeState>>,
+    state: Arc<Mutex<FakeState>>,
 }
 
 impl FakeEngine {
-    fn new(state: Rc<RefCell<FakeState>>) -> Self {
+    fn new(state: Arc<Mutex<FakeState>>) -> Self {
         Self { state }
     }
 }
 
 impl Engine for FakeEngine {
     fn key(&mut self, k: &Key) -> bool {
-        let mut s = self.state.borrow_mut();
+        let mut s = self.state.lock().unwrap();
         s.seen.push(k.sym);
         if k.release || s.latin_on || s.deploying || !s.loaded {
             return false;
@@ -80,11 +78,11 @@ impl Engine for FakeEngine {
     }
 
     fn take_commit(&mut self) -> String {
-        std::mem::take(&mut self.state.borrow_mut().commit)
+        std::mem::take(&mut self.state.lock().unwrap().commit)
     }
 
     fn preedit(&mut self) -> Preedit {
-        let s = self.state.borrow();
+        let s = self.state.lock().unwrap();
         if s.typed.is_empty() {
             Preedit::default()
         } else {
@@ -96,18 +94,18 @@ impl Engine for FakeEngine {
     }
 
     fn composing(&mut self) -> bool {
-        !self.state.borrow().typed.is_empty()
+        !self.state.lock().unwrap().typed.is_empty()
     }
 
     fn flush(&mut self) {
-        let mut s = self.state.borrow_mut();
+        let mut s = self.state.lock().unwrap();
         let typed = std::mem::take(&mut s.typed);
         s.commit.push_str(&typed);
         s.commit.push('0');
     }
 
     fn clear(&mut self) {
-        self.state.borrow_mut().typed.clear();
+        self.state.lock().unwrap().typed.clear();
     }
 
     fn page_size(&mut self) -> i32 {
@@ -115,7 +113,7 @@ impl Engine for FakeEngine {
     }
 
     fn candidate_at(&mut self, i: i32) -> Option<Candidate> {
-        let s = self.state.borrow();
+        let s = self.state.lock().unwrap();
         if s.typed.is_empty() || i < 0 || i >= s.total {
             return None;
         }
@@ -123,28 +121,28 @@ impl Engine for FakeEngine {
     }
 
     fn highlighted(&mut self) -> i32 {
-        let s = self.state.borrow();
+        let s = self.state.lock().unwrap();
         if s.typed.is_empty() { -1 } else { s.cursor }
     }
 
     fn select_at(&mut self, i: i32) {
         if let Some(c) = self.candidate_at(i) {
-            let mut s = self.state.borrow_mut();
+            let mut s = self.state.lock().unwrap();
             s.commit.push_str(&c.text);
             s.typed.clear();
         }
     }
 
     fn highlight_at(&mut self, i: i32) {
-        self.state.borrow_mut().cursor = i;
+        self.state.lock().unwrap().cursor = i;
     }
 
     fn latin(&mut self) -> bool {
-        self.state.borrow().latin_on
+        self.state.lock().unwrap().latin_on
     }
 
     fn set_latin(&mut self, on: bool) {
-        let mut s = self.state.borrow_mut();
+        let mut s = self.state.lock().unwrap();
         if on {
             let typed = std::mem::take(&mut s.typed);
             s.commit.push_str(&typed);
@@ -153,50 +151,50 @@ impl Engine for FakeEngine {
     }
 
     fn alternate(&mut self) -> bool {
-        self.state.borrow().alt
+        self.state.lock().unwrap().alt
     }
 
     fn set_alternate(&mut self, on: bool) {
-        self.state.borrow_mut().alt = on;
+        self.state.lock().unwrap().alt = on;
     }
 
     fn set_field(&mut self, f: Field) {
-        self.state.borrow_mut().field = f;
+        self.state.lock().unwrap().field = f;
     }
 
     fn busy(&mut self) -> bool {
-        self.state.borrow().deploying
+        self.state.lock().unwrap().deploying
     }
 
     fn available(&mut self) -> bool {
-        self.state.borrow().loaded
+        self.state.lock().unwrap().loaded
     }
 
     fn apply_settings(&mut self, _settings: &Settings, learn: bool) {
-        self.state.borrow_mut().learning = learn;
+        self.state.lock().unwrap().learning = learn;
     }
 }
 
 struct CoreHarness {
     now: Arc<Mutex<TimePoint>>,
-    engines: Rc<RefCell<BTreeMap<Lang, Rc<RefCell<FakeState>>>>>,
+    engines: Arc<Mutex<BTreeMap<Lang, Arc<Mutex<FakeState>>>>>,
     core: Core,
 }
 
 impl CoreHarness {
     fn new() -> Self {
         let now = Arc::new(Mutex::new(TimePoint::ZERO));
-        let engines: Rc<RefCell<BTreeMap<Lang, Rc<RefCell<FakeState>>>>> =
-            Rc::new(RefCell::new(BTreeMap::new()));
-        let engines_clone = Rc::clone(&engines);
+        let engines: Arc<Mutex<BTreeMap<Lang, Arc<Mutex<FakeState>>>>> =
+            Arc::new(Mutex::new(BTreeMap::new()));
+        let engines_clone = Arc::clone(&engines);
         let now_clone = Arc::clone(&now);
         let core = Core::new(
             Box::new(move |l| {
                 if l == Lang::English {
                     return None;
                 }
-                let st = Rc::new(RefCell::new(FakeState::new()));
-                engines_clone.borrow_mut().insert(l, Rc::clone(&st));
+                let st = Arc::new(Mutex::new(FakeState::new()));
+                engines_clone.lock().unwrap().insert(l, Arc::clone(&st));
                 Some(Box::new(FakeEngine::new(st)))
             }),
             Settings::default(),
@@ -209,8 +207,14 @@ impl CoreHarness {
         *self.now.lock().unwrap() += d;
     }
 
-    fn engine_state(&self, lang: Lang) -> Rc<RefCell<FakeState>> {
-        Rc::clone(self.engines.borrow().get(&lang).expect("engine not started"))
+    fn engine_state(&self, lang: Lang) -> Arc<Mutex<FakeState>> {
+        Arc::clone(
+            self.engines
+                .lock()
+                .unwrap()
+                .get(&lang)
+                .expect("engine not started"),
+        )
     }
 
     fn press(&mut self, sym: u32, mods: u32) -> bool {
@@ -323,7 +327,7 @@ fn each_app_keeps_its_language_and_a_new_one_starts_home() {
     assert_eq!(h.core.language(), Lang::English);
     assert_eq!(h.core.take_notice(false), "");
     assert_eq!(h.core.take_commit(), "");
-    assert!(h.engine_state(Lang::Chinese).borrow().typed.is_empty());
+    assert!(h.engine_state(Lang::Chinese).lock().unwrap().typed.is_empty());
     assert!(!h.press(b'w' as u32, 0));
     h.win_space(1);
     assert_eq!(h.core.language(), Lang::Chinese);
@@ -439,8 +443,8 @@ fn switching_commits_what_is_typed_and_first_language_is_home() {
     h.type_str("ni");
     h.core.select_language(Lang::English);
     assert_eq!(h.core.take_commit(), "");
-    assert!(h.engine_state(Lang::Chinese).borrow().typed.is_empty());
-    assert!(!h.engines.borrow().contains_key(&Lang::Japanese));
+    assert!(h.engine_state(Lang::Chinese).lock().unwrap().typed.is_empty());
+    assert!(!h.engines.lock().unwrap().contains_key(&Lang::Japanese));
 }
 
 #[test]
@@ -451,13 +455,13 @@ fn focus_moving_away_types_in_what_is_typed_and_clear_drops_it() {
     assert_eq!(h.core.unfinished(), "ni");
     h.core.focus_out();
     assert_eq!(h.core.take_commit(), "ni");
-    assert!(h.engine_state(Lang::Chinese).borrow().typed.is_empty());
+    assert!(h.engine_state(Lang::Chinese).lock().unwrap().typed.is_empty());
     h.core.focus_out();
     assert_eq!(h.core.take_commit(), "");
     h.type_str("hao");
     h.core.clear();
     assert_eq!(h.core.take_commit(), "");
-    assert!(h.engine_state(Lang::Chinese).borrow().typed.is_empty());
+    assert!(h.engine_state(Lang::Chinese).lock().unwrap().typed.is_empty());
 }
 
 #[test]
@@ -491,7 +495,7 @@ fn shift_tap_toggles_english_letters_only_when_alone() {
     h.release(SHIFT_L, modifier::SHIFT);
     assert!(!h.core.latin());
 
-    for &s in &h.engine_state(Lang::Chinese).borrow().seen {
+    for &s in &h.engine_state(Lang::Chinese).lock().unwrap().seen {
         assert_ne!(s, SHIFT_L);
     }
 }
@@ -556,7 +560,7 @@ fn switching_between_same_language_apps_resets_shift_english() {
     h.type_str("ni");
     h.press(SHIFT_L, 0);
     h.core.focus_app("browser", false);
-    assert!(h.engine_state(Lang::Chinese).borrow().typed.is_empty());
+    assert!(h.engine_state(Lang::Chinese).lock().unwrap().typed.is_empty());
     h.advance(Duration::from_millis(100));
     h.release(SHIFT_L, modifier::SHIFT);
     assert!(!h.core.latin());
@@ -815,7 +819,7 @@ fn a_language_that_is_not_ready_greys_its_key_and_says_so_once() {
     let mut h = CoreHarness::new();
     h.core.select_language(Lang::Chinese);
     h.core.take_notice(false);
-    h.engine_state(Lang::Chinese).borrow_mut().deploying = true;
+    h.engine_state(Lang::Chinese).lock().unwrap().deploying = true;
     assert_eq!(h.core.icon(), "zh-wait");
     assert!(!h.tap(b'n' as u32, 0));
     assert_eq!(
@@ -825,12 +829,12 @@ fn a_language_that_is_not_ready_greys_its_key_and_says_so_once() {
     assert!(!h.tap(b'i' as u32, 0));
     h.chord(modifier::CTRL, b'c' as u32);
     assert_eq!(h.core.take_notice(false), "");
-    h.engine_state(Lang::Chinese).borrow_mut().deploying = false;
+    h.engine_state(Lang::Chinese).lock().unwrap().deploying = false;
     assert_eq!(h.core.icon(), "zh");
     assert!(h.tap(b'n' as u32, 0));
     assert_eq!(h.core.take_notice(false), "");
-    h.engine_state(Lang::Chinese).borrow_mut().typed.clear();
-    h.engine_state(Lang::Chinese).borrow_mut().deploying = true;
+    h.engine_state(Lang::Chinese).lock().unwrap().typed.clear();
+    h.engine_state(Lang::Chinese).lock().unwrap().deploying = true;
     h.tap(b'h' as u32, 0);
     assert_eq!(
         h.core.take_notice(false),
@@ -840,7 +844,7 @@ fn a_language_that_is_not_ready_greys_its_key_and_says_so_once() {
     h.core.set_ui_language(Lang::Chinese);
     h.core.select_language(Lang::Japanese);
     h.core.take_notice(false);
-    h.engine_state(Lang::Japanese).borrow_mut().loaded = false;
+    h.engine_state(Lang::Japanese).lock().unwrap().loaded = false;
     assert_eq!(h.core.icon(), "hira-off");
     assert!(!h.tap(b'k' as u32, 0));
     assert_eq!(
@@ -848,7 +852,7 @@ fn a_language_that_is_not_ready_greys_its_key_and_says_so_once() {
         "日本語暂不可用 · 按英文字母输入"
     );
 
-    h.engine_state(Lang::Japanese).borrow_mut().loaded = true;
+    h.engine_state(Lang::Japanese).lock().unwrap().loaded = true;
     h.type_str("ka");
     assert_eq!(h.core.icon_for(Lang::Chinese), "zh-wait");
     assert_eq!(h.core.icon_for(Lang::Japanese), "hira");
@@ -862,30 +866,32 @@ fn chores_wait_until_typing_is_idle() {
     h.core.select_language(Lang::Chinese);
     h.type_str("ni");
     let zh = h.engine_state(Lang::Chinese);
-    let done: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+    let done: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
 
     {
-        let done = Rc::clone(&done);
-        let zh = Rc::clone(&zh);
-        h.core.when_idle(Chore::Save, move || {
-            done.borrow_mut().push("save");
-            zh.borrow_mut().typed.clear();
+        let done = Arc::clone(&done);
+        h.core.when_idle(Chore::Save, move |core| {
+            done.lock().unwrap().push("save");
+            if let Some(e) = core.running(Lang::Chinese) {
+                e.clear();
+            }
         });
     }
     {
-        let done = Rc::clone(&done);
-        let zh = Rc::clone(&zh);
-        h.core.when_idle(Chore::Deploy, move || {
-            done.borrow_mut().push("deploy");
-            zh.borrow_mut().deploying = true;
+        let done = Arc::clone(&done);
+        let zh = Arc::clone(&zh);
+        h.core.when_idle(Chore::Deploy, move |_core| {
+            done.lock().unwrap().push("deploy");
+            zh.lock().unwrap().deploying = true;
         });
     }
     {
-        let done = Rc::clone(&done);
-        let zh = Rc::clone(&zh);
-        h.core.when_idle(Chore::Save, move || {
-            done.borrow_mut().push("save");
-            zh.borrow_mut().typed.clear();
+        let done = Arc::clone(&done);
+        h.core.when_idle(Chore::Save, move |core| {
+            done.lock().unwrap().push("save");
+            if let Some(e) = core.running(Lang::Chinese) {
+                e.clear();
+            }
         });
     }
 
@@ -896,14 +902,14 @@ fn chores_wait_until_typing_is_idle() {
     h.tap(b' ' as u32, 0);
     h.advance(Duration::from_secs(4));
     assert!(h.core.run_chores()); // last key too recent
-    assert!(done.borrow().is_empty());
+    assert!(done.lock().unwrap().is_empty());
     h.advance(Duration::from_secs(1));
     assert!(h.core.run_chores());
-    assert_eq!(*done.borrow(), vec!["deploy"]);
+    assert_eq!(*done.lock().unwrap(), vec!["deploy"]);
     assert!(h.core.run_chores()); // deploying
-    zh.borrow_mut().deploying = false;
+    zh.lock().unwrap().deploying = false;
     assert!(!h.core.run_chores());
-    assert_eq!(*done.borrow(), vec!["deploy", "save"]);
+    assert_eq!(*done.lock().unwrap(), vec!["deploy", "save"]);
     assert_eq!(h.core.take_commit(), "nihao0");
 }
 
@@ -1317,18 +1323,24 @@ fn a_field_that_must_not_learn_turns_learning_off_in_every_engine() {
     h.core.select_language(Lang::Chinese);
     h.core.key(&Key::press(b'a' as u32, 0));
     h.core.set_field(Field::Password, false);
-    assert_eq!(h.engine_state(Lang::Chinese).borrow().field, Field::Password);
-    assert!(!h.engine_state(Lang::Chinese).borrow().learning);
+    assert_eq!(
+        h.engine_state(Lang::Chinese).lock().unwrap().field,
+        Field::Password
+    );
+    assert!(!h.engine_state(Lang::Chinese).lock().unwrap().learning);
     h.core.select_language(Lang::Japanese);
     h.core.key(&Key::press(b'a' as u32, 0));
-    assert_eq!(h.engine_state(Lang::Japanese).borrow().field, Field::Password);
-    assert!(!h.engine_state(Lang::Japanese).borrow().learning);
+    assert_eq!(
+        h.engine_state(Lang::Japanese).lock().unwrap().field,
+        Field::Password
+    );
+    assert!(!h.engine_state(Lang::Japanese).lock().unwrap().learning);
     h.core.set_field(Field::Text, true);
-    assert!(h.engine_state(Lang::Chinese).borrow().learning);
+    assert!(h.engine_state(Lang::Chinese).lock().unwrap().learning);
     let mut incognito = Settings::default();
     incognito.learning = false;
     h.core.set_settings(incognito);
-    assert!(!h.engine_state(Lang::Japanese).borrow().learning);
+    assert!(!h.engine_state(Lang::Japanese).lock().unwrap().learning);
 }
 
 #[test]
@@ -1520,12 +1532,12 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
     }
 
     struct SpyEngine {
-        st: Rc<RefCell<SpyState>>,
+        st: Arc<Mutex<SpyState>>,
     }
 
     impl Engine for SpyEngine {
         fn key(&mut self, k: &Key) -> bool {
-            let mut s = self.st.borrow_mut();
+            let mut s = self.st.lock().unwrap();
             if s.commit_on_enter
                 && (k.sym == keysym::RETURN || k.sym == keysym::KP_ENTER)
                 && !s.base.typed.is_empty()
@@ -1560,11 +1572,11 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
         }
 
         fn take_commit(&mut self) -> String {
-            std::mem::take(&mut self.st.borrow_mut().base.commit)
+            std::mem::take(&mut self.st.lock().unwrap().base.commit)
         }
 
         fn preedit(&mut self) -> Preedit {
-            let s = self.st.borrow();
+            let s = self.st.lock().unwrap();
             if s.locked_prefix_preedit && !s.base.typed.is_empty() {
                 return Preedit {
                     segments: vec![
@@ -1585,22 +1597,22 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
         }
 
         fn composing(&mut self) -> bool {
-            !self.st.borrow().base.typed.is_empty()
+            !self.st.lock().unwrap().base.typed.is_empty()
         }
 
         fn input(&mut self) -> String {
-            self.st.borrow().base.typed.clone()
+            self.st.lock().unwrap().base.typed.clone()
         }
 
         fn flush(&mut self) {
-            let mut s = self.st.borrow_mut();
+            let mut s = self.st.lock().unwrap();
             let t = std::mem::take(&mut s.base.typed);
             s.base.commit.push_str(&t);
             s.base.commit.push('0');
         }
 
         fn clear(&mut self) {
-            self.st.borrow_mut().base.typed.clear();
+            self.st.lock().unwrap().base.typed.clear();
         }
 
         fn page_size(&mut self) -> i32 {
@@ -1608,7 +1620,7 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
         }
 
         fn candidate_at(&mut self, i: i32) -> Option<Candidate> {
-            let s = self.st.borrow();
+            let s = self.st.lock().unwrap();
             if s.base.typed.is_empty() || i < 0 || i >= s.base.total {
                 return None;
             }
@@ -1616,13 +1628,13 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
         }
 
         fn highlighted(&mut self) -> i32 {
-            let s = self.st.borrow();
+            let s = self.st.lock().unwrap();
             if s.base.typed.is_empty() { -1 } else { s.base.cursor }
         }
 
         fn select_at(&mut self, i: i32) {
             let (keep, locked, typed_empty) = {
-                let s = self.st.borrow();
+                let s = self.st.lock().unwrap();
                 (
                     s.keep_composing_on_select,
                     s.locked_prefix_preedit,
@@ -1630,32 +1642,32 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
                 )
             };
             if keep && !typed_empty {
-                self.st.borrow_mut().base.commit.push_str("今日は");
+                self.st.lock().unwrap().base.commit.push_str("今日は");
                 return;
             }
             if locked && !typed_empty {
-                let mut s = self.st.borrow_mut();
+                let mut s = self.st.lock().unwrap();
                 s.base.commit.push_str("猫狗鸡鸭");
                 s.base.typed.clear();
                 return;
             }
             if let Some(c) = self.candidate_at(i) {
-                let mut s = self.st.borrow_mut();
+                let mut s = self.st.lock().unwrap();
                 s.base.commit.push_str(&c.text);
                 s.base.typed.clear();
             }
         }
 
         fn highlight_at(&mut self, i: i32) {
-            self.st.borrow_mut().base.cursor = i;
+            self.st.lock().unwrap().base.cursor = i;
         }
 
         fn latin(&mut self) -> bool {
-            self.st.borrow().base.latin_on
+            self.st.lock().unwrap().base.latin_on
         }
 
         fn set_latin(&mut self, on: bool) {
-            let mut s = self.st.borrow_mut();
+            let mut s = self.st.lock().unwrap();
             if on {
                 let t = std::mem::take(&mut s.base.typed);
                 s.base.commit.push_str(&t);
@@ -1664,19 +1676,19 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
         }
 
         fn alternate(&mut self) -> bool {
-            self.st.borrow().base.alt
+            self.st.lock().unwrap().base.alt
         }
 
         fn set_alternate(&mut self, on: bool) {
-            self.st.borrow_mut().base.alt = on;
+            self.st.lock().unwrap().base.alt = on;
         }
 
         fn take_edit(&mut self) -> Edit {
-            std::mem::take(&mut self.st.borrow_mut().next_edit)
+            std::mem::take(&mut self.st.lock().unwrap().next_edit)
         }
 
         fn undo(&mut self) -> bool {
-            self.st.borrow_mut().next_edit = Edit {
+            self.st.lock().unwrap().next_edit = Edit {
                 delete_before: 2,
                 ..Default::default()
             };
@@ -1684,32 +1696,32 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
         }
 
         fn set_recent_context(&mut self, recent: Option<Arc<RecentContext>>, scope: &str) {
-            let mut s = self.st.borrow_mut();
+            let mut s = self.st.lock().unwrap();
             s.seen_recent = recent;
             s.seen_scope = scope.to_owned();
         }
 
         fn set_field(&mut self, f: Field) {
-            let mut s = self.st.borrow_mut();
+            let mut s = self.st.lock().unwrap();
             s.scope_at_set_field = s.seen_scope.clone();
             s.base.field = f;
         }
 
         fn apply_settings(&mut self, _settings: &Settings, learn: bool) {
-            let mut s = self.st.borrow_mut();
+            let mut s = self.st.lock().unwrap();
             s.scope_at_apply_settings = s.seen_scope.clone();
             s.base.learning = learn;
         }
 
         fn forget(&mut self) {
-            self.st.borrow_mut().forgot = true;
+            self.st.lock().unwrap().forgot = true;
         }
     }
 
     let now = Arc::new(Mutex::new(TimePoint::from_secs(2000)));
     let now_clone = Arc::clone(&now);
-    let zh_slot: Rc<RefCell<Option<Rc<RefCell<SpyState>>>>> = Rc::new(RefCell::new(None));
-    let zh_slot_clone = Rc::clone(&zh_slot);
+    let zh_slot: Arc<Mutex<Option<Arc<Mutex<SpyState>>>>> = Arc::new(Mutex::new(None));
+    let zh_slot_clone = Arc::clone(&zh_slot);
     let mut settings = Settings::default();
     settings.languages = vec![Lang::Chinese, Lang::English];
     let mut core = Core::new(
@@ -1717,7 +1729,7 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
             if l != Lang::Chinese {
                 return None;
             }
-            let st = Rc::new(RefCell::new(SpyState {
+            let st = Arc::new(Mutex::new(SpyState {
                 base: FakeState::new(),
                 seen_recent: None,
                 seen_scope: String::new(),
@@ -1729,7 +1741,7 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
                 locked_prefix_preedit: false,
                 next_edit: Edit::default(),
             }));
-            *zh_slot_clone.borrow_mut() = Some(Rc::clone(&st));
+            *zh_slot_clone.lock().unwrap() = Some(Arc::clone(&st));
             Some(Box::new(SpyEngine { st }))
         }),
         settings.clone(),
@@ -1739,9 +1751,9 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
     // 1. focus_app / rebind_app do NOT auto-enable scope, and set_scope rejects "" and "wayland-unknown".
     core.focus_app("wayland-unknown", false);
     assert!(core.engine(Lang::Chinese).is_some());
-    let zh_spy = Rc::clone(zh_slot.borrow().as_ref().unwrap());
+    let zh_spy = Arc::clone(zh_slot.lock().unwrap().as_ref().unwrap());
     assert!(core.active_scope().is_empty());
-    assert!(zh_spy.borrow().seen_scope.is_empty());
+    assert!(zh_spy.lock().unwrap().seen_scope.is_empty());
     core.focus_app("com.chat.app", false);
     assert!(core.active_scope().is_empty());
     core.rebind_app("com.chat.app2");
@@ -1751,13 +1763,13 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
 
     // Named scope forwards to engines and records commits + Enter turns.
     core.set_scope("com.chat.app", true);
-    assert_eq!(zh_spy.borrow().seen_scope, "com.chat.app");
+    assert_eq!(zh_spy.lock().unwrap().seen_scope, "com.chat.app");
     assert!(Arc::ptr_eq(
-        zh_spy.borrow().seen_recent.as_ref().unwrap(),
+        zh_spy.lock().unwrap().seen_recent.as_ref().unwrap(),
         core.recent_context()
     ));
 
-    zh_spy.borrow_mut().base.commit = "你好".to_owned();
+    zh_spy.lock().unwrap().base.commit = "你好".to_owned();
     core.key(&Key::press(b' ' as u32, 0));
     assert_eq!(core.take_commit(), "你好");
     assert!(
@@ -1766,7 +1778,7 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
             > 0.0
     );
     core.key(&Key::press(keysym::BACK_SPACE, 0));
-    zh_spy.borrow_mut().base.commit = "们".to_owned();
+    zh_spy.lock().unwrap().base.commit = "们".to_owned();
     core.key(&Key::press(b' ' as u32, 0));
     assert_eq!(core.take_commit(), "们");
     core.key(&Key::press(keysym::RETURN, 0));
@@ -1777,12 +1789,12 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
     );
 
     // 2. focus_app() flushes finished turn for previous scope and clears scope.
-    zh_spy.borrow_mut().base.commit = "再见".to_owned();
+    zh_spy.lock().unwrap().base.commit = "再见".to_owned();
     core.key(&Key::press(b' ' as u32, 0));
     core.take_commit();
     core.focus_app("com.other.app", false);
     assert!(core.active_scope().is_empty());
-    assert!(zh_spy.borrow().seen_scope.is_empty());
+    assert!(zh_spy.lock().unwrap().seen_scope.is_empty());
     assert_eq!(
         core.recent_context()
             .recent_text("com.chat.app", RecentContext::MAX_TURN_BYTES_PER_SCOPE),
@@ -1791,13 +1803,13 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
 
     // 3. Scope revocation happens BEFORE set_field() / apply_settings().
     core.set_scope("com.chat.app", true);
-    zh_spy.borrow_mut().scope_at_set_field = "stale".to_owned();
-    zh_spy.borrow_mut().scope_at_apply_settings = "stale".to_owned();
+    zh_spy.lock().unwrap().scope_at_set_field = "stale".to_owned();
+    zh_spy.lock().unwrap().scope_at_apply_settings = "stale".to_owned();
     core.set_field(Field::Password, false);
-    assert!(zh_spy.borrow().scope_at_set_field.is_empty());
-    assert!(zh_spy.borrow().scope_at_apply_settings.is_empty());
-    assert!(zh_spy.borrow().seen_scope.is_empty());
-    zh_spy.borrow_mut().base.commit = "hunter2".to_owned();
+    assert!(zh_spy.lock().unwrap().scope_at_set_field.is_empty());
+    assert!(zh_spy.lock().unwrap().scope_at_apply_settings.is_empty());
+    assert!(zh_spy.lock().unwrap().seen_scope.is_empty());
+    zh_spy.lock().unwrap().base.commit = "hunter2".to_owned();
     core.key(&Key::press(b' ' as u32, 0));
     core.take_commit();
     core.key(&Key::press(keysym::RETURN, 0));
@@ -1812,19 +1824,19 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
     );
 
     core.set_field(Field::Text, true);
-    assert_eq!(zh_spy.borrow().seen_scope, "com.chat.app");
-    zh_spy.borrow_mut().scope_at_set_field = "stale".to_owned();
+    assert_eq!(zh_spy.lock().unwrap().seen_scope, "com.chat.app");
+    zh_spy.lock().unwrap().scope_at_set_field = "stale".to_owned();
     core.set_field(Field::Plain, true);
-    assert!(zh_spy.borrow().scope_at_set_field.is_empty());
+    assert!(zh_spy.lock().unwrap().scope_at_set_field.is_empty());
     core.set_field(Field::Text, true);
-    zh_spy.borrow_mut().scope_at_apply_settings = "stale".to_owned();
+    zh_spy.lock().unwrap().scope_at_apply_settings = "stale".to_owned();
     core.set_field(Field::Text, false);
-    assert!(zh_spy.borrow().scope_at_apply_settings.is_empty());
+    assert!(zh_spy.lock().unwrap().scope_at_apply_settings.is_empty());
     core.set_field(Field::Text, true);
 
     // 4. Unconsumed Enter while composing (English-style) flushes each line into separate turns.
     core.clear_recent_context();
-    zh_spy.borrow_mut().commit_on_enter = true;
+    zh_spy.lock().unwrap().commit_on_enter = true;
     for b in "hello".bytes() {
         core.key(&Key::press(b as u32, 0));
     }
@@ -1840,15 +1852,15 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
             .recent_text("com.chat.app", RecentContext::MAX_TURN_BYTES_PER_SCOPE),
         "hello\nworld"
     );
-    zh_spy.borrow_mut().commit_on_enter = false;
+    zh_spy.lock().unwrap().commit_on_enter = false;
 
     // 5. Partial commit records turn text but does NOT pollute SessionCache; flush_input skips SessionCache.
     core.clear_recent_context();
-    zh_spy.borrow_mut().keep_composing_on_select = true;
-    zh_spy.borrow_mut().base.typed = "kyouhaiitenki".to_owned();
+    zh_spy.lock().unwrap().keep_composing_on_select = true;
+    zh_spy.lock().unwrap().base.typed = "kyouhaiitenki".to_owned();
     core.select_candidate(0);
     assert_eq!(core.take_commit(), "今日は");
-    assert!(!zh_spy.borrow().base.typed.is_empty());
+    assert!(!zh_spy.lock().unwrap().base.typed.is_empty());
     assert_eq!(
         core.recent_context().recency_weight("com.chat.app", "今日は", None),
         0.0
@@ -1857,7 +1869,7 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
         .recent_context()
         .matching_entries("com.chat.app", "kyouha", 8, None)
         .is_empty());
-    zh_spy.borrow_mut().keep_composing_on_select = false;
+    zh_spy.lock().unwrap().keep_composing_on_select = false;
     core.flush_input();
     core.take_commit();
     core.key(&Key::press(keysym::RETURN, 0));
@@ -1868,11 +1880,11 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
     );
 
     // 6. Settings::learning = false revokes scope BEFORE apply_settings() and wipes ALL buffers.
-    zh_spy.borrow_mut().scope_at_apply_settings = "stale".to_owned();
+    zh_spy.lock().unwrap().scope_at_apply_settings = "stale".to_owned();
     settings.learning = false;
     core.set_settings(settings.clone());
-    assert!(zh_spy.borrow().scope_at_apply_settings.is_empty());
-    assert!(zh_spy.borrow().seen_scope.is_empty());
+    assert!(zh_spy.lock().unwrap().scope_at_apply_settings.is_empty());
+    assert!(zh_spy.lock().unwrap().seen_scope.is_empty());
     assert!(core.recent_context().is_empty());
 
     // 7. Edit reconciliation: delete_before / recompose / undo trim pending_turn.
@@ -1880,28 +1892,28 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
     core.set_settings(settings);
     core.clear_recent_context();
     core.set_scope("com.chat.app", true);
-    zh_spy.borrow_mut().base.commit = "hello ".to_owned();
+    zh_spy.lock().unwrap().base.commit = "hello ".to_owned();
     core.key(&Key::press(b' ' as u32, 0));
     core.take_commit();
-    zh_spy.borrow_mut().next_edit = Edit {
+    zh_spy.lock().unwrap().next_edit = Edit {
         delete_before: 1,
         ..Default::default()
     };
-    zh_spy.borrow_mut().base.commit = ". ".to_owned();
+    zh_spy.lock().unwrap().base.commit = ". ".to_owned();
     core.key(&Key::press(b'.' as u32, 0));
     assert_eq!(core.take_edit().delete_before, 1);
     assert_eq!(core.take_commit(), ". ");
-    zh_spy.borrow_mut().next_edit = Edit {
+    zh_spy.lock().unwrap().next_edit = Edit {
         recompose: true,
         compose_before: 7,
         ..Default::default()
     };
     core.key(&Key::press(keysym::BACK_SPACE, 0));
     assert!(core.take_edit().recompose);
-    zh_spy.borrow_mut().base.commit = "hi! ".to_owned();
+    zh_spy.lock().unwrap().base.commit = "hi! ".to_owned();
     core.key(&Key::press(b' ' as u32, 0));
     core.take_commit();
-    zh_spy.borrow_mut().base.commit = "東京".to_owned();
+    zh_spy.lock().unwrap().base.commit = "東京".to_owned();
     core.key(&Key::press(b' ' as u32, 0));
     core.take_commit();
     assert!(core.undo());
@@ -1915,8 +1927,8 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
 
     // 8. Chinese partial-pick locked-prefix commit does NOT pair remaining segment reading with full text.
     core.clear_recent_context();
-    zh_spy.borrow_mut().locked_prefix_preedit = true;
-    zh_spy.borrow_mut().base.typed = "maogoujiya".to_owned();
+    zh_spy.lock().unwrap().locked_prefix_preedit = true;
+    zh_spy.lock().unwrap().base.typed = "maogoujiya".to_owned();
     core.select_candidate(0);
     assert_eq!(core.take_commit(), "猫狗鸡鸭");
     assert!(
@@ -1928,12 +1940,12 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
         .recent_context()
         .matching_entries("com.chat.app", "jiya", 8, Some(Lang::Chinese))
         .is_empty());
-    zh_spy.borrow_mut().locked_prefix_preedit = false;
+    zh_spy.lock().unwrap().locked_prefix_preedit = false;
 
     // 9. forget_app(app) also wipes active scope when app == app_ even if scope != app.
     core.focus_app("win.app", false);
     core.set_scope("pid:4242", true);
-    zh_spy.borrow_mut().base.commit = "私密".to_owned();
+    zh_spy.lock().unwrap().base.commit = "私密".to_owned();
     core.key(&Key::press(b' ' as u32, 0));
     core.take_commit();
     core.key(&Key::press(keysym::RETURN, 0));
@@ -1952,8 +1964,8 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
     // 10. Core::forget() wipes all buffers and calls Engine::forget().
     core.clear_recent_context();
     core.set_scope("com.chat.app", true);
-    assert_eq!(zh_spy.borrow().seen_scope, "com.chat.app");
-    zh_spy.borrow_mut().base.commit = "量子计算".to_owned();
+    assert_eq!(zh_spy.lock().unwrap().seen_scope, "com.chat.app");
+    zh_spy.lock().unwrap().base.commit = "量子计算".to_owned();
     core.key(&Key::press(b' ' as u32, 0));
     core.take_commit();
     core.key(&Key::press(keysym::RETURN, 0));
@@ -1964,8 +1976,17 @@ fn recent_context_core_privacy_guardrails_and_turn_recording() {
     );
 
     core.forget();
-    assert!(zh_spy.borrow().forgot);
+    assert!(zh_spy.lock().unwrap().forgot);
     assert!(core.recent_context().is_empty());
+}
+
+#[test]
+fn core_and_recent_context_are_send() {
+    fn assert_send<T: Send>() {}
+    fn assert_sync<T: Sync>() {}
+    assert_send::<Core>();
+    assert_send::<RecentContext>();
+    assert_sync::<RecentContext>();
 }
 
 #[test]

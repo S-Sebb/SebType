@@ -20,7 +20,7 @@ const SESSION_BOOST: f32 = 0.8;
 const LM_MAX_SCORED: usize = 6;
 const MAX_CONTEXT_BYTES: usize = 1024;
 
-pub type LmScorer = Box<dyn FnMut(&str, &[String]) -> Vec<f32>>;
+pub type LmScorer = Box<dyn FnMut(&str, &[String]) -> Vec<f32> + Send>;
 
 /// Configuration for creating a `WubiEngine`.
 #[derive(Default)]

@@ -84,8 +84,19 @@ impl Drop for ProfileLock {
     }
 }
 
-fn read_file_string(path: &Path) -> String {
-    fs::read_to_string(path).unwrap_or_default()
+fn read_file_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn parse_i64_strict(s: &str) -> Option<i64> {
+    if s.is_empty() || s.starts_with('+') {
+        return None;
+    }
+    s.parse::<i64>().ok()
 }
 
 fn atomic_write_file(path: &Path, data: &str) -> bool {
@@ -222,24 +233,31 @@ impl WubiStore {
     }
 
     pub fn parse_learned_tsv(content: &str) -> Vec<LearnedEntry> {
+        Self::parse_learned_tsv_bytes(content.as_bytes())
+    }
+
+    pub fn parse_learned_tsv_bytes(content: &[u8]) -> Vec<LearnedEntry> {
         let mut out = Vec::new();
         let mut pos = 0usize;
-        let bytes = content.as_bytes();
-        while pos < bytes.len() {
-            let Some(rel_nl) = content[pos..].find('\n') else {
+        while pos < content.len() {
+            let Some(rel_nl) = content[pos..].iter().position(|&b| b == b'\n') else {
                 break; // ignore truncated trailing line without newline
             };
             let nl = pos + rel_nl;
-            let mut line = &content[pos..nl];
+            let mut raw_line = &content[pos..nl];
             pos = nl + 1;
-            if let Some(stripped) = line.strip_suffix('\r') {
-                line = stripped;
+            if let Some(stripped) = raw_line.strip_suffix(b"\r") {
+                raw_line = stripped;
             }
-            if line.is_empty() || line.starts_with('#') {
+            if raw_line.is_empty() || raw_line[0] == b'#' {
                 continue;
             }
+            let Ok(line) = std::str::from_utf8(raw_line) else {
+                continue;
+            };
             let mut parts = line.split('\t');
-            let (Some(p0), Some(p1), Some(p2), Some(p3), Some(p4)) = (
+            let (Some(p0), Some(p1), Some(p2), Some(p3), Some(p4), None) = (
+                parts.next(),
                 parts.next(),
                 parts.next(),
                 parts.next(),
@@ -253,13 +271,13 @@ impl WubiStore {
             if !is_valid_wubi_code(code) || text.is_empty() {
                 continue;
             }
-            let Ok(commits) = p2.parse::<i64>() else {
+            let Some(commits) = parse_i64_strict(p2) else {
                 continue;
             };
-            let Ok(last_time) = p3.parse::<i64>() else {
+            let Some(last_time) = parse_i64_strict(p3) else {
                 continue;
             };
-            let Ok(del) = p4.parse::<i64>() else {
+            let Some(del) = parse_i64_strict(p4) else {
                 continue;
             };
             out.push(LearnedEntry {
@@ -294,24 +312,32 @@ impl WubiStore {
     }
 
     pub fn parse_forgotten(content: &str) -> ForgottenState {
+        Self::parse_forgotten_bytes(content.as_bytes())
+    }
+
+    pub fn parse_forgotten_bytes(content: &[u8]) -> ForgottenState {
         let mut f = ForgottenState::default();
         let mut first = true;
         let mut pos = 0usize;
         while pos < content.len() {
-            let (line_raw, next_pos) = match content[pos..].find('\n') {
+            let (raw_line, next_pos) = match content[pos..].iter().position(|&b| b == b'\n') {
                 Some(rel) => (&content[pos..pos + rel], pos + rel + 1),
                 None => (&content[pos..], content.len()),
             };
             pos = next_pos;
-            let line = line_raw.strip_suffix('\r').unwrap_or(line_raw);
+            let raw_line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+            let Ok(line) = std::str::from_utf8(raw_line) else {
+                first = false;
+                continue;
+            };
             if first {
                 first = false;
-                if let Ok(t) = line.parse::<i64>() {
+                if let Some(t) = parse_i64_strict(line) {
                     f.here = t;
                 }
             } else if let Some((dev, ts)) = line.split_once('\t') {
                 if !dev.is_empty() {
-                    if let Ok(t) = ts.parse::<i64>() {
+                    if let Some(t) = parse_i64_strict(ts) {
                         f.devices.insert(dev.to_owned(), t);
                     }
                 }
@@ -347,39 +373,48 @@ impl WubiStore {
         let _lock = ProfileLock::acquire(&self.user_dir);
 
         // 1. Forgotten watermarks
-        let forg_data = read_file_string(&dir.join("wb86_learned.forgotten"));
-        if !forg_data.is_empty() {
-            self.forgotten = Self::parse_forgotten(&forg_data);
+        let forg_res = read_file_bytes(&dir.join("wb86_learned.forgotten"));
+        if let Ok(Some(forg_data)) = &forg_res {
+            if !forg_data.is_empty() {
+                self.forgotten = Self::parse_forgotten_bytes(forg_data);
+            }
         }
 
         // 2. Own wb86_learned.tsv + WAL replay
-        for e in Self::parse_learned_tsv(&read_file_string(&dir.join("wb86_learned.tsv"))) {
-            merge_entry_into(&mut self.own, e);
+        let tsv_res = read_file_bytes(&dir.join("wb86_learned.tsv"));
+        if let Ok(Some(tsv_data)) = &tsv_res {
+            for e in Self::parse_learned_tsv_bytes(tsv_data) {
+                merge_entry_into(&mut self.own, e);
+            }
         }
-        let wal_data = read_file_string(&dir.join("wb86_learned.wal"));
-        let had_wal = !wal_data.is_empty();
-        for e in Self::parse_learned_tsv(&wal_data) {
-            merge_entry_into(&mut self.own, e);
+        let wal_res = read_file_bytes(&dir.join("wb86_learned.wal"));
+        let mut had_wal = false;
+        if let Ok(Some(wal_data)) = &wal_res {
+            had_wal = !wal_data.is_empty();
+            for e in Self::parse_learned_tsv_bytes(wal_data) {
+                merge_entry_into(&mut self.own, e);
+            }
         }
-        if had_wal {
+        if had_wal && forg_res.is_ok() && tsv_res.is_ok() && wal_res.is_ok() {
             self.save_locked();
         }
 
-        // 3. Synced devices' wb86_learned.txt
+        // 3. Synced devices' wb86_learned.txt (follows symlinked device dirs, matching C++ fs::is_directory)
         let sync_root = dir.join("sync");
         if let Ok(entries) = fs::read_dir(&sync_root) {
             for ent in entries.flatten() {
-                if !ent.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                if !ent.path().is_dir() {
                     continue;
                 }
                 let dev = ent.file_name().to_string_lossy().into_owned();
                 if dev.is_empty() {
                     continue;
                 }
-                let wb_txt = read_file_string(&ent.path().join("wb86_learned.txt"));
-                if !wb_txt.is_empty() {
-                    let parsed = Self::parse_learned_tsv(&wb_txt);
-                    self.synced.entry(dev).or_default().extend(parsed);
+                if let Ok(Some(wb_txt)) = read_file_bytes(&ent.path().join("wb86_learned.txt")) {
+                    if !wb_txt.is_empty() {
+                        let parsed = Self::parse_learned_tsv_bytes(&wb_txt);
+                        self.synced.entry(dev).or_default().extend(parsed);
+                    }
                 }
             }
         }
@@ -397,12 +432,18 @@ impl WubiStore {
         let Some(dict) = dict else {
             return;
         };
-        let content = read_file_string(&Path::new(&self.user_dir).join("zh_my_words.tsv"));
-        for raw_line in content.lines() {
-            let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-            if line.is_empty() || line.starts_with('#') {
+        let Ok(Some(content)) = read_file_bytes(&Path::new(&self.user_dir).join("zh_my_words.tsv"))
+        else {
+            return;
+        };
+        for raw_line in content.split(|&b| b == b'\n') {
+            let raw_line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+            if raw_line.is_empty() || raw_line[0] == b'#' {
                 continue;
             }
+            let Ok(line) = std::str::from_utf8(raw_line) else {
+                continue;
+            };
             let Some((p0, rest)) = line.split_once('\t') else {
                 continue;
             };
@@ -412,7 +453,7 @@ impl WubiStore {
             }
             let mut weight = 1000i64;
             if let Some((_, p2)) = rest.split_once('\t') {
-                if let Ok(parsed) = trim_ws(p2).parse::<i64>() {
+                if let Some(parsed) = parse_i64_strict(trim_ws(p2)) {
                     weight = parsed;
                 }
             }
@@ -624,13 +665,25 @@ impl WubiStore {
         }
         let dir = PathBuf::from(&self.user_dir);
 
-        let forg_data = read_file_string(&dir.join("wb86_learned.forgotten"));
-        if !forg_data.is_empty() {
-            let disk_forg = Self::parse_forgotten(&forg_data);
-            self.forgotten.here = self.forgotten.here.max(disk_forg.here);
-            for (dev, t) in disk_forg.devices {
-                let cur = self.forgotten.devices.entry(dev).or_insert(0);
-                *cur = (*cur).max(t);
+        // Preserve existing files on non-NotFound I/O errors instead of overwriting with partial state.
+        let Ok(forg_opt) = read_file_bytes(&dir.join("wb86_learned.forgotten")) else {
+            return;
+        };
+        let Ok(tsv_opt) = read_file_bytes(&dir.join("wb86_learned.tsv")) else {
+            return;
+        };
+        let Ok(wal_opt) = read_file_bytes(&dir.join("wb86_learned.wal")) else {
+            return;
+        };
+
+        if let Some(forg_data) = forg_opt {
+            if !forg_data.is_empty() {
+                let disk_forg = Self::parse_forgotten_bytes(&forg_data);
+                self.forgotten.here = self.forgotten.here.max(disk_forg.here);
+                for (dev, t) in disk_forg.devices {
+                    let cur = self.forgotten.devices.entry(dev).or_insert(0);
+                    *cur = (*cur).max(t);
+                }
             }
         }
 
@@ -667,12 +720,12 @@ impl WubiStore {
                 }
             }
         };
-        merge_disk(Self::parse_learned_tsv(&read_file_string(
-            &dir.join("wb86_learned.tsv"),
-        )));
-        merge_disk(Self::parse_learned_tsv(&read_file_string(
-            &dir.join("wb86_learned.wal"),
-        )));
+        if let Some(tsv_data) = tsv_opt {
+            merge_disk(Self::parse_learned_tsv_bytes(&tsv_data));
+        }
+        if let Some(wal_data) = wal_opt {
+            merge_disk(Self::parse_learned_tsv_bytes(&wal_data));
+        }
 
         let mut live = Vec::with_capacity(self.own.len());
         let mut tombstones = Vec::new();
@@ -843,20 +896,25 @@ impl WubiStore {
 
         if !self.user_dir.is_empty() {
             let dir = PathBuf::from(&self.user_dir);
-            let forg_data = read_file_string(&dir.join("wb86_learned.forgotten"));
-            if !forg_data.is_empty() {
-                let disk_forg = Self::parse_forgotten(&forg_data);
-                self.forgotten.here = self.forgotten.here.max(disk_forg.here);
-                for (dev, t) in disk_forg.devices {
-                    let cur = self.forgotten.devices.entry(dev).or_insert(0);
-                    *cur = (*cur).max(t);
+            if let Ok(Some(forg_data)) = read_file_bytes(&dir.join("wb86_learned.forgotten")) {
+                if !forg_data.is_empty() {
+                    let disk_forg = Self::parse_forgotten_bytes(&forg_data);
+                    self.forgotten.here = self.forgotten.here.max(disk_forg.here);
+                    for (dev, t) in disk_forg.devices {
+                        let cur = self.forgotten.devices.entry(dev).or_insert(0);
+                        *cur = (*cur).max(t);
+                    }
                 }
             }
-            for e in Self::parse_learned_tsv(&read_file_string(&dir.join("wb86_learned.tsv"))) {
-                max_own_time = max_own_time.max(e.last_time);
+            if let Ok(Some(tsv_data)) = read_file_bytes(&dir.join("wb86_learned.tsv")) {
+                for e in Self::parse_learned_tsv_bytes(&tsv_data) {
+                    max_own_time = max_own_time.max(e.last_time);
+                }
             }
-            for e in Self::parse_learned_tsv(&read_file_string(&dir.join("wb86_learned.wal"))) {
-                max_own_time = max_own_time.max(e.last_time);
+            if let Ok(Some(wal_data)) = read_file_bytes(&dir.join("wb86_learned.wal")) {
+                for e in Self::parse_learned_tsv_bytes(&wal_data) {
+                    max_own_time = max_own_time.max(e.last_time);
+                }
             }
         }
 

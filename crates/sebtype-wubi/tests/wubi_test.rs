@@ -1567,3 +1567,126 @@ fn real_wb86_dict_mmap_lookups_conv_and_core_integration() {
     }
     assert_eq!(core.take_commit(), "五笔");
 }
+
+#[test]
+fn opencc_mixed_ascii_cjk_longer_than_max_phrase_bytes_does_not_panic() {
+    // Regression test: `pos + max_phrase_bytes` landing mid-UTF-8 char must never panic.
+    let (_dir, dict_path) = setup_fixture("opencc_utf8_boundary");
+    let mut dict = WubiDict::new();
+    assert!(dict.open_file(&dict_path, 0, 0));
+
+    let mixed_s2t = format!("a{}", "中国".repeat(16));
+    let expected_s2t = format!("a{}", "中國".repeat(16));
+    assert_eq!(dict.to_traditional(&mixed_s2t), expected_s2t);
+    assert_eq!(dict.to_simplified(&expected_s2t), mixed_s2t);
+
+    let real_dict = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/wubi/wb86.dict");
+    let mut real = WubiDict::new();
+    assert!(real.open_file(&real_dict, 0, 0));
+
+    let long_simp = format!("a{}", "中".repeat(20));
+    assert_eq!(real.to_traditional(&long_simp), long_simp);
+    assert_eq!(real.to_simplified(&long_simp), long_simp);
+
+    let long_sentence_simp = "a今天我们一起去公园散步然后回家吃饭睡觉输入法中国";
+    let long_sentence_trad = real.to_traditional(long_sentence_simp);
+    assert!(long_sentence_trad.starts_with("a今天我們"));
+    assert!(long_sentence_trad.ends_with("輸入法中國"));
+    assert_eq!(real.to_simplified(&long_sentence_trad), long_sentence_simp);
+
+    // WubiEngine::set_context calls to_simplified() on arbitrary user text.
+    let mut engine = make_wubi(WubiPaths {
+        dict_file: real_dict.to_string_lossy().into_owned(),
+        ..Default::default()
+    });
+    engine.set_context(long_sentence_simp, "", false);
+    engine.set_context(&long_sentence_trad, "", false);
+}
+
+#[test]
+fn store_tolerates_truncated_wal_invalid_utf8_strict_parsing_and_symlink_sync_dir() {
+    let (dir, dict_path) = setup_fixture("store_corruption");
+    let mut dict = WubiDict::new();
+    assert!(dict.open_file(&dict_path, 0, 0));
+    let fake_now = 1_700_000_000i64;
+    let clk: sebtype_wubi::StoreClock = Arc::new(move || fake_now);
+
+    // 1. WAL truncated mid-UTF-8 character (and without trailing newline) preserves valid prior lines.
+    let wal_dir = dir.path().join("wal-trunc");
+    fs::create_dir_all(&wal_dir).unwrap();
+    let mut wal_bytes = Vec::new();
+    wal_bytes.extend_from_slice(format!("krlg\t中打国\t2\t{fake_now}\t0\n").as_bytes());
+    // Second line has invalid UTF-8 bytes mid-line (simulating a torn write / disk corruption) with newline,
+    // followed by another valid line, followed by a truncated mid-char trailing line without newline.
+    wal_bytes.extend_from_slice(b"klvb\t\xe4\xb8\t1\t1700000000\t0\n");
+    wal_bytes.extend_from_slice(format!("wvlg\t你好国\t3\t{fake_now}\t0\n").as_bytes());
+    wal_bytes.extend_from_slice(b"ggtt\t\xe4\xb8"); // truncated mid-3-byte UTF-8 char, no '\n'
+    fs::write(wal_dir.join("wb86_learned.wal"), &wal_bytes).unwrap();
+
+    let mut store = WubiStore::new();
+    store.init(wal_dir.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
+    assert_eq!(store.lookup_exact("krlg").len(), 1);
+    assert_eq!(store.lookup_exact("krlg")[0].text, "中打国");
+    assert_eq!(store.lookup_exact("wvlg").len(), 1);
+    assert_eq!(store.lookup_exact("wvlg")[0].text, "你好国");
+    assert!(store.lookup_exact("klvb").is_empty());
+
+    // After reload compacted the WAL, re-opening must still keep both valid learned entries!
+    let mut store2 = WubiStore::new();
+    store2.init(wal_dir.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
+    assert_eq!(store2.lookup_exact("krlg").len(), 1);
+    assert_eq!(store2.lookup_exact("wvlg").len(), 1);
+
+    // 2. Corrupted invalid-UTF-8 row inside wb86_learned.tsv, extra columns, and leading '+' ints.
+    let tsv_dir = dir.path().join("tsv-corrupt");
+    fs::create_dir_all(&tsv_dir).unwrap();
+    let mut tsv_bytes = Vec::new();
+    tsv_bytes.extend_from_slice(WubiStore::HEADER.as_bytes());
+    tsv_bytes.extend_from_slice(format!("krlg\t中打国\t4\t{fake_now}\t0\n").as_bytes());
+    tsv_bytes.extend_from_slice(b"bad\t\xff\xfe\t1\t1700000000\t0\n"); // invalid UTF-8 row
+    tsv_bytes.extend_from_slice(format!("klvb\t中国好\t1\t{fake_now}\t0\textra\n").as_bytes()); // extra col
+    tsv_bytes.extend_from_slice(format!("wvlg\t你好国\t+1\t{fake_now}\t0\n").as_bytes()); // leading '+'
+    fs::write(tsv_dir.join("wb86_learned.tsv"), &tsv_bytes).unwrap();
+
+    let mut tsv_store = WubiStore::new();
+    tsv_store.init(tsv_dir.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
+    assert_eq!(tsv_store.lookup_exact("krlg").len(), 1);
+    assert_eq!(tsv_store.lookup_exact("krlg")[0].text, "中打国");
+    assert!(tsv_store.lookup_exact("klvb").is_empty());
+    assert!(tsv_store.lookup_exact("wvlg").is_empty());
+    tsv_store.save();
+    let mut tsv_reloaded = WubiStore::new();
+    tsv_reloaded.init(tsv_dir.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
+    assert_eq!(tsv_reloaded.lookup_exact("krlg").len(), 1);
+
+    // 3. Symlinked device directory under sync/ is followed and loaded on Unix.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let sym_target = dir.path().join("external-peer");
+        fs::create_dir_all(&sym_target).unwrap();
+        fs::write(
+            sym_target.join("wb86_learned.txt"),
+            format!("{}klvb\t中国好\t5\t{fake_now}\t0\n", WubiStore::HEADER),
+        )
+        .unwrap();
+        let sync_dir = tsv_dir.join("sync");
+        fs::create_dir_all(&sync_dir).unwrap();
+        symlink(&sym_target, sync_dir.join("linked-peer")).unwrap();
+
+        let mut sym_store = WubiStore::new();
+        sym_store.init(tsv_dir.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
+        assert_eq!(sym_store.lookup_exact("klvb").len(), 1);
+        assert_eq!(sym_store.lookup_exact("klvb")[0].text, "中国好");
+    }
+}
+
+#[test]
+fn wubi_types_are_send() {
+    fn assert_send<T: Send>() {}
+    fn assert_sync<T: Sync>() {}
+    assert_send::<sebtype_wubi::WubiEngine>();
+    assert_send::<WubiDict>();
+    assert_sync::<WubiDict>();
+    assert_send::<WubiStore>();
+}
