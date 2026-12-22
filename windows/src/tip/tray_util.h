@@ -296,10 +296,11 @@ inline UINT showTrayPopupMenu(HINSTANCE instance, POINT pt, const std::vector<Tr
   SetForegroundWindow(owner);
   const UINT id = static_cast<UINT>(TrackPopupMenuEx(
       menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, owner, nullptr));
+  const bool stillOurs = GetForegroundWindow() == owner;
   PostMessageW(owner, WM_NULL, 0, 0);
   DestroyWindow(owner);
   DestroyMenu(menu);
-  if (prevFg && prevFg != owner && IsWindow(prevFg) && (id == 0 || id != noRestoreFocusId)) {
+  if (stillOurs && prevFg && prevFg != owner && IsWindow(prevFg) && (id == 0 || id != noRestoreFocusId)) {
     SetForegroundWindow(prevFg);
   }
   return id;
