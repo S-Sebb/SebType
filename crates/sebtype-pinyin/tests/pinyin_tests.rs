@@ -1402,7 +1402,78 @@ fn store_hardening_truncated_wal_invalid_utf8_i64_max_forgotten_read_error_and_s
     assert_eq!(m.len(), 1);
     assert_eq!(m[0].text, "我没");
 
-    // 3. i64::MAX timestamp in .forgotten + saturating_add(1) never overflows or panics
+    // 3. Truncated WAL without trailing '\n': reload -> learn -> reload (no save) must NOT glue
+    //    the newly learned word onto the truncated line.
+    {
+        let tmp_wal = TempDir::new("store-wal-nl");
+        let uw = tmp_wal.path.join("user");
+        fs::create_dir_all(&uw).unwrap();
+        let mut s_wal = UserStore::new();
+        s_wal.init(
+            uw.to_string_lossy().into_owned(),
+            Some(dict.clone()),
+            Some(Arc::new(|| 1765000010)),
+        );
+        // Simulate a crashed mid-line WAL write without trailing '\n'
+        fs::write(
+            uw.join("zh_learned.wal"),
+            b"wo mei\t\xe6\x88\x91\xe6\xb2\xa1\t2\t1765000000\t0\ntruncated\t\xe4\xbd\xa0",
+        )
+        .unwrap();
+        // Learn directly without compacting first, then reload without calling save()
+        s_wal.learn("ni hao", "你号", true);
+        s_wal.reload();
+        let m_wm = s_wal.lookup_exact("wo mei");
+        assert_eq!(m_wm.len(), 1);
+        assert_eq!(m_wm[0].text, "我没");
+        let m_nh = s_wal.lookup_exact("ni hao");
+        assert_eq!(m_nh.len(), 1);
+        assert_eq!(m_nh[0].text, "你号");
+    }
+
+    // 4. Two-instance concurrent learn: saving instance A must merge instance B's WAL/TSV additions
+    //    under the profile lock instead of silently dropping them, while preserving local deletions.
+    {
+        let tmp_conc = TempDir::new("store-concurrent");
+        let uc = tmp_conc.path.join("user");
+        fs::create_dir_all(&uc).unwrap();
+        let t_now = Arc::new(Mutex::new(1765000100i64));
+        let clk_a = t_now.clone();
+        let clk_b = t_now.clone();
+
+        let mut store_a = UserStore::new();
+        store_a.init(
+            uc.to_string_lossy().into_owned(),
+            Some(dict.clone()),
+            Some(Arc::new(move || *clk_a.lock().unwrap())),
+        );
+        let mut store_b = UserStore::new();
+        store_b.init(
+            uc.to_string_lossy().into_owned(),
+            Some(dict.clone()),
+            Some(Arc::new(move || *clk_b.lock().unwrap())),
+        );
+
+        store_a.learn("wo mei", "我没", true);
+        *t_now.lock().unwrap() += 1;
+        store_b.learn("ni hao", "你号", true);
+        // Instance A compacts/saves without having reloaded B's WAL yet -> B's word MUST survive!
+        store_a.save();
+
+        let mut store_c = UserStore::new();
+        store_c.init(
+            uc.to_string_lossy().into_owned(),
+            Some(dict.clone()),
+            Some(Arc::new(|| 1765000200)),
+        );
+        assert_eq!(store_c.lookup_exact("wo mei").len(), 1);
+        assert_eq!(store_c.lookup_exact("wo mei")[0].text, "我没");
+        assert_eq!(store_c.lookup_exact("ni hao").len(), 1);
+        assert_eq!(store_c.lookup_exact("ni hao")[0].text, "你号");
+    }
+
+    // 5. Poisoned i64::MAX timestamp in .forgotten is sanitized against future-skew limit so it
+    //    cannot permanently suppress subsequent learning after reload.
     fs::write(
         user_dir.join("zh_learned.forgotten"),
         format!("{}\nphone\t{}\n", i64::MAX, i64::MAX),
@@ -1410,10 +1481,16 @@ fn store_hardening_truncated_wal_invalid_utf8_i64_max_forgotten_read_error_and_s
     .unwrap();
     store.reload();
     store.learn("ni hao", "你号", true);
+    store.reload();
+    let learned_after_poison = store.lookup_exact("ni hao");
+    assert_eq!(learned_after_poison.len(), 1);
+    assert_eq!(learned_after_poison[0].text, "你号");
     store.remove_learned("ni hao", "你号");
     store.forget();
+    assert!(store.forget_error().is_empty());
 
-    // 4. .forgotten read error preserves in-memory watermarks instead of wiping them
+    // 6. .forgotten read error preserves in-memory watermarks instead of wiping them, AND forget()
+    //    bails out before deleting local TSV/WAL files when reading .forgotten fails.
     let tmp2 = TempDir::new("store-forg-err");
     let u2 = tmp2.path.join("user");
     fs::create_dir_all(&u2).unwrap();
@@ -1427,20 +1504,36 @@ fn store_hardening_truncated_wal_invalid_utf8_i64_max_forgotten_read_error_and_s
     let mut s2 = UserStore::new();
     s2.init(
         u2.to_string_lossy().into_owned(),
-        Some(dict),
+        Some(dict.clone()),
         Some(Arc::new(|| 1765000100)),
     );
     assert_eq!(s2.lookup_exact("wo mei").len(), 1);
     s2.forget();
     assert!(s2.lookup_exact("wo mei").is_empty());
 
-    // Replace zh_learned.forgotten with a directory so reading it returns an IO error (EISDIR)
+    // Learn a new entry so zh_learned.tsv exists on disk, then break zh_learned.forgotten with EISDIR
+    s2.learn("ni hao", "你号", true);
+    s2.save();
+    assert!(u2.join("zh_learned.tsv").exists());
     let forg_path = u2.join("zh_learned.forgotten");
     let _ = fs::remove_file(&forg_path);
     fs::create_dir_all(&forg_path).unwrap();
     s2.reload();
     // In-memory watermark MUST be preserved on read error, so dev1's old pick is NOT resurrected!
     assert!(s2.lookup_exact("wo mei").is_empty());
+    // Calling forget() while .forgotten cannot be read must report an error and NOT delete zh_learned.tsv!
+    s2.forget();
+    assert!(!s2.forget_error().is_empty());
+    assert!(u2.join("zh_learned.tsv").exists());
+
+    // 7. Non-ASCII inputs to PinyinLattice public APIs return empty without panicking on UTF-8 boundaries.
+    let mut lat = PinyinLattice::new();
+    lat.init(dict, false);
+    assert!(lat.decode("ni好", None, 10, false, u32::MAX).is_empty());
+    assert!(lat.decode_corrections("ni好", 10).is_empty());
+    let nk = lat.decode_nine_key("64好", &[], None, 10, false, u32::MAX);
+    assert!(nk.candidates.is_empty());
+    assert!(nk.sidebar.is_empty());
 }
 
 // ============================================================================

@@ -223,16 +223,19 @@ fn current_local_calendar() -> CalendarTime {
         };
     }
 
-    utc_calendar_from_epoch(epoch).unwrap_or(CalendarTime {
-        epoch,
-        year: 1970,
-        month: 1,
-        day: 1,
-        hour: 0,
-        min: 0,
-        sec: 0,
-        wday: 4,
-    })
+    #[cfg(not(windows))]
+    {
+        utc_calendar_from_epoch(epoch).unwrap_or(CalendarTime {
+            epoch,
+            year: 1970,
+            month: 1,
+            day: 1,
+            hour: 0,
+            min: 0,
+            sec: 0,
+            wday: 4,
+        })
+    }
 }
 
 fn date_time_candidates(code: &str) -> Vec<String> {

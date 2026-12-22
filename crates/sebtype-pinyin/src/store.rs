@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -55,9 +55,9 @@ struct ProfileLock {
 }
 
 impl ProfileLock {
-    fn acquire(user_dir: &str) -> Self {
+    fn acquire(user_dir: &str) -> std::io::Result<Self> {
         if user_dir.is_empty() {
-            return Self { file: None };
+            return Ok(Self { file: None });
         }
         let dir = Path::new(user_dir);
         let lock_path = dir.join("zh_learned.lock");
@@ -71,17 +71,12 @@ impl ProfileLock {
             }
             opts.open(&lock_path)
         };
-        let file = open_lock()
-            .or_else(|_| {
-                let _ = fs::create_dir_all(dir);
-                open_lock()
-            })
-            .ok()
-            .and_then(|f| {
-                let _ = f.lock();
-                Some(f)
-            });
-        Self { file }
+        let file = open_lock().or_else(|_| {
+            fs::create_dir_all(dir)?;
+            open_lock()
+        })?;
+        file.lock()?;
+        Ok(Self { file: Some(file) })
     }
 }
 
@@ -199,6 +194,7 @@ pub struct UserStore {
     synced_by_code: HashMap<String, Vec<(String, LearnedEntry)>>,
     forgotten: ForgottenState,
     wal_writes: i32,
+    tsv_read_failed: bool,
 
     /// Static user lists (untouched by forget).
     my_words: Vec<CustomEntry>,
@@ -415,12 +411,16 @@ impl UserStore {
             if first {
                 first = false;
                 if let Some(t) = parse_i64_strict(line) {
-                    f.here = t;
+                    if t >= 0 && t != i64::MAX {
+                        f.here = t;
+                    }
                 }
             } else if let Some((dev, ts)) = line.split_once('\t') {
                 if !dev.is_empty() {
                     if let Some(t) = parse_i64_strict(ts) {
-                        f.devices.insert(dev.to_owned(), t);
+                        if t >= 0 && t != i64::MAX {
+                            f.devices.insert(dev.to_owned(), t);
+                        }
                     }
                 }
             }
@@ -525,12 +525,26 @@ impl UserStore {
         out
     }
 
+    fn sanitize_forgotten(&mut self, now: i64) {
+        let max_stamp = now.saturating_add(Self::MAX_FUTURE_SKEW);
+        if self.forgotten.here < 0
+            || self.forgotten.here == i64::MAX
+            || (now > 0 && self.forgotten.here >= max_stamp)
+        {
+            self.forgotten.here = 0;
+        }
+        self.forgotten
+            .devices
+            .retain(|_, &mut t| t >= 0 && t != i64::MAX && (now <= 0 || t < max_stamp));
+    }
+
     pub fn reload(&mut self) {
         self.own.clear();
         self.synced.clear();
         self.my_words.clear();
         self.user_words.clear();
         self.wal_writes = 0;
+        self.tsv_read_failed = false;
 
         if self.user_dir.is_empty() {
             self.forgotten = ForgottenState::default();
@@ -539,9 +553,12 @@ impl UserStore {
         }
 
         let dir = PathBuf::from(&self.user_dir);
-        let _lock = ProfileLock::acquire(&self.user_dir);
+        let lock_res = ProfileLock::acquire(&self.user_dir);
+        let lock_ok = lock_res.is_ok();
+        let now = self.now_sec();
 
-        // 1. Forgotten watermarks: preserve existing in-memory watermarks on transient I/O read errors.
+        // 1. Forgotten watermarks: preserve existing in-memory watermarks on transient I/O read errors,
+        //    and sanitize poisoned timestamps past the future-skew limit.
         let forg_res = read_file_bytes(&dir.join("zh_learned.forgotten"));
         match &forg_res {
             Ok(Some(forg_data)) if !forg_data.is_empty() => {
@@ -552,19 +569,26 @@ impl UserStore {
             }
             Err(_) => {}
         }
+        self.sanitize_forgotten(now);
 
         // 2. Own zh_learned.tsv + zh_learned.wal (replay WAL strictly in chronological append order)
         let tsv_res = read_file_bytes(&dir.join("zh_learned.tsv"));
-        if let Ok(Some(tsv_data)) = &tsv_res {
-            for e in Self::parse_learned_tsv_bytes(tsv_data) {
-                let key = (e.code.clone(), e.text.clone());
-                let replace = match self.own.get(&key) {
-                    None => true,
-                    Some(cur) => e.last_time >= cur.last_time,
-                };
-                if replace {
-                    self.own.insert(key, e);
+        match &tsv_res {
+            Ok(Some(tsv_data)) => {
+                for e in Self::parse_learned_tsv_bytes(tsv_data) {
+                    let key = (e.code.clone(), e.text.clone());
+                    let replace = match self.own.get(&key) {
+                        None => true,
+                        Some(cur) => e.last_time >= cur.last_time,
+                    };
+                    if replace {
+                        self.own.insert(key, e);
+                    }
                 }
+            }
+            Ok(None) => {}
+            Err(_) => {
+                self.tsv_read_failed = true;
             }
         }
         let wal_res = read_file_bytes(&dir.join("zh_learned.wal"));
@@ -575,9 +599,10 @@ impl UserStore {
                 self.own.insert((e.code.clone(), e.text.clone()), e);
             }
         }
-        if had_wal && forg_res.is_ok() && tsv_res.is_ok() && wal_res.is_ok() {
+        if lock_ok && had_wal && forg_res.is_ok() && tsv_res.is_ok() && wal_res.is_ok() {
             self.save_locked();
         }
+        drop(lock_res);
 
         // 3. Other devices' sync/<other>/zh_learned.txt and legacy rime_ice.userdb.txt
         let sync_root = dir.join("sync");
@@ -945,18 +970,39 @@ impl UserStore {
         if self.user_dir.is_empty() {
             return;
         }
-        let _lock = ProfileLock::acquire(&self.user_dir);
+        let Ok(_lock) = ProfileLock::acquire(&self.user_dir) else {
+            return;
+        };
         let dir = PathBuf::from(&self.user_dir);
         let wal_path = dir.join("zh_learned.wal");
-        let open_wal = || OpenOptions::new().create(true).append(true).open(&wal_path);
+        let open_wal = || {
+            OpenOptions::new()
+                .read(true)
+                .append(true)
+                .create(true)
+                .open(&wal_path)
+        };
         let Ok(mut out) = open_wal().or_else(|_| {
             let _ = fs::create_dir_all(&dir);
             open_wal()
         }) else {
             return;
         };
+        let mut need_leading_nl = false;
+        if let Ok(meta) = out.metadata() {
+            if meta.len() > 0 {
+                if out.seek(SeekFrom::End(-1)).is_ok() {
+                    let mut last = [0u8; 1];
+                    if out.read_exact(&mut last).is_ok() && last[0] != b'\n' {
+                        need_leading_nl = true;
+                    }
+                }
+                let _ = out.seek(SeekFrom::End(0));
+            }
+        }
         let line = format!(
-            "{}\t{}\t{}\t{}\t{}\n",
+            "{}{}\t{}\t{}\t{}\t{}\n",
+            if need_leading_nl { "\n" } else { "" },
             e.code,
             e.text,
             e.commits,
@@ -978,14 +1024,55 @@ impl UserStore {
         if self.user_dir.is_empty() {
             return;
         }
-        let _lock = ProfileLock::acquire(&self.user_dir);
+        let Ok(_lock) = ProfileLock::acquire(&self.user_dir) else {
+            return;
+        };
         self.save_locked();
     }
 
     fn save_locked(&mut self) {
-        if self.user_dir.is_empty() {
+        if self.user_dir.is_empty() || self.tsv_read_failed {
             return;
         }
+        let dir = PathBuf::from(&self.user_dir);
+        // Merge concurrent on-disk TSV/WAL additions under the profile lock before rewriting/unlinking WAL.
+        // If reading either file fails with a non-NotFound error, skip compaction rather than dropping entries.
+        let Ok(disk_tsv) = read_file_bytes(&dir.join("zh_learned.tsv")) else {
+            return;
+        };
+        let Ok(disk_wal) = read_file_bytes(&dir.join("zh_learned.wal")) else {
+            return;
+        };
+        let mut merged_codes: HashSet<String> = HashSet::new();
+        let mut merge_disk_entries = |entries: Vec<LearnedEntry>| {
+            for e in entries {
+                if self.forgotten.here > 0 && e.last_time <= self.forgotten.here {
+                    continue;
+                }
+                let key = (e.code.clone(), e.text.clone());
+                let take = match self.own.get(&key) {
+                    None => true,
+                    Some(cur) => {
+                        e.last_time > cur.last_time
+                            || (e.last_time == cur.last_time
+                                && !cur.deleted
+                                && !e.deleted
+                                && e.commits > cur.commits)
+                    }
+                };
+                if take {
+                    merged_codes.insert(e.code.clone());
+                    self.own.insert(key, e);
+                }
+            }
+        };
+        if let Some(tsv_data) = disk_tsv {
+            merge_disk_entries(Self::parse_learned_tsv_bytes(&tsv_data));
+        }
+        if let Some(wal_data) = disk_wal {
+            merge_disk_entries(Self::parse_learned_tsv_bytes(&wal_data));
+        }
+
         // Prune to MAX_LEARNED most recent entries (preferring to keep tombstones over oldest regular entries)
         if self.own.len() > Self::MAX_LEARNED {
             let mut order: Vec<(bool, i64, (String, String))> = self
@@ -1000,10 +1087,12 @@ impl UserStore {
             }
         }
         let list: Vec<LearnedEntry> = self.own.values().cloned().collect();
-        let dir = PathBuf::from(&self.user_dir);
         if atomic_write_file(&dir.join("zh_learned.tsv"), &Self::format_learned_tsv(&list)) {
             let _ = fs::remove_file(dir.join("zh_learned.wal"));
             self.wal_writes = 0;
+        }
+        for code in merged_codes {
+            self.update_code_index(&code);
         }
     }
 
@@ -1109,31 +1198,67 @@ impl UserStore {
 
     pub fn forget(&mut self) {
         self.forget_error.clear();
-        let _lock = ProfileLock::acquire(&self.user_dir);
         let now = self.now_sec();
+        let lock = match ProfileLock::acquire(&self.user_dir) {
+            Ok(l) => l,
+            Err(e) => {
+                self.forget_error = format!("{}: {}", self.user_dir, e);
+                self.sanitize_forgotten(now);
+                self.forgotten.here = self.forgotten.here.max(now);
+                for (dev, entries) in &self.synced {
+                    let latest = self.forgotten.devices.entry(dev.clone()).or_insert(0);
+                    for entry in entries {
+                        *latest = (*latest).max(entry.last_time);
+                    }
+                }
+                self.own.clear();
+                self.wal_writes = 0;
+                self.rebuild_index();
+                return;
+            }
+        };
 
         // Merge any external watermarks on disk (e.g. written by Configurator from bridge/on-disk snapshots)
         // under the profile lock so a second forget() before reload() never clobbers future-timestamp watermarks.
-        let mut forg_read_failed = false;
+        // Bail out before modifying/deleting local files if reading .forgotten, TSV, or WAL fails with a non-NotFound error.
+        let mut disk_read_failed = false;
         if !self.user_dir.is_empty() {
             let dir = PathBuf::from(&self.user_dir);
             let forg_path = dir.join("zh_learned.forgotten");
+            let tsv_path = dir.join("zh_learned.tsv");
+            let wal_path = dir.join("zh_learned.wal");
+
             match read_file_bytes(&forg_path) {
                 Ok(Some(forg_data)) if !forg_data.is_empty() => {
                     let disk_forg = Self::parse_forgotten_bytes(&forg_data);
-                    self.forgotten.here = self.forgotten.here.max(disk_forg.here);
+                    let max_stamp = now.saturating_add(Self::MAX_FUTURE_SKEW);
+                    if disk_forg.here >= 0 && (now <= 0 || disk_forg.here < max_stamp) {
+                        self.forgotten.here = self.forgotten.here.max(disk_forg.here);
+                    }
                     for (dev, t) in disk_forg.devices {
-                        let cur = self.forgotten.devices.entry(dev).or_insert(0);
-                        *cur = (*cur).max(t);
+                        if t >= 0 && (now <= 0 || t < max_stamp) {
+                            let cur = self.forgotten.devices.entry(dev).or_insert(0);
+                            *cur = (*cur).max(t);
+                        }
                     }
                 }
                 Ok(_) => {}
                 Err(e) => {
-                    forg_read_failed = true;
+                    disk_read_failed = true;
                     self.forget_error = format!("{}: {}", forg_path.display(), e);
                 }
             }
+            if !disk_read_failed {
+                for p in [&tsv_path, &wal_path] {
+                    if let Err(e) = read_file_bytes(p) {
+                        disk_read_failed = true;
+                        self.forget_error = format!("{}: {}", p.display(), e);
+                        break;
+                    }
+                }
+            }
         }
+        self.sanitize_forgotten(now);
         self.forgotten.here = self.forgotten.here.max(now);
         for (dev, entries) in &self.synced {
             let latest = self.forgotten.devices.entry(dev.clone()).or_insert(0);
@@ -1144,13 +1269,11 @@ impl UserStore {
         self.own.clear();
         self.wal_writes = 0;
 
-        if !self.user_dir.is_empty() {
+        if !self.user_dir.is_empty() && !disk_read_failed {
             let dir = PathBuf::from(&self.user_dir);
             let _ = fs::create_dir_all(&dir);
             let forg_path = dir.join("zh_learned.forgotten");
-            if !forg_read_failed
-                && !atomic_write_file(&forg_path, &Self::format_forgotten(&self.forgotten))
-            {
+            if !atomic_write_file(&forg_path, &Self::format_forgotten(&self.forgotten)) {
                 self.forget_error = format!("{}: write failed", forg_path.display());
             }
             for name in ["zh_learned.tsv", "zh_learned.wal"] {
@@ -1161,7 +1284,11 @@ impl UserStore {
                     }
                 }
             }
+            if self.forget_error.is_empty() {
+                self.tsv_read_failed = false;
+            }
         }
+        drop(lock);
         self.rebuild_index();
     }
 

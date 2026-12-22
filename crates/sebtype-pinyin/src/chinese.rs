@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Write};
 use std::mem;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -322,7 +322,7 @@ impl Readings {
                 }
             }
             Err(_) => {
-                eprintln!("sebtype: can't read {path}");
+                let _ = writeln!(io::stderr(), "sebtype: can't read {path}");
             }
         }
         Self {
@@ -1054,7 +1054,23 @@ impl Chinese {
 
         let w_rime = Arc::clone(&rime);
         let w_shared = Arc::clone(&shared);
-        let worker = thread::spawn(move || worker_loop(w_rime, w_shared, wcfg, ready));
+        let worker = match thread::Builder::new()
+            .name("sebtype-zh-lm".into())
+            .spawn(move || worker_loop(w_rime, w_shared, wcfg, ready))
+        {
+            Ok(handle) => Some(handle),
+            Err(e) => {
+                let _ = writeln!(
+                    io::stderr(),
+                    "sebtype: failed to spawn Chinese LM worker: {e}"
+                );
+                let mut st = shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
+                st.loading = false;
+                st.model = false;
+                shared.done.notify_all();
+                None
+            }
+        };
 
         Self {
             rime,
@@ -1088,7 +1104,7 @@ impl Chinese {
             held_until: None,
             shown_result: 0,
             shared,
-            worker: Some(worker),
+            worker,
         }
     }
 
@@ -2654,7 +2670,7 @@ fn worker_loop(
                 model = Some(m);
             }
             Err(e) => {
-                eprintln!("sebtype: {e}");
+                let _ = writeln!(io::stderr(), "sebtype: {e}");
             }
         }
     }
@@ -2730,7 +2746,7 @@ fn worker_loop(
                     .map(|w| make_own(&w.text, job.traditional, &s2t))
                     .collect(),
                 Err(e) => {
-                    eprintln!("sebtype: {e}");
+                    let _ = writeln!(io::stderr(), "sebtype: {e}");
                     Vec::new()
                 }
             }
@@ -2756,7 +2772,7 @@ fn worker_loop(
             ) {
                 Ok(ranked) => ranked,
                 Err(e) => {
-                    eprintln!("sebtype: {e}");
+                    let _ = writeln!(io::stderr(), "sebtype: {e}");
                     dump = None;
                     Vec::new()
                 }
@@ -2777,7 +2793,7 @@ fn worker_loop(
                     d,
                     &mut plain_cache,
                 ) {
-                    eprintln!("sebtype: dump: {e}");
+                    let _ = writeln!(io::stderr(), "sebtype: dump: {e}");
                 } else if job.rev == shared.rev_now.load(AtomicOrdering::SeqCst) {
                     if let Some(ref cb) = cfg.on_dump {
                         cb(d);
