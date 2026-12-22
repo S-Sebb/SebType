@@ -38,20 +38,31 @@ icon=$here/../../android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
 find_configurator() {
   local c
   for c in "$built" /usr/libexec/sebtype/sebtype-configurator "$app_bin"; do
-    [[ -x $c ]] && { echo "$c"; return 0; }
+    [[ -x $c ]] || continue
+    # Never execute a pre-Phase-2 binary that lacks --setup-linux (it would run startup migrations and open the GUI).
+    grep -Fqa -- '--setup-linux' "$c" 2>/dev/null || continue
+    "$c" --setup-linux probe >/dev/null 2>&1 || continue
+    echo "$c"
+    return 0
   done
   return 1
 }
 
 if ((undo_configurator)); then
-  cfg=$(find_configurator) || exit 0
+  cfg=$(find_configurator) || {
+    echo "error: compatible sebtype-configurator (--setup-linux) not found; cannot undo configurator cleanly" >&2
+    exit 1
+  }
   exec "$cfg" --setup-linux undo-configurator
 fi
 
 if ((undo_all)); then
   librime_args=()
   "$self" --undo-librime || librime_args=(--librime-failed)
-  cfg=$(find_configurator) || { echo "error: sebtype-configurator not found" >&2; exit 1; }
+  cfg=$(find_configurator) || {
+    echo "error: compatible sebtype-configurator (--setup-linux) not found; cannot undo cleanly" >&2
+    exit 1
+  }
   exec "$cfg" --setup-linux undo-all --self "$0" "${librime_args[@]}"
 fi
 
@@ -137,7 +148,7 @@ if ((checkout)); then
 fi
 
 cfg=$(find_configurator) || {
-  echo "error: sebtype-configurator not found (build it with 'cargo build --release -p sebtype-configurator')" >&2
+  echo "error: compatible sebtype-configurator (--setup-linux) not found (build it with 'cargo build --release -p sebtype-configurator')" >&2
   exit 1
 }
 
@@ -145,6 +156,5 @@ args=(--setup-linux apply --self "$0" --source-bin "$built" --source-icon "$icon
   --prior-changes "$changes" --prior-warnings "$todo")
 ((dry)) && args+=(--dry-run)
 ((need_restart)) && args+=(--need-restart)
-((checkout)) && args+=(--checkout)
 ((stale)) && args+=(--configurator-stale)
 exec "$cfg" "${args[@]}"

@@ -38,6 +38,8 @@ function Quote-Arg([string]$a) {
   return $a
 }
 
+# Runs sebtype-configurator.exe and returns only a single object { Code, Lines } so captured stdout/stderr
+# never pollutes the return value; callers emit Lines at top level into both stdout and Start-Transcript.
 function Invoke-Configurator([string[]]$Arguments) {
   $psi = New-Object Diagnostics.ProcessStartInfo
   $psi.FileName = $Configurator
@@ -53,23 +55,25 @@ function Invoke-Configurator([string[]]$Arguments) {
   $stdout = $p.StandardOutput.ReadToEnd()
   $stderr = $stderrTask.GetAwaiter().GetResult()
   $p.WaitForExit()
+  $lines = New-Object Collections.Generic.List[string]
   foreach ($text in $stdout, $stderr) {
     if ($text) {
       foreach ($line in ($text -split "`r?`n")) {
-        if ($line -ne '') { Write-Output $line }
+        if ($line -ne '') { $lines.Add($line) }
       }
     }
   }
-  return $p.ExitCode
+  return [pscustomobject]@{ Code = [int]$p.ExitCode; Lines = $lines.ToArray() }
 }
 
 if ($Machine) {
   if ($Log) { Start-Transcript -Append $Log | Out-Null }
   try {
-    $args = @('--setup-windows', 'machine')
-    if ($Undo) { $args += '--undo' } elseif ($Languages) { $args += @('--languages', $Languages) }
-    $code = Invoke-Configurator $args
-    if ($code -ne 0) { throw "sebtype-configurator --setup-windows machine failed (exit $code)" }
+    $cliArgs = @('--setup-windows', 'machine')
+    if ($Undo) { $cliArgs += '--undo' } elseif ($Languages) { $cliArgs += @('--languages', $Languages) }
+    $res = Invoke-Configurator $cliArgs
+    foreach ($line in $res.Lines) { Write-Output $line }
+    if ($res.Code -ne 0) { throw "sebtype-configurator --setup-windows machine failed (exit $($res.Code))" }
     exit 0
   } finally {
     if ($Log) { Stop-Transcript | Out-Null }
@@ -126,16 +130,18 @@ try {
   Write-Snapshot $snapFile
 
   if ($Save) {
-    $code = Invoke-Configurator @('--setup-windows', 'user-save', '--snapshot-file', $snapFile)
-    if ($code -ne 0) { throw "sebtype-configurator --setup-windows user-save failed (exit $code)" }
+    $res = Invoke-Configurator @('--setup-windows', 'user-save', '--snapshot-file', $snapFile)
+    foreach ($line in $res.Lines) { Write-Output $line }
+    if ($res.Code -ne 0) { throw "sebtype-configurator --setup-windows user-save failed (exit $($res.Code))" }
     Stop-Transcript | Out-Null
     exit 0
   }
 
   $prepArgs = @('--setup-windows', 'user-prepare', '--snapshot-file', $snapFile, '--plan-out', $planFile)
   if ($Undo) { $prepArgs += '--undo' } elseif ($Languages) { $prepArgs += @('--languages', $Languages) }
-  $code = Invoke-Configurator $prepArgs
-  if ($code -ne 0) { throw "sebtype-configurator --setup-windows user-prepare failed (exit $code)" }
+  $res = Invoke-Configurator $prepArgs
+  foreach ($line in $res.Lines) { Write-Output $line }
+  if ($res.Code -ne 0) { throw "sebtype-configurator --setup-windows user-prepare failed (exit $($res.Code))" }
 
   $plan = [IO.File]::ReadAllText($planFile, [Text.UTF8Encoding]::new($false)) | ConvertFrom-Json
   if ($plan.NothingToUndo) {
@@ -169,10 +175,11 @@ try {
   if ($Undo) {
     $undoArgs = @('--setup-windows', 'user-undo')
     if ($plan.Unsent) { $undoArgs += '--unsent' }
-    $code = Invoke-Configurator $undoArgs
-    if ($code -notin 0, 2, 10, 12) { throw "sebtype-configurator --setup-windows user-undo failed (exit $code)" }
-    $warned = $code -in 10, 12
-    $exitCode = if ($code -in 2, 12) { 2 } else { 0 }
+    $res = Invoke-Configurator $undoArgs
+    foreach ($line in $res.Lines) { Write-Output $line }
+    if ($res.Code -notin 0, 2, 10, 12) { throw "sebtype-configurator --setup-windows user-undo failed (exit $($res.Code))" }
+    $warned = $res.Code -in 10, 12
+    $exitCode = if ($res.Code -in 2, 12) { 2 } else { 0 }
     Remove-UserFolder $warned
     exit $exitCode
   }
@@ -181,10 +188,11 @@ try {
   if ($Languages) { $applyArgs += @('--languages', $Languages) }
   if ($plan.Unsent) { $applyArgs += '--unsent' }
   if ($plan.Redeploy) { $applyArgs += '--redeploy' }
-  $code = Invoke-Configurator $applyArgs
-  if ($code -notin 0, 2) { throw "sebtype-configurator --setup-windows user-apply failed (exit $code)" }
+  $res = Invoke-Configurator $applyArgs
+  foreach ($line in $res.Lines) { Write-Output $line }
+  if ($res.Code -notin 0, 2) { throw "sebtype-configurator --setup-windows user-apply failed (exit $($res.Code))" }
   Stop-Transcript | Out-Null
-  exit $code
+  exit $res.Code
 } finally {
   Remove-Item $snapFile, $planFile -Force -ErrorAction SilentlyContinue
 }

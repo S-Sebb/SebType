@@ -10,10 +10,10 @@
 use crate::setup_common::{
     compute_default_im_action, compute_removed_languages, compute_win_target_languages,
     filter_sebtype_tips, format_win_languages, parse_win_languages, parse_win_snapshot,
-    remove_dir_if_empty, remove_ja_words, remove_zh_words, restore_unsynced_words, timestamp_now,
-    update_check_task_xml, WinSetupState, WinSnapshot, WinUserPlan, WIN_CLSID, WIN_EN_CLSID,
-    WIN_EN_PROFILE, WIN_JA_PROFILE, WIN_MOZC_CLSID, WIN_TOGGLE_NAMES, WIN_WEASEL_CLSID,
-    WIN_ZH_PROFILE,
+    remove_dir_if_empty, remove_ja_words, remove_zh_words, restore_unsynced_words,
+    sync_before_removal_with, timestamp_now, update_check_task_xml, WinSetupState, WinSnapshot,
+    WinUserPlan, WIN_CLSID, WIN_EN_CLSID, WIN_EN_PROFILE, WIN_JA_PROFILE, WIN_MOZC_CLSID,
+    WIN_TOGGLE_NAMES, WIN_WEASEL_CLSID, WIN_ZH_PROFILE,
 };
 use std::{
     collections::BTreeMap,
@@ -47,7 +47,6 @@ mod win32 {
     const REG_EXPAND_SZ: u32 = 2;
     const REG_DWORD: u32 = 4;
     const ERROR_SUCCESS: u32 = 0;
-    const ERROR_NO_MORE_ITEMS: u32 = 259;
 
     const SPI_SETLANGTOGGLE: u32 = 0x005B;
     const CRED_TYPE_GENERIC: u32 = 1;
@@ -344,12 +343,10 @@ mod win32 {
                     ptr::null_mut(),
                 )
             };
-            if rc == ERROR_NO_MORE_ITEMS {
+            if rc != ERROR_SUCCESS {
                 break;
             }
-            if rc == ERROR_SUCCESS {
-                out.push(String::from_utf16_lossy(&buf[..len as usize]));
-            }
+            out.push(String::from_utf16_lossy(&buf[..len as usize]));
             idx += 1;
         }
         out
@@ -585,8 +582,11 @@ fn run_machine(undo: bool, want: &[String]) -> Result<(), String> {
                         .creation_flags(NO_WINDOW)
                         .status();
                 }
-                for _ in 0..60 {
-                    if !win32::reg_key_exists(HKEY_LOCAL_MACHINE, WEASEL_UNINST) {
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while Instant::now() < deadline {
+                    let key_gone = !win32::reg_key_exists(HKEY_LOCAL_MACHINE, WEASEL_UNINST);
+                    let root_gone = !Path::new(&root).exists();
+                    if key_gone && root_gone {
                         break;
                     }
                     thread::sleep(Duration::from_secs(1));
@@ -799,11 +799,10 @@ fn run_user_prepare(
     let removed = compute_removed_languages(&state.chosen, want);
     let mut unsent = false;
     if !removed.is_empty() && paths.sync_file.is_file() {
-        let code = match crate::sync::run(true) {
-            Ok(_) => 0,
-            Err(_) => 1,
-        };
-        unsent = code != 0;
+        let (is_unsent, code) = sync_before_removal_with(crate::migrate_learning, || {
+            crate::sync::run(true).map(|_| ()).map_err(|_| ())
+        });
+        unsent = is_unsent;
         let verb = if unsent { "sync failed" } else { "synced" };
         println!("user: {verb} before learned words are deleted (exit {code})");
     }

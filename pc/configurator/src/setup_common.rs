@@ -3,7 +3,6 @@
 //!
 //! Kept platform-independent so every state machine, parser, rewriter, planner, and
 //! backup/restore helper compiles and runs unit tests on both Linux and Windows CI.
-#![allow(dead_code)]
 
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{
@@ -23,6 +22,7 @@ pub fn timestamp_now() -> String {
 
 /// Finds the lexicographically oldest backup folder under `backups_dir` containing `name`
 /// (matching regular files and symlinks, including dangling symlinks).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn oldest_backup_file(backups_dir: &Path, name: &str) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = fs::read_dir(backups_dir)
         .ok()?
@@ -44,6 +44,7 @@ pub fn oldest_backup_file(backups_dir: &Path, name: &str) -> Option<PathBuf> {
 
 /// Computes the archive destination for `backups_dir` after `--undo-all`, appending `_2`, `_3`, ...
 /// if the path already exists.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn next_archive_path(backups_dir: &Path, stamp: &str) -> PathBuf {
     let base = format!("{}-until-{stamp}", backups_dir.display());
     let first = PathBuf::from(&base);
@@ -61,6 +62,7 @@ pub fn next_archive_path(backups_dir: &Path, stamp: &str) -> PathBuf {
 }
 
 /// Removes `dir` if it exists and contains no entries.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn remove_dir_if_empty(dir: &Path) -> io::Result<bool> {
     if !dir.is_dir() {
         return Ok(false);
@@ -73,6 +75,7 @@ pub fn remove_dir_if_empty(dir: &Path) -> io::Result<bool> {
 }
 
 /// Recursively copies `src` directory into `dst`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
@@ -90,6 +93,7 @@ pub fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 /// Moves `src` to `dst`, falling back to recursive copy + remove across filesystems.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn move_path(src: &Path, dst: &Path) -> io::Result<()> {
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)?;
@@ -253,6 +257,7 @@ pub fn extract_imfile_xmod(text: &str) -> Option<String> {
 
 // --- WeChat .desktop Exec= tokenizer & rewriter ---
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn tokenize_exec(s: &str) -> Vec<(usize, usize, &str)> {
     let bytes = s.as_bytes();
     let n = bytes.len();
@@ -306,6 +311,7 @@ fn tokenize_exec(s: &str) -> Vec<(usize, usize, &str)> {
     tokens
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn unquote_simple(tok: &str) -> &str {
     let b = tok.as_bytes();
     if b.len() >= 2 && b[0] == b[b.len() - 1] && (b[0] == b'"' || b[0] == b'\'') {
@@ -315,6 +321,7 @@ fn unquote_simple(tok: &str) -> &str {
     }
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn valid_env_name(name: &str) -> bool {
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
@@ -324,6 +331,7 @@ fn valid_env_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_assignment(tok: &str) -> Option<&str> {
     if let Some(inner) = tok.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
         let (key, val) = inner.split_once('=')?;
@@ -357,6 +365,7 @@ fn parse_assignment(tok: &str) -> Option<&str> {
     valid_env_name(key).then_some(key)
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_env_prefix(tokens: &[(usize, usize, &str)]) -> (bool, usize) {
     if tokens.is_empty() {
         return (false, 0);
@@ -405,12 +414,14 @@ fn parse_env_prefix(tokens: &[(usize, usize, &str)]) -> (bool, usize) {
     (true, i)
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn is_shell_delim(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b';' | b'&' | b'|' | b'(' | b')' | b'\'' | b'"')
 }
 
 /// Replaces inline `QT_IM_MODULE=fcitx[5]` and `IBUS_USE_PORTAL=0` inside a `sh -c "..."`
 /// command string (matching `SHELL_QT_RE` and `SHELL_PORTAL_RE` in the original Python helper).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn replace_shell_assign(raw: &str, key: &str, values: &[&str], replacement: &str) -> String {
     let bytes = raw.as_bytes();
     let mut out = String::with_capacity(raw.len());
@@ -461,6 +472,7 @@ fn replace_shell_assign(raw: &str, key: &str, values: &[&str], replacement: &str
     out
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn rewrite_shell_cmd(cmd_str: &str, cmd_tokens: &[(usize, usize, &str)]) -> String {
     if cmd_tokens.is_empty() {
         return cmd_str.to_string();
@@ -500,6 +512,7 @@ fn rewrite_shell_cmd(cmd_str: &str, cmd_tokens: &[(usize, usize, &str)]) -> Stri
 
 /// Rewrites one `Exec=` value (without the `Exec=` prefix) so WeChat runs with
 /// `QT_IM_MODULE=ibus IBUS_USE_PORTAL=1`, preserving other `env` flags and variables.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn rewrite_wechat_exec(body: &str) -> String {
     let tokens = tokenize_exec(body);
     if tokens.is_empty() {
@@ -580,6 +593,7 @@ pub fn rewrite_wechat_exec(body: &str) -> String {
 
 /// Rewrites every `Exec=` line in a WeChat `.desktop` file; returns `Some(new_text)` only when the
 /// content changed.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn rewrite_wechat_desktop_text(orig: &str) -> Option<String> {
     let mut out = String::with_capacity(orig.len() + 64);
     for chunk in orig.split_inclusive('\n') {
@@ -621,8 +635,10 @@ pub fn insert_desktop_managed_marker(text: &str) -> String {
 
 // --- Legacy Fcitx5 profile cleanup & 0.4.x undo restoration ---
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 type IniSections = Vec<(String, Vec<String>)>;
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_ini_sections(text: &str) -> IniSections {
     let mut secs: IniSections = Vec::new();
     for raw in text.lines() {
@@ -638,6 +654,7 @@ fn parse_ini_sections(text: &str) -> IniSections {
     secs
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn ini_kv(lines: &[String]) -> BTreeMap<&str, &str> {
     let mut map = BTreeMap::new();
     for l in lines {
@@ -648,12 +665,14 @@ fn ini_kv(lines: &[String]) -> BTreeMap<&str, &str> {
     map
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_group_header(sec: &str) -> Option<usize> {
     sec.strip_prefix("Groups/")
         .filter(|rest| !rest.contains('/'))
         .and_then(|n| n.parse().ok())
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_group_item(sec: &str) -> Option<(usize, usize)> {
     let rest = sec.strip_prefix("Groups/")?;
     let (g, tail) = rest.split_once("/Items/")?;
@@ -663,6 +682,7 @@ fn parse_group_item(sec: &str) -> Option<(usize, usize)> {
     Some((g.parse().ok()?, tail.parse().ok()?))
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn extract_fcitx5_groups(secs: &IniSections) -> Vec<(Vec<String>, Vec<Vec<String>>)> {
     let mut groups: BTreeMap<usize, (Vec<String>, BTreeMap<usize, Vec<String>>)> = BTreeMap::new();
     for (name, lines) in secs {
@@ -678,6 +698,7 @@ fn extract_fcitx5_groups(secs: &IniSections) -> Vec<(Vec<String>, Vec<Vec<String
         .collect()
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn ini_unquote(v: Option<&str>) -> Option<String> {
     let v = v?;
     let bytes = v.as_bytes();
@@ -707,6 +728,7 @@ fn ini_unquote(v: Option<&str>) -> Option<String> {
     }
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn tsv_unescape(v: &str) -> String {
     let mut out = String::with_capacity(v.len());
     let mut chars = v.chars();
@@ -728,6 +750,7 @@ fn tsv_unescape(v: &str) -> String {
 /// Removes any stale `Name=sebtype` entry from legacy `~/.config/fcitx5/profile`, falling back to
 /// `keyboard-<Default Layout>` if a group becomes empty and repairing `DefaultIM`.
 /// Returns `None` if `Name=sebtype` is not present.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn clean_fcitx5_profile_text(text: &str) -> Option<String> {
     if !text.lines().any(|l| l == "Name=sebtype") {
         return None;
@@ -790,6 +813,7 @@ pub fn clean_fcitx5_profile_text(text: &str) -> Option<String> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub enum RestoreProfileOutcome {
     Unchanged,
     RemoveFile,
@@ -798,6 +822,7 @@ pub enum RestoreProfileOutcome {
 
 /// Restores legacy 0.4.x Fcitx5 groups & items from `groups.tsv` and sorted backup `profile`
 /// snapshots during `--undo-all`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn restore_fcitx5_profile_text(
     current_text: &str,
     backup_profiles: &[String],
@@ -1154,6 +1179,10 @@ pub fn linux_session_warnings(s: &LinuxSessionCheck) -> Vec<String> {
 // ============================================================================
 // Windows setup state, language-list planning, unsynced words, and task XML
 // ============================================================================
+
+#[cfg_attr(not(windows), allow(dead_code))]
+mod win_common {
+use super::*;
 
 pub const WIN_CLSID: &str = "{D4E5C593-4F73-475F-936C-0E29A6FE7A02}";
 pub const WIN_EN_CLSID: &str = "{5F3A9C1E-2B74-4D8A-9E61-7C4B8A1D3E05}";
@@ -1557,7 +1586,27 @@ pub fn restore_unsynced_words(
     Ok(restored)
 }
 
+/// Runs store/learning migration before removal sync so legacy Rime/Mozc learned words are migrated
+/// into SebType's stores before sync exports them. If either migration or sync fails, returns
+/// `(unsent = true, exit_code = 1)` so unmigrated or unsynced words are preserved rather than deleted.
+pub fn sync_before_removal_with(
+    migrate: impl FnOnce() -> io::Result<()>,
+    sync: impl FnOnce() -> Result<(), ()>,
+) -> (bool, i32) {
+    let migrate_ok = match migrate() {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("learning: {e}");
+            false
+        }
+    };
+    let sync_ok = sync().is_ok();
+    let unsent = !migrate_ok || !sync_ok;
+    (unsent, i32::from(unsent))
+}
+
 /// Cleans up Chinese learned words and optional legacy Rime folder/backup when `zh` is removed.
+/// Validates any referenced `RimeBackup` directory before modifying live user data.
 /// Returns `(description, kept_any)`.
 pub fn remove_zh_words(
     state: &WinSetupState,
@@ -1566,6 +1615,18 @@ pub fn remove_zh_words(
     unsynced_dir: &Path,
     unsent: bool,
 ) -> io::Result<(String, bool)> {
+    if let Some(rime_backup) = state.rime_backup() {
+        let backup_path = Path::new(rime_backup);
+        if !backup_path.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "legacy Rime backup folder is missing, refusing to delete live Rime data: {}",
+                    backup_path.display()
+                ),
+            ));
+        }
+    }
     let zh_res = remove_or_keep_words(zh_user, unsynced_dir, "Chinese", unsent)?;
     let mut kept = zh_res.was_kept();
     let mut desc = zh_res.description();
@@ -1575,10 +1636,7 @@ pub fn remove_zh_words(
             kept = true;
             desc = format!("{desc}; legacy Rime {}", rime_res.description());
         }
-        let backup_path = Path::new(rime_backup);
-        if backup_path.is_dir() {
-            copy_dir_recursive(backup_path, rime_user)?;
-        }
+        copy_dir_recursive(Path::new(rime_backup), rime_user)?;
     } else if rime_user.join("sebtype-data.txt").exists() {
         let rime_res = remove_or_keep_words(rime_user, unsynced_dir, "Rime", unsent)?;
         if rime_res.was_kept() {
@@ -1590,6 +1648,7 @@ pub fn remove_zh_words(
 }
 
 /// Cleans up Japanese learned words and optional legacy Mozc folder/backup when `ja` is removed.
+/// Validates any referenced `MozcBackup` directory before modifying live user data.
 /// Returns `(description, kept_any)`.
 pub fn remove_ja_words(
     state: &WinSetupState,
@@ -1598,6 +1657,20 @@ pub fn remove_ja_words(
     unsynced_dir: &Path,
     unsent: bool,
 ) -> io::Result<(String, bool)> {
+    if state.has_mozc_backup_prop() {
+        if let Some(mozc_backup) = state.mozc_backup() {
+            let backup_path = Path::new(mozc_backup);
+            if !backup_path.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!(
+                        "legacy Mozc backup folder is missing, refusing to delete live Mozc data: {}",
+                        backup_path.display()
+                    ),
+                ));
+            }
+        }
+    }
     let ja_res = remove_or_keep_words(ja_user, unsynced_dir, "Japanese", unsent)?;
     let mut kept = ja_res.was_kept();
     let mut desc = ja_res.description();
@@ -1608,10 +1681,7 @@ pub fn remove_ja_words(
                 kept = true;
                 desc = format!("{desc}; legacy Mozc {}", mozc_res.description());
             }
-            let backup_path = Path::new(mozc_backup);
-            if backup_path.is_dir() {
-                copy_dir_recursive(backup_path, mozc_user)?;
-            }
+            copy_dir_recursive(Path::new(mozc_backup), mozc_user)?;
         } else if mozc_user.exists() {
             let mozc_res = remove_or_keep_words(mozc_user, unsynced_dir, "Mozc", unsent)?;
             if mozc_res.was_kept() {
@@ -1661,6 +1731,10 @@ pub fn update_check_task_xml(configurator_exe: &Path, user_id: &str) -> String {
 "#
     )
 }
+} // mod win_common
+
+#[cfg_attr(not(windows), allow(unused_imports))]
+pub use win_common::*;
 
 #[cfg(test)]
 mod tests {
@@ -1992,5 +2066,74 @@ mod tests {
             "<Command>C:\\Program Files\\A&amp;B\\sebtype-configurator.exe</Command><Arguments>--check-updates</Arguments>"
         ));
         assert!(xml.contains("<DaysInterval>1</DaysInterval>"));
+    }
+
+    #[test]
+    fn windows_sync_before_removal_migrates_first_and_marks_unsent_on_migration_error() {
+        use std::cell::RefCell;
+        let order = RefCell::new(Vec::new());
+        let (unsent, code) = sync_before_removal_with(
+            || {
+                order.borrow_mut().push("migrate");
+                Ok(())
+            },
+            || {
+                order.borrow_mut().push("sync");
+                Ok(())
+            },
+        );
+        assert_eq!(*order.borrow(), vec!["migrate", "sync"]);
+        assert!(!unsent && code == 0);
+
+        // Migration failure must mark words unsent even if sync succeeds so unmigrated legacy words stay safe.
+        let (unsent, code) = sync_before_removal_with(
+            || Err(io::Error::other("corrupt leveldb")),
+            || Ok(()),
+        );
+        assert!(unsent && code == 1);
+
+        // Sync failure marks words unsent.
+        let (unsent, code) = sync_before_removal_with(|| Ok(()), || Err(()));
+        assert!(unsent && code == 1);
+    }
+
+    #[test]
+    fn windows_remove_words_refuses_to_delete_live_data_when_legacy_backup_missing() {
+        let dir = test_tmp("win-missing-backup");
+        let zh = dir.join("SebType/chinese");
+        let ja = dir.join("SebType/japanese");
+        let rime = dir.join("Rime");
+        let mozc = dir.join("Mozc");
+        let unsynced = dir.join("unsynced");
+        fs::create_dir_all(&zh).unwrap();
+        fs::create_dir_all(&ja).unwrap();
+        fs::create_dir_all(&rime).unwrap();
+        fs::create_dir_all(&mozc).unwrap();
+        fs::write(zh.join("zh_learned.tsv"), "zh").unwrap();
+        fs::write(rime.join("live.txt"), "rime").unwrap();
+        fs::write(ja.join("ja_learned.tsv"), "ja").unwrap();
+        fs::write(mozc.join("user_dictionary.db"), "mozc").unwrap();
+
+        let mut state = WinSetupState::default();
+        state.extra.insert(
+            "RimeBackup".into(),
+            serde_json::Value::String(dir.join("nonexistent-rime-bak").display().to_string()),
+        );
+        state.extra.insert(
+            "MozcBackup".into(),
+            serde_json::Value::String(dir.join("nonexistent-mozc-bak").display().to_string()),
+        );
+
+        let err = remove_zh_words(&state, &zh, &rime, &unsynced, false).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(zh.join("zh_learned.tsv").is_file(), "live zh data must remain intact");
+        assert!(rime.join("live.txt").is_file(), "live rime data must remain intact");
+
+        let err = remove_ja_words(&state, &ja, &mozc, &unsynced, false).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(ja.join("ja_learned.tsv").is_file(), "live ja data must remain intact");
+        assert!(mozc.join("user_dictionary.db").is_file(), "live mozc data must remain intact");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
