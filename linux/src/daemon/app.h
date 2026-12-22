@@ -1,7 +1,7 @@
 // SebType standalone Linux daemon host adapter over sebtype::Core. Apache-2.0, SebType.
 #pragma once
 
-#include <sebtype/core.h>
+#include <sebtype_capi.hpp>
 #include <systemd/sd-event.h>
 
 #include <atomic>
@@ -145,7 +145,7 @@ class SebTypeApp {
   static Lang langFromId(const std::string &id);
 
  private:
-  std::unique_ptr<Engine> makeEngine(Lang lang);
+  EngineHandle makeEngine(Lang lang);
   void notifyModelReady(Lang lang);
   void modelReady(Lang lang);
   void whenIdle(Core::Chore chore, std::function<void()> work);

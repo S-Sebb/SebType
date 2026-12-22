@@ -2,7 +2,7 @@
 // Written from scratch for SebType. Apache-2.0, SebType.
 #pragma once
 
-#include <sebtype/types.h>
+#include <sebtype_capi.hpp>
 #include <systemd/sd-bus.h>
 #include <systemd/sd-event.h>
 

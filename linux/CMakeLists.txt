@@ -1,25 +1,46 @@
-# SebType's standalone Linux input method daemon (/usr/bin/sebtype-im) over SebType's core (../core).
-# Built by build.sh into the sebtype RPM. Zero Fcitx5, 100% Apache-2.0.
+# SebType's standalone Linux input method daemon (/usr/bin/sebtype-im) over pure-Rust sebtype-capi
+# (../crates/sebtype-capi). Built by build.sh into the sebtype RPM. Zero Fcitx5, 100% Apache-2.0.
 cmake_minimum_required(VERSION 3.24)
 project(sebtype-linux C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-option(SEBTYPE_TESTS "Build the core's unit tests" ON)
-# SebType's own zero-GPL 中文 Pinyin (#564), Wubi 86 (#738), and 日本語 KanaKanjiEngine (#565) + models
-# (#495, #565, #790) on sebtype-rt (zero external deps, runtime AVX2/scalar dispatch): zero librime, zero Mozc.
-set(SEBTYPE_PINYIN ON CACHE BOOL "" FORCE)
-set(SEBTYPE_WUBI ON CACHE BOOL "" FORCE)
-set(SEBTYPE_JAPANESE ON CACHE BOOL "" FORCE)
-set(SEBTYPE_CHINESE_MODEL ON CACHE BOOL "" FORCE)
-set(SEBTYPE_JAPANESE_MODEL ON CACHE BOOL "" FORCE)
-set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+option(SEBTYPE_TESTS "Build the Linux daemon's unit tests" ON)
+set(SEBTYPE_CAPI_LIB "" CACHE FILEPATH "Prebuilt libsebtype_capi.a (if empty, built via cargo)")
+option(SEBTYPE_CARGO_OFFLINE "Pass --offline to cargo when building libsebtype_capi.a" OFF)
 
 if(SEBTYPE_TESTS)
   enable_testing()
 endif()
-add_subdirectory(../core core)
+
+set(SEBTYPE_CAPI_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../crates/sebtype-capi/include")
+if(SEBTYPE_CAPI_LIB)
+  set(SEBTYPE_CAPI_ARCHIVE "${SEBTYPE_CAPI_LIB}")
+else()
+  find_program(CARGO_EXECUTABLE cargo REQUIRED)
+  set(SEBTYPE_CAPI_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/capi-target")
+  set(SEBTYPE_CAPI_ARCHIVE "${SEBTYPE_CAPI_TARGET_DIR}/release/libsebtype_capi.a")
+  set(SEBTYPE_CARGO_ARGS build --release --locked -p sebtype-capi --target-dir "${SEBTYPE_CAPI_TARGET_DIR}")
+  if(SEBTYPE_CARGO_OFFLINE)
+    list(APPEND SEBTYPE_CARGO_ARGS --offline)
+  endif()
+  add_custom_target(sebtype-capi-build
+    COMMAND "${CMAKE_COMMAND}" -E env CARGO_PROFILE_RELEASE_PANIC=unwind "${CARGO_EXECUTABLE}" ${SEBTYPE_CARGO_ARGS}
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
+    BYPRODUCTS "${SEBTYPE_CAPI_ARCHIVE}"
+    COMMENT "Building pure-Rust libsebtype_capi.a via cargo"
+    USES_TERMINAL)
+endif()
+
+add_library(sebtype-capi STATIC IMPORTED)
+set_target_properties(sebtype-capi PROPERTIES
+  IMPORTED_LOCATION "${SEBTYPE_CAPI_ARCHIVE}"
+  INTERFACE_INCLUDE_DIRECTORIES "${SEBTYPE_CAPI_INCLUDE_DIR}")
+target_link_libraries(sebtype-capi INTERFACE pthread dl m)
+if(TARGET sebtype-capi-build)
+  add_dependencies(sebtype-capi sebtype-capi-build)
+endif()
 
 include(GNUInstallDirs)
 find_package(PkgConfig REQUIRED)
@@ -98,8 +119,7 @@ add_library(sebtype-daemon-lib STATIC
 target_compile_options(sebtype-daemon-lib PRIVATE -Wall -Wextra)
 target_include_directories(sebtype-daemon-lib PUBLIC src/daemon)
 target_link_libraries(sebtype-daemon-lib PUBLIC
-  sebtype-pinyin sebtype-wubi sebtype-chinese sebtype_zh_lm
-  sebtype-japanese sebtype-japanese-model
+  sebtype-capi
   sebtype-wayland-protocols
   PkgConfig::SYSTEMD PkgConfig::PNG
   PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON
@@ -110,7 +130,7 @@ add_executable(sebtype-im src/daemon/main.cpp)
 set_target_properties(sebtype-im PROPERTIES INSTALL_RPATH_USE_LINK_PATH OFF)
 target_compile_options(sebtype-im PRIVATE -Wall -Wextra)
 target_compile_definitions(sebtype-im PRIVATE SEBTYPE_VERSION="${SEBTYPE_VERSION_STR}")
-target_link_options(sebtype-im PRIVATE -Wl,--as-needed)
+target_link_options(sebtype-im PRIVATE -Wl,--as-needed -Wl,--gc-sections)
 target_link_libraries(sebtype-im PRIVATE sebtype-daemon-lib)
 
 if(SEBTYPE_TESTS)

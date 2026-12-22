@@ -4,7 +4,7 @@
 
 #include "app.h"
 
-#include <sebtype/types.h>
+#include <sebtype_capi.hpp>
 #include <systemd/sd-event.h>
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>

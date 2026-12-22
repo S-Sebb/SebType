@@ -8,7 +8,11 @@ on:
       - Cargo.toml
       - Cargo.lock
       - crates/**
+      - data/chinese/zh.dict
+      - data/japanese/ja.dict
       - data/wubi/wb86.dict
+      - engines/sebtype-lm/chinese.sblm
+      - engines/sebtype-lm/japanese.sblm
       - .github/workflows/rust-crates.yml
   push:
     branches: [main]
@@ -39,14 +43,14 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          RUSTFLAGS="-D warnings" cargo test --profile ci-test --locked -p sebtype-core -p sebtype-wubi
-          RUSTFLAGS="-D warnings" cargo check --release --locked -p sebtype-core -p sebtype-wubi
+          RUSTFLAGS="-D warnings" cargo test --profile ci-test --locked -p sebtype-core -p sebtype-wubi -p sebtype-capi
+          RUSTFLAGS="-D warnings" cargo check --release --locked -p sebtype-core -p sebtype-wubi -p sebtype-capi
       - name: Test crates (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $env:RUSTFLAGS = '-D warnings'
-          cargo test --profile ci-test --locked -p sebtype-core -p sebtype-wubi
+          cargo test --profile ci-test --locked -p sebtype-core -p sebtype-wubi -p sebtype-capi
           if ($LASTEXITCODE) { throw "crate tests failed ($LASTEXITCODE)" }
-          cargo check --release --locked -p sebtype-core -p sebtype-wubi
+          cargo check --release --locked -p sebtype-core -p sebtype-wubi -p sebtype-capi
           if ($LASTEXITCODE) { throw "crate release check failed ($LASTEXITCODE)" }

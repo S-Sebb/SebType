@@ -6,7 +6,7 @@
 
 #include <cairo/cairo.h>
 #include <gtest/gtest.h>
-#include <sebtype/keycap.h>
+#include <sebtype_capi.hpp>
 
 #include <algorithm>
 #include <cmath>

@@ -1,12 +1,14 @@
-# SebType's standalone Linux input method (#190, #789): /usr/bin/sebtype-im over SebType's core (core/, linux/),
+# SebType's standalone Linux input method (#190, #789, #870): /usr/bin/sebtype-im over pure-Rust
+# crates/sebtype-capi (sebtype-core, sebtype-pinyin, sebtype-wubi, sebtype-japanese, sebtype-lm) and linux/,
 # hosting SebType's own zero-GPL 中文 Pinyin (#564), optional Wubi 86 (#738), and 日本語 KanaKanjiEngine (#565)
 # (data/chinese/zh.dict, data/wubi/wb86.dict, data/japanese/ja.dict), with SebType's Chinese and Japanese
-# models (core/src/chinese.cpp, core/src/japanese_model.cpp on sebtype-rt, chinese.sblm, japanese.sblm).
+# models (chinese.sblm, japanese.sblm).
 # With it, what setup's user part installs into each account (#421), in %%{_libexecdir}/sebtype: setup itself
 # (sebtype-setup) and the Configurator (pc/configurator), so a PC with this package needs no checkout or build tools.
-# sebtype-rt is linked statically into sebtype-im with zero external ML deps: the package needs no soname a
-# Fedora release can drop, only ABI-stable core OS libraries (glibc, GCC, systemd, wayland-client, xkbcommon,
-# xcb, cairo, pango, libpng, fontconfig), so Fedora system upgrades go through cleanly.
+# libsebtype_capi.a is linked statically into sebtype-im with zero third-party Rust crates or external ML deps:
+# the package needs no soname a Fedora release can drop, only ABI-stable core OS libraries (glibc, GCC,
+# systemd, wayland-client, xkbcommon, xcb, cairo, pango, libpng, fontconfig), so Fedora system upgrades go
+# through cleanly.
 # build.sh sets the version, release, and cache_root (which keeps the crates and cached components).
 
 # Per-component cache hashes passed by build.sh (#727); defaults keep rpmspec queries working standalone.
@@ -91,11 +93,67 @@ publish_component() {
   fi
 }
 
-# 1. SebType core + sebtype-rt + standalone sebtype-im daemon + unit tests (Pinyin + Wubi 86 + Japanese + models).
+# 1. Pure-Rust libsebtype_capi.a (core + Pinyin + Wubi 86 + Japanese + LM; zero third-party crates, built
+#    100% offline with --locked even when configurator's crates.io cache is absent) and standalone sebtype-im
+#    daemon + unit tests. CARGO_PROFILE_RELEASE_PANIC=unwind keeps catch_unwind active at the FFI boundary.
 t=$SECONDS
+mkdir -p build/capi-ws
+python3 - <<'PY'
+import os
+import re
+import tomllib
+from pathlib import Path
+
+root = Path.cwd()
+ws_dir = root / "build/capi-ws"
+# Walk sebtype-capi's transitive local path [dependencies] closure so future workspace crates
+# outside crates/ or with third-party deps never affect this offline build.
+visited_dirs = set()
+pkg_names = set()
+queue = [root / "crates/sebtype-capi"]
+while queue:
+    crate_dir = queue.pop().resolve()
+    if crate_dir in visited_dirs:
+        continue
+    visited_dirs.add(crate_dir)
+    manifest = tomllib.loads((crate_dir / "Cargo.toml").read_text(encoding="utf-8"))
+    pkg_names.add(manifest["package"]["name"])
+    for dep in manifest.get("dependencies", {}).values():
+        if isinstance(dep, dict) and "path" in dep:
+            queue.append(crate_dir / dep["path"])
+
+members = sorted(d.relative_to(root).as_posix() for d in visited_dirs)
+for top in sorted({m.split("/")[0] for m in members}):
+    link = ws_dir / top
+    if link.is_symlink() or link.exists():
+        link.unlink()
+    os.symlink(root / top, link)
+root_toml = (root / "Cargo.toml").read_text(encoding="utf-8")
+profile_idx = root_toml.find("\n[profile.")
+profiles = root_toml[profile_idx + 1:] if profile_idx >= 0 else ""
+members_block = ",\n".join(f'    "{m}"' for m in members)
+ws_toml = f'[workspace]\nresolver = "2"\nmembers = [\n{members_block},\n]\n\n{profiles}'
+(ws_dir / "Cargo.toml").write_text(ws_toml, encoding="utf-8")
+
+# Filter root Cargo.lock to only the transitive local closure: any accidental third-party
+# dependency in sebtype-capi fails --locked --offline immediately.
+lock_text = (root / "Cargo.lock").read_text(encoding="utf-8")
+parts = lock_text.split("\n[[package]]\n")
+kept = []
+for blk in parts[1:]:
+    m = re.match(r'name = "([^"]+)"', blk)
+    if m and m.group(1) in pkg_names:
+        kept.append("[[package]]\n" + blk)
+(ws_dir / "Cargo.lock").write_text(parts[0] + "\n" + "\n".join(kept), encoding="utf-8")
+PY
+CARGO_PROFILE_RELEASE_PANIC=unwind \
+  RUSTFLAGS="-Cdebuginfo=0 -Cforce-frame-pointers=yes -Clink-arg=-specs=/usr/lib/rpm/redhat/redhat-package-notes" \
+  CARGO_HOME="$PWD/build/capi-cargo-home" \
+  cargo build --release --locked --offline --jobs %{_smp_build_ncpus} \
+  --manifest-path build/capi-ws/Cargo.toml -p sebtype-capi --target-dir build/capi-target
 cmake -S linux -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=%{_prefix} \
   -DCMAKE_INSTALL_LIBDIR=%{_lib} \
-  -DSEBTYPE_PINYIN=ON -DSEBTYPE_WUBI=ON -DSEBTYPE_JAPANESE=ON -DSEBTYPE_JAPANESE_MODEL=ON
+  -DSEBTYPE_CAPI_LIB="$PWD/build/capi-target/release/libsebtype_capi.a"
 ninja -C build -j %{_smp_build_ncpus}
 record_phase sebtype $((SECONDS - t)) built
 

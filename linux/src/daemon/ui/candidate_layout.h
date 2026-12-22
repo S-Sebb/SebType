@@ -3,7 +3,7 @@
 // Apache-2.0, SebType.
 #pragma once
 
-#include <sebtype/expanded_grid.h>
+#include <sebtype_capi.hpp>
 
 #include <cstdint>
 #include <functional>
