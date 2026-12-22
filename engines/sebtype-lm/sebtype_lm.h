@@ -70,6 +70,8 @@ public:
 
     const sblm::Model &rawModel() const { return mModel; }
     const sblm::Session &session() const { return *mSession; }
+    // Releases unused KV/Canon arena pages and temporary scratch buffers while preserving cached context.
+    void trim();
 
 private:
     std::vector<int> tokenize(const std::string &text, bool bos) const;

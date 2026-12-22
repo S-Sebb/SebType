@@ -11,6 +11,15 @@ namespace {
 
 constexpr std::string_view kSpSpace = "\xE2\x96\x81";  // U+2581 "▁"
 
+inline uint64_t hashPiece(std::string_view s) {
+    uint64_t h = 14695981039346656037ULL;
+    for (unsigned char c : s) {
+        h ^= static_cast<uint64_t>(c);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
 size_t utf8CharLen(unsigned char c) {
     if (c < 0x80) return 1;
     if ((c >> 5) == 0x6) return 2;
@@ -69,7 +78,9 @@ void Tokenizer::clear() {
     mText.clear();
     mTypes.clear();
     mScores.clear();
-    mPieceToId.clear();
+    mHashTable.clear();
+    mHashTable.shrink_to_fit();
+    mHashMask = 0;
     for (int &b : mByteToken) b = -1;
 }
 
@@ -99,7 +110,11 @@ bool Tokenizer::init(const SblmHeader &hdr, const uint8_t *vocabData, size_t voc
     mText.resize(static_cast<size_t>(mVocabSize));
     mTypes.resize(static_cast<size_t>(mVocabSize));
     mScores.resize(static_cast<size_t>(mVocabSize));
-    mPieceToId.reserve(static_cast<size_t>(mVocabSize) * 2);
+    // Size flat hash table to next power of 2 >= 2 * vocabSize (~50% max load factor).
+    size_t tableCap = 16;
+    while (tableCap < static_cast<size_t>(mVocabSize) * 2) tableCap <<= 1;
+    mHashTable.assign(tableCap, -1);
+    mHashMask = static_cast<uint32_t>(tableCap - 1);
 
     for (int id = 0; id < mVocabSize; ++id) {
         SblmVocabEntry e{};
@@ -113,7 +128,12 @@ bool Tokenizer::init(const SblmHeader &hdr, const uint8_t *vocabData, size_t voc
         mRaw[static_cast<size_t>(id)] = raw;
         mTypes[static_cast<size_t>(id)] = ptype;
         mScores[static_cast<size_t>(id)] = e.score;
-        mPieceToId.emplace(raw, id);
+        uint32_t slot = static_cast<uint32_t>(hashPiece(raw)) & mHashMask;
+        while (mHashTable[slot] >= 0) {
+            if (mRaw[static_cast<size_t>(mHashTable[slot])] == raw) break;
+            slot = (slot + 1) & mHashMask;
+        }
+        if (mHashTable[slot] < 0) mHashTable[slot] = id;
 
         uint8_t byteVal = 0;
         if (ptype == PieceType::Byte && parseBytePiece(raw, byteVal)) {
@@ -133,8 +153,14 @@ bool Tokenizer::init(const SblmHeader &hdr, const uint8_t *vocabData, size_t voc
 }
 
 int Tokenizer::findPiece(std::string_view raw) const {
-    const auto it = mPieceToId.find(raw);
-    return it == mPieceToId.end() ? -1 : it->second;
+    if (mHashTable.empty()) return -1;
+    uint32_t slot = static_cast<uint32_t>(hashPiece(raw)) & mHashMask;
+    while (true) {
+        const int32_t id = mHashTable[slot];
+        if (id < 0) return -1;
+        if (mRaw[static_cast<size_t>(id)] == raw) return id;
+        slot = (slot + 1) & mHashMask;
+    }
 }
 
 std::vector<int> Tokenizer::encode(std::string_view text, bool addBos) const {
@@ -151,9 +177,9 @@ std::vector<int> Tokenizer::encodeChar(std::string_view text, bool addBos) const
         const std::string_view ch = text.substr(i, n);
         i += n;
         const std::string_view lookup = (ch == " ") ? kSpSpace : ch;
-        const auto it = mPieceToId.find(lookup);
-        if (it != mPieceToId.end()) {
-            out.push_back(it->second);
+        const int found = findPiece(lookup);
+        if (found >= 0) {
+            out.push_back(found);
             continue;
         }
         for (char c : ch) {
@@ -217,9 +243,8 @@ std::vector<int> Tokenizer::encodeBpe(std::string_view text, bool addBos) const 
         const auto &sr = syms[static_cast<size_t>(right)];
         if (sl.len == 0 || sr.len == 0) return;
         const size_t mlen = sl.len + sr.len;
-        const auto it = mPieceToId.find(normView.substr(sl.start, mlen));
-        if (it == mPieceToId.end()) return;
-        const int id = it->second;
+        const int id = findPiece(normView.substr(sl.start, mlen));
+        if (id < 0) return;
         const PieceType pt = mTypes[static_cast<size_t>(id)];
         if (pt != PieceType::Normal && pt != PieceType::UserDefined) return;
         pq.push({mScores[static_cast<size_t>(id)], left, right, mlen});
@@ -250,9 +275,9 @@ std::vector<int> Tokenizer::encodeBpe(std::string_view text, bool addBos) const 
         const auto &s = syms[static_cast<size_t>(idx)];
         if (s.len == 0) continue;
         const std::string_view piece = normView.substr(s.start, s.len);
-        const auto it = mPieceToId.find(piece);
-        if (it != mPieceToId.end() && mTypes[static_cast<size_t>(it->second)] != PieceType::Unknown) {
-            out.push_back(it->second);
+        const int id = findPiece(piece);
+        if (id >= 0 && mTypes[static_cast<size_t>(id)] != PieceType::Unknown) {
+            out.push_back(id);
         } else {
             for (char c : piece) {
                 const int bt = mByteToken[static_cast<unsigned char>(c)];

@@ -3,6 +3,7 @@
 #include "sblm_model.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
@@ -337,7 +338,83 @@ bool Model::parseMapped(const uint8_t *base, size_t size) {
 }
 
 // ============================================================================
-// Session (512-cell parent[cell] KV-tree arena + batched tree forward)
+// LazyArena (demand-paged anonymous mmap on POSIX, zero eager RSS/PSS faults)
+// ============================================================================
+template <typename T>
+Session::LazyArena<T>::~LazyArena() {
+    release();
+}
+
+template <typename T>
+void Session::LazyArena<T>::allocate(size_t count) {
+    release();
+    if (count == 0) return;
+    mCount = count;
+#ifdef _WIN32
+    mVec.resize(count);
+    mData = mVec.data();
+#else
+    const size_t bytes = count * sizeof(T);
+    void *p = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p != MAP_FAILED) {
+        mMapBase = p;
+        mMapBytes = bytes;
+        mData = static_cast<T *>(p);
+    } else {
+        mVec.resize(count);
+        mData = mVec.data();
+    }
+#endif
+}
+
+template <typename T>
+void Session::LazyArena<T>::release() {
+#ifndef _WIN32
+    if (mMapBase) {
+        ::munmap(mMapBase, mMapBytes);
+        mMapBase = nullptr;
+        mMapBytes = 0;
+    }
+#endif
+    mVec.clear();
+    mVec.shrink_to_fit();
+    mData = nullptr;
+    mCount = 0;
+}
+
+template <typename T>
+void Session::LazyArena<T>::resetPages() {
+#ifndef _WIN32
+    if (mMapBase && mMapBytes > 0) {
+        ::madvise(mMapBase, mMapBytes, MADV_DONTNEED);
+    }
+#endif
+}
+
+template <typename T>
+void Session::LazyArena<T>::discardRange(size_t byteOffset, size_t byteLen) {
+#ifndef _WIN32
+    if (!mMapBase || byteLen == 0) return;
+    static const size_t kPage = [] {
+        const long p = ::sysconf(_SC_PAGESIZE);
+        return p > 0 ? static_cast<size_t>(p) : size_t(4096);
+    }();
+    const size_t start = (byteOffset + kPage - 1) & ~(kPage - 1);
+    const size_t end = std::min(byteOffset + byteLen, mMapBytes) & ~(kPage - 1);
+    if (end > start) {
+        ::madvise(static_cast<uint8_t *>(mMapBase) + start, end - start, MADV_DONTNEED);
+    }
+#else
+    (void)byteOffset;
+    (void)byteLen;
+#endif
+}
+
+template class Session::LazyArena<uint16_t>;
+template class Session::LazyArena<float>;
+
+// ============================================================================
+// Session (parent[cell] KV-tree arena + batched tree forward)
 // ============================================================================
 Session::Session(const Model &model, int threads, bool polling, int maxCells, const KernelOps *kernels)
     : mModel(model),
@@ -347,11 +424,16 @@ Session::Session(const Model &model, int threads, bool polling, int maxCells, co
     const auto &h = mModel.header();
     const size_t kvDim = static_cast<size_t>(h.n_kv_heads) * h.head_dim;
     mCells.resize(static_cast<size_t>(mMaxCells));
-    mKCache.resize(static_cast<size_t>(h.n_layers) * static_cast<size_t>(mMaxCells) * kvDim, 0);
-    mVCache.resize(static_cast<size_t>(h.n_layers) * static_cast<size_t>(mMaxCells) * kvDim, 0);
+    const size_t nWords = (static_cast<size_t>(mMaxCells) + 63) / 64;
+    mFreeBits.assign(nWords, ~uint64_t(0));
+    const int rem = mMaxCells & 63;
+    if (rem != 0) mFreeBits.back() = (uint64_t(1) << rem) - 1;
+
+    mKCache.allocate(static_cast<size_t>(h.n_layers) * static_cast<size_t>(mMaxCells) * kvDim);
+    mVCache.allocate(static_cast<size_t>(h.n_layers) * static_cast<size_t>(mMaxCells) * kvDim);
     if (mModel.hasCanonConv()) {
-        mCanonCache.resize(static_cast<size_t>(h.n_layers) * static_cast<size_t>(mMaxCells) * h.d_model, 0);
-        mCanonScale.resize(static_cast<size_t>(h.n_layers) * static_cast<size_t>(mMaxCells), 1.0f);
+        mCanonCache.allocate(static_cast<size_t>(h.n_layers) * static_cast<size_t>(mMaxCells) * h.d_model);
+        mCanonScale.allocate(static_cast<size_t>(h.n_layers) * static_cast<size_t>(mMaxCells));
     }
     if (mModel.hasNgram()) {
         mNgramCat.resize(3u * h.ngram_dim);
@@ -371,12 +453,16 @@ int32_t Session::allocCell(int32_t token, int32_t parent) {
     }
     if (pos >= static_cast<int32_t>(mModel.header().max_ctx)) return -1;
 
-    for (int i = 0; i < mMaxCells; ++i) {
-        const int idx = (mNextHint + i) % mMaxCells;
-        if (!mCells[static_cast<size_t>(idx)].alive) {
+    // Always allocate the lowest free cell index so active cells stay tightly packed in low
+    // indices and high-index arena pages remain untouched (zero RSS/PSS).
+    for (size_t w = 0; w < mFreeBits.size(); ++w) {
+        if (mFreeBits[w] != 0) {
+            const int bit = std::countr_zero(mFreeBits[w]);
+            const int idx = static_cast<int>(w * 64 + static_cast<size_t>(bit));
+            if (idx >= mMaxCells) return -1;
+            mFreeBits[w] &= ~(uint64_t(1) << bit);
             mCells[static_cast<size_t>(idx)] = {token, parent, pos, true, mNextGen++, parentGen};
             ++mUsedCells;
-            mNextHint = (idx + 1) % mMaxCells;
             return idx;
         }
     }
@@ -386,8 +472,8 @@ int32_t Session::allocCell(int32_t token, int32_t parent) {
 void Session::freeCell(int32_t cell) {
     if (cell >= 0 && cell < mMaxCells && mCells[static_cast<size_t>(cell)].alive) {
         mCells[static_cast<size_t>(cell)].alive = false;
+        mFreeBits[static_cast<size_t>(cell) >> 6] |= (uint64_t(1) << (cell & 63));
         --mUsedCells;
-        mNextHint = cell;
     }
 }
 
@@ -397,8 +483,67 @@ void Session::freeCells(const std::vector<int32_t> &cells) {
 
 void Session::reset() {
     for (auto &c : mCells) c = {};
+    std::fill(mFreeBits.begin(), mFreeBits.end(), ~uint64_t(0));
+    const int rem = mMaxCells & 63;
+    if (rem != 0 && !mFreeBits.empty()) mFreeBits.back() = (uint64_t(1) << rem) - 1;
     mUsedCells = 0;
-    mNextHint = 0;
+    mKCache.resetPages();
+    mVCache.resetPages();
+    mCanonCache.resetPages();
+    mCanonScale.resetPages();
+}
+
+void Session::trim() {
+    if (mUsedCells == 0) {
+        mKCache.resetPages();
+        mVCache.resetPages();
+        mCanonCache.resetPages();
+        mCanonScale.resetPages();
+    } else {
+        int highestAlive = -1;
+        for (int i = mMaxCells - 1; i >= 0; --i) {
+            if (mCells[static_cast<size_t>(i)].alive) {
+                highestAlive = i;
+                break;
+            }
+        }
+        const int tailStart = highestAlive + 1;
+        if (tailStart < mMaxCells) {
+            const auto &h = mModel.header();
+            const size_t kvDim = static_cast<size_t>(h.n_kv_heads) * h.head_dim;
+            const size_t kvStrideBytes = static_cast<size_t>(mMaxCells) * kvDim * sizeof(uint16_t);
+            const size_t kvUsedBytes = static_cast<size_t>(tailStart) * kvDim * sizeof(uint16_t);
+            const size_t kvTailBytes = kvStrideBytes - kvUsedBytes;
+            const size_t canonStrideBytes = static_cast<size_t>(mMaxCells) * h.d_model * sizeof(uint16_t);
+            const size_t canonUsedBytes = static_cast<size_t>(tailStart) * h.d_model * sizeof(uint16_t);
+            const size_t canonTailBytes = canonStrideBytes - canonUsedBytes;
+            for (uint32_t l = 0; l < h.n_layers; ++l) {
+                mKCache.discardRange(static_cast<size_t>(l) * kvStrideBytes + kvUsedBytes, kvTailBytes);
+                mVCache.discardRange(static_cast<size_t>(l) * kvStrideBytes + kvUsedBytes, kvTailBytes);
+                if (mModel.hasCanonConv()) {
+                    mCanonCache.discardRange(static_cast<size_t>(l) * canonStrideBytes + canonUsedBytes, canonTailBytes);
+                }
+            }
+        }
+    }
+    auto releaseBuf = [](auto &v) {
+        v.clear();
+        v.shrink_to_fit();
+    };
+    releaseBuf(mChainBuf);
+    releaseBuf(mChainOff);
+    releaseBuf(mChainLen);
+    releaseBuf(mX);
+    releaseBuf(mNormBuf);
+    releaseBuf(mActQ8);
+    releaseBuf(mQ);
+    releaseBuf(mK);
+    releaseBuf(mV);
+    releaseBuf(mAttnOut);
+    releaseBuf(mAttnScores);
+    releaseBuf(mGate);
+    releaseBuf(mUp);
+    releaseBuf(mTmp);
 }
 
 void Session::computeNgram(int32_t cellId, float *dst) {
@@ -447,18 +592,8 @@ void Session::computeNgram(int32_t cellId, float *dst) {
     lookupRow(m3, h3, mNgramCat.data() + 1 * nd);
     lookupRow(m4, h4, mNgramCat.data() + 2 * nd);
 
-    // Dense projection: [d_model, 3*ngram_dim] F32
-    const int catDim = 3 * nd;
-    const float *proj = mModel.ngramProj();
-    const float *cat = mNgramCat.data();
-    for (int r = 0; r < d; ++r) {
-        const float *wRow = proj + static_cast<size_t>(r) * catDim;
-        float acc = 0.0f;
-        for (int k = 0; k < catDim; ++k) {
-            acc += wRow[k] * cat[k];
-        }
-        mNgramProjBuf[static_cast<size_t>(r)] = acc;
-    }
+    // Dense projection: [d_model, 3*ngram_dim] F32 (SIMD-accelerated)
+    mKernels.matvecF32(mModel.ngramProj(), mNgramCat.data(), mNgramProjBuf.data(), d, 3 * nd);
     mKernels.rmsNorm(mNgramProjBuf.data(), mModel.ngramNorm(), mNgramNormBuf.data(), d, h.rms_norm_eps);
     const float gate = mModel.ngramGate();
     for (int r = 0; r < d; ++r) {
@@ -502,10 +637,12 @@ int Session::evalBatch(const BatchItem *items, int count, std::vector<float> &lo
     const float eps = h.rms_norm_eps;
     const float invSqrtHd = 1.0f / std::sqrt(static_cast<float>(hDim));
 
-    // Validate cells and collect ancestor chains first (verifying every ancestor is alive with
-    // strictly decreasing pos == child.pos - 1, preventing cycles or attendance to freed/reused cells).
+    // Validate cells and collect ancestor chains into flat reusable scratch buffers (zero per-call heap allocs),
+    // verifying every ancestor is alive with strictly decreasing pos == child.pos - 1.
     const size_t M = static_cast<size_t>(count);
-    std::vector<std::vector<int32_t>> chains(M);
+    mChainBuf.clear();
+    mChainOff.resize(M);
+    mChainLen.resize(M);
     size_t maxChainLen = 0;
     for (int m = 0; m < count; ++m) {
         const int32_t c = items[m].cell;
@@ -513,23 +650,25 @@ int Session::evalBatch(const BatchItem *items, int count, std::vector<float> &lo
         const int32_t tok = mCells[static_cast<size_t>(c)].token;
         if (tok < 0 || tok >= V) return -1;
 
-        auto &ch = chains[static_cast<size_t>(m)];
         int32_t cur = c;
         int32_t expectedPos = mCells[static_cast<size_t>(cur)].pos;
         uint64_t expectedGen = mCells[static_cast<size_t>(cur)].gen;
         if (expectedPos < 0 || expectedPos >= static_cast<int32_t>(h.max_ctx)) return -1;
-        ch.reserve(static_cast<size_t>(expectedPos + 1));
+        const size_t startOff = mChainBuf.size();
+        mChainOff[static_cast<size_t>(m)] = startOff;
         while (cur >= 0) {
             if (cur >= mMaxCells) return -1;
             const Cell &cc = mCells[static_cast<size_t>(cur)];
             if (!cc.alive || cc.pos != expectedPos || cc.gen != expectedGen) return -1;
-            ch.push_back(cur);
+            mChainBuf.push_back(cur);
             expectedGen = cc.parentGen;
             cur = cc.parent;
             --expectedPos;
         }
         if (expectedPos != -1) return -1;
-        maxChainLen = std::max(maxChainLen, ch.size());
+        const size_t len = mChainBuf.size() - startOff;
+        mChainLen[static_cast<size_t>(m)] = static_cast<int>(len);
+        maxChainLen = std::max(maxChainLen, len);
     }
 
     // Ensure scratch buffers fit `count` tokens
@@ -672,14 +811,14 @@ int Session::evalBatch(const BatchItem *items, int count, std::vector<float> &lo
                 const int m = idx / nH;
                 const int hi = idx % nH;
                 const int kvh = hi / kvGroup;
-                const auto &ch = chains[static_cast<size_t>(m)];
-                const int len = static_cast<int>(ch.size());
+                const int32_t *ch = mChainBuf.data() + mChainOff[static_cast<size_t>(m)];
+                const int len = mChainLen[static_cast<size_t>(m)];
                 float *scores = mAttnScores.data() + static_cast<size_t>(idx) * maxChainLen;
 
                 const float *qh = mQ.data() + static_cast<size_t>(m) * D + static_cast<size_t>(hi) * hDim;
                 float maxScore = -INFINITY;
                 for (int t = 0; t < len; ++t) {
-                    const uint16_t *kh = layerK + static_cast<size_t>(ch[static_cast<size_t>(t)]) * kvDim +
+                    const uint16_t *kh = layerK + static_cast<size_t>(ch[t]) * kvDim +
                                          static_cast<size_t>(kvh) * hDim;
                     const float sc = mKernels.dotF32F16(qh, kh, hDim) * invSqrtHd;
                     scores[t] = sc;
@@ -696,7 +835,7 @@ int Session::evalBatch(const BatchItem *items, int count, std::vector<float> &lo
                 std::memset(oh, 0, static_cast<size_t>(hDim) * sizeof(float));
                 for (int t = 0; t < len; ++t) {
                     const float prob = scores[t] * invSum;
-                    const uint16_t *vh = layerV + static_cast<size_t>(ch[static_cast<size_t>(t)]) * kvDim +
+                    const uint16_t *vh = layerV + static_cast<size_t>(ch[t]) * kvDim +
                                          static_cast<size_t>(kvh) * hDim;
                     mKernels.axpyF32F16(oh, vh, prob, hDim);
                 }

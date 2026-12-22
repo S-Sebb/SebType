@@ -59,14 +59,42 @@ object Engines {
     private fun confFile(context: Context) = File(context.filesDir, "sebtype.conf")
 
     /**
-     * sebtype.conf as last saved, for [setting] and [languages]: NativeCore's own copy takes its one lock,
-     * and the keyboard reads these on the main thread (#351).
+     * sebtype.conf as last saved, parsed once on update for zero-alloc O(1) main-thread reads in
+     * [setting] and [languages] (#351).
      */
     @Volatile private var conf = ""
+    @Volatile private var parsedConf: Map<String, Map<String, String>> = emptyMap()
+    @Volatile private var cachedLanguages: List<Int> = listOf(NativeCore.ENGLISH, CHINESE, JAPANESE)
+
+    private fun updateConf(text: String) {
+        conf = text
+        val sections = HashMap<String, HashMap<String, String>>()
+        var current = ""
+        text.lineSequence().forEach { line ->
+            if (line.startsWith("[") && line.endsWith("]")) {
+                current = line.substring(1, line.length - 1)
+            } else {
+                val eq = line.indexOf('=')
+                if (eq > 0) {
+                    sections.getOrPut(current) { HashMap() }[line.substring(0, eq)] = line.substring(eq + 1)
+                }
+            }
+        }
+        parsedConf = sections
+        val order = sections["Languages"]?.get("Order")
+        cachedLanguages = order?.split(',')?.mapNotNull {
+            when (it) {
+                "en" -> NativeCore.ENGLISH
+                "zh" -> CHINESE
+                "ja" -> JAPANESE
+                else -> null
+            }
+        }?.ifEmpty { null } ?: listOf(NativeCore.ENGLISH, CHINESE, JAPANESE)
+    }
 
     /** NativeCore's settings, into sebtype.conf and [conf]. */
     private fun save(app: Context) {
-        conf = NativeCore.settings()
+        updateConf(NativeCore.settings())
         write(confFile(app), conf)
     }
 
@@ -84,7 +112,7 @@ object Engines {
             mozcProfile(app).path,
             saved,
         )
-        if (file.isFile) conf = NativeCore.settings() else save(app)
+        if (file.isFile) updateConf(NativeCore.settings()) else save(app)
         // Dictionaries and .sblm models are stored uncompressed and mmapped straight out of the APK.
         val apk = app.applicationInfo.sourceDir
         app.assets.openFd(CHINESE_DICT).use {
@@ -141,15 +169,7 @@ object Engines {
     }
 
     /** sebtype.conf's raw string value for `[section] key=...`, or null if absent. */
-    fun settingValue(section: String, key: String): String? {
-        var current = ""
-        var found: String? = null
-        conf.lineSequence().forEach { line ->
-            if (line.startsWith("[") && line.endsWith("]")) current = line.substring(1, line.length - 1)
-            else if (current == section && line.startsWith("$key=")) found = line.substringAfter('=')
-        }
-        return found
-    }
+    fun settingValue(section: String, key: String): String? = parsedConf[section]?.get(key)
 
     /** sebtype.conf's boolean options, as core/ normalised them. */
     fun setting(section: String, key: String): Boolean? = settingValue(section, key)?.let { it == "true" }
@@ -160,10 +180,7 @@ object Engines {
     }
 
     /** The languages 🌐 goes through, in order (sebtype.conf's [Languages] Order). */
-    fun languages(): List<Int> =
-        conf.lineSequence().firstOrNull { it.startsWith("Order=") }?.substringAfter('=')
-            ?.split(',')?.mapNotNull { mapOf("en" to NativeCore.ENGLISH, "zh" to CHINESE, "ja" to JAPANESE)[it] }
-            ?.ifEmpty { null } ?: listOf(NativeCore.ENGLISH, CHINESE, JAPANESE)
+    fun languages(): List<Int> = cachedLanguages
 
     private fun write(file: File, text: String) {
         val written = File(file.path + ".new")

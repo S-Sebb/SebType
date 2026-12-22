@@ -580,6 +580,51 @@ void canonConvAddAvx2(float *xm, const uint16_t *x1, float s1, const uint16_t *x
     }
 }
 
+void matvecF32Avx2(const float *w, const float *x, float *y, int rows, int cols) {
+    int r = 0;
+    for (; r + 3 < rows; r += 4) {
+        const float *w0 = w + static_cast<size_t>(r + 0) * cols;
+        const float *w1 = w + static_cast<size_t>(r + 1) * cols;
+        const float *w2 = w + static_cast<size_t>(r + 2) * cols;
+        const float *w3 = w + static_cast<size_t>(r + 3) * cols;
+        __m256 a0 = _mm256_setzero_ps();
+        __m256 a1 = _mm256_setzero_ps();
+        __m256 a2 = _mm256_setzero_ps();
+        __m256 a3 = _mm256_setzero_ps();
+        int k = 0;
+        for (; k + 7 < cols; k += 8) {
+            const __m256 vx = _mm256_loadu_ps(x + k);
+            a0 = _mm256_fmadd_ps(_mm256_loadu_ps(w0 + k), vx, a0);
+            a1 = _mm256_fmadd_ps(_mm256_loadu_ps(w1 + k), vx, a1);
+            a2 = _mm256_fmadd_ps(_mm256_loadu_ps(w2 + k), vx, a2);
+            a3 = _mm256_fmadd_ps(_mm256_loadu_ps(w3 + k), vx, a3);
+        }
+        float s0 = hsum256(a0), s1 = hsum256(a1), s2 = hsum256(a2), s3 = hsum256(a3);
+        for (; k < cols; ++k) {
+            const float xv = x[k];
+            s0 += w0[k] * xv;
+            s1 += w1[k] * xv;
+            s2 += w2[k] * xv;
+            s3 += w3[k] * xv;
+        }
+        y[r + 0] = s0;
+        y[r + 1] = s1;
+        y[r + 2] = s2;
+        y[r + 3] = s3;
+    }
+    for (; r < rows; ++r) {
+        const float *w0 = w + static_cast<size_t>(r) * cols;
+        __m256 a0 = _mm256_setzero_ps();
+        int k = 0;
+        for (; k + 7 < cols; k += 8) {
+            a0 = _mm256_fmadd_ps(_mm256_loadu_ps(w0 + k), _mm256_loadu_ps(x + k), a0);
+        }
+        float s0 = hsum256(a0);
+        for (; k < cols; ++k) s0 += w0[k] * x[k];
+        y[r] = s0;
+    }
+}
+
 }  // namespace
 
 const KernelOps &avx2Kernels() {
@@ -596,6 +641,7 @@ const KernelOps &avx2Kernels() {
         f32ToFp16RowAvx2,
         f32ToScaledFp16RowAvx2,
         canonConvAddAvx2,
+        matvecF32Avx2,
     };
     return kOps;
 }

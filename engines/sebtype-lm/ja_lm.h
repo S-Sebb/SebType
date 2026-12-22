@@ -83,6 +83,8 @@ public:
 
     const sblm::Model &rawModel() const { return mModel; }
     const sblm::Session &session() const { return *mSession; }
+    // Releases unused KV/Canon arena pages and cached branch nodes while preserving trunk context.
+    void trim();
 
     Profile profile;
     // Queried between generate() steps: returning true aborts early with empty output.

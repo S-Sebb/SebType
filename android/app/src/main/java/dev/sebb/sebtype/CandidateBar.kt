@@ -79,10 +79,21 @@ class CandidateBar(context: Context, private val texts: Texts, private val liste
     }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     // The launcher's pig, a 108 dp canvas with the subject centred inside a 32 dp radius (art/make-icon.py),
-    // drawn at half that size so the pig's radius becomes 16 dp. Shrunk that far, plain bilinear sampling
-    // would make its pixel art shimmer; mipmaps keep it smooth.
-    private val pig = BitmapFactory.decodeResource(resources, R.mipmap.ic_launcher_pig, BitmapFactory.Options().apply { inScaled = false })
-        .apply { setHasMipMap(true) }
+    // drawn at half that size so the pig's radius becomes 16 dp. Decode at ~2x display size (with mipmaps)
+    // instead of keeping the full xxxhdpi source bitmap resident.
+    private val pig = run {
+        val target = maxOf(64, (2f * 54f * PIG_RADIUS_DP / 32f * dp * 2f).roundToInt())
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeResource(resources, R.mipmap.ic_launcher_pig, bounds)
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= target && bounds.outHeight / (sample * 2) >= target) sample *= 2
+        val raw = BitmapFactory.decodeResource(resources, R.mipmap.ic_launcher_pig,
+            BitmapFactory.Options().apply { inScaled = false; inSampleSize = sample })
+        val scaled = if (raw.width > target * 2 || raw.height > target * 2) {
+            android.graphics.Bitmap.createScaledBitmap(raw, target, target, true).also { if (it !== raw) raw.recycle() }
+        } else raw
+        scaled.apply { setHasMipMap(true) }
+    }
     private val pigPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val pigRect = RectF()
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.5f * dp }

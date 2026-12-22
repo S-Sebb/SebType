@@ -127,6 +127,8 @@ public:
     void freeCell(int32_t cell);
     void freeCells(const std::vector<int32_t> &cells);
     void reset();
+    // Advises the OS to reclaim unused tail pages of the KV/Canon arenas and shrinks large scratch buffers.
+    void trim();
 
     const Cell &cell(int32_t id) const { return mCells[static_cast<size_t>(id)]; }
 
@@ -140,27 +142,59 @@ private:
     void computeNgram(int32_t cellId, float *dst);
     void applyRope(float *vec, int nHeads, int headDim, int pos) const;
 
+    // Demand-paged zero-initialized arena: anonymous mmap on POSIX so untouched cell pages consume
+    // zero physical RSS/PSS and unused tail pages can be returned via madvise(MADV_DONTNEED).
+    template <typename T>
+    class LazyArena {
+    public:
+        LazyArena() = default;
+        ~LazyArena();
+        LazyArena(const LazyArena &) = delete;
+        LazyArena &operator=(const LazyArena &) = delete;
+
+        void allocate(size_t count);
+        void release();
+        void resetPages();
+        void discardRange(size_t byteOffset, size_t byteLen);
+
+        T *data() { return mData; }
+        const T *data() const { return mData; }
+        size_t size() const { return mCount; }
+
+    private:
+        T *mData = nullptr;
+        size_t mCount = 0;
+        std::vector<T> mVec;
+#ifndef _WIN32
+        void *mMapBase = nullptr;
+        size_t mMapBytes = 0;
+#endif
+    };
+
     const Model &mModel;
     const KernelOps &mKernels;
     ThreadPool mPool;
     int mMaxCells = 512;
     int mUsedCells = 0;
-    int mNextHint = 0;
     uint64_t mNextGen = 1;
 
     std::vector<Cell> mCells;
+    std::vector<uint64_t> mFreeBits;
 
-    // KV cache: [n_layers][maxCells][kv_dim] stored in IEEE-754 FP16
-    std::vector<uint16_t> mKCache;
-    std::vector<uint16_t> mVCache;
+    // KV cache: [n_layers][maxCells][kv_dim] stored in IEEE-754 FP16 (demand-paged)
+    LazyArena<uint16_t> mKCache;
+    LazyArena<uint16_t> mVCache;
     // Canon conv pre-conv input cache: [n_layers][maxCells][d_model] stored in scaled IEEE-754 FP16
     // with one power-of-two FP32 scale per (layer, cell) in mCanonScale ([n_layers][maxCells]).
     // When maxAbs <= 32768, scale == 1.0f (exact 10-bit FP16); otherwise scale = 2^k prevents FP16
     // overflow across the full FP32 ±3.4e38 range with zero mantissa rounding on scale/unscale.
-    std::vector<uint16_t> mCanonCache;
-    std::vector<float> mCanonScale;
+    LazyArena<uint16_t> mCanonCache;
+    LazyArena<float> mCanonScale;
 
     // Reusable per-batch scratch buffers (grow lazily up to max batch size, zero per-call churn)
+    std::vector<int32_t> mChainBuf;
+    std::vector<size_t> mChainOff;
+    std::vector<int> mChainLen;
     std::vector<float> mX;
     std::vector<float> mNormBuf;
     std::vector<ActQ8> mActQ8;

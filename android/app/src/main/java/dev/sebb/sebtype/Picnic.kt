@@ -51,12 +51,16 @@ object Picnic {
         ResourcesCompat.getFont(context, R.font.sebtype_pixelify_semibold)!!,
     ).also { fonts = it }
 
+    private var clothPx = 0
+    private var clothPaint: Paint? = null
+
     /**
      * The cloth: 64 look-pixels (1.5 dp each) checkered in two halves, with three tiny flowers. Drawn once
      * per density and repeated.
      */
     fun cloth(context: Context): Paint {
         val px = maxOf(1, (1.5f * context.resources.displayMetrics.density).roundToInt())
+        clothPaint?.takeIf { clothPx == px }?.let { return it }
         val tile = Bitmap.createBitmap(64 * px, 64 * px, Bitmap.Config.RGB_565)
         val canvas = Canvas(tile)
         val paint = Paint()
@@ -75,7 +79,10 @@ object Picnic {
             dot(x, y - 1, petals); dot(x - 1, y, petals); dot(x + 1, y, petals); dot(x, y + 1, petals)
             dot(x, y, middle)
         }
-        return Paint().apply { shader = BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT) }
+        return Paint().apply { shader = BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT) }.also {
+            clothPx = px
+            clothPaint = it
+        }
     }
 
     private data class Flower(val x: Int, val y: Int, val petals: Int, val middle: Int)

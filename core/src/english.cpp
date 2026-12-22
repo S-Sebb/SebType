@@ -697,6 +697,9 @@ class English : public Engine {
   void save() override {
     if (!paths_.userDir.empty()) history_.save();
   }
+  void trim() override {
+    if (std::unique_lock g(modelMutex_, std::try_to_lock); g && model_) model_->trim();
+  }
   void forget() override {
     if (!paths_.userDir.empty()) history_.forget();
     context_.clear();

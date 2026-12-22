@@ -415,9 +415,10 @@ bool JaDict::openFile(const std::string &path, int64_t offset, int64_t length) {
     return false;
   }
   const uint8_t *viewPtr = static_cast<const uint8_t *>(base) + delta;
-  if ((reinterpret_cast<uintptr_t>(viewPtr) % 8) != 0) {
-    // Subrange offset is not 8-byte aligned (e.g. an APK entry at offset % 8 != 0):
-    // copy into aligned heap storage so typed struct/uint64_t reads never trigger UB.
+  if ((reinterpret_cast<uintptr_t>(viewPtr) % 4) != 0) {
+    // Subrange offset is not 4-byte aligned: copy into aligned heap storage so typed struct reads
+    // never trigger UB. All SBJA structs have alignof <= 4 (connBits_ uses memcpy), so 4-byte
+    // zipaligned APK entries map zero-copy without copying the 20 MB dictionary into heap.
     std::vector<uint8_t> aligned(viewPtr, viewPtr + static_cast<size_t>(len));
     UnmapViewOfFile(base);
     CloseHandle(mh);
@@ -456,7 +457,7 @@ bool JaDict::openFile(const std::string &path, int64_t offset, int64_t length) {
   ::close(fd);
   if (base == MAP_FAILED) return false;
   const uint8_t *viewPtr = static_cast<const uint8_t *>(base) + delta;
-  if ((reinterpret_cast<uintptr_t>(viewPtr) % 8) != 0) {
+  if ((reinterpret_cast<uintptr_t>(viewPtr) % 4) != 0) {
     std::vector<uint8_t> aligned(viewPtr, viewPtr + static_cast<size_t>(len));
     ::munmap(base, mapLen);
     return openBuffer(std::move(aligned));
@@ -494,7 +495,7 @@ void JaDict::warm() const {
 
 bool JaDict::parseMapped(const uint8_t *base, size_t size) {
   if (!base || size < sizeof(JaDictHeader)) return false;
-  if ((reinterpret_cast<uintptr_t>(base) % 8) != 0) return false;
+  if ((reinterpret_cast<uintptr_t>(base) % 4) != 0) return false;
   JaDictHeader hdr{};
   std::memcpy(&hdr, base, sizeof(hdr));
   if (std::memcmp(hdr.magic, "SBJA", 4) != 0) return false;
@@ -580,7 +581,7 @@ bool JaDict::parseMapped(const uint8_t *base, size_t size) {
       if (off % 8 != 0) off += 8 - (off % 8);
       const size_t bitsBytes = static_cast<size_t>(ch.posCount) * ch.wordsPerRow * sizeof(uint64_t);
       if (off + bitsBytes > secSize) return false;
-      connBits_ = reinterpret_cast<const uint64_t *>(sec + off);
+      connBits_ = sec + off;
       off += bitsBytes;
       if (off + ch.nonModeCount > secSize) return false;
       connValues_ = sec + off;
@@ -745,15 +746,20 @@ int32_t JaDict::connCost(uint16_t rid, uint16_t lid) const {
   if (rid >= connPosCount_ || lid >= connPosCount_) return 3000;
   const uint32_t wordIdx = lid >> 6;
   const uint32_t bitIdx = lid & 63;
-  const uint64_t *rowBits = connBits_ + static_cast<size_t>(rid) * connWordsPerRow_;
-  const uint64_t w = rowBits[wordIdx];
+  const uint8_t *rowBits = connBits_ + static_cast<size_t>(rid) * connWordsPerRow_ * sizeof(uint64_t);
+  auto loadU64 = [](const uint8_t *p) -> uint64_t {
+    uint64_t v;
+    std::memcpy(&v, p, sizeof(v));
+    return v;
+  };
+  const uint64_t w = loadU64(rowBits + static_cast<size_t>(wordIdx) * sizeof(uint64_t));
   if (((w >> bitIdx) & 1ull) == 0) return connRowMode_[rid];
 
   const uint32_t blockIdx = wordIdx >> 2;
   uint32_t rank = connRowBlockRank_[static_cast<size_t>(rid) * connBlocksPerRow_ + blockIdx];
   const uint32_t blockWordStart = blockIdx << 2;
   for (uint32_t i = blockWordStart; i < wordIdx; ++i) {
-    rank += static_cast<uint32_t>(std::popcount(rowBits[i]));
+    rank += static_cast<uint32_t>(std::popcount(loadU64(rowBits + static_cast<size_t>(i) * sizeof(uint64_t))));
   }
   if (bitIdx > 0) {
     const uint64_t mask = (1ull << bitIdx) - 1ull;

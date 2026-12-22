@@ -266,6 +266,14 @@ void Model::dropBranches() {
     mBranchLogitSlot.clear();
 }
 
+void Model::trim() {
+    dropBranches();
+    mBranchCells.shrink_to_fit();
+    mBranchLogits.shrink_to_fit();
+    mBranchLogitSlot.shrink_to_fit();
+    mSession->trim();
+}
+
 std::vector<float> Model::advance(const std::vector<int> &prefix) {
     dropBranches();
     size_t keep = 0;
@@ -362,16 +370,45 @@ const float *Model::branchLogits(int at) const {
 }
 
 Model::Row Model::row(const float *logits) const {
-    const float top = *std::max_element(logits, logits + mVocabSize);
-    float sum = 0.0f, end = 0.0f;
+    float top = -INFINITY, topEnd = -INFINITY, nextVal = -INFINITY;
     int next = -1;
     for (int t = 0; t < mVocabSize; ++t) {
-        const float p = std::exp(logits[t] - top);
-        sum += p;
-        if (mEndsWord[static_cast<size_t>(t)]) end += p;
-        else if (next < 0 || logits[t] > logits[next]) next = t;
+        const float v = logits[t];
+        if (v > top) top = v;
+        if (mEndsWord[static_cast<size_t>(t)]) {
+            if (v > topEnd) topEnd = v;
+        } else if (next < 0 || v > nextVal) {
+            next = t;
+            nextVal = v;
+        }
     }
-    return {top, std::log(sum), std::log(end / sum), next};
+    // exp(-18) ~= 1.5e-8 < float32 ULP for sum >= 1.0; skips ~95% of 16k expf calls per row
+    // while keeping end-of-word probability accurate even when topEnd << top.
+    const float sumCutoff = top - 18.0f;
+    const float endCutoff = topEnd - 18.0f;
+    float sum = 0.0f, end = 0.0f;
+    if (topEnd > sumCutoff) {
+        for (int t = 0; t < mVocabSize; ++t) {
+            const float v = logits[t];
+            if (v > sumCutoff) {
+                const float p = std::exp(v - top);
+                sum += p;
+                if (mEndsWord[static_cast<size_t>(t)]) end += p;
+            } else if (mEndsWord[static_cast<size_t>(t)] && v > endCutoff) {
+                end += std::exp(v - top);
+            }
+        }
+        const float logSum = std::log(sum);
+        return {top, logSum, std::log(end) - logSum, next};
+    }
+    for (int t = 0; t < mVocabSize; ++t) {
+        const float v = logits[t];
+        if (v > sumCutoff) sum += std::exp(v - top);
+        if (mEndsWord[static_cast<size_t>(t)] && v > endCutoff) end += std::exp(v - topEnd);
+    }
+    const float logSum = std::log(sum);
+    const float logEnd = (end > 0.0f) ? (topEnd + std::log(end) - top - logSum) : -INFINITY;
+    return {top, logSum, logEnd, next};
 }
 
 float Model::logSoftmax(const float *logits, int token, const Row &r) {
@@ -385,13 +422,29 @@ std::vector<Word> Model::nextWords(const std::string &context, size_t n) {
     const std::vector<float> rootLogits = advance(contextTokens(shouted ? lower(folded) : context));
     const float *logits = rootLogits.data();
 
-    std::vector<int> first;
-    for (int t = 0; t < mVocabSize; ++t)
-        if (mWordStart[static_cast<size_t>(t)]) first.push_back(t);
-    const size_t k = std::min<size_t>(NEXT_WORD_PIECES, first.size());
-    std::partial_sort(first.begin(), first.begin() + static_cast<std::ptrdiff_t>(k), first.end(),
-                      [&](int a, int b) { return logits[a] > logits[b]; });
-    first.resize(k);
+    // Zero-allocation top-K scan for word-start pieces instead of collecting + partial_sorting ~10k ids.
+    int firstBuf[NEXT_WORD_PIECES];
+    size_t firstCount = 0;
+    for (int t = 0; t < mVocabSize; ++t) {
+        if (!mWordStart[static_cast<size_t>(t)]) continue;
+        const float v = logits[t];
+        if (firstCount < static_cast<size_t>(NEXT_WORD_PIECES)) {
+            size_t j = firstCount++;
+            while (j > 0 && v > logits[firstBuf[j - 1]]) {
+                firstBuf[j] = firstBuf[j - 1];
+                --j;
+            }
+            firstBuf[j] = t;
+        } else if (v > logits[firstBuf[NEXT_WORD_PIECES - 1]]) {
+            size_t j = static_cast<size_t>(NEXT_WORD_PIECES - 1);
+            while (j > 0 && v > logits[firstBuf[j - 1]]) {
+                firstBuf[j] = firstBuf[j - 1];
+                --j;
+            }
+            firstBuf[j] = t;
+        }
+    }
+    std::vector<int> first(firstBuf, firstBuf + firstCount);
 
     struct Path {
         int piece;

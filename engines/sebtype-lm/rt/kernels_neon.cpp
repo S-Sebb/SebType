@@ -18,6 +18,16 @@ inline float fp16ToF32Arm(uint16_t h) {
     return vgetq_lane_f32(vcvt_f32_f16(vreinterpret_f16_u16(vdup_n_u16(h))), 0);
 }
 
+inline int32x4_t dotS8x32VecBaseline(int8x16_t aLo, int8x16_t aHi, int8x16_t bLo, int8x16_t bHi) {
+    const int16x8_t p0 = vmull_s8(vget_low_s8(aLo), vget_low_s8(bLo));
+    const int16x8_t p1 = vmull_s8(vget_high_s8(aLo), vget_high_s8(bLo));
+    const int16x8_t p2 = vmull_s8(vget_low_s8(aHi), vget_low_s8(bHi));
+    const int16x8_t p3 = vmull_s8(vget_high_s8(aHi), vget_high_s8(bHi));
+    const int32x4_t s0 = vpadalq_s16(vpaddlq_s16(p0), p1);
+    const int32x4_t s1 = vpadalq_s16(vpaddlq_s16(p2), p3);
+    return vaddq_s32(s0, s1);
+}
+
 inline int32_t dotS8x16Baseline(int8x16_t a, int8x16_t b) {
     const int16x8_t pLo = vmull_s8(vget_low_s8(a), vget_low_s8(b));
     const int16x8_t pHi = vmull_s8(vget_high_s8(a), vget_high_s8(b));
@@ -55,34 +65,74 @@ void quantizeRowQ8Neon(const float *x, ActQ8 *out, int cols) {
 void gemmQ4_0_4x8Neon(const BlockQ4_0_4x8 *w, const ActQ8 *x, float *y, int gBegin, int gEnd,
                       int totalRows, int nb, int M) {
     const uint8x16_t mask0f = vdupq_n_u8(0x0F);
-    const int8x16_t v8 = vdupq_n_s8(8);
 
     for (int g = gBegin; g < gEnd; ++g) {
         const BlockQ4_0_4x8 *tileRow = w + static_cast<size_t>(g) * nb;
         const int rBase = g * 4;
-        for (int m = 0; m < M; ++m) {
+        int m = 0;
+
+        // 4 rows x 2 tokens: unpack weights once per block and use neg8_sum + 4-row vpaddq_s32 + vfmaq_f32.
+        for (; m + 1 < M; m += 2) {
+            const ActQ8 *x0 = x + static_cast<size_t>(m + 0) * nb;
+            const ActQ8 *x1 = x + static_cast<size_t>(m + 1) * nb;
+            float32x4_t acc0 = vdupq_n_f32(0.0f);
+            float32x4_t acc1 = vdupq_n_f32(0.0f);
+            for (int b = 0; b < nb; ++b) {
+                const BlockQ4_0_4x8 &blk = tileRow[b];
+                const float32x4_t vwd = vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16(blk.d)));
+                int8x16_t wLo[4], wHi[4];
+                for (int r = 0; r < 4; ++r) {
+                    const uint8x16_t packed = vld1q_u8(blk.qs[r]);
+                    wLo[r] = vreinterpretq_s8_u8(vandq_u8(packed, mask0f));
+                    wHi[r] = vreinterpretq_s8_u8(vshrq_n_u8(packed, 4));
+                }
+                {
+                    const int8x16_t xl = vld1q_s8(x0[b].qs);
+                    const int8x16_t xh = vld1q_s8(x0[b].qs + 16);
+                    const int32x4_t d0 = dotS8x32VecBaseline(wLo[0], wHi[0], xl, xh);
+                    const int32x4_t d1 = dotS8x32VecBaseline(wLo[1], wHi[1], xl, xh);
+                    const int32x4_t d2 = dotS8x32VecBaseline(wLo[2], wHi[2], xl, xh);
+                    const int32x4_t d3 = dotS8x32VecBaseline(wLo[3], wHi[3], xl, xh);
+                    const int32x4_t sum4 = vaddq_s32(vpaddq_s32(vpaddq_s32(d0, d1), vpaddq_s32(d2, d3)),
+                                                     vdupq_n_s32(x0[b].neg8_sum));
+                    acc0 = vfmaq_f32(acc0, vcvtq_f32_s32(sum4), vmulq_f32(vwd, vdupq_n_f32(x0[b].d)));
+                }
+                {
+                    const int8x16_t xl = vld1q_s8(x1[b].qs);
+                    const int8x16_t xh = vld1q_s8(x1[b].qs + 16);
+                    const int32x4_t d0 = dotS8x32VecBaseline(wLo[0], wHi[0], xl, xh);
+                    const int32x4_t d1 = dotS8x32VecBaseline(wLo[1], wHi[1], xl, xh);
+                    const int32x4_t d2 = dotS8x32VecBaseline(wLo[2], wHi[2], xl, xh);
+                    const int32x4_t d3 = dotS8x32VecBaseline(wLo[3], wHi[3], xl, xh);
+                    const int32x4_t sum4 = vaddq_s32(vpaddq_s32(vpaddq_s32(d0, d1), vpaddq_s32(d2, d3)),
+                                                     vdupq_n_s32(x1[b].neg8_sum));
+                    acc1 = vfmaq_f32(acc1, vcvtq_f32_s32(sum4), vmulq_f32(vwd, vdupq_n_f32(x1[b].d)));
+                }
+            }
+            vst1q_f32(y + static_cast<size_t>(m + 0) * totalRows + rBase, acc0);
+            vst1q_f32(y + static_cast<size_t>(m + 1) * totalRows + rBase, acc1);
+        }
+
+        for (; m < M; ++m) {
             const ActQ8 *xm = x + static_cast<size_t>(m) * nb;
-            float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            float32x4_t acc = vdupq_n_f32(0.0f);
             for (int b = 0; b < nb; ++b) {
                 const BlockQ4_0_4x8 &blk = tileRow[b];
                 const int8x16_t xLo = vld1q_s8(xm[b].qs);
                 const int8x16_t xHi = vld1q_s8(xm[b].qs + 16);
-                const float xd = xm[b].d;
-                float wd[4];
-                vst1q_f32(wd, vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16(blk.d))));
+                const float32x4_t vwd = vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16(blk.d)));
+                int32x4_t d[4];
                 for (int r = 0; r < 4; ++r) {
                     const uint8x16_t packed = vld1q_u8(blk.qs[r]);
-                    const int8x16_t wLo = vsubq_s8(vreinterpretq_s8_u8(vandq_u8(packed, mask0f)), v8);
-                    const int8x16_t wHi = vsubq_s8(vreinterpretq_s8_u8(vshrq_n_u8(packed, 4)), v8);
-                    const int32_t isum = dotS8x16Baseline(wLo, xLo) + dotS8x16Baseline(wHi, xHi);
-                    acc[r] += static_cast<float>(isum) * (wd[r] * xd);
+                    const int8x16_t wLo = vreinterpretq_s8_u8(vandq_u8(packed, mask0f));
+                    const int8x16_t wHi = vreinterpretq_s8_u8(vshrq_n_u8(packed, 4));
+                    d[r] = dotS8x32VecBaseline(wLo, wHi, xLo, xHi);
                 }
+                const int32x4_t sum4 = vaddq_s32(vpaddq_s32(vpaddq_s32(d[0], d[1]), vpaddq_s32(d[2], d[3])),
+                                                 vdupq_n_s32(xm[b].neg8_sum));
+                acc = vfmaq_f32(acc, vcvtq_f32_s32(sum4), vmulq_f32(vwd, vdupq_n_f32(xm[b].d)));
             }
-            float *ym = y + static_cast<size_t>(m) * totalRows + rBase;
-            ym[0] = acc[0];
-            ym[1] = acc[1];
-            ym[2] = acc[2];
-            ym[3] = acc[3];
+            vst1q_f32(y + static_cast<size_t>(m) * totalRows + rBase, acc);
         }
     }
 }
@@ -258,6 +308,57 @@ void canonConvAddNeon(float *xm, const uint16_t *x1, float s1, const uint16_t *x
     }
 }
 
+void matvecF32Neon(const float *w, const float *x, float *y, int rows, int cols) {
+    int r = 0;
+    for (; r + 3 < rows; r += 4) {
+        const float *w0 = w + static_cast<size_t>(r + 0) * cols;
+        const float *w1 = w + static_cast<size_t>(r + 1) * cols;
+        const float *w2 = w + static_cast<size_t>(r + 2) * cols;
+        const float *w3 = w + static_cast<size_t>(r + 3) * cols;
+        float32x4_t a0 = vdupq_n_f32(0.0f);
+        float32x4_t a1 = vdupq_n_f32(0.0f);
+        float32x4_t a2 = vdupq_n_f32(0.0f);
+        float32x4_t a3 = vdupq_n_f32(0.0f);
+        int k = 0;
+        for (; k + 3 < cols; k += 4) {
+            const float32x4_t vx = vld1q_f32(x + k);
+            a0 = vfmaq_f32(a0, vld1q_f32(w0 + k), vx);
+            a1 = vfmaq_f32(a1, vld1q_f32(w1 + k), vx);
+            a2 = vfmaq_f32(a2, vld1q_f32(w2 + k), vx);
+            a3 = vfmaq_f32(a3, vld1q_f32(w3 + k), vx);
+        }
+        float32x4_t sums = vpaddq_f32(vpaddq_f32(a0, a1), vpaddq_f32(a2, a3));
+        if (k < cols) {
+            float s[4];
+            vst1q_f32(s, sums);
+            for (; k < cols; ++k) {
+                const float xv = x[k];
+                s[0] += w0[k] * xv;
+                s[1] += w1[k] * xv;
+                s[2] += w2[k] * xv;
+                s[3] += w3[k] * xv;
+            }
+            y[r + 0] = s[0];
+            y[r + 1] = s[1];
+            y[r + 2] = s[2];
+            y[r + 3] = s[3];
+        } else {
+            vst1q_f32(y + r, sums);
+        }
+    }
+    for (; r < rows; ++r) {
+        const float *w0 = w + static_cast<size_t>(r) * cols;
+        float32x4_t a0 = vdupq_n_f32(0.0f);
+        int k = 0;
+        for (; k + 3 < cols; k += 4) {
+            a0 = vfmaq_f32(a0, vld1q_f32(w0 + k), vld1q_f32(x + k));
+        }
+        float s0 = vaddvq_f32(a0);
+        for (; k < cols; ++k) s0 += w0[k] * x[k];
+        y[r] = s0;
+    }
+}
+
 }  // namespace
 
 const KernelOps &neonKernels() {
@@ -274,6 +375,7 @@ const KernelOps &neonKernels() {
         f32ToFp16RowNeon,
         f32ToScaledFp16RowNeon,
         canonConvAddNeon,
+        matvecF32Neon,
     };
     return kOps;
 }

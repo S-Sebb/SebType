@@ -52,12 +52,24 @@ class Layout(
 
     companion object {
         private val cache = HashMap<Triple<String, String, Boolean>, Layout>()
+        private var lastName: String? = null
+        private var lastLang: String? = null
+        private var lastFullWidth = true
+        private var lastLayout: Layout? = null
 
         /** The page [name] as [lang] (en, zh or ja) has it ([fullWidth]: full-width Chinese punctuation). */
-        fun load(context: Context, name: String, lang: String, fullWidth: Boolean = true): Layout =
-            cache.getOrPut(Triple(name, lang, fullWidth)) {
+        fun load(context: Context, name: String, lang: String, fullWidth: Boolean = true): Layout {
+            val cached = lastLayout
+            if (cached != null && fullWidth == lastFullWidth && name == lastName && lang == lastLang) return cached
+            val layout = cache.getOrPut(Triple(name, lang, fullWidth)) {
                 parse(name, context.assets.open("layouts/$name.json").bufferedReader().use { it.readText() }, lang, fullWidth)
             }
+            lastName = name
+            lastLang = lang
+            lastFullWidth = fullWidth
+            lastLayout = layout
+            return layout
+        }
 
         fun parse(name: String, json: String, lang: String, fullWidth: Boolean = true): Layout {
             val root = JSONObject(json)

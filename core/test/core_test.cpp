@@ -2257,6 +2257,7 @@ TEST_F(EnglishTest, EmailDomainsFollowTheAt) {
 }
 
 TEST_F(EnglishTest, PunctuationAfterAPickJoinsTheWord) {  // #39
+  start("");
   type("hello");
   en->selectAt(indexOf("hello"));
   EXPECT_EQ(en->takeCommit(), "hello ");

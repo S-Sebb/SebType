@@ -913,6 +913,14 @@ class Chinese final : public Engine {
     changed();
   }
   void save() override { rime_->save(); }
+  void trim() override {
+    rime_->trim();
+    std::lock_guard g(mutex_);
+    if (model_ && !wanted_) {
+      trimWanted_ = true;
+      wake_.notify_one();
+    }
+  }
   bool busy() override { return rime_->busy(); }
   bool available() override { return rime_->available(); }
   bool updating() override {
@@ -1610,8 +1618,16 @@ class Chinese final : public Engine {
     }
     model->stale = [this] { return revNow_.load() != working_; };
     for (;;) {
-      wake_.wait(l, [&] { return stop_ || wanted_; });
+      wake_.wait(l, [&] { return stop_ || wanted_ || trimWanted_; });
       if (stop_) return;
+      if (!wanted_ && trimWanted_) {
+        trimWanted_ = false;
+        l.unlock();
+        model->trim();
+        l.lock();
+        continue;
+      }
+      trimWanted_ = false;
       Job job = std::move(*wanted_);
       wanted_.reset();
       working_ = job.rev;
@@ -1936,7 +1952,9 @@ class Chinese final : public Engine {
     for (size_t j = headCount; j < activeCount; j++) {
       if (checkClones || isRealWord[order[j]]) queuePlain(order[j]);
     }
+    if (revNow_ != job.rev) return {};
     const std::vector<float> plain = best.empty() ? std::vector<float>{} : model.plain(context, best);
+    if (revNow_ != job.rev) return {};
     std::vector<bool> hasPlain(items.size(), false);
     std::vector<bool> appliedPlain(items.size(), false);
     std::vector<float> plainScore(items.size(), 0.0f);
@@ -2426,7 +2444,7 @@ class Chinese final : public Engine {
   std::thread worker_;
   std::mutex mutex_;
   std::condition_variable wake_, done_;
-  bool stop_ = false, loading_ = true, model_ = false;
+  bool stop_ = false, loading_ = true, model_ = false, trimWanted_ = false;
   std::optional<Job> wanted_;
   std::vector<Item> result_;
   uint64_t resultRev_ = ~uint64_t{0};

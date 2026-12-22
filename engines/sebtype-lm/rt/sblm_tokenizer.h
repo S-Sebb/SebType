@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 #include "sblm_format.h"
@@ -64,7 +63,10 @@ private:
     std::vector<std::string> mText;
     std::vector<PieceType> mTypes;
     std::vector<float> mScores;
-    std::unordered_map<std::string_view, int> mPieceToId;
+    // Open-addressed flat hash table (piece raw string_view -> vocab id; -1 = empty).
+    // Replaces std::unordered_map to eliminate ~16k node mallocs per model (~1.5 MB heap saved).
+    std::vector<int32_t> mHashTable;
+    uint32_t mHashMask = 0;
     int mByteToken[256] = {};
 };
 

@@ -5,15 +5,20 @@ import dev.sebb.sebtype.settings.SettingsActivity
 import dev.sebb.sebtype.data.Prefs
 import dev.sebb.sebtype.sync.Sync
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.ClipDescription
 import android.content.res.Configuration
+import android.database.ContentObserver
 import android.graphics.Rect
 import android.net.Uri
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.UserDictionary
 import android.util.Log
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -55,6 +60,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     ActionsPanel.Listener, EmojiPanel.Listener, ModesPanel.Listener, ResizeFrame.Listener {
     private companion object {
         val ENGLISH_KEYS = setOf(Code.TEXT, Code.T9, Code.SPACE, Code.ENTER, Code.DELETE)
+        val INCOGNITO_SET = setOf(Action.INCOGNITO)
         /** Enough of the text before the cursor to tell where a sentence starts */
         const val SHIFT_CONTEXT = 64
         /** core/'s sebtype::mod::Shift bit for capitalised 9-key (T9) taps (#739) */
@@ -77,6 +83,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
 
     private lateinit var root: FrameLayout
     private lateinit var stack: LinearLayout
+    private lateinit var body: FrameLayout
     private lateinit var panel: ClothPanel
     private lateinit var strip: PreeditStrip
     private lateinit var handle: DragHandle
@@ -88,19 +95,21 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     private lateinit var keyboardBox: FrameLayout
     private lateinit var keyboard: KeyboardView
     private lateinit var nineKeySidebar: NineKeySidebar
-    private lateinit var grid: CandidateGrid
-    private lateinit var actions: ActionsPanel
-    private lateinit var emoji: EmojiPanel
-    private lateinit var clips: ClipboardPanel
-    private lateinit var modes: ModesPanel
-    private lateinit var frame: ResizeFrame
-    private lateinit var search: Search
-    private lateinit var searchEditor: Editor
-    private lateinit var searchRow: SearchRow
-    private lateinit var results: FrameLayout
     private lateinit var barFrame: FrameLayout
-    private lateinit var emojiResults: EmojiPanel
-    private lateinit var clipResults: ClipboardPanel
+    /** Rarely-opened panels and search views are inflated lazily on first use to keep cold-open fast and Views minimal. */
+    private var grid: CandidateGrid? = null
+    private var actions: ActionsPanel? = null
+    private var emoji: EmojiPanel? = null
+    private var clips: ClipboardPanel? = null
+    private var modes: ModesPanel? = null
+    private var frame: ResizeFrame? = null
+    private var search: Search? = null
+    private var searchEditor: Editor? = null
+    private var searchRow: SearchRow? = null
+    private var results: FrameLayout? = null
+    private var emojiResults: EmojiPanel? = null
+    private var clipResults: ClipboardPanel? = null
+    private var bottomInset = 0
     /** The panel (emoji or clipboard) whose search the keys type into, over its results (#281) */
     private var searching: Panel? = null
     private lateinit var content: KeysFrame
@@ -193,6 +202,9 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     private val englishKeysAhead = java.util.concurrent.atomic.AtomicInteger()
     // English's options and personal words as last sent to core/ (the engine thread's)
     private var englishOptionsSent: Any? = null
+    @Volatile private var personalWordsDirty = true
+    private var personalWordsObserver: ContentObserver? = null
+    private var personalWordsCached: List<dev.sebb.sebtype.data.PersonalWord> = emptyList()
     /** The emoji English's word names, and its index in the bar (-1: none) */
     private var emojiShown = ""
     private var emojiAt = -1
@@ -269,10 +281,23 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         }
         clipboard.onChange = { if (views) refresh() }
         clipboard.start()
+        try {
+            val obs = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) { personalWordsDirty = true }
+            }
+            contentResolver.registerContentObserver(UserDictionary.Words.CONTENT_URI, true, obs)
+            personalWordsObserver = obs
+        } catch (_: Exception) {
+            // Fall back to querying UserDictionary on each open if observer registration is disallowed.
+        }
     }
 
     override fun onDestroy() {
         cancelDeleteCjkSync()
+        personalWordsObserver?.let {
+            runCatching { contentResolver.unregisterContentObserver(it) }
+            personalWordsObserver = null
+        }
         Emoji.onLoaded = null
         if (views) keyboard.release()
         Engines.onChange = null
@@ -287,7 +312,79 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         super.onDestroy()
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (!inputShown && level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            Emoji.trimMemory()
+            if (views) keyboard.trimKeyCache()
+            NativeCore.post { trimMemory() }
+        }
+    }
+
+    private fun ensureGrid(): CandidateGrid = grid ?: CandidateGrid(this) { index, text -> onCandidate(index, text) }.also {
+        it.visibility = View.GONE
+        content.addView(it, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        grid = it
+    }
+
+    private fun ensureActions(): ActionsPanel = actions ?: ActionsPanel(this, texts, this).also {
+        it.visibility = View.GONE
+        content.addView(it, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        actions = it
+    }
+
+    private fun ensureEmoji(): EmojiPanel = emoji ?: EmojiPanel(this, texts, this).also {
+        it.visibility = View.GONE
+        content.addView(it, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        emoji = it
+    }
+
+    private fun ensureClips(): ClipboardPanel = clips ?: ClipboardPanel(this, texts, clipboard) { onPasteClip(it) }.also {
+        it.visibility = View.GONE
+        content.addView(it, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        clips = it
+    }
+
+    private fun ensureModes(): ModesPanel = modes ?: ModesPanel(this, texts, this).also {
+        it.visibility = View.GONE
+        val idx = panel.indexOfChild(content)
+        panel.addView(it, idx, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        modes = it
+    }
+
+    private fun ensureFrame(): ResizeFrame = frame ?: ResizeFrame(this, texts, this).also {
+        it.visibility = View.GONE
+        val lp = FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT).apply { bottomMargin = bottomInset }
+        body.addView(it, lp)
+        frame = it
+    }
+
+    private fun ensureSearch() {
+        if (search != null) return
+        val er = EmojiPanel(this, texts, this, results = true).apply { visibility = View.GONE }
+        val cr = ClipboardPanel(this, texts, clipboard, results = true) { onPasteClip(it) }.apply { visibility = View.GONE }
+        val sr = SearchRow(this, texts) { endSearch() }.apply { visibility = View.GONE }
+        val s = Search(root) { onSearchText(it) }
+        val se = Editor(this, s.connection)
+        val res = FrameLayout(this).apply {
+            visibility = View.GONE
+            addView(er, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(cr, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        }
+        val barIdx = panel.indexOfChild(barFrame)
+        panel.addView(sr, barIdx, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        panel.addView(res, barIdx + 1, LinearLayout.LayoutParams(MATCH_PARENT, 0))
+        emojiResults = er
+        clipResults = cr
+        searchRow = sr
+        search = s
+        searchEditor = se
+        results = res
+    }
+
     override fun onCreateInputView(): View {
+        grid = null; actions = null; emoji = null; clips = null; modes = null; frame = null
+        search = null; searchEditor = null; searchRow = null; results = null; emojiResults = null; clipResults = null
         root = FrameLayout(this)
         val popups = PopupLayer(this)
         strip = PreeditStrip(this)
@@ -295,7 +392,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         handle = DragHandle(this, texts, ::onDrag) { saveFloating() }
         actionRow = ActionRow(this, texts, this)
         bar = CandidateBar(this, texts, this)
-        bar.onShownCountChanged = { from -> if (expanded && ::grid.isInitialized) grid.setFrom(from) }
+        bar.onShownCountChanged = { from -> if (expanded) grid?.setFrom(from) }
         autofill = AutofillStrip(this)
         keyboard = KeyboardView(this, popups, this)
         nineKeySidebar = NineKeySidebar(this) { index, text, syllableMode -> onSidebarSelect(index, text, syllableMode) }.apply { visibility = View.GONE }
@@ -319,43 +416,23 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         keyboardBox.addView(keyboard, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         keyboardBox.addView(nineKeySidebar, FrameLayout.LayoutParams(0, 0, android.view.Gravity.TOP or android.view.Gravity.START))
         side = SideStrip(this, texts, { onSwapSide() }) { onMode(Mode.STANDARD) }
-        grid = CandidateGrid(this) { index, text -> onCandidate(index, text) }
-        actions = ActionsPanel(this, texts, this)
-        emoji = EmojiPanel(this, texts, this)
-        clips = ClipboardPanel(this, texts, clipboard) { onPasteClip(it) }
-        emojiResults = EmojiPanel(this, texts, this, results = true)
-        clipResults = ClipboardPanel(this, texts, clipboard, results = true) { onPasteClip(it) }
-        searchRow = SearchRow(this, texts) { endSearch() }
-        search = Search(root) { onSearchText(it) }
-        searchEditor = Editor(this, search.connection)
-        results = FrameLayout(this)
-        for (v in listOf(emojiResults, clipResults)) results.addView(v, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        modes = ModesPanel(this, texts, this)
-        // Hidden until refresh() shows it, so a new input view with resizing on (a rotation) hides the keys too.
-        frame = ResizeFrame(this, texts, this).apply { visibility = View.GONE }
         keysRow = LinearLayout(this)
         keysRow.addView(keyboardBox, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         keysRow.addView(side, LinearLayout.LayoutParams(0, MATCH_PARENT, 0f))
         content = KeysFrame(this)
         content.addView(keysRow, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        for (v in listOf(grid, actions, emoji, clips)) content.addView(v, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         barFrame = FrameLayout(this)
         barFrame.addView(bar, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         barFrame.addView(autofill, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         panel.addView(handle, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         panel.addView(actionRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        // A search: its field and results over the bar and the keys, as today's
-        panel.addView(searchRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        panel.addView(results, LinearLayout.LayoutParams(MATCH_PARENT, 0))
         panel.addView(barFrame, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        panel.addView(modes, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         panel.addView(content, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         stack = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         stack.addView(strip, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        // Floating mode's resize frame over the whole keyboard
-        val body = FrameLayout(this)
+        // Floating mode's resize frame over the whole keyboard (inflated lazily on resize)
+        body = FrameLayout(this)
         body.addView(panel, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        body.addView(frame, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         stack.addView(body, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         root.addView(stack, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, android.view.Gravity.BOTTOM))
         root.addView(popups, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -370,9 +447,10 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         ViewCompat.setOnApplyWindowInsetsListener(panel) { v, insets ->
             val bottom = maxOf(insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars()).bottom,
                 insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.tappableElement()).bottom)
+            bottomInset = bottom
             v.setPadding(0, 0, 0, bottom)
             // The resize frame's corner stays above it, out of the system's gesture area.
-            (frame.layoutParams as FrameLayout.LayoutParams).bottomMargin = bottom
+            frame?.let { (it.layoutParams as FrameLayout.LayoutParams).bottomMargin = bottom }
             insets
         }
         // The system's back and keyboard-switch buttons under the keys: dark, on the light cloth
@@ -706,8 +784,13 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         val period = Prefs[Prefs.DOUBLE_SPACE_PERIOD]
         val app = applicationContext
         if (Prefs[Prefs.EMOJI_SUGGESTIONS]) Emoji.warmUp(app)
+        val hasObserver = personalWordsObserver != null
         NativeCore.post {
-            val words = PersonalWords.all(app).filter { it.locale == null || it.locale.startsWith("en") }
+            if (!hasObserver || personalWordsDirty) {
+                personalWordsDirty = false
+                personalWordsCached = PersonalWords.all(app).filter { it.locale == null || it.locale.startsWith("en") }
+            }
+            val words = personalWordsCached
             val options = Triple(autocorrect, period, words)
             if (options != englishOptionsSent) {
                 englishOptionsSent = options
@@ -1422,9 +1505,15 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             } else null).orEmpty()
         }
         val named = emojiShown.ifEmpty { null }
-        val candidates = rawCandidates.toMutableList().also { list ->
-            emojiAt = if (named != null) minOf(2, list.size) else -1
-            if (named != null) list.add(emojiAt, named)
+        val candidates: List<String> = if (named == null) {
+            emojiAt = -1
+            rawCandidates
+        } else {
+            ArrayList<String>(rawCandidates.size + 1).apply {
+                addAll(rawCandidates)
+                emojiAt = minOf(2, size)
+                add(emojiAt, named)
+            }
         }
         val notice = if (lang != CHINESE || kind.pad != null) null else when (Engines.chinese) {
             Engines.Chinese.PREPARING -> getString(R.string.chinese_preparing)
@@ -1454,7 +1543,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         val corrected = lang == ENGLISH && composing && st?.selected == 0
         bar.show(candidates, composing, style, corrected, barOpen, chip, notice,
             header, expanded, clip, hasMore = hasMore, listGen = stateGen)
-        val on = if (incognito) setOf(Action.INCOGNITO) else emptySet()
+        val on = if (incognito) INCOGNITO_SET else emptySet()
         val traditional = if (lang == CHINESE) Engines.setting("Chinese", "Traditional") == true else null
         // The action bar: open, over the bar; never over a panel's title
         val rowShown = barOpen && shown == Panel.NONE
@@ -1466,35 +1555,42 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         bar.visibility = if (autofilling) View.INVISIBLE else View.VISIBLE
         if (expanded) {
             val gridCandidates = if (style == CandidateBar.Style.SLOTS) candidates.take(MAX_ENGLISH_SLOTS) else candidates
-            grid.show(gridCandidates, bar.shownCount(), quoted = if (style == CandidateBar.Style.SLOTS && corrected) 1 else -1)
+            ensureGrid().show(gridCandidates, bar.shownCount(), quoted = if (style == CandidateBar.Style.SLOTS && corrected) 1 else -1)
             if (hasMore) requestMoreCandidates()
         }
-        when (shown) {
-            Panel.ACTIONS, Panel.EDIT -> actions.show(traditional, on, Action.pinned(this), shown == Panel.EDIT)
-            Panel.CLIPBOARD -> clips.show()
+        val over = if (expanded || searching != null) null else shown
+        when (over) {
+            Panel.ACTIONS, Panel.EDIT -> ensureActions().show(traditional, on, Action.pinned(this), shown == Panel.EDIT)
+            Panel.EMOJI -> ensureEmoji()
+            Panel.CLIPBOARD -> ensureClips().show()
             // Floating mode resizes in its frame; the row keeps the modes under it.
-            Panel.MODES -> modes.show(mode, heightScale, resizing && mode != Mode.FLOATING)
+            Panel.MODES -> ensureModes().show(mode, heightScale, resizing && mode != Mode.FLOATING)
             else -> {}
         }
-        grid.visibility = if (expanded) View.VISIBLE else View.GONE
-        val over = if (expanded || searching != null) null else shown
-        searchRow.visibility = if (searching != null) View.VISIBLE else View.GONE
-        results.visibility = searchRow.visibility
+        grid?.visibility = if (expanded) View.VISIBLE else View.GONE
+        val searchActive = searching != null
+        searchRow?.visibility = if (searchActive) View.VISIBLE else View.GONE
+        results?.visibility = if (searchActive) View.VISIBLE else View.GONE
         // As today's, a search has no bar: its field takes the bar's place
-        barFrame.visibility = if (searching != null) View.GONE else View.VISIBLE
-        emojiResults.visibility = if (searching == Panel.EMOJI) View.VISIBLE else View.GONE
-        clipResults.visibility = if (searching == Panel.CLIPBOARD) View.VISIBLE else View.GONE
-        actions.visibility = if (over == Panel.ACTIONS || over == Panel.EDIT) View.VISIBLE else View.GONE
-        emoji.visibility = if (over == Panel.EMOJI) View.VISIBLE else View.GONE
-        clips.visibility = if (over == Panel.CLIPBOARD) View.VISIBLE else View.GONE
-        modes.visibility = if (over == Panel.MODES) View.VISIBLE else View.GONE
+        barFrame.visibility = if (searchActive) View.GONE else View.VISIBLE
+        emojiResults?.visibility = if (searching == Panel.EMOJI) View.VISIBLE else View.GONE
+        clipResults?.visibility = if (searching == Panel.CLIPBOARD) View.VISIBLE else View.GONE
+        actions?.visibility = if (over == Panel.ACTIONS || over == Panel.EDIT) View.VISIBLE else View.GONE
+        emoji?.visibility = if (over == Panel.EMOJI) View.VISIBLE else View.GONE
+        clips?.visibility = if (over == Panel.CLIPBOARD) View.VISIBLE else View.GONE
+        modes?.visibility = if (over == Panel.MODES) View.VISIBLE else View.GONE
         val framed = over == Panel.MODES && resizing && mode == Mode.FLOATING
         // TalkBack reaches only the frame while it shows: the keys under it would type through it.
         panel.importantForAccessibility =
             if (framed) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-        if (framed != (frame.visibility == View.VISIBLE)) {
-            frame.visibility = if (framed) View.VISIBLE else View.GONE
-            if (framed) frame.post { frame.focusCorner() }
+        if (framed) {
+            val f = ensureFrame()
+            if (f.visibility != View.VISIBLE) {
+                f.visibility = View.VISIBLE
+                f.post { f.focusCorner() }
+            }
+        } else {
+            frame?.visibility = View.GONE
         }
         // The keys keep their place (and the keyboard its height) under the grid and the panels.
         if (shown != Panel.MODES) keysAside = false
@@ -1785,7 +1881,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         shown = panel
         resizing = false
         expanded = false
-        if (panel == Panel.EMOJI) emoji.open()
+        if (panel == Panel.EMOJI) ensureEmoji().open()
         if (panel == Panel.CLIPBOARD) clipboard.prune()
         refresh()
     }
@@ -1951,16 +2047,19 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         resetMultiTap()
         finishTyping {
             resetMultiTap()
+            ensureSearch()
             searching = panel
-            search.clear()
-            editor = searchEditor
-            kind = FieldKind.of(search.info)
-            editor.start(search.info, kind)
+            val s = search!!
+            s.clear()
+            editor = searchEditor!!
+            kind = FieldKind.of(s.info)
+            editor.start(s.info, kind)
             keyboard.enter = kind.enter
             page = Page.LETTERS
             // Two thirds of the bar and keys, which the search's field and results replace: today's results
             // take two thirds of its keyboard view, which has the room our bar takes.
-            results.layoutParams = results.layoutParams.apply { height = ((barFrame.height + keysRow.height) / 1.5f).toInt() }
+            val res = results!!
+            res.layoutParams = res.layoutParams.apply { height = ((barFrame.height + keysRow.height) / 1.5f).toInt() }
             // Keys typed since the search was tapped go into it (#280)
             keys.reread { enterLanguage() }
             onSearchText("")
@@ -1970,9 +2069,9 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
     }
 
     private fun onSearchText(query: String) {
-        emojiResults.query = query
-        clipResults.query = query
-        searchRow.show(query, texts[if (searching == Panel.CLIPBOARD) R.string.clipboard_search_hint else R.string.emoji_search])
+        emojiResults?.query = query
+        clipResults?.query = query
+        searchRow?.show(query, texts[if (searching == Panel.CLIPBOARD) R.string.clipboard_search_hint else R.string.emoji_search])
     }
 
     /** Back to the keys and the field: what is typed in the search stays there. */
@@ -2123,7 +2222,10 @@ private class KeysFrame(context: Context) : FrameLayout(context) {
         keys.measure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
         val height = keys.measuredHeight + extra
         val exact = MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY)
-        for (i in 1 until childCount) getChildAt(i).measure(widthMeasureSpec, exact)
+        for (i in 1 until childCount) {
+            val child = getChildAt(i)
+            if (child.visibility != View.GONE) child.measure(widthMeasureSpec, exact)
+        }
         setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), height)
     }
 }

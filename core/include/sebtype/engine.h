@@ -150,6 +150,8 @@ class Engine {
   // An app turned to this language: what its first key needs, back in memory if Windows paged it out while the
   // engine was idle (Windows' server, after its reply; #674).
   virtual void warm() {}
+  // Releases unused scratch buffers and idle LM arena pages under memory pressure without dropping models.
+  virtual void trim() {}
 };
 
 }  // namespace sebtype
