@@ -130,7 +130,7 @@ Language order is customizable in the phone's **Settings › Languages** or in *
 ## Sync & Privacy
 
 ### Self-hosted sync
-There is **no SebType cloud**. [`sync-server`](sync-server/README.md) is a lightweight, zero-dependency Python 3 standard-library HTTPS server with scrypt-hashed logins that you run on your own machine. Point your phone (**Settings › Sync & backup**) and PCs (**SebType Configurator**) at your server to sync:
+There is **no SebType cloud**. [`sync-server`](sync-server/README.md) is a lightweight self-hosted Rust HTTPS server (TLS via `rustls`) with scrypt-hashed logins that you run on your own machine. Point your phone (**Settings › Sync & backup**) and PCs (**SebType Configurator**) at your server to sync:
 
 - Learned Chinese phrases and **My words**
 - Learned Japanese conversions and personal Japanese dictionary
@@ -147,28 +147,31 @@ Everything is saved locally first and syncs quietly in the background — typing
 
 ## For Developers
 
-SebType is built around a single, self-contained Apache-2.0 C++20 core (`core/`) and zero-dependency SIMD inference runtime (`sebtype-rt`, running on-device `SebType-Next` `.sblm` models with `5.3 MB` load RSS and direct uncompressed APK `mmap` on Android), shared cleanly across Android, Linux (`sebtype-im`), and Windows (TSF).
+SebType is built around a shared, Apache-2.0 Rust workspace (`crates/`), including a zero-dependency pure-Rust core (`sebtype-core`) and SIMD inference runtime (`sebtype-lm`, running on-device `SebType-Next` `.sblm` models with direct uncompressed APK `mmap` on Android), shared cleanly across Android, Linux (`sebtype-im`), and Windows (TSF).
 
 ### Repository Map
 
 | Component | Stack | Description & Docs |
 |---|---|---|
-| [`core/`](core/README.md) | C++20 | Shared `sebtype::Core`, paging, settings (`sebtype.conf`), `PinyinEngine`, `WubiEngine`, `KanaKanjiEngine`, and `EnglishEngine` |
-| [`engines/sebtype-lm/`](engines/sebtype-lm/README.md) | C++20 / SIMD | Zero-dep `sebtype-rt` inference runtime (AVX2+FMA+F16C, ARM64 NEON+`sdot`, scalar), `parent[cell]` KV-tree arena, and shipped `.sblm` models (`chinese.sblm`, `japanese.sblm`, `english.sblm`) |
-| [`linux/`](linux/) & [`pc/linux/`](pc/linux/README.md) | C++20 / Cairo / Pango | Standalone Apache-2.0 `/usr/bin/sebtype-im` daemon (`zwp_input_method_v1`, XIM, IBus portal, Cairo/Pango UI, D-Bus StatusNotifierItem tray) + Fedora RPM packaging |
-| [`windows/`](windows/README.md) & [`pc/windows/`](pc/windows/README.md) | C++20 / TSF / Inno Setup | Native Windows Text Services Framework (`sebtype.dll` x64/x86 + `sebtype-server.exe`) and Picnic Setup installer |
-| [`android/`](android/) | Kotlin / C++20 JNI | `dev.sebb.sebtype` arm64 keyboard app with unified 3-language layout and zero-copy uncompressed APK `.sblm` / `.dict` `mmap` |
+| [`crates/sebtype-core/`](crates/sebtype-core/) | Rust (zero-dep) | Shared core state, paging, expanded grid, settings (`sebtype.conf`), keycap metrics, and engine traits |
+| [`crates/sebtype-lm/`](crates/sebtype-lm/) & [`engines/sebtype-lm/`](engines/sebtype-lm/README.md) | Rust / SIMD | Pure-Rust zero-dep inference runtime (AVX2+FMA+F16C, ARM64 NEON, scalar), language wrappers (`en_lm`, `zh_lm`, `ja_lm`), `sblm_bench`, and shipped `.sblm` models (`chinese.sblm`, `japanese.sblm`, `english.sblm`) |
+| [`crates/sebtype-pinyin/`](crates/sebtype-pinyin/), [`sebtype-wubi/`](crates/sebtype-wubi/), [`sebtype-japanese/`](crates/sebtype-japanese/), [`sebtype-english/`](crates/sebtype-english/) | Rust | Language engines for 中文 Pinyin, optional Wubi 86, 日本語 Romaji Kana-Kanji, and English autocorrect / prediction |
+| [`crates/sebtype-jni/`](crates/sebtype-jni/) & [`crates/sebtype-capi/`](crates/sebtype-capi/) | Rust FFI | JNI bridge for Android and C ABI bridge for the Linux daemon |
+| [`crates/sebtype-win-server/`](crates/sebtype-win-server/), [`sebtype-win-tip/`](crates/sebtype-win-tip/), & [`windows/`](windows/README.md) | Rust / TSF / Inno Setup | Native Windows server (`sebtype-server.exe`), TSF text services (`sebtype.dll` & `sebtype-en.dll`, x64/x86), `windows/build.ps1`, and Picnic Setup installer ([`pc/windows/`](pc/windows/README.md)) |
+| [`crates/sebtype-bench/`](crates/sebtype-bench/) | Rust | Evaluation harnesses and LM parity tools (`sblm_parity`, `english_core`, `zhbench`, `jabench`, etc.) |
+| [`crates/sebtype-data/`](crates/sebtype-data/) & [`data/`](data/) | Rust / Python | Deterministic dictionary and emoji builders (`zh.dict`, `wb86.dict`, `ja.dict`, `en_US.dict`) |
+| [`linux/`](linux/) & [`pc/linux/`](pc/linux/README.md) | C++20 / Cairo / Pango | Thin standalone Apache-2.0 `/usr/bin/sebtype-im` daemon shim (`zwp_input_method_v1`, XIM, IBus portal, Cairo/Pango UI, D-Bus StatusNotifierItem tray) linking `sebtype-capi` + Fedora RPM packaging |
+| [`android/`](android/) | Kotlin / Rust JNI | `dev.sebb.sebtype` arm64 keyboard app UI with unified 3-language layout and zero-copy uncompressed APK `.sblm` / `.dict` `mmap` |
 | [`pc/configurator/`](pc/configurator/) | Rust / Slint | Cross-platform desktop settings app and GUI setup wizard |
-| [`sync-server/`](sync-server/README.md) | Python 3 stdlib | Self-hosted HTTPS sync server and desktop sync client |
-| [`data/`](data/) & [`tools/`](tools/) | Python / Shell | Reproducible dictionary builders (`zh.dict`, `wb86.dict`, `ja.dict`, `en_US.dict`) and `SebType-Next` training / export / parity scripts |
+| [`sync-server/`](sync-server/README.md) | Rust | Self-hosted HTTPS sync server (`sebtype-sync`) |
+| [`tools/`](tools/) | Python / Shell | `SebType-Next` training, export, and parity scripts |
 
 ### Build & Test Quickstart
 
 ```bash
-# 1. Core C++20 engine & sebtype-rt tests (English, Chinese, Japanese)
-core/test/english.sh
-core/test/chinese.sh
-core/test/japanese.sh
+# 1. Core Rust workspace & engine tests (core, wubi, lm, english, pinyin, japanese)
+cargo test --profile ci-test --locked \
+  -p sebtype-core -p sebtype-wubi -p sebtype-lm -p sebtype-english -p sebtype-pinyin -p sebtype-japanese
 
 # 2. Linux RPM & standalone sebtype-im daemon (builds & runs %check in pinned Fedora container)
 linux/build.sh
@@ -184,7 +187,7 @@ pc/configurator/test.sh
 ```
 
 ```powershell
-# 5. Windows TSF text service & server (Visual Studio 2022 + Python)
+# 5. Windows TSF text service & server (Rust/Cargo + Visual Studio 2022 MSVC linker + Python)
 windows\build.ps1
 ```
 
@@ -217,7 +220,7 @@ SebType's own code is licensed under the **[Apache License 2.0](LICENSE-SebType)
 
 | Component | Licence |
 |---|---|
-| **SebType's own code:** `core/`, `linux/`, `windows/`, `pc/`, `art/`, `data/`, `docs/`, `sync-server/`, `tools/`, `engines/sebtype-lm/`, `.github/`, and `android/` (with folder-level `LICENSE` exceptions below) | Apache-2.0 ([LICENSE-SebType](LICENSE-SebType)), Copyright 2026 S-Sebb |
+| **SebType's own code:** `crates/`, `linux/`, `windows/`, `pc/`, `art/`, `data/`, `docs/`, `sync-server/`, `tools/`, `engines/sebtype-lm/`, `.github/`, and `android/` (with folder-level `LICENSE` exceptions below) | Apache-2.0 ([LICENSE-SebType](LICENSE-SebType)), Copyright 2026 S-Sebb |
 | **`data/en-dict/en_US.dict`** (English dictionary: AOSP en_US word list + [wordfreq](https://github.com/rspeer/wordfreq) frequencies, checked against [SCOWL](https://wordlist.aspell.net)) | Apache-2.0 (words) &amp; CC BY-SA 4.0 (frequencies) ([NOTICE](NOTICE)) |
 | **`data/chinese/zh.dict`** (jieba, pypinyin, THUOCL, CC-CEDICT, OpenCC dictionaries, Unicode CLDR, SebType corpus counts &amp; reading overrides) | CC BY-SA 4.0 ([data/chinese/LICENSE](data/chinese/LICENSE)) |
 | **`data/wubi/wb86.dict`** (fcitx/libime Wubi 86 table, jieba, OpenCC dictionaries) | LGPL-3.0-or-later ([data/wubi/LICENSE](data/wubi/LICENSE)) |
@@ -237,7 +240,7 @@ SebType's own code is licensed under the **[Apache License 2.0](LICENSE-SebType)
   <a href="pc/linux/README.md">Linux setup</a> &nbsp;·&nbsp;
   <a href="pc/windows/README.md">Windows setup</a> &nbsp;·&nbsp;
   <a href="sync-server/README.md">Sync server</a> &nbsp;·&nbsp;
-  <a href="core/README.md">Core docs</a> &nbsp;·&nbsp;
+  <a href="crates/sebtype-core/">Core crate</a> &nbsp;·&nbsp;
   <a href="engines/sebtype-lm/README.md">SebType-Next LMs</a> &nbsp;·&nbsp;
   <a href="https://github.com/S-Sebb/SebType/issues">Issues</a>
 </p>
