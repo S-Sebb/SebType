@@ -5,7 +5,7 @@
 #include "app.h"
 #include "ui/x11_popup.h"
 
-#include <sebtype/types.h>
+#include <sebtype_capi.hpp>
 #include <systemd/sd-event.h>
 #include <xcb/xcb.h>
 #include <xkbcommon/xkbcommon.h>

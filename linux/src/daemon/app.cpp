@@ -2,9 +2,6 @@
 #include "app.h"
 #include "ui/popup_controller.h"
 
-#include <sebtype/hosts.h>
-#include <zh_lm.h>
-
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -258,7 +255,7 @@ void SebTypeApp::maybeMigrateLegacy() {
   }
 }
 
-std::unique_ptr<Engine> SebTypeApp::makeEngine(Lang lang) {
+EngineHandle SebTypeApp::makeEngine(Lang lang) {
   if (lang == Lang::English) return nullptr;
 
   if (lang == Lang::Chinese) {
@@ -278,36 +275,9 @@ std::unique_ptr<Engine> SebTypeApp::makeEngine(Lang lang) {
         wbPaths.pinyinFallback = makePinyin({pyDict, 0, 0, zhDir.string(), /*touch=*/false});
       }
       if (!model.empty()) {
-        struct WubiLm {
-          std::atomic<bool> ready{false};
-          std::unique_ptr<zh_lm::Model> model;
-          std::thread loader;
-          WubiLm(std::string path, int nThreads) {
-            loader = std::thread([this, path = std::move(path), nThreads] {
-              try {
-                model = std::make_unique<zh_lm::Model>(path, nThreads, /*polling=*/false);
-              } catch (const std::exception &e) {
-                std::fprintf(stderr, "sebtype-im: Wubi zh_lm load failed: %s\n", e.what());
-              }
-              ready.store(true, std::memory_order_release);
-            });
-          }
-          ~WubiLm() {
-            if (loader.joinable()) loader.join();
-          }
-        };
-        auto lm = std::make_shared<WubiLm>(model, threads);
-        wbPaths.lmScore = [lm](const std::string &context,
-                               const std::vector<std::string> &texts) -> std::vector<float> {
-          if (context.empty() || texts.size() < 2) return {};
-          if (!lm->ready.load(std::memory_order_acquire) || !lm->model) return {};
-          try {
-            return lm->model->plain(context, texts);
-          } catch (const std::exception &e) {
-            std::fprintf(stderr, "sebtype-im: Wubi zh_lm score failed: %s\n", e.what());
-            return {};
-          }
-        };
+        wbPaths.lmModelPath = model;
+        wbPaths.lmThreads = threads;
+        wbPaths.lmPolling = false;
       }
       return makeWubi(std::move(wbPaths));
     }
@@ -596,8 +566,8 @@ std::string SebTypeApp::forget(Lang lang) {
       WubiPaths wbPaths;
       wbPaths.userDir = zhDir.string();
       auto wb = makeWubi(std::move(wbPaths));
-      wb->forget();
-      if (err.empty()) err = wb->forgetError();
+      wb.forget();
+      if (err.empty()) err = wb.forgetError();
     }
   }
   update(activeFrontend_);

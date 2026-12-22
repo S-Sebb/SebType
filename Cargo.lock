@@ -4046,6 +4046,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sebtype-capi"
+version = "0.1.0"
+dependencies = [
+ "sebtype-core",
+ "sebtype-japanese",
+ "sebtype-lm",
+ "sebtype-pinyin",
+ "sebtype-wubi",
+]
+
+[[package]]
 name = "sebtype-configurator"
 version = "0.1.0"
 dependencies = [

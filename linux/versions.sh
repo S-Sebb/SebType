@@ -32,10 +32,11 @@ else
 fi
 SEBTYPE_CACHE=$CACHE/sebtype
 # What build.sh packs: SEBTYPE_SOURCES as sebtype.tar.gz. The Configurator takes the sync client and the
-# phone's pig and font; 中文 uses SebType's own zero-GPL Pinyin (#564) and Wubi 86 (#738) dictionaries
-# (zh.dict, wb86.dict) with chinese.sblm (#495, #790); 日本語 uses SebType's own zero-GPL
-# KanaKanjiEngine (#565) dictionary (ja.dict) with japanese.sblm, both run by sebtype-rt (engines/sebtype-lm/rt).
-SEBTYPE_SOURCES=(VERSION Cargo.toml Cargo.lock core linux pc/icons pc/linux/setup-ime.sh pc/configurator
+# phone's pig and font; sebtype-im links pure-Rust crates/sebtype-capi (sebtype-core, sebtype-pinyin,
+# sebtype-wubi, sebtype-japanese, sebtype-lm; zero third-party crates) with 中文 zh.dict / wb86.dict +
+# chinese.sblm (#495, #564, #738, #790) and 日本語 ja.dict + japanese.sblm (#565).
+SEBTYPE_SOURCES=(VERSION Cargo.toml Cargo.lock linux pc/icons pc/linux/setup-ime.sh pc/configurator
+  crates/sebtype-capi/Cargo.toml crates/sebtype-capi/src crates/sebtype-capi/include
   crates/sebtype-core/Cargo.toml crates/sebtype-core/src
   crates/sebtype-english/Cargo.toml crates/sebtype-english/src
   crates/sebtype-japanese/Cargo.toml crates/sebtype-japanese/src
@@ -47,9 +48,7 @@ SEBTYPE_SOURCES=(VERSION Cargo.toml Cargo.lock core linux pc/icons pc/linux/setu
   windows/data/sebtype-logo.png
   data/chinese/zh.dict data/chinese/LICENSE data/wubi/wb86.dict data/wubi/LICENSE
   data/japanese/ja.dict data/japanese/LICENSE data/japanese/SOURCE.txt
-  engines/sebtype-lm/CMakeLists.txt engines/sebtype-lm/cjk_context.h engines/sebtype-lm/rt engines/sebtype-lm/sebtype_lm.cpp
-  engines/sebtype-lm/sebtype_lm.h engines/sebtype-lm/zh_lm.cpp engines/sebtype-lm/zh_lm.h engines/sebtype-lm/chinese.sblm
-  engines/sebtype-lm/ja_lm.cpp engines/sebtype-lm/ja_lm.h engines/sebtype-lm/japanese.sblm)
+  engines/sebtype-lm/chinese.sblm engines/sebtype-lm/japanese.sblm)
 # The files in SEBTYPE_SOURCES' folders that no build reads, left out of the packed sources and so of the keys:
 # a change to a test doesn't rebuild the RPM (#578).
 SEBTYPE_NOT_BUILT=(pc/configurator/test.sh pc/configurator/test-update.py pc/configurator/candidate-window.py

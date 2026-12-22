@@ -1,12 +1,14 @@
-# SebType's standalone Linux input method (#190, #789): /usr/bin/sebtype-im over SebType's core (core/, linux/),
+# SebType's standalone Linux input method (#190, #789, #870): /usr/bin/sebtype-im over pure-Rust
+# crates/sebtype-capi (sebtype-core, sebtype-pinyin, sebtype-wubi, sebtype-japanese, sebtype-lm) and linux/,
 # hosting SebType's own zero-GPL 中文 Pinyin (#564), optional Wubi 86 (#738), and 日本語 KanaKanjiEngine (#565)
 # (data/chinese/zh.dict, data/wubi/wb86.dict, data/japanese/ja.dict), with SebType's Chinese and Japanese
-# models (core/src/chinese.cpp, core/src/japanese_model.cpp on sebtype-rt, chinese.sblm, japanese.sblm).
+# models (chinese.sblm, japanese.sblm).
 # With it, what setup's user part installs into each account (#421), in %%{_libexecdir}/sebtype: setup itself
 # (sebtype-setup) and the Configurator (pc/configurator), so a PC with this package needs no checkout or build tools.
-# sebtype-rt is linked statically into sebtype-im with zero external ML deps: the package needs no soname a
-# Fedora release can drop, only ABI-stable core OS libraries (glibc, GCC, systemd, wayland-client, xkbcommon,
-# xcb, cairo, pango, libpng, fontconfig), so Fedora system upgrades go through cleanly.
+# libsebtype_capi.a is linked statically into sebtype-im with zero third-party Rust crates or external ML deps:
+# the package needs no soname a Fedora release can drop, only ABI-stable core OS libraries (glibc, GCC,
+# systemd, wayland-client, xkbcommon, xcb, cairo, pango, libpng, fontconfig), so Fedora system upgrades go
+# through cleanly.
 # build.sh sets the version, release, and cache_root (which keeps the crates and cached components).
 
 # Per-component cache hashes passed by build.sh (#727); defaults keep rpmspec queries working standalone.
@@ -91,11 +93,38 @@ publish_component() {
   fi
 }
 
-# 1. SebType core + sebtype-rt + standalone sebtype-im daemon + unit tests (Pinyin + Wubi 86 + Japanese + models).
+# 1. Pure-Rust libsebtype_capi.a (core + Pinyin + Wubi 86 + Japanese + LM; zero third-party crates, built
+#    100% offline with --locked even when configurator's crates.io cache is absent) and standalone sebtype-im
+#    daemon + unit tests.
 t=$SECONDS
+mkdir -p build/capi-ws
+ln -sfn "$PWD/crates" build/capi-ws/crates
+python3 - <<'PY'
+import re
+from pathlib import Path
+
+# Filter root Cargo.toml and Cargo.lock to the zero-dep crates/* members, preserving [profile.*].
+# Any accidental third-party dependency in sebtype-capi fails --locked --offline immediately.
+toml_text = Path("Cargo.toml").read_text(encoding="utf-8")
+toml_text = re.sub(r'^\s*"(?:pc/configurator|sync-server)",\n', "", toml_text, flags=re.M)
+Path("build/capi-ws/Cargo.toml").write_text(toml_text, encoding="utf-8")
+
+lock_text = Path("Cargo.lock").read_text(encoding="utf-8")
+parts = lock_text.split("\n[[package]]\n")
+kept = []
+for blk in parts[1:]:
+    m = re.match(r'name = "([^"]+)"', blk)
+    if m and m.group(1).startswith("sebtype-") and m.group(1) not in ("sebtype-configurator", "sebtype-sync"):
+        kept.append("[[package]]\n" + blk)
+Path("build/capi-ws/Cargo.lock").write_text(parts[0] + "\n" + "\n".join(kept), encoding="utf-8")
+PY
+RUSTFLAGS="-Cdebuginfo=0 -Cforce-frame-pointers=yes -Clink-arg=-specs=/usr/lib/rpm/redhat/redhat-package-notes" \
+  CARGO_HOME="$PWD/build/capi-cargo-home" \
+  cargo build --release --locked --offline --jobs %{_smp_build_ncpus} \
+  --manifest-path build/capi-ws/Cargo.toml -p sebtype-capi --target-dir build/capi-target
 cmake -S linux -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=%{_prefix} \
   -DCMAKE_INSTALL_LIBDIR=%{_lib} \
-  -DSEBTYPE_PINYIN=ON -DSEBTYPE_WUBI=ON -DSEBTYPE_JAPANESE=ON -DSEBTYPE_JAPANESE_MODEL=ON
+  -DSEBTYPE_CAPI_LIB="$PWD/build/capi-target/release/libsebtype_capi.a"
 ninja -C build -j %{_smp_build_ncpus}
 record_phase sebtype $((SECONDS - t)) built
 

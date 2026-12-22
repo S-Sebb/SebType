@@ -5,7 +5,7 @@
 #include "candidate_layout.h"
 
 #include <cairo/cairo.h>
-#include <sebtype/types.h>
+#include <sebtype_capi.hpp>
 
 #include <cstdint>
 #include <filesystem>

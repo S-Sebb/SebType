@@ -3,7 +3,7 @@
 #include "candidate_renderer.h"
 
 #include <pango/pangocairo.h>
-#include <sebtype/keycap.h>
+#include <sebtype_capi.hpp>
 
 #include <algorithm>
 #include <cmath>

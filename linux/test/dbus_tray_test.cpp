@@ -3,7 +3,7 @@
 
 #include <gtest/gtest.h>
 #include <png.h>
-#include <sebtype/core.h>
+#include <sebtype_capi.hpp>
 
 #include <cstdio>
 #include <filesystem>
@@ -15,24 +15,6 @@ namespace sebtype::daemon {
 namespace {
 
 namespace fs = std::filesystem;
-
-class StubEngine final : public Engine {
- public:
-  bool key(const Key &) override { return false; }
-  std::string takeCommit() override { return {}; }
-  Preedit preedit() override { return {}; }
-  bool composing() override { return false; }
-  void flush() override {}
-  void clear() override {}
-  bool latin() override { return latin_; }
-  void setLatin(bool on) override { latin_ = on; }
-  bool alternate() override { return alt_; }
-  void setAlternate(bool on) override { alt_ = on; }
-
- private:
-  bool latin_ = false;
-  bool alt_ = false;
-};
 
 void writeTestRgbaPng(const fs::path &path, int width, int height, const std::vector<uint8_t> &rgba) {
   FILE *fp = std::fopen(path.c_str(), "wb");
@@ -57,9 +39,9 @@ void writeTestRgbaPng(const fs::path &path, int width, int height, const std::ve
 }
 
 TEST(DbusTrayTest, MenuModelBuildsAndIncrementsRevisionOnStateChanges) {
-  Core core([](Lang l) -> std::unique_ptr<Engine> {
+  Core core([](Lang l) -> EngineHandle {
     if (l == Lang::English) return nullptr;
-    return std::make_unique<StubEngine>();
+    return makeStubEngine();
   });
 
   TrayMenuModel model;

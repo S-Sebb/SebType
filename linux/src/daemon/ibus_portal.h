@@ -4,7 +4,7 @@
 
 #include "app.h"
 
-#include <sebtype/types.h>
+#include <sebtype_capi.hpp>
 #include <sys/types.h>
 #include <systemd/sd-bus.h>
 #include <systemd/sd-event.h>
