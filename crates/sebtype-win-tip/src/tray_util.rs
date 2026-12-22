@@ -1,0 +1,430 @@
+// SebType on Windows: shared tray menu building, mode labels, Configurator path resolution, and
+// Win32 KB135788 popup menu helpers for sebtype.dll (中文 / 日本語) and sebtype-en.dll (English).
+// Portable logic stays outside #[cfg(windows)] so unit tests run natively on Linux and Windows.
+// Apache-2.0, SebType.
+
+use sebtype_core::{Lang, MenuItem, MenuItemKind};
+
+pub const MENU_ID_OPEN_CONFIGURATOR: u32 = 1;
+pub const MENU_ID_SWITCH_CHINESE: u32 = 2;
+pub const MENU_ID_SWITCH_JAPANESE: u32 = 3;
+pub const MENU_ID_SWITCH_BASE: u32 = 100;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayMenuAction {
+    Separator,
+    ServerSwitch,
+    SwitchToChinese,
+    SwitchToJapanese,
+    OpenConfigurator,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayMenuEntry {
+    pub id: u32,
+    pub action: TrayMenuAction,
+    pub label: String,
+    pub checked: bool,
+}
+
+/// Display text & tooltip for the Chinese / Japanese taskbar button reflecting active mode (#872).
+pub fn mode_label(lang: Lang, icon: &str) -> &'static str {
+    match icon {
+        "zh-a" => "中文 (English)",
+        "zh-caps" => "中文 (CAPS)",
+        "zh-wait" => "中文 (…)",
+        "zh-off" => "中文 (!)",
+        "zh" => "中文",
+        "kata" => "カタカナ",
+        "ja-a" => "日本語 (English)",
+        "ja-caps" => "日本語 (CAPS)",
+        "hira-wait" => "日本語 (…)",
+        "hira-off" => "日本語 (!)",
+        "hira" => "日本語",
+        _ => {
+            if lang == Lang::Japanese {
+                "日本語"
+            } else {
+                "中文"
+            }
+        }
+    }
+}
+
+/// Builds the Chinese / Japanese tray menu from the server's `MenuItem` list. When
+/// `include_configurator` is true (normal non-elevated, non-AppContainer host), appends a
+/// separator (only when switch items exist) and "Open SebType Configurator".
+pub fn build_lang_bar_menu(server_menu: &[MenuItem], include_configurator: bool) -> Vec<TrayMenuEntry> {
+    let mut entries = Vec::new();
+    let mut has_switch = false;
+    for (i, item) in server_menu.iter().enumerate() {
+        if item.kind != MenuItemKind::Switch {
+            continue;
+        }
+        entries.push(TrayMenuEntry {
+            id: MENU_ID_SWITCH_BASE + i as u32,
+            action: TrayMenuAction::ServerSwitch,
+            label: item.label.clone(),
+            checked: item.checked,
+        });
+        has_switch = true;
+    }
+    if include_configurator {
+        if has_switch {
+            entries.push(TrayMenuEntry {
+                id: 0,
+                action: TrayMenuAction::Separator,
+                label: String::new(),
+                checked: false,
+            });
+        }
+        entries.push(TrayMenuEntry {
+            id: MENU_ID_OPEN_CONFIGURATOR,
+            action: TrayMenuAction::OpenConfigurator,
+            label: "Open SebType Configurator".to_owned(),
+            checked: false,
+        });
+    }
+    entries
+}
+
+/// Builds the English tray menu: switch entries for enabled SebType profiles plus
+/// "Open SebType Configurator" when allowed for this host process.
+pub fn build_english_tray_menu(
+    has_chinese: bool,
+    has_japanese: bool,
+    include_configurator: bool,
+) -> Vec<TrayMenuEntry> {
+    let mut entries = Vec::new();
+    if has_chinese {
+        entries.push(TrayMenuEntry {
+            id: MENU_ID_SWITCH_CHINESE,
+            action: TrayMenuAction::SwitchToChinese,
+            label: "Switch to 中文 (Chinese)".to_owned(),
+            checked: false,
+        });
+    }
+    if has_japanese {
+        entries.push(TrayMenuEntry {
+            id: MENU_ID_SWITCH_JAPANESE,
+            action: TrayMenuAction::SwitchToJapanese,
+            label: "Switch to 日本語 (Japanese)".to_owned(),
+            checked: false,
+        });
+    }
+    if include_configurator {
+        if has_chinese || has_japanese {
+            entries.push(TrayMenuEntry {
+                id: 0,
+                action: TrayMenuAction::Separator,
+                label: String::new(),
+                checked: false,
+            });
+        }
+        entries.push(TrayMenuEntry {
+            id: MENU_ID_OPEN_CONFIGURATOR,
+            action: TrayMenuAction::OpenConfigurator,
+            label: "Open SebType Configurator".to_owned(),
+            checked: false,
+        });
+    }
+    entries
+}
+
+fn is_path_sep(c: char) -> bool {
+    c == '\\' || c == '/'
+}
+
+pub fn parent_dir_of(path: &str) -> String {
+    let trimmed = path.trim_end_matches(is_path_sep);
+    match trimmed.rfind(is_path_sep) {
+        Some(pos) => trimmed[..pos].to_owned(),
+        None => String::new(),
+    }
+}
+
+/// Resolves `exe_name` (e.g. `"sebtype-configurator.exe"`) from a DLL module path in either the
+/// install root (`<app>\sebtype.dll`, `<app>\sebtype-en.dll`) or its 32-bit subdirectory
+/// (`<app>\x86\sebtype*.dll`). Parent directory lookup is strictly restricted to an immediate
+/// `"x86"` (ASCII case-insensitive) directory so a custom install path never escapes to an
+/// unrelated executable in its parent folder (#872).
+pub fn resolve_install_exe_path<F>(module_path: &str, exe_name: &str, exists: F) -> String
+where
+    F: Fn(&str) -> bool,
+{
+    if module_path.is_empty() || exe_name.is_empty() {
+        return String::new();
+    }
+    let mut sep = '\\';
+    for c in module_path.chars() {
+        if is_path_sep(c) {
+            sep = c;
+        }
+    }
+    let dir = parent_dir_of(module_path);
+    if dir.is_empty() {
+        return String::new();
+    }
+    let here = format!("{dir}{sep}{exe_name}");
+    if exists(&here) {
+        return here;
+    }
+    let leaf = match dir.rfind(is_path_sep) {
+        Some(pos) => &dir[pos + 1..],
+        None => dir.as_str(),
+    };
+    if leaf.eq_ignore_ascii_case("x86") {
+        let parent = parent_dir_of(&dir);
+        if !parent.is_empty() {
+            return format!("{parent}{sep}{exe_name}");
+        }
+    }
+    here
+}
+
+#[cfg(windows)]
+pub mod win {
+    use std::ffi::c_void;
+    use std::ptr;
+    use std::sync::OnceLock;
+
+    use super::{
+        parent_dir_of, resolve_install_exe_path, TrayMenuAction, TrayMenuEntry,
+    };
+    use crate::com::ITfMenu;
+    use crate::win32::*;
+
+    /// Launching `sebtype-configurator.exe` from a UAC-elevated host would run the Configurator
+    /// elevated (wrong user profile/settings/updates), and from an AppContainer would fail or run
+    /// sandboxed (#872). Allows `TokenElevationTypeDefault` (standard user / UAC disabled).
+    pub fn can_launch_configurator() -> bool {
+        static ALLOWED: OnceLock<bool> = OnceLock::new();
+        *ALLOWED.get_or_init(|| unsafe {
+            let mut token: HANDLE = ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return false;
+            }
+            let mut elev_type: u32 = TOKEN_ELEVATION_TYPE_DEFAULT;
+            let mut n: DWORD = 0;
+            let elevated = if GetTokenInformation(
+                token,
+                TOKEN_ELEVATION_TYPE,
+                &mut elev_type as *mut u32 as *mut c_void,
+                std::mem::size_of::<u32>() as DWORD,
+                &mut n,
+            ) != 0
+            {
+                elev_type == TOKEN_ELEVATION_TYPE_FULL
+            } else {
+                let mut elev = TokenElevation {
+                    token_is_elevated: 0,
+                };
+                GetTokenInformation(
+                    token,
+                    TOKEN_ELEVATION,
+                    &mut elev as *mut TokenElevation as *mut c_void,
+                    std::mem::size_of::<TokenElevation>() as DWORD,
+                    &mut n,
+                ) != 0
+                    && elev.token_is_elevated != 0
+            };
+            let mut is_app_container: DWORD = 0;
+            n = 0;
+            let app_container = GetTokenInformation(
+                token,
+                TOKEN_IS_APP_CONTAINER,
+                &mut is_app_container as *mut DWORD as *mut c_void,
+                std::mem::size_of::<DWORD>() as DWORD,
+                &mut n,
+            ) != 0
+                && is_app_container != 0;
+            CloseHandle(token);
+            !elevated && !app_container
+        })
+    }
+
+    pub fn module_file_path(instance: HINSTANCE) -> String {
+        let mut buf = vec![0u16; MAX_PATH];
+        loop {
+            let len = unsafe {
+                GetModuleFileNameW(instance, buf.as_mut_ptr(), buf.len() as DWORD) as usize
+            };
+            if len == 0 {
+                return String::new();
+            }
+            if len < buf.len() - 1 {
+                return String::from_utf16_lossy(&buf[..len]);
+            }
+            if buf.len() >= 32768 {
+                return String::new();
+            }
+            buf.resize(buf.len() * 2, 0);
+        }
+    }
+
+    pub fn win_file_exists(path: &str) -> bool {
+        let w = to_wide_str(path);
+        let attr = unsafe { GetFileAttributesW(w.as_ptr()) };
+        attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0
+    }
+
+    pub fn configurator_path(instance: HINSTANCE) -> String {
+        resolve_install_exe_path(
+            &module_file_path(instance),
+            "sebtype-configurator.exe",
+            win_file_exists,
+        )
+    }
+
+    pub fn launch_configurator(instance: HINSTANCE) -> bool {
+        if !can_launch_configurator() {
+            return false;
+        }
+        let exe = configurator_path(instance);
+        if exe.is_empty() || !win_file_exists(&exe) {
+            return false;
+        }
+        let dir = parent_dir_of(&exe);
+        let exe_w = to_wide_str(&exe);
+        let mut cmd_w = to_wide_str(&format!("\"{exe}\""));
+        let dir_w = if dir.is_empty() {
+            None
+        } else {
+            Some(to_wide_str(&dir))
+        };
+        let si = StartupInfoW {
+            cb: std::mem::size_of::<StartupInfoW>() as DWORD,
+            ..StartupInfoW::default()
+        };
+        let mut pi = ProcessInformation::default();
+        let ok = unsafe {
+            CreateProcessW(
+                exe_w.as_ptr(),
+                cmd_w.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                0,
+                ptr::null(),
+                dir_w.as_ref().map_or(ptr::null(), |v| v.as_ptr()),
+                &si,
+                &mut pi,
+            ) != 0
+        };
+        if !ok {
+            return false;
+        }
+        unsafe {
+            CloseHandle(pi.h_thread);
+            CloseHandle(pi.h_process);
+        }
+        true
+    }
+
+    /// Displays a Win32 taskbar popup menu following Microsoft KB135788:
+    /// `SetForegroundWindow(owner)` before `TrackPopupMenuEx` and `PostMessageW(owner, WM_NULL, 0, 0)`
+    /// after. Restores the previous foreground window only if `owner` still holds foreground
+    /// (`still_ours`) on cancel or in-app commands (everything except `no_restore_focus_id`).
+    pub fn show_tray_popup_menu(
+        instance: HINSTANCE,
+        mut pt: Point,
+        entries: &[TrayMenuEntry],
+        no_restore_focus_id: u32,
+    ) -> u32 {
+        if entries.is_empty() {
+            return 0;
+        }
+        unsafe {
+            let menu = CreatePopupMenu();
+            if menu.is_null() {
+                return 0;
+            }
+            for e in entries {
+                if e.action == TrayMenuAction::Separator {
+                    AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+                } else {
+                    let label_w = to_wide_str(&e.label);
+                    let flags = MF_STRING | if e.checked { MF_CHECKED } else { 0 };
+                    AppendMenuW(menu, flags, e.id as usize, label_w.as_ptr());
+                }
+            }
+            if pt.x == 0 && pt.y == 0 {
+                GetCursorPos(&mut pt);
+            }
+            let cls_w = to_wide_str("STATIC");
+            let owner = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                cls_w.as_ptr(),
+                ptr::null(),
+                WS_POPUP,
+                pt.x,
+                pt.y,
+                0,
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                instance,
+                ptr::null_mut(),
+            );
+            if owner.is_null() {
+                DestroyMenu(menu);
+                return 0;
+            }
+            let prev_fg = GetForegroundWindow();
+            SetForegroundWindow(owner);
+            let id = TrackPopupMenuEx(
+                menu,
+                TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
+                pt.x,
+                pt.y,
+                owner,
+                ptr::null(),
+            ) as u32;
+            let still_ours = GetForegroundWindow() == owner;
+            PostMessageW(owner, WM_NULL, 0, 0);
+            DestroyWindow(owner);
+            DestroyMenu(menu);
+            if still_ours
+                && !prev_fg.is_null()
+                && prev_fg != owner
+                && IsWindow(prev_fg) != 0
+                && (id == 0 || id != no_restore_focus_id)
+            {
+                SetForegroundWindow(prev_fg);
+            }
+            id
+        }
+    }
+
+    pub unsafe fn populate_tf_menu(menu: *mut ITfMenu, entries: &[TrayMenuEntry]) {
+        if menu.is_null() {
+            return;
+        }
+        for e in entries {
+            if e.action == TrayMenuAction::Separator {
+                ITfMenu::add_menu_item(
+                    menu,
+                    0,
+                    TF_LBMENUF_SEPARATOR,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null(),
+                    0,
+                    ptr::null_mut(),
+                );
+            } else {
+                let label_w: Vec<u16> = e.label.encode_utf16().collect();
+                ITfMenu::add_menu_item(
+                    menu,
+                    e.id,
+                    if e.checked { TF_LBMENUF_CHECKED } else { 0 },
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    label_w.as_ptr(),
+                    label_w.len() as u32,
+                    ptr::null_mut(),
+                );
+            }
+        }
+    }
+}

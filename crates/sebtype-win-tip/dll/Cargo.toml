@@ -1,0 +1,14 @@
+[package]
+name = "sebtype-dll"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "SebType Windows 中文 / 日本語 TSF text service DLL (sebtype.dll, #870 Phase 4B)"
+
+[lib]
+name = "sebtype"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[target.'cfg(windows)'.dependencies]
+sebtype-win-tip = { path = ".." }

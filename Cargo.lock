@@ -4078,6 +4078,20 @@ name = "sebtype-core"
 version = "0.1.0"
 
 [[package]]
+name = "sebtype-dll"
+version = "0.1.0"
+dependencies = [
+ "sebtype-win-tip",
+]
+
+[[package]]
+name = "sebtype-en-dll"
+version = "0.1.0"
+dependencies = [
+ "sebtype-win-tip",
+]
+
+[[package]]
 name = "sebtype-english"
 version = "0.1.0"
 dependencies = [
@@ -4138,6 +4152,14 @@ dependencies = [
  "sebtype-lm",
  "sebtype-pinyin",
  "sebtype-wubi",
+]
+
+[[package]]
+name = "sebtype-win-tip"
+version = "0.1.0"
+dependencies = [
+ "sebtype-core",
+ "sebtype-win-server",
 ]
 
 [[package]]

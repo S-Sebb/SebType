@@ -1,0 +1,21 @@
+[package]
+name = "sebtype-win-tip"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "SebType Windows TSF text services (sebtype.dll and sebtype-en.dll, #870 Phase 4B)"
+
+[lib]
+name = "sebtype_win_tip"
+path = "src/lib.rs"
+
+[features]
+default = ["full"]
+# Full 中文/日本語 text service (sebtype.dll): candidate window (Direct2D/DirectWrite/WIC),
+# named-pipe IPC client, edit sessions, and language bar. Disabled by sebtype-en-dll so
+# sebtype-en.dll stays zero-overhead with minimal Win32 imports (#855).
+full = ["dep:sebtype-win-server"]
+
+[dependencies]
+sebtype-core = { path = "../sebtype-core" }
+sebtype-win-server = { path = "../sebtype-win-server", default-features = false, optional = true }

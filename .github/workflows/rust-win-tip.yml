@@ -1,0 +1,59 @@
+# Pure-Rust Windows TSF text services (`crates/sebtype-win-tip`, #870 Phase 4B):
+# runs portable candidate_layout, tray_util, res_writer, and protocol tests on both Linux and
+# Windows, and checks x64 + x86 DLL builds (`sebtype.dll` and `sebtype-en.dll`) on Windows.
+name: Rust Windows TIP
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &paths
+      - Cargo.toml
+      - Cargo.lock
+      - crates/sebtype-core/**
+      - crates/sebtype-win-server/**
+      - crates/sebtype-win-tip/**
+      - pc/icons/**
+      - windows/data/sebtype-logo.png
+      - .github/workflows/rust-win-tip.yml
+  push:
+    branches: [main]
+    paths: *paths
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          shared-key: rust-win-tip-${{ matrix.os }}
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - name: Test sebtype-win-tip (ci-test)
+        run: cargo test --profile ci-test --locked -p sebtype-win-tip
+      - name: Check sebtype-win-tip + DLLs (release)
+        run: cargo check --release --locked -p sebtype-win-tip -p sebtype-dll -p sebtype-en-dll
+      - name: Check x86 TSF DLLs (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installed = @(rustup target list --installed)
+          if ($installed -notcontains 'i686-pc-windows-msvc') {
+            rustup target add i686-pc-windows-msvc
+            if ($LASTEXITCODE) { throw "rustup target add failed ($LASTEXITCODE)" }
+          }
+          cargo check --release --locked --target i686-pc-windows-msvc -p sebtype-win-tip -p sebtype-dll -p sebtype-en-dll
+          if ($LASTEXITCODE) { throw "x86 check failed ($LASTEXITCODE)" }

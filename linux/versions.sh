@@ -44,6 +44,9 @@ SEBTYPE_SOURCES=(VERSION Cargo.toml Cargo.lock linux pc/icons pc/linux/setup-ime
   crates/sebtype-lm/Cargo.toml crates/sebtype-lm/src
   crates/sebtype-pinyin/Cargo.toml crates/sebtype-pinyin/src
   crates/sebtype-win-server/Cargo.toml crates/sebtype-win-server/src
+  crates/sebtype-win-tip/Cargo.toml crates/sebtype-win-tip/src
+  crates/sebtype-win-tip/dll/Cargo.toml crates/sebtype-win-tip/dll/build.rs crates/sebtype-win-tip/dll/sebtype.def crates/sebtype-win-tip/dll/src
+  crates/sebtype-win-tip/en-dll/Cargo.toml crates/sebtype-win-tip/en-dll/build.rs crates/sebtype-win-tip/en-dll/sebtype-en.def crates/sebtype-win-tip/en-dll/src
   crates/sebtype-wubi/Cargo.toml crates/sebtype-wubi/src
   sync-server/Cargo.toml sync-server/src android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
   android/app/src/main/res/font/sebtype_nunito_extrabold.ttf

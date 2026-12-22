@@ -1,0 +1,14 @@
+[package]
+name = "sebtype-en-dll"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "SebType Windows standalone English passthrough TSF DLL (sebtype-en.dll, #870 Phase 4B)"
+
+[lib]
+name = "sebtype_en"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[target.'cfg(windows)'.dependencies]
+sebtype-win-tip = { path = "..", default-features = false }

@@ -1,0 +1,282 @@
+// SebType on Windows: the text service's DLL (`sebtype.dll`), its COM class factory, and
+// registration as Windows' 中文 and 日本語 input methods. Port of windows/src/tip/dll.cpp.
+// Apache-2.0, SebType.
+
+use std::ffi::c_void;
+use std::ptr;
+use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
+
+use crate::candidate_window::K_WINDOW_CLASS;
+use crate::com::*;
+use crate::guids::*;
+use crate::reg_util::*;
+use crate::textservice::TextService;
+use crate::win32::*;
+
+static DLL_INSTANCE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+pub(crate) static DLL_REFS: AtomicI32 = AtomicI32::new(0);
+
+pub fn dll_instance() -> HINSTANCE {
+    DLL_INSTANCE.load(Ordering::Relaxed)
+}
+
+#[repr(C)]
+struct Factory {
+    vtbl: *const IClassFactoryVtbl,
+    refs: AtomicI32,
+}
+
+unsafe impl Sync for Factory {}
+
+static FACTORY_VTBL: IClassFactoryVtbl = IClassFactoryVtbl {
+    base: IUnknownVtbl {
+        QueryInterface: fac_qi,
+        AddRef: fac_addref,
+        Release: fac_release,
+    },
+    CreateInstance: fac_create,
+    LockServer: fac_lock,
+};
+
+static FACTORY: Factory = Factory {
+    vtbl: &FACTORY_VTBL,
+    refs: AtomicI32::new(0),
+};
+
+unsafe extern "system" fn fac_qi(
+    this: *mut c_void,
+    riid: *const Guid,
+    out: *mut *mut c_void,
+) -> HRESULT {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    let id = *riid;
+    if id == IID_IUNKNOWN || id == IID_ICLASS_FACTORY {
+        *out = this;
+        fac_addref(this);
+        S_OK
+    } else {
+        *out = ptr::null_mut();
+        E_NOINTERFACE
+    }
+}
+
+unsafe extern "system" fn fac_addref(_this: *mut c_void) -> ULONG {
+    DLL_REFS.fetch_add(1, Ordering::SeqCst);
+    (FACTORY.refs.fetch_add(1, Ordering::SeqCst) + 1) as ULONG
+}
+
+unsafe extern "system" fn fac_release(_this: *mut c_void) -> ULONG {
+    DLL_REFS.fetch_sub(1, Ordering::SeqCst);
+    (FACTORY.refs.fetch_sub(1, Ordering::SeqCst) - 1) as ULONG
+}
+
+unsafe extern "system" fn fac_create(
+    _this: *mut c_void,
+    outer: *mut c_void,
+    riid: *const Guid,
+    out: *mut *mut c_void,
+) -> HRESULT {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    *out = ptr::null_mut();
+    if !outer.is_null() {
+        return CLASS_E_NOAGGREGATION;
+    }
+    let svc = TextService::new_com();
+    let hr = (*svc).query_interface(riid, out);
+    (*svc).release();
+    hr
+}
+
+unsafe extern "system" fn fac_lock(_this: *mut c_void, lock: BOOL) -> HRESULT {
+    if lock != 0 {
+        DLL_REFS.fetch_add(1, Ordering::SeqCst);
+    } else {
+        DLL_REFS.fetch_sub(1, Ordering::SeqCst);
+    }
+    S_OK
+}
+
+const K_CATEGORIES: &[&Guid] = &[
+    &GUID_TFCAT_TIP_KEYBOARD,
+    &GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+    &GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+    &GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+    &GUID_TFCAT_TIPCAP_COMLESS,
+];
+
+struct Profile {
+    lang: LANGID,
+    guid: &'static Guid,
+    name: &'static str,
+}
+
+const K_PROFILES: &[Profile] = &[
+    Profile {
+        lang: K_LANG_ZH,
+        guid: &K_PROFILE_ZH,
+        name: "中文",
+    },
+    Profile {
+        lang: K_LANG_JA,
+        guid: &K_PROFILE_JA,
+        name: "日本語",
+    },
+];
+
+fn register_server() -> HRESULT {
+    let mut buf = [0u16; MAX_PATH];
+    let len = unsafe { GetModuleFileNameW(dll_instance(), buf.as_mut_ptr(), MAX_PATH as DWORD) };
+    if len == 0 || len as usize >= MAX_PATH {
+        return E_FAIL;
+    }
+    let path = String::from_utf16_lossy(&buf[..len as usize]);
+    let mut hr = register_clsid(&K_CLSID, &path);
+    if failed(hr) {
+        return hr;
+    }
+
+    let mut raw: *mut c_void = ptr::null_mut();
+    hr = unsafe {
+        CoCreateInstance(
+            &CLSID_TF_INPUT_PROCESSOR_PROFILES,
+            ptr::null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &IID_ITF_INPUT_PROCESSOR_PROFILE_MGR,
+            &mut raw,
+        )
+    };
+    if failed(hr) || raw.is_null() {
+        return hr;
+    }
+    let profiles = raw as *mut ITfInputProcessorProfileMgr;
+    let empty_w = [0u16; 1];
+    for p in K_PROFILES {
+        let name_w = to_wide_str(p.name);
+        hr = unsafe {
+            ITfInputProcessorProfileMgr::register_profile(
+                profiles,
+                &K_CLSID,
+                p.lang,
+                p.guid,
+                name_w.as_ptr(),
+                (name_w.len() - 1) as ULONG,
+                empty_w.as_ptr(),
+                0,
+                0,
+                ptr::null_mut(),
+                0,
+                1,
+                0,
+            )
+        };
+        if failed(hr) {
+            break;
+        }
+        clear_profile_icon(&K_CLSID, p.lang, p.guid);
+    }
+    unsafe { com_release(profiles) };
+    if failed(hr) {
+        return hr;
+    }
+
+    register_categories(&K_CLSID, K_CATEGORIES)
+}
+
+fn unregister_server() -> HRESULT {
+    let mut raw: *mut c_void = ptr::null_mut();
+    if succeeded(unsafe {
+        CoCreateInstance(
+            &CLSID_TF_INPUT_PROCESSOR_PROFILES,
+            ptr::null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &IID_ITF_INPUT_PROCESSOR_PROFILE_MGR,
+            &mut raw,
+        )
+    }) && !raw.is_null()
+    {
+        let profiles = raw as *mut ITfInputProcessorProfileMgr;
+        for p in K_PROFILES {
+            unsafe {
+                ITfInputProcessorProfileMgr::unregister_profile(
+                    profiles, &K_CLSID, p.lang, p.guid, 0,
+                );
+            }
+        }
+        unsafe { com_release(profiles) };
+    }
+    unregister_categories(&K_CLSID, K_CATEGORIES);
+
+    let mut tip_raw: *mut c_void = ptr::null_mut();
+    if succeeded(unsafe {
+        CoCreateInstance(
+            &CLSID_TF_INPUT_PROCESSOR_PROFILES,
+            ptr::null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &IID_ITF_INPUT_PROCESSOR_PROFILES,
+            &mut tip_raw,
+        )
+    }) && !tip_raw.is_null()
+    {
+        let tip = tip_raw as *mut ITfInputProcessorProfiles;
+        unsafe {
+            ITfInputProcessorProfiles::unregister(tip, &K_CLSID);
+            com_release(tip);
+        }
+    }
+    if let Some(key) = clsid_key(&K_CLSID) {
+        let key_w = to_wide_str(&key);
+        unsafe {
+            RegDeleteTreeW(HKEY_CLASSES_ROOT, key_w.as_ptr());
+        }
+    }
+    S_OK
+}
+
+pub unsafe fn dll_main(instance: HINSTANCE, reason: DWORD) -> BOOL {
+    if reason == DLL_PROCESS_ATTACH {
+        DLL_INSTANCE.store(instance, Ordering::Relaxed);
+        DisableThreadLibraryCalls(instance);
+    } else if reason == DLL_PROCESS_DETACH {
+        let cls_w = to_wide_str(K_WINDOW_CLASS);
+        UnregisterClassW(cls_w.as_ptr(), instance);
+    }
+    1
+}
+
+pub unsafe fn dll_get_class_object(
+    clsid: *const Guid,
+    riid: *const Guid,
+    out: *mut *mut c_void,
+) -> HRESULT {
+    if !clsid.is_null() && *clsid == K_CLSID {
+        return fac_qi(&FACTORY as *const _ as *mut c_void, riid, out);
+    }
+    if !out.is_null() {
+        *out = ptr::null_mut();
+    }
+    CLASS_E_CLASSNOTAVAILABLE
+}
+
+pub fn dll_can_unload_now() -> HRESULT {
+    if DLL_REFS.load(Ordering::SeqCst) == 0 {
+        S_OK
+    } else {
+        S_FALSE
+    }
+}
+
+pub fn dll_register_server() -> HRESULT {
+    let hr = register_server();
+    if failed(hr) {
+        unregister_server();
+    }
+    hr
+}
+
+pub fn dll_unregister_server() -> HRESULT {
+    unregister_server()
+}
