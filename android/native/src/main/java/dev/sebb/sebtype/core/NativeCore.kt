@@ -10,7 +10,7 @@ import java.util.concurrent.CountDownLatch
 /**
  * The phone's way into SebType's core (core/ in the repository, the PCs' engine code): one process-wide
  * Core with 中文 (SebType's PinyinEngine + Chinese model), 日本語 (SebType's KanaKanjiEngine + Japanese model)
- * and English (SebType's decoder and model), in libsebtype.so (sebtype_jni.cpp). Calls are synchronous
+ * and English (SebType's decoder and model), in libsebtype.so (crates/sebtype-jni). Calls are synchronous
  * and take one lock, so the keyboard and the background setup can both call it.
  *
  * The keyboard calls it only through [post] (#241): a 中 or 日 key takes 10–60 ms in the engines, more
@@ -190,19 +190,19 @@ object NativeCore {
     /** Called on the main thread when English's model has ranked the word typed or found the next words. */
     @Volatile @JvmStatic var onEnglishReady: Runnable? = null
 
-    /** From English's worker thread (sebtype_jni.cpp) */
+    /** From English's worker thread (crates/sebtype-jni) */
     @JvmStatic fun englishReady() = postAsync(dispatchEnglishReady)
 
     /** Called on the main thread when 中文's model has ranked what is typed or found the next words. */
     @Volatile @JvmStatic var onChineseReady: Runnable? = null
 
-    /** From 中文's model's worker thread (sebtype_jni.cpp) */
+    /** From 中文's model's worker thread (crates/sebtype-jni) */
     @JvmStatic fun chineseReady() = postAsync(dispatchChineseReady)
 
     /** Called on the main thread when 日本語's model has ranked what is typed or found the next words. */
     @Volatile @JvmStatic var onJapaneseReady: Runnable? = null
 
-    /** From 日本語's model's worker thread (sebtype_jni.cpp) */
+    /** From 日本語's model's worker thread (crates/sebtype-jni) */
     @JvmStatic fun japaneseReady() = postAsync(dispatchJapaneseReady)
 
     /** X11's keysym for a character: Latin-1 as it is, the rest as Unicode keysyms. */
@@ -216,7 +216,7 @@ object NativeCore {
     const val XK_Delete = 0xffff
 }
 
-/** What is typed after a call (sebtype_jni.cpp's state()). Positions are in UTF-16 units, as Android's. */
+/** What is typed after a call (crates/sebtype-jni's build_state()). Positions are in UTF-16 units, as Android's. */
 class NativeState(
     @JvmField val taken: Boolean,
     /** Text to commit */

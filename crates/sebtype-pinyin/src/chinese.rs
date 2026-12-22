@@ -3,6 +3,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
+use std::ffi::CStr;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
 use std::mem;
@@ -12,6 +13,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use sebtype_core::pager;
+use sebtype_core::trace::TraceSection;
 use sebtype_core::{
     fuzzy, is_modifier, keysym, modifier, Candidate, Edit, Engine, Field, Key, Keys, Lang, Page,
     Preedit, RecentContext, Settings, LIST_WAIT,
@@ -1249,16 +1251,22 @@ impl Chinese {
         base
     }
 
-    fn catch_up(&mut self) {
+    fn catch_up(&mut self, name: &CStr) {
         {
+            let _trace = TraceSection::new(name);
+            let outcome;
             let mut st = self
                 .shared
                 .mutex
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if st.result_rev != self.rev && st.holding(self.rev) {
+            if st.result_rev == self.rev {
+                outcome = c"ready";
+            } else if !st.holding(self.rev) {
+                outcome = c"skipped";
+            } else {
                 let deadline = st.wait_from.unwrap() + LIST_WAIT;
-                while st.holding(self.rev) {
+                while st.coming(self.rev) {
                     let now = Instant::now();
                     if now >= deadline {
                         break;
@@ -1273,7 +1281,13 @@ impl Chinese {
                         break;
                     }
                 }
+                outcome = if st.coming(self.rev) {
+                    c"late"
+                } else {
+                    c"waited"
+                };
             }
+            let _mark = TraceSection::new(outcome);
         }
         let ps = self.rime.lock().unwrap_or_else(|e| e.into_inner()).page_size().max(1);
         self.list(ps + 1, true);
@@ -1534,6 +1548,7 @@ impl Chinese {
     }
 
     fn correction(rime: &mut dyn Engine, input: &str) -> (String, bool) {
+        let _trace = TraceSection::new(c"SebType zh fixes");
         for c in rime.corrections(input, 4) {
             if !c.text.is_empty() && c.text.chars().all(han) {
                 return (c.text, c.sentence);
@@ -1585,6 +1600,16 @@ impl Chinese {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .composing();
+        let _trace = TraceSection::new(c"SebType zh pick");
+        let _mark = TraceSection::new(if !composing_now {
+            c"next word"
+        } else if !self.model_shown {
+            c"rime"
+        } else if item.rime >= 0 {
+            c"model: rime's"
+        } else {
+            c"model: own"
+        });
         if item.rime >= 0 {
             self.rime
                 .lock()
@@ -2030,7 +2055,7 @@ impl Engine for Chinese {
             && (self.shown_rev != self.rev || !self.model_shown)
             && picks(k.sym, nine_key)
         {
-            self.catch_up();
+            self.catch_up(c"SebType space");
         }
         let composing_now = self
             .rime
@@ -2196,7 +2221,7 @@ impl Engine for Chinese {
             .unwrap_or_else(|e| e.into_inner())
             .composing();
         if composing && (self.shown_rev != self.rev || !self.model_shown) {
-            self.catch_up();
+            self.catch_up(c"SebType flush");
         }
         let composing_after = self
             .rime
@@ -2653,24 +2678,27 @@ fn worker_loop(
     let mut readings = Readings::new(&cfg.readings, Arc::clone(&rime));
 
     let mut model: Option<ZhLm> = None;
-    if !cfg.model.is_empty() {
-        match ZhLm::open(
-            &cfg.model,
-            cfg.threads,
-            cfg.polling,
-            cfg.model_offset,
-            cfg.model_length,
-        ) {
-            Ok(mut m) => {
-                if cfg.next_words {
-                    m.set_context_budget(128, 224);
-                } else {
-                    m.set_context_budget(192, 320);
+    {
+        let _trace = TraceSection::new(c"SebType zh load");
+        if !cfg.model.is_empty() {
+            match ZhLm::open(
+                &cfg.model,
+                cfg.threads,
+                cfg.polling,
+                cfg.model_offset,
+                cfg.model_length,
+            ) {
+                Ok(mut m) => {
+                    if cfg.next_words {
+                        m.set_context_budget(128, 224);
+                    } else {
+                        m.set_context_budget(192, 320);
+                    }
+                    model = Some(m);
                 }
-                model = Some(m);
-            }
-            Err(e) => {
-                let _ = writeln!(io::stderr(), "sebtype: {e}");
+                Err(e) => {
+                    let _ = writeln!(io::stderr(), "sebtype: {e}");
+                }
             }
         }
     }
@@ -2740,6 +2768,7 @@ fn worker_loop(
 
         let has_dump = dump.is_some();
         let mut items: Vec<Item> = if job.input.is_empty() {
+            let _trace = TraceSection::new(c"SebType zh next");
             match model.next_words(&context, NEXT_WORDS_COUNT) {
                 Ok(words) => words
                     .into_iter()
@@ -2751,6 +2780,7 @@ fn worker_loop(
                 }
             }
         } else {
+            let _trace = TraceSection::new(c"SebType zh rank");
             match rank_job(
                 &mut model,
                 &mut readings,

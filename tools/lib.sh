@@ -51,6 +51,7 @@ fi
 BAZEL_CACHE=${BAZEL_CACHE:-$CACHE}
 
 export ANDROID_HOME=${ANDROID_HOME:-$HOME/Android/Sdk}
+export SEBTYPE_ANDROID_RUST=${SEBTYPE_ANDROID_RUST:-$CACHE/rust-android-1.100.1}
 JDK21=${JAVA_HOME_21:-$(ls -d "$HOME"/.local/share/jdks/jdk-21* 2>/dev/null | tail -1 || true)}  # none: no Android build here
 
 # fedora_container [PODMAN_OPTION...]: on yanglab16, sets container to the command that runs a build there

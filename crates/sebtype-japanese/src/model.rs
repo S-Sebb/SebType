@@ -5,6 +5,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::ffi::CStr;
 use std::io::Write;
 use std::mem;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrd};
@@ -13,8 +14,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use sebtype_core::{
-    modifier, pager, Candidate, Edit, Engine, Field, Key, Keys, Lang, Page, Preedit, RecentContext,
-    Settings, LIST_WAIT,
+    modifier, pager, trace::TraceSection, Candidate, Edit, Engine, Field, Key, Keys, Lang, Page,
+    Preedit, RecentContext, Settings, LIST_WAIT,
 };
 use sebtype_lm::{JaLm, Text};
 
@@ -567,30 +568,33 @@ fn worker_loop(
         }
     }
 
-    let mut model: Option<JaLm> = if !paths.model.is_empty() {
-        let threads = paths.threads.max(1) as usize;
-        match JaLm::open(
-            &paths.model,
-            threads,
-            paths.polling,
-            paths.model_offset,
-            paths.model_length,
-        ) {
-            Ok(mut lm) => {
-                if paths.next_words {
-                    lm.set_context_budget(128, 256);
-                } else {
-                    lm.set_context_budget(192, 320);
+    let mut model: Option<JaLm> = {
+        let _trace = TraceSection::new(c"SebType ja load");
+        if !paths.model.is_empty() {
+            let threads = paths.threads.max(1) as usize;
+            match JaLm::open(
+                &paths.model,
+                threads,
+                paths.polling,
+                paths.model_offset,
+                paths.model_length,
+            ) {
+                Ok(mut lm) => {
+                    if paths.next_words {
+                        lm.set_context_budget(128, 256);
+                    } else {
+                        lm.set_context_budget(192, 320);
+                    }
+                    Some(lm)
                 }
-                Some(lm)
+                Err(e) => {
+                    let _ = writeln!(std::io::stderr(), "sebtype: {e}");
+                    None
+                }
             }
-            Err(e) => {
-                let _ = writeln!(std::io::stderr(), "sebtype: {e}");
-                None
-            }
+        } else {
+            None
         }
-    } else {
-        None
     };
 
     let mut guard = shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
@@ -644,6 +648,7 @@ fn worker_loop(
         let run_res: Result<(), String> = (|| match job.kind {
             JobKind::Prime => lm.prime(&job.context),
             JobKind::NextWords => {
+                let _trace = TraceSection::new(c"SebType ja next");
                 let words = if !job.base_texts.is_empty() {
                     lm.next_words_fast(&job.context, &job.base_texts, NEXT_WORDS)?
                 } else {
@@ -660,6 +665,7 @@ fn worker_loop(
                 Ok(())
             }
             JobKind::Conversion => {
+                let _trace = TraceSection::new(c"SebType ja convert");
                 res.conversion = Some(rank_conversion(
                     lm,
                     &paths,
@@ -670,6 +676,7 @@ fn worker_loop(
                 Ok(())
             }
             JobKind::List => {
+                let _trace = TraceSection::new(c"SebType ja rank");
                 res.items = rank_list(lm, &paths, &shared.rev_now, &job, dump.as_mut())?;
                 Ok(())
             }
@@ -1639,12 +1646,18 @@ impl JapaneseModel {
         st.asked_kind == JobKind::Conversion && WorkerShared::coming(&st, self.rev)
     }
 
-    fn catch_up(&mut self) {
+    fn catch_up(&mut self, name: &CStr) {
         {
+            let _trace = TraceSection::new(name);
+            let outcome;
             let mut st = self.shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
-            if st.result_rev != self.rev && WorkerShared::holding(&st, self.rev) {
+            if st.result_rev == self.rev {
+                outcome = c"ready";
+            } else if !WorkerShared::holding(&st, self.rev) {
+                outcome = c"skipped";
+            } else {
                 let deadline = st.wait_from.unwrap() + LIST_WAIT;
-                while WorkerShared::holding(&st, self.rev) {
+                while WorkerShared::coming(&st, self.rev) {
                     let now = Instant::now();
                     if now >= deadline {
                         break;
@@ -1659,7 +1672,13 @@ impl JapaneseModel {
                         break;
                     }
                 }
+                outcome = if WorkerShared::coming(&st, self.rev) {
+                    c"late"
+                } else {
+                    c"waited"
+                };
             }
+            let _mark = TraceSection::new(outcome);
         }
         let needs_list = match self.base.as_bridge() {
             None => true,
@@ -1929,6 +1948,7 @@ impl JapaneseModel {
                 .map_or(-1, |i| i as i32);
         }
 
+        let _trace = TraceSection::new(c"SebType ja pick");
         if item.base_idx >= 0 {
             self.base.as_engine_mut().select_at(item.base_idx);
         } else if now_composing {
@@ -2464,7 +2484,7 @@ impl Engine for JapaneseModel {
                 && ((k.sym > 0x20 && k.sym <= 0x7e)
                     || (ks::KP_0..=ks::KP_9).contains(&k.sym)));
             if acts_on_conversion {
-                self.catch_up();
+                self.catch_up(c"SebType ja convert");
                 self.sync_applied();
             }
         }
@@ -2475,7 +2495,7 @@ impl Engine for JapaneseModel {
             && (self.shown_rev != self.rev || !self.model_shown)
             && (k.sym == ks::SPACE || k.sym == ks::RETURN)
         {
-            self.catch_up();
+            self.catch_up(c"SebType ja space");
         }
 
         let was_composing = self.base.as_engine_mut().composing();
@@ -2556,13 +2576,13 @@ impl Engine for JapaneseModel {
     fn flush(&mut self) {
         self.sync_applied();
         if self.base.as_bridge().is_some_and(|b| b.in_conversion()) && self.conversion_pending() {
-            self.catch_up();
+            self.catch_up(c"SebType ja flush");
             self.sync_applied();
         } else if !self.base.has_bridge()
             && self.base.as_engine_mut().composing()
             && (self.shown_rev != self.rev || !self.model_shown)
         {
-            self.catch_up();
+            self.catch_up(c"SebType ja flush");
         }
         self.base.as_engine_mut().flush();
         let is_touch = self
@@ -2670,7 +2690,7 @@ impl Engine for JapaneseModel {
         self.sync_applied();
         if self.base.as_bridge().is_some_and(|b| !b.is_touch()) {
             if self.base.as_bridge().unwrap().in_conversion() && self.conversion_pending() {
-                self.catch_up();
+                self.catch_up(c"SebType ja convert");
                 self.sync_applied();
             }
             self.base.as_engine_mut().change_page(next);

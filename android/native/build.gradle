@@ -1,7 +1,23 @@
-// SebType's native library for the phone (#191, #564, #565, #789): libsebtype.so, core/ (the PCs' engine code)
-// with SebType's own zero-GPL Chinese Pinyin engine (sebtype-pinyin), Japanese KanaKanji engine (sebtype-japanese),
-// and English decoder (sebtype-english), plus Chinese, Japanese & English models on sebtype-rt (engines/sebtype-lm),
-// and the JNI glue NativeCore.kt calls.
+// SebType's native library for the phone (#191, #564, #565, #789, #870 Phase 3C-1):
+// libsebtype.so, built from pure-Rust crates/sebtype-jni over sebtype-core, sebtype-pinyin,
+// sebtype-japanese, sebtype-english, and sebtype-lm (zero external crates).
+import javax.inject.Inject
+import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.FileSystemOperations
+import org.gradle.api.provider.ListProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+import org.gradle.process.ExecOperations
+
 plugins {
     id 'com.android.library'
     id 'org.jetbrains.kotlin.android'
@@ -9,6 +25,8 @@ plugins {
 
 final def repoRoot = rootDir.parentFile
 final def abis = (findProperty('sebtypeAbis') ?: 'arm64-v8a').split(',') as List
+final def rustJniDir = layout.buildDirectory.dir('generated/rust-jni')
+final def rustTargetDir = new File(rootDir, 'build/native-rust')
 
 android {
     namespace 'dev.sebb.sebtype.core'
@@ -21,28 +39,15 @@ android {
         ndk {
             abiFilters(*abis)
         }
-        externalNativeBuild.cmake {
-            arguments "-DSEBTYPE_CORE_DIR=${repoRoot}/core",
-                '-DSEBTYPE_ENGLISH=ON', '-DSEBTYPE_CHINESE_MODEL=ON',
-                '-DSEBTYPE_JAPANESE=ON', '-DSEBTYPE_JAPANESE_MODEL=ON',
-                '-DCMAKE_BUILD_TYPE=Release'
-            // SebType (#225): Ninja runs at most build.sh's BUILD_JOBS compiles at once (by default, one a core).
-            if (findProperty('sebtypeJobs')) {
-                arguments "-DCMAKE_JOB_POOLS=jobs=${findProperty('sebtypeJobs')}", '-DCMAKE_JOB_POOL_COMPILE=jobs', '-DCMAKE_JOB_POOL_LINK=jobs'
-            }
-            // Paths relative to the checkout and SDK, and no per-checkout compile folder (as in app/build.gradle):
-            // the library is the same from every checkout and machine (#223, #229).
-            final def prefixMaps = ["-ffile-prefix-map=${repoRoot}/=",
-                                    "-ffile-prefix-map=${android.sdkDirectory}/=android-sdk/",
-                                    '-ffile-compilation-dir=.']
-            cFlags(*prefixMaps)
-            cppFlags('-Wno-deprecated', *prefixMaps)
-        }
     }
     buildTypes {
-        // Keep native engines optimized in debug builds too (above).
         release {
             minifyEnabled false
+        }
+    }
+    sourceSets {
+        main {
+            jniLibs.srcDirs += [rustJniDir]
         }
     }
     compileOptions {
@@ -52,9 +57,157 @@ android {
     kotlinOptions {
         jvmTarget = '1.8'
     }
-    externalNativeBuild {
-        cmake {
-            path 'src/main/cpp/CMakeLists.txt'
+}
+
+abstract class BuildRustJniTask extends DefaultTask {
+    @Inject
+    abstract ExecOperations getExecOps()
+
+    @Inject
+    abstract FileSystemOperations getFsOps()
+
+    @InputFiles
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract ConfigurableFileCollection getSourceFiles()
+
+    @Input
+    abstract ListProperty<String> getAbis()
+
+    @Input
+    abstract Property<String> getNdkVersion()
+
+    @Input
+    abstract Property<String> getRustToolchain()
+
+    @Internal
+    abstract Property<String> getJobs()
+
+    @Internal
+    abstract DirectoryProperty getRepoRootDir()
+
+    @Internal
+    abstract DirectoryProperty getSdkDir()
+
+    @Internal
+    abstract DirectoryProperty getRustTargetDir()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDir()
+
+    @TaskAction
+    void build() {
+        final Map<String, Map<String, String>> abiToRustTarget = [
+            'arm64-v8a': [target: 'aarch64-linux-android', envKey: 'AARCH64_LINUX_ANDROID', clang: 'aarch64-linux-android24-clang'],
+            'x86_64':    [target: 'x86_64-linux-android',  envKey: 'X86_64_LINUX_ANDROID',  clang: 'x86_64-linux-android24-clang'],
+        ]
+
+        final File outRoot = outputDir.get().asFile
+        fsOps.delete { delete(outRoot) }
+
+        final File repo = repoRootDir.get().asFile
+        final File sdk = sdkDir.get().asFile
+        final File targetBase = rustTargetDir.get().asFile
+        final File ndkBin = new File(sdk, "ndk/${ndkVersion.get()}/toolchains/llvm/prebuilt/linux-x86_64/bin")
+
+        final String rustRoot = rustToolchain.get()
+        if (!rustRoot) {
+            throw new GradleException(
+                'SEBTYPE_ANDROID_RUST is not set. Run tools/android-tools.sh --rust-only (or build via android/build.sh) to install the pinned Android Rust toolchain.'
+            )
         }
+        final File rustRootDir = new File(rustRoot)
+        final File cargoFile = new File(rustRootDir, 'bin/cargo')
+        final File rustcFile = new File(rustRootDir, 'bin/rustc')
+        if (!cargoFile.isFile() || !rustcFile.isFile()) {
+            throw new GradleException(
+                "Pinned Android Rust toolchain missing in ${rustRootDir}. Run tools/android-tools.sh --rust-only (or android/build.sh) to install it."
+            )
+        }
+        final String cargoHome = System.getenv('CARGO_HOME') ?: new File(System.getProperty('user.home'), '.cargo').absolutePath
+
+        final List<String> rustFlagsList = [
+            "--remap-path-prefix=${repo.absolutePath}=.",
+            "--remap-path-prefix=${cargoHome}=cargo-home",
+            "--remap-path-prefix=${sdk.absolutePath}=android-sdk",
+            "--remap-path-prefix=${rustRootDir.absolutePath}=rust-toolchain",
+            '-C', 'link-arg=-Wl,--gc-sections',
+            '-C', 'link-arg=-Wl,--as-needed',
+            '-C', 'link-arg=-Wl,-z,max-page-size=16384',
+            '-C', 'link-arg=-Wl,--exclude-libs,ALL',
+            '-C', 'link-arg=-Wl,--build-id=sha1',
+        ]
+        final String encodedRustFlags = rustFlagsList.join('\u001f')
+
+        for (String abi : abis.get()) {
+            final Map<String, String> spec = abiToRustTarget[abi]
+            if (spec == null) {
+                throw new GradleException("Unsupported Android ABI for sebtype-jni: ${abi}")
+            }
+            final File targetStdDir = new File(rustRootDir, "lib/rustlib/${spec.target}")
+            if (!targetStdDir.isDirectory()) {
+                throw new GradleException(
+                    "Pinned Android Rust stdlib for ${spec.target} missing in ${targetStdDir}. Run tools/android-tools.sh --rust-only to install it."
+                )
+            }
+            final File linker = new File(ndkBin, spec.clang)
+            if (!linker.isFile()) {
+                throw new GradleException("NDK linker not found: ${linker}")
+            }
+
+            final List<String> cmd = [cargoFile.absolutePath, 'build', '--release', '--locked', '--target', spec.target, '-p', 'sebtype-jni']
+            if (jobs.isPresent() && !jobs.get().isEmpty()) {
+                cmd.addAll(['-j', jobs.get()])
+            }
+
+            execOps.exec {
+                workingDir repo
+                commandLine cmd
+                environment 'CARGO_TARGET_DIR', targetBase.absolutePath
+                environment "CARGO_TARGET_${spec.envKey}_LINKER", linker.absolutePath
+                environment 'CARGO_ENCODED_RUSTFLAGS', encodedRustFlags
+                environment 'RUSTC', rustcFile.absolutePath
+            }
+
+            final File builtSo = new File(targetBase, "${spec.target}/release/libsebtype.so")
+            if (!builtSo.isFile()) {
+                throw new GradleException("Cargo did not produce ${builtSo}")
+            }
+            final File abiDir = new File(outRoot, abi)
+            abiDir.mkdirs()
+            fsOps.copy {
+                from builtSo
+                into abiDir
+            }
+        }
+    }
+}
+
+def buildRustJni = tasks.register('buildRustJni', BuildRustJniTask) {
+    sourceFiles.from(new File(repoRoot, 'Cargo.toml'), new File(repoRoot, 'Cargo.lock'))
+    sourceFiles.from(fileTree(new File(repoRoot, 'crates')) {
+        include 'sebtype-core/Cargo.toml', 'sebtype-core/src/**'
+        include 'sebtype-lm/Cargo.toml', 'sebtype-lm/src/**'
+        include 'sebtype-english/Cargo.toml', 'sebtype-english/src/**'
+        include 'sebtype-pinyin/Cargo.toml', 'sebtype-pinyin/src/**'
+        include 'sebtype-japanese/Cargo.toml', 'sebtype-japanese/src/**'
+        include 'sebtype-jni/Cargo.toml', 'sebtype-jni/src/**'
+    })
+    it.abis.set(abis)
+    it.ndkVersion.set(android.ndkVersion)
+    it.rustToolchain.set(providers.environmentVariable('SEBTYPE_ANDROID_RUST').orElse(''))
+    if (findProperty('sebtypeJobs')) {
+        it.jobs.set(findProperty('sebtypeJobs').toString())
+    }
+    it.repoRootDir.set(repoRoot)
+    it.sdkDir.set(android.sdkDirectory)
+    it.rustTargetDir.set(rustTargetDir)
+    it.outputDir.set(rustJniDir)
+}
+
+afterEvaluate {
+    tasks.matching {
+        it.name == 'mergeDebugJniLibFolders' || it.name == 'mergeReleaseJniLibFolders'
+    }.configureEach {
+        dependsOn buildRustJni
     }
 }
