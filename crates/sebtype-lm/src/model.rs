@@ -14,7 +14,7 @@ use crate::tokenizer::Tokenizer;
 
 /// Byte offsets into `Model`'s read-only backing buffer for one transformer layer.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct LayerOffsets {
+pub(crate) struct LayerOffsets {
     pub canon: Option<usize>,  // [conv_kernel, d_model] F32
     pub norm1: usize,          // [d_model] F32
     pub wq: usize,             // [d_model, d_model] Q4_0_4x8
@@ -478,55 +478,66 @@ impl Model {
     }
 
     #[inline]
-    fn base_ptr(&self) -> *const u8 {
-        self.backing.as_ref().expect("Model not loaded").as_slice().as_ptr()
+    fn base_slice(&self) -> &[u8] {
+        self.backing.as_ref().expect("Model not loaded").as_slice()
     }
 
     #[inline]
-    pub fn tok_emb_ptr(&self) -> *const BlockQ8_0 {
+    fn base_ptr(&self) -> *const u8 {
+        self.base_slice().as_ptr()
+    }
+
+    #[inline]
+    pub(crate) fn tok_emb_ptr(&self) -> *const BlockQ8_0 {
+        debug_assert!(self.tok_emb_off < self.base_slice().len());
         unsafe { self.base_ptr().add(self.tok_emb_off) as *const BlockQ8_0 }
     }
 
     #[inline]
-    pub fn final_norm_ptr(&self) -> *const f32 {
+    pub(crate) fn final_norm_ptr(&self) -> *const f32 {
+        debug_assert!(self.final_norm_off < self.base_slice().len());
         unsafe { self.base_ptr().add(self.final_norm_off) as *const f32 }
     }
 
     #[inline]
-    pub fn layer(&self, idx: usize) -> &LayerOffsets {
+    pub(crate) fn layer(&self, idx: usize) -> &LayerOffsets {
         &self.layers[idx]
     }
 
     #[inline]
-    pub fn f32_ptr(&self, byte_off: usize) -> *const f32 {
+    pub(crate) fn f32_ptr(&self, byte_off: usize) -> *const f32 {
+        debug_assert!(byte_off < self.base_slice().len() && (byte_off & 3) == 0);
         unsafe { self.base_ptr().add(byte_off) as *const f32 }
     }
 
     #[inline]
-    pub fn q4_4x8_ptr(&self, byte_off: usize) -> *const BlockQ4_0_4x8 {
+    pub(crate) fn q4_4x8_ptr(&self, byte_off: usize) -> *const BlockQ4_0_4x8 {
+        debug_assert!(byte_off < self.base_slice().len());
         unsafe { self.base_ptr().add(byte_off) as *const BlockQ4_0_4x8 }
     }
 
     #[inline]
-    pub fn ngram_table_q4_ptr(&self) -> *const BlockQ4_0 {
+    pub(crate) fn ngram_table_q4_ptr(&self) -> *const BlockQ4_0 {
         let off = self.ngram_table_off.expect("no ngram table");
+        debug_assert!(off < self.base_slice().len());
         unsafe { self.base_ptr().add(off) as *const BlockQ4_0 }
     }
 
     #[inline]
-    pub fn ngram_table_q8_ptr(&self) -> *const BlockQ8_0 {
+    pub(crate) fn ngram_table_q8_ptr(&self) -> *const BlockQ8_0 {
         let off = self.ngram_table_off.expect("no ngram table");
+        debug_assert!(off < self.base_slice().len());
         unsafe { self.base_ptr().add(off) as *const BlockQ8_0 }
     }
 
     #[inline]
-    pub fn ngram_proj_ptr(&self) -> *const f32 {
+    pub(crate) fn ngram_proj_ptr(&self) -> *const f32 {
         let off = self.ngram_proj_off.expect("no ngram proj");
         self.f32_ptr(off)
     }
 
     #[inline]
-    pub fn ngram_norm_ptr(&self) -> *const f32 {
+    pub(crate) fn ngram_norm_ptr(&self) -> *const f32 {
         let off = self.ngram_norm_off.expect("no ngram norm");
         self.f32_ptr(off)
     }

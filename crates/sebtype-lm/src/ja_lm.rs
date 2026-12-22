@@ -57,12 +57,11 @@ fn log_sigmoid(x: f32) -> f32 {
 
 #[inline]
 fn desc_f32(a: f32, b: f32) -> Ordering {
-    if a > b {
-        Ordering::Less
-    } else if a < b {
-        Ordering::Greater
-    } else {
-        Ordering::Equal
+    match (a.is_nan(), b.is_nan()) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        (false, false) => b.total_cmp(&a),
     }
 }
 
@@ -144,7 +143,7 @@ impl JaLm {
             return Err("sblm-ja-lm: no Japanese pieces in vocabulary".to_string());
         }
 
-        let session = Session::new(model, threads, polling, CELLS, None);
+        let session = Session::try_new(model, threads, polling, CELLS, None)?;
         let mut lm = Self {
             session,
             vocab_size,
@@ -282,7 +281,10 @@ impl JaLm {
         self.ctx_window.clear();
     }
 
-    fn advance(&mut self, prefix: &[i32]) -> Vec<f32> {
+    fn advance(&mut self, prefix: &[i32]) -> Result<Vec<f32>, String> {
+        if prefix.is_empty() {
+            return Err("sblm-ja-lm: empty prefix in advance()".to_string());
+        }
         let t0 = Instant::now();
         self.clear_branches();
         let mut keep = 0usize;
@@ -302,7 +304,7 @@ impl JaLm {
             let c = self.session.alloc_cell(prefix[i], parent);
             if c < 0 {
                 self.reset_state();
-                panic!("sblm-ja-lm: arena full in advance()");
+                return Err("sblm-ja-lm: arena full in advance()".to_string());
             }
             self.cached.push(prefix[i]);
             self.cached_cells.push(c);
@@ -317,13 +319,16 @@ impl JaLm {
         self.profile.tokens += batch.len() as i32;
         if self.session.eval_batch(&batch, &mut logits) != 1 {
             self.reset_state();
-            panic!("sblm-ja-lm: eval_batch failed in advance()");
+            return Err("sblm-ja-lm: eval_batch failed in advance()".to_string());
         }
         self.profile.us[ProfileStep::Advance as usize] += t0.elapsed().as_secs_f64() * 1e6;
-        logits
+        Ok(logits)
     }
 
-    fn decode_example(&mut self, prefix: &[i32], followers: &[Vec<i32>]) {
+    fn decode_example(&mut self, prefix: &[i32], followers: &[Vec<i32>]) -> Result<(), String> {
+        if prefix.is_empty() {
+            return Err("sblm-ja-lm: empty prefix in decode_example()".to_string());
+        }
         let t_cache = Instant::now();
         let max_ctx = self.session.model().header().max_ctx as usize;
         let max_follower_len = max_ctx.saturating_sub(prefix.len());
@@ -383,7 +388,7 @@ impl JaLm {
             let c = self.session.alloc_cell(prefix[i], root_cell);
             if c < 0 {
                 self.reset_state();
-                panic!("sblm-ja-lm: arena full for prefix");
+                return Err("sblm-ja-lm: arena full for prefix".to_string());
             }
             if aside {
                 self.branch_cells.push(c);
@@ -408,7 +413,7 @@ impl JaLm {
             let c = self.session.alloc_cell(*paths[i].last().unwrap(), parent);
             if c < 0 {
                 self.reset_state();
-                panic!("sblm-ja-lm: arena full for tree");
+                return Err("sblm-ja-lm: arena full for tree".to_string());
             }
             self.branch_cells.push(c);
             tree_cells[i] = c;
@@ -426,7 +431,7 @@ impl JaLm {
         let n_logits = self.session.eval_batch(&batch, &mut logits);
         if n_logits != (1 + paths.len()) as i32 {
             self.reset_state();
-            panic!("sblm-ja-lm: eval_batch failed in decode_example()");
+            return Err("sblm-ja-lm: eval_batch failed in decode_example()".to_string());
         }
         self.profile.us[ProfileStep::BranchDecode as usize] += t_dec.elapsed().as_secs_f64() * 1e6;
 
@@ -455,6 +460,7 @@ impl JaLm {
         }
         self.example = prefix.to_vec();
         self.profile.us[ProfileStep::ScoreNorm as usize] += t_norm.elapsed().as_secs_f64() * 1e6;
+        Ok(())
     }
 
     fn log_norm(&self, logits: &[f32]) -> f32 {
@@ -521,13 +527,14 @@ impl JaLm {
         out
     }
 
-    pub fn prime(&mut self, context: &str) {
+    pub fn prime(&mut self, context: &str) -> Result<(), String> {
         self.guesses.clear();
         let ctx = self.context_tokens(context);
-        let _ = self.advance(&ctx);
+        let _ = self.advance(&ctx)?;
+        Ok(())
     }
 
-    pub fn score(&mut self, context: &str, typed: &str, texts: &[String]) -> Vec<f32> {
+    pub fn score(&mut self, context: &str, typed: &str, texts: &[String]) -> Result<Vec<f32>, String> {
         let t0 = Instant::now();
         let prefix = self.example_prefix(context, typed);
         let max_ctx = self.session.model().header().max_ctx as usize;
@@ -549,13 +556,18 @@ impl JaLm {
         }
         self.profile.us[ProfileStep::Prefix as usize] += t0.elapsed().as_secs_f64() * 1e6;
 
-        self.decode_example(&prefix, &followers);
-        self.path_scores(&pieces)
+        self.decode_example(&prefix, &followers)?;
+        Ok(self.path_scores(&pieces))
     }
 
-    pub fn score_fast(&mut self, context: &str, typed: &str, texts: &[String]) -> Vec<f32> {
+    pub fn score_fast(
+        &mut self,
+        context: &str,
+        typed: &str,
+        texts: &[String],
+    ) -> Result<Vec<f32>, String> {
         if texts.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let t0 = Instant::now();
         let prefix = self.example_prefix(context, typed);
@@ -672,7 +684,7 @@ impl JaLm {
             let c = self.session.alloc_cell(prefix[i], root_cell);
             if c < 0 {
                 self.reset_state();
-                panic!("sblm-ja-lm: arena full in score_fast()");
+                return Err("sblm-ja-lm: arena full in score_fast()".to_string());
             }
             if aside {
                 self.branch_cells.push(c);
@@ -701,7 +713,7 @@ impl JaLm {
             let c = self.session.alloc_cell(*paths[i].last().unwrap(), parent);
             if c < 0 {
                 self.reset_state();
-                panic!("sblm-ja-lm: arena full in score_fast() tree");
+                return Err("sblm-ja-lm: arena full in score_fast() tree".to_string());
             }
             self.branch_cells.push(c);
             tree_cells[i] = c;
@@ -722,7 +734,7 @@ impl JaLm {
         let n_logits = self.session.eval_batch(&batch, &mut logits);
         if n_logits != logit_node_order.len() as i32 {
             self.reset_state();
-            panic!("sblm-ja-lm: eval_batch failed in score_fast()");
+            return Err("sblm-ja-lm: eval_batch failed in score_fast()".to_string());
         }
         self.profile.us[ProfileStep::BranchDecode as usize] += t_dec.elapsed().as_secs_f64() * 1e6;
 
@@ -739,12 +751,12 @@ impl JaLm {
             }
         }
         self.profile.us[ProfileStep::ScoreNorm as usize] += t_norm.elapsed().as_secs_f64() * 1e6;
-        out
+        Ok(out)
     }
 
-    pub fn plain(&mut self, context: &str, texts: &[String]) -> Vec<f32> {
+    pub fn plain(&mut self, context: &str, texts: &[String]) -> Result<Vec<f32>, String> {
         if texts.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let t0 = Instant::now();
         let prefix = self.context_tokens(context);
@@ -845,7 +857,7 @@ impl JaLm {
             let c = self.session.alloc_cell(prefix[i], root_cell);
             if c < 0 {
                 self.reset_state();
-                panic!("sblm-ja-lm: arena full in plain() prefix");
+                return Err("sblm-ja-lm: arena full in plain() prefix".to_string());
             }
             if aside {
                 self.branch_cells.push(c);
@@ -874,7 +886,7 @@ impl JaLm {
             let c = self.session.alloc_cell(*paths[i].last().unwrap(), parent);
             if c < 0 {
                 self.reset_state();
-                panic!("sblm-ja-lm: arena full in plain() tree");
+                return Err("sblm-ja-lm: arena full in plain() tree".to_string());
             }
             self.branch_cells.push(c);
             tree_cells[i] = c;
@@ -896,7 +908,7 @@ impl JaLm {
         let n_logits = self.session.eval_batch(&batch, &mut logits);
         if n_logits != logit_node_order.len() as i32 {
             self.reset_state();
-            panic!("sblm-ja-lm: eval_batch failed in plain()");
+            return Err("sblm-ja-lm: eval_batch failed in plain()".to_string());
         }
         self.profile.us[ProfileStep::BranchDecode as usize] += t_dec.elapsed().as_secs_f64() * 1e6;
 
@@ -917,19 +929,25 @@ impl JaLm {
         }
         self.profile.us[ProfileStep::ScoreNorm as usize] += t_norm.elapsed().as_secs_f64() * 1e6;
         self.clear_branches();
-        out
+        Ok(out)
     }
 
-    pub fn generate(&mut self, context: &str, typed: &str, width: usize, max_chars: usize) -> Vec<Text> {
+    pub fn generate(
+        &mut self,
+        context: &str,
+        typed: &str,
+        width: usize,
+        max_chars: usize,
+    ) -> Result<Vec<Text>, String> {
         if width == 0 || max_chars == 0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let t0 = Instant::now();
         let prefix = self.example_prefix(context, typed);
         self.profile.us[ProfileStep::Prefix as usize] += t0.elapsed().as_secs_f64() * 1e6;
 
         if prefix != self.example {
-            self.decode_example(&prefix, &[]);
+            self.decode_example(&prefix, &[])?;
         }
 
         #[derive(Clone)]
@@ -977,7 +995,7 @@ impl JaLm {
             if self.is_stale() {
                 self.session.free_cells(&temp_cells);
                 self.guesses.clear();
-                return Vec::new();
+                return Ok(Vec::new());
             }
 
             let t_norm = Instant::now();
@@ -1053,7 +1071,7 @@ impl JaLm {
                 let c = self.session.alloc_cell(opt.token, parent.cell);
                 if c < 0 {
                     self.session.free_cells(&temp_cells);
-                    panic!("sblm-ja-lm: arena full in generate()");
+                    return Err("sblm-ja-lm: arena full in generate()".to_string());
                 }
                 temp_cells.push(c);
                 let idx = next.len();
@@ -1079,7 +1097,7 @@ impl JaLm {
                 let mut logits = Vec::new();
                 if self.session.eval_batch(&batch, &mut logits) != batch.len() as i32 {
                     self.session.free_cells(&temp_cells);
-                    panic!("sblm-ja-lm: eval_batch failed in generate()");
+                    return Err("sblm-ja-lm: eval_batch failed in generate()".to_string());
                 }
                 let step_idx = step_logits.len();
                 step_logits.push(logits);
@@ -1109,12 +1127,12 @@ impl JaLm {
             });
             self.guesses.push(d.tokens);
         }
-        out
+        Ok(out)
     }
 
-    pub fn next_words(&mut self, context: &str, n: usize) -> Vec<Text> {
+    pub fn next_words(&mut self, context: &str, n: usize) -> Result<Vec<Text>, String> {
         if n == 0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         struct PrefixItem {
             tokens: Vec<i32>,
@@ -1130,10 +1148,10 @@ impl JaLm {
         let ctx = self.context_tokens(context);
         let empty = ctx.len() == 1;
         if empty && self.empty_words.0 == n {
-            return self.empty_words.1.clone();
+            return Ok(self.empty_words.1.clone());
         }
 
-        let mut cur_logits = self.advance(&ctx);
+        let mut cur_logits = self.advance(&ctx)?;
         let root_cell = *self.cached_cells.last().unwrap();
         let mut live = vec![PrefixItem {
             tokens: Vec::new(),
@@ -1147,7 +1165,7 @@ impl JaLm {
         for _len in 1..=NEXT_MAX {
             if self.is_stale() {
                 self.session.free_cells(&temp_cells);
-                return Vec::new();
+                return Ok(Vec::new());
             }
             let mut options = Vec::new();
             for (i, item) in live.iter().enumerate() {
@@ -1196,7 +1214,7 @@ impl JaLm {
                 let c = self.session.alloc_cell(opt.token, parent.cell);
                 if c < 0 {
                     self.session.free_cells(&temp_cells);
-                    panic!("sblm-ja-lm: arena full in next_words()");
+                    return Err("sblm-ja-lm: arena full in next_words()".to_string());
                 }
                 temp_cells.push(c);
                 let mut tokens = parent.tokens.clone();
@@ -1215,7 +1233,7 @@ impl JaLm {
             self.profile.tokens += batch.len() as i32;
             if self.session.eval_batch(&batch, &mut cur_logits) != batch.len() as i32 {
                 self.session.free_cells(&temp_cells);
-                panic!("sblm-ja-lm: eval_batch failed in next_words()");
+                return Err("sblm-ja-lm: eval_batch failed in next_words()".to_string());
             }
             live = next;
         }
@@ -1242,15 +1260,20 @@ impl JaLm {
         if empty {
             self.empty_words = (n, words.clone());
         }
-        words
+        Ok(words)
     }
 
-    pub fn next_words_fast(&mut self, context: &str, candidates: &[String], n: usize) -> Vec<Text> {
+    pub fn next_words_fast(
+        &mut self,
+        context: &str,
+        candidates: &[String],
+        n: usize,
+    ) -> Result<Vec<Text>, String> {
         if n == 0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let ctx = self.context_tokens(context);
-        let logits = self.advance(&ctx);
+        let logits = self.advance(&ctx)?;
 
         let mut out: Vec<Text> = Vec::with_capacity(candidates.len() + n);
         for (i, cand) in candidates.iter().enumerate() {
@@ -1304,6 +1327,6 @@ impl JaLm {
         if out.len() > n {
             out.truncate(n);
         }
-        out
+        Ok(out)
     }
 }

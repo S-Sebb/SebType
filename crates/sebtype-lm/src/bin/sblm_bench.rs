@@ -5,6 +5,7 @@
 //!   sblm-bench MODEL.sblm [THREADS_CSV=1,2,4 [ROUNDS=3]]
 
 use std::env;
+#[cfg(target_os = "linux")]
 use std::fs;
 use std::process;
 use std::sync::Arc;
@@ -19,9 +20,9 @@ struct MemStats {
     rss_file_mb: f64,
 }
 
+#[cfg(target_os = "linux")]
 fn read_proc_mem() -> MemStats {
     let mut m = MemStats::default();
-    #[cfg(target_os = "linux")]
     if let Ok(content) = fs::read_to_string("/proc/self/status") {
         let parse_kb = |line: &str| -> f64 {
             line.split(':')
@@ -42,6 +43,11 @@ fn read_proc_mem() -> MemStats {
         }
     }
     m
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_proc_mem() -> MemStats {
+    MemStats::default()
 }
 
 fn percentile(mut v: Vec<f64>, p: f64) -> f64 {
@@ -130,7 +136,7 @@ fn bench_raw_workload(model: Arc<Model>, threads: usize, iters: usize) {
         "RAW  T={} [{}] | M=24 tree p50/p95: {:5.2} / {:5.2} ms | M=6 next p50/p95: {:5.2} / {:5.2} ms | \
          Composite key p50/p95: {:5.2} / {:5.2} ms | RSS {:.1} MB (Anon {:.1} MB, File {:.1} MB)",
         threads,
-        sess.kernels().name,
+        sess.kernels().name(),
         percentile(m24_times.clone(), 0.5),
         percentile(m24_times, 0.95),
         percentile(m6_times.clone(), 0.5),
@@ -197,26 +203,28 @@ fn bench_zh_keys_workload(path: &str, threads: usize, rounds: usize) {
         let mut context = String::new();
         model.profile = Default::default();
         let t0 = Instant::now();
-        let _ = model.next_words(&context, 5);
+        let _ = model.next_words(&context, 5).expect("next_words");
         next_ms.push(t0.elapsed().as_secs_f64() * 1e3);
 
         for st in &steps {
             let cands: Vec<String> = st.cands.iter().map(|s| (*s).to_string()).collect();
             model.profile = Default::default();
             let t0 = Instant::now();
-            let _ = model.score(&context, st.letters, &cands);
-            let own = model.generate(&context, st.letters, 2, st.letters.len());
+            let _ = model.score(&context, st.letters, &cands).expect("score");
+            let own = model
+                .generate(&context, st.letters, 2, st.letters.len())
+                .expect("generate");
             let mut best: Vec<String> = own.into_iter().map(|g| g.text).collect();
             best.extend(cands.iter().cloned());
             best.truncate(3);
-            let _ = model.plain(&context, &best);
+            let _ = model.plain(&context, &best).expect("plain");
             rank_ms.push(t0.elapsed().as_secs_f64() * 1e3);
 
             if let Some(commit_text) = st.commit {
                 context.push_str(commit_text);
                 model.profile = Default::default();
                 let t0 = Instant::now();
-                let _ = model.next_words(&context, 5);
+                let _ = model.next_words(&context, 5).expect("next_words");
                 next_ms.push(t0.elapsed().as_secs_f64() * 1e3);
             }
         }
@@ -227,7 +235,7 @@ fn bench_zh_keys_workload(path: &str, threads: usize, rounds: usize) {
         "KEYS T={} [{}] | rank p50/p95: {:5.2} / {:5.2} ms ({}) | next p50/p95: {:5.2} / {:5.2} ms ({}) | \
          RSS {:.1} MB (Anon {:.1} MB, File {:.1} MB)",
         threads,
-        model.session().kernels().name,
+        model.session().kernels().name(),
         percentile(rank_ms.clone(), 0.5),
         percentile(rank_ms.clone(), 0.95),
         rank_ms.len(),

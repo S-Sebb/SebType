@@ -82,12 +82,11 @@ pub struct Ranked {
 
 #[inline]
 fn desc_f32(a: f32, b: f32) -> Ordering {
-    if a > b {
-        Ordering::Less
-    } else if a < b {
-        Ordering::Greater
-    } else {
-        Ordering::Equal
+    match (a.is_nan(), b.is_nan()) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        (false, false) => b.total_cmp(&a),
     }
 }
 
@@ -391,7 +390,7 @@ impl EnglishLm {
             return Err("sblm-en-lm: missing <T> or <S>".to_string());
         }
 
-        let session = Session::new(model, threads, polling, CELLS, None);
+        let session = Session::try_new(model, threads, polling, CELLS, None)?;
         Ok(Self {
             session,
             vocab_size,
@@ -544,7 +543,10 @@ impl EnglishLm {
         self.session.trim();
     }
 
-    fn advance(&mut self, prefix: &[i32]) -> Vec<f32> {
+    fn advance(&mut self, prefix: &[i32]) -> Result<Vec<f32>, String> {
+        if prefix.is_empty() {
+            return Err("sblm-en-lm: empty prefix in advance()".to_string());
+        }
         self.drop_branches();
         let mut keep = 0usize;
         while keep < self.cached.len() && keep < prefix.len() && self.cached[keep] == prefix[keep] {
@@ -565,7 +567,7 @@ impl EnglishLm {
                 self.session.reset();
                 self.cached.clear();
                 self.cached_cells.clear();
-                panic!("sblm-en-lm: arena full in advance()");
+                return Err("sblm-en-lm: arena full in advance()".to_string());
             }
             self.cached.push(prefix[i]);
             self.cached_cells.push(c);
@@ -580,9 +582,9 @@ impl EnglishLm {
             self.session.reset();
             self.cached.clear();
             self.cached_cells.clear();
-            panic!("sblm-en-lm: eval_batch failed in advance()");
+            return Err("sblm-en-lm: eval_batch failed in advance()".to_string());
         }
-        logits
+        Ok(logits)
     }
 
     fn branch(
@@ -591,7 +593,7 @@ impl EnglishLm {
         from: &[usize],
         read: &[Vec<bool>],
         out_node_cells: Option<&mut Vec<i32>>,
-    ) -> Vec<Vec<usize>> {
+    ) -> Result<Vec<Vec<usize>>, String> {
         self.drop_branches();
         let mut node: BTreeMap<(usize, Vec<i32>), usize> = BTreeMap::new();
         let mut index = vec![Vec::new(); followers.len()];
@@ -620,7 +622,7 @@ impl EnglishLm {
                     let c = self.session.alloc_cell(t, prev_cell);
                     if c < 0 {
                         self.drop_branches();
-                        panic!("sblm-en-lm: arena full in branch()");
+                        return Err("sblm-en-lm: arena full in branch()".to_string());
                     }
                     self.branch_cells.push(c);
                     tokens.push(t);
@@ -639,7 +641,7 @@ impl EnglishLm {
             *out = self.branch_cells.clone();
         }
         if tokens.is_empty() {
-            return index;
+            return Ok(index);
         }
 
         let mut batch = Vec::with_capacity(tokens.len());
@@ -659,9 +661,9 @@ impl EnglishLm {
         let n_logits = self.session.eval_batch(&batch, &mut self.branch_logits);
         if n_logits != slot {
             self.drop_branches();
-            panic!("sblm-en-lm: eval_batch failed in branch()");
+            return Err("sblm-en-lm: eval_batch failed in branch()".to_string());
         }
-        index
+        Ok(index)
     }
 
     #[inline]
@@ -743,15 +745,15 @@ impl EnglishLm {
         logits[token as usize] - r.top - r.log
     }
 
-    pub fn next_words(&mut self, context: &str, n: usize) -> Vec<Word> {
+    pub fn next_words(&mut self, context: &str, n: usize) -> Result<Vec<Word>, String> {
         if n == 0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let folded = fold(context);
         let shouted = shouted_text(&folded);
         let ctx_str = if shouted { lower_ascii(&folded) } else { context.to_string() };
         let ctx_toks = self.context_tokens(&ctx_str);
-        let root_logits = self.advance(&ctx_toks);
+        let root_logits = self.advance(&ctx_toks)?;
 
         let mut first_buf = [0usize; NEXT_WORD_PIECES];
         let mut first_count = 0usize;
@@ -803,7 +805,7 @@ impl EnglishLm {
         }
         let mut node_cells = Vec::new();
         let read = vec![vec![true]; first.len()];
-        let index = self.branch(&followers, &[], &read, Some(&mut node_cells));
+        let index = self.branch(&followers, &[], &read, Some(&mut node_cells))?;
         for i in 0..paths.len() {
             paths[i].at = index[i][0];
             paths[i].cell = node_cells[index[i][0]];
@@ -892,7 +894,7 @@ impl EnglishLm {
                 let c = self.session.alloc_cell(p.piece, p.cell);
                 if c < 0 {
                     self.drop_branches();
-                    panic!("sblm-en-lm: arena full in next_words()");
+                    return Err("sblm-en-lm: arena full in next_words()".to_string());
                 }
                 self.branch_cells.push(c);
                 p.cell = c;
@@ -904,7 +906,7 @@ impl EnglishLm {
             }
             if self.session.eval_batch(&batch, &mut step_logits) != batch.len() as i32 {
                 self.drop_branches();
-                panic!("sblm-en-lm: eval_batch failed in next_words()");
+                return Err("sblm-en-lm: eval_batch failed in next_words()".to_string());
             }
             use_step_logits = true;
             depth += 1;
@@ -928,7 +930,7 @@ impl EnglishLm {
                 out.push(w);
             }
         }
-        out
+        Ok(out)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -942,7 +944,7 @@ impl EnglishLm {
         typed_kept: bool,
         typed_end: Option<&mut f32>,
         piece_scores: Option<&mut PieceScores>,
-    ) -> Vec<f32> {
+    ) -> Result<Vec<f32>, String> {
         let typed_text = fold(typed);
         let folded = fold(context);
         let shouted = capitals(&typed_text);
@@ -990,7 +992,7 @@ impl EnglishLm {
             }
         }
         prefix.push(self.sep);
-        let root_logits = self.advance(&prefix);
+        let root_logits = self.advance(&prefix)?;
 
         #[derive(Clone, Copy)]
         struct Term {
@@ -1184,7 +1186,7 @@ impl EnglishLm {
             }
             read.push(rv);
         }
-        let index = self.branch(&followers, &from, &read, None);
+        let index = self.branch(&followers, &from, &read, None)?;
         let mut rows: HashMap<usize, Row> = HashMap::new();
         for i in 0..terms.len() {
             for &t in &terms[i] {
@@ -1265,19 +1267,19 @@ impl EnglishLm {
                 out[i] = f32::NEG_INFINITY;
             }
         }
-        out
+        Ok(out)
     }
 
-    pub fn score_in_context(&mut self, context: &str, words: &[String]) -> Vec<f32> {
+    pub fn score_in_context(&mut self, context: &str, words: &[String]) -> Result<Vec<f32>, String> {
         let mut out = vec![0.0f32; words.len()];
         if words.is_empty() {
-            return out;
+            return Ok(out);
         }
         let folded = fold(context);
         let shouted = shouted_text(&folded);
         let ctx_src = if shouted { lower_ascii(&folded) } else { context.to_string() };
         let prefix = self.context_tokens(&ctx_src);
-        let root_logits = self.advance(&prefix);
+        let root_logits = self.advance(&prefix)?;
         let start = self.row(&root_logits);
 
         let max_ctx = self.session.model().header().max_ctx as usize;
@@ -1319,7 +1321,7 @@ impl EnglishLm {
                 followers[k] = p.clone();
                 read[k] = vec![true; p.len()];
             }
-            let index = self.branch(&followers, &[], &read, None);
+            let index = self.branch(&followers, &[], &read, None)?;
             let mut rows: HashMap<usize, Row> = HashMap::new();
             for k in 0..count {
                 let p = &pieces[base + k];
@@ -1339,7 +1341,7 @@ impl EnglishLm {
             }
             base += CHUNK;
         }
-        out
+        Ok(out)
     }
 }
 
@@ -1472,7 +1474,7 @@ pub fn rank(
     candidates: &[Candidate],
     typed_is_word: bool,
     typed_is_learned: bool,
-) -> Ranked {
+) -> Result<Ranked, String> {
     let mut as_typed = Vec::new();
     let mut typed_end = 0.0f32;
     let limit = scored_limit(context);
@@ -1486,8 +1488,8 @@ pub fn rank(
         typed_is_learned,
         Some(&mut typed_end),
         None,
-    );
-    decide(
+    )?;
+    Ok(decide(
         typed,
         candidates,
         typed_is_word,
@@ -1496,5 +1498,5 @@ pub fn rank(
         &as_typed,
         typed_end,
         limit,
-    )
+    ))
 }

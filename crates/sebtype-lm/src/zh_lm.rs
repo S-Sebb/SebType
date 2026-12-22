@@ -74,12 +74,11 @@ fn log_sigmoid(x: f32) -> f32 {
 
 #[inline]
 fn desc_f32(a: f32, b: f32) -> Ordering {
-    if a > b {
-        Ordering::Less
-    } else if a < b {
-        Ordering::Greater
-    } else {
-        Ordering::Equal
+    match (a.is_nan(), b.is_nan()) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        (false, false) => b.total_cmp(&a),
     }
 }
 
@@ -206,7 +205,7 @@ impl ZhLm {
                 }
             }
         }
-        let session = Session::new(model, threads, polling, CELLS, None);
+        let session = Session::try_new(model, threads, polling, CELLS, None)?;
         let mut lm = Self {
             session,
             vocab_size,
@@ -317,7 +316,10 @@ impl ZhLm {
         self.ctx_window.clear();
     }
 
-    fn advance(&mut self, prefix: &[i32]) -> Vec<f32> {
+    fn advance(&mut self, prefix: &[i32]) -> Result<Vec<f32>, String> {
+        if prefix.is_empty() {
+            return Err("sblm-zh-lm: empty prefix in advance()".to_string());
+        }
         let t0 = Instant::now();
         self.clear_branches();
         let mut keep = 0usize;
@@ -337,7 +339,7 @@ impl ZhLm {
             let cell = self.session.alloc_cell(prefix[i], parent);
             if cell < 0 {
                 self.reset_state();
-                panic!("sblm-zh-lm: KV-tree arena full in advance()");
+                return Err("sblm-zh-lm: KV-tree arena full in advance()".to_string());
             }
             self.cached.push(prefix[i]);
             self.cached_cells.push(cell);
@@ -352,16 +354,16 @@ impl ZhLm {
         self.profile.tokens += batch.len() as i32;
         if self.session.eval_batch(&batch, &mut logits) != 1 {
             self.reset_state();
-            panic!("sblm-zh-lm: eval_batch failed in advance()");
+            return Err("sblm-zh-lm: eval_batch failed in advance()".to_string());
         }
         self.profile.us[ProfileStep::Advance as usize] += t0.elapsed().as_secs_f64() * 1e6;
-        logits
+        Ok(logits)
     }
 
-    fn ensure_letters(&mut self, ctx: &[i32], typed: &str) {
+    fn ensure_letters(&mut self, ctx: &[i32], typed: &str) -> Result<(), String> {
         let t0 = Instant::now();
         if self.cached.len() < ctx.len() || &self.cached[..ctx.len()] != ctx {
-            self.advance(ctx);
+            self.advance(ctx)?;
         }
         let mut want = ctx.to_vec();
         want.push(self.tok_t);
@@ -376,7 +378,7 @@ impl ZhLm {
         }
         if keep == want.len() && self.cached.len() == want.len() {
             self.profile.us[ProfileStep::Advance as usize] += t0.elapsed().as_secs_f64() * 1e6;
-            return;
+            return Ok(());
         }
         self.clear_branches();
         if self.cached.len() > keep {
@@ -388,7 +390,7 @@ impl ZhLm {
         }
         if keep == want.len() {
             self.profile.us[ProfileStep::Advance as usize] += t0.elapsed().as_secs_f64() * 1e6;
-            return;
+            return Ok(());
         }
 
         let mut batch = Vec::with_capacity(want.len() - keep);
@@ -397,7 +399,7 @@ impl ZhLm {
             let cell = self.session.alloc_cell(tok, parent);
             if cell < 0 {
                 self.reset_state();
-                panic!("sblm-zh-lm: arena full in ensure_letters()");
+                return Err("sblm-zh-lm: arena full in ensure_letters()".to_string());
             }
             self.cached.push(tok);
             self.cached_cells.push(cell);
@@ -412,12 +414,21 @@ impl ZhLm {
         self.profile.tokens += batch.len() as i32;
         if self.session.eval_batch(&batch, &mut unused) < 0 {
             self.reset_state();
-            panic!("sblm-zh-lm: eval_batch failed in ensure_letters()");
+            return Err("sblm-zh-lm: eval_batch failed in ensure_letters()".to_string());
         }
         self.profile.us[ProfileStep::Advance as usize] += t0.elapsed().as_secs_f64() * 1e6;
+        Ok(())
     }
 
-    fn decode_example(&mut self, prefix: &[i32], followers: &[Vec<i32>], allow_aside: bool) {
+    fn decode_example(
+        &mut self,
+        prefix: &[i32],
+        followers: &[Vec<i32>],
+        allow_aside: bool,
+    ) -> Result<(), String> {
+        if prefix.is_empty() {
+            return Err("sblm-zh-lm: empty prefix in decode_example()".to_string());
+        }
         let t_cache = Instant::now();
         let max_ctx = self.session.model().header().max_ctx as usize;
         let max_follower_len = max_ctx.saturating_sub(prefix.len());
@@ -477,7 +488,7 @@ impl ZhLm {
             let c = self.session.alloc_cell(prefix[i], root_cell);
             if c < 0 {
                 self.reset_state();
-                panic!("sblm-zh-lm: arena full for prefix");
+                return Err("sblm-zh-lm: arena full for prefix".to_string());
             }
             if aside {
                 self.branch_cells.push(c);
@@ -502,7 +513,7 @@ impl ZhLm {
             let c = self.session.alloc_cell(*paths[i].last().unwrap(), parent);
             if c < 0 {
                 self.reset_state();
-                panic!("sblm-zh-lm: arena full for candidate tree");
+                return Err("sblm-zh-lm: arena full for candidate tree".to_string());
             }
             self.branch_cells.push(c);
             tree_cells[i] = c;
@@ -520,7 +531,7 @@ impl ZhLm {
         let n_logits = self.session.eval_batch(&batch, &mut logits);
         if n_logits != (1 + paths.len()) as i32 {
             self.reset_state();
-            panic!("sblm-zh-lm: eval_batch failed in decode_example()");
+            return Err("sblm-zh-lm: eval_batch failed in decode_example()".to_string());
         }
         self.profile.us[ProfileStep::BranchDecode as usize] += t_dec.elapsed().as_secs_f64() * 1e6;
 
@@ -549,6 +560,7 @@ impl ZhLm {
         }
         self.example = prefix.to_vec();
         self.profile.us[ProfileStep::ScoreNorm as usize] += t_norm.elapsed().as_secs_f64() * 1e6;
+        Ok(())
     }
 
     fn log_norm(&self, logits: &[f32]) -> f32 {
@@ -615,14 +627,15 @@ impl ZhLm {
         out
     }
 
-    pub fn prime(&mut self, context: &str) {
+    pub fn prime(&mut self, context: &str) -> Result<(), String> {
         self.guesses.clear();
         self.guesses_prefix.clear();
         let ctx = self.context_tokens(context);
-        let _ = self.advance(&ctx);
+        let _ = self.advance(&ctx)?;
+        Ok(())
     }
 
-    pub fn score(&mut self, context: &str, typed: &str, texts: &[String]) -> Vec<f32> {
+    pub fn score(&mut self, context: &str, typed: &str, texts: &[String]) -> Result<Vec<f32>, String> {
         let t0 = Instant::now();
         let ctx = self.context_tokens(context);
         let mut prefix = ctx.clone();
@@ -633,7 +646,7 @@ impl ZhLm {
             }
         }
         prefix.push(self.tok_s);
-        self.ensure_letters(&ctx, typed);
+        self.ensure_letters(&ctx, typed)?;
 
         let max_ctx = self.session.model().header().max_ctx as usize;
         let max_cand_len = max_ctx.saturating_sub(prefix.len());
@@ -666,13 +679,13 @@ impl ZhLm {
         }
         self.profile.us[ProfileStep::Prefix as usize] += t0.elapsed().as_secs_f64() * 1e6;
 
-        self.decode_example(&prefix, &followers, false);
-        self.path_scores(&pieces)
+        self.decode_example(&prefix, &followers, false)?;
+        Ok(self.path_scores(&pieces))
     }
 
-    pub fn plain(&mut self, context: &str, texts: &[String]) -> Vec<f32> {
+    pub fn plain(&mut self, context: &str, texts: &[String]) -> Result<Vec<f32>, String> {
         if texts.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let t0 = Instant::now();
         let prefix = self.context_tokens(context);
@@ -774,7 +787,7 @@ impl ZhLm {
             let c = self.session.alloc_cell(prefix[i], root_cell);
             if c < 0 {
                 self.reset_state();
-                panic!("sblm-zh-lm: arena full in plain() prefix");
+                return Err("sblm-zh-lm: arena full in plain() prefix".to_string());
             }
             if aside {
                 self.branch_cells.push(c);
@@ -803,7 +816,7 @@ impl ZhLm {
             let c = self.session.alloc_cell(*paths[i].last().unwrap(), parent);
             if c < 0 {
                 self.reset_state();
-                panic!("sblm-zh-lm: arena full in plain() tree");
+                return Err("sblm-zh-lm: arena full in plain() tree".to_string());
             }
             self.branch_cells.push(c);
             tree_cells[i] = c;
@@ -825,7 +838,7 @@ impl ZhLm {
         let n_logits = self.session.eval_batch(&batch, &mut logits);
         if n_logits != logit_node_order.len() as i32 {
             self.reset_state();
-            panic!("sblm-zh-lm: eval_batch failed in plain()");
+            return Err("sblm-zh-lm: eval_batch failed in plain()".to_string());
         }
         self.profile.us[ProfileStep::BranchDecode as usize] += t_dec.elapsed().as_secs_f64() * 1e6;
 
@@ -846,12 +859,18 @@ impl ZhLm {
         }
         self.profile.us[ProfileStep::ScoreNorm as usize] += t_norm.elapsed().as_secs_f64() * 1e6;
         self.clear_branches();
-        out
+        Ok(out)
     }
 
-    pub fn generate(&mut self, context: &str, typed: &str, width: usize, max_chars: usize) -> Vec<Text> {
+    pub fn generate(
+        &mut self,
+        context: &str,
+        typed: &str,
+        width: usize,
+        max_chars: usize,
+    ) -> Result<Vec<Text>, String> {
         if width == 0 || max_chars == 0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let t0 = Instant::now();
         let ctx = self.context_tokens(context);
@@ -866,8 +885,8 @@ impl ZhLm {
         self.profile.us[ProfileStep::Prefix as usize] += t0.elapsed().as_secs_f64() * 1e6;
 
         if prefix != self.example {
-            self.ensure_letters(&ctx, typed);
-            self.decode_example(&prefix, &[], false);
+            self.ensure_letters(&ctx, typed)?;
+            self.decode_example(&prefix, &[], false)?;
         }
 
         #[derive(Clone)]
@@ -916,7 +935,7 @@ impl ZhLm {
                 self.session.free_cells(&temp_cells);
                 self.guesses.clear();
                 self.guesses_prefix.clear();
-                return Vec::new();
+                return Ok(Vec::new());
             }
 
             let t_norm = Instant::now();
@@ -992,7 +1011,7 @@ impl ZhLm {
                 let c = self.session.alloc_cell(opt.token, parent.cell);
                 if c < 0 {
                     self.session.free_cells(&temp_cells);
-                    panic!("sblm-zh-lm: arena full in generate()");
+                    return Err("sblm-zh-lm: arena full in generate()".to_string());
                 }
                 temp_cells.push(c);
                 let idx = next.len();
@@ -1018,7 +1037,7 @@ impl ZhLm {
                 let mut logits = Vec::new();
                 if self.session.eval_batch(&batch, &mut logits) != batch.len() as i32 {
                     self.session.free_cells(&temp_cells);
-                    panic!("sblm-zh-lm: eval_batch failed in generate()");
+                    return Err("sblm-zh-lm: eval_batch failed in generate()".to_string());
                 }
                 let step_idx = step_logits.len();
                 step_logits.push(logits);
@@ -1049,12 +1068,12 @@ impl ZhLm {
             });
             self.guesses.push(d.tokens);
         }
-        out
+        Ok(out)
     }
 
-    pub fn next_words(&mut self, context: &str, n: usize) -> Vec<Text> {
+    pub fn next_words(&mut self, context: &str, n: usize) -> Result<Vec<Text>, String> {
         if n == 0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         struct PrefixItem {
             tokens: Vec<i32>,
@@ -1072,10 +1091,10 @@ impl ZhLm {
         let ctx = self.context_tokens(context);
         let empty = ctx.len() == 1;
         if empty && self.empty_words.0 == n {
-            return self.empty_words.1.clone();
+            return Ok(self.empty_words.1.clone());
         }
 
-        let mut cur_logits = self.advance(&ctx);
+        let mut cur_logits = self.advance(&ctx)?;
         let root_cell = *self.cached_cells.last().unwrap();
         let mut live = vec![PrefixItem {
             tokens: Vec::new(),
@@ -1089,7 +1108,7 @@ impl ZhLm {
         for _len in 1..=NEXT_MAX {
             if self.is_stale() {
                 self.session.free_cells(&temp_cells);
-                return Vec::new();
+                return Ok(Vec::new());
             }
             let mut options = Vec::new();
             for (i, item) in live.iter().enumerate() {
@@ -1138,7 +1157,7 @@ impl ZhLm {
                 let c = self.session.alloc_cell(opt.token, parent.cell);
                 if c < 0 {
                     self.session.free_cells(&temp_cells);
-                    panic!("sblm-zh-lm: arena full in next_words()");
+                    return Err("sblm-zh-lm: arena full in next_words()".to_string());
                 }
                 temp_cells.push(c);
                 let mut tokens = parent.tokens.clone();
@@ -1157,7 +1176,7 @@ impl ZhLm {
             self.profile.tokens += batch.len() as i32;
             if self.session.eval_batch(&batch, &mut cur_logits) != batch.len() as i32 {
                 self.session.free_cells(&temp_cells);
-                panic!("sblm-zh-lm: eval_batch failed in next_words()");
+                return Err("sblm-zh-lm: eval_batch failed in next_words()".to_string());
             }
             live = next;
         }
@@ -1184,6 +1203,6 @@ impl ZhLm {
         if empty {
             self.empty_words = (n, words.clone());
         }
-        words
+        Ok(words)
     }
 }

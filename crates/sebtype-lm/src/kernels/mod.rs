@@ -1,28 +1,28 @@
 //! SIMD kernel dispatch interface (`KernelOps`), scalar reference, AVX2+FMA+F16C, and ARM64 NEON/dotprod.
-//! Exact match to `engines/sebtype-lm/rt/sblm_kernels.h`. Apache-2.0, SebType.
+//! Exact match to `engines/sebtype-lm/rt/sblm_kernels.h`.
+//!
+//! `KernelOps` fields are crate-private so safe external callers cannot construct forged function
+//! pointers or bypass runtime CPU feature detection (`detect_kernels()` / `scalar_kernels()`).
+//! Apache-2.0, SebType.
 
-pub mod scalar;
+pub(crate) mod scalar;
 
 #[cfg(target_arch = "x86_64")]
-pub mod avx2;
+pub(crate) mod avx2;
 
 #[cfg(target_arch = "aarch64")]
-pub mod neon;
+pub(crate) mod neon;
 
 use std::sync::OnceLock;
 
-use crate::format::{ActQ8, BlockQ4_0, BlockQ4_0_4x8, BlockQ8_0};
+use crate::format::{ActQ8, BlockQ4_0, BlockQ4_0_4x8, BlockQ8_0, QUANT_GROUP};
 
 #[derive(Clone, Copy)]
 pub struct KernelOps {
-    pub name: &'static str,
+    pub(crate) name: &'static str,
 
-    /// Quantize one float32 activation row `[cols]` (`cols % 32 == 0`) into `nb = cols / 32` `ActQ8` blocks.
-    pub quantize_row_q8: unsafe fn(x: *const f32, out: *mut ActQ8, cols: usize),
-
-    /// GEMM / GEMV over row groups `[g_begin, g_end)` of a `Q4_0_4x8` matrix:
-    /// `y[m * total_rows + r] = dot(W[r], X[m])` for `r in [4*g_begin, 4*g_end)`, `m in [0, m_count)`.
-    pub gemm_q4_0_4x8: unsafe fn(
+    pub(crate) quantize_row_q8: unsafe fn(x: *const f32, out: *mut ActQ8, cols: usize),
+    pub(crate) gemm_q4_0_4x8: unsafe fn(
         w: *const BlockQ4_0_4x8,
         x: *const ActQ8,
         y: *mut f32,
@@ -32,10 +32,7 @@ pub struct KernelOps {
         nb: usize,
         m_count: usize,
     ),
-
-    /// GEMM / GEMV over rows `[r_begin, r_end)` of a row-major `Q8_0` matrix:
-    /// `y[m * total_rows + r] = dot(W[r], X[m])` for `r in [r_begin, r_end)`, `m in [0, m_count)`.
-    pub gemm_q8_0: unsafe fn(
+    pub(crate) gemm_q8_0: unsafe fn(
         w: *const BlockQ8_0,
         x: *const ActQ8,
         y: *mut f32,
@@ -45,31 +42,15 @@ pub struct KernelOps {
         nb: usize,
         m_count: usize,
     ),
-
-    /// Dequantize one `Q8_0` row (`nb` blocks) to float32 `[nb * 32]`.
-    pub dequant_q8_0_row: unsafe fn(w: *const BlockQ8_0, out: *mut f32, nb: usize),
-
-    /// Dequantize one `Q4_0` row (`nb` blocks) to float32 `[nb * 32]`.
-    pub dequant_q4_0_row: unsafe fn(w: *const BlockQ4_0, out: *mut f32, nb: usize),
-
-    /// RMSNorm: `out[i] = x[i] * weight[i] / sqrt(mean(x^2) + eps)`.
-    pub rms_norm: unsafe fn(x: *const f32, weight: *const f32, out: *mut f32, n: usize, eps: f32),
-
-    /// Attention dot product: `dot(f32, f16)`.
-    pub dot_f32_f16: unsafe fn(a: *const f32, b: *const u16, n: usize) -> f32,
-
-    /// Attention accumulation: `out[i] += scale * f16(v[i])`.
-    pub axpy_f32_f16: unsafe fn(out: *mut f32, v: *const u16, scale: f32, n: usize),
-
-    /// Vectorized FP32 -> FP16 (KV cache).
-    pub f32_to_fp16: unsafe fn(src: *const f32, dst: *mut u16, n: usize),
-
-    /// Power-of-2 scaled FP32 -> FP16 (Canon cache).
-    pub f32_to_scaled_fp16: unsafe fn(src: *const f32, dst: *mut u16, n: usize) -> f32,
-
-    /// Scaled-FP16 Canon causal depthwise Conv1d(k=4): `xm += w3*xm + w2*(x1*s1) + w1*(x2*s2) + w0*(x3*s3)`.
+    pub(crate) dequant_q8_0_row: unsafe fn(w: *const BlockQ8_0, out: *mut f32, nb: usize),
+    pub(crate) dequant_q4_0_row: unsafe fn(w: *const BlockQ4_0, out: *mut f32, nb: usize),
+    pub(crate) rms_norm: unsafe fn(x: *const f32, weight: *const f32, out: *mut f32, n: usize, eps: f32),
+    pub(crate) dot_f32_f16: unsafe fn(a: *const f32, b: *const u16, n: usize) -> f32,
+    pub(crate) axpy_f32_f16: unsafe fn(out: *mut f32, v: *const u16, scale: f32, n: usize),
+    pub(crate) f32_to_fp16: unsafe fn(src: *const f32, dst: *mut u16, n: usize),
+    pub(crate) f32_to_scaled_fp16: unsafe fn(src: *const f32, dst: *mut u16, n: usize) -> f32,
     #[allow(clippy::too_many_arguments)]
-    pub canon_conv_add: unsafe fn(
+    pub(crate) canon_conv_add: unsafe fn(
         xm: *mut f32,
         x1: *const u16,
         s1: f32,
@@ -83,9 +64,180 @@ pub struct KernelOps {
         w3: *const f32,
         n: usize,
     ),
+    pub(crate) matvec_f32: unsafe fn(w: *const f32, x: *const f32, y: *mut f32, rows: usize, cols: usize),
+}
 
-    /// Dense FP32 matrix-vector multiply: `y[r] = dot(w[r*cols..(r+1)*cols], x[0..cols])`.
-    pub matvec_f32: unsafe fn(w: *const f32, x: *const f32, y: *mut f32, rows: usize, cols: usize),
+impl KernelOps {
+    #[inline]
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    pub fn quantize_row_q8(&self, x: &[f32], out: &mut [ActQ8]) {
+        assert_eq!(x.len() % QUANT_GROUP, 0);
+        let nb = x.len() / QUANT_GROUP;
+        assert!(out.len() >= nb);
+        unsafe { (self.quantize_row_q8)(x.as_ptr(), out.as_mut_ptr(), x.len()) };
+    }
+
+    pub fn gemm_q4_0_4x8(
+        &self,
+        w: &[BlockQ4_0_4x8],
+        x: &[ActQ8],
+        y: &mut [f32],
+        g_begin: usize,
+        g_end: usize,
+        total_rows: usize,
+        nb: usize,
+        m_count: usize,
+    ) {
+        assert!(g_begin <= g_end);
+        assert!(g_end * 4 <= total_rows);
+        assert!(w.len() >= g_end * nb);
+        assert!(x.len() >= m_count * nb);
+        assert!(y.len() >= m_count * total_rows);
+        unsafe {
+            (self.gemm_q4_0_4x8)(
+                w.as_ptr(),
+                x.as_ptr(),
+                y.as_mut_ptr(),
+                g_begin,
+                g_end,
+                total_rows,
+                nb,
+                m_count,
+            )
+        };
+    }
+
+    pub fn gemm_q8_0(
+        &self,
+        w: &[BlockQ8_0],
+        x: &[ActQ8],
+        y: &mut [f32],
+        r_begin: usize,
+        r_end: usize,
+        total_rows: usize,
+        nb: usize,
+        m_count: usize,
+    ) {
+        assert!(r_begin <= r_end && r_end <= total_rows);
+        assert!(w.len() >= r_end * nb);
+        assert!(x.len() >= m_count * nb);
+        assert!(y.len() >= m_count * total_rows);
+        unsafe {
+            (self.gemm_q8_0)(
+                w.as_ptr(),
+                x.as_ptr(),
+                y.as_mut_ptr(),
+                r_begin,
+                r_end,
+                total_rows,
+                nb,
+                m_count,
+            )
+        };
+    }
+
+    pub fn dequant_q8_0_row(&self, w: &[BlockQ8_0], out: &mut [f32]) {
+        assert!(out.len() >= w.len() * QUANT_GROUP);
+        unsafe { (self.dequant_q8_0_row)(w.as_ptr(), out.as_mut_ptr(), w.len()) };
+    }
+
+    pub fn dequant_q4_0_row(&self, w: &[BlockQ4_0], out: &mut [f32]) {
+        assert!(out.len() >= w.len() * QUANT_GROUP);
+        unsafe { (self.dequant_q4_0_row)(w.as_ptr(), out.as_mut_ptr(), w.len()) };
+    }
+
+    pub fn rms_norm(&self, x: &[f32], weight: &[f32], out: &mut [f32], eps: f32) {
+        let n = x.len();
+        assert!(weight.len() >= n && out.len() >= n);
+        unsafe { (self.rms_norm)(x.as_ptr(), weight.as_ptr(), out.as_mut_ptr(), n, eps) };
+    }
+
+    pub fn dot_f32_f16(&self, a: &[f32], b: &[u16]) -> f32 {
+        let n = a.len();
+        assert!(b.len() >= n);
+        unsafe { (self.dot_f32_f16)(a.as_ptr(), b.as_ptr(), n) }
+    }
+
+    pub fn axpy_f32_f16(&self, out: &mut [f32], v: &[u16], scale: f32) {
+        let n = out.len();
+        assert!(v.len() >= n);
+        unsafe { (self.axpy_f32_f16)(out.as_mut_ptr(), v.as_ptr(), scale, n) };
+    }
+
+    pub fn f32_to_fp16(&self, src: &[f32], dst: &mut [u16]) {
+        let n = src.len();
+        assert!(dst.len() >= n);
+        unsafe { (self.f32_to_fp16)(src.as_ptr(), dst.as_mut_ptr(), n) };
+    }
+
+    pub fn f32_to_scaled_fp16(&self, src: &[f32], dst: &mut [u16]) -> f32 {
+        let n = src.len();
+        assert!(dst.len() >= n);
+        unsafe { (self.f32_to_scaled_fp16)(src.as_ptr(), dst.as_mut_ptr(), n) }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn canon_conv_add(
+        &self,
+        xm: &mut [f32],
+        x1: Option<(&[u16], f32)>,
+        x2: Option<(&[u16], f32)>,
+        x3: Option<(&[u16], f32)>,
+        w0: &[f32],
+        w1: &[f32],
+        w2: &[f32],
+        w3: &[f32],
+    ) {
+        let n = xm.len();
+        assert!(w0.len() >= n && w1.len() >= n && w2.len() >= n && w3.len() >= n);
+        let (p1, s1) = match x1 {
+            Some((s, sc)) => {
+                assert!(s.len() >= n);
+                (s.as_ptr(), sc)
+            }
+            None => (std::ptr::null(), 1.0),
+        };
+        let (p2, s2) = match x2 {
+            Some((s, sc)) => {
+                assert!(s.len() >= n);
+                (s.as_ptr(), sc)
+            }
+            None => (std::ptr::null(), 1.0),
+        };
+        let (p3, s3) = match x3 {
+            Some((s, sc)) => {
+                assert!(s.len() >= n);
+                (s.as_ptr(), sc)
+            }
+            None => (std::ptr::null(), 1.0),
+        };
+        unsafe {
+            (self.canon_conv_add)(
+                xm.as_mut_ptr(),
+                p1,
+                s1,
+                p2,
+                s2,
+                p3,
+                s3,
+                w0.as_ptr(),
+                w1.as_ptr(),
+                w2.as_ptr(),
+                w3.as_ptr(),
+                n,
+            )
+        };
+    }
+
+    pub fn matvec_f32(&self, w: &[f32], x: &[f32], y: &mut [f32]) {
+        let rows = y.len();
+        let cols = x.len();
+        assert!(w.len() >= rows * cols);
+        unsafe { (self.matvec_f32)(w.as_ptr(), x.as_ptr(), y.as_mut_ptr(), rows, cols) };
+    }
 }
 
 /// Always available portable scalar reference kernels.
@@ -126,8 +278,6 @@ pub fn detect_kernels() -> &'static KernelOps {
 pub(crate) fn canon_pow2_scale(max_abs: f32) -> (f32, f32) {
     const THRESHOLD: f32 = 32768.0;
     let ratio = max_abs / THRESHOLD;
-    // `ratio` is finite and > 1.0, so it is a normal positive f32.
-    // `frexp(ratio)` has exponent `exp = biased_exp - 126`.
     let biased_exp = ((ratio.to_bits() >> 23) & 0xFF) as i32;
     let exp = biased_exp - 126;
     let scale = f32::from_bits(((127 + exp) as u32) << 23);

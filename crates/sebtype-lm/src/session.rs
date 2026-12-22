@@ -111,19 +111,28 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(
+    pub fn try_new(
         model: Arc<Model>,
         threads: usize,
         polling: bool,
         max_cells: usize,
         kernels: Option<&'static KernelOps>,
-    ) -> Self {
-        assert!(model.is_valid(), "Session requires a valid loaded Model");
+    ) -> Result<Self, String> {
+        if !model.is_valid() {
+            return Err("Session requires a valid loaded Model".to_string());
+        }
         let max_cells = max_cells.max(1);
         let h = model.header();
         let n_layers = h.n_layers as usize;
         let d_model = h.d_model as usize;
-        let kv_dim = (h.n_kv_heads as usize) * (h.head_dim as usize);
+        let kv_dim = (h.n_kv_heads as usize)
+            .checked_mul(h.head_dim as usize)
+            .ok_or_else(|| "Session kv_dim overflow".to_string())?;
+
+        let kv_elems = n_layers
+            .checked_mul(max_cells)
+            .and_then(|v| v.checked_mul(kv_dim))
+            .ok_or_else(|| "Session KV arena size overflow".to_string())?;
 
         let cells = vec![Cell::default(); max_cells];
         let n_words = max_cells.div_ceil(64);
@@ -137,14 +146,22 @@ impl Session {
 
         let mut k_cache = LazyArena::new();
         let mut v_cache = LazyArena::new();
-        k_cache.allocate(n_layers * max_cells * kv_dim);
-        v_cache.allocate(n_layers * max_cells * kv_dim);
+        if !k_cache.allocate(kv_elems) || !v_cache.allocate(kv_elems) {
+            return Err("Session failed to allocate KV cache arena".to_string());
+        }
 
         let mut canon_cache = LazyArena::new();
         let mut canon_scale = LazyArena::new();
         if model.has_canon_conv() {
-            canon_cache.allocate(n_layers * max_cells * d_model);
-            canon_scale.allocate(n_layers * max_cells);
+            let canon_scale_elems = n_layers
+                .checked_mul(max_cells)
+                .ok_or_else(|| "Session Canon scale size overflow".to_string())?;
+            let canon_elems = canon_scale_elems
+                .checked_mul(d_model)
+                .ok_or_else(|| "Session Canon arena size overflow".to_string())?;
+            if !canon_cache.allocate(canon_elems) || !canon_scale.allocate(canon_scale_elems) {
+                return Err("Session failed to allocate Canon cache arena".to_string());
+            }
         }
 
         let (ngram_cat, ngram_proj_buf, ngram_norm_buf) = if model.has_ngram() {
@@ -157,7 +174,7 @@ impl Session {
             (Vec::new(), Vec::new(), Vec::new())
         };
 
-        Self {
+        Ok(Self {
             model,
             kernels: kernels.unwrap_or_else(detect_kernels),
             pool: ThreadPool::new(threads, polling),
@@ -187,7 +204,18 @@ impl Session {
             ngram_cat,
             ngram_proj_buf,
             ngram_norm_buf,
-        }
+        })
+    }
+
+    pub fn new(
+        model: Arc<Model>,
+        threads: usize,
+        polling: bool,
+        max_cells: usize,
+        kernels: Option<&'static KernelOps>,
+    ) -> Self {
+        Self::try_new(model, threads, polling, max_cells, kernels)
+            .expect("Session initialization failed")
     }
 
     #[inline]
@@ -438,9 +466,9 @@ impl Session {
     }
 
     #[inline]
-    fn apply_rope(&self, vec: *mut f32, n_heads: usize, head_dim: usize, pos: usize) {
-        let cos_row = self.model.rope_cos(pos);
-        let sin_row = self.model.rope_sin(pos);
+    fn apply_rope(model: &Model, vec: *mut f32, n_heads: usize, head_dim: usize, pos: usize) {
+        let cos_row = model.rope_cos(pos);
+        let sin_row = model.rope_sin(pos);
         let half = head_dim / 2;
         unsafe {
             for h in 0..n_heads {
@@ -581,7 +609,7 @@ impl Session {
         }
 
         // Keep worker threads in lock-free spin mode for the duration of this forward pass.
-        let _batch_guard = ScopedBatch::new(&self.pool);
+        let mut batch_guard = ScopedBatch::new(&mut self.pool);
 
         let use_conv = self.model.has_canon_conv();
         let use_qk_norm = self.model.has_qk_norm();
@@ -657,7 +685,7 @@ impl Session {
                 let q_ptr = SyncPtr(self.q.as_mut_ptr());
                 let k_ptr = SyncPtr(self.k.as_mut_ptr());
                 let v_ptr = SyncPtr(self.v.as_mut_ptr());
-                self.pool.parallel_for(total_g, 8, move |b0, b1| unsafe {
+                batch_guard.parallel_for(total_g, 8, move |b0, b1| unsafe {
                     if b0 < g_q {
                         (kernels.gemm_q4_0_4x8)(wq.get(), act.get(), q_ptr.get(), b0, b1.min(g_q), d, nb_d, count);
                     }
@@ -714,8 +742,8 @@ impl Session {
                         }
                     }
                 }
-                self.apply_rope(qm, n_h, h_dim, pos);
-                self.apply_rope(km, n_kv, h_dim, pos);
+                Self::apply_rope(&self.model, qm, n_h, h_dim, pos);
+                Self::apply_rope(&self.model, km, n_kv, h_dim, pos);
 
                 unsafe {
                     (kernels.f32_to_fp16)(km, layer_k.add(c * kv_dim), kv_dim);
@@ -734,7 +762,7 @@ impl Session {
                 let scores_ptr = SyncPtr(self.attn_scores.as_mut_ptr());
                 let out_ptr = SyncPtr(self.attn_out.as_mut_ptr());
 
-                self.pool.parallel_for(total_heads, 4, move |idx0, idx1| unsafe {
+                batch_guard.parallel_for(total_heads, 4, move |idx0, idx1| unsafe {
                     for idx in idx0..idx1 {
                         let m = idx / n_h;
                         let hi = idx % n_h;
@@ -787,7 +815,7 @@ impl Session {
                 let wo = SyncConstPtr(self.model.q4_4x8_ptr(lw.wo));
                 let act = SyncConstPtr(self.act_q8.as_ptr());
                 let tmp_ptr = SyncPtr(self.tmp.as_mut_ptr());
-                self.pool.parallel_for(d / 4, 8, move |g0, g1| unsafe {
+                batch_guard.parallel_for(d / 4, 8, move |g0, g1| unsafe {
                     (kernels.gemm_q4_0_4x8)(wo.get(), act.get(), tmp_ptr.get(), g0, g1, d, nb_d, count);
                 });
             }
@@ -813,7 +841,7 @@ impl Session {
                 let act = SyncConstPtr(self.act_q8.as_ptr());
                 let gate_ptr = SyncPtr(self.gate.as_mut_ptr());
                 let up_ptr = SyncPtr(self.up.as_mut_ptr());
-                self.pool.parallel_for(2 * g_f, 8, move |b0, b1| unsafe {
+                batch_guard.parallel_for(2 * g_f, 8, move |b0, b1| unsafe {
                     if b0 < g_f {
                         (kernels.gemm_q4_0_4x8)(w_gate.get(), act.get(), gate_ptr.get(), b0, b1.min(g_f), f, nb_d, count);
                     }
@@ -847,7 +875,7 @@ impl Session {
                 let w_down = SyncConstPtr(self.model.q4_4x8_ptr(lw.w_down));
                 let act = SyncConstPtr(self.act_q8.as_ptr());
                 let tmp_ptr = SyncPtr(self.tmp.as_mut_ptr());
-                self.pool.parallel_for(d / 4, 8, move |g0, g1| unsafe {
+                batch_guard.parallel_for(d / 4, 8, move |g0, g1| unsafe {
                     (kernels.gemm_q4_0_4x8)(w_down.get(), act.get(), tmp_ptr.get(), g0, g1, d, nb_f, count);
                 });
             }
@@ -877,7 +905,7 @@ impl Session {
             let tok_emb = SyncConstPtr(tok_emb_ptr);
             let act = SyncConstPtr(self.act_q8.as_ptr());
             let out_ptr = SyncPtr(logits_out.as_mut_ptr());
-            self.pool.parallel_for(v, 64, move |r0, r1| unsafe {
+            batch_guard.parallel_for(v, 64, move |r0, r1| unsafe {
                 (kernels.gemm_q8_0)(tok_emb.get(), act.get(), out_ptr.get(), r0, r1, v, nb_d, n_logits);
             });
         }
