@@ -125,22 +125,6 @@ impl Default for SebtypeString {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub struct SebtypeStringList {
-    pub items: *mut SebtypeString,
-    pub len: usize,
-}
-
-impl Default for SebtypeStringList {
-    fn default() -> Self {
-        Self {
-            items: ptr::null_mut(),
-            len: 0,
-        }
-    }
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
 pub struct SebtypeKey {
     pub sym: u32,
     pub mods: u32,
@@ -491,6 +475,25 @@ impl Drop for CallbackBox {
     }
 }
 
+fn make_callback_box(
+    cb: Option<unsafe extern "C" fn(*mut c_void)>,
+    userdata: *mut c_void,
+    drop_fn: SebtypeDropFn,
+) -> Option<CallbackBox> {
+    if let Some(f) = cb {
+        Some(CallbackBox {
+            cb: f,
+            userdata,
+            drop_fn,
+        })
+    } else {
+        if let Some(d) = drop_fn {
+            let _ = catch_unwind(AssertUnwindSafe(|| unsafe { d(userdata) }));
+        }
+        None
+    }
+}
+
 struct FactoryGuard {
     factory: unsafe extern "C" fn(SebtypeLang, *mut c_void) -> *mut SebtypeEngine,
     userdata: *mut c_void,
@@ -824,12 +827,6 @@ fn candidate_list_to_c(list: Vec<Candidate>) -> SebtypeCandidateList {
     SebtypeCandidateList { items, len }
 }
 
-fn string_list_to_c(list: Vec<String>) -> SebtypeStringList {
-    let items: Vec<SebtypeString> = list.iter().map(|s| alloc_string(s)).collect();
-    let (items, len) = alloc_boxed_slice(items);
-    SebtypeStringList { items, len }
-}
-
 fn page_to_c(p: Page) -> SebtypePage {
     let items_vec: Vec<SebtypeCandidate> = p.items.into_iter().map(candidate_to_c).collect();
     let labels_vec: Vec<SebtypeString> = p.labels.iter().map(|s| alloc_string(s)).collect();
@@ -899,19 +896,6 @@ unsafe fn metrics_from_view(view: *const SebtypeExpandedGridMetricsView) -> Expa
 #[no_mangle]
 pub unsafe extern "C" fn sebtype_string_free(s: SebtypeString) {
     ffi_guard((), || free_string_raw(s));
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn sebtype_string_list_free(list: SebtypeStringList) {
-    ffi_guard((), || {
-        if !list.items.is_null() && list.len > 0 {
-            let slice = std::slice::from_raw_parts(list.items, list.len);
-            for &s in slice {
-                free_string_raw(s);
-            }
-            free_boxed_slice(list.items, list.len);
-        }
-    });
 }
 
 #[no_mangle]
@@ -1126,18 +1110,9 @@ pub unsafe extern "C" fn sebtype_engine_with_chinese_model(
     ready_userdata: *mut c_void,
     ready_drop: SebtypeDropFn,
 ) -> *mut SebtypeEngine {
-    let guard = ready_cb.map(|cb| CallbackBox {
-        cb,
-        userdata: ready_userdata,
-        drop_fn: ready_drop,
-    });
+    let guard = make_callback_box(ready_cb, ready_userdata, ready_drop);
     if base.is_null() {
         drop(guard);
-        if ready_cb.is_none() {
-            if let Some(d) = ready_drop {
-                let _ = catch_unwind(AssertUnwindSafe(|| d(ready_userdata)));
-            }
-        }
         return ptr::null_mut();
     }
     if cfg.is_null() {
@@ -1310,18 +1285,9 @@ pub unsafe extern "C" fn sebtype_engine_with_japanese_model(
     ready_userdata: *mut c_void,
     ready_drop: SebtypeDropFn,
 ) -> *mut SebtypeEngine {
-    let guard = ready_cb.map(|cb| CallbackBox {
-        cb,
-        userdata: ready_userdata,
-        drop_fn: ready_drop,
-    });
+    let guard = make_callback_box(ready_cb, ready_userdata, ready_drop);
     if base.is_null() {
         drop(guard);
-        if ready_cb.is_none() {
-            if let Some(d) = ready_drop {
-                let _ = catch_unwind(AssertUnwindSafe(|| d(ready_userdata)));
-            }
-        }
         return ptr::null_mut();
     }
     if cfg.is_null() {
@@ -1900,31 +1866,6 @@ pub unsafe extern "C" fn sebtype_core_set_keys(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sebtype_core_syllable_prefixes(
-    core: *mut SebtypeCore,
-) -> SebtypeStringList {
-    ffi_guard(SebtypeStringList::default(), || {
-        if core.is_null() {
-            return SebtypeStringList::default();
-        }
-        string_list_to_c((*core).core.syllable_prefixes())
-    })
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn sebtype_core_select_syllable_prefix(
-    core: *mut SebtypeCore,
-    index: i32,
-) -> bool {
-    ffi_guard(false, || {
-        if core.is_null() {
-            return false;
-        }
-        (*core).core.select_syllable_prefix(index)
-    })
-}
-
-#[no_mangle]
 pub unsafe extern "C" fn sebtype_core_set_context(
     core: *mut SebtypeCore,
     before: *const c_char,
@@ -1978,25 +1919,13 @@ pub unsafe extern "C" fn sebtype_core_when_idle(
     userdata: *mut c_void,
     drop_fn: SebtypeDropFn,
 ) {
-    let guard = cb.map(|f| CallbackBox {
-        cb: f,
-        userdata,
-        drop_fn,
-    });
+    let guard = make_callback_box(cb, userdata, drop_fn);
     if core.is_null() {
         drop(guard);
-        if cb.is_none() {
-            if let Some(d) = drop_fn {
-                let _ = catch_unwind(AssertUnwindSafe(|| d(userdata)));
-            }
-        }
         return;
     }
     ffi_guard((), || {
         let Some(callback_box) = guard else {
-            if let Some(d) = drop_fn {
-                let _ = catch_unwind(AssertUnwindSafe(|| d(userdata)));
-            }
             return;
         };
         let slot = Arc::clone(&(*core).pending_chore);
@@ -2021,9 +1950,12 @@ pub unsafe extern "C" fn sebtype_core_run_chores(core: *mut SebtypeCore) -> bool
             .ok()
             .and_then(|mut s| s.take());
         if let Some(cb) = pending {
-            // Borrow of `(*core).core` has ended; callback may safely re-enter any sebtype_core_*.
+            // Borrow of `(*core).core` has ended; callback may safely re-enter sebtype_core_*
+            // (except sebtype_core_free). Re-check chores_wait() afterwards in case `cb` queued
+            // another chore.
             cb.call();
             drop(cb);
+            return (*core).core.chores_wait();
         }
         more
     })
@@ -2937,9 +2869,9 @@ mod tests {
         let zh_dict = root.join("data/chinese/zh.dict");
         let wb_dict = root.join("data/wubi/wb86.dict");
         let ja_dict = root.join("data/japanese/ja.dict");
-        if !zh_dict.exists() || !wb_dict.exists() || !ja_dict.exists() {
-            return;
-        }
+        assert!(zh_dict.exists(), "missing repo dictionary: {}", zh_dict.display());
+        assert!(wb_dict.exists(), "missing repo dictionary: {}", wb_dict.display());
+        assert!(ja_dict.exists(), "missing repo dictionary: {}", ja_dict.display());
 
         let tmp = std::env::temp_dir().join(format!("sebtype-capi-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -3143,9 +3075,10 @@ mod tests {
         let zh_model = root.join("engines/sebtype-lm/chinese.sblm");
         let ja_dict = root.join("data/japanese/ja.dict");
         let ja_model = root.join("engines/sebtype-lm/japanese.sblm");
-        if !zh_dict.exists() || !zh_model.exists() || !ja_dict.exists() || !ja_model.exists() {
-            return;
-        }
+        assert!(zh_dict.exists(), "missing repo dictionary: {}", zh_dict.display());
+        assert!(zh_model.exists(), "missing repo model: {}", zh_model.display());
+        assert!(ja_dict.exists(), "missing repo dictionary: {}", ja_dict.display());
+        assert!(ja_model.exists(), "missing repo model: {}", ja_model.display());
 
         let tmp = std::env::temp_dir().join(format!("sebtype-capi-lm-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -3323,5 +3256,142 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn reentrant_chore_returns_true_and_runs_follow_up() {
+        use std::sync::atomic::AtomicU64;
+        use sebtype_core::TimePoint;
+
+        struct ChoreCtx {
+            core: *mut SebtypeCore,
+            first_runs: AtomicUsize,
+            second_runs: AtomicUsize,
+            drops: AtomicUsize,
+        }
+
+        unsafe extern "C" fn second_cb(ud: *mut c_void) {
+            let ctx = &*(ud as *const ChoreCtx);
+            ctx.second_runs.fetch_add(1, Ordering::SeqCst);
+        }
+
+        unsafe extern "C" fn first_cb(ud: *mut c_void) {
+            let ctx = &*(ud as *const ChoreCtx);
+            ctx.first_runs.fetch_add(1, Ordering::SeqCst);
+            // Re-enter Core while executing the last pending chore and queue a second chore.
+            sebtype_core_when_idle(
+                ctx.core,
+                SebtypeChore::Save,
+                Some(second_cb),
+                ud,
+                Some(drop_cb),
+            );
+        }
+
+        unsafe extern "C" fn drop_cb(ud: *mut c_void) {
+            let ctx = &*(ud as *const ChoreCtx);
+            ctx.drops.fetch_add(1, Ordering::SeqCst);
+        }
+
+        let now_secs = Arc::new(AtomicU64::new(0));
+        let clk_now = Arc::clone(&now_secs);
+        let clock: sebtype_core::Clock = Arc::new(move || TimePoint::from_secs(clk_now.load(Ordering::SeqCst)));
+
+        let core_ptr = Box::into_raw(Box::new(SebtypeCore {
+            core: Core::new(Box::new(|_| None), Settings::default(), clock),
+            pending_chore: Arc::new(Mutex::new(None)),
+        }));
+
+        let ctx = Box::new(ChoreCtx {
+            core: core_ptr,
+            first_runs: AtomicUsize::new(0),
+            second_runs: AtomicUsize::new(0),
+            drops: AtomicUsize::new(0),
+        });
+        let ud = &*ctx as *const ChoreCtx as *mut c_void;
+
+        unsafe {
+            sebtype_core_when_idle(core_ptr, SebtypeChore::Deploy, Some(first_cb), ud, Some(drop_cb));
+
+            // Before idle timeout, chore waits without executing.
+            assert!(sebtype_core_run_chores(core_ptr));
+            assert_eq!(ctx.first_runs.load(Ordering::SeqCst), 0);
+
+            // Advance past Core::IDLE: first chore runs and reentrantly queues second chore,
+            // so sebtype_core_run_chores MUST return true.
+            now_secs.store(10, Ordering::SeqCst);
+            assert!(sebtype_core_run_chores(core_ptr));
+            assert_eq!(ctx.first_runs.load(Ordering::SeqCst), 1);
+            assert_eq!(ctx.second_runs.load(Ordering::SeqCst), 0);
+            assert_eq!(ctx.drops.load(Ordering::SeqCst), 1);
+            assert!(sebtype_core_chores_wait(core_ptr));
+
+            // Next run_chores executes the queued second chore and returns false.
+            assert!(!sebtype_core_run_chores(core_ptr));
+            assert_eq!(ctx.second_runs.load(Ordering::SeqCst), 1);
+            assert_eq!(ctx.drops.load(Ordering::SeqCst), 2);
+            assert!(!sebtype_core_chores_wait(core_ptr));
+
+            sebtype_core_free(core_ptr);
+        }
+    }
+
+    #[test]
+    fn null_ready_cb_still_invokes_ready_drop_once() {
+        let drops = AtomicUsize::new(0);
+        unsafe extern "C" fn on_drop(ud: *mut c_void) {
+            let c = &*(ud as *const AtomicUsize);
+            c.fetch_add(1, Ordering::SeqCst);
+        }
+        let ud = &drops as *const AtomicUsize as *mut c_void;
+
+        let zh_cfg = SebtypeChineseModelConfig {
+            model: ptr::null(),
+            threads: 1,
+            rank_delay_ms: 0,
+            synchronous: false,
+            beam: 0,
+            readings: ptr::null(),
+            next_words: false,
+            field_text: false,
+            polling: false,
+            score_count: 0,
+            max_gen_syllables: 0,
+            model_offset: 0,
+            model_length: 0,
+        };
+        let ja_cfg = SebtypeJapaneseModelConfig {
+            model: ptr::null(),
+            threads: 1,
+            rank_delay_ms: 0,
+            synchronous: false,
+            require_model: false,
+            next_words: false,
+            field_text: false,
+            polling: false,
+            beam: 0,
+            score_count: 0,
+            model_offset: 0,
+            model_length: 0,
+        };
+
+        unsafe {
+            // Valid base + null ready_cb -> ready_drop called exactly once.
+            let zh = sebtype_engine_with_chinese_model(sebtype_engine_new_stub(), &zh_cfg, None, ud, Some(on_drop));
+            assert_eq!(drops.load(Ordering::SeqCst), 1);
+            sebtype_engine_free(zh);
+            assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+            let ja = sebtype_engine_with_japanese_model(sebtype_engine_new_stub(), &ja_cfg, None, ud, Some(on_drop));
+            assert_eq!(drops.load(Ordering::SeqCst), 2);
+            sebtype_engine_free(ja);
+            assert_eq!(drops.load(Ordering::SeqCst), 2);
+
+            // Null base + null ready_cb -> ready_drop called exactly once (no double drop).
+            assert!(sebtype_engine_with_chinese_model(ptr::null_mut(), &zh_cfg, None, ud, Some(on_drop)).is_null());
+            assert_eq!(drops.load(Ordering::SeqCst), 3);
+            assert!(sebtype_engine_with_japanese_model(ptr::null_mut(), &ja_cfg, None, ud, Some(on_drop)).is_null());
+            assert_eq!(drops.load(Ordering::SeqCst), 4);
+        }
     }
 }

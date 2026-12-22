@@ -26,7 +26,7 @@ else()
     list(APPEND SEBTYPE_CARGO_ARGS --offline)
   endif()
   add_custom_target(sebtype-capi-build
-    COMMAND "${CARGO_EXECUTABLE}" ${SEBTYPE_CARGO_ARGS}
+    COMMAND "${CMAKE_COMMAND}" -E env CARGO_PROFILE_RELEASE_PANIC=unwind "${CARGO_EXECUTABLE}" ${SEBTYPE_CARGO_ARGS}
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
     BYPRODUCTS "${SEBTYPE_CAPI_ARCHIVE}"
     COMMENT "Building pure-Rust libsebtype_capi.a via cargo"

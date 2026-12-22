@@ -273,20 +273,32 @@ inline std::optional<bool> optBoolFromC(int8_t v) {
   return v != 0;
 }
 
-inline void invokeReady(void *ud) {
-  if (auto *fn = static_cast<std::function<void()> *>(ud)) (*fn)();
+inline void invokeReady(void *ud) noexcept {
+  try {
+    if (auto *fn = static_cast<std::function<void()> *>(ud)) (*fn)();
+  } catch (...) {
+  }
 }
 
-inline void dropReady(void *ud) {
-  delete static_cast<std::function<void()> *>(ud);
+inline void dropReady(void *ud) noexcept {
+  try {
+    delete static_cast<std::function<void()> *>(ud);
+  } catch (...) {
+  }
 }
 
-inline void invokeChore(void *ud) {
-  if (auto *fn = static_cast<std::function<void()> *>(ud)) (*fn)();
+inline void invokeChore(void *ud) noexcept {
+  try {
+    if (auto *fn = static_cast<std::function<void()> *>(ud)) (*fn)();
+  } catch (...) {
+  }
 }
 
-inline void dropChore(void *ud) {
-  delete static_cast<std::function<void()> *>(ud);
+inline void dropChore(void *ud) noexcept {
+  try {
+    delete static_cast<std::function<void()> *>(ud);
+  } catch (...) {
+  }
 }
 
 }  // namespace detail
@@ -861,14 +873,22 @@ class Core {
     proxies_[2] = Engine(handle_, Lang::Japanese);
   }
 
-  static SebtypeEngine *invokeFactory(SebtypeLang lang, void *ud) {
-    if (auto *fn = static_cast<EngineFactory *>(ud)) {
-      return (*fn)(detail::fromC(lang)).release();
+  static SebtypeEngine *invokeFactory(SebtypeLang lang, void *ud) noexcept {
+    try {
+      if (auto *fn = static_cast<EngineFactory *>(ud)) {
+        return (*fn)(detail::fromC(lang)).release();
+      }
+    } catch (...) {
     }
     return nullptr;
   }
 
-  static void dropFactory(void *ud) { delete static_cast<EngineFactory *>(ud); }
+  static void dropFactory(void *ud) noexcept {
+    try {
+      delete static_cast<EngineFactory *>(ud);
+    } catch (...) {
+    }
+  }
 
   SebtypeCore *handle_ = nullptr;
   Settings cachedSettings_;

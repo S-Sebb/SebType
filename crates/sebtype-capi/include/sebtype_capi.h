@@ -119,11 +119,6 @@ typedef struct SebtypeString {
   size_t len;
 } SebtypeString;
 
-typedef struct SebtypeStringList {
-  SebtypeString *items;
-  size_t len;
-} SebtypeStringList;
-
 typedef struct SebtypeKey {
   uint32_t sym;
   uint32_t mods;
@@ -318,7 +313,6 @@ typedef struct SebtypeJapaneseModelConfig {
 /* --- Memory release helpers --- */
 
 void sebtype_string_free(SebtypeString s);
-void sebtype_string_list_free(SebtypeStringList list);
 void sebtype_preedit_free(SebtypePreedit preedit);
 void sebtype_candidate_list_free(SebtypeCandidateList list);
 void sebtype_page_free(SebtypePage page);
@@ -426,8 +420,6 @@ bool sebtype_core_field_learning(const SebtypeCore *core);
 SebtypeEdit sebtype_core_take_edit(SebtypeCore *core);
 void sebtype_core_move_cursor(SebtypeCore *core, int32_t chars);
 void sebtype_core_set_keys(SebtypeCore *core, SebtypeKeys keys, bool landscape);
-SebtypeStringList sebtype_core_syllable_prefixes(SebtypeCore *core);
-bool sebtype_core_select_syllable_prefix(SebtypeCore *core, int32_t index);
 void sebtype_core_set_context(SebtypeCore *core,
                               const char *before,
                               size_t before_len,
@@ -440,7 +432,8 @@ void sebtype_core_stop(SebtypeCore *core, SebtypeLang lang);
 void sebtype_core_trim(SebtypeCore *core);
 
 /* Deferred idle chores. The callback runs after Core::run_chores() releases its borrow,
- * so `cb` may safely re-enter any sebtype_core_* function on `core`. */
+ * so `cb` may safely re-enter sebtype_core_* functions on `core` (including scheduling another
+ * chore), EXCEPT it must NOT destroy the owning `core` via sebtype_core_free(). */
 void sebtype_core_when_idle(SebtypeCore *core,
                             SebtypeChore chore,
                             SebtypeChoreFn cb,

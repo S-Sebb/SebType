@@ -95,30 +95,59 @@ publish_component() {
 
 # 1. Pure-Rust libsebtype_capi.a (core + Pinyin + Wubi 86 + Japanese + LM; zero third-party crates, built
 #    100% offline with --locked even when configurator's crates.io cache is absent) and standalone sebtype-im
-#    daemon + unit tests.
+#    daemon + unit tests. CARGO_PROFILE_RELEASE_PANIC=unwind keeps catch_unwind active at the FFI boundary.
 t=$SECONDS
 mkdir -p build/capi-ws
-ln -sfn "$PWD/crates" build/capi-ws/crates
 python3 - <<'PY'
+import os
 import re
+import tomllib
 from pathlib import Path
 
-# Filter root Cargo.toml and Cargo.lock to the zero-dep crates/* members, preserving [profile.*].
-# Any accidental third-party dependency in sebtype-capi fails --locked --offline immediately.
-toml_text = Path("Cargo.toml").read_text(encoding="utf-8")
-toml_text = re.sub(r'^\s*"(?:pc/configurator|sync-server)",\n', "", toml_text, flags=re.M)
-Path("build/capi-ws/Cargo.toml").write_text(toml_text, encoding="utf-8")
+root = Path.cwd()
+ws_dir = root / "build/capi-ws"
+# Walk sebtype-capi's transitive local path [dependencies] closure so future workspace crates
+# outside crates/ or with third-party deps never affect this offline build.
+visited_dirs = set()
+pkg_names = set()
+queue = [root / "crates/sebtype-capi"]
+while queue:
+    crate_dir = queue.pop().resolve()
+    if crate_dir in visited_dirs:
+        continue
+    visited_dirs.add(crate_dir)
+    manifest = tomllib.loads((crate_dir / "Cargo.toml").read_text(encoding="utf-8"))
+    pkg_names.add(manifest["package"]["name"])
+    for dep in manifest.get("dependencies", {}).values():
+        if isinstance(dep, dict) and "path" in dep:
+            queue.append(crate_dir / dep["path"])
 
-lock_text = Path("Cargo.lock").read_text(encoding="utf-8")
+members = sorted(d.relative_to(root).as_posix() for d in visited_dirs)
+for top in sorted({m.split("/")[0] for m in members}):
+    link = ws_dir / top
+    if link.is_symlink() or link.exists():
+        link.unlink()
+    os.symlink(root / top, link)
+root_toml = (root / "Cargo.toml").read_text(encoding="utf-8")
+profile_idx = root_toml.find("\n[profile.")
+profiles = root_toml[profile_idx + 1:] if profile_idx >= 0 else ""
+members_block = ",\n".join(f'    "{m}"' for m in members)
+ws_toml = f'[workspace]\nresolver = "2"\nmembers = [\n{members_block},\n]\n\n{profiles}'
+(ws_dir / "Cargo.toml").write_text(ws_toml, encoding="utf-8")
+
+# Filter root Cargo.lock to only the transitive local closure: any accidental third-party
+# dependency in sebtype-capi fails --locked --offline immediately.
+lock_text = (root / "Cargo.lock").read_text(encoding="utf-8")
 parts = lock_text.split("\n[[package]]\n")
 kept = []
 for blk in parts[1:]:
     m = re.match(r'name = "([^"]+)"', blk)
-    if m and m.group(1).startswith("sebtype-") and m.group(1) not in ("sebtype-configurator", "sebtype-sync"):
+    if m and m.group(1) in pkg_names:
         kept.append("[[package]]\n" + blk)
-Path("build/capi-ws/Cargo.lock").write_text(parts[0] + "\n" + "\n".join(kept), encoding="utf-8")
+(ws_dir / "Cargo.lock").write_text(parts[0] + "\n" + "\n".join(kept), encoding="utf-8")
 PY
-RUSTFLAGS="-Cdebuginfo=0 -Cforce-frame-pointers=yes -Clink-arg=-specs=/usr/lib/rpm/redhat/redhat-package-notes" \
+CARGO_PROFILE_RELEASE_PANIC=unwind \
+  RUSTFLAGS="-Cdebuginfo=0 -Cforce-frame-pointers=yes -Clink-arg=-specs=/usr/lib/rpm/redhat/redhat-package-notes" \
   CARGO_HOME="$PWD/build/capi-cargo-home" \
   cargo build --release --locked --offline --jobs %{_smp_build_ncpus} \
   --manifest-path build/capi-ws/Cargo.toml -p sebtype-capi --target-dir build/capi-target

@@ -11,6 +11,8 @@ on:
       - data/chinese/zh.dict
       - data/japanese/ja.dict
       - data/wubi/wb86.dict
+      - engines/sebtype-lm/chinese.sblm
+      - engines/sebtype-lm/japanese.sblm
       - .github/workflows/rust-crates.yml
   push:
     branches: [main]
