@@ -2446,15 +2446,15 @@ fn en_store_corruption_resilience_skew_guards_and_io_error_preservation() {
     assert!(!store.has("zero"));
     assert!(!store.has("truncated_no_newline"));
 
-    // 2. Skew guard: corrupt i64::MAX timestamp cannot dominate predictions or overflow decay,
-    //    and saturating_add(1) handles i32::MAX counts cleanly without overflowing.
+    // 2. Extreme timestamps (i64::MAX) neither panic nor delete valid history, and saturating_add(1)
+    //    handles i32::MAX counts cleanly without overflowing.
     let mut ctx = NgramContext::default();
     ctx.prev[0] = "using".into();
     ctx.count = 1;
     let preds = store.predict(&ctx, 5, now);
-    assert_eq!(preds.len(), 1);
-    assert_eq!(preds[0].word, "zorbletwo");
-    assert_eq!(store.context_freq(&ctx, "futuremax", 0, now), 0);
+    assert!(preds.iter().any(|p| p.word == "zorbletwo"), "{preds:?}");
+    assert!(preds.iter().any(|p| p.word == "futuremax"), "{preds:?}");
+    assert!(store.context_freq(&ctx, "futuremax", 0, now) > 0);
 
     // Subsequent learning heals futuremax and saturates satcount cleanly without panic/overflow.
     store.learn(&ctx, "futuremax", true, now, false);
@@ -2462,9 +2462,44 @@ fn en_store_corruption_resilience_skew_guards_and_io_error_preservation() {
     assert!(store.context_freq(&ctx, "futuremax", 0, now) > 0);
     assert!(store.save());
 
-    // 3. Non-NotFound read error preservation: placing a directory at en_history.tsv triggers
-    //    a non-NotFound error on both Unix and Windows; open() returns false and save() must not
-    //    destroy or overwrite the existing entry.
+    let mut reloaded = EnHistoryStore::new();
+    assert!(reloaded.open(dir.str_path()));
+    assert!(reloaded.has("zorbleone"));
+    assert!(reloaded.has("zorbletwo"));
+    assert!(reloaded.has("futuremax"));
+    assert!(reloaded.has("satcount"));
+
+    // 3. Future-stamped history on clock skew (3 days ahead) is preserved across save/reload
+    //    with its next-word ranking intact (matching C++).
+    let skew_dir = TempDir::new("store_future_skew");
+    let mut skew_store = EnHistoryStore::new();
+    assert!(skew_store.open(skew_dir.str_path()));
+    let future_ts = now + 3 * 86_400;
+    for _ in 0..5 {
+        skew_store.learn(&ctx, "futuretop", true, future_ts, false);
+    }
+    for _ in 0..2 {
+        skew_store.learn(&ctx, "futuresecond", true, future_ts, false);
+    }
+    assert!(skew_store.save());
+
+    let mut skew_reloaded = EnHistoryStore::new();
+    assert!(skew_reloaded.open(skew_dir.str_path()));
+    assert!(skew_reloaded.has("futuretop"));
+    assert!(skew_reloaded.has("futuresecond"));
+    let skew_preds = skew_reloaded.predict(&ctx, 5, now);
+    assert_eq!(skew_preds.len(), 2, "{skew_preds:?}");
+    assert_eq!(skew_preds[0].word, "futuretop");
+    assert_eq!(skew_preds[1].word, "futuresecond");
+    assert!(
+        skew_reloaded.context_freq(&ctx, "futuretop", 0, now)
+            > skew_reloaded.context_freq(&ctx, "futuresecond", 0, now)
+    );
+
+    // 4. Non-NotFound read error preservation & lock-failure refusal:
+    //    - Placing a directory at en_history.tsv triggers a non-NotFound error on both Unix and Windows;
+    //      open() returns false and save() must not destroy or overwrite the existing entry.
+    //    - Placing a directory at en_history.lock fails lock acquisition and refuses save()/forget().
     let err_dir = TempDir::new("store_io_err");
     let sentinel_dir = err_dir.path().join("en_history.tsv");
     fs::create_dir_all(&sentinel_dir).expect("create dir at en_history.tsv");
@@ -2476,6 +2511,44 @@ fn en_store_corruption_resilience_skew_guards_and_io_error_preservation() {
     err_store.learn(&ctx, "newword", true, now, false);
     assert!(!err_store.save());
     assert!(marker.exists(), "existing path must be preserved on non-NotFound read error");
+
+    let lock_err_dir = TempDir::new("store_lock_err");
+    let mut lock_store = EnHistoryStore::new();
+    assert!(lock_store.open(lock_err_dir.str_path()));
+    lock_store.learn(&ctx, "keptword", true, now, false);
+    assert!(lock_store.save());
+    let lock_path = lock_err_dir.path().join("en_history.lock");
+    let _ = fs::remove_file(&lock_path);
+    fs::create_dir_all(&lock_path).expect("create dir at en_history.lock");
+    lock_store.learn(&ctx, "blockedword", true, now, false);
+    assert!(!lock_store.save(), "save must refuse when lock acquisition fails");
+    lock_store.forget();
+    assert!(!lock_store.forget_error().is_empty(), "forget must fail closed on lock error");
+    assert!(
+        lock_err_dir.path().join("en_history.tsv").exists(),
+        "forget must not delete en_history.tsv when lock acquisition fails"
+    );
+
+    // 5. Legacy ver4 directory is preserved if reading its .header file fails with an I/O error.
+    let legacy_err_dir = TempDir::new("legacy_header_io_err");
+    let legacy_sub = legacy_err_dir.path().join("UserHistoryDictionary.en_US.dict");
+    copy_dir_all(&en_legacy_history_path(), &legacy_sub);
+    let mut header_file = None;
+    for ent in fs::read_dir(&legacy_sub).expect("read legacy dir") {
+        let p = ent.expect("entry").path();
+        if p.extension().and_then(|e| e.to_str()) == Some("header") {
+            header_file = Some(p);
+        }
+    }
+    let header_file = header_file.expect("legacy .header file");
+    fs::remove_file(&header_file).expect("remove header file");
+    fs::create_dir_all(&header_file).expect("replace header with dir to trigger read error");
+    let mut legacy_store = EnHistoryStore::new();
+    assert!(legacy_store.open(legacy_err_dir.str_path()));
+    assert!(
+        legacy_sub.exists(),
+        "legacy ver4 dir must be preserved when .header read fails"
+    );
 }
 
 #[test]
@@ -2513,4 +2586,29 @@ fn engine_trim_send_bound_and_missing_model_graceful() {
     f.en().trim();
     f.type_str("Becuase ");
     assert_eq!(f.en().take_commit(), "Because ");
+
+    // Negative KeyRect width/height must not panic in ProximityMap::build_taps.
+    let mut prox = ProximityMap::new();
+    prox.set_layout(&sebtype_core::Layout {
+        width: 1080,
+        height: 640,
+        keys: vec![
+            sebtype_core::KeyRect {
+                code: b'a' as u32,
+                x: 100,
+                y: 100,
+                width: -50,
+                height: -40,
+            },
+            sebtype_core::KeyRect {
+                code: b' ' as u32,
+                x: 300,
+                y: 480,
+                width: -200,
+                height: -80,
+            },
+        ],
+    });
+    let taps = prox.build_taps(&[b'a' as u32], &[90], &[90]);
+    assert_eq!(taps.len(), 1);
 }

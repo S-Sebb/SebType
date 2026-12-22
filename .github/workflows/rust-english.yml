@@ -11,6 +11,7 @@ on:
       - crates/sebtype-core/**
       - crates/sebtype-lm/**
       - crates/sebtype-english/**
+      - core/test/data/**
       - data/en-dict/**
       - engines/sebtype-lm/english.sblm
       - .github/workflows/rust-english.yml

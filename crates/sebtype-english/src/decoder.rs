@@ -297,8 +297,18 @@ impl ProximityMap {
                 let d2 = nx * nx + ny * ny;
                 t.dist[b] = if d2 <= TOUCH_DEADZONE_SQ { 0.0 } else { d2 };
 
-                let rx = fx - fx.clamp(g.x as f32, (g.x + g.w) as f32);
-                let ry = fy - fy.clamp(g.y as f32, (g.y + g.h) as f32);
+                let (x0, x1) = if g.w >= 0 {
+                    (g.x as f32, (g.x + g.w) as f32)
+                } else {
+                    ((g.x + g.w) as f32, g.x as f32)
+                };
+                let (y0, y1) = if g.h >= 0 {
+                    (g.y as f32, (g.y + g.h) as f32)
+                } else {
+                    ((g.y + g.h) as f32, g.y as f32)
+                };
+                let rx = fx - fx.clamp(x0, x1);
+                let ry = fy - fy.clamp(y0, y1);
                 if rx * rx + ry * ry < prox_thresh_sq {
                     t.prox_mask |= 1u32 << b;
                 }
@@ -309,14 +319,22 @@ impl ProximityMap {
 
             if self.space_idx >= 0 {
                 let sg = &self.keys[self.space_idx as usize];
-                let rx = fx - fx.clamp(sg.x as f32, (sg.x + sg.w) as f32);
-                let ry = fy - fy.clamp(sg.y as f32, (sg.y + sg.h) as f32);
+                let (sx0, sx1) = if sg.w >= 0 {
+                    (sg.x as f32, (sg.x + sg.w) as f32)
+                } else {
+                    ((sg.x + sg.w) as f32, sg.x as f32)
+                };
+                let (sy0, sy1) = if sg.h >= 0 {
+                    (sg.y as f32, (sg.y + sg.h) as f32)
+                } else {
+                    ((sg.y + sg.h) as f32, sg.y as f32)
+                };
+                let rx = fx - fx.clamp(sx0, sx1);
+                let ry = fy - fy.clamp(sy0, sy1);
                 if rx * rx + ry * ry < prox_thresh_sq {
                     t.has_space_prox = true;
-                    let cx = fx.clamp(
-                        sg.x as f32 + sg.w as f32 * 0.1,
-                        sg.x as f32 + sg.w as f32 * 0.9,
-                    );
+                    let sw = (sx1 - sx0).max(0.0);
+                    let cx = fx.clamp(sx0 + sw * 0.1, sx0 + sw * 0.9);
                     let nx = (fx - cx) * inv_w;
                     let ny = (fy - sg.cy) * inv_h;
                     let d2 = nx * nx + ny * ny;

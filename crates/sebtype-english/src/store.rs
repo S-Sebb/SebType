@@ -62,12 +62,12 @@ struct ProfileLock {
 }
 
 impl ProfileLock {
-    fn acquire(user_dir: &str) -> Self {
+    fn acquire(user_dir: &str) -> std::io::Result<Self> {
         if user_dir.is_empty() {
-            return Self { file: None };
+            return Ok(Self { file: None });
         }
         let dir = Path::new(user_dir);
-        let _ = fs::create_dir_all(dir);
+        fs::create_dir_all(dir)?;
         let lock_path = dir.join("en_history.lock");
         let mut opts = OpenOptions::new();
         opts.read(true).write(true).create(true);
@@ -76,11 +76,9 @@ impl ProfileLock {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        let file = opts.open(lock_path).ok().and_then(|f| {
-            let _ = f.lock();
-            Some(f)
-        });
-        Self { file }
+        let file = opts.open(lock_path)?;
+        file.lock()?;
+        Ok(Self { file: Some(file) })
     }
 }
 
@@ -241,18 +239,16 @@ struct LegacyMeta {
     valid: bool,
 }
 
-fn read_ver4_has_historical_info(header_path: &Path) -> bool {
-    let Ok(raw) = fs::read(header_path) else {
-        return true;
-    };
+fn read_ver4_has_historical_info(header_path: &Path) -> Option<bool> {
+    let raw = fs::read(header_path).ok()?;
     const NEEDLE: &[u8] = b"HAS_HISTORICAL_INFO\x1f";
     if let Some(pos) = raw.windows(NEEDLE.len()).position(|w| w == NEEDLE) {
         let val_pos = pos + NEEDLE.len();
         if val_pos < raw.len() && raw[val_pos] == b'0' {
-            return false;
+            return Some(false);
         }
     }
-    true
+    Some(true)
 }
 
 fn parse_ver4_unigram_meta(
@@ -393,10 +389,6 @@ impl EnHistoryStore {
         if count <= 0 {
             return 0.0;
         }
-        let max_valid = now_sec.saturating_add(Self::MAX_FUTURE_SKEW);
-        if last_time > max_valid {
-            return 0.0;
-        }
         let age_sec = now_sec.saturating_sub(last_time).max(0) as f64;
         let age_days = age_sec / 86_400.0;
         // Gentle 30-day half-life forgetting curve so recent words stay prominent and unused words fade.
@@ -434,12 +426,10 @@ impl EnHistoryStore {
             let ent = ent.ok()?;
             has_any_entry = true;
             let p = ent.path();
-            if p.is_file() {
-                match p.extension().and_then(|e| e.to_str()) {
-                    Some("body") => body_path = Some(p),
-                    Some("header") => header_path = Some(p),
-                    _ => {}
-                }
+            match p.extension().and_then(|e| e.to_str()) {
+                Some("body") => body_path = Some(p),
+                Some("header") => header_path = Some(p),
+                _ => {}
             }
         }
         if !has_any_entry {
@@ -474,9 +464,10 @@ impl EnHistoryStore {
         let mut unigram_meta: HashMap<u32, LegacyMeta> = HashMap::new();
         let mut has_meta = false;
         if sections.len() >= 3 && !sections[2].is_empty() {
-            let has_hist = header_path
-                .as_deref()
-                .map_or(true, read_ver4_has_historical_info);
+            let has_hist = match header_path.as_deref() {
+                Some(hp) => read_ver4_has_historical_info(hp)?,
+                None => true,
+            };
             has_meta = parse_ver4_unigram_meta(sections[2], has_hist, &mut unigram_meta);
             if !has_meta {
                 return None; // corrupted language-model section; do not drop the legacy dir
@@ -680,8 +671,10 @@ impl EnHistoryStore {
             return true;
         }
 
-        let _ = fs::create_dir_all(&self.user_dir);
-        let _lock = ProfileLock::acquire(&self.user_dir);
+        let Ok(_lock) = ProfileLock::acquire(&self.user_dir) else {
+            self.load_error = true;
+            return false;
+        };
         let path = self.file_path();
         let now = now_unix_sec();
 
@@ -1094,7 +1087,9 @@ impl EnHistoryStore {
             // Preserve unreadable existing en_history.tsv instead of overwriting with partial state.
             return false;
         }
-        let _lock = ProfileLock::acquire(&self.user_dir);
+        let Ok(_lock) = ProfileLock::acquire(&self.user_dir) else {
+            return false;
+        };
         self.save_locked(now_unix_sec())
     }
 
@@ -1202,7 +1197,13 @@ impl EnHistoryStore {
 
     pub fn forget(&mut self) {
         self.forget_error.clear();
-        let _lock = ProfileLock::acquire(&self.user_dir);
+        let _lock = match ProfileLock::acquire(&self.user_dir) {
+            Ok(lock) => lock,
+            Err(e) => {
+                self.forget_error = format!("lock en_history.lock: {e}");
+                return;
+            }
+        };
         self.words.clear();
         self.ngrams.clear();
         self.trie.clear();

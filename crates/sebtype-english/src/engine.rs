@@ -769,6 +769,11 @@ impl SharedState {
     }
 }
 
+fn log_err(msg: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{msg}");
+}
+
 fn worker_loop(paths: EnglishPaths, ready: Option<ReadyCallback>, shared: Arc<SharedState>) {
     #[cfg(target_os = "android")]
     {
@@ -822,7 +827,7 @@ fn worker_loop(paths: EnglishPaths, ready: Option<ReadyCallback>, shared: Arc<Sh
                     shared.model_ready.store(true, AtomicOrdering::Release);
                 }
                 Err(e) => {
-                    eprintln!("sebtype: {e}");
+                    log_err(format_args!("sebtype: {e}"));
                 }
             }
             st = shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
@@ -910,9 +915,14 @@ fn worker_loop(paths: EnglishPaths, ready: Option<ReadyCallback>, shared: Arc<Sh
                     st = shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
                 }
                 Err(e) => {
-                    eprintln!("sebtype: {e}");
+                    log_err(format_args!("sebtype: {e}"));
                     st.rank_pending = false;
                     shared.ranked.notify_all();
+                    drop(st);
+                    if let Some(ref cb) = ready {
+                        cb();
+                    }
+                    st = shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
                 }
             }
             continue;
@@ -950,9 +960,14 @@ fn worker_loop(paths: EnglishPaths, ready: Option<ReadyCallback>, shared: Arc<Sh
                     st = shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
                 }
                 Err(e) => {
-                    eprintln!("sebtype: {e}");
+                    log_err(format_args!("sebtype: {e}"));
                     st.next.clear();
                     st.next_gen = gen;
+                    drop(st);
+                    if let Some(ref cb) = ready {
+                        cb();
+                    }
+                    st = shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
                 }
             }
         }
@@ -1016,7 +1031,10 @@ impl EnglishEngine {
     pub fn new(paths: EnglishPaths, ready: Option<ReadyCallback>) -> Self {
         let mut main = EnDict::new();
         if !main.open_file(&paths.dictionary, paths.dictionary_offset, paths.dictionary_length) {
-            eprintln!("sebtype: can't open the English dictionary {}", paths.dictionary);
+            log_err(format_args!(
+                "sebtype: can't open the English dictionary {}",
+                paths.dictionary
+            ));
         }
         let mut history = EnHistoryStore::new();
         if !paths.user_dir.is_empty() {
@@ -1026,7 +1044,18 @@ impl EnglishEngine {
         let shared = Arc::new(SharedState::new());
         let worker_paths = paths.clone();
         let worker_shared = Arc::clone(&shared);
-        let worker = thread::spawn(move || worker_loop(worker_paths, ready, worker_shared));
+        let worker = match thread::Builder::new()
+            .name("sebtype-en-lm".into())
+            .spawn(move || worker_loop(worker_paths, ready, worker_shared))
+        {
+            Ok(handle) => Some(handle),
+            Err(e) => {
+                log_err(format_args!(
+                    "sebtype: can't start English LM worker thread: {e}"
+                ));
+                None
+            }
+        };
 
         let mut engine = Self {
             paths,
@@ -1078,7 +1107,7 @@ impl EnglishEngine {
             edit: Edit::default(),
 
             shared,
-            worker: Some(worker),
+            worker,
         };
         engine.set_layout(&default_layout());
         engine
@@ -2521,7 +2550,7 @@ impl EnglishEngine {
     }
 
     fn load_model(&self) {
-        if self.paths.model.is_empty() {
+        if self.paths.model.is_empty() || self.worker.is_none() {
             return;
         }
         let mut st = self.shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
