@@ -1,0 +1,8 @@
+[package]
+name = "sebtype-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "SebType core: language switching, paging, expanded grid, settings, and recent context (#870)"
+
+[dependencies]

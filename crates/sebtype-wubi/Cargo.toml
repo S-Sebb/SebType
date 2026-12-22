@@ -1,0 +1,9 @@
+[package]
+name = "sebtype-wubi"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "SebType 中文 Wubi 86 engine: zero-copy wb86.dict reader, learning store, and WubiEngine (#738, #870)"
+
+[dependencies]
+sebtype-core = { path = "../sebtype-core" }
