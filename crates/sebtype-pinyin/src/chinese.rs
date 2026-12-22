@@ -3,6 +3,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
+use std::ffi::CStr;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
 use std::mem;
@@ -1250,9 +1251,9 @@ impl Chinese {
         base
     }
 
-    fn catch_up(&mut self) {
+    fn catch_up(&mut self, name: &CStr) {
         {
-            let _trace = TraceSection::new(c"SebType space");
+            let _trace = TraceSection::new(name);
             let outcome;
             let mut st = self
                 .shared
@@ -1265,11 +1266,9 @@ impl Chinese {
                 outcome = c"skipped";
             } else {
                 let deadline = st.wait_from.unwrap() + LIST_WAIT;
-                let mut timed_out = false;
-                while st.holding(self.rev) {
+                while st.coming(self.rev) {
                     let now = Instant::now();
                     if now >= deadline {
-                        timed_out = true;
                         break;
                     }
                     let (guard, res) = self
@@ -1279,11 +1278,14 @@ impl Chinese {
                         .unwrap_or_else(|e| e.into_inner());
                     st = guard;
                     if res.timed_out() {
-                        timed_out = st.holding(self.rev);
                         break;
                     }
                 }
-                outcome = if timed_out { c"late" } else { c"waited" };
+                outcome = if st.coming(self.rev) {
+                    c"late"
+                } else {
+                    c"waited"
+                };
             }
             let _mark = TraceSection::new(outcome);
         }
@@ -2053,7 +2055,7 @@ impl Engine for Chinese {
             && (self.shown_rev != self.rev || !self.model_shown)
             && picks(k.sym, nine_key)
         {
-            self.catch_up();
+            self.catch_up(c"SebType space");
         }
         let composing_now = self
             .rime
@@ -2219,7 +2221,7 @@ impl Engine for Chinese {
             .unwrap_or_else(|e| e.into_inner())
             .composing();
         if composing && (self.shown_rev != self.rev || !self.model_shown) {
-            self.catch_up();
+            self.catch_up(c"SebType flush");
         }
         let composing_after = self
             .rime

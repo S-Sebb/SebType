@@ -12,7 +12,6 @@ import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Internal
-import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
@@ -78,7 +77,9 @@ abstract class BuildRustJniTask extends DefaultTask {
     abstract Property<String> getNdkVersion()
 
     @Input
-    @Optional
+    abstract Property<String> getRustToolchain()
+
+    @Internal
     abstract Property<String> getJobs()
 
     @Internal
@@ -108,24 +109,33 @@ abstract class BuildRustJniTask extends DefaultTask {
         final File targetBase = rustTargetDir.get().asFile
         final File ndkBin = new File(sdk, "ndk/${ndkVersion.get()}/toolchains/llvm/prebuilt/linux-x86_64/bin")
 
-        final String rustRoot = System.getenv('SEBTYPE_ANDROID_RUST')
-        final boolean hasPinnedRust = rustRoot && new File(rustRoot, 'bin/cargo').isFile()
-        final String cargoBin = hasPinnedRust ? new File(rustRoot, 'bin/cargo').absolutePath : 'cargo'
-        final String rustcBin = hasPinnedRust ? new File(rustRoot, 'bin/rustc').absolutePath : null
+        final String rustRoot = rustToolchain.get()
+        if (!rustRoot) {
+            throw new GradleException(
+                'SEBTYPE_ANDROID_RUST is not set. Run tools/android-tools.sh --rust-only (or build via android/build.sh) to install the pinned Android Rust toolchain.'
+            )
+        }
+        final File rustRootDir = new File(rustRoot)
+        final File cargoFile = new File(rustRootDir, 'bin/cargo')
+        final File rustcFile = new File(rustRootDir, 'bin/rustc')
+        if (!cargoFile.isFile() || !rustcFile.isFile()) {
+            throw new GradleException(
+                "Pinned Android Rust toolchain missing in ${rustRootDir}. Run tools/android-tools.sh --rust-only (or android/build.sh) to install it."
+            )
+        }
         final String cargoHome = System.getenv('CARGO_HOME') ?: new File(System.getProperty('user.home'), '.cargo').absolutePath
 
         final List<String> rustFlagsList = [
             "--remap-path-prefix=${repo.absolutePath}=.",
             "--remap-path-prefix=${cargoHome}=cargo-home",
             "--remap-path-prefix=${sdk.absolutePath}=android-sdk",
+            "--remap-path-prefix=${rustRootDir.absolutePath}=rust-toolchain",
             '-C', 'link-arg=-Wl,--gc-sections',
             '-C', 'link-arg=-Wl,--as-needed',
             '-C', 'link-arg=-Wl,-z,max-page-size=16384',
             '-C', 'link-arg=-Wl,--exclude-libs,ALL',
+            '-C', 'link-arg=-Wl,--build-id=sha1',
         ]
-        if (hasPinnedRust) {
-            rustFlagsList.add(3, "--remap-path-prefix=${new File(rustRoot).absolutePath}=rust-toolchain")
-        }
         final String encodedRustFlags = rustFlagsList.join('\u001f')
 
         for (String abi : abis.get()) {
@@ -133,12 +143,18 @@ abstract class BuildRustJniTask extends DefaultTask {
             if (spec == null) {
                 throw new GradleException("Unsupported Android ABI for sebtype-jni: ${abi}")
             }
+            final File targetStdDir = new File(rustRootDir, "lib/rustlib/${spec.target}")
+            if (!targetStdDir.isDirectory()) {
+                throw new GradleException(
+                    "Pinned Android Rust stdlib for ${spec.target} missing in ${targetStdDir}. Run tools/android-tools.sh --rust-only to install it."
+                )
+            }
             final File linker = new File(ndkBin, spec.clang)
             if (!linker.isFile()) {
                 throw new GradleException("NDK linker not found: ${linker}")
             }
 
-            final List<String> cmd = [cargoBin, 'build', '--release', '--locked', '--target', spec.target, '-p', 'sebtype-jni']
+            final List<String> cmd = [cargoFile.absolutePath, 'build', '--release', '--locked', '--target', spec.target, '-p', 'sebtype-jni']
             if (jobs.isPresent() && !jobs.get().isEmpty()) {
                 cmd.addAll(['-j', jobs.get()])
             }
@@ -149,9 +165,7 @@ abstract class BuildRustJniTask extends DefaultTask {
                 environment 'CARGO_TARGET_DIR', targetBase.absolutePath
                 environment "CARGO_TARGET_${spec.envKey}_LINKER", linker.absolutePath
                 environment 'CARGO_ENCODED_RUSTFLAGS', encodedRustFlags
-                if (rustcBin != null) {
-                    environment 'RUSTC', rustcBin
-                }
+                environment 'RUSTC', rustcFile.absolutePath
             }
 
             final File builtSo = new File(targetBase, "${spec.target}/release/libsebtype.so")
@@ -180,6 +194,7 @@ def buildRustJni = tasks.register('buildRustJni', BuildRustJniTask) {
     })
     it.abis.set(abis)
     it.ndkVersion.set(android.ndkVersion)
+    it.rustToolchain.set(providers.environmentVariable('SEBTYPE_ANDROID_RUST').orElse(''))
     if (findProperty('sebtypeJobs')) {
         it.jobs.set(findProperty('sebtypeJobs').toString())
     }

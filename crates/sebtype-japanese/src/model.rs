@@ -1657,11 +1657,9 @@ impl JapaneseModel {
                 outcome = c"skipped";
             } else {
                 let deadline = st.wait_from.unwrap() + LIST_WAIT;
-                let mut timed_out = false;
-                while WorkerShared::holding(&st, self.rev) {
+                while WorkerShared::coming(&st, self.rev) {
                     let now = Instant::now();
                     if now >= deadline {
-                        timed_out = true;
                         break;
                     }
                     let (new_st, res) = self
@@ -1671,11 +1669,14 @@ impl JapaneseModel {
                         .unwrap_or_else(|e| e.into_inner());
                     st = new_st;
                     if res.timed_out() {
-                        timed_out = WorkerShared::holding(&st, self.rev);
                         break;
                     }
                 }
-                outcome = if timed_out { c"late" } else { c"waited" };
+                outcome = if WorkerShared::coming(&st, self.rev) {
+                    c"late"
+                } else {
+                    c"waited"
+                };
             }
             let _mark = TraceSection::new(outcome);
         }

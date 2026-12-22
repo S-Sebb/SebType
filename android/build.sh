@@ -50,9 +50,13 @@ else VERSION_CODE=1 VERSION_NAME=$(cat ../VERSION)-dev; fi
 mkdir -p app/build/runs
 find app/build/runs -mindepth 1 -maxdepth 1 -mmin +1440 -exec rm -rf {} +
 
-# On yanglab16 the tools come pinned into the cache, and the build runs in Fedora, as on nobara-pc
-# (fedora_container).
-[[ $(hostname -s) != yanglab16 ]] || ../tools/android-tools.sh
+# On yanglab16 all Android tools come pinned into the cache, and the build runs in Fedora, as on
+# nobara-pc (fedora_container); every build host installs the pinned Rust Android toolchain (#870).
+if [[ $(hostname -s) == yanglab16 ]]; then
+  ../tools/android-tools.sh
+else
+  ../tools/android-tools.sh --rust-only
+fi
 fedora_container -w "$(pwd -P)"
 export JAVA_HOME=$JDK21
 [[ -x $JAVA_HOME/bin/javac ]] || { echo "build: JDK 21 not found (set JAVA_HOME_21)" >&2; exit 1; }
@@ -90,17 +94,6 @@ export KIND=$kind OUT=$out RUN=$run BUILD_JOBS GRADLE_WORKERS SEBTYPE_CACHE_DIR=
 build_lock 30 "sebtype build ($kind, $(basename "$(cd .. && pwd)"))" "${container[@]}" bash -c '
   set -e
   date +%s > "$RUN/locked"
-  # Until #318 sccache could hand a checkout another one'"'"'s objects and depfiles, after which ninja watched
-  # that checkout'"'"'s headers instead of this one'"'"'s and never rebuilt them here. A CMake folder like that
-  # is configured and built again (its objects from sccache).
-  for deps in native/.cxx/*/*/*/.ninja_deps; do
-    [[ -f $deps ]] || continue
-    if grep -aoE "/[^[:space:][:cntrl:]]*/(core/include/sebtype|engines/[a-z-]+)/" "$deps" |
-      grep -qvF -e "$ROOT/" -e "$ROOT_REAL/"; then
-      echo "build: $(dirname "$deps") watched another checkout'"'"'s files (#318); building it again" >&2
-      rm -rf "$(dirname "$deps")"
-    fi
-  done
   if [[ -n ${SCCACHE_SERVER_UDS:-} ]]; then
     sccache --start-server >/dev/null
     trap "sccache --stop-server >/dev/null; rm -f $SCCACHE_SERVER_UDS" EXIT

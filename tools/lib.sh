@@ -30,8 +30,7 @@ if [[ ${SEBTYPE_HOST:=$(uname -n)} == yanglab16* ]]; then
   GRADLE_WORKERS=$BUILD_JOBS
   export ANDROID_HOME=$CACHE/android-sdk JAVA_HOME_21=$CACHE/jdks/jdk-21.0.13+9 \
     GRADLE_USER_HOME=$CACHE/gradle ANDROID_USER_HOME=$CACHE/android-user \
-    SCCACHE_DIR=$CACHE/sccache CARGO_HOME=$CACHE/cargo \
-    SEBTYPE_ANDROID_RUST=$CACHE/rust-android-1.100.1 PATH=$CACHE/bin:$PATH
+    SCCACHE_DIR=$CACHE/sccache CARGO_HOME=$CACHE/cargo PATH=$CACHE/bin:$PATH
   # Build work caches live in a podman volume in podman's storage (in the project's capped folder when
   # CONTAINERS_STORAGE_CONF points there), keeping the existing sebtype-bazel volume name so warm caches
   # survive without a cold rebuild. A BAZEL_CACHE set beforehand stays: inside the build container it
@@ -52,6 +51,7 @@ fi
 BAZEL_CACHE=${BAZEL_CACHE:-$CACHE}
 
 export ANDROID_HOME=${ANDROID_HOME:-$HOME/Android/Sdk}
+export SEBTYPE_ANDROID_RUST=${SEBTYPE_ANDROID_RUST:-$CACHE/rust-android-1.100.1}
 JDK21=${JAVA_HOME_21:-$(ls -d "$HOME"/.local/share/jdks/jdk-21* 2>/dev/null | tail -1 || true)}  # none: no Android build here
 
 # fedora_container [PODMAN_OPTION...]: on yanglab16, sets container to the command that runs a build there

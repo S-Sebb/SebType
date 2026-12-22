@@ -97,7 +97,7 @@ pub struct JniNativeInterface {
     pub exception_clear: unsafe extern "C" fn(*mut JniEnv), // 17
     pub _pad2: [*const c_void; 3], // 18..=20
     pub new_global_ref: unsafe extern "C" fn(*mut JniEnv, Jobject) -> Jobject, // 21
-    pub _pad3: [*const c_void; 1], // 22
+    pub delete_global_ref: unsafe extern "C" fn(*mut JniEnv, Jobject), // 22
     pub delete_local_ref: unsafe extern "C" fn(*mut JniEnv, Jobject), // 23
     pub _pad4: [*const c_void; 6], // 24..=29
     pub new_object_a:
@@ -159,6 +159,7 @@ mod tests {
         assert_eq!(offset_of!(JniNativeInterface, find_class), 6 * p);
         assert_eq!(offset_of!(JniNativeInterface, exception_clear), 17 * p);
         assert_eq!(offset_of!(JniNativeInterface, new_global_ref), 21 * p);
+        assert_eq!(offset_of!(JniNativeInterface, delete_global_ref), 22 * p);
         assert_eq!(offset_of!(JniNativeInterface, delete_local_ref), 23 * p);
         assert_eq!(offset_of!(JniNativeInterface, new_object_a), 30 * p);
         assert_eq!(offset_of!(JniNativeInterface, get_method_id), 33 * p);
