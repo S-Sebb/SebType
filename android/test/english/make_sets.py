@@ -49,8 +49,11 @@ uses its own sentences; the seed is fixed, so the same inputs give the same file
 
 import gzip
 import json
+import os
 import random
 import re
+import shutil
+import subprocess
 import sys
 import time
 import urllib.error
@@ -88,14 +91,43 @@ def key_at(x, y):
     return None
 
 
+def _run_sebtype_data(*args):
+    root = HERE.parents[2]
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        home_cargo = Path.home() / ".cargo/bin/cargo"
+        if home_cargo.is_file():
+            cargo = str(home_cargo)
+    if cargo is not None:
+        return subprocess.check_output(
+            [
+                cargo,
+                "run",
+                "--release",
+                "--locked",
+                "-q",
+                "-p",
+                "sebtype-data",
+                "--",
+                *args,
+            ],
+            cwd=root,
+            text=True,
+        )
+    target_dir = Path(os.environ.get("CARGO_TARGET_DIR", str(root / "target")))
+    prebuilt = target_dir / "release/sebtype-data"
+    if prebuilt.is_file():
+        return subprocess.check_output([str(prebuilt), *args], cwd=root, text=True)
+    raise RuntimeError(
+        "cargo missing from PATH (install Rust or add $HOME/.cargo/bin to PATH)"
+    )
+
+
 def dictionary():
     """data/en-dict/en_US.dict's words: word -> (frequency, not a word, offensive, shortcuts)."""
-    sys.path.insert(
-        0, str(HERE.parents[2] / "data/en-dict")
-    )  # run with python3 -I, which drops it
-    import v202
-
-    return v202.decode((HERE.parents[2] / "data/en-dict/en_US.dict").read_bytes())[1]
+    dict_path = HERE.parents[2] / "data/en-dict/en_US.dict"
+    raw = json.loads(_run_sebtype_data("v202", "dump-json", str(dict_path)))
+    return {w: (v[0], v[1], v[2], [tuple(sc) for sc in v[3]]) for w, v in raw.items()}
 
 
 def intended_of(words):

@@ -486,8 +486,8 @@ pub fn encode(attrs: &[(String, String)], words: &BTreeMap<String, WordEntry>) -
 }
 
 pub fn run_cli(args: &[String]) -> Result<(), String> {
-    if args.len() != 2 || (args[0] != "roundtrip" && args[0] != "stats") {
-        return Err("usage: sebtype-data v202 <roundtrip|stats> <DICT_PATH>".to_string());
+    if args.len() != 2 || !matches!(args[0].as_str(), "roundtrip" | "stats" | "dump-json") {
+        return Err("usage: sebtype-data v202 <roundtrip|stats|dump-json> <DICT_PATH>".to_string());
     }
     let data = fs::read(&args[1]).map_err(|e| format!("read({}): {e}", args[1]))?;
     let (attrs, words) = decode(&data)?;
@@ -501,6 +501,25 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
         for (k, v) in &attrs {
             println!("  {k}={v}");
         }
+        return Ok(());
+    }
+    if args[0] == "dump-json" {
+        let mut obj = serde_json::Map::with_capacity(words.len());
+        for (w, e) in words {
+            let sc: Vec<serde_json::Value> = e
+                .shortcuts
+                .into_iter()
+                .map(|(t, f)| serde_json::json!([t, f]))
+                .collect();
+            obj.insert(
+                w,
+                serde_json::json!([e.freq, e.not_a_word, e.offensive, sc]),
+            );
+        }
+        let stdout = std::io::stdout();
+        let mut lock = std::io::BufWriter::new(stdout.lock());
+        serde_json::to_writer(&mut lock, &serde_json::Value::Object(obj))
+            .map_err(|e| format!("v202 dump-json write failed: {e}"))?;
         return Ok(());
     }
     let reencoded = encode(&attrs, &words);

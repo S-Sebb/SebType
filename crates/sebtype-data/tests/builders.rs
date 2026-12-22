@@ -683,3 +683,57 @@ fn util_zip_and_tar_roundtrip() {
     let extracted = util::tar_extract_member(&tar, "wbx.txt").unwrap();
     assert_eq!(extracted, tar_payload);
 }
+
+#[test]
+fn en_bench_mt19937_matches_python_random_40_randrange() {
+    // Ground-truth vectors from CPython 3 `random.Random(40).randrange(0, n)`
+    let cases: &[(u64, u64)] = &[
+        (1, 0),
+        (2, 1),
+        (10, 7),
+        (100, 58),
+        (1000, 469),
+        (65_536, 60_110),
+        (100_000, 60_110),
+        (1_000_000, 480_883),
+        (1_000_000_000, 492_425_202),
+    ];
+    for &(n, expected) in cases {
+        assert_eq!(
+            en_dict::python_mt19937_randrange(40, n),
+            expected,
+            "MT19937 randrange(0, {n}) mismatch"
+        );
+    }
+}
+
+#[test]
+fn run_piped_command_handles_large_streaming_io_without_deadlock() {
+    // Stream >256 KB (>4x typical 64 KB OS pipe buffer) through a child that flushes every line
+    // immediately as it reads stdin, guaranteeing deadlock if stdin/stdout are not handled concurrently.
+    let python = ["python3", "python"]
+        .into_iter()
+        .find(|p| {
+            std::process::Command::new(p)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        })
+        .expect("python3 or python must be available for streaming pipe test");
+
+    let mut payload = Vec::with_capacity(300_000);
+    for i in 0..8000 {
+        payload.extend_from_slice(format!("word_{i:05}_streaming_line_padding\n").as_bytes());
+    }
+    assert!(payload.len() > 256 * 1024);
+
+    let mut cmd = std::process::Command::new(python);
+    cmd.args([
+        "-u",
+        "-c",
+        "import sys\nfor line in sys.stdin.buffer:\n    sys.stdout.buffer.write(line)\n    sys.stdout.buffer.flush()\n",
+    ]);
+    let out = en_dict::run_piped_command(&mut cmd, payload.clone())
+        .expect("streaming piped command must not deadlock");
+    assert_eq!(out.stdout, payload);
+}

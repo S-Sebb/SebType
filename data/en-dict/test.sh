@@ -35,6 +35,9 @@ fetch() { # url sha256 name [decode command] -> cached path
 }
 
 # Preflight
+if ! command -v cargo >/dev/null 2>&1 && [[ -x $HOME/.cargo/bin/cargo ]]; then
+  export PATH="$HOME/.cargo/bin:$PATH"
+fi
 for c in cargo hunspell curl; do command -v $c >/dev/null || { echo "preflight: $c missing"; exit 1; }; done
 [[ -f $dict ]] || { echo "preflight: $dict missing"; exit 1; }
 mkdir -p "$cache"
@@ -51,16 +54,21 @@ rebuilt=$out/test-en-dict-rebuilt.dict
 check reproducible bash -c "data/en-dict/build.sh '$rebuilt' && cmp '$rebuilt' '$dict'"
 
 # The study's numbers: the base dictionary 26.3 % top-1 after 2 letters (AOSP's scores the same); SebType's 32.2 %, accepting 0.4 % of misspellings.
-cargo run --release --locked -q -p sebtype-data -- en-bench "$chat" "$typos" "$aosp" "$dict" > "$out/test-en-dict-bench.txt" 2>&1
-check benchmark awk '
-  NR == 3 {
-    p2top1 = $4 + 0
-    typos_ok = $8 + 0
-    ok = (p2top1 >= 31.5 && typos_ok <= 0.6)
-  }
-  { print }
-  END { exit !ok }
-' "$out/test-en-dict-bench.txt"
+# Keep cargo/tool stderr out of test-en-dict-bench.txt so awk parses the exact table rows cleanly.
+if cargo run --release --locked -q -p sebtype-data -- en-bench "$chat" "$typos" "$aosp" "$dict" \
+    > "$out/test-en-dict-bench.txt" 2> "$out/test-en-dict-bench.err"; then
+  check benchmark awk '
+    NR == 3 {
+      p2top1 = $4 + 0
+      typos_ok = $8 + 0
+      ok = (p2top1 >= 31.5 && typos_ok <= 0.6)
+    }
+    { print }
+    END { exit !ok }
+  ' "$out/test-en-dict-bench.txt"
+else
+  result FAIL benchmark "see $out/test-en-dict-bench.err"
+fi
 sed 's/^/  /' "$out/test-en-dict-bench.txt" >> "$results"
 
 apk_check() {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Regenerates SebType's English dictionary from pinned sources (#47): a base word list, wordfreq's frequencies
-# and the frequent modern words SCOWL accepts (make_dict.py says how).
+# and the frequent modern words SCOWL accepts (crates/sebtype-data/src/en_dict.rs says how).
 #
 #   data/en-dict/build.sh [OUTPUT_DICT]   AOSP's en_US words (#244), by default into data/en-dict/en_US.dict
 #
@@ -25,6 +25,10 @@ out=${1:-data/en-dict/en_US.dict}
 source linux/versions.sh
 cache=$CACHE
 mkdir -p "$cache" out "$(dirname "$out")"
+if ! command -v cargo >/dev/null 2>&1 && [[ -x $HOME/.cargo/bin/cargo ]]; then
+  export PATH="$HOME/.cargo/bin:$PATH"
+fi
+command -v cargo >/dev/null 2>&1 || { echo "build: cargo missing from PATH (install Rust or add \$HOME/.cargo/bin to PATH)" >&2; exit 1; }
 command -v hunspell >/dev/null || { echo "build: hunspell missing" >&2; exit 1; }
 
 fetch() { # url sha256 [name] [decode command] -> prints cached path

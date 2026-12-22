@@ -19,8 +19,11 @@ import bz2
 import gzip
 import json
 import multiprocessing as mp
+import os
 import random
 import re
+import shutil
+import subprocess
 import sys
 import unicodedata
 import xml.etree.ElementTree as ET
@@ -186,14 +189,41 @@ def nus_sms(path, excluded_ids):
     - messages with a word that isn't a lowercase dictionary word and that fewer than 5 senders used: NUS
       didn't remove first names ("andreu", "sophie"), and this catches them, as the harness's sets do.
     """
-    sys.path.insert(0, str(ROOT / "data/en-dict"))
-    import v202
-
-    lower = {
-        w
-        for w in v202.decode((ROOT / "data/en-dict/en_US.dict").read_bytes())[1]
-        if w.islower()
-    }
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        home_cargo = Path.home() / ".cargo/bin/cargo"
+        if home_cargo.is_file():
+            cargo = str(home_cargo)
+    dict_path = str(ROOT / "data/en-dict/en_US.dict")
+    if cargo is not None:
+        dumped = subprocess.check_output(
+            [
+                cargo,
+                "run",
+                "--release",
+                "--locked",
+                "-q",
+                "-p",
+                "sebtype-data",
+                "--",
+                "v202",
+                "dump-json",
+                dict_path,
+            ],
+            cwd=ROOT,
+            text=True,
+        )
+    else:
+        target_dir = Path(os.environ.get("CARGO_TARGET_DIR", str(ROOT / "target")))
+        prebuilt = target_dir / "release/sebtype-data"
+        if not prebuilt.is_file():
+            raise RuntimeError(
+                "cargo missing from PATH (install Rust or add $HOME/.cargo/bin to PATH)"
+            )
+        dumped = subprocess.check_output(
+            [str(prebuilt), "v202", "dump-json", dict_path], cwd=ROOT, text=True
+        )
+    lower = {w for w in json.loads(dumped) if w.islower()}
     msgs = [
         (
             m.get("id"),

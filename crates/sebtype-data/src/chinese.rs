@@ -1538,6 +1538,8 @@ fn write_manifests(
                     let v = &p[k];
                     if v.is_null() {
                         None
+                    } else if let Some(b) = v.as_bool() {
+                        Some(format!("{k}={}", if b { "True" } else { "False" }))
                     } else if let Some(s) = v.as_str() {
                         Some(format!("{k}={s}"))
                     } else {
@@ -2247,7 +2249,113 @@ pub fn build_chinese(opts: &ZhBuildOptions) -> Result<(), String> {
     Ok(())
 }
 
+fn source_spec_by_key(key: &str) -> Result<&'static SourceSpec, String> {
+    SOURCES
+        .iter()
+        .find(|s| s.key == key)
+        .ok_or_else(|| format!("unknown Chinese source key: {key}"))
+}
+
+fn dump_opencc_t2s_json(cache_dir: &Path) -> Result<(), String> {
+    let ts_chars_path = cache_dir.join(source_spec_by_key("opencc_ts_chars")?.filename);
+    let ts_phrases_path = cache_dir.join(source_spec_by_key("opencc_ts_phrases")?.filename);
+    let (mut ts_ch, mut ts_ph) = load_opencc_table(&ts_chars_path)?;
+    let (ts_ph_ch, ts_ph_m) = load_opencc_table(&ts_phrases_path)?;
+    ts_ch.extend(ts_ph_ch);
+    ts_ph.extend(ts_ph_m);
+
+    let chars_obj: serde_json::Map<String, Value> = ts_ch
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), Value::from(v)))
+        .collect();
+    let phrases_obj: serde_json::Map<String, Value> = ts_ph
+        .into_iter()
+        .map(|(k, v)| (k, Value::from(v)))
+        .collect();
+    let out = serde_json::json!({
+        "chars": Value::Object(chars_obj),
+        "phrases": Value::Object(phrases_obj),
+    });
+    let stdout = std::io::stdout();
+    let mut lock = std::io::BufWriter::new(stdout.lock());
+    serde_json::to_writer(&mut lock, &out)
+        .map_err(|e| format!("dump-opencc-t2s write failed: {e}"))
+}
+
+fn dump_static_lexicon_json(cache_dir: &Path) -> Result<(), String> {
+    let jieba_path = cache_dir.join(source_spec_by_key("jieba")?.filename);
+    let cedict_path = cache_dir.join(source_spec_by_key("cedict")?.filename);
+    let thuocl_paths: Vec<PathBuf> = SOURCES
+        .iter()
+        .filter(|s| s.key.starts_with("thuocl_"))
+        .map(|s| cache_dir.join(s.filename))
+        .collect();
+    for p in [&jieba_path, &cedict_path]
+        .into_iter()
+        .chain(thuocl_paths.iter())
+    {
+        if !p.is_file() {
+            return Err(format!("Missing pinned dictionary cache file: {}", p.display()));
+        }
+    }
+
+    let jieba_freq = load_jieba(&jieba_path)?;
+    let (cedict_words, _) = load_cedict(&cedict_path)?;
+    let thuocl_freq = load_thuocl(&thuocl_paths)?;
+    let (_, phrase_ov) = load_overrides(&repo_root().join("data/chinese/reading_overrides.tsv"))?;
+
+    let mut cedict_keys: Vec<String> = cedict_words.into_keys().collect();
+    cedict_keys.sort();
+    let mut phrase_ov_keys: Vec<String> = phrase_ov.into_keys().collect();
+    phrase_ov_keys.sort();
+
+    let jieba_obj: serde_json::Map<String, Value> = jieba_freq
+        .into_iter()
+        .map(|(k, v)| (k, Value::from(v)))
+        .collect();
+    let thuocl_obj: serde_json::Map<String, Value> = thuocl_freq
+        .into_iter()
+        .map(|(k, v)| (k, Value::from(v)))
+        .collect();
+    let out = serde_json::json!({
+        "jieba_path": jieba_path.to_string_lossy(),
+        "jieba_freq": Value::Object(jieba_obj),
+        "cedict_words": cedict_keys,
+        "thuocl_freq": Value::Object(thuocl_obj),
+        "phrase_overrides": phrase_ov_keys,
+    });
+    let stdout = std::io::stdout();
+    let mut lock = std::io::BufWriter::new(stdout.lock());
+    serde_json::to_writer(&mut lock, &out)
+        .map_err(|e| format!("dump-static-lexicon write failed: {e}"))
+}
+
 pub fn run_cli(args: &[String]) -> Result<(), String> {
+    if let Some(sub @ ("dump-opencc-t2s" | "dump-static-lexicon")) = args.first().map(|s| s.as_str())
+    {
+        let mut cache_dir = default_home_cache();
+        let mut i = 1;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--cache" => {
+                    i += 1;
+                    cache_dir = expand_tilde(args.get(i).ok_or("--cache requires a path")?);
+                }
+                other => {
+                    return Err(format!(
+                        "unknown argument for chinese {sub}: {other}\nusage: sebtype-data chinese {sub} [--cache DIR]"
+                    ));
+                }
+            }
+            i += 1;
+        }
+        return match sub {
+            "dump-opencc-t2s" => dump_opencc_t2s_json(&cache_dir),
+            "dump-static-lexicon" => dump_static_lexicon_json(&cache_dir),
+            _ => unreachable!(),
+        };
+    }
+
     let mut out_dir = repo_root().join("build/zh-dict");
     let mut cache_dir = default_home_cache();
     let mut corpus_counts: Option<PathBuf> = None;

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Regenerates the keyboard's emoji list (#191 stage 4, android/app's assets/emoji/emoji.txt) from pinned
 # Unicode sources: the emoji, their order, groups and skin tones from Unicode's emoji-test.txt, and their names
-# and keywords in English, 中文 and 日本語 from Unicode CLDR's annotations (make.py says how). Both under the
+# and keywords in English, 中文 and 日本語 from Unicode CLDR's annotations (crates/sebtype-data/src/emoji.rs says how). Both under the
 # Unicode licence (see ../../NOTICE). Then SebType's ASCII faces in ascii.txt. Bumping a source: change its
 # URL and sha256 here and rebuild.
 #
@@ -25,6 +25,10 @@ out=${1:-android/app/src/main/assets/emoji/emoji.txt}
 source linux/versions.sh
 cache=$CACHE/emoji-16.0
 mkdir -p "$cache" "$(dirname "$out")"
+if ! command -v cargo >/dev/null 2>&1 && [[ -x $HOME/.cargo/bin/cargo ]]; then
+  export PATH="$HOME/.cargo/bin:$PATH"
+fi
+command -v cargo >/dev/null 2>&1 || { echo "build: cargo missing from PATH (install Rust or add \$HOME/.cargo/bin to PATH)" >&2; exit 1; }
 
 fetch() { # url sha256 name -> prints cached path
   local f=$cache/$3

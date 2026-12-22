@@ -1,6 +1,6 @@
 """Unit tests for tools/japanese-lm: train.py labels/masks, common.py split/romaji/modern/Aozora
 filters (+ make_sets.py parity), pack.py kana examples/cuts/loader records, corpus.py/overlap.py
-zero-overlap checks, and corpus-counts.tsv round-trip parity with data/japanese/build.py.
+zero-overlap checks, and corpus-counts.tsv round-trip parity with sebtype-data japanese.
 
   python tools/japanese-lm/test_train.py
 """
@@ -8,7 +8,9 @@ zero-overlap checks, and corpus-counts.tsv round-trip parity with data/japanese/
 import gzip
 import importlib.util
 import json
+import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -201,9 +203,14 @@ print(
 # 4. corpus.py + overlap.py zero-leakage, mozc-words skip, non-scrubbing of 6-9 char words,
 #    and corpus-counts.tsv round-trip with sebtype-data japanese load_corpus_counts()
 def _load_ja_corpus_counts(counts_path: Path):
-    out = subprocess.check_output(
-        [
-            "cargo",
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        home_cargo = Path.home() / ".cargo/bin/cargo"
+        if home_cargo.is_file():
+            cargo = str(home_cargo)
+    if cargo is not None:
+        cmd = [
+            cargo,
             "run",
             "--release",
             "--locked",
@@ -214,10 +221,16 @@ def _load_ja_corpus_counts(counts_path: Path):
             "japanese",
             "--dump-corpus-counts",
             str(counts_path),
-        ],
-        cwd=REPO,
-        text=True,
-    )
+        ]
+    else:
+        target_dir = Path(os.environ.get("CARGO_TARGET_DIR", str(REPO / "target")))
+        prebuilt = target_dir / "release/sebtype-data"
+        if not prebuilt.is_file():
+            raise RuntimeError(
+                "cargo missing from PATH (install Rust or add $HOME/.cargo/bin to PATH)"
+            )
+        cmd = [str(prebuilt), "japanese", "--dump-corpus-counts", str(counts_path)]
+    out = subprocess.check_output(cmd, cwd=REPO, text=True)
     parsed = json.loads(out)
     uni_pair = {tuple(k.split("\t", 1)): v for k, v in parsed["uni_pair"].items()}
     uni_surf = parsed["uni_surf"]

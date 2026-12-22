@@ -315,34 +315,45 @@ fn capitalize_python(w: &str) -> String {
     out
 }
 
-fn run_hunspell(args: &[&str], words: &[String], hunspell_dir: &Path) -> Result<String, String> {
-    let dict_arg = format!("{}/en_US-large", hunspell_dir.display());
-    let mut child = Command::new("hunspell")
-        .arg("-d")
-        .arg(&dict_arg)
-        .args(args)
+/// Runs `cmd` while feeding `input` to its stdin on a background thread so large
+/// stdin/stdout streams cannot deadlock when pipe buffers fill.
+pub fn run_piped_command(cmd: &mut Command, input: Vec<u8>) -> Result<std::process::Output, String> {
+    let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("failed to run hunspell: {e}"))?;
-    {
-        let mut stdin = child.stdin.take().ok_or("hunspell stdin unavailable")?;
-        let payload = words.join("\n");
-        stdin
-            .write_all(payload.as_bytes())
-            .map_err(|e| format!("hunspell stdin write failed: {e}"))?;
-    }
+        .map_err(|e| format!("failed to spawn command: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("child stdin unavailable")?;
+    let writer = std::thread::spawn(move || -> std::io::Result<()> {
+        stdin.write_all(&input)?;
+        stdin.flush()?;
+        drop(stdin);
+        Ok(())
+    });
     let output = child
         .wait_with_output()
-        .map_err(|e| format!("hunspell wait failed: {e}"))?;
+        .map_err(|e| format!("child wait failed: {e}"))?;
+    let write_res = writer
+        .join()
+        .map_err(|_| "child stdin writer thread panicked".to_string())?;
     if !output.status.success() {
         return Err(format!(
-            "hunspell failed ({}): {}",
+            "command failed ({}): {}",
             output.status,
             String::from_utf8_lossy(&output.stderr)
         ));
     }
+    write_res.map_err(|e| format!("child stdin write failed: {e}"))?;
+    Ok(output)
+}
+
+fn run_hunspell(args: &[&str], words: &[String], hunspell_dir: &Path) -> Result<String, String> {
+    let dict_arg = format!("{}/en_US-large", hunspell_dir.display());
+    let mut cmd = Command::new("hunspell");
+    cmd.arg("-d").arg(&dict_arg).args(args);
+    let output = run_piped_command(&mut cmd, words.join("\n").into_bytes())
+        .map_err(|e| format!("hunspell {e}"))?;
     String::from_utf8(output.stdout).map_err(|e| format!("hunspell stdout invalid UTF-8: {e}"))
 }
 
@@ -692,6 +703,97 @@ fn load_bench_dict(path: &Path) -> Result<HashMap<String, u8>, String> {
     Ok(d)
 }
 
+/// Exact CPython 3 MT19937 `random.Random(seed).randrange(0, n)` implementation so
+/// `en-bench` samples the identical 20,000-token window as `bench.py`.
+pub fn python_mt19937_randrange(seed: u32, n: u64) -> u64 {
+    const N: usize = 624;
+    const M: usize = 397;
+    const MATRIX_A: u32 = 0x9908_B0DF;
+    const UPPER_MASK: u32 = 0x8000_0000;
+    const LOWER_MASK: u32 = 0x7FFF_FFFF;
+
+    if n <= 1 {
+        return 0;
+    }
+
+    // init_genrand(19650218)
+    let mut mt = [0u32; N];
+    mt[0] = 19_650_218;
+    for i in 1..N {
+        mt[i] = 1_812_433_253u32
+            .wrapping_mul(mt[i - 1] ^ (mt[i - 1] >> 30))
+            .wrapping_add(i as u32);
+    }
+
+    // init_by_array(&[seed]) (CPython _randommodule.c: non-zero u32 seed => 1-element key)
+    let key = [seed];
+    let mut i = 1usize;
+    let mut j = 0usize;
+    for _ in 0..N.max(key.len()) {
+        mt[i] = (mt[i] ^ (mt[i - 1] ^ (mt[i - 1] >> 30)).wrapping_mul(1_664_525))
+            .wrapping_add(key[j])
+            .wrapping_add(j as u32);
+        i += 1;
+        j += 1;
+        if i >= N {
+            mt[0] = mt[N - 1];
+            i = 1;
+        }
+        if j >= key.len() {
+            j = 0;
+        }
+    }
+    for _ in 0..(N - 1) {
+        mt[i] = (mt[i] ^ (mt[i - 1] ^ (mt[i - 1] >> 30)).wrapping_mul(1_566_083_941))
+            .wrapping_sub(i as u32);
+        i += 1;
+        if i >= N {
+            mt[0] = mt[N - 1];
+            i = 1;
+        }
+    }
+    mt[0] = UPPER_MASK;
+
+    let mut index = N;
+    let mut genrand_int32 = || -> u32 {
+        if index >= N {
+            for kk in 0..(N - M) {
+                let y = (mt[kk] & UPPER_MASK) | (mt[kk + 1] & LOWER_MASK);
+                mt[kk] = mt[kk + M] ^ (y >> 1) ^ if (y & 1) != 0 { MATRIX_A } else { 0 };
+            }
+            for kk in (N - M)..(N - 1) {
+                let y = (mt[kk] & UPPER_MASK) | (mt[kk + 1] & LOWER_MASK);
+                mt[kk] = mt[kk + M - N] ^ (y >> 1) ^ if (y & 1) != 0 { MATRIX_A } else { 0 };
+            }
+            let y = (mt[N - 1] & UPPER_MASK) | (mt[0] & LOWER_MASK);
+            mt[N - 1] = mt[M - 1] ^ (y >> 1) ^ if (y & 1) != 0 { MATRIX_A } else { 0 };
+            index = 0;
+        }
+        let mut y = mt[index];
+        index += 1;
+        y ^= y >> 11;
+        y ^= (y << 7) & 0x9D2C_5680;
+        y ^= (y << 15) & 0xEFC6_0000;
+        y ^= y >> 18;
+        y
+    };
+
+    // CPython Random._randbelow_with_getrandbits(n)
+    let k = 64 - n.leading_zeros();
+    loop {
+        let r = if k <= 32 {
+            (genrand_int32() >> (32 - k)) as u64
+        } else {
+            let lo = genrand_int32() as u64;
+            let hi = (genrand_int32() >> (64 - k)) as u64;
+            lo | (hi << 32)
+        };
+        if r < n {
+            return r;
+        }
+    }
+}
+
 fn chat_tokens(path: &Path, n: usize) -> Result<Vec<String>, String> {
     let f = File::open(path).map_err(|e| format!("open({}): {e}", path.display()))?;
     let reader = BufReader::new(GzDecoder::new(f));
@@ -709,13 +811,8 @@ fn chat_tokens(path: &Path, n: usize) -> Result<Vec<String>, String> {
             }
         }
     }
-    let limit = toks.len().saturating_sub(n).max(1);
-    // Deterministic seeded offset (splitmix64 on seed 40).
-    let mut z = 40u64.wrapping_add(0x9e3779b97f4a7c15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
-    z ^= z >> 31;
-    let start = (z as usize) % limit;
+    let limit = toks.len().saturating_sub(n).max(1) as u64;
+    let start = python_mt19937_randrange(40, limit) as usize;
     let end = (start + n).min(toks.len());
     Ok(toks[start..end].to_vec())
 }

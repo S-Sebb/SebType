@@ -3,9 +3,35 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use flate2::read::DeflateDecoder;
 use sha2::{Digest, Sha256};
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct SourceSpec {
@@ -147,9 +173,11 @@ pub fn fetch_source(cache_dir: &Path, spec: &SourceSpec, offline: bool) -> Resul
         fs::create_dir_all(parent)
             .map_err(|e| format!("create_dir_all({}): {e}", parent.display()))?;
     }
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let mut part_os = dest.as_os_str().to_os_string();
-    part_os.push(".part");
+    part_os.push(format!(".part.{}.{seq}", std::process::id()));
     let part = PathBuf::from(part_os);
+    let mut guard = TempFileGuard::new(part.clone());
 
     eprintln!("Downloading {} ({})...", spec.key, spec.desc);
     // Capped at 35 MiB/s (<= 300 Mbit/s, tools/check-downloads.py).
@@ -158,14 +186,12 @@ pub fn fetch_source(cache_dir: &Path, spec: &SourceSpec, offline: bool) -> Resul
         .arg(&part)
         .arg(spec.url)
         .status()
-        .map_err(|e| format!("failed to run curl for {}: {e}", spec.url))?;
+        .map_err(|e| format!("failed to start download for {}: {e}", spec.url))?;
     if !status.success() {
-        let _ = fs::remove_file(&part);
-        return Err(format!("curl failed ({status}) for {}", spec.url));
+        return Err(format!("download failed ({status}) for {}", spec.url));
     }
     let got = sha256_file(&part).map_err(|e| format!("sha256({}): {e}", part.display()))?;
     if got != spec.sha256 {
-        let _ = fs::remove_file(&part);
         return Err(format!(
             "SHA-256 mismatch for {}: got {}, expected {}",
             spec.url, got, spec.sha256
@@ -173,6 +199,7 @@ pub fn fetch_source(cache_dir: &Path, spec: &SourceSpec, offline: bool) -> Resul
     }
     fs::rename(&part, &dest)
         .map_err(|e| format!("rename({} -> {}): {e}", part.display(), dest.display()))?;
+    guard.disarm();
     Ok(dest)
 }
 
