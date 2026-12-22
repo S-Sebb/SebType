@@ -31,6 +31,7 @@ Invoke-Checked 'configure x64' {
 }
 Invoke-Checked 'build x64' { cmake --build "$Work\x64" --config Release --parallel }
 Invoke-Checked 'candidate layout test' { & "$Work\x64\Release\candidate-layout-test.exe" }
+Invoke-Checked 'tray util test' { & "$Work\x64\Release\tray-util-test.exe" }
 Invoke-Checked 'pipe test' { & "$Work\x64\Release\pipe-test.exe" }
 Invoke-Checked 'rime migrate test' { & "$Work\x64\Release\rime-migrate-test.exe" }
 Invoke-Checked 'server context test' { & "$Work\x64\Release\server-context-test.exe" }

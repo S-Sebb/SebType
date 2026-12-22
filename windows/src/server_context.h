@@ -96,4 +96,47 @@ inline bool clearClientScopeOnFocusOut(Core &core, uint32_t authPid, uint32_t fo
   return false;
 }
 
+// Switches core to `lang` when needed: Windows keeps one language per app window (#665). What another app
+// was typing in another language isn't this one's to type in: it is dropped, not committed here.
+inline bool followLanguage(Core &core, Lang lang) {
+  if (core.language() == lang) return false;
+  core.clear();
+  core.selectLanguage(lang);
+  core.takeNotice(true);  // Windows shows its own switcher
+  return true;
+}
+
+// Handles Op::Latin (tray left-click): selects `q.lang` when specified (keeping backward compatibility with
+// older TIPs that leave q.lang == Lang::English), syncs Caps Lock when specified, toggles Latin mode on the
+// target engine, and returns any text committed by leaving composition (#872).
+inline std::string handleLatinRequest(Core &core, Composer &composer, const Request &q) {
+  if (q.lang != Lang::English) {
+    if (followLanguage(core, q.lang)) composer.drop();
+    core.setCapsLock((q.key.mods & mod::Lock) != 0);
+  }
+  if (Engine *e = core.engine(core.language())) {
+    e->setLatin(!e->latin());
+    return e->takeCommit();
+  }
+  return {};
+}
+
+// Handles Op::Menu (tray menu selection): selects `q.lang` when specified so menu indices always match the
+// requesting language's menu, then activates the selected item if in range (#872).
+inline bool handleMenuRequest(Core &core, Composer &composer, const Request &q) {
+  if (q.lang != Lang::English && followLanguage(core, q.lang)) composer.drop();
+  const auto menu = core.menu();
+  if (q.index >= 0 && q.index < static_cast<int>(menu.size())) {
+    core.activate(menu[q.index]);
+    return true;
+  }
+  return false;
+}
+
+// Handles Op::State: selects `q.lang` when specified (e.g. tray menu refresh before first keystroke) while
+// leaving `q.lang == Lang::English` server-liveness probes untouched (#872).
+inline void handleStateRequest(Core &core, Composer &composer, const Request &q) {
+  if (q.lang != Lang::English && followLanguage(core, q.lang)) composer.drop();
+}
+
 }  // namespace sebtype::win

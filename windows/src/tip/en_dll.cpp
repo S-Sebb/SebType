@@ -5,6 +5,7 @@
 #include "guids.h"
 #include "reg_util.h"
 #include "resource.h"
+#include "tray_util.h"
 
 #include <ctfutb.h>
 #include <olectl.h>
@@ -23,8 +24,44 @@ std::atomic<long> enDllRefs{0};
 
 constexpr DWORD kSinkCookie = 1;  // one sink at a time
 
+void queryEnabledSebTypeProfiles(bool &hasZh, bool &hasJa) {
+  hasZh = hasJa = false;
+  ITfInputProcessorProfileMgr *mgr = nullptr;
+  if (FAILED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
+                              IID_ITfInputProcessorProfileMgr, reinterpret_cast<void **>(&mgr))) ||
+      !mgr) {
+    return;
+  }
+  IEnumTfInputProcessorProfiles *en = nullptr;
+  if (SUCCEEDED(mgr->EnumProfiles(0, &en)) && en) {
+    TF_INPUTPROCESSORPROFILE p{};
+    ULONG fetched = 0;
+    while (en->Next(1, &p, &fetched) == S_OK && fetched == 1) {
+      if (p.dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR && p.clsid == kClsid &&
+          (p.dwFlags & TF_IPP_FLAG_ENABLED) != 0) {
+        if (p.langid == kLangZh && p.guidProfile == kProfileZh) hasZh = true;
+        if (p.langid == kLangJa && p.guidProfile == kProfileJa) hasJa = true;
+      }
+    }
+    en->Release();
+  }
+  mgr->Release();
+}
+
+void activateSebTypeProfile(LANGID langid, REFGUID profile) {
+  ITfInputProcessorProfileMgr *mgr = nullptr;
+  if (FAILED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
+                              IID_ITfInputProcessorProfileMgr, reinterpret_cast<void **>(&mgr))) ||
+      !mgr) {
+    return;
+  }
+  mgr->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, langid, kClsid, profile, nullptr,
+                       TF_IPPMF_FORPROCESS | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE);
+  mgr->Release();
+}
+
 // Lightweight GUID_LBI_INPUTMODE button for English: supplies a 1:1 taskbar-DPI HICON from IDI_EN with no
-// popup menu, no key interception, and no server IPC (#855).
+// key interception and no server IPC (#855), and offers quick language switching + Configurator on click (#872).
 class EnglishLangBarButton final : public ITfLangBarItemButton, public ITfSource {
  public:
   EnglishLangBarButton() { ++enDllRefs; }
@@ -59,7 +96,7 @@ class EnglishLangBarButton final : public ITfLangBarItemButton, public ITfSource
     if (!info) return E_INVALIDARG;
     info->clsidService = kClsidEn;
     info->guidItem = kLbiInputMode;
-    info->dwStyle = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY;
+    info->dwStyle = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_BTN_MENU | TF_LBI_STYLE_SHOWNINTRAY;
     info->ulSort = 0;
     wcsncpy_s(info->szDescription, L"English", _TRUNCATE);
     return S_OK;
@@ -77,9 +114,22 @@ class EnglishLangBarButton final : public ITfLangBarItemButton, public ITfSource
   }
 
   // ITfLangBarItemButton
-  STDMETHODIMP OnClick(TfLBIClick, POINT, const RECT *) override { return S_OK; }
-  STDMETHODIMP InitMenu(ITfMenu *) override { return E_NOTIMPL; }
-  STDMETHODIMP OnMenuSelect(UINT) override { return E_NOTIMPL; }
+  STDMETHODIMP OnClick(TfLBIClick click, POINT pt, const RECT *) override {
+    if (click == TF_LBI_CLK_LEFT || click == TF_LBI_CLK_RIGHT) {
+      const UINT id = showTrayPopupMenu(enDllInstance, pt, menuEntries());
+      if (id) handleCommand(id);
+    }
+    return S_OK;
+  }
+  STDMETHODIMP InitMenu(ITfMenu *menu) override {
+    if (!menu) return E_INVALIDARG;
+    populateTfMenu(menu, menuEntries());
+    return S_OK;
+  }
+  STDMETHODIMP OnMenuSelect(UINT id) override {
+    handleCommand(id);
+    return S_OK;
+  }
   STDMETHODIMP GetIcon(HICON *out) override {
     if (!out) return E_INVALIDARG;
     const DPI_AWARENESS_CONTEXT old = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -112,6 +162,21 @@ class EnglishLangBarButton final : public ITfLangBarItemButton, public ITfSource
   }
 
  private:
+  static std::vector<TrayMenuEntry> menuEntries() {
+    bool hasZh = false, hasJa = false;
+    queryEnabledSebTypeProfiles(hasZh, hasJa);
+    return buildEnglishTrayMenu(hasZh, hasJa);
+  }
+  static void handleCommand(UINT id) {
+    if (id == kMenuIdSwitchChinese) {
+      activateSebTypeProfile(kLangZh, kProfileZh);
+    } else if (id == kMenuIdSwitchJapanese) {
+      activateSebTypeProfile(kLangJa, kProfileJa);
+    } else if (id == kMenuIdOpenConfigurator) {
+      launchConfigurator(enDllInstance);
+    }
+  }
+
   std::atomic<long> refs_{1};
   ITfLangBarItemSink *sink_ = nullptr;
 };

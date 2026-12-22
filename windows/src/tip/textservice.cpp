@@ -368,13 +368,20 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr *threadMgr, TfClientId clientI
   }
 
   // The profile Windows activated us with: 中文 or 日本語.
+  bool initialized = false;
   ITfInputProcessorProfileMgr *profiles = nullptr;
   if (SUCCEEDED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
                                  IID_ITfInputProcessorProfileMgr, reinterpret_cast<void **>(&profiles)))) {
     TF_INPUTPROCESSORPROFILE p{};
-    if (SUCCEEDED(profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD, &p)) && p.clsid == kClsid)
+    if (SUCCEEDED(profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD, &p)) && p.clsid == kClsid) {
       setLanguage(p.guidProfile);
+      initialized = true;
+    }
     profiles->Release();
+  }
+  if (!initialized) {
+    const WORD layoutLang = PRIMARYLANGID(LOWORD(reinterpret_cast<UINT_PTR>(GetKeyboardLayout(0))));
+    setLanguage(layoutLang == LANG_JAPANESE ? kProfileJa : kProfileZh);
   }
   ITfDocumentMgr *focused = nullptr;
   if (SUCCEEDED(threadMgr_->GetFocus(&focused)) && focused) {
@@ -999,6 +1006,10 @@ void TextService::apply(ITfContext *context) {
     rejected_ = settling_;
     if (!commit.empty()) dropUndo();
   }
+  if (!context) {
+    reply_.commit.clear();
+    reply_.notice.clear();
+  }
   if (button_) button_->update();
   watchReadiness();
   watchUpdates();
@@ -1370,15 +1381,56 @@ void TextService::collapseExpanded(int globalCursor) {
 }
 
 void TextService::menu(int index) {
+  followLayout();
   Request q{Op::Menu};
+  q.lang = lang_;
   q.index = index;
   if (send(q)) apply(context_);
 }
 
+void TextService::refreshMenu() {
+  followLayout();
+  Request q{Op::State};
+  q.lang = lang_;
+  if (reply_.commit.empty() && !composition_) {
+    if (send(q)) {
+      if (!context_) {
+        reply_.commit.clear();
+        reply_.notice.clear();
+      }
+      if (button_) button_->update();
+    }
+  } else {
+    Reply r;
+    if (server.call(q, r)) {
+      reply_.lang = r.lang;
+      reply_.icon = r.icon;
+      reply_.menu = std::move(r.menu);
+      if (button_) button_->update();
+    }
+  }
+}
+
 // A click on the button while the app closed the keyboard opens it again, as Microsoft's IMEs do.
 void TextService::toggleLatin() {
-  if (!compartmentValue(threadMgr_, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, 1)) return setOpen();
-  if (send({Op::Latin})) apply(context_);
+  followLayout();
+  if (!compartmentValue(threadMgr_, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, 1)) {
+    setOpen();
+    refreshMenu();
+    if (button_) button_->update();
+    return;
+  }
+  Request q{Op::Latin};
+  q.lang = lang_;
+  q.key.mods = (GetKeyState(VK_CAPITAL) & 1) ? mod::Lock : 0;
+  if (send(q)) {
+    apply(context_);
+  } else {
+    reply_.lang = lang_;
+    reply_.icon = notReadyIcon(lang_, Readiness::Unavailable);
+    if (button_) button_->update();
+    watchReadiness();
+  }
 }
 
 // --- The app ended the composition (a click elsewhere in the text, say): what was typed goes in where it

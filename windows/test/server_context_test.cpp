@@ -66,10 +66,16 @@ class MockEngine final : public Engine {
     }
   }
   bool composing() override { return composing_; }
-  bool latin() override { return false; }
-  void setLatin(bool) override {}
-  bool alternate() override { return false; }
-  void setAlternate(bool) override {}
+  bool latin() override { return latin_; }
+  void setLatin(bool on) override {
+    if (on && composing_) {
+      commit_ = std::exchange(preeditText_, {});
+      composing_ = false;
+    }
+    latin_ = on;
+  }
+  bool alternate() override { return alternate_; }
+  void setAlternate(bool on) override { alternate_ = on; }
 
   void setContext(const std::string &before, const std::string &after, bool selection) override {
     liveContext_ = before;
@@ -90,6 +96,8 @@ class MockEngine final : public Engine {
   std::string commit_;
   std::string preeditText_;
   bool composing_ = false;
+  bool latin_ = false;
+  bool alternate_ = false;
 };
 
 void testProtocolHasBeforeRoundTrip() {
@@ -431,6 +439,100 @@ void testExpandedProtocolAndComposer() {
   Request otherSelect{Op::SelectAt};
   otherSelect.client = 200, otherSelect.thread = 20;
   CHECK(c.takesOver(otherSelect));
+  Request otherMenu{Op::Menu};
+  otherMenu.client = 200, otherMenu.thread = 20;
+  CHECK(c.takesOver(otherMenu));
+}
+
+void testTrayLatinMenuAndStateLanguageHandling() {
+  MockEngine *zh = nullptr;
+  MockEngine *ja = nullptr;
+  Settings s;
+  s.languages = {Lang::English, Lang::Chinese, Lang::Japanese};
+  Core core(
+      [&](Lang l) -> std::unique_ptr<Engine> {
+        if (l == Lang::Chinese) {
+          auto e = std::make_unique<MockEngine>();
+          zh = e.get();
+          return e;
+        }
+        if (l == Lang::Japanese) {
+          auto e = std::make_unique<MockEngine>();
+          ja = e.get();
+          return e;
+        }
+        return nullptr;
+      },
+      s);
+  Composer composer;
+
+  // Fresh server starts on Lang::English (home language).
+  CHECK(core.language() == Lang::English);
+
+  // Op::State with q.lang == Lang::English (liveness probe) does NOT change core.language().
+  Request probe{Op::State};
+  handleStateRequest(core, composer, probe);
+  CHECK(core.language() == Lang::English);
+
+  // Op::Latin with q.lang == Lang::Chinese switches core to Chinese and toggles Latin even without FocusIn.
+  Request zhLatin{Op::Latin};
+  zhLatin.lang = Lang::Chinese;
+  zhLatin.client = 100, zhLatin.thread = 10;
+  CHECK(handleLatinRequest(core, composer, zhLatin).empty());
+  CHECK(core.language() == Lang::Chinese);
+  CHECK(zh != nullptr && zh->latin());
+  CHECK(core.icon() == "zh-a");
+
+  // Second Op::Latin toggles Chinese back to 中.
+  CHECK(handleLatinRequest(core, composer, zhLatin).empty());
+  CHECK(!zh->latin());
+  CHECK(core.icon() == "zh");
+
+  // Op::Latin while composing commits unfinished preedit.
+  Request keyN{Op::Key};
+  keyN.lang = Lang::Chinese, keyN.client = 100, keyN.thread = 10, keyN.key = {'n', 0, false};
+  composer.resets(keyN);
+  CHECK(core.key(keyN.key) && zh->composing());
+  const std::string committed = handleLatinRequest(core, composer, zhLatin);
+  CHECK(committed == "n" && !zh->composing() && zh->latin() && core.icon() == "zh-a");
+
+  // Op::State with q.lang == Lang::Japanese populates Japanese menu & icon before any keystroke.
+  Request jaState{Op::State};
+  jaState.lang = Lang::Japanese;
+  handleStateRequest(core, composer, jaState);
+  CHECK(core.language() == Lang::Japanese);
+  CHECK(core.icon() == "hira");
+  const auto jaMenu = core.menu();
+  int jaSwitchIdx = -1;
+  for (size_t i = 0; i < jaMenu.size(); ++i) {
+    if (jaMenu[i].kind == MenuItem::Switch) jaSwitchIdx = static_cast<int>(i);
+  }
+  CHECK(jaSwitchIdx >= 0);
+
+  // Even if core moved back to Chinese, Op::Menu with q.lang == Lang::Japanese acts on Japanese's menu!
+  followLanguage(core, Lang::Chinese);
+  CHECK(core.language() == Lang::Chinese);
+  Request jaMenuPick{Op::Menu};
+  jaMenuPick.lang = Lang::Japanese;
+  jaMenuPick.index = jaSwitchIdx;
+  CHECK(handleMenuRequest(core, composer, jaMenuPick));
+  CHECK(core.language() == Lang::Japanese);
+  CHECK(ja != nullptr && ja->alternate());
+  CHECK(core.icon() == "kata");
+
+  // Op::Latin with q.lang == Lang::Japanese toggles Japanese Direct (ja-a) and back to Katakana (kata).
+  Request jaLatin{Op::Latin};
+  jaLatin.lang = Lang::Japanese;
+  CHECK(handleLatinRequest(core, composer, jaLatin).empty());
+  CHECK(ja->latin() && core.icon() == "ja-a");
+  CHECK(handleLatinRequest(core, composer, jaLatin).empty());
+  CHECK(!ja->latin() && core.icon() == "kata");
+
+  // Legacy TIP (q.lang == Lang::English) preserves current core.language() instead of switching to English.
+  Request legacyLatin{Op::Latin};
+  CHECK(legacyLatin.lang == Lang::English);
+  CHECK(handleLatinRequest(core, composer, legacyLatin).empty());
+  CHECK(core.language() == Lang::Japanese && ja->latin());
 }
 
 }  // namespace
@@ -443,6 +545,7 @@ int main() {
   testInterleavedFocusInDelayedFocusOutAndFirstKeyTakeover();
   testClearLiveContextOnIdleAppSwitchAndComposingKeySkip();
   testExpandedProtocolAndComposer();
+  testTrayLatinMenuAndStateLanguageHandling();
   std::printf(failures ? "server context test: %d failed\n" : "server context test: all passed\n", failures);
   return failures ? 1 : 0;
 }

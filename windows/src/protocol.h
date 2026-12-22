@@ -76,7 +76,7 @@ struct Composer {
   // Whether q is a key or a pick from another app or thread than the one typing: what that one typed is dropped
   // first, not carried on in q's field (#688); its own text service keeps what it showed (leftInField).
   bool takesOver(const Request &q) const {
-    return (q.op == Op::Key || q.op == Op::Select || q.op == Op::Page || q.op == Op::Latin ||
+    return (q.op == Op::Key || q.op == Op::Select || q.op == Op::Page || q.op == Op::Latin || q.op == Op::Menu ||
             q.op == Op::SelectAt || q.op == Op::HighlightAt) &&
            !mine(q);
   }
@@ -86,7 +86,7 @@ struct Composer {
   // Whether q is a Reset that may drop what is being typed, or a Refresh or FocusOut that may read or commit it;
   // a key or a pick makes q's app and thread the ones typing.
   bool resets(const Request &q) {
-    if (q.op == Op::Key || q.op == Op::Select || q.op == Op::Page || q.op == Op::Latin ||
+    if (q.op == Op::Key || q.op == Op::Select || q.op == Op::Page || q.op == Op::Latin || q.op == Op::Menu ||
         q.op == Op::SelectAt || q.op == Op::HighlightAt)
       client = q.client, thread = q.thread;
     if (q.op == Op::Reset) return q.client == client;

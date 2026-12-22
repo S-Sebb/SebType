@@ -37,17 +37,20 @@ endif()
 configure_file(src/tip/sebtype-en.rc.in ${CMAKE_CURRENT_BINARY_DIR}/sebtype-en.rc @ONLY)
 add_library(sebtype-en SHARED src/tip/en_dll.cpp src/tip/sebtype-en.def ${CMAKE_CURRENT_BINARY_DIR}/sebtype-en.rc)
 set_target_properties(sebtype-en PROPERTIES PREFIX "")
-target_include_directories(sebtype-en PRIVATE src/tip)
+target_include_directories(sebtype-en PRIVATE src/tip ../core/include)
 target_link_libraries(sebtype-en PRIVATE user32 advapi32 ole32 oleaut32 uuid)
 if(NOT MSVC)
   target_link_options(sebtype-en PRIVATE -static)
 endif()
 
-# The candidate window's layout (tested without a screen), pipe calls to a hanging server, and legacy Rime
-# user data migration (windows/build.ps1 runs all three).
+# The candidate window's layout (tested without a screen), tray menu/path/tooltip helpers, pipe calls to a
+# hanging server, and legacy Rime user data migration (windows/build.ps1 runs all of them).
 if(NOT SEBTYPE_TIP_ONLY)
   add_executable(candidate-layout-test test/candidate_layout_test.cpp src/tip/candidate_layout.cpp)
   target_include_directories(candidate-layout-test PRIVATE src/tip ../core/include)
+  add_executable(tray-util-test test/tray_util_test.cpp)
+  target_include_directories(tray-util-test PRIVATE src/tip ../core/include)
+  target_link_libraries(tray-util-test PRIVATE user32)
   add_executable(pipe-test test/pipe_test.cpp)
   target_include_directories(pipe-test PRIVATE src ../core/include)
 endif()

@@ -88,9 +88,11 @@ class TextService final : public ITfTextInputProcessorEx,
   void fetchExpanded(int offset, int count = 0);
   void collapseExpanded(int globalCursor);
   void menu(int index);
+  void refreshMenu();
   void toggleLatin();
   // Called by the thread-local WH_MOUSE hook while Shift is armed to cancel Shift-tap on Shift+Click/Scroll (#778).
   void cancelPendingShift() { shiftInterrupted_ = true; }
+  Lang lang() const { return lang_; }
   const Reply &reply() const { return reply_; }
 
   // For the edit sessions (edit.cpp).
