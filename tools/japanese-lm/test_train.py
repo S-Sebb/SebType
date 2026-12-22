@@ -9,6 +9,7 @@ import gzip
 import importlib.util
 import json
 import random
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -196,13 +197,33 @@ print(
     f"PASS pack: clean={saw_clean} noisy={saw_noisy} partial={saw_partial} cut={saw_cut} loader={saw_loader}"
 )
 
+
 # 4. corpus.py + overlap.py zero-leakage, mozc-words skip, non-scrubbing of 6-9 char words,
-#    and corpus-counts.tsv round-trip with data/japanese/build.py load_corpus_counts()
-_build_spec = importlib.util.spec_from_file_location(
-    "ja_dict_build", REPO / "data/japanese/build.py"
-)
-_ja_build = importlib.util.module_from_spec(_build_spec)
-_build_spec.loader.exec_module(_ja_build)
+#    and corpus-counts.tsv round-trip with sebtype-data japanese load_corpus_counts()
+def _load_ja_corpus_counts(counts_path: Path):
+    out = subprocess.check_output(
+        [
+            "cargo",
+            "run",
+            "--release",
+            "--locked",
+            "-q",
+            "-p",
+            "sebtype-data",
+            "--",
+            "japanese",
+            "--dump-corpus-counts",
+            str(counts_path),
+        ],
+        cwd=REPO,
+        text=True,
+    )
+    parsed = json.loads(out)
+    uni_pair = {tuple(k.split("\t", 1)): v for k, v in parsed["uni_pair"].items()}
+    uni_surf = parsed["uni_surf"]
+    bi_surf = {tuple(k.split("\t", 1)): v for k, v in parsed["bi_surf"].items()}
+    return uni_pair, uni_surf, bi_surf
+
 
 with tempfile.TemporaryDirectory() as d:
     run = Path(d)
@@ -245,12 +266,12 @@ with tempfile.TemporaryDirectory() as d:
     )
     assert rl == 0 and nl == 0 and hl == 0, (rl, nl, hl)
 
-    # Round-trip corpus.export_counts() -> data/japanese/build.py load_corpus_counts()
+    # Round-trip corpus.export_counts() -> sebtype-data japanese load_corpus_counts()
     counts_path = run / "corpus-counts.tsv"
     corpus.export_counts(
         corpus_dir, counts_path, min_uni=1, min_bi=2, sources=("tatoeba",)
     )
-    uni_pair, uni_surf, bi_surf = _ja_build.load_corpus_counts(counts_path)
+    uni_pair, uni_surf, bi_surf = _load_ja_corpus_counts(counts_path)
     assert uni_pair.get(("あたらしい", "新しい"), 0) == 3, uni_pair
     assert uni_pair.get(("こんぴゅーたー", "コンピューター"), 0) == 3, uni_pair
     assert uni_surf.get("コンピューター", 0) == 3, uni_surf

@@ -41,5 +41,5 @@ for lang in en zh ja; do
   args+=("$(fetch "$CLDR/cldr-annotations-full/annotations/$lang/annotations.json" "${SHA256[annotations-$lang]}" "annotations-$lang.json")")
   args+=("$(fetch "$CLDR/cldr-annotations-derived-full/annotationsDerived/$lang/annotations.json" "${SHA256[derived-$lang]}" "derived-$lang.json")")
 done
-python3 -I data/emoji/make.py "$out" "${args[@]}" data/emoji/ascii.txt
+cargo run --release --locked -q -p sebtype-data -- emoji "$out" "${args[@]}" data/emoji/ascii.txt
 echo "$out"
