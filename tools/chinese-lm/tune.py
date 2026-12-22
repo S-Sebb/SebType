@@ -25,7 +25,10 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-CHINESE_CPP = Path(__file__).resolve().parents[2] / "core/src/chinese.cpp"
+CHINESE_RS = (
+    Path(__file__).resolve().parents[2] / "crates/sebtype-pinyin/src/chinese.rs"
+)
+CHINESE_CPP = CHINESE_RS  # backward-compatible alias for callers/tests
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,27 +123,34 @@ class CoreParams:
 
 
 _REQUIRED_CONSTS = (
-    "kScored",
-    "kRankWeight",
-    "kOwnRank",
-    "kAloneRankWeight",
-    "kAloneOwnPenalty",
-    "kPlain",
-    "kPlainWeight",
-    "kOwnPlainWeight",
-    "kTypos",
-    "kFixLead",
-    "kFixFloor",
+    ("SCORED", "kScored"),
+    ("RANK_WEIGHT", "kRankWeight"),
+    ("OWN_RANK", "kOwnRank"),
+    ("ALONE_RANK_WEIGHT", "kAloneRankWeight"),
+    ("ALONE_OWN_PENALTY", "kAloneOwnPenalty"),
+    ("PLAIN_TOP", "kPlain"),
+    ("PLAIN_WEIGHT", "kPlainWeight"),
+    ("OWN_PLAIN_WEIGHT", "kOwnPlainWeight"),
+    ("TYPOS", "kTypos"),
+    ("FIX_FLOOR", "kFixFloor"),
 )
 
 
-def parse_shipped_params(cpp_path: Path = CHINESE_CPP) -> CoreParams:
-    """Reads the shipped ranking constants directly from core/src/chinese.cpp."""
-    if not cpp_path.exists():
-        raise FileNotFoundError(f"Cannot read shipped constants: {cpp_path} not found")
-    src = cpp_path.read_text(encoding="utf-8")
+def parse_shipped_params(src_path: Path = CHINESE_RS) -> CoreParams:
+    """Reads the shipped ranking constants directly from crates/sebtype-pinyin/src/chinese.rs
+    (also accepts legacy C++ chinese.cpp files for backward compatibility)."""
+    if not src_path.exists():
+        raise FileNotFoundError(f"Cannot read shipped constants: {src_path} not found")
+    src = src_path.read_text(encoding="utf-8")
     vals: dict[str, float] = {}
     for line in src.splitlines():
+        rm = re.match(
+            r"\s*(?:pub\s+)?const\s+([A-Z][A-Z0-9_]*)\s*:\s*(?:i32|f32|usize)\s*=\s*([-+]?\d+(?:\.\d+)?)\s*;",
+            line,
+        )
+        if rm:
+            vals[rm.group(1)] = float(rm.group(2))
+            continue
         m = re.match(r"\s*constexpr\s+(?:int|float|size_t)\s+(.+);", line)
         if not m:
             continue
@@ -150,23 +160,30 @@ def parse_shipped_params(cpp_path: Path = CHINESE_CPP) -> CoreParams:
             )
             if am:
                 vals[am.group(1)] = float(am.group(2))
-    missing = [k for k in _REQUIRED_CONSTS if k not in vals]
+
+    def get_const(rs_name: str, cpp_name: str) -> float | None:
+        if rs_name in vals:
+            return vals[rs_name]
+        return vals.get(cpp_name)
+
+    missing = [rs for rs, cpp in _REQUIRED_CONSTS if get_const(rs, cpp) is None]
     if missing:
         raise RuntimeError(
-            f"Failed to parse ranking constants from {cpp_path}: missing {', '.join(missing)}"
+            f"Failed to parse ranking constants from {src_path}: missing {', '.join(missing)}"
         )
+    fix_lead = get_const("FIX_LEAD", "kFixLead")
     return CoreParams(
-        scored=int(vals["kScored"]),
-        rank_weight=vals["kRankWeight"],
-        own_rank=vals["kOwnRank"],
-        alone_rank_weight=vals["kAloneRankWeight"],
-        alone_own_penalty=vals["kAloneOwnPenalty"],
-        plain=int(vals["kPlain"]),
-        plain_weight=vals["kPlainWeight"],
-        own_plain_weight=vals["kOwnPlainWeight"],
-        typos=int(vals["kTypos"]),
-        fix_lead=vals["kFixLead"],
-        fix_floor=vals["kFixFloor"],
+        scored=int(get_const("SCORED", "kScored")),
+        rank_weight=float(get_const("RANK_WEIGHT", "kRankWeight")),
+        own_rank=float(get_const("OWN_RANK", "kOwnRank")),
+        alone_rank_weight=float(get_const("ALONE_RANK_WEIGHT", "kAloneRankWeight")),
+        alone_own_penalty=float(get_const("ALONE_OWN_PENALTY", "kAloneOwnPenalty")),
+        plain=int(get_const("PLAIN_TOP", "kPlain")),
+        plain_weight=float(get_const("PLAIN_WEIGHT", "kPlainWeight")),
+        own_plain_weight=float(get_const("OWN_PLAIN_WEIGHT", "kOwnPlainWeight")),
+        typos=int(get_const("TYPOS", "kTypos")),
+        fix_lead=float(fix_lead) if fix_lead is not None else CoreParams().fix_lead,
+        fix_floor=float(get_const("FIX_FLOOR", "kFixFloor")),
     )
 
 

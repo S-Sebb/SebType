@@ -4046,6 +4046,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sebtype-bench"
+version = "0.1.0"
+dependencies = [
+ "sebtype-core",
+ "sebtype-english",
+ "sebtype-japanese",
+ "sebtype-lm",
+ "sebtype-pinyin",
+]
+
+[[package]]
 name = "sebtype-capi"
 version = "0.1.0"
 dependencies = [

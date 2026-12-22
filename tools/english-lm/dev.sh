@@ -19,9 +19,11 @@ wait_all() {
   for pid in "$@"; do wait "$pid" || failed=1; done
   ((failed == 0)) || { echo "dev.sh: a harness run failed" >&2; return 1; }
 }
-build=$run/harness-build
-cmake -S $here -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release > "$run/dev/build.log"
-build_lock 30 english-lm-dev ninja -C "$build" -j "$BUILD_JOBS" english-sebtype >> "$run/dev/build.log"
+build=target/release
+fedora_container -w "$(pwd -P)"
+# shellcheck disable=SC2154  # container: set by fedora_container
+build_lock 30 english-lm-dev "${container[@]}" env CARGO_BUILD_JOBS="$BUILD_JOBS" \
+  cargo build --release --locked -p sebtype-bench --bin english-sebtype > "$run/dev/build.log" 2>&1
 out=$run/dev/out
 mkdir -p "$out" && rm -f "$out"/* "$run"/dev/*.dump
 pids=()

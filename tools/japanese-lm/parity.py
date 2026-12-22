@@ -1,8 +1,11 @@
-"""Checks an exported Japanese .sblm model (through engines/sebtype-lm/ja_lm.cpp via ja_lm_test)
+"""Checks an exported Japanese .sblm model (through crates/sebtype-lm/src/ja_lm.rs via ja_lm_test)
 against its SebType-Next PyTorch checkpoint (in Q4_0 body + Q4_0 N-gram + Q8_0 emb fake-quant mode)
-on CPU (#565, #790).
+on CPU (#565, #790, #870).
 
-  parity.py CKPT.pt_OR_DIR SBLM_PATH JA_LM_TEST_BIN [TOKENIZER.model]
+  parity.py CKPT.pt_OR_DIR SBLM_PATH [JA_LM_TEST_BIN] [TOKENIZER.model]
+
+If JA_LM_TEST_BIN is omitted or "-", defaults to target/release/ja_lm_test (built with
+`cargo build --release --locked -p sebtype-bench --bin ja_lm_test`).
 
 Verifies:
 1. Conditional score() parity across homophones, hiragana-stay greetings, katakana, partial
@@ -170,9 +173,17 @@ def run_sblm_plain(
     return out
 
 
+DEFAULT_JA_LM_TEST = Path(__file__).resolve().parents[2] / "target/release/ja_lm_test"
+
+
 def main(
-    ckpt: str, sblm_path: str, ja_lm_test: str, tokenizer: str | None = None
+    ckpt: str,
+    sblm_path: str,
+    ja_lm_test: str | None = None,
+    tokenizer: str | None = None,
 ) -> bool:
+    if not ja_lm_test or ja_lm_test == "-":
+        ja_lm_test = str(DEFAULT_JA_LM_TEST)
     torch.set_num_threads(8)
     tok_path = _find_tokenizer(ckpt, tokenizer)
     sp = spm.SentencePieceProcessor(model_file=str(tok_path))

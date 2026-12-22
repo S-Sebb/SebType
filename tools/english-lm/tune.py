@@ -22,8 +22,8 @@ from pathlib import Path
 # % of correct words changed. Today's stack changes 0.3 % on the dev sets and on the harness's; a third of that
 # leaves room for the harness's 1,000 words, where one word is 0.1 %.
 MAX_CHANGED = 0.1
-SCORER = Path(__file__).resolve().parents[2] / "engines/sebtype-lm/sebtype_lm.cpp"
-CONST = dict(re.findall(r"constexpr float (\w+) = ([\d.e-]+)f;", SCORER.read_text()))
+SCORER = Path(__file__).resolve().parents[2] / "crates/sebtype-lm/src/en_lm.rs"
+CONST = dict(re.findall(r"const (\w+): f32 = ([\d.eE+-]+);", SCORER.read_text()))
 MIN_DECODER_SCORE, MAX_DECODER_SCORE = (
     float(CONST["MIN_DECODER_SCORE"]),
     float(CONST["MAX_DECODER_SCORE"]),

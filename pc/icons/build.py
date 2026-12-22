@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Writes SebType's tray icons ("Picnic Keycap", #63 / #863): pc/icons/<size>/<state>.png,
-pc/icons/scalable/<state>.svg, and core/include/sebtype/keycap.h.
+pc/icons/scalable/<state>.svg, core/include/sebtype/keycap.h, and crates/sebtype-core/src/keycap.rs.
 
 ONE single vector master (keycap_svg(48, ...), written as pc/icons/scalable/<state>.svg) produces EVERY
 tray size (16 to 66 px, SIZES), guaranteeing 100 % identical silhouette, proportions, blush cheeks, skirt,
@@ -526,6 +526,7 @@ def check(S, state, im):
 
 
 KEYCAP_H = HERE.parents[1] / "core/include/sebtype/keycap.h"
+KEYCAP_RS = HERE.parents[1] / "crates/sebtype-core/src/keycap.rs"
 
 
 def keycap_header():
@@ -554,11 +555,35 @@ constexpr uint32_t base(std::string_view icon) {{
 """
 
 
-# --check: only checks the PNGs, scalable SVGs and keycap.h (exit 1 on a problem); otherwise draws them all
-# and writes keycap.h, then checks them.
+def keycap_rs():
+    """The key's skirt colours for Rust (`crates/sebtype-core/src/keycap.rs`, #476, #870)."""
+    hex_ = lambda c: "0x" + c[1:].lower()
+    grouped = {}
+    for state, (lang, _) in STATES.items():
+        grouped.setdefault(lang, []).append(state)
+    arms = "".join(
+        f"        {' | '.join(f'{s!r}'.replace('\x27', '"') for s in states)} => {hex_(PALETTE[lang][4])},\n"
+        for lang, states in grouped.items()
+    )
+    return f"""// SebType's tray key (Picnic Keycap, #63 / #863): its base skirt colours, for the switch popup's
+// pill border (#476). Written by pc/icons/build.py from its own: change them there. Apache-2.0, SebType.
+
+/// The base skirt colour of the tray key `pc/icons/<size>/<icon>.png`: its language's, grey while
+/// not ready; else the Picnic cocoa outline.
+pub fn base(icon: &str) -> u32 {{
+    match icon {{
+{arms}        _ => {hex_(OUTLINE)},
+    }}
+}}
+"""
+
+
+# --check: only checks the PNGs, scalable SVGs, keycap.h and keycap.rs (exit 1 on a problem);
+# otherwise draws them all and writes keycap.h and keycap.rs, then checks them.
 if __name__ == "__main__":
     if "--check" not in sys.argv:
         KEYCAP_H.write_text(keycap_header())
+        KEYCAP_RS.write_text(keycap_rs())
         (HERE / "scalable").mkdir(exist_ok=True)
         for state, (lang, g) in STATES.items():
             (HERE / "scalable" / f"{state}.svg").write_text(
@@ -581,6 +606,8 @@ if __name__ == "__main__":
             bad.append(f"scalable/{state}.svg: not what build.py draws: run it")
     if KEYCAP_H.read_text() != keycap_header():
         bad.append(f"{KEYCAP_H.name}: not written from these colours")
+    if not KEYCAP_RS.exists() or KEYCAP_RS.read_text() != keycap_rs():
+        bad.append(f"{KEYCAP_RS.name}: not written from these colours")
     print(
         "\n".join(bad)
         or f"{len(STATES) * len(SIZES)} drawings rendered from the single scalable master and verified"

@@ -15,7 +15,10 @@ out=$TASK_OUT/english/$run
 # The whole run holds this machine's build lock, under its CPU and memory caps. Only the results' paths
 # go to stdout: the lock's own messages go to stderr.
 if [[ ! ${ENGLISH_IN_LOCK:-} ]]; then
-  build_lock 90 english-harness env ENGLISH_IN_LOCK=1 $here/bench.sh "$@" >&2
+  fedora_container -w "$(pwd -P)"
+  # shellcheck disable=SC2154  # container: set by fedora_container
+  build_lock 90 english-harness "${container[@]}" env ENGLISH_IN_LOCK=1 \
+    ISSUE="${ISSUE:-}" SEBTYPE_MODEL="${SEBTYPE_MODEL:-}" $here/bench.sh "$@" >&2
   ls "$out"/*.tsv "$out"/*.log
   echo "$out/summary.json"
   exit
@@ -23,15 +26,13 @@ fi
 
 mkdir -p "$out"
 rm -f "$out"/*.tsv
-build=$here/build
+build=target/release
 # SebType's own model: the committed one (engines/sebtype-lm/english.sblm), or SEBTYPE_MODEL, an .sblm file on
 # this machine (tools/english-lm).
 model=${SEBTYPE_MODEL:-engines/sebtype-lm/english.sblm}
-cmake -S $here -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  > "$out/build.log"
-ninja -C $build -j "$BUILD_JOBS" english-core >> "$out/build.log"
+CARGO_BUILD_JOBS="$BUILD_JOBS" cargo build --release --locked -p sebtype-bench --bin english-core > "$out/build.log" 2>&1
 
-# core is SebType's English engine (core/src/english.cpp + native C++20 decoder on data/en-dict/en_US.dict),
+# core is SebType's pure-Rust English engine (crates/sebtype-english + sebtype-lm on data/en-dict/en_US.dict),
 # gated by score.py --bar against today.json.
 stacks=(
   "core english-core $here/layout.tsv data/en-dict/en_US.dict $model"

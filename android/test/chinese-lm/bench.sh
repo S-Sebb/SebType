@@ -29,8 +29,10 @@ here=android/test/chinese-lm
 if [[ ! ${CHINESE_IN_LOCK:-} ]]; then
   dict=${CHINESE_PINYIN_DICT:-data/chinese/zh.dict}
   dict_real=$(realpath -e "$dict") || { echo "preflight: CHINESE_PINYIN_DICT not found: $dict" >&2; exit 1; }
+  fedora_container -w "$(pwd -P)"
   # Only the results' paths go to stdout: each set's, which score.py --compare reads, and the summary's last.
-  build_lock 120 chinese-harness env CHINESE_IN_LOCK=1 ISSUE="${ISSUE:-}" \
+  # shellcheck disable=SC2154  # container: set by fedora_container
+  build_lock 120 chinese-harness "${container[@]}" env CHINESE_IN_LOCK=1 ISSUE="${ISSUE:-}" \
     CHINESE_CORE="${CHINESE_CORE:-}" CHINESE_MODEL_STACK="${CHINESE_MODEL_STACK:-}" \
     CHINESE_REF="${CHINESE_REF:-}" CHINESE_REF_BEAM="${CHINESE_REF_BEAM:-}" \
     CHINESE_PINYIN_DICT="$dict_real" CHINESE_PINYIN_OPTIONS="${CHINESE_PINYIN_OPTIONS:-}" \
@@ -59,18 +61,15 @@ mkdir -p "$out"
 rm -f "$out"/*.tsv "$out"/*.keys "$out"/*.dump
 work=$(mktemp -d "$SCRATCH/cache/chinese-bench.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-# The build stays between runs (tune.py runs the dev sets many times), one per checkout: CMake ties a build
-# folder to its source folder.
-build=$TASK_OUT/chinese/build-$(pwd -P | sha256sum | head -c 8)
+build=target/release
 
-cmake -S $here -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release > "$out/build.log"
-ninja -C "$build" -j "$BUILD_JOBS" zhbench zh_lm_test >> "$out/build.log"
+CARGO_BUILD_JOBS="$BUILD_JOBS" cargo build --release --locked -p sebtype-bench --bin zhbench --bin zh_lm_test > "$out/build.log" 2>&1
 [[ $model ]] && "$build/zh_lm_test" "$model" | tee -a "$out/test.log" >&2
 [[ ${CHINESE_REF:-} ]] && "$build/zh_lm_test" "$CHINESE_REF" | tee -a "$out/test.log" >&2
 
 # Fixed UTC clock for PinyinEngine's date/time shortcuts (#564): otherwise wall-clock time changes
 # sj/dt/ts/xq/rq/nl candidates between runs.
-export TZ=UTC SEBTYPE_PINYIN_FIXED_TIME=1735689600
+export TZ=UTC SEBTYPE_PINYIN_FIXED_TIME=1735689600 SEBTYPE_FIXED_NOW=1735689600
 
 read -ra pinyin_options <<< "${CHINESE_PINYIN_OPTIONS:-}"
 
