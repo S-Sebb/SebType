@@ -38,6 +38,7 @@ SEBTYPE_CACHE=$CACHE/sebtype
 SEBTYPE_SOURCES=(VERSION Cargo.toml Cargo.lock core linux pc/icons pc/linux/setup-ime.sh pc/configurator
   crates/sebtype-core/Cargo.toml crates/sebtype-core/src
   crates/sebtype-english/Cargo.toml crates/sebtype-english/src
+  crates/sebtype-japanese/Cargo.toml crates/sebtype-japanese/src
   crates/sebtype-lm/Cargo.toml crates/sebtype-lm/src
   crates/sebtype-wubi/Cargo.toml crates/sebtype-wubi/src
   sync-server/Cargo.toml sync-server/src android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png

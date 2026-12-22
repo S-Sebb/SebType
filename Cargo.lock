@@ -4075,6 +4075,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sebtype-japanese"
+version = "0.1.0"
+dependencies = [
+ "sebtype-core",
+ "sebtype-lm",
+]
+
+[[package]]
 name = "sebtype-lm"
 version = "0.1.0"
 

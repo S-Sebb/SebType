@@ -1,0 +1,10 @@
+[package]
+name = "sebtype-japanese"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "SebType 日本語 Kana-Kanji engine and LM wrapper: zero-copy ja.dict reader, romaji FSM, lattice decoder, learning store, JapaneseEngine, and with_japanese_model (#565, #870)"
+
+[dependencies]
+sebtype-core = { path = "../sebtype-core" }
+sebtype-lm = { path = "../sebtype-lm" }
