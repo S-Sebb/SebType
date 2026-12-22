@@ -239,8 +239,8 @@ for o in horizontal vertical no-pinyin-row ja switch switch-en switch-ja switch-
   read -r size pink flat gap border fill icon round < <([[ $o == switch-then-type ]] && export SWITCH=1; python3 "$here/candidate-window.py" "$out/configurator-picnic-$o.png" "${keys[@]}")
   kill $f; wait $f
   # The switch popup is a pill, the language with Windows' margin round it and no pig's room, in the box's
-  # cream with a border of the tray key's colour, as pc/icons/build.py wrote it for C++ (#476).
-  key=$(sed -n "s/.*\"${icon#sebtype-}\") return 0x\(.*\);/\1/p" "$here/../../core/include/sebtype/keycap.h")
+  # cream with a border of the tray key's colour, as pc/icons/build.py wrote it for Rust (#476, #870).
+  key=$(sed -n "s/.*\"${icon#sebtype-}\".* => 0x\([0-9a-fA-F]*\),/\1/p" "$here/../../crates/sebtype-core/src/keycap.rs")
   if [[ $o == switch* && $o != *-then-* ]]; then
     if [[ ${flat:-0} == 1 && ${round:-0} == 1 && ${gap#-} -le 3 && -n $key && $border == "$key" && $fill == "$cream" ]]
     then echo "$o ok: $size round pill, $gap px more room left of the text, #$fill in #$border as $icon"

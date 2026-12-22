@@ -7,8 +7,8 @@
 #   android/test/japanese-lm/bench.sh --dev DEV_DIR OUT_DIR [STACK...]
 #
 # Default STACK list: ja-pc ja-touch. Each job gets a fresh temporary user profile, TZ=UTC, and
-# LD_PRELOAD=libfixed_clock.so (freezing wall-clock time to 2025-01-01T00:00:00Z while leaving
-# CLOCK_MONOTONIC untouched for real latency timing) for strict 0-diff reproducibility across runs.
+# SEBTYPE_FIXED_NOW=1735689600 (freezing wall-clock timestamps to 2025-01-01T00:00:00Z while leaving
+# monotonic latency timing untouched) for strict 0-diff reproducibility across runs.
 #
 # Writes each stack's results per set and score.py's summary to ~/scratch/SebType/<issue>/japanese/RUN_NAME/
 # and prints the result paths, summary.json last.
@@ -23,16 +23,7 @@ if (($# == 0)); then
 fi
 
 if [[ ! ${JAPANESE_IN_CONTAINER:-} ]]; then
-  fedora_container
-  ((${#container[@]})) ||
-    { echo "preflight: the Japanese harness runs only on yanglab16, in its pinned Fedora container" >&2; exit 1; }
-  dockerfile="FROM ${container[-1]}
-RUN dnf -y --setopt=throttle=35M install cmake ninja-build && dnf clean all"
-  image=localhost/sebtype-fedora-ja:$(sha256sum <<<"$dockerfile" | head -c 12)
-  if ! podman image exists "$image"; then
-    podman build -q -t "$image" -f - "$CACHE" <<<"$dockerfile" >/dev/null
-  fi
-  container=("${container[@]:0:${#container[@]}-1}" -w "$(pwd -P)" "$image")
+  fedora_container -w "$(pwd -P)"
 
   want_lm=0
   if [[ ${1:-} == --dev ]]; then
@@ -51,6 +42,7 @@ RUN dnf -y --setopt=throttle=35M install cmake ninja-build && dnf clean all"
   if ((want_lm)); then
     default_jobs=1
   fi
+  # shellcheck disable=SC2154  # container: set by fedora_container
   build_lock 10 japanese-harness "${container[@]}" \
     env JAPANESE_IN_CONTAINER=1 ISSUE="${ISSUE:-}" \
     JA_DICT="${JA_DICT:-}" JA_MODEL="${JA_MODEL:-}" JA_MODEL_OPTIONS="${JA_MODEL_OPTIONS:-}" \
@@ -114,21 +106,20 @@ ja_dict=${JA_DICT:-data/japanese/ja.dict}
 [[ -s $ja_dict ]] || { echo "bench.sh: ja.dict missing at $ja_dict" >&2; exit 1; }
 
 ja_model=${JA_MODEL:-engines/sebtype-lm/japanese.sblm}
-cmake_lm_args=(-DSEBTYPE_HARNESS_JA_LM=OFF)
 if ((need_ja_lm)); then
   [[ -s $ja_model ]] || { echo "bench.sh: japanese.sblm missing at $ja_model" >&2; exit 1; }
-  cmake_lm_args=(-DSEBTYPE_HARNESS_JA_LM=ON)
 fi
 
-build=$TASK_OUT/japanese/build-$(pwd -P | sha256sum | head -c 8)
-cmake -S "$here" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  "${cmake_lm_args[@]}" >> "$out/build.log" 2>&1
-ninja -C "$build" -j "$BUILD_JOBS" jabench fixed_clock >> "$out/build.log" 2>&1
+build=${CARGO_TARGET_DIR:-target}/release
+CARGO_BUILD_JOBS="$BUILD_JOBS" cargo build --release --locked -p sebtype-bench --bin jabench --bin ja_lm_test >> "$out/build.log" 2>&1
+if ((need_ja_lm)) && [[ $(realpath -m "$ja_model") == $(realpath -m "engines/sebtype-lm/japanese.sblm") ]]; then
+  "$build/ja_lm_test" "$ja_model" | tee -a "$out/test.log" >&2
+fi
 
 work=$(mktemp -d "$SCRATCH/cache/japanese-bench.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-export TZ=UTC
+export TZ=UTC SEBTYPE_FIXED_NOW=1735689600
 export JA_DICT="$ja_dict"
 export JA_MODEL="$ja_model"
 export JA_MODEL_OPTIONS="${JA_MODEL_OPTIONS:-}"
@@ -187,8 +178,7 @@ run_job() {
   if [[ $kind == ctx-multiturn* ]]; then
     opts+=(session=1)
   fi
-  LD_PRELOAD="$build_dir/libfixed_clock.so" \
-    "$build_dir/jabench" "$prof" "$set_path" "$out_dir/$stack.$name.tsv" "${opts[@]}" \
+  "$build_dir/jabench" "$prof" "$set_path" "$out_dir/$stack.$name.tsv" "${opts[@]}" \
     2>> "$out_dir/run.log"
 }
 export -f run_job

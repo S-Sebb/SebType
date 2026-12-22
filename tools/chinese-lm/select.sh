@@ -28,13 +28,15 @@ stamp_inputs() {
       "$ckpt" "$(dirname "$ckpt")/config.json" "$tok" \
       "$here/export.sh" "$repo/tools/sebtype-lm/export_sblm.py" "$repo/tools/sebtype-lm/sebtype_next.py" \
       "$bench" "$repo/android/test/chinese-lm/score.py" \
-      "$repo/core/src/chinese.cpp" "$repo/core/include/sebtype/hosts.h" \
-      "$repo/core/src/pinyin.cpp" "$repo/core/src/pinyin_dict.cpp" "$repo/core/src/pinyin_lattice.cpp" "$repo/core/src/pinyin_store.cpp" \
-      "$repo/data/chinese/zh.dict" \
-      "$repo/engines/sebtype-lm/cjk_context.h" "$repo/engines/sebtype-lm/zh_lm.h" "$repo/engines/sebtype-lm/zh_lm.cpp"; do
+      "$repo/Cargo.toml" "$repo/Cargo.lock" \
+      "$repo/data/chinese/zh.dict"; do
       [[ -f $f ]] && sha256sum "$f"
     done
-    for d in "$run/dev" "$repo/android/test/chinese-lm/src" "$repo/engines/sebtype-lm/rt"; do
+    for d in "$run/dev" \
+      "$repo/crates/sebtype-core/src" \
+      "$repo/crates/sebtype-lm/src" \
+      "$repo/crates/sebtype-pinyin/src" \
+      "$repo/crates/sebtype-bench/src"; do
       [[ -d $d ]] || continue
       find -L "$d" -type f | LC_ALL=C sort | while IFS= read -r p; do
         printf '%s\n' "${p#"$d"/}"

@@ -20,6 +20,8 @@ on:
       - pc/icons/**
       - pc/linux/setup-ime.sh
       - pc/configurator/**
+      - crates/sebtype-bench/Cargo.toml
+      - crates/sebtype-bench/src/**
       - crates/sebtype-capi/Cargo.toml
       - crates/sebtype-capi/src/**
       - crates/sebtype-capi/include/**

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The Chinese harness (#259, #564, 4-tier overhaul): runs PinyinEngine alone (data/chinese/zh.dict) and
-# the keyboard's own code (core/src/chinese.cpp around PinyinEngine, #264) alongside the reference model
+# the keyboard's own code (crates/sebtype-pinyin/src/chinese.rs around PinyinEngine, #264) alongside the reference model
 # on every set in sets/manifest.tsv, twice, checks that the two runs agree and that the keyboard's 中文
 # passes the quality bar (score.py --bar, #557).
 #
@@ -44,8 +44,12 @@ elif git cat-file -e "$ref_rev:engines/sebtype-lm/chinese.sblm" 2>/dev/null; the
   ref=$out/chinese/reference.sblm
   git show "$ref_rev:engines/sebtype-lm/chinese.sblm" > "$ref" ||
     { echo "preflight: could not extract reference model at $ref_rev"; exit 1; }
-  ref_beam=$(git show "$ref_rev:core/src/chinese.cpp" | sed -n 's/.*kBeam = \([0-9][0-9]*\).*/\1/p' | head -1)
-  [[ $ref_beam ]] || { echo "preflight: could not read kBeam at $ref_rev"; exit 1; }
+  if git cat-file -e "$ref_rev:crates/sebtype-pinyin/src/chinese.rs" 2>/dev/null; then
+    ref_beam=$(git show "$ref_rev:crates/sebtype-pinyin/src/chinese.rs" | sed -n 's/^const BEAM: i32 = \([0-9][0-9]*\);.*/\1/p' | head -1)
+  else
+    ref_beam=$(git show "$ref_rev:core/src/chinese.cpp" | sed -n 's/.*kBeam = \([0-9][0-9]*\).*/\1/p' | head -1)
+  fi
+  [[ $ref_beam ]] || { echo "preflight: could not read BEAM/kBeam at $ref_rev"; exit 1; }
 else
   echo "preflight: no engines/sebtype-lm/chinese.sblm at $ref_rev (set SEBTYPE_ZH_BASELINE=SUMMARY.json)"
   exit 1

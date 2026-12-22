@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The English quality harness (#231, #789): runs SebType's English engine (core/src/english.cpp, native C++20
-# decoder + SebType's model) on the test sets in sets/, twice, checks that the two runs agree and that the
+# The English quality harness (#231, #789, #870): runs SebType's English engine (crates/sebtype-english, pure-Rust
+# decoder + sebtype-lm) on the test sets in sets/, twice, checks that the two runs agree and that the
 # keyboard's English passes the quality bar against today.json (frozen 2026-11-17 baseline + #556 floors).
 #
 #   android/test/english/run.sh

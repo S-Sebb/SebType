@@ -1,0 +1,38 @@
+[package]
+name = "sebtype-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+description = "SebType offline evaluation harnesses and LM parity tools (zhbench, zh_lm_test, jabench, ja_lm_test, english-core, english-sebtype) (#870)"
+
+[dependencies]
+sebtype-core = { path = "../sebtype-core" }
+sebtype-english = { path = "../sebtype-english" }
+sebtype-japanese = { path = "../sebtype-japanese" }
+sebtype-lm = { path = "../sebtype-lm" }
+sebtype-pinyin = { path = "../sebtype-pinyin" }
+
+[[bin]]
+name = "zhbench"
+path = "src/bin/zhbench.rs"
+
+[[bin]]
+name = "zh_lm_test"
+path = "src/bin/zh_lm_test.rs"
+
+[[bin]]
+name = "jabench"
+path = "src/bin/jabench.rs"
+
+[[bin]]
+name = "ja_lm_test"
+path = "src/bin/ja_lm_test.rs"
+
+[[bin]]
+name = "english-core"
+path = "src/bin/english_core.rs"
+
+[[bin]]
+name = "english-sebtype"
+path = "src/bin/english_sebtype.rs"

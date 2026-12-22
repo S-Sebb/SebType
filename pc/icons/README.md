@@ -3,7 +3,7 @@
 SebType's input-method status icons ("Picnic Keycap", #63 / #863): EN for the US layout, 中, あ, ア,
 and **a** in the English mode of Chinese or Japanese, which becomes **A** while Caps Lock is on.
 
-`<size>/<state>.png`, `scalable/<state>.svg`, and `core/include/sebtype/keycap.h` come from `build.py` (needs
+`<size>/<state>.png`, `scalable/<state>.svg`, `core/include/sebtype/keycap.h`, and `crates/sebtype-core/src/keycap.rs` come from `build.py` (needs
 Pillow, `fontTools`, pycairo, CairoSVG, numpy and the Noto Sans CJK VF fonts; set `SEBTYPE_NOTO_CJK` to override
 the default Fedora font path):
 
@@ -31,7 +31,7 @@ python3 pc/icons/build.py
   `!` inside the circle at `<= 24 px` so the tiny badge symbol stays legible without changing the icon style.
 
 The build (`--check`) fails if:
-- any `<size>/<state>.png`, `scalable/<state>.svg`, or `core/include/sebtype/keycap.h` doesn't match what
+- any `<size>/<state>.png`, `scalable/<state>.svg`, `core/include/sebtype/keycap.h`, or `crates/sebtype-core/src/keycap.rs` doesn't match what
   `build.py` draws;
 - a PNG isn't left-right symmetric (leaving out the asymmetric shine, glint, status badge, and asymmetric glyphs;
   `中` and `A` are mirror-exact);

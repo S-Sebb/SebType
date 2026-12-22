@@ -117,6 +117,13 @@ fn has_control_char(s: &str) -> bool {
 }
 
 fn now_unix_sec() -> i64 {
+    if let Ok(v) = std::env::var("SEBTYPE_FIXED_NOW") {
+        if let Ok(t) = v.parse::<i64>() {
+            if t >= 0 {
+                return t;
+            }
+        }
+    }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)

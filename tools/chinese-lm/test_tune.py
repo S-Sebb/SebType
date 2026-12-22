@@ -1,4 +1,4 @@
-"""Unit tests for tools/chinese-lm/tune.py's core/src/chinese.cpp simulator and tuner (#572)."""
+"""Unit tests for tools/chinese-lm/tune.py's crates/sebtype-pinyin/src/chinese.rs simulator and tuner (#572)."""
 
 import json
 import tempfile
@@ -89,22 +89,22 @@ def make_item(
 
 
 class TestTuneCore(unittest.TestCase):
-    def test_parse_shipped_params_matches_chinese_cpp(self):
+    def test_parse_shipped_params_matches_chinese_rs(self):
         p = tune.parse_shipped_params()
-        src = tune.CHINESE_CPP.read_text(encoding="utf-8")
-        self.assertIn(f"kRankWeight = {p.rank_weight:g}f", src)
-        self.assertIn(f"kPlainWeight = {p.plain_weight:g}f", src)
-        self.assertIn(f"kOwnPlainWeight = {p.own_plain_weight:g}f", src)
+        src = tune.CHINESE_RS.read_text(encoding="utf-8")
+        self.assertIn(f"const RANK_WEIGHT: f32 = {p.rank_weight:g};", src)
+        self.assertIn(f"const PLAIN_WEIGHT: f32 = {p.plain_weight:g};", src)
+        self.assertIn(f"const OWN_PLAIN_WEIGHT: f32 = {p.own_plain_weight:g};", src)
         self.assertEqual(p.scored, 4)
-        self.assertEqual(p.plain, 3)
+        self.assertEqual(p.plain, 5)
         self.assertEqual(p.typos, 2)
         with tempfile.TemporaryDirectory() as tmp:
-            bad = Path(tmp) / "incomplete.cpp"
-            bad.write_text("constexpr int kScored = 4;\n", encoding="utf-8")
+            bad = Path(tmp) / "incomplete.rs"
+            bad.write_text("const SCORED: i32 = 4;\n", encoding="utf-8")
             with self.assertRaises(RuntimeError):
                 tune.parse_shipped_params(bad)
             with self.assertRaises(FileNotFoundError):
-                tune.parse_shipped_params(Path(tmp) / "missing.cpp")
+                tune.parse_shipped_params(Path(tmp) / "missing.rs")
 
     def test_tree_max_caps_expanded_scored_batch(self):
         # 10 completely distinct 30-char candidates exceed zh_lm's TREE_MAX=240 after the 8th (8*30=240).

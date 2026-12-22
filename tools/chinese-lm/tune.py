@@ -1,12 +1,12 @@
 """Tunes Chinese LM ranking weights on the dev sets only (make_sets.py --dev), never on the test sets.
 
-Core mode (--core, #572 — simulates core/src/chinese.cpp's rank(), fix() and list()):
+Core mode (--core, #572 — simulates crates/sebtype-pinyin/src/chinese.rs's rank(), fix() and list()):
   python3 tools/chinese-lm/tune.py --core DEV_DIR DUMP_DIR... [options]
 
 Each DUMP_DIR holds bench.sh --dev's core stack output with coreDump=1 (core.dev-*.tsv and
 core.dev-*.tsv.dump, JSONL with conditional + plain scores, base-engine candidates,
 alone/word/misread/edits/learned flags, and optional fix candidate). Before tuning, tune.py verifies exact
-parity between its simulator at the shipped constants in core/src/chinese.cpp and the actual
+parity between its simulator at the shipped constants in crates/sebtype-pinyin/src/chinese.rs and the actual
 core.dev-*.tsv harness output across all typed dev sets.
 
 Legacy model-stack mode (simulates zhbench's model stack from model.dev-*.tsv.dump):
@@ -25,7 +25,10 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-CHINESE_CPP = Path(__file__).resolve().parents[2] / "core/src/chinese.cpp"
+CHINESE_RS = (
+    Path(__file__).resolve().parents[2] / "crates/sebtype-pinyin/src/chinese.rs"
+)
+CHINESE_CPP = CHINESE_RS  # backward-compatible alias for callers/tests
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,27 +123,34 @@ class CoreParams:
 
 
 _REQUIRED_CONSTS = (
-    "kScored",
-    "kRankWeight",
-    "kOwnRank",
-    "kAloneRankWeight",
-    "kAloneOwnPenalty",
-    "kPlain",
-    "kPlainWeight",
-    "kOwnPlainWeight",
-    "kTypos",
-    "kFixLead",
-    "kFixFloor",
+    ("SCORED", "kScored"),
+    ("RANK_WEIGHT", "kRankWeight"),
+    ("OWN_RANK", "kOwnRank"),
+    ("ALONE_RANK_WEIGHT", "kAloneRankWeight"),
+    ("ALONE_OWN_PENALTY", "kAloneOwnPenalty"),
+    ("PLAIN_TOP", "kPlain"),
+    ("PLAIN_WEIGHT", "kPlainWeight"),
+    ("OWN_PLAIN_WEIGHT", "kOwnPlainWeight"),
+    ("TYPOS", "kTypos"),
+    ("FIX_FLOOR", "kFixFloor"),
 )
 
 
-def parse_shipped_params(cpp_path: Path = CHINESE_CPP) -> CoreParams:
-    """Reads the shipped ranking constants directly from core/src/chinese.cpp."""
-    if not cpp_path.exists():
-        raise FileNotFoundError(f"Cannot read shipped constants: {cpp_path} not found")
-    src = cpp_path.read_text(encoding="utf-8")
+def parse_shipped_params(src_path: Path = CHINESE_RS) -> CoreParams:
+    """Reads the shipped ranking constants directly from crates/sebtype-pinyin/src/chinese.rs
+    (also accepts legacy C++ chinese.cpp files for backward compatibility)."""
+    if not src_path.exists():
+        raise FileNotFoundError(f"Cannot read shipped constants: {src_path} not found")
+    src = src_path.read_text(encoding="utf-8")
     vals: dict[str, float] = {}
     for line in src.splitlines():
+        rm = re.match(
+            r"\s*(?:pub\s+)?const\s+([A-Z][A-Z0-9_]*)\s*:\s*(?:i32|f32|usize)\s*=\s*([-+]?\d+(?:\.\d+)?)\s*;",
+            line,
+        )
+        if rm:
+            vals[rm.group(1)] = float(rm.group(2))
+            continue
         m = re.match(r"\s*constexpr\s+(?:int|float|size_t)\s+(.+);", line)
         if not m:
             continue
@@ -150,23 +160,30 @@ def parse_shipped_params(cpp_path: Path = CHINESE_CPP) -> CoreParams:
             )
             if am:
                 vals[am.group(1)] = float(am.group(2))
-    missing = [k for k in _REQUIRED_CONSTS if k not in vals]
+
+    def get_const(rs_name: str, cpp_name: str) -> float | None:
+        if rs_name in vals:
+            return vals[rs_name]
+        return vals.get(cpp_name)
+
+    missing = [rs for rs, cpp in _REQUIRED_CONSTS if get_const(rs, cpp) is None]
     if missing:
         raise RuntimeError(
-            f"Failed to parse ranking constants from {cpp_path}: missing {', '.join(missing)}"
+            f"Failed to parse ranking constants from {src_path}: missing {', '.join(missing)}"
         )
+    fix_lead = get_const("FIX_LEAD", "kFixLead")
     return CoreParams(
-        scored=int(vals["kScored"]),
-        rank_weight=vals["kRankWeight"],
-        own_rank=vals["kOwnRank"],
-        alone_rank_weight=vals["kAloneRankWeight"],
-        alone_own_penalty=vals["kAloneOwnPenalty"],
-        plain=int(vals["kPlain"]),
-        plain_weight=vals["kPlainWeight"],
-        own_plain_weight=vals["kOwnPlainWeight"],
-        typos=int(vals["kTypos"]),
-        fix_lead=vals["kFixLead"],
-        fix_floor=vals["kFixFloor"],
+        scored=int(get_const("SCORED", "kScored")),
+        rank_weight=float(get_const("RANK_WEIGHT", "kRankWeight")),
+        own_rank=float(get_const("OWN_RANK", "kOwnRank")),
+        alone_rank_weight=float(get_const("ALONE_RANK_WEIGHT", "kAloneRankWeight")),
+        alone_own_penalty=float(get_const("ALONE_OWN_PENALTY", "kAloneOwnPenalty")),
+        plain=int(get_const("PLAIN_TOP", "kPlain")),
+        plain_weight=float(get_const("PLAIN_WEIGHT", "kPlainWeight")),
+        own_plain_weight=float(get_const("OWN_PLAIN_WEIGHT", "kOwnPlainWeight")),
+        typos=int(get_const("TYPOS", "kTypos")),
+        fix_lead=float(fix_lead) if fix_lead is not None else CoreParams().fix_lead,
+        fix_floor=float(get_const("FIX_FLOOR", "kFixFloor")),
     )
 
 
@@ -374,7 +391,7 @@ def _tree_fits(texts: list[str]) -> list[bool]:
 def simulate_core(
     item: CoreItem, params: CoreParams, max_candidates: int = 13
 ) -> list[str]:
-    """Exact Python replay of core/src/chinese.cpp's rank() + fix() + list(max_candidates)."""
+    """Exact Python replay of crates/sebtype-pinyin/src/chinese.rs's rank() + fix() + list(max_candidates)."""
     misread_after = 2 * item.page_size
     rime_limit = max(max_candidates, misread_after)
     rime_visible = item.rime[:rime_limit]
@@ -723,7 +740,7 @@ def tune_core(
     min_top3_delta: float | None = 0.0,
     starts: list[CoreParams] | None = None,
 ) -> tuple[CoreParams, float, float, dict[str, dict[str, float]]]:
-    """Multi-start block coordinate search over core/src/chinese.cpp's ranking weights on dev sets."""
+    """Multi-start block coordinate search over crates/sebtype-pinyin/src/chinese.rs's ranking weights on dev sets."""
     _, shipped_t3, shipped_per = evaluate_core(sets, shipped)
     max_dump_scored = max_scored_in_dump(sets)
 
@@ -1217,12 +1234,12 @@ def run_legacy_mode(dev: str, dumps: list[str]) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        description="Tune Chinese LM ranking weights on dev sets (core/src/chinese.cpp or legacy zhbench model stack)."
+        description="Tune Chinese LM ranking weights on dev sets (crates/sebtype-pinyin/src/chinese.rs or legacy zhbench model stack)."
     )
     p.add_argument(
         "--core",
         action="store_true",
-        help="Simulate and tune core/src/chinese.cpp's rank()/fix()/list() from core.*.tsv.dump files.",
+        help="Simulate and tune crates/sebtype-pinyin/src/chinese.rs's rank()/fix()/list() from core.*.tsv.dump files.",
     )
     p.add_argument(
         "--stack",
