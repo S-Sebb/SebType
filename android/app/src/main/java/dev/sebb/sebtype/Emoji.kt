@@ -27,8 +27,10 @@ object Emoji {
 
     class Group(val name: String, val items: List<Item>)
 
+    internal class NameEntry(val text: String, val face: Boolean, var fallback: NameEntry? = null)
+
     @Volatile private var groups: List<Group>? = null
-    @Volatile private var byName: Map<String, String>? = null
+    @Volatile private var byName: Map<String, NameEntry>? = null
     private val glyphLock = Any()
     private var glyphPaint: Paint? = null
     private val glyphSupport = HashMap<String, Boolean>()
@@ -73,19 +75,12 @@ object Emoji {
     }
 
     /** Non-blocking lookup for [word]: returns null on cold start while [warmUp] is still loading. */
-    fun forWordIfLoaded(word: String): String? {
-        val names = byName ?: return null
-        val w = word.lowercase()
-        val hit = names[w] ?: names["$w face"] ?: return null
-        return hit.takeIf { hasGlyph(it) }
-    }
+    fun forWordIfLoaded(word: String): String? = byName?.let { lookupWord(it, word, ::hasGlyph) }
 
     /** The emoji an English [word] names: its CLDR name is the word, or the word and "face" ("cat" 🐈, "pig" 🐖) */
     fun forWord(context: Context, word: String): String? {
         val names = byName ?: loadByName(context).also { byName = it }
-        val w = word.lowercase()
-        val hit = names[w] ?: names["$w face"] ?: return null
-        return hit.takeIf { hasGlyph(it) }
+        return lookupWord(names, word, ::hasGlyph)
     }
 
     /** Releases the heavy picker groups table under memory pressure; [byName] stays lightweight (~100 KB). */
@@ -93,27 +88,46 @@ object Emoji {
         synchronized(this) { groups = null }
     }
 
-    private fun loadByName(context: Context): Map<String, String> {
-        val out = HashMap<String, String>(2560)
-        var inFaces = false
-        context.assets.open("emoji/emoji.txt").bufferedReader().useLines { lines ->
-            for (line in lines) {
-                if (line.startsWith("# ")) {
-                    inFaces = line.length == 2 + FACES.length && line.regionMatches(2, FACES, 0, FACES.length)
-                    continue
-                }
-                if (inFaces) continue
-                val t1 = line.indexOf('\t')
-                if (t1 <= 0) continue
-                val t2 = line.indexOf('\t', t1 + 1)
-                if (t2 <= t1 + 1) continue
-                val emoji = line.substring(0, t1)
-                val enName = line.substring(t1 + 1, t2).lowercase()
-                if (!out.containsKey(enName)) out[enName] = emoji
+    internal fun lookupWord(
+        names: Map<String, NameEntry>,
+        word: String,
+        supportsGlyph: (String) -> Boolean,
+    ): String? {
+        val w = word.lowercase()
+        fun pick(entry: NameEntry?): String? {
+            var cur = entry
+            while (cur != null) {
+                if (cur.face || supportsGlyph(cur.text)) return cur.text
+                cur = cur.fallback
             }
+            return null
+        }
+        return pick(names[w]) ?: pick(names["$w face"])
+    }
+
+    internal fun parseByName(lines: Sequence<String>): Map<String, NameEntry> {
+        val out = HashMap<String, NameEntry>(2560)
+        var inFaces = false
+        for (line in lines) {
+            if (line.startsWith("# ")) {
+                inFaces = line.length == 2 + FACES.length && line.regionMatches(2, FACES, 0, FACES.length)
+                continue
+            }
+            val t1 = line.indexOf('\t')
+            if (t1 <= 0) continue
+            val t2 = line.indexOf('\t', t1 + 1)
+            if (t2 <= t1 + 1) continue
+            val emoji = line.substring(0, t1)
+            val enName = line.substring(t1 + 1, t2).lowercase()
+            val existing = out[enName]
+            if (existing == null) out[enName] = NameEntry(emoji, inFaces)
+            else if (existing.fallback == null) existing.fallback = NameEntry(emoji, inFaces)
         }
         return out
     }
+
+    private fun loadByName(context: Context): Map<String, NameEntry> =
+        context.assets.open("emoji/emoji.txt").bufferedReader().useLines(::parseByName)
 
     /**
      * Today's search: the emoji a name or keyword equals [query], then those one starts with it, then those
@@ -233,6 +247,7 @@ class EmojiPanel(context: Context, private val texts: Texts, private val listene
     /** Each tab's group: -1 for the recent ones */
     private var groups = emptyList<Pair<Int, String>>()
     private var tones: Pair<RectF, Emoji.Item>? = null
+    private var trimmed = false
 
     override fun viewport() = height - tabsHeight
 
@@ -241,6 +256,7 @@ class EmojiPanel(context: Context, private val texts: Texts, private val listene
     }
 
     override fun onDraw(canvas: Canvas) {
+        if (trimmed && width > 0) rebuild(false)
         canvas.drawColor(Picnic.CLOTH)
         if (!results) {
             fill.color = Picnic.CREAM
@@ -257,8 +273,18 @@ class EmojiPanel(context: Context, private val texts: Texts, private val listene
         rebuild(false)
     }
 
+    /** Releases retained [Emoji.Item] references while hidden; rebuilt on next [open], [query], or draw. */
+    fun trimMemory() {
+        tones = null
+        starts = FloatArray(0)
+        groups = emptyList()
+        trimmed = true
+        setItems(emptyList(), 0f)
+    }
+
     private fun rebuild(keepScroll: Boolean) {
         if (width == 0) return
+        trimmed = false
         if (results) return showResults()
         val all = Emoji.groups(context)
         val byText = all.flatMap { it.items }.associateBy { it.text }

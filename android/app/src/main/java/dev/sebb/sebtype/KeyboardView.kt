@@ -281,6 +281,7 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
 
     fun trimKeyCache() {
         clearKeyCache()
+        invalidate()
     }
 
     fun release() {

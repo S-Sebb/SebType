@@ -316,6 +316,8 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         super.onTrimMemory(level)
         if (!inputShown && level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             Emoji.trimMemory()
+            emoji?.trimMemory()
+            emojiResults?.trimMemory()
             if (views) keyboard.trimKeyCache()
             NativeCore.post { trimMemory() }
         }

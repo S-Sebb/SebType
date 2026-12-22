@@ -2257,7 +2257,7 @@ TEST_F(EnglishTest, EmailDomainsFollowTheAt) {
 }
 
 TEST_F(EnglishTest, PunctuationAfterAPickJoinsTheWord) {  // #39
-  start("");
+  start("");  // disable LM (matches other non-LM EnglishTest cases now that english.sblm loads fast enough to race)
   type("hello");
   en->selectAt(indexOf("hello"));
   EXPECT_EQ(en->takeCommit(), "hello ");

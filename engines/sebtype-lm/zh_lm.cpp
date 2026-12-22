@@ -323,7 +323,7 @@ float Model::logNorm(const float *logits) const {
     for (int t = 0; t < split; ++t) top = std::max(top, logits[t]);
     for (int t = split + 1; t < mVocabSize; ++t) top = std::max(top, logits[t]);
     float sum = 0.0f;
-    // exp(-18) ~= 1.5e-8 < float32 ULP for sum >= 1.0; skips ~95% of expf calls with zero accuracy loss.
+    // exp(-18) ~= 1.5e-8 < float32 ULP for sum >= 1.0; skips ~95% of expf calls with negligible error (< 0.0002).
     const float cutoff = top - 18.0f;
     for (int t = 0; t < split; ++t) {
         if (logits[t] > cutoff) sum += std::exp(logits[t] - top);
