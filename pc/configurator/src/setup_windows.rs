@@ -47,6 +47,8 @@ mod win32 {
     const REG_EXPAND_SZ: u32 = 2;
     const REG_DWORD: u32 = 4;
     const ERROR_SUCCESS: u32 = 0;
+    const ERROR_FILE_NOT_FOUND: u32 = 2;
+    const ERROR_NO_MORE_ITEMS: u32 = 259;
 
     const SPI_SETLANGTOGGLE: u32 = 0x005B;
     const CRED_TYPE_GENERIC: u32 = 1;
@@ -322,10 +324,17 @@ mod win32 {
         }
     }
 
-    pub fn reg_enum_subkeys(root: HKEY, subkey: &str) -> Vec<String> {
-        let Some(key) = open_key(root, subkey, KEY_READ) else {
-            return Vec::new();
-        };
+    pub fn reg_enum_subkeys(root: HKEY, subkey: &str) -> io::Result<Vec<String>> {
+        let w = to_wide(subkey);
+        let mut h: HKEY = 0;
+        let rc = unsafe { RegOpenKeyExW(root, w.as_ptr(), 0, KEY_READ, &mut h) };
+        if rc == ERROR_FILE_NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        if rc != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(rc as i32));
+        }
+        let key = RegKey(h);
         let mut out = Vec::new();
         let mut idx = 0u32;
         loop {
@@ -343,13 +352,16 @@ mod win32 {
                     ptr::null_mut(),
                 )
             };
-            if rc != ERROR_SUCCESS {
+            if rc == ERROR_NO_MORE_ITEMS {
                 break;
+            }
+            if rc != ERROR_SUCCESS {
+                return Err(io::Error::from_raw_os_error(rc as i32));
             }
             out.push(String::from_utf16_lossy(&buf[..len as usize]));
             idx += 1;
         }
-        out
+        Ok(out)
     }
 
     pub fn update_toggle_keys() {
@@ -542,17 +554,17 @@ fn import_reg_key(file: &str) {
         .status();
 }
 
-fn find_mozc_product_code() -> Option<String> {
+fn find_mozc_product_code() -> io::Result<Option<String>> {
     const ROOT: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
-    for sub in win32::reg_enum_subkeys(HKEY_LOCAL_MACHINE, ROOT) {
+    for sub in win32::reg_enum_subkeys(HKEY_LOCAL_MACHINE, ROOT)? {
         let full = format!(r"{ROOT}\{sub}");
         if win32::reg_get_string(HKEY_LOCAL_MACHINE, &full, "DisplayName").as_deref()
             == Some("Mozc")
         {
-            return Some(sub);
+            return Ok(Some(sub));
         }
     }
-    None
+    Ok(None)
 }
 
 // ============================================================================
@@ -606,7 +618,7 @@ fn run_machine(undo: bool, want: &[String]) -> Result<(), String> {
 
     // Remove legacy SebType-installed Mozc (before #190)
     if let (Some(product), Some(installed)) = (
-        find_mozc_product_code(),
+        find_mozc_product_code().map_err(|e| e.to_string())?,
         win32::reg_get_string(HKEY_LOCAL_MACHINE, MACHINE_KEY, "Mozc"),
     ) {
         if !installed.is_empty() {
@@ -618,7 +630,7 @@ fn run_machine(undo: bool, want: &[String]) -> Result<(), String> {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
-            if find_mozc_product_code().is_some() {
+            if find_mozc_product_code().map_err(|e| e.to_string())?.is_some() {
                 return Err("Mozc is still installed".into());
             }
             win32::reg_delete_value(HKEY_LOCAL_MACHINE, MACHINE_KEY, "Mozc");
@@ -711,10 +723,11 @@ fn create_initial_state(paths: &UserPaths, snap: &WinSnapshot) -> io::Result<Win
         reg_backups.push(f);
     }
     let skip_clsids = [WIN_CLSID, WIN_EN_CLSID, WIN_WEASEL_CLSID, WIN_MOZC_CLSID];
-    let tip_keys: Vec<String> = win32::reg_enum_subkeys(HKEY_CURRENT_USER, r"Software\Microsoft\CTF\TIP")
-        .into_iter()
-        .filter(|k| !skip_clsids.iter().any(|s| k.eq_ignore_ascii_case(s)))
-        .collect();
+    let tip_keys: Vec<String> =
+        win32::reg_enum_subkeys(HKEY_CURRENT_USER, r"Software\Microsoft\CTF\TIP")?
+            .into_iter()
+            .filter(|k| !skip_clsids.iter().any(|s| k.eq_ignore_ascii_case(s)))
+            .collect();
     let mut toggle = BTreeMap::new();
     for name in WIN_TOGGLE_NAMES {
         let val = win32::reg_get_string(HKEY_CURRENT_USER, r"Keyboard Layout\Toggle", name);
@@ -1162,7 +1175,9 @@ fn run_user_undo(unsent: bool) -> Result<i32, String> {
     for f in &state.reg_backups {
         import_reg_key(f);
     }
-    for sub in win32::reg_enum_subkeys(HKEY_CURRENT_USER, r"Software\Microsoft\CTF\TIP") {
+    for sub in win32::reg_enum_subkeys(HKEY_CURRENT_USER, r"Software\Microsoft\CTF\TIP")
+        .map_err(|e| e.to_string())?
+    {
         if !state.tip_keys.iter().any(|k| k.eq_ignore_ascii_case(&sub)) {
             win32::reg_delete_tree(HKEY_CURRENT_USER, &format!(r"Software\Microsoft\CTF\TIP\{sub}"));
         }

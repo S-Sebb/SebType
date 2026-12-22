@@ -445,7 +445,7 @@ fn kwin_restart_sebtype_with(
     mut wait_down: impl FnMut() -> bool,
     mut wait_up: impl FnMut() -> bool,
 ) -> i32 {
-    let _trap = SignalTrap::install();
+    let trap = SignalTrap::install();
     let _ = set_im("");
     let _ = wait_down();
     let restored_ok = set_im(SEBTYPE_DESKTOP);
@@ -456,6 +456,7 @@ fn kwin_restart_sebtype_with(
         );
     }
     let sig = RESTART_SIGNAL.load(Ordering::SeqCst);
+    drop(trap);
     if sig != 0 {
         return 128 + sig;
     }
@@ -566,8 +567,10 @@ fn clean_legacy_fcitx5_profile(p: &Paths, rep: &mut Reporter) -> io::Result<()> 
     if !profile.is_file() {
         return Ok(());
     }
-    let Ok(text) = fs::read_to_string(&profile) else {
-        return Ok(());
+    let text = match fs::read_to_string(&profile) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
     };
     let Some(updated) = clean_fcitx5_profile_text(&text) else {
         return Ok(());
@@ -642,13 +645,7 @@ pub fn run_apply(opts: ApplyOptions) -> i32 {
                 p.config.display()
             )) {
                 if !p.kwin_im_backup.is_file() {
-                    if let Some(parent) = p.kwin_im_backup.parent() {
-                        if let Err(e) = fs::create_dir_all(parent) {
-                            eprintln!("error: create backup dir {}: {e}", parent.display());
-                            return 1;
-                        }
-                    }
-                    if let Err(e) = fs::write(&p.kwin_im_backup, &cur_im) {
+                    if let Err(e) = write_atomic_mode(&p.kwin_im_backup, cur_im.as_bytes(), 0o644) {
                         eprintln!(
                             "error: write KWin backup {}: {e}",
                             p.kwin_im_backup.display()
