@@ -92,10 +92,10 @@ impl KernelOps {
         m_count: usize,
     ) {
         assert!(g_begin <= g_end);
-        assert!(g_end * 4 <= total_rows);
-        assert!(w.len() >= g_end * nb);
-        assert!(x.len() >= m_count * nb);
-        assert!(y.len() >= m_count * total_rows);
+        assert!(g_end.checked_mul(4).is_some_and(|rows| rows <= total_rows));
+        assert!(g_end.checked_mul(nb).is_some_and(|n| w.len() >= n));
+        assert!(m_count.checked_mul(nb).is_some_and(|n| x.len() >= n));
+        assert!(m_count.checked_mul(total_rows).is_some_and(|n| y.len() >= n));
         unsafe {
             (self.gemm_q4_0_4x8)(
                 w.as_ptr(),
@@ -122,9 +122,9 @@ impl KernelOps {
         m_count: usize,
     ) {
         assert!(r_begin <= r_end && r_end <= total_rows);
-        assert!(w.len() >= r_end * nb);
-        assert!(x.len() >= m_count * nb);
-        assert!(y.len() >= m_count * total_rows);
+        assert!(r_end.checked_mul(nb).is_some_and(|n| w.len() >= n));
+        assert!(m_count.checked_mul(nb).is_some_and(|n| x.len() >= n));
+        assert!(m_count.checked_mul(total_rows).is_some_and(|n| y.len() >= n));
         unsafe {
             (self.gemm_q8_0)(
                 w.as_ptr(),
@@ -140,12 +140,12 @@ impl KernelOps {
     }
 
     pub fn dequant_q8_0_row(&self, w: &[BlockQ8_0], out: &mut [f32]) {
-        assert!(out.len() >= w.len() * QUANT_GROUP);
+        assert!(w.len().checked_mul(QUANT_GROUP).is_some_and(|n| out.len() >= n));
         unsafe { (self.dequant_q8_0_row)(w.as_ptr(), out.as_mut_ptr(), w.len()) };
     }
 
     pub fn dequant_q4_0_row(&self, w: &[BlockQ4_0], out: &mut [f32]) {
-        assert!(out.len() >= w.len() * QUANT_GROUP);
+        assert!(w.len().checked_mul(QUANT_GROUP).is_some_and(|n| out.len() >= n));
         unsafe { (self.dequant_q4_0_row)(w.as_ptr(), out.as_mut_ptr(), w.len()) };
     }
 
@@ -235,7 +235,7 @@ impl KernelOps {
     pub fn matvec_f32(&self, w: &[f32], x: &[f32], y: &mut [f32]) {
         let rows = y.len();
         let cols = x.len();
-        assert!(w.len() >= rows * cols);
+        assert!(rows.checked_mul(cols).is_some_and(|n| w.len() >= n));
         unsafe { (self.matvec_f32)(w.as_ptr(), x.as_ptr(), y.as_mut_ptr(), rows, cols) };
     }
 }

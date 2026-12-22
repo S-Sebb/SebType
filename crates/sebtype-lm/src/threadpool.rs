@@ -327,9 +327,11 @@ fn worker_loop(shared: Arc<Shared>, worker_idx: usize) {
             (slot.trampoline, slot.data, slot.total, slot.active_parts)
         };
         if worker_idx < parts {
-            let begin = (total * worker_idx) / parts;
-            let end = (total * (worker_idx + 1)) / parts;
-            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| trampoline(data, begin, end))) {
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
+                let begin = ((total as u128) * (worker_idx as u128) / (parts as u128)) as usize;
+                let end = ((total as u128) * ((worker_idx + 1) as u128) / (parts as u128)) as usize;
+                trampoline(data, begin, end);
+            })) {
                 let mut slot = shared
                     .worker_panic
                     .lock()
