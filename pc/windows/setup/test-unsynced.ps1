@@ -2,15 +2,14 @@
 Checks that an uninstall or a language left out keeps the learned words its sync couldn't send (#271),
 without SebType installed: setup.ps1's account steps (-User -Save, then -User -Undo or -Languages) with the
 Configurator's sync before removal, as a throwaway local user, so nobody's own words, login or input
-settings are touched. Made-up words; a throwaway login on sebtype_sync.py serving on this PC's localhost,
+settings are touched. Made-up words; a throwaway login on sebtype-sync.exe serving on this PC's localhost,
 or no server at all ("offline"). One command, elevated, with Windows PowerShell (on TCSBackEnd, over ssh):
 
     powershell -NoProfile -ExecutionPolicy Bypass -File test-unsynced.ps1
 
-Its folder holds this script, sebtype_sync.py (sync-server/), test-sync.py, python\ (Python's embeddable
-package, python.ps1), fix\ (setup.ps1, sebtype-configurator.exe, and sebtype-server.exe with zh.dict,
-wb86.dict, ja.dict, and japanese.sblm, #384, #565) and optionally main\ (the same from main: shows the words lost before the
-fix, as INFO). Results: one line per check in
+Its folder holds this script, sebtype-sync.exe (from CI artifact sebtype-sync), fix\ (setup.ps1,
+sebtype-configurator.exe, and sebtype-server.exe with zh.dict, wb86.dict, ja.dict, and japanese.sblm,
+#384, #565) and optionally main\ (the same from main: shows the words lost before the fix, as INFO). Results: one line per check in
 out\unsynced-results.txt, logs next to it; exit 0 only if all pass. The user and its tasks are removed at
 the end; Windows keeps its profile loaded until a restart, so a cleanup line names the profile to delete
 after one. Not on a PC someone can't restart (YukaROG).

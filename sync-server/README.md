@@ -65,8 +65,8 @@ has it, and to remove one everywhere, delete it on each phone.
 `sebtype-sync` (built from `sync-server/` with `cargo build --release -p sebtype-sync`) is that
 server. It stores only these files (`*.userdb.txt`, `mozc_dictionary.txt`, `userdictionary.json`,
 `mozc_learned.txt`), one folder per device under each user, and the phone's crash reports (below).
-Passwords are stored as scrypt hashes in `users.json`. Single static Rust binary, zero runtime
-dependencies.
+Passwords are stored as scrypt hashes in `users.json`. Single self-contained Rust binary (no Python
+or runtime interpreter needed).
 
 The phone syncs in the background while the keyboard is hidden: when it hides (at most once a minute)
 and every half hour while SebType runs. Offline, Rime keeps learning as usual, and the next sync that
@@ -119,6 +119,11 @@ sync after it is turned on again.
    ```
 
    then `sudo systemctl enable --now sebtype-sync`.
+
+   **Upgrading from `sebtype_sync.py`:** `sebtype-sync` uses the exact same `--data` folder layout
+   and `scrypt` `users.json` password hashes. Place the binary at `/opt/sebtype-sync/sebtype-sync`,
+   update `ExecStart` in `/etc/systemd/system/sebtype-sync.service`, and run
+   `sudo systemctl daemon-reload && sudo systemctl restart sebtype-sync`.
 
 3. Put HTTPS in front of it. The phone refuses plain HTTP, and accepts only certificates from the
    authorities Android trusts (a Let's Encrypt certificate works; a self-signed one does not).

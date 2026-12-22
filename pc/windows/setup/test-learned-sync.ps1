@@ -5,7 +5,7 @@ on Linux. One command:
 
     powershell -ExecutionPolicy Bypass -File test-learned-sync.ps1 [-Out <folder>]
 
-sebtype_sync.py (in this folder) serves on this PC with Setup's Python and a throwaway login, which the
+sebtype-sync.exe (in this folder) serves on this PC with a throwaway login, which the
 Configurator's --save-login keeps. Keys go to TSF's keystroke manager in TsfHost.cs's field, as test-forget.ps1's.
 This PC picks a conversion, a made-up phone on the server picks others, and the Configurator's --sync takes each
 to the other. Checked: each device gets the other's; the same reading picked on both comes first as the later

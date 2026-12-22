@@ -13,7 +13,7 @@ use std::{
     net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc,
     },
     thread,
@@ -38,6 +38,7 @@ const SCRYPT_DKLEN: usize = 32;
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HEADERS: usize = 128;
+pub const DEFAULT_MAX_CONNECTIONS: usize = 64;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -362,6 +363,7 @@ pub struct ServerOptions {
     pub tls: Option<Arc<rustls::ServerConfig>>,
     pub auth_fail_delay: Duration,
     pub quiet: bool,
+    pub max_connections: usize,
 }
 
 impl ServerOptions {
@@ -373,6 +375,7 @@ impl ServerOptions {
             tls: None,
             auth_fail_delay: Duration::from_secs(1),
             quiet: false,
+            max_connections: DEFAULT_MAX_CONNECTIONS,
         }
     }
 }
@@ -382,7 +385,44 @@ struct ServerState {
     tls: Option<Arc<rustls::ServerConfig>>,
     auth_fail_delay: Duration,
     quiet: bool,
+    max_connections: usize,
+    active_connections: AtomicUsize,
     stop: AtomicBool,
+}
+
+struct ConnPermit {
+    state: Arc<ServerState>,
+}
+
+impl ConnPermit {
+    fn try_acquire(state: &Arc<ServerState>) -> Option<Self> {
+        let max = state.max_connections.max(1);
+        let mut cur = state.active_connections.load(Ordering::Acquire);
+        loop {
+            if cur >= max {
+                return None;
+            }
+            match state.active_connections.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    return Some(Self {
+                        state: Arc::clone(state),
+                    })
+                }
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+}
+
+impl Drop for ConnPermit {
+    fn drop(&mut self) {
+        self.state.active_connections.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// Running sync server bound to a local socket; drops and stops cleanly when `shutdown()` or `Drop` runs.
@@ -403,6 +443,8 @@ impl ServerHandle {
             tls: opts.tls,
             auth_fail_delay: opts.auth_fail_delay,
             quiet: opts.quiet,
+            max_connections: opts.max_connections.max(1),
+            active_connections: AtomicUsize::new(0),
             stop: AtomicBool::new(false),
         });
         let accept_state = Arc::clone(&state);
@@ -471,6 +513,8 @@ pub fn serve_blocking(opts: ServerOptions) -> io::Result<()> {
         tls: opts.tls,
         auth_fail_delay: opts.auth_fail_delay,
         quiet: opts.quiet,
+        max_connections: opts.max_connections.max(1),
+        active_connections: AtomicUsize::new(0),
         stop: AtomicBool::new(false),
     });
     accept_loop(listener, state);
@@ -482,13 +526,36 @@ fn accept_loop(listener: TcpListener, state: Arc<ServerState>) {
         if state.stop.load(Ordering::SeqCst) {
             break;
         }
-        let Ok(stream) = incoming else {
+        let Ok(mut stream) = incoming else {
+            continue;
+        };
+        let Some(permit) = ConnPermit::try_acquire(&state) else {
+            if state.tls.is_none() {
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+                let _ = write_reply(
+                    &mut stream,
+                    503,
+                    b"server busy\n",
+                    "text/plain; charset=utf-8",
+                    true,
+                );
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+            }
             continue;
         };
         let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
-        let conn_state = Arc::clone(&state);
-        thread::spawn(move || handle_tcp_connection(stream, &conn_state));
+        if thread::Builder::new()
+            .spawn(move || {
+                let _permit = permit;
+                handle_tcp_connection(stream, &_permit.state);
+            })
+            .is_err()
+        {
+            if !state.quiet {
+                eprintln!("sebtype-sync: failed to spawn worker thread");
+            }
+        }
     }
 }
 
@@ -563,6 +630,7 @@ fn reason_phrase(code: u16) -> &'static str {
         405 => "Method Not Allowed",
         413 => "Payload Too Large",
         500 => "Internal Server Error",
+        503 => "Service Unavailable",
         _ => "Error",
     }
 }
@@ -618,9 +686,27 @@ fn parse_file_target(path: &str) -> Option<(&str, &str)> {
     None
 }
 
+fn sanitize_log_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() {
+            for esc in c.escape_debug() {
+                out.push(esc);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn log_request(state: &ServerState, method: &str, path: &str, code: u16) {
     if !state.quiet {
-        eprintln!("sebtype-sync: {method} {path} {code}");
+        eprintln!(
+            "sebtype-sync: {} {} {code}",
+            sanitize_log_field(method),
+            sanitize_log_field(path)
+        );
     }
 }
 
@@ -677,6 +763,8 @@ fn serve_http_stream<S: Read + Write>(stream: &mut S, state: &ServerState) -> io
 
         let mut authorization: Option<String> = None;
         let mut content_length: Option<String> = None;
+        let mut has_content_length = false;
+        let mut has_transfer_encoding = false;
         let mut expect_continue = false;
         let mut header_count = 0usize;
 
@@ -706,7 +794,10 @@ fn serve_http_stream<S: Read + Write>(stream: &mut S, state: &ServerState) -> io
                 if name.eq_ignore_ascii_case("authorization") {
                     authorization = Some(value.to_string());
                 } else if name.eq_ignore_ascii_case("content-length") {
+                    has_content_length = true;
                     content_length = Some(value.to_string());
+                } else if name.eq_ignore_ascii_case("transfer-encoding") {
+                    has_transfer_encoding = true;
                 } else if name.eq_ignore_ascii_case("connection") {
                     if value
                         .split(',')
@@ -720,6 +811,12 @@ fn serve_http_stream<S: Read + Write>(stream: &mut S, state: &ServerState) -> io
                     expect_continue = true;
                 }
             }
+        }
+
+        // Never reuse a connection after a body-less method that carried Content-Length or
+        // Transfer-Encoding, preventing HTTP request smuggling into a subsequent pipelined parse.
+        if method != "PUT" && (has_content_length || has_transfer_encoding) {
+            close = true;
         }
 
         let Some(user) = authenticate(authorization.as_deref(), &state.data) else {
@@ -852,9 +949,13 @@ fn serve_http_stream<S: Read + Write>(stream: &mut S, state: &ServerState) -> io
                     return Ok(());
                 };
 
-                let length = content_length
-                    .as_deref()
-                    .and_then(|s| s.parse::<usize>().ok());
+                let length = if has_transfer_encoding {
+                    None
+                } else {
+                    content_length
+                        .as_deref()
+                        .and_then(|s| s.parse::<usize>().ok())
+                };
                 let Some(length) = length.filter(|&n| n <= max_len) else {
                     close = true;
                     log_request(state, &method, &path, 413);
@@ -905,9 +1006,40 @@ fn serve_http_stream<S: Read + Write>(stream: &mut S, state: &ServerState) -> io
                         close,
                     )?;
                 } else {
-                    let _ = fs::remove_dir_all(&files_root);
-                    log_request(state, &method, &path, 204);
-                    write_reply(reader.get_mut(), 204, b"", "text/plain; charset=utf-8", close)?;
+                    match fs::remove_dir_all(&files_root) {
+                        Ok(()) => {
+                            log_request(state, &method, &path, 204);
+                            write_reply(
+                                reader.get_mut(),
+                                204,
+                                b"",
+                                "text/plain; charset=utf-8",
+                                close,
+                            )?;
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                            log_request(state, &method, &path, 204);
+                            write_reply(
+                                reader.get_mut(),
+                                204,
+                                b"",
+                                "text/plain; charset=utf-8",
+                                close,
+                            )?;
+                        }
+                        Err(_) => {
+                            close = true;
+                            log_request(state, &method, &path, 500);
+                            write_reply(
+                                reader.get_mut(),
+                                500,
+                                b"storage error\n",
+                                "text/plain; charset=utf-8",
+                                close,
+                            )?;
+                            return Ok(());
+                        }
+                    }
                 }
             }
             _ => {
@@ -1034,16 +1166,13 @@ mod tests {
         assert!(check_password("made-up-pass", hash));
         assert!(!check_password("wrong-pass", hash));
 
-        // Known vector from Python's hashlib.scrypt(b"made-up-pass", salt=bytes.fromhex("00112233445566778899aabbccddeeff"), n=16384, r=8, p=1, dklen=32):
-        let salt = hex_decode("00112233445566778899aabbccddeeff").unwrap();
-        let params = scrypt::Params::new(14, 8, 1, 32).unwrap();
-        let mut dk = [0u8; 32];
-        scrypt::scrypt(b"made-up-pass", &salt, &params, &mut dk).unwrap();
-        let formatted = format!(
-            "scrypt$16384$8$1$00112233445566778899aabbccddeeff${}",
-            hex_encode(&dk)
-        );
-        assert!(check_password("made-up-pass", &formatted));
+        // Hardcoded reference digest generated independently by Python 3:
+        // hashlib.scrypt(b"made-up-pass", salt=bytes.fromhex("00112233445566778899aabbccddeeff"),
+        //                n=16384, r=8, p=1, dklen=32).hex()
+        let python_vector =
+            "scrypt$16384$8$1$00112233445566778899aabbccddeeff$602c2f09fc5480496b6dde2ef49a0b5a237fb16b0146fcbbd0c2f896ece2ea19";
+        assert!(check_password("made-up-pass", python_vector));
+        assert!(!check_password("wrong-pass", python_vector));
         let _ = fs::remove_dir_all(&data);
     }
 
@@ -1267,7 +1396,7 @@ mod tests {
         opts.quiet = true;
         let server = ServerHandle::start(opts).unwrap();
         let out = std::process::Command::new("curl")
-            .args(["-sS", "--cacert"])
+            .args(["--limit-rate", "35M", "-sS", "--cacert"])
             .arg(&cert)
             .args(["-u", "alice:made-up-pass"])
             .arg(format!("{}/v1/files", server.url()))
@@ -1275,11 +1404,128 @@ mod tests {
             .unwrap();
         assert!(
             out.status.success(),
-            "curl HTTPS failed: {}",
+            "HTTPS request failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         assert_eq!(String::from_utf8_lossy(&out.stdout), "{\"files\":[]}");
         server.shutdown();
         let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn get_with_content_length_closes_connection_against_smuggling() {
+        let data = temp_dir("smuggle");
+        let server = start_test_server(&data);
+        let addr = server.addr();
+
+        assert_eq!(
+            raw_http(
+                addr,
+                "PUT",
+                "/v1/files/dev-a/rime_ice.userdb.txt",
+                Some(b"keep me\n"),
+                "alice",
+                "made-up-pass"
+            )
+            .0,
+            204
+        );
+
+        let auth = base64_encode(b"alice:made-up-pass");
+        let smuggled = format!(
+            "DELETE /v1/files HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic {auth}\r\nConnection: close\r\n\r\n"
+        );
+        let outer = format!(
+            "GET /v1/files HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic {auth}\r\nContent-Length: {}\r\n\r\n{smuggled}",
+            smuggled.len()
+        );
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream.write_all(outer.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).unwrap();
+        let resp_str = String::from_utf8_lossy(&resp);
+        assert!(resp_str.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(resp_str.contains("Connection: close\r\n"));
+        // Only one response (no 204 from the smuggled DELETE) and the file still exists.
+        assert_eq!(resp_str.matches("HTTP/1.1 ").count(), 1);
+        assert_eq!(
+            raw_http(
+                addr,
+                "GET",
+                "/v1/files/dev-a/rime_ice.userdb.txt",
+                None,
+                "alice",
+                "made-up-pass"
+            ),
+            (200, b"keep me\n".to_vec())
+        );
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn max_connections_returns_503_when_saturated() {
+        let data = temp_dir("busy");
+        add_user(&data, "alice", "made-up-pass").unwrap();
+        let mut opts = ServerOptions::new(data.clone());
+        opts.port = 0;
+        opts.auth_fail_delay = Duration::ZERO;
+        opts.quiet = true;
+        opts.max_connections = 1;
+        let server = ServerHandle::start(opts).unwrap();
+
+        // Hold the sole worker slot open with an idle TCP connection.
+        let held = TcpStream::connect(server.addr()).unwrap();
+        // Wait briefly for accept_loop to acquire the slot for `held`.
+        let mut got_503 = false;
+        for _ in 0..20 {
+            let (code, _) = raw_http(
+                server.addr(),
+                "GET",
+                "/v1/files",
+                None,
+                "alice",
+                "made-up-pass",
+            );
+            if code == 503 {
+                got_503 = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(got_503, "expected 503 when max_connections=1 is saturated");
+        drop(held);
+
+        // Once the first connection closes, normal requests succeed again.
+        let mut recovered = false;
+        for _ in 0..20 {
+            let (code, _) = raw_http(
+                server.addr(),
+                "GET",
+                "/v1/files",
+                None,
+                "alice",
+                "made-up-pass",
+            );
+            if code == 200 {
+                recovered = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(recovered, "server did not recover after connection closed");
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn log_escaping_strips_control_characters() {
+        assert_eq!(
+            sanitize_log_field("/v1/files\r\nFAKE 200\x1b[31m"),
+            r"/v1/files\r\nFAKE 200\u{1b}[31m"
+        );
     }
 }

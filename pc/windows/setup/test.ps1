@@ -33,24 +33,24 @@ nobody's own input settings change, then removes the user and its profile:
    all languages and learned words, then this one over it: Weasel and Mozc gone with their Start menu
    entries, SebType's text service in their place, the learned words kept; then typing and a silent
    uninstall.
--Only sync: only sync with your own server (#180): a silent install; sebtype_sync.py serving on this PC's
-   localhost, run by a copy of the Python Setup packs, with a throwaway login; the login saved as the
+-Only sync: only sync with your own server (#180): a silent install; sebtype-sync.exe serving on this PC's
+   localhost with a throwaway login; the login saved as the
    Configurator's Save does (sebtype-configurator --save-login: Credential Manager, the task); made-up
-   words of this PC's (Rime, Mozc) and of another device (test-sync.py); the "SebType sync" task run
+   words of this PC's (Chinese, Japanese) and of another device; the "SebType sync" task run
    once, then again from a network-connect event (#377); then a silent uninstall, which must sync first,
    wait for the schedule lock a Configurator holds (#401), go on after 30 s if it stays held, and remove
    the task, the login and sync's files.
-   The folder also holds sebtype_sync.py (sync-server/) and test-sync.py.
+   The folder also holds sebtype-sync.exe (from CI artifact sebtype-sync).
 -Only sync-page: only the setup wizard's sync page (#435, #465, #468, #471): an install in English as a person
    does it, Inno closing after the copy and the installed Configurator's wizard showing the rest, driven
-   through UI Automation; once its sync page shows, sebtype_sync.py (in the folder) serving on localhost with
-   Setup's Python and a throwaway login; the page given a wrong password (Wrong username or password and Save
+   through UI Automation; once its sync page shows, sebtype-sync.exe (in the folder) serving on localhost with
+   a throwaway login; the page given a wrong password (Wrong username or password and Save
    anyway & continue in the page, cleared by a field change), a closed port (Can't reach the server), then the
    right one (the tick, the ready page, sync on in sync.json; the save, which needs Credential Manager, is INFO
    where the driver's elevated token lacks it), with pictures (73-4-common-en, 73-5-*, 73-6-*); a silent uninstall.
 -Only setup-upgrade: only Setup over SebType (#703): an install in English as a person does it (Welcome, Your
    languages, the setup wizard's Common settings, Account sync skipped, its last page and Finish); Common settings changed and a throwaway login saved and synced
-   with sebtype_sync.py on localhost; Setup again: no page but its progress, and the setup wizard it starts ending
+   with sebtype-sync.exe on localhost; Setup again: no page but its progress, and the setup wizard it starts ending
    by itself without a window; the settings, sync.json and the login (a sync) kept; a silent uninstall.
 -Only common-page: only the setup wizard's Common settings page (#444, #471): an install in 中文 as a person
    does it, with English and 日本語 ticked only; the page showing a new account's settings (简体, Picnic, Vertical, 6; 73-4-common-zh), then 繁體,
@@ -73,7 +73,7 @@ nobody's own input settings change, then removes the user and its profile:
 -Only forget: forgetting learned words while the server runs (#375): a silent install, test-forget.ps1 (in the
    folder too) as the test user, not elevated, a silent uninstall.
 -Only learned: Mozc's learned conversions sync (#409): a silent install, test-learned-sync.ps1 (in the folder
-   too, with sebtype_sync.py) as the test user, not elevated, a silent uninstall.
+   too, with sebtype-sync.exe) as the test user, not elevated, a silent uninstall.
 -Only update: the daily update check (#422): a silent install, its task, test-update.ps1 (in the folder too) as
    the test user, not elevated, the update's admin side (the installed start-setup.ps1) refusing a changed
    setup and upgrading from its checked copy in Program Files, a silent uninstall and the task and copies gone.

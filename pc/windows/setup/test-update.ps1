@@ -4,7 +4,7 @@ The daily update check (#422), on a Windows PC with SebType installed, in the lo
 
     powershell -ExecutionPolicy Bypass -File test-update.ps1 [-Out <folder>]
 
-A release served on this PC with Setup's Python stands in for GitHub, through the Configurator's test build
+A release served on this PC by a local PowerShell TcpListener stands in for GitHub, through the Configurator's test build
 (sebtype-configurator-update-test.exe next to this script, CI's artifact of that name), the one that takes
 SEBTYPE_UPDATE_URL: nothing is downloaded or installed. Checked: the Configurator's --check-updates finds the newer release, keeps
 it in update.json and shows its toast under SebType Configurator's AppUserModelID; a second check doesn't show
@@ -43,25 +43,42 @@ $port = $listener.LocalEndpoint.Port; $listener.Stop()
 $url = "http://127.0.0.1:$port"
 $assets = 'SebType-setup-99.0.0.exe', 'sebtype-99.0.0-1.fc44.x86_64.rpm' | ForEach-Object { @{ name = $_; size = 1; browser_download_url = "$url/$_" } }
 [IO.File]::WriteAllText("$site\latest.json", (@{ tag_name = 'v99.0.0'; assets = $assets } | ConvertTo-Json -Depth 4))
-# Lightweight local HTTP file server via .NET HttpListener (zero Python dependency, #870).
+# Lightweight local HTTP file server via TcpListener (works non-elevated without URLACL, zero Python, #870).
 $httpScript = @"
-`$l = [Net.HttpListener]::new()
-`$l.Prefixes.Add('$url/')
+`$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port)
 `$l.Start()
+`$siteRoot = [IO.Path]::GetFullPath('$site')
 try {
-  while (`$l.IsListening) {
-    `$ctx = `$l.GetContext()
-    `$rel = `$ctx.Request.Url.AbsolutePath.TrimStart('/').Replace('/', '\')
-    `$f = Join-Path '$site' `$rel
-    if (Test-Path -LiteralPath `$f -PathType Leaf) {
-      `$b = [IO.File]::ReadAllBytes(`$f)
-      `$ctx.Response.StatusCode = 200
-      `$ctx.Response.ContentLength64 = `$b.Length
-      `$ctx.Response.OutputStream.Write(`$b, 0, `$b.Length)
-    } else {
-      `$ctx.Response.StatusCode = 404
+  while (`$true) {
+    `$client = `$l.AcceptTcpClient()
+    try {
+      `$stream = `$client.GetStream()
+      `$stream.ReadTimeout = 5000
+      `$reader = [IO.StreamReader]::new(`$stream, [Text.Encoding]::ASCII, `$false, 4096, `$true)
+      `$reqLine = `$reader.ReadLine()
+      if (`$null -eq `$reqLine) { continue }
+      while (`$true) {
+        `$hdr = `$reader.ReadLine()
+        if ([string]::IsNullOrEmpty(`$hdr)) { break }
+      }
+      `$parts = `$reqLine -split ' '
+      `$reqPath = if (`$parts.Length -ge 2) { (`$parts[1] -split '\?')[0].TrimStart('/') } else { '' }
+      `$rel = `$reqPath.Replace('/', '\')
+      `$full = [IO.Path]::GetFullPath((Join-Path `$siteRoot `$rel))
+      if (`$full.StartsWith(`$siteRoot + '\', [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath `$full -PathType Leaf)) {
+        `$b = [IO.File]::ReadAllBytes(`$full)
+        `$head = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: `$(`$b.Length)`r`nConnection: close`r`n`r`n")
+        `$stream.Write(`$head, 0, `$head.Length)
+        `$stream.Write(`$b, 0, `$b.Length)
+      } else {
+        `$head = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 404 Not Found`r`nContent-Length: 0`r`nConnection: close`r`n`r`n")
+        `$stream.Write(`$head, 0, `$head.Length)
+      }
+      `$stream.Flush()
+    } catch {
+    } finally {
+      `$client.Close()
     }
-    `$ctx.Response.OutputStream.Close()
   }
 } finally { `$l.Stop() }
 "@

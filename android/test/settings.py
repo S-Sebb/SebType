@@ -3032,7 +3032,19 @@ def start_sync_server():
     SYNC["data"] = os.path.join(d, "data")
     repo_root = os.path.abspath(os.path.join(HERE, "..", ".."))
     server = os.path.join(repo_root, "target", "release", "sebtype-sync")
-    if not os.path.isfile(server):
+    sync_inputs = [
+        os.path.join(repo_root, "Cargo.toml"),
+        os.path.join(repo_root, "Cargo.lock"),
+        os.path.join(repo_root, "sync-server", "Cargo.toml"),
+    ]
+    for walk_root, _, walk_files in os.walk(
+        os.path.join(repo_root, "sync-server", "src")
+    ):
+        sync_inputs.extend(os.path.join(walk_root, f) for f in walk_files)
+    server_mtime = os.path.getmtime(server) if os.path.isfile(server) else -1
+    if any(
+        os.path.getmtime(p) > server_mtime for p in sync_inputs if os.path.isfile(p)
+    ):
         subprocess.run(
             [
                 os.path.join(repo_root, "tools", "build.sh"),
@@ -3041,6 +3053,7 @@ def start_sync_server():
                 "cargo",
                 "build",
                 "--release",
+                "--locked",
                 "-p",
                 "sebtype-sync",
             ],

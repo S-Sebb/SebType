@@ -1049,7 +1049,7 @@ Icon=sebtype-configurator
 Categories=Settings;
 Keywords=SebType;IME;input method;Pinyin;Wubi;Japanese;输入法;
 StartupWMClass=sebtype-configurator"
-stale=; ((checkout)) && [[ -x $built ]] && stale=$(find "$src_app" -path "$src_app/target" -prune -o -type f -newer "$built" -print -quit)
+stale=; ((checkout)) && [[ -x $built ]] && stale=$(find "$src_app" "$here/../../Cargo.toml" "$here/../../Cargo.lock" -path "$src_app/target" -prune -o -type f -newer "$built" -print -quit)
 if [[ ! -x $built || -n $stale ]] || ! cmp -s "$built" "$app_bin" || [[ $(cat "$app_desktop" 2>/dev/null) != "$want_desktop" ]] ||
   ! cmp -s "$icon" "$app_icon"; then
   if change "install SebType Configurator in $app_dir with its app-menu entry (undo: $0 --undo-configurator)"; then

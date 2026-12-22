@@ -32,45 +32,123 @@ fn next_arg(args: &[String], i: &mut usize, flag: &str) -> String {
 }
 
 fn read_password_prompt() -> io::Result<String> {
+    let _echo_guard = DisableEcho::new().map_err(|e| {
+        io::Error::other(format!(
+            "cannot disable terminal echo ({e}); pass the password with --password-stdin"
+        ))
+    })?;
     eprint!("Password: ");
     let _ = io::stderr().flush();
-    #[cfg(unix)]
-    let _echo_guard = DisableEcho::try_new();
     let mut line = String::new();
-    io::stdin().lock().read_line(&mut line)?;
-    #[cfg(unix)]
-    if _echo_guard.is_some() {
-        eprintln!();
-    }
+    let res = io::stdin().lock().read_line(&mut line);
+    drop(_echo_guard);
+    eprintln!();
+    res?;
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }
 
 #[cfg(unix)]
-struct DisableEcho;
+struct DisableEcho {
+    saved_mode: String,
+}
 
 #[cfg(unix)]
 impl DisableEcho {
-    fn try_new() -> Option<Self> {
+    fn new() -> io::Result<Self> {
+        let saved = process::Command::new("stty")
+            .arg("-g")
+            .stdin(process::Stdio::inherit())
+            .stdout(process::Stdio::piped())
+            .stderr(process::Stdio::null())
+            .output()?;
+        if !saved.status.success() {
+            return Err(io::Error::other("stdin is not a terminal"));
+        }
+        let saved_mode = String::from_utf8_lossy(&saved.stdout).trim().to_string();
+        if saved_mode.is_empty() {
+            return Err(io::Error::other("could not read terminal mode"));
+        }
         let status = process::Command::new("stty")
             .arg("-echo")
             .stdin(process::Stdio::inherit())
             .stdout(process::Stdio::null())
             .stderr(process::Stdio::null())
-            .status()
-            .ok()?;
-        status.success().then_some(Self)
+            .status()?;
+        if !status.success() {
+            return Err(io::Error::other("stty -echo failed"));
+        }
+        Ok(Self { saved_mode })
     }
 }
 
 #[cfg(unix)]
 impl Drop for DisableEcho {
     fn drop(&mut self) {
-        let _ = process::Command::new("stty")
-            .arg("echo")
+        let restored = process::Command::new("stty")
+            .arg(&self.saved_mode)
             .stdin(process::Stdio::inherit())
             .stdout(process::Stdio::null())
             .stderr(process::Stdio::null())
-            .status();
+            .status()
+            .is_ok_and(|s| s.success());
+        if !restored {
+            let _ = process::Command::new("stty")
+                .arg("echo")
+                .stdin(process::Stdio::inherit())
+                .stdout(process::Stdio::null())
+                .stderr(process::Stdio::null())
+                .status();
+        }
+    }
+}
+
+#[cfg(windows)]
+struct DisableEcho {
+    handle: *mut std::ffi::c_void,
+    saved_mode: u32,
+}
+
+#[cfg(windows)]
+impl DisableEcho {
+    const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
+    const ENABLE_ECHO_INPUT: u32 = 0x0004;
+
+    fn new() -> io::Result<Self> {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetStdHandle(n_std_handle: u32) -> *mut std::ffi::c_void;
+            fn GetConsoleMode(h_console_handle: *mut std::ffi::c_void, lp_mode: *mut u32) -> i32;
+            fn SetConsoleMode(h_console_handle: *mut std::ffi::c_void, dw_mode: u32) -> i32;
+        }
+        // SAFETY: Win32 console API with valid pointers and standard input handle.
+        unsafe {
+            let handle = GetStdHandle(Self::STD_INPUT_HANDLE);
+            if handle.is_null() || handle == (-1isize) as *mut std::ffi::c_void {
+                return Err(io::Error::other("no standard input console handle"));
+            }
+            let mut saved_mode = 0u32;
+            if GetConsoleMode(handle, &mut saved_mode) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if SetConsoleMode(handle, saved_mode & !Self::ENABLE_ECHO_INPUT) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self { handle, saved_mode })
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for DisableEcho {
+    fn drop(&mut self) {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SetConsoleMode(h_console_handle: *mut std::ffi::c_void, dw_mode: u32) -> i32;
+        }
+        // SAFETY: `self.handle` and `self.saved_mode` were obtained from `GetConsoleMode`.
+        unsafe {
+            let _ = SetConsoleMode(self.handle, self.saved_mode);
+        }
     }
 }
 

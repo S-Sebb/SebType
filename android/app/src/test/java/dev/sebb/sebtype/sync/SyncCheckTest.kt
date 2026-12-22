@@ -28,17 +28,12 @@ class SyncCheckTest {
 
         private fun syncServerBinary(): File {
             val exe = if (System.getProperty("os.name").lowercase().contains("win")) "sebtype-sync.exe" else "sebtype-sync"
-            val candidates = listOf(
-                File(repoRoot, "target/release/$exe"),
-                File(repoRoot, "target/debug/$exe"),
-            )
-            candidates.firstOrNull { it.canExecute() }?.let { return it }
-            val build = ProcessBuilder("cargo", "build", "--quiet", "-p", "sebtype-sync")
+            val build = ProcessBuilder("cargo", "build", "--quiet", "--locked", "-p", "sebtype-sync")
                 .directory(repoRoot)
                 .redirectErrorStream(true)
                 .start()
             val output = build.inputStream.bufferedReader().readText()
-            check(build.waitFor() == 0) { "cargo build -p sebtype-sync failed:\n$output" }
+            check(build.waitFor() == 0) { "cargo build --locked -p sebtype-sync failed:\n$output" }
             return File(repoRoot, "target/debug/$exe").also {
                 check(it.canExecute()) { "sebtype-sync binary missing at ${it.path}" }
             }

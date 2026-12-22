@@ -122,17 +122,52 @@ pub fn normalize_server(text: &str) -> Option<String> {
         format!("https://{t}")
     };
     let url = url.trim_end_matches('/').to_string();
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) || url.contains(['?', '#']) {
+        return None;
+    }
     let (scheme, rest) = url.split_once("://")?;
     let authority = rest.split('/').next()?;
-    let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next()?,
-        None => authority.split(':').next()?,
+    // Reject embedded credentials/userinfo (`http://127.0.0.1:80@evil.com` must never look loopback).
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let host = if let Some(after_open) = authority.strip_prefix('[') {
+        let (v6, tail) = after_open.split_once(']')?;
+        if v6.is_empty() || v6.contains(['[', ']']) {
+            return None;
+        }
+        if !tail.is_empty() {
+            let port_str = tail.strip_prefix(':')?;
+            let port: u16 = port_str.parse().ok()?;
+            if port == 0 {
+                return None;
+            }
+        }
+        v6
+    } else {
+        if authority.contains(['[', ']']) {
+            return None;
+        }
+        match authority.split_once(':') {
+            Some((h, port_str)) => {
+                if h.is_empty() || port_str.contains(':') {
+                    return None;
+                }
+                let port: u16 = port_str.parse().ok()?;
+                if port == 0 {
+                    return None;
+                }
+                h
+            }
+            None => authority,
+        }
     };
     let ok = !host.is_empty()
-        && !url.chars().any(char::is_whitespace)
         && match scheme {
             "https" => true,
-            "http" => ["localhost", "127.0.0.1", "::1"].contains(&host),
+            "http" => {
+                host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+            }
             _ => false,
         };
     ok.then_some(url)
@@ -546,7 +581,26 @@ mod tests {
             Some("http://127.0.0.1:8740")
         );
         assert_eq!(n("http://[::1]:8740").as_deref(), Some("http://[::1]:8740"));
-        for bad in ["http://sync.example.com", "ftp://x", "", "https://", "a b"] {
+        assert_eq!(
+            n("http://LOCALHOST:8740").as_deref(),
+            Some("http://LOCALHOST:8740")
+        );
+        for bad in [
+            "http://sync.example.com",
+            "http://127.0.0.1:80@evil.com",
+            "http://localhost@evil.com",
+            "http://[::1]@evil.com",
+            "https://user:pass@sync.example.com",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:99999",
+            "http://127.0.0.1:80:80",
+            "http://127.0.0.1?@evil.com",
+            "http://127.0.0.1#frag",
+            "ftp://x",
+            "",
+            "https://",
+            "a b",
+        ] {
             assert_eq!(n(bad), None, "{bad:?}");
         }
     }

@@ -263,9 +263,9 @@ pub trait HttpTransport {
 
 /// Native HTTP client backed by system `curl` and [`crate::proxy`]:
 /// - Follows zero redirects (`--max-redirs 0`, no `-L`) so credentials never leave the configured URL.
-/// - Passes `Authorization` over `curl -K -` stdin so the login never touches command lines or disk.
+/// - Passes `Authorization` over stdin config (`-K -`) so the login never touches command lines or disk.
 /// - Resolves OS system proxy and explicit proxy env vars via [`crate::proxy::resolve_for_url`].
-/// - Classifies curl TLS exit codes separately from network/unreachable failures (#452).
+/// - Classifies TLS exit codes separately from network/unreachable failures (#452).
 pub struct CurlTransport {
     base: String,
     auth_header: String,
@@ -408,6 +408,9 @@ impl HttpTransport for CurlTransport {
         cmd.args([
             "-q",
             "-sS",
+            "--globoff",
+            "--limit-rate",
+            "35M",
             "--suppress-connect-headers",
             "--max-redirs",
             "0",
@@ -420,6 +423,8 @@ impl HttpTransport for CurlTransport {
             "-K",
             "-",
         ]);
+        #[cfg(target_os = "windows")]
+        cmd.arg("--ssl-revoke-best-effort");
         cmd.arg("-D").arg(header_file.path());
 
         if let Some(secs) = self.max_time_secs {
@@ -1218,10 +1223,11 @@ pub fn rime_take_in(
 
 // --- Own learned device IDs (#409) ---
 
-pub fn own_learned(mozc_dir: &Path) -> BTreeSet<String> {
+pub fn own_learned(mozc_dir: &Path) -> io::Result<BTreeSet<String>> {
     match fs::read_to_string(mozc_dir.join(OWN_LEARNED)) {
-        Ok(text) => text.split_whitespace().map(str::to_string).collect(),
-        Err(_) => BTreeSet::new(),
+        Ok(text) => Ok(text.split_whitespace().map(str::to_string).collect()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+        Err(e) => Err(e),
     }
 }
 
@@ -1243,19 +1249,28 @@ pub fn pull<T: HttpTransport>(
     rime_dir: Option<&Path>,
 ) -> Result<PullCounts, ClientError> {
     let mut counts = PullCounts::default();
-    let mine = mozc_db
-        .and_then(Path::parent)
-        .map(own_learned)
-        .unwrap_or_default();
+    let mine = match mozc_db.and_then(Path::parent) {
+        Some(dir) => own_learned(dir)?,
+        None => BTreeSet::new(),
+    };
     let own_zh = sync_dir.join(device).join(ZH_FILE);
     if rime_dir.is_some() && !own_zh.is_file() {
         // A client from before #272 kept copies of other devices' Chinese files without taking
         // their words in: clear them before own_zh starts so an interrupted first sync retries all.
-        if let Ok(entries) = fs::read_dir(sync_dir) {
-            for entry in entries.flatten() {
-                let p = entry.path().join(ZH_FILE);
-                let _ = fs::remove_file(p);
+        match fs::read_dir(sync_dir) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry?;
+                    let p = entry.path().join(ZH_FILE);
+                    match fs::remove_file(&p) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e.into()),
+                    }
+                }
             }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
         }
     }
 
@@ -1276,7 +1291,11 @@ pub fn pull<T: HttpTransport>(
         } else {
             sync_dir.join(&f.device).join(&f.name)
         };
-        let old = fs::read(&path).ok();
+        let old = match fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
         if let Some(ref existing) = old {
             if update::sha256_bytes(existing) == f.sha256 {
                 continue;
@@ -1320,36 +1339,45 @@ pub fn push<T: HttpTransport>(
     if let Some(rd) = rime_dir {
         own_file(&folder.join(ZH_FILE), rime_words(rd)?.as_deref(), None)?;
     }
-    if let Ok(entries) = fs::read_dir(&folder) {
-        let mut names: Vec<String> = entries
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        for name in names {
-            if is_rime_file(&name) {
-                let p = folder.join(&name);
-                if p.is_file() {
-                    files.insert(name, fs::read(&p)?);
+    match fs::read_dir(&folder) {
+        Ok(entries) => {
+            let mut names = Vec::new();
+            for entry in entries {
+                let entry = entry?;
+                names.push(entry.file_name().to_string_lossy().into_owned());
+            }
+            names.sort();
+            for name in names {
+                if is_rime_file(&name) {
+                    let p = folder.join(&name);
+                    if p.is_file() {
+                        files.insert(name, fs::read(&p)?);
+                    }
                 }
             }
         }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
     }
     if let Some(db) = mozc_db {
         let own = own_mozc(db, &folder.join(MOZC_FILE), None)?;
         files.insert(MOZC_FILE.to_string(), format_entries(&own));
         let mozc_dir = db.parent().unwrap_or_else(|| Path::new("."));
-        if let Ok(learned_bytes) = fs::read(mozc_dir.join(LEARNED_FILE)) {
-            files.insert(LEARNED_FILE.to_string(), learned_bytes);
-            let mut mine = own_learned(mozc_dir);
-            if mine.insert(device.to_string()) {
-                let mut ids = String::new();
-                for d in &mine {
-                    ids.push_str(d);
-                    ids.push('\n');
+        match fs::read(mozc_dir.join(LEARNED_FILE)) {
+            Ok(learned_bytes) => {
+                files.insert(LEARNED_FILE.to_string(), learned_bytes);
+                let mut mine = own_learned(mozc_dir)?;
+                if mine.insert(device.to_string()) {
+                    let mut ids = String::new();
+                    for d in &mine {
+                        ids.push_str(d);
+                        ids.push('\n');
+                    }
+                    write_file_atomic(&mozc_dir.join(OWN_LEARNED), ids.as_bytes())?;
                 }
-                write_file_atomic(&mozc_dir.join(OWN_LEARNED), ids.as_bytes())?;
             }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
         }
     }
 
@@ -2238,5 +2266,54 @@ mod tests {
             "proxy saw: {:?}",
             *seen_req.lock().unwrap()
         );
+    }
+
+    #[test]
+    fn push_propagates_non_not_found_local_io_errors() {
+        struct EmptyListTransport;
+        impl HttpTransport for EmptyListTransport {
+            fn request(
+                &self,
+                method: &str,
+                path: &str,
+                _body: Option<&[u8]>,
+            ) -> Result<HttpResponse, TransportError> {
+                if method == "GET" && path == "/v1/files" {
+                    return Ok(HttpResponse {
+                        status: 200,
+                        body: b"{\"files\":[]}".to_vec(),
+                    });
+                }
+                Ok(HttpResponse {
+                    status: 204,
+                    body: Vec::new(),
+                })
+            }
+        }
+
+        let root = temp_dir("push-io-err");
+        let client = Client::with_transport(EmptyListTransport);
+
+        // 1. Device sync folder is a regular file instead of a directory -> read_dir fails (non-NotFound).
+        let sync_bad = root.join("sync-bad");
+        fs::create_dir_all(&sync_bad).unwrap();
+        fs::write(sync_bad.join("pc-err"), b"not a directory").unwrap();
+        assert!(matches!(
+            push(&client, "pc-err", &sync_bad, None, None),
+            Err(ClientError::Io(_))
+        ));
+
+        // 2. mozc_learned.txt exists as a directory -> fs::read fails (non-NotFound).
+        let sync_ok = root.join("sync-ok");
+        fs::create_dir_all(sync_ok.join("pc-ok")).unwrap();
+        let mozc_dir = root.join("mozc-bad");
+        fs::create_dir_all(mozc_dir.join(LEARNED_FILE)).unwrap();
+        let db = mozc_dir.join("user_dictionary.db");
+        assert!(matches!(
+            push(&client, "pc-ok", &sync_ok, Some(&db), None),
+            Err(ClientError::Io(_))
+        ));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
