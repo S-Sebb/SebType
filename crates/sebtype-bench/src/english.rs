@@ -233,19 +233,27 @@ pub fn run_english_harness(
                 return 1;
             }
         }
-        let start_n = if item.typed.is_empty() { 0 } else { 1 };
-        for n in start_n..=item.typed.len() {
+        let steps: Vec<(usize, usize)> = if item.typed.is_empty() {
+            vec![(0, 0)]
+        } else {
+            item.typed
+                .char_indices()
+                .enumerate()
+                .map(|(char_idx, (byte_idx, ch))| (char_idx + 1, byte_idx + ch.len_utf8()))
+                .collect()
+        };
+        for (n_chars, end_byte) in steps {
             let prefix = Item {
                 context: item.context.clone(),
-                typed: item.typed[..n].to_owned(),
+                typed: item.typed[..end_byte].to_owned(),
                 target: item.target.clone(),
-                xs: if item.xs.len() >= n {
-                    item.xs[..n].to_vec()
+                xs: if item.xs.len() >= n_chars {
+                    item.xs[..n_chars].to_vec()
                 } else {
                     Vec::new()
                 },
-                ys: if item.ys.len() >= n {
-                    item.ys[..n].to_vec()
+                ys: if item.ys.len() >= n_chars {
+                    item.ys[..n_chars].to_vec()
                 } else {
                     Vec::new()
                 },
@@ -261,9 +269,11 @@ pub fn run_english_harness(
             };
             micros.push(start.elapsed().as_micros() as u64);
             let top_len = result.strip.len().min(3);
-            if shown_after == 0 && n > 0 && result.strip[..top_len].iter().any(|s| s == &item.target)
+            if shown_after == 0
+                && n_chars > 0
+                && result.strip[..top_len].iter().any(|s| s == &item.target)
             {
-                shown_after = n;
+                shown_after = n_chars;
             }
         }
         if session_mode {
@@ -297,4 +307,74 @@ pub fn run_english_harness(
     }
     let _ = out.flush();
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::{Arc, Mutex};
+
+    struct RecordingStack {
+        seen: Arc<Mutex<Vec<(String, Vec<i32>, Vec<i32>)>>>,
+    }
+
+    impl EnglishStack for RecordingStack {
+        fn run(&mut self, item: &Item) -> Result<Output, String> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push((item.typed.clone(), item.xs.clone(), item.ys.clone()));
+            let strip = if item.typed == "caf" || item.typed == "café" {
+                vec!["café".to_owned()]
+            } else {
+                vec![]
+            };
+            Ok(Output {
+                strip,
+                committed: item.typed.clone(),
+            })
+        }
+    }
+
+    #[test]
+    fn run_english_harness_handles_multibyte_utf8() {
+        let dir = std::env::temp_dir().join(format!(
+            "sebtype-bench-utf8-{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let in_path = dir.join("in.tsv");
+        let out_path = dir.join("out.tsv");
+        fs::write(&in_path, "\tcafé\tcafé\t10,20,30,40\t50,60,70,80\n").unwrap();
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = Arc::clone(&seen);
+        let args = vec![
+            "english-test".to_owned(),
+            in_path.to_string_lossy().into_owned(),
+            out_path.to_string_lossy().into_owned(),
+            "stub".to_owned(),
+        ];
+        let rc = run_english_harness(&args, |_| {
+            Ok(Box::new(RecordingStack { seen: seen_clone }))
+        });
+        assert_eq!(rc, 0);
+
+        let recorded = seen.lock().unwrap();
+        let prefixes: Vec<&str> = recorded.iter().map(|(t, _, _)| t.as_str()).collect();
+        assert_eq!(prefixes, vec!["c", "ca", "caf", "café"]);
+        assert_eq!(recorded[3].1, vec![10, 20, 30, 40]);
+        assert_eq!(recorded[3].2, vec![50, 60, 70, 80]);
+
+        let out_str = fs::read_to_string(&out_path).unwrap();
+        let cols: Vec<&str> = out_str.trim_end().split('\t').collect();
+        assert_eq!(cols[0], "café");
+        assert_eq!(cols[1], "café");
+        assert_eq!(cols[2], "café");
+        assert_eq!(cols[3], "café");
+        assert_eq!(cols[5], "3");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -546,6 +546,34 @@ fn main() {
         process::exit(2);
     }
 
+    let dict_path = if opt.dict.is_empty() {
+        args[1].clone()
+    } else {
+        opt.dict.clone()
+    };
+    if dict_path.is_empty() {
+        eprintln!("zhbench requires a zh.dict path");
+        process::exit(2);
+    }
+
+    // Pin clock to UTC epoch 1735689600 (2025-01-01T00:00:00Z) before spawning any threads (incl.
+    // ZhLm worker pool) so run1 vs run2 is strictly 0-diff reproducible and date shortcuts agree
+    // with UserStore timestamps when a caller overrides SEBTYPE_FIXED_NOW or SEBTYPE_PINYIN_FIXED_TIME.
+    if env::var_os("TZ").is_none() {
+        env::set_var("TZ", "UTC");
+    }
+    let fixed_now = env::var_os("SEBTYPE_FIXED_NOW");
+    let fixed_pinyin = env::var_os("SEBTYPE_PINYIN_FIXED_TIME");
+    match (fixed_now, fixed_pinyin) {
+        (Some(now), None) => env::set_var("SEBTYPE_PINYIN_FIXED_TIME", now),
+        (None, Some(py)) => env::set_var("SEBTYPE_FIXED_NOW", py),
+        (None, None) => {
+            env::set_var("SEBTYPE_PINYIN_FIXED_TIME", "1735689600");
+            env::set_var("SEBTYPE_FIXED_NOW", "1735689600");
+        }
+        (Some(_), Some(_)) => {}
+    }
+
     let core = !model_path.is_empty() && opt.core != 0;
     let mut model = if !model_path.is_empty() && !core {
         match ZhLm::open(&model_path, opt.threads.max(1) as usize, true, 0, 0) {
@@ -574,27 +602,6 @@ fn main() {
         };
     let dump_now = Arc::new(AtomicBool::new(false));
     let current_item = Arc::new(AtomicI32::new(-1));
-
-    let dict_path = if opt.dict.is_empty() {
-        args[1].clone()
-    } else {
-        opt.dict.clone()
-    };
-    if dict_path.is_empty() {
-        eprintln!("zhbench requires a zh.dict path");
-        process::exit(2);
-    }
-    // Pin PinyinEngine's date/time clock to UTC epoch 1735689600 (2025-01-01T00:00:00Z) before
-    // spawning any threads so run1 vs run2 is strictly 0-diff reproducible.
-    if env::var_os("TZ").is_none() {
-        env::set_var("TZ", "UTC");
-    }
-    if env::var_os("SEBTYPE_PINYIN_FIXED_TIME").is_none() {
-        env::set_var("SEBTYPE_PINYIN_FIXED_TIME", "1735689600");
-    }
-    if env::var_os("SEBTYPE_FIXED_NOW").is_none() {
-        env::set_var("SEBTYPE_FIXED_NOW", "1735689600");
-    }
 
     let pp = PinyinPaths {
         dict_file: dict_path.clone(),

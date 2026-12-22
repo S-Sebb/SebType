@@ -61,7 +61,7 @@ mkdir -p "$out"
 rm -f "$out"/*.tsv "$out"/*.keys "$out"/*.dump
 work=$(mktemp -d "$SCRATCH/cache/chinese-bench.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-build=target/release
+build=${CARGO_TARGET_DIR:-target}/release
 
 CARGO_BUILD_JOBS="$BUILD_JOBS" cargo build --release --locked -p sebtype-bench --bin zhbench --bin zh_lm_test > "$out/build.log" 2>&1
 [[ $model ]] && "$build/zh_lm_test" "$model" | tee -a "$out/test.log" >&2

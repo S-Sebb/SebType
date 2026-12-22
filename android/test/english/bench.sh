@@ -26,7 +26,7 @@ fi
 
 mkdir -p "$out"
 rm -f "$out"/*.tsv
-build=target/release
+build=${CARGO_TARGET_DIR:-target}/release
 # SebType's own model: the committed one (engines/sebtype-lm/english.sblm), or SEBTYPE_MODEL, an .sblm file on
 # this machine (tools/english-lm).
 model=${SEBTYPE_MODEL:-engines/sebtype-lm/english.sblm}

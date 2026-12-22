@@ -4,7 +4,7 @@ on CPU (#565, #790, #870).
 
   parity.py CKPT.pt_OR_DIR SBLM_PATH [JA_LM_TEST_BIN] [TOKENIZER.model]
 
-If JA_LM_TEST_BIN is omitted or "-", defaults to target/release/ja_lm_test (built with
+If JA_LM_TEST_BIN is omitted or "-", defaults to ${CARGO_TARGET_DIR:-<repo>/target}/release/ja_lm_test (built with
 `cargo build --release --locked -p sebtype-bench --bin ja_lm_test`).
 
 Verifies:
@@ -15,6 +15,7 @@ Verifies:
 
 from __future__ import annotations
 
+import os
 import statistics
 import subprocess
 import sys
@@ -173,7 +174,13 @@ def run_sblm_plain(
     return out
 
 
-DEFAULT_JA_LM_TEST = Path(__file__).resolve().parents[2] / "target/release/ja_lm_test"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _default_ja_lm_test() -> Path:
+    target_dir = os.environ.get("CARGO_TARGET_DIR")
+    base = Path(target_dir) if target_dir else (REPO_ROOT / "target")
+    return base / "release/ja_lm_test"
 
 
 def main(
@@ -183,7 +190,7 @@ def main(
     tokenizer: str | None = None,
 ) -> bool:
     if not ja_lm_test or ja_lm_test == "-":
-        ja_lm_test = str(DEFAULT_JA_LM_TEST)
+        ja_lm_test = str(_default_ja_lm_test())
     torch.set_num_threads(8)
     tok_path = _find_tokenizer(ckpt, tokenizer)
     sp = spm.SentencePieceProcessor(model_file=str(tok_path))

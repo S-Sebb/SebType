@@ -110,9 +110,9 @@ if ((need_ja_lm)); then
   [[ -s $ja_model ]] || { echo "bench.sh: japanese.sblm missing at $ja_model" >&2; exit 1; }
 fi
 
-build=target/release
+build=${CARGO_TARGET_DIR:-target}/release
 CARGO_BUILD_JOBS="$BUILD_JOBS" cargo build --release --locked -p sebtype-bench --bin jabench --bin ja_lm_test >> "$out/build.log" 2>&1
-if ((need_ja_lm)); then
+if ((need_ja_lm)) && [[ $(realpath -m "$ja_model") == $(realpath -m "engines/sebtype-lm/japanese.sblm") ]]; then
   "$build/ja_lm_test" "$ja_model" | tee -a "$out/test.log" >&2
 fi
 

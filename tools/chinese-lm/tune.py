@@ -1,12 +1,12 @@
 """Tunes Chinese LM ranking weights on the dev sets only (make_sets.py --dev), never on the test sets.
 
-Core mode (--core, #572 — simulates core/src/chinese.cpp's rank(), fix() and list()):
+Core mode (--core, #572 — simulates crates/sebtype-pinyin/src/chinese.rs's rank(), fix() and list()):
   python3 tools/chinese-lm/tune.py --core DEV_DIR DUMP_DIR... [options]
 
 Each DUMP_DIR holds bench.sh --dev's core stack output with coreDump=1 (core.dev-*.tsv and
 core.dev-*.tsv.dump, JSONL with conditional + plain scores, base-engine candidates,
 alone/word/misread/edits/learned flags, and optional fix candidate). Before tuning, tune.py verifies exact
-parity between its simulator at the shipped constants in core/src/chinese.cpp and the actual
+parity between its simulator at the shipped constants in crates/sebtype-pinyin/src/chinese.rs and the actual
 core.dev-*.tsv harness output across all typed dev sets.
 
 Legacy model-stack mode (simulates zhbench's model stack from model.dev-*.tsv.dump):
@@ -391,7 +391,7 @@ def _tree_fits(texts: list[str]) -> list[bool]:
 def simulate_core(
     item: CoreItem, params: CoreParams, max_candidates: int = 13
 ) -> list[str]:
-    """Exact Python replay of core/src/chinese.cpp's rank() + fix() + list(max_candidates)."""
+    """Exact Python replay of crates/sebtype-pinyin/src/chinese.rs's rank() + fix() + list(max_candidates)."""
     misread_after = 2 * item.page_size
     rime_limit = max(max_candidates, misread_after)
     rime_visible = item.rime[:rime_limit]
@@ -740,7 +740,7 @@ def tune_core(
     min_top3_delta: float | None = 0.0,
     starts: list[CoreParams] | None = None,
 ) -> tuple[CoreParams, float, float, dict[str, dict[str, float]]]:
-    """Multi-start block coordinate search over core/src/chinese.cpp's ranking weights on dev sets."""
+    """Multi-start block coordinate search over crates/sebtype-pinyin/src/chinese.rs's ranking weights on dev sets."""
     _, shipped_t3, shipped_per = evaluate_core(sets, shipped)
     max_dump_scored = max_scored_in_dump(sets)
 
@@ -1234,12 +1234,12 @@ def run_legacy_mode(dev: str, dumps: list[str]) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        description="Tune Chinese LM ranking weights on dev sets (core/src/chinese.cpp or legacy zhbench model stack)."
+        description="Tune Chinese LM ranking weights on dev sets (crates/sebtype-pinyin/src/chinese.rs or legacy zhbench model stack)."
     )
     p.add_argument(
         "--core",
         action="store_true",
-        help="Simulate and tune core/src/chinese.cpp's rank()/fix()/list() from core.*.tsv.dump files.",
+        help="Simulate and tune crates/sebtype-pinyin/src/chinese.rs's rank()/fix()/list() from core.*.tsv.dump files.",
     )
     p.add_argument(
         "--stack",

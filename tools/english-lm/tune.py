@@ -1,11 +1,11 @@
-"""Tunes decide()'s weights (engines/sebtype-lm/sebtype_lm.cpp) on the dev sets, never the harness's sets.
+"""Tunes decide()'s weights (crates/sebtype-lm/src/en_lm.rs) on the dev sets, never the harness's sets.
 
   tune.py DEV_DIR
 
 DEV_DIR holds dev_sets.py's sets, dev.sh's SET.dump files (decide()'s inputs for each key, which the replay
 below runs the rule on) and the harness's results in out/, which the replay must commit at the shipped weights
 or tune.py stops. It prints the gain at the shipped weights (GAIN), then the weights that fix the most typos
-while changing no more correct words than MAX_CHANGED, with their dev numbers: a candidate for sebtype_lm.cpp,
+while changing no more correct words than MAX_CHANGED, with their dev numbers: a candidate for en_lm.rs,
 by hand, only once the harness's bar passes with it. The typos: phone typos and misspellings, in text
 messages too, contractions typed without their apostrophe, capitals, and bare forms that are words too, which
 are fixed by keeping them (#556). select.sh compares checkpoints by GAIN.
@@ -52,7 +52,7 @@ def items(dev, name):
     return out
 
 
-# sebtype_lm.cpp's helpers that decide() reads words by. Its fold() keeps ASCII, drops accents and makes curly
+# en_lm.rs's helpers that decide() reads words by. Its fold() keeps ASCII, drops accents and makes curly
 # quotes straight; only the letters a hint holds matter here. Cached: the grid replays each item ~1,500 times.
 @functools.cache
 def hint_letters(word):
@@ -96,7 +96,7 @@ def contraction_of(word, letters):
 
 
 def decide(item, weight, margin_word, margin_non_word):
-    """sebtype_lm.cpp's decide() on a dumped item, with these weights: the strip and the word committed."""
+    """en_lm.rs's decide() on a dumped item, with these weights: the strip and the word committed."""
     typed, _, typed_is_word, typed_end, words = item
     log = lambda d: weight * math.log(d)
     dec = lambda d: max(d, MIN_DECODER_SCORE)

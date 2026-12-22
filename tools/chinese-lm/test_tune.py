@@ -1,4 +1,4 @@
-"""Unit tests for tools/chinese-lm/tune.py's core/src/chinese.cpp simulator and tuner (#572)."""
+"""Unit tests for tools/chinese-lm/tune.py's crates/sebtype-pinyin/src/chinese.rs simulator and tuner (#572)."""
 
 import json
 import tempfile

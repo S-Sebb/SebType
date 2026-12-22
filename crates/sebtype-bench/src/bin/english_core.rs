@@ -12,11 +12,11 @@ use std::time::Duration;
 
 use sebtype_bench::english::{run_english_harness, EnglishStack, Item, Output};
 use sebtype_bench::read_layout;
-use sebtype_core::{keysym, Core, Engine, Field, Key, Lang, Settings};
+use sebtype_core::{char_sym, keysym, Core, Engine, Field, Key, Lang, Settings};
 use sebtype_english::{make_english, EnglishPaths, ReadyCallback};
 
-fn is_word_char(c: u8) -> bool {
-    c.is_ascii_alphabetic() || c == b'\''
+fn is_word_char(c: char) -> bool {
+    c.is_alphabetic() || c == '\''
 }
 
 struct ReadyGate {
@@ -175,7 +175,7 @@ impl EnglishStack for CoreStack {
     }
 
     fn run(&mut self, item: &Item) -> Result<Output, String> {
-        let n = item.typed.len();
+        let n = item.typed.chars().count();
         let mut out = Output::default();
         if n == 0 {
             self.begin(item)?;
@@ -190,9 +190,10 @@ impl EnglishStack for CoreStack {
         }
         let x = if n <= item.xs.len() { item.xs[n - 1] } else { -1 };
         let y = if n <= item.ys.len() { item.ys[n - 1] } else { -1 };
+        let last_ch = item.typed.chars().next_back().unwrap();
         let before = self.gate.readies();
         let k = Key {
-            sym: item.typed.as_bytes()[n - 1] as u32,
+            sym: char_sym(last_ch),
             mods: 0,
             release: false,
             x,
@@ -246,21 +247,21 @@ impl EnglishStack for CoreStack {
             &item.target
         };
         let mut committed_turn = String::new();
-        let bytes = turn.as_bytes();
-        for (i, &ch) in bytes.iter().enumerate() {
+        let turn_len = turn.chars().count();
+        for (i, ch) in turn.chars().enumerate() {
             if is_word_char(ch) {
-                let x = if item.xs.len() == bytes.len() {
+                let x = if item.xs.len() == turn_len {
                     item.xs[i]
                 } else {
                     -1
                 };
-                let y = if item.ys.len() == bytes.len() {
+                let y = if item.ys.len() == turn_len {
                     item.ys[i]
                 } else {
                     -1
                 };
                 c.key(&Key {
-                    sym: ch as u32,
+                    sym: char_sym(ch),
                     mods: 0,
                     release: false,
                     x,
@@ -272,11 +273,11 @@ impl EnglishStack for CoreStack {
                     c.flush();
                     committed_turn.push_str(&c.take_commit());
                 }
-                let handled = c.key(&Key::press(ch as u32, 0));
+                let handled = c.key(&Key::press(char_sym(ch), 0));
                 let com = c.take_commit();
                 committed_turn.push_str(&com);
-                if !handled && com.is_empty() && ch >= 0x20 {
-                    committed_turn.push(ch as char);
+                if !handled && com.is_empty() && (ch as u32) >= 0x20 {
+                    committed_turn.push(ch);
                 }
             }
         }
