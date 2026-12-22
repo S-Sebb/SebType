@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Writes SebType's tray icons ("Picnic Keycap", #63 / #863): pc/icons/<size>/<state>.png,
-pc/icons/scalable/<state>.svg, core/include/sebtype/keycap.h, and crates/sebtype-core/src/keycap.rs.
+pc/icons/scalable/<state>.svg, and crates/sebtype-core/src/keycap.rs.
 
 ONE single vector master (keycap_svg(48, ...), written as pc/icons/scalable/<state>.svg) produces EVERY
 tray size (16 to 66 px, SIZES), guaranteeing 100 % identical silhouette, proportions, blush cheeks, skirt,
@@ -20,7 +20,7 @@ palette, and character letterforms across every resolution:
   every size, with crisp whole-pixel white ellipsis dots / '!' centered inside the circle at <= 24 px so
   the tiny badge symbol stays legible without changing the icon's style.
 
-check() fails the build on any PNG, scalable SVG, or keycap.h that doesn't match build.py, isn't left-right
+check() fails the build on any PNG, scalable SVG, or keycap.rs that doesn't match build.py, isn't left-right
 symmetric, breaks mirror-exactness on 中/A, or strays from the scalable 48 px vector drawing. Needs
 fontTools, Pillow, pycairo, CairoSVG and numpy. Set SEBTYPE_NOTO_CJK to override the default Fedora
 NotoSansCJK-VF.ttc path.
@@ -102,7 +102,7 @@ def place(g, box, h):
 # Single unified Picnic Keycap palette across ALL sizes (16 to 66 px and scalable):
 # (face_top, face_bot, face_lip, skirt_top, skirt_bot).
 # Soft pastel-cream faces give instant language-color recognition at every resolution while keeping
-# >10:1 contrast with deep warm cocoa ink. skirt_bot also feeds the switch popup's pill border (keycap.h).
+# >10:1 contrast with deep warm cocoa ink. skirt_bot also feeds the switch popup's pill border (keycap.rs).
 INK = "#43271A"
 GREY_INK = "#645852"
 OUTLINE = "#5B331C"
@@ -525,34 +525,7 @@ def check(S, state, im):
     return problems
 
 
-KEYCAP_H = HERE.parents[1] / "core/include/sebtype/keycap.h"
 KEYCAP_RS = HERE.parents[1] / "crates/sebtype-core/src/keycap.rs"
-
-
-def keycap_header():
-    """The key's skirt colours for C++: the switch popup's pill takes them (#476)."""
-    hex_ = lambda c: "0x" + c[1:].lower()
-    cases = "".join(
-        f'  if (icon == "{state}") return {hex_(PALETTE[lang][4])};\n'
-        for state, (lang, _) in STATES.items()
-    )
-    return f"""// SebType's tray key (Picnic Keycap, #63 / #863): its base skirt colours, for the switch popup's
-// pill border (#476). Written by pc/icons/build.py from its own: change them there.
-#pragma once
-
-#include <cstdint>
-#include <string_view>
-
-namespace sebtype::keycap {{
-
-// The base skirt colour of the tray key pc/icons/<size>/<icon>.png: its language's, grey while not ready;
-// else the Picnic cocoa outline.
-constexpr uint32_t base(std::string_view icon) {{
-{cases}  return {hex_(OUTLINE)};
-}}
-
-}}  // namespace sebtype::keycap
-"""
 
 
 def keycap_rs():
@@ -578,11 +551,10 @@ pub fn base(icon: &str) -> u32 {{
 """
 
 
-# --check: only checks the PNGs, scalable SVGs, keycap.h and keycap.rs (exit 1 on a problem);
-# otherwise draws them all and writes keycap.h and keycap.rs, then checks them.
+# --check: only checks the PNGs, scalable SVGs, and keycap.rs (exit 1 on a problem);
+# otherwise draws them all and writes keycap.rs, then checks them.
 if __name__ == "__main__":
     if "--check" not in sys.argv:
-        KEYCAP_H.write_text(keycap_header())
         KEYCAP_RS.write_text(keycap_rs())
         (HERE / "scalable").mkdir(exist_ok=True)
         for state, (lang, g) in STATES.items():
@@ -604,8 +576,6 @@ if __name__ == "__main__":
             48, lang, g, state
         ):
             bad.append(f"scalable/{state}.svg: not what build.py draws: run it")
-    if KEYCAP_H.read_text() != keycap_header():
-        bad.append(f"{KEYCAP_H.name}: not written from these colours")
     if not KEYCAP_RS.exists() or KEYCAP_RS.read_text() != keycap_rs():
         bad.append(f"{KEYCAP_RS.name}: not written from these colours")
     print(

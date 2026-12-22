@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Automated Python-vs-C++ numerical parity suite for sebtype-rt (.sblm).
+"""Automated Python-vs-Rust numerical parity suite for sebtype-lm (.sblm).
 
 Verifies:
   1. Single-token & multi-token prefill logits match PyTorch fake-quant Q4_0 + Q8_0
@@ -7,15 +7,18 @@ Verifies:
   2. Branching tree KV-cache (parent[cell]) matches sequential evaluation within < 1e-4,
      including Canon Conv1d(k=4) 3-hop history AND N-gram 2/3/4-gram history across bos_id.
   3. Char-level (ZH/JA) and 16K SentencePiece BPE (EN) tokenizers match SentencePiece 100%.
-  4. Wrapper score(), plain(), generate() beam search, and nextWords() match PyTorch reference.
+  4. Wrapper score(), plain(), generate() beam search, and next_words() match PyTorch reference.
 
 Usage:
-  python tools/sebtype-lm/parity_test.py --sblm-parity /path/to/sblm-parity \
+  cargo build --release --locked -p sebtype-bench --bin sblm-parity
+  python tools/sebtype-lm/parity_test.py [--sblm-parity /path/to/sblm-parity] \
       --zh-tok /path/to/zh/tokenizer.model \
       [--ja-tok /path/to/ja/tokenizer.model] \
       [--en-tok /path/to/en/tokenizer.model] \
       [--ckpt /path/to/existing.pt] \
       --work-dir /home/tony/t3-apps/SebType/scratch/wave2-sebtype-rt/parity
+
+If --sblm-parity is omitted, defaults to ${CARGO_TARGET_DIR:-<repo>/target}/release/sblm-parity.
 
 Apache-2.0, SebType.
 """
@@ -23,6 +26,7 @@ Apache-2.0, SebType.
 from __future__ import annotations
 
 import argparse
+import os
 import statistics
 import subprocess
 import sys
@@ -347,12 +351,23 @@ def verify_zh_wrapper_parity(
     }
 
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _default_sblm_parity() -> Path:
+    target_dir = os.environ.get("CARGO_TARGET_DIR")
+    base = Path(target_dir) if target_dir else (REPO_ROOT / "target")
+    return base / "release/sblm-parity"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(
-        description="Python-vs-C++ parity suite for sebtype-rt"
+        description="Python-vs-Rust parity suite for sebtype-lm"
     )
     ap.add_argument(
-        "--sblm-parity", required=True, help="Path to compiled sblm-parity binary"
+        "--sblm-parity",
+        default="",
+        help="Path to compiled sblm-parity binary (default: ${CARGO_TARGET_DIR:-<repo>/target}/release/sblm-parity)",
     )
     ap.add_argument(
         "--zh-tok", required=True, help="Chinese SentencePiece tokenizer.model"
@@ -375,7 +390,7 @@ def main() -> None:
     )
     args = ap.parse_args()
 
-    parity_bin = Path(args.sblm_parity)
+    parity_bin = Path(args.sblm_parity) if args.sblm_parity else _default_sblm_parity()
     work_dir = Path(args.work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
 
