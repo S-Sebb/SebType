@@ -9,9 +9,10 @@ use std::sync::Arc;
 
 use sebtype_core::{modifier, Core, Engine, Field, Key, Lang, Settings};
 use sebtype_japanese::{
-    append_utf8, is_katakana_text, make_japanese, utf8_char_count, BunsetsuSegment, JaDict,
-    JaLattice, JaStore, JapaneseEngine, JapaneseModel, JapanesePaths, PrevContext, RomajiBuffer,
-    RomajiTable, TransitionUndoRecord, POS_NOUN, POS_PROPER_NOUN, POS_SUPPRESSION_WORD,
+    append_utf8, is_katakana_text, make_japanese, next_codepoint, utf8_char_count,
+    BunsetsuSegment, JaDict, JaLattice, JaStore, JapaneseEngine, JapaneseModel, JapanesePaths,
+    LearnUndoRecord, PrevContext, RomajiBuffer, RomajiTable, TransitionUndoRecord, POS_NOUN,
+    POS_PROPER_NOUN, POS_SUPPRESSION_WORD,
 };
 
 use common::{
@@ -842,6 +843,20 @@ fn ja_store_hardening_truncated_wal_invalid_utf8_i64_max_and_forgotten_read_erro
     assert!(store.lookup_exact("おおさか").is_empty(), "truncated WAL line without newline must be ignored");
     assert!(store.lookup_exact("ぷらす").is_empty(), "leading '+' integer must be rejected");
 
+    // 1b. Truncated WAL tail repair: reload -> learn (no save) -> reload must not glue the new
+    //     record onto the damaged trailing line.
+    store.learn("なごや", "名古屋", true, None);
+    store.reload();
+    let nagoya = store.lookup_exact("なごや");
+    assert_eq!(nagoya.len(), 1);
+    assert_eq!(nagoya[0].surface, "名古屋");
+    assert!(store.lookup_exact("おおさか").is_empty());
+
+    // 1c. next_codepoint must not panic on non-char-boundary offsets.
+    let mut bad_pos = 1usize; // inside 3-byte 'あ'
+    assert_eq!(next_codepoint("あいう", &mut bad_pos), 0);
+    assert_eq!(bad_pos, "あいう".len());
+
     // 2. .forgotten read error on reload() preserves existing in-memory watermarks instead of reviving forgotten synced words.
     fs::create_dir_all(tmp.path.join("ja_learned")).unwrap();
     fs::write(
@@ -896,12 +911,142 @@ fn ja_store_hardening_truncated_wal_invalid_utf8_i64_max_and_forgotten_read_erro
         tmp_poison.path.to_string_lossy().into_owned(),
         "",
         None,
-        Some(clk),
+        Some(clk.clone()),
     );
     store_poison.learn("てすと", "テスト", true, None);
     store_poison.forget();
     assert!(store_poison.forget_error().is_empty());
     store_poison.learn("てすと", "テスト後", true, None);
+    let after_learn = store_poison.lookup_exact("てすと");
+    assert_eq!(after_learn.len(), 1);
+    assert_eq!(after_learn[0].surface, "テスト後");
+    store_poison.reload();
+    let after_reload = store_poison.lookup_exact("てすと");
+    assert_eq!(
+        after_reload.len(),
+        1,
+        "sanitized watermark after forget() must not suppress subsequent learning on reload"
+    );
+    assert_eq!(after_reload[0].surface, "テスト後");
+
+    // 4. Fail-closed ProfileLock: when lock acquisition fails, destructive writes/deletes are
+    //    refused and pending in-memory changes survive for retry once the lock becomes available.
+    let tmp_lock = TempDir::new("lock_fail_closed");
+    let mut lock_store = JaStore::new();
+    lock_store.init(
+        tmp_lock.path.to_string_lossy().into_owned(),
+        "",
+        None,
+        Some(clk.clone()),
+    );
+    lock_store.learn("きぞん", "既存", true, None);
+    lock_store.save();
+    let tsv_before = fs::read(tmp_lock.path.join("ja_learned.tsv")).unwrap();
+
+    // Block lock acquisition cross-platform by replacing ja_learned.lock with a directory.
+    let lock_path = tmp_lock.path.join("ja_learned.lock");
+    let _ = fs::remove_file(&lock_path);
+    fs::create_dir_all(&lock_path).unwrap();
+
+    lock_store.learn("ほりゅう", "保留語", true, None);
+    lock_store.learn_transition("既存", "保留語", true, None);
+    lock_store.save();
+    assert_eq!(
+        fs::read(tmp_lock.path.join("ja_learned.tsv")).unwrap(),
+        tsv_before,
+        "save() must refuse to overwrite ja_learned.tsv when lock fails"
+    );
+    lock_store.forget();
+    assert!(
+        !lock_store.forget_error().is_empty(),
+        "forget() must fail closed with an error when lock fails"
+    );
+    assert!(
+        tmp_lock.path.join("ja_learned.tsv").exists(),
+        "forget() must not delete ja_learned.tsv when lock fails"
+    );
+
+    // Restore lock file and retry save(): pending in-memory word + bigram must persist.
+    fs::remove_dir_all(&lock_path).unwrap();
+    lock_store.save();
+    let mut lock_verify = JaStore::new();
+    lock_verify.init(
+        tmp_lock.path.to_string_lossy().into_owned(),
+        "",
+        None,
+        Some(clk.clone()),
+    );
+    assert_eq!(lock_verify.lookup_exact("きぞん").len(), 1);
+    assert_eq!(lock_verify.lookup_exact("ほりゅう").len(), 1);
+    assert_eq!(lock_verify.lookup_exact("ほりゅう")[0].surface, "保留語");
+    assert_eq!(lock_verify.lookup_next("既存", 4).len(), 1);
+
+    // 5. Concurrent instances: dropping an idle instance or compacting from a second instance
+    //    reconciles on-disk TSV+WAL under lock without wiping other instances' learned entries
+    //    or resurrecting rolled-back entries.
+    let tmp_conc = TempDir::new("concurrent_stores");
+    let mut store_a = JaStore::new();
+    let mut store_b = JaStore::new();
+    store_a.init(
+        tmp_conc.path.to_string_lossy().into_owned(),
+        "",
+        None,
+        Some(clk.clone()),
+    );
+    store_b.init(
+        tmp_conc.path.to_string_lossy().into_owned(),
+        "",
+        None,
+        Some(clk.clone()),
+    );
+
+    // 5a. Instance A learns, idle instance B saves (e.g., on Drop) -> A's word survives.
+    store_a.learn("しんご", "新語", true, None);
+    store_b.save();
+    let mut check1 = JaStore::new();
+    check1.init(
+        tmp_conc.path.to_string_lossy().into_owned(),
+        "",
+        None,
+        Some(clk.clone()),
+    );
+    assert_eq!(check1.lookup_exact("しんご").len(), 1);
+    assert_eq!(check1.lookup_exact("しんご")[0].surface, "新語");
+
+    // 5b. Instance A learns another word, instance B learns a different word and compacts -> both survive.
+    store_a.learn("あたらしい", "新しい", true, None);
+    store_b.learn("べつご", "別語", true, None);
+    store_b.save();
+    let mut check2 = JaStore::new();
+    check2.init(
+        tmp_conc.path.to_string_lossy().into_owned(),
+        "",
+        None,
+        Some(clk.clone()),
+    );
+    assert_eq!(check2.lookup_exact("しんご").len(), 1);
+    assert_eq!(check2.lookup_exact("あたらしい").len(), 1);
+    assert_eq!(check2.lookup_exact("べつご").len(), 1);
+
+    // 5c. Instance A learns and rolls back via undo while instance B learns -> rollback does not
+    //     resurrect the undone word AND preserves instance B's word.
+    let mut undo_rec = LearnUndoRecord::default();
+    store_a.learn("とりけし", "取消", true, Some(&mut undo_rec));
+    store_b.learn("のこる", "残る", true, None);
+    store_a.rollback_learn(&[undo_rec], &[]);
+    let mut check3 = JaStore::new();
+    check3.init(
+        tmp_conc.path.to_string_lossy().into_owned(),
+        "",
+        None,
+        Some(clk),
+    );
+    assert!(
+        check3.lookup_exact("とりけし").is_empty(),
+        "rolled-back entry must not be resurrected from WAL during save()"
+    );
+    assert_eq!(check3.lookup_exact("のこる").len(), 1);
+    assert_eq!(check3.lookup_exact("のこる")[0].surface, "残る");
 }
 
 #[cfg(unix)]

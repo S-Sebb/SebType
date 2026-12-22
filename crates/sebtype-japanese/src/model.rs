@@ -5,6 +5,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::mem;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrd};
 use std::sync::{Arc, Condvar, Mutex};
@@ -584,7 +585,7 @@ fn worker_loop(
                 Some(lm)
             }
             Err(e) => {
-                eprintln!("sebtype: {e}");
+                let _ = writeln!(std::io::stderr(), "sebtype: {e}");
                 None
             }
         }
@@ -675,7 +676,7 @@ fn worker_loop(
         })();
 
         if let Err(e) = run_res {
-            eprintln!("sebtype: {e}");
+            let _ = writeln!(std::io::stderr(), "sebtype: {e}");
             res = WorkerResult {
                 kind: job.kind,
                 items: Vec::new(),
@@ -745,7 +746,7 @@ fn diff_has_both_kanji(sa: &[BunsetsuSegment], sb: &[BunsetsuSegment]) -> bool {
     while p < da_b.len() && p < db_b.len() && da_b[p] == db_b[p] {
         p += 1;
     }
-    while p > 0 && (da_b[p] & 0xc0) == 0x80 {
+    while p > 0 && (!da.is_char_boundary(p) || !db.is_char_boundary(p)) {
         p -= 1;
     }
     let mut s = 0usize;
@@ -755,7 +756,9 @@ fn diff_has_both_kanji(sa: &[BunsetsuSegment], sb: &[BunsetsuSegment]) -> bool {
     {
         s += 1;
     }
-    while s > 0 && (da_b[da_b.len() - s] & 0xc0) == 0x80 {
+    while s > 0
+        && (!da.is_char_boundary(da.len() - s) || !db.is_char_boundary(db.len() - s))
+    {
         s -= 1;
     }
     let ta = &da[p..da.len() - s];
@@ -1566,7 +1569,20 @@ impl JapaneseModel {
         let shared = Arc::new(WorkerShared::new());
         let worker_shared = Arc::clone(&shared);
         let worker_paths = paths.clone();
-        let worker = thread::spawn(move || worker_loop(worker_shared, worker_paths, ready));
+        let worker = match thread::Builder::new()
+            .name("sebtype-ja-lm".to_owned())
+            .spawn(move || worker_loop(worker_shared, worker_paths, ready))
+        {
+            Ok(handle) => Some(handle),
+            Err(e) => {
+                let _ = writeln!(std::io::stderr(), "sebtype: worker spawn failed: {e}");
+                let mut st = shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
+                st.loading = false;
+                st.model = false;
+                shared.done.notify_all();
+                None
+            }
+        };
 
         Self {
             base,
@@ -1594,7 +1610,7 @@ impl JapaneseModel {
             held_until: None,
             shown_result: 0,
             shared,
-            worker: Some(worker),
+            worker,
         }
     }
 

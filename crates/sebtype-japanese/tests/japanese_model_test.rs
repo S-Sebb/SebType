@@ -1442,3 +1442,96 @@ fn pc_hybrid_digit_selection_paging_and_async_conversion_catch_up() {
         assert_eq!(p2_after.items[0].text, p2.items[0].text);
     }
 }
+
+// 16. Prefix-related multi-segment conversion candidates (e.g. 羽 vs 羽根, 東京 vs 東京都) must
+//     never panic in diff_has_both_kanji when one candidate's diff string is a prefix of another.
+#[test]
+fn pc_conversion_prefix_related_multi_segment_candidates_do_not_panic() {
+    let td = TempDir::new("ja_model_prefix_diff");
+    let real_dict = repo_ja_dict();
+    assert!(
+        real_dict.exists(),
+        "data/japanese/ja.dict missing at {}",
+        real_dict.display()
+    );
+
+    // A. Real ja.dict + japanese.sblm: `watashinohane` + Space (羽 vs 羽根) and `watashinotoukyouto` + Space (東京 vs 東京都)
+    {
+        let jp = JapanesePaths {
+            dict_file: real_dict.to_string_lossy().into_owned(),
+            user_dir: td.path.join("u_real").to_string_lossy().into_owned(),
+            touch: false,
+            ..Default::default()
+        };
+        let mp = JapaneseModelPaths {
+            model: ja_model_path(),
+            threads: 1,
+            synchronous: true,
+            require_model: true,
+            next_words: false,
+            field_text: false,
+            ..Default::default()
+        };
+        let mut eng = with_japanese_model(make_japanese(&jp), mp, None);
+        assert!(eng.available());
+        eng.apply_settings(&Settings::default(), false);
+
+        for (ctx, romaji) in [
+            ("白い鳥の", "watashinohane"),
+            ("週末に行く", "watashinotoukyouto"),
+        ] {
+            eng.clear();
+            eng.set_context(ctx, "", false);
+            type_ascii(eng.as_mut(), romaji);
+            assert!(eng.key(&Key::press(K_SPACE, 0)));
+            let page = eng.page();
+            assert!(!page.is_empty(), "conversion page should not be empty for {romaji}");
+            assert!(eng.key(&Key::press(K_RETURN, 0)));
+            assert!(!eng.take_commit().is_empty());
+        }
+    }
+
+    // B. Synthetic fixture forcing both directions of prefix-related multi-segment diffs:
+    //    `羽` prefix of `羽根` and `東京都` with prefix `東京` within the same conversion batch.
+    {
+        let mut d = MiniJaDictBuilder::new_model_fixture();
+        d.add_entry("わたし", "私", 1, 1, 2500);
+        d.add_entry("の", "の", 2, 2, 2000);
+        d.add_entry("はね", "羽", 1, 1, 3000);
+        d.add_entry("はね", "羽根", 1, 1, 3050);
+        d.add_entry("はね", "跳ね", 1, 1, 3100);
+        d.add_entry("とうきょう", "東京都", 1, 1, 3000);
+        d.add_entry("とうきょう", "東京", 1, 1, 3050);
+        let dict_path = td.path.join("prefix_fixture.dict");
+        fs::write(&dict_path, d.build()).unwrap();
+
+        let jp = JapanesePaths {
+            dict_file: dict_path.to_string_lossy().into_owned(),
+            user_dir: td.path.join("u_synth").to_string_lossy().into_owned(),
+            touch: false,
+            ..Default::default()
+        };
+        let mp = JapaneseModelPaths {
+            model: ja_model_path(),
+            threads: 1,
+            synchronous: true,
+            require_model: true,
+            next_words: false,
+            field_text: false,
+            ..Default::default()
+        };
+        let mut eng = with_japanese_model(make_japanese(&jp), mp, None);
+        assert!(eng.available());
+        eng.apply_settings(&Settings::default(), false);
+
+        for romaji in ["watashinohane", "watashinotoukyou"] {
+            eng.clear();
+            eng.set_context("今日は", "", false);
+            type_ascii(eng.as_mut(), romaji);
+            assert!(eng.key(&Key::press(K_SPACE, 0)));
+            assert!(!eng.page().is_empty());
+            assert!(eng.key(&Key::press(K_RETURN, 0)));
+            assert!(!eng.take_commit().is_empty());
+        }
+    }
+}

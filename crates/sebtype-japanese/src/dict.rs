@@ -50,10 +50,11 @@ pub fn append_utf8(cp: u32, out: &mut String) {
 }
 
 pub fn next_codepoint(s: &str, pos: &mut usize) -> u32 {
-    if *pos >= s.len() {
+    let Some(rest) = s.get(*pos..) else {
+        *pos = s.len();
         return 0;
-    }
-    let Some(ch) = s[*pos..].chars().next() else {
+    };
+    let Some(ch) = rest.chars().next() else {
         *pos = s.len();
         return 0;
     };

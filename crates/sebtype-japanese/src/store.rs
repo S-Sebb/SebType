@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -123,13 +123,16 @@ struct ProfileLock {
 }
 
 impl ProfileLock {
-    fn acquire(user_dir: &str) -> Self {
+    fn acquire(user_dir: &str) -> std::io::Result<Self> {
         if user_dir.is_empty() {
-            return Self { file: None };
+            return Ok(Self { file: None });
         }
         let dir = Path::new(user_dir);
+        if !dir.exists() {
+            return Ok(Self { file: None });
+        }
         if !dir.is_dir() {
-            return Self { file: None };
+            return Err(std::io::Error::other("user_dir is not a directory"));
         }
         let lock_path = dir.join("ja_learned.lock");
         let mut opts = OpenOptions::new();
@@ -139,11 +142,9 @@ impl ProfileLock {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        let file = opts.open(lock_path).ok().and_then(|f| {
-            let _ = f.lock();
-            Some(f)
-        });
-        Self { file }
+        let file = opts.open(lock_path)?;
+        file.lock()?;
+        Ok(Self { file: Some(file) })
     }
 }
 
@@ -535,6 +536,8 @@ pub struct JaStore {
     migrated_half_width_space: Option<bool>,
 
     own: BTreeMap<(String, String), JaLearnedEntry>,
+    own_dirty: bool,
+    pending_rollback_keys: BTreeSet<(String, String)>,
     synced: BTreeMap<String, Vec<JaLearnedEntry>>,
     synced_by_reading: HashMap<String, Vec<(String, JaLearnedEntry)>>,
     user_words_by_reading: HashMap<String, Vec<JaUserWord>>,
@@ -1191,7 +1194,9 @@ impl JaStore {
     // --- Runtime Operations ---
 
     pub fn reload(&mut self) {
-        let _lock = ProfileLock::acquire(&self.user_dir);
+        let Ok(_lock) = ProfileLock::acquire(&self.user_dir) else {
+            return;
+        };
         // Flush dirty in-memory bigrams before clearing so reloads never drop unsaved transitions.
         if self.bigrams_dirty && !self.user_dir.is_empty() {
             self.save_bigrams();
@@ -1204,6 +1209,8 @@ impl JaStore {
         };
 
         self.own.clear();
+        self.own_dirty = false;
+        self.pending_rollback_keys.clear();
         self.synced.clear();
         self.user_words.clear();
         self.bigrams.clear();
@@ -1453,18 +1460,28 @@ impl JaStore {
             return;
         }
         let udir = PathBuf::from(&self.user_dir);
-        if !self.dir_created && fs::create_dir_all(&udir).is_ok() {
+        if !self.dir_created {
+            if fs::create_dir_all(&udir).is_err() {
+                return;
+            }
             self.dir_created = true;
         }
-        let _lock = ProfileLock::acquire(&self.user_dir);
+        let Ok(_lock) = ProfileLock::acquire(&self.user_dir) else {
+            return;
+        };
         let wal_path = udir.join("ja_learned.wal");
         let file = OpenOptions::new()
+            .read(true)
+            .write(true)
             .create(true)
-            .append(true)
             .open(&wal_path)
             .or_else(|_| {
-                let _ = fs::create_dir_all(&udir);
-                let res = OpenOptions::new().create(true).append(true).open(&wal_path);
+                fs::create_dir_all(&udir)?;
+                let res = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .open(&wal_path);
                 if res.is_ok() {
                     self.dir_created = true;
                 }
@@ -1473,6 +1490,39 @@ impl JaStore {
         let Ok(mut f) = file else {
             return;
         };
+        // If a previous crash truncated the WAL mid-line without a trailing '\n', truncate back
+        // to the last complete '\n' under the profile lock so the damaged tail is neither revived
+        // as a 4-column record nor concatenated onto this new valid record.
+        if let Ok(len) = f.seek(SeekFrom::End(0)) {
+            if len > 0 && f.seek(SeekFrom::End(-1)).is_ok() {
+                let mut last = [0u8; 1];
+                if matches!(f.read_exact(&mut last), Ok(()) if last[0] != b'\n') {
+                    let mut trim_to = 0u64;
+                    let mut pos = len;
+                    let mut chunk = [0u8; 4096];
+                    while pos > 0 {
+                        let read_len = (pos as usize).min(chunk.len());
+                        pos -= read_len as u64;
+                        if f.seek(SeekFrom::Start(pos)).is_err()
+                            || f.read_exact(&mut chunk[..read_len]).is_err()
+                        {
+                            trim_to = len;
+                            break;
+                        }
+                        if let Some(rel) = chunk[..read_len].iter().rposition(|&b| b == b'\n') {
+                            trim_to = pos + rel as u64 + 1;
+                            break;
+                        }
+                    }
+                    if trim_to < len {
+                        let _ = f.set_len(trim_to);
+                    }
+                }
+            }
+        }
+        if f.seek(SeekFrom::End(0)).is_err() {
+            return;
+        }
         let line = format!(
             "{}\t{}\t{}\t{}\t{}\n",
             sanitize_field(&e.reading),
@@ -1501,7 +1551,18 @@ impl JaStore {
         if self.user_dir.is_empty() {
             return;
         }
-        let _lock = ProfileLock::acquire(&self.user_dir);
+        let needs_own =
+            self.own_dirty || self.wal_writes > 0 || !self.pending_rollback_keys.is_empty();
+        if !needs_own && !self.bigrams_dirty {
+            return;
+        }
+        let udir = Path::new(&self.user_dir);
+        if !udir.exists() && fs::create_dir_all(udir).is_err() {
+            return;
+        }
+        let Ok(_lock) = ProfileLock::acquire(&self.user_dir) else {
+            return;
+        };
         self.save_locked();
     }
 
@@ -1512,30 +1573,119 @@ impl JaStore {
         let udir = PathBuf::from(&self.user_dir);
         let tsv = udir.join("ja_learned.tsv");
         let wal = udir.join("ja_learned.wal");
-        let has_disk_own = tsv.exists() || wal.exists();
-        if !self.own.is_empty() || self.wal_writes > 0 || has_disk_own {
-            let mut entries: Vec<JaLearnedEntry> = self.own.values().cloned().collect();
-            if entries.len() > Self::MAX_LEARNED {
-                entries.sort_by(|a, b| {
-                    b.last_time
-                        .cmp(&a.last_time)
-                        .then_with(|| b.commits.cmp(&a.commits))
-                });
-                entries.truncate(Self::MAX_LEARNED);
-                self.own.clear();
-                for e in &entries {
-                    self.own
-                        .insert((e.reading.clone(), e.surface.clone()), e.clone());
+        let needs_own =
+            self.own_dirty || self.wal_writes > 0 || !self.pending_rollback_keys.is_empty();
+        if needs_own {
+            let forg_res = read_file_bytes(&udir.join("ja_learned.forgotten"));
+            let tsv_res = read_file_bytes(&tsv);
+            let wal_res = read_file_bytes(&wal);
+            if let (Ok(forg_opt), Ok(tsv_opt), Ok(wal_opt)) = (forg_res, tsv_res, wal_res) {
+                let now = self.now_sec();
+                let max_valid_time = now.saturating_add(Self::MAX_FUTURE_SKEW);
+                let mut effective_forgotten_here = if self.forgotten.here <= max_valid_time {
+                    self.forgotten.here.max(0)
+                } else {
+                    0
+                };
+                let mut merged_from_disk = false;
+                if let Some(fbuf) = forg_opt {
+                    let disk_forg = Self::parse_forgotten_bytes(&fbuf);
+                    if disk_forg.here <= max_valid_time && disk_forg.here > effective_forgotten_here
+                    {
+                        effective_forgotten_here = disk_forg.here;
+                        self.forgotten.here = disk_forg.here;
+                        merged_from_disk = true;
+                    }
                 }
-            }
-            entries.sort_by(|a, b| {
-                a.reading
-                    .cmp(&b.reading)
-                    .then_with(|| a.surface.cmp(&b.surface))
-            });
-            if atomic_write_bytes(&tsv, Self::format_learned_tsv(&entries).as_bytes()) {
-                let _ = fs::remove_file(&wal);
-                self.wal_writes = 0;
+
+                // Reconcile any concurrent instance's on-disk TSV + WAL entries under the lock
+                // before compacting and removing the WAL.
+                let mut disk_own: BTreeMap<(String, String), JaLearnedEntry> = BTreeMap::new();
+                let apply_disk = |dst: &mut BTreeMap<(String, String), JaLearnedEntry>,
+                                  items: Vec<JaLearnedEntry>| {
+                    for e in items {
+                        let key = (e.reading.clone(), e.surface.clone());
+                        match dst.get_mut(&key) {
+                            None => {
+                                dst.insert(key, e);
+                            }
+                            Some(cur) => {
+                                if e.last_time >= cur.last_time {
+                                    *cur = e;
+                                }
+                            }
+                        }
+                    }
+                };
+                if let Some(buf) = tsv_opt {
+                    apply_disk(&mut disk_own, Self::parse_learned_tsv_bytes(&buf, false));
+                }
+                if let Some(buf) = wal_opt {
+                    apply_disk(&mut disk_own, Self::parse_learned_tsv_bytes(&buf, true));
+                }
+
+                if effective_forgotten_here > 0 {
+                    let before = self.own.len();
+                    self.own
+                        .retain(|_, e| e.last_time > effective_forgotten_here);
+                    if self.own.len() != before {
+                        merged_from_disk = true;
+                    }
+                }
+                for (key, e) in disk_own {
+                    if self.pending_rollback_keys.contains(&key) {
+                        continue;
+                    }
+                    if effective_forgotten_here > 0 && e.last_time <= effective_forgotten_here {
+                        continue;
+                    }
+                    match self.own.get_mut(&key) {
+                        None => {
+                            self.own.insert(key, e);
+                            merged_from_disk = true;
+                        }
+                        Some(cur) => {
+                            if e.last_time > cur.last_time
+                                || (e.last_time == cur.last_time
+                                    && !cur.deleted
+                                    && (e.deleted || e.commits > cur.commits))
+                            {
+                                *cur = e;
+                                merged_from_disk = true;
+                            }
+                        }
+                    }
+                }
+
+                let mut entries: Vec<JaLearnedEntry> = self.own.values().cloned().collect();
+                if entries.len() > Self::MAX_LEARNED {
+                    entries.sort_by(|a, b| {
+                        b.last_time
+                            .cmp(&a.last_time)
+                            .then_with(|| b.commits.cmp(&a.commits))
+                    });
+                    entries.truncate(Self::MAX_LEARNED);
+                    self.own.clear();
+                    for e in &entries {
+                        self.own
+                            .insert((e.reading.clone(), e.surface.clone()), e.clone());
+                    }
+                    merged_from_disk = true;
+                }
+                entries.sort_by(|a, b| {
+                    a.reading
+                        .cmp(&b.reading)
+                        .then_with(|| a.surface.cmp(&b.surface))
+                });
+                if atomic_write_bytes(&tsv, Self::format_learned_tsv(&entries).as_bytes()) {
+                    let _ = fs::remove_file(&wal);
+                    self.wal_writes = 0;
+                    self.own_dirty = false;
+                    self.pending_rollback_keys.clear();
+                    if merged_from_disk {
+                        self.rebuild_index();
+                    }
+                }
             }
         }
         self.save_bigrams();
@@ -1577,7 +1727,7 @@ impl JaStore {
         }
         ts = ts.min(max_stamp);
         entry.reading = r.clone();
-        entry.surface = s;
+        entry.surface = s.clone();
         entry.commits = if entry.deleted {
             1
         } else {
@@ -1586,6 +1736,8 @@ impl JaStore {
         entry.last_time = ts;
         entry.deleted = false;
         let entry_clone = entry.clone();
+        self.own_dirty = true;
+        self.pending_rollback_keys.remove(&(r.clone(), s));
         self.append_wal(&entry_clone);
         self.rebuild_reading(&r);
     }
@@ -1633,10 +1785,12 @@ impl JaStore {
         for rec in learns.iter().rev() {
             let key = (rec.reading.clone(), rec.surface.clone());
             if rec.had_prev {
-                self.own.insert(key, rec.prev_entry.clone());
+                self.own.insert(key.clone(), rec.prev_entry.clone());
             } else {
                 self.own.remove(&key);
             }
+            self.pending_rollback_keys.insert(key);
+            self.own_dirty = true;
             dirty_readings.insert(rec.reading.clone());
         }
         for rec in transitions.iter().rev() {
@@ -1702,7 +1856,9 @@ impl JaStore {
             last_time: ts,
             deleted: true,
         };
-        self.own.insert((r.clone(), s), entry.clone());
+        self.own.insert((r.clone(), s.clone()), entry.clone());
+        self.own_dirty = true;
+        self.pending_rollback_keys.remove(&(r.clone(), s));
         self.append_wal(&entry);
         self.rebuild_reading(&r);
         true
@@ -1710,10 +1866,26 @@ impl JaStore {
 
     pub fn forget(&mut self) {
         self.forget_error.clear();
-        let _lock = ProfileLock::acquire(&self.user_dir);
+        let _lock = match ProfileLock::acquire(&self.user_dir) {
+            Ok(l) => l,
+            Err(err) => {
+                self.forget_error = format!("failed to lock profile: {err}");
+                return;
+            }
+        };
         let now = self.now_sec();
         let max_valid_time = now.saturating_add(Self::MAX_FUTURE_SKEW);
-        let mut next_forgotten = self.forgotten.clone();
+        // Sanitize existing in-memory watermarks against future-skew so a corrupt i64::MAX
+        // watermark cannot permanently suppress subsequent learning.
+        let mut next_forgotten = JaForgottenState::default();
+        if self.forgotten.here <= max_valid_time {
+            next_forgotten.here = self.forgotten.here.max(0);
+        }
+        for (dev, &ts) in &self.forgotten.devices {
+            if ts > 0 && ts <= max_valid_time {
+                next_forgotten.devices.insert(dev.clone(), ts);
+            }
+        }
 
         if !self.user_dir.is_empty() {
             let forg_path = Path::new(&self.user_dir).join("ja_learned.forgotten");
@@ -1724,8 +1896,10 @@ impl JaStore {
                         next_forgotten.here = next_forgotten.here.max(disk_forg.here);
                     }
                     for (dev, ts) in disk_forg.devices {
-                        let slot = next_forgotten.devices.entry(dev).or_insert(0);
-                        *slot = (*slot).max(ts);
+                        if ts > 0 && ts <= max_valid_time {
+                            let slot = next_forgotten.devices.entry(dev).or_insert(0);
+                            *slot = (*slot).max(ts);
+                        }
                     }
                 }
                 Ok(None) => {}
@@ -1746,7 +1920,9 @@ impl JaStore {
         for (dev, items) in &self.synced {
             let mut latest = next_forgotten.devices.get(dev).copied().unwrap_or(0);
             for e in items {
-                latest = latest.max(e.last_time);
+                if e.last_time <= max_valid_time {
+                    latest = latest.max(e.last_time);
+                }
             }
             if latest > 0 {
                 next_forgotten.devices.insert(dev.clone(), latest);
@@ -1764,6 +1940,8 @@ impl JaStore {
 
         self.forgotten = next_forgotten;
         self.own.clear();
+        self.own_dirty = false;
+        self.pending_rollback_keys.clear();
         self.bigrams.clear();
         self.bigrams_dirty = false;
         self.wal_writes = 0;
