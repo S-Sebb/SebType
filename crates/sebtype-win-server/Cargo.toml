@@ -1,0 +1,26 @@
+[package]
+name = "sebtype-win-server"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "SebType Windows input method server (sebtype-server.exe, #870 Phase 4A)"
+
+[lib]
+name = "sebtype_win_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "sebtype-server"
+path = "src/main.rs"
+
+[dependencies]
+sebtype-core = { path = "../sebtype-core" }
+
+[target.'cfg(windows)'.dependencies]
+sebtype-japanese = { path = "../sebtype-japanese" }
+sebtype-lm = { path = "../sebtype-lm" }
+sebtype-pinyin = { path = "../sebtype-pinyin" }
+sebtype-wubi = { path = "../sebtype-wubi" }
+
+[dev-dependencies]
+sebtype-pinyin = { path = "../sebtype-pinyin" }

@@ -4109,6 +4109,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sebtype-win-server"
+version = "0.1.0"
+dependencies = [
+ "sebtype-core",
+ "sebtype-japanese",
+ "sebtype-lm",
+ "sebtype-pinyin",
+ "sebtype-wubi",
+]
+
+[[package]]
 name = "sebtype-wubi"
 version = "0.1.0"
 dependencies = [

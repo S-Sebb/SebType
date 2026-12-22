@@ -15,6 +15,7 @@ on:
       - VERSION
       - windows/**
       - core/**
+      - crates/**
       - pc/windows/**
       - engines/sebtype-lm/**
       - pc/icons/**
@@ -55,8 +56,8 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
-      # Key service outputs on the runner's MSVC toolset so runner image updates miss cleanly instead of
-      # shipping stale libraries or skipping cache saves (#727).
+      # Key service outputs on the runner's MSVC toolset and Rust compiler so runner image updates
+      # miss cleanly instead of shipping stale libraries or skipping cache saves (#727, #870).
       - id: toolchain
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -64,17 +65,26 @@ jobs:
           if ($LASTEXITCODE -or -not $vs) { throw 'failed to locate Visual Studio' }
           $msvc = (Get-Content "$vs\VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt" -Raw).Trim()
           if (-not $msvc) { throw 'failed to read MSVC toolset version' }
+          $rustc = ((rustc --version) -replace '[^A-Za-z0-9._-]', '-')
+          if ($LASTEXITCODE -or -not $rustc) { throw 'failed to read rustc version' }
           "msvc=$msvc" >> $env:GITHUB_OUTPUT
+          "rustc=$rustc" >> $env:GITHUB_OUTPUT
       # Everything the service build reads except chinese.sblm, japanese.sblm, zh.dict, wb86.dict, and
       # ja.dict (copied fresh from git after cache restore so the cache entry stays tiny, #727).
       - id: inputs
         run: |
-          "hash=${{ hashFiles('windows/**', 'core/**', 'engines/sebtype-lm/CMakeLists.txt', 'engines/sebtype-lm/*.cpp', 'engines/sebtype-lm/*.h', 'engines/sebtype-lm/rt/**', 'pc/icons/**', 'data/chinese/LICENSE', 'data/chinese/SOURCE.txt', 'data/wubi/LICENSE', 'data/wubi/SOURCE.txt', 'data/japanese/LICENSE', 'data/japanese/SOURCE.txt') }}" >> $env:GITHUB_OUTPUT
+          "hash=${{ hashFiles('windows/**', 'core/include/**', 'Cargo.toml', 'Cargo.lock', 'crates/sebtype-core/**', 'crates/sebtype-lm/**', 'crates/sebtype-pinyin/**', 'crates/sebtype-wubi/**', 'crates/sebtype-japanese/**', 'crates/sebtype-win-server/**', 'pc/icons/**', 'data/chinese/LICENSE', 'data/chinese/SOURCE.txt', 'data/wubi/LICENSE', 'data/wubi/SOURCE.txt', 'data/japanese/LICENSE', 'data/japanese/SOURCE.txt') }}" >> $env:GITHUB_OUTPUT
       - uses: actions/cache/restore@v4
         id: built
         with:
           path: out/service
-          key: service-build-v5-${{ steps.toolchain.outputs.msvc }}-${{ steps.inputs.outputs.hash }}
+          key: service-build-v6-${{ steps.toolchain.outputs.msvc }}-${{ steps.toolchain.outputs.rustc }}-${{ steps.inputs.outputs.hash }}
+      - uses: Swatinem/rust-cache@v2
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          workspaces: .
+          shared-key: win-server-windows
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: Build
         if: steps.built.outputs.cache-hit != 'true'
         run: windows/build.ps1 -Out out/service
@@ -85,7 +95,7 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         with:
           path: out/service
-          key: service-build-v5-${{ steps.toolchain.outputs.msvc }}-${{ steps.inputs.outputs.hash }}
+          key: service-build-v6-${{ steps.toolchain.outputs.msvc }}-${{ steps.toolchain.outputs.rustc }}-${{ steps.inputs.outputs.hash }}
       - name: Stage model and dictionaries
         run: Copy-Item engines/sebtype-lm/chinese.sblm, engines/sebtype-lm/japanese.sblm, data/chinese/zh.dict, data/wubi/wb86.dict, data/japanese/ja.dict out/service/ -Force
       - uses: actions/upload-artifact@v4
@@ -167,7 +177,7 @@ jobs:
       - name: Dictionaries and Licences
         run: |
           $app = "$env:ProgramFiles\SebType"
-          foreach ($f in 'sebtype.dll', 'sebtype-en.dll', 'x86\sebtype.dll', 'x86\sebtype-en.dll',
+          foreach ($f in 'sebtype-server.exe', 'sebtype.dll', 'sebtype-en.dll', 'x86\sebtype.dll', 'x86\sebtype-en.dll',
               'zh.dict', 'wb86.dict', 'ja.dict', 'chinese.sblm', 'japanese.sblm') {
             if (-not (Test-Path "$app\$f")) { throw "missing installed file: $f" }
           }

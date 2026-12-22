@@ -6,6 +6,7 @@ members = [
     "crates/sebtype-japanese",
     "crates/sebtype-lm",
     "crates/sebtype-pinyin",
+    "crates/sebtype-win-server",
     "crates/sebtype-wubi",
     "pc/configurator",
     "sync-server",
