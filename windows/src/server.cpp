@@ -41,6 +41,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cwchar>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -455,15 +456,7 @@ void reloadJapanese() {
   }
 }
 
-// The language of the app that asks: Windows keeps one per app window (#665). What another app was typing in
-// another language isn't this one's to type in: it is dropped, not committed here.
-bool follow(Lang lang) {
-  if (core->language() == lang) return false;
-  core->clear();
-  core->selectLanguage(lang);
-  core->takeNotice(true);  // Windows shows its own switcher
-  return true;
-}
+bool follow(Lang lang) { return followLanguage(*core, lang); }
 
 // Kernel-authenticated named-pipe peer PID for trusted RecentContext scoping (#815).
 // Never trusts caller-supplied Request::client; returns 0 (disabling scoping) if the query fails.
@@ -483,11 +476,30 @@ uint32_t clientPid(const Request &q, HANDLE pipe) {
 bool isTaskbarWindow(HWND hwnd) {
   wchar_t cls[64];
   const int n = GetClassNameW(hwnd, cls, 64);
-  if (n <= 0) return false;
-  return _wcsicmp(cls, L"Shell_TrayWnd") == 0 ||
-         _wcsicmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
-         _wcsicmp(cls, L"NotifyIconOverflowWindow") == 0 ||
-         _wcsicmp(cls, L"TopLevelWindowForOverflowXamlIsland") == 0;
+  if (n > 0 && (_wcsicmp(cls, L"Shell_TrayWnd") == 0 ||
+                _wcsicmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
+                _wcsicmp(cls, L"NotifyIconOverflowWindow") == 0 ||
+                _wcsicmp(cls, L"TopLevelWindowForOverflowXamlIsland") == 0 ||
+                _wcsicmp(cls, L"Shell_InputSwitchTopLevelWindow") == 0 ||
+                _wcsicmp(cls, L"Shell_InputSwitchDismissOverlayWindow") == 0 ||
+                _wcsicmp(cls, L"Xaml_WindowedPopupClass") == 0)) {
+    return true;
+  }
+  DWORD pid = 0;
+  GetWindowThreadProcessId(hwnd, &pid);
+  if (pid == 0) return false;
+  HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!proc) return false;
+  wchar_t path[MAX_PATH];
+  DWORD len = MAX_PATH;
+  bool shellHost = false;
+  if (QueryFullProcessImageNameW(proc, 0, path, &len) && len > 0) {
+    const wchar_t *base = wcsrchr(path, L'\\');
+    base = base ? base + 1 : path;
+    shellHost = _wcsicmp(base, L"TextInputHost.exe") == 0 || _wcsicmp(base, L"ctfmon.exe") == 0;
+  }
+  CloseHandle(proc);
+  return shellHost;
 }
 
 void CALLBACK onForegroundWindow(HWINEVENTHOOK, DWORD, HWND hwnd, LONG, LONG, DWORD, DWORD) {
@@ -639,8 +651,10 @@ Reply handle(const Request &q, HANDLE pipe) {
       core->takeNotice(true);
       break;
     case Op::Menu: {
-      const auto menu = core->menu();
-      if (q.index >= 0 && q.index < static_cast<int>(menu.size())) core->activate(menu[q.index]);
+      if (pid != 0) focusedClient = pid;
+      applyClientScope(*core, authPid);
+      focusedScopePid = authPid;
+      handleMenuRequest(*core, composer, q);
       break;
     }
     case Op::Latin:
@@ -648,12 +662,11 @@ Reply handle(const Request &q, HANDLE pipe) {
       if (pid != 0) focusedClient = pid;
       applyClientScope(*core, authPid);
       focusedScopePid = authPid;
-      if (Engine *e = core->engine(core->language())) {
-        e->setLatin(!e->latin());
-        commit = e->takeCommit();
-      }
+      commit = handleLatinRequest(*core, composer, q);
       break;
-    case Op::State: break;
+    case Op::State:
+      handleStateRequest(*core, composer, q);
+      break;
     case Op::Ready: return idle(q.lang);
     case Op::Reset:
       if (reset) core->clear();

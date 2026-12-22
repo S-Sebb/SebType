@@ -199,6 +199,23 @@ jobs:
               throw "profile $p still sets IconFile/IconIndex"
             }
           }
+          # Verify TSF categories (including GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT) are registered for both DLLs (#872).
+          $commonCats = @(
+            '{34745C63-B2F0-4784-8B67-5E12C8701A31}', # GUID_TFCAT_TIP_KEYBOARD
+            '{13A016DF-560B-46CD-947A-4C3AF1E0E35D}', # GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT
+            '{25504FB4-7BAB-4BC1-9C69-CF81890F0EF5}', # GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT
+            '{364215D9-75BC-11D7-A6EF-00065B84435C}'  # GUID_TFCAT_TIPCAP_COMLESS
+          )
+          foreach ($cat in $commonCats + '{046B8C80-1647-40F7-9B21-B93B81AABC1B}') {
+            if (-not (Test-Path "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$clsid\Category\Category\$cat\$clsid")) {
+              throw "kClsid missing TSF category $cat"
+            }
+          }
+          foreach ($cat in $commonCats) {
+            if (-not (Test-Path "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$enClsid\Category\Category\$cat\$enClsid")) {
+              throw "kClsidEn missing TSF category $cat"
+            }
+          }
           # Verify clearProfileIcon strips stale v0.6.3 IconFile/IconIndex on in-place upgrade from both 64-bit and 32-bit registration (#855).
           foreach ($pair in
               @("$env:SystemRoot\System32\regsvr32.exe", "$app\sebtype-en.dll"),

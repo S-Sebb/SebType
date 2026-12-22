@@ -782,7 +782,9 @@ if ($Typing) {
           function Typed($s) { $tsf::Clear(); TypeText $s; Start-Sleep 1; $tsf::Text().Trim() }
           $m = $tsf::TrayPopup($true, "$out\117-menu-zh-hans.png"); $hant = Typed 'houlai '
           $m2 = $tsf::TrayPopup($true, "$out\117-menu-zh-hant.png"); $hans = Typed 'houlai '
-          if ($m -ne "简 → 繁`tCtrl+Shift+F" -or $hant -ne '後來' -or $m2 -ne "繁 → 简`tCtrl+Shift+F" -or $hans -ne '后来') {
+          $toHant = "简 → 繁`tCtrl+Shift+F||Open SebType Configurator"
+          $toHans = "繁 → 简`tCtrl+Shift+F||Open SebType Configurator"
+          if ($m -ne $toHant -or $hant -ne '後來' -or $m2 -ne $toHans -or $hans -ne '后来') {
             throw "menu '$m', then houlai gave '$hant'; menu '$m2', then '$hans'"
           }
           'menu 简 → 繁 (後來), then 繁 → 简 (后来)'
@@ -794,7 +796,8 @@ if ($Typing) {
           $m2 = $tsf::TrayPopup($true, "$out\117-menu-ja-kata.png"); $second = Typed 'a'
           # From the mode the earlier checks left in the apps' one core (ア after a failed japanese-alt-grave,
           # #222): each pick switches to what its menu said.
-          $toKata = "あ → ア`tAlt+``"; $toHira = "ア → あ`tAlt+``"
+          $toKata = "あ → ア`tAlt+``||Open SebType Configurator"
+          $toHira = "ア → あ`tAlt+``||Open SebType Configurator"
           if (-not (($m -eq $toKata -and $first -eq 'ア' -and $m2 -eq $toHira -and $second -eq 'あ') -or
                     ($m -eq $toHira -and $first -eq 'あ' -and $m2 -eq $toKata -and $second -eq 'ア'))) {
             throw "menu '$m', then a gave '$first'; menu '$m2', then '$second'"

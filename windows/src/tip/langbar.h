@@ -39,6 +39,8 @@ class LangBarButton final : public ITfLangBarItemButton, public ITfSource {
   void update();
 
  private:
+  Lang effectiveLang() const;
+  void handleCommand(UINT id);
   void popup(POINT pt);
 
   TextService &service_;
