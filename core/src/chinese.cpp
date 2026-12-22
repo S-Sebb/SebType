@@ -1161,7 +1161,18 @@ class Chinese final : public Engine {
     const int pageSize = std::max(rime_->pageSize(), 1);
     const int pageEndAt = pageSize - 1;
     const int misreadAfter = 2 * rime_->pageSize();
-    const auto rime = rime_->candidates(std::max(max, misreadAfter));
+    // Over-fetch from Rime by the number of deferred model items so omitting deferred full-span candidates
+    // once prefixes begin never leaves shown_ shorter than max (which would prematurely end PC page() paging
+    // and clear Android/expanded-grid hasMore, #877).
+    int deferredCount = 0;
+    if (model) {
+      for (const auto &it : *model) {
+        if (it.deferred) ++deferredCount;
+      }
+    }
+    const int fetchMax =
+        max > std::numeric_limits<int>::max() - deferredCount ? std::numeric_limits<int>::max() : max + deferredCount;
+    const auto rime = rime_->candidates(std::max(fetchMax, misreadAfter));
     std::vector<Item> misread, afterPage, deferred, pageEnd;
     std::vector<int> deferredRime;
     const auto addPageEnd = [&] {

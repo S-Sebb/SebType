@@ -3827,3 +3827,88 @@ TEST(PinyinLatticeTest, MonotonicDescendingLengthOrderAcrossPages) {
     }
   }
 }
+
+// #877: Exact multi-syllable queries (e.g. jiwuchuzhu) must keep all common first-syllable characters
+// (>= kCommonSingleCharFloor) reachable beyond the initial 12+16 wave without leaking rare ext-A chars
+// (< -15.0), and PinyinEngine paging/expansion must stay prefix-consistent from 33 -> 128 -> 300.
+TEST(PinyinLatticeTest, DeepFirstSyllableCommonCharsReachableOnExactMultiSyllable) {
+  // 1. Synthetic fixture: 4-syllable exact parse where first syllable "ji" has 40 common chars (> -15.0)
+  //    and 2 rare chars (< -15.0). All 40 common chars must remain reachable while rare chars stay excluded.
+  MiniDictBuilder b;
+  const char *commonChars[40] = {
+      "及", "即", "集", "级", "机", "记", "基", "计", "继", "技", "几", "己", "季", "极",
+      "既", "际", "吉", "急", "纪", "击", "积", "济", "籍", "辑", "暨", "激", "鸡", "挤",
+      "祭", "寄", "绩", "迹", "剂", "疾", "藉", "姬", "圾", "忌", "脊", "肌",
+  };
+  for (int i = 0; i < 40; ++i) {
+    b.addChar(commonChars[i], {"ji"}, -7.0f - 0.15f * static_cast<float>(i));
+  }
+  b.addChar("敇", {"ji"}, -16.5f);
+  b.addChar("䇲", {"ji"}, -18.0f);
+  b.addChar("务", {"wu"}, -8.0f);
+  b.addChar("处", {"chu"}, -8.2f);
+  b.addChar("主", {"zhu"}, -8.4f);
+  b.addWord("机务", {"ji", "wu"}, -11.0f);
+  b.addWord("机务处", {"ji", "wu", "chu"}, -13.0f);
+
+  PinyinDict dict;
+  ASSERT_TRUE(dict.openBuffer(b.build()));
+  PinyinLattice lattice;
+  lattice.init(&dict, /*touch=*/false);
+
+  const auto res = lattice.decode("jiwuchuzhu", nullptr, 128, false);
+  ASSERT_FALSE(res.empty());
+  EXPECT_EQ(res[0].preedit, "ji wu chu zhu");
+  for (int i = 0; i < 40; ++i) {
+    EXPECT_TRUE(std::ranges::any_of(res, [&](const DecodedCandidate &c) { return c.text == commonChars[i]; }))
+        << "missing common first-syllable char #" << i << ": " << commonChars[i];
+  }
+  EXPECT_TRUE(std::ranges::none_of(res, [](const DecodedCandidate &c) { return c.text == "敇" || c.text == "䇲"; }));
+
+  // 2. Real zh.dict (when available): verify jiwuchuzhu (fuzzy OFF & Z_ZH ON), jiwuchuzu, and PinyinEngine 33->128.
+  const char *dictEnv = std::getenv("SEBTYPE_TEST_ZH_DICT");
+#ifdef SEBTYPE_ZH_DICT
+  const std::string realDict = (dictEnv && *dictEnv) ? std::string(dictEnv) : std::string(SEBTYPE_ZH_DICT);
+#else
+  const std::string realDict = (dictEnv && *dictEnv) ? std::string(dictEnv) : std::string{};
+#endif
+  if (!realDict.empty() && fs::exists(realDict)) {
+    PinyinDict rd;
+    ASSERT_TRUE(rd.openFile(realDict));
+    PinyinLattice rl;
+    rl.init(&rd, /*touch=*/false);
+
+    const auto off = rl.decode("jiwuchuzhu", nullptr, 200, false);
+    ASSERT_GT(off.size(), 100u);
+    EXPECT_EQ(off[0].preedit, "ji wu chu zhu");
+    for (const char *expected : {"机务处", "机务", "及", "吉", "鸡", "挤", "寄", "绩", "疾"}) {
+      EXPECT_TRUE(std::ranges::any_of(off, [&](const DecodedCandidate &c) { return c.text == expected; }))
+          << "missing expected candidate in jiwuchuzhu (fuzzy=0): " << expected;
+    }
+
+    // Exact spelling jiwuchuzu and fuzzy Z_ZH jiwuchuzhu surface 吉屋出租 at #0 plus 吉 and deep ji chars.
+    const auto exactZu = rl.decode("jiwuchuzu", nullptr, 200, false);
+    ASSERT_GT(exactZu.size(), 100u);
+    EXPECT_EQ(exactZu[0].text, "吉屋出租");
+    EXPECT_TRUE(std::ranges::any_of(exactZu, [](const DecodedCandidate &c) { return c.text == "吉"; }));
+    EXPECT_TRUE(std::ranges::any_of(exactZu, [](const DecodedCandidate &c) { return c.text == "寄"; }));
+
+    rl.setFuzzyMask(fuzzy::Z_ZH);
+    const auto fuzzyOn = rl.decode("jiwuchuzhu", nullptr, 200, false);
+    ASSERT_GT(fuzzyOn.size(), 100u);
+    EXPECT_EQ(fuzzyOn[0].text, "吉屋出租");
+    EXPECT_TRUE(std::ranges::any_of(fuzzyOn, [](const DecodedCandidate &c) { return c.text == "吉"; }));
+
+    // PinyinEngine: candidates(33) -> candidates(128) stays prefix-consistent and expands past 42.
+    auto eng = makePinyin({realDict, 0, 0, "", /*touch=*/false});
+    ASSERT_TRUE(eng->available());
+    for (char c : std::string_view("jiwuchuzhu")) eng->key({static_cast<uint32_t>(c), 0, false});
+    const auto c33 = eng->candidates(33);
+    const auto c128 = eng->candidates(128);
+    ASSERT_EQ(c33.size(), 33u);
+    ASSERT_GT(c128.size(), 100u);
+    for (size_t i = 0; i < c33.size(); ++i) EXPECT_EQ(c33[i].text, c128[i].text) << "diverged at " << i;
+    EXPECT_TRUE(std::ranges::any_of(c128, [](const Candidate &c) { return c.text == "吉"; }));
+    EXPECT_TRUE(std::ranges::any_of(c128, [](const Candidate &c) { return c.text == "寄"; }));
+  }
+}

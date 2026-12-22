@@ -861,9 +861,9 @@ class PinyinEngine final : public Engine {
   void ensureCandidates(int want) {
     if (!composing() || want <= 0) return;
     if (candsBuiltFor_ >= want) return;
-    // Floor at 36 so Chinese::changed() (preedit + scored + contextual homophone fetch) and Android's
-    // initial 32+1 candidate window share a single lattice decode per keystroke instead of decoding 2-3x.
-    const int target = std::max(want, std::max(pageSize_ * 2, 36));
+    // Floor at 42 so Chinese::changed() (preedit + scored + contextual homophone fetch) and Android/PC's
+    // initial 32+1 candidate window (plus up to 9 deferred model items) share a single lattice decode per keystroke.
+    const int target = std::max(want, std::max(pageSize_ * 2, 42));
     const std::string_view active = activeInputView();
     const uint32_t prevWordId = resolvePrevWordId();
     if (isNineKeySession()) {
