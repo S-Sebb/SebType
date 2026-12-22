@@ -63,6 +63,22 @@ unsafe fn caret_rect(ec: DWORD, context: *mut ITfContext, range: *mut ITfRange) 
             wnd = gui.hwnd_caret;
         }
     }
+    if rect.left == 0 && rect.top == 0 && rect.right == 0 && rect.bottom == 0 {
+        return rect;
+    }
+    if wnd.is_null() {
+        let mut gui = GuiThreadInfo {
+            cb_size: std::mem::size_of::<GuiThreadInfo>() as DWORD,
+            ..GuiThreadInfo::default()
+        };
+        if GetGUIThreadInfo(GetCurrentThreadId(), &mut gui) != 0 {
+            wnd = if !gui.hwnd_focus.is_null() {
+                gui.hwnd_focus
+            } else {
+                gui.hwnd_active
+            };
+        }
+    }
     let mut corners = [
         Point {
             x: rect.left,

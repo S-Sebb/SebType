@@ -14,8 +14,9 @@ use sebtype_core::{
 use sebtype_win_server::protocol::Reply;
 
 use crate::candidate_layout::{
-    page_word, picnic_palette, system_palette, CandidateLayout, LayoutBox, LayoutCell, Palette,
-    SystemColors, HIT_EXPAND, HIT_NEXT, HIT_PREV,
+    hilite_padding, page_word, picnic_palette, resolve_candidate_scale, system_palette,
+    CandidateLayout, LayoutBox, LayoutCell, Palette, RectI, SystemColors, DEFAULT_FONT_SIZE,
+    HIT_EXPAND, HIT_NEXT, HIT_PREV,
 };
 use crate::com::d2d::*;
 use crate::com::{com_release, IUnknown};
@@ -62,10 +63,10 @@ const K_FONT: &str = "Microsoft YaHei";
 const K_NOTICE_TIMER: usize = 1;
 const K_NOTICE_MS: UINT = 1200;
 
-const K_HILITE_PADDING: f32 = 2.0;
 const K_ROUND_CORNER: f32 = 4.0;
 const K_CORNER_RADIUS: f32 = 4.0;
-const K_BORDER: f32 = 3.0;
+const K_PICNIC_BORDER: f32 = 3.0;
+const K_SYSTEM_BORDER: f32 = 1.0;
 const K_CHEVRON_HEIGHT: f32 = 0.5;
 const K_CHEVRON_STROKE: f32 = 0.12;
 
@@ -160,7 +161,12 @@ fn read_settings() -> Settings {
         Settings {
             vertical: GetPrivateProfileIntW(sec.as_ptr(), k_vert.as_ptr(), 1, file.as_ptr()) != 0,
             picnic: GetPrivateProfileIntW(sec.as_ptr(), k_picnic.as_ptr(), 0, file.as_ptr()) != 0,
-            font_size: (GetPrivateProfileIntW(sec.as_ptr(), k_font.as_ptr(), 14, file.as_ptr()) as i32)
+            font_size: (GetPrivateProfileIntW(
+                sec.as_ptr(),
+                k_font.as_ptr(),
+                DEFAULT_FONT_SIZE,
+                file.as_ptr(),
+            ) as i32)
                 .clamp(8, 72),
         }
     }
@@ -180,7 +186,13 @@ struct ScreenPixels {
 
 impl ScreenPixels {
     fn enter() -> Self {
-        let old = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let old = unsafe {
+            let mut prev = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            if prev.is_null() {
+                prev = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE);
+            }
+            prev
+        };
         Self { old }
     }
 }
@@ -195,26 +207,85 @@ impl Drop for ScreenPixels {
     }
 }
 
-fn dpi_at(caret: &Rect) -> UINT {
-    let mut dpi_x: UINT = 96;
-    let mut dpi_y: UINT = 96;
-    unsafe {
-        let mon = MonitorFromRect(caret, MONITOR_DEFAULTTONEAREST);
-        GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
-    }
-    dpi_x
+#[derive(Clone, Copy)]
+struct MonitorMetrics {
+    dpi: UINT,
+    work: Rect,
 }
 
-fn work_area(caret: &Rect) -> Rect {
-    let mut mi = MonitorInfo {
-        cb_size: std::mem::size_of::<MonitorInfo>() as DWORD,
-        ..MonitorInfo::default()
+#[inline]
+const fn to_rect_i(r: &Rect) -> RectI {
+    RectI::new(r.left, r.top, r.right, r.bottom)
+}
+
+/// Resolves the monitor for `caret`, guarding empty `(0,0,0,0)` carets (falling back to the
+/// active/focused window's monitor instead of Monitor 1 at `(0,0)` on mixed-DPI setups) and
+/// 0-width/0-height collapsed caret rects (#871).
+fn monitor_for(caret: &Rect) -> HMONITOR {
+    unsafe {
+        if caret.left == 0 && caret.top == 0 && caret.right == 0 && caret.bottom == 0 {
+            let mut active = GetFocus();
+            if active.is_null() {
+                active = GetForegroundWindow();
+            }
+            if !active.is_null() {
+                let m = MonitorFromWindow(active, MONITOR_DEFAULTTONEAREST);
+                if !m.is_null() {
+                    return m;
+                }
+            }
+            let mut pt = Point::default();
+            if GetCursorPos(&mut pt) != 0 {
+                return MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            }
+            return MonitorFromPoint(Point { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        }
+        let probe = Rect {
+            left: caret.left,
+            top: caret.top,
+            right: caret.right.max(caret.left + 1),
+            bottom: caret.bottom.max(caret.top + 1),
+        };
+        MonitorFromRect(&probe, MONITOR_DEFAULTTONEAREST)
+    }
+}
+
+fn monitor_metrics(caret: &Rect) -> MonitorMetrics {
+    let mut m = MonitorMetrics {
+        dpi: 96,
+        work: Rect::default(),
     };
     unsafe {
-        let mon = MonitorFromRect(caret, MONITOR_DEFAULTTONEAREST);
-        GetMonitorInfoW(mon, &mut mi);
+        let mon = monitor_for(caret);
+        let mut dpi_x: UINT = 96;
+        let mut dpi_y: UINT = 96;
+        if !mon.is_null()
+            && succeeded(GetDpiForMonitor(
+                mon,
+                MDT_EFFECTIVE_DPI,
+                &mut dpi_x,
+                &mut dpi_y,
+            ))
+            && dpi_x >= 72
+        {
+            m.dpi = dpi_x;
+        }
+        let mut mi = MonitorInfo {
+            cb_size: std::mem::size_of::<MonitorInfo>() as DWORD,
+            ..MonitorInfo::default()
+        };
+        if !mon.is_null() && GetMonitorInfoW(mon, &mut mi) != 0 {
+            m.work = mi.rc_work;
+        } else {
+            SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                &mut m.work as *mut Rect as *mut c_void,
+                0,
+            );
+        }
     }
-    mi.rc_work
+    m
 }
 
 #[derive(Clone, Copy)]
@@ -222,6 +293,7 @@ struct Style {
     vertical: bool,
     picnic: bool,
     dpi: UINT,
+    compact_scale: f32,
     scale: f32,
     font_px: f32,
     colors: Palette,
@@ -233,6 +305,7 @@ impl Default for Style {
             vertical: true,
             picnic: false,
             dpi: 0,
+            compact_scale: 1.0,
             scale: 1.0,
             font_px: 0.0,
             colors: Palette::default(),
@@ -424,13 +497,22 @@ impl Inner {
         self.ensure_window(owner_ptr) && self.ensure_graphics()
     }
 
-    fn load_style(&mut self, dpi: UINT) {
+    fn monitor_scale_changed(&self, dpi: UINT, work: &Rect) -> bool {
+        let target_dpi = if dpi >= 72 { dpi } else { 96 };
+        let probe = resolve_candidate_scale(DEFAULT_FONT_SIZE, target_dpi, to_rect_i(work));
+        target_dpi != self.style.dpi || (probe.compact_scale - self.style.compact_scale).abs() > 1e-3
+    }
+
+    fn load_style(&mut self, dpi: UINT, work: &Rect) {
         let s = read_settings();
+        let safe_dpi = if dpi >= 72 { dpi } else { 96 };
+        let rs = resolve_candidate_scale(s.font_size, safe_dpi, to_rect_i(work));
         self.style.vertical = s.vertical;
         self.style.picnic = s.picnic;
-        self.style.dpi = dpi;
-        self.style.scale = dpi as f32 / 96.0;
-        self.style.font_px = s.font_size as f32 * 96.0 / 72.0 * self.style.scale;
+        self.style.dpi = safe_dpi;
+        self.style.compact_scale = rs.compact_scale;
+        self.style.scale = rs.layout_scale;
+        self.style.font_px = rs.font_px;
         self.style.colors = if s.picnic {
             picnic_palette()
         } else {
@@ -528,14 +610,19 @@ impl Inner {
         )
     }
 
-    fn run_layout(&mut self, caret: &Rect) {
-        let work = work_area(caret);
+    fn run_layout(&mut self, work: &Rect) {
         let dwrite = self.dwrite;
         let format = self.format;
         self.layout.vertical = self.style.vertical;
         self.layout.picnic = self.style.picnic;
         self.layout.scale = self.style.scale;
-        self.layout.max_width = (work.right - work.left) as f32;
+        self.layout.dpi_scale = if self.style.dpi >= 72 {
+            self.style.dpi as f32 / 96.0
+        } else {
+            1.0
+        };
+        self.layout.max_width = (work.right - work.left).max(1) as f32;
+        self.layout.max_height = (work.bottom - work.top).max(1) as f32;
         self.layout
             .run(|text, x, y| unsafe { Self::measure_raw(dwrite, format, text, x, y) });
     }
@@ -758,8 +845,13 @@ impl Inner {
 
             if !bitmap.is_null() && succeeded(ID2D1DCRenderTarget::bind_dc(self.target, dc, &all)) {
                 let s = self.style.scale;
-                let border = (K_BORDER * s).round();
-                let pad = (K_HILITE_PADDING * s).round();
+                let base_border = if self.style.picnic {
+                    K_PICNIC_BORDER
+                } else {
+                    K_SYSTEM_BORDER
+                };
+                let border = (base_border * s).round().max(1.0);
+                let pad = hilite_padding(s);
                 let mut brush: *mut ID2D1SolidColorBrush = ptr::null_mut();
                 ID2D1DCRenderTarget::begin_draw(self.target);
                 let clear = D2D1ColorF::from_rgb(0, 0.0);
@@ -1070,8 +1162,7 @@ impl Inner {
         }
     }
 
-    fn place_args(&self, caret: &Rect) -> (HWND, i32, i32, i32, i32) {
-        let work = work_area(caret);
+    fn place_args(&self, caret: &Rect, work: &Rect) -> (HWND, i32, i32, i32, i32) {
         let w = self.layout.width.ceil() as i32;
         let h = self.layout.height.ceil() as i32;
         let x = caret.left.clamp(work.left, work.left.max(work.right - w));
@@ -1246,10 +1337,10 @@ impl CandidateWindow {
                     unsafe { KillTimer(g.hwnd, K_NOTICE_TIMER) };
                     g.noticing = false;
                     let shown = unsafe { IsWindowVisible(g.hwnd) != 0 };
-                    let dpi = dpi_at(caret);
-                    let rescaled = shown && dpi != g.style.dpi;
+                    let mon = monitor_metrics(caret);
+                    let rescaled = shown && g.monitor_scale_changed(mon.dpi, &mon.work);
                     if !g.style_loaded || !shown || rescaled {
-                        g.load_style(dpi);
+                        g.load_style(mon.dpi, &mon.work);
                     }
                     g.layout.keep_width = if shown && !rescaled && w == g.word {
                         g.layout.width
@@ -1258,8 +1349,8 @@ impl CandidateWindow {
                     };
                     g.word = w;
                     g.caret = *caret;
-                    g.run_layout(caret);
-                    show_args = Some(g.place_args(caret));
+                    g.run_layout(&mon.work);
+                    show_args = Some(g.place_args(caret, &mon.work));
                 }
             }
         }
@@ -1334,15 +1425,15 @@ impl CandidateWindow {
                 if g.create(self_ptr) {
                     unsafe { KillTimer(g.hwnd, K_NOTICE_TIMER) };
                     g.noticing = false;
-                    let dpi = dpi_at(caret);
+                    let mon = monitor_metrics(caret);
                     let mut aborted = false;
-                    if !g.style_loaded || dpi != g.style.dpi {
+                    if !g.style_loaded || g.monitor_scale_changed(mon.dpi, &mon.work) {
                         let old_scale = if g.style.scale > 0.0 {
                             g.style.scale
                         } else {
                             1.0
                         };
-                        g.load_style(dpi);
+                        g.load_style(mon.dpi, &mon.work);
                         if g.style.vertical {
                             g.collapse_inner(false);
                             aborted = true;
@@ -1362,7 +1453,7 @@ impl CandidateWindow {
                             g.layout.has_prev = g.expanded.has_prev();
                             g.layout.has_next = g.expanded_has_more;
                             g.layout.keep_width = g.expanded.locked_width();
-                            g.run_layout(caret);
+                            g.run_layout(&mon.work);
                             let vis = g.layout.cells.len() as i32;
                             let trim = g.expanded.align_backward_trim(vis);
                             if trim <= 0 || trim >= g.expanded_items.len() as i32 {
@@ -1374,7 +1465,7 @@ impl CandidateWindow {
                         let cur = g.expanded.apply_metrics(&metrics);
                         g.cursor = cur;
                         g.update_active_row(cur);
-                        show_args = Some(g.place_args(caret));
+                        show_args = Some(g.place_args(caret, &mon.work));
                     }
                 }
             }
@@ -1425,7 +1516,8 @@ impl CandidateWindow {
             if text.is_empty() || !g.create(self_ptr) {
                 return;
             }
-            g.load_style(dpi_at(caret));
+            let mon = monitor_metrics(caret);
+            g.load_style(mon.dpi, &mon.work);
             g.pill_border = if g.style.picnic {
                 keycap::base(icon)
             } else {
@@ -1444,9 +1536,9 @@ impl CandidateWindow {
             g.layout.keep_width = 0.0;
             g.word.clear();
             g.caret = *caret;
-            g.run_layout(caret);
+            g.run_layout(&mon.work);
             g.noticing = true;
-            g.place_args(caret)
+            g.place_args(caret, &mon.work)
         };
         let (hwnd, x, y, w, h) = show_args;
         let _screen = ScreenPixels::enter();
@@ -1463,7 +1555,10 @@ impl CandidateWindow {
     fn rescale(&self, dpi: UINT) {
         let show_args = {
             let mut g = self.inner.borrow_mut();
-            if dpi == g.style.dpi {
+            let caret = g.caret;
+            let mon = monitor_metrics(&caret);
+            let target_dpi = if dpi >= 72 { dpi } else { mon.dpi };
+            if !g.monitor_scale_changed(target_dpi, &mon.work) {
                 return;
             }
             let old_scale = if g.style.scale > 0.0 {
@@ -1471,11 +1566,10 @@ impl CandidateWindow {
             } else {
                 1.0
             };
-            g.load_style(dpi);
+            g.load_style(target_dpi, &mon.work);
             if g.hwnd.is_null() || unsafe { IsWindowVisible(g.hwnd) == 0 } {
                 return;
             }
-            let caret = g.caret;
             if g.expanded.active() {
                 if g.style.vertical {
                     g.collapse_inner(false);
@@ -1492,16 +1586,16 @@ impl CandidateWindow {
                 g.layout.has_next = g.expanded_has_more;
                 g.layout.forced_cols = g.expanded.forced_cols();
                 g.layout.keep_width = g.expanded.locked_width();
-                g.run_layout(&caret);
+                g.run_layout(&mon.work);
                 let metrics = g.expanded_metrics();
                 let cur = g.expanded.apply_metrics(&metrics);
                 g.cursor = cur;
                 g.update_active_row(cur);
             } else {
                 g.layout.keep_width = 0.0;
-                g.run_layout(&caret);
+                g.run_layout(&mon.work);
             }
-            g.place_args(&caret)
+            g.place_args(&caret, &mon.work)
         };
         let (hwnd, x, y, w, h) = show_args;
         unsafe {

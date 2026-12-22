@@ -265,7 +265,12 @@ pub(crate) fn fix(need: &crate::setup::Need) -> io::Result<()> {
 // --- The candidate window: sebtype.conf's [Candidates], which the text service reads ---
 
 pub fn candidates() -> Candidates {
-    conf::candidates(&fs::read_to_string(conf_path()).unwrap_or_default(), true, false)
+    conf::candidates_with_default_font(
+        &fs::read_to_string(conf_path()).unwrap_or_default(),
+        true,
+        false,
+        12,
+    )
 }
 
 /// Whether a candidate window style was ever saved: before that, setup offers Picnic (#471).

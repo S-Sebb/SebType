@@ -128,14 +128,26 @@ function Rect($h) { $r = New-Object SebTypePaging.Input+RECT; $null = $in::GetWi
 function Size($h) { $r = Rect $h; "$($r.R - $r.L)x$($r.B - $r.T)" }
 function Shot($name) { $h = Win; $in::Shot($h, $(if ($name) { "$Out\$name.png" })) }
 function Hash { $in::Shot((Win), $null) }
-# The arrows' centres, as candidate_layout.cpp places them: at the top right, inside the 12 px margin, each
-# 0.8 of a text row wide (Microsoft YaHei's row is about 1.32 of its size, 14 pt here) with 4 px between.
-function Arrow($next) {
-  $h = Win; $r = Rect $h; $s = $in::Scale($h)
-  $row = [math]::Round(14 * 96 / 72 * $s * 1.32); $w = [math]::Round($row * 0.8)
-  $x = $r.R - [math]::Round(12 * $s) - $w / 2
-  if (-not $next) { $x -= $w + [math]::Round(4 * $s) }
-  @([int]$x, [int]($r.T + [math]::Round(12 * $s) + $row / 2))
+# The arrows' centres, matching candidate_layout.cpp's compact viewport scaling, 9 px base margin, 14 pt font
+# (Conf writes FontSize=14), and the horizontal expand chevron beside › (#276, #849, #871).
+function Arrow($next, $across = $false) {
+  $h = Win; $r = Rect $h; $dpiScale = $in::Scale($h)
+  $work = [System.Windows.Forms.Screen]::FromHandle($h).WorkingArea
+  $lw = $work.Width / $dpiScale; $lh = $work.Height / $dpiScale
+  $th = [math]::Max(0.0, [math]::Min(1.0, ($lh - 640.0) / (1220.0 - 640.0)))
+  $tw = [math]::Max(0.0, [math]::Min(1.0, ($lw - 800.0) / (1080.0 - 800.0)))
+  $compact = [math]::Min(0.75 + 0.25 * $th, 0.80 + 0.20 * $tw)
+  $s = $dpiScale * $compact
+  $effPt = [math]::Max(9.0, 14.0 * $compact)
+  $row = [math]::Ceiling($effPt * 96.0 / 72.0 * $dpiScale * 1.32)
+  $margin = [math]::Round(9.0 * $s)
+  $arrowW = [math]::Round($row * 0.8)
+  $gap = [math]::Round(4.0 * $s)
+  $rx = $r.R - $margin
+  if ($across) { $rx -= [math]::Round($row * 0.95) + $gap }
+  $x = $rx - $arrowW / 2.0
+  if (-not $next) { $x -= $arrowW + $gap }
+  @([int][math]::Round($x), [int][math]::Round($r.T + $margin + $row / 2.0))
 }
 function Field($lang) {
   if (-not $tsf::Focus()) { throw 'the text field did not get the keyboard focus' }
@@ -242,11 +254,12 @@ try {
         Word 'nihao'; $p1 = Hash
         Keys PageDown; $p2 = Hash; Keys PageUp
         if ($p1 -eq $p2) { throw 'PageDown did not change the page' }
-        $x, $y = Arrow $false; $in::Click($x, $y); $tsf::Settle(400)
+        $isAcross = ($o -eq 'across')
+        $x, $y = Arrow $false $isAcross; $in::Click($x, $y); $tsf::Settle(400)
         if ((Hash) -ne $p1) { throw 'a click on the faint ‹ of the first page changed it' }
-        $x, $y = Arrow $true; $in::Click($x, $y); $tsf::Settle(400)
+        $x, $y = Arrow $true $isAcross; $in::Click($x, $y); $tsf::Settle(400)
         if ((Hash) -ne $p2) { throw "a click on › at $x,$y did not show page 2" }
-        $x, $y = Arrow $false; $in::Click($x, $y); $tsf::Settle(400)
+        $x, $y = Arrow $false $isAcross; $in::Click($x, $y); $tsf::Settle(400)
         if ((Hash) -ne $p1) { throw "a click on ‹ at $x,$y did not go back to page 1" }
         $r = Rect (Win); $cx = [int](($r.L + $r.R) / 2); $cy = [int](($r.T + $r.B) / 2)
         $in::Wheel($cx, $cy, -120); $tsf::Settle(400)

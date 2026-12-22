@@ -1,28 +1,131 @@
 // SebType on Windows: where the candidate window puts things, apart from Windows so it can be
 // tested on Linux and Windows. The window measures text with DirectWrite and draws what this
-// lays out. Sizes are weasel.yaml's defaults; page arrows, wrapping, and expanded multi-row
-// grid are SebType's (#276, #279, #849, #864). Apache-2.0, SebType.
+// lays out: compact viewport scaling, page arrows, wrapping, expanded multi-row grid, and
+// themes (#276, #279, #849, #864, #871). Apache-2.0, SebType.
 
 use sebtype_core::{pack_expanded_grid, EXPANDED_MAX_COLS};
 
-// weasel.yaml's layout, in pixels at 100 %.
-const K_MARGIN: f32 = 12.0;
-const K_SPACING: f32 = 10.0;
-const K_CANDIDATE_SPACING: f32 = 5.0;
-const K_HILITE_SPACING: f32 = 4.0;
-const K_MIN_WIDTH: f32 = 160.0;
-const K_EXPANDED_COL_SPACING: f32 = 10.0;
-const K_EXPANDED_ROW_SPACING: f32 = 8.0;
-const K_EXPANDED_RIGHT_INSET: f32 = 4.0;
-// The pig: its picture's size, and the gap between it and the candidates (#162).
+/// Windows default candidate font size in points (matches Windows 11 native IME proportions; #871).
+pub const DEFAULT_FONT_SIZE: i32 = 12;
+/// Legibility floor when compacting for low-resolution screens (9 pt = 12 DIP, matching Windows 11 UI font).
+pub const MIN_LEGIBLE_FONT_PT: f32 = 9.0;
+
+// Compact Windows layout metrics, in pixels at 100 % (shared by candidate_window.rs and tests; #871).
+pub const LAYOUT_MARGIN: f32 = 9.0;
+pub const LAYOUT_SPACING: f32 = 6.0;
+pub const LAYOUT_CANDIDATE_SPACING: f32 = 7.0;
+pub const LAYOUT_VERT_CANDIDATE_SPACING: f32 = 4.0;
+pub const LAYOUT_HILITE_SPACING: f32 = 3.0;
+pub const LAYOUT_HILITE_PADDING: f32 = 2.0;
+pub const LAYOUT_MIN_WIDTH: f32 = 120.0;
+pub const LAYOUT_EXPANDED_COL_SPACING: f32 = 8.0;
+pub const LAYOUT_EXPANDED_ROW_SPACING: f32 = 5.0;
+pub const LAYOUT_EXPANDED_RIGHT_INSET: f32 = 4.0;
+
+// The pig: its picture's aspect ratio (158x160), height ratio relative to a row + margin, minimum
+// recognizable height/inset for single-row PinyinRow=0 cards, and gap to text (#162, #871).
 const K_PIG_WIDTH: f32 = 158.0;
 const K_PIG_HEIGHT: f32 = 160.0;
-const K_PIG_GAP: f32 = 9.0;
+const K_PIG_HEIGHT_RATIO: f32 = 1.35;
+const K_PIG_GAP: f32 = 8.0;
+const K_PIG_SINGLE_ROW_MIN_HEIGHT: f32 = 28.0;
+const K_PIG_SINGLE_ROW_MIN_INSET: f32 = 4.0;
 // The page arrows and expand/collapse toggle chevron (#276, #849).
 const K_ARROW_WIDTH: f32 = 0.8;
 const K_ARROW_GAP: f32 = 4.0;
 const K_EXPAND_WIDTH: f32 = 0.95;
 const K_EXPAND_GAP: f32 = 4.0;
+
+/// Vertical/horizontal inflation (in physical pixels) applied to preedit and candidate highlight pills.
+#[inline]
+pub fn hilite_padding(layout_scale: f32) -> f32 {
+    (LAYOUT_HILITE_PADDING * layout_scale).round().max(1.0)
+}
+
+/// Integer pixel rectangle (platform-neutral mirror of Win32 `RECT` for testable scale math).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RectI {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl RectI {
+    pub const fn new(left: i32, top: i32, right: i32, bottom: i32) -> Self {
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    pub const fn is_zero(&self) -> bool {
+        self.left == 0 && self.top == 0 && self.right == 0 && self.bottom == 0
+    }
+}
+
+/// Resolved per-monitor DPI and viewport-proportional scaling for `CandidateWindow` (#871).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResolvedScale {
+    pub dpi_scale: f32,
+    pub compact_scale: f32,
+    pub layout_scale: f32,
+    pub effective_pt: f32,
+    pub font_px: f32,
+}
+
+/// Smooth viewport-proportional compact factor in `[0.75, 1.0]` from logical work-area DIPs
+/// (`work_px / dpi_scale`). Returns `1.0` on spacious monitors (`>= 1080 x 1220` logical DIP:
+/// 1440p@100%, 4K@150%, portrait 1080x1920@100%), gently compacts 1080p@100% (`~0.92x`), and
+/// smoothly scales down on compact / low-res screens (1366x768@100%, 1280x720@100%, 1920x1080@150%).
+pub fn viewport_compact_scale(logical_work_width: f32, logical_work_height: f32) -> f32 {
+    if !(logical_work_width > 0.0) || !(logical_work_height > 0.0) {
+        return 1.0;
+    }
+    const MIN_H: f32 = 640.0;
+    const FULL_H: f32 = 1220.0;
+    const FLOOR_H: f32 = 0.75;
+    const MIN_W: f32 = 800.0;
+    const FULL_W: f32 = 1080.0;
+    const FLOOR_W: f32 = 0.80;
+    let th = ((logical_work_height - MIN_H) / (FULL_H - MIN_H)).clamp(0.0, 1.0);
+    let tw = ((logical_work_width - MIN_W) / (FULL_W - MIN_W)).clamp(0.0, 1.0);
+    (FLOOR_H + (1.0 - FLOOR_H) * th).min(FLOOR_W + (1.0 - FLOOR_W) * tw)
+}
+
+/// Effective font size in points after viewport compaction, respecting a legible floor
+/// (`>= MIN_LEGIBLE_FONT_PT`) unless the user explicitly configured a smaller size.
+pub fn effective_font_pt(configured_font_pt: i32, compact_scale: f32) -> f32 {
+    let base = configured_font_pt.clamp(8, 72) as f32;
+    let scaled = base * compact_scale.clamp(0.5, 1.0);
+    base.min(MIN_LEGIBLE_FONT_PT).max(scaled)
+}
+
+/// Computes effective layout scale and DirectWrite font size in physical pixels for a monitor's
+/// DPI and work area. Guards invalid/zero DPI (`< 72 -> 96`) and empty work areas.
+pub fn resolve_candidate_scale(configured_font_pt: i32, dpi: u32, work: RectI) -> ResolvedScale {
+    let safe_dpi = if dpi >= 72 { dpi } else { 96 };
+    let dpi_scale = safe_dpi as f32 / 96.0;
+    let work_w = (work.right - work.left) as f32;
+    let work_h = (work.bottom - work.top) as f32;
+    let compact_scale = if work_w > 0.0 && work_h > 0.0 {
+        viewport_compact_scale(work_w / dpi_scale, work_h / dpi_scale)
+    } else {
+        1.0
+    };
+    let layout_scale = dpi_scale * compact_scale;
+    let effective_pt = effective_font_pt(configured_font_pt, compact_scale);
+    let font_px = effective_pt * (96.0 / 72.0) * dpi_scale;
+    ResolvedScale {
+        dpi_scale,
+        compact_scale,
+        layout_scale,
+        effective_pt,
+        font_px,
+    }
+}
 
 /// A rectangle in pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -112,6 +215,9 @@ pub struct CandidateLayout {
     /// Highlighted cell index (used in expanded mode to label the active row 1..9).
     pub cursor: i32,
     pub scale: f32,
+    /// Uncompressed monitor DPI scale (`dpi / 96.0`) used for minimum post-rounding pill and
+    /// divider clearances so visual gaps stay `>= 3 DIP` / `>= 2 DIP` at every DPI (#871).
+    pub dpi_scale: f32,
     /// The pinyin row's segments.
     pub preedit: Vec<String>,
     pub aux: String,
@@ -121,8 +227,10 @@ pub struct CandidateLayout {
     pub has_next: bool,
     /// The width this word's pages had so far: the box keeps it and only grows taller (`0`: first page).
     pub keep_width: f32,
-    /// The monitor's width: candidates across wrap to stay within it.
+    /// The monitor's work-area bounds: horizontal candidates wrap within `max_width`; expanded grids
+    /// cap rows to stay within `max_height` on tiny screens / large accessibility fonts (#871).
     pub max_width: f32,
+    pub max_height: f32,
 
     // Where it went.
     pub width: f32,
@@ -154,6 +262,7 @@ impl Default for CandidateLayout {
             forced_cols: 0,
             cursor: -1,
             scale: 1.0,
+            dpi_scale: 1.0,
             preedit: Vec::new(),
             aux: String::new(),
             cells: Vec::new(),
@@ -161,6 +270,7 @@ impl Default for CandidateLayout {
             has_next: false,
             keep_width: 0.0,
             max_width: f32::INFINITY,
+            max_height: f32::INFINITY,
             width: 0.0,
             height: 0.0,
             preedit_boxes: Vec::new(),
@@ -187,14 +297,28 @@ impl CandidateLayout {
         F: FnMut(&str, f32, f32) -> LayoutBox,
     {
         let s = self.scale;
-        let margin = (K_MARGIN * s).round();
-        let spacing = (K_SPACING * s).round();
-        let cand_spacing = (K_CANDIDATE_SPACING * s).round();
-        let expanded_col_gap = (K_EXPANDED_COL_SPACING * s).round();
-        let expanded_row_gap = (K_EXPANDED_ROW_SPACING * s).round();
-        let expanded_right_inset = (K_EXPANDED_RIGHT_INSET * s).round();
-        let space = (K_HILITE_SPACING * s).round();
-        let min_width = (K_MIN_WIDTH * s).round();
+        let dpi_s = if self.dpi_scale > 0.0 {
+            self.dpi_scale
+        } else {
+            s
+        };
+        let margin = (LAYOUT_MARGIN * s).round();
+        let spacing = (LAYOUT_SPACING * s).round();
+        let pad = hilite_padding(s);
+        // Vertical gap from pinyin/aux row to candidate row: guarantees >= 3.0 DIP clear gap
+        // between inflated pinyin and selected-candidate highlight pills at every DPI (#871).
+        let header_row_gap = spacing.max(2.0 * pad + (3.0 * dpi_s).ceil());
+        let cand_spacing = ((if self.vertical {
+            LAYOUT_VERT_CANDIDATE_SPACING
+        } else {
+            LAYOUT_CANDIDATE_SPACING
+        }) * s)
+            .round();
+        let expanded_col_gap = (LAYOUT_EXPANDED_COL_SPACING * s).round();
+        let expanded_row_gap = (LAYOUT_EXPANDED_ROW_SPACING * s).round();
+        let expanded_right_inset = (LAYOUT_EXPANDED_RIGHT_INSET * s).round();
+        let space = (LAYOUT_HILITE_SPACING * s).round();
+        let min_width = (LAYOUT_MIN_WIDTH * s).round();
         let expanded_grid = self.expanded && !self.vertical;
         let initial_has_next = self.has_next;
         let show_expand =
@@ -361,31 +485,37 @@ impl CandidateLayout {
             let arrow_top = y;
             let has_header =
                 !self.preedit.is_empty() || !self.aux.is_empty() || (header_controls && !self.cells.is_empty());
+            let mut header_bottom = y;
             if !self.preedit.is_empty() || !self.aux.is_empty() {
-                y = (if self.aux.is_empty() {
+                header_bottom = if self.aux.is_empty() {
                     y + top_h
                 } else {
                     self.aux_box.b
-                }) + spacing;
+                };
+                y = header_bottom + header_row_gap;
             } else if header_controls && !self.cells.is_empty() {
                 top_h = line_h;
                 right = right.max(margin + header_controls_w);
-                y += top_h + spacing;
+                header_bottom = y + top_h;
+                y = header_bottom + header_row_gap;
             }
 
             if self.cells.is_empty() {
                 self.width = (right + margin).max(self.keep_width - shift);
-                self.height = y - spacing + margin;
+                self.height = header_bottom + margin;
                 break;
             }
 
             let mut divider_y = 0.0f32;
             if expanded_grid && has_header {
-                divider_y = (y - spacing * 0.5 + 2.0 * s).round();
-                y += (4.0 * s).round();
+                // Keep >= 2.0 DIP clear gap above and below the 1 px divider from inflated pills (#871).
+                let div_gap = (2.0 * dpi_s).ceil().max(2.0);
+                divider_y = (header_bottom + spacing * 0.5)
+                    .round()
+                    .max(header_bottom + pad + div_gap);
+                y = y.max(divider_y + 1.0 + div_gap + pad);
             }
 
-            let top = y;
             if expanded_grid {
                 if self.keep_width > 0.0 {
                     self.width = (self.keep_width - shift)
@@ -403,13 +533,30 @@ impl CandidateLayout {
                         .min(self.max_width - shift);
                 }
                 let content_w = (self.width - 2.0 * margin - expanded_right_inset).max(1.0);
+                let mut effective_max_rows = self.max_rows;
+                if self.max_height.is_finite() {
+                    let mut est_row_h = line_h.max(digit_h);
+                    for &ih in &expanded_item_heights {
+                        est_row_h = est_row_h.max(ih);
+                    }
+                    let avail_h = self.max_height - y - margin;
+                    let fit_rows = (((avail_h + expanded_row_gap) / (est_row_h + expanded_row_gap)
+                        + 1e-4)
+                        .floor() as i32)
+                        .max(1);
+                    effective_max_rows = if effective_max_rows > 0 {
+                        effective_max_rows.min(fit_rows)
+                    } else {
+                        fit_rows
+                    };
+                }
                 let grid = pack_expanded_grid(
                     &expanded_item_widths,
                     content_w,
                     digit_slot,
                     em_width,
                     expanded_col_gap,
-                    self.max_rows,
+                    effective_max_rows,
                     self.forced_cols,
                 );
                 self.grid_cols = grid.cols;
@@ -575,21 +722,40 @@ impl CandidateLayout {
             if !self.picnic {
                 break;
             }
-            // The pig, left of the rows from the first one down: its height is the first candidate
-            // row's and a margin, by 10/7, within the window.
+            // The pig, left of the rows: compactly proportioned to the first candidate row and
+            // strictly inside the card's vertical margins (with a relaxed border-safe inset on
+            // single-row PinyinRow=0 cards so the pig stays clearly recognizable; #162, #871).
+            let inner_h = (self.height - 2.0 * margin).max(1.0);
+            let single_row_min_pig = (K_PIG_SINGLE_ROW_MIN_HEIGHT * s).round();
+            let pig_inset = if inner_h >= single_row_min_pig {
+                margin
+            } else {
+                margin.min((K_PIG_SINGLE_ROW_MIN_INSET * s).round().max(2.0))
+            };
             if pass == 0 {
                 let row_h = self.cells[0].all.b - self.cells[0].all.t;
-                pig_h = ((row_h + margin) * 10.0 / 7.0).min(self.height).floor();
+                let max_pig_h = if inner_h >= single_row_min_pig {
+                    inner_h
+                } else {
+                    inner_h.max((self.height - 2.0 * pig_inset).max(1.0).min(single_row_min_pig))
+                };
+                pig_h = ((row_h + margin) * K_PIG_HEIGHT_RATIO)
+                    .min(max_pig_h)
+                    .floor();
                 pig_w = (pig_h * K_PIG_WIDTH / K_PIG_HEIGHT).floor();
-                shift = pig_w + (margin / 2.0).floor() + (K_PIG_GAP * s).floor();
+                shift = pig_w + (K_PIG_GAP * s).round();
                 continue;
             }
             let mut pig_top = if self.preedit.is_empty() && self.aux.is_empty() && !effective_controls {
-                top
+                pig_inset
             } else {
                 margin
             };
-            pig_top = pig_top.min(self.height - pig_h);
+            if !self.vertical && !expanded_grid {
+                // Vertically center the pig in compact horizontal bars so top/bottom margins look balanced (#871).
+                pig_top = pig_inset.max(((self.height - pig_h) * 0.5).round());
+            }
+            pig_top = pig_top.min(pig_inset.max(self.height - pig_inset - pig_h));
             self.pig_box = LayoutBox::new(margin, pig_top, margin + pig_w, pig_top + pig_h);
             for b in &mut self.preedit_boxes {
                 b.move_by(shift, 0.0);

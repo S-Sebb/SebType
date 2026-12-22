@@ -4,8 +4,10 @@
 // Apache-2.0, SebType.
 
 use sebtype_win_tip::candidate_layout::{
-    contrast, page_word, picnic_palette, system_palette, CandidateLayout, LayoutBox, LayoutCell,
-    Palette, SystemColors, HIT_EXPAND, HIT_NEXT, HIT_NONE, HIT_PREV,
+    contrast, effective_font_pt, hilite_padding, page_word, picnic_palette,
+    resolve_candidate_scale, system_palette, viewport_compact_scale, CandidateLayout, LayoutBox,
+    LayoutCell, Palette, RectI, SystemColors, DEFAULT_FONT_SIZE, HIT_EXPAND, HIT_NEXT, HIT_NONE,
+    HIT_PREV, LAYOUT_EXPANDED_RIGHT_INSET, LAYOUT_MARGIN, LAYOUT_SPACING,
 };
 
 fn measure(text: &str, x: f32, y: f32) -> LayoutBox {
@@ -37,7 +39,7 @@ fn horizontal_vertical_wrapping_and_picnic() {
     let first = page(false, &["你好", "拟好", "你", "尼", "泥", "逆"], 0.0);
     assert!(same_row(&first, 0, 5));
     assert!(!first.expand_box.is_empty());
-    assert_eq!(first.expand_box.r, first.width - 12.0);
+    assert_eq!(first.expand_box.r, first.width - LAYOUT_MARGIN);
     assert_eq!(first.expand_box.t, first.preedit_boxes[0].t);
     assert_eq!(first.expand_box.b, first.preedit_boxes[0].b);
     assert!(first.next_box.r < first.expand_box.l);
@@ -45,7 +47,7 @@ fn horizontal_vertical_wrapping_and_picnic() {
     assert_eq!(first.next_box.b, first.preedit_boxes[0].b);
     assert!(first.prev_box.r < first.next_box.l);
     assert!(first.preedit_boxes[0].r < first.prev_box.l);
-    assert!(first.cells.last().unwrap().all.r <= first.width - 12.0);
+    assert!(first.cells.last().unwrap().all.r <= first.width - LAYOUT_MARGIN);
 
     // A later page with long candidates keeps the width and wraps: taller, not wider, controls in place.
     let later = page(
@@ -61,7 +63,7 @@ fn horizontal_vertical_wrapping_and_picnic() {
     assert_eq!(later.next_box.l, first.next_box.l);
     assert_eq!(later.next_box.t, first.next_box.t);
     for c in &later.cells {
-        assert!(c.all.r <= later.width - 12.0);
+        assert!(c.all.r <= later.width - LAYOUT_MARGIN);
     }
     // A short later page keeps the width too.
     assert_eq!(page(false, &["你"], first.width).width, first.width);
@@ -87,7 +89,7 @@ fn horizontal_vertical_wrapping_and_picnic() {
     // Down: arrows in the same spot (no expand chevron in vertical mode); width kept.
     let down = page(true, &["你好", "拟好", "你"], 0.0);
     assert!(down.expand_box.is_empty());
-    assert_eq!(down.next_box.r, down.width - 12.0);
+    assert_eq!(down.next_box.r, down.width - LAYOUT_MARGIN);
     assert_eq!(down.next_box.t, down.preedit_boxes[0].t);
     assert_eq!(page(true, &["你"], down.width).width, down.width);
     assert!(page(true, &["中华人民共和国国务院中华人民共和国"], down.width).width > down.width);
@@ -106,7 +108,8 @@ fn horizontal_vertical_wrapping_and_picnic() {
     assert!(!picnic.pig_box.is_empty());
     assert!(picnic.pig_box.r < picnic.cells[0].all.l);
     assert!(picnic.pig_box.r < picnic.preedit_boxes[0].l);
-    assert_eq!(picnic.expand_box.r, picnic.width - 12.0);
+    assert!(picnic.pig_box.t >= LAYOUT_MARGIN && picnic.pig_box.b <= picnic.height - LAYOUT_MARGIN);
+    assert_eq!(picnic.expand_box.r, picnic.width - LAYOUT_MARGIN);
     assert!(picnic.next_box.r < picnic.expand_box.l);
 
     // Clicks: candidate, expand chevron, arrow, faint arrow of missing page.
@@ -132,13 +135,13 @@ fn inline_preedit_romaji_aux_and_narrow_clamping() {
     l.max_width = 1000.0;
     l.run(measure);
     assert!(l.preedit_boxes.is_empty());
-    assert_eq!(l.aux_box.l, 12.0);
-    assert_eq!(l.aux_box.t, 12.0);
+    assert_eq!(l.aux_box.l, LAYOUT_MARGIN);
+    assert_eq!(l.aux_box.t, LAYOUT_MARGIN);
     assert_eq!(l.next_box.t, l.aux_box.t);
     assert_eq!(l.next_box.b, l.aux_box.b);
     assert!(l.aux_box.r < l.prev_box.l);
     assert!(l.prev_box.r < l.next_box.l);
-    assert_eq!(l.next_box.r, l.width - 12.0);
+    assert_eq!(l.next_box.r, l.width - LAYOUT_MARGIN);
     assert!(l.aux_box.b < l.cells[0].all.t);
 
     let mut wider = l.clone();
@@ -148,7 +151,7 @@ fn inline_preedit_romaji_aux_and_narrow_clamping() {
     wider.run(measure);
     assert!(wider.width > l.width);
     assert!(wider.aux_box.r < wider.prev_box.l);
-    assert_eq!(wider.next_box.r, wider.width - 12.0);
+    assert_eq!(wider.next_box.r, wider.width - LAYOUT_MARGIN);
 
     let mut picnic_aux = l.clone();
     picnic_aux.picnic = true;
@@ -156,7 +159,7 @@ fn inline_preedit_romaji_aux_and_narrow_clamping() {
     assert!(!picnic_aux.pig_box.is_empty());
     assert!(picnic_aux.pig_box.r < picnic_aux.aux_box.l);
     assert!(picnic_aux.aux_box.r < picnic_aux.prev_box.l);
-    assert_eq!(picnic_aux.next_box.r, picnic_aux.width - 12.0);
+    assert_eq!(picnic_aux.next_box.r, picnic_aux.width - LAYOUT_MARGIN);
 
     // Narrow monitor (maxWidth = 300) with long romaji aux + arrows.
     let mut narrow = CandidateLayout::default();
@@ -171,8 +174,8 @@ fn inline_preedit_romaji_aux_and_narrow_clamping() {
     narrow.max_width = 300.0;
     narrow.run(measure);
     assert!(narrow.width <= 300.0);
-    assert!(narrow.aux_box.r <= narrow.prev_box.l - 10.0);
-    assert!(narrow.aux_box.r <= narrow.width - 12.0);
+    assert!(narrow.aux_box.r <= narrow.prev_box.l - LAYOUT_SPACING);
+    assert!(narrow.aux_box.r <= narrow.width - LAYOUT_MARGIN);
     assert!(narrow.aux_box.r > narrow.aux_box.l);
 
     let mut narrow_picnic = narrow.clone();
@@ -180,15 +183,15 @@ fn inline_preedit_romaji_aux_and_narrow_clamping() {
     narrow_picnic.run(measure);
     assert!(!narrow_picnic.pig_box.is_empty());
     assert!(narrow_picnic.pig_box.r < narrow_picnic.aux_box.l);
-    assert!(narrow_picnic.aux_box.r <= narrow_picnic.prev_box.l - 10.0);
-    assert!(narrow_picnic.aux_box.r <= narrow_picnic.width - 12.0);
+    assert!(narrow_picnic.aux_box.r <= narrow_picnic.prev_box.l - LAYOUT_SPACING);
+    assert!(narrow_picnic.aux_box.r <= narrow_picnic.width - LAYOUT_MARGIN);
 
     let mut narrow_no_arrows = narrow.clone();
     narrow_no_arrows.has_prev = false;
     narrow_no_arrows.has_next = false;
     narrow_no_arrows.run(measure);
     assert!(narrow_no_arrows.width <= 300.0);
-    assert!(narrow_no_arrows.aux_box.r <= narrow_no_arrows.width - 12.0);
+    assert!(narrow_no_arrows.aux_box.r <= narrow_no_arrows.width - LAYOUT_MARGIN);
     assert!(narrow_no_arrows.aux_box.r > narrow_no_arrows.aux_box.l);
 }
 
@@ -285,7 +288,10 @@ fn expanded_multi_row_layout_and_active_row() {
             exp.hit(exp.cells[row2_start].all.l + 1.0, exp.cells[row2_start].all.t + 1.0),
             exp.rows[2].start
         );
-        assert!(exp.cells[(exp.rows[0].end - 1) as usize].all.r <= exp.width - 16.0 + 0.01);
+        assert!(
+            exp.cells[(exp.rows[0].end - 1) as usize].all.r
+                <= exp.width - (LAYOUT_MARGIN + LAYOUT_EXPANDED_RIGHT_INSET) + 0.01
+        );
 
         let hi_row1 = exp.highlight_box(row1_start);
         assert_eq!(hi_row1.l, exp.cells[row1_start].all.l);
@@ -349,10 +355,10 @@ fn expanded_multi_row_layout_and_active_row() {
         assert_eq!(oversized.width, col.width);
         assert_eq!(oversized.cells.len(), 3);
         assert!(oversized.cells[1].ellipsize_text && !oversized.cells[1].ellipsize_comment);
-        assert!(oversized.cells[1].all.r <= oversized.width - 12.0);
-        assert!(oversized.cells[1].text_box.r <= oversized.width - 12.0);
+        assert!(oversized.cells[1].all.r <= oversized.width - LAYOUT_MARGIN);
+        assert!(oversized.cells[1].text_box.r <= oversized.width - LAYOUT_MARGIN);
         assert!(!oversized.cells[2].ellipsize_text && oversized.cells[2].ellipsize_comment);
-        assert!(oversized.cells[2].comment_box.r <= oversized.width - 12.0);
+        assert!(oversized.cells[2].comment_box.r <= oversized.width - LAYOUT_MARGIN);
     }
 }
 
@@ -451,4 +457,270 @@ fn popup_reuse_page_word_and_palettes() {
     assert_eq!(picnic.back, 0xfff7e8);
     assert_eq!(picnic.cand_hilite_back, 0xc2506a);
     assert_eq!(picnic.comment, 0x73533f);
+}
+
+#[test]
+fn viewport_scaling_pill_clearance_and_low_res_proportions() {
+    assert_eq!(DEFAULT_FONT_SIZE, 12);
+    // Spacious displays (1440p@100%, 4K@150%, portrait 1080x1920@100%) stay at compact_scale == 1.0.
+    assert_eq!(viewport_compact_scale(2560.0, 1392.0), 1.0);
+    assert_eq!(viewport_compact_scale(1080.0, 1872.0), 1.0);
+    assert_eq!(viewport_compact_scale(0.0, 0.0), 1.0);
+
+    // Compact / low-res displays scale smoothly and monotonically, with gentle ~0.92x on 1080p@100%.
+    let c720 = viewport_compact_scale(1280.0, 672.0); // 1280x720@100% or 1920x1080@150%
+    let c768 = viewport_compact_scale(1366.0, 720.0); // 1366x768@100%
+    let c125 = viewport_compact_scale(1536.0, 816.0); // 1920x1080@125%
+    let c1080 = viewport_compact_scale(1920.0, 1032.0); // 1920x1080@100%
+    let c1440 = viewport_compact_scale(2560.0, 1392.0); // 2560x1440@100%
+    assert!(c720 >= 0.75 && c720 < c768);
+    assert!(c768 < c125 && c125 < c1080);
+    assert!(c1080 >= 0.90 && c1080 <= 0.93 && c1080 < c1440 && c1440 == 1.0);
+
+    // Legible font floor: >= 9 pt (Windows 11 UI font), distinguishing 12 vs 11 pt on 768p/1080p@150%
+    // and 10/11/12 pt on 1080p@100%, without enlarging explicit 8 pt user choices.
+    assert!(effective_font_pt(14, c768) >= 10.5 && effective_font_pt(14, c768) < 11.5);
+    assert!(effective_font_pt(12, c768) > effective_font_pt(11, c768));
+    assert!(effective_font_pt(12, c720) > effective_font_pt(11, c720));
+    assert!(effective_font_pt(12, c1080) > effective_font_pt(11, c1080));
+    assert!(effective_font_pt(11, c1080) > effective_font_pt(10, c1080));
+    assert_eq!(effective_font_pt(10, c720), 9.0);
+    assert_eq!(effective_font_pt(8, c720), 8.0);
+    assert!(effective_font_pt(20, c768) > 15.0 && effective_font_pt(20, c768) < 17.0);
+
+    // Invalid/zero DPI and empty work area fall back cleanly without zeroing font_px or layout_scale.
+    let zero_dpi = resolve_candidate_scale(12, 0, RectI::new(0, 0, 1366, 720));
+    assert_eq!(zero_dpi.dpi_scale, 1.0);
+    assert!(zero_dpi.font_px > 0.0);
+    assert_eq!(zero_dpi.compact_scale, c768);
+    let empty_work = resolve_candidate_scale(14, 144, RectI::new(0, 0, 0, 0));
+    assert_eq!(empty_work.dpi_scale, 1.5);
+    assert_eq!(empty_work.compact_scale, 1.0);
+
+    // Same-DPI monitors with different resolutions produce distinct compact_scale.
+    let mon1440 = resolve_candidate_scale(14, 96, RectI::new(0, 0, 2560, 1392));
+    let mon768 = resolve_candidate_scale(14, 96, RectI::new(0, 0, 1366, 720));
+    assert_eq!(mon1440.dpi_scale, mon768.dpi_scale);
+    assert!(mon768.compact_scale < mon1440.compact_scale - 0.1);
+
+    // Approximate DirectWrite Microsoft YaHei metrics (lineH = ceil(fontPx * 1.32)).
+    let yahei_measure = |font_px: f32| {
+        move |text: &str, x: f32, y: f32| -> LayoutBox {
+            let mut w = 0.0f32;
+            for ch in text.chars() {
+                if (ch as u32) > 127 {
+                    w += font_px;
+                } else if ch == ' ' {
+                    w += font_px * 0.30;
+                } else if ch.is_ascii_digit() || ch == '.' {
+                    w += font_px * 0.48;
+                } else {
+                    w += font_px * 0.54;
+                }
+            }
+            LayoutBox::new(x, y, x + w.ceil(), y + (font_px * 1.32).ceil())
+        }
+    };
+
+    struct ScreenCase {
+        name: &'static str,
+        dpi: u32,
+        work: RectI,
+        low_res: bool,
+    }
+    let cases = [
+        ScreenCase { name: "1366x768 @ 100%", dpi: 96, work: RectI::new(0, 0, 1366, 720), low_res: true },
+        ScreenCase { name: "1280x720 @ 100%", dpi: 96, work: RectI::new(0, 0, 1280, 672), low_res: true },
+        ScreenCase { name: "1920x1080 @ 150%", dpi: 144, work: RectI::new(0, 0, 1920, 1008), low_res: true },
+        ScreenCase { name: "1920x1080 @ 175%", dpi: 168, work: RectI::new(0, 0, 1920, 996), low_res: true },
+        ScreenCase { name: "1920x1080 @ 125%", dpi: 120, work: RectI::new(0, 0, 1920, 1020), low_res: false },
+        ScreenCase { name: "1920x1080 @ 100%", dpi: 96, work: RectI::new(0, 0, 1920, 1032), low_res: false },
+        ScreenCase { name: "1920x1080 @ 200%", dpi: 192, work: RectI::new(0, 0, 1920, 984), low_res: true },
+        ScreenCase { name: "2560x1440 @ 100%", dpi: 96, work: RectI::new(0, 0, 2560, 1392), low_res: false },
+        ScreenCase { name: "1080x1920 @ 100%", dpi: 96, work: RectI::new(0, 0, 1080, 1872), low_res: false },
+    ];
+
+    for font_pt in [12, 14] {
+        for sc in &cases {
+            let rs = resolve_candidate_scale(font_pt, sc.dpi, sc.work);
+            let m = yahei_measure(rs.font_px);
+            let work_w = (sc.work.right - sc.work.left) as f32;
+            let work_h = (sc.work.bottom - sc.work.top) as f32;
+            let pad = hilite_padding(rs.layout_scale);
+
+            for picnic_mode in [false, true] {
+                // Collapsed horizontal "nihao"
+                let mut col = CandidateLayout::default();
+                col.vertical = false;
+                col.picnic = picnic_mode;
+                col.scale = rs.layout_scale;
+                col.dpi_scale = rs.dpi_scale;
+                col.preedit = vec!["ni hao".to_owned()];
+                col.cells = vec![
+                    LayoutCell::new("1.", "你好", ""),
+                    LayoutCell::new("2.", "拟好", ""),
+                    LayoutCell::new("3.", "你", ""),
+                    LayoutCell::new("4.", "尼", ""),
+                    LayoutCell::new("5.", "泥", ""),
+                    LayoutCell::new("6.", "逆", ""),
+                ];
+                col.has_next = true;
+                col.max_width = work_w;
+                col.max_height = work_h;
+                col.run(m);
+
+                let col_dip_h = col.height / rs.dpi_scale;
+                let col_dip_w = col.width / rs.dpi_scale;
+                assert!(col.width <= work_w && col.height <= work_h, "{}", sc.name);
+                // Uncompressed DPI clearance: >= 3.0 DIP between pinyin and selected candidate pills.
+                let pill_gap = (col.cells[0].all.t - pad) - (col.preedit_boxes[0].b + pad);
+                assert!(
+                    pill_gap >= 3.0 * rs.dpi_scale,
+                    "{} font={} picnic={} pill_gap={} < {}",
+                    sc.name,
+                    font_pt,
+                    picnic_mode,
+                    pill_gap,
+                    3.0 * rs.dpi_scale
+                );
+                if sc.low_res {
+                    assert!(col_dip_h >= 50.0 && col_dip_h <= 64.0, "{} col_dip_h={}", sc.name, col_dip_h);
+                    if work_h / rs.dpi_scale >= 640.0 {
+                        assert!(col_dip_h / (work_h / rs.dpi_scale) < 0.095, "{}", sc.name);
+                        assert!(col_dip_w / (work_w / rs.dpi_scale) < 0.26, "{}", sc.name);
+                    }
+                } else {
+                    assert!(col_dip_h >= 54.0 && col_dip_h <= 78.0, "{} col_dip_h={}", sc.name, col_dip_h);
+                }
+                if picnic_mode {
+                    let margin_px = (LAYOUT_MARGIN * rs.layout_scale).round();
+                    assert!(!col.pig_box.is_empty());
+                    assert!(col.pig_box.t >= margin_px && col.pig_box.b <= col.height - margin_px);
+                }
+
+                // Expanded 5-row grid stays locked to collapsed width, bounded, and >= 2.0 DIP clear of divider.
+                let mut exp = CandidateLayout::default();
+                exp.vertical = false;
+                exp.picnic = picnic_mode;
+                exp.expanded = true;
+                exp.max_rows = 5;
+                exp.cursor = 0;
+                exp.scale = rs.layout_scale;
+                exp.dpi_scale = rs.dpi_scale;
+                exp.preedit = vec!["ni hao".to_owned()];
+                exp.keep_width = col.width;
+                exp.max_width = work_w;
+                exp.max_height = work_h;
+                for _ in 0..40 {
+                    exp.cells.push(LayoutCell::new("", "你好", ""));
+                }
+                exp.run(m);
+
+                assert_eq!(exp.width, col.width, "{}", sc.name);
+                assert_eq!(exp.rows.len(), 5, "{}", sc.name);
+                let top_div_gap = exp.divider_box.t - (exp.preedit_boxes[0].b + pad);
+                let bot_div_gap = (exp.cells[0].all.t - pad) - exp.divider_box.b;
+                assert!(
+                    top_div_gap >= 2.0 * rs.dpi_scale,
+                    "{} top_div_gap={} < {}",
+                    sc.name,
+                    top_div_gap,
+                    2.0 * rs.dpi_scale
+                );
+                assert!(
+                    bot_div_gap >= 2.0 * rs.dpi_scale,
+                    "{} bot_div_gap={} < {}",
+                    sc.name,
+                    bot_div_gap,
+                    2.0 * rs.dpi_scale
+                );
+                if work_h / rs.dpi_scale >= 640.0 {
+                    assert!(exp.height / work_h < 0.25, "{}", sc.name);
+                }
+
+                // Vertical 6-candidate list
+                let mut vert = CandidateLayout::default();
+                vert.vertical = true;
+                vert.picnic = picnic_mode;
+                vert.scale = rs.layout_scale;
+                vert.dpi_scale = rs.dpi_scale;
+                vert.preedit = vec!["ni hao".to_owned()];
+                vert.cells = vec![
+                    LayoutCell::new("1.", "你好", ""),
+                    LayoutCell::new("2.", "拟好", ""),
+                    LayoutCell::new("3.", "你", ""),
+                    LayoutCell::new("4.", "尼", ""),
+                    LayoutCell::new("5.", "泥", ""),
+                    LayoutCell::new("6.", "逆", ""),
+                ];
+                vert.has_next = true;
+                vert.max_width = work_w;
+                vert.max_height = work_h;
+                vert.run(m);
+
+                let vert_pill_gap = (vert.cells[0].all.t - pad) - (vert.preedit_boxes[0].b + pad);
+                assert!(vert_pill_gap >= 3.0 * rs.dpi_scale, "{}", sc.name);
+                if work_h / rs.dpi_scale >= 640.0 {
+                    assert!(vert.height / work_h < 0.28, "{}", sc.name);
+                }
+                assert!(vert.width <= work_w, "{}", sc.name);
+            }
+
+            // Notice pill stays sleek and compact.
+            let mut pill = CandidateLayout::default();
+            pill.vertical = false;
+            pill.picnic = true;
+            pill.scale = rs.layout_scale;
+            pill.dpi_scale = rs.dpi_scale;
+            pill.preedit = vec!["中".to_owned()];
+            pill.max_width = work_w;
+            pill.max_height = work_h;
+            pill.run(m);
+            assert!(pill.height / rs.dpi_scale <= 44.0, "{}", sc.name);
+            assert!(pill.pig_box.is_empty());
+        }
+    }
+
+    // Single-row Picnic box (PinyinRow=0, no paging controls): pig stays recognizable (>= 22 DIP)
+    // while remaining cleanly inside the card border.
+    {
+        let rs = resolve_candidate_scale(12, 96, RectI::new(0, 0, 1366, 720));
+        let mut no_pinyin = CandidateLayout::default();
+        no_pinyin.vertical = false;
+        no_pinyin.picnic = true;
+        no_pinyin.scale = rs.layout_scale;
+        no_pinyin.dpi_scale = rs.dpi_scale;
+        no_pinyin.cells = vec![
+            LayoutCell::new("1.", "你好", ""),
+            LayoutCell::new("2.", "拟好", ""),
+        ];
+        no_pinyin.max_width = 1366.0;
+        no_pinyin.max_height = 720.0;
+        no_pinyin.run(yahei_measure(rs.font_px));
+        let border_px = (3.0 * rs.layout_scale).round().max(1.0);
+        assert!(!no_pinyin.pig_box.is_empty());
+        assert!(no_pinyin.pig_box.b - no_pinyin.pig_box.t >= 22.0);
+        assert!(no_pinyin.pig_box.t >= border_px && no_pinyin.pig_box.b <= no_pinyin.height - border_px);
+    }
+
+    // Extreme accessibility font size on a tiny screen caps expanded rows to stay within max_height.
+    {
+        let rs = resolve_candidate_scale(72, 96, RectI::new(0, 0, 800, 440));
+        let mut huge = CandidateLayout::default();
+        huge.vertical = false;
+        huge.expanded = true;
+        huge.max_rows = 5;
+        huge.cursor = 0;
+        huge.scale = rs.layout_scale;
+        huge.dpi_scale = rs.dpi_scale;
+        huge.preedit = vec!["shi".to_owned()];
+        huge.max_width = 800.0;
+        huge.max_height = 440.0;
+        for _ in 0..40 {
+            huge.cells.push(LayoutCell::new("", "是", ""));
+        }
+        huge.run(yahei_measure(rs.font_px));
+        assert!(!huge.rows.is_empty() && huge.rows.len() < 5);
+        assert!(huge.height <= 440.0);
+    }
 }
