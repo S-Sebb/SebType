@@ -1682,6 +1682,72 @@ fn store_tolerates_truncated_wal_invalid_utf8_strict_parsing_and_symlink_sync_di
 }
 
 #[test]
+fn store_preserves_forgotten_on_read_error_and_guards_i64_max_timestamps() {
+    let (dir, dict_path) = setup_fixture("store_polish");
+    let mut dict = WubiDict::new();
+    assert!(dict.open_file(&dict_path, 0, 0));
+    let fake_now = 1_700_000_000i64;
+    let clk: sebtype_wubi::StoreClock = Arc::new(move || fake_now);
+
+    // 1. Corrupt i64::MAX timestamps in TSV never panic on learn()/forget() and never disable learning.
+    let max_dir = dir.path().join("i64-max");
+    fs::create_dir_all(&max_dir).unwrap();
+    fs::write(
+        max_dir.join("wb86_learned.tsv"),
+        format!(
+            "{}krlg\t中打国\t1\t{}\t0\nklvb\t中国好\t2\t{fake_now}\t0\n",
+            WubiStore::HEADER,
+            i64::MAX
+        ),
+    )
+    .unwrap();
+    let mut s = WubiStore::new();
+    s.init(max_dir.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
+    // Out-of-skew i64::MAX entry is ignored; valid entry loads; re-learning krlg works cleanly without overflow.
+    assert!(s.lookup_exact("krlg").is_empty());
+    assert_eq!(s.lookup_exact("klvb").len(), 1);
+    s.learn("krlg", "中打国", true, Some(&dict));
+    assert_eq!(s.lookup_exact("krlg").len(), 1);
+    s.learn("krlg", "新词", true, Some(&dict));
+    assert_eq!(s.lookup_exact("krlg").len(), 2);
+    // forget() also ignores corrupt i64::MAX timestamps so subsequent learning still works.
+    s.forget();
+    assert!(s.forget_error().is_empty());
+    s.learn("krlg", "中打国", true, Some(&dict));
+    assert_eq!(s.lookup_exact("krlg").len(), 1);
+
+    // 2. Transient read error on wb86_learned.forgotten preserves in-memory watermarks across reload()
+    //    and causes forget() to report an error without clobbering.
+    let forg_dir = dir.path().join("forg-err");
+    let peer_dir = forg_dir.join("sync").join("peer");
+    fs::create_dir_all(&peer_dir).unwrap();
+    fs::write(
+        peer_dir.join("wb86_learned.txt"),
+        format!("{}wvlg\t你好国\t3\t{fake_now}\t0\n", WubiStore::HEADER),
+    )
+    .unwrap();
+
+    let mut fs_store = WubiStore::new();
+    fs_store.init(forg_dir.to_string_lossy().into_owned(), Some(&dict), Some(Arc::clone(&clk)));
+    assert_eq!(fs_store.lookup_exact("wvlg").len(), 1);
+    fs_store.forget();
+    assert!(fs_store.lookup_exact("wvlg").is_empty());
+
+    // Simulate a non-NotFound read error on wb86_learned.forgotten by replacing it with a directory.
+    let forg_path = forg_dir.join("wb86_learned.forgotten");
+    fs::remove_file(&forg_path).unwrap();
+    fs::create_dir(&forg_path).unwrap();
+
+    fs_store.reload(Some(&dict));
+    assert!(
+        fs_store.lookup_exact("wvlg").is_empty(),
+        "forgotten synced entry must not reappear on .forgotten read error"
+    );
+    fs_store.forget();
+    assert!(!fs_store.forget_error().is_empty());
+}
+
+#[test]
 fn wubi_types_are_send() {
     fn assert_send<T: Send>() {}
     fn assert_sync<T: Sync>() {}

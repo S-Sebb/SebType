@@ -360,11 +360,11 @@ impl WubiStore {
     pub fn reload(&mut self, dict: Option<&WubiDict>) {
         self.own.clear();
         self.synced.clear();
-        self.forgotten = ForgottenState::default();
         self.my_words.clear();
         self.wal_writes = 0;
 
         if self.user_dir.is_empty() {
+            self.forgotten = ForgottenState::default();
             self.rebuild_index();
             return;
         }
@@ -372,12 +372,17 @@ impl WubiStore {
         let dir = PathBuf::from(&self.user_dir);
         let _lock = ProfileLock::acquire(&self.user_dir);
 
-        // 1. Forgotten watermarks
+        // 1. Forgotten watermarks: read into a local result first so a transient I/O error
+        //    preserves existing in-memory watermarks instead of reviving forgotten entries.
         let forg_res = read_file_bytes(&dir.join("wb86_learned.forgotten"));
-        if let Ok(Some(forg_data)) = &forg_res {
-            if !forg_data.is_empty() {
+        match &forg_res {
+            Ok(Some(forg_data)) if !forg_data.is_empty() => {
                 self.forgotten = Self::parse_forgotten_bytes(forg_data);
             }
+            Ok(_) => {
+                self.forgotten = ForgottenState::default();
+            }
+            Err(_) => {}
         }
 
         // 2. Own wb86_learned.tsv + WAL replay
@@ -513,7 +518,8 @@ impl WubiStore {
 
     fn update_code_index(&mut self, code: &str) {
         let now = self.now_sec();
-        let valid_time = |t: i64| t >= Self::EARLIEST_TIME && t <= now + Self::MAX_FUTURE_SKEW;
+        let max_valid_time = now.saturating_add(Self::MAX_FUTURE_SKEW);
+        let valid_time = |t: i64| t >= Self::EARLIEST_TIME && t <= max_valid_time;
 
         #[derive(Clone, Copy, Default)]
         struct SourceRec {
@@ -792,19 +798,21 @@ impl WubiStore {
         };
 
         let now = self.now_sec();
+        let max_stamp = now.saturating_add(Self::MAX_FUTURE_SKEW);
         let mut stamp = now;
         for ((c, _), e) in self.own.range((code.clone(), String::new())..) {
             if c != &code {
                 break;
             }
-            if !e.deleted && e.last_time >= stamp {
-                stamp = e.last_time + 1;
+            if !e.deleted && e.last_time <= max_stamp && e.last_time >= stamp {
+                stamp = e.last_time.saturating_add(1);
             }
         }
-        if self.forgotten.here > 0 && stamp <= self.forgotten.here {
-            stamp = self.forgotten.here + 1;
+        if self.forgotten.here > 0 && self.forgotten.here < max_stamp && stamp <= self.forgotten.here
+        {
+            stamp = self.forgotten.here.saturating_add(1);
         }
-        stamp = stamp.min(now + Self::MAX_FUTURE_SKEW);
+        stamp = stamp.min(max_stamp);
 
         let key = (code.clone(), simplified_text.to_owned());
         let entry_clone = match self.own.get_mut(&key) {
@@ -820,13 +828,20 @@ impl WubiStore {
                 entry
             }
             Some(entry) => {
+                let prev_valid = entry.last_time <= max_stamp;
                 if entry.deleted {
                     entry.commits = 1;
-                    stamp = stamp.max(entry.last_time + 1).min(now + Self::MAX_FUTURE_SKEW);
+                    if prev_valid {
+                        stamp = stamp.max(entry.last_time.saturating_add(1)).min(max_stamp);
+                    }
                 } else if entry.commits < i32::MAX {
                     entry.commits += 1;
                 }
-                entry.last_time = stamp.max(entry.last_time);
+                entry.last_time = if prev_valid {
+                    stamp.max(entry.last_time)
+                } else {
+                    stamp
+                };
                 entry.deleted = false;
                 entry.clone()
             }
@@ -848,13 +863,14 @@ impl WubiStore {
         }
 
         let now = self.now_sec();
+        let max_stamp = now.saturating_add(Self::MAX_FUTURE_SKEW);
         let mut max_accepted_time = 0i64;
         if let Some(list) = self.synced_by_code.get(code) {
             for (dev, se) in list {
                 if se.text != simplified_text || se.deleted {
                     continue;
                 }
-                if se.last_time < Self::EARLIEST_TIME || se.last_time > now + Self::MAX_FUTURE_SKEW {
+                if se.last_time < Self::EARLIEST_TIME || se.last_time > max_stamp {
                     continue;
                 }
                 if let Some(&ft) = self.forgotten.devices.get(dev) {
@@ -867,16 +883,22 @@ impl WubiStore {
         }
 
         let key = (code.to_owned(), simplified_text.to_owned());
-        let prev_last = self.own.get(&key).map_or(0, |e| e.last_time);
-        let mut stamp = now.max(prev_last + 1).max(max_accepted_time);
-        if self.forgotten.here > 0 && stamp <= self.forgotten.here {
-            stamp = self.forgotten.here + 1;
+        let prev_last = self
+            .own
+            .get(&key)
+            .map_or(0, |e| e.last_time.min(max_stamp));
+        let mut stamp = now
+            .max(prev_last.saturating_add(1))
+            .max(max_accepted_time);
+        if self.forgotten.here > 0 && self.forgotten.here < max_stamp && stamp <= self.forgotten.here
+        {
+            stamp = self.forgotten.here.saturating_add(1);
         }
         let entry = LearnedEntry {
             code: code.to_owned(),
             text: simplified_text.to_owned(),
             commits: 0,
-            last_time: stamp.min(now + Self::MAX_FUTURE_SKEW),
+            last_time: stamp.min(max_stamp),
             deleted: true,
         };
         self.own.insert(key, entry.clone());
@@ -889,36 +911,62 @@ impl WubiStore {
         self.forget_error.clear();
         let _lock = ProfileLock::acquire(&self.user_dir);
         let now = self.now_sec();
+        let max_valid_time = now.saturating_add(Self::MAX_FUTURE_SKEW);
         let mut max_own_time = now;
         for e in self.own.values() {
-            max_own_time = max_own_time.max(e.last_time);
+            if e.last_time <= max_valid_time {
+                max_own_time = max_own_time.max(e.last_time);
+            }
         }
 
         if !self.user_dir.is_empty() {
             let dir = PathBuf::from(&self.user_dir);
-            if let Ok(Some(forg_data)) = read_file_bytes(&dir.join("wb86_learned.forgotten")) {
+            let forg_res = read_file_bytes(&dir.join("wb86_learned.forgotten"));
+            let tsv_res = read_file_bytes(&dir.join("wb86_learned.tsv"));
+            let wal_res = read_file_bytes(&dir.join("wb86_learned.wal"));
+            if let Err(err) = forg_res {
+                self.forget_error = format!("read wb86_learned.forgotten: {err}");
+                return;
+            }
+            if let Err(err) = tsv_res {
+                self.forget_error = format!("read wb86_learned.tsv: {err}");
+                return;
+            }
+            if let Err(err) = wal_res {
+                self.forget_error = format!("read wb86_learned.wal: {err}");
+                return;
+            }
+            if let Ok(Some(forg_data)) = forg_res {
                 if !forg_data.is_empty() {
                     let disk_forg = Self::parse_forgotten_bytes(&forg_data);
-                    self.forgotten.here = self.forgotten.here.max(disk_forg.here);
+                    if disk_forg.here <= max_valid_time {
+                        self.forgotten.here = self.forgotten.here.max(disk_forg.here);
+                    }
                     for (dev, t) in disk_forg.devices {
                         let cur = self.forgotten.devices.entry(dev).or_insert(0);
                         *cur = (*cur).max(t);
                     }
                 }
             }
-            if let Ok(Some(tsv_data)) = read_file_bytes(&dir.join("wb86_learned.tsv")) {
+            if let Ok(Some(tsv_data)) = tsv_res {
                 for e in Self::parse_learned_tsv_bytes(&tsv_data) {
-                    max_own_time = max_own_time.max(e.last_time);
+                    if e.last_time <= max_valid_time {
+                        max_own_time = max_own_time.max(e.last_time);
+                    }
                 }
             }
-            if let Ok(Some(wal_data)) = read_file_bytes(&dir.join("wb86_learned.wal")) {
+            if let Ok(Some(wal_data)) = wal_res {
                 for e in Self::parse_learned_tsv_bytes(&wal_data) {
-                    max_own_time = max_own_time.max(e.last_time);
+                    if e.last_time <= max_valid_time {
+                        max_own_time = max_own_time.max(e.last_time);
+                    }
                 }
             }
         }
 
-        self.forgotten.here = now.max(self.forgotten.here + 1).max(max_own_time);
+        self.forgotten.here = now
+            .max(self.forgotten.here.saturating_add(1))
+            .max(max_own_time);
         for (dev, entries) in &self.synced {
             let cur = self.forgotten.devices.entry(dev.clone()).or_insert(0);
             for e in entries {
