@@ -187,6 +187,15 @@ void canonConvAddScalar(float *xm, const uint16_t *x1, float s1, const uint16_t 
     }
 }
 
+void matvecF32Scalar(const float *w, const float *x, float *y, int rows, int cols) {
+    for (int r = 0; r < rows; ++r) {
+        const float *wRow = w + static_cast<size_t>(r) * cols;
+        float acc = 0.0f;
+        for (int k = 0; k < cols; ++k) acc += wRow[k] * x[k];
+        y[r] = acc;
+    }
+}
+
 }  // namespace
 
 const KernelOps &scalarKernels() {
@@ -203,6 +212,7 @@ const KernelOps &scalarKernels() {
         f32ToFp16RowScalar,
         f32ToScaledFp16RowScalar,
         canonConvAddScalar,
+        matvecF32Scalar,
     };
     return kOps;
 }

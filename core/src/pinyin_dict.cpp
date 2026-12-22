@@ -254,8 +254,9 @@ bool PinyinDict::openFile(const std::string &path, int64_t offset, int64_t lengt
     return false;
   }
   const uint8_t *regionPtr = static_cast<const uint8_t *>(base) + delta;
-  if ((reinterpret_cast<uintptr_t>(regionPtr) % 8) != 0) {
-    // Unaligned sub-file offset: copy into 8-byte-aligned owned buffer to avoid unaligned struct UB.
+  if ((reinterpret_cast<uintptr_t>(regionPtr) % 4) != 0) {
+    // Unaligned sub-file offset: copy into 4-byte-aligned owned buffer to avoid unaligned struct UB.
+    // All SBZH structs have alignof <= 4, so 4-byte zipaligned APK entries map zero-copy.
     owned_.assign(regionPtr, regionPtr + static_cast<size_t>(regionLen));
     UnmapViewOfFile(base);
     CloseHandle(mh);
@@ -298,7 +299,7 @@ bool PinyinDict::openFile(const std::string &path, int64_t offset, int64_t lengt
   ::close(fd);  // POSIX keeps the mmap alive after closing the descriptor.
   if (base == MAP_FAILED) return false;
   const uint8_t *regionPtr = static_cast<const uint8_t *>(base) + delta;
-  if ((reinterpret_cast<uintptr_t>(regionPtr) % 8) != 0) {
+  if ((reinterpret_cast<uintptr_t>(regionPtr) % 4) != 0) {
     owned_.assign(regionPtr, regionPtr + static_cast<size_t>(regionLen));
     ::munmap(base, viewLen);
     if (!parseMapped(owned_.data(), owned_.size())) {

@@ -31,8 +31,11 @@ class PopupLayer(context: Context) : View(context) {
     private val bounds = Rect()
     private val selected = PixelFrame(Picnic.BERRY, Picnic.BERRY_HIGH, Picnic.BERRY_LOW, shadow = false)
 
-    private data class Preview(val rect: RectF, val label: String, val labelY: Float, val compact: Boolean)
-    private var preview: Preview? = null
+    private var hasPreview = false
+    private val previewRect = RectF()
+    private var previewLabel = ""
+    private var previewLabelY = 0f
+    private var previewCompact = false
     /** The long-press panel: its frame, each choice's cell and label, and the selected one */
     private var panel: Triple<RectF, List<Pair<RectF, String>>, Int>? = null
     /** A list panel: its rows left-aligned, [marked] (the current language; -1: none) marked */
@@ -52,8 +55,12 @@ class PopupLayer(context: Context) : View(context) {
     }
 
     /** [labelY]: the middle of the label; [compact]: multi-character 9-key preview that clamps to height/width */
-    fun showPreview(rect: RectF, label: String, labelY: Float, compact: Boolean = false) {
-        preview = Preview(rect, label, labelY, compact)
+    fun showPreview(left: Float, top: Float, right: Float, bottom: Float, label: String, labelY: Float, compact: Boolean = false) {
+        previewRect.set(left, top, right, bottom)
+        previewLabel = label
+        previewLabelY = labelY
+        previewCompact = compact
+        hasPreview = true
         invalidate()
     }
 
@@ -67,14 +74,14 @@ class PopupLayer(context: Context) : View(context) {
         this.list = list
         this.marked = marked
         this.descriptions = descriptions
-        preview = null
+        hasPreview = false
         accessible(onChoose)
         invalidate()
     }
 
     fun clear() {
-        if (preview == null && panel == null) return
-        preview = null
+        if (!hasPreview && panel == null) return
+        hasPreview = false
         panel = null
         accessible(null)
         invalidate()
@@ -125,16 +132,17 @@ class PopupLayer(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        preview?.let { (r, label, y, compact) ->
+        if (hasPreview) {
+            val r = previewRect
             PixelFrame.CREAM.draw(canvas, r.left, r.top, r.right, r.bottom, px)
-            text.textSize = if (compact) minOf(r.width() * 0.45f, r.height() * 0.28f) else r.width() * 0.45f
-            if (compact) {
+            text.textSize = if (previewCompact) minOf(r.width() * 0.45f, r.height() * 0.28f) else r.width() * 0.45f
+            if (previewCompact) {
                 val room = (r.width() - 6 * px).coerceAtLeast(1f)
-                val w = text.measureText(label)
+                val w = text.measureText(previewLabel)
                 if (w > room) text.textSize *= room / w
             }
             text.color = Picnic.INK
-            canvas.drawText(label, r.centerX() - px / 2, y + text.textSize * 0.35f, text)
+            canvas.drawText(previewLabel, r.centerX() - px / 2, previewLabelY + text.textSize * 0.35f, text)
         }
         panel?.let { (frame, cells, chosen) ->
             PixelFrame.CREAM.draw(canvas, frame.left, frame.top, frame.right, frame.bottom, px)

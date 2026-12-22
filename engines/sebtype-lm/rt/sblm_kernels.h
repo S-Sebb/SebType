@@ -45,6 +45,9 @@ struct KernelOps {
     void (*canonConvAdd)(float *xm, const uint16_t *x1, float s1, const uint16_t *x2, float s2,
                          const uint16_t *x3, float s3,
                          const float *w0, const float *w1, const float *w2, const float *w3, int n);
+
+    // Dense FP32 matrix-vector multiply: y[r] = dot(w[r * cols .. (r+1) * cols), x[0 .. cols)).
+    void (*matvecF32)(const float *w, const float *x, float *y, int rows, int cols);
 };
 
 // Always available portable scalar reference kernels.

@@ -393,7 +393,7 @@ class JaDict {
   const int16_t *connRowMode_ = nullptr;
   const uint32_t *connRowValStart_ = nullptr;
   const uint16_t *connRowBlockRank_ = nullptr;
-  const uint64_t *connBits_ = nullptr;
+  const uint8_t *connBits_ = nullptr;
   const uint8_t *connValues_ = nullptr;
 
   // BIGR

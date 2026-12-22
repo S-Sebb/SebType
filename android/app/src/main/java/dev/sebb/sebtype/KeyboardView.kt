@@ -279,6 +279,11 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         keyBitmapDirty = true
     }
 
+    fun trimKeyCache() {
+        clearKeyCache()
+        invalidate()
+    }
+
     fun release() {
         clearKeyCache()
         removeCallbacks(a11yInvalidate)
@@ -753,6 +758,8 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
     }
 
     private val pointers = HashMap<Int, Pointer>()
+    private val rollIds = ArrayList<Int>(4)
+    private val rollPointers = ArrayList<Pointer>(4)
     private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     /** How far past its key's edge a finger slides onto the next one: today's 8 dp, 40 dp on tablets (config_key_hysteresis_distance) */
     private val hysteresis = (if (resources.configuration.smallestScreenWidthDp >= 600) 40 else 8) * density
@@ -866,10 +873,22 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 // A new finger types what the others hold, as fast typing rolls from key to key.
-                for ((id, p) in pointers.toMap()) when (roll(p.cell.key.code, p.list != null)) {
-                    Roll.KEEP -> {}
-                    Roll.CLOSE -> { p.chosen = -1; release(id, p) }
-                    Roll.TYPE -> release(id, p)
+                if (pointers.isNotEmpty()) {
+                    rollIds.clear()
+                    rollPointers.clear()
+                    for ((id, p) in pointers) {
+                        rollIds.add(id)
+                        rollPointers.add(p)
+                    }
+                    for (k in 0 until rollIds.size) {
+                        val id = rollIds[k]
+                        val p = rollPointers[k]
+                        when (roll(p.cell.key.code, p.list != null)) {
+                            Roll.KEEP -> {}
+                            Roll.CLOSE -> { p.chosen = -1; release(id, p) }
+                            Roll.TYPE -> release(id, p)
+                        }
+                    }
                 }
                 val i = e.actionIndex
                 val cell = cellAt(e.getX(i), e.getY(i)) ?: return true
@@ -952,7 +971,9 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
                     postDelayed(longPress, longPressMs)
             }
         }
-        pointers.values.filter { it.cell.key.code == Code.SHIFT && it !== p }.forEach { it.chorded = true }
+        for (other in pointers.values) {
+            if (other.cell.key.code == Code.SHIFT && other !== p) other.chorded = true
+        }
         invalidate()
     }
 
@@ -994,9 +1015,17 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         // Turned off, Shift cancels one capital: the field's capital decides again after it
         if (typing && userShift == false) userShift = null
         // One Shift types one capital; locked, it stays. Held, it lasts until it is let go.
-        if (typing && shift == Shift.ON && pointers.values.none { it.cell.key.code == Code.SHIFT }) setShift(Shift.OFF)
+        if (typing && shift == Shift.ON) {
+            var holdingShift = false
+            for (q in pointers.values) {
+                if (q.cell.key.code == Code.SHIFT) { holdingShift = true; break }
+            }
+            if (!holdingShift) setShift(Shift.OFF)
+        }
         listener.onKey(key.code, text, x, y, alternate)
-        pointers.values.filter { it.cell.key.code == Code.SHIFT }.forEach { it.chorded = true }
+        for (q in pointers.values) {
+            if (q.cell.key.code == Code.SHIFT) q.chorded = true
+        }
     }
 
     /**
@@ -1184,7 +1213,7 @@ class KeyboardView(context: Context, private val popups: PopupLayer, private val
         val fRight = cell.faceRight + dx
         val fBottom = cell.faceBottom + dy
         val previewLabel = subLabel(cell.key) ?: shown(cell.key)
-        popups.showPreview(RectF(fLeft, fTop - rowHeight, fRight, fBottom), previewLabel, fTop - rowHeight / 2,
+        popups.showPreview(fLeft, fTop - rowHeight, fRight, fBottom, previewLabel, fTop - rowHeight / 2,
             compact = cell.key.sub != null)
     }
 

@@ -34,6 +34,35 @@ struct Timer {
 
 float logSigmoid(float x) { return x >= 0 ? -std::log1p(std::exp(-x)) : x - std::log1p(std::exp(x)); }
 
+// Zero-allocation top-K selection over `pool` with exact tie-breaking (smaller token id wins).
+size_t selectTopK(const std::vector<int> &pool, const float *l, size_t k, int *outIdx) {
+    if (k == 0) return 0;
+    size_t n = 0;
+    for (int t : pool) {
+        const float v = l[t];
+        if (n < k) {
+            size_t j = n++;
+            while (j > 0 && (v > l[outIdx[j - 1]] || (v == l[outIdx[j - 1]] && t < outIdx[j - 1]))) {
+                outIdx[j] = outIdx[j - 1];
+                --j;
+            }
+            outIdx[j] = t;
+        } else {
+            const int last = outIdx[k - 1];
+            const float lv = l[last];
+            if (v > lv || (v == lv && t < last)) {
+                size_t j = k - 1;
+                while (j > 0 && (v > l[outIdx[j - 1]] || (v == l[outIdx[j - 1]] && t < outIdx[j - 1]))) {
+                    outIdx[j] = outIdx[j - 1];
+                    --j;
+                }
+                outIdx[j] = t;
+            }
+        }
+    }
+    return n;
+}
+
 }  // namespace
 
 Model::Model(const std::string &path, int threads, bool polling, int64_t offset, int64_t length) {
@@ -97,6 +126,12 @@ void Model::clearBranches() {
     mBranchCells.clear();
     mExample.clear();
     mNodes.clear();
+}
+
+void Model::trim() {
+    clearBranches();
+    mBranchCells.shrink_to_fit();
+    mSession->trim();
 }
 
 void Model::resetState() {
@@ -283,13 +318,20 @@ void Model::decodeExample(const std::vector<int> &prefix, const std::vector<std:
 }
 
 float Model::logNorm(const float *logits) const {
+    const int split = (mB >= 0 && mB < mVocabSize) ? mB : mVocabSize;
     float top = -INFINITY;
-    for (int t = 0; t < mVocabSize; ++t)
-        if (t != mB) top = std::max(top, logits[t]);
-    double sum = 0.0;
-    for (int t = 0; t < mVocabSize; ++t)
-        if (t != mB) sum += std::exp(static_cast<double>(logits[t] - top));
-    return top + static_cast<float>(std::log(sum));
+    for (int t = 0; t < split; ++t) top = std::max(top, logits[t]);
+    for (int t = split + 1; t < mVocabSize; ++t) top = std::max(top, logits[t]);
+    float sum = 0.0f;
+    // exp(-18) ~= 1.5e-8 < float32 ULP for sum >= 1.0; skips ~95% of expf calls with negligible error (< 0.0002).
+    const float cutoff = top - 18.0f;
+    for (int t = 0; t < split; ++t) {
+        if (logits[t] > cutoff) sum += std::exp(logits[t] - top);
+    }
+    for (int t = split + 1; t < mVocabSize; ++t) {
+        if (logits[t] > cutoff) sum += std::exp(logits[t] - top);
+    }
+    return top + std::log(sum);
 }
 
 float Model::logEnd(const float *logits) const { return logSigmoid(logits[mB]); }
@@ -331,10 +373,149 @@ std::vector<float> Model::score(const std::string &context, const std::string &t
 
 std::vector<float> Model::plain(const std::string &context, const std::vector<std::string> &texts) {
     if (texts.empty()) return {};
+    std::optional<Timer> timer{{profile.us[Profile::Prefix]}};
+    const std::vector<int> prefix = contextTokens(context);
     std::vector<std::vector<int>> pieces;
+    pieces.reserve(texts.size());
     for (const auto &text : texts) pieces.push_back(tokenize(text));
-    decodeExample(contextTokens(context), pieces, true);
-    return pathScores(pieces);
+
+    timer.emplace(profile.us[Profile::BranchCache]);
+    const size_t maxCtx = static_cast<size_t>(mModel.header().max_ctx);
+    const size_t maxFollowerLen = (maxCtx > prefix.size()) ? (maxCtx - prefix.size()) : 0;
+    // Only evaluate strict prefixes p[0..len-2]: the final token's logits are never queried in plain().
+    std::map<std::vector<int>, size_t> at;
+    std::vector<std::vector<int>> paths;
+    std::vector<int> parentIdx;
+    std::vector<bool> omitted(pieces.size(), false);
+    for (size_t ci = 0; ci < pieces.size(); ++ci) {
+        const auto &p = pieces[ci];
+        if (p.empty()) continue;
+        if (p.size() > maxFollowerLen) {
+            omitted[ci] = true;
+            continue;
+        }
+        const size_t flen = p.size() - 1;
+        if (flen == 0) continue;
+        size_t added = 0;
+        for (size_t n = 1; n <= flen; ++n) {
+            added += !at.count({p.begin(), p.begin() + static_cast<std::ptrdiff_t>(n)});
+        }
+        if (paths.size() + added > TREE_MAX) {
+            omitted[ci] = true;
+            continue;
+        }
+        std::vector<int> path;
+        int prev = -1;
+        for (size_t n = 0; n < flen; ++n) {
+            path.push_back(p[n]);
+            auto [it, inserted] = at.emplace(path, paths.size());
+            if (inserted) {
+                paths.push_back(path);
+                parentIdx.push_back(prev);
+            }
+            prev = static_cast<int>(it->second);
+        }
+    }
+
+    const size_t rootIdx = paths.size();
+    std::vector<std::vector<std::pair<size_t, int>>> queries(rootIdx + 1);
+    std::vector<float> out(pieces.size(), 0.0f);
+    for (size_t ci = 0; ci < pieces.size(); ++ci) {
+        if (omitted[ci]) {
+            out[ci] = -INFINITY;
+            continue;
+        }
+        const auto &p = pieces[ci];
+        size_t nodeIdx = rootIdx;
+        std::vector<int> path;
+        for (size_t j = 0; j < p.size(); ++j) {
+            queries[nodeIdx].push_back({ci, p[j]});
+            if (j + 1 < p.size()) {
+                path.push_back(p[j]);
+                auto it = at.find(path);
+                if (it == at.end()) {
+                    out[ci] = -INFINITY;
+                    break;
+                }
+                nodeIdx = it->second;
+            }
+        }
+    }
+
+    size_t keep = 0;
+    while (keep < mCached.size() && keep < prefix.size() && mCached[keep] == prefix[keep]) ++keep;
+    keep = std::min(keep, prefix.size() - 1);
+    const bool aside = keep + 1 == prefix.size() && mCached.size() > prefix.size();
+
+    clearBranches();
+    if (!aside) {
+        for (size_t i = keep; i < mCachedCells.size(); ++i) mSession->freeCell(mCachedCells[i]);
+        mCached.resize(keep);
+        mCachedCells.resize(keep);
+    }
+
+    std::vector<sblm::Session::BatchItem> batch;
+    batch.reserve((prefix.size() - keep) + paths.size());
+    std::vector<size_t> logitNodeOrder;
+    logitNodeOrder.reserve(1 + paths.size());
+
+    int32_t rootCell = keep > 0 ? mCachedCells[keep - 1] : -1;
+    for (size_t i = keep; i < prefix.size(); ++i) {
+        const int32_t c = mSession->allocCell(prefix[i], rootCell);
+        if (c < 0) {
+            resetState();
+            throw std::runtime_error("sblm-zh-lm: arena full in plain() prefix");
+        }
+        if (aside) {
+            mBranchCells.push_back(c);
+        } else {
+            mCached.push_back(prefix[i]);
+            mCachedCells.push_back(c);
+        }
+        const bool need = (i + 1 == prefix.size()) && !queries[rootIdx].empty();
+        batch.push_back({c, need});
+        if (need) logitNodeOrder.push_back(rootIdx);
+        rootCell = c;
+    }
+
+    std::vector<int32_t> treeCells(paths.size(), -1);
+    for (size_t i = 0; i < paths.size(); ++i) {
+        const int32_t parent = parentIdx[i] < 0 ? rootCell : treeCells[static_cast<size_t>(parentIdx[i])];
+        const int32_t c = mSession->allocCell(paths[i].back(), parent);
+        if (c < 0) {
+            resetState();
+            throw std::runtime_error("sblm-zh-lm: arena full in plain() tree");
+        }
+        mBranchCells.push_back(c);
+        treeCells[i] = c;
+        const bool need = !queries[i].empty();
+        batch.push_back({c, need});
+        if (need) logitNodeOrder.push_back(i);
+    }
+
+    timer.emplace(profile.us[Profile::BranchDecode]);
+    std::vector<float> logits;
+    profile.decodes++;
+    profile.tokens += static_cast<int>(batch.size());
+    const int nLogits = mSession->evalBatch(batch.data(), static_cast<int>(batch.size()), logits);
+    if (nLogits != static_cast<int>(logitNodeOrder.size())) {
+        resetState();
+        throw std::runtime_error("sblm-zh-lm: evalBatch failed in plain()");
+    }
+
+    timer.emplace(profile.us[Profile::ScoreNorm]);
+    for (size_t li = 0; li < logitNodeOrder.size(); ++li) {
+        const size_t u = logitNodeOrder[li];
+        const float *l = logits.data() + li * static_cast<size_t>(mVocabSize);
+        const float norm = logNorm(l);
+        for (const auto &[ci, tok] : queries[u]) {
+            if (!std::isfinite(out[ci])) continue;
+            out[ci] += l[tok] - norm;
+            if (tok == mE) out[ci] += logEnd(l);
+        }
+    }
+    clearBranches();
+    return out;
 }
 
 std::vector<float> Model::pathScores(const std::vector<std::vector<int>> &paths) {
@@ -423,12 +604,17 @@ std::vector<Text> Model::generate(const std::string &context, const std::string 
                 done.push_back({beams[i].tokens, beams[i].logProb + l[mE] - norm + logEnd(l)});
             }
             if (step == effMaxChars) continue;
-            std::vector<int> top = mHan;
-            const size_t k = std::min<size_t>(static_cast<size_t>(width), top.size());
-            std::partial_sort(top.begin(), top.begin() + static_cast<std::ptrdiff_t>(k), top.end(),
-                              [&](int a, int b) { return l[a] != l[b] ? l[a] > l[b] : a < b; });
-            for (size_t j = 0; j < k; ++j) {
-                options.push_back({i, top[j], beams[i].logProb + l[top[j]] - norm});
+            const size_t k = std::min<size_t>(static_cast<size_t>(width), mHan.size());
+            int stackTop[32];
+            std::vector<int> heapTop;
+            int *topBuf = stackTop;
+            if (k > 32) {
+                heapTop.resize(k);
+                topBuf = heapTop.data();
+            }
+            const size_t got = selectTopK(mHan, l, k, topBuf);
+            for (size_t j = 0; j < got; ++j) {
+                options.push_back({i, topBuf[j], beams[i].logProb + l[topBuf[j]] - norm});
             }
         }
         std::stable_sort(options.begin(), options.end(),
@@ -519,6 +705,10 @@ std::vector<Text> Model::nextWords(const std::string &context, size_t n) {
     const auto &tok = mModel.tokenizer();
 
     for (int len = 1; len <= NEXT_MAX; ++len) {
+        if (stale && stale()) {
+            mSession->freeCells(tempCells);
+            return {};
+        }
         struct Option {
             size_t prefix;
             int token;
@@ -534,12 +724,11 @@ std::vector<Text> Model::nextWords(const std::string &context, size_t n) {
                 words.push_back({text, live[i].logProb + logEnd(l)});
             }
             const float norm = logNorm(l);
-            std::vector<int> top = mHan;
-            const size_t k = std::min<size_t>(live[i].tokens.empty() ? NEXT_FIRST : 2, top.size());
-            std::partial_sort(top.begin(), top.begin() + static_cast<std::ptrdiff_t>(k), top.end(),
-                              [&](int a, int b) { return l[a] != l[b] ? l[a] > l[b] : a < b; });
-            for (size_t j = 0; j < k; ++j) {
-                options.push_back({i, top[j], live[i].logProb + goOn + l[top[j]] - norm});
+            const size_t k = std::min<size_t>(live[i].tokens.empty() ? NEXT_FIRST : 2, mHan.size());
+            int topBuf[NEXT_FIRST];
+            const size_t got = selectTopK(mHan, l, k, topBuf);
+            for (size_t j = 0; j < got; ++j) {
+                options.push_back({i, topBuf[j], live[i].logProb + goOn + l[topBuf[j]] - norm});
             }
         }
         std::stable_sort(options.begin(), options.end(),

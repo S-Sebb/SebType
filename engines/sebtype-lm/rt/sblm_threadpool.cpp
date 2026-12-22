@@ -109,7 +109,10 @@ void ThreadPool::parallelFor(int total, int minGrain, const std::function<void(i
         while (mRemaining.load(std::memory_order_acquire) > 0) {
             if (++spins >= kMaxWaitSpins) {
                 std::unique_lock<std::mutex> lock(mMutex);
-                mCallerWaiting.store(true, std::memory_order_seq_cst);
+                // exchange + seq_cst fence guarantees a full store-load barrier (dmb ish / mfence) even under
+                // binary translators that lower STLR->LDAR without a store-buffer drain.
+                mCallerWaiting.exchange(true, std::memory_order_seq_cst);
+                std::atomic_thread_fence(std::memory_order_seq_cst);
                 mDoneCv.wait(lock, [&] { return mRemaining.load(std::memory_order_seq_cst) == 0; });
                 mCallerWaiting.store(false, std::memory_order_relaxed);
                 break;
@@ -119,7 +122,8 @@ void ThreadPool::parallelFor(int total, int minGrain, const std::function<void(i
     } else {
         if (mRemaining.load(std::memory_order_acquire) > 0) {
             std::unique_lock<std::mutex> lock(mMutex);
-            mCallerWaiting.store(true, std::memory_order_seq_cst);
+            mCallerWaiting.exchange(true, std::memory_order_seq_cst);
+            std::atomic_thread_fence(std::memory_order_seq_cst);
             mDoneCv.wait(lock, [&] { return mRemaining.load(std::memory_order_seq_cst) == 0; });
             mCallerWaiting.store(false, std::memory_order_relaxed);
         }
@@ -145,6 +149,7 @@ void ThreadPool::workerLoop(int workerIdx) {
                 } else {
                     std::unique_lock<std::mutex> lock(mMutex);
                     mSleeping.fetch_add(1, std::memory_order_seq_cst);
+                    std::atomic_thread_fence(std::memory_order_seq_cst);
                     if (spins >= kMaxWorkerSpins && mBatchActive.load(std::memory_order_acquire)) {
                         sleptInBatch = true;
                     }

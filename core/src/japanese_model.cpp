@@ -558,6 +558,14 @@ class JapaneseModel final : public Engine {
     changed(/*enteredConversion=*/false, bridge_ ? bridge_->isTouch() : paths_.fieldText);
   }
   void save() override { base_->save(); }
+  void trim() override {
+    base_->trim();
+    std::lock_guard g(mutex_);
+    if (model_ && !wanted_) {
+      trimWanted_ = true;
+      wake_.notify_one();
+    }
+  }
   void warm() override { base_->warm(); }
   bool busy() override { return base_->busy(); }
   bool available() override {
@@ -1236,8 +1244,16 @@ class JapaneseModel final : public Engine {
     model->stale = [this] { return revNow_.load() != working_; };
 
     for (;;) {
-      wake_.wait(l, [&] { return stop_ || wanted_.has_value(); });
+      wake_.wait(l, [&] { return stop_ || wanted_.has_value() || trimWanted_; });
       if (stop_) return;
+      if (!wanted_ && trimWanted_) {
+        trimWanted_ = false;
+        l.unlock();
+        model->trim();
+        l.lock();
+        continue;
+      }
+      trimWanted_ = false;
       Job job = std::move(*wanted_);
       wanted_.reset();
       working_ = job.rev;
@@ -1937,6 +1953,7 @@ class JapaneseModel final : public Engine {
   bool stop_ = false;
   bool loading_ = true;
   bool model_ = false;
+  bool trimWanted_ = false;
   std::optional<Job> wanted_;
   WorkerResult result_;
   uint64_t resultRev_ = ~uint64_t{0};

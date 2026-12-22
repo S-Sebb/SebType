@@ -125,6 +125,8 @@ class Core {
   // Stops a language's engine (the phone frees an idle one; the PCs restart Mozc to read its files again); the
   // next use starts it again.
   void stop(Lang lang);
+  // Releases unused scratch buffers and idle LM arena pages across running engines without unloading them.
+  void trim();
 
   // Work that drops what is being typed, asked for by a sync or the Configurator (#373): Rime's deploy and
   // save, Mozc reading its files again. It waits until typing is idle (nothing being typed, no key for kIdle,

@@ -4,7 +4,9 @@
 // so the keyboard's engine thread (NativeCore.post) and the background setup never run core/ at once.
 // A call that changes what is typed returns all of it in one NativeState. Apache-2.0, SebType.
 #include <android/log.h>
+#include <dlfcn.h>
 #include <jni.h>
+#include <malloc.h>
 #include <unistd.h>
 #include <sebtype/core.h>
 #include <sebtype/hosts.h>
@@ -15,6 +17,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -96,17 +99,43 @@ std::string str(JNIEnv *env, jstring s) {
 }
 
 // Java's modified UTF-8 can't carry 4-byte sequences (emoji), so strings go out as UTF-16.
-std::u16string utf16(const std::string &s) {
-  std::u16string out;
+size_t utf16Length(std::string_view s) {
+  size_t len = 0;
   for (size_t i = 0; i < s.size();) {
-    const unsigned char c = s[i];
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c < 0x80) {
+      ++len;
+      ++i;
+    } else if (c >> 5 == 6) {
+      ++len;
+      i += 2;
+    } else if (c >> 4 == 14) {
+      ++len;
+      i += 3;
+    } else {
+      len += 2;
+      i += 4;
+    }
+  }
+  return len;
+}
+
+std::u16string utf16(std::string_view s) {
+  std::u16string out;
+  out.reserve(s.size());
+  for (size_t i = 0; i < s.size();) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c < 0x80) {
+      out += static_cast<char16_t>(c);
+      ++i;
+      continue;
+    }
     char32_t cp;
     int n;
-    if (c < 0x80) cp = c, n = 1;
-    else if (c >> 5 == 6) cp = c & 0x1f, n = 2;
+    if (c >> 5 == 6) cp = c & 0x1f, n = 2;
     else if (c >> 4 == 14) cp = c & 0x0f, n = 3;
     else cp = c & 0x07, n = 4;
-    for (int k = 1; k < n && i + k < s.size(); ++k) cp = cp << 6 | (s[i + k] & 0x3f);
+    for (int k = 1; k < n && i + k < s.size(); ++k) cp = cp << 6 | (static_cast<unsigned char>(s[i + k]) & 0x3f);
     i += n;
     if (cp < 0x10000) {
       out += static_cast<char16_t>(cp);
@@ -127,7 +156,36 @@ std::u16string jstr16(JNIEnv *env, jstring s) {
   return out;
 }
 
-jstring jstr(JNIEnv *env, const std::string &s) {
+jstring jstr(JNIEnv *env, std::string_view s) {
+  // Stack-buffered fast path avoids heap std::u16string allocations on ~99% of keystroke strings.
+  constexpr size_t kStackMax = 256;
+  if (s.size() <= kStackMax) {
+    jchar buf[kStackMax];
+    size_t outLen = 0;
+    for (size_t i = 0; i < s.size();) {
+      const unsigned char c = static_cast<unsigned char>(s[i]);
+      if (c < 0x80) {
+        buf[outLen++] = static_cast<jchar>(c);
+        ++i;
+        continue;
+      }
+      char32_t cp;
+      int n;
+      if (c >> 5 == 6) cp = c & 0x1f, n = 2;
+      else if (c >> 4 == 14) cp = c & 0x0f, n = 3;
+      else cp = c & 0x07, n = 4;
+      for (int k = 1; k < n && i + k < s.size(); ++k) cp = cp << 6 | (static_cast<unsigned char>(s[i + k]) & 0x3f);
+      i += n;
+      if (cp < 0x10000) {
+        buf[outLen++] = static_cast<jchar>(cp);
+      } else {
+        cp -= 0x10000;
+        buf[outLen++] = static_cast<jchar>(0xd800 + (cp >> 10));
+        buf[outLen++] = static_cast<jchar>(0xdc00 + (cp & 0x3ff));
+      }
+    }
+    return env->NewString(buf, static_cast<jsize>(outLen));
+  }
   const std::u16string u = utf16(s);
   return env->NewString(reinterpret_cast<const jchar *>(u.data()), static_cast<jsize>(u.size()));
 }
@@ -169,31 +227,52 @@ jobject state(JNIEnv *env, bool taken) {
   const std::string commit = core->takeCommit();
   const Edit edit = core->takeEdit();
   const Preedit p = core->preedit();
-  std::vector<std::string> segments;
-  segments.reserve(p.segments.size());
-  std::vector<jboolean> highlights;
-  highlights.reserve(p.segments.size());
-  for (const auto &s : p.segments) {
-    segments.push_back(s.text);
-    highlights.push_back(s.highlight);
+  const size_t segCount = p.segments.size();
+  jobjectArray jsegments = env->NewObjectArray(static_cast<jsize>(segCount), stringClass, nullptr);
+  jbooleanArray highlighted = env->NewBooleanArray(static_cast<jsize>(segCount));
+  if (segCount > 0) {
+    jboolean hlStack[32];
+    std::vector<jboolean> hlHeap;
+    jboolean *hlPtr = hlStack;
+    if (segCount > 32) {
+      hlHeap.resize(segCount);
+      hlPtr = hlHeap.data();
+    }
+    for (size_t i = 0; i < segCount; ++i) {
+      jstring s = jstr(env, p.segments[i].text);
+      env->SetObjectArrayElement(jsegments, static_cast<jsize>(i), s);
+      env->DeleteLocalRef(s);
+      hlPtr[i] = p.segments[i].highlight;
+    }
+    env->SetBooleanArrayRegion(highlighted, 0, static_cast<jsize>(segCount), hlPtr);
   }
-  const int cursor = p.cursor < 0 ? -1 : static_cast<int>(utf16(p.text().substr(0, p.cursor)).size());
+  int cursor = -1;
+  if (p.cursor >= 0) {
+    size_t rem = static_cast<size_t>(p.cursor);
+    size_t u16 = 0;
+    for (const auto &s : p.segments) {
+      const size_t take = std::min(rem, s.text.size());
+      u16 += utf16Length(std::string_view(s.text.data(), take));
+      rem -= take;
+      if (rem == 0) break;
+    }
+    cursor = static_cast<int>(u16);
+  }
   const auto allCands = core->candidates(kInitialCandidates + 1);
   const bool hasMore = static_cast<int>(allCands.size()) > kInitialCandidates;
   const size_t candCount = std::min<size_t>(allCands.size(), static_cast<size_t>(kInitialCandidates));
-  std::vector<std::string> texts;
-  texts.reserve(candCount);
-  for (size_t i = 0; i < candCount; ++i) texts.push_back(allCands[i].text);
+  jobjectArray jtexts = env->NewObjectArray(static_cast<jsize>(candCount), stringClass, nullptr);
+  for (size_t i = 0; i < candCount; ++i) {
+    jstring s = jstr(env, allCands[i].text);
+    env->SetObjectArrayElement(jtexts, static_cast<jsize>(i), s);
+    env->DeleteLocalRef(s);
+  }
   const std::vector<std::string> prefixes = core->syllablePrefixes();
   // Of the list just made: a hold that ended since still asks again (#711)
   Engine *engine = core->running(core->language());
   const int listHeld = engine ? static_cast<int>(engine->listHeld().count()) : 0;
 
   jstring jcommit = jstr(env, commit);
-  jobjectArray jsegments = jstrings(env, segments);
-  jbooleanArray highlighted = env->NewBooleanArray(static_cast<jsize>(highlights.size()));
-  env->SetBooleanArrayRegion(highlighted, 0, static_cast<jsize>(highlights.size()), highlights.data());
-  jobjectArray jtexts = jstrings(env, texts);
   jobjectArray jprefixes = jstrings(env, prefixes);
 
   jobject obj = env->NewObject(nativeStateClass, nativeStateInit, taken, jcommit, edit.deleteBefore, edit.deleteAfter,
@@ -473,10 +552,13 @@ jobjectArray moreCandidates(JNIEnv *env, jclass, jint l) {
   const Lang target = lang(l);
   if (core->language() != target || !core->running(target)) return nullptr;
   const auto all = core->candidates(kMaxCandidates);
-  std::vector<std::string> texts;
-  texts.reserve(all.size());
-  for (const auto &c : all) texts.push_back(c.text);
-  return jstrings(env, texts);
+  jobjectArray out = env->NewObjectArray(static_cast<jsize>(all.size()), stringClass, nullptr);
+  for (size_t i = 0; i < all.size(); ++i) {
+    jstring s = jstr(env, all[i].text);
+    env->SetObjectArrayElement(out, static_cast<jsize>(i), s);
+    env->DeleteLocalRef(s);
+  }
+  return out;
 }
 
 void setAlternate(JNIEnv *, jclass, jboolean on) {
@@ -502,9 +584,25 @@ jboolean busy(JNIEnv *, jclass, jint l) {
   return e && e->busy();
 }
 
+static void purgeAllocator() {
+#if defined(__ANDROID__) && defined(M_PURGE)
+  using MalloptFn = int (*)(int, int);
+  static const auto fn = reinterpret_cast<MalloptFn>(dlsym(RTLD_DEFAULT, "mallopt"));
+  if (fn) fn(M_PURGE, 0);
+#endif
+}
+
 void stop(JNIEnv *, jclass, jint l) {
   std::lock_guard g(lock);
   core->stop(lang(l));
+  core->trim();
+  purgeAllocator();
+}
+
+void trimMemory(JNIEnv *, jclass) {
+  std::lock_guard g(lock);
+  if (core) core->trim();
+  purgeAllocator();
 }
 
 void deploy(JNIEnv *, jclass, jint l) {
@@ -578,6 +676,7 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *javaVm, void *) {
       {"running", "(I)Z", reinterpret_cast<void *>(running)},
       {"busy", "(I)Z", reinterpret_cast<void *>(busy)},
       {"stop", "(I)V", reinterpret_cast<void *>(stop)},
+      {"trimMemory", "()V", reinterpret_cast<void *>(trimMemory)},
       {"deploy", "(I)V", reinterpret_cast<void *>(deploy)},
       {"save", "(I)V", reinterpret_cast<void *>(save)},
       {"forget", "(I)V", reinterpret_cast<void *>(forget)},

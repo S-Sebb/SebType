@@ -711,6 +711,10 @@ bool Core::undo() {
 
 void Core::stop(Lang lang) { engines_.erase(lang); }
 
+void Core::trim() {
+  forEachEngine([](Engine &e) { e.trim(); });
+}
+
 void Core::whenIdle(Chore chore, std::function<void()> work) { chores_[chore] = std::move(work); }
 
 bool Core::runChores() {

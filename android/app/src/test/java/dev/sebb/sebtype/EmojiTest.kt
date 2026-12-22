@@ -1,6 +1,7 @@
 package dev.sebb.sebtype
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class EmojiTest {
@@ -19,5 +20,42 @@ class EmojiTest {
         assertEquals(listOf(heart), Emoji.search(all, "红心"))
         assertEquals(listOf(heart), Emoji.search(all, "爱"))
         assertEquals(emptyList<Emoji.Item>(), Emoji.search(all, "dog"))
+    }
+
+    @Test
+    fun lookupWordPreservesAsciiFacesAndFaceFallback() {
+        val lines = sequenceOf(
+            "# Smileys & Emotion",
+            "🐈\tcat\t猫\t猫",
+            "🐱\tcat face\t猫脸\t猫の顔",
+            "🫥\tdotted\t虚线\t点線",
+            "😵\tdizzy\t晕\tめまい",
+            "# ASCII",
+            "<3\theart\t爱心\tハート",
+            ";)\twink\t眨眼\tウインク",
+            ":(\tsad face\t伤心\t悲しい",
+            "¯\\_(ツ)_/¯\tshrug\t耸肩\t肩をすくめる",
+            "(@_@)\tdizzy\t晕\t目が回る",
+        )
+        val names = Emoji.parseByName(lines)
+        val checked = mutableListOf<String>()
+        val supports: (String) -> Boolean = { glyph ->
+            checked += glyph
+            glyph != "🐈" && glyph != "😵" && glyph != "🫥"
+        }
+
+        // ASCII faces are included and bypass hasGlyph checks.
+        assertEquals("<3", Emoji.lookupWord(names, "Heart", supports))
+        assertEquals(";)", Emoji.lookupWord(names, "wink", supports))
+        assertEquals(":(", Emoji.lookupWord(names, "sad", supports))
+        assertEquals("¯\\_(ツ)_/¯", Emoji.lookupWord(names, "shrug", supports))
+        assertEquals(emptyList<String>(), checked)
+
+        // Exact Unicode match failing hasGlyph falls back to "$word face".
+        assertEquals("🐱", Emoji.lookupWord(names, "cat", supports))
+        // Exact Unicode match failing hasGlyph falls back to ASCII face sharing the same name.
+        assertEquals("(@_@)", Emoji.lookupWord(names, "dizzy", supports))
+        // Unsupported Unicode with no fallback returns null.
+        assertNull(Emoji.lookupWord(names, "dotted", supports))
     }
 }

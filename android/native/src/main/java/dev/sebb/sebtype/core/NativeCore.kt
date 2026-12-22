@@ -170,6 +170,8 @@ object NativeCore {
     /** Deploying or saving in the engine's own thread. */
     @JvmStatic external fun busy(lang: Int): Boolean
     @JvmStatic external fun stop(lang: Int)
+    /** Releases unused native scratch buffers, idle LM arena pages, and cached allocator pages. */
+    @JvmStatic external fun trimMemory()
     @JvmStatic external fun deploy(lang: Int)
     @JvmStatic external fun save(lang: Int)
     /** Forgets what the engine learned itself (English, 中文, or 日本語). */
