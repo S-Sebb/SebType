@@ -4087,6 +4087,15 @@ name = "sebtype-lm"
 version = "0.1.0"
 
 [[package]]
+name = "sebtype-pinyin"
+version = "0.1.0"
+dependencies = [
+ "sebtype-core",
+ "sebtype-lm",
+ "sebtype-wubi",
+]
+
+[[package]]
 name = "sebtype-sync"
 version = "0.1.0"
 dependencies = [

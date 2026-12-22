@@ -1,0 +1,13 @@
+[package]
+name = "sebtype-pinyin"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "SebType 中文 Pinyin engine & Chinese LM wrapper: zero-copy zh.dict reader, lattice/T9 decoder, learning store, PinyinEngine, and Chinese LM engine (#870)"
+
+[dependencies]
+sebtype-core = { path = "../sebtype-core" }
+sebtype-lm = { path = "../sebtype-lm" }
+
+[dev-dependencies]
+sebtype-wubi = { path = "../sebtype-wubi" }

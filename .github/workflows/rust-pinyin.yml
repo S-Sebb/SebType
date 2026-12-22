@@ -1,0 +1,50 @@
+# Pure-Rust Chinese Pinyin engine and Chinese LM wrapper (`crates/sebtype-pinyin`, #870 Phase 3B-2):
+# runs unit, synthetic, FakeRime, real zh.dict + chinese.sblm parity, and Wubi Z-key integration tests
+# with warnings denied on both Linux and Windows.
+name: Rust Pinyin
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &paths
+      - Cargo.toml
+      - Cargo.lock
+      - crates/sebtype-core/**
+      - crates/sebtype-lm/**
+      - crates/sebtype-pinyin/**
+      - crates/sebtype-wubi/**
+      - data/chinese/zh.dict
+      - data/wubi/wb86.dict
+      - engines/sebtype-lm/chinese.sblm
+      - .github/workflows/rust-pinyin.yml
+  push:
+    branches: [main]
+    paths: *paths
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          shared-key: rust-pinyin-${{ matrix.os }}
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - name: Test sebtype-pinyin (ci-test)
+        run: cargo test --profile ci-test --locked -p sebtype-pinyin
+      - name: Check sebtype-pinyin (release)
+        run: cargo check --release --locked -p sebtype-pinyin
