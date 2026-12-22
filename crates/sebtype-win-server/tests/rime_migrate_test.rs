@@ -466,3 +466,68 @@ fn rust_migrated_marker_skips_snappy_leveldb() {
     assert!(!r.ran && r.ok);
     assert!(!dest.join("zh_learned.tsv").exists());
 }
+
+#[test]
+fn failed_leveldb_defers_writes_until_clean_retry_and_preserves_raw_peer_sync_bytes() {
+    let tmp = TempDir::new("fail-closed-retry");
+    let rime = tmp.path.join("Rime");
+    let dest = tmp.path.join("chinese");
+
+    write_bytes(&rime.join("installation.yaml"), b"installation_id: \"pc-1\"\n");
+    // Older snapshot still has live "ni hao / 你好" at tick 20.
+    write_bytes(
+        &rime.join("rime_ice.userdb.txt"),
+        "# Rime user dictionary\nni hao \t你好\tc=5 d=1 t=20\n".as_bytes(),
+    );
+    // Peer sync snapshot containing a raw non-UTF-8 byte (0xFF) in a comment line.
+    let raw_peer: Vec<u8> = b"# Rime user dictionary\n# raw-\xff-marker\nshou ji \t\xe6\x89\x8b\xe6\x9c\xba\tc=4 d=1 t=50\n".to_vec();
+    write_bytes(
+        &rime.join("sync").join("phone-raw").join("rime_ice.userdb.txt"),
+        &raw_peer,
+    );
+    // Corrupt LevelDB file causes first attempt to fail closed.
+    write_bytes(
+        &rime.join("rime_ice.userdb").join("000005.ldb"),
+        b"corrupt leveldb",
+    );
+
+    let r1 = migrate_from_rime(&rime, &dest, None, 1_765_001_000);
+    assert!(r1.ran && !r1.ok);
+    assert!(!dest.join("zh_migrated.stamp").exists());
+    // Must NOT persist stale snapshot entries or peer sync files when source collection failed.
+    assert!(!dest.join("zh_learned.tsv").exists());
+    assert!(!dest.join("sync").join("phone-raw").join("rime_ice.userdb.txt").exists());
+
+    // Now fix the LevelDB file with a newer deletion tombstone for "ni hao / 你好" (t=50)
+    // and a new live word "wo men / 我们" (t=60).
+    let fixed_sst = build_sst(
+        &[
+            (
+                make_internal_key("ni hao \t你好".as_bytes(), 1, 1),
+                b"c=-5 d=1 t=50".to_vec(),
+            ),
+            (
+                make_internal_key("wo men \t我们".as_bytes(), 2, 1),
+                b"c=3 d=1 t=60".to_vec(),
+            ),
+        ],
+        0,
+    );
+    write_bytes(&rime.join("rime_ice.userdb").join("000005.ldb"), &fixed_sst);
+
+    let r2 = migrate_from_rime(&rime, &dest, None, 1_765_002_000);
+    assert!(r2.ran && r2.ok);
+    assert_eq!(r2.tombstone_count, 1);
+    assert_eq!(r2.learned_count, 1);
+    assert_eq!(r2.synced_devices_count, 1);
+    assert!(dest.join("zh_migrated.stamp").exists());
+
+    let learned = fs::read_to_string(dest.join("zh_learned.tsv")).unwrap();
+    // Newer deletion at t=50 wins over older snapshot live entry at t=20!
+    assert!(learned.contains("ni hao\t你好\t0\t1577836850\t1\n"));
+    assert!(learned.contains("wo men\t我们\t3\t1577836860\t0\n"));
+
+    // Peer sync file is preserved byte-for-byte unchanged (including raw 0xFF byte).
+    let copied_peer = fs::read(dest.join("sync").join("phone-raw").join("rime_ice.userdb.txt")).unwrap();
+    assert_eq!(copied_peer, raw_peer);
+}

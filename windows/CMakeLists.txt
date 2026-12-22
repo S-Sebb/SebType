@@ -43,12 +43,14 @@ if(NOT MSVC)
   target_link_options(sebtype-en PRIVATE -static)
 endif()
 
-# The candidate window's layout (tested without a screen) and tray menu/path/tooltip helpers
-# (windows/build.ps1 runs both; server/pipe/context/migration tests run via Cargo in sebtype-win-server).
+# The candidate window's layout (tested without a screen), tray menu/path/tooltip helpers, and
+# C++ TIP named-pipe client/framing tests (windows/build.ps1 runs all three alongside Rust server tests).
 if(NOT SEBTYPE_TIP_ONLY)
   add_executable(candidate-layout-test test/candidate_layout_test.cpp src/tip/candidate_layout.cpp)
   target_include_directories(candidate-layout-test PRIVATE src/tip ../core/include)
   add_executable(tray-util-test test/tray_util_test.cpp)
   target_include_directories(tray-util-test PRIVATE src/tip ../core/include)
   target_link_libraries(tray-util-test PRIVATE user32 advapi32)
+  add_executable(pipe-test test/pipe_test.cpp)
+  target_include_directories(pipe-test PRIVATE src ../core/include)
 endif()

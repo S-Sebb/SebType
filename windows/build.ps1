@@ -35,8 +35,9 @@ Invoke-Checked 'configure x64' {
 Invoke-Checked 'build x64' { cmake --build "$Work\x64" --config Release --parallel }
 Invoke-Checked 'candidate layout test' { & "$Work\x64\Release\candidate-layout-test.exe" }
 Invoke-Checked 'tray util test' { & "$Work\x64\Release\tray-util-test.exe" }
+Invoke-Checked 'pipe test' { & "$Work\x64\Release\pipe-test.exe" }
 
-# Pure-Rust sebtype-server.exe tests (including live named-pipe round-trip tests) and release build.
+# Pure-Rust sebtype-server.exe tests (including live named-pipe round-trip tests) and static-CRT release build.
 Invoke-Checked 'sebtype-win-server tests' {
   $prevRustflags = $env:RUSTFLAGS
   $env:RUSTFLAGS = '-D warnings'
@@ -48,7 +49,48 @@ Invoke-Checked 'sebtype-win-server tests' {
   }
 }
 Invoke-Checked 'build sebtype-server' {
-  cargo build --manifest-path "$repo\Cargo.toml" --release --locked -p sebtype-win-server
+  $prevRustflags = $env:RUSTFLAGS
+  $env:RUSTFLAGS = '-D warnings -C target-feature=+crt-static'
+  try {
+    cargo build --manifest-path "$repo\Cargo.toml" --release --locked -p sebtype-win-server
+  } finally {
+    if ($null -eq $prevRustflags) { Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue }
+    else { $env:RUSTFLAGS = $prevRustflags }
+  }
+}
+Invoke-Checked 'verify static CRT imports' {
+  python -I -c @'
+import struct, sys
+data = open(sys.argv[1], 'rb').read()
+pe = struct.unpack_from('<I', data, 0x3c)[0]
+assert data[pe:pe+4] == b'PE\0\0', 'not a PE binary'
+nsec, = struct.unpack_from('<H', data, pe + 6)
+opt_sz, = struct.unpack_from('<H', data, pe + 20)
+opt = pe + 24
+magic, = struct.unpack_from('<H', data, opt)
+imp_off = opt + (120 if magic == 0x20b else 104)
+imp_rva, _ = struct.unpack_from('<II', data, imp_off)
+secs = [struct.unpack_from('<IIII', data, opt + opt_sz + i * 40 + 8) for i in range(nsec)]
+def rva2off(rva):
+    for vsize, vaddr, rsize, rptr in secs:
+        if vaddr <= rva < vaddr + max(vsize, rsize):
+            return rptr + (rva - vaddr)
+    raise AssertionError(f'RVA {rva:#x} not mapped')
+off = rva2off(imp_rva)
+dlls = []
+while True:
+    desc = struct.unpack_from('<5I', data, off)
+    if not any(desc):
+        break
+    noff = rva2off(desc[3])
+    end = data.index(b'\0', noff)
+    dlls.append(data[noff:end].decode('ascii', 'replace').lower())
+    off += 20
+assert 'kernel32.dll' in dlls, f'unexpected import table: {dlls}'
+bad = [d for d in dlls if d.startswith(('vcruntime140', 'msvcp140'))]
+assert not bad, f'sebtype-server.exe dynamically imports VC++ runtime DLLs: {bad}'
+print('static CRT verified; imports:', ', '.join(sorted(set(dlls))))
+'@ "$targetDir\release\sebtype-server.exe"
 }
 
 # 32-bit apps load a 32-bit text service; it reaches the 64-bit server over its pipe.

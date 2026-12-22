@@ -977,8 +977,11 @@ pub fn migrate_from_rime(
     }
 
     let mut all_ok = true;
+    let mut pending_my_words: Option<(PathBuf, String, usize)> = None;
+    let mut pending_conf: Option<(PathBuf, String, i32)> = None;
+    let mut pending_peer_sync: Vec<(PathBuf, Vec<u8>)> = Vec::new();
 
-    // 1. Migrate My words (custom_phrase.txt -> zh_my_words.tsv)
+    // 1. Collect My words (custom_phrase.txt -> zh_my_words.tsv)
     match read_file_string_checked(&rime_dir.join("custom_phrase.txt")) {
         None => all_ok = false,
         Some(None) => {}
@@ -1013,6 +1016,7 @@ pub fn migrate_from_rime(
                         if !out.is_empty() && !out.ends_with('\n') {
                             out.push('\n');
                         }
+                        let mut added = 0usize;
                         for w in migrated {
                             if !seen.insert((w.word.clone(), w.code.clone())) {
                                 continue;
@@ -1025,10 +1029,10 @@ pub fn migrate_from_rime(
                                 out.push_str(&w.weight);
                             }
                             out.push('\n');
-                            res.my_words_count += 1;
+                            added += 1;
                         }
-                        if res.my_words_count > 0 && !atomic_write(&dst_path, out.as_bytes()) {
-                            all_ok = false;
+                        if added > 0 {
+                            pending_my_words = Some((dst_path, out, added));
                         }
                     }
                 }
@@ -1036,7 +1040,7 @@ pub fn migrate_from_rime(
         }
     }
 
-    // 2. Migrate custom menu/page_size (rime_ice.custom.yaml / default.custom.yaml -> sebtype.conf)
+    // 2. Collect custom menu/page_size (rime_ice.custom.yaml / default.custom.yaml -> sebtype.conf)
     if let Some(conf) = conf_path {
         if !conf.as_os_str().is_empty() {
             let mut legacy_page_size = None;
@@ -1059,11 +1063,7 @@ pub fn migrate_from_rime(
                             let conf_text = conf_opt.unwrap_or_default();
                             if !conf_has_page_size(&conf_text) {
                                 let updated = insert_conf_page_size(&conf_text, ps);
-                                if atomic_write(conf, updated.as_bytes()) {
-                                    res.migrated_page_size = ps;
-                                } else {
-                                    all_ok = false;
-                                }
+                                pending_conf = Some((conf.to_path_buf(), updated, ps));
                             }
                         }
                     }
@@ -1072,7 +1072,7 @@ pub fn migrate_from_rime(
         }
     }
 
-    // 3. Migrate Rime learned words (userdb LevelDB + *.userdb.txt + sync/<dev>/*.userdb.txt)
+    // 3. Collect Rime learned words (userdb LevelDB + *.userdb.txt + sync/<dev>/*.userdb.txt)
     let inst = match parse_installation_yaml(rime_dir) {
         Some(i) => i,
         None => {
@@ -1165,11 +1165,12 @@ pub fn migrate_from_rime(
                             {
                                 continue;
                             }
-                            let Some(Some(txt)) = read_file_string_checked(&file_entry.path())
+                            let ReadStatus::Ok(raw_bytes) = read_file_checked(&file_entry.path())
                             else {
                                 all_ok = false;
                                 continue;
                             };
+                            let txt = String::from_utf8_lossy(&raw_bytes);
                             if !is_rime_snapshot_content(&txt) {
                                 continue;
                             }
@@ -1183,13 +1184,7 @@ pub fn migrate_from_rime(
                                 match dst_sync.try_exists() {
                                     Err(_) => all_ok = false,
                                     Ok(true) => {}
-                                    Ok(false) => {
-                                        if atomic_write(&dst_sync, txt.as_bytes()) {
-                                            res.synced_devices_count += 1;
-                                        } else {
-                                            all_ok = false;
-                                        }
-                                    }
+                                    Ok(false) => pending_peer_sync.push((dst_sync, raw_bytes)),
                                 }
                             } else {
                                 // Non-rime_ice schema snapshot from another device: fold into own entries.
@@ -1202,77 +1197,102 @@ pub fn migrate_from_rime(
         },
     }
 
-    // 3c. Merge into dest_dir/zh_learned.tsv preserving pre-existing entries AND local tombstones
-    if !rime_entries.is_empty() {
-        let mut merged: BTreeMap<(String, String), LearnedRow> = BTreeMap::new();
-        let tsv_res = read_file_string_checked(&dest_dir.join("zh_learned.tsv"));
-        let wal_res = read_file_string_checked(&dest_dir.join("zh_learned.wal"));
-        match &tsv_res {
-            None => all_ok = false,
-            Some(Some(existing_tsv)) => {
-                for r in parse_existing_learned_tsv(existing_tsv) {
-                    let key = (r.code.clone(), r.text.clone());
-                    let replace = match merged.get(&key) {
-                        None => true,
-                        Some(cur) => r.last_time >= cur.last_time,
-                    };
-                    if replace {
-                        merged.insert(key, r);
+    // 3c. Fail-closed commit: only write destination files if every source read/parse succeeded
+    // so a failed LevelDB read never persists older snapshot entries that would mask newer
+    // deletions on retry.
+    if all_ok {
+        if let Some((dst_path, out, added)) = pending_my_words {
+            if atomic_write(&dst_path, out.as_bytes()) {
+                res.my_words_count = added;
+            } else {
+                all_ok = false;
+            }
+        }
+        if let Some((conf, updated, ps)) = pending_conf {
+            if atomic_write(&conf, updated.as_bytes()) {
+                res.migrated_page_size = ps;
+            } else {
+                all_ok = false;
+            }
+        }
+        for (dst_sync, raw_bytes) in pending_peer_sync {
+            if atomic_write(&dst_sync, &raw_bytes) {
+                res.synced_devices_count += 1;
+            } else {
+                all_ok = false;
+            }
+        }
+        if !rime_entries.is_empty() {
+            let mut merged: BTreeMap<(String, String), LearnedRow> = BTreeMap::new();
+            let tsv_res = read_file_string_checked(&dest_dir.join("zh_learned.tsv"));
+            let wal_res = read_file_string_checked(&dest_dir.join("zh_learned.wal"));
+            match &tsv_res {
+                None => all_ok = false,
+                Some(Some(existing_tsv)) => {
+                    for r in parse_existing_learned_tsv(existing_tsv) {
+                        let key = (r.code.clone(), r.text.clone());
+                        let replace = match merged.get(&key) {
+                            None => true,
+                            Some(cur) => r.last_time >= cur.last_time,
+                        };
+                        if replace {
+                            merged.insert(key, r);
+                        }
                     }
                 }
+                Some(None) => {}
             }
-            Some(None) => {}
-        }
-        match &wal_res {
-            None => all_ok = false,
-            Some(Some(existing_wal)) => {
-                for r in parse_existing_learned_tsv(existing_wal) {
-                    merged.insert((r.code.clone(), r.text.clone()), r);
+            match &wal_res {
+                None => all_ok = false,
+                Some(Some(existing_wal)) => {
+                    for r in parse_existing_learned_tsv(existing_wal) {
+                        merged.insert((r.code.clone(), r.text.clone()), r);
+                    }
                 }
+                Some(None) => {}
             }
-            Some(None) => {}
-        }
-        if tsv_res.is_some() && wal_res.is_some() {
-            let mut added_rows = 0usize;
-            for (key, raw) in rime_entries {
-                if merged.contains_key(&key) {
-                    continue;
+            if tsv_res.is_some() && wal_res.is_some() {
+                let mut added_rows = 0usize;
+                for (key, raw) in rime_entries {
+                    if merged.contains_key(&key) {
+                        continue;
+                    }
+                    let norm_time = normalize_rime_time(raw.tick);
+                    if raw.deleted {
+                        merged.insert(
+                            key.clone(),
+                            LearnedRow {
+                                code: key.0,
+                                text: key.1,
+                                commits: 0,
+                                last_time: norm_time,
+                                deleted: true,
+                            },
+                        );
+                        res.tombstone_count += 1;
+                        added_rows += 1;
+                    } else if raw.commits > 0 {
+                        merged.insert(
+                            key.clone(),
+                            LearnedRow {
+                                code: key.0,
+                                text: key.1,
+                                commits: raw.commits,
+                                last_time: norm_time,
+                                deleted: false,
+                            },
+                        );
+                        res.learned_count += 1;
+                        added_rows += 1;
+                    }
                 }
-                let norm_time = normalize_rime_time(raw.tick);
-                if raw.deleted {
-                    merged.insert(
-                        key.clone(),
-                        LearnedRow {
-                            code: key.0,
-                            text: key.1,
-                            commits: 0,
-                            last_time: norm_time,
-                            deleted: true,
-                        },
-                    );
-                    res.tombstone_count += 1;
-                    added_rows += 1;
-                } else if raw.commits > 0 {
-                    merged.insert(
-                        key.clone(),
-                        LearnedRow {
-                            code: key.0,
-                            text: key.1,
-                            commits: raw.commits,
-                            last_time: norm_time,
-                            deleted: false,
-                        },
-                    );
-                    res.learned_count += 1;
-                    added_rows += 1;
-                }
-            }
-            if added_rows > 0 {
-                let formatted = format_learned_tsv(&merged);
-                if atomic_write(&dest_dir.join("zh_learned.tsv"), formatted.as_bytes()) {
-                    let _ = fs::remove_file(dest_dir.join("zh_learned.wal"));
-                } else {
-                    all_ok = false;
+                if added_rows > 0 {
+                    let formatted = format_learned_tsv(&merged);
+                    if atomic_write(&dest_dir.join("zh_learned.tsv"), formatted.as_bytes()) {
+                        let _ = fs::remove_file(dest_dir.join("zh_learned.wal"));
+                    } else {
+                        all_ok = false;
+                    }
                 }
             }
         }

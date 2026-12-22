@@ -163,6 +163,13 @@ fn wire_layout_matches_cpp_exact_bytes() {
     let bytes_with_count = encode_request(&q);
     expected.extend_from_slice(&40i32.to_le_bytes());
     assert_eq!(bytes_with_count, expected);
+
+    // Unknown op codes from newer clients decode gracefully instead of dropping the connection.
+    let mut future = Request::new(Op::Unknown(99));
+    future.lang = Lang::Chinese;
+    let decoded = decode_request(&encode_request(&future)).expect("unknown op decodes");
+    assert_eq!(decoded.op, Op::Unknown(99));
+    assert_eq!(decoded.lang, Lang::Chinese);
 }
 
 #[test]

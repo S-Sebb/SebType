@@ -201,7 +201,9 @@ fn has_migrated_japanese() -> bool {
 }
 
 fn read_settings() -> Settings {
-    let raw = fs::read_to_string(settings_path()).unwrap_or_default();
+    let raw = fs::read(settings_path())
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
     let mut out = Settings::parse(&raw);
     if out.traditional.is_none() {
         out.traditional = Some(false);
@@ -797,23 +799,24 @@ impl Drop for SlowLogGuard {
 
 fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply {
     let asked = Instant::now();
-    let Some(mut st) = gate.enter(q) else {
+    let Some(mut guard) = gate.enter(q) else {
         return Reply {
             pending: true,
             ..Reply::default()
         };
     };
+    let st = &mut *guard;
     let started = Instant::now();
     if pipe::client_gone(pipe) {
         note(&format!(
             "op {}: dropped, the app stopped waiting after {} ms",
-            q.op as u32,
+            q.op.to_u32(),
             started.saturating_duration_since(asked).as_millis()
         ));
         return Reply::default();
     }
     let _slow = SlowLogGuard {
-        op: q.op as u32,
+        op: q.op.to_u32(),
         lang: crate::protocol::lang_to_u32(q.lang),
         asked,
         started,
@@ -1063,6 +1066,7 @@ fn handle(gate: &CoreGate<ServerState>, q: &Request, pipe: PipeHandle) -> Reply 
             }
         }
         Op::Settings => st.reload_settings(true),
+        Op::Unknown(_) => {}
     }
 
     let mut r = st.state(taken, commit);
@@ -1102,7 +1106,8 @@ fn serve(gate: Arc<CoreGate<ServerState>>, pipe: PipeHandle) {
     });
     if !quit {
         if auth_pid != 0 {
-            let mut st = gate.lock();
+            let mut guard = gate.lock();
+            let st = &mut *guard;
             if clear_client_scope_on_focus_out(&mut st.core, auth_pid, st.focused_scope_pid, false)
             {
                 st.focused_scope_pid = 0;

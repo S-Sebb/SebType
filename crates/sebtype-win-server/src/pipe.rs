@@ -10,6 +10,9 @@ use std::sync::{Mutex, OnceLock};
 use crate::protocol::{decode_reply, decode_request, encode_request, Op, Reply, Request};
 use crate::win32::*;
 
+/// Upper bound on a single named-pipe message payload (4 MiB) so a misbehaving peer cannot OOM the server.
+pub const MAX_PIPE_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+
 /// Raw Windows `HANDLE` wrapper that is `Send` (Win32 pipe/kernel handles are process-wide).
 #[derive(Clone, Copy, Debug)]
 pub struct PipeHandle(pub HANDLE);
@@ -205,10 +208,18 @@ pub fn exchange(
             )
         };
         if finish(read_done, &mut o, &mut n) {
-            incoming.extend_from_slice(&buf[..n as usize]);
+            if incoming.len().saturating_add(n as usize) > MAX_PIPE_MESSAGE_BYTES {
+                ok = false;
+            } else {
+                incoming.extend_from_slice(&buf[..n as usize]);
+            }
         } else if unsafe { GetLastError() } == ERROR_MORE_DATA {
-            incoming.extend_from_slice(&buf[..n as usize]);
-            more = true;
+            if incoming.len().saturating_add(n as usize) > MAX_PIPE_MESSAGE_BYTES {
+                ok = false;
+            } else {
+                incoming.extend_from_slice(&buf[..n as usize]);
+                more = true;
+            }
         } else {
             ok = false;
         }
@@ -269,10 +280,18 @@ where
                 )
             } != 0
             {
-                incoming.extend_from_slice(&buf[..n as usize]);
+                if incoming.len().saturating_add(n as usize) > MAX_PIPE_MESSAGE_BYTES {
+                    read_ok = false;
+                } else {
+                    incoming.extend_from_slice(&buf[..n as usize]);
+                }
             } else if unsafe { GetLastError() } == ERROR_MORE_DATA {
-                incoming.extend_from_slice(&buf[..n as usize]);
-                more = true;
+                if incoming.len().saturating_add(n as usize) > MAX_PIPE_MESSAGE_BYTES {
+                    read_ok = false;
+                } else {
+                    incoming.extend_from_slice(&buf[..n as usize]);
+                    more = true;
+                }
             } else {
                 read_ok = false;
             }

@@ -6,84 +6,115 @@
 use sebtype_core::{modifier, Candidate, Key, Lang, MenuItem, MenuItemKind, Page, Preedit, Segment};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[repr(u32)]
 pub enum Op {
     /// key, lang (the app's), learning (the field's): true in reply.taken when the core took it
-    Key = 0,
+    Key,
     /// index: a click on a candidate of the page
-    Select = 1,
+    Select,
     /// next: the window's page arrows
-    Page = 2,
+    Page,
     /// lang, learning: focus came to a text field of an app in this language
-    FocusIn = 3,
+    FocusIn,
     /// focus left it: what is being typed is dropped
-    FocusOut = 4,
+    FocusOut,
     /// lang: Windows switched to this language's profile
-    Language = 5,
+    Language,
     /// index: a pick in the tray menu (an item of reply.menu)
-    Menu = 6,
+    Menu,
     /// a left click on the tray button: English letters and back
-    Latin = 7,
+    Latin,
     /// nothing, just the state
     #[default]
-    State = 8,
+    State,
     /// setup or the Configurator changed settings or data; reply.busy until it is applied
-    Deploy = 9,
+    Deploy,
     /// save learned words and merge other devices' data; reply.busy until done
-    Sync = 10,
+    Sync,
     /// the server exits (setup)
-    Quit = 11,
+    Quit,
     /// Japanese engine saves and reloads its stores (setup, the Configurator)
-    Mozc = 12,
+    Mozc,
     /// lang: its icon in reply.icon while it isn't ready, and nothing else; changes nothing (#275)
-    Ready = 13,
+    Ready,
     /// what is being typed is dropped: the server answers again after keys the app stopped waiting for
-    Reset = 14,
+    Reset,
     /// Deploy once typing is idle (#373); reply.busy until done
-    DeployWhenIdle = 15,
+    DeployWhenIdle,
     /// Japanese reload once typing is idle (#373); reply.busy until done
-    MozcWhenIdle = 16,
+    MozcWhenIdle,
     /// lang: its engine forgets what it learned (the Configurator, #375); reply.busy until it is done
-    Forget = 17,
+    Forget,
     /// the core reads sebtype.conf again: the Configurator changed settings (#374)
-    Settings = 18,
+    Settings,
     /// the candidates again, while reply.updating: reply.refreshed when this app is still typing (#495)
-    Refresh = 19,
+    Refresh,
     /// index (offset), count (max_count): candidate window for the PC expanded box (#849)
-    Candidates = 20,
+    Candidates,
     /// index (global candidate index): pick a candidate from the expanded box (#849)
-    SelectAt = 21,
+    SelectAt,
     /// index (global candidate index): sync highlight when collapsing the expanded box (#849)
-    HighlightAt = 22,
+    HighlightAt,
+    /// Future or unknown op code from a newer client: answered with current state instead of
+    /// dropping the connection (preserving exit-code 7 "server too old" semantics).
+    Unknown(u32),
 }
 
 impl Op {
-    pub const fn from_u32(v: u32) -> Option<Self> {
+    pub const fn to_u32(self) -> u32 {
+        match self {
+            Self::Key => 0,
+            Self::Select => 1,
+            Self::Page => 2,
+            Self::FocusIn => 3,
+            Self::FocusOut => 4,
+            Self::Language => 5,
+            Self::Menu => 6,
+            Self::Latin => 7,
+            Self::State => 8,
+            Self::Deploy => 9,
+            Self::Sync => 10,
+            Self::Quit => 11,
+            Self::Mozc => 12,
+            Self::Ready => 13,
+            Self::Reset => 14,
+            Self::DeployWhenIdle => 15,
+            Self::MozcWhenIdle => 16,
+            Self::Forget => 17,
+            Self::Settings => 18,
+            Self::Refresh => 19,
+            Self::Candidates => 20,
+            Self::SelectAt => 21,
+            Self::HighlightAt => 22,
+            Self::Unknown(v) => v,
+        }
+    }
+
+    pub const fn from_u32(v: u32) -> Self {
         match v {
-            0 => Some(Self::Key),
-            1 => Some(Self::Select),
-            2 => Some(Self::Page),
-            3 => Some(Self::FocusIn),
-            4 => Some(Self::FocusOut),
-            5 => Some(Self::Language),
-            6 => Some(Self::Menu),
-            7 => Some(Self::Latin),
-            8 => Some(Self::State),
-            9 => Some(Self::Deploy),
-            10 => Some(Self::Sync),
-            11 => Some(Self::Quit),
-            12 => Some(Self::Mozc),
-            13 => Some(Self::Ready),
-            14 => Some(Self::Reset),
-            15 => Some(Self::DeployWhenIdle),
-            16 => Some(Self::MozcWhenIdle),
-            17 => Some(Self::Forget),
-            18 => Some(Self::Settings),
-            19 => Some(Self::Refresh),
-            20 => Some(Self::Candidates),
-            21 => Some(Self::SelectAt),
-            22 => Some(Self::HighlightAt),
-            _ => None,
+            0 => Self::Key,
+            1 => Self::Select,
+            2 => Self::Page,
+            3 => Self::FocusIn,
+            4 => Self::FocusOut,
+            5 => Self::Language,
+            6 => Self::Menu,
+            7 => Self::Latin,
+            8 => Self::State,
+            9 => Self::Deploy,
+            10 => Self::Sync,
+            11 => Self::Quit,
+            12 => Self::Mozc,
+            13 => Self::Ready,
+            14 => Self::Reset,
+            15 => Self::DeployWhenIdle,
+            16 => Self::MozcWhenIdle,
+            17 => Self::Forget,
+            18 => Self::Settings,
+            19 => Self::Refresh,
+            20 => Self::Candidates,
+            21 => Self::SelectAt,
+            22 => Self::HighlightAt,
+            other => Self::Unknown(other),
         }
     }
 }
@@ -461,7 +492,7 @@ impl<'a> Reader<'a> {
 
 pub fn encode_request(r: &Request) -> Vec<u8> {
     let mut w = Writer::new();
-    w.u32(r.op as u32);
+    w.u32(r.op.to_u32());
     w.u32(r.key.sym);
     w.u32(r.key.mods);
     w.b(r.key.release);
@@ -482,11 +513,7 @@ pub fn encode_request(r: &Request) -> Vec<u8> {
 pub fn decode_request(input: &[u8]) -> Option<Request> {
     let mut rd = Reader::new(input);
     let mut r = Request::default();
-    let op_raw = rd.u32();
-    match Op::from_u32(op_raw) {
-        Some(op) => r.op = op,
-        None => rd.ok = false,
-    }
+    r.op = Op::from_u32(rd.u32());
     r.key.sym = rd.u32();
     r.key.mods = rd.u32();
     r.key.release = rd.b();
