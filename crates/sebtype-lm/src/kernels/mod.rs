@@ -1,0 +1,286 @@
+//! SIMD kernel dispatch interface (`KernelOps`), scalar reference, AVX2+FMA+F16C, and ARM64 NEON/dotprod.
+//! Exact match to `engines/sebtype-lm/rt/sblm_kernels.h`.
+//!
+//! `KernelOps` fields are crate-private so safe external callers cannot construct forged function
+//! pointers or bypass runtime CPU feature detection (`detect_kernels()` / `scalar_kernels()`).
+//! Apache-2.0, SebType.
+
+pub(crate) mod scalar;
+
+#[cfg(target_arch = "x86_64")]
+pub(crate) mod avx2;
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) mod neon;
+
+use std::sync::OnceLock;
+
+use crate::format::{ActQ8, BlockQ4_0, BlockQ4_0_4x8, BlockQ8_0, QUANT_GROUP};
+
+#[derive(Clone, Copy)]
+pub struct KernelOps {
+    pub(crate) name: &'static str,
+
+    pub(crate) quantize_row_q8: unsafe fn(x: *const f32, out: *mut ActQ8, cols: usize),
+    pub(crate) gemm_q4_0_4x8: unsafe fn(
+        w: *const BlockQ4_0_4x8,
+        x: *const ActQ8,
+        y: *mut f32,
+        g_begin: usize,
+        g_end: usize,
+        total_rows: usize,
+        nb: usize,
+        m_count: usize,
+    ),
+    pub(crate) gemm_q8_0: unsafe fn(
+        w: *const BlockQ8_0,
+        x: *const ActQ8,
+        y: *mut f32,
+        r_begin: usize,
+        r_end: usize,
+        total_rows: usize,
+        nb: usize,
+        m_count: usize,
+    ),
+    pub(crate) dequant_q8_0_row: unsafe fn(w: *const BlockQ8_0, out: *mut f32, nb: usize),
+    pub(crate) dequant_q4_0_row: unsafe fn(w: *const BlockQ4_0, out: *mut f32, nb: usize),
+    pub(crate) rms_norm: unsafe fn(x: *const f32, weight: *const f32, out: *mut f32, n: usize, eps: f32),
+    pub(crate) dot_f32_f16: unsafe fn(a: *const f32, b: *const u16, n: usize) -> f32,
+    pub(crate) axpy_f32_f16: unsafe fn(out: *mut f32, v: *const u16, scale: f32, n: usize),
+    pub(crate) f32_to_fp16: unsafe fn(src: *const f32, dst: *mut u16, n: usize),
+    pub(crate) f32_to_scaled_fp16: unsafe fn(src: *const f32, dst: *mut u16, n: usize) -> f32,
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) canon_conv_add: unsafe fn(
+        xm: *mut f32,
+        x1: *const u16,
+        s1: f32,
+        x2: *const u16,
+        s2: f32,
+        x3: *const u16,
+        s3: f32,
+        w0: *const f32,
+        w1: *const f32,
+        w2: *const f32,
+        w3: *const f32,
+        n: usize,
+    ),
+    pub(crate) matvec_f32: unsafe fn(w: *const f32, x: *const f32, y: *mut f32, rows: usize, cols: usize),
+}
+
+impl KernelOps {
+    #[inline]
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    pub fn quantize_row_q8(&self, x: &[f32], out: &mut [ActQ8]) {
+        assert_eq!(x.len() % QUANT_GROUP, 0);
+        let nb = x.len() / QUANT_GROUP;
+        assert!(out.len() >= nb);
+        unsafe { (self.quantize_row_q8)(x.as_ptr(), out.as_mut_ptr(), x.len()) };
+    }
+
+    pub fn gemm_q4_0_4x8(
+        &self,
+        w: &[BlockQ4_0_4x8],
+        x: &[ActQ8],
+        y: &mut [f32],
+        g_begin: usize,
+        g_end: usize,
+        total_rows: usize,
+        nb: usize,
+        m_count: usize,
+    ) {
+        assert!(g_begin <= g_end);
+        assert!(g_end.checked_mul(4).is_some_and(|rows| rows <= total_rows));
+        assert!(g_end.checked_mul(nb).is_some_and(|n| w.len() >= n));
+        assert!(m_count.checked_mul(nb).is_some_and(|n| x.len() >= n));
+        assert!(m_count.checked_mul(total_rows).is_some_and(|n| y.len() >= n));
+        unsafe {
+            (self.gemm_q4_0_4x8)(
+                w.as_ptr(),
+                x.as_ptr(),
+                y.as_mut_ptr(),
+                g_begin,
+                g_end,
+                total_rows,
+                nb,
+                m_count,
+            )
+        };
+    }
+
+    pub fn gemm_q8_0(
+        &self,
+        w: &[BlockQ8_0],
+        x: &[ActQ8],
+        y: &mut [f32],
+        r_begin: usize,
+        r_end: usize,
+        total_rows: usize,
+        nb: usize,
+        m_count: usize,
+    ) {
+        assert!(r_begin <= r_end && r_end <= total_rows);
+        assert!(r_end.checked_mul(nb).is_some_and(|n| w.len() >= n));
+        assert!(m_count.checked_mul(nb).is_some_and(|n| x.len() >= n));
+        assert!(m_count.checked_mul(total_rows).is_some_and(|n| y.len() >= n));
+        unsafe {
+            (self.gemm_q8_0)(
+                w.as_ptr(),
+                x.as_ptr(),
+                y.as_mut_ptr(),
+                r_begin,
+                r_end,
+                total_rows,
+                nb,
+                m_count,
+            )
+        };
+    }
+
+    pub fn dequant_q8_0_row(&self, w: &[BlockQ8_0], out: &mut [f32]) {
+        assert!(w.len().checked_mul(QUANT_GROUP).is_some_and(|n| out.len() >= n));
+        unsafe { (self.dequant_q8_0_row)(w.as_ptr(), out.as_mut_ptr(), w.len()) };
+    }
+
+    pub fn dequant_q4_0_row(&self, w: &[BlockQ4_0], out: &mut [f32]) {
+        assert!(w.len().checked_mul(QUANT_GROUP).is_some_and(|n| out.len() >= n));
+        unsafe { (self.dequant_q4_0_row)(w.as_ptr(), out.as_mut_ptr(), w.len()) };
+    }
+
+    pub fn rms_norm(&self, x: &[f32], weight: &[f32], out: &mut [f32], eps: f32) {
+        let n = x.len();
+        assert!(weight.len() >= n && out.len() >= n);
+        unsafe { (self.rms_norm)(x.as_ptr(), weight.as_ptr(), out.as_mut_ptr(), n, eps) };
+    }
+
+    pub fn dot_f32_f16(&self, a: &[f32], b: &[u16]) -> f32 {
+        let n = a.len();
+        assert!(b.len() >= n);
+        unsafe { (self.dot_f32_f16)(a.as_ptr(), b.as_ptr(), n) }
+    }
+
+    pub fn axpy_f32_f16(&self, out: &mut [f32], v: &[u16], scale: f32) {
+        let n = out.len();
+        assert!(v.len() >= n);
+        unsafe { (self.axpy_f32_f16)(out.as_mut_ptr(), v.as_ptr(), scale, n) };
+    }
+
+    pub fn f32_to_fp16(&self, src: &[f32], dst: &mut [u16]) {
+        let n = src.len();
+        assert!(dst.len() >= n);
+        unsafe { (self.f32_to_fp16)(src.as_ptr(), dst.as_mut_ptr(), n) };
+    }
+
+    pub fn f32_to_scaled_fp16(&self, src: &[f32], dst: &mut [u16]) -> f32 {
+        let n = src.len();
+        assert!(dst.len() >= n);
+        unsafe { (self.f32_to_scaled_fp16)(src.as_ptr(), dst.as_mut_ptr(), n) }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn canon_conv_add(
+        &self,
+        xm: &mut [f32],
+        x1: Option<(&[u16], f32)>,
+        x2: Option<(&[u16], f32)>,
+        x3: Option<(&[u16], f32)>,
+        w0: &[f32],
+        w1: &[f32],
+        w2: &[f32],
+        w3: &[f32],
+    ) {
+        let n = xm.len();
+        assert!(w0.len() >= n && w1.len() >= n && w2.len() >= n && w3.len() >= n);
+        let (p1, s1) = match x1 {
+            Some((s, sc)) => {
+                assert!(s.len() >= n);
+                (s.as_ptr(), sc)
+            }
+            None => (std::ptr::null(), 1.0),
+        };
+        let (p2, s2) = match x2 {
+            Some((s, sc)) => {
+                assert!(s.len() >= n);
+                (s.as_ptr(), sc)
+            }
+            None => (std::ptr::null(), 1.0),
+        };
+        let (p3, s3) = match x3 {
+            Some((s, sc)) => {
+                assert!(s.len() >= n);
+                (s.as_ptr(), sc)
+            }
+            None => (std::ptr::null(), 1.0),
+        };
+        unsafe {
+            (self.canon_conv_add)(
+                xm.as_mut_ptr(),
+                p1,
+                s1,
+                p2,
+                s2,
+                p3,
+                s3,
+                w0.as_ptr(),
+                w1.as_ptr(),
+                w2.as_ptr(),
+                w3.as_ptr(),
+                n,
+            )
+        };
+    }
+
+    pub fn matvec_f32(&self, w: &[f32], x: &[f32], y: &mut [f32]) {
+        let rows = y.len();
+        let cols = x.len();
+        assert!(rows.checked_mul(cols).is_some_and(|n| w.len() >= n));
+        unsafe { (self.matvec_f32)(w.as_ptr(), x.as_ptr(), y.as_mut_ptr(), rows, cols) };
+    }
+}
+
+/// Always available portable scalar reference kernels.
+pub fn scalar_kernels() -> &'static KernelOps {
+    scalar::scalar_kernels()
+}
+
+/// Returns the fastest kernel table supported by the current CPU (cached via runtime dispatch).
+pub fn detect_kernels() -> &'static KernelOps {
+    static SELECTED: OnceLock<&'static KernelOps> = OnceLock::new();
+    *SELECTED.get_or_init(|| {
+        #[cfg(target_arch = "x86_64")]
+        {
+            if is_x86_feature_detected!("avx2")
+                && is_x86_feature_detected!("fma")
+                && is_x86_feature_detected!("f16c")
+            {
+                return avx2::avx2_kernels();
+            }
+            scalar::scalar_kernels()
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            if std::arch::is_aarch64_feature_detected!("dotprod") {
+                return neon::neon_dotprod_kernels();
+            }
+            neon::neon_kernels()
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        {
+            scalar::scalar_kernels()
+        }
+    })
+}
+
+/// Exact power-of-two scale computation matching `std::frexp` + `std::ldexp` for `max_abs > 32768.0`.
+#[inline]
+pub(crate) fn canon_pow2_scale(max_abs: f32) -> (f32, f32) {
+    const THRESHOLD: f32 = 32768.0;
+    let ratio = max_abs / THRESHOLD;
+    let biased_exp = ((ratio.to_bits() >> 23) & 0xFF) as i32;
+    let exp = biased_exp - 126;
+    let scale = f32::from_bits(((127 + exp) as u32) << 23);
+    let inv_scale = f32::from_bits(((127 - exp) as u32) << 23);
+    (scale, inv_scale)
+}

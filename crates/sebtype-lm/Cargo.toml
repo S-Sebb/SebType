@@ -1,0 +1,13 @@
+[package]
+name = "sebtype-lm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+description = "SebType zero-dependency language model inference runtime and EN/ZH/JA wrappers (#870)"
+
+[dependencies]
+
+[[bin]]
+name = "sblm-bench"
+path = "src/bin/sblm_bench.rs"

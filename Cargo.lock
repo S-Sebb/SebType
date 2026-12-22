@@ -4067,6 +4067,10 @@ name = "sebtype-core"
 version = "0.1.0"
 
 [[package]]
+name = "sebtype-lm"
+version = "0.1.0"
+
+[[package]]
 name = "sebtype-sync"
 version = "0.1.0"
 dependencies = [
