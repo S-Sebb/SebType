@@ -326,7 +326,7 @@ pub fn logcat_time(date_out: &str) -> Result<String> {
     let t: String = trimmed.chars().take(23).collect();
     let re = Regex::new(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}$").expect("valid LOGCAT_TIME");
     if !re.is_match(&t) {
-        return Err(Error::fail(format!(
+        return Err(Error::fault(format!(
             "device time {trimmed:?} isn't YYYY-MM-DD hh:mm:ss.nnn"
         )));
     }
@@ -429,7 +429,7 @@ impl RecoveryState {
                     "switching to {other}: {e}; then {restore}"
                 )));
             }
-            return Err(e);
+            return Err(Error::fault(e.to_string()));
         }
         Self::choose_sebtype(adb)
     }
@@ -462,6 +462,20 @@ where
 
 // --- DataStore protobuf map helpers (#285) ---
 
+fn write_varint(out: &mut Vec<u8>, mut n: usize) {
+    loop {
+        let mut byte = (n & 0x7F) as u8;
+        n >>= 7;
+        if n != 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if n == 0 {
+            break;
+        }
+    }
+}
+
 fn read_varint(data: &[u8], i: &mut usize) -> Result<usize> {
     let mut n: usize = 0;
     let mut shift: u32 = 0;
@@ -487,7 +501,12 @@ pub fn prefs_entries_ordered(data: &[u8]) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
     let mut i = 0usize;
     while i < data.len() {
         let start = i;
-        let _tag = read_varint(data, &mut i)?;
+        let tag = read_varint(data, &mut i)?;
+        if tag != 0x0a {
+            return Err(Error::fail(format!(
+                "unexpected outer protobuf field tag 0x{tag:02x} in DataStore prefs (expected 0x0a)"
+            )));
+        }
         let size = read_varint(data, &mut i)?;
         let end = i
             .checked_add(size)
@@ -498,13 +517,39 @@ pub fn prefs_entries_ordered(data: &[u8]) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
         if body.is_empty() {
             return Err(Error::fail("empty protobuf map entry in DataStore prefs"));
         }
-        let mut k = 1usize;
+        let mut k = 0usize;
+        let key_tag = read_varint(body, &mut k)?;
+        if key_tag != 0x0a {
+            return Err(Error::fail(format!(
+                "unexpected map key field tag 0x{key_tag:02x} in DataStore prefs (expected 0x0a)"
+            )));
+        }
         let key_len = read_varint(body, &mut k)?;
         let key_end = k
             .checked_add(key_len)
             .filter(|&e| e <= body.len())
             .ok_or_else(|| Error::fail("truncated protobuf key in DataStore prefs"))?;
-        entries.push((body[k..key_end].to_vec(), data[start..i].to_vec()));
+        let key = body[k..key_end].to_vec();
+        k = key_end;
+        if k < body.len() {
+            let val_tag = read_varint(body, &mut k)?;
+            if val_tag != 0x12 {
+                return Err(Error::fail(format!(
+                    "unexpected map value field tag 0x{val_tag:02x} in DataStore prefs (expected 0x12)"
+                )));
+            }
+            let val_len = read_varint(body, &mut k)?;
+            let val_end = k
+                .checked_add(val_len)
+                .filter(|&e| e <= body.len())
+                .ok_or_else(|| Error::fail("truncated protobuf value in DataStore prefs"))?;
+            if val_end != body.len() {
+                return Err(Error::fail(
+                    "trailing bytes in protobuf map entry in DataStore prefs",
+                ));
+            }
+        }
+        entries.push((key, data[start..i].to_vec()));
     }
     Ok(entries)
 }
@@ -525,18 +570,18 @@ pub fn without_setup(data: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Builds a single DataStore map entry (short enough for 1-byte lengths).
+/// Builds a single DataStore map entry using standard protobuf varint length prefixes.
 pub fn prefs_entry(key: &[u8], value: &[u8]) -> Vec<u8> {
-    let mut e = Vec::with_capacity(4 + key.len() + value.len());
+    let mut e = Vec::with_capacity(8 + key.len() + value.len());
     e.push(0x0a);
-    e.push(key.len() as u8);
+    write_varint(&mut e, key.len());
     e.extend_from_slice(key);
     e.push(0x12);
-    e.push(value.len() as u8);
+    write_varint(&mut e, value.len());
     e.extend_from_slice(value);
-    let mut wrapped = Vec::with_capacity(2 + e.len());
+    let mut wrapped = Vec::with_capacity(4 + e.len());
     wrapped.push(0x0a);
-    wrapped.push(e.len() as u8);
+    write_varint(&mut wrapped, e.len());
     wrapped.extend_from_slice(&e);
     wrapped
 }
@@ -549,12 +594,12 @@ pub fn subtypes(names: &[&[u8]]) -> Vec<u8> {
     let mut inner = Vec::new();
     for name in names {
         inner.push(0x0a);
-        inner.push(name.len() as u8);
+        write_varint(&mut inner, name.len());
         inner.extend_from_slice(name);
     }
-    let mut val = Vec::with_capacity(2 + inner.len());
+    let mut val = Vec::with_capacity(4 + inner.len());
     val.push(0x32);
-    val.push(inner.len() as u8);
+    write_varint(&mut val, inner.len());
     val.extend_from_slice(&inner);
     prefs_entry(b"subtypes", &val)
 }
@@ -1471,7 +1516,7 @@ impl SettingsSuite {
         for ch in text.chars() {
             let &(x, y, _) = k
                 .get(&ch)
-                .ok_or_else(|| Error::fail(format!("key {ch:?} not on keyboard")))?;
+                .ok_or_else(|| Error::fault(format!("key {ch:?} not on keyboard")))?;
             self.tap(x, y)?;
         }
         thread::sleep(Duration::from_millis(1500));
@@ -2742,6 +2787,12 @@ impl SettingsSuite {
     }
 
     fn start_sync_server(&mut self) -> Result<()> {
+        if self.sync.server.is_some()
+            || self.sync.ca.is_some()
+            || self.sync.airplane.is_some()
+        {
+            self.stop_sync_server()?;
+        }
         let d = self.logdir.join("sync-server");
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d)?;
@@ -2940,21 +2991,27 @@ impl SettingsSuite {
         Ok(())
     }
 
-    fn stop_sync_server(&mut self) {
+    fn stop_sync_server(&mut self) -> Result<()> {
+        let mut cleanup = CleanupErrors::default();
         if let Some(prev) = self.sync.airplane.take() {
-            let _ = self.airplane(prev == "1");
+            cleanup.record(self.airplane(prev == "1"));
         }
         if let Some(ca) = self.sync.ca.take() {
-            let _ = self
-                .kb
-                .adb
-                .root(&format!("sh /data/local/tmp/sebtype-ca.sh remove {ca}"));
-            let _ = self.kb.adb.shell(&["am", "force-stop", PKG]);
+            cleanup.record(
+                self.kb
+                    .adb
+                    .root(&format!("sh /data/local/tmp/sebtype-ca.sh remove {ca}")),
+            );
+            cleanup.record(self.kb.adb.shell(&["am", "force-stop", PKG]));
         }
         if let Some(mut child) = self.sync.server.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
+        self.sync.data = None;
+        self.sync.port = None;
+        self.sync.device = None;
+        cleanup.into_result()
     }
 
     fn airplane(&self, on: bool) -> Result<()> {
@@ -6037,6 +6094,29 @@ where
     )
 }
 
+const LOCALE_CHANGING_CHECKS: &[&str] = &[
+    "settings-japanese",
+    "settings-setup-tips",
+    "settings-quick-switch-setup",
+    "settings-quick-switch-screenshots",
+];
+
+/// Resolves which settings checks should run for `prefixes`.
+///
+/// Auto-includes `settings-locale-back` only when a locale-changing check (such as
+/// `settings-japanese`) is selected, so `incognito-phone.sh` (`SEBTYPE_CHECKS=incognito`,
+/// which does not build `set-locale.dex`) does not attempt to run `settings-locale-back`.
+pub fn resolve_settings_wanted(prefixes: &[String]) -> Option<HashSet<String>> {
+    let specs = check_specs();
+    let mut wanted = resolve_wanted(&specs, prefixes, "settings-run");
+    if let Some(ref mut set) = wanted {
+        if LOCALE_CHANGING_CHECKS.iter().any(|c| set.contains(*c)) {
+            set.insert("settings-locale-back".to_string());
+        }
+    }
+    wanted
+}
+
 /// Entrypoint for `sebtype-android-test settings <SERIAL> <RESULTS> <LOGDIR>`.
 pub fn run(serial: &str, results_path: &Path, logdir: &Path) -> Result<()> {
     fs::create_dir_all(logdir)?;
@@ -6052,13 +6132,7 @@ pub fn run(serial: &str, results_path: &Path, logdir: &Path) -> Result<()> {
         .max(1);
     let perf_run = !std::env::var("PERF_RUN").unwrap_or_default().is_empty();
 
-    let specs = check_specs();
-    let mut wanted = resolve_wanted(&specs, &prefixes, "settings-run");
-    // A named run of settings-japanese leaves the system in 日本語, and the file picker's labels
-    // the checks after it read (Downloads, Show roots) are English: settings-locale-back always runs.
-    if let Some(ref mut set) = wanted {
-        set.insert("settings-locale-back".to_string());
-    }
+    let wanted = resolve_settings_wanted(&prefixes);
 
     let mut runner = CheckRunner::new(
         results_path.to_path_buf(),
@@ -6207,8 +6281,8 @@ pub fn run(serial: &str, results_path: &Path, logdir: &Path) -> Result<()> {
         );
         Ok(())
     })();
-    suite.stop_sync_server();
-    sync_result?;
+    let stop_res = suite.stop_sync_server();
+    finish_with_cleanup(sync_result, stop_res)?;
 
     for spec in PERSONAL_DATA {
         chk!(spec.check_name, &[], || suite.import_personal_data(spec));

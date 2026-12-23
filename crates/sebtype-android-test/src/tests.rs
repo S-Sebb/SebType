@@ -381,9 +381,16 @@ fn update_release_server_lifecycle() {
         Some("SebType")
     );
 
-    // Clean shutdown closes the listener
+    // Clean shutdown closes the listener (poll briefly in case a parallel child inherited the fd).
     srv.shutdown();
-    assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "listener on port {port} stayed reachable 1s after shutdown"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 
     let _ = fs::remove_dir_all(dir);
 }
@@ -457,15 +464,30 @@ fn cli_arg_parsing_and_help() {
 }
 
 #[cfg(unix)]
+fn write_executable_script(path: &std::path::Path, content: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = path.with_extension("tmp");
+    {
+        let mut f = fs::File::create(&tmp).unwrap();
+        f.write_all(content.as_bytes()).unwrap();
+        f.flush().unwrap();
+    }
+    let mut perms = fs::metadata(&tmp).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&tmp, perms).unwrap();
+    fs::rename(&tmp, path).unwrap();
+}
+
+#[cfg(unix)]
 #[test]
 fn fake_adb_command_execution_logging_and_errors() {
-    use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
     let dir = temp_dir("fake-adb");
     let fake_adb = dir.join("adb");
     let log_file = dir.join("adb.log");
-    fs::write(
+    write_executable_script(
         &fake_adb,
         r#"#!/bin/sh
 if [ "$1" = "-s" ]; then
@@ -490,11 +512,7 @@ case "$1" in
         ;;
 esac
 "#,
-    )
-    .unwrap();
-    let mut perms = fs::metadata(&fake_adb).unwrap().permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&fake_adb, perms).unwrap();
+    );
 
     let adb = Adb::with_bin(&fake_adb, "emulator-5554", Some(log_file.clone()));
     let out = adb.adb(&["echo-serial", "hello"]).unwrap();
@@ -629,16 +647,15 @@ fn check_runner_catches_panics_and_continues() {
 #[cfg(unix)]
 #[test]
 fn compare_settings_retries_transient_ui_dump_failures() {
-    use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
     let dir = temp_dir("settings-retry");
     let counter = dir.join("count");
     let fake_adb = dir.join("adb");
     fs::write(&counter, "0").unwrap();
-    fs::write(
+    write_executable_script(
         &fake_adb,
-        format!(
+        &format!(
             r#"#!/bin/sh
 if [ "$1" = "-s" ]; then shift 2; fi
 if [ "$1" = "shell" ] && [ "$2" = "uiautomator" ]; then
@@ -664,11 +681,7 @@ exit 0
 "#,
             cnt = counter.display()
         ),
-    )
-    .unwrap();
-    let mut perms = fs::metadata(&fake_adb).unwrap().permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&fake_adb, perms).unwrap();
+    );
 
     let adb = Adb::with_bin(&fake_adb, "emu-retry", None);
     let bounds = compare_settings::wait_for_label_with_interval(
@@ -729,25 +742,33 @@ fn ui_subtree_checked_selected_and_clickable_ancestor() {
 fn raw_screencap_picnic_colour_share_and_bounds() {
     // 48x48 raw screencap: top half Picnic cloth, bottom half dark grey.
     let (w, h) = (48u32, 48u32);
-    let mut raw = Vec::with_capacity(12 + (w * h * 4) as usize);
-    raw.extend_from_slice(&w.to_le_bytes());
-    raw.extend_from_slice(&h.to_le_bytes());
-    raw.extend_from_slice(&1u32.to_le_bytes()); // format header
-    for y in 0..h {
-        for _ in 0..w {
-            if y < 24 {
-                raw.extend_from_slice(&[0xFB, 0xE9, 0xD6, 0xFF]); // Picnic cloth
-            } else {
-                raw.extend_from_slice(&[0x10, 0x10, 0x10, 0xFF]); // Dark
+    let make_raw = |header_len: usize, format: u32| -> Vec<u8> {
+        let mut raw = Vec::with_capacity(header_len + (w * h * 4) as usize);
+        raw.extend_from_slice(&w.to_le_bytes());
+        raw.extend_from_slice(&h.to_le_bytes());
+        raw.extend_from_slice(&format.to_le_bytes());
+        if header_len == 16 {
+            raw.extend_from_slice(&1u32.to_le_bytes()); // sRGB colorspace
+        }
+        for y in 0..h {
+            for _ in 0..w {
+                if y < 24 {
+                    raw.extend_from_slice(&[0xFB, 0xE9, 0xD6, 0xFF]); // Picnic cloth
+                } else {
+                    raw.extend_from_slice(&[0x10, 0x10, 0x10, 0xFF]); // Dark
+                }
             }
         }
-    }
+        raw
+    };
 
-    let full = raw_screencap_colour_share(&raw, None, settings::PICNIC).unwrap();
+    // 12-byte legacy header (RGBA_8888)
+    let raw12 = make_raw(12, 1);
+    let full = raw_screencap_colour_share(&raw12, None, settings::PICNIC).unwrap();
     assert!((full - 0.5).abs() < 1e-6, "got {full}");
 
     let top_half = raw_screencap_colour_share(
-        &raw,
+        &raw12,
         Some(Bounds {
             left: 0,
             top: 0,
@@ -760,7 +781,7 @@ fn raw_screencap_picnic_colour_share_and_bounds() {
     assert!((top_half - 1.0).abs() < 1e-6, "got {top_half}");
 
     let bottom_half = raw_screencap_colour_share(
-        &raw,
+        &raw12,
         Some(Bounds {
             left: 0,
             top: 24,
@@ -772,8 +793,20 @@ fn raw_screencap_picnic_colour_share_and_bounds() {
     .unwrap();
     assert!((bottom_half - 0.0).abs() < 1e-6, "got {bottom_half}");
 
-    // Truncated buffer returns Err instead of panicking.
+    // 16-byte Android 10+ header (RGBA_8888 and RGBX_8888)
+    let raw16_rgba = make_raw(16, 1);
+    let full16 = raw_screencap_colour_share(&raw16_rgba, None, settings::PICNIC).unwrap();
+    assert!((full16 - 0.5).abs() < 1e-6, "got {full16}");
+    let raw16_rgbx = make_raw(16, 2);
+    let full16_rgbx = raw_screencap_colour_share(&raw16_rgbx, None, settings::PICNIC).unwrap();
+    assert!((full16_rgbx - 0.5).abs() < 1e-6, "got {full16_rgbx}");
+
+    // Truncated frames, unsupported pixel formats, and short headers return Err instead of panicking.
     assert!(raw_screencap_colour_share(&[0, 1, 2], None, settings::PICNIC).is_err());
+    assert!(raw_screencap_colour_share(&raw12[..raw12.len() - 4], None, settings::PICNIC).is_err());
+    assert!(raw_screencap_colour_share(&raw16_rgba[..raw16_rgba.len() - 1], None, settings::PICNIC).is_err());
+    let bad_fmt = make_raw(16, 4); // RGB_565 unsupported
+    assert!(raw_screencap_colour_share(&bad_fmt, None, settings::PICNIC).is_err());
 }
 
 #[test]
@@ -792,8 +825,17 @@ fn datastore_prefs_protobuf_roundtrip_and_malformed_rejection() {
     let stripped = settings::without_setup(&data).unwrap();
     assert_eq!(stripped, langs);
 
-    // Truncated protobuf fails cleanly instead of panicking.
+    // Multi-byte varint length (>= 128 bytes) round-trips cleanly.
+    let long_val = vec![0x2a; 200];
+    let long_entry = settings::prefs_entry(b"long_key", &long_val);
+    let parsed_long = settings::prefs_entries(&long_entry).unwrap();
+    assert_eq!(parsed_long.get(b"long_key".as_slice()), Some(&long_entry));
+
+    // Malformed / truncated / bad field tags fail cleanly instead of panicking.
     assert!(settings::prefs_entries(&[0x0a, 0x20, 0x0a, 0x03]).is_err());
+    assert!(settings::prefs_entries(&[0x12, 0x04, 0x0a, 0x02, b'a', b'b']).is_err()); // bad outer tag
+    assert!(settings::prefs_entries(&[0x0a, 0x04, 0x12, 0x02, b'a', b'b']).is_err()); // bad key tag
+    assert!(settings::prefs_entries(&[0x0a, 0x06, 0x0a, 0x01, b'k', 0x1a, 0x01, 0x00]).is_err()); // bad value tag
 }
 
 #[test]
@@ -940,16 +982,27 @@ fn settings_english_strings_and_check_specs() {
     // translatable="false" subtitle must not be flagged
     assert!(!found.contains("中文 · 日本語 · English"));
 
-    // Verify check_specs dependencies and timing-check skip behavior.
+    // Verify check_specs dependencies, settings-locale-back gating, and timing-check skip behavior.
     let specs = settings::check_specs();
     assert_eq!(specs.len(), 60);
-    let wanted = resolve_wanted(&specs, &parse_prefixes("sync-other-device"), "settings-run")
-        .unwrap();
+    let wanted = settings::resolve_settings_wanted(&parse_prefixes("sync-other-device")).unwrap();
     assert!(wanted.contains("sync-other-device"));
     assert!(wanted.contains("sync-online-uploads"));
     assert!(wanted.contains("sync-offline-learns"));
     assert!(wanted.contains("sync-setup"));
     assert!(!wanted.contains("settings-screens"));
+    assert!(!wanted.contains("settings-locale-back"));
+
+    // Incognito-only runs (e.g. incognito-phone.sh without set-locale.dex) must NOT force settings-locale-back.
+    let incog_wanted = settings::resolve_settings_wanted(&parse_prefixes("incognito")).unwrap();
+    assert!(incog_wanted.contains("incognito-toggle-on"));
+    assert!(!incog_wanted.contains("settings-locale-back"));
+
+    // Locale-changing runs auto-include settings-locale-back.
+    let ja_wanted = settings::resolve_settings_wanted(&parse_prefixes("settings-japanese")).unwrap();
+    assert!(ja_wanted.contains("settings-japanese"));
+    assert!(ja_wanted.contains("settings-locale-back"));
+    assert!(settings::resolve_settings_wanted(&[]).is_none());
 
     // Timing check skipped when PERF_RUN is false and explicitly named.
     let dir = temp_dir("timing-skip");
@@ -1209,13 +1262,16 @@ mod settings_helpers {
     #[test]
     fn test_switch_away_times_out() {
         let dir = temp_dir("rec-away-timeout");
-        let device = FakeDevice::new().with_away(Error::fail("adb timed out after 120s"));
+        let device = FakeDevice::new().with_away(Error::fault("adb timed out after 120s"));
         let mut rec = RecoveryState::new(dir.clone());
         rec.begin_check("chk");
         let err = rec
             .restart_unstarted(&device, "2026-11-18 14:46:50.059")
             .unwrap_err();
-        assert!(err.to_string().contains("timed out"), "err={err}");
+        match err {
+            Error::Fault(msg) => assert!(msg.contains("timed out"), "msg={msg}"),
+            other => panic!("expected Error::Fault for re-raised switch-away error, got {other:?}"),
+        }
         assert_eq!(device.ime(), IME);
         let _ = fs::remove_dir_all(dir);
     }
@@ -1365,5 +1421,25 @@ mod settings_helpers {
         assert!(!device.has_call(&["shell", "am", "force-stop", PKG]));
 
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_missing_key_fault_is_not_retried_into_pass() {
+        let device = FakeDevice::new();
+        let mut attempts = 0usize;
+        let err = to_language_with(&device, "hello", "hello", || {
+            attempts += 1;
+            if attempts == 1 {
+                return Err(Error::fault("key 'z' not on keyboard"));
+            }
+            Ok(true)
+        })
+        .unwrap_err();
+        match err {
+            Error::Fault(msg) => assert!(msg.contains("key 'z' not on keyboard"), "msg={msg}"),
+            other => panic!("expected Error::Fault, got {other:?}"),
+        }
+        assert_eq!(attempts, 1, "missing-key fault must not be retried");
+        assert!(!device.has_call(&["shell", "am", "force-stop", PKG]));
     }
 }
