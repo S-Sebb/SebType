@@ -425,9 +425,8 @@ impl PinyinLattice {
             );
         }
 
-        // Tier 4 & Tier 5: Prefix candidates in strictly descending character length, with deep
-        // full-span compositional recall placed after the common prefixes and before obscure
-        // first-syllable tail homophones so rare multi-char phrases aren't starved on deep pages.
+        // Tier 4: Prefix candidates in strictly descending character length (both touch and PC
+        // modes preserve strictly non-increasing length across expanded candidate lists).
         if out.len() < max_cands {
             self.emit_tier4_prefixes(
                 dict,
@@ -441,7 +440,6 @@ impl PinyinLattice {
                 pass2_won,
                 has_exact_multi_syl_parse_t3,
                 is_common_single_syl,
-                prev_wid,
                 max_cands,
                 &mut out,
                 &mut seen,

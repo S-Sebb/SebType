@@ -1961,6 +1961,11 @@ fn defer_dominated_clones(pool: &mut [ScoredItem], order: &[usize]) {
                     let s_plain_gap = stem_plain.map_or(0.0, |sp| sp - cur_plain);
                     if is_runner_up {
                         s_score_gap >= 4.2 && s_cond_gap >= 3.5 && plain_per_char <= -4.8
+                    } else if is_exact
+                        && pool[idx].item.rime.is_some_and(|r| r <= 1)
+                        && s_cond_gap < 2.0
+                    {
+                        false
                     } else {
                         s_score_gap >= 2.2
                             || (s_cond_gap >= 2.8 && s_score_gap >= 1.0)

@@ -382,8 +382,16 @@ impl Chinese {
                                      after_page: &mut Vec<Item>,
                                      misread: &mut Vec<Item>,
                                      deferred: &mut Vec<Item>,
+                                     entered_prefixes: bool,
                                      end_of_list: bool| {
             items.append(page_end);
+            if end_of_list && entered_prefixes {
+                // Never flush full-span items at the end of the list after shorter prefixes.
+                misread.clear();
+                after_page.clear();
+                deferred.clear();
+                return;
+            }
             if pc_mode {
                 // PC mode enforces strictly non-increasing candidate character length across pages:
                 // flush full-span `misread` items before shorter prefixes begin, and drop any
@@ -403,6 +411,21 @@ impl Chinese {
                 add_misread(items, page_end, after_page, deferred, misread);
                 items.append(after_page);
                 items.append(deferred);
+            } else {
+                // Touch mode enforces the same monotonic length ordering once prefixes begin:
+                // drop queued synthetic `deferred` clones and `after_page` items rather than
+                // flushing them after shorter/1-char prefixes. Only keep at most 1 top `misread`
+                // before prefixes when `rime` has no full-span exact match (`after.is_none()`),
+                // keeping clean exact words/sentences free of Page-1 hijacks and clutter.
+                after_page.clear();
+                deferred.clear();
+                if after.is_none() {
+                    if let Some(top_misread) = misread.drain(..).next() {
+                        push_item(items, page_end, after_page, deferred, top_misread);
+                    }
+                } else {
+                    misread.clear();
+                }
             }
         };
 
@@ -425,6 +448,7 @@ impl Chinese {
                     &mut after_page,
                     &mut misread,
                     &mut deferred,
+                    true,
                     false,
                 );
             }
@@ -457,6 +481,7 @@ impl Chinese {
                     same.candidate.comment = rc.comment.clone();
                     same.candidate.learned = rc.learned;
                 } else if model_present
+                    && !entered_prefixes
                     && items.len() < page_size as usize
                     && !rc.partial
                     && rc.sentence
@@ -512,6 +537,7 @@ impl Chinese {
             &mut after_page,
             &mut misread,
             &mut deferred,
+            entered_prefixes,
             true,
         );
 

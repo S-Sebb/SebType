@@ -3296,3 +3296,128 @@ fn compositional_two_char_prefix_requires_two_single_syl_leading_words() {
         "must not synthesize broken prefix 澳大 for aodaliyadaxue, got {aodaliya:?}"
     );
 }
+
+#[test]
+fn no_multichar_after_single_char_in_expanded_list_touch_and_pc() {
+    let real_path = real_zh_dict_path();
+    assert!(real_path.exists());
+
+    let inputs = [
+        "jiangdaoli",
+        "nihao",
+        "zhongguo",
+        "jintiantianqi",
+        "woxiangchifan",
+        "jiwuchuzhu",
+        "jiwuchuzu",
+        "nihaoma",
+        "zhongguoren",
+        "weijianwei",
+        "cunkuanji",
+        "ranqifei",
+        "yazibibao",
+        "chimeiwangliang",
+        "puyang",
+        "luguhu",
+    ];
+    let jiangdaoli_spam = [
+        "降到里",
+        "降到例",
+        "降到离",
+        "降到力",
+        "降到理",
+        "桨道理",
+        "将倒立",
+        "讲到里",
+        "江道里",
+    ];
+    let rare_dict_targets = [
+        ("jiwuchuzu", "吉屋出租"),
+        ("yazibibao", "睚眦必报"),
+        ("chimeiwangliang", "魑魅魍魉"),
+        ("puyang", "濮阳"),
+        ("luguhu", "泸沽湖"),
+    ];
+
+    for touch in [true, false] {
+        let mut eng = make_pinyin(&PinyinPaths {
+            dict_file: real_path.to_string_lossy().into_owned(),
+            dict_offset: 0,
+            dict_length: 0,
+            user_dir: String::new(),
+            touch,
+        });
+        assert!(eng.available());
+        eng.apply_settings(
+            &Settings {
+                page_size: 6,
+                fuzzy_pinyin: 0,
+                emoji: Some(false),
+                ..Settings::default()
+            },
+            false,
+        );
+
+        for input in inputs {
+            eng.clear();
+            type_str(&mut *eng, input);
+            let cands = eng.candidates(128);
+            assert!(!cands.is_empty(), "touch={touch} input={input} empty");
+
+            let mut seen_single = false;
+            let mut prev_len = cp_count(&cands[0].text);
+            for (i, c) in cands.iter().enumerate() {
+                let len = cp_count(&c.text);
+                assert!(
+                    len <= prev_len,
+                    "touch={touch} {input} len rose at {i}: {} -> {}",
+                    cands[i.saturating_sub(1)].text,
+                    c.text
+                );
+                if len == 1 {
+                    seen_single = true;
+                } else if seen_single {
+                    panic!(
+                        "touch={touch} {input} multi-char '{}' at {i} after 1-char",
+                        c.text
+                    );
+                }
+                prev_len = len;
+            }
+
+            if input == "jiangdaoli" {
+                assert_eq!(cands[0].text, "讲道理", "touch={touch} jiangdaoli top-1");
+                for bad in jiangdaoli_spam {
+                    assert!(
+                        !cands.iter().any(|c| c.text == bad),
+                        "touch={touch} jiangdaoli contained tail spam '{bad}'"
+                    );
+                }
+            }
+            if input == "jiwuchuzhu" {
+                for expected in ["机务处", "机务", "吉", "寄"] {
+                    assert!(
+                        cands.iter().any(|c| c.text == expected),
+                        "touch={touch} jiwuchuzhu missing '{expected}'"
+                    );
+                }
+            }
+            if let Some(&(_, target)) = rare_dict_targets.iter().find(|&&(py, _)| py == input) {
+                let pos = cands
+                    .iter()
+                    .position(|c| c.text == target)
+                    .unwrap_or_else(|| {
+                        panic!("touch={touch} input={input} missing rare dict word '{target}'")
+                    });
+                let first_single = cands
+                    .iter()
+                    .position(|c| cp_count(&c.text) == 1)
+                    .unwrap_or(cands.len());
+                assert!(
+                    pos < first_single,
+                    "touch={touch} {input} '{target}' at {pos} after 1-char at {first_single}"
+                );
+            }
+        }
+    }
+}

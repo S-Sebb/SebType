@@ -498,7 +498,6 @@ impl PinyinLattice {
         pass2_won: bool,
         has_exact_multi_syl_parse_t3: bool,
         is_common_single_syl: bool,
-        prev_wid: Option<u32>,
         max_cands: usize,
         out: &mut Vec<DecodedCandidate>,
         seen: &mut HashSet<String>,
@@ -759,21 +758,6 @@ impl PinyinLattice {
             cand.has_slip = false;
             push_unique(out, seen, max_cands, cand);
         }
-        // On touch keyboards, insert Tier 5 deep full-span recall after common prefixes and
-        // before obscure first-syllable tail homophones (PC mode preserves strictly monotonic
-        // non-increasing character length across pages).
-        if self.touch && !is_common_single_syl && out.len() < max_cands {
-            self.emit_tier5_deep_recall(
-                active_input,
-                dag1,
-                full,
-                n,
-                prev_wid,
-                max_cands,
-                out,
-                seen,
-            );
-        }
         for c in deep_first_syl.into_iter().skip(deep_first_idx) {
             if out.len() >= max_cands {
                 break;
@@ -789,50 +773,6 @@ impl PinyinLattice {
                     break;
                 }
                 push_unique(out, seen, max_cands, c.clone());
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn emit_tier5_deep_recall(
-        &self,
-        active_input: &str,
-        dag1: &[Vec<SylArc>],
-        full: &[DecodedCandidate],
-        n: usize,
-        prev_wid: Option<u32>,
-        max_cands: usize,
-        out: &mut Vec<DecodedCandidate>,
-        seen: &mut HashSet<String>,
-    ) {
-        if out.len() >= max_cands {
-            return;
-        }
-        // 1. Emit any remaining exact full-span candidates already computed by Pass-1 Viterbi.
-        for c in full {
-            if out.len() >= max_cands {
-                return;
-            }
-            if c.exact_full && !c.has_passthrough {
-                push_unique(out, seen, max_cands, c.clone());
-            }
-        }
-        // 2. Run a wider exact-only lattice + Viterbi/A* pass whenever Tier 1-4 did not already
-        // fill `max_cands` on short/medium exact inputs (`n <= 18`) and deeper candidate windows
-        // (`max_cands >= 33`), keeping memory flat on long sentences while maintaining prefix
-        // consistency between 33 and 128 candidate windows.
-        if out.len() < max_cands && max_cands >= 33 && n <= 18 {
-            let deep_lat = self.build_exact_deep_lattice(active_input, dag1, 36, 28);
-            let deep_k = (max_cands + 48).max(160);
-            let deep_cands =
-                self.run_viterbi_n_best_wide(active_input, &deep_lat, deep_k, prev_wid);
-            for c in deep_cands {
-                if out.len() >= max_cands {
-                    break;
-                }
-                if c.exact_full && !c.has_passthrough {
-                    push_unique(out, seen, max_cands, c);
-                }
             }
         }
     }
