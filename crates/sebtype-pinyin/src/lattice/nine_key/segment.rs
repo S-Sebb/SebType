@@ -12,11 +12,57 @@ use crate::lattice::types::{
     MAX_NINE_KEY_ARCS_PER_POS, MAX_NINE_KEY_TRIE_EXPANSIONS, MAX_NINE_KEY_USER_EXPANSIONS,
     MAX_SINGLE_POSTINGS, MAX_WORD_SYLS, MY_WORD_BONUS, NINE_KEY_ABBR2_PENALTY,
     NINE_KEY_ABBR3_PENALTY, NINE_KEY_ABBR4_PENALTY, NINE_KEY_MULTI_POSTINGS,
-    NINE_KEY_SINGLE_POSTINGS, NON_VERB_START, PARTIAL_LAST_COST, PASSTHROUGH_PENALTY,
-    SUB_SPAN_LEARNED_BASE, SUB_SPAN_MY_WORD_BONUS, SUB_SPAN_USER_WORD_BONUS, USER_WORD_BONUS,
+    NINE_KEY_SINGLE_POSTINGS, PARTIAL_LAST_COST, PASSTHROUGH_PENALTY, SUB_SPAN_LEARNED_BASE,
+    SUB_SPAN_MY_WORD_BONUS, SUB_SPAN_USER_WORD_BONUS, USER_WORD_BONUS,
 };
 use crate::lattice::PinyinLattice;
 use crate::store::UserStore;
+
+/// Curated allowlist of genuine Chinese separable verb-object compounds (离合词) that
+/// naturally accept `个` after their leading verb (`洗个澡`, `睡个觉`, `吃个饭`, `看个电影`, ...).
+/// Kept strictly sorted in UTF-8 lexicographical order for `binary_search`.
+#[rustfmt::skip]
+const SEPARABLE_VO_COMPOUNDS: &[&str] = &[
+    "上课", "下棋", "下课", "举手", "举报", "买东西", "买单", "买房", "买礼物", "买菜",
+    "休假", "低头", "住院", "作伴", "值班", "做伴", "做手术", "做梦", "做检查", "做饭",
+    "健身", "偷懒", "充电", "关机", "写字", "凑热闹", "出主意", "出差", "出院", "分手",
+    "创业", "刷卡", "刷牙", "刹车", "剃头", "剪发", "剪头", "劈腿", "加好友", "加微信",
+    "加油", "加班", "加菜", "加薪", "加钟", "升职", "卖房", "卖萌", "占位", "占座",
+    "发呆", "发定位", "发微信", "发消息", "发火", "发烧", "发短信", "发红包", "发誓", "发邮件",
+    "取快递", "取款", "叹气", "吃午饭", "吃宵夜", "吃早饭", "吃晚饭", "吃火锅", "吃药", "吃饭",
+    "吵架", "吸烟", "吹牛", "吹风", "告别", "唱歌", "喘气", "喝咖啡", "喝奶茶", "喝水",
+    "喝茶", "喝酒", "回家", "坐车", "复婚", "复盘", "存款", "安心", "寄快递", "带路",
+    "帮倒忙", "帮大忙", "帮忙", "建群", "开会", "开学", "开机", "开玩笑", "开车", "弯腰",
+    "录屏", "总结", "恋爱", "截图", "打卡", "打折", "打招呼", "打架", "打游戏", "打牌",
+    "打球", "打电话", "打盹", "打赌", "打车", "打针", "扫地", "找借口", "找工作", "投资",
+    "抢红包", "报名", "报平安", "报案", "报警", "抬头", "抹零", "抽烟", "拉群", "拉黑",
+    "拍手", "拍照", "拍视频", "拖地", "招手", "拜年", "拼单", "拼桌", "拼车", "拿快递",
+    "挂号", "挑刺", "挥手", "换码", "换货", "掉头", "排练", "排队", "探班", "探病",
+    "提建议", "提意见", "插队", "握手", "搬家", "搭伴", "搭手", "摆手", "摇头", "撑腰",
+    "撒娇", "撒谎", "操心", "收快递", "收礼", "改签", "放假", "放学", "放心", "放风筝",
+    "散步", "晒太阳", "染头", "比赛", "毕业", "求婚", "汇款", "泡澡", "泡脚", "洗头",
+    "洗澡", "洗碗", "洗脸", "浇花", "消食", "游泳", "炒股", "炒菜", "点单", "点外卖",
+    "点头", "点菜", "点赞", "烫头", "照相", "爬山", "玩游戏", "理发", "理财", "生气",
+    "生病", "画画", "画重点", "留位", "留心", "留念", "留言", "盖章", "相亲", "省心",
+    "看医生", "看电影", "看病", "眨眼", "睡午觉", "睡懒觉", "睡觉", "砍价", "碰头", "碰面",
+    "离婚", "租房", "签到", "签合同", "签字", "约会", "纳凉", "结婚", "结账", "绕路",
+    "给好评", "给差评", "续杯", "翻身", "考试", "聊天", "聚会", "聚餐", "补觉", "补课",
+    "表态", "见面", "解乏", "解气", "解闷", "解馋", "订位", "订外卖", "订机票", "订酒店",
+    "认错", "让座", "记笔记", "说话", "请假", "请安", "请客", "读书", "调休", "贷款",
+    "赔礼", "起身", "跑步", "跳槽", "跳舞", "踢球", "躲雨", "转弯", "转账", "转身",
+    "辞职", "过年", "过生日", "过节", "还价", "还贷", "退休", "退票", "退货", "送礼",
+    "逃课", "透气", "逛公园", "逛商场", "逛街", "逛超市", "道喜", "道歉", "道谢", "遛狗",
+    "避雨", "钓鱼", "问好", "问路", "露脸", "露营", "露面", "面试", "鞠躬", "顺路",
+    "鼓掌",
+];
+
+const MAX_NINE_KEY_GE_SPLITS: usize = 2;
+const NINE_KEY_GE_SPLIT_EXTRA_COST: f32 = 0.85;
+
+#[inline]
+fn is_separable_vo(base: &str) -> bool {
+    SEPARABLE_VO_COMPOUNDS.binary_search(&base).is_ok()
+}
 
 fn learned_outranks(a: &WordArc, b: &WordArc) -> bool {
     if a.my_word != b.my_word {
@@ -214,11 +260,21 @@ impl PinyinLattice {
                     if can_split_exact {
                         cost += 3.0;
                     } else if max_len == 1 && has_exact {
-                        cost += if sub.as_bytes()[0] == b'6' { 0.5 } else { 1.5 };
-                    } else if has_exact && best_exact_uni > -9.0 {
-                        cost += 1.0;
+                        cost += if pos > 0 && n >= 8 {
+                            4.0
+                        } else if sub.as_bytes()[0] == b'6' {
+                            0.5
+                        } else {
+                            1.5
+                        };
+                    } else if has_exact {
+                        if pos > 0 && n >= 10 {
+                            cost += 4.5;
+                        } else if best_exact_uni > -9.0 {
+                            cost += 1.0;
+                        }
                     }
-                    let skip_standalone_flag = u16::from(max_len == 1 && has_exact);
+                    let skip_standalone_flag = u16::from(has_exact);
                     dag[pos].push(SylArc {
                         start: pos as u16,
                         end: n as u16,
@@ -417,15 +473,15 @@ impl PinyinLattice {
         locked_syls: &[LockedSyllable],
         store: Option<&UserStore>,
         unlocked_start: usize,
-    ) -> Vec<Vec<WordArc>> {
+    ) -> (Vec<Vec<WordArc>>, Vec<String>) {
         let bytes = input.as_bytes();
         let n = bytes.len();
         let mut lattice = vec![Vec::new(); n + 1];
         let Some(dict) = self.dict() else {
-            return lattice;
+            return (lattice, Vec::new());
         };
         if n == 0 {
-            return lattice;
+            return (lattice, Vec::new());
         }
 
         let start0 = skip_quotes(bytes, 0);
@@ -549,11 +605,13 @@ impl PinyinLattice {
         }
 
         // 7. Bounded synthetic `个`-split verb-object arc.
-        if (6..=20).contains(&n) {
-            self.add_nine_key_ge_split_arcs(dict, syl_dag, start0, n, &mut lattice, &mut pos_dedup);
-        }
+        let ge_split_texts = if (6..=20).contains(&n) {
+            self.add_nine_key_ge_split_arcs(dict, syl_dag, start0, n, &mut lattice, &mut pos_dedup)
+        } else {
+            Vec::new()
+        };
 
-        lattice
+        (lattice, ge_split_texts)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1246,10 +1304,10 @@ impl PinyinLattice {
         n: usize,
         lattice: &mut [Vec<WordArc>],
         pos_dedup: &mut HashMap<(u16, String), usize>,
-    ) {
+    ) -> Vec<String> {
         let ge_id = dict.find_syllable("ge");
         if ge_id == 0 {
-            return;
+            return Vec::new();
         }
         struct SylSeq {
             pos: usize,
@@ -1296,82 +1354,110 @@ impl PinyinLattice {
             }
         }
         if full34.is_empty() {
-            return;
+            return Vec::new();
         }
         pos_dedup.clear();
         for (i, a) in lattice[start0].iter().enumerate() {
             pos_dedup.insert((a.end, a.text.clone()), i);
         }
+        let mut best_splits: HashMap<String, WordArc> = HashMap::new();
         for seq in &full34 {
-            for i in 1..seq.sids.len().saturating_sub(1) {
-                if seq.sids[i] != ge_id {
+            if seq.sids.len() < 3 || seq.sids[1] != ge_id {
+                continue;
+            }
+            let mut target = 0u32;
+            let mut ok = true;
+            for (j, &sid) in seq.sids.iter().enumerate() {
+                if j == 1 {
                     continue;
                 }
-                let mut target = 0u32;
-                let mut ok = true;
-                for (j, &sid) in seq.sids.iter().enumerate() {
-                    if j == i {
-                        continue;
-                    }
-                    if (target & TRIE_LEAF_BIT) != 0 {
+                if (target & TRIE_LEAF_BIT) != 0 {
+                    ok = false;
+                    break;
+                }
+                match dict.trie_step(target, sid) {
+                    Some(t) => target = t,
+                    None => {
                         ok = false;
                         break;
                     }
-                    match dict.trie_step(target, sid) {
-                        Some(t) => target = t,
-                        None => {
-                            ok = false;
-                            break;
-                        }
-                    }
                 }
-                if !ok {
+            }
+            if !ok {
+                continue;
+            }
+            let (pstart, pcount) = dict.postings_range(target);
+            for p in 0..pcount.min(6) {
+                let packed = dict.posting_at(pstart + p);
+                let wid = posting_word_id(packed);
+                if dict.word_char_len(wid) as usize != seq.sids.len() - 1 {
                     continue;
                 }
-                let (pstart, pcount) = dict.postings_range(target);
-                for p in 0..pcount.min(6) {
-                    let packed = dict.posting_at(pstart + p);
-                    let wid = posting_word_id(packed);
-                    if dict.word_char_len(wid) as usize != seq.sids.len() - 1 {
-                        continue;
+                let base_text = dict.word_text(wid);
+                if !is_separable_vo(&base_text) {
+                    continue;
+                }
+                let mut chars = base_text.chars();
+                let Some(first_ch) = chars.next() else {
+                    continue;
+                };
+                let mut split_text = String::with_capacity(base_text.len() + 3);
+                split_text.push(first_ch);
+                split_text.push('个');
+                split_text.extend(chars);
+                if pos_dedup.contains_key(&(n as u16, split_text.clone())) {
+                    continue;
+                }
+                let code: String = seq
+                    .sids
+                    .iter()
+                    .map(|&sid| dict.syllable_text(sid))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let arc = WordArc {
+                    end: n as u16,
+                    next_pos: n as u16,
+                    text: split_text.clone(),
+                    preedit: seq.preedit.clone(),
+                    canonical_code: code,
+                    unigram: dict.word_unigram(wid),
+                    extra_cost: posting_reading_penalty(packed) + NINE_KEY_GE_SPLIT_EXTRA_COST,
+                    syl_count: seq.sids.len() as u8,
+                    exact_full: true,
+                    ..Default::default()
+                };
+                match best_splits.get_mut(&split_text) {
+                    Some(existing) if arc.effective_score() > existing.effective_score() => {
+                        *existing = arc;
                     }
-                    let base_text = dict.word_text(wid);
-                    let cps: Vec<char> = base_text.chars().collect();
-                    if cps.len() != seq.sids.len() - 1 || NON_VERB_START.contains(&cps[0]) {
-                        continue;
+                    None => {
+                        best_splits.insert(split_text, arc);
                     }
-                    let mut split_text = String::with_capacity(base_text.len() + 3);
-                    for (k, &ch) in cps.iter().enumerate() {
-                        if k == i {
-                            split_text.push('个');
-                        }
-                        split_text.push(ch);
-                    }
-                    let code: String = seq
-                        .sids
-                        .iter()
-                        .map(|&sid| dict.syllable_text(sid))
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    add_nine_key_arc(
-                        lattice,
-                        pos_dedup,
-                        start0,
-                        WordArc {
-                            end: n as u16,
-                            next_pos: n as u16,
-                            text: split_text,
-                            preedit: seq.preedit.clone(),
-                            canonical_code: code,
-                            unigram: dict.word_unigram(wid),
-                            extra_cost: posting_reading_penalty(packed) + 0.35,
-                            syl_count: seq.sids.len() as u8,
-                            exact_full: true,
-                            ..Default::default()
-                        },
-                    );
+                    _ => {}
                 }
             }
         }
+        let mut ranked: Vec<WordArc> = best_splits.into_values().collect();
+        ranked.sort_by(|a, b| {
+            desc_f32(a.effective_score(), b.effective_score()).then_with(|| a.text.cmp(&b.text))
+        });
+        ranked.truncate(MAX_NINE_KEY_GE_SPLITS);
+        let mut added_texts = Vec::with_capacity(ranked.len());
+        for arc in ranked {
+            added_texts.push(arc.text.clone());
+            add_nine_key_arc(lattice, pos_dedup, start0, arc);
+        }
+        added_texts
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SEPARABLE_VO_COMPOUNDS;
+
+    #[test]
+    fn separable_vo_compounds_strictly_sorted_and_unique() {
+        assert!(!SEPARABLE_VO_COMPOUNDS.is_empty());
+        assert!(SEPARABLE_VO_COMPOUNDS.windows(2).all(|w| w[0] < w[1]));
     }
 }

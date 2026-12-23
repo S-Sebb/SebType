@@ -174,17 +174,20 @@ impl PinyinLattice {
             }
         }
 
+        let has_exact_at_unlocked = !by_syl.is_empty();
         let mut items: Vec<ScoredEntry> = Vec::with_capacity(by_syl.len() + 12);
         for se in by_syl.into_values() {
             seen_texts.insert(se.entry.text.clone());
             items.push(se);
         }
 
-        let span_max = bytes[unlocked_start..]
+        let avail_len = bytes[unlocked_start..]
             .iter()
-            .take(5)
             .take_while(|&&b| b != b'\'')
             .count();
+        let avail = &input[unlocked_start..unlocked_start + avail_len];
+        let avail_reaches_end = unlocked_start + avail_len == n;
+        let span_max = avail_len.min(5);
         for len in 1..=span_max {
             if !active_prefix.is_empty() && len <= active_prefix.len() {
                 continue;
@@ -198,9 +201,7 @@ impl PinyinLattice {
             let reaches_end = end_pos == n;
             let clean = reaches_end || (next_p <= n && back_clean[next_p]);
             for pp in pit {
-                if (!active_prefix.is_empty() && !pp.text.starts_with(active_prefix))
-                    || !seen_texts.insert(pp.text.clone())
-                {
+                if !active_prefix.is_empty() && !pp.text.starts_with(active_prefix) {
                     continue;
                 }
                 let iid = if matches!(pp.text.as_str(), "ch" | "sh" | "zh") || pp.text.len() == 1 {
@@ -208,6 +209,43 @@ impl PinyinLattice {
                 } else {
                     0
                 };
+                let (p_lo, p_hi) = dict.syllable_prefix_range(&pp.text);
+                let syl_reachable = p_lo <= p_hi
+                    && (p_lo..=p_hi).any(|sid| {
+                        if !self
+                            .syl_trie_exists
+                            .get(sid as usize)
+                            .copied()
+                            .unwrap_or(false)
+                        {
+                            return false;
+                        }
+                        let Some(sd) = self.syl_digits.get(sid as usize) else {
+                            return false;
+                        };
+                        sd.len() > len
+                            && (avail.starts_with(sd.as_str())
+                                || (avail_reaches_end
+                                    && avail.len() < sd.len()
+                                    && sd.starts_with(avail)))
+                    });
+                let has_dag_initial = iid != 0
+                    && syl_dag[unlocked_start].iter().any(|sa| {
+                        sa.kind == ArcKind::Initial
+                            && sa.init_id == iid
+                            && sa.end as usize == end_pos
+                    });
+                let abbr_reachable = iid != 0
+                    && (has_dag_initial
+                        || n <= 8
+                        || next_p > end_pos
+                        || (!has_exact_at_unlocked && len == 1));
+                if !syl_reachable && !abbr_reachable {
+                    continue;
+                }
+                if !seen_texts.insert(pp.text.clone()) {
+                    continue;
+                }
                 let sc = pp.best_uni
                     + if reaches_end {
                         0.0
