@@ -17,7 +17,13 @@ adb=$ANDROID_HOME/platform-tools/adb
 
 # Preflight
 [[ -x $adb ]] || { echo "preflight: adb missing in $ANDROID_HOME"; exit 1; }
-if ! command -v cargo >/dev/null 2>&1 && [[ -x $SEBTYPE_ANDROID_RUST/bin/cargo ]]; then
+apk=$(android/build.sh debug 2> "$out/build.log" | tail -1)
+[[ -f $apk ]] || { echo "preflight: debug build failed, see $out/build.log"; exit 1; }
+if ! command -v cargo >/dev/null 2>&1; then
+  if [[ ! -x $SEBTYPE_ANDROID_RUST/bin/cargo ]]; then
+    tools/android-tools.sh --rust-only > "$out/rust-tools.log" 2>&1 ||
+      { echo "preflight: rust toolchain install failed, see $out/rust-tools.log"; exit 1; }
+  fi
   export PATH="$SEBTYPE_ANDROID_RUST/bin:$PATH"
 fi
 CARGO_BUILD_JOBS="$BUILD_JOBS" cargo build --profile ci-test --locked -p sebtype-android-test > "$out/android-test-build.log" 2>&1 ||
@@ -25,12 +31,14 @@ CARGO_BUILD_JOBS="$BUILD_JOBS" cargo build --profile ci-test --locked -p sebtype
 android_test=${CARGO_TARGET_DIR:-target}/ci-test/sebtype-android-test
 [[ $android_test == /* ]] || android_test=$PWD/$android_test
 [[ -x $android_test ]] || { echo "preflight: sebtype-android-test binary missing at $android_test"; exit 1; }
-apk=$(android/build.sh debug 2> "$out/build.log" | tail -1)
-[[ -f $apk ]] || { echo "preflight: debug build failed, see $out/build.log"; exit 1; }
 
 PATH=$(dirname "$adb"):$PATH timeout 1500 android/emulator.sh -P 4 -w 1800 -m 8 -n "sebtype #422 test-update" -- \
   "$android_test" update "$apk" "$results" "$out" > "$out/update.log" 2>&1
 rc=$?
 cat "$results"
-[[ -s $results ]] || echo "FAIL update: no checks ran (exit $rc; $(tail -1 "$out/update.log"))" | tee -a "$results"
-! grep -qv '^PASS' "$results"
+if [[ ! -s $results ]]; then
+  echo "FAIL update: no checks ran (exit $rc; $(tail -1 "$out/update.log"))" | tee -a "$results"
+elif (( rc != 0 )) && ! grep -qv '^PASS' "$results"; then
+  echo "FAIL update: runner exited $rc after writing results ($(tail -1 "$out/update.log"))" | tee -a "$results"
+fi
+(( rc == 0 )) && ! grep -qv '^PASS' "$results"

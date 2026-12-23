@@ -3,13 +3,14 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::adb::{sh_quote, Adb, Error};
-use crate::{run_cli, USAGE};
 use crate::checks::{
-    format_result_line, parse_prefixes, resolve_wanted, CheckRunner, CheckSpec, SequentialRunner,
+    finish_with_cleanup, format_result_line, parse_prefixes, resolve_wanted, write_result,
+    CheckRunner, CheckSpec, CleanupErrors, SequentialRunner,
 };
+use crate::{run_cli, USAGE};
 use crate::chinese::check_specs;
 use crate::compare_screens;
 use crate::compare_settings;
@@ -222,9 +223,13 @@ fn check_runner_skips_failed_deps_and_records_times() {
         CheckRunner::new(results.clone(), times.clone(), dir.clone(), prefixes, 2, wanted)
             .unwrap();
 
-    runner.run_check("a", &[], None, |_| Ok("ok-a".into()));
-    runner.run_check("b", &["a"], None, |_| Err(Error::fail("boom")));
-    runner.run_check("c", &["b"], None, |_| Ok("should not run".into()));
+    runner.run_check("a", &[], None, |_| Ok("ok-a".into())).unwrap();
+    runner
+        .run_check("b", &["a"], None, |_| Err(Error::fail("boom")))
+        .unwrap();
+    runner
+        .run_check("c", &["b"], None, |_| Ok("should not run".into()))
+        .unwrap();
 
     let res_text = fs::read_to_string(&results).unwrap();
     let lines: Vec<&str> = res_text.lines().collect();
@@ -244,9 +249,11 @@ fn check_runner_skips_failed_deps_and_records_times() {
     // SequentialRunner skips everything after the first failure.
     let seq_results = dir.join("seq-results.txt");
     let mut seq = SequentialRunner::new("update", seq_results.clone(), dir.clone());
-    seq.run_check("step1", None, || Ok("done".into()));
-    seq.run_check("step2", None, || Err(Error::fail("bad")));
-    seq.run_check("step3", None, || Ok("unreachable".into()));
+    seq.run_check("step1", None, || Ok("done".into())).unwrap();
+    seq.run_check("step2", None, || Err(Error::fail("bad")))
+        .unwrap();
+    seq.run_check("step3", None, || Ok("unreachable".into()))
+        .unwrap();
     let seq_text = fs::read_to_string(&seq_results).unwrap();
     assert_eq!(
         seq_text.lines().collect::<Vec<_>>(),
@@ -450,6 +457,7 @@ fn cli_arg_parsing_and_help() {
 #[test]
 fn fake_adb_command_execution_logging_and_errors() {
     use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
 
     let dir = temp_dir("fake-adb");
     let fake_adb = dir.join("adb");
@@ -507,6 +515,176 @@ esac
     let log_text = fs::read_to_string(&log_file).unwrap();
     assert!(log_text.contains("$ adb echo-serial hello"));
     assert!(log_text.contains("$ adb fail-me"));
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cleanup_failure_propagation_and_result_io_errors() {
+    // Body succeeded, cleanup failed -> cleanup error propagates.
+    let mut cleanup = CleanupErrors::default();
+    cleanup.record::<()>(Ok(()));
+    cleanup.record::<()>(Err(Error::fail("restore mode failed")));
+    cleanup.record::<()>(Err(Error::fail("second cleanup error")));
+    let err = finish_with_cleanup(Ok("body ok"), cleanup.into_result()).unwrap_err();
+    assert_eq!(err.to_string(), "restore mode failed");
+
+    // Body failed and cleanup also failed -> body error is preserved.
+    let err2 = finish_with_cleanup::<&str>(
+        Err(Error::fail("body broke")),
+        Err(Error::fail("cleanup also broke")),
+    )
+    .unwrap_err();
+    assert_eq!(err2.to_string(), "body broke");
+
+    // End-to-end through CheckRunner: cleanup failure turns check into FAIL.
+    let dir = temp_dir("cleanup-runner");
+    let results = dir.join("results.txt");
+    let times = dir.join("check-times.txt");
+    let mut runner =
+        CheckRunner::new(results.clone(), times, dir.clone(), vec![], 1, None).unwrap();
+    runner
+        .run_check("cleanup-fails", &[], None, |_| {
+            finish_with_cleanup(
+                Ok("body passed".to_string()),
+                Err(Error::fail("failed to restore Standard mode")),
+            )
+        })
+        .unwrap();
+    assert!(!runner.has_passed("cleanup-fails"));
+    let text = fs::read_to_string(&results).unwrap();
+    assert_eq!(
+        text.trim(),
+        "FAIL cleanup-fails: failed to restore Standard mode"
+    );
+
+    // Writing results to an unwritable path (a directory) returns Err instead of silently dropping it.
+    assert!(write_result(&dir, "PASS", "x", "").is_err());
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn check_runner_catches_panics_and_continues() {
+    let dir = temp_dir("panic-recover");
+    let results = dir.join("results.txt");
+    let times = dir.join("check-times.txt");
+    let mut runner =
+        CheckRunner::new(results.clone(), times.clone(), dir.clone(), vec![], 1, None).unwrap();
+
+    runner
+        .run_check("panics", &[], None, |_| -> crate::adb::Result<String> {
+            panic!("missing key in dump");
+        })
+        .unwrap();
+    runner
+        .run_check("after-panic", &[], None, |_| Ok("still runs".into()))
+        .unwrap();
+
+    assert!(!runner.has_passed("panics"));
+    assert!(runner.has_passed("after-panic"));
+    let lines: Vec<String> = fs::read_to_string(&results)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        lines,
+        vec![
+            "FAIL panics: panic: missing key in dump",
+            "PASS after-panic: still runs",
+        ]
+    );
+    let times_text = fs::read_to_string(&times).unwrap();
+    assert!(times_text.contains("panics: "));
+    assert!(times_text.contains("after-panic: "));
+
+    // SequentialRunner also catches panics and skips subsequent steps.
+    let seq_results = dir.join("seq-panic.txt");
+    let mut seq = SequentialRunner::new("update", seq_results.clone(), dir.clone());
+    seq.run_check("boom", None, || -> crate::adb::Result<String> {
+        panic!("boom-msg");
+    })
+    .unwrap();
+    seq.run_check("next", None, || Ok("nope".into())).unwrap();
+    let seq_lines: Vec<String> = fs::read_to_string(&seq_results)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        seq_lines,
+        vec![
+            "FAIL update-boom: panic: boom-msg",
+            "SKIP update-next: after boom failed",
+        ]
+    );
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn compare_settings_retries_transient_ui_dump_failures() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let dir = temp_dir("settings-retry");
+    let counter = dir.join("count");
+    let fake_adb = dir.join("adb");
+    fs::write(&counter, "0").unwrap();
+    fs::write(
+        &fake_adb,
+        format!(
+            r#"#!/bin/sh
+if [ "$1" = "-s" ]; then shift 2; fi
+if [ "$1" = "shell" ] && [ "$2" = "uiautomator" ]; then
+    n=$(cat "{cnt}")
+    n=$((n + 1))
+    echo "$n" > "{cnt}"
+    if [ "$n" -eq 1 ]; then
+        echo "ERROR: could not get idle state." >&2
+        exit 1
+    fi
+    exit 0
+fi
+if [ "$1" = "shell" ] && [ "$2" = "cat" ]; then
+    n=$(cat "{cnt}")
+    if [ "$n" -eq 2 ]; then
+        echo "no xml yet"
+        exit 0
+    fi
+    printf '<hierarchy><node text="About" bounds="[10,20][310,120]" /></hierarchy>\n'
+    exit 0
+fi
+exit 0
+"#,
+            cnt = counter.display()
+        ),
+    )
+    .unwrap();
+    let mut perms = fs::metadata(&fake_adb).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&fake_adb, perms).unwrap();
+
+    let adb = Adb::with_bin(&fake_adb, "emu-retry", None);
+    let bounds = compare_settings::wait_for_label_with_interval(
+        &adb,
+        "About",
+        5,
+        Duration::from_millis(10),
+    )
+    .expect("should recover after transient dump errors");
+    assert_eq!(
+        bounds,
+        Bounds {
+            left: 10,
+            top: 20,
+            right: 310,
+            bottom: 120
+        }
+    );
+    assert_eq!(fs::read_to_string(&counter).unwrap().trim(), "3");
 
     let _ = fs::remove_dir_all(dir);
 }

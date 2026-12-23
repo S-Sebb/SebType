@@ -2,7 +2,7 @@ use std::fmt;
 use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -122,7 +122,7 @@ impl Adb {
         &self.serial
     }
 
-    pub fn run_bytes(&self, args: &[&str], timeout: Duration, check: bool) -> Result<Vec<u8>> {
+    fn exec_raw(&self, args: &[&str], timeout: Duration) -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
         let mut child = Command::new(&self.adb_bin)
             .arg("-s")
             .arg(&self.serial)
@@ -172,74 +172,29 @@ impl Adb {
 
         let stdout = stdout_handle.join().unwrap_or_default();
         let stderr = stderr_handle.join().unwrap_or_default();
+        Ok((status, stdout, stderr))
+    }
 
+    pub fn run_bytes(&self, args: &[&str], timeout: Duration, check: bool) -> Result<Vec<u8>> {
+        let (status, stdout, stderr) = self.exec_raw(args, timeout)?;
         if !status.success() && check {
             let err_text = String::from_utf8_lossy(&stderr);
             let out_text = String::from_utf8_lossy(&stdout);
             let detail = if !err_text.trim().is_empty() {
-                err_text.trim().to_string()
+                err_text.trim()
             } else {
-                out_text.trim().to_string()
+                out_text.trim()
             };
             return Err(Error::fail(format!(
                 "adb {} failed: {detail}",
                 args.join(" ")
             )));
         }
-
         Ok(stdout)
     }
 
     pub fn run(&self, args: &[&str], timeout: Duration, check: bool) -> Result<String> {
-        let mut child = Command::new(&self.adb_bin)
-            .arg("-s")
-            .arg(&self.serial)
-            .args(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| Error::fail(format!("failed to spawn {}: {e}", self.adb_bin.display())))?;
-
-        let mut stdout_pipe = child.stdout.take().expect("piped stdout");
-        let mut stderr_pipe = child.stderr.take().expect("piped stderr");
-
-        let stdout_handle = thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = stdout_pipe.read_to_end(&mut buf);
-            buf
-        });
-        let stderr_handle = thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = stderr_pipe.read_to_end(&mut buf);
-            buf
-        });
-
-        let deadline = Instant::now() + timeout;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(st)) => break st,
-                Ok(None) => {
-                    if Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(Error::fail(format!(
-                            "adb {} timed out after {}s",
-                            args.join(" "),
-                            timeout.as_secs()
-                        )));
-                    }
-                    thread::sleep(Duration::from_millis(20));
-                }
-                Err(e) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Error::fail(format!("adb wait failed: {e}")));
-                }
-            }
-        };
-
-        let stdout_bytes = stdout_handle.join().unwrap_or_default();
-        let stderr_bytes = stderr_handle.join().unwrap_or_default();
+        let (status, stdout_bytes, stderr_bytes) = self.exec_raw(args, timeout)?;
         let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
         let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
 

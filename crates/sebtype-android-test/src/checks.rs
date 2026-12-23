@@ -1,10 +1,53 @@
+use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::adb::{Adb, Error, Result};
+
+/// Preserves Python's `try ... finally` error semantics:
+/// if the check body failed, returns the body error; otherwise returns the cleanup error if any.
+pub fn finish_with_cleanup<T>(body: Result<T>, cleanup: Result<()>) -> Result<T> {
+    match (body, cleanup) {
+        (Err(e), _) => Err(e),
+        (Ok(_), Err(e)) => Err(e),
+        (Ok(val), Ok(())) => Ok(val),
+    }
+}
+
+/// Accumulates the first cleanup error across multiple unconditional cleanup steps.
+#[derive(Default)]
+pub struct CleanupErrors(Option<Error>);
+
+impl CleanupErrors {
+    pub fn record<T>(&mut self, res: Result<T>) {
+        if let Err(e) = res {
+            if self.0.is_none() {
+                self.0 = Some(e);
+            }
+        }
+    }
+
+    pub fn into_result(self) -> Result<()> {
+        match self.0 {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+}
+
+fn panic_payload_message(payload: Box<dyn Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unexpected panic".to_string()
+    }
+}
 
 /// Formats a single result line: `STATUS name` or `STATUS name: detail`.
 pub fn format_result_line(status: &str, name: &str, detail: &str) -> String {
@@ -15,18 +58,19 @@ pub fn format_result_line(status: &str, name: &str, detail: &str) -> String {
     }
 }
 
-/// Prints a result line to stdout and appends it to `results_path`.
-pub fn write_result(results_path: &Path, status: &str, name: &str, detail: &str) {
+/// Prints a result line to stdout and appends it to `results_path`, propagating I/O errors.
+pub fn write_result(results_path: &Path, status: &str, name: &str, detail: &str) -> Result<()> {
     let line = format_result_line(status, name, detail);
     println!("{line}");
     let _ = std::io::stdout().flush();
-    if let Ok(mut f) = OpenOptions::new()
+    let mut f = OpenOptions::new()
         .create(true)
         .append(true)
         .open(results_path)
-    {
-        let _ = writeln!(f, "{line}");
-    }
+        .map_err(|e| Error::fail(format!("failed to open {}: {e}", results_path.display())))?;
+    writeln!(f, "{line}")
+        .map_err(|e| Error::fail(format!("failed to write {}: {e}", results_path.display())))?;
+    Ok(())
 }
 
 /// Parses `SEBTYPE_CHECKS` into non-empty comma-separated prefixes.
@@ -84,7 +128,7 @@ pub fn resolve_wanted(
 }
 
 /// Stateful check runner with dependency skipping, `SEBTYPE_CHECKS` filtering, `SEBTYPE_REPEAT`,
-/// `check-times.txt` timing, and per-failure logcat capture.
+/// `check-times.txt` timing, panic containment (`catch_unwind`), and per-failure logcat capture.
 pub struct CheckRunner {
     results_path: PathBuf,
     times_path: PathBuf,
@@ -132,27 +176,37 @@ impl CheckRunner {
         self.passed.contains(name)
     }
 
-    pub fn record_result(&self, status: &str, name: &str, detail: &str) {
-        write_result(&self.results_path, status, name, detail);
+    pub fn record_result(&self, status: &str, name: &str, detail: &str) -> Result<()> {
+        write_result(&self.results_path, status, name, detail)
     }
 
-    fn append_time(&self, text: &str) {
-        if let Ok(mut f) = OpenOptions::new()
+    fn append_time(&self, text: &str) -> Result<()> {
+        let mut f = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.times_path)
-        {
-            let _ = f.write_all(text.as_bytes());
-        }
+            .map_err(|e| Error::fail(format!("failed to open {}: {e}", self.times_path.display())))?;
+        f.write_all(text.as_bytes())
+            .map_err(|e| Error::fail(format!("failed to write {}: {e}", self.times_path.display())))?;
+        Ok(())
     }
 
     /// Runs a single check if selected and its `needs` have passed.
-    pub fn run_check<F>(&mut self, name: &str, needs: &[&str], adb: Option<&Adb>, mut f: F)
+    ///
+    /// Check failures and unexpected panics are recorded as `FAIL` (with logcat capture) so
+    /// subsequent checks still run. Returns `Err` only if writing results/times fails.
+    pub fn run_check<F>(
+        &mut self,
+        name: &str,
+        needs: &[&str],
+        adb: Option<&Adb>,
+        mut f: F,
+    ) -> Result<()>
     where
         F: FnMut(&HashSet<String>) -> Result<String>,
     {
         if !self.is_wanted(name) {
-            return;
+            return Ok(());
         }
         let missing: Vec<&str> = needs
             .iter()
@@ -160,8 +214,8 @@ impl CheckRunner {
             .filter(|n| !self.passed.contains(*n))
             .collect();
         if !missing.is_empty() {
-            self.record_result("SKIP", name, &format!("needs {}", missing.join(", ")));
-            return;
+            self.record_result("SKIP", name, &format!("needs {}", missing.join(", ")))?;
+            return Ok(());
         }
 
         let runs = if self
@@ -180,21 +234,27 @@ impl CheckRunner {
             } else {
                 String::new()
             };
-            self.append_time(&format!("{name}{of}: "));
+            self.append_time(&format!("{name}{of}: "))?;
             let start = Instant::now();
-            match f(&self.passed) {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| f(&self.passed))) {
+                Ok(res) => res,
+                Err(payload) => Err(Error::fail(format!(
+                    "panic: {}",
+                    panic_payload_message(payload)
+                ))),
+            };
+            self.append_time(&format!("{:.0} s\n", start.elapsed().as_secs_f64()))?;
+
+            match outcome {
                 Ok(detail) => {
-                    self.append_time(&format!("{:.0} s\n", start.elapsed().as_secs_f64()));
                     self.passed.insert(name.to_string());
-                    self.record_result("PASS", name, &format!("{detail}{of}"));
+                    self.record_result("PASS", name, &format!("{detail}{of}"))?;
                 }
                 Err(Error::Skip(detail)) => {
-                    self.append_time(&format!("{:.0} s\n", start.elapsed().as_secs_f64()));
-                    self.record_result("SKIP", name, &format!("{detail}{of}"));
+                    self.record_result("SKIP", name, &format!("{detail}{of}"))?;
                 }
                 Err(Error::Fail(msg)) => {
-                    self.append_time(&format!("{:.0} s\n", start.elapsed().as_secs_f64()));
-                    self.record_result("FAIL", name, &format!("{msg}{of}"));
+                    self.record_result("FAIL", name, &format!("{msg}{of}"))?;
                     if let Some(adb) = adb {
                         let suffix = if runs > 1 {
                             format!("-{run}")
@@ -209,6 +269,7 @@ impl CheckRunner {
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -230,7 +291,7 @@ impl SequentialRunner {
         }
     }
 
-    pub fn run_check<F>(&mut self, name: &str, adb: Option<&Adb>, f: F)
+    pub fn run_check<F>(&mut self, name: &str, adb: Option<&Adb>, f: F) -> Result<()>
     where
         F: FnOnce() -> Result<String>,
     {
@@ -245,19 +306,26 @@ impl SequentialRunner {
                 "SKIP",
                 &full_name,
                 &format!("after {failed} failed"),
-            );
-            return;
+            )?;
+            return Ok(());
         }
-        match f() {
+        let outcome = match catch_unwind(AssertUnwindSafe(f)) {
+            Ok(res) => res,
+            Err(payload) => Err(Error::fail(format!(
+                "panic: {}",
+                panic_payload_message(payload)
+            ))),
+        };
+        match outcome {
             Ok(detail) => {
-                write_result(&self.results_path, "PASS", &full_name, &detail);
+                write_result(&self.results_path, "PASS", &full_name, &detail)?;
             }
             Err(Error::Skip(detail)) => {
-                write_result(&self.results_path, "SKIP", &full_name, &detail);
+                write_result(&self.results_path, "SKIP", &full_name, &detail)?;
             }
             Err(Error::Fail(msg)) => {
                 self.first_failed = Some(name.to_string());
-                write_result(&self.results_path, "FAIL", &full_name, &msg);
+                write_result(&self.results_path, "FAIL", &full_name, &msg)?;
                 if let Some(adb) = adb {
                     if let Ok(dump) = adb.logcat_dump() {
                         let _ = std::fs::write(self.logdir.join(format!("{name}.logcat")), dump);
@@ -265,5 +333,6 @@ impl SequentialRunner {
                 }
             }
         }
+        Ok(())
     }
 }

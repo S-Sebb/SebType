@@ -45,7 +45,13 @@ check() { # name, command...; timeout T seconds (default 180); only if SEBTYPE_C
 
 # Preflight
 [[ -x $adb ]] || { echo "preflight: adb missing in $sdk"; exit 1; }
-if ! command -v cargo >/dev/null 2>&1 && [[ -x $SEBTYPE_ANDROID_RUST/bin/cargo ]]; then
+apk=$(android/build.sh release 2> "$out/build.log" | tail -1)
+[[ -f $apk ]] || { echo "preflight: release build failed, see $out/build.log"; exit 1; }
+if ! command -v cargo >/dev/null 2>&1; then
+  if [[ ! -x $SEBTYPE_ANDROID_RUST/bin/cargo ]]; then
+    tools/android-tools.sh --rust-only > "$out/rust-tools.log" 2>&1 ||
+      { echo "preflight: rust toolchain install failed, see $out/rust-tools.log"; exit 1; }
+  fi
   export PATH="$SEBTYPE_ANDROID_RUST/bin:$PATH"
 fi
 CARGO_BUILD_JOBS="$BUILD_JOBS" cargo build --profile ci-test --locked -p sebtype-android-test > "$out/android-test-build.log" 2>&1 ||
@@ -53,8 +59,6 @@ CARGO_BUILD_JOBS="$BUILD_JOBS" cargo build --profile ci-test --locked -p sebtype
 android_test=${CARGO_TARGET_DIR:-target}/ci-test/sebtype-android-test
 [[ $android_test == /* ]] || android_test=$PWD/$android_test
 [[ -x $android_test ]] || { echo "preflight: sebtype-android-test binary missing at $android_test"; exit 1; }
-apk=$(android/build.sh release 2> "$out/build.log" | tail -1)
-[[ -f $apk ]] || { echo "preflight: release build failed, see $out/build.log"; exit 1; }
 # update-from-futo-app installs the release over MAIN_APK, so it must be the later version.
 if [[ -n ${MAIN_APK:-} ]]; then
   code() { "$bt/aapt2" dump badging "$1" | grep -o "versionCode='[0-9]*'" | tr -dc 0-9; }

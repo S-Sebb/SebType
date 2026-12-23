@@ -148,6 +148,7 @@ fn handle_connection(
     requests: &Mutex<Vec<RecordedRequest>>,
 ) -> std::io::Result<()> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request_line = String::new();
     if reader.read_line(&mut request_line)? == 0 {
@@ -547,26 +548,26 @@ pub fn run(debug_apk: &Path, results_path: &Path, logdir: &Path) -> Result<()> {
             results_path.to_path_buf(),
             logdir.to_path_buf(),
         );
-        runner.run_check("install", Some(&adb), || ctx.install());
+        runner.run_check("install", Some(&adb), || ctx.install())?;
         runner.run_check("about-asks-to-notify", Some(&adb), || {
             ctx.about_asks_to_notify()
-        });
-        runner.run_check("about-entries", Some(&adb), || ctx.about_entries());
-        runner.run_check("check-now-finds", Some(&adb), || ctx.check_now_finds());
-        runner.run_check("home-card", Some(&adb), || ctx.home_card());
+        })?;
+        runner.run_check("about-entries", Some(&adb), || ctx.about_entries())?;
+        runner.run_check("check-now-finds", Some(&adb), || ctx.check_now_finds())?;
+        runner.run_check("home-card", Some(&adb), || ctx.home_card())?;
         runner.run_check("request-sends-nothing-else", Some(&adb), || {
             ctx.request_sends_nothing_else()
-        });
+        })?;
         runner.run_check("daily-notification", Some(&adb), || {
             ctx.daily_notification()
-        });
-        runner.run_check("process-dies", Some(&adb), || ctx.process_dies());
+        })?;
+        runner.run_check("process-dies", Some(&adb), || ctx.process_dies())?;
         runner.run_check("notification-asks-to-allow", Some(&adb), || {
             ctx.notification_asks_to_allow()
-        });
+        })?;
         runner.run_check("allowed-opens-installer", Some(&adb), || {
             ctx.allowed_opens_installer()
-        });
+        })?;
         Ok(())
     })();
 

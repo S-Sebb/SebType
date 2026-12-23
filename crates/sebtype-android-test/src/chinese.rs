@@ -9,7 +9,9 @@ use regex::Regex;
 use serde_json::{json, Value};
 
 use crate::adb::{wait_for, Adb, Error, Result};
-use crate::checks::{parse_prefixes, resolve_wanted, CheckRunner, CheckSpec};
+use crate::checks::{
+    finish_with_cleanup, parse_prefixes, resolve_wanted, CheckRunner, CheckSpec, CleanupErrors,
+};
 use crate::image::encode_solid_rgb_png;
 use crate::keyboard::{
     KeyboardDriver, ALL_ACTIONS, APPLY, CLIPBOARD_ACTION, CLIPBOARD_SEARCH, CLOSE_BAR,
@@ -203,6 +205,19 @@ fn first_n(v: &[String], n: usize) -> &[String] {
 
 fn is_han(ch: char) -> bool {
     ('\u{4e00}'..='\u{9fff}').contains(&ch)
+}
+
+fn require_spot(spots: &HashMap<String, (i32, i32)>, label: &str) -> Result<(i32, i32)> {
+    spots
+        .get(label)
+        .copied()
+        .ok_or_else(|| Error::fail(format!("key {label:?} not found on keyboard")))
+}
+
+fn require_char_key(keys: &HashMap<char, (i32, i32, i32)>, ch: char) -> Result<(i32, i32)> {
+    keys.get(&ch)
+        .map(|&(x, y, _)| (x, y))
+        .ok_or_else(|| Error::fail(format!("key {ch:?} not found on keyboard")))
 }
 
 impl ChineseSuite {
@@ -447,7 +462,12 @@ impl ChineseSuite {
             Some(di) => dan
                 .iter()
                 .copied()
-                .filter(|c| got.iter().position(|g| g == c).unwrap() > di)
+                .filter(|c| {
+                    got.iter()
+                        .position(|g| g == c)
+                        .map(|p| p > di)
+                        .unwrap_or(false)
+                })
                 .collect(),
             None => Vec::new(),
         };
@@ -1347,11 +1367,14 @@ impl ChineseSuite {
             }
             self.drv.candidates_for("tesutogo", false, None)
         })();
-        let _ = self
+        let del_res = self
             .drv
             .adb
-            .root(&format!("content delete --uri {WORDS} --where \"word='SebType語'\""));
-        let got = match res {
+            .root(&format!(
+                "content delete --uri {WORDS} --where \"word='SebType語'\""
+            ))
+            .map(|_| ());
+        let got = match finish_with_cleanup(res, del_res) {
             Ok(g) => g,
             Err(e) => {
                 let crashes = self.sebtype_crashes().unwrap_or(0);
@@ -1456,8 +1479,12 @@ impl ChineseSuite {
                 Duration::from_secs(2),
             )
         })();
-        let _ = self.drv.adb.root("atrace --async_stop > /dev/null");
-        let loads = res?;
+        let stop_res = self
+            .drv
+            .adb
+            .root("atrace --async_stop > /dev/null")
+            .map(|_| ());
+        let loads = finish_with_cleanup(res, stop_res)?;
         let log = self.drv.logcat()?;
         if let Some(line) = log.lines().find(|l| l.contains("sebtype-lm:")) {
             return Err(Error::fail(format!(
@@ -1933,11 +1960,19 @@ impl ChineseSuite {
             .filter_map(|n| n.center().map(|c| (n.label().to_string(), c)))
             .collect();
         let image = IMAGE_CLIP.iter().find_map(|i| shown.get(*i).copied());
-        let new_pt = shown.get(&new).copied().unwrap();
-        if shown.contains_key("null")
-            || image.is_none()
-            || image.unwrap().1 < new_pt.1
-        {
+        let Some(new_pt) = shown.get(&new).copied() else {
+            return Err(Error::fail(format!(
+                "today's history has no bounds for {new}: {:?}",
+                listed(&ns)
+            )));
+        };
+        let Some(img_pt) = image else {
+            return Err(Error::fail(format!(
+                "today's history shows {:?}, top to bottom",
+                listed(&ns)
+            )));
+        };
+        if shown.contains_key("null") || img_pt.1 < new_pt.1 {
             return Err(Error::fail(format!(
                 "today's history shows {:?}, top to bottom",
                 listed(&ns)
@@ -1946,7 +1981,6 @@ impl ChineseSuite {
         let mut ns_after = ns;
         let mut shown_after = shown;
         if !shown_after.contains_key(&old) {
-            let img_pt = image.unwrap();
             self.drv
                 .adb
                 .input_swipe(img_pt.0, img_pt.1, img_pt.0, new_pt.1, 600)?;
@@ -1959,7 +1993,12 @@ impl ChineseSuite {
         }
         let image2 = IMAGE_CLIP.iter().find_map(|i| shown_after.get(*i).copied());
         let old_pt = shown_after.get(&old).copied();
-        if old_pt.is_none() || image2.map(|im| im.1 > old_pt.unwrap().1).unwrap_or(false) {
+        let out_of_order = match (old_pt, image2) {
+            (None, _) => true,
+            (Some(op), Some(im)) => im.1 > op.1,
+            (Some(_), None) => false,
+        };
+        if out_of_order {
             return Err(Error::fail(format!(
                 "today's history shows {:?} after a scroll",
                 listed(&ns_after)
@@ -2023,8 +2062,8 @@ impl ChineseSuite {
             self.types_letters()?;
             Ok(format!("keys {} of {w} px, typing works", f.width()))
         })();
-        let _ = self.set_mode("Standard");
-        res
+        let cleanup = self.set_mode("Standard").map(|_| ());
+        finish_with_cleanup(res, cleanup)
     }
 
     fn caps_lock(&mut self) -> Result<String> {
@@ -2126,8 +2165,8 @@ impl ChineseSuite {
             self.types_letters()?;
             Ok(format!("t to y {gap} px, a key {unit} px"))
         })();
-        let _ = self.set_mode("Standard");
-        res
+        let cleanup = self.set_mode("Standard").map(|_| ());
+        finish_with_cleanup(res, cleanup)
     }
 
     fn modes_floating(&mut self) -> Result<String> {
@@ -2144,8 +2183,8 @@ impl ChineseSuite {
             self.types_letters()?;
             Ok(format!("{} of {w} px wide, typing works", f.width()))
         })();
-        let _ = self.set_mode("Standard");
-        res
+        let cleanup = self.set_mode("Standard").map(|_| ());
+        finish_with_cleanup(res, cleanup)
     }
 
     fn modes_height(&mut self) -> Result<String> {
@@ -2184,7 +2223,7 @@ impl ChineseSuite {
         self.drv.open_field(None, None, false)?;
         self.drv.type_text("good day ")?;
         let k = self.drv.key_spots()?;
-        let unit = k["w"].0 - k["q"].0;
+        let unit = require_spot(&k, "w")?.0 - require_spot(&k, "q")?.0;
         self.drv.swipe_key("Space", -2 * unit)?;
         self.drv.type_text("x")?;
         let got = self.drv.field_text()?;
@@ -2201,7 +2240,7 @@ impl ChineseSuite {
         self.drv.open_field(None, None, false)?;
         self.drv.type_text("one two three")?;
         let k = self.drv.key_spots()?;
-        let unit = k["w"].0 - k["q"].0;
+        let unit = require_spot(&k, "w")?.0 - require_spot(&k, "q")?.0;
         self.drv.swipe_key("Delete", -((1.6 * unit as f64) as i32))?;
         let got = self.drv.field_text()?;
         let lower = got.to_lowercase();
@@ -2216,9 +2255,9 @@ impl ChineseSuite {
     fn slide_to_letter(&mut self) -> Result<String> {
         self.drv.to_english()?;
         let k = self.drv.key_spots()?;
-        let (qx, y) = k["q"];
-        let (wx, _) = k["w"];
-        let (ex, _) = k["e"];
+        let (qx, y) = require_spot(&k, "q")?;
+        let (wx, _) = require_spot(&k, "w")?;
+        let (ex, _) = require_spot(&k, "e")?;
         let edge = (qx + wx) / 2;
         let dp = self.drv.screen_density()?;
         let cases: Vec<(&str, i32, Vec<i32>, &str, i32, &str)> = vec![
@@ -2293,7 +2332,7 @@ impl ChineseSuite {
             )?;
             self.drv.tap_label(QUICK_CLIP, 10)?;
             let k = self.drv.key_spots()?;
-            let unit = k["w"].0 - k["q"].0;
+            let unit = require_spot(&k, "w")?.0 - require_spot(&k, "q")?.0;
             self.drv.swipe_key("Delete", -((0.6 * unit as f64) as i32))?;
             let after = self.drv.field_text()?;
             if after != left {
@@ -2313,8 +2352,12 @@ impl ChineseSuite {
         let cap = re
             .captures(&wm)
             .ok_or_else(|| Error::fail(format!("no Physical size in {wm}")))?;
-        let w: i32 = cap[1].parse().unwrap();
-        let h: i32 = cap[2].parse().unwrap();
+        let w: i32 = cap[1]
+            .parse()
+            .map_err(|e| Error::fail(format!("invalid screen width in wm size: {e}")))?;
+        let h: i32 = cap[2]
+            .parse()
+            .map_err(|e| Error::fail(format!("invalid screen height in wm size: {e}")))?;
         let res = (|| -> Result<String> {
             self.set_mode("Floating")?;
             let ns = self.drv.nodes()?;
@@ -2341,24 +2384,29 @@ impl ChineseSuite {
                 .drv
                 .keyboard_frame
                 .ok_or_else(|| Error::fail("no keyboard frame"))?;
-            if handle.is_none() || handle.unwrap().top < 0 || f.bottom > short {
+            let Some(hb) = handle else {
                 return Err(Error::fail(format!(
-                    "in a {short} px screen the handle is at {:?}, the keys end at {} px",
-                    handle.map(|b| b.top),
+                    "in a {short} px screen the handle is at None, the keys end at {} px",
                     f.bottom
+                )));
+            };
+            if hb.top < 0 || f.bottom > short {
+                return Err(Error::fail(format!(
+                    "in a {short} px screen the handle is at Some({}), the keys end at {} px",
+                    hb.top, f.bottom
                 )));
             }
             self.types_letters()?;
             Ok(format!(
                 "handle at {} px, keys end at {} of {short} px, typing works",
-                handle.unwrap().top,
-                f.bottom
+                hb.top, f.bottom
             ))
         })();
-        let _ = self.drv.adb.shell(&["wm", "size", "reset"]);
+        let mut cleanup = CleanupErrors::default();
+        cleanup.record(self.drv.adb.shell(&["wm", "size", "reset"]));
         thread::sleep(Duration::from_secs(3));
-        let _ = self.set_mode("Standard");
-        res
+        cleanup.record(self.set_mode("Standard"));
+        finish_with_cleanup(res, cleanup.into_result())
     }
 
     fn talkback_reaches(&self, framed: bool) -> Result<()> {
@@ -2427,20 +2475,18 @@ impl ChineseSuite {
         let above = b.get("Delete").copied();
         let symbols = b.get("Symbols").copied();
         let tall = above.map(|a| a.height());
-        let bad = match (above, symbols, space, tall) {
-            (Some(_), Some(sym), Some(sp), Some(t)) => {
-                [sym, sp]
+        match (above, symbols, space, tall) {
+            (Some(_), Some(sym), Some(sp), Some(t))
+                if ![sym, sp]
                     .iter()
-                    .any(|k| k.bottom > window || (k.height() - t).abs() > 2)
+                    .any(|k| k.bottom > window || (k.height() - t).abs() > 2) =>
+            {
+                Ok(sp)
             }
-            _ => true,
-        };
-        if bad {
-            return Err(Error::fail(format!(
+            _ => Err(Error::fail(format!(
                 "in a {window} px window the bottom row isn't whole: Delete {above:?}, Symbols {symbols:?}, Space {space:?}"
-            )));
+            ))),
         }
-        Ok(space.unwrap())
     }
 
     fn rotate(&self, quarter: i32) -> Result<()> {
@@ -2579,15 +2625,16 @@ impl ChineseSuite {
             ))
         })();
 
-        let _ = self.drv.adb.shell(&["cmd", "uimode", "night", &uimode]);
-        let cleanup_res = (|| -> Result<()> {
+        let mut cleanup = CleanupErrors::default();
+        cleanup.record(self.drv.adb.shell(&["cmd", "uimode", "night", &uimode]));
+        cleanup.record((|| -> Result<()> {
             self.rotate(1)?;
             self.set_mode("Standard")?;
             self.rotate(0)?;
             self.tap_reset()?;
             self.set_mode("Standard")?;
             Ok(())
-        })();
+        })());
         let user_rot = if matches!(turned.as_str(), "0" | "1" | "2" | "3") {
             turned.as_str()
         } else {
@@ -2598,22 +2645,20 @@ impl ChineseSuite {
         } else {
             "0"
         };
-        let _ = self
-            .drv
-            .adb
-            .shell(&["settings", "put", "system", "user_rotation", user_rot]);
-        let _ = self
-            .drv
-            .adb
-            .shell(&["settings", "put", "system", "accelerometer_rotation", accel]);
+        cleanup.record(
+            self.drv
+                .adb
+                .shell(&["settings", "put", "system", "user_rotation", user_rot]),
+        );
+        cleanup.record(self.drv.adb.shell(&[
+            "settings",
+            "put",
+            "system",
+            "accelerometer_rotation",
+            accel,
+        ]));
 
-        match res {
-            Err(e) => Err(e),
-            Ok(msg) => {
-                cleanup_res?;
-                Ok(msg)
-            }
-        }
+        finish_with_cleanup(res, cleanup.into_result())
     }
 
     fn floating_short_window(&mut self) -> Result<String> {
@@ -2634,8 +2679,7 @@ impl ChineseSuite {
                 .keyboard_frame
                 .ok_or_else(|| Error::fail("no keyboard frame"))?;
             let handle = self.drv.node(MOVE_KEYBOARD)?.and_then(|n| n.bounds);
-            if handle.is_none()
-                || handle.unwrap().top < 0
+            if handle.map(|b| b.top < 0).unwrap_or(true)
                 || f2.height() >= tall
                 || f2.width() > small
             {
@@ -2714,7 +2758,11 @@ impl ChineseSuite {
                 self.drv.screenshot("floating-tiny-window.png")?;
                 self.drv.open_field(None, None, false)?;
                 let tiny_space = self.bottom_row_whole(tiny)?;
-                let tiny_keys = self.drv.keyboard_frame.unwrap().height();
+                let tiny_keys = self
+                    .drv
+                    .keyboard_frame
+                    .ok_or_else(|| Error::fail("no keyboard frame in tiny window"))?
+                    .height();
                 self.drv.screenshot("floating-tiny-window-keys.png")?;
                 if tiny_keys < least {
                     return Err(Error::fail(format!(
@@ -2724,8 +2772,8 @@ impl ChineseSuite {
                 self.types_letters()?;
                 Ok((tiny_keys, tiny_space))
             })();
-            let _ = self.set_mode("Standard");
-            let (tiny_keys, tiny_space) = tiny_res?;
+            let tiny_cleanup = self.set_mode("Standard").map(|_| ());
+            let (tiny_keys, tiny_space) = finish_with_cleanup(tiny_res, tiny_cleanup)?;
             Ok(format!(
                 "keys {wide}x{tall} px; {}x{} px within a {small}x{short} px window (Space {space:?}), typing works; after Wider and Taller at its edges {}x{} px in the full window; narrowed there to {} px, then {}x{} px in the full window; in {tiny} px the keys aside under Keyboard Modes, then {tiny_keys} px with Space {tiny_space:?}, typing works",
                 f2.width(),
@@ -2737,11 +2785,12 @@ impl ChineseSuite {
                 f5.height()
             ))
         })();
-        let _ = self.drv.adb.shell(&["wm", "size", "reset"]);
+        let mut cleanup = CleanupErrors::default();
+        cleanup.record(self.drv.adb.shell(&["wm", "size", "reset"]));
         thread::sleep(Duration::from_secs(3));
-        let _ = self.tap_reset();
-        let _ = self.set_mode("Standard");
-        res
+        cleanup.record(self.tap_reset());
+        cleanup.record(self.set_mode("Standard"));
+        finish_with_cleanup(res, cleanup.into_result())
     }
 
     fn globe_list_narrow(&mut self) -> Result<String> {
@@ -2806,7 +2855,11 @@ impl ChineseSuite {
                         f.left, f.right
                     )));
                 }
-                let r0 = rows[0].unwrap();
+                let Some(r0) = rows[0] else {
+                    return Err(Error::fail(format!(
+                        "{mode}: missing first row in globe list"
+                    )));
+                };
                 got.push(format!(
                     "{mode}: keys {}..{}, rows {}..{} from y {}",
                     f.left, f.right, r0.left, r0.right, r0.top
@@ -2815,8 +2868,8 @@ impl ChineseSuite {
             }
             Ok(got.join("; "))
         })();
-        let _ = self.set_mode("Standard");
-        res
+        let cleanup = self.set_mode("Standard").map(|_| ());
+        finish_with_cleanup(res, cleanup)
     }
 
     fn floating_narrowest(&mut self) -> Result<String> {
@@ -2899,9 +2952,10 @@ impl ChineseSuite {
                 f2.width()
             ))
         })();
-        let _ = self.tap_reset();
-        let _ = self.set_mode("Standard");
-        res
+        let mut cleanup = CleanupErrors::default();
+        cleanup.record(self.tap_reset());
+        cleanup.record(self.set_mode("Standard"));
+        finish_with_cleanup(res, cleanup.into_result())
     }
 
     fn floating_resize_edge(&mut self) -> Result<String> {
@@ -2944,11 +2998,12 @@ impl ChineseSuite {
                 f3.width()
             ))
         })();
-        let _ = self.drv.adb.shell(&["wm", "size", "reset"]);
+        let mut cleanup = CleanupErrors::default();
+        cleanup.record(self.drv.adb.shell(&["wm", "size", "reset"]));
         thread::sleep(Duration::from_secs(3));
-        let _ = self.tap_reset();
-        let _ = self.set_mode("Standard");
-        res
+        cleanup.record(self.tap_reset());
+        cleanup.record(self.set_mode("Standard"));
+        finish_with_cleanup(res, cleanup.into_result())
     }
 
     fn picked_suggestion_period(&mut self) -> Result<String> {
@@ -3019,10 +3074,14 @@ impl ChineseSuite {
             let shortcut = self.drv.candidates_for(SHORTCUT, false, None)?;
             Ok((got, shortcut))
         })();
-        let _ = self.drv.adb.root(&format!(
-            "content delete --uri {WORDS} --where \"word='zorblax' OR word='{SHORTCUT_PHRASE}'\""
-        ));
-        let (got, shortcut) = res?;
+        let del_res = self
+            .drv
+            .adb
+            .root(&format!(
+                "content delete --uri {WORDS} --where \"word='zorblax' OR word='{SHORTCUT_PHRASE}'\""
+            ))
+            .map(|_| ());
+        let (got, shortcut) = finish_with_cleanup(res, del_res)?;
         if !got.iter().any(|c| c.eq_ignore_ascii_case("zorblax")) {
             return Err(Error::fail(format!(
                 "zorbl -> {:?}, without the personal word zorblax",
@@ -3289,9 +3348,10 @@ impl ChineseSuite {
             }
             Ok((line, got))
         })();
-        let _ = self.drv.stop_keyboard();
-        let _ = self.drv.adb.root(&format!("rm -f {english}"));
-        let (line, got) = res?;
+        let mut cleanup = CleanupErrors::default();
+        cleanup.record(self.drv.stop_keyboard());
+        cleanup.record(self.drv.adb.root(&format!("rm -f {english}")));
+        let (line, got) = finish_with_cleanup(res, cleanup.into_result())?;
         self.drv.adb.logcat_clear()?;
         self.drv.open_field(None, None, false)?;
         self.drv.type_keys("th")?;
@@ -3349,11 +3409,11 @@ impl ChineseSuite {
             .and_then(|n| n.center())
             .ok_or_else(|| Error::fail("Close search button not found"))?;
         let pts = [
-            (k[&'n'].0, k[&'n'].1),
-            (k[&'i'].0, k[&'i'].1),
+            require_char_key(&k, 'n')?,
+            require_char_key(&k, 'i')?,
             close,
-            (field_keys[&'n'].0, field_keys[&'n'].1),
-            (field_keys[&'i'].0, field_keys[&'i'].1),
+            require_char_key(&field_keys, 'n')?,
+            require_char_key(&field_keys, 'i')?,
         ];
         self.burst_into_chinese(&pts)?;
         let re_setup = Regex::new(SET_UP_RE).unwrap();
@@ -3849,27 +3909,31 @@ impl ChineseSuite {
         })();
 
         // Always clean up and leave a fresh install of APK for settings.py after this check.
+        let mut cleanup = CleanupErrors::default();
         if self.drv.root_available {
-            let _ = self.drv.adb.root(&format!(
+            cleanup.record(self.drv.adb.root(&format!(
                 "content delete --uri {WORDS} --where \"word='{SHORTCUT_PHRASE}'\""
-            ));
+            )));
         }
         self.drv.set_old_mode(false);
-        let _ = self.drv.adb.uninstall(PKG);
-        let _ = self.drv.adb.install(&self.apk, false);
-        let _ = wait_for(
-            "the new keyboard to be listed",
-            || {
-                let imes = self.drv.adb.shell(&["ime", "list", "-a", "-s"])?;
-                Ok(imes.contains(IME).then_some(()))
-            },
-            30,
-            Duration::from_secs(1),
-        );
-        let _ = self.drv.adb.shell(&["ime", "enable", IME]);
-        let _ = self.drv.adb.shell(&["ime", "set", IME]);
+        cleanup.record((|| -> Result<()> {
+            self.drv.adb.uninstall(PKG)?;
+            self.drv.adb.install(&self.apk, false)?;
+            wait_for(
+                "the new keyboard to be listed",
+                || {
+                    let imes = self.drv.adb.shell(&["ime", "list", "-a", "-s"])?;
+                    Ok(imes.contains(IME).then_some(()))
+                },
+                30,
+                Duration::from_secs(1),
+            )?;
+            self.drv.adb.shell(&["ime", "enable", IME])?;
+            self.drv.adb.shell(&["ime", "set", IME])?;
+            Ok(())
+        })());
 
-        res
+        finish_with_cleanup(res, cleanup.into_result())
     }
 }
 
@@ -3923,10 +3987,10 @@ pub fn run(
 
     macro_rules! run_chk {
         ($name:expr, $needs:expr, |$passed:ident| $body:expr) => {
-            runner.run_check($name, $needs, Some(&adb_for_logcat), |$passed| $body);
+            runner.run_check($name, $needs, Some(&adb_for_logcat), |$passed| $body)?;
         };
         ($name:expr, $needs:expr, $body:expr) => {
-            runner.run_check($name, $needs, Some(&adb_for_logcat), |_| $body);
+            runner.run_check($name, $needs, Some(&adb_for_logcat), |_| $body)?;
         };
     }
 
@@ -4343,7 +4407,7 @@ pub fn run(
             "SKIP",
             "update-from-futo-app",
             "needs MAIN_APK, the FUTO-based app's last release",
-        );
+        )?;
     }
 
     let _ = suite.drv.adb.input_keyevent("KEYCODE_BACK", false);

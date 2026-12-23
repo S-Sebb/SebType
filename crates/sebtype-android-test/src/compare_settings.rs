@@ -50,33 +50,50 @@ struct SettingsCtx<'a> {
     failed: HashMap<String, String>,
 }
 
-impl<'a> SettingsCtx<'a> {
-    fn labels(&self) -> Result<HashMap<String, Bounds>> {
-        let xml = self.adb.uiautomator_dump(false, false)?;
-        if !xml.contains('<') {
-            return Ok(HashMap::new());
-        }
-        let ns = parse_uiautomator_xml(&xml)?;
-        let mut out = HashMap::new();
-        for n in ns {
-            let label = n.label();
-            if !label.is_empty() {
-                if let Some(b) = n.bounds {
-                    out.entry(label.to_string()).or_insert(b);
-                }
+pub(crate) fn labels_from_adb(adb: &Adb) -> HashMap<String, Bounds> {
+    let Ok(xml) = adb.uiautomator_dump(false, false) else {
+        return HashMap::new();
+    };
+    if !xml.contains('<') {
+        return HashMap::new();
+    }
+    let Ok(ns) = parse_uiautomator_xml(&xml) else {
+        return HashMap::new();
+    };
+    let mut out = HashMap::new();
+    for n in ns {
+        let label = n.label();
+        if !label.is_empty() {
+            if let Some(b) = n.bounds {
+                out.entry(label.to_string()).or_insert(b);
             }
         }
-        Ok(out)
+    }
+    out
+}
+
+pub(crate) fn wait_for_label_with_interval(
+    adb: &Adb,
+    text: &str,
+    attempts: usize,
+    interval: Duration,
+) -> Result<Bounds> {
+    for _ in 0..attempts {
+        if let Some(&b) = labels_from_adb(adb).get(text) {
+            return Ok(b);
+        }
+        thread::sleep(interval);
+    }
+    Err(Error::fail(format!("no {text:?} on the screen")))
+}
+
+impl<'a> SettingsCtx<'a> {
+    fn labels(&self) -> HashMap<String, Bounds> {
+        labels_from_adb(self.adb)
     }
 
     fn wait_for_label(&self, text: &str) -> Result<Bounds> {
-        for _ in 0..20 {
-            if let Some(&b) = self.labels()?.get(text) {
-                return Ok(b);
-            }
-            thread::sleep(Duration::from_secs(1));
-        }
-        Err(Error::fail(format!("no {text:?} on the screen")))
+        wait_for_label_with_interval(self.adb, text, 20, Duration::from_secs(1))
     }
 
     fn shot(&self, name: &str) -> Result<()> {
@@ -193,7 +210,7 @@ pub fn run(outdir: &Path, app_apks: &[(String, String)]) -> Result<bool> {
 
             // Close the new app's wizard step 3 if Done is shown.
             ctx.open_settings(app)?;
-            if let Some(&done) = ctx.labels()?.get("Done") {
+            if let Some(&done) = ctx.labels().get("Done") {
                 let (cx, cy) = done.center();
                 let _ = ctx.adb.input_tap(cx, cy);
             }
