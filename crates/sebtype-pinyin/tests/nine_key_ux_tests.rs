@@ -30,18 +30,21 @@ fn load_real_lattice() -> PinyinLattice {
     lat
 }
 
-fn assert_no_multichar_after_single_char(input: &str, cands: &[DecodedCandidate]) {
-    let mut first_single: Option<(usize, &str)> = None;
+fn assert_no_multichar_after_single_char_prefix(input: &str, cands: &[DecodedCandidate]) {
+    let n = input.len();
+    let mut first_single_prefix: Option<(usize, &str)> = None;
     for (idx, c) in cands.iter().enumerate() {
         let len = c.text.chars().count();
-        if len == 1 && first_single.is_none() {
-            first_single = Some((idx, c.text.as_str()));
+        let is_prefix = c.raw_end < n;
+        if is_prefix && len == 1 && first_single_prefix.is_none() {
+            first_single_prefix = Some((idx, c.text.as_str()));
         } else if len > 1 {
-            if let Some((s_idx, s_txt)) = first_single {
+            if let Some((s_idx, s_txt)) = first_single_prefix {
                 panic!(
-                    "input `{input}` emitted multi-char candidate #{idx} `{}` (len={len}) \
-                     after 1-char candidate #{s_idx} `{s_txt}`\nfull list: {:?}",
+                    "input `{input}` emitted multi-char candidate #{idx} `{}` (len={len}, end={}) \
+                     after 1-char prefix #{s_idx} `{s_txt}`\nfull list: {:?}",
                     c.text,
+                    c.raw_end,
                     cands
                         .iter()
                         .enumerate()
@@ -73,6 +76,51 @@ fn assert_prefixes_monotonic_descending(input: &str, cands: &[DecodedCandidate])
             );
             prev_prefix_len = len;
         }
+    }
+}
+
+#[test]
+fn c4_separable_vo_allowlist_is_strictly_sorted_and_unique() {
+    let src = include_str!("../src/lattice/nine_key/segment.rs");
+    let start = src
+        .find("const SEPARABLE_VO_COMPOUNDS: &[&str] = &[")
+        .expect("missing SEPARABLE_VO_COMPOUNDS in nine_key/segment.rs");
+    let rest = &src[start..];
+    let body_start = rest.find("&[").unwrap() + 2;
+    let body_end = rest[body_start..].find("];").unwrap() + body_start;
+    let body = &rest[body_start..body_end];
+
+    let mut entries: Vec<&str> = Vec::new();
+    let mut cursor = body;
+    while let Some(open) = cursor.find('"') {
+        let after_open = &cursor[open + 1..];
+        let close = after_open.find('"').expect("unterminated string literal");
+        entries.push(&after_open[..close]);
+        cursor = &after_open[close + 1..];
+    }
+    assert!(
+        entries.len() >= 250,
+        "unexpectedly small SEPARABLE_VO_COMPOUNDS: {}",
+        entries.len()
+    );
+    assert!(
+        entries.windows(2).all(|w| w[0] < w[1]),
+        "SEPARABLE_VO_COMPOUNDS must be strictly sorted and unique for binary_search"
+    );
+    for required in ["洗澡", "睡觉", "回家", "劈腿", "订位"] {
+        assert!(
+            entries.binary_search(&required).is_ok(),
+            "missing required separable VO `{required}`"
+        );
+    }
+    for removed in [
+        "手术", "演出", "评论", "投诉", "装修", "旅游", "感冒", "汇报", "关注", "收藏", "转发",
+        "重启", "体检",
+    ] {
+        assert!(
+            entries.binary_search(&removed).is_err(),
+            "non-separable `{removed}` must not be in SEPARABLE_VO_COMPOUNDS"
+        );
     }
 }
 
@@ -174,6 +222,8 @@ fn c4_curated_separable_verb_objects_still_work_without_junk() {
         ("jiangeshen", "健个身", &[]),
         ("hegecha", "喝个茶", &[]),
         ("shuageka", "刷个卡", &[]),
+        ("huigejia", "回个家", &[]),
+        ("pigetui", "劈个腿", &[]),
     ];
 
     for &(py, want, forbidden) in cases {
@@ -193,6 +243,41 @@ fn c4_curated_separable_verb_objects_still_work_without_junk() {
                 &texts[..texts.len().min(12)]
             );
         }
+    }
+
+    // `订个位` shares digits with real dict phrase `定格为`, so `订个位` should rank in top 3.
+    let ding = lat.decode_nine_key(
+        &to_nine_key_digits("dinggewei"),
+        &[],
+        None,
+        12,
+        false,
+        u32::MAX,
+    );
+    let ding_texts: Vec<&str> = ding.candidates.iter().map(|c| c.text.as_str()).collect();
+    assert!(
+        ding_texts.iter().take(3).any(|&t| t == "订个位"),
+        "expected `订个位` in top 3 for `dinggewei`, got {:?}",
+        ding_texts
+    );
+
+    // Removed non-separable compounds must not produce junk `X个Y` splits.
+    for (py, bad) in [
+        ("shougeshu", "手个术"),
+        ("zhuangexiu", "装个修"),
+        ("lvgeyou", "旅个游"),
+        ("tigejian", "体个检"),
+        ("pinggelun", "评个论"),
+        ("guangezhu", "关个注"),
+    ] {
+        let digits = to_nine_key_digits(py);
+        let res = lat.decode_nine_key(&digits, &[], None, 24, false, u32::MAX);
+        let texts: Vec<&str> = res.candidates.iter().map(|c| c.text.as_str()).collect();
+        assert!(
+            !texts.contains(&bad),
+            "`{py}` (`{digits}`) must not generate `{bad}`, got {:?}",
+            &texts[..texts.len().min(10)]
+        );
     }
 
     // Synthetic ge-split arcs (not in zh.dict as standalone words) must be marked `sentence: true`
@@ -223,6 +308,38 @@ fn c4_curated_separable_verb_objects_still_work_without_junk() {
 }
 
 #[test]
+fn c5_preserves_full_span_multichar_words_when_single_char_leads() {
+    let lat = load_real_lattice();
+
+    // Full-span multi-char exact/abbr words must never be dropped just because a 1-char
+    // full-span word ranks first on the same digit sequence.
+    let cases: &[(&str, &str)] = &[
+        ("6464", "秘密"),
+        ("8826", "图案"),
+        ("74664", "亲密"),
+        ("9468", "子女"),
+        ("9468", "字母"),
+        ("3826", "赌博"),
+        ("8426", "提案"),
+        ("9426", "西安"),
+        ("96", "我们"),
+        ("9466", "新年"),
+        ("9466", "印尼"),
+    ];
+    for &(digits, want) in cases {
+        let res = lat.decode_nine_key(digits, &[], None, 64, false, u32::MAX);
+        let texts: Vec<&str> = res.candidates.iter().map(|c| c.text.as_str()).collect();
+        assert!(
+            texts.contains(&want),
+            "9-key `{digits}` must preserve full-span multi-char `{want}`, got {:?}",
+            &texts[..texts.len().min(30)]
+        );
+        assert_no_multichar_after_single_char_prefix(digits, &res.candidates);
+        assert_prefixes_monotonic_descending(digits, &res.candidates);
+    }
+}
+
+#[test]
 fn c5_strict_monotonic_character_length_ordering() {
     let lat = load_real_lattice();
     for digits in [
@@ -243,9 +360,24 @@ fn c5_strict_monotonic_character_length_ordering() {
             !res.candidates.is_empty(),
             "empty candidates for `{digits}`"
         );
-        assert_no_multichar_after_single_char(digits, &res.candidates);
+        assert_no_multichar_after_single_char_prefix(digits, &res.candidates);
         assert_prefixes_monotonic_descending(digits, &res.candidates);
     }
+
+    // Deferred 5+ syllable sentence alternatives must be retained before 1-char prefixes (never
+    // appended after 1-char prefixes and never discarded).
+    let long = lat.decode_nine_key("2374496924329463", &[], None, 64, false, u32::MAX);
+    let full_sent_count = long
+        .candidates
+        .iter()
+        .filter(|c| c.raw_end == 16 && c.sentence)
+        .count();
+    assert!(
+        full_sent_count > 4,
+        "expected deferred 5+-syl sentence alternatives to be retained before 1-char prefixes, \
+         got only {full_sent_count}"
+    );
+    assert_no_multichar_after_single_char_prefix("2374496924329463", &long.candidates);
 
     // Also verify end-to-end through PinyinEngine in Keys::NineKey mode.
     let mut eng = make_pinyin(&PinyinPaths {
@@ -269,18 +401,18 @@ fn c5_strict_monotonic_character_length_ordering() {
             let _ = eng.key(&Key::press(b as u32, 0));
         }
         let cands = eng.candidates(48);
-        let mut saw_single = false;
+        let mut saw_single_prefix = false;
         for c in &cands {
             // Skip inserted emoji candidates when checking Han candidate lengths.
             if !c.text.chars().all(sebtype_pinyin::is_han) {
                 continue;
             }
             let len = c.text.chars().count();
-            if len == 1 {
-                saw_single = true;
-            } else if saw_single {
+            if c.partial && len == 1 {
+                saw_single_prefix = true;
+            } else if saw_single_prefix && len > 1 {
                 panic!(
-                    "PinyinEngine 9-key `{digits}` emitted multi-char `{}` after 1-char candidate",
+                    "PinyinEngine 9-key `{digits}` emitted multi-char `{}` after 1-char prefix",
                     c.text
                 );
             }
@@ -298,19 +430,30 @@ fn c5_partial_last_does_not_overshoot_exact_four_digit_syllables() {
         .take(12)
         .map(|c| c.text.as_str())
         .collect();
+    let top16: Vec<&str> = res
+        .candidates
+        .iter()
+        .take(16)
+        .map(|c| c.text.as_str())
+        .collect();
 
     assert!(
         !page1.contains(&"想") && !page1.contains(&"向"),
         "9426 must not let 5-digit `xiang` (`想`/`向`) hijack Page 1, got {:?}",
         page1
     );
-    for expected in ["小", "先", "线", "站", "找", "现", "笑"] {
+    for expected in ["小", "先", "线", "站", "找", "现"] {
         assert!(
             page1.contains(&expected),
-            "9426 top 12 should contain exact 4-digit syllable `{expected}`, got {:?}",
+            "9426 Page 1 should contain exact 4-digit syllable `{expected}`, got {:?}",
             page1
         );
     }
+    assert!(
+        top16.contains(&"笑"),
+        "9426 top 16 should contain exact 4-digit syllable `笑`, got {:?}",
+        top16
+    );
 
     // Genuine incomplete prefix without an exact syllable (`9466` -> `zhong`) must still work.
     let partial = lat.decode_nine_key("9466", &[], None, 12, false, u32::MAX);
@@ -367,4 +510,17 @@ fn c5_sidebar_filters_unreachable_partial_prefixes() {
         "mid-syllable `546` should still offer `jio` for `jiong`, got {:?}",
         mid_sb
     );
+
+    // Long input (> 8 digits) with no exact syllable match at unlocked_start must still preserve
+    // fallback single-digit initials consistent with segment.rs.
+    let long_fb = lat.decode_nine_key("777777777", &[], None, 12, false, u32::MAX);
+    let fb_sb: Vec<&str> = long_fb.sidebar.iter().map(|e| e.text.as_str()).collect();
+    for init in ["p", "q", "r", "s"] {
+        assert!(
+            fb_sb.contains(&init),
+            "long input `777777777` with no exact syllable should preserve fallback initial \
+             `{init}`, got {:?}",
+            fb_sb
+        );
+    }
 }

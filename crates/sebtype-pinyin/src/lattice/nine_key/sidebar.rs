@@ -174,6 +174,7 @@ impl PinyinLattice {
             }
         }
 
+        let has_exact_at_unlocked = !by_syl.is_empty();
         let mut items: Vec<ScoredEntry> = Vec::with_capacity(by_syl.len() + 12);
         for se in by_syl.into_values() {
             seen_texts.insert(se.entry.text.clone());
@@ -228,7 +229,17 @@ impl PinyinLattice {
                                     && avail.len() < sd.len()
                                     && sd.starts_with(avail)))
                     });
-                let abbr_reachable = iid != 0 && (n <= 8 || next_p > end_pos);
+                let has_dag_initial = iid != 0
+                    && syl_dag[unlocked_start].iter().any(|sa| {
+                        sa.kind == ArcKind::Initial
+                            && sa.init_id == iid
+                            && sa.end as usize == end_pos
+                    });
+                let abbr_reachable = iid != 0
+                    && (has_dag_initial
+                        || n <= 8
+                        || next_p > end_pos
+                        || (!has_exact_at_unlocked && len == 1));
                 if !syl_reachable && !abbr_reachable {
                     continue;
                 }
