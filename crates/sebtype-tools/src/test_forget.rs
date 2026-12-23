@@ -263,13 +263,30 @@ pub fn run(args: &[String]) -> i32 {
     };
     let recorded = record().contains(&format!("\t{}\t", picked["ja"]));
 
-    let self_exe = env::current_exe().unwrap_or_else(|_| Path::new("sebtype-tools").to_path_buf());
-    let mut typer = Command::new(&self_exe)
+    let self_exe = match env::current_exe() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("test-forget: failed to resolve current executable: {e}");
+            d.stop();
+            return 1;
+        }
+    };
+    let mut typer = match Command::new(&self_exe)
         .args(["test-forget", out, "--other-app"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .ok();
+    {
+        Ok(child) => child,
+        Err(e) => {
+            eprintln!(
+                "test-forget: failed to spawn --other-app helper ({}): {e}",
+                self_exe.display()
+            );
+            d.stop();
+            return 1;
+        }
+    };
     thread::sleep(Duration::from_secs(1));
 
     let forgot = Command::new(tests)
@@ -279,10 +296,8 @@ pub fn run(args: &[String]) -> i32 {
             "linux::tests::private_sebtype_forgets",
         ])
         .output();
-    if let Some(mut t) = typer.take() {
-        let _ = t.kill();
-        let _ = t.wait();
-    }
+    let _ = typer.kill();
+    let _ = typer.wait();
     let _ = d.focus();
 
     let (forgot_rc, forgot_log) = match forgot {

@@ -3,6 +3,7 @@
 //! Port of `pc/linux/setup-wizard.py` to Rust (talks AT-SPI2 over D-Bus via `zbus`).
 
 use std::env;
+use std::io::{self, Write};
 
 use zbus::blocking::Connection;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
@@ -176,11 +177,24 @@ pub fn run(args: &[String]) -> i32 {
             if let Some(w) = wizard {
                 let mut nodes = Vec::new();
                 walk(&conn, &w, &mut nodes);
+                let mut out = io::stdout().lock();
                 for n in nodes {
                     if let Some(name) = get_name(&conn, &n) {
                         if !name.is_empty() {
-                            println!("{name}");
+                            if let Err(e) = writeln!(out, "{name}") {
+                                if e.kind() == io::ErrorKind::BrokenPipe {
+                                    return 0;
+                                }
+                                eprintln!("setup-wizard: write stdout: {e}");
+                                return 1;
+                            }
                         }
+                    }
+                }
+                if let Err(e) = out.flush() {
+                    if e.kind() != io::ErrorKind::BrokenPipe {
+                        eprintln!("setup-wizard: flush stdout: {e}");
+                        return 1;
                     }
                 }
             }

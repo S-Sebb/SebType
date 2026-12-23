@@ -282,7 +282,7 @@ EOF
   imes_arg=" -CompareImes $compare_imes"
   timeout_min
   # A reference measured with uncommitted harness changes says so
-  harness=$(git -C "$repo" rev-parse --short HEAD)$([ -z "$(git -C "$repo" status --porcelain -- pc/windows/setup tools/perf_reference.py)" ] || echo +changes)
+  harness=$(git -C "$repo" rev-parse --short HEAD)$([ -z "$(git -C "$repo" status --porcelain -- pc/windows/setup crates/sebtype-tools)" ] || echo +changes)
 fi
 
 # shellcheck disable=SC2016

@@ -44,7 +44,7 @@ printf '%s\n' nihao ranhou ranh lh hh zhongguo women xiexie zaijian shurufa dian
 
 machine=${SEBTYPE_HOST%%-kde-*}
 reference=$here/perf-reference/$machine.tsv
-harness=$(git -C "$here" rev-parse --short HEAD)$([[ -z $(git -C "$here" status --porcelain -- . ../../tools/perf_reference.py ':!perf-reference') ]] || echo +changes)
+harness=$(git -C "$here" rev-parse --short HEAD)$([[ -z $(git -C "$here" status --porcelain -- . ../../crates/sebtype-tools ':!perf-reference') ]] || echo +changes)
 
 # Without the model: hide chinese.sblm from both the unpacked tree and any system /usr/share/sebtype.
 cp -al "$own" "$work/own-pinyin"; rm "$work/own-pinyin/usr/share/sebtype/chinese.sblm"

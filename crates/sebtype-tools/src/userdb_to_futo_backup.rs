@@ -2,10 +2,13 @@
 //!
 //! Port of `tools/userdb-to-futo-backup.py` to Rust.
 
-use std::fs;
+use std::fs::{self, DirBuilder};
 use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
@@ -19,13 +22,28 @@ struct TempDirGuard(PathBuf);
 impl TempDirGuard {
     fn new() -> io::Result<Self> {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "sebtype-userdb-futo-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&dir)?;
-        Ok(Self(dir))
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        let mut builder = DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        for _ in 0..128 {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = base.join(format!("sebtype-userdb-futo-{pid}-{nanos:x}-{n}"));
+            match builder.create(&dir) {
+                Ok(()) => return Ok(Self(dir)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "failed to create unique temporary directory after 128 attempts",
+        ))
     }
 
     fn path(&self) -> &Path {
@@ -313,6 +331,7 @@ mod leveldb {
         iter_next: unsafe extern "C" fn(*mut c_void),
         iter_key: unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char,
         iter_value: unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char,
+        iter_get_error: unsafe extern "C" fn(*mut c_void, *mut *mut c_char),
         iter_destroy: unsafe extern "C" fn(*mut c_void),
         free: unsafe extern "C" fn(*mut c_void),
     }
@@ -376,6 +395,7 @@ mod leveldb {
                     iter_next: sym(handle, "leveldb_iter_next")?,
                     iter_key: sym(handle, "leveldb_iter_key")?,
                     iter_value: sym(handle, "leveldb_iter_value")?,
+                    iter_get_error: sym(handle, "leveldb_iter_get_error")?,
                     iter_destroy: sym(handle, "leveldb_iter_destroy")?,
                     free: sym(handle, "leveldb_free")?,
                 })
@@ -434,6 +454,15 @@ mod leveldb {
                 }
                 count += 1;
                 (lib.iter_next)(it);
+            }
+            if res.is_ok() {
+                let mut err: *mut c_char = std::ptr::null_mut();
+                (lib.iter_get_error)(it, &mut err);
+                if !err.is_null() {
+                    let msg = CStr::from_ptr(err).to_string_lossy().into_owned();
+                    (lib.free)(err as *mut c_void);
+                    res = Err(format!("{}: {msg}", src.display()));
+                }
             }
             (lib.iter_destroy)(it);
             (lib.readoptions_destroy)(ro);
@@ -556,5 +585,22 @@ mod tests {
         copy_dir_skip_lock(&src, &dst).unwrap();
         assert!(!dst.join("LOCK").exists());
         assert_eq!(fs::read(dst.join("CURRENT")).unwrap(), b"ok");
+    }
+
+    #[test]
+    fn temp_dir_guard_creates_exclusive_and_cleans_up() {
+        let path = {
+            let tmp = TempDirGuard::new().unwrap();
+            let p = tmp.path().to_path_buf();
+            assert!(p.is_dir());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o700);
+            }
+            p
+        };
+        assert!(!path.exists());
     }
 }
