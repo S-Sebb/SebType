@@ -16,6 +16,24 @@ use crate::sys;
 const MAX_WAIT_SPINS: usize = 64_000;
 const MAX_WORKER_SPINS: usize = 64_000;
 
+#[inline(always)]
+fn cpu_relax() {
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: `yield` is an architectural hint with no memory, stack, or flag side effects.
+        // We intentionally emit `yield` instead of `std::hint::spin_loop()`, which lowers to `isb`
+        // on AArch64 (~30-40 cycles/iter pipeline flush vs ~1 cycle/iter for `yield`), stretching
+        // the 64,000-iteration spin window from ~50 us to ~2-4 ms and preventing worker sleep.
+        unsafe {
+            core::arch::asm!("yield", options(nomem, nostack, preserves_flags));
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        std::hint::spin_loop();
+    }
+}
+
 struct TaskSlot {
     trampoline: fn(*const (), usize, usize),
     data: *const (),
@@ -38,6 +56,7 @@ struct Shared {
     caller_waiting: AtomicBool,
     batch_active: AtomicBool,
     stop: AtomicBool,
+    has_worker_panic: AtomicBool,
 
     task: UnsafeCell<TaskSlot>,
     worker_panic: Mutex<Option<Box<dyn Any + Send + 'static>>>,
@@ -98,6 +117,7 @@ impl ThreadPool {
             caller_waiting: AtomicBool::new(false),
             batch_active: AtomicBool::new(false),
             stop: AtomicBool::new(false),
+            has_worker_panic: AtomicBool::new(false),
             task: UnsafeCell::new(TaskSlot {
                 trampoline: noop_trampoline,
                 data: std::ptr::null(),
@@ -171,11 +191,14 @@ impl ThreadPool {
         }
 
         // Clear any stale panic slot before launching a new generation.
-        *self
-            .shared
-            .worker_panic
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = None;
+        if self.shared.has_worker_panic.load(Ordering::Acquire) {
+            self.shared.has_worker_panic.swap(false, Ordering::AcqRel);
+            *self
+                .shared
+                .worker_panic
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+        }
 
         let num_workers = (self.shared.num_threads - 1) as i32;
         let in_batch = self.shared.batch_active.load(Ordering::Relaxed);
@@ -228,12 +251,16 @@ impl ThreadPool {
         // Explicitly wait for all background workers before inspecting panics or returning.
         drop(guard);
 
-        let worker_err = self
-            .shared
-            .worker_panic
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        let worker_err = if self.shared.has_worker_panic.load(Ordering::Acquire) {
+            self.shared.has_worker_panic.swap(false, Ordering::AcqRel);
+            self.shared
+                .worker_panic
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+        } else {
+            None
+        };
         if let Err(payload) = main_res {
             resume_unwind(payload);
         }
@@ -259,7 +286,7 @@ fn wait_for_workers(shared: &Shared, in_batch: bool) {
                 shared.caller_waiting.store(false, Ordering::Relaxed);
                 break;
             }
-            std::hint::spin_loop();
+            cpu_relax();
         }
     } else if shared.remaining.load(Ordering::Acquire) > 0 {
         let mut lock = shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
@@ -285,7 +312,7 @@ fn worker_loop(shared: Arc<Shared>, worker_idx: usize) {
                     || shared.polling;
                 if can_spin && spins < MAX_WORKER_SPINS {
                     spins += 1;
-                    std::hint::spin_loop();
+                    cpu_relax();
                 } else {
                     let mut lock = shared.mutex.lock().unwrap_or_else(|e| e.into_inner());
                     shared.sleeping.fetch_add(1, Ordering::SeqCst);
@@ -342,6 +369,8 @@ fn worker_loop(shared: Arc<Shared>, worker_idx: usize) {
                 if slot.is_none() {
                     *slot = Some(payload);
                 }
+                drop(slot);
+                shared.has_worker_panic.store(true, Ordering::Release);
             }
         }
         if shared.remaining.fetch_sub(1, Ordering::SeqCst) == 1
