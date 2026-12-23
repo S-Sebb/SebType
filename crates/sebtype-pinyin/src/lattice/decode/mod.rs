@@ -41,16 +41,65 @@ impl PinyinLattice {
         let mut last = "";
         for tok in top.preedit.split([' ', '\'']).filter(|t| !t.is_empty()) {
             if !last.is_empty() {
-                if last.len() == 1 && !matches!(last.as_bytes()[0], b'a' | b'e' | b'o') {
+                if (last.len() == 1 && !matches!(last.as_bytes()[0], b'a' | b'e' | b'o'))
+                    || matches!(last, "zh" | "ch" | "sh")
+                {
                     lone = true;
                 }
-                if last.len() > 1 {
+                if last.len() > 1 && !matches!(last, "zh" | "ch" | "sh") {
                     full = true;
                 }
             }
             last = tok;
         }
-        lone && (full || last.len() > 1)
+        lone && (full || (last.len() > 1 && !matches!(last, "zh" | "ch" | "sh")))
+    }
+
+    fn has_trailing_initial_fallback(top: &DecodedCandidate) -> bool {
+        if top.exact_full || !top.sentence {
+            return false;
+        }
+        let mut count = 0usize;
+        let mut has_full = false;
+        let mut last = "";
+        for tok in top.preedit.split([' ', '\'']).filter(|t| !t.is_empty()) {
+            if !last.is_empty() && last.len() > 1 && !matches!(last, "zh" | "ch" | "sh") {
+                has_full = true;
+            }
+            last = tok;
+            count += 1;
+        }
+        count >= 2
+            && has_full
+            && ((last.len() == 1 && !matches!(last.as_bytes()[0], b'a' | b'e' | b'o'))
+                || matches!(last, "zh" | "ch" | "sh"))
+    }
+
+    fn has_ambiguous_edge_tap(&self, active_input: &str, taps: &[Option<(i32, i32)>]) -> bool {
+        if !self.touch_layout.valid || taps.len() != active_input.len() {
+            return false;
+        }
+        let letter_count = active_input
+            .bytes()
+            .filter(|b| b.is_ascii_lowercase())
+            .count();
+        if letter_count < 3 {
+            return false;
+        }
+        for (&b, &tap) in active_input.as_bytes().iter().zip(taps.iter()) {
+            if !b.is_ascii_lowercase() {
+                continue;
+            }
+            if let Some((tx, ty)) = tap {
+                if self
+                    .touch_layout
+                    .is_ambiguous_edge_tap((b - b'a') as usize, tx, ty)
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     #[inline]
@@ -63,6 +112,26 @@ impl PinyinLattice {
     pub fn decode(
         &self,
         active_input: &str,
+        store: Option<&UserStore>,
+        max_candidates: i32,
+        include_emoji: bool,
+        prev_word_id: u32,
+    ) -> Vec<DecodedCandidate> {
+        self.decode_with_taps(
+            active_input,
+            &[],
+            store,
+            max_candidates,
+            include_emoji,
+            prev_word_id,
+        )
+    }
+
+    /// Full synchronous decode with optional per-keystroke touch `(x, y)` coordinates.
+    pub fn decode_with_taps(
+        &self,
+        active_input: &str,
+        taps: &[Option<(i32, i32)>],
         store: Option<&UserStore>,
         max_candidates: i32,
         include_emoji: bool,
@@ -85,7 +154,7 @@ impl PinyinLattice {
         let prev_wid = (prev_word_id != u32::MAX).then_some(prev_word_id);
 
         // --- Pass 1 ---
-        let dag1 = self.parse_syllables(active_input, false);
+        let dag1 = self.parse_syllables(active_input, taps, false);
         let lattice1 =
             self.build_word_lattice(active_input, &dag1, store, false, 2, false, prev_wid);
         let mut full = self.run_viterbi_n_best(
@@ -100,8 +169,12 @@ impl PinyinLattice {
         // --- Pass 2 ---
         let mut dag2: Vec<Vec<SylArc>> = Vec::new();
         let mut lattice2: Vec<Vec<WordArc>> = Vec::new();
-        if full.is_empty() || Self::is_suspect(&full[0]) {
-            dag2 = self.parse_syllables(active_input, true);
+        let hard_suspect = full.is_empty() || Self::is_suspect(&full[0]);
+        let soft_trigger = !hard_suspect
+            && (Self::has_trailing_initial_fallback(&full[0])
+                || self.has_ambiguous_edge_tap(active_input, taps));
+        if hard_suspect || soft_trigger {
+            dag2 = self.parse_syllables(active_input, taps, true);
             lattice2 =
                 self.build_word_lattice(active_input, &dag2, store, true, 1, false, prev_wid);
             let corr = self.run_viterbi_n_best(active_input, &lattice2, 4, Some(2), true, prev_wid);
@@ -109,26 +182,38 @@ impl PinyinLattice {
                 let p1_exact = full
                     .first()
                     .is_some_and(|f| f.exact_full && !f.sentence && !f.has_passthrough);
-                let mut merged = Vec::with_capacity(full.len() + corr.len());
-                if p1_exact {
-                    merged.extend(full);
-                    merged.extend(corr);
+                if soft_trigger {
+                    // On a clean Pass 1 triggered only by an ambiguous edge tap or trailing
+                    // initial, promote at most one clearly stronger correction and never dump
+                    // losing speculative guesses onto page 1.
+                    let margin = if p1_exact { 1.5 } else { 0.0 };
+                    if let Some(best_corr) = corr.into_iter().next() {
+                        if best_corr.score > full[0].score + margin {
+                            full.insert(0, best_corr);
+                        }
+                    }
                 } else {
-                    let mut used = vec![false; corr.len()];
-                    for (i, c) in corr.iter().enumerate() {
-                        if full.is_empty() || c.score > full[0].score {
-                            merged.push(c.clone());
-                            used[i] = true;
+                    let mut merged = Vec::with_capacity(full.len() + corr.len());
+                    if p1_exact {
+                        merged.extend(full);
+                        merged.extend(corr);
+                    } else {
+                        let mut used = vec![false; corr.len()];
+                        for (i, c) in corr.iter().enumerate() {
+                            if full.is_empty() || c.score > full[0].score {
+                                merged.push(c.clone());
+                                used[i] = true;
+                            }
+                        }
+                        merged.extend(full);
+                        for (i, c) in corr.into_iter().enumerate() {
+                            if !used[i] {
+                                merged.push(c);
+                            }
                         }
                     }
-                    merged.extend(full);
-                    for (i, c) in corr.into_iter().enumerate() {
-                        if !used[i] {
-                            merged.push(c);
-                        }
-                    }
+                    full = merged;
                 }
-                full = merged;
             }
         }
         full.retain(|c| !c.has_passthrough);
@@ -417,6 +502,18 @@ impl PinyinLattice {
         active_input: &str,
         max_candidates: i32,
     ) -> Vec<DecodedCandidate> {
+        self.decode_corrections_with_context(active_input, &[], None, u32::MAX, max_candidates)
+    }
+
+    /// Typo/slip corrections with optional touch coordinates, `UserStore`, and preceding word ID.
+    pub fn decode_corrections_with_context(
+        &self,
+        active_input: &str,
+        taps: &[Option<(i32, i32)>],
+        store: Option<&UserStore>,
+        prev_word_id: u32,
+        max_candidates: i32,
+    ) -> Vec<DecodedCandidate> {
         let Some(dict) = self.dict() else {
             return Vec::new();
         };
@@ -424,12 +521,12 @@ impl PinyinLattice {
             return Vec::new();
         }
         let compact = strip_quotes(active_input);
-        if compact.is_empty() {
+        if compact.len() < 3 {
             return Vec::new();
         }
         let (p_lo, p_hi) = dict.syllable_prefix_range(&compact);
         if p_lo > p_hi {
-            let dag1 = self.parse_syllables(active_input, false);
+            let dag1 = self.parse_syllables(active_input, taps, false);
             let bytes = active_input.as_bytes();
             let n = bytes.len();
             let start0 = skip_quotes(bytes, 0);
@@ -474,23 +571,27 @@ impl PinyinLattice {
                 }
             }
         }
-        let dag2 = self.parse_syllables(active_input, true);
-        let lattice2 = self.build_word_lattice(active_input, &dag2, None, true, 2, true, None);
-        let mut best = self.run_viterbi_n_best(
+        let prev_wid = (prev_word_id != u32::MAX).then_some(prev_word_id);
+        let max_edits = if compact.len() >= 14 { 3 } else { 2 };
+        let dag2 = self.parse_syllables(active_input, taps, true);
+        let lattice2 =
+            self.build_word_lattice(active_input, &dag2, store, true, max_edits, true, prev_wid);
+        let (mut best, best_zero) = self.run_viterbi_n_best_with_zero_score(
             active_input,
             &lattice2,
             max_candidates as usize,
-            None,
-            false,
-            None,
+            Some(max_edits),
+            true,
+            prev_wid,
         );
-        if best
-            .first()
-            .is_none_or(|b| !b.has_slip || b.has_passthrough)
-        {
-            return Vec::new();
-        }
         best.retain(|c| c.has_slip && !c.has_passthrough);
+        if let Some(zero_score) = best_zero {
+            let margin = if compact.len() >= 14 { 9.5 } else { 7.5 };
+            best.retain(|c| c.score >= zero_score - margin);
+        }
+        if let Some(top_score) = best.first().map(|c| c.score) {
+            best.retain(|c| c.score >= top_score - 5.0);
+        }
         best
     }
 }

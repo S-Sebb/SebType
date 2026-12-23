@@ -8,13 +8,13 @@ use std::thread;
 
 use sebtype_core::trace::TraceSection;
 use sebtype_core::{Candidate, Engine};
-use sebtype_lm::zh_lm::ZhLm;
+use sebtype_lm::zh_lm::{ZhLm, MAX_LETTERS};
 
 use super::readings::Readings;
 use super::rerank::rank_job;
 use super::types::{
-    whole_input, ChineseRankDump, DumpFixCandidate, Item, Job, Shared, WorkerConfig,
-    NEXT_WORDS_COUNT, TYPOS,
+    max_typos_for_len, whole_input, ChineseRankDump, DumpFixCandidate, Item, Job, Shared,
+    WorkerConfig, NEXT_WORDS_COUNT,
 };
 
 pub(super) fn make_own<F: Fn(&str) -> String>(text: &str, traditional: bool, s2t: &F) -> Item {
@@ -273,7 +273,9 @@ fn finish_dump<F: Fn(&str) -> String>(
     dump: &mut ChineseRankDump,
     plain_cache: &mut HashMap<String, f32>,
 ) -> Result<(), String> {
-    if cfg.dump_score_count > job.score_count {
+    let max_typos = max_typos_for_len(raw_letters.len());
+    let can_cond_score = model_letters.len() <= MAX_LETTERS;
+    if can_cond_score && cfg.dump_score_count > job.score_count {
         let extra_idx: Vec<usize> = dump
             .rime
             .iter()
@@ -293,27 +295,33 @@ fn finish_dump<F: Fn(&str) -> String>(
             }
         }
     }
-    if !job.fix.is_empty() && dump.fix.is_none() {
-        let edits = readings.edits(&job.fix, raw_letters, job.fuzzy_mask);
-        let mut fx = DumpFixCandidate {
-            text: if job.traditional {
-                s2t(&job.fix)
-            } else {
-                job.fix.clone()
-            },
-            simplified: job.fix.clone(),
-            edits,
-            leaves_out: edits > TYPOS,
-            scored: false,
-            cond: 0.0,
-            plain: 0.0,
-        };
-        if edits <= TYPOS {
-            fx.cond = model.score(context, model_letters, std::slice::from_ref(&job.fix))?[0];
-            fx.plain = model.plain(context, std::slice::from_ref(&job.fix))?[0];
-            fx.scored = true;
+    if let Some((first_fix, _, _)) = job.fixes.first() {
+        if !first_fix.is_empty() && dump.fix.is_none() {
+            let edits =
+                readings.edits_with_limit(first_fix, raw_letters, job.fuzzy_mask, max_typos);
+            let mut fx = DumpFixCandidate {
+                text: if job.traditional {
+                    s2t(first_fix)
+                } else {
+                    first_fix.clone()
+                },
+                simplified: first_fix.clone(),
+                edits,
+                leaves_out: edits > max_typos,
+                scored: false,
+                cond: 0.0,
+                plain: 0.0,
+            };
+            if edits <= max_typos {
+                if can_cond_score {
+                    fx.cond =
+                        model.score(context, model_letters, std::slice::from_ref(first_fix))?[0];
+                }
+                fx.plain = model.plain(context, std::slice::from_ref(first_fix))?[0];
+                fx.scored = true;
+            }
+            dump.fix = Some(fx);
         }
-        dump.fix = Some(fx);
     }
 
     let mut need_plain: Vec<String> = Vec::new();

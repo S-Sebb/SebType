@@ -896,7 +896,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         if (code != Code.DELETE && pendingDeleteCjkSync) flushDeleteCjkSync()
         if (lang == ENGLISH && toEngine && code in ENGLISH_KEYS) english(code, text, x, y, userShift, timeMs)
         else when (code) {
-            Code.TEXT -> { resetMultiTap(); type(withoutEnglishShift(text, userShift), alternate) }
+            Code.TEXT -> { resetMultiTap(); type(withoutEnglishShift(text, userShift), x, y, alternate) }
             Code.T9 -> {
                 if (chineseNineKey && toEngine) {
                     resetMultiTap()
@@ -1025,7 +1025,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
         onKey(Code.TEXT, text, -1, -1, alternate = lang == CHINESE)
     }
 
-    private fun type(text: String, alternate: Boolean = false) {
+    private fun type(text: String, x: Int = -1, y: Int = -1, alternate: Boolean = false) {
         if (!toEngine) return commit(text)
         // READY can reach this key before Engines.onChange does, or 中文 may be idle-stopped.
         chineseContextBeforeKey()
@@ -1067,7 +1067,7 @@ open class SebTypeIme : InputMethodService(), KeyboardView.Listener, CandidateBa
             return
         }
         if (Character.charCount(cp) == text.length && cp < 0x80) {
-            post({ key(NativeCore.charSym(cp), 0).recorded() }) {
+            post({ (if (x >= 0) keyAt(NativeCore.charSym(cp), 0, x, y) else key(NativeCore.charSym(cp), 0)).recorded() }) {
                 if (show(it, then = if (!it.taken) { { editor.commit(text) } } else null) && !it.taken) syncCjkContext()
             }
             return

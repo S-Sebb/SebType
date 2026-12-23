@@ -4,10 +4,12 @@ use std::collections::HashMap;
 
 use super::types::{
     desc_f32, expand_abbr_init, skip_quotes, strip_quotes, ArcKind, SylArc, WordArc, ABBR_PENALTY,
-    CN_EN_ASCII_COST, CN_EN_HYBRID_COST, CONTEXT_BIGRAM_MAX_BONUS, CONTEXT_BIGRAM_WEIGHT,
-    CURATED_LATN_MIN_SCORE, LEARNED_BONUS, MAX_MULTI_POSTINGS, MAX_SINGLE_POSTINGS, MAX_WORD_SYLS,
-    MID_ABBR_SPLIT_EXTRA, MY_WORD_BONUS, NON_VERB_START, PARTIAL_LAST_COST, PASSTHROUGH_PENALTY,
-    SUB_SPAN_LEARNED_BASE, SUB_SPAN_MY_WORD_BONUS, SUB_SPAN_USER_WORD_BONUS, USER_WORD_BONUS,
+    BRUSH_INSERT_EXTRA, CN_EN_ASCII_COST, CN_EN_HYBRID_COST, CONTEXT_BIGRAM_MAX_BONUS,
+    CONTEXT_BIGRAM_WEIGHT, CURATED_LATN_MIN_SCORE, LEARNED_BONUS, MAX_MULTI_POSTINGS,
+    MAX_SINGLE_POSTINGS, MAX_WORD_SYLS, MID_ABBR_SPLIT_EXTRA, MY_WORD_BONUS, NON_VERB_START,
+    PARTIAL_LAST_COST, PASSTHROUGH_PENALTY, SUB_SPAN_LEARNED_BASE, SUB_SPAN_MY_WORD_BONUS,
+    SUB_SPAN_USER_WORD_BONUS, TOUCH_AMBIG_TYPED_D2, TOUCH_NEIGHBOR_MAX_D2, TOUCH_OPPOSITE_MAX_D2,
+    USER_WORD_BONUS,
 };
 use super::PinyinLattice;
 use crate::dict::{
@@ -75,7 +77,12 @@ impl PinyinLattice {
         })
     }
 
-    pub(super) fn parse_syllables(&self, input: &str, allow_slips: bool) -> Vec<Vec<SylArc>> {
+    pub(super) fn parse_syllables(
+        &self,
+        input: &str,
+        taps: &[Option<(i32, i32)>],
+        allow_slips: bool,
+    ) -> Vec<Vec<SylArc>> {
         let bytes = input.as_bytes();
         let n = bytes.len();
         let mut dag = vec![Vec::new(); n + 1];
@@ -221,19 +228,71 @@ impl PinyinLattice {
                     }
 
                     if (2..=6).contains(&len) {
-                        let mut cand = sub.as_bytes().to_vec();
+                        let mut cand = [0u8; 6];
+                        cand[..len].copy_from_slice(sub.as_bytes());
                         for k in 0..len {
                             let orig = cand[k];
                             if !orig.is_ascii_lowercase() {
                                 continue;
                             }
                             let typed_idx = (orig - b'a') as usize;
+                            let tap_xy = taps.get(pos + k).copied().flatten();
+                            let use_touch = tap_xy.is_some() && self.touch_layout.valid;
+
+                            // Build candidate neighbor indices: static near_keys plus any nearby
+                            // key in the live TouchLayout when real coordinates are present.
+                            let mut tried_mask = 1u32 << typed_idx;
+                            let mut candidates = [0u8; 26];
+                            let mut cand_cnt = 0usize;
                             for &aimed_idx in &self.near_keys[typed_idx] {
-                                cand[k] = b'a' + aimed_idx;
-                                if let Ok(cand_str) = std::str::from_utf8(&cand) {
+                                let ai = aimed_idx as usize;
+                                if ai < 26 && (tried_mask & (1u32 << ai)) == 0 {
+                                    tried_mask |= 1u32 << ai;
+                                    candidates[cand_cnt] = aimed_idx;
+                                    cand_cnt += 1;
+                                }
+                            }
+                            if use_touch {
+                                if let Some((tx, ty)) = tap_xy {
+                                    for aimed_idx in 0..26usize {
+                                        if (tried_mask & (1u32 << aimed_idx)) == 0
+                                            && self
+                                                .touch_layout
+                                                .dist_sq(aimed_idx, tx, ty)
+                                                .is_some_and(|d2| d2 <= TOUCH_NEIGHBOR_MAX_D2)
+                                        {
+                                            tried_mask |= 1u32 << aimed_idx;
+                                            candidates[cand_cnt] = aimed_idx as u8;
+                                            cand_cnt += 1;
+                                        }
+                                    }
+                                }
+                            }
+                            for &aimed_u8 in &candidates[..cand_cnt] {
+                                let aimed_idx = aimed_u8 as usize;
+                                if let Some((tx, ty)) = tap_xy.filter(|_| use_touch) {
+                                    if self
+                                        .touch_layout
+                                        .dist_sq(typed_idx, tx, ty)
+                                        .is_some_and(|d2t| d2t > TOUCH_AMBIG_TYPED_D2)
+                                        && self
+                                            .touch_layout
+                                            .dist_sq(aimed_idx, tx, ty)
+                                            .is_some_and(|d2a| d2a > TOUCH_OPPOSITE_MAX_D2)
+                                    {
+                                        continue;
+                                    }
+                                }
+                                cand[k] = b'a' + aimed_u8;
+                                if let Ok(cand_str) = std::str::from_utf8(&cand[..len]) {
                                     let tid = dict.find_syllable(cand_str);
                                     if tid != 0 && dict.syllable_text(tid) != sub {
-                                        let cost = self.sub_cost[aimed_idx as usize][typed_idx];
+                                        let cost = tap_xy
+                                            .and_then(|(tx, ty)| {
+                                                self.touch_layout
+                                                    .spatial_sub_cost(typed_idx, aimed_idx, tx, ty)
+                                            })
+                                            .unwrap_or(self.sub_cost[aimed_idx][typed_idx]);
                                         best_slip
                                             .entry(tid)
                                             .and_modify(|c| *c = c.min(cost))
@@ -242,6 +301,50 @@ impl PinyinLattice {
                                 }
                             }
                             cand[k] = orig;
+                        }
+                    }
+
+                    // Accidental adjacent-key brush insertion slips (e.g. `nihsao` -> `nihao`,
+                    // `mingtyian` -> `mingtian`), excluding disabled fuzzy `h`/`g` deletions.
+                    if (3..=7).contains(&len) {
+                        let sb = sub.as_bytes();
+                        let mut del = [0u8; 6];
+                        for k in 0..len {
+                            let ch = sb[k];
+                            if !ch.is_ascii_lowercase() {
+                                continue;
+                            }
+                            // Never turn zh/ch/sh into z/c/s or -ng into -n via brush deletion.
+                            if k == 1 && ch == b'h' && matches!(sb[0], b'z' | b'c' | b's') {
+                                continue;
+                            }
+                            if k + 1 == len && ch == b'g' && sb[k - 1] == b'n' {
+                                continue;
+                            }
+                            let ch_idx = ch - b'a';
+                            let near_left = k > 0
+                                && sb[k - 1].is_ascii_lowercase()
+                                && sb[k - 1] != ch
+                                && self.near_keys[(sb[k - 1] - b'a') as usize].contains(&ch_idx);
+                            let near_right = k + 1 < len
+                                && sb[k + 1].is_ascii_lowercase()
+                                && sb[k + 1] != ch
+                                && self.near_keys[(sb[k + 1] - b'a') as usize].contains(&ch_idx);
+                            if !near_left && !near_right {
+                                continue;
+                            }
+                            del[..k].copy_from_slice(&sb[..k]);
+                            del[k..len - 1].copy_from_slice(&sb[k + 1..len]);
+                            if let Ok(cand_str) = std::str::from_utf8(&del[..len - 1]) {
+                                let tid = dict.find_syllable(cand_str);
+                                if tid != 0 && dict.syllable_text(tid) != sub {
+                                    let cost = self.c_swap.max(self.c_insert) + BRUSH_INSERT_EXTRA;
+                                    best_slip
+                                        .entry(tid)
+                                        .and_modify(|c| *c = c.min(cost))
+                                        .or_insert(cost);
+                                }
+                            }
                         }
                     }
 
@@ -539,11 +642,7 @@ impl PinyinLattice {
 
                 let (pstart, pcount) = dict.postings_range(next_target);
                 let cap = if corrections_only {
-                    if next_depth == 1 {
-                        6
-                    } else {
-                        4
-                    }
+                    6
                 } else if next_depth == 1 {
                     MAX_SINGLE_POSTINGS
                 } else {
@@ -573,11 +672,7 @@ impl PinyinLattice {
                         },
                     );
                 }
-                if start_pos == start0
-                    && prev_word_id.is_some()
-                    && !corrections_only
-                    && pcount > cap
-                {
+                if start_pos == start0 && prev_word_id.is_some() && pcount > cap {
                     let scan_end = pcount.min(cap + 32);
                     let mut added_bg = 0usize;
                     for i in cap..scan_end {

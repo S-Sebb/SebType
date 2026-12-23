@@ -3,11 +3,95 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use sebtype_core::fuzzy;
+use sebtype_core::{fuzzy, Layout};
 
-use super::types::{desc_f32, FuzzyTarget, NineKeyPartialPrefix, SlipTarget, FUZZY_COST};
+use super::types::{
+    desc_f32, FuzzyTarget, NineKeyPartialPrefix, SlipTarget, TouchKey, TouchLayout, FUZZY_COST,
+    TOUCH_AMBIG_NEIGHBOR_D2, TOUCH_AMBIG_TYPED_D2, TOUCH_BASE_SLIP_PRIOR, TOUCH_DEADZONE_SQ,
+    TOUCH_DIST_SCALE,
+};
 use super::PinyinLattice;
 use crate::dict::{posting_reading_penalty, posting_word_id, to_nine_key_digits};
+
+impl TouchLayout {
+    pub(super) fn set_layout(&mut self, layout: &Layout) {
+        self.keys = [TouchKey::default(); 26];
+        self.valid = false;
+        for k in &layout.keys {
+            if k.width <= 0 || k.height <= 0 {
+                continue;
+            }
+            let letter = if (b'a' as u32..=b'z' as u32).contains(&k.code) {
+                (k.code - b'a' as u32) as usize
+            } else if (b'A' as u32..=b'Z' as u32).contains(&k.code) {
+                (k.code - b'A' as u32) as usize
+            } else {
+                continue;
+            };
+            if !self.keys[letter].valid {
+                self.keys[letter] = TouchKey {
+                    cx: k.x as f32 + k.width as f32 * 0.5,
+                    cy: k.y as f32 + k.height as f32 * 0.5,
+                    inv_w: 1.0 / (k.width as f32),
+                    inv_h: 1.0 / (k.height as f32),
+                    valid: true,
+                };
+            }
+        }
+        self.valid = self.keys.iter().any(|k| k.valid);
+    }
+
+    #[inline]
+    pub(super) fn dist_sq(&self, key_idx: usize, x: i32, y: i32) -> Option<f32> {
+        let k = self.keys.get(key_idx)?;
+        if !k.valid {
+            return None;
+        }
+        let dx = (x as f32 - k.cx) * k.inv_w;
+        let dy = (y as f32 - k.cy) * k.inv_h;
+        Some(dx * dx + dy * dy)
+    }
+
+    #[inline]
+    pub(super) fn spatial_sub_cost(
+        &self,
+        typed_idx: usize,
+        aimed_idx: usize,
+        x: i32,
+        y: i32,
+    ) -> Option<f32> {
+        if !self.valid {
+            return None;
+        }
+        let d2_typed = self.dist_sq(typed_idx, x, y)?;
+        let d2_aimed = self.dist_sq(aimed_idx, x, y)?;
+        let eff_typed = (d2_typed - TOUCH_DEADZONE_SQ).max(0.0);
+        Some(TOUCH_BASE_SLIP_PRIOR + TOUCH_DIST_SCALE * (d2_aimed - eff_typed).max(0.0))
+    }
+
+    pub(super) fn is_ambiguous_edge_tap(&self, typed_idx: usize, x: i32, y: i32) -> bool {
+        if !self.valid {
+            return false;
+        }
+        let Some(d2_typed) = self.dist_sq(typed_idx, x, y) else {
+            return false;
+        };
+        if d2_typed <= TOUCH_AMBIG_TYPED_D2 {
+            return false;
+        }
+        for (other, k) in self.keys.iter().enumerate() {
+            if other == typed_idx || !k.valid {
+                continue;
+            }
+            let dx = (x as f32 - k.cx) * k.inv_w;
+            let dy = (y as f32 - k.cy) * k.inv_h;
+            if dx * dx + dy * dy < TOUCH_AMBIG_NEIGHBOR_D2 {
+                return true;
+            }
+        }
+        false
+    }
+}
 
 impl PinyinLattice {
     pub(super) fn build_keyboard_model(&mut self) {
@@ -17,7 +101,7 @@ impl PinyinLattice {
             if self.touch { 0.5 } else { 0.25 },
             if self.touch { 1.5 } else { 0.75 },
         ];
-        let row_pitch = if self.touch { 160.0f32 / 108.0 } else { 1.0 };
+        let row_pitch = if self.touch { 1.12f32 } else { 1.0 };
         let r_sub = if self.touch { 0.021f32 } else { 0.0165 };
         let r_omit = if self.touch { 0.0125f32 } else { 0.008 };
         let r_ins = if self.touch { 0.0042f32 } else { 0.0067 };

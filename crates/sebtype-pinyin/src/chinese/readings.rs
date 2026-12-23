@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use sebtype_core::{fuzzy, Engine};
 
-use super::types::{MatchResult, Variant, TYPOS};
+use super::types::{MatchResult, Variant};
 
 const CANONICAL_SYLLABLES: &str =
     "a ai an ang ao ba bai ban bang bao bei ben beng bi bian biao bie bin bing bo bu ca cai can cang cao ce cen \
@@ -267,20 +267,51 @@ impl Readings {
         true
     }
 
-    pub(super) fn match_text(
+    pub(super) fn match_text_with_limit(
         &mut self,
         text: &str,
         typed: &str,
         fuzzy_mask: u16,
         block_trailing_ng: bool,
+        max_typos: i32,
+    ) -> MatchResult {
+        let res =
+            self.match_text_inner(text, typed, fuzzy_mask, block_trailing_ng, true, max_typos);
+        // When a rare alternate reading matched via disabled fuzzy (e.g. `单 = shan`, s<->sh on
+        // `jiansan`), it can mask a genuine adjacent-key slip (`单 = dan`, d<->s) because
+        // `DIS_SHIFT < EDIT_SHIFT`. Re-check without disabled fuzzy transforms and prefer a
+        // genuine keyboard slip (`disabled_fuzzy == 0`) if it uses at most 1 edit per masked fuzzy.
+        if res.disabled_fuzzy > 0 && res.edits <= max_typos {
+            let alt =
+                self.match_text_inner(text, typed, fuzzy_mask, block_trailing_ng, false, max_typos);
+            if alt.disabled_fuzzy == 0
+                && alt.cut_short <= res.cut_short
+                && alt.edits <= max_typos
+                && alt.edits <= res.edits + res.disabled_fuzzy
+            {
+                return alt;
+            }
+        }
+        res
+    }
+
+    fn match_text_inner(
+        &mut self,
+        text: &str,
+        typed: &str,
+        fuzzy_mask: u16,
+        block_trailing_ng: bool,
+        allow_disabled_fuzzy: bool,
+        max_typos: i32,
     ) -> MatchResult {
         let tb = typed.as_bytes();
         let n = tb.len();
-        const EDIT_SHIFT: u32 = 40;
-        const CUT_SHIFT: u32 = 32;
-        const DIS_SHIFT: u32 = 24;
-        const DIS_DBL_SHIFT: u32 = 16;
-        const DBL_SHIFT: u32 = 8;
+        const EDIT_SHIFT: u32 = 44;
+        const CUT_SHIFT: u32 = 36;
+        const DIS_SHIFT: u32 = 28;
+        const DIS_DBL_SHIFT: u32 = 20;
+        const DBL_SHIFT: u32 = 12;
+        const SWAP_SHIFT: u32 = 6;
         const INF: u64 = 1u64 << 56;
 
         let slip = |aimed: u8, j: usize| -> u64 {
@@ -336,6 +367,9 @@ impl Readings {
                 }
                 Some(rd) => {
                     for v in Self::variants(&rd, fuzzy_mask) {
+                        if !allow_disabled_fuzzy && v.disabled_fuzzy > 0 {
+                            continue;
+                        }
                         let fuzzy_delta = ((v.disabled_fuzzy as u64) << DIS_SHIFT)
                             + ((v.disabled_double_fuzzy as u64) << DIS_DBL_SHIFT)
                             + ((v.double_fuzzy as u64) << DBL_SHIFT)
@@ -351,12 +385,25 @@ impl Readings {
                         let mut all_rows = vec![skip.clone()];
                         let rb = v.text.as_bytes();
                         for m in 0..rb.len() {
+                            let forbid_fuzzy_omit = !allow_disabled_fuzzy
+                                && ((m == 1
+                                    && rb[1] == b'h'
+                                    && ((rb[0] == b'z' && (fuzzy_mask & fuzzy::Z_ZH) == 0)
+                                        || (rb[0] == b'c' && (fuzzy_mask & fuzzy::C_CH) == 0)
+                                        || (rb[0] == b's' && (fuzzy_mask & fuzzy::S_SH) == 0)))
+                                    || (m + 1 == rb.len()
+                                        && rb[m] == b'g'
+                                        && m > 0
+                                        && rb[m - 1] == b'n'
+                                        && !v.text.ends_with("ong")));
                             let mut next_skip = blank();
                             let mut next_have = blank();
                             let mut all = blank();
                             for j in 0..=n {
-                                next_skip.off_row[j] = off(&skip, j, 1);
-                                next_have.off_row[j] = off(&have, j, 1);
+                                if !forbid_fuzzy_omit {
+                                    next_skip.off_row[j] = off(&skip, j, 1);
+                                    next_have.off_row[j] = off(&have, j, 1);
+                                }
                                 if j > 0 && rb[m] == tb[j - 1] {
                                     let prev = least(&skip, j - 1).min(least(&have, j - 1));
                                     next_have.in_row[j] = next_have.in_row[j].min(prev);
@@ -369,7 +416,7 @@ impl Readings {
                                 if m > 0 && j >= 2 && rb[m] == tb[j - 2] && rb[m - 1] == tb[j - 1] {
                                     let swap_v = add_cost(
                                         least(&all_rows[m - 1], j - 2),
-                                        1u64 << EDIT_SHIFT,
+                                        (1u64 << EDIT_SHIFT) + (1u64 << SWAP_SHIFT),
                                     );
                                     next_have.in_row[j] = next_have.in_row[j].min(swap_v);
                                 }
@@ -416,33 +463,41 @@ impl Readings {
             at = next;
             let min_in = at.in_row.iter().copied().min().unwrap_or(INF) >> EDIT_SHIFT;
             let min_off = at.off_row.iter().copied().min().unwrap_or(INF) >> EDIT_SHIFT;
-            if min_in > TYPOS as u64 && min_off > TYPOS as u64 {
+            if min_in > max_typos as u64 && min_off > max_typos as u64 {
                 return MatchResult {
-                    edits: TYPOS + 1,
+                    edits: max_typos + 1,
                     ..Default::default()
                 };
             }
         }
         let best = least(&at, n);
         let e = best >> EDIT_SHIFT;
-        if e > TYPOS as u64 {
+        if e > max_typos as u64 {
             return MatchResult {
-                edits: TYPOS + 1,
+                edits: max_typos + 1,
                 ..Default::default()
             };
         }
         MatchResult {
             edits: e as i32,
+            swaps: ((best >> SWAP_SHIFT) & 0x3f) as i32,
             cut_short: ((best >> CUT_SHIFT) & 0xff) as i32,
-            enabled_fuzzy: (best & 0xff) as i32,
+            enabled_fuzzy: (best & 0x3f) as i32,
             double_fuzzy: ((best >> DBL_SHIFT) & 0xff) as i32,
             disabled_fuzzy: ((best >> DIS_SHIFT) & 0xff) as i32,
             disabled_double_fuzzy: ((best >> DIS_DBL_SHIFT) & 0xff) as i32,
         }
     }
 
-    pub(super) fn edits(&mut self, text: &str, typed: &str, fuzzy_mask: u16) -> i32 {
-        self.match_text(text, typed, fuzzy_mask, false).edits
+    pub(super) fn edits_with_limit(
+        &mut self,
+        text: &str,
+        typed: &str,
+        fuzzy_mask: u16,
+        max_typos: i32,
+    ) -> i32 {
+        self.match_text_with_limit(text, typed, fuzzy_mask, false, max_typos)
+            .edits
     }
 
     fn variants(readings: &[String], fuzzy_mask: u16) -> Vec<Variant> {
