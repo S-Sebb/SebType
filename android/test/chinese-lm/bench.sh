@@ -63,7 +63,7 @@ work=$(mktemp -d "$SCRATCH/cache/chinese-bench.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 build=${CARGO_TARGET_DIR:-target}/release
 
-CARGO_BUILD_JOBS="$BUILD_JOBS" cargo build --release --locked -p sebtype-bench --bin zhbench --bin zh_lm_test > "$out/build.log" 2>&1
+CARGO_BUILD_JOBS="$BUILD_JOBS" cargo build --release --locked -p sebtype-bench --bin zhbench --bin zh_lm_test --bin sebtype-score > "$out/build.log" 2>&1
 [[ $model ]] && "$build/zh_lm_test" "$model" | tee -a "$out/test.log" >&2
 [[ ${CHINESE_REF:-} ]] && "$build/zh_lm_test" "$CHINESE_REF" | tee -a "$out/test.log" >&2
 
@@ -158,4 +158,4 @@ done
 # Each job runs on one thread (threads=N: N); 16 at a time (CHINESE_JOBS) leave most of the machine to others
 # and the latencies steady.
 printf '%s\0' "${jobs[@]}" | xargs -0 -P "${CHINESE_JOBS:-16}" -I{} bash -c '{} 2>>"$0/run.log"' "$out"
-python3 -I $here/score.py "$out" ${dev:+"$dev"} > "$out/summary.json"
+"$build/sebtype-score" zh-score "$out" ${dev:+"$dev"} > "$out/summary.json"

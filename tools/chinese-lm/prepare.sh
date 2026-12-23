@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The data steps after fetch.sh, in order: pypinyin's corrected readings (common.py readings), the dev sets
-# (android/test/chinese-lm/make_sets.py --dev and android/test/chinese-lm/make_slips.py --dev, in RUN_DIR/dev), the corpus,
+# (android/test/chinese-lm/make_sets.py --dev and sebtype-score zh-make-slips --dev, in RUN_DIR/dev), the corpus,
 # which leaves them and the test sets out (overlap.py checks it), the tokenizer and the packed tokens.
 #
 #   tools/chinese-lm/prepare.sh RUN_DIR [TRAIN_SEEDS...]     (default seeds: 0-5, what config.json trains on)
@@ -48,8 +48,30 @@ step "$run/dev/dev-typo.tsv" $harness/make_sets.py common.py "$d/readings.tsv.st
   $py $harness/make_sets.py "$d/src" "$d/readings.tsv" "$run/dev" --dev
 corpus() { $py corpus.py "$run" && $py overlap.py "$run"; }
 # Keep the dev slips and committed curated dev sets in the overlap filter before building the corpus.
-step "$run/dev/dev-slips-pc.tsv" "$harness/make_slips.py" -- \
-  $py "$harness/make_slips.py" --dev "$run/dev"
+make_dev_slips() {
+  local repo target_dir build
+  repo=$(realpath ../..)
+  if [[ -n ${CARGO_TARGET_DIR:-} ]]; then
+    if [[ $CARGO_TARGET_DIR == /* ]]; then
+      target_dir=$CARGO_TARGET_DIR
+    else
+      target_dir=$repo/$CARGO_TARGET_DIR
+    fi
+  else
+    target_dir=$repo/target
+  fi
+  build=$target_dir/release
+  (
+    cd "$repo"
+    source tools/lib.sh
+    CARGO_TARGET_DIR="$target_dir" \
+      PATH="$HOME/.cargo/bin:${SEBTYPE_ANDROID_RUST:+$SEBTYPE_ANDROID_RUST/bin:}$PATH" \
+      cargo build --release --locked -q -p sebtype-bench --bin sebtype-score
+  )
+  "$build/sebtype-score" zh-make-slips --dev "$run/dev"
+}
+step "$run/dev/dev-slips-pc.tsv" ../../crates/sebtype-bench/src/zh_tools.rs ../../crates/sebtype-bench/src/py_compat.rs -- \
+  make_dev_slips
 copy_curated_dev() {
   mkdir -p "$run/dev"
   cp "$harness"/dev/dev-*.tsv "$run/dev/"

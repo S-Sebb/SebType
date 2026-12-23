@@ -23,7 +23,7 @@ build=${CARGO_TARGET_DIR:-target}/release
 fedora_container -w "$(pwd -P)"
 # shellcheck disable=SC2154  # container: set by fedora_container
 build_lock 30 english-lm-dev "${container[@]}" env CARGO_BUILD_JOBS="$BUILD_JOBS" \
-  cargo build --release --locked -p sebtype-bench --bin english-sebtype > "$run/dev/build.log" 2>&1
+  cargo build --release --locked -p sebtype-bench --bin english-sebtype --bin sebtype-score > "$run/dev/build.log" 2>&1
 out=$run/dev/out
 mkdir -p "$out" && rm -f "$out"/* "$run"/dev/*.dump
 pids=()
@@ -34,7 +34,7 @@ for set in "$run"/dev/*.tsv; do
   pids+=($!)
 done
 wait_all "${pids[@]}"
-python3 -I $here/score.py "$out" > "$out/summary.json"
+"$build/sebtype-score" en-score "$out" > "$out/summary.json"
 python3 -c "import json,sys; s=json.load(open(sys.argv[1]))['sebtype']; [print(k, {m: v for m, v in s[k].items() if 'ms' not in m}) for k in sorted(s)]; print('NEXT', *(s[k]['top3'] for k in ('next-chat', 'next-news', 'next-texts')))" "$out/summary.json"
 [[ -z $ckpt ]] || $py -I tools/english-lm/parity.py "$ckpt" "$run/dev/parity.tsv" "$run/dev/parity.dump"
 $py -I tools/english-lm/tune.py "$run/dev"

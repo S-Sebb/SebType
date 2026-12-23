@@ -17,6 +17,10 @@ for f in "$old" "$new"; do [[ -f $f ]] || { echo "preflight: no APK at $f"; exit
 rm -rf "$top"; mkdir -p "$top"
 android/perf/build-field.sh "$top/perf-field.apk" > "$top/field-build.log" 2>&1 ||
   { echo "preflight: test field doesn't build, see $top/field-build.log"; exit 1; }
+PATH="$HOME/.cargo/bin:${SEBTYPE_ANDROID_RUST:+$SEBTYPE_ANDROID_RUST/bin:}$PATH" \
+  cargo build --release --locked -q -p sebtype-bench --bin sebtype-perf > "$top/perf-tool-build.log" 2>&1 ||
+  { echo "preflight: sebtype-perf doesn't build, see $top/perf-tool-build.log"; exit 1; }
+export perf_bin=${CARGO_TARGET_DIR:-$PWD/target}/release/sebtype-perf
 
 device_runs() { # under the emulator lock; exit 1 if any run failed
   local n app apk dir adb=$ANDROID_HOME/platform-tools/adb failed=0
@@ -29,8 +33,8 @@ device_runs() { # under the emulator lock; exit 1 if any run failed
       sleep 5 # Android lists a new keyboard a few seconds after the install
       PERF_OUT=$dir android/perf/perf.sh --compare-device > "$dir/log.txt" 2>&1 ||
         { echo "FAIL $app-$n: perf.sh, see $dir/log.txt"; failed=1; }
-      python3 -I android/perf/table.py "$dir/run" "$dir/results.txt" > "$dir/perf.md" 2>> "$dir/log.txt" ||
-        { echo "FAIL $app-$n: table.py, see $dir/log.txt"; failed=1; }
+      "$perf_bin" table "$dir/run" "$dir/results.txt" > "$dir/perf.md" 2>> "$dir/log.txt" ||
+        { echo "FAIL $app-$n: sebtype-perf table, see $dir/log.txt"; failed=1; }
     done
   done
   "$adb" uninstall dev.sebb.sebtype > /dev/null
